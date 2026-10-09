@@ -1,15 +1,20 @@
-"""词典页：备注话术库维护（种子/待确认/已确认）+ 归一化词典维护。
+"""知识库里的几个页签：归一词典、AI 规矩、公司知识、用户记忆（页面 key 仍是 `dict`）。
 
-话术库是运营部维护的核心数据资产（工厂考察清单 C18 口径）：
-- AI/导入产生的新话术标「待确认」，本页人工确认后转正；
-- 槽位 JSON 只读展示（槽位词表在 config/remark_slots.yaml，改词表即时生效）。
 本页操作由人直接发起，不走 AI 确认卡片（人已在环）。
+
+**话术库 2026-10-08 撤掉**（用户：「话术库的功能和ai规矩重合了，可以直接砍掉」）：页签、AI 工具（检索 / 入库 / 确认话术）、
+导入时往话术库播种那一步一起删了；备注怎么写归 AI 规矩。`remark_templates` 表留着（共库不能 DROP，老客户端还核它），
+程序不再读写。AI 的 `focus_dict remarks` 落到「AI 规矩」并说一句话术库已撤。「我的记忆」页签同日改叫「用户记忆」
+（用户：「记忆的功能要写清是用户记忆」），key `memory` 不变。
 
 2026-09-24 明言大脑电脑版改版「并页」：侧栏上只剩一项「知识库」，本页的三个页签是它的
 后三段。顶上换成与记录库页共用的页头（`activity/knowledge_header.py`），自己的 tabBar 藏起来
 ——同一排东西摆两遍，人会以为是两层导航。**`_tabs`、`_TAB_INDEX`、`_TAB_ZH` 与原来三个页签名
 一个字没动**：AI 的 `focus_dict` 按它们定位（AI 契约，「改名就是改名」）。页头的高亮跟着
-`_tabs.currentChanged` 走，所以 AI 切页签时页头一起挪；点「记录库」那一段跳回 kb 页。
+`_tabs.currentChanged` 走，所以 AI 切页签时页头一起挪。
+
+**2026-10-08「常用功能」（原记录库，kb 页）整个删了**：知识库从此就是这一页，`page_title` 跟着侧栏叫「知识库」；
+`kb` 这个页面 key 还在（AI 契约），打开它落到这一页（`ui_actions._OPEN_PAGE_ALIASES`）。
 
 2026-09-26 加第四个页签「公司知识」（key `pages`）：公司知识层（`bll/knowledge/`）的页在这里维护，
 AI 在对话 / 转格式 / 核对 / 识图里按键取用。前三个页签的 key 与名字照旧。
@@ -24,11 +29,8 @@ AI 在对话 / 转格式 / 核对 / 识图里按键取用。前三个页签的 k
 
 from __future__ import annotations
 
-import json
-
 from PySide6.QtWidgets import (
     QComboBox,
-    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -48,29 +50,10 @@ from ui.widgets.line_icons import IconButton
 from ui.widgets.table_menu import install_row_menu
 from ui.widgets.tips import bare_placeholder
 
-_STATUS_ZH = {"seed": "种子", "pending": "待确认", "confirmed": "已确认"}
-
-def _library_processes() -> list[str]:
-    """工序名册（配置驱动，改 config/remark_slots.yaml 即生效）。
-
-    读不到配置就退回下面这份内置顺序——**宁可少几个选项，也不让页面建不出来**；
-    真正的校验在 `bll/remarks/library.add_template` 里，那里读的是同一份配置。
-    """
-    try:
-        from bll.remarks.library import known_processes
-
-        names = known_processes()
-        if names:
-            return names
-    except Exception:  # noqa: BLE001 - 配置坏了不该让词典页打不开
-        pass
-    return ["切割", "切边", "磨边", "打孔", "彩釉", "钢化", "均质", "夹层", "中空",
-            "粘副框", "U槽", "膜系", "标签", "包装", "注"]
-
-
 class DictActivity(PageActivity):
     page_key = "dict"
-    page_title = "词典与话术库"
+    #: 2026-10-08 起知识库只剩这一页，名字跟侧栏那一项一样（原先叫「规则与知识」，那时知识库第一段在 kb 页）
+    page_title = "知识库"
 
     #: 测试时置 False：删除不弹确认框、直接放行（同资源页的 `_confirm_dialogs`）
     _confirm_dialogs = True
@@ -87,11 +70,10 @@ class DictActivity(PageActivity):
         # 超过工作区下限 600——AI 栏五五分一开，这一页就把对话栏往右挤（2026-09-24 P5 量出来的）
         layout.setContentsMargins(12, 20, 12, 20)
         layout.setSpacing(10)
-        self._header = KnowledgeHeader("remarks", self._on_pick_segment)
+        self._header = KnowledgeHeader("normalize", self._on_pick_segment)
         layout.addWidget(self._header)
 
         self._tabs = QTabWidget()
-        self._tabs.addTab(self._build_remarks_tab(), "话术库")
         self._tabs.addTab(self._build_dict_tab(), "归一词典")
         # AI 规矩与公司知识是同一张表、同一个编辑器（2026-09-30，AI 规则并进规则库），只差列哪一类
         self._rules = PagesPanel(self, rules=True)
@@ -102,7 +84,7 @@ class DictActivity(PageActivity):
         from activity.memory_panel import MemoryPanel
 
         self._memory = MemoryPanel(self)
-        self._tabs.addTab(self._memory, "我的记忆")
+        self._tabs.addTab(self._memory, "用户记忆")
         # 页签条藏起来、换成页头那一排（页签名还在，AI 契约按它们认）；documentMode 去掉
         # 页签区的外框，不然藏了页签条还剩一圈空框
         self._tabs.tabBar().hide()
@@ -120,9 +102,9 @@ class DictActivity(PageActivity):
         wire_button_cursors(self)
 
     #: 页签 key → 索引（AI 用 focus_dict 定位时按 key 找）
-    _TAB_INDEX = {"remarks": 0, "normalize": 1, "skills": 2, "pages": 3, "memory": 4}
-    _TAB_ZH = {"remarks": "话术库", "normalize": "归一词典", "skills": "AI 规矩", "pages": "公司知识",
-               "memory": "我的记忆"}
+    #: 「remarks」（话术库）2026-10-08 撤了：AI 还按老名字带过来时落到「AI 规矩」（`apply_params`）
+    _TAB_INDEX = {"normalize": 0, "skills": 1, "pages": 2, "memory": 3}
+    _TAB_ZH = {"normalize": "归一词典", "skills": "AI 规矩", "pages": "公司知识", "memory": "用户记忆"}
 
     def _tab_key(self, index: int) -> str:
         return next((k for k, i in self._TAB_INDEX.items() if i == index), "")
@@ -136,17 +118,11 @@ class DictActivity(PageActivity):
             memory.refresh()
 
     def _on_pick_segment(self, key: str) -> None:
-        """页头上点了哪一段。「记录库」在 kb 页，跳过去；另外三段是本页的页签，只切不跳。
-
-        跳之前把高亮放回本页正摆着的那个页签：跳过去之后本页未必就从人眼前消失了
-        （它可能开在单独的窗口里），页头不能亮着一段本页没有的内容。
-        """
+        """页头上点了哪一段：四段都是本页的页签，只切不跳。"""
         if key in self._TAB_INDEX:
             self._tabs.setCurrentIndex(self._TAB_INDEX[key])
             return
         self._sync_header(self._tabs.currentIndex())
-        if key == "kb":
-            self.go("kb")
 
     def apply_params(self, params: dict) -> str:
         """切到某个页签并按关键词检索。
@@ -155,17 +131,23 @@ class DictActivity(PageActivity):
         AI 至少要能把人直接带到对的页签上，而不是丢一句「你去词典页看看」。
         """
         tab = str(params.get("focus") or params.get("tab") or "").strip()
+        retired = ""
+        if tab == "remarks":
+            # 话术库 2026-10-08 撤了（与 AI 规矩重合）：落到 AI 规矩，并说一句（回给 AI 的话）
+            tab, retired = "skills", "话术库已经撤掉，备注怎么写记在 AI 规矩里。"
         if tab and tab not in self._TAB_INDEX:
             # 2026-09-24 并页：这一页在界面上叫知识库，「词典页」这个名字人已经找不到了
-            # 页头上摆着四段（含记录库），所以要说清记录库是另一页、怎么去（P5 复核）
-            return (f"知识库里这一页只有话术库、归一词典、AI 规矩、公司知识、记忆五栏，没有「{tab}」；"
-                    "记录库是另一页（open_page kb）。")
+            # （常用功能 2026-10-08 删了，用户的操作习惯在「用户记忆」里）
+            return f"知识库里只有归一词典、AI 规矩、公司知识、用户记忆四栏，没有「{tab}」。"
         keyword = str(params.get("keyword") or "").strip()
         if not tab and keyword:
-            # 没说哪个页签、只带了关键词：下面按话术库检索，就把话术库摆出来。原先不切，
-            # 检索跑在一个看不见的页签上，回的话却说「已打开话术库」（2026-09-24 页头会亮着
-            # 真正摆着的那一段，这句假话就当面对不上了）
-            tab = "remarks"
+            # 没说哪个页签、只带了关键词：下面在归一词典里找，就把归一词典摆出来（别让检索跑在看不见的页签上）
+            tab = "normalize"
+        said = self._apply_tab(tab, keyword, params)
+        return f"{retired}{said}" if retired else said
+
+    def _apply_tab(self, tab: str, keyword: str, params: dict) -> str:
+        """`apply_params` 的后半：切到 `tab`、按 `keyword` 找。"""
         if tab:
             self._tabs.setCurrentIndex(self._TAB_INDEX[tab])
 
@@ -208,23 +190,10 @@ class DictActivity(PageActivity):
                 return f"已打开知识库的「{zh}」，{scope}共 {n} {unit}{picked}。"
             return f"已打开「{zh}」并检索「{keyword}」，找到{scope} {n} {unit}{picked}。"
 
-        # 没指定页签时说真正摆着的那一个，不一律说「话术库」
-        where = self._TAB_ZH.get(tab or self._tab_key(self._tabs.currentIndex()), "话术库")
+        # 没指定页签时说真正摆着的那一个
+        where = self._TAB_ZH.get(tab or self._tab_key(self._tabs.currentIndex()), "归一词典")
         if not keyword:
             return f"已打开知识库的「{where}」。"
-
-        if (tab or "remarks") == "remarks":
-            # 话术库有检索框，直接填进去查
-            self._r_keyword.setText(keyword)
-            self.refresh_remarks()
-            if self._db_why:
-                # 这句回给 AI 转述：库没打开时说「没有匹配的话术」是假话（2026-09-15，
-                # 两轮扫描里独立反驳后仍成立的一条），模型会照铁律二原样转述给用户
-                return f"已打开「{where}」，但没能检索「{keyword}」：打不开数据库——{self._db_why}"
-            n = self._r_table.rowCount()
-            if not n:
-                return f"已打开「{where}」，但没有匹配「{keyword}」的话术。"
-            return f"已打开「{where}」并检索「{keyword}」，找到 {n} 条。"
 
         # 归一词典是全量表、没有检索框，改成在表里找并选中第一条
         self.refresh_dict()
@@ -243,105 +212,6 @@ class DictActivity(PageActivity):
                         f"「{variant.text() if variant else keyword}」→"
                         f"「{standard.text() if standard else '未提供'}」。")
         return f"已打开「{where}」，但表里没有含「{keyword}」的映射。"
-
-    # ---------------- 话术库 ----------------
-
-    def _build_remarks_tab(self) -> QWidget:
-        page = QWidget()
-        v = QVBoxLayout(page)
-        v.setSpacing(8)
-
-        bar = QHBoxLayout()
-        self._r_process = QComboBox()
-        self._r_process.addItem("全部工序", "")
-        for p in [*_library_processes(), ""]:
-            self._r_process.addItem(p or "（全局行）", p)
-        self._r_status = QComboBox()
-        self._r_status.addItem("全部状态", "")
-        for k, zh in _STATUS_ZH.items():
-            self._r_status.addItem(zh, k)
-        self._r_keyword = QLineEdit()
-        # 占位与图标键的悬停只写名字（2026-09-28 铁律 12：界面上不写提示）
-        bare_placeholder(self._r_keyword, "搜索")
-        # 检索 2026-09-26 起是放大镜图标键（读屏名仍是「检索」）；确认 / 删除选中带字——它们改库
-        search = IconButton("search", label="检索")
-        search.clicked.connect(self.refresh_remarks)
-        confirm = QPushButton("确认选中")
-        set_btn_role(confirm, "primary")
-        confirm.clicked.connect(self._confirm_selected)
-        delete = QPushButton("删除选中")
-        set_btn_role(delete, "fail")
-        delete.clicked.connect(self._delete_selected)
-        self._r_confirm_btn, self._r_delete_btn = confirm, delete      # 按权限开关（_sync_caps）
-        for combo in (self._r_process, self._r_status):
-            # 按内容最窄能摆多窄就多窄（选中项仍完整显示在下拉里），这一排才进得了 600
-            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-            combo.setMinimumContentsLength(4)
-        for w in (self._r_process, self._r_status, self._r_keyword, search, confirm, delete):
-            bar.addWidget(w)
-        bar.addStretch()
-        v.addLayout(bar)
-
-        self._r_table = QTableWidget(0, 6)
-        self._r_table.setHorizontalHeaderLabels(("编号", "工序", "状态", "出现次数", "来源合同号", "话术正文"))
-        self._r_table.verticalHeader().setVisible(False)
-        self._r_table.setAlternatingRowColors(True)
-        self._r_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self._r_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self._r_table.horizontalHeader().setStretchLastSection(True)
-        self._r_table.itemSelectionChanged.connect(self._show_slots)
-        mark_table(self._r_table)
-        # 右键菜单（用户反馈第 7 条）。话术条目**本来就不属于任何文件**，
-        # 「打开所属文件」会自动置灰（见 links.NO_FILE_KINDS）。
-        self._r_rows: list[dict] = []
-        self._r_menu = install_row_menu(
-            self._r_table, kind="remark_template", label="话术",
-            row_getter=lambda i: self._r_rows[i] if 0 <= i < len(self._r_rows) else None,
-            on_delete=self._menu_delete_remarks,
-            on_result=lambda t: self._r_hint.setText(t))
-        self._r_menu.ask_ai.connect(self.ask_ai)
-        v.addWidget(self._r_table, stretch=1)
-
-        # 开页空着，选中一行才写那一条的槽位（数据）
-        self._r_slots = QLabel("")
-        self._r_slots.setObjectName("dictSlots")
-        self._r_slots.setProperty("class", "infoText")
-        self._r_slots.setWordWrap(True)
-        v.addWidget(self._r_slots)
-
-        # 录入区（用户反馈第 1 条：话术库没有添加项功能）。
-        # 归一词典页签一直有完整的增删改，话术库页签却只能查和删——两边能力不对称。
-        add_box = QFrame()
-        add_box.setProperty("zjRole", "infoBox")
-        av = QVBoxLayout(add_box)
-        av.setSpacing(6)
-        cap = QLabel("新增话术")
-        cap.setProperty("class", "panelCaption")
-        av.addWidget(cap)
-
-        row = QHBoxLayout()
-        self._r_new_process = QComboBox()
-        self._r_new_process.addItem("（全局说明行）", "")
-        for name in _library_processes():
-            self._r_new_process.addItem(name, name)
-        self._r_new_text = QLineEdit()
-        bare_placeholder(self._r_new_text, "话术正文")
-        self._r_new_text.returnPressed.connect(self._add_remark)
-        add_btn = QPushButton("新增话术")
-        set_btn_role(add_btn, "primary")
-        add_btn.clicked.connect(self._add_remark)
-        row.addWidget(self._r_new_process)
-        row.addWidget(self._r_new_text, stretch=1)
-        row.addWidget(add_btn)
-        av.addLayout(row)
-        v.addWidget(add_box)
-
-        # 开页空着，只写动作的结果（2026-09-28 铁律 12）
-        self._r_hint = QLabel("")
-        self._r_hint.setObjectName("dictRemarksHint")
-        self._r_hint.setProperty("class", "infoText")
-        v.addWidget(self._r_hint)
-        return page
 
     def _open_db(self, hint):
         """开库；连不上就把原因写到 `hint` 上并返回 None。
@@ -362,126 +232,8 @@ class DictActivity(PageActivity):
         self._db_why = ""
         return conn
 
-    def _menu_delete_remarks(self, rows: list[dict]) -> str:
-        """右键删除选中的话术（确认框由菜单负责弹）。"""
-        from bll.remarks.library import delete_templates
-
-        ids = [int(r["id"]) for r in rows if r.get("id") is not None]
-        conn = self._open_db(self._r_hint)
-        if conn is None:
-            return self._r_hint.text()
-        try:
-            said = delete_templates(conn, ids)
-        finally:
-            conn.close()
-        self.refresh_remarks()
-        return said
-
-    def _add_remark(self) -> None:
-        """把录入区的内容写进话术库。查重与工序校验在 bll 层，这里只管界面。"""
-        text = self._r_new_text.text().strip()
-        if not text:
-            self._r_hint.setText("话术正文是空的，没法入库。")
-            return
-        from bll.remarks.library import add_template
-        from bll.store import db
-
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            self._r_hint.setText(f"打不开数据库：{exc}")
-            return
-        try:
-            created, said = add_template(
-                conn, str(self._r_new_process.currentData() or ""), text,
-                source_ref="词典页手工新增")
-        finally:
-            conn.close()
-        self._r_hint.setText(said)
-        if created:
-            self._r_new_text.clear()
-        # 不论新建还是命中已有，都刷新一次——让用户当场看到那一条在哪
-        self._r_keyword.setText(text[:12])
-        self.refresh_remarks()
-
-    def refresh_remarks(self) -> None:
-        self._sync_caps()
-        conn = self._open_db(self._r_hint)
-        if conn is None:
-            return
-        try:
-            sql = ("SELECT id, process, status, seen_count, source_ref, text, slots_json"
-                   " FROM remark_templates WHERE 1=1")
-            params: list = []
-            process = self._r_process.currentData()
-            if self._r_process.currentIndex() > 0:
-                sql += " AND process = ?"
-                params.append(process)
-            status = self._r_status.currentData()
-            if status:
-                sql += " AND status = ?"
-                params.append(status)
-            keyword = self._r_keyword.text().strip()
-            if keyword:
-                sql += " AND text LIKE ?"
-                params.append(f"%{keyword}%")
-            sql += " ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, seen_count DESC LIMIT 500"
-            rows = conn.execute(sql, params).fetchall()
-        finally:
-            conn.close()
-        self._r_rows = [dict(r) for r in rows]
-        self._r_table.setRowCount(len(rows))
-        for i, r in enumerate(self._r_rows):
-            values = (str(r["id"]), r["process"] or "（全局行）",
-                      _STATUS_ZH.get(r["status"], r["status"]), str(r["seen_count"]),
-                      r["source_ref"], r["text"])
-            for c, value in enumerate(values):
-                self._r_table.setItem(i, c, QTableWidgetItem(str(value)))
-        self._r_table.resizeColumnsToContents()
-        self._r_table.setColumnWidth(5, 620)
-        self._r_hint.setText(f"共 {len(rows)} 条（最多显示 500）。")
-
-    def _show_slots(self) -> None:
-        rows = self._r_table.selectionModel().selectedRows() if self._r_table.selectionModel() else []
-        if not rows or not hasattr(self, "_r_rows"):
-            return
-        # 越界要挡住（2026-09-12 Win7 排查扫出来）：表格行数与行缓存是分两步换的，
-        # 选中信号在中间那一刻触发就会 IndexError——而 Qt 槽里抛异常的表现正是
-        # 「点了没反应」（只在 stderr 留个栈）。同文件 172 行本来就是这么防的。
-        i = rows[0].row()
-        if not 0 <= i < len(self._r_rows):
-            return
-        r = self._r_rows[i]
-        slots = json.loads(r.get("slots_json") or "{}")
-        if slots:
-            text = "；".join(f"{k}＝{v}" for k, v in slots.items())
-            self._r_slots.setText(f"参数槽位：{text}")
-        else:
-            self._r_slots.setText("参数槽位：未抽取到")
-
-    def _selected_ids(self) -> list[int]:
-        rows = self._r_table.selectionModel().selectedRows() if self._r_table.selectionModel() else []
-        return [self._r_rows[ix.row()]["id"] for ix in rows] if hasattr(self, "_r_rows") else []
-
-    def _confirm_selected(self) -> None:
-        ids = self._selected_ids()
-        if not ids:
-            return
-        conn = self._open_db(self._r_hint)
-        if conn is None:
-            return
-        # 走 bll/remarks/library（2026-09-29 维护权限：确认要「审核确认」，闸门只在那一处）
-        from bll.remarks.library import confirm_templates
-
-        try:
-            said = confirm_templates(conn, ids)
-        finally:
-            conn.close()
-        self.refresh_remarks()
-        self._r_hint.setText(said)
-
     def _confirm_delete(self, body: str, *, title: str = "确认删除", confirm_text: str = "删除") -> bool:
-        """删之前问一句（话术、规矩两处共用）。QDialog 不是 QMessageBox（2026-09-24）：后者在
+        """删之前问一句（AI 规矩、公司知识两个页签共用）。QDialog 不是 QMessageBox（2026-09-24）：后者在
         PySide2 + offscreen 上必段错误，Win7 弹窗关里这两扇确认框一直验不到
         （`ui/widgets/confirm_dialog.py` 文件头）。
 
@@ -506,24 +258,6 @@ class DictActivity(PageActivity):
             return int(dlg.exec()) == 1
         finally:
             dlg.deleteLater()
-
-    def _delete_selected(self) -> None:
-        ids = self._selected_ids()
-        if not ids:
-            return
-        if not self._confirm_delete(f"删除选中的 {len(ids)} 条话术？删除后不可恢复。"):
-            return
-        conn = self._open_db(self._r_hint)
-        if conn is None:
-            return
-        from bll.remarks.library import delete_templates   # 删要「维护 AI 规则」（2026-09-29）
-
-        try:
-            said = delete_templates(conn, ids)
-        finally:
-            conn.close()
-        self.refresh_remarks()
-        self._r_hint.setText(said)
 
     # ---------------- AI 规矩 / 公司知识（activity/knowledge_pages_panel.py） ----------------
 
@@ -562,10 +296,22 @@ class DictActivity(PageActivity):
         set_btn_role(delete, "fail")
         delete.clicked.connect(self._delete_dict_selected)
         self._d_confirm_btn, self._d_delete_btn = confirm, delete      # 按权限开关（_sync_caps）
-        for w in (self._d_type, self._d_variant, self._d_standard, add, refresh, confirm, delete):
+        for w in (self._d_type, self._d_variant, self._d_standard, add, refresh):
             bar.addWidget(w)
         bar.addStretch()
         v.addLayout(bar)
+        # 自动整理（2026-10-08 用户「归一词典可以做一些自动化的总结，自动的去整理一些名词的替代写法，然后让人工确认」）：
+        # 程序从库里找可能是同一个东西的写法，AI 判，记成待确认（`bll/store/normalize_suggest`）。人人可点：
+        # 记的全是提议，确认要「审核确认」。按钮另起一排——塞进上面那一排，这一页最小宽度顶过工作区下限 600
+        acts = QHBoxLayout()
+        tidy = QPushButton("自动整理")
+        set_btn_role(tidy, "ghost")
+        tidy.clicked.connect(self.auto_tidy)
+        self._d_tidy_btn = tidy
+        for w in (tidy, confirm, delete):
+            acts.addWidget(w)
+        acts.addStretch()
+        v.addLayout(acts)
 
         self._d_table = QTableWidget(0, 5)
         self._d_table.setHorizontalHeaderLabels(("编号", "类型", "变体", "标准名", "状态"))
@@ -612,6 +358,42 @@ class DictActivity(PageActivity):
         self._d_table.resizeColumnsToContents()
         self._d_hint.setText(f"共 {len(rows)} 条映射。")
 
+    def auto_tidy(self) -> str:
+        """「自动整理」：后台找候选、问 AI、记成待确认（`normalize_suggest.tidy`），回来重列。返回中文一句话。"""
+        from activity import upload_tasks
+
+        if getattr(self, "_d_tidying", False):
+            said = "上一次自动整理还在跑。"
+            self._d_hint.setText(said)
+            return said
+        self._d_tidying = True
+        self._d_tidy_btn.setEnabled(False)
+        outcome: list = []
+
+        def job(conn, _report):
+            from bll.store.normalize_suggest import tidy
+
+            return tidy(conn), "", True
+
+        def on_done(said, why, _ok):
+            self._d_tidying = False
+            try:
+                self._d_tidy_btn.setEnabled(True)
+            except RuntimeError:
+                return                              # 页面已经没了
+            text = str(said or why or "自动整理没跑成。") if isinstance(said, str) else str(why or "自动整理没跑成。")
+            self.refresh_dict()
+            self._d_hint.setText(text)
+            outcome.append(text)
+
+        upload_tasks.run_task(self, job, label="正在整理归一词典", on_done=on_done, transfer=False,
+                              ask_on_quit=False)
+        if outcome:                                 # 当场跑完了（SYNC）
+            return outcome[0]
+        said = "正在自动整理……"
+        self._d_hint.setText(said)
+        return said
+
     def _confirm_dict_selected(self) -> None:
         """待确认的映射 → 生效（2026-09-29）。要「审核确认」，闸门在 bll/store/normalize_dict。"""
         rows = self._d_table.selectionModel().selectedRows() if self._d_table.selectionModel() else []
@@ -639,8 +421,7 @@ class DictActivity(PageActivity):
             review, rules = caps.has(caps.KB_REVIEW), caps.has(caps.RULES_EDIT)
         except Exception:  # noqa: BLE001 - 判不出来就当没有（往紧的方向错）
             review = rules = False
-        for name, on in (("_r_confirm_btn", review), ("_d_confirm_btn", review),
-                         ("_r_delete_btn", rules), ("_d_delete_btn", rules)):
+        for name, on in (("_d_confirm_btn", review), ("_d_delete_btn", rules)):
             btn = getattr(self, name, None)
             if btn is not None:
                 btn.setEnabled(on)

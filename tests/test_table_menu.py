@@ -97,7 +97,7 @@ def conn(tmp_path):
 
 def test_entries_without_a_file_say_why(conn) -> None:
     """归一词典、话术库这些条目**本来就不属于任何文件**，要说清是「没有」。"""
-    for kind in ("normalize_dict", "kb_entry", "remark_template"):
+    for kind in ("normalize_dict", "price_item"):      # kb_entry 2026-10-08 随常用功能删了
         ref = links.resolve_file(conn, kind, {"id": 1})
         assert not ref.ok
         # 说的是「没有」而不是「找不到」——两种措辞都算

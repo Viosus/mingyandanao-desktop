@@ -1,16 +1,13 @@
-"""知识库的页头：「知识库」四个字 + 一排四段页签（2026-09-24 明言大脑电脑版改版「并页」）。
+"""知识库的页头：「知识库」三个字 + 一排页签（2026-09-24 明言大脑电脑版改版「并页」）。
 
-用户定的侧栏上只有一项「知识库」，原先分开的两页收进它下面：
-- 记录库 = kb 页（`activity/kb_activity.py`）；
-- 话术库 / 归一词典 / AI 规矩 = dict 页的三个页签（`activity/dict_activity.py`）。
-
-两页顶上摆**同一个**页头，人看到的是一个知识库、四段内容；点到另一页的那一段就是一次跳转
-（`go`），点同一页的那一段就是切页签。怎么跳由各页自己在 `on_pick` 里定——这里零业务、零导航，
+用户定的侧栏上只有一项「知识库」。2026-10-08 起它只剩一页（dict 页，`activity/dict_activity.py`）的四个页签：
+归一词典 / AI 规矩 / 公司知识 / 用户记忆。原先第一段「常用功能」（原名记录库，kb 页）当天整个删了
+（用户：「常用功能这个库直接删掉，用户的操作习惯可以 ai 总结直接存进个人记忆」）；`kb` 这个页面 key 仍在
+（AI 契约、侧栏那一项），打开它落到 dict 页。点哪段怎么办由页面自己在 `on_pick` 里定——这里零业务、零导航，
 只管摆出来和挪高亮。
 
-**AI 契约不动**（「改名就是改名」）：`KNOWLEDGE_SEGMENTS` 里后三段的 key 就是 dict 页
-`_TAB_INDEX` 的 key（`focus_dict` 用的那三个），显示名就是那三个页签原来的名字；
-第一段的 key 就是 kb 页的页面 key。页面 key、页签名、动作名一个都没改。
+**AI 契约不动**（「改名就是改名」）：`KNOWLEDGE_SEGMENTS` 的 key 就是 dict 页 `_TAB_INDEX` 的 key
+（`focus_dict` 用的那几个）。
 """
 
 from __future__ import annotations
@@ -22,17 +19,14 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 from bll.widgets.theme import T
 from ui.widgets.segmented_tabs import SegmentedTabs
 
-#: 知识库的五段，自左而右：(key, 显示名)。第一段是 kb 页，后四段是 dict 页的四个页签
-#: （第五段「公司知识」2026-09-26 加：AI 在所有功能里按键取用的公司内容页；前四段的 key 一个没动）。
+#: 知识库的四段，自左而右：(key, 显示名)，都是 dict 页的页签。
+#: 2026-10-08：「话术库」撤了（与 AI 规矩重合）；「常用功能」（原记录库）删了（操作习惯改由 AI 在后台总结进用户记忆，
+#: `bll/knowledge/profile.py`）；「记忆」改叫「用户记忆」（用户：「记忆的功能要写清是用户记忆」）。key 一个没动（AI 契约）。
 KNOWLEDGE_SEGMENTS = (
-    ("kb", "记录库"),
-    ("remarks", "话术库"),
     ("normalize", "归一词典"),
     ("skills", "AI 规矩"),
     ("pages", "公司知识"),
-    # 2026-10-06：一个人自己记下的习惯与常用值（activity/memory_panel.py）。页头上只写两个字：
-    # 写「我的记忆」时六段加起来 615px，超过工作区下限 600（AI 栏五五分会把对话栏往右挤）
-    ("memory", "记忆"),
+    ("memory", "用户记忆"),
 )
 
 #: 页头上那一行大字（= 侧栏上那一项的名字）
@@ -40,7 +34,7 @@ KNOWLEDGE_TITLE = "知识库"
 
 
 class KnowledgeHeader(QWidget):
-    """`KnowledgeHeader("kb", on_pick)`：亮着 `current` 那一段；人点了哪段就调 `on_pick(key)`。"""
+    """`KnowledgeHeader("normalize", on_pick)`：亮着 `current` 那一段；人点了哪段就调 `on_pick(key)`。"""
 
     def __init__(self, current: str, on_pick: Callable[[str], None],
                  parent: QWidget | None = None) -> None:

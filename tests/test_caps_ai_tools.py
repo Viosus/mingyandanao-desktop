@@ -21,8 +21,7 @@ from bll.ai.chat_service import TurnState, _deny_reason
 from bll.auth import caps
 from bll.auth.service import Identity
 
-_NEW = ("kb_update", "kb_confirm", "kb_page_search", "kb_page_propose", "kb_page_update",
-        "kb_page_hide", "kb_page_confirm")
+_NEW = ("kb_page_search", "kb_page_propose", "kb_page_update", "kb_page_hide", "kb_page_confirm")
 
 
 def _who(*granted, membership="basic"):
@@ -53,9 +52,8 @@ def _names(mode="normal"):
 def test_tools_without_the_cap_are_hidden_from_the_model(as_user):
     as_user(_who())
     got = _names()
-    assert "kb_page_propose" in got and "kb_add" in got and "kb_page_search" in got, "提议与只读人人可见"
-    for name in ("kb_update", "kb_confirm", "kb_page_update", "kb_page_hide", "kb_page_confirm",
-                 "confirm_remark_template"):
+    assert "kb_page_propose" in got and "kb_page_search" in got, "提议与只读人人可见"
+    for name in ("kb_page_update", "kb_page_hide", "kb_page_confirm"):
         assert name not in got, name
     assert "skill_confirm" not in _names("maintenance"), "维护模式也要权限"
     as_user(_who("kb.edit", "rules.edit", "kb.review"))
@@ -97,23 +95,11 @@ def test_knowledge_page_lifecycle_through_chat(conn, as_user):
     assert row[0] == "hidden" and "22000" in row[1] and "钢化" in row[2]
 
 
-def test_record_library_update_and_confirm_through_chat(conn, as_user):
-    from bll.store import kb_entries
-
-    as_user(_who())
-    new_id, _said = kb_entries.add(conn, "note", "自爆", "先看均质")
-    assert "没有「维护知识库」权限" in kb_tools.kb_update(conn, {"id": new_id, "body": "改"})
-    assert "没有「审核确认」权限" in kb_tools.kb_confirm(conn, {"ids": [new_id]})
-    as_user(_who("kb.edit", "kb.review"))
-    assert "已修改" in kb_tools.kb_update(conn, {"id": new_id, "body": "先看是否均质、再看安装"})
-    assert kb_tools.kb_confirm(conn, {"ids": [new_id]}).startswith("已确认")
-    assert conn.execute("SELECT status FROM kb_entries WHERE id=?", (new_id,)).fetchone()[0] == "active"
-
-
-def test_the_kb_add_tool_falls_back_to_a_proposal(conn, as_user):
-    as_user(_who())
-    said = tools._kb_add(conn, {"kind": "note", "title": "t", "body": "b"})   # noqa: SLF001
-    assert "待确认的提议" in said
+def test_the_retired_common_actions_tools_are_gone() -> None:
+    """常用功能（原记录库）2026-10-08 删了：kb_search / kb_add / kb_update / kb_confirm 四个工具一个都不许回来。"""
+    for name in ("kb_search", "kb_add", "kb_update", "kb_confirm"):
+        assert name not in tools.TOOLS, name
+    assert not hasattr(kb_tools, "kb_update") and not hasattr(kb_tools, "kb_confirm")
 
 
 # ---------------------------------------------------------------- 2026-10-04 确认规则只走 skill_confirm、确认前看冲突

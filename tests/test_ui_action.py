@@ -211,7 +211,7 @@ def test_legacy_resume_signature_unchanged(tmp_path, monkeypatch):
     """`svc.resume(state, True, ev)` 这种既有位置调用必须一字不改地继续可用。"""
     svc, _ = make_service(tmp_path)
     monkeypatch.setattr(cs, "chat", scripted_chat([
-        ChatResult(tool_calls=[_call("kb_add", {"title": "记一笔", "body": "内容"})]),
+        ChatResult(tool_calls=[_call("kb_page_propose", {"title": "记一笔", "body": "内容"})]),
         ChatResult(content="记好了"),
     ]))
     sid = svc.create_session("测试")
@@ -270,7 +270,10 @@ def test_resolve_rejects_unknown_and_says_why():
 
     page, _, err = resolve("focus_dict", {"tab": "别的"})
     # 2026-08-30 起词典页有三个页签（话术库/归一词典/AI 规矩）；2026-09-26 加第四个「公司知识」（pages）
-    assert page == "" and "五个页签" in err and "skills" in err and "pages" in err
+    # 2026-10-08 话术库撤了：剩四个（remarks 老名字照收，落到 AI 规矩）
+    assert page == "" and "四个页签" in err and "skills" in err and "pages" in err
+    page, params, err = resolve("focus_dict", {"tab": "remarks"})
+    assert (page, params, err) == ("dict", {"focus": "remarks"}, "")
 
 
 def test_no_action_can_mark_a_stage_done():

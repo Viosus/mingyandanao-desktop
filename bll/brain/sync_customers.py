@@ -618,6 +618,9 @@ class SyncPlan:
     erp_unpushable: int = 0
     #: 销售来跑时没往手机端写的 ERP 编号格数
     erp_admin_only: int = 0
+    #: 销售来跑时，对上的那一家是别人名下的（2026-10-08 服务器放开同公司都看得见全部客户，改仍只认归属人）：
+    #: 往手机端写的格子一格不排（排了服务器也 404），电脑端那一边照常补
+    not_mine: int = 0
     #: 电脑端只有电话没有联系人姓名，电话写不到手机端的家数
     no_contact_name: int = 0
     #: 手机端那位同名联系人原有的电话与电脑端不一样，没动的处数
@@ -726,6 +729,10 @@ def _merge(pair: Pair, base: Optional[Dict[str, str]], legacy: bool, owners: _Ow
         return base.get(col, "") if base is not None else ""
 
     def add_change(col: str, side: str, old: str, new: str, kind: str) -> None:
+        owner = str(getattr(pair.customer, "owner_username", "") or "")
+        if side == "server" and not admin and plan.runner and owner not in ("", plan.runner):
+            plan.not_mine += 1                 # 看得见、改不了：别人名下的手机端客户（2026-10-08）
+            return
         if col == "customer_no" and new:
             if side == "local":
                 if owners.local_other(new, lid):
@@ -1941,6 +1948,8 @@ def summary(plan: SyncPlan, r: ApplyResult) -> str:
     unpushable = plan.erp_unpushable + r.erp_unpushable
     if unpushable:
         parts.append(f"{unpushable} 个 ERP 编号写进手机端的备注里读不回原样，没写过去。")
+    if plan.not_mine:
+        parts.append(f"{plan.not_mine} 格没写到手机端：那几家是别人名下的客户，这个账号看得见、改不了。")
     admin_only = plan.erp_admin_only + r.erp_admin_only
     if admin_only:
         parts.append(f"{admin_only} 格 ERP 编号没写到手机端：这个账号看不到别人名下的客户，查不了重。")

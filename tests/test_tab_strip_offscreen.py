@@ -107,17 +107,17 @@ def test_the_session_starts_with_only_the_start_page_tab(win) -> None:
 
 
 def test_opening_pages_registers_tabs_in_order_without_duplicates(win) -> None:
-    for key in ("orders", "check", "orders", "kb"):
+    for key in ("orders", "check", "orders", "dict"):
         win._go(key)  # noqa: SLF001
-    assert ps.open_tabs(win) == ["home", "orders", "check", "kb"]
+    assert ps.open_tabs(win) == ["home", "orders", "check", "dict"]
     strip = _strip(win)
     assert strip.keys() == ps.open_tabs(win)
-    assert strip.current() == "kb"
+    assert strip.current() == "dict"
     orders = strip.tab_button("orders")
     # 标题是 ui_actions.PAGE_TITLES 那份（回灌给模型的也是它）；悬停就是标题本身（铁律 12，不说「切到」）
     assert orders.accessibleName() == "资源"
     assert orders.toolTip() == "资源"
-    assert strip.tab_button("kb").is_current() and not orders.is_current()
+    assert strip.tab_button("dict").is_current() and not orders.is_current()
 
 
 def test_go_chat_adds_no_tab(win) -> None:
@@ -145,30 +145,31 @@ def test_clicking_a_tab_switches_the_stack_and_records_history_like_go(win) -> N
 
 
 def test_page_state_survives_a_tab_round_trip(win) -> None:
-    win._go("kb")  # noqa: SLF001
-    kb = win._pages["kb"]  # noqa: SLF001
-    kb._search.setText("钢化中空")  # noqa: SLF001
+    # 原先拿常用功能（kb 页）的检索框验，2026-10-08 那一页删了，换成知识库归一词典那一格
+    win._go("dict")  # noqa: SLF001
+    kb = win._pages["dict"]  # noqa: SLF001
+    kb._d_variant.setText("钢化中空")  # noqa: SLF001
     win._go("orders")  # noqa: SLF001
-    _click_tab(win, "kb")
-    assert win.current_page_key() == "kb"
-    assert win._pages["kb"] is kb, "一页一签：切回来的是同一份控件，不是新建的"  # noqa: SLF001
-    assert kb._search.text() == "钢化中空"  # noqa: SLF001
+    _click_tab(win, "dict")
+    assert win.current_page_key() == "dict"
+    assert win._pages["dict"] is kb, "一页一签：切回来的是同一份控件，不是新建的"  # noqa: SLF001
+    assert kb._d_variant.text() == "钢化中空"  # noqa: SLF001
 
 
 # ---------------------------------------------------------------- 关签
 
 def test_closing_the_current_tab_goes_to_the_right_neighbour_else_left(win) -> None:
-    for key in ("orders", "check", "kb", "orders"):
+    for key in ("orders", "check", "dict", "orders"):
         win._go(key)  # noqa: SLF001
     said = win.close_tab("orders")
     assert "资源" in said
     assert win.current_page_key() == "check", "关当前那一签先落右邻"
-    assert ps.open_tabs(win) == ["home", "check", "kb"]
-    assert _strip(win).keys() == ["home", "check", "kb"]
+    assert ps.open_tabs(win) == ["home", "check", "dict"]
+    assert _strip(win).keys() == ["home", "check", "dict"]
     assert _strip(win).current() == "check"
     win.close_tab("check")
-    assert win.current_page_key() == "kb"
-    win.close_tab("kb")
+    assert win.current_page_key() == "dict"
+    win.close_tab("dict")
     assert win.current_page_key() == "home", "没有右邻就落左邻"
     assert ps.open_tabs(win) == ["home"]
 
@@ -227,7 +228,7 @@ def test_closing_the_last_tab_reopens_home(win) -> None:
 
 
 def test_a_closed_tab_is_dropped_from_history_so_back_never_lands_on_it(win) -> None:
-    for key in ("orders", "check", "kb"):
+    for key in ("orders", "check", "dict"):
         win._go(key)  # noqa: SLF001
     assert _history_keys(win) == ["home", "orders", "check"]
     win.close_tab("orders")
@@ -384,19 +385,19 @@ def test_ctrl_tab_is_handed_to_the_inner_tab_widget_that_has_focus(win) -> None:
 def test_opening_a_never_visited_page_in_a_window_gives_it_a_tab(win) -> None:
     """侧栏右键「开到单独的窗口」开的是一页从没切到过的页：那扇窗在顶栏上得有影子，
     关窗放回栈里之后人也得有地方点到它。"""
-    assert "kb" not in ps.open_tabs(win)
-    said = win.open_in_window("kb")
+    assert "dict" not in ps.open_tabs(win)
+    said = win.open_in_window("dict")
     assert "单独的窗口" in said
-    assert ps.open_tabs(win) == ["home", "kb"]
-    btn = _strip(win).tab_button("kb")
+    assert ps.open_tabs(win) == ["home", "dict"]
+    btn = _strip(win).tab_button("dict")
     assert btn is not None and btn.state() == "window"
     assert btn.toolTip() == btn.title(), "悬停只是标题（铁律 12）"
     assert win.current_page_key() == "home", "主窗口没动"
-    win._windows["kb"].close()  # noqa: SLF001
+    win._windows["dict"].close()  # noqa: SLF001
     _app.processEvents()
-    assert ps.open_tabs(win) == ["home", "kb"] and btn.state() == ""
-    _click_tab(win, "kb")
-    assert win.current_page_key() == "kb"
+    assert ps.open_tabs(win) == ["home", "dict"] and btn.state() == ""
+    _click_tab(win, "dict")
+    assert win.current_page_key() == "dict"
 
 
 # ---------------------------------------------------------------- 悬停：关闭标说「关闭」，别处说标题
@@ -486,7 +487,8 @@ def test_every_tab_is_wired_for_the_press_feedback(win) -> None:
 
 #: 在最窄的窗口上开满这么多签，标题栏里一定放不下（2026-09-28 页签排搬进标题栏之后，它能用的宽是
 #: 整条标题栏减掉三颗窗口键与拖窗的空白——比原先的工作区卡片宽，八签已经放得下了）
-_MANY_TABS = ("orders", "format", "check", "pricing", "deliver", "excel", "dict", "kb", "settings",
+# kb 2026-10-08 起落到 dict 页（常用功能删了），不再是单独一签
+_MANY_TABS = ("orders", "format", "check", "pricing", "deliver", "excel", "dict", "settings",
               "about", "customers", "meetings")
 
 

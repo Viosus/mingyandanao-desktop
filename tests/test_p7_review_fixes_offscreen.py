@@ -168,7 +168,7 @@ def test_ai_navigation_from_a_half_dock_opened_off_the_ai_page_keeps_the_chat() 
         assert win._dock.current_key() == "chat" and win._dock.mode() == "half"  # noqa: SLF001
         win._chat.navigate_handler("kb", {})                            # noqa: SLF001
         _app.processEvents()
-        assert not win.isMinimized() and win.current_page_key() == "kb"
+        assert not win.isMinimized() and win.current_page_key() == "dict"
         assert win.is_chat_open() and win.chat_mode() == "panel", win.chat_mode()
     finally:
         _close(win)
@@ -199,7 +199,7 @@ def test_jumping_out_of_a_borrowed_page_while_minimized_does_not_misjudge_the_pa
         assert win._dock.current_key() == "check"                       # noqa: SLF001
         win._pages["check"].go("kb", None)                              # noqa: SLF001
         _app.processEvents()
-        assert win.current_page_key() == "kb"
+        assert win.current_page_key() == "dict"
         assert win._dock.current_key() == "check", "核对小窗被收掉了，而核对并不在眼前"  # noqa: SLF001
     finally:
         _close(win)

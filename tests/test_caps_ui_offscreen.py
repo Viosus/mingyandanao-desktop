@@ -53,10 +53,9 @@ def test_dict_page_buttons_follow_caps(temp_db, as_user):
 
     as_user(_who())
     page = DictActivity()
-    for fn in (page.refresh_remarks, page.refresh_dict):
-        fn()
+    page.refresh_dict()
     # 「AI 规矩」「公司知识」两个页签 2026-09-30 起是同一个面板的两个实例（_rules / _pages）
-    off = [getattr(page, n) for n in ("_r_confirm_btn", "_r_delete_btn", "_d_confirm_btn", "_d_delete_btn")]
+    off = [getattr(page, n) for n in ("_d_confirm_btn", "_d_delete_btn")]      # 话术库那两颗 2026-10-08 随页签撤了
     off += [getattr(panel, n) for panel in (page._rules, page._pages)          # noqa: SLF001
             for n in ("confirm_btn", "hide_btn", "delete_btn")]
     off.append(page._pages.import_btn)                                          # noqa: SLF001
@@ -93,26 +92,7 @@ def test_normalize_proposal_shows_as_pending_and_can_be_confirmed(temp_db, as_us
     assert page._d_table.item(0, 4).text() == "生效"     # noqa: SLF001
 
 
-# ---------------------------------------------------------------- 记录库页
-
-def test_kb_page_pending_row_and_confirm(temp_db, as_user):
-    from activity.kb_activity import KbActivity
-
-    as_user(_who())
-    page = KbActivity()
-    page.refresh()
-    assert not page._delete_btn.isEnabled() and not page._confirm_btn.isEnabled()   # noqa: SLF001
-    page._title.setText("玻璃自爆")          # noqa: SLF001
-    page._body.setPlainText("先看是否均质")  # noqa: SLF001
-    page._save()                             # noqa: SLF001
-    assert "待确认的提议" in page._hint.text()   # noqa: SLF001
-    assert page._table.item(0, 4).text() == "待确认"   # noqa: SLF001
-    as_user(_who("kb.review"))
-    page.refresh()
-    assert page._confirm_btn.isEnabled()     # noqa: SLF001
-    page._table.selectRow(0)                 # noqa: SLF001
-    page._confirm_selected()                 # noqa: SLF001
-    assert page._table.item(0, 4).text() == "生效"     # noqa: SLF001
+# 记录库页（常用功能）那一条 2026-10-08 随 kb 页删了。
 
 
 # ---------------------------------------------------------------- 设置页

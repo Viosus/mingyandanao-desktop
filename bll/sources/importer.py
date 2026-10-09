@@ -611,7 +611,7 @@ def adopt_order_for_sheet(conn, ts) -> tuple[int | None, bool]:
 
 
 def _backfill_remarks(conn) -> str:
-    """备注槽位回填 + 话术库播种。出错不许拖垮导入本身——档案已经入库了。"""
+    """备注槽位回填（话术库播种 2026-10-08 随话术库撤了）。出错不许拖垮导入本身——档案已经入库了。"""
     from bll.remarks.backfill import backfill_all
 
     try:
@@ -624,7 +624,7 @@ def _backfill_remarks(conn) -> str:
             conn.rollback()          # 回填写了一半的不留着（任务单那部分早已提交）
         except Exception:  # noqa: BLE001
             pass
-        return "（备注槽位与话术库这一步没跑成。）"
+        return "（备注槽位这一步没跑成。）"
 
 
 def _import_docx(conn, src: Path, doc_kind: str, order_id, source_id, *,

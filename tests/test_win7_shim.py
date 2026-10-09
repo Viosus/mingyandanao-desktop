@@ -210,21 +210,8 @@ def test_menu_exec_with_a_point_is_callable_on_this_binding():
 
 
 # ---------------------------------------------- 2026-09-12 系统排查扫出来的两处
-
-def test_row_handlers_guard_against_stale_row_cache() -> None:
-    """选中信号越界必须挡住——Qt 槽里抛 IndexError 的表现就是「点了没反应」。
-
-    2026-09-12 用户要求排查 Win7 版「点某个功能没反应」，在 PySide2 上逐张表点右键时
-    扫出来的：`dict_activity._show_slots` 与 `kb_activity._on_select` 直接
-    `self._rows[rows[0].row()]`，没有同仓库其它 9 处都有的 `0 <= i < len(...)` 护栏。
-    表格行数与行缓存是分两步换的，选中信号在中间那一刻触发就会越界。
-    """
-    import re
-
-    for rel in ("activity/dict_activity.py", "activity/kb_activity.py"):
-        src = (ROOT / rel).read_text(encoding="utf-8")
-        assert re.search(r"if not 0 <= i < len\(self\._(?:r_)?rows\)", src), \
-            f"{rel} 里取选中行时没有越界护栏"
+# 「取选中行要有越界护栏」那一条锁的两处（dict_activity._show_slots、kb_activity._on_select）
+# 都随页面删了：话术库页签与常用功能（kb 页）2026-10-08 先后删掉。
 
 
 def test_pdf_fallback_says_it_in_chinese_without_leaking_the_exception() -> None:

@@ -1,15 +1,14 @@
-"""对话里维护公司知识与记录库的工具（2026-09-29，知识库维护权限按人按公司分发）。
+"""对话里维护公司知识的工具（2026-09-29，知识库维护权限按人按公司分发）。
 
 由来：用户 2026-09-29「现在用户能不能通过 ai 会话窗口维护知识库？」——在此之前对话里**一个公司知识的工具都没有**，
-AI 只是被动收到装配好的几页；记录库只能 `kb_add`。登记在 `bll/ai/tools.TOOLS`，这里只放处理函数
+AI 只是被动收到装配好的几页。（记录库 / 常用功能那两个 `kb_update` / `kb_confirm` 2026-10-08 随常用功能删了。）登记在 `bll/ai/tools.TOOLS`，这里只放处理函数
 （`tools.py` 已经一千多行，同 `file_tools.py` 的分法）。
 
 口径：
-- 写操作一律 `readonly=False`，过确认卡片；**权限的判据在 bll 那一层**（`bll/knowledge/store`、`bll/store/kb_entries`
-  各自调 `bll/auth/caps.py`），这里不另判一份。工具上的 `requires_cap` 只是让模型在出卡片之前就知道做不了。
-- 提议人人可：`kb_page_propose` 存成待确认、公司共享；`kb_add`（在 tools.py）没有维护权限时自动存成提议。
+- 写操作一律 `readonly=False`，过确认卡片；**权限的判据在 bll 那一层**（`bll/knowledge/store` 调 `bll/auth/caps.py`），这里不另判一份。工具上的 `requires_cap` 只是让模型在出卡片之前就知道做不了。
+- 提议人人可：`kb_page_propose` 存成待确认、公司共享。
 - **AI 不能删**（2026-09-04 用户第 6 条，`tests/test_ai_no_delete.py` 锁着）：公司知识给的是「关掉」
-  （状态改成已关掉，能恢复），记录库只有改和确认；要删回界面上由有权限的人删。
+  （状态改成已关掉，能恢复）；要删回界面上由有权限的人删。
 - 检索只看公司库里的页（知识文件里随程序发的那几页不在这里改，也改不了）。
 - **收件规则不从对话里交、也不从对话里改**（2026-10-04，`model.is_inbox_page`）：它是程序照着判 AI收件箱
   「这一项算不算缺」的结构化句式，第一版不让 AI 起草（评审：AI 起草会漏掉客户，规则一下就放宽到所有单）；
@@ -430,36 +429,3 @@ def kb_page_confirm(conn, args: dict) -> str:
     if why:
         return why
     return store.set_status(conn, ids, "confirmed", updated_by=_who())
-
-
-# ---------------------------------------------------------------- 记录库
-
-def kb_update(conn, args: dict) -> str:
-    """改记录库的一条（只改给到的字段，页面绑定原样保留）。要「维护知识库」。"""
-    from bll.store import kb_entries
-
-    try:
-        entry_id = int(args.get("id"))
-    except (TypeError, ValueError):
-        return "参数缺失：id（整数）"
-    row = conn.execute("SELECT id, kind, title, body, action_json FROM kb_entries WHERE id = ?",
-                       (entry_id,)).fetchone()
-    if row is None:
-        return f"没有编号为 {entry_id} 的条目。"
-    kind = str(args.get("kind") or row["kind"] or "note").strip()
-    if kind not in ("note", "action"):
-        return "kind 只能是 note（知识条目）或 action（常用功能）"
-    title = str(args.get("title") or row["title"] or "").strip()
-    body = str(args.get("body") or row["body"] or "").strip()
-    _ok, said = kb_entries.update(conn, entry_id, kind, title, body, str(row["action_json"] or ""))
-    return said
-
-
-def kb_confirm(conn, args: dict) -> str:
-    """记录库里待确认的提议 → 生效。要「审核确认」。"""
-    from bll.store import kb_entries
-
-    ids = _ids(args)
-    if not ids:
-        return "参数缺失：ids（整数列表）"
-    return kb_entries.confirm(conn, ids)

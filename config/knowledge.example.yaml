@@ -90,3 +90,17 @@ memory:
   # 跟着客户走的（只在这一单认出了需方时才给记，记在那家客户名下）。
   # 需方、合同号、日期、加工要求、钱这些每一单自己的事，写进来也不收
   customer_keys: [customer_address, customer_rep, customer_bank, customer_bank_account, customer_tel]
+
+# 「使用画像」（2026-10-08，bll/knowledge/profile.py）：程序在后台按本机使用记录（<data_root>/使用记录.log，
+# 只记做了哪类事、不记内容）总结这个人的工作与习惯，直接存成他自己的一条用户记忆（只用在对话）。
+# 代码层有同样一份缺省（升级上来的机器上这份文件没有这一段）。
+profile:
+  enabled: true
+  min_hours: 24           # 两次总结至少隔多少小时
+  min_new_events: 30      # 这期间至少新攒多少条使用记录才总结
+  retry_hours: 6          # 没成（模型连不上等）隔多少小时再试
+  check_every_min: 60     # 多久看一眼该不该总结（只读本机一个小文件）
+  window_days: 30         # 统计最近多少天
+  max_chars: 300          # 画像正文最多多少字
+  max_habits: 5
+  model: ""               # 留空 = ai_routing.yaml 的 fast_model；再空 = llm.yaml 的 text 段

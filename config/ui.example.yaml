@@ -73,7 +73,7 @@ chat:
 home:
   # 「你还可以」那一排卡，按这里的顺序摆，最多五张；认不得的 key 跳过，
   # 要去的那一页还没落地的卡不显示。加第五张：代码里登记一条，再把 key 写到这里
-  quick_actions: [export_contract, drawing_extract, add_customer, add_kb]
+  quick_actions: [export_contract, drawing_extract, add_customer, new_order_folder]
   # 首页中间那一列最宽多少像素（按字号缩放）。写坏了退回 1120，越界夹到 600–4000
   column_max_width: 1120
   # 会话框最多长到几行再出滚动条。写坏了退回 6，越界夹到 2–20

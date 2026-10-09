@@ -72,6 +72,17 @@
 - 一打开先把本机快照刷成库里现在的样子（转格式只读快照）；连不上公司库就摆本机快照里的规则，只能看（`offline`）；
 - 存完这一条要是不归这一条转换用了（「适用」「版式」改走了），照实说一句它不在列表里了。
 `scope` 不给时（知识库那两个页签）每一处都跟原来一样。
+
+规则不让人填的四格（2026-10-08 用户：「转换规则里不要让用户自己填写阶段和级别，ai自行判断，客户和命中词这两栏也砍掉
+不要让用户填写，特别是客户这一栏，直接在规则里全局弃用。此外，用户需要能单门看到属于『我自己』的规则，这些规则不用审核
+能直接用」）——只对 `rules=True`（AI 规矩页签与格式页小窗），公司知识页签照旧四格都在：
+- 编辑区不摆「阶段」「级别」「客户」「命中词」，表里不摆「客户」那一列（「阶段」「级别」两列照摆，是 AI 定下来的数据）；
+- **阶段与级别存之前问一次模型**（`bll/knowledge/rule_keys`，后台线程 `_JudgeWorker`）：新的一条一定问；改已有的一条只在
+  标题、正文、适用、版式变了时问，没变就照原来的值。模型没配、没问成、回的不在词表里都退回原值（新的一条是全阶段 · 应当）
+  并说出来，不拦存。阶段只对「适用」是对话的规则有意义，别的一律全阶段（代码层，`rule_keys.decide`）。收件规则不问。
+- 客户与命中词规则里一律空着（`model.normalize`），装配也不看（`assemble._customer_hit`）；
+- 「全部归属 / 公司共享 / 我自己」筛子（`owner_filter`），选「我自己」时新增一条缺省归我自己；**我自己的规则存了就生效**，
+  不等审核（`store.own_rule`）。
 同日复核修掉的四处（`tests/test_format_rules_window.py` 末几条锁着）：
 - 这一次带不带由 `sources.merge` 算（装配合页就是它），不在这里仿一份；状态 / 关键词只筛显示、不筛合页；
 - 选中一条、一格没改就点保存：不另存（原先会给随程序发的那一条另存一份冻结的副本，审核人那里还当场确认、永久盖住它）；
@@ -95,6 +106,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -225,6 +237,30 @@ class _ConflictWorker(QThread):
         self.done.emit(report, self._key)
 
 
+class _JudgeWorker(QThread):
+    """存一条规则之前让 AI 定阶段与级别（`bll/knowledge/rule_keys.judge`，会打网）。线程里不碰控件。"""
+
+    done = Signal(object, object)       # (要存的 Page, rule_keys.Judged)
+
+    def __init__(self, page, fallback, parent=None) -> None:
+        super().__init__(parent)
+        self._page, self._fallback = page, fallback
+
+    def run(self) -> None:  # noqa: D102
+        from bll.knowledge import rule_keys
+
+        try:
+            got = rule_keys.judge(self._page.title, self._page.body, feature=self._page.feature,
+                                  layout=self._page.layout, fallback=self._fallback,
+                                  should_stop=self.isInterruptionRequested)
+        except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
+            import sys
+
+            print(f"[rule-keys] 判阶段级别出错: {exc!r}", file=sys.stderr, flush=True)
+            got = rule_keys.Judged(stage=self._fallback[0], priority=self._fallback[1], note="没问成模型")
+        self.done.emit(self._page, got)
+
+
 class PagesPanel(QWidget):
     """一个页签：列表 + 筛选 + 动作 + 编辑区。`rules` 决定列的是 AI 规则还是公司知识。"""
 
@@ -303,6 +339,12 @@ class PagesPanel(QWidget):
             if key != "any" and (self.rules or key != INBOX_FEATURE):
                 self.feature_filter.addItem(zh, key)
         self.feature_filter.currentIndexChanged.connect(lambda _i: self.refresh())
+        # 按归属筛（2026-10-08 用户「用户需要能单门看到属于『我自己』的规则」）：只在「AI 规矩」页签与小窗
+        self.owner_filter = _narrow_combo()
+        for zh, key in (("全部归属", ""), ("公司共享", "shared"), ("我自己", "mine")):
+            self.owner_filter.addItem(zh, key)
+        self.owner_filter.currentIndexChanged.connect(lambda _i: self._on_owner_filter())
+        self.owner_filter.setVisible(self.rules)
         new = QPushButton("新增一条" if self.rules else "新增一页")
         set_btn_role(new, "ghost")
         new.clicked.connect(self.new_page)
@@ -355,12 +397,21 @@ class PagesPanel(QWidget):
         self.conflict_note.setProperty("class", "infoText")
         self.conflict_note.setWordWrap(True)
         self.conflict_note.setVisible(False)
-        v.addWidget(self.conflict_note)
+        # 归属筛子与「AI 查冲突」那一行摆一排：塞进上面两排任何一排，这一页最小宽度都会顶过工作区下限 600
+        note_row = QHBoxLayout()
+        if self.rules:
+            # 不跟着撑满：「AI 查冲突」那一行没字（藏着）时，下拉会把整排占了
+            self.owner_filter.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            note_row.addWidget(self.owner_filter)
+        note_row.addWidget(self.conflict_note, 1)
+        if self.rules:
+            note_row.addStretch()
+        v.addLayout(note_row)
 
         # 「提议人」= 谁交的 / 谁最后改的（2026-09-30：审核的人要分得清哪条是谁写的）；
         # 「冲突」= AI 按意思查出来的（只在「AI 规矩」页签）
         heads = (["哪一组"] if self.scope is not None else []) + \
-            ["编号", "适用", "版式", "阶段", "客户"] + ([] if self.rules else ["类型"]) + \
+            ["编号", "适用", "版式", "阶段"] + ([] if self.rules else ["客户", "类型"]) + \
             ["级别", "状态"] + (["冲突"] if self.rules else []) + ["来源", "提议人", "标题"]
         self.table = QTableWidget(0, len(heads))
         self.table.setHorizontalHeaderLabels(heads)
@@ -410,23 +461,33 @@ class PagesPanel(QWidget):
         self.priority.setCurrentIndex(1)
         self.owner = _narrow_combo()
         self.owner.addItem("公司共享", "")
-        second = (("级别", self.priority), ("归属", self.owner)) if self.rules else \
-            (("类型", self.kind), ("级别", self.priority), ("归属", self.owner))
-        for group in ((("适用", self.feature), ("版式", self.layout_combo), ("阶段", self.stage)), second):
+        # 规则（2026-10-08）：阶段与级别 AI 定（`rule_keys`），客户与命中词弃用——这四格不摆，控件留着装着值
+        # （改已有的一条时没让 AI 重判就照原值存）
+        if self.rules:
+            groups = ((("适用", self.feature), ("版式", self.layout_combo), ("归属", self.owner)),)
+        else:
+            groups = ((("适用", self.feature), ("版式", self.layout_combo), ("阶段", self.stage)),
+                      (("类型", self.kind), ("级别", self.priority), ("归属", self.owner)))
+        for group in groups:
             row2 = QHBoxLayout()
             for lab, combo in group:
                 row2.addWidget(QLabel(lab))
                 row2.addWidget(combo)
             row2.addStretch()
             e.addLayout(row2)
-        row3 = QHBoxLayout()
-        row3.addWidget(QLabel("客户"))
         self.customer = QLineEdit()
-        row3.addWidget(self.customer, 1)
-        row3.addWidget(QLabel("命中词"))
         self.terms = QLineEdit()
-        row3.addWidget(self.terms, 1)
-        e.addLayout(row3)
+        if not self.rules:
+            row3 = QHBoxLayout()
+            row3.addWidget(QLabel("客户"))
+            row3.addWidget(self.customer, 1)
+            row3.addWidget(QLabel("命中词"))
+            row3.addWidget(self.terms, 1)
+            e.addLayout(row3)
+        else:
+            for w in (self.stage, self.priority, self.customer, self.terms):
+                w.setParent(edit)
+                w.setVisible(False)
         self.body = QPlainTextEdit()
         bare_placeholder(self.body, "正文")
         self.body.setTabChangesFocus(True)
@@ -669,6 +730,7 @@ class PagesPanel(QWidget):
             self.offline = conn is None
             self.sync_caps()
             rows = self._scope_rows(file_rows, db_rows, status=status, keyword=keyword)
+        rows = self._owner_rows(rows, owner)
         self.rows = rows
         self.table.setRowCount(len(rows))
         for i, p in enumerate(rows):
@@ -676,16 +738,16 @@ class PagesPanel(QWidget):
             inbox = is_inbox_rule(p)
             values = [p.db_id if p.db_id is not None else "",
                       FEATURE_ZH.get(p.feature, p.feature), LAYOUT_ZH.get(p.layout, p.layout),
-                      STAGE_ZH.get(p.stage, p.stage), self._inbox_customers(p) if inbox else p.customer]
+                      STAGE_ZH.get(p.stage, p.stage)]
             if not self.rules:
-                values.append(KIND_ZH.get(p.kind, p.kind))
+                values += [p.customer, KIND_ZH.get(p.kind, p.kind)]
             values += ["" if inbox else (priority_zh(p) or str(p.priority)), STATUS_ZH.get(p.status, p.status)]
             if self.rules:
                 values.append(self._conflict_cell(p))
             values += [SOURCE_ZH.get(p.source, p.source),
                        p.updated_by if p.db_id is not None else "", p.title]
             if self.scope is not None:
-                values.insert(0, self._group_said(self.lines[i]))
+                values.insert(0, self._group_said(self.lines[i]) if i < len(self.lines) else "")
             for c, value in enumerate(values):
                 self.table.setItem(i, c, QTableWidgetItem(str(value)))
         self.table.resizeColumnsToContents()
@@ -704,6 +766,28 @@ class PagesPanel(QWidget):
             said.append(_pages_empty_fact(keyword, STATUS_ZH.get(status, status), rules=self.rules))
         self.state_said = _say_state(self.hint, " ".join(said), self.state_said)
         self.refreshed.emit()
+
+    def _owner_rows(self, rows: list, owner: str) -> list:
+        """按「归属」那个筛子筛（只在规则那边有）：公司共享 = 归属空着；我自己 = 归属是现在登录的这个人。
+        小窗那份 `lines` 跟着一起筛（它与 `rows` 一一对应）。"""
+        want = str(self.owner_filter.currentData() or "") if self.rules else ""
+        if not want:
+            return rows
+        keep = [i for i, p in enumerate(rows)
+                if (not p.owner if want == "shared" else bool(owner) and p.owner == owner)]
+        if self.scope is not None and len(self.lines) == len(rows):
+            self.lines = [self.lines[i] for i in keep]
+        return [rows[i] for i in keep]
+
+    def _on_owner_filter(self) -> None:
+        """换了归属筛子：重列；编辑区是新的一条时，归属跟着筛子（选「我自己」就缺省归我自己）。"""
+        self.refresh()
+        if not self.edit_id:
+            self._default_owner()
+
+    def _default_owner(self) -> None:
+        mine = str(self.owner_filter.currentData() or "") == "mine" and self.rules
+        _pick(self.owner, owner_name() if mine and owner_name() else "")
 
     # ---------------------------------------------------------------- 格式页「转换规则」小窗（2026-10-05）
 
@@ -786,7 +870,7 @@ class PagesPanel(QWidget):
         """小窗里有「审核确认」的人存一条就当场确认（2026-10-05 用户拍板）：存还是那一条路（一律待确认），
         存成了交给 `store.confirm_now`——版本那道闸、收件规则那道闸照拦，拦下来就留在待确认、把那一句接上。
         没有这项权限的不确认，存的那一句本来就写着「待确认」。知识库那一页不走这里。"""
-        if self.scope is None or not self._can_review():
+        if self.scope is None or not self._can_review() or page.status == "confirmed":
             return said
         from bll.knowledge import store
 
@@ -855,18 +939,6 @@ class PagesPanel(QWidget):
 
             self._lex = policy.lexicon()
         return self._lex
-
-    def _inbox_customers(self, page) -> str:
-        """表格里收件规则那一行的「客户」：正文「客户：」那一行解析出来的（所有客户 / 几个名字）；正文读不出就空着。"""
-        try:
-            from bll.inbox import policy
-
-            rule, _bad = policy.parse_body(page.body, lex=self._inbox_lexicon())
-        except Exception:  # noqa: BLE001 - 解析出错只是这一格空着
-            return ""
-        if rule is None:
-            return ""
-        return "、".join(rule.customers) or policy.ALL_CUSTOMERS
 
     def _editor_inbox(self) -> bool:
         """编辑区现在的「适用」是不是收件核对。"""
@@ -1263,6 +1335,7 @@ class PagesPanel(QWidget):
             combo.setCurrentIndex(0)
         self.priority.setCurrentIndex(1)
         self._scope_defaults()
+        self._default_owner()
         self.editing.setText(self._new_label())
         self._sync_inbox_option()                   # 刚才那一条若是收件规则、开关又关着：这一项收回去
         self._sync_readout()
@@ -1295,8 +1368,8 @@ class PagesPanel(QWidget):
                     kind=RULE_KIND if self.rules else str(self.kind.currentData() or "doc"),
                     priority=int(self.priority.currentData() or 2),
                     owner=str(self.owner.currentData() or ""),
-                    customer=self.customer.text().strip(),
-                    match_terms=split_terms(self.terms.text()),
+                    customer="" if self.rules else self.customer.text().strip(),
+                    match_terms=() if self.rules else split_terms(self.terms.text()),
                     status="pending", source="db",
                     doc_kind=row.doc_kind if row is not None else "",
                     source_ref=row.source_ref if row is not None else "",
@@ -1327,9 +1400,6 @@ class PagesPanel(QWidget):
         return "" if ok else said
 
     def save(self) -> None:
-        from bll.knowledge import store
-        from bll.knowledge.lint import lint_pages, say
-
         page = self.page_from_editor()
         if self.scope is not None and self.edit_id and self._shown_key is not None \
                 and self._editor_key() == self._shown_key:
@@ -1337,6 +1407,68 @@ class PagesPanel(QWidget):
             # 随程序发的那一条就此被一份冻结的副本永久盖住，以后发版改了它的正文这家厂也拿不到，而且没有一句话说过
             self.hint.setText(f"「{page.title}」没有改动，没有存。")
             return
+        if self._judging():
+            self.hint.setText("上一条还在让 AI 定阶段和级别。")
+            return
+        fallback, ask = self._judge_plan(page)
+        if not ask:
+            self._store_page(page)
+            return
+        from bll.knowledge import rule_keys
+
+        ready, _why = rule_keys.model_ready()
+        if not ready or not self._judge_threads:
+            # 模型没配齐（或测试不起线程）：当场按词表收，退回原值 / 缺省并说为什么
+            got = rule_keys.judge(page.title, page.body, feature=page.feature, layout=page.layout,
+                                  fallback=fallback)
+            self._apply_judged(page, got)
+            return
+        self.save_btn.setEnabled(False)
+        self.hint.setText("正在让 AI 定阶段和级别……")
+        worker = _JudgeWorker(page, fallback, parent=self)
+        worker.done.connect(self._apply_judged)
+        worker.finished.connect(lambda w=worker: self._forget_worker(w))
+        worker.finished.connect(lambda: self.save_btn.setEnabled(True))
+        self._conflict_workers.append(worker)
+        worker.start()
+
+    #: 测试里置 False：判阶段级别不起线程，当场跑（conftest 把模型钉成 mock，`rule_keys` 不会打网）
+    _judge_threads = True
+
+    def _judging(self) -> bool:
+        return any(isinstance(w, _JudgeWorker) and w.isRunning() for w in self._conflict_workers)
+
+    def _judge_plan(self, page) -> tuple[tuple[str, int], bool]:
+        """((退回用的阶段, 级别), 要不要问 AI)。只有规则问；收件规则不问（它的阶段级别固定）；
+        改已有的一条只在标题、正文、适用、版式变了时问——没变照原值（`show_selected` 摆进隐藏那两格的就是原值）。"""
+        from bll.knowledge.model import is_inbox_rule
+
+        fallback = (str(page.stage or "global"), int(page.priority or 2))
+        if not self.rules or is_inbox_rule(page):
+            return fallback, False
+        row = self._edit_row if self.edit_id else None
+        if row is None:
+            return ("global", 2), True
+        changed = (row.title.strip(), row.body.strip(), row.feature, row.layout) != \
+            (page.title.strip(), page.body.strip(), page.feature, page.layout)
+        return fallback, changed
+
+    def _apply_judged(self, page, got) -> None:
+        """AI 定下来的阶段与级别写进这一页，接着存。线程里回来的也走这里。"""
+        if self._closing:
+            return
+        from bll.knowledge import rule_keys
+
+        page.stage, page.priority = got.stage, int(got.priority)
+        _pick(self.stage, page.stage)
+        _pick(self.priority, page.priority)
+        self._store_page(page, rule_keys.said(got))
+
+    def _store_page(self, page, judged: str = "") -> None:
+        """真正写库那一段（原先的 `save` 后半）。`judged` 是「AI 定的阶段级别」那一句，接在结果后面。"""
+        from bll.knowledge import store
+        from bll.knowledge.lint import lint_pages, say
+
         conn = self._host._open_db(self.hint)                     # noqa: SLF001
         if conn is None:
             return
@@ -1365,6 +1497,8 @@ class PagesPanel(QWidget):
             conn.close()
         if ok:
             said += say(lint_pages([page]))
+            if judged:
+                said += " " + judged
             if unknown:
                 # 评审第 4 条：按客户写的规则只认精确相等的名字，写了一个库里认不出的名字，这条规则就一单都套不上
                 said += f" 规则里的客户「{'、'.join(unknown)}」在客户资料和订单里都找不到。"

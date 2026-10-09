@@ -76,6 +76,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QColor,
+    QDrag,
     QFont,
     QFontMetrics,
     QPainter,
@@ -247,7 +248,10 @@ class CardListModel(QAbstractListModel):
             return Qt.ItemFlag.NoItemFlags
         if not item.is_card:
             return Qt.ItemFlag.ItemIsEnabled          # 组头：看得见、选不中
-        return Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+        # ItemIsDragEnabled：只有网格自己 `set_drag_source` 开了往外拖才用得上（文件卡片，2026-10-07）；
+        # 文件夹网格不开，这一格对它没有任何作用
+        return (Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+                | Qt.ItemFlag.ItemIsDragEnabled)
 
     # ---- 自己的接口 ----
 
@@ -834,7 +838,9 @@ class CardGridView(QListView):
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.setMouseTracking(True)
         self.viewport().setAttribute(Qt.WidgetAttribute.WA_Hover, True)
-        # 不往外拖：云端的文件拖出去要先同步下载，拖的那一下界面会卡住
+        # 缺省不往外拖：云端的文件拖出去要先同步下载，拖的那一下界面会卡住。
+        # 文件卡片由页面 `set_drag_source` 开：拖的是库里那几行的编号（`library_mime`），不是本机路径
+        self._drag_provider = None
         self.setDragEnabled(False)
         # 收拖放：拖进来的文件由所在页面的事件过滤器处理（导进哪一单）
         self.setAcceptDrops(True)
@@ -1211,6 +1217,34 @@ class CardGridView(QListView):
         else:
             pos = self.viewport().rect().center()
         self.customContextMenuRequested.emit(pos)
+
+    # ---- 往外拖（2026-10-07 用户「文件列表没法把文件直接拖出到任何界面」）----
+
+    def set_drag_source(self, provider) -> None:
+        """开往外拖：`provider(选中的 CardItem 列表) -> QMimeData | None`；给 None 关掉。
+
+        mime 由页面造（网格不知道卡片背后是什么），返回 None 就不起拖。"""
+        self._drag_provider = provider
+        self.setDragEnabled(provider is not None)
+
+    def startDrag(self, actions) -> None:  # noqa: N802 - Qt 命名
+        """按住选中的卡片拖出去。不调 `super()`：缺省实现递的是模型自己的 mime，谁都不认。"""
+        provider = getattr(self, "_drag_provider", None)
+        items = self.selected_items() if provider is not None else []
+        mime = provider(items) if items else None
+        if mime is None:
+            return
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        index = self.currentIndex()
+        if index.isValid() and self._is_card_row(index.row()):
+            rect = self.visualRect(index)
+            if not rect.isEmpty():
+                try:
+                    drag.setPixmap(self.viewport().grab(rect))
+                except (AttributeError, RuntimeError):
+                    pass
+        drag.exec(Qt.DropAction.CopyAction, Qt.DropAction.CopyAction)
 
     # ---- 鼠标 ----
 

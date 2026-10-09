@@ -763,12 +763,13 @@ def test_the_merged_button_jumps_to_the_format_page_with_this_order(monkeypatch,
     page.navigate.connect(lambda p, q: jumps.append((p, q)))
 
     said = page.export_doc_via_format()
-    assert jumps == [("format", {"focus": "pick_order_file"})]
+    # 2026-10-07：到了整理页缺省就是「转 Excel · 加工承揽合同」
+    assert jumps == [("format", {"focus": "pick_order_file", "target": "xlsx", "option": "contract"})]
     assert no in said and "整理页" in said                  # 2026-09-24 改版：格式页改叫整理页
     # 顶栏那颗键连的就是它
     btn = next(b for b in page.findChildren(QPushButton) if b.text() == "导出订单/合同")
     btn.click()
-    assert jumps[-1] == ("format", {"focus": "pick_order_file"})
+    assert jumps[-1] == ("format", {"focus": "pick_order_file", "target": "xlsx", "option": "contract"})
 
 
 def test_the_merged_button_does_not_mint_a_number_just_to_list_files(monkeypatch, tmp_path):

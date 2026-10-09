@@ -372,6 +372,24 @@ class _EnterTable(QTableWidget):
             return
         super().keyPressEvent(event)
 
+    def set_drag_source(self, provider) -> None:
+        """开往外拖（文件表，2026-10-07）：`provider(选中的行号列表) -> QMimeData | None`，同卡片网格那一份。"""
+        self._drag_provider = provider
+        # 只开拖、不设 DragOnly：那会顺手关掉 acceptDrops，拖文件到这张表上导入就落空了
+        self.setDragEnabled(provider is not None)
+
+    def startDrag(self, actions) -> None:  # noqa: N802 - Qt 命名
+        provider = getattr(self, "_drag_provider", None)
+        rows = sorted({i.row() for i in self.selectedIndexes()}) if provider is not None else []
+        mime = provider(rows) if rows else None
+        if mime is None:
+            return
+        from PySide6.QtGui import QDrag
+
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        drag.exec(Qt.DropAction.CopyAction, Qt.DropAction.CopyAction)
+
 
 class OrdersActivity(PageDragFeedback, PageActivity):
     page_key = "orders"
@@ -1033,8 +1051,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._file_grid, kind="file", label="文件",
             on_delete=lambda rows: self._delete_files([r["id"] for r in rows]),
             on_result=self._hint_later, on_open=self._preview_target,
-            extra=lambda menu, rows: menu.addAction("改单据类型…", lambda: self._change_doc_kind(rows)))
+            extra=self._files_menu_extra)
         self._file_grid_menu.ask_ai.connect(self.ask_ai)
+        # 按住选中的文件卡片拖出去 = 把库里这几份交给整理 / 核对 / 明言AI（2026-10-07，见 `_library_mime_of`）
+        self._file_grid.set_drag_source(
+            lambda items: self._library_mime_of([it.row for it in items if isinstance(it.row, dict)]))
         self._files_stack.addWidget(self._file_grid)
 
         self._files_table = _EnterTable(0, len(_FILE_COLUMNS))
@@ -1050,8 +1071,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             row_getter=lambda i: self._files[i] if 0 <= i < len(self._files) else None,
             on_delete=lambda rows: self._delete_files([r["id"] for r in rows]),
             on_result=self._hint_later, on_open=self._preview_target,
-            extra=lambda menu, rows: menu.addAction("改单据类型…", lambda: self._change_doc_kind(rows)))
+            extra=self._files_menu_extra)
         self._files_menu.ask_ai.connect(self.ask_ai)
+        self._files_table.set_drag_source(
+            lambda rows: self._library_mime_of([f for f in (self._file_at(r) for r in rows) if f]))
         self._files_table.itemDoubleClicked.connect(
             lambda item: self._preview_file(self._file_at(item.row())))
         self._files_table.open_row.connect(lambda r: self._preview_file(self._file_at(r)))  # 回车同双击
@@ -2812,6 +2835,14 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                              delivery_date=dd_edit.text())
         return self.current_order_id() is not None
 
+    def new_folder_dialog(self) -> str:
+        """新建订单文件夹：弹「新建合同号」那一扇，建成了就进这个新文件夹（首页「新建订单文件夹」，2026-10-08）。
+        取消、没建成照那一扇写在提示条上的那句说。"""
+        if not self._new_order_dialog():
+            return self._hint.text()
+        oid = self.current_order_id()
+        return self.enter_folder(oid) if oid is not None else self._hint.text()
+
     def create_order_no(self, *, customer: str = "", contract_no: str = "",
                         project_name: str = "", order_date: str = "",
                         delivery_date: str = "") -> str:
@@ -4339,7 +4370,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         # **不带 order_id**：格式页认的是壳层 `order_context()`，而它正是照
         # `current_order_id()` 算的（点进去的文件夹，或检索栏锁着的那一单）——同一件事已经说过一遍了。
         # 多传一个没人读的参数，就是本仓记的那种「旋钮转了没反应」。
-        self.go("format", {"focus": "pick_order_file"})
+        # 到了整理页缺省就是「转 Excel · 加工承揽合同」（2026-10-07 用户：「如果直接从云文件夹里点击导出合同/订单，
+        # 也是默认转加工揽承合同」）——原先落在「不指定」上，人还得自己再挑一次版式
+        self.go("format", {"focus": "pick_order_file", "target": "xlsx", "option": "contract"})
         return said
 
     def export_contract(self) -> str:
@@ -4366,6 +4399,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         返回中文结果。
         """
         what = "订单" if form_key == "order" else "合同"
+        # 本机使用记录（2026-10-08，`bll/use_log.py`；后台画像读它）：只记出哪种单据
+        from bll import use_log
+
+        use_log.record("export", doc=f"按库里这一单出{what}")
         oid = self.current_order_id() if oid is None else _as_id(oid)
         if oid is None:
             # 2026-09-06 用户拍板：**单号在 ERP 录入前本来就是空的**（JX 号要等客户确认、
@@ -4519,6 +4556,56 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     def _file_at(self, index: int) -> dict | None:
         return self._files[index] if 0 <= index < len(self._files) else None
+
+    # ---- 把库里的文件交给整理 / 核对（2026-10-07 用户：「资源页里面虽然有文件列表界面，但是没法把文件
+    # 直接拖出到任何界面，也需要在右键的列表里有把文件放进核对/整理功能的办法」）----
+    #
+    # 交出去的是**库里那几行的编号 + 名字**（`ui/widgets/library_mime`），不是本机路径：真库里绝大多数文件
+    # 本机没有实体，由收的那一页按编号在后台取回（`blobs.materialize`，云端为真那一条），这里一个字节都不下载。
+
+    @staticmethod
+    def _library_rows(rows) -> list[dict]:
+        """文件行 → [{id, name}]。名字的取法只此一份（`bll/ai/tools.name_of`），没有编号的行不带。"""
+        from bll.ai.tools import name_of
+        from ui.widgets.library_mime import library_rows_of
+
+        return library_rows_of([{"id": r.get("id"), "name": name_of(r) or str(r.get("name") or "")}
+                                for r in rows or () if isinstance(r, dict)])
+
+    def _library_mime_of(self, rows):
+        from ui.widgets.library_mime import make_library_mime
+
+        return make_library_mime(self._library_rows(rows))
+
+    def _files_menu_extra(self, menu, rows: list[dict]) -> None:
+        """文件右键（卡片与「详细信息」两种视图同一份）：改单据类型，外加放进整理 / 两个核对框。"""
+        menu.addAction("改单据类型…", lambda: self._change_doc_kind(rows))
+        menu.addSeparator()
+        usable = bool(self._library_rows(rows))
+
+        def sender(page: str, box: int | None):
+            return lambda: self.send_files_to(page, rows, box=box)
+
+        for text, page, box in (("放进整理", "format", None),
+                                ("放进核对框 1", "check", 1),
+                                ("放进核对框 2", "check", 2)):
+            act = menu.addAction(text, sender(page, box))
+            act.setEnabled(usable)          # 没有库里编号的行交不出去：灰着（铁律 12 不说为什么）
+
+    def send_files_to(self, page: str, rows, *, box: int | None = None) -> str:
+        """把这几份文件交给整理页（`page="format"`）或核对页的第 `box` 个框（`page="check"`）。
+        跳过去，由那一页按编号取回、放进框。返回中文一句话。"""
+        picked = self._library_rows(rows)
+        what = "整理" if page == "format" else f"核对框 {box or 1}"
+        if not picked:
+            said = f"选中的文件没有库里的编号，没有放进{what}。"
+            self._hint.setText(said)
+            return said
+        params: dict = {"files": picked}
+        if page == "check":
+            params["box"] = int(box or 1)
+        self.go(page, params)
+        return f"已把 {len(picked)} 份文件交给{what}。"
 
     def _selected_file(self) -> dict | None:
         """选中的那一份（按现在摆的那种视图；卡片上认当前那张，没有就认选中的第一张）。"""
@@ -4851,7 +4938,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
         focus 认得的词（旧的一个都没丢，AI 契约）：orders / files / drawings / folder /
         overview / summary / log / changes / chat / messages / import / export / customer /
-        scope / filter。
+        scope / filter / new_folder（2026-10-08 首页「新建订单文件夹」：弹新建那一扇，建好进那个文件夹）。
         """
         params = params or {}
         said: list[str] = []
@@ -4934,6 +5021,16 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 said.append(f"{what}没有导出")
             else:
                 said.append(self._export_doc("contract" if what == "合同" else "order"))
+        elif focus == "new_folder":
+            # 首页「新建订单文件夹」（2026-10-08）：排到事件循环下一轮再弹新建那一扇——apply_params 还在壳层切页
+            # 那一串调用里，当场 exec 会把导航卡在半路（同整理页端出挑文件的窗那一条）
+            if self._exec_dialogs:
+                from PySide6.QtCore import QTimer
+
+                QTimer.singleShot(0, self.new_folder_dialog)
+                said.append("正在新建订单文件夹")
+            else:
+                said.append("没有新建订单文件夹：离屏模式不弹对话框")
         elif focus == "customer":
             said.append(self.customer_profile_dialog())
         elif focus == "scope":

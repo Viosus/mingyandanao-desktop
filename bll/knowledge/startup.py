@@ -1,4 +1,5 @@
-"""启动时在后台做的一件事（2026-09-30）：刷一次规则与知识的本机快照。
+"""启动时在后台做的事（2026-09-30）：刷一次规则与知识的本机快照；2026-10-08 起先把记录库里老的「罕见情况」
+挪进公司知识的案例（`kb_entries.move_notes_to_knowledge`，幂等）。
 
 为什么要在启动时刷快照：转格式与核对那两条路**只读本机快照、不连库**（转一份文书不走 RDS 往返，
 09-20 口径）。原先快照只在「对话 / 识图读库成功且快照超过 10 分钟」和「知识库页保存 / 确认」时刷新，
@@ -31,6 +32,15 @@ def warm() -> None:
     except Exception as exc:  # noqa: BLE001 - 连不上库就算了，装配那一层会照实说
         print(f"[knowledge] 启动时没连上库，规则与知识的快照这一次没刷：{exc}", file=sys.stderr, flush=True)
         return
+    try:
+        # 记录库改成「常用功能」（2026-10-08）：老的「罕见情况」挪进公司知识的案例，幂等，挪不成下次再试
+        from bll.store.kb_entries import move_notes_to_knowledge
+
+        moved, why = move_notes_to_knowledge(conn)
+        if why:
+            print(f"[knowledge] 罕见情况挪进公司知识没成（挪了 {moved} 条）：{why}", file=sys.stderr, flush=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[knowledge] 罕见情况挪进公司知识出错：{exc!r}", file=sys.stderr, flush=True)
     try:
         from bll.knowledge.sources import current_owner_name, refresh_snapshot
 

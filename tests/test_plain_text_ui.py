@@ -60,7 +60,6 @@ _PAGE_CLASSES = (
     ("activity.pricing_activity", "PricingActivity"),
     ("activity.deliver_activity", "DeliverActivity"),
     ("activity.dict_activity", "DictActivity"),
-    ("activity.kb_activity", "KbActivity"),
     ("activity.settings_activity", "SettingsActivity"),
     ("activity.about_activity", "AboutActivity"),
     # 客户与会话记录 2026-09-25 P8a（conftest 断网：建起来显示的是屏蔽原因那一态）

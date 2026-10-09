@@ -205,14 +205,15 @@ def test_flipping_the_feature_to_inbox_and_back_keeps_the_scope(page, inbox_swit
                 panel.terms.text())
 
     before = scope()
-    assert before == ("contract", 3, "某某门窗", "精磨、四边")
+    # 2026-10-08 规则弃用客户与命中词：存进来时就清掉了，只剩版式与级别要照原样摆回去
+    assert before == ("contract", 3, "", "")
     _pick(panel.feature, "inbox")
     assert scope() == ("any", 2, "", ""), "收件核对时那几格摆缺省"
     _pick(panel.feature, "format")
     assert scope() == before, "换回来照原样摆回去"
     panel.save()
     row = _row(rid)
-    assert (row.layout, row.priority, row.customer, row.match_terms) == ("contract", 3, "某某门窗", ("精磨", "四边"))
+    assert (row.layout, row.priority, row.customer, row.match_terms) == ("contract", 3, "", ())
 
 
 # ======================================================================= 老客户端留下的 S-2：右键与关掉

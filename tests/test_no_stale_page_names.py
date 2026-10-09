@@ -75,8 +75,6 @@ _RETIRED_RE = {name: re.compile(pat) for name, pat in _RETIRED.items()}
 #: 写法并存，而且「改名就是改名」那条自证要求存储相关的改动是 0 行。界面上看到它们的地方
 #: （话术库的「来源」列、更改记录的备注列）显示的是那一行当初是怎么来的——是历史，不是指路。
 _ALLOW: dict[tuple[str, str], str] = {
-    ("activity/dict_activity.py", "词典页"):
-        "话术库手工新增一条时写进 remark_templates.source_ref 的来历标记「词典页手工新增」（库里的数据）",
     ("bll/formats/to_order.py", "格式页"):
         "存为本单料单时写进 change_log.note 的「格式页识别核对后存为料单」（库里的历史记录）",
 }

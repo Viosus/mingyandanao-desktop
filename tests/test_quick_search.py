@@ -1,8 +1,8 @@
-"""快速跳转（Ctrl+K）：查询层 bll/search/quick.py 与常用功能 bll/store/kb_actions.py。
+"""快速跳转（Ctrl+K）：查询层 bll/search/quick.py。
 
-它接替退休的索引栏：索引树的「客户 → 合同 / 任务单」、它的搜索框、「常用功能」按钮，功能都在这里。
-所以原先锁索引栏的那几条意图搬到这里锁：从库里长出来、点了带对参数跳、绑了页面的常用功能跳过去、
-没绑页面的交给 AI、查不出来的一组说「列不出」不说「没有」。
+它接替退休的索引栏：索引树的「客户 → 合同 / 任务单」与它的搜索框，功能都在这里。
+所以原先锁索引栏的那几条意图搬到这里锁：从库里长出来、点了带对参数跳、查不出来的一组说「列不出」不说「没有」。
+原先还有「知识库」「常用功能」两组（记录库条目），2026-10-08 常用功能整个删了，这两组跟着没了。
 """
 
 from __future__ import annotations
@@ -19,7 +19,6 @@ if str(ROOT) not in sys.path:
 
 from bll.search.quick import Hit, match_pages, search_local  # noqa: E402
 from bll.store import db  # noqa: E402
-from bll.store.kb_actions import list_actions  # noqa: E402
 
 
 @pytest.fixture
@@ -87,19 +86,11 @@ def test_a_file_hit_lands_where_that_file_is_listed(conn) -> None:
     assert by_title["无号单的图纸.dxf"].params == {"order_id": oid, "focus": "files"}
 
 
-def test_kb_and_actions(conn) -> None:
-    hits, _ = search_local(conn, "冠鲁")
-    kb = next(h for h in hits if h.group == "知识库")
-    assert kb.page == "kb" and kb.params["keyword"] == "冠鲁"
-    action = next(h for h in hits if h.group == "常用功能")
-    assert action.page == "orders" and action.params == {"keyword": "冠鲁"}
-
-
-def test_empty_query_shows_only_the_common_actions(conn) -> None:
-    hits, _ = search_local(conn, "")
-    assert {h.group for h in hits} == {"常用功能"}
-    unbound = next(h for h in hits if h.title == "每日核对小结")
-    assert unbound.page == "" and unbound.ask == "把今天核对出的问题列一下", "没绑页面的交给 AI"
+def test_the_retired_groups_are_gone(conn) -> None:
+    """常用功能（原记录库）2026-10-08 删了：库里就算还躺着老条目，快速跳转也不再列它们；空词什么都不查。"""
+    hits, problems = search_local(conn, "冠鲁")
+    assert {h.group for h in hits} <= {"资源", "文件"} and problems == []
+    assert search_local(conn, "") == ([], [])
 
 
 def test_a_group_that_cannot_be_listed_says_so_instead_of_nothing() -> None:
@@ -111,14 +102,6 @@ def test_a_group_that_cannot_be_listed_says_so_instead_of_nothing() -> None:
     hits, problems = search_local(_Broken(), "冠鲁")
     assert hits == []
     assert problems and all("列不出来" in p for p in problems)
-
-
-def test_list_actions_tolerates_broken_json(conn) -> None:
-    conn.execute("INSERT INTO kb_entries(kind, title, body, action_json) VALUES(?,?,?,?)",
-                 ("action", "坏的", "正文", "{不是 JSON"))
-    conn.commit()
-    got = {a["title"]: a for a in list_actions(conn)}
-    assert got["坏的"]["page"] == "" and got["坏的"]["body"] == "正文"
 
 
 def test_pages_match_by_name_and_alias() -> None:

@@ -95,7 +95,7 @@ SITES: tuple[Site, ...] = (
          + "（客户页 apply_params 开新建客户那一句）"),
     Site("tail-marker", "activity/customers_activity.py", "CustomersActivity._apply_new", _AI
          + "（带着电话 / 会话记录开新建客户时补的那半句）"),
-    Site("tail-marker", "activity/format_activity.py", "FormatActivity.apply_params", _AI
+    Site("tail-marker", "activity/format_activity.py", "FormatActivity._open_order_file_picker", _AI
          + "（没锁定单时回给模型的那句；页面提示条走 _handoff_note，只写事实）"),
     Site("tail-marker", "activity/form_flow.py", "FormFlowMixin.open_form", _AI
          + "（open_form 的返回只回给模型或被丢掉，从不写进标签——G5 2026-09-28 核过）"),
@@ -172,7 +172,7 @@ DATA_LABELS.update(_names(
     "visitCardBarTitle visitAttachName",
     "会话记录：列表卡片与详情里的纪要、复盘、转写、待办（数据）与进度 / 失败原因（结果）"))
 DATA_LABELS.update(_names(
-    "kbHint kbEditing dictSlots dictRemarksHint dictRulesHint dictRuleEditing dictRuleConflict "
+    "dictRulesHint dictRuleEditing dictRuleConflict "
     "dictRuleConflictNote dictPagesHint "
     "dictPageEditing dictNormalizeHint",
     "知识库各页：正在编辑哪一条、规矩正文（数据），各 *Hint 是做完一下的结果"))
@@ -215,9 +215,8 @@ PLACEHOLDERS: dict[str, str] = {
 #: 页面类名 → (空库、一进页时状态行 `_hint` 上那一句, 为什么)。
 #: 决定第 4 条「空状态只说事实（「没有记录」）」：不带引导、不指路，一句事实。
 #: 2026-09-28 主会话拍板的读法：「空状态只说事实」允许这一句写在状态行 `_hint` 上（它就是数据），
-#: 所以「一进页 `_hint` 为空」对这三页不成立、只对其余各页成立；换成别的句子得回来登记。
+#: 所以「一进页 `_hint` 为空」对这几页不成立、只对其余各页成立；换成别的句子得回来登记。
 IDLE_FACTS: dict[str, tuple[str, str]] = {
     "PricingActivity": ("库里没有订单。", "空状态事实：原先接「先到资源页导入」，已删"),
     "DeliverActivity": ("没有导出记录。", "空状态事实：原先接「上面四枚按钮就是出口」，已删"),
-    "KbActivity": ("记录库为空。", "空状态事实"),
 }

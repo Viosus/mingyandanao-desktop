@@ -221,7 +221,7 @@ def test_confirm_card_clicked_while_worker_still_running(chat_window,
     """
     win, chat, cs, db_path = chat_window
     model = _ScriptedModel([
-        _tool_round("add_remark_template", '{"category": "钢化", "text": "钢化：正标 50*50"}'),
+        _tool_round("kb_page_propose", '{"kind": "case", "title": "钢化标位", "body": "钢化：正标 50*50"}'),
         ChatResult(content="已经把这条话术记下了。"),
     ])
     monkeypatch.setattr(cs, "chat", model)
@@ -244,7 +244,7 @@ def test_confirm_cancelled_still_lets_model_finish(chat_window, monkeypatch) -> 
     """点「取消」也要把话说完，并且**确实没执行**。"""
     win, chat, cs, db_path = chat_window
     model = _ScriptedModel([
-        _tool_round("add_remark_template", '{"category": "钢化", "text": "钢化：反标"}'),
+        _tool_round("kb_page_propose", '{"kind": "case", "title": "钢化标位", "body": "钢化：反标"}'),
         ChatResult(content="好的，没有写进去。"),
     ])
     monkeypatch.setattr(cs, "chat", model)
@@ -259,8 +259,8 @@ def test_confirm_cancelled_still_lets_model_finish(chat_window, monkeypatch) -> 
     assert fed and "取消" in str(fed[-1]["content"])
     conn = db.connect(db_path)
     try:
-        n = conn.execute("SELECT COUNT(*) FROM remark_templates"
-                         " WHERE text LIKE '%反标%'").fetchone()[0]
+        n = conn.execute("SELECT COUNT(*) FROM knowledge_pages"
+                         " WHERE body LIKE '%反标%'").fetchone()[0]
     finally:
         conn.close()
     assert n == 0, "点了取消却还是写进库了"

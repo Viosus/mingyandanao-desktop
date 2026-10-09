@@ -1,7 +1,7 @@
 """快速跳转（Ctrl+K / 点侧栏「搜索」）：打几个字，回车跳过去（2026-09-24 明言大脑电脑版改版）。
 
-它接替退休的索引栏：「客户 → 合同 / 任务单」那棵树、它的搜索框、「常用功能」那几颗键，
-都在这里（查询在 `bll/search/quick.py`）。
+它接替退休的索引栏：「客户 → 合同 / 任务单」那棵树、它的搜索框，都在这里（查询在 `bll/search/quick.py`）。
+原先还有「常用功能」那几颗键（空词时列出来），2026-10-08 常用功能整个删了：空词不查库，只列页面。
 
 几条口径：
 - **查库放在工作线程**（同本仓八个 QThread 的范式）：云库一次查询几百毫秒，打一个字卡一下界面
@@ -124,7 +124,7 @@ class QuickSwitcher(QDialog):
         self._texts: dict[int, str] = {}
         self._pending: str | None = None
         self._choice = None
-        #: 空词那一次（常用功能）的结果，与某个词查出来的结果分开存
+        #: 空词那一次的结果（2026-10-08 起恒为空：空词不查库），与某个词查出来的结果分开存
         self._common_hits: list = []
         #: `_found_hits` / `_found_problems` 是查 `_found_text` 这个词查出来的
         self._found_text: str | None = None
@@ -198,6 +198,10 @@ class QuickSwitcher(QDialog):
         if not self._run_search:
             return
         text = self._current_text()
+        if not text:
+            # 空词不查库（2026-10-08：空词原先查的是「常用功能」，那个库删了，空着就只列页面）
+            self._take("", [], [])
+            return
         if self._worker is not None:
             self._pending = text               # 上一次还没回来：记下最新的词，回来再查
             return

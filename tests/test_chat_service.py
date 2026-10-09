@@ -87,11 +87,12 @@ def test_readonly_tool_autoexec(tmp_path, monkeypatch):
 
 def test_write_tool_requires_confirmation_then_executes(tmp_path, monkeypatch):
     svc, db_path = make_service(tmp_path)
-    args = json.dumps({"kind": "note", "title": "彩虹斑处理", "body": "低彩虹斑要求见团标"},
+    # 写工具原先用 kb_add（常用功能，2026-10-08 删了），换成同样人人可用的 kb_page_propose
+    args = json.dumps({"kind": "case", "title": "彩虹斑处理", "body": "低彩虹斑要求见团标"},
                       ensure_ascii=False)
     monkeypatch.setattr(cs, "chat", scripted_chat([
-        ChatResult(tool_calls=[ToolCall("c1", "kb_add", args)]),
-        ChatResult(content="已记入记录库"),
+        ChatResult(tool_calls=[ToolCall("c1", "kb_page_propose", args)]),
+        ChatResult(content="已提议进公司知识"),
     ]))
     sid = svc.create_session()
     ev = Events()
@@ -99,17 +100,17 @@ def test_write_tool_requires_confirmation_then_executes(tmp_path, monkeypatch):
     # 写操作：挂起等确认，未执行
     assert state is not None and state.awaiting
     pending = ev.last("confirm_required")
-    assert pending["name"] == "kb_add"
+    assert pending["name"] == "kb_page_propose"
     assert "彩虹斑处理" in pending["arguments"]  # 参数原值回显
     conn = db.connect(db_path)
-    assert conn.execute("SELECT COUNT(1) n FROM kb_entries").fetchone()["n"] == 0
+    assert conn.execute("SELECT COUNT(1) n FROM knowledge_pages").fetchone()["n"] == 0
     conn.close()
     # 确认后执行并继续
     state2 = svc.resume(state, True, ev)
     assert state2 is None
-    assert ev.last("done") == "已记入记录库"
+    assert ev.last("done") == "已提议进公司知识"
     conn = db.connect(db_path)
-    row = conn.execute("SELECT kind, title FROM kb_entries").fetchone()
+    row = conn.execute("SELECT kind, title FROM knowledge_pages").fetchone()
     conn.close()
     assert row["title"] == "彩虹斑处理"
 
@@ -118,7 +119,7 @@ def test_write_tool_cancelled_not_executed(tmp_path, monkeypatch):
     svc, db_path = make_service(tmp_path)
     args = json.dumps({"title": "T", "body": "B"}, ensure_ascii=False)
     monkeypatch.setattr(cs, "chat", scripted_chat([
-        ChatResult(tool_calls=[ToolCall("c1", "kb_add", args)]),
+        ChatResult(tool_calls=[ToolCall("c1", "kb_page_propose", args)]),
         ChatResult(content="好的，那就不记了"),
     ]))
     sid = svc.create_session()
@@ -129,7 +130,7 @@ def test_write_tool_cancelled_not_executed(tmp_path, monkeypatch):
     assert state2 is None
     assert ev.last("done") == "好的，那就不记了"
     conn = db.connect(db_path)
-    assert conn.execute("SELECT COUNT(1) n FROM kb_entries").fetchone()["n"] == 0
+    assert conn.execute("SELECT COUNT(1) n FROM knowledge_pages").fetchone()["n"] == 0
     conn.close()
 
 

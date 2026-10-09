@@ -286,6 +286,16 @@ def _denied(cap: str, owners) -> str:
     return "" if ok else why
 
 
+def own_rule(page) -> bool:
+    """这一条是不是「我自己」的规则：类型是规矩、归属是现在登录的这个人（收件规则只能是公司共享，不算）。
+
+    2026-10-08 用户：「用户需要能单门看到属于『我自己』的规则，这些规则不用审核能直接用」——所以新增、改过
+    都**直接是已确认**（`_add_page` / `update_page`），不退回待确认、不等审核。它只发给这个人自己的模型
+    （装配按归属挑，`assemble._keys_ok`），审核管的是全公司共用的那一份。"""
+    owner = str(getattr(page, "owner", "") or "")
+    return bool(owner) and is_rule(page) and not is_inbox_page(page) and owner == _me()
+
+
 def _edit_caps(kinds) -> list[str]:
     """改 / 关掉 / 删 / 导入这几类页要哪几项（2026-09-30）：规矩（= AI 规则）要「维护 AI 规则」，
     另外三类（公司知识）要「维护知识库」；一次动到两类就两项都要。"""
@@ -649,6 +659,8 @@ def _add_page(conn, page: Page, updated_by: str, *, order_id: int | None = None)
         return False, f"没存：{_joined(problems)}。", False
     inbox = is_inbox_page(page)
     note = ""
+    if own_rule(page) and page.status == "pending":
+        page.status = "confirmed"           # 我自己的规则不用审核（`own_rule`）
     if inbox:
         page.match_terms = (INBOX_SENTINEL,)
         if page.status == "confirmed":
@@ -706,14 +718,18 @@ def update_page(conn, page_id: int, page: Page, *, updated_by: str = "") -> tupl
         inbox = is_inbox_page(page)
         if inbox:
             page.match_terms = (INBOX_SENTINEL,)
+        # 我自己的规则改过照样直接生效（`own_rule`，2026-10-08）；别的一律退回待确认
+        mine = own_rule(replace(page, owner=owner))
+        new_status = "confirmed" if mine else "pending"
         slug = unique_slug(conn, owner, page.slug or slugify(page.title), exclude_id=page_id)
         conn.execute(
             f"UPDATE {TABLE} SET slug = ?, feature = ?, layout = ?, stage = ?, doc_kind = ?,"
             " customer = ?, match_terms = ?, kind = ?, title = ?, body = ?, priority = ?,"
-            " status = 'pending', source_ref = ?, updated_at = ?, updated_by = ? WHERE id = ?",
+            " status = ?, source_ref = ?, updated_at = ?, updated_by = ? WHERE id = ?",
             (slug, page.feature, page.layout, page.stage, page.doc_kind, page.customer,
              join_terms(page.match_terms), page.kind, page.title, page.body, int(page.priority),
-             page.source_ref, clock.now_str(), updated_by, page_id))
+             new_status, page.source_ref, clock.now_str(), updated_by, page_id))
+        page.status = new_status
         if inbox or is_inbox_page(old):
             renamed = f"原标题「{old.title}」" if old.title != page.title else ""
             _record_inbox(conn, "edit", replace(page, db_id=page_id, slug=slug), old=old.body,
@@ -730,6 +746,8 @@ def update_page(conn, page_id: int, page: Page, *, updated_by: str = "") -> tupl
             return False, MISSING_SAID
         return False, _trouble(exc, "没存进公司库")
     use = "拿来判缺" if inbox else "发给 AI"
+    if mine:
+        return True, f"已修改第 {page_id} 页（我自己的规则，改完直接生效）。"
     return True, f"已修改第 {page_id} 页，并退回「待确认」——改过的内容要重新确认才会{use}。"
 
 

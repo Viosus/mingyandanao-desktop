@@ -126,19 +126,7 @@ def test_quick_switcher_says_why_instead_of_nothing_found(gate) -> None:
     dlg.deleteLater()
 
 
-# ---------------------------------------------------------------- 记录库
-
-def test_kb_save_and_delete_say_why(gate, monkeypatch) -> None:
-    from activity.kb_activity import KbActivity
-
-    page = _made(KbActivity())
-    page._exec_dialogs = False                                     # noqa: SLF001
-    page._title.setText("t")                                       # noqa: SLF001
-    page._body.setPlainText("b")                                   # noqa: SLF001
-    page._save()                                                   # noqa: SLF001 - 原先这里直接抛
-    assert REASON in page._hint.text()                             # noqa: SLF001
-    said = page._menu_delete([{"id": 1}])                          # noqa: SLF001
-    assert REASON in said
+# 记录库（常用功能，kb 页）那一条 2026-10-08 随页面删了。
 
 
 # ---------------------------------------------------------------- 交付页

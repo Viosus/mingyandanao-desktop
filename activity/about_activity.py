@@ -161,7 +161,6 @@ class AboutPanel(QWidget):
             bits = []
             for table, zh in (("orders", "订单"), ("contracts", "合同"),
                               ("material_lines", "料单明细"), ("task_sheets", "任务单"),
-                              ("remark_templates", "话术"), ("kb_entries", "记录"),
                               ("files", "文件档案"), ("customers", "客户")):
                 try:
                     n = conn.execute(f"SELECT COUNT(1) FROM {table}").fetchone()[0]

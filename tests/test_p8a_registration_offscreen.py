@@ -86,7 +86,6 @@ def test_the_three_page_rosters_all_have_both_new_keys() -> None:
 
     for key in _NEW:
         assert key in ui_actions.KNOWN_PAGES
-        assert key in tools._ACTION_PAGES                     # noqa: SLF001
         assert key in nav_map.SIDEBAR_KEYS
     assert ui_actions.PAGE_TITLES["customers"] == "客户"
     assert ui_actions.PAGE_TITLES["meetings"] == "会话记录"

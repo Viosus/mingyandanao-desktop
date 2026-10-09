@@ -45,9 +45,9 @@ def _rows(cur) -> list[dict]:
 
 def _db_stats(conn: sqlite3.Connection, args: dict) -> str:
     out = {}
+    # 「常用功能条目」那一项 2026-10-08 随常用功能（kb_entries）删了
     for table, zh in (("orders", "订单"), ("contracts", "合同"), ("material_lists", "料单"),
-                      ("task_sheets", "生产任务单"), ("files", "文件"),
-                      ("remark_templates", "话术模板"), ("kb_entries", "记录库条目")):
+                      ("task_sheets", "生产任务单"), ("files", "文件")):
         out[zh] = conn.execute(f"SELECT COUNT(1) n FROM {table}").fetchone()["n"]
     return _dump(out)
 
@@ -414,28 +414,6 @@ def _get_check_report(conn: sqlite3.Connection, args: dict) -> str:
     })
 
 
-def _search_remarks(conn: sqlite3.Connection, args: dict) -> str:
-    keyword = str(args.get("keyword") or "").strip()
-    process = str(args.get("process") or "").strip()
-    status = str(args.get("status") or "").strip()
-    limit = min(int(args.get("limit") or 20), 50)
-    sql = "SELECT id, process, text, status, seen_count FROM remark_templates WHERE 1=1"
-    params: list = []
-    if keyword:
-        sql += " AND text LIKE ?"
-        params.append(f"%{keyword}%")
-    if process:
-        sql += " AND process = ?"
-        params.append(process)
-    if status:
-        sql += " AND status = ?"
-        params.append(status)
-    sql += " ORDER BY seen_count DESC, id LIMIT ?"
-    params.append(limit)
-    rows = _rows(conn.execute(sql, params))
-    return _dump({"count": len(rows), "templates": rows}) if rows else "话术库里没有匹配条目"
-
-
 def _compose_remark(conn: sqlite3.Connection, args: dict) -> str:
     """把条目按工序主链顺序排成规范备注块（确定性排序，包装永远在注之前的末位）。"""
     entries = args.get("entries")
@@ -556,85 +534,10 @@ def _link_drawing_no(conn: sqlite3.Connection, args: dict) -> str:
     })
 
 
-def _kb_search(conn: sqlite3.Connection, args: dict) -> str:
-    keyword = str(args.get("keyword") or "").strip()
-    if not keyword:
-        return "参数缺失：keyword"
-    from bll.store.kb_entries import LIVE
-
-    rows = _rows(conn.execute(
-        "SELECT id, kind, title, body FROM kb_entries"
-        f" WHERE (title LIKE ? OR body LIKE ?) AND {LIVE} ORDER BY updated_at DESC LIMIT 10",
-        (f"%{keyword}%", f"%{keyword}%"),
-    ))
-    # 检索为空拒答不编造（kb_qa.py 口径）
-    return _dump({"count": len(rows), "entries": rows}) if rows else "记录库里没有相关条目"
-
-
 # ---------------------------------------------------------------- 写操作（必过确认卡片）
 
-#: kb_add 可绑定的页面（与 activity/ui_actions.KNOWN_PAGES 保持一致，测试锁定；
-#: 不含 chat——对话常驻左侧，绑它没有意义）
-_ACTION_PAGES = ("orders", "format", "check", "pricing", "deliver",
-                 "excel", "form", "dict", "kb", "settings", "about",
-                 "home", "customers", "meetings")
-
-
-def _kb_add(conn: sqlite3.Connection, args: dict) -> str:
-    kind = str(args.get("kind") or "note").strip()
-    title = str(args.get("title") or "").strip()
-    body = str(args.get("body") or "").strip()
-    if not title or not body:
-        return "参数缺失：title 与 body 都必填"
-    if kind not in ("note", "action"):
-        return "kind 只能是 note（知识条目）或 action（常用功能）"
-    # 常用功能可绑页面（第 8 条）：绑了之后侧栏「搜索」（Ctrl+K）的「常用功能」里点一下就带参数跳过去
-    # （原先是索引栏，2026-09-24 改版退休）。
-    # 页面名册与界面动作同一份（activity/ui_actions.KNOWN_PAGES 是 UI 层的表，
-    # bll 不许 import ui/activity——这里按约定复刻同一组 key，有测试锁两边一致）。
-    action_json = ""
-    page = str(args.get("page") or "").strip()
-    if kind == "action" and page:
-        if page not in _ACTION_PAGES:
-            return (f"没有叫「{page}」的页面，可绑定的是：" + "、".join(_ACTION_PAGES))
-        params: dict = {}
-        keyword = str(args.get("keyword") or "").strip()
-        if keyword:
-            params["keyword"] = keyword
-        action_json = _dump({"page": page, "params": params})
-    # 写入口收在 bll/store/kb_entries（2026-09-29 维护权限）：没有「维护知识库」时存成待确认的提议
-    from bll.store import kb_entries
-
-    new_id, said = kb_entries.add(conn, kind, title, body, action_json, source_ref="AI 提议")
-    if new_id is not None and action_json:
-        said += f"，已绑定到「{page}」页——侧栏「搜索」（Ctrl+K）的「常用功能」里点一下就能跳"
-    return said
-
-
-def _add_remark_template(conn: sqlite3.Connection, args: dict) -> str:
-    """新增话术。真正的逻辑在 `bll/remarks/library.py`——词典页的「新增话术」
-    按钮调的是同一个函数，口径只有一份（2026-08-29 提出去的，见该文件头部）。"""
-    from bll.remarks.library import add_template
-
-    _created, said = add_template(conn, str(args.get("process") or ""),
-                                  str(args.get("text") or ""), source_ref="AI 提议")
-    return said
-
-
-def _confirm_remark_template(conn: sqlite3.Connection, args: dict) -> str:
-    tid = args.get("template_id")
-    if not isinstance(tid, int):
-        return "参数缺失：template_id（整数）"
-    row = conn.execute("SELECT id, status FROM remark_templates WHERE id = ?", (tid,)).fetchone()
-    if row is None:
-        return f"没有找到话术模板 id={tid}"
-    # 走 bll/remarks/library（2026-09-29）：原先这里自己写一条 UPDATE，权限闸门只能落在一处
-    from bll.remarks.library import confirm_templates
-
-    said = confirm_templates(conn, [tid])
-    if said.startswith("已确认"):
-        return f"话术模板 id={tid} 已确认（{row['status']} → confirmed）"
-    return said
+# 常用功能（原记录库，kb_entries）的 kb_search / kb_add / kb_update / kb_confirm 四个工具 2026-10-08 删了
+# （用户：「常用功能这个库直接删掉，用户的操作习惯可以 ai 总结直接存进个人记忆」，见 bll/knowledge/profile.py）。
 
 
 # 可改字段白名单：金额/单价/明细行不在此列——那些走导入重建，不开放单点改
@@ -1079,7 +982,7 @@ def _ui_only(conn: sqlite3.Connection, args: dict) -> str:  # noqa: ARG001
 
 
 TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
-    ToolSpec("db_stats", "统计数据库里订单/合同/料单/任务单/文件/话术/记录库的条数",
+    ToolSpec("db_stats", "统计数据库里订单/合同/料单/任务单/文件的条数",
              _p({}), _db_stats, True),
     ToolSpec("db_status",
              "查现在连的是本机库还是公司云数据库（主机/库名/各表条数/综合管理系统的表读不读得到）。"
@@ -1184,14 +1087,13 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "layout": {"type": "string",
                             "description": "转格式时用在哪种单据：forms 各种单据 / contract 合同 / order 订单 / "
                                            "statement 对账单 / detail 明细 / drawing 图纸 / any；缺省 any"},
+                 # 规则不再按客户挑（2026-10-08 用户「客户这一栏，直接在规则里全局弃用」）：没有 customer / match_terms
                  "stage": {"type": "string",
                            "description": "对话时属于哪一步：intake 接单 / format 格式 / check 核对"
-                                          " / quote 报价 / deliver 交付 / global 全阶段通用"},
-                 "customer": {"type": "string", "description": "只对某一家客户：写客户全称，缺省空"},
-                 "match_terms": {"type": "string",
-                                 "description": "命中词，顿号或逗号分开；原文里出现了才带这一条"},
+                                          " / quote 报价 / deliver 交付 / global 全阶段通用；只对用在对话里的规则"
+                                          "才有意义，拿不准就填全阶段通用"},
                  "severity": {"type": "string",
-                              "description": "must 必守（原文之后再点一次名）/ should 应当 / hint 提示"}},
+                              "description": "must 必守（原文之后再点一次名）/ should 应当 / hint 提示；拿不准就 should"}},
                 ["title", "body"]),
              _kb_tools.skill_propose, False, needs_ctx=True),
     ToolSpec("skill_list", "查看规则库里的规则（随程序发的与公司库里的都在；按适用 / 阶段 / 状态 / 关键词筛）",
@@ -1214,8 +1116,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                         "description": "skill_list 里 id 那一格：公司库里的是数字，随程序发的是 shipped:… 那一串"},
                  "title": {"type": "string"}, "body": {"type": "string"},
                  "feature": {"type": "string"}, "layout": {"type": "string"},
-                 "stage": {"type": "string"}, "customer": {"type": "string"},
-                 "match_terms": {"type": "string"}, "severity": {"type": "string"}}, ["id"]),
+                 "stage": {"type": "string"}, "severity": {"type": "string"}}, ["id"]),
              _kb_tools.skill_update, False, requires_mode="maintenance", requires_cap="rules.edit"),
     ToolSpec("skill_delete",
              "删除公司库里的规则（随程序发的删不了）。只有维护模式对话可用。写操作，需用户确认",
@@ -1228,13 +1129,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _p({"order_id": {"type": "integer",
                               "description": "只核对某一单；不给就核对最新的那一单"}}),
              _run_check, False),
-    ToolSpec("search_remarks", "在备注话术库里检索模板（按关键词/工序/状态）",
-             _p({"keyword": {"type": "string"}, "process": {"type": "string",
-                 "description": "工序名：切割/磨边/打孔/彩釉/钢化/均质/夹层/中空/粘副框/膜系/标签/包装/注"},
-                 "status": {"type": "string", "description": "seed/pending/confirmed，空=全部"},
-                 "limit": {"type": "integer"}}),
-             _search_remarks, True),
-    ToolSpec("compose_remark", "把若干工序话术条目按标准工序顺序排成一个规范备注块（不落库，仅排版）",
+    ToolSpec("compose_remark", "把若干工序备注条目按标准工序顺序排成一个规范备注块（不落库，仅排版）",
              _p({"entries": {"type": "array", "items": {"type": "object", "properties": {
                  "process": {"type": "string"}, "text": {"type": "string"}}}}}, ["entries"]),
              _compose_remark, True),
@@ -1251,32 +1146,6 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                                  "description": "图号列表，如 [\"BLJG-201\"]"}},
                 ["drawing_nos"]),
              _link_drawing_no, True),
-    ToolSpec("kb_search", "在记录库（常用功能与罕见情况）里检索",
-             _p({"keyword": {"type": "string"}}, ["keyword"]), _kb_search, True),
-    ToolSpec("kb_add",
-             "往记录库添加条目（kind=note 罕见情况知识 / action 常用功能）。"
-             "常用功能可用 page（+可选 keyword）绑定一个页面，"
-             "侧栏「搜索」（Ctrl+K）的「常用功能」里点一下就跳。"
-             "写操作，需用户确认",
-             _p({"kind": {"type": "string"}, "title": {"type": "string"},
-                 "body": {"type": "string"},
-                 # 照 _ACTION_PAGES 生成（2026-09-24）：原先手抄一份，里面还留着早就不存在的 dwg，
-                 # 模型照着填只会被 _kb_add 拒掉；新加的 home 也没跟上
-                 "page": {"type": "string",
-                          "description": "常用功能要打开的页面 key：" + "/".join(_ACTION_PAGES)},
-                 "keyword": {"type": "string", "description": "打开后定位的关键词"}},
-                ["title", "body"]),
-             _kb_add, False),
-    # 记录库的改与确认（2026-09-29 知识库维护权限）。AI 不能删（test_ai_no_delete），删回界面上删
-    ToolSpec("kb_update",
-             "改记录库的一条（只改给到的字段）。要「维护知识库」权限。写操作，需用户确认",
-             _p({"id": {"type": "integer"}, "kind": {"type": "string"},
-                 "title": {"type": "string"}, "body": {"type": "string"}}, ["id"]),
-             _kb_tools.kb_update, False, requires_cap="kb.edit"),
-    ToolSpec("kb_confirm",
-             "把记录库里待确认的提议转成生效。要「审核确认」权限。写操作，需用户确认",
-             _p({"ids": {"type": "array", "items": {"type": "integer"}}}, ["ids"]),
-             _kb_tools.kb_confirm, False, requires_cap="kb.review"),
     # 公司知识（2026-09-29）：查、提议、改、关掉、确认。提议人人可；关掉能恢复（AI 不能删）
     ToolSpec("kb_page_search",
              "查公司知识里的页（按关键词找标题、正文、客户、命中词；可按状态筛）。"
@@ -1314,12 +1183,6 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              "把公司知识里待确认的页确认（开始发给 AI）。要「审核确认」权限。写操作，需用户确认",
              _p({"ids": {"type": "array", "items": {"type": "integer"}}}, ["ids"]),
              _kb_tools.kb_page_confirm, False, requires_cap="kb.review"),
-    ToolSpec("add_remark_template", "把一条新话术加入话术库（状态=待确认）。写操作，需用户确认",
-             _p({"process": {"type": "string"}, "text": {"type": "string"}}, ["text"]),
-             _add_remark_template, False),
-    ToolSpec("confirm_remark_template", "把话术模板标记为已确认。要「审核确认」权限。写操作，需用户确认",
-             _p({"template_id": {"type": "integer"}}, ["template_id"]),
-             _confirm_remark_template, False, requires_cap="kb.review"),
     ToolSpec("update_order_field",
              "改订单主档的一个字段（仅限 status/order_date/delivery_date/project_name/customer）。写操作，需用户确认",
              _p({"contract_no": {"type": "string"}, "field": {"type": "string"},
@@ -1422,7 +1285,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     # 这里列的 key 必须覆盖 activity/ui_actions.KNOWN_PAGES（tests/test_p5_contract_text.py 锁着）。
     ToolSpec("open_page",
              "切换到某个界面。侧栏上的：首页、资源、明言AI、整理、核对、知识库、客户、会话记录、设置；"
-             "报价和交付收在资源里，话术库、归一词典、AI 规矩收在知识库里，关于收在设置里；"
+             "报价和交付收在资源里，归一词典、AI 规矩、公司知识、用户记忆收在知识库里，关于收在设置里；"
              "Excel 编辑和表单不在侧栏上，按需打开",
              _p({"page": {"type": "string",
                           "description": "页面 key：home 首页 / orders 资源 / chat 明言AI（就是你所在的对话） /"
@@ -1430,7 +1293,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                                          " customers 客户（明言大脑服务器上的客户档案，与手机端同一份） /"
                                          " meetings 会话记录（手机上录的拜访录音、转写与复盘） /"
                                          " pricing 报价（在资源里） / deliver 交付（在资源里） /"
-                                         " dict 话术库、归一词典、AI 规矩（在知识库里，"
+                                         " dict 归一词典、AI 规矩、公司知识、用户记忆（在知识库里，打开 kb 落到的就是这一页；"
                                          "要定位到其中一栏用 focus_dict） /"
                                          " about 关于（在设置里） /"
                                          " excel Excel 编辑（按需打开） /"
@@ -1456,10 +1319,10 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     # 2026-09-24 并页：词典与话术库那一页收进了知识库，描述跟着改；三个页签名与 tab 的取值一个没动
     #（ui_actions.resolve 认 remarks / normalize / skills 三个，原先这里漏了 skills）
     # 「我的记忆」（2026-10-06，`bll/knowledge/memory.py`）：只记这个人的习惯与说法，库里的事实不记
-    ToolSpec("memory_list", "列出这个人记下的「我的记忆」（编号、用在哪、内容）。只读",
+    ToolSpec("memory_list", "列出这个人记下的「用户记忆」（编号、用在哪、内容）。只读",
              _p({}), _memory_tools.memory_list, True),
     ToolSpec("memory_save",
-             "把这个人的一条习惯或说法记进「我的记忆」，以后的对话 / 整理都会带上（换电脑登录同一个账号也在）。"
+             "把这个人的一条习惯或说法记进「用户记忆」，以后的对话 / 整理都会带上（换电脑登录同一个账号也在）。"
              "只记习惯与写法（「回答先说结论」「这家客户合同需方写全称」），**不记库里的事实**（订单、金额、单号——"
              "那些一律查库）。用户明说「记住 / 以后都这样」才发起，别自己替他决定记什么。写操作，需用户确认",
              _p({"text": {"type": "string", "description": "要记的那句话，用用户自己的说法"},
@@ -1468,15 +1331,15 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "customer": {"type": "string", "description": "只对某一家客户（写客户名）；不填=不分客户"}},
                 ["text"]),
              _memory_tools.memory_save, False),
-    ToolSpec("memory_forget", "删掉「我的记忆」里的几条（先用 memory_list 拿编号）。只能删自己的。写操作，需用户确认",
+    ToolSpec("memory_forget", "删掉「用户记忆」里的几条（先用 memory_list 拿编号）。只能删自己的。写操作，需用户确认",
              _p({"ids": {"type": "array", "items": {"type": "integer"}, "description": "要删的记忆编号"}},
                 ["ids"]),
              _memory_tools.memory_forget, False),
     ToolSpec("focus_dict",
-             "打开知识库里的话术库 / 归一词典 / AI 规矩 / 公司知识并定位"
-             "（用户问话术、归一词典、AI 规矩、公司知识页怎么用或想改一条时带他过去）",
+             "打开知识库里的归一词典 / AI 规矩 / 公司知识 / 用户记忆并定位"
+             "（用户问归一词典、AI 规矩、公司知识页怎么用或想改一条时带他过去）",
              _p({"tab": {"type": "string",
-                         "description": "remarks 话术库 / normalize 归一词典 / skills AI 规矩 / pages 公司知识 / memory 我的记忆"},
+                         "description": "normalize 归一词典 / skills AI 规矩 / pages 公司知识 / memory 用户记忆"},
                  "keyword": {"type": "string", "description": "定位关键词，可空"}}),
              _ui_only, True, surface="ui", ui_action="focus_dict"),
 )}
@@ -1506,7 +1369,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
 CORE_TOOLS: tuple[str, ...] = (
     "db_stats", "db_status", "get_order", "order_files", "recent_files", "read_file",
     "get_contract", "query_task_sheets", "get_task_sheet", "search_material_lines",
-    "get_check_report", "kb_search", "search_reference", "open_page", "open_tools",
+    "get_check_report", "search_reference", "open_page", "open_tools",
 )
 
 #: key → (中文名, 能干什么（一句话，给模型挑组用）, 组里的工具)
@@ -1526,15 +1389,16 @@ TOOL_GROUPS: dict[str, tuple[str, str, tuple[str, ...]]] = {
                   "本机客户资料（联系人、电话、地址、税号）的查改、客户回款与应收、同步 CRM",
                   ("get_customer_info", "update_customer_info", "get_customer_finance",
                    "get_receivables", "sync_crm")),
-    "remarks": ("备注话术",
-                "查备注话术模板、按工序排一段规范备注、把新话术记进话术库",
-                ("search_remarks", "compose_remark", "add_remark_template", "confirm_remark_template")),
+    # 话术库 2026-10-08 撤了（与 AI 规矩重合），这一组只剩排版；组 key 不变（open_tools 的契约）
+    "remarks": ("备注排版",
+                "按工序把几条备注排成一段规范备注",
+                ("compose_remark",)),
     "knowledge": ("知识库与规则",
-                  "查公司知识页、看 AI 规则全册、提议 / 修改 / 确认规则与知识页、往记录库加条目、打开知识库页签",
-                  ("kb_page_search", "kb_add", "kb_update", "kb_confirm", "kb_page_propose",
+                  "查公司知识页、看 AI 规则全册、提议 / 修改 / 确认规则与知识页、打开知识库页签",
+                  ("kb_page_search", "kb_page_propose",
                    "kb_page_update", "kb_page_hide", "kb_page_confirm", "skill_list", "skill_propose",
                    "skill_confirm", "skill_update", "skill_delete", "focus_dict")),
-    "memory": ("我的记忆",
+    "memory": ("用户记忆",
                "看、记、删这个人自己的习惯与说法（以后的对话与整理都会带上）",
                ("memory_list", "memory_save", "memory_forget")),
 }

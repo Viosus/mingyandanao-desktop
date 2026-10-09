@@ -167,7 +167,9 @@ def test_export_contract_hands_off_the_current_order_by_id(home) -> None:
     home.context_provider = lambda: {"order_id": 7, "order_no": "HT-1"}
     home.navigate_handler = lambda page, params: calls.append((page, params)) or "已打开"
     home.run_quick_action("export_contract")
-    assert calls == [("orders", {"order_id": 7, "focus": "export", "doc": "contract"})]
+    # 2026-10-07 起直接进整理页（不先进资源页），仍按 id 交接
+    assert calls == [("format", {"target": "xlsx", "option": "contract", "order_id": 7,
+                                 "focus": "pick_order_file"})]
 
 
 def test_an_unnumbered_order_picked_in_the_dialog_is_not_called_unpicked(home, monkeypatch) -> None:
@@ -193,8 +195,9 @@ def test_an_unnumbered_order_picked_in_the_dialog_is_not_called_unpicked(home, m
     calls = []
     home.navigate_handler = lambda page, params: calls.append((page, params)) or "已交给资源页"
     said = home.run_quick_action("export_contract")
-    assert "没有选订单" not in said
-    assert calls == [("orders", {"order_id": oid, "focus": "export", "doc": "contract"})]
+    assert "没有选" not in said
+    assert calls == [("format", {"target": "xlsx", "option": "contract", "order_id": oid,
+                                 "focus": "pick_order_file"})]
 
 
 def test_orders_page_locks_the_order_by_id_even_when_filtered_away(monkeypatch) -> None:
@@ -358,113 +361,7 @@ def test_enter_with_nothing_highlighted_does_nothing() -> None:
         dlg.close()
 
 
-# ---------------------------------------------------------------- #5 / #24 / #36 知识库页的参数
-
-def _seed_kb() -> list[int]:
-    from bll.store import db
-
-    conn = db.connect()
-    try:
-        conn.execute("INSERT INTO kb_entries(kind, title, body, action_json)"
-                     " VALUES('note', '老条目', '别被覆盖', '')")
-        conn.execute("INSERT INTO kb_entries(kind, title, body, action_json)"
-                     " VALUES('note', '中空玻璃', '充氩气要写进加工要求', '')")
-        conn.commit()
-        return [int(r["id"]) for r in conn.execute("SELECT id FROM kb_entries ORDER BY id")]
-    finally:
-        conn.close()
-
-
-def _kb_page():
-    from activity.kb_activity import KbActivity
-
-    page = KbActivity()
-    page.refresh()
-    return page
-
-
-def _kb_rows() -> list[tuple]:
-    from bll.store import db
-
-    conn = db.connect()
-    try:
-        return [(int(r["id"]), r["title"], r["body"])
-                for r in conn.execute("SELECT id, title, body FROM kb_entries ORDER BY id")]
-    finally:
-        conn.close()
-
-
-def test_add_kb_opens_a_blank_editor_so_saving_inserts(home) -> None:
-    first, _second = _seed_kb()
-    page = _kb_page()
-    i = next(k for k, r in enumerate(page._rows) if int(r["id"]) == first)  # noqa: SLF001
-    page._load_row(i)                                                  # noqa: SLF001 - 人点过条目 1
-    assert page._editing_id == first                                   # noqa: SLF001
-
-    said = page.on_enter({"focus": "new"})
-    assert page._editing_id is None, "还在编辑条目 1，保存就把它覆盖了"   # noqa: SLF001
-    assert page._title.text() == "" and page._body.toPlainText() == ""  # noqa: SLF001
-    # 回给 AI 的那句要说出编辑区是空的（措辞归知识库页，2026-09-28 起是「编辑区已清空」）
-    assert "清空" in said or "新建" in said
-    page._title.setText("新条目")                                        # noqa: SLF001
-    page._body.setPlainText("新正文")                                    # noqa: SLF001
-    page._save()                                                       # noqa: SLF001
-    rows = _kb_rows()
-    assert (first, "老条目", "别被覆盖") in rows, "老条目被覆盖了"
-    assert len(rows) == 3
-
-
-def test_add_kb_can_prefill_the_new_entry() -> None:
-    _seed_kb()
-    page = _kb_page()
-    said = page.apply_params({"focus": "new", "kind": "action", "title": "月底对账",
-                              "body": "把本月的任务单和料单对一遍"})
-    assert page._editing_id is None                                    # noqa: SLF001
-    assert page._kind.currentData() == "action"                        # noqa: SLF001
-    assert page._title.text() == "月底对账"                               # noqa: SLF001
-    assert "已经填好" in said
-
-
-def test_kb_keyword_and_entry_id_locate_the_entry() -> None:
-    _first, second = _seed_kb()
-    page = _kb_page()
-    said = page.on_enter({"keyword": "充氩气", "entry_id": second})
-    assert page._search.text() == "充氩气"                                # noqa: SLF001
-    assert [int(r["id"]) for r in page._rows] == [second]              # noqa: SLF001
-    assert page._editing_id == second, "Ctrl+K 点中的那一条没装进编辑区"  # noqa: SLF001
-    assert page._title.text() == "中空玻璃"                               # noqa: SLF001
-    assert "已选中条目" in said
-
-
-def test_kb_entry_id_alone_clears_a_stale_search() -> None:
-    first, _second = _seed_kb()
-    page = _kb_page()
-    page._search.setText("充氩气")                                        # noqa: SLF001 - 上一回留下的
-    page.refresh()
-    page.apply_params({"entry_id": first})
-    assert page._search.text() == ""                                   # noqa: SLF001
-    assert page._editing_id == first                                   # noqa: SLF001
-
-
-def test_kb_missing_entry_is_said(monkeypatch) -> None:
-    _seed_kb()
-    page = _kb_page()
-    said = page.apply_params({"entry_id": 99999})
-    assert "没有编号 99999" in said
-
-    from bll.store import db
-
-    def boom(*a, **k):
-        raise OSError("还没登录公司账号")
-
-    monkeypatch.setattr(db, "connect", boom)
-    said = page.apply_params({"entry_id": 1})
-    assert "列不出条目" in said and "还没登录公司账号" in said and "没有编号" not in said
-
-
-def test_kb_without_known_params_falls_back_to_the_base_sentence() -> None:
-    page = _kb_page()
-    assert page.apply_params({"focus": "别的"}) == f"已打开「{page.page_title}」页"
+# #5 / #24 / #36 知识库页（常用功能，kb 页）的参数那几条 2026-10-08 随页面删了。
 
 
 # ---------------------------------------------------------------- #6 首页数字项写坏了也建得起来
@@ -526,19 +423,4 @@ def test_ui_template_sections_equal_the_code_defaults() -> None:
     assert template.get("eye", {}).get("panel"), "原有的段一格都不许丢（eye.tips 2026-09-25 随「眼睛不说话」删了）"
 
 
-# ---------------------------------------------------------------- #8 / #37 kb_add 不再指向索引栏
-
-def test_kb_add_points_at_the_switcher_not_the_retired_index() -> None:
-    from bll.ai.tools import TOOLS
-    from bll.store import db
-
-    spec = TOOLS["kb_add"]
-    assert "索引栏" not in spec.description and "Ctrl+K" in spec.description
-    conn = db.connect()
-    try:
-        said = spec.handler(conn, {"kind": "action", "title": "看报价", "body": "打开报价页",
-                                   "page": "pricing"})
-    finally:
-        conn.close()
-    assert "已绑定到「pricing」页" in said
-    assert "索引栏" not in said and "Ctrl+K" in said and "常用功能" in said
+# #8 / #37 kb_add 那一条 2026-10-08 随常用功能删了（工具一起删）。

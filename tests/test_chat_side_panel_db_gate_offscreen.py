@@ -55,7 +55,7 @@ def test_side_panel_says_why_when_db_is_gated(monkeypatch) -> None:
     box = panel._sections["context"]                           # noqa: SLF001
     assert box.count() == 1, texts                             # 只有那一句
     assert not isinstance(box.itemAt(0).widget(), QPushButton)
-    assert _texts(panel._sections["actions"]) == []            # noqa: SLF001 - 不留上一次的旧内容
+    assert "actions" not in panel._sections                    # noqa: SLF001 - 快捷动作那一区 2026-10-08 删了
 
 
 def test_side_panel_other_errors_still_do_not_crash_but_say_so(monkeypatch) -> None:

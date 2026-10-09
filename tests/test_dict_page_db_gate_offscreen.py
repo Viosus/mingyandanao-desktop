@@ -57,12 +57,6 @@ def test_dict_tab_add_says_why(page) -> None:
     assert REASON in page._d_hint.text()                       # noqa: SLF001
 
 
-def test_remarks_tab_confirm_says_why(page, monkeypatch) -> None:
-    monkeypatch.setattr(page, "_selected_ids", lambda: [1, 2])
-    page._confirm_selected()                                   # noqa: SLF001
-    assert REASON in page._r_hint.text()                       # noqa: SLF001
-
-
 def test_rules_tab_menu_delete_returns_why(page) -> None:
     said = page._rules.menu_delete([{"id": 5}])                # noqa: SLF001
     assert REASON in said

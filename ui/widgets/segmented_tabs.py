@@ -5,7 +5,8 @@
 知识库的四段横跨**两个页面**：「记录库」是 kb 页，「话术库 / 归一词典 / AI 规矩」是 dict 页的三个
 页签（`dict_activity._tabs`，AI 契约锁着页签名，不能拆）。QTabBar 长在某一个 QTabWidget 上，
 没法让一排页签里有一段是「跳到别的页」——所以这里是一排自己管的按钮，两页各摆一份，
-由 `activity/knowledge_header.py` 决定点了哪段做什么。
+由 `activity/knowledge_header.py` 决定点了哪段做什么。（2026-10-08 起知识库只剩 dict 一页，「常用功能」那一段
+随 kb 页删了；这排按钮照旧用——页签名是 AI 契约，dict 页自己的 tabBar 藏着。）
 
 口径：
 - 按钮是可勾选的 QPushButton，每颗接自己的 lambda（同 `ui/widgets/nav_rail.py`）。
@@ -27,7 +28,7 @@ from bll.widgets.theme import T
 
 
 class SegmentedTabs(QFrame):
-    """`SegmentedTabs([("kb", "记录库"), ...])`；`picked` 带出被点的那一段的 key。"""
+    """`SegmentedTabs([("normalize", "归一词典"), ...])`；`picked` 带出被点的那一段的 key。"""
 
     picked = Signal(str)
 

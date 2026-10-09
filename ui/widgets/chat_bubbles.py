@@ -137,7 +137,7 @@ class ToolStrip(QFrame):
         "run_check": "重新核对",
         "open_page": "打开页面",
         "open_tools": "打开工具组",
-        "memory_list": "查看我的记忆", "memory_save": "记进我的记忆", "memory_forget": "删掉记忆",
+        "memory_list": "查看用户记忆", "memory_save": "记进用户记忆", "memory_forget": "删掉记忆",
         "show_check_errors": "带你看核对问题",
         "open_order": "定位订单",
         "open_form": "打开表单",
@@ -146,9 +146,9 @@ class ToolStrip(QFrame):
         "get_task_sheet": "取任务单详情", "search_material_lines": "查料单明细",
         "get_contract": "取合同信息", "get_check_report": "取核对结果",
         "search_remarks": "检索话术库", "compose_remark": "排版备注",
-        "kb_search": "检索记录库", "kb_add": "写入记录库",
-        # 2026-09-29 知识库维护权限：记录库改与确认、公司知识查 / 提议 / 改 / 关掉 / 确认
-        "kb_update": "改记录库条目", "kb_confirm": "确认记录库条目",
+        # 常用功能那四个工具 2026-10-08 删了，名字留着：回放老对话时工具条不出英文
+        "kb_search": "检索常用功能", "kb_add": "写入常用功能",
+        "kb_update": "改常用功能", "kb_confirm": "确认常用功能",
         "kb_page_search": "查公司知识", "kb_page_propose": "提议公司知识",
         "search_reference": "查国标与工艺资料",
         "kb_page_update": "改公司知识", "kb_page_hide": "关掉公司知识", "kb_page_confirm": "确认公司知识",
@@ -328,7 +328,7 @@ class NoticeLine(QLabel):
 EXAMPLE_QUESTIONS = (
     "任务单 JX260801004.1 是哪个客户的？有几片玻璃？",
     "最近一次信息核对发现了什么问题？",
-    "中空工序关于充氩气的话术，挑一条常用的",
+    "中空玻璃充氩气，AI 规则里是怎么写的",
     "把「客户带料要去掉切割工序」记进知识库",
 )
 

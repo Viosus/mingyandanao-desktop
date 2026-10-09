@@ -162,13 +162,12 @@ def _assert_every_icon_button_says_what_it_does(page, where: str, converted=()) 
 
 
 def test_every_converted_icon_button_on_the_pages_has_a_name_and_a_tooltip(tmp_path) -> None:
-    """资源 / 对话 / 知识库三页上每一枚 IconButton 都叫得出名字（读屏名 + 悬停，两处同一个名字，铁律 12）。
+    """资源 / 对话两页上每一枚 IconButton 都叫得出名字（读屏名 + 悬停，两处同一个名字，铁律 12）。
 
     换掉的文字键（导入资料、新建合同号、更多、检索、清除、客户资料、文件那一排、功能栏、停止……）
     键上没有字，全靠这两样；漏一样就是一枚没人看得懂的灰图标。conftest 已把库隔离到临时目录。
     """
     from activity.chat_activity import ChatActivity
-    from activity.kb_activity import KbActivity
     from activity.orders_activity import OrdersActivity
 
     orders = OrdersActivity()
@@ -195,9 +194,7 @@ def test_every_converted_icon_button_on_the_pages_has_a_name_and_a_tooltip(tmp_p
     chat._sync_panel_btn()                                             # noqa: SLF001
     assert chat._panel_btn.isChecked()                                 # noqa: SLF001
     assert chat._panel_btn.toolTip() == "功能栏"                       # noqa: SLF001
-
-    kb = KbActivity()
-    _assert_every_icon_button_says_what_it_does(kb, "知识库", converted=("检索",))
+    # 知识库第一段（常用功能，kb 页）那一份 2026-10-08 随页面删了
 
 
 # ---------------------------------------------------------------- 标题栏里的悬停（2026-09-28）

@@ -40,40 +40,7 @@ def as_user(monkeypatch):
     return use
 
 
-# ---------------------------------------------------------------- 记录库
-
-def test_kb_entries_proposal_maintain_review(conn, as_user):
-    from bll.store import kb_actions, kb_entries
-
-    as_user(_who())
-    new_id, said = kb_entries.add(conn, "action", "查单", "按合同号查", '{"page": "orders", "params": {}}')
-    assert new_id and "待确认的提议" in said
-    assert kb_actions.list_actions(conn) == [], "待确认的提议不许出现在常用功能里"
-    assert kb_entries.update(conn, new_id, "action", "改", "改")[0] is False
-    assert "没有「维护知识库」权限" in kb_entries.delete(conn, [new_id])
-    assert "没有「审核确认」权限" in kb_entries.confirm(conn, [new_id])
-
-    as_user(_who("kb.review"))
-    assert kb_entries.confirm(conn, [new_id]).startswith("已确认")
-    assert [a["title"] for a in kb_actions.list_actions(conn)] == ["查单"]
-
-    as_user(_who("kb.edit"))
-    new2, said = kb_entries.add(conn, "note", "罕见", "正文")
-    assert "待确认" not in said
-    assert conn.execute("SELECT status FROM kb_entries WHERE id=?", (new2,)).fetchone()[0] == "active"
-    assert kb_entries.update(conn, new2, "note", "罕见 2", "正文 2")[0] is True
-    assert kb_entries.delete(conn, [new2]).startswith("已删除")
-
-
-def test_search_and_ai_lookup_skip_pending(conn, as_user):
-    from bll.ai.tools import _kb_search
-    from bll.search.quick import _kb
-    from bll.store import kb_entries
-
-    as_user(_who())
-    kb_entries.add(conn, "note", "玻璃自爆怎么处理", "先看均质")
-    assert _kb(conn, "自爆", 5) == []
-    assert "没有相关条目" in _kb_search(conn, {"keyword": "自爆"})
+# 记录库 / 常用功能那两条 2026-10-08 随常用功能删了（写入口 kb_entries.add / update / delete / confirm 一起删）。
 
 
 # ---------------------------------------------------------------- 归一词典
@@ -93,33 +60,6 @@ def test_normalize_dict_proposal_does_not_reach_the_checker(conn, as_user):
     assert Vocabulary.from_db(conn)._syn == {"精磨": "精磨边"}
     as_user(_who("rules.edit"))
     assert normalize_dict.delete(conn, [rid]).startswith("已删除")
-
-
-# ---------------------------------------------------------------- 话术库
-
-def test_remark_templates_confirm_and_delete_are_gated(conn, as_user):
-    from bll.remarks import library
-
-    as_user(_who())
-    created, _said = library.add_template(conn, "", "发货前付清余款")
-    assert created, "提议人人可"
-    tid = conn.execute("SELECT id FROM remark_templates").fetchone()[0]
-    assert "没有「审核确认」权限" in library.confirm_templates(conn, [tid])
-    assert "没有「维护 AI 规则」权限" in library.delete_templates(conn, [tid])
-    assert conn.execute("SELECT status FROM remark_templates WHERE id=?", (tid,)).fetchone()[0] == "pending"
-    as_user(_who("kb.review", "rules.edit"))
-    assert library.confirm_templates(conn, [tid]).startswith("已确认")
-    assert library.delete_templates(conn, [tid]).startswith("已删除")
-
-
-def test_the_ai_confirm_tool_goes_through_the_library(conn, as_user):
-    from bll.ai.tools import _confirm_remark_template
-    from bll.remarks import library
-
-    as_user(_who())
-    library.add_template(conn, "", "发货前付清余款")
-    tid = conn.execute("SELECT id FROM remark_templates").fetchone()[0]
-    assert "没有「审核确认」权限" in _confirm_remark_template(conn, {"template_id": tid})
 
 
 # ---------------------------------------------------------------- AI 规矩
@@ -195,10 +135,12 @@ def test_my_own_personal_pages_are_not_gated(conn, as_user):
 
 
 def test_admin_and_standalone_have_everything(conn, as_user):
-    from bll.store import kb_entries
+    # 原先拿记录库（kb_entries）验，2026-10-08 常用功能删了，改拿归一词典验同一件事
+    from bll.store import normalize_dict
 
     as_user(_who(membership="admin", username="boss"))
-    new_id, said = kb_entries.add(conn, "note", "a", "b")
-    assert "待确认" not in said
+    ok, said = normalize_dict.add(conn, "synonym", "精磨", "精磨边")
+    assert ok and "待确认" not in said
+    rid = conn.execute("SELECT id FROM normalize_dict").fetchone()[0]
     as_user(Identity("本机", "admin", "standalone"))
-    assert kb_entries.delete(conn, [new_id]).startswith("已删除")
+    assert normalize_dict.delete(conn, [rid]).startswith("已删除")

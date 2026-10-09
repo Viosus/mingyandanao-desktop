@@ -494,7 +494,8 @@ def main() -> int:
 
     # 知识库与词典的删除确认（2026-09-24 P5 并页时从 QMessageBox 换成 ConfirmDialog）：
     # 以前那三处在这一关上一个都 exec 不到。关掉窗返回 False，什么都不删。
-    for key, label in (("kb", "知识库 删除记录（确认框）"), ("dict", "知识库 删除话术 / 规矩（确认框）")):
+    # （「知识库 删除记录」那一扇 2026-10-08 随常用功能〔kb 页〕删了）
+    for key, label in (("dict", "知识库 删除规矩 / 知识（确认框）"),):
         page = pages.get(key)
         if page is not None and hasattr(page, "_confirm_delete"):
             for attr in ("_exec_dialogs", "_confirm_dialogs"):
@@ -529,10 +530,11 @@ def main() -> int:
 
         dlg = OrderPickerDialog([{"id": 1, "contract_no": "LS260920001", "doc_no": "",
                                   "project_name": "歇甲庄村 A 地块", "customer": "山东冠鲁"}],
-                                window, title="导出合同 · 挑一单", confirm_text="导出合同")
+                                window, title="导出合同 · 选云文件夹", confirm_text="打开这个文件夹",
+                                skip_text="不选文件夹", current_id=1)
         return dlg.exec()
 
-    cases.append(("首页 导出合同 · 挑一单", _order_picker))
+    cases.append(("首页 导出合同 · 选云文件夹", _order_picker))
 
     # 客户 / 会话记录两页（2026-09-25 P8a）：八个入口——会话记录三扇（挑一项、关联客户、本场信息）、
     # 会话记录两扇确认（删除这一场、生成复盘，第二轮复核 D5 补进来的），客户页三扇确认。全是 QDialog，

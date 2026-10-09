@@ -803,8 +803,8 @@ def test_sidebar_and_ai_navigation_land_in_the_main_pane(win) -> None:
     assert win.active_page_key() == "orders"
     win._on_nav("kb")                                                  # noqa: SLF001
     _settle()
-    assert win.current_page_key() == "kb" and win.split_page_key() == "orders"
-    assert win.active_page_key() == "kb", "侧栏跳页落主格、主格成活动格"
+    assert win.current_page_key() == "dict" and win.split_page_key() == "orders"
+    assert win.active_page_key() == "dict", "侧栏跳页落主格、主格成活动格"
     win._go_keep_chat("format")                                        # noqa: SLF001
     _settle()
     assert win.current_page_key() == "format"

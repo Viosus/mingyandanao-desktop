@@ -6,6 +6,10 @@ QDialog 不是 QMessageBox（后者在 PySide2 + offscreen 上必段错误），
 
 零业务逻辑：单子由调用方查好传进来，它只负责让人挑一条。
 
+2026-10-07：首页「导出合同」「图纸信息提取」每次都先弹这扇窗挑云文件夹（= 一单），挑完直接进整理页；
+「也可以不选文件夹直接去界面里」——所以多一颗 `skip_text` 键（给了才有），点它 `skipped()` 为真、窗照常关上。
+`current_id` 给了就先高亮那一单（资源页里正开着的那一单），人一路回车就是它。
+
 2026-09-28 铁律 12：窗顶上那句「为什么要挑」（原 `why` 参数）、搜索框里那句「按合同号……找」、
 确认键灰着时的悬停说明都删了——标题就是问题，搜索框只写「搜索」，没得选时只说事实。
 """
@@ -34,13 +38,16 @@ _ROLE_ORDER = Qt.ItemDataRole.UserRole + 1
 
 class OrderPickerDialog(QDialog):
     def __init__(self, orders, parent: QWidget | None = None, *, title: str = "挑一单",
-                 confirm_text: str = "就用这一单") -> None:
+                 confirm_text: str = "就用这一单", skip_text: str = "",
+                 current_id: int | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("orderPicker")
         self.setWindowTitle(title)
         self.setMinimumSize(T.px(460), T.px(420))
         self._orders = [dict(o) for o in (orders or [])]
         self._chosen: dict | None = None
+        self._skipped = False
+        self._current_id = current_id
 
         v = QVBoxLayout(self)
         v.setContentsMargins(T.px(16), T.px(14), T.px(16), T.px(12))
@@ -72,6 +79,14 @@ class OrderPickerDialog(QDialog):
         cancel.setAutoDefault(False)
         cancel.setDefault(False)
         row.addWidget(cancel)
+        self._skip = None
+        if skip_text:
+            self._skip = QPushButton(skip_text)
+            set_btn_role(self._skip, "outline")
+            self._skip.setAutoDefault(False)
+            self._skip.setDefault(False)
+            self._skip.clicked.connect(self._skip_it)
+            row.addWidget(self._skip)
         self._ok = QPushButton(confirm_text)
         set_btn_role(self._ok, "primary")
         self._ok.clicked.connect(self._accept)
@@ -97,13 +112,35 @@ class OrderPickerDialog(QDialog):
             item.setData(_ROLE_ORDER, o)
             self._list.addItem(item)
         if self._list.count():
-            self._list.setCurrentRow(0)
+            self._list.setCurrentRow(self._row_of_current())
             self._empty.setText("")
         elif not self._orders:
             self._empty.setText("库里没有订单")
         else:
             self._empty.setText(f"没有和「{key}」对得上的单。")
         self._sync()
+
+    def _row_of_current(self) -> int:
+        """`current_id` 那一单在列表里第几行；不在（被搜索筛掉了、没给）就第 0 行。"""
+        if self._current_id is None:
+            return 0
+        for i in range(self._list.count()):
+            o = self._list.item(i).data(_ROLE_ORDER) or {}
+            try:
+                if int(o.get("id")) == int(self._current_id):
+                    return i
+            except (TypeError, ValueError):
+                continue
+        return 0
+
+    def _skip_it(self) -> None:
+        self._skipped = True
+        self._chosen = None
+        self.accept()
+
+    def skipped(self) -> bool:
+        """人点的是「不选文件夹」那一颗（`skip_text`）。"""
+        return self._skipped
 
     def _sync(self) -> None:
         self._ok.setEnabled(self._list.currentItem() is not None)

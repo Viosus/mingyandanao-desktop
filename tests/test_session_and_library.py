@@ -23,7 +23,6 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from bll.ai.chat_service import ChatService  # noqa: E402
-from bll.remarks.library import add_template, known_processes  # noqa: E402
 from bll.store import db  # noqa: E402
 
 
@@ -79,66 +78,3 @@ def test_session_list_has_a_delete_entry() -> None:
             == Qt.ContextMenuPolicy.CustomContextMenu)
     assert callable(page._session_menu)                                        # noqa: SLF001
     assert callable(page._delete_session)                                      # noqa: SLF001
-
-
-# ---------------------------------------------------------------- 话术库新增
-
-@pytest.fixture
-def conn(tmp_path):
-    c = db.connect(str(tmp_path / "erpf.db"))
-    yield c
-    c.close()
-
-
-def test_add_template_lands_as_pending(conn) -> None:
-    """人手加的也走「待确认」——手滑打错的话术不该直接被当成标准话术引用。"""
-    created, said = add_template(conn, "中空", "充氩气、黑色结构胶")
-    assert created and "待确认" in said
-    row = conn.execute("SELECT process, text, status, source_ref"
-                       " FROM remark_templates").fetchone()
-    assert row["process"] == "中空" and row["status"] == "pending"
-
-
-def test_add_template_counts_instead_of_duplicating(conn) -> None:
-    """同一句话第二次进来是计数，不是存两条。"""
-    add_template(conn, "包装", "木箱、竖片")
-    created, said = add_template(conn, "包装", "木箱、竖片")
-    assert not created and "已经有了" in said
-    assert conn.execute("SELECT COUNT(*) FROM remark_templates").fetchone()[0] == 1
-    # 出现次数记到 2：这句话在两份单据里都出现过，本来就该计数
-    assert conn.execute("SELECT seen_count FROM remark_templates").fetchone()[0] == 2
-
-
-def test_add_template_rejects_unknown_process(conn) -> None:
-    """工序名不在名册里就明确拒绝，并把可用的列出来（铁律 6 说人话）。"""
-    created, said = add_template(conn, "抛光打蜡", "随便写点")
-    assert not created and "不在工序名册里" in said
-    assert conn.execute("SELECT COUNT(*) FROM remark_templates").fetchone()[0] == 0
-
-
-def test_add_template_rejects_empty_text(conn) -> None:
-    created, said = add_template(conn, "钢化", "   ")
-    assert not created and "空的" in said
-
-
-def test_global_line_has_no_process(conn) -> None:
-    """全局说明行（没有工序前缀）是合法的——ERP 备注里第一行常常就是它。"""
-    created, _said = add_template(conn, "", "本产品所有玻璃均为钢化")
-    assert created
-    assert conn.execute("SELECT process FROM remark_templates").fetchone()[0] == ""
-
-
-def test_process_roster_comes_from_config() -> None:
-    """工序名册来自 config，不是写死在页面里（铁律 4）。"""
-    names = known_processes()
-    assert "中空" in names and "钢化" in names
-
-
-def test_ai_tool_and_page_share_one_write_path() -> None:
-    """AI 工具与词典页调的是同一个函数——两处各写一遍迟早口径分叉。"""
-    src = (ROOT / "bll" / "ai" / "tools.py").read_text(encoding="utf-8")
-    assert "from bll.remarks.library import add_template" in src
-    page = (ROOT / "activity" / "dict_activity.py").read_text(encoding="utf-8")
-    assert "from bll.remarks.library import add_template" in page
-    # 页面不许反过来 import AI 工具层
-    assert "from bll.ai.tools import" not in page

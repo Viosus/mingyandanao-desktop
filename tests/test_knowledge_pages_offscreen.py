@@ -57,13 +57,15 @@ def _assemble(feature: str, **kw):
 
 
 def test_the_tab_exists_and_focus_dict_lands_on_it(page) -> None:
-    assert page._TAB_INDEX["pages"] == 3 and page._TAB_ZH["pages"] == "公司知识"   # noqa: SLF001
-    assert page._tabs.tabText(3) == "公司知识"                                      # noqa: SLF001
-    assert page._header.tabs.labels()[4] == "公司知识"                            # noqa: SLF001
+    # 2026-10-08 话术库撤了：公司知识挪到第三个页签、页头第四段
+    assert page._TAB_INDEX["pages"] == 2 and page._TAB_ZH["pages"] == "公司知识"   # noqa: SLF001
+    assert page._tabs.tabText(2) == "公司知识"                                      # noqa: SLF001
+    # 同日下午常用功能删了：页头少了第一段，公司知识是第三段
+    assert page._header.tabs.labels()[2] == "公司知识"                            # noqa: SLF001
     said = page.apply_params({"focus": "pages", "keyword": "编号"})
     assert "公司知识" in said and "编号" in said
-    assert page._tabs.currentIndex() == 3 and page._header.current() == "pages"    # noqa: SLF001
-    assert "五栏" in page.apply_params({"focus": "nope"})
+    assert page._tabs.currentIndex() == 2 and page._header.current() == "pages"    # noqa: SLF001
+    assert "四栏" in page.apply_params({"focus": "nope"})
 
 
 def test_shipped_pages_are_listed_and_can_be_hidden_but_not_deleted(page) -> None:
@@ -690,10 +692,11 @@ def test_the_inbox_filter_lists_only_inbox_rules_including_forced_ones(page, inb
     _pick(panel.feature_filter, "inbox")
     assert _db_ids(panel) == {real, forced}, "被老版强转成「都适用」的也认正文首行，列在这里"
     assert not any(p.db_id is None for p in panel.rows), "随程序发的规则没有一条是收件规则"
+    # 「客户」那一列 2026-10-08 起规则这边不摆了（客户写在收件规则正文里，正文下面那一行「程序读到的」照写）
     got = _cells(panel, real)
-    assert (got["适用"], got["客户"], got["级别"]) == ("收件核对", "所有客户", "")
+    assert (got["适用"], got["级别"]) == ("收件核对", "") and "客户" not in got
     got = _cells(panel, forced)
-    assert (got["适用"], got["客户"], got["级别"]) == ("都适用", "某某门窗", "")
+    assert (got["适用"], got["级别"]) == ("都适用", "")
     _pick(panel.feature_filter, "format")
     assert normal in _db_ids(panel) and not ({real, forced} & _db_ids(panel)), "别的功能下不列收件规则"
     _pick(panel.feature_filter, "")

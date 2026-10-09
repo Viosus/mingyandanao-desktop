@@ -594,6 +594,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
     page_title = "整理"          # 2026-09-24 改版：侧栏上叫「整理」（原「格式」），key 不变
 
     def _build(self) -> None:
+        #: 别的入口点名交过来的那一单（首页「导出合同」「图纸信息提取」先挑云文件夹再直接进这一页，
+        #: 2026-10-07）：(点名那一刻资源页的当前单, 那一单的上下文)。见 `order_context`
+        self._pinned_order = None
         self._table_data = None          # 当前的 ScanTable
         #: Excel 逐格读出来的那一张（`_read_sheet_path`）；改一格之后复检按哪条路跑看 `_table_verbatim`
         self._sheet_table = None
@@ -677,6 +680,55 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._sync_context()
 
     # ------------------------------------------------------------ 当前单
+
+    def order_context(self) -> dict:
+        """这一页认的「当前单」：别处点名交过来的那一单优先，其余照壳层（资源页的当前单）。
+
+        2026-10-07 用户：「导出合同按钮会导去云文件夹选择，选完文件夹会直接进到整理界面而不是先进资源界面」。
+        首页挑的那一单不在资源页上「打开」（那会是一个人看不见的当前单，2026-09-28 拿掉过的「悄悄锁定」），
+        只钉在这一页上：挑文件、「存进本单」、存为本单料单、标题那一行认的都是它。
+        **资源页的当前单一变（进了别的文件夹、出来了），钉住的就作废**——最近一次点名的那一单说了算，
+        不会出现「资源页开着 B、这一页还在往 A 里存」。
+        """
+        shell = PageActivity.order_context(self)
+        pin = getattr(self, "_pinned_order", None)
+        if pin is not None:
+            base, ctx = pin
+            if shell.get("order_id") == base:
+                return dict(ctx)
+            self._pinned_order = None
+        return shell
+
+    def _pin_order(self, order_id) -> str:
+        """把这一单钉成这一页的当前单。成了返回空串，不成返回原因（钉不上就不钉，照旧认资源页那一单）。"""
+        try:
+            oid = int(order_id)
+        except (TypeError, ValueError):
+            return f"没认出是哪一单（编号「{order_id}」不是一个订单编号）。"
+        from bll.store import db
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            return f"打不开数据库：{exc}"
+        try:
+            row = conn.execute("SELECT id, contract_no, doc_no, customer, project_name FROM orders"
+                               " WHERE id = ?", (oid,)).fetchone()
+        finally:
+            conn.close()
+        if row is None:
+            return "库里没有这一单。"
+        row = dict(row)
+        base = PageActivity.order_context(self).get("order_id")
+        self._pinned_order = (base, {
+            "order_id": oid,
+            "order_no": str(row.get("contract_no") or ""),
+            "doc_no": str(row.get("doc_no") or ""),
+            "customer": str(row.get("customer") or ""),
+            "project": str(row.get("project_name") or ""),
+        })
+        self._sync_context()
+        return ""
 
     def _sync_context(self) -> None:
         ctx = self.order_context()
@@ -813,6 +865,37 @@ class FormatActivity(PageDragFeedback, PageActivity):
         return said
 
     # ------------------------------------------------------------ 拖放
+
+    def take_library_files(self, rows) -> str:
+        """库里的这几份文件（资源页文件列表拖过来的、或右键「放进整理」交过来的，2026-10-07）：
+        逐份按编号取回（只在云上的先下载，走 `_fetch_order_file` 那一条）再放进「要转的文件」框。
+        行是 {id, name}；没带编号的不收（回不了库，不猜）。返回中文一句话。"""
+        picked = []
+        for r in rows or ():
+            if not isinstance(r, dict) or r.get("id") is None:
+                continue
+            try:
+                picked.append({"id": int(r["id"]), "name": str(r.get("name") or "")})
+            except (TypeError, ValueError):
+                continue
+        if not picked:
+            said = "交过来的文件没有库里的编号，没有放进框里。"
+            self._hint.setText(said)
+            return said
+        said = ""
+        for row in picked:
+            said = self._fetch_order_file(row, "any")
+        if len(picked) > 1:
+            from activity import upload_tasks
+
+            if not upload_tasks.SYNC:
+                said = f"正在取回 {len(picked)} 份文件……"
+                self._hint.setText(said)
+        return said
+
+    def on_library_files_dropped(self, rows: list[dict]) -> None:
+        """资源页的文件拖到这一页上（没落在框上）：同落在框上。"""
+        self.take_library_files(rows)
 
     # 拖放事件一族（含高亮）在 PageDragFeedback 里
     def on_files_dropped(self, paths: list[str]) -> None:
@@ -1117,6 +1200,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # 眼睛的整理小窗借这个框时它跟着走
         self._src_box = CheckDropBox("要转的文件", notes=_NOTES_NAME)
         self._src_box.changed.connect(self._on_source_box_changed)
+        # 资源页文件列表拖来的库里的文件：按编号取回再放进来（2026-10-07）
+        self._src_box.library_handler = self.take_library_files
         self._src_box.clicked.connect(self._show_source_menu)
         self._src_box.notes_changed.connect(self._on_notes_changed)
         return self._src_box
@@ -1426,7 +1511,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return none(_NO_MODEL_SAID)
         if kind == "drawing" and target == "pdf" and one:
             return none(_NO_MODEL_SAID)
-        if target == "xlsx" and kind == "drawing" and option == _TAKEOFF and (one or all_cad):
+        if target == "xlsx" and option == _TAKEOFF and (not paths or (kind == "drawing" and (one or all_cad))):
             return none(_TAKEOFF_SAID)
         if target == "xlsx" and kind == "drawing" and not option and (one or all_cad):
             return none(_NO_MODEL_SAID)
@@ -1521,7 +1606,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if target in _TABLE_TARGETS:
             from bll.formats.any_export import DOC_LAYOUTS
 
-            if kind == "drawing" and target == "xlsx":
+            if not self._source_path and target == "xlsx" and not self._notes_text():
+                # 框里还空着（2026-10-07 首页「图纸信息提取」交过来缺省就选它）：图纸那条「玻璃尺寸统计」
+                # 也摆出来，放进图纸之前就看得见选的是它。放进来的不是图纸，这一条照常不在（换回「不指定」）
+                out = [("", "不指定", True), (_TAKEOFF, "玻璃尺寸统计（立面图）", True)]
+            elif kind == "drawing" and target == "xlsx":
                 # 2026-09-22 用户「CAD 文件一旦放进转化框，就没有了转化成 excel 合同的选项……CAD 里面的
                 # 信息很多是要写进合同的」：此前图纸转 Excel 只有图纸清单那一条、版式框整个藏起来。
                 # 现在缺省仍是图纸清单（不经过模型），厂里那几种版式照样摆出来——选了就让 qwen 拿
@@ -1621,6 +1710,16 @@ class FormatActivity(PageDragFeedback, PageActivity):
         from bll.formats.excel_layouts import available
 
         return available()
+
+    def _log_convert(self, option: str) -> None:
+        """记一笔「转了什么」进本机使用记录（2026-10-08，`bll/use_log.py`）：只记两个框里的显示名与几份文件，
+        不记文件名、不记内容。"""
+        from bll import use_log
+
+        layout = getattr(self, "_layout_combo", None)
+        shown = layout.currentText() if (option and layout is not None and layout.count()) else ""
+        use_log.record("convert", target=self._fmt_combo.currentText(), option=shown,
+                       files=len(self._all_sources()))
 
     def _current_target(self) -> str:
         data = self._fmt_combo.currentData() if hasattr(self, "_fmt_combo") else None
@@ -1885,6 +1984,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # 数字可能是倒的，而防幻觉那道闸门拦不住——所以这一步在所有出口之前
         if not self._confirm_pdf_rotation(target):
             return
+        self._log_convert(option)
         # **框里不止一份时，这两条只对一份的捷径要让开**（2026-09-18）：
         # ① 料单表是从**某一份**文件里识别出来的，拿它去摆表就等于把另外几份整份丢掉
         #    （而产物上一个字都不会说）；② 图纸那两条同理。多份一律走内容那条路，
@@ -1922,6 +2022,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return
         if target == "xlsx" and kind == "drawing" and option == _TAKEOFF and (one or self._drawing_sources()):
             self._export_takeoff()
+            return
+        if target == "xlsx" and option == _TAKEOFF and kind != "drawing":
+            # 这一条框里还空着时也摆着（2026-10-07 首页「图纸信息提取」缺省选它）；
+            # 放进来的不是图纸时它就不在了。走到这里 = 手上没有图纸，别把它当版式交给模型
+            self._hint.setText("框里还没有图纸。")
             return
         if target == "xlsx" and kind == "drawing" and not option and (one or self._drawing_sources()):
             # 一份图纸，或框里**全是**图纸（加工图 + 编号图一起出一份清单，图号对照才对得上）。
@@ -3306,7 +3411,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             (done if ok else failed).append(said if not ok else value)
         bits = []
         if done:
-            bits.append(f"已记进我的记忆 {len(done)} 格。")
+            bits.append(f"已记进用户记忆 {len(done)} 格。")
         if failed:
             bits.append("没记下：" + "；".join(dict.fromkeys(failed)))
         return "".join(bits)
@@ -3434,7 +3539,17 @@ class FormatActivity(PageDragFeedback, PageActivity):
         focus = str(params.get("focus") or "").strip()
         many = [str(p) for p in (params.get("paths") or []) if p]
         target = str(params.get("target") or "").strip()
-        if many or target:
+        # 点名一单（首页「导出合同」「图纸信息提取」先挑云文件夹再直接进这一页，2026-10-07）：钉成这一页的
+        # 当前单（`order_context`）。资源页「导出订单/合同」交过来的不带编号——认资源页的当前单，先前钉的作废
+        pin_why = ""
+        if params.get("order_id") is not None:
+            pin_why = self._pin_order(params.get("order_id"))
+            if pin_why:
+                self._hint.setText(pin_why)
+        elif focus == "pick_order_file":
+            self._pinned_order = None
+            self._sync_context()
+        if many or (target and params.get("run")):
             from PySide6.QtCore import QTimer
 
             # 交过来一批文件**并且要直接开跑**时，框里只能是这一批（2026-09-24 对抗式复核 #1）：
@@ -3476,29 +3591,54 @@ class FormatActivity(PageDragFeedback, PageActivity):
             else:
                 self._show_handoff_note()
             return said
+        said_bits: list[str] = []
+        if pin_why:
+            said_bits.append(pin_why)
+        if target:
+            # 只选好「转成什么格式」与第二个框、不交文件不开跑（2026-10-07：首页两张卡与资源页「导出订单/合同」
+            # 进来缺省就落在加工承揽合同 / 玻璃尺寸统计上，原先落在「不指定」）。框里原有的文件不动
+            option = str(params.get("option") or "")
+            wrong = self.choose_target(target, option)
+            if wrong:
+                said_bits.append(wrong)
+            else:
+                chosen = self._fmt_combo.currentText()
+                if option and self._current_option() == option:
+                    chosen += " · " + self._layout_combo.currentText()
+                said_bits.append(f"已选好「{chosen}」。")
+        if params.get("files"):
+            said_bits.append(self.take_library_files(params.get("files")))
         if focus == "pick_order_file":
-            # 接单页「导出订单/合同」跳过来（2026-09-20 用户拍板）：
-            # 把「从这一单的文件里选（含云端）」**直接端出来**——人在接单页已经表达过
-            # 「要出这一单的单据」，到了这儿再叫他点一次框、再从菜单里挑一次，就是让他
-            # 把同一件事说两遍。
-            from PySide6.QtCore import QTimer
-
-            ctx = self.order_context()
-            if ctx.get("order_id") is None:
-                # 回给 AI 的这句带指路（模型要据此告诉人怎么锁定）；提示条上只写结果
-                said = ("已打开「整理」页，但还不知道是哪一单："
-                        "回资源页双击进那一单的文件夹（或在检索栏「合同号」里填完整合同号），"
-                        "再点「导出订单/合同」。")
-                self._hint.setText("还没有锁定合同号。")
-                return said
-            if self._exec_dialogs:
-                # **要等这一页真的显示出来再弹**：apply_params 还在壳层切页那一串调用里，
-                # 当场 exec 会把导航卡在半路——调用方拿不到返回值（接单页那句提示条就写不出来），
-                # 而人看到的是一个浮在旧页面上的对话框。singleShot(0) 排到事件循环下一轮。
-                QTimer.singleShot(0, lambda: self._choose_order_file("any"))
-            # 回给 AI 的；提示条上不写——挑文件的窗紧接着就弹出来，窗关了之后「正在列…」
-            # 还挂着就是假话
-            return (f"已打开「整理」页，正在列合同号「{ctx.get('order_no') or ''}」名下的文件"
-                    "（认的是库里的记录，不是某个目录；只在云上的会先取回本机）："
-                    "选一份，再在「导出 Excel 的格式」里选出订单 / 合同 / 明细 / 对账单哪一种。")
+            said_bits.append(self._open_order_file_picker())
+        said = "　".join(b for b in said_bits if b)
+        if said:
+            return f"已打开「整理」页。{said}"
         return "已打开「整理」页——手写 / 拍照 / 扫描的料单在这里识别、核对、存为本单料单。"
+
+    def _open_order_file_picker(self) -> str:
+        """把「从这一单的文件里选（含云端）」直接端出来（资源页「导出订单/合同」、首页挑了云文件夹之后）。
+        返回回给调用方的那句话（提示条上不写——挑文件的窗紧接着就弹出来）。"""
+        # 接单页「导出订单/合同」跳过来（2026-09-20 用户拍板）：
+        # 把「从这一单的文件里选（含云端）」**直接端出来**——人在接单页已经表达过
+        # 「要出这一单的单据」，到了这儿再叫他点一次框、再从菜单里挑一次，就是让他
+        # 把同一件事说两遍。
+        from PySide6.QtCore import QTimer
+
+        ctx = self.order_context()
+        if ctx.get("order_id") is None:
+            # 回给 AI 的这句带指路（模型要据此告诉人怎么锁定）；提示条上只写结果
+            said = ("还不知道是哪一单："
+                    "回资源页双击进那一单的文件夹（或在检索栏「合同号」里填完整合同号），"
+                    "再点「导出订单/合同」。")
+            self._hint.setText("还没有锁定合同号。")
+            return said
+        if self._exec_dialogs:
+            # **要等这一页真的显示出来再弹**：apply_params 还在壳层切页那一串调用里，
+            # 当场 exec 会把导航卡在半路——调用方拿不到返回值（接单页那句提示条就写不出来），
+            # 而人看到的是一个浮在旧页面上的对话框。singleShot(0) 排到事件循环下一轮。
+            QTimer.singleShot(0, lambda: self._choose_order_file("any"))
+        # 回给 AI 的；提示条上不写——挑文件的窗紧接着就弹出来，窗关了之后「正在列…」
+        # 还挂着就是假话
+        return (f"正在列合同号「{ctx.get('order_no') or ''}」名下的文件"
+                "（认的是库里的记录，不是某个目录；只在云上的会先取回本机）："
+                "选一份，再在「导出 Excel 的格式」里选出订单 / 合同 / 明细 / 对账单哪一种。")

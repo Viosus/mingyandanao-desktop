@@ -126,6 +126,10 @@ def pytest_configure(config):
     facts_store.cache_dir = lambda: sandbox / "inbox_cache"
     inbox_board.AUTO = False
     inbox_board.SYNC = True
+    # 后台使用画像（2026-10-08）：测试全程不起定时器、不问模型（要测的用例直接调 `profile.run` 并传假模型配置）
+    from bll.knowledge import profile as _profile
+
+    _profile.AUTO = False
 
     # 导出目录与用户模板目录（2026-09-28 那一回）不用再单独换：`export_root` / `templates_dir` 从
     # 2026-10-04 起都经上面换掉的 `_data_root` 出，晚到的计时器让交付页 / 整理页 refresh 一次也只会在

@@ -264,6 +264,10 @@ def run_import(page, paths, *, ctx: Optional[dict], label: str = "正在上传",
     from bll.sources import importer
 
     path_list = [str(p) for p in (paths or [])]
+    # 本机使用记录（2026-10-08，`bll/use_log.py`；后台画像读它）：只记从哪一页、导了几份，不记文件名
+    from bll import use_log
+
+    use_log.record("import", where=getattr(page, "page_title", "") or "", files=len(path_list))
     ctx = dict(ctx or {})
     customer = str(ctx.get("customer") or "")
     oid = ctx.get("order_id")

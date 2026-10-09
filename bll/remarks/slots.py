@@ -2,7 +2,7 @@
 
 口径（铁律 3/4）：
 - 正则词表全在 config，现场补词即生效；匹配不到的槽位**缺省不出现**，绝不猜；
-- 调用方：话术库播种（`bll/remarks/seed.py`）、槽位回填（`bll/remarks/backfill.py`）、
+- 调用方（话术库播种 2026-10-08 随话术库撤了）：槽位回填（`bll/remarks/backfill.py`）、
   收件箱零模型取证（`bll/inbox/evidence.py`）。
 
 2026-10-04 卡顿与瘦身第五波：原先另有一条 LLM 辅助抽取 `extract_slots_llm`（JSON 模式、产物标

@@ -63,7 +63,6 @@ import logging
 
 from PySide6.QtCore import QItemSelection, QItemSelectionModel, QSize, Qt, Signal
 from PySide6.QtWidgets import (
-    QFileDialog,
     QHBoxLayout,
     QLabel,
     QMenu,
@@ -864,20 +863,21 @@ class HomeActivity(PageDragFeedback, PageActivity):
         self.navigate.emit(page_key, params)
         return ""
 
-    def ask_open_files(self, title: str, filters: str) -> list[str]:
-        if not self._exec_dialogs:
-            return []
-        paths, _ = QFileDialog.getOpenFileNames(self, title, "", filters)
-        return [str(p) for p in paths]
+    def pick_folder(self, what: str) -> tuple[str, int | None]:
+        """挑云文件夹（= 一单），返回 (怎么挑的, 那一单的主键)：
+        `("picked", id)` 挑了一单；`("skip", None)` 点了「不选文件夹」；`("cancel", None)` 取消或挑不了
+        （原因见 `last_pick_note`）。2026-10-07 首页「导出合同」「图纸信息提取」两张卡共用。
 
-    def pick_order_id(self, what: str) -> int | None:
-        """没有当前单时挑一单，返回它的**主键**；取消 / 挑不了返回 None（原因见 `last_pick_note`）。
-
-        返回 id 不返回合同号（2026-09-24 对抗式复核 #2 / #7）：合同号可能是空的（补号失败、
-        别的系统直接写库的老单），原先挑中这种单返回空串，调用方就当成「没有选订单」——
-        人明明挑了一单，却被告知没挑。合同号也可能重、可能刚换过，按号交接会认错单。
+        返回 id 不返回合同号（2026-09-24 对抗式复核 #2 / #7）：合同号可能是空的、可能重、可能刚换过，
+        按号交接会认错单；挑中一张没有合同号的单也不许说成「没有选订单」。
+        资源页里正开着的那一单（壳层给的当前单）先高亮着。离屏 / 测试不弹窗：有当前单就当挑了它，没有就当不选。
         """
         self._pick_note = ""
+        ctx = self.order_context() or {}
+        try:
+            current = int(ctx["order_id"]) if ctx.get("order_id") is not None else None
+        except (TypeError, ValueError):
+            current = None
         try:
             from bll.store import db, order_ops
 
@@ -888,25 +888,26 @@ class HomeActivity(PageDragFeedback, PageActivity):
                 conn.close()
         except OSError as exc:
             # 列不出来不等于没有单（铁律）：说真原因
-            self._pick_note = f"列不出订单，{what}没有做：{exc}"
-            return None
+            self._pick_note = f"列不出订单文件夹，{what}没有做：{exc}"
+            return "cancel", None
         if not self._exec_dialogs:
-            # 离屏 / 测试不弹挑单窗：只说结果与原因（2026-09-28 界面文字新规矩：不接「先去哪儿点哪儿」）
-            self._pick_note = f"还没有当前单，{what}没有做。"
-            return None
+            return ("picked", current) if current is not None else ("skip", None)
         from ui.widgets.order_picker_dialog import OrderPickerDialog
 
-        dlg = OrderPickerDialog(orders, self, title=f"{what} · 挑一单", confirm_text=what)
+        dlg = OrderPickerDialog(orders, self, title=f"{what} · 选云文件夹", confirm_text="打开这个文件夹",
+                                skip_text="不选文件夹", current_id=current)
         if not dlg.exec():
-            self._pick_note = f"没有选订单，{what}没有做。"
-            return None
+            self._pick_note = f"没有选文件夹，{what}没有做。"
+            return "cancel", None
+        if dlg.skipped():
+            return "skip", None
         chosen = dlg.chosen() or {}
         try:
-            return int(chosen["id"])
+            return "picked", int(chosen["id"])
         except (KeyError, TypeError, ValueError):
-            # 挑中了却没带出主键：说真原因，不说「没有选订单」（那是假话）
+            # 挑中了却没带出主键：说真原因，不说「没有选」（那是假话）
             self._pick_note = f"挑中的这一单没有带出编号，{what}没有做。"
-            return None
+            return "cancel", None
 
     def last_pick_note(self) -> str:
         return self._pick_note

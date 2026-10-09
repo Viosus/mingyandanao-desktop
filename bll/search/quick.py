@@ -3,12 +3,11 @@
 得到大脑侧栏顶上有一个「搜索　Ctrl K」框。我们这边它的意思是「**在哪儿、跳过去**」：
 - 资源：订单（合同号 / 单据号 / 项目名 / 客户名命中）与客户（任务单上出现过的客户名）；
 - 文件：文件名命中；
-- 知识库：记录库条目的标题 / 正文命中；
-- 常用功能：记录库里绑了页面的那几条（没绑页面的那条交给 AI）；
+- （原先还有「知识库」记录库条目与「常用功能」两组，2026-10-08 常用功能〔原记录库〕整个删了）
 - 页面：按页面名与别名找（「价目表」找到报价、「话术」找到知识库……）。
 
 它接替的是退休的索引栏（`ui/widgets/index_panel.py`）：那一栏的「客户 → 合同 / 任务单」树
-与它的搜索框、「常用功能」按钮，功能都在这里。
+与它的搜索框，功能都在这里。
 
 口径：
 - **每一组各自容错**：某一组查不出来（没登录连不上库、表缺列），别的组照样出结果；
@@ -160,58 +159,25 @@ def _files(conn, text: str, n: int) -> list[Hit]:
     return out
 
 
-def _kb(conn, text: str, n: int) -> list[Hit]:
-    from bll.store.kb_entries import LIVE     # 待确认的提议不算数（2026-09-29 维护权限）
-
-    rows = conn.execute(
-        f"SELECT id, title, body FROM kb_entries WHERE (title LIKE ? OR body LIKE ?) AND {LIVE}"
-        " ORDER BY updated_at DESC LIMIT ?", (_like(text), _like(text), int(n))).fetchall()
-    out = []
-    for r in rows:
-        body = " ".join(str(r["body"] or "").split())
-        out.append(Hit("知识库", str(r["title"] or "（没有标题）"), body[:40], "kb",
-                       {"keyword": text, "entry_id": int(r["id"])}))
-    return out
-
-
-def _actions(conn, text: str, n: int) -> list[Hit]:
-    from bll.store.kb_actions import list_actions
-
-    out = []
-    folded = _fold(text)
-    for a in list_actions(conn, limit=max(n, 10)):
-        if text and folded not in _fold(a["title"]) and folded not in _fold(a["body"]):
-            continue
-        if a["page"]:
-            out.append(Hit("常用功能", a["title"], "", a["page"], a["params"]))
-        else:
-            out.append(Hit("常用功能", a["title"], "交给明言AI", ask=a["body"] or a["title"]))
-        if len(out) >= n:
-            break
-    return out
-
-
 #: 组名 → (查询函数, 列不出来时说哪样东西)
 _GROUPS = (
     ("资源", _orders, "订单"),
     ("资源", _customers, "客户"),
     ("文件", _files, "文件"),
-    ("知识库", _kb, "知识库"),
-    ("常用功能", _actions, "常用功能"),
 )
 
 
 def search_local(conn, text: str, *, per_group: int = 6) -> tuple[list[Hit], list[str]]:
     """按 `text` 在本地库里找。返回 (结果, 列不出来的原因)。
 
-    `text` 为空时只给「常用功能」（打开快速跳转、还没打字时就能点）。
+    `text` 为空时什么都不查（原先给「常用功能」，2026-10-08 那个库删了）。
     """
     text = (text or "").strip()
     hits: list[Hit] = []
     problems: list[str] = []
+    if not text:
+        return hits, problems
     for _group, fn, what in _GROUPS:
-        if not text and fn is not _actions:
-            continue
         try:
             hits.extend(fn(conn, text, per_group))
         except Exception as exc:  # noqa: BLE001 - 某一组查不出来不拖垮别的组，但要说出来

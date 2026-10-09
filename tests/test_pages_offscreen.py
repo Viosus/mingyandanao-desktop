@@ -30,54 +30,6 @@ def _use_temp_db(monkeypatch, tmp_path, name: str) -> str:
     return db_path
 
 
-def test_kb_page_crud(monkeypatch, tmp_path) -> None:
-    from activity.kb_activity import KbActivity
-
-    _use_temp_db(monkeypatch, tmp_path, "kb_ui.db")
-    page = KbActivity()
-    page.refresh()
-    assert page._rows == []  # noqa: SLF001
-    assert "记录库为空" in page._hint.text()  # noqa: SLF001
-
-    # 新建
-    page._title.setText("客户带料单怎么开")  # noqa: SLF001
-    page._body.setPlainText("玻璃由客户提供时，工艺流程去掉切割，备注写明来料范围。")  # noqa: SLF001
-    idx = page._kind.findData("note")  # noqa: SLF001
-    page._kind.setCurrentIndex(idx)  # noqa: SLF001
-    page._save()  # noqa: SLF001
-    assert len(page._rows) == 1  # noqa: SLF001
-    assert page._rows[0]["title"] == "客户带料单怎么开"  # noqa: SLF001
-    assert page._editing_id is None  # 保存后回到新建态  # noqa: SLF001
-
-    # 选中 → 编辑 → 保存（不新增行）
-    page._table.selectRow(0)  # noqa: SLF001
-    assert page._editing_id == page._rows[0]["id"]  # noqa: SLF001
-    page._body.setPlainText("改后的正文")  # noqa: SLF001
-    page._save()  # noqa: SLF001
-    assert len(page._rows) == 1  # noqa: SLF001
-    assert page._rows[0]["body"] == "改后的正文"  # noqa: SLF001
-
-    # 检索：命中与不命中
-    page._search.setText("带料")  # noqa: SLF001
-    page.refresh()
-    assert len(page._rows) == 1  # noqa: SLF001
-    page._search.setText("不存在的词")  # noqa: SLF001
-    page.refresh()
-    assert page._rows == []  # noqa: SLF001
-
-
-def test_kb_page_requires_both_fields(monkeypatch, tmp_path) -> None:
-    from activity.kb_activity import KbActivity
-
-    _use_temp_db(monkeypatch, tmp_path, "kb_ui2.db")
-    page = KbActivity()
-    page.refresh()
-    page._title.setText("只有标题")  # noqa: SLF001
-    page._save()  # noqa: SLF001
-    assert "都要填" in page._hint.text()  # noqa: SLF001
-    assert page._rows == []  # noqa: SLF001
-
-
 def test_mask_key_never_leaks() -> None:
     """key 必须打码，绝不明文显示（这三条原样保留，是安全护栏）。"""
     from activity.settings_activity import _mask_key
@@ -187,39 +139,6 @@ def test_dict_page_normalize_dict_crud(monkeypatch, tmp_path) -> None:
     assert len(page._d_rows) == 1  # noqa: SLF001
 
 
-def test_dict_page_remarks_tab_lists_templates(monkeypatch, tmp_path) -> None:
-    from activity.dict_activity import DictActivity
-    from bll.store import db as db_mod
-
-    db_path = _use_temp_db(monkeypatch, tmp_path, "dict_remarks.db")
-    conn = db_mod.connect()
-    conn.execute(
-        "INSERT INTO remark_templates(process, text, slots_json, status, seen_count, source_ref)"
-        " VALUES('磨边','精磨四边；','{\"磨法\": \"精磨四边\"}','seed',210,'JX260801001.1')")
-    conn.execute(
-        "INSERT INTO remark_templates(process, text, slots_json, status, seen_count, source_ref)"
-        " VALUES('中空','折弯铝条，黑色结构胶；','{}','pending',1,'')")
-    conn.commit()
-    conn.close()
-
-    page = DictActivity()
-    page.refresh_remarks()
-    assert len(page._r_rows) == 2  # noqa: SLF001
-    # 待确认排在前（refresh 的排序口径）
-    assert page._r_rows[0]["status"] == "pending"  # noqa: SLF001
-
-    # 选中带槽位的那条，槽位摘要应渲染出来
-    seed_row = next(i for i, r in enumerate(page._r_rows) if r["status"] == "seed")
-    page._r_table.selectRow(seed_row)  # noqa: SLF001
-    assert "磨法" in page._r_slots.text()  # noqa: SLF001
-
-    # 确认待确认条目 → 状态转正
-    pending_row = next(i for i, r in enumerate(page._r_rows) if r["status"] == "pending")
-    page._r_table.selectRow(pending_row)  # noqa: SLF001
-    page._confirm_selected()  # noqa: SLF001
-    assert all(r["status"] == "confirmed" or r["status"] == "seed" for r in page._r_rows)  # noqa: SLF001
-
-
 def test_settings_has_no_sources_panel_any_more() -> None:
     """「数据源」组（链接本机 / 共享盘目录、立即扫描）2026-09-15 整组摘掉——
     用户「所有链接本地盘的接口全都弃用」。data_sources 表 2026-10-05 退役（程序不读不建不核对，表等用户自己删），
@@ -248,17 +167,6 @@ def test_settings_never_offers_to_edit_keys() -> None:
 
 
 # ---------------------------------------------------------------- 2026-09-25 P10：常驻的备注全砍
-
-def test_kb_hint_starts_empty_and_only_reports_emptiness_after_refresh(monkeypatch, tmp_path) -> None:
-    """「记录库为空」是 refresh() 查完库之后的**结果**，不是开页就摆着的一句说明。"""
-    from activity.kb_activity import KbActivity
-
-    _use_temp_db(monkeypatch, tmp_path, "kb_hint.db")
-    page = KbActivity()
-    assert page._hint.text() == ""  # noqa: SLF001
-    page.refresh()
-    assert "记录库为空" in page._hint.text()  # noqa: SLF001
-
 
 def test_deliver_and_orders_start_with_empty_hints_and_no_explanations(monkeypatch, tmp_path) -> None:
     """交付页的「导出历史（登记在文件档案里的交付产物）」只剩「导出历史」；括号里那半句与
@@ -295,16 +203,16 @@ def test_knowledge_and_settings_pages_open_without_explanations(monkeypatch, tmp
 
     from activity.dict_activity import DictActivity
     from activity.excel_activity import ExcelActivity
-    from activity.kb_activity import KbActivity
     from activity.settings_activity import SettingsActivity
     from ui.widgets.line_icons import IconButton
 
     _use_temp_db(monkeypatch, tmp_path, "no_hints.db")
-    kb, dct, st, xl = KbActivity(), DictActivity(), SettingsActivity(), ExcelActivity()
-    for hint in (kb._hint, dct._r_hint, dct._rules.hint, dct._pages.hint, dct._d_hint,   # noqa: SLF001
-                 dct._r_slots, st._hint, st._provision_hint, xl._hint):  # noqa: SLF001
+    # 记录库（常用功能，kb 页）2026-10-08 删了
+    dct, st, xl = DictActivity(), SettingsActivity(), ExcelActivity()
+    for hint in (dct._rules.hint, dct._pages.hint, dct._d_hint,   # noqa: SLF001
+                 st._hint, st._provision_hint, xl._hint):  # noqa: SLF001
         assert hint.text() == "", hint.text()
-    for page in (kb, dct, st, xl):
+    for page in (dct, st, xl):
         for edit in page.findChildren(QLineEdit) + page.findChildren(QPlainTextEdit):
             ph = edit.placeholderText()
             assert len(ph) <= 8 and not any(m in ph for m in "，。；：,.;:（）()…"), ph
@@ -318,32 +226,6 @@ def test_knowledge_and_settings_pages_open_without_explanations(monkeypatch, tmp
 
 
 # ---------------------------------------------------------------- 2026-09-28 复核：空着的那句事实不许过期
-
-def test_kb_hint_tells_a_keyword_miss_from_an_empty_library(monkeypatch, tmp_path) -> None:
-    """带着关键词没检索到时说的是检索的结果，不是「记录库为空」（库里明明有，那是假话，铁律 3）；
-    检索到的条数也不冒充全库的条数。"""
-    from activity.kb_activity import KbActivity
-
-    _use_temp_db(monkeypatch, tmp_path, "kb_kw.db")
-    page = KbActivity()
-    page.refresh()
-    assert page._hint.text() == "记录库为空。"                                    # noqa: SLF001
-    page._title.setText("客户带料单怎么开")                                        # noqa: SLF001
-    page._body.setPlainText("玻璃由客户提供时，工艺流程去掉切割。")                 # noqa: SLF001
-    page._save()                                                                 # noqa: SLF001
-    assert len(page._rows) == 1                                                  # noqa: SLF001
-
-    page._search.setText("绝对找不到的词xyz")                                     # noqa: SLF001
-    page.refresh()
-    assert page._rows == []                                                      # noqa: SLF001
-    assert page._hint.text() == "没有标题或正文含「绝对找不到的词xyz」的记录。"     # noqa: SLF001
-    page._search.setText("带料")                                                  # noqa: SLF001
-    page.refresh()
-    assert page._hint.text() == "标题或正文含「带料」的记录共 1 条。"              # noqa: SLF001
-    page._search.setText("")                                                     # noqa: SLF001
-    page.refresh()
-    assert page._hint.text() == "共 1 条记录。"                                   # noqa: SLF001
-
 
 def test_deliver_names_an_export_the_way_the_resources_page_does(monkeypatch, tmp_path) -> None:
     """导出记录那一栏的文件名与资源页、AI 同一个取法（`bll.ai.tools.name_of`，2026-10-04 第五波合并）：

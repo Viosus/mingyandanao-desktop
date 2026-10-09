@@ -68,7 +68,7 @@ STAGE_ZH = {"global": "全阶段", **STAGE_TITLES}
 #: 放在这张表里是因为它已在公司库上建好并授权、`owner` 本来就分人、本机快照让整理离线也能用——零 DDL。
 KINDS = ("rule", "profile", "case", "doc", "reference", "memory")
 KIND_ZH = {"rule": "规矩", "profile": "客户档案", "case": "案例", "doc": "制度文档",
-           "reference": "参考资料", "memory": "我的记忆"}
+           "reference": "参考资料", "memory": "用户记忆"}
 RULE_KIND = "rule"
 MEMORY_KIND = "memory"
 #: 公司知识那几类（知识库「公司知识」页签列这些，「AI 规矩」页签列规矩）
@@ -179,6 +179,7 @@ class Page:
     layout: str = "any"
     stage: str = "global"
     doc_kind: str = ""
+    #: 客户与命中词只对公司知识有用（客户档案按客户名挑）；**规则 2026-10-08 起一律空着**（`normalize`）
     customer: str = ""
     match_terms: tuple[str, ...] = ()
     #: 缺省是「制度文档」不是「规矩」：规矩就是 AI 规则、权限与挑法都不一样，要明写才算（2026-09-30）
@@ -226,7 +227,7 @@ def validate_keys(page: Page) -> list[str]:
         bad.append(f"「级别」只能是 3（必带）/ 2（应带）/ 1（提示），收到的是「{page.priority}」")
     if page.kind == MEMORY_KIND and not str(page.owner or "").strip():
         # owner 空 = 公司共享：一个人的记忆一旦存成公司共享，就跟着发给全公司每一个人的模型
-        bad.append("「我的记忆」只能是某一个人的（没登录时记不了）")
+        bad.append("「用户记忆」只能是某一个人的（没登录时记不了）")
     return bad
 
 
@@ -248,4 +249,10 @@ def normalize(page: Page) -> Page:
         page.priority = PRIORITY_WORD.get(word, int(word) if word.isdigit() else 2)
     page.priority = int(page.priority or 2)
     page.match_terms = tuple(page.match_terms or ())
+    if page.kind == RULE_KIND:
+        # 规则不再按客户挑（2026-10-08 用户：「客户和命中词这两栏也砍掉不要让用户填写，特别是客户这一栏，直接在规则里
+        # 全局弃用」）：存什么都清掉，只留收件规则那个程序补的记号（老版装配靠它不把收件规则带进提示词）。
+        # 写库（`store`）、读知识文件（`pagefile`）都过这里；装配那边另有一道（`assemble._customer_hit`）兜着老数据
+        page.customer = ""
+        page.match_terms = tuple(t for t in page.match_terms if t == INBOX_SENTINEL)
     return page

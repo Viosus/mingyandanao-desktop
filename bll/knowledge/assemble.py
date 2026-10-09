@@ -144,8 +144,11 @@ def _stage_ok(page: Page, ctx: Context) -> bool:
 
 def _customer_hit(page: Page, ctx: Context, probe: str,
                   folded_customers: set[str]) -> tuple[bool, list[str]]:
-    """页写了客户 / 命中词时，这一次有没有命中。返回 (命中了没, 命中的词)。"""
-    if not page.customer and not page.match_terms:
+    """页写了客户 / 命中词时，这一次有没有命中。返回 (命中了没, 命中的词)。
+
+    **规则不看这两格**（2026-10-08 用户拍板「客户这一栏，直接在规则里全局弃用」）：存的时候已经清掉了
+    （`model.normalize`），这里再兜一道——库里、快照里留着老数据的规则照通用的带，不再只在提到某个客户时才带。"""
+    if is_rule(page) or (not page.customer and not page.match_terms):
         return True, []
     hits: list[str] = []
     if page.customer:
@@ -177,9 +180,8 @@ def _specificity(page: Page, customer_hit: bool) -> int:
 
 
 def _rule_rank(page: Page) -> int:
-    """规则的摆放顺序：通用 → 按版式 / 阶段 / 单据 → 图纸 → 点名客户。同一档里照文件 / 库里的顺序。"""
-    if page.customer or page.match_terms:
-        return 3
+    """规则的摆放顺序：通用 → 按版式 / 阶段 / 单据 → 图纸。同一档里照文件 / 库里的顺序。
+    （「点名客户」那一档 2026-10-08 随规则弃用客户一起没了。）"""
     if page.layout == "drawing":
         return 2
     if page.layout not in ("", "any", "forms") or page.stage not in ("", "global") or page.doc_kind:
@@ -196,9 +198,8 @@ RULE_GROUP_ZH = {"any": "通用", "forms": "各种单据", "layout": "这一种�
 
 def rule_group(page) -> str:
     """一条规则归哪一组。与 `_rule_rank` 同一套判据：客户专用 > 图纸 > 写了具体版式 / 阶段 / 单据 > 通用；
-    排在最前那一档（`_rule_rank` 为 0）再按「版式」分成都适用（any）与各种单据（forms）两组。"""
-    if page.customer or page.match_terms:
-        return "customer"
+    排在最前那一档（`_rule_rank` 为 0）再按「版式」分成都适用（any）与各种单据（forms）两组。
+    「客户专用」那一组 2026-10-08 起规则不再进（规则弃用客户），名字留在 `RULE_GROUPS` 里只为老调用方认得。"""
     if page.layout == "drawing":
         return "drawing"
     if page.layout not in ("", "any", "forms"):
@@ -227,8 +228,7 @@ def _render_page(page: Page) -> str:
 
 def _render_rule(n: int, page: Page) -> str:
     must = "（必守）" if int(page.priority or 0) >= 3 else ""
-    where = f"（客户：{page.customer}）" if page.customer else ""
-    return f"规则{n}【{page.title}】{must}{where}\n{page.body.strip()}"
+    return f"规则{n}【{page.title}】{must}\n{page.body.strip()}"
 
 
 def render_rules(pages: list[Page]) -> str:

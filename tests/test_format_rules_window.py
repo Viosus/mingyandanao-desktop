@@ -207,13 +207,14 @@ def test_rules_for_groups_and_lists_pending_and_customer_rules() -> None:
     by_id = {line.page.id: line for line in lines}
     assert by_id["db:a1"].group == "any" and by_id["db:f1"].group == "forms"
     assert by_id["db:ct"].group == "layout" and by_id["db:dr"].group == "drawing"
-    assert by_id["db:c1"].group == "customer" and not by_id["db:c1"].carried, "没给原文，客户专用的照列不带"
+    # 2026-10-08 规则弃用客户：写着客户的老数据也不再是「客户专用」，照它的版式归组、照常带
+    assert by_id["db:c1"].group == "layout" and by_id["db:c1"].carried and by_id["db:c1"].hits == ()
     assert by_id["db:p1"].page.status == "pending" and not by_id["db:p1"].carried
     assert by_id["db:h1"].page.status == "hidden" and not by_id["db:h1"].carried
     assert "db:or" not in by_id, "合同这一条转换不列订单的规则"
     assert "db:s1" not in by_id and "db:i1" not in by_id and "db:k1" not in by_id
     hit = {line.page.id: line for line in rules_for(_ctx("contract", text_probe="山东冠鲁来的单"), pages)}
-    assert hit["db:c1"].carried and hit["db:c1"].hits == ("山东冠鲁",)
+    assert hit["db:c1"].carried and hit["db:c1"].hits == ()
 
 
 def _layout_family():
@@ -245,11 +246,11 @@ def test_detail_carries_any_detail_drawing_and_customer_but_not_forms() -> None:
         return got, {line.page.title for line in lines}
 
     got, listed = carried(_ctx("detail"))
-    assert got == ["都适用的那条", "明细的那条"]
+    # 2026-10-08 规则弃用客户：写着客户的那条照它的版式（明细）带，原文提没提到都一样
+    assert got == ["都适用的那条", "明细的那条", "冠鲁明细专用"]
     assert "各种单据的那条" not in listed, "订货明细连列都不列各种单据那几条（键就对不上）"
-    assert "冠鲁明细专用" in listed, "客户专用的照列，原文没提到不带"
     got, _ = carried(_ctx("detail", drawing=True, text_probe="山东冠鲁的料单"))
-    assert got == ["都适用的那条", "明细的那条", "图纸的那条", "冠鲁明细专用"]
+    assert got == ["都适用的那条", "明细的那条", "冠鲁明细专用", "图纸的那条"]
     for layout, own in (("contract", "合同的那条"), ("contract_flat", "合同的那条"), ("order", "订单的那条"),
                         ("statement", "对账单的那条"), ("statement_plain", "对账单的那条")):
         got, _ = carried(_ctx(layout))

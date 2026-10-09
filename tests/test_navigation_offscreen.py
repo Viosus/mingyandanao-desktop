@@ -435,12 +435,15 @@ def test_dict_page_switches_tab() -> None:
     from activity.dict_activity import DictActivity
 
     page = DictActivity()
-    said = page.apply_params({"focus": "normalize"})
+    said = page.apply_params({"focus": "skills"})
     assert page._tabs.currentIndex() == 1       # noqa: SLF001
+    said = page.apply_params({"focus": "normalize"})
+    assert page._tabs.currentIndex() == 0       # noqa: SLF001
     assert "归一词典" in said
 
+    # 话术库 2026-10-08 撤了：老名字落到 AI 规矩，并说一句
     said = page.apply_params({"focus": "remarks"})
-    assert page._tabs.currentIndex() == 0       # noqa: SLF001
+    assert page._tabs.currentIndex() == 1 and "话术库已经撤掉" in said   # noqa: SLF001
 
     said = page.apply_params({"focus": "别的页签"})
     assert "没有" in said

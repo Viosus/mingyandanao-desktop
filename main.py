@@ -544,6 +544,12 @@ def main() -> None:
     # 没上云的文件本体补传（2026-09-12）：只在真正启动这条路上发起。自检与截图都在上面
     # 提前 return 了，碰不到它——**验证动作不许改生产数据**（2026-09-11 那次事故的口径）。
     QTimer.singleShot(window._SWEEP_DELAY_MS, window.start_blob_sweep)  # noqa: SLF001
+    # 后台按本机使用记录总结「使用画像」进用户记忆（2026-10-08，`activity/profile_task.py`）：同上，只在真正启动这条路上
+    # 起定时器——自检与截图上面已经 return 了；一天最多一次、到点了才起一条最低优先级的线程
+    from activity.profile_task import ProfileScheduler
+
+    window._profile_sched = ProfileScheduler(window)  # noqa: SLF001
+    window._profile_sched.start()  # noqa: SLF001
     # 换一张新的登录令牌（2026-09-29 知识库维护权限按人按公司分发）：管理员改了谁的权限，那人下次启动就生效。
     # 同上，只在真正启动这条路上发起；走网络，放守护线程，失败只记日志（旧令牌照用）
     import threading

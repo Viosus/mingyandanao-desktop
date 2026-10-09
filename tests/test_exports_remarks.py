@@ -134,23 +134,19 @@ def test_shop_floor_export_still_hides_price(conn, tmp_path) -> None:
 # ---------------------------------------------------------------- 回填
 
 def test_backfill_fills_slots_and_seeds_templates(conn) -> None:
-    """老库补齐：槽位回填 + 话术库播种，且**幂等**（跑两遍不翻倍）。"""
+    """老库补齐：槽位回填，且**幂等**（跑两遍不翻倍）。话术库播种 2026-10-08 随话术库撤了。"""
     from bll.remarks.backfill import backfill_all, backfill_remark_slots
 
     _seed_task_sheet(conn)
     said = backfill_all(conn)
-    assert "备注槽位" in said and "话术库" in said
+    assert "备注槽位" in said and "话术库" not in said
 
     raw = conn.execute("SELECT remark_slots_json FROM task_sheets").fetchone()[0]
     entries = json.loads(raw)
     assert [e["process"] for e in entries] == ["中空", "包装"]
     assert entries[0]["slots"], "中空那条一个槽位都没抽出来"
 
-    n1 = conn.execute("SELECT COUNT(*) FROM remark_templates").fetchone()[0]
-    assert n1 >= 2
-    backfill_all(conn)
-    n2 = conn.execute("SELECT COUNT(*) FROM remark_templates").fetchone()[0]
-    assert n2 == n1, "重复回填把话术库灌成两份了"
+    assert conn.execute("SELECT COUNT(*) FROM remark_templates").fetchone()[0] == 0, "话术库撤了，不许再往里灌"
 
     # 人工改过的槽位不许被后来的回填冲掉
     conn.execute("UPDATE task_sheets SET remark_slots_json = ?", ('[{"人工":"改过"}]',))

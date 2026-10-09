@@ -64,10 +64,10 @@ def _all_descriptions(spec) -> str:
 
 def test_open_page_lists_every_real_key_and_no_dwg() -> None:
     from activity.ui_actions import KNOWN_PAGES
-    from bll.ai.tools import _ACTION_PAGES, TOOLS
+    from bll.ai.tools import TOOLS
 
     text = _all_descriptions(TOOLS["open_page"])
-    missing = [k for k in (*KNOWN_PAGES, *_ACTION_PAGES) if not _mentions(text, k)]
+    missing = [k for k in KNOWN_PAGES if not _mentions(text, k)]
     assert not missing, f"open_page 的描述漏了这些页面 key：{missing}"
     assert not _mentions(text, "dwg"), "图纸页早就裁了，描述里不该再有 dwg"
     for name in ("资源", "整理", "核对", "知识库", "明言AI"):
@@ -98,20 +98,19 @@ def test_focus_dict_points_at_the_knowledge_base() -> None:
 
     spec = TOOLS["focus_dict"]
     assert "知识库" in spec.description
-    for tab in ("话术库", "归一词典", "AI 规矩"):
+    for tab in ("归一词典", "AI 规矩", "公司知识"):     # 话术库 2026-10-08 撤了
         assert tab in spec.description, tab
+    assert "话术库" not in spec.description
     assert "词典与话术库页" not in spec.description
     # resolve 认 skills，描述里原先漏了它：模型就不知道能把人带去 AI 规矩那一栏
     assert _mentions(spec.parameters["properties"]["tab"]["description"], "skills")
 
 
 def test_other_tool_texts_drop_dwg_and_retired_page_names() -> None:
-    from bll.ai.tools import _ACTION_PAGES, TOOLS
+    from bll.ai.tools import TOOLS
     from bll.knowledge.model import STAGES as VALID_STAGES
 
-    kb_page = TOOLS["kb_add"].parameters["properties"]["page"]["description"]
-    assert not _mentions(kb_page, "dwg")
-    assert all(_mentions(kb_page, k) for k in _ACTION_PAGES), kb_page
+    # kb_add 的 page 那一格（常用功能绑页面）2026-10-08 随常用功能删了
 
     stage = TOOLS["skill_propose"].parameters["properties"]["stage"]["description"]
     listed = re.findall(r"\b([a-z]+) ", stage)
@@ -128,7 +127,7 @@ def test_other_tool_texts_drop_dwg_and_retired_page_names() -> None:
 def test_prompt_glosses_use_the_new_names_and_rule_one_stays() -> None:
     text = (ROOT / "config" / "prompt_chat.md").read_text(encoding="utf-8")
     assert "open_order（打开资源页" in text
-    assert "focus_dict（打开知识库里的话术库、归一词典、AI 规矩" in text
+    assert "focus_dict（打开知识库里的归一词典、AI 规矩" in text
     for word in _RETIRED:
         assert word not in text, f"提示词里还有退休的页名「{word}」"
     # CLAUDE.md「改提示词时不要削弱这一条」：铁律一原句与它在第一条的位置都不许动

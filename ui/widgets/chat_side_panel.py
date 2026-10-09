@@ -11,17 +11,14 @@
 **放什么**（照反馈里点的三样）：
 - 当前上下文：现在是哪一单、卡在哪一步、报价出了没——**每条可点跳转**（第 6 条的
   「和其他界面的交互」）；
-- 快捷动作：`kb_entries` 里 `kind='action'` 的条目。这是「插件」的可维护形态——
-  不做真正的脚本插件（与「规则 > AI、人在环」冲突且维护成本高，已在 kb 页留档），
-  退化成「记下来的常用操作」，点一下就执行；
 - 本轮工具：这一轮 AI 调了哪些工具（「文本查看」的落点）。
 
-顺带把 `kb_entries.action_json` 用起来——那一列建了从来没人写过。
+原先中间还有一区「快捷动作」（`kb_entries` 里 `kind='action'` 的常用功能），2026-10-08 常用功能整个删了
+（用户：「常用功能这个库直接删掉，用户的操作习惯可以 ai 总结直接存进个人记忆」），这一区随之去掉。
 """
 
 from __future__ import annotations
 
-import json
 import sys
 
 from PySide6.QtCore import Signal
@@ -35,9 +32,8 @@ from PySide6.QtWidgets import (
 )
 
 from bll.widgets.theme import T
-from ui.styles.loader import set_btn_role, wire_button_cursors
+from ui.styles.loader import set_btn_role
 from ui.widgets.flow_label import FlowLabel
-from ui.widgets.tips import data_tip
 
 #: 右栏自身的宽度
 PANEL_WIDTH = 240
@@ -48,8 +44,6 @@ class ChatSidePanel(QFrame):
 
     #: 请求跳转（与 PageActivity.navigate 同签名）
     navigate = Signal(str, object)
-    #: 请求把一句话丢进输入框
-    ask = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -74,7 +68,6 @@ class ChatSidePanel(QFrame):
 
         self._sections: dict[str, QVBoxLayout] = {}
         for key, caption in (("context", "当前上下文"),
-                             ("actions", "快捷动作"),
                              ("tools", "本轮工具")):
             self._sections[key] = self._add_section(caption)
         self._col.addStretch()
@@ -111,7 +104,7 @@ class ChatSidePanel(QFrame):
     # ---------------------------------------------------------------- 内容
 
     def refresh(self) -> None:
-        """刷新两个区。**连不上库要说出来，不能静默**（2026-09-15）：
+        """刷新「当前上下文」。**连不上库要说出来，不能静默**（2026-09-15）：
 
         公司库要登录才连（`db.company_db_login_gate`）之后，没登录时 `db.connect()` 抛
         DbUnavailable。原先这里 `except Exception: return`——侧栏就那么空着或挂着上一次的内容，
@@ -134,7 +127,6 @@ class ChatSidePanel(QFrame):
             return
         try:
             self._fill_context(conn)
-            self._fill_actions(conn)
         except Exception as exc:  # noqa: BLE001
             print(f"[chat_side_panel] 读侧栏出错：{type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
             self._show_only_note(_UNREADABLE)
@@ -143,9 +135,8 @@ class ChatSidePanel(QFrame):
             conn.close()
 
     def _show_only_note(self, text: str) -> None:
-        """两个区都清掉，只在「当前上下文」留一句话。"""
-        for key in ("context", "actions"):
-            _clear(self._sections[key])
+        """「当前上下文」清掉，只留一句话。"""
+        _clear(self._sections["context"])
         self._sections["context"].addWidget(_note(text))
 
     def _fill_context(self, conn) -> None:
@@ -177,54 +168,6 @@ class ChatSidePanel(QFrame):
         cur = current_stage(states)
         if cur is not None:
             box.addWidget(_note(f"当前：{cur.title}——{cur.detail}"))
-
-    def _fill_actions(self, conn) -> None:
-        """快捷动作：kb_entries 里 kind='action' 的条目。
-
-        这是「插件」的可维护形态——不做真正的脚本插件（与「规则 > AI、人在环」
-        冲突且维护成本高），退化成「记下来的常用操作」。
-        """
-        box = self._sections["actions"]
-        _clear(box)
-
-        try:
-            from bll.store.kb_entries import LIVE     # 待确认的提议不算数（2026-09-29 维护权限）
-
-            rows = conn.execute(
-                "SELECT title, body, action_json FROM kb_entries"
-                f" WHERE kind = 'action' AND {LIVE} ORDER BY updated_at DESC LIMIT 8").fetchall()
-        except Exception as exc:  # noqa: BLE001
-            # **列不出不等于没有**（2026-09-25 P9 验收查出）：原先吞掉异常、照「一条都没有」说
-            # 「还没有记下常用操作」——库里明明记着，人却被告知没有、还被指去重新建一遍
-            print(f"[chat_side_panel] 读常用操作出错：{type(exc).__name__}: {exc}",
-                  file=sys.stderr, flush=True)
-            # 「读不出来」与「没有」是两句话（上面那条教训）；2026-09-28 铁律 12 起两句都只说事实，
-            # 不再接「稍后再看 / 到记录库里建」与「去记录库」那颗跳转键
-            box.addWidget(_note("常用操作读不出来"))
-            return
-
-        if not rows:
-            box.addWidget(_note("没有常用操作"))
-            return
-
-        for r in rows:
-            try:
-                action = json.loads(r["action_json"] or "{}")
-            except ValueError:
-                action = {}
-            page = str(action.get("page") or "")
-            if page:
-                box.addWidget(self._link(r["title"], page, action.get("params") or {}))
-            else:
-                # 没绑页面的条目就当一句话丢给 AI（body 里写的是要它做什么）
-                text = str(r["body"] or r["title"])
-                btn = QPushButton(r["title"])
-                set_btn_role(btn, "muted")
-                # 悬停是这一条记下的正文（数据），不是用法说明
-                data_tip(btn, text[:120])
-                btn.clicked.connect(lambda _=False, t=text: self.ask.emit(t))
-                box.addWidget(btn)
-        wire_button_cursors(self)
 
     def set_tools(self, names: list[str]) -> None:
         """本轮 AI 调了哪些工具（「文本查看」的落点）。"""

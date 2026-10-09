@@ -1,88 +1,57 @@
-"""记录库（`kb_entries`：罕见情况、常用功能）的写入口，只此一处（2026-09-29）。
+"""记录库 / 常用功能（`kb_entries`）剩下的最后一件事：把老的「罕见情况」挪进公司知识（2026-10-08）。
 
-由来：用户 2026-09-29「记录库和公司知识应属于知识库，都是需要建表云保存、云维护的，而且用户需要有可以维护的
-权限（具体权限需要能分发）」。在此之前记录库**没有 bll 写层**——知识库页的保存 / 删除、对话工具 `kb_add`
-各自写一条 SQL，而且写进去立刻生效（`status` 恒为 `active`，没有「待确认」这一档）。权限的闸门要落在一处，
-所以把三处写法收到这里，并补上「待确认」：
+这张表的来历：原名记录库（罕见情况 kind=note + 常用功能 kind=action），2026-09-29 收了写入口、加了「待确认」；
+2026-10-08 上午改名「常用功能」（只管一键跳到某一页的快捷），罕见情况挪进公司知识的「案例」；
+**同日下午常用功能整个删了**（用户：「常用功能这个库直接删掉，用户的操作习惯可以 ai 总结直接存进个人记忆」）——
+知识库那一段、Ctrl+K 的「知识库」「常用功能」两组、对话右栏的「快捷动作」、AI 的 kb_search / kb_add / kb_update /
+kb_confirm 一起删了；操作习惯改由程序在后台按使用记录总结进用户记忆（`bll/knowledge/profile.py`）。
 
-- **新增**（`add`）：有「维护知识库」直接生效（`active`）；没有就存成待确认（`pending`，= 提议），
-  确认之前常用功能、Ctrl+K 搜索、对话检索都看不见它；
-- **改 / 删**（`update` / `delete`）：要「维护知识库」，没有就不改不删；
-- **确认**（`confirm`）：待确认 → 生效，要「审核确认」。
-判据在 `bll/auth/caps.py`，这里只调它。
-
-读的地方跳过待确认的，条件只写一份：`LIVE`（常用功能 `kb_actions.list_actions`、侧栏快捷动作、
-`bll/search/quick._kb`、对话 `kb_search`）。知识库页自己列全部，并标出待确认。
+**表本身还在**（同日撤掉的话术库 `remark_templates` 一样）：老客户端的 `verify_schema` 还要求它在，等每一台机器都升上来
+之后再照 2026-10-05「退役的五张表」那一套一起退役。程序这一侧只剩下面这一个函数还读它——老单机库里可能还躺着罕见情况，
+挪过去一条不丢。kind='action' 的行（常用功能）不挪、不删：一键跳转的快捷没有对应的去处，留在表里等整张表退役。
 """
 
 from __future__ import annotations
 
-from bll.auth import caps
 
-ACTIVE = "active"
-PENDING = "pending"
-#: 读的地方拼进 WHERE 的那一截：待确认的不算数（提议还没人看过）
-LIVE = "status != 'pending'"
-STATUS_ZH = {ACTIVE: "生效", PENDING: "待确认"}
+def move_notes_to_knowledge(conn) -> tuple[int, str]:
+    """把老的「罕见情况」（kind=note）挪进公司知识，类型记成「案例」（2026-10-08 用户拍板：记录库改成「常用功能」，
+    罕见情况和公司知识的案例是一回事）。返回 (挪了几条, 没挪成时为什么——空串 = 都挪了或本来就没有)。
 
+    - 交成**待确认**的公司共享页（`store.add_page`，提议人人可，不看谁在跑），审核的人在「公司知识」里确认才发给 AI；
+      来历写「从记录库挪来（编号 N）」；
+    - **幂等**：页的 slug 固定是 `kb-note-<编号>`，公司库里已经有这一页就不再交（别的电脑先挪过、或上一次插进去了
+      却没删成）；交成了（或本来就有）才删掉 `kb_entries` 那一行——交不成就留着，下次再试，一条都不丢；
+    - 公司知识那张表还没建、库连不上：一条都不删，原因原样交回去。
+    启动时在后台跑一次（`bll/knowledge/startup.warm`）。2026-10-08 实查锦绣前程公司库 `kb_entries` 是 0 行。
+    """
+    from bll.knowledge import store
+    from bll.knowledge.model import Page
 
-def add(conn, kind: str, title: str, body: str, action_json: str = "", *,
-        source_ref: str = "") -> tuple[int | None, str]:
-    """新增一条。返回 (编号 | None, 一句话)。有「维护知识库」直接生效，没有存成待确认的提议。"""
-    title, body = str(title or "").strip(), str(body or "").strip()
-    if not title or not body:
-        return None, "标题与正文都要填。"
-    status = ACTIVE if caps.has(caps.KB_EDIT) else PENDING
-    cur = conn.execute(
-        "INSERT INTO kb_entries(kind, title, body, action_json, status, source_ref) VALUES(?,?,?,?,?,?)",
-        (kind, title, body, action_json or "", status, source_ref))
-    conn.commit()
-    new_id = int(cur.lastrowid)
-    if status == PENDING:
-        return new_id, (f"没有「维护知识库」权限，已作为待确认的提议记下（条目 id={new_id}），"
-                        "确认之前不生效。")
-    return new_id, f"已记入记录库（条目 id={new_id}）"
-
-
-def update(conn, entry_id: int, kind: str, title: str, body: str, action_json: str = "") -> tuple[bool, str]:
-    """改一条（整条覆盖）。要「维护知识库」。"""
-    ok, why = caps.check(caps.KB_EDIT)
-    if not ok:
-        return False, f"{why}，这一条没有改。"
-    title, body = str(title or "").strip(), str(body or "").strip()
-    if not title or not body:
-        return False, "标题与正文都要填。"
-    cur = conn.execute(
-        "UPDATE kb_entries SET kind=?, title=?, body=?, action_json=?,"
-        " updated_at=datetime('now', '+8 hours') WHERE id=?",
-        (kind, title, body, action_json or "", int(entry_id)))
-    conn.commit()
-    if not cur.rowcount:
-        return False, f"没有编号为 {entry_id} 的条目。"
-    return True, f"已修改条目 {entry_id}。"
-
-
-def delete(conn, ids: list[int]) -> str:
-    """删几条。要「维护知识库」。"""
-    if not ids:
-        return "没有选中任何条目。"
-    ok, why = caps.check(caps.KB_EDIT)
-    if not ok:
-        return f"{why}，没有删。"
-    conn.executemany("DELETE FROM kb_entries WHERE id=?", [(int(i),) for i in ids])
-    conn.commit()
-    return f"已删除 {len(ids)} 条记录。"
-
-
-def confirm(conn, ids: list[int]) -> str:
-    """待确认 → 生效。要「审核确认」。"""
-    if not ids:
-        return "没有选中任何条目。"
-    ok, why = caps.check(caps.KB_REVIEW)
-    if not ok:
-        return f"{why}，没有确认。"
-    conn.executemany(
-        "UPDATE kb_entries SET status='active', updated_at=datetime('now', '+8 hours')"
-        " WHERE id=? AND status='pending'", [(int(i),) for i in ids])
-    conn.commit()
-    return f"已确认 {len(ids)} 条记录。"
+    try:
+        rows = conn.execute("SELECT id, title, body FROM kb_entries WHERE kind = 'note' ORDER BY id").fetchall()
+    except Exception as exc:  # noqa: BLE001 - 表没有（新装、将来退役之后）就没什么可挪的；别的错照实交回去
+        msg = str(exc).lower()
+        if "no such table" in msg or "1146" in msg or "doesn't exist" in msg:
+            return 0, ""
+        return 0, f"罕见情况没挪进公司知识：读不出老表（{type(exc).__name__}）"
+    moved = 0
+    for r in rows:
+        nid = int(r["id"])
+        slug = f"kb-note-{nid}"
+        try:
+            found = conn.execute(f"SELECT id FROM {store.TABLE} WHERE owner = '' AND slug = ?", (slug,)).fetchone()
+        except Exception as exc:  # noqa: BLE001 - 表没建 / 库断了：一条都不删
+            return moved, store._trouble(exc, "罕见情况没挪进公司知识")      # noqa: SLF001
+        if found is None:
+            title = str(r["title"] or "").strip() or f"记录库第 {nid} 条"
+            page = Page(slug=slug, title=title, body=str(r["body"] or "").strip() or title, kind="case",
+                        feature="any", status="pending", owner="", source="db",
+                        source_ref=f"从记录库挪来（编号 {nid}）")
+            ok, said = store.add_page(conn, page, updated_by="程序（记录库撤掉）")
+            if not ok:
+                return moved, said
+        conn.execute("DELETE FROM kb_entries WHERE id = ? AND kind = 'note'", (nid,))
+        conn.commit()
+        moved += 1
+    return moved, ""

@@ -305,7 +305,7 @@ def test_ai_navigation_while_minimized_restores_the_window(win):
     _settle()
     assert said.startswith("已打开"), said
     assert not win.isMinimized(), "AI 开了一页，主窗口还缩在任务栏上"
-    assert win.current_page_key() == "kb"
+    assert win.current_page_key() == "dict"
 
 
 def test_ai_asking_for_chat_keeps_the_floating_chat(win):

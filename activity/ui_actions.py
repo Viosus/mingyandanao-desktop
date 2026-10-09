@@ -27,7 +27,7 @@ from __future__ import annotations
 
 #: 合法的页面 key（与 MainWindow._pages 对齐）。不在表里的一律拒绝，不猜。
 #: **旧的 12 个一个都不许删**（AI 侧的对外契约）；2026-09-24 改版新加的页面追加在后面，
-#: 每加一个要在**同一次提交**里同步 `PAGE_TITLES` 与 `bll/ai/tools._ACTION_PAGES`
+#: 每加一个要在**同一次提交**里同步 `PAGE_TITLES`（`bll/ai/tools._ACTION_PAGES` 2026-10-08 随 kb_add 删了）
 #: （`tests/test_kb_actions_and_roster.py` 锁着两份名册一致）。
 KNOWN_PAGES = ("chat", "orders", "format", "check", "pricing",
                "deliver", "excel", "form", "dict", "kb", "settings", "about",
@@ -37,12 +37,12 @@ KNOWN_PAGES = ("chat", "orders", "format", "check", "pricing",
 KNOWN_FORMS = {"contract": "工程玻璃定作加工合同（订单）"}
 
 #: 页面的中文名，用于回灌给模型的结果文案。2026-09-24 改版起用侧栏上的新名字：
-#: 对话 → 明言AI、订单（接单）→ 资源、格式 → 整理、信息核对 → 核对、记录库 → 知识库
+#: 对话 → 明言AI、订单（接单）→ 资源、格式 → 整理、信息核对 → 核对、记录库 → 知识库（2026-10-08 起 kb 与 dict 都叫知识库，kb 落到 dict）
 PAGE_TITLES = {
     "chat": "明言AI", "orders": "资源", "format": "整理", "check": "核对",
     "pricing": "报价", "deliver": "交付", "excel": "Excel 编辑",
     "form": "表单",
-    "dict": "词典与话术库", "kb": "知识库", "settings": "设置", "about": "关于",
+    "dict": "知识库", "kb": "知识库", "settings": "设置", "about": "关于",
     "home": "首页", "customers": "客户", "meetings": "会话记录",
 }
 
@@ -52,8 +52,10 @@ PAGE_TITLES = {
 #: `about` 仍留在 `KNOWN_PAGES`（AI 契约），`MainWindow._go("about")` 也照旧摆独立的关于页
 #: （自检遍历、旧调用不破）；这张表只管「人或 AI 说要打开它」的那条路，壳层的人点入口
 #: （侧栏右键、头像菜单、Ctrl+K）走同一份（`open_page_target`），判据只此一处。
-#: 词典与话术库**不在**这里：它是知识库里一张真页面（顶上那排页签），不是别处的一组。
-_OPEN_PAGE_ALIASES = {"about": ("settings", {"focus": "about"})}
+#: 知识库的那几个页签（dict 页）**不在**这里：它是知识库里一张真页面（顶上那排页签），不是别处的一组。
+#: 2026-10-08：「常用功能」（原记录库，kb 页）整个删了（用户「常用功能这个库直接删掉」）。`kb` 仍在 `KNOWN_PAGES`
+#: （AI 契约、侧栏「知识库」那一项的 key），打开它落到知识库那一页（dict）——壳层 `_go("kb")` 也照这张表改道。
+_OPEN_PAGE_ALIASES = {"about": ("settings", {"focus": "about"}), "kb": ("dict", {})}
 
 
 def open_page_target(page: str) -> tuple[str, dict]:
@@ -107,11 +109,11 @@ def resolve(action: str, args: dict) -> tuple[str, dict, str]:
 
     if action == "focus_dict":
         tab = str(args.get("tab") or "").strip()
+        # remarks（话术库）2026-10-08 撤了：老名字照收，知识库那一页落到「AI 规矩」并说一句（AI 契约不破）
         if tab and tab not in ("remarks", "normalize", "skills", "pages", "memory"):
-            return ("", {}, f"知识库里只有 remarks（话术库）、normalize（归一词典）、"
-                            f" skills（AI 规矩）、pages（公司知识）和 memory（我的记忆）五个页签能用 focus_dict 打开"
-                            f"（记录库用 open_page kb），收到的是「{tab}」")
-        params: dict = {"focus": tab or "remarks"}
+            return ("", {}, f"知识库里只有 normalize（归一词典）、skills（AI 规矩）、pages（公司知识）"
+                            f"和 memory（用户记忆）四个页签能用 focus_dict 打开，收到的是「{tab}」")
+        params: dict = {"focus": tab or "skills"}
         keyword = str(args.get("keyword") or "").strip()
         if keyword:
             params["keyword"] = keyword

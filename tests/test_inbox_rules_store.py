@@ -168,13 +168,11 @@ def test_the_switch_off_refuses_inbox_rules_with_one_fact_and_nothing_else(conn,
 
 @pytest.mark.parametrize("change, said", [
     (dict(owner="czlq"), "不能归个人"),                 # 自己的个人页 store._denied 不拦：这一道必须拦
-    (dict(customer="某某门窗"), "「客户」那一格要空着"),
     (dict(layout="contract"), "只能是缺省的"),
     (dict(stage="intake"), "只能是缺省的"),
     (dict(doc_kind="contract"), "只能是缺省的"),
     (dict(kind="doc"), "「类型」只能是规矩"),
     (dict(feature="any"), "「适用」却是「都适用」"),
-    (dict(match_terms=("封胶",)), "收件规则不用命中词，这一格写着「封胶」"),
 ])
 def test_column_rules_are_checked_on_the_way_in(conn, as_user, switch, change, said):
     switch(True)
@@ -185,6 +183,19 @@ def test_column_rules_are_checked_on_the_way_in(conn, as_user, switch, change, s
     ok, got = store.add_page(conn, page)
     assert not ok and got.startswith("没存：") and said in got, got
     assert _count(conn) == 0
+
+
+def test_customer_and_terms_on_a_rule_are_dropped_not_refused(conn, as_user, switch):
+    """2026-10-08 规则弃用客户与命中词：写进来的一律清掉再存（`model.normalize`），收件规则只留程序补的那个记号——
+    原先这两格写了字就拒存（「「客户」那一格要空着」），现在它们根本到不了那一道。"""
+    switch(True)
+    as_user(_who("rules.edit", "kb.edit"))
+    page = _inbox_page("封胶")
+    page.customer, page.match_terms = "某某门窗", ("封胶",)
+    ok, got = store.add_page(conn, page)
+    assert ok, got
+    row = _row(conn, page.db_id)
+    assert row.customer == "" and row.match_terms == (INBOX_SENTINEL,)
 
 
 def test_update_rechecks_and_keeps_the_body_before_and_after(conn, as_user, switch):

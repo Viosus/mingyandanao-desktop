@@ -749,10 +749,13 @@ class Sidebar(QFrame):
         # 收进这一项的那几页也摆在这里（报价 / 交付归资源、词典归知识库、关于归设置）：
         # 侧栏上没有它们自己的项，原先的入口是退休了的「更多」菜单——不摆的话
         # 它们就只剩 Ctrl+K 与 AI 两条路，点是点不到的
+        from activity.ui_actions import PAGE_TITLES
+
+        # 跟这一项同名的不再摆一遍（2026-10-08 常用功能删了之后，知识库就是 dict 页：「打开「知识库」」已经在上面）
         folded = [k for k, owner in FOLDED_OWNER.items()
-                  if owner == key and (self._wanted is None or k in self._wanted)]
+                  if owner == key and (self._wanted is None or k in self._wanted)
+                  and PAGE_TITLES.get(k, k) != label]
         if folded:
-            from activity.ui_actions import PAGE_TITLES
 
             menu.addSeparator()
             for k in folded:

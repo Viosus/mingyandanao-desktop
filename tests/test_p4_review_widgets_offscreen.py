@@ -85,13 +85,14 @@ class _FakeConn:
 
 
 def test_nothing_found_waits_for_the_search_of_exactly_this_text(monkeypatch) -> None:
-    """真走工作线程：打开窗口那次空词查询还没回来就打了「冠鲁」。
+    """真走工作线程：「冠」那一次查询还没回来就打成了「冠鲁」。
 
-    期间一直是「正在查」，不说「没有找到」；空词那次晚到的常用功能不许摆在「冠鲁」下面、
+    期间一直是「正在查」，不说「没有找到」；「冠」那次晚到的结果不许摆在「冠鲁」下面、
     回车也选不中它；「冠鲁」那一次查成了、一条都没有，才说「没有找到」。
+    （原先这里用的是打开窗口那次空词查询——空词查的是常用功能，2026-10-08 删了，空词不再查库。）
     """
-    gates = {"": threading.Event(), "冠鲁": threading.Event()}
-    results = {"": ([Hit("常用功能", "动作-空", page="check")], []), "冠鲁": ([], [])}
+    gates = {"冠": threading.Event(), "冠鲁": threading.Event()}
+    results = {"冠": ([Hit("资源", "动作-空", page="check")], []), "冠鲁": ([], [])}
     calls: list[str] = []
 
     def fake_search(conn, text, *, per_group=6):  # noqa: ARG001
@@ -107,7 +108,10 @@ def test_nothing_found_waits_for_the_search_of_exactly_this_text(monkeypatch) ->
     dlg = QuickSwitcher(pages=[], run_search=True)
     dlg.show()
     try:
-        assert _wait_until(lambda: calls == [""]), calls
+        _app.processEvents()
+        assert calls == [], "空词不该查库"
+        dlg._input.setText("冠")                                       # noqa: SLF001
+        assert _wait_until(lambda: calls == ["冠"]), calls
         dlg._input.setText("冠鲁")                                     # noqa: SLF001
         assert not _said_nothing_found(dlg), _texts(dlg)
         assert any("正在查「冠鲁」" in t for t in _texts(dlg)), _texts(dlg)
@@ -116,9 +120,9 @@ def test_nothing_found_waits_for_the_search_of_exactly_this_text(monkeypatch) ->
         assert _wait_until(lambda: dlg._pending == "冠鲁")              # noqa: SLF001
         assert not _said_nothing_found(dlg), _texts(dlg)
 
-        # 空词那次晚到：存着，不摆、不许回车选中
-        gates[""].set()
-        assert _wait_until(lambda: calls == ["", "冠鲁"]), calls
+        # 「冠」那次晚到：存着，不摆、不许回车选中
+        gates["冠"].set()
+        assert _wait_until(lambda: calls == ["冠", "冠鲁"]), calls
         assert "动作-空" not in ps.visible_titles(dlg), ps.visible_titles(dlg)
         dlg._accept_current()                                          # noqa: SLF001
         assert dlg.choice() is None, "上一个词的结果被回车选中了"
@@ -132,9 +136,10 @@ def test_nothing_found_waits_for_the_search_of_exactly_this_text(monkeypatch) ->
         assert any(t == "没有找到「冠鲁」" for t in _texts(dlg)), _texts(dlg)
         assert not any("正在查" in t for t in _texts(dlg)), _texts(dlg)
 
-        # 清空：摆的是空词那次的常用功能
+        # 清空：什么都不摆（空词不查库），也不说「没有找到」
         dlg._input.setText("")                                         # noqa: SLF001
-        assert ps.visible_titles(dlg) == ["动作-空"], ps.visible_titles(dlg)
+        assert ps.visible_titles(dlg) == [], ps.visible_titles(dlg)
+        assert not _said_nothing_found(dlg), _texts(dlg)
     finally:
         for g in gates.values():
             g.set()
@@ -399,18 +404,13 @@ def conn(tmp_path):
 
 
 def test_lower_case_finds_file_names_pages_and_actions(conn) -> None:
-    import json
-
+    # 「常用功能」那一组 2026-10-08 删了，这里只剩文件名与页面名
     conn.execute("INSERT INTO files(src_path, doc_kind) VALUES(?,?)",
                  (r"D:\客户\JX260801合同.xls", "contract"))
-    conn.execute("INSERT INTO kb_entries(kind, title, body, action_json) VALUES(?,?,?,?)",
-                 ("action", "看JX单", "", json.dumps({"page": "orders", "params": {}})))
     conn.commit()
     hits, problems = search_local(conn, "jx260801")
     assert not problems
     assert [h.title for h in hits if h.group == "文件"] == ["JX260801合同.xls"]
-    hits, _ = search_local(conn, "jx")
-    assert "看JX单" in [h.title for h in hits if h.group == "常用功能"]
 
     entries = [("excel", "Excel 编辑", ("表格",), ""), ("chat", "明言AI", ("AI", "对话"), "")]
     assert [h.page for h in match_pages("excel", entries)] == ["excel"]

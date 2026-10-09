@@ -1294,7 +1294,7 @@ def _deny_reason(spec, state: TurnState) -> str:
 
         if not caps.has(cap):
             return (f"{caps.denied_said(cap)}，{spec.name} 做不了。可以用 kb_page_propose / kb_add / "
-                    "skill_propose / add_remark_template 把想改的记成待确认的提议，等有权限的人确认。")
+                    "skill_propose 把想改的记成待确认的提议，等有权限的人确认。")
     return ""
 
 

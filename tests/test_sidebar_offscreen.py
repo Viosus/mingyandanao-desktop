@@ -157,7 +157,8 @@ def test_folded_pages_can_be_opened_from_their_owner_menu() -> None:
     assert "打开「报价」" in orders and "打开「交付」" in orders
     orders["打开「交付」"].trigger()
     kb = [a.text() for a in bar._build_nav_menu("kb").actions()]                 # noqa: SLF001
-    assert "打开「词典与话术库」" in kb
+    # 2026-10-08 常用功能删了，知识库就是 dict 页：同名的那一条不再重复摆
+    assert kb.count("打开「知识库」") == 1, kb
     assert got == ["deliver"]
     bare = Sidebar(pages=_ALL)
     assert not [a for a in bare._build_nav_menu("orders").actions()              # noqa: SLF001

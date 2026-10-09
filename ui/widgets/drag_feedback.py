@@ -28,6 +28,9 @@
    ``page_drag_over(True)`` 也调一遍，否则灯只在"没有任何控件的空白处"才亮。
 
 子类只要实现 ``on_files_dropped(paths)``；``dragEnterEvent`` 那一族本模块包了。
+资源页文件列表拖出来的「库里的文件」（``ui/widgets/library_mime``，2026-10-07）只有实现了
+``on_library_files_dropped(rows)`` 的页才收（整理页、明言AI）；没实现的页对它不亮、不接——
+资源页自己就是这样：那种拖放落回资源页不是「再导入一遍」。
 **mixin 必须写在基类前面**（``class XxxActivity(PageDragFeedback, PageActivity)``）,
 写在后面的话 MRO 会先找到 QWidget 的空实现，等于没接上。
 """
@@ -37,6 +40,7 @@ from __future__ import annotations
 from PySide6.QtCore import QTimer
 
 from ui.styles.loader import refresh_style
+from ui.widgets.library_mime import carries_library_files, library_rows
 
 #: 关灯的延迟（毫秒）。够跨过「页面 → 子控件」那一次 leave/enter，又短到人察觉不出。
 _OFF_DELAY_MS = 120
@@ -84,15 +88,27 @@ class PageDragFeedback:
 
     # ------------------------------------------------------------ 事件
 
-    def dragEnterEvent(self, event) -> None:  # noqa: N802
-        if event.mimeData().hasUrls():
+    def _takes_library(self, mime) -> bool:
+        """这一回拖的是「库里的文件」，而且这一页接（实现了 ``on_library_files_dropped``）。"""
+        return callable(getattr(self, "on_library_files_dropped", None)) and carries_library_files(mime)
+
+    def _accept_drag(self, event) -> None:
+        mime = event.mimeData()
+        if self._takes_library(mime):
+            from PySide6.QtCore import Qt
+
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            self.page_drag_over(True)
+        elif mime.hasUrls():
             event.acceptProposedAction()
             self.page_drag_over(True)
 
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        self._accept_drag(event)
+
     def dragMoveEvent(self, event) -> None:  # noqa: N802
-        if event.mimeData().hasUrls():
-            event.acceptProposedAction()
-            self.page_drag_over(True)
+        self._accept_drag(event)
 
     def dragLeaveEvent(self, event) -> None:  # noqa: N802
         self.page_drag_over(False)
@@ -110,6 +126,16 @@ class PageDragFeedback:
     def dropEvent(self, event) -> None:  # noqa: N802
         """收下文件：先关灯（立刻，不走延迟），再交给子类。"""
         self.page_drop_done()
+        if self._takes_library(event.mimeData()):
+            from PySide6.QtCore import Qt
+
+            rows = library_rows(event.mimeData())
+            if not rows:
+                return
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            self.on_library_files_dropped(rows)
+            return
         paths = [u.toLocalFile() for u in event.mimeData().urls()
                  if u.isLocalFile() and u.toLocalFile()]
         if not paths:

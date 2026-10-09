@@ -3,8 +3,8 @@
 独立的「图纸」页 2026-09-05 已裁（用户：格式与图纸本是一个功能）。
 `bll/dwg/` 的能力现在服务于**整理页**（key `format`，2026-09-24 改版前叫格式页）、**文件预览**、**核对**与 **AI 工具**。
 首页「你还可以」里的「图纸信息提取」卡片（`activity/home_actions._drawing_extract`）也是进整理页：
-选好图纸后 `go("format", {"paths", "target": "xlsx", "option": "", "run": True})`，全是 DWG / DXF 时走的就是
-第三节那份图纸清单，开跑走整理页自己的确认那条路。
+2026-10-07 起先选云文件夹（可以不选），再 `go("format", {"target": "xlsx", "option": "glass_takeoff", …})`，
+缺省落在「玻璃尺寸统计（立面图）」（第三之三节），不替人开跑。
 
 - 统一入口 [bll/drawings.py](../../../bll/drawings.py)（`open_any_drawing`：DWG/DXF/PDF/图片都认）
 - 服务层 [bll/dwg/service.py](../../../bll/dwg/service.py)

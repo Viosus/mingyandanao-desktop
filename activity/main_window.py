@@ -18,7 +18,7 @@
 - 顶部阶段条（接单 › 格式 › 核对 › 报价 › 交付 + 返回 + 更多）→ 侧栏（阶段角标挂在导航项上）、
   内容区顶上那条细栏（返回、单独开窗、明言AI 开关）、头像菜单（关于、退出）；
 - 顶栏（标题、时钟、身份、公司）→ 窗口标题、底部状态条的时钟、侧栏最下面的头像块；
-- 索引栏（客户 → 合同树、常用功能）→ Ctrl+K 快速跳转；
+- 索引栏（客户 → 合同树、常用功能）→ Ctrl+K 快速跳转（常用功能 2026-10-08 整个删了）；
 - 启动即全屏对话（v0.4 第 3 条）→ 启动在首页，AI 栏收着（照得到1）；
 - 对话常驻左栏 → 明言AI 在**右半边**（得到2），或者点侧栏「明言AI」占满工作区。
 - 阶段底栏（「下一步」「问 AI」、卡住时那句原因）→ **整条去掉**（2026-09-28 铁律 12「界面上不写提示」，
@@ -128,7 +128,6 @@ from activity.excel_activity import ExcelActivity
 from activity.form_activity import FormActivity
 from activity.format_activity import FormatActivity
 from activity.home_activity import HomeActivity
-from activity.kb_activity import KbActivity
 from activity.meetings_activity import MeetingsActivity
 from activity.orders_activity import OrdersActivity
 from activity.pricing_activity import PricingActivity
@@ -173,7 +172,7 @@ _SWITCHER_PAGES = (
     ("chat", AI_NAME, ("对话", "AI", "问问"), ""),
     ("format", "整理", ("格式", "转格式", "转换"), ""),
     ("check", "核对", ("信息核对",), ""),
-    ("kb", "知识库", ("记录库",), ""),
+    ("kb", "知识库", ("规则与知识", "词典", "归一", "AI 规矩", "规则", "公司知识", "用户记忆", "记忆"), ""),
     # 客户与拜访两页（P8a 第二轮复核 C36：三张 AI 名册都加了，这第四份漏了——侧栏搜「客户」「会话记录」
     # 都出不来）。tests/test_p8a_registration_offscreen.py 锁着：侧栏上的每一项这里都要有
     ("customers", "客户", ("客户档案", "联系人"), ""),
@@ -181,7 +180,6 @@ _SWITCHER_PAGES = (
     ("pricing", "报价", ("价目表", "加价", "算价"), ""),
     ("deliver", "交付", ("导出", "料单", "任务单"), ""),
     ("excel", "Excel 编辑", ("Excel", "表格"), ""),
-    ("dict", "词典与话术库", ("话术", "词典", "归一", "AI 规矩"), ""),
     ("settings", "设置", ("账号", "登录", "外观", "主题"), ""),
     ("about", "关于", ("版本", "数据口径"), ""),
 )
@@ -467,7 +465,6 @@ class MainWindow(QMainWindow):
             "excel": ExcelActivity(),
             "form": FormActivity(),
             "dict": DictActivity(),
-            "kb": KbActivity(),
             "settings": SettingsActivity(),
             "about": AboutActivity(),
             # 客户与拜访（2026-09-25 P8a）：数据在明言大脑手机版服务器上，建页不联网——
@@ -943,9 +940,17 @@ class MainWindow(QMainWindow):
 
     def _go(self, key: str, params: dict | None = None) -> str:
         """切到某页，可带参数。返回中文结果（AI 跳转时会把它回灌给模型）。"""
+        if key not in self._pages:
+            # 页面本身已经没了、并进别处的 key（2026-10-08：「常用功能」删掉，kb 落到知识库那一页 dict）
+            from activity.ui_actions import open_page_target
+
+            alias, _extra = open_page_target(key)
+            if alias in self._pages:
+                key = alias
         page = self._pages.get(key)
         if page is None:
             return f"没有叫「{key}」的页面"
+        self._log_visit(key, page)
 
         # 主窗口最小化着（人在桌面上点了眼睛的「工作台」、小窗的「在工作台打开」、AI 要开某一页）：
         # 先拉回来，原先是最大化的就还原成最大化（D8）。拉回来那一下半屏对话会交还窗里（D6）
@@ -988,6 +993,16 @@ class MainWindow(QMainWindow):
         fallback = f"已打开「{getattr(page, 'page_title', key) or key}」页"
         return said if isinstance(said, str) and said else fallback
 
+    def _log_visit(self, key: str, page) -> None:
+        """记一笔「去了哪一页」进本机使用记录（2026-10-08，`bll/use_log.py`；后台画像读它）。
+        连着去同一页只记一次；只记页面名，不记参数。没登录时 `use_log` 自己不记。"""
+        if key == getattr(self, "_last_visit_logged", ""):
+            return
+        self._last_visit_logged = key
+        from bll import use_log
+
+        use_log.record("page", page=getattr(page, "page_title", "") or key)
+
     def _go_keep_chat(self, key: str, params: dict | None = None) -> str:
         """AI 发起的跳转：页面开在左边，**对话留在右边**（五五分，v0.4.1 那条的新形态）。
 
@@ -1027,6 +1042,13 @@ class MainWindow(QMainWindow):
         （`split_controller.place_torn_off`）。
         分屏时拎走的是两格里露着的一页：另一页留在主格当前、分屏收掉，**谁都不调进门**（两页一直露着）。
         """
+        if key not in self._pages:
+            # 页面本身已经没了、并进别处的 key（2026-10-08：「常用功能」删掉，kb 落到知识库那一页 dict）
+            from activity.ui_actions import open_page_target
+
+            alias, _extra = open_page_target(key)
+            if alias in self._pages:
+                key = alias
         page = self._pages.get(key)
         if page is None:
             return f"没有叫「{key}」的页面"
@@ -1164,7 +1186,7 @@ class MainWindow(QMainWindow):
     def _on_page_navigate(self, key: str, params) -> None:
         """页面请求跳转（PageActivity.navigate 的接收端）。
 
-        页面上人点出来的跳转也过 `_human_target`：知识库里绑了「关于」的常用功能、页面上的链接
+        页面上人点出来的跳转也过 `_human_target`：页面上点「关于」这类链接
         要落到设置页那一组，跟侧栏右键与头像菜单是同一个地方（P5 复核）。
         """
         self._go(*self._human_target(key, params if isinstance(params, dict) else None))
@@ -2323,6 +2345,10 @@ class MainWindow(QMainWindow):
                     worker.wait()
             except RuntimeError:
                 pass              # 已经被 Qt 释放了
+        # 后台画像的定时器先停（2026-10-08）：关窗之后不再起新线程；在跑的那一条由下面 stop_child_threads 请停、等停
+        sched = getattr(self, "_profile_sched", None)
+        if sched is not None:
+            sched.stop()
         # 兜底：窗口底下还有别的页面起的 QThread 在跑（会话记录、客户、Excel……任何一页的子线程），
         # 同一条理由请它停、等到停——漏一条就是退出时那一下闪退
         stop_child_threads(self)

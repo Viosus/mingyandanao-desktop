@@ -4,8 +4,8 @@
 - 会话框「有什么可以帮到你的吗？」：Enter 发、Shift+Enter 换行；发出去（空串）框才清；
   没发出去（非空串）话留在框里、原因写在下面；没注入交接口时退回「只填不发」；
 - 「你还可以」：四张（目标页没落地的不显示），最多五张，顺序按配置，重复的 key 当场抛；
-- 两张接上的卡：导出合同走资源页 focus=export（判据只在资源页一处）；图纸信息提取走整理页
-  的 run（十道拦截一道不少）；
+- 两张接上的卡（2026-10-07 起）：都是先挑云文件夹（可以不选、可以取消），再直接进整理页，
+  缺省「转 Excel」+ 加工承揽合同 / 玻璃尺寸统计（立面图）；挑了一单就按 id 交过去、整理页把它名下的文件端出来；
 - 首页建起来零副作用（不查库）。
 """
 
@@ -106,48 +106,64 @@ def test_files_dropped_on_home_are_attached_not_imported(home) -> None:
 
 def test_quick_actions_are_the_four_the_user_named(home) -> None:
     full = [a.title for a in registry(_PAGES + ("customers",))]
-    assert full == ["导出合同", "图纸信息提取", "添加客户信息", "添加知识库"]
+    # 2026-10-08：第四张「添加知识库」换成「新建订单文件夹」
+    assert full == ["导出合同", "图纸信息提取", "添加客户信息", "新建订单文件夹"]
     # 客户页还没落地：「添加客户信息」不显示（不摆一张点了没反应的卡）
-    assert [c.key for c in home._qa_row.cards] == ["export_contract", "drawing_extract", "add_kb"]  # noqa: SLF001
+    assert [c.key for c in home._qa_row.cards] == ["export_contract", "drawing_extract",  # noqa: SLF001
+                                                    "new_order_folder"]
+
+
+def test_new_order_folder_goes_to_resources_and_an_old_config_still_shows_it(home) -> None:
+    calls = []
+    home.navigate_handler = lambda page, params: calls.append((page, params)) or ""
+    home.run_quick_action("new_order_folder")
+    assert calls == [("orders", {"focus": "new_folder"})]
+    # 老机器 ui.yaml 里冻着 add_kb：认不得、跳过，新卡补在后面（落在原来那一格）
+    got = registry(_PAGES + ("customers",),
+                   order=["export_contract", "drawing_extract", "add_customer", "add_kb"])
+    assert [a.key for a in got] == ["export_contract", "drawing_extract", "add_customer", "new_order_folder"]
 
 
 def test_the_registry_leaves_room_for_a_fifth_and_no_more() -> None:
     fifth = QuickAction("daily", "今天的核对小结", "check", "check")
     got = registry(_PAGES + ("customers",), extra=(fifth,),
-                   order=["export_contract", "drawing_extract", "add_customer", "add_kb", "daily"])
+                   order=["export_contract", "drawing_extract", "add_customer", "new_order_folder", "daily"])
     assert [a.key for a in got][-1] == "daily" and len(got) == MAX_SLOTS == 5
     sixth = QuickAction("more", "多一张", "check", "check")
     got = registry(_PAGES + ("customers",), extra=(fifth, sixth),
-                   order=["export_contract", "drawing_extract", "add_customer", "add_kb",
+                   order=["export_contract", "drawing_extract", "add_customer", "new_order_folder",
                           "daily", "more"])
     assert len(got) == 5, "最多五张"
     with pytest.raises(ValueError):
-        registry(_PAGES, extra=(QuickAction("add_kb", "重复", "book", "kb"),))
+        registry(_PAGES, extra=(QuickAction("new_order_folder", "重复", "book", "orders"),))
 
 
 def test_a_card_the_frozen_config_never_heard_of_still_shows() -> None:
     """用户的 ui.yaml 冻在第一次存设置那天：以后加的卡没写进他那份 quick_actions，也要摆出来。"""
     fifth = QuickAction("daily", "今天的核对小结", "check", "check")
     got = registry(_PAGES + ("customers",), extra=(fifth,),
-                   order=["export_contract", "drawing_extract", "add_customer", "add_kb"])
+                   order=["export_contract", "drawing_extract", "add_customer", "new_order_folder"])
     assert [a.key for a in got][-1] == "daily"
-    got = registry(_PAGES, order=["add_kb", "export_contract"])
-    assert [a.key for a in got] == ["add_kb", "export_contract", "drawing_extract"], "顺序仍听配置的"
+    got = registry(_PAGES, order=["new_order_folder", "export_contract"])
+    assert [a.key for a in got] == ["new_order_folder", "export_contract", "drawing_extract"], "顺序仍听配置的"
 
 
-def test_export_contract_with_a_current_order_goes_to_resources(home) -> None:
-    """按**单的 id** 交接，不按合同号（2026-09-24 复核：重号 / 改过号 / 没号的单会导错或导不了）。"""
+def test_export_contract_with_a_current_order_goes_straight_to_the_organize_page(home) -> None:
+    """2026-10-07：不进资源页，直接进整理页、缺省加工承揽合同；单**按 id** 交接（2026-09-24 复核 #2 / #7）。
+    离屏不弹窗时有当前单就当挑了它。"""
     calls = []
     home.context_provider = lambda: {"order_id": 7, "order_no": "HT-1"}
     home.navigate_handler = lambda page, params: calls.append((page, params)) or "已打开"
     said = home.run_quick_action("export_contract")
-    assert calls == [("orders", {"order_id": 7, "focus": "export", "doc": "contract"})]
+    assert calls == [("format", {"target": "xlsx", "option": "contract", "order_id": 7,
+                                 "focus": "pick_order_file"})]
     assert said == "已打开"
     # 跳了页：那一句是目标页给 AI 的话，不写到首页那一行上（2026-09-28 铁律 12）
     assert home._note.isHidden() and home._note.text() == ""          # noqa: SLF001
 
 
-def test_export_contract_without_an_order_says_how_to_pick(home, monkeypatch) -> None:
+def test_export_contract_without_an_order_goes_to_the_organize_page_anyway(home, monkeypatch) -> None:
+    """「也可以不选文件夹直接去界面里」：没挑单也进整理页，只是不带单、不端挑文件的窗。"""
     from bll.store import db, order_ops
 
     class _Conn:
@@ -157,11 +173,9 @@ def test_export_contract_without_an_order_says_how_to_pick(home, monkeypatch) ->
     monkeypatch.setattr(db, "connect", lambda *a, **k: _Conn())
     monkeypatch.setattr(order_ops, "orders_for_selector", lambda conn, names: [])
     calls = []
-    home.navigate_handler = lambda page, params: calls.append(page) or ""
-    said = home.run_quick_action("export_contract")
-    # 只说结果与原因（2026-09-28：单击不再定当前单，原先那句「先在资源页点中一单」成了假话；
-    # 界面文字新规矩也不接「先去哪儿点哪儿」）
-    assert calls == [] and "还没有当前单" in said and "点中" not in said
+    home.navigate_handler = lambda page, params: calls.append((page, params)) or ""
+    home.run_quick_action("export_contract")
+    assert calls == [("format", {"target": "xlsx", "option": "contract"})]
 
 
 def test_export_contract_when_orders_cannot_be_listed_says_the_real_reason(home, monkeypatch) -> None:
@@ -175,17 +189,80 @@ def test_export_contract_when_orders_cannot_be_listed_says_the_real_reason(home,
     assert "列不出订单" in said and "还没登录公司账号" in said, "列不出不等于没有"
 
 
-def test_drawing_extract_hands_the_drawings_to_the_organize_page(home, monkeypatch) -> None:
+def _picker(monkeypatch, *, choose=None, skip=False, cancel=False):
+    """把挑云文件夹那扇窗换成当场返回：挑第 `choose` 行 / 点「不选文件夹」/ 取消。记下它收到了什么。"""
+    from bll.store import db, order_ops
+    from ui.widgets import order_picker_dialog as picker_mod
+
+    class _Conn:
+        def close(self):
+            pass
+
+    orders = [{"id": 3, "contract_no": "HT-3", "project_name": "甲"},
+              {"id": 7, "contract_no": "HT-7", "project_name": "乙"}]
+    monkeypatch.setattr(db, "connect", lambda *a, **k: _Conn())
+    monkeypatch.setattr(order_ops, "orders_for_selector", lambda conn, names: orders)
+    seen: dict = {}
+
+    def fake_exec(dlg):
+        seen["title"] = dlg.windowTitle()
+        seen["highlighted"] = dlg._list.currentItem().data(picker_mod._ROLE_ORDER)["id"]  # noqa: SLF001
+        seen["skip_btn"] = dlg._skip is not None and dlg._skip.text()                 # noqa: SLF001
+        if cancel:
+            return 0
+        if skip:
+            dlg._skip.click()                                                           # noqa: SLF001
+            return 1
+        dlg._list.setCurrentRow(choose)                                                 # noqa: SLF001
+        dlg._accept()                                                                   # noqa: SLF001
+        return 1
+
+    monkeypatch.setattr(picker_mod.OrderPickerDialog, "exec", fake_exec)
+    return seen
+
+
+def test_export_contract_picks_a_cloud_folder_first(home, monkeypatch) -> None:
+    seen = _picker(monkeypatch, choose=0)
+    home._exec_dialogs = True                                                    # noqa: SLF001
+    home.context_provider = lambda: {"order_id": 7}
     calls = []
-    home.navigate_handler = lambda page, params: calls.append((page, params)) or "已经开始转"
-    monkeypatch.setattr(home, "ask_open_files", lambda *a: ["D:/图/A.dwg", "D:/图/B.dwg"])
+    home.navigate_handler = lambda page, params: calls.append((page, params)) or ""
+    home.run_quick_action("export_contract")
+    assert seen["skip_btn"] == "不选文件夹" and "选云文件夹" in seen["title"]
+    assert seen["highlighted"] == 7, "资源页正开着的那一单先高亮着"
+    assert calls == [("format", {"target": "xlsx", "option": "contract", "order_id": 3,
+                                 "focus": "pick_order_file"})]
+
+
+def test_skipping_the_folder_still_goes_to_the_organize_page(home, monkeypatch) -> None:
+    _picker(monkeypatch, skip=True)
+    home._exec_dialogs = True                                                    # noqa: SLF001
+    calls = []
+    home.navigate_handler = lambda page, params: calls.append((page, params)) or ""
     home.run_quick_action("drawing_extract")
-    assert calls == [("format", {"paths": ["D:/图/A.dwg", "D:/图/B.dwg"], "target": "xlsx",
-                                 "option": "", "run": True})]
-    monkeypatch.setattr(home, "ask_open_files", lambda *a: [])
-    assert home.run_quick_action("drawing_extract") == "没有选择图纸。"
+    assert calls == [("format", {"target": "xlsx", "option": "glass_takeoff"})]
+
+
+def test_cancelling_the_folder_goes_nowhere(home, monkeypatch) -> None:
+    _picker(monkeypatch, cancel=True)
+    home._exec_dialogs = True                                                    # noqa: SLF001
+    calls = []
+    home.navigate_handler = lambda page, params: calls.append((page, params)) or ""
+    said = home.run_quick_action("drawing_extract")
+    assert calls == [] and said == "没有选文件夹，图纸信息提取没有做。"
     # 没跳成：那是首页自己的结果，照写在下面
-    assert home._note.text() == "没有选择图纸。" and not home._note.isHidden()  # noqa: SLF001
+    assert home._note.text() == said and not home._note.isHidden()               # noqa: SLF001
+
+
+def test_drawing_extract_picks_a_folder_and_defaults_to_the_glass_takeoff(home, monkeypatch) -> None:
+    _picker(monkeypatch, choose=1)
+    home._exec_dialogs = True                                                    # noqa: SLF001
+    calls = []
+    home.navigate_handler = lambda page, params: calls.append((page, params)) or ""
+    home.run_quick_action("drawing_extract")
+    assert calls == [("format", {"target": "xlsx", "option": "glass_takeoff", "order_id": 7,
+                                 "focus": "pick_order_file"})]
+
 
 
 def test_building_home_touches_no_database(monkeypatch) -> None:

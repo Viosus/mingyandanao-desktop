@@ -424,7 +424,6 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         """
         self._side_panel = ChatSidePanel()
         self._side_panel.navigate.connect(self.navigate)
-        self._side_panel.ask.connect(self.prefill_input)
 
         col = QWidget()
         col.setObjectName("chatRightColumn")
@@ -1244,6 +1243,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
                     item.setData(Qt.ItemDataRole.UserRole + 2, text[:20])
         self._set_busy(True)
         self._turn_tools = []
+        #: 这一轮调过的工具（不管功能栏开没开），一轮答完记进本机使用记录（2026-10-08，`bll/use_log.py`）
+        self._turn_used = []
         self._current_block = None
         worker = ChatTurnWorker(self._service, self._session_id, text, self,
                                 context_files=self.context_files())
@@ -1333,6 +1334,9 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._last_flush_ms = (time.perf_counter() - started) * 1000.0
 
     def _note_tool(self, name: str) -> None:
+        used = getattr(self, "_turn_used", None)
+        if used is not None:
+            used.append(name)
         panel = getattr(self, "_side_panel", None)
         if panel is None or panel.isHidden():
             return
@@ -1438,6 +1442,30 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         """
         self.offer_files(paths)
 
+    def on_library_files_dropped(self, rows: list[dict]) -> None:
+        """资源页的文件拖进对话（2026-10-07）：它们本来就在库里、有编号，**不再登记一遍**，
+        直接记成本会话里「刚放进来的文件」（同拖进一份本机文件、按「让 AI 读」之后那一步），
+        下一轮发给对话服务当缺省（`context_files`）。"""
+        if self._session_id is None:
+            self._add(NoticeLine("还没有打开的对话，文件没有放进来。", "warn"))
+            self._scroll_to_bottom()
+            return
+        files = self._session_files.setdefault(self._session_id, [])
+        names = []
+        for r in rows or ():
+            try:
+                fid = int(r.get("id"))
+            except (AttributeError, TypeError, ValueError):
+                continue
+            name = str(r.get("name") or "") or f"文件 #{fid}"
+            files[:] = [f for f in files if f.get("file_id") != fid]
+            files.append({"file_id": fid, "name": name})
+            names.append(f"{name}（文件编号 #{fid}）")
+        if names:
+            self._drop_empty_hint()
+            self._add(NoticeLine("已放进对话：" + "、".join(names)))
+            self._scroll_to_bottom()
+
     def _on_input_files(self, paths: list[str]) -> None:
         """文件落在输入框上（拖到框上，或 Ctrl+V 粘贴一份复制来的文件）：与拖到页面上同一条路。
 
@@ -1519,6 +1547,9 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         from activity import upload_tasks
         from bll.sources import importer
         from bll.store import db
+        from bll import use_log
+
+        use_log.record("import", where=self.page_title, files=1)
 
         order_id, where_said = None, ""
         if action == "parse":
@@ -1863,11 +1894,21 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
     def _on_done(self, final: str) -> None:
         self._flush_timer.stop()
         self._flush_chunks()
+        self._log_turn()
         block = self._ensure_block()
         if not block.text():
             block.set_text(final)
         block.set_streaming(False)
         self._scroll_to_bottom()
+
+    def _log_turn(self) -> None:
+        """一轮答完：记一笔「让 AI 做了哪几类事」进本机使用记录（只记工具的中文名，不记原话与回答）。"""
+        from bll import use_log
+
+        used = list(getattr(self, "_turn_used", None) or [])
+        self._turn_used = []
+        zh = [ToolStrip._NAME_ZH.get(n, "") for n in used if n != "open_tools"]   # noqa: SLF001
+        use_log.record("chat", tools=[z for z in zh if z])
 
     def _on_error(self, message: str) -> None:
         self._flush_timer.stop()

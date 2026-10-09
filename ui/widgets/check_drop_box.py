@@ -46,6 +46,9 @@
 dragEnter / dragMove / drop）——交给文字控件收它只回 Copy，从别的框拖来的那份在那边不会被拿掉，
 同一份文件同时摆在两个框里；拖着经过小框时框的高亮也会灭。只拖一段字的照旧插进小框。
 它长在框里面，所以眼睛的整理小窗借这个框时它跟着一起走、一起还回来，字原样在。
+
+**资源页拖来的「库里的文件」（2026-10-07）**：mime 里只有 {id, name}（`library_mime`），框不取件——给了
+`library_handler` 的框才收（整理页源框、核对框），交给它由页面按编号在后台取回；没给的框不亮、不接。
 """
 
 from __future__ import annotations
@@ -71,6 +74,7 @@ from PySide6.QtWidgets import (
 from bll.widgets.theme import T
 from ui.styles.loader import mark_card, refresh_style_tree
 from ui.widgets.discard_zones import BOX_MIME, DiscardZones, box_file_path, carries_box_file
+from ui.widgets.library_mime import carries_library_files, library_rows
 from ui.widgets.line_icons import IconButton
 from ui.widgets.tips import data_tip
 
@@ -256,6 +260,9 @@ class CheckDropBox(QFrame):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMinimumWidth(T.px(260))
         self._paths: list[str] = []
+        #: 资源页文件列表拖来的「库里的文件」（`library_mime`，2026-10-07）交给谁：`handler(行列表)`，
+        #: 行是 {id, name}。框自己不取件（取件是页面的事，云端为真那一条），没人接就不收这种拖放
+        self.library_handler = None
         #: 「临时信息」那个小文本框与它的名字（没开就是 None，见 `_build_notes`）。
         #: 放在装事件过滤器之前：过滤器一装上就可能来事件，那时这两格得已经在
         self._notes_name: QLabel | None = None
@@ -599,7 +606,8 @@ class CheckDropBox(QFrame):
             handler = {QEvent.Type.DragEnter: self.dragEnterEvent,
                        QEvent.Type.DragMove: self.dragMoveEvent,
                        QEvent.Type.Drop: self.dropEvent}.get(et)
-            if handler is not None and _carries_files(event.mimeData()):
+            if handler is not None and (_carries_files(event.mimeData())
+                                        or self._takes_library(event.mimeData())):
                 handler(event)
                 return True
             if et == QEvent.Type.DragLeave:
@@ -619,8 +627,20 @@ class CheckDropBox(QFrame):
             self.clicked.emit()
         super().mouseReleaseEvent(event)
 
+    def _takes_library(self, mime) -> bool:
+        """这一回拖的是资源页的「库里的文件」、而且有人接。"""
+        return callable(self.library_handler) and carries_library_files(mime)
+
+    def _accept_library(self, event) -> None:
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
+        self._set_drag_over(True)
+
     def dragEnterEvent(self, event) -> None:  # noqa: N802
         mime = event.mimeData()
+        if self._takes_library(mime):
+            self._accept_library(event)
+            return
         if carries_box_file(mime) and self._is_own_drag(event):
             event.ignore()              # 拖回自己这个框：不亮、不收
             return
@@ -633,6 +653,9 @@ class CheckDropBox(QFrame):
         # dragLeaveEvent，而 B 只在**首次**进入时收到 dragEnterEvent——
         # 从 B 移回 A 再移回 B，B 的高亮就不再亮了。
         mime = event.mimeData()
+        if self._takes_library(mime):
+            self._accept_library(event)
+            return
         if carries_box_file(mime) and self._is_own_drag(event):
             event.ignore()
             return
@@ -647,6 +670,16 @@ class CheckDropBox(QFrame):
     def dropEvent(self, event) -> None:  # noqa: N802
         self._set_drag_over(False)
         mime = event.mimeData()
+        if self._takes_library(mime):
+            # 资源页拖来的库里的文件：交给页面按编号取回（Copy——资源页那边什么都不拿掉）
+            rows = library_rows(mime)
+            if not rows:
+                event.ignore()
+                return
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            self.library_handler(rows)
+            return
         if carries_box_file(mime):
             if self._is_own_drag(event):
                 event.ignore()          # 从本框拖出去又放回本框：什么都不做

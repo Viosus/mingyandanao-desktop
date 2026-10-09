@@ -131,4 +131,4 @@ def test_memory_without_owner_fails_validation() -> None:
     from bll.knowledge.model import validate_keys
 
     bad = validate_keys(Page(slug="m", title="t", body="b", kind="memory", owner=""))
-    assert any("我的记忆" in b for b in bad)
+    assert any("用户记忆" in b for b in bad)

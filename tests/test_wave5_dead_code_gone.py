@@ -147,6 +147,13 @@ GONE = (
     ("activity.knowledge_pages_panel", "PagesPanel", "_start_legacy_check"),
     ("activity.knowledge_pages_panel", "PagesPanel", "_on_legacy_checked"),
     ("activity.knowledge_pages_panel", "PagesPanel", "legacy_hook"),
+    # ---- 2026-10-08 话术库撤了（与 AI 规矩重合）：AI 工具、知识库页签、导入时的播种 ----
+    ("bll.ai.tools", "", "_search_remarks"),
+    ("bll.ai.tools", "", "_add_remark_template"),
+    ("bll.ai.tools", "", "_confirm_remark_template"),
+    ("bll.remarks.backfill", "", "seed_templates_from_db"),
+    ("activity.dict_activity", "DictActivity", "refresh_remarks"),
+    ("activity.dict_activity", "DictActivity", "_build_remarks_tab"),
 )
 
 #: 整个模块 / 脚本删掉的（2026-10-05 D14）。`bll.formats.rules_doc` 原先在 `GONE` 里钉着四个编辑件，模块删了改钉这里
@@ -155,6 +162,8 @@ GONE_MODULES = (
     "bll.knowledge.legacy_rule_hashes",
     "bll.formats.rules_doc",
     "ui.widgets.legacy_rules_dialog",
+    "bll.remarks.library",
+    "bll.remarks.seed",
 )
 GONE_FILES = (
     "bll/knowledge/migrate_rules.py",
@@ -162,6 +171,7 @@ GONE_FILES = (
     "bll/formats/rules_doc.py",
     "ui/widgets/legacy_rules_dialog.py",
     "tools/make_legacy_rule_hashes.py",
+    "tools/seed_remarks.py",
 )
 
 

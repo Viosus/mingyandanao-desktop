@@ -81,6 +81,8 @@ class FakeBrain:
         self.rows = {}
         self.admin = admin
         self.username = username
+        #: 2026-10-08 服务器 `customers.share_with_company`：同公司的销售看得见全部客户（改仍只认归属人）
+        self.share_reads = False
         self.calls = []
         self.fail = None            # callable(method, path) -> httpx.Response | Exception | None
         self._tick = 0
@@ -97,7 +99,9 @@ class FakeBrain:
         self._tick += 1
         return f"2026-10-03 09:{self._tick // 60:02d}:{self._tick % 60:02d}"
 
-    def visible(self, row) -> bool:
+    def visible(self, row, *, write: bool = False) -> bool:
+        if not write and self.share_reads:
+            return True
         return self.admin or row.get("owner_username") == self.username
 
     def handler(self, req: httpx.Request) -> httpx.Response:
@@ -136,7 +140,7 @@ class FakeBrain:
         m = re.match(r"^/api/customers/(\d+)$", path)
         if m:
             row = self.rows.get(int(m.group(1)))
-            if row is None or row.get("deleted") or not self.visible(row):
+            if row is None or row.get("deleted") or not self.visible(row, write=req.method != "GET"):
                 return httpx.Response(404, json={"detail": "客户不存在或已删除"})
             if req.method == "GET":
                 return httpx.Response(200, json=row)
@@ -1304,3 +1308,21 @@ def test_bookkeeping_only_rows_fall_back_to_a_fresh_read_when_the_row_changed(co
     apply_plan(conn, _client(fake), plan, Choices())
     prof = _profile(dict(conn.execute("SELECT * FROM customers WHERE id = ?", (lid,)).fetchone()))
     assert prof["brain_id"] == 1 and prof["客户名称"] == "山东冠鲁"
+
+
+def test_a_salesperson_does_not_write_into_someone_elses_phone_customer(conn) -> None:
+    """2026-10-08 服务器放开同公司都看得见全部客户（改仍只认归属人）：销售来跑，对上的那一家是别人名下的，
+    手机端那一边一格不写（写了服务器也 404），电脑端照常补；结果里说清楚。"""
+    cid = _raw_row(conn, "山东冠鲁", contact="王总", mobile="13800138000", address="", tax_no="",
+                   bank="", bank_account="", short_name="", customer_no="")
+    conn.execute("UPDATE customers SET tax_no = ? WHERE id = ?", ("TAX-LOCAL", cid))
+    conn.commit()
+    fake = FakeBrain([dict(GUANLU, tax_no=None, address=None, owner_username="mzy001")],
+                     admin=False, username="czzhy")
+    fake.share_reads = True
+    plan, r = _sync(conn, _client(fake))
+    assert not [c for c in plan.pairs[0].changes if c.side == "server"]
+    assert plan.not_mine >= 1
+    assert not [b for m, _p, b in fake.writes() if m == "PATCH"], "别人名下的客户一格都没往手机端写"
+    assert _row(conn, "山东冠鲁")["bank"] == "潍坊农商银行", "电脑端那一边照常补"
+    assert "看得见、改不了" in r.lead + "".join(r.notes)

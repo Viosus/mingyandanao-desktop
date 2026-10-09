@@ -1,4 +1,4 @@
-"""槽位抽取与种子入库测试（正则口径对照探索归纳的真实话术样例）。"""
+"""槽位抽取测试（正则口径对照探索归纳的真实话术样例）。种子入库那半随话术库 2026-10-08 撤了。"""
 
 import sys
 from pathlib import Path
@@ -7,10 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from bll.remarks.seed import collect_entries, seed_templates
 from bll.remarks.slots import extract_slots
-from bll.store import db
-from schemas.order import TaskSheet
 
 
 def test_slots_drilling() -> None:
@@ -64,40 +61,3 @@ def test_slots_missing_stays_absent() -> None:
     """匹配不到的槽位缺省不出现（不猜、不给空值）。"""
     slots = extract_slots("磨边", "精磨四边；")
     assert slots == {"磨法": "精磨四边"}
-
-
-def _sheet(task_no: str, remark: str) -> TaskSheet:
-    return TaskSheet(task_no=task_no, remark_raw=remark)
-
-
-def test_seed_templates_idempotent(tmp_path) -> None:
-    conn = db.connect(str(tmp_path / "seed_test.db"))
-    sheets = [
-        _sheet("JX260801001.1", "切割：使用同厂家同批次原片；\n磨边：精磨四边；"),
-        _sheet("JX260801002.1", "切割：使用同厂家同批次原片；\n包装：铁架、裸片"),
-    ]
-    stats = seed_templates(conn, sheets)
-    assert stats["unique"] == 3
-    assert stats["inserted"] == 3
-    row = conn.execute(
-        "SELECT seen_count, status, source_ref FROM remark_templates"
-        " WHERE process = '切割'").fetchone()
-    assert row["seen_count"] == 2  # 两张单都出现
-    assert row["status"] == "seed"
-    assert row["source_ref"] == "JX260801001.1"
-    # 重跑幂等：不重复插入
-    stats2 = seed_templates(conn, sheets)
-    assert stats2["inserted"] == 0
-    assert conn.execute("SELECT COUNT(1) n FROM remark_templates").fetchone()["n"] == 3
-    conn.close()
-
-
-def test_collect_entries_counts() -> None:
-    counter, first_ref = collect_entries([
-        _sheet("JX1.1", "磨边：精磨四边；"),
-        _sheet("JX2.1", "磨边：精磨四边；"),
-        _sheet("JX3.1", "磨边：精磨不抛光；"),
-    ])
-    assert counter[("磨边", "精磨四边；")] == 2
-    assert counter[("磨边", "精磨不抛光；")] == 1
-    assert first_ref[("磨边", "精磨四边；")] == "JX1.1"

@@ -3,13 +3,11 @@
 锁三条：
 - **窄的时候不出现**——400px 的常驻对话栏里塞右栏会把消息列压到没法读；
 - 上下文条目可点跳转（第 6 条的「和其他界面的交互」）；
-- 快捷动作读的是 `kb_entries.action_json`——那一列建了从来没人写过，
-  这就是「插件」退化成「记录库条目」之后的落点。
+- 原先还有一区「快捷动作」（常用功能，`kb_entries.action_json`），2026-10-08 常用功能整个删了，这一区跟着去掉。
 """
 
 from __future__ import annotations
 
-import json
 import os
 import sys
 from pathlib import Path
@@ -135,85 +133,19 @@ def test_context_jump_carries_the_order(db):
     assert got == [("orders", {"keyword": "HT001"})]
 
 
-# ---------------------------------------------------------------- 快捷动作
+# ---------------------------------------------------------------- 快捷动作（2026-10-08 删了）
 
-def test_actions_come_from_kb_entries(db):
-    """**终于用上 kb_entries.action_json**——那一列建了从来没人写过。"""
+def test_there_is_no_common_actions_section_any_more(db):
+    """常用功能 2026-10-08 整个删了：功能栏只剩「当前上下文」与「本轮工具」两区，库里还躺着老条目也不摆。"""
     conn = db_mod.connect(db)
-    conn.execute(
-        "INSERT INTO kb_entries(kind, title, body, action_json) VALUES(?,?,?,?)",
-        ("action", "看最近的核对结果", "打开核对页",
-         json.dumps({"page": "check", "params": {"severity": "error"}})))
-    conn.execute(
-        "INSERT INTO kb_entries(kind, title, body, action_json) VALUES(?,?,?,?)",
-        ("action", "统计本月任务单", "帮我统计一下这个月有多少张任务单", "{}"))
+    conn.execute("INSERT INTO kb_entries(kind, title, body, action_json) VALUES('action','老条目','正文','{}')")
     conn.commit()
     conn.close()
-
     panel = ChatSidePanel()
-    panel.set_pinned(True)      # v0.4.1：手动展开（不再有自动展开）
-    captions = [b.text() for b in _buttons(panel)]
-    assert "看最近的核对结果" in captions
-    assert "统计本月任务单" in captions
-
-    # 绑了页面的 → 跳转
-    got: list[tuple] = []
-    panel.navigate.connect(lambda p, q: got.append((p, q)))
-    next(b for b in _buttons(panel) if b.text() == "看最近的核对结果").click()
-    assert got == [("check", {"severity": "error"})]
-
-    # 没绑页面的 → 把 body 丢进输入框让 AI 干
-    asked: list[str] = []
-    panel.ask.connect(asked.append)
-    unbound = next(b for b in _buttons(panel) if b.text() == "统计本月任务单")
-    # 悬停是这一条记下的正文——数据，不是用法说明（打着 tipKind=data，护栏据此放行）
-    assert unbound.toolTip() == "帮我统计一下这个月有多少张任务单"
-    assert unbound.property("tipKind") == "data"
-    unbound.click()
-    assert asked == ["帮我统计一下这个月有多少张任务单"]
-
-
-def test_no_actions_is_a_bare_fact(db):
-    """一条常用操作都没有：只说「没有常用操作」（铁律 12）——原先那句「在记录库里新建……
-    就会出现在这里」和「去记录库」那颗跳转键都删了。"""
-    panel = ChatSidePanel()
-    panel.set_pinned(True)      # v0.4.1：手动展开（不再有自动展开）
-
-    texts, buttons = _section_texts(panel, "actions")
-    assert texts == ["没有常用操作"], texts
-    assert buttons == [], buttons
-
-
-def test_actions_that_cannot_be_read_are_not_called_missing(db, capsys):
-    """列不出不等于没有（2026-09-25 P9）：读常用操作那一句 SQL 出错时，原先吞掉异常、照「一条都没有」
-    说「还没有记下常用操作」——库里明明记着，人却被告知没有。现在说读不出来，英文只进日志。
-    2026-09-28 铁律 12：只说「读不出来」这个结果，不接「稍后再看 / 到记录库里找」与跳转键。"""
-    class _Broken:
-        def execute(self, *_a, **_k):
-            raise RuntimeError("no such table: kb_entries")
-
-    panel = ChatSidePanel()
-    panel._fill_actions(_Broken())          # noqa: SLF001
-    texts, buttons = _section_texts(panel, "actions")
-    joined = " ".join(texts)
-    assert "读不出来" in joined
-    assert "没有常用操作" not in joined, "读不出来被说成了没有"
-    assert "RuntimeError" not in joined and "kb_entries" not in joined
-    assert buttons == [], buttons
-    assert "RuntimeError" in capsys.readouterr().err
-
-
-def test_broken_action_json_does_not_crash(db):
-    conn = db_mod.connect(db)
-    conn.execute(
-        "INSERT INTO kb_entries(kind, title, body, action_json)"
-        " VALUES('action','坏条目','正文','{不是合法 JSON')")
-    conn.commit()
-    conn.close()
-
-    panel = ChatSidePanel()
-    panel.set_pinned(True)      # v0.4.1：手动展开（不再有自动展开）
-    assert "坏条目" in [b.text() for b in _buttons(panel)]   # 退化成「问 AI」，不崩
+    panel.set_pinned(True)
+    assert set(panel._sections) == {"context", "tools"}          # noqa: SLF001
+    assert "老条目" not in [b.text() for b in _buttons(panel)]
+    assert not hasattr(panel, "ask") and not hasattr(panel, "_fill_actions")
 
 
 # ---------------------------------------------------------------- 本轮工具

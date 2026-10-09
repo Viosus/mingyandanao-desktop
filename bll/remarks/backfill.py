@@ -1,4 +1,4 @@
-"""把库里**已经存着的**备注原文，补成结构化的槽位与话术库条目。
+"""把库里**已经存着的**备注原文，补成结构化的槽位（话术库那一半 2026-10-08 随话术库撤掉了）。
 
 定位（2026-08-29，用户反馈第 19 条与第 1 条）：这两条抱怨的根子是同一个——
 能力写好了但没人调。实测当时的库：
@@ -23,10 +23,8 @@ import json
 import sqlite3
 from pathlib import Path
 
-from bll.remarks.seed import seed_templates
 from bll.remarks.slots import extract_slots
 from bll.remarks.split import split_remark_block
-from schemas.order import TaskSheet
 
 
 def backfill_remark_slots(conn: sqlite3.Connection, *, overwrite: bool = False) -> dict:
@@ -81,25 +79,6 @@ def _set_by_id(conn, table: str, column: str, pairs: list) -> None:
                      args)
 
 
-def seed_templates_from_db(conn: sqlite3.Connection) -> dict:
-    """用库里已有的任务单备注给话术库播种（幂等，见 `seed_templates`）。
-
-    `seed_templates` 收的是 `TaskSheet` 契约对象，而这里只需要它的
-    `task_no` 与 `remark_raw` 两个字段——所以造轻量对象喂进去，
-    **不重写一份计数逻辑**（那样两处口径迟早会分叉）。
-    """
-    sheets = [
-        TaskSheet(task_no=str(r["task_no"] or ""), remark_raw=str(r["remark_raw"] or ""))
-        for r in conn.execute(
-            "SELECT task_no, remark_raw FROM task_sheets"
-            " WHERE remark_raw IS NOT NULL AND remark_raw <> ''")
-    ]
-    if not sheets:
-        return {"unique": 0, "inserted": 0, "updated": 0, "by_process": {},
-                "note": "库里还没有带备注的任务单，话术库无从播种。"}
-    return seed_templates(conn, sheets)
-
-
 def backfill_material_notes(conn: sqlite3.Connection) -> dict:
     """给老料单补**表尾备注**——只能回原文件重读一遍。
 
@@ -151,17 +130,15 @@ def backfill_material_notes(conn: sqlite3.Connection) -> dict:
 
 
 def backfill_all(conn: sqlite3.Connection) -> str:
-    """三件事一起做，返回中文人话（导入链路与设置页共用这一句）。"""
+    """两件事一起做，返回中文人话（导入链路共用这一句）。原先第三件是给话术库播种，
+    2026-10-08 话术库撤了（与 AI 规矩重合），那一步连同 `bll/remarks/seed.py`、`library.py` 一起删了。"""
     slots = backfill_remark_slots(conn)
-    seeded = seed_templates_from_db(conn)
     notes = backfill_material_notes(conn)
     parts = [f"备注槽位：补了 {slots['filled']} 张任务单"]
     if slots["skipped"]:
         parts.append(f"已有的 {slots['skipped']} 张没动")
     if slots["empty"]:
         parts.append(f"{slots['empty']} 张的备注拆不出条目")
-    parts.append(f"话术库：新入 {seeded.get('inserted', 0)} 条"
-                 f"（共 {seeded.get('unique', 0)} 条去重话术）")
     if notes["filled"] or notes["missing"]:
         said = f"料单表尾备注：补了 {notes['filled']} 份"
         if notes["missing"]:

@@ -55,8 +55,7 @@ def test_modules_reachable_from_new_tools_have_no_delete_sql():
 
 
 _SEED_TABLES = ("orders", "files", "task_sheets", "task_lines", "material_lists",
-                "material_lines", "contracts", "chat_messages", "customers", "kb_entries",
-                "remark_templates")
+                "material_lines", "contracts", "chat_messages", "customers", "knowledge_pages")
 
 
 def _counts(conn) -> dict:
@@ -75,7 +74,6 @@ def test_write_tools_never_shrink_business_tables(monkeypatch, tmp_path):
     tid = conn.execute("INSERT INTO task_sheets(task_no, customer, file_id) VALUES('T','甲',?)", (fid,)).lastrowid
     conn.execute("INSERT INTO task_lines(task_sheet_id, glass_no) VALUES(?, 'G')", (tid,))
     conn.execute("INSERT INTO contracts(file_id, contract_no) VALUES(?, 'C')", (fid,))
-    conn.execute("INSERT INTO remark_templates(process, text, status) VALUES('磨边','精磨','pending')")
     conn.commit()
     before = _counts(conn)
 
@@ -87,9 +85,7 @@ def test_write_tools_never_shrink_business_tables(monkeypatch, tmp_path):
         ("assign_to_order", {"order_no": no, "kind": "chat_message", "ids": [1]}),
         ("update_order_field", {"contract_no": no, "field": "project_name", "value": "P"}),
         ("update_order_field", {"contract_no": no, "field": "order_date", "value": "2026-09-04"}),
-        ("kb_add", {"kind": "note", "title": "t", "body": "b"}),
-        ("add_remark_template", {"process": "磨边", "text": "粗磨"}),
-        ("confirm_remark_template", {"template_id": 1}),
+        ("kb_page_propose", {"kind": "case", "title": "t", "body": "b"}),   # 原 kb_add（常用功能，2026-10-08 删了）
         ("update_customer_info", {"customer": "甲", "fields": {"contact": "张三", "mobile": "13800000000"}}),
         ("sync_crm", {}),
     ]

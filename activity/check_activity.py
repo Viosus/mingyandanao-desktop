@@ -621,6 +621,8 @@ class CheckActivity(PageActivity):
         box.set_role(box_role_text(len(self._boxes) + 1))
         box.changed.connect(self._schedule_check)
         box.clicked.connect(lambda b=box: self.show_box_menu(b))
+        # 资源页文件列表拖来的库里的文件（2026-10-07）：按编号取回再放进这个框，同「从这一单的文件里选」
+        box.library_handler = lambda rows, b=box: self.take_library_files(b, rows)
         self._boxes.append(box)
         # 插在末尾那根 stretch 之前——直接 addWidget 会排到 stretch 后面，看着像没加上
         self._box_row.insertWidget(self._box_row.count() - 1, box)
@@ -848,6 +850,10 @@ class CheckActivity(PageActivity):
         worker.finished.connect(worker.deleteLater)
         self._box_worker = worker
         worker.start()
+        # 本机使用记录（2026-10-08，`bll/use_log.py`；后台画像读它）：只记走 AI 还是模块、几个框有东西
+        from bll import use_log
+
+        use_log.record("check", mode="ai" if use_ai else "module", boxes=len(jobs))
 
     def _clear_report_state(self) -> None:
         """把「出报告要用的那四样」清干净（2026-09-16）。
@@ -1189,6 +1195,23 @@ class CheckActivity(PageActivity):
         if not picked:
             self._hint.setText("没有选择文件。")
             return "没有选择文件。"
+        return self._take_order_files(box, picked)
+
+    def take_library_files(self, box: CheckDropBox, rows) -> str:
+        """库里的这几份文件（资源页拖过来的、或右键「放进核对框 N」交过来的，2026-10-07）放进这个框。
+        行是 {id, name}；没带编号的不收（回不了库，不猜）。取件同「从这一单的文件里选」（`_take_order_files`）。"""
+        picked = []
+        for r in rows or ():
+            if not isinstance(r, dict) or r.get("id") is None:
+                continue
+            try:
+                picked.append({"id": int(r["id"]), "name": str(r.get("name") or "")})
+            except (TypeError, ValueError):
+                continue
+        if not picked:
+            said = "交过来的文件没有库里的编号，没有放进核对框。"
+            self._hint.setText(said)
+            return said
         return self._take_order_files(box, picked)
 
     def _take_order_files(self, box: CheckDropBox, rows: list[dict]) -> str:
@@ -1939,7 +1962,20 @@ class CheckActivity(PageActivity):
     # ---- 定位（AI 跳转与阶段条都走这里） ----
 
     def apply_params(self, params: dict) -> str:
-        """按级别过滤并定位。返回中文人话——AI 跳转后这句会回灌给模型。"""
+        """按级别过滤并定位。返回中文人话——AI 跳转后这句会回灌给模型。
+
+        `files` + `box`（2026-10-07）：资源页文件右键「放进核对框 1 / 2」交过来的库里的文件，放进第 `box` 个框
+        （框不够就补到那么多个）。"""
+        if params.get("files"):
+            try:
+                n = int(params.get("box") or 1)
+            except (TypeError, ValueError):
+                n = 1
+            n = max(1, min(n, 8))
+            while len(self._boxes) < n:
+                self.add_box(quiet=True)
+            said = self.take_library_files(self._boxes[n - 1], params.get("files"))
+            return f"已打开核对页，{said}"
         severity = str(params.get("severity") or "").strip()
         if severity and severity not in _SEVERITY_ZH:
             # 认不出的级别不静默忽略，也不猜（铁律 3）

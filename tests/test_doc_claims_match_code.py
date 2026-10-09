@@ -210,37 +210,16 @@ def _function_doc(rel: str, name: str) -> str:
     raise AssertionError(f"{rel} 里找不到函数 {name}")
 
 
-# ---------------------------------------------------------------- ③ kb_actions.py 文件头
+# ---------------------------------------------------------------- ③ 常用功能（kb_entries）
 
-_WRITE_ACTION_JSON = re.compile(r"(INSERT INTO kb_entries|UPDATE kb_entries SET).*action_json")
-# 2026-09-29：读的一侧多拼了一截「跳过待确认」（f 字符串），前缀 f 也要认
-_READ_ACTIONS_SQL = re.compile(r"FROM kb_entries[\"'\s]*f?[\"'\s]*WHERE kind = 'action'")
-
-
-def test_kb_actions_header_names_both_writers() -> None:
-    # 2026-09-29 维护权限：两处原先各写的 SQL 收进了 bll/store/kb_entries，界面与 AI 工具都调它
-    writers = {_rel(p) for p, src in _prod_sources()
-               if any(_WRITE_ACTION_JSON.search(line) for line in src.splitlines())}
-    assert writers == {"bll/store/kb_entries.py"}, (
-        f"写 kb_entries.action_json 的地方变了：{sorted(writers)}——kb_actions.py 文件头要跟着改")
-    doc = _module_doc("bll/store/kb_actions.py")
-    assert "**写入口只有一处**：记录库（知识库）页给条目绑页面" not in doc, (
-        "文件头还说「写入口只有一处」，而知识库页与 AI 工具 kb_add 两处都写")
-    for word in ("activity/kb_activity.py", "kb_add", "bll/ai/tools"):
-        assert word in doc, f"文件头没点名写入口「{word}」"
-
-
-def test_kb_actions_header_describes_the_readers_as_they_are() -> None:
-    callers = {_rel(p) for p, src in _prod_sources()
-               if "list_actions(" in src and _rel(p) != "bll/store/kb_actions.py"}
-    own_sql = {_rel(p) for p, src in _prod_sources()
-               if _READ_ACTIONS_SQL.search(src) and _rel(p) != "bll/store/kb_actions.py"}
-    assert callers == {"bll/search/quick.py"}, f"list_actions 的调用方变了：{sorted(callers)}"
-    assert own_sql == {"ui/widgets/chat_side_panel.py"}, f"自己写常用功能 SQL 的地方变了：{sorted(own_sql)}"
-    doc = _module_doc("bll/store/kb_actions.py")
-    assert "三处读同一份，所以收到这里" not in doc, "文件头还说「三处读同一份」，而对话功能栏仍自己查"
-    for word in ("bll/search/quick", "chat_side_panel", "仍自己"):
-        assert word in doc, f"文件头没照代码说读的一侧（缺「{word}」）"
+def test_nobody_reads_or_writes_the_common_actions_any_more() -> None:
+    """常用功能 2026-10-08 整个删了：生产代码里除了 `kb_entries.move_notes_to_knowledge`（把老的罕见情况挪进公司知识）
+    之外，没有一处再读写 kb_entries（表本身还在，老客户端核它，等整批退役）。"""
+    sql = re.compile(r"(FROM|INTO|UPDATE)\s+kb_entries|[\"']kb_entries[\"']")
+    users = {_rel(p) for p, src in _prod_sources() if sql.search(src)}
+    allowed = {"bll/store/kb_entries.py", "bll/store/db.py"}
+    assert users <= allowed, f"又有地方碰 kb_entries 了：{sorted(users - allowed)}"
+    assert not (ROOT / "bll/store/kb_actions.py").exists() and not (ROOT / "activity/kb_activity.py").exists()
 
 
 # ---------------------------------------------------------------- ④ CLAUDE.md「视觉风格」那一句
