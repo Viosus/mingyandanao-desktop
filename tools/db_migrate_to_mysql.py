@@ -15,6 +15,11 @@
     python tools/db_migrate_to_mysql.py --migrate [--sqlite D:/明之言ERPF系统_data/erpf.db] [--yes]
         把本机 SQLite 的数据灌进 RDS 的 erpf_* 表（**目标必须全空**，保留原 id，500 行一提交），
         结束逐表比对行数。
+    python tools/db_migrate_to_mysql.py --migrate-rules [--dry-run]
+        （2026-10-09 规则中心）把 knowledge_pages 里的 AI 规则复制进 erpf_rules 那几张表（只复制、不删旧行；
+        规则表里已经有东西就不搬）。`--dry-run` 只印哪几行并成一条、哪几组有残局。**切换那一天、发新版之前跑。**
+    python tools/db_migrate_to_mysql.py --drop-old-rules [--yes]
+        所有电脑都升级之后、备份之后，删掉 knowledge_pages 里的旧规则行。
 
 退出码：0 成功 / 1 参数或校验没通过 / 2 连不上数据库
 
@@ -66,13 +71,16 @@ def _load_db_cfg() -> dict:
     return cfg
 
 
-def _connect(cfg: dict, prefix: str | None = None):
+def _connect(cfg: dict, prefix: str | None = None, *, with_optional: bool = False):
+    """`with_optional`：可选表（知识页、规则中心……）也要加 `erpf_` 前缀——名单只管「这个名字要不要加前缀」，
+    搬规则那两步要碰 `knowledge_pages` 与规则表，漏了它们 SQL 里的名字就不带前缀（同 `db._open_mysql` 那段注释）。"""
     from bll.store import db, dbapi
 
     if prefix:
         cfg = dict(cfg, table_prefix=prefix)
+    tables = {**db._TABLES, **db._OPTIONAL_TABLES} if with_optional else db._TABLES  # noqa: SLF001
     try:
-        return dbapi.connect_mysql(cfg, tables=tuple(db._TABLES), verify=None)  # noqa: SLF001
+        return dbapi.connect_mysql(cfg, tables=tuple(tables), verify=None)
     except dbapi.DbUnavailable as exc:
         _say(str(exc))
         sys.exit(2)
@@ -231,12 +239,72 @@ def migrate(cfg: dict, sqlite_path: Path | None, assume_yes: bool) -> int:
         dst.close()
 
 
+# ---------------------------------------------------------------- --migrate-rules / --drop-old-rules（2026-10-09 规则中心）
+
+def migrate_rules(cfg: dict, dry_run: bool) -> int:
+    """把 `knowledge_pages` 里的 AI 规则复制进规则中心（`bll/rules/migrate.copy_rules`；只复制、不删旧行）。
+    `dry_run`：只印搬家计划（哪几行并成一条、哪几组有残局），一个字都不写。"""
+    from bll.rules import migrate as rmig
+
+    conn = _connect(cfg, with_optional=True)
+    try:
+        if dry_run:
+            from bll.knowledge.versions import shipped_titles
+
+            items = rmig.plan(rmig._read_old(conn), shipped_titles())  # noqa: SLF001
+            _say(f"会搬 {len(items)} 条规则（旧表里 {sum(len(i['rows']) for i in items)} 行），一个字都没写：")
+            for item in items:
+                rows = "、".join(str(p.db_id) for p in item["rows"])
+                state = "关掉的" if item["closed"] else ("生效" if item["live"] is not None else "等审")
+                _say(f"  编号 {item['id']}（{item['slug']}，{state}）← 旧编号 {rows}")
+                for note in item["notes"]:
+                    _say(f"    {note}")
+            return 0
+        n, said = rmig.copy_rules(conn)
+    except Exception as exc:  # noqa: BLE001 - 管理员工具：原因照实印给管理员
+        _say(f"没搬成：{exc}")
+        return 1
+    finally:
+        conn.close()
+    for line in said:
+        _say(line)
+    return 0
+
+
+def drop_old_rules(cfg: dict, assume_yes: bool) -> int:
+    """所有电脑都升级之后、备份之后：删掉 `knowledge_pages` 里的旧规则行（`bll/rules/migrate.drop_old_rules`）。"""
+    from bll.rules import migrate as rmig
+
+    conn = _connect(cfg, with_optional=True)
+    try:
+        n = int(conn.execute("SELECT COUNT(*) FROM knowledge_pages WHERE kind = 'rule'").fetchone()[0])
+        if not n:
+            _say("knowledge_pages 里已经没有旧规则行了。")
+            return 0
+        if not assume_yes:
+            answer = input(f"要删掉 knowledge_pages 里的 {n} 行旧规则（先备份过了吗？）输入 yes 继续：").strip().lower()
+            if answer != "yes":
+                _say("已取消，什么都没动。")
+                return 1
+        gone = rmig.drop_old_rules(conn)
+    except Exception as exc:  # noqa: BLE001
+        _say(f"没删成：{exc}")
+        return 1
+    finally:
+        conn.close()
+    _say(f"已删掉 {gone} 行旧规则。")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--print-ddl", action="store_true")
     p.add_argument("--print-grants", action="store_true")
     p.add_argument("--check", action="store_true")
     p.add_argument("--migrate", action="store_true")
+    p.add_argument("--migrate-rules", action="store_true")
+    p.add_argument("--drop-old-rules", action="store_true")
+    p.add_argument("--dry-run", action="store_true")
     p.add_argument("--prefix", default="erpf_")
     p.add_argument("--user", default="erpf_app")
     p.add_argument("--host", default="%")
@@ -255,6 +323,10 @@ def main(argv: list[str] | None = None) -> int:
         return check(_load_db_cfg())
     if args.migrate:
         return migrate(_load_db_cfg(), Path(args.sqlite) if args.sqlite else None, args.yes)
+    if args.migrate_rules:
+        return migrate_rules(_load_db_cfg(), args.dry_run)
+    if args.drop_old_rules:
+        return drop_old_rules(_load_db_cfg(), args.yes)
     p.print_help()
     return 1
 

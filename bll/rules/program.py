@@ -1,0 +1,224 @@
+"""程序执行的规则（2026-10-09 规则中心第 ⑦ 件；用户拍板「缺省值这类由程序执行」）。
+
+由来：公司库里有一条规则写着「磨边，底单中如无特殊要求则默认精磨四边……钢化，若无则默认写打CCC+代码……」，
+而程序护栏写着「原文里没有的一律填 null」——模型同时收到这两句，做与不做都会原样印到要签章的合同上，
+体检也照出来是「与护栏相反」。这类话交给模型是在赌它听哪一句；**由程序照着做，结果才确定**，而且能当场点名
+「这几格是按本厂缺省填的」，同「中空默认 12 天」那一条的做法一样。规则里「先提示是否……」那种要向人提问的话
+也是同一类：转格式那条路上模型没有向人提问的口子，程序有（缺漏确认窗）。
+
+口径（别改松）：
+- **类型目录由开发者写**（`TYPES`），模型与员工都只填参数；参数过程序校验（`validate`），过不了不收。
+  评审时否掉的 DeepSeek 那一条（「LLM 从员工的话里生成 DSL 硬规则」）就是在这里守住的。
+- **人看到的那句话由程序按参数写**（`render`），存进那一版的正文；程序执行的规则**不进提示词**。
+- 第一种类型「原件没写时」（`when_missing`）：加工要求里的某一项工序原件没写——认的是这一项的几个字在不在——
+  就照做法办：**补本厂的写法并点名**（`fill`）、**在缺漏确认窗里问、预填本厂的写法**（`ask_prefilled`）、
+  **问、空着**（`ask_empty`）。
+- **补的那一行接在加工要求编号条目的末尾、往下接着编号，原有的行一个字不动**；原件没编号就接在开头那几行
+  （「项目名称」「膜系」之类）后面、不编号。
+- 认「在不在」看两处：模型抄回来的加工要求、原文。**两处都没有才算原件没写**——模型漏抄了而原件写着别的写法时，
+  补一个缺省值就是编数。原文看不到（整份扫描件直接交给模型）时只看抄回来的，并说一句。
+
+纯 bll、零 Qt。
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+#: 类型目录（只此一份）。加一种类型 = 在这里写参数、校验、执行，三样一起。
+TYPES = {"when_missing": "原件没写时"}
+
+#: 条件（固定词表）。`small_piece` 另要一个 n（毫米）。
+WHENS = {
+    "always": "总是",
+    "insulated": "配置里有中空",
+    "laminated": "配置里有夹层",
+    "lowe": "配置里有 Low-E",
+    "small_piece": "有一片的宽或高小于 N 毫米",
+}
+#: 做法
+MODES = {
+    "fill": "补本厂的写法并点名",
+    "ask_prefilled": "在缺漏确认窗里问，预填本厂的写法",
+    "ask_empty": "在缺漏确认窗里问，空着",
+}
+#: 只有这几种版式有加工要求那一栏（合同、不附明细的合同、订单）
+LAYOUTS_WITH_REQUIREMENTS = ("contract", "contract_flat", "order")
+
+_LAMINATED = ("PVB", "SGP", "胶片", "夹层", "夹胶")
+_LOWE = ("LOW-E", "LOWE", "镀膜")
+_NUMBERED = re.compile(r"^\s*(\d+)\s*[、.．]")
+
+
+@dataclass
+class Ask:
+    """缺漏确认窗里多一问：标签就是工序名（铁律 12：只摆名字），预填本厂的写法或空着。"""
+
+    name: str
+    prefill: str = ""
+    rule_ref: str = ""
+
+
+@dataclass
+class Applied:
+    requirements: str = ""
+    added: list[str] = field(default_factory=list)      # 补上的那几项（「磨边（精磨四边）」）
+    asks: list[Ask] = field(default_factory=list)
+    flags: list[str] = field(default_factory=list)
+
+
+# ---------------------------------------------------------------- 参数：校验与写成人话
+
+def validate(type_code: str, params: dict) -> list[str]:
+    """参数合不合规矩。回「哪里不对」的几句；空 = 收。"""
+    if type_code not in TYPES:
+        return [f"认不出这一种程序规则（{type_code}）"]
+    p = params if isinstance(params, dict) else {}
+    bad: list[str] = []
+    name = str(p.get("name") or "").strip()
+    if not name or len(name) > 12:
+        bad.append("工序名要有，最多 12 个字")
+    words = p.get("detect")
+    if not isinstance(words, list) or not [w for w in words if str(w).strip()]:
+        bad.append("要写认这一项在不在的字（至少一个）")
+    elif any(len(str(w).strip()) > 10 for w in words):
+        bad.append("认这一项的字每个最多 10 个字")
+    mode = str(p.get("mode") or "")
+    if mode not in MODES:
+        bad.append("做法只能是：" + "、".join(MODES.values()))
+    value = str(p.get("value") or "").strip()
+    if mode in ("fill", "ask_prefilled") and not value:
+        bad.append("要补或要预填，就得写本厂的写法")
+    if len(value) > 40:
+        bad.append("本厂的写法最多 40 个字")
+    when = str(p.get("when") or "always")
+    if when not in WHENS:
+        bad.append("条件只能是：" + "、".join(WHENS.values()))
+    if when == "small_piece":
+        try:
+            n = int(p.get("n"))
+        except (TypeError, ValueError):
+            n = 0
+        if not 1 <= n <= 10000:
+            bad.append("「有一片小于 N 毫米」要写 N（1 到 10000）")
+    return bad
+
+
+def _when_zh(p: dict) -> str:
+    when = str(p.get("when") or "always")
+    if when == "small_piece":
+        return f"有一片的宽或高小于 {int(p.get('n') or 0)} 毫米"
+    return WHENS.get(when, when)
+
+
+def render(type_code: str, params: dict) -> tuple[str, str]:
+    """按参数写出（标题, 正文）——人看到的就是这一句，存进那一版的正文。"""
+    p = params or {}
+    name = str(p.get("name") or "").strip()
+    words = "、".join(f"「{str(w).strip()}」" for w in p.get("detect") or [] if str(w).strip())
+    value = str(p.get("value") or "").strip()
+    mode = str(p.get("mode") or "")
+    when = _when_zh(p)
+    cond = "" if str(p.get("when") or "always") == "always" else f"（{when}时）"
+    if mode == "fill":
+        title = f"原件没写{name}，补「{value}」"
+        did = f"程序在加工要求里补一行「{name}：{value}」，并在提示条上点名是按本厂缺省填的"
+    elif mode == "ask_prefilled":
+        title = f"原件没写{name}，问一句（预填「{value}」）"
+        did = f"程序在缺漏确认窗里问「{name}」，预填「{value}」，人改了照人填的"
+    else:
+        title = f"原件没写{name}，问一句"
+        did = f"程序在缺漏确认窗里问「{name}」，空着让人填"
+    body = (f"{cond}原件的加工要求里没有{words}这几个字（模型抄回来的与原文里都没有）时，{did}。"
+            "这一条由程序执行，不发给 AI。")
+    return title, body
+
+
+# ---------------------------------------------------------------- 执行
+
+def _configs(items) -> str:
+    return " ".join(str(it.get("product_config") or "") for it in items or [] if isinstance(it, dict)).upper()
+
+
+def condition_met(params: dict, items) -> bool:
+    """条件成不成立（只看程序读得出的东西：玻璃配置、每片的宽高）。"""
+    when = str(params.get("when") or "always")
+    if when == "always":
+        return True
+    configs = _configs(items)
+    if when == "insulated":
+        try:
+            from bll.formats.ai_form import _is_insulated  # noqa: PLC0415 - 同「中空默认交期」一份判据
+
+            return bool(_is_insulated(list(items or [])))
+        except Exception:  # noqa: BLE001
+            return False
+    if when == "laminated":
+        return any(k in configs for k in _LAMINATED)
+    if when == "lowe":
+        return any(k in configs.replace(" ", "") for k in _LOWE)
+    if when == "small_piece":
+        n = int(params.get("n") or 0)
+        for it in items or []:
+            for key in ("width_mm", "height_mm"):
+                try:
+                    v = float(it.get(key))
+                except (TypeError, ValueError, AttributeError):
+                    continue
+                if 0 < v < n:
+                    return True
+    return False
+
+
+def _present(params: dict, *texts) -> bool:
+    words = [str(w).strip() for w in params.get("detect") or [] if str(w).strip()]
+    joined = "\n".join(str(t or "") for t in texts).upper()
+    return any(w.upper() in joined for w in words)
+
+
+def insert_line(requirements: str, name: str, value: str) -> str:
+    """补一行：接在编号条目末尾、往下接着编号；原件没编号就接在开头那几行（项目名称 / 膜系 / 膜面）后面、不编号。
+    **原有的行一个字不动。**"""
+    lines = str(requirements or "").splitlines()
+    numbered = [(i, int(m.group(1))) for i, line in enumerate(lines) if (m := _NUMBERED.match(line))]
+    if numbered:
+        last_i = numbered[-1][0]
+        no = max(n for _i, n in numbered) + 1
+        lines.insert(last_i + 1, f"{no}、{name}：{value}；")
+        return "\n".join(lines)
+    head = 0
+    while head < len(lines) and lines[head].strip().startswith(("项目名称", "膜系", "膜面")):
+        head += 1
+    lines.insert(head, f"{name}：{value}；")
+    return "\n".join(lines)
+
+
+def apply(rules, requirements: str, source_text: str, items, layout_key: str) -> Applied:
+    """把程序执行的规则用到这一份单据上。`rules`：[(规则编号, type_code, params)]。
+    不是有加工要求那一栏的版式、条件不成立、原件写了的，都不动。永不抛（参数坏了的那一条跳过并说一句）。"""
+    out = Applied(requirements=str(requirements or ""))
+    if layout_key not in LAYOUTS_WITH_REQUIREMENTS:
+        return out
+    blind = not str(source_text or "").strip()
+    for ref, type_code, params in rules or []:
+        if type_code != "when_missing":
+            continue
+        if validate(type_code, params):
+            out.flags.append(f"程序规则「{(params or {}).get('name') or ref}」参数不对，这一次没用上。")
+            continue
+        if not condition_met(params, items):
+            continue
+        if _present(params, out.requirements, source_text):
+            continue
+        name, value, mode = str(params["name"]).strip(), str(params.get("value") or "").strip(), params["mode"]
+        if mode == "fill":
+            out.requirements = insert_line(out.requirements, name, value)
+            out.added.append(f"{name}（{value}）")
+        else:
+            out.asks.append(Ask(name=name, prefill=value if mode == "ask_prefilled" else "", rule_ref=str(ref)))
+    if out.added:
+        out.flags.append("这几项按本厂缺省补的：" + "、".join(out.added) + "。")
+        if blind:
+            out.flags.append("原件是整份交给模型读的、程序看不到原文，「原件没写」只按模型抄回来的判断。")
+    return out

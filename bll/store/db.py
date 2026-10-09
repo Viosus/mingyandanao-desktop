@@ -532,6 +532,115 @@ CREATE TABLE IF NOT EXISTS {name} (
 )
 """
 
+# ── 规则中心（2026-10-09，用户：若依弃用、可以建删表；代码地图 docs/claude/平台/25-规则中心.md） ──
+# AI 规则从 `knowledge_pages` 搬出来，一条规则一个身份、内容按版本只增不改（`bll/rules/`）：
+# - `rules`：身份。(owner, slug) 唯一；slug 等于随程序发的某一条时就是那一条在这家公司的改法 / 关法。
+#   `live_version_id` = 正在生效的那一版，`pending_version_id` = 交上来等审的那一版（同一条最多一份）。
+#   `closed` = 关掉（不发给模型；slug 是随包那一条时连它一起关）。`legacy_ids` = 搬家前在 knowledge_pages 里的编号。
+# - `rule_versions`：每一版一行，**只增不改**（定没定、谁定的那几格除外）。`body` 就是发给模型的那段字，
+#   一个字不改；`source_text` 是写规则的人的原话，只留档，永不发给模型。用在哪 / 级别 / 怎么执行都跟着版本走
+#   ——改了用在哪也要重新审。
+# - `rule_events`：审计（提议、确认、驳回、关掉、退回、回滚、合并、不算冲突……）。
+# - `rule_conflicts`：AI / 程序查出来的冲突与人的决定。两边按「页的编号 + 这一版的指纹」记，任一边改了就重开。
+# - `rule_usage`：全公司共享的效果账，一次转换里带了的每条规则一行。
+_RULES_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    slug TEXT NOT NULL DEFAULT '',
+    owner TEXT NOT NULL DEFAULT '',
+    closed INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pending',
+    live_version_id INTEGER,
+    pending_version_id INTEGER,
+    legacy_ids TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
+)
+"""
+
+_RULE_VERSIONS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    rule_id INTEGER NOT NULL,
+    version_no INTEGER NOT NULL DEFAULT 1,
+    enforce TEXT NOT NULL DEFAULT 'prompt',
+    type_code TEXT NOT NULL DEFAULT '',
+    params_json TEXT NOT NULL DEFAULT '{{}}',
+    title TEXT NOT NULL DEFAULT '',
+    body TEXT NOT NULL DEFAULT '',
+    feature TEXT NOT NULL DEFAULT 'any',
+    layout TEXT NOT NULL DEFAULT 'any',
+    stage TEXT NOT NULL DEFAULT 'global',
+    doc_kind TEXT NOT NULL DEFAULT '',
+    priority INTEGER NOT NULL DEFAULT 2,
+    source_text TEXT NOT NULL DEFAULT '',
+    source_ref TEXT NOT NULL DEFAULT '',
+    fingerprint TEXT NOT NULL DEFAULT '',
+    decision TEXT NOT NULL DEFAULT '',
+    decided_by TEXT NOT NULL DEFAULT '',
+    decided_at TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
+)
+"""
+
+_RULE_EVENTS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours')),
+    actor TEXT NOT NULL DEFAULT '',
+    rule_id INTEGER,
+    version_id INTEGER,
+    action TEXT NOT NULL DEFAULT '',
+    order_id INTEGER,
+    note TEXT NOT NULL DEFAULT ''
+)
+"""
+
+_RULE_CONFLICTS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    a_ref TEXT NOT NULL DEFAULT '',
+    a_fp TEXT NOT NULL DEFAULT '',
+    b_ref TEXT NOT NULL DEFAULT '',
+    b_fp TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT '',
+    why TEXT NOT NULL DEFAULT '',
+    found_by TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open',
+    found_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours')),
+    decided_by TEXT NOT NULL DEFAULT '',
+    decided_at TEXT NOT NULL DEFAULT ''
+)
+"""
+
+_RULE_USAGE_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours')),
+    machine TEXT NOT NULL DEFAULT '',
+    actor TEXT NOT NULL DEFAULT '',
+    feature TEXT NOT NULL DEFAULT '',
+    layout TEXT NOT NULL DEFAULT '',
+    ref TEXT NOT NULL DEFAULT '',
+    fp TEXT NOT NULL DEFAULT '',
+    checked INTEGER NOT NULL DEFAULT 0,
+    violated INTEGER NOT NULL DEFAULT 0,
+    fixed INTEGER NOT NULL DEFAULT 0
+)
+"""
+
+#: 规则中心那五张。**开发期间挂在可选表下**（读规则的代码还没切过来时，不能让任何一台机器要求它们必须在）；
+#: 切换那一笔把它们挪进 `_TABLES`（必需）——那时所有电脑同一天升级、管理员先建表（用户 2026-10-09 拍板）。
+_RULE_TABLES: dict[str, str] = {
+    "rules": _RULES_TABLE_SQL,
+    "rule_versions": _RULE_VERSIONS_TABLE_SQL,
+    "rule_events": _RULE_EVENTS_TABLE_SQL,
+    "rule_conflicts": _RULE_CONFLICTS_TABLE_SQL,
+    "rule_usage": _RULE_USAGE_TABLE_SQL,
+}
+
 #: **不进 `verify_schema` 那张必需名单**的表（2026-09-20 立）。
 #:
 #: 为什么要有这一档：`verify_schema` 缺一张表就抛 `DbUnavailable`，而共库上 `erpf_app`
@@ -546,6 +655,7 @@ _OPTIONAL_TABLES: dict[str, str] = {
     "knowledge_pages": _KNOWLEDGE_PAGES_TABLE_SQL,       # 2026-09-26 公司知识页
     "knowledge_vectors": _KNOWLEDGE_VECTORS_TABLE_SQL,   # 同日预留给第三期
     "inbox_facts": _INBOX_FACTS_TABLE_SQL,               # 2026-09-28 AI 收件箱：模型读到的
+    **_RULE_TABLES,                                      # 2026-10-09 规则中心（切换那一笔挪进 _TABLES）
 }
 
 _TABLES: dict[str, str] = {
@@ -645,6 +755,16 @@ _INDEXES = (
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_kpages_owner_slug ON knowledge_pages(owner, slug)",
     "CREATE INDEX IF NOT EXISTS idx_kpages_status ON knowledge_pages(status)",
     "CREATE INDEX IF NOT EXISTS idx_kvec_page ON knowledge_vectors(page_id)",
+    # 规则中心（2026-10-09）：一个归属下 slug 唯一；版本按规则取；审计按规则按时间；冲突按状态、按两边取；
+    # 效果账按规则按时间数
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_rules_owner_slug ON rules(owner, slug)",
+    "CREATE INDEX IF NOT EXISTS idx_rules_status ON rules(status)",
+    "CREATE INDEX IF NOT EXISTS idx_rversions_rule ON rule_versions(rule_id)",
+    "CREATE INDEX IF NOT EXISTS idx_revents_rule ON rule_events(rule_id, at)",
+    "CREATE INDEX IF NOT EXISTS idx_rconflicts_status ON rule_conflicts(status)",
+    "CREATE INDEX IF NOT EXISTS idx_rconflicts_a ON rule_conflicts(a_ref)",
+    "CREATE INDEX IF NOT EXISTS idx_rconflicts_b ON rule_conflicts(b_ref)",
+    "CREATE INDEX IF NOT EXISTS idx_rusage_ref ON rule_usage(ref, at)",
 )
 
 # 建表之后要补的列：{表名: {列名: 列定义}}。
@@ -776,6 +896,12 @@ _MYSQL_COLUMN_TYPES: dict[str, str] = {
     "orders.doc_no": "VARCHAR(100)",
     "knowledge_pages.owner": "VARCHAR(100)", "knowledge_pages.slug": "VARCHAR(191)",
     "knowledge_pages.status": "VARCHAR(32)",
+    # 规则中心（2026-10-09）
+    "rules.owner": "VARCHAR(100)", "rules.slug": "VARCHAR(191)", "rules.status": "VARCHAR(32)",
+    "rule_conflicts.a_ref": "VARCHAR(191)", "rule_conflicts.b_ref": "VARCHAR(191)",
+    "rule_conflicts.status": "VARCHAR(32)",
+    "rule_usage.ref": "VARCHAR(191)",
+    # rule_events.at / rule_usage.at 不用列：带 datetime('now') 默认值的时间列由 dbapi 的时间列规则统一给 VARCHAR(32)
 }
 
 #: 只有 MySQL 才有的语句（sqlite 的 DDL 翻不出来那几条）：(索引名, 表名(不带前缀), 语句模板)。
