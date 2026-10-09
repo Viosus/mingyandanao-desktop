@@ -530,6 +530,16 @@ _RULES_PREAMBLE = (
 #: 下标取自 `_BASE_RULES`，与前面同源——两处各写一份的下场是改了一处另一处还旧着。
 _TAIL_RULES = (1, 2, 4)
 
+#: 规则库里的规则**推不翻**的那几条护栏（2026-10-09 规则中心体检用，`bll/rules/audit.py`）：原文没有的留空
+#: （第 2 条；前言里那句「下面提到过的东西，原文里没有的照样填 null」把它压在规则之上）、钱与面积不要自己算（第 5 条）。
+#: 下标取自 `_BASE_RULES`，与提示词同源——体检拿规则对着查的，就是模型真收到的那两句。
+_UNOVERRIDABLE = (1, 4)
+
+
+def guardrails() -> list[str]:
+    """转格式这条路上规则推不翻的护栏（去掉格式记号与句末标点），体检拿规则对着它们查「与护栏相反」。"""
+    return [_BASE_RULES[i].replace("**", "").rstrip("；;。") for i in _UNOVERRIDABLE]
+
 #: 这一段与前面同源渲染。`prompt.restate_after_text` 关掉 = 回到只在前面说一遍。
 _TAIL_HEAD = "\n【再说一遍，上面那份原文里没有的东西一个都不许填】\n"
 
