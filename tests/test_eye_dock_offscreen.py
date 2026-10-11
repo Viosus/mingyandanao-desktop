@@ -145,7 +145,7 @@ def test_clicking_the_eye_pops_four_bubbles() -> None:
     assert win._bubbles.isVisible()                          # noqa: SLF001
     # 圆钮上不写字（2026-09-27 改成图标圆钮），那四个词在读屏名里
     assert [b.accessibleName() for b in win._bubbles.buttons()] == [    # noqa: SLF001
-        "明言AI", "整理", "核对", "工作台"]
+        "明言AI", "整理", "核对", "新建订单文件夹", "工作台"]
 
 
 def test_clicking_the_eye_again_puts_them_away() -> None:
@@ -717,9 +717,13 @@ def test_every_bubble_leads_somewhere() -> None:
 
     win = _win()
     keys = EyeBubbleMenu.keys()
-    assert keys == ["chat", "format", "check", "workbench"]
+    assert keys == ["chat", "format", "check", "new_folder", "workbench"]
     for key in keys:
         if key == "workbench":
+            continue
+        if key == "new_folder":
+            # 不是哪一页：小窗按 key 向壳层要的是那块面板（2026-10-08）
+            assert key in _TITLE and win._eye_ctl._dock_part(key) is not None   # noqa: SLF001
             continue
         assert key in _TITLE, f"泡「{key}」没有对应的小页面标题"
         assert key in win._pages, f"泡「{key}」指的页面不存在"     # noqa: SLF001

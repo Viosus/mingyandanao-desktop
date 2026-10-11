@@ -38,6 +38,12 @@
 `destroyed` 连着的 `hide` 当场把它们藏起来（计时器随之停），`deleteLater` 等下一次事件循环再删
 ——一个用例留下的窗不会露在后面几千个用例的桌面上。
 
+**「新建订单文件夹」那一颗泡（2026-10-08）**开的小窗没有页面可借：本控制器养着一块
+`activity/eye_new_folder.NewFolderPanel`（第一次用到才建），经小窗的 `page_getter("new_folder")` 交过去。
+它建成一单时（`created`）这里刷新阶段与首页文件夹、把那句结果写进底栏；它的「打开文件夹」（`open_folder`）
+这里收起小窗、拉回主窗口、进那一单的文件夹（资源页 `apply_params(order_id=)` 那一条）。
+它不是哪一页，所以「那一页正摆在人眼前就不借」那两道判断对它不适用。
+
 纯壳层：这里不画任何东西、不存业务数据；配置只动 `eye` 那一段。
 """
 
@@ -73,7 +79,9 @@ class EyeController(QObject):
         self.eye = EyeAssistant()
         self.bubbles = EyeBubbleMenu(self.eye)
         self.bubbles.hide()
-        self.dock = EyeDock(lambda key: window._pages.get(key), self.eye)   # noqa: SLF001
+        #: 「新建订单文件夹」那块面板（第一次用到才建，见文件头末节）
+        self._new_folder = None
+        self.dock = EyeDock(self._dock_part, self.eye)
 
         self.eye.clicked.connect(self.on_eye_clicked)
         self.eye.double_clicked.connect(self.on_eye_double_clicked)
@@ -100,6 +108,54 @@ class EyeController(QObject):
         for widget in (self.bubbles, self.dock, self.eye):
             window.destroyed.connect(widget.hide)
         window.destroyed.connect(self.eye.deleteLater)
+
+    # ---------------------------------------------------------------- 小窗要摆的东西
+
+    def _dock_part(self, key: str):
+        """小窗按 key 要东西：页面 key 给那一页（借），`new_folder` 给本控制器养着的那块面板。"""
+        if key == "new_folder":
+            return self._new_folder_panel()
+        return self._win._pages.get(key)                        # noqa: SLF001
+
+    def _new_folder_panel(self):
+        if self._new_folder is None:
+            from activity.eye_new_folder import NewFolderPanel
+
+            panel = NewFolderPanel()
+            win = self._win
+            # 上传进度照各页面那样交给底栏（主窗口最小化时看不见，面板上自己有转圈与结果那一句）
+            panel.progress_sink = getattr(getattr(win, "_footer", None), "set_progress", None)
+            panel.progress_done = getattr(win, "_clear_progress_if_idle", None)
+            panel.created.connect(self._on_folder_created)
+            panel.open_folder.connect(self._on_open_new_folder)
+            self._new_folder = panel
+        return self._new_folder
+
+    def _on_folder_created(self, _oid: int, said: str) -> None:
+        """库里多了一单：阶段与首页文件夹要重算；结果写进底栏（小窗关了也看得到）。"""
+        if self._disposed:
+            return
+        win = self._win
+        refresh = getattr(win, "_request_stage_refresh", None)
+        if callable(refresh):
+            refresh()
+        if said:
+            win.show_status(said)
+
+    def _on_open_new_folder(self, oid: int) -> None:
+        """面板上的「打开文件夹」：收起小窗、拉回主窗口、进这一单的文件夹。"""
+        if self._disposed:
+            return
+        self.dock.close_dock()
+        self.bubbles.hide()
+        self.restore_main_window()
+        win = self._win
+        self._tell(win._go("orders", {"order_id": int(oid)}))    # noqa: SLF001
+        try:
+            win.raise_()
+            win.activateWindow()
+        except RuntimeError:
+            pass
 
     # ---------------------------------------------------------------- 主窗口的样子
 
@@ -308,6 +364,10 @@ class EyeController(QObject):
             return
         if key == "workbench":
             self._tell(self.open_workbench())
+            return
+        if key == "new_folder":
+            # 不是哪一页、不借页面控件：「正摆在眼前 / 开在单独窗口里」那两道判断不适用
+            self._open_compact(key)
             return
         win = self._win
         title = getattr(win._pages.get(key), "page_title", key) or key   # noqa: SLF001

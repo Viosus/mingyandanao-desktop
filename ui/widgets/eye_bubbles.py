@@ -4,6 +4,8 @@
 用户原话（2026-09-23）：「单击它的时候它头上会冒出四个泡，对话、格式、核对、工作台，点击就可以
 使用功能。」2026-09-24 改版之后页面改了名，四颗叫 **明言AI / 整理 / 核对 / 工作台**（只改名，
 key 一个没动：chat / format / check / workbench）。
+2026-10-08 用户：「在眼睛悬浮气泡的功能列表里面加一个新建订单文件夹的功能，也是小窗口」——第五颗
+**新建订单文件夹**（key `new_folder`，摆在「工作台」前面），开的小窗见 `eye_dock` 文件头末节。
 2026-09-25 用户：「眼睛冒出的泡改成只有图标的圆形按钮，环形围着眼睛排开，带动画。」于是：
 
 1. **圆钮只有图标，钮上不写字**。名字在读屏名（`accessibleName`）与悬停（`toolTip`）里，
@@ -86,11 +88,13 @@ BUBBLES: tuple[tuple[str, str], ...] = (
     ("chat", AI_NAME),
     ("format", "整理"),
     ("check", "核对"),
+    ("new_folder", "新建订单文件夹"),
     ("workbench", "工作台"),
 )
 
 #: 每颗上那枚线条图标（`line_icons` 的名字）。明言AI 用对话泡——眼睛就在旁边，再画一只眼睛是重复
-_ICONS = {"chat": "chat", "format": "format", "check": "check", "workbench": "workbench"}
+_ICONS = {"chat": "chat", "format": "format", "check": "check", "new_folder": "folder-plus",
+          "workbench": "workbench"}
 
 #: 圆钮直径、圆钮与眼睛底盘之间的空、窗口四周留给软阴影的空（像素，随字号缩放前）
 CHIP_PX = 40
@@ -104,10 +108,11 @@ SHADOW_SPREAD_PX = 6
 SHADOW_DY_PX = 1
 #: 冒出来的动画：总时长（毫秒）、第 i 颗晚多少（占总进度）、每颗自己占多长、起始缩放
 POP_MS = 180
-#: 第 i 颗晚 STAGGER*i 起步、各自用 SPAN 的时间长到位：STAGGER*3 + SPAN = 1。0.12 > 一帧（60Hz 是 0.093），
+#: 第 i 颗晚 STAGGER*i 起步、各自用 SPAN 的时间长到位：STAGGER*(颗数-1) + SPAN = 1（最后一颗恰好在动画结束时到位；
+#: 2026-10-08 加第五颗之后 SPAN 由颗数算，写死 0.64 的话第五颗动画放完只长到八成）。0.12 > 一帧（60Hz 是 0.093），
 #: 相邻两颗才分得开（复核量过 0.08 时第 0、1 颗同一帧到位）
 STAGGER = 0.12
-SPAN = 0.64
+SPAN = 1.0 - STAGGER * (len(BUBBLES) - 1)
 SCALE_FROM = 0.4
 
 

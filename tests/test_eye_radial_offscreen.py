@@ -75,7 +75,7 @@ LEFT_OF = QRect(-1920, 0, 1920, 1080)
 #: 几何用例统一用的尺寸：眼睛半径 22、圆钮 40、间隙 8 → 圆心离眼睛圆心 50；阴影边 10
 EYE_R, CHIP, PAD = 22, 40, 10
 RADIUS = EYE_R + 8 + CHIP // 2
-NAMES = ["明言AI", "整理", "核对", "工作台"]
+NAMES = ["明言AI", "整理", "核对", "新建订单文件夹", "工作台"]
 
 
 def _spin_until(pred, ms: int = 3000) -> bool:
@@ -288,7 +288,7 @@ def test_chips_are_icon_only_circles_with_names_and_tips(eye_and_menu) -> None:
         assert chip.objectName() == "eyeBubbleKey", "press_feedback.EXCLUDED 按这个名字不接波纹"
         assert chip.width() == chip.height() == T.px(CHIP_PX) == chip_diameter()
     assert menu.layout() is None, "不用布局，位置由 radial_layout 算"
-    assert EyeBubbleMenu.keys() == ["chat", "format", "check", "workbench"]
+    assert EyeBubbleMenu.keys() == ["chat", "format", "check", "new_folder", "workbench"]
 
 
 def _centre_of(chip) -> QPoint:
@@ -313,7 +313,7 @@ def test_chips_ring_the_eye_and_never_cover_it(eye_and_menu) -> None:
     gaps = _gaps(menu, eye)
     anchor, eye_r = eye_disc(eye)
     d = chip_diameter()
-    want = ring_radius(4, eye_r + T.px(GAP_PX) + d // 2, d, T.px(bubbles_mod.SPACING_PX)) - eye_r - d / 2.0
+    want = ring_radius(len(BUBBLES), eye_r + T.px(GAP_PX) + d // 2, d, T.px(bubbles_mod.SPACING_PX)) - eye_r - d / 2.0
     for gap in gaps:
         assert gap >= T.px(GAP_PX) - 1.5, f"圆钮离眼睛底盘至少 {GAP_PX} 像素：{gap}"
         assert abs(gap - want) <= 1.5, f"四颗该一样远（{want}）：{gap}"
@@ -588,7 +588,9 @@ def test_the_animation_is_one_variant_animation_with_out_cubic(eye_and_menu) -> 
     assert isinstance(anim, QVariantAnimation)
     assert anim.duration() == bubbles_mod.POP_MS == 180
     assert anim.easingCurve().type() == anim.easingCurve().Type.OutCubic
-    assert bubbles_mod.STAGGER * 3 + bubbles_mod.SPAN == pytest.approx(1.0)
+    # 最后一颗恰好在动画放完时到位（2026-10-08 加第五颗之后 SPAN 由颗数算）
+    assert bubbles_mod.STAGGER * (len(bubbles_mod.BUBBLES) - 1) + bubbles_mod.SPAN == pytest.approx(1.0)
+    assert bubbles_mod.local_progress(1.0, len(bubbles_mod.BUBBLES) - 1) == pytest.approx(1.0)
     assert bubbles_mod.STAGGER > 1000.0 / 60.0 / bubbles_mod.POP_MS, "错峰得比 60Hz 的一帧长，相邻两颗才分得开"
 
 
@@ -654,4 +656,6 @@ def test_the_chat_chip_tooltip_names_both_places_it_can_open() -> None:
     谁再给某一颗加回一句说明（三元组）这里当场红。"""
     assert all(len(row) == 2 for row in bubbles_mod.BUBBLES), bubbles_mod.BUBBLES
     names = dict(bubbles_mod.BUBBLES)
-    assert names["chat"] == "明言AI" and all(len(n) <= 4 for n in names.values()), names
+    # 名字要短（「新建订单文件夹」七个字是最长的那个名字，2026-10-08），不带句读
+    assert names["chat"] == "明言AI" and all(len(n) <= 7 for n in names.values()), names
+    assert not any(c in n for n in names.values() for c in "，。：；（"), names

@@ -78,6 +78,12 @@
 借进来时切成 dock 模式——那里有「在工作台打开」与收这扇小窗的「收起」）。两条页头叠在一起，
 人分不清点的是哪一条。
 
+**「新建订单文件夹」那一个不借东西**（2026-10-08 用户：「在眼睛悬浮气泡的功能列表里面加一个新建订单文件夹
+的功能，也是小窗口，有放文件的框和几个可填项的文本框」）：资源页的「新建合同号」是模态框，借不出来，
+所以壳层养着一块面板（`activity/eye_new_folder.NewFolderPanel`，业务全走 bll，那边文件头写着）、
+经 `page_getter("new_folder")` 交过来；这里只把它整块摆进正文、关的时候拿下来藏着（`_own_panel`），
+不走 `_Loan`。页头那颗「在工作台打开」对它不露（没有对应的那一页；建成之后面板上有自己的「打开文件夹」）。
+
 **整理页「要转的文件」框底下的「临时信息」小文本框（2026-10-05）**长在那个框里面，借框时跟着一起借走、
 一起还回来，字原样在（框只有一个对象，不另抄一份）。给那个框压的下限加上它占的那一截
 （`CheckDropBox.notes_room`）——不加的话三行高的小文本框把文件清单挤成一条缝（实测 8px）。
@@ -130,8 +136,13 @@ CORNER_RADIUS = 10
 #: 两种样子
 MODES = ("compact", "half")
 
-#: 标题栏上写什么（也是这扇小窗的窗口标题）。key 与 `eye_bubbles.BUBBLES` 前三个一致。
-_TITLE = {"chat": AI_NAME, "format": "整理", "check": "核对"}
+#: 标题栏上写什么（也是这扇小窗的窗口标题）。key 与 `eye_bubbles.BUBBLES` 里除「工作台」之外那几个一致。
+#: `new_folder`（2026-10-08）不是借来的页面，是壳层养着的一块面板（`activity/eye_new_folder.py`），
+#: 由 `page_getter("new_folder")` 交过来，见文件头末节。
+_TITLE = {"chat": AI_NAME, "format": "整理", "check": "核对", "new_folder": "新建订单文件夹"}
+
+#: 不是借来的、整块摆进来的那几个（还的时候只拿下来藏着，不走 `_Loan`）
+_OWN_PANELS = ("new_folder",)
 
 #: 借不到东西时那句话的开头（后面接具体原因）
 _CANT = "这个小窗口暂时开不了："
@@ -289,6 +300,8 @@ class EyeDock(QFrame):
         self._products_watch = None
         #: 配置里说这个浮层多大（开的时候读一次；屏幕变了不再翻配置文件）
         self._want_size = None
+        #: 整块摆进来的面板（「新建订单文件夹」，不是借的；没有就是 None）
+        self._own_panel: QWidget | None = None
 
         col = QVBoxLayout(self)
         col.setContentsMargins(T.px(12), T.px(10), T.px(12), T.px(10))
@@ -411,6 +424,8 @@ class EyeDock(QFrame):
         self._title.setText(title)
         self.setWindowTitle(title)
         self._head.setVisible(key != "chat")
+        # 「在工作台打开」只给借来的那两页（新建订单文件夹没有对应的一页）
+        self._full_btn.setVisible(key not in _OWN_PANELS)
         # 对话页整页借进来、自带面板头：四周不留边，对话铺满这扇窗（留着 12 像素就是一圈框，
         # 像是把一个页面摆在另一个页面里）；整理 / 核对那几件照旧留边
         if key == "chat":
@@ -647,6 +662,14 @@ class EyeDock(QFrame):
             except RuntimeError:
                 pass            # 控件已经销毁（关窗时）——还不回去也不该再抛
         self._loans = []
+        if self._own_panel is not None:
+            # 整块摆进来的面板：拿下来藏着（爹仍是正文那块，跟着这扇窗活；下次开再摆回来，字原样在）
+            try:
+                self._body_col.removeWidget(self._own_panel)
+                self._own_panel.hide()
+            except RuntimeError:
+                pass            # 已经销毁（关窗时）
+            self._own_panel = None
         if self._format_compact:
             # 告诉整理页「还回来了」（文件头第 7 条：2026-09-28 起这一下只记一笔借没借，不再放回任何字）。
             # **放在还完之后**：它一抛，东西也已经还成了
@@ -740,7 +763,21 @@ class EyeDock(QFrame):
             return self._mount_format(page)
         if key == "check":
             return self._mount_check(page)
+        if key in _OWN_PANELS:
+            return self._mount_own(page)
         return f"「{key}」没有小页面。"
+
+    # ---- 新建订单文件夹（2026-10-08，见文件头末节）----
+
+    def _mount_own(self, panel: QWidget) -> str:
+        """整块摆进正文。面板自己的爹从此是正文那块（还的时候只拿下来藏着）。"""
+        self._body_col.addWidget(panel, 1)
+        panel.show()
+        self._own_panel = panel
+        prepare = getattr(panel, "prepare", None)
+        if callable(prepare):
+            prepare()
+        return ""
 
     # ---- 对话 ----
 

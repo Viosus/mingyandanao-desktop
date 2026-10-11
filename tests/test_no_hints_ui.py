@@ -726,7 +726,7 @@ def test_main_window_eye_and_dock_carry_no_hints() -> None:
             offenders += page_status_offenders(page, f"主窗口·{key}")
         offenders += runtime_offenders(win._eye, "眼睛")            # noqa: SLF001
         offenders += runtime_offenders(win._bubbles, "四个泡")      # noqa: SLF001
-        for key in ("format", "check", "chat"):
+        for key in ("format", "check", "chat", "new_folder"):
             win._dock.open_for(key, win._eye)                      # noqa: SLF001
             _app.processEvents()
             offenders += runtime_offenders(win._dock, f"眼睛小窗·{key}")  # noqa: SLF001

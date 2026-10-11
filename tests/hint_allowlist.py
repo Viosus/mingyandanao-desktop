@@ -150,9 +150,9 @@ DATA_LABELS["parseTargetCurrent"] = (
 DATA_LABELS["inboxInferred"] = (
     "AI收件箱补答小窗：「推断的值：」+ 模型从文件里读出来的那个值（数据；erpf-a1 的窗）")
 DATA_LABELS.update(_names(
-    "footerStats footerClock footerRingText alarmText navBadge switcherNote eyeDockNote eyeDockTitle",
+    "footerStats footerClock footerRingText alarmText navBadge switcherNote eyeDockNote eyeDockTitle eyeNewFolderNote",
     "壳层：底栏统计与时钟、上传进度、状态 / 报警 / 结果那一格、侧栏阶段角标的计数、"
-    "快速跳转列不出来的原因、眼睛小窗的结果与标题（数据与结果）"))
+    "快速跳转列不出来的原因、眼睛小窗的结果与标题、「新建订单文件夹」小窗那一句结果（数据与结果）"))
 DATA_LABELS.update(_names(
     "customersCount customerDetailTitle customerHint contactTitle contactPhoneNote historyTitle historyLine "
     "recapText recapMeta recapSectionTitle",
