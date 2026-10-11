@@ -337,8 +337,10 @@ def cached(live: list[Page], pending: list[Page], *, guards: list[Guard] | None 
 
 
 def run(live: list[Page], pending: list[Page], *, guards: list[Guard] | None = None, cfg: dict | None = None,
-        llm_cfg: dict | None = None, chat_fn=None, should_stop=None, use_cache: bool = True) -> Audit:
-    """体检一次。永不抛：没成就在 `note` 里说清为什么。`chat_fn` 留给测试塞假模型。"""
+        llm_cfg: dict | None = None, chat_fn=None, should_stop=None, use_cache: bool = True,
+        remember: bool = True) -> Audit:
+    """体检一次。永不抛：没成就在 `note` 里说清为什么。`chat_fn` 留给测试塞假模型。
+    `remember=False`：查完不写缓存（对话里的规则助手查一份草稿用：草稿每次都不一样，写进去只会把页签那一批挤出缓存）。"""
     live, pending = ai_batch(live), ai_batch(pending)
     guards = guardrails() if guards is None else guards
     out = Audit(checked=len(live) + len(pending))
@@ -391,8 +393,9 @@ def run(live: list[Page], pending: list[Page], *, guards: list[Guard] | None = N
     by_ref = {p.id: p for p in live + pending}
     out.findings = [f for f in out.findings if not _same_rule(by_ref.get(f.a), by_ref.get(f.b))]
     out.ok = True
-    _cache_write(key, {"model": shown, "dropped": out.dropped,
-                       "findings": [{"a": f.a, "b": f.b, "kind": f.kind, "why": f.why} for f in out.findings]})
+    if remember:
+        _cache_write(key, {"model": shown, "dropped": out.dropped,
+                           "findings": [{"a": f.a, "b": f.b, "kind": f.kind, "why": f.why} for f in out.findings]})
     return out
 
 

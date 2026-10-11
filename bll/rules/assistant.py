@@ -1,0 +1,276 @@
+"""对话里的规则助手（2026-10-09 规则中心第 ⑧ 件）。
+
+用户拍板「规则助手放在明言AI 对话里」，并说「对话式的助手其实有权利问的细一些，让用户补充细节」。
+对话那一侧（`bll/ai/kb_tools.skill_check` / `skill_propose`）在这里只做确定性的事，判断交给模型、决定交给人：
+
+- **`check`（只读，不写库）**：把一份草稿和已生效的规则、等审的规则、程序护栏一起交给规则体检（`audit.run`，
+  同一份问法，**查完不写缓存**——草稿每次都不一样，写进去只会把「AI 规矩」页签那一批挤出缓存），交回和这份草稿有关的那几条
+  （矛盾 / 重复 / 与护栏相反）。改的是已有的哪一条时，那一条现在生效的那一版也放进同一次体检：草稿与它之间那一对不算
+  （改法本来就和原来那一版不一样），它本来就有的冲突单列成「原来那一条就有的」——不然模型会为别人早就留下的冲突反复改、反复查。
+  草稿已经带了程序执行的参数就当场校验（`program.validate`），对不上就不去体检、把类型目录交回去让模型问清楚。
+  草稿是「原件没写就补一个缺省值 / 先问一句」那一类的，附上程序执行的规则那份类型目录（**只按字面认几个说法，当提醒、
+  不当判定**：认错了只是多给一份目录，模型照样可以交成发给模型的规则，人照样在确认卡上看得见）。
+- **`said_by_user`**：写规则的人的原话（`source_text`）只留档、永不发给模型；但它必须真是用户在这一段对话里说过的话，
+  不是模型替他编的——空白、全角半角归一之后逐字在这个会话的用户发言里找得到才收，找不到存空（同引文回查那道闸的口径）。
+  他分几句说的，模型会用「／」之类把几句接起来交（真 qwen 实测 3 次里 2 次这么交）：按 `_JOINERS` 切开、**每一段**都找得到才收。
+- **`draft_key`**：交之前必须查过同一份草稿（chat_service 在弹确认卡之前按它拦，真 qwen 实测有一次没查就交了，
+  交上去的那一版把用户没说过的范围与例子写了进去）。只看会变成规则的那几格：标题、正文（程序执行的看参数）、用在哪、改的是哪一条。
+- **`with_base_scope`**：改已有的那一条、模型没给「用在哪」时照那一条原来的（原先缺省成「对话 · 各种单据」，
+  一份只想改正文的提议会把一条合同规则悄悄挪到对话里去）。
+
+纯 bll、零 Qt。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import unicodedata
+
+from bll.knowledge.model import FEATURE_ZH, LAYOUT_ZH, RULE_KIND, STAGE_ZH, Page, slugify, validate_keys
+from bll.rules import program
+
+#: 草稿在体检那一批里的编号（不撞规则中心的 `rule:N` / `ver:N`、随包的 `shipped:…`、护栏的 `guard:…`）
+DRAFT_ID = "draft:new"
+#: 新提一条、模型没说用在哪时的缺省（`skill_propose` 与 `skill_check` 同一份，查的与交的才是同一个范围）
+DEFAULT_FEATURE = "chat"
+#: 模型把用户的几句原话接成一段时用的分隔（原话本身里的「/」也会被切开，切开之后每一段照样要逐字找得到）
+_JOINERS = re.compile(r"[／/｜|\n；;…]+|\.{3,}")
+
+#: 程序在钱、提货方式、交期上本来就怎么做（交给模型的，不上屏）。真 qwen 实测：模型照护栏那句「加法与面积由程序做」
+#: 推出「原件没写金额时程序会算出来填上」，对用户说了一句不是事实的话。所以把实情直接交给它。
+#: 改这里之前先对一遍代码：`ai_form._build` / `_totals`、`exports_statement_xls`、`ai_form._lead_delivery`、
+#: `any_export._plan_asks`（缺漏确认窗问的是模板上的 `{{键}}`，表体行不在里面）、`assemble._keys_ok`。
+PROGRAM_FACTS = {
+    "合同、订单每一行的面积与金额": "只印原件写着的；原件没写，那一格空着，程序不拿面积×单价去补",
+    "合计数量、面积、金额": "每一行都有才由程序加出来；有一行空着，合计就空着；应结算货款 = 合计 − 定金，由程序算",
+    "对账单每一行的面积与金额": "是表里的公式按高、宽、数量、单价算的",
+    "提货方式": "原件明确写了才勾，没写两个框都空",
+    "交货时间与加工要求末尾的固定话术": "中空玻璃、原件没写交期时按本厂资料配的天数补交货时间；固定话术按本厂资料补（都是配了才补）",
+    "向人提问": ("转格式时模型不会问人；缺漏确认窗只问模板上一格一个值的空（合同号、需方、交货时间、业务经理这类），"
+              "以及程序执行的规则要问的那几项工序，出文件之前让人补；表体每一行的数（面积、单价、金额）不在窗里问"),
+    "规则什么时候用得上": "规则只在「用在哪」那个功能里发给模型：用在核对的只在核对时带，转合同时不带；反过来也一样",
+}
+
+#: 「原件没写时补一个缺省值」的几种说法（只当提醒，见文件头）
+_DEFAULT_WORDS = ("默认", "如无", "若无", "如没有", "若没有", "没写", "未写", "没有写", "缺省", "无特殊要求",
+                  "没注明", "未注明", "没有注明")
+#: 「先问一句」的几种说法
+_ASK_WORDS = ("先提示", "先问", "提醒是否", "问一下", "确认是否", "问清")
+
+
+def _fold(text) -> str:
+    """比原话用：全角半角归一（NFKC），去掉所有空白。"""
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(text or "")))
+
+
+def said_by_user(conn, session_id, text) -> str:
+    """`text` 真是用户在这一段对话里说过的话就原样交回，不是（或读不出）就交回空串。"""
+    want = str(text or "").strip()
+    if not want or not session_id:
+        return ""
+    try:
+        rows = conn.execute("SELECT content FROM chat_turns WHERE session_id = ? AND role = 'user' ORDER BY id",
+                            (int(session_id),)).fetchall()
+    except Exception:  # noqa: BLE001 - 读不出就当找不到：原话宁可不存，不许存一句没核过的
+        return ""
+    said = _fold("\n".join(str(r["content"] or "") for r in rows))
+    folded = _fold(want)
+    if folded and folded in said:
+        return want
+    parts = [_fold(p) for p in _JOINERS.split(want)]
+    parts = [p for p in parts if p]
+    return want if len(parts) > 1 and all(p in said for p in parts) else ""
+
+
+#: 「用在哪」三格的中文叫法 → 代码。skill_list 交给模型看的是中文（「转格式」「各种单据」），模型照抄回来交
+#: （2026-10-10 真 qwen 实测：feature 交了「转格式」，确认卡点了之后写入口拒收「适用只能是 any/chat/format…」）
+_SCOPE_ZH = {"feature": FEATURE_ZH, "layout": LAYOUT_ZH, "stage": STAGE_ZH}
+
+
+def _code_of(value, table: dict) -> str:
+    text = str(value or "").strip()
+    if text in table:
+        return text
+    return next((code for code, zh in table.items() if zh == text), text)
+
+
+def with_base_scope(args: dict, base=None) -> dict:
+    """改已有的那一条时，模型没给的「用在哪」「阶段」照那一条原来的（见文件头）；三格写成中文叫法的换回代码。
+    不改调用方那一份。"""
+    out = dict(args or {})
+    for key, table in _SCOPE_ZH.items():
+        if not str(out.get(key) or "").strip():
+            if base is not None:
+                out[key] = getattr(base, key, "") or ""
+        else:
+            out[key] = _code_of(out.get(key), table)
+    return out
+
+
+def _ref_key(raw) -> str:
+    ref = str(raw or "").strip()
+    return f"rule:{ref}" if ref.isdigit() else ref
+
+
+def draft_key(args: dict) -> str:
+    """一份草稿的指纹：标题、正文（程序执行的看类型与参数）、用在哪、改的是哪一条。见文件头。"""
+    a = with_base_scope(args or {})
+    if str(a.get("enforce") or "") == "program":
+        params = a.get("params") if isinstance(a.get("params"), dict) else {}
+        what = ["program", str(a.get("type") or "when_missing"), params]
+    else:
+        what = ["prompt", _fold(a.get("title")), _fold(a.get("body"))]
+    scope = [str(a.get(k) or "").strip() for k in ("feature", "layout")]
+    return json.dumps(what + scope + [_ref_key(a.get("rule_id"))], ensure_ascii=False, sort_keys=True)
+
+
+def catalog() -> dict:
+    """程序执行的规则能做哪几种、参数怎么填（交给模型的，不上屏）。只此一份：类型与词表取自 `program`。"""
+    return {
+        "enforce": "program",
+        "type": {code: zh for code, zh in program.TYPES.items()},
+        "params（when_missing）": {
+            "name": "这一项工序叫什么，最多 12 个字（如 磨边、钢化标、中空、结构胶）",
+            "detect": "认这一项写没写的几个字，列表，每个最多 10 个字（如 [\"磨\"]、[\"CCC\", \"3C\", \"自带标\"]）",
+            "value": "本厂的写法，最多 40 个字（如 精磨四边）；mode 是 ask_empty 时可以空着",
+            "mode": dict(program.MODES),
+            "when": dict(program.WHENS),
+            "n": "when 是 small_piece 时要写的毫米数（1 到 10000）",
+        },
+        "只管哪几种单据": "合同、不附明细的合同、订单（有加工要求那一栏的）；layout 填 contract / order / forms",
+        "只管什么": ("加工要求那一栏里的一项工序（磨边、钢化标、中空、结构胶、膜面……）：原件的加工要求里没写这一项时，"
+                   "往那一栏补一行或在缺漏确认窗里问。金额、单价、数量、面积、合计、定金、需方、合同号、日期、交期这些格子"
+                   "它管不了"),
+    }
+
+
+def draft_page(args: dict) -> tuple[Page, list[str]]:
+    """模型交来的草稿参数摆成一页（规则中心认的那种）。回 (页, 程序参数对不上的几句)。"""
+    title = str(args.get("title") or "").strip()
+    body = str(args.get("body") or "").strip()
+    page = Page(slug=slugify(title) or "draft", title=title, body=body,
+                feature=str(args.get("feature") or DEFAULT_FEATURE).strip() or DEFAULT_FEATURE,
+                layout=str(args.get("layout") or "any").strip() or "any",
+                stage=str(args.get("stage") or "global").strip() or "global",
+                kind=RULE_KIND, priority=2, owner="", status="pending", source="db")
+    page.id = DRAFT_ID
+    bad: list[str] = []
+    if str(args.get("enforce") or "") == "program":
+        type_code = str(args.get("type") or "when_missing")
+        params = args.get("params") if isinstance(args.get("params"), dict) else {}
+        bad = program.validate(type_code, params)
+        if not bad:
+            page.title, page.body = program.render(type_code, params)
+        page.extra = {"enforce": "program", "type_code": type_code, "params": dict(params)}
+    return page, bad
+
+
+def looks_like_default(body: str) -> bool:
+    """正文像不像「原件没写就补一个缺省值 / 先问一句」（只按字面认，见文件头）。"""
+    text = str(body or "")
+    return any(w in text for w in _DEFAULT_WORDS + _ASK_WORDS)
+
+
+def scope_zh(feature, layout) -> str:
+    """「用在哪」写成人话（体检交回的草稿与确认卡上那一行同一份）。"""
+    feature = str(feature or "").strip() or DEFAULT_FEATURE
+    layout = str(layout or "").strip()
+    bits = [FEATURE_ZH.get(feature, feature)]
+    if layout not in ("", "any"):
+        bits.append(LAYOUT_ZH.get(layout, layout))
+    return " · ".join(bits)
+
+
+def _scope(page: Page) -> str:
+    return scope_zh(page.feature, page.layout)
+
+
+def check(conn, args: dict, owner: str = "", *, base=None, cfg: dict | None = None, llm_cfg: dict | None = None,
+          chat_fn=None, should_stop=None) -> dict:
+    """查一份草稿（只读）。`base`：改的是已有的哪一条（规则中心那一条的 `Page`，或随程序发的那一条），没有就是新提一条。
+    交回给模型看的一份 dict（不上屏）。永不抛。"""
+    from bll.rules import audit
+
+    page, bad = draft_page(with_base_scope(args, base))
+    out: dict = {"草稿": {"标题": page.title, "正文": page.body, "用在哪": _scope(page)}}
+    if base is not None:
+        out["改的是"] = {"编号": base.id, "标题": base.title, "现在的正文": base.body}
+        was = _scope(base)
+        if was != _scope(page):
+            # 真 qwen 实测（2026-10-10）：改 rule:2 的切割那一句，模型顺手把「各种单据」改成了「都适用」
+            out["用在哪改了"] = f"原来是「{was}」，草稿改成了「{_scope(page)}」：用户没说要改范围，就别填 feature / layout"
+    if bad:
+        out["程序规则的参数对不上"] = bad
+        out["程序执行的规则能做的"] = catalog()
+        return out
+    if not page.title or not page.body:
+        out["说明"] = "草稿要有标题和正文"
+        return out
+    wrong = [b for b in validate_keys(page) if b.startswith(("「适用」", "「版式」", "「阶段」"))]
+    if wrong:
+        # 写入口会拒收的范围，在这里就说（不然要等确认卡点了之后才知道存不进去）
+        out["用在哪对不上"] = wrong
+        return out
+    if (page.extra or {}).get("enforce") != "program" and looks_like_default(page.body):
+        out["像是程序执行的那一类"] = ("正文像是「原件没写就补一个缺省值」或「先问一句」：这一类由程序照着做更稳"
+                                    "（模型同时收到这句与护栏「原文没有就空着」，做与不做都会印到单据上）。"
+                                    "问清楚工序名、认它的字、本厂写法、什么条件下才补、是补还是问，"
+                                    "交成 enforce=program 的规则。")
+        out["程序执行的规则能做的"] = catalog()
+    try:
+        live, pending, why = audit.gather(conn, owner)
+    except Exception as exc:  # noqa: BLE001
+        out["体检"] = f"读不出已有的规则（{type(exc).__name__}），这一次没体检。"
+        return out
+    if why:
+        out["公司库"] = why
+    skip = getattr(base, "db_id", None)
+    if skip is not None:
+        original = next((p for p in live if p.db_id == skip), None)
+        live = [p for p in live if p.db_id != skip]
+        pending = [p for p in pending if p.db_id != skip]
+    elif base is not None:
+        original = next((p for p in live if p.slug == base.slug), None)
+        live = [p for p in live if p.slug != base.slug]
+    else:
+        original = None
+    # 改已有那一条时，它现在生效的那一版也放进同一次体检（还是一次模型调用）：草稿带着原来那一条的大半正文，
+    # 原来就和别的规则打架的地方每查一次都会再报一遍，模型就为它们反复改草稿、反复查（2026-10-10 真 qwen 实测：
+    # 一份只改切割那一句的改法查了 4 遍、来回近 7 分钟）。原来那一版也有的冲突单列成「原来那一条就有的」；
+    # 草稿与原来那一版之间的那一对不算（改法本来就和原来不一样）
+    batch_live = live + ([original] if original is not None else [])
+    report = audit.run(batch_live, pending + [page], cfg=cfg, llm_cfg=llm_cfg, chat_fn=chat_fn,
+                       should_stop=should_stop, remember=False)
+    if not report.ok:
+        out["体检"] = report.note or "这一次没体检成。"
+        return out
+    names = {p.id: p for p in live + pending}
+    guards = {g.code: g.text for g in audit.guardrails()}
+    base_id = original.id if original is not None else None
+    already = {(f.b if f.a == base_id else f.a) for f in report.findings
+               if base_id is not None and base_id in (f.a, f.b) and DRAFT_ID not in (f.a, f.b)}
+    hits, old = [], []
+    for f in report.findings:
+        if DRAFT_ID not in (f.a, f.b):
+            continue
+        other = f.b if f.a == DRAFT_ID else f.a
+        if other == base_id:
+            continue
+        if other in guards:
+            hit = {"种类": f.kind, "另一边": "程序护栏：" + guards[other], "为什么": f.why}
+        else:
+            p = names.get(other)
+            hit = {"种类": f.kind, "另一条": p.title if p is not None else other, "编号": other,
+                   "正文": (p.body[:300] + ("…" if len(p.body) > 300 else "")) if p is not None else "",
+                   "为什么": f.why}
+        (old if other in already else hits).append(hit)
+    out["体检"] = f"和已有的 {len(live)} 条、等审的 {len(pending)} 条、程序护栏一起看过（{report.model or '模型'}）"
+    out["和它有关的"] = hits or "没有矛盾、重复或与护栏相反的"
+    if old:
+        out["原来那一条就有的"] = old
+        out["原来那一条就有的·说明"] = ("这几处是改之前就有的冲突，不是这一次改出来的：照实告诉用户一句，"
+                                    "别为它们反复改草稿、反复查（要一并改，由用户说）。")
+    if any("另一边" in h for h in hits + old):
+        out["程序本来就怎么做"] = PROGRAM_FACTS
+    return out

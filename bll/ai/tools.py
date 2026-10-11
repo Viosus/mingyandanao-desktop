@@ -965,6 +965,9 @@ class ToolContext:
     #: 「如果一个两个或者三个文件被前后脚放进对话框，然后马上要求使用功能，那么默认只读这几个」）。
     #: read_file / convert_file / check_files 不传编号时默认用它们，不去库里翻历史文件。
     context_files: list = field(default_factory=list)
+    #: 这个会话里 `skill_check` 查过的草稿（`bll/rules/assistant.draft_key`）。chat_service 每个会话一份、跨轮留着，
+    #: 交规则之前按它认「交的是不是查过的那一份」（2026-10-10 真 qwen 实测：3 次里 2 次没查就交了）。
+    checked: set = field(default_factory=set)
 
 
 def _p(props: dict, required: list[str] | None = None) -> dict:
@@ -1076,7 +1079,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     ToolSpec("skill_propose",
              "把一条 AI 规则记成待确认的提议（发现 AI 哪里做错了、厂里有新的写法要求，就用这个记下来）。"
              "确认之后才会真正约束 AI。任何人都能提议。已有一条说的是同一件事时，给 rule_id 交一份那一条的改法，"
-             "别另起一条。"
+             "别另起一条。交之前必须用 skill_check 查过要交的这一份（参数一模一样），没查过的交不上去。"
              "AI收件箱里「哪一项不算缺」的收件规则不在这里提（只在资源页 AI收件箱那一单上交）。写操作，需用户确认",
              # 键的词表以 bll/knowledge/model.py 为准（FEATURES / LAYOUTS / STAGES）；inbox（收件核对）这一档
              # 对话里不收（kb_tools 文件头最后一条，2026-10-04）
@@ -1084,10 +1087,11 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "body": {"type": "string", "description": "规则正文：什么情况下该怎么写 / 怎么做"},
                  "feature": {"type": "string",
                              "description": "用在哪：chat 对话 / format 转格式 / check 核对 / scan 识图 / any 都用；"
-                                            "缺省 chat。inbox（收件核对）不在这里提"},
+                                            "缺省 chat；给了 rule_id 时不填就照那一条原来的。inbox（收件核对）不在这里提"},
                  "layout": {"type": "string",
                             "description": "转格式时用在哪种单据：forms 各种单据 / contract 合同 / order 订单 / "
-                                           "statement 对账单 / detail 明细 / drawing 图纸 / any；缺省 any"},
+                                           "statement 对账单 / detail 明细 / drawing 图纸 / any；缺省 any；"
+                                           "给了 rule_id 时不填就照那一条原来的"},
                  # 规则不再按客户挑（2026-10-08 用户「客户这一栏，直接在规则里全局弃用」）：没有 customer / match_terms
                  "stage": {"type": "string",
                            "description": "对话时属于哪一步：intake 接单 / format 格式 / check 核对"
@@ -1097,9 +1101,33 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                               "description": "must 必守（原文之后再点一次名）/ should 应当 / hint 提示；拿不准就 should"},
                  # 2026-10-09 规则中心：给已有的那一条交改法（人人可，确认之前生效的那一版不动）
                  "rule_id": {"type": "string",
-                             "description": "改已有的那一条时填 skill_list 里它的 id（rule:N 或 shipped:…）；新提一条不填"}},
+                             "description": "改已有的那一条时填 skill_list 里它的 id（rule:N 或 shipped:…）；新提一条不填"},
+                 # 2026-10-09 规则中心第 ⑧ 件：程序执行的规则与用户原话
+                 "enforce": {"type": "string",
+                             "description": "prompt（缺省，发给 AI 照做）/ program（程序执行：原件的加工要求里没写某一项工序时"
+                                            "补本厂写法或问一句，不发给 AI；钱、数量、日期、抬头这些格子管不了；"
+                                            "参数先用 skill_check 问清并校验）"},
+                 "type": {"type": "string", "description": "enforce=program 时的类型，现在只有 when_missing"},
+                 "params": {"type": "object",
+                            "description": "enforce=program 时的参数：name / detect / value / mode / when（/ n），"
+                                           "格式见 skill_check 交回的类型目录"},
+                 "source_text": {"type": "string",
+                                 "description": "用户在这段对话里说这条规则时的原话（逐字摘抄，分几句说的每句照抄、"
+                                                "用「／」隔开，别改写、别加自己的话；只留档、不发给 AI）"}},
                 ["title", "body"]),
              _kb_tools.skill_propose, False, needs_ctx=True),
+    ToolSpec("skill_check",
+             "交一条规则之前先查草稿（只读）：和已有的规则、等审的规则、程序护栏一起体检，交回和它矛盾 / 重复 / 与护栏相反的那几条；"
+             "像「原件没写就补默认值 / 先问一句」的，交回程序执行的规则能做什么、参数怎么填；带了程序参数的当场校验。"
+             "要花一次模型调用。skill_propose 交的必须是查过的这一份（参数一模一样，改过就再查）",
+             _p({"title": {"type": "string"}, "body": {"type": "string"},
+                 "feature": {"type": "string", "description": "同 skill_propose"},
+                 "layout": {"type": "string", "description": "同 skill_propose"},
+                 "stage": {"type": "string"},
+                 "rule_id": {"type": "string", "description": "改已有的那一条时它的 id（它自己那一条不拿来比）"},
+                 "enforce": {"type": "string"}, "type": {"type": "string"},
+                 "params": {"type": "object"}}, ["body"]),
+             _kb_tools.skill_check, True, needs_ctx=True),
     ToolSpec("skill_list", "查看规则库里的规则（随程序发的与公司库里的都在；按适用 / 阶段 / 状态 / 关键词筛）",
              _p({"feature": {"type": "string",
                              "description": "chat / format / check / scan / inbox（收件规则：程序照它判 AI收件箱"
@@ -1330,7 +1358,8 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     ToolSpec("memory_save",
              "把这个人的一条习惯或说法记进「用户记忆」，以后的对话 / 整理都会带上（换电脑登录同一个账号也在）。"
              "只记习惯与写法（「回答先说结论」「这家客户合同需方写全称」），**不记库里的事实**（订单、金额、单号——"
-             "那些一律查库）。用户明说「记住 / 以后都这样」才发起，别自己替他决定记什么。写操作，需用户确认",
+             "那些一律查库）。**全公司的单据写法、原件没写时补什么不记在这里**，那是 AI 规则（skill_check / skill_propose）。"
+             "用户明说「记住 / 以后都这样」才发起，别自己替他决定记什么。写操作，需用户确认",
              _p({"text": {"type": "string", "description": "要记的那句话，用用户自己的说法"},
                  "scope": {"type": "string", "description": "用在哪：chat 对话 / format 整理 / any 都用；缺省 any"},
                  "layout": {"type": "string", "description": "只对某一种单据（contract / order / statement…）；不填=都适用"},
@@ -1402,7 +1431,7 @@ TOOL_GROUPS: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "knowledge": ("知识库与规则",
                   "查公司知识页、看 AI 规则全册、提议 / 修改 / 确认规则与知识页、打开知识库页签",
                   ("kb_page_search", "kb_page_propose",
-                   "kb_page_update", "kb_page_hide", "kb_page_confirm", "skill_list", "skill_propose",
+                   "kb_page_update", "kb_page_hide", "kb_page_confirm", "skill_list", "skill_check", "skill_propose",
                    "skill_confirm", "skill_update", "skill_delete", "focus_dict")),
     "memory": ("用户记忆",
                "看、记、删这个人自己的习惯与说法（以后的对话与整理都会带上）",

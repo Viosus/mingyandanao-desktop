@@ -130,6 +130,7 @@ class ToolStrip(QFrame):
         "excel_read": "读 Excel 表格", "excel_set_cells": "改 Excel 单元格",
         "read_hint_propose": "记一条读图认知",
         "skill_propose": "提议一条规矩",
+        "skill_check": "查一条规则的草稿",
         "skill_list": "查看规矩",
         "skill_confirm": "确认规矩",
         "skill_update": "修改规矩",

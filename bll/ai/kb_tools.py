@@ -177,36 +177,91 @@ def _refs(args: dict) -> list[str]:
     return [r for r in (_ref_of(x) for x in raw or []) if r]
 
 
-def skill_propose(conn, args: dict, ctx=None) -> str:
-    """提议一条规则（公司共享、待确认，确认之前不发给 AI）。人人可。`ctx` 带着是哪次会话哪一轮提的。
-    给了 `rule_id` 就是给那一条交一份改法（人人可，确认之前生效的那一版不动）。
-    收件规则不收（文件头最后一条）：「适用」写着收件核对、正文首行是「收件规则」、命中词带那个记号，任一样都不收。"""
-    from bll.knowledge.model import RULE_KIND, Page, is_inbox_page, slugify
+def _base_page(conn, raw):
+    """`rule_id` 那一格 → (改的是哪一条的 Page, 认不出时那一句)。空 = 新提一条，回 (None, "")。"""
     from bll.rules import store as rules_store
 
+    if raw in (None, ""):
+        return None, ""
+    ref = _ref_of(raw)
+    if ref.startswith(("shipped:", "local:")):
+        files, _why = _all_rules(conn)
+        hit = next((p for p in files if p.id == ref), None)
+        if hit is None:
+            return None, f"规则库里没有「{ref}」这一条（skill_list 里 id 那一格写的是什么就传什么）。"
+        return hit, ""
+    try:
+        page = rules_store.page_of(conn, ref)
+    except Exception as exc:  # noqa: BLE001
+        return None, rules_store._trouble(exc, "读不出这一条")            # noqa: SLF001
+    if page is None:
+        return None, f"没有编号为 {ref} 的规则。"
+    return page, ""
+
+
+def skill_check(conn, args: dict, ctx=None) -> str:
+    """规则助手交之前先查一份草稿（只读，2026-10-09 规则中心第 ⑧ 件，`bll/rules/assistant.check`）：
+    和已有的、等审的规则、程序护栏一起体检一遍（一次模型调用，不写缓存）；像「原件没写就补缺省值」的附上程序执行的规则
+    那份类型目录；带了程序参数的当场校验。交回的是给模型看的一份 JSON。"""
+    from bll.knowledge.sources import current_owner_name
+    from bll.rules import assistant
+
+    if not str(args.get("body") or "").strip() and str(args.get("enforce") or "") != "program":
+        return "参数缺失：body（规则正文）"
+    base, why = _base_page(conn, args.get("rule_id"))
+    if why:
+        return why
+    got = assistant.check(conn, args, current_owner_name(), base=base,
+                          should_stop=getattr(ctx, "should_stop", None))
+    checked = getattr(ctx, "checked", None)
+    if checked is not None and not {"程序规则的参数对不上", "说明", "用在哪对不上"} & set(got):
+        # 查过的这一份记下来，chat_service 弹确认卡之前按它认「交的是不是查过的那一份」（体检没跑成也算查过：
+        # 模型连不上时不能把交规则这条路一起堵死，没跑成那句已经交回去让它照实说）
+        checked.add(assistant.draft_key(args))
+    return _dump(got)
+
+
+def skill_propose(conn, args: dict, ctx=None) -> str:
+    """提议一条规则（公司共享、待确认，确认之前不发给 AI）。人人可。`ctx` 带着是哪次会话哪一轮提的。
+    给了 `rule_id` 就是给那一条交一份改法（人人可，确认之前生效的那一版不动）；没给「用在哪」「阶段」的照那一条原来的
+    （`assistant.with_base_scope`）。对话里交之前必须用 `skill_check` 查过同一份草稿，拦在 chat_service 弹确认卡之前。
+    收件规则不收（文件头最后一条）：「适用」写着收件核对、正文首行是「收件规则」、命中词带那个记号，任一样都不收。
+
+    2026-10-09 规则中心第 ⑧ 件：`enforce=program` + `type` + `params` = 程序执行的规则（参数由程序校验、正文由程序按参数写，
+    不发给模型，`bll/rules/program.py`）；`source_text` = 用户自己的原话，**逐字在这段对话的用户发言里找得到才存**
+    （`assistant.said_by_user`），只留档、不发给模型。"""
+    from bll.knowledge.model import RULE_KIND, Page, is_inbox_page, slugify
+    from bll.rules import assistant
+    from bll.rules import store as rules_store
+
+    program_rule = str(args.get("enforce") or "") == "program"
     title = str(args.get("title") or "").strip()
     body = str(args.get("body") or "").strip()
-    if not title or not body:
+    if not program_rule and (not title or not body):
         return "参数缺失：title 与 body 都必填"
-    page = Page(slug=slugify(title), title=title, body=body,
-                feature=str(args.get("feature") or "chat").strip() or "chat",
+    base, why = _base_page(conn, args.get("rule_id"))
+    if why:
+        return why
+    args = assistant.with_base_scope(args, base)
+    page = Page(slug=slugify(title), title=title or "程序执行的规则", body=body or "（由程序按参数写）",
+                feature=str(args.get("feature") or assistant.DEFAULT_FEATURE).strip() or assistant.DEFAULT_FEATURE,
                 layout=str(args.get("layout") or "any").strip() or "any",
                 stage=str(args.get("stage") or "global").strip() or "global",
                 kind=RULE_KIND, priority=_rule_priority(args), owner="", status="pending",
                 source="db", source_ref=str(getattr(ctx, "source_ref", "") or "对话里提议"))
     if is_inbox_page(page):
         return _inbox_refused("交")
-    base = _ref_of(args.get("rule_id")) if args.get("rule_id") not in (None, "") else None
-    if base and base.startswith(("shipped:", "local:")):
-        files, _why = _all_rules(conn)
-        hit = next((p for p in files if p.id == base), None)
-        if hit is None:
-            return f"规则库里没有「{base}」这一条（skill_list 里 id 那一格写的是什么就传什么）。"
-        from dataclasses import replace
-
-        ok, said = rules_store.add_file_edit(conn, replace(page, slug=hit.slug, source=hit.source), updated_by=_who())
-        return said
-    ok, said, _ref = rules_store.propose(conn, page, base=base, updated_by=_who())
+    if program_rule:
+        params = args.get("params") if isinstance(args.get("params"), dict) else {}
+        page.extra = {"enforce": "program", "type_code": str(args.get("type") or "when_missing"),
+                      "params": dict(params)}
+    if base is not None and getattr(base, "source", "") in ("shipped", "local"):
+        page.slug = base.slug
+    wanted = str(args.get("source_text") or "").strip()
+    source_text = assistant.said_by_user(conn, getattr(ctx, "session_id", 0), wanted) if wanted else ""
+    ok, said, _ref = rules_store.propose(conn, page, base=base, updated_by=_who(), source_text=source_text)
+    if ok and wanted and not source_text:
+        said += " 原话没在这段对话里找到，没存原话。"
     return said
 
 

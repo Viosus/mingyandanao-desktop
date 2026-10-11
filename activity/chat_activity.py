@@ -154,8 +154,10 @@ def _quitting() -> bool:
         return False
 
 #: 写操作确认卡上 `description` 里**是数据的那几行**的开头：`chat_service._file_arg_note`
-#: 补的「动的是：<哪几份文件>」（铁律 2：参数原值回显要让人看得懂自己在确认什么）。
-_CARD_FACT_PREFIXES = ("动的是：",)
+#: 补的「动的是：<哪几份文件>」（铁律 2：参数原值回显要让人看得懂自己在确认什么）；
+#: `chat_service._rule_arg_note` 补的改的是哪一条规则、它现在的正文、程序执行的规则写成的那一句（2026-10-09）、
+#: 用在哪（改已有那一条时范围变没变，2026-10-10）。
+_CARD_FACT_PREFIXES = ("动的是：", "现在的正文：", "程序会写成：", "用在哪：")
 
 
 def _card_facts(description) -> str:

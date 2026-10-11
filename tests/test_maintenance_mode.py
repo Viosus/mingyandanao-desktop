@@ -229,14 +229,23 @@ def test_maintenance_session_can_confirm_after_the_card(tmp_path, monkeypatch) -
     assert status == "confirmed"
 
 
+def _fake_check(monkeypatch) -> None:
+    """查草稿那一步不打模型（体检本身在 test_rules_assistant / test_rules_audit 里测）。"""
+    from bll.rules import assistant
+
+    monkeypatch.setattr(assistant, "check", lambda *_a, **_k: {"体检": "假的", "和它有关的": "没有"})
+
+
 def test_propose_records_session_and_turn(tmp_path, monkeypatch) -> None:
     """skill_propose 的 source_ref 要指回哪次会话哪一轮（拍板的追溯要求）。"""
     svc, db_path = make_service(tmp_path)
     sid = svc.create_session("普通")
+    draft = json.dumps({"stage": "check", "title": "复尺置顶", "body": "有复尺备注必须先提醒"}, ensure_ascii=False)
+    _fake_check(monkeypatch)
+    # 交之前先查同一份草稿（2026-10-10 起没查过的在弹确认卡之前就拦回去，见 test_rules_assistant）
     monkeypatch.setattr(cs, "chat", scripted_chat([
-        _tool_round("skill_propose",
-                    json.dumps({"stage": "check", "title": "复尺置顶",
-                                "body": "有复尺备注必须先提醒"}, ensure_ascii=False)),
+        _tool_round("skill_check", draft),
+        _tool_round("skill_propose", draft),
         ChatResult(content="记下了。"),
     ]))
     ev = Events()
@@ -258,7 +267,9 @@ def test_propose_records_session_and_turn(tmp_path, monkeypatch) -> None:
 def test_propose_cancelled_leaves_nothing(tmp_path, monkeypatch) -> None:
     svc, db_path = make_service(tmp_path)
     sid = svc.create_session("普通")
+    _fake_check(monkeypatch)
     monkeypatch.setattr(cs, "chat", scripted_chat([
+        _tool_round("skill_check", '{"title": "x", "body": "y"}'),
         _tool_round("skill_propose", '{"title": "x", "body": "y"}'),
         ChatResult(content="好，不记了。"),
     ]))

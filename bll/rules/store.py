@@ -522,6 +522,14 @@ def propose(conn, page: Page, *, base: str | Page | None = None, updated_by: str
         page.title, page.body = program.render(type_code, params)
     normalize(page)
     page.status = "pending"
+    from bll.knowledge.rule_keys import DEFAULT_STAGE, stage_matters
+
+    if not stage_matters(page.feature) and not is_inbox_page(page):
+        # 阶段只对用在对话里的规则有意义（2026-10-08 口径，`rule_keys.decide`）；别的恒全阶段。
+        # 编辑器那条路本来就收过，对话里交的规则不经过它（2026-10-09 真模型实测：模型给转格式的规则填了 stage=format，
+        # 装配按阶段挑时转格式那一趟没有阶段，这条规则就**一次都不会用上**、而且一句话都不说）——写入口这一道兜住所有来路。
+        # 收件规则不在这里收：它的阶段写了别的就该被下面那道「只能是缺省的」拦回去，替它改掉等于放过一条写错的
+        page.stage = DEFAULT_STAGE
     bad = validate_keys(page)
     if bad:
         return False, "；".join(bad), ""

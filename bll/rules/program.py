@@ -46,6 +46,13 @@ MODES = {
 #: 只有这几种版式有加工要求那一栏（合同、不附明细的合同、订单）
 LAYOUTS_WITH_REQUIREMENTS = ("contract", "contract_flat", "order")
 
+#: 「原件没写时」只往加工要求那一栏补一行或问一句：这些是单据上别的格子，不是加工要求里的工序，名字里带它们的不收
+#: （2026-10-10 真 qwen 实测：用户要「原件没写金额就算出来填」，模型退而交了一条工序名叫「金额」的，
+#: 照它执行就是往加工要求里补一行「金额：」——参数校验原先放行了）。这是这一种类型能管什么的定义，同 `TYPES` 一起由开发者写。
+NOT_PROCESSES = ("金额", "单价", "价格", "价钱", "合计", "总价", "面积", "数量", "片数", "定金", "订金", "余款", "货款",
+                 "合同号", "单号", "需方", "供方", "客户", "日期", "时间", "交期", "地址", "电话", "账号", "开户", "税号",
+                 "联系人", "项目名称", "提货", "送货")
+
 _LAMINATED = ("PVB", "SGP", "胶片", "夹层", "夹胶")
 _LOWE = ("LOW-E", "LOWE", "镀膜")
 _NUMBERED = re.compile(r"^\s*(\d+)\s*[、.．]")
@@ -79,6 +86,9 @@ def validate(type_code: str, params: dict) -> list[str]:
     name = str(p.get("name") or "").strip()
     if not name or len(name) > 12:
         bad.append("工序名要有，最多 12 个字")
+    elif any(w in name for w in NOT_PROCESSES):
+        bad.append(f"「{name}」不是加工要求里的一项工序：这一类只往加工要求那一栏补一行或问一句，"
+                   "钱、数量、日期、抬头、提货方式这些格子它管不了")
     words = p.get("detect")
     if not isinstance(words, list) or not [w for w in words if str(w).strip()]:
         bad.append("要写认这一项在不在的字（至少一个）")

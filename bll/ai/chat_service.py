@@ -376,6 +376,26 @@ class ChatService:
         self._group_lock = threading.Lock()
         #: 「我的记忆」第一轮冻下来的那一段：会话 id → (文字, {页 id: 标题})（2026-10-06）
         self._memory_frozen: dict[int, tuple[str, dict]] = {}
+        #: 规则助手：会话 id → 这个会话里 skill_check 查过的草稿（`assistant.draft_key`）。只在内存里，跨轮留着
+        self._checked_drafts: dict[int, set] = {}
+
+    def _checked_for(self, session_id) -> set:
+        """这个会话里查过的草稿那一份（`ChatService.__new__` 出来、没走 __init__ 的用例也拿得到）。"""
+        table = self.__dict__.setdefault("_checked_drafts", {})
+        return table.setdefault(int(session_id or 0), set())
+
+    def _unchecked_rule(self, call, state) -> str:
+        """交规则（skill_propose）之前没用 skill_check 查过同一份草稿：回一句给模型的话，拦在弹确认卡之前。
+        2026-10-10 真 qwen 实测：「不得改写」那一场 3 次里 2 次没查就交了，交上去的那一版把用户没说过的范围写了进去。"""
+        if call.name != "skill_propose":
+            return ""
+        from bll.rules import assistant
+
+        if assistant.draft_key(_parse_args(call.arguments)) in self._checked_for(state.session_id):
+            return ""
+        return ("这一份还没用 skill_check 查过（标题、正文、用在哪、程序参数、改的是哪一条要和要交的一模一样，"
+                "改过一个字就要再查）：先用同样的参数查一遍，把和它矛盾、重复、与护栏相反的照实告诉用户，"
+                "他定了再交。")
 
     def _stopped(self) -> bool:
         return bool(self._should_stop and self._should_stop())
@@ -447,6 +467,54 @@ class ChatService:
         except Exception:  # noqa: BLE001 - 只是补一句说明，连不上库、出错都不拦确认
             return ""
         return ("\n动的是：" + "；".join(labels)) if labels else ""
+
+    def _rule_arg_note(self, name: str, arguments: str) -> str:
+        """规则那几个写工具（`skill_propose` / `skill_update`）的确认卡上补的数据（2026-10-09 规则中心第 ⑧ 件）：
+        改的是哪一条、它现在的正文；程序执行的规则由程序写成的那一句（参数不对就照实说存不进去）。
+        参数原值里只有 `rule:12` 与一串 params，人看不出自己在确认什么（铁律 2 的「参数原值回显」要让人看得懂）。
+        每一行的开头在 `chat_activity._CARD_FACT_PREFIXES` 里（只有这几种开头的行上卡片）。查不到就少说一句，不拦确认。"""
+        if name not in ("skill_propose", "skill_update"):
+            return ""
+        try:
+            args = json.loads(arguments)
+        except ValueError:
+            return ""
+        if not isinstance(args, dict):
+            return ""
+        from bll.rules import assistant
+
+        lines: list[str] = []
+        base = None
+        ref = args.get("rule_id") if name == "skill_propose" else args.get("id")
+        if ref not in (None, ""):
+            try:
+                with self._borrow() as conn:
+                    from bll.ai.kb_tools import _base_page
+
+                    base, _why = _base_page(conn, ref)
+            except Exception:  # noqa: BLE001 - 只是补一句，不拦确认
+                base = None
+            if base is not None:
+                ref = f"rule:{base.db_id}" if base.db_id is not None else base.id
+                lines.append(f"动的是：改「{base.title}」（{ref}）")
+                lines.append("现在的正文：" + _one_line(base.body, 300))
+        # 用在哪：改已有那一条时把范围变没变摆出来（真 qwen 实测：一份只该改合同加工要求的提议把范围放到了各种单据）
+        eff = assistant.with_base_scope(args, base)
+        now = assistant.scope_zh(eff.get("feature"), eff.get("layout"))
+        was = assistant.scope_zh(base.feature, base.layout) if base is not None else now
+        lines.append("用在哪：" + (now if was == now else f"{was}，改成 {now}"))
+        if str(args.get("enforce") or "") == "program":
+            from bll.rules import program
+
+            type_code = str(args.get("type") or "when_missing")
+            params = args.get("params") if isinstance(args.get("params"), dict) else {}
+            bad = program.validate(type_code, params)
+            if bad:
+                lines.append("程序会写成：参数不对，存不进去（" + "；".join(bad) + "）")
+            else:
+                title, body = program.render(type_code, params)
+                lines.append(f"程序会写成：【{title}】{body}")
+        return "".join("\n" + ln for ln in lines)
 
     # ---- 会话管理 ----
 
@@ -955,7 +1023,7 @@ class ChatService:
                                        "readonly": True})
                 result = self._open_tools_result(state, call)
                 on_event("tool_result", {"name": call.name, "result": result})
-            elif (deny := _deny_reason(spec, state)):
+            elif (deny := _deny_reason(spec, state) or self._unchecked_rule(call, state)):
                 # 权限闸门（第 13 条的两级权限）：**拦在弹确认卡片之前**——
                 # 否则用户会确认一个根本执行不了的操作。拒绝原因当工具结果
                 # 回灌给模型，让它改说人话而不是反复重试。
@@ -988,7 +1056,8 @@ class ChatService:
                     "name": call.name,
                     # 参数里只有 `file_id: 37` 时人看不出是哪份表，把文件名一起摆到卡上
                     # （铁律 2「参数原值回显」的本意是让人看得懂自己在确认什么）
-                    "description": spec.description + self._file_arg_note(call.arguments),
+                    "description": (spec.description + self._file_arg_note(call.arguments)
+                                    + self._rule_arg_note(call.name, call.arguments)),
                     "arguments": _pretty_args(call.arguments),
                     "state": state,
                 })
@@ -1050,7 +1119,8 @@ class ChatService:
                     source_ref=(f"session:{state.session_id}/turn:{state.user_turn_id}"
                                 if state else ""),
                     should_stop=self._should_stop,
-                    context_files=list(getattr(state, "context_files", []) or []))
+                    context_files=list(getattr(state, "context_files", []) or []),
+                    checked=self._checked_for(state.session_id if state else 0))
                 result = spec.handler(conn, args, ctx)
             else:
                 result = spec.handler(conn, args)
@@ -1305,6 +1375,12 @@ def _parse_args(arguments: str) -> dict:
     except ValueError:
         return {}
     return obj if isinstance(obj, dict) else {}
+
+
+def _one_line(text, limit: int) -> str:
+    """确认卡上那一行：换行收成空格，超过 `limit` 个字截断（卡片上只认一行一行的数据）。"""
+    flat = " ".join(str(text or "").split())
+    return flat if len(flat) <= limit else flat[:limit] + "…"
 
 
 def _pretty_args(arguments: str) -> str:
