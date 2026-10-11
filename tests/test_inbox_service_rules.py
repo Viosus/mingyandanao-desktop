@@ -36,6 +36,7 @@ from bll.inbox import answers, checklist, policy, service  # noqa: E402
 from bll.inbox.checklist import MISSING, PARTIAL, PENDING, Evidence  # noqa: E402
 from bll.inbox.config import inbox_settings  # noqa: E402
 from bll.knowledge.model import INBOX_SENTINEL  # noqa: E402
+from tests.rules_fixtures import delete_rules_titled, set_rule_body, set_rule_status  # noqa: E402
 from tests.inbox_builders import add_contract, add_file, add_material, add_order, item, new_db  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
@@ -68,13 +69,10 @@ def _body(item_text, action="不算缺", customer="所有客户", cond="无", wh
 
 
 def _insert_rule(conn, body, *, status="confirmed", title="收件规则", updated_at="2026-10-04 09:00:00") -> int:
-    """直接写库（同 test_inbox_rules）：公司共享、kind=rule、适用是收件核对、命中词带记号。"""
-    cur = conn.execute(
-        "INSERT INTO knowledge_pages(slug, owner, feature, kind, title, body, status, match_terms, updated_at,"
-        " updated_by) VALUES(?,?,?,?,?,?,?,?,?,?)",
-        (f"inbox-{title}", "", "inbox", "rule", title, body, status, INBOX_SENTINEL, updated_at, _WHO))
-    conn.commit()
-    return int(cur.lastrowid)
+    """直接写库（同 test_inbox_rules）：公司共享、适用是收件核对。2026-10-09 起写进规则中心（`tests/rules_fixtures`）。"""
+    from tests.rules_fixtures import insert_rule
+
+    return insert_rule(conn, body, status=status, feature="inbox", title=title, updated_at=updated_at, who=_WHO)
 
 
 def _seed(conn, contract_no="JX261001001") -> int:
@@ -195,7 +193,8 @@ def test_without_inbox_rules_the_global_tag_is_the_old_one_plus_the_logic_versio
     off = service.rules_tag(conn, policy.load(conn, settings=settings))
     switch(True)
     _insert_rule(conn, _body("封胶"), status="pending", title="待审")
-    conn.execute("UPDATE knowledge_pages SET status = 'hidden' WHERE title = '收件规则'")
+    conn.execute("UPDATE rules SET closed = 1, status = 'hidden'"
+                 " WHERE id IN (SELECT rule_id FROM rule_versions WHERE title = '收件规则')")
     conn.commit()
     only_pending = service.rules_tag(conn, policy.load(conn, settings=settings))
     assert off == only_pending == ""
@@ -244,16 +243,12 @@ def test_confirming_an_inbox_rule_changes_the_fingerprint(tmp_path, switch):
     plain = fp()
     pid = _insert_rule(conn, _body("是否有返利"), status="pending")
     assert fp() == plain                                      # 待确认的不进版本：交一条不会让整批重算
-    conn.execute("UPDATE knowledge_pages SET status = 'confirmed' WHERE id = ?", (pid,))
-    conn.commit()
+    set_rule_status(conn, pid, "confirmed")
     confirmed = fp()
     assert confirmed != plain
-    conn.execute("UPDATE knowledge_pages SET body = ?, updated_at = ? WHERE id = ?",
-                 (_body("是否有返利", why="改了理由"), "2026-10-05 08:00:00", pid))
-    conn.commit()
+    set_rule_body(conn, pid, _body("是否有返利", why="改了理由"), "2026-10-05 08:00:00")
     assert fp() not in (plain, confirmed)                     # 改过也变
-    conn.execute("UPDATE knowledge_pages SET status = 'hidden' WHERE id = ?", (pid,))
-    conn.commit()
+    set_rule_status(conn, pid, "hidden")
     assert fp() == plain                                      # 关掉了：又是没有收件规则
 
 
@@ -274,8 +269,7 @@ def test_board_rescans_listed_orders_once_a_rule_is_confirmed(switch, monkeypatc
         pid = _insert_rule(conn, _body("是否有返利"), status="pending")
         board.scan([oid])
         assert len(changed) == n                              # 待确认的规则：不重算
-        conn.execute("UPDATE knowledge_pages SET status = 'confirmed' WHERE id = ?", (pid,))
-        conn.commit()
+        set_rule_status(conn, pid, "confirmed")
         board.scan([oid])
         assert len(changed) > n and board.chip(oid)[0] == "缺 6 项"
         assert "不算缺 1（按规则 1）" in board.chip(oid)[2]
@@ -476,7 +470,7 @@ def reviewer(monkeypatch):
 
 def _propose(conn, oid, item_text, key, label):
     """照第 8 步的小窗交一条：交成待确认的收件规则（记着从哪一单交的），这一单也先不算缺（记着那条的编号）。"""
-    from bll.knowledge import store
+    from bll.rules import store                        # 2026-10-09 起规则在规则中心
 
     rule, bad = policy.parse_body(_body(item_text, why="本厂一律黑色结构胶"))
     assert rule is not None, bad
@@ -488,7 +482,7 @@ def _propose(conn, oid, item_text, key, label):
 
 
 def test_a_rejected_rule_comes_back_to_the_order_it_was_proposed_from(tmp_path, switch, reviewer):
-    from bll.knowledge import store
+    from bll.rules import store                        # 2026-10-09 起规则在规则中心
 
     switch(True)
     conn, oid = _order(tmp_path)
@@ -511,24 +505,24 @@ def test_a_rejected_rule_comes_back_to_the_order_it_was_proposed_from(tmp_path, 
 
 
 def test_a_hidden_or_deleted_rule_is_said_too(tmp_path, switch, reviewer):
-    from bll.knowledge import store
+    from bll.rules import store                        # 2026-10-09 起规则在规则中心
 
     switch(True)
     conn, oid = _order(tmp_path)
     page = _propose(conn, oid, "封胶", "sealant", "封胶")
     store.set_status(conn, [page.db_id], "confirmed", updated_by=_WHO)
     said = store.set_status(conn, [page.db_id], "hidden", updated_by=_WHO)
-    assert said.startswith("已关掉 1 页")
+    assert said.startswith("已关掉 1 条")
     assert f"「{page.title}」是从 JX261001001 那一单交的，那一单的「封胶」还标着这一单不算缺。" in said
     assert f"交的规则「{page.title}」（编号 {page.db_id}）已关掉" in item(_evaluate(conn, oid), "sealant").rule_notes
     said = store.delete_pages(conn, [page.db_id], updated_by=_WHO)
-    assert said.startswith("已删除 1 页。 ") and "是从 JX261001001 那一单交的" in said
+    assert said.startswith("已删掉 1 条。 ") and "是从 JX261001001 那一单交的" in said
     assert f"交的规则「{page.title}」（编号 {page.db_id}）已删掉" in item(_evaluate(conn, oid), "sealant").rule_notes
 
 
 def test_rules_from_nowhere_add_nothing_to_the_result(tmp_path, switch, reviewer):
     """不是从收件箱交的（没记单、这一单也没标）：驳回的结果照旧，一个字不多。"""
-    from bll.knowledge import store
+    from bll.rules import store                        # 2026-10-09 起规则在规则中心
 
     switch(True)
     conn, _oid = _order(tmp_path)
@@ -573,8 +567,7 @@ def test_customer_names_are_looked_up_only_when_a_rule_names_a_customer(tmp_path
     on = _evaluate(conn, oid)
     assert calls and item(on, "sealant").excused_kind == "rule" and item(on, "rebate").excused_kind == "rule"
     calls.clear()
-    conn.execute("DELETE FROM knowledge_pages WHERE title = '按客户'")
-    conn.commit()
+    delete_rules_titled(conn, "按客户")
     _evaluate(conn, oid)
     assert not calls                                          # 没有按客户的规则：不查
 

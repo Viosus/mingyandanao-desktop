@@ -104,6 +104,13 @@ def _carried_ids(win) -> list:
     return [line.page.id for line in win.panel.lines if line.carried]
 
 
+def _rule_row(conn, title: str):
+    """规则中心里标题是这个的那一条：(状态, 适用, 版式)，眼前那一版（生效的优先）。没有回 None（2026-10-09）。"""
+    return conn.execute("SELECT r.status, v.feature, v.layout FROM rules r JOIN rule_versions v"
+                        " ON v.id = COALESCE(r.live_version_id, r.pending_version_id) WHERE v.title = ?",
+                        (title,)).fetchone()
+
+
 # ---------------------------------------------------------------- 判据：rules_for 与 assemble 同一份
 
 def _extra_pages():
@@ -263,7 +270,7 @@ def test_detail_carries_any_detail_drawing_and_customer_but_not_forms() -> None:
 
 def test_the_window_for_detail_lists_no_forms_rules(db_file, as_user) -> None:
     """格式页选「订货明细」开小窗：列的、标着会带的、「下一次会带 N 条」那一句，都不含「各种单据」那几条。"""
-    from bll.knowledge import store
+    from bll.rules import store
     from bll.knowledge.assemble import assemble
     from bll.store import db
 
@@ -546,14 +553,13 @@ def test_a_reviewer_saving_in_the_window_confirms_and_the_next_conversion_carrie
         panel.save()
         said = panel.hint.text()
         assert said.startswith("已存好「合同号照原件抄」"), said
-        assert "已确认 1 页" in said
+        assert "已确认 1 条" in said
         conn = __import__("bll.store.db", fromlist=["connect"]).connect()
         try:
-            row = conn.execute("SELECT status, feature, layout FROM knowledge_pages"
-                               " WHERE title = '合同号照原件抄'").fetchone()
+            row = _rule_row(conn, "合同号照原件抄")
         finally:
             conn.close()
-        assert (row["status"], row["feature"], row["layout"]) == ("confirmed", "format", "contract")
+        assert tuple(row) == ("confirmed", "format", "contract")
         # 下一次转换读的是本机快照：存完就刷了，装配当场带上它
         got = assemble(_ctx("contract"))
         assert "合同号照原件抄" in [p.title for p in got.rule_pages]
@@ -579,7 +585,7 @@ def test_without_review_the_save_stays_pending_and_is_not_carried(db_file, as_us
         assert "待确认" in said and "已存好" not in said, said
         conn = __import__("bll.store.db", fromlist=["connect"]).connect()
         try:
-            status = conn.execute("SELECT status FROM knowledge_pages WHERE title = '提议的一条'").fetchone()[0]
+            status = _rule_row(conn, "提议的一条")[0]
         finally:
             conn.close()
         assert status == "pending"
@@ -591,11 +597,12 @@ def test_without_review_the_save_stays_pending_and_is_not_carried(db_file, as_us
         win.deleteLater()
 
 
-def test_the_version_gate_still_blocks_an_immediate_confirm(db_file, as_user) -> None:
-    """随包规则 S 已经有一条待确认的改法 S-2，审核人在小窗里又改 S 存一次：两条是同一条规则的两个版本，
-    当场确认被拦下，这一条留在待确认、那一句照实接上；装配不带它。"""
-    from bll.knowledge import store
+def test_saving_over_someone_elses_pending_change_replaces_it_and_says_so(db_file, as_user) -> None:
+    """随包规则 S 已经有别人交的一份等审的改法，审核人（有「维护 AI 规则」）在小窗里又改 S 存一次：
+    2026-10-09 规则中心起同一条最多一份等审的改法——他这一份替下别人那一份（留在历史里，不删）、当场确认生效，
+    那一句照实说替下了谁的（原先 knowledge_pages 那一份是另存成 S-2 再由「两个版本」那道闸拦着，同一件事越攒越多条）。"""
     from bll.knowledge.assemble import assemble
+    from bll.rules import store
     from bll.store import db
 
     as_user(_who(caps.KB_REVIEW, caps.RULES_EDIT))
@@ -604,9 +611,9 @@ def test_the_version_gate_still_blocks_an_immediate_confirm(db_file, as_user) ->
     target = shipped[0]
     conn = db.connect()
     try:
-        ok, _said = store.add_page(conn, Page(slug=f"{target.slug}-2", title=target.title + "（另一台电脑）",
-                                              body="另一种写法。", feature="format", layout="contract",
-                                              kind="rule", status="pending"), updated_by="别人")
+        ok, _said = store.add_file_edit(conn, Page(slug=target.slug, title=target.title + "（另一台电脑）",
+                                                   body="另一种写法。", feature="format", layout="contract",
+                                                   kind="rule", status="pending", source="shipped"), updated_by="别人")
         assert ok
     finally:
         conn.close()
@@ -619,16 +626,17 @@ def test_the_version_gate_still_blocks_an_immediate_confirm(db_file, as_user) ->
         panel.body.setPlainText(target.body + "\n- 补一句。")
         panel.save()
         said = panel.hint.text()
-        assert "没确认" in said and "待确认" in said, said
+        assert said.startswith(f"已存好「{target.title}」") and "替下了别人交的那一份等审的改法" in said, said
         conn = db.connect()
         try:
-            status = conn.execute("SELECT status FROM knowledge_pages WHERE slug = ? AND owner = ''",
-                                  (target.slug,)).fetchone()[0]
+            rule = store.find_slot(conn, "", target.slug)
+            versions = store.versions_of(conn, rule.id)
         finally:
             conn.close()
-        assert status == "pending"
-        carried = assemble(_ctx("contract")).rule_pages
-        assert all(p.source == "shipped" for p in carried if p.slug == target.slug), "随包原条照旧生效"
+        assert rule.status == "confirmed" and rule.pending is None
+        assert [(v.created_by, v.decision) for v in versions][0] == ("别人", "superseded"), "别人那一份留在历史里"
+        carried = [p for p in assemble(_ctx("contract")).rule_pages if p.slug == target.slug]
+        assert [p.body for p in carried] == [target.body + "\n- 补一句。"], "只有一种写法发给模型"
     finally:
         win.deleteLater()
 
@@ -683,7 +691,7 @@ def test_the_window_says_when_a_saved_rule_left_this_conversion(db_file, as_user
             assert title not in [p.title for p in panel.rows]
             conn = db.connect()
             try:
-                status = conn.execute("SELECT status FROM knowledge_pages WHERE title = ?", (title,)).fetchone()[0]
+                status = _rule_row(conn, title)[0]
             finally:
                 conn.close()
             assert status == "pending", title
@@ -710,7 +718,7 @@ def test_saving_an_untouched_rule_stores_nothing(db_file, as_user) -> None:
         assert panel.hint.text() == f"「{target.title}」没有改动，没有存。"
         conn = db.connect()
         try:
-            rows = conn.execute("SELECT id FROM knowledge_pages").fetchall()
+            rows = conn.execute("SELECT id FROM rules").fetchall()
         finally:
             conn.close()
         assert rows == []
@@ -727,10 +735,10 @@ def test_the_list_agrees_with_the_count_when_a_personal_hide_covers_a_company_ru
     """公司已确认一条盖住随包「各种单据」的第一条，这个人自己又把同名的关掉了：装配不带公司那一条（个人关掉连同名的
     公司那条也关掉，`sources.merge`）。列表上标「这一次带」的、「下一次会带 N 条」那一句、真装配，三者一致
     （2026-10-05 复核：原先列表自己仿了一份合页，公司那一条在列表上写着会带）。"""
-    from bll.knowledge import store
     from bll.knowledge.assemble import assemble, rules_for
     from bll.knowledge.sources import load_pages
     from bll.store import db
+    from tests.rules_fixtures import insert_rule
 
     as_user(_who(caps.KB_REVIEW, caps.RULES_EDIT))
     first = next(line.page for line in rules_for(_ctx("contract"))
@@ -738,10 +746,8 @@ def test_the_list_agrees_with_the_count_when_a_personal_hide_covers_a_company_ru
     conn = db.connect()
     try:
         for owner, title, status in (("", "公司改的各种单据", "confirmed"), ("sales", "我关掉", "hidden")):
-            conn.execute("INSERT INTO knowledge_pages (slug, title, body, feature, layout, kind, status, owner)"
-                         " VALUES (?, ?, '正文', 'format', 'forms', 'rule', ?, ?)",
-                         (first.slug, title, status, owner))
-        conn.commit()
+            insert_rule(conn, "正文", status=status, feature="format", layout="forms", owner=owner, title=title,
+                        slug=first.slug)
     finally:
         conn.close()
     win = _window(_ctx("contract"))
@@ -764,12 +770,13 @@ def test_the_list_agrees_with_the_count_when_a_personal_hide_covers_a_company_ru
 
 
 def test_a_db_read_error_is_said_once(db_file, as_user, monkeypatch) -> None:
-    """读公司库出错（表没建）：列表那一句和刷快照那一句是同一句，提示条上只说一遍（2026-10-05 复核）。"""
-    from bll.knowledge import store
+    """读公司库出错（表没建）：列表那一句和刷快照那一句是同一句，提示条上只说一遍（2026-10-05 复核；
+    2026-10-09 起小窗读的是规则中心）。"""
+    from bll.rules import store
 
     as_user(_who(caps.KB_REVIEW, caps.RULES_EDIT))
     monkeypatch.setattr(store, "list_pages", lambda *a, **k: ([], store.MISSING_SAID))
-    monkeypatch.setattr(store, "load_for_prompt", lambda *a, **k: ([], store.MISSING_SAID))
+    monkeypatch.setattr(store, "live_pages", lambda *a, **k: ([], store.MISSING_SAID))
     win = _window(_ctx("contract"))
     try:
         assert win.panel.hint.text().count(store.MISSING_SAID) == 1, win.panel.hint.text()

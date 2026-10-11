@@ -27,7 +27,6 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from activity import inbox_board  # noqa: E402
 from bll.inbox import answers, policy  # noqa: E402
-from bll.knowledge.model import INBOX_SENTINEL  # noqa: E402
 from tests.inbox_builders import add_contract, add_file, add_material, add_order  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
 
@@ -176,15 +175,11 @@ def _rule(*conds: str, why: str = "本厂习惯，单据上一般不写", mine: 
 
 
 def _insert_rule(conn, rule, *, status: str = "confirmed") -> int:
-    """直接写库（同 test_inbox_rules）：公司共享、kind=rule、适用是收件核对、命中词带记号。"""
-    title = policy.title_for(rule)
-    cur = conn.execute(
-        "INSERT INTO knowledge_pages(slug, owner, feature, kind, title, body, status, match_terms, updated_at,"
-        " updated_by) VALUES(?,?,?,?,?,?,?,?,?,?)",
-        (f"inbox-{rule.item}-{status}", "", "inbox", "rule", title, policy.format_body(rule), status,
-         INBOX_SENTINEL, "2026-10-04 09:00:00", _WHO))
-    conn.commit()
-    return int(cur.lastrowid)
+    """直接写库（同 test_inbox_rules）：公司共享、适用是收件核对。2026-10-09 起写进规则中心（`tests/rules_fixtures`）。"""
+    from tests.rules_fixtures import insert_rule
+
+    return insert_rule(conn, policy.format_body(rule), status=status, feature="inbox", title=policy.title_for(rule),
+                       slug=f"inbox-{rule.item}-{status}", who=_WHO)
 
 
 def _sealant_in_hollow(**kw) -> policy.InboxRule:
@@ -335,15 +330,16 @@ def test_proposing_stores_a_pending_rule_and_waives_this_order(page, switch):
     assert _excuse(panel, "sealant", _rule("加工是中空", why="本厂中空一律黑色结构胶")) == "rule"
     conn = _conn(page)
     try:
-        row = conn.execute("SELECT id, title, body, status, feature, match_terms, owner, customer"
-                           " FROM knowledge_pages").fetchone()
+        # 2026-10-09 起收件规则在规则中心：一条规则一个身份、交上来的那一版等审
+        row = conn.execute("SELECT r.id, v.title, v.body, r.status, v.feature, r.owner FROM rules r"
+                           " JOIN rule_versions v ON v.id = r.pending_version_id").fetchone()
         cell = answers.load(conn, page.ids["A"])["sealant"]
         log = conn.execute("SELECT order_id FROM change_log WHERE action = 'kb_inbox_rule_add'").fetchone()
     finally:
         conn.close()
     rid = int(row["id"])
-    assert (row["title"], row["status"], row["feature"], row["match_terms"], row["owner"], row["customer"]) == (
-        "收件：封胶不算缺（加工是中空）", "pending", "inbox", INBOX_SENTINEL, "", "")
+    assert (row["title"], row["status"], row["feature"], row["owner"]) == (
+        "收件：封胶不算缺（加工是中空）", "pending", "inbox", "")
     assert "条件：加工是中空" in row["body"] and "从 JX261001001 那一单" in row["body"]
     assert (cell["mode"], cell["why"], cell["rule"]) == (policy.WAIVE, "本厂中空一律黑色结构胶", rid)
     assert int(log["order_id"]) == page.ids["A"], "交规则那一笔挂在那一单上"
@@ -361,7 +357,7 @@ def test_the_same_rule_is_not_submitted_twice_and_a_sibling_proposal_is_named(pa
     _excuse(panel, "sealant", _rule("加工是中空"))
     conn = _conn(page)
     try:
-        first = int(conn.execute("SELECT id FROM knowledge_pages").fetchone()[0])
+        first = int(conn.execute("SELECT id FROM rules").fetchone()[0])
     finally:
         conn.close()
     # 混单上同一项、同一个范围、同样处理：不再交，说出那一条；这一单那一格记着它
@@ -378,19 +374,19 @@ def test_the_same_rule_is_not_submitted_twice_and_a_sibling_proposal_is_named(pa
     assert hint.endswith("老版机器上这一项照旧算缺")
     conn = _conn(page)
     try:
-        assert conn.execute("SELECT COUNT(*) FROM knowledge_pages").fetchone()[0] == 2
+        assert conn.execute("SELECT COUNT(*) FROM rules").fetchone()[0] == 2
     finally:
         conn.close()
 
 
 def test_without_the_knowledge_table_the_order_level_waive_is_still_kept(page, switch):
-    """公司库里还没有存规则的那张表：规则交不上就照实转述那一句，这一单的「不算缺」照样记下。"""
-    from bll.knowledge import store
+    """公司库里还没有存规则的那张表（2026-10-09 起是规则中心那几张）：规则交不上就照实转述那一句，这一单的「不算缺」照样记下。"""
+    from bll.rules import store
 
     switch(True)
     conn = _conn(page)
     try:
-        conn.execute("DROP TABLE knowledge_pages")
+        conn.execute("DROP TABLE rules")
         conn.commit()
     finally:
         conn.close()
@@ -677,7 +673,7 @@ def test_a_rule_stored_before_the_order_level_waive_failed_is_said_to_be_stored(
     assert "这一单没标成不算缺：写库出错了" in hint and "没交" not in hint.split("；")[0], hint
     conn = _conn(page)
     try:
-        assert conn.execute("SELECT COUNT(*) FROM knowledge_pages").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM rules").fetchone()[0] == 1
     finally:
         conn.close()
 

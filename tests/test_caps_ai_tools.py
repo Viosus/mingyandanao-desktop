@@ -105,51 +105,65 @@ def test_the_retired_common_actions_tools_are_gone() -> None:
 # ---------------------------------------------------------------- 2026-10-04 确认规则只走 skill_confirm、确认前看冲突
 
 def _propose_rules(conn, *titles) -> dict:
-    from bll.knowledge import store
+    """规则中心里交几条待确认的规则（2026-10-09）。回 {标题: 等审那一版的编号 `ver:N`}。"""
     from bll.knowledge.model import Page
+    from bll.rules import store
 
     ids = {}
     for title in titles:
         page = Page(slug="", title=title, body=f"{title}：正文。", feature="format", kind="rule", status="pending")
-        ok, said = store.add_page(conn, page)
+        ok, said, ref = store.propose(conn, page)
         assert ok, said
-        ids[title] = page.db_id
+        ids[title] = ref
     return ids
 
 
 def test_kb_page_confirm_refuses_rule_ids(conn, as_user):
     """普通会话里有「审核确认」的人用 kb_page_confirm 就能确认规则（它原先不分类型），绕过了「确认规则只在
-    维护模式」和确认前看冲突那一眼。现在规则的编号一条都不收，并说规则用哪个工具。"""
+    维护模式」和确认前看冲突那一眼。2026-10-09 起规则在规则中心，kb_page_confirm 只碰 knowledge_pages：
+    公司库里搬家之后还留着的旧规则行（老版本客户端照样在写）照旧一条都不收、说规则用哪个工具；
+    规则中心那边的规则它根本够不着。"""
+    from bll.rules import store
+
     as_user(_who())
-    rid = _propose_rules(conn, "合同号别编")["合同号别编"]
+    cur = conn.execute("INSERT INTO knowledge_pages(slug, owner, feature, kind, title, body, status)"
+                       " VALUES('old', '', 'format', 'rule', '旧规则行', '正文', 'pending')")
+    old = int(cur.lastrowid)
+    conn.commit()
+    ref = _propose_rules(conn, "合同号别编")["合同号别编"]
+    rid = store.get_version(conn, int(ref[4:])).rule_id
     as_user(_who("kb.review"))
-    said = kb_tools.kb_page_confirm(conn, {"ids": [rid]})
-    assert f"编号 {rid} 是 AI 规则" in said and "skill_confirm" in said, said
-    assert conn.execute("SELECT status FROM knowledge_pages WHERE id=?", (rid,)).fetchone()[0] == "pending"
+    said = kb_tools.kb_page_confirm(conn, {"ids": [old]})
+    assert f"编号 {old} 是 AI 规则" in said and "skill_confirm" in said, said
+    assert conn.execute("SELECT status FROM knowledge_pages WHERE id=?", (old,)).fetchone()[0] == "pending"
+    kb_tools.kb_page_confirm(conn, {"ids": [rid]})
+    assert store.get_rule(conn, rid).status == "pending", "规则中心里的规则不归它确认"
+    assert store.page_of(conn, ref).status == "pending"
 
 
-def _seed_conflict_cache(conn, owner: str, pairs) -> None:
-    """照「AI 规矩」页签查过一遍的样子，把这一批的结果写进本机缓存（`conflicts.check` 写的就是这一份）。"""
-    from bll.knowledge import conflicts
+def _seed_audit_cache(conn, owner: str, pairs) -> None:
+    """照「AI 规矩」页签体检过一遍的样子，把这一批的结果写进本机缓存（`audit.run` 写的就是这一份）。"""
+    from bll.rules import audit
 
-    pending, existing, _why = conflicts.gather(conn, owner)
-    _model, _cfg, shown = conflicts._model_of(None, None)                    # noqa: SLF001
-    conflicts._cache_write(conflicts._fingerprint(pending, existing, shown), {   # noqa: SLF001
+    live, pending, _why = audit.gather(conn, owner)
+    guards = audit.guardrails()
+    _model, _cfg, shown = audit._model_of(None, None)                          # noqa: SLF001
+    audit._cache_write(audit.fingerprint(live, pending, guards, shown), {      # noqa: SLF001
         "model": shown, "dropped": 0,
-        "conflicts": [{"new_id": f"db:{a}", "old_id": f"db:{b}", "kind": "矛盾", "why": "两条说法相反"}
-                      for a, b in pairs]})
+        "findings": [{"a": a, "b": b, "kind": "矛盾", "why": "两条说法相反"} for a, b in pairs]})
 
 
-def test_skill_confirm_reads_the_conflict_cache_before_confirming(conn, as_user):
+def test_skill_confirm_reads_the_audit_cache_before_confirming(conn, as_user):
     as_user(_who())
     ids = _propose_rules(conn, "规则甲", "规则乙", "规则丙")
     as_user(_who("kb.review"))
     said = kb_tools.skill_confirm(conn, {"ids": [ids["规则丙"]]})
-    assert said.startswith("已确认 1 页") and "这一批还没让 AI 查过冲突。" in said, said
+    assert said.startswith("已确认 1 条") and "这一批规则还没让 AI 体检过。" in said, said
 
-    _seed_conflict_cache(conn, "sales", [(ids["规则甲"], ids["规则乙"])])
+    _seed_audit_cache(conn, "sales", [(ids["规则甲"], ids["规则乙"])])
     said = kb_tools.skill_confirm(conn, {"ids": [ids["规则甲"]]})
-    assert f"编号 {ids['规则甲']}「规则甲」没确认" in said and "它和「规则乙」矛盾——两条说法相反" in said, said
-    assert "还没让 AI 查过" not in said
-    status = dict(conn.execute("SELECT title, status FROM knowledge_pages").fetchall())
-    assert status == {"规则甲": "pending", "规则乙": "pending", "规则丙": "confirmed"}
+    assert f"{ids['规则甲']}「规则甲」没确认" in said and "它和「规则乙」矛盾——两条说法相反" in said, said
+    assert "还没让 AI 体检过" not in said
+    rows = conn.execute("SELECT v.title, r.status FROM rules r JOIN rule_versions v"
+                        " ON v.id = COALESCE(r.live_version_id, r.pending_version_id)").fetchall()
+    assert dict(rows) == {"规则甲": "pending", "规则乙": "pending", "规则丙": "confirmed"}

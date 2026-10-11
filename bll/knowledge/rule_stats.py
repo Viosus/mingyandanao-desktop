@@ -158,8 +158,9 @@ def _part(t: Tally) -> str:
     return said
 
 
-def said_for(page, tallies: dict[str, RuleTally] | None = None) -> str:
-    """一条规则的本机转格式账，一句话（界面上选中一条规则时摆的数据）。没带过返回空串。"""
+def said_for(page, tallies: dict[str, RuleTally] | None = None, where: str = "本机") -> str:
+    """一条规则的转格式账，一句话（界面上选中一条规则时摆的数据）。没带过返回空串。
+    `where`：这份账是哪儿的——本机回执数的写「本机」，公司库 `rule_usage` 数的写「全公司」（`bll/rules/usage.tally`）。"""
     got = (tallies if tallies is not None else load()).get(str(getattr(page, "id", "") or ""))
     if got is None:
         return ""
@@ -178,4 +179,4 @@ def said_for(page, tallies: dict[str, RuleTally] | None = None) -> str:
         parts.append("改之前的版本" + _part(older))
     if got.unknown.carried:
         parts.append("没记版本的老记录" + _part(got.unknown))
-    return "本机转格式：" + "；".join(parts) if parts else ""
+    return f"{where}转格式：" + "；".join(parts) if parts else ""

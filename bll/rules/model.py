@@ -184,8 +184,10 @@ def to_page(rule: Rule, version: Version | None, *, entry: str) -> Page:
 
 
 def ref_kind(ref: str) -> tuple[str, int | None]:
-    """「rule:12」→ ("rule", 12)；「ver:57」→ ("ver", 57)；认不出 → ("", None)。"""
+    """「rule:12」→ ("rule", 12)；「ver:57」→ ("ver", 57)；纯数字「12」当「rule:12」；认不出 → ("", None)。"""
     text = str(ref or "").strip()
+    if text.isdigit():
+        return "rule", int(text)          # 老说法：纯数字编号就是那一条规则（搬家时编号沿用）
     for prefix, kind in ((RULE_PREFIX, "rule"), (VERSION_PREFIX, "ver")):
         if text.startswith(prefix):
             try:

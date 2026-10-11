@@ -339,8 +339,9 @@ def test_the_empty_rules_fact_goes_away_once_a_rule_exists_and_a_keyword_miss_sa
     """「AI 规矩」页签（2026-09-30 起和公司知识同一个编辑器，只列规则）同一个毛病：「没有 AI 规则」
     只写不收；带着关键词没检索到时要照筛选条件说。开库失败那句在库好了之后也收回来。"""
     from activity.dict_activity import _NO_RULES
-    from bll.knowledge import sources, store
+    from bll.knowledge import sources
     from bll.knowledge.model import Page
+    from bll.rules import store                          # 2026-10-09 起规则在规则中心
     from bll.store import db
 
     monkeypatch.setattr(sources, "load_shipped", lambda: ([], []))
@@ -400,17 +401,17 @@ def _as(monkeypatch, *granted) -> None:
     monkeypatch.setattr(caps, "_identity", lambda ident_=None: ident_ if ident_ is not None else ident)
 
 
-def _add_rules(*titles, slug: str = "") -> dict:
-    """往临时库里加几条待确认的规则，返回 {标题: 编号}（同一个标题加两次时后一条覆盖前一条的键）。"""
-    from bll.knowledge import store
+def _add_rules(*titles) -> dict:
+    """往临时库的规则中心里交几条待确认的规则（2026-10-09），返回 {标题: 规则编号}。"""
     from bll.knowledge.model import Page
+    from bll.rules import store
     from bll.store import db
 
     conn = db.connect()
     ids = {}
     try:
         for title in titles:
-            p = Page(slug=slug, title=title, body=f"{title}：正文。", feature="format", layout="forms",
+            p = Page(slug="", title=title, body=f"{title}：正文。", feature="format", layout="forms",
                      kind="rule", status="pending")
             ok, said = store.add_page(conn, p, updated_by="测试")
             assert ok, said
@@ -420,18 +421,46 @@ def _add_rules(*titles, slug: str = "") -> dict:
     return ids
 
 
+def _edit_shipped(body: str = "改过的写法。", *, confirm: bool = False) -> int:
+    """给随程序发的那一条（`_SHIPPED_SLUG`）交一份改法（`confirm` = 当场确认），回规则编号。"""
+    from bll.auth import caps
+    from bll.auth.service import Identity
+    from bll.knowledge.model import Page
+    from bll.rules import store
+    from bll.store import db
+
+    conn = db.connect()
+    try:
+        page = Page(slug=_SHIPPED_SLUG, title=_SHIPPED_TITLE, body=body, feature="format", layout="forms",
+                    kind="rule", status="pending", source="shipped")
+        ok, said = store.add_file_edit(conn, page, updated_by="测试")
+        assert ok, said
+        if confirm:
+            ident = Identity("boss", "admin", "cloud", "jxqc")
+            real = caps._identity                                               # noqa: SLF001
+            caps._identity = lambda ident_=None: ident_ if ident_ is not None else ident   # noqa: SLF001
+            try:
+                assert store.confirm(conn, [page.id]).startswith("已确认 1 条")
+            finally:
+                caps._identity = real                                           # noqa: SLF001
+        return page.db_id
+    finally:
+        conn.close()
+
+
 def _fake_ai(monkeypatch, pairs) -> None:
-    """AI 查冲突换成假的：当场跑、报 `pairs` 里那几对矛盾。"""
+    """AI 体检换成假的：当场跑、报 `pairs`（规则编号）里那几对矛盾。"""
     from activity import knowledge_pages_panel as panel_mod
-    from bll.knowledge import conflicts
+    from bll.rules import audit
 
     monkeypatch.setattr(panel_mod.PagesPanel, "_conflict_threads", False)
 
-    def fake_check(pending, existing, **_kw):
-        return conflicts.Report(ok=True, checked=[p.id for p in pending], conflicts=[
-            conflicts.Conflict(f"db:{a}", f"db:{b}", "矛盾", "两条说法相反") for a, b in pairs])
+    def fake_run(live, pending, **_kw):
+        ref = {p.db_id: p.id for p in live + pending}
+        return audit.Audit(ok=True, checked=len(live) + len(pending), findings=[
+            audit.Finding(ref[a], ref[b], "矛盾", "两条说法相反") for a, b in pairs if a in ref and b in ref])
 
-    monkeypatch.setattr(conflicts, "check", fake_check)
+    monkeypatch.setattr(audit, "run", fake_run)
 
 
 def _select(panel, ids) -> None:
@@ -458,7 +487,7 @@ def test_confirming_many_skips_the_ones_with_conflicts_but_one_alone_goes_throug
     panel.confirm_selected()
     assert _statuses(panel) == {"规则甲": "pending", "规则乙": "pending", "规则丙": "confirmed"}
     hint = panel.hint.text()
-    assert "已确认 1 页" in hint and "2 条有冲突没确认：" in hint, hint
+    assert "已确认 1 条" in hint and "2 条有冲突没确认：" in hint, hint
     assert "「规则甲」" in hint and "「规则乙」" in hint and "「规则丙」" not in hint, hint
     # 只选一条照确认：AI 误报的出口
     _select(panel, {ids["规则甲"]})
@@ -498,11 +527,11 @@ class _ForeverWorker:
 
 def test_nothing_is_confirmed_in_bulk_while_the_ai_is_still_checking(page, monkeypatch) -> None:
     from activity import knowledge_pages_panel as panel_mod
-    from bll.knowledge import conflicts
+    from bll.rules import audit
 
     ids = _add_rules("规则甲", "规则乙")
-    monkeypatch.setattr(panel_mod, "_ConflictWorker", _ForeverWorker)
-    monkeypatch.setattr(conflicts, "check", lambda *_a, **_k: pytest.fail("在线程里查，界面线程不该当场查"))
+    monkeypatch.setattr(panel_mod, "_AuditWorker", _ForeverWorker)
+    monkeypatch.setattr(audit, "run", lambda *_a, **_k: pytest.fail("在线程里查，界面线程不该当场查"))
     refresh_skills(page)
     panel = page._rules                                                              # noqa: SLF001
     assert panel.workers_running()
@@ -524,40 +553,29 @@ def test_picking_one_that_still_conflicts_with_a_third_rejects_the_other_only(pa
     panel.keep_a_btn.click()
     got = _statuses(panel)
     assert "规则乙" not in got and got["规则甲"] == "pending" and got["规则丁"] == "pending"
-    assert "驳回了「规则乙」这条提议" in panel.hint.text()
+    assert "「规则乙」驳回了" in panel.hint.text(), panel.hint.text()
     assert "「规则甲」还和「规则丁」有冲突，这一次没确认。" in panel.hint.text(), panel.hint.text()
 
 
-def test_two_edits_of_a_shipped_rule_show_up_as_a_program_conflict(page, monkeypatch) -> None:
+def test_an_edit_of_a_shipped_rule_waits_beside_it_and_confirming_covers_it(page, monkeypatch) -> None:
+    """2026-10-09 规则中心：同一条规则最多一份等审的改法——「同一条的两个版本」从结构上不会再有（原先那条用例测的是
+    程序把 S 与 S-2 认成两个版本）。这里锁：改法等在随包原条旁边（原条照旧生效、不被藏掉），确认之后盖住它。"""
     from activity import knowledge_pages_panel as panel_mod
-    from bll.knowledge import conflicts
 
     monkeypatch.setattr(panel_mod.PagesPanel, "_conflict_threads", False)
-    monkeypatch.setattr(conflicts, "check", lambda pending, existing, **_k: conflicts.Report(
-        ok=True, checked=[p.id for p in pending]))
-    first = _add_rules(_SHIPPED_TITLE, slug=_SHIPPED_SLUG)[_SHIPPED_TITLE]
-    second = _add_rules(_SHIPPED_TITLE, slug=_SHIPPED_SLUG)[_SHIPPED_TITLE]
-    _as(monkeypatch)                                                    # 没有审核权限：程序查出来的照样看得见
+    rid = _edit_shipped()
+    _as(monkeypatch)
     refresh_skills(page)
     panel = page._rules                                                              # noqa: SLF001
-    same = [(p.source, p.status) for p in panel.rows if p.slug.startswith(_SHIPPED_SLUG)]
-    assert same == [("shipped", "confirmed"), ("db", "pending"), ("db", "pending")], \
-        "待确认的改法不把随包原条藏掉：它一直在生效"
-    heads = [panel.table.horizontalHeaderItem(k).text() for k in range(panel.table.columnCount())]
-    i = next(i for i, p in enumerate(panel.rows) if p.db_id == second)
-    cell = panel.table.item(i, heads.index("冲突")).text()
-    assert cell == f"两个版本（程序查出）：「{_SHIPPED_TITLE}」#{first}（待确认）", cell
-    assert "程序查出 1 处同一条规则的两个版本" in panel.conflict_note.text()
+    same = [(p.source, p.status) for p in panel.rows if p.slug == _SHIPPED_SLUG]
+    assert same == [("shipped", "confirmed"), ("db", "pending")], "待确认的改法不把随包原条藏掉：它一直在生效"
 
     _as(monkeypatch, "kb.review")
     refresh_skills(page)
-    panel.table.selectRow(next(i for i, p in enumerate(panel.rows) if p.db_id == second))
-    assert panel.conflict_text.text().startswith("程序查出来的：")
-    assert panel.keep_a_btn.text().endswith(f"#{second}") and panel.keep_b_btn.text().endswith(f"#{first}"), \
-        "两条标题一字不差，按钮靠编号分"
-    panel.keep_a_btn.click()
+    _select(panel, {rid})
+    panel.confirm_selected()
     db_rows = [(p.db_id, p.slug, p.status) for p in panel.rows if p.db_id is not None]
-    assert db_rows == [(second, _SHIPPED_SLUG, "confirmed")], db_rows
+    assert db_rows == [(rid, _SHIPPED_SLUG, "confirmed")], db_rows
     assert not any(p.source == "shipped" and p.slug == _SHIPPED_SLUG for p in panel.rows), \
         "确认之后它盖住随包那条"
 
@@ -586,16 +604,9 @@ def test_switching_off_a_confirmed_edit_of_a_shipped_rule_offers_two_ways(page, 
     from PySide6.QtWidgets import QMenu
 
     from activity import knowledge_pages_panel as panel_mod
-    from bll.knowledge import store
-    from bll.store import db
 
     monkeypatch.setattr(panel_mod.PagesPanel, "_conflict_threads", False)
-    first = _add_rules(_SHIPPED_TITLE, slug=_SHIPPED_SLUG)[_SHIPPED_TITLE]
-    conn = db.connect()
-    try:
-        store.set_status(conn, [first], "confirmed")
-    finally:
-        conn.close()
+    first = _edit_shipped(confirm=True)
     refresh_skills(page)
     panel = page._rules                                                              # noqa: SLF001
     i = next(i for i, p in enumerate(panel.rows) if p.db_id == first)
@@ -607,9 +618,26 @@ def test_switching_off_a_confirmed_edit_of_a_shipped_rule_offers_two_ways(page, 
     finally:
         menu.deleteLater()
     panel.hide_selected()                                               # 「关掉选中」那颗键：缺省退回随程序发的
-    assert f"退回了待确认，随程序发的「{_SHIPPED_TITLE}」重新生效" in panel.hint.text(), panel.hint.text()
-    assert _statuses(panel)[_SHIPPED_TITLE] == "pending"
-    assert any(p.source == "shipped" and p.slug == _SHIPPED_SLUG for p in panel.rows)
+    assert "已退回随程序发的 1 条" in panel.hint.text(), panel.hint.text()
+    assert first not in {p.db_id for p in panel.rows}, "改法退回了：列表上它自己那一行不摆"
+    _as(monkeypatch, "rules.edit")                                    # 有「维护 AI 规则」、没有「审核确认」
+    refresh_skills(page)
+    i = next(i for i, p in enumerate(panel.rows) if p.source == "shipped" and p.slug == _SHIPPED_SLUG)
+    # 改法还在历史里：随包原条那一行摆「历史版本」，有「审核确认」的人能回滚回来（2026-10-09）
+    panel.table.selectRow(i)
+    assert not panel.history_btn.isHidden()
+    panel.show_history()
+    vid, label, can = panel.last_history[0]
+    assert "被替下" in label and can is False, "没有审核权限，回滚不了"
+    _as(monkeypatch, "kb.review", "rules.edit")
+    refresh_skills(page)
+    panel.table.selectRow(next(i for i, p in enumerate(panel.rows) if p.source == "shipped"
+                               and p.slug == _SHIPPED_SLUG))
+    panel.show_history()
+    assert panel.last_history[0][2] is True
+    panel.rollback_to(vid)
+    assert "已回滚到第 1 版" in panel.hint.text(), panel.hint.text()
+    assert _statuses(panel)[_SHIPPED_TITLE] == "confirmed"
     panel.table.selectRow(next(i for i, p in enumerate(panel.rows) if p.db_id == first))
     panel.hide_selected(with_shipped=True)
     assert f"随程序发的「{_SHIPPED_TITLE}」也跟着关掉了（能恢复）" in panel.hint.text(), panel.hint.text()
@@ -648,21 +676,18 @@ def _sealant(action: str = "excuse", **kw):
 
 
 def _insert_inbox(rule=None, *, status: str = "confirmed", feature: str = "inbox") -> int:
-    """直接写库（同收件箱那几份测试）：公司共享、kind=rule、命中词带记号；`feature="any"` 造被老版强转过的那种。"""
+    """直接写库（同收件箱那几份测试）：公司共享的收件规则，2026-10-09 起写进规则中心（`tests/rules_fixtures`）；
+    `feature="any"` 造被老版强转过的那种。回规则编号。"""
     from bll.inbox import policy
-    from bll.knowledge.model import INBOX_SENTINEL
     from bll.store import db
+    from tests.rules_fixtures import insert_rule
 
     rule = rule or _sealant()
     conn = db.connect()
     try:
-        cur = conn.execute(
-            "INSERT INTO knowledge_pages(slug, owner, feature, kind, title, body, status, match_terms, updated_at,"
-            " updated_by) VALUES(?,?,?,?,?,?,?,?,?,?)",
-            (f"inbox-{rule.item}-{rule.action}-{status}-{feature}", "", feature, "rule", policy.title_for(rule),
-             policy.format_body(rule), status, INBOX_SENTINEL, "2026-10-04 09:00:00", "张浩雨（czzhy）"))
-        conn.commit()
-        return int(cur.lastrowid)
+        return insert_rule(conn, policy.format_body(rule), status=status, feature=feature,
+                           title=policy.title_for(rule), slug=f"inbox-{rule.item}-{rule.action}-{status}-{feature}",
+                           who="张浩雨（czzhy）")
     finally:
         conn.close()
 
@@ -740,7 +765,6 @@ def test_selecting_an_inbox_rule_shows_what_the_program_reads(page, inbox_switch
 def test_a_new_inbox_rule_gets_the_skeleton_and_the_option_follows_the_switch(page, inbox_switch) -> None:
     from activity.knowledge_pages_panel import _pick
     from bll.inbox import policy
-    from bll.knowledge.model import INBOX_SENTINEL
     from bll.store import db
 
     panel = page._rules                                                              # noqa: SLF001
@@ -768,12 +792,12 @@ def test_a_new_inbox_rule_gets_the_skeleton_and_the_option_follows_the_switch(pa
     assert "确认之前不会拿来判缺" in panel.hint.text(), panel.hint.text()
     conn = db.connect()
     try:
-        row = conn.execute("SELECT slug, title, feature, match_terms, status, layout, stage, customer, owner"
-                           " FROM knowledge_pages").fetchone()
+        row = conn.execute("SELECT r.slug, v.title, v.feature, v.enforce, r.status, v.layout, v.stage, r.owner"
+                           " FROM rules r JOIN rule_versions v ON v.id = r.pending_version_id").fetchone()
     finally:
         conn.close()
-    assert tuple(row) == ("inbox-sealant", "收件：封胶不算缺（加工是中空）", "inbox", INBOX_SENTINEL, "pending",
-                          "any", "global", "", ""), tuple(row)
+    assert tuple(row) == ("inbox-sealant", "收件：封胶不算缺（加工是中空）", "inbox", "inbox", "pending",
+                          "any", "global", ""), tuple(row)
 
 
 def test_editing_keeps_doc_kind_source_ref_and_heading_path(page) -> None:
@@ -781,6 +805,7 @@ def test_editing_keeps_doc_kind_source_ref_and_heading_path(page) -> None:
     整页）；迁移来的规则改一次标题，来历就没了。"""
     from bll.knowledge import store
     from bll.knowledge.model import Page
+    from bll.rules import store as rules_store
     from bll.store import db
 
     conn = db.connect()
@@ -789,9 +814,10 @@ def test_editing_keeps_doc_kind_source_ref_and_heading_path(page) -> None:
                                              kind="reference", doc_kind="参考资料", source_ref="GB/T 11944-2025",
                                              heading_path="5 要求"), updated_by="测试")
         assert ok, said
-        ok, said = store.add_page(conn, Page(slug="moved", title="加工要求按此顺序", body="正文。", kind="rule",
-                                             feature="format", source_ref="从张浩雨这台电脑上的转换规则迁来"),
-                                  updated_by="测试")
+        ok, said = rules_store.add_page(conn, Page(slug="moved", title="加工要求按此顺序", body="正文。",
+                                                   kind="rule", feature="format",
+                                                   source_ref="从张浩雨这台电脑上的转换规则迁来"),
+                                        updated_by="测试")
         assert ok, said
     finally:
         conn.close()
@@ -810,7 +836,8 @@ def test_editing_keeps_doc_kind_source_ref_and_heading_path(page) -> None:
     conn = db.connect()
     try:
         ref = conn.execute("SELECT doc_kind, source_ref FROM knowledge_pages WHERE slug = 'gb-11944'").fetchone()
-        moved = conn.execute("SELECT title, source_ref FROM knowledge_pages WHERE slug = 'moved'").fetchone()
+        moved = conn.execute("SELECT v.title, v.source_ref FROM rules r JOIN rule_versions v"
+                             " ON v.id = r.pending_version_id WHERE r.slug = 'moved'").fetchone()
     finally:
         conn.close()
     assert tuple(ref) == ("参考资料", "GB/T 11944-2025")

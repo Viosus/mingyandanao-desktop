@@ -1075,7 +1075,8 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _excel_set_cells, False),
     ToolSpec("skill_propose",
              "把一条 AI 规则记成待确认的提议（发现 AI 哪里做错了、厂里有新的写法要求，就用这个记下来）。"
-             "确认之后才会真正约束 AI。任何人都能提议。"
+             "确认之后才会真正约束 AI。任何人都能提议。已有一条说的是同一件事时，给 rule_id 交一份那一条的改法，"
+             "别另起一条。"
              "AI收件箱里「哪一项不算缺」的收件规则不在这里提（只在资源页 AI收件箱那一单上交）。写操作，需用户确认",
              # 键的词表以 bll/knowledge/model.py 为准（FEATURES / LAYOUTS / STAGES）；inbox（收件核对）这一档
              # 对话里不收（kb_tools 文件头最后一条，2026-10-04）
@@ -1093,7 +1094,10 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                                           " / quote 报价 / deliver 交付 / global 全阶段通用；只对用在对话里的规则"
                                           "才有意义，拿不准就填全阶段通用"},
                  "severity": {"type": "string",
-                              "description": "must 必守（原文之后再点一次名）/ should 应当 / hint 提示；拿不准就 should"}},
+                              "description": "must 必守（原文之后再点一次名）/ should 应当 / hint 提示；拿不准就 should"},
+                 # 2026-10-09 规则中心：给已有的那一条交改法（人人可，确认之前生效的那一版不动）
+                 "rule_id": {"type": "string",
+                             "description": "改已有的那一条时填 skill_list 里它的 id（rule:N 或 shipped:…）；新提一条不填"}},
                 ["title", "body"]),
              _kb_tools.skill_propose, False, needs_ctx=True),
     ToolSpec("skill_list", "查看规则库里的规则（随程序发的与公司库里的都在；按适用 / 阶段 / 状态 / 关键词筛）",
@@ -1107,20 +1111,22 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _kb_tools.skill_list, True),
     ToolSpec("skill_confirm",
              "把规则标记为已确认（开始约束 AI）。只有维护模式对话可用。写操作，需用户确认",
-             _p({"ids": {"type": "array", "items": {"type": "integer"}}}, ["ids"]),
+             _p({"ids": {"type": "array", "items": {"type": "string"},
+                         "description": "skill_list 里 id 那一格：等审的那一版 ver:N（或它那一条 rule:N）"}}, ["ids"]),
              _kb_tools.skill_confirm, False, requires_mode="maintenance", requires_cap="kb.review"),
     ToolSpec("skill_update",
-             "修改一条规则（只改给到的字段，改完退回待确认）。随程序发的规则会另存一条盖住它。"
+             "修改一条规则（只改给到的字段）：交一份新的改法，确认之前生效的那一版不动。随程序发的规则交一份它的改法，确认之后盖住它。"
              "收件规则（收件核对）不在这里改。只有维护模式对话可用。写操作，需用户确认",
              _p({"id": {"type": "string",
-                        "description": "skill_list 里 id 那一格：公司库里的是数字，随程序发的是 shipped:… 那一串"},
+                        "description": "skill_list 里 id 那一格：rule:N / ver:N，随程序发的是 shipped:… 那一串"},
                  "title": {"type": "string"}, "body": {"type": "string"},
                  "feature": {"type": "string"}, "layout": {"type": "string"},
                  "stage": {"type": "string"}, "severity": {"type": "string"}}, ["id"]),
              _kb_tools.skill_update, False, requires_mode="maintenance", requires_cap="rules.edit"),
     ToolSpec("skill_delete",
-             "删除公司库里的规则（随程序发的删不了）。只有维护模式对话可用。写操作，需用户确认",
-             _p({"ids": {"type": "array", "items": {"type": "integer"}}}, ["ids"]),
+             "删除公司库里的规则（随程序发的删不了）；ver:N 是撤回那一份等审的改法。只有维护模式对话可用。写操作，需用户确认",
+             _p({"ids": {"type": "array", "items": {"type": "string"},
+                         "description": "skill_list 里 id 那一格：rule:N（整条删）/ ver:N（撤回等审的改法）"}}, ["ids"]),
              _kb_tools.skill_delete, False, requires_mode="maintenance", requires_cap="rules.edit"),
     ToolSpec("run_check",
              "重新跑一遍信息核对（拿库里的合同、料单、任务单互相对）。"

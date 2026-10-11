@@ -151,7 +151,7 @@ def test_a_form_with_no_rules_at_all_says_so(monkeypatch) -> None:
 
 def test_the_chat_prompt_carries_chat_rules_not_format_rules(conn, as_user) -> None:
     from bll.ai.chat_service import build_system_prompt_ex
-    from bll.knowledge import store
+    from bll.rules import store                          # 2026-10-09 起规则在规则中心
 
     as_user(_who("kb.review", "rules.edit"))
     ok, _ = store.add_page(conn, Page(slug="chat-r", title="对话里先说结论", body="第一句就是结论",
@@ -165,36 +165,40 @@ def test_the_chat_prompt_carries_chat_rules_not_format_rules(conn, as_user) -> N
 # ---------------------------------------------------------------- 权限按类型分
 
 def test_rules_need_the_rules_cap_and_knowledge_needs_the_kb_cap(conn, as_user) -> None:
-    from bll.knowledge import store
+    """2026-10-09 起规则在规则中心、知识在 knowledge_pages，两个写入口各管各的权限；公司知识那一边存不进规则。"""
+    from bll.knowledge import store as knowledge
+    from bll.rules import store as rules
 
     as_user(_who("kb.review", "rules.edit", "kb.edit", membership="admin"))
-    _ok, _ = store.add_page(conn, Page(slug="r1", title="规则", body="b", kind="rule", status="confirmed"))
-    _ok, _ = store.add_page(conn, Page(slug="k1", title="知识", body="b", kind="doc", status="confirmed"))
-    rid = conn.execute("SELECT id FROM knowledge_pages WHERE slug='r1'").fetchone()[0]
+    _ok, _ = rules.add_page(conn, Page(slug="r1", title="规则", body="b", kind="rule", status="confirmed"))
+    _ok, _ = knowledge.add_page(conn, Page(slug="k1", title="知识", body="b", kind="doc", status="confirmed"))
+    rid = f"rule:{rules.find_slot(conn, '', 'r1').id}"
     kid = conn.execute("SELECT id FROM knowledge_pages WHERE slug='k1'").fetchone()[0]
 
     as_user(_who("kb.edit"))
-    assert "维护 AI 规则" in store.set_status(conn, [rid], "hidden")
-    assert store.set_status(conn, [kid], "hidden").startswith("已关掉")
-    assert "维护 AI 规则" in store.delete_pages(conn, [rid, kid]), "一次动两类，两项都要"
+    assert "维护 AI 规则" in rules.set_status(conn, [rid], "hidden")
+    assert knowledge.set_status(conn, [kid], "hidden").startswith("已关掉")
+    assert "维护 AI 规则" in rules.delete_pages(conn, [rid])
 
     as_user(_who("rules.edit"))
-    assert store.set_status(conn, [rid], "hidden").startswith("已关掉")
-    assert "维护知识库" in store.set_status(conn, [kid], "pending")
-    ok, said = store.update_page(conn, rid, Page(slug="r1", title="规则改", body="b2", kind="rule"))
+    assert rules.set_status(conn, [rid], "hidden").startswith("已关掉")
+    assert "维护知识库" in knowledge.set_status(conn, [kid], "pending")
+    ok, said = rules.update_page(conn, rid, Page(slug="r1", title="规则改", body="b2", kind="rule"))
     assert ok, said
-    ok, said = store.update_page(conn, rid, Page(slug="r1", title="改成知识", body="b2", kind="doc"))
-    assert not ok and "维护知识库" in said, "把一条规则改成知识页，新旧两类的权限都要"
+    ok, said = knowledge.update_page(conn, kid, Page(slug="k1", title="改成规则", body="b2", kind="rule"))
+    assert not ok and "规则中心" in said, "公司知识那一边存不进规则"
 
 
 def test_list_pages_splits_rules_from_knowledge(conn, as_user) -> None:
-    from bll.knowledge import store
+    from bll.knowledge import store as knowledge
+    from bll.rules import store as rules
 
     as_user(_who(membership="admin"))
-    store.add_page(conn, Page(slug="r1", title="规则", body="b", kind="rule"))
-    store.add_page(conn, Page(slug="k1", title="知识", body="b", kind="case"))
-    assert [p.slug for p in store.list_pages(conn, rules=True)[0]] == ["r1"]
-    assert [p.slug for p in store.list_pages(conn, rules=False)[0]] == ["k1"]
+    rules.add_page(conn, Page(slug="r1", title="规则", body="b", kind="rule"))
+    knowledge.add_page(conn, Page(slug="k1", title="知识", body="b", kind="case"))
+    assert [p.slug for p in rules.list_pages(conn)[0]] == ["r1"]
+    assert [p.slug for p in knowledge.list_pages(conn, rules=False)[0]] == ["k1"]
+    assert knowledge.list_pages(conn, rules=True) == ([], ""), "规则不在 knowledge_pages 里列"
 
 
 # ---------------------------------------------------------------- 迁移
@@ -226,8 +230,9 @@ def test_skill_tools_read_and_write_the_rule_library(conn, as_user) -> None:
     said = kb_tools.skill_propose(conn, {"title": "合同号别编", "body": "没有就填 null", "feature": "format",
                                          "layout": "contract", "severity": "must"})
     assert "待确认" in said
-    row = conn.execute("SELECT kind, feature, layout, priority, status FROM knowledge_pages").fetchone()
-    assert tuple(row) == ("rule", "format", "contract", 3, "pending")
+    row = conn.execute("SELECT v.feature, v.layout, v.priority, r.status FROM rules r"
+                       " JOIN rule_versions v ON v.id = r.pending_version_id").fetchone()
+    assert tuple(row) == ("format", "contract", 3, "pending")
 
     listed = json.loads(kb_tools.skill_list(conn, {"feature": "format"}))
     titles = [r["title"] for r in listed["rules"]]
@@ -236,8 +241,9 @@ def test_skill_tools_read_and_write_the_rule_library(conn, as_user) -> None:
     as_user(_who("rules.edit"))
     said = kb_tools.skill_update(conn, {"id": "shipped:rules/fmt-date-style", "body": "照原件抄日期"})
     assert "待确认" in said
-    got = conn.execute("SELECT slug, kind FROM knowledge_pages WHERE body = '照原件抄日期'").fetchone()
-    assert tuple(got) == ("fmt-date-style", "rule"), "改随包的规则 = 另存一条同 slug 的（确认后盖住它）"
+    got = conn.execute("SELECT r.slug, r.status FROM rules r JOIN rule_versions v ON v.id = r.pending_version_id"
+                       " WHERE v.body = '照原件抄日期'").fetchone()
+    assert tuple(got) == ("fmt-date-style", "pending"), "改随包的规则 = 在它那个位置上交一份改法（确认后盖住它）"
 
 
 def test_skill_tools_refuse_knowledge_pages(conn, as_user) -> None:
@@ -247,8 +253,10 @@ def test_skill_tools_refuse_knowledge_pages(conn, as_user) -> None:
     as_user(_who(membership="admin"))
     store.add_page(conn, Page(slug="k1", title="知识", body="b", kind="doc"))
     kid = conn.execute("SELECT id FROM knowledge_pages WHERE slug='k1'").fetchone()[0]
-    assert "不是规则库里的规则" in kb_tools.skill_confirm(conn, {"ids": [kid]})
-    assert "不是规则库里的规则" in kb_tools.skill_delete(conn, {"ids": [kid]})
+    # 规则在规则中心：知识页的编号在那边对不上任何一条规则，一个字都不动
+    said = kb_tools.skill_confirm(conn, {"ids": [kid]})
+    assert said == f"没有编号为 {kid} 的规则，没动。", said
+    assert kb_tools.skill_delete(conn, {"ids": [kid]}) == f"没有编号为 {kid} 的规则，没动。"
     assert conn.execute("SELECT COUNT(*) FROM knowledge_pages").fetchone()[0] == 1
 
 

@@ -2,14 +2,16 @@
 """知识库「AI 规矩 / 公司知识」页签那一侧的复核修补（2026-10-04，离屏；每条一个修之前红的用例）。
 
 锁住的（`activity/knowledge_pages_panel.py` / `activity/dict_activity.py`）：
-- 编辑区摆着的那一条被眼前的筛选筛掉之后再存一次：slug 与来历照摆进来时那一份（原先按标题另起 slug、来历清空，
-  随包改法离开 S 那个位置，版本那道闸也认不出它，确认之后两种写法一起生效）；
+- 编辑区摆着的那一条被眼前的筛选筛掉之后再存一次：还是交给同一条规则的改法、来历照摆进来时那一份
+  （原先按标题另起 slug、来历清空，随包改法离开 S 那个位置，确认之后两种写法一起生效）；
 - 「适用」换成收件核对再换回来：锁住的那几格照换进去之前的值摆回去（原先清空，存一次范围就悄悄变宽）；
-- 二选一留下的 S-2（老客户端留下的）右键给「退回随程序发的 / 连随程序发的一起关」，关掉缺省退回随包那条；
 - 文件那一行再改一遍不另存 -2（待确认的库行不再盖住它之后，它一直摆着）；
 - 「驳回选中」那一扇写「确认驳回」「驳回」，取消了就什么都不动；没选、只选了文件里的照实说；
 - 二选一那两颗键有对象名（键上是数据，铁律 12 那道运行时扫描登记得了）；
 - 保存收件规则时点名客户资料与订单里都找不到的客户。
+2026-10-09 规则中心起同一条规则最多一份等审的改法，「S 与 S-2 两个版本」从结构上不会再有：原先两条用例
+（筛掉之后的第二个版本过不了版本闸、老客户端留下的 S-2 右键给两种关法）随之删了，「退回随程序发的 / 连随程序发的一起关」
+那两种关法在 `tests/test_knowledge_pages_offscreen.py` 里照旧锁着。
 库是临时 SQLite（`db.default_db_path` 钉到它上面），零模型。
 """
 
@@ -27,7 +29,7 @@ if str(ROOT) not in sys.path:
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QMenu  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
 from tests.probes_pages import refresh_pages, refresh_skills  # noqa: E402
 
@@ -43,13 +45,13 @@ MOVED = "从张浩雨（czzhy） 这台电脑上的转换规则迁来（旧 comm
 def page(monkeypatch, tmp_path):
     from activity import knowledge_pages_panel as panel_mod
     from activity.dict_activity import DictActivity
-    from bll.knowledge import conflicts
+    from bll.rules import audit
     from bll.store import db
 
     monkeypatch.setattr(db, "default_db_path", lambda: tmp_path / "erpf.db")
     monkeypatch.setattr(panel_mod.PagesPanel, "_conflict_threads", False)
-    monkeypatch.setattr(conflicts, "check", lambda pending, existing, **_k: conflicts.Report(
-        ok=True, checked=[p.id for p in pending]))
+    monkeypatch.setattr(audit, "run", lambda live, pending, **_k: audit.Audit(
+        ok=True, checked=len(live) + len(pending)))
     p = DictActivity()
     p._exec_dialogs = False            # noqa: SLF001
     p._confirm_dialogs = False         # noqa: SLF001
@@ -87,44 +89,41 @@ def _db():
     return db.connect()
 
 
-def _add(slug, title, body, *, status="pending", source_ref="", layout="forms", customer="", terms=(),
-         priority=2) -> int:
-    from bll.knowledge import store
-    from bll.knowledge.model import Page
+def _add(slug, title, body, *, status="pending", source_ref="", layout="forms", priority=2) -> int:
+    """规则中心里直接写一条（2026-10-09，`tests/rules_fixtures`）。回规则编号。"""
+    from tests.rules_fixtures import insert_rule
 
     conn = _db()
     try:
-        p = Page(slug=slug, title=title, body=body, feature="format", layout=layout, kind="rule",
-                 status="pending", source="db", source_ref=source_ref, customer=customer,
-                 match_terms=tuple(terms), priority=priority)
-        ok, said = store.add_page(conn, p, updated_by="测试")
-        assert ok, said
-        if status != "pending":
-            conn.execute("UPDATE knowledge_pages SET status = ? WHERE id = ?", (status, p.db_id))
-            conn.commit()
-        return p.db_id
+        return insert_rule(conn, body, status=status, feature="format", layout=layout, title=title, slug=slug,
+                           priority=priority, source_ref=source_ref, who="测试")
     finally:
         conn.close()
 
 
-def _row(pid):
-    from bll.knowledge import store
+def _row(rid):
+    """这一条眼前那一版：有等审的改法就是它（刚存的那一份），没有就是生效 / 关掉的那一行。整条没了回 None。"""
+    from bll.rules import store
 
     conn = _db()
     try:
-        got = conn.execute("SELECT * FROM knowledge_pages WHERE id = ?", (pid,)).fetchone()
-        return store.row_to_page(got) if got is not None else None
+        rule = store.get_rule(conn, rid)
+        if rule is None:
+            return None
+        rows = store.entries_of(rule)
+        return next((p for p in rows if p.status == "pending"), rows[0] if rows else None)
     finally:
         conn.close()
 
 
 def _live() -> list:
-    from bll.knowledge import sources, store
+    from bll.knowledge import sources
+    from bll.rules import store
 
     conn = _db()
     try:
         shipped, _ = sources.load_shipped()
-        db_pages, _ = store.load_for_prompt(conn, "")
+        db_pages, _ = store.live_pages(conn, "")
         return sorted(p.id for p in sources.merge(shipped, db_pages) if p.slug == S or p.slug.startswith(S + "-"))
     finally:
         conn.close()
@@ -140,11 +139,11 @@ def _select(panel, pred) -> int:
 
 # ======================================================================= 被筛掉之后再存一次
 
-def test_saving_twice_under_a_filter_keeps_the_slug_and_the_origin(page) -> None:
-    """「状态」筛着「已确认」、改一条迁来的已确认随包改法：第一次存完它退回待确认、从列表里消失（编辑区还摆着它）；
-    再改一个字再存——原先在列表里找不到那一行，slug 换成按标题生的、来历清空，确认之后随包原条和它一起生效。"""
+def test_saving_twice_under_a_filter_keeps_the_rule_and_the_origin(page) -> None:
+    """「状态」筛着「已确认」、改一条迁来的已确认随包改法：第一次存完那一份改法待确认、从列表里消失（编辑区还摆着它）；
+    再改一个字再存——还是同一条规则的改法（S 那个位置）、来历照旧；确认之后它盖住随包原条，不是两种写法一起生效。"""
     from activity.knowledge_pages_panel import _pick
-    from bll.knowledge import store
+    from bll.rules import store
 
     eight = _add(S, T, "补 mm、钢写成钢化。", status="confirmed", source_ref=MOVED)
     refresh_skills(page)
@@ -153,39 +152,19 @@ def test_saving_twice_under_a_filter_keeps_the_slug_and_the_origin(page) -> None
     _select(panel, lambda p: p.db_id == eight)
     panel.body.setPlainText("补 mm、钢写成钢化，夹胶写全。")
     panel.save()
-    assert not any(p.db_id == eight for p in panel.rows), "退回待确认之后被「已确认」筛掉了"
+    assert not any(p.db_id == eight and p.status == "pending" for p in panel.rows), \
+        "等审的那一份改法被「已确认」筛掉了"
     panel.body.setPlainText("补 mm、钢写成钢化，夹胶要写全。")
     panel.save()
     row = _row(eight)
-    assert (row.slug, row.source_ref, row.status) == (S, MOVED, "pending"), (row.slug, row.source_ref)
+    assert (row.slug, row.source_ref, row.status, row.body) == (S, MOVED, "pending", "补 mm、钢写成钢化，夹胶要写全。")
     conn = _db()
     try:
-        assert store.set_status(conn, [eight], "confirmed").startswith("已确认 1 页")
+        assert [r.id for r in store.load_rules(conn)] == [eight], "两次存都交给同一条，没另起一条"
+        assert store.set_status(conn, [f"rule:{eight}"], "confirmed").startswith("已确认 1 条")
     finally:
         conn.close()
-    assert _live() == [f"db:{eight}"], "它盖住随包那一条，不是两种写法一起生效"
-
-
-def test_a_filtered_out_second_version_still_cannot_escape_the_version_gate(page) -> None:
-    """#8 已确认、第二台的 S-2 待确认：选中 S-2、换到「已确认」筛选（它被筛掉）再存——原先 slug 换掉，版本闸放行，两条一起生效。"""
-    from activity.knowledge_pages_panel import _pick
-    from bll.knowledge import store
-
-    _eight = _add(S, T, "补 mm、钢写成钢化。", status="confirmed")
-    two = _add(S, T, "照原件原样抄。")
-    refresh_skills(page)
-    panel = page._rules                                                              # noqa: SLF001
-    _select(panel, lambda p: p.db_id == two)
-    _pick(panel.status, "confirmed")
-    panel.body.setPlainText("照原件原样抄，不补 mm。")
-    panel.save()
-    assert _row(two).slug == f"{S}-2"
-    conn = _db()
-    try:
-        said = store.set_status(conn, [two], "confirmed")
-    finally:
-        conn.close()
-    assert "没确认" in said and not said.startswith("已确认"), said
+    assert _live() == [f"rule:{eight}"], "它盖住随包那一条，不是两种写法一起生效"
 
 
 # ======================================================================= 「适用」换过去再换回来
@@ -194,8 +173,7 @@ def test_flipping_the_feature_to_inbox_and_back_keeps_the_scope(page, inbox_swit
     from activity.knowledge_pages_panel import _pick
 
     inbox_switch(True)
-    rid = _add("fmt-x", "精磨四边写法", "写精磨四边。", status="confirmed", layout="contract",
-               customer="某某门窗", terms=("精磨", "四边"), priority=3)
+    rid = _add("fmt-x", "精磨四边写法", "写精磨四边。", status="confirmed", layout="contract", priority=3)
     refresh_skills(page)
     panel = page._rules                                                              # noqa: SLF001
     _select(panel, lambda p: p.db_id == rid)
@@ -214,35 +192,6 @@ def test_flipping_the_feature_to_inbox_and_back_keeps_the_scope(page, inbox_swit
     panel.save()
     row = _row(rid)
     assert (row.layout, row.priority, row.customer, row.match_terms) == ("contract", 3, "", ())
-
-
-# ======================================================================= 老客户端留下的 S-2：右键与关掉
-
-def test_the_right_click_offers_both_ways_on_a_kept_suffixed_edit(page) -> None:
-    first = _add(S, T, "补 mm、钢写成钢化。", status="hidden")
-    second = _add(S, T, "照原件原样抄，不补 mm。", status="confirmed")
-    pending = _add(S, T, "第三种写法。")
-    assert _row(second).slug == f"{S}-2" and _row(pending).slug == f"{S}-3"
-    refresh_skills(page)
-    panel = page._rules                                                              # noqa: SLF001
-
-    def extra(pid) -> list:
-        i = next(i for i, p in enumerate(panel.rows) if p.db_id == pid)
-        menu = QMenu()
-        try:
-            panel._menu_extra(menu, [panel.row_dict(i)])                             # noqa: SLF001
-            return [a.text() for a in menu.actions() if a.text()]
-        finally:
-            menu.deleteLater()
-
-    assert extra(second) == ["退回随程序发的", "连随程序发的一起关"]
-    assert extra(pending) == [], "待确认的 S-数字 关掉碰不到随包那一条"
-    _select(panel, lambda p: p.db_id == second)
-    panel.hide_selected()
-    assert f"退回了待确认，随程序发的「{T}」重新生效" in panel.hint.text(), panel.hint.text()
-    assert _live() == [SHIPPED_ID]
-    assert any(p.source == "shipped" and p.slug == S for p in panel.rows), "随包那一行回到列表里"
-    assert _row(first).status == "hidden"
 
 
 # ======================================================================= 文件那一行再改一遍
@@ -267,7 +216,7 @@ def test_editing_the_file_row_again_does_not_store_a_second_copy(page) -> None:
     panel.body.setPlainText("需方写全称乙。")
     panel.save()
     said = panel.hint.text()
-    assert said.startswith("「某客户：红章上的字样与全称」没存：同一个位置上已经有一条待确认的改法"), said
+    assert said.startswith("「某客户：红章上的字样与全称」没存：同一个位置上已经有一页待确认的改法"), said
     assert f"（编号 {first}）" in said
     conn = _db()
     try:
@@ -306,18 +255,19 @@ def test_the_reject_window_says_reject_and_cancelling_changes_nothing(page, monk
 # ======================================================================= 二选一那两颗键：对象名
 
 def test_the_pick_buttons_carry_object_names_the_rule12_scan_can_register(page, monkeypatch) -> None:
-    from bll.knowledge import conflicts
+    from bll.rules import audit
     from tests import hint_allowlist as allow
     from tests.test_no_hints_ui import runtime_offenders
 
     a = _add("ca", "合同：加工要求怎么排", "按工序排。")
     b = _add("cb", "合同：加工要求另一种排法", "按面积排。")
 
-    def fake_check(pending, existing, **_kw):
-        return conflicts.Report(ok=True, checked=[p.id for p in pending], conflicts=[
-            conflicts.Conflict(f"db:{a}", f"db:{b}", "矛盾", "两条说法相反")])
+    def fake_run(live, pending, **_kw):
+        ref = {p.db_id: p.id for p in live + pending}
+        return audit.Audit(ok=True, checked=len(live) + len(pending), findings=[
+            audit.Finding(ref[a], ref[b], "矛盾", "两条说法相反")])
 
-    monkeypatch.setattr(conflicts, "check", fake_check)
+    monkeypatch.setattr(audit, "run", fake_run)
     refresh_skills(page)
     panel = page._rules                                                              # noqa: SLF001
     _select(panel, lambda p: p.db_id == a)

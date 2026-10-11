@@ -65,25 +65,27 @@ def test_normalize_dict_proposal_does_not_reach_the_checker(conn, as_user):
 # ---------------------------------------------------------------- AI 规矩
 
 def test_ai_rule_gates(conn, as_user):
-    """AI 规则（2026-09-30 起是公司知识表里「类型 = 规矩」的页）：改 / 删要「维护 AI 规则」，确认要「审核确认」。"""
-    from bll.knowledge import store
+    """AI 规则（2026-10-09 起在规则中心）：提议人人可——**给已有的规则交改法也算提议**（原先改一条要「维护 AI 规则」，
+    没有的人只能另起一条，同一件事越攒越多条）；删 / 关掉要「维护 AI 规则」，确认要「审核确认」。"""
     from bll.knowledge.model import Page
+    from bll.rules import store
 
     as_user(_who())
     ok, said = store.add_page(conn, Page(slug="r", title="标题", body="正文", kind="rule",
-                                         status="confirmed"))
+                                         status="confirmed"), updated_by="sales")
     assert ok and "待确认的提议" in said, "直接存成已确认要审核权限，没有就降级"
-    rid, status = conn.execute("SELECT id, status FROM knowledge_pages").fetchone()
-    assert status == "pending"
+    rid = f"rule:{store.find_slot(conn, '', 'r').id}"
+    assert store.get_rule(conn, int(rid[5:])).status == "pending"
     changed = Page(slug="r", title="新标题", body="正文", kind="rule")
-    assert store.update_page(conn, rid, changed)[0] is False
+    ok, said = store.update_page(conn, rid, changed, updated_by="sales")
+    assert ok and "待确认" in said, "交改法是提议，人人可"
     assert "没有「维护 AI 规则」权限" in store.delete_pages(conn, [rid])
     assert "没有「审核确认」权限" in store.set_status(conn, [rid], "confirmed")
     as_user(_who("kb.edit"))
-    assert store.update_page(conn, rid, changed)[0] is False, "维护知识库管不了规则"
+    assert "没有「维护 AI 规则」权限" in store.delete_pages(conn, [rid]), "维护知识库管不了规则"
     as_user(_who("rules.edit", "kb.review"))
-    assert store.update_page(conn, rid, changed)[0] is True
     assert store.set_status(conn, [rid], "confirmed").startswith("已确认")
+    assert store.get_rule(conn, int(rid[5:])).live.title == "新标题"
 
 
 # ---------------------------------------------------------------- 公司知识

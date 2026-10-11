@@ -115,13 +115,22 @@ def load_shipped() -> tuple[list[Page], list[str]]:
     return pages, problems
 
 
+def _load_from_db(conn, owner: str) -> tuple[list[Page], str]:
+    """库里的页：公司知识（`knowledge_pages`）+ AI 规则（规则中心，2026-10-09 起）。两边任一边读不出就说那一边的原因。"""
+    from bll.knowledge import store
+    from bll.rules import store as rules_store
+
+    pages, why = store.load_for_prompt(conn, owner)
+    rules, rules_why = rules_store.live_pages(conn, owner)
+    return pages + rules, " ".join(s for s in (why, rules_why) if s)
+
+
 def load_db(conn, owner: str, *, cfg: dict | None = None) -> tuple[list[Page], str, str]:
     """库里的页。返回 (页, 要说给人听的原因, 走的是哪条路：db / snapshot / none)。"""
-    from bll.knowledge import store
     from bll.knowledge.config import settings
 
     if conn is not None:
-        pages, why = store.load_for_prompt(conn, owner)
+        pages, why = _load_from_db(conn, owner)
         if not why:
             _maybe_refresh_snapshot(pages, settings(cfg))
             return pages, "", "db"
@@ -160,9 +169,7 @@ def _maybe_refresh_snapshot(pages: list[Page], cfg: dict) -> None:
 
 def refresh_snapshot(conn, owner: str = "") -> tuple[bool, str]:
     """知识库页保存 / 确认之后、登录之后调：把库里的页立刻写成快照。返回 (成没成, 一句话)。"""
-    from bll.knowledge import store
-
-    pages, why = store.load_for_prompt(conn, owner)
+    pages, why = _load_from_db(conn, owner)
     if why:
         return False, why
     path = snapshot.write(pages)

@@ -120,10 +120,10 @@ def kb_page_propose(conn, args: dict) -> str:
     return said
 
 
-# ---------------------------------------------------------------- AI 规则（2026-09-30）
-# 工具名沿用 skill_*（提示词、确认卡上的中文名、维护模式的口令都按它写着），读写的是规则库：
-# 公司知识表里「类型 = 规矩」的页 + 随程序发的那几条（`config/prompt_knowledge_rules.md`）。
-# 原先的 skill_entries 表停用（用户「把 ai 规则做进 RAG 里面」「个人转换规则……不应该独立于 ai 规则存在」）。
+# ---------------------------------------------------------------- AI 规则（2026-09-30；2026-10-09 起读写规则中心）
+# 工具名沿用 skill_*（提示词、确认卡上的中文名、维护模式的口令都按它写着）。2026-10-09 起读写的是规则中心
+# （`bll/rules/store.py`，一条规则一个身份、按版本只增不改）+ 随程序发的那几条（`config/prompt_knowledge_rules.md`）。
+# **编号是字串**：生效 / 关掉的那一行 `rule:N`，等审的那一版 `ver:N`，随程序发的 `shipped:…`；老的整数编号按 `rule:N` 认。
 
 _SEVERITY = {"must": 3, "should": 2, "hint": 1}
 
@@ -151,22 +151,38 @@ def _rule_priority(args: dict, default: int = 2) -> int:
 
 
 def _all_rules(conn) -> tuple[list, str]:
-    """规则库的全册：随程序发的（含本机文件）+ 公司库里的，库里同 slug 的盖住文件里的。"""
-    from bll.knowledge import store
+    """规则库的全册：随程序发的（含本机文件）+ 规则中心里的。库里**生效或关掉**的那一条盖住文件里同 slug 的；
+    等审的改法不盖（它还没生效，文件里那一条一直在生效，同知识库那一页的口径）。"""
     from bll.knowledge.model import is_rule
     from bll.knowledge.sources import current_owner_name, load_shipped
+    from bll.rules import store as rules_store
 
     files, _problems = load_shipped()
-    got, why = store.list_pages(conn, owner=current_owner_name(), rules=True, limit=500)
-    keys = {(p.owner, p.slug) for p in got}
+    got, why = rules_store.list_entries(conn, owner=current_owner_name(), limit=500)
+    keys = {(p.owner, p.slug) for p in got if p.status in ("confirmed", "hidden")}
     return [p for p in files if is_rule(p) and (p.owner, p.slug) not in keys] + got, why
+
+
+def _ref_of(raw) -> str:
+    """模型交来的编号 → 规则中心认的编号。整数（老说法）当 `rule:N`；字串原样（去空白）。"""
+    if isinstance(raw, int) or (isinstance(raw, str) and raw.strip().isdigit()):
+        return f"rule:{int(raw)}"
+    return str(raw or "").strip()
+
+
+def _refs(args: dict) -> list[str]:
+    raw = args.get("ids")
+    if isinstance(raw, (int, str)):
+        raw = [raw]
+    return [r for r in (_ref_of(x) for x in raw or []) if r]
 
 
 def skill_propose(conn, args: dict, ctx=None) -> str:
     """提议一条规则（公司共享、待确认，确认之前不发给 AI）。人人可。`ctx` 带着是哪次会话哪一轮提的。
+    给了 `rule_id` 就是给那一条交一份改法（人人可，确认之前生效的那一版不动）。
     收件规则不收（文件头最后一条）：「适用」写着收件核对、正文首行是「收件规则」、命中词带那个记号，任一样都不收。"""
-    from bll.knowledge import store
-    from bll.knowledge.model import RULE_KIND, Page, is_inbox_page, slugify, split_terms
+    from bll.knowledge.model import RULE_KIND, Page, is_inbox_page, slugify
+    from bll.rules import store as rules_store
 
     title = str(args.get("title") or "").strip()
     body = str(args.get("body") or "").strip()
@@ -176,13 +192,21 @@ def skill_propose(conn, args: dict, ctx=None) -> str:
                 feature=str(args.get("feature") or "chat").strip() or "chat",
                 layout=str(args.get("layout") or "any").strip() or "any",
                 stage=str(args.get("stage") or "global").strip() or "global",
-                customer=str(args.get("customer") or "").strip(),
-                match_terms=split_terms(args.get("match_terms") or ""),
                 kind=RULE_KIND, priority=_rule_priority(args), owner="", status="pending",
                 source="db", source_ref=str(getattr(ctx, "source_ref", "") or "对话里提议"))
     if is_inbox_page(page):
         return _inbox_refused("交")
-    _ok, said = store.add_page(conn, page, updated_by=_who())
+    base = _ref_of(args.get("rule_id")) if args.get("rule_id") not in (None, "") else None
+    if base and base.startswith(("shipped:", "local:")):
+        files, _why = _all_rules(conn)
+        hit = next((p for p in files if p.id == base), None)
+        if hit is None:
+            return f"规则库里没有「{base}」这一条（skill_list 里 id 那一格写的是什么就传什么）。"
+        from dataclasses import replace
+
+        ok, said = rules_store.add_file_edit(conn, replace(page, slug=hit.slug, source=hit.source), updated_by=_who())
+        return said
+    ok, said, _ref = rules_store.propose(conn, page, base=base, updated_by=_who())
     return said
 
 
@@ -199,7 +223,8 @@ def _feature_hit(page, feature: str) -> bool:
 
 
 def skill_list(conn, args: dict) -> str:
-    """规则库的全册（按适用 / 阶段 / 状态 / 关键词筛）。只读。收件规则标明「程序判缺用」（文件头最后一条）。"""
+    """规则库的全册（按适用 / 阶段 / 状态 / 关键词筛）。只读。收件规则标明「程序判缺用」（文件头最后一条）。
+    等审的改法单列一行（id 是 `ver:N`）并写明它改的是哪一条。"""
     from bll.knowledge.model import FEATURE_ZH, LAYOUT_ZH, SOURCE_ZH, STAGE_ZH, STATUS_ZH, is_inbox_rule, priority_zh
 
     rules, why = _all_rules(conn)
@@ -211,150 +236,149 @@ def skill_list(conn, args: dict) -> str:
               if _feature_hit(p, feature)
               and (not stage or p.stage in (stage, "global"))
               and (not status or p.status == status)
-              and (not keyword or keyword in (p.title + p.body + p.customer))]
+              and (not keyword or keyword in (p.title + p.body))]
     head = {"count": len(picked)}
     if why:
         head["公司库"] = why
     if not picked:
         return _dump({**head, "rules": [], "说明": "没有匹配的规则"})
-    return _dump({**head, "rules": [
-        {"id": p.db_id if p.db_id is not None else p.id, "title": p.title,
-         "status": STATUS_ZH.get(p.status, p.status), "level": priority_zh(p),
-         "feature": _INBOX_FEATURE_SHOWN if is_inbox_rule(p) else FEATURE_ZH.get(p.feature, p.feature),
-         "layout": LAYOUT_ZH.get(p.layout, p.layout),
-         "stage": STAGE_ZH.get(p.stage, p.stage), "customer": p.customer,
-         "source": SOURCE_ZH.get(p.source, p.source),
-         "body": p.body[:300] + ("…" if len(p.body) > 300 else "")}
-        for p in picked[:50]]})
-
-
-def _rule_ids(conn, args: dict) -> tuple[list[int], str]:
-    """ids 里只收公司库里的规则；混进了别的（知识页、不存在的编号）如实说。"""
-    from bll.knowledge import store
-    from bll.knowledge.model import RULE_KIND
-
-    ids = _ids(args)
-    if not ids:
-        return [], "参数缺失：ids（整数列表）"
-    marks = ",".join("?" * len(ids))
-    try:
-        rows = conn.execute(f"SELECT id, kind FROM {store.TABLE} WHERE id IN ({marks})", ids).fetchall()
-    except Exception as exc:  # noqa: BLE001
-        return [], store._trouble(exc, "读不出这几条")          # noqa: SLF001 - 同包口径的那句人话
-    ok = [int(r["id"]) for r in rows if str(r["kind"] or "") == RULE_KIND]
-    bad = [i for i in ids if i not in ok]
-    if bad:
-        return [], f"编号 {'、'.join(map(str, bad))} 不是规则库里的规则（知识页用 kb_page_* 那几个工具）。"
-    return ok, ""
+    out = []
+    for p in picked[:50]:
+        extra = p.extra or {}
+        row = {"id": p.id, "title": p.title,
+               "status": STATUS_ZH.get(p.status, p.status), "level": priority_zh(p),
+               "feature": _INBOX_FEATURE_SHOWN if is_inbox_rule(p) else FEATURE_ZH.get(p.feature, p.feature),
+               "layout": LAYOUT_ZH.get(p.layout, p.layout),
+               "stage": STAGE_ZH.get(p.stage, p.stage),
+               "source": SOURCE_ZH.get(p.source, p.source),
+               "body": p.body[:300] + ("…" if len(p.body) > 300 else "")}
+        if str(p.id).startswith("ver:") and extra.get("live_version_id"):
+            row["改的是"] = f"rule:{p.db_id}"
+        if extra.get("enforce") == "program":
+            row["怎么执行"] = "程序执行（不发给 AI）"
+        out.append(row)
+    return _dump({**head, "rules": out})
 
 
 def skill_confirm(conn, args: dict) -> str:
-    """待确认 → 已确认（开始约束 AI）。要「审核确认」。
+    """等审的那一版 → 生效（开始约束 AI）。要「审核确认」。
 
-    确认之前看一眼本机缓存里 AI 查冲突的结果（2026-10-04：对话这条确认路原先一眼都不看冲突）：
-    `conflicts.cached_report` 只读缓存、不调模型；这一批查过、这几条有冲突的不确认，说出和谁打架；
-    这一批没查过照确认，并写一句「这一批还没让 AI 查过冲突」。「同一条规则的两个版本」由 store 那道闸拦。
-    收件规则不在 AI 那一批里（它们之间的冲突由程序查、store 确认时拦说法相反的）：只确认收件规则时不说那一句。"""
-    from bll.knowledge import conflicts, store
+    确认之前看一眼本机缓存里的规则体检（`bll/rules/audit.cached`：只读缓存、不调模型；体检看的是已生效的、等审的、
+    规则推翻不了的护栏一起）：这几条有还没判过「不算冲突」的问题就不确认，说出和谁打架；这一批没体检过照确认，
+    并写一句「这一批规则还没让 AI 体检过」。收件规则不在体检那一批里（程序另查、确认时拦说法相反的）。"""
     from bll.knowledge.sources import current_owner_name
+    from bll.rules import audit
+    from bll.rules import store as rules_store
 
-    ids, why = _rule_ids(conn, args)
-    if why:
-        return why
-    report = None
-    titles: dict[str, str] = {}
-    waiting: set[str] = set()
+    refs = _refs(args)
+    if not refs:
+        return "参数缺失：ids（skill_list 里 id 那一格：ver:N 或 rule:N）"
+    held: list[str] = []
+    ok_refs: list[str] = []
+    checked = False
     try:
-        pending, existing, _why = conflicts.gather(conn, current_owner_name())
-        titles = {p.id: p.title for p in existing + pending}
-        waiting = {p.id for p in pending}
-        report = conflicts.cached_report(pending, existing)
-    except Exception as exc:  # noqa: BLE001 - 看不了缓存就当没查过，照确认并说出来
+        live, pending, _why = audit.gather(conn, current_owner_name())
+        report = audit.cached(live, pending)
+        dismissed, _dwhy = rules_store.dismissed_keys(conn)
+        guards = audit.guardrails()
+        titles = {p.id: p.title for p in live + pending}
+        titles.update({g.code: "程序护栏：" + g.text for g in guards})
+        pending_by_rule = {f"rule:{p.db_id}": p.id for p in pending}
+        open_ = audit.open_findings(report, live + pending, guards, dismissed) if report.ok else []
+        checked = report.ok
+    except Exception as exc:  # noqa: BLE001 - 看不了缓存就当没体检过，照确认并说出来
         import sys
 
-        print(f"[rule-conflicts] 对话里确认前读缓存出错: {exc!r}", file=sys.stderr, flush=True)
-    held: list[str] = []
-    ok_ids: list[int] = []
-    for i in ids:
-        # 只拦待确认的：已经生效的那条出现在别人的冲突里，确认它一遍什么都不变
-        hits = report.for_page(f"db:{i}") if report is not None and report.ok and f"db:{i}" in waiting else []
+        print(f"[rule-audit] 对话里确认前读缓存出错: {exc!r}", file=sys.stderr, flush=True)
+        open_, titles, pending_by_rule = [], {}, {}
+    for ref in refs:
+        ver = pending_by_rule.get(ref, ref)
+        hits = [f for f in open_ if ver in (f.a, f.b)]
         if not hits:
-            ok_ids.append(i)
+            ok_refs.append(ref)
             continue
-        c = hits[0]
-        other = titles.get(c.old_id if c.new_id == f"db:{i}" else c.new_id, "另一条规则")
-        held.append(f"编号 {i}「{titles.get(f'db:{i}', '')}」没确认：AI 查过这一批，它和「{other}」{c.kind}——{c.why}")
+        f = hits[0]
+        other = titles.get(f.b if f.a == ver else f.a, "另一条规则")
+        held.append(f"{ref}「{titles.get(ver, '')}」没确认：AI 体检过这一批，它和「{other}」{f.kind}——{f.why}")
+    # 收件规则不在体检那一批里（`audit.gather`）：这一次只确认收件规则（或编号都对不上）时，「还没体检过」那句与它们无关
+    prompted = [r for r in ok_refs if _is_prompt_rule(conn, r)]
     parts: list[str] = []
-    if ok_ids:
-        parts.append(store.set_status(conn, ok_ids, "confirmed", updated_by=_who()))
+    if ok_refs:
+        parts.append(rules_store.confirm(conn, ok_refs, updated_by=_who()))
     parts += [h + "。" for h in held]
-    # 读缓存那一步出了错（report 是 None）就说不准是哪几条，照说；读成了而这几条都不在 AI 那一批（收件规则）就不说
-    if report is None or (not report.ok and any(f"db:{i}" in waiting for i in ids)):
-        parts.append("这一批还没让 AI 查过冲突。")
+    if not checked and prompted:
+        parts.append("这一批规则还没让 AI 体检过。")
     return " ".join(p for p in parts if p)
 
 
-def skill_delete(conn, args: dict) -> str:
-    """删规则（只在维护模式里给看）。要「维护 AI 规则」。随程序发的规则删不了，只能关掉（界面上）。"""
-    from bll.knowledge import store
+def _is_prompt_rule(conn, ref: str) -> bool:
+    """这个编号是不是一条发给模型的规则（在规则中心里、不是收件规则）。读不出当是：宁可多说一句「还没体检过」。"""
+    from bll.knowledge.model import is_inbox_page
+    from bll.rules import store as rules_store
 
-    ids, why = _rule_ids(conn, args)
-    if why:
-        return why
-    return store.delete_pages(conn, ids, updated_by=_who())
+    try:
+        page = rules_store.page_of(conn, ref)
+    except Exception:  # noqa: BLE001
+        return True
+    return page is not None and not is_inbox_page(page)
+
+
+def skill_delete(conn, args: dict) -> str:
+    """删规则（只在维护模式里给看）。要「维护 AI 规则」。`ver:N` = 撤回那一份等审的改法；随程序发的删不了，只能关掉。"""
+    from bll.rules import store as rules_store
+
+    refs = _refs(args)
+    if not refs:
+        return "参数缺失：ids（skill_list 里 id 那一格）"
+    if any(r.startswith(("shipped:", "local:")) for r in refs):
+        return "随程序发的规则删不了（界面上能关掉）。"
+    return rules_store.delete(conn, refs, updated_by=_who())
 
 
 def skill_update(conn, args: dict) -> str:
-    """改一条规则（只改给到的字段，改完退回待确认）。要「维护 AI 规则」。
+    """改一条规则（只改给到的字段）：交一份新的改法，确认之前生效的那一版不动。要「维护 AI 规则」。
 
-    `id` 是整数 = 公司库里的那一条；是 `shipped:…` / `local:…` 那一串 = 随程序发的（或本机文件里的）
-    那一条——它的原件在应用里改不了，照界面上的做法**另存一条同 slug 的**（待确认），确认之后盖住它。
+    `id`：skill_list 里 id 那一格——`rule:N` / `ver:N`（老的整数当 `rule:N`）= 规则中心里的那一条；
+    `shipped:…` / `local:…` = 随程序发的（或本机文件里的）那一条，交一份它在这家公司的改法，确认之后盖住它。
     收件规则不改，也不许把一条规则改成收件规则（文件头最后一条）。"""
-    from bll.knowledge import store
-    from bll.knowledge.model import RULE_KIND, is_inbox_page, split_terms
+    from bll.knowledge.model import RULE_KIND, is_inbox_page
+    from bll.rules import store as rules_store
 
-    raw = args.get("id")
-    page = None
-    page_id = None
-    if isinstance(raw, int) or (isinstance(raw, str) and raw.strip().isdigit()):
-        page_id = int(raw)
-        try:
-            row = conn.execute(f"SELECT * FROM {store.TABLE} WHERE id = ?", (page_id,)).fetchone()
-        except Exception as exc:  # noqa: BLE001
-            return store._trouble(exc, "读不出这一条")           # noqa: SLF001
-        if row is None:
-            return f"没有编号为 {page_id} 的规则。"
-        page = store.row_to_page(row)
-    elif isinstance(raw, str) and raw.strip():
-        rules, _why = _all_rules(conn)
-        page = next((p for p in rules if p.id == raw.strip()), None)
+    ref = _ref_of(args.get("id"))
+    if not ref:
+        return "参数缺失：id（skill_list 里 id 那一格）"
+    if ref.startswith(("shipped:", "local:")):
+        files, _why = _all_rules(conn)
+        page = next((p for p in files if p.id == ref), None)
         if page is None:
-            return f"规则库里没有「{raw}」这一条（skill_list 里 id 那一格写的是什么就传什么）。"
+            return f"规则库里没有「{ref}」这一条（skill_list 里 id 那一格写的是什么就传什么）。"
     else:
-        return "参数缺失：id（公司库里的是整数，随程序发的是 shipped:… 那一串）"
+        try:
+            page = rules_store.page_of(conn, ref)
+        except Exception as exc:  # noqa: BLE001
+            return rules_store._trouble(exc, "读不出这一条")           # noqa: SLF001
+        if page is None:
+            return f"没有编号为 {ref} 的规则。"
     if page.kind != RULE_KIND:
         return f"「{page.title}」不是规则（知识页用 kb_page_update）。"
     if is_inbox_page(page):
         return _inbox_refused("改")
-    for key in ("title", "body", "feature", "layout", "stage", "customer"):
+    for key in ("title", "body", "feature", "layout", "stage"):
         value = str(args.get(key) or "").strip()
         if value:
             setattr(page, key, value)
-    if args.get("match_terms") is not None:
-        page.match_terms = split_terms(args.get("match_terms") or "")
     if args.get("severity") or args.get("priority"):
         page.priority = _rule_priority(args, int(page.priority or 2))
     if is_inbox_page(page):
         return _inbox_refused("改")
-    if page_id is not None:
-        _ok, said = store.update_page(conn, page_id, page, updated_by=_who())
+    if ref.startswith(("shipped:", "local:")):
+        page.owner, page.status = "", "pending"
+        page.source_ref = f"对话里改{'随程序发的' if ref.startswith('shipped:') else '本机文件里的'} {ref}"
+        page.db_id = None
+        _ok, said = rules_store.add_file_edit(conn, page, updated_by=_who())
         return said
-    # 文件里的规则：另存一条同 slug 的公司共享规则盖住它（确认之后生效）。同一个位置上已经有一行库里的就不另存 -2，
-    # 照那一行说一句（`store.add_file_edit`，2026-10-04 复核：同一条改两遍原先平白多出一对「两个版本」）
-    page.owner, page.status, page.source = "", "pending", "db"
-    page.source_ref = f"对话里改{'随程序发的' if page.id.startswith('shipped:') else '本机文件里的'} {page.id}"
-    page.db_id = None
-    _ok, said = store.add_file_edit(conn, page, updated_by=_who())
+    page.status = "pending"
+    _ok, said = rules_store.update_page(conn, ref, page, updated_by=_who())
     return said
 
 

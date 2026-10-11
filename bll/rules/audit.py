@@ -28,7 +28,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from bll.knowledge.model import FEATURE_ZH, Page, is_inbox_rule
+from bll.knowledge.model import FEATURE_ZH, LAYOUT_ZH, STAGE_ZH, Page, is_inbox_rule, priority_zh
 
 KINDS = ("矛盾", "重复", "与护栏相反")
 GUARD_KIND = "与护栏相反"
@@ -115,9 +115,17 @@ def ai_batch(pages) -> list[Page]:
 
 
 def _scope(p: Page) -> str:
-    from bll.knowledge.conflicts import _scope as scope  # noqa: PLC0415 - 同一份写法，不另抄
-
-    return scope(p)
+    """规则的适用范围，写成人话摆给模型看（只当说明，不拿来筛）。2026-10-09 从 `bll/knowledge/conflicts.py` 搬来
+    （那个模块随「只拿待确认对已生效比」的旧查法删了）。规则不再有客户与命中词（2026-10-08），不写。"""
+    bits = [f"用在：{FEATURE_ZH.get(p.feature, p.feature)}"]
+    if p.layout not in ("", "any"):
+        bits.append(f"单据：{LAYOUT_ZH.get(p.layout, p.layout)}")
+    if p.stage not in ("", "global"):
+        bits.append(f"阶段：{STAGE_ZH.get(p.stage, p.stage)}")
+    lvl = priority_zh(p)
+    if lvl:
+        bits.append(f"级别：{lvl}")
+    return "；".join(bits)
 
 
 _PROMPT_HEAD = """你在帮一家玻璃厂体检「AI 规则」。AI 转单据、对话、核对时要照这些规则做；另有几条程序写死的护栏，
@@ -289,15 +297,25 @@ def _same_rule(a: Page | None, b: Page | None) -> bool:
 
 
 def _settings(cfg: dict | None = None) -> dict:
-    from bll.knowledge.conflicts import _settings as conflict_settings  # noqa: PLC0415 - 同一段配置
+    """`config/knowledge.yaml` 的 `conflicts` 段（模型名、思考链；段名沿用原先 AI 查冲突那一段，老配置照读）。"""
+    from bll.knowledge.config import settings
 
-    return conflict_settings(cfg)
+    got = settings(cfg).get("conflicts") or {}
+    return got if isinstance(got, dict) else {}
 
 
 def _model_of(cfg: dict | None, llm_cfg: dict | None) -> tuple[str, dict, str]:
-    from bll.knowledge.conflicts import _model_of as model_of  # noqa: PLC0415 - 同一份判据
+    """(配置里写的模型名, 模型配置, 实际会用的模型名)。缓存按「实际会用的」那个名字分开记——体检、读缓存、
+    合并稿（`bll/rules/merge.py`）都从这里取，算出来的指纹才对得上。"""
+    model = str(_settings(cfg).get("model") or "").strip()
+    try:
+        from bll.ai import llm_client
 
-    return model_of(cfg, llm_cfg)
+        llm_cfg = llm_cfg if llm_cfg is not None else llm_client.load_llm_config()
+    except Exception:  # noqa: BLE001
+        llm_cfg = llm_cfg or {}
+    shown = model or str(((llm_cfg or {}).get("text") or {}).get("model") or "")
+    return model, llm_cfg or {}, shown
 
 
 def cached(live: list[Page], pending: list[Page], *, guards: list[Guard] | None = None, cfg: dict | None = None,
@@ -375,4 +393,51 @@ def run(live: list[Page], pending: list[Page], *, guards: list[Guard] | None = N
     out.ok = True
     _cache_write(key, {"model": shown, "dropped": out.dropped,
                        "findings": [{"a": f.a, "b": f.b, "kind": f.kind, "why": f.why} for f in out.findings]})
+    return out
+
+
+# ---------------------------------------------------------------- 取数与筛掉判过的（界面、对话共用这一份）
+
+def gather(conn, owner: str = "") -> tuple[list[Page], list[Page], str]:
+    """体检要看的规则：(已生效的, 等审的, 读不出的原因)。
+
+    已生效的 = 随程序发的（含本机文件）与公司库里生效的合在一起（`sources.merge`：库里的改法盖住随包那一条、
+    关掉的把随包那一条也关掉），只留状态是已确认的；等审的 = 公司库里列表上「待确认」那几行。收件规则都不在里面。"""
+    from bll.knowledge.model import is_rule
+    from bll.knowledge.sources import load_shipped, merge
+    from bll.rules import store
+
+    files, _problems = load_shipped()
+    live, why = store.live_pages(conn, owner)
+    rows, why2 = store.list_entries(conn, owner=owner, limit=5000)
+    effective = [p for p in merge([p for p in files if is_rule(p)], live) if is_rule(p) and p.status == "confirmed"]
+    pending = [p for p in rows if p.status == "pending"]
+    return ai_batch(effective), ai_batch(pending), " ".join(s for s in (why, why2) if s)
+
+
+def page_fp(page: Page) -> str:
+    """一行的指纹（与 `rule_stats.version_of` 同一个算法）。"""
+    from bll.rules.model import fingerprint as fp
+
+    return fp(page.title, page.body)
+
+
+def guard_fp(guard: Guard) -> str:
+    from bll.rules.model import fingerprint as fp
+
+    return fp(guard.code, guard.text)
+
+
+def open_findings(found: Audit, pages: list[Page], guards: list[Guard] | None, dismissed: set) -> list[Finding]:
+    """体检结果里还没判过「不算冲突」的那几条。`dismissed` 来自 `store.dismissed_keys`（按两边各自那一版的指纹认）。"""
+    from bll.rules.store import pair_key
+
+    guards = guardrails() if guards is None else guards
+    fps = {p.id: page_fp(p) for p in pages}
+    fps.update({g.code: guard_fp(g) for g in guards})
+    out = []
+    for f in found.findings:
+        key = pair_key(f.a, fps.get(f.a, ""), f.b, fps.get(f.b, ""), f.kind)
+        if key not in dismissed:
+            out.append(f)
     return out

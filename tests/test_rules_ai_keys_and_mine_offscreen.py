@@ -66,13 +66,14 @@ def page(monkeypatch, tmp_path):
 
 
 def _db_rows():
-    from bll.knowledge import store
+    """规则中心里每一条眼前那一行（2026-10-09）：{标题: 页}；同一条既生效又有等审的改法时取生效的那一行。"""
+    from bll.rules import store
     from bll.store import db
 
     conn = db.connect()
     try:
         got, _why = store.list_pages(conn, owner=None, limit=5000)
-        return {p.title: p for p in got}
+        return {p.title: p for p in sorted(got, key=lambda p: p.status != "pending")}
     finally:
         conn.close()
 
@@ -186,9 +187,9 @@ def test_rules_never_carry_customer_or_terms_in_assembly() -> None:
 def test_my_rules_are_listed_apart_and_need_no_review(page, as_user) -> None:
     as_user(_who(caps.RULES_EDIT, username="czlq"))                    # 没有「审核确认」
     from activity.knowledge_pages_panel import _pick
-    from bll.knowledge import store
     from bll.knowledge.assemble import Context, assemble
     from bll.knowledge.model import Page
+    from bll.rules import store                          # 2026-10-09 起规则在规则中心
     from bll.store import db
 
     panel = page._rules                                                              # noqa: SLF001
@@ -218,14 +219,13 @@ def test_my_rules_are_listed_apart_and_need_no_review(page, as_user) -> None:
     # 改我自己的：不退回待确认
     conn = db.connect()
     try:
-        page_ = store.row_to_page(conn.execute("SELECT * FROM knowledge_pages WHERE id = ?",
-                                               (mine.db_id,)).fetchone())
+        page_ = store.page_of(conn, f"rule:{mine.db_id}")
         page_.body = "备注写在最后一行，加句号。"
-        ok, said = store.update_page(conn, mine.db_id, page_)
+        ok, said = store.update_page(conn, f"rule:{mine.db_id}", page_)
         assert ok and "直接生效" in said
         assert _db_rows()["我的写法"].status == "confirmed"
         # 装配只带给我自己
-        rows, _ = store.load_for_prompt(conn, "czlq")
+        rows, _ = store.live_pages(conn, "czlq")
     finally:
         conn.close()
     assert "我的写法" in assemble(Context(feature="format", owner="czlq"), pages=rows).text

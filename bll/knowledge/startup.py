@@ -49,6 +49,16 @@ def warm() -> None:
             print(f"[knowledge] 启动时刷快照没成：{said}", file=sys.stderr, flush=True)
     except Exception as exc:  # noqa: BLE001
         print(f"[knowledge] 启动时的后台动作出错：{exc!r}", file=sys.stderr, flush=True)
+    try:
+        # 规则效果账（2026-10-09 规则中心）：本机回执里还没补传的那几行补进公司库 `rule_usage`，补不上下次再补
+        from bll.knowledge.sources import current_proposer_label
+        from bll.rules import usage
+
+        added, why = usage.sync(conn, actor=current_proposer_label())
+        if why:
+            print(f"[knowledge] 规则效果账没补传上去（补了 {added} 行）：{why}", file=sys.stderr, flush=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[knowledge] 补传规则效果账出错：{exc!r}", file=sys.stderr, flush=True)
     finally:
         try:
             conn.close()

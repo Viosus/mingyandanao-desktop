@@ -191,7 +191,11 @@ def test_closing_a_shipped_rule_directly_and_reopening_it(conn, as_user):
     assert ok and "已关掉" in said
     assert not [p for p in merge(shipped, _live(conn)) if p.slug == SHIPPED_SLUG]
     rid = store.find_slot(conn, "", SHIPPED_SLUG).id
-    store.reopen(conn, [f"rule:{rid}"])
+    # 重新打开 = 那一条重新发给模型，要「审核确认」（关掉只要「维护 AI 规则」）
+    assert "没有重新打开" in store.reopen(conn, [f"rule:{rid}"])
+    assert store.find_slot(conn, "", SHIPPED_SLUG) is not None
+    as_user(_who("kb.review"))
+    assert store.reopen(conn, [f"rule:{rid}"]).startswith("已重新打开 1 条")
     assert store.find_slot(conn, "", SHIPPED_SLUG) is None, "只是一行关法的标记：重新打开就是删掉它"
     assert [p for p in merge(shipped, _live(conn)) if p.slug == SHIPPED_SLUG]
 
@@ -205,7 +209,7 @@ def test_rejecting_a_new_proposal_removes_it_but_keeps_its_history(conn, as_user
     rid = store.get_version(conn, vid).rule_id
     assert "没有「审核确认」权限" in store.reject(conn, [ref])
     as_user(_who("kb.review"))
-    assert store.reject(conn, [ref], updated_by="审").startswith("已驳回 1 条")
+    assert store.reject(conn, [ref], updated_by="审").startswith("驳回了 1 条提议：「合同号照抄」")
     assert store.get_rule(conn, rid) is None
     assert store.get_version(conn, vid).decision == "rejected"
     assert [e["action"] for e in store.events_of(conn, rid)] == ["propose", "reject"]

@@ -6,8 +6,8 @@
 - **提议人人可**：新提一条、给已有的规则交一份改法，都是等审的一版，不生效。
   2026-10-09 起「给已有的规则交改法」也算提议——原先改一条公司规则要「维护 AI 规则」权限，没有的人只能另起一条，
   同一件事于是越攒越多条（规则中心重做时查出来的成因之一）。替掉**别人**交的那份等审的改法仍要「维护 AI 规则」；
-- **确认、驳回、回滚**要「审核确认」；
-- **关掉、退回随程序发的、重新打开、删掉**要「维护 AI 规则」。
+- **确认、驳回、回滚、重新打开**要「审核确认」（凡是让一版重新发给模型的，都要审核）；
+- **关掉、退回随程序发的、删掉**要「维护 AI 规则」。
 
 两条特殊的：
 - **我自己的规则**（归属是现在登录的这个人、不是收件规则）：提了、改了都直接生效，不等审核（2026-10-08 用户拍板）；
@@ -59,6 +59,10 @@ INBOX_ACTIONS = {"add": "kb_inbox_rule_add", "edit": "kb_inbox_rule_edit", "conf
                  "hidden": "kb_inbox_rule_hide", "pending": "kb_inbox_rule_pending", "delete": "kb_inbox_rule_delete"}
 
 MISSING_SAID = "公司库里还没有规则中心的那几张表（erpf_rules 等），规则存不进去也读不出来。"
+
+#: 交的这一份替下了别人交的那一份等审的改法时，`propose` 那一句后面接的半句的开头（界面当场确认之后还要把它说出来，
+#: `activity/knowledge_pages_panel._confirm_after_save` 按这个开头认）
+REPLACED_HEAD = "替下了"
 DENIED_SAID = "应用账号没有公司库里规则中心那几张表（erpf_rules 等）的权限。"
 
 _LOG = logging.getLogger(__name__)
@@ -307,6 +311,18 @@ def live_pages(conn, owner: str = "") -> tuple[list[Page], str]:
     return out, ""
 
 
+def follow_slots(conn, owner: str = "") -> tuple[dict, str]:
+    """「照随程序发的」那几个位置：{(归属, slug): 规则编号}——公司库里这一条的改法退回了随程序发的（或从没生效过），
+    列表上不摆它自己的行，但它的历史还在：界面在随程序发的那一行上照它摆「历史版本」，能回滚回来。
+    `owner`：公司共享的 + 这个人的。回 (位置, 读不出的原因)。"""
+    try:
+        rows = conn.execute(f"SELECT id, owner, slug FROM {RULES} WHERE status = 'follow' AND owner IN (?, ?)",
+                            ("", owner or "")).fetchall()
+    except Exception as exc:  # noqa: BLE001
+        return {}, _trouble(exc, "从公司库读规则没成")
+    return {(str(r["owner"] or ""), str(r["slug"] or "")): int(r["id"]) for r in rows}, ""
+
+
 def page_of(conn, ref: str) -> Page | None:
     """「rule:12」→ 这一条现在生效 / 关掉的那一行；「ver:57」→ 那一版（不管定没定）。找不到回 None。"""
     kind, num = ref_kind(ref)
@@ -425,13 +441,15 @@ def _joined(problems) -> str:
 
 
 def _live_inbox_pages(conn) -> list[Page]:
-    from bll.knowledge.model import is_inbox_rule
+    """收件箱真拿来判缺的那几条：公司共享、生效、「适用」是收件核对（被老版编辑器强转成「都适用」的不用，同
+    `policy._rule_of`——它不生效，不拿它拦人）。在调用方的事务里读：二选一刚关掉的那一条已经不在里面。"""
+    from bll.knowledge.model import INBOX_FEATURE, is_inbox_rule
 
     out = []
     for r in load_rules(conn, owners=[""], statuses=("confirmed",)):
         if r.live is not None and not r.closed:
             p = to_page(r, r.live, entry="live")
-            if is_inbox_rule(p):
+            if p.feature == INBOX_FEATURE and is_inbox_rule(p):
                 out.append(p)
     return out
 
@@ -473,7 +491,7 @@ def _inbox_confirm_holds(conn, cands: list[tuple[Rule, Page]]) -> dict[int, str]
     for a, b in pairs:
         if mine[a][0].id in holds or mine[b][0].id in holds:
             continue
-        both = "和".join(_named(*mine[k]) for k in (a, b))
+        both = "和".join(_named(*mine[k]) for k in sorted((a, b), key=lambda k: mine[k][0].id))
         holds[mine[a][0].id] = holds[mine[b][0].id] = f"{both}都没确认：这几条说法相反，这一次一起选了。"
     return holds
 
@@ -519,14 +537,21 @@ def propose(conn, page: Page, *, base: str | Page | None = None, updated_by: str
         if isinstance(rule, str):
             _rollback(conn)
             return False, rule, ""
+        replaced = ""
         if rule is not None and rule.pending is not None and rule.pending.created_by != updated_by:
             why = _denied(_rules_edit_cap(), [rule.owner])
             if why:
                 _rollback(conn)
                 by = f"（{rule.pending.created_by} 交的）" if rule.pending.created_by else ""
                 return False, f"{_named(rule)}已经有一份等审的改法{by}，这一份没存：{why}。", ""
+            # 有「维护 AI 规则」的人替掉别人那一份：照实说替下了谁的（那一版记成被替下，留在历史里）
+            by = f"{rule.pending.created_by}交的" if rule.pending.created_by else "别人交的"
+            replaced = f"{REPLACED_HEAD}{by}那一份等审的改法（留在历史里）。"
         now = clock.now_str()
         new_rule = rule is None
+        # 改的是哪一版（change_log「改前」那一格，同原先 knowledge_pages 那一份：改哪一行记哪一行原来的正文）
+        before = _base_version(rule, base)
+        was_inbox = before is not None and is_inbox_page(to_page(rule, before, entry="live"))
         if new_rule:
             slug = unique_slug(conn, page.owner, page.slug or slugify(page.title), avoid=shipped)
             cur = conn.execute(f"INSERT INTO {RULES}(slug, owner, closed, status, created_by, created_at, updated_at)"
@@ -543,9 +568,18 @@ def propose(conn, page: Page, *, base: str | Page | None = None, updated_by: str
         if mine:
             _make_live(conn, rule.id, vid, updated_by, shipped, note="我自己的规则，不用审核")
         _restatus(conn, rule.id, shipped)
-        if inbox:
+        if inbox or was_inbox:
+            # 收件规则的每一次新增 / 修改记一笔（一条收件规则改成了写单据的规则也记：那一笔留着它原来是收件规则）
+            if new_rule:
+                head = "状态：待确认"
+            elif rule.live is None:
+                head = "仍是待确认"
+            else:
+                head = "改法待确认，生效的那一版不动"
+            renamed = f"原标题「{before.title}」" if before is not None and before.title != page.title else ""
             _changelog(conn, INBOX_ACTIONS["add" if new_rule else "edit"], rule.id, page, order_id=order_id,
-                       old=(rule.live.body if rule.live else ""), note="；".join(s for s in ("状态：待确认", updated_by) if s))
+                       old=before.body if before is not None else "",
+                       note="；".join(s for s in (head, renamed, updated_by) if s))
         conn.commit()
     except Exception as exc:  # noqa: BLE001
         _rollback(conn)
@@ -556,7 +590,18 @@ def propose(conn, page: Page, *, base: str | Page | None = None, updated_by: str
     use = "拿来判缺" if inbox else "发给 AI"
     head = f"已记下「{page.title}」（编号 {rule.id}，待确认）" if new_rule \
         else f"已交上「{page.title}」的改法（编号 {rule.id}，待确认）"
-    return True, f"{head}，{what}确认之前不会{use}。", f"ver:{vid}"
+    return True, " ".join(s for s in (f"{head}，{what}确认之前不会{use}。", replaced) if s), f"ver:{vid}"
+
+
+def _base_version(rule: Rule | None, base) -> Version | None:
+    """`propose` 改的是这一条的哪一版：点的是等审那一行（`ver:N`）就是那一版，否则生效的那一版，没有就等审的那一版。"""
+    if rule is None:
+        return None
+    ref = getattr(base, "id", "") if isinstance(base, Page) else str(base or "")
+    kind, num = ref_kind(ref)
+    if kind == "ver" and rule.pending is not None and rule.pending.id == num:
+        return rule.pending
+    return rule.live or rule.pending
 
 
 def _rules_edit_cap() -> str:
@@ -617,6 +662,13 @@ def _make_live(conn, rule_id: int, version_id: int, who: str, shipped: dict, *, 
 
 # ---------------------------------------------------------------- 确认 / 驳回 / 回滚（要「审核确认」）
 
+def _not_found(ref, kind: str, num) -> str:
+    """编号对不上一条规则时那一句：认得出编号、库里没有 → 「没有编号为 N 的规则」；编号本身认不出 → 认不出。"""
+    if kind in ("rule", "ver") and num is not None:
+        return f"没有 {ref} 那一版，没动。" if kind == "ver" else f"没有编号为 {num} 的规则，没动。"
+    return f"认不出「{ref}」是哪一条，没动。"
+
+
 def _pending_targets(conn, refs) -> tuple[list[tuple[Rule, Version]], list[str]]:
     """`ver:N`（等审的那一版）或 `rule:N`（它等审的那一版）→ [(规则, 那一版)]，认不出的说一句。"""
     out: list[tuple[Rule, Version]] = []
@@ -633,11 +685,14 @@ def _pending_targets(conn, refs) -> tuple[list[tuple[Rule, Version]], list[str]]
                 continue
         elif kind == "rule":
             rule = get_rule(conn, num)
-            if rule is None or rule.pending is None:
+            if rule is None:
+                notes.append(_not_found(ref, kind, num))
+                continue
+            if rule.pending is None:
                 notes.append(f"编号 {num} 没有等审的版本，没动。")
                 continue
         else:
-            notes.append(f"认不出「{ref}」是哪一条，没动。")
+            notes.append(_not_found(ref, kind, num))
             continue
         if rule.id in seen:
             continue
@@ -747,7 +802,8 @@ def reject(conn, refs, *, updated_by: str = "") -> str:
     except Exception as exc:  # noqa: BLE001
         _rollback(conn)
         return _trouble(exc, "没驳回成")
-    return " ".join([f"已驳回 {len(gone)} 条。", _proposed_tail(conn, gone), *notes]).strip()
+    head = f"驳回了 {len(gone)} 条提议：" + "、".join(f"「{p.title}」" for p in gone) + "。"
+    return " ".join(s for s in [head, _proposed_tail(conn, gone), *notes] if s).strip()
 
 
 def rollback(conn, rule_ref: str, version_id: int, *, updated_by: str = "") -> tuple[bool, str]:
@@ -793,7 +849,7 @@ def _rule_targets(conn, refs) -> tuple[list[Rule], list[str]]:
             v = get_version(conn, num)
             rule = get_rule(conn, v.rule_id) if v is not None else None
         if rule is None:
-            notes.append(f"认不出「{ref}」是哪一条，没动。")
+            notes.append(_not_found(ref, kind, num))
             continue
         if rule.id not in seen:
             seen.add(rule.id)
@@ -814,13 +870,13 @@ def close(conn, refs, *, updated_by: str = "", with_shipped: bool = False) -> st
         if why:
             return f"{why}，没有关。"
         shipped = _shipped_slugs()
-        closed, reverted = [], []
+        closed, reverted, with_it = [], [], []
         for rule in rules:
             if rule.closed:
                 notes.append(f"{_named(rule)}本来就关着。")
                 continue
             if rule.live is None:
-                notes.append(f"{_named(rule)}还没生效过，要不要就驳回它那一版。")
+                notes.append(f"{_named(rule)}还没生效过，没有关。")
                 continue
             page = to_page(rule, rule.live, entry="live")
             if rule.slug in shipped and not with_shipped and not rule.owner:
@@ -832,6 +888,8 @@ def close(conn, refs, *, updated_by: str = "", with_shipped: bool = False) -> st
                 conn.execute(f"UPDATE {RULES} SET closed = 1 WHERE id = ?", (rule.id,))
                 _event(conn, rule.id, rule.live.id, "close", actor=updated_by,
                        note="连随程序发的那一条一起关" if rule.slug in shipped else "")
+                if rule.slug in shipped:
+                    with_it.append((shipped[rule.slug] or rule.slug) + ("」（只对你自己）" if rule.owner else "」"))
                 if is_inbox_page(page):
                     _changelog(conn, INBOX_ACTIONS["hidden"], rule.id, page, note=f"从已确认改成已关掉；{updated_by}")
                 closed.append(page)
@@ -846,6 +904,7 @@ def close(conn, refs, *, updated_by: str = "", with_shipped: bool = False) -> st
         tail = _proposed_tail(conn, closed)
         if tail:
             said.append(tail)
+    said += [f"随程序发的「{title}也跟着关掉了（能恢复）。" for title in with_it]
     if reverted:
         said.append(f"已退回随程序发的 {len(reverted)} 条，下一次装配开始用随程序发的写法。")
     return " ".join(said + notes) or "关掉 0 条。"
@@ -883,19 +942,34 @@ def close_file_rule(conn, page: Page, *, owner: str = "", updated_by: str = "") 
 
 
 def reopen(conn, refs, *, updated_by: str = "") -> str:
-    """重新打开关掉的规则：有生效过的那一版就照它生效；只是一行关掉随包规则的标记的，删掉这一行（随包那条照常生效）。"""
+    """重新打开关掉的规则（要「审核确认」：打开 = 那一版重新发给模型，同回滚；关掉是往外拿，只要「维护 AI 规则」。
+    原先 knowledge_pages 那一份「已关掉的再确认回来」也要审核）：有生效过的那一版就照它生效；
+    只是一行关掉随包规则的标记的，删掉这一行（随包那条照常生效）。
+
+    **收件规则再过确认那一道**（`_inbox_confirm_holds`：开关、句式、和已确认的收件规则说法相反没有）——关着的这段时间里
+    可能确认了一条说法相反的，打开它就是让它重新开始管收件箱。拦下来的照旧关着。"""
     try:
         rules, notes = _rule_targets(conn, refs)
         if not rules:
             return " ".join(notes) or "没有选中任何规则。"
-        why = _denied(_rules_edit_cap(), [r.owner for r in rules])
+        from bll.auth import caps
+
+        why = _denied(caps.KB_REVIEW, [r.owner for r in rules])
         if why:
-            return f"{why}，没有改。"
+            return f"{why}，没有重新打开。"
         shipped = _shipped_slugs()
-        done = 0
+        cands: list[tuple[Rule, Page | None]] = []
         for rule in rules:
             if not rule.closed:
                 notes.append(f"{_named(rule)}没关着。")
+                continue
+            shown = rule.live or rule.pending
+            cands.append((rule, to_page(rule, shown, entry="live") if shown is not None else None))
+        inbox = [(r, p) for r, p in cands if p is not None and is_inbox_page(p)]
+        holds = _inbox_confirm_holds(conn, inbox) if inbox else {}
+        done: list[Page] = []
+        for rule, page in cands:
+            if rule.id in holds:
                 continue
             if rule.live is None and rule.pending is None and not rule_versions_exist(conn, rule.id):
                 conn.execute(f"DELETE FROM {RULES} WHERE id = ?", (rule.id,))
@@ -903,13 +977,17 @@ def reopen(conn, refs, *, updated_by: str = "") -> str:
                 conn.execute(f"UPDATE {RULES} SET closed = 0 WHERE id = ?", (rule.id,))
                 _restatus(conn, rule.id, shipped)
             _event(conn, rule.id, rule.live_version_id, "reopen", actor=updated_by)
-            done += 1
+            if page is not None and is_inbox_page(page):
+                _changelog(conn, INBOX_ACTIONS["confirmed"], rule.id, page,
+                           note="；".join(s for s in ("从已关掉改成已确认", updated_by) if s))
+            done.append(page if page is not None else Page(slug=rule.slug, title=rule.slug, body=""))
         conn.commit()
     except Exception as exc:  # noqa: BLE001
         _rollback(conn)
         return _trouble(exc, "没改成")
-    return " ".join([f"已重新打开 {done} 条，下一次装配开始生效。" if done else "", *notes]).strip() \
-        or "重新打开 0 条。"
+    said = [f"已重新打开 {len(done)} 条，{_takes_effect(done)}。"] if done else []
+    said += list(dict.fromkeys(holds.values())) + notes
+    return " ".join(said).strip() or "重新打开 0 条。"
 
 
 def rule_versions_exist(conn, rule_id: int) -> bool:
@@ -917,33 +995,76 @@ def rule_versions_exist(conn, rule_id: int) -> bool:
 
 
 def delete(conn, refs, *, updated_by: str = "") -> str:
-    """删掉规则（要「维护 AI 规则」）。这一条从此不在列表上、不发给模型；它的每一版与审计留着（查得回来是谁、什么时候删的）。
-    删掉随程序发的那一条的改法 / 关法 = 随包原条照常生效（随包的本身删不了）。"""
+    """删掉（要「维护 AI 规则」；自己的个人规则不拦）。它的每一版与审计留着（查得回来是谁、什么时候删的）。
+    - `rule:N`：这一条整条不在了、不发给模型；随程序发的那一条的改法 / 关法删掉 = 随包原条照常生效；
+    - `ver:N`（列表上「待确认」那一行）：**只撤回这一份等审的改法**，生效的那一版不动；它若是新提的、还没生效过，
+      撤回就是整条没了。驳回那一笔照旧记进 change_log（收件箱按它认交上去的规则没了）。"""
     try:
-        rules, notes = _rule_targets(conn, refs)
-        if not rules:
+        shipped = _shipped_slugs()
+        targets: list[tuple[Rule, bool]] = []          # (规则, 只撤回等审的那一版)
+        notes: list[str] = []
+        seen: set[int] = set()
+        for ref in refs or []:
+            kind, num = ref_kind(str(ref))
+            rule = None
+            only_pending = False
+            if kind == "ver":
+                v = get_version(conn, num)
+                rule = get_rule(conn, v.rule_id) if v is not None else None
+                if rule is None or rule.pending_version_id != num:
+                    notes.append(f"编号 {num} 那一版不是等审的，没动。")
+                    continue
+                only_pending = rule.live is not None or rule.closed or rule.slug in shipped
+            elif kind == "rule":
+                rule = get_rule(conn, num)
+            if rule is None:
+                notes.append(_not_found(ref, kind, num))
+                continue
+            if rule.id not in seen:
+                seen.add(rule.id)
+                targets.append((rule, only_pending))
+        if not targets:
             return " ".join(notes) or "没有选中任何规则。"
-        why = _denied(_rules_edit_cap(), [r.owner for r in rules])
+        why = _denied(_rules_edit_cap(), [r.owner for r, _o in targets])
         if why:
             return f"{why}，没有删。"
         gone: list[Page] = []
-        for rule in rules:
+        withdrawn = 0
+        for rule, only_pending in targets:
+            if only_pending:
+                page = to_page(rule, rule.pending, entry="pending")
+                _decide(conn, rule.pending_version_id, "rejected", updated_by)
+                conn.execute(f"UPDATE {RULES} SET pending_version_id = NULL WHERE id = ?", (rule.id,))
+                _restatus(conn, rule.id, shipped)
+                _event(conn, rule.id, rule.pending_version_id, "withdraw", actor=updated_by, note="撤回等审的改法")
+                _changelog(conn, REJECT_ACTION, rule.id, page, note=f"删掉待确认的改法；{updated_by}")
+                withdrawn += 1
+                continue
             shown = rule.live or rule.pending
             page = to_page(rule, shown, entry="live") if shown is not None else Page(slug=rule.slug, title=rule.slug,
                                                                                    body="")
             conn.execute(f"DELETE FROM {RULES} WHERE id = ?", (rule.id,))
             _event(conn, rule.id, rule.live_version_id or rule.pending_version_id, "delete", actor=updated_by,
                    note=f"slug {rule.slug}")
-            if shown is not None and is_inbox_page(page):
-                _changelog(conn, INBOX_ACTIONS["delete"], rule.id, page, note=updated_by)
-            elif rule.live is None and rule.pending is not None:
-                _changelog(conn, REJECT_ACTION, rule.id, page, note=f"删掉待确认的；{updated_by}")
+            if rule.live is None and not rule.closed and rule.pending is not None:
+                # 还没生效过的（只有等审的那一版）：删掉就是驳回了这条提议（同原先 knowledge_pages 那一份的记法；
+                # 收件箱按它说「交上去的规则被驳回了」）
+                _changelog(conn, REJECT_ACTION, rule.id, page,
+                           note="；".join(s for s in ("删掉待确认的", updated_by) if s))
+            elif shown is not None and is_inbox_page(page):
+                _changelog(conn, INBOX_ACTIONS["delete"], rule.id, page,
+                           note="；".join(s for s in (f"删掉时{status_zh(rule.status)}", updated_by) if s))
             gone.append(page)
         conn.commit()
     except Exception as exc:  # noqa: BLE001
         _rollback(conn)
         return _trouble(exc, "没删成")
-    return " ".join([f"已删掉 {len(gone)} 条。", _proposed_tail(conn, gone), *notes]).strip()
+    said = []
+    if gone:
+        said.append(f"已删掉 {len(gone)} 条。")
+    if withdrawn:
+        said.append(f"撤回了 {withdrawn} 份等审的改法，生效的那一版不动。")
+    return " ".join([*said, _proposed_tail(conn, gone), *notes]).strip()
 
 
 def _proposed_tail(conn, pages) -> str:
@@ -1024,7 +1145,7 @@ def dismiss_pair(conn, a_ref: str, a_fp: str, b_ref: str, b_fp: str, kind: str, 
 
 # ---------------------------------------------------------------- 二选一 / 用合并稿（要「审核确认」：这就是审核）
 
-def _retire(conn, drop: Page, who: str, shipped: dict, *, keep_owner: str = "") -> str:
+def _retire(conn, drop: Page, who: str, shipped: dict, *, keep_owner: str = "", keep_title: str = "") -> str:
     """不要的那一条退场（在调用方的事务里）。回一句「它怎么了」。
     - 等审的那一版：驳回（新提的整条没了，改法驳回之后生效的那一版不动）；
     - 生效的那一条：关掉（随包规则的改法连随包那一条一起关——要的就是它不再生效）；
@@ -1066,6 +1187,9 @@ def _retire(conn, drop: Page, who: str, shipped: dict, *, keep_owner: str = "") 
         conn.execute(f"UPDATE {RULES} SET closed = 1 WHERE id = ?", (rule.id,))
         _event(conn, rule.id, rule.live_version_id, "close", actor=who, note="二选一没选它")
         _restatus(conn, rule.id, shipped)
+        if is_inbox_page(drop):
+            _changelog(conn, INBOX_ACTIONS["hidden"], rule.id, drop, note="；".join(
+                s for s in ("从已确认改成已关掉", f"二选一留下「{keep_title}」" if keep_title else "", who) if s))
         return f"「{drop.title}」关掉了"
     if source in ("shipped", "local"):
         slot = find_slot(conn, "", drop.slug)
@@ -1082,16 +1206,34 @@ def _retire(conn, drop: Page, who: str, shipped: dict, *, keep_owner: str = "") 
     return f"认不出「{drop.title}」是哪一条，没动"
 
 
-def _keep_live(conn, keep: Page, who: str, shipped: dict) -> str:
-    """留下的那一条若还在等审就换上去（在调用方的事务里）。"""
+def _keep_live(conn, keep: Page, who: str, shipped: dict, *, drop_title: str = "") -> tuple[str, str]:
+    """留下的那一条若还在等审就换上去（在调用方的事务里，**排在不要的那一条退场之后**：收件规则二选一的两条
+    本来就说法相反，不要的那一条还算「已确认」的话，留下的这一条永远过不了下面那一道）。
+    回 (说它怎么了, 没换上去的原因)。收件规则先过确认那一道（`_inbox_confirm_holds`）：还和第三条已确认的说法相反
+    就不换上去、点名是谁（不要的那一条照样退场）。"""
     kind, num = ref_kind(keep.id)
     if kind == "ver":
         v = get_version(conn, num)
         rule = get_rule(conn, v.rule_id) if v is not None else None
         if rule is not None and rule.pending_version_id == num:
+            page = to_page(rule, v, entry="pending")
+            inbox = is_inbox_page(page)
+            if inbox:
+                held = _inbox_confirm_holds(conn, [(rule, page)]).get(rule.id, "")
+                if held:
+                    return "", held
             _make_live(conn, rule.id, num, who, shipped, note="二选一选了它")
-            return f"「{keep.title}」确认了"
-    return f"「{keep.title}」留着"
+            if inbox:
+                _changelog(conn, INBOX_ACTIONS["confirmed"], rule.id, page, note="；".join(
+                    s for s in ("从待确认改成已确认", f"二选一不要「{drop_title}」" if drop_title else "", who) if s))
+            return f"「{keep.title}」确认了", ""
+    return f"「{keep.title}」留着", ""
+
+
+def _pair_said(kept: str, held: str, dropped: str, pages) -> str:
+    """二选一那一句：「留下的怎么了，不要的怎么了，什么时候生效。」留下的那一条没换上去就把原因接在后面。"""
+    head = "，".join(s for s in (kept, dropped) if s)
+    return " ".join(s for s in (f"{head}，{_takes_effect(pages)}。", held) if s)
 
 
 def _pair_gate(keep: Page, drop: Page) -> str:
@@ -1113,13 +1255,13 @@ def resolve_pair(conn, keep: Page, drop: Page, *, updated_by: str = "") -> tuple
         return False, gate
     try:
         shipped = _shipped_slugs()
-        a = _keep_live(conn, keep, updated_by, shipped)
-        b = _retire(conn, drop, updated_by, shipped, keep_owner=keep.owner or "")
+        b = _retire(conn, drop, updated_by, shipped, keep_owner=keep.owner or "", keep_title=keep.title)
+        a, held = _keep_live(conn, keep, updated_by, shipped, drop_title=drop.title)
         conn.commit()
     except Exception as exc:  # noqa: BLE001
         _rollback(conn)
         return False, _trouble(exc, "没改成")
-    return True, f"{a}，{b}，下一次装配开始生效。"
+    return True, _pair_said(a, held, b, [keep, drop])
 
 
 def merge_pair(conn, keep: Page, drop: Page, title: str, body: str, *, updated_by: str = "",
@@ -1134,6 +1276,9 @@ def merge_pair(conn, keep: Page, drop: Page, title: str, body: str, *, updated_b
     gate = _pair_gate(keep, drop)
     if gate:
         return False, gate
+    if is_inbox_page(keep) or is_inbox_page(drop):
+        # 收件规则是程序照着判缺的固定句式，体检本来就不看它（`audit.ai_batch`）；模型写的合并稿过不了那份句式
+        return False, "收件规则不用合并稿，没有改。"
     page = replace(keep, title=str(title or "").strip(), body=str(body or "").strip())
     page.kind = RULE_KIND
     page.extra = {}
@@ -1155,9 +1300,194 @@ def merge_pair(conn, keep: Page, drop: Page, title: str, body: str, *, updated_b
             _decide(conn, rule.pending_version_id, "superseded", updated_by)
             conn.execute(f"UPDATE {RULES} SET pending_version_id = NULL WHERE id = ?", (rule.id,))
         _make_live(conn, rule.id, vid, updated_by, shipped, action="merge", note=f"和「{drop.title}」合并")
-        b = _retire(conn, drop, updated_by, shipped, keep_owner=keep.owner or "")
+        b = _retire(conn, drop, updated_by, shipped, keep_owner=keep.owner or "", keep_title=page.title)
         conn.commit()
     except Exception as exc:  # noqa: BLE001
         _rollback(conn)
         return False, _trouble(exc, "没改成")
-    return True, f"「{page.title}」换上了合并稿，{b}，下一次装配开始生效。"
+    return True, _pair_said(f"「{page.title}」换上了合并稿", "", b, [keep, drop])
+
+
+# ---------------------------------------------------------------- 和 `bll/knowledge/store` 同名的那几个
+#
+# 知识库「AI 规矩」页签、格式页「转换规则」小窗、对话里的 skill_* 工具原先调 `bll/knowledge/store` 的这几个函数；
+# 切到规则中心之后换调这一份，用法与说法尽量不变。**唯一的不同：认的是每一行自己的编号**（`rule:N` / `ver:N`，
+# `Page.id`），不是 knowledge_pages 的数字编号——同一条规则在列表上可能摆两行（生效的那一版、等审的改法），
+# 只给数字分不清点的是哪一行。
+
+def list_pages(conn, *, owner: str | None = None, status: str = "", feature: str = "", layout: str = "",
+               kind: str = "", keyword: str = "", rules: bool | None = True, limit: int = 500) -> tuple[list[Page], str]:
+    """列表（同 `list_entries`）。`kind` / `rules` 只为与知识页那一份同名同参，规则这边恒是规矩。"""
+    if rules is False:
+        return [], ""
+    return list_entries(conn, owner=owner, status=status, feature=feature, layout=layout, keyword=keyword,
+                        limit=limit)
+
+
+def add_page(conn, page: Page, *, updated_by: str = "", order_id: int | None = None) -> tuple[bool, str]:
+    """新提一条。`page.status` 是 confirmed 时（有「审核确认」的人直接存成生效）提了再确认，没权限就留在待确认并说一句；
+    是 hidden 时 = 关掉文件里的那一条（随程序发的 / 本机文件）。收件规则一律留在待确认（确认时程序再核一遍）。"""
+    if page.status == "hidden":
+        return close_file_rule(conn, page, owner=page.owner or "", updated_by=updated_by)
+    want_live = page.status == "confirmed"
+    ok, said, ref = propose(conn, page, updated_by=updated_by, order_id=order_id)
+    if ok:
+        _fill_ids(conn, page, ref)
+    if not ok or not want_live or not ref.startswith("ver:"):
+        return ok, said
+    if is_inbox_page(page):
+        return True, "收件规则存成了待确认（确认时程序再核一遍）；" + said
+    from bll.auth import caps
+
+    if _denied(caps.KB_REVIEW, [page.owner or ""]):
+        return True, "没有「审核确认」权限，已作为待确认的提议记下；" + said
+    return True, confirm(conn, [ref], updated_by=updated_by)
+
+
+def add_file_edit(conn, page: Page, *, updated_by: str = "") -> tuple[bool, str]:
+    """改文件里的那一条（随程序发的 / 本机文件）：交一份它在这家公司的改法，确认之后盖住它。
+    那个位置上已经有一份等审的改法、而且是别人交的：要「维护 AI 规则」才替得掉（`propose` 那道闸）。"""
+    source = page.source if getattr(page, "source", "") in ("shipped", "local") else "shipped"
+    base = replace(page, source=source)
+    ok, said, ref = propose(conn, page, base=base, updated_by=updated_by)
+    if ok:
+        _fill_ids(conn, page, ref)
+    return ok, said
+
+
+def update_page(conn, ref: str, page: Page, *, updated_by: str = "") -> tuple[bool, str]:
+    """改一条（`ref` 是列表上那一行的编号）：交一份新的改法，确认之前生效的那一版不动；自己的个人规则改了直接生效。"""
+    ok, said, new = propose(conn, page, base=str(ref), updated_by=updated_by)
+    if ok:
+        _fill_ids(conn, page, new)
+    return ok, said
+
+
+def _fill_ids(conn, page: Page, ref: str) -> None:
+    """同 `bll/knowledge/store.add_page`：交成了就把编号回填到调用方那一份上——`id` 是新那一版的编号
+    （`ver:N`；自己的个人规则直接生效时是 `rule:N`），`db_id` 是那一条规则的编号（收件箱交规则之后按它记「不算缺」，
+    界面存完按它接着选中那一行）。回填不了不影响已经交上去的那一份。"""
+    kind, num = ref_kind(ref)
+    try:
+        page.db_id = get_version(conn, num).rule_id if kind == "ver" else num
+    except Exception:  # noqa: BLE001
+        page.db_id = None
+    page.id = ref
+
+
+def set_status(conn, refs, status: str, *, updated_by: str = "", with_shipped: bool = False) -> str:
+    """确认（confirmed）/ 关掉（hidden）。已生效的规则不再「退回待确认」：要改就交一份改法，要停就关掉。
+    确认选中了关掉的那一行（`rule:N` 且关着）= 重新打开它（`reopen`，同原先「已关掉的再确认回来」）。"""
+    refs = list(refs or [])
+    if status == "confirmed":
+        try:
+            closed = [r for r in refs if _closed_ref(conn, r)]
+        except Exception as exc:  # noqa: BLE001
+            return _trouble(exc, "没确认成")
+        rest = [r for r in refs if r not in closed]
+        said = [confirm(conn, rest, updated_by=updated_by)] if rest else []
+        if closed:
+            said.append(reopen(conn, closed, updated_by=updated_by))
+        return " ".join(s for s in said if s)
+    if status == "hidden":
+        pending_only = [r for r in refs or [] if str(r).startswith("ver:")]
+        if pending_only and len(pending_only) == len(list(refs or [])):
+            return "等审的那一版要驳回或删掉，不是关掉。"
+        live = [r for r in refs or [] if not str(r).startswith("ver:")]
+        return close(conn, live, updated_by=updated_by, with_shipped=with_shipped)
+    return "已生效的规则不再退回待确认：要改就交一份改法，要停就关掉。"
+
+
+def _closed_ref(conn, ref) -> bool:
+    """这个编号是不是一条关着的规则（`rule:N`；`ver:N` 是等审的那一版，不算）。会抛（调用方兜）。"""
+    kind, num = ref_kind(str(ref))
+    if kind != "rule":
+        return False
+    rule = get_rule(conn, num)
+    return rule is not None and rule.closed
+
+
+def reject_pending(conn, refs, *, updated_by: str = "") -> str:
+    return reject(conn, refs, updated_by=updated_by)
+
+
+def delete_pages(conn, refs, *, updated_by: str = "") -> str:
+    return delete(conn, refs, updated_by=updated_by)
+
+
+def import_pages(conn, pages: list[Page], *, owner: str = "", status: str = "pending",
+                 updated_by: str = "") -> tuple[int, int, str]:
+    """整批交进来（从文件导入）。返回 (交上几条, 跳过几条, 一句话)。
+
+    往公司共享里导要「维护 AI 规则」，没有就一条不导；导成生效的还要「审核确认」，没有就都留在待确认。
+    **同一个位置上已经有这条规则的不覆盖、跳过**——别人给的文件里可能装着一份你已经改过的。随程序发的那几条
+    （slug 一样的）当作给它们交改法。导进自己的个人规则不拦。"""
+    from bll.auth import caps
+
+    why = _denied(_rules_edit_cap(), [owner])
+    if why:
+        return 0, len(pages), f"{why}，一条都没有导。"
+    note = ""
+    if status == "confirmed" and _denied(caps.KB_REVIEW, [owner]):
+        status, note = "pending", "没有「审核确认」权限，都作为待确认的提议导入；"
+    shipped = _shipped_slugs()
+    kept = skipped = 0
+    taken = 0                                    # 同一个位置上已经有了，跳过
+    refused: list[str] = []                      # 写入口没收的（第一句原话）
+    inbox_refused: list[str] = []                # 其中收件规则那几条（开关关着 / 句式不对）单独说
+    for page in pages:
+        page = replace(page, owner=owner, status="pending")
+        try:
+            slot = find_slot(conn, owner, page.slug) if page.slug else None
+        except Exception as exc:  # noqa: BLE001
+            return kept, len(pages) - kept, _trouble(exc, "导入中断")
+        if slot is not None and (slot.live is not None or slot.pending is not None or slot.closed):
+            skipped += 1
+            taken += 1
+            continue
+        base = replace(page, source="shipped") if page.slug in shipped and not owner else None
+        ok, said_one, ref = propose(conn, page, base=base, updated_by=updated_by)
+        if not ok:
+            if said_one == MISSING_SAID or DENIED_SAID in said_one or said_one.startswith("没存进公司库"):
+                # 库那边的错（表没建 / 没权限 / 库断了）：后面每一条都一样，停下来照实说，别数成「跳过 N 条」
+                head = f"存进 {kept} 条之后停下了：" if kept else ""
+                return kept, len(pages) - kept, head + said_one
+            skipped += 1
+            reason = (said_one[len("没存："):] if said_one.startswith("没存：") else said_one).rstrip("。")
+            (inbox_refused if is_inbox_page(page) else refused).append(reason)
+            continue
+        kept += 1
+        if status == "confirmed" and ref.startswith("ver:") and not is_inbox_page(page):
+            confirm(conn, [ref], updated_by=updated_by)
+    said = f"{note}存进 {kept} 条"
+    if taken:
+        said += f"，跳过 {taken} 条（已有同名的）"
+    if refused:
+        said += f"；{len(refused)} 条没存进去：{refused[0]}"
+    if inbox_refused:
+        said += f"；收件规则那几条没存：{inbox_refused[0]}"
+    if status == "pending" and kept:
+        said += "；都是「待确认」，确认之前不会发给 AI"
+    return kept, skipped, said + "。"
+
+
+def resolve_conflict(conn, keep: Page, drop: Page, *, updated_by: str = "",
+                     confirm_keep: bool = True) -> tuple[bool, str]:
+    """二选一（同 `resolve_pair`）。`confirm_keep=False`：留下的那条在这一批结果里还和别的有冲突，只让不要的那条退场。"""
+    if confirm_keep:
+        return resolve_pair(conn, keep, drop, updated_by=updated_by)
+    from bll.auth import caps
+
+    why = _denied(caps.KB_REVIEW, [keep.owner or "", drop.owner or ""])
+    if why:
+        return False, f"{why}，没有改。"
+    gate = _pair_gate(keep, drop)
+    if gate:
+        return False, gate
+    try:
+        said = _retire(conn, drop, updated_by, _shipped_slugs(), keep_owner=keep.owner or "", keep_title=keep.title)
+        conn.commit()
+    except Exception as exc:  # noqa: BLE001
+        _rollback(conn)
+        return False, _trouble(exc, "没改成")
+    return True, f"{said}，{_takes_effect([drop])}。"

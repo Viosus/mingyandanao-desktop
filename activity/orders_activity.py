@@ -3532,8 +3532,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if oid is None:
             return
         from bll.inbox import answers, policy
-        from bll.knowledge import store
         from bll.knowledge.model import STATUS_ZH
+        from bll.rules import store                       # 2026-10-09 起收件规则在规则中心
         from bll.knowledge.sources import current_proposer_label
         from bll.store import db
 

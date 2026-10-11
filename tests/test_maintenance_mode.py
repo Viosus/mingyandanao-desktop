@@ -131,9 +131,10 @@ def test_garbage_mode_falls_back_to_normal(tmp_path) -> None:
 
 
 def _add_rule(conn, title: str) -> None:
-    """规则库里放一条待确认的规则（2026-09-30 起 skill_* 工具读写规则库，不再是 skill_entries）。"""
-    from bll.knowledge import store
+    """规则库里放一条待确认的规则（2026-09-30 起 skill_* 工具读写规则库，不再是 skill_entries；
+    2026-10-09 起规则在规则中心）。"""
     from bll.knowledge.model import Page
+    from bll.rules import store
 
     ok, said = store.add_page(conn, Page(slug=title, title=title, body="正文", feature="chat",
                                          kind="rule", status="pending"))
@@ -187,7 +188,7 @@ def test_denied_call_does_not_touch_the_database(tmp_path, monkeypatch) -> None:
     svc.run_turn(sid, "把规矩全删了", Events())
     conn = db.connect(db_path)
     try:
-        assert conn.execute("SELECT COUNT(*) FROM knowledge_pages").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM rules").fetchone()[0] == 1
     finally:
         conn.close()
 
@@ -222,7 +223,7 @@ def test_maintenance_session_can_confirm_after_the_card(tmp_path, monkeypatch) -
 
     conn = db.connect(db_path)
     try:
-        status = conn.execute("SELECT status FROM knowledge_pages").fetchone()[0]
+        status = conn.execute("SELECT status FROM rules").fetchone()[0]
     finally:
         conn.close()
     assert status == "confirmed"
@@ -245,11 +246,12 @@ def test_propose_records_session_and_turn(tmp_path, monkeypatch) -> None:
 
     conn = db.connect(db_path)
     try:
-        row = conn.execute("SELECT status, source_ref, kind FROM knowledge_pages").fetchone()
+        row = conn.execute("SELECT r.status, v.source_ref, v.enforce FROM rules r"
+                           " JOIN rule_versions v ON v.id = r.pending_version_id").fetchone()
     finally:
         conn.close()
     assert row is not None, "提议没落库"
-    assert row["status"] == "pending" and row["kind"] == "rule"
+    assert row["status"] == "pending" and row["enforce"] == "prompt"
     assert row["source_ref"].startswith(f"session:{sid}/turn:"), row["source_ref"]
 
 
@@ -265,6 +267,6 @@ def test_propose_cancelled_leaves_nothing(tmp_path, monkeypatch) -> None:
     svc.resume(state, False, ev)      # 用户点取消
     conn = db.connect(db_path)
     try:
-        assert conn.execute("SELECT COUNT(*) FROM knowledge_pages").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM rules").fetchone()[0] == 0
     finally:
         conn.close()

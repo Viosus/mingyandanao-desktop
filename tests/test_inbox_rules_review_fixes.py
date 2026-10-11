@@ -221,7 +221,7 @@ def test_the_trial_says_when_no_other_listed_order_is_missing_the_item():
 
 def test_a_rule_proposed_from_two_orders_names_both(tmp_path, monkeypatch):
     from bll import company
-    from bll.knowledge import store
+    from bll.rules import store                          # 2026-10-09 起规则在规则中心
 
     monkeypatch.setattr(company, "load_company_config", lambda: {"inbox": {"rules_enabled": True}})
     conn = new_db(tmp_path)

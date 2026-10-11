@@ -259,7 +259,7 @@ def test_dict_deletes_ask_through_confirm_dialog() -> None:
 
     deleted: list = []
     rule = Page(slug="r7", title="规则七", body="b", kind="rule")
-    rule.db_id = 7
+    rule.db_id, rule.id = 7, "rule:7"                                # 规则中心的编号（2026-10-09）
     page._rules.selected = lambda: [rule]                            # noqa: SLF001
     page._rules.menu_delete = lambda rows: deleted.append(rows) or ""  # noqa: SLF001
     page._rules.delete_selected()                                    # noqa: SLF001
@@ -269,7 +269,7 @@ def test_dict_deletes_ask_through_confirm_dialog() -> None:
     page._exec_dialogs = True                                        # noqa: SLF001 - 真 exec、点删除
     _answer(True)
     page._rules.delete_selected()                                    # noqa: SLF001
-    assert deleted == [[{"id": 7}]]
+    assert deleted == [[{"id": "rule:7"}]]
 
     page._confirm_dialogs = False                                    # noqa: SLF001 - 测试开关：直接放行
     page._rules.delete_selected()                                    # noqa: SLF001

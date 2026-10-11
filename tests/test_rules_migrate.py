@@ -40,11 +40,13 @@ def _old(conn, slug, title, body, *, status="confirmed", owner="", feature="form
 
 
 def _old_merged(conn):
-    from bll.knowledge import store as kstore
+    """搬之前装配读到的那一份：旧的 `load_for_prompt` 就是这一句（2026-10-09 起它不再读规则行，这里照原样读）。"""
+    from bll.knowledge.store import row_to_page
 
     shipped, _bad = load_shipped()
-    db_pages, why = kstore.load_for_prompt(conn, "")
-    assert not why
+    rows = conn.execute("SELECT * FROM knowledge_pages WHERE status IN ('confirmed', 'hidden')"
+                        " AND (owner = '' OR owner = ?) ORDER BY id", ("",)).fetchall()
+    db_pages = [row_to_page(r) for r in rows]
     return {(p.slug, p.body, p.status) for p in merge(shipped, db_pages) if p.kind == "rule"}
 
 

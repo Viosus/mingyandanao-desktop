@@ -148,10 +148,30 @@ def clear(conn: sqlite3.Connection, order_id: int, key: str, *, label: str = "",
 # 不往那一格里写字）；驳回 / 关掉 / 删掉的结果后面接「是从哪一单交的，那一单还标着不算缺」（`proposed_said`）。
 
 def _gone_fate() -> dict:
-    """规则那一行不在了时，change_log 里最后一笔是什么 → 结局（动作名取 `bll/knowledge/store` 那一份，不另抄）。"""
-    from bll.knowledge import store
+    """规则那一行不在了时，change_log 里最后一笔是什么 → 结局（动作名取 `bll/rules/store` 那一份，不另抄；
+    2026-10-09 起规则在规则中心，动作名与原先 `bll/knowledge/store` 那几个同名）。"""
+    from bll.rules import store
 
     return {store.REJECT_ACTION: "驳回", store.INBOX_ACTIONS["delete"]: "删掉"}
+
+
+#: change_log 里规则那几笔的实体类型：搬家前记成 knowledge_page、规则中心记成 rule（编号沿用，两种都认）
+_RULE_ENTITIES = ("knowledge_page", "rule")
+
+
+def _rules_alive(conn, ids: list[int]) -> dict:
+    """这几个编号的规则现在的样子：{编号: (状态, 标题)}。搬家前的旧编号按 `rules.legacy_ids` 认到搬过去的那一条。"""
+    rows = conn.execute(
+        "SELECT r.id, r.status, r.legacy_ids, v.title FROM rules r"
+        " LEFT JOIN rule_versions v ON v.id = COALESCE(r.live_version_id, r.pending_version_id)").fetchall()
+    by_id: dict = {}
+    for r in rows:
+        state = (str(r["status"] or ""), str(r["title"] or ""))
+        by_id[int(r["id"])] = state
+        for old in str(r["legacy_ids"] or "").split(","):
+            if old.strip().isdigit():
+                by_id.setdefault(int(old.strip()), state)
+    return {i: by_id[i] for i in ids if i in by_id}
 
 
 def _rule_of(cell) -> int | None:
@@ -177,20 +197,16 @@ def rule_fates(conn: sqlite3.Connection, cells: dict) -> dict:
         return {}
     ids = sorted(set(wanted.values()))
     try:
-        from bll.knowledge import store
-
         fates = _gone_fate()
-        holes = ",".join("?" * len(ids))
-        alive = {int(r["id"]): (str(r["status"] or ""), str(r["title"] or ""))
-                 for r in conn.execute(f"SELECT id, status, title FROM {store.TABLE} WHERE id IN ({holes})", ids)}
+        alive = _rules_alive(conn, ids)
         gone = [i for i in ids if i not in alive]
         logged: dict = {}
         if gone:
             marks = ",".join("?" * len(gone))
             for r in conn.execute(
-                    f"SELECT entity_id, action, field FROM change_log WHERE entity_kind = 'knowledge_page'"
+                    f"SELECT entity_id, action, field FROM change_log WHERE entity_kind IN (?, ?)"
                     f" AND action IN ({','.join('?' * len(fates))}) AND entity_id IN ({marks}) ORDER BY id",
-                    list(fates) + gone):
+                    list(_RULE_ENTITIES) + list(fates) + gone):
                 logged[int(r["entity_id"])] = (str(r["action"] or ""), str(r["field"] or ""))   # 留最后一笔
     except Exception:  # noqa: BLE001
         import logging
@@ -227,14 +243,14 @@ def proposed_said(conn: sqlite3.Connection, pages) -> str:
         return ""
     ids = sorted({int(p.db_id) for p in pages})
     try:
-        from bll.knowledge import store
+        from bll.rules import store
 
         holes = ",".join("?" * len(ids))
         orders: dict = {i: [] for i in ids}                      # 规则编号 → [订单 id]
         for r in conn.execute(
-                f"SELECT entity_id, order_id FROM change_log WHERE entity_kind = 'knowledge_page' AND action = ?"
+                f"SELECT entity_id, order_id FROM change_log WHERE entity_kind IN (?, ?) AND action = ?"
                 f" AND order_id IS NOT NULL AND entity_id IN ({holes}) ORDER BY id",
-                [store.INBOX_ACTIONS["add"]] + ids):
+                list(_RULE_ENTITIES) + [store.INBOX_ACTIONS["add"]] + ids):
             got = orders[int(r["entity_id"])]
             if int(r["order_id"]) not in got:
                 got.append(int(r["order_id"]))

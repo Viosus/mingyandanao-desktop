@@ -16,6 +16,7 @@ from bll.inbox.checklist import (CONFLICT, INFERRED, MISSING, NOT_NEEDED, PARTIA
 from bll.inbox.config import inbox_settings
 from bll.knowledge.model import INBOX_SENTINEL, Page, is_inbox_rule
 from tests.inbox_builders import add_contract, add_file, add_material, add_order, item, new_db
+from tests.rules_fixtures import insert_rule
 
 _WHO = "张浩雨（czzhy）"
 
@@ -72,6 +73,10 @@ def _snapshot(items):
 
 def _insert_rule(conn, body, *, status="confirmed", feature="inbox", owner="", kind="rule", title="收件规则",
                  terms=INBOX_SENTINEL, slug=None, updated_at="2026-10-04 09:00:00"):
+    """2026-10-09 起收件规则在规则中心（`tests/rules_fixtures.insert_rule`）；不是规则的那一类照旧写 knowledge_pages。"""
+    if kind == "rule":
+        return insert_rule(conn, body, status=status, feature=feature, owner=owner, title=title, slug=slug,
+                           updated_at=updated_at, who=_WHO)
     cur = conn.execute(
         "INSERT INTO knowledge_pages(slug, owner, feature, kind, title, body, status, match_terms, updated_at,"
         " updated_by) VALUES(?,?,?,?,?,?,?,?,?,?)",
@@ -682,7 +687,7 @@ def test_apply_is_repeatable_and_without_rules_changes_nothing():
 # ======================================================================= 读库
 
 def test_load_reads_company_shared_inbox_rules_past_the_list_limit(tmp_path):
-    from bll.knowledge import store
+    from bll.rules import store                       # 2026-10-09 起规则在规则中心
 
     conn = new_db(tmp_path)
     for i in range(510):
@@ -733,13 +738,14 @@ def test_missing_table_is_silent_other_read_errors_use_the_last_copy(tmp_path, m
         def execute(self, *_a, **_k):
             raise RuntimeError(self.message)
 
-    missing = policy.load(_Boom("no such table: knowledge_pages"), switch=True)
+    # 2026-10-09 起收件规则在规则中心：认的是规则中心那几张表的名字与说法
+    missing = policy.load(_Boom("no such table: rules"), switch=True)
     assert (missing.rules, missing.notes, missing.enabled) == ([], [], True)
-    denied = "(1142, \"SELECT command denied to user 'erpf_app' for table 'erpf_knowledge_pages'\")"
+    denied = "(1142, \"SELECT command denied to user 'erpf_app' for table 'erpf_rules'\")"
     first = policy.load(_Boom(denied), switch=True)
     assert not first.rules
-    assert first.notes == ["收件规则这一次没读到：应用账号没有公司库里存公司知识的那张表（erpf_knowledge_pages）的权限，"
-                           "可能是表还没建，也可能是建了没授权，按清单原样判。"]
+    assert first.notes == ["收件规则这一次没读到：应用账号没有公司库里规则中心那几张表（erpf_rules 等）的权限，"
+                           "按清单原样判。"]
     good = policy.load(conn, switch=True)
     assert len(good.rules) == 1 and good.read_at
     again = policy.load(_Boom("connection reset"), switch=True)

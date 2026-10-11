@@ -90,7 +90,7 @@ def draft(a: Page, b: Page, *, cfg: dict | None = None, llm_cfg: dict | None = N
     if not same_scope(a, b):
         return Merged(note="两条用在的地方不一样，没给合并稿。")
     try:
-        from bll.knowledge.conflicts import _model_of  # noqa: PLC0415 - 同体检一个模型
+        from bll.rules.audit import _model_of  # noqa: PLC0415 - 同体检一个模型
 
         model, llm_cfg, _shown = _model_of(cfg, llm_cfg)
     except Exception:  # noqa: BLE001

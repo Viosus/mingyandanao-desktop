@@ -156,6 +156,24 @@ def test_keeping_my_own_rule_only_closes_the_company_one_for_me(conn, as_user):
     assert personal is not None and personal.closed
 
 
+def test_an_error_halfway_through_a_pick_rolls_the_whole_pick_back(conn, as_user, monkeypatch):
+    """二选一是一笔事务：不要的那一条已经退场、留下的那一条换上去时出了错，整笔回滚——不许留下「一条驳回了、
+    另一条也没生效」（原先 knowledge_pages 那一份二选一撞唯一索引时就留过这种半截）。"""
+    as_user(_who("kb.review"))
+    _o, _s, ref_a = store.propose(conn, _page("甲", "甲的正文。"))
+    _o, _s, ref_b = store.propose(conn, _page("乙", "乙的正文。"))
+    keep, drop = store.page_of(conn, ref_a), store.page_of(conn, ref_b)
+
+    def boom(*_a, **_k):
+        raise RuntimeError("换上去的时候断了")
+
+    monkeypatch.setattr(store, "_make_live", boom)
+    ok, said = store.resolve_pair(conn, keep, drop, updated_by="审")
+    assert not ok and said == "没改成。"
+    assert store.page_of(conn, ref_a).status == "pending" and store.page_of(conn, ref_b).status == "pending"
+    assert store.get_rule(conn, drop.db_id) is not None, "不要的那一条也照旧在等审"
+
+
 def test_an_inbox_rule_cannot_push_out_another_rule(conn, as_user):
     as_user(_who("kb.review"))
     keep = Page(slug="s", title="收件：封胶不算缺", body="收件规则\n封胶：不算缺", kind="rule", feature="inbox")

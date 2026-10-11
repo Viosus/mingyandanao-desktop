@@ -446,9 +446,13 @@ def _denied_conn(select_denied: bool = False):
         def execute(self, sql, *_a, **_k):
             verb = sql.lstrip().split(None, 1)[0].upper()
             if verb == "SELECT" and not select_denied:
+                # 读得到：按编号取的那几行是在的（改 / 删之前先读一遍它现在的样子，2026-10-09）
+                rows = [{"id": 1, "slug": "g1", "owner": "", "kind": "doc", "title": "一页", "body": "正文",
+                         "status": "pending"}] if "WHERE id IN" in sql else []
+
                 class _Cur:
                     def fetchall(self):
-                        return []
+                        return rows
 
                     def fetchone(self):
                         return None

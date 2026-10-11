@@ -417,8 +417,11 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     # 2026-10-04 规则的几个版本 / 收件规则与「这一单不算缺」：二选一框与确认结果、收件箱说明组与悬停、
     # 驳回结果里「是从哪一单交的」都上屏（旧转换规则迁移与导入预检 2026-10-05 删了，它那一份随之出了名单）
     "bll/knowledge/versions.py", "bll/knowledge/pagefile.py",
-    "bll/knowledge/conflicts.py", "bll/inbox/policy.py", "bll/inbox/service.py",
+    "bll/inbox/policy.py", "bll/inbox/service.py",
     "bll/inbox/answers.py", "bll/inbox/ai_read.py",
+    # 2026-10-09 规则中心：确认 / 驳回 / 二选一 / 体检 / 合并稿 / 程序执行的规则那几句都上屏
+    # （`bll/knowledge/conflicts.py` 随旧的查冲突删了，同一笔出了名单）
+    "bll/rules/store.py", "bll/rules/audit.py", "bll/rules/merge.py", "bll/rules/program.py",
 )
 
 

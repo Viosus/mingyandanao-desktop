@@ -1,5 +1,10 @@
 """同一条规则的几个版本：由程序认，不靠 AI（2026-10-04 用户拍板）。
 
+**2026-10-09 起只剩两个用处**：规则中心搬家那一次（`bll/rules/migrate.py`：把 knowledge_pages 里同一条规则的几行
+并成一条规则、几个版本——最后用一次这里的认法），以及 `shipped_titles`（随程序发的那几条，规则中心与界面都读）。
+规则中心里一条规则一个身份、同一条最多一版生效一版等审，「两个版本一起发给模型」从结构上不会再有，原先冲突列、
+确认闸、二选一用的那几个函数（`versions_of` / `pair_said` / `home_slug` 等）随之删了。下面是当初的由来，留档。
+
 由来
 ----
 两台电脑把同一条规则各改了一遍、先后交进公司库（营运部同一个人的两台电脑：出厂的「玻璃配置写全称」各改一种写法；
@@ -44,13 +49,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from bll.knowledge.model import STATUS_ZH, is_rule, slugify
-
-#: 程序查出来的那一种冲突叫什么（冲突列里写在前面）。不在 `conflicts.KINDS` 里：模型回不出这一种
-VERSION_KIND = "两个版本"
-
-#: 算「另一个版本」的状态：已关掉的不算（它不生效，只用来关掉随包那条）
-LIVE_STATUSES = ("pending", "confirmed")
+from bll.knowledge.model import is_rule, slugify
 
 _SUFFIX_RE = re.compile(r"^(.+)-(\d+)$")
 #: 来历是迁移 / 导入的两种写法：旧规则迁移写「从 X 这台电脑上的转换规则迁来（…）」，从文件导入旧规则写
@@ -99,14 +98,6 @@ def shipped_root(page, shipped) -> str:
     return root if n and root in shipped else ""
 
 
-def home_slug(page, shipped) -> str:
-    """这一行确认 / 被留下之后该叫的 slug：随包那一组的 S，或公司库那一组的基名；本来就是基名的回空串。"""
-    root = shipped_root(page, shipped)
-    if root:
-        return root if root != getattr(page, "slug", "") else ""
-    return base_name(page)
-
-
 def same_rule(a, b, shipped) -> str:
     """a、b 是不是同一条规则的两个版本：是就回这一组的基名（随包那一组就是随包的 slug），不是回空串。
 
@@ -150,43 +141,6 @@ def scopes_meet(a, b) -> bool:
         other = lb if la == "forms" else la
         return other in DOC_LAYOUTS
     return False
-
-
-def versions_of(page, rows, shipped, *, statuses=LIVE_STATUSES) -> list:
-    """`rows` 里和 `page` 是同一条规则、状态在 `statuses` 里的那几行（按编号排）。"""
-    got = [r for r in rows if r.status in statuses and same_rule(page, r, shipped)]
-    return sorted(got, key=lambda r: int(r.db_id))
-
-
-def tag(page) -> str:
-    """「（编号 8，待确认）」。"""
-    return f"（编号 {page.db_id}，{STATUS_ZH.get(page.status, page.status)}）"
-
-
-def relation(root: str, shipped) -> str:
-    """一组版本说成什么：随包那一组点名随程序发的那一条，公司库那一组说「同一条规则」。"""
-    if root in shipped:
-        return f"随程序发的「{_title(root, shipped)}」"
-    return ""
-
-
-def pair_said(a, b, root: str, shipped) -> str:
-    """两条是同一条规则的两个版本，说给人听的那一句（冲突列二选一框里摆它）。"""
-    head = f"「{a.title}」{tag(a)}和「{b.title}」{tag(b)}"
-    of = relation(root, shipped)
-    return f"{head}都是{of}的改法。" if of else f"{head}是同一条规则的两个版本。"
-
-
-def live_pair_said(edit, original) -> str:
-    """随包规则的一个改法（S-数字、已确认）没落回 S，和随包原条一起在生效：说给人听的那一句。"""
-    return (f"「{edit.title}」{tag(edit)}和随程序发的「{original.title}」都在生效：它是那一条的改法，"
-            "没落回那个位置，盖不住它。")
-
-
-def _title(slug: str, shipped) -> str:
-    if isinstance(shipped, dict):
-        return str(shipped.get(slug) or slug)
-    return slug
 
 
 # ---------------------------------------------------------------- 随程序发的那几条

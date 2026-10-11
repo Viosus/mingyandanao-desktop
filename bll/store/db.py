@@ -631,8 +631,8 @@ CREATE TABLE IF NOT EXISTS {name} (
 )
 """
 
-#: 规则中心那五张。**开发期间挂在可选表下**（读规则的代码还没切过来时，不能让任何一台机器要求它们必须在）；
-#: 切换那一笔把它们挪进 `_TABLES`（必需）——那时所有电脑同一天升级、管理员先建表（用户 2026-10-09 拍板）。
+#: 规则中心那五张，**必需**（`_TABLES`）：读规则的地方 2026-10-09 起都走它们。开发那几笔先挂在可选表下，
+#: 切换这一笔挪进必需——所有电脑同一天升级、管理员先建表并跑 `--migrate-rules`（用户 2026-10-09 拍板）。
 _RULE_TABLES: dict[str, str] = {
     "rules": _RULES_TABLE_SQL,
     "rule_versions": _RULE_VERSIONS_TABLE_SQL,
@@ -655,7 +655,6 @@ _OPTIONAL_TABLES: dict[str, str] = {
     "knowledge_pages": _KNOWLEDGE_PAGES_TABLE_SQL,       # 2026-09-26 公司知识页
     "knowledge_vectors": _KNOWLEDGE_VECTORS_TABLE_SQL,   # 同日预留给第三期
     "inbox_facts": _INBOX_FACTS_TABLE_SQL,               # 2026-09-28 AI 收件箱：模型读到的
-    **_RULE_TABLES,                                      # 2026-10-09 规则中心（切换那一笔挪进 _TABLES）
 }
 
 _TABLES: dict[str, str] = {
@@ -683,8 +682,9 @@ _TABLES: dict[str, str] = {
     "chat_messages": _CHAT_MESSAGES_TABLE_SQL,
     "kb_entries": _KB_ENTRIES_TABLE_SQL,
     "change_log": _CHANGE_LOG_TABLE_SQL,      # 2026-09-07（当时的第 28 张）
+    **_RULE_TABLES,                           # 2026-10-09 规则中心（五张）
 }
-# 2026-10-05 起必需的是这 24 张：原先的 28 张里退役了四张（见文件头「退役的五张表」），名单里一张都别加回来，
+# 2026-10-05 起必需的是 24 张（2026-10-09 加规则中心五张，现在 29 张）：原先的 28 张里退役了四张（见文件头「退役的五张表」），名单里一张都别加回来，
 # 加回来就是让每一台机器重新要求公司库里有它（`tests/test_retired_tables.py` 钉着）。
 
 _INDEXES = (
@@ -939,7 +939,7 @@ _VERIFIED: set[str] = set()
 
 
 def verify_schema(conn) -> None:
-    """MySQL 上不建表，只核对必需的那几张表（`_TABLES`，2026-10-05 起 24 张）与补列齐不齐；进程内每个库只核一次。
+    """MySQL 上不建表，只核对必需的那几张表（`_TABLES`，2026-10-09 起 29 张）与补列齐不齐；进程内每个库只核一次。
     缺什么说什么。公司库里多出来的表（退役还没删的那几张、若依的）不管。"""
     from bll.store import dbapi
 
@@ -1163,12 +1163,19 @@ def connect(db_path: str | Path | None = None):
 _SCHEMA_LOCK = threading.Lock()
 
 
+#: 跟着建表章一起只跑一次的数据搬家（`ensure_schema` 末尾）。写进章的原文：加一项，章就变，每个单机库下次连库跑一遍。
+#: - `rules-moved-1`（2026-10-09）：AI 规则从 knowledge_pages 搬进规则中心（`bll/rules/migrate.move_sqlite`；
+#:   公司库由管理员工具 `--migrate-rules` 搬，这里只管单机库）。
+_DATA_MOVES = ("rules-moved-1",)
+
+
 def _schema_stamp_text() -> str:
     """盖章的原文：全部建表 DDL + 补列 + 索引，按定义顺序拼起来。任一处改一个字，章就变。"""
     parts = [f"{name}\n{ddl}" for name, ddl in {**_TABLES, **_OPTIONAL_TABLES}.items()]
     parts += [f"{table}.{col} {ddl}"
               for table, cols in _ADDED_COLUMNS.items() for col, ddl in cols.items()]
     parts += list(_INDEXES)
+    parts += list(_DATA_MOVES)
     return "\n".join(parts)
 
 
@@ -1212,6 +1219,16 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
             # （2026-09-11 加合同号唯一索引时补的；重复数据要人工清，程序不替人删）。
             print(f"[db] 索引没建成（库里已有重复数据，需人工清理）：{idx} —— {exc}",
                   file=sys.stderr, flush=True)
+    try:
+        # 跟着这一版章的数据搬家（`_DATA_MOVES`）：单机库的 AI 规则搬进规则中心（复制并删旧行，一个事务）
+        from bll.rules.migrate import move_sqlite  # noqa: PLC0415 - 只在单机库升级那一次用到
+
+        moved, said = move_sqlite(conn)
+        if moved:
+            print(f"[db] {' '.join(said)}", file=sys.stderr, flush=True)
+    except Exception as exc:  # noqa: BLE001 - 搬不成不许让库打不开；不盖章，下次连库再搬
+        clean = False
+        print(f"[db] 规则搬家没成（下次连库再试）：{exc!r}", file=sys.stderr, flush=True)
     if clean:
         # PRAGMA 不能绑参数；SCHEMA_STAMP 是我们自己算出来的整数，不是外来的字符串
         conn.execute(f"PRAGMA user_version = {int(SCHEMA_STAMP)}")

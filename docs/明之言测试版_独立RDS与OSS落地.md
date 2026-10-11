@@ -116,6 +116,57 @@ DMS 不让跑 `CREATE USER` 或嫌语句多时，换任何一个 MySQL 客户端
 }
 ```
 
+#### 1.2.1 控制台逐步（2026-10-11 补；菜单名以控制台当时的为准，按意思找）
+
+**一、建桶**（OSS 控制台 → Bucket 列表 → 创建 Bucket）
+
+| 那一格 | 选什么 |
+|---|---|
+| Bucket 名称 | `mzy-erpf-test`（全阿里云唯一，被占了就在后面加几位数字；只能小写字母、数字、短横线） |
+| 地域 | 华东 2（上海），与 RDS 同地域；别的地域也行，只是 endpoint 跟着变 |
+| 存储类型 | 标准存储 |
+| 存储冗余类型 | 本地冗余存储（LRS） |
+| **读写权限** | **私有** |
+| 版本控制 | 不开通 |
+| 服务端加密 | 可开「OSS 完全托管」，不开也行 |
+| 实时日志、定时备份、传输加速、合规保留 | 都不开 |
+
+建好进 Bucket 的「概览」页，「外网访问」那一行的 Endpoint（形如 `oss-cn-shanghai.aliyuncs.com`，**不带桶名**）就是 `oss.yaml` 的 `endpoint`。
+再到「权限控制 → 阻止公共访问」把它打开：挡的是把桶或对象设成公共读，客户端走的带签名 URL 不受影响。
+
+**二、建 RAM 用户并拿 AccessKey**（RAM 访问控制 → 身份管理 → 用户 → 创建用户）
+
+1. 登录名称 `erpf-oss-mzy`，显示名称随意；访问方式**只勾**「使用永久 AccessKey 访问」（有的版本叫「OpenAPI 调用访问」），
+   **不勾**「控制台访问」。
+2. 创建完当场显示 AccessKey ID 与 AccessKey Secret，**Secret 只显示这一次**，点「下载 CSV」或当场复制存好。
+   没在创建时勾的，到用户详情「认证管理 → AccessKey → 创建 AccessKey」也能拿。
+3. 这个 RAM 用户别加进任何用户组、别授 `AliyunOSSFullAccess` 这类系统策略——下面那条自定义策略就够了。
+
+**三、建自定义策略并绑给它**（RAM → 权限管理 → 权限策略 → 创建权限策略 → 脚本编辑）
+
+名字 `erpf-oss-mzy-rw`，内容：
+
+```json
+{
+  "Version": "1",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["oss:PutObject", "oss:GetObject", "oss:DeleteObject"],
+      "Resource": ["acs:oss:*:*:mzy-erpf-test/*"]
+    }
+  ]
+}
+```
+
+桶名改成实际建的那个。然后回到用户 `erpf-oss-mzy` →「权限管理 → 新增授权」→ 选「自定义策略」里的 `erpf-oss-mzy-rw` → 确定。
+为什么只有这三条：客户端做的是上传、HEAD 查对象在不在（归 `oss:GetObject`）、下载、删除、给人签临时下载 URL（也是 GetObject），
+不列桶、不碰桶设置；现有那把 AK 同样没有 ListObjects（`bll/store/oss.py` 文件头记着）。
+
+**四、交出来的四样**：endpoint、桶名、AccessKey ID、AccessKey Secret。
+放进 `/opt/erpf/private/mzy/oss.yaml`（`enabled: true`、`key_prefix: erpf/blobs/`、`fetch_hosts: []`），
+各机点「刷新配置」；验收 `tools/oss_smoke.py`（传、查、取、签、删一个小对象）。
+
 ### 1.3 不用新开、也别动的
 
 - **ECS**（106.15.230.133）：账号服务、配置下发、下载页、明言大脑手机端都在它上面，**照用**。

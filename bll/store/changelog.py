@@ -40,7 +40,7 @@ ACTION_ZH = {
     # 2026-10-04：驳回一条待确认的规则提议（字段 = 标题、改后 = 正文）。2026-10-05：原先「别的电脑迁移旧规则时
     # 按正文跳过」的那个读者随迁移删了（D14）；现在读这几笔的是收件箱 `bll/inbox/answers._gone_fate` 与更改记录
     "kb_rule_reject": "驳回规则提议",
-    # 2026-10-04 收件规则（`bll/knowledge/store.INBOX_ACTIONS`）：每一次新增、修改、状态变化、删除各记一笔，
+    # 2026-10-04 收件规则（`bll/rules/store.INBOX_ACTIONS`，2026-10-09 起；动作名没变）：每一次新增、修改、状态变化、删除各记一笔，
     # 字段 = 标题、改后 = 正文、修改时改前 = 原正文（确认之后「谁改的」那一格就换成了确认的人，这一份留得住）
     "kb_inbox_rule_add": "新增收件规则",
     "kb_inbox_rule_edit": "改收件规则",
@@ -52,7 +52,9 @@ ACTION_ZH = {
     # （`bll/inbox/answers._LOGGED`）：另起动作码的话，0.10～0.12 的「更改记录」翻不出、把原码摆给人看
 }
 
-ENTITY_ZH = {"order": "订单", "file": "文件", "task_sheet": "任务单", "knowledge_page": "知识库条目"}
+# 2026-10-09 规则中心：AI 规则（含收件规则）的每一笔记在实体「规则」上，编号 = 规则中心的身份编号
+# （`bll/rules/store`）；老的几笔照旧是「知识库条目」，编号是当时 knowledge_pages 的行号
+ENTITY_ZH = {"order": "订单", "file": "文件", "task_sheet": "任务单", "knowledge_page": "知识库条目", "rule": "规则"}
 
 
 def actor_name() -> str:

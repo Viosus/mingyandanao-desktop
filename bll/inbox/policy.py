@@ -826,15 +826,12 @@ def reset_cache() -> None:
 
 
 def _read_pages(conn) -> list:
-    """库里的收件规则：公司共享、待确认或已确认、kind=rule，并且 feature=inbox 或正文 / 命中词带标记。
-    **单独查、不设行数上限**（不走 `store.list_pages` 那 500 行）。"""
-    from bll.knowledge import store
+    """库里的收件规则：公司共享、待确认或已确认（2026-10-09 起在规则中心：生效的那一版、等审的那一版各一行），
+    并且 feature=inbox 或正文 / 命中词带标记。**单独查、不设行数上限**（不走列表那 500 行）。读不出就抛，`load` 兜。"""
+    from bll.rules import store
 
-    rows = conn.execute(
-        f"SELECT * FROM {store.TABLE} WHERE kind = ? AND owner = '' AND status IN ('pending', 'confirmed')"
-        " AND (feature = ? OR body LIKE ? OR match_terms LIKE ?) ORDER BY id",
-        (RULE_KIND, INBOX_FEATURE, f"%{INBOX_MARK}%", f"%{INBOX_SENTINEL}%")).fetchall()
-    pages = [store.row_to_page(r) for r in rows]
+    rules = store.load_rules(conn, owners=[""])
+    pages = [p for r in rules for p in store.entries_of(r) if p.status in ("pending", "confirmed")]
     return [p for p in pages if is_inbox_rule(p)]
 
 
@@ -895,7 +892,7 @@ def _when(read_at: str) -> str:
 
 def _fallback(key: str, exc: Exception) -> Policy:
     """读库出错：表不存在不说话；别的错先用这个进程里上一次读成的那一份，说原因与几点读的。"""
-    from bll.knowledge import store
+    from bll.rules import store
     from bll.store import dbapi
 
     if store.is_missing_table(exc):
@@ -1321,12 +1318,22 @@ def _clash(a: InboxRule, b: InboxRule) -> tuple:
     return "", ""
 
 
+@dataclass
+class Conflict:
+    """程序查出来的一对收件规则冲突（「AI 规矩」页签冲突列、确认闸用）。2026-10-09 从 `bll/knowledge/conflicts.py`
+    搬来：那个模块随旧的 AI 查冲突删了，收件规则之间的冲突一直是程序查、不问模型。"""
+
+    new_id: str        # 待确认那一条的编号（`ver:N`；确认闸里是 `cand:N`）
+    old_id: str        # 和它冲突的那一条
+    kind: str          # 矛盾 / 重复
+    why: str           # 程序拼的那一句
+    by: str = "program"
+
+
 def review_conflicts(pending: list, existing: list, specs=None, settings: dict | None = None) -> list:
     """程序查出来的收件规则冲突（零模型、谁打开都算，`Conflict.by="program"`）：重复 / 矛盾，见 `_clash`。
-    `pending` / `existing` 同 `conflicts.gather` 交回的那两份页；只看其中公司库里、公司共享的收件规则，
+    `pending` / `existing`：待确认的那几行、已有的那几行；只看其中公司库里、公司共享的收件规则，
     句式坏了的不在这里说（那是「没用上」，`load` 说）。两条都待确认的，「新的」那一格放编号大的。永不抛。"""
-    from bll.knowledge.conflicts import Conflict
-
     try:
         lex = _lexicon(specs, settings)
         rows: list = []
