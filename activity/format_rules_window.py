@@ -115,19 +115,40 @@ class FormatRulesWindow(QDialog):
         self.resize(max(width, 480), max(height, 360))
 
     def _sync_count(self) -> None:
-        """「下一次会带 N 条规则」：照转格式那条路自己取页（文件 + 本机快照）算——那正是下一次转换会读的那一份。
-        客户专用的（已确认）另数：它们只在原文提到那家客户或命中词时才带，这里没有原文。"""
+        """「下一次会带 N 条规则（M 字）」：照转格式那条路自己取页（文件 + 本机快照）算——那正是下一次转换会读的那一份。
+        客户专用的（已确认）另数：它们只在原文提到那家客户或命中词时才带，这里没有原文。
+        程序执行的规则另数（2026-10-09 规则中心：它们不发给模型，由程序照着做）。
+        字数超过 `knowledge.yaml` 的 `rules.warn_chars`（代码层同缺省）就标成警示色——只是一个数据事实，规则一条不裁。"""
         if self.panel is None or self.count is None:
             return
-        from bll.knowledge.assemble import rules_for
+        from bll.knowledge.assemble import program_rules_for, render_rules, rules_for
+        from bll.knowledge.config import settings
+        from bll.knowledge.sources import current_owner_name, load_pages
 
-        lines = rules_for(self.scope)
-        n = sum(1 for line in lines if line.carried)
+        try:
+            pages, _status = load_pages(None, owner=self.scope.owner)
+        except Exception:  # noqa: BLE001 - 取不到页就按空的数
+            pages = []
+        lines = rules_for(self.scope, pages)
+        carried = [line.page for line in lines if line.carried]
+        chars = len(render_rules(carried))
         k = sum(1 for line in lines if line.group == "customer" and line.page.status == "confirmed")
-        said = f"下一次会带 {n} 条规则"
+        owner = self.scope.owner if self.scope.owner is not None else current_owner_name()
+        program = program_rules_for(pages, self.scope, owner)
+        said = f"下一次会带 {len(carried)} 条规则（{chars} 字）"
         if k:
             said += f"，另有客户专用的 {k} 条只在原文提到那家客户时带"
+        if program:
+            said += f"；程序执行的 {len(program)} 条不发给模型"
+        try:
+            warn = int((settings().get("rules") or {}).get("warn_chars") or 0)
+        except (TypeError, ValueError):
+            warn = 0
+        over = bool(warn) and chars > warn
         self.count.setText(said + "。")
+        self.count.setProperty("class", "warnText" if over else "infoText")
+        self.count.style().unpolish(self.count)
+        self.count.style().polish(self.count)
 
     def stop_workers(self) -> None:
         """关窗时：面板里查冲突的线程请它停下并等它停（同知识库那一页 `dict.stop_workers`）。"""

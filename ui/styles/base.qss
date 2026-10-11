@@ -206,6 +206,13 @@ QLabel[class="infoText"] {
     font-size: 13px;
 }
 
+/* 数据超过了配置的上限（2026-10-09：格式页「转换规则」小窗里规则段的字数超过 knowledge.yaml 的 rules.warn_chars）。
+ * 只换颜色，字还是那一句数据（铁律 12）。 */
+QLabel[class="warnText"] {
+    color: @{state.warn};
+    font-size: 13px;
+}
+
 /* 圆角 6px（2026-09-15 用户「按键要圆角」，原 2px 几乎看不出来）。
  * 不走 token：_scale_px 只缩 font-size 与 min/max-height，radius 写死在这里最直白。
  * 五种角色（primary / ghost / muted / outline / fail）的圆角必须一致，否则同一排按钮

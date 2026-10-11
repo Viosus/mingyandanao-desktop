@@ -41,9 +41,12 @@ DEFAULTS: dict = {
     "import": {"max_chunk_chars": 1500},
     # 第三期（向量）：缺省关。已获授权（2026-09-26），按触发条件上
     "embedding": {"enabled": False, "model": "text-embedding-v4", "enable_over_pages": 500},
-    # 新规则和已有规则有没有冲突，让 AI 按意思查（2026-09-30，`bll/knowledge/conflicts.py`）。
+    # 规则之间有没有冲突，让 AI 按意思查（2026-09-30 起；2026-10-09 起是规则体检 `bll/rules/audit.py`，段名沿用）。
     # model 留空 = llm.yaml 的 text 段（强模型）；thinking 缺省关（实测快一个数量级）
     "conflicts": {"model": "", "thinking": False},
+    # 规则量（2026-10-09 规则中心第 ④ 件）：一条转换带的规则段超过这么多字，格式页「转换规则」小窗里那个数标成警示色。
+    # 只是一个数据事实，**不裁规则**（规则一条不裁的口径不动）。2026-10-09 实测：转合同 15 条 4256 字、加图纸 20 条 5465 字
+    "rules": {"warn_chars": 8000},
 }
 
 
