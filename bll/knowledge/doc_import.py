@@ -15,6 +15,12 @@
    ——表格里一格一行的数值会被一起删掉；
 3. **认不出条款结构就按段落存**（不是国标的 PDF、扫描件转出来的乱序文字），并在 `note` 里说清，
    别交一份切得乱七八糟的「条款」。
+
+**切法（2026-10-10）**：国标照旧按条款；没有标题可切的文档按 `knowledge.yaml` 的 `import.strategy`——缺省 `auto`
+（按段落存，检索时按段落攒到 `search.chunk_tokens` 一段）；`semantic` 时把相邻、说同一件事的段落按向量相似度并成一段，
+写回正文成 `### 第 N 段：首句` 标题行（`chunking.semantic_groups` / `semantic_markup`，用户「以后有很多零碎的文档一个文档
+就写一个主题，可能语义去切会更好」）。按意思并段要算向量（`vectors.embed_texts`，走模型服务）：算不了就按段落存并在
+`warnings` 里说一句，**不静默**。
 """
 
 from __future__ import annotations
@@ -56,6 +62,61 @@ class Imported:
 
 def _nfkc(text: str) -> str:
     return unicodedata.normalize("NFKC", str(text or ""))
+
+
+def import_strategy(cfg: dict | None = None) -> tuple[str, float, int]:
+    """(切法 auto / semantic, 按意思并段的相似度门槛, 一段最多约几个 token)。认不得的切法当 auto。"""
+    from bll.knowledge.config import settings
+
+    got = settings(cfg)
+    imp = got.get("import") or {}
+    strategy = str(imp.get("strategy") or "auto").strip().lower()
+    if strategy not in ("auto", "semantic"):
+        strategy = "auto"
+    try:
+        threshold = float(imp.get("semantic_threshold") or 0.6)
+    except (TypeError, ValueError):
+        threshold = 0.6
+    try:
+        max_tokens = max(50, int((got.get("search") or {}).get("chunk_tokens") or 1000))
+    except (TypeError, ValueError):
+        max_tokens = 1000
+    return strategy, threshold, max_tokens
+
+
+def group_by_meaning(got: Imported, *, cfg: dict | None = None) -> None:
+    """没有标题可切的一页：`import.strategy = semantic` 时按意思把相邻段落并成几段，写回 `got.page.body`。
+    auto 不动；算不了向量就不动并在 `got.warnings` 里说一句。永不抛。"""
+    if got.page is None:
+        return
+    strategy, threshold, max_tokens = import_strategy(cfg)
+    if strategy != "semantic":
+        return
+    from bll.knowledge import chunking
+
+    units = chunking.paragraphs(got.page.body)
+    if len(units) < 2:
+        return
+    from bll.knowledge import vectors
+
+    ok, why = vectors.usable(cfg)
+    if not ok:
+        got.warnings.append(f"没有按意思并段（{why}），按段落存了。")
+        return
+    try:
+        vecs = vectors.embed_texts(units, cfg=cfg)
+    except Exception as exc:  # noqa: BLE001 - 模型那头的错已是人话
+        got.warnings.append(f"没有按意思并段（{exc}），按段落存了。")
+        return
+    if len(vecs) != len(units):
+        got.warnings.append("没有按意思并段（模型回的向量数对不上），按段落存了。")
+        return
+    groups = chunking.semantic_groups([chunking.approx_tokens(u) for u in units], vecs,
+                                      max_tokens=max_tokens, threshold=threshold)
+    got.page.body = chunking.semantic_markup(units, groups)
+    got.clauses = len(groups)
+    got.chars = len(got.page.body)
+    got.note = f"{got.page.title}：按意思并成 {len(groups)} 段，{got.chars} 字。"
 
 
 def _squash_cjk(text: str) -> str:
@@ -224,8 +285,8 @@ def _clause_body(lines: list[str]) -> tuple[list[tuple[str, list[str]]], list[st
     return units, preface
 
 
-def from_standard_pdf(path: str | Path) -> Imported:
-    """一份国标 PDF → 一页参考资料。封面认不出标准号就按普通 PDF 资料存。"""
+def from_standard_pdf(path: str | Path, *, cfg: dict | None = None) -> Imported:
+    """一份国标 PDF → 一页参考资料。封面认不出标准号就按普通 PDF 资料存（`import.strategy` 管那一支怎么切）。"""
     p = Path(path)
     got = Imported()
     try:
@@ -270,6 +331,7 @@ def from_standard_pdf(path: str | Path) -> Imported:
     got.note = f"{title}：认不出国标那种条款结构，按段落存了 {got.chars} 字。"
     if cover.code:
         got.warnings.append(f"封面认出是 {cover.code}，但只认出 {len(units)} 个条款，没有按条款切")
+    group_by_meaning(got, cfg=cfg)
     return got
 
 
@@ -360,8 +422,9 @@ def _doc_title(path: Path) -> str:
     return stem.strip() or path.stem
 
 
-def from_word(path: str | Path, *, title: str = "") -> Imported:
-    """一份 .docx → 一页参考资料（标题样式或「一、」「（一）」当条目标题）。老版 .doc 读不了，说清。"""
+def from_word(path: str | Path, *, title: str = "", cfg: dict | None = None) -> Imported:
+    """一份 .docx → 一页参考资料（标题样式或「一、」「（一）」当条目标题）。老版 .doc 读不了，说清。
+    一个标题都没有的文档按 `import.strategy` 切（`group_by_meaning`）。"""
     p = Path(path)
     got = Imported()
     if p.suffix.lower() == ".doc":
@@ -396,10 +459,12 @@ def from_word(path: str | Path, *, title: str = "") -> Imported:
     got.page, got.ok, got.clauses, got.chars = page, True, heads, len(page.body)
     got.note = (f"{title}：按标题切成 {heads} 节，{got.chars} 字。" if heads
                 else f"{title}：没有标题可切，按段落存了 {got.chars} 字。")
+    if not heads:
+        group_by_meaning(got, cfg=cfg)
     return got
 
 
-def from_file(path: str | Path) -> Imported:
+def from_file(path: str | Path, *, cfg: dict | None = None) -> Imported:
     """按内容判档：PDF 走国标那条、Word 走 Word 那条，别的说清读不了。"""
     p = Path(path)
     try:
@@ -407,9 +472,9 @@ def from_file(path: str | Path) -> Imported:
     except OSError as exc:
         return Imported(note=f"读不出这份文件（{exc.__class__.__name__}）。")
     if head.startswith(b"%PDF"):
-        return from_standard_pdf(p)
+        return from_standard_pdf(p, cfg=cfg)
     if head.startswith(b"PK"):
-        return from_word(p)
+        return from_word(p, cfg=cfg)
     if head.startswith(b"\xd0\xcf\x11\xe0"):
         return Imported(note="老版 Word（.doc）程序读不了，要先在 Word / WPS 里另存成 .docx 再导入。")
     return Imported(note="只收 PDF 与 Word（.docx）两种资料文件。")

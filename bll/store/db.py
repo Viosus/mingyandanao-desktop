@@ -507,6 +507,9 @@ CREATE TABLE IF NOT EXISTS {name} (
 # 第三期（向量）预留：一页一个模型一行，向量存 JSON 数组。现在没有任何代码写它，
 # 只是与上面那张一起让管理员**一次**建齐。
 # 2026-10-05：至今没人读也没人写；要不要做向量检索还等用户拍板，所以这一次退役五张表时它照旧留着（可选表）。
+# 2026-10-10：向量检索做了（`bll/knowledge/vectors.py`），**但向量只存本机**、这张表照旧没人读写——它是一页一行、
+# `vec_json TEXT`（MySQL 只有 64KB），装不下一页几百段的向量；要跨机器共享得另建按段的表（管理员 DDL），
+# 而每台机器各算一遍一份国标不到三分钱，暂时不值得。留着不碰。
 _KNOWLEDGE_VECTORS_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS {name} (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

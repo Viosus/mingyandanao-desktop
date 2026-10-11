@@ -38,7 +38,10 @@ search:
   excerpt_chars: 160
   title_weight: 3.0        # 条款自己的名字（「6.3 露点」）按几倍算；上级路径按 2 倍，资料名按 1 倍
   python_scan_max_rows: 5000
-  chunk_chars: 1500        # 一段最多多少字（条款太长就再切）
+  # 一段最多约多少 token（2026-10-10：用户「预想 1000 token 左右」，原先按字数 1500 偏大）。程序没有分词器，
+  # 按字数估：汉字一字一个 token、英文数字四个字符一个、标点一个——故意估多，估到 1000 的一段真实约 700～900 token。
+  # 一条条款超过它按句再切、下一截开头重复上一句；没有标题的页按段落攒到它一段
+  chunk_tokens: 1000
   render_chars: 1200       # 交给模型时一段最多摆多少字
   min_coverage: 0.2        # 查资料工具：问题里的信息不到两成在这一段里，就不算找到
   follow_refs: 2           # 顺着「符合 X.Y 的规定」再取几段（不从前言里引）
@@ -61,16 +64,30 @@ search:
     防火等级: 耐火性能 耐火极限
     耐火等级: 耐火极限
 
-# 第二期导入制度文档时每页最多多少字
+# 导入资料（国标 PDF / Word）怎么切（bll/knowledge/doc_import.py → chunking.py）：
+#   auto     = 有标题按标题（国标按条款、作业指导书按「一、」「1、」），没有标题的按段落存
+#   semantic = 没有标题可切的文档（一份只写一个主题的零碎文档）按意思把相邻段落并成一段：相邻段落的向量
+#              余弦相似度低于 semantic_threshold 就断开、并进去超过 search.chunk_tokens 也断开；要开着下面的 embedding，
+#              算不了向量就按段落存并说一句。门槛没在真文档上校过，所以缺省不是它
 import:
-  max_chunk_chars: 1500
+  strategy: auto
+  semantic_threshold: 0.6
 
-# 第三期（向量）。已获授权与订单数据同等对待（2026-09-26），缺省仍关：
-# 页数超过 enable_over_pages 或内勤连报「搜不到」再开，开之前先拿第二期的记账量命中率。
+# 第三期（向量，2026-10-10 接上，bll/knowledge/vectors.py）：参考资料按字面（BM25）与按意思（向量）两路找、
+# 合成一个顺序。模型是阿里百炼 text-embedding-v4（中文通用、一条 8192 token、一次 10 条），走 llm.yaml text 段
+# 同一个 base_url 与 key 的 /embeddings；已获授权与订单数据同等对待（2026-09-26）。DeepSeek 没有这个接口。
+# 向量只存本机 <data_root>/knowledge/vectors/，启动、登录、知识库页保存之后在后台补，检索那一刻只读。
+# 升级上来的机器：老模板里「enabled: false + enable_over_pages」那一段是占位、按这里的缺省算（不是人关的）；
+# 真要关，把 enable_over_pages 那一行删掉再写 enabled: false
 embedding:
-  enabled: false
+  enabled: true
   model: "text-embedding-v4"
-  enable_over_pages: 500
+  dimensions: 1024          # 64～2048，缺省 1024；换维度等于换一套向量（按键存，老的留着不用）
+  timeout_s: 20
+  # 两个门槛 2026-10-11 拿真模型校过（合成条款 × 12 句问题）：相关问题对相关条款最低 0.645、平均 0.81，
+  # 「把这份料单核对一下」这类日常话最高 0.47、平均 0.25
+  min_similarity: 0.5       # 查资料工具：字面覆盖率不够时，余弦相似度到这个数也算找到
+  auto_min_similarity: 0.6  # 对话每轮自动带进去的门槛，比工具查的严：宁可不带，别把不相干的条文塞给模型
 
 # 审核待确认的 AI 规则时，让 AI 按意思查新规则和已有规则有没有矛盾 / 重复（2026-09-30）。
 # 有冲突的在「AI 规矩」页签上提出二选一，由有「审核确认」权限的人点。

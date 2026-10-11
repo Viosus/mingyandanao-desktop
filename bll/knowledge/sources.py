@@ -175,6 +175,13 @@ def refresh_snapshot(conn, owner: str = "") -> tuple[bool, str]:
     path = snapshot.write(pages)
     if path is None:
         return False, "快照没写成（取不到数据盘）。"
+    try:
+        # 刚存 / 确认的参考资料缺向量的段在后台补一次（2026-10-10，`vectors.py`）；补不上检索退回字面并说原因
+        from bll.knowledge import vectors
+
+        vectors.fill_in_background(pages, pages=True)
+    except Exception as exc:  # noqa: BLE001 - 补向量绝不能拖垮刷快照
+        print(f"[knowledge] 刷快照之后起后台补向量出错：{exc!r}", file=sys.stderr, flush=True)
     return True, f"已把 {len(pages)} 页写成本机快照。"
 
 

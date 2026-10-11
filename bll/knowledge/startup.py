@@ -50,6 +50,18 @@ def warm() -> None:
     except Exception as exc:  # noqa: BLE001
         print(f"[knowledge] 启动时的后台动作出错：{exc!r}", file=sys.stderr, flush=True)
     try:
+        # 参考资料的向量（2026-10-10，`vectors.py`）：快照里缺向量的段在这条后台线程上补齐，
+        # 对话那一侧检索时只读、不等它。一台新装的电脑第一次启动在这儿把本机那一份算出来
+        from bll.knowledge import vectors
+        from bll.knowledge.sources import load_pages
+
+        pages, _status = load_pages(conn)
+        added, why = vectors.fill_for_pages(pages)
+        if why:
+            print(f"[knowledge] 启动时补向量没补完（补了 {added} 段）：{why}", file=sys.stderr, flush=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[knowledge] 启动时补向量出错：{exc!r}", file=sys.stderr, flush=True)
+    try:
         # 规则效果账（2026-10-09 规则中心）：本机回执里还没补传的那几行补进公司库 `rule_usage`，补不上下次再补
         from bll.knowledge.sources import current_proposer_label
         from bll.rules import usage

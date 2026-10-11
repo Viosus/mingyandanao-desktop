@@ -9,8 +9,15 @@ RAG 的原理又是什么？」——同日真 qwen 量过（会话临时目录 
 现找」，几万字一份，整页塞进提示词塞不下、塞下了模型也读不全。所以参考资料**永不按标签整页带**
 （`assemble._visible` 跳过 `kind = reference`），只走这里。
 
-**全部确定性**（铁律 1）：切法是固定的（`### ` 标题行 / 段落），打分是 BM25（中文按相邻两字切），
-同一份输入两次排出同一个顺序。没有模型、没有向量（向量是第三期，按触发条件上）。
+**全部确定性**（铁律 1）：切法是固定的（`### ` 标题行 / 段落，`chunking.py`，一段约 1000 个估算 token），
+打分是 BM25（中文按相邻两字切），同一份输入两次排出同一个顺序。
+
+**2026-10-10 第三期接上：字面 + 语义两路合一**（用户「找一个中文的通用 embedding 模块去做」）。向量在 `vectors.py`
+（百炼 text-embedding-v4、只存本机）。两路各排一个名次表，按 RRF（倒数名次融合，k = 60）合成一个顺序；
+「找没找到」的闸门两条任一条过就算：字面覆盖率够 `min_coverage`，**或**余弦相似度够 `embedding.min_similarity`
+（对话自动带用更严的 `auto_min_similarity`）。向量算不了（没开 / 模型没配 / 网断 / 段还没算）就退回纯字面，
+`Found.vectors` 里说原因、`Hit.how` 写每一段是怎么找到的——不许让人以为语义那一半查过了。
+同一份向量两次融合出同一个顺序（名次相同按段号）。
 
 三条别退回去的：
 1. **每一段带出处**（哪份资料、第几条）——引用时要写得出来，人要能回原文对；
@@ -28,9 +35,13 @@ import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
 
+from bll.knowledge import chunking
 from bll.knowledge.model import Page, is_memory, is_rule
 
 REFERENCE_KIND = "reference"
+#: 倒数名次融合（RRF）的常数与每一路最多拿几名进融合
+RRF_K = 60
+FUSE_CANDIDATES = 50
 #: 参考资料正文里的条款标题行：`### 6 技术要求 > 6.3 露点`。`##` 开头的是页的分隔（pagefile），
 #: 所以这里用三个井号——`pagefile._SECTION_RE` 认的是 `##` 后面紧跟空白，三个井号不会被它当成新的一页
 HEADING_RE = re.compile(r"^###\s+(.+?)\s*$")
@@ -78,6 +89,8 @@ class Hit:
     score: float
     coverage: float
     via: str = ""          # 空 = 直接找到的；「由 X 引到」= 顺着引用取来的
+    similarity: float = 0.0   # 与问题的余弦相似度（0 = 这一段没有向量，或这一次没走语义）
+    how: str = "字面"         # 这一段是怎么过闸门的：字面 / 语义 / 字面+语义
 
 
 @dataclass
@@ -87,6 +100,8 @@ class Found:
     pages: int = 0          # 检索范围里有几页
     chunks: int = 0
     note: str = ""
+    vectors: str = ""       # 语义那一半的状态：「用了语义：N 段有向量」/「没用语义：原因」
+    semantic: bool = False  # 这一次有没有真的用上向量
 
 
 def fold(text) -> str:
@@ -122,52 +137,21 @@ def expand(query: str, synonyms: dict | None) -> str:
     return query + (" " + " ".join(extra) if extra else "")
 
 
-def chunks_of(page: Page, *, max_chars: int = 1500) -> list[Chunk]:
-    """一页切成几段。有 `### ` 标题行的按标题切；没有的按空行分段、攒到 max_chars 一段。"""
-    body = str(page.body or "")
-    lines = body.replace("\r\n", "\n").split("\n")
+def chunk_tokens(cfg: dict | None = None) -> int:
+    """一段最多约多少 token（`search.chunk_tokens`，估法见 `chunking.approx_tokens`）。"""
+    try:
+        return max(50, int(_settings(cfg).get("chunk_tokens") or chunking.DEFAULT_MAX_TOKENS))
+    except (TypeError, ValueError):
+        return chunking.DEFAULT_MAX_TOKENS
+
+
+def chunks_of(page: Page, *, max_tokens: int = chunking.DEFAULT_MAX_TOKENS) -> list[Chunk]:
+    """一页切成几段（切法只此一处：`chunking.split_page`）。有 `### ` 标题行的按标题切，一条太长按句再切、
+    每一截带着标题；没有标题行的按段落攒到上限一段。"""
     out: list[Chunk] = []
-    cur_head = ""
-    cur: list[str] = []
-    head_seen = any(HEADING_RE.match(x) for x in lines)
-
-    def flush() -> None:
-        text = "\n".join(cur).strip()
-        if not text:
-            return
-        # 一条太长就按长度再切（标题行带在每一截前面，单看一截也知道是哪一条）
-        step = max(200, max_chars)
-        pieces = [text] if len(text) <= step else [text[i:i + step] for i in range(0, len(text), step - 100)]
-        for piece in pieces:
-            out.append(Chunk(page_id=page.id, page_title=page.title, heading=cur_head, text=piece,
-                             order=len(out), source_ref=page.source_ref))
-
-    if head_seen:
-        for line in lines:
-            got = HEADING_RE.match(line)
-            if got:
-                flush()
-                cur_head, cur = got.group(1), []
-            else:
-                cur.append(line)
-        flush()
-        return out
-    para: list[str] = []
-    size = 0
-    for line in lines + [""]:
-        if line.strip():
-            para.append(line)
-            continue
-        if not para:
-            continue
-        block = "\n".join(para)
-        para = []
-        if cur and size + len(block) > max_chars:
-            flush()
-            cur, size = [], 0
-        cur.append(block)
-        size += len(block)
-    flush()
+    for heading, text in chunking.split_page(str(page.body or ""), max_tokens):
+        out.append(Chunk(page_id=page.id, page_title=page.title, heading=heading, text=text,
+                         order=len(out), source_ref=page.source_ref))
     return out
 
 
@@ -231,6 +215,12 @@ def _settings(cfg: dict | None) -> dict:
     return settings(cfg).get("search") or {}
 
 
+def _embedding(cfg: dict | None) -> dict:
+    from bll.knowledge.config import embedding_settings
+
+    return embedding_settings(cfg)
+
+
 def searchable(pages: list[Page]) -> list[Page]:
     """检索范围：已确认的参考资料与知识页（规则不在里面——规则一条不漏地全带，不靠检索）。"""
     return [p for p in pages if p.status == "confirmed" and not is_rule(p) and not is_memory(p)]
@@ -238,17 +228,70 @@ def searchable(pages: list[Page]) -> list[Page]:
 
 def index_for(pages: list[Page], cfg: dict | None = None) -> Index:
     conf = _settings(cfg)
-    max_chars = int((conf.get("chunk_chars") or 1500))
+    max_tokens = chunk_tokens(cfg)
     weight = float(conf.get("title_weight") or 3.0)
-    key = (tuple((p.id, p.updated_at, len(p.body or "")) for p in pages), max_chars, weight)
+    key = (tuple((p.id, p.updated_at, len(p.body or "")) for p in pages), max_tokens, weight)
     if _CACHE["key"] == key and _CACHE["index"] is not None:
         return _CACHE["index"]
     chunks: list[Chunk] = []
     for p in pages:
-        chunks.extend(chunks_of(p, max_chars=max_chars))
+        chunks.extend(chunks_of(p, max_tokens=max_tokens))
     index = Index(chunks, title_weight=weight)
     _CACHE["key"], _CACHE["index"] = key, index
+    _CACHE["matrix"] = None
     return index
+
+
+def _semantic_scores(index: Index, query: str, cfg: dict | None):
+    """语义那一路：每一段与问题的余弦相似度（numpy 向量；没有向量的段是 -1）。
+    算不了返回 (None, 原因)。检索这一刻只读，缺的段交给后台补（`vectors.fill_in_background`）。"""
+    from bll.knowledge import vectors
+
+    if not index.chunks:
+        return None, "没用语义：没有可检索的段"
+    ok, why = vectors.usable(cfg)
+    if not ok:
+        return None, f"没用语义：{why}"
+    cached = _CACHE.get("matrix")
+    ver = vectors.version(cfg)
+    if cached is not None and cached[0] == (id(index), ver):
+        matrix, has = cached[1], cached[2]
+    else:
+        matrix, has = vectors.matrix_for(index.chunks, cfg=cfg)
+        _CACHE["matrix"] = ((id(index), ver), matrix, has)
+    n_has = sum(1 for h in has if h)
+    missing = len(has) - n_has
+    if missing:
+        vectors.fill_in_background(index.chunks, cfg=cfg)
+    if matrix is None:
+        return None, f"没用语义：{len(has)} 段都还没算向量（后台补上之后下一次就能用）"
+    q, why = vectors.query_vector(query, cfg=cfg)
+    if q is None:
+        return None, f"没用语义：{why}"
+    note = f"用了语义：{n_has} 段有向量"
+    if missing:
+        note += f"，另有 {missing} 段还没算、只按字面找"
+    return vectors.cosine(matrix, q, has), note
+
+
+def _fuse(lexical: list[tuple[float, float, int]], sims) -> list[tuple[int, float, float, float]]:
+    """两路合成一个顺序：(段号, 字面分, 覆盖率, 相似度)。只有字面那一路时就是字面的顺序。
+
+    倒数名次融合：每一路取前 FUSE_CANDIDATES 名，第 r 名计 1 / (RRF_K + r)，两路相加；
+    合计相同按字面分、再按段号——同一份输入两次同一个顺序。"""
+    lex = {i: (s, cov) for s, cov, i in lexical}
+    if sims is None:
+        return [(i, s, cov, 0.0) for s, cov, i in lexical]
+    fused: dict[int, float] = {}
+    for r, (_s, _cov, i) in enumerate(lexical[:FUSE_CANDIDATES], start=1):
+        fused[i] = fused.get(i, 0.0) + 1.0 / (RRF_K + r)
+    order = sorted((i for i in range(len(sims)) if float(sims[i]) > 0),
+                   key=lambda i: (-float(sims[i]), i))
+    for r, i in enumerate(order[:FUSE_CANDIDATES], start=1):
+        fused[i] = fused.get(i, 0.0) + 1.0 / (RRF_K + r)
+    ranked = sorted(fused, key=lambda i: (-fused[i], -lex.get(i, (0.0, 0.0))[0], i))
+    return [(i, lex.get(i, (0.0, 0.0))[0], lex.get(i, (0.0, 0.0))[1], max(0.0, float(sims[i])))
+            for i in ranked]
 
 
 def _follow(index: Index, hit: Hit, taken: set[int], limit: int) -> list[Hit]:
@@ -263,15 +306,19 @@ def _follow(index: Index, hit: Hit, taken: set[int], limit: int) -> list[Hit]:
             if i in taken or c.page_id != hit.chunk.page_id or c.clause != no:
                 continue
             taken.add(i)
+            # 顺着引用取来的那一段没过任何闸门（它是被点名的），`how` 写「引用」、不冒充字面或语义找到的
             out.append(Hit(chunk=c, score=round(hit.score * 0.9, 2), coverage=hit.coverage,
-                           via=f"由{hit.chunk.cite}引到"))
+                           via=f"由{hit.chunk.cite}引到", how="引用"))
             break
     return out
 
 
 def search(query: str, pages: list[Page] | None = None, *, top_k: int | None = None,
-           min_coverage: float | None = None, cfg: dict | None = None, conn=None) -> Found:
-    """按问题找。`pages` 不给就现取（文件 + 公司库 / 快照）。永不抛。"""
+           min_coverage: float | None = None, min_similarity: float | None = None,
+           cfg: dict | None = None, conn=None) -> Found:
+    """按问题找。`pages` 不给就现取（文件 + 公司库 / 快照）。永不抛。
+
+    `min_similarity` 不给就用 `embedding.min_similarity`（工具查）；对话自动带那条路传更严的那一格。"""
     conf = _settings(cfg)
     found = Found(query=str(query or ""))
     if not found.query.strip():
@@ -297,13 +344,30 @@ def search(query: str, pages: list[Page] | None = None, *, top_k: int | None = N
     floor = float(conf.get("min_coverage") or 0.0) if min_coverage is None else float(min_coverage)
     taken: set[int] = set()
     asked = expand(found.query, conf.get("synonyms") if isinstance(conf.get("synonyms"), dict) else None)
-    for s, cov, i in index.score(asked):
+    lexical = index.score(asked)
+    # 语义那一路问的是用户原话（同义词是给字面那一路补的；向量本来就认得「氩气」与「惰性气体」是一回事）
+    sims, found.vectors = _semantic_scores(index, found.query, cfg)
+    found.semantic = sims is not None
+    if min_similarity is None:
+        try:
+            min_sim = float(_embedding(cfg).get("min_similarity") or 0.5)
+        except (TypeError, ValueError):
+            min_sim = 0.5
+    else:
+        min_sim = float(min_similarity)
+    for i, s, cov, sim in _fuse(lexical, sims):
         if len(found.hits) >= k:
             break
-        if cov < floor or i in taken:
+        if i in taken:
+            continue
+        by_text = s > 0 and cov >= floor
+        by_meaning = found.semantic and sim >= min_sim
+        if not (by_text or by_meaning):
             continue
         taken.add(i)
-        found.hits.append(Hit(chunk=index.chunks[i], score=round(s, 2), coverage=round(cov, 2)))
+        how = "字面+语义" if (by_text and by_meaning) else ("语义" if by_meaning else "字面")
+        found.hits.append(Hit(chunk=index.chunks[i], score=round(s, 2), coverage=round(cov, 2),
+                              similarity=round(sim, 3), how=how))
     follow = int(conf.get("follow_refs") if conf.get("follow_refs") is not None else 2)
     if follow > 0:
         extra: list[Hit] = []
@@ -328,20 +392,29 @@ def render(found: Found, *, excerpt_chars: int | None = None, cfg: dict | None =
 AUTO_HEAD = ("〔下面是按用户这句话从国标与工艺资料里检索出来的条文（程序按字面找的，未必都相关）。"
              "回答里用到哪一段，就写出它的出处（标准号 + 条号 / 资料名）；这几段里没有的，"
              "不要凭记忆说标准里怎么规定——先用 search_reference 换个说法再查，查不到就直说资料库里没有。〕")
+#: 用上了向量时的那一句（只换括号里那半句：说清是按字面与语义找的，别把语义那一半说成字面）
+AUTO_HEAD_SEMANTIC = AUTO_HEAD.replace("程序按字面找的", "程序按字面与语义找的")
 
 
 def auto_context(user_text: str, pages: list[Page] | None = None, *, cfg: dict | None = None,
                  conn=None) -> tuple[str, Found]:
-    """对话每一轮自动查一次：分数够得上门槛才交（`search.auto_min_coverage`），否则返回空串。"""
+    """对话每一轮自动查一次：分数够得上门槛才交（`search.auto_min_coverage` / `embedding.auto_min_similarity`），
+    否则返回空串。"""
     conf = _settings(cfg)
     if conf.get("auto") is False:
         return "", Found(query=user_text)
     floor = float(conf.get("auto_min_coverage") or 0.6)
     k = int(conf.get("auto_top_k") or 3)
-    found = search(user_text, pages, top_k=k, min_coverage=floor, cfg=cfg, conn=conn)
+    try:
+        sim_floor = float(_embedding(cfg).get("auto_min_similarity") or 0.6)
+    except (TypeError, ValueError):
+        sim_floor = 0.6
+    found = search(user_text, pages, top_k=k, min_coverage=floor, min_similarity=sim_floor, cfg=cfg,
+                   conn=conn)
     if not found.hits:
         return "", found
-    return AUTO_HEAD + "\n" + render(found, cfg=cfg), found
+    head = AUTO_HEAD_SEMANTIC if found.semantic else AUTO_HEAD
+    return head + "\n" + render(found, cfg=cfg), found
 
 
 _STD_NO_RE = re.compile(r"GB(?:\s*/\s*T)?\s*\d{4,5}(?:\.\d{1,2})?", re.I)

@@ -46,8 +46,6 @@ ALLOWED_UNREAD = {
                                              "间隔条种类是给以后「AI 引导内勤回答」的框架数据，留给那边定",
     ("knowledge", "search", "excerpt_chars"): "knowledge.yaml 归 erpf-24（search 整段不许删，2026-10-04 交代）",
     ("knowledge", "search", "python_scan_max_rows"): "同上，归 erpf-24",
-    ("knowledge", "import"): "同上，归 erpf-24",
-    ("knowledge", "embedding"): "第三期向量检索的开关，还没做（P3），归 erpf-24",
 }
 
 #: 墓碑：这些格子 2026-10-04 起不许再出现在模板里（叶子名太常见，上面那道判据管不住它们）。
@@ -69,6 +67,11 @@ GONE = (
     ("app", "workbench", "chat_limit"),
     # 2026-10-04 第五波：「导入聊天记录」整条删了，读标记词表的 chat_records.type_markers 跟着删
     ("app", "workbench", "chat_import"),
+    # 2026-10-10 参考资料的段改按 token 估（search.chunk_tokens）；import.max_chunk_chars 从没人读过；
+    # embedding.enable_over_pages 是「第三期按触发条件再开」的占位，向量接上之后没有这个条件了
+    ("knowledge", "search", "chunk_chars"),
+    ("knowledge", "import", "max_chunk_chars"),
+    ("knowledge", "embedding", "enable_over_pages"),
 )
 
 

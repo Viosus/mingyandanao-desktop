@@ -70,10 +70,14 @@ def pytest_configure(config):
 
     llm_client.load_llm_config = _mock_llm_config
 
-    from bll.knowledge import knowledge_log, snapshot
+    from bll.knowledge import knowledge_log, snapshot, vectors
 
     knowledge_log.log_path = lambda: sandbox / knowledge_log.LOG_NAME
     snapshot.path = lambda: sandbox / "knowledge_pages.json"
+    # 参考资料的向量（2026-10-10）：落沙箱；检索时不自动补（现有检索用例要的是纯字面那条路）；补就当场算、不起线程
+    vectors.store_dir = lambda: sandbox / "knowledge_vectors"
+    vectors.AUTO_FILL = False
+    vectors.BACKGROUND = False
 
     from bll.formats import convert_log
 
@@ -453,12 +457,16 @@ def _isolate_knowledge_files(monkeypatch, tmp_path):
     """公司知识层落在数据盘上的两份文件（快照 `knowledge/pages.json`、回执 `知识引用记录.log`）
     一律指到临时目录（2026-09-26）。新的数据盘文件不隔离，用例就会往真数据盘写——本仓已经出过四次。
     快照按内容覆盖，用例写进真快照的假页会在下一次真转换里被当成公司知识发给模型。"""
-    from bll.knowledge import knowledge_log, snapshot
+    from bll.knowledge import knowledge_log, snapshot, vectors
 
     root = tmp_path / "knowledge_iso"
     root.mkdir(exist_ok=True)
     monkeypatch.setattr(snapshot, "path", lambda: root / "pages.json")
     monkeypatch.setattr(knowledge_log, "log_path", lambda: root / "知识引用记录.log")
+    monkeypatch.setattr(vectors, "store_dir", lambda: root / "vectors")
+    vectors.forget()
+    yield
+    vectors.forget()
 
 
 @pytest.fixture(autouse=True)

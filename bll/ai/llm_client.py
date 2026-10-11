@@ -589,6 +589,91 @@ def _read_stream(client: httpx.Client, base_url: str, api_key: str, payload: dic
 # ---------- 图片辅助（喂模型用压缩版；原图归档不动） ----------
 # 按路径读图的 `image_data_uri` 2026-10-04 卡顿与瘦身第五波删了：全仓零调用，调用方手上都已是字节
 
+# ---------- 向量（OpenAI 兼容 /embeddings，2026-10-10 参考资料语义检索） ----------
+
+#: 百炼 text-embedding-v4 一次最多收 10 条（每条 8192 token）；超过的在这里分批
+EMBED_BATCH = 10
+
+
+def _mock_embedding(text: str, dims: int) -> list[float]:
+    """mock 模式的假向量：按字面二元组散列成 dims 维、单位化。同一段字永远同一个向量，字面相近的向量相近；
+    **不代表语义**，只让离线流程走得通（pytest 全程 mock）。"""
+    import hashlib
+    import unicodedata
+
+    folded = unicodedata.normalize("NFKC", str(text or "")).casefold()
+    chars = [ch for ch in folded if not ch.isspace()]
+    vec = [0.0] * max(1, int(dims))
+    grams = [chars[i] + chars[i + 1] for i in range(len(chars) - 1)] or ["".join(chars)]
+    for g in grams:
+        if not g:
+            continue
+        h = hashlib.sha1(g.encode("utf-8")).hexdigest()
+        vec[int(h[:8], 16) % len(vec)] += 1.0 if int(h[8], 16) % 2 == 0 else -1.0
+    norm = sum(v * v for v in vec) ** 0.5
+    if norm <= 0:
+        vec[0] = 1.0
+        return vec
+    return [v / norm for v in vec]
+
+
+def embed(texts: list[str], *, cfg: dict | None = None, model: str = "", dimensions: int = 0,
+          timeout_s: float = 20.0) -> list[list[float]]:
+    """几段字 → 几个向量（顺序对应）。走 llm.yaml **text 段**的 base_url 与 key（数据口径只授权了那两家；
+    DeepSeek 没有这个接口，配成它会被拒、抛 `LlmError`）。`model` 必给（knowledge.yaml 的 embedding.model），
+    `dimensions` 0 = 不传、用模型缺省。一次最多 `EMBED_BATCH` 条，多的分批。mock 模式回假向量（`_mock_embedding`）。"""
+    cfg = cfg if cfg is not None else load_llm_config()
+    texts = [str(t or "") for t in texts]
+    if not texts:
+        return []
+    dims = int(dimensions or 0)
+    if cfg.get("mock"):
+        return [_mock_embedding(t, dims or 1024) for t in texts]
+    base_url, _default_model, api_key, _timeout = _pick_backend(cfg, False)
+    model = str(model or "").strip()
+    if not base_url or not model:
+        raise LlmError("向量模型未配置（llm.yaml 的 text 段 base_url 或 knowledge.yaml 的 embedding.model）")
+    if not api_key or api_key.startswith("TODO"):
+        raise LlmError("文本模型（text.api_key）API key 未配置")
+    out: list[list[float]] = []
+    for i in range(0, len(texts), EMBED_BATCH):
+        out.extend(_embed_batch(base_url, api_key, model, dims, texts[i:i + EMBED_BATCH], float(timeout_s)))
+    return out
+
+
+def _embed_batch(base_url: str, api_key: str, model: str, dims: int, texts: list[str],
+                 timeout_s: float) -> list[list[float]]:
+    payload: dict = {"model": model, "input": texts, "encoding_format": "float"}
+    if dims > 0:
+        payload["dimensions"] = dims
+    t0 = time.monotonic()
+    try:
+        with httpx.Client(timeout=timeout_s) as client:
+            resp = client.post(base_url + "/embeddings", headers={"Authorization": f"Bearer {api_key}"},
+                               json=payload)
+    except httpx.HTTPError as e:
+        print(f"[llm] embed model={model} n={len(texts)} 耗时={time.monotonic() - t0:.1f}s"
+              f" 结果=连接失败:{e.__class__.__name__}", file=sys.stderr, flush=True)
+        raise LlmError(_conn_error_text(e, False, timeout_s=timeout_s,
+                                        waited_s=time.monotonic() - t0)) from e
+    print(f"[llm] embed model={model} n={len(texts)} 耗时={time.monotonic() - t0:.1f}s"
+          f" 状态={resp.status_code}", file=sys.stderr, flush=True)
+    if resp.status_code != 200:
+        print(f"[llm] 上游非 200 响应体: {resp.text[:500]}", file=sys.stderr, flush=True)
+        raise LlmError(_http_error_text(resp.status_code),
+                       retryable=_http_retryable(resp.status_code, resp.text))
+    try:
+        rows = resp.json()["data"]
+        rows = sorted(rows, key=lambda r: int(r.get("index", 0)))
+        vecs = [[float(x) for x in r["embedding"]] for r in rows]
+    except (KeyError, TypeError, ValueError) as e:
+        print(f"[llm] embed 响应结构异常: {resp.text[:500]}", file=sys.stderr, flush=True)
+        raise LlmError("模型没有返回向量") from e
+    if len(vecs) != len(texts):
+        raise LlmError(f"模型回的向量数对不上（要 {len(texts)} 个回了 {len(vecs)} 个）")
+    return vecs
+
+
 def bytes_image_data_uri(data: bytes, max_edge: int = 1280, quality: int = 85) -> str:
     try:
         from PIL import Image

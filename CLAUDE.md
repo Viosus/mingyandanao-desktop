@@ -4020,6 +4020,31 @@
   （上海）与只管它的 RAM 用户，`oss.yaml` 先在沙箱跑 `oss_smoke` 全过才放上服务器，沙箱再登一次「云存储：已取回」。
   没做的：`company.yaml` / `plant.yaml`、更多测试账号、发版。
 
+- **参考资料接上向量：百炼 text-embedding-v4，字面 + 语义两路融合；段改按 token 估、缺省 1000；按意思切段的准备
+  （2026-10-10 用户：「找一个中文的通用 embedding 模块去做，chunking 的话我预想的是 1000 token 左右的默认大小，现在看下来
+  有点超了。国标用条款切问题不大，但是以后有很多零碎的文档一个文档就写一个主题，可能语义去切会更好，要做好准备。
+  这些要写进工程文件。」）**。细节与校样数在 `docs/claude/平台/18-知识资产.md` 六之十一。要点：
+  ① **embedding 模块 = 百炼 `text-embedding-v4`**（`bll/knowledge/vectors.py` + `llm_client.embed`），走 llm.yaml **text 段
+  同一个 base_url 与 key** 的 OpenAI 兼容 `/embeddings`（数据口径只授权了那两家，向量化 09-26 已拍板「与订单数据同等对待」，
+  `llm.example.yaml` 头部补了一块）；不用本地 bge / text2vec（要 torch / onnxruntime，安装包多几百 MB，Win7 那套 3.8 装不上，
+  而一份国标算一遍不到三分钱）。DeepSeek 没有这个接口：配成它的机器退回纯字面并说原因。
+  ② **向量只存本机** `<data_root>/knowledge/vectors/`（快照的派生物，按「模型 | 维度 | 那段字」的 sha256 存，页改了没动的段不重算）；
+  `knowledge_vectors` 表照旧没人读写（一页一行 TEXT 装不下，共享要另建按段的表）。`startup.warm` / `refresh_snapshot` /
+  检索时发现缺的都在后台补，**检索那一刻只读**、缺的段只按字面找并说缺几段（`Found.vectors`）。
+  ③ **检索 = BM25 + 余弦，RRF 融合**（k 60）；「找没找到」字面覆盖率与相似度两条闸门任一条过，`Hit.how` 写是怎么找到的，
+  交给模型的那句改成「按字面与语义找的」；向量算不了一律退回纯字面。**门槛 10-11 真模型校过**：相关对最低 0.645、日常话最高 0.47，
+  工具查 `min_similarity` 0.5、对话自动带 `auto_min_similarity` 0.6。开着向量时对话每轮多一次 embedding 调用（零点几秒，同一句只算一次）。
+  ④ **段按估算 token 切**（`bll/knowledge/chunking.py`，切法只此一处）：`search.chunk_tokens` 1000，汉字一字一个、英文数字四个字符
+  一个、标点一个——**故意估多**；条款超上限按句切、下一截重复上一句。`chunk_chars` / `import.max_chunk_chars` / `embedding.enable_over_pages`
+  进墓碑；**老模板里 `enabled: false + enable_over_pages` 那一段当没设过**（`config.is_legacy_embedding_section`，同眼睛老缺省那条口径），
+  不然升级上来的每一台都永远不开且一字不说。
+  ⑤ **按意思切段**：`import.strategy: semantic` 时没有标题可切的文档按相邻段落向量相似度并段（`semantic_threshold` 0.6，
+  超 `chunk_tokens` 也断），写回 `### 第 N 段：首句` 行，检索照旧；算不了按段落存并说一句。**缺省仍是 auto**——门槛没在真文档上校过。
+  国标照旧按条款。
+  测试 `tests/test_knowledge_vectors.py`（conftest 会话级：向量落沙箱、`AUTO_FILL` / `BACKGROUND` 关——现有检索用例要的是纯字面那条路）。
+  **没做的**：跨机器共享向量；`semantic_threshold` 没校；hybrid 对真问题的命中率没在产品对话路径上量；
+  `kb_tools.search_reference` 回给模型的 JSON 没带 `how`（那份文件当天别家在改）。
+
 ## 卡顿与瘦身（2026-10-04 起，erpf-39）
 
 用户原话：「现在重点关注桌面端应用瘦身问题。现在可能有很多源代码的无效累积导致打包困难和 bug。以及现在的
