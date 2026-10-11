@@ -335,11 +335,13 @@ curl -s -o /dev/null -w "%{http_code}\n" http://106.15.230.133/erpf/            
 | 7 | 账号：新建 `mzytest`（admin，默认公司 mzy，口令已交用户）；`mzylhw` / `mzylyc` / `mzylzy` / `mzywmx` 四个内部号 `grant --server mzy`（默认仍 jxqc，电脑版照旧落锦绣前程，等客户端有了公司下拉才用得上） | `companies -u` |
 | 8 | **端到端**：开发机沙箱 `data_root` 里 `login_and_provision("mzytest")` → 账号 / 公司数据库 / 模型服务「已取回」，云存储 / 本厂资料 / 工厂能力「服务器上还没有」→ 身份 admin · 公司 mzy · 三项维护能力 → `connection_status` mysql / cloud / `mzy_erpf` → 登出、沙箱删除 | 开发机自己（jxqc）的会话取回的 db.yaml 仍是 jxqc 那份（sha256 `cac5ab27…` 对上） |
 
-口令与密钥都没进 git、没进聊天记录（`erpf_app` 的口令只在 `/opt/erpf/private/mzy/db.yaml` 与 RDS 上；服务器与本机的临时文件已删）。
+| 9 | **OSS（10-11）**：用户开了私有桶 `mzy-erpf-test`（上海，`oss-cn-shanghai.aliyuncs.com`）与只管它的 RAM 用户；开发机沙箱先用那把 AK 跑 `oss_smoke`（传 / HEAD / 取回对内容 / 签 10 分钟 URL / 删，全过）、`validate_oss_yaml` 通过，才放 `/opt/erpf/private/mzy/oss.yaml`（640 root:www-data，`key_prefix: erpf/blobs/`、`fetch_hosts: []`） | 不带令牌 401；沙箱再登一次 `mzytest`：「云存储：已取回并存到本机」，取回的 sha256 `942ab26b…` 与服务器那份相同，`oss.status_text` 报对桶与 endpoint；登出、沙箱删除 |
 
-**还没做的**：① OSS 桶与 RAM 用户没开，`oss.yaml` 没放——测试机器现在导入的文件只存本机、汇总说「还没上云」，桶开好后照第 3.2 节放一份、各机点「刷新配置」；
-② `company.yaml` / `plant.yaml` 没放（可选）；③ 测试账号只发了 `mzytest` 一个，其余照第 4 节 A 发；④ **发版**：白名单那条修正在仓库里，
-装着 0.14.0 的机器登 `mzytest` 会把 db.yaml 拒收、落回单机 SQLite，下一版发出去之前测试版进不了库。
+口令与密钥都没进 git（`erpf_app` 的口令只在 `/opt/erpf/private/mzy/db.yaml` 与 RDS 上，OSS 的 AK 只在 `/opt/erpf/private/mzy/oss.yaml`；
+服务器与本机的临时文件已删）。
+
+**还没做的**：① `company.yaml` / `plant.yaml` 没放（可选）；② 测试账号只发了 `mzytest` 一个，其余照第 4 节 A 发；③ **发版**：白名单那条修正在仓库里，
+装着 0.14.0 的机器登 `mzytest` 会把 db.yaml 拒收、落回单机 SQLite，下一版发出去之前测试版进不了库（云存储那份老客户端收得下，但没有库就没有文件记录）。
 
 ## 8. 这次改了什么（仓库里）
 

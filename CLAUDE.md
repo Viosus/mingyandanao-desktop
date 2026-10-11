@@ -4016,8 +4016,9 @@
   map 加行、`mzytest`（admin，默认 mzy）与四个内部号的 mzy 准入；端到端从沙箱登录到连上 `mzy_erpf` 验过。
   **踩出来的一条**：新开的 RDS 地址是 `rm-x.mysql.cn-shanghai.rds.aliyuncs.com`（地域夹在中间），`db_provision` 的白名单原先只认
   `rm-x.mysql.rds.aliyuncs.com`，这台会被客户端整份拒收——放宽到 `.rds.aliyuncs.com`（后缀前面得是真主机名）。
-  **0.14.0 及以前的客户端装着的还是老白名单，测试版要等带这条修正的下一版才进得了库。** 没做的：OSS 桶（`oss.yaml` 没放，文件只存本机）、
-  `company.yaml` / `plant.yaml`、更多测试账号、发版。
+  **0.14.0 及以前的客户端装着的还是老白名单，测试版要等带这条修正的下一版才进得了库。** 10-11 用户开了私有桶 `mzy-erpf-test`
+  （上海）与只管它的 RAM 用户，`oss.yaml` 先在沙箱跑 `oss_smoke` 全过才放上服务器，沙箱再登一次「云存储：已取回」。
+  没做的：`company.yaml` / `plant.yaml`、更多测试账号、发版。
 
 ## 卡顿与瘦身（2026-10-04 起，erpf-39）
 
