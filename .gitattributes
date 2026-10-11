@@ -4,3 +4,6 @@
 # 这一行管不到「工具事后把文件写成 LF」，所以 tests/test_build_chain.py 另外逐个查磁盘上的文件。
 *.bat text eol=crlf
 *.cmd text eol=crlf
+# 要拿到服务器上跑的 shell 脚本恒 LF（2026-10-10）：带 CRLF 的脚本里 `set -e` 与 `systemctl reload nginx`
+# 会静默失效（docs/发版与运维.md 2026-09-08 踩到）；这台开发机 core.autocrlf=true，没有这一行检出就成 CRLF。
+*.sh text eol=lf

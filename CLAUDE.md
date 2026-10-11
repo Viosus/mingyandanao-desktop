@@ -3961,6 +3961,17 @@
   至少隔 24 小时、新攒 30 条记录才问一次模型，没成隔 6 小时再试；快模型（`ai_routing.yaml` 的 `fast_model`）、思考链关；
   线程最低优先级、以主窗口为父、关窗先停定时器。参数在 `knowledge.yaml` 的 `profile` 段，代码层同缺省；conftest 会话级 `profile.AUTO = False`。
   **没用真模型跑过**；同一个人两台电脑各自总结、覆盖同一条（靠「上一版」合并），没量过会不会来回翻。测试 `tests/test_use_profile.py`。
+- **明之言测试版 = 名册里第二家公司 `mzy`，独立 RDS 与 OSS，同一份安装包、同一套账号服务、同一把模型 key
+  （2026-10-10 用户：「现在的应用要给明之言的用户开一个测试版，也就是说明之言要用独立的 RDS 和 OSS」）**。
+  清单在 `docs/明之言测试版_独立RDS与OSS落地.md`（阿里云要开什么、服务器怎么接、测试账号怎么发、哪些功能在这个库上会说
+  「表不存在」）。客户端一个字没改——公司判别键照旧是 `server_id`，库与桶换成谁的就连谁的。**这家的库里没有若依的表**，
+  程序那一侧本来就兜着（`erp_link/sync.py`、`finance.py` 说「表不存在」，JX 号查不到当不存在），这次改的是三个把若依
+  写死的脚本：`db_migrate_to_mysql.py --print-grants --no-ruoyi`（MySQL 对不存在的表做表级 GRANT 直接 1146、整段中断）、
+  `db_smoke.py --no-ruoyi`、`setup_private_routing.sh` 改成五份配置（`tests/test_second_company_tools.py`）。
+  **客户端没有「选公司」下拉**（账号服务那半截 2026-09-29 已部署，`service.login` 不传 `server_id`），一个账号只落它的
+  默认那一家——测试者另发默认公司是 `mzy` 的账号，别拿 `set --server` 把内部号换过去（那是换不是加）。
+  测试机器另起 `data_root`：`exports/`、`todos.json`、`knowledge/pages.json` 不分公司。阿里云那一侧（RDS 实例、建库、
+  SSL、白名单、桶、RAM 策略）**至今一样都没开**，归用户。
 
 ## 卡顿与瘦身（2026-10-04 起，erpf-39）
 

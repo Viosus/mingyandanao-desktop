@@ -1,0 +1,235 @@
+# 明之言测试版 · 独立 RDS 与 OSS 落地清单（2026-10-10）
+
+用户：「现在的应用要给明之言的用户开一个测试版，也就是说明之言要用独立的 RDS 和 OSS。」
+
+**这份是内部资料，不随安装包发**（`tests/test_packaging.py` 的 `CUSTOMER_DOCS` 只列三份给客户的）。
+读者是要去阿里云控制台与公司服务器上动手的人。
+
+---
+
+## 0. 先把「测试版」说清楚：改的只是数据落在哪，不是另一个程序
+
+| 项 | 锦绣前程（现有） | 明之言测试版 | 要不要新开 |
+|---|---|---|---|
+| 安装包 | 下载页那一份 | **同一份** | 不用 |
+| 账号服务（glassauth） | ECS 106.15.230.133:8630 | **同一套**，名册里多一行 `mzy` | 不用 |
+| 配置下发（nginx `/erpf-private/`） | `/opt/erpf/private/jxqc/` | `/opt/erpf/private/mzy/` | 不用（加一个目录、map 加一行） |
+| 模型密钥（`llm.yaml`） | 扁平、全公司统一 | **同一把** | 不用 |
+| 明言大脑手机端服务器（客户 / 会话记录两页） | 同一台 ECS 的 8650 | **同一份**，按账号分 | 不用 |
+| **公司数据库** | RDS `rm-2zer…`，库 `jxqchrm2026`（与若依共库） | **新 RDS 实例 + 新库**（只有 `erpf_*` 表，没有若依） | **要开** |
+| **文件桶** | OSS `mzy-erpf-files`（oss-cn-beijing，私有） | **新私有桶** | **要开** |
+
+公司判别键照旧是 glassauth 名册的 `server_id`（令牌里的 `s`）：给明之言起一个标识 **`mzy`**。
+客户端一个字不用改——它只认登录时下发的那几份配置，库与桶换成谁的就连谁的（`bll/auth/provision._BUNDLE`）。
+
+**与锦绣前程那条路唯一不同的一点**：这个库里**没有综合管理系统（若依）的表**。程序这一侧本来就兜住了
+（设置页「同步综合管理系统」与 AI 查客户财务会如实说「表不存在」，JX 号去若依查不到就当查不到，见第 6 节），
+但**建表 / 授权 / 冒烟那三个脚本原先把若依那几张写死在里面**——这次加了 `--no-ruoyi`（第 2 节）。
+
+---
+
+## 1. 阿里云里要开通的（都在明之言自己的阿里云账号下）
+
+### 1.1 RDS MySQL：一个新实例（用户原话「独立的 RDS」）
+
+| 项 | 怎么选 | 为什么 |
+|---|---|---|
+| 产品 | 云数据库 RDS **MySQL 8.0**（≥ 8.0.13） | 建表语句用了 8.0.13 才有的写法（`tools/db_migrate_to_mysql.py --print-ddl` 文件头）；字符集排序规则 `utf8mb4_0900_ai_ci` 也是 8.0 专属 |
+| 系列 / 规格 | 测试用**基础版（单节点）最低档**就够（1～2 核、2 GB 上下，存储 20 GB 起步，按量或包月都行） | 二十几张表、几个人试用，数据量以 MB 计；正式上线再换高可用版 |
+| 地域 | 建议与现有那套一样放 **华北 2（北京）**；放别处也行 | 客户端走公网地址直连，ECS 不参与数据流，地域不用对齐任何机器 |
+| 网络 | 专有网络 VPC 随便一个；**实例建好后「申请外网地址」** | 工厂 / 办公室 / 家里的电脑都是从公网连 |
+| **白名单** | 「数据安全性 → 白名单」加上测试人员的公网出口 IP；人分散、IP 不固定的只能加 `0.0.0.0/0` | 不加白名单一个人也连不上；全开的风险由 SSL + 专用账号强口令兜（锦绣前程那套就是这么跑的） |
+| **SSL** | 「数据安全性 → SSL 加密」**开通** | 应用账号是 `REQUIRE SSL` 建的，RDS 不开 SSL 这个账号就连不上；客户端 `db.yaml` 写 `ssl: true`（不给 CA 只加密不校验） |
+| 参数 | 都用缺省：`time_zone` 保持 SYSTEM（阿里云就是 +08:00）、`lower_case_table_names=1`、`character_set_server=utf8mb4` | 程序按北京时间对齐共库（`bll/clock.py`），验收时 `db_smoke` 会把会话时区印出来，不是 `+08:00` 就要回来改参数 |
+| **建库** | 「数据库管理 → 创建数据库」：库名 **`mzy_erpf`**，字符集 **utf8mb4**，排序规则 **utf8mb4_0900_ai_ci** | 排序规则要与锦绣前程那个库一致：客户名、合同号查重的大小写 / 全半角行为靠它，两家不一样就是两套判法 |
+| **高权限账号** | 「账号管理 → 创建账号」建一个**高权限账号**（比如 `mzy_admin`，口令自己定） | 执行建表、建索引、建应用账号用；程序永远不用它（客户端拒收 root 一类账号，`bll/auth/db_provision.py`） |
+| 应用账号 `erpf_app` | **不在控制台建**，用第 2 节脚本印出来的 SQL 建（逐表 DML、`REQUIRE SSL`） | 控制台建的普通账号给的是整库权限、也不带 `REQUIRE SSL` |
+
+> 退一步的做法：不开新实例，在锦绣前程那个 RDS 实例上**另建一个库** `mzy_erpf` + 另一个账号。
+> 账号授权是按库逐表给的，两家互相看不见，代码一个字不用改，只是共用实例的 CPU 与存储，而且那个实例
+> 在锦绣前程的名下。用户说的是「独立的 RDS」，所以上面按新实例写。
+
+### 1.2 OSS：一个新的私有 Bucket + 一个只管它的 RAM 用户
+
+| 项 | 怎么选 | 为什么 |
+|---|---|---|
+| Bucket | 名字建议 **`mzy-erpf-test`**（现有那个叫 `mzy-erpf-files`，别混）；地域同 RDS（北京）；存储类型**标准**；**读写权限：私有**；版本控制关；服务端加密可开（OSS 完全托管） | 对象里有单价、客户名、聊天截图，下载一律走带签名的临时 URL（`bll/store/oss.py`），绝不靠公共读 |
+| endpoint | 公网地域域名 `oss-cn-beijing.aliyuncs.com`（放别的地域就是 `oss-cn-<地域>.aliyuncs.com`） | 客户端只认 `oss-<地域>.aliyuncs.com` 这种写法（代码级白名单） |
+| 不用开的 | 静态网站、CORS、跨区域复制、日志转存、CDN | 桌面客户端直连，不走浏览器 |
+| **RAM 用户** | 「访问控制 RAM → 用户 → 创建用户」：**只勾「OpenAPI 调用访问」**（编程访问），拿到 AccessKey ID / Secret，**当场存好**（Secret 只显示一次） | 不要用主账号的 AK；一把 AK 只管一个桶，泄露了也只是这一个桶 |
+| **自定义权限策略**（绑到这个 RAM 用户上） | 见下面那段 JSON：只给这一个桶的 `PutObject / GetObject / DeleteObject` | 客户端只做上传、HEAD 查在不在（归 `oss:GetObject`）、下载、删除、签临时 URL；**不给 ListObjects**（现有那把也没有，`oss.py` 文件头记着） |
+
+```json
+{
+  "Version": "1",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["oss:PutObject", "oss:GetObject", "oss:DeleteObject"],
+      "Resource": ["acs:oss:*:*:mzy-erpf-test/*"]
+    }
+  ]
+}
+```
+
+### 1.3 不用新开、也别动的
+
+- **ECS**（106.15.230.133）：账号服务、配置下发、下载页、明言大脑手机端都在它上面，**照用**。
+- **百炼 / DeepSeek 的 key**：`llm.yaml` 是扁平的、全公司统一（2026-08-31 拍板），测试版也走同一把。
+  要单独记账得把 `llm.yaml` 也改成按公司分目录，那是另一笔，这次不做。
+- **域名 / 证书**：账号服务仍是明文 HTTP，既有状况，不在这次范围。
+
+### 1.4 开完要记下来交给第 3 节用的
+
+RDS 外网地址（`rm-xxxxxxxx.mysql.rds.aliyuncs.com`）、库名、高权限账号与口令（只给管理员）、
+`erpf_app` 的口令（自己定，第 2 节建账号时用）、桶名、endpoint、RAM 用户的 AK ID / Secret。
+**这几样只落在服务器 `/opt/erpf/private/mzy/` 与登录后各机数据盘的 `config/` 里，不进 git、不进聊天记录。**
+
+---
+
+## 2. 建表与授权（开发机上跑脚本，用 DMS 或任何 MySQL 客户端以高权限账号执行）
+
+```bat
+.venv\Scripts\python.exe tools\db_migrate_to_mysql.py --print-ddl                 > ddl.sql
+.venv\Scripts\python.exe tools\db_migrate_to_mysql.py --print-grants --no-ruoyi --db mzy_erpf --user erpf_app > grants.sql
+```
+
+- `ddl.sql`：全部 `erpf_*` 表（**必需的 + 可选的一起建**，含知识页、收件箱、规则中心那几张；张数以脚本输出为准，
+  别照别处抄死的数字）+ 索引 + 最后那条全文索引。先 `USE mzy_erpf;`。索引已存在报 1061 可忽略。
+- `grants.sql`：先把 `<口令>` 换成 `erpf_app` 的真口令再执行。**`--no-ruoyi` 不能漏**：不带它脚本照锦绣前程那条路
+  印若依那十一张的 `GRANT SELECT`，这个库里没有那些表，MySQL 对不存在的表做表级 GRANT 直接报 1146、后面整段中断。
+- `--db` / `--user` 不带就按脚本缺省值印（那是锦绣前程的库名），照抄会授错库。
+
+验收（登录过 `mzy` 的机器上，第 4 节之后）：
+
+```bat
+.venv\Scripts\python.exe tools\db_migrate_to_mysql.py --check      # 表、列、索引都齐了
+.venv\Scripts\python.exe tools\db_smoke.py --no-ruoyi               # 连上、版本、会话时区 +08:00、每张 erpf_* 表 0 行
+.venv\Scripts\python.exe tools\oss_smoke.py                         # 传一个小对象、查、取、签 URL、删
+```
+
+**`--check` 不查授权**，授没授要在应用里真存一次（「公司知识」页随便存一页）才知道（同 `docs/装机与部署.md` 4.6）。
+
+---
+
+## 3. 公司服务器（ECS，root）
+
+照 `docs/账号系统上线_管理员落地.md` 第 2、3、7、8 节接锦绣前程那一遍，换成 `mzy`。脚本 `tools/setup_private_routing.sh`
+（**先演练再 `--apply`**；它建目录、收权限、把 map 要加的那一行和 location 的现状印出来给人核对，**不替你写 yaml、不替你改 map**）。
+
+### 3.1 名册里加一行
+
+```bash
+cd /opt/glassauth && .venv/bin/python -m server.manage_accounts server-add --id mzy -n 上海明之言玻璃技术有限公司 --base-url "TODO(plant)"
+```
+
+打印出来的密钥就是 `mzy` 的 `cloud_secret`。`base_url` 是「打分服务地址」，明之言没有，照锦绣前程写 `TODO(plant)`（ERPF 不读它）。
+
+### 3.2 五份配置放进 `/opt/erpf/private/mzy/`（640 root:www-data，目录 750）
+
+| 文件 | 必须 | 照哪份模板 | 要填的真值 |
+|---|---|---|---|
+| `auth.yaml` | 是 | `config/auth.example.yaml` | `enabled: true`、`server_id: mzy`、`cloud_secret: <3.1 印的>`、`base_url: http://106.15.230.133`；**不写** `maintenance` / `credential_path` / `data_root`（带了客户端整份拒收） |
+| `db.yaml` | 是 | `config/db.example.yaml` | `engine: mysql`、`host: rm-….mysql.rds.aliyuncs.com`、`port: 3306`、`database: mzy_erpf`、`user: erpf_app`、`password`、`table_prefix: erpf_`、`ssl: true` |
+| `oss.yaml` | 是 | `config/oss.example.yaml` | `enabled: true`、`endpoint: oss-cn-beijing.aliyuncs.com`、`bucket: mzy-erpf-test`、AK ID / Secret、`key_prefix: erpf/blobs/`、`fetch_hosts: []` |
+| `company.yaml` | 可选 | `config/company.example.yaml` | `server_id: mzy`、`name: 上海明之言玻璃技术有限公司`，其余填得出就填、填不出留空（**不写 `TODO(plant)` 以外的编造值**；账号、电话一律加引号）。没有这份：单据上本厂那几格空着并点名 |
+| `plant.yaml` | 可选 | `config/plant.example.yaml` | 明之言不是工厂，**可以不放**：收件箱对设备那一段写「判断不了：设备参数还没填」。要测外协判断就照模板填一份 |
+
+客户端对每一份都整份校验（`bll/auth/*_provision.py`），任一条不符一个字不落盘并说原因，所以在服务器上放之前可以先用
+客户端本体验一遍（锦绣前程那次就是这么做的）：
+
+```bash
+cd /tmp && python3 -c "import sys; sys.path.insert(0,'<仓库>'); from bll.auth.auth_provision import validate_auth_yaml; print(validate_auth_yaml(open('/opt/erpf/private/mzy/auth.yaml',encoding='utf-8').read()))"
+```
+
+### 3.3 nginx：map 加一行，location 不动
+
+`/etc/nginx/conf.d/erpf_company_map.conf` 的 `map $erpf_sid $erpf_dir { … }` 里**只加一行** `"mzy" "mzy";`
+（逐家精确列名单，别用正则，别整块覆盖——覆盖会把 jxqc 挤成 `_unbound`）。
+`snippets/erpf_dist.conf` 里按公司目录的那个 location 已经放行五份 `(auth|db|oss|company|plant)`，接新公司一个字不用动。
+改前备份，`nginx -t` 过了才 `reload`。
+
+### 3.4 验（要比内容，不能只看状态码）
+
+```bash
+for f in auth db oss company plant llm; do curl -s -o /dev/null -w "$f %{http_code}\n" http://106.15.230.133/erpf-private/$f.yaml; done   # 全部 401
+# 用一个默认公司是 mzy 的账号登录拿到 $TOKEN：
+for f in auth db oss; do curl -s -H "X-Token: $TOKEN" http://106.15.230.133/erpf-private/$f.yaml | sha256sum; sha256sum /opt/erpf/private/mzy/$f.yaml; done   # 两两相同
+curl -s -H "X-Token: $TOKEN_JXQC" http://106.15.230.133/erpf-private/db.yaml | sha256sum   # 锦绣前程的账号取到的仍是 jxqc 那份
+curl -s -o /dev/null -w "%{http_code}\n" http://106.15.230.133/erpf/                            # 下载页 200，没弄坏
+```
+
+---
+
+## 4. 测试账号怎么发（**客户端现在没有「选公司」的下拉，一个账号登录只落它的默认那一家**）
+
+账号服务那一侧 2026-09-29 已经部署了多公司（`account_servers` 多对多、登录可带 `server_id`、`GET /api/auth/companies`），
+但客户端 `bll/auth/service.login` / `provision.login_and_provision` **不传 `server_id`**、设置页也没有公司下拉——
+所以一个账号在电脑版上只会落到它的「默认那家」（`accounts.server_id`）。两种做法：
+
+- **A（推荐）：每位测试者发一个新账号，默认公司 `mzy`**，原来的锦绣前程账号不动：
+  ```bash
+  .venv/bin/python -m server.manage_accounts add -u mzyt_<姓名首字母> -n <姓名> -c 上海明之言玻璃技术有限公司 -m admin --server mzy
+  ```
+  `-m admin`：测试要看得到单价与金额、能导入成本价表；admin 在知识库 / 规则上的维护与审核能力也自动全有（`bll/auth/caps.py`）。
+  密码脚本会印一次，当场转交。
+- **B：把现有明之言内部号的默认公司换成 `mzy`**：`set -u <账号> --server mzy`（**这是换不是加**，会撤掉 jxqc 的授权，
+  要保留就再 `grant -u <账号> --server jxqc`）。之后那个号在电脑版只能进 `mzy`，要回锦绣前程得再 `set` 回去。
+  明言大脑手机端不受影响（它按账号看客户，不按公司目录）。
+
+**不要**把 `shifu01/02/03`、没绑公司的号绑过来——那是 GlassApp 打分那边的。
+
+> 要让一个人在同一台电脑上来回切两家，得做客户端那半截（设置页公司下拉 + `login(server_id=)` + 本机 `exports/`、
+> `knowledge/pages.json`、`todos.json` 按公司分目录），见管理员文档第 6 节 ④⑤。这次没做。
+
+---
+
+## 5. 测试机器上
+
+1. **数据盘另起一个 `data_root`**（`config/app.yaml`），别拿一台已经登录过锦绣前程的机器直接登 `mzy`：
+   登录会把 `config/{auth,db,oss}.yaml` 整份换成 `mzy` 的（旧的留 `.bak`，里面是锦绣前程的库口令与 AK），
+   而 `exports/`、`todos.json`、`使用记录.log`、`knowledge/pages.json` 不分公司、会混在一起
+   （`cache/blobs/<桶名>/` 与收件箱缓存按桶 / 按库分开，不会混）。
+2. 设置页「账号」登录 → 六行结果：账号、公司数据库、云存储、模型服务「已取回」；本厂资料、工厂能力按第 3.2 节放没放
+   写「已取回」或「服务器上还没有」。顶栏身份带 `· 公司 mzy`。
+3. 同一页「模型」那一组看「公司数据库」一行：写着 `公司数据库 MySQL：主机 rm-…` 且库名是 `mzy_erpf` 才对；
+   写「单机 SQLite」就是 `data_root` 指错了（CLAUDE.md「data_root 写错 = 整个系统静默退回空库」）。
+4. 跑第 2 节的三条验收；导一份料单，`erpf_files.oss_key` 非空、OSS 控制台 `erpf/blobs/` 下能看到对象。
+5. 验完不用的机器：登出、删数据盘 `config/auth.yaml` 与同目录 `*.bak`（管理员文档 5.5）。
+
+---
+
+## 6. 这个库上会和锦绣前程不一样的几处（都是程序本来就兜着的，列出来免得当 bug 报）
+
+| 功能 | 在 `mzy` 上 | 判据在哪 |
+|---|---|---|
+| 设置页「同步综合管理系统」、AI 工具 `sync_crm` | 三步各说「读不了综合管理系统的表（表不存在）」 | `bll/erp_link/sync.py` |
+| AI 查客户回款 / 应收（`get_customer_finance` / `get_receivables`） | 「表不存在」 | `bll/erp_link/finance.py` |
+| 合同号像 `JX` 加九位数字时去若依查号 | 查不到当不存在（不放行、不报错） | `bll/store/order_ops.is_external_order_no` |
+| 资源页「导入客户资料表」、客户页「双端同步」 | 照常（都不碰若依） | — |
+| AI 收件箱「工厂能不能做」 | 没放 `plant.yaml` 就「判断不了：设备参数还没填」 | `bll/inbox/capability.py` |
+| 知识库 | 随包的 17 条规则照用；公司知识、参考资料、我的记忆从空开始（表在第 2 节建了） | `bll/knowledge/` |
+| 单据上本厂那几格 | 没放 `company.yaml` 就空着并点名 | `bll/company.py` |
+
+---
+
+## 7. 回退与收尾
+
+- 服务器：map 去掉 `"mzy"` 那一行（`nginx -t && reload`），`/opt/erpf/private/mzy/` 整个删掉，名册行留着无害
+  （`manage_accounts` 没有 server-del；真要删直接 `sqlite3 accounts.db "DELETE FROM servers WHERE server_id='mzy'"`，先停掉绑着它的账号）。
+- 阿里云：RDS 实例释放前**先导一份备份**（控制台「备份恢复 → 下载」或 `mysqldump`），桶要先清空对象才删得掉。
+- 测试账号：`manage_accounts disable -u <账号>`。
+
+---
+
+## 8. 这次改了什么（仓库里）
+
+| 文件 | 改了什么 |
+|---|---|
+| `tools/db_migrate_to_mysql.py` | `--print-grants --no-ruoyi`：只授 `erpf_*`，若依那十一张不印（缺省不变） |
+| `tools/db_smoke.py` | `--no-ruoyi`：若依表不试读、不算问题 |
+| `tools/setup_private_routing.sh` | 改成「接下一家公司」的样子：五份配置逐份检查（前三必有、后两可选）、nginx 那段改成真机现在的五份正则、冒烟多比 sha256 |
+| `tests/test_second_company_tools.py` | 锁上面三样 |
+| `docs/账号系统上线_管理员落地.md` 第 6 节、`docs/发版与运维.md`、`docs/claude/平台/11-账号与权限.md`、`config/db.example.yaml` | 指路到本文 / 说明没有若依的库也行 |
+
+**没做的**：客户端选公司（第 4 节那段）；`llm.yaml` 按公司分；按公司下发单据模板；给测试版在界面上标「测试版」（没要）。
