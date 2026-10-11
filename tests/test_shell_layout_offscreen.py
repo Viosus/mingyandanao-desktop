@@ -180,6 +180,19 @@ def test_the_sidebar_drives_navigation(win) -> None:
     assert win._sidebar.current() == "kb"                         # noqa: SLF001
 
 
+def test_the_sidebar_still_has_the_knowledge_item_although_kb_is_only_an_alias(win) -> None:
+    """2026-10-11 0.15.0 发出去才被用户看见：10-09 删掉 kb 页后它只是落到 dict 的别名，侧栏按页表筛项，
+    「知识库」整项没建出来（侧栏九项只剩八项）。别名的目标页在，这一项就得在，点它落到 dict 页、亮「知识库」。"""
+    from PySide6.QtWidgets import QAbstractButton
+
+    names = {b.accessibleName() or b.text() for b in win._sidebar.findChildren(QAbstractButton)}   # noqa: SLF001
+    assert "知识库" in names, sorted(names)
+    win._sidebar.nav_requested.emit("kb")                         # noqa: SLF001
+    _app.processEvents()
+    assert win.current_page_key() == "dict"
+    assert win._sidebar.current() == "kb"                         # noqa: SLF001
+
+
 def test_ctrl_k_opens_the_quick_switcher(win) -> None:
     win._exec_dialogs = False                                     # noqa: SLF001
     win._switch_shortcut.activated.emit()                         # noqa: SLF001

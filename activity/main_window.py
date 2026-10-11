@@ -488,7 +488,15 @@ class MainWindow(QMainWindow):
         self._sidebar_seat.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._sidebar_seat.setFixedWidth(T.sider_width)
         root.addWidget(self._sidebar_seat)
-        self._sidebar = Sidebar(pages=list(self._pages), parent=central)
+        # 侧栏按「这个 key 有没有页」筛项，而侧栏上的 key 不一定是一页：2026-10-08 删掉「常用功能」之后 `kb` 只是
+        # 落到 dict 页的别名（`ui_actions._OPEN_PAGE_ALIASES`），光给页表就把「知识库」整项筛掉——0.15.0 发出去才被
+        # 用户看见（2026-10-11）。别名的目标页在，这一项就算有。
+        from activity.nav_map import SIDEBAR_KEYS
+        from activity.ui_actions import open_page_target
+
+        nav_keys = list(self._pages) + [k for k in SIDEBAR_KEYS
+                                        if k not in self._pages and open_page_target(k)[0] in self._pages]
+        self._sidebar = Sidebar(pages=nav_keys, parent=central)
         self._sidebar.nav_requested.connect(self._on_nav)
         self._sidebar.window_requested.connect(self._on_window_requested)
         self._sidebar.search_requested.connect(self.open_switcher)
