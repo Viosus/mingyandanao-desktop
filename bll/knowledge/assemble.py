@@ -194,9 +194,9 @@ def _rule_rank(page: Page) -> int:
 
 #: 规则归哪一组（`rule_group`）。顺序就是格式页「转换规则」小窗里摆的顺序（2026-10-05）。
 #: `scoped` = 写了阶段或单据种类的（对话、核对那几条路才有），转格式碰不到这一组。
-RULE_GROUPS = ("any", "forms", "layout", "scoped", "drawing", "customer")
+RULE_GROUPS = ("any", "forms", "layout", "scoped", "drawing", "customer", "program")
 RULE_GROUP_ZH = {"any": "通用", "forms": "各种单据", "layout": "这一种版式", "scoped": "按阶段或单据",
-                 "drawing": "图纸", "customer": "客户专用"}
+                 "drawing": "图纸", "customer": "客户专用", "program": "程序执行（不发给模型）"}
 
 
 def rule_group(page) -> str:
@@ -222,6 +222,8 @@ class RuleLine:
     carried: bool
     hits: tuple = ()
     index: int = 0
+    #: 程序执行的规则（组 `program`，2026-10-09）：这一次程序照不照它做。它们恒不进提示词（`carried` 恒假）
+    executes: bool = False
 
 
 def _render_page(page: Page) -> str:
@@ -343,7 +345,12 @@ def rules_for(ctx: Context, pages: list[Page] | None = None, *, conn=None,
         except Exception:  # noqa: BLE001 - 知识层出任何错都不该拦住调用方
             return []
     owner, probe, folded_customers = _probe_of(ctx, conf)
-    return _rule_lines(list(pages), ctx, owner, probe, folded_customers)
+    lines = _rule_lines(list(pages), ctx, owner, probe, folded_customers)
+    # 程序执行的规则（2026-10-09）：键对得上的也列出来（组 `program`，排在最后），不进提示词；
+    # `executes` 判据同 `program_rules_for`（已确认、键对得上）
+    lines += [RuleLine(page=page, group="program", carried=False, index=i, executes=page.status == "confirmed")
+              for i, page in enumerate(pages) if is_program(page) and _keys_ok(page, ctx, owner)]
+    return lines
 
 
 def assemble(ctx: Context, *, conn=None, cfg: dict | None = None,

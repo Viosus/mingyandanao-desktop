@@ -135,6 +135,18 @@ def render(type_code: str, params: dict) -> tuple[str, str]:
     return title, body
 
 
+def summary(type_code: str, params: dict) -> str:
+    """一条程序规则的参数写成一行（「AI 规矩」编辑区正文下面那一行，数据）：「工序 磨边｜认 磨｜补「精磨四边」｜总是」。"""
+    p = params if isinstance(params, dict) else {}
+    if type_code not in TYPES:
+        return f"认不出这一种程序规则（{type_code}）"
+    words = "、".join(str(w).strip() for w in p.get("detect") or [] if str(w).strip())
+    value = str(p.get("value") or "").strip()
+    mode = str(p.get("mode") or "")
+    did = {"fill": f"补「{value}」", "ask_prefilled": f"问，预填「{value}」", "ask_empty": "问，空着"}.get(mode, mode)
+    return "｜".join([f"工序 {str(p.get('name') or '').strip()}", f"认 {words}", did, _when_zh(p)])
+
+
 # ---------------------------------------------------------------- 执行
 
 def _configs(items) -> str:

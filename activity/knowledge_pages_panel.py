@@ -935,7 +935,7 @@ class PagesPanel(QWidget):
         effective = merge(list(files), live)
         in_effect = {id(p) for p in effective}
         rest = sorted((p for p in db_rows if id(p) not in in_effect), key=lambda p: p.db_id or 0)
-        lines = [line if id(line.page) in in_effect else replace(line, carried=False, hits=())
+        lines = [line if id(line.page) in in_effect else replace(line, carried=False, hits=(), executes=False)
                  for line in rules_for(self.scope, effective + rest)]
         rank = {g: i for i, g in enumerate(RULE_GROUPS)}
         lines.sort(key=lambda line: rank.get(line.group, len(rank)))
@@ -956,6 +956,12 @@ class PagesPanel(QWidget):
         from bll.knowledge.model import LAYOUT_ZH
 
         page = line.page
+        if line.group == "program":
+            # 程序执行的规则（2026-10-09）：不发给模型，「带不带」说的是这一次程序照不照它做
+            said = RULE_GROUP_ZH["program"]
+            if page.status == "confirmed" and not line.executes:
+                said += "（被你关掉了，这一次不做）"
+            return said
         if line.group == "layout":
             said = LAYOUT_ZH.get(page.layout, page.layout)
         elif line.group == "customer":
@@ -1131,7 +1137,14 @@ class PagesPanel(QWidget):
         from bll.knowledge.model import is_inbox_rule
 
         page = self.page_from_editor()
-        text = self.inbox_readout(page) if is_inbox_rule(page) else ""
+        extra = page.extra or {}
+        if extra.get("enforce") == "program":
+            # 程序执行的规则（2026-10-09）：参数写成一行（数据）。标题与正文由程序按参数写，编辑区里改不了
+            from bll.rules import program
+
+            text = "程序执行：" + program.summary(str(extra.get("type_code") or ""), extra.get("params") or {})
+        else:
+            text = self.inbox_readout(page) if is_inbox_rule(page) else ""
         self.readout.setText(text)
         self.readout.setVisible(bool(text))
 
@@ -1591,6 +1604,11 @@ class PagesPanel(QWidget):
         self.edit_id = p.id
         self._edit_row = p
         self._before_inbox = None                 # 摆的是这一条自己的值，换「适用」前记下的那几格作废
+        # 程序执行的规则（2026-10-09）：标题与正文由程序按参数写，这里不许改（改了存的时候也会被程序写回去，
+        # 那就成了「改了没反应」）；参数摆在正文下面那一行
+        program = self.rules and (p.extra or {}).get("enforce") == "program"
+        self.title.setReadOnly(program)
+        self.body.setReadOnly(program)
         self.title.setText(p.title)
         inbox = is_inbox_rule(p)
         self._filling = True
@@ -1676,6 +1694,8 @@ class PagesPanel(QWidget):
     def new_page(self) -> None:
         self.edit_id = ""
         self._edit_row = None
+        self.title.setReadOnly(False)
+        self.body.setReadOnly(False)
         self._before_inbox = None
         self._shown_key = None
         self.table.clearSelection()
@@ -1727,6 +1747,10 @@ class PagesPanel(QWidget):
                     doc_kind=row.doc_kind if row is not None else "",
                     source_ref=row.source_ref if row is not None else "",
                     heading_path=row.heading_path if row is not None else "")
+        if self.rules and row is not None and (row.extra or {}).get("enforce") == "program":
+            # 程序执行的规则（2026-10-09）：存的时候带上怎么执行与参数——不带就成了一条发给模型的规则，
+            # 正文是程序写的那一句「这一条由程序执行，不发给 AI」，模型照它什么都做不了
+            page.extra = {k: row.extra[k] for k in ("enforce", "type_code", "params") if k in row.extra}
         if inbox:
             page.layout, page.stage, page.customer, page.owner, page.priority = "any", "global", "", "", 2
             page.match_terms = (INBOX_SENTINEL,)
