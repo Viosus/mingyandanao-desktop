@@ -337,8 +337,10 @@ curl -s -o /dev/null -w "%{http_code}\n" http://106.15.230.133/erpf/            
 
 | 9 | **OSS（10-11）**：用户开了私有桶 `mzy-erpf-test`（上海，`oss-cn-shanghai.aliyuncs.com`）与只管它的 RAM 用户；开发机沙箱先用那把 AK 跑 `oss_smoke`（传 / HEAD / 取回对内容 / 签 10 分钟 URL / 删，全过）、`validate_oss_yaml` 通过，才放 `/opt/erpf/private/mzy/oss.yaml`（640 root:www-data，`key_prefix: erpf/blobs/`、`fetch_hosts: []`） | 不带令牌 401；沙箱再登一次 `mzytest`：「云存储：已取回并存到本机」，取回的 sha256 `942ab26b…` 与服务器那份相同，`oss.status_text` 报对桶与 endpoint；登出、沙箱删除 |
 
+| 10 | **0.15.0 发出去之后用户在开发机上登 `mzytest`，客户端拒连：「公司数据库里本程序的表缺列：files.oss_key」**。根因是建库脚本：`--print-ddl` 只印 CREATE TABLE，`files.oss_key` 这种「老库补列」只在 `db._ADDED_COLUMNS` 里、CREATE 里没有；`--check` 又只核 CREATE 里的列，于是新库说「都齐了」而 `verify_schema` 逐列核的正是 `_ADDED_COLUMNS`。用 `mzy_admin` 给 `erpf_files` 补了 `oss_key`（`_ADDED_COLUMNS` 里只缺这一列）；脚本改成 `--print-ddl` 多印一段「补列」（只印 CREATE 里没有的那几列）、`--check` 也核这一组 | 沙箱再登一次 `mzytest`：`db.connect()` 过 `verify_schema`，`connection_status` 指 `mzy_erpf`；锦绣前程库用备份的 db.yaml 只读 `--check`（含补列）也齐；`tests/test_second_company_tools.py` 两条新用例 |
+
 口令与密钥都没进 git（`erpf_app` 的口令只在 `/opt/erpf/private/mzy/db.yaml` 与 RDS 上，OSS 的 AK 只在 `/opt/erpf/private/mzy/oss.yaml`；
-服务器与本机的临时文件已删）。
+服务器与本机的临时文件已删）。**接下一家公司建库时**：`--print-ddl` 整份执行（含最后那段补列），再 `--check` 一遍，两样都过才算建好。
 
 **还没做的**：① `company.yaml` / `plant.yaml` 没放（可选）；② 测试账号只发了 `mzytest` 一个，其余照第 4 节 A 发；③ **发版**：白名单那条修正在仓库里，
 装着 0.14.0 的机器登 `mzytest` 会把 db.yaml 拒收、落回单机 SQLite，下一版发出去之前测试版进不了库（云存储那份老客户端收得下，但没有库就没有文件记录）。

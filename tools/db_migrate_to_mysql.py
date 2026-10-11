@@ -109,6 +109,34 @@ def print_ddl(prefix: str) -> None:
         _say(f"-- 只有 MySQL 才有的（{len(extra)} 条；全文索引给知识检索用，已存在的会报 1061，可忽略）")
         for _idx, _table, sql in extra:
             _say(sql + ";")
+    alters = added_column_alters(prefix)
+    if alters:
+        _say("")
+        _say(f"-- 补列（{len(alters)} 条）：这几列不在上面的 CREATE TABLE 里，**建新库也要执行**——程序连库时"
+             "逐列核对它们（db.verify_schema），缺一列整台连不上；已有的列会报 1060，可忽略")
+        for sql in alters:
+            _say(sql + ";")
+
+
+def added_column_alters(prefix: str) -> list[str]:
+    """`db._ADDED_COLUMNS` 里**不在建表语句里**的那几列的 ALTER（2026-10-11 明之言测试版踩出来的）。
+
+    原先 `--print-ddl` 只印 CREATE TABLE，而 `files.oss_key` 这种「老库补列」只在 `_ADDED_COLUMNS` 里、
+    CREATE 里没有；`--check` 又只核 CREATE 里的列。于是新库照 `--print-ddl` 建、`--check` 说「都齐了」，
+    客户端一连 `verify_schema` 就拒：「公司数据库里本程序的表缺列：files.oss_key」。"""
+    from bll.store import db, dbapi
+
+    all_tables = {**db._TABLES, **db._OPTIONAL_TABLES}  # noqa: SLF001
+    schema = db.mysql_schema(prefix)
+    out = []
+    for table, col, mysql_def in schema["columns"]:
+        base = all_tables.get(table)
+        if base is None:
+            continue
+        in_create = {c for c, _d in dbapi.parse_columns(base.format(name=table))}
+        if col not in in_create:
+            out.append(f"ALTER TABLE {prefix}{table} ADD COLUMN {mysql_def}")
+    return out
 
 
 def print_grants(user: str, host: str, database: str, prefix: str, *, ruoyi: bool = True) -> None:
@@ -170,6 +198,12 @@ def check(cfg: dict) -> int:
                 mysql_def = dbapi.mysql_column_ddl(name, col, sqlite_def,
                                                    column_types=db._MYSQL_COLUMN_TYPES)  # noqa: SLF001
                 missing_cols.append(f"ALTER TABLE {full} ADD COLUMN {mysql_def};")
+    # 「老库补列」那一组（`_ADDED_COLUMNS`）程序连库时也逐列核对，原先这里不核——新库照 --print-ddl 建出来
+    # 缺 files.oss_key，--check 却说「都齐了」（2026-10-11 明之言测试版当场撞到）
+    for table, col, mysql_def in schema["columns"]:
+        full = prefix + table
+        if full in existing and (full, col) not in have_cols:
+            missing_cols.append(f"ALTER TABLE {full} ADD COLUMN {mysql_def};")
     for idx_name, table, sql in schema["indexes"]:
         if prefix + table in existing and (prefix + table, idx_name) not in have_idx:
             missing_idx.append(sql + ";")

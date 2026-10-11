@@ -104,6 +104,68 @@ def test_db_smoke_without_the_flag_still_counts_missing_crm_tables_as_problems(m
     assert "读不了" in out and "全部通过" not in out
 
 
+def test_print_ddl_also_prints_the_added_columns_a_fresh_db_would_lack(capsys):
+    """2026-10-11 撞到的：新库照 --print-ddl 建、--check 说齐了，客户端 verify_schema 却拒「缺列 files.oss_key」——
+    `files.oss_key` 只在 `_ADDED_COLUMNS` 里、CREATE TABLE 里没有。建新库的清单里必须带上这几条 ALTER。"""
+    from tools import db_migrate_to_mysql as tool
+
+    alters = tool.added_column_alters("erpf_")
+    assert any(a.startswith("ALTER TABLE erpf_files ADD COLUMN oss_key") for a in alters), alters
+    # CREATE 里已经有的列（files.customer 早就折进建表语句了）不印，否则新库执行到它就 1060
+    assert not any(a.startswith("ALTER TABLE erpf_files ADD COLUMN customer ") for a in alters), alters
+    tool.print_ddl("erpf_")
+    out = capsys.readouterr().out
+    assert "ALTER TABLE erpf_files ADD COLUMN oss_key" in out and "补列" in out
+
+
+class _SchemaConn:
+    """按 HEAD 的 schema 伪造一个 MySQL 库的 information_schema：全部表、索引都在，列可以按名字挖掉几个。"""
+
+    prefix = "erpf_"
+
+    def __init__(self, missing_cols=()):
+        from bll.store import db, dbapi
+
+        schema = db.mysql_schema(self.prefix)
+        all_tables = {**db._TABLES, **db._OPTIONAL_TABLES}  # noqa: SLF001
+        self._tables = [self.prefix + n for n, _ in schema["tables"]]
+        cols = set()
+        for name, ddl in all_tables.items():
+            for col, _d in dbapi.parse_columns(ddl.format(name=name)):
+                cols.add((self.prefix + name, col))
+        for t, c, _d in schema["columns"]:
+            cols.add((self.prefix + t, c))
+        self._cols = cols - set(missing_cols)
+        self._idx = [(self.prefix + t, i) for i, t, _s in list(schema["indexes"]) + list(schema.get("extra") or [])]
+
+    def execute(self, sql, params=None):
+        if "information_schema.tables" in sql:
+            rows = [(t,) for t in self._tables]
+        elif "information_schema.columns" in sql:
+            rows = sorted(self._cols)
+        elif "information_schema.statistics" in sql:
+            rows = self._idx
+        else:
+            raise AssertionError(sql)
+        return iter(rows)
+
+    def close(self):
+        pass
+
+
+def test_check_reports_a_missing_added_column_and_is_quiet_when_all_present(monkeypatch, capsys):
+    from tools import db_migrate_to_mysql as tool
+
+    monkeypatch.setattr(tool, "_connect", lambda cfg, prefix=None, **kw: _SchemaConn(missing_cols={("erpf_files", "oss_key")}))
+    assert tool.check({}) == 1
+    out = capsys.readouterr().out
+    assert "ALTER TABLE erpf_files ADD COLUMN oss_key" in out and "缺 0 张表、1 列" in out
+
+    monkeypatch.setattr(tool, "_connect", lambda cfg, prefix=None, **kw: _SchemaConn())
+    assert tool.check({}) == 0
+    assert "都齐了" in capsys.readouterr().out
+
+
 def test_routing_script_matches_the_five_file_nginx_location_and_stays_lf_without_bom():
     raw = (ROOT / "tools" / "setup_private_routing.sh").read_bytes()
     assert not raw.startswith(b"\xef\xbb\xbf"), "服务器脚本不许带 BOM"

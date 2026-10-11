@@ -4043,7 +4043,11 @@
   （上海）与只管它的 RAM 用户，`oss.yaml` 先在沙箱跑 `oss_smoke` 全过才放上服务器，沙箱再登一次「云存储：已取回」。
   `mzylyc` / `mzywmx` 默认公司改成 mzy（jxqc 准入留着）。**0.15.0（2026-10-11）带着白名单修正发出去了**，测试版从这一版起进得了库；
   同一天发版前在锦绣前程 RDS 上做完规则中心切换日那一步（五张表 + 授权 + `--migrate-rules` 8 条，记在《发版与运维》0.15.0）。
-  没做的：`company.yaml` / `plant.yaml`、更多测试账号。
+  **发完撞到的一条（建新库的坑）**：用户登 `mzytest` 被拒「缺列 files.oss_key」——`--print-ddl` 只印 CREATE TABLE，`_ADDED_COLUMNS`
+  里那些「老库补列」（CREATE 里没有的，如 `files.oss_key`）从来不印，`--check` 也不核这一组，而 `verify_schema` 逐列核的正是它们。
+  已给 `mzy_erpf` 补列，脚本改成 `--print-ddl` 多印「补列」一段、`--check` 也核（`tests/test_second_company_tools.py`）。
+  **以后建新库：`--print-ddl` 整份执行到最后那段补列，再 `--check`。** 开发机的数据盘自那次登录起就是 mzy 的配置
+  （锦绣前程那份在同目录 `db.yaml.<时间戳>.bak`）。没做的：`company.yaml` / `plant.yaml`、更多测试账号。
 
 - **参考资料接上向量：百炼 text-embedding-v4，字面 + 语义两路融合；段改按 token 估、缺省 1000；按意思切段的准备
   （2026-10-10 用户：「找一个中文的通用 embedding 模块去做，chunking 的话我预想的是 1000 token 左右的默认大小，现在看下来
