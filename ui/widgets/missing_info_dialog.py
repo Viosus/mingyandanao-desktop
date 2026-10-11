@@ -45,6 +45,8 @@ from PySide6.QtWidgets import (
 MAX_ASKS = 20
 #: 按「我的记忆」预填的那一行，名字后面接这几个字（2026-10-06）
 FROM_MEMORY = "（按你记下的）"
+#: 按程序规则预填本厂写法的那一行（2026-10-09 规则中心）：厂里定下的写法，不是猜的
+FROM_FACTORY = "（本厂缺省）"
 REMEMBER_TEXT = "以后都这样"
 
 
@@ -52,7 +54,7 @@ class MissingInfoDialog(QDialog):
     """「这几格没读出来，要不要就这样出」。`filled()` 给人填进去的那几格；`to_remember()` 给勾了「以后都这样」的。"""
 
     def __init__(self, title: str, asks, flags, parent=None, *, review=None,
-                 remembered=None, rememberable=()) -> None:
+                 remembered=None, rememberable=(), factory=None) -> None:
         super().__init__(parent)
         #: AI 复查之后仍没守住的那几处（2026-09-30）：一处一行的人话，**只摆不改**——
         #: 那是 AI 看出来的，要人看一眼再决定出不出
@@ -63,6 +65,7 @@ class MissingInfoDialog(QDialog):
         self._edits: dict[str, QLineEdit] = {}
         self._remembered = dict(remembered or {})
         self._rememberable = set(rememberable or ())
+        self._factory = dict(factory or {})
         self._keep: dict[str, QCheckBox] = {}
         self._build(title, list(flags or []))
 
@@ -104,8 +107,9 @@ class MissingInfoDialog(QDialog):
                 edit.setText(str(value or ""))
                 self._edits[key] = edit
                 remembered = bool(value) and self._remembered.get(key) == value
+                factory = bool(value) and not remembered and self._factory.get(key) == value
                 # 这一格在表上的那句话（取自模板，数据），objectName 给提示护栏认
-                name = QLabel(str(label or key) + (FROM_MEMORY if remembered else ""))
+                name = QLabel(str(label or key) + (FROM_MEMORY if remembered else FROM_FACTORY if factory else ""))
                 name.setObjectName("missingInfoField")
                 if key in self._rememberable:
                     row = QWidget()

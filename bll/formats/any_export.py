@@ -222,10 +222,15 @@ class DocPlan:
     remembered: dict = field(default_factory=dict)
     rememberable: list = field(default_factory=list)
     customer: str = ""
+    #: 程序规则预填的本厂写法（2026-10-09）：格 → 值。确认窗里那一行名字后面标「（本厂缺省）」——
+    #: 那是厂里定下的写法，不是猜的；人改了照人填的，清空了就不补
+    factory: dict = field(default_factory=dict)
 
 
 def _plan_asks(form, layout: ExcelLayout) -> list[tuple[str, str, str]]:
-    """模板上有、模型没填出来的那几格。`_MODULE_FILLS` 已在 `template_blanks` 里剔掉。"""
+    """模板上有、模型没填出来的那几格，加上程序执行的规则要问人的那几项（加工要求里原件没写的工序，2026-10-09）。
+    `_MODULE_FILLS` 已在 `template_blanks` 里剔掉。"""
+    from bll.formats.ai_form import PROGRAM_ASK
     from bll.formats.excel_layouts import template_blanks
 
     values = getattr(form, "values", {}) or {}
@@ -234,6 +239,8 @@ def _plan_asks(form, layout: ExcelLayout) -> list[tuple[str, str, str]]:
         if str(values.get(blank.key) or "").strip():
             continue
         out.append((blank.key, blank.label or blank.key, ""))
+    for ask in getattr(form, "program_asks", []) or []:
+        out.append((PROGRAM_ASK + ask.name, ask.name, ask.prefill))
     return out
 
 
@@ -272,6 +279,9 @@ def plan_doc_with_layout(src: str | Path, *, layout_key: str,
     layout = load_layout(layout_key)
     if layout.ok:
         plan.asks = _plan_asks(form, layout)
+    from bll.formats.ai_form import PROGRAM_ASK
+
+    plan.factory = {k: v for k, _label, v in plan.asks if k.startswith(PROGRAM_ASK) and v}
     _apply_memory(plan, form, layout_key)
     plan.ok = True
     return plan
@@ -355,6 +365,11 @@ def render_plan(plan: DocPlan, *, conn: sqlite3.Connection | None = None,
     data = dict(getattr(form, "data", {}) or {})
     said_filled = ""
     answered: list[str] = []
+    from bll.formats.ai_form import PROGRAM_ASK
+
+    # 程序规则要问人、而这一次没人填的那几项（确认窗关着、或人清空了）：加工要求里空着，说一句（2026-10-09）
+    unasked = [label for key, label, _v in plan.asks
+               if key.startswith(PROGRAM_ASK) and not str((filled or {}).get(key) or "").strip()]
     if filled:
         got = {k: str(v).strip() for k, v in filled.items() if str(v or "").strip()}
         if got:
@@ -364,7 +379,9 @@ def render_plan(plan: DocPlan, *, conn: sqlite3.Connection | None = None,
             values, data, answered = apply_answers(values, data, got)
             # 哪几格来自「我的记忆」、哪几格是人这一次写的，分开说（2026-10-06）
             from_memory = [k for k, v in got.items() if plan.remembered.get(k) == v]
-            typed = len(got) - len(from_memory)
+            # 程序规则预填的本厂写法、人没改就点了（2026-10-09）：不算「你手填的」，apply_answers 那一句已经点名补了什么
+            from_factory = [k for k, v in got.items() if k not in from_memory and plan.factory.get(k) == v]
+            typed = len(got) - len(from_memory) - len(from_factory)
             bits = []
             if typed:
                 bits.append(f"其中 {typed} 格是你在确认窗里手填的")
@@ -396,6 +413,8 @@ def render_plan(plan: DocPlan, *, conn: sqlite3.Connection | None = None,
         said += (f"　这次按 {len(plan.rule_titles)} 条规则填的："
                  + "、".join(f"【{t}】" for t in plan.rule_titles))
     flags = list(plan.flags) + list(answered) + list(missing)
+    if unasked:
+        flags.append("加工要求里这几项原件没写、也没人填，空着：" + "、".join(unasked))
     if flags:
         said += "　要注意的：" + "；".join(_money_first(flags))
     said += "　这份是模型从原文读出来再套版式的，签字盖章之前逐格核对"

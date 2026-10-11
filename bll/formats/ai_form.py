@@ -80,6 +80,13 @@ class FormResult:
     review: object = None
     #: 这一次转换的上下文（`conversion_context.ConversionContext`，2026-10-06）；人答完缺漏确认窗后重算要用
     context: object = None
+    #: 程序执行的规则要问人的那几项（`bll/rules/program.Ask`，2026-10-09）：缺漏确认窗里多几问，
+    #: 键是 `PROGRAM_ASK` + 工序名，人填的由 `apply_answers` 写成加工要求的一行
+    program_asks: list = field(default_factory=list)
+
+
+#: 缺漏确认窗里「程序规则要问人」那几格的键前缀（模板上的键都是英文小写，撞不上）
+PROGRAM_ASK = "program:"
 
 
 def _cfg() -> dict:
@@ -213,6 +220,18 @@ def apply_answers(values: dict, data: dict, filled: dict) -> tuple[dict, dict, l
     values, data = dict(values or {}), dict(data or {})
     got = {k: str(v).strip() for k, v in (filled or {}).items() if str(v or "").strip()}
     said: list[str] = []
+    # 程序规则问人的那几项（2026-10-09）：人填的写成加工要求的一行（接在编号条目末尾，原有的行一个字不动）
+    asked = {k[len(PROGRAM_ASK):]: v for k, v in got.items() if k.startswith(PROGRAM_ASK)}
+    got = {k: v for k, v in got.items() if not k.startswith(PROGRAM_ASK)}
+    if asked:
+        from bll.rules import program
+
+        req = str(data.get("requirements") or values.get("requirements") or "")
+        for name, value in asked.items():
+            req = program.insert_line(req, name, value)
+        values["requirements"] = data["requirements"] = req
+        # 「确认窗里定的」：人填的、或预填的本厂写法人看过点了，两样都算（`any_export.render_plan` 不把后者数成手填）
+        said.append("这几项按确认窗里定的补进了加工要求：" + "、".join(f"{n}（{v}）" for n, v in asked.items()) + "。")
     for key in _DATE_KEYS:
         if key in got:
             norm = _norm_date(got[key])
@@ -859,7 +878,8 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         # 不该被当成模型的数去回查（误清一格比漏拦更糟）
         _use_program_rows(out, obj, facts)
     needs_pickup = layout.ok and template_has(layout, "pickup_ship")
-    _build(out, obj, layout_key, blank_keys, needs_pickup=needs_pickup, facts=facts)
+    _build(out, obj, layout_key, blank_keys, needs_pickup=needs_pickup, facts=facts,
+           program_rules=knowledge.program_rules, source_text=content.text)
     if not out.rows_from and out.data.get("items"):
         out.rows_from = "model"
     if beside_notes and out.ok and isinstance(obj, dict):
@@ -1015,7 +1035,7 @@ def _use_program_rows(out: FormResult, obj: dict, facts) -> None:
 
 def _build(out: FormResult, obj: dict, layout_key: str,
            blank_keys: list[str] | None = None, *, needs_pickup: bool = True,
-           facts=None) -> None:
+           facts=None, program_rules=None, source_text: str = "") -> None:
     items = []
     for raw in (obj.get("items") or []):
         if not isinstance(raw, dict):
@@ -1066,6 +1086,15 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         if when:
             data["delivery_date"] = when
             out.flags.append(said)
+    if program_rules:
+        # 程序执行的规则（2026-10-09 规则中心，用户拍板「缺省值这类由程序执行」）：原件没写的那几项按本厂写法补并点名，
+        # 或者留给缺漏确认窗问人。**跑在固定话术之前**——补的行要落在编号条目末尾，不能排到「此单价含税」后面
+        from bll.rules import program
+
+        applied = program.apply(program_rules, data["requirements"], source_text, items, layout_key)
+        data["requirements"] = applied.requirements
+        out.flags.extend(applied.flags)
+        out.program_asks = list(applied.asks)
     if layout_key in _WORDING_LAYOUTS:
         data["requirements"] = _apply_wording(data["requirements"], mode)
     if facts is not None and facts.has_rows and facts.money:

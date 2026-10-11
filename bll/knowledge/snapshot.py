@@ -37,10 +37,18 @@ def path() -> Path | None:
         return None
 
 
+#: 规则页的 `extra` 里要跟着快照走的几格（2026-10-09 规则中心）：怎么执行、程序规则的类型与参数——
+#: 转格式只读快照，丢了它们，程序执行的规则在转格式里就认不出、也用不上
+_KEEP_EXTRA = ("enforce", "type_code", "params", "rule_id", "version_id", "fingerprint")
+
+
 def _to_json(page: Page) -> dict:
     row = asdict(page)
     row["match_terms"] = list(page.match_terms or ())
-    row.pop("extra", None)
+    extra = row.pop("extra", None) or {}
+    kept = {k: extra[k] for k in _KEEP_EXTRA if k in extra}
+    if kept:
+        row["extra"] = kept
     return row
 
 
@@ -49,7 +57,11 @@ def _from_json(row: dict) -> Page | None:
         page = Page(slug=str(row.get("slug") or ""), title=str(row.get("title") or ""),
                     body=str(row.get("body") or ""))
         for key, value in row.items():
-            if key in ("slug", "title", "body", "extra"):
+            if key == "extra":
+                if isinstance(value, dict):
+                    page.extra = {k: value[k] for k in _KEEP_EXTRA if k in value}
+                continue
+            if key in ("slug", "title", "body"):
                 continue
             if key == "match_terms":
                 page.match_terms = tuple(str(t) for t in (value or ()))

@@ -3358,7 +3358,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
             dlg = MissingInfoDialog(plan.title, plan.asks, flags, self.dialog_parent(),
                                     review=review_open,
                                     remembered=getattr(plan, "remembered", {}) or {},
-                                    rememberable=getattr(plan, "rememberable", []) or [])
+                                    rememberable=getattr(plan, "rememberable", []) or [],
+                                    factory=getattr(plan, "factory", {}) or {})
             if dlg.exec() != QDialog.DialogCode.Accepted:
                 # **「先不出」就真的不出**：半份单据比没有单据糟
                 why = "，".join(x for x in (

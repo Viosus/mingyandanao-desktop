@@ -112,6 +112,9 @@ class Assembled:
     sources_status: dict[str, str] = field(default_factory=dict)
     pages: list[Page] = field(default_factory=list)
     rule_pages: list[Page] = field(default_factory=list)
+    #: 程序执行的规则（2026-10-09 规则中心，`bll/rules/program.py`）：键对得上、已确认的那几条，
+    #: [(规则编号, 类型, 参数)]。**不进提示词**，由调用方（转格式）交给 `program.apply`
+    program_rules: list = field(default_factory=list)
 
 
 def _fold(text) -> str:
@@ -273,13 +276,19 @@ def _keys_ok(page: Page, ctx: Context, owner: str) -> bool:
     return True
 
 
+def is_program(page) -> bool:
+    """程序执行的规则（规则中心那一版的 `enforce` 是 program）：不进提示词。"""
+    return is_rule(page) and str((getattr(page, "extra", None) or {}).get("enforce") or "") == "program"
+
+
 def _rule_lines(pages: list[Page], ctx: Context, owner: str, probe: str,
                 folded_customers: set[str]) -> list[RuleLine]:
     """键对得上的规则（**不论状态**），按 `assemble` 摆规则的顺序：通用 → 版式 / 阶段 / 单据 → 图纸 → 客户，
-    同一档照交进来的顺序。`carried` = 这一次真会带：已确认、客户专用的还要命中——与 `_visible` 同一份判据。"""
+    同一档照交进来的顺序。`carried` = 这一次真会带：已确认、客户专用的还要命中——与 `_visible` 同一份判据。
+    程序执行的规则不在这里（它们不进提示词，`program_rules_for`）。"""
     lines: list[RuleLine] = []
     for index, page in enumerate(pages):
-        if not is_rule(page) or not _keys_ok(page, ctx, owner):
+        if not is_rule(page) or is_program(page) or not _keys_ok(page, ctx, owner):
             continue
         hit, words = _customer_hit(page, ctx, probe, folded_customers)
         carried = page.status == "confirmed" and hit
@@ -287,6 +296,18 @@ def _rule_lines(pages: list[Page], ctx: Context, owner: str, probe: str,
                               hits=tuple(words) if carried else (), index=index))
     lines.sort(key=lambda line: (_rule_rank(line.page), line.index))
     return lines
+
+
+def program_rules_for(pages: list[Page], ctx: Context, owner: str) -> list[tuple[str, str, dict]]:
+    """这一次该由程序执行的规则：已确认、键对得上（同 `_keys_ok`）的程序规则 → [(编号, 类型, 参数)]。"""
+    out = []
+    for page in pages or []:
+        if not is_program(page) or page.status != "confirmed" or not _keys_ok(page, ctx, owner):
+            continue
+        extra = page.extra or {}
+        params = extra.get("params") if isinstance(extra.get("params"), dict) else {}
+        out.append((page.id, str(extra.get("type_code") or ""), dict(params)))
+    return out
 
 
 def _probe_of(ctx: Context, conf: dict) -> tuple[str, str, set[str]]:
@@ -368,6 +389,7 @@ def assemble(ctx: Context, *, conn=None, cfg: dict | None = None,
         key = (-_specificity(page, hit), -int(page.priority or 0), source_rank, page.id)
         picked.append((key, page, words))
 
+    out.program_rules = program_rules_for(pages, ctx, owner)
     # 规则：一条不裁，照文件 / 库里的顺序（`sources.merge` 保住了随包顺序、覆盖的就在原位）
     out.rule_pages = [line.page for line in rule_lines if line.carried]
     out.rules = [p.id for p in out.rule_pages]
