@@ -62,9 +62,13 @@ def test_validate_rules():
 def test_host_allowlist_is_in_code():
     assert host_allowed("rm-abc.mysql.rds.aliyuncs.com")
     assert host_allowed("RM-ABC.MYSQL.RDS.ALIYUNCS.COM")
+    # 2026-10-10 明之言测试版那台 RDS：地域夹在中间的写法，原先只认上面那种、会整份拒收
+    assert host_allowed("rm-uf6abc.mysql.cn-shanghai.rds.aliyuncs.com")
     assert host_allowed("112.124.69.234")                 # 过渡期的自建库
     assert not host_allowed(".mysql.rds.aliyuncs.com")     # 光有后缀不算
+    assert not host_allowed(".rds.aliyuncs.com")
     assert not host_allowed("mysql.rds.aliyuncs.com.evil.cn")
+    assert not host_allowed("rm-x.mysql.cn-shanghai.rds.aliyuncs.com.attacker.cn")
     assert not host_allowed("") and not host_allowed("localhost")
 
 

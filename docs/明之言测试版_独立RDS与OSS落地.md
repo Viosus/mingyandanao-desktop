@@ -266,6 +266,30 @@ curl -s -o /dev/null -w "%{http_code}\n" http://106.15.230.133/erpf/            
 
 ---
 
+## 7.5 落地记录（2026-10-10 深夜 / 服务器时间 10-11 上午；用户「你把能做的工作都做了，我授权」）
+
+**RDS 实际开在上海（cn-shanghai），不是上面建议的北京**，无妨：客户端走公网地址直连，地域不用对齐。
+外网地址 `rm-uf6is0541x1k5r06p3o.mysql.cn-shanghai.rds.aliyuncs.com`，MySQL 8.0.36，会话时区 +08:00，SSL 开着
+（`have_ssl YES`，连接走 ECDHE），`lower_case_table_names=1`；库 `mzy_erpf` 用户在控制台已建成 utf8mb4 / utf8mb4_0900_ai_ci
+（实例级 `character_set_server` 是 utf8mb3，无妨：表级 DDL 自带 utf8mb4）。
+
+| 步 | 做了什么 | 验证 |
+|---|---|---|
+| 1 | **客户端白名单修正**：`bll/auth/db_provision._ALLOWED_HOST_SUFFIXES` 原先只认 `.mysql.rds.aliyuncs.com`，这台的地址是 `.mysql.cn-shanghai.rds.aliyuncs.com`（地域夹在中间），`host_allowed` 实查 False、下发下来会整份拒收；放宽到 `.rds.aliyuncs.com`，后缀前面要是真主机名 | `tests/test_db_provision.py`；**0.14.0 及以前的客户端仍会拒收这台 RDS 的 db.yaml，测试版要等带这条修正的下一版** |
+| 2 | 用 `mzy_admin` 在 `mzy_erpf` 建了 **32 张 `erpf_*` 表 + 52 条索引**（含规则中心那五张；DDL 取自当天工作区，里面有别家会话没提交的改动——发版前再跑一次 `--check`） | `--check`：表、列、索引都齐 |
+| 3 | 建 `erpf_app@%`，`REQUIRE SSL`（`ssl_type ANY`），24 位字母数字口令；`--print-grants --no-ruoyi` 那 32 条 GRANT 逐条执行：128 条表级权限、0 条库级、若依 0 条 | 开发机沙箱里 `db_smoke --no-ruoyi` 全部通过、`validate_db_yaml` 通过 |
+| 4 | glassauth 名册 `server-add --id mzy -n 上海明之言玻璃技术有限公司 --base-url "TODO(plant)"`（密钥 `0b8f32…`） | `server-list` 两行 |
+| 5 | `/opt/erpf/private/mzy/{auth,db}.yaml`（640 root:www-data，目录 750）；`auth.yaml` 的 `cloud_secret` 由服务器上的脚本从名册读出来填 | sha256 `f96f5274…` / `02a8ac39…`；占位符 0 处 |
+| 6 | nginx map 加 `"mzy" "mzy";`（备份 `/etc/nginx/backups/erpf_company_map.conf-20261011-111335`），`nginx -t` 过、reload | 不带令牌取六份全 401；下载页 200 |
+| 7 | 账号：新建 `mzytest`（admin，默认公司 mzy，口令已交用户）；`mzylhw` / `mzylyc` / `mzylzy` / `mzywmx` 四个内部号 `grant --server mzy`（默认仍 jxqc，电脑版照旧落锦绣前程，等客户端有了公司下拉才用得上） | `companies -u` |
+| 8 | **端到端**：开发机沙箱 `data_root` 里 `login_and_provision("mzytest")` → 账号 / 公司数据库 / 模型服务「已取回」，云存储 / 本厂资料 / 工厂能力「服务器上还没有」→ 身份 admin · 公司 mzy · 三项维护能力 → `connection_status` mysql / cloud / `mzy_erpf` → 登出、沙箱删除 | 开发机自己（jxqc）的会话取回的 db.yaml 仍是 jxqc 那份（sha256 `cac5ab27…` 对上） |
+
+口令与密钥都没进 git、没进聊天记录（`erpf_app` 的口令只在 `/opt/erpf/private/mzy/db.yaml` 与 RDS 上；服务器与本机的临时文件已删）。
+
+**还没做的**：① OSS 桶与 RAM 用户没开，`oss.yaml` 没放——测试机器现在导入的文件只存本机、汇总说「还没上云」，桶开好后照第 3.2 节放一份、各机点「刷新配置」；
+② `company.yaml` / `plant.yaml` 没放（可选）；③ 测试账号只发了 `mzytest` 一个，其余照第 4 节 A 发；④ **发版**：白名单那条修正在仓库里，
+装着 0.14.0 的机器登 `mzytest` 会把 db.yaml 拒收、落回单机 SQLite，下一版发出去之前测试版进不了库。
+
 ## 8. 这次改了什么（仓库里）
 
 | 文件 | 改了什么 |
@@ -274,6 +298,7 @@ curl -s -o /dev/null -w "%{http_code}\n" http://106.15.230.133/erpf/            
 | `tools/db_smoke.py` | `--no-ruoyi`：若依表不试读、不算问题 |
 | `tools/setup_private_routing.sh` | 改成「接下一家公司」的样子：五份配置逐份检查（前三必有、后两可选）、nginx 那段改成真机现在的五份正则、冒烟多比 sha256 |
 | `tests/test_second_company_tools.py` | 锁上面三样 |
+| `bll/auth/db_provision.py` | RDS 主机白名单 `.mysql.rds.aliyuncs.com` → `.rds.aliyuncs.com`（地域夹在中间的新式地址也认；后缀前面得是真主机名），`tests/test_db_provision.py` 锁 |
 | `docs/账号系统上线_管理员落地.md` 第 6 节、`docs/发版与运维.md`、`docs/claude/平台/11-账号与权限.md`、`config/db.example.yaml` | 指路到本文 / 说明没有若依的库也行 |
 
 **没做的**：客户端选公司（第 4 节那段）；`llm.yaml` 按公司分；按公司下发单据模板；给测试版在界面上标「测试版」（没要）。

@@ -3970,8 +3970,14 @@
   `db_smoke.py --no-ruoyi`、`setup_private_routing.sh` 改成五份配置（`tests/test_second_company_tools.py`）。
   **客户端没有「选公司」下拉**（账号服务那半截 2026-09-29 已部署，`service.login` 不传 `server_id`），一个账号只落它的
   默认那一家——测试者另发默认公司是 `mzy` 的账号，别拿 `set --server` 把内部号换过去（那是换不是加）。
-  测试机器另起 `data_root`：`exports/`、`todos.json`、`knowledge/pages.json` 不分公司。阿里云那一侧（RDS 实例、建库、
-  SSL、白名单、桶、RAM 策略）**至今一样都没开**，归用户。
+  测试机器另起 `data_root`：`exports/`、`todos.json`、`knowledge/pages.json` 不分公司。
+  **同日深夜用户开了 RDS 并授权「能做的都做」，做完的记在那份文档 7.5 节**：RDS 在上海（`rm-uf6is…mysql.cn-shanghai.rds.aliyuncs.com`），
+  库 `mzy_erpf` 建了 32 张表 + 52 条索引，`erpf_app` REQUIRE SSL 只有 erpf_* 的表级 DML；名册 `mzy`、`/opt/erpf/private/mzy/{auth,db}.yaml`、
+  map 加行、`mzytest`（admin，默认 mzy）与四个内部号的 mzy 准入；端到端从沙箱登录到连上 `mzy_erpf` 验过。
+  **踩出来的一条**：新开的 RDS 地址是 `rm-x.mysql.cn-shanghai.rds.aliyuncs.com`（地域夹在中间），`db_provision` 的白名单原先只认
+  `rm-x.mysql.rds.aliyuncs.com`，这台会被客户端整份拒收——放宽到 `.rds.aliyuncs.com`（后缀前面得是真主机名）。
+  **0.14.0 及以前的客户端装着的还是老白名单，测试版要等带这条修正的下一版才进得了库。** 没做的：OSS 桶（`oss.yaml` 没放，文件只存本机）、
+  `company.yaml` / `plant.yaml`、更多测试账号、发版。
 
 ## 卡顿与瘦身（2026-10-04 起，erpf-39）
 

@@ -28,8 +28,11 @@ import re
 
 import yaml
 
-#: 阿里云 RDS MySQL 的外网 / 内网地址都以这个后缀结尾
-_ALLOWED_HOST_SUFFIXES = (".mysql.rds.aliyuncs.com",)
+#: 阿里云 RDS 的外网 / 内网地址都以这个后缀结尾。两种写法都实见过：老实例 `rm-x.mysql.rds.aliyuncs.com`，
+#: 2026-10-10 新开的上海实例是 `rm-x.mysql.cn-shanghai.rds.aliyuncs.com`（地域夹在中间）——原先只认前一种，
+#: 明之言测试版那台 RDS 下发下来会被整份拒收（当天用 `host_allowed` 实查为 False）。
+#: 放宽到 `.rds.aliyuncs.com`：仍只是阿里云 RDS 自己的域名，`engine` 另有一道只认 mysql。
+_ALLOWED_HOST_SUFFIXES = (".rds.aliyuncs.com",)
 #: 过渡期：若依系统现在的自建库（迁到 RDS 后可删掉这一行）
 _ALLOWED_HOSTS = ("112.124.69.234",)
 _ROOT_LIKE = ("root", "admin", "administrator", "sa")
@@ -42,7 +45,15 @@ def host_allowed(host: str) -> bool:
         return False
     if h in _ALLOWED_HOSTS:
         return True
-    return any(h.endswith(suffix) and len(h) > len(suffix) for suffix in _ALLOWED_HOST_SUFFIXES)
+    for suffix in _ALLOWED_HOST_SUFFIXES:
+        if not h.endswith(suffix):
+            continue
+        # 后缀前面得是真的主机名：至少一段、每一段非空（光有后缀、或 `.mysql.rds.aliyuncs.com` 这种
+        # 以点开头的都不算——放宽到 `.rds.aliyuncs.com` 之后 `len(h) > len(suffix)` 一个人挡不住后者）
+        stem = h[: -len(suffix)]
+        if stem and all(stem.split(".")):
+            return True
+    return False
 
 
 def validate_db_yaml(text: str) -> tuple[dict | None, str]:
