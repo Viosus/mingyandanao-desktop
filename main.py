@@ -454,6 +454,13 @@ def _isolate_db_for_selftest() -> str:
     from bll.brain.client import block_network
 
     block_network("自检与截图不联网，这里不去取明言大脑的数据。")
+    # **下载服务器也不去**（2026-10-11 自动更新）：自检 / 截图不查有没有新版本（`service.AUTO` 关着，
+    # `UpdateController.start()` 什么都不排），头像菜单「检查更新」那一条真 exec 时也挡在网络之前。同上不吞异常
+    from bll.update import client as _update_client
+    from bll.update import service as _update_service
+
+    _update_service.AUTO = False
+    _update_client.block_network("自检与截图不联网，这里不去看有没有新版本。")
     return str(sandbox)
 
 
@@ -584,6 +591,9 @@ def main() -> None:
 
     window._profile_sched = ProfileScheduler(window)  # noqa: SLF001
     window._profile_sched.start()  # noqa: SLF001
+    # 应用内自动更新（2026-10-11，`activity/update_controller.py`）：同上，只在真正启动这条路上起——
+    # 30 秒后在后台查一次，有新版本才问人；自检与截图把 `bll.update.service.AUTO` 关着
+    window._update_ctl.start()  # noqa: SLF001
     # 换一张新的登录令牌（2026-09-29 知识库维护权限按人按公司分发）：管理员改了谁的权限，那人下次启动就生效。
     # 同上，只在真正启动这条路上发起；走网络，放守护线程，失败只记日志（旧令牌照用）
     import threading
@@ -619,6 +629,21 @@ def _run_event_loop(app) -> int:
             stop_child_threads(widget)
     except Exception as exc:  # noqa: BLE001 - 收尾这一步不许再抛
         print(f"[main] 退出前等后台线程出错：{exc!r}", file=sys.stderr, flush=True)
+    # 装新版本（2026-10-11 自动更新）：人在「安装新版本」上点了「安装」，主窗口把命令留在 `_pending_update` 上、
+    # 自己关掉；**到这里线程都等完了才起安装器**（`launcher.spawn` 是全仓唯一起子进程的地方），
+    # 早一步起的话安装器会撞上还在跑的下载线程与还没放开的文件
+    try:
+        pending = None
+        for widget in list(app.topLevelWidgets()):
+            take = getattr(widget, "take_pending_update", None)
+            if callable(take):
+                pending = take() or pending
+        if pending:
+            from bll.update import launcher
+
+            launcher.spawn(*pending)
+    except Exception as exc:  # noqa: BLE001 - 同上，收尾这一步不许再抛
+        print(f"[main] 起安装程序出错：{exc!r}", file=sys.stderr, flush=True)
     return rc
 
 

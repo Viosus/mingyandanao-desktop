@@ -60,9 +60,10 @@ STAMP_NAME = "verify_stamp.json"
 VARIANT_DIST = {"win10": "ERPF", "win7": "ERPF-win7"}
 
 #: 真实 key 的形态：百炼 sk-ws-… 或 sk-+32 位十六进制（2026-08-27 事故里抓到的就是这种）
-KEY_RE = re.compile(r"sk-ws-|sk-[a-f0-9]{32}")
+#: 2026-10-11 自动更新：发版签名的私钥（PEM）也算密钥——`.pem` 一起扫，整段「PRIVATE KEY」头就算泄漏
+KEY_RE = re.compile(r"sk-ws-|sk-[a-f0-9]{32}|-----BEGIN (?:ENCRYPTED |EC |RSA |OPENSSH )?PRIVATE KEY")
 #: 扫 key 的文本类型
-SCAN_SUFFIXES = (".yaml", ".yml", ".json", ".md", ".txt")
+SCAN_SUFFIXES = (".yaml", ".yml", ".json", ".md", ".txt", ".pem")
 #: 自检最多等多久（冷启动约 4 秒，平时 2.5～3.3 秒；给足余量，卡死不会无限等）
 SELFTEST_TIMEOUT_S = 600
 

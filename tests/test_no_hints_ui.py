@@ -425,6 +425,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     # 2026-10-11 B1：转完 / 出完单据之后那几句说明只说结果（落地前逐格核对的 flags、出合同的缺项、
     # 产物「说明」页上的话）——新人不看那一大段，教人下一步的半句全删了
     "bll/formats/form_check.py", "bll/formats/any_export.py", "bll/exports_contract_xls.py",
+    # 应用内自动更新（2026-10-11）：弹窗、底栏、关于页那几句都出自这两个模块
+    "bll/update/service.py", "bll/update/client.py",
 )
 
 

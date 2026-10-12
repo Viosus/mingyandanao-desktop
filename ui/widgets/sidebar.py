@@ -795,6 +795,8 @@ class Sidebar(QFrame):
         menu = QMenu(self)
         menu.addAction("账号与权限", lambda: self.account_requested.emit("account"))
         menu.addAction("关于", lambda: self.account_requested.emit("about"))
+        # 2026-10-11 自动更新：人自己查一次（结果写底栏）
+        menu.addAction("检查更新", lambda: self.account_requested.emit("update"))
         menu.addSeparator()
         menu.addAction("退出", lambda: self.account_requested.emit("exit"))
         return menu

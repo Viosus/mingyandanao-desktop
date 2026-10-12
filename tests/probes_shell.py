@@ -332,3 +332,21 @@ def coach_mark(win):
     """引导的气泡（`CoachMark`），还没建过给 None。"""
     return win._tour_ctl._mark
 
+
+# ------------------------------------------------------------ 自动更新（activity/update_controller.py）
+
+def update_state(win) -> dict:
+    """自动更新此刻在干什么：timer_armed（排着下一次自动查没有）、checking / downloading（两条线程在不在跑）、
+    info（下载的是哪一版，`UpdateInfo` 或 None）、pending（人确认安装之后留给 main 的 (命令, 目录)）、
+    stopped（关窗之后）。"""
+    from activity.update_controller import _running
+
+    ctl = win._update_ctl
+    return {"timer_armed": ctl._timer.isActive(), "checking": _running(ctl._check_worker),
+            "downloading": _running(ctl._dl_worker), "info": ctl._info,
+            "pending": getattr(win, "_pending_update", None), "stopped": ctl._stopped}
+
+
+def footer_text(bar) -> str:
+    """底栏左边此刻画着的那句（几秒钟的一句话 > 报警 > 常驻状态）。"""
+    return bar._alarm_text.text()

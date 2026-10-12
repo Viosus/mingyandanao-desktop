@@ -128,3 +128,9 @@ sidebar:
 # 由程序写（看完一步、跳过、设置页「重新看一遍」）
 onboarding:
   seen: {}
+
+# 应用内自动更新（2026-10-11）：由程序写。代码缺省 bll/update/state.UPDATE_STATE_DEFAULT，用例钉着逐格相等
+update:
+  last_check: ""         # 上次去看版本是什么时候（北京时间）
+  snoozed_version: ""    # 点过「稍后」的那个版本号：那一版不再问，出了更新的版本再问
+  latest_seen: ""        # 上次看到服务器上是哪一版（设置页「关于」的「最新版本」那一行）

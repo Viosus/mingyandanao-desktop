@@ -658,6 +658,12 @@ class MainWindow(QMainWindow):
         from activity.tour_controller import TourController
 
         self._tour_ctl = TourController(self)
+        # 应用内自动更新（2026-10-11）：查、问、下载、装全在 UpdateController；装的命令留在 `_pending_update` 上，
+        # 由 main._run_event_loop 在循环停了、线程都等完之后取走去起安装器（`take_pending_update`）
+        from activity.update_controller import UpdateController
+
+        self._update_ctl = UpdateController(self)
+        self._pending_update = None
         # 必须在眼睛建好之后挂（见上面对话页那一段）
         self._chat.navigate_handler = self._eye_ctl.navigate_for_ai
         # 对话页的忙闲告诉眼睛：注入，不让对话页 `self.window()` 去找——它被小窗借走时 window() 是小窗
@@ -1649,6 +1655,9 @@ class MainWindow(QMainWindow):
         elif action == "about":
             # 2026-09-24 并页：关于是设置页的一组 → _go("settings", {"focus": "about"})
             self._go(*self._human_target("about"))
+        elif action == "update":
+            # 头像菜单「检查更新」（2026-10-11）：不看到没到点、不看「稍后」，结果写底栏
+            self._update_ctl.check_now()
         elif action == "exit":
             self._confirm_exit()
 
@@ -2154,12 +2163,15 @@ class MainWindow(QMainWindow):
                 out.append(said)
         return out
 
-    def _ask_to_exit(self, unsaved: list | None = None) -> bool:
+    def _ask_to_exit(self, unsaved: list | None = None, *, title: str = "退出",
+                     question: str | None = None, confirm_text: str = "退出") -> bool:
         """退出前问一句。菜单「退出」与标题栏 × / Alt+F4 **共用这一份问法**（C9 / C35）。
 
         QDialog 不是 QMessageBox（2026-09-24）：后者在 PySide2 + offscreen 上必段错误，
         退出确认从来没在 Win7 弹窗关里真 exec 过（doc 21 §4.4 第 8 处）。
         正文里有客户名（服务器来的、或人填的草稿），ConfirmDialog 的正文缺省按纯文字画（C29）。
+        装新版本（2026-10-11 自动更新）走的也是这一道：`title="安装新版本"`、`question="下载好了。关闭程序、安装 X？"`、
+        `confirm_text="安装"`——草稿、上传、后台任务那几句照问；三个关键字不给时与原来逐字一样。
         """
         from activity import brain_tasks
         from ui.widgets.confirm_dialog import ask
@@ -2186,10 +2198,10 @@ class MainWindow(QMainWindow):
             warns.append(f"{said}，退出就丢了。")
         # 正文只有这三样（2026-09-28 铁律 12）：问题本身、会被打断 / 会丢的是什么（任务、草稿的名字）、
         # 丢了找不回来那半句。标题就是这件事的名字「退出」（原先写「提示」）
-        body = "是否确认退出软件？"
+        body = question if question else "是否确认退出软件？"
         if warns:
             body = "\n".join(warns) + "\n\n" + body
-        return bool(ask(self, "退出", body, confirm_text="退出"))
+        return bool(ask(self, title, body, confirm_text=confirm_text))
 
     def _work_quit_notes(self) -> list:
         """退出要等、而人看不见的页面后台活，每样一句（只说正在做什么、退出会怎样：铁律 12）。"""
@@ -2201,8 +2213,19 @@ class MainWindow(QMainWindow):
             notes.append("明言AI 还在回答；退出会等这一次回答停下来再关，窗口先收起来。")
         if _page_workers_running(pages.get("settings")):
             notes.append("CAD 转换器测试还在跑；退出会等它跑完再关，窗口先收起来。")
+        # 新版本正在下载（2026-10-11 自动更新）：退出会先停掉这次下载（每一块之间看停止标志）
+        update = getattr(self, "_update_ctl", None)
+        if update is not None and update.downloading():
+            from activity.update_controller import DOWNLOAD_QUIT_TEXT
+
+            notes.append(DOWNLOAD_QUIT_TEXT)
         return notes
 
+    def take_pending_update(self):
+        """人在「安装新版本」上点了「安装」之后留下的 (命令, 工作目录)，取一次就清掉；没有给 None。
+        只由 `main._run_event_loop` 在循环停了、线程都等完之后调——安装器在那儿才起。"""
+        pending, self._pending_update = getattr(self, "_pending_update", None), None
+        return pending
 
     def _clear_progress_if_idle(self) -> None:
         """底栏那枚进度圈只有一枚、几条上传共用：一条跑完时别的还在跑就不清（它下一次报进度会接着画）。
@@ -2386,6 +2409,10 @@ class MainWindow(QMainWindow):
         sched = getattr(self, "_profile_sched", None)
         if sched is not None:
             sched.stop()
+        # 自动更新（2026-10-11）：不再查；在跑的下载请它停、等到停
+        update = getattr(self, "_update_ctl", None)
+        if update is not None:
+            update.stop()
         # 兜底：窗口底下还有别的页面起的 QThread 在跑（会话记录、客户、Excel……任何一页的子线程），
         # 同一条理由请它停、等到停——漏一条就是退出时那一下闪退
         stop_child_threads(self)

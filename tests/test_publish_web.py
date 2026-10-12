@@ -14,8 +14,8 @@ from pathlib import Path
 import yaml
 
 from tools.publish_release import (LATEST_NAME, LATEST_RAW_NAME, LATEST_ZIP_NAME,
-                                   MANIFEST_NAME, VARIANTS, build_download_page,
-                                   build_manifest, build_zip)
+                                   MANIFEST_NAME, UPDATE_MANIFEST_NAME, VARIANTS,
+                                   build_download_page, build_manifest, build_zip)
 
 ROOT = Path(__file__).resolve().parents[1]
 _NOW = datetime(2026, 8, 31, 12, 0, 0)
@@ -119,6 +119,11 @@ def _record_web(monkeypatch, publish_release) -> list:
     calls: list = []
     monkeypatch.setattr(publish_release, "_publish_web", lambda *a, **k: (calls.append(a), 0)[1])
     monkeypatch.setattr(publish_release, "_page_for_all_variants", lambda *a, **k: "<html></html>")
+    # 签名私钥那一道（2026-10-11）在这几条用例里不是被验的东西：给一把假的，让 main 走得到上传那一步。
+    # 真的 fail-closed 行为锁在 tests/test_publish_manifest.py。
+    monkeypatch.setattr(publish_release, "load_signing_key", lambda cfg: (b"stub-key", ""))
+    monkeypatch.setattr(publish_release, "signed_update_doc",
+                        lambda payload, pem: ({"payload": payload, "sig": "stub", "key_id": "stub"}, ""))
     return calls
 
 
@@ -199,16 +204,19 @@ def test_win10_names_never_change():
     assert v.latest_zip == LATEST_ZIP_NAME
     assert v.latest_raw == LATEST_RAW_NAME
     assert v.manifest == MANIFEST_NAME
+    assert v.manifest_json == UPDATE_MANIFEST_NAME == "ERPF-latest.json"   # 2026-10-11 应用内自动更新读的那份
 
 
 def test_win7_names_are_all_suffixed_and_never_collide():
     """Win7 那份一律带 -win7 后缀，与 Win10 的四个名字**一个都不撞**——
     两份包在服务器同一个目录里并排放，谁也不覆盖谁。"""
     w10, w7 = VARIANTS["win10"], VARIANTS["win7"]
-    w7_names = {w7.setup_name("0.5.9"), w7.latest, w7.latest_zip, w7.latest_raw, w7.manifest}
-    w10_names = {w10.setup_name("0.5.9"), w10.latest, w10.latest_zip, w10.latest_raw, w10.manifest}
+    w7_names = {w7.setup_name("0.5.9"), w7.latest, w7.latest_zip, w7.latest_raw, w7.manifest, w7.manifest_json}
+    w10_names = {w10.setup_name("0.5.9"), w10.latest, w10.latest_zip, w10.latest_raw, w10.manifest,
+                 w10.manifest_json}
     assert w7_names & w10_names == set(), "两个变体的文件名撞了，会互相覆盖"
     assert all("-win7" in n for n in w7_names), w7_names
+    assert w7.manifest_json == "ERPF-latest-win7.json"
 
 
 def test_page_lists_both_variants_and_tells_people_how_to_choose():
@@ -319,7 +327,8 @@ def _dir_listing():
     names += [VARIANTS["win10"].latest, VARIANTS["win10"].latest_zip,
               VARIANTS["win10"].latest_raw, VARIANTS["win7"].latest,
               VARIANTS["win7"].latest_zip, VARIANTS["win7"].latest_raw,
-              VARIANTS["win10"].manifest, VARIANTS["win7"].manifest, "index.html"]
+              VARIANTS["win10"].manifest, VARIANTS["win7"].manifest, "index.html",
+              VARIANTS["win10"].manifest_json, VARIANTS["win7"].manifest_json]   # 2026-10-11 起目录里多这两份
     return names
 
 
@@ -361,6 +370,8 @@ def test_prune_never_touches_the_constant_names_or_the_page():
     assert "index.html" not in doomed
     assert VARIANTS["win10"].manifest not in doomed
     assert VARIANTS["win7"].manifest not in doomed
+    assert VARIANTS["win10"].manifest_json not in doomed      # 自动更新读的清单，删了每台机器都查不到新版
+    assert VARIANTS["win7"].manifest_json not in doomed
 
 
 def test_prune_leaves_the_other_variant_alone():

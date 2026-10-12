@@ -30,3 +30,6 @@ web_release:
   remote_dir: ""      # TODO(plant) 服务器上放安装包的目录绝对路径
   public_url: ""      # TODO(plant) 下载页网址（打印给人核对用）
   ssh_key: ""         # SSH 私钥路径，留空 = 用 ssh 默认身份文件
+  signing_key: ""     # 更新清单 ERPF-latest.json 的签名私钥路径（2026-10-11 应用内自动更新）。
+                      # 留空 = <data_root>/config/erpf_release_key.pem，由 tools/make_release_key.py 生成一次；
+                      # 私钥只在发版机，不进 git、不进包。没有它发版脚本在上传之前就停。

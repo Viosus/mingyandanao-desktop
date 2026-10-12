@@ -22,7 +22,22 @@ ERPF 没有服务端进程，用 nginx 静态目录 + 发布时现生成的 inde
 2. 把安装包装一份 zip（2026-09-06 加，理由见 build_zip：http 站点上浏览器会拦 exe）；
 3. scp 传 带版本号的安装包 + zip + ERPF-最新版本.txt + index.html 到 remote_dir
    （两个恒定名 ERPF-Setup-latest.exe / .zip 由服务器端 cp 复制出来）；
-4. 服务器上 chmod 保证 nginx（www-data）读得到。
+4. 服务器上 chmod 保证 nginx（www-data）读得到；
+5. **最后**传一份签过名的更新清单 `ERPF-latest{后缀}.json`（2026-10-11 加，应用内自动更新读它）。
+
+【2026-10-11 应用内自动更新：签名 JSON 清单】
+客户端（`bll/update/`）定期取下载目录里的 `ERPF-latest.json` / `ERPF-latest-win7.json`，用**编译进
+程序的 Ed25519 公钥**（`bll/update/manifest.PUBLIC_KEYS`）验签，验过了才按里面的 `file` / `sha256` /
+`size` 去下载安装包。本脚本是发布那一侧：
+- 私钥只在发版机 `<data_root>/config/erpf_release_key.pem`（`tools/make_release_key.py` 生成一次；
+  `paths.yaml` 的 `web_release.signing_key` 可改位置），不进 git、不进安装包；
+- **没有私钥、读不出、签出来的清单用程序里的公钥验不过——真发时一律在上传任何文件之前停下**
+  （与 `check_build_is_publishable` 同一个 fail-closed 口径）：传上去一份验不过的清单，每台机器
+  的自动更新都会对着它说「签名不对」，比没有清单糟；
+- 清单**排在最后一步传**：先传包、服务器上 cp 出恒定名，再传 JSON。反过来的话客户端会读到一份
+  指着还不存在的文件的清单；
+- `--dry-run` 把 JSON 写到安装包旁边（`dist_installer/`）并说签没签上，没有私钥就说真发会在哪里停。
+下载页、文本清单、恒定名那几份文件名与顺序一个字没动（Win10 名字不变那条照旧）。
 
 nginx 侧的 location /erpf/ 是一次性配好的（见 docs/发版与运维.md，内部文档，不随安装包发布）。
 """
@@ -50,6 +65,14 @@ LATEST_ZIP_NAME = "ERPF-Setup-latest.zip"
 #: 同一个安装包、换个浏览器不认识的扩展名（2026-09-06 加，理由见下载页「下载被拦住了」段）。
 #: SmartScreen 盯的是 exe/msi/zip 这些眼熟的容器；.dat 不在名单里，下下来改回 .exe 就能装。
 LATEST_RAW_NAME = "ERPF-Setup-latest.dat"
+#: 应用内自动更新读的签名清单（2026-10-11）。Win7 那份叫 `ERPF-latest-win7.json`，见 `Variant.manifest_json`。
+UPDATE_MANIFEST_NAME = "ERPF-latest.json"
+#: 清单结构版本（`payload.schema`）。客户端只认它认识的号，改了形状就加一。
+UPDATE_SCHEMA = 1
+#: 签名私钥在数据盘上的缺省文件名（`<data_root>/config/` 下；`paths.yaml` 的 `web_release.signing_key` 可改）。
+SIGNING_KEY_NAME = "erpf_release_key.pem"
+#: `bll/update/manifest.py` 没写 `CURRENT_KEY_ID` / `KEY_ID` 时用的 key_id（第一把钥匙是 2026-10 生成的）。
+DEFAULT_KEY_ID = "2026-10"
 
 #: 下载目录里每个变体最多留几版（2026-09-16 用户：「留0.6.12，以后最多只留两版，其他删除」）。
 #: 当天实查：`/opt/erpf/dist` 从 0.4.1 一路堆到 0.6.12 共 5.8 GiB，发版脚本、cron、
@@ -96,6 +119,11 @@ class Variant:
     @property
     def manifest(self) -> str:
         return f"ERPF-最新版本{self.suffix}.txt"
+
+    @property
+    def manifest_json(self) -> str:
+        """应用内自动更新读的签名清单（2026-10-11）：`ERPF-latest.json` / `ERPF-latest-win7.json`。"""
+        return f"ERPF-latest{self.suffix}.json"
 
 
 VARIANTS = {
@@ -145,6 +173,113 @@ def build_manifest(version: str, setup_name: str, sha: str, now: datetime,
         f"浏览器拦下 exe 时：改下 {v.latest_zip}（解压即是同一个安装包），\n"
         f"或下 {v.latest_raw} 后把扩展名改回 .exe。\n"
     )
+
+
+# ---------------------------------------------------------------- 签名的更新清单（2026-10-11）
+
+def _update_module():
+    """`bll.update.manifest`（客户端验签那一侧写的，签名 / 验签 / 公钥表都以它为准）。
+
+    按名字现导、不在模块顶上导：发版脚本在它还没进仓库的那段时间也要能 `--help` / 跑别的闸门，
+    真要签名时才说「程序里还没有 bll/update/manifest.py」。"""
+    from bll.update import manifest  # noqa: PLC0415
+
+    return manifest
+
+
+def current_key_id() -> str:
+    """这把钥匙的编号（写进清单的 `key_id`，客户端按它在 `PUBLIC_KEYS` 里挑公钥）。
+
+    以 `bll/update/manifest.py` 为准：先 `CURRENT_KEY_ID`，再 `KEY_ID`，都没有退回 `DEFAULT_KEY_ID`。
+    两边各写一份编号的下场就是「签的是 A、客户端找的是 B」。"""
+    try:
+        mod = _update_module()
+    except ImportError:
+        return DEFAULT_KEY_ID
+    for name in ("CURRENT_KEY_ID", "KEY_ID"):
+        value = str(getattr(mod, name, "") or "").strip()
+        if value:
+            return value
+    return DEFAULT_KEY_ID
+
+
+def signing_key_path(cfg: dict) -> Path:
+    """签名私钥在哪：`web_release.signing_key` 填了就是它，留空 = `<data_root>/config/erpf_release_key.pem`。
+
+    走 `bll.config.data_path`（「data_root 只认一处」，2026-10-04）——隔离时跟着数据盘一起换，
+    测试与 `--dry-run` 永远够不着发版机真正那把钥匙之外的位置。"""
+    from bll.config import data_path  # noqa: PLC0415
+
+    custom = str((cfg or {}).get("signing_key") or "").strip()
+    if custom:
+        return Path(custom).expanduser()
+    return data_path("config", SIGNING_KEY_NAME)
+
+
+def load_signing_key(cfg: dict) -> tuple:
+    """读签名私钥。返回 (PEM 字节, "") 或 (None, 中文原因)。**查不到就是不能发**（fail-closed）。"""
+    path = signing_key_path(cfg)
+    if not path.is_file():
+        return None, (f"没有签名私钥 {path}——先跑一次 tools/make_release_key.py 生成"
+                      f"（或在 paths.yaml 的 web_release.signing_key 指到它）。")
+    try:
+        pem = path.read_bytes()
+    except OSError as exc:
+        return None, f"签名私钥 {path} 读不出来（{exc.__class__.__name__}）。"
+    if b"ENCRYPTED" in pem:
+        return None, f"签名私钥 {path} 是带口令的 PEM，发版脚本不认口令；要一把不加密的 PKCS8 私钥。"
+    if b"PRIVATE KEY" not in pem:
+        return None, f"{path} 不是 PEM 私钥（里面没有 PRIVATE KEY 那一段）。"
+    return pem, ""
+
+
+def build_update_manifest(version: str, variant: Variant, setup_name: str, size: int,
+                          sha: str, now: datetime, notes: str = "") -> dict:
+    """更新清单的 payload（还没签名的那一份）。
+
+    `variant` 写的是 `Variant.key`（win10 / win7），客户端按自己那份的 key 认；`sha256` 与文本清单上
+    印的是同一个十六进制；`published_at` 与下载页、文本清单用同一个 `now`。`notes` 现在留空，
+    `--notes` 可以填一句给客户端显示的话。"""
+    return {
+        "schema": UPDATE_SCHEMA,
+        "variant": variant.key,
+        "version": str(version),
+        "file": str(setup_name),
+        "size": int(size),
+        "sha256": str(sha),
+        "published_at": f"{now:%Y-%m-%d %H:%M:%S}",
+        "notes": str(notes or ""),
+    }
+
+
+def sign_update_manifest(payload: dict, key_pem, key_id: str) -> dict:
+    """用私钥签 payload → `{"payload", "sig", "key_id"}`（签法与字节化全在 `bll.update.manifest.sign`）。"""
+    return _update_module().sign(payload, key_pem, key_id)
+
+
+def signed_update_doc(payload: dict, key_pem) -> tuple:
+    """签名 + 用**程序里编译进去的公钥**反验一遍。返回 (清单, "") 或 (None, 中文原因)。
+
+    为什么签完还要验：私钥与 `PUBLIC_KEYS` 里那把公钥对不上（换过钥匙没改代码、key_id 写错）时，
+    发出去的清单每台机器都验不过——在发版机上就能查出来的事，不该等客户机器报。"""
+    try:
+        mod = _update_module()
+    except ImportError:
+        return None, "程序里还没有 bll/update/manifest.py（签名与验签都在它里面），签不了更新清单。"
+    try:
+        doc = mod.sign(payload, key_pem, current_key_id())
+    except Exception as exc:  # noqa: BLE001 - 私钥格式不对、不是 Ed25519 …… 一律说人话
+        return None, f"更新清单没签成（{exc.__class__.__name__}：{exc}）。"
+    got, why = mod.verify(doc)
+    if got is None:
+        return None, (f"签出来的更新清单用程序里的公钥验不过（{why}）——私钥与 bll/update/manifest.py 里"
+                      f" key_id「{doc.get('key_id')}」那把公钥对不上。")
+    return doc, ""
+
+
+def update_manifest_text(doc: dict) -> str:
+    """落盘 / 上传用的 JSON 文本（缩进只为人读；签名算的是 `canonical_bytes`，与缩进无关）。"""
+    return json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
 
 
 def _variant_card(version: str, v: Variant, info: dict, now: datetime) -> str:
@@ -269,15 +404,20 @@ def _ssh_base(cfg: dict) -> list[str]:
 
 def _publish_web(cfg: dict, setup: Path, manifest: str, page: str,
                  zip_path: Path | None = None, variant: Variant | None = None,
-                 prune: "bool | None" = None) -> int:
+                 prune: "bool | None" = None, update_doc: "dict | None" = None) -> int:
     """把一个变体的包 + 新的下载页传上去。**只碰这个变体自己的文件名**，
-    另一个变体在服务器上那几份原样不动（2026-09-09「win10 版本不变」）。"""
+    另一个变体在服务器上那几份原样不动（2026-09-09「win10 版本不变」）。
+
+    `update_doc`（2026-10-11）：签过名的更新清单，**排在最后两步**传——先包、先恒定名，再它。
+    调用方（`main`）在上传任何东西之前已经把「有没有私钥、签没签成」查过了，这里只管顺序。"""
     v = variant or VARIANTS["win10"]
     target, remote = str(cfg["ssh_target"]), str(cfg["remote_dir"]).rstrip("/")
     opts = _ssh_base(cfg)
     staging = setup.parent
     (staging / v.manifest).write_text(manifest, encoding="utf-8")
     (staging / "index.html").write_text(page, encoding="utf-8")
+    if update_doc is not None:
+        (staging / v.manifest_json).write_text(update_manifest_text(update_doc), encoding="utf-8")
 
     payload = [str(setup)]
     if zip_path is not None:
@@ -298,6 +438,13 @@ def _publish_web(cfg: dict, setup: Path, manifest: str, page: str,
           f" && cp -f {setup.name} {v.latest_raw}{rename_zip}"
           f" && chmod 644 * && chmod 755 ."], "服务器上落恒定名", 600),
     ]
+    if update_doc is not None:
+        # 更新清单**最后**传（2026-10-11）：恒定名已经指向新包之后，客户端读到的清单才不会指着一份
+        # 还不存在 / 还是旧内容的文件。上一步的 `chmod 644 *` 跑在它落地之前，所以单独再给一次 644。
+        steps += [
+            (["scp", *opts, str(staging / v.manifest_json), f"{target}:{remote}/"], "上传更新清单", 600),
+            (["ssh", *opts, target, f"cd {remote} && chmod 644 {v.manifest_json}"], "更新清单落权限", 600),
+        ]
     for cmd, said, limit_s in steps:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=limit_s)
         if r.returncode != 0:
@@ -309,6 +456,9 @@ def _publish_web(cfg: dict, setup: Path, manifest: str, page: str,
     print(f"[发布] 云端已更新：{setup.name} 已上传，{v.latest} 已指向它。")
     if zip_path is not None:
         print(f"[发布] 同时放了 {v.latest_zip} 与 {v.latest_raw}（浏览器拦 exe 时的两条备选）。")
+    if update_doc is not None:
+        print(f"[发布] 更新清单 {v.manifest_json} 已传上去（key_id {update_doc.get('key_id')}，"
+              f"应用内自动更新从这一刻起看得到 {update_doc.get('payload', {}).get('version')}）。")
     _prune_remote(cfg, v, enabled=prune)
     if url:
         print(f"[发布] 下载页：{url}")
@@ -337,6 +487,8 @@ def files_to_prune(names: Iterable[str], v: Variant,
       就会把现役那版顶下去删掉。
     - **一版的 exe 与 zip 同进同出**，老版本没打过 zip（0.4.1 / 0.4.2）也不影响。
     - 认不出的文件名一律不动（index.html、两份清单、别人放的东西）。
+      更新清单 `ERPF-latest*.json`（2026-10-11）也在这一类——正则要求 `ERPF-Setup-` 开头、版本数字起，
+      它天然进不了名单；`tests/test_publish_manifest.py` 钉着。
     """
     if keep < 1:
         return []
@@ -478,6 +630,13 @@ def check_build_is_publishable(variant: "Variant | None" = None) -> tuple[bool, 
     if info and not info.get("clean"):
         reasons.append("构建那一刻工作树不干净：包里可能夹带了没提交的改动"
                        f"（构建于 {info.get('built_at') or '时间未知'}）。")
+    # 第五条（2026-10-11）：build_info 里写了 `variant` 的（新 spec 会写），必须就是要发的这个变体。
+    # 发 Win10 却拿到 Win7 的包（或反过来），更新清单会把另一套系统的安装包指给每一台机器。
+    # 老包没有这一格照旧放行（不拿新规矩拦旧产物）。
+    built_variant = str(info.get("variant") or "").strip() if info else ""
+    if built_variant and built_variant != v.key:
+        reasons.append(f"构建信息里写的变体是「{built_variant}」，而这次要发的是「{v.key}」——"
+                       "拿错包了（dist 里那份不是这个变体的），请重新构建这个变体。")
     if info:
         # 第四条（2026-10-04）：这个包过了 tools/verify_dist.py（模板、密钥、冻结自检、DLL 闭包），
         # 而且过的就是眼前这个包。只在构建脚本里调一次会被手工 / 并行发版绕过去，所以在这里认戳。
@@ -555,6 +714,8 @@ def build_parser():
     p.add_argument("--allow-dirty", action="store_true",
                    help="闸门不过也强行发（会记进 dist_installer\\publish.log）")
     p.add_argument("--prune", action="store_true", help="发完顺手清掉这个变体在服务器上多余的旧包")
+    p.add_argument("--notes", default="",
+                   help="写进更新清单 notes 的一句话（应用内更新提示给人看的；缺省留空）")
     return p
 
 
@@ -600,8 +761,16 @@ def main(argv: "list[str] | None" = None) -> int:
     # 闸门放在这里：**确实有东西要发**才查（没配发布目标时上面已经如实跳过、什么都不会发出去，
     # 那种情况下拦一道只会吵人）。
     if args.dry_run:
-        return _dry_run(web, setup, variant)
+        return _dry_run(web, setup, variant, notes=args.notes)
     if not _passes_publish_gate(variant, allow_dirty=args.allow_dirty):
+        return 1
+
+    # 签名私钥（2026-10-11）：**上传任何东西之前**先确认它在、读得出。没有就停——传上去的包
+    # 没有验得过的清单，每台机器的自动更新都会白跑一趟；`--allow-dirty` 也放不过这一条。
+    key_pem, why = load_signing_key(web)
+    if key_pem is None:
+        print(f"[发布] 这个版本不能发：{why}")
+        print("[发布] 已停下，什么都没上传。")
         return 1
 
     # 下载页与版本清单上的「发布时间」是给厂里人看的，走北京时间（bll/clock.py，
@@ -615,27 +784,64 @@ def main(argv: "list[str] | None" = None) -> int:
         print(f"[发布] zip 备份包没打成（{exc}），本次只发 exe。")
         zip_path = None
 
+    # 签名并用程序里的公钥反验（还在本机，一个字节都没传）。验不过就停，理由见 signed_update_doc。
+    payload = build_update_manifest(VERSION, variant, setup.name, setup.stat().st_size, sha, now,
+                                    notes=args.notes)
+    update_doc, why = signed_update_doc(payload, key_pem)
+    if update_doc is None:
+        print(f"[发布] 这个版本不能发：{why}")
+        print("[发布] 已停下，什么都没上传。")
+        return 1
+
     return _publish_web(web, setup, manifest,
                         _page_for_all_variants(VERSION, now, variant, zip_path, web),
-                        zip_path, variant, prune=args.prune)
+                        zip_path, variant, prune=args.prune, update_doc=update_doc)
 
 
-def _dry_run(web: dict, setup: Path, variant: Variant) -> int:
+def _dry_run(web: dict, setup: Path, variant: Variant, notes: str = "") -> int:
     """`--dry-run`：只在本机查和算，**一个网络连接都不开**——不问服务器另一个变体的事实、
-    不打 zip、不 scp。返回码与真发时闸门那一步一致：闸门不过返回 1。"""
+    不打 zip、不 scp。返回码与真发时闸门那一步一致：闸门不过返回 1。
+
+    2026-10-11 起顺手把更新清单写到安装包旁边（`dist_installer/ERPF-latest{后缀}.json`）并说签没签上：
+    有私钥就签、再用程序里的公钥验一遍；没有私钥就写一份没签名的（`sig` 空着）并说真发会在哪里停。
+    返回码**不**因此变（闸门那一步说了算）——它只是预览，真发那一步自己会停。"""
+    from bll import clock  # noqa: PLC0415
+    from bll.version import VERSION  # noqa: PLC0415
+
     ok, reasons = check_build_is_publishable(variant)
     sha = hashlib.sha256(setup.read_bytes()).hexdigest()
     print(f"[发布] 只看不发（--dry-run）：{variant.title} 那份")
     print(f"[发布]   安装包：{setup.name}（{setup.stat().st_size / 1048576:.1f} MB）")
     print(f"[发布]   SHA-256：{sha}")
     print(f"[发布]   会传到：{web.get('ssh_target')}:{str(web.get('remote_dir')).rstrip('/')}/"
-          f"（带版本号包、zip、版本清单、下载页；恒定名 {variant.latest} 指向它）")
+          f"（带版本号包、zip、版本清单、下载页；恒定名 {variant.latest} 指向它；"
+          f"最后传更新清单 {variant.manifest_json}）")
     if ok:
         print("[发布]   闸门：通过")
     else:
         print("[发布]   闸门：不通过——")
         for line in reasons:
             print(f"[发布]     - {line}")
+
+    payload = build_update_manifest(VERSION, variant, setup.name, setup.stat().st_size, sha,
+                                    clock.now(), notes=notes)
+    key_pem, why = load_signing_key(web)
+    doc = None
+    if key_pem is not None:
+        doc, why = signed_update_doc(payload, key_pem)
+    if doc is None:
+        doc = {"payload": payload, "sig": "", "key_id": ""}
+    out = setup.parent / variant.manifest_json
+    try:
+        out.write_text(update_manifest_text(doc), encoding="utf-8")
+        where = str(out)
+    except OSError as exc:
+        where = f"没写成（{exc.__class__.__name__}）"
+    if doc.get("sig"):
+        print(f"[发布]   更新清单：已签名（key_id {doc['key_id']}，用程序里的公钥验过）→ {where}")
+    else:
+        print(f"[发布]   更新清单：没签名（sig 空着）→ {where}")
+        print(f"[发布]   真发时会在上传之前停下：{why}")
     print("[发布] 没有连服务器、没有打 zip、没有上传。")
     return 0 if ok else 1
 

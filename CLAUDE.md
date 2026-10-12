@@ -4127,6 +4127,34 @@
   **没验的**：没用真 DWG 与真模型跑过（ODA 通道、`open_drawing_full` 那半早在整理页与核对框上验过）；一张 20 MB 编号图第一次读
   约十几秒到几分钟，在收件箱后台线程里。
 
+- **应用内自动更新（2026-10-11 用户「你再写一个自动更新的功能，让客户不要每次都重新下我们的最新应用」）**。代码地图
+  `docs/claude/平台/27-自动更新.md`。**问过用户、按推荐定的五条**：必须验签；先问再下载；下完再问一次才装；Win7 也更新；
+  启动后 30 秒查一次、之后每 24 小时一次，头像菜单「检查更新」随时手动。
+  **为什么必须验签**：下载页是明文 HTTP、没有代码签名证书（浏览器拦 exe 正是客户下不动的原因），应用内更新绕开了浏览器那道拦截，
+  不验签 = 任何中间人都能让每台机器装一个任意的 exe。发版机用 Ed25519 私钥给 `ERPF-latest{suffix}.json` 签名（`tools/publish_release.py`，
+  **没有私钥拒绝发布**——发无签名的清单等于关掉所有机器的自动更新而人以为发了），公钥编在 `bll/update/manifest.PUBLIC_KEYS`
+  （按 `key_id` 登记、轮换时新旧并存一版）；私钥 `<data_root>/config/erpf_release_key.pem` 只在发版机（`.gitignore` 的 `*.pem`），
+  **丢了就得发一版换公钥**。`cryptography` 从此是显式依赖（`requirements.txt`；原先只是 pdfminer 的间接依赖，Win7 包仍钉 42.0.5）。
+  **别退回去的**：① 地址从 `auth.yaml` 的 `base_url` 推（同一台主机的 `/erpf/`），任何随包文本不写地址，主机不过
+  `auth_provision.base_url_allowed` 白名单就不发请求；② 下载的包大小与 sha256 都对才问「装不装」，`payload.file` 必须像
+  `ERPF-Setup-<版本><后缀>.exe`；服务器版本不比本机新、变体对不上一律不更新；③ 装之前走正常关窗闸门，命令由 `main._run_event_loop`
+  在所有线程等完之后才起；只在冻结包里装（源码运行只查只显示）；④ 重开脚本（`bll/update/launcher.BAT_TEXT`）纯 ASCII、路径走参数，
+  先等老 PID 退出再 `start "" /wait` 起安装器（直接 `Popen` 安装器是 WinError 740——它要管理员），`/NORESTARTAPPLICATIONS`
+  必须带（Inno 静默时缺省会自己重开被关掉的程序，和脚本重开成两份），两行各自跑、**拒绝 UAC 也照样重开程序**，`spawn` 剥
+  `_PYI_*` / `_MEI*` / `QT_*`；⑤ 不用 `upload_tasks.run_task` 下载（它一起手就开一条库连接）；⑥ 测试与自检 `service.AUTO = False`
+  + `client.block_network`（conftest 会话级、`_isolate_db_for_selftest`），用例一律 `httpx.MockTransport`、`Popen` 打桩；
+  ⑦ 「关于」组只许多一行数据「最新版本」，键放头像菜单（`test_settings_about_section_offscreen` 钉着那一组没有按钮）；
+  ⑧ `app.yaml` 的 `update:` 段按「模板垫底、装机那份盖上去」读（老机器装机那份没有这一段）。
+  **发版那一侧多一步**：第一次先 `python tools/make_release_key.py`（只做一次），之后 `publish_release.py` 自动写并**最后一步**上传签过名的清单
+  （先传包、先 `cp` 出恒定名，清单最后到位，客户端不会读到一份包还没到位的清单）。**这台开发机 2026-10-11 已生成钥匙**
+  （`D:\明言大脑电脑版_data\config\erpf_release_key.pem`，公钥 `2026-10` 已贴进 `PUBLIC_KEYS`；`--dry-run` 出的清单用程序里的公钥验过）
+  ——**先备份这份私钥**，丢了就得发一版换公钥。
+  **重开脚本两处实测踩出来的（别退回去）**：① `cmd /c` 后面那一整串要**再套一层引号**（`launcher.command_line`）：按参数表起 cmd，
+  Python 给带空格的参数各自加引号，cmd 看到 `/c` 后以引号开头、里面不止两个引号就剥掉头尾两个，脚本路径断成两截、什么都不跑、
+  一个字不报；② `tasklist` / `find` 写全路径 `%SystemRoot%\System32\…`：装了 Git 的机器 PATH 里 GNU find 排在前面，`find /I` 当场用法错误，
+  等老进程退出那一截形同虚设。链路用两个 PyInstaller 打的 GUI 型假 exe（假安装器退出码 2 = 拒绝 UAC）真跑过：参数原样到安装器、
+  装完才重开、拒绝了也重开；**真安装器 + UAC + 覆盖安装那一段没在真机跑**（要装了冻结包的机器），`.cmd` 当假安装器不行——`start` 起批处理
+  内部又走一遍 `cmd /c`、撞同一个剥引号的坑。
 
 ## 卡顿与瘦身（2026-10-04 起，erpf-39）
 

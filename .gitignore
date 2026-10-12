@@ -19,6 +19,10 @@ config/*.yaml
 # 运维脚本的真实配置（含发信授权码；模板 mail_config.example.json 进 git）
 scripts/mail_config.json
 
+# 发版签名私钥（2026-10-11 应用内自动更新）：只在发版机 <data_root>/config/erpf_release_key.pem，这里兜底拦住误放进仓库的那一份
+*.pem
+config/*.pem
+
 # 运行数据（正式数据在仓库外 data_root；这里兜底防误提交）
 *.db
 *.db-journal

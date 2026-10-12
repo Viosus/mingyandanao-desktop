@@ -13,7 +13,10 @@
 4. zip **在服务器上生成**（与 `build_zip` 同一写法：ZIP_STORED，exe + 清单两个成员），
    不再上传第二份一百多 MB；
 5. 清单 / 下载页用 `publish_release` 自己的 `build_manifest` / `_page_for_all_variants` 生成后写上去，
-   恒定名与 chmod 照 `_publish_web` 第三步。
+   恒定名与 chmod 照 `_publish_web` 第三步；
+6. 签过名的更新清单 `ERPF-latest{后缀}.json`（2026-10-11 应用内自动更新）照 `_publish_web` 最后那两步：
+   **恒定名落好之后**才写上去。私钥与 `publish_release` 读同一处（`load_signing_key`），
+   没有私钥、签出来用程序里的公钥验不过，**连服务器之前就停**——与那边同一个 fail-closed 口径。
 
 用法（在构建树根目录里跑，与 publish_release.py 同一份 paths.yaml）：
     python tools/publish_resume.py            # Win10
@@ -121,7 +124,12 @@ def resume_upload(remote: Remote, path: Path) -> None:
         time.sleep(min(5 * fails, 60))
 
 
-def finish_variant(remote: Remote, v: pr.Variant, now) -> None:
+def finish_variant(remote: Remote, v: pr.Variant, now, key_pem=None, notes: str = "") -> None:
+    """把一个变体续传完并补齐清单 / zip / 恒定名 / 更新清单。
+
+    `key_pem`（2026-10-11）：签更新清单的私钥，`main` 从 `pr.load_signing_key` 取来；没有就停，
+    一个字节都不传——传上去的包没有验得过的清单，每台机器的自动更新都会白跑。签名在**续传之前**做
+    （SHA-256 那时就有了），签不成不往下走。"""
     setup = ROOT / "dist_installer" / v.setup_name(VERSION)
     if not setup.is_file():
         raise SystemExit(f"找不到当前版本的安装包：{setup}")
@@ -129,6 +137,12 @@ def finish_variant(remote: Remote, v: pr.Variant, now) -> None:
     if not ok:
         raise SystemExit("闸门没过：" + "；".join(problems))
     sha = hashlib.sha256(setup.read_bytes()).hexdigest()
+    if key_pem is None:
+        raise SystemExit("没有签名私钥，更新清单签不了；没有续传。")
+    payload = pr.build_update_manifest(VERSION, v, setup.name, setup.stat().st_size, sha, now, notes=notes)
+    update_doc, why = pr.signed_update_doc(payload, key_pem)
+    if update_doc is None:
+        raise SystemExit(f"更新清单没签成，没有续传：{why}")
     resume_upload(remote, setup)
     got = remote.sha(setup.name)
     if got != sha:
@@ -154,6 +168,14 @@ def finish_variant(remote: Remote, v: pr.Variant, now) -> None:
     if code != 0:
         raise SystemExit(f"恒定名没落上：{err}")
     print(f"[完成] {v.latest} / {v.latest_raw} / {v.latest_zip} 已指向 {setup.name}", flush=True)
+    # 更新清单**最后**写（2026-10-11）：恒定名已经指向新包，客户端读到它时文件已经在了
+    code, _o, err = remote.run(
+        f"cat > '{remote.dir}/{v.manifest_json}' && chmod 644 '{remote.dir}/{v.manifest_json}'",
+        stdin=pr.update_manifest_text(update_doc).encode("utf-8"))
+    if code != 0:
+        raise SystemExit(f"更新清单 {v.manifest_json} 没写上（包与恒定名已经在服务器上了）：{err}")
+    print(f"[完成] {v.manifest_json} 已写上（key_id {update_doc['key_id']}），应用内自动更新从此看得到 {VERSION}",
+          flush=True)
 
 
 def build_parser():
@@ -170,6 +192,8 @@ def build_parser():
     who.add_argument("--both", action="store_true", help="先 Win7 后 Win10，最后统一出下载页")
     p.add_argument("--dry-run", action="store_true",
                    help="只看：查闸门、算本机 SHA-256、说要续传什么，不连服务器")
+    p.add_argument("--notes", default="",
+                   help="写进更新清单 notes 的一句话（应用内更新提示给人看的；缺省留空）")
     return p
 
 
@@ -189,6 +213,12 @@ def _dry_run(cfg: dict, order: list) -> int:
         print("[续传]   闸门：" + ("通过" if ok else "不通过——" + "；".join(p.rstrip("。") for p in problems)))
         worst = worst or (0 if ok else 1)
     print(f"[续传]   会续传到：{cfg.get('ssh_target')}:{str(cfg.get('remote_dir')).rstrip('/')}/")
+    key_pem, why = pr.load_signing_key(cfg)
+    if key_pem is None:
+        print(f"[续传]   更新清单：签不了，真续传时会在连服务器之前停下：{why}")
+    else:
+        print(f"[续传]   更新清单：有签名私钥（{pr.signing_key_path(cfg)}），恒定名落好之后会写上"
+              f" {'、'.join(v.manifest_json for v in order)}")
     print("[续传] 没有连服务器、没有上传。")
     return worst
 
@@ -208,10 +238,16 @@ def main(argv: "list[str] | None" = None) -> int:
         order = [pr.VARIANTS["win7"] if args.win7 else pr.VARIANTS["win10"]]
     if args.dry_run:
         return _dry_run(cfg, order)
+    # 签名私钥（2026-10-11）：连服务器之前先确认在、读得出；没有就停，一个字节都不传
+    key_pem, why = pr.load_signing_key(cfg)
+    if key_pem is None:
+        print(f"[续传] 不能续传：{why}")
+        print("[续传] 已停下，没有连服务器、没有上传。")
+        return 1
     remote = Remote(cfg)
     now = clock.now()
     for v in order:
-        finish_variant(remote, v, now)
+        finish_variant(remote, v, now, key_pem, notes=args.notes)
     last = order[-1]
     # zip_path 只用来判「有没有 zip 那一行」，zip 已在服务器上生成，给个占位即可
     page = pr._page_for_all_variants(VERSION, now, last, Path("zip-on-server"), cfg)

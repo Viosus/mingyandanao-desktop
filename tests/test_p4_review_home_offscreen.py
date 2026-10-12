@@ -422,6 +422,9 @@ def test_ui_template_sections_equal_the_code_defaults() -> None:
     assert template.get("search") == SEARCH_DEFAULT
     assert template.get("sidebar") == SIDEBAR_DEFAULT
     assert template.get("onboarding") == ONBOARDING_DEFAULT, "新手引导那一段（2026-10-11）与代码缺省要逐格相等"
+    from bll.update.state import UPDATE_STATE_DEFAULT
+
+    assert template.get("update") == UPDATE_STATE_DEFAULT, "自动更新那一段（2026-10-11）与代码缺省要逐格相等"
     assert template.get("ui_version") == 2, "版本行不许动"
     assert template.get("eye", {}).get("panel"), "原有的段一格都不许丢（eye.tips 2026-09-25 随「眼睛不说话」删了）"
 

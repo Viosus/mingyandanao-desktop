@@ -96,6 +96,8 @@ class AboutPanel(QWidget):
         self._fill("app", [
             ("名称", APP_TITLE),
             ("版本", VERSION),
+            # 服务器上的版本与上一次查的时间（2026-10-11 自动更新）：只是一行数据，查在头像菜单「检查更新」
+            ("最新版本", self._latest_version_text()),
             ("出品", f"{VENDOR_NAME}公司"),
         ])
         # 「数据口径」那一框 2026-09-28 铁律 12 删了（见文件头）
@@ -112,6 +114,19 @@ class AboutPanel(QWidget):
         ])
 
     # ---- 各段内容 ----
+
+    @staticmethod
+    def _latest_version_text() -> str:
+        """「最新版本」那一格：`bll/update/state` 记的上一次查到的版本与查的时间。
+        从没查过写「未检查」；查过但没查到是哪一版（连不上、签名验不过）写「没查到」带时间。"""
+        from bll.update import state
+
+        record = state.read() or {}
+        when = str(record.get("last_check") or "").strip()
+        latest = str(record.get("latest_seen") or "").strip()
+        if not when:
+            return "未检查"
+        return f"{latest}（{when} 查）" if latest else f"没查到（{when} 查）"
 
     @staticmethod
     def _cad_rows() -> list[tuple[str, str]]:

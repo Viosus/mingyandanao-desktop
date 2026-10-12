@@ -1,0 +1,204 @@
+"""自动更新的网络那一半（2026-10-11）：取清单、下载安装包、断网闸门。
+
+- **地址从账号服务推**：客户机器知道公司服务器的唯一一处是 `auth.yaml` 的 `base_url`（登录之前就得有它），下载页就挂在
+  同一台主机的 `/erpf/`（docs/发版与运维.md）。随包文本不许再写一遍地址（`tests/test_packaging.py`），所以这里只拼不写；
+  主机不过 `auth_provision.base_url_allowed` 的白名单就不发请求——同登录口令只发给白名单主机那条口径。
+- **下载流式写 `.part`、边下边算 sha256**，大小与哈希都对才改名；不对就删掉、说出来（半截安装包比没有更糟）。
+  先看数据盘剩余空间（1.2 倍包大小）。`should_stop()` 为真就停、删半截。
+- `httpx` 一律 `trust_env=False`、不跟跳转（与别处一致）；`transport=` 只给测试注 `httpx.MockTransport`。
+- **断网闸门**（同 `bll/brain/client.block_network`）：测试、自检、截图把它关上，没注 transport 的请求一律不发、说原因。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import shutil
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import httpx
+
+#: 下载页在账号服务那台主机上的路径（nginx 静态目录，发版文档「云服务器网页下载」）
+DOWNLOAD_PATH = "/erpf/"
+_CHUNK = 256 * 1024
+_BLOCKED = ""
+
+SAID_NO_BASE_URL = "没有配账号服务地址，不知道去哪儿看新版本。"
+SAID_HOST_NOT_ALLOWED = "账号服务地址不在允许的名单里，没去看新版本。"
+SAID_NO_NET = "连不上下载服务器。"
+SAID_NO_MANIFEST = "下载服务器上还没有版本信息。"
+SAID_BAD_JSON = "版本信息读不出来（不是约定的格式）。"
+SAID_STOPPED = "已停下来了。"
+SAID_NO_SPACE = "数据盘剩余空间不够，没下载。"
+
+
+def block_network(reason: str) -> None:
+    """本进程不许再去下载服务器（测试、自检、截图）。"""
+    global _BLOCKED
+    _BLOCKED = str(reason or "").strip() or "这里不去下载服务器。"
+
+
+def unblock_network() -> None:
+    global _BLOCKED
+    _BLOCKED = ""
+
+
+def network_blocked() -> str:
+    """断网的原因；没断返回空串。"""
+    return _BLOCKED
+
+
+def updates_dir() -> Path:
+    """下载下来的安装包放哪：`<data_root>/cache/updates/`（不建目录，要建由调用方建）。"""
+    from bll.config import data_path
+
+    return data_path("cache", "updates")
+
+
+def manifest_name(variant: str) -> str:
+    return "ERPF-latest-win7.json" if str(variant or "") == "win7" else "ERPF-latest.json"
+
+
+def _origin(cfg: dict | None = None) -> tuple:
+    """账号服务主机的 origin（`http://主机`）；拼不出回 ("", 原因)。"""
+    try:
+        from bll.auth.auth_provision import base_url_allowed
+        from bll.auth.service import load_auth_config
+
+        conf = cfg if cfg is not None else load_auth_config()
+    except Exception:  # noqa: BLE001 - 配置读不出就当没配
+        return "", SAID_NO_BASE_URL
+    base = str((conf or {}).get("base_url") or "").strip()
+    if not base or base.startswith("TODO"):
+        return "", SAID_NO_BASE_URL
+    try:
+        parts = urlsplit(base)
+    except ValueError:
+        return "", SAID_NO_BASE_URL
+    if parts.scheme not in ("http", "https") or not parts.netloc or "@" in parts.netloc:
+        return "", SAID_NO_BASE_URL
+    if not base_url_allowed(base):
+        return "", SAID_HOST_NOT_ALLOWED
+    return f"{parts.scheme}://{parts.netloc}", ""
+
+
+def manifest_url(variant: str, cfg: dict | None = None) -> tuple:
+    """这一种包的清单地址 (url, "") 或 ("", 原因)。带 `?t=` 让静态文件不被缓存。"""
+    origin, why = _origin(cfg)
+    if not origin:
+        return "", why
+    return f"{origin}{DOWNLOAD_PATH}{manifest_name(variant)}?t={int(time.time())}", ""
+
+
+def file_url(manifest_url_text: str, file_name: str) -> str:
+    """清单里那份安装包的地址：与清单同一个目录。"""
+    base = str(manifest_url_text or "").split("?", 1)[0]
+    return base.rsplit("/", 1)[0] + "/" + str(file_name or "")
+
+
+def _client(timeout_s: float, transport=None) -> httpx.Client:
+    return httpx.Client(trust_env=False, timeout=float(timeout_s), transport=transport, follow_redirects=False)
+
+
+def fetch_manifest(url: str, *, timeout_s: float = 20, transport=None) -> tuple:
+    """GET 清单。返回 (dict, "") 或 (None, 原因)。"""
+    if transport is None and _BLOCKED:
+        return None, _BLOCKED
+    try:
+        with _client(timeout_s, transport) as client:
+            resp = client.get(url, headers={"Cache-Control": "no-cache"})
+    except httpx.HTTPError:
+        return None, SAID_NO_NET
+    if resp.status_code == 404:
+        return None, SAID_NO_MANIFEST
+    if resp.status_code != 200:
+        return None, f"下载服务器回了 {resp.status_code}。"
+    try:
+        doc = resp.json()
+    except ValueError:
+        return None, SAID_BAD_JSON
+    if not isinstance(doc, dict):
+        return None, SAID_BAD_JSON
+    return doc, ""
+
+
+def _drop(path: Path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+def download(url: str, dest: Path, *, size: int, sha256: str, report=None, should_stop=None,
+             transport=None, timeout_s: float = 60) -> tuple:
+    """把安装包流式下到 `dest`（先写 `dest.part`）。返回 (dest, "") 或 (None, 原因)。
+    `report(已收字节, 总字节, 文件名)` 在调用线程上回调；总字节不知道时给清单里的 `size`。"""
+    if transport is None and _BLOCKED:
+        return None, _BLOCKED
+    dest = Path(dest)
+    part = dest.with_name(dest.name + ".part")
+    want = int(size or 0)
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        free = shutil.disk_usage(str(dest.parent)).free
+    except OSError as exc:
+        return None, f"写不进数据盘：{exc}"
+    if want and free < int(want * 1.2):
+        return None, SAID_NO_SPACE
+    hasher = hashlib.sha256()
+    done = 0
+    try:
+        with _client(timeout_s, transport) as client, client.stream("GET", url) as resp:
+            if resp.status_code != 200:
+                return None, (SAID_NO_MANIFEST if resp.status_code == 404
+                              else f"下载服务器回了 {resp.status_code}。")
+            try:
+                total = int(resp.headers.get("content-length") or 0) or want
+            except ValueError:
+                total = want
+            with open(str(part), "wb") as fh:
+                for chunk in resp.iter_bytes(_CHUNK):
+                    if should_stop is not None and should_stop():
+                        fh.close()
+                        _drop(part)
+                        return None, SAID_STOPPED
+                    fh.write(chunk)
+                    hasher.update(chunk)
+                    done += len(chunk)
+                    if report is not None:
+                        report(done, total if total > 0 else -1, dest.name)
+    except httpx.HTTPError:
+        _drop(part)
+        return None, "下载中断：" + SAID_NO_NET
+    except OSError as exc:
+        _drop(part)
+        return None, f"写不进数据盘：{exc}"
+    if want and done != want:
+        _drop(part)
+        return None, f"下载下来的大小对不上（{done} / {want} 字节），没有用它。"
+    if str(sha256 or "").strip().lower() != hasher.hexdigest():
+        _drop(part)
+        return None, "下载下来的文件哈希对不上，没有用它。"
+    try:
+        _drop(dest)
+        part.replace(dest)
+    except OSError as exc:
+        _drop(part)
+        return None, f"写不进数据盘：{exc}"
+    return dest, ""
+
+
+def file_matches(path: Path, *, size: int, sha256: str) -> bool:
+    """本机已经有一份、而且大小与哈希都对（下过一次没装，这次不用再下）。"""
+    try:
+        path = Path(path)
+        if not path.is_file() or (size and path.stat().st_size != int(size)):
+            return False
+        hasher = hashlib.sha256()
+        with open(str(path), "rb") as fh:
+            for chunk in iter(lambda: fh.read(_CHUNK), b""):
+                hasher.update(chunk)
+        return hasher.hexdigest() == str(sha256 or "").strip().lower()
+    except OSError:
+        return False

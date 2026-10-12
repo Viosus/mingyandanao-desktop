@@ -74,6 +74,8 @@ _build_info.write_text(_json.dumps({
     "built_at": _datetime.now().isoformat(timespec="seconds"),
     "git_head": _head,
     "clean": _clean,
+    # 2026-10-11 应用内自动更新：客户端按它取自己那一种包的清单（bll/update/variant.py）；发版脚本核它与要发的变体一致
+    "variant": "win10",
 }, ensure_ascii=False, indent=2), encoding="utf-8")
 
 # ---------------------------------------------------------------- 安装包瘦身（2026-10-04）

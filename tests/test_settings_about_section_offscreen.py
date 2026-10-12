@@ -37,8 +37,8 @@ _app = QApplication.instance() or QApplication([])
 #: 原先「数据口径」那一框里的几句（2026-09-28 铁律 12 删了），这里锁它们不再摆出来
 _POLICY_BITS = ("2026-08-26", "拍板授权", "dashscope", "DeepSeek", "不入库", "不进安装包",
                 "人工逐项核对", "不含单价")
-#: 关于那一组照样摆着的事实
-_FACT_BITS = ("版本", "ODA", "数据库", "使用手册")
+#: 关于那一组照样摆着的事实（「最新版本」2026-10-11 自动更新加的一行数据）
+_FACT_BITS = ("版本", "最新版本", "ODA", "数据库", "使用手册")
 
 
 def _texts(root) -> str:
@@ -116,6 +116,20 @@ def test_about_section_has_nothing_to_adjust() -> None:
     page = SettingsActivity()
     page.apply_params({"focus": "about"})
     panel = page._about                                          # noqa: SLF001
+    for cls in (QPushButton, QLineEdit, QComboBox):
+        assert not panel.findChildren(cls), f"「关于」一组里出现了 {cls.__name__}"
+
+
+def test_about_section_lists_the_latest_version_as_a_plain_row() -> None:
+    """「最新版本」（2026-10-11 自动更新）只是一行数据：没查过写「未检查」，没有按钮——查在头像菜单「检查更新」。"""
+    from activity.settings_activity import SettingsActivity
+
+    page = SettingsActivity()
+    page.apply_params({"focus": "about"})
+    panel = page._about                                          # noqa: SLF001
+    labels = [w.text() for w in panel.findChildren(QLabel)]
+    assert "最新版本" in labels
+    assert "未检查" in labels, "测试里 ui.yaml 退回模板、从没查过"
     for cls in (QPushButton, QLineEdit, QComboBox):
         assert not panel.findChildren(cls), f"「关于」一组里出现了 {cls.__name__}"
 

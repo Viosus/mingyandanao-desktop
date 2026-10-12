@@ -135,6 +135,11 @@ def pytest_configure(config):
     from bll.onboarding import seen as _seen
 
     _seen.AUTO = False
+    # 应用内自动更新（2026-10-11）：测试全程不起检查定时器、不去下载服务器（没注 MockTransport 的请求一律拒）
+    from bll.update import client as _upd_client, service as _upd_service
+
+    _upd_service.AUTO = False
+    _upd_client.block_network("测试不联网，这里不去看有没有新版本。")
     # 后台使用画像（2026-10-08）：测试全程不起定时器、不问模型（要测的用例直接调 `profile.run` 并传假模型配置）
     from bll.knowledge import profile as _profile
 
