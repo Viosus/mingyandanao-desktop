@@ -67,6 +67,7 @@ from ui.widgets.chat_bubbles import (
 )
 from ui.widgets.busy_spinner import BusySpinner
 from ui.widgets.chat_side_panel import PANEL_WIDTH, ChatSidePanel
+from ui.widgets.coach_mark import mark_anchor
 from ui.widgets.drag_feedback import PageDragFeedback
 from ui.widgets.line_icons import IconButton
 from ui.widgets.prompt_box import ChatInput, SendButton
@@ -608,6 +609,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         # 占位原先是「问订单、跑核对、查话术、记录事项…」，2026-09-28 铁律 12 删（占位里不举例）
         self._input = ChatInput()
         self._input.setObjectName("chatInput")
+        mark_anchor(self._input, "input")           # 新手引导的锚（config/prompt_tour.md `page:chat`）
         self._input.setFixedHeight(_INPUT_MIN_H)
         self._input.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self._input.textChanged.connect(self._autosize_input)
@@ -622,6 +624,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         # 用户拍板全部弃用；当场选的文件后续照旧走 offer_files → 卡片 → import_file（登记 + 上云），
         # 尾巴一个不少。悬停与读屏名都只是「文件」（2026-09-28 铁律 12）。
         self._file_btn = IconButton("plus", label="文件")
+        mark_anchor(self._file_btn, "file")         # 新手引导的锚
         self._file_btn.clicked.connect(self._pick_from_disk)
         action_row.addWidget(self._file_btn)
 

@@ -55,7 +55,8 @@ def test_a_photo_is_transcribed_and_its_text_takes_part(tmp_path, monkeypatch) -
     box = read_box([str(_png(tmp_path))], label="核对框 1")
     got = box.files[0]
     assert got.read and got.by_model and got.doc_kind == "text"
-    assert "视觉模型逐字抄出" in got.note and "人对着原件核" in got.note
+    assert "视觉模型逐字抄出" in got.note and "需人工核对" in got.note
+    assert "对着原件" not in got.note, "铁律 12：只标数据状态，不教人下一步"
     assert box.texts == ["合同号 20260814051-1\n项目：歇甲城"]
     assert got.text == box.texts[0]
     assert box.has_content()

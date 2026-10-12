@@ -39,6 +39,7 @@ ERPF 一直**只会读不会出**（读在 `bll/parsers/piece_table.py`，两种
 - 表体与「加工要求」栏的公共口径在 `bll/exports_piece_sheet.py`（写）；
   那一栏 = 项目名称 + 加工要求原文 + 下单信息表里答了的项。
 - 生成后登记为交付物（doc_kind='export'，挂 order_id），与另外两种版式同一条路。
+- 2026-10-11 铁律 12：缺项那几句只说哪一格空着、为什么（「请手工打勾」「请手工填」这类半句删了）。
 """
 
 from __future__ import annotations
@@ -124,9 +125,9 @@ def build_values(data: dict, values: dict, requirements: str) -> tuple[dict[str,
         pickup_ship = pickup_self = " "
         if mode:
             missing.append(f"提货方式写的是「{mode}」，不是「" + "」「".join(_DELIVERY_MODES)
-                           + "」中的一种，没替你打勾，请手工在「代办运输 / 自提」上打一个")
+                           + "」中的一种，没替你打勾，「代办运输 / 自提」两个框都空着")
         else:
-            missing.append("提货方式（「代办运输 / 自提」两个框都空着，请手工打勾）")
+            missing.append("提货方式（「代办运输 / 自提」两个框都空着）")
 
     out = {
         "contract_no": v.get("contract_no") or sheet.text_of(data.get("contract_no")),
@@ -332,11 +333,11 @@ def render_contract_sheet(data: dict, values: dict, *,
         if deposit is None:
             missing.append("预付定金（合同上那一格空着）")
         elif not sheet.write_after_label(ws, pay_row, "预付定金", deposit):
-            missing.append("预付定金（模板上找不到写数的格子，请手工填）")
+            missing.append("预付定金（模板上找不到写数的格子）")
         if balance is None:
             missing.append("提(送)货前应结算货款（合计或定金缺一个，算不出来）")
         elif not sheet.write_after_label(ws, pay_row, "应结算货款", balance):
-            missing.append("提(送)货前应结算货款（模板上找不到写数的格子，请手工填）")
+            missing.append("提(送)货前应结算货款（模板上找不到写数的格子）")
 
     blank = sheet.fill_placeholders(ws, filled)
     labels = {

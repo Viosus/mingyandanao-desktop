@@ -422,6 +422,9 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     # 2026-10-09 规则中心：确认 / 驳回 / 二选一 / 体检 / 合并稿 / 程序执行的规则那几句都上屏
     # （`bll/knowledge/conflicts.py` 随旧的查冲突删了，同一笔出了名单）
     "bll/rules/store.py", "bll/rules/audit.py", "bll/rules/merge.py", "bll/rules/program.py",
+    # 2026-10-11 B1：转完 / 出完单据之后那几句说明只说结果（落地前逐格核对的 flags、出合同的缺项、
+    # 产物「说明」页上的话）——新人不看那一大段，教人下一步的半句全删了
+    "bll/formats/form_check.py", "bll/formats/any_export.py", "bll/exports_contract_xls.py",
 )
 
 

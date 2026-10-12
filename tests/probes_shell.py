@@ -313,3 +313,22 @@ def border_on(chrome) -> bool:
         return chrome._border_widget.property(BORDER_PROP) == "on"
     except RuntimeError:
         return False
+
+
+# ------------------------------------------------------------ 新手引导（activity/tour_controller.py）
+
+def tour_state(win) -> dict:
+    """引导此刻在跑什么：kind（app / page / None）、key、index（第几步，0 起）、mark（气泡建了没）、visible（露着没）。"""
+    ctl = win._tour_ctl
+    mark = ctl._mark
+    try:
+        visible = bool(mark is not None and not mark.isHidden())
+    except RuntimeError:
+        visible = False
+    return {"kind": ctl._kind, "key": ctl._key, "index": ctl._i, "mark": mark is not None, "visible": visible}
+
+
+def coach_mark(win):
+    """引导的气泡（`CoachMark`），还没建过给 None。"""
+    return win._tour_ctl._mark
+

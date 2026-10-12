@@ -246,6 +246,10 @@ def test_a_selftest_run_leaves_the_data_disk_untouched(tmp_path) -> None:
     repo_cfg.mkdir()
     for p in (ROOT / "config").glob("*.example.yaml"):
         shutil.copy2(p, repo_cfg / p.name)
+    # 装机配置里随包的提示词也在（spec / iss 按 `config/prompt_*.md` 通配打包）：自检的新手引导那一关
+    # （`selftest_tour_pass`）要读 `prompt_tour.md`，缺了就按契约抛——那正是它要逮的打包漏项，不是这条用例要测的
+    for p in (ROOT / "config").glob("prompt_*.md"):
+        shutil.copy2(p, repo_cfg / p.name)
     (repo_cfg / "app.yaml").write_text(f'data_root: "{disk.as_posix()}"\n', encoding="utf-8")
     before = _snapshot(disk)
 

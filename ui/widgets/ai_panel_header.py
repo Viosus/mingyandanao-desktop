@@ -27,6 +27,7 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 from bll.version import AI_NAME
 from bll.widgets.theme import T
 from ui.styles.loader import wire_button_cursors
+from ui.widgets.coach_mark import mark_anchor
 from ui.widgets.line_icons import IconButton, paint_icon, token_color
 from ui.widgets.tips import name_tip
 
@@ -95,6 +96,7 @@ class AiPanelHeader(QWidget):
 
         self._history_btn = IconButton("history", label="对话历史")
         self._history_btn.setObjectName("aiHeadBtn")
+        mark_anchor(self._history_btn, "history")   # 新手引导的锚（config/prompt_tour.md `page:chat`）
         self._history_btn.clicked.connect(self.history_requested)
         row.addWidget(self._history_btn)
         wire_button_cursors(self)

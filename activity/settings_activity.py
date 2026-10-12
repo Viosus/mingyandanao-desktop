@@ -201,6 +201,10 @@ class SettingsActivity(PageActivity):
         from ui.widgets.nav_rail import NavRail
 
         self._nav = NavRail(list(_SECTIONS) + list(_INFO_SECTIONS), min_width=120)
+        # 新手引导的锚（2026-10-11）：进设置页那两步指着这条二级导航
+        from ui.widgets.coach_mark import mark_anchor
+
+        mark_anchor(self._nav, "nav")
         self._nav.selected.connect(self.show_section)
         self._nav_buttons = self._nav.buttons
         body.addWidget(self._nav)
@@ -378,6 +382,13 @@ class SettingsActivity(PageActivity):
         grid.addWidget(self._eye_corner_box, 4, 1)
         # 原先这里有一段说明（即时生效、配色、眼睛怎么拖）——2026-09-28 铁律 12 删了
 
+        # 新手引导（2026-10-11）：看过的人气泡不再冒，想再看从这里重来——清掉这个账号的看过记录、
+        # 从认门那一圈起（壳层的 `restart_tour`；设置页单独建着、没注入时这颗键什么都不做）
+        self._tour_btn = QPushButton("重新看一遍")
+        self._tour_btn.clicked.connect(self._on_restart_tour)
+        grid.addWidget(_label("新手引导"), 5, 0)
+        grid.addWidget(self._tour_btn, 5, 1)
+
         # 滚轮误改（W12）：滚轮不抢焦点，没点过的下拉滚轮滚过去也不换格（见 `_WheelOnlyWhenFocused`）
         for box in (self._theme_box, self._scale_box, self._font_box,
                     self._eye_box, self._eye_corner_box):
@@ -493,6 +504,11 @@ class SettingsActivity(PageActivity):
         if refresh is not None:
             refresh()
         self._hint.setText("外观已更新。")
+
+    def _on_restart_tour(self) -> None:
+        fn = self._shell("restart_tour")
+        if callable(fn):
+            fn()
 
     def _shell(self, name: str):
         """壳层的回调（`shell_hooks`，壳层建好页面后注入）；没注入时退回 `self.window()` 上的同名方法。

@@ -97,6 +97,7 @@ from bll.widgets.theme import T
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
 from ui.widgets.busy_spinner import BusyHintRow
 from ui.widgets.check_drop_box import CheckDropBox, _same_path as _same_box_path
+from ui.widgets.coach_mark import mark_anchor
 from ui.widgets.line_icons import IconButton
 from ui.widgets.hint_bar import HintBar
 from ui.widgets.table_menu import install_row_menu
@@ -350,6 +351,15 @@ def _file_size(conn, row: dict) -> int:
 
 
 class CheckActivity(PageActivity):
+    """核对页。
+
+    **闲着进本页不摆库里最近一次核对的旧报告**（2026-10-11 用户：新人闲着看见全库最近一次的旧报告，
+    会以为是自己弄出来的）。原先 `on_enter()` 走基类那条「先 `refresh()`」的路，一进页就把 `check_runs`
+    里最新那一行（可能是别人、别的单、几天前跑的）摆满整页。现在不带参数进页只清成空白（按框核对的结果
+    正摆着时不动它）；带参数进页（AI 的 `show_check_errors`、资源页「放进核对框」）照旧先 `refresh()`
+    再 `apply_params`；`refresh()` 本身没改——「···」里「刷新库里的核对结果」、导入后重跑还靠它。
+    """
+
     page_key = "check"
     page_title = "核对"          # 2026-09-24 改版：与侧栏一致（原「信息核对」）
 
@@ -425,6 +435,7 @@ class CheckActivity(PageActivity):
         head.addWidget(self._more_btn)
         # 右上角「增加核对框」（2026-09-11 用户）：三份四份一起对时两两都比
         self._add_box_btn = QPushButton("增加核对框")
+        mark_anchor(self._add_box_btn, "add")       # 新手引导的锚（config/prompt_tour.md `page:check`）
         set_btn_role(self._add_box_btn, "primary")
         self._add_box_btn.clicked.connect(lambda: self.add_box())
         head.addWidget(self._add_box_btn)
@@ -555,6 +566,8 @@ class CheckActivity(PageActivity):
         # 2026-09-28 铁律 12：选中一行**什么都不做**——原先会在提示条后面接一句
         # 「双击这一行，我把……打开」（`_on_row_selected` / `_locate_hint`），那是用法说明，删了。
         self._table = QTableWidget(0, len(_COLUMNS))
+        # 新手引导「结果在下面」指的是这张报告表（右上角那行 `_summary` 闲着时是空的，指不着）
+        mark_anchor(self._table, "summary")
         self._table.setHorizontalHeaderLabels(_COLUMNS)
         self._table.verticalHeader().setVisible(False)
         self._table.setAlternatingRowColors(True)
@@ -619,6 +632,9 @@ class CheckActivity(PageActivity):
         """加一个核对框。返回新框（测试与 AI 都可能要拿它）。"""
         box = CheckDropBox(f"核对框 {len(self._boxes) + 1}", self)
         box.set_role(box_role_text(len(self._boxes) + 1))
+        # 新手引导只指头两个框（`box1` / `box2`）；后加的不打锚
+        if len(self._boxes) < 2:
+            mark_anchor(box, f"box{len(self._boxes) + 1}")
         box.changed.connect(self._schedule_check)
         box.clicked.connect(lambda b=box: self.show_box_menu(b))
         # 资源页文件列表拖来的库里的文件（2026-10-07）：按编号取回再放进这个框，同「从这一单的文件里选」
@@ -876,6 +892,22 @@ class CheckActivity(PageActivity):
         # AI 那块同理：框空了还挂着上一次 AI 的话，看着就像它刚看过这一次（2026-09-17）
         self._clear_ai_output()
 
+    def _show_nothing(self) -> None:
+        """清成空白：报告状态、提示条、右上角那一句、表格。库里没有核对记录时（`refresh`）与闲着进本页时
+        （`on_enter`，2026-10-11）同一份。
+
+        空着就空着（铁律 12）：原先弹一条「还没有核对记录。放下就自动核对……也可以先到资源页……」
+        外加「去资源页导入」那颗指路键，2026-09-28 删了。报告状态也要跟着空，否则这一页会拿
+        上一次按框核对的规则名单出一份报告（见 `_clear_report_state`）。
+        """
+        self._clear_report_state()
+        self._hint.setText("")
+        self._summary.setText("")
+        data_tip(self._summary, "")
+        self._table.setRowCount(0)
+        self._rows = []
+        self._severities = []
+
     def _say_run_result(self, text: str) -> None:
         """这一次核对的结果那句话写上提示条。
 
@@ -1019,7 +1051,8 @@ class CheckActivity(PageActivity):
         self._on_box_checked(boxes, result.report, "")
         self._report_heading = "核对报告 · AI 核对"
         ai_lines = result.describe_lines()
-        self._report_scope = describe_boxes(boxes) + "。" + ai_lines[0]
+        # `describe_boxes` 自己以「。」收尾，中间不再补一个（原先印成「。。」，2026-10-11 修）
+        self._report_scope = describe_boxes(boxes) + ai_lines[0]
         self._show_ai_output(ai_lines)
         filled = [b for b in boxes if b.files]
         self._summary.setText(f"AI 核对 · {len(filled)} 个框")
@@ -1481,6 +1514,15 @@ class CheckActivity(PageActivity):
         self._hint.setText(said)
         self.notify_stage_changed()
 
+    def on_enter(self, params: dict | None = None) -> str:
+        """进本页（2026-10-11，见类文档串）：带参数照基类（`refresh()` 再 `apply_params`）；
+        不带参数不读库、不摆旧报告——按框核对的结果正摆着就留着，否则清成空白。"""
+        if params:
+            return super().on_enter(params)
+        if not self._showing_boxes:
+            self._show_nothing()
+        return ""
+
     def on_leave(self) -> None:
         """离开本页：还在后台取的出处文件取回来不再打开（`file_fetch.supersede`，2026-10-04 复核）。
 
@@ -1511,17 +1553,8 @@ class CheckActivity(PageActivity):
                 " inputs_json FROM check_runs ORDER BY id DESC LIMIT 1"
             ).fetchone()
             if run is None:
-                # 库里一次核对记录都没有：**报告状态也要跟着空**，否则这一页会拿
-                # 上一次按框核对的规则名单出一份报告（见 `_clear_report_state`）。
-                self._clear_report_state()
-                # 空着就空着（铁律 12）：原先弹一条「还没有核对记录。放下就自动核对……
-                # 也可以先到资源页……」外加「去资源页导入」那颗指路键，2026-09-28 删了
-                self._hint.setText("")
-                self._summary.setText("")
-                data_tip(self._summary, "")
-                self._table.setRowCount(0)
-                self._rows = []
-                self._severities = []
+                # 库里一次核对记录都没有：清成空白（`_show_nothing`，与闲着进本页同一份）
+                self._show_nothing()
                 return
             wanted = 1 if self._show_dismissed else 0
             findings = conn.execute(
@@ -1549,6 +1582,8 @@ class CheckActivity(PageActivity):
         # ALTER 权限，给 check_runs 加列会让所有客户端连不上库）。报告第一节因此
         # 只会说「跑完没报问题」——这是如实的，不许反推成「都对」。
         self._report_tallies = []
+        # 报告那一行自己接「比的是：」，这里不带「这一次用的是：」（2026-10-11 之前两边都带，
+        # 印出来是「比的是：这一次用的是：…」）
         self._report_scope = self._describe_run_inputs(run) or ""
         self._report_heading = f"核对报告 · 按库里这一单核对 · {run['started_at']}"
         self._summary.setText(
@@ -1556,7 +1591,7 @@ class CheckActivity(PageActivity):
         # tooltip 两段：查了什么规则（第 9 条那层）+ 拿什么单据跑的（输入清单）。
         # **追加不替换**——规则名那半是先交付的功能。两段都是数据（铁律 12 的数据一类）。
         tip = f"这一次查了：{names}{more}" if names else ""
-        tip_inputs = self._describe_run_inputs(run)
+        tip_inputs = self._describe_run_inputs(run, prefix=True)
         if tip_inputs:
             tip = f"{tip}{chr(10)}{tip_inputs}" if tip else tip_inputs
         data_tip(self._summary, tip)
@@ -1848,8 +1883,12 @@ class CheckActivity(PageActivity):
         return "" if ok else f"　{note}"
 
     @staticmethod
-    def _describe_run_inputs(run) -> str:
-        """把这次核对的输入清单翻成中文（「没查出问题」很可能只是没喂进去）。"""
+    def _describe_run_inputs(run, *, prefix: bool = False) -> str:
+        """把这次核对的输入清单翻成中文（「没查出问题」很可能只是没喂进去）。
+
+        `prefix=True` 在清单前面接「这一次用的是：」（右上角那一句的悬停）；报告的 `scope` 不接——
+        `report_text` 那一行自己写「比的是：」，两个都接就是「比的是：这一次用的是：…」（2026-10-11 修）。
+        没留下清单的那一句两边一样。"""
         from bll.check.from_db import describe_inputs
 
         try:
@@ -1858,7 +1897,8 @@ class CheckActivity(PageActivity):
             return ""
         if not isinstance(inputs, dict) or not inputs:
             return "这条记录没有留下输入清单（v0.3 之前跑的）。"
-        return f"这一次用的是：{describe_inputs(inputs)}"
+        text = describe_inputs(inputs)
+        return f"这一次用的是：{text}" if prefix else text
 
     def _toggle_dismissed(self) -> None:
         """「···」里「看已忽略的发现」那条勾上 / 取消（勾的状态每次重建菜单时从这里读）。"""

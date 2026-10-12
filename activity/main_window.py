@@ -654,6 +654,10 @@ class MainWindow(QMainWindow):
         self._eye = self._eye_ctl.eye
         self._bubbles = self._eye_ctl.bubbles
         self._dock = self._eye_ctl.dock
+        # 新手引导（2026-10-11）：什么时候冒、指着谁全在 TourController，这里只留一行转调
+        from activity.tour_controller import TourController
+
+        self._tour_ctl = TourController(self)
         # 必须在眼睛建好之后挂（见上面对话页那一段）
         self._chat.navigate_handler = self._eye_ctl.navigate_for_ai
         # 对话页的忙闲告诉眼睛：注入，不让对话页 `self.window()` 去找——它被小窗借走时 window() 是小窗
@@ -665,7 +669,8 @@ class MainWindow(QMainWindow):
             # 改字号 / 登录之后要通知的那几处也一样注入（P7 复核：设置页拎到单独窗口里时 window() 找不到它们）
             settings.shell_hooks = {"refresh_theme": self.refresh_theme,
                                     "refresh_identity": self.refresh_identity,
-                                    "refresh_footer_stats": self.refresh_footer_stats}
+                                    "refresh_footer_stats": self.refresh_footer_stats,
+                                    "restart_tour": self._tour_ctl.restart}
 
         self._load_eye_position()
         self._load_sidebar_timing()
@@ -840,6 +845,7 @@ class MainWindow(QMainWindow):
             self._apply_cells(work=total - half, chat=half)
         if focus:
             self._focus_chat()
+        self._tour_ctl.on_page_shown("chat")
         return f"已在右边打开{AI_NAME}"
 
     def hide_ai_panel(self) -> None:
@@ -990,6 +996,7 @@ class MainWindow(QMainWindow):
 
         if key == "chat":
             self.show_chat_page(focus=True)
+            self._tour_ctl.on_page_shown("chat")
             if params:
                 said = self._chat.on_enter(params)
                 if isinstance(said, str) and said:
@@ -1064,6 +1071,8 @@ class MainWindow(QMainWindow):
             return f"{AI_NAME} 不单独开窗"
         # 正被小浮层借着的那几件先还回去，否则搬到新窗口里的是一页缺了几块的东西
         self._return_dock_for(key)
+        # 新手引导的气泡指着的控件要搬家了：收起来、不记看过（2026-10-11）
+        self._tour_ctl.interrupt()
         win = self._windows.get(key)
         if win is not None:
             self._raise_window(win)
@@ -1279,11 +1288,16 @@ class MainWindow(QMainWindow):
             self._open_tabs.append(key)
         self._sync_chrome_state()
 
+        said = None
         if enter and hasattr(page, "on_enter"):
             # 参数只由 on_enter 消化一次；这里绝不再调 apply_params
             # （2026-08-28：两处各调一次，有副作用的动作会执行两遍）
-            return page.on_enter(params)
-        return None
+            said = page.on_enter(params)
+        # 这一页摆到人眼前了：第一次进来的人在 300 毫秒后看到这一页的引导（2026-10-11；AUTO 关着什么都不做）
+        tour = getattr(self, "_tour_ctl", None)
+        if tour is not None:
+            tour.on_page_shown(key)
+        return said
 
     def _page_handles_back(self) -> bool:
         """工作区里这一页此刻会不会自己接「返回」（`PageActivity.can_handle_back`）。
@@ -1758,6 +1772,9 @@ class MainWindow(QMainWindow):
         ctl = getattr(self, "_eye_ctl", None)
         if ctl is not None:
             ctl.on_main_window_state_changed()
+        tour = getattr(self, "_tour_ctl", None)
+        if tour is not None:
+            tour.on_window_state_changed()
 
     def changeEvent(self, event) -> None:  # noqa: N802
         super().changeEvent(event)
@@ -1770,6 +1787,9 @@ class MainWindow(QMainWindow):
             ctl = getattr(self, "_eye_ctl", None)
             if ctl is not None:
                 ctl.on_main_window_state_changed()
+            tour = getattr(self, "_tour_ctl", None)
+            if tour is not None:
+                tour.on_window_state_changed()
 
     def nativeEvent(self, event_type, message):  # noqa: N802 - Qt 的名字
         """Windows 的原生消息交给窗框（`WM_NCCALCSIZE` / `WM_NCHITTEST` 这几条它替 Windows 答）。
@@ -2035,6 +2055,10 @@ class MainWindow(QMainWindow):
             self._sidebar.refresh_identity()
         except Exception:  # noqa: BLE001 - 头像块刷不出来不该拦住主流程
             pass
+        # 新手引导的看过记录按账号记（2026-10-11）：没登录时看过的算到刚登录的账号头上
+        tour = getattr(self, "_tour_ctl", None)
+        if tour is not None:
+            tour.on_identity_changed()
         # 客户 / 会话记录两页的数据是按账号取的（2026-09-25 P8a）：换了人、登出了，
         # 手上那份是上一个人的，要清掉重取。有这个方法的页才调；一页出错不拦别的页
         for page in list(self._pages.values()):
@@ -2179,6 +2203,7 @@ class MainWindow(QMainWindow):
             notes.append("CAD 转换器测试还在跑；退出会等它跑完再关，窗口先收起来。")
         return notes
 
+
     def _clear_progress_if_idle(self) -> None:
         """底栏那枚进度圈只有一枚、几条上传共用：一条跑完时别的还在跑就不清（它下一次报进度会接着画）。
 
@@ -2235,6 +2260,10 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
 
+        # 新手引导的气泡收起、删掉（2026-10-11）：它是跟着主窗口的小窗，不收主窗口没了它还在
+        tour = getattr(self, "_tour_ctl", None)
+        if tour is not None:
+            tour.dispose()
         # 「正在退出」开关（C32）：从这一刻起不再起新的明言大脑任务——下面等到全停之后，排队的 done
         # 还会在 closeEvent 返回后送到页面，页面照常收尾又起一个，进程退出时它还在跑就是 qFatal。
         # **只在事件循环转着的时候打开**：那才是「关完窗还会接着派发排队信号、然后退出进程」的情形；

@@ -353,6 +353,20 @@ def selftest_split_pass(window) -> int:
     return steps
 
 
+def selftest_tour_pass(window) -> int:
+    """新手引导的气泡在壳层上真摆一遍（2026-10-11）：认门第一步指着侧栏「首页」、资源页第一步指着「导入资料」，
+    「下一步」「知道了」真点、Esc 真按，走完气泡要收起、一个字都不记（自检关着 `seen.AUTO`，气泡平时根本不建，
+    这一关就是它在 PySide2 上唯一会被建出来的地方）。返回走了几步。
+
+    自检与 Win7 排查（`tools/win7_click_sweep.py`）共用这一份，同 `selftest_caption_pass` 那条。
+    任何一步不对都抛——让自检失败，别拿一个气泡点不动的包去发版。
+    """
+    ctl = getattr(window, "_tour_ctl", None)
+    if ctl is None:
+        raise RuntimeError("自检找不到新手引导（_tour_ctl）——接口改名了？")
+    return ctl.rehearse()
+
+
 def _isolate_db_for_selftest() -> str:
     """自检与截图**绝不许碰生产库**：把缺省库指到临时目录并强制 engine=sqlite。返回那个目录。
 
@@ -376,6 +390,11 @@ def _isolate_db_for_selftest() -> str:
     sandbox = _Path(tempfile.mkdtemp(prefix="erpf-selftest-"))
     _db.default_db_path = lambda: sandbox / "erpf.db"
     _db.load_db_config = lambda: {"engine": "sqlite"}
+    # 新手引导不冒（2026-10-11）：自检 / 截图读的 ui.yaml 退回模板、没有看过记录，不关的话每一页都会冒泡；
+    # 气泡控件也跟着不建（`selftest_tour_pass` 自己 `rehearse()` 一遍）
+    from bll.onboarding import seen as _seen
+
+    _seen.AUTO = False
 
     # **用户的界面配置也隔离**（2026-09-25 事故：只隔离了库，自检 / --shots / 探针脚本里切视图、存眼睛位置
     # 都直接写进了数据盘上真的 ui.yaml——P6 时真配置里凭空多了 `cards.view: rows`，P7 复核时一个探针把它
@@ -484,6 +503,16 @@ def main() -> None:
             migrate_ui_config()
         except Exception:  # noqa: BLE001 - 迁不动就按老样子起，不拦启动
             pass
+        # 老机器升级那一次把老用户标成「新手引导全看过」、新机器写一段空的（2026-10-11，`bll/onboarding/seen.py`）。
+        # 同上，只在真正启动这条路上；它自己永不抛，回的那一句只进 stderr
+        try:
+            from bll.onboarding.seen import mark_existing_machine
+
+            said = mark_existing_machine()
+            if said:
+                print(f"[onboarding] {said}", file=sys.stderr, flush=True)
+        except Exception:  # noqa: BLE001 - 标不上只是老用户多看一遍引导，不拦启动
+            pass
 
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
@@ -518,10 +547,13 @@ def main() -> None:
         n_caption = selftest_caption_pass(window)
         # 工作区左右分屏 / 开到单独的窗口 / 收回半边 / 打开 AI 栏自动取消分屏（2026-09-28 第三轮第 1 条）
         n_split = selftest_split_pass(window)
+        # 新手引导的气泡真摆一遍、两颗键真点一遍（2026-10-11；AUTO 关着，什么都不记）
+        n_tour = selftest_tour_pass(window)
         # 这一行保持**纯 ASCII**：它会被 tests/test_smoke.py 和 CI 当子进程输出读，
         # 掺中文就得看控制台代码页脸色（2026-09-09 加「弹出菜单」时把冒烟测试撑爆过）
         print("selftest ok:", ", ".join(window._pages),  # noqa: SLF001
-              f"| menus ok: {n_menus}", f"| caption ok: {n_caption}", f"| split ok: {n_split}")
+              f"| menus ok: {n_menus}", f"| caption ok: {n_caption}", f"| split ok: {n_split}",
+              f"| tour ok: {n_tour}")
         QTimer.singleShot(0, app.quit)
         app.exec()
         return
@@ -539,6 +571,8 @@ def main() -> None:
         # 把同样三条 COUNT 再跑一遍——窗口一出来就僵 2.3 秒）
         # 不标首页文件夹为脏：它刚列过，库里没变（标了的话第一次回首页又在界面线程上重列一遍）
         window._request_stage_refresh(mark_dirty=False)  # noqa: SLF001
+        # 第一次用的人：首页摆出来之后再认一圈门（2026-10-11 新手引导；看过的人这一句什么都不做）
+        QTimer.singleShot(400, window._tour_ctl.start_if_first_run)  # noqa: SLF001
 
     QTimer.singleShot(0, _first_enter)
     # 没上云的文件本体补传（2026-09-12）：只在真正启动这条路上发起。自检与截图都在上面

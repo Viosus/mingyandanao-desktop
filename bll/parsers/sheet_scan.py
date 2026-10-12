@@ -25,6 +25,7 @@
   写的什么就是什么，再让人逐行点一遍勾是把人当校验器用。有问题的行照旧不勾、要人处理。
 - 多张工作表按顺序并成一张（冠鲁料单是「1-玻璃单」「4-南立面玻璃」两张），
   合计行只在**每张有明细的表都写了合计**时才合成一行（缺一张就不合成，免得对账对着半个数）。
+- 2026-10-11 铁律 12：没读出逐片明细那一句只说事实（原先教人表头怎么摆、还说「转不了」，而通用转换照样走得通）。
 """
 
 from __future__ import annotations
@@ -82,10 +83,8 @@ def read_sheet_table(path: str | Path) -> ScanTable:
     sheets = [s for s in ml.sheets if s.lines]
     if not sheets:
         why = "；".join(ml.warnings) if ml.warnings else ""
-        table.note = ("这份 Excel 里没读出逐片明细（表头里要有「编号 / 高度 / 宽度」这类列，"
-                      "或者是客户料单的「玻璃编号 / 宽 / 高」）。"
-                      + (f"解析时的提示：{why}。" if why else "")
-                      + "价表式的大合同没有逐片明细，转不了。")
+        # 2026-10-11 铁律 12：只说没读出，不教表头怎么摆；「转不了」也删了——通用转换照样走得通
+        table.note = "这份 Excel 里没读出逐片明细。" + (f"解析时的提示：{why}。" if why else "")
         return table
 
     index = 0

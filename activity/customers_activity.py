@@ -160,6 +160,7 @@ from ui.widgets.brain.plain_text import plain_tooltip
 from ui.widgets.brain.recap_view import RecapView
 from ui.widgets.brain.state_panel import StatePanel
 from ui.widgets.card_grid import CardGridView
+from ui.widgets.coach_mark import mark_anchor
 from ui.widgets.line_icons import IconButton, bind_icon
 from ui.widgets.table_menu import install_card_menu
 from ui.widgets.tips import bare_placeholder, data_tip
@@ -640,6 +641,7 @@ class CustomersActivity(PageActivity):
         self._refresh_btn.clicked.connect(self.refresh)
         head.addWidget(self._refresh_btn)
         self._sync_btn = IconButton("sync", label=SYNC_LABEL)
+        mark_anchor(self._sync_btn, "sync")         # 新手引导的锚（config/prompt_tour.md `page:customers`）
         self._sync_btn.clicked.connect(lambda _c=False: self.sync_both())
         head.addWidget(self._sync_btn)
         self._new_btn = QPushButton(NEW_TEXT)
@@ -655,6 +657,7 @@ class CustomersActivity(PageActivity):
 
         self._grid = CardGridView(kind="folder")
         self._grid.setObjectName("customerGrid")
+        mark_anchor(self._grid, "grid")             # 新手引导的锚
         self._grid.open_requested.connect(self._on_card_open)
         # 右键、「···」、菜单键、Shift+F10 弹的是同一份菜单（table_menu 统一组织，同资源页）。
         # kind 借 "order"：这份菜单里「打开所属文件」那一族按本机库找文件，客户没有「所属文件」，

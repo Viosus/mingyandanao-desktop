@@ -130,6 +130,11 @@ def pytest_configure(config):
     facts_store.cache_dir = lambda: sandbox / "inbox_cache"
     inbox_board.AUTO = False
     inbox_board.SYNC = True
+    # 新手引导（2026-10-11）：测试里 ui.yaml 恒退回模板、没有看过记录，不关每条建主窗口的用例都会冒泡；
+    # `test_no_hints_ui` 的运行时扫描连藏着的标签都查。关着时气泡控件根本不建；要测它的用例自己打开
+    from bll.onboarding import seen as _seen
+
+    _seen.AUTO = False
     # 后台使用画像（2026-10-08）：测试全程不起定时器、不问模型（要测的用例直接调 `profile.run` 并传假模型配置）
     from bll.knowledge import profile as _profile
 

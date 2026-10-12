@@ -38,6 +38,7 @@ def main() -> int:
         selftest_caption_pass,
         selftest_menu_targets,
         selftest_split_pass,
+        selftest_tour_pass,
     )
 
     print("库已隔离到临时目录：", _isolate_db_for_selftest())
@@ -162,8 +163,17 @@ def main() -> int:
     except Exception:                                 # noqa: BLE001
         failures.append(("工作区左右分屏", traceback.format_exc()))
 
+    # ---- 新手引导的气泡（2026-10-11）：真建、两颗键真点、Esc 真按，什么都不记——与 main.py 自检同一份
+    # （selftest_tour_pass）。它平时在 PySide2 上根本不会被建出来（自检关着 seen.AUTO），只有这一关碰得到 ----
+    n_tour = 0
+    try:
+        n_tour = selftest_tour_pass(window)
+        checked += n_tour
+    except Exception:                                 # noqa: BLE001
+        failures.append(("新手引导的气泡", traceback.format_exc()))
+
     print(f"\n点了 {checked} 处（每张表的右键 + {n_grids} 张卡片网格的右键 + {len(targets)} 个弹出菜单"
-          f" + 标题栏窗口键 {n_caption} 下 + 分屏 {n_split} 步）。")
+          f" + 标题栏窗口键 {n_caption} 下 + 分屏 {n_split} 步 + 新手引导 {n_tour} 步）。")
     if failures:
         print(f"\n!! {len(failures)} 处点不动：")
         for what, why in failures:

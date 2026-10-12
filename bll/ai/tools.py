@@ -13,6 +13,10 @@ handler 签名有两种（按 ToolSpec.needs_ctx 区分）：
 - needs_ctx=True 时三参：fn(conn, args, ctx: ToolContext) -> str——需要知道
   「这是哪个会话的哪一轮」的工具（skill 的 source_ref）用它。**不整体改签名**：
   有多处测试直接调 spec.handler(conn, args)，一刀切会全红。
+
+2026-10-11 新增只读工具 `app_guide`（常驻）：交回 `bll/onboarding/tour.py` 读的那一份新手引导文案
+（与界面气泡同一份 `config/prompt_tour.md`），用户问「X 在哪 / 怎么用」时模型照原话转述——它不碰库，
+是 `prompt_chat.md` 第七条「不许编界面上没有的功能」唯一的例外来源。
 """
 
 from __future__ import annotations
@@ -984,6 +988,17 @@ def _ui_only(conn: sqlite3.Connection, args: dict) -> str:  # noqa: ARG001
     return "这条是界面动作，要由界面在主线程执行，后台不能代劳。"
 
 
+def _app_guide(conn: sqlite3.Connection, args: dict) -> str:  # noqa: ARG001
+    """软件自带的新手引导文案（2026-10-11）：某一页在侧栏哪儿、里面几件东西怎么用。
+
+    读的是 `config/prompt_tour.md`——与界面第一次打开时冒的气泡同一份，所以「忘了就问明言AI」
+    答出来的和当初看到的一个字不差。不碰库、不碰界面；`page` 认不得时交回能答的页名，不猜。
+    """
+    from bll.onboarding.tour import guide_text
+
+    return guide_text(str(args.get("page") or ""))
+
+
 TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     ToolSpec("db_stats", "统计数据库里订单/合同/料单/任务单/文件的条数",
              _p({}), _db_stats, True),
@@ -992,6 +1007,14 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              "用户问「你能看到云数据库吗」「怎么查不到数据」「是不是没连上」，"
              "或者你查出来的条数明显不对（比如库里一单都没有）时，先用这个查清楚再回答。只读",
              _p({}), _db_status, True),
+    ToolSpec("app_guide",
+             "软件自带的新手引导文案：某一页在侧栏哪儿、里面几件东西怎么用。"
+             "用户问「X 在哪」「X 怎么用」「忘了怎么操作」时先调它，再照它的原话转述——"
+             "它交回的是人写的引导，不是你编的；它没写的按钮、步骤一个字不补。只读，不碰库",
+             _p({"page": {"type": "string",
+                          "description": "页 key 或侧栏上的名字：首页 / 资源 / 明言AI / 整理 / 核对 / "
+                                         "知识库 / 客户 / 会话记录 / 设置；不给就每页一行「在哪」"}}),
+             _app_guide, True),
     ToolSpec("query_task_sheets", "按关键词查生产任务单（合同号/客户/项目/产品/业务员），返回单头列表",
              _p({"keyword": {"type": "string", "description": "检索关键词，空=全部"},
                  "limit": {"type": "integer", "description": "最多返回条数，默认 20"}}),
@@ -1404,7 +1427,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
 CORE_TOOLS: tuple[str, ...] = (
     "db_stats", "db_status", "get_order", "order_files", "recent_files", "read_file",
     "get_contract", "query_task_sheets", "get_task_sheet", "search_material_lines",
-    "get_check_report", "search_reference", "open_page", "open_tools",
+    "get_check_report", "search_reference", "open_page", "app_guide", "open_tools",
 )
 
 #: key → (中文名, 能干什么（一句话，给模型挑组用）, 组里的工具)
@@ -1464,7 +1487,7 @@ def visible(name: str, groups) -> bool:
 
 
 def _open_tools_description() -> str:
-    lines = ["打开一组或几组工具。常驻的只有查库、查订单、查文件、读文件、查记录库与国标、开页面这几个；",
+    lines = ["打开一组或几组工具。常驻的只有查库、查订单、查文件、读文件、查记录库与国标、开页面、查软件用法这几个；",
              "下面这些组要先打开，下一步才看得到组里的工具与用法（可以一次打开几组）："]
     for key, (zh, what, _names) in TOOL_GROUPS.items():
         lines.append(f"{key}「{zh}」：{what}")

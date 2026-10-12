@@ -81,6 +81,7 @@ from bll.widgets.theme import T
 from ui.styles.loader import wire_button_cursors
 from ui.widgets.busy_spinner import BusySpinner
 from ui.widgets.card_grid import CardGridView
+from ui.widgets.coach_mark import mark_anchor
 from ui.widgets.drag_feedback import PageDragFeedback
 from ui.widgets.line_icons import IconButton
 from ui.widgets.prompt_box import PromptBox
@@ -197,6 +198,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
         outer.addStretch()
 
         self._prompt = PromptBox(max_lines=home_int("prompt_max_lines"))
+        mark_anchor(self._prompt, "prompt")        # 新手引导的锚（config/prompt_tour.md `page:home`）
         self._prompt.submitted.connect(self._on_submitted)
         self._prompt.expand_requested.connect(self._on_expand)
         col.addWidget(self._prompt)
@@ -325,6 +327,8 @@ class HomeActivity(PageDragFeedback, PageActivity):
         网格都要有右键菜单（`tests/test_table_menu.py::test_every_card_grid_has_a_row_menu`），
         接上之后换成资源页那一份（`feed.install_menu`）。"""
         grid = CardGridView(kind="folder")
+        # 新手引导的锚打在网格上（不打在栈上）；接上资源页那一份时换的是新网格，所以在这儿打，两张都有
+        mark_anchor(grid, "folders")
         # 首页的文件夹卡比资源页大一号：一行最多 `home.folder_max_columns`（缺省 4）张，不照
         # 两页共用的 `cards.max_columns`（6）摆。覆盖存在网格上，它重读配置时会合并进去
         grid.set_overrides(max_columns=home_int("folder_max_columns"))

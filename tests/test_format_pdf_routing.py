@@ -300,14 +300,15 @@ def test_a_tilted_page_gets_no_table_and_says_why(tmp_path) -> None:
     src = _s(TEXT_PDF)
     upright = read_content(_rotated_copy(src, tmp_path / "正立.pdf", 0))
     assert upright.grids, "正立那一路行为一个字不变：照划表"
-    assert any("以对齐好的那几张为准" in f for f in upright.flags)
+    # 2026-10-11 铁律 12：给人看的那句只说事实「整理按的是这几张」（「以…为准」那句留在交给模型的正文里）
+    assert any("按版面对齐，整理按的是这几张" in f for f in upright.flags)
 
     for deg, word in ((90, "横躺"), (270, "横躺"), (180, "倒过来")):
         c = read_content(_rotated_copy(src, tmp_path / f"转{deg}.pdf", deg))
         assert c.ok, c.note
         assert not c.grids, f"/Rotate={deg}：不正的页不许划表"
-        assert not any("以对齐好的那几张为准" in f for f in c.flags), \
-            f"/Rotate={deg}：一张表都没划，不许再说「以对齐好的那几张为准」"
+        assert not any("整理按的是这几张" in f for f in c.flags), \
+            f"/Rotate={deg}：一张表都没划，不许再说「整理按的是这几张」"
         assert any(word in f for f in c.flags), f"/Rotate={deg} 要说清为什么：{c.flags}"
 
     # 倒置那一页连纯文字都是倒的（pdfium 逐字倒着抽），这件事必须单独说

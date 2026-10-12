@@ -120,6 +120,7 @@ from PySide6.QtWidgets import (
 from activity._base import PageActivity
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
 from ui.widgets.busy_spinner import BusyHintRow
+from ui.widgets.coach_mark import mark_anchor
 from ui.widgets.drag_feedback import PageDragFeedback
 from ui.widgets.tips import item_data_tip
 
@@ -1199,6 +1200,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # `notes=`：框底下那个「临时信息」小文本框（2026-10-05，见 `_notes_text`）——长在框里，
         # 眼睛的整理小窗借这个框时它跟着走
         self._src_box = CheckDropBox("要转的文件", notes=_NOTES_NAME)
+        mark_anchor(self._src_box, "source")        # 新手引导的锚（config/prompt_tour.md `page:format`）
         self._src_box.changed.connect(self._on_source_box_changed)
         # 资源页文件列表拖来的库里的文件：按编号取回再放进来（2026-10-07）
         self._src_box.library_handler = self.take_library_files
@@ -1339,6 +1341,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         bv.addStretch()
 
         self._confirm_btn = QPushButton("确认转换")
+        mark_anchor(self._confirm_btn, "confirm")   # 新手引导的锚
         set_btn_role(self._confirm_btn, "primary")
         self._confirm_btn.clicked.connect(self._on_confirm)
         # 「按图上的比例」第二下的双击闸门要知道这一下是不是鼠标点的（`_too_soon_after_echo`）
@@ -1356,6 +1359,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
         # 栏位在按钮**下面**（用户原话：「中间有个确认按钮，下面有栏位选择转化格式」）
         self._fmt_combo = QComboBox()
+        mark_anchor(self._fmt_combo, "target")      # 新手引导的锚
         _shrinkable(self._fmt_combo)
         for key, text in _TARGETS:
             self._fmt_combo.addItem(text, key)
@@ -2243,6 +2247,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         bv.addWidget(title)
 
         self._products = FileDragTable(0, 3)
+        mark_anchor(self._products, "products")     # 新手引导的锚
         self._products.setHorizontalHeaderLabels(["时间", "格式", "文件名"])
         # 怎么用这一栏（双击打开、按住拖走、选中存进本单）一句不写（2026-09-28 铁律 12）
         self._products.verticalHeader().setVisible(False)

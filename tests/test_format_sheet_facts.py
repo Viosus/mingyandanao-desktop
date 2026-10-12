@@ -175,7 +175,7 @@ def test_fill_uses_the_program_rows_not_the_models(tmp_path, monkeypatch) -> Non
     assert {it["product_config"] for it in items} == {"10mm超白（双银Low-E）+16Ar+10mm钢化"}
     said = " ".join(form.flags)
     assert "程序直接从 Excel 料单读的" in said and "改写了 1 种写法" in said
-    assert not any("请对着原件数一遍" in f for f in form.flags), "程序读的逐片不报行数提醒"
+    assert not any("原件里看着可能比这多" in f for f in form.flags), "程序读的逐片不报行数提醒"
     # 提示词：items 换成「留空 + 写配置」，讲 items 怎么取的那一块不出现
     assert "留空：逐片明细共 3 行" in seen["prompt"] and '"configs"' in seen["prompt"]
     assert "items 取**最细的那一份**" not in seen["prompt"]

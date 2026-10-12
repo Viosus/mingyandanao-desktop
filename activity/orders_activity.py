@@ -155,6 +155,7 @@ from ui.styles.loader import mark_table, refresh_style, set_btn_role, wire_butto
 from ui.widgets.arrow_marks import paint_chevron
 from ui.widgets.busy_spinner import BusySpinner
 from ui.widgets.card_grid import ROLE_ITEM, CardGridView, CardListModel, grid_config
+from ui.widgets.coach_mark import mark_anchor
 from ui.widgets.drag_feedback import PageDragFeedback
 from ui.widgets.hint_bar import HintBar
 from ui.widgets.inbox_panel import InboxPanel
@@ -477,6 +478,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         # 顶栏三颗 2026-09-26 起是图标键（用户「系统性的查找可以替换成图标的按键」）：
         # 2026-09-28 起悬停只写名字（铁律 12），不再接「：一句说明」
         self._import_btn = IconButton("upload", "导入资料")
+        mark_anchor(self._import_btn, "import")     # 新手引导的锚（config/prompt_tour.md `page:orders`）
         self._import_btn.clicked.connect(self._show_import_menu)
         self._new_order_btn = IconButton("plus", "新建合同号")
         self._new_order_btn.clicked.connect(self._new_order_dialog)
@@ -498,6 +500,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
         # ---- 全局检索栏：两行网格，字段可伸缩；可折叠（2026-09-08 用户第 2 条）----
         self._filter_box = QWidget()
+        mark_anchor(self._filter_box, "search")     # 新手引导指的是整条检索栏（几个字段一起）
         bar = QGridLayout(self._filter_box)
         bar.setContentsMargins(0, 0, 0, 0)
         bar.setHorizontalSpacing(6)
@@ -720,6 +723,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         # 卡片（大图标）：得到那样的圆角文件夹；单击只改选中的样子（什么都不接），双击 / 回车 = 进文件夹
         self._order_grid = CardGridView(kind="folder")
         self._order_grid.setObjectName("orderGrid")
+        mark_anchor(self._order_grid, "grid")       # 新手引导的锚
         self._order_grid.setModel(self._folder_model)
         self._order_grid.setSelectionModel(self._folder_selection)
         self._order_grid.open_requested.connect(self._on_order_card_open)

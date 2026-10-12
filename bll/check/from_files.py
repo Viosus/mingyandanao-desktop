@@ -38,6 +38,8 @@ AI 辅助，能用模块用模块」。
 规则怎么跑（见 `run_box_check`）：所有框的单据并成一个 `CheckContext` 照跑现有
 十一条规则（面积公式、合同对料单、图号闭环……一条都不重写），**再**加上
 `bll/check/cross_box.py` 的跨框比对——那才是「框 1 对框 2」这个动作本身要的东西。
+
+2026-10-11 铁律 12：视觉模型抄出来的那份文件说明只标「需人工核对」（数据状态），不再写「每个字都要人对着原件核」。
 """
 
 from __future__ import annotations
@@ -607,8 +609,8 @@ def _read_visual(box: Box, path: Path, fmt: str) -> None:
                  "　这一次没有读它的内容。"))
         return
     box.texts.append(text)
-    note = (f"{what}：没有电子文字，视觉模型逐字抄出 {len(text)} 字（{how}），"
-            "每个字都要人对着原件核。")
+    # 2026-10-11 铁律 12：「每个字都要人对着原件核」收成状态词「需人工核对」（同 summary_text 那句）
+    note = f"{what}：没有电子文字，视觉模型逐字抄出 {len(text)} 字（{how}），需人工核对。"
     doc_kind = "text"
     if cfg["material_table"] and looks_like_piece_list(text, cfg["min_piece_lines"]):
         ml, said = _recognize_table(path)

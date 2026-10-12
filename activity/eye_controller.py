@@ -397,6 +397,10 @@ class EyeController(QObject):
         dock = self.dock
         toggling = dock.current_key() == key and dock.mode() == "compact"
         mode_before = win.chat_mode()
+        # 新手引导的气泡指着的控件要被借走了：收起来、不记看过（2026-10-11）
+        tour_ctl = getattr(win, "_tour_ctl", None)
+        if tour_ctl is not None:
+            tour_ctl.interrupt()
         said = dock.open_for(key, self.eye)
         if dock.current_key() == "chat":
             win._park_chat_column(mode_before)                   # noqa: SLF001

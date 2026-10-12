@@ -104,12 +104,22 @@ SITES: tuple[Site, ...] = (
 )
 
 
+#: 新手引导的文案只许在这一份文件里带「下一步」的记号（气泡与明言AI 的 app_guide 读的都是它）
+TOUR_COPY = ("config/prompt_tour.md",
+             "2026-10-11 用户原话：「…给初次使用用户提供引导…只有初次使用的用户会看到指引，不要让老用户被这些"
+             "引导打扰」——「下一步」的记号只许在这一份文件里")
+
+
 def _names(names: str, why: str) -> dict[str, str]:
     return {n: why for n in names.split()}
 
 
 #: objectName（或 `class` 属性）→ 为什么这种标签可以长、可以带标点。
 DATA_LABELS: dict[str, str] = {}
+DATA_LABELS.update(_names(
+    "tourText tourStep",
+    "2026-10-11 用户点名要的新手引导：标签装的是 config/prompt_tour.md 里的文案（tourText）与第几步"
+    "（tourStep），数据；只给第一次用的人看，看过的人气泡根本不建（bll/onboarding/seen.py）"))
 DATA_LABELS.update(_names(
     "ordersStats ordersHint ordersFilterNote ordersSelectionNote folderMeta summaryTitle summaryText "
     "logNote filesNote crumbTitle countBadge",

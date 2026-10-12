@@ -46,6 +46,9 @@ Excel、DWG/DXF），用代码把文字抽出来，只把文字发给模型；�
 （填进去的值在临时信息里有、在文件那几份里没有才算；日期多比一层（月, 日）），**不问模型**（铁律 1）。
 `split_notes` 把正文拆回文件与临时信息两半，`notes_beside_files` 判「旁边有没有文件的字」
 ——只有临时信息时没有谁跟它冲突，提示词不多那一句、结果也不数。
+
+2026-10-11 铁律 12：给人看的 flags 只说事实——矢量图纸那句不再指去一条界面上已经没有的选项（「PDF 矢量图纸转 DXF」），
+划表那句改说「整理按的是这几张」；交给模型的那段正文里「以这一份为准」照旧。
 """
 
 from __future__ import annotations
@@ -743,8 +746,7 @@ def _read_pdf(p: Path, out: Content, cfg: dict, got: Sniff, *,
     out.method = ("pdfium 读 PDF 文字层" + ("（表格另用 pdfplumber 划过行列）" if out.grids else "")
                   if text_pages else "扫描页渲染成图，交给视觉模型")
     if got.kind == "pdf_vector":
-        out.flags.append("这份被判成矢量图纸，下面的文字是图上散着的标注，本来就不是一张表；"
-                         "要把它转成 CAD，选「PDF 矢量图纸转 DXF」那一条")
+        out.flags.append("这份被判成矢量图纸，下面的文字是图上散着的标注，本来就不是一张表")
 
 
 def _watermark_only_pages(p: Path, pages: list[tuple[int, str]], cfg: dict,
@@ -895,8 +897,7 @@ def _fill_pdf_text(p: Path, out: Content, cfg: dict, pages: list[tuple[int, str]
     if clipped:
         out.flags.append("文字超过了一次能发出去的上限，后面的内容没有进来")
     if out.grids:
-        out.flags.append(f"这份 PDF 上划出了 {len(out.grids)} 张表，列与行已经按版面对齐——"
-                         "整理的时候以对齐好的那几张为准")
+        out.flags.append(f"这份 PDF 上划出了 {len(out.grids)} 张表，列与行已经按版面对齐，整理按的是这几张")
     if tilted:
         # **这句断言只对正立的页成立**，所以躺着 / 倒着的页一张表都不划，并且说出来
         # （2026-09-18 erpf-55 实测报出、本会话用 /Rotate 四向复验）。

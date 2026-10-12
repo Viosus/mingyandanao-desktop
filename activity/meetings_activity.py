@@ -288,6 +288,7 @@ from ui.widgets.brain.visit_list import (
     is_note,
     play_block_reason,
 )
+from ui.widgets.coach_mark import mark_anchor
 from ui.widgets.line_icons import IconButton
 from ui.widgets.segmented_tabs import SegmentedTabs
 from ui.widgets.tips import bare_placeholder, data_tip
@@ -1002,6 +1003,7 @@ class MeetingsActivity(PageActivity):
         self._refresh_btn.clicked.connect(self._on_refresh_clicked)
         head.addWidget(self._refresh_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         self._upload_btn = IconButton("upload", label=UPLOAD_LABEL)
+        mark_anchor(self._upload_btn, "upload")     # 新手引导的锚（config/prompt_tour.md `page:meetings`）
         self._upload_btn.clicked.connect(lambda _c=False: self.start_upload())
         head.addWidget(self._upload_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         # 「我的 / 团队共享」：只有运营管理账号摆出来（`_refresh_admin`）。沿用 base.qss 的 #segmentedTabs
@@ -1065,6 +1067,7 @@ class MeetingsActivity(PageActivity):
         mine.addWidget(self._list_state)
 
         self._list = VisitList()
+        mark_anchor(self._list, "list")             # 新手引导的锚：「我的」那张记录列表
         self._list.open_requested.connect(self.open_meeting)
         self._list.menu_requested.connect(lambda mid: self.show_card_menu(mid))
         self._list.play_requested.connect(self.play)

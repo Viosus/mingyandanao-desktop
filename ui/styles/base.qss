@@ -464,6 +464,25 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
     border: none;
 }
 
+/* ── 新手引导的气泡（ui/widgets/coach_mark.py，2026-10-11）──
+ * 同小窗那一种：不透明、圆角是切出来的（border-radius 只让 1 像素边跟着角走）。
+ * 里面一只画出来的小眼睛 + 一句文案 + 「N / M」+ 两颗键（键走 btnRole 那几条）。 */
+#coachMark {
+    background-color: @{bg.card};
+    border: 1px solid @{border.main};
+    border-radius: 10px;
+}
+
+#coachMark #tourText {
+    color: @{text.primary};
+    font-size: 14px;
+}
+
+#coachMark #tourStep {
+    color: @{text.faint};
+    font-size: 12px;
+}
+
 /* ── 页内二级导航栏（设置页 / 定价页；见 ui/widgets/nav_rail.py） ──
  * 用户反馈第 5 条要各栏底色不同。原先这一列是裸的 QVBoxLayout，既没容器也没底色，
  * 和右边的内容区糊成一片。顶上那颗「收起」键 2026-09-25 按用户要求删了，

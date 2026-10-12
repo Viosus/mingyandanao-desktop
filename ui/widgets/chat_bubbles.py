@@ -165,6 +165,7 @@ class ToolStrip(QFrame):
         # 2026-09-28：确认卡上不再摆工具说明（铁律 12），标题就是这一格——缺了就只剩英文码
         # （铁律 2 / 6）。`tests/test_chat_ui_offscreen.py` 盯着 TOOLS 里每一个都得有中文名
         "db_status": "查连的是哪个库",
+        "app_guide": "查功能用法",
         "create_order": "新建合同号",
         "get_order": "查一单",
         "set_doc_no": "填单据号",

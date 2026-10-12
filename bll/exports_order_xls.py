@@ -24,6 +24,7 @@
 
 口径与合同那两种完全一致：取数只有一份（`exports_order.collect_order_sheet`）、
 缺值空着并如实报、看价权限同一道闸门、生成后登记为交付物。
+2026-10-11 铁律 12：缺项那一句只说模板上找不到写数的格子，「请手工填」那半句删了（同 exports_contract_xls）。
 """
 
 from __future__ import annotations
@@ -174,7 +175,7 @@ def render_order_sheet(data: dict, values: dict, *,
             if value is None:
                 missing.append(f"{zh}（订单上那一格空着）")
             elif not sheet.write_after_label(ws, sum_row, label, value):
-                missing.append(f"{zh}（模板上找不到写数的格子，请手工填）")
+                missing.append(f"{zh}（模板上找不到写数的格子）")
 
     blank = sheet.fill_placeholders(ws, filled)
     labels = {"customer": "客户名称", "order_date": "订货日期", "delivery_date": "交货日期",

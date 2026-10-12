@@ -181,7 +181,9 @@ def test_the_row_count_only_reports_and_never_changes_anything() -> None:
                       "qty": "2", "unit_price": "300"}]}
     rep = form_check.verify(obj, src, layout_key="contract")
     said = " ".join(rep.flags)
-    assert "交回 1 行" in said and "请对着原件数一遍" in said, said
+    # 2026-10-11 铁律 12：只说「可能比这多」「没有改动任何一格」，不接「请对着原件数一遍」
+    assert "交回 1 行" in said and "可能比这多" in said and "没有改动任何一格" in said, said
+    assert "请对着" not in said and "数一遍" not in said, said
     assert "20 行" not in said, "粗数出来的原件行数不许报给人看"
     assert len(obj["items"]) == 1, "一格都不许动"
 

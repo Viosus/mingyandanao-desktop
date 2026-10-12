@@ -38,6 +38,10 @@
 是装机那天铺的、之后覆盖安装原样保留，新增的段一行都读不到（这个坑本仓踩过六次）。
 
 纯 bll、零 Qt、不打模型、不落库。
+
+2026-10-11 说明句只说发生了什么与为什么（铁律 12，用户「新人不看转换之后那一大段话」）：
+「请对着原件核」「签之前手工勾一个」「在确认窗里填」「请对着原件数一遍」这类教人下一步的半句全删，
+清了几格、少了几行、哪一格空着这些事实一个不少；「要注意的：」前缀也去掉（any_export 摆出来时自己会加，原先印两遍）。
 """
 
 from __future__ import annotations
@@ -217,7 +221,7 @@ def _check_items(obj: dict, source: str, tol: float, rep: VerifyReport, *,
                     rep.cleared += 1
                     rep.flags.append(
                         f"第 {i} 行的面积 {_fmt(area)} 原文里没有，按这一行的宽高数量算出来是"
-                        f" {_fmt(want[0])}，对不上，这一格空着了——请对着原件核")
+                        f" {_fmt(want[0])}，对不上，这一格空着了")
                     area = None
         # ③ 金额：在原文里，或者 面积 × 单价 算得平
         amount_text = str(raw.get("amount") or "").strip()
@@ -234,7 +238,7 @@ def _check_items(obj: dict, source: str, tol: float, rep: VerifyReport, *,
                     rep.cleared += 1
                     rep.flags.append(
                         f"第 {i} 行的金额 {_fmt(amount)} 原文里没有，按面积 × 单价算出来是"
-                        f" {_fmt(base * price)}，对不上，这一格空着了——请对着原件核")
+                        f" {_fmt(base * price)}，对不上，这一格空着了")
 
 
 def _check_identity(obj: dict, source: str, template: str, rep: VerifyReport) -> None:
@@ -253,9 +257,7 @@ def _check_identity(obj: dict, source: str, template: str, rep: VerifyReport) ->
         if not (no in source or num_in_text(no, source)):
             obj["contract_no"] = None
             rep.cleared += 1
-            rep.flags.append(
-                f"合同号「{no}」在原文里找不到，这一格空着了——厂里的合同号是开单时现给的，"
-                "编不出来；出单据时在确认窗里填，或者先留空")
+            rep.flags.append(f"合同号「{no}」在原文里找不到，这一格空着了")
     if not template:
         return
     for key, zh in (("customer", "需方"), ("project_name", "项目名称")):
@@ -286,7 +288,7 @@ def _check_delivery(obj: dict, source: str, rep: VerifyReport) -> None:
     obj["delivery_mode"] = None
     rep.cleared += 1
     rep.flags.append(
-        f"提货方式「{mode}」原文里一个字都没提过，不采信——合同上两个框都空着，签之前手工勾一个")
+        f"提货方式「{mode}」原文里一个字都没提过，不采信——合同上两个框都空着")
 
 
 def verify(obj: dict, source_text: str, *, layout_key: str = "", template: str = "",
@@ -326,13 +328,11 @@ def verify(obj: dict, source_text: str, *, layout_key: str = "", template: str =
         rep.checked = True
         rep.why_not = ("这一次是把整份文件直接交给模型认的（没有可回查的原文）："
                        "面积与金额按每一行的宽高数量算过一遍，"
-                       "而宽 / 高 / 数量 / 单价、合同号、提货方式这几样没法回原文核对"
-                       "——请对着原件逐项核。")
+                       "而宽 / 高 / 数量 / 单价、合同号、提货方式这几样没法回原文核对。")
         rep.flags.append(rep.why_not)
         _check_items(obj, source, float(params["tol"]), rep, has_source=False)
         if rep.cleared:
-            rep.flags.insert(0, f"落地前逐格核对：{rep.cleared} 格没通过，已经空着"
-                                "（程序不替你填一个算出来的数，铁律：算不出就空着）。")
+            rep.flags.insert(0, f"落地前逐格核对：{rep.cleared} 格没通过，已经空着。")
         return rep
 
     rep.checked = True
@@ -348,8 +348,7 @@ def verify(obj: dict, source_text: str, *, layout_key: str = "", template: str =
             if row_reference > n_model:
                 rep.flags.append(
                     f"原件表体里逐片明细有 {row_reference} 行（程序直接从表体读的），"
-                    f"模型只交回 {n_model} 行，少了 {row_reference - n_model} 行"
-                    "——请对着原件数一遍（这一条只是提醒，没有改动任何一格）")
+                    f"模型只交回 {n_model} 行，少了 {row_reference - n_model} 行（没有改动任何一格）")
         else:
             n_src = source_row_count(source)
             if n_src and n_src - n_model >= int(params["row_margin"]):
@@ -358,13 +357,11 @@ def verify(obj: dict, source_text: str, *, layout_key: str = "", template: str =
                 # 数成 100 行）。报一个假数会让人以为模型经常漏行，真漏了的反而被淹掉。
                 rep.flags.append(
                     f"模型交回 {n_model} 行逐片明细，原件里看着可能比这多——程序数不准原件到底"
-                    "有几行（原件不是能直接读的表格），请对着原件数一遍（这一条只是提醒，"
-                    "没有改动任何一格）")
+                    "有几行（原件不是能直接读的表格），没有改动任何一格")
 
     if from_model_text:
-        rep.flags.append("要注意的：这一份的原文是模型从图上逐字抄下来的，"
+        rep.flags.append("这一份的原文是模型从图上逐字抄下来的，"
                          "上面这几格「回原文核对」查的是抄出来的那份文字，不是原图。")
     if rep.cleared:
-        rep.flags.insert(0, f"落地前逐格核对：{rep.cleared} 格没通过，已经空着"
-                            "（程序不替你填一个算出来的数，铁律：算不出就空着）。")
+        rep.flags.insert(0, f"落地前逐格核对：{rep.cleared} 格没通过，已经空着。")
     return rep

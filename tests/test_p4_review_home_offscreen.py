@@ -415,10 +415,13 @@ def test_ui_template_sections_equal_the_code_defaults() -> None:
     from bll.config import load_ui_template
     from ui.widgets.quick_switcher import SEARCH_DEFAULT
 
+    from bll.onboarding.seen import ONBOARDING_DEFAULT
+
     template = load_ui_template()
     assert template.get("home") == HOME_DEFAULT
     assert template.get("search") == SEARCH_DEFAULT
     assert template.get("sidebar") == SIDEBAR_DEFAULT
+    assert template.get("onboarding") == ONBOARDING_DEFAULT, "新手引导那一段（2026-10-11）与代码缺省要逐格相等"
     assert template.get("ui_version") == 2, "版本行不许动"
     assert template.get("eye", {}).get("panel"), "原有的段一格都不许丢（eye.tips 2026-09-25 随「眼睛不说话」删了）"
 

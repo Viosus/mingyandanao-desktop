@@ -17,6 +17,7 @@ from typing import Callable
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
 from bll.widgets.theme import T
+from ui.widgets.coach_mark import mark_anchor
 from ui.widgets.segmented_tabs import SegmentedTabs
 
 #: 知识库的四段，自左而右：(key, 显示名)，都是 dict 页的页签。
@@ -49,6 +50,7 @@ class KnowledgeHeader(QWidget):
         row.addWidget(self.title)
 
         self.tabs = SegmentedTabs(list(KNOWLEDGE_SEGMENTS))
+        mark_anchor(self.tabs, "tabs")              # 新手引导的锚（config/prompt_tour.md `page:dict`）
         self.tabs.set_current(current)
         self.tabs.picked.connect(on_pick)
         row.addWidget(self.tabs)

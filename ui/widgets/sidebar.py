@@ -40,6 +40,8 @@
 - **悬停只许名字与数据**（2026-09-28 铁律 12）：搜索框悬停就是「搜索」；两个右键菜单不开悬停、
   菜单项不带说明（「把『明言AI』开到单独的窗口」灰着不说为什么）；头像块的悬停是身份那一格的
   **数据**（为什么没登录的原因、单机模式用的是哪个库），不接「到设置页…」「联系管理员」这类下一步。
+- **新手引导能把栏按住在展开态**（`hold_open`，2026-10-11）：引导的气泡指着侧栏项时栏不能收，
+  `_maybe_collapse` 把它当弹出层开着那样看待；松开之后鼠标不在栏上就当场收回图标轨。
 """
 
 from __future__ import annotations
@@ -395,6 +397,8 @@ class Sidebar(QFrame):
         self._expanded = False
         #: 画面状态：字、分组标题、角标此刻是按图标轨摆的还是按展开摆的（动画途中两者会不一样）
         self._rail_mode = None
+        #: 新手引导正指着侧栏项（`hold_open`，2026-10-11）：按住在展开态，鼠标走开也不收
+        self._hold_open = False
         self.buttons: dict[str, NavButton] = {}
         self._section_labels: list[QLabel] = []
 
@@ -528,6 +532,22 @@ class Sidebar(QFrame):
         """现在是不是图标轨（逻辑状态；展开动画途中字还没摆出来，这里已经是 False）。"""
         return not self._expanded
 
+    def hold_open(self, on: bool) -> None:
+        """新手引导指着侧栏项的那几步把栏按住在展开态（2026-10-11，`activity/tour_controller.py` 调）。
+
+        按住：当场展开（不走动画，气泡要按展开后的几何摆）；`_maybe_collapse` 把它当弹出层开着那样看待
+        ——鼠标走开也只是再等一轮，不收。松开：鼠标不在栏上就当场收成图标轨；还在栏上就留着，
+        之后照常走鼠标离开那条路。宽度变了照旧发 `width_changed`（壳层按它重摆气泡）。
+        """
+        on = bool(on)
+        self._hold_open = on
+        if on:
+            if not self._expanded or self._rail_mode is not False:
+                self.set_expanded(True, animate=False)
+            return
+        if not self.underMouse():
+            self.set_expanded(False, animate=False)
+
     def set_expanded(self, expanded: bool, *, animate: bool = True) -> None:
         """展开 / 收成图标轨。
 
@@ -593,7 +613,8 @@ class Sidebar(QFrame):
         app = QApplication.instance()
         busy = app is not None and (app.activePopupWidget() is not None
                                     or app.activeModalWidget() is not None)
-        if busy or self.underMouse():
+        # 新手引导按住着（`hold_open`）同弹出层开着一样：再等一轮，不收
+        if busy or self._hold_open or self.underMouse():
             self._collapse_timer.start()
             return
         if self._expanded:
