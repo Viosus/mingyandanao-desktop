@@ -322,6 +322,10 @@ ai:
   max_chunks_per_file: 4
   # 每一单、每一轮最多送几份文件给模型（按单算：一轮最多核对 scan.max_orders 单，每单各有这么多份）
   max_files_per_pass: 20
+  # 图纸也读（2026-10-11 用户「多几分钟都可以」）：DWG / DXF 先转成 DXF、由程序整理成玻璃清单与图上文字再交给模型
+  # （只交文字，不交图；上限照 check_rules.yaml 的 auto_read.max_dxf_mb），矢量图纸 PDF 读文字层。
+  # 读到的项一律只算「可推断」，要人对着图纸核。关掉 = 回到以前：DWG / DXF 不读，矢量图纸 PDF 记成「没读成」
+  read_drawings: true
   # 一份文件超过这么多 MB 就不交给模型（没有文字层的 PDF 是整份发过去的）；0 = 不设。矢量图纸 PDF 一律不读
   max_file_mb: 20
 

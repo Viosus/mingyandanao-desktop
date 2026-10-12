@@ -486,8 +486,10 @@ def test_the_window_shows_unread_files_and_the_trial(page, switch):
         seen["trial"] = ps.trial_text(dlg).splitlines()
         dlg.reject()
     _excuse(panel, "rebate", inspect)
-    assert seen["unread"].startswith("这一单有 ") and "AI 没读到内容：DWG / DXF 图纸 1 份、14 天前登记的 1 份、" \
-        "上次没读成 1 份" in seen["unread"], seen["unread"]
+    # 2026-10-11 起图纸也交给 AI 读：那张 DWG 算「还没读的」（原先是「DWG / DXF 图纸 1 份」），和 A合同 / A料单
+    # 那两份一起是 3 份还没读的（这一页的夹具不装模型，谁都没读）
+    assert seen["unread"].startswith("这一单有 5 份") and "AI 没读到内容：14 天前登记的 1 份、" \
+        "上次没读成 1 份、还没读的 3 份" in seen["unread"], seen["unread"]
     # 列着的另外两单：B 是混单（加工里还有钢化单片）、C 的加工没收到——都套不上
     assert seen["trial"] == ["这一单套得上", "这次核对过的另外 2 单里，「是否有返利」没收到或没收齐的 2 单，能套上 0 单"]
 

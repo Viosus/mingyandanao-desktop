@@ -492,7 +492,9 @@ def fingerprints(conn: sqlite3.Connection, order_ids, *, extra: str = "") -> tup
 #: 而升级上来资料没变的单指纹不变、永远轮不到（独立复查查出）；加一让列着的单整批重算一遍，「接着排」会自己排完。
 #: 3 = 0.13.2（2026-10-05）：文件夹里一份文件都没有的单，状态片从「缺 N 项」改写「未上传文件」——本机缓存的那句
 #: 带着旧指纹，不加一的话资料没变的空文件夹会一直挂着「缺 N 项」。
-LOGIC_VERSION = 3
+#: 4 = 2026-10-11：图纸（DWG / DXF、矢量图纸 PDF）也交给 AI 读了（`ai_read.read_drawings_on`）——有图纸、资料没变的单
+#: 指纹不变就永远轮不到读图纸；加一让列着的单整批重算一遍，`pending_files` 把图纸排进去读。
+LOGIC_VERSION = 4
 
 
 def global_tag(settings: dict, plant: dict, ai_ready: bool, rules_version: str = "") -> str:

@@ -28,7 +28,9 @@ INBOX_DEFAULTS: dict = {
     "infer": {"absent_heat_soak_means_no": True, "absent_coating_means_none": True},
     "ai": {"enabled": True, "model": "qwen3.8-flash", "thinking": False,
            "auto_read_days": 14, "max_chars_per_file": 12000, "max_chunks_per_file": 4,
-           "max_files_per_pass": 20},
+           "max_files_per_pass": 20,
+           # 图纸也交给 AI 读（2026-10-11，`ai_read.READ_DRAWINGS` 同值）：DWG / DXF 转成文字清单、矢量图纸 PDF 读文字层
+           "read_drawings": True},
     # continue_after_s / retry_after_min：2026-10-05「全查并补漏」（`activity/inbox_board`）；改了不让列着的单整批重算
     # （只管调度：`service.global_tag` 一律把这两格剔出指纹，填什么值都一样）
     "scan": {"max_orders": 30, "continue_after_s": 5, "retry_after_min": 10},

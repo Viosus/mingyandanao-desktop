@@ -4074,6 +4074,22 @@
   **没做的**：跨机器共享向量；`semantic_threshold` 没校；hybrid 对真问题的命中率没在产品对话路径上量；
   `kb_tools.search_reference` 回给模型的 JSON 没带 `how`（那份文件当天别家在改）。
 
+- **AI 收件箱也读图纸：CAD 由程序整理成文字再交给模型，只算可推断（2026-10-11 用户「检查 AI 收件箱是否可以自行浏览所有格式的
+  文件，包括 CAD 和图片」→「多几分钟都可以，你做吧」）**。查实：图片、扫描件早就读（视觉模型抄字、只算可推断）；DWG / DXF 与
+  矢量图纸 PDF 不读（09-28「太慢」、10-04 瘦身「整份直发实见 21 MB」），只数「有没有图纸」；单据类型标成「图纸」的照片也被一刀切
+  跳过。现在 `bll/inbox/ai_read._source` 对 DWG / DXF 走整理页与核对框那条自动读法 `content.read_content(automatic=True)`
+  （转 DXF → `open_drawing_full` → 程序整理的玻璃清单 + 图上文字，上限 `check_rules.yaml` `auto_read.max_dxf_mb`），矢量图纸 PDF
+  读文字层；**交给模型的只是文字，图纸绝不渲染成图交给视觉模型**（图纸上的字视觉模型认不准，白花钱）；读到的项一律
+  `INFERRED`、rule 是 `DRAWING_RULE`（2026-09-14「CAD 里读出的数恒 needs_review」那条不动）；读后记录带 `origin="drawing"`。
+  **别退回去的**：① 开关 `ai.read_drawings`（模板与 `INBOX_DEFAULTS` 同值、缺省开），关了逐字回到原先（`skipped`）；
+  ② DWG 转不出而本机没有 CAD 通道算**一时没成**——读后记录是公司共享的，记成永远读不成别的机器就再也不读；
+  ③ 原先存的「矢量图纸 PDF 不交给 AI 读」记录在开关开着时当没读过再读一次（`_fact_of`）；④ `is_drawing` 只认 CAD 文件，
+  标成「图纸」的照片走图片那条路；⑤ `service.LOGIC_VERSION` 加到 4——有图纸、资料没变的单指纹不变永远轮不到读图纸，升级那天
+  整批重算一遍（同 0.13.1 那两次）。测试 `tests/test_inbox_read_drawings.py`（真 DXF 用 ezdxf 现造，端到端走到 `service.evaluate`）；
+  `test_inbox_perf_round` 整份按开关关着跑（它量的是一轮的往返数，`_seven` 里那张 DWG 是没有原件的假行）。
+  **没验的**：没用真 DWG 与真模型跑过（ODA 通道、`open_drawing_full` 那半早在整理页与核对框上验过）；一张 20 MB 编号图第一次读
+  约十几秒到几分钟，在收件箱后台线程里。
+
 ## 卡顿与瘦身（2026-10-04 起，erpf-39）
 
 用户原话：「现在重点关注桌面端应用瘦身问题。现在可能有很多源代码的无效累积导致打包困难和 bug。以及现在的

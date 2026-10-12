@@ -308,10 +308,17 @@ def test_unread_files_are_said_after_a_restart(tmp_path):
     assert any("还有 1 份文件没交给 AI 读" in n for n in service.evaluate(conn, oid).notes)
 
 
-def test_url_drawings_are_not_read():
+def test_is_drawing_means_a_cad_file_not_the_doc_kind():
+    """`is_drawing` = 这份是 CAD 文件（类型或名字 / 网址的后缀）；单据类型标成「图纸」的照片不算（2026-10-11 起它走图片那条路）。
+    开关关着时只有这几份不读（`skipped`）。"""
     assert ai_read.is_drawing({"kind": "url", "doc_kind": "", "src_path": "https://x.invalid/a/图.DWG?x=1"})
-    assert ai_read.is_drawing({"kind": "url", "doc_kind": "drawing", "src_path": "https://x.invalid/a"})
+    assert ai_read.is_drawing({"kind": "dxf", "doc_kind": "", "src_path": ""})
+    assert not ai_read.is_drawing({"kind": "url", "doc_kind": "drawing", "src_path": "https://x.invalid/a"})
+    assert not ai_read.is_drawing({"kind": "png", "doc_kind": "drawing", "src_path": "C:/现场照片.png"})
     assert not ai_read.is_drawing({"kind": "txt", "doc_kind": "", "src_path": "C:/a.txt"})
+    off = {"ai": {"read_drawings": False}}
+    assert ai_read.skipped({"kind": "dwg"}, off) and not ai_read.skipped({"kind": "dwg"}, {})
+    assert not ai_read.skipped({"kind": "png", "doc_kind": "drawing"}, off)
 
 
 def test_fingerprint_follows_reparse_and_customer_profile(tmp_path):

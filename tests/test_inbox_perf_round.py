@@ -28,6 +28,14 @@ from bll.inbox.config import inbox_settings
 from tests.inbox_builders import add_contract, add_file, add_material, add_order, add_task_sheet, new_db
 
 
+@pytest.fixture(autouse=True)
+def _drawings_off(monkeypatch):
+    """这一份量的是一轮的库往返与读几份（2026-10-04），`_seven` 里那张「图纸.dwg」是没有原件的假行，当年按「图纸不读」
+    写的数。2026-10-11 起图纸也交给 AI 读（`ai_read.read_drawings_on`），这里按关着跑、数不变；读图纸那条路的用例在
+    `tests/test_inbox_read_drawings.py`，下面矢量图纸 PDF 那条两种状态都验。"""
+    monkeypatch.setattr(ai_read, "read_drawings_on", lambda settings=None: False)
+
+
 class _Count:
     """数这条 SQLite 连接上跑了几条语句（`set_trace_callback`）。"""
 
@@ -307,7 +315,8 @@ def test_rule_customer_judgment_uses_the_rounds_names_and_stays_exact(tmp_path):
 
 # ---------------------------------------------------------------- 6 矢量图纸 PDF 与大文件
 
-def test_vector_drawing_pdf_is_recorded_as_not_read(tmp_path, model):
+def test_vector_drawing_pdf_is_recorded_as_not_read_when_drawings_are_off(tmp_path, model):
+    """开关关着（2026-10-11 之前的口径）：矢量图纸 PDF 记成「没读成」、一个字不发。"""
     from tests.pdfium_samples import vector_pdf
 
     conn, oid, loose = _seven(tmp_path)
@@ -322,6 +331,27 @@ def test_vector_drawing_pdf_is_recorded_as_not_read(tmp_path, model):
     assert len(model) == 2                                    # 另两份照读，图纸那份一个字没发
     res = service.evaluate(conn, oid)
     assert f"《立面图.pdf》AI 没读成：{ai_read.NOT_READ_DRAWING_PDF}" in res.notes
+
+
+def test_vector_drawing_pdf_text_layer_is_read_when_drawings_are_on(tmp_path, model, monkeypatch):
+    """开关开着（2026-10-11 起缺省）：读它的文字层、正文标「来自图纸」；原先存的「不交给 AI 读」记录当没读过、再读一次。"""
+    from tests.pdfium_samples import vector_pdf
+
+    monkeypatch.setattr(ai_read, "read_drawings_on", lambda settings=None: True)
+    conn, oid, loose = _seven(tmp_path)
+    pdf = vector_pdf(tmp_path / "立面图.pdf")
+    conn.execute("UPDATE files SET src_path = ?, kind = 'pdf' WHERE id = ?", (str(pdf), loose[0]))
+    conn.commit()
+    data = evidence.load(conn, oid)
+    f = next(x for x in data.files if x["id"] == loose[0])
+    text, transcribed, why, transient, origin = ai_read._source(conn, data, f, settings=inbox_settings())  # noqa: SLF001
+    assert "1736" in text and not transcribed and why == "" and origin == ai_read.ORIGIN_DRAWING
+    # 2026-10-11 之前存下的那种记录：开关开着当没读过
+    ver = int(inbox_settings().get("spec_version") or 1)
+    facts_store.put(conn, ai_read.fact_key(f), {"items": [], "ok": False, "final": True,
+                                               "note": ai_read.NOT_READ_DRAWING_PDF}, model="m", spec_version=ver)
+    todo, _old = ai_read.pending_files(conn, evidence.load(conn, oid), inbox_settings())
+    assert any(x["id"] == loose[0] for x in todo)
 
 
 def test_files_over_the_cap_are_not_sent(tmp_path, model):

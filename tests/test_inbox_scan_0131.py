@@ -260,10 +260,12 @@ def test_old_failures_are_read_again_once_and_new_ones_are_final(tmp_path, monke
     facts_store.put(conn, ai_read.fact_key(good), {"items": [], "note": "", "ok": True}, model="m",
                     spec_version=ver)
     data = evidence.load(conn, oid)
+    # `_seven` 里那张 DWG 2026-10-11 起也排进待读（图纸也交给 AI 读），这条看的是「没读成」那几份，把它滤掉
     todo, _n_old = ai_read.pending_files(conn, data, settings)
-    assert [int(f["id"]) for f in todo] == [int(old["id"])]            # 只有老的那份自动再读
+    assert [int(f["id"]) for f in todo if not ai_read.is_drawing(f)] == [int(old["id"])]   # 只有老的那份自动再读
     todo_all, _ = ai_read.pending_files(conn, data, settings, include_old=True)
-    assert {int(f["id"]) for f in todo_all} == {int(old["id"]), int(final["id"])}   # 点「让 AI 读一遍」两份都读
+    assert ({int(f["id"]) for f in todo_all if not ai_read.is_drawing(f)}
+            == {int(old["id"]), int(final["id"])})                                   # 点「让 AI 读一遍」两份都读
 
     # 再读一次还是没读成（重来多半一样的那种）：记成定了的，之后不再自动读
     monkeypatch.setattr(availability, "llm_available", lambda *a, **k: (True, ""))

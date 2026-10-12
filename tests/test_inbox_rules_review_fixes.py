@@ -178,7 +178,10 @@ def test_counting_unread_files_asks_the_database_once(tmp_path):
         conn.set_trace_callback(None)
     asked = [s for s in seen if "inbox_facts" in s]
     assert len(asked) == 1, asked
-    assert got == {"drawing": 1, "old": 0, "failed": 1, "todo": 10}, got
+    # 2026-10-11 起图纸也读：那张 DWG 算「还没读的」，「drawing」那一档只在 `ai.read_drawings` 关着时有数
+    assert got == {"drawing": 0, "old": 0, "failed": 1, "todo": 11}, got
+    off = dict(settings, ai=dict(settings.get("ai") or {}, read_drawings=False))
+    assert ai_read.unread(conn, files, off) == {"drawing": 1, "old": 0, "failed": 1, "todo": 10}
 
 
 # ======================================================================= 原先没有用例走到的几支（复核行覆盖）
