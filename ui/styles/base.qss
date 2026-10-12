@@ -183,6 +183,42 @@ QTextEdit:focus,
 QPlainTextEdit:focus,
 QDateTimeEdit:focus { border: 1px solid @{accent.primary}; }
 
+/* 点选日期的月历小窗（ui/widgets/date_field.py，2026-10-12「日期都变成日历选择格式」） */
+#dateFieldPopup {
+    background-color: @{bg.panel};
+    border: 1px solid @{border.ctrl};
+    border-radius: 8px;
+}
+
+#dateFieldPopup QCalendarWidget QWidget#qt_calendar_navigationbar {
+    background-color: @{bg.panel};
+}
+
+#dateFieldPopup QCalendarWidget QToolButton {
+    color: @{text.primary};
+    background-color: transparent;
+    border: none;
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-weight: 600;
+}
+
+#dateFieldPopup QCalendarWidget QToolButton:hover {
+    background-color: @{bg.hover};
+}
+
+#dateFieldPopup QCalendarWidget QAbstractItemView:enabled {
+    background-color: @{bg.panel};
+    color: @{text.primary};
+    selection-background-color: @{accent.primary};
+    selection-color: @{text.inverse};
+    outline: none;
+}
+
+#dateFieldPopup QCalendarWidget QAbstractItemView:disabled {
+    color: @{text.faint};
+}
+
 QLabel[class="fieldLabel"] {
     color: @{text.secondary};
     font-size: 15px;

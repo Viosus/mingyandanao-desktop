@@ -153,6 +153,7 @@ from activity.inbox_board import InboxBoard
 from activity.orders_feed import FolderFeed
 from ui.styles.loader import refresh_style, set_btn_role, wire_button_cursors
 from ui.widgets.arrow_marks import paint_chevron
+from ui.widgets.date_field import DateField
 from ui.widgets.busy_spinner import BusySpinner
 from ui.widgets.card_grid import ROLE_ITEM, CardGridView, CardListModel, grid_config
 from ui.widgets.coach_mark import mark_anchor
@@ -239,6 +240,8 @@ class _FolderLayer:
     src: dict
     grades: list
     numbered: list
+    #: 业务员下拉的选项（库里任务单上出现过的业务员，2026-10-12）
+    salesmen: list = field(default_factory=list)
     index: Optional[dict] = None
     filters: Any = None
     bad_filter: str = ""
@@ -522,13 +525,29 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._f_order_no = field("合同号")
         self._f_task_no = field("任务单号")
         self._f_project = field("项目名称")
-        self._f_salesman = field("业务员")
+        # 业务员（2026-10-12 用户「筛选里面的业务员一栏做成下拉选中式」）：选项 = 库里任务单上出现过的业务员，
+        # 照等级那样每次列文件夹时现取（不写死）；选了就重列
+        self._f_salesman = QComboBox()
+        self._f_salesman.setObjectName("filterSalesman")
+        self._f_salesman.setAccessibleName("业务员")
+        self._f_salesman.addItem("全部业务员", "")
+        self._f_salesman.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self._f_salesman.currentIndexChanged.connect(self.refresh)
         self._f_grade = QComboBox()
         self._f_grade.addItem("全部等级", "*")
         self._f_grade.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self._f_grade.currentIndexChanged.connect(self.refresh)
-        self._f_date_from = field("起始日期")
-        self._f_date_to = field("截止日期")
+
+        def date_field(name: str) -> DateField:
+            # 日期点选（2026-10-12 用户「日期都变成日历选择格式」）：只读、点开月历，选了一天就重列
+            w = DateField(name)
+            w.setMinimumWidth(70)
+            w.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            w.date_chosen.connect(lambda _text: self.refresh())
+            return w
+
+        self._f_date_from = date_field("起始日期")
+        self._f_date_to = date_field("截止日期")
         # 检索 / 清除两颗 2026-09-26 起是图标键（放大镜 / 叉）；悬停与读屏名就是「检索」「清除」
         search = IconButton("search", "检索")
         search.clicked.connect(self.refresh)
@@ -809,6 +828,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         """这个筛选控件填了东西没有。"""
         if w is self._f_grade:
             return str(w.currentData() or "*") != "*"
+        if w is self._f_salesman:
+            return bool(w.currentData())
         return bool(w.text().strip())
 
     def _apply_filter_collapse(self) -> None:
@@ -1196,12 +1217,13 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         from bll.store import customer_overview, order_filter, order_ops, stores
 
         grades = self._grade_choices(conn)
+        salesmen = self._salesman_choices(conn)
         # 没有合同号的单当场补上临时号（2026-09-11 用户第 1 条）。插件（erp-assistant）
         # 与老数据是直接写库的，走不到 stores.upsert_order 那个钩子，只能在这里兜。
         # 补完这条查询就再也捞不到行；补了几单要如实说，别让号自己冒出来。
         numbered = order_ops.assign_missing_order_nos(conn)
         src = dict(src)
-        layer = _FolderLayer(src=src, grades=grades, numbered=list(numbered or []))
+        layer = _FolderLayer(src=src, grades=grades, numbered=list(numbered or []), salesmen=salesmen)
         blank = not any(str(v or "").strip() for v in src.values())
         if not blank:
             # 名册要先于「单号框锁没锁定一单」那一判（`_list_filter_for` 认的就是它）
@@ -1229,6 +1251,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
     def _apply_layer_meta(self, layer: _FolderLayer) -> None:
         """把读回来的等级选项、名册摆上；检索栏没写错时再记下这一回的条件与页眉统计。界面线程上调。"""
         self._apply_grade_choices(layer.grades)
+        self._apply_salesman_choices(layer.salesmen)
         if layer.index is not None:
             self._apply_indexes(layer.index)
         if layer.bad_filter:
@@ -2899,9 +2922,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         form.addRow("合同号", no_edit)
         project_edit = QLineEdit()
         form.addRow("项目", project_edit)
-        od_edit = QLineEdit(clock.today_str())
+        # 两个日期点选（2026-10-12「日期都变成日历选择格式」）：只读、点开月历，交货日期可以空着
+        od_edit = DateField("下单日期", text=clock.today_str())
         form.addRow("下单日期", od_edit)
-        dd_edit = QLineEdit()
+        dd_edit = DateField("交货日期")
         form.addRow("交货日期", dd_edit)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
                                    | QDialogButtonBox.StandardButton.Cancel)
@@ -3799,8 +3823,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._db_down(_OPEN_FAILED)
             return False, f"没能定位这一单：打不开数据库——{self._db_why}"
         boxes =(self._f_customer, self._f_order_no, self._f_task_no, self._f_project,
-                 self._f_salesman, self._f_date_from, self._f_date_to)
-        before = ([w.text() for w in boxes], self._f_grade.currentIndex())
+                 self._f_date_from, self._f_date_to)
+        before = ([w.text() for w in boxes], self._f_grade.currentIndex(), self._f_salesman.currentIndex())
         try:
             if self._order_listable(conn, oid):
                 return True, ""
@@ -3821,9 +3845,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
     def _restore_boxes(self, boxes, before) -> None:
         for w, text in zip(boxes, before[0]):
             w.setText(text)
-        self._f_grade.blockSignals(True)
-        self._f_grade.setCurrentIndex(before[1])
-        self._f_grade.blockSignals(False)
+        for combo, index in ((self._f_grade, before[1]), (self._f_salesman, before[2])):
+            combo.blockSignals(True)
+            combo.setCurrentIndex(index)
+            combo.blockSignals(False)
 
     def _order_listable(self, conn, oid: int) -> bool:
         """按检索栏**现在**的条件，整页刷新列不列得出这一单（只查这一单，一两条语句）。
@@ -4211,7 +4236,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             "order_no": self._f_order_no.text(),
             "task_no": self._f_task_no.text(),
             "project_name": self._f_project.text(),
-            "salesman": self._f_salesman.text(),
+            "salesman": str(self._f_salesman.currentData() or ""),
             "quality_grade": "" if grade in (None, "*") else str(grade),
             "date_from": self._f_date_from.text(),
             "date_to": self._f_date_to.text(),
@@ -4239,13 +4264,43 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._f_grade.setCurrentIndex(index if index >= 0 else 0)
         self._f_grade.blockSignals(False)
 
+    def _reset_combos(self) -> None:
+        """等级、业务员两个下拉放回「全部」（不发信号：调用方自己决定刷不刷）。"""
+        for combo in (self._f_grade, self._f_salesman):
+            combo.blockSignals(True)
+            combo.setCurrentIndex(0)
+            combo.blockSignals(False)
+
+    @staticmethod
+    def _salesman_choices(conn) -> list:
+        """业务员下拉的选项 = 库里任务单上出现过的业务员（DISTINCT，去首尾空白）。不碰控件。"""
+        names = {str(r[0] or "").strip() for r in conn.execute(
+            "SELECT DISTINCT salesman FROM task_sheets WHERE TRIM(salesman) <> ''")}
+        return sorted(n for n in names if n)
+
+    def _apply_salesman_choices(self, names: list) -> None:
+        """业务员下拉摆上。选项没变就不动；人选着的那一个不在新名单里了也留着（不悄悄换掉人的筛选）。"""
+        current = [self._f_salesman.itemData(i) for i in range(1, self._f_salesman.count())]
+        keep = str(self._f_salesman.currentData() or "")
+        wanted = list(names)
+        if keep and keep not in wanted:
+            wanted.append(keep)
+        if wanted == current:
+            return
+        self._f_salesman.blockSignals(True)
+        self._f_salesman.clear()
+        self._f_salesman.addItem("全部业务员", "")
+        for name in wanted:
+            self._f_salesman.addItem(name, name)
+        index = self._f_salesman.findData(keep)
+        self._f_salesman.setCurrentIndex(index if index >= 0 else 0)
+        self._f_salesman.blockSignals(False)
+
     def _clear_filters(self) -> None:
         for w in (self._f_customer, self._f_order_no, self._f_task_no, self._f_project,
-                  self._f_salesman, self._f_date_from, self._f_date_to):
+                  self._f_date_from, self._f_date_to):
             w.clear()
-        self._f_grade.blockSignals(True)
-        self._f_grade.setCurrentIndex(0)
-        self._f_grade.blockSignals(False)
+        self._reset_combos()
         # 清的是筛选，不是把人从文件夹里赶出来：正开着的那个文件夹还是当前单；列表层清掉合同号框
         # 就没有当前单了（2026-09-28 起没有「点中的那一单」这第二个来源）
         self.refresh()
@@ -4261,12 +4316,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         """
         self._f_customer.setText(keep_customer)
         self._f_order_no.setText(keep_order_no)
-        for w in (self._f_task_no, self._f_project, self._f_salesman,
-                  self._f_date_from, self._f_date_to):
+        for w in (self._f_task_no, self._f_project, self._f_date_from, self._f_date_to):
             w.clear()
-        self._f_grade.blockSignals(True)
-        self._f_grade.setCurrentIndex(0)
-        self._f_grade.blockSignals(False)
+        self._reset_combos()
 
     # ================================================================ 确认框
 

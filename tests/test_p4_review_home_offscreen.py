@@ -273,15 +273,21 @@ def test_naming_a_customer_clears_the_other_locating_boxes(monkeypatch) -> None:
     ids = _seed_orders()
     page, _ = _orders_page(monkeypatch)
     page._f_order_no.setText("JX-B")                                   # noqa: SLF001 - 半截号，按包含筛
-    for w in (page._f_task_no, page._f_project, page._f_salesman):    # noqa: SLF001
+    for w in (page._f_task_no, page._f_project):                      # noqa: SLF001
         w.setText("旧条件")
+    # 业务员 2026-10-12 起是下拉（库里任务单上的业务员）：塞一个旧条件进去选着
+    page._f_salesman.addItem("旧条件", "旧条件")                         # noqa: SLF001
+    page._f_salesman.blockSignals(True)                                # noqa: SLF001
+    page._f_salesman.setCurrentIndex(page._f_salesman.count() - 1)     # noqa: SLF001
+    page._f_salesman.blockSignals(False)                               # noqa: SLF001
     page._f_date_from.setText("2020-01-01")                            # noqa: SLF001
     page._f_date_to.setText("2020-01-02")                              # noqa: SLF001
     page.refresh()
     said = page.apply_params({"customer": "米兰之窗"})
     for w in (page._f_order_no, page._f_task_no, page._f_project,     # noqa: SLF001
-              page._f_salesman, page._f_date_from, page._f_date_to):   # noqa: SLF001
+              page._f_date_from, page._f_date_to):                     # noqa: SLF001
         assert w.text() == "", "上一回留下的框会把要看的那一行筛没"
+    assert page._f_salesman.currentData() == "", "业务员下拉也放回「全部业务员」"   # noqa: SLF001
     assert page._f_customer.text() == "米兰之窗"                          # noqa: SLF001
     assert ids["JX-A-001"] in _listed_ids(page)
     assert "已锁定客户" in said

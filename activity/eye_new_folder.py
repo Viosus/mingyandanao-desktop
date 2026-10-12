@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
 from bll import clock
 from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role, wire_button_cursors
+from ui.widgets.date_field import DateField
 from ui.widgets.busy_spinner import BusySpinner
 from ui.widgets.check_drop_box import CheckDropBox
 
@@ -96,8 +97,9 @@ class NewFolderPanel(QWidget):
         self._customer.setCompleter(completer)
         self._contract = QLineEdit()
         self._project = QLineEdit()
-        self._order_date = QLineEdit()
-        self._delivery = QLineEdit()
+        # 两个日期点选（2026-10-12「日期都变成日历选择格式」）：只读、点开月历
+        self._order_date = DateField()
+        self._delivery = DateField()
         for label, edit, name in (("客户", self._customer, "newFolderCustomer"),
                                   ("合同号", self._contract, "newFolderContract"),
                                   ("项目", self._project, "newFolderProject"),

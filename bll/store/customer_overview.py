@@ -62,7 +62,7 @@ from pathlib import Path
 
 from bll import clock
 from bll.config import load_app_config
-from bll.store.order_filter import LedgerFilter
+from bll.store.order_filter import LedgerFilter, build_task_sheet_where
 
 DEFAULT_FILE_LIMIT = 500
 
@@ -393,6 +393,18 @@ def _orders(conn: sqlite3.Connection, f: LedgerFilter) -> list[dict]:
             params += list(f.order_ids)
         else:
             conds.append("0 = 1")
+    # 任务单号 / 业务员 / 等级 / 项目名称也筛订单（2026-10-12：业务员换成下拉之后才发现，这几格原先只筛文件与
+    # 任务单计数，选了业务员订单文件夹一单都不少）：留下名下有对得上的任务单的单；项目名称另认订单自己那一格
+    sheet = {k: getattr(f, k) for k in ("task_no", "salesman", "quality_grade") if str(getattr(f, k) or "").strip()}
+    if sheet:
+        swhere, sparams = build_task_sheet_where(**sheet)
+        conds.append(f"id IN (SELECT order_id FROM task_sheets {swhere} AND order_id IS NOT NULL)")
+        params += sparams
+    project = str(f.project_name or "").strip()
+    if project:
+        conds.append("(project_name LIKE ? OR id IN (SELECT order_id FROM task_sheets"
+                     " WHERE project_name LIKE ? AND order_id IS NOT NULL))")
+        params += [f"%{project}%", f"%{project}%"]
     # 日期范围也筛订单（此前只筛任务单；resolve_filters 已把格式校验过）
     for value, op in ((f.date_from, ">="), (f.date_to, "<=")):
         v = str(value or "").strip()
