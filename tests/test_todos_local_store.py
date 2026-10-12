@@ -40,7 +40,7 @@ def test_add_load_set_done_remove_round_trip() -> None:
     assert [t.key for t in local_store.load()] == [b.key]
     assert local_store.remove(a.key) is False                        # 已经不在了
     data = json.loads(_file().read_text(encoding="utf-8"))
-    assert data["version"] == 1 and data["items"][0]["title"] == "报价单发米兰之窗"
+    assert data["version"] == 2 and data["items"][0]["title"] == "报价单发米兰之窗"   # 2026-10-12 加了提醒时间
 
 
 def test_empty_title_is_refused_in_chinese_and_writes_nothing() -> None:

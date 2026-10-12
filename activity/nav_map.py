@@ -20,6 +20,7 @@ from __future__ import annotations
 #: 第一组不带小标题（得到1 里「首页 / 小步AI / 写作专家团」那一组也没有）。
 NAV_SECTIONS = (
     ("", (("home", "首页", "home"),
+          ("todos", "待办", "todo"),
           ("orders", "资源", "folder"),
           ("chat", "明言AI", "eye"))),
     ("文件与知识", (("format", "整理", "convert"),

@@ -15,7 +15,10 @@
   说清楚存不进去——同 `db.connect()` 把不存在的目录建出来、开一个空库那条教训；
 - **哪一步不顺都说在 `last_note()` 里**（中文人话，异常类名只进 stderr），每次操作重置：
   空串 = 这一次顺利。调用方（`activity/todo_feed.py`）每次操作之后读它一次。
-- 文件里只存四样：key / title / done / created_at；认不出的条目跳过并在说明里数出来。
+- 文件里只存六样：key / title / done / created_at / remind_at / notified；认不出的条目跳过并在说明里数出来。
+  **2026-10-12 加了后两样**（提醒时间、提醒弹过没有；文件 version 1 → 2）：老文件照读（没有就是不提醒）；
+  反过来 0.16.0 及以前的程序重写这份文件时会把这两格丢掉——所有机器同一天升级，说在明处。
+  提醒时间写坏了的当没带（`model.remind_text` 认不出），不把整条丢掉。
 - **两个程序实例开在同一个数据盘上时是「后写的赢」**：每次操作都是读整份、改、写整份，没有锁；
   临时文件名带进程号只保证不互相截断，不保证不互相覆盖。本程序没有单实例闸门，这一条说在明处。
 
@@ -31,10 +34,10 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from bll.todos.model import KIND_MANUAL, TodoItem
+from bll.todos.model import KIND_MANUAL, TodoItem, remind_text
 
 FILE_NAME = "todos.json"
-_VERSION = 1
+_VERSION = 2
 
 #: 2026-09-28 铁律 12：只说为什么没加上，「写一句要做的事再加」是下一步，删
 EMPTY_TITLE_MSG = "待办内容不能是空的。"
@@ -66,7 +69,14 @@ def last_note() -> str:
 
 def _to_dict(item: TodoItem) -> Dict[str, Any]:
     return {"key": item.key, "title": item.title, "done": bool(item.done),
-            "created_at": item.created_at}
+            "created_at": item.created_at, "remind_at": item.remind_at, "notified": bool(item.notified)}
+
+
+def _clean_remind(value) -> str:
+    try:
+        return remind_text(value if isinstance(value, str) else "")
+    except ValueError:
+        return ""
 
 
 def _from_dict(d: Any) -> Optional[TodoItem]:
@@ -77,20 +87,23 @@ def _from_dict(d: Any) -> Optional[TodoItem]:
     if not isinstance(key, str) or not key.strip() or not isinstance(title, str):
         return None
     created = d.get("created_at")
+    remind = _clean_remind(d.get("remind_at"))
     return TodoItem(kind=KIND_MANUAL, key=key.strip(), title=title,
                     done=d.get("done") is True,
-                    created_at=created if isinstance(created, str) else "")
+                    created_at=created if isinstance(created, str) else "",
+                    remind_at=remind, notified=bool(remind) and d.get("notified") is True)
 
 
-def new_item(title: str) -> TodoItem:
-    """造一条（不落盘）。空白标题 → ValueError（中文）。"""
+def new_item(title: str, remind_at="") -> TodoItem:
+    """造一条（不落盘）。空白标题、认不出的提醒时间 → ValueError（中文）。"""
     text = str(title or "").strip()
     if not text:
         raise ValueError(EMPTY_TITLE_MSG)
+    remind = remind_text(remind_at)
     from bll.clock import now_str
 
     return TodoItem(kind=KIND_MANUAL, key=f"manual:{uuid.uuid4().hex}", title=text,
-                    created_at=now_str())
+                    created_at=now_str(), remind_at=remind)
 
 
 # ------------------------------------------------------------------ 读
@@ -223,10 +236,10 @@ def _join(*notes: str) -> str:
     return "；".join(n for n in notes if n)
 
 
-def add(title: str) -> TodoItem:
-    """加一条并落盘。空白标题 → ValueError；落盘失败不抛，条目照样返回、原因在 `last_note()`。"""
+def add(title: str, remind_at="") -> TodoItem:
+    """加一条并落盘。空白标题、认不出的提醒时间 → ValueError；落盘失败不抛，条目照样返回、原因在 `last_note()`。"""
     global _last_note
-    item = new_item(title)
+    item = new_item(title, remind_at)
     p = path()
     items = _read(p)
     read_note = _last_note
@@ -263,3 +276,74 @@ def remove(key: str) -> bool:
         return False
     _last_note = _join(read_note, _write(p, kept))
     return True
+
+
+def _change(key_test, apply) -> list:
+    """读整份、改命中的那几条、写回。返回命中的条目（没命中什么都不写）；落盘失败不抛，原因在 `last_note()`。"""
+    global _last_note
+    p = path()
+    items = _read(p)
+    read_note = _last_note
+    hit = [t for t in items if key_test(t)]
+    if not hit:
+        _last_note = read_note
+        return []
+    for t in hit:
+        apply(t)
+    _last_note = _join(read_note, _write(p, items))
+    return hit
+
+
+def update(key: str, *, title=None, remind_at=None) -> bool:
+    """改一条的内容 / 提醒时间（给了哪个改哪个）。提醒时间一变就清掉「弹过」——到新的那一刻再弹。
+    空白标题、认不出的提醒时间 → ValueError（什么都不写）。返回文件里有没有这一条。"""
+    new_title = None if title is None else str(title).strip()
+    if new_title is not None and not new_title:
+        raise ValueError(EMPTY_TITLE_MSG)
+    new_remind = None if remind_at is None else remind_text(remind_at)
+
+    def apply(t: TodoItem) -> None:
+        if new_title is not None:
+            t.title = new_title
+        if new_remind is not None and new_remind != t.remind_at:
+            t.remind_at = new_remind
+            t.notified = False
+
+    return bool(_change(lambda t: t.key == key, apply))
+
+
+def mark_notified(keys) -> int:
+    """这几条的提醒弹过了（下次启动不再弹）。返回记上了几条。"""
+    wanted = {str(k) for k in (keys or [])}
+
+    def apply(t: TodoItem) -> None:
+        t.notified = True
+
+    return len(_change(lambda t: t.key in wanted, apply))
+
+
+def snooze(keys, remind_at: str) -> int:
+    """「稍后再提醒」：这几条的提醒时间挪到 `remind_at`、清掉「弹过」。返回挪了几条。"""
+    when = remind_text(remind_at)
+    wanted = {str(k) for k in (keys or [])}
+
+    def apply(t: TodoItem) -> None:
+        t.remind_at = when
+        t.notified = False
+
+    return len(_change(lambda t: t.key in wanted, apply))
+
+
+def clear_done() -> int:
+    """删掉做完的那几条。返回删了几条（一条都没有就什么都不写）。"""
+    global _last_note
+    p = path()
+    items = _read(p)
+    read_note = _last_note
+    kept = [t for t in items if not t.done]
+    gone = len(items) - len(kept)
+    if not gone:
+        _last_note = read_note
+        return 0
+    _last_note = _join(read_note, _write(p, kept))
+    return gone

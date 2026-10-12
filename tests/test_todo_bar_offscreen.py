@@ -96,9 +96,10 @@ class FakeFeed(QObject):
         self.changed.emit()
 
 
-def _stage(i: int = 1, **kw) -> TodoItem:
-    kw.setdefault("target", ("check", {"order_id": i}))
-    return TodoItem("stage", f"stage:{i}", f"JX-{i:03d} 卡在核对", "有 2 处错误没处理", **kw)
+def _visit(i: int = 1, **kw) -> TodoItem:
+    """一条带去处的会后待办（2026-10-12「单子卡在哪一步」那一种拿掉了，带去处的只剩会后的：点它去会话记录那一场）。"""
+    kw.setdefault("target", ("meetings", {"meeting_id": i}))
+    return TodoItem("meeting", f"meeting:9{i}:2", f"回访 JX-{i:03d}", "有 2 处要跟进", **kw)
 
 
 def _manual(i: int = 1, **kw) -> TodoItem:
@@ -141,23 +142,18 @@ def _bound(home, items=(), note: str = "") -> FakeFeed:
 # ---------------------------------------------------------------- 条本身
 
 def test_rows_show_kind_tags_and_the_badge_counts_open_items(bar) -> None:
-    bar.set_items([_stage(), _manual(), _meeting(done=True)], "")
+    bar.set_items([_visit(), _manual(), _meeting(done=True)], "")
     rows = bar.rows()
-    # 单子那种只有真卡住的才叫「卡住」（复核实跑：进行中带角标的也挂着黄色「卡住」，侧栏上它明明是进行中）
-    assert [ps.tag_text(r) for r in rows] == ["进行中", "手写", "会后"]
-    blocked = TodoItem(kind="stage", key="stage:check", title="核对：2 个错误", blocked=True)
-    bar.set_items([blocked, _stage()], "")
-    assert [ps.tag_text(r) for r in bar.rows()] == ["卡住", "进行中"]
+    # 2026-10-12 起只有两种：会后 / 手写（「卡住 / 进行中」那一种拿掉了）
+    assert [ps.tag_text(r) for r in rows] == ["会后", "手写", "会后"]
     tags = [r.findChild(QLabel, "homeTodoTag") for r in bar.rows()]
-    assert [t.property("blocked") for t in tags] == ["true", "false"]
-    bar.set_items([_stage(), _manual(), _meeting(done=True)], "")
-    rows = bar.rows()
-    assert [r.title_text() for r in rows] == ["JX-001 卡在核对", "给米兰之窗回电话 1", "发报价单 1"]
+    assert all(t.property("blocked") is None for t in tags)
+    assert [r.title_text() for r in rows] == ["回访 JX-001", "给米兰之窗回电话 1", "发报价单 1"]
     assert bar._badge.text() == "2" and not bar._badge.isHidden()      # noqa: SLF001 - 做完的不算
     assert bar.open_count() == 2
     assert bar._empty.isHidden(), "有条目就不写「没有待办」"              # noqa: SLF001
     # 说明在悬停里（一行放不下时人还看得到全文）
-    assert rows[0].toolTip() == "有 2 处错误没处理"
+    assert rows[0].toolTip() == "有 2 处要跟进"
 
 
 def test_the_badge_hides_at_zero_and_the_empty_line_is_one_short_sentence(bar) -> None:
@@ -185,10 +181,9 @@ def test_rows_cap_at_eight_and_the_rest_is_one_line(bar) -> None:
     assert bar._more.isHidden() and len(bar.rows()) == 1               # noqa: SLF001
 
 
-def test_only_toggleable_kinds_get_a_check_box_and_only_manual_gets_a_trash(bar) -> None:
-    bar.set_items([_stage(), _manual(), _meeting()], "")
-    stage, manual, meeting = bar.rows()
-    assert ps.check_box(stage) is None and stage.remove_button() is None
+def test_both_kinds_get_a_check_box_and_only_manual_gets_a_trash(bar) -> None:
+    bar.set_items([_manual(), _meeting()], "")
+    manual, meeting = bar.rows()
     assert isinstance(ps.check_box(manual), QCheckBox) and manual.remove_button() is not None
     assert isinstance(ps.check_box(meeting), QCheckBox) and meeting.remove_button() is None
     assert manual.remove_button().toolTip() == "删掉这条待办"
@@ -244,25 +239,23 @@ def test_trash_emits_removed_with_the_key(bar) -> None:
 def test_the_check_box_and_the_space_key_emit_done_changed(bar) -> None:
     got = []
     bar.done_changed.connect(lambda k, d: got.append((k, d)))
-    bar.set_items([_manual(), _meeting(done=True), _stage()], "")
-    manual, meeting, stage = bar.rows()
+    bar.set_items([_manual(), _meeting(done=True)], "")
+    manual, meeting = bar.rows()
     ps.check_box(manual).click()
     assert got == [("manual:1", True)]
     QTest.keyClick(meeting, Qt.Key.Key_Space)
     assert got[-1] == ("meeting:1:1", False), "空格 = 勾 / 取消勾"
-    QTest.keyClick(stage, Qt.Key.Key_Space)
-    assert len(got) == 2, "卡住那种没有勾选框，空格什么都不发"
 
 
 def test_click_and_enter_activate_the_row(bar) -> None:
     hit = []
     bar.activated.connect(hit.append)
-    bar.set_items([_stage(), _manual()], "")
-    stage, manual = bar.rows()
-    QTest.mouseClick(stage, Qt.MouseButton.LeftButton)
-    assert [h.key for h in hit] == ["stage:1"]
+    bar.set_items([_visit(), _manual()], "")
+    visit, manual = bar.rows()
+    QTest.mouseClick(visit, Qt.MouseButton.LeftButton)
+    assert [h.key for h in hit] == ["meeting:91:2"]
     QTest.keyClick(manual, Qt.Key.Key_Return)
-    assert [h.key for h in hit] == ["stage:1", "manual:1"]
+    assert [h.key for h in hit] == ["meeting:91:2", "manual:1"]
     assert hit[0] is bar.items()[0], "发的是那一条本身"
 
 
@@ -301,7 +294,7 @@ def test_the_bar_has_no_scroll_area_and_item_of_finds_by_key(bar) -> None:
 def test_the_bar_text_is_plain(bar) -> None:
     from tests.test_plain_text_ui import _offenders, _visible_texts
 
-    bar.set_items([_stage(), _manual(), _meeting(done=True)], "会后待办没拉到：还没登录公司账号")
+    bar.set_items([_visit(), _manual(), _meeting(done=True)], "会后待办没拉到：还没登录公司账号")
     ps.add_button(bar).click()
     pairs = _visible_texts(bar)
     for row in bar.rows():
@@ -342,9 +335,9 @@ def test_an_unbound_page_shows_no_todos_and_touches_nothing(home, monkeypatch) -
 
 
 def test_binding_lists_what_the_feed_has_and_follows_its_signals(home) -> None:
-    feed = _bound(home, [_stage(), _manual()])
+    feed = _bound(home, [_visit(), _manual()])
     bar = home.todo_bar()
-    assert [ps.tag_text(r) for r in bar.rows()] == ["进行中", "手写"]
+    assert [ps.tag_text(r) for r in bar.rows()] == ["会后", "手写"]
     assert feed.calls == [], "绑上只接线，不拉会后待办"
     feed.set_items([_meeting()], "")
     assert [ps.tag_text(r) for r in bar.rows()] == ["会后"], "它发 changed 首页照着重摆"
@@ -368,23 +361,20 @@ def test_a_targeted_item_navigates_and_home_does_not_echo_the_ai_sentence(home) 
     """点一条带去处的待办：去那一页。壳层回的那一句是目标页给 AI 的话（apply_params），
     2026-09-28 铁律 12 起不再写到首页那一行上——人已经站在那一页上了。"""
     calls = []
-    home.navigate_handler = lambda page, params: calls.append((page, params)) or "已打开核对页，停在 JX-001。"
-    _bound(home, [_stage(1)])
+    home.navigate_handler = lambda page, params: calls.append((page, params)) or "已打开会话记录，停在 JX-001。"
+    _bound(home, [_visit(1)])
     home.todo_bar().rows()[0].activated.emit(home.todo_bar().items()[0])
-    assert calls == [("check", {"order_id": 1})]
+    assert calls == [("meetings", {"meeting_id": 1})]
     assert home._note.isHidden() and "JX-001" not in home._note.text()  # noqa: SLF001
 
 
-def test_an_item_without_a_target_toggles_and_a_stage_item_does_nothing(home) -> None:
-    feed = _bound(home, [_manual(1), _meeting(2, done=True), _stage(3, target=None)])
+def test_an_item_without_a_target_toggles(home) -> None:
+    feed = _bound(home, [_manual(1), _meeting(2, done=True)])
     bar = home.todo_bar()
     bar.activated.emit(bar.item_of("manual:1"))
     assert feed.calls[-1] == ("set_manual_done", "manual:1", True)
     bar.activated.emit(bar.item_of("meeting:2:1"))
     assert feed.calls[-1] == ("set_meeting_done", "meeting:2:1", False), "按种类挑方法"
-    n = len(feed.calls)
-    bar.activated.emit(bar.item_of("stage:3"))
-    assert len(feed.calls) == n, "卡住那种点了什么都不做"
     assert ps.check_box(bar.rows()[0]).isChecked(), "勾完照数据那边重摆，框上是记住的那一态"
 
 
@@ -448,6 +438,6 @@ def test_the_code_default_and_the_template_agree_on_todos() -> None:
 def test_the_page_text_stays_plain_with_todos_bound(home) -> None:
     from tests.test_plain_text_ui import _offenders, _visible_texts
 
-    _bound(home, [_stage(), _manual(), _meeting()], "会后待办没拉到：还没登录公司账号")
+    _bound(home, [_visit(), _manual(), _meeting()], "会后待办没拉到：还没登录公司账号")
     ps.add_button(home.todo_bar()).click()
     assert not _offenders(_visible_texts(home))

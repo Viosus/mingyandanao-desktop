@@ -25,9 +25,10 @@ from activity.ui_actions import KNOWN_PAGES  # noqa: E402
 
 
 def test_the_sidebar_is_what_the_user_asked_for() -> None:
-    """用户定的：首页、资源、明言AI、整理、核对、知识库、客户、会话记录，最下面设置。"""
+    """用户定的：首页、资源、明言AI、整理、核对、知识库、客户、会话记录，最下面设置。
+    2026-10-12 用户加了「待办」（「在侧边栏里面专门有一个地方可以管理待办事项」），摆在首页下面。"""
     labels = [label for _t, items in NAV_SECTIONS for _k, label, _i in items]
-    assert labels == ["首页", "资源", "明言AI", "整理", "核对", "知识库", "客户", "会话记录"]
+    assert labels == ["首页", "待办", "资源", "明言AI", "整理", "核对", "知识库", "客户", "会话记录"]
     assert SIDEBAR_KEYS[-1] == "settings" and label_of("settings") == "设置"
     assert label_of("orders") == "资源" and label_of("format") == "整理"
 

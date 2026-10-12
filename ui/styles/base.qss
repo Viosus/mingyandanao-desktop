@@ -629,6 +629,11 @@ QPushButton#navItem {
     font-size: 16px;
 }
 
+/* 窗口矮得放不下全部导航项时矮一档（ui/widgets/sidebar.py `_sync_compact`，2026-10-12） */
+QPushButton#navItem[compact="true"] {
+    min-height: 40px;
+}
+
 QPushButton#navItem:hover {
     background-color: @{bg.navHover};
 }
@@ -654,6 +659,22 @@ QLabel#navBadge[dot="true"] {
     background-color: @{state.error};
     border-radius: 4px;
     padding: 0px;
+}
+
+/* 「待办」挂的到点条数（2026-10-12）：字用主色，图标轨上的点也是主色（红点留给「卡住了」） */
+QLabel#navBadge[tone="due"] {
+    color: @{accent.primary};
+}
+
+QLabel#navBadge[tone="due"][dot="true"] {
+    background-color: @{accent.primary};
+}
+
+/* 待办到点提醒的小窗（ui/widgets/todo_toast.py） */
+#todoToast {
+    background-color: @{bg.panel};
+    border: 1px solid @{border.ctrl};
+    border-radius: 8px;
 }
 
 /* 内容区顶上那条细栏（ui/widgets/content_header.py） */

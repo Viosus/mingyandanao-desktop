@@ -68,6 +68,8 @@ _PAGE_CLASSES = (
     # 整理页 2026-09-25 补进名单：那段「做订单和合同要哪种格式」的话从常显 QLabel 挪成了
     # 「要转的文件」框的悬停提示，悬停一样是人看得见的文字，得扫到
     ("activity.format_activity", "FormatActivity"),
+    # 侧栏「待办」页 2026-10-12
+    ("activity.todos_activity", "TodosActivity"),
 )
 
 

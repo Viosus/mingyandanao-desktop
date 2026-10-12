@@ -187,6 +187,14 @@ DATA_LABELS.update(_names(
     "dictPageEditing dictNormalizeHint",
     "知识库各页：正在编辑哪一条、规矩正文（数据），各 *Hint 是做完一下的结果"))
 DATA_LABELS.update(_names(
+    "todosHint todosNote todoToastItem todoToastMore",
+    "侧栏「待办」页与到点提醒小窗（2026-10-12）：todosHint 是做完一下的结果，todosNote 是会后待办取的结果 / "
+    "没取的原因与「没有待办」那句事实，提醒小窗里是到点的待办原文与提醒时间（数据）"))
+DATA_LABELS.update(_names(
+    "ruleConflictWhy ruleConflictMeta ruleConflictResult",
+    "AI 规矩的规则冲突对照窗（2026-10-12）：冲突种类与理由（AI 体检的原话，数据）、每栏那一行用在哪 / 状态 / 来源"
+    "（数据）、存了没有（结果）"))
+DATA_LABELS.update(_names(
     "settingsHint accountHint provisionHint capsHint cacheState cadState settingsValue aboutValue",
     "设置与关于：每一格的值（路径、版本、身份、CAD 通道状态、库里的计数），各 *Hint 是结果"))
 DATA_LABELS.update(_names(

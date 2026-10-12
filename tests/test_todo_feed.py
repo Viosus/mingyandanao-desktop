@@ -1,9 +1,13 @@
 # -*- coding: utf-8 -*-
 """首页待办栏的数据源（activity/todo_feed.py）与它下面的两个纯函数（2026-09-27 S5 #5）。
 
-假 client、全程不联网：会后待办按 `max_customers` 截并说清看了几家、三源合成的顺序、
+假 client、全程不联网：会后待办按 `max_customers` 截并说清看了几家、两源合成的顺序、
 节流、没会话 / 断网时同步说原因不起线程、勾会后待办成功与失败放回、手写待办加勾删、
-每次变动都发 `changed`；外加 `from_stage_states`：卡住的在前、进行中没角标的不列。"""
+每次变动都发 `changed`。
+
+2026-10-12：「单子卡在哪一步」那一源拿掉了（做完了还反复提醒，`from_stage_states` 连同 stage_todos.py 删了）；
+手写待办加了提醒时间——首页只摆到点了、没做完的（`home_items`），到点没弹过的交给提醒（`due_unnotified`），
+「稍后再提醒」挪时间、改了提醒时间清掉「弹过」。"""
 
 from __future__ import annotations
 
@@ -28,9 +32,7 @@ from bll.brain.errors import NO_SESSION_MSG, BrainError  # noqa: E402
 from bll.brain.models import Card, Customer, CustomerPage, Recap  # noqa: E402
 from bll.todos import local_store  # noqa: E402
 from bll.todos.meeting_todos import collect_open_todos  # noqa: E402
-from bll.todos.model import KIND_MANUAL, KIND_MEETING, KIND_STAGE, TodoItem, open_count  # noqa: E402
-from bll.todos.stage_todos import from_stage_states  # noqa: E402
-from bll.workflow.stages import StageState  # noqa: E402
+from bll.todos.model import KIND_MANUAL, KIND_MEETING, TodoItem, open_count  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -120,35 +122,6 @@ def _fetch(feed: TodoFeed, force=False) -> bool:
 
 
 # ════════════════════════════════════════════════════════════════ 纯函数
-
-def _states(*specs):
-    out = []
-    for key, state, badge in specs:
-        st = StageState(key, {"intake": "接单", "format": "格式", "check": "核对",
-                              "quote": "报价", "deliver": "交付"}[key],
-                        state=state, badge=badge, detail=f"{key} 的详情", page=key)
-        out.append(st)
-    return out
-
-
-def test_from_stage_states_keeps_blocked_first_and_drops_active_without_badge() -> None:
-    states = _states(("intake", "active", "3 单没合同"), ("format", "done", ""),
-                     ("check", "blocked", "8 个错误"), ("quote", "active", ""), ("deliver", "pending", ""))
-    states[2].next_page = "check"
-    states[2].next_params = {"order_id": 7}
-    items = from_stage_states(states)
-    assert [(t.key, t.blocked) for t in items] == [("stage:check", True), ("stage:intake", False)]
-    assert items[0].title == "核对：8 个错误" and items[0].detail == "check 的详情"
-    assert items[0].target == ("check", {"order_id": 7})       # hint_target 的落点，不是 page
-    assert items[1].target == ("intake", {})
-    assert all(t.kind == KIND_STAGE and not t.can_toggle() for t in items)
-    assert from_stage_states([]) == [] and from_stage_states(None) == []
-
-
-def test_blocked_without_a_badge_still_lists_by_its_title() -> None:
-    items = from_stage_states(_states(("check", "blocked", "")))
-    assert len(items) == 1 and items[0].title == "核对" and items[0].blocked
-
 
 def test_collect_open_todos_reads_every_customer_and_says_so() -> None:
     client = _server()
@@ -242,17 +215,16 @@ def test_fetch_fills_meetings_emits_signals_and_caps_by_settings(monkeypatch) ->
     assert client.closed == 1
 
 
-def test_aggregate_order_across_the_three_sources() -> None:
+def test_aggregate_order_across_the_two_sources() -> None:
     feed = _feed(_server())
-    feed.set_stage_states(_states(("intake", "active", "3 单没合同"), ("check", "blocked", "8 个错误")))
     old = feed.add_manual("旧的手写")
     old.created_at = "2026-09-01 08:00:00"
     new = feed.add_manual("新的手写")
     _fetch(feed)
     keys = [t.key for t in feed.items()]
-    assert keys == ["stage:check", "stage:intake", new.key, old.key,
-                    "meeting:200:21", "meeting:100:11", "meeting:200:22"]
-    assert open_count(feed.items()) == 7
+    assert keys == [new.key, old.key, "meeting:200:21", "meeting:100:11", "meeting:200:22"]
+    assert open_count(feed.items()) == 5
+    assert not hasattr(feed, "set_stage_states"), "「单子卡在哪一步」那一源 2026-10-12 拿掉了"
 
 
 def test_refresh_is_throttled_until_refresh_minutes_pass_or_forced(monkeypatch) -> None:
@@ -375,15 +347,80 @@ def test_corrupt_store_note_reaches_the_feed() -> None:
     assert feed.add_manual("新的") and "读不出来" not in feed.note()   # 之后顺利的操作把说明清掉
 
 
-def test_stage_states_alone_need_no_network_or_disk(monkeypatch) -> None:
+def test_building_the_feed_needs_no_network_or_disk(monkeypatch) -> None:
     monkeypatch.setattr(local_store, "load", lambda: (_ for _ in ()).throw(AssertionError("不许读盘")))
+    TodoFeed()
+
+
+# ════════════════════════════════════════════════════════════════ 提醒时间（2026-10-12）
+
+def _at(text: str):
+    from datetime import datetime
+
+    return datetime.strptime(text, "%Y-%m-%d %H:%M")
+
+
+def test_home_items_are_only_the_due_and_open_ones() -> None:
     feed = TodoFeed()
-    got = []
-    feed.changed.connect(lambda: got.append(True))
-    feed.set_stage_states(_states(("check", "blocked", "8 个错误")))
-    assert got == [True]
-    monkeypatch.undo()
-    assert [t.key for t in feed.items()] == ["stage:check"]
+    now = _at("2026-10-12 10:00")
+    plain = feed.add_manual("没定时间的")
+    past = feed.add_manual("早该做了", "2026-10-12 09:00")
+    later = feed.add_manual("下午再说", "2026-10-12 15:00")
+    done = feed.add_manual("做完了")
+    feed.set_manual_done(done.key, True)
+    shown = [t.key for t in feed.home_items(now)]
+    assert set(shown) == {plain.key, past.key}
+    assert later.key not in shown and done.key not in shown
+    assert {t.key for t in feed.home_items(_at("2026-10-12 15:00"))} == {plain.key, past.key, later.key}
+    assert {t.key for t in feed.items()} >= {plain.key, past.key, later.key, done.key}, "待办页全列"
+
+
+def test_due_unnotified_then_mark_notified_and_next_remind() -> None:
+    feed = TodoFeed()
+    now = _at("2026-10-12 10:00")
+    past = feed.add_manual("早该做了", "2026-10-12 09:00")
+    later = feed.add_manual("下午再说", "2026-10-12 15:00")
+    feed.add_manual("没定时间的")              # 不带提醒时间的不弹
+    assert [t.key for t in feed.due_unnotified(now)] == [past.key]
+    assert feed.next_remind(now) == _at("2026-10-12 15:00")
+    feed.mark_notified([past.key])
+    assert feed.due_unnotified(now) == []
+    # 重读文件：「弹过」落盘了，下次启动不再弹
+    again = TodoFeed()
+    assert again.due_unnotified(now) == [] and again.next_remind(now) == _at("2026-10-12 15:00")
+    assert [t.key for t in again.due_unnotified(_at("2026-10-12 15:00"))] == [later.key]
+
+
+def test_snooze_moves_the_time_and_editing_the_time_rearms_the_reminder() -> None:
+    feed = TodoFeed()
+    now = _at("2026-10-12 10:00")
+    item = feed.add_manual("回电话", "2026-10-12 09:30")
+    feed.mark_notified([item.key])
+    assert feed.snooze([item.key], 10, now=now) == 1
+    got = next(t for t in feed.items() if t.key == item.key)
+    assert got.remind_at == "2026-10-12 10:10" and not got.notified
+    assert feed.home_items(now) == [], "挪到以后了，首页先不摆"
+    feed.mark_notified([item.key])
+    feed.update_manual(item.key, remind_at="2026-10-13 08:00")
+    got = next(t for t in feed.items() if t.key == item.key)
+    assert got.remind_at == "2026-10-13 08:00" and not got.notified, "改了提醒时间，到新的那一刻再弹"
+    feed.update_manual(item.key, title="回冠鲁电话", remind_at="")
+    got = next(t for t in TodoFeed().items() if t.key == item.key)
+    assert (got.title, got.remind_at) == ("回冠鲁电话", "")
+    with pytest.raises(ValueError):
+        feed.update_manual(item.key, remind_at="明天上午")
+    with pytest.raises(ValueError):
+        feed.add_manual("坏时间", "2026-13-40 25:00")
+
+
+def test_clear_done_removes_only_finished_manual_todos() -> None:
+    feed = TodoFeed()
+    a = feed.add_manual("做完的")
+    b = feed.add_manual("没做完")
+    feed.set_manual_done(a.key, True)
+    assert feed.clear_done() == 1
+    assert [t.key for t in TodoFeed().items()] == [b.key]
+    assert feed.clear_done() == 0
 
 
 def test_a_non_utf8_store_is_quarantined_and_said_through_the_feed() -> None:

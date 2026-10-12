@@ -119,7 +119,7 @@ def test_guide_text_is_the_copy_verbatim(real_tour) -> None:
     # 别名、key、中文名三种问法答的是同一份
     assert tour.guide_text("kb") == tour.guide_text("知识库") == tour.guide_text("dict")
     assert tour.guide_text("设置").splitlines()[0] == "「设置」在侧栏最下面。"
-    assert tour.guide_text("首页").splitlines()[0] == "「首页」在侧栏最上面那三项里。"
+    assert tour.guide_text("首页").splitlines()[0] == "「首页」在侧栏最上面那几项里。"
 
 
 def test_guide_text_unknown_page_lists_what_it_can_answer() -> None:

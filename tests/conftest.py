@@ -144,6 +144,10 @@ def pytest_configure(config):
     from bll.knowledge import profile as _profile
 
     _profile.AUTO = False
+    # 待办到点提醒（2026-10-12）：测试全程不起计时器、不弹提醒小窗（要测的用例自己打开 `todo_reminder.AUTO`）
+    from activity import todo_reminder as _todo_reminder
+
+    _todo_reminder.AUTO = False
 
     # 导出目录与用户模板目录（2026-09-28 那一回）不用再单独换：`export_root` / `templates_dir` 从
     # 2026-10-04 起都经上面换掉的 `_data_root` 出，晚到的计时器让交付页 / 整理页 refresh 一次也只会在

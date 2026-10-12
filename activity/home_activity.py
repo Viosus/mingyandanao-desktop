@@ -47,9 +47,10 @@
 「待办事项」那一条（2026-09-27 第二轮 S5 #5，`ui/widgets/todo_bar.py`）：摆在那一行结果与「订单文件夹」
 之间。**数据不是首页的**：壳层把 `activity/todo_feed.py` 的那份交过来（`bind_todo_feed`），这里只接线、
 按它手里的摆、把人做的事（点一条、勾一条、记一条、删一条）交回给它。单独建时零 IO，条上只写「没有待办」。
+**2026-10-12 起只摆到点了、没做完的**（`TodoFeed.home_items`；带提醒时间、还没到点的与做完的在侧栏「待办」页），
+「单子卡在哪一步」那一种拿掉了（做完了还反复提醒，用户「完全没必要提醒任何功能里面的待办事项」）。
 - 点一条：带 `target` 的去那一页（`navigate_handler`；壳层回的那句是目标页给 AI 的话，2026-09-28 起
-  不写到首页的 `_note` 上——铁律 12）；没有去处、能勾的
-  就当勾了一下；「卡住」那种没有「做完」一说，点了什么都不做（`TodoItem.can_toggle`）。
+  不写到首页的 `_note` 上——铁律 12）；没有去处、能勾的就当勾了一下（`TodoItem.can_toggle`）。
 - 勾 / 记 / 删都交给数据那边（`set_manual_done` / `set_meeting_done` / `add_manual` / `remove_manual`），
   完了照它现在手里的重摆一遍——它自己也会发 `changed`，多摆一次只是几行内存里的东西。
 - 会后待办进首页那一刻拉一次（`refresh` → `feed.refresh_meetings()`，拉不拉由它按过期判，
@@ -671,7 +672,9 @@ class HomeActivity(PageDragFeedback, PageActivity):
             self._todo_bar.set_items([], "")
             return
         try:
-            items = list(feed.items() or [])
+            # 首页只摆到点了、没做完的（2026-10-12：以后的、做完的在侧栏「待办」页）；没这个口子的数据源照全列
+            home_items = getattr(feed, "home_items", None)
+            items = list((home_items() if callable(home_items) else feed.items()) or [])
             note = str(feed.note() or "")
         except Exception:  # noqa: BLE001 - 槽里抛出去 = 点了没反应；原因进日志
             _log.exception("首页取待办失败")
@@ -679,8 +682,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
         self._todo_bar.set_items(items, note)
 
     def _on_todo_activated(self, item) -> None:
-        """点了一条：有去处的去那一页（壳层回的那句写在下面）；没去处、能勾的当勾了一下；
-        「卡住」那种没有「做完」一说，点了什么都不做。"""
+        """点了一条：有去处的去那一页（壳层回的那句写在下面）；没去处、能勾的当勾了一下。"""
         target = getattr(item, "target", None)
         if target:
             try:

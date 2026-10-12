@@ -8,7 +8,8 @@
 
 几条口径：
 - **本件零 IO、零业务判据**：条目是 `bll.todos.model.TodoItem`，能不能勾由 `can_toggle()` 说、
-  种类标签由 `model.tag_of()` 给（卡住 / 进行中 / 会后 / 手写）、角标的数由 `open_count()` 算——这里只把它们摆出来；点了什么发信号，
+  种类标签由 `model.tag_of()` 给（会后 / 手写；2026-10-12 拿掉了「卡住 / 进行中」那一种）、角标的数由 `open_count()` 算——
+  这里只把它们摆出来（首页交来的是到点了、没做完的那几条，`TodoFeed.home_items`）；点了什么发信号，
   做什么（跳页、记勾、记一条、删一条）由页面决定。
 - 收起 / 展开是一枚**图标键**（用户 #5 点名），不写字；收起了表头还在、角标照写数。记不记住由页面管：
   `toggled` 只在人点了那枚键时发，`set_collapsed` 不发——开机按配置摆的那一下不该写盘。
@@ -152,7 +153,6 @@ class _TodoRow(QFrame):
         tag = QLabel(tag_of(item))
         tag.setObjectName("homeTodoTag")
         tag.setProperty("kind", str(item.kind or ""))
-        tag.setProperty("blocked", "true" if item.blocked else "false")     # 只有真卡住的才用警示色
         lay.addWidget(tag, 0, Qt.AlignmentFlag.AlignVCenter)
         self._tag = tag
         self._title = _ElideLabel("homeTodoTitle")
@@ -324,13 +324,16 @@ class TodoBar(QFrame):
         shown = self._items[:MAX_ROWS]
         # 行只在条目真变了才重建（复核实跑：取会后待办时每个进度回调都重摆一遍，行闪、焦点被甩掉，
         # 按到一半的勾在重建的行上落空）。签名 = 每行看得见的那几样
-        signature = [(t.key, t.kind, t.title, t.detail, bool(t.done), bool(t.blocked)) for t in shown]
+        signature = [(t.key, t.kind, t.title, t.detail, bool(t.done)) for t in shown]
         if signature != getattr(self, "_row_signature", None):
             focused_key = self._focused_row_key()
             for row in self._rows:
                 row.hide()
                 row.setParent(None)
                 row.deleteLater()
+            # 换下来的行留一个引用到下一回：勾掉一条的那一下首页就把它摘了（2026-10-12 起首页只摆没做完的），
+            # 正在发 toggled 的那颗勾选框不能在它自己的信号里被 Python 回收删掉，等 deleteLater 在下一拍收
+            self._retired = list(self._rows)
             self._rows = []
             for item in shown:
                 row = _TodoRow(item, self._rows_host)

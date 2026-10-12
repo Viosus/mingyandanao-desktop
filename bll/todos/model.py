@@ -1,20 +1,35 @@
-"""待办条目的形状与合成顺序（2026-09-27 S5 #5）。纯数据，零 Qt、零 IO。
+"""待办条目的形状、到点判据与合成顺序（2026-09-27 S5 #5；2026-10-12 改）。纯数据，零 Qt、零 IO。
 
-`TodoItem.kind` 只有三个值（`KIND_*`），界面上的种类标签由 `KIND_ZH` 翻——翻不出的种类照原码显示成
+`TodoItem.kind` 只有两个值（`KIND_*`），界面上的种类标签由 `KIND_ZH` 翻——翻不出的种类照原码显示成
 「其他」而不是 KeyError（同「读共库的码要兜得住没见过的值」那条）。
-`key` 是这一条的唯一键，三源各自的前缀：`stage:<阶段 key>`、`meeting:<场次 id>:<卡片 id>`、`manual:<uuid>`。
-`target` 是点它要去哪：`("orders", {"order_id": 12})` 这种 `(页面 key, 参数)`，None = 点了只勾。
+`key` 是这一条的唯一键，两源各自的前缀：`meeting:<场次 id>:<卡片 id>`、`manual:<uuid>`。
+`target` 是点它要去哪：`("meetings", {"meeting_id": 12})` 这种 `(页面 key, 参数)`，None = 点了只勾。
+
+**2026-10-12 拿掉「单子卡在哪一步」**（用户：「待办事项里会对各个功能里面已经完成过的项目进行重复提醒，其实完全
+没必要，甚至完全没必要提醒任何功能里面的待办事项」）：那几条由阶段状态按全库算（废件永远是废件、核对只看最后一次
+落库的那一回），做完了也一直挂着、又勾不掉。`KIND_STAGE` / `blocked` 连同 `stage_todos.py` 一起删了，侧栏的阶段角标
+不动。会后待办（明言大脑复盘里 AI 提的）用户拍板留着。
+
+**提醒时间**（同日用户：「在侧边栏里面专门有一个地方可以管理待办事项，让应用可以在不同的时间显示这些事项」）：
+手写的那几条可以带 `remind_at`（`YYYY-MM-DD HH:MM`，北京时间，`bll.clock`）。没带的一直「到点了」；带了的到那一刻
+之前只在侧栏「待办」页的「以后」里，到点才出现在首页待办栏，壳层到点弹一个小提醒（`notified` 记弹过没有）。
+判据只此一处：`is_due`。
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 
-KIND_STAGE = "stage"
 KIND_MEETING = "meeting"
 KIND_MANUAL = "manual"
 
-KIND_ZH: Dict[str, str] = {KIND_STAGE: "卡住", KIND_MEETING: "会后", KIND_MANUAL: "手写"}
+KIND_ZH: Dict[str, str] = {KIND_MEETING: "会后", KIND_MANUAL: "手写"}
+
+#: 提醒时间的写法（存进 todos.json 的就是这个样子）
+REMIND_FORMAT = "%Y-%m-%d %H:%M"
+_REMIND_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
 
 
 def kind_zh(kind: str) -> str:
@@ -23,11 +38,38 @@ def kind_zh(kind: str) -> str:
 
 
 def tag_of(item: "TodoItem") -> str:
-    """这一条在界面上的种类标签：单子那种**只有卡住了才叫「卡住」**，进行中带角标的叫「进行中」
-    ——复核实跑看到「接单：缺合同、料单」（active）也挂着黄色「卡住」，侧栏上它明明是进行中。"""
-    if item.kind == KIND_STAGE and not item.blocked:
-        return "进行中"
+    """这一条在界面上的种类标签（手写 / 会后）。"""
     return kind_zh(item.kind)
+
+
+def remind_text(value) -> str:
+    """提醒时间 → 存进文件的那一串（`YYYY-MM-DD HH:MM`）；空的回空串；认不出抛中文 ValueError。
+    收 datetime，也收字符串（秒那一截去掉）。"""
+    if value is None or value == "":
+        return ""
+    if isinstance(value, datetime):
+        return value.strftime(REMIND_FORMAT)
+    text = str(value).strip()
+    if not text:
+        return ""
+    if len(text) == 19 and text[16] == ":":
+        text = text[:16]                      # 带秒的
+    if not _REMIND_RE.match(text):
+        raise ValueError(f"提醒时间「{value}」不是「年-月-日 时:分」的样子。")
+    try:
+        datetime.strptime(text, REMIND_FORMAT)
+    except ValueError as exc:
+        raise ValueError(f"提醒时间「{value}」不是一个真日子。") from exc
+    return text
+
+
+def remind_dt(item: "TodoItem") -> Optional[datetime]:
+    """这一条的提醒时间（datetime）；没带或写坏了是 None。"""
+    try:
+        text = remind_text(item.remind_at)
+    except ValueError:
+        return None
+    return datetime.strptime(text, REMIND_FORMAT) if text else None
 
 
 @dataclass
@@ -42,24 +84,55 @@ class TodoItem:
     created_at: str = ""
     #: 会后待办：服务器给的时间（原样字符串，排序用；缺就是空串排最后）
     when: str = ""
-    #: 单子卡住了（blocked）：排最前
-    blocked: bool = False
+    #: 手写的：提醒时间（`YYYY-MM-DD HH:MM`，空 = 不提醒、一直显示）
+    remind_at: str = ""
+    #: 手写的：到点那一下提醒弹过没有（改了提醒时间就清掉）
+    notified: bool = False
 
     def can_toggle(self) -> bool:
-        """卡住那种没有「做完」一说（做完的判据是阶段状态自己变），只有会后与手写能勾。"""
+        """会后与手写都能勾。"""
         return self.kind in (KIND_MEETING, KIND_MANUAL)
 
 
-def aggregate(stage: List[TodoItem], manual: List[TodoItem], meeting: List[TodoItem]) -> List[TodoItem]:
-    """三源合成一张清单：卡住的 → 进行中带角标的 → 手写（新在前）→ 会后（按时间，没时间的排最后）。
+def is_due(item: TodoItem, now: datetime) -> bool:
+    """到点了没有：没带提醒时间的一直算到点了；带了的到那一刻才算（写坏的当没带）。"""
+    when = remind_dt(item)
+    return when is None or when <= now
+
+
+def due_open(items: List[TodoItem], now: datetime) -> List[TodoItem]:
+    """首页待办栏摆的：到点了、没做完的（顺序不动）。"""
+    return [t for t in items if not t.done and is_due(t, now)]
+
+
+def due_unnotified(items: List[TodoItem], now: datetime) -> List[TodoItem]:
+    """该弹提醒的：手写的、带了提醒时间、到点了、没做完、还没弹过。"""
+    return [t for t in items
+            if t.kind == KIND_MANUAL and not t.done and not t.notified
+            and remind_dt(t) is not None and is_due(t, now)]
+
+
+def next_remind(items: List[TodoItem], now: datetime) -> Optional[datetime]:
+    """下一个还没到的提醒时间（没做完、没弹过的手写待办里最早的那个）；没有回 None。"""
+    later = [remind_dt(t) for t in items
+             if t.kind == KIND_MANUAL and not t.done and not t.notified]
+    later = [w for w in later if w is not None and w > now]
+    return min(later) if later else None
+
+
+def snoozed(now: datetime, minutes: int) -> str:
+    """「稍后再提醒」：从现在往后 `minutes` 分钟（至少 1 分钟）。"""
+    return (now + timedelta(minutes=max(1, int(minutes)))).strftime(REMIND_FORMAT)
+
+
+def aggregate(manual: List[TodoItem], meeting: List[TodoItem]) -> List[TodoItem]:
+    """两源合成一张清单：手写（新在前）→ 会后（按时间，没时间的排最后）。
     每一源内部不改条目，只排序；同一 key 出现两次留第一次。"""
-    blocked = [t for t in stage if t.blocked]
-    active = [t for t in stage if not t.blocked]
     manual_sorted = sorted(manual, key=lambda t: t.created_at or "", reverse=True)
     meeting_sorted = sorted(meeting, key=lambda t: (t.when == "", t.when, t.title))
     out: List[TodoItem] = []
     seen = set()
-    for t in blocked + active + manual_sorted + meeting_sorted:
+    for t in manual_sorted + meeting_sorted:
         if t.key in seen:
             continue
         seen.add(t.key)

@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
-"""首页「待办事项」栏的数据源：三源合一、后台取会后待办、勾掉写回服务器（2026-09-27 第二轮 S5 #5）。
+"""待办的数据源：两源合一、后台取会后待办、勾掉写回服务器（2026-09-27 第二轮 S5 #5；2026-10-12 改）。
 
-界面（`ui/widgets/todo_bar.py`）只认这个对象的鸭子型：`items()` / `note()` / `changed` /
-`busy_changed` / 几个动作。判据全在 `bll/todos/`，这里只做线程与信号那一层，不另写一份。
+壳层养一份，侧栏「待办」页（`activity/todos_activity.py`，`items()` 全列）、首页那一条（`ui/widgets/todo_bar.py`，
+`home_items()` 只要到点了、没做完的）、到点提醒（`activity/todo_reminder.py`）共用。界面只认这个对象的鸭子型：
+`items()` / `home_items()` / `note()` / `changed` / `busy_changed` / 几个动作。判据全在 `bll/todos/`，
+这里只做线程与信号那一层，不另写一份。
 
-三源
+两源（2026-10-12 拿掉了「单子卡在哪一步」：做完了还反复提醒，见 `bll/todos/model.py` 文件头）
 ----
-- 单子卡在哪一步：壳层 `_refresh_stages` 算完阶段状态就 `set_stage_states(states)` 交进来
-  （不落盘，阶段状态恒由 `bll.workflow.stages` 从库里算）；
 - 会后待办：`refresh_meetings()` 起一个 `BrainTask` 跑 `meeting_todos.collect_open_todos`
   （读请求带代次，过期的丢；勾掉走 `set_card` 是写请求，结果永远交代）；
 - 手写的：`bll.todos.local_store`（数据盘上一份 JSON），第一次要用到才读（构造零 IO——
@@ -50,8 +50,8 @@ from activity.brain_tasks import (
 )
 from bll.todos import local_store
 from bll.todos.meeting_todos import collect_open_todos
+from bll.todos import model as todo_model
 from bll.todos.model import KIND_MEETING, TodoItem, aggregate
-from bll.todos.stage_todos import from_stage_states
 
 #: 取会后待办时那一句（进度）；名字不叫 *_NOTE（铁律 12 的护栏按名字认「说明」）
 FETCHING_TEXT = "正在取会后待办"
@@ -59,6 +59,13 @@ FETCHING_TEXT = "正在取会后待办"
 
 def _log(msg: str) -> None:
     print(f"[todo_feed] {msg}", file=sys.stderr, flush=True)
+
+
+def _now():
+    """北京时间现在（`bll.clock.now`，naive datetime）。"""
+    from bll.clock import now
+
+    return now()
 
 
 def _parse_meeting_key(key: str):
@@ -83,7 +90,6 @@ class TodoFeed(QObject):
 
     def __init__(self, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
-        self._stage: List[TodoItem] = []
         self._manual: List[TodoItem] = []
         self._meeting: List[TodoItem] = []
         self._manual_loaded = False
@@ -116,9 +122,23 @@ class TodoFeed(QObject):
     # ================================================================ 读
 
     def items(self) -> List[TodoItem]:
-        """三源合成的清单（顺序见 `bll.todos.model.aggregate`）。"""
+        """两源合成的全部清单，含没到点的、做完的（侧栏「待办」页摆它；顺序见 `bll.todos.model.aggregate`）。"""
         self._ensure_manual_loaded()
-        return aggregate(self._stage, self._manual, self._meeting)
+        return aggregate(self._manual, self._meeting)
+
+    def home_items(self, now=None) -> List[TodoItem]:
+        """首页那一条摆的：到点了、没做完的（`model.due_open`）。`now` 缺省北京时间现在。"""
+        return todo_model.due_open(self.items(), now or _now())
+
+    def due_unnotified(self, now=None) -> List[TodoItem]:
+        """该弹提醒的那几条（`model.due_unnotified`）。"""
+        self._ensure_manual_loaded()
+        return todo_model.due_unnotified(self._manual, now or _now())
+
+    def next_remind(self, now=None):
+        """下一个还没到的提醒时间（datetime）；没有回 None。"""
+        self._ensure_manual_loaded()
+        return todo_model.next_remind(self._manual, now or _now())
 
     def note(self) -> str:
         """一句说明：会后待办取的结果 / 为什么没取，外加手写待办那边的说明（有才带）。"""
@@ -133,13 +153,6 @@ class TodoFeed(QObject):
 
     def is_busy(self) -> bool:
         return self._fetching
-
-    # ================================================================ 单子卡在哪一步
-
-    def set_stage_states(self, states) -> None:
-        """壳层算完阶段状态交进来（只翻译，不查库）。"""
-        self._stage = from_stage_states(states)
-        self.changed.emit()
 
     # ================================================================ 会后待办
 
@@ -308,10 +321,11 @@ class TodoFeed(QObject):
         self._manual_loaded = True
         self._store_note = local_store.last_note()
 
-    def add_manual(self, title: str) -> TodoItem:
-        """加一条手写待办。空白标题抛 ValueError（中文）；落盘失败不抛，条目照样在清单里、原因在 `note()`。"""
+    def add_manual(self, title: str, remind_at="") -> TodoItem:
+        """加一条手写待办（可带提醒时间）。空白标题、认不出的提醒时间抛 ValueError（中文）；
+        落盘失败不抛，条目照样在清单里、原因在 `note()`。"""
         self._ensure_manual_loaded()
-        item = local_store.add(title)
+        item = local_store.add(title, remind_at)
         self._manual.append(item)
         self._store_note = local_store.last_note()
         self.changed.emit()
@@ -328,6 +342,68 @@ class TodoFeed(QObject):
         self._store_note = local_store.last_note()
         self.changed.emit()
         return True
+
+    def update_manual(self, key: str, *, title=None, remind_at=None) -> bool:
+        """改一条手写待办的内容 / 提醒时间。空白标题、认不出的提醒时间抛 ValueError；清单里没有返回 False。"""
+        self._ensure_manual_loaded()
+        item = next((t for t in self._manual if t.key == key), None)
+        if item is None:
+            return False
+        new_title = None if title is None else str(title).strip()
+        if new_title is not None and not new_title:
+            raise ValueError(local_store.EMPTY_TITLE_MSG)
+        new_remind = None if remind_at is None else todo_model.remind_text(remind_at)
+        if new_title is not None:
+            item.title = new_title
+        if new_remind is not None and new_remind != item.remind_at:
+            item.remind_at, item.notified = new_remind, False
+        if not local_store.update(key, title=new_title, remind_at=new_remind):
+            local_store.save(self._manual)
+        self._store_note = local_store.last_note()
+        self.changed.emit()
+        return True
+
+    def mark_notified(self, keys) -> None:
+        """这几条的提醒弹过了（到点提醒那边调）。"""
+        self._ensure_manual_loaded()
+        wanted = {str(k) for k in (keys or [])}
+        hit = [t for t in self._manual if t.key in wanted]
+        if not hit:
+            return
+        for t in hit:
+            t.notified = True
+        if local_store.mark_notified(wanted) < len(hit):
+            local_store.save(self._manual)
+        self._store_note = local_store.last_note()
+        self.changed.emit()
+
+    def snooze(self, keys, minutes: int, now=None) -> int:
+        """「稍后再提醒」：这几条挪到 `minutes` 分钟以后再提醒。返回挪了几条。"""
+        self._ensure_manual_loaded()
+        when = todo_model.snoozed(now or _now(), minutes)
+        wanted = {str(k) for k in (keys or [])}
+        hit = [t for t in self._manual if t.key in wanted]
+        for t in hit:
+            t.remind_at, t.notified = when, False
+        if hit and local_store.snooze(wanted, when) < len(hit):
+            local_store.save(self._manual)
+        self._store_note = local_store.last_note()
+        self.changed.emit()
+        return len(hit)
+
+    def clear_done(self) -> int:
+        """删掉做完的手写待办。返回删了几条。"""
+        self._ensure_manual_loaded()
+        kept = [t for t in self._manual if not t.done]
+        gone = len(self._manual) - len(kept)
+        if not gone:
+            return 0
+        self._manual = kept
+        if local_store.clear_done() < gone:
+            local_store.save(self._manual)
+        self._store_note = local_store.last_note()
+        self.changed.emit()
+        return gone
 
     def remove_manual(self, key: str) -> bool:
         self._ensure_manual_loaded()

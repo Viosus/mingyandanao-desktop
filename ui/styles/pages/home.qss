@@ -57,10 +57,6 @@
     font-size: 13px;
 }
 
-#pageRoot[pageKey="home"] QLabel#homeTodoTag[blocked="true"] {
-    color: @{state.warn};
-}
-
 #pageRoot[pageKey="home"] QLabel#homeTodoTitle {
     color: @{text.primary};
 }

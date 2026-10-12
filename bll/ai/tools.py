@@ -1034,7 +1034,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              "用户问「X 在哪」「X 怎么用」「忘了怎么操作」时先调它，再照它的原话转述——"
              "它交回的是人写的引导，不是你编的；它没写的按钮、步骤一个字不补。只读，不碰库",
              _p({"page": {"type": "string",
-                          "description": "页 key 或侧栏上的名字：首页 / 资源 / 明言AI / 整理 / 核对 / "
+                          "description": "页 key 或侧栏上的名字：首页 / 待办 / 资源 / 明言AI / 整理 / 核对 / "
                                          "知识库 / 客户 / 会话记录 / 设置；不给就每页一行「在哪」"}}),
              _app_guide, True),
     ToolSpec("query_task_sheets", "按关键词查生产任务单（合同号/客户/项目/产品/业务员），返回单头列表",
@@ -1372,11 +1372,12 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     # 写在这里只会让模型去开一个不存在的页、被 ui_actions.resolve 拒掉。
     # 这里列的 key 必须覆盖 activity/ui_actions.KNOWN_PAGES（tests/test_p5_contract_text.py 锁着）。
     ToolSpec("open_page",
-             "切换到某个界面。侧栏上的：首页、资源、明言AI、整理、核对、知识库、客户、会话记录、设置；"
+             "切换到某个界面。侧栏上的：首页、待办、资源、明言AI、整理、核对、知识库、客户、会话记录、设置；"
              "报价和交付收在资源里，归一词典、AI 规矩、公司知识、用户记忆收在知识库里，关于收在设置里；"
              "Excel 编辑和表单不在侧栏上，按需打开",
              _p({"page": {"type": "string",
-                          "description": "页面 key：home 首页 / orders 资源 / chat 明言AI（就是你所在的对话） /"
+                          "description": "页面 key：home 首页 / todos 待办（手写待办与提醒时间、会后待办） /"
+                                         " orders 资源 / chat 明言AI（就是你所在的对话） /"
                                          " format 整理 / check 核对 / kb 知识库 / settings 设置 /"
                                          " customers 客户（明言大脑服务器上的客户档案，与手机端同一份） /"
                                          " meetings 会话记录（手机上录的拜访录音、转写与复盘） /"

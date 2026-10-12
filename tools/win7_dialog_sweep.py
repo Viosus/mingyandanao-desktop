@@ -784,9 +784,19 @@ def main() -> int:
             # 2026-10-12「AI 规矩」规则冲突对照窗（QDialog，页面上是非模态 show；这一关 exec 一次看它建得出、
             # 月历之外的两栏与标亮在 Qt5 上不炸）。拿随程序发的第一条规则摆左栏，不连库也有
             from activity.rule_conflict_window import RuleConflictWindow
+            from bll.rules import audit
 
             panel = dict_page._rules                   # noqa: SLF001
-            panel.refresh()
+            # 刷新「AI 规矩」会起一次规则体检（强模型）：这一关不碰模型，体检换成「查过、没冲突」
+            # ——当场跑（不起线程），不然线程晚到、换回去之后才调真的那一个
+            real_run, real_threads = audit.run, panel._conflict_threads     # noqa: SLF001
+            audit.run = lambda live, pending, **_kw: audit.Audit(ok=True, checked=len(live) + len(pending))
+            panel._conflict_threads = False                                 # noqa: SLF001
+            try:
+                panel.refresh()
+            finally:
+                audit.run = real_run
+                panel._conflict_threads = real_threads                      # noqa: SLF001
             if not panel.rows:
                 raise RuntimeError("「AI 规矩」一条规则都没列出来，对照窗没得摆")
             return RuleConflictWindow(panel, panel.rows[0]).exec()

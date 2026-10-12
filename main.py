@@ -253,6 +253,8 @@ def selftest_menu_targets(window) -> list:
         # 开到单独的窗口 / 关掉这个页签。缺省从「首页」那一签弹（启动就有它；只有一签时分屏那两项是灰的，
         # 灰着也要真 exec 过）。单独窗口标题栏上那一枚签的右键是同一份菜单
         ("页签右键", window, "show_tab_menu"),
+        # 侧栏「待办」页那棵树的右键（2026-10-12）：改… / 清掉提醒时间 / 去会话记录 / 删除；空清单时几项都灰着
+        ("待办页『右键』", getattr(window, "_pages", {}).get("todos"), "show_tree_menu"),
     ]
     out = []
     for label, owner, attr in targets:
@@ -461,6 +463,11 @@ def _isolate_db_for_selftest() -> str:
 
     _update_service.AUTO = False
     _update_client.block_network("自检与截图不联网，这里不去看有没有新版本。")
+    # 待办到点提醒（2026-10-12）：自检 / 截图不起计时器、不弹提醒小窗（`MainWindow.start_todo_reminders` 本来也只在
+    # 真正启动那条路上调，这里再关一道：哪条用例顺手调了它也不弹）
+    from activity import todo_reminder as _todo_reminder
+
+    _todo_reminder.AUTO = False
     return str(sandbox)
 
 
@@ -591,6 +598,9 @@ def main() -> None:
 
     window._profile_sched = ProfileScheduler(window)  # noqa: SLF001
     window._profile_sched.start()  # noqa: SLF001
+    # 待办到点提醒（2026-10-12，`activity/todo_reminder.py`）：同上，只在真正启动这条路上起——先把程序关着时
+    # 过了点的弹出来，再对准下一个；自检与截图把 `todo_reminder.AUTO` 关着
+    window.start_todo_reminders()
     # 应用内自动更新（2026-10-11，`activity/update_controller.py`）：同上，只在真正启动这条路上起——
     # 30 秒后在后台查一次，有新版本才问人；自检与截图把 `bll.update.service.AUTO` 关着
     window._update_ctl.start()  # noqa: SLF001

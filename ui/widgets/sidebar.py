@@ -107,6 +107,8 @@ from ui.widgets.tips import data_tip, name_tip
 #: 阶段 → 它挂在哪一项上（报价与交付都在「资源」里）
 STAGE_TO_NAV = {"intake": "orders", "format": "format", "check": "check",
                 "quote": "orders", "deliver": "orders"}
+#: 挂阶段角标的那几项（`set_states` 只重置它们；「待办」那一项的角标是待办数）
+_STAGE_NAVS = frozenset(STAGE_TO_NAV.values())
 
 #: 侧栏宽度（展开时，随字号缩放前的基准）；图标轨是 `T.sider_width`
 SIDEBAR_WIDTH = 220
@@ -133,6 +135,9 @@ REVEAL_SLIDE = 6
 #: 头像 40px 在 x=4；分组标题图标轨上那条短线 24px 宽。2026-10-12 第 2 条（图标 ≥ 1.5 倍）由 18 / 15 / 43、16 / 16 / 40、32 / 8 放大，键高 40 改成 48、搜索框 40 改成 44
 NAV_ICON = 28
 NAV_ICON_X = 10
+#: 导航项的高（缩放前）；窗口高度放不下全部导航项时矮一档（`Sidebar._sync_compact`，2026-10-12）
+NAV_H = 48
+NAV_H_COMPACT = 40
 NAV_TEXT_X = 48
 SEARCH_ICON = 24
 SEARCH_ICON_X = 12
@@ -410,7 +415,7 @@ class NavButton(_Reveal, QPushButton):
         self.setObjectName("navItem")
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setMinimumHeight(T.px(48))
+        self.setMinimumHeight(T.px(NAV_H))
         self.setAccessibleName(label)
         self._badge = QLabel("", self)
         self._badge.setObjectName("navBadge")
@@ -430,6 +435,12 @@ class NavButton(_Reveal, QPushButton):
         self._render_badge()
         self.update()
 
+    def set_compact(self, compact: bool) -> None:
+        """矮一档（窗口高度放不下全部导航项时，2026-10-12 加了「待办」之后 1366×768 上差 20px）：48 → 40。"""
+        self.setProperty("compact", "true" if compact else "false")
+        self.setMinimumHeight(T.px(NAV_H_COMPACT if compact else NAV_H))
+        refresh_style(self)
+
     def set_badge(self, text: str, *, tone: str = "normal") -> None:
         """挂一个角标（空串 = 摘掉）。`tone=blocked` 是卡住了。**不配悬停说明**（铁律 12）。"""
         self._badge_text = text or ""
@@ -437,8 +448,9 @@ class NavButton(_Reveal, QPushButton):
         self._render_badge()
 
     def _badge_wanted(self) -> bool:
-        # 收成图标轨时角标只剩一个红点，**只有卡住才点**——正在做的那一步也点红点就是误报
-        return bool(self._badge_text) and (not self._rail or self._badge_tone == "blocked")
+        # 收成图标轨时角标只剩一个点，**只有卡住（红）与待办到点了（主色，2026-10-12）才点**——
+        # 正在做的那一步也点红点就是误报
+        return bool(self._badge_text) and (not self._rail or self._badge_tone in ("blocked", "due"))
 
     def _render_badge(self) -> None:
         self._badge.setText("" if self._rail else self._badge_text)
@@ -765,6 +777,8 @@ class Sidebar(QFrame):
             if nav:
                 per_nav.setdefault(nav, []).append(st)
         for key, btn in self.buttons.items():
+            if key not in _STAGE_NAVS:
+                continue                 # 不挂阶段的项（「待办」挂的是待办数，`set_todo_count`）这里不碰
             stages = per_nav.get(key) or []
             blocked = next((s for s in stages if s.state == "blocked"), None)
             active = next((s for s in stages if s.state == "active" and s.badge), None)
@@ -774,6 +788,27 @@ class Sidebar(QFrame):
                 btn.set_badge(active.badge, tone="normal")
             else:
                 btn.set_badge("")
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._sync_compact()
+
+    def _sync_compact(self) -> None:
+        """窗口矮得放不下全部导航项时，导航项矮一档（48 → 40）；放得下了再回来。2026-10-12 加「待办」之后侧栏要
+        约 750px，1366×768 的屏去掉任务栏只剩 728，头像块会被挤出去。全高照不紧凑时量的那一份比（紧凑时不重量，不来回跳）。"""
+        if not getattr(self, "_compact", False):
+            self._full_h = self.minimumSizeHint().height()
+        want = self.height() < getattr(self, "_full_h", 0)
+        if want != getattr(self, "_compact", False):
+            self._compact = want
+            for btn in self.buttons.values():
+                btn.set_compact(want)
+
+    def set_todo_count(self, n: int) -> None:
+        """「待办」挂到点了、没做完的条数（2026-10-12）；0 = 摘掉。图标轨上是一个主色的点。"""
+        btn = self.buttons.get("todos")
+        if btn is not None:
+            btn.set_badge(str(int(n)) if int(n or 0) > 0 else "", tone="due")
 
     # ---- 图标轨 / 展开：鼠标挪进来展开、挪开收起 ----
 

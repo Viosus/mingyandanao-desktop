@@ -133,6 +133,7 @@ from activity.orders_activity import OrdersActivity
 from activity.pricing_activity import PricingActivity
 from activity.settings_activity import SettingsActivity
 from activity.split_controller import SplitController
+from activity.todos_activity import TodosActivity
 from bll.version import AI_NAME, APP_NAME, APP_TITLE
 from bll.widgets.theme import T
 from ui.widgets.back_fab import BackFab, GeometryWatch
@@ -169,6 +170,7 @@ SIDEBAR_INT_LIMITS = {"expand_delay_ms": (0, 2000), "collapse_delay_ms": (0, 500
 #: 说的是「去哪儿找」——指路，不是名字也不是数据。格子留着，`bll.search.quick.match_pages` 照旧认四格
 _SWITCHER_PAGES = (
     ("home", "首页", ("主页",), ""),
+    ("todos", "待办", ("待办事项", "提醒"), ""),
     ("orders", "资源", ("接单", "订单", "台账", "文件"), ""),
     ("chat", AI_NAME, ("对话", "AI", "问问"), ""),
     ("format", "整理", ("格式", "转格式", "转换"), ""),
@@ -458,6 +460,8 @@ class MainWindow(QMainWindow):
         self._pages: dict[str, QWidget] = {
             "chat": self._chat,
             "home": HomeActivity(),
+            # 待办（2026-10-12 用户「在侧边栏里面专门有一个地方可以管理待办事项」）：数据是壳层那份 TodoFeed
+            "todos": TodosActivity(),
             "orders": OrdersActivity(),
             "format": FormatActivity(),
             "check": CheckActivity(),
@@ -615,15 +619,22 @@ class MainWindow(QMainWindow):
             feed_of = getattr(self._pages.get("orders"), "folder_feed", None)
             if callable(feed_of) and hasattr(home, "bind_folder_feed"):
                 home.bind_folder_feed(feed_of())
-            # 首页「待办事项」栏（2026-09-27 第二轮 S5 #5）：三源合一的 `TodoFeed` 归壳层养着——
-            # 阶段状态由 `_refresh_stages` 喂（同一次算出来的，别再连一次库），会后待办按
-            # `todos.refresh_minutes` 节流、换账号（`on_identity_changed`）真换了才重取。建窗口不连库、不碰网
-            # ——绑上那一下只读一次本机 `<data_root>/todos.json`（自检 / 截图把它指到沙盒）
-            if hasattr(home, "bind_todo_feed"):
-                from activity.todo_feed import TodoFeed
+        # 待办（2026-09-27 第二轮 S5 #5；2026-10-12 起两源、有侧栏「待办」页与到点提醒）：`TodoFeed` 归壳层养着，
+        # 首页那一条、待办页、到点提醒（`_todo_reminder`，只在真正启动那条路上 `start_todo_reminders` 才起）共用一份。
+        # 会后待办按 `todos.refresh_minutes` 节流、换账号（`on_identity_changed`）真换了才重取。建窗口不连库、不碰网
+        # ——绑上那一下只读一次本机 `<data_root>/todos.json`（自检 / 截图把它指到沙盒）
+        todo_pages = [pg for pg in (self._pages.get("home"), self._pages.get("todos"))
+                      if pg is not None and hasattr(pg, "bind_todo_feed")]
+        if todo_pages:
+            from activity.todo_feed import TodoFeed
+            from activity.todo_reminder import ReminderScheduler
 
-                self._todo_feed = TodoFeed(self)
-                home.bind_todo_feed(self._todo_feed)
+            self._todo_feed = TodoFeed(self)
+            for pg in todo_pages:
+                pg.bind_todo_feed(self._todo_feed)
+            self._todo_feed.changed.connect(self._sync_todo_badge)
+            self._todo_reminder = ReminderScheduler(self, self._todo_feed)
+            self._sync_todo_badge()
 
         # 跳转历史（供「返回」用；上限防无限增长）
         self._history: list[tuple[str, dict | None]] = []
@@ -1158,6 +1169,35 @@ class MainWindow(QMainWindow):
             if page is not None and self._stack.indexOf(page) >= 0:
                 return cand
         return ""
+
+    # ------------------------------------------------------------ 待办（2026-10-12）
+
+    def _sync_todo_badge(self) -> None:
+        """侧栏「待办」挂首页那一条的未完成数（到点了、没做完的）。"""
+        feed = getattr(self, "_todo_feed", None)
+        sidebar = getattr(self, "_sidebar", None)
+        if feed is None or sidebar is None:
+            return
+        try:
+            n = len(feed.home_items())
+        except Exception:  # noqa: BLE001 - 数不出来就不挂，别让角标拖垮壳层
+            n = 0
+        sidebar.set_todo_count(n)
+
+    def start_todo_reminders(self) -> bool:
+        """真正启动那条路上调一次（`main.py`）：起到点提醒。测试与自检 `todo_reminder.AUTO = False`，起都不起。"""
+        sched = getattr(self, "_todo_reminder", None)
+        return bool(sched is not None and sched.start())
+
+    def show_todos(self, select: str = "") -> str:
+        """提醒小窗「打开待办」：最小化着的主窗口拉回来，去待办页并选中那一条。"""
+        if not self.isHidden():
+            self._raise_window(self)
+        said = self._go("todos")
+        page = self._pages.get("todos")
+        if select and page is not None:
+            page.select_key(select)
+        return said
 
     @staticmethod
     def _raise_window(win) -> None:
@@ -2024,14 +2064,12 @@ class MainWindow(QMainWindow):
         MainWindow._apply_stage_states(self, states)      # 有用例拿只带几个属性的假对象当 self 调
 
     def _apply_stage_states(self, states) -> None:
-        """把算好的阶段状态摆到侧栏角标与首页待办栏上（同步那条与后台那趟共用）。"""
+        """把算好的阶段状态摆到侧栏角标上（同步那条与后台那趟共用）。2026-10-12 起不再喂首页待办栏
+        （「单子卡在哪一步」拿掉了，做完了还反复提醒）；顺带让会后待办按节流刷一次——没登录 / 断网时它只记一句"""
         self._sidebar.set_states(states)
-        # 首页待办栏里「单子卡在哪一步」那几条就是这份状态（2026-09-27 S5）；顺带让会后待办按节流刷一次
-        # ——没登录 / 断网时它只记一句，不起线程
         feed = getattr(self, "_todo_feed", None)
         if feed is not None:
             try:
-                feed.set_stage_states(states)
                 feed.refresh_meetings()
             except Exception as exc:  # noqa: BLE001 - 待办栏刷不出来不该拦住阶段角标
                 import sys
@@ -2454,6 +2492,10 @@ class MainWindow(QMainWindow):
         sched = getattr(self, "_profile_sched", None)
         if sched is not None:
             sched.stop()
+        # 待办到点提醒（2026-10-12）：停计时器、收起提醒小窗（它是没有父窗口的顶层窗，不收就留在桌面上）
+        reminder = getattr(self, "_todo_reminder", None)
+        if reminder is not None:
+            reminder.stop()
         # 自动更新（2026-10-11）：不再查；在跑的下载请它停、等到停
         update = getattr(self, "_update_ctl", None)
         if update is not None:

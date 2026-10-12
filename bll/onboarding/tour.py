@@ -31,12 +31,12 @@ APP = "app"
 PAGE_ALIASES = {"kb": "dict", "about": "settings"}
 #: 页 key → 侧栏上的名字（给 `guide_text` 用；与 `activity/ui_actions.PAGE_TITLES` 的子集，用例钉着）
 PAGE_ZH = {
-    "home": "首页", "orders": "资源", "chat": "明言AI", "format": "整理", "check": "核对",
+    "home": "首页", "todos": "待办", "orders": "资源", "chat": "明言AI", "format": "整理", "check": "核对",
     "dict": "知识库", "customers": "客户", "meetings": "会话记录", "settings": "设置",
 }
-#: 页在侧栏哪一组（空串 = 最上面那三项；与 `activity/nav_map.NAV_SECTIONS` 对齐，用例钉着）
+#: 页在侧栏哪一组（空串 = 最上面那几项；与 `activity/nav_map.NAV_SECTIONS` 对齐，用例钉着）
 SIDEBAR_GROUP = {
-    "home": "", "orders": "", "chat": "",
+    "home": "", "todos": "", "orders": "", "chat": "",
     "format": "文件与知识", "check": "文件与知识", "dict": "文件与知识",
     "customers": "客户与拜访", "meetings": "客户与拜访",
     "settings": "最下面",
@@ -174,7 +174,7 @@ def where_line(key: str) -> str:
         return f"「{zh}」在侧栏最下面。"
     if group:
         return f"「{zh}」在侧栏「{group}」那一组。"
-    return f"「{zh}」在侧栏最上面那三项里。"
+    return f"「{zh}」在侧栏最上面那几项里。"
 
 
 def _resolve_name(page: str) -> str:
