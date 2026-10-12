@@ -288,17 +288,86 @@ def test_an_open_menu_keeps_the_sidebar_from_collapsing(bar) -> None:
     assert seen["rearmed"], "菜单开着时要再等一轮，不是就此不管了"
 
 
-def test_the_words_appear_only_after_the_width_arrived_and_vanish_first(bar) -> None:
+def test_the_words_fade_in_at_the_end_of_expanding_and_fade_out_as_collapsing_starts(bar) -> None:
+    """2026-10-12 第 3 条（用户「字跳出来」）：字不再在宽度到位那一刻瞬间出现，而是按宽度淡入——
+    `reveal = clamp((p − REVEAL_FROM) / (1 − REVEAL_FROM))`，宽在 72～187 之间（p < 0.78）reveal 恒 0，到 220 才 1；
+    收起时反过来：一开始逻辑上就是图标轨（`text()==""`）、宽还没缩，reveal 随宽度落到 0，到 72 才把词标藏起来。"""
+    from ui.widgets.sidebar import REVEAL_FROM
+
+    assert REVEAL_FROM == 0.78
     bar.set_timing(0, 0, 600)
     bar.set_expanded(True)
     assert _wait_until(lambda: 72 < bar.width() < 220, ms=400), "动画没动起来"
-    assert bar.buttons["home"].text() == "" and bar._wordmark.isHidden(), "宽度还没到就把字摆出来，会裁半截"  # noqa: SLF001
     assert not bar.is_rail(), "逻辑状态在动画一开始就该是「展开」"
+    assert not bar._wordmark.isHidden(), "展开一开始词标就露面（透明度从 0 淡入），不是到位才 show"  # noqa: SLF001
+    seen_zero = False
+    while bar.width() <= 187 and bar._anim.state() == bar._anim.State.Running:    # noqa: SLF001
+        assert ps.reveal(bar) == 0.0, (bar.width(), ps.reveal(bar))
+        seen_zero = True
+        _app.processEvents()
+        time.sleep(0.005)
+    assert seen_zero, "动画太快，没在 187 以内量到一帧"
     assert _wait_until(lambda: bar.width() == 220 and bar.buttons["home"].text() == "首页")
+    assert ps.reveal(bar) == 1.0
     bar.set_expanded(False)
-    assert bar.buttons["home"].text() == "" and bar._wordmark.isHidden(), "收起要先把字收掉"  # noqa: SLF001
-    assert bar.width() > 72, "收起先动的该是字，宽度慢慢缩"
+    assert bar.is_rail() and bar.buttons["home"].text() == "", "收起一开始逻辑上就是图标轨"
+    assert bar.width() > 72, "收起先淡字，宽度慢慢缩"
+    assert _wait_until(lambda: bar.width() <= 187, ms=800)
+    assert ps.reveal(bar) == 0.0, "宽缩到 187 以内字就该全透明了"
+    assert not bar._wordmark.isHidden(), "词标要到 72 才藏"                      # noqa: SLF001
     assert _wait_until(lambda: bar.width() == 72)
+    assert bar._wordmark.isHidden() and ps.reveal(bar) == 0.0                      # noqa: SLF001
+
+
+@pytest.mark.parametrize("scale", [1.0, 1.15, 1.3])
+def test_icons_do_not_move_between_rail_and_expanded(scale) -> None:
+    """2026-10-12 第 3 条（用户「图标上下错位」）：每个导航键的图标、搜索框的放大镜、头像、logo 的左上角 x、
+    每一项的 y，图标轨与展开态**逐像素相同**，动画停在半路（约 150 宽）时也一样——原先头行 28 → 32（+4）、
+    两个分组标题图标轨时被布局跳过（+24 / +44）、居中的图标随宽度从 29 滑到 101 再跳回 26。"""
+    theme.set_font_scale(scale)
+    try:
+        bar = Sidebar(pages=_ALL)
+        bar.resize(bar.width(), 800)
+        bar.move(400, 300)
+        bar.show()
+        _app.processEvents()
+        bar.set_collapsed(True)
+
+        def snapshot() -> dict:
+            bar.layout().activate()
+            _app.processEvents()
+            out = {}
+            for k, b in bar.buttons.items():
+                out[k] = (b.geometry().y(), b.mapTo(bar, b.icon_rect().topLeft()).toTuple())
+            s = bar._search                                                         # noqa: SLF001
+            out["search"] = (s.geometry().y(), s.mapTo(bar, s.icon_rect().topLeft()).toTuple())
+            a = bar._account                                                        # noqa: SLF001
+            out["account"] = (a.geometry().y(), a.mapTo(bar, a.avatar_rect().topLeft()).toTuple())
+            out["logo_x"] = bar._logo.geometry().x()                                # noqa: SLF001
+            out["captions"] = [c.geometry().y() for c in bar._section_labels]       # noqa: SLF001
+            return out
+
+        rail = snapshot()
+        assert rail["logo_x"] == T.px(12), "logo 左上角钉在 x=12"
+        assert all(not c.isHidden() for c in bar._section_labels), "分组标题图标轨上也不藏（藏了下面的项就上移）"  # noqa: SLF001
+        bar.set_collapsed(False)
+        assert bar.width() == T.px(SIDEBAR_WIDTH)
+        expanded = snapshot()
+        assert expanded == rail, f"两态几何不同：\n图标轨 {rail}\n展开 {expanded}"
+        # 动画停在半路：图标照样一个像素不挪
+        bar.set_collapsed(True)
+        bar.set_timing(0, 0, 900)
+        bar.set_expanded(True)
+        assert _wait_until(lambda: bar.width() >= 130, ms=700), "动画没走到半路"
+        bar._anim.pause()                                                           # noqa: SLF001
+        mid = snapshot()
+        assert 72 < bar.width() < T.px(SIDEBAR_WIDTH), bar.width()
+        assert mid == rail, f"动画途中几何挪了：{mid}"
+        bar._anim.stop()                                                            # noqa: SLF001
+        bar.set_collapsed(True)
+        bar.close()
+    finally:
+        theme.set_font_scale(1.0)
 
 
 def test_reversing_mid_animation_continues_from_the_current_width(bar) -> None:

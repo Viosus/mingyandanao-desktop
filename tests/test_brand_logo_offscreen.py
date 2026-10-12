@@ -5,8 +5,10 @@
   像素实测它的「DECISION」是深字（RGB 52,43,44），深色底上几乎看不见——所以这里按像素验，
   不按文件名验：换进来的哪一张图字是深是浅，一眼就能被这条用例抓到；
 - **VI 禁拉伸**：控件就是等比缩出来的大小，画的时候也等比；
-- 展开时 logo、「明言大脑」一行摆得下；收成图标轨时只剩 logo，居中、整个在 72px 里
-  （原先那枚眼睛标 + 收起键就已经挤出了右边距；收起键 2026-09-27 随鼠标展开一起退休）；
+- 展开时 logo、「明言大脑」一行摆得下；收成图标轨时只剩 logo，整个在 72px 里
+  （原先那枚眼睛标 + 收起键就已经挤出了右边距；收起键 2026-09-27 随鼠标展开一起退休）。
+  2026-10-12 起 logo 钉在左上角 x=12、图标轨 48 宽、展开 68 宽、行高恒 32、随动画平滑过渡（用户拍板）；
+  48 = 72 − 2·12，钉左与居中恰好是同一个位置；
 - 换主题之后按新那一版重新定大小（深浅两版宽高比不一样）；
 - 悬停写的是公司全称，文字纯中文。
 """
@@ -182,6 +184,11 @@ def test_expanded_row_fits_logo_and_wordmark() -> None:
 
 
 def test_rail_centres_the_logo_alone_inside_72px() -> None:
+    """图标轨上只剩 logo，整个在 72px 里。2026-10-12 第 3 条起 logo **钉在左上角 x=12、宽 48**（两态同位、
+    随动画在 48～68 之间平滑过渡，用户拍板），不再「居中摆」——只是 48 = 72 − 2·12，钉左与居中恰好是同一个位置，
+    所以中心那一句照留着当算术的护栏。"""
+    from ui.widgets.sidebar import RAIL_LOGO_WIDTH
+
     bar = _laid_out(Sidebar(pages=_ALL))
     bar.set_collapsed(True)
     _app.processEvents()
@@ -189,8 +196,9 @@ def test_rail_centres_the_logo_alone_inside_72px() -> None:
     assert bar._wordmark.isHidden()  # noqa: SLF001
     assert bar.width() == T.sider_width
     g = logo.geometry()
-    assert g.left() >= 0 and g.right() < bar.width(), f"logo 挤出了图标轨：{g}"
-    assert abs(g.center().x() - bar.width() / 2) <= 1, "图标轨上 logo 要居中"
+    assert g.left() == T.px(12), f"图标轨上 logo 钉在 x=12：{g}"
+    assert g.width() <= T.px(RAIL_LOGO_WIDTH) and g.right() < bar.width(), f"logo 挤出了图标轨：{g}"
+    assert abs(g.center().x() - bar.width() / 2) <= 1, "48 = 72 − 2·12：钉左与居中是同一个位置"
     # 展开回来还是一行
     bar.set_collapsed(False)
     _app.processEvents()

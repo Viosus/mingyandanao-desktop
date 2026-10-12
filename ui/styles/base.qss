@@ -584,17 +584,8 @@ QLabel#confirmBody {
     border: none;
 }
 
-QLabel#sidebarWordmark {
-    color: @{text.primary};
-    font-size: 16px;
-    font-weight: 600;
-}
-
-QLabel#navSection {
-    color: @{text.faint};
-    font-size: 12px;
-    padding-left: 8px;
-}
+/* 「明言大脑」词标与分组小标题 2026-10-12 起是画出来的（sidebar._Wordmark / _SectionCaption：
+   随展开动画淡入淡出），原先 QLabel#sidebarWordmark / QLabel#navSection 两条规则跟着退休 */
 
 QPushButton#navItem {
     background-color: transparent;
@@ -614,11 +605,6 @@ QPushButton#navItem:hover {
 QPushButton#navItem:checked {
     background-color: @{bg.navActive};
     font-weight: 600;
-}
-
-QPushButton#navItem[rail="true"] {
-    text-align: center;
-    padding: 0px;
 }
 
 QLabel#navBadge {

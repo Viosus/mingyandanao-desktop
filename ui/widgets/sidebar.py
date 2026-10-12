@@ -18,13 +18,35 @@
    稍长的延时（`collapse_delay_ms`）再收，收之前 `_maybe_collapse` 看一眼——导航项的右键菜单、
    头像菜单、Ctrl+K 那扇窗开着（`activePopupWidget` / `activeModalWidget`，弹出层一开 Qt 就给侧栏
    发 Leave）或者鼠标其实还在栏上，就再等一轮，别把人正在用的菜单底下的栏抽走。
-   宽度用 `QVariantAnimation` 走（`animation_ms`）：展开先动宽度、到位了才把字摆出来
-   （有地方了才有字，不然字被裁一半）；收起先把字收掉再动宽度。三个时长在 ui.yaml `sidebar:`，
+   宽度用 `QVariantAnimation` 走（`animation_ms`）。三个时长在 ui.yaml `sidebar:`，
    壳层读一次经 `set_timing` 交进来；`set_collapsed` / `is_rail` 留作状态 API（`--shots` 与测试用，
    `set_collapsed` 不走动画）；
 2. 搜索框就是 Ctrl+K 快速跳转的入口（`quick_switcher.py`）；
 3. 首页 / 资源 / 明言AI，「文件与知识」整理 / 核对 / 知识库，「客户与拜访」客户 / 会话记录；
 4. 「下载App」的位置换成「设置」（用户：「当然还包括设置和用户的头像和 id」），下面头像 + 名字。
+
+**两态同一套几何、字淡入淡出、logo 平滑过渡（2026-10-12 人性化改动第 3 条）**。用户原话（2026-10-11）：
+「侧栏展开动画生硬（字跳出来、图标上下错位）」。离屏逐像素量过的病根：头行图标轨 28 高、展开 32 高（+4）；
+两个分组标题图标轨时 `setVisible(False)` 被布局跳过（下面的项 +24 / +44）；图标轨态的控件随宽度拉宽、居中的图标从
+x=29 滑到 101 再在动画到头那一刻跳回 26；字 `setText` / `setVisible` 瞬切。现在：
+- **图标轨与展开用同一套几何**：列边距 12 不变，图标轨内宽 `R = 72 − 24 = 48`、展开内宽 `E = 220 − 24 = 196`
+  （`rail_inner()` / `full_inner()`）。导航图标 18px 固定在键内 x=15（两态都是）、名字从 43 起；搜索图标 16px 固定 x=16、
+  「搜索」从 40 起、Ctrl / K 键帽右锚到**最终宽** `E − 10`；头像 32px 固定 x=8；头行**两态都 32 高**；分组标题换成
+  `_SectionCaption`（从不 hide、固定高）：展开画 12px 的标题，图标轨画一条 24px 宽的短分隔线。于是每一项的 y 两态
+  逐像素相同；展开态的位置一律按最终宽 `E` 算而不是 `self.width()`，动画中只是被长大的边裁着，不滑。
+- **logo**（用户拍板「展开放大到 68、随动画平滑过渡」）：左上角 x=12 固定，`fit_into(lerp(48, 68, p), 32)` 每帧按进度重算
+  （等比不拉伸），行高恒 32、竖向居中；词标「明言大脑」在 logo 右边 8px 处淡入。logo 与词标**直接挂在侧栏上**、手工摆位
+  （`_sync_progress`），列布局里那一行只是一个 32 高的空位（`_head`）——这样它们的 `geometry()` 仍是侧栏坐标。
+- **淡入淡出模型**：`p = (w − 72) / (220 − 72)`，`reveal = clamp((p − REVEAL_FROM) / (1 − REVEAL_FROM))`，`REVEAL_FROM = 0.78`
+  （手感值）——OutCubic 下等于展开最后约 60% 的时间淡入、收起最前约 40% 的时间淡出；只是一个宽度的函数，半路反向也连续。
+  字另加 `REVEAL_SLIDE`（6px）的小位移。`_set_reveal` 分发到每个画字的控件的 `set_reveal`。
+  `set_expanded` **两个方向都在开头** `_apply_mode(rail=not expanded)`（图标不再动，没理由推迟），`_on_anim_value` 同时设宽度
+  与 reveal，到头 reveal 置 1 / 0、收起到头才把词标 hide；`animate=False` 当场到位。
+- **NavButton 改自绘**（仍是 QPushButton：QSS 画底 / 悬停 / 选中）：**永不 `setText`**（C++ 的字恒空，QSS 只画底），
+  `text()` 覆盖成 `"" if rail else label`（`AccountButton.text()` 早就是这个写法）；`paintEvent` 先 `super()` 画 QSS 底，
+  再画固定 x 的图标，再按 `reveal` 的透明度画省略后的名字（用 `self.font()`，QSS `:checked` 的 600 字重照流进来）。
+  侧栏上的键不接按下的下沉与波纹（`press_feedback.EXCLUDED`，用户点名）。
+- 不用 `QGraphicsOpacityEffect`：在 `WA_OpaquePaintEvent` 的父件里每帧走 pixmap，Win7 Basic 有花屏记录。
 
 几条口径：
 - **只发信号，不碰页面与配置**：点哪一项、头像菜单选了什么，一律交给壳层；宽度变了发 `width_changed`，
@@ -36,7 +58,8 @@
 - 右键导航项「在单独窗口打开」：双开窗口原先唯一的入口是阶段条「更多」菜单里那一条，
   阶段条退休后搬到这里。
 - 头像菜单：账号与权限 / 关于 / 退出。「退出」在最后（原先「更多」菜单的口径）。
-- 所有图标 QPainter 画（铁律 5：文字里不许有图形字符）；文字纯中文。
+- 所有图标 QPainter 画（铁律 5：文字里不许有图形字符）；文字纯中文。分组标题图标轨上那条短线、
+  词标与标题的字都是画出来的界面元素，文案里一个图形字符都没有。
 - **悬停只许名字与数据**（2026-09-28 铁律 12）：搜索框悬停就是「搜索」；两个右键菜单不开悬停、
   菜单项不带说明（「把『明言AI』开到单独的窗口」灰着不说为什么）；头像块的悬停是身份那一格的
   **数据**（为什么没登录的原因、单机模式用的是哪个库），不接「到设置页…」「联系管理员」这类下一步。
@@ -49,6 +72,7 @@ from __future__ import annotations
 from PySide6.QtCore import (
     QEasingCurve,
     QPoint,
+    QRect,
     QRectF,
     QSize,
     Qt,
@@ -60,7 +84,6 @@ from PySide6.QtGui import QColor, QCursor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
-    QGridLayout,
     QLabel,
     QMenu,
     QPushButton,
@@ -78,7 +101,7 @@ from activity.nav_map import (
 from bll.widgets.theme import T
 from ui.styles.loader import refresh_style
 from ui.widgets.brand_logo import BrandLogo
-from ui.widgets.line_icons import bind_icon, paint_icon, token_color
+from ui.widgets.line_icons import paint_icon, token_color
 from ui.widgets.tips import data_tip, name_tip
 
 #: 阶段 → 它挂在哪一项上（报价与交付都在「资源」里）
@@ -87,6 +110,8 @@ STAGE_TO_NAV = {"intake": "orders", "format": "format", "check": "check",
 
 #: 侧栏宽度（展开时，随字号缩放前的基准）；图标轨是 `T.sider_width`
 SIDEBAR_WIDTH = 220
+#: 列的左右边距（缩放前）：两态同一个数，图标轨内宽 48、展开内宽 196 都是从它算出来的
+COL_PAD = 12
 
 #: 鼠标挪进 / 挪开之后等多久再展开 / 收起，展开收起的动画多长（毫秒）。
 #: ui.yaml `sidebar:` 那一段与 `activity/main_window.SIDEBAR_DEFAULT` 都是这一份
@@ -94,12 +119,61 @@ SIDEBAR_WIDTH = 220
 #: 所以展开要等一小会；收起等得更久一些，从栏上滑到菜单、再滑回来的路上别把栏抽走。
 TIMING_DEFAULT = {"expand_delay_ms": 120, "collapse_delay_ms": 350, "animation_ms": 160}
 
-#: 展开时 logo 最高多高、最宽多宽（缩放前的基准）。220 宽的侧栏里要同时放下 logo 与
-#: 「明言大脑」四个字：深色版（2.7:1）顶到宽度上限、浅色版（2.1:1）顶到高度上限
+#: 头行高、logo 的两个宽上限（缩放前）：图标轨 48 宽、展开 68 宽，随动画按进度在两者之间过渡；
+#: 行高恒 32（深浅两版 logo 一个顶到高度、一个顶到宽度，行高不跟着图走，换主题下面的项才不上下跳）
 LOGO_HEIGHT = 32
 LOGO_MAX_WIDTH = 68
-#: 收成图标轨时 logo 最高多高（宽度就是图标轨里能用的那么宽）
-RAIL_LOGO_HEIGHT = 28
+RAIL_LOGO_WIDTH = 48
+
+#: 字从宽度进度的哪一刻起淡入（收起时反过来）；`REVEAL_SLIDE` 是淡入时顺带的那一点位移（缩放前）
+REVEAL_FROM = 0.78
+REVEAL_SLIDE = 6
+
+#: 两态同一套几何（缩放前）：导航图标 18px 在键内 x=15、名字从 43 起；搜索图标 16px 在 x=16、「搜索」从 40 起；
+#: 头像 32px 在 x=8；分组标题图标轨上那条短线 24px 宽
+NAV_ICON = 18
+NAV_ICON_X = 15
+NAV_TEXT_X = 43
+SEARCH_ICON = 16
+SEARCH_ICON_X = 16
+SEARCH_TEXT_X = 40
+AVATAR = 32
+AVATAR_X = 8
+CAPTION_LINE_W = 24
+
+
+def rail_inner() -> int:
+    """图标轨里能用的宽（去掉两边边距）。"""
+    return T.sider_width - 2 * T.px(COL_PAD)
+
+
+def full_inner() -> int:
+    """展开到位之后能用的宽（去掉两边边距）：展开态的位置一律按它算，不按此刻的 `width()`。"""
+    return T.px(SIDEBAR_WIDTH) - 2 * T.px(COL_PAD)
+
+
+def _clamp01(v: float) -> float:
+    return 0.0 if v < 0.0 else (1.0 if v > 1.0 else float(v))
+
+
+def progress_of(width: int) -> float:
+    """宽度走到哪了：0 = 图标轨，1 = 展开到位。"""
+    span = float(T.px(SIDEBAR_WIDTH) - T.sider_width)
+    if span <= 0:
+        return 1.0
+    return _clamp01((float(width) - T.sider_width) / span)
+
+
+def reveal_of(progress: float) -> float:
+    """字该有多实：进度到 `REVEAL_FROM` 之前是 0，到 1 时是 1。"""
+    if REVEAL_FROM >= 1.0:
+        return 1.0 if progress >= 1.0 else 0.0
+    return _clamp01((float(progress) - REVEAL_FROM) / (1.0 - REVEAL_FROM))
+
+
+def _slide(reveal: float) -> float:
+    """字淡入时从左边那一点滑过来：`final_x − (1 − reveal)·6`。"""
+    return (1.0 - reveal) * T.px(REVEAL_SLIDE)
 
 
 def _dispose_menu(menu) -> None:
@@ -138,8 +212,125 @@ def _standalone_tip() -> str:
     return "这台电脑没启用公司账号，全功能可用（用的是本机的数据库）"
 
 
-class SidebarSearch(QPushButton):
-    """得到那个搜索框：放大镜 +「搜索」+ 右边「Ctrl」「K」两个小键帽。点了就是 Ctrl+K。"""
+class _Reveal:
+    """画字的那几个控件共用的一格：字此刻多实（0 = 看不见，1 = 全实），变了才重画。"""
+
+    _reveal = 0.0
+
+    def set_reveal(self, value: float) -> None:
+        value = _clamp01(value)
+        if abs(value - self._reveal) < 1e-4:
+            return
+        self._reveal = value
+        self._reveal_changed()
+        self.update()
+
+    def _reveal_changed(self) -> None:
+        """子类要跟着 reveal 做别的事（角标显隐）就覆盖它。"""
+
+
+class _Wordmark(_Reveal, QWidget):
+    """「明言大脑」四个字：画出来的（原先是 QLabel#sidebarWordmark），按 `reveal` 淡入淡出、顺带那一点位移。
+    objectName 不变（壳层按它装拖窗的事件过滤器）；`text()` 留给读屏与用例。"""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("sidebarWordmark")
+        self._text = "明言大脑"
+        self.setAccessibleName(self._text)
+
+    def text(self) -> str:
+        return self._text
+
+    def _font(self) -> QFont:
+        font = QFont(self.font())
+        font.setPixelSize(max(9, T.px(16)))
+        font.setWeight(QFont.Weight.DemiBold)
+        return font
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        from PySide6.QtGui import QFontMetrics
+
+        fm = QFontMetrics(self._font())
+        return QSize(fm.horizontalAdvance(self._text) + T.px(4), T.px(LOGO_HEIGHT))
+
+    def paintEvent(self, event) -> None:  # noqa: N802, ARG002
+        if self._reveal <= 0.0:
+            return
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setOpacity(self._reveal)
+            painter.setFont(self._font())
+            painter.setPen(token_color("text.primary"))
+            x = -_slide(self._reveal)
+            painter.drawText(QRectF(x, 0, self.width() - x, self.height()),
+                             int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), self._text)
+        finally:
+            painter.end()
+
+
+class _SectionCaption(_Reveal, QWidget):
+    """分组小标题（「文件与知识」「客户与拜访」）：展开画 12px 的灰字，图标轨画一条 24px 宽、1px 的短分隔线。
+    **从不 hide、高度固定**——原先是 QLabel、图标轨时 `setVisible(False)`，布局跳过它，下面的项就上下错位。"""
+
+    def __init__(self, title: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("navSection")
+        self._title = str(title or "")
+        self._rail = False
+        self.setAccessibleName(self._title)
+        self.refresh_metrics()
+
+    def text(self) -> str:
+        return self._title
+
+    def set_rail(self, rail: bool) -> None:
+        self._rail = bool(rail)
+        self.update()
+
+    def _font(self) -> QFont:
+        font = QFont(self.font())
+        font.setPixelSize(max(9, T.px(12)))
+        return font
+
+    def refresh_metrics(self) -> None:
+        """固定高：16px 与这个字号的行高取大的那一个（换字号之后再调一次）。"""
+        from PySide6.QtGui import QFontMetrics
+
+        h = max(T.px(16), QFontMetrics(self._font()).height())
+        if self.height() != h or self.minimumHeight() != h or self.maximumHeight() != h:
+            self.setFixedHeight(h)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(rail_inner(), self.height())
+
+    def paintEvent(self, event) -> None:  # noqa: N802, ARG002
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            reveal = self._reveal
+            if reveal > 0.0:
+                painter.setOpacity(reveal)
+                painter.setFont(self._font())
+                painter.setPen(token_color("text.faint"))
+                x = T.px(8) - _slide(reveal)
+                painter.drawText(QRectF(x, 0, full_inner() - x, self.height()),
+                                 int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), self._title)
+            if reveal < 1.0:
+                painter.setOpacity(1.0 - reveal)
+                painter.setPen(QPen(token_color("border.main"), 1.0))
+                line_w = float(T.px(CAPTION_LINE_W))
+                x0 = (rail_inner() - line_w) / 2.0
+                y = self.height() / 2.0 + 0.5
+                painter.drawLine(QRectF(x0, y, line_w, 0).topLeft(), QRectF(x0, y, line_w, 0).topRight())
+        finally:
+            painter.end()
+
+
+class SidebarSearch(_Reveal, QPushButton):
+    """得到那个搜索框：放大镜 +「搜索」+ 右边「Ctrl」「K」两个小键帽。点了就是 Ctrl+K。
+    图标固定在 x=16（两态都是）；字与键帽按 `reveal` 淡入，键帽右锚到最终宽。"""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -154,6 +345,11 @@ class SidebarSearch(QPushButton):
         self._rail = bool(rail)
         self.update()
 
+    def icon_rect(self) -> QRect:
+        """放大镜画在哪（键内坐标）：两态同一个位置。"""
+        s = T.px(SEARCH_ICON)
+        return QRect(T.px(SEARCH_ICON_X), (self.height() - s) // 2, s, s)
+
     def paintEvent(self, event) -> None:  # noqa: N802, ARG002
         painter = QPainter(self)
         try:
@@ -163,23 +359,22 @@ class SidebarSearch(QPushButton):
             painter.setPen(QPen(token_color("border.search"), 1.0))
             painter.setBrush(token_color("bg.navHover" if self.underMouse() else "bg.search"))
             painter.drawRoundedRect(r, radius, radius)
-            s = float(T.px(16))
-            if self._rail:
-                box = QRectF((self.width() - s) / 2, (self.height() - s) / 2, s, s)
-                paint_icon(painter, box, "search", token_color("text.hint"))
+            paint_icon(painter, QRectF(self.icon_rect()), "search", token_color("text.hint"))
+            reveal = self._reveal
+            if reveal <= 0.0:
                 return
-            x = float(T.px(12))
-            paint_icon(painter, QRectF(x, (self.height() - s) / 2, s, s), "search",
-                       token_color("text.hint"))
+            painter.setOpacity(reveal)
+            e = float(full_inner())
+            tx = T.px(SEARCH_TEXT_X) - _slide(reveal)
             painter.setPen(token_color("text.faint"))
-            painter.drawText(QRectF(x + s + T.px(8), 0, self.width(), self.height()),
+            painter.drawText(QRectF(tx, 0, e - tx, self.height()),
                              int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
                              "搜索")
-            # 两个小键帽，靠右
+            # 两个小键帽，右锚到最终宽（动画途中被长大的边裁着，不滑）
             font = QFont(painter.font())
             font.setPixelSize(max(9, T.px(11)))
             painter.setFont(font)
-            right = self.width() - T.px(10)
+            right = e - T.px(10)
             for cap in ("K", "Ctrl"):
                 w = painter.fontMetrics().horizontalAdvance(cap) + T.px(10)
                 cap_rect = QRectF(right - w, (self.height() - T.px(20)) / 2, w, T.px(20))
@@ -201,19 +396,22 @@ class SidebarSearch(QPushButton):
         super().leaveEvent(event)
 
 
-class NavButton(QPushButton):
-    """导航项：图标 + 名字；选中是白底胶囊（QSS `#navItem:checked`）。收起成图标轨时只剩图标。"""
+class NavButton(_Reveal, QPushButton):
+    """导航项：图标 + 名字；选中是白底胶囊（QSS `#navItem:checked`）。收起成图标轨时只剩图标。
+
+    自绘（2026-10-12）：QSS 只画底（C++ 的字恒空，永不 `setText`），图标固定在 x=15，名字按 `reveal` 淡入淡出。
+    """
 
     def __init__(self, key: str, label: str, icon: str, parent: QWidget | None = None) -> None:
-        super().__init__(label, parent)
+        super().__init__(parent)
         self.key = key
         self.label = label
+        self._icon = icon
         self.setObjectName("navItem")
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMinimumHeight(T.px(40))
         self.setAccessibleName(label)
-        bind_icon(self, icon, token="text.primary", size=T.px(18))
         self._badge = QLabel("", self)
         self._badge.setObjectName("navBadge")
         self._badge.hide()
@@ -222,12 +420,15 @@ class NavButton(QPushButton):
         self._badge_text = ""
         self._badge_tone = "normal"
 
+    def text(self) -> str:  # noqa: D401 - 读屏与用例按它取：图标轨上字藏着
+        return "" if self._rail else self.label
+
     def set_rail(self, rail: bool) -> None:
         self._rail = bool(rail)
-        self.setText("" if rail else self.label)
         self.setProperty("rail", "true" if rail else "false")
         refresh_style(self)
         self._render_badge()
+        self.update()
 
     def set_badge(self, text: str, *, tone: str = "normal") -> None:
         """挂一个角标（空串 = 摘掉）。`tone=blocked` 是卡住了。**不配悬停说明**（铁律 12）。"""
@@ -235,21 +436,39 @@ class NavButton(QPushButton):
         self._badge_tone = tone or "normal"
         self._render_badge()
 
-    def _render_badge(self) -> None:
+    def _badge_wanted(self) -> bool:
         # 收成图标轨时角标只剩一个红点，**只有卡住才点**——正在做的那一步也点红点就是误报
-        show = bool(self._badge_text) and (not self._rail or self._badge_tone == "blocked")
+        return bool(self._badge_text) and (not self._rail or self._badge_tone == "blocked")
+
+    def _render_badge(self) -> None:
         self._badge.setText("" if self._rail else self._badge_text)
         self._badge.setProperty("tone", self._badge_tone)
         self._badge.setProperty("dot", "true" if self._rail else "false")
-        self._badge.setVisible(show)
+        self._sync_badge_visible()
         refresh_style(self._badge)
         # 悬停只在图标轨上说名字（字藏起来了）；展开时字就在键上，不另配悬停（铁律 12）
         self.setToolTip(self.label if self._rail else "")
         self._place_badge()
 
+    def _sync_badge_visible(self) -> None:
+        """展开态的角标（带字的那种）跟着字一起露面：字还全透明时它也不摆（没法给 QLabel 调透明度）。"""
+        show = self._badge_wanted() and (self._rail or self._reveal > 0.0)
+        if show != (not self._badge.isHidden()):
+            self._badge.setVisible(show)
+            if show:
+                self._place_badge()
+
+    def _reveal_changed(self) -> None:
+        self._sync_badge_visible()
+
     def badge_text(self) -> str:
         """角标上的字（没挂 / 被收起时是空串）。"""
         return self._badge_text if not self._badge.isHidden() else ""
+
+    def icon_rect(self) -> QRect:
+        """图标画在哪（键内坐标）：两态同一个位置。"""
+        s = T.px(NAV_ICON)
+        return QRect(T.px(NAV_ICON_X), (self.height() - s) // 2, s, s)
 
     def _place_badge(self) -> None:
         if self._badge.isHidden():
@@ -258,21 +477,47 @@ class NavButton(QPushButton):
         if self._rail:
             side = T.px(8)
             self._badge.setFixedSize(side, side)
-            self._badge.move(self.width() - side - T.px(10), T.px(8))
+            self._badge.move(rail_inner() - side - T.px(10), T.px(8))
         else:
             self._badge.setMinimumSize(0, 0)
             self._badge.setMaximumSize(16777215, 16777215)
             self._badge.adjustSize()
-            self._badge.move(self.width() - self._badge.width() - T.px(8),
+            # 按最终宽摆（动画途中被长大的边裁着，不滑）
+            self._badge.move(full_inner() - self._badge.width() - T.px(8),
                              (self.height() - self._badge.height()) // 2)
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         self._place_badge()
 
+    def paintEvent(self, event) -> None:  # noqa: N802
+        super().paintEvent(event)           # QSS 的底 / 悬停 / 选中（字是空的，它只画底）
+        painter = QPainter(self)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            paint_icon(painter, QRectF(self.icon_rect()), self._icon, token_color("text.primary"))
+            reveal = self._reveal
+            if reveal <= 0.0:
+                return
+            painter.setOpacity(reveal)
+            painter.setFont(self.font())
+            painter.setPen(token_color("text.primary"))
+            x = T.px(NAV_TEXT_X) - _slide(reveal)
+            room = full_inner() - x - T.px(8)
+            if not self._badge.isHidden():
+                room -= self._badge.width() + T.px(6)
+            room = max(1.0, float(room))
+            fm = painter.fontMetrics()
+            shown = fm.elidedText(self.label, Qt.TextElideMode.ElideRight, int(room))
+            painter.drawText(QRectF(x, 0, room, self.height()),
+                             int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), shown)
+        finally:
+            painter.end()
 
-class AccountButton(QPushButton):
-    """最底下那块：圆头像（名字的第一个字）+ 名字 + 一行小字（身份与公司）。点了弹头像菜单。"""
+
+class AccountButton(_Reveal, QPushButton):
+    """最底下那块：圆头像（名字的第一个字）+ 名字 + 一行小字（身份与公司）。点了弹头像菜单。
+    头像固定在 x=8（两态都是）；名字与小字按 `reveal` 淡入。"""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -306,6 +551,11 @@ class AccountButton(QPushButton):
     def sizeHint(self) -> QSize:  # noqa: N802
         return QSize(T.px(180), T.px(48))
 
+    def avatar_rect(self) -> QRect:
+        """头像画在哪（键内坐标）：两态同一个位置。"""
+        d = T.px(AVATAR)
+        return QRect(T.px(AVATAR_X), (self.height() - d) // 2, d, d)
+
     def paintEvent(self, event) -> None:  # noqa: N802, ARG002
         painter = QPainter(self)
         try:
@@ -315,9 +565,8 @@ class AccountButton(QPushButton):
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(token_color("bg.navHover"))
                 painter.drawRoundedRect(r, T.px(8), T.px(8))
-            d = float(T.px(32))
-            x = float(T.px(6)) if not self._rail else (self.width() - d) / 2
-            avatar = QRectF(x, (self.height() - d) / 2, d, d)
+            avatar = QRectF(self.avatar_rect())
+            d = avatar.width()
             painter.setPen(Qt.PenStyle.NoPen)
             if self._signed_in:
                 painter.setBrush(token_color("accent.soft"))
@@ -334,10 +583,12 @@ class AccountButton(QPushButton):
                 s = d * 0.56
                 paint_icon(painter, QRectF(avatar.center().x() - s / 2, avatar.center().y() - s / 2,
                                            s, s), "user", token_color("text.faint"))
-            if self._rail:
+            reveal = self._reveal
+            if reveal <= 0.0:
                 return
-            tx = avatar.right() + T.px(10)
-            tw = self.width() - tx - T.px(6)
+            painter.setOpacity(reveal)
+            tx = avatar.right() + T.px(10) - _slide(reveal)
+            tw = full_inner() - (avatar.right() + T.px(10)) - T.px(6)
             font = QFont(self.font())
             font.setPixelSize(max(10, T.px(13)))
             painter.setFont(font)
@@ -395,12 +646,16 @@ class Sidebar(QFrame):
         self._work_owner = ""
         #: 逻辑状态：要不要展开（鼠标在栏上 / `set_collapsed(False)`）。`is_rail()` 回答的是它
         self._expanded = False
-        #: 画面状态：字、分组标题、角标此刻是按图标轨摆的还是按展开摆的（动画途中两者会不一样）
+        #: 画面状态：字、角标此刻是按图标轨摆的还是按展开摆的（动画途中两者会不一样）
         self._rail_mode = None
+        #: 字此刻多实（0～1，由宽度算出来，`_set_reveal` 分发给每个画字的控件）
+        self._reveal = 0.0
         #: 新手引导正指着侧栏项（`hold_open`，2026-10-11）：按住在展开态，鼠标走开也不收
         self._hold_open = False
+        #: 正在给动画换起止值（那两句各发一次 valueChanged，不是帧，`_on_anim_value` 不理）
+        self._arming = False
         self.buttons: dict[str, NavButton] = {}
-        self._section_labels: list[QLabel] = []
+        self._section_labels: list[_SectionCaption] = []
 
         # 鼠标挪进 / 挪开之后的两个延时与宽度动画（时长见 TIMING_DEFAULT，壳层 `set_timing` 可改）
         self._expand_timer = QTimer(self)
@@ -418,18 +673,19 @@ class Sidebar(QFrame):
 
         col = QVBoxLayout(self)
         self._col = col
-        col.setContentsMargins(T.px(12), T.px(12), T.px(12), T.px(12))
+        col.setContentsMargins(T.px(COL_PAD), T.px(COL_PAD), T.px(COL_PAD), T.px(COL_PAD))
         col.setSpacing(T.px(4))
 
-        # 顶上那一行：展开时「logo 明言大脑」一行摆开；图标轨上只剩 logo 居中（`_lay_out_head`）。
-        # 2026-09-27 之前这一行右边还有一颗收起键、图标轨上它在 logo 下面——键随鼠标展开一起退休了
-        self._head = QGridLayout()
-        self._head.setHorizontalSpacing(T.px(8))
-        self._head.setVerticalSpacing(T.px(8))
-        self._logo = BrandLogo()
-        self._wordmark = QLabel("明言大脑")
-        self._wordmark.setObjectName("sidebarWordmark")
-        col.addLayout(self._head)
+        # 顶上那一行：列布局里只坐一个 32 高的空位；logo 与「明言大脑」直接挂在侧栏上、`_sync_progress` 手工摆
+        # （两态行高一样、logo 左上角钉在 x=12，字在它右边淡入——它们的 geometry() 因此仍是侧栏坐标）。
+        # 空位对鼠标透明：按在它上面等于按在侧栏上（壳层按侧栏判「搜索框以上那一截」拖窗）
+        self._head = QWidget()
+        self._head.setObjectName("sidebarHead")
+        self._head.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._head.setFixedHeight(T.px(LOGO_HEIGHT))
+        col.addWidget(self._head)
+        self._logo = BrandLogo(self)
+        self._wordmark = _Wordmark(self)
         col.addSpacing(T.px(10))
 
         self._search = SidebarSearch()
@@ -444,8 +700,7 @@ class Sidebar(QFrame):
                 continue
             if title:
                 col.addSpacing(T.px(6))
-                cap = QLabel(title)
-                cap.setObjectName("navSection")
+                cap = _SectionCaption(title)
                 self._section_labels.append(cap)
                 col.addWidget(cap)
             for k, label, icon in built:
@@ -462,6 +717,8 @@ class Sidebar(QFrame):
         # 缺省是图标轨（不走动画）；导航项 / 搜索 / 头像块按 objectName 排除在按下波纹之外
         # （用户点名侧栏不要，名单在 press_feedback.EXCLUDED），所以这里没有 press_feedback.attach
         self.set_expanded(False, animate=False)
+        self._logo.raise_()
+        self._wordmark.raise_()
         self.refresh_identity()
 
     # ---- 导航项 ----
@@ -529,7 +786,7 @@ class Sidebar(QFrame):
         self.set_expanded(not collapsed, animate=False)
 
     def is_rail(self) -> bool:
-        """现在是不是图标轨（逻辑状态；展开动画途中字还没摆出来，这里已经是 False）。"""
+        """现在是不是图标轨（逻辑状态；展开动画途中字还没淡进来，这里已经是 False）。"""
         return not self._expanded
 
     def hold_open(self, on: bool) -> None:
@@ -551,24 +808,29 @@ class Sidebar(QFrame):
     def set_expanded(self, expanded: bool, *, animate: bool = True) -> None:
         """展开 / 收成图标轨。
 
-        展开：先把宽度动过去，到位（`_on_anim_finished`）才 `_apply_mode(rail=False)` 把字摆出来
-        ——有地方了才有字，不然动画途中字被裁掉半截；收起反过来：先按图标轨把字收掉，再动宽度。
-        `animate=False` 当场到位（换字号、截图、测试）。正在动的动画先停掉，从此刻的宽度接着走。
+        两个方向都**先** `_apply_mode(rail=not expanded)`（图标两态同位，没理由推迟），再把宽度动过去：
+        每一帧 `_set_width` 顺手按宽度算 reveal（字淡入淡出、logo 按进度缩放），到头 `_finish_mode`
+        把 reveal 钉成 1 / 0、收起到头才把词标 hide。`animate=False` 当场到位（换字号、截图、测试）。
+        正在动的动画先停掉，从此刻的宽度接着走（reveal 只是宽度的函数，半路反向也连续）。
         """
         self._expanded = bool(expanded)
         self._expand_timer.stop()
         self._collapse_timer.stop()
         self._anim.stop()
         target = T.px(SIDEBAR_WIDTH) if self._expanded else T.sider_width
-        if not self._expanded:
-            self._apply_mode(rail=True)
+        self._apply_mode(rail=not self._expanded)
         if not animate or self._animation_ms <= 0 or self.width() == target:
             self._set_width(target)
-            if self._expanded:
-                self._apply_mode(rail=False)
+            self._finish_mode()
             return
-        self._anim.setStartValue(int(self.width()))
-        self._anim.setEndValue(int(target))
+        # 换起止值那两句会各发一次 valueChanged（按停着的那份 currentTime 算出来的值——上一次动画停在末尾时
+        # 就是新的终点）：那不是一帧，`_on_anim_value` 这期间不理，不然收起一开始就按 72 把字与词标收掉
+        self._arming = True
+        try:
+            self._anim.setStartValue(int(self.width()))
+            self._anim.setEndValue(int(target))
+        finally:
+            self._arming = False
         self._anim.start()
 
     def paintEvent(self, event) -> None:  # noqa: N802
@@ -588,17 +850,48 @@ class Sidebar(QFrame):
         width = int(width)
         if self.width() != width or self.minimumWidth() != width or self.maximumWidth() != width:
             self.setFixedWidth(width)
+        self._sync_progress(width)
         self.width_changed.emit(width)
 
+    def _sync_progress(self, width: int) -> None:
+        """按此刻的宽度摆顶上那一行、算字该多实：logo 在 48～68 之间等比缩放、钉在 x=12，词标在它右边；
+        字的 reveal 分发下去。"""
+        p = progress_of(width)
+        pad = T.px(COL_PAD)
+        row_h = T.px(LOGO_HEIGHT)
+        lo, hi = T.px(RAIL_LOGO_WIDTH), T.px(LOGO_MAX_WIDTH)
+        self._logo.fit_into(int(round(lo + (hi - lo) * p)), row_h)
+        self._logo.move(pad, pad + (row_h - self._logo.height()) // 2)
+        wx = pad + self._logo.width() + T.px(8)
+        ww = max(1, pad + full_inner() - wx)
+        self._wordmark.setGeometry(wx, pad, ww, row_h)
+        self._set_reveal(reveal_of(p))
+        # 收起到 72 那一帧就把词标藏起来（`finished` 要晚一拍才到，等它的话「宽到 72 了词标还露着」）
+        if not self._expanded and p <= 0.0:
+            self._wordmark.hide()
+
+    def _set_reveal(self, value: float) -> None:
+        value = _clamp01(value)
+        self._reveal = value
+        for w in (self._search, self._account, self._wordmark, *self._section_labels, *self.buttons.values()):
+            w.set_reveal(value)
+
+    def _finish_mode(self) -> None:
+        """动画到头（或当场到位）：reveal 钉成 1 / 0，收起到头才把词标藏起来。"""
+        self._set_reveal(1.0 if self._expanded else 0.0)
+        if not self._expanded:
+            self._wordmark.hide()
+
     def _on_anim_value(self, value) -> None:
+        if self._arming:
+            return
         try:
             self._set_width(int(value))
         except (TypeError, ValueError):
             return
 
     def _on_anim_finished(self) -> None:
-        if self._expanded:
-            self._apply_mode(rail=False)
+        self._finish_mode()
 
     def _on_expand_timer(self) -> None:
         if not self._expanded:
@@ -632,49 +925,23 @@ class Sidebar(QFrame):
             self._collapse_timer.start()
         super().leaveEvent(event)
 
-    def _lay_out_head(self, rail: bool) -> None:
-        """顶上那一行按展开 / 图标轨重新摆（logo 的大小跟着换，等比缩，不拉伸）。
-
-        展开：logo 靠左、「明言大脑」紧挨着它；图标轨：只剩 logo 居中（字标藏起来）。
-        """
-        head = self._head
-        for w in (self._logo, self._wordmark):
-            head.removeWidget(w)
-        for c in range(3):
-            head.setColumnStretch(c, 0)
-        head.setHorizontalSpacing(T.px(8))
-        head.setVerticalSpacing(T.px(8))
-        # 这一行的高度**不跟着 logo 走**：深浅两版一个顶到高度（32）、一个顶到宽度（25 高），
-        # 行高跟着图走的话，换主题时下面搜索框、每一个导航项都会上下跳 4～5 像素（2026-09-25 复核实测）
-        center = Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter
-        if rail:
-            head.setContentsMargins(0, 0, 0, 0)
-            head.setRowMinimumHeight(0, T.px(RAIL_LOGO_HEIGHT))
-            self._logo.fit_into(T.sider_width - 2 * T.px(12), T.px(RAIL_LOGO_HEIGHT))
-            head.addWidget(self._logo, 0, 0, 1, 3, center)
-        else:
-            head.setContentsMargins(T.px(4), 0, 0, 0)
-            head.setRowMinimumHeight(0, T.px(LOGO_HEIGHT))
-            self._logo.fit_into(T.px(LOGO_MAX_WIDTH), T.px(LOGO_HEIGHT))
-            left = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-            head.addWidget(self._logo, 0, 0, left)
-            head.addWidget(self._wordmark, 0, 1, left)
-            head.setColumnStretch(2, 1)
-
     def _apply_mode(self, rail: bool) -> None:
-        """把栏里的东西按图标轨 / 展开摆好（顶上那一行、字、分组标题、角标、QSS 的 `rail` 属性）。
-        只管样子，不管宽度——宽度由 `set_expanded` 定（动画途中两者各走各的）。"""
+        """把栏里的东西按图标轨 / 展开摆好（边距、头行高、分组标题的字高、角标、QSS 的 `rail` 属性）。
+        只管样子，不管宽度与透明度——宽度由 `set_expanded` 定、字的 reveal 由 `_sync_progress` 按宽度算。
+        展开一开始词标就露面（透明度从 0 淡入）；收起要到动画到头（`_finish_mode`）才藏。"""
         rail = bool(rail)
         self._rail_mode = rail
-        # 边距也按现在的字号重算：logo 的上限是照「侧栏宽 − 两边边距」算的，两头都得跟着字号走
-        self._col.setContentsMargins(T.px(12), T.px(12), T.px(12), T.px(12))
+        # 边距与头行高也按现在的字号重算：logo 的上限是照「侧栏宽 − 两边边距」算的，两头都得跟着字号走
+        self._col.setContentsMargins(T.px(COL_PAD), T.px(COL_PAD), T.px(COL_PAD), T.px(COL_PAD))
         self._col.setSpacing(T.px(4))
-        self._lay_out_head(rail)
-        self._wordmark.setVisible(not rail)
+        self._head.setFixedHeight(T.px(LOGO_HEIGHT))
+        if not rail:
+            self._wordmark.setVisible(True)
         self._search.set_rail(rail)
         self._account.set_rail(rail)
         for cap in self._section_labels:
-            cap.setVisible(not rail)
+            cap.refresh_metrics()
+            cap.set_rail(rail)
         for btn in self.buttons.values():
             btn.set_rail(rail)
         self.setProperty("rail", "true" if rail else "false")
@@ -726,7 +993,7 @@ class Sidebar(QFrame):
         """换主题 / 换字号之后：画出来的东西（logo、搜索框、头像）重画一遍。
 
         logo 深浅两版宽高比不一样（深色版 2.7:1、浅色版 2.1:1），换主题要按新那一版重新定大小，
-        不能只重画——只重画就是把新图塞进旧图的格子里。
+        不能只重画——只重画就是把新图塞进旧图的格子里（`_sync_progress` 每次都按当前那一版 `fit_into`）。
 
         **宽度与样子一起重设，不只重摆那一行**（2026-09-25 复核）：换字号时 logo 按新字号放大，
         而侧栏宽度（220 / 72 乘字号）只有 `set_expanded(animate=False)` 才重设——只重摆那一行，
@@ -738,7 +1005,8 @@ class Sidebar(QFrame):
         滑到设置页点了一下）——只停不重起，栏就一直展开着盖在内容上，直到下一次鼠标进出。
         """
         self.set_expanded(self._expanded, animate=False)
-        for w in (self._logo, self._search, self._account):
+        for w in (self._logo, self._wordmark, self._search, self._account, *self._section_labels,
+                  *self.buttons.values()):
             w.update()
         self._rearm_hover_timers()
 

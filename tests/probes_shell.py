@@ -218,6 +218,11 @@ def account_detail(sidebar) -> str:
     return sidebar._account.detail()
 
 
+def reveal(sidebar) -> float:
+    """侧栏上的字此刻多实（0 = 图标轨上看不见，1 = 展开到位全实；动画途中由宽度算出来，2026-10-12）。"""
+    return sidebar._reveal
+
+
 # ------------------------------------------------------------ 拖签（ui/widgets/tab_drag.py）
 
 def indicator_style(ind) -> str:
