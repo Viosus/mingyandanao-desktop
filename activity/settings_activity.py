@@ -51,7 +51,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
@@ -153,6 +153,34 @@ def _forget_db_failures() -> None:
         db.reset_connection_pool()
     except Exception:  # noqa: BLE001 - 清不掉也不拦这一下
         pass
+
+
+class _OdaFetch(QThread):
+    """后台从 ODA 官网下转换器安装包、核签名（`bll/dwg/oda_install`）。不碰任何控件，只发信号。"""
+
+    progress = Signal(int, int)
+    done = Signal(object, str)          # (安装包路径 | None, 没成时的原因)
+
+    def run(self) -> None:  # noqa: D102
+        from bll.dwg import oda_install
+
+        try:
+            path, why = oda_install.download(oda_install.installers_dir(), report=self.progress.emit,
+                                             should_stop=self.isInterruptionRequested)
+            if path is not None:
+                ok, why = oda_install.verify_signature(path)
+                if not ok:
+                    try:
+                        Path(str(path)).unlink()
+                    except OSError:
+                        pass
+                    path = None
+        except Exception as exc:  # noqa: BLE001 - 线程里抛出去是静默的
+            import sys
+
+            print(f"[settings] 下载 ODA 转换器出错：{exc!r}", file=sys.stderr, flush=True)
+            path, why = None, "下载时出了意外错误。"
+        self.done.emit(path, why)
 
 
 class SettingsActivity(PageActivity):
@@ -281,6 +309,9 @@ class SettingsActivity(PageActivity):
             return f"设置页没有「{focus}」这一组，只有：{names}。"
         self.show_section(focus)
         label = dict(groups)[focus]
+        if focus == "cad" and params.get("install_oda"):
+            # 整理页放进 DWG、本机没有转换器、人点了「下载安装」（2026-10-12）
+            return self.install_oda()
         return f"已打开设置页的「{label}」。"
 
     def showEvent(self, event) -> None:  # noqa: N802
@@ -1376,11 +1407,32 @@ class SettingsActivity(PageActivity):
         rl.addWidget(auto)
         grid.addWidget(row, 1, 1)
 
+        keys = QWidget()
+        kl = QHBoxLayout(keys)
+        kl.setContentsMargins(0, 0, 0, 0)
+        kl.setSpacing(6)
         self._cad_test_btn = QPushButton("测试转换")
         set_btn_role(self._cad_test_btn, "primary")
         self._cad_test_btn.clicked.connect(self._test_cad_channel)
-        grid.addWidget(self._cad_test_btn, 2, 1, alignment=Qt.AlignmentFlag.AlignLeft)
+        kl.addWidget(self._cad_test_btn)
+        # 一键下载安装 ODA 转换器（2026-10-12 用户「不要让用户自己下了」；不随包发：ODA 协议不许随商业软件分发，
+        # 见 bll/dwg/oda_install.py 文件头）。Windows 10 以前的系统官网没有能用的版本，这颗键不摆
+        self._oda_install_btn = QPushButton("下载安装转换器")
+        self._oda_install_btn.setObjectName("odaInstall")
+        set_btn_role(self._oda_install_btn, "ghost")
+        self._oda_install_btn.clicked.connect(self.install_oda)
+        from bll.dwg.oda_install import supported
+
+        self._oda_install_btn.setVisible(supported()[0])
+        kl.addWidget(self._oda_install_btn)
+        kl.addStretch(1)
+        grid.addWidget(keys, 2, 1)
         self._cad_worker = None
+        self._oda_worker = None
+        self._oda_proc = None
+        self._oda_timer = QTimer(self)
+        self._oda_timer.setInterval(1000)
+        self._oda_timer.timeout.connect(self._poll_oda_installer)
         return page
 
     def _refresh_cad(self) -> None:
@@ -1475,8 +1527,116 @@ class SettingsActivity(PageActivity):
     def _clear_cad_worker(self) -> None:
         self._cad_worker = None
 
+    # ---- 一键下载安装 ODA 转换器（2026-10-12） ----
+
+    #: 测试里换掉起 msiexec 那一下（收安装包路径，回一个有 `poll()` 的进程对象）
+    _oda_launcher = None
+
+    def install_oda(self) -> str:
+        """「下载安装转换器」：后台从 ODA 官网下安装包、核签名，再起 ODA 自己的安装程序，装完自动认上。
+        返回这一下的那一句（也写在提示条上）。已经找到转换器时不下载。"""
+        from bll.dwg import oda_install
+        from bll.dwg.channels import find_oda_converter
+
+        ok, why = oda_install.supported()
+        if not ok:
+            return self._say_cad(why)
+        if self._oda_worker is not None or self._oda_proc is not None:
+            return self._say_cad("ODA 转换器正在下载或安装。")
+        found = find_oda_converter()
+        if found:
+            self._save_oda_path(found)
+            return self._say_cad(f"本机已经装了 ODA 转换器：{found}。")
+        from activity import brain_tasks
+
+        if brain_tasks.quitting():
+            return ""
+        worker = _OdaFetch(self)
+        worker.progress.connect(self._on_oda_progress)
+        worker.done.connect(self._on_oda_fetched)
+        worker.finished.connect(self._clear_oda_worker)
+        self._oda_worker = worker
+        self._oda_install_btn.setEnabled(False)
+        said = self._say_cad("正在从 ODA 官网下载转换器。")     # 先写：下载很快回来时别把结果盖掉
+        worker.start()
+        return said
+
+    def _say_cad(self, text: str) -> str:
+        self._hint.setText(text)
+        return text
+
+    def _on_oda_progress(self, got: int, total: int) -> None:
+        mb = got / 1024 / 1024
+        if total:
+            self._hint.setText(f"正在从 ODA 官网下载转换器（{mb:.0f} / {total / 1024 / 1024:.0f} MB）。")
+        else:
+            self._hint.setText(f"正在从 ODA 官网下载转换器（{mb:.0f} MB）。")
+
+    def _clear_oda_worker(self) -> None:
+        self._oda_worker = None
+
+    def _on_oda_fetched(self, path, why: str) -> None:
+        if path is None:
+            self._oda_install_btn.setEnabled(True)
+            self._say_cad(f"ODA 转换器没装上：{why}")
+            return
+        from bll.dwg import oda_install
+
+        try:
+            launch = self._oda_launcher or oda_install.launch_installer
+            self._oda_proc = (launch(path), Path(str(path)))
+        except OSError as exc:
+            import sys
+
+            print(f"[settings] 起 ODA 安装程序失败：{exc!r}", file=sys.stderr, flush=True)
+            self._oda_install_btn.setEnabled(True)
+            self._say_cad("ODA 的安装程序没起来。")
+            return
+        self._say_cad("签名核对过了，ODA 的安装程序已经打开。")
+        self._oda_timer.start()
+
+    def _poll_oda_installer(self) -> None:
+        """每秒看一眼 ODA 的安装程序退出没有；退出了就认转换器、写进配置、说结果。"""
+        if self._oda_proc is None:
+            self._oda_timer.stop()
+            return
+        proc, path = self._oda_proc
+        code = proc.poll()
+        if code is None:
+            return
+        self._oda_timer.stop()
+        self._oda_proc = None
+        self._oda_install_btn.setEnabled(True)
+        try:
+            path.unlink()                                   # 33 MB 的安装包，装没装上都不留
+        except OSError:
+            pass
+        from bll.dwg import oda_install
+        from bll.dwg.channels import find_oda_converter
+
+        ok, said = oda_install.result_said(code)
+        found = find_oda_converter()
+        if found:
+            self._save_oda_path(found)
+            self._say_cad(f"ODA 转换器装好了：{found}。")
+        elif ok:
+            self._say_cad("ODA 的安装程序装完了，但常见位置没找到转换器。")
+        else:
+            self._say_cad(said)
+        self._refresh_cad()
+
+    def oda_installing(self) -> bool:
+        """正在下载 ODA 转换器（壳层退出前问；装的那一步是 ODA 自己的程序，关我们不影响它）。"""
+        worker = self._oda_worker
+        try:
+            return bool(worker is not None and worker.isRunning())
+        except RuntimeError:
+            return False
+
     def workers_running(self) -> bool:
-        """CAD 通道测试还在跑没有（壳层退出前问）。"""
+        """CAD 通道测试或 ODA 转换器下载还在跑没有（壳层退出前问）。"""
+        if self.oda_installing():
+            return True
         worker = self._cad_worker
         try:
             return bool(worker is not None and worker.isRunning())
@@ -1486,7 +1646,16 @@ class SettingsActivity(PageActivity):
     def stop_workers(self) -> None:
         """退出前等 CAD 通道测试跑完（2026-10-04 卡顿排查实锤的闪退）：它是这一页的子 QThread，
         转换器最长要等到超时；页面随窗口析构时它还在跑就是 qFatal（0xC0000409）。测试本身停不下来，
-        只能等它自己结束（上限是转换器的超时）。"""
+        只能等它自己结束（上限是转换器的超时）。ODA 转换器的下载请它停、等到停（半截的不留）。"""
+        self._oda_timer.stop()
+        oda = self._oda_worker
+        if oda is not None:
+            try:
+                if oda.isRunning():
+                    oda.requestInterruption()
+                    oda.wait()
+            except RuntimeError:
+                pass
         worker = self._cad_worker
         if worker is None:
             return

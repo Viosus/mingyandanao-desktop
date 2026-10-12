@@ -2294,7 +2294,11 @@ class MainWindow(QMainWindow):
             notes.append("整理页还在转换；退出会先请它停下，等它停了再关，窗口先收起来。")
         if _thread_running(getattr(getattr(self, "_chat", None), "_worker", None)):
             notes.append("明言AI 还在回答；退出会等这一次回答停下来再关，窗口先收起来。")
-        if _page_workers_running(pages.get("settings")):
+        settings = pages.get("settings")
+        oda = getattr(settings, "oda_installing", None)
+        if callable(oda) and oda():
+            notes.append("ODA 转换器还在下载；退出会先停掉这次下载。")
+        elif _page_workers_running(settings):
             notes.append("CAD 转换器测试还在跑；退出会等它跑完再关，窗口先收起来。")
         # 新版本正在下载（2026-10-11 自动更新）：退出会先停掉这次下载（每一块之间看停止标志）
         update = getattr(self, "_update_ctl", None)

@@ -997,6 +997,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             # 这句只说结果，不接「选哪一条、到哪一页」（2026-09-28 用户「提示全部删掉」）。
             said = f"{shown} 是{self._sniff.zh}，已收进「要转的文件」那个框。"
             self._say_result(said)
+            self._offer_oda_install(path)
             return said
         kind = self._sniff.kind
         if kind in ("sheet", "csv"):
@@ -1031,6 +1032,42 @@ class FormatActivity(PageDragFeedback, PageActivity):
         said = f"{shown} 是{self._sniff.zh}，已收进「要转的文件」那个框。"
         self._say_result(said)
         return said
+
+    #: 这一回程序里已经问过「要不要下载安装 ODA 转换器」（一回只问一次，别每放一份 DWG 都问）
+    _oda_offered = False
+
+    def _offer_oda_install(self, path: str) -> bool:
+        """放进来的是 DWG、本机又没有 CAD 转换器：问一句要不要现在从 ODA 官网下载安装（2026-10-12 用户「不要让用户
+        自己下了」；不随包发的原因见 `bll/dwg/oda_install.py` 文件头）。点了就去设置页「CAD 通道」开始装。
+        DXF 不用转换器、Windows 10 以前的系统官网没有能用的版本、这一回问过了，都不问。返回问了没有。"""
+        if FormatActivity._oda_offered or not self._exec_dialogs:
+            return False
+        try:
+            with open(str(path), "rb") as fh:
+                if not fh.read(4).startswith(b"AC1"):          # DWG 的头四个字节是 AC1x
+                    return False
+        except OSError:
+            return False
+        from bll.dwg import oda_install
+        from bll.dwg.service import channel_status
+
+        if not oda_install.supported()[0] or channel_status().get("ok"):
+            return False
+        FormatActivity._oda_offered = True
+        if self._ask_oda_install():
+            self.go("settings", {"focus": "cad", "install_oda": True})
+        return True
+
+    def _ask_oda_install(self) -> bool:
+        from ui.widgets.confirm_dialog import ConfirmDialog
+
+        dlg = ConfirmDialog(self.dialog_parent(), "下载安装转换器",
+                            "本机没有 CAD 转换器，读不了 DWG。现在从 ODA 官网下载安装？",
+                            confirm_text="下载安装", cancel_text="取消")
+        try:
+            return int(dlg.exec()) == 1
+        finally:
+            dlg.deleteLater()
 
     def _say_result(self, said: str) -> None:
         """放文件这一下的结果写上提示条——**除非**现在选的格式对它转不了。

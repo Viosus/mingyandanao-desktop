@@ -103,6 +103,30 @@ def test_selftest_never_touches_the_real_database() -> None:
         cfg_mod.user_config_dir = real_dir
 
 
+def test_selftest_pins_the_model_to_mock(monkeypatch) -> None:
+    """自检 / 截图 / Win7 两关隔离之后，模型配置一律带 mock 旗（2026-10-12 发 0.17.0 前跑 Win7 弹窗关查出：沙箱里没有
+    llm.yaml、退回仓库模板，知识库「AI 规矩」页签一刷新就起规则体检线程，拿模板里的占位 key 真往模型服务发了一次请求）。
+    这里先把 conftest 那道会话级 mock 换成一份「没开 mock」的配置，再调隔离——不换的话这条永远是绿的。"""
+    import bll.config as cfg_mod
+    import main as main_mod
+    from bll.ai import llm_client
+    from bll.store import db as db_mod
+
+    monkeypatch.setattr(llm_client, "load_llm_config", lambda: {"mock": False, "text": {"model": "qwen3.8-max"}})
+    real_path, real_cfg = db_mod.default_db_path, db_mod.load_db_config
+    real_dir = cfg_mod.user_config_dir
+    try:
+        main_mod._isolate_db_for_selftest()      # noqa: SLF001
+        cfg = llm_client.load_llm_config()
+        assert cfg.get("mock") is True, "自检隔离之后模型没钉成 mock"
+        assert (cfg.get("text") or {}).get("model") == "qwen3.8-max", "配置照读，只钉 mock 旗"
+        main_mod._isolate_db_for_selftest()      # noqa: SLF001 - 再调一次不许一层层套下去
+        assert getattr(llm_client.load_llm_config, "_selftest_mock", False)
+    finally:
+        db_mod.default_db_path, db_mod.load_db_config = real_path, real_cfg
+        cfg_mod.user_config_dir = real_dir
+
+
 def test_selftest_never_writes_the_real_ui_config() -> None:
     """自检 / --shots / 探针存眼睛位置、切视图，只许写沙箱里那份 ui.yaml（2026-09-25 事故：
     只隔离了库，真 ui.yaml 先被写进 `cards.view: rows`、后被一个探针覆盖成 `eye: offset: [.inf, 0]`）。

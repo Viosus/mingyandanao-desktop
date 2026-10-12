@@ -4,7 +4,20 @@
 channel: oda
 
 # ODA File Converter 可执行文件路径（免费下载：https://www.opendesign.com/guestfiles/oda_file_converter）
+# 2026-10-12 起设置页「CAD 通道」里有「下载安装转换器」：程序从 ODA 官网把安装包下回来、核过签名、交给 ODA 自己的
+# 安装程序（不随我们的安装包发：ODA 协议不许随商业软件分发）。装在默认位置会被自动找到，这一格可以一直空着
 oda_converter_path: "TODO(plant)"
+
+# 一键下载安装 ODA 转换器（2026-10-12，bll/dwg/oda_install.py）。**代码里有同一份缺省**（INSTALL_DEFAULTS，测试钉着逐格相等）：
+# 升级上来的机器那份 dwg.yaml 没有这一段，照代码缺省走。地址只认 https、只认 hosts 里的主机（每一跳都判）；
+# 下回来的要在 min_mb～max_mb 之间、是 MSI、签名人里有 signer 才交给安装程序
+oda_install:
+  url: "https://www.opendesign.com/guestfiles/get?filename=ODAFileConverter_QT6_vc16_amd64dll.msi"
+  hosts: ["www.opendesign.com", "oda-qt.s3.eu-central-1.amazonaws.com"]
+  min_mb: 5
+  max_mb: 300
+  signer: "OPEN DESIGN ALLIANCE"
+  timeout_s: 60
 
 # COM 通道：本机装的 CAD（autocad=AutoCAD.Application / zwcad=中望 / gcad=浩辰）
 com:

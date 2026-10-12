@@ -863,6 +863,25 @@
   别的同类图纸要**重启程序**才走新逻辑（今天 00:19 起的那份程序还是旧代码）。
   测试 `tests/test_dwg_service.py` 末四条、`tests/test_dwg_pieces.py` 表格那三条。
 
+- **ODA 转换器：应用内一键下载安装，不随包发（2026-10-12 用户：「把ODA converter直接包进安装包，不要让用户自己下了」）**。
+  查实**不能打进安装包**：ODA《Community User Agreement》3.1.1「may not directly or indirectly resell or distribute a Community
+  Application, or any part thereof, as part of any commercial application」，ODA File Converter 是它说的免费独立工具、官网 FAQ 写着
+  非会员只能非商业用途——我们的安装包是卖给工厂的。把这条摆给用户后拍板**「应用内一键下载安装」**：程序替人从 ODA 官网下安装包、
+  核签名、交给 ODA 自己的安装程序（人在那里面点同意 ODA 的协议），装完照旧由 `find_oda_converter` 自动找到。
+  落在 `bll/dwg/oda_install.py`（纯 bll）+ 设置页「CAD 通道」的「下载安装转换器」（`install_oda`、线程 `_OdaFetch`）；整理页放进 DWG
+  （头四个字节 `AC1`）而本机没有可用通道时，一回程序只问一次，点了就带 `install_oda` 去设置页开装。代码地图 `docs/claude/平台/14` 一节之后。
+  **别退回去的**：① **不跟随自动跳转**：官网 301 到 ODA 在亚马逊 S3 上的签名链接，每一跳手工判（只认 https、只认 `hosts` 名单上的主机、
+  不许 userinfo、最多 5 跳）；② 下回来的大小在 `min_mb`～`max_mb`、开头是 MSI 魔数、文件名是 `*.msi`，**再过 Windows 自己的 Authenticode**
+  （`Get-AuthenticodeSignature`，路径走环境变量传，状态 Valid 且签名人含 `OPEN DESIGN ALLIANCE`）才交给 `msiexec /i`，对不上当场删掉——
+  网上下来的 exe 不验签就装，等于把机器交给任何能改那条链接的人；③ 只在 Windows 10 及以上摆这颗键（官网只发 Qt6 版，Win7 起不来，
+  Win7 那份照旧手工装）；④ msiexec 的环境剥掉 `QT_*` / `_PYI_*`（`launcher.child_env`），退出码说成人话（1602 取消、1618 别的安装在跑、
+  1223 拒绝了 UAC），装完不管成没成都删掉那 33 MB 的安装包；⑤ 下载期间退出先停掉下载（退出确认里说一句），ODA 的安装程序是它自己的进程；
+  ⑥ 参数在 `dwg.yaml` 的 `oda_install` 段、代码层 `INSTALL_DEFAULTS` 同值（升级机器读不到新增段那个坑）——**ODA 换了下载地址或主机，
+  改这一段就行，不用发版**；⑦ 断网闸门 `oda_install.block_network`：conftest 会话级、`main._isolate_db_for_selftest` 关上。
+  **真跑过**：下载、跳转、签名在开发机上对官网跑过（ODAFileConverter_QT6_vc16_amd64dll_27.9.msi，33 MB，5.6 秒，签名 Valid）。
+  **没验的**：真 msiexec 那一段与装完自动认上（要一台没装 ODA 的机器）。客户文档《CAD通道装机指引》第二节加了「0. 一键下载安装」，
+  手工装的 1～5 步留着给 Win7 与连不上官网的机器。测试 `tests/test_oda_install.py`。
+
 - **图纸放进转换框也要能选「合同」版式（2026-09-22 用户「CAD 文件一旦放进转化框，就没有了转化成
   excel 合同的选项。现在是要这个选项，因为 CAD 里面的信息很多是要写进合同的」）**。前一天把图纸转
   Excel 钉死成图纸清单那一条、版式框整个藏起来（`_options_for` 对图纸直接 `return []`）——

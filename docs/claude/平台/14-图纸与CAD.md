@@ -41,6 +41,30 @@ DXF→DWG 往返 0.3 秒全通。文件头那句「真实转换路径未经端�
 > 取不到产物那条路。**现有写法歪打正着是对的，别改成信退出码。**
 > **2026-09-22 又多一种：有产物、exit 0、产物却是半截的**（见下）。
 
+### 一键下载安装 ODA 转换器（2026-10-12）
+
+用户先要「把 ODA converter 直接包进安装包，不要让用户自己下了」。**不能随包发**：ODA《Community User Agreement》3.1.1
+不许把它「as part of any commercial application」分发，官网 FAQ 也写着非会员只能非商业用途；问过用户，拍板「应用内一键下载安装」。
+落在 [bll/dwg/oda_install.py](../../../bll/dwg/oda_install.py)（纯 bll）+ 设置页「CAD 通道」那一组的「下载安装转换器」
+（`settings_activity.install_oda`，线程 `_OdaFetch`）：
+
+1. `supported()`：只在 Windows 10 及以上摆这颗键（官网只发 Qt6 版，Win7 起不来）；
+2. `download()`：GET 官网地址 → 301 到 ODA 在亚马逊 S3 上的签名链接 → 流式写 `.part`。**不跟随自动跳转**，每一跳手工判：
+   只认 https、只认 `hosts` 里的主机、不许带 userinfo，最多 5 跳；大小在 `min_mb`～`max_mb`、开头是 MSI 魔数、
+   文件名（最后一跳的路径）是 `*.msi` 才改名；停止标志每块都看；
+3. `verify_signature()`：Windows 自己的 `Get-AuthenticodeSignature`（路径走环境变量 `ERPF_ODA_MSI` 传给 PowerShell，
+   不拼进命令行），状态 Valid 且签名人里有 `signer`（缺省 OPEN DESIGN ALLIANCE）才放行，对不上当场删掉；
+4. `launch_installer()`：`msiexec /i <包>`，ODA 自己的安装界面、UAC 由它要，人在那里面点同意 ODA 的协议；
+   环境剥掉 `QT_*` / `_PYI_*`（`bll/update/launcher.child_env`）；设置页每秒 `poll()` 一次，退出了删安装包、
+   `find_oda_converter()` 认上就写进 `oda_converter_path`，`result_said()` 把退出码说成人话（1602 取消、1618 别的安装在跑、
+   1223 拒绝了 UAC）。
+整理页放进一份 DWG（头四个字节 `AC1`）而本机没有可用通道时，一回程序只问一次「现在从 ODA 官网下载安装？」，点了就带
+`{"focus": "cad", "install_oda": True}` 去设置页开装。下载期间退出会先停掉下载（`_work_quit_notes` 那一句），ODA 的安装程序
+是它自己的进程、关我们不影响它。参数在 `dwg.yaml` 的 `oda_install` 段，代码层 `INSTALL_DEFAULTS` 同值（用例钉着逐格相等）。
+断网闸门 `oda_install.block_network`：conftest 会话级与 `main._isolate_db_for_selftest` 关上。
+**真跑过的**：下载、跳转、签名在开发机上对官网跑过（ODAFileConverter_QT6_vc16_amd64dll_27.9.msi，33 MB，5.6 秒，签名 Valid）。**没验的**：真 msiexec 那一段。ODA 换了下载地址或主机，改 `dwg.yaml` 那一段即可，
+不用发版。测试 `tests/test_oda_install.py`。
+
 ### DWG 缓存：按内容 sha 命名、每份一把锁、能停（2026-10-04）
 
 `convert_dwg_to_dxf` 的产物叫 `<sha16>.dxf`（老的「文件名_sha16.dxf」完整的照旧认，升级机器不重转）；每个产物一把
@@ -478,6 +502,7 @@ svg 只出 SVG 而本仓没有 SVG → PDF 的路；所以写了个把 ezdxf 的
 
 ```
 tests/test_dwg_channels.py       双通道
+tests/test_oda_install.py        一键下载安装 ODA：跳转名单、大小与魔数、签名、退出码、设置页与整理页那一问
 tests/test_oda_real.py           真实 ODA 转换（需本机装 ODA）
 tests/test_dxf_reader.py         读 DXF
 tests/test_dwg_sheets.py         按小图切分与七条口径、画出来的图框、视口过滤

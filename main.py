@@ -468,6 +468,29 @@ def _isolate_db_for_selftest() -> str:
     from activity import todo_reminder as _todo_reminder
 
     _todo_reminder.AUTO = False
+    # ODA 官网也不去（2026-10-12 设置页「下载安装转换器」）：自检真点那颗键也挡在网络之前
+    from bll.dwg import oda_install as _oda_install
+
+    _oda_install.block_network("自检与截图不联网，这里不去 ODA 官网。")
+    # **模型也钉成 mock**（2026-10-12 发 0.17.0 前跑 Win7 弹窗关查出）：沙箱里没有 llm.yaml、退回仓库模板，模板里
+    # mock 是关的——知识库「AI 规矩」页签一刷新就起规则体检线程，拿模板里的占位 key 真往模型服务发了一次请求
+    # （窗口关得快，0.1 秒就断开）。同 conftest 会话级那一道：配置照读，只把 mock 旗钉上，`llm_client.chat` 见旗不打网。
+    # 全仓取模型配置都走 `llm_client.load_llm_config`（`ai_review` 那条 2026-09-27 起也是），换这一处就全换了
+    from bll.ai import llm_client as _llm_client
+
+    _real_llm_cfg = _llm_client.load_llm_config
+
+    def _mock_llm_cfg():
+        try:
+            cfg = dict(_real_llm_cfg() or {})
+        except Exception:  # noqa: BLE001 - 配置读不出也照样 mock
+            cfg = {}
+        cfg["mock"] = True
+        return cfg
+
+    _mock_llm_cfg._selftest_mock = True
+    if not getattr(_real_llm_cfg, "_selftest_mock", False):     # 用例里一条条调它，别一层层套下去
+        _llm_client.load_llm_config = _mock_llm_cfg
     return str(sandbox)
 
 

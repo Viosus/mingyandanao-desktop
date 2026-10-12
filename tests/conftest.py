@@ -148,6 +148,10 @@ def pytest_configure(config):
     from activity import todo_reminder as _todo_reminder
 
     _todo_reminder.AUTO = False
+    # 一键下载安装 ODA 转换器（2026-10-12）：测试全程不去 ODA 官网（没注 MockTransport 的请求一律拒）
+    from bll.dwg import oda_install as _oda_install
+
+    _oda_install.block_network("测试不联网，这里不去 ODA 官网。")
 
     # 导出目录与用户模板目录（2026-09-28 那一回）不用再单独换：`export_root` / `templates_dir` 从
     # 2026-10-04 起都经上面换掉的 `_data_root` 出，晚到的计时器让交付页 / 整理页 refresh 一次也只会在
