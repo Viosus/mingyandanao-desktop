@@ -15,6 +15,10 @@
   必须是护栏、规则之间的不许是它；理由里的编号换成标题；结果恒标「AI 看出来的，需人工核实」，怎么处理由人定。
 - **按内容缓存**：同一批（规则的编号、正文、范围、状态，护栏的原文，模型）问过一次就记在本机，不重复花钱；
   人的决定（不算冲突 / 二选一）记在公司库 `rule_conflicts`，按两边各自那一版的指纹认，任一边改了就重开。
+- **说出打架的是哪一句**（2026-10-12 用户：「需要有一个办法搞清楚AI规则之间的冲突具体在哪里，可以有一个小窗口，
+  左边放原文，右边放和其起冲突的规则」）：模型另回 `a_text` / `b_text`——从两边正文里**逐字**摘出打架的那一句；
+  程序核对（去掉空白之后逐字在那一条正文 / 护栏原文里才留，对不上就清空，发现本身照留），对照窗按它标亮。
+  缓存指纹带 `AUDIT_VERSION`：老版本缓存里没有摘句，换版本之后那一批重查一次。
 
 纯 bll、零 Qt。
 """
@@ -31,6 +35,10 @@ from pathlib import Path
 from bll.knowledge.model import FEATURE_ZH, LAYOUT_ZH, STAGE_ZH, Page, is_inbox_rule, priority_zh
 
 KINDS = ("矛盾", "重复", "与护栏相反")
+#: 体检的问法版本：问法 / 回的格式变了就加一（进缓存指纹，老结果作废重查）。2 = 2026-10-12 加摘句
+AUDIT_VERSION = 2
+#: 摘句去掉空白之后至少几个字才算（一两个字逐字「找得到」不说明什么）
+QUOTE_MIN_CHARS = 4
 GUARD_KIND = "与护栏相反"
 GUARD_PREFIX = "guard:"
 _CACHE_KEEP = 20
@@ -53,6 +61,8 @@ class Finding:
     kind: str         # 矛盾 / 重复 / 与护栏相反
     why: str
     by: str = "ai"
+    a_text: str = ""  # a 那一条里打架的那一句（逐字摘的、程序核过；核不过是空串）
+    b_text: str = ""  # b 那一条（或护栏）里打架的那一句
 
     @property
     def pair(self) -> tuple[str, str]:
@@ -146,10 +156,13 @@ _PROMPT_HEAD = """你在帮一家玻璃厂体检「AI 规则」。AI 转单据�
 5. 「why」用一句中文说清两条哪里说得不一样（或说的是同一件事、或违反了护栏的哪一点），要让审核的人一眼看懂；
    why 里提到哪一条就写它的标题，不要写 E3、N1、G2 这种编号（审核的人看不到编号）；
 6. 编号只能用方括号里的那些（护栏 G 开头、已生效的 E 开头、待确认的 N 开头），不要自己编；
-   「与护栏相反」那一种，b 写护栏的编号；另外两种，a、b 都写规则的编号。
+   「与护栏相反」那一种，b 写护栏的编号；另外两种，a、b 都写规则的编号；
+7. 「a_text」「b_text」：从 a、b 的正文（护栏就是护栏那一句）里**一字不改地照抄**打架的那一句或那几个字，
+   不要概括、不要改写、不要加省略号，抄不出来就写空串。
 
 只输出一个 JSON 对象，不要写别的话：
-{"conflicts": [{"a": "E 或 N 开头的编号", "b": "E、N 或 G 开头的编号", "kind": "矛盾 或 重复 或 与护栏相反", "why": "一句话"}]}
+{"conflicts": [{"a": "E 或 N 开头的编号", "b": "E、N 或 G 开头的编号", "kind": "矛盾 或 重复 或 与护栏相反", "why": "一句话",
+"a_text": "a 正文里打架的那一句（照抄）", "b_text": "b 正文里打架的那一句（照抄）"}]}
 没有问题就输出 {"conflicts": []}。
 """
 
@@ -196,9 +209,25 @@ def _clean_why(text) -> str:
         return str(text or "").strip()
 
 
-def parse(obj, codes: dict[str, str], titles: dict[str, str]) -> tuple[list[Finding], int]:
+def _squash(text: str) -> str:
+    return re.sub(r"\s+", "", str(text or ""))
+
+
+def verified_quote(quote, body: str) -> str:
+    """模型摘的那一句：去掉空白之后逐字在正文里、又不短于 `QUOTE_MIN_CHARS` 才留，否则空串。留下的照模型写的原样
+    （首尾空白去掉）——对照窗按「中间可以夹空白」去正文里找它。"""
+    q = str(quote or "").strip()
+    flat = _squash(q)
+    if len(flat) < QUOTE_MIN_CHARS or flat not in _squash(body):
+        return ""
+    return q
+
+
+def parse(obj, codes: dict[str, str], titles: dict[str, str],
+          bodies: dict[str, str] | None = None) -> tuple[list[Finding], int]:
     """模型回的 JSON → 发现。编号对不上、自己对自己、种类对不上（护栏那一种另一边不是护栏、规则之间写成护栏那一种）、
-    没写理由的，都丢掉并计数；同一对正反报两次只留一条。"""
+    没写理由的，都丢掉并计数；同一对正反报两次只留一条。`bodies`（编号 → 正文 / 护栏原文）给了就核摘句，
+    没给（老调用方）摘句一律清空。"""
     out: list[Finding] = []
     dropped = 0
     seen: set[tuple] = set()
@@ -211,14 +240,18 @@ def parse(obj, codes: dict[str, str], titles: dict[str, str]) -> tuple[list[Find
         b = codes.get(str(item.get("b") or "").strip().upper())
         kind = str(item.get("kind") or "").strip()
         why = _named(_clean_why(item.get("why")), codes, titles)
+        a_text, b_text = item.get("a_text"), item.get("b_text")
         if a is not None and a.startswith(GUARD_PREFIX) and b is not None and not b.startswith(GUARD_PREFIX):
             a, b = b, a                                  # 护栏写在前面了：换个位置
+            a_text, b_text = b_text, a_text
         guard_side = b is not None and b.startswith(GUARD_PREFIX)
         if (not a or not b or a == b or a.startswith(GUARD_PREFIX) or kind not in KINDS or not why
                 or guard_side != (kind == GUARD_KIND)):
             dropped += 1
             continue
-        f = Finding(a, b, kind, why)
+        f = Finding(a, b, kind, why,
+                    a_text=verified_quote(a_text, (bodies or {}).get(a, "")) if bodies else "",
+                    b_text=verified_quote(b_text, (bodies or {}).get(b, "")) if bodies else "")
         key = (kind,) + f.pair
         if key in seen:
             continue
@@ -242,8 +275,8 @@ def cache_path() -> Path | None:
 def fingerprint(live: list[Page], pending: list[Page], guards: list[Guard], model: str) -> str:
     rows = [(p.id, p.title, p.body, p.feature, p.layout, p.stage, int(p.priority or 0), p.status)
             for p in live + pending]
-    raw = json.dumps({"m": model, "g": [(g.code, g.feature, g.text) for g in guards], "r": rows},
-                     ensure_ascii=False)
+    raw = json.dumps({"v": AUDIT_VERSION, "m": model, "g": [(g.code, g.feature, g.text) for g in guards],
+                      "r": rows}, ensure_ascii=False)
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
 
@@ -282,7 +315,8 @@ def _from_cache(hit: dict) -> list[Finding]:
     out = []
     for c in hit.get("findings") or []:
         if isinstance(c, dict) and all(k in c for k in ("a", "b", "kind", "why")):
-            out.append(Finding(str(c["a"]), str(c["b"]), str(c["kind"]), str(c["why"])))
+            out.append(Finding(str(c["a"]), str(c["b"]), str(c["kind"]), str(c["why"]),
+                               a_text=str(c.get("a_text") or ""), b_text=str(c.get("b_text") or "")))
     return out
 
 
@@ -388,14 +422,17 @@ def run(live: list[Page], pending: list[Page], *, guards: list[Guard] | None = N
         return out
     titles = {p.id: p.title for p in live + pending}
     titles.update({g.code: (g.text[:16] + ("…" if len(g.text) > 16 else "")) for g in guards})
-    out.findings, out.dropped = parse(obj, codes, titles)
+    bodies = {p.id: p.body for p in live + pending}
+    bodies.update({g.code: g.text for g in guards})
+    out.findings, out.dropped = parse(obj, codes, titles, bodies)
     # 一条规则生效的那一版和它自己等审的改法本来就不一样（那就是改法）：模型报成矛盾也不算，丢掉不计数
     by_ref = {p.id: p for p in live + pending}
     out.findings = [f for f in out.findings if not _same_rule(by_ref.get(f.a), by_ref.get(f.b))]
     out.ok = True
     if remember:
         _cache_write(key, {"model": shown, "dropped": out.dropped,
-                           "findings": [{"a": f.a, "b": f.b, "kind": f.kind, "why": f.why} for f in out.findings]})
+                           "findings": [{"a": f.a, "b": f.b, "kind": f.kind, "why": f.why,
+                                         "a_text": f.a_text, "b_text": f.b_text} for f in out.findings]})
     return out
 
 

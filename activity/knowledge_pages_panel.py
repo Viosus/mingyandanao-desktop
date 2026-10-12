@@ -315,6 +315,9 @@ class _JudgeWorker(QThread):
 class PagesPanel(QWidget):
     """一个页签：列表 + 筛选 + 动作 + 编辑区。`rules` 决定列的是 AI 规则还是公司知识。"""
 
+    #: 冲突对照窗存了一条之后（2026-10-12）：(存下的那一页，没存成是 None；那一句结果)
+    rule_saved = Signal(object, str)
+
     #: 测试里置 False：查冲突不起线程，在刷新里当场跑（conftest 把模型钉成 mock，不会真打网）
     _conflict_threads = True
 
@@ -355,6 +358,7 @@ class PagesPanel(QWidget):
         self._pair = None                      # 编辑区下面那个框现在摆的是哪一对 (a, b, 那一条发现)
         self._ai_note = ""                     # 「AI 体检」那一行的 AI 那一半（查着 / 查出几处 / 没查成）
         self._dismissed: set = set()           # 公司库里判过「不算冲突」的那几对（`rules.store.dismissed_keys`）
+        self._conflict_window = None           # 开着的冲突对照窗（`activity/rule_conflict_window.py`，2026-10-12）
         self._guards: list = []                # 程序护栏（`audit.guardrails`），每次刷新现取
         self._draft = None                     # 写好的合并稿 (a, b, Merged)，只对眼前那一对
         #: 选中一条时那一句效果账（`rules.usage.tally`）：刷新时读一次，读不出库退回本机
@@ -621,7 +625,13 @@ class PagesPanel(QWidget):
         self.use_merge_btn.setObjectName("dictRuleUseMerge")
         set_btn_role(self.use_merge_btn, "primary")
         self.use_merge_btn.clicked.connect(self._use_merge)
-        for w in (self.keep_a_btn, self.keep_b_btn, self.dismiss_btn, self.merge_btn, self.use_merge_btn):
+        # 对照着改（2026-10-12 用户：「左边放原文，右边放和其起冲突的规则，让用户可以对照着改」）
+        self.compare_btn = QPushButton("对照着改")
+        self.compare_btn.setObjectName("dictRuleCompare")
+        set_btn_role(self.compare_btn, "ghost")
+        self.compare_btn.clicked.connect(lambda: self.open_conflict_window())
+        for w in (self.keep_a_btn, self.keep_b_btn, self.dismiss_btn, self.merge_btn, self.use_merge_btn,
+                  self.compare_btn):
             pick.addWidget(w)
         pick.addStretch()
         cb.addLayout(pick)
@@ -973,20 +983,22 @@ class PagesPanel(QWidget):
             said += "（被你关掉了，这一次不带）"
         return said
 
-    def _confirm_after_save(self, conn, page, said: str) -> str:
+    def _confirm_after_save(self, conn, page, said: str, *, force: bool = False, edit_id: str = "") -> str:
         """小窗里有「审核确认」的人存一条就当场确认（2026-10-05 用户拍板）：存还是那一条路（一律待确认），
         存成了交给 `store.confirm_now`——版本那道闸、收件规则那道闸照拦，拦下来就留在待确认、把那一句接上。
-        没有这项权限的不确认，存的那一句本来就写着「待确认」。知识库那一页不走这里。"""
-        if self.scope is None or not self._can_review() or page.status == "confirmed":
+        没有这项权限的不确认，存的那一句本来就写着「待确认」。知识库那一页不走这里，
+        **除了冲突对照窗**（`force`，2026-10-12 用户拍板「有审核权限就存即生效」）。"""
+        if (self.scope is None and not force) or not self._can_review() or page.status == "confirmed":
             return said
+        edit_id = edit_id or self.edit_id
         store = self._store
         if self.rules:
             # 规则中心：存成了的那一版的编号（`ver:N`；自己的个人规则直接生效时是 `rule:N`，那就不用再确认）
             target = page.id if str(page.id or "").startswith("ver:") else None
         else:
             target = page.db_id
-            if target is None and self.edit_id.startswith("db:"):
-                target = int(self.edit_id[3:])
+            if target is None and edit_id.startswith("db:"):
+                target = int(edit_id[3:])
         if target is None:
             return said
         done, told = store.confirm_now(conn, target, updated_by=who_label())
@@ -1332,6 +1344,73 @@ class PagesPanel(QWidget):
             self._show_pair(self.rows[sel[0].row()])
         else:
             self._show_pair(None)
+        if self._conflict_window is not None:
+            self._conflict_window.reload()
+
+    # ---- 冲突对照窗用的几样（2026-10-12；窗口只摆、只转交，判据与写库都在这一页） ----
+
+    def open_conflict_window(self):
+        """冲突框里点「对照着改」：开（或换成这一条）对照窗。没有选中有冲突的那一条就什么都不做。"""
+        if self._pair is None:
+            return None
+        from activity.rule_conflict_window import RuleConflictWindow
+
+        page = self._pair[0]
+        if self._conflict_window is None:
+            win = RuleConflictWindow(self, page)
+            win.finished.connect(lambda _code, w=win: self._forget_conflict_window(w))
+            self._conflict_window = win
+        else:
+            self._conflict_window.show_for(page)
+        self._conflict_window.show()
+        self._conflict_window.raise_()
+        return self._conflict_window
+
+    def _forget_conflict_window(self, win) -> None:
+        if self._conflict_window is win:
+            self._conflict_window = None
+        win.deleteLater()
+
+    def rules_matching(self, ident) -> list:
+        """列表上与体检那一批里身份是 `ident` 的那几行（同一条规则生效的那一版与等审的改法都算）。"""
+        from activity.rule_conflict_window import identity
+
+        if not ident:
+            return []
+        seen, out = set(), []
+        for p in list(self.rows) + list(self._conflict_pages.values()):
+            if p.id in seen or identity(p) != tuple(ident):
+                continue
+            seen.add(p.id)
+            out.append(p)
+        return out
+
+    def related_conflicts(self, page_id) -> list:
+        """跟这一条有关的冲突（同冲突列那一份）。"""
+        return self._related(page_id)
+
+    def conflict_side(self, ref):
+        """冲突的另一边（规则或护栏）。"""
+        return self._conflict_pages.get(ref)
+
+    def can_review_rules(self) -> bool:
+        return self._can_review()
+
+    def resolve_pair(self, a, b, hit, *, keep_first: bool) -> str:
+        """对照窗里的「留左边 / 留右边」：同冲突框的二选一（`_resolve`）。回那一句结果。"""
+        if a is None or b is None or hit is None:
+            return ""
+        self._pair = (a, b, hit)
+        self._resolve(first=keep_first)
+        return self.hint.text()
+
+    def dismiss_hit(self, a, b, hit) -> str:
+        """对照窗里的「不算冲突」：同冲突框那一颗（`_dismiss`）。回那一句结果。"""
+        if a is None or b is None or hit is None or hit.finding is None:
+            return ""
+        self._pair = (a, b, hit)
+        self._dismiss()
+        return self.hint.text()
 
     def _show_pair(self, page) -> None:
         related = self._related(page.id) if page is not None else []
@@ -1577,9 +1656,11 @@ class PagesPanel(QWidget):
         self.hint.setText(said)
 
     def stop_workers(self) -> None:
-        """关窗时：请查冲突的线程停下并等到它停（模型那头流式，收到下一片就停）。"""
+        """关窗时：请查冲突的线程停下并等到它停（模型那头流式，收到下一片就停）。对照窗一并关掉。"""
         self._closing = True
         self._readout_timer.stop()
+        if self._conflict_window is not None:
+            self._conflict_window.close()
         for worker in list(self._conflict_workers):
             try:
                 if worker.isRunning():
@@ -1769,6 +1850,55 @@ class PagesPanel(QWidget):
                     page.slug = slug or f"inbox-{rule.item}"
         return page
 
+    def page_from_row(self, row, title: str, body: str):
+        """列表上那一行 + 改过的标题与正文 → 要交给写入口的一页（同 `page_from_editor` 的口径，只是不从编辑区读）：
+        slug、适用、版式、阶段、级别、归属、来历照那一行；程序执行的规则带上怎么执行与参数；收件规则锁那几格。"""
+        from bll.knowledge.model import INBOX_SENTINEL, RULE_KIND, Page, is_inbox_rule
+
+        slug = row.slug
+        if str(row.id).startswith(("shipped:", "local:")):
+            slug = str(row.id).split("/", 1)[-1]       # 同 slug 才盖得住文件里的那一条
+        page = Page(slug=slug, title=str(title or "").strip(), body=str(body or ""),
+                    feature=row.feature, layout=row.layout, stage=row.stage, kind=RULE_KIND,
+                    priority=int(row.priority or 2), owner=row.owner or "", status="pending", source="db",
+                    doc_kind=row.doc_kind, source_ref=row.source_ref, heading_path=row.heading_path)
+        extra = row.extra or {}
+        if extra.get("enforce") == "program":
+            page.extra = {k: extra[k] for k in ("enforce", "type_code", "params") if k in extra}
+        if is_inbox_rule(row):
+            page.layout, page.stage, page.owner, page.priority = "any", "global", "", 2
+            page.match_terms = (INBOX_SENTINEL,)
+        return page
+
+    def save_rule_text(self, row, title: str, body: str) -> None:
+        """冲突对照窗里改了一条、点了保存（2026-10-12 用户：「可以有一个小窗口，左边放原文，右边放和其起冲突的规则，
+        让用户可以对照着改」）。与编辑区「保存」走同一条路（AI 定阶段级别 → `_store_page` 交给写入口），只是改的是 `row`
+        那一条；有「审核确认」的当场确认（用户拍板「有审核权限就存即生效」），没有的照旧存成待确认。结果交给 `rule_saved`。"""
+        page = self.page_from_row(row, title, body)
+        target = (row.id, row)
+        if (page.title, page.body.strip()) == (row.title, row.body.strip()):
+            self.rule_saved.emit(None, f"「{row.title}」没有改动，没有存。")
+            return
+        if self._judging():
+            self.rule_saved.emit(None, "上一条还在让 AI 定阶段和级别。")
+            return
+        fallback, ask = self._judge_plan(page, row, editor=False)
+        if not ask:
+            self._store_page(page, target=target)
+            return
+        from bll.knowledge import rule_keys
+
+        ready, _why = rule_keys.model_ready()
+        if not ready or not self._judge_threads:
+            got = rule_keys.judge(page.title, page.body, feature=page.feature, layout=page.layout, fallback=fallback)
+            self._apply_judged(page, got, target)
+            return
+        worker = _JudgeWorker(page, fallback, parent=self)
+        worker.done.connect(lambda p, g, t=target: self._apply_judged(p, g, t))
+        worker.finished.connect(lambda w=worker: self._forget_worker(w))
+        self._conflict_workers.append(worker)
+        worker.start()
+
     def _snapshot_said(self, conn) -> str:
         """改完顺手刷本机快照；刷成了不说话，没刷成说一句。"""
         from bll.knowledge.sources import refresh_snapshot
@@ -1815,51 +1945,60 @@ class PagesPanel(QWidget):
     def _judging(self) -> bool:
         return any(isinstance(w, _JudgeWorker) and w.isRunning() for w in self._conflict_workers)
 
-    def _judge_plan(self, page) -> tuple[tuple[str, int], bool]:
+    def _judge_plan(self, page, row=None, *, editor: bool = True) -> tuple[tuple[str, int], bool]:
         """((退回用的阶段, 级别), 要不要问 AI)。只有规则问；收件规则不问（它的阶段级别固定）；
-        改已有的一条只在标题、正文、适用、版式变了时问——没变照原值（`show_selected` 摆进隐藏那两格的就是原值）。"""
+        改已有的一条只在标题、正文、适用、版式变了时问——没变照原值（`show_selected` 摆进隐藏那两格的就是原值）。
+        `editor=False`：改的是 `row` 那一条（冲突对照窗），不看编辑区。"""
         from bll.knowledge.model import is_inbox_rule
 
         fallback = (str(page.stage or "global"), int(page.priority or 2))
         if not self.rules or is_inbox_rule(page):
             return fallback, False
-        row = self._edit_row if self.edit_id else None
+        if editor:
+            row = self._edit_row if self.edit_id else None
         if row is None:
             return ("global", 2), True
         changed = (row.title.strip(), row.body.strip(), row.feature, row.layout) != \
             (page.title.strip(), page.body.strip(), page.feature, page.layout)
         return fallback, changed
 
-    def _apply_judged(self, page, got) -> None:
-        """AI 定下来的阶段与级别写进这一页，接着存。线程里回来的也走这里。"""
+    def _apply_judged(self, page, got, target=None) -> None:
+        """AI 定下来的阶段与级别写进这一页，接着存。线程里回来的也走这里。`target` 见 `_store_page`。"""
         if self._closing:
             return
         from bll.knowledge import rule_keys
 
         page.stage, page.priority = got.stage, int(got.priority)
-        _pick(self.stage, page.stage)
-        _pick(self.priority, page.priority)
-        self._store_page(page, rule_keys.said(got))
+        if target is None:
+            _pick(self.stage, page.stage)
+            _pick(self.priority, page.priority)
+        self._store_page(page, rule_keys.said(got), target=target)
 
-    def _store_page(self, page, judged: str = "") -> None:
-        """真正写库那一段（原先的 `save` 后半）。`judged` 是「AI 定的阶段级别」那一句，接在结果后面。"""
+    def _store_page(self, page, judged: str = "", *, target=None) -> None:
+        """真正写库那一段（原先的 `save` 后半）。`judged` 是「AI 定的阶段级别」那一句，接在结果后面。
+
+        `target`（2026-10-12 冲突对照窗）：`(编号, 那一行)`——改的是那一条、不是编辑区摆着的那一条；有「审核确认」的
+        当场确认（`_confirm_after_save(force=True)`）；编辑区摆着的不是它就不动编辑区；存完交给 `rule_saved`。"""
         from bll.knowledge.lint import lint_pages, say
 
         store = self._store
         conn = self._host._open_db(self.hint)                     # noqa: SLF001
         if conn is None:
+            if target is not None:
+                self.rule_saved.emit(None, self.hint.text())
             return
+        edit_id = self.edit_id if target is None else str(target[0] or "")
         who = who_label()
         unknown: list = []
         #: 小窗里存的这一条还归不归这一条转换用（「适用」「版式」改走了就不归）：不归的不当场确认（2026-10-05 复核）
         belongs = True
         try:
-            if self.edit_id.startswith(("rule:", "ver:")) and self.rules:
+            if edit_id.startswith(("rule:", "ver:")) and self.rules:
                 # 规则中心：交一份这一条的改法（确认之前生效的那一版不动；自己的个人规则改了直接生效）
-                ok, said = store.update_page(conn, self.edit_id, page, updated_by=who)
-            elif self.edit_id.startswith("db:"):
-                ok, said = store.update_page(conn, int(self.edit_id[3:]), page, updated_by=who)
-            elif self.edit_id.startswith(("shipped:", "local:")):
+                ok, said = store.update_page(conn, edit_id, page, updated_by=who)
+            elif edit_id.startswith("db:"):
+                ok, said = store.update_page(conn, int(edit_id[3:]), page, updated_by=who)
+            elif edit_id.startswith(("shipped:", "local:")):
                 # 改文件里的那一条：同一个位置上已经有一行库里的就不另存 -2（`store.add_file_edit`，2026-10-04 复核）
                 ok, said = store.add_file_edit(conn, page, updated_by=who)
             else:
@@ -1870,7 +2009,7 @@ class PagesPanel(QWidget):
 
                     belongs = bool(rules_for(self.scope, [page]))
                 if belongs:
-                    said = self._confirm_after_save(conn, page, said)
+                    said = self._confirm_after_save(conn, page, said, force=target is not None, edit_id=edit_id)
                 said += " " + self._snapshot_said(conn)
                 unknown = self._unknown_customers(conn, page)
         finally:
@@ -1882,16 +2021,22 @@ class PagesPanel(QWidget):
             if unknown:
                 # 评审第 4 条：按客户写的规则只认精确相等的名字，写了一个库里认不出的名字，这条规则就一单都套不上
                 said += f" 规则里的客户「{'、'.join(unknown)}」在客户资料和订单里都找不到。"
+            showing = target is None or (self.edit_id and self.edit_id == edit_id)
             self.refresh()
-            if page.id:
+            if page.id and target is None:
                 self.edit_id = page.id
                 self._edit_row = page
                 self._shown_key = self._editor_key()      # 编辑区现在摆的就是刚存下的这一条
+            elif page.id and showing:
+                # 冲突对照窗改的正是编辑区摆着的那一条：编辑区换成刚存下的
+                self.select_page(page.db_id if page.db_id is not None else page.id)
             if not belongs:
                 # 「适用」「版式」改成了这一条转换碰不到的（小窗 2026-10-05）：存是存了、列表里不摆；审核人那里也不当场确认
                 # ——拍板说的是「在这扇窗里维护这一条转换的规则存即生效」，别的功能的规则照知识库那一页待确认
                 said += " 这一条不归这一条转换用，列表里不摆它" + ("，也没有当场确认" if self._can_review() else "") + "。"
         self.hint.setText(said.strip())
+        if target is not None:
+            self.rule_saved.emit(page if ok else None, said.strip())
 
     def _unknown_customers(self, conn, page) -> list:
         """收件规则里写的客户名，在客户资料和订单里都找不到的那几个（`policy.unknown_customers`）；不是收件规则回空。"""

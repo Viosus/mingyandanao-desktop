@@ -778,6 +778,40 @@ def main() -> int:
 
     cases.append(("客户页 双端同步清单", _customer_sync))
 
+    dict_page = pages.get("dict")
+    if dict_page is not None:
+        def _rule_conflict_window():
+            # 2026-10-12「AI 规矩」规则冲突对照窗（QDialog，页面上是非模态 show；这一关 exec 一次看它建得出、
+            # 月历之外的两栏与标亮在 Qt5 上不炸）。拿随程序发的第一条规则摆左栏，不连库也有
+            from activity.rule_conflict_window import RuleConflictWindow
+
+            panel = dict_page._rules                   # noqa: SLF001
+            panel.refresh()
+            if not panel.rows:
+                raise RuntimeError("「AI 规矩」一条规则都没列出来，对照窗没得摆")
+            return RuleConflictWindow(panel, panel.rows[0]).exec()
+
+        cases.append(("知识库 AI 规矩 规则冲突对照窗", _rule_conflict_window))
+
+    def _date_field_popup():
+        # 2026-10-12 日期一律点选：月历小窗是 Qt.Popup（不是模态），这里弹一次、看 QCalendarWidget 在 Qt5 上建得出
+        from ui.widgets.date_field import DateField
+
+        field = DateField("起始日期")
+        field.show()
+        field.open_popup()
+        app.processEvents()
+        if field._popup is None or not field._popup.isVisible():   # noqa: SLF001
+            raise RuntimeError("日期框的月历小窗没有弹出来")
+        field._popup.calendar.clicked.emit(field._popup.calendar.selectedDate())  # noqa: SLF001
+        ok = bool(field.text())
+        field.close()
+        field.deleteLater()
+        if not ok:
+            raise RuntimeError("点了月历里的一天，框里没有写上日期")
+
+    cases.append(("资源页 检索栏 日期月历小窗", _date_field_popup))
+
     failures, ran = [], 0
     for label, fn in cases:
         try:

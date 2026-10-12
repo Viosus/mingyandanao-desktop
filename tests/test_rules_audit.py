@@ -104,6 +104,49 @@ def test_run_uses_the_cache_the_second_time(monkeypatch):
     assert audit.cached(LIVE, PENDING, llm_cfg=llm).ok
 
 
+def test_quotes_are_kept_only_when_they_appear_word_for_word():
+    """对照窗标亮的那一句（2026-10-12）：模型摘的要逐字在那一条正文里（中间的空白不算），对不上就清空、发现照留。"""
+    _text, codes = audit.build_prompt(LIVE, PENDING, audit.guardrails())
+    titles = {p.id: p.title for p in LIVE + PENDING}
+    bodies = {p.id: p.body for p in LIVE + PENDING}
+    bodies.update({g.code: g.text for g in audit.guardrails()})
+    obj = {"conflicts": [
+        {"a": "E1", "b": "E2", "kind": "矛盾", "why": "切割印不印说法相反",
+         "a_text": "切割那一条只给车间看", "b_text": "1. 切割，底单有要求"},       # 后一句多了个空格：照样认
+        {"a": "N1", "b": "E3", "kind": "重复", "why": "说的是同一件事",
+         "a_text": "默认磨四边", "b_text": "完整"},                                # 前一句是改写的、后一句太短
+        {"a": "N1", "b": "G1", "kind": "与护栏相反", "why": "要补默认值",
+         "a_text": "默认精磨四边", "b_text": "不存在的护栏原文"},
+    ]}
+    found, dropped = audit.parse(obj, codes, titles, bodies)
+    assert dropped == 0 and len(found) == 3
+    assert (found[0].a_text, found[0].b_text) == ("切割那一条只给车间看", "1. 切割，底单有要求")
+    assert (found[1].a_text, found[1].b_text) == ("", ""), "改写的、太短的都不留"
+    assert (found[2].a_text, found[2].b_text) == ("默认精磨四边", "")
+    # 护栏写在前面的那一种换位置时摘句跟着换
+    flipped = {"conflicts": [{"a": "G1", "b": "N1", "kind": "与护栏相反", "why": "要补默认值",
+                              "a_text": "不存在的护栏原文", "b_text": "默认精磨四边"}]}
+    got, _ = audit.parse(flipped, codes, titles, bodies)
+    assert got[0].a == "ver:9" and got[0].a_text == "默认精磨四边"
+    # 老调用方没给正文：摘句一律清空
+    old, _ = audit.parse(obj, codes, titles)
+    assert all(not f.a_text and not f.b_text for f in old)
+
+
+def test_quotes_survive_the_cache_and_the_version_bump_invalidates_old_entries(monkeypatch):
+    calls: list = []
+    payload = {"conflicts": [{"a": "E1", "b": "E2", "kind": "矛盾", "why": "说法相反",
+                              "a_text": "只给车间看", "b_text": "底单有要求则将底单中的要求写入"}]}
+    llm = {"text": {"base_url": "x", "model": "m", "api_key": "k"}}
+    first = audit.run(LIVE, PENDING, llm_cfg=llm, chat_fn=_fake(payload, calls))
+    again = audit.run(LIVE, PENDING, llm_cfg=llm, chat_fn=_fake(payload, calls))
+    assert again.cached and again.findings[0].a_text == "只给车间看"
+    assert again.findings[0].b_text == first.findings[0].b_text
+    key = audit.fingerprint(LIVE, PENDING, audit.guardrails(), "m")
+    monkeypatch.setattr(audit, "AUDIT_VERSION", audit.AUDIT_VERSION + 1)
+    assert audit.fingerprint(LIVE, PENDING, audit.guardrails(), "m") != key, "问法换了版本，老缓存作废"
+
+
 def test_mock_mode_does_not_call_the_model():
     calls: list = []
     got = audit.run(LIVE, [], llm_cfg={"mock": True, "text": {"model": "m"}}, chat_fn=_fake({}, calls),
