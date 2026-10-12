@@ -774,7 +774,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._folder_meta.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         row.addWidget(self._folder_meta, stretch=1)
         # 进文件夹时这一单的文件、概况、更改记录在后台读，读着的时候转圈（2026-10-04 W13；不配字，铁律 12）
-        self._folder_spinner = BusySpinner(page, size=16)
+        self._folder_spinner = BusySpinner(page, size=T.icon_px(16))
         row.addWidget(self._folder_spinner, 0, Qt.AlignmentFlag.AlignVCenter)
         # 2026-09-20 用户：「两个按键并成『导出订单/合同』，点击就会跳转到格式页并且
         # 自动打开『从这一单的文件里选』功能」。出哪一种单据的选择在格式页

@@ -39,6 +39,7 @@ from PySide6.QtCore import QPoint, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
+from ui.widgets import window_chrome  # noqa: E402
 _app = QApplication.instance() or QApplication([])
 
 
@@ -99,7 +100,7 @@ def test_the_title_bar_is_the_first_row_and_holds_the_header_then_a_drag_gap_the
     column = win.findChild(QWidget, "contentColumn")
     assert column is not None and column.layout().itemAt(0).widget() is bar, "标题栏该是内容列的第一行"
     assert bar.mapTo(win, QPoint(0, 0)).y() == 0, "标题栏贴着窗口顶上"
-    assert bar.height() == T.px(36)
+    assert bar.height() == T.px(window_chrome.BAR_HEIGHT)
 
     header = win._content_header                                     # noqa: SLF001
     assert bar.isAncestorOf(header), "返回 / 页签 / 开窗 / 明言AI 那一条该在标题栏里"
@@ -108,7 +109,7 @@ def test_the_title_bar_is_the_first_row_and_holds_the_header_then_a_drag_gap_the
     panes = win._work_cell.layout().itemAt(0).widget()               # noqa: SLF001
     assert panes is win._panes and panes.widget(0) is win._stack, "卡片最上面直接是页面"  # noqa: SLF001
     assert win._side_pane.isHidden()                                  # noqa: SLF001
-    assert header.height() == T.px(36)
+    assert header.height() == T.px(window_chrome.BAR_HEIGHT)
     assert win._work_cell.mapTo(win, QPoint(0, 0)).y() >= bar.height(), "卡片压在标题栏上了"  # noqa: SLF001
 
     cap = bar.caption

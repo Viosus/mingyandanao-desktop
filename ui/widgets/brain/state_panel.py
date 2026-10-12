@@ -53,7 +53,7 @@ class StatePanel(QFrame):
         row.setContentsMargins(T.px(12), T.px(8), T.px(12), T.px(8))
         row.setSpacing(T.px(10))
 
-        self._spinner = BusySpinner(self, size=T.px(16))
+        self._spinner = BusySpinner(self, size=T.icon_px(16))
         row.addWidget(self._spinner, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self._text = QLabel("")

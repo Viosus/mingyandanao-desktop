@@ -242,7 +242,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
         self._count_badge.hide()
         head.addWidget(self._count_badge, 0, Qt.AlignmentFlag.AlignVCenter)   # 小角标，不撑满整行高
         # 订单文件夹在后台列着的时候转圈（2026-10-04 W13：开机窗口先画出来，列表随后到；不配字，铁律 12）
-        self._list_spinner = BusySpinner(self, size=14)
+        self._list_spinner = BusySpinner(self, size=T.icon_px(14))
         head.addWidget(self._list_spinner, 0, Qt.AlignmentFlag.AlignVCenter)
         self._refresh_btn = IconButton("refresh", "刷新订单文件夹")
         self._refresh_btn.clicked.connect(self._on_refresh_clicked)

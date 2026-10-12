@@ -3,13 +3,13 @@
 
 得到大脑的内容区顶上什么都没有，AI 靠右边缘那只吉祥物打开。我们这边原先顶部阶段条上挂着
 三样有用的东西——**返回**（与 Alt+左）、**把这一页开到单独窗口**（双开）、**收起 / 展开对话**——
-阶段条退休后它们得有个去处，又不能把得到那份干净糟蹋掉，所以收成这一条 36px 高、
+阶段条退休后它们得有个去处，又不能把得到那份干净糟蹋掉，所以收成这一条与标题栏同高（`window_chrome.BAR_HEIGHT`，2026-10-12 起 40px）、
 只有图标的细栏。**悬停与读屏名只是名字**（「返回」「开窗」「明言AI」），不接说明、不说快捷键，
 灰着也不说为什么（2026-09-28 铁律 12，取代了原先「灰着也说为什么」那条）。
 
 **2026-09-28 起这一条不在工作区卡片里了，在窗口最顶上的自绘标题栏里**（第三轮第 2 条「真无边框」，
 `ui/widgets/window_chrome.py`，照得到1 / Chrome 把页签摆在标题栏那一行）：
-`[返回][页签…][开窗][明言AI] ··拖窗的空白·· [最小化][最大化][关闭]`。卡片里原来那一行没了，页面多出 36px；
+`[返回][页签…][开窗][明言AI] ··拖窗的空白·· [最小化][最大化][关闭]`。卡片里原来那一行没了，页面多出标题栏那么高；
 明言AI 占满工作区时这一条也照样在（原先它随工作区一起藏，Alt+左 是唯一的回路）。
 - 整条打 `chromeDrag="on"`：按住它的空白处（边距、签与签之间的缝）拖得动整扇窗、双击最大化；
   上面能点的全是按钮（返回键、两颗图标键、每一签），标题栏那边自动当成客户区；
@@ -42,6 +42,7 @@ from ui.styles.loader import set_btn_role
 from ui.widgets.arrow_marks import arrow_icon
 from ui.widgets.line_icons import IconButton
 from ui.widgets.tab_strip import TabStrip
+from ui.widgets.window_chrome import BAR_HEIGHT
 
 #: 自绘标题栏认的属性（`window_chrome.DRAG_PROP`；这里写字面量，免得纯界面的细栏去 import 窗框那一层）
 _DRAG_PROP = "chromeDrag"
@@ -55,7 +56,7 @@ class ContentHeader(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("contentHeader")
-        self.setFixedHeight(T.px(36))
+        self.setFixedHeight(T.px(BAR_HEIGHT))      # 与标题栏同高（2026-10-12 第 2 条 36 改成 40，数只在 window_chrome 一处）
         # 标题栏里：空白处按住拖窗（签、按钮是按钮，窗框那边自己当客户区）
         self.setProperty(_DRAG_PROP, "on")
         # 只拿自己要的那么宽，多出来的留给后面拖窗的空白（见文件头）

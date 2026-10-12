@@ -357,3 +357,20 @@ def test_base_font_is_16px_at_scale_one() -> None:
         assert seen["px"] == theme.px(16) == 16
     finally:
         theme.set_font_scale(before)
+
+
+# ---------------------------------------------------------------- 图标 × 1.5（2026-10-12 第 2 条）
+
+def test_icon_px_is_one_and_a_half_times_px() -> None:
+    """2026-10-12 人性化改动第 2 条（用户「把所有的图标起码变大 1.5 倍」）：一个旋钮 `ICON_SCALE`，
+    `icon_px(n) = px(n × 1.5)`，所以设置页四档字号照样管得到图标（1.3 档 `icon_px(16)` 是 31 不是 24）。"""
+    assert theme.ICON_SCALE == 1.5
+    before = theme.font_scale()
+    try:
+        theme.set_font_scale(1.0)
+        assert theme.icon_px(16) == theme.T.icon_px(16) == 24
+        assert theme.icon_px(24) == 36
+        theme.set_font_scale(1.3)
+        assert theme.icon_px(16) == 31
+    finally:
+        theme.set_font_scale(before)

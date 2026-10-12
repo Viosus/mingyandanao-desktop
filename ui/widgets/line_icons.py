@@ -338,8 +338,8 @@ def _ratio(widget: QWidget | None = None) -> float:
 
 def icon_pixmap(name: str, *, size: int = 0, token: str = "text.secondary",
                 color: QColor | None = None, ratio: float | None = None) -> QPixmap:
-    """一枚图标位图。`size` 留 0 = 跟着字号走（`T.px(16)`）。"""
-    side = max(8, int(size or T.px(16)))
+    """一枚图标位图。`size` 留 0 = 跟着字号走（`T.icon_px(16)`，1.0 档 24）。"""
+    side = max(8, int(size or T.icon_px(16)))
     r = float(ratio or _ratio())
     pm = QPixmap(int(round(side * r)), int(round(side * r)))
     pm.setDevicePixelRatio(r)
@@ -383,7 +383,7 @@ def _icon_build_key(token: str, size: int) -> tuple:
     """一枚图标长什么样只看这几样：常态与置灰两种颜色、边长（0 = 跟字号走）、屏幕像素比。
     颜色每次现取（换主题跟着变），所以这把钥匙本身就跟着主题走。"""
     return (token_color(token).rgba(), token_color("text.faint").rgba(),
-            int(size or T.px(16)), _ratio())
+            int(size or T.icon_px(16)), _ratio())
 
 
 _REFRESHER: _IconRefresher | None = None
@@ -395,7 +395,7 @@ def bind_icon(button, name: str, *, token: str = "text.secondary", size: int = 0
     button._line_icon_spec = (name, token, size)       # noqa: SLF001
     button.setIcon(line_icon(name, size=size, token=token))
     button._line_icon_built = _icon_build_key(token, size)   # noqa: SLF001
-    side = int(size or T.px(16))
+    side = int(size or T.icon_px(16))
     button.setIconSize(QSize(side, side))
     if _REFRESHER is None:
         _REFRESHER = _IconRefresher()
@@ -436,8 +436,8 @@ class IconButton(QPushButton):
                  size: int = 0, icon_size: int = 0, label: str = "") -> None:
         super().__init__(parent)
         self._name = name
-        self._icon_side = int(icon_size or T.px(16))
-        side = int(size or T.px(28))
+        self._icon_side = int(icon_size or T.icon_px(16))
+        side = int(size or T.icon_px(24))
         self._side = side
         self.setFixedSize(side, side)
         self.setFlat(True)
@@ -465,7 +465,7 @@ class IconButton(QPushButton):
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-            radius = float(T.px(6))
+            radius = float(T.px(8))
             if self.isChecked():
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(token_color("accent.soft"))

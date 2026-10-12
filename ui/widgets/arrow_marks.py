@@ -70,7 +70,7 @@ def arrow_pixmap(direction: str = "left", *, size: int = 0, token: str = "text.s
     """一枚箭头位图。`size` 留 0 = 跟着字号走（`T.px`）。"""
     if direction not in DIRECTIONS:
         direction = "left"
-    side = int(size or T.px(14))
+    side = int(size or T.icon_px(14))
     side = max(8, side)
     pm = QPixmap(int(side * ratio), int(side * ratio))
     pm.setDevicePixelRatio(ratio if ratio > 0 else 1.0)

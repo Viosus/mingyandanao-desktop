@@ -33,7 +33,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QWidget  # noqa
 
 from bll.onboarding.tour import BTN_DONE, BTN_NEXT, BTN_SKIP  # noqa: E402
 from bll.widgets.theme import T  # noqa: E402
-from ui.widgets.coach_mark import TOUR_ANCHOR_PROP, CoachMark, find_anchor, mark_anchor  # noqa: E402
+from ui.widgets.coach_mark import MASCOT_PX, TOUR_ANCHOR_PROP, CoachMark, find_anchor, mark_anchor  # noqa: E402
 from ui.widgets.sidebar import SIDEBAR_WIDTH, Sidebar  # noqa: E402
 from tests.test_no_hints_ui import _is_name  # noqa: E402
 from tests.test_plain_text_ui import _offenders  # noqa: E402
@@ -126,7 +126,7 @@ def test_text_wraps_within_the_width_cap(mark) -> None:
     text = mark.findChild(QLabel, "tourText")
     assert text.wordWrap()
     assert text.maximumWidth() == T.px(360)
-    assert mark.width() <= T.px(360) + 2 * T.px(14) + T.px(36) + 3 * T.px(10) + 8
+    assert mark.width() <= T.px(360) + 2 * T.px(14) + T.px(MASCOT_PX) + 3 * T.px(10) + 8
 
 
 # ---------------------------------------------------------------- 摆位
@@ -318,11 +318,11 @@ def test_the_body_is_painted_by_the_mark_not_by_qss(mark) -> None:
 
 
 def test_the_width_cap_holds_with_the_wider_pointer(mark) -> None:
-    """三角从 8 加到 14，左侧的那一份宽 15 + 14 + 36 + 10 + 360 + 15 = 450，仍在原先那条上限 462 之内。"""
+    """三角从 8 加到 14、眼睛 36 改成 44（2026-10-12 第 2 条），左侧的那一份宽 15 + 14 + 44 + 10 + 360 + 15 = 458，仍在原先那条上限 470 之内。"""
     mark.point_at(QRect(20, 300, 200, 40), AREA)
     assert mark._side == "left"                                   # noqa: SLF001
-    assert mark.width() <= T.px(360) + 2 * T.px(14) + T.px(36) + 3 * T.px(10) + 8
-    assert mark.width() <= T.px(15 + 14 + 36 + 10 + 360 + 15) + 2
+    assert mark.width() <= T.px(360) + 2 * T.px(14) + T.px(MASCOT_PX) + 3 * T.px(10) + 8
+    assert mark.width() <= T.px(15 + 14 + MASCOT_PX + 10 + 360 + 15) + 2
 
 
 def test_the_anchor_ring_sits_on_the_anchor_and_ignores_the_mouse(owner) -> None:

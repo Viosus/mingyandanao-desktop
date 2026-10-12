@@ -71,7 +71,7 @@ MARK_FLAGS = (Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
 
 #: 文案最宽、眼睛直径、内边距、三角高、气泡离锚点的空、离屏幕边的空（像素，随字号缩放前）
 TEXT_MAX_W = 360
-MASCOT_PX = 36
+MASCOT_PX = 44
 PAD_PX = 14
 TIP_PX = 14
 GAP_PX = 4

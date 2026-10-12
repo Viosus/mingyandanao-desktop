@@ -37,7 +37,7 @@ _PEN_RATIO = 0.14
 class BusySpinner(QWidget):
     """一段绕圈转的圆弧。默认藏着，`start()` 才出现。"""
 
-    def __init__(self, parent: QWidget | None = None, *, size: int = 16) -> None:
+    def __init__(self, parent: QWidget | None = None, *, size: int = 24) -> None:
         super().__init__(parent)
         self.setObjectName("busySpinner")
         self.setFixedSize(size, size)
@@ -115,7 +115,7 @@ class BusyHintRow(QWidget):
     """
 
     def __init__(self, label: QLabel, parent: QWidget | None = None, *,
-                 size: int = 16) -> None:
+                 size: int = 24) -> None:
         super().__init__(parent)
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)

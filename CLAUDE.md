@@ -4264,6 +4264,24 @@
   `PANE_MIN_W`、Excel 页单元格字体（那是表格数据）。实跑下来一条布局用例都没红（dict 页 ≤ 600、下拉 < 200、640 半屏、分屏五档、待办栏、
   气泡宽上限）。护栏 `test_theme_tokens::test_base_font_is_16px_at_scale_one`（base.qss 全局 16px 且 `_apply_font` == `theme.px(16)`）。
   Win7 包照旧要重打（QSS 打进 datas）。
+- **图标 ≥ 1.5 倍，首页「你还可以」尤其；侧栏选中项字用主色（2026-10-12，人性化改动第 2 条 + 第 7 条留下的那一半；用户 2026-10-11：
+  「把所有的图标起码变大1.5倍，尤其是“你还可以”的几个按键」）**。**一个旋钮 + 几处显式放大**：`bll/widgets/theme.py` 加 `ICON_SCALE = 1.5`
+  与 `icon_px(v) = px(v × ICON_SCALE)`（`T.icon_px`；设计常量同 `RADIUS`，不进 yaml，设置页四档字号照样管得到图标），图标调用点机械换
+  `T.px(n) → T.icon_px(n)`、基数留着好对照（`line_icons` 缺省 16 → 24、`IconButton` 28 方 / 16 图标 → 36 / 24、箭头 14 → 21、转圈 16 → 24）；
+  几何要跟着长的地方给显式新数（全表在 `docs/claude/平台/17` §十）：侧栏导航图标 18 → 28（键内 x=10、名字 48 起、键高 48）、搜索图标 24 /
+  框高 44、头像 40；**「你还可以」卡** 124×120 起 / 提示 168×136 / 圆底 56 / 图标 ≈30 / 标题 16（常量在 `quick_action_card.py` 顶上，四张
+  4×124 + 3×12 + 48 = 580 ≤ 600）；眼睛圆钮 52 / 图标 0.58 / 离盘 14、眼盘 56 / 12；页签 32 高（关闭标 20、小标 18、边缘箭头 20、56～140 →
+  64～160 宽）；**标题栏 36 → 40、`GLYPH` 10 → 14**（36 的图标键在 36 的栏里零边距，悬停圆角顶到边；`ContentHeader` 从此直接读
+  `window_chrome.BAR_HEIGHT`，总共多 12px 竖向）；AI 栏头眼标 22 → 32；待办栏三颗 32/20；发送键 48×40·24、附件叉 / 核对框叉 28/16；
+  会话记录小钟 18 / 播放 30；下拉箭头区 30 宽、箭头 20×20（`down_arrow.png` 本来就是 20×20，QSS 原先把它缩成 14，**不用重出**）、
+  滚动条 14；新手引导小眼睛 36 → 44（气泡宽上限内：458 ≤ 462）。**选中的侧栏项图标与名字用 `accent.primary`**（`NavButton.paintEvent`
+  按 `isChecked()` 画时现取；配对 `accent.primary / bg.navActive` 已在 `CONTRAST_PAIRS`）。侧栏两态同位的不变量一个没松
+  （`test_icons_do_not_move_between_rail_and_expanded` 三档字号照旧绿）。**测试跟着改的**：`test_shell_chrome_offscreen` 两处与
+  `test_tab_strip_offscreen` 的 `T.px(36)` 改引用 `window_chrome.BAR_HEIGHT`、`test_coach_mark_offscreen` 的 `T.px(36)` 改引用 `MASCOT_PX`
+  （原先都是字面量，常量一动就红、还说不清为什么）；新加 `test_theme_tokens::test_icon_px_is_one_and_a_half_times_px`
+  （`ICON_SCALE == 1.5`、`icon_px(16)` 1.0 档 24 / 1.3 档 31）与 `test_sidebar_offscreen::test_the_checked_item_paints_its_icon_in_the_accent_colour`。
+  **没动的**：`IconButton` 的名字（`name_tip`）、`_WORK_MIN_W` / `PANE_MIN_W`、`BUTTON_WIDTH` 46、眼睛的环半径算法（`ring_radius` 按
+  `CHIP_PX` / `GAP_PX` 自己算，52 的圆钮不用改扇面）。Win7 包照旧要重打。
 
 ## 卡顿与瘦身（2026-10-04 起，erpf-39）
 

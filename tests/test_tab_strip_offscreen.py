@@ -45,6 +45,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QAbstractButton, QApplication, QToolTip  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
 
+from ui.widgets import window_chrome  # noqa: E402
 _app = QApplication.instance() or QApplication([])
 
 #: 同 tests/test_plain_text_ui.py 那份射程：emoji、箭头、带圈数字、制表符、几何图形、杂项符号
@@ -509,7 +510,7 @@ def test_the_strip_stays_in_the_title_bar_left_of_the_caption_buttons_when_it_ov
     header = win._content_header  # noqa: SLF001
     bar = win._title_bar  # noqa: SLF001
     strip = _strip(win)
-    assert bar.isAncestorOf(header) and header.height() == T.px(36), "这一条该在标题栏里"
+    assert bar.isAncestorOf(header) and header.height() == T.px(window_chrome.BAR_HEIGHT), "这一条该在标题栏里"
     assert not win._work_cell.isAncestorOf(header), "卡片里那一行该没了"  # noqa: SLF001
     assert strip.content_width() > strip.width() > 0, "签开满了放不下才谈得上滚"
     # 这排夹在返回键与右边两颗图标键之间，没有把谁挤出去

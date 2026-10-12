@@ -83,7 +83,7 @@ class SendButton(QPushButton):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("promptSend")
-        self.setFixedSize(T.px(40), T.px(32))
+        self.setFixedSize(T.px(48), T.px(40))      # 2026-10-12 第 2 条：40×32·16 改成 48×40·24
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         name_tip(self, "发送")
 
@@ -95,7 +95,7 @@ class SendButton(QPushButton):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(token_color("accent.primary" if on else "bg.disabled"))
             painter.drawRoundedRect(QRectF(self.rect()), T.px(8), T.px(8))
-            s = float(T.px(16))
+            s = float(T.px(24))
             box = QRectF((self.width() - s) / 2, (self.height() - s) / 2, s, s)
             # 按下去纸飞机往下挪一格、底不动（2026-09-26「按键会往里凹」，口径在 press_feedback）
             painter.translate(0, press_offset(self))
@@ -119,7 +119,7 @@ class AttachmentChip(QFrame):
         label = QLabel(Path(path).name)
         data_tip(label, path)               # 全路径：数据
         row.addWidget(label)
-        close = IconButton("close", "移除", size=T.px(20), icon_size=T.px(10))
+        close = IconButton("close", "移除", size=T.px(28), icon_size=T.px(16))
         close.clicked.connect(lambda: self.removed.emit(self.path))
         row.addWidget(close)
         # 按下的波纹：附件是人放进来时现建的，页面那一遍 `wire_button_cursors` 早跑过了，自己接

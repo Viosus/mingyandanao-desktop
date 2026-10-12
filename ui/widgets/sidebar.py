@@ -30,9 +30,9 @@
 两个分组标题图标轨时 `setVisible(False)` 被布局跳过（下面的项 +24 / +44）；图标轨态的控件随宽度拉宽、居中的图标从
 x=29 滑到 101 再在动画到头那一刻跳回 26；字 `setText` / `setVisible` 瞬切。现在：
 - **图标轨与展开用同一套几何**：列边距 12 不变，图标轨内宽 `R = 72 − 24 = 48`、展开内宽 `E = 220 − 24 = 196`
-  （`rail_inner()` / `full_inner()`）。导航图标 18px 固定在键内 x=15（两态都是）、名字从 43 起；搜索图标 16px 固定 x=16、
-  「搜索」从 40 起、Ctrl / K 键帽右锚到**最终宽** `E − 10`；头像 32px 固定 x=8；头行**两态都 32 高**；分组标题换成
-  `_SectionCaption`（从不 hide、固定高）：展开画 12px 的标题，图标轨画一条 24px 宽的短分隔线。于是每一项的 y 两态
+  （`rail_inner()` / `full_inner()`）。导航图标 28px 固定在键内 x=10（两态都是，居中在 48 的图标轨内宽里）、名字从 48 起；搜索图标 24px 固定 x=12、
+  「搜索」从 44 起、Ctrl / K 键帽右锚到**最终宽** `E − 10`；头像 40px 固定 x=4（2026-10-12 第 2 条图标放大 1.5 倍：原先 18 / 15 / 43、16 / 16 / 40、32 / 8）；头行**两态都 32 高**；分组标题换成
+  `_SectionCaption`（从不 hide、固定高）：展开画 14px 的标题，图标轨画一条 24px 宽的短分隔线。于是每一项的 y 两态
   逐像素相同；展开态的位置一律按最终宽 `E` 算而不是 `self.width()`，动画中只是被长大的边裁着，不滑。
 - **logo**（用户拍板「展开放大到 68、随动画平滑过渡」）：左上角 x=12 固定，`fit_into(lerp(48, 68, p), 32)` 每帧按进度重算
   （等比不拉伸），行高恒 32、竖向居中；词标「明言大脑」在 logo 右边 8px 处淡入。logo 与词标**直接挂在侧栏上**、手工摆位
@@ -129,16 +129,16 @@ RAIL_LOGO_WIDTH = 48
 REVEAL_FROM = 0.78
 REVEAL_SLIDE = 6
 
-#: 两态同一套几何（缩放前）：导航图标 18px 在键内 x=15、名字从 43 起；搜索图标 16px 在 x=16、「搜索」从 40 起；
-#: 头像 32px 在 x=8；分组标题图标轨上那条短线 24px 宽
-NAV_ICON = 18
-NAV_ICON_X = 15
-NAV_TEXT_X = 43
-SEARCH_ICON = 16
-SEARCH_ICON_X = 16
-SEARCH_TEXT_X = 40
-AVATAR = 32
-AVATAR_X = 8
+#: 两态同一套几何（缩放前）：导航图标 28px 在键内 x=10（(48 − 28) / 2，居中在图标轨内宽里）、名字从 48 起；搜索图标 24px 在 x=12、「搜索」从 44 起；
+#: 头像 40px 在 x=4；分组标题图标轨上那条短线 24px 宽。2026-10-12 第 2 条（图标 ≥ 1.5 倍）由 18 / 15 / 43、16 / 16 / 40、32 / 8 放大，键高 40 改成 48、搜索框 40 改成 44
+NAV_ICON = 28
+NAV_ICON_X = 10
+NAV_TEXT_X = 48
+SEARCH_ICON = 24
+SEARCH_ICON_X = 12
+SEARCH_TEXT_X = 44
+AVATAR = 40
+AVATAR_X = 4
 CAPTION_LINE_W = 24
 
 
@@ -271,7 +271,7 @@ class _Wordmark(_Reveal, QWidget):
 
 
 class _SectionCaption(_Reveal, QWidget):
-    """分组小标题（「文件与知识」「客户与拜访」）：展开画 12px 的灰字，图标轨画一条 24px 宽、1px 的短分隔线。
+    """分组小标题（「文件与知识」「客户与拜访」）：展开画 14px 的灰字，图标轨画一条 24px 宽、1px 的短分隔线。
     **从不 hide、高度固定**——原先是 QLabel、图标轨时 `setVisible(False)`，布局跳过它，下面的项就上下错位。"""
 
     def __init__(self, title: str, parent: QWidget | None = None) -> None:
@@ -330,12 +330,12 @@ class _SectionCaption(_Reveal, QWidget):
 
 class SidebarSearch(_Reveal, QPushButton):
     """得到那个搜索框：放大镜 +「搜索」+ 右边「Ctrl」「K」两个小键帽。点了就是 Ctrl+K。
-    图标固定在 x=16（两态都是）；字与键帽按 `reveal` 淡入，键帽右锚到最终宽。"""
+    图标固定在 x=12（两态都是）；字与键帽按 `reveal` 淡入，键帽右锚到最终宽。"""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("sidebarSearch")
-        self.setFixedHeight(T.px(40))
+        self.setFixedHeight(T.px(44))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         # 悬停与读屏名就是名字（铁律 12）：原先那句「搜项目、合同号…（Ctrl+K）」是用法说明
         name_tip(self, "搜索")
@@ -399,7 +399,7 @@ class SidebarSearch(_Reveal, QPushButton):
 class NavButton(_Reveal, QPushButton):
     """导航项：图标 + 名字；选中是白底胶囊（QSS `#navItem:checked`）。收起成图标轨时只剩图标。
 
-    自绘（2026-10-12）：QSS 只画底（C++ 的字恒空，永不 `setText`），图标固定在 x=15，名字按 `reveal` 淡入淡出。
+    自绘（2026-10-12）：QSS 只画底（C++ 的字恒空，永不 `setText`），图标固定在 x=10，名字按 `reveal` 淡入淡出。
     """
 
     def __init__(self, key: str, label: str, icon: str, parent: QWidget | None = None) -> None:
@@ -410,7 +410,7 @@ class NavButton(_Reveal, QPushButton):
         self.setObjectName("navItem")
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setMinimumHeight(T.px(40))
+        self.setMinimumHeight(T.px(48))
         self.setAccessibleName(label)
         self._badge = QLabel("", self)
         self._badge.setObjectName("navBadge")
@@ -495,13 +495,16 @@ class NavButton(_Reveal, QPushButton):
         painter = QPainter(self)
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            paint_icon(painter, QRectF(self.icon_rect()), self._icon, token_color("text.primary"))
+            # 选中那一项图标与名字用主色（2026-10-12 第 7 条「侧栏选中项字用主色」；颜色画时现取，
+            # 配对 accent.primary / bg.navActive 在 test_theme_tokens 的 CONTRAST_PAIRS 里）
+            ink = token_color("accent.primary" if self.isChecked() else "text.primary")
+            paint_icon(painter, QRectF(self.icon_rect()), self._icon, ink)
             reveal = self._reveal
             if reveal <= 0.0:
                 return
             painter.setOpacity(reveal)
             painter.setFont(self.font())
-            painter.setPen(token_color("text.primary"))
+            painter.setPen(ink)
             x = T.px(NAV_TEXT_X) - _slide(reveal)
             room = full_inner() - x - T.px(8)
             if not self._badge.isHidden():
@@ -517,7 +520,7 @@ class NavButton(_Reveal, QPushButton):
 
 class AccountButton(_Reveal, QPushButton):
     """最底下那块：圆头像（名字的第一个字）+ 名字 + 一行小字（身份与公司）。点了弹头像菜单。
-    头像固定在 x=8（两态都是）；名字与小字按 `reveal` 淡入。"""
+    头像固定在 x=4（两态都是）；名字与小字按 `reveal` 淡入。"""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)

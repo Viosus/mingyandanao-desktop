@@ -98,6 +98,43 @@ def test_set_current_maps_folded_and_transient_pages() -> None:
     assert sum(b.isChecked() for b in bar.buttons.values()) == 1
 
 
+def _has_colour(img, want, *, tol: int = 24) -> bool:
+    from PySide6.QtGui import QColor
+
+    w = QColor(want)
+    for y in range(img.height()):
+        for x in range(img.width()):
+            c = QColor(img.pixel(x, y))
+            if (abs(c.red() - w.red()) <= tol and abs(c.green() - w.green()) <= tol
+                    and abs(c.blue() - w.blue()) <= tol):
+                return True
+    return False
+
+
+def test_the_checked_item_paints_its_icon_in_the_accent_colour() -> None:
+    """2026-10-12（人性化改动第 7 条的那一半「侧栏选中项字用主色」）：选中那一项的图标与名字用 `accent.primary`、
+    别的项仍是正文色；颜色画时现取，配对 accent.primary / bg.navActive 在 test_theme_tokens 里。"""
+    from bll.widgets.theme import tokens
+
+    bar = Sidebar(pages=_ALL)
+    bar.resize(bar.width(), 800)
+    bar.show()
+    _app.processEvents()
+    bar.set_collapsed(True)
+    bar.set_current("check")
+    _app.processEvents()
+    accent = tokens()["accent.primary"]
+    checked = bar.buttons["check"]
+    other = bar.buttons["home"]
+    icon_of = lambda b: b.grab(b.icon_rect()).toImage()          # noqa: E731
+    assert _has_colour(icon_of(checked), accent), "选中项的图标该是主色"
+    assert not _has_colour(icon_of(other), accent), "没选中的项图标不该是主色"
+    bar.set_collapsed(False)
+    _app.processEvents()
+    assert _has_colour(icon_of(checked), accent), "展开态选中项的图标也是主色"
+    bar.close()
+
+
 def test_rail_mode_hides_words_and_shows_only_blocked_dots() -> None:
     bar = Sidebar(pages=_ALL)
     bar.set_states(_states(format=StageState("format", "格式", state="active", badge="2/3")))

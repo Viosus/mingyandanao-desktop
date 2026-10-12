@@ -98,10 +98,11 @@ BUBBLES: tuple[tuple[str, str], ...] = (
 _ICONS = {"chat": "chat", "format": "format", "check": "check", "new_folder": "folder-plus",
           "workbench": "workbench"}
 
-#: 圆钮直径、圆钮与眼睛底盘之间的空、窗口四周留给软阴影的空（像素，随字号缩放前）
-CHIP_PX = 40
+#: 圆钮直径、圆钮与眼睛底盘之间的空、窗口四周留给软阴影的空（像素，随字号缩放前）。
+#: 2026-10-12 第 2 条（图标 ≥ 1.5 倍）：圆钮 40 改成 52、图标占直径 0.5 改成 0.58（约 30px）、离盘的空 12 改成 14
+CHIP_PX = 52
 #: 圆钮离眼睛盘的空（眼睛的状态环在盘外 4 像素，复核抓到 8 太贴、贴边时压在环上）
-GAP_PX = 12
+GAP_PX = 14
 #: 圆钮与圆钮之间至少留多少空（放不下就张大扇面、再加大半径——`eye_geometry._spread_for`）
 SPACING_PX = 4
 SHADOW_PX = 10
@@ -241,7 +242,7 @@ class _BubbleChip(QAbstractButton):
             p.setPen(pen)
             p.setBrush(token_color(fill))
             p.drawEllipse(circle)
-            s = circle.width() * 0.5
+            s = circle.width() * 0.58
             box = QRectF(circle.center().x() - s / 2.0, circle.center().y() - s / 2.0, s, s)
             # 按下去图标往下挪一格、底不动（2026-09-26「按键会往里凹」，口径在 press_feedback）
             p.translate(0, press_offset(self))

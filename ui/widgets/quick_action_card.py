@@ -16,6 +16,16 @@ from bll.widgets.theme import T
 from ui.widgets.line_icons import paint_icon, token_color
 from ui.widgets.press_feedback import press_offset
 
+#: 卡的最小尺寸 / 提示尺寸、圆底直径、图标占圆底的比例（≈30px）、圆底与名字之间的空、名字字号、一排卡之间的缝
+#: （像素，随字号缩放前；2026-10-12 第 2 条由 104×92 / 128×92 / 34 / 0.52 / 8 / 13 / 10 放大）
+MIN_W, MIN_H = 124, 120
+HINT_W, HINT_H = 168, 136
+CIRCLE_PX = 56
+ICON_FRACTION = 0.54
+GAP_PX = 10
+TITLE_PX = 16
+ROW_SPACING_PX = 12
+
 
 class QuickActionCard(QAbstractButton):
     def __init__(self, key: str, title: str, icon: str,
@@ -28,14 +38,16 @@ class QuickActionCard(QAbstractButton):
         self.setObjectName("quickActionCard")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setMinimumSize(T.px(104), T.px(92))
+        # 2026-10-12 第 2 条（用户「图标起码变大 1.5 倍，尤其是“你还可以”的几个按键」）：卡 104×92 改成 124×120、
+        # 提示尺寸 128×92 改成 168×136、圆底 34 改成 56、图标 ≈18 改成 ≈30、标题 13 改成 16。四张卡 4×124 + 3×12 + 首页边距 48 = 580 ≤ 600
+        self.setMinimumSize(T.px(MIN_W), T.px(MIN_H))
         self.setAccessibleName(title)
 
     def icon_name(self) -> str:
         return self._icon
 
     def sizeHint(self) -> QSize:  # noqa: N802
-        return QSize(T.px(128), T.px(92))
+        return QSize(T.px(HINT_W), T.px(HINT_H))
 
     def paintEvent(self, event) -> None:  # noqa: N802, ARG002
         painter = QPainter(self)
@@ -50,21 +62,21 @@ class QuickActionCard(QAbstractButton):
             painter.translate(0, press_offset(self))
 
             font = QFont(self.font())
-            font.setPixelSize(max(10, T.px(13)))
+            font.setPixelSize(max(10, T.px(TITLE_PX)))
             painter.setFont(font)
             fm = painter.fontMetrics()
-            d = float(T.px(34))
-            gap = float(T.px(8))
+            d = float(T.px(CIRCLE_PX))
+            gap = float(T.px(GAP_PX))
             # 圆底 + 名字那一块在卡里上下居中
             top = max(0.0, (self.height() - (d + gap + fm.height())) / 2)
             circle = QRectF((self.width() - d) / 2, top, d, d)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(token_color("accent.soft"))
             painter.drawEllipse(circle)
-            s = d * 0.52
+            s = d * ICON_FRACTION
             paint_icon(painter, QRectF(circle.center().x() - s / 2, circle.center().y() - s / 2,
                                        s, s), self._icon, token_color("accent.icon"),
-                       stroke=max(1.2, s * 0.085))
+                       stroke=max(1.6, s * 0.085))
 
             painter.setPen(token_color("text.primary"))
             y = circle.bottom() + gap
@@ -101,7 +113,7 @@ class QuickActionRow(QWidget):
         super().__init__(parent)
         self._row = QHBoxLayout(self)
         self._row.setContentsMargins(0, 0, 0, 0)
-        self._row.setSpacing(T.px(10))
+        self._row.setSpacing(T.px(ROW_SPACING_PX))
         self.cards: list[QuickActionCard] = []
 
     def set_cards(self, cards) -> None:

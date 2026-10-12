@@ -87,18 +87,18 @@ from ui.widgets.line_icons import paint_icon, token_color
 from ui.widgets.tips import data_tip, name_tip
 
 #: 一签最窄 / 最宽（字号 1.0 时的基准，实际按 `T.px`）
-TAB_MIN_W = 56
-TAB_MAX_W = 140
-#: 一签多高（内容区顶栏 36px 减上边距 4 之后剩 32，留 2px 呼吸）
-TAB_H = 28
+TAB_MIN_W = 64
+TAB_MAX_W = 160
+#: 一签多高（标题栏 40px 减上边距 4 之后剩 36，留 2px 呼吸；2026-10-12 第 2 条随标题栏 36 改成 40 由 28 长到 32）
+TAB_H = 32
 #: 标题左边留白 / 关闭标右边留白 / 标题与关闭标之间的缝
-PAD_L = 10
+PAD_L = 12
 PAD_R = 6
 GAP = 6
 #: 关闭标命中区的边长（图标画在它中间 50%）
-CLOSE_SIDE = 16
+CLOSE_SIDE = 20
 #: 标题前那枚小标（开在单独窗口里 / 在分屏的另一格里）的边长
-MARK_SIDE = 13
+MARK_SIDE = 18
 #: 两签之间的缝
 SPACING = 3
 #: 页签状态：空串 = 普通；"window" = 这一页开在单独的窗口里；"split" = 这一页在分屏的另一格里
@@ -114,7 +114,7 @@ CHROME_DRAG_PROP = "chromeDrag"
 WHEEL_STEP = 60
 #: 放不下时贴在左 / 右边缘那一小块的宽，与它上面折线箭头的边长（字号 1.0 时的基准）
 EDGE_ZONE_W = 18
-EDGE_ICON = 14
+EDGE_ICON = 20
 #: 边缘那两块的名字（悬停与读屏名同一个，纯文字；铁律 12：只是名字，不接说明）
 EDGE_TIPS = {"left": "向左滚动", "right": "向右滚动"}
 #: 关闭标的名字（悬停在它上面时说这个）

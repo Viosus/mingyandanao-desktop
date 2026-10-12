@@ -152,7 +152,7 @@ class _FileRow(QFrame):
 
         # 悬停与读屏名就是名字本身（铁律 12）；带上是哪一份——一框好几行，读屏得分得出拿掉的是谁
         self._close = IconButton("close", label=f"拿掉「{self.name}」",
-                                 size=T.px(20), icon_size=T.px(10))
+                                 size=T.px(28), icon_size=T.px(16))
         self._close.setObjectName("checkDropRowClose")
         # 藏着也占位：露出来那一刻文字不往左跳
         policy = self._close.sizePolicy()

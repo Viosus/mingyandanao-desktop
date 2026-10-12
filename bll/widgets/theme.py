@@ -364,6 +364,17 @@ def px(value: int | float) -> int:
     return max(1, round(float(value) * _font_scale))
 
 
+#: 画出来的图标相对老基数的放大倍数（2026-10-12 人性化改动第 2 条，用户「把所有的图标起码变大 1.5 倍，
+#: 尤其是“你还可以”的几个按键」）。设计常量，同 `RADIUS`，不进 yaml：图标调用点把 `T.px(n)` 换成
+#: `T.icon_px(n)`、基数留着好对照（16 改成 24、24 改成 36）；几何要跟着长的地方（侧栏键高、页签高、标题栏）另给显式新数。
+ICON_SCALE = 1.5
+
+
+def icon_px(value: int | float) -> int:
+    """图标的像素：老基数 × `ICON_SCALE` 再随字号缩放（`icon_px(16)` 在 1.0 档是 24、1.3 档是 31）。"""
+    return px(float(value) * ICON_SCALE)
+
+
 # 尺寸：跟随字号缩放（原先是写死的常量）。2026-10-04 起只剩图标轨宽这一项：
 # header_height / footer_height 与顶栏、底栏的老写法一起退休了，全仓零调用
 _BASE_SIZES = {"sider_width": 72}
@@ -385,6 +396,10 @@ class _ThemeProxy:
     @staticmethod
     def px(value: int | float) -> int:
         return px(value)
+
+    @staticmethod
+    def icon_px(value: int | float) -> int:
+        return icon_px(value)
 
     def token(self, key: str) -> str:
         """按 token 全名取当前主题的色值（如 T.token("accent.primary")）。

@@ -214,7 +214,7 @@ class MiniIcon(QWidget):
         super().__init__(parent)
         self._name = name
         self._token = token
-        side = int(size or T.px(12))
+        side = int(size or T.px(18))          # 2026-10-12 第 2 条：12 改成 18
         self.setFixedSize(side, side)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
 
@@ -231,7 +231,7 @@ class PlayMark(QAbstractButton):
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        side = T.px(20)
+        side = T.px(30)                     # 2026-10-12 第 2 条：20 改成 30
         self.setFixedSize(side, side)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setObjectName("visitPlayMark")

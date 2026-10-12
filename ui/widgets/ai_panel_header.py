@@ -39,7 +39,7 @@ class _EyeMark(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        side = T.px(22)
+        side = T.px(32)                     # 2026-10-12 第 2 条：22 改成 32（栏头仍 48 高）
         self.setFixedSize(side, side)
 
     def paintEvent(self, event) -> None:  # noqa: N802, ARG002

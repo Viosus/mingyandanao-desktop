@@ -154,7 +154,7 @@ QComboBox::drop-down,
 QDateTimeEdit::drop-down {
     background: transparent;
     border: none;
-    width: 22px;
+    width: 30px;
     subcontrol-origin: padding;
     subcontrol-position: center right;
 }
@@ -162,8 +162,8 @@ QDateTimeEdit::drop-down {
 QComboBox::down-arrow,
 QDateTimeEdit::down-arrow {
     image: url("__ASSETS__/down_arrow.png");
-    width: 14px;
-    height: 14px;
+    width: 20px;
+    height: 20px;
     margin-right: 8px;
 }
 
@@ -330,15 +330,15 @@ QStackedWidget {
 
 /* 滚动条（用户反馈第 10 条：滑条都太细了，上下和左右移动不方便）。
  * 6px 的条在 1440 宽的窗口上只有约 0.4% 宽度，鼠标要瞄准才抓得住。
- * 改成 12px 槽 + 8px 滑块（留 2px 内缩，看着不顶满），并给槽一点底色
+ * 改成 14px 槽 + 10px 滑块（留 2px 内缩，看着不顶满；2026-10-12 第 2 条由 12 加到 14），并给槽一点底色
  * ——原先槽是全透明的，滑块之外根本看不出"这里能拖"。
  * 刻意**不改 `_scale_px`**：那会破 test_scale_px_only_touches_heights 那条
  * 守卫测试，而加粗本身不需要跟字号缩放。 */
 QScrollBar:vertical {
     background: @{table.rowAlt};
-    width: 12px;
+    width: 14px;
     margin: 0;
-    border-radius: 6px;
+    border-radius: 7px;
 }
 
 QScrollBar::handle:vertical {
@@ -366,9 +366,9 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
 
 QScrollBar:horizontal {
     background: @{table.rowAlt};
-    height: 12px;
+    height: 14px;
     margin: 0;
-    border-radius: 6px;
+    border-radius: 7px;
 }
 
 QScrollBar::handle:horizontal {

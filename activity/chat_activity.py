@@ -642,7 +642,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
 
         #: 「正在思考…」旁边转的那个圈（2026-09-15）。眼睛的 thinking 态离输入框很远，
         #: 人的视线在这一排上，所以这里也要有个动的东西。
-        self._busy_spinner = BusySpinner(self, size=14)
+        self._busy_spinner = BusySpinner(self, size=T.icon_px(14))
         action_row.addWidget(self._busy_spinner)
         self._busy_hint = QLabel("")
         self._busy_hint.setObjectName("busyHint")
