@@ -151,11 +151,12 @@ from bll.widgets.theme import T
 from activity._base import PageActivity
 from activity.inbox_board import InboxBoard
 from activity.orders_feed import FolderFeed
-from ui.styles.loader import mark_table, refresh_style, set_btn_role, wire_button_cursors
+from ui.styles.loader import refresh_style, set_btn_role, wire_button_cursors
 from ui.widgets.arrow_marks import paint_chevron
 from ui.widgets.busy_spinner import BusySpinner
 from ui.widgets.card_grid import ROLE_ITEM, CardGridView, CardListModel, grid_config
 from ui.widgets.coach_mark import mark_anchor
+from ui.widgets.details_table import DetailsTable
 from ui.widgets.drag_feedback import PageDragFeedback
 from ui.widgets.hint_bar import HintBar
 from ui.widgets.inbox_panel import InboxPanel
@@ -356,12 +357,14 @@ class _ElidedLabel(QLabel):
             super().setText(shown)
 
 
-class _EnterTable(QTableWidget):
+class _EnterTable(DetailsTable):
     """「详细信息」的订单表与文件表：回车 = 打开当前那一行（进文件夹 / 预览），同双击、同卡片上回车。
 
     文件头写着「双击 / 回车」，两张表原先只接了双击（P6 复核）。接的是按键本身而不是 `activated`：
     后者在双击时也会发（看平台的风格设定），接了它再加上双击那条就会一次打开两遍。
     写法同首页那张表（`home_activity._RowsTable`）。
+    2026-10-12 起是 `DetailsTable`（列按内容量、关键列给得更宽、照资源管理器的样子）：填完表调 `fit_columns()`，
+    切视图 / 换字号时它自己再量。
     """
 
     open_row = Signal(int)
@@ -739,7 +742,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._orders_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._orders_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self._orders_table.horizontalHeader().setStretchLastSection(True)
-        mark_table(self._orders_table)
+        # 关键列 = 合同号 / 单据号 / 客户名称：封顶 480 而不是 320（DetailsTable；mark_table 它自己做了）
+        self._orders_table.set_key_columns(0, 1, 2)
         # 点一行只改选中的样子（2026-09-28，什么都不接）；双击 / 回车 = 进它的文件夹
         self._orders_table.cellDoubleClicked.connect(self._on_order_row_activated)
         self._orders_table.open_row.connect(self._on_order_row_activated)     # 回车同双击
@@ -956,13 +960,13 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._log_note.setObjectName("logNote")
         self._log_note.setProperty("class", "infoText")
         col.addWidget(self._log_note)
-        self._log_table = QTableWidget(0, len(_LOG_COLUMNS))
+        # 更改记录也照「详细信息」那一套摆（DetailsTable 自己 mark_table；没有关键列，各列封 320、最后一列拉伸）
+        self._log_table = DetailsTable(0, len(_LOG_COLUMNS))
         self._log_table.setHorizontalHeaderLabels(_LOG_COLUMNS)
         self._log_table.verticalHeader().setVisible(False)
         self._log_table.setAlternatingRowColors(True)
         self._log_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._log_table.horizontalHeader().setStretchLastSection(True)
-        mark_table(self._log_table)
         self._log_rows: list[dict] = []
         self._log_menu = install_row_menu(
             self._log_table, kind="change_log", label="变更",
@@ -1068,7 +1072,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._files_table.setAlternatingRowColors(True)
         self._files_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._files_table.horizontalHeader().setStretchLastSection(True)
-        mark_table(self._files_table)
+        # 关键列 = 文件名 / 所属合同号（DetailsTable；mark_table 它自己做了）
+        self._files_table.set_key_columns(0, 4)
         self._files: list[dict] = []
         self._files_menu = install_row_menu(
             self._files_table, kind="file", label="文件",
@@ -1986,7 +1991,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 for c, value in enumerate(card_text.order_values(o)):
                     table.setItem(r, c, QTableWidgetItem(str(value)))
                 self._inbox_row_tip(r, o)
-            table.resizeColumnsToContents()
+            table.fit_columns()
             self._select_order_rows(kept_rows, cur_row)
         finally:
             table.blockSignals(False)
@@ -2080,7 +2085,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                       target, row.get("text") or "")
             for c, value in enumerate(values):
                 self._log_table.setItem(r, c, QTableWidgetItem(str(value)))
-        self._log_table.resizeColumnsToContents()
+        self._log_table.fit_columns()
         n = len(self._log_rows)
         scope = self._where_text()
         self._log_note.setText(f"{scope}最近 {n} 条变动" if n else f"{scope}没有变动记录")
@@ -2586,7 +2591,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                         key = str(f.get("oss_key") or "").strip()
                         item_data_tip(item, f"云端：{key}" if key else "还没上云")     # 数据，不是说明
                     table.setItem(r, c, item)
-            table.resizeColumnsToContents()
+            table.fit_columns()
             self._file_grid.set_items(card_text.file_cards(files))
             self._select_files(keep)
         finally:

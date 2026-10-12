@@ -213,6 +213,11 @@ CONTRAST_PAIRS = [
     ("text.primary", "bg.captionPress", 4.5, "窗口键按下"),
     ("text.secondary", "bg.chrome", 3.0, "窗口键常态：图形压外壳灰"),
     ("text.onBrand", "state.errorBg", 4.5, "关闭键悬停：白叉压红底"),
+    # 2026-10-12 人性化改动：「详细信息」那种表（details_table.qss）扁平表头的字压在行底上、悬停行的正文；
+    # 新手引导气泡自己画了（coach_mark.py）：强调色的三角与锚点上那圈描边压在卡片底 / 侧栏底上要看得清
+    ("text.secondary", "table.row", 4.5, "详细信息表头：次要文字压行底（表头与行同色）"),
+    ("text.primary", "bg.hover", 4.5, "详细信息悬停行上的正文"),
+    ("accent.primary", "bg.card", 3.0, "引导气泡的三角与描边压卡片底"),
 ]
 
 
@@ -235,6 +240,16 @@ def test_contrast_helper_is_correct() -> None:
     """校验对比度算法本身（黑白极值 21:1，同色 1:1）。"""
     assert abs(contrast("#000000", "#ffffff") - 21.0) < 0.01
     assert abs(contrast("#808080", "#808080") - 1.0) < 0.01
+
+
+@pytest.mark.parametrize("mode", ["dark", "light"])
+def test_alternate_table_rows_are_visibly_different(mode: str) -> None:
+    """斑马行要肉眼分得开（2026-10-12 第 8 条）：`table.row` 与 `table.rowAlt` 不许同色，亮度差也得够看
+    （浅色原先 #FFFFFF 对 #FAFAFB 只差 1.03:1，等于没有）。两个都不许低于 1.03。"""
+    tokens = theme.tokens(mode)
+    assert tokens["table.row"].lower() != tokens["table.rowAlt"].lower()
+    ratio = contrast(tokens["table.row"], tokens["table.rowAlt"])
+    assert ratio >= 1.03, f"{mode}: table.row 对 table.rowAlt 只有 {ratio:.3f}:1，斑马行看不出来"
 
 
 # ---------------------------------------------------------------- 字号缩放

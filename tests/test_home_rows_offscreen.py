@@ -116,6 +116,26 @@ def test_the_rows_are_the_cards_laid_out_line_by_line(home) -> None:
         assert cells == [str(v) for v in card.copy_values]
 
 
+def test_the_contract_no_column_is_at_least_as_wide_as_its_longest_text(home) -> None:
+    """2026-10-12 第 8 条：这张表原先从没量过列宽（`defaultSectionSize=100`），合同号 / 单据号 / 客户名称在 100px 处
+    被截。现在是 `DetailsTable`：填完就量，关键列按表头名认、宽 ≥ 最长那一格的字宽 + 内边距。"""
+    from PySide6.QtGui import QFontMetrics
+
+    from ui.widgets.details_table import DetailsTable, _pad
+
+    _bound(home, n=3)
+    table = rows_table(home)
+    assert isinstance(table, DetailsTable)
+    headers = [table.horizontalHeaderItem(c).text() for c in range(table.columnCount())]
+    assert table.key_column_indexes() == {headers.index(h) for h in ("合同号", "单据号", "客户名称")}
+    fm = QFontMetrics(table.font())
+    for name in ("合同号", "单据号", "客户名称"):
+        c = headers.index(name)
+        longest = max(fm.horizontalAdvance(table.item(r, c).text()) for r in range(table.rowCount()))
+        assert table.columnWidth(c) >= longest + _pad(), (name, table.columnWidth(c), longest)
+        assert table.visualItemRect(table.item(0, c)).width() >= longest + _pad()
+
+
 def test_a_new_batch_of_cards_refills_the_table(home) -> None:
     feed = _bound(home, n=2)
     from bll.widgets import card_text as ct

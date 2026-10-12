@@ -68,8 +68,9 @@ PAGE_STYLES: dict[str, str] = {
     "meetings": "meetings.qss",
 }
 
-# 组件级 qss（按顺序拼在 base 之后）。brain = 两页共用的小控件（ui/widgets/brain/）
-WIDGET_STYLES: tuple[str, ...] = ("buttons", "menus", "brain")
+# 组件级 qss（按顺序拼在 base 之后）。brain = 两页共用的小控件（ui/widgets/brain/）；
+# details_table = 「详细信息」那种表（ui/widgets/details_table.py，2026-10-12）
+WIDGET_STYLES: tuple[str, ...] = ("buttons", "menus", "brain", "details_table")
 
 
 def _shift(hex_color: str, mode: str, percent: int) -> str:

@@ -82,6 +82,7 @@ from ui.styles.loader import wire_button_cursors
 from ui.widgets.busy_spinner import BusySpinner
 from ui.widgets.card_grid import CardGridView
 from ui.widgets.coach_mark import mark_anchor
+from ui.widgets.details_table import DetailsTable
 from ui.widgets.drag_feedback import PageDragFeedback
 from ui.widgets.line_icons import IconButton
 from ui.widgets.prompt_box import PromptBox
@@ -141,8 +142,9 @@ class _NoteLabel(QLabel):
             self.setText(shown)
 
 
-class _RowsTable(QTableWidget):
-    """首页「详细信息」那张表：回车 = 进那一单的文件夹（同卡片上回车、资源页那张表双击）。"""
+class _RowsTable(DetailsTable):
+    """首页「详细信息」那张表：回车 = 进那一单的文件夹（同卡片上回车、资源页那张表双击）。
+    2026-10-12 起是 `DetailsTable`：原先从没量过列宽（`defaultSectionSize=100`），合同号 / 单据号 / 客户名称在 100px 处被截。"""
 
     open_row = Signal(int)
 
@@ -356,6 +358,8 @@ class HomeActivity(PageDragFeedback, PageActivity):
         table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         table.horizontalHeader().setStretchLastSection(True)
+        # 关键列按表头名认（它的列来自 feed.row_columns()）：合同号 / 单据号 / 客户名称封 480、其余 320
+        table.set_key_columns("合同号", "单据号", "客户名称")
         table.setAcceptDrops(False)
         table.viewport().setAcceptDrops(False)
         table.setMinimumHeight(self._grid.minimumHeight())
@@ -812,6 +816,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
                     if getattr(item, "tooltip", ""):
                         item_data_tip(cell, item.tooltip)
                     table.setItem(r, c, cell)
+            table.fit_columns()
             self._reselect_rows(table, items, kept)
         finally:
             table.blockSignals(False)

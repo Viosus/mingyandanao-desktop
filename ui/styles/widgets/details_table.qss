@@ -1,0 +1,55 @@
+/* ── 「详细信息」那种表（ui/widgets/details_table.py，2026-10-12 人性化改动第 8 条）──
+ * 照 Windows 资源管理器：没有格线、固定 30px 行高撑节奏、隔行色肉眼分得开、扁平表头只有一条底边。
+ * 规则按 `detailsStyle="true"` 认（DetailsTable 构造时打上），与 base.qss 里 zjRole="table" 那几条
+ * 同一特异度、拼在它后面，所以这里的 ::item 盖过那边的 7px 内边距与底边线。
+ * 全部走 token（test_theme_tokens 扫裸十六进制）；花括号不嵌套（test_qss_guards）。 */
+
+QTableWidget[detailsStyle="true"] {
+    background-color: @{table.row};
+    alternate-background-color: @{table.rowAlt};
+    gridline-color: @{table.row};
+    border: none;
+    outline: 0;
+}
+
+QTableWidget[detailsStyle="true"]::item {
+    padding: 0px 8px;
+    border: none;
+}
+
+QTableWidget[detailsStyle="true"]::item:hover {
+    background-color: @{bg.hover};
+}
+
+QTableWidget[detailsStyle="true"]::item:selected {
+    background-color: @{table.sel};
+    color: @{text.primary};
+}
+
+QTableWidget[detailsStyle="true"]::item:selected:hover {
+    background-color: @{table.sel|darken:3};
+}
+
+/* 扁平表头：底与行同色、字次要、只有一条底边 + 极淡的右分隔，最后一列没有右边 */
+QTableWidget[detailsStyle="true"] QHeaderView::section {
+    background-color: @{table.row};
+    color: @{text.secondary};
+    padding: 0px 8px;
+    min-height: 30px;
+    border: none;
+    border-bottom: 1px solid @{border.main};
+    border-right: 1px solid @{border.subtle};
+}
+
+QTableWidget[detailsStyle="true"] QHeaderView::section:last {
+    border-right: none;
+}
+
+QTableWidget[detailsStyle="true"] QHeaderView::section:hover {
+    background-color: @{bg.hover};
+}
+
+QTableWidget[detailsStyle="true"] QTableCornerButton::section {
+    background-color: @{table.row};
+    border: none;
+}

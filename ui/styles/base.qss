@@ -109,7 +109,8 @@ QFrame[zjRole="infoBox"] {
 
 QTableWidget[zjRole="table"] {
     background-color: @{table.row};
-    alternate-background-color: @{bg.panel};
+    /* 隔行色用 table.rowAlt（2026-10-12）：原先写 bg.panel，浅色主题下与 table.row 都是白，斑马行等于没有 */
+    alternate-background-color: @{table.rowAlt};
     gridline-color: @{border.subtle};
     border: none;
     selection-background-color: @{table.sel};
