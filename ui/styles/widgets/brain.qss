@@ -15,7 +15,7 @@
 
 #brainStatePanel #brainStateText {
     color: @{text.secondary};
-    font-size: 13px;
+    font-size: 15px;
 }
 
 /* ── 状态小徽章（StatusChip）：颜色按 tone 属性给；done 故意不用退休了的绿 ── */
@@ -24,7 +24,7 @@ QLabel#brainStatusChip {
     color: @{text.secondary};
     border-radius: 6px;
     padding: 2px 8px;
-    font-size: 12px;
+    font-size: 14px;
 }
 
 QLabel#brainStatusChip[tone="accent"] {
@@ -53,13 +53,13 @@ QDialog#brainCustomerPick {
 
 QLabel#brainChoiceTitle {
     color: @{text.primary};
-    font-size: 15px;
+    font-size: 17px;
     font-weight: 600;
 }
 
 QLabel#brainChoiceNote {
     color: @{text.hint};
-    font-size: 13px;
+    font-size: 15px;
 }
 
 QListWidget#brainChoiceList,

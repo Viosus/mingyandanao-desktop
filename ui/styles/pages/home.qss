@@ -8,18 +8,18 @@
     color: @{text.hint};
     border-radius: 4px;
     padding: 0px 6px;
-    font-size: 12px;
+    font-size: 14px;
 }
 
 /* 「当前单：X」：比筛选那句重一档（它说的是之后各页的操作打在哪一单上） */
 #pageRoot[pageKey="home"] QLabel#homeCurrentNote {
     color: @{text.secondary};
-    font-size: 12px;
+    font-size: 14px;
 }
 
 #pageRoot[pageKey="home"] QLabel#homeFilterNote {
     color: @{text.hint};
-    font-size: 12px;
+    font-size: 14px;
 }
 
 /* 「清除」（objectName 仍是 homeClearFilter）2026-09-26 起是一枚叉的 IconButton，自己画底与图标，
@@ -54,7 +54,7 @@
     color: @{text.hint};
     border-radius: 4px;
     padding: 0px 5px;
-    font-size: 11px;
+    font-size: 13px;
 }
 
 #pageRoot[pageKey="home"] QLabel#homeTodoTag[blocked="true"] {
@@ -75,9 +75,9 @@
 #pageRoot[pageKey="home"] QLabel#homeTodoEmpty,
 #pageRoot[pageKey="home"] QLabel#homeTodoNote {
     color: @{text.hint};
-    font-size: 12px;
+    font-size: 14px;
 }
 
 #pageRoot[pageKey="home"] QLineEdit#homeTodoInput {
-    font-size: 13px;
+    font-size: 15px;
 }

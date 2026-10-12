@@ -345,7 +345,7 @@ class CheckDropBox(QFrame):
         edit.setObjectName("checkDropNotes")
         edit.setAccessibleName(name)
         edit.setTabChangesFocus(True)
-        edit.setFixedHeight(T.px(18 * self._NOTES_LINES + 16))
+        edit.setFixedHeight(edit.fontMetrics().lineSpacing() * self._NOTES_LINES + T.px(16))
         edit.textChanged.connect(self.notes_changed)
         # 粘贴到这个小框上的文件照常进框（ChatInput 只交文件、不插路径文字）
         edit.files_dropped.connect(self.add_paths)

@@ -13,7 +13,7 @@
     color: @{text.hint};
     border-radius: 4px;
     padding: 0px 6px;
-    font-size: 12px;
+    font-size: 14px;
 }
 
 /* 搜索框：得到那种浅灰底、淡描边 */
@@ -22,7 +22,7 @@
     border: 1px solid @{border.search};
     border-radius: 6px;
     padding: 3px 8px;
-    min-height: 24px;
+    min-height: 28px;
 }
 
 #pageRoot[pageKey="customers"] QLineEdit#customersSearch:focus {
@@ -37,7 +37,7 @@
 }
 
 #pageRoot[pageKey="customers"] QLabel#customerDetailTitle {
-    font-size: 18px;
+    font-size: 20px;
     font-weight: 700;
     color: @{text.primary};
 }
@@ -57,19 +57,19 @@
 }
 
 #pageRoot[pageKey="customers"] QLabel#customerGroupTitle {
-    font-size: 15px;
+    font-size: 17px;
     font-weight: 600;
     color: @{text.primary};
 }
 
 #pageRoot[pageKey="customers"] QLabel#customerFieldLabel {
-    font-size: 12px;
+    font-size: 14px;
     color: @{text.secondary};
 }
 
 /* 小字说明（最近联系、没有联系人、只列了最近 N 场……） */
 #pageRoot[pageKey="customers"] QLabel#customerHint {
-    font-size: 12px;
+    font-size: 14px;
     color: @{text.hint};
 }
 
@@ -81,7 +81,7 @@
 }
 
 #pageRoot[pageKey="customers"] QLabel#contactTitle {
-    font-size: 13px;
+    font-size: 15px;
     font-weight: 600;
     color: @{text.secondary};
 }
@@ -93,7 +93,7 @@
     color: @{state.error};
     padding: 0px 6px;
     min-height: 0px;
-    font-size: 13px;
+    font-size: 15px;
 }
 
 #pageRoot[pageKey="customers"] QPushButton#contactDelete:hover {
@@ -106,7 +106,7 @@
 
 /* 电话查重那一句（这个号码已是「X」的联系人 Y） */
 #pageRoot[pageKey="customers"] QLabel#contactPhoneNote {
-    font-size: 12px;
+    font-size: 14px;
     color: @{state.warn};
 }
 
@@ -128,19 +128,19 @@
 }
 
 #pageRoot[pageKey="customers"] QLabel#historyTitle {
-    font-size: 14px;
+    font-size: 16px;
     font-weight: 600;
     color: @{text.primary};
 }
 
 #pageRoot[pageKey="customers"] QLabel#historyLine {
-    font-size: 13px;
+    font-size: 15px;
     color: @{text.secondary};
 }
 
 /* ── 上次这家：五段小标题 + 一条一行（正文、元信息、非原话免责） ── */
 #pageRoot[pageKey="customers"] QLabel#recapSectionTitle {
-    font-size: 14px;
+    font-size: 16px;
     font-weight: 600;
     color: @{text.primary};
 }
@@ -160,11 +160,11 @@
 }
 
 #pageRoot[pageKey="customers"] QLabel#recapText {
-    font-size: 13px;
+    font-size: 15px;
     color: @{text.primary};
 }
 
 #pageRoot[pageKey="customers"] QLabel#recapMeta {
-    font-size: 12px;
+    font-size: 14px;
     color: @{text.hint};
 }

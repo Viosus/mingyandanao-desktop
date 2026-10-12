@@ -28,7 +28,7 @@
 
 #pageRoot[pageKey="chat"] #sessionPanel QLabel[class="panelCaption"] {
     color: @{text.faint};
-    font-size: 11px;
+    font-size: 13px;
     letter-spacing: 1px;
     padding: 2px 4px;
 }
@@ -36,7 +36,7 @@
 #pageRoot[pageKey="chat"] #sessionPanel QListWidget {
     background: transparent;
     border: none;
-    font-size: 13px;
+    font-size: 15px;
     outline: none;
 }
 
@@ -70,7 +70,7 @@
 
 #userBlock QLabel[class="roleLabel"],
 #assistantBlock QLabel[class="roleLabel"] {
-    font-size: 11px;
+    font-size: 13px;
     font-weight: 600;
     letter-spacing: 1px;
     padding: 0;
@@ -102,7 +102,7 @@ QLabel[class="roleLabel"][role="assistant"] {
 
 QLabel[class="messageBody"] {
     color: @{text.primary};
-    font-size: 14px;
+    font-size: 16px;
     line-height: 170%;
 }
 
@@ -120,13 +120,13 @@ QLabel[class="messageBody"] {
 
 #toolStrip QLabel[class="toolTitle"] {
     color: @{text.hint};
-    font-size: 12px;
+    font-size: 14px;
     font-weight: 600;
 }
 
 #toolStrip QLabel[class="toolStatus"] {
     color: @{text.faint};
-    font-size: 11px;
+    font-size: 13px;
 }
 
 #toolStrip QLabel[class="toolStatus"][state="done"] {
@@ -137,9 +137,9 @@ QLabel[class="messageBody"] {
     background: transparent;
     border: none;
     color: @{accent.primary};
-    font-size: 11px;
+    font-size: 13px;
     padding: 1px 4px;
-    min-height: 16px;
+    min-height: 18px;
 }
 
 #toolStrip QPushButton[class="toolToggle"]:hover {
@@ -149,12 +149,12 @@ QLabel[class="messageBody"] {
 
 #toolStrip QLabel[class="toolCaption"] {
     color: @{text.faint};
-    font-size: 11px;
+    font-size: 13px;
 }
 
 #toolStrip QLabel[class="toolBody"] {
     color: @{text.hint};
-    font-size: 12px;
+    font-size: 14px;
     font-family: "Consolas", "Microsoft YaHei", monospace;
     line-height: 150%;
 }
@@ -170,24 +170,24 @@ QLabel[class="messageBody"] {
 
 #confirmCard QLabel[class="confirmTitle"] {
     color: @{accent.primary};
-    font-size: 13px;
+    font-size: 15px;
     font-weight: 700;
 }
 
 #confirmCard QLabel[class="confirmDesc"] {
     color: @{text.secondary};
-    font-size: 13px;
+    font-size: 15px;
     line-height: 160%;
 }
 
 #confirmCard QLabel[class="confirmCaption"] {
     color: @{text.hint};
-    font-size: 11px;
+    font-size: 13px;
 }
 
 #confirmCard QLabel[class="confirmArgs"] {
     color: @{text.secondary};
-    font-size: 12px;
+    font-size: 14px;
     font-family: "Consolas", "Microsoft YaHei", monospace;
     background-color: @{bg.app|lighten:4};
     border: 1px solid @{accent.primary|darken:60};
@@ -198,14 +198,14 @@ QLabel[class="messageBody"] {
 
 #confirmCard QLabel[class="confirmState"] {
     color: @{text.hint};
-    font-size: 12px;
+    font-size: 14px;
 }
 
 /* ── 流内轻提示 ── */
 
 #noticeLine {
     color: @{text.hint};
-    font-size: 12px;
+    font-size: 14px;
     padding: 2px 0;
 }
 
@@ -225,7 +225,7 @@ QLabel[class="messageBody"] {
 
 #emptyHint QLabel[class="emptyTitle"] {
     color: @{text.primary};
-    font-size: 22px;
+    font-size: 24px;
     font-weight: normal;
     padding-bottom: 6px;
 }
@@ -253,19 +253,19 @@ QPushButton#suggestChip:pressed {
     background: transparent;
     border: none;
     color: @{text.primary};
-    font-size: 14px;
+    font-size: 16px;
     padding: 8px 10px 2px 10px;
     line-height: 160%;
 }
 
 #pageRoot[pageKey="chat"] #chatHint {
     color: @{text.faint};
-    font-size: 11px;
+    font-size: 13px;
 }
 
 #pageRoot[pageKey="chat"] #busyHint {
     color: @{accent.primary};
-    font-size: 12px;
+    font-size: 14px;
 }
 
 /* ── 拖进来的文件卡片 ──
@@ -281,18 +281,18 @@ QPushButton#suggestChip:pressed {
 
 #fileDropCard #fileDropName {
     color: @{text.primary};
-    font-size: 14px;
+    font-size: 16px;
     font-weight: 600;
 }
 
 #fileDropCard #fileDropInfo {
     color: @{text.secondary};
-    font-size: 12px;
+    font-size: 14px;
 }
 
 #fileDropCard #fileDropPath {
     color: @{text.faint};
-    font-size: 11px;
+    font-size: 13px;
 }
 
 /* ── 会话里的可填写表单（用户反馈第 4 条）──
@@ -307,20 +307,20 @@ QPushButton#suggestChip:pressed {
 
 #formCard #formTitle {
     color: @{text.primary};
-    font-size: 15px;
+    font-size: 17px;
     font-weight: 600;
 }
 
 #formCard #formGroupName {
     color: @{accent.primary};
-    font-size: 12px;
+    font-size: 14px;
     font-weight: 600;
     padding-top: 6px;
 }
 
 #formCard #formFieldLabel {
     color: @{text.secondary};
-    font-size: 12px;
+    font-size: 14px;
 }
 
 #formCard #formFieldLabel[required="true"] {
@@ -330,7 +330,7 @@ QPushButton#suggestChip:pressed {
 
 #formCard #formFieldHint {
     color: @{text.faint};
-    font-size: 11px;
+    font-size: 13px;
 }
 
 /* 带不出来的字段：提示用橙色，提醒人这里要手填 */
@@ -340,7 +340,7 @@ QPushButton#suggestChip:pressed {
 
 #formCard #formDraftLine {
     color: @{text.hint};
-    font-size: 12px;
+    font-size: 14px;
 }
 
 /* 提交自检没过时的说明——必填缺了要显眼 */
@@ -349,7 +349,7 @@ QPushButton#suggestChip:pressed {
     border-left: 3px solid @{state.warn};
     border-radius: 6px;
     color: @{text.secondary};
-    font-size: 12px;
+    font-size: 14px;
     padding: 8px 10px;
 }
 
@@ -370,13 +370,13 @@ QPushButton#suggestChip:pressed {
 
 #formCard #readoutPanel #readoutCaption {
     color: @{accent.primary};
-    font-size: 12px;
+    font-size: 14px;
     font-weight: 600;
 }
 
 #formCard #readoutPanel #readoutFile {
     color: @{text.primary};
-    font-size: 12px;
+    font-size: 14px;
     font-weight: 600;
     padding-top: 4px;
 }
@@ -389,12 +389,12 @@ QPushButton#suggestChip:pressed {
 /* 为什么没读（扫描件/图纸/认不出的格式）——这是用户最想知道的那句话 */
 #formCard #readoutPanel #readoutReason {
     color: @{state.warn};
-    font-size: 11px;
+    font-size: 13px;
 }
 
 #formCard #readoutPanel #readoutRow {
     color: @{text.secondary};
-    font-size: 11px;
+    font-size: 13px;
 }
 
 /* 「未读出」的行：不藏起来，标出来 */
@@ -414,11 +414,11 @@ QPushButton#suggestChip:pressed {
 
 #chatSidePanel #sidePanelCaption {
     color: @{accent.primary};
-    font-size: 12px;
+    font-size: 14px;
     font-weight: 600;
 }
 
 #chatSidePanel #sidePanelNote {
     color: @{text.secondary};
-    font-size: 12px;
+    font-size: 14px;
 }

@@ -6,13 +6,13 @@
     border-left: 3px solid @{accent.primary};
     border-radius: 8px;
     color: @{text.secondary};
-    font-size: 13px;
+    font-size: 15px;
     padding: 10px 12px;
 }
 
 #pageRoot[pageKey="pricing"] #quoteSummary {
     color: @{text.secondary};
-    font-size: 13px;
+    font-size: 15px;
 }
 
 /* 有行算不出价时，合计那句用橙色——它说的是「合计暂不给出」 */

@@ -323,3 +323,37 @@ def test_retired_aliases_and_dead_tokens_are_gone() -> None:
 def test_theme_proxy_rejects_unknown_attr() -> None:
     with pytest.raises(AttributeError):
         _ = theme.T.no_such_color
+
+
+# ---------------------------------------------------------------- 基准字号 16px（2026-10-12 第 1 条）
+
+def test_base_font_is_16px_at_scale_one() -> None:
+    """2026-10-12 人性化改动第 1 条（用户「把所有大小的字体都调大几号，照顾老花眼」）：基准 14 → 16。
+    抬的是像素不是 `font_scale`（老机器 ui.yaml 里早写着 1.0，改模板对它们无效）。QSS 全局那一条与
+    `_apply_font` 给原生弹窗兜底的字号必须是同一个数。"""
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from ui.styles import loader
+
+    base = (STYLES / "base.qss").read_text(encoding="utf-8")
+    block = re.search(r"\nQWidget\s*\{(.*?)\n\}", base, re.DOTALL)
+    assert block is not None, "base.qss 里该有全局的 QWidget 规则"
+    m = re.search(r"font-size:\s*(\d+)px", block.group(1))      # 块里的 @{token} 也带花括号，先切出块再找
+    assert m is not None and int(m.group(1)) == 16, "base.qss 全局 QWidget 的字号该是 16px"
+    _ = QApplication.instance() or QApplication([])
+    seen: dict = {}
+
+    class _App:
+        def setFont(self, font) -> None:  # noqa: N802
+            seen["px"] = font.pixelSize()
+
+    before = theme.font_scale()
+    theme.set_font_scale(1.0)
+    try:
+        loader._apply_font(_App())
+        assert seen["px"] == theme.px(16) == 16
+    finally:
+        theme.set_font_scale(before)

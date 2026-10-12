@@ -244,7 +244,7 @@ class _Wordmark(_Reveal, QWidget):
 
     def _font(self) -> QFont:
         font = QFont(self.font())
-        font.setPixelSize(max(9, T.px(16)))
+        font.setPixelSize(max(9, T.px(18)))
         font.setWeight(QFont.Weight.DemiBold)
         return font
 
@@ -291,7 +291,7 @@ class _SectionCaption(_Reveal, QWidget):
 
     def _font(self) -> QFont:
         font = QFont(self.font())
-        font.setPixelSize(max(9, T.px(12)))
+        font.setPixelSize(max(9, T.px(14)))
         return font
 
     def refresh_metrics(self) -> None:
@@ -372,7 +372,7 @@ class SidebarSearch(_Reveal, QPushButton):
                              "搜索")
             # 两个小键帽，右锚到最终宽（动画途中被长大的边裁着，不滑）
             font = QFont(painter.font())
-            font.setPixelSize(max(9, T.px(11)))
+            font.setPixelSize(max(9, T.px(13)))
             painter.setFont(font)
             right = e - T.px(10)
             for cap in ("K", "Ctrl"):
@@ -573,7 +573,7 @@ class AccountButton(_Reveal, QPushButton):
                 painter.drawEllipse(avatar)
                 painter.setPen(token_color("accent.primary"))
                 font = QFont(painter.font())
-                font.setPixelSize(max(10, T.px(15)))
+                font.setPixelSize(max(10, T.px(17)))
                 font.setBold(True)
                 painter.setFont(font)
                 painter.drawText(avatar, int(Qt.AlignmentFlag.AlignCenter), self._name[:1])
@@ -590,7 +590,7 @@ class AccountButton(_Reveal, QPushButton):
             tx = avatar.right() + T.px(10) - _slide(reveal)
             tw = full_inner() - (avatar.right() + T.px(10)) - T.px(6)
             font = QFont(self.font())
-            font.setPixelSize(max(10, T.px(13)))
+            font.setPixelSize(max(10, T.px(15)))
             painter.setFont(font)
             painter.setPen(token_color("text.primary"))
             fm = painter.fontMetrics()
@@ -601,7 +601,7 @@ class AccountButton(_Reveal, QPushButton):
                              fm.elidedText(self._name, Qt.TextElideMode.ElideRight, int(tw)))
             if self._detail:
                 small = QFont(font)
-                small.setPixelSize(max(9, T.px(11)))
+                small.setPixelSize(max(9, T.px(13)))
                 painter.setFont(small)
                 painter.setPen(token_color("text.faint"))
                 sfm = painter.fontMetrics()

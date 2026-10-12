@@ -9,7 +9,7 @@
     border: none;
     padding: 0px 2px;
     min-height: 0px;
-    font-size: 18px;
+    font-size: 20px;
     font-weight: 700;
     color: @{text.primary};
 }
@@ -24,14 +24,14 @@
 
 /* 面包屑的末端：这一单的项目名（缺了写「项目名：未提供」，不拿合同号顶上） */
 #pageRoot[pageKey="orders"] QLabel#crumbTitle {
-    font-size: 18px;
+    font-size: 20px;
     font-weight: 700;
     color: @{text.primary};
 }
 
 /* 列表头「订单文件夹」：得到笔记列表那一行的写法，比页标题小一档 */
 #pageRoot[pageKey="orders"] QLabel#listTitle {
-    font-size: 14px;
+    font-size: 16px;
     font-weight: 600;
     color: @{text.primary};
 }
@@ -42,5 +42,5 @@
     color: @{text.secondary};
     border-radius: 8px;
     padding: 0px 7px;
-    font-size: 12px;
+    font-size: 14px;
 }

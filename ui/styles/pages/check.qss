@@ -31,20 +31,20 @@
 
 #checkDropTitle {
     color: @{text.primary};
-    font-size: 13px;
+    font-size: 15px;
     font-weight: 600;
 }
 
 #checkDropState {
     color: @{accent.primary};
-    font-size: 12px;
+    font-size: 14px;
 }
 
 #checkDropList {
     background: transparent;
     border: none;
     color: @{text.secondary};
-    font-size: 12px;
+    font-size: 14px;
 }
 
 #checkDropList::item {
@@ -66,16 +66,16 @@
 
 #checkDropRowNote {
     color: @{text.faint};
-    font-size: 12px;
+    font-size: 14px;
 }
 
 /* 整理页「要转的文件」框底下那个「临时信息」小文本框（2026-10-05，只有整理页开）：
    名字用弱一档的字，框本身照全应用输入框的样子（base.qss），字小一号、不另配颜色。 */
 #checkDropNotesName {
     color: @{text.secondary};
-    font-size: 12px;
+    font-size: 14px;
 }
 
 QPlainTextEdit#checkDropNotes {
-    font-size: 12px;
+    font-size: 14px;
 }

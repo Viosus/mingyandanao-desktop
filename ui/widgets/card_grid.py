@@ -497,12 +497,12 @@ class CardDelegate(QStyledItemDelegate):
         key = (self._view.font().key(), _theme.font_scale())
         if key != self._font_key:
             self._font_set = {
-                "title": self._font(15, bold=True),
-                "title_missing": self._font(15),
-                "line": self._font(13),
-                "foot": self._font(12),
-                "badge": self._font(10, bold=True),
-                "header": self._font(12),
+                "title": self._font(17, bold=True),
+                "title_missing": self._font(17),
+                "line": self._font(15),
+                "foot": self._font(14),
+                "badge": self._font(12, bold=True),
+                "header": self._font(14),
             }
             self._metric_set = {name: QFontMetrics(f) for name, f in self._font_set.items()}
             self._font_key = key
@@ -1385,7 +1385,7 @@ class CardGridView(QListView):
         painter = QPainter(self.viewport())
         try:
             font = QFont(self.font())
-            font.setPixelSize(max(8, T.px(13)))
+            font.setPixelSize(max(8, T.px(15)))
             painter.setFont(font)
             painter.setPen(_color("text.hint"))
             box = self.viewport().rect().adjusted(T.px(24), T.px(24), -T.px(24), -T.px(24))

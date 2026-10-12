@@ -166,7 +166,7 @@ def _apply_font(app: QApplication) -> None:
     cfg_family = _ui_font_family()
     font = QFont(cfg_family or family)
     font.setStyleHint(QFont.StyleHint.SansSerif)
-    font.setPixelSize(theme.px(14))
+    font.setPixelSize(theme.px(16))
     app.setFont(font)
 
 

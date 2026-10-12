@@ -291,7 +291,7 @@ class _TabButton(QAbstractButton):
 
     def _text_font(self) -> QFont:
         font = QFont(self.font())
-        font.setPixelSize(max(10, int(T.px(13))))
+        font.setPixelSize(max(10, int(T.px(15))))
         return font
 
     def _mark_width(self) -> int:

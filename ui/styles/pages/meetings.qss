@@ -11,7 +11,7 @@
     color: @{text.hint};
     border-radius: 4px;
     padding: 0px 6px;
-    font-size: 12px;
+    font-size: 14px;
 }
 
 #pageRoot[pageKey="meetings"] QLineEdit#visitSearch {
@@ -19,7 +19,7 @@
     border: 1px solid @{border.search};
     border-radius: 6px;
     padding: 4px 8px;
-    min-height: 22px;
+    min-height: 26px;
 }
 
 #pageRoot[pageKey="meetings"] QLineEdit#visitSearch:focus {
@@ -28,12 +28,12 @@
 
 #pageRoot[pageKey="meetings"] QLabel#visitFilterNote {
     color: @{text.secondary};
-    font-size: 12px;
+    font-size: 14px;
 }
 
 #pageRoot[pageKey="meetings"] QLabel#visitSearchHint {
     color: @{text.hint};
-    font-size: 12px;
+    font-size: 14px;
 }
 
 /* 「关联客户」「本场信息」「回到现场那场」这类：一行字的链接样子，不是实心按钮。
@@ -44,7 +44,7 @@
     border: none;
     color: @{accent.primary};
     padding: 0px 4px;
-    font-size: 13px;
+    font-size: 15px;
     min-height: 0px;
 }
 
@@ -68,7 +68,7 @@
 /* ── 列表：月份头 ── */
 #pageRoot[pageKey="meetings"] QLabel#visitMonth {
     color: @{text.hint};
-    font-size: 12px;
+    font-size: 14px;
     padding-top: 6px;
 }
 
@@ -90,13 +90,13 @@
 
 #pageRoot[pageKey="meetings"] QLabel#visitCardTitle {
     color: @{text.primary};
-    font-size: 15px;
+    font-size: 17px;
     font-weight: 700;
 }
 
 #pageRoot[pageKey="meetings"] QLabel#visitCardSub {
     color: @{text.faint};
-    font-size: 12px;
+    font-size: 14px;
 }
 
 /* 灰色播放条 */
@@ -107,7 +107,7 @@
 
 #pageRoot[pageKey="meetings"] QLabel#visitPlayText {
     color: @{text.secondary};
-    font-size: 12px;
+    font-size: 14px;
 }
 
 #pageRoot[pageKey="meetings"] QPushButton#visitBarLink {
@@ -116,7 +116,7 @@
     color: @{text.secondary};
     text-decoration: underline;
     padding: 0px 3px;
-    font-size: 12px;
+    font-size: 14px;
     min-height: 0px;
 }
 
@@ -131,17 +131,17 @@
 
 #pageRoot[pageKey="meetings"] QLabel#visitMeta {
     color: @{text.secondary};
-    font-size: 13px;
+    font-size: 15px;
 }
 
 #pageRoot[pageKey="meetings"] QLabel#visitWorkingNote {
     color: @{accent.primary};
-    font-size: 12px;
+    font-size: 14px;
 }
 
 #pageRoot[pageKey="meetings"] QLabel#visitFailNote {
     color: @{state.error};
-    font-size: 12px;
+    font-size: 14px;
 }
 
 /* 小标签：目的 / 性质 / 导入录音 / 笔记（浅灰底）；本场主题标签（淡强调色底） */
@@ -150,7 +150,7 @@
     color: @{text.secondary};
     border-radius: 4px;
     padding: 1px 6px;
-    font-size: 12px;
+    font-size: 14px;
 }
 
 #pageRoot[pageKey="meetings"] QLabel#visitTopicTag {
@@ -158,48 +158,48 @@
     color: @{accent.primary};
     border-radius: 4px;
     padding: 1px 6px;
-    font-size: 12px;
+    font-size: 14px;
 }
 
 #pageRoot[pageKey="meetings"] QLabel#visitWhen {
     color: @{text.faint};
-    font-size: 12px;
+    font-size: 14px;
 }
 
 #pageRoot[pageKey="meetings"] QLabel#visitOpenLink {
     color: @{accent.primary};
-    font-size: 12px;
+    font-size: 14px;
     padding-left: 6px;
 }
 
 /* ── 详情 ── */
 #pageRoot[pageKey="meetings"] QLabel#visitDetailTitle {
     color: @{text.primary};
-    font-size: 20px;
+    font-size: 22px;
     font-weight: 700;
 }
 
 #pageRoot[pageKey="meetings"] QLabel#visitDetailSub,
 #pageRoot[pageKey="meetings"] QLabel#visitDetailNote {
     color: @{text.hint};
-    font-size: 12px;
+    font-size: 14px;
 }
 
 #pageRoot[pageKey="meetings"] QLabel#visitDetailSummary {
     color: @{text.secondary};
-    font-size: 13px;
+    font-size: 15px;
 }
 
 #pageRoot[pageKey="meetings"] QLabel#visitWarnText,
 #pageRoot[pageKey="meetings"] QLabel#visitWarnTitle {
     color: @{state.warn};
-    font-size: 13px;
+    font-size: 15px;
 }
 
 #pageRoot[pageKey="meetings"] QLabel#visitWarnTitle,
 #pageRoot[pageKey="meetings"] QLabel#visitErrorTitle {
     font-weight: 600;
-    font-size: 14px;
+    font-size: 16px;
 }
 
 #pageRoot[pageKey="meetings"] QLabel#visitErrorTitle,
@@ -232,7 +232,7 @@
 #pageRoot[pageKey="meetings"] QLabel#visitBarText,
 #pageRoot[pageKey="meetings"] QLabel#visitCardBarTitle {
     color: @{text.primary};
-    font-size: 13px;
+    font-size: 15px;
 }
 
 #pageRoot[pageKey="meetings"] QLabel#visitCardBarTitle {
@@ -241,36 +241,36 @@
 
 #pageRoot[pageKey="meetings"] QLabel#visitSectionTitle {
     color: @{text.primary};
-    font-size: 15px;
+    font-size: 17px;
     font-weight: 700;
 }
 
 #pageRoot[pageKey="meetings"] QLabel#visitSectionNote,
 #pageRoot[pageKey="meetings"] QLabel#visitMuted {
     color: @{text.hint};
-    font-size: 12px;
+    font-size: 14px;
 }
 
 #pageRoot[pageKey="meetings"] QLabel#visitSubTitle,
 #pageRoot[pageKey="meetings"] QLabel#visitTopicTitle {
     color: @{text.primary};
-    font-size: 14px;
+    font-size: 16px;
     font-weight: 600;
 }
 
 #pageRoot[pageKey="meetings"] QLabel#visitBody {
     color: @{text.primary};
-    font-size: 14px;
+    font-size: 16px;
 }
 
 #pageRoot[pageKey="meetings"] QLabel#visitClock {
     color: @{text.faint};
-    font-size: 12px;
+    font-size: 14px;
 }
 
 #pageRoot[pageKey="meetings"] QLabel#visitTodoTitle {
     color: @{text.primary};
-    font-size: 14px;
+    font-size: 16px;
 }
 
 #pageRoot[pageKey="meetings"] QLabel#visitTodoTitle[done="true"] {
@@ -286,12 +286,12 @@
 
 #pageRoot[pageKey="meetings"] QLabel#visitKvLabel {
     color: @{text.hint};
-    font-size: 13px;
+    font-size: 15px;
 }
 
 #pageRoot[pageKey="meetings"] QLabel#visitKvValue {
     color: @{text.primary};
-    font-size: 13px;
+    font-size: 15px;
 }
 
 #pageRoot[pageKey="meetings"] QLabel#visitKvValue[missing="true"] {
@@ -306,7 +306,7 @@
 
 #pageRoot[pageKey="meetings"] QLabel#visitAttachName {
     color: @{text.primary};
-    font-size: 14px;
+    font-size: 16px;
     font-weight: 600;
 }
 
@@ -328,13 +328,13 @@
 
 #pageRoot[pageKey="meetings"] QLabel#archiveCardTitle {
     color: @{text.primary};
-    font-size: 15px;
+    font-size: 17px;
     font-weight: 700;
 }
 
 #pageRoot[pageKey="meetings"] QLabel#archiveCardSub {
     color: @{text.faint};
-    font-size: 12px;
+    font-size: 14px;
 }
 
 /* 总结正文：只读的纯文字框 */
@@ -344,7 +344,7 @@
     border-radius: 8px;
     color: @{text.primary};
     padding: 8px;
-    font-size: 14px;
+    font-size: 16px;
 }
 
 /* ── 「本场信息」小窗（顶层窗，不在 #pageRoot 里） ── */
@@ -354,18 +354,18 @@ QDialog#brainVisitInfo {
 
 QDialog#brainVisitInfo QLabel#visitInfoTitle {
     color: @{text.primary};
-    font-size: 16px;
+    font-size: 18px;
     font-weight: 700;
 }
 
 QDialog#brainVisitInfo QLabel#visitInfoLabel {
     color: @{text.hint};
-    font-size: 13px;
+    font-size: 15px;
 }
 
 QDialog#brainVisitInfo QLabel#visitInfoValue {
     color: @{text.primary};
-    font-size: 14px;
+    font-size: 16px;
 }
 
 QDialog#brainVisitInfo QLabel#visitInfoValue[muted="true"] {
@@ -377,7 +377,7 @@ QDialog#brainVisitInfo QPushButton#visitInfoAction {
     border: none;
     color: @{accent.primary};
     padding: 0px 4px;
-    font-size: 13px;
+    font-size: 15px;
     min-height: 0px;
 }
 

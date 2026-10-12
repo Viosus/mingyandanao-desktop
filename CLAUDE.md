@@ -4251,6 +4251,19 @@
   不让箭头本身呼吸（每帧重切遮罩）；不走 QSS 高亮属性；锚找哪个控件只有 `_target_widget` 一份查法；Win11 上这扇窗的圆角失去 DWM
   抗锯齿，接受。测试 `test_coach_mark_offscreen`（遮罩按像素、本体不是 QSS 铺的、环）、`test_tour_controller_offscreen`（环的生灭）、
   `test_window_corners::test_shaped_mask…`；`CONTRAST_PAIRS` 加 `accent.primary / bg.card`。
+- **字号整体 +2px（2026-10-12，人性化改动第 1 条；用户 2026-10-11：「把所有大小的字体都调大几号，照顾老花眼」；拍板 +2px）**。
+  **抬的是基准像素，不是缺省 `font_scale`**：老机器 ui.yaml 里早写着 `font_scale: 1.0`，改模板对它们无效；全部布局测试在 1.0 上跑真样式表，
+  抬像素之后 600 下限、640 半屏、分屏规则都在出厂配置上被重新验过；`_scale_px` 有意不放大 padding，抬像素可以逐条只调会裁字的高度。
+  对照表 11→13、12→14、13→15、14→16、15→17、16→18、18→20、20→22、22→24，`ui/styles/**/*.qss` 全部 135 处按它换（`base.qss` 全局
+  `QWidget` 14 → 16）；`loader._apply_font` 的兜底 `theme.px(14)` → `theme.px(16)`；`ui.example.yaml` 注释「1.0 = 基准 16px」（值仍 1.0、
+  不升 `UI_CONFIG_VERSION`）。**会裁字的高度一起抬**：输入框与五种按钮 `min-height 28 → 32`、切换键 24/26 → 28/30、`#segmentedTabs` 26 → 30、
+  `#contentBack` 26 → 30、底栏 30 → 32、`#navItem` 40 → 48、chat 的 `toolToggle` 16 → 18、客户页搜索框 24 → 28、会话记录搜索框 22 → 26。
+  自绘文字同步：`card_grid` 六种字体 15/15/13/12/10/12 → 17/17/15/14/12/14（空状态那句 13 → 15）、侧栏词标 16 → 18 / 分组标题 12 → 14 /
+  键帽 11 → 13 / 头像首字 15 → 17 / 账号名 13 → 15 / 小字 11 → 13、页签标题 13 → 15；整理框「临时信息」小文本框的高度原先写死
+  `18 × 行数 + 16`，改按 `fontMetrics().lineSpacing()` 算。**没改的**：`font_scale` 四档、`_scale_px` 的射程、`_WORK_MIN_W` 600 /
+  `PANE_MIN_W`、Excel 页单元格字体（那是表格数据）。实跑下来一条布局用例都没红（dict 页 ≤ 600、下拉 < 200、640 半屏、分屏五档、待办栏、
+  气泡宽上限）。护栏 `test_theme_tokens::test_base_font_is_16px_at_scale_one`（base.qss 全局 16px 且 `_apply_font` == `theme.px(16)`）。
+  Win7 包照旧要重打（QSS 打进 datas）。
 
 ## 卡顿与瘦身（2026-10-04 起，erpf-39）
 

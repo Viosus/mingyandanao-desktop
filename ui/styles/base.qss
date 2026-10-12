@@ -13,7 +13,7 @@ QMainWindow {
 QWidget {
     color: @{text.primary};
     font-family: "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
-    font-size: 14px;
+    font-size: 16px;
 }
 
 /* 常态就留着 2px 透明描边：拖放高亮只换颜色不换粗细，页面内容才不会跳一下
@@ -33,8 +33,8 @@ QWidget {
    现在：常态灰底 + text.secondary；只有真报警（alarm="true"）才红底白字。 ── */
 #footerBar {
     background-color: @{bg.chrome};
-    min-height: 30px;
-    max-height: 30px;
+    min-height: 32px;
+    max-height: 32px;
     border: none;
 }
 
@@ -59,19 +59,19 @@ QWidget {
 #footerBar #alarmText,
 #footerBar #footerStats {
     color: @{text.secondary};
-    font-size: 12px;
+    font-size: 14px;
 }
 
 #footerBar #footerClock {
     color: @{text.hint};
-    font-size: 12px;
+    font-size: 14px;
     padding-left: 12px;
 }
 
 /* 上传进度那句短字（环形进度旁边，2026-09-27）：与统计那句同色同字号 */
 #footerBar #footerRingText {
     color: @{text.secondary};
-    font-size: 12px;
+    font-size: 14px;
     padding-right: 12px;
 }
 
@@ -137,7 +137,7 @@ QHeaderView::section {
     border: none;
     border-bottom: 1px solid @{border.main};
     border-right: 1px solid @{border.subtle};
-    font-size: 13px;
+    font-size: 15px;
 }
 
 /* ── 输入框 ── */
@@ -147,7 +147,7 @@ QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateTimeEdit, QTextEdit, QPlain
     border: 1px solid @{border.ctrl};
     border-radius: 6px;
     padding: 4px 10px;
-    min-height: 28px;
+    min-height: 32px;
 }
 
 QComboBox::drop-down,
@@ -185,11 +185,11 @@ QDateTimeEdit:focus { border: 1px solid @{accent.primary}; }
 
 QLabel[class="fieldLabel"] {
     color: @{text.secondary};
-    font-size: 13px;
+    font-size: 15px;
 }
 
 QLabel[class="formSectionTitle"] {
-    font-size: 14px;
+    font-size: 16px;
     font-weight: 600;
     color: @{text.primary};
 }
@@ -197,21 +197,21 @@ QLabel[class="formSectionTitle"] {
 /* 页标题用正文色不用强调色：强调色只给可点的、选中的、当前的东西，
    静态标题也上橙就满屏都是橙，什么都不突出了。 */
 QLabel[class="pageTitle"] {
-    font-size: 18px;
+    font-size: 20px;
     font-weight: 700;
     color: @{text.primary};
 }
 
 QLabel[class="infoText"] {
     color: @{text.hint};
-    font-size: 13px;
+    font-size: 15px;
 }
 
 /* 数据超过了配置的上限（2026-10-09：格式页「转换规则」小窗里规则段的字数超过 knowledge.yaml 的 rules.warn_chars）。
  * 只换颜色，字还是那一句数据（铁律 12）。 */
 QLabel[class="warnText"] {
     color: @{state.warn};
-    font-size: 13px;
+    font-size: 15px;
 }
 
 /* 圆角 6px（2026-09-15 用户「按键要圆角」，原 2px 几乎看不出来）。
@@ -225,7 +225,7 @@ QPushButton[btnRole="primary"] {
     border-radius: 6px;
     padding: 4px 20px;
     font-weight: 600;
-    min-height: 28px;
+    min-height: 32px;
 }
 
 QPushButton[btnRole="primary"]:hover { background-color: @{accent.primary|lighten:12}; }
@@ -236,7 +236,7 @@ QPushButton[btnRole="ghost"] {
     border: 1px solid @{border.ctrl};
     border-radius: 6px;
     padding: 4px 16px;
-    min-height: 28px;
+    min-height: 32px;
 }
 
 QPushButton[btnRole="ghost"]:hover {
@@ -250,7 +250,7 @@ QPushButton[btnRole="muted"] {
     border: 1px solid @{border.ctrl};
     border-radius: 6px;
     padding: 4px 16px;
-    min-height: 28px;
+    min-height: 32px;
 }
 
 QPushButton[btnRole="muted"]:hover {
@@ -264,7 +264,7 @@ QPushButton[btnRole="outline"] {
     border: 1px solid @{accent.primary};
     border-radius: 6px;
     padding: 4px 16px;
-    min-height: 28px;
+    min-height: 32px;
 }
 
 QPushButton[btnRole="outline"]:hover { background-color: @{bg.hover}; }
@@ -276,8 +276,8 @@ QPushButton[btnRole="toggle"] {
     border: 1px solid @{border.ctrl};
     padding: 3px 18px;
     min-width: 60px;
-    min-height: 24px;
-    max-height: 26px;
+    min-height: 28px;
+    max-height: 30px;
 }
 
 /* 选中那一段：淡强调色底 + 强调色字（2026-09-24 改）。原先是正文色压在压暗的强调色上，
@@ -296,7 +296,7 @@ QPushButton[btnRole="settingsNav"] {
     color: @{text.secondary};
     text-align: left;
     padding: 9px 10px;
-    font-size: 13px;
+    font-size: 15px;
 }
 
 /* 选中项：左侧 2px 强调色竖线 + 强调色字。不再手抄 rgba——那四行是「改了 token 也不跟着变」的老坑。
@@ -310,7 +310,7 @@ QPushButton[btnRole="fail"] {
     border: none;
     border-radius: 6px;
     padding: 4px 16px;
-    min-height: 28px;
+    min-height: 32px;
 }
 
 QPushButton[btnRole="fail"]:hover { background-color: @{state.errorBg|lighten:10}; }
@@ -410,7 +410,7 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
 
 #hintBar #hintBarText {
     color: @{text.secondary};
-    font-size: 13px;
+    font-size: 15px;
 }
 
 /* ── 眼睛助手、四颗圆钮、圆钮点开的小窗口（2026-09-25 P7：浮到桌面上）──
@@ -450,13 +450,13 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
 
 #eyeDock #eyeDockTitle {
     color: @{text.primary};
-    font-size: 14px;
+    font-size: 16px;
     font-weight: 600;
 }
 
 #eyeDock #eyeDockNote {
     color: @{text.secondary};
-    font-size: 12px;
+    font-size: 14px;
 }
 
 #eyeDock #eyeDockBody,
@@ -471,12 +471,12 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
  * 里面一只画出来的小眼睛 + 一句文案 + 「N / M」+ 两颗键（键走 btnRole 那几条）。 */
 #coachMark #tourText {
     color: @{text.primary};
-    font-size: 14px;
+    font-size: 16px;
 }
 
 #coachMark #tourStep {
     color: @{text.faint};
-    font-size: 12px;
+    font-size: 14px;
 }
 
 /* ── 页内二级导航栏（设置页 / 定价页；见 ui/widgets/nav_rail.py） ──
@@ -505,8 +505,8 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
     border: 1px solid transparent;
     border-radius: 6px;
     padding: 4px 14px;
-    min-height: 26px;
-    font-size: 13px;
+    min-height: 30px;
+    font-size: 15px;
 }
 
 #segmentedTabs QPushButton:hover {
@@ -533,7 +533,7 @@ QDialog#confirmDialog {
 
 QLabel#confirmBody {
     color: @{text.primary};
-    font-size: 14px;
+    font-size: 16px;
 }
 /* ── 得到式外壳（2026-09-24 明言大脑电脑版改版，见 activity/main_window.py 文件头） ──
    窗口底与侧栏是外壳灰，工作区与右半边 AI 栏是白色圆角面板，两块之间隔一条 8px 的缝（得到2）。 */
@@ -589,8 +589,8 @@ QPushButton#navItem {
     border-radius: 8px;
     text-align: left;
     padding: 0px 12px;
-    min-height: 40px;
-    font-size: 14px;
+    min-height: 48px;
+    font-size: 16px;
 }
 
 QPushButton#navItem:hover {
@@ -607,7 +607,7 @@ QLabel#navBadge {
     color: @{text.hint};
     border-radius: 8px;
     padding: 0px 6px;
-    font-size: 11px;
+    font-size: 13px;
 }
 
 QLabel#navBadge[tone="blocked"] {
@@ -631,7 +631,7 @@ QPushButton#contentBack {
     border: none;
     border-radius: 6px;
     padding: 2px 10px;
-    min-height: 26px;
+    min-height: 30px;
 }
 
 QPushButton#contentBack:hover {
@@ -661,7 +661,7 @@ QPushButton#contentBack:disabled {
 
 QLabel#aiHeadTitle {
     color: @{text.primary};
-    font-size: 15px;
+    font-size: 17px;
     font-weight: 600;
 }
 
@@ -671,7 +671,7 @@ QLabel#aiHeadTitle {
 /* 空对话：一句问候 + 几颗可点的示例问题（得到2「Hi, 来和小步聊聊」） */
 QLabel#greeting {
     color: @{text.primary};
-    font-size: 22px;
+    font-size: 24px;
 }
 
 QPushButton#suggestChip {
@@ -680,7 +680,7 @@ QPushButton#suggestChip {
     border: 1px solid @{border.subtle};
     border-radius: 6px;
     padding: 6px 12px;
-    font-size: 13px;
+    font-size: 15px;
     text-align: left;
 }
 
@@ -704,17 +704,17 @@ QPushButton#suggestChip:hover {
 QPlainTextEdit#promptInput {
     background-color: transparent;
     border: none;
-    font-size: 14px;
+    font-size: 16px;
 }
 
 QLabel#homeSectionTitle {
     color: @{text.hint};
-    font-size: 13px;
+    font-size: 15px;
 }
 
 QLabel#homeNote {
     color: @{text.secondary};
-    font-size: 13px;
+    font-size: 15px;
 }
 
 #attachmentChip {
@@ -735,7 +735,7 @@ QLineEdit#switcherInput {
     background-color: transparent;
     border: none;
     border-bottom: 1px solid @{border.subtle};
-    font-size: 16px;
+    font-size: 18px;
     padding: 6px 2px;
 }
 
@@ -756,7 +756,7 @@ QListWidget#switcherList::item:selected {
 
 QLabel#switcherNote {
     color: @{state.error};
-    font-size: 12px;
+    font-size: 14px;
 }
 
 /* 挑单小窗（首页「导出合同」没有当前单时） */
