@@ -1,4 +1,11 @@
-"""界面上只留一支强调色（2026-09-15 立的纪律）；这支颜色 2026-09-24 起是得到大脑的紫。
+"""界面上只留一支强调色（2026-09-15 立的纪律）；这支颜色 2026-10-12 起是拂晓蓝（Ant Design 蓝）。
+
+**2026-10-12 换色**：用户「现在的配色方案太素，去专业的配色网站找一套配色来」，拍板拂晓蓝 + Slate 灰
+（口径与色阶在 theme.py 文件头）。「只留一支」不变：色相带从得到紫的 240–250 度换成 205–222 度
+（浅色 blue-7 #0958D9 约 217 度、图标 blue-6 #1677FF 约 215 度、深色 blueDark-8 #65A9F3 约 211 度）。
+**小眼睛从此跟主色，「眼睛是唯一例外」那一族护栏（`_ORIGINAL_EYE_BLUE` / `_is_that_blue` /
+「老蓝不许回到眼睛之外」）删了**——它守的是「眼睛之外不许有这支蓝」，现在整个应用就是这支蓝。
+`eye.*` 仍恰好五键、值钉在下面第 5 节。
 
 **2026-09-24 改名重写**（原 test_orange_only.py）：用户要明言大脑电脑版「完全照抄得到大脑」，
 被问到配色时拍板「连强调色也照抄得到」——橙退休，换成得到紫。**「只留一支」这条纪律不变**，
@@ -10,10 +17,10 @@
 截图 + 像素普查取证：接单页一屏上绿页标题、绿主按钮、绿页签下划线、绿阶段线，
 配橙输入框、琥珀「发送」、褐橙底栏——四维度色与两支品牌绿一个都没退。
 
-**2026-09-25 写明一个例外**：用户拍板「把小眼睛换回本来的蓝配色，现在的橙色配色弃用了」——
+**2026-09-25 曾写明一个例外**：用户拍板「把小眼睛换回本来的蓝配色，现在的橙色配色弃用了」——
 只有小眼睛本身和它自己的泡回到 2026-08-28 建它时的蓝（``eye.*`` 一族，见 theme.py）。
-例外按名单放行（文件末尾第 5 节），并且锁住它不外溢：那支蓝只许出现在眼睛那一族里、
-QSS 里只许用在眼睛自己的规则上、Python 里只许眼睛那几个模块取它。其余的纪律一条没松。
+例外按名单放行（文件末尾第 5 节）并锁住不外溢。**2026-10-12 起例外取消**（见上），只留
+「eye.* 恰好五键、QSS 里只用在眼睛自己的规则上、Python 里只许眼睛那几个模块取它」这几条结构护栏。
 
 这里锁四件事：
 1. QSS 里不许再引用绿族 token，也不许再手抄绿的 rgba；
@@ -118,19 +125,23 @@ def _hls(hex_color: str):
     return h * 360, lum, s
 
 
-def test_the_accent_is_dedao_lavender() -> None:
-    """2026-09-24 用户拍板「连强调色也照抄得到」：强调色与图标色都是得到那支紫（色相 240–250°），
-    深浅两套都是；任何一支 accent.* / state.info 都不许再是橙（色相 15–45° 且饱和）。"""
+def test_the_accent_is_dawn_blue() -> None:
+    """2026-10-12 用户拍板拂晓蓝：强调色与图标色都是 Ant Design 那支蓝（色相 205–222°），
+    深浅两套都是；任何一支 accent.* / state.info 都不许再是橙（色相 15–45° 且饱和）。
+    2026-09-24 到 10-12 之间这里锁的是得到紫（240–250°）。"""
     for mode in ("dark", "light"):
         t = theme.tokens(mode)
         for key in ("accent.primary", "accent.icon"):
             hue, _lum, sat = _hls(t[key])
-            assert 240 <= hue <= 250 and sat > 0.5, f"{mode} {key}={t[key]} 不是得到紫"
+            assert 205 <= hue <= 222 and sat > 0.5, f"{mode} {key}={t[key]} 不是拂晓蓝"
         for key in [k for k in t if k.startswith("accent.")] + ["state.info"]:
             hue, _lum, sat = _hls(t[key])
             assert not (15 <= hue <= 45 and sat > 0.5), f"{mode} {key}={t[key]} 还是橙"
-    # 图标用得到原色；浅色下按钮用同色相的加深版（原色压白字只有 3.56:1，见 theme.py 文件头）
-    assert theme.tokens("light")["accent.icon"].upper() == "#8277F5"
+        assert t["state.info"].lower() == t["accent.primary"].lower(), f"{mode}：state.info 就是主色"
+    # 浅色：按钮用 blue-7（原色 blue-6 压白字只有 4.1:1），图标用原色 blue-6；深色两处同一档
+    light = theme.tokens("light")
+    assert light["accent.primary"].lower() == "#0958d9" and light["accent.icon"].lower() == "#1677ff"
+    assert theme.tokens("dark")["accent.primary"].lower() == "#65a9f3"
 
 
 def test_warn_is_not_the_accent() -> None:
@@ -271,52 +282,40 @@ def test_db_status_line_is_not_truncated_into_half_a_sentence(monkeypatch) -> No
     win.close()
 
 
-# ---------------------------------------------------------------- 5. 写明的唯一例外：小眼睛的蓝
+# ---------------------------------------------------------------- 5. 小眼睛那一族（2026-10-12 起跟主色）
 
-#: 2026-09-25 用户拍板「把小眼睛换回本来的蓝配色，现在的橙色配色弃用了」。这一族是
-#: 「只留一支强调色」**唯一**写明的例外——按名单放行；名单外冒出一个新的 eye.* 键也要红，
+#: 2026-09-25 用户拍板「把小眼睛换回本来的蓝配色」时这一族是「只留一支强调色」唯一写明的例外；
+#: 2026-10-12 换成拂晓蓝之后眼睛跟主色、例外取消。键的名单照旧钉死：名单外冒出一个新的 eye.* 键也要红，
 #: 加一个就得有人来这儿过一眼，免得「眼睛那一族」悄悄长成第二套强调色。
-_EYE_EXCEPTION = ("eye.body", "eye.soft", "eye.sclera", "eye.pupil", "eye.speaking")
-#: 2026-08-28 建眼睛时的 brand.blue（那个键 2026-09-15 退休，值现在由 eye.body 承接）
-_ORIGINAL_EYE_BLUE = {"dark": "#1f6feb", "light": "#1257c4"}
+_EYE_FAMILY = ("eye.body", "eye.soft", "eye.sclera", "eye.pupil", "eye.speaking")
+#: 2026-10-12 定下来的底盘色：浅色 = 主色 blue-7；深色退一档 blueDark-7（主色那一档 #65A9F3 上眼白只有 2.09:1、
+#: 白字 2.46:1，test_theme_tokens 的配对当场红，口径见 theme.py 文件头）
+_EYE_BODY = {"dark": "#3c89e8", "light": "#0958d9"}
 #: 眼睛那一族只许这些 Python 文件取：主题表本身、ui/widgets/eye_*.py、activity/eye_*.py
 _EYE_MODULE_RE = re.compile(r"^(bll/widgets/theme\.py|ui/widgets/eye_\w+\.py|activity/eye_\w+\.py)$")
 _QSS_RULE_RE = re.compile(r"([^{}]+)\{([^{}]*)\}")
 
 
-def _is_that_blue(hex_color: str) -> bool:
-    """当年那支蓝那一路：饱和、不太深不太浅的蓝到青（色相 185-232 度）。
-    底色那几档冷深灰（饱和度不到 0.5）与近白的淡底（亮度过 0.85）不算。"""
-    hue, lum, sat = _hls(hex_color)
-    return 185 <= hue <= 232 and sat > 0.5 and 0.15 < lum < 0.85
-
-
-def test_the_eye_family_is_exactly_the_documented_exception() -> None:
+def test_the_eye_family_is_exactly_five_keys_and_follows_the_accent() -> None:
     for mode in ("dark", "light"):
         t = theme.tokens(mode)
         family = {k for k in t if k.startswith("eye.")}
-        assert family == set(_EYE_EXCEPTION), \
-            f"{mode}：眼睛那一族多了或少了键：{sorted(family ^ set(_EYE_EXCEPTION))}"
-        assert t["eye.body"].lower() == _ORIGINAL_EYE_BLUE[mode], \
-            f"{mode}：eye.body 该是建眼睛时那支蓝 {_ORIGINAL_EYE_BLUE[mode]}"
-        assert _is_that_blue(t["eye.body"]), mode
-        for key in _EYE_EXCEPTION:
+        assert family == set(_EYE_FAMILY), \
+            f"{mode}：眼睛那一族多了或少了键：{sorted(family ^ set(_EYE_FAMILY))}"
+        assert t["eye.body"].lower() == _EYE_BODY[mode], \
+            f"{mode}：eye.body 该是 {_EYE_BODY[mode]}（2026-10-12 拂晓蓝）"
+        hue, _lum, sat = _hls(t["eye.body"])
+        assert 205 <= hue <= 222 and sat > 0.5, f"{mode}：眼睛底盘与主色同一个色相带"
+        for key in _EYE_FAMILY:
             hue, _lum, sat = _hls(t[key])
             assert not (15 <= hue <= 45 and sat > 0.5), f"{mode} {key}={t[key]} 还是橙（橙已弃用）"
-        # 例外只给眼睛，不许顺手改掉全应用那支强调色
-        assert not _is_that_blue(t["accent.primary"]), f"{mode}：accent.primary 不许跟着变蓝"
-
-
-def test_the_old_blue_does_not_come_back_outside_the_eye() -> None:
-    """放行只放眼睛那一族：别的键一个都不许是那支蓝——否则就是第二支强调色回来了。"""
-    for mode in ("dark", "light"):
-        t = theme.tokens(mode)
-        bad = [f"{k}={v}" for k, v in t.items() if k not in _EYE_EXCEPTION and _is_that_blue(v)]
-        assert not bad, f"{mode}：眼睛之外又出现了那支蓝：{bad}"
+    assert theme.tokens("light")["eye.body"].lower() == theme.tokens("light")["accent.primary"].lower(), \
+        "浅色底盘就是主色"
 
 
 def test_qss_uses_the_eye_family_only_on_the_eye() -> None:
-    """QSS 里 @{eye.*} 只许写在选择器带 eye 的规则里，别处一律 accent.primary。
+    """QSS 里 @{eye.*} 只许写在选择器带 eye 的规则里，别处一律 accent.primary——眼睛跟主色之后这条仍成立：
+    别的控件要主色就写 accent.primary，不借眼睛的键（键的语义是「眼睛自己的」）。
     （2026-09-27 S6 之后 QSS 里已经没有 @{eye.*}——圆钮是画的、颜色 paint 时现取；这条留着当护栏。）"""
     bad = []
     for path, body in _qss_bodies():
@@ -334,7 +333,7 @@ def test_python_takes_the_eye_family_only_in_eye_modules() -> None:
                 continue
             rel = path.relative_to(ROOT).as_posix()
             text = path.read_text(encoding="utf-8-sig")
-            used = [k for k in _EYE_EXCEPTION if f'"{k}"' in text or f"'{k}'" in text]
+            used = [k for k in _EYE_FAMILY if f'"{k}"' in text or f"'{k}'" in text]
             if used and not _EYE_MODULE_RE.match(rel):
                 bad.append(f"{rel}: {used}")
     assert not bad, "眼睛之外的模块取了眼睛的蓝：\n" + "\n".join(bad)

@@ -21,11 +21,12 @@ def test_theme_tokens() -> None:
     sys.path.insert(0, str(ROOT))
     from bll.widgets.theme import tokens
 
-    # 深色那套的底色锁值不变；2026-09-24 起缺省是浅色，所以显式取深色那套。
+    # 两套的页面底锁值：2026-10-12 换成拂晓蓝 + Slate 之后是 Radix slate 的第一 / 第二档
+    # （深色 slate-2 #18191B、浅色 slate-1 #FCFCFD，见 theme.py 文件头）；2026-09-24 起缺省是浅色，所以显式取深色那套。
     # 退休绿 brand.green 原先也在这里锁值，2026-10-04 随 D15 从主题表里删了（不许再有：test_theme_tokens）
-    assert tokens("dark")["bg.app"] == "#05070c"
+    assert tokens("dark")["bg.app"] == "#18191B"
     assert "brand.green" not in tokens("dark")
-    assert tokens("light")["bg.app"].upper() == "#FFFFFF", "浅色正文区照得到是纯白"
+    assert tokens("light")["bg.app"].upper() == "#FCFCFD", "浅色页面底是 slate-1"
     # 2026-09-15 第二轮：四维度并成一支（用户报「还是有很多绿色的文字和按键」，见 theme.py 文件头）。
     # 四个维度键原先值都等于 accent.primary、只为 QSS 兼容留着；2026-10-04 第五波 QSS 改写完连键一起删了
     # （不许回来：test_retired_tokens_gone）。ACCENT / THEME_KEYS 两个导出同日更早删了（零调用）。

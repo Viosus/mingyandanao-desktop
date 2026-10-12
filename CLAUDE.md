@@ -4566,7 +4566,33 @@
 
 完整字段名册见 `CONVENTIONS.md`。
 
-## 视觉风格（2026-09-24 起：照抄得到大脑——浅色为缺省、强调色是得到紫；下面 09-15 的橙已被取代）
+## 视觉风格（2026-10-12 起：拂晓蓝 + Slate 灰、眼睛跟主色、页根铺网格底；09-24 的得到紫与 09-15 的橙都已被取代）
+
+**2026-10-12 用户拍板（配色与网格底，「人性化改动」计划第 7、10 条）**：用户「现在的配色方案太素，去专业的配色网站找一套配色来」，
+三个候选里选了**拂晓蓝**：强调色 = Ant Design v5 的 `blue` 色阶（`@ant-design/colors` 7.1.0 的 presets；深色用 `blueDark`），
+中性灰 = Radix Colors 3.0 的 `slate`（浅 / 深各 12 档，Radix 自己写明 slate 是配 blue 的那一支）。所以：
+- **两张表从色阶引用重建**：`bll/widgets/theme.py` 顶上四个常量 `_ANT_BLUE` / `_ANT_BLUE_DARK` / `_SLATE_LIGHT` / `_SLATE_DARK`
+  （带来源 URL、原样照抄不自己调），`LIGHT` / `DARK` 每一格注明是哪一档；62 个键名一个没改、QSS 与 `T.token` 调用点一处不动，
+  新加两键 `grid.line` / `grid.lineSoft`（64 键）。浅色主色 blue-7 `#0958D9`（白字压它 6.2:1；原色 blue-6 `#1677FF` 压白字只有 4.1，
+  只给画出来的图标 `accent.icon`——沿 09-24「按钮加深一档、图标用原色」的做法），深色主色 blueDark-8 `#65A9F3` 配深色反白字 `text.inverse`；
+  页面底 slate-1 `#FCFCFD` / slate-2 `#18191B`，外壳 slate-3 `#F0F0F3` / slate-1 `#111113`。不在色阶里的只有几格：浅 `text.secondary #3E4248`、
+  `table.rowAlt #F6F6F8`、深 `text.secondary #CED1D5`、`state.*` / `brand.alarmRed` / `text.onDanger` / `text.onBrand` 原值不动。
+- **「只留一支强调色」不变**：`tests/test_single_accent.py` 的色相带 240–250° → **205–222°**，「不许橙」「不许绿」「主 / outline 按钮
+  渲出来 == accent.primary」「底栏 chrome / alarmRed」照旧；`test_smoke` / `test_theme_tokens` 里深色 `bg.app` 锁值 `#05070c` → `#18191B`、
+  浅色 `#FFFFFF` → `#FCFCFD`；`test_doc_claims_match_code` 那段「16 个深色值没动 / `#10151f`」换成 10-12 的口径（文件头点名色阶与关键值，
+  「深色也各配了一份」「可选」两句照留）。
+- **小眼睛跟主色，「眼睛是唯一例外」作废**（用户选拂晓蓝时已知的代价）：浅色 `eye.body` = 主色 blue-7、`eye.soft` = blue-1、`eye.speaking` = blue-6。
+  **深色 `eye.body` 取 blueDark-7 `#3C89E8`，不取主色那一档**——计划表上写的 `#65A9F3` 上眼白只有 2.09:1、白字 2.46:1，`test_theme_tokens`
+  的配对当场红（**那份测试是闸门，不是计划里心算的数**）；退一档之后眼白 3.01:1 过线，按下去的泡的图标改用 `text.inverse`
+  （深色下深字 5.3:1，与主按钮「主色底 + text.inverse 字」同一个约定，`ui/widgets/eye_bubbles.py`），配对 `("text.onBrand","eye.body")`
+  换成 `("text.inverse","eye.body")`。`test_single_accent` 里 `_ORIGINAL_EYE_BLUE` / `_is_that_blue` /「老蓝不许回到眼睛之外」那一族删了
+  （它守的是「眼睛之外不许有这支蓝」，现在整个应用就是这支蓝）；`eye.*` 仍恰好五键，值钉在 `test_eye_paint`。
+  这是这一笔**唯一**离开计划档位的一格。
+- **新加三对对比度**（`CONTRAST_PAIRS`）：主色压 `bg.navActive`（侧栏选中项的字 10-12 起用主色，侧栏那一笔归另一家、合并后做）、
+  `text.hint` 压 `table.header`、主色压 `bg.card`。两套 73 对全过。
+- Win7 包照旧要重打（QSS / theme 打进 datas，见下面「Win7 包要重打」）。
+
+以下是 2026-09-24 的留档（颜色已被上面取代，机制、迁移与教训照旧有效）：
 
 **2026-09-24 用户拍板（明言大脑电脑版改版）**：界面「完全照抄得到大脑的设计」，被问到配色时选了
 **「连强调色也照抄得到」**——明知这推翻了 09-15 那条「橙色是新标准」。所以：

@@ -188,13 +188,18 @@ CONTRAST_PAIRS = [
     ("text.secondary", "bg.chip", 4.5, "标签与快捷 chip"),
     ("text.hint", "bg.badge", 4.0, "计数角标"),
     ("text.hint", "bg.chrome", 4.0, "底条与时钟"),
-    ("accent.icon", "accent.soft", 3.0, "画在淡紫圆底上的图标（图形 3:1 即可）"),
-    ("accent.primary", "accent.soft", 4.5, "选中的切换键：紫字压淡紫底"),
+    ("accent.icon", "accent.soft", 3.0, "画在淡色圆底上的图标（图形 3:1 即可）"),
+    ("accent.primary", "accent.soft", 4.5, "选中的切换键：主色字压淡色底"),
     ("accent.primary", "bg.sidebar", 3.0, "侧栏上的焦点框"),
     ("state.error", "bg.sidebar", 3.0, "侧栏上的卡住角标"),
-    ("text.primary", "accent.soft", 4.5, "淡紫底上的正文"),
-    # 2026-09-25 小眼睛换回本来的蓝（eye.* 一族只给眼睛本身和它自己的泡用，口径见 theme.py）
-    ("text.onBrand", "eye.body", 4.5, "按下去的泡：白字压眼睛蓝（text.inverse 深色下只有 4.4:1，别用它）"),
+    ("text.primary", "accent.soft", 4.5, "淡色底上的正文"),
+    # 2026-10-12 拂晓蓝 + Slate（计划第 7 条）新加的三对：侧栏选中项的字用主色、表头上的提示字、卡片上的主色图形
+    ("accent.primary", "bg.navActive", 4.5, "侧栏选中项：主色字压选中底"),
+    ("text.hint", "table.header", 4.0, "表头上的提示字"),
+    ("accent.primary", "bg.card", 3.0, "卡片上的主色图形 / 描边"),
+    # 小眼睛那一族（2026-09-25 换回蓝；2026-10-12 起跟主色，口径见 theme.py）。按下去的泡的图标 2026-10-12 起用
+    # text.inverse（深色主题的主色是亮蓝、配深字，同主按钮）——原先那条「白字压眼睛蓝」在深色 #3C89E8 上只有 3.5:1
+    ("text.inverse", "eye.body", 4.5, "按下去的泡：text.inverse 压眼睛底盘（同主按钮的字）"),
     ("text.primary", "eye.soft", 4.5, "泡悬停时淡蓝底上的字"),
     ("eye.body", "eye.soft", 3.0, "淡蓝底上的蓝描边 / 蓝图形"),
     ("eye.body", "bg.app", 3.0, "眼睛底盘压页面底"),
@@ -270,7 +275,7 @@ def test_theme_proxy_follows_the_active_mode() -> None:
     """``T.token`` 与 ``T.sider_width`` 随当前主题 / 字号走（2026-10-04 起 token 直接查当前那张表）。"""
     before = theme.current_mode()
     theme.set_mode("dark")
-    assert theme.T.token("bg.app") == "#05070c"
+    assert theme.T.token("bg.app") == "#18191B"          # slate-2 深色（2026-10-12 拂晓蓝 + Slate）
     assert theme.T.sider_width == 72
     # 切到浅色后同一个键给出浅色值
     theme.set_mode("light")
@@ -282,7 +287,7 @@ def test_theme_proxy_token_does_not_hand_out_the_table() -> None:
     """``tokens()`` 交出去的是副本（调用方改了也不脏主题表）；``T.token`` 只读一格。"""
     copy = theme.tokens("dark")
     copy["bg.app"] = "#123456"
-    assert theme.tokens("dark")["bg.app"] == "#05070c"
+    assert theme.tokens("dark")["bg.app"] == "#18191B"
     with pytest.raises(KeyError):
         theme.T.token("no.such")
 

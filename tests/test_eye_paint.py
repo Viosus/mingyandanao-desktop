@@ -1,7 +1,8 @@
 """小眼睛的画法（ui/widgets/eye_paint.py，2026-09-25）：颜色对、形状对、换主题跟着变、Win7 兜底不抛。
 
-用户拍板「把小眼睛换回本来的蓝配色，现在的橙色配色弃用了」——这里锁的是：
-1. eye.* 那一族深浅两套都在、值就是定下来的那几个，底盘是 2026-08-28 建眼睛时那支蓝；
+用户 2026-09-25 拍板「把小眼睛换回本来的蓝配色，现在的橙色配色弃用了」；2026-10-12 换成拂晓蓝 + Slate 之后
+眼睛跟主色（浅色底盘 = accent.primary blue-7，深色退一档 blueDark-7，口径见 theme.py 文件头）——这里锁的是：
+1. eye.* 那一族深浅两套都在、值就是定下来的那几个，浅色底盘就是主色；
 2. 瞳孔两套都比眼白深（P3 那版浅色主题下瞳孔成了白的）；
 3. 真画进 QImage 看像素：底盘蓝、眼白、瞳孔跟着看的方向走、贴边半胶囊平的一侧贴死边、
    状态外圈各是各的颜色；
@@ -33,12 +34,12 @@ from ui.widgets import eye_paint  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
-#: 2026-09-25 定下来的值（theme.py 里那一段）
+#: 2026-10-12 定下来的值（theme.py 里那一段：拂晓蓝，眼睛跟主色）
 _EXPECTED = {
-    "dark": {"eye.body": "#1f6feb", "eye.soft": "#10203d", "eye.sclera": "#e8edf4",
-             "eye.pupil": "#05070c", "eye.speaking": "#53b2cf"},
-    "light": {"eye.body": "#1257c4", "eye.soft": "#eaf2ff", "eye.sclera": "#ffffff",
-              "eye.pupil": "#0b1220", "eye.speaking": "#1c6f8a"},
+    "dark": {"eye.body": "#3c89e8", "eye.soft": "#112545", "eye.sclera": "#e8edf4",
+             "eye.pupil": "#05070c", "eye.speaking": "#8dc5f8"},
+    "light": {"eye.body": "#0958d9", "eye.soft": "#e6f4ff", "eye.sclera": "#ffffff",
+              "eye.pupil": "#0b1220", "eye.speaking": "#1677ff"},
 }
 
 
@@ -99,10 +100,13 @@ def test_eye_tokens_exist_with_the_decided_values(mode: str) -> None:
         assert t[key].lower() == value, f"{mode} {key}={t[key]}，定下来的是 {value}"
 
 
-def test_eye_body_is_the_original_blue() -> None:
-    """2026-08-28 建眼睛时底盘填的是 brand.blue：深色 #1f6feb、浅色 #1257c4。"""
-    assert theme.tokens("dark")["eye.body"].lower() == "#1f6feb"
-    assert theme.tokens("light")["eye.body"].lower() == "#1257c4"
+def test_eye_body_follows_the_accent() -> None:
+    """2026-10-12 起眼睛跟主色：浅色底盘就是 accent.primary（blue-7）；深色主色 blueDark-8 #65A9F3 上眼白只有
+    2.09:1、白字 2.46:1，底盘退一档到 blueDark-7 #3C89E8（test_theme_tokens 的配对是闸门，见 theme.py 文件头）。"""
+    light, dark = theme.tokens("light"), theme.tokens("dark")
+    assert light["eye.body"].lower() == light["accent.primary"].lower() == "#0958d9"
+    assert dark["eye.body"].lower() == "#3c89e8"
+    assert dark["eye.body"].lower() != dark["accent.primary"].lower(), "深色退了一档，别又改回主色那一档"
 
 
 @pytest.mark.parametrize("mode", ["dark", "light"])

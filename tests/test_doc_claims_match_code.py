@@ -47,42 +47,56 @@ def _module_doc(rel: str) -> str:
 # ---------------------------------------------------------------- ① theme.py 文件头
 
 
-#: 2026-09-15（e8d3713）那版 DARK 表里这几格的值——文件头说深色「没动」的就是它们。
-#: 当时还有一格 `bg.index`（索引栏那一档，#0d131d），2026-10-04 第五波随索引栏的键一起删了，不在这里比
-_DARK_UNCHANGED = {
-    "bg.app": "#05070c", "bg.panel": "#0e131d", "bg.card": "#111726", "bg.input": "#0a0f18",
-    "bg.hover": "#111726", "bg.rail": "#080b12", "bg.chat": "#0b1018",
-    "bg.work": "#05070c",
-    "border.main": "#232c3c", "border.ctrl": "#2a3344", "border.subtle": "#161d2a",
-    "text.primary": "#e8edf4", "text.secondary": "#aab4c5", "text.hint": "#8b94a6",
-    "text.faint": "#7b8598", "text.inverse": "#05070c",
+#: 2026-10-12 换成「拂晓蓝 + Slate」之后文件头点名的几格（计划第 7 条那张表）：主色、页面底、外壳、眼睛底盘。
+#: 原先这里比的是 2026-09-15 那版深色「没动」的 16 格与 09-24 换掉的外壳色（#333333 → #10151f），
+#: 那套口径 10-12 整体作废，留档在文件头「以下是 2026-09-24/25 的口径」那一节
+_PALETTE_CLAIMS = {
+    ("light", "accent.primary"): "#0958d9",     # blue-7
+    ("dark", "accent.primary"): "#65a9f3",      # blueDark-8
+    ("light", "accent.icon"): "#1677ff",        # blue-6 原色，只给图标
+    ("light", "bg.app"): "#fcfcfd",             # slate-1
+    ("dark", "bg.app"): "#18191b",              # slate-2
+    ("light", "bg.chrome"): "#f0f0f3",          # slate-3
+    ("dark", "bg.chrome"): "#111113",           # slate-1
+    ("light", "eye.body"): "#0958d9",           # = 主色
+    ("dark", "eye.body"): "#3c89e8",            # blueDark-7：主色那一档眼白压不过，退一档
 }
 
-#: 2026-09-24 改版时深色里**换了的外壳色**：键 → (原值, 现值)
-_DARK_SHELL_CHANGED = {"bg.chrome": ("#333333", "#10151f"), "bg.strip": ("#1a2231", "#10151f")}
+#: 深色外壳色的来历链（文件头要写全）：#333333 灰 → 2026-09-24 冷深 #10151f → 2026-10-12 slate-1 #111113
+_DARK_SHELL_HISTORY = ("#333333", "#1a2231", "#10151f", "#111113")
 
 
-def test_theme_header_does_not_say_dark_only_changed_the_accent() -> None:
+def test_theme_header_describes_the_dawn_blue_slate_palette() -> None:
+    """文件头第一节要点名色阶来源（Ant Design 的 blue / blueDark、Radix 的 slate）与几格关键值，
+    并且那几格在表里真是那个值；旧口径只许留档、不许当现状写。"""
     from bll.widgets import theme
 
     doc = theme.__doc__ or ""
-    assert "底色一格没动、只换强调色" not in doc, (
-        "theme.py 文件头还写着深色「底色一格没动、只换强调色」，而 DARK 表的 bg.chrome / bg.strip "
-        "2026-09-24 已换成 #10151f，还新增了侧栏那批 token")
     low = doc.lower()
-    for key, (old, new) in _DARK_SHELL_CHANGED.items():
-        assert theme.DARK[key].lower() == new, f"DARK[{key}] 现在是 {theme.DARK[key]}，文件头按 {new} 写的"
-        assert key in doc and old in low and new in low, f"文件头没照实写 {key} 由 {old} 改成 {new}"
+    assert "底色一格没动、只换强调色" not in doc
+    for name in ("Ant Design", "Radix", "slate", "拂晓蓝"):
+        assert name in doc, f"文件头没点名色阶来源 {name}"
+    for (mode, key), want in _PALETTE_CLAIMS.items():
+        got = theme.tokens(mode)[key].lower()
+        assert got == want, f"{mode} {key} 现在是 {got}，文件头 / 计划按 {want} 写的"
+    for value in ("#0958d9", "#1677ff", "#65a9f3", "#3c89e8"):
+        assert value in low, f"文件头没写出 {value}"
+    # 色阶是从顶上四个常量引用的，不是手抄：每张表里主色、页面底都得等于色阶里对应那一档
+    assert theme.LIGHT["accent.primary"] == theme._ANT_BLUE[6]          # noqa: SLF001
+    assert theme.DARK["accent.primary"] == theme._ANT_BLUE_DARK[7]      # noqa: SLF001
+    assert theme.LIGHT["bg.app"] == theme._SLATE_LIGHT[0]               # noqa: SLF001
+    assert theme.DARK["bg.app"] == theme._SLATE_DARK[1]                 # noqa: SLF001
 
 
-def test_theme_header_names_the_new_dark_tokens_and_what_stayed() -> None:
+def test_theme_header_keeps_the_dark_shell_history_and_the_extra_tokens() -> None:
     from bll.widgets import theme
 
     doc = theme.__doc__ or ""
-    # 说「没动」的那几格，DARK 表里真的没动
-    moved = {k: theme.DARK.get(k) for k, v in _DARK_UNCHANGED.items() if theme.DARK.get(k) != v}
-    assert not moved, f"文件头说深色这几格没动，DARK 表里却变了：{moved}"
-    # 新增的侧栏那批 token 深色也有一份，文件头要说出来
+    low = doc.lower()
+    for value in _DARK_SHELL_HISTORY:
+        assert value in low, f"文件头没把深色外壳色的来历写全（缺 {value}）"
+    assert theme.DARK["bg.chrome"].lower() == theme.DARK["bg.strip"].lower() == _DARK_SHELL_HISTORY[-1]
+    # 侧栏那批 token 深色也有一份，文件头要说出来
     for key in ("bg.sidebar", "bg.search", "bg.chip", "bg.badge", "bg.disabled",
                 "border.card", "shadow.base"):
         assert key in theme.DARK, f"DARK 表里没有 {key}"

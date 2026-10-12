@@ -222,13 +222,24 @@ def test_a_painted_icon_button_sinks_its_icon_by_exactly_one_pixel(mode: str) ->
     """底不动、图标往下挪一格：抓两张图比图标最上面那一行在哪。"""
     from ui.widgets.line_icons import IconButton
 
+    from PySide6.QtWidgets import QWidget
+
     theme.set_mode(mode)
+    # 按主题给按钮垫一层底再抓（真应用里它永远压在某一层底上）：单抓按钮时离屏位图的底是 Fusion 缺省的浅灰
+    # #efefef，深色主题按下去那块 bg.active 圆角底压在它上面的抗锯齿角会混出 #d2d6db——与 text.secondary
+    # （2026-10-12 起是 slate 灰 #CED1D5）差不到 24，第 0 行就被当成「图标」。那不是按钮的事，是抓图没有底。
+    host = QWidget()
+    host.setObjectName("pressProbeHost")
+    host.setStyleSheet("#pressProbeHost { background-color: %s; }" % theme.tokens()["bg.app"])
     btn = IconButton("stop", "停下")
+    btn.setParent(host)
+    btn.move(0, 0)
+    host.resize(btn.size())
     icon = QColor(theme.tokens()["text.secondary"])
     btn.setDown(False)
-    up = _top_icon_row(btn.grab(), icon)
+    up = _top_icon_row(host.grab(), icon)
     btn.setDown(True)
-    down = _top_icon_row(btn.grab(), icon)
+    down = _top_icon_row(host.grab(), icon)
     assert up is not None and down is not None, "没在位图里找到图标的颜色"
     assert down - up == 1, f"按下去图标该往下挪正好 1px，实际 {up} -> {down}"
     assert pf.press_offset(btn) == 1

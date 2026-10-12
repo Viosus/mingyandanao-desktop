@@ -11,8 +11,9 @@ key 一个没动：chat / format / check / workbench）。
 1. **圆钮只有图标，钮上不写字**。名字在读屏名（`accessibleName`）与悬停（`toolTip`）里，
    **两处都只是名字**（2026-09-28 铁律 12：原先悬停是「名：一句说明」，说明删了），用例也按读屏名找。
    直径 `T.px(CHIP_PX)`（40）；`bg.card` 底 + 1 像素 `eye.body` 圈 + 半径一半大的 `eye.body` 线条图标；
-   悬停底换 `eye.soft`；按下底换 `eye.body`、图标换 `text.onBrand`（白压蓝，`text.inverse` 在深色
-   主题下是深字），并按 `press_feedback.press_offset` 往下凹一格。**全部 QPainter 现画、颜色画时现取**
+   悬停底换 `eye.soft`；按下底换 `eye.body`、图标换 `text.inverse`（2026-10-12 起：深色主题的主色是
+   亮蓝、配深字，与主按钮「主色底 + text.inverse 字」同一个约定；浅色下 `text.inverse` 恒白，与原先
+   `text.onBrand` 一样），并按 `press_feedback.press_offset` 往下凹一格。**全部 QPainter 现画、颜色画时现取**
    ——没有 QSS（`base.qss` 里那几条胶囊规则同日删了），换主题不用重建。
 2. **不用布局，位置由 `eye_geometry.radial_layout` 算**：四颗圆心落在以眼睛圆心为圆心、张开 120 度
    的弧上，从左到右、缺省朝上；头上放不下翻到脚下；眼睛贴着屏幕左右边时扇面往里转 30 度；
@@ -42,8 +43,9 @@ key 一个没动：chat / format / check / workbench）。
    **真鼠标按下时第一个收到事件的是 QWidgetWindow（QWindow，不是 QWidget）**，那一趟必须放过
    （2026-09-23 复核实跑逮到：照着它判，按下那一刻圆钮就没了、松手时按钮已经不在，clicked 永远不发）。
 8. **鼠标走开一会儿自己收**（2026-09-25，D11）：点在别的程序上的那一下根本到不了我们的过滤器。
-9. **配色是眼睛那一族蓝**（2026-09-25 用户「把小眼睛换回本来的蓝配色」）：`eye.*` 是写明的唯一例外
-   （`tests/test_single_accent.py`）。图标只从 `line_icons` 取（`paint_icon`），一枚都不另画。
+9. **配色取 `eye.*` 一族**（2026-09-25 用户「把小眼睛换回本来的蓝配色」时它是「只留一支强调色」唯一写明的例外；
+   2026-10-12 换成拂晓蓝之后眼睛跟主色、例外取消，键名没变，`theme.py` 文件头）。图标只从 `line_icons` 取
+   （`paint_icon`），一枚都不另画。
 10. objectName 仍叫 `eyeBubbleKey`：`press_feedback.EXCLUDED` 按这个名字不给它接波纹（用户点名不要）。
 
 纯文字，无 emoji 无象形字符（铁律 5；图标是画出来的界面元素，不在此限——`arrow_marks` 那条判例）。
@@ -244,7 +246,7 @@ class _BubbleChip(QAbstractButton):
             # 按下去图标往下挪一格、底不动（2026-09-26「按键会往里凹」，口径在 press_feedback）
             p.translate(0, press_offset(self))
             paint_icon(p, box, self._icon_name,
-                       token_color("text.onBrand" if down else "eye.body"))
+                       token_color("text.inverse" if down else "eye.body"))
         finally:
             p.end()
 
