@@ -21,9 +21,17 @@ Qt 禁止非 GUI 线程碰控件，所以 AI 的跳转必须经由信号排队�
 from __future__ import annotations
 
 from PySide6.QtCore import Signal
+from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 from ui.styles.loader import mark_page_key
+from ui.widgets.grid_backdrop import grid_enabled, paint_grid
+
+#: `#pageRoot` 在 base.qss 里留着的那圈描边有多宽（常态透明、拖放时换强调色）。网格从它里面画起：
+#: QSS 的边是 Qt 在 paintEvent 之前随背景一起画的，`contentsRect()` 不会因为它往里缩（QSS 的 border 不挤
+#: 子控件、也不改 contentsMargins，2026-09-28 真无边框那一笔实测过），所以这里自己让开。
+#: 改 base.qss 那条 `border: 2px` 要一起改这里（`tests/test_grid_backdrop_offscreen.py` 两边比着钉住）。
+PAGE_BORDER_PX = 2
 
 
 class PageActivity(QWidget):
@@ -49,6 +57,10 @@ class PageActivity(QWidget):
 
     page_key: str = ""
     page_title: str = ""
+    #: 页根（`bg.work` 那一层）上要不要铺网格底（2026-10-12 第 10 条，`ui/widgets/grid_backdrop.py`）。
+    #: 缺省铺；明言AI 那一页置 False（大段文字的阅读面要干净）。配置 `ui.yaml` 的 `backdrop.grid` 关着时
+    #: 一页都不画。
+    backdrop_grid: bool = True
     #: 这一页的几件控件正被眼睛那扇小窗借着时，小窗把自己挂在这儿（2026-09-25，P7）。
     #: 页面本身还在主窗口里，只有几件被借过去——从小窗里点出来的对话框与菜单要挂在小窗名下，
     #: 不然主窗口最小化着时它们可能压根不露面、或者被小窗盖住。弹窗一律取 `dialog_parent()`。
@@ -77,6 +89,22 @@ class PageActivity(QWidget):
         except Exception:  # noqa: BLE001 - 上下文拿不到不该让页面崩
             return {}
         return dict(ctx or {})
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        """先让 Qt 照常画（QSS 的 `bg.work` 底与那圈 2 像素描边在 paintEvent 之前就画好了，这里的 super 对
+        QWidget 是空操作，留着给混进来的 mixin），再在描边里面铺网格底（`backdrop_grid` 且配置开着）。
+        颜色画的那一刻现取，换主题跟着变。"""
+        super().paintEvent(event)
+        if not self.backdrop_grid or not grid_enabled():
+            return
+        inner = self.rect().adjusted(PAGE_BORDER_PX, PAGE_BORDER_PX, -PAGE_BORDER_PX, -PAGE_BORDER_PX)
+        if inner.isEmpty():
+            return
+        painter = QPainter(self)
+        try:
+            paint_grid(painter, inner, dpr=self.devicePixelRatioF())
+        finally:
+            painter.end()
 
     def _build(self) -> None:
         """占位实现：只摆页标题。子类覆盖此方法搭真实界面。

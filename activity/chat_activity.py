@@ -178,6 +178,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
     _FORM_WHERE = "对话"
     page_key = "chat"
     page_title = "明言AI"
+    #: 这一页不铺网格底（2026-10-12 第 10 条）：大段文字的阅读面要干净，别的页照 PageActivity 的缺省画
+    backdrop_grid = False
     #: 测试时置 False：「文件」按钮的文件对话框只建不弹（同别的页的口径，模态会把离屏测试卡死）
     _exec_dialogs = True
     #: 面板头上的「收起」被点了（2026-09-24 改版）。壳层接去收右半边的 AI 栏；

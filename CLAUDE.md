@@ -4590,6 +4590,14 @@
   这是这一笔**唯一**离开计划档位的一格。
 - **新加三对对比度**（`CONTRAST_PAIRS`）：主色压 `bg.navActive`（侧栏选中项的字 10-12 起用主色，侧栏那一笔归另一家、合并后做）、
   `text.hint` 压 `table.header`、主色压 `bg.card`。两套 73 对全过。
+- **网格底（第 10 条，照 mihoyo.com）**：`ui/widgets/grid_backdrop.py` + `activity/_base.PageActivity.paintEvent`（类属性 `backdrop_grid`，
+  缺省 True；`ChatActivity` 置 False——大段文字的阅读面要干净）。页根 `bg.work` 那一层上铺 24px 一格的 1px 线，**线两端各 `T.px(4)` 用
+  `grid.line`、中段 `grid.lineSoft`**（mihoyo 的 tile 就是这么画的，交叉点像一个个小十字；浅 `#E6E8EE` / `#F2F3F7` 压 `#FCFCFD`，
+  深 `#24262A` / `#1D1E21` 压 `#18191B`，纯装饰、不进对比度配对）；贴图按色值缓存、锚在控件 (0, 0)、`drawTiledPixmap` 一次 blit；
+  **从 `#pageRoot` 那圈 2px 描边里面画起**（`_base.PAGE_BORDER_PX`，QSS 的 border 不改 `contentsRect`——09-28 真无边框那条实测；
+  用例把它与 base.qss 比着钉住）。卡片 / 面板 / 表格 / 输入框实底不透，格子只从留白透出来（`CardGridView` 的视区本来就不铺底）。
+  配置 `ui.yaml` 的 `backdrop: {grid: true, cell_px: 24}`（代码缺省 `GRID_BACKDROP_DEFAULT` 同值、夹 12–64、随字号缩放；读出来记 2 秒，
+  paintEvent 每帧不读 yaml），没有设置页开关。`tests/test_grid_backdrop_offscreen.py`。
 - Win7 包照旧要重打（QSS / theme 打进 datas，见下面「Win7 包要重打」）。
 
 以下是 2026-09-24 的留档（颜色已被上面取代，机制、迁移与教训照旧有效）：
