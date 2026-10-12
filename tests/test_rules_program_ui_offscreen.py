@@ -116,6 +116,7 @@ def test_the_format_window_lists_program_rules_apart_and_does_not_count_them(db_
     win = FormatRulesWindow("转 Excel · 加工承揽合同", scope, "")
     try:
         panel = win.panel
+        panel.owner_tabs.buttons["shared"].click()   # 打开时先摆「我自己」（2026-10-12）；这一条是公司共享的
         i = next(k for k, p in enumerate(panel.rows) if p.db_id == rid)
         assert panel.table.item(i, 0).text() == "程序执行（不发给模型）"
         assert i == len(panel.rows) - 1, "排在最后"

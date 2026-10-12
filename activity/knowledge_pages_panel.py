@@ -85,7 +85,7 @@
 `scope` 不给时（知识库那两个页签）每一处都跟原来一样。
 **2026-10-12 小窗收窄**（用户「转换规则的小窗口里面内容太多……确认选中、驳回选中、关掉选中、删除选中全在专门的ai规矩界面搞，
 这里不用……起码要一次能浏览六行规则和六行规则标题」），取代上面「有审核权限的人存一条就当场确认」那一条——小窗从此只改自己的规则：
-最上面「公司共享 / 我自己」（`owner_tabs`，换那个不露面的 `owner_filter`）与「新增一条」（只在「我自己」那一栏）；表格只摆
+最上面「公司共享 / 我自己」（`owner_tabs`，换那个不露面的 `owner_filter`；打开时先摆「我自己」，没登录时摆公司共享）与「新增一条」（只在「我自己」那一栏）；表格只摆
 `_SCOPE_COLUMNS` 三列；编辑区只有标题、正文、保存（`keys_box`、`editing`、历史版本、等审改法的对比、二选一都不摆）；
 `_scope_editable` 定读写——公司共享的只读、新加的一律归我自己（`store.own`，存了就生效）；检索、状态筛子、确认 / 驳回 / 关掉 / 删除
 （`acts_box`）、AI 体检、效果账、右键删除与关掉都不在小窗里；表格至少 `SCOPE_ROWS` 行、正文至少 `SCOPE_BODY_LINES` 行
@@ -415,8 +415,9 @@ class PagesPanel(QWidget):
         for zh, key in (("全部归属", ""), ("公司共享", "shared"), ("我自己", "mine")):
             self.owner_filter.addItem(zh, key)
         if self.scope is not None:
-            # 小窗（2026-10-12）：没有「全部归属」，缺省公司共享；由上面那一对「公司共享 / 我自己」带着换，这个下拉不露面
-            self.owner_filter.setCurrentIndex(1)
+            # 小窗（2026-10-12）：没有「全部归属」，由上面那一对「公司共享 / 我自己」带着换，这个下拉不露面。打开时先摆
+            # 「我自己」（同日用户「点开转换规则以后先显示我自己的规则」）；没登录（个人规则存不了）时摆公司共享
+            self.owner_filter.setCurrentIndex(2 if owner_name() else 1)
         self.owner_filter.currentIndexChanged.connect(lambda _i: self._on_owner_filter())
         self.owner_filter.setVisible(self.rules and self.scope is None)
         new = QPushButton("新增一条" if self.rules else "新增一页")
@@ -434,7 +435,7 @@ class PagesPanel(QWidget):
             from ui.widgets.segmented_tabs import SegmentedTabs
 
             self.owner_tabs = SegmentedTabs([("shared", "公司共享"), ("mine", "我自己")])
-            self.owner_tabs.set_current("shared")
+            self.owner_tabs.set_current(self._owner_tab())
             self.owner_tabs.picked.connect(self._on_owner_tab)
             bar.addWidget(self.owner_tabs)
         for w in (self.keyword, search, self.status, self.feature_filter, new, imp):

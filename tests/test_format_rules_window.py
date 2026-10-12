@@ -287,6 +287,7 @@ def test_the_window_for_detail_lists_no_forms_rules(db_file, as_user) -> None:
     for layout, drawing, want in (("detail", False, {"都适用的那条", "明细的那条"}),
                                   ("detail", True, {"都适用的那条", "明细的那条", "图纸的那条"})):
         win = _window(_ctx(layout, drawing), title="转 Excel · 订货明细")
+        _to_shared(win)                     # 打开时先摆「我自己」（2026-10-12），这几条是公司共享的
         try:
             titles = {line.page.title for line in win.panel.lines}
             carried = {line.page.title for line in win.panel.lines if line.carried}
@@ -545,6 +546,12 @@ def _to_mine(win) -> None:
     _app.processEvents()
 
 
+def _to_shared(win) -> None:
+    """点「公司共享」那一栏（打开时先摆的是「我自己」，2026-10-12 用户「点开转换规则以后先显示我自己的规则」）。"""
+    win.panel.owner_tabs.buttons["shared"].click()
+    _app.processEvents()
+
+
 def test_the_window_shows_only_the_switch_new_and_save(db_file, as_user) -> None:
     """2026-10-12 用户：「需要的功能只有以下：1. 切换公司共享和我自己的规则。2. 写新规则，如果是给自己。3. 确认选中、
     驳回选中、关掉选中、删除选中全在专门的ai规矩界面搞，这里不用。4. 在保存这一条右边不需要出现正在改。。。等等的提示」。
@@ -562,6 +569,11 @@ def test_the_window_shows_only_the_switch_new_and_save(db_file, as_user) -> None
         def shown_buttons() -> set:
             return {b.text() for b in win.findChildren(QPushButton) if b.isVisible() and b.text()}
 
+        # 打开时先摆「我自己」（2026-10-12 用户「点开转换规则以后先显示我自己的规则」）
+        assert panel.owner_tabs.current() == "mine" and panel.owner_filter.currentData() == "mine"
+        assert shown_buttons() == {"公司共享", "我自己", "新增一条", "保存这一条"}
+        assert not panel.editing.isVisible()
+        _to_shared(win)
         assert shown_buttons() == {"公司共享", "我自己"}
         for w in (panel.keyword, panel.status, panel.feature_filter, panel.owner_filter, panel.acts_box,
                   panel.confirm_btn, panel.reject_btn, panel.hide_btn, panel.delete_btn, panel.editing,
@@ -577,6 +589,20 @@ def test_the_window_shows_only_the_switch_new_and_save(db_file, as_user) -> None
         _to_mine(win)
         assert shown_buttons() == {"公司共享", "我自己", "新增一条", "保存这一条"}
         assert not panel.editing.isVisible()
+    finally:
+        win.deleteLater()
+
+
+def test_without_a_login_the_window_opens_on_company_rules(db_file, as_user) -> None:
+    """没登录（单机、或者凭证过期）：个人规则存不了，打开时摆公司共享，「我自己」那一栏里新增与保存都灰着。"""
+    as_user(_who(username=""))
+    win = _window(_ctx("contract"))
+    try:
+        panel = win.panel
+        assert panel.owner_tabs.current() == "shared" and panel.owner_filter.currentData() == "shared"
+        assert panel.rows, "公司共享的照样列出来"
+        _to_mine(win)
+        assert not panel.new_btn.isEnabled() and panel.save_btn.isHidden()
     finally:
         win.deleteLater()
 
@@ -660,6 +686,7 @@ def test_company_rules_are_read_only_in_the_window(db_file, as_user) -> None:
     try:
         win.show()
         _app.processEvents()
+        _to_shared(win)
         panel = win.panel
         assert panel.rows and all(not p.owner for p in panel.rows), "「公司共享」那一栏只列公司共享的"
         i = next(i for i, p in enumerate(panel.rows) if p.source == "shipped" and p.layout == "contract")
@@ -741,6 +768,8 @@ def test_offline_the_window_shows_the_local_snapshot_read_only(monkeypatch, as_u
     try:
         panel = win.panel
         assert panel.offline
+        assert panel.save_btn.isHidden(), "「我自己」那一栏连不上公司库时也改不了"
+        _to_shared(win)
         assert "快照里的合同规则" in [p.title for p in panel.rows]
         assert not panel.save_btn.isEnabled() and not panel.new_btn.isEnabled()
         assert not panel.confirm_btn.isEnabled() and not panel.delete_btn.isEnabled()
@@ -775,6 +804,7 @@ def test_the_list_agrees_with_the_count_when_a_personal_hide_covers_a_company_ru
         conn.close()
     win = _window(_ctx("contract"))
     try:
+        _to_shared(win)                     # 打开时先摆「我自己」；公司那一条在「公司共享」那一栏
         conn = db.connect()
         try:
             pages, _status = load_pages(conn, owner="sales")
