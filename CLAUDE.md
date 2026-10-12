@@ -4282,6 +4282,45 @@
   **没动的**：`IconButton` 的名字（`name_tip`）、`_WORK_MIN_W` / `PANE_MIN_W`、`BUTTON_WIDTH` 46、眼睛的环半径算法（`ring_radius` 按
   `CHIP_PX` / `GAP_PX` 自己算，52 的圆钮不用改扇面）。Win7 包照旧要重打。
 
+- **六件体验修改：返回圆钮、订单状态能改、业务员下拉与日期点选、侧栏「待办」与到点提醒、知识库进门就读、规则冲突对照窗
+  （2026-10-12 用户一次报的五条 + 中途加的一条）**。用户原话：「1. 返回键需要做的大而显眼，且远离左侧边栏。2. 订单文件夹中的状态一栏现在
+  没法调，需要有个地方调。2. 筛选里面的业务员一栏做成下拉选中式，日期都变成日历选择格式。3. 待办事项里会对各个功能里面已经完成过的项目
+  进行重复提醒，其实完全没必要，甚至完全没必要提醒任何功能里面的待办事项。而是在侧边栏里面专门有一个地方可以管理待办事项，让应用可以在不同的
+  时间显示这些事项。4. AI规矩界面里默认显示全部的规则，现在虽然是默认显示『全部归属』，但是是一片空白，只有跳到公司共享再调回来才会显示。」
+  中途加：「需要有一个办法搞清楚AI规则之间的冲突具体在哪里，可以有一个小窗口，左边放原文，右边放和其起冲突的规则，让用户可以对照着改。」
+  拍板（AskUserQuestion）：返回键 = **工作区右下角浮着的大圆钮**；待办 = **可设提醒时间，到点出现在首页 + 侧栏角标 + 屏幕右下角弹小提醒**；
+  **会后待办留着**（只拿掉「单子卡在哪一步」）；冲突对照窗保存 = **有审核权限就存即生效**。代码地图见 docs/claude 17（返回圆钮、日期点选、
+  侧栏紧凑档）、01-接单（状态、检索栏）、22（待办）、25 四之二（对照窗）。**别退回去的**：
+  ① **返回圆钮**（`ui/widgets/back_fab.BackFab`）：画出来的实心主色圆、点中判圆、悬停与读屏名就是「返回」、objectName 仍是 `contentBack`；
+  **没得回就藏起来**（判据还是 `_sync_chrome_state` 那一条）；父件是正文 `contentBody`，`_place_back_fab` 摆在眼前那一格右下角
+  （`back_fab_region`：工作区 / 明言AI 占满时的对话那一格），往上让 `PageActivity.back_fab_lift()`（对话页让开输入框与发送键），
+  `GeometryWatch` 跟着开合 AI 栏（`setSizes` 不发 `splitterMoved`）。标题栏里不再有返回键。**顺带补的老洞**：页签排加签后标题栏那一截
+  原先靠返回键换图标顺带重排，挪走之后 `_sync_tabs` 要显式 `header.updateGeometry()`。
+  ② **订单状态只有一个口子** `order_ops.set_status`（只收 `card_text.STATUS_ZH` 那五个、码或中文名都认、批量、本来就是的不写、每单记
+  change_log，动作沿用老客户端认得的 `update_order_field`）；界面两处：订单右键子菜单「改状态」（选中几单改几单）、订单概况「状态」下拉；
+  AI `update_order_field` 改 status 也走它。
+  ③ **日期点选** `ui/widgets/date_field.DateField`：只读 QLineEdit + 月历小窗，`text()/setText()/clear()` 照旧（只读挡人敲、不挡程序写，
+  拿坏格式测错误路径的用例照样走得通）；**业务员下拉** = 库里任务单上出现过的业务员（照等级那样现取，选着的不在名单里也留着）。
+  **任务单号 / 业务员 / 等级 / 项目名称从此真的筛订单文件夹**（`customer_overview._orders`，原先只筛文件与任务单计数），项目名称另认订单
+  自己那一格——行为变化。
+  ④ **待办两源**：「单子卡在哪一步」删了（`stage_todos.py`、`KIND_STAGE`、`TodoFeed.set_stage_states`；阶段状态按全库算，做完了还挂着、勾不掉），
+  侧栏阶段角标不动、会后待办照旧。手写待办加 `remind_at` / `notified`（`todos.json` version 2，老文件照读），判据只在 `bll/todos/model.py`
+  （`is_due` 等）。首页那一条只摆到点了、没做完的（`TodoFeed.home_items`）；侧栏第一组「首页」下面新页「待办」（key `todos`，
+  `activity/todos_activity.py`：记一条 + 提醒日期时刻、四组树、改 / 清掉提醒时间 / 删 / 清掉做完的）；侧栏「待办」挂到点未完成数
+  （tone `due`，`Sidebar.set_states` 只重置挂阶段的那几项）。到点提醒 `activity/todo_reminder.ReminderScheduler`：**只在 main.py 真正启动
+  那条路上起**（`start_todo_reminders`），测试与自检 `AUTO = False`；到点记「弹过」再弹 `ui/widgets/todo_toast.ReminderToast`（无边框、置顶、
+  不抢焦点、避开眼睛），「稍后再提醒」读 ui.yaml `todos.snooze_minutes`（缺省 10，代码同缺省）。加了一项之后侧栏要约 780px，窗口矮时
+  导航项矮一档（`Sidebar._sync_compact`：48 → 40；改动前 9 项其实也已溢出 20px）。新手引导「客户」「会话记录」两步并成一步（认门那一圈最多 11 步）。
+  ⑤ **知识库进门就读**：`DictActivity` 原先没有 `refresh()`（基类是空的）、切页签只刷用户记忆——AI 规矩、公司知识、归一词典都要人动一下筛选
+  才读。现在 `_refresh_tab` 一处读：进门读眼前这一格、点页头切段读换到的那一格、`apply_params` 每一支都读到；带参数进门只走 `apply_params`。
+  ⑥ **规则冲突对照窗**：体检另回 `a_text` / `b_text`（模型逐字摘打架的那一句，`audit.verified_quote` 去空白后逐字在正文里才留，缓存指纹带
+  `AUDIT_VERSION` 老结果重查一次）；`activity/rule_conflict_window.RuleConflictWindow`（非模态，左这一条右冲突的那一条、摘句两边标亮、
+  几条就换着看、护栏 / 程序执行的规则只读、底下照搬二选一与「不算冲突」）；保存走 `PagesPanel.save_rule_text` → 编辑区同一条
+  `_judge_plan` / `_store_page(target=)`，有「审核确认」`_confirm_after_save(force=True)` 当场生效。入口：冲突框里「对照着改」。
+  测试：`test_back_button_offscreen`、`test_order_status`、`test_date_field_offscreen`、`test_todos_page_offscreen`、`test_todo_reminder_offscreen`、
+  `test_dict_first_entry_offscreen`、`test_rule_conflict_window_offscreen`、`test_rules_audit` 摘句两条。自检 `menus ok: 16`；Win7 三关
+  （137 导入名 / 261 枚举、点 47 处、模态 40 个）过。**没用真模型跑过摘句；提醒小窗、返回圆钮没在真显示器上看过**（离屏合成）。
+
 ## 卡顿与瘦身（2026-10-04 起，erpf-39）
 
 用户原话：「现在重点关注桌面端应用瘦身问题。现在可能有很多源代码的无效累积导致打包困难和 bug。以及现在的
