@@ -261,3 +261,57 @@ def test_every_ai_tool_has_a_chinese_name() -> None:
         title = next(w.text() for w in card.findChildren(QLabel)
                      if w.property("class") == "confirmTitle")
         assert n not in title, title
+
+
+def test_done_replaces_the_bubble_with_the_sanitized_final_and_urls_open(tmp_path) -> None:
+    """2026-10-12 联网查：答完之后气泡上就是净化后的 `final`（原先只在气泡空着时才换，流式答完屏上留的是
+    没净化的那份），回答里的来源网址做成能点开的链接；没网址的回答仍是纯文字；用户气泡永远是纯文字。"""
+    from PySide6.QtCore import Qt
+
+    from bll.ai.sanitize import sanitize_reply
+    from ui.widgets.chat_bubbles import MessageBlock
+
+    page, _svc = _make_page(tmp_path, "links.db")
+    raw = "**ASTM C1048** 是美国的热处理平板玻璃标准。来源：https://www.astm.org/c1048 。"
+    page._on_chunk(raw)                                                  # noqa: SLF001
+    page._flush_chunks()                                                 # noqa: SLF001
+    streaming = _bubbles(page)[-1]
+    assert "**" in streaming._body.text(), "流式中屏上是原样（分片阶段不净化）"   # noqa: SLF001
+    final = sanitize_reply(raw)
+    page._on_done(final)                                                 # noqa: SLF001
+    block = _bubbles(page)[-1]
+    assert block.role == "assistant" and block.text() == final
+    body = block._body                                                   # noqa: SLF001
+    assert body.openExternalLinks()
+    assert body.textFormat() == Qt.TextFormat.RichText
+    assert '<a href="https://www.astm.org/c1048">https://www.astm.org/c1048</a>' in body.text()
+    assert "**" not in body.text() and "▌" not in body.text()
+    assert body.textInteractionFlags() & Qt.TextInteractionFlag.LinksAccessibleByMouse
+    assert body.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByMouse
+
+    # 没网址的回答：纯文字摆，不让 Qt 按 AutoText 猜
+    page._current_block = None                                           # noqa: SLF001
+    page._on_done("库里一单都没有。")                                     # noqa: SLF001
+    plain = _bubbles(page)[-1]
+    assert plain._body.text() == "库里一单都没有。"                        # noqa: SLF001
+    assert plain._body.textFormat() == Qt.TextFormat.PlainText           # noqa: SLF001
+
+    # 用户气泡不做链接
+    user = MessageBlock("user", "看看 https://www.astm.org/c1048")
+    assert user._body.text() == "看看 https://www.astm.org/c1048"         # noqa: SLF001
+    assert "<a " not in user._body.text()                                 # noqa: SLF001
+
+
+def test_reopened_history_links_assistant_urls_too() -> None:
+    """重开会话摆回来的记录走同一个 `MessageBlock._render`，来源网址照样点得开；
+    `sanitize` 留下的「字（网址）」那个全角括号要还给正文，不进链接。"""
+    from activity.chat_activity import ChatActivity
+    from ui.widgets.flow_label import linkify_html
+
+    widgets = ChatActivity._turn_widgets({"role": "assistant",                 # noqa: SLF001
+                                          "content": "见 ASTM（https://www.astm.org/c1048）。",
+                                          "tool_calls_json": "[]"})
+    body = widgets[0]._body                                                   # noqa: SLF001
+    assert '<a href="https://www.astm.org/c1048">' in body.text() and body.openExternalLinks()
+    assert linkify_html("a <b> https://x.y/p?q=1&r=2) 完\n下一行") == (
+        'a &lt;b&gt; <a href="https://x.y/p?q=1&amp;r=2">https://x.y/p?q=1&amp;r=2</a>) 完<br>下一行')

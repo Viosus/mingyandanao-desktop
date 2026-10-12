@@ -38,11 +38,20 @@ QLabel 开了 wordWrap 之后，它的 `sizeHint()` / `minimumSizeHint()` 是按
 
 from __future__ import annotations
 
+import html
+import re
+
 from PySide6.QtCore import QEvent, QSize, Qt
 from PySide6.QtWidgets import QLabel, QSizePolicy, QWidget
 
 #: 同一段文字下按宽度记几份高度（见文件头「按宽度记几份」）
 _HFW_KEEP = 8
+
+#: 正文里的网址（2026-10-12 联网查：回答里的来源网址要点得开）。先按「http(s):// 到下一个空白」抓，
+#: 再把尾巴上黏着的标点还给正文——`sanitize` 把 `[字](网址)` 改成「字（网址）」，模型也常在网址后面直接接句号，
+#: 不还回去点开的就是 `…/c1048）` 这种打不开的地址。
+_URL_RE = re.compile(r"https?://\S+")
+_URL_TRAIL = "。，、；：！？）)]}>」』》\"'.,;:!?"
 
 #: 这几种变化之后记下的高度作废（字号、QSS、主题、内容边距都可能改排版）
 _RESET_EVENTS = (QEvent.Type.FontChange, QEvent.Type.StyleChange, QEvent.Type.PaletteChange,
@@ -115,3 +124,42 @@ class FlowLabel(QLabel):
     def setText(self, text: str) -> None:  # noqa: N802
         super().setText(text)
         self.updateGeometry()           # 流式追加时每次都要重报高度
+
+    def set_text_with_links(self, text: str) -> None:
+        """摆一段纯文字，其中的网址做成能点开的链接（2026-10-12 联网查）。
+
+        没有网址的照纯文字摆（`PlainText`，不让 Qt 按 AutoText 猜）；有网址才转成 HTML：正文逐字转义、
+        `\\n` 换 `<br>`、网址包成 `<a href>`，`RichText` + `setOpenExternalLinks(True)`，并补上
+        `LinksAccessibleByMouse`（没有这一位 openExternalLinks 不起作用）。`text()` 交回的是摆上去的那份
+        （有网址时是 HTML），原文由调用方（`MessageBlock.text()`）自己留着。
+        """
+        text = str(text or "")
+        self._hfw_memo = None           # 换了排版格式，记下的高度作废
+        if not _URL_RE.search(text):
+            self.setTextFormat(Qt.TextFormat.PlainText)
+            self.setText(text)
+            return
+        self.setTextFormat(Qt.TextFormat.RichText)
+        self.setOpenExternalLinks(True)
+        self.setTextInteractionFlags(self.textInteractionFlags()
+                                     | Qt.TextInteractionFlag.LinksAccessibleByMouse)
+        self.setText(linkify_html(text))
+
+
+def linkify_html(text: str) -> str:
+    """纯文字 → 带 `<a href>` 的 HTML（只此一处；`set_text_with_links` 用，测试也拿它单独验）。"""
+    parts: list[str] = []
+    last = 0
+    for m in _URL_RE.finditer(text):
+        url = m.group(0)
+        trail = ""
+        while url and url[-1] in _URL_TRAIL:
+            trail = url[-1] + trail
+            url = url[:-1]
+        parts.append(html.escape(text[last:m.start()], quote=False))
+        if url:
+            parts.append(f'<a href="{html.escape(url, quote=True)}">{html.escape(url, quote=False)}</a>')
+        parts.append(html.escape(trail, quote=False))
+        last = m.end()
+    parts.append(html.escape(text[last:], quote=False))
+    return "".join(parts).replace("\n", "<br>")

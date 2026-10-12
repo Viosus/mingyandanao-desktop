@@ -1901,8 +1901,10 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._flush_chunks()
         self._log_turn()
         block = self._ensure_block()
-        if not block.text():
-            block.set_text(final)
+        # 一律换成净化后的 `final`（2026-10-12）：原先只在气泡空着时才换，流式答完屏上留的是**没净化的**那份
+        # （存库的是净化的，重开会话才变），「（已停止）」那一行也从来没上过屏。换成 final 之后由
+        # `MessageBlock._render` 把回答里的网址做成能点开的链接（联网查的来源）。
+        block.set_text(final)
         block.set_streaming(False)
         self._scroll_to_bottom()
 

@@ -17,6 +17,10 @@ handler 签名有两种（按 ToolSpec.needs_ctx 区分）：
 2026-10-11 新增只读工具 `app_guide`（常驻）：交回 `bll/onboarding/tour.py` 读的那一份新手引导文案
 （与界面气泡同一份 `config/prompt_tour.md`），用户问「X 在哪 / 怎么用」时模型照原话转述——它不碰库，
 是 `prompt_chat.md` 第七条「不许编界面上没有的功能」唯一的例外来源。
+
+2026-10-12 新增只读工具 `web_search`（常驻，handler 在 `bll/ai/web_tools.py`）：资料库里没有的标准（ASTM / EN /
+ISO…）与网上才有的事由百炼联网搜一次。它是第一个 `needs_db=False` 的工具——`chat_service._exec_tool` 不为它开
+数据库连接，库连不上时照样能查（原先任何工具都先开库、连不上一律回「要读数据库」）。
 """
 
 from __future__ import annotations
@@ -34,6 +38,7 @@ from bll import clock
 from bll.ai import file_tools as _file_tools
 from bll.ai import kb_tools as _kb_tools
 from bll.ai import memory_tools as _memory_tools
+from bll.ai import web_tools as _web_tools
 from bll.config import load_remark_slots
 
 
@@ -946,6 +951,9 @@ class ToolSpec:
     #: 需要知道「这是哪个会话的哪一轮」的工具（skill 的 source_ref）用它。
     #: 缺省 False 保持两参签名，既有工具与直接调 handler 的测试都不用动。
     needs_ctx: bool = False
+    #: False = handler 不碰数据库（2026-10-12 联网查 `web_search`）：chat_service._exec_tool 不为它开连接，
+    #: conn 传 None——库连不上时别的工具都回「要读数据库」，联网查不该被库挡住。缺省 True，既有工具一个不动。
+    needs_db: bool = True
 
 
 @dataclass(frozen=True)
@@ -1217,6 +1225,14 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _p({"query": {"type": "string", "description": "想查什么，用标准里可能出现的词，如「中空玻璃 露点」"},
                  "top_k": {"type": "integer", "description": "最多返回几段，默认 5"}}, ["query"]),
              _kb_tools.search_reference, True),
+    # 联网查（2026-10-12）：由百炼在模型服务那边搜，handler 在 bll/ai/web_tools.py，不碰库
+    ToolSpec("web_search",
+             "联网搜索（由模型服务那边完成）：资料库里没有的标准（ASTM / EN / ISO 这类国外标准、没收录的国标）"
+             "与网上才有的事用它。国标与工艺先用 search_reference 查资料库，没有再联网。"
+             "回答时要说明来自网上并带上它给的来源网站与网址，内容未经核实也要说一句。只读，不碰库",
+             _p({"query": {"type": "string", "description": "要搜什么，一句话"},
+                 "recency_days": {"type": "integer", "description": "只要最近多少天内的，不填不限"}}, ["query"]),
+             _web_tools.web_search, True, needs_ctx=True, needs_db=False),
     ToolSpec("kb_page_propose",
              "提议一页公司共享的知识（存成待确认，确认之前不发给 AI）。任何人都能提议。写操作，需用户确认",
              _p({"title": {"type": "string"}, "body": {"type": "string"},
@@ -1427,7 +1443,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
 CORE_TOOLS: tuple[str, ...] = (
     "db_stats", "db_status", "get_order", "order_files", "recent_files", "read_file",
     "get_contract", "query_task_sheets", "get_task_sheet", "search_material_lines",
-    "get_check_report", "search_reference", "open_page", "app_guide", "open_tools",
+    "get_check_report", "search_reference", "web_search", "open_page", "app_guide", "open_tools",
 )
 
 #: key → (中文名, 能干什么（一句话，给模型挑组用）, 组里的工具)
@@ -1487,7 +1503,7 @@ def visible(name: str, groups) -> bool:
 
 
 def _open_tools_description() -> str:
-    lines = ["打开一组或几组工具。常驻的只有查库、查订单、查文件、读文件、查记录库与国标、开页面、查软件用法这几个；",
+    lines = ["打开一组或几组工具。常驻的只有查库、查订单、查文件、读文件、查记录库与国标、联网查、开页面、查软件用法这几个；",
              "下面这些组要先打开，下一步才看得到组里的工具与用法（可以一次打开几组）："]
     for key, (zh, what, _names) in TOOL_GROUPS.items():
         lines.append(f"{key}「{zh}」：{what}")

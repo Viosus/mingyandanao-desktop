@@ -46,6 +46,9 @@ def _fill_width(widget: QWidget) -> None:
 _TOOL_ARG_LIMIT = 600
 _TOOL_RESULT_LIMIT = 800
 _STREAM_CURSOR = "▌"
+#: 收笔之后助手正文的互动方式：能选、能点网址（`setOpenExternalLinks` 要这一位才生效，2026-10-12 联网查）
+_FINISHED_FLAGS = (Qt.TextInteractionFlag.TextSelectableByMouse
+                   | Qt.TextInteractionFlag.LinksAccessibleByMouse)
 
 _ROLE_LABEL = {"user": "你", "assistant": "助手"}
 
@@ -83,9 +86,14 @@ class MessageBlock(QFrame):
         self._role_label.setProperty("role", role)
         layout.addWidget(self._role_label)
 
-        self._body = body_label(text)
+        self._body = body_label("")
         self._body.setProperty("class", "messageBody")
         layout.addWidget(self._body)
+        if role == "assistant":
+            # 收笔之后的助手正文（含重开会话摆回来的记录）走 `_render` 的那条链接路，
+            # 一开始就带着 LinksAccessibleByMouse（`set_streaming` 只在状态变了才改旗）
+            self._body.setTextInteractionFlags(_FINISHED_FLAGS)
+        self._render()
 
     # ---- 文本 ----
 
@@ -111,11 +119,18 @@ class MessageBlock(QFrame):
         if streaming != self._streaming:
             self._body.setTextInteractionFlags(
                 Qt.TextInteractionFlag.NoTextInteraction if streaming
-                else Qt.TextInteractionFlag.TextSelectableByMouse)
+                else (_FINISHED_FLAGS if self.role == "assistant"
+                      else Qt.TextInteractionFlag.TextSelectableByMouse))
         self._streaming = streaming
         self._render()
 
     def _render(self) -> None:
+        """正文怎么摆：用户气泡与流式中是纯文字；**收笔之后的助手正文走 `set_text_with_links`**
+        （2026-10-12 联网查：回答里的来源网址要点得开）。`_on_done` 与重开会话摆回来的记录都经这里——
+        链接只在这一处生成，不在页面上另写一份。"""
+        if self.role == "assistant" and not self._streaming:
+            self._body.set_text_with_links(self._text)
+            return
         self._body.setText(self._text + (_STREAM_CURSOR if self._streaming else ""))
 
 
@@ -166,6 +181,7 @@ class ToolStrip(QFrame):
         # （铁律 2 / 6）。`tests/test_chat_ui_offscreen.py` 盯着 TOOLS 里每一个都得有中文名
         "db_status": "查连的是哪个库",
         "app_guide": "查功能用法",
+        "web_search": "联网查",
         "create_order": "新建合同号",
         "get_order": "查一单",
         "set_doc_no": "填单据号",

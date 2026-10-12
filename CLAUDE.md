@@ -141,7 +141,7 @@
 - **固定开销瘦身：工具按需分组 + 用量记账（2026-10-06 拍板）**。用户：「对话工具按需分组是要做的」
   「现在比较重要的是做一个固定开销的瘦身」「先全交给模型自己打开」「真实调用频率现在完全没数据……你可以估计一下」。
   落地见 `docs/claude/平台/10-AI对话与工具.md` 第三节之二、`tests/test_tool_groups.py`。要点：
-  常驻 15 个工具，其余六组由模型调 `open_tools` 打开（程序**不按关键词预选**，拍板）；组的用法写在
+  常驻 15 个工具（10-08 删 `kb_search`、10-11 加 `app_guide`、10-12 加 `web_search` 之后是 16 个），其余六组由模型调 `open_tools` 打开（程序**不按关键词预选**，拍板）；组的用法写在
   `prompt_chat.md` 末尾「## 工具组：<key>」几节，打开时才交；规则与知识页挪到用户那句话前面；
   每次调用的 token 记进 `<data_root>/对话用量记录.log`（只记数与名字）。常驻表是**估的**，
   投入使用后拿那份日志再调。
@@ -160,6 +160,10 @@
 
 - 订单内容（含客户名/单价）**允许直发国内大模型 API**（DeepSeek/阿里 dashscope），只发当轮最小数据
   ——2026-08-26 用户拍板，留档于 `config/llm.example.yaml` 头部 ⚠ 块。仅此两家，不得扩大。
+- **联网搜索由百炼完成（2026-10-12 用户「不要把它做成不能联网的agent」）**：明言AI 的 `web_search` 工具把用户问的那一句
+  交给百炼、由它在模型服务那边搜（请求顶层 `enable_search`，`bll/ai/web_tools.py`）；百炼文档写明原问题先脱敏改写、
+  不直发搜索引擎——查询改写只到已授权的阿里一侧，**不另接第三方搜索 API、不加新 key**，DeepSeek 直连没有这个功能。
+  turbo 3 元 / 千次另计，调了几次看 `对话用量记录.log` 里档是 `web_search` 的行。留档同在 `config/llm.example.yaml` 头部。
 - **销售侧财务数据同等对待（2026-09-07 拍板）**：客户回款、应收欠款、发票、CRM 合同额与销售订单
   金额，**逐笔明细**也可随对话发给上述两家（用户原话：与订单数据同等对待）。读取在
   `bll/erp_link/finance.py`——**只读、不落库、不镜像**，实时查若依 CRM 那 6 张表；
@@ -4155,6 +4159,34 @@
   等老进程退出那一截形同虚设。链路用两个 PyInstaller 打的 GUI 型假 exe（假安装器退出码 2 = 拒绝 UAC）真跑过：参数原样到安装器、
   装完才重开、拒绝了也重开；**真安装器 + UAC + 覆盖安装那一段没在真机跑**（要装了冻结包的机器），`.cmd` 当假安装器不行——`start` 起批处理
   内部又走一遍 `cmd /c`、撞同一个剥引号的坑。
+
+- **明言AI 能联网查（2026-10-12 用户：「现在的ai会话窗口里面你没法问一些网上可以查到的东西，比如美国的ASTM标准。不要把它做成
+  不能联网的agent」）**。代码地图 `docs/claude/平台/10-AI对话与工具.md` 三之一。**查实**：模型调用是裸 httpx 发 JSON（百炼专有字段放
+  顶层，`enable_thinking` 是先例），47 个工具里没有一个能上网，提示词第十一条还写着「资料库里没有的标准就说没有收录」；百炼的联网搜索
+  在 OpenAI 兼容协议下**能搜、拿不到结构化来源**（来源只有 DashScope 原生协议给），DeepSeek 直连没有这个功能。
+  **口径**：一个常驻只读工具 `web_search`（`bll/ai/web_tools.py`），由模型决定什么时候调、工具条上看得见「联网查」；
+  **不选「每次调用都开 `enable_search` 让它暗地里搜」**——人看不出哪句是网上来的、没法审计、DeepSeek 上也没法用。
+  它对 text 段**单独发一次非流式调用**（`llm_client.chat(extra={"enable_search": True, "search_options": {forced_search, search_strategy,
+  freshness}})`，`extra` 浅合并进请求顶层、不许顶掉 model / messages / tools / stream），system 只让它照搜到的说、每条后面写来源网站与网址；
+  结果前接「联网查到的（来源在每条后面，内容未经核实）：」、过一遍净化、截到 4000 字；用量照 `对话用量记录.log` 记一笔（档 `web_search`）。
+  数据口径见「数据口径」2026-10-12 那条（搜索由百炼完成，不另接搜索 API、不加 key）。
+  **别退回去的**：① **三道闸在调模型之前、顺序固定**：配置是 mock → 「演示模式不联网，没有查。」一个字节都不发（conftest 的会话级 mock 旗
+  盖住它，测试零联网不变）；`ai_routing.yaml` 的 `web_search.enabled` 关着 → 「联网搜索关着，没有查。」；text 段主机不是
+  `dashscope.aliyuncs.com` → 「这台机器配的模型服务不支持联网搜索，没有查。」。`LlmError` 的中文原因**当工具结果交回去**，不抛。
+  ② **`ToolSpec.needs_db=False`**（它是第一个）：`_exec_tool` 不为它开数据库连接——原先每个 handler 之前都先开库、连不上一律回
+  「要读数据库」，联网查不该被库挡住；缺省 True，既有工具一个不动。③ 策略只认 turbo / max（agent 要流式且另计费），别的值按 turbo；
+  `recency_days` 落到 7 / 30 / 180 / 365；开关与策略在 `ai_routing.yaml`（不进 llm.yaml——那份由服务器整份下发覆盖），代码同缺省；
+  `web_search` 进 `heavy_tools`。④ 提示词第十一条：国标 / 工艺先 `search_reference`，资料库没有的标准（ASTM / EN / ISO…）与网上才有的事
+  用 `web_search`，回答说明「来自网上」并带来源，两边都查不到才说没查到，**仍然不许凭记忆说标准条文**；第一条铁律与第七条 `app_guide`
+  那几句一字没动（测试钉着）。⑤ **来源网址能点开，顺手治了两处老毛病**：`chat_activity._on_done` 原先只在气泡空着时才 `set_text(final)`
+  ——流式答完屏上留的是**没净化的**那份（存库的是净化的，重开会话才变），「（已停止）」那一行从没上过屏；现在一律换成净化后的 `final`。
+  链接只在 `MessageBlock._render` 一处生成（收笔后的助手正文走新的 `FlowLabel.set_text_with_links`：HTML 转义、`https?://\S+` 包成
+  `<a href>`、尾巴上黏着的标点还给正文——`sanitize` 把 `[字](网址)` 改成「字（网址）」，不还回去点开的是 `…）`；RichText +
+  `setOpenExternalLinks(True)` + `LinksAccessibleByMouse`，没网址的照 PlainText 摆），重开会话摆回来的记录走同一条路；
+  用户气泡与流式中仍是纯文字。⑥ 常驻从 15 个变成 **16 个**（10-08 删 `kb_search`、10-11 加 `app_guide`、10-12 加 `web_search`），
+  `_open_tools_description` 与提示词【工具分组】那句都加了「联网查」。
+  **没用真模型跑过**：全部验证是假 `_post_once`（`tests/test_web_search_tool.py`、`test_chat_ui_offscreen` 末两条）；
+  真搜一次 ASTM 看回答里有没有来源网址、用时多少、`freshness` 传整数百炼认不认，要用户同意后用真 key 跑一回。
 
 ## 卡顿与瘦身（2026-10-04 起，erpf-39）
 

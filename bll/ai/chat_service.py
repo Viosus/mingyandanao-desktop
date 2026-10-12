@@ -1108,8 +1108,10 @@ class ChatService:
         ctx = None
         turn = self._turn()
         try:
-            # 一轮里拿这一轮那条（闲久了先探活，断了重连——连不上照旧抛 DbUnavailable，落到下面那句）
-            conn = turn.get() if turn is not None else self._connect()
+            # 一轮里拿这一轮那条（闲久了先探活，断了重连——连不上照旧抛 DbUnavailable，落到下面那句）。
+            # `needs_db=False` 的工具（联网查，2026-10-12）不开连接：它不碰库，库连不上也不该被挡住
+            if getattr(spec, "needs_db", True):
+                conn = turn.get() if turn is not None else self._connect()
             if getattr(spec, "needs_ctx", False):
                 from bll.ai.tools import ToolContext
 

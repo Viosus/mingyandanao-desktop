@@ -57,6 +57,11 @@ _NOT_RETRYABLE_STATUS = frozenset({413, 415, 422})
 #: （2026-10-04 发 0.13.0 前，对放行审改法的复核查出）。比较前去掉大小写与 _ - . 空格。
 _NOT_RETRYABLE_CODES = frozenset({"datainspectionfailed"})
 
+#: `chat(extra=…)` 浅合并进请求顶层时**不许覆盖**的几个键（2026-10-12 联网查）：
+#: 这几个由 chat 自己按参数写，`extra` 只放平台专有字段（`enable_search` / `search_options` 这类）。
+_PAYLOAD_FIXED = frozenset({"model", "messages", "tools", "stream", "stream_options",
+                            "response_format", "temperature"})
+
 
 def _error_code(body: str) -> str:
     """模型服务报错正文里的错误码：OpenAI 兼容格式 `{"error": {"code": …}}`、百炼原生格式 `{"code": …}`。
@@ -353,6 +358,7 @@ def chat(
     should_stop=None,
     model: str = "",
     thinking: bool | None = None,
+    extra: dict | None = None,
 ) -> ChatResult:
     """调模型。stream_cb 非空则走 SSE 流式（每个文本增量回调一次）；
     模型请求工具时 ChatResult.tool_calls 非空（流式下增量已拼装完整）。
@@ -367,6 +373,11 @@ def chat(
     （2026-09-11 对话分流用，见 bll/ai/router.py）。空串 = 用配置里的模型。
     换服务商必须改 llm.yaml——数据口径只授权了 DeepSeek 与阿里百炼两家，
     这个参数够不着那一层。
+
+    extra：平台专有字段，**浅合并进请求顶层**（百炼的 OpenAI 兼容协议把 `enable_search` /
+    `search_options` 这类放在顶层，`enable_thinking` 就是先例；2026-10-12 联网查用）。
+    `_PAYLOAD_FIXED` 里那几个键（model / messages / tools / stream…）由 chat 自己按参数写，
+    extra 里同名的一律不采。缺省 None = 请求体一个字节不变。
     """
     cfg = cfg if cfg is not None else load_llm_config()
     if cfg.get("mock"):
@@ -390,6 +401,10 @@ def chat(
         #（reasoning_tokens 7766），`enable_thinking: false` 之后 9.5 秒，
         # 三行明细逐格相同。抽取这类「照抄原文」的活不需要它想。
         payload["enable_thinking"] = bool(thinking)
+    for key, value in (extra or {}).items():
+        if key in _PAYLOAD_FIXED:
+            continue            # 这几个由上面按参数写，不让 extra 顶掉
+        payload[key] = value
 
     if should_stop is not None and _asked_to_stop(should_stop):
         # 还没发就已经要停了：一个字节都不发（与流式「收第一行就停」结果相同，只是不白打一次网）
