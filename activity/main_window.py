@@ -135,6 +135,7 @@ from activity.settings_activity import SettingsActivity
 from activity.split_controller import SplitController
 from bll.version import AI_NAME, APP_NAME, APP_TITLE
 from bll.widgets.theme import T
+from ui.widgets.back_fab import BackFab, GeometryWatch
 from ui.widgets.content_header import ContentHeader
 from ui.widgets.footer_bar import FooterBar
 from ui.widgets.sidebar import TIMING_DEFAULT as SIDEBAR_TIMING_DEFAULT
@@ -539,7 +540,6 @@ class MainWindow(QMainWindow):
         # 返回 / 页签 / 开窗 / 明言AI 那一条在标题栏里，不在卡片里（照得到1 与 Chrome：页签摆在标题栏那一行）。
         # 它只拿自己要的那么宽，后面接一段至少 `_TITLE_DRAG_MIN` 宽的拖窗空白，再往右是三颗窗口键
         self._content_header = ContentHeader()
-        self._content_header.back_requested.connect(self._on_back)
         self._content_header.window_requested.connect(self._open_current_in_window)
         self._content_header.chat_toggled.connect(self._on_chat_toggled)
         self._content_header.tab_strip().activated.connect(self._on_tab_activated)
@@ -569,6 +569,13 @@ class MainWindow(QMainWindow):
         self._footer.stats_clicked.connect(self._on_footer_stats_clicked)
         body_col.addWidget(self._footer)
         col.addWidget(body, stretch=1)
+        # 返回圆钮（2026-10-12 用户「返回键需要做的大而显眼，且远离左侧边栏」）：浮在正文上，不进布局；
+        # 摆在眼前那一格（工作区，或占满工作区的明言AI）的右下角，见 `_place_back_fab`
+        self._body = body
+        self._back_fab = BackFab(body)
+        self._back_fab.clicked.connect(self._on_back)
+        self._split.splitterMoved.connect(lambda *_a: self._place_back_fab())
+        self._fab_watch = GeometryWatch((body, self._work_cell, self._chat_holder), self._place_back_fab, self)
         root.addWidget(column, stretch=1)
 
         for key, page in self._pages.items():
@@ -912,9 +919,13 @@ class MainWindow(QMainWindow):
         # 分屏时副格是活动格：历史只管主格（`_on_back`），这时候亮不亮只看副格那一页自己有没有里面那一层
         ctl = getattr(self, "_split_ctl", None)
         history_counts = not (ctl is not None and ctl.split_active())
-        self._content_header.set_back_enabled(
-            ((bool(self._history) and history_counts) or self.is_chat_page() or self._page_handles_back())
-            if hasattr(self, "_history") else False)
+        fab = getattr(self, "_back_fab", None)
+        if fab is not None:
+            # 判据与原先标题栏那颗键灰不灰一字不差；没得回就藏起来（一颗灰着的大圆钮只会挡东西）
+            fab.set_available(
+                ((bool(self._history) and history_counts) or self.is_chat_page() or self._page_handles_back())
+                if hasattr(self, "_history") else False)
+            self._place_back_fab()
         # 分屏时「开窗」、侧栏高亮、Ctrl+W 都跟着活动的那一格（`active_page_key`），没分屏时就是栈当前那一页
         key = self.active_page_key()
         # 明言AI 占满工作区时眼前这一页是明言AI，不是栈里压着的那一页：「开窗」对它没有意义。
@@ -1355,6 +1366,9 @@ class MainWindow(QMainWindow):
         items = [(key, self._page_title(key)) for key in tabs]
         strip = header.tab_strip()
         strip.set_tabs(items)
+        # 签多了 / 少了，这一截要的宽跟着变：显式告诉标题栏重排一次。页签排自己的 updateGeometry 传不到标题栏
+        # 那一层（2026-10-12 以前是返回键每次换图标顺带重排的，返回键挪成圆钮之后签开满了这一截还停在一签那么宽）
+        header.updateGeometry()
         # 明言AI 占满工作区时没有哪一签是眼前这一页（它不进这排；这一排在标题栏里、那时也看得见）。
         # 分屏时两格那两签都铺底、底边那道强调色给活动那一格，副格那一签多一枚分屏小标
         chat_page = self.is_chat_page()
@@ -1772,11 +1786,42 @@ class MainWindow(QMainWindow):
         # （2026-09-27 之前这里是「窗口太窄自动收成图标轨」，随鼠标展开一起退休了）。
         # 眼睛与小窗 2026-09-25 起按屏幕摆，不再跟着主窗口的大小走
         self._place_sidebar()
+        self._place_back_fab()
+
+    def back_fab_region(self):
+        """返回圆钮摆在哪一格里（正文坐标的矩形）：明言AI 占满工作区时是对话那一格，别的时候是工作区
+        （AI 半屏开着时是左边那一格，分屏时是两格合起来）。"""
+        from PySide6.QtCore import QRect
+
+        cell = self._chat_holder if self.is_chat_page() else self._work_cell
+        top_left = cell.mapTo(self._body, QPoint(0, 0))
+        return QRect(top_left, cell.size())
+
+    def _place_back_fab(self) -> None:
+        """返回圆钮摆到眼前那一格的右下角，往上让开当前页自己的底部控件（`back_fab_lift`，对话页是输入框）。"""
+        fab = getattr(self, "_back_fab", None)
+        if fab is None:
+            return
+        from ui.widgets.back_fab import MARGIN
+
+        region = self.back_fab_region()
+        page = self._chat if self.is_chat_page() else self._pages.get(self.active_page_key() or "")
+        try:
+            lift = int(page.back_fab_lift()) if page is not None else 0
+        except Exception:  # noqa: BLE001 - 页面量不出来就不让，别让一颗返回键拖垮整个壳
+            lift = 0
+        gap = T.px(MARGIN)
+        x = region.right() + 1 - gap - fab.width()
+        y = region.bottom() + 1 - gap - lift - fab.height()
+        fab.move(max(region.left(), x), max(region.top(), y))
+        if fab.isVisible():
+            fab.raise_()
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         # 第一次露面 central 才有真正的高度，浮着的侧栏按它摆一次
         self._place_sidebar()
+        self._place_back_fab()
         # 主窗口第一次露面，眼睛才出来；从最小化还原时半屏对话交还窗里（D6）
         ctl = getattr(self, "_eye_ctl", None)
         if ctl is not None:

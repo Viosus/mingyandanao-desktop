@@ -661,34 +661,6 @@ QLabel#navBadge[dot="true"] {
     background-color: transparent;
 }
 
-QPushButton#contentBack {
-    background-color: transparent;
-    color: @{text.secondary};
-    border: none;
-    border-radius: 6px;
-    padding: 2px 10px;
-    min-height: 30px;
-}
-
-QPushButton#contentBack:hover {
-    background-color: @{bg.hover};
-    color: @{text.primary};
-}
-
-/* 2026-09-28 这一条搬进了外壳灰的标题栏：bg.hover（浅色 #F2F3F5）压在 bg.chrome（#F5F5F6）上看不出来，
-   悬停换成同一条上页签用的那一档、按下换成三颗窗口键按下那一档 */
-#titleBar QPushButton#contentBack:hover {
-    background-color: @{bg.navHover};
-}
-
-#titleBar QPushButton#contentBack:pressed {
-    background-color: @{bg.captionPress};
-}
-
-QPushButton#contentBack:disabled {
-    color: @{text.faint};
-}
-
 /* 明言AI 面板头（ui/widgets/ai_panel_header.py，照得到2） */
 #aiPanelHeader {
     background-color: @{bg.chat};

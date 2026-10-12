@@ -443,6 +443,15 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._right_col = col
         return col
 
+    def back_fab_lift(self) -> int:
+        """明言AI 占满工作区时，返回圆钮摆在这一页右下角：让开输入框那一块（发送键在它右下角）。"""
+        composer = getattr(self, "_composer", None)
+        if composer is None or composer.isHidden():
+            return 0
+        from PySide6.QtCore import QPoint
+
+        return max(0, self.height() - composer.mapTo(self, QPoint(0, 0)).y())
+
     def _main_min_width(self) -> int:
         """消息列至少要留多宽（像素）：输入区那一行与面板头的最小宽现算，与 `_MAIN_MIN_W` 取大。
 

@@ -169,6 +169,11 @@ class PageActivity(QWidget):
         """
         return False
 
+    def back_fab_lift(self) -> int:
+        """工作区右下角那枚返回圆钮要往上让多少像素（2026-10-12）：本页右下角有自己的控件（对话页的输入框与发送键）时
+        覆盖它，别让圆钮压在上面。缺省不让。"""
+        return 0
+
     def can_handle_back(self) -> bool:
         """此刻按「返回」本页会不会自己接（`handle_back` 会不会返回 True）。壳层拿它决定「返回」键
         亮不亮：没有跳转历史时，只要本页有里面那一层可回，键也要亮。**答案变了要 emit

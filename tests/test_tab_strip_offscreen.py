@@ -140,7 +140,7 @@ def test_clicking_a_tab_switches_the_stack_and_records_history_like_go(win) -> N
     assert _strip(win).current() == "home"
     # 同 _go：离开的那一页压进历史，返回键亮着、按一下回到它
     assert win._history[-1] == ("check", None)  # noqa: SLF001
-    assert win._content_header._back_btn.isEnabled()  # noqa: SLF001
+    assert win._back_fab.isEnabled()  # noqa: SLF001
     assert win.go_back() is True
     assert win.current_page_key() == "check"
 
@@ -513,8 +513,8 @@ def test_the_strip_stays_in_the_title_bar_left_of_the_caption_buttons_when_it_ov
     assert bar.isAncestorOf(header) and header.height() == T.px(window_chrome.BAR_HEIGHT), "这一条该在标题栏里"
     assert not win._work_cell.isAncestorOf(header), "卡片里那一行该没了"  # noqa: SLF001
     assert strip.content_width() > strip.width() > 0, "签开满了放不下才谈得上滚"
-    # 这排夹在返回键与右边两颗图标键之间，没有把谁挤出去
-    assert strip.geometry().left() >= header._back_btn.geometry().right()  # noqa: SLF001
+    # 这排从这一截的左边起（2026-10-12 起前面没有返回键了），右边两颗图标键没被挤出去
+    assert strip.geometry().left() >= 0
     assert strip.geometry().right() <= header._window_btn.geometry().left()  # noqa: SLF001
     # 这一截后面还留着拖窗的空白，再往右才是三颗窗口键（贴着窗口最右边）
     header_right = header.mapTo(win, QPoint(header.width(), 0)).x()

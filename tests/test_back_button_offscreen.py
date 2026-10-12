@@ -12,8 +12,13 @@
 「禁 emoji 继续，只放行界面元素」那条拍板走，见 ui/widgets/arrow_marks.py。
 
 2026-09-24 明言大脑电脑版改版：顶部阶段条退休，这颗按钮搬到内容区顶上那条细栏
-（`ui/widgets/content_header.py`，`win._content_header._back_btn`），行为一样不少。
+（`ui/widgets/content_header.py`），行为一样不少。
 启动页从对话换成了首页，所以「第一次切页」本身就会压一条历史（回得去首页）。
+
+2026-10-12 用户「返回键需要做的大而显眼，且远离左侧边栏」（选的是「工作区右下角浮着的大圆钮」）：它不在标题栏里了，
+是 `ui/widgets/back_fab.BackFab`（`win._back_fab`）——画出来的实心主色圆钮，**没得回就藏起来**（不再灰着压在内容上），
+悬停与读屏名是名字「返回」（只有图形的键，铁律 12）。判据、Alt+左、页内先回那一层一个字没动；下面几条照原样跑，
+只把「灰着」读成「藏着」，末尾几条锁位置。
 """
 
 import os
@@ -38,18 +43,17 @@ def _window():
 
 
 def _back_btn(win):
-    return win._content_header._back_btn  # noqa: SLF001
+    return win._back_fab  # noqa: SLF001
 
 
 def test_back_button_disabled_until_there_is_history() -> None:
     win = _window()
     btn = _back_btn(win)
-    assert not btn.isEnabled()
-    # 灰着就是灰着，不说为什么（2026-09-28 铁律 12，取代了原先「灰着也要说为什么」）；
-    # 键上有字「返回」，亮着也不另配悬停
-    assert btn.toolTip() == ""
+    assert not btn.isEnabled() and btn.isHidden(), "没得回就藏起来"
+    # 只有图形的键：悬停与读屏名就是名字本身（铁律 12），不说为什么藏着
+    assert btn.toolTip() == "返回" and btn.accessibleName() == "返回"
     assert win.go_back() is False
-    assert not btn.isEnabled()
+    assert not btn.isEnabled() and btn.isHidden()
 
 
 def test_back_button_returns_to_previous_page() -> None:
@@ -59,28 +63,40 @@ def test_back_button_returns_to_previous_page() -> None:
     win._go("check")  # noqa: SLF001
     assert win.current_page_key() == "check"
     btn = _back_btn(win)
-    assert btn.isEnabled()
+    assert btn.isEnabled() and not btn.isHidden()
     btn.click()
     assert win.current_page_key() == "orders"
     assert btn.isEnabled(), "还有首页那一步可回"
     btn.click()
     assert win.current_page_key() == "home"
-    # 历史都走完了就该置灰
-    assert not btn.isEnabled()
+    # 历史都走完了就藏起来
+    assert not btn.isEnabled() and btn.isHidden()
 
 
 def test_back_shortcut_is_alt_left_and_the_button_says_返回_with_an_arrow() -> None:
+    from ui.widgets.line_icons import token_color
+
     win = _window()
     assert win._back_shortcut.key().toString() == "Alt+Left"  # noqa: SLF001
     btn = _back_btn(win)
 
-    assert btn.text() == "返回"          # 字还在，箭头是加的不是换的
+    assert btn.accessibleName() == "返回"
     # 铁律 5 管的是**文字**：箭头（U+2190–U+21FF）与几何图形（U+25A0–U+25FF）
     # 不许出现在 text / tooltip 里。`tests/test_plain_text_ui.py` 扫的也是这些。
     banned = set(range(0x2190, 0x2200)) | set(range(0x25A0, 0x2600))
     assert not [c for c in btn.text() + btn.toolTip() if ord(c) in banned]
-    # 而箭头本身**必须在**：2026-09-23 用户要的就是它，图标哪天被谁顺手删了要当场红
-    assert not btn.icon().isNull()
+    # 箭头与圆底**必须画出来**：圆心是主色底上的白箭头，四个角透明
+    btn.set_available(True)
+    img = btn.grab().toImage()
+    c = btn.circle_rect().center()
+    accent = token_color("accent.primary")
+    edge = img.pixelColor(int(c.x() + btn.circle_rect().width() * 0.4), int(c.y()))
+    assert abs(edge.red() - accent.red()) < 24 and abs(edge.blue() - accent.blue()) < 24
+    corner = img.pixelColor(0, 0)
+    assert abs(corner.red() - accent.red()) + abs(corner.blue() - accent.blue()) > 60, "四个角不涂底（露出底下那一页）"
+    assert not btn.hitButton(btn.rect().topLeft()), "点在角上不算点中"
+    assert btn.hitButton(c.toPoint())
+    btn.set_available(False)
 
     # 快捷键与按钮走的是同一条路（_on_back）：按一下真的回去
     win._go("orders")  # noqa: SLF001
@@ -135,7 +151,7 @@ def test_back_inside_a_folder_returns_to_the_list_then_the_second_press_pops_his
         assert history and history[-1][0] == "home", "从首页跳过来那一步压进了历史"
         btn = _back_btn(win)
         assert btn.isEnabled()
-        assert btn.toolTip() == "", "悬停不接说明（铁律 12）"
+        assert btn.toolTip() == "返回", "悬停只是名字（铁律 12）"
 
         # (a) 第一下：还在资源页，回到了列表层（面包屑只剩根「资源」）；历史一条没动
         btn.click()
@@ -171,7 +187,7 @@ def test_back_button_is_enabled_inside_a_folder_even_with_empty_history() -> Non
         orders.enter_folder(oid)
         assert orders._folder_key == oid                            # noqa: SLF001
         assert btn.isEnabled(), "文件夹里有一层可回，没有历史「返回」也该亮"
-        assert btn.toolTip() == "", "悬停不接说明（铁律 12）"
+        assert btn.toolTip() == "返回", "悬停只是名字（铁律 12）"
         win._on_back()                                              # noqa: SLF001
         assert win.current_page_key() == "orders"
         assert orders._folder_key is None                           # noqa: SLF001
@@ -235,3 +251,78 @@ def test_back_from_a_meeting_detail_returns_to_the_meeting_list() -> None:
         assert win.current_page_key() == "home"
     finally:
         win.close()
+
+
+# ---------------------------------------------------------------- 2026-10-12：摆在工作区右下角
+
+def _shown_window():
+    from activity.main_window import MainWindow
+
+    win = MainWindow()
+    win.resize(1440, 900)
+    win.show()
+    for _ in range(3):
+        _app.processEvents()
+    return win
+
+
+def test_the_round_button_sits_in_the_bottom_right_of_the_work_area_far_from_the_sidebar() -> None:
+    from ui.widgets.back_fab import MARGIN
+    from ui.widgets.sidebar import SIDEBAR_WIDTH
+    from bll.widgets.theme import T
+
+    win = _shown_window()
+    try:
+        win._go("orders")                                           # noqa: SLF001
+        _app.processEvents()
+        btn = _back_btn(win)
+        assert btn.isVisible()
+        region = win.back_fab_region()
+        g = btn.geometry()
+        assert region.contains(g), "圆钮整颗在工作区里"
+        assert region.right() - g.right() <= T.px(MARGIN) + 2
+        assert region.bottom() - g.bottom() <= T.px(MARGIN) + 2
+        # 侧栏展开那一层盖在正文左边 SIDEBAR_WIDTH 那么宽：圆钮离它远远的
+        left_in_window = btn.mapTo(win, btn.rect().topLeft()).x()
+        assert left_in_window > T.px(SIDEBAR_WIDTH) + region.width() // 2
+    finally:
+        win.close()
+
+
+def test_with_the_ai_panel_open_the_button_stays_left_of_the_panel() -> None:
+    win = _shown_window()
+    try:
+        win._go("orders")                                           # noqa: SLF001
+        win._on_chat_toggled()                                      # noqa: SLF001
+        for _ in range(3):
+            _app.processEvents()
+        assert win.chat_mode() == "panel"
+        btn = _back_btn(win)
+        chat_left = win._chat_holder.mapTo(win._body, win._chat_holder.rect().topLeft()).x()  # noqa: SLF001
+        assert btn.geometry().right() < chat_left, "AI 半屏开着时不越过分栏压到对话上"
+    finally:
+        win.close()
+
+
+def test_on_the_full_ai_page_the_button_does_not_cover_the_input_box() -> None:
+    win = _shown_window()
+    try:
+        win._go("orders")                                           # noqa: SLF001
+        win._go("chat")                                             # noqa: SLF001
+        for _ in range(3):
+            _app.processEvents()
+        assert win.is_chat_page()
+        btn = _back_btn(win)
+        assert btn.isVisible(), "明言AI 占满时也回得去底下那一页"
+        composer = win._chat._composer                              # noqa: SLF001
+        top = composer.mapTo(win._body, composer.rect().topLeft()).y()  # noqa: SLF001
+        assert btn.geometry().bottom() < top, "让开输入框与发送键"
+    finally:
+        win.close()
+
+
+def test_the_title_bar_has_no_back_button_any_more() -> None:
+    win = _window()
+    header = win._content_header                                    # noqa: SLF001
+    assert not hasattr(header, "_back_btn")
+    assert all(b.objectName() != "contentBack" for b in header.button_widgets())

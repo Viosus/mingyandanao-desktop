@@ -157,10 +157,6 @@ class DateField(QLineEdit):
 
     # ---- 小窗 ----
 
-    def popup(self) -> _CalendarPopup | None:
-        """开过的那一扇月历小窗（测试看它）；没开过是 None。"""
-        return self._popup
-
     def open_popup(self) -> None:
         if not self.isEnabled():
             return

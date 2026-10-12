@@ -120,3 +120,8 @@ def select_order(page, contract_no: str) -> bool:
     if no and page.current_order_id() is not None:
         page._sync_order_selection()                                    # noqa: SLF001
     return (not no) or (page.current_order_id() is not None)
+
+
+def date_popup(field):
+    """日期框开过的那一扇月历小窗（`ui/widgets/date_field.DateField`）；没开过是 None。"""
+    return field._popup  # noqa: SLF001

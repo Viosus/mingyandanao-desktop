@@ -232,9 +232,8 @@ def test_icon_buttons_in_the_title_band_hover_with_a_colour_that_shows_on_the_gr
     elsewhere.deleteLater()
 
 
-def test_the_back_key_in_the_title_band_hovers_with_the_same_colour() -> None:
-    """「返回」是带字的 QPushButton（QSS 画底）：标题栏里那一条悬停换 `bg.navHover`、按下换 `bg.captionPress`。"""
+def test_the_back_key_is_no_longer_styled_in_the_title_band() -> None:
+    """2026-10-12 起「返回」是工作区右下角那枚画出来的圆钮（`ui/widgets/back_fab.py`），不在标题栏里、不走 QSS：
+    base.qss 里原先给标题栏那颗键的几条规则一并删掉，别留着没人用的样式。"""
     qss = (ROOT / "ui" / "styles" / "base.qss").read_text(encoding="utf-8")
-    flat = " ".join(qss.split())
-    assert "#titleBar QPushButton#contentBack:hover { background-color: @{bg.navHover}; }" in flat
-    assert "#titleBar QPushButton#contentBack:pressed { background-color: @{bg.captionPress}; }" in flat
+    assert "#contentBack" not in qss

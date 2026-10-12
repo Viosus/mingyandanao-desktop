@@ -213,14 +213,14 @@ def test_window_title_and_minimum_width(win) -> None:
 # ---------------------------------------------------------------- 铁律 12：壳层自己的字
 
 def test_the_title_band_keys_carry_only_their_names(win) -> None:
-    """标题栏左边那一截：「开窗」「明言AI」两颗图标键悬停就是名字；「返回」键上有字、不配悬停；
-    灰着（明言AI 占满工作区时的「开窗」、没有上一页时的「返回」）**不说为什么**。"""
+    """标题栏左边那一截：「开窗」「明言AI」两颗图标键悬停就是名字；灰着（明言AI 占满工作区时的「开窗」）**不说为什么**。
+    「返回」2026-10-12 起是工作区右下角的圆钮，只有图形，悬停就是名字「返回」。"""
     from bll.version import AI_NAME
 
     head = win._content_header                                   # noqa: SLF001
     assert head._window_btn.toolTip() == head._window_btn.accessibleName() == "开窗"  # noqa: SLF001
     assert head._chat_btn.toolTip() == head._chat_btn.accessibleName() == AI_NAME      # noqa: SLF001
-    assert head._back_btn.toolTip() == ""                        # noqa: SLF001
+    assert win._back_fab.toolTip() == win._back_fab.accessibleName() == "返回"  # noqa: SLF001
     win.show_chat_page(focus=False)
     _app.processEvents()
     assert not head._window_btn.isEnabled()                      # noqa: SLF001

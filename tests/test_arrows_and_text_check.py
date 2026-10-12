@@ -83,62 +83,61 @@ def test_the_icon_takes_the_theme_colour_each_time():
 # ---------------------------------------------------------------- 返回键的箭头
 #
 # 2026-09-24 明言大脑电脑版改版：顶部阶段条（ui/widgets/stage_bar.py）退休，返回键搬到内容区顶上
-# 那条细栏（ui/widgets/content_header.py 的 `ContentHeader._back_btn`）。下面三条原样搬过去，
-# 换主题重画的那道闸门也跟着搬了（`ContentHeader.changeEvent`）。
+# 那条细栏（ui/widgets/content_header.py）。2026-10-12 用户「返回键需要做的大而显眼，且远离左侧边栏」：
+# 它成了工作区右下角那枚画出来的圆钮（ui/widgets/back_fab.py）。下面三条跟着搬过去：箭头画得出来、
+# 换主题跟着变色（颜色每次画现取，不再有一枚缓存下来的位图）、没得回就藏起来（原先是灰掉）。
 
-def test_the_back_button_has_an_arrow_and_still_says_返回():
-    from ui.widgets.content_header import ContentHeader
+def _inverse_pixels(btn) -> int:
+    """圆钮上画成 `text.inverse` 那种颜色的像素有几个（箭头那几笔）。"""
+    from ui.widgets.line_icons import token_color
 
-    head = ContentHeader()
-    btn = head._back_btn                     # noqa: SLF001
+    want = token_color("text.inverse")
+    img = btn.grab().toImage()
+    n = 0
+    for x in range(img.width()):
+        for y in range(img.height()):
+            c = img.pixelColor(x, y)
+            if abs(c.red() - want.red()) + abs(c.green() - want.green()) + abs(c.blue() - want.blue()) < 40:
+                n += 1
+    return n
 
-    assert btn.text() == "返回"               # 字还在，箭头是加的不是换的
-    assert not btn.icon().isNull(), "返回键上没有箭头"
+
+def test_the_back_button_has_an_arrow_and_its_name_is_返回():
+    from ui.widgets.back_fab import BackFab
+
+    btn = BackFab()
+    btn.set_available(True)
+    assert btn.accessibleName() == "返回" and btn.toolTip() == "返回"
+    assert _inverse_pixels(btn) > 20, "返回圆钮上没有箭头"
     assert not [ch for ch in btn.text() + btn.toolTip() if ord(ch) in _BANNED]
 
 
 def test_the_back_arrow_is_repainted_when_the_theme_changes():
-    """换主题 / 换字号之后箭头要重画（2026-09-23 放行前审第二条与我这批相关的）。
-
-    `arrow_marks` 那边为颜色特地写了「每次现画、不缓存」，而当年的阶段条**只在建按钮和
-    `set_back_enabled` 时调过它**——设置页换主题走 `reload_app_styles`（重设 app 样式表；
-    2026-10-04 起不再整树 `refresh_style_tree`），那一步只重抛光 QSS，按钮上那枚**位图**不跟着变，
-    于是浅色主题里留着一枚深色主题的浅灰箭头，看不见。内容区顶栏接手后同一个坑照样在，
-    所以这条锁的是 `ContentHeader`。
-    """
+    """换主题之后圆底与箭头要跟着变（2026-09-23 放行前审第二条：当年缓存下来的位图不跟着变，浅色主题里留着一枚
+    深色主题的浅灰箭头）。圆钮每次画都现取主题色，这条锁着「现取」没被谁改成缓存。"""
     from bll.widgets import theme
-    from ui.styles.loader import apply_app_styles, reload_app_styles
-    from ui.widgets.content_header import ContentHeader
+    from ui.widgets.back_fab import BackFab
 
-    apply_app_styles(_app)
     original = theme.current_mode()
-    head = ContentHeader()
-    head.set_back_enabled(True)
-    before = head._back_btn.icon().pixmap(16, 16).toImage()   # noqa: SLF001
+    btn = BackFab()
+    btn.set_available(True)
+    before = btn.grab().toImage()
     try:
-        # 切到**另一套**（2026-09-24 起缺省是浅色，写死「切到浅色」就等于没切）
         theme.set_mode("dark" if original == "light" else "light")
-        reload_app_styles(_app)
-        after = head._back_btn.icon().pixmap(16, 16).toImage()  # noqa: SLF001
-        assert before != after, "换了主题箭头还是原来那一枚，换过去的主题上就看不见了"
+        after = btn.grab().toImage()
+        assert before != after, "换了主题圆钮还是原来的颜色"
     finally:
-        # 主题与 app 样式表**一起**还回原样：只还模式不重载样式表的话，后面的用例拿到的是
-        # 另一套主题的样式表配这一套的 token
         theme.set_mode(original)
-        reload_app_styles(_app)
 
 
-def test_the_back_arrow_greys_out_with_the_button():
-    from ui.widgets.content_header import ContentHeader
+def test_the_back_button_hides_when_there_is_nowhere_to_go():
+    from ui.widgets.back_fab import BackFab
 
-    head = ContentHeader()
-    head.set_back_enabled(False)
-    off = head._back_btn.icon().pixmap(16, 16).toImage()   # noqa: SLF001
-    head.set_back_enabled(True)
-    on = head._back_btn.icon().pixmap(16, 16).toImage()    # noqa: SLF001
-
-    assert head._back_btn.isEnabled()                      # noqa: SLF001
-    assert off != on, "能点与不能点画的是同一枚箭头，等于没告诉人现在能不能回去"
+    btn = BackFab()
+    btn.set_available(False)
+    assert btn.isHidden() and not btn.isEnabled()
+    btn.set_available(True)
+    assert not btn.isHidden() and btn.isEnabled()
 
 
 # ---------------------------------------------------------------- 什么格式都能核对

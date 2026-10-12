@@ -21,6 +21,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QDate, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
+from tests.probes_pages import date_popup  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -51,7 +52,7 @@ def test_clicking_opens_a_calendar_and_picking_a_day_fills_the_box() -> None:
     w.date_chosen.connect(got.append)
     try:
         QTest.mouseClick(w, Qt.MouseButton.LeftButton)
-        pop = w.popup()
+        pop = date_popup(w)
         assert pop is not None and pop.isVisible()
         assert pop.calendar.selectedDate() == QDate.currentDate()
         pop.calendar.clicked.emit(QDate(2026, 10, 1))
@@ -75,7 +76,7 @@ def test_clear_says_empty_once_and_set_text_says_nothing() -> None:
         w.setText("2026-09-02")
         assert got == [], "程序写的不发"
         w.open_popup()
-        w.popup().clear_btn.click()
+        date_popup(w).clear_btn.click()
         assert w.text() == "" and got == [""]
         w.clear_date()
         assert got == [""], "本来就空着不再发"
@@ -92,7 +93,7 @@ def test_the_calendar_speaks_chinese_and_weekends_are_not_red() -> None:
     w = _field()
     try:
         w.open_popup()
-        cal = w.popup().calendar
+        cal = date_popup(w).calendar
         assert cal.locale().name() == "zh_CN"
         sat = cal.weekdayTextFormat(Qt.DayOfWeek.Saturday).foreground().color()
         assert sat == token_color("text.primary")
@@ -106,7 +107,7 @@ def test_no_pictograph_text_in_the_widget() -> None:
     w = _field()
     try:
         w.open_popup()
-        texts = [w.placeholderText(), w.popup().today_btn.text(), w.popup().clear_btn.text()]
+        texts = [w.placeholderText(), date_popup(w).today_btn.text(), date_popup(w).clear_btn.text()]
         texts += [a.text() for a in w.actions()]
         assert not any(_pictograph_in(t) for t in texts), texts
     finally:

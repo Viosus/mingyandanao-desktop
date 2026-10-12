@@ -442,7 +442,6 @@ out["hits"] = {
     "band": hit_at(*phys(QPoint(cap.mapTo(win, QPoint(0, 0)).x() - 12, bar.height() // 2))),
     "tab_gap": hit_at(*phys(first.mapTo(win, QPoint(first.width() + 1, first.height() // 2)))),
     "tab": hit_at(*phys(center(first))),
-    "back": hit_at(*phys(center(header._back_btn))),
     "window_btn": hit_at(*phys(center(header._window_btn))),
     "chat_btn": hit_at(*phys(center(header._chat_btn))),
     "min": hit_at(*phys(center(cap.min_button))),
@@ -578,7 +577,7 @@ def test_the_real_main_window_is_frameless_on_a_hidden_native_window(tmp_path: P
     assert hits["top_left"] == wc.HTTOPLEFT and hits["bottom_right"] == wc.HTBOTTOMRIGHT
     assert hits["band"] == wc.HTCAPTION, "标题栏中间那段空白要能拖"
     assert hits["tab_gap"] == wc.HTCAPTION, "页签之间的空白要能拖"
-    for name in ("tab", "back", "window_btn", "chat_btn", "min", "close", "body", "logo", "search"):
+    for name in ("tab", "window_btn", "chat_btn", "min", "close", "body", "logo", "search"):
         assert hits[name] == wc.HTCLIENT, f"{name} 该是客户区（能点），实为 {hits[name]}"
     assert hits["max"] == (wc.HTMAXBUTTON if out["snap"] else wc.HTCLIENT)
     assert out["elapsed"] < 60, f"子进程太慢：{out['elapsed']:.1f}s"

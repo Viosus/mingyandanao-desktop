@@ -271,10 +271,10 @@ def test_the_drag_zones_in_the_title_bar(win) -> None:
     gap = first.mapTo(win, QPoint(first.width() + 1, first.height() // 2))
     assert strip.childAt(strip.mapFrom(win, gap)) is None, "前提：这一点落在页签排自己的空白上"
     assert _zone(win, gap) == wc.HTCAPTION, "页签之间的空白要能拖"
-    # 能点的东西：页签、返回、两颗图标键、三颗窗口键、正文、侧栏标志
+    # 能点的东西：页签、两颗图标键、三颗窗口键、正文、侧栏标志（「返回」2026-10-12 起是正文里的圆钮）
     for key in strip.keys():
         assert _zone(win, _at(win, strip.tab_button(key))) == wc.HTCLIENT, key
-    for btn in (header._back_btn, header._window_btn, header._chat_btn):   # noqa: SLF001
+    for btn in (header._window_btn, header._chat_btn):                     # noqa: SLF001
         assert _zone(win, _at(win, btn)) == wc.HTCLIENT
     for btn in cap.buttons():
         assert _zone(win, _at(win, btn)) == wc.HTCLIENT
@@ -311,7 +311,7 @@ def test_the_header_stays_visible_and_honest_on_the_ai_page(win) -> None:
     assert header._chat_btn.isChecked(), "明言AI 开着，开关要按着"          # noqa: SLF001
     assert not header._window_btn.isEnabled(), "眼前是明言AI，开窗键对它没有意义"  # noqa: SLF001
     assert header.tab_strip().current() == "", "明言AI 不进页签排，占满时没有哪一签是当前的"
-    assert header._back_btn.isEnabled()                               # noqa: SLF001
+    assert win._back_fab.isEnabled(), "明言AI 占满时返回圆钮回得去底下那一页"  # noqa: SLF001
     header._chat_btn.click()                                          # noqa: SLF001
     _settle()
     assert not win.is_chat_page() and win.current_page_key() == "orders", "按下开关 = 收起、回到底下那一页"

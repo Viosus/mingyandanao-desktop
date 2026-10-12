@@ -265,9 +265,9 @@ def test_the_other_painted_buttons_paint_in_both_states() -> None:
 def test_every_back_button_is_an_exception() -> None:
     from activity.customers_activity import CustomersActivity
     from activity.meetings_activity import MeetingsActivity
-    from ui.widgets.content_header import ContentHeader
+    from ui.widgets.back_fab import BackFab
 
-    assert ContentHeader()._back_btn.objectName() in pf.EXCLUDED           # noqa: SLF001
+    assert BackFab().objectName() in pf.EXCLUDED
     for page in (CustomersActivity(), MeetingsActivity()):
         back = page._back_btn                                              # noqa: SLF001
         assert back.property("pressFeedback") == "off", f"{type(page).__name__} 的返回键会荡"

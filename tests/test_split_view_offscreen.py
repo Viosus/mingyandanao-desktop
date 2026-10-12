@@ -829,9 +829,9 @@ def test_back_skips_the_split_page_and_is_a_no_op_while_the_split_pane_is_active
     before = list(win._history)                                        # noqa: SLF001
     win._on_back()                                                     # noqa: SLF001
     assert win.current_page_key() == "format" and win._history == before, "副格活着：历史不动"  # noqa: SLF001
-    assert not win._content_header._back_btn.isEnabled()               # noqa: SLF001
+    assert not win._back_fab.isEnabled()                               # noqa: SLF001
     win._split_ctl.activate("primary")                                 # noqa: SLF001
-    assert win._content_header._back_btn.isEnabled()                   # noqa: SLF001
+    assert win._back_fab.isEnabled()                                   # noqa: SLF001
     win._on_back()                                                     # noqa: SLF001
     assert win.current_page_key() == "home", "返回跳过副格那一页"
     assert win.split_page_key() == "orders"
