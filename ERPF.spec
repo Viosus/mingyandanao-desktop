@@ -195,7 +195,9 @@ _SLIM_DATAS = [
 # 删完必须还在的：删多了比删少了糟（包装出来能装能开，点到某处才炸）
 _MUST_KEEP = [
     "pyside6/qt6network.dll",                       # Qt6Pdf.dll 链接它
-    "pyside6/qt6pdf.dll", "pyside6/qt6pdfwidgets.dll", "pyside6/qtpdf.pyd", "pyside6/qtpdfwidgets.pyd",
+    # Qt6Pdf.dll 仍要留：「把 PDF 当图片读」的图片格式插件链接它。QtPdf / QtPdfWidgets 的 Python 绑定与
+    # Qt6PdfWidgets.dll 2026-10-12 随预览换成 pdfium（ui/widgets/doc_viewer.py）退役，应用一处不 import，不再进包
+    "pyside6/qt6pdf.dll",
     "pyside6/plugins/platforms/qwindows.dll", "pyside6/plugins/platforms/qoffscreen.dll",
     "pyside6/plugins/imageformats/qjpeg.dll", "pyside6/plugins/imageformats/qgif.dll",
     "pyside6/plugins/imageformats/qico.dll", "pyside6/plugins/imageformats/qwebp.dll",

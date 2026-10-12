@@ -614,8 +614,8 @@ def test_slim_filters_keep_what_the_app_loads(spec) -> None:
     """删多了比删少了糟：装得上、开得了，点到某处才炸。"""
     lits = _spec_literals(spec)
     if spec is SPEC:
-        keep = ["PySide6\\Qt6Network.dll", "PySide6\\Qt6Pdf.dll", "PySide6\\Qt6PdfWidgets.dll",
-                "PySide6\\QtPdf.pyd", "PySide6\\QtPdfWidgets.pyd",
+        # QtPdf / QtPdfWidgets 的绑定与 Qt6PdfWidgets.dll 2026-10-12 随预览换成 pdfium 退役；Qt6Pdf.dll 图片插件还链接它
+        keep = ["PySide6\\Qt6Network.dll", "PySide6\\Qt6Pdf.dll",
                 "PySide6\\plugins\\platforms\\qwindows.dll", "PySide6\\plugins\\platforms\\qoffscreen.dll",
                 "libssl-3.dll", "libcrypto-3.dll"]
     else:
@@ -767,3 +767,20 @@ def test_installer_never_deletes_config_or_what_is_still_shipped(iss) -> None:
                       "_internal/libssl-1_1.dll"]
     hit = [p for p in protected if _deleted_by(entries, p)]
     assert not hit, f"{iss.name} 会删掉还要用的文件：{hit}"
+
+
+def test_production_code_never_imports_qttest() -> None:
+    """生产代码不许 import PySide6.QtTest（2026-10-12 打 0.16.0 撞到）：一 import，PyInstaller 的 QtTest hook 就把
+    Win7 垫片 `packaging/win7/PySide6/QtTest.py` 当 DLL 读（`PEFormatError: DOS Header magic not found`），
+    整个 Win7 构建当场失败；Win10 那份也会白白多收一个 Qt6Test.dll。要发按键就 `QApplication.sendEvent(QKeyEvent)`。"""
+    import re
+
+    pat = re.compile(r"^\s*(from\s+PySide6\.QtTest\s+import|import\s+PySide6\.QtTest)", re.M)
+    hits = []
+    for top in ("activity", "bll", "ui"):
+        for path in (ROOT / top).rglob("*.py"):
+            if pat.search(path.read_text(encoding="utf-8")):
+                hits.append(str(path.relative_to(ROOT)))
+    if pat.search((ROOT / "main.py").read_text(encoding="utf-8")):
+        hits.append("main.py")
+    assert hits == [], f"生产代码 import 了 QtTest：{hits}"

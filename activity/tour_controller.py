@@ -237,12 +237,16 @@ class TourController(QObject):
             self._kind, self._key, self._steps, self._i = "page", "orders", steps, -1
             self._show_from(0)
             expect(not mark.isHidden(), "再摆一步没摆出来")
+            # 不用 QtTest：生产代码一 import 它，PyInstaller 的 QtTest hook 就把 Win7 垫片那份 .py 当 DLL 读、
+            # 整个 Win7 构建当场失败（2026-10-12 打 0.16.0 撞到）。直接发一对按键事件，效果同 QTest.keyClick
             try:
-                from PySide6.QtCore import Qt
-                from PySide6.QtTest import QTest
+                from PySide6.QtCore import QEvent, Qt
+                from PySide6.QtGui import QKeyEvent
+                from PySide6.QtWidgets import QApplication
 
-                QTest.keyClick(mark, Qt.Key.Key_Escape)
-            except Exception:  # noqa: BLE001 - 没有 QtTest 就只走键
+                for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+                    QApplication.sendEvent(mark, QKeyEvent(kind, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier))
+            except Exception:  # noqa: BLE001 - 发不出去就只走键
                 pass
             if not mark.isHidden():
                 self._press(BTN_SKIP)
