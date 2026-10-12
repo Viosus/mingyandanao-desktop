@@ -2537,7 +2537,18 @@
   **别拿 `src_path`/`archive_path` 两列拼裸 dict**——那样的行看不见云端。接单页原先自己拼的
   三段分支还有个顺序错误：URL 行只要本机没实体就去若依公共桶重拉，哪怕它早已补传进私有桶。
   Excel 编辑页保存后按 `file_id` + **刚才编辑的那条路径**回传（`resync_if_changed(local_path=)`），
-  这是本地编辑与云端之间最大的一处断链。菜单里只为决定「要不要摆一个菜单项」时**不取件**
+  这是本地编辑与云端之间最大的一处断链。
+  **2026-10-12 Excel 页（人性化改动第 5 条，用户：「Excel 在应用里改不了也看不到图」）——四个病根都在代码里**：
+  ① 第二次保存必失败：回传成功后缓存文件被 `os.replace` 到新键、`_path` 没跟着改，现在 `resync_if_changed(..., on_moved=)` 把新路径交回来；
+  ② 切表取消之后改动写进新选中那张表：记 `_sheet`，取消时下拉放回；③ 数字按字串写：`session.num_or_text`（"007" 仍是文字、"=" 开头是公式、
+  空串写空格——**openpyxl 对 `ws.cell(value=None)` 什么都不设**，清空一格要显式 `cell.value = None`，写用例当场撞到）；
+  ④ `.xls` 的「转成可编辑副本」出的副本没 file_id、不回传、丢样式：改名「转成 xlsx」，登记成库里新的一份（原件那一行的 order_id / 客户跟过去），
+  `convert_xls_to_xlsx` 用 `_xls_styles` 带样式（边框不带）。图片只读显示：`read_sheet` 给浮动图（`ws._images`）与 WPS 嵌入格的图
+  （`xl/cellimages.xml` + `=DISPIMG()`，openpyxl 不认，`read_cell_images` 用 zipfile 读），格里画缩略、双击开预览窗。
+  **保存会丢东西要先问**（查过 openpyxl 3.1.5 的 writer：`xl/cellimages.xml`、`xl/richData/*`、DrawingML 图形、WMF / EMF、表单控件存不回去）：
+  `inspect_book` 的 `lossy`，界面 `ConfirmDialog`「这份表里的…存不进去，照样保存？丢了找不回来。」，AI 工具 `_excel_set_cells` 直接拒
+  「…程序存不进去，没有改。」（铁律 1，工具不能追问）。`write_cells` 一次备份一次保存，`set_cells` 是给 AI 的带上限封装。
+  测试 `tests/test_excel_images_offscreen.py`、`test_excel_activity_offscreen.py` 末段；`test_v04_pages` 那条 `B1 == "1300"` 改成 `== 1300`。菜单里只为决定「要不要摆一个菜单项」时**不取件**
   （看记录里的文件名后缀就够了），否则点右键会像卡死。
   写入侧补了四个漏口：`archive_on_import: false` 不再连带关掉上云（关备份的人想省的是磁盘，
   不是想让文件只存在于他这台机器上）、客户清单、导出产物、若依图纸同步；**没上成云的份数与

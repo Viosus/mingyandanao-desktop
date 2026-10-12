@@ -6,8 +6,8 @@ Office/WPS 才验得了，留作后续）。
 
 口径（与 bll/excel/session.py 一体）：
 - 保存前恒备份原件（`原名.时间戳.bak.xlsx`），改错了有得回；
-- 老 .xls 只能看，改就提示另存 xlsx；.xlsm 直接拒收（写回丢宏）；
-- 「问 AI 改这份表」只把带路径的话**填进对话输入框**，发不发由人（人在环）；
+- 老 .xls 只能看；「转成 xlsx」出一份新的、**登记成库里新的一份**（原件不动）再打开；.xlsm 直接拒收（写回丢宏）；
+- 「问 AI 改这份表」只把带文件编号的话**填进对话输入框**，发不发由人（人在环）；
   AI 真正动手时走 excel_set_cells 工具 → 确认卡片原值回显（铁律 2）。
 - 有未保存改动时换表/换文件要确认，不静默丢。
 
@@ -15,14 +15,29 @@ Office/WPS 才验得了，留作后续）。
 结果句后面那些指去某颗键、「可以到…重试」的下一步一并删了。「有未保存的改动」那一问顺手从 QMessageBox 换成
 `ConfirmDialog`（QMessageBox 在 PySide2 + offscreen 上必段错误，Win7 弹窗关验不到它；
 `ui/widgets/confirm_dialog.py` 文件头记着这是最后一处），正文只剩问题本身。
+
+2026-10-12 人性化改动第 5 条（用户：「Excel 在应用里改不了也看不到图」），病根都在代码里：
+(a) **第二次保存必失败**：回传成功后缓存文件被 `os.replace` 到新键，`_path` 没跟着改 → 下一次「找不到文件」。
+    现在 `resync_if_changed(..., on_moved=self._set_path)`，搬完路径跟上。
+(b) **切表取消之后改动写进新表**：下拉已经指到新表、`_save` 按下拉取表名。现在记 `self._sheet`（`_load_sheet` 里设），
+    取消时把下拉放回去，`_save` 只写 `self._sheet`。
+(c) **数字按字串写**：`session.num_or_text`——"1300" 写回去是数 1300、"007" 仍是文字、"=" 开头是公式、空串是空格。
+(d) **.xls 的「转成可编辑副本」出的副本没有 file_id、不回传、丢样式**：改名「转成 xlsx」，转出来登记成库里新的一份
+    （原件那一行的 order_id / 客户跟过去），按 file_id 打开；样式由 `convert_xls_to_xlsx` 带过去。连不上库就不登记、原因接在后面。
+图片：`read_sheet` 给的浮动图（锚点那一格）与 WPS 嵌入格的图（`=DISPIMG()`）在格里等比画缩略（`_ImageDelegate`），
+嵌入格的格子文字清空、不可编辑；双击那一格开 `DocPreviewDialog` 看原图。**保存会丢东西要先问**（`inspect_book` 的
+`lossy`：WPS / 365 嵌入格的图、图形、WMF / EMF、表单控件，openpyxl 3.1.5 存不回去）——`ConfirmDialog`
+「这份表里的…存不进去，照样保存？丢了找不回来。」，`_exec_dialogs=False` 当取消。
+小件：公式格悬停给 Excel 存过的缓存值；Ctrl+V 从当前格粘贴（按制表符 / 换行拆、越界截断）；
+资源页拖来的 Excel 卡片（`on_library_files_dropped`）按编号后台取回再打开。
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QBrush, QColor
+from PySide6.QtCore import QEvent, Qt
+from PySide6.QtGui import QBrush, QColor, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -30,6 +45,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -42,6 +58,12 @@ from ui.styles.loader import (
     wire_button_cursors,
 )
 from ui.widgets.drag_feedback import PageDragFeedback
+from ui.widgets.tips import item_data_tip
+
+#: 格子数据里放缩略图的角色号（`tips.TIP_KIND_ROLE` 在 0x0100 + 0x0E12，这里离它远一点）
+_IMG_ROLE = Qt.ItemDataRole.UserRole + 41
+#: 有图的行至少撑这么高（像素），不然缩略只剩一道线
+_IMG_ROW_MIN_PX = 72
 
 
 def _col_letter(index: int) -> str:
@@ -76,21 +98,47 @@ def _apply_style(item: QTableWidgetItem, st: dict) -> None:
         item.setTextAlignment(_ALIGN[st["align"]] | Qt.AlignmentFlag.AlignVCenter)
 
 
+class _ImageDelegate(QStyledItemDelegate):
+    """格子里带缩略图（`_IMG_ROLE`）的，在格里等比居中画出来；没有图的格子照常。"""
+
+    def paint(self, painter, option, index) -> None:  # noqa: N802
+        super().paint(painter, option, index)
+        pix = index.data(_IMG_ROLE)
+        if not isinstance(pix, QPixmap) or pix.isNull():
+            return
+        rect = option.rect.adjusted(2, 2, -2, -2)
+        if rect.width() <= 0 or rect.height() <= 0:
+            return
+        scaled = pix.scaled(rect.size(), Qt.AspectRatioMode.KeepAspectRatio,
+                            Qt.TransformationMode.SmoothTransformation)
+        x = rect.x() + (rect.width() - scaled.width()) // 2
+        y = rect.y() + (rect.height() - scaled.height()) // 2
+        painter.drawPixmap(x, y, scaled)
+
+
 class ExcelActivity(PageDragFeedback, PageActivity):
     page_key = "excel"
     page_title = "Excel 编辑"
 
-    #: 测试时置 False：「有未保存的改动」那一问只建不 exec、按「取消」算（不丢改动）——
-    #: 离屏跑模态会卡住，而没人按下「不保存，继续」就不该把改动丢掉（同知识库页的删除确认）
+    #: 测试时置 False：「有未保存的改动」「保存会丢东西」那两问只建不 exec、按「取消」算（不丢改动、不写文件）——
+    #: 离屏跑模态会卡住，而没人按下确认就不该把改动丢掉（同知识库页的删除确认）；图片预览窗同样只建不 exec
     _exec_dialogs = True
 
     def _build(self) -> None:
-        #: 最近一次「有未保存的改动」确认框（离屏用例看它问了什么）
+        #: 最近一次确认框（离屏用例看它问了什么）
         self._last_confirm = None
+        #: 最近一次开的图片预览窗（离屏用例看它开了什么）
+        self._last_preview = None
         self._path = ""
         #: 当前这份表在 files 表里的 id（从接单页跳过来时带上）。保存后据它回传云端。
         self._file_id: int | None = None
         self._editable = False
+        #: 此刻摆着的那张分表（`_save` 只写它，切表取消时下拉放回它）
+        self._sheet = ""
+        #: 保存会丢掉的东西（`inspect_book` 的 lossy），空 = 没发现
+        self._lossy: list = []
+        #: 哪几格有图：{(行0, 列0): ref}，双击按 ref 取原图
+        self._image_refs: dict = {}
         #: 未保存的改动 {(行, 列): 新值}（行列从 1 起）
         self._dirty: dict[tuple[int, int], object] = {}
 
@@ -124,8 +172,8 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         set_btn_role(ask_btn, "muted")
         ask_btn.clicked.connect(self._ask_ai_edit)
         head.addWidget(ask_btn)
-        # 2026-09-04 用户第 7 条：老 .xls 也要能编辑——转成 xlsx 副本再改（原件不动）
-        self._convert_btn = QPushButton("转成可编辑副本")
+        # 2026-09-04 用户第 7 条：老 .xls 也要能编辑——转成 xlsx（登记成库里新的一份）再改，原件不动
+        self._convert_btn = QPushButton("转成 xlsx")
         set_btn_role(self._convert_btn, "ghost")
         self._convert_btn.clicked.connect(self._convert_to_xlsx)
         self._convert_btn.hide()
@@ -134,7 +182,10 @@ class ExcelActivity(PageDragFeedback, PageActivity):
 
         self._table = QTableWidget(0, 0)
         self._table.setAlternatingRowColors(True)
+        self._table.setItemDelegate(_ImageDelegate(self._table))
         self._table.itemChanged.connect(self._on_cell_edited)
+        self._table.cellDoubleClicked.connect(self._on_cell_double_clicked)
+        self._table.installEventFilter(self)
         mark_table(self._table)
         from ui.widgets.table_menu import install_row_menu
 
@@ -159,6 +210,30 @@ class ExcelActivity(PageDragFeedback, PageActivity):
     # 拖放事件一族（含高亮）在 PageDragFeedback 里
     def on_files_dropped(self, paths: list[str]) -> None:
         self._import_then_open(paths[0])
+
+    def on_library_files_dropped(self, rows: list[dict]) -> str:
+        """资源页文件列表拖来的「库里的文件」（{id, name}，2026-10-12）：按编号在后台取回再打开。
+
+        几份一起拖来只开第一份（这一页一次只编辑一份表），其余说一句。没带编号的不收（回不了库，不猜）。
+        """
+        from activity.file_fetch import fetch_then
+
+        picked = [r for r in (rows or ()) if isinstance(r, dict) and r.get("id") is not None]
+        if not picked:
+            said = "交过来的文件没有库里的编号，没有打开。"
+            self._hint.setText(said)
+            return said
+        row = picked[0]
+        fid = int(row["id"])
+        name = str(row.get("name") or "")
+        rest = f"　一次只开一份，其余 {len(picked) - 1} 份没有开。" if len(picked) > 1 else ""
+
+        def ready(path: str, note: str, _extra) -> str:
+            self.open_path(path, fid)
+            opened = self._hint.text()
+            return f"{note} {opened}".strip() + rest
+
+        return fetch_then(self, {"id": fid}, ready, say=self._hint.setText, name=name)
 
     def _pick_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -225,19 +300,23 @@ class ExcelActivity(PageDragFeedback, PageActivity):
             if detect_format(path) == "xls_html":
                 self._path = path
                 self._editable = False
+                self._sheet = ""
+                self._lossy = []
+                self._image_refs = {}
                 self._table.clearContents()
                 self._table.setRowCount(0)
                 self._sheet_box.blockSignals(True)
                 self._sheet_box.clear()
                 self._sheet_box.blockSignals(False)
                 self._convert_btn.setVisible(True)
-                # 只说是什么；怎么办由露出来的那颗「转成可编辑副本」自己说（2026-09-28 铁律 12）
+                # 只说是什么；怎么办由露出来的那颗「转成 xlsx」自己说（2026-09-28 铁律 12）
                 self._hint.setText("这份文件名字叫 .xls，内容其实是网页表格。")
                 return
             self._hint.setText(said)
             return
         self._path = info["path"]
         self._editable = bool(info["editable"])
+        self._lossy = list(info.get("lossy") or [])
         self._dirty = {}
         self._sheet_box.blockSignals(True)
         self._sheet_box.clear()
@@ -273,27 +352,80 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         return said
 
     def _convert_to_xlsx(self) -> str:
-        """把当前只读的 .xls 转成 .xlsx 副本并打开它。返回中文结果。"""
+        """把当前只读的 .xls 转成 .xlsx、**登记成库里新的一份**（原件没有动）并打开它。返回中文结果。
+
+        2026-10-12 之前出的副本落在 exports/ 而且不带 file_id——从此不回传云端、换台机器就没了。
+        现在 `import_file(conn, out, parse=False, order_id=原件那一行的, customer=原件那一行的)`，
+        再按 file_id 打开；连不上库就不登记（照样打开本机那份）、原因接在后面。
+        """
         from bll.excel.session import convert_xls_to_xlsx
 
         if not self._path:
             said = "还没打开 .xls。"
             self._hint.setText(said)
             return said
-        out, said = convert_xls_to_xlsx(self._path)
+        old_name = Path(self._path).name
+        out, conv_said = convert_xls_to_xlsx(self._path)
         if out is None:
-            self._hint.setText(said)
-            return said
-        self.open_path(str(out))
-        self._hint.setText(said + " 现在改的是副本。")
+            self._hint.setText(conv_said)
+            return conv_said
+        fid, local, note = self._register_copy(out)
+        self.open_path(local or str(out), fid)
+        if "网页表格" in conv_said:
+            said = conv_said
+        else:
+            said = f"已把 {old_name} 转成 {out.name}（原件没有动）。"
+        said = f"{said}　{note}".strip() if note else said
+        self._hint.setText(said)
         return said
+
+    def _register_copy(self, out: Path) -> tuple:
+        """把转出来的 xlsx 登记进库（原件那一行的 order_id / 客户跟过去）。返回 (file_id, 本机路径, 一句话)。
+        连不上库 / 登记没成时 file_id 为 None、路径为空、那句话说原因。"""
+        from bll.files_open import local_path_for
+        from bll.sources.importer import import_file
+        from bll.store import db
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            return None, "", f"没有登记进库：{exc}"
+        try:
+            order_id, customer = None, ""
+            if self._file_id is not None:
+                row = conn.execute("SELECT order_id, customer FROM files WHERE id = ?",
+                                   (int(self._file_id),)).fetchone()
+                if row is not None:
+                    order_id = row[0]
+                    customer = str(row[1] or "")
+            result = import_file(conn, out, parse=False, order_id=order_id, customer=customer)
+        except Exception as exc:  # noqa: BLE001 - 登记是旁路，转出来的文件照样能开
+            import sys
+
+            print(f"[excel] 登记转出来的 xlsx 失败 {out}: {exc!r}", file=sys.stderr, flush=True)
+            return None, "", "没有登记进库。"
+        finally:
+            conn.close()
+        if not result.ok or result.file_id is None:
+            return None, "", f"没有登记进库：{result.message}"
+        local, lnote = local_path_for(int(result.file_id))
+        cloud = str(getattr(result, "cloud_note", "") or "")
+        note = "登记成库里新的一份。" + (f"　{cloud}" if cloud else "")
+        return int(result.file_id), local or "", note
 
     def _on_sheet_changed(self) -> None:
         if not self._path or self._sheet_box.currentIndex() < 0:
             return
-        if not self._confirm_discard():
+        want = self._sheet_box.currentText()
+        if want == self._sheet:
             return
-        self._load_sheet(self._sheet_box.currentText())
+        if not self._confirm_discard():
+            # 取消了就把下拉放回正摆着的那张表——不然 `_save` 会把改动写进新选中的那张（2026-10-12 (b)）
+            self._sheet_box.blockSignals(True)
+            self._sheet_box.setCurrentText(self._sheet)
+            self._sheet_box.blockSignals(False)
+            return
+        self._load_sheet(want)
 
     def _load_sheet(self, sheet: str, *, focus: tuple | None = None) -> None:
         """摆一张分表。`focus=(行, 列)`（都是 1 起）时选中并滚到那一格。
@@ -313,6 +445,8 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         merges = data.get("merges") or []
         col_widths = data.get("col_widths") or {}
         row_heights = data.get("row_heights") or {}
+        formulas = data.get("formulas") or {}
+        cell_images = data.get("cell_images") or {}
         n_rows = max(len(rows), 1)
         n_cols = max((len(r) for r in rows), default=1)
         self._table.blockSignals(True)
@@ -327,12 +461,17 @@ class ExcelActivity(PageDragFeedback, PageActivity):
             for r, row in enumerate(rows):
                 for c in range(n_cols):
                     value = row[c] if c < len(row) else ""
-                    item = QTableWidgetItem("" if value is None else str(value))
-                    if not self._editable:
+                    # 嵌入格的图：格子里写的 =DISPIMG() 不是给人看的，清空、不可编辑（2026-10-12）
+                    is_image = (r, c) in cell_images
+                    item = QTableWidgetItem("" if (value is None or is_image) else str(value))
+                    if not self._editable or is_image:
                         item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
                     st = styles.get((r, c))
                     if st:
                         _apply_style(item, st)
+                    cached = formulas.get((r, c))
+                    if cached is not None and not is_image:
+                        item_data_tip(item, f"算出来的值：{cached}")
                     self._table.setItem(r, c, item)
             for r0, c0, rs, cs in merges:
                 if (rs > 1 or cs > 1) and r0 < n_rows and c0 < n_cols:
@@ -345,16 +484,77 @@ class ExcelActivity(PageDragFeedback, PageActivity):
             for r, h in row_heights.items():
                 if 0 <= r < n_rows:
                     self._table.setRowHeight(r, max(16, int(h * 96 / 72)))
+            self._fill_images(data, n_rows, n_cols)
         finally:
             self._table.blockSignals(False)
+        self._sheet = sheet
         self._dirty = {}
         self._sync_save_btn()
         name = Path(self._path).name
         note = data.get("truncated") or ""
         said = f"已打开 {name} 的「{sheet}」。{note}".strip()
+        n_img = int(data.get("image_count") or 0)
+        if n_img:
+            said = f"{said}　表里有 {n_img} 张图片。"
         if focus:
             said = f"{said}　{self._focus_cell(focus, n_rows, n_cols)}".strip()
         self._hint.setText(said)
+
+    def _fill_images(self, data: dict, n_rows: int, n_cols: int) -> None:
+        """把缩略图放进格子的数据里（委托画）、记下每一格对应的原图引用。"""
+        self._image_refs = {}
+        thumbs = data.get("image_thumbs") or {}
+        for (r, c), ref in (data.get("cell_images") or {}).items():
+            thumb = thumbs.get(ref)
+            if thumb:
+                self._put_image(r, c, ref, thumb, n_rows, n_cols)
+        for img in data.get("images") or []:
+            self._put_image(int(img["row"]), int(img["col"]), str(img["ref"]), img.get("thumb") or b"",
+                            n_rows, n_cols)
+
+    def _put_image(self, r: int, c: int, ref: str, thumb: bytes, n_rows: int, n_cols: int) -> None:
+        if not (0 <= r < n_rows and 0 <= c < n_cols) or not thumb:
+            return
+        pix = QPixmap()
+        if not pix.loadFromData(thumb):
+            return
+        item = self._table.item(r, c)
+        if item is None:
+            item = QTableWidgetItem("")
+            self._table.setItem(r, c, item)
+        item.setData(_IMG_ROLE, pix)
+        self._image_refs[(r, c)] = ref
+        if self._table.rowHeight(r) < _IMG_ROW_MIN_PX:
+            self._table.setRowHeight(r, _IMG_ROW_MIN_PX)
+
+    def _on_cell_double_clicked(self, row: int, col: int) -> None:
+        """双击有图的那一格：开预览窗看原图（`DocPreviewDialog`，能转能缩）。没有图的格子不管（照常编辑）。"""
+        ref = self._image_refs.get((row, col))
+        if not ref:
+            return
+        from bll.excel.session import sheet_image
+
+        data, said = sheet_image(self._path, self._sheet, ref)
+        pix = QPixmap()
+        if not data or not pix.loadFromData(data):
+            self._hint.setText(said or "这张图读不出来。")
+            return
+        from activity.file_fetch import dispose
+        from ui.widgets.doc_viewer import DocPreviewDialog
+
+        cell = f"{_col_letter(col + 1)}{row + 1}"
+        dlg = DocPreviewDialog(self.dialog_parent(), title=f"预览：{Path(self._path).name} {self._sheet} {cell}",
+                               tools=("rotate", "zoom", "pen", "close"))
+        dlg.show_pixmap(pix)
+        if not self._exec_dialogs:
+            if self._last_preview is not None:
+                dispose(self._last_preview)
+            self._last_preview = dlg
+            return
+        try:
+            dlg.exec()
+        finally:
+            dispose(dlg)
 
     def _focus_cell(self, focus: tuple, n_rows: int, n_cols: int) -> str:
         """选中并滚到 (行, 列)（1 起）。返回一句中文说明；跳不过去就说为什么。"""
@@ -377,6 +577,68 @@ class ExcelActivity(PageDragFeedback, PageActivity):
 
     # ------------------------------------------------------------ 编辑与保存
 
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        """表格上的 Ctrl+V：从当前格往右往下粘贴（2026-10-12）。别的键照旧。"""
+        if obj is getattr(self, "_table", None) and event.type() == QEvent.Type.KeyPress \
+                and event.matches(QKeySequence.StandardKey.Paste):
+            self._paste_clipboard()
+            return True
+        return super().eventFilter(obj, event)
+
+    def _paste_clipboard(self) -> str:
+        from PySide6.QtWidgets import QApplication
+
+        text = QApplication.clipboard().text()
+        return self._paste_text(text)
+
+    def _paste_text(self, text: str) -> str:
+        """把一段制表符 / 换行分隔的文字从当前格开始写进表格（越界的截掉）。返回「已粘贴 R 行 C 列。」。"""
+        if not self._path:
+            said = "还没打开表格。"
+            self._hint.setText(said)
+            return said
+        if not self._editable:
+            said = "这份表只能看，没有粘贴。"
+            self._hint.setText(said)
+            return said
+        lines = str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        while lines and lines[-1] == "":
+            lines.pop()
+        if not lines:
+            said = "剪贴板里没有文字，没有粘贴。"
+            self._hint.setText(said)
+            return said
+        r0 = max(0, self._table.currentRow())
+        c0 = max(0, self._table.currentColumn())
+        n_rows, n_cols = self._table.rowCount(), self._table.columnCount()
+        rows_done, cols_done = 0, 0
+        for i, line in enumerate(lines):
+            r = r0 + i
+            if r >= n_rows:
+                break
+            wrote = 0
+            for j, value in enumerate(line.split("\t")):
+                c = c0 + j
+                if c >= n_cols:
+                    break
+                item = self._table.item(r, c)
+                if item is None:
+                    item = QTableWidgetItem("")
+                    self._table.setItem(r, c, item)
+                if not (item.flags() & Qt.ItemFlag.ItemIsEditable):
+                    continue
+                if item.text() != value:
+                    item.setText(value)                  # itemChanged → _on_cell_edited 记脏
+                else:
+                    self._dirty[(r + 1, c + 1)] = value
+                wrote += 1
+            rows_done += 1
+            cols_done = max(cols_done, wrote)
+        self._sync_save_btn()
+        said = f"已粘贴 {rows_done} 行 {cols_done} 列。"
+        self._hint.setText(said)
+        return said
+
     def _on_cell_edited(self, item: QTableWidgetItem) -> None:
         if not self._editable:
             return
@@ -389,33 +651,37 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         self._save_btn.setText(f"保存（{n} 处改动）" if n else "保存")
 
     def _save(self) -> None:
-        from bll.excel.session import MAX_CELLS_PER_WRITE, set_cells
+        from bll.excel.session import num_or_text, write_cells
 
         if not self._dirty:
             return
-        sheet = self._sheet_box.currentText()
-        items = sorted(self._dirty.items())
-        # 分批写（session 有单批上限）；每批都备份，最坏也只是多几个备份文件
-        total_ok = 0
-        for i in range(0, len(items), MAX_CELLS_PER_WRITE):
-            batch = [{"cell": f"{_col_letter(col)}{row}", "value": value}
-                     for (row, col), value in items[i:i + MAX_CELLS_PER_WRITE]]
-            ok, said = set_cells(self._path, sheet, batch)
-            if not ok:
-                self._hint.setText(said)
-                return
-            total_ok += len(batch)
+        if self._lossy and not self._confirm_lossy():
+            return
+        sheet = self._sheet or self._sheet_box.currentText()
+        cells = [{"cell": f"{_col_letter(col)}{row}", "value": num_or_text(value)}
+                 for (row, col), value in sorted(self._dirty.items())]
+        ok, said = write_cells(self._path, sheet, cells)
+        if not ok:
+            self._hint.setText(said)
+            return
+        total = len(cells)
         self._dirty = {}
         self._sync_save_btn()
-        said = (f"已保存 {total_ok} 处改动。原件改动前的备份在同目录的 .bak 文件里。"
+        said = (f"已保存 {total} 处改动。原件改动前的备份在同目录的 .bak 文件里。"
                 + self._resync_to_cloud())
         self._hint.setText(said)
+
+    def _set_path(self, new_path: str) -> None:
+        """回传之后缓存文件搬到了新键的位置（`blobs.resync_if_changed(on_moved=)`）：这一页跟着换路径。"""
+        if new_path:
+            self._path = str(new_path)
 
     def _resync_to_cloud(self) -> str:
         """保存之后把新内容回传云端。返回补在提示后面的一句话（没有 id 就返回空串）。
 
         **回传的是「刚才编辑的那条路径」**，不是库里的 `archive_path`——取件改成云端为真
         之后，这一页打开的多半是 `cache/blobs/<键>` 里那份缓存，两者不是同一个文件。
+        回传成功后那份缓存会被搬到新键的位置，`on_moved` 把新路径交回来（不然第二次保存就「找不到文件」）。
         回传失败只是多一句话，绝不把「已保存」说成失败：文件确实已经存到磁盘上了（铁律 3）。
         """
         if self._file_id is None:
@@ -427,7 +693,8 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         except OSError as exc:
             return f"　没能回传云端：{exc}"
         try:
-            changed, note = blobs.resync_if_changed(conn, self._file_id, local_path=self._path)
+            changed, note = blobs.resync_if_changed(conn, self._file_id, local_path=self._path,
+                                                    on_moved=self._set_path)
         except Exception as exc:  # noqa: BLE001 - 回传是旁路，不拦保存
             import sys
 
@@ -437,21 +704,8 @@ class ExcelActivity(PageDragFeedback, PageActivity):
             conn.close()
         return f"　{note}" if changed else f"　没有回传云端：{note}"
 
-    def _confirm_discard(self) -> bool:
-        """有未保存改动时问一声，不静默丢。
-
-        `ConfirmDialog`（QDialog），不是 QMessageBox：后者在 PySide2 + offscreen 上必段错误，
-        Win7 弹窗关里这一问一直验不到。丢改动是危险动作：确认键红、缺省焦点在「取消」。
-        正文只剩问题本身 + 不可逆那半句（2026-09-28 铁律 12）。
-        `_exec_dialogs=False` 只建不弹、按「取消」算——没人按下「不保存，继续」就不该丢。
-        """
-        if not self._dirty:
-            return True
-        from ui.widgets.confirm_dialog import ConfirmDialog
-
-        dlg = ConfirmDialog(self.dialog_parent(), "有未保存的改动",
-                            f"不保存这 {len(self._dirty)} 处改动就换走？丢了找不回来。",
-                            confirm_text="不保存，继续", cancel_text="取消", danger=True)
+    def _run_confirm(self, dlg) -> bool:
+        """把一扇 `ConfirmDialog` 问出去。`_exec_dialogs=False` 只建不弹、按「取消」算（离屏用例看 `_last_confirm`）。"""
         if not self._exec_dialogs:
             if self._last_confirm is not None:
                 self._last_confirm.deleteLater()
@@ -463,11 +717,43 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         finally:
             dlg.deleteLater()
 
+    def _confirm_discard(self) -> bool:
+        """有未保存改动时问一声，不静默丢。
+
+        `ConfirmDialog`（QDialog），不是 QMessageBox：后者在 PySide2 + offscreen 上必段错误，
+        Win7 弹窗关里这一问一直验不到。丢改动是危险动作：确认键红、缺省焦点在「取消」。
+        正文只剩问题本身 + 不可逆那半句（2026-09-28 铁律 12）。没人按下「不保存，继续」就不该丢。
+        """
+        if not self._dirty:
+            return True
+        from ui.widgets.confirm_dialog import ConfirmDialog
+
+        dlg = ConfirmDialog(self.dialog_parent(), "有未保存的改动",
+                            f"不保存这 {len(self._dirty)} 处改动就换走？丢了找不回来。",
+                            confirm_text="不保存，继续", cancel_text="取消", danger=True)
+        return self._run_confirm(dlg)
+
+    def _confirm_lossy(self) -> bool:
+        """保存会把表里的东西丢掉（WPS / 365 嵌入格的图、图形、WMF / EMF、表单控件）：先问一句（2026-10-12）。"""
+        if not self._lossy:
+            return True
+        from ui.widgets.confirm_dialog import ConfirmDialog
+
+        dlg = ConfirmDialog(self.dialog_parent(), "保存",
+                            f"这份表里的{'、'.join(self._lossy)}存不进去，照样保存？丢了找不回来。",
+                            confirm_text="照样保存", cancel_text="取消", danger=True)
+        return self._run_confirm(dlg)
+
     def _ask_ai_edit(self) -> None:
         if not self._path:
             self._hint.setText("还没打开表格。")
             return
-        self.ask_ai.emit(f"帮我改这份表:{self._path}\n要改的是:")
+        name = Path(self._path).name
+        # AI 工具只认 file_id（2026-09-15「所有链接本地盘的接口全都弃用」）：带编号的话模型才找得到这份表
+        if self._file_id is not None:
+            self.ask_ai.emit(f"帮我改这份表（文件编号 {self._file_id}，{name}）：")
+        else:
+            self.ask_ai.emit(f"帮我改这份表（{name}，还没登记进库）：")
 
     # ------------------------------------------------------------ 生命周期
 

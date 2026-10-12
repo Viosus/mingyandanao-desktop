@@ -358,11 +358,17 @@ def _excel_set_cells(conn: sqlite3.Connection, args: dict) -> str:
     真正的逻辑在 `bll/excel/session.set_cells`——界面上的「保存」走同一个函数：
     先备份原件再写、坏地址整批拒绝、一次上限 20 格。
     """
-    from bll.excel.session import set_cells
+    from bll.excel.session import inspect_book, set_cells
 
     path, note, fid = _library_file(conn, args)
     if not path:
         return note
+    # 保存会把表里的东西丢掉（WPS 嵌入格的图片、图形、WMF 这些 openpyxl 存不回去）就直接拒：
+    # 界面那边能先问人一句「照样保存？」，工具不能追问（铁律 1），只能不改（2026-10-12）
+    info, _why = inspect_book(path)
+    lossy = list(info.get("lossy") or []) if info else []
+    if lossy:
+        return f"这份表里的{'、'.join(lossy)}程序存不进去，没有改。"
     ok, said = set_cells(path, str(args.get("sheet") or ""),
                          args.get("cells") if isinstance(args.get("cells"), list) else [])
     if not ok or fid is None:

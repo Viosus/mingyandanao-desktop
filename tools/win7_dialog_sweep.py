@@ -379,6 +379,114 @@ def image_preview_entry(check, workdir):
     return label, run
 
 
+def png_1x1() -> bytes:
+    """一枚 1×1 的红点 PNG（现画；Pillow 两份安装包都带着，手打的字节常量 CRC 容易错）。"""
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGBA", (1, 1), (220, 20, 20, 255)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def make_lossy_xlsx(path, *, image_id: str = "ID_6B0C5D6F"):
+    """手造一份「WPS 嵌入格图片」的 xlsx：C1 写着 `=DISPIMG("ID",1)`，包里多 `xl/cellimages.xml` + rels + 一张 PNG。
+
+    openpyxl 保存会把这三样整个丢掉——Excel 页「保存会丢东西要先问」那一问、AI 工具的拒绝、
+    `read_cell_images` 认格子，都拿它当样本（排查脚本与 `tests/test_excel_images_offscreen.py` 共用这一份）。
+    """
+    import zipfile
+    from pathlib import Path
+
+    from openpyxl import Workbook
+
+    p = Path(str(path))
+    p.parent.mkdir(parents=True, exist_ok=True)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "料单"
+    ws["A1"] = "编号"
+    ws["B1"] = 1200
+    ws["C1"] = f'=DISPIMG("{image_id}",1)'
+    ws["A2"] = "BL-503"
+    wb.save(str(p))
+    cell_images = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+        '<etc:cellImages xmlns:etc="http://www.wps.cn/officeDocument/2017/etCustomData"'
+        ' xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"'
+        ' xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+        ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<etc:cellImage><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="2" name="%s"/><xdr:cNvPicPr/></xdr:nvPicPr>'
+        '<xdr:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>'
+        '<xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic></etc:cellImage>'
+        '</etc:cellImages>' % image_id)
+    rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"'
+        ' Target="media/image9.png"/></Relationships>')
+    with zipfile.ZipFile(str(p), "a", compression=zipfile.ZIP_DEFLATED) as z:
+        z.writestr("xl/cellimages.xml", cell_images)
+        z.writestr("xl/_rels/cellimages.xml.rels", rels)
+        z.writestr("xl/media/image9.png", png_1x1())
+    return p
+
+
+def excel_lossy_save_case(excel, workdir):
+    """Excel 页「保存会丢东西要先问」（2026-10-12）：一份带 WPS 嵌入格图片的 xlsx，打开、改一格、点保存
+    → `ConfirmDialog`「这份表里的…存不进去，照样保存？丢了找不回来。」真 exec（外面的计时器会取消它），
+    取消之后文件没被写、改动还在。窗没弹出来就抛（不许空跑报绿）。跑完把页面复位。返回 (说明, 可调对象)。
+    """
+    from pathlib import Path
+
+    label = "Excel 页 保存会丢掉格子里的图片（确认框）"
+
+    def run() -> None:
+        from PySide6.QtCore import QEvent, QObject
+        from PySide6.QtWidgets import QApplication
+
+        from ui.widgets.confirm_dialog import ConfirmDialog
+
+        xlsx = make_lossy_xlsx(Path(str(workdir)) / "win7_sweep" / "sweep_lossy.xlsx")
+        before = xlsx.read_bytes()
+        shown: list = []
+
+        class _Watch(QObject):
+            def eventFilter(self, obj, ev):                          # noqa: N802 - Qt 的名字
+                if ev.type() == QEvent.Type.Show and isinstance(obj, ConfirmDialog):
+                    shown.append(obj.windowTitle())
+                return False
+
+        app = QApplication.instance()
+        watch = _Watch()
+        saved = (excel._exec_dialogs, excel._path, excel._file_id)  # noqa: SLF001
+        app.installEventFilter(watch)
+        try:
+            excel._exec_dialogs = False                              # noqa: SLF001 - 打开时不问丢改动
+            excel._dirty = {}                                        # noqa: SLF001
+            excel.open_path(str(xlsx))
+            if not excel._lossy:                                     # noqa: SLF001
+                raise RuntimeError("这份手造的 xlsx 没被认出「保存会丢东西」，确认框根本不会弹。")
+            excel._exec_dialogs = True                               # noqa: SLF001
+            excel._table.item(0, 1).setText("1300")                  # noqa: SLF001
+            excel._save()                                            # noqa: SLF001
+            if not shown:
+                raise RuntimeError("点了保存，「保存会丢东西」的确认框没弹出来：这一条是空跑。")
+            if xlsx.read_bytes() != before:
+                raise RuntimeError("确认框被取消了，文件却被写了。")
+            if not excel._dirty:                                     # noqa: SLF001
+                raise RuntimeError("确认框被取消了，改动却被当成存上了。")
+        finally:
+            app.removeEventFilter(watch)
+            excel._dirty = {}                                        # noqa: SLF001
+            excel._sync_save_btn()                                   # noqa: SLF001
+            excel._exec_dialogs = saved[0]                           # noqa: SLF001
+            excel._path, excel._file_id = saved[1], saved[2]         # noqa: SLF001
+
+    return label, run
+
+
 def main() -> int:
     # **先隔离库，再建窗口**（2026-09-24 补，理由同 win7_click_sweep.py 开头那段：
     # 逐页 `_go` 会触发接单页「无号单自动补 LS 号」的写库，验证动作不许改生产数据）
@@ -551,6 +659,8 @@ def main() -> int:
             finally:
                 p._dirty, p._exec_dialogs = saved                          # noqa: SLF001
         cases.append(("Excel 页 丢改动确认", _excel_discard))
+        # 保存会丢东西要先问（2026-10-12 第 5 条）：带 WPS 嵌入格图片的 xlsx 点保存弹的那一问
+        cases.append(excel_lossy_save_case(excel, sandbox))
     # 自绘标题栏的关闭键（2026-09-28 真无边框）：有草稿时点它 = ×，弹同一扇确认框。见 `caption_close_case`
     cases.append(caption_close_case(window))
 

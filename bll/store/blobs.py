@@ -579,7 +579,8 @@ def rows_for_resync(conn: sqlite3.Connection, file_ids) -> dict:
 
 def resync_if_changed(conn: sqlite3.Connection, file_id: int, *,
                       client: "oss.OssClient | None" = None,
-                      local_path: str = "", row: dict | None = None) -> tuple[bool, str]:
+                      local_path: str = "", row: dict | None = None,
+                      on_moved=None) -> tuple[bool, str]:
     """本机用别的程序改过这份文件后，把新内容回传云端（2026-09-07 用户第 3 条
     「所有格式都需要可以用本地应用编辑，然后同步到云端」）。
 
@@ -594,6 +595,10 @@ def resync_if_changed(conn: sqlite3.Connection, file_id: int, *,
 
     `row`：调用方**刚从库里**批量取来的那一行（`rows_for_resync`，2026-10-04 W05）。给了就不再逐份查；
     必须是新鲜的（判「比基准新」靠的正是库里那一格 mtime / sha256），别拿列表里缓存的行冒充。
+
+    `on_moved(新路径)`（2026-10-12）：回传成功后缓存文件会被 `os.replace` 到按新内容取的键上，改的那份从此
+    **换了路径**——Excel 页原先不知道，第二次保存就「找不到文件」。给了这个回调就在搬完之后把新路径交回去。
+    回调抛了只记日志，不影响回传的结果。
     """
     if row is None:
         row = conn.execute(
@@ -659,6 +664,11 @@ def resync_if_changed(conn: sqlite3.Connection, file_id: int, *,
                 new_cache.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(old_cache, new_cache)
                 local = str(new_cache)
+                if callable(on_moved):
+                    try:
+                        on_moved(local)
+                    except Exception as exc:  # noqa: BLE001 - 回调是调用方的事，不许拖累回传
+                        _log(f"on_moved 回调出错 {local}: {exc!r}")
         except OSError as exc:
             _log(f"缓存改名失败 {old_key} -> {key}: {exc!r}")
     conn.execute("UPDATE files SET sha256 = ?, oss_key = ?, mtime = ?, size_bytes = ? WHERE id = ?",

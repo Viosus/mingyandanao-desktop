@@ -263,7 +263,7 @@ def test_excel_page_edit_and_save_backs_up(win, tmp_path) -> None:
     baks = list(tmp_path.glob("*.bak.xlsx"))
     assert len(baks) == 1, "保存没有备份原件"
     assert load_workbook(str(baks[0]))["料单"]["B1"].value == 1200
-    assert load_workbook(str(f))["料单"]["B1"].value == "1300"
+    assert load_workbook(str(f))["料单"]["B1"].value == 1300          # 2026-10-12 起数字按数字写（num_or_text）
 
 
 def test_excel_xls_is_readonly_with_reason(win) -> None:

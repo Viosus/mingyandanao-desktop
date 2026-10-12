@@ -364,6 +364,7 @@ def test_dialog_sweep_registers_both_and_prints_the_degraded_note() -> None:
     assert "本来就不弹" in body
     # 2026-10-12：图片走同一扇预览窗、Excel 页「保存会丢东西」那一问，两条也要在名单上
     assert "image_preview_entry(" in body
+    assert "excel_lossy_save_case(" in body
 
 
 def test_dialog_sweep_image_preview_is_a_real_modal(monkeypatch, tmp_path) -> None:
@@ -399,6 +400,44 @@ def test_dialog_sweep_image_case_fails_when_it_would_run_empty(monkeypatch, tmp_
         check = win._pages["check"]                                   # noqa: SLF001
         check._open_plan = lambda plan: ""                            # noqa: SLF001
         _label, run = sweep.image_preview_entry(check, tmp_path)
+        with pytest.raises(RuntimeError, match="没弹出来"):
+            run()
+    finally:
+        win.close()
+
+
+def test_dialog_sweep_excel_lossy_save_really_asks(tmp_path) -> None:
+    """Excel 页「保存会丢东西」那一问真 exec 到；取消之后文件没被写、改动还在；跑完页面复位。"""
+    from activity.main_window import MainWindow
+    from tools import win7_dialog_sweep as sweep
+
+    win = MainWindow()
+    try:
+        excel = win._pages["excel"]                                   # noqa: SLF001
+        before = (excel._path, excel._file_id, excel._exec_dialogs)   # noqa: SLF001
+        label, run = sweep.excel_lossy_save_case(excel, tmp_path)
+        assert "保存会丢掉" in label
+        with _CloseModals() as closer:
+            run()
+        assert closer.seen, "「保存会丢东西」的确认框没有真弹出来"
+        assert (excel._path, excel._file_id, excel._exec_dialogs) == before   # noqa: SLF001
+        assert not excel._dirty                                       # noqa: SLF001
+    finally:
+        win.close()
+
+
+def test_dialog_sweep_excel_lossy_case_fails_when_it_would_run_empty(tmp_path) -> None:
+    """保存那一步早退（没弹确认框）时要报错，不许空跑报绿。"""
+    import pytest
+
+    from activity.main_window import MainWindow
+    from tools import win7_dialog_sweep as sweep
+
+    win = MainWindow()
+    try:
+        excel = win._pages["excel"]                                   # noqa: SLF001
+        excel._save = lambda: None                                    # noqa: SLF001
+        _label, run = sweep.excel_lossy_save_case(excel, tmp_path)
         with pytest.raises(RuntimeError, match="没弹出来"):
             run()
     finally:

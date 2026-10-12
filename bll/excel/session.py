@@ -13,28 +13,73 @@
 
 公式口径：读时 `data_only=False` 保公式原文（"=A1*B2" 原样给出，**不算值**
 ——算值要打开过 Excel 存过缓存才有，没有就是没有，不编）。写值就是写字面量，
-写 "=..." 开头的就是写公式。
+写 "=..." 开头的就是写公式。2026-10-12 起有公式格时再用 `data_only=True` 只读加载一遍，
+把 Excel 存过的缓存值交出来（`formulas`）给界面放进悬停；没缓存值就没有，不编。
+
+2026-10-12（人性化改动第 5 条：在应用里能改、能看到图）加的几条：
+5. **图片只读显示**：`read_sheet` 多出 `images`（openpyxl 加载进 `ws._images` 的浮动图：锚点那一格 +
+   ≤512px 的 PNG 缩略，上限 `config/formats.yaml` 的 `excel.max_images`）与 `cell_images`
+   （WPS「嵌入单元格」的图：`xl/cellimages.xml` + rels → `xl/media/*`，格子里写的是 `=DISPIMG("ID",1)`，
+   `read_cell_images` 用 zipfile 读，openpyxl 不认它）；`sheet_image` 按需交原图字节。xlrd 不出 .xls 的图，不显示、不声称。
+6. **保存会丢东西要先说**：`inspect_book` 用 zipfile 算 `lossy` 清单。查过 openpyxl 3.1.5 的源码：写回只写
+   `ws._images`（`writer/excel.py` 的 `_write_images` / `_write_drawing`，图与图表），`xl/cellimages.xml`、
+   `xl/richData/*`（Office 365 嵌入格的图）、表单控件（`xl/ctrlProps`）压根不读也不写；DrawingML 里的图形
+   （`reader/drawings.py` 的 `find_images` 只取 blip，`sp` / `cxnSp` / `grpSp` 直接丢，连 warn 都写着
+   「Shapes and drawings will be lost」）；WMF 在 `find_images` 里点名丢掉、EMF 没有解码器存不回去。
+   界面那边遇到 `lossy` 先问人一句「照样保存？」，AI 工具直接不改（铁律 1）。
+7. **数字按数字写**：`num_or_text`（原先只给网页假 xls 用的那个）升成公开的——界面格子里的 "1300" 写回去是
+   数 1300，"007" 这种带前导零的照旧是文字，"=" 开头的是公式，空串写 None。
+8. `write_cells` 一次备份一次保存、不设格数上限（界面的「保存」用）；`set_cells` 是给 AI 工具用的带上限封装。
 """
 
 from __future__ import annotations
 
+import io
 import re
 import shutil
+import sys
+import zipfile
 from html.parser import HTMLParser
 from pathlib import Path
+
 from bll import clock
 
 
 #: 一次批量改格的上限（AI 工具用；防一句话铺满整张表）
 MAX_CELLS_PER_WRITE = 20
+#: 一张表最多显示多少张浮动图片（`config/formats.yaml` 的 `excel.max_images` 读不到时的缺省）
+MAX_IMAGES_DEFAULT = 60
+#: 缩略图最长边（像素）
+THUMB_MAX_PX = 512
 
 _CELL_RE = re.compile(r"^([A-Za-z]{1,3})([0-9]{1,7})$")
+#: WPS 嵌入单元格的图：格子里的公式长这样 `=DISPIMG("ID_6B0C5D6F",1)`（也见过 `=_xlfn.DISPIMG(...)`）
+_DISPIMG_RE = re.compile(r'DISPIMG\("([^"]+)"')
+
+
+def _log(msg: str) -> None:
+    print(f"[excel] {msg}", file=sys.stderr, flush=True)
+
+
+def max_images() -> int:
+    """`excel.max_images`（formats.yaml），读不到按 `MAX_IMAGES_DEFAULT`。"""
+    try:
+        from bll.config import load_formats_config
+
+        raw = ((load_formats_config() or {}).get("excel") or {}).get("max_images")
+        got = int(raw)
+        if isinstance(raw, bool) or got < 0:
+            return MAX_IMAGES_DEFAULT
+        return min(got, 2000)
+    except Exception:  # noqa: BLE001 - 配置坏了按缺省
+        return MAX_IMAGES_DEFAULT
 
 
 def inspect_book(path: str | Path) -> tuple[dict | None, str]:
     """看一份 Excel 能不能编辑。返回 (信息, 中文说明)；不能打开时信息为 None。
 
-    信息：{"path", "editable": bool, "sheets": [名字…], "why_readonly": str}
+    信息：{"path", "editable": bool, "sheets": [名字…], "why_readonly": str,
+          "lossy": [保存会丢掉的东西…（中文）]}
     """
     p = Path(str(path or "").strip())
     if not str(p).strip():
@@ -55,7 +100,7 @@ def inspect_book(path: str | Path) -> tuple[dict | None, str]:
         except Exception:  # noqa: BLE001
             return None, "这份 .xls 读不出来，可能已损坏。"
         return ({"path": str(p), "editable": False, "sheets": sheets,
-                 "why_readonly": "老格式（.xls）只能看。"}, "")
+                 "why_readonly": "老格式（.xls）只能看。", "lossy": []}, "")
     if suffix != ".xlsx":
         return None, f"{suffix} 不是 Excel 文件（只认 .xlsx 与 .xls）。"
 
@@ -68,14 +113,84 @@ def inspect_book(path: str | Path) -> tuple[dict | None, str]:
     except Exception:  # noqa: BLE001
         return None, "这份 .xlsx 打不开，可能已损坏或被加密。"
     return {"path": str(p), "editable": True, "sheets": sheets,
-            "why_readonly": ""}, ""
+            "why_readonly": "", "lossy": lossy_parts(p)}, ""
+
+
+def _zip_names(p: Path) -> list:
+    try:
+        with zipfile.ZipFile(str(p)) as z:
+            return list(z.namelist())
+    except (OSError, zipfile.BadZipFile):
+        return []
+
+
+def _count_tags(data: bytes, *locals_: str) -> int:
+    """XML 里本地名叫这几个的元素有几个（不管命名空间前缀；解析不了就按文本粗数）。"""
+    try:
+        from xml.etree import ElementTree as ET
+
+        root = ET.fromstring(data)
+    except Exception:  # noqa: BLE001
+        text = data.decode("utf-8", "ignore")
+        return sum(text.count(f":{name} ") + text.count(f":{name}>") + text.count(f"<{name} ")
+                   for name in locals_)
+    wanted = set(locals_)
+    return sum(1 for el in root.iter() if str(el.tag).rsplit("}", 1)[-1] in wanted)
+
+
+def lossy_parts(path: str | Path) -> list:
+    """这份 xlsx 里 openpyxl 写回时会丢掉的东西（中文短语，空列表 = 没发现）。只看包里有什么，不加载工作簿。
+
+    判据逐条对着 openpyxl 3.1.5 的源码（见文件头第 6 条）：
+    - `xl/cellimages.xml`：WPS 嵌入单元格的图（openpyxl 不认这个部件）；
+    - `xl/richData/`：Office 365 嵌入单元格的图（同上）；
+    - 绘图层里的 `sp` / `cxnSp` / `grpSp`：图形、连接线、组合（`find_images` 只取图片与图表）；
+    - `xl/media/*.wmf|emf`：WMF 在 `find_images` 里点名丢，EMF 没有解码器、存回时转不成 PNG；
+    - `xl/ctrlProps/`：表单控件（按钮、下拉这类），openpyxl 不读不写。
+    图表、批注、数据有效性这些 openpyxl 能存回（有损不算丢），不列。
+    """
+    p = Path(str(path))
+    names = _zip_names(p)
+    if not names:
+        return []
+    out: list = []
+    try:
+        with zipfile.ZipFile(str(p)) as z:
+            if "xl/cellimages.xml" in names:
+                n = _count_tags(z.read("xl/cellimages.xml"), "cellImage")
+                out.append(f"格子里的 {n} 张图片（WPS 嵌入）" if n else "格子里的图片（WPS 嵌入）")
+            rich = [n for n in names if n.startswith("xl/richData/")]
+            if rich:
+                n = 0
+                for name in rich:
+                    if name.endswith("rdrichvalue.xml"):
+                        n = _count_tags(z.read(name), "rv")
+                out.append(f"格子里的 {n} 张图片（Office 365 嵌入）" if n else "格子里的图片（Office 365 嵌入）")
+            shapes = 0
+            for name in names:
+                if name.startswith("xl/drawings/") and name.endswith(".xml") and "/_rels/" not in name:
+                    shapes += _count_tags(z.read(name), "sp", "cxnSp", "grpSp")
+            if shapes:
+                out.append(f"{shapes} 个图形")
+            meta = [n for n in names if n.startswith("xl/media/") and n.lower().endswith((".wmf", ".emf"))]
+            if meta:
+                out.append(f"{len(meta)} 张 WMF / EMF 格式的图")
+            ctrls = [n for n in names if n.startswith("xl/ctrlProps/")]
+            if ctrls:
+                out.append(f"{len(ctrls)} 个表单控件")
+    except (OSError, zipfile.BadZipFile, KeyError) as exc:
+        _log(f"算不出 {p.name} 保存会丢什么: {exc!r}")
+    return out
 
 
 def read_sheet(path: str | Path, sheet: str = "", *,
                max_rows: int = 500, max_cols: int = 50) -> tuple[dict | None, str]:
-    """读一张表。返回 ({"sheet", "rows": [[…]], "truncated": str}, 说明)。
+    """读一张表。返回 ({"sheet", "rows": [[…]], "truncated": str, …}, 说明)。
 
     截断**如实报**：超出上限只给前面这些并写清共多少（铁律 3）。
+    2026-10-12 起还有：`images`（浮动图 [{"row", "col", "thumb", "ref", "width", "height"}]，0 起算的格、PNG 缩略）、
+    `cell_images`（{(行, 列): "cell:<ID>"}，WPS 嵌入格的图）、`image_thumbs`（{"cell:<ID>": PNG 缩略}）、
+    `formulas`（{(行, 列): Excel 存过的缓存值}，只有公式格、只有有缓存值的）、`lossy`、`image_count`。
     """
     info, said = inspect_book(path)
     if info is None:
@@ -94,6 +209,10 @@ def read_sheet(path: str | Path, sheet: str = "", *,
     merges: list[tuple[int, int, int, int]] = []          # (行0, 列0, 跨行数, 跨列数)，0 起算
     col_widths: dict[int, float] = {}                     # 列 → Excel 字符宽
     row_heights: dict[int, float] = {}                    # 行 → 磅
+    images: list = []                                     # 浮动图（见文件头第 5 条）
+    cell_images: dict = {}                                # {(行0, 列0): "cell:<ID>"}
+    image_thumbs: dict = {}                               # {"cell:<ID>": PNG 缩略}
+    formulas: dict = {}                                   # {(行0, 列0): 缓存值}
     if p.suffix.lower() == ".xls":
         import xlrd
 
@@ -130,8 +249,31 @@ def read_sheet(path: str | Path, sheet: str = "", *,
                     if r_i + 1 >= max_rows:
                         break
                 merges, col_widths, row_heights = _xlsx_layout(ws, shown_r, shown_c)
+                images = _xlsx_images(ws, shown_r, shown_c, max_images())
         finally:
             wb.close()
+        # WPS 嵌入格的图：格子里写的是 =DISPIMG("ID",1)，图在包里的 xl/cellimages.xml 那一侧
+        wanted: dict = {}
+        for r_i, row in enumerate(rows):
+            for c_i, value in enumerate(row):
+                if isinstance(value, str) and "DISPIMG" in value:
+                    m = _DISPIMG_RE.search(value)
+                    if m:
+                        wanted[(r_i, c_i)] = m.group(1)
+        if wanted:
+            originals = read_cell_images(p)
+            for pos, image_id in wanted.items():
+                data = originals.get(image_id)
+                if data is None:
+                    continue
+                key = f"cell:{image_id}"
+                if key not in image_thumbs:
+                    thumb = _thumb_png(data)
+                    if not thumb:
+                        continue
+                    image_thumbs[key] = thumb
+                cell_images[pos] = key
+        formulas = _cached_values(p, sheet, rows, cell_images)
 
     truncated = ""
     if total_rows > max_rows or total_cols > max_cols:
@@ -142,7 +284,166 @@ def read_sheet(path: str | Path, sheet: str = "", *,
             "editable": info["editable"],
             "why_readonly": info["why_readonly"],
             "styles": styles, "merges": merges,
-            "col_widths": col_widths, "row_heights": row_heights}, ""
+            "col_widths": col_widths, "row_heights": row_heights,
+            "images": images, "cell_images": cell_images, "image_thumbs": image_thumbs,
+            "image_count": len(images) + len(cell_images),
+            "formulas": formulas, "lossy": list(info.get("lossy") or [])}, ""
+
+
+# ---------------------------------------------------------------- 图片（只读显示；拿不到就不给）
+
+def _thumb_png(data: bytes, max_px: int = THUMB_MAX_PX) -> bytes:
+    """原图字节 → 最长边不超过 `max_px` 的 PNG 缩略。PIL 打不开（WMF / EMF、坏图）回空字节。"""
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(data)) as img:
+            img.load()
+            if img.mode not in ("RGB", "RGBA"):
+                img = img.convert("RGBA" if "A" in img.mode or img.mode == "P" else "RGB")
+            img.thumbnail((max_px, max_px))
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            return buf.getvalue()
+    except Exception:  # noqa: BLE001 - 认不出的图就不画，不报错
+        return b""
+
+
+def _xlsx_images(ws, n_rows: int, n_cols: int, limit: int) -> list:
+    """openpyxl 加载进 `ws._images` 的浮动图：锚点那一格 + 缩略。超出显示区域、没有锚点的（绝对定位）不算。"""
+    out: list = []
+    try:
+        pictures = list(getattr(ws, "_images", None) or [])
+    except Exception:  # noqa: BLE001
+        return out
+    for i, img in enumerate(pictures):
+        if len(out) >= max(0, int(limit)):
+            break
+        anchor = getattr(img, "anchor", None)
+        frm = getattr(anchor, "_from", None)
+        if frm is None:
+            continue
+        try:
+            r, c = int(frm.row), int(frm.col)
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if r < 0 or c < 0 or r >= n_rows or c >= n_cols:
+            continue
+        try:
+            data = img._data()                       # noqa: SLF001 - openpyxl 的接口就叫这个
+        except Exception:  # noqa: BLE001
+            continue
+        thumb = _thumb_png(data)
+        if not thumb:
+            continue
+        out.append({"row": r, "col": c, "thumb": thumb, "ref": f"float:{i}",
+                    "width": int(getattr(img, "width", 0) or 0), "height": int(getattr(img, "height", 0) or 0)})
+    return out
+
+
+def read_cell_images(path: str | Path) -> dict:
+    """WPS 嵌入单元格的图：{图片 ID: 原图字节}。没有 `xl/cellimages.xml` 回空字典。
+
+    用 zipfile 读（openpyxl 不认这个部件）：`xl/cellimages.xml` 里每个 cellImage 的 `cNvPr name` 是格子里
+    `DISPIMG("…")` 引用的 ID、`blip r:embed` 是 rels 里的 Id，`xl/_rels/cellimages.xml.rels` 把 Id 对到
+    `media/imageN.png`。解析不了就当没有，不猜。
+    """
+    p = Path(str(path))
+    out: dict = {}
+    try:
+        with zipfile.ZipFile(str(p)) as z:
+            names = set(z.namelist())
+            if "xl/cellimages.xml" not in names:
+                return out
+            from xml.etree import ElementTree as ET
+
+            root = ET.fromstring(z.read("xl/cellimages.xml"))
+            rels: dict = {}
+            if "xl/_rels/cellimages.xml.rels" in names:
+                rel_root = ET.fromstring(z.read("xl/_rels/cellimages.xml.rels"))
+                for el in rel_root.iter():
+                    if str(el.tag).rsplit("}", 1)[-1] == "Relationship":
+                        rels[el.attrib.get("Id", "")] = el.attrib.get("Target", "")
+            for el in root.iter():
+                if str(el.tag).rsplit("}", 1)[-1] != "cellImage":
+                    continue
+                image_id, embed = "", ""
+                for sub in el.iter():
+                    local = str(sub.tag).rsplit("}", 1)[-1]
+                    if local == "cNvPr" and not image_id:
+                        image_id = sub.attrib.get("name", "")
+                    elif local == "blip" and not embed:
+                        for k, v in sub.attrib.items():
+                            if k.rsplit("}", 1)[-1] == "embed":
+                                embed = v
+                target = rels.get(embed, "")
+                if not image_id or not target:
+                    continue
+                member = target.lstrip("/") if target.startswith("/") else "xl/" + target
+                if member in names:
+                    out[image_id] = z.read(member)
+    except Exception as exc:  # noqa: BLE001 - 读不出就没有图
+        _log(f"读不出 {p.name} 里格子的图片: {exc!r}")
+        return {}
+    return out
+
+
+def sheet_image(path: str | Path, sheet: str, ref: str) -> tuple:
+    """按 `read_sheet` 给的 `ref` 取原图字节：`float:<序号>` 是浮动图，`cell:<ID>` 是 WPS 嵌入格的图。
+    返回 (字节, 中文说明)；取不到字节为 None。"""
+    ref = str(ref or "")
+    p = Path(str(path))
+    if ref.startswith("cell:"):
+        data = read_cell_images(p).get(ref[len("cell:"):])
+        return (data, "") if data else (None, "这张图在文件里找不到了。")
+    if ref.startswith("float:"):
+        try:
+            index = int(ref[len("float:"):])
+        except ValueError:
+            return None, "这张图的编号认不出。"
+        try:
+            from openpyxl import load_workbook
+
+            wb = load_workbook(str(p), read_only=False, data_only=True)
+            try:
+                ws = wb[sheet] if sheet and sheet in wb.sheetnames else wb[wb.sheetnames[0]]
+                pictures = list(getattr(ws, "_images", None) or [])
+                if not 0 <= index < len(pictures):
+                    return None, "这张图在文件里找不到了。"
+                return pictures[index]._data(), ""          # noqa: SLF001
+            finally:
+                wb.close()
+        except Exception as exc:  # noqa: BLE001
+            _log(f"取不出 {p.name} 的第 {index} 张图: {exc!r}")
+            return None, "这张图读不出来。"
+    return None, "这张图的编号认不出。"
+
+
+def _cached_values(p: Path, sheet: str, rows: list, skip: dict) -> dict:
+    """公式格 Excel 存过的缓存值（`data_only=True` 只读再加载一遍）。没有公式格就不加载；没缓存值就没有。"""
+    cells = [(r, c) for r, row in enumerate(rows) for c, v in enumerate(row)
+             if isinstance(v, str) and v.startswith("=") and (r, c) not in skip]
+    if not cells:
+        return {}
+    out: dict = {}
+    try:
+        from openpyxl import load_workbook
+
+        wb = load_workbook(str(p), read_only=True, data_only=True)
+        try:
+            ws = wb[sheet]
+            max_r = max(r for r, _c in cells) + 1
+            max_c = max(c for _r, c in cells) + 1
+            grid = [list(row) for row in ws.iter_rows(min_row=1, max_row=max_r, max_col=max_c, values_only=True)]
+        finally:
+            wb.close()
+    except Exception as exc:  # noqa: BLE001 - 读不出缓存值就不给
+        _log(f"读不出 {p.name} 公式的缓存值: {exc!r}")
+        return {}
+    for r, c in cells:
+        if r < len(grid) and c < len(grid[r]) and grid[r][c] is not None:
+            out[(r, c)] = grid[r][c]
+    return out
 
 
 # ---------------------------------------------------------------- 格式提取（只读；拿不到就不给）
@@ -313,10 +614,21 @@ def backup_path_of(path: str | Path) -> Path:
 
 def set_cells(path: str | Path, sheet: str,
               cells: list[dict]) -> tuple[bool, str]:
+    """AI 工具用的批量改格：一次最多 `MAX_CELLS_PER_WRITE` 格，其余同 `write_cells`。"""
+    if isinstance(cells, list) and len(cells) > MAX_CELLS_PER_WRITE:
+        return False, (f"一次最多改 {MAX_CELLS_PER_WRITE} 格（这次给了 {len(cells)} 格）。"
+                       "拆成几批来，每批都会弹确认。")
+    return write_cells(path, sheet, cells)
+
+
+def write_cells(path: str | Path, sheet: str,
+                cells: list[dict]) -> tuple[bool, str]:
     """批量改格并保存。cells = [{"cell": "D5", "value": …}, …]。
 
-    **先备份后写**；任何一格地址/表名不对就整批不动（要么全改要么全不改，
-    不留半截）。返回 (成败, 中文说明——含备份文件名)。
+    **先备份后写**，一次备份、一次保存；任何一格地址/表名不对就整批不动（要么全改要么全不改，
+    不留半截）。返回 (成败, 中文说明——含备份文件名)。不设格数上限（界面的「保存」用；
+    AI 工具走 `set_cells`）。保存会丢掉的东西（`inspect_book` 的 `lossy`）这里**不拦**：
+    界面先问过人、AI 工具先拒了，这里只管写。
     """
     info, said = inspect_book(path)
     if info is None:
@@ -329,9 +641,6 @@ def set_cells(path: str | Path, sheet: str,
                        f"有的是:{'、'.join(info['sheets'])}")
     if not isinstance(cells, list) or not cells:
         return False, "没有给出要改的单元格。"
-    if len(cells) > MAX_CELLS_PER_WRITE:
-        return False, (f"一次最多改 {MAX_CELLS_PER_WRITE} 格（这次给了 {len(cells)} 格）。"
-                       "拆成几批来，每批都会弹确认。")
 
     parsed: list[tuple[int, int, object]] = []
     for c in cells:
@@ -355,7 +664,8 @@ def set_cells(path: str | Path, sheet: str,
         wb = load_workbook(str(p), data_only=False)
         ws = wb[sheet]
         for row, col, value in parsed:
-            ws.cell(row=row, column=col, value=value)
+            # 不走 `ws.cell(..., value=None)`：openpyxl 对 None 什么都不设，清空一格得显式赋 None
+            ws.cell(row=row, column=col).value = value
         wb.save(str(p))
         wb.close()
     except Exception as exc:  # noqa: BLE001 - 写坏了如实报，备份还在
@@ -389,13 +699,28 @@ def _decode_html(data: bytes) -> str:
     return data.decode("gb18030", "replace")
 
 
-def _num_or_text(s: str):
-    """纯数字转数值,但**前导零的（像编号 007）保持文本**,不改内容（铁律 3）。"""
-    t = s.replace(",", "").strip()
+def num_or_text(value):
+    """界面 / 网页表格里的一格文字 → 写进 Excel 的值（2026-10-12 升成公开的，原先只给网页假 xls 用）。
+
+    纯数字转数值（去千分位：`1,300` 与全角 `1，300` 都认），但**前导零的（像编号 007）保持文本**、
+    `=` 开头的仍是公式、空串写 None（Excel 里的空格），其余原样——不改内容（铁律 3）。
+    不是字符串的原样返回（已经是数的就不动）。
+    """
+    if not isinstance(value, str):
+        return value
+    if value == "":
+        return None
+    if value.startswith("="):
+        return value
+    t = value.replace(",", "").replace("，", "").strip()
     if not re.fullmatch(r"-?\d+(\.\d+)?", t) or re.match(r"-?0\d", t):
-        return s
+        return value
     f = float(t)
     return int(f) if f.is_integer() else f
+
+
+#: 老名字（网页假 xls 那条路一直这么调）
+_num_or_text = num_or_text
 
 
 class _HtmlTables(HTMLParser):
@@ -487,7 +812,9 @@ def convert_xls_to_xlsx(path: str | Path, out_dir: str | Path | None = None,
                         ) -> tuple[Path | None, str]:
     """把老 .xls 转成可编辑的 .xlsx **副本**（2026-09-04 用户第 7 条：Excel 要能编辑）。
 
-    保值、保合并格、保列宽；字体 / 边框 / 底色这些样式**不保**，返回文案里会说明。
+    保值、保合并格、保列宽；2026-10-12 起粗斜 / 字号 / 字色 / 底色 / 对齐 / 行高也带过去
+    （拿 `_xls_styles` 读出来的那一份——与界面显示 .xls 时画的是同一套）；**边框不带**（xlrd 那边
+    读得出但对不齐 openpyxl 的样式，宁可不带也不带错），返回文案里只说真没带过去的。
     副本落在 out_dir（缺省 = 数据盘 exports 目录）——客户目录只读，不往里写。
     原件一个字节不动。
     """
@@ -504,12 +831,15 @@ def convert_xls_to_xlsx(path: str | Path, out_dir: str | Path | None = None,
     try:
         import xlrd
         from openpyxl import Workbook
+        from openpyxl.styles import Alignment, Font, PatternFill
         from openpyxl.utils import get_column_letter
     except ImportError as exc:
         return None, f"缺少转换需要的库（{exc}）。"
+    has_fmt = True
     try:
         book = xlrd.open_workbook(str(p), formatting_info=True)
     except Exception:  # noqa: BLE001
+        has_fmt = False
         try:
             book = xlrd.open_workbook(str(p))
         except Exception:  # noqa: BLE001
@@ -517,6 +847,7 @@ def convert_xls_to_xlsx(path: str | Path, out_dir: str | Path | None = None,
 
     wb = Workbook()
     wb.remove(wb.active)
+    styled = 0
     for sh in book.sheets():
         ws = wb.create_sheet(sh.name[:31] or "Sheet")
         for r in range(sh.nrows):
@@ -540,6 +871,22 @@ def convert_xls_to_xlsx(path: str | Path, out_dir: str | Path | None = None,
         for c, info in (getattr(sh, "colinfo_map", None) or {}).items():
             if c < 256 and info.width:
                 ws.column_dimensions[get_column_letter(c + 1)].width = round(info.width / 256, 2)
+        if has_fmt:
+            # 样式照界面显示 .xls 时读的那一份搬过去（粗斜 / 字号 / 字色 / 底色 / 对齐 / 行高）；边框不搬
+            styles, _merges, _widths, heights = _xls_styles(book, sh, sh.nrows, sh.ncols)
+            for (r, c), st in styles.items():
+                cell = ws.cell(row=r + 1, column=c + 1)
+                if st.get("bold") or st.get("italic") or st.get("size") or st.get("fg"):
+                    cell.font = Font(bold=bool(st.get("bold")), italic=bool(st.get("italic")),
+                                     size=st.get("size") or None,
+                                     color=("FF" + st["fg"][1:]) if st.get("fg") else None)
+                if st.get("bg"):
+                    cell.fill = PatternFill(fill_type="solid", fgColor="FF" + st["bg"][1:])
+                if st.get("align"):
+                    cell.alignment = Alignment(horizontal=st["align"])
+                styled += 1
+            for r, h in heights.items():
+                ws.row_dimensions[r + 1].height = h
 
     if out_dir is None:
         from bll.exports import export_root
@@ -553,6 +900,7 @@ def convert_xls_to_xlsx(path: str | Path, out_dir: str | Path | None = None,
         wb.save(str(out))
     except OSError as exc:
         return None, f"副本写不出去（{exc}）。"
-    return out, (f"已把 {p.name} 转成可编辑副本 {out.name}（在 {out_dir}）。"
-                 "数字和文字都在，合并格与列宽保留了；字体、边框、底色没有带过来。"
-                 "原件没有动。")
+    kept = "合并格、列宽、粗斜、字号、字色、底色、对齐、行高都带过来了；边框没有带" if styled or has_fmt \
+        else "合并格与列宽保留了；这份 .xls 不带格式记录，字体、底色没有带过来"
+    return out, (f"已把 {p.name} 转成 {out.name}（在 {out_dir}）。"
+                 f"数字和文字都在，{kept}。原件没有动。")
