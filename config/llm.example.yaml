@@ -17,7 +17,7 @@
 #
 # ⚠ 联网搜索（2026-10-12 用户「不要把它做成不能联网的agent」）：明言AI 的 web_search 工具由阿里百炼在模型服务
 #   那边搜（请求顶层 enable_search，bll/ai/web_tools.py），用户问的那句话经百炼脱敏改写后再检索——去向仍是
-#   上面那两家之一，不另接第三方搜索 API、不加新 key；turbo 3 元 / 千次另计。DeepSeek 直连没有这个功能。
+#   上面那两家之一，不另接第三方搜索 API、不加新 key；缺省 max 4 元 / 千次（turbo 3 元）另计。DeepSeek 直连没有这个功能。
 #   开关与策略在 config/ai_routing.yaml 的 web_search 段（不在这份里：这份由服务器整份下发覆盖）。
 #
 # ⚠ 密钥下发（2026-08-31 用户拍板「所有人下完了都同一个百炼和 deepseek」）：

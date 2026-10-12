@@ -131,5 +131,6 @@ tool_groups:
 # 代码层有同样一份缺省（老机器上的 yaml 没有这一段）。
 web_search:
   enabled: true
-  # turbo / max；别的值按 turbo（agent 那两种要流式且另计费，程序不收）
-  strategy: turbo
+  # max / turbo；别的值按 max（agent 那两种要流式且另计费，程序不收）。
+  # 缺省 max：2026-10-12 真 key 实测 turbo 对 ASTM C1048 回「没搜到」、max 查到了；平台不给网址，来源是资料标题
+  strategy: max

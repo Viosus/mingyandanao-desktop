@@ -1235,7 +1235,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     ToolSpec("web_search",
              "联网搜索（由模型服务那边完成）：资料库里没有的标准（ASTM / EN / ISO 这类国外标准、没收录的国标）"
              "与网上才有的事用它。国标与工艺先用 search_reference 查资料库，没有再联网。"
-             "回答时要说明来自网上并带上它给的来源网站与网址，内容未经核实也要说一句。只读，不碰库",
+             "回答时要说明来自网上并带上它给的来源（资料标题或网站名；平台多半不给网址），内容未经核实也要说一句。只读，不碰库",
              _p({"query": {"type": "string", "description": "要搜什么，一句话"},
                  "recency_days": {"type": "integer", "description": "只要最近多少天内的，不填不限"}}, ["query"]),
              _web_tools.web_search, True, needs_ctx=True, needs_db=False),

@@ -20,9 +20,14 @@ turbo / max、`freshness` 7 / 30 / 180 / 365 天；这个协议**拿不到结构
 用量照 `对话用量记录.log` 的写法记一笔（`profile="web_search"`、第几次调用记 0——它不是对话循环里的某一轮）。
 
 参数在 `config/ai_routing.yaml` 的 `web_search` 段（铁律 4），代码层同缺省 `DEFAULTS`（升级机器的 yaml 没有这一段）；
-策略只认 turbo / max（agent 那两种要流式且另计费，不收），别的值按 turbo。计费 turbo 3 元 / 千次另算，
+策略只认 max / turbo（agent 那两种要流式且另计费，不收），缺省与别的值都按 max。计费 max 4 元 / 千次（turbo 3 元）另算，
 整个主账号 15 RPS 封顶（超了百炼不报错、只是跳过搜索）。
-纯 bll、零 Qt；handler 不碰库（`ToolSpec.needs_db=False`，库连不上照样能查）。**没用真模型跑过。**
+纯 bll、零 Qt；handler 不碰库（`ToolSpec.needs_db=False`，库连不上照样能查）。
+
+**2026-10-12 真 key 实测**（qwen3.8-max / flash，同一问「ASTM C1048 表面压应力与碎片」）：搜索真跑了（提示词从百来个 token
+涨到 3000～4600，百炼把检到的资料塞进去）；turbo 回「没搜到」，max 查到「全钢化 ≥ 69 MPa（10,000 psi）、半钢化 24～52 MPa」
+并逐条写出资料标题；EN 12150「50mm 方框 ≥ 40 粒」也对。思考链开着 34～63 秒，关掉 7～14 秒。所以缺省 max + `thinking=False`，
+内层提示词照实写「资料可能标成知识库」（原先那句让模型回没搜到）。**平台不给网址**，来源只有资料标题——提示词不再硬要网址。
 """
 
 from __future__ import annotations
@@ -35,7 +40,9 @@ from bll.ai.llm_client import LlmError
 from bll.ai.sanitize import sanitize_reply
 
 #: 代码层缺省（铁律 4：yaml 里同一份；升级机器读不到新增段）
-DEFAULTS = {"enabled": True, "strategy": "turbo"}
+#: 缺省 max（2026-10-12 真 key 实测：turbo 对「ASTM C1048 表面压应力」回「没搜到」，max 查到 ≥ 69 MPa / 10,000 psi；
+#: max 4 元 / 千次，turbo 3 元）
+DEFAULTS = {"enabled": True, "strategy": "max"}
 #: 只许这两种；agent / agent_max 要流式且另计费
 STRATEGIES = ("turbo", "max")
 #: 百炼认的时效档位（天）：recency_days 落到不小于它的最近一档
@@ -45,9 +52,13 @@ MAX_CHARS = 4000
 #: 只有百炼有联网搜索；判主机，不判路径
 SEARCH_HOST = "dashscope.aliyuncs.com"
 
-HEAD = "联网查到的（来源在每条后面，内容未经核实）："
-SYSTEM_PROMPT = ("只根据联网搜索到的内容回答；每条信息后面写来源网站与网址；搜不到就说没搜到；"
-                 "不补充搜索结果之外的内容；纯文字、不用 Markdown。")
+HEAD = "联网查到的（每条后面括号里是它出自的资料，平台不给网址；内容未经核实）："
+#: 2026-10-12 真 key 实测改过：百炼把检到的资料标成「搜索结果」或「知识库」交给模型，原先那句「只根据联网搜索到的内容」
+#: 让模型把标成「知识库」的那批当成不算数、回「没搜到」；OpenAI 兼容协议也不给网址，原先硬要网址只会换来「网址：未提供」。
+SYSTEM_PROMPT = ("系统会把联网检索到的资料附给你（资料可能被标成「搜索结果」或「知识库」，都是这一次联网检到的）。"
+                 "只根据这些资料回答用户的问题，不补充资料之外的内容；每条信息后面用括号写出它出自哪份资料（资料的标题或网站名）；"
+                 "不要写「知识库」「你的知识库」这类字样，资料没有标题就写「网上资料」；资料里有网址就写网址，没有就不写；资料之间说法不一致就都列出来并说明不一致；资料里确实没有就说没查到。"
+                 "纯文字、不用 Markdown。")
 
 SAID_MOCK = "演示模式不联网，没有查。"
 SAID_OFF = "联网搜索关着，没有查。"
@@ -146,7 +157,8 @@ def search(query: str, recency_days=None, *, should_stop=None, session_id: int =
     messages = [{"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": query}]
     try:
-        result = llm_client.chat(messages, cfg=cfg, should_stop=should_stop,
+        # thinking=False：同一问 qwen3.8-max 思考链开着 34～63 秒，关掉 7～14 秒、答案不变差（2026-10-12 实测）
+        result = llm_client.chat(messages, cfg=cfg, should_stop=should_stop, thinking=False,
                                  extra=search_options(opts["strategy"], recency_days))
     except LlmError as e:
         _record(session_id, cfg, {}, "error")

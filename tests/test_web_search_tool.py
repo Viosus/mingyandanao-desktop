@@ -5,7 +5,7 @@
 - `llm_client.chat(extra=…)` 浅合并进请求顶层：`enable_search` / `search_options.forced_search` 在顶层，
   `model` / `messages` / `tools` / `stream` 不被 extra 顶掉；
 - `web_tools.search` 的三道闸：mock 配置 → 「没有查」且零 HTTP；`ai_routing.yaml` 关着 → 拒；text 段不是百炼 → 拒；
-- 策略只认 turbo / max，`recency_days` 落到 7 / 30 / 180 / 365；
+- 策略只认 max / turbo（缺省 max）、内层调用关思考链，`recency_days` 落到 7 / 30 / 180 / 365；
 - `LlmError` 的中文原因当工具结果交回去（不抛）；结果带头一行、截到上限；
 - `needs_db=False` 的工具在库连不上（DbUnavailable）时照样跑，`needs_db=True` 的照旧回「要读数据库」；
 - `web_search` 常驻、只读、有中文名「联网查」、在 `heavy_tools` 里；
@@ -42,7 +42,7 @@ DEEPSEEK = {"mock": False, "text": {"base_url": "https://api.deepseek.com/v1",
 ANSWER = "ASTM C1048 是美国的热处理平板玻璃标准。来源：ASTM 官网 https://www.astm.org/c1048 。"
 
 
-def _routing(monkeypatch, enabled=True, strategy="turbo") -> None:
+def _routing(monkeypatch, enabled=True, strategy="max") -> None:
     monkeypatch.setattr(cfg_mod, "load_ai_routing_config",
                         lambda: {"web_search": {"enabled": enabled, "strategy": strategy}})
 
@@ -79,10 +79,11 @@ def test_search_flags_ride_on_the_top_level_of_the_payload(monkeypatch) -> None:
     out = web_tools.search("ASTM C1048 是什么", cfg=BAILIAN)
     payload = seen["payload"]
     assert payload["enable_search"] is True
-    assert payload["search_options"] == {"forced_search": True, "search_strategy": "turbo"}
+    assert payload["search_options"] == {"forced_search": True, "search_strategy": "max"}
+    assert payload.get("enable_thinking") is False
     assert "freshness" not in payload["search_options"], "没给 recency_days 就不限时效"
     assert payload["model"] == "qwen3.8-max" and "tools" not in payload and "stream" not in payload
-    assert payload["messages"][0]["role"] == "system" and "来源网站与网址" in payload["messages"][0]["content"]
+    assert payload["messages"][0]["role"] == "system" and "出自哪份资料" in payload["messages"][0]["content"]
     assert payload["messages"][-1] == {"role": "user", "content": "ASTM C1048 是什么"}
     assert seen["base_url"].startswith("https://dashscope.aliyuncs.com")
     assert out.startswith(web_tools.HEAD) and "https://www.astm.org/c1048" in out
@@ -120,12 +121,12 @@ def test_strategy_max_and_freshness_mapping(monkeypatch) -> None:
                                                  "freshness": 30}
 
 
-def test_unknown_strategy_falls_back_to_turbo(monkeypatch) -> None:
+def test_unknown_strategy_falls_back_to_max(monkeypatch) -> None:
     _routing(monkeypatch, strategy="agent")
-    assert web_tools.settings()["strategy"] == "turbo"
+    assert web_tools.settings()["strategy"] == "max"
     seen = _capture(monkeypatch)
     web_tools.search("x", cfg=BAILIAN)
-    assert seen["payload"]["search_options"]["search_strategy"] == "turbo"
+    assert seen["payload"]["search_options"]["search_strategy"] == "max"
 
 
 @pytest.mark.parametrize("days,expected", [
@@ -138,7 +139,7 @@ def test_recency_days_land_on_the_platform_steps(days, expected) -> None:
 
 def test_settings_have_code_defaults_when_the_yaml_section_is_missing(monkeypatch) -> None:
     monkeypatch.setattr(cfg_mod, "load_ai_routing_config", lambda: {"enabled": True})
-    assert web_tools.settings() == {"enabled": True, "strategy": "turbo"} == web_tools.DEFAULTS
+    assert web_tools.settings() == {"enabled": True, "strategy": "max"} == web_tools.DEFAULTS
     monkeypatch.setattr(cfg_mod, "load_ai_routing_config", lambda: {"web_search": "坏的"})
     assert web_tools.settings() == web_tools.DEFAULTS
     monkeypatch.setattr(cfg_mod, "load_ai_routing_config", lambda: {"web_search": {"enabled": "false"}})
