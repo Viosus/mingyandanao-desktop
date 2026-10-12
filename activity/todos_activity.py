@@ -5,8 +5,8 @@
 一页管全部待办：
 - 上面一行记一条：「待办」+ 提醒日期（点选月历，`DateField`）+ 提醒时刻 +「记下」。日期空着 = 不提醒、一直显示。
 - 下面一棵树四组：**到点了**（没带提醒时间的、提醒时间已过的）/ **以后**（按提醒时间排）/ **会后**（明言大脑复盘里
-  AI 提的，没做完的）/ **做完的**。勾选框勾掉；手写的双击或右键「改…」开小窗改内容与提醒时间，右键「清掉提醒时间」
-  「删除」；会后的双击去会话记录那一场（同首页点它）。底下「改…」「删除」「清掉做完的」三颗。
+  AI 提的，没做完的）/ **做完的**。勾选框勾掉；手写的双击或右键「修改…」开小窗改内容与提醒时间，右键「清掉提醒时间」
+  「删除」；会后的双击去会话记录那一场（同首页点它）。底下「修改」「删除」「清掉做完的」三颗。
 - 首页那一条只摆「到点了」与没做完的会后待办（`TodoFeed.home_items`）；到点提醒在 `activity/todo_reminder.py`。
 
 数据只认壳层交来的那份 `TodoFeed`（`bind_todo_feed`，首页、本页、到点提醒共用），这一页零业务逻辑、零 IO
@@ -112,7 +112,7 @@ class TodosActivity(PageActivity):
     page_key = "todos"
     page_title = "待办"
 
-    #: 测试里置 False：「改…」小窗、右键菜单只建不 exec（`_last_dialog` / `_last_menu` 留着给用例看、填）
+    #: 测试里置 False：「修改」小窗、右键菜单只建不 exec（`_last_dialog` / `_last_menu` 留着给用例看、填）
     _exec_dialogs = True
 
     def _build(self) -> None:
@@ -172,7 +172,7 @@ class TodosActivity(PageActivity):
 
         keys = QHBoxLayout()
         keys.setSpacing(T.px(6))
-        self._edit_btn = QPushButton("改…")
+        self._edit_btn = QPushButton("修改")
         set_btn_role(self._edit_btn, "ghost")
         self._edit_btn.clicked.connect(self.edit_selected)
         self._delete_btn = QPushButton("删除")
@@ -347,7 +347,7 @@ class TodosActivity(PageActivity):
         return self._say(f"记下了，{remind} 提醒。" if remind else "记下了。")
 
     def edit_selected(self) -> str:
-        """「改…」：开小窗改选中那一条（只改手写的）。"""
+        """「修改」：开小窗改选中那一条（只改手写的）。"""
         item = self.selected_item()
         if item is None or item.kind != KIND_MANUAL:
             return ""
@@ -452,7 +452,7 @@ class TodosActivity(PageActivity):
         item = self.selected_item()
         manual = item is not None and item.kind == KIND_MANUAL
         menu = QMenu(self._tree)
-        act = menu.addAction("改…", self.edit_selected)
+        act = menu.addAction("修改…", self.edit_selected)
         act.setEnabled(manual)
         act = menu.addAction("清掉提醒时间", lambda k=(item.key if item else ""): self.clear_remind(k))
         act.setEnabled(manual and bool(item.remind_at))

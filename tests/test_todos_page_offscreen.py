@@ -2,7 +2,7 @@
 """侧栏「待办」页（2026-10-12 用户：「在侧边栏里面专门有一个地方可以管理待办事项，让应用可以在不同的时间显示这些事项」）。
 
 锁：侧栏第一组里有「待办」、点进去落这一页；上面一行记一条（日期空着 = 不提醒，选了日期就是那天那个时刻提醒）；
-树分四组（到点了 / 以后 / 会后 / 做完的），勾掉进「做完的」；「改…」小窗改内容与提醒时间、「清掉提醒时间」、删除、
+树分四组（到点了 / 以后 / 会后 / 做完的），勾掉进「做完的」；「修改」小窗改内容与提醒时间、「清掉提醒时间」、删除、
 清掉做完的；首页那一条只摆到点了、没做完的；手写待办文件（todos.json）老的 version 1 照读、提醒时间往返不丢。
 """
 
@@ -128,7 +128,7 @@ def test_the_right_click_menu_lists_its_four_names(page) -> None:
     page._tree.setCurrentItem(_child(page, "对账"))                 # noqa: SLF001
     menu = page.show_tree_menu()
     seen = [(a.text(), a.isEnabled()) for a in menu.actions() if a.text()]
-    assert seen == [("改…", True), ("清掉提醒时间", False), ("去会话记录", False), ("删除", True)]
+    assert seen == [("修改…", True), ("清掉提醒时间", False), ("去会话记录", False), ("删除", True)]
 
 
 def test_meeting_todos_show_in_their_own_group_and_double_click_goes_there(page) -> None:
