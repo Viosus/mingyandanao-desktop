@@ -1643,6 +1643,20 @@
   **没做的**：核对页那张错误表还没弃用（用户第 1 条的后半截），报告还没做成可点的
   ——`build_lines` 的 `finding` 已经备好，界面接上即可；`self._table` 全文件 35 处引用，
   那是单独一笔。
+  **2026-10-12 起不走 QtPdf（人性化改动第 4 条，用户：PDF / 图片预览要「默认撑满并加旋转 / 缩放 / 画笔」）**：
+  PDF 与图片共用一扇预览窗 `ui/widgets/doc_viewer.py`（`DocPreviewDialog` 最大化再 exec；`DocView` 一页一个项，fit 自己算且粘着
+  ——老图片查看器在控件 98×28 时就 `fitInView`、之后不重算，4000×3000 的图开出来 0.008×，就是这么治的）；渲页与找字走 pdfium
+  （`bll/formats/pdf_render.py`，纯 bll、每一句都在 `pdfium_guard.held()` 里、渲染在 `_RenderWorker` 线程上、`QImage` 在**出锁之后**才建），
+  点亮的矩形画在视图上，画笔与旋转也只在视图上——**文件照旧一个字节不动**（`tests/test_pdf_highlight_readonly.py` 对预览窗 / 查看器 / 渲染器
+  三份文件全文扫禁词 + sha256）。**Win7 版从此也有应用内 PDF 预览与点亮**（PySide2 没有 QtPdf，pypdfium2 两份包都带）。
+  核对页 `_open_plan` 任何 PDF、任何图片都进应用内（原先只有带页码的 PDF 进、图片一律系统程序）；`pdf_viewer.available()` 现在问的是
+  有没有 pdfium，缺了那句仍是「改用系统程序打开」。**别退回去的**：① 渲染线程不挂在窗底下（窗 `deleteLater` 时线程还在跑就是 0xC0000409），
+  `shutdown()` 请停、等到停，收窗的三处（核对页、资源页、`show_image_dialog`）都先 `shutdown()` 再 `dispose()`；被人直接 `deleteLater` 的窗，
+  线程 0.25 秒内发现主人没了就自己退出；② 找字在线程里跑，`hits` 要在 exec 之后 / `wait_for_highlight()` 之后才问，没找完 `highlight_note()`
+  说「还没找完」而不是「没找到」；③ 上限在 `config/formats.yaml` 的 `preview:` 段、`pdf_render.PREVIEW_DEFAULTS` 同缺省（升级机器读不到新增段）；
+  ④ 画笔线宽（场景单位）= 像素宽 / 视图比例，缺省 3px 任何缩放下都写得了字；⑤ 工具条上只有名字（铁律 12），颜色片 红 橙 黄 绿 蓝 黑 是墨水不是主题色；
+  ⑥ `QGraphicsView.fitInView` 不用（自带 2px 边、控件没显示时按 0 算），fit 按 `maximumViewportSize` 算。
+  测试 `tests/test_doc_viewer_offscreen.py`、`tests/test_pdf_render.py`。**没在真显示器上看过**（离屏合成事件 + 真文件跑过），Win7 真机照旧没有。
 
 - **核对页弃用错误表，报告成为唯一的展示面（2026-09-20 用户第 1 条的后半截）**。
   五列的发现表（要紧程度 / 查的是什么 / 哪份文件 / 哪一处 / 怎么回事）换成**一列的报告**

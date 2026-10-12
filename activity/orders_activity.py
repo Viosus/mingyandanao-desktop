@@ -4739,12 +4739,14 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
             ok, why = available()
             if ok:
+                # 窗自己最大化（2026-10-12 起走 doc_viewer：pdfium 渲页、能转能缩能画，不再是 QtPdf）
                 dlg = PdfPreviewDialog(path, self)
                 said = f"已预览 {name}" if dlg.ok else dlg.why_not
                 try:
                     if self._exec_dialogs:
                         dlg.exec()
                 finally:
+                    dlg.shutdown()          # 渲染线程不挂在窗底下，收窗之前先请它停
                     dispose(dlg)
             else:
                 _ok, said = open_file(path)

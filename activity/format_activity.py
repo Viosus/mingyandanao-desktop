@@ -2081,9 +2081,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
         from ui.widgets.image_viewer import ImageViewer
         from ui.widgets.table_menu import install_row_menu
 
+        from ui.widgets.doc_viewer import size_to_screen
+
         dlg = QDialog(self.dialog_parent())
         dlg.setWindowTitle("逐格核对识别结果")
-        dlg.resize(1100, 680)
+        # 2026-10-12 起撑满（人性化改动第 4 条）：原图那一半要看得清字，1100×680 里一张手机照片只剩一小块；
+        # 不 exec 的那条路（离屏）按屏幕可用区减 40px 摆
+        size_to_screen(dlg)
         dv = QVBoxLayout(dlg)
         # 抬头与下面那行问题清单都是**数据**（文件名、读出几行、自检查出的问题），objectName 给提示护栏认
         self._review_head = QLabel("")
@@ -2094,7 +2098,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
         inner = QSplitter(Qt.Orientation.Horizontal)
         inner.setChildrenCollapsible(False)
-        self._photo = ImageViewer(allow_fullscreen=True)
+        # 原图能转、能缩、能画（对着照片核对数字时圈一下），工具条只摆这三组（2026-10-12）
+        self._photo = ImageViewer(allow_fullscreen=True, tools=("rotate", "zoom", "pen"))
         inner.addWidget(self._photo)
 
         right = QWidget()

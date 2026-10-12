@@ -199,7 +199,7 @@ def test_convert_log_never_lands_in_the_real_data_root() -> None:
 #
 # doc 21 §4.3 与改版验收审计都点名：整理页「逐格核对识别结果」（识别件转换前挡着的那一扇，
 # **风险最高**——它是铁律 1/2/3 的人工防线）与 `PdfPreviewDialog` 不在 `win7_dialog_sweep.py`
-# 的名单里；后者在 Win7 上本来就走不到（QtPdf 有意缺失），但名单里连一行说明都没有。
+# 的名单里；后者原先在 Win7 上走不到（QtPdf 有意缺失，2026-10-12 起换成 pdfium、Win7 也有了），但名单里连一行说明都没有。
 
 class _CloseModals:
     """照排查脚本的做法：三个定时器把活着的模态关掉，顺手记下关掉的是哪一扇（`seen`）。
@@ -290,7 +290,7 @@ def _no_external_programs(monkeypatch) -> None:
 
 
 def test_dialog_sweep_pdf_preview_is_a_real_modal_where_qtpdf_exists(monkeypatch, tmp_path) -> None:
-    """带 QtPdf（Win10 版）：走核对页「跳到某页并点亮」那条真入口，真 exec 到。"""
+    """有 PDF 渲染库（pdfium，两份包都带；2026-10-12 起 Win7 也有）：走核对页「跳到某页并点亮」那条真入口，真 exec 到。"""
     import pytest
 
     from activity.main_window import MainWindow
@@ -298,7 +298,7 @@ def test_dialog_sweep_pdf_preview_is_a_real_modal_where_qtpdf_exists(monkeypatch
     from ui.widgets.pdf_viewer import available
 
     if not available()[0]:
-        pytest.skip("这套 Qt 不带 QtPdf，下一条用例管降级那一半")
+        pytest.skip("这台机器缺 PDF 渲染库，下一条用例管降级那一半")
     _no_external_programs(monkeypatch)
     win = MainWindow()
     try:
@@ -323,7 +323,7 @@ def test_dialog_sweep_pdf_case_fails_when_it_would_run_empty(monkeypatch, tmp_pa
     from ui.widgets.pdf_viewer import available
 
     if not available()[0]:
-        pytest.skip("这套 Qt 不带 QtPdf，没有模态那一半")
+        pytest.skip("这台机器缺 PDF 渲染库，没有模态那一半")
     _no_external_programs(monkeypatch)
     win = MainWindow()
     try:
@@ -337,12 +337,12 @@ def test_dialog_sweep_pdf_case_fails_when_it_would_run_empty(monkeypatch, tmp_pa
 
 
 def test_dialog_sweep_says_so_when_pdf_preview_is_degraded(monkeypatch, tmp_path) -> None:
-    """没有 QtPdf（Win7 版）：不弹、不算模态入口，但**要登记一行说明**，而不是静默不登记。"""
+    """缺 PDF 渲染库（pypdfium2 装不上）：不弹、不算模态入口，但**要登记一行说明**，而不是静默不登记。"""
     import ui.widgets.pdf_viewer as pdf_viewer
     from activity.main_window import MainWindow
     from tools import win7_dialog_sweep as sweep
 
-    why = "这台机器的界面库不带 PDF 预览（Win7 版就是这样），改用系统程序打开。"
+    why = "这台机器缺少 PDF 渲染库，改用系统程序打开。"
     monkeypatch.setattr(pdf_viewer, "available", lambda: (False, why))
     _no_external_programs(monkeypatch)
     win = MainWindow()
@@ -350,7 +350,7 @@ def test_dialog_sweep_says_so_when_pdf_preview_is_degraded(monkeypatch, tmp_path
         label, run, modal = sweep.pdf_preview_entry(win._pages["check"], tmp_path)  # noqa: SLF001
         assert not modal and "PDF 预览" in label
         note = run()
-        assert "Win7 上走降级、不弹" in note and why in note
+        assert "走降级、不弹" in note and why in note
     finally:
         win.close()
 
@@ -362,6 +362,47 @@ def test_dialog_sweep_registers_both_and_prints_the_degraded_note() -> None:
     assert "review_dialog_case(fmt)" in body
     assert "pdf_preview_entry(" in body
     assert "本来就不弹" in body
+    # 2026-10-12：图片走同一扇预览窗、Excel 页「保存会丢东西」那一问，两条也要在名单上
+    assert "image_preview_entry(" in body
+
+
+def test_dialog_sweep_image_preview_is_a_real_modal(monkeypatch, tmp_path) -> None:
+    """图片预览（2026-10-12 起走 `DocPreviewDialog`，不依赖渲染库）：走核对页 `_open_plan(kind="image")` 真入口，真 exec 到。"""
+    from activity.main_window import MainWindow
+    from tools import win7_dialog_sweep as sweep
+
+    _no_external_programs(monkeypatch)
+    win = MainWindow()
+    try:
+        check = win._pages["check"]                                   # noqa: SLF001
+        check._exec_dialogs = False                                   # noqa: SLF001  排查自己会打开
+        label, run = sweep.image_preview_entry(check, tmp_path)
+        assert "图片预览" in label
+        with _CloseModals() as closer:
+            run()
+        assert any(t.startswith("预览：") for t in closer.seen), f"图片预览没有真弹出来：{closer.seen}"
+        assert check._exec_dialogs is False                           # noqa: SLF001  借完还原
+    finally:
+        win.close()
+
+
+def test_dialog_sweep_image_case_fails_when_it_would_run_empty(monkeypatch, tmp_path) -> None:
+    """核对页那条入口早退、图片预览窗根本没露面时要报错，不许空跑报绿。"""
+    import pytest
+
+    from activity.main_window import MainWindow
+    from tools import win7_dialog_sweep as sweep
+
+    _no_external_programs(monkeypatch)
+    win = MainWindow()
+    try:
+        check = win._pages["check"]                                   # noqa: SLF001
+        check._open_plan = lambda plan: ""                            # noqa: SLF001
+        _label, run = sweep.image_preview_entry(check, tmp_path)
+        with pytest.raises(RuntimeError, match="没弹出来"):
+            run()
+    finally:
+        win.close()
 
 
 def test_after_the_per_test_patches_are_undone_nothing_reaches_the_real_disk_or_model(monkeypatch) -> None:

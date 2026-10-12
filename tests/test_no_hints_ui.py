@@ -816,7 +816,7 @@ def _extra_dialog_builders():
 
         ok, _why = pdf_viewer.available()
         if not ok:
-            pytest.skip("这个绑定没有 QtPdf（Win7 那一版），PDF 预览窗建不起来")
+            pytest.skip("这台机器缺 PDF 渲染库（pdfium），PDF 预览窗建不起来")
         # 一份真能打开的一页 PDF：看的是「正常打开那一刻」窗上有什么，不是打不开时的原因（那是结果）
         from reportlab.pdfgen import canvas
 
@@ -824,13 +824,31 @@ def _extra_dialog_builders():
         page = canvas.Canvas(str(pdf))
         page.drawString(72, 720, "BL-503 1654 x 2200")
         page.save()
-        return pdf_viewer.PdfPreviewDialog(pdf, None, page=1)
+        dlg = pdf_viewer.PdfPreviewDialog(pdf, None, page=1)
+        dlg.wait_for_pages(3000)          # 渲好第一页再扫：画笔那一排、页码那一格都在
+        return dlg
+
+    def doc_preview(tmp):
+        # 图片那一面（2026-10-12）：同一扇 DocPreviewDialog 开一张现画的图，画笔勾上让颜色片与粗细露出来一起扫
+        from PySide6.QtGui import QImage
+
+        from ui.widgets.doc_viewer import DocPreviewDialog
+
+        png = tmp / "照片.png"
+        QImage(320, 240, QImage.Format.Format_RGB32).save(str(png))
+        dlg = DocPreviewDialog(None, title=f"预览：{png.name}")
+        dlg.show_image(str(png))
+        from tests import probes_viewer as pv
+
+        pv.pen_button(dlg.viewer).setChecked(True)
+        return dlg
 
     return (("ConfirmDialog", confirm), ("MissingInfoDialog", missing),
             ("ParseTargetDialog", parse_target), ("OrderPickerDialog", order_picker),
             ("ChoiceDialog", choice), ("CustomerPickDialog", customer_pick),
             ("VisitInfoDialog", visit_info), ("InboxAnswerDialog", inbox_answer),
-            ("CustomerDialog", customer), ("PdfPreviewDialog", pdf_preview))
+            ("CustomerDialog", customer), ("PdfPreviewDialog", pdf_preview),
+            ("DocPreviewDialog", doc_preview))
 
 
 def _dialog_builders() -> tuple:

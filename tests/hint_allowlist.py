@@ -196,8 +196,9 @@ DATA_LABELS.update(_names(
     "deliverDir deliverHint excelHint",
     "交付页的导出落点（路径是数据）、交付 / Excel 页做完一下的结果"))
 DATA_LABELS.update(_names(
-    "pdfPageLabel pdfHint confirmBody",
-    "PDF 预览的页码与打不开的原因（数据与结果）、确认框的问题本身（问题 + 对象名 + 删了找不回来）"))
+    "docPageLabel docHint confirmBody",
+    "预览窗（PDF 与图片同一扇，ui/widgets/doc_viewer.py，2026-10-12）的页码「第 N / M 页」与上一个动作的结果 / "
+    "打不开的原因（数据与结果）、确认框的问题本身（问题 + 对象名 + 删了找不回来）"))
 DATA_LABELS.update(_names(
     "inboxExcuseUnread inboxExcuseTrial inboxExcuseScopeMine inboxExcuseCond",
     "AI收件箱「不算缺」小窗（2026-10-04）：这一单还有几份文件 AI 没读到内容、拿草拟的规则当场试跑的结果与存不进去的原因"

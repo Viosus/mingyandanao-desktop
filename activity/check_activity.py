@@ -1845,24 +1845,24 @@ class CheckActivity(PageActivity):
                 params["row"] = plan.row_no
             self.go("excel", params)
             return ""
-        if plan.kind == "pdf" and plan.page:
-            # 内置预览优先（能停页）；Win7 版没有 QtPdf，`ok` 为 False 时退外部。
-            # 外部那条只有 Edge 认页码，认不了就整份打开并把页码写进那句中文
-            # ——`open_at_page` 里已有这套降级，不在这里重写。
+        if plan.kind == "pdf":
+            # **任何 PDF 都进应用内预览**（2026-10-12 起；原先只有带页码的才进，不带页码的交给系统程序）：
+            # 预览窗撑满、能转、能缩、能画。缺渲染库（`ok` 为 False）才退外部——外部那条只有 Edge 认页码，
+            # 认不了就整份打开并把页码写进那句中文（`open_at_page` 里已有这套降级，不在这里重写）。
             from ui.widgets.pdf_viewer import PdfPreviewDialog
 
-            # `highlight` 只是**看的时候**亮着（Qt 的搜索高亮画在视图上），
+            # `highlight` 只是**看的时候**亮着（pdfium 找出矩形、画在视图上），
             # 这份 PDF 一个字节都不动（2026-09-20 用户点名）
             from activity.file_fetch import dispose
 
             dlg = PdfPreviewDialog(plan.path, self.dialog_parent(), page=plan.page,
                                    highlight=plan.highlight)
-            # 用完交给 Qt 收（2026-10-04 W11，F6-5）：原先每跳一次就在页面底下留一扇带着
-            # QPdfDocument 的窗，约 15 MB 一扇、到退出才还。**不用 WA_DeleteOnClose**：
-            # 关窗那一刻就删，exec 之后再问 `highlight_note()` 就是问一个没了的对象
+            # 用完交给 Qt 收（2026-10-04 W11，F6-5）：原先每跳一次就在页面底下留一扇窗，到退出才还。
+            # **不用 WA_DeleteOnClose**：关窗那一刻就删，exec 之后再问 `highlight_note()` 就是问一个没了的对象。
+            # 收之前先 `shutdown()`：渲染线程不挂在窗底下，不请它停就被人删了窗，它要等一拍才自己发现
             try:
                 if dlg.ok:
-                    # **先 exec 再问点亮了几处**：搜索是异步的，模态循环转起来结果才回得来。
+                    # **先 exec 再问点亮了几处**：找字在线程里跑，模态循环转起来结果才回得来。
                     # 反过来当场问，拿到的恒是 0，会说出一句「没在这份 PDF 里找到」的假话。
                     if self._exec_dialogs:
                         dlg.exec()
@@ -1870,8 +1870,18 @@ class CheckActivity(PageActivity):
                         dlg.wait_for_highlight()    # 离屏：没有模态循环，自己等一下
                     return dlg.highlight_note()
             finally:
+                dlg.shutdown()
                 dispose(dlg)
-            ok, note = open_at_page(plan.path, plan.page)
+            if plan.page:
+                ok, note = open_at_page(plan.path, plan.page)
+            else:
+                ok, note = open_file(plan.path)
+            return "" if ok else f"　{note}"
+        if plan.kind == "image":
+            # 照片 / 扫描图也在应用内看（2026-10-12 起；原先一律交给系统程序）：同一扇预览窗，能转能画
+            from ui.widgets.image_viewer import show_image_dialog
+
+            ok, note = show_image_dialog(self.dialog_parent(), plan.path, exec_=self._exec_dialogs)
             return "" if ok else f"　{note}"
         if plan.kind == "dxf":
             # 2026-09-28 起交给电脑上的 CAD（同接单页的 `open_in_cad` 那条：COM → 文件关联 →

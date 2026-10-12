@@ -241,13 +241,13 @@ def _tiny_pdf(path, text: str = "BL-503"):
 def pdf_preview_entry(check, workdir):
     """`PdfPreviewDialog`：接单页双击 PDF、核对页「跳到某页并点亮」两个真实入口共用的那扇窗。
 
-    **带 QtPdf（Win10 版）**：走核对页 `_open_plan` 那条真入口（一份手搓的单页 PDF，停第 1 页、
-    点亮「BL-503」），真 exec 到——返回的第三格是 True，算进「点了 N 个模态入口」。
-    **没有 QtPdf（Win7 版，垫片有意不提供）**：两个入口本来就走降级、不弹窗，退回系统程序打开。
+    **有 PDF 渲染库（pdfium，两份安装包都带着，2026-10-12 起 Win7 版也在应用内预览）**：走核对页 `_open_plan`
+    那条真入口（一份手搓的单页 PDF，停第 1 页、点亮「BL-503」），真 exec 到——返回的第三格是 True，
+    算进「点了 N 个模态入口」。
+    **缺渲染库**（pypdfium2 装不上 / 坏了）：两个入口走降级、不弹窗，退回系统程序打开。
     这时不 exec、不算模态入口，但**要登记一行说明**（第三格 False，可调对象返回那一行），
     而不是静默不登记——doc 21 点名的就是「名单里没有一行字说明这一点」。
-    降级那一半仍然把窗构造一遍：核对页在 Win7 上真会构造它（`ok` 为假才退回系统程序），
-    构造在 PySide2 上抛了就是真问题。
+    降级那一半仍然把窗构造一遍：核对页真会构造它（`ok` 为假才退回系统程序），构造在 PySide2 上抛了就是真问题。
 
     两条路都**绝不替人打开外部程序**：预览没建起来时核对页会退回系统程序，这里临时把那两个
     出口换成抛错——走到那一步就是这一条失败，而不是在排查机器上弹出一个 Edge。
@@ -267,12 +267,13 @@ def pdf_preview_entry(check, workdir):
             dlg = pdf_viewer.PdfPreviewDialog(pdf, parent, page=1, highlight="BL-503")
             try:
                 if dlg.ok:
-                    raise RuntimeError("available() 说这套 Qt 没有 QtPdf，预览窗却建起来了。")
+                    raise RuntimeError("available() 说这台机器缺 PDF 渲染库，预览窗却建起来了。")
                 if "系统程序" not in dlg.why_not:
                     raise RuntimeError(f"降级那句话没指去系统程序：「{dlg.why_not}」")
             finally:
+                dlg.shutdown()
                 dlg.deleteLater()
-            return ("没有 QtPdf，Win7 上走降级、不弹：两个入口都退回系统程序打开，"
+            return ("缺 PDF 渲染库，走降级、不弹：两个入口都退回系统程序打开，"
                     f"窗构造得出来、降级那句人话在——「{why}」")
 
         return label, degraded, False
@@ -317,6 +318,65 @@ def pdf_preview_entry(check, workdir):
             check._exec_dialogs = saved[2]                           # noqa: SLF001
 
     return label, run, True
+
+
+def image_preview_entry(check, workdir):
+    """图片预览（接单页双击照片 / 核对页双击落在图片上的发现，2026-10-12 起走同一扇 `DocPreviewDialog`）。
+
+    一张现画的 PNG，走核对页 `_open_plan(kind="image")` 那条真入口（`show_image_dialog`），真 exec 到；
+    窗没弹出来就抛（入口早退也算失败，不许空跑报绿）。**绝不替人打开外部程序**：预览没建起来时
+    `show_image_dialog` 会说读不出来、核对页不会退到系统程序，这里仍把那个出口换成抛错兜一道。
+    返回 (说明, 可调对象)。
+    """
+    from pathlib import Path
+
+    label = "图片预览（接单页双击图片 / 核对页跳到图片）"
+
+    def run() -> None:
+        from PySide6.QtCore import QEvent, QObject
+        from PySide6.QtGui import QColor, QImage
+        from PySide6.QtWidgets import QApplication
+
+        import bll.files_open as files_open
+        from bll.check.locate import LocatePlan
+        from ui.widgets.doc_viewer import DocPreviewDialog
+
+        png = Path(str(workdir)) / "win7_sweep" / "sweep_photo.png"
+        png.parent.mkdir(parents=True, exist_ok=True)
+        image = QImage(640, 480, QImage.Format.Format_RGB32)
+        image.fill(QColor(200, 210, 230))
+        image.save(str(png))
+
+        def refuse(*_a, **_k):
+            raise RuntimeError("图片预览没建起来，走到了系统程序那条退路（排查不替人打开外部程序）。")
+
+        shown: list = []
+
+        class _Watch(QObject):
+            def eventFilter(self, obj, ev):                          # noqa: N802 - Qt 的名字
+                if ev.type() == QEvent.Type.Show and isinstance(obj, DocPreviewDialog):
+                    shown.append(obj.windowTitle())
+                return False
+
+        app = QApplication.instance()
+        watch = _Watch()
+        saved = (files_open.open_file, check._exec_dialogs)          # noqa: SLF001
+        files_open.open_file = refuse
+        check._exec_dialogs = True                                   # noqa: SLF001
+        app.installEventFilter(watch)
+        try:
+            plan = LocatePlan(kind="image", path=str(png), depth="file", ok=True)
+            check._open_plan(plan)                                   # noqa: SLF001
+            if not shown:
+                raise RuntimeError("图片预览窗没弹出来：核对页那条入口早退了，这一条是空跑。")
+            if not any(t.startswith("预览：") for t in shown):
+                raise RuntimeError(f"弹出来的窗标题不是「预览：…」：{shown}")
+        finally:
+            app.removeEventFilter(watch)
+            files_open.open_file = saved[0]
+            check._exec_dialogs = saved[1]                           # noqa: SLF001
+
+    return label, run
 
 
 def main() -> int:
@@ -421,13 +481,15 @@ def main() -> int:
     if fmt is not None and hasattr(fmt, "_ensure_reviewed"):
         cases.append(review_dialog_case(fmt))
 
-    # `PdfPreviewDialog`（同批补登记）：带 QtPdf 就走核对页跳页点亮那条真入口、真 exec；
-    # Win7 版没有 QtPdf，两个入口**本来就不弹**——那时不算模态入口，但要在结果里登记一行说明，
+    # `PdfPreviewDialog`（同批补登记）：有渲染库（pdfium，两份包都带）就走核对页跳页点亮那条真入口、真 exec；
+    # 缺渲染库时两个入口**本来就不弹**——那时不算模态入口，但要在结果里登记一行说明，
     # 别让人以为这扇窗被漏掉了。见上面 `pdf_preview_entry`。
     degraded = []
     if check is not None:
         pdf_label, pdf_fn, pdf_modal = pdf_preview_entry(check, sandbox)
         (cases if pdf_modal else degraded).append((pdf_label, pdf_fn))
+        # 图片走同一扇窗（2026-10-12）：不依赖渲染库，恒是模态入口
+        cases.append(image_preview_entry(check, sandbox))
 
     if fmt is not None:
         # 缺漏确认窗（2026-09-20 加）。它在**落文件之前**挡着，Win7 上要是它一弹就崩，

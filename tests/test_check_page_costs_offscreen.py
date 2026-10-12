@@ -377,7 +377,7 @@ def test_pdf_preview_is_freed_and_still_reports_the_highlight(page, tmp_path) ->
     from ui.widgets.pdf_viewer import available
 
     if not available()[0]:
-        pytest.skip("这套 Qt 不带 QtPdf")
+        pytest.skip("这台机器缺 PDF 渲染库")
     pdf = tmp_path / "一页.pdf"
     _minimal_pdf(pdf)
     plan = LocatePlan(kind="pdf", path=str(pdf), page=1, highlight="BL-503", depth="page", ok=True)
@@ -386,6 +386,46 @@ def test_pdf_preview_is_freed_and_still_reports_the_highlight(page, tmp_path) ->
         assert "只停到了页" in note, note                             # 找不到如实说，问在收窗之前
     _flush_deletes()
     assert _pdf_dialogs(page) == [], "预览窗用完留在页面底下了"
+
+
+def test_an_image_finding_opens_in_app_and_leaves_no_dialog(page, monkeypatch, tmp_path) -> None:
+    """`kind="image"` 的发现 2026-10-12 起在应用内预览（同一扇 DocPreviewDialog），不交给系统程序；用完不留。"""
+    from PySide6.QtGui import QImage
+
+    import bll.files_open as files_open
+    from bll.check.locate import LocatePlan
+    from ui.widgets.doc_viewer import DocPreviewDialog
+
+    monkeypatch.setattr(files_open, "open_file",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("图片走到了系统程序那条路")))
+    png = tmp_path / "照片.png"
+    QImage(64, 48, QImage.Format.Format_RGB32).save(str(png))
+    plan = LocatePlan(kind="image", path=str(png), depth="file", ok=True)
+    for _ in range(2):
+        assert page._open_plan(plan) == ""                               # noqa: SLF001
+    _flush_deletes()
+    assert [w for w in page.findChildren(QDialog) if isinstance(w, DocPreviewDialog)] == []
+    missing = LocatePlan(kind="image", path=str(tmp_path / "没有.png"), depth="file", ok=True)
+    assert "文件已经不在了" in page._open_plan(missing)                  # noqa: SLF001
+
+
+def test_a_pdf_finding_without_a_page_still_previews_in_app(page, monkeypatch, tmp_path) -> None:
+    """不带页码的 PDF 发现 2026-10-12 起也进应用内预览（原先只有带页码的才进，其余交给系统程序）。"""
+    import bll.files_open as files_open
+    from bll.check.locate import LocatePlan
+    from tests.test_orders_workbench_offscreen import _minimal_pdf
+    from ui.widgets.pdf_viewer import available
+
+    if not available()[0]:
+        pytest.skip("这台机器缺 PDF 渲染库")
+    monkeypatch.setattr(files_open, "open_file",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("PDF 走到了系统程序那条路")))
+    pdf = tmp_path / "一页.pdf"
+    _minimal_pdf(pdf)
+    plan = LocatePlan(kind="pdf", path=str(pdf), page=None, depth="file", ok=True)
+    assert page._open_plan(plan) == ""                                   # noqa: SLF001
+    _flush_deletes()
+    assert _pdf_dialogs(page) == []
 
 
 def test_pdf_preview_is_freed_when_it_could_not_open(page, monkeypatch, tmp_path) -> None:
