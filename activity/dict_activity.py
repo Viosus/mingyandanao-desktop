@@ -96,8 +96,11 @@ class DictActivity(PageActivity):
             if inner is not None:
                 m = inner.contentsMargins()
                 inner.setContentsMargins(0, m.top(), 0, m.bottom())
+        #: 程序切页签时不顺手读（`_apply_tab` 先摆好筛选再自己读一遍）；建页那一下也不读（建窗口不碰库）
+        self._quiet_switch = True
         self._tabs.currentChanged.connect(self._sync_header)
         self._sync_header(self._tabs.currentIndex())
+        self._quiet_switch = False
         layout.addWidget(self._tabs, stretch=1)
         wire_button_cursors(self)
 
@@ -110,12 +113,35 @@ class DictActivity(PageActivity):
         return next((k for k, i in self._TAB_INDEX.items() if i == index), "")
 
     def _sync_header(self, index: int) -> None:
-        """页签换了（人点页头、AI `focus_dict`、apply_params）→ 页头的高亮跟过去。
-        切到「我的记忆」时现读一遍（记忆可能刚在对话或整理里记下）。"""
+        """页签换了（人点页头、AI `focus_dict`、apply_params）→ 页头的高亮跟过去，并把换到的那一格读一遍
+        （2026-10-12 用户报「AI 规矩一进来是空白，跳到公司共享再调回来才显示」：原先切页签只刷「用户记忆」，
+        AI 规矩、公司知识、归一词典要等人动一下筛选才读）。`_apply_tab` 切的时候不在这里读——它先摆好筛选再自己读。"""
         self._header.set_current(self._tab_key(index))
-        memory = getattr(self, "_memory", None)
-        if memory is not None and self._tab_key(index) == "memory":
-            memory.refresh()
+        if not getattr(self, "_quiet_switch", True):
+            self._refresh_tab(self._tab_key(index))
+
+    def _refresh_tab(self, key: str) -> None:
+        """读一个页签的数据。进门、切页签、`apply_params` 都走这里，一次进门只读一遍。"""
+        if key == "skills":
+            self._rules.refresh()
+        elif key == "pages":
+            self._pages.refresh()
+        elif key == "memory":
+            self._memory.refresh()
+        else:
+            self.refresh_dict()
+
+    def refresh(self) -> None:
+        """读眼前这一格（基类的 `refresh` 是空的，原先进门什么都不读）。"""
+        self._refresh_tab(self._tab_key(self._tabs.currentIndex()) or "normalize")
+
+    def on_enter(self, params: dict | None = None) -> str:
+        """带参数时只走 `apply_params`（它把摆出来的那一格读一遍）；不带就读眼前这一格。
+        基类是先 `refresh()` 再 `apply_params()`——那样眼前这一格先按旧筛选读一遍，切过去又读一遍。"""
+        if params:
+            return self.apply_params(params)
+        self.refresh()
+        return ""
 
     def _on_pick_segment(self, key: str) -> None:
         """页头上点了哪一段：四段都是本页的页签，只切不跳。"""
@@ -147,9 +173,14 @@ class DictActivity(PageActivity):
         return f"{retired}{said}" if retired else said
 
     def _apply_tab(self, tab: str, keyword: str, params: dict) -> str:
-        """`apply_params` 的后半：切到 `tab`、按 `keyword` 找。"""
+        """`apply_params` 的后半：切到 `tab`、按 `keyword` 找。**每一支都把摆出来的那一格读一遍**（进门带参数时
+        `on_enter` 只走这里）。"""
         if tab:
-            self._tabs.setCurrentIndex(self._TAB_INDEX[tab])
+            self._quiet_switch = True
+            try:
+                self._tabs.setCurrentIndex(self._TAB_INDEX[tab])
+            finally:
+                self._quiet_switch = False
 
         if tab in ("pages", "skills"):
             # AI 规矩 / 公司知识：不带关键词也要刷一遍再说话——连不上公司库这件事得当场说出来（铁律 6）。
@@ -191,8 +222,10 @@ class DictActivity(PageActivity):
             return f"已打开「{zh}」并检索「{keyword}」，找到{scope} {n} {unit}{picked}。"
 
         # 没指定页签时说真正摆着的那一个
-        where = self._TAB_ZH.get(tab or self._tab_key(self._tabs.currentIndex()), "归一词典")
+        shown = tab or self._tab_key(self._tabs.currentIndex()) or "normalize"
+        where = self._TAB_ZH.get(shown, "归一词典")
         if not keyword:
+            self._refresh_tab(shown)
             return f"已打开知识库的「{where}」。"
 
         # 归一词典是全量表、没有检索框，改成在表里找并选中第一条
