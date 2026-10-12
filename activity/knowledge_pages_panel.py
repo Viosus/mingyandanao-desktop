@@ -83,6 +83,13 @@
 - 一打开先把本机快照刷成库里现在的样子（转格式只读快照）；连不上公司库就摆本机快照里的规则，只能看（`offline`）；
 - 存完这一条要是不归这一条转换用了（「适用」「版式」改走了），照实说一句它不在列表里了。
 `scope` 不给时（知识库那两个页签）每一处都跟原来一样。
+**2026-10-12 小窗收窄**（用户「转换规则的小窗口里面内容太多……确认选中、驳回选中、关掉选中、删除选中全在专门的ai规矩界面搞，
+这里不用……起码要一次能浏览六行规则和六行规则标题」），取代上面「有审核权限的人存一条就当场确认」那一条——小窗从此只改自己的规则：
+最上面「公司共享 / 我自己」（`owner_tabs`，换那个不露面的 `owner_filter`）与「新增一条」（只在「我自己」那一栏）；表格只摆
+`_SCOPE_COLUMNS` 三列；编辑区只有标题、正文、保存（`keys_box`、`editing`、历史版本、等审改法的对比、二选一都不摆）；
+`_scope_editable` 定读写——公司共享的只读、新加的一律归我自己（`store.own`，存了就生效）；检索、状态筛子、确认 / 驳回 / 关掉 / 删除
+（`acts_box`）、AI 体检、效果账、右键删除与关掉都不在小窗里；表格至少 `SCOPE_ROWS` 行、正文至少 `SCOPE_BODY_LINES` 行
+（`_fit_scope_heights`，按眼前的字号现量）。
 
 规则不让人填的四格（2026-10-08 用户：「转换规则里不要让用户自己填写阶段和级别，ai自行判断，客户和命中词这两栏也砍掉
 不要让用户填写，特别是客户这一栏，直接在规则里全局弃用。此外，用户需要能单门看到属于『我自己』的规则，这些规则不用审核
@@ -131,6 +138,9 @@ from ui.widgets.tips import bare_placeholder
 #: 列表一条都没有、也没带任何筛选条件时底下那一行写的事实（空着只说事实，2026-09-28 铁律 12）。
 _NO_PAGES = "没有公司知识页。"
 _NO_RULES = "没有 AI 规则。"
+
+#: 格式页「转换规则」小窗只摆这三列（2026-10-12 用户「转换规则的小窗口里面内容太多」）；别的列在知识库「AI 规矩」页签看
+_SCOPE_COLUMNS = ("哪一组", "状态", "标题")
 
 #: 文件里的条目按来源怎么称呼（与表里「来源」那一列同一份叫法：随程序发 / 本机文件）
 _FILE_SOURCE_SAID = {"shipped": "随程序发的", "local": "本机文件里的"}
@@ -404,8 +414,11 @@ class PagesPanel(QWidget):
         self.owner_filter = _narrow_combo()
         for zh, key in (("全部归属", ""), ("公司共享", "shared"), ("我自己", "mine")):
             self.owner_filter.addItem(zh, key)
+        if self.scope is not None:
+            # 小窗（2026-10-12）：没有「全部归属」，缺省公司共享；由上面那一对「公司共享 / 我自己」带着换，这个下拉不露面
+            self.owner_filter.setCurrentIndex(1)
         self.owner_filter.currentIndexChanged.connect(lambda _i: self._on_owner_filter())
-        self.owner_filter.setVisible(self.rules)
+        self.owner_filter.setVisible(self.rules and self.scope is None)
         new = QPushButton("新增一条" if self.rules else "新增一页")
         set_btn_role(new, "ghost")
         new.clicked.connect(self.new_page)
@@ -414,12 +427,25 @@ class PagesPanel(QWidget):
         imp = QPushButton("从文件导入")
         set_btn_role(imp, "ghost")
         imp.clicked.connect(self.import_pages)
+        #: 小窗（2026-10-12）：「公司共享 / 我自己」那一对摆在这一排最前面，窗在这一排末尾接上「下一次会带几条」
+        self.top_bar = bar
+        self.owner_tabs = None
+        if self.scope is not None:
+            from ui.widgets.segmented_tabs import SegmentedTabs
+
+            self.owner_tabs = SegmentedTabs([("shared", "公司共享"), ("mine", "我自己")])
+            self.owner_tabs.set_current("shared")
+            self.owner_tabs.picked.connect(self._on_owner_tab)
+            bar.addWidget(self.owner_tabs)
         for w in (self.keyword, search, self.status, self.feature_filter, new, imp):
             bar.addWidget(w)
         bar.addStretch()
         v.addLayout(bar)
 
-        acts = QHBoxLayout()
+        # 包在一个控件里：小窗里整排藏起来时连这一排的间距也不占
+        self.acts_box = QWidget()
+        acts = QHBoxLayout(self.acts_box)
+        acts.setContentsMargins(0, 0, 0, 0)
         confirm = QPushButton("确认选中")
         set_btn_role(confirm, "primary")
         confirm.clicked.connect(self.confirm_selected)
@@ -445,12 +471,15 @@ class PagesPanel(QWidget):
             if w is not None:
                 acts.addWidget(w)
         acts.addStretch()
-        v.addLayout(acts)
+        v.addWidget(self.acts_box)
         self.new_btn = new
         if self.scope is not None:
-            # 格式页「转换规则」小窗（2026-10-05）：用在哪由那一条转换定死了；导入导出在知识库那一页做
-            for w in (self.feature_filter, imp, export):
+            # 格式页「转换规则」小窗：用在哪由那一条转换定死了（2026-10-05）。2026-10-12 用户「转换规则的小窗口里面内容
+            # 太多……确认选中、驳回选中、关掉选中、删除选中全在专门的ai规矩界面搞，这里不用」：检索、状态筛子、导入导出、
+            # 确认 / 驳回 / 关掉 / 删除这一排都不摆，只留「公司共享 / 我自己」与给自己新加一条
+            for w in (self.keyword, search, self.status, self.feature_filter, imp, export):
                 w.setVisible(False)
+            self.acts_box.setVisible(False)
 
         # 「AI 查冲突」那一行状态（查着 / 查出几处 / 没查成）；只有「AI 规矩」页签用得上
         self.conflict_note = QLabel("")
@@ -482,22 +511,25 @@ class PagesPanel(QWidget):
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.horizontalHeader().setStretchLastSection(True)
         if self.scope is not None:
-            # 小窗（2026-10-05）：「标题」挪到「哪一组」后面（只挪显示的位置，逻辑列号不动、填格子的代码一行不改）；
-            # 「阶段」那一列恒是全阶段（转格式挑不到按阶段的规则），不摆
+            # 小窗只摆三列：哪一组、状态、标题（2026-10-12；标题挪到最后、撑满。只挪显示的位置，逻辑列号不动、
+            # 填格子的代码一行不改）。编号、适用、版式、阶段、级别、冲突、来源、提议人在知识库「AI 规矩」页签看
             head = self.table.horizontalHeader()
-            for at, name in ((1, "标题"), (2, "状态")):
-                head.moveSection(head.visualIndex(heads.index(name)), at)
-            self.table.setColumnHidden(heads.index("阶段"), True)
+            head.moveSection(head.visualIndex(heads.index("状态")), 1)
+            head.moveSection(head.visualIndex(heads.index("标题")), len(heads) - 1)
+            for c, name in enumerate(heads):
+                self.table.setColumnHidden(c, name not in _SCOPE_COLUMNS)
         self.table.itemSelectionChanged.connect(self.show_selected)
         mark_table(self.table)
         menu = install_row_menu(
             self.table, kind="knowledge_page", label="规则" if self.rules else "知识页",
             row_getter=self.row_dict,
-            on_delete=self.menu_delete,
+            on_delete=self.menu_delete if self.scope is None else None,
             on_result=lambda t: self.hint.setText(t),
-            extra=self._menu_extra)
+            extra=self._menu_extra if self.scope is None else None)
         menu.ask_ai.connect(self._host.ask_ai)
-        v.addWidget(self.table, stretch=1)
+        self._row_menu = menu
+        # 小窗：多出来的高度多分给规则列表（2 : 1，正文那一栏至少 6 行由 `_fit_scope_heights` 管）
+        v.addWidget(self.table, stretch=2 if self.scope is not None else 1)
 
         # 编辑区：选中一行就摆进来改；「新增」清空它
         edit = QFrame()
@@ -529,13 +561,21 @@ class PagesPanel(QWidget):
         else:
             groups = ((("适用", self.feature), ("版式", self.layout_combo), ("阶段", self.stage)),
                       (("类型", self.kind), ("级别", self.priority), ("归属", self.owner)))
+        self.keys_box = QWidget()
+        keys = QVBoxLayout(self.keys_box)
+        keys.setContentsMargins(0, 0, 0, 0)
+        keys.setSpacing(6)
         for group in groups:
             row2 = QHBoxLayout()
             for lab, combo in group:
                 row2.addWidget(QLabel(lab))
                 row2.addWidget(combo)
             row2.addStretch()
-            e.addLayout(row2)
+            keys.addLayout(row2)
+        e.addWidget(self.keys_box)
+        # 小窗（2026-10-12）：适用、版式、归属不摆——给自己新加的一条就是这一条转换的、归我自己（`_scope_defaults` /
+        # `_default_owner`）；控件留着装着值，改自己已有的一条时照原值存
+        self.keys_box.setVisible(self.scope is None)
         self.customer = QLineEdit()
         self.terms = QLineEdit()
         if not self.rules:
@@ -552,8 +592,10 @@ class PagesPanel(QWidget):
         self.body = QPlainTextEdit()
         bare_placeholder(self.body, "正文")
         self.body.setTabChangesFocus(True)
-        self.body.setMaximumHeight(140)
-        e.addWidget(self.body)
+        if self.scope is None:
+            self.body.setMaximumHeight(140)
+        # 小窗：正文跟着窗长，至少摆得下 `SCOPE_BODY_LINES` 行（`_fit_scope_heights`）
+        e.addWidget(self.body, 1 if self.scope is not None else 0)
         # 收件规则（2026-10-04）：正文下面一行「程序读到的：项｜处理｜客户｜条件」——程序将来照着执行的那一份（数据），
         # 读不出就点名第几行、存不进去就说原因（结果）。只在这一条是收件规则时露出来
         self.readout = QLabel("")
@@ -573,7 +615,11 @@ class PagesPanel(QWidget):
         self.editing.setObjectName("dictRuleEditing" if self.rules else "dictPageEditing")  # 编辑区现在是哪一条
         self.editing.setProperty("class", "infoText")
         self.editing.setWordWrap(True)
+        # 小窗（2026-10-12 用户「在保存这一条右边不需要出现正在改……这些文字全不要显示」）：这一行不摆
+        self.editing.setVisible(self.scope is None)
         row4.addWidget(self.editing, 1)
+        if self.scope is not None:
+            row4.addStretch()
         # 规则中心（2026-10-09）：这一条的每一版、回滚到生效过的那一版（要「审核确认」）
         self.history_btn = QPushButton("历史版本")
         set_btn_role(self.history_btn, "ghost")
@@ -590,7 +636,7 @@ class PagesPanel(QWidget):
         self.workbench.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.workbench.setVisible(False)
         e.addWidget(self.workbench)
-        v.addWidget(edit)
+        v.addWidget(edit, 1 if self.scope is not None else 0)
 
         # 二选一（2026-09-30 用户：「检测到新规则本身和已有规则冲突再提出二选一」）：选中一条有冲突的规则时摆出来
         self.conflict_box = QFrame()
@@ -656,6 +702,8 @@ class PagesPanel(QWidget):
         self.body.textChanged.connect(self._readout_timer.start)
         self._sync_inbox_option()
         self._scope_defaults()
+        self._fit_scope_heights()
+        self._sync_scope_editor()
 
     def _new_label(self) -> str:
         return "新的一条" if self.rules else "新的一页"
@@ -685,9 +733,12 @@ class PagesPanel(QWidget):
                     self.use_merge_btn):           # 二选一、不算冲突、合并都是审核
             btn.setEnabled(review)
         if self.scope is not None:
-            # 格式页小窗连不上公司库时摆的是本机快照，只能看（2026-10-05）
+            # 格式页小窗（2026-10-12）：「新增一条」只在「我自己」那一栏露出来，存的一律是自己的规则（不用审核、存了就生效）；
+            # 公司共享的只能看。连不上公司库时摆的是本机快照，什么都改不了（2026-10-05）
+            self.new_btn.setVisible(self._owner_tab() == "mine")
             for btn in (self.new_btn, self.save_btn):
-                btn.setEnabled(not self.offline)
+                btn.setEnabled(not self.offline and bool(owner_name()))
+            self._sync_scope_editor()
             if self.offline:
                 for btn in (self.confirm_btn, self.reject_btn, self.hide_btn, self.delete_btn,
                             self.keep_a_btn, self.keep_b_btn, self.dismiss_btn, self.merge_btn,
@@ -817,7 +868,8 @@ class PagesPanel(QWidget):
                 else:
                     got, why = store.list_pages(conn, owner=owner, status=status, keyword=keyword,
                                                 rules=self.rules)
-                if self.rules:
+                if self.rules and not scope:
+                    # 小窗不查冲突、不读效果账与历史版本那一份（2026-10-12：这些都在知识库「AI 规矩」页签做）
                     conflict_input = self._gather_conflicts(conn, owner)
                     self._read_tallies(conn)
                     self._follow, _fwhy = store.follow_slots(conn, owner)
@@ -874,7 +926,10 @@ class PagesPanel(QWidget):
             said.insert(1 if db_said else 0, scope_said)
         if not rows and not said:
             # 库没开成时 db_said 已在 said 里，走不到这儿：没读到库就不说「没有」
-            said.append(_pages_empty_fact(keyword, STATUS_ZH.get(status, status), rules=self.rules))
+            if scope:
+                said.append("没有我自己的规则。" if self._owner_tab() == "mine" else "没有公司共享的规则。")
+            else:
+                said.append(_pages_empty_fact(keyword, STATUS_ZH.get(status, status), rules=self.rules))
         self.state_said = _say_state(self.hint, " ".join(said), self.state_said)
         self.refreshed.emit()
 
@@ -895,6 +950,70 @@ class PagesPanel(QWidget):
         self.refresh()
         if not self.edit_id:
             self._default_owner()
+
+    def _on_owner_tab(self, key: str) -> None:
+        """小窗「公司共享 / 我自己」（2026-10-12）：换那个不露面的归属筛子（`_owner_rows` 认它、它一换就重列），
+        编辑区回到空的一条（公司共享那一栏是空着、只能看的）。"""
+        _pick(self.owner_filter, key)
+        self.new_page()
+
+    def _owner_tab(self) -> str:
+        """归属筛子现在是哪一栏：「」全部（只在知识库那一页）/ shared / mine。"""
+        return str(self.owner_filter.currentData() or "") if self.rules else ""
+
+    def _scope_editable(self) -> bool:
+        """小窗里编辑区现在能不能改、能不能存（2026-10-12）：连得上公司库、登录了、在「我自己」那一栏，摆着的是新的一条
+        或自己的一条（程序执行的规则标题与正文由程序写，照旧不让改）。公司共享的规则在这里只能看——确认、驳回、关掉、
+        删除、改公司共享的都在知识库「AI 规矩」页签做。知识库那一页恒为真（不管）。"""
+        if self.scope is None:
+            return True
+        me = owner_name()
+        if self.offline or not me or self._owner_tab() != "mine":
+            return False
+        if not self.edit_id:
+            return True
+        row = self._edit_row
+        return row is not None and row.owner == me and (row.extra or {}).get("enforce") != "program"
+
+    def _sync_scope_editor(self) -> None:
+        """小窗：编辑区读写跟着 `_scope_editable`；保存键只在能存的时候摆出来。"""
+        if self.scope is None:
+            return
+        editable = self._scope_editable()
+        self.title.setReadOnly(not editable)
+        self.body.setReadOnly(not editable)
+        self.save_btn.setVisible(editable)
+
+    #: 小窗一眼至少看得到几条规则、正文至少摆得下几行（2026-10-12 用户「起码要一次能浏览六行规则和六行规则标题」）
+    SCOPE_ROWS = 6
+    SCOPE_BODY_LINES = 6
+
+    def _fit_scope_heights(self) -> None:
+        """小窗：表格至少摆得下 `SCOPE_ROWS` 行、正文至少摆得下 `SCOPE_BODY_LINES` 行。按眼前的字号现量（换字号再量一次）。"""
+        if self.scope is None:
+            return
+        self.table.ensurePolished()
+        head = self.table.horizontalHeader()
+        row_h = self.table.verticalHeader().defaultSectionSize()
+        self.table.setMinimumHeight(head.sizeHint().height() + row_h * self.SCOPE_ROWS + self.table.frameWidth() * 2 + 2)
+        self.body.ensurePolished()
+        from bll.widgets.theme import T
+
+        doc = int(round(self.body.document().documentMargin() * 2))
+        # 输入框的上下内边距与边框（base.qss：padding 4px、border 1px）
+        self.body.setMinimumHeight(self.body.fontMetrics().lineSpacing() * self.SCOPE_BODY_LINES + doc
+                                   + self.body.frameWidth() * 2 + T.px(10) + 2)
+
+    def changeEvent(self, event) -> None:  # noqa: N802 - Qt 的名字
+        super().changeEvent(event)
+        from PySide6.QtCore import QEvent
+
+        if self.scope is not None and event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._fit_scope_heights()
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt 的名字
+        super().showEvent(event)
+        self._fit_scope_heights()
 
     def _default_owner(self) -> None:
         mine = str(self.owner_filter.currentData() or "") == "mine" and self.rules
@@ -1214,7 +1333,7 @@ class PagesPanel(QWidget):
         head = f"程序查出 {inbox} 处收件规则重复或说法相反。" if inbox else ""
         said = " ".join(s for s in (head, text) if s)
         self.conflict_note.setText(said)
-        self.conflict_note.setVisible(bool(said))
+        self.conflict_note.setVisible(bool(said) and self.scope is None)
 
     def _checking(self) -> bool:
         """这一批规则 AI 还在体检（线程在跑、结果还没回来）。"""
@@ -1413,7 +1532,7 @@ class PagesPanel(QWidget):
         return self.hint.text()
 
     def _show_pair(self, page) -> None:
-        related = self._related(page.id) if page is not None else []
+        related = self._related(page.id) if page is not None and self.scope is None else []
         h = related[0] if related else None
         other = self._other(h) if h is not None else None
         if h is None or other is None:
@@ -1717,7 +1836,7 @@ class PagesPanel(QWidget):
         text = f"正在改：{p.title}（{'，'.join(facts)}）"
         if p.source_ref:
             text += f"　来历：{p.source_ref}"
-        if self.rules:
+        if self.rules and self.scope is None:
             # 这一条在转格式里带了几次、复查查出几次没守住（2026-10-07，`rule_stats`；2026-10-09 起按全公司数，
             # 读不出库退回本机那份）：数据，给有权限的人定要不要改、要不要关；按版本分开数，改过之后旧账不算到新的这一版头上
             from bll.knowledge import rule_stats
@@ -1729,13 +1848,15 @@ class PagesPanel(QWidget):
             if said:
                 text += f"　{said}"
         self.editing.setText(text)
-        bench = self._workbench_text(p)
+        # 小窗（2026-10-12）：等审改法的对比、二选一、历史版本都在知识库「AI 规矩」页签做，这里不摆
+        bench = self._workbench_text(p) if self.scope is None else ""
         self.workbench.setText(bench)
         self.workbench.setVisible(bool(bench))
-        self.history_btn.setVisible(self.rules and self._history_rule(p) is not None)
+        self.history_btn.setVisible(self.rules and self.scope is None and self._history_rule(p) is not None)
         self._shown_key = self._editor_key()
-        if self.rules:
+        if self.rules and self.scope is None:
             self._show_pair(p)
+        self._sync_scope_editor()
 
     def _workbench_text(self, p) -> str:
         """选中一条等审的改法时摆的数据（2026-10-09 规则中心）：写规则的人的原话、它和生效那一版的逐行对比。"""
@@ -1793,6 +1914,7 @@ class PagesPanel(QWidget):
         self.history_btn.setVisible(False)
         self._sync_inbox_option()                   # 刚才那一条若是收件规则、开关又关着：这一项收回去
         self._sync_readout()
+        self._sync_scope_editor()
         self.title.setFocus()
 
     def page_from_editor(self):
@@ -1907,7 +2029,13 @@ class PagesPanel(QWidget):
         return "" if ok else said
 
     def save(self) -> None:
+        if self.scope is not None and not self._scope_editable():
+            # 小窗里公司共享的只能看（2026-10-12）；界面上这时根本没有保存键，代码硬调到这儿也什么都不存
+            self.hint.setText("这一条在这里改不了。")
+            return
         page = self.page_from_editor()
+        if self.scope is not None and not self.edit_id:
+            page.owner = owner_name()          # 小窗里新加的一条一律归我自己（不用审核、存了就生效）
         if self.scope is not None and self.edit_id and self._shown_key is not None \
                 and self._editor_key() == self._shown_key:
             # 小窗（2026-10-05 复核）：选中一条、一格没改就点保存，原先照样另存一行同 slug 的、审核人那里还当场确认——
@@ -2033,7 +2161,8 @@ class PagesPanel(QWidget):
             if not belongs:
                 # 「适用」「版式」改成了这一条转换碰不到的（小窗 2026-10-05）：存是存了、列表里不摆；审核人那里也不当场确认
                 # ——拍板说的是「在这扇窗里维护这一条转换的规则存即生效」，别的功能的规则照知识库那一页待确认
-                said += " 这一条不归这一条转换用，列表里不摆它" + ("，也没有当场确认" if self._can_review() else "") + "。"
+                said += " 这一条不归这一条转换用，列表里不摆它" + \
+                    ("，也没有当场确认" if self._can_review() and page.status != "confirmed" else "") + "。"
         self.hint.setText(said.strip())
         if target is not None:
             self.rule_saved.emit(page if ok else None, said.strip())

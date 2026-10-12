@@ -25,6 +25,17 @@
 见 `activity/knowledge_pages_panel.py` 文件头。
 QDialog 不是 QMessageBox（PySide2 + offscreen 上后者必段错误），进了 `tools/win7_dialog_sweep.py`。
 界面上不写提示（铁律 12）：标题是这一条转换的名字，下面一句「下一次会带几条」是数据，其余都是面板自己的字。
+
+**2026-10-12 收窄**（用户：「现在在转换规则的小窗口里面内容太多。需要的功能只有以下：1. 切换公司共享和我自己的规则。
+2. 写新规则，如果是给自己。3. 确认选中、驳回选中、关掉选中、删除选中全在专门的ai规矩界面搞，这里不用。4. 在保存这一条
+右边不需要出现正在改。。。等等的提示，这些文字全不要显示。起码要一次能浏览六行规则和六行规则标题，这些重要的信息的空间
+被无用信息挤占了」）——**取代 2026-10-05「有审核权限的人在这扇窗里存一条就生效」**：这扇窗从此只改自己的规则。
+- 最上面一排：「公司共享 / 我自己」（面板的 `owner_tabs`）、「新增一条」（只在「我自己」那一栏）、末尾「下一次会带几条」；
+- 表格只摆 哪一组 / 状态 / 标题 三列，至少摆得下 6 行；编辑区只有标题、正文（至少 6 行）、「保存这一条」；
+- 公司共享的规则只能看（选中一条摆进编辑区、只读、没有保存键）；我自己的规则能新加能改，存了就生效（不用审核）；
+- 检索、状态筛子、确认 / 驳回 / 关掉 / 删除、「正在改…」那一行、AI 查冲突、二选一、历史版本、右键删除都不摆——
+  在知识库「AI 规矩」页签做；窗上的标题行（窗口标题里已经有）与底下的「关闭」键也拿掉了（Esc 与窗口右上角照样关）。
+判据都在面板里（`PagesPanel` 给了 `scope` 的那几处），这里只摆。
 """
 
 from __future__ import annotations
@@ -63,12 +74,13 @@ class FormatRulesWindow(QDialog):
         v = QVBoxLayout(self)
         v.setContentsMargins(16, 14, 16, 14)
         v.setSpacing(8)
-        # 这一条转换叫什么（「转 Excel · 加工承揽合同（附明细表）」，数据）
-        head = QLabel(title)
-        head.setObjectName("formatRulesTitle")
-        head.setWordWrap(True)
-        v.addWidget(head)
         if scope is None:
+            # 这一条转换叫什么（「转 Excel · 加工承揽合同（附明细表）」，数据）。列规则的那一种不摆这一行：
+            # 窗口标题里已经写着，那一行的地方留给规则（2026-10-12）
+            head = QLabel(title)
+            head.setObjectName("formatRulesTitle")
+            head.setWordWrap(True)
+            v.addWidget(head)
             # 不带规则的那几条：一句事实（`format_activity` 里那几句）
             self.none_label = QLabel(none_said)
             self.none_label.setObjectName("formatRulesNone")
@@ -77,28 +89,26 @@ class FormatRulesWindow(QDialog):
             v.addWidget(self.none_label)
             v.addStretch()
             self.resize(440, 170)
+            bar = QHBoxLayout()
+            bar.addStretch()
+            close = QPushButton("关闭")
+            set_btn_role(close, "ghost")
+            close.clicked.connect(self.reject)
+            bar.addWidget(close)
+            v.addLayout(bar)
         else:
             from activity.knowledge_pages_panel import PagesPanel
 
-            # 「下一次会带几条」（数据，`_sync_count`）
+            self.panel = PagesPanel(self, rules=True, scope=scope)
+            self.panel.refreshed.connect(self._sync_count)
+            # 「下一次会带几条」（数据，`_sync_count`）：摆在面板最上面那一排的末尾（「公司共享 / 我自己」那一排），不另占一行
             self.count = QLabel("")
             self.count.setObjectName("formatRulesCount")
             self.count.setProperty("class", "infoText")
-            self.count.setWordWrap(True)
-            v.addWidget(self.count)
-            self.panel = PagesPanel(self, rules=True, scope=scope)
-            self.panel.refreshed.connect(self._sync_count)
-            # 编辑区那一截是定高的，窗一矮列表就被挤成一行；给列表留个底，窗按屏幕可用区取（1366×768 的机器也放得下）
-            self.panel.table.setMinimumHeight(140)
+            self.panel.top_bar.addWidget(self.count)
+            # 表格至少 6 行、正文至少 6 行由面板自己量（`_fit_scope_heights`）；窗按屏幕可用区取（1366×768 的机器也放得下）
             v.addWidget(self.panel, 1)
-            self._fit_screen(960, 820)
-        bar = QHBoxLayout()
-        bar.addStretch()
-        close = QPushButton("关闭")
-        set_btn_role(close, "ghost")
-        close.clicked.connect(self.reject)
-        bar.addWidget(close)
-        v.addLayout(bar)
+            self._fit_screen(900, 760)
         if self.panel is not None:
             self.panel.refresh()
 
@@ -137,15 +147,15 @@ class FormatRulesWindow(QDialog):
         program = program_rules_for(pages, self.scope, owner)
         said = f"下一次会带 {len(carried)} 条规则（{chars} 字）"
         if k:
-            said += f"，另有客户专用的 {k} 条只在原文提到那家客户时带"
+            said += f"，客户专用 {k} 条"
         if program:
-            said += f"；程序执行的 {len(program)} 条不发给模型"
+            said += f"，程序执行 {len(program)} 条"
         try:
             warn = int((settings().get("rules") or {}).get("warn_chars") or 0)
         except (TypeError, ValueError):
             warn = 0
         over = bool(warn) and chars > warn
-        self.count.setText(said + "。")
+        self.count.setText(said)
         self.count.setProperty("class", "warnText" if over else "infoText")
         self.count.style().unpolish(self.count)
         self.count.style().polish(self.count)

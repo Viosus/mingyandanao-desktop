@@ -539,28 +539,108 @@ def test_the_window_follows_the_same_route_as_confirm(monkeypatch, db_file) -> N
 
 # ---------------------------------------------------------------- 在小窗里维护
 
-def test_a_reviewer_saving_in_the_window_confirms_and_the_next_conversion_carries_it(db_file, as_user) -> None:
-    from bll.knowledge.assemble import assemble
+def _to_mine(win) -> None:
+    """点「我自己」那一栏（2026-10-12 收窄之后，小窗里只有这一栏能写规则）。"""
+    win.panel.owner_tabs.buttons["mine"].click()
+    _app.processEvents()
 
-    as_user(_who(caps.KB_REVIEW, caps.RULES_EDIT))
+
+def test_the_window_shows_only_the_switch_new_and_save(db_file, as_user) -> None:
+    """2026-10-12 用户：「需要的功能只有以下：1. 切换公司共享和我自己的规则。2. 写新规则，如果是给自己。3. 确认选中、
+    驳回选中、关掉选中、删除选中全在专门的ai规矩界面搞，这里不用。4. 在保存这一条右边不需要出现正在改。。。等等的提示」。
+    看得见的键只剩「公司共享 / 我自己」，「新增一条」与「保存这一条」只在「我自己」那一栏；表格只摆三列；
+    没有检索、状态筛子、确认 / 驳回 / 关掉 / 删除、「正在改…」、二选一、历史版本、窗上的标题行与「关闭」键。"""
+    from PySide6.QtWidgets import QLabel, QPushButton
+
+    as_user(_who(caps.KB_REVIEW, caps.RULES_EDIT))      # 有权限的人也一样：维护在「AI 规矩」页签做
+    win = _window(_ctx("contract"))
+    try:
+        win.show()
+        _app.processEvents()
+        panel = win.panel
+
+        def shown_buttons() -> set:
+            return {b.text() for b in win.findChildren(QPushButton) if b.isVisible() and b.text()}
+
+        assert shown_buttons() == {"公司共享", "我自己"}
+        for w in (panel.keyword, panel.status, panel.feature_filter, panel.owner_filter, panel.acts_box,
+                  panel.confirm_btn, panel.reject_btn, panel.hide_btn, panel.delete_btn, panel.editing,
+                  panel.history_btn, panel.conflict_box, panel.conflict_note, panel.keys_box, panel.workbench):
+            assert not w.isVisible(), w.objectName() or type(w).__name__
+        assert not any(lab.objectName() == "formatRulesTitle" for lab in win.findChildren(QLabel))
+        head = panel.table.horizontalHeader()
+        visible = [head.logicalIndex(at) for at in range(head.count()) if not head.isSectionHidden(head.logicalIndex(at))]
+        assert [panel.table.horizontalHeaderItem(c).text() for c in visible] == ["哪一组", "状态", "标题"], \
+            "只摆三列，标题在最后（撑满）"
+        assert win.count.text().startswith("下一次会带 ")
+        assert win.count.parentWidget() is panel, "那一句摆在面板最上面那一排，不另占一行"
+        _to_mine(win)
+        assert shown_buttons() == {"公司共享", "我自己", "新增一条", "保存这一条"}
+        assert not panel.editing.isVisible()
+    finally:
+        win.deleteLater()
+
+
+def test_the_window_shows_six_rules_and_six_body_lines(db_file, as_user) -> None:
+    """「起码要一次能浏览六行规则和六行规则标题」：表格至少摆得下 6 行，正文至少摆得下 6 行——
+    按 1366×768 的屏幕上这扇窗能拿到的大小（可用区 728 高、窗留 40 的边）量，两栏都量。"""
+    from PySide6.QtCore import QEvent
+
+    as_user(_who())
+    win = _window(_ctx("contract"))
+    try:
+        win.resize(900, 688)
+        win.show()
+        _app.processEvents()
+        for tab in ("shared", "mine"):
+            win.panel.owner_tabs.buttons[tab].click()
+            _app.processEvents()
+            table, body = win.panel.table, win.panel.body
+            rows = table.viewport().height() / table.verticalHeader().defaultSectionSize()
+            assert rows >= 6, (tab, rows)
+            doc = body.document().documentMargin() * 2
+            lines = (body.viewport().height() - doc) / body.fontMetrics().lineSpacing()
+            assert lines >= 6, (tab, lines)
+        assert win.height() <= 728, "1366×768 的机器上放得下"
+        # 换了字号（设置页改字号走的就是这一下）：重新量
+        font = win.panel.body.font()
+        font.setPointSizeF(font.pointSizeF() * 1.3)
+        win.panel.body.setFont(font)
+        _app.sendEvent(win.panel, QEvent(QEvent.Type.FontChange))
+        _app.processEvents()
+        body = win.panel.body
+        assert body.minimumHeight() >= body.fontMetrics().lineSpacing() * 6
+    finally:
+        win.deleteLater()
+
+
+def test_writing_my_own_rule_in_the_window_takes_effect_now(db_file, as_user) -> None:
+    """在「我自己」那一栏新加一条：归我自己、不用审核、存了就生效，下一次转换就带上（没有任何权限的人也一样）；
+    别的版式（订单）不带它。"""
+    from bll.knowledge.assemble import assemble
+    from bll.store import db
+
+    as_user(_who())
     win = _window(_ctx("contract"))
     try:
         before = len(assemble(_ctx("contract")).rules)
+        _to_mine(win)
         panel = win.panel
+        assert not panel.title.isReadOnly() and not panel.body.isReadOnly()
         panel.new_page()
         panel.title.setText("合同号照原件抄")
         panel.body.setPlainText("合同号一格照原件逐字抄，不补前缀。")
         panel.save()
         said = panel.hint.text()
-        assert said.startswith("已存好「合同号照原件抄」"), said
-        assert "已确认 1 条" in said
-        conn = __import__("bll.store.db", fromlist=["connect"]).connect()
+        assert said.startswith("已记下「合同号照原件抄」") and "我自己的规则，直接生效" in said, said
+        conn = db.connect()
         try:
-            row = _rule_row(conn, "合同号照原件抄")
+            row = conn.execute("SELECT r.status, r.owner, v.feature, v.layout FROM rules r JOIN rule_versions v"
+                               " ON v.id = r.live_version_id WHERE v.title = ?", ("合同号照原件抄",)).fetchone()
         finally:
             conn.close()
-        assert tuple(row) == ("confirmed", "format", "contract")
-        # 下一次转换读的是本机快照：存完就刷了，装配当场带上它
+        assert tuple(row) == ("confirmed", "sales", "format", "contract")
+        assert [p.title for p in panel.rows] == ["合同号照原件抄"], "「我自己」那一栏只列我自己的"
         got = assemble(_ctx("contract"))
         assert "合同号照原件抄" in [p.title for p in got.rule_pages]
         assert len(got.rules) == before + 1 == carried_count(win)
@@ -570,73 +650,78 @@ def test_a_reviewer_saving_in_the_window_confirms_and_the_next_conversion_carrie
         win.deleteLater()
 
 
-def test_without_review_the_save_stays_pending_and_is_not_carried(db_file, as_user) -> None:
-    from bll.knowledge.assemble import assemble
+def test_company_rules_are_read_only_in_the_window(db_file, as_user) -> None:
+    """「公司共享」那一栏只能看：选中一条摆进编辑区、只读、没有保存键，代码硬调保存也什么都不存——
+    改公司共享的、确认、驳回、关掉、删除都在知识库「AI 规矩」页签做（有审核权限的人也一样）。"""
+    from bll.store import db
 
-    as_user(_who())
+    as_user(_who(caps.KB_REVIEW, caps.RULES_EDIT))
     win = _window(_ctx("contract"))
     try:
+        win.show()
+        _app.processEvents()
         panel = win.panel
-        panel.new_page()
-        panel.title.setText("提议的一条")
-        panel.body.setPlainText("加工要求按工序排。")
+        assert panel.rows and all(not p.owner for p in panel.rows), "「公司共享」那一栏只列公司共享的"
+        i = next(i for i, p in enumerate(panel.rows) if p.source == "shipped" and p.layout == "contract")
+        target = panel.rows[i]
+        panel.table.selectRow(i)
+        panel.show_selected()
+        assert panel.title.text() == target.title and panel.body.toPlainText() == target.body
+        assert panel.title.isReadOnly() and panel.body.isReadOnly() and not panel.save_btn.isVisible()
+        panel.body.setPlainText(target.body + "\n- 补一句。")
         panel.save()
-        said = panel.hint.text()
-        assert "待确认" in said and "已存好" not in said, said
-        conn = __import__("bll.store.db", fromlist=["connect"]).connect()
+        assert panel.hint.text() == "这一条在这里改不了。"
+        panel.new_page()
+        assert panel.body.isReadOnly() and not panel.save_btn.isVisible() and not panel.new_btn.isVisible()
+        conn = db.connect()
         try:
-            status = _rule_row(conn, "提议的一条")[0]
+            assert conn.execute("SELECT COUNT(*) FROM rules").fetchone()[0] == 0
         finally:
             conn.close()
-        assert status == "pending"
-        assert "提议的一条" not in [p.title for p in assemble(_ctx("contract")).rule_pages]
-        # 列表里照样摆着它，状态写着待确认、这一次不带
-        line = next(line for line in panel.lines if line.page.title == "提议的一条")
-        assert line.page.status == "pending" and not line.carried
+        # 右键菜单里没有删除与关掉那几项
+        assert panel._row_menu._on_delete is None and panel._row_menu._extra is None   # noqa: SLF001
     finally:
         win.deleteLater()
 
 
-def test_saving_over_someone_elses_pending_change_replaces_it_and_says_so(db_file, as_user) -> None:
-    """随包规则 S 已经有别人交的一份等审的改法，审核人（有「维护 AI 规则」）在小窗里又改 S 存一次：
-    2026-10-09 规则中心起同一条最多一份等审的改法——他这一份替下别人那一份（留在历史里，不删）、当场确认生效，
-    那一句照实说替下了谁的（原先 knowledge_pages 那一份是另存成 S-2 再由「两个版本」那道闸拦着，同一件事越攒越多条）。"""
-    from bll.knowledge.assemble import assemble
+def test_saving_my_untouched_rule_stores_nothing(db_file, as_user) -> None:
+    """「我自己」那一栏选中自己的一条、一格没改就点保存：什么都不存（2026-10-05 复核那一条照旧）；改了一个字就照常存、照常生效。"""
     from bll.rules import store
     from bll.store import db
 
-    as_user(_who(caps.KB_REVIEW, caps.RULES_EDIT))
-    shipped = [line.page for line in __import__("bll.knowledge.assemble", fromlist=["rules_for"]).rules_for(
-        _ctx("contract")) if line.page.source == "shipped" and line.page.layout == "contract"]
-    target = shipped[0]
+    as_user(_who())
     conn = db.connect()
     try:
-        ok, _said = store.add_file_edit(conn, Page(slug=target.slug, title=target.title + "（另一台电脑）",
-                                                   body="另一种写法。", feature="format", layout="contract",
-                                                   kind="rule", status="pending", source="shipped"), updated_by="别人")
-        assert ok
+        ok, said = store.add_page(conn, Page(slug="mine-1", title="我的合同规则", body="原来的写法。", feature="format",
+                                             layout="contract", kind="rule", status="pending", owner="sales"),
+                                  updated_by="sales")
+        assert ok, said
     finally:
         conn.close()
     win = _window(_ctx("contract"))
     try:
+        _to_mine(win)
         panel = win.panel
-        row = next(i for i, p in enumerate(panel.rows) if p.id == target.id)
-        panel.table.selectRow(row)
+        i = next(i for i, p in enumerate(panel.rows) if p.title == "我的合同规则")
+        panel.table.selectRow(i)
         panel.show_selected()
-        panel.body.setPlainText(target.body + "\n- 补一句。")
+        assert not panel.body.isReadOnly() and not panel.save_btn.isHidden()
         panel.save()
-        said = panel.hint.text()
-        assert said.startswith(f"已存好「{target.title}」") and "替下了别人交的那一份等审的改法" in said, said
+        assert panel.hint.text() == "「我的合同规则」没有改动，没有存。"
         conn = db.connect()
         try:
-            rule = store.find_slot(conn, "", target.slug)
-            versions = store.versions_of(conn, rule.id)
+            assert conn.execute("SELECT COUNT(*) FROM rule_versions").fetchone()[0] == 1
         finally:
             conn.close()
-        assert rule.status == "confirmed" and rule.pending is None
-        assert [(v.created_by, v.decision) for v in versions][0] == ("别人", "superseded"), "别人那一份留在历史里"
-        carried = [p for p in assemble(_ctx("contract")).rule_pages if p.slug == target.slug]
-        assert [p.body for p in carried] == [target.body + "\n- 补一句。"], "只有一种写法发给模型"
+        panel.body.setPlainText("原来的写法。\n- 补一句。")
+        panel.save()
+        assert panel.hint.text().startswith("已记下「我的合同规则」"), panel.hint.text()
+        conn = db.connect()
+        try:
+            assert _rule_row(conn, "我的合同规则")[0] == "confirmed"
+            assert conn.execute("SELECT COUNT(*) FROM rule_versions").fetchone()[0] == 2
+        finally:
+            conn.close()
     finally:
         win.deleteLater()
 
@@ -665,68 +750,6 @@ def test_offline_the_window_shows_the_local_snapshot_read_only(monkeypatch, as_u
         from bll.knowledge.assemble import assemble
 
         assert carried_count(win) == len(assemble(_ctx("contract")).rules)
-    finally:
-        win.deleteLater()
-
-
-def test_the_window_says_when_a_saved_rule_left_this_conversion(db_file, as_user) -> None:
-    """审核人在合同的小窗里存了一条「版式 = 订单」的：存是存了、列表里不摆；**不当场确认**（2026-10-05 复核：
-    拍板说的是「在这扇窗里维护这一条转换的规则存即生效」，别的功能的规则照知识库那一页存成待确认）。"""
-    from bll.knowledge.assemble import assemble
-    from bll.store import db
-
-    as_user(_who(caps.KB_REVIEW, caps.RULES_EDIT))
-    win = _window(_ctx("contract"))
-    try:
-        panel = win.panel
-        for title, combo, value in (("其实是订单的", panel.layout_combo, "order"),
-                                    ("其实是对话用的", panel.feature, "chat")):
-            panel.new_page()
-            panel.title.setText(title)
-            panel.body.setPlainText("别处的写法。")
-            combo.setCurrentIndex(combo.findData(value))
-            panel.save()
-            said = panel.hint.text()
-            assert "这一条不归这一条转换用" in said and "也没有当场确认" in said, said
-            assert title not in [p.title for p in panel.rows]
-            conn = db.connect()
-            try:
-                status = _rule_row(conn, title)[0]
-            finally:
-                conn.close()
-            assert status == "pending", title
-        assert "其实是订单的" not in [p.title for p in assemble(_ctx("order")).rule_pages]
-    finally:
-        win.deleteLater()
-
-
-def test_saving_an_untouched_rule_stores_nothing(db_file, as_user) -> None:
-    """选中一条随程序发的规则、一格没改就点保存：什么都不存（2026-10-05 复核：原先照样另存一行同 slug 的、
-    审核人那里还当场确认——随程序发的那一条就此被一份冻结的副本永久盖住，以后发版改了正文这家厂也拿不到）。"""
-    from bll.knowledge.assemble import assemble
-    from bll.store import db
-
-    as_user(_who(caps.KB_REVIEW, caps.RULES_EDIT))
-    win = _window(_ctx("contract"))
-    try:
-        panel = win.panel
-        i = next(i for i, p in enumerate(panel.rows) if p.source == "shipped" and p.layout == "contract")
-        target = panel.rows[i]
-        panel.table.selectRow(i)
-        panel.show_selected()
-        panel.save()
-        assert panel.hint.text() == f"「{target.title}」没有改动，没有存。"
-        conn = db.connect()
-        try:
-            rows = conn.execute("SELECT id FROM rules").fetchall()
-        finally:
-            conn.close()
-        assert rows == []
-        assert [p.source for p in assemble(_ctx("contract")).rule_pages if p.slug == target.slug] == ["shipped"]
-        # 改了一个字就照常存（审核人那里当场确认）
-        panel.body.setPlainText(target.body + "\n- 补一句。")
-        panel.save()
-        assert panel.hint.text().startswith(f"已存好「{target.title}」"), panel.hint.text()
     finally:
         win.deleteLater()
 
