@@ -632,6 +632,68 @@ def set_doc_no(conn: sqlite3.Connection, order_id: int, doc_no: str) -> str:
     return f"合同号「{row['contract_no']}」的单据号已记为「{new_no}」" + (f"（原为「{old}」）" if old else "") + "。"
 
 
+def status_code(value: str) -> str:
+    """订单状态：码（draft…）或中文名（草稿…）→ 码；认不出回空串。状态的名册只在 `bll/widgets/card_text.STATUS_ZH` 一处。"""
+    from bll.widgets.card_text import STATUS_ZH
+
+    v = str(value or "").strip()
+    if v.lower() in STATUS_ZH:
+        return v.lower()
+    return next((code for code, zh in STATUS_ZH.items() if zh == v), "")
+
+
+def set_status(conn: sqlite3.Connection, order_ids, status: str, *, actor: str = "") -> str:
+    """改一单或几单的状态（2026-10-12 用户「订单文件夹中的状态一栏现在没法调，需要有个地方调」）。
+
+    `orders.status` 原先只在建单时写一次 'draft'，界面上没有任何入口改它，唯一的写法是 AI 的 `update_order_field`
+    （不核值、不记日志）。这里只收 `STATUS_ZH` 里的五个（码或中文名都认），认不出抛中文 ValueError；
+    每一单改动记一笔变更日志——动作沿用 `update_order_field`（0.10～0.12 的「更改记录」认得它、翻得出中文），
+    字段「状态」、改前改后写中文。本来就是这个状态的不写、不记。一次 commit。返回中文结果。
+    """
+    from bll.store import changelog
+    from bll.store.stores import chunks, holes
+    from bll.widgets.card_text import STATUS_ZH
+
+    code = status_code(status)
+    if not code:
+        raise ValueError(f"状态「{status}」认不出，只有：{'、'.join(STATUS_ZH.values())}。")
+    ids = list(dict.fromkeys(int(i) for i in (order_ids or [])))
+    if not ids:
+        raise ValueError("没有指定哪一单。")
+    rows: dict = {}
+    for part in chunks(ids):
+        for r in conn.execute(f"SELECT id, contract_no, status FROM orders WHERE id IN ({holes(len(part))})", part):
+            rows[int(r["id"])] = r
+    changed = [i for i in ids if i in rows and str(rows[i]["status"] or "") != code]
+    for part in chunks(changed):
+        conn.execute(f"UPDATE orders SET status = ?, updated_at = datetime('now', '+8 hours')"
+                     f" WHERE id IN ({holes(len(part))})", [code, *part])
+    for i in changed:
+        before = str(rows[i]["status"] or "")
+        changelog.record(conn, action="update_order_field", entity_kind="order", entity_id=i, order_id=i,
+                         field="状态", old=STATUS_ZH.get(before, before), new=STATUS_ZH[code],
+                         actor=actor, commit=False)
+    conn.commit()
+    zh = STATUS_ZH[code]
+    missing = len(ids) - len(rows)
+    if len(ids) == 1:
+        if missing:
+            raise ValueError(f"没有 id 为 {ids[0]} 的合同号。")
+        row = rows[ids[0]]
+        no = str(row["contract_no"] or "") or "（还没有合同号）"
+        if not changed:
+            return f"合同号「{no}」的状态本来就是「{zh}」，没有改动。"
+        before = str(row["status"] or "")
+        return f"合同号「{no}」的状态已改成「{zh}」（原为「{STATUS_ZH.get(before, before) or '未提供'}」）。"
+    said = f"{len(changed)} 单的状态改成了「{zh}」"
+    same = len(rows) - len(changed)
+    if same:
+        said += f"，{same} 单本来就是「{zh}」"
+    if missing:
+        said += f"，{missing} 单已经不在库里了"
+    return said + "。"
+
+
 def validate_order_field(field: str, value: str) -> str:
     """改订单某字段前的确定性校验。返回空串 = 合法；否则是中文原因。
 
@@ -645,4 +707,9 @@ def validate_order_field(field: str, value: str) -> str:
         return f"{field} 必须是 YYYY-MM-DD 格式（给的是「{value}」）"
     if field == "customer" and not value:
         return "客户名不能改成空——它是这一单所有单据的连接键"
+    if field == "status" and not status_code(value):
+        # 2026-10-12：原先写什么都进库，界面上就会摆一个认不出的英文码
+        from bll.widgets.card_text import STATUS_ZH
+
+        return f"状态「{value}」认不出，只有：{'、'.join(STATUS_ZH.values())}"
     return ""

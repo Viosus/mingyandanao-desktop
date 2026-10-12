@@ -575,6 +575,14 @@ def _update_order_field(conn: sqlite3.Connection, args: dict) -> str:
     row = conn.execute("SELECT id FROM orders WHERE contract_no = ?", (contract_no,)).fetchone()
     if row is None:
         return f"没有找到合同号为 {contract_no} 的订单"
+    if fld == "status":
+        # 状态走界面同一个口子（2026-10-12）：只收那五个、记变更日志
+        from bll.store.order_ops import set_status
+
+        try:
+            return set_status(conn, [row["id"]], value)
+        except ValueError as exc:
+            return str(exc)
     conn.execute(
         f"UPDATE orders SET {fld} = ?, updated_at = datetime('now', '+8 hours') WHERE id = ?",
         (value, row["id"]),
@@ -1263,7 +1271,8 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _p({"ids": {"type": "array", "items": {"type": "integer"}}}, ["ids"]),
              _kb_tools.kb_page_confirm, False, requires_cap="kb.review"),
     ToolSpec("update_order_field",
-             "改订单主档的一个字段（仅限 status/order_date/delivery_date/project_name/customer）。写操作，需用户确认",
+             "改订单主档的一个字段（仅限 status/order_date/delivery_date/project_name/customer；"
+             "status 只能是 draft 草稿 / confirmed 已确认 / quoted 已报价 / delivered 已交付 / closed 已关闭）。写操作，需用户确认",
              _p({"contract_no": {"type": "string"}, "field": {"type": "string"},
                  "value": {"type": "string"}}, ["contract_no", "field", "value"]),
              _update_order_field, False),

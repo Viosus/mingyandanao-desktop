@@ -940,15 +940,50 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._del_order_btn = QPushButton("删除合同号")
         set_btn_role(self._del_order_btn, "ghost")
         self._del_order_btn.clicked.connect(self.delete_current_order)
+        # 状态（2026-10-12 用户「订单文件夹中的状态一栏现在没法调，需要有个地方调」）：进文件夹时按这一单摆，
+        # 人换了就当场写（`set_order_status`）；程序摆的那一下屏蔽信号，不写库
+        self._status_label = QLabel("状态")
+        self._status_combo = QComboBox()
+        self._status_combo.setObjectName("orderStatusCombo")
+        self._status_combo.setAccessibleName("状态")
+        for code, zh in _STATUS_ZH.items():
+            self._status_combo.addItem(zh, code)
+        self._status_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self._status_combo.activated.connect(self._on_status_picked)
         actions = QHBoxLayout()
         actions.setSpacing(6)
         # 每颗按自己的 sizeHint 定最小宽，布局再挤也不许裁字（2026-09-15 八颗挤一排被裁成「客户资」那回）
         for b in (self._customer_btn, self._rename_order_btn, self._doc_no_btn, self._del_order_btn):
             b.setMinimumWidth(b.sizeHint().width())
             actions.addWidget(b)
+        actions.addSpacing(6)
+        actions.addWidget(self._status_label)
+        self._status_combo.setMinimumWidth(self._status_combo.sizeHint().width())
+        actions.addWidget(self._status_combo)
         actions.addStretch()
         col.addLayout(actions)
         return page
+
+    def _sync_status_combo(self, order: dict | None) -> None:
+        """订单概况那一格摆成这一单的状态；没有当前单时灰着。库里是认不出的码时一个都不选（不替它改）。"""
+        combo = getattr(self, "_status_combo", None)
+        if combo is None:
+            return
+        code = str((order or {}).get("status") or "")
+        #: 状态那一格改的是哪一单（就是概况摆的这一单，不另猜）
+        self._status_subject = _as_id((order or {}).get("id")) if order else None
+        combo.blockSignals(True)
+        combo.setCurrentIndex(combo.findData(code))
+        combo.blockSignals(False)
+        combo.setEnabled(order is not None)
+
+    def _on_status_picked(self, index: int) -> None:
+        """人在订单概况里换了状态：改当前单。"""
+        oid = getattr(self, "_status_subject", None)
+        code = self._status_combo.itemData(index)
+        if oid is None or not code:
+            return
+        self.set_order_status([oid], str(code))
 
     def _build_log_tab(self) -> QWidget:
         """更改记录（2026-09-07）：change_log 表按这一单 / 当前范围倒序列出；只看不改。"""
@@ -2073,6 +2108,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             ]
             self._summary_title.setText(f"「{name}」的概况" if name and name != "全部客户" else "当前范围的概况")
         self._summary.setText("\n".join(lines))
+        self._sync_status_combo(order or None)
 
     def _fill_log(self, rows: list[dict]) -> None:
         self._log_rows = [dict(r) for r in rows]
@@ -2379,6 +2415,16 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         only_one(menu.addAction("填单据号…", run(lambda: self._doc_no_for_rows(one))))
         only_one(menu.addAction("换合同号…", run(lambda: self._rename_for_rows(one))))
         only_one(menu.addAction("客户资料…", run(lambda: self._customer_for_rows(one))))
+        # 改状态（2026-10-12 用户「订单文件夹中的状态一栏现在没法调」）：作用在选中的那几单（右键点在没选中的
+        # 那一张上会先选中它，`RowMenu.build_menu`），当前那个状态打勾；几单状态不一样时一个都不勾
+        targets = [r for r in rows if _as_id(r.get("id")) is not None]
+        status_menu = menu.addMenu(f"改状态（{len(targets)} 单）" if len(targets) > 1 else "改状态")
+        current = {str(r.get("status") or "") for r in targets}
+        for code, zh in _STATUS_ZH.items():
+            act = status_menu.addAction(zh, run(lambda c=code: self._set_status_for_rows(targets, c)))
+            act.setCheckable(True)
+            act.setChecked(current == {code})
+        status_menu.setEnabled(bool(targets))
         # 2026-09-20：顶栏那两个键并成「导出订单/合同」跳格式页之后，**按库里这一单直接出单据**
         # 那条路（建号 → 没价转报价页 → 表单 → 确定性渲染，零模型）在界面上就没有入口了。
         # 它不是旧功能的残余：它读的是人核过的库内明细与报价，比「让模型再读一遍原件」确定
@@ -2458,6 +2504,35 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if oid is None:
             return "没有选中订单。"
         return self.rename_order(oid)
+
+    def _set_status_for_rows(self, rows: list[dict], status: str) -> str:
+        """订单右键「改状态」：改这几行那几单。"""
+        ids = [oid for oid in (_as_id(r.get("id")) for r in rows) if oid is not None]
+        if not ids:
+            return "没有选中订单。"
+        return self.set_order_status(ids, status)
+
+    def set_order_status(self, order_ids, status: str) -> str:
+        """改一单或几单的状态（右键「改状态」、订单概况那一格、测试都走这里；判据在 `order_ops.set_status`）。
+        返回中文结果（也写进提示条）。"""
+        from bll.store import db
+        from bll.store.order_ops import set_status
+
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            said = f"打不开数据库，状态没改成：{exc}"
+            self._hint.setText(said)
+            return said
+        try:
+            said = set_status(conn, order_ids, status)
+        except ValueError as exc:
+            said = str(exc)
+        finally:
+            conn.close()
+        self.refresh()
+        self._hint.setText(said)
+        return said
 
     def _customer_for_rows(self, rows: list[dict]) -> str:
         """订单右键「客户资料」：看**这一单的**客户（不是检索栏里填着的那一个，也不是当前单的）。"""
