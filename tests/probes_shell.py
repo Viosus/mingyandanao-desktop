@@ -338,6 +338,18 @@ def coach_mark(win):
     return win._tour_ctl._mark
 
 
+def anchor_ring(win):
+    """引导此刻给锚点戴着的那圈描边（`coach_mark._AnchorRing`），没戴给 None（2026-10-12）。"""
+    return win._tour_ctl._ring
+
+
+def ring_animating(ring) -> bool:
+    """那圈描边的呼吸动画在不在跑。"""
+    from PySide6.QtCore import QVariantAnimation
+
+    return ring._anim.state() == QVariantAnimation.State.Running
+
+
 # ------------------------------------------------------------ 自动更新（activity/update_controller.py）
 
 def update_state(win) -> dict:

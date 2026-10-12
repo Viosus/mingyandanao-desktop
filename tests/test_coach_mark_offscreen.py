@@ -255,6 +255,109 @@ def test_the_module_writes_no_eye_token_literals() -> None:
     assert '"eye.' not in src and "'eye." not in src
 
 
+# ---------------------------------------------------------------- 箭头伸出气泡、锚点上的描边（2026-10-12 第 6 条）
+
+def test_the_pointer_protrudes_from_the_body_and_the_window_is_shaped(mark) -> None:
+    """用户「新手引导箭头看不清」：三角不再画在窗里面，而是伸出本体 `TIP_PX`（14）顶到锚点（离边 4px）。
+    窗形 = 圆角本体 ∪ 三角：三角尖那一列在遮罩里、本体那一侧的角不在；三角底宽约 2·0.9·14。"""
+    from PySide6.QtCore import QPoint
+
+    from ui.widgets.coach_mark import GAP_PX, TIP_PX, _TIP_INSET
+
+    assert (TIP_PX, GAP_PX, _TIP_INSET) == (14, 4, 24)
+    anchor = QRect(20, 300, 200, 40)
+    mark.point_at(anchor, AREA)
+    mark.show()
+    _app.processEvents()
+    assert mark._side == "left"                                   # noqa: SLF001
+    tip = T.px(TIP_PX)
+    assert mark.body_rect().left() == tip and mark.body_rect().width() == mark.width() - tip
+    assert mark.frameGeometry().x() == anchor.right() + 1 + T.px(GAP_PX), "窗边离锚点 4px，尖就在窗边上"
+    tri = mark.tip_polygon()
+    assert tri.count() == 3 and tri.at(0).x() == 0.0, "尖在窗边"
+    assert abs(tri.boundingRect().height() - 2 * 0.9 * T.px(TIP_PX)) <= 1
+    mask = mark.mask()
+    assert not mask.isEmpty()
+    assert mask.contains(QPoint(1, mark._tip_at)), "三角尖那一列在遮罩里"           # noqa: SLF001
+    assert not mask.contains(QPoint(1, 1)), "三角之外的那条带子不在遮罩里"
+    assert not mask.contains(QPoint(tip, 0)), "本体那一侧的角切掉了（圆角）"
+    assert mask.contains(mark.rect().center())
+    # 换到头上 / 脚下：三角翻到底边 / 顶边，窗形跟着切
+    mark.point_at(QRect(300, 600, 800, 200), AREA)
+    assert mark._side == "bottom"                                 # noqa: SLF001
+    assert mark.body_rect().height() == mark.height() - tip
+    assert mark.mask().contains(QPoint(mark._tip_at, mark.height() - 2))   # noqa: SLF001
+    assert not mark.mask().contains(QPoint(1, mark.height() - 2))
+    # 居中那一种没有三角：本体就是整扇窗
+    mark.point_at(None, AREA)
+    assert mark.tip_polygon().isEmpty() and mark.body_rect() == mark.rect()
+
+
+def test_the_body_is_painted_by_the_mark_not_by_qss(mark) -> None:
+    """底、边、圆角自己画：QSS 不铺底（`WA_StyledBackground` 关着），base.qss 里 #coachMark 的那三条删了；
+    真画一次，三角里是强调色、本体中间是卡片底。"""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QColor
+
+    from bll.widgets import theme
+
+    assert not mark.testAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+    base = (ROOT / "ui" / "styles" / "base.qss").read_text(encoding="utf-8")
+    assert "#coachMark {" not in base, "底 / 边 / 圆角不再由 QSS 铺（气泡自己画，窗形是切出来的）"
+    assert "#coachMark #tourText {" in base and "#coachMark #tourStep {" in base
+    mark.point_at(QRect(20, 300, 200, 40), AREA)
+    mark.show()
+    _app.processEvents()
+    img = mark.grab().toImage()
+    tokens = theme.tokens()
+    tip = T.px(14)
+    inside_tri = img.pixelColor(QPoint(max(2, tip // 3), mark._tip_at))             # noqa: SLF001
+    body_mid = img.pixelColor(QPoint(mark.width() // 2, 6))
+    assert inside_tri.name().lower() == QColor(tokens["accent.primary"]).name().lower(), inside_tri.name()
+    assert body_mid.name().lower() == QColor(tokens["bg.card"]).name().lower(), body_mid.name()
+
+
+def test_the_width_cap_holds_with_the_wider_pointer(mark) -> None:
+    """三角从 8 加到 14，左侧的那一份宽 15 + 14 + 36 + 10 + 360 + 15 = 450，仍在原先那条上限 462 之内。"""
+    mark.point_at(QRect(20, 300, 200, 40), AREA)
+    assert mark._side == "left"                                   # noqa: SLF001
+    assert mark.width() <= T.px(360) + 2 * T.px(14) + T.px(36) + 3 * T.px(10) + 8
+    assert mark.width() <= T.px(15 + 14 + 36 + 10 + 360 + 15) + 2
+
+
+def test_the_anchor_ring_sits_on_the_anchor_and_ignores_the_mouse(owner) -> None:
+    """锚点上那圈描边：锚点的兄弟（父件 = 锚点的父件）、几何 = 锚点几何、对鼠标透明、不铺底、
+    露面就呼吸、藏起来停表、`follow()` 跟着锚点挪。"""
+    from PySide6.QtCore import QVariantAnimation
+
+    from ui.widgets.coach_mark import _AnchorRing
+
+    anchor = QPushButton("x", owner)
+    anchor.setGeometry(40, 50, 120, 36)
+    anchor.show()                        # owner 已经露着：后建的子控件要自己 show 才在
+    ring = _AnchorRing(anchor)
+    assert ring.objectName() == "tourRing"
+    assert ring.parentWidget() is owner and ring.anchor() is anchor
+    assert ring.geometry() == anchor.geometry()
+    assert ring.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+    assert ring.testAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
+    assert not ring.findChildren(QLabel) and not ring.toolTip() and not ring.accessibleName(), "环没有字"
+    ring.show()
+    _app.processEvents()
+    assert ring._anim.state() == QVariantAnimation.State.Running          # noqa: SLF001
+    assert ring._anim.loopCount() == -1                                   # noqa: SLF001
+    assert owner.childAt(anchor.geometry().center()) is anchor, "环对鼠标透明：点在环上点到的是锚点"
+    anchor.setGeometry(60, 90, 140, 36)
+    ring.follow()
+    assert ring.geometry() == anchor.geometry()
+    ring.grab()                                                          # 真画一次不抛
+    ring.hide()
+    _app.processEvents()
+    assert ring._anim.state() != QVariantAnimation.State.Running, "藏起来要停表（转圈那条规矩）"   # noqa: SLF001
+    ring.deleteLater()
+
+
+
 # ---------------------------------------------------------------- 侧栏 hold_open
 
 _ALL = ["home", "orders", "chat", "format", "check", "kb", "customers", "meetings", "settings"]

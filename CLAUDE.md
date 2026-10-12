@@ -4187,6 +4187,45 @@
   `_open_tools_description` 与提示词【工具分组】那句都加了「联网查」。
   **没用真模型跑过**：全部验证是假 `_post_once`（`tests/test_web_search_tool.py`、`test_chat_ui_offscreen` 末两条）；
   真搜一次 ASTM 看回答里有没有来源网址、用时多少、`freshness` 传整数百炼认不认，要用户同意后用真 key 跑一回。
+- **资源页「详细信息」列显示全、照资源管理器的样子（2026-10-12，人性化改动第 8 条；用户 2026-10-11：资源页「详细信息」列被截
+  且难看，要照 Windows 资源管理器改）**。病根：订单表 / 文件表只在填表那一刻 `resizeColumnsToContents()`、之后切视图 / 换字号都不重算，
+  `mark_table` 又把每列封在 320px；**首页那张「详细信息」从来没量过列宽**（`defaultSectionSize=100`，合同号 / 单据号 / 客户名称在
+  100px 处被截）。落地 `ui/widgets/details_table.DetailsTable`（资源页订单表 / 文件表 / 更改记录与首页那张都是它，QTableWidget 接口、
+  表头原文、RowMenu / 多选一个没动）：`fit_columns()` 自己用 QFontMetrics 量、不看可见性，关键列（`set_key_columns`：合同号 / 单据号 /
+  客户名称、文件名 / 所属合同号）封 480、其余封 320，填完、`showEvent`、换字号 / 换主题（`changeEvent` 合并成一个两参数的
+  `QTimer.singleShot`）各量一次；样式 `ui/styles/widgets/details_table.qss`（无格线、30px 行高、扁平表头只有一条底边、隔行色）。
+  **别退回去的**：① **pad 要算上委托自己的 textMargin**（`PM_FocusFrameHMargin + 1`，Fusion 下 3px 一边）——只算 QSS 的 8px，
+  列宽 = 字宽 + 16 时字照样省略成「…」（第一版截图实见，`test_fitted_columns_are_at_least_what_qt_itself_would_give_a_visible_table`
+  拿 Qt 自己的 `sizeHintForColumn` 钉着）；② `setMaximumSectionSize(-1)` 是放回 Qt 缺省（1048575），取回来不是 -1；
+  ③ **不开 `setSortingEnabled`**（会物理重排 item、打坏 `_order_rows[i]` 与 RowMenu 的下标映射），要点表头排序走 `sort_requested(列)` 接页面的 `_sort_key`；
+  ④ `base.qss` 的隔行色 `alternate-background-color` 改成 `@{table.rowAlt}`（原先写 `bg.panel`，浅色下两行都是白），浅色
+  `table.rowAlt` 由 `#FAFAFB` 加深到 `#F6F6F8`，`test_theme_tokens` 锁「两色不同且 ≥ 1.03:1」；核对页那张一列折行的报告表**不动**。
+  测试 `tests/test_details_table_offscreen.py`、`test_home_rows_offscreen` 末条。没做：文件表第 0 列的类型小图标、点表头排序。
+- **侧栏两态同位、字淡入淡出、logo 平滑过渡（2026-10-12，人性化改动第 3 条；用户 2026-10-11：「侧栏展开动画生硬（字跳出来、图标上下
+  错位）」；拍板 logo 从 48 宽长到 68、随动画平滑、行高恒 32）**。离屏逐像素量过的病根：头行 28 → 32（+4）、两个分组标题图标轨时
+  `setVisible(False)` 被布局跳过（下面的项 +24 / +44）、居中的图标随宽度从 x=29 滑到 101 再在到头那一刻跳回 26、字 `setText` 瞬切。
+  `ui/widgets/sidebar.py`：列边距 12 不变，图标轨内宽 `R = 48`、展开内宽 `E = 196`，导航图标固定键内 x=15、搜索图标 x=16、头像 x=8，
+  分组标题换成 `_SectionCaption`（从不 hide、固定高：展开画灰字、图标轨画 24px 短线），展开态位置一律按最终宽 `E` 算；
+  logo 与词标直接挂在侧栏上、`_sync_progress` 每帧 `fit_into(lerp(48, 68, p), 32)` 钉在 x=12；`reveal = clamp((p − 0.78) / 0.22)`
+  （`REVEAL_FROM`，p = 宽度进度）分发给每个画字的控件，`NavButton` 自绘、**永不 `setText`**（`text()` 回 `"" if rail else label`）。
+  实测：图标轨 / 展开 / 停在 150 宽，每个图标 x = 27、每一项 y 逐像素相同（`--shots` 两张图的图标列逐像素一样）。
+  **别退回去的**：① `set_expanded` 两个方向都在开头 `_apply_mode(rail=not expanded)`，收起到 72 那一帧才 hide 词标；
+  ② **给动画换起止值那两句各发一次 `valueChanged`**（按停着的 currentTime 算的值，上一次动画停在末尾时就是新的终点）——
+  `_arming` 旗这期间不理，不然收起一开始就按 72 把字与词标收掉（实测踩到）；③ `hint_allowlist` 放行的那句 `setToolTip(label if rail else "")`
+  原位留在 `NavButton._render_badge`；④ 侧栏上的键照旧不接按下的下沉与波纹（`press_feedback.EXCLUDED`）；⑤ 不用 `QGraphicsOpacityEffect`；
+  ⑥ 测试只读的东西（`reveal`）走 `tests/probes_shell.py`，不在类上加公开方法（`test_no_test_only_api`）。
+  `base.qss` 删了 `QLabel#sidebarWordmark` / `QLabel#navSection` / `#navItem[rail="true"]` 三条。测试 `test_sidebar_hover_offscreen`
+  （淡入淡出那条重写 + 三档字号的两态同位）、`test_brand_logo_offscreen`（图标轨 logo 钉左 x=12；48 = 72 − 2·12，与居中是同一个位置）。
+- **新手引导的箭头伸出气泡顶到锚点、锚点上一圈会呼吸的描边（2026-10-12，人性化改动第 6 条；用户 2026-10-11：「新手引导箭头看不清」）**。
+  病根：指针是画在气泡窗里面的 8px 小三角，不跨过到锚点的 10px 间隙，锚点本身没有任何高亮。`ui/widgets/coach_mark.py`：
+  `TIP_PX` 14 / `GAP_PX` 4 / `_TIP_INSET` 24，本体在三角那一侧内缩 `TIP_PX`，窗形 = 圆角本体 ∪ 三角（新 `window_corners.shaped_mask`，
+  `_apply_shape` 在 showEvent / resizeEvent / 每次摆位之后切），底、1px 边、三角自己画（`WA_StyledBackground` 关、base.qss `#coachMark`
+  的底 / 边 / 圆角三条删了）；`_AnchorRing`（父件 = 锚点的父件、几何 = 锚点几何、对鼠标透明、2px `accent.primary` 圆角描边，
+  0 → 1 → 0 循环 1100ms 驱动透明度 0.45 + 0.55·v，`hideEvent` 停表）；控制器 `_ring_on(_target_widget(step))`，眼睛与居中那几步没有环，
+  `_hide_mark` / 最小化 `_ring_off`、窗口 / 侧栏动了 `_ring_follow`。**别退回去的**：两样都是画的、不是半透明窗（Win7 没合成器）；
+  不让箭头本身呼吸（每帧重切遮罩）；不走 QSS 高亮属性；锚找哪个控件只有 `_target_widget` 一份查法；Win11 上这扇窗的圆角失去 DWM
+  抗锯齿，接受。测试 `test_coach_mark_offscreen`（遮罩按像素、本体不是 QSS 铺的、环）、`test_tour_controller_offscreen`（环的生灭）、
+  `test_window_corners::test_shaped_mask…`；`CONTRAST_PAIRS` 加 `accent.primary / bg.card`。
 
 ## 卡顿与瘦身（2026-10-04 起，erpf-39）
 

@@ -86,6 +86,28 @@ def test_round_corners_falls_back_to_a_mask_offscreen_and_square_clears_it() -> 
         w.close()
 
 
+def test_shaped_mask_is_the_rounded_body_plus_the_polygon() -> None:
+    """`shaped_mask(body, radius, polygon)` = 圆角本体 ∪ 多边形（2026-10-12 新手引导的气泡：三角伸出本体）。
+    本体的四个角切掉、本体中间在、多边形里的点在、多边形之外本体之外的点不在；不给多边形就等于 `rounded_mask`。"""
+    from PySide6.QtCore import QPointF, QRect
+    from PySide6.QtGui import QPolygon, QPolygonF
+
+    from ui.widgets.window_corners import rounded_mask, shaped_mask
+
+    body = QRect(14, 0, 200, 120)                               # 左边留 14px 的带子给三角
+    tri = QPolygonF([QPointF(0, 60), QPointF(14, 48), QPointF(14, 72)])
+    mask = shaped_mask(body, 10, tri)
+    assert mask.contains(QPoint(1, 60)), "三角尖那一列要在遮罩里"
+    assert mask.contains(QPoint(100, 60)), "本体中间"
+    assert not mask.contains(QPoint(14, 0)) and not mask.contains(QPoint(213, 119)), "本体的角切掉了"
+    assert not mask.contains(QPoint(1, 1)) and not mask.contains(QPoint(1, 118)), "三角之外的带子不在"
+    assert mask.boundingRect().left() == 0 and mask.boundingRect().right() == 213
+    # QPolygon（整数）也收；空多边形 / 不给 = 只是圆角本体
+    assert shaped_mask(body, 10, QPolygon(tri.toPolygon())) == mask
+    assert shaped_mask(body, 10, None) == rounded_mask(body, 10)
+    assert shaped_mask(body, 10, QPolygonF()) == rounded_mask(body, 10)
+
+
 def test_corner_helpers_never_raise() -> None:
     """它们跑在 showEvent / resizeEvent 里，抛了那扇窗就开不出来。"""
     from ui.widgets.window_corners import round_corners, square_corners

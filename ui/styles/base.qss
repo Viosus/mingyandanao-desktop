@@ -466,14 +466,9 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
 }
 
 /* ── 新手引导的气泡（ui/widgets/coach_mark.py，2026-10-11）──
- * 同小窗那一种：不透明、圆角是切出来的（border-radius 只让 1 像素边跟着角走）。
+ * 2026-10-12 起底、1 像素边、圆角与伸出去的三角都由它自己画（窗形是切出来的：圆角本体 ∪ 三角），
+ * 原先 #coachMark 的底 / 边 / 圆角三条退休了；这里只剩文案与「N / M」的字。
  * 里面一只画出来的小眼睛 + 一句文案 + 「N / M」+ 两颗键（键走 btnRole 那几条）。 */
-#coachMark {
-    background-color: @{bg.card};
-    border: 1px solid @{border.main};
-    border-radius: 10px;
-}
-
 #coachMark #tourText {
     color: @{text.primary};
     font-size: 14px;

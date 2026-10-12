@@ -378,6 +378,79 @@ def test_logging_in_claims_what_the_guest_saw(win, monkeypatch) -> None:
     assert not ps.tour_state(win)["visible"], "同一次启动里不再认一遍门"
 
 
+# ---------------------------------------------------------------- 锚点上的描边（2026-10-12 第 6 条）
+
+def test_the_current_anchor_wears_a_ring_that_follows_next_and_goes_away(win) -> None:
+    """认门那一圈：第一步「首页」那一项戴着环（父件是侧栏、几何等于那一项）；按「下一步」环挪到「资源」；
+    「跳过」之后环没了、它的呼吸动画停了。"""
+    from PySide6.QtCore import QVariantAnimation
+
+    win._go("home")                                               # noqa: SLF001
+    _ctl(win).start_if_first_run()
+    _settle()
+    assert ps.tour_state(win)["kind"] == "app"
+    buttons = win._sidebar.buttons                                # noqa: SLF001
+    first = tour.anchor_kind(tour.app_steps()[0].anchor)
+    second = tour.anchor_kind(tour.app_steps()[1].anchor)
+    assert first[0] == "sidebar" and second[0] == "sidebar", "这条用例按前两步都指侧栏写的"
+    ring = ps.anchor_ring(win)
+    assert ring is not None and not ring.isHidden()
+    btn = buttons[first[1]]
+    assert ring.parentWidget() is btn.parentWidget() is win._sidebar   # noqa: SLF001
+    assert ring.geometry() == btn.geometry()
+    assert ps.ring_animating(ring)
+    _press(win, tour.BTN_NEXT)
+    ring2 = ps.anchor_ring(win)
+    assert ring2 is not None and not ring2.isHidden()
+    assert ring2.geometry() == buttons[second[1]].geometry(), "环要跟着挪到下一步的锚点上"
+    assert ring is not ring2 or ring2.anchor() is buttons[second[1]]
+    _press(win, tour.BTN_SKIP)
+    assert ps.anchor_ring(win) is None, "跳过之后环没了"
+    assert ring2._anim.state() != QVariantAnimation.State.Running, "环收了动画也要停"   # noqa: SLF001
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_the_eye_step_and_centred_steps_wear_no_ring(win) -> None:
+    """眼睛那一步与认不出锚、居中摆的那几步没有环（环是给控件戴的）。"""
+    eye_i = next(i for i, s in enumerate(tour.app_steps()) if tour.anchor_kind(s.anchor)[0] == "eye")
+    win._go("home")                                               # noqa: SLF001
+    _ctl(win).start_if_first_run()
+    _settle()
+    for _ in range(eye_i):
+        _press(win, tour.BTN_NEXT)
+    state = ps.tour_state(win)
+    assert state["index"] == eye_i and state["visible"]
+    assert ps.anchor_ring(win) is None, "眼睛那一步没有环"
+    _press(win, tour.BTN_SKIP)
+
+
+def test_interrupt_and_window_hide_take_the_ring_off(win) -> None:
+    _prime(win, seen.APP, "home")
+    win._go("orders")                                             # noqa: SLF001
+    _wait(450)
+    assert ps.tour_state(win)["visible"]
+    had_ring = ps.anchor_ring(win) is not None
+    _ctl(win).interrupt()
+    assert ps.anchor_ring(win) is None
+    # 再冒一次、把主窗口最小化：环跟着气泡一起收；回来再戴上
+    win._go("home")                                               # noqa: SLF001
+    win._go("orders")                                             # noqa: SLF001
+    _wait(450)
+    assert ps.tour_state(win)["visible"]
+    assert (ps.anchor_ring(win) is not None) == had_ring
+    win.showMinimized()
+    _ctl(win).on_window_state_changed()
+    assert ps.anchor_ring(win) is None
+    win.showNormal()
+    _settle()
+    _ctl(win).on_window_state_changed()
+    _settle()
+    assert ps.tour_state(win)["visible"]
+    assert (ps.anchor_ring(win) is not None) == had_ring
+    _ctl(win).dispose()
+    assert ps.anchor_ring(win) is None
+
+
 def test_rehearse_exercises_two_steps_and_writes_nothing(monkeypatch) -> None:
     from activity.main_window import MainWindow
 

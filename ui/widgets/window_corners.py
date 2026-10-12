@@ -42,7 +42,7 @@ from __future__ import annotations
 import sys
 
 from PySide6.QtCore import QRect, QRectF
-from PySide6.QtGui import QPainterPath, QRegion
+from PySide6.QtGui import QPainterPath, QPolygon, QRegion
 
 #: dwmapi.h 里的三个数（Windows 11 SDK）：属性号，与「别切」「切成圆角」两个取值
 _DWMWA_WINDOW_CORNER_PREFERENCE = 33
@@ -57,6 +57,21 @@ def rounded_mask(rect: QRect, radius: float) -> QRegion:
     path = QPainterPath()
     path.addRoundedRect(QRectF(rect), float(radius), float(radius))
     return QRegion(path.toFillPolygon().toPolygon())
+
+
+def shaped_mask(body: QRect, radius: float, polygon=None) -> QRegion:
+    """圆角本体 ∪ 一块多边形（2026-10-12 新手引导的气泡：本体之外伸出一枚指着锚点的三角）。
+
+    `polygon` 收 QPolygon 或 QPolygonF（后者按整数取整），空的 / 不给就只是 `rounded_mask`。
+    同那一族：是切，不是画——这扇窗不半透明（Win7 没合成器），伸出去的三角只能靠遮罩露出来。
+    """
+    region = rounded_mask(QRect(body), float(radius))
+    if polygon is None:
+        return region
+    poly = polygon.toPolygon() if hasattr(polygon, "toPolygon") else QPolygon(polygon)
+    if poly.isEmpty():
+        return region
+    return region.united(QRegion(poly))
 
 
 def _dwm_corners(widget, preference: int) -> bool:

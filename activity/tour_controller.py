@@ -73,6 +73,8 @@ class TourController(QObject):
         self._dry_run = False
         self._held = False
         self._disposed = False
+        #: 当前这一步的锚点上戴着的那圈描边（`coach_mark._AnchorRing`）；眼睛与居中那几步没有
+        self._ring = None
         window.installEventFilter(self)
         sidebar = getattr(window, "_sidebar", None)
         if sidebar is not None:
@@ -171,6 +173,7 @@ class TourController(QObject):
             return
         win = self._win
         if win.isMinimized() or win.isHidden():
+            self._ring_off()
             self._mark.hide()
             return
         self._show_from(self._i)
@@ -321,6 +324,8 @@ class TourController(QObject):
         self._mark.set_step(steps[i].text, i, n, last)
         self._mark.point_at(rect)
         self._mark.show_quietly()
+        # 锚点上那圈描边：指着控件的那几步戴着（眼睛、居中的没有）
+        self._ring_on(self._target_widget(steps[i])[0] if rect is not None else None)
 
     def _replace(self) -> None:
         """窗口 / 侧栏动了：现在这一步按新位置再指一遍（锚此刻认不出就不动）。"""
@@ -331,6 +336,7 @@ class TourController(QObject):
         status, rect, _on_sidebar = self._resolve(self._steps[self._i])
         if status != "skip":
             self._mark.point_at(rect)
+            self._ring_follow()
 
     def _on_advance(self) -> None:
         if self._kind is None:
@@ -371,17 +377,21 @@ class TourController(QObject):
             return "ok", None, on_sidebar
         return status, rect, on_sidebar
 
-    def _resolve_raw(self, step) -> tuple:
+    def _target_widget(self, step) -> tuple:
+        """这一步指着哪个控件：(控件 | None, 在不在侧栏上)。眼睛那一步与认不出记号的给 (None, False)。
+        同一份查法给 `_resolve_raw`（算矩形）与锚点描边（`_ring_on`）用，两边不许各写一份。"""
         win = self._win
         kind, arg = tour.anchor_kind(step.anchor)
+        if kind == "eye":
+            return None, False
         page = self._page_widget()
-        if kind != "sidebar" and kind != "eye" and page is not None:
+        if kind != "sidebar" and page is not None:
             # 某一页的引导里先找这一页上同名的记号（资源页的「搜索」是页里那一格，不是侧栏那颗）
             w = self._find_anchor(page, step.anchor)
             if w is not None:
-                return self._widget_rect(w)
+                return w, False
             if kind == "widget":
-                return "ok", None, False
+                return None, False
         if kind == "sidebar":
             sidebar = getattr(win, "_sidebar", None)
             buttons = getattr(sidebar, "buttons", None) or {}
@@ -391,23 +401,29 @@ class TourController(QObject):
                     if real == arg and alias in buttons:
                         btn = buttons[alias]
                         break
-            if btn is None:
-                return "skip", None, False
-            status, rect, _ = self._widget_rect(btn)
-            return status, rect, True
+            return btn, btn is not None
         if kind in ("account", "search"):
             sidebar = getattr(win, "_sidebar", None)
             w = getattr(sidebar, "_account" if kind == "account" else "_search", None)
-            if w is None:
-                return "skip", None, False
-            status, rect, _ = self._widget_rect(w)
-            return status, rect, True
+            return w, w is not None
+        return None, False
+
+    def _resolve_raw(self, step) -> tuple:
+        win = self._win
+        kind, _arg = tour.anchor_kind(step.anchor)
         if kind == "eye":
             eye = getattr(win, "_eye", None)
             if eye is None or eye.isHidden():
                 return "skip", None, False
             return "ok", QRect(eye.body_geometry()), False
-        return "ok", None, False
+        w, on_sidebar = self._target_widget(step)
+        if w is None:
+            # 侧栏上没有这一项 / 没有头像与搜索框：跳过；页面上认不出记号：居中摆
+            if kind in _SIDEBAR_KINDS:
+                return "skip", None, False
+            return "ok", None, False
+        status, rect, _ = self._widget_rect(w)
+        return status, rect, bool(on_sidebar)
 
     def _page_widget(self):
         key = self._key if self._kind == "page" else (self._win.current_page_key() or "")
@@ -443,11 +459,65 @@ class TourController(QObject):
         self._mark = mark
 
     def _hide_mark(self) -> None:
+        self._ring_off()
         if self._mark is not None:
             try:
                 self._mark.hide()
             except RuntimeError:
                 self._mark = None
+
+    # ------------------------------------------------------------ 锚点上的那圈描边（2026-10-12）
+
+    def _ring_on(self, widget) -> None:
+        """给这一步的锚点戴上那圈会呼吸的描边（侧栏项 / 头像 / 搜索 / 页面上打了记号的控件）；
+        `widget` 为 None（眼睛、居中那几步）或它没有父件就摘掉。同一个锚点只是重摆，不重建。"""
+        if widget is None or self._disposed:
+            self._ring_off()
+            return
+        try:
+            parent = widget.parentWidget()
+        except RuntimeError:
+            parent = None
+        if parent is None:
+            self._ring_off()
+            return
+        ring = self._ring
+        if ring is not None:
+            try:
+                if ring.anchor() is widget:
+                    ring.follow()
+                    if ring.isHidden():
+                        ring.show()
+                    return
+            except RuntimeError:
+                self._ring = None
+            self._ring_off()
+        try:
+            from ui.widgets.coach_mark import _AnchorRing
+        except ImportError as exc:
+            print(f"[tour] 锚点描边建不出来: {exc!r}", file=sys.stderr, flush=True)
+            return
+        ring = _AnchorRing(widget)
+        ring.show()
+        self._ring = ring
+
+    def _ring_off(self) -> None:
+        ring, self._ring = self._ring, None
+        if ring is None:
+            return
+        try:
+            ring.hide()
+            ring.deleteLater()
+        except RuntimeError:
+            pass
+
+    def _ring_follow(self) -> None:
+        if self._ring is None:
+            return
+        try:
+            self._ring.follow()
+        except RuntimeError:
+            self._ring = None
 
     def _sync_hold(self, step) -> None:
         kind, _arg = tour.anchor_kind(step.anchor)

@@ -8,33 +8,49 @@
 - 它是主窗口名下的一扇小窗：`Tool | 无边框 | 不抢焦点` + 显示时不激活（`show_quietly`）。
   **不是 Popup**（会抓走键盘，人就点不了它指着的那个控件了）；**不置顶**（主窗口名下的工具窗本来就浮在
   主窗口上面，置顶会盖住别的程序）；**不半透明**（Win7 没开桌面合成时透明的地方会变黑，见 `eye_dock`
-  文件头 D5）——圆角照小窗那一种**切**出来（`window_corners.round_corners`，showEvent / resizeEvent 各切一次）。
+  文件头 D5）——窗形是**切**出来的（`window_corners.shaped_mask`：圆角本体 ∪ 伸出去的三角，
+  showEvent / resizeEvent / 每次摆位之后各切一次）。
 - **不装应用级事件过滤器**：气泡冒着的时候人照样能点它指着的那个控件；点别处不收。收它只有三条路：
   「跳过」「下一步 / 知道了」、Esc。两颗键不要焦点也点得动（`eye_bubbles` 的圆钮就是这么活的：NoFocus）。
 - Esc：气泡自己收不到键盘（不抢焦点），所以 Esc 挂在**主窗口**上（`QShortcut`，WindowShortcut，
   只在气泡露着时开着）——人正对着主窗口看引导，按 Esc 就是要跳过。气泡自己也接 keyPressEvent（用例直接发键）。
   代价说在明处：引导冒着的那几秒，主窗口里别处的 Esc（待办栏那一行的取消）被它接走；引导一收就还回去。
 
+**箭头伸出气泡、顶到锚点；锚点上一圈会呼吸的描边（2026-10-12 人性化改动第 6 条，用户「新手引导箭头看不清」）**
+病根：原先的指针是画在气泡窗**里面**的 8px 实心小三角（底 14px、离边 1px），不跨过到锚点的 10px 间隙，锚点本身没有任何高亮。
+现在：
+- `TIP_PX` 8 → 14（底约 25px）、`_TIP_INSET` 20 → 24、`GAP_PX` 10 → 4（尖端离锚点边 4px）。气泡**本体**在三角那一侧
+  内缩 `TIP_PX`（`body_rect`），三角住在那条带子里：尖在窗边、底在本体边；窗形 = 圆角本体 ∪ 三角（`_apply_shape`）。
+- 底与边自己画（关掉 `WA_StyledBackground`，`base.qss` 里 `#coachMark` 的底 / 边 / 圆角三条删了）：本体 ∪ 三角填
+  `bg.card`、描 1px `border.main`；三角再填 `accent.primary`、两条斜边 2px 描边。没开桌面合成时先不抗锯齿地把整个
+  窗形铺满（同 `eye_bubbles`：遮罩里每个像素都得画上东西，不然是黑的）。
+  代价：Win11 上这扇窗的圆角失去 DWM 的抗锯齿（与 Ctrl+K 在 Win10 上一样），接受。
+- `_AnchorRing`：锚点上一圈 2px `accent.primary` 的圆角描边（父件 = 锚点的 `parentWidget()`，兄弟、随锚点走、
+  侧栏锚点时就住在侧栏浮层里，不与 `_place_sidebar().raise_()` 打架），对鼠标透明、不铺底、每次露面 / 重摆 `raise_()`；
+  呼吸 = `QVariantAnimation` 0 → 1 → 0 循环 1100ms InOutSine 驱动透明度 0.45 + 0.55·v，`hideEvent` 停表（转圈那条规矩）。
+  **不走 QSS 的高亮属性**（QSS 边框会改控件几何、对自绘控件无效、还要整树重抛光）；**不让箭头本身呼吸**
+  （每帧重切遮罩，Win7 吃不消）。谁戴环、什么时候摘由控制器定（眼睛与居中那几步没有环）。
+
 摆位（全是 `eye_geometry` 的纯算术，按**那块屏幕的可用区**钳位，与眼睛一族同一份判据）
 - 锚点窄的（宽不过 `_SMALL_W`：侧栏项、按钮、下拉）摆在它**旁边**（先右后左，`beside`），竖向居中；
   宽的（网格、框、输入框）摆在它**头上**，头上放不下摆脚下（`above_or_below`）。
-- 指向锚点那一侧画一枚小三角（`paintEvent`，强调色，画在卡片里、尖朝着锚点），顺着锚点的中心挪；
-  钳位之后三角仍指着锚点。三角那一侧多留 `TIP_PX` 的边，所以换一侧气泡的大小会变——先定侧、再量大小、
-  再摆（同一对侧之间大小相同，量一次就够）。
-- `point_at(None)` = 居中压在主窗口上（认门的第一步与认不出锚点的那几步）。
+- 三角沿着锚点的中心挪；钳位之后三角仍指着锚点。三角那一侧多留 `TIP_PX` 的边，所以换一侧气泡的大小会变
+  ——先定侧、再量大小、再摆（同一对侧之间大小相同，量一次就够）。
+- `point_at(None)` = 居中压在主窗口上（认门的第一步与认不出锚点的那几步），没有三角。
 - `reposition()` 按上一次的参数再摆一遍（主窗口挪了、侧栏展开了、字号换了，壳层调它）。
 
 铁律 12：键上只有名字（`BTN_NEXT` / `BTN_SKIP` / `BTN_DONE`，写在 bll 那一份里），没有悬停。
-铁律 5：眼睛与三角是画出来的界面元素；文案里一个图形字符都没有（文案在 md 里，`test_no_stale_page_names` 扫它）。
+铁律 5：眼睛、三角、那圈描边都是画出来的界面元素；文案里一个图形字符都没有（文案在 md 里，`test_no_stale_page_names` 扫它）。
 眼睛的蓝只在 `eye_paint` 里取——本文件一个 `eye.*` 字面量都不写（`tests/test_single_accent.py` 扫着）。
-Win7：只用 Qt5.15 与 Qt6 都有的 API；`QShortcut` 从 QtGui 取（垫片转发）。
+Win7：只用 Qt5.15 与 Qt6 都有的 API（`QRegion(QPolygon)`、`setMask`、`QPainter.setOpacity`、`QVariantAnimation`；
+`QShortcut` 从 QtGui 取，垫片转发）。
 测试 `tests/test_coach_mark_offscreen.py`。
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QPointF, QRect, Qt, Signal
-from PySide6.QtGui import QColor, QKeySequence, QPainter, QPolygonF, QShortcut
+from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QRect, QRectF, Qt, QVariantAnimation, Signal
+from PySide6.QtGui import QColor, QKeySequence, QPainter, QPainterPath, QPen, QPolygonF, QShortcut
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from bll.onboarding.tour import BTN_DONE, BTN_NEXT, BTN_SKIP
@@ -43,7 +59,8 @@ from ui.styles.loader import set_btn_role, wire_button_cursors
 from ui.widgets import eye_geometry as geo
 from ui.widgets import eye_paint as paint
 from ui.widgets.eye_assistant import show_quietly as _show_quietly
-from ui.widgets.window_corners import round_corners
+from ui.widgets.line_icons import token_color
+from ui.widgets.window_corners import shaped_mask
 
 #: 页面上给控件打的记号：`widget.setProperty(TOUR_ANCHOR_PROP, 锚名)`
 TOUR_ANCHOR_PROP = "tourAnchor"
@@ -56,18 +73,26 @@ MARK_FLAGS = (Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
 TEXT_MAX_W = 360
 MASCOT_PX = 36
 PAD_PX = 14
-TIP_PX = 8
-GAP_PX = 10
+TIP_PX = 14
+GAP_PX = 4
 EDGE_PX = 8
-#: 圆角半径——**不过 `T.px`**：base.qss 里 `#coachMark` 的 `border-radius: 10px` 不随字号缩放，
-#: 遮罩切得比它大，QSS 画的那 1 像素边在四个角上就被裁掉（同 `eye_dock.CORNER_RADIUS`）
+#: 圆角半径——**不过 `T.px`**：与 Ctrl+K / 眼睛小窗那一种同一个数（同 `eye_dock.CORNER_RADIUS`）
 CORNER_RADIUS = 10
 #: 锚点不比这个宽就摆在它旁边（侧栏项、按钮、下拉），更宽的摆在头上 / 脚下
 _SMALL_W = 240
 #: 三角离气泡的角至少多远（别画到圆角上）
-_TIP_INSET = 20
+_TIP_INSET = 24
 #: 三角在哪一侧的四种写法；空串 = 没有三角（居中压在主窗口上那一种）
 _SIDES = ("left", "right", "top", "bottom")
+#: 三角半底宽 = TIP_PX × 这个数（底约 25px）
+_TIP_HALF = 0.9
+
+#: 锚点描边：线宽、圆角、呼吸一轮多久（毫秒）、透明度的下限与摆幅
+RING_PX = 2
+RING_RADIUS = 8
+RING_PERIOD_MS = 1100
+RING_ALPHA_MIN = 0.45
+RING_ALPHA_SWING = 0.55
 
 
 def mark_anchor(widget, name: str):
@@ -120,6 +145,72 @@ class _Mascot(QWidget):
             p.end()
 
 
+class _AnchorRing(QWidget):
+    """锚点上那一圈会呼吸的描边：锚点的兄弟（父件 = 锚点的 `parentWidget()`），几何 = 锚点几何，
+    对鼠标透明、不铺底；呼吸只改透明度，`hideEvent` 停表。谁戴、什么时候摘由控制器定。"""
+
+    def __init__(self, anchor: QWidget) -> None:
+        super().__init__(anchor.parentWidget())
+        self.setObjectName("tourRing")
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self._anchor = anchor
+        self._v = 0.0
+        self._anim = QVariantAnimation(self)
+        self._anim.setStartValue(0.0)
+        self._anim.setKeyValueAt(0.5, 1.0)
+        self._anim.setEndValue(0.0)
+        self._anim.setDuration(RING_PERIOD_MS)
+        self._anim.setEasingCurve(QEasingCurve.Type.InOutSine)
+        self._anim.setLoopCount(-1)
+        self._anim.valueChanged.connect(self._on_value)
+        self.follow()
+
+    def anchor(self) -> QWidget:
+        return self._anchor
+
+    def follow(self) -> None:
+        """按锚点此刻的几何重摆、浮到它上面（锚点挪了、侧栏展开了、字号换了，控制器调它）。"""
+        try:
+            self.setGeometry(QRect(self._anchor.geometry()))
+            self.raise_()
+        except RuntimeError:
+            pass
+
+    def _on_value(self, value) -> None:
+        try:
+            self._v = float(value)
+        except (TypeError, ValueError):
+            return
+        self.update()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self.raise_()
+        if self._anim.state() != QVariantAnimation.State.Running:
+            self._anim.start()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._anim.stop()
+        super().hideEvent(event)
+
+    def paintEvent(self, event) -> None:  # noqa: N802, ARG002
+        p = QPainter(self)
+        try:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            p.setOpacity(RING_ALPHA_MIN + RING_ALPHA_SWING * max(0.0, min(1.0, self._v)))
+            pen = QPen(token_color("accent.primary"))
+            pen.setWidthF(float(RING_PX))
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            inset = RING_PX / 2.0 + 1.0            # 2px 的环画在内侧、离边 1px，线不被裁
+            r = QRectF(self.rect()).adjusted(inset, inset, -inset, -inset)
+            radius = float(T.px(RING_RADIUS))
+            p.drawRoundedRect(r, radius, radius)
+        finally:
+            p.end()
+
+
 class CoachMark(QWidget):
     """一只气泡。壳层只建一只，逐步 `set_step` + `point_at`；关掉走 `hide()`。"""
 
@@ -133,8 +224,8 @@ class CoachMark(QWidget):
         self.setObjectName("coachMark")
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
-        # QSS 的底色与 1 像素边由 QStyle 铺（不透明，文件头）
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        # 底、边、三角自己画（不透明，文件头）：QSS 不铺底
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
         self._owner = owner
         #: 三角在哪一侧（`_SIDES` 之一或空串）与它沿着那条边的位置（气泡自己的坐标）
         self._side = ""
@@ -257,6 +348,7 @@ class CoachMark(QWidget):
             x = own.x() + (own.width() - size.width()) // 2
             y = own.y() + (own.height() - size.height()) // 2
             self.move(geo.clamp_pos(area, size, x, y, pad))
+            self._apply_shape()
             self.update()
             return
         if area is None:
@@ -281,6 +373,8 @@ class CoachMark(QWidget):
                 pos = geo.above_or_below(area, target, self.size(), gap, pad)
             self._tip_at = _clamp(target.center().x() - pos.x(), inset, self.width() - inset)
         self.move(pos)
+        # 尖的位置变了不一定 resize：每次摆完都重切一次窗形
+        self._apply_shape()
         self.update()
 
     def _set_side(self, side: str) -> None:
@@ -290,7 +384,7 @@ class CoachMark(QWidget):
         self._relayout()
 
     def _apply_margins(self) -> None:
-        """内边距：四边各 `PAD_PX` 加 1 像素边；三角那一侧再加 `TIP_PX`。"""
+        """内边距：四边各 `PAD_PX` 加 1 像素边；三角那一侧再加 `TIP_PX`（本体在那一侧内缩，三角住在那条带子里）。"""
         pad = T.px(PAD_PX) + 1
         tip = T.px(TIP_PX)
         left = pad + (tip if self._side == "left" else 0)
@@ -314,50 +408,99 @@ class CoachMark(QWidget):
         if hint.isValid() and hint != self.size():
             self.resize(hint)
 
-    # ---------------------------------------------------------------- 画与圆角
+    # ---------------------------------------------------------------- 画与窗形
 
-    def paintEvent(self, event) -> None:  # noqa: N802
-        """底与 1 像素边是 QSS 铺的（WA_StyledBackground）；这里只画指向锚点的那枚小三角。"""
-        super().paintEvent(event)
+    def body_rect(self) -> QRect:
+        """气泡本体（圆角卡片）占哪一块：整扇窗去掉三角那一侧 `TIP_PX` 的带子。"""
+        r = QRect(self.rect())
+        tip = T.px(TIP_PX)
+        if self._side == "left":
+            r.adjust(tip, 0, 0, 0)
+        elif self._side == "right":
+            r.adjust(0, 0, -tip, 0)
+        elif self._side == "top":
+            r.adjust(0, tip, 0, 0)
+        elif self._side == "bottom":
+            r.adjust(0, 0, 0, -tip)
+        return r
+
+    def tip_polygon(self) -> QPolygonF:
+        """三角：尖在窗边、底在本体边（`TIP_PX` 远），沿着边挪到 `_tip_at`。没有三角给空多边形。"""
         if not self._side:
-            return
-        p = QPainter(self)
-        try:
-            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            p.setPen(Qt.PenStyle.NoPen)
-            try:
-                p.setBrush(QColor(T.token("accent.primary")))
-            except (KeyError, AttributeError):
-                p.setBrush(QColor("#8b94a6"))
-            p.drawPolygon(self._tip_polygon())
-        finally:
-            p.end()
-
-    def _tip_polygon(self) -> QPolygonF:
-        """三角：尖贴着气泡那条边、底在卡片里 `TIP_PX` 远，沿着边挪到 `_tip_at`。"""
+            return QPolygonF()
         h = float(T.px(TIP_PX))
-        half = h * 0.9
+        half = h * _TIP_HALF
         at = float(self._tip_at)
         w, hh = float(self.width()), float(self.height())
         if self._side == "left":
-            pts = [QPointF(1.0, at), QPointF(1.0 + h, at - half), QPointF(1.0 + h, at + half)]
+            pts = [QPointF(0.0, at), QPointF(h, at - half), QPointF(h, at + half)]
         elif self._side == "right":
-            pts = [QPointF(w - 1.0, at), QPointF(w - 1.0 - h, at - half), QPointF(w - 1.0 - h, at + half)]
+            pts = [QPointF(w, at), QPointF(w - h, at - half), QPointF(w - h, at + half)]
         elif self._side == "top":
-            pts = [QPointF(at, 1.0), QPointF(at - half, 1.0 + h), QPointF(at + half, 1.0 + h)]
+            pts = [QPointF(at, 0.0), QPointF(at - half, h), QPointF(at + half, h)]
         else:
-            pts = [QPointF(at, hh - 1.0), QPointF(at - half, hh - 1.0 - h), QPointF(at + half, hh - 1.0 - h)]
+            pts = [QPointF(at, hh), QPointF(at - half, hh - h), QPointF(at + half, hh - h)]
         return QPolygonF(pts)
 
-    def _apply_corners(self) -> None:
-        """藏着的时候不切：`winId()` 会提前把原生窗建出来，而 showEvent 反正会再切一次（同 `eye_dock`）。"""
+    def _shape_path(self) -> QPainterPath:
+        """本体 ∪ 三角的轮廓（画底与边用）。"""
+        path = QPainterPath()
+        body = QRectF(self.body_rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        path.addRoundedRect(body, float(CORNER_RADIUS), float(CORNER_RADIUS))
+        tri = self.tip_polygon()
+        if not tri.isEmpty():
+            tp = QPainterPath()
+            tp.addPolygon(tri)
+            tp.closeSubpath()
+            path = path.united(tp)
+        return path
+
+    def paintEvent(self, event) -> None:  # noqa: N802, ARG002
+        """底、1 像素边、三角都自己画（QSS 不再铺底）：本体 ∪ 三角填 `bg.card`、描 `border.main`，三角填强调色。"""
+        p = QPainter(self)
+        try:
+            card = token_color("bg.card")
+            path = self._shape_path()
+            if not paint.composition_enabled():
+                # 遮罩里的每个像素都得画上东西，不然是黑的：先不抗锯齿地铺满整个窗形
+                p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+                p.fillPath(path, card)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            p.setPen(QPen(token_color("border.main"), 1.0))
+            p.setBrush(card)
+            p.drawPath(path)
+            tri = self.tip_polygon()
+            if tri.isEmpty():
+                return
+            accent = QColor(token_color("accent.primary"))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(accent)
+            p.drawPolygon(tri)
+            # 两条斜边描 2px（底边贴着本体，不描——描了就是一道横在卡片边上的线）
+            pen = QPen(accent)
+            pen.setWidthF(2.0)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            apex, a, b = tri.at(0), tri.at(1), tri.at(2)
+            p.drawLine(a, apex)
+            p.drawLine(apex, b)
+        finally:
+            p.end()
+
+    def _apply_shape(self) -> None:
+        """切窗形（圆角本体 ∪ 三角）。藏着的时候不切：`winId()` 会提前把原生窗建出来，而 showEvent 反正会再切一次。"""
         if self.isHidden():
             return
-        round_corners(self, CORNER_RADIUS)
+        try:
+            self.setMask(shaped_mask(self.body_rect(), CORNER_RADIUS, self.tip_polygon()))
+        except RuntimeError:
+            return
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
-        self._apply_corners()
+        self._apply_shape()
         if self._esc is not None:
             self._esc.setEnabled(True)
 
@@ -369,7 +512,7 @@ class CoachMark(QWidget):
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         # 遮罩是按此刻的大小切的，窗变了它不跟着变（换一步文案长短不一）
-        self._apply_corners()
+        self._apply_shape()
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
         if event.key() == Qt.Key.Key_Escape:
