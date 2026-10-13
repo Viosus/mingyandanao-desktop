@@ -468,3 +468,18 @@ def test_text_running_up_the_page_becomes_a_rotated_cell() -> None:
     cell = plan.cells[0]
     assert cell.rot == 90
     assert "".join(t for t, _s in pe._runs(cell.seg)) == "备注栏"   # noqa: SLF001
+
+
+def test_control_characters_never_make_the_whole_file_unsavable(tmp_path) -> None:
+    """字体没有字码对照表时抽出来的是控制字符（生产任务单 PDF 实见 chr(2)）：openpyxl 遇到就整份存不下。
+    读的那一步把它们挡在外面并数出来；写的那一步再兜一道，万一漏进来也只剥掉那一个字。"""
+    bad = chr(2)
+    chars = _chars("HNMK" + bad, 100, 100)
+    grab = pe.PageGrab(width=600, height=400, chars=chars, rules=[])
+    wb, _stats = pe.build_workbook([grab], pe.load_params())
+    out = tmp_path / "x.xlsx"
+    wb.save(str(out))
+    from openpyxl import load_workbook
+
+    values = [c.value for row in load_workbook(out).active.iter_rows() for c in row if c.value]
+    assert values == ["HNMK"]

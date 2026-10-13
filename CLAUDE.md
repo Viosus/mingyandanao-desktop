@@ -4350,6 +4350,7 @@
   打印按 7.33（窄 6%），12 号两边都是 8；⑦ 页框用 `get_bbox` 自己按 `/Rotate` 转（与 `pdf_vector` 那套同口径）。
   参数在 `formats.yaml` 的 `pdf_excel` 段，代码层 `DEFAULTS` 同值（用例钉着）；`font_map` 是数据映射（登在配置模板测试的 `DATA_MAPS`）。
   **做不到的说在结果里**：扫描页 / 线多到像图纸的页整页贴图（字改不了）、曲线斜线色块形状不画（报个数）、盖住半页以上的底图不贴、
+  字体没有字码对照表的字（抽出来是控制字符）不搬、报个数——**写进去 openpyxl 整份存不下**（生产任务单 PDF 实见，第一版整份转不出）、
   Excel 打印比屏幕窄约 3%（Excel 自己的打印字宽，屏幕上照原样）。**没做的**：对话 `convert_file` 没接；幻灯片式的页装饰图形会丢。
   测试 `tests/test_pdf_excel.py`、`tests/test_format_pdf_same_offscreen.py`、`test_pdfium_guard_audit.py::test_pdf_to_same_excel_holds_the_lock`。
 

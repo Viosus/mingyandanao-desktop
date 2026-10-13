@@ -124,6 +124,8 @@ _PAPERS = (
 )
 
 _EMU_PER_PT = 12700
+#: Excel 单元格里不许有的字符（openpyxl 遇到就整份存不下）
+_ILLEGAL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 #: 打印时右边、下边多让出的余量（pt），见 `_write_sheet`
 _SLACK_PT = 4.0
 
@@ -223,6 +225,7 @@ class PageGrab:
     fills: list = field(default_factory=list)       # list[_Fill]
     pics: list = field(default_factory=list)        # list[_Pic]
     curves: int = 0          # 画不进格子的曲线、斜线
+    unreadable: int = 0      # 认不出来的字（字体没有字码对照表，抽出来是控制字符），没搬
     big_pics: int = 0        # 盖住半页以上、没贴的图
     extra_pics: int = 0      # 超过一页上限、没贴的图
     picture: bytes = b""     # 整页贴图时的 PNG
@@ -352,7 +355,14 @@ def _read_page(doc, index: int, params: dict) -> PageGrab:
                 if raw.FPDFText_IsGenerated(text_page, j) == 1:
                     continue                    # pdfium 自己补的空格与换行，不是页上的字
                 code = int(raw.FPDFText_GetUnicode(text_page, j))
-                if code in (0, 0xFFFE, 0xFFFF) or code in (10, 13):
+                if code in (0xFFFE, 0xFFFF) or code in (10, 13):
+                    continue
+                if code == 9:
+                    code = 32                   # 制表符当空格
+                elif code < 32 or 0x7F <= code < 0xA0:
+                    # 控制字符：字体没有字码对照表（ToUnicode）时抽出来就是它，不是页上那个字。
+                    # 写进 Excel 还会整份存不下（openpyxl 拒收；生产任务单 PDF 实见 \x02）——数出来、说一声
+                    grab.unreadable += 1
                     continue
                 if not raw.FPDFText_GetLooseCharBox(text_page, j, ctypes.byref(rect)):
                     continue
@@ -1337,9 +1347,9 @@ def _write_sheet(wb, title: str, plan: SheetPlan) -> None:
     for c in plan.cells:
         if c.r1 - c.r0 > 1 or c.c1 - c.c0 > 1:
             ws.merge_cells(start_row=c.r0 + 1, start_column=c.c0 + 1, end_row=c.r1, end_column=c.c1)
-        runs = _runs(c.seg)
+        runs = [(_ILLEGAL.sub("", t), st) for t, st in _runs(c.seg)]
         for extra in c.extra:
-            more = _runs(extra)
+            more = [(_ILLEGAL.sub("", t), st) for t, st in _runs(extra)]
             if more:
                 runs.append((" " + more[0][0], more[0][1]))
                 runs.extend(more[1:])
@@ -1399,7 +1409,8 @@ def build_workbook(pages: list, params: dict):
     wb = Workbook()
     _pin_base_font(wb)
     wb.remove(wb.active)
-    stats = {"pictures": [], "curves": 0, "big_pics": 0, "extra_pics": 0, "squeezed": 0, "blank": []}
+    stats = {"pictures": [], "curves": 0, "big_pics": 0, "extra_pics": 0, "squeezed": 0, "blank": [],
+             "unreadable": 0}
     for i, grab in enumerate(pages, start=1):
         plan = layout(grab, params)
         _write_sheet(wb, f"第{i}页", plan)
@@ -1408,6 +1419,7 @@ def build_workbook(pages: list, params: dict):
         elif not plan.cells and not plan.pics:
             stats["blank"].append(i)
         stats["curves"] += grab.curves
+        stats["unreadable"] += grab.unreadable
         stats["big_pics"] += grab.big_pics
         stats["extra_pics"] += grab.extra_pics
         stats["squeezed"] += plan.squeezed
@@ -1469,6 +1481,8 @@ def export_pdf_same_xlsx(src: str | Path, *, conn=None, progress=None, should_st
         said.append(f"{_pages_said(drawings)}线条太多、不像表格，整页贴成了图片。")
     if stats["blank"]:
         said.append(f"{_pages_said(stats['blank'])}是空白页。")
+    if stats["unreadable"]:
+        said.append(f"{stats['unreadable']} 个字的字体没有字码对照表，认不出是什么字，没搬。")
     if stats["curves"]:
         said.append(f"曲线、斜线 {stats['curves']} 处画不进格子，没画。")
     if stats["big_pics"]:
