@@ -104,8 +104,29 @@ def _chat_guards() -> list[str]:
     return out
 
 
+def _hard_guards() -> list[Guard]:
+    """程序规则里标了必守的那几条（2026-10-12：随程序发的规则成了程序规则，本厂规则和它说法不一样时以本厂的为准，
+    **必守的除外**——提货方式只在原文明说时才填、合同号原件没有就填 null）。它们和护栏一样推不翻，体检拿规则对着查。
+    别的程序规则不进体检：本厂规则和它们说法不一样是允许的（本厂的为准），不算冲突。"""
+    try:
+        from bll.knowledge.model import is_hard_rule
+        from bll.knowledge.sources import load_shipped
+
+        pages, _problems = load_shipped()
+    except Exception:  # noqa: BLE001
+        return []
+    out: list[Guard] = []
+    for p in pages:
+        if not is_hard_rule(p) or int(p.priority or 0) < 3 or is_inbox_rule(p):
+            continue
+        lines = [line.strip().lstrip("-").strip() for line in p.body.splitlines() if line.strip()]
+        text = (f"{p.title}：" + " ".join(lines)).replace("**", "")
+        out.append(Guard(f"{GUARD_PREFIX}{p.feature}-{p.slug}", p.feature, text))
+    return out
+
+
 def guardrails() -> list[Guard]:
-    """规则推翻不了的护栏：转格式那两条（`ai_form.guardrails`）+ 对话那三条。"""
+    """规则推翻不了的护栏：转格式那两条（`ai_form.guardrails`）+ 程序规则里必守的那几条（`_hard_guards`）+ 对话那三条。"""
     out: list[Guard] = []
     try:
         from bll.formats import ai_form
@@ -113,6 +134,7 @@ def guardrails() -> list[Guard]:
         out += [Guard(f"{GUARD_PREFIX}format-{i}", "format", t) for i, t in enumerate(ai_form.guardrails(), start=1)]
     except Exception:  # noqa: BLE001
         pass
+    out += _hard_guards()
     out += [Guard(f"{GUARD_PREFIX}chat-{i}", "chat", t) for i, t in enumerate(_chat_guards(), start=1)]
     return out
 
@@ -441,16 +463,19 @@ def run(live: list[Page], pending: list[Page], *, guards: list[Guard] | None = N
 def gather(conn, owner: str = "") -> tuple[list[Page], list[Page], str]:
     """体检要看的规则：(已生效的, 等审的, 读不出的原因)。
 
-    已生效的 = 随程序发的（含本机文件）与公司库里生效的合在一起（`sources.merge`：库里的改法盖住随包那一条、
-    关掉的把随包那一条也关掉），只留状态是已确认的；等审的 = 公司库里列表上「待确认」那几行。收件规则都不在里面。"""
-    from bll.knowledge.model import is_rule
+    已生效的 = 本机文件里的与公司库里生效的合在一起（`sources.merge`：库里的改法盖住文件里那一条、
+    关掉的把它也关掉），只留状态是已确认的；等审的 = 公司库里列表上「待确认」那几行。收件规则都不在里面。
+    **程序规则（随程序发的那几条，2026-10-12）不在里面**：本厂规则和它们说法不一样时以本厂的为准，那不算冲突；
+    必守的那几条当护栏查（`_hard_guards`）。"""
+    from bll.knowledge.model import is_hard_rule, is_rule
     from bll.knowledge.sources import load_shipped, merge
     from bll.rules import store
 
     files, _problems = load_shipped()
     live, why = store.live_pages(conn, owner)
     rows, why2 = store.list_entries(conn, owner=owner, limit=5000)
-    effective = [p for p in merge([p for p in files if is_rule(p)], live) if is_rule(p) and p.status == "confirmed"]
+    effective = [p for p in merge([p for p in files if is_rule(p)], live)
+                 if is_rule(p) and p.status == "confirmed" and not is_hard_rule(p)]
     pending = [p for p in rows if p.status == "pending"]
     return ai_batch(effective), ai_batch(pending), " ".join(s for s in (why, why2) if s)
 

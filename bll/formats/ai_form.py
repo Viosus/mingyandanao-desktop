@@ -44,7 +44,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from bll.config import load_formats_config
-from bll.formats.ai_convert import is_placeholder, needs_transcribe, transcribe_first
+from bll.formats.ai_convert import is_placeholder, needs_transcribe, num_in_text, transcribe_first
 from bll.formats.content import Content
 
 #: 版式 key → 这种单据在提示词里叫什么
@@ -1097,15 +1097,25 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         out.program_asks = list(applied.asks)
     if layout_key in _WORDING_LAYOUTS:
         data["requirements"] = _apply_wording(data["requirements"], mode)
+    # 原件给了价格就由程序算价（2026-10-12，程序规则）：面积、金额只补原件没写的那几格，原件写着的一个不动。
+    # 对账单不走这里：它在表里按本厂的最低计费面积写面积与金额的公式，自己就会算（`exports_statement_xls`）
+    from bll.formats import price_fill
+
+    priced = (price_fill.fill_items(items, extras) if layout_key not in _PRICED_BY_SHEET
+              else price_fill.Priced())
+    at = len(out.flags)
     if facts is not None and facts.has_rows and facts.money:
         # 合同原件上的钱加得平（`sheet_facts._take_money`）：合计、定金取原件，不拿逐片重算
         _totals_from_contract(out, data, items, facts)
+        _keep_prices_if_they_add_up(out, items, extras, facts, priced)
         if any(it.get("amount") is None for it in items):
             # 逐片没有金额（客户料单本来就不写）：合同那一张照合同原件的价档摆，
             # 逐片挂到明细那一张（`exports_piece_sheet.build_summary_rows`）
             data["contract_items"] = [dict(t) for t in facts.tiers]
     else:
-        _totals(out, data, obj, items, extras)
+        _totals(out, data, obj, items, extras, source_text=source_text)
+    # 算了哪几格说在合计那几句前面（「合计对不上」说的正是这几行加出来的数）
+    out.flags[at:at] = priced.said()
 
     values = {
         "customer": data["customer"],
@@ -1154,6 +1164,37 @@ def _build(out: FormResult, obj: dict, layout_key: str,
 _AREA_TOL_M2 = 0.1
 
 
+# ---------------------------------------------------------------- 原件给了价格就由程序算价（2026-10-12）
+# 用户原话：「如果给到了价格信息，则自动计算价格」。口径与算法只在 `bll/formats/price_fill.py` 一处（订货明细那条路
+# `ai_convert.to_table` 用同一份）；这里只管接进填单据那一条路、以及合同原件那条路上算出来的要不要印。
+
+#: 自己在表里写公式算面积与金额的版式（对账单两种列位）：程序不替它们补，补了反倒和表里的公式（最低计费面积）对不上
+_PRICED_BY_SHEET = ("statement", "statement_plain")
+
+
+def _keep_prices_if_they_add_up(out: FormResult, items: list, extras: list, facts, priced) -> None:
+    """合同原件上的钱加得平、合计取原件那一条路（`_totals_from_contract`）：程序逐行算出来的金额加上附加计费
+    **正好等于**合同上的合计才印；差一分也不印、照原件的价档摆，并说清差多少——同接单页那条路
+    （`exports_order.collect_order_sheet`，2026-09-28）：逐行印的数加不出客户签过字的合计，比不印糟。"""
+    if not priced.amount_rows and not priced.extra_rows:
+        return
+    total = facts.money.get("total_amount")
+    parts = [it.get("amount") for it in items] + [ex.get("amount") for ex in extras]
+    if total is not None and parts and all(p is not None for p in parts) \
+            and abs(sum(parts) - float(total)) <= 0.005:
+        return
+    for i in priced.amount_rows:
+        items[i]["amount"] = None
+    for i in priced.extra_rows:
+        extras[i]["amount"] = None
+    if total is not None and parts and all(p is not None for p in parts):
+        got = round(sum(parts), 2)
+        out.flags.append(f"逐行按面积 × 单价算出来加上附加计费是 {_fmt(got)}，合同原件的合计是 {_fmt(total)}，"
+                         f"差 {_fmt(round(abs(got - float(total)), 2))}——逐行金额没印，合同那一张照原件的价档摆")
+    priced.amount_rows.clear()
+    priced.extra_rows.clear()
+
+
 def _totals_from_contract(out: FormResult, data: dict, items: list, facts) -> None:
     """合计 / 定金 / 余款取**合同原件**（程序读的、价档加附加计费正好等于合计）。
 
@@ -1196,7 +1237,7 @@ def _totals_from_contract(out: FormResult, data: dict, items: list, facts) -> No
                      + f"正好加出合同上的合计 {_fmt(total)}，没有拿料单重算")
 
 
-def _totals(out: FormResult, data: dict, obj: dict, items: list, extras: list) -> None:
+def _totals(out: FormResult, data: dict, obj: dict, items: list, extras: list, *, source_text: str = "") -> None:
     """合计**不采信模型**：拿明细自己加一遍，对不上就两个都不采用并说清差多少。
 
     铁律 2（数字不由 LLM 静默落地）+ 铁律 3（算不出就空着，绝不写 0）。
@@ -1226,7 +1267,11 @@ def _totals(out: FormResult, data: dict, obj: dict, items: list, extras: list) -
         said = _num(obj.get(src_key))
         if said is not None and abs(said - got) > max(0.01, abs(said) * 0.001):
             data[key] = None
-            out.flags.append(f"合计{zh}对不上：原文写的是 {_fmt(said)}，"
+            # 模型交回的这个合计在原文里逐字找不到（2026-10-12）：可能是它自己加的，也可能原件只写了大写金额
+            # （「玖万叁仟…」）——分不清，所以照旧两个都不采用（给错数比不给数糟），只是不说成「原文写的是」
+            unseen = bool(source_text.strip()) and not num_in_text(str(obj.get(src_key)), source_text)
+            head = f"模型读出来的是 {_fmt(said)}（原文里没找到这个数）" if unseen else f"原文写的是 {_fmt(said)}"
+            out.flags.append(f"合计{zh}对不上：{head}，"
                              f"逐行加出来是 {_fmt(got)}"
                              "——两个都没采用")
         else:

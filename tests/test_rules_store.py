@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import replace
 
 import pytest
 
@@ -141,63 +142,75 @@ def test_a_new_rule_never_takes_a_shipped_slug_by_accident(conn, as_user):
 
 # ---------------------------------------------------------------- 随程序发的那一条
 
-def test_editing_a_shipped_rule_covers_it_once_confirmed_and_closing_reverts_by_default(conn, as_user):
-    from bll.knowledge.sources import load_shipped, merge
+def _old_edit(conn, body: str, *, owner: str = "", slug: str = SHIPPED_SLUG) -> int:
+    """公司库里给随程序发的那一条留着的一份已生效的改法（2026-10-12 之前交上来的；之后交不出了，这里直接写两张表）。"""
+    from tests.rules_fixtures import insert_rule
 
-    shipped, _bad = load_shipped()
+    base = _shipped_page(slug)
+    return insert_rule(conn, body, feature="format", layout=base.layout, title=base.title, slug=slug, owner=owner)
+
+
+def test_a_program_rule_takes_no_edits(conn, as_user):
+    """2026-10-12 用户「默认的部分全部都变成硬规则」：随程序发的那几条交不出改法、关不掉，库里一行都不多。"""
     base = _shipped_page()
-    as_user(_who())
-    ok, _said, ref = store.propose(conn, _rule(title=base.title, body="日期一律写成 2026-09-18。", layout="forms"),
-                                   base=base)
-    assert ok
-    assert [p for p in merge(shipped, _live(conn)) if p.slug == SHIPPED_SLUG][0].body == base.body, \
-        "改法等审时随包原条照常生效"
-    as_user(_who("kb.review", "rules.edit"))
-    store.confirm(conn, [ref])
-    merged = [p for p in merge(shipped, _live(conn)) if p.slug == SHIPPED_SLUG]
-    assert [p.body for p in merged] == ["日期一律写成 2026-09-18。"], "确认之后盖住随包原条，只有一种写法"
-    rid = merged[0].db_id
-    said = store.close(conn, [f"rule:{rid}"])
-    assert "已退回随程序发的 1 条" in said
-    assert store.get_rule(conn, rid).status == "follow"
-    assert [p.body for p in merge(shipped, _live(conn)) if p.slug == SHIPPED_SLUG] == [base.body]
-    assert store.versions_of(conn, rid)[-1].decision == "superseded", "改法留在历史里，能回滚回来"
-
-
-def test_closing_with_shipped_hides_both(conn, as_user):
-    from bll.knowledge.sources import load_shipped, merge
-
-    shipped, _bad = load_shipped()
-    base = _shipped_page()
-    as_user(_who("kb.review", "rules.edit"))
-    _ok, _s, ref = store.propose(conn, _rule(title=base.title, body="改过的写法", layout="forms"), base=base)
-    store.confirm(conn, [ref])
-    rid = store.get_version(conn, ref_kind(ref)[1]).rule_id
-    assert "已关掉 1 条" in store.close(conn, [f"rule:{rid}"], with_shipped=True)
-    assert not [p for p in merge(shipped, _live(conn)) if p.slug == SHIPPED_SLUG]
-    assert store.reopen(conn, [f"rule:{rid}"]).startswith("已重新打开 1 条")
-    assert [p.body for p in merge(shipped, _live(conn)) if p.slug == SHIPPED_SLUG] == ["改过的写法"]
-
-
-def test_closing_a_shipped_rule_directly_and_reopening_it(conn, as_user):
-    from bll.knowledge.sources import load_shipped, merge
-
-    shipped, _bad = load_shipped()
-    base = _shipped_page()
-    as_user(_who())
-    assert store.close_file_rule(conn, base)[0] is False, "关掉随包规则要「维护 AI 规则」"
-    as_user(_who("rules.edit"))
+    as_user(_who("kb.review", "rules.edit", membership="admin"))
+    ok, said, ref = store.propose(conn, _rule(title=base.title, body="日期一律写成 2026-09-18。", layout="forms"),
+                                  base=base)
+    assert not ok and said == f"「{base.title}」是程序规则，改不了也关不掉，没存。" and ref == ""
     ok, said = store.close_file_rule(conn, base, updated_by="甲")
-    assert ok and "已关掉" in said
-    assert not [p for p in merge(shipped, _live(conn)) if p.slug == SHIPPED_SLUG]
-    rid = store.find_slot(conn, "", SHIPPED_SLUG).id
-    # 重新打开 = 那一条重新发给模型，要「审核确认」（关掉只要「维护 AI 规则」）
-    assert "没有重新打开" in store.reopen(conn, [f"rule:{rid}"])
-    assert store.find_slot(conn, "", SHIPPED_SLUG) is not None
+    assert not ok and said == f"「{base.title}」是程序规则，改不了也关不掉，没有关。"
+    ok, said = store.add_file_edit(conn, replace(base, body="改"), updated_by="甲")
+    assert not ok and "是程序规则" in said
+    assert conn.execute("SELECT COUNT(*) FROM rules").fetchone()[0] == 0
+
+
+def test_an_old_edit_still_covers_the_program_rule_and_closing_it_brings_the_rule_back(conn, as_user):
+    """之前交上来的改法照旧代替程序里那一条（同日拍板「照旧代替默认那条」）；关掉它 = 程序规则回到原位（那一行摆成已关掉，
+    重新打开又代替回去）。原先关掉缺省是「退回随程序发的」，另有一种「连随程序发的一起关」——后一种从此没有了。"""
+    from bll.knowledge.sources import load_shipped, merge
+
+    shipped, _bad = load_shipped()
+    base = _shipped_page()
+    rid = _old_edit(conn, "日期一律写成 2026-09-18。")
+    assert [p.body for p in merge(shipped, _live(conn)) if p.slug == SHIPPED_SLUG] == ["日期一律写成 2026-09-18。"]
+    as_user(_who("rules.edit"))
+    said = store.close(conn, [f"rule:{rid}"])
+    assert said == f"已关掉 1 条，下一次装配开始生效。 「{base.title}」改用程序里的通用写法。", said
+    assert store.get_rule(conn, rid).status == "hidden"
+    assert [(p.source, p.body) for p in merge(shipped, _live(conn)) if p.slug == SHIPPED_SLUG] == \
+        [("shipped", base.body)], "关掉的只是那一份改法，程序规则照常生效"
     as_user(_who("kb.review"))
     assert store.reopen(conn, [f"rule:{rid}"]).startswith("已重新打开 1 条")
-    assert store.find_slot(conn, "", SHIPPED_SLUG) is None, "只是一行关法的标记：重新打开就是删掉它"
-    assert [p for p in merge(shipped, _live(conn)) if p.slug == SHIPPED_SLUG]
+    assert [p.body for p in merge(shipped, _live(conn)) if p.slug == SHIPPED_SLUG] == ["日期一律写成 2026-09-18。"]
+
+
+def test_closing_for_myself_drops_the_company_edit_for_me_but_never_the_program_rule(conn):
+    """这个人对他自己关掉同名的公司改法：对他来说公司那一份不带了，程序规则回到原位（关不掉）——
+    原先个人关掉会连随包那一条一起对他关掉。先后不动：程序规则还在它原来那个位置上。"""
+    from bll.knowledge.sources import load_shipped, merge
+
+    shipped, _bad = load_shipped()
+    base = _shipped_page()
+    _old_edit(conn, "公司的改法。")
+    _old_edit(conn, "公司的改法。", owner="zhang")
+    conn.execute("UPDATE rules SET closed = 1, status = 'hidden' WHERE owner = 'zhang'")
+    conn.commit()
+    got = merge(shipped, _live(conn, "zhang"))
+    assert [(p.source, p.body) for p in got if p.slug == SHIPPED_SLUG] == [("shipped", base.body)]
+    order = [p.slug for p in got if p.source == "shipped" and p.kind == "rule"]
+    assert order == [p.slug for p in shipped if p.kind == "rule"], "程序规则的先后不变"
+
+
+def test_an_old_edit_of_a_must_keep_program_rule_rides_along_but_does_not_replace_it(conn):
+    """必守的那几条推不翻：库里同名那一份当一条另加的规则一起发，程序里那一条照旧在。"""
+    from bll.knowledge.sources import load_shipped, merge
+
+    shipped, _bad = load_shipped()
+    base = _shipped_page("fmt-delivery-mode")
+    assert int(base.priority) >= 3
+    _old_edit(conn, "提货方式一律勾自提。", slug="fmt-delivery-mode")
+    got = [(p.source, p.body) for p in merge(shipped, _live(conn)) if p.slug == "fmt-delivery-mode"]
+    assert got == [("shipped", base.body), ("db", "提货方式一律勾自提。")]
 
 
 # ---------------------------------------------------------------- 驳回、回滚、删掉

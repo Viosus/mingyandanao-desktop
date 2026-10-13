@@ -123,7 +123,8 @@ def kb_page_propose(conn, args: dict) -> str:
 # ---------------------------------------------------------------- AI 规则（2026-09-30；2026-10-09 起读写规则中心）
 # 工具名沿用 skill_*（提示词、确认卡上的中文名、维护模式的口令都按它写着）。2026-10-09 起读写的是规则中心
 # （`bll/rules/store.py`，一条规则一个身份、按版本只增不改）+ 随程序发的那几条（`config/prompt_knowledge_rules.md`）。
-# **编号是字串**：生效 / 关掉的那一行 `rule:N`，等审的那一版 `ver:N`，随程序发的 `shipped:…`；老的整数编号按 `rule:N` 认。
+# **编号是字串**：生效 / 关掉的那一行 `rule:N`，等审的那一版 `ver:N`，本机文件里的 `local:…`；老的整数编号按 `rule:N` 认。
+# 随程序发的那几条（`shipped:…`）2026-10-12 起是程序规则：不在 skill_list 里，交来它的编号一律回 `_HARD_REFUSED`。
 
 _SEVERITY = {"must": 3, "should": 2, "hint": 1}
 
@@ -151,16 +152,25 @@ def _rule_priority(args: dict, default: int = 2) -> int:
 
 
 def _all_rules(conn) -> tuple[list, str]:
-    """规则库的全册：随程序发的（含本机文件）+ 规则中心里的。库里**生效或关掉**的那一条盖住文件里同 slug 的；
-    等审的改法不盖（它还没生效，文件里那一条一直在生效，同知识库那一页的口径）。"""
-    from bll.knowledge.model import is_rule
+    """规则库的全册：本机文件里的 + 规则中心里的。库里**生效或关掉**的那一条盖住文件里同 slug 的；
+    等审的改法不盖（它还没生效，文件里那一条一直在生效，同知识库那一页的口径）。
+    **程序规则（随程序发的那几条）不在里面**（2026-10-12 用户「不予显示」，`model.is_hard_rule`）：改不了、关不掉，
+    同「AI 规矩」页签那一份列表。"""
+    from bll.knowledge.model import is_hard_rule, is_rule
     from bll.knowledge.sources import current_owner_name, load_shipped
     from bll.rules import store as rules_store
 
     files, _problems = load_shipped()
     got, why = rules_store.list_entries(conn, owner=current_owner_name(), limit=500)
     keys = {(p.owner, p.slug) for p in got if p.status in ("confirmed", "hidden")}
-    return [p for p in files if is_rule(p) and (p.owner, p.slug) not in keys] + got, why
+    return [p for p in files if is_rule(p) and not is_hard_rule(p) and (p.owner, p.slug) not in keys] + got, why
+
+
+#: 模型交来随程序发的那几条的编号（`shipped:…`，老会话里 skill_list 摆过）时回给它的那句（只给模型看，不上屏）
+_HARD_REFUSED = ("{ref} 是程序规则（随程序发给每一家厂的通用写法），不在规则库里，改不了、关不掉、删不了。"
+                 "要换一种写法就新提一条本厂规则（skill_propose，不给 rule_id）：本厂的规则和程序规则说法不一样时，"
+                 "转格式那一趟以本厂的为准；只有「原文没有的填 null」「钱与面积由程序算」「提货方式只在原文明说时才填」"
+                 "「合同号原件没有就填 null」这几条推不翻。")
 
 
 def _ref_of(raw) -> str:
@@ -184,7 +194,9 @@ def _base_page(conn, raw):
     if raw in (None, ""):
         return None, ""
     ref = _ref_of(raw)
-    if ref.startswith(("shipped:", "local:")):
+    if ref.startswith("shipped:"):
+        return None, _HARD_REFUSED.format(ref=ref)
+    if ref.startswith("local:"):
         files, _why = _all_rules(conn)
         hit = next((p for p in files if p.id == ref), None)
         if hit is None:
@@ -255,7 +267,7 @@ def skill_propose(conn, args: dict, ctx=None) -> str:
         params = args.get("params") if isinstance(args.get("params"), dict) else {}
         page.extra = {"enforce": "program", "type_code": str(args.get("type") or "when_missing"),
                       "params": dict(params)}
-    if base is not None and getattr(base, "source", "") in ("shipped", "local"):
+    if base is not None and getattr(base, "source", "") == "local":
         page.slug = base.slug
     wanted = str(args.get("source_text") or "").strip()
     source_text = assistant.said_by_user(conn, getattr(ctx, "session_id", 0), wanted) if wanted else ""
@@ -385,8 +397,11 @@ def skill_delete(conn, args: dict) -> str:
     refs = _refs(args)
     if not refs:
         return "参数缺失：ids（skill_list 里 id 那一格）"
-    if any(r.startswith(("shipped:", "local:")) for r in refs):
-        return "随程序发的规则删不了（界面上能关掉）。"
+    hard = next((r for r in refs if r.startswith("shipped:")), "")
+    if hard:
+        return _HARD_REFUSED.format(ref=hard)
+    if any(r.startswith("local:") for r in refs):
+        return "本机文件里的规则删不了（界面上能关掉）。"
     return rules_store.delete(conn, refs, updated_by=_who())
 
 
@@ -394,15 +409,17 @@ def skill_update(conn, args: dict) -> str:
     """改一条规则（只改给到的字段）：交一份新的改法，确认之前生效的那一版不动。要「维护 AI 规则」。
 
     `id`：skill_list 里 id 那一格——`rule:N` / `ver:N`（老的整数当 `rule:N`）= 规则中心里的那一条；
-    `shipped:…` / `local:…` = 随程序发的（或本机文件里的）那一条，交一份它在这家公司的改法，确认之后盖住它。
-    收件规则不改，也不许把一条规则改成收件规则（文件头最后一条）。"""
+    `local:…` = 本机文件里的那一条，交一份它在这家公司的改法，确认之后盖住它。
+    `shipped:…`（程序规则，2026-10-12）改不了。收件规则不改，也不许把一条规则改成收件规则（文件头最后一条）。"""
     from bll.knowledge.model import RULE_KIND, is_inbox_page
     from bll.rules import store as rules_store
 
     ref = _ref_of(args.get("id"))
     if not ref:
         return "参数缺失：id（skill_list 里 id 那一格）"
-    if ref.startswith(("shipped:", "local:")):
+    if ref.startswith("shipped:"):
+        return _HARD_REFUSED.format(ref=ref)
+    if ref.startswith("local:"):
         files, _why = _all_rules(conn)
         page = next((p for p in files if p.id == ref), None)
         if page is None:
@@ -426,9 +443,9 @@ def skill_update(conn, args: dict) -> str:
         page.priority = _rule_priority(args, int(page.priority or 2))
     if is_inbox_page(page):
         return _inbox_refused("改")
-    if ref.startswith(("shipped:", "local:")):
+    if ref.startswith("local:"):
         page.owner, page.status = "", "pending"
-        page.source_ref = f"对话里改{'随程序发的' if ref.startswith('shipped:') else '本机文件里的'} {ref}"
+        page.source_ref = f"对话里改本机文件里的 {ref}"
         page.db_id = None
         _ok, said = rules_store.add_file_edit(conn, page, updated_by=_who())
         return said

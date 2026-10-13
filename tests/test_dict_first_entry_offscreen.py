@@ -47,12 +47,24 @@ def _click_segment(win, key: str) -> None:
 
 
 def test_the_rules_tab_lists_rules_without_touching_any_filter(win) -> None:
-    """随包的规则（config/prompt_knowledge_rules.md）不用连库就有：一进「AI 规矩」就得列出来。"""
+    """库里有规则，一进「AI 规矩」就得列出来。随程序发的那几条 2026-10-12 起是程序规则、不摆，
+    所以这里先往（隔离出来的）库里交一条。"""
+    from bll.knowledge.model import Page
+    from bll.rules import store as rules_store
+    from bll.store import db
+
+    conn = db.connect()
+    try:
+        ok, said = rules_store.add_page(conn, Page(slug="first-entry", title="进门就看得见", body="b",
+                                                   feature="format", kind="rule"))
+        assert ok, said
+    finally:
+        conn.close()
     win._go("kb")                                                    # noqa: SLF001
     _click_segment(win, "skills")
     panel = win._pages["dict"]._rules                                # noqa: SLF001
     assert panel.owner_filter.currentData() == ""                    # 全部归属，没动过
-    assert panel.table.rowCount() > 0
+    assert [p.title for p in panel.rows] == ["进门就看得见"]
     assert len(panel.rows) == panel.table.rowCount()
 
 

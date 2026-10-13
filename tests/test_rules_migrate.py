@@ -92,12 +92,13 @@ def test_two_live_rows_of_one_rule_keep_the_one_at_home_and_say_so(conn):
     assert any(f"编号 {stray}" in s and "同时在生效" in s for s in said), "残局要在报告里点名"
 
 
-def test_a_hidden_only_group_stays_closed_and_still_hides_the_shipped_rule(conn):
+def test_a_hidden_only_group_stays_closed_but_no_longer_hides_the_program_rule(conn):
+    """关掉随包那一条的老标记照旧搬过来、照旧关着；2026-10-12 起随程序发的是程序规则、关不掉，它不再把那一条藏掉。"""
     mask = _old(conn, "fmt-delivery-mode", "提货方式", "关掉。", status="hidden", layout="forms")
     migrate.copy_rules(conn)
     rule = store.get_rule(conn, mask)
     assert rule.closed and rule.status == "hidden"
-    assert not [s for s in _new_merged(conn) if s[0] == "fmt-delivery-mode"]
+    assert [s[2] for s in _new_merged(conn) if s[0] == "fmt-delivery-mode"] == ["confirmed"]
 
 
 def test_inbox_rules_move_as_inbox_rules(conn):

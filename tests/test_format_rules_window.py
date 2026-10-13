@@ -111,6 +111,33 @@ def _rule_row(conn, title: str):
                         (title,)).fetchone()
 
 
+def _shown(ctx) -> list:
+    """这一次会带、又摆在小窗里的那几条的编号：程序规则（随程序发的那几条，2026-10-12）照旧发给模型，但不摆、不数。"""
+    from bll.knowledge.assemble import assemble
+    from bll.knowledge.model import is_hard_rule
+
+    return [p.id for p in assemble(ctx).rule_pages if not is_hard_rule(p)]
+
+
+def _seed_company_copies() -> None:
+    """把随程序发的那几条照抄成公司库里已确认的本厂规则（slug 前面加 co-）：程序规则 2026-10-12 起不摆了，
+    空库上的小窗什么都不列，按「转成什么 + 版式 + 有没有图纸」分路的那几条用例要有东西可列才验得出来。"""
+    from bll.knowledge.model import is_hard_rule
+    from bll.knowledge.sources import load_shipped
+    from bll.store import db
+    from tests.rules_fixtures import insert_rule
+
+    files, _problems = load_shipped()
+    conn = db.connect()
+    try:
+        for p in files:
+            if is_hard_rule(p):
+                insert_rule(conn, p.body, feature=p.feature, layout=p.layout, title=p.title, slug=f"co-{p.slug}",
+                            priority=int(p.priority or 2))
+    finally:
+        conn.close()
+
+
 # ---------------------------------------------------------------- 判据：rules_for 与 assemble 同一份
 
 def _extra_pages():
@@ -293,9 +320,9 @@ def test_the_window_for_detail_lists_no_forms_rules(db_file, as_user) -> None:
             carried = {line.page.title for line in win.panel.lines if line.carried}
             assert "各种单据的那条" not in titles and not any(p.layout == "forms" for p in win.panel.rows)
             assert want <= carried and "各种单据的那条" not in carried
-            truth = assemble(_ctx(layout, drawing))
-            assert sorted(_carried_ids(win)) == sorted(truth.rules)
-            assert f"下一次会带 {len(truth.rules)} 条规则" in win.count.text()
+            truth = _shown(_ctx(layout, drawing))
+            assert sorted(_carried_ids(win)) == sorted(truth)
+            assert f"下一次会带 {len(truth)} 条规则" in win.count.text()
         finally:
             win.deleteLater()
 
@@ -345,8 +372,7 @@ _WITH_RULES = (
 @pytest.mark.parametrize(("target", "option", "kinds", "want"), _WITH_RULES)
 def test_the_window_lists_what_the_conversion_would_carry(monkeypatch, db_file, target, option, kinds,
                                                           want) -> None:
-    from bll.knowledge.assemble import assemble
-
+    _seed_company_copies()
     page = _format_page(monkeypatch, kinds)
     try:
         assert page.choose_target(target, option) == ""
@@ -354,11 +380,13 @@ def test_the_window_lists_what_the_conversion_would_carry(monkeypatch, db_file, 
         page._open_rules()                                               # noqa: SLF001
         win = page.last_rules_window
         assert win is not None and win.panel is not None and win.none_label is None
+        _to_shared(win)                     # 照抄出来的那几条是公司共享的（打开时先摆「我自己」）
         layout, drawing = want
-        expect = assemble(_ctx(layout, drawing))
-        assert sorted(_carried_ids(win)) == sorted(expect.rules)
-        assert carried_count(win) == len(expect.rules)
-        assert f"下一次会带 {len(expect.rules)} 条规则" in win.count.text()
+        expect = _shown(_ctx(layout, drawing))
+        assert sorted(_carried_ids(win)) == sorted(expect)
+        assert not any(line.page.source == "shipped" for line in win.panel.lines), "程序规则不摆"
+        assert carried_count(win) == len(expect)
+        assert f"下一次会带 {len(expect)} 条规则" in win.count.text()
         groups = {line.group for line in win.panel.lines}
         heads = [win.panel.table.horizontalHeaderItem(c).text() for c in range(win.panel.table.columnCount())]
         assert heads[0] == "哪一组"
@@ -596,6 +624,7 @@ def test_the_window_shows_only_the_switch_new_and_save(db_file, as_user) -> None
 def test_without_a_login_the_window_opens_on_company_rules(db_file, as_user) -> None:
     """没登录（单机、或者凭证过期）：个人规则存不了，打开时摆公司共享，「我自己」那一栏里新增与保存都灰着。"""
     as_user(_who(username=""))
+    _seed_company_copies()
     win = _window(_ctx("contract"))
     try:
         panel = win.panel
@@ -649,7 +678,7 @@ def test_writing_my_own_rule_in_the_window_takes_effect_now(db_file, as_user) ->
     as_user(_who())
     win = _window(_ctx("contract"))
     try:
-        before = len(assemble(_ctx("contract")).rules)
+        before = len(_shown(_ctx("contract")))
         _to_mine(win)
         panel = win.panel
         assert not panel.title.isReadOnly() and not panel.body.isReadOnly()
@@ -669,7 +698,7 @@ def test_writing_my_own_rule_in_the_window_takes_effect_now(db_file, as_user) ->
         assert [p.title for p in panel.rows] == ["合同号照原件抄"], "「我自己」那一栏只列我自己的"
         got = assemble(_ctx("contract"))
         assert "合同号照原件抄" in [p.title for p in got.rule_pages]
-        assert len(got.rules) == before + 1 == carried_count(win)
+        assert len(_shown(_ctx("contract"))) == before + 1 == carried_count(win)
         assert f"下一次会带 {before + 1} 条规则" in win.count.text()
         assert "合同号照原件抄" not in [p.title for p in assemble(_ctx("order")).rule_pages]
     finally:
@@ -682,6 +711,12 @@ def test_company_rules_are_read_only_in_the_window(db_file, as_user) -> None:
     from bll.store import db
 
     as_user(_who(caps.KB_REVIEW, caps.RULES_EDIT))
+    _seed_company_copies()
+    conn = db.connect()
+    try:
+        seeded = conn.execute("SELECT COUNT(*) FROM rule_versions").fetchone()[0]
+    finally:
+        conn.close()
     win = _window(_ctx("contract"))
     try:
         win.show()
@@ -689,7 +724,7 @@ def test_company_rules_are_read_only_in_the_window(db_file, as_user) -> None:
         _to_shared(win)
         panel = win.panel
         assert panel.rows and all(not p.owner for p in panel.rows), "「公司共享」那一栏只列公司共享的"
-        i = next(i for i, p in enumerate(panel.rows) if p.source == "shipped" and p.layout == "contract")
+        i = next(i for i, p in enumerate(panel.rows) if p.layout == "contract")
         target = panel.rows[i]
         panel.table.selectRow(i)
         panel.show_selected()
@@ -702,7 +737,7 @@ def test_company_rules_are_read_only_in_the_window(db_file, as_user) -> None:
         assert panel.body.isReadOnly() and not panel.save_btn.isVisible() and not panel.new_btn.isVisible()
         conn = db.connect()
         try:
-            assert conn.execute("SELECT COUNT(*) FROM rules").fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM rule_versions").fetchone()[0] == seeded, "一版都没多"
         finally:
             conn.close()
         # 右键菜单里没有删除与关掉那几项
@@ -778,7 +813,7 @@ def test_offline_the_window_shows_the_local_snapshot_read_only(monkeypatch, as_u
         # 那一句「会带几条」照的正是转格式那条路读的东西（文件 + 快照）
         from bll.knowledge.assemble import assemble
 
-        assert carried_count(win) == len(assemble(_ctx("contract")).rules)
+        assert carried_count(win) == len(_shown(_ctx("contract")))
     finally:
         win.deleteLater()
 
@@ -810,11 +845,11 @@ def test_the_list_agrees_with_the_count_when_a_personal_hide_covers_a_company_ru
             pages, _status = load_pages(conn, owner="sales")
         finally:
             conn.close()
-        truth = assemble(_ctx("contract", owner="sales"), pages=pages)
-        assert first.slug not in [p.slug for p in truth.rule_pages]
-        assert sorted(_carried_ids(win)) == sorted(truth.rules)
-        assert carried_count(win) == len(truth.rules)
-        assert f"下一次会带 {len(truth.rules)} 条规则" in win.count.text()
+        truth = [p.id for p in assemble(_ctx("contract", owner="sales"), pages=pages).rule_pages
+                 if p.source != "shipped"]
+        assert sorted(_carried_ids(win)) == sorted(truth)
+        assert carried_count(win) == len(truth)
+        assert f"下一次会带 {len(truth)} 条规则" in win.count.text()
         company = next(i for i, line in enumerate(win.panel.lines) if line.page.title == "公司改的各种单据")
         assert not win.panel.lines[company].carried
         assert "这一次不带" in win.panel.table.item(company, 0).text()
@@ -946,7 +981,7 @@ def test_the_eye_docks_borrowed_rules_button_opens_the_same_window(db_file) -> N
         page._rules_btn.click()                                           # noqa: SLF001
         dlg = page.last_rules_window
         assert dlg is not None and dlg.parentWidget() is page.dialog_host
-        assert sorted(_carried_ids(dlg)) == sorted(assemble(_ctx("contract")).rules)
+        assert sorted(_carried_ids(dlg)) == sorted(_shown(_ctx("contract")))
         dlg.deleteLater()
         win._dock.close_dock()                                            # noqa: SLF001
     finally:

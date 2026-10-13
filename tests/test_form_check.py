@@ -273,11 +273,11 @@ def _rules(layout: str, *, drawing: bool = False) -> str:
 def test_rules_are_one_block_named_by_title() -> None:
     """原先每节一行横幅（两串各自从「一、」起的序号会焊在一起）；现在规则是一整段，
     每条「规则N【标题】」，互相指按标题认。"""
-    from bll.knowledge.assemble import RULES_HEAD
+    from bll.knowledge.assemble import RULES_HEAD_HARD
 
     rules = _rules("contract", drawing=True)
-    assert rules.count(RULES_HEAD) == 1
-    assert "规则1【" in rules and "【加工图不读尺寸】" in rules and "【合同抬头那几格】" in rules
+    assert rules.count(RULES_HEAD_HARD) == 1, "随包的是程序规则（2026-10-12），抬头说清本厂的规则压过通用写法"
+    assert "规则1【" in rules and "【加工图不读尺寸】" in rules and "【合同抬头：表上印好的不抄" in rules
     assert "第四条" not in rules and "common" not in rules, "随包规则里不许再按旧序号 / 节名互指"
 
 

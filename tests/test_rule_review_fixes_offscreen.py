@@ -241,9 +241,8 @@ def test_the_reject_window_says_reject_and_cancelling_changes_nothing(page, monk
     panel.table.clearSelection()
     panel.reject_selected()
     assert panel.hint.text() == "没有选中规则。"
-    _select(panel, lambda p: p.db_id is None)
-    panel.reject_selected()
-    assert panel.hint.text() == "随程序发的 1 条不是提议。"
+    # 随程序发的那几条 2026-10-12 起是程序规则、不摆（原先这里选一条随包的点驳回，说「随程序发的 1 条不是提议」）
+    assert all(p.db_id is not None for p in panel.rows), "程序规则不摆在「AI 规矩」页签上"
     _select(panel, lambda p: p.db_id == rid)
     panel.reject_selected()                                          # 不 exec：等于人点了「取消」
     dlg = page._last_confirm                                                         # noqa: SLF001

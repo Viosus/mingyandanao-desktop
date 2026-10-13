@@ -79,6 +79,15 @@ def is_rule(page) -> bool:
     return str(getattr(page, "kind", "") or "") == RULE_KIND
 
 
+def is_hard_rule(page) -> bool:
+    """程序规则（2026-10-12 用户：「如果有默认的部分，全部都变成硬规则，不予显示」）：随程序发的那几条 AI 规则
+    （`config/prompt_knowledge_rules.md`，来源 shipped）。照旧按标签挑、一条不裁地发给模型，但**不摆在任何列表里、
+    改不了、关不掉**；本厂的规则和它说法不一样时以本厂的为准（标了必守的除外，`assemble.RULES_HEAD_HARD`）。
+    本厂在公司库里对它交过的改法（同 slug）照旧代替它（用户同日拍板「照旧代替默认那条」，`sources.merge`）。
+    本机数据盘上的规则文件（来源 local）是这一家自己的，不算。"""
+    return is_rule(page) and str(getattr(page, "source", "") or "") == "shipped"
+
+
 def is_memory(page) -> bool:
     return str(getattr(page, "kind", "") or "") == MEMORY_KIND
 

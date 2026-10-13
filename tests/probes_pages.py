@@ -62,10 +62,14 @@ def wait_workers(page, timeout_ms: int = 30000) -> None:
 
 
 def carried_count(win) -> int:
-    """格式页「转换规则」小窗上「下一次会带几条」那个数（原 `FormatRulesWindow.carried_count`）。"""
+    """格式页「转换规则」小窗上「下一次会带几条」那个数（原 `FormatRulesWindow.carried_count`）。
+    程序规则（随程序发的那几条，2026-10-12）不摆、不数。"""
     from bll.knowledge.assemble import rules_for
+    from bll.knowledge.model import is_hard_rule
 
-    return sum(1 for line in rules_for(win.scope) if line.carried) if win.scope is not None else 0
+    if win.scope is None:
+        return 0
+    return sum(1 for line in rules_for(win.scope) if line.carried and not is_hard_rule(line.page))
 
 
 # ---------------------------------------------------------------- 首页（activity/home_activity.py）

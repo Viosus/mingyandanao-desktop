@@ -55,8 +55,15 @@ def test_guardrails_come_from_what_the_model_really_receives():
 
     got = audit.guardrails()
     fmt = [g.text for g in got if g.feature == "format"]
-    assert fmt == [ai_form._BASE_RULES[1].replace("**", "").rstrip("；"),
-                   ai_form._BASE_RULES[4].replace("**", "").rstrip("；")]
+    assert fmt[:2] == [ai_form._BASE_RULES[1].replace("**", "").rstrip("；"),
+                       ai_form._BASE_RULES[4].replace("**", "").rstrip("；")]
+    # 2026-10-12 起随程序发的是程序规则：本厂规则推得翻它们，推不翻的只有标了必守的那两条，也当护栏查
+    hard = [g for g in got if g.code.startswith(audit.GUARD_PREFIX + "format-fmt-")]
+    assert [g.code for g in hard] == [audit.GUARD_PREFIX + "format-fmt-delivery-mode",
+                                      audit.GUARD_PREFIX + "format-fmt-contract-header"]
+    assert fmt[2:] == [g.text for g in hard]
+    assert hard[0].text.startswith("提货方式只在原文明确说了才回答：") and "**" not in hard[0].text
+    assert "合同号" in hard[1].text
     chat = [g.text for g in got if g.feature == "chat"]
     assert len(chat) == 3 and all(t in chat_service._HARD_RULES for t in chat)
     assert all(g.code.startswith(audit.GUARD_PREFIX) for g in got)

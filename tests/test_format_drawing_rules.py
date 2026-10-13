@@ -120,9 +120,9 @@ def test_a_drawing_with_a_sheet_goes_through_its_own_prompt_first(tmp_path, monk
 
     assert len(first) == 1 and len(second) == 1
     p1 = first[0]
-    from bll.knowledge.assemble import RULES_HEAD
+    from bll.knowledge.assemble import RULES_HEAD_HARD
 
-    assert RULES_HEAD in p1 and DRAWING_SENTENCE in p1, "第一层只带图纸规则"
+    assert RULES_HEAD_HARD in p1 and DRAWING_SENTENCE in p1, "第一层只带图纸规则（随包的是程序规则，2026-10-12）"
     assert "需方和项目名称" not in p1, "第一层不带填单据那几条规则"
     assert "精磨四边" in p1 and "编号图.dxf" in p1
     assert "BL-102" not in p1, "第一层只看图纸，料单的行不许进去"

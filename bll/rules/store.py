@@ -27,6 +27,7 @@ from bll.knowledge.model import (
     INBOX_SENTINEL,
     RULE_KIND,
     Page,
+    is_hard_rule,
     is_inbox_page,
     normalize,
     slugify,
@@ -59,6 +60,10 @@ INBOX_ACTIONS = {"add": "kb_inbox_rule_add", "edit": "kb_inbox_rule_edit", "conf
                  "hidden": "kb_inbox_rule_hide", "pending": "kb_inbox_rule_pending", "delete": "kb_inbox_rule_delete"}
 
 MISSING_SAID = "公司库里还没有规则中心的那几张表（erpf_rules 等），规则存不进去也读不出来。"
+
+#: 程序规则（随程序发的那几条，`model.is_hard_rule`，2026-10-12 用户「全部都变成硬规则」）改不了、关不掉、删不了。
+#: 写入口碰到它一律拒收说这一句（只说原因，铁律 12）
+HARD_SAID = "「{title}」是程序规则，改不了也关不掉，"
 
 #: 交的这一份替下了别人交的那一份等审的改法时，`propose` 那一句后面接的半句的开头（界面当场确认之后还要把它说出来，
 #: `activity/knowledge_pages_panel._confirm_after_save` 按这个开头认）
@@ -622,6 +627,9 @@ def _target_rule(conn, page: Page, base, shipped: dict) -> tuple[Rule | str | No
     """`propose` 改的是哪一条：(规则 / 拒绝的那句 / None = 新提, 记进审计的来历)。"""
     if base is None or base == "":
         return None, ""
+    if isinstance(base, Page) and is_hard_rule(base):
+        # 程序规则（2026-10-12）：不再交得出它的改法。厂里要换写法就另提一条本厂规则（说法不一样时以本厂的为准）
+        return f"{HARD_SAID.format(title=base.title)}没存。", ""
     if isinstance(base, Page) and getattr(base, "source", "") in ("shipped", "local"):
         slug = base.slug
         owner = page.owner or ""
@@ -865,11 +873,12 @@ def _rule_targets(conn, refs) -> tuple[list[Rule], list[str]]:
     return out, notes
 
 
-def close(conn, refs, *, updated_by: str = "", with_shipped: bool = False) -> str:
-    """关掉生效的规则（不再发给模型）。
+def close(conn, refs, *, updated_by: str = "") -> str:
+    """关掉生效的规则（不再发给模型）。还没生效过的（只有等审的那一版）不关——那要驳回。
 
-    **随程序发的那一条在这家公司的改法**：缺省是「退回随程序发的」（改法不再生效、随包原条照常生效，改法留在历史里，
-    能重新确认回来）；`with_shipped=True` 才连随包那一条一起关。还没生效过的（只有等审的那一版）不关——那要驳回。"""
+    **程序规则在这家公司的改法**（slug 是随程序发的某一条，2026-10-12 起）：关掉的只是这一份改法，程序规则照常生效
+    （程序规则关不掉，`sources.merge`）；这一行摆成「已关掉」，重新打开就又代替程序规则。原先缺省是「退回随程序发的」
+    （改法撤下、这一行不摆，只能从随包原条那一行回滚），另有一种「连随程序发的一起关」——随包那一条不摆了，两样都没了。"""
     try:
         rules, notes = _rule_targets(conn, refs)
         if not rules:
@@ -878,7 +887,7 @@ def close(conn, refs, *, updated_by: str = "", with_shipped: bool = False) -> st
         if why:
             return f"{why}，没有关。"
         shipped = _shipped_slugs()
-        closed, reverted, with_it = [], [], []
+        closed, back = [], []
         for rule in rules:
             if rule.closed:
                 notes.append(f"{_named(rule)}本来就关着。")
@@ -887,20 +896,14 @@ def close(conn, refs, *, updated_by: str = "", with_shipped: bool = False) -> st
                 notes.append(f"{_named(rule)}还没生效过，没有关。")
                 continue
             page = to_page(rule, rule.live, entry="live")
-            if rule.slug in shipped and not with_shipped and not rule.owner:
-                conn.execute(f"UPDATE {RULES} SET live_version_id = NULL WHERE id = ?", (rule.id,))
-                _decide(conn, rule.live.id, "superseded", updated_by)
-                _event(conn, rule.id, rule.live.id, "revert", actor=updated_by, note="退回随程序发的")
-                reverted.append(page)
-            else:
-                conn.execute(f"UPDATE {RULES} SET closed = 1 WHERE id = ?", (rule.id,))
-                _event(conn, rule.id, rule.live.id, "close", actor=updated_by,
-                       note="连随程序发的那一条一起关" if rule.slug in shipped else "")
-                if rule.slug in shipped:
-                    with_it.append((shipped[rule.slug] or rule.slug) + ("」（只对你自己）" if rule.owner else "」"))
-                if is_inbox_page(page):
-                    _changelog(conn, INBOX_ACTIONS["hidden"], rule.id, page, note=f"从已确认改成已关掉；{updated_by}")
-                closed.append(page)
+            conn.execute(f"UPDATE {RULES} SET closed = 1 WHERE id = ?", (rule.id,))
+            _event(conn, rule.id, rule.live.id, "close", actor=updated_by,
+                   note="程序规则照常生效" if rule.slug in shipped else "")
+            if rule.slug in shipped:
+                back.append(shipped[rule.slug] or rule.slug)
+            if is_inbox_page(page):
+                _changelog(conn, INBOX_ACTIONS["hidden"], rule.id, page, note=f"从已确认改成已关掉；{updated_by}")
+            closed.append(page)
             _restatus(conn, rule.id, shipped)
         conn.commit()
     except Exception as exc:  # noqa: BLE001
@@ -912,15 +915,15 @@ def close(conn, refs, *, updated_by: str = "", with_shipped: bool = False) -> st
         tail = _proposed_tail(conn, closed)
         if tail:
             said.append(tail)
-    said += [f"随程序发的「{title}也跟着关掉了（能恢复）。" for title in with_it]
-    if reverted:
-        said.append(f"已退回随程序发的 {len(reverted)} 条，下一次装配开始用随程序发的写法。")
+    said += [f"「{title}」改用程序里的通用写法。" for title in back]
     return " ".join(said + notes) or "关掉 0 条。"
 
 
 def close_file_rule(conn, page: Page, *, owner: str = "", updated_by: str = "") -> tuple[bool, str]:
     """关掉文件里的一条（随程序发的 / 本机文件）：在这个位置上记一行「已关掉」。`owner` 给了就只对这个人关
-    （个人那一份关掉公司那一条，只对他自己生效，`sources.merge` 的口径）。"""
+    （个人那一份关掉公司那一条，只对他自己生效，`sources.merge` 的口径）。程序规则（2026-10-12）关不掉。"""
+    if is_hard_rule(page):
+        return False, f"{HARD_SAID.format(title=page.title)}没有关。"
     why = _denied(_rules_edit_cap(), [owner])
     if why:
         return False, f"{why}，「{page.title}」没有关掉。"
@@ -1245,9 +1248,13 @@ def _pair_said(kept: str, held: str, dropped: str, pages) -> str:
 
 
 def _pair_gate(keep: Page, drop: Page) -> str:
-    """二选一 / 合并的方向闸：不许「留收件规则、关别的规则」（收件规则只管收件箱催不催，管不着写单据与对话的规则）。"""
+    """二选一 / 合并的方向闸：不许「留收件规则、关别的规则」（收件规则只管收件箱催不催，管不着写单据与对话的规则）；
+    程序规则（2026-10-12）关不掉、改不了，二选一与合并都不许动它。"""
     if is_inbox_page(keep) and not is_inbox_page(drop):
         return "收件规则只管收件箱，留它关掉一条写单据或对话的规则不对，没有改。"
+    hard = next((p for p in (drop, keep) if is_hard_rule(p)), None)
+    if hard is not None:
+        return f"{HARD_SAID.format(title=hard.title)}没有改。"
     return ""
 
 
@@ -1383,7 +1390,7 @@ def _fill_ids(conn, page: Page, ref: str) -> None:
     page.id = ref
 
 
-def set_status(conn, refs, status: str, *, updated_by: str = "", with_shipped: bool = False) -> str:
+def set_status(conn, refs, status: str, *, updated_by: str = "") -> str:
     """确认（confirmed）/ 关掉（hidden）。已生效的规则不再「退回待确认」：要改就交一份改法，要停就关掉。
     确认选中了关掉的那一行（`rule:N` 且关着）= 重新打开它（`reopen`，同原先「已关掉的再确认回来」）。"""
     refs = list(refs or [])
@@ -1402,7 +1409,7 @@ def set_status(conn, refs, status: str, *, updated_by: str = "", with_shipped: b
         if pending_only and len(pending_only) == len(list(refs or [])):
             return "等审的那一版要驳回或删掉，不是关掉。"
         live = [r for r in refs or [] if not str(r).startswith("ver:")]
-        return close(conn, live, updated_by=updated_by, with_shipped=with_shipped)
+        return close(conn, live, updated_by=updated_by)
     return "已生效的规则不再退回待确认：要改就交一份改法，要停就关掉。"
 
 
@@ -1428,8 +1435,8 @@ def import_pages(conn, pages: list[Page], *, owner: str = "", status: str = "pen
     """整批交进来（从文件导入）。返回 (交上几条, 跳过几条, 一句话)。
 
     往公司共享里导要「维护 AI 规则」，没有就一条不导；导成生效的还要「审核确认」，没有就都留在待确认。
-    **同一个位置上已经有这条规则的不覆盖、跳过**——别人给的文件里可能装着一份你已经改过的。随程序发的那几条
-    （slug 一样的）当作给它们交改法。导进自己的个人规则不拦。"""
+    **同一个位置上已经有这条规则的不覆盖、跳过**——别人给的文件里可能装着一份你已经改过的。和随程序发的那几条
+    slug 一样的，2026-10-12 起当一条另加的本厂规则存（另起 slug）：程序规则交不出改法了。导进自己的个人规则不拦。"""
     from bll.auth import caps
 
     why = _denied(_rules_edit_cap(), [owner])
@@ -1438,7 +1445,6 @@ def import_pages(conn, pages: list[Page], *, owner: str = "", status: str = "pen
     note = ""
     if status == "confirmed" and _denied(caps.KB_REVIEW, [owner]):
         status, note = "pending", "没有「审核确认」权限，都作为待确认的提议导入；"
-    shipped = _shipped_slugs()
     kept = skipped = 0
     taken = 0                                    # 同一个位置上已经有了，跳过
     refused: list[str] = []                      # 写入口没收的（第一句原话）
@@ -1453,8 +1459,7 @@ def import_pages(conn, pages: list[Page], *, owner: str = "", status: str = "pen
             skipped += 1
             taken += 1
             continue
-        base = replace(page, source="shipped") if page.slug in shipped and not owner else None
-        ok, said_one, ref = propose(conn, page, base=base, updated_by=updated_by)
+        ok, said_one, ref = propose(conn, page, updated_by=updated_by)
         if not ok:
             if said_one == MISSING_SAID or DENIED_SAID in said_one or said_one.startswith("没存进公司库"):
                 # 库那边的错（表没建 / 没权限 / 库断了）：后面每一条都一样，停下来照实说，别数成「跳过 N 条」

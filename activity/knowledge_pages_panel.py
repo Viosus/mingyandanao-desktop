@@ -793,8 +793,12 @@ class PagesPanel(QWidget):
         return slug in self._shipped_titles
 
     def _menu_extra(self, menu, rows: list) -> None:
-        """右键：选中的里面有库里的、随程序发的某一条的改法（S 与 S-数字），摆「关掉」的两种做法（2026-10-04）。
-        「关掉选中」那颗键走缺省的「退回随程序发的」；要连随包那一条一起关，从这里点。"""
+        """右键：选中的里面有库里的、随程序发的某一页的改法，摆「关掉」的两种做法（2026-10-04）。
+        「关掉选中」那颗键走缺省的「退回随程序发的」；要连随包那一页一起关，从这里点。
+        **「AI 规矩」那一页不摆**（2026-10-12）：随程序发的规则成了程序规则、关不掉，关掉一条改法就是改用程序里那一条，
+        「关掉选中」做的正是这件事。"""
+        if self.rules:
+            return
         mine = [r for r in rows if self._shipped_edit(r)]
         if not mine:
             return
@@ -828,7 +832,7 @@ class PagesPanel(QWidget):
         self.sync_caps()
         store = self._store
         from bll.knowledge.model import (FEATURE_ZH, KIND_ZH, LAYOUT_ZH, SOURCE_ZH, STAGE_ZH, STATUS_ZH,
-                                         is_inbox_rule, priority_zh)
+                                         is_hard_rule, is_inbox_rule, priority_zh)
         from bll.knowledge.sources import load_shipped
 
         keyword = self.keyword.text().strip()
@@ -847,6 +851,9 @@ class PagesPanel(QWidget):
         except Exception:  # noqa: BLE001 - 读不出就当没有（右键少两项，别的照常）
             self._shipped_titles = {}
         shipped, problems = load_shipped()
+        # 程序规则（随程序发的那几条 AI 规则，2026-10-12 用户「全部都变成硬规则，不予显示」）不摆：改不了、关不掉，
+        # 照旧发给模型（`model.is_hard_rule`）。公司库里对它交过的改法是库里的一行，照旧摆
+        shipped = [p for p in shipped if not is_hard_rule(p)]
         rows = [p for p in shipped
                 if self._mine(p)
                 and (not status or p.status == status)
@@ -2262,8 +2269,9 @@ class PagesPanel(QWidget):
         return "规则" if self.rules else "页"
 
     def hide_selected(self, *, with_shipped: bool = False) -> None:
-        """关掉选中的。库里那几条的说法由 store 定（`set_status` 的关掉那道闸）：已确认的随包改法缺省
-        「退回随程序发的」，`with_shipped=True`（右键「连随程序发的一起关」）才连随包那一条一起关。"""
+        """关掉选中的。库里那几条的说法由 store 定（`set_status` 的关掉那道闸）。公司知识：已确认的随包改法缺省
+        「退回随程序发的」，`with_shipped=True`（右键「连随程序发的一起关」）才连随包那一页一起关。
+        AI 规矩没有 `with_shipped`（2026-10-12：程序规则关不掉，关掉一条改法就是改用程序里那一条）。"""
         from bll.knowledge.model import Page
 
         store = self._store
@@ -2279,7 +2287,8 @@ class PagesPanel(QWidget):
         try:
             ids = [self._key(p) for p in pages if p.db_id is not None]
             if ids:
-                said.append(store.set_status(conn, ids, "hidden", updated_by=who, with_shipped=with_shipped))
+                more = {} if self.rules else {"with_shipped": with_shipped}
+                said.append(store.set_status(conn, ids, "hidden", updated_by=who, **more))
             for p in pages:
                 if p.db_id is not None:
                     continue

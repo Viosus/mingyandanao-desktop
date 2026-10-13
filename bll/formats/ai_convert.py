@@ -867,6 +867,12 @@ def to_table(content: Content, *, cfg: dict | None = None,
         bits.append("回查只查了数字在不在原文里，没查它落在哪一列哪一行")
     else:
         bits.append("图片没有原文可回查，每一格都要人对着原图核")
+    if layout is not None and layout.ok and layout.roles:
+        # 原件给了价格就由程序算价（2026-10-12，程序规则，`price_fill`）：放在数字回查**之后**——
+        # 算出来的面积、金额本来就不在原文里，拿去回查只会被当成「原文找不到的数」
+        from bll.formats import price_fill
+
+        out.flags.extend(price_fill.fill_table(out.rows, list(layout.roles)).said())
     out.note = "。".join(b for b in bits if b)
     return out
 

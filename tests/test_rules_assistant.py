@@ -132,7 +132,11 @@ def test_findings_about_the_draft_name_the_other_rule_and_the_guard(conn) -> Non
     assert any(h.get("另一条") == "切割印不印" and h["编号"] == f"rule:{rid}" and h["种类"] == "矛盾" for h in hits), hits
     assert any(str(h.get("另一边", "")).startswith("程序护栏：") and h["种类"] == "与护栏相反" for h in hits), hits
     assert got["程序本来就怎么做"] == assistant.PROGRAM_FACTS, "和护栏相反时把程序实际怎么做交给它，别让它照护栏去推"
-    assert "不拿面积×单价去补" in assistant.PROGRAM_FACTS["合同、订单每一行的面积与金额"]
+    # 2026-10-12 起原件给了单价、没写金额的由程序算（用户「给了价格就自动计算」）：交给模型的实情跟着改，
+    # 别让它对用户说「程序不补」这句已经不成立的话
+    money = assistant.PROGRAM_FACTS["合同、订单、订货明细每一行的面积与金额"]
+    assert "程序按面积×单价算" in money and "模型自己不算" in money and "不拿面积×单价去补" not in money
+    assert "改不了也关不掉" in assistant.PROGRAM_FACTS["程序规则（通用写法）"]
 
     # 改的就是那一条：它现在生效的那一版也放进同一次体检，草稿与它之间那一对不算
     asked: list = []
@@ -263,14 +267,14 @@ def test_a_non_chat_rule_from_chat_is_always_all_stages(conn) -> None:
     assert [t for _ref, t, _p in got.program_rules] == ["when_missing"], "转格式那一趟用得上它"
 
 
-def test_skill_propose_on_a_shipped_rule_lands_on_its_slot(conn) -> None:
+def test_skill_propose_on_a_shipped_rule_is_refused(conn) -> None:
+    """随程序发的那几条 2026-10-12 起是程序规则：交不出改法，回给模型的话教它另提一条本厂规则（只给模型看）。"""
     from bll.ai import kb_tools
 
     said = kb_tools.skill_propose(conn, {"title": "日期写法", "body": "日期照原件抄。", "feature": "format",
                                          "layout": "forms", "rule_id": "shipped:rules/fmt-date-style"})
-    assert "改法" in said, said
-    slot = rules_store.find_slot(conn, "", "fmt-date-style")
-    assert slot is not None and slot.pending is not None and slot.pending.body == "日期照原件抄。"
+    assert "是程序规则" in said and "新提一条本厂规则" in said, said
+    assert rules_store.find_slot(conn, "", "fmt-date-style") is None
 
 
 def test_skill_propose_on_an_existing_rule_keeps_its_scope_unless_told(conn) -> None:

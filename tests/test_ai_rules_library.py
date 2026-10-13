@@ -64,7 +64,7 @@ def _doc(slug, title, *, body="知识正文", feature="format", priority=2):
 # ---------------------------------------------------------------- 挑选
 
 def test_rules_are_never_cut_by_the_budget_and_keep_file_order() -> None:
-    from bll.knowledge.assemble import RULES_HEAD, Context, assemble
+    from bll.knowledge.assemble import HARD_MARK, RULES_HEAD_HARD, Context, assemble
 
     pages = [_rule("r-contract", "合同那条", layout="contract"),
              _rule("r-a", "通用一", layout="forms", body="甲" * 3000),
@@ -75,10 +75,23 @@ def test_rules_are_never_cut_by_the_budget_and_keep_file_order() -> None:
                    cfg={"budget_chars": {"format": 100}})
     assert got.rules == ["shipped:t/r-a", "shipped:t/r-b", "shipped:t/r-contract", "shipped:t/r-draw"], \
         "通用在前、版式其次、图纸再次，同一档照文件顺序；预算再小一条不裁"
-    assert got.rules_text.startswith(RULES_HEAD)
+    # 随程序发的是程序规则（2026-10-12）：照旧一条不裁地带，抬头换成说清「本厂的规则压过通用写法」的那一份
+    assert got.rules_text.startswith(RULES_HEAD_HARD)
+    assert f"【通用一】{HARD_MARK}" in got.rules_text
     assert got.rules_text.index("【通用一】") < got.rules_text.index("【合同那条】")
     assert got.omitted == ["shipped:t/k-1"], "知识页照旧按预算裁"
-    assert got.text.startswith(RULES_HEAD)
+    assert got.text.startswith(RULES_HEAD_HARD)
+
+
+def test_without_program_rules_the_rules_head_is_unchanged() -> None:
+    """没带程序规则的那一趟（对话、只有本厂规则的转换）抬头照旧，提示词逐字节不变。"""
+    from dataclasses import replace
+
+    from bll.knowledge.assemble import HARD_MARK, RULES_HEAD, Context, assemble
+
+    mine = replace(_rule("r-db", "本厂那条", layout="contract"), source="db", id="rule:7")
+    got = assemble(Context(feature="format", layout="contract"), pages=[mine])
+    assert got.rules_text.startswith(RULES_HEAD) and HARD_MARK not in got.rules_text
 
 
 def test_forms_rules_only_go_to_the_document_layouts() -> None:
@@ -134,8 +147,11 @@ def test_the_form_prompt_names_the_must_rules_after_the_source(monkeypatch) -> N
     ai_form.fill_doc_form(Content(path="a.txt", kind="text", fmt="text", text="需方：甲公司", ok=True), "contract")
     tail = seen[0].split("【原文结束】", 1)[1]
     assert "【提货方式只在原文明确说了才回答】" in tail, "必守的那条在原文之后再点一次名"
+    assert "【合同抬头：表上印好的不抄，合同号原件没有就填 null】" in tail, "合同号不许编也是推不翻的（2026-10-12）"
     head = seen[0].split("【原文开始】", 1)[0]
-    assert "【需方和项目名称是两样东西，别混】" in head and "（必守）" in head
+    # 随程序发的是程序规则（2026-10-12）：列表上不摆，照旧发给模型，标「通用写法」、本厂的规则压过它
+    assert "【需方和项目名称是两样东西，别混】（通用写法）" in head and "（必守）" in head
+    assert "其次本厂的规则压过标了（通用写法）的" in head
 
 
 def test_a_form_with_no_rules_at_all_says_so(monkeypatch) -> None:
@@ -236,14 +252,17 @@ def test_skill_tools_read_and_write_the_rule_library(conn, as_user) -> None:
 
     listed = json.loads(kb_tools.skill_list(conn, {"feature": "format"}))
     titles = [r["title"] for r in listed["rules"]]
-    assert "合同号别编" in titles and "需方和项目名称是两样东西，别混" in titles, "随包的与库里的都在"
+    assert titles == ["合同号别编"], "随程序发的是程序规则（2026-10-12）：不在规则库的列表里，只列库里的"
 
     as_user(_who("rules.edit"))
-    said = kb_tools.skill_update(conn, {"id": "shipped:rules/fmt-date-style", "body": "照原件抄日期"})
-    assert "待确认" in said
-    got = conn.execute("SELECT r.slug, r.status FROM rules r JOIN rule_versions v ON v.id = r.pending_version_id"
-                       " WHERE v.body = '照原件抄日期'").fetchone()
-    assert tuple(got) == ("fmt-date-style", "pending"), "改随包的规则 = 在它那个位置上交一份改法（确认后盖住它）"
+    for call in (lambda: kb_tools.skill_update(conn, {"id": "shipped:rules/fmt-date-style", "body": "照原件抄日期"}),
+                 lambda: kb_tools.skill_propose(conn, {"title": "日期照抄", "body": "照原件抄日期",
+                                                       "rule_id": "shipped:rules/fmt-date-style"}),
+                 lambda: kb_tools.skill_delete(conn, {"ids": ["shipped:rules/fmt-date-style"]})):
+        said = call()
+        assert "是程序规则" in said and "改不了" in said, said
+    assert conn.execute("SELECT COUNT(*) FROM rules WHERE slug = 'fmt-date-style'").fetchone()[0] == 0, \
+        "程序规则交不出改法：一行都没存"
 
 
 def test_skill_tools_refuse_knowledge_pages(conn, as_user) -> None:
@@ -283,20 +302,30 @@ def test_the_rules_tab_lists_only_rules_and_the_knowledge_tab_none(monkeypatch, 
     from activity.dict_activity import DictActivity
     from bll.store import db
 
+    from bll.rules import store as rules_store
+
     real_connect = db.connect
     path = tmp_path / "ui.db"
     monkeypatch.setattr(db, "connect", lambda *_a, **_k: real_connect(path))
     as_user(_who(membership="admin"))
+    c = real_connect(path)
+    try:
+        ok, said = rules_store.add_page(c, Page(slug="mine-f", title="本厂转格式那条", body="b", feature="format",
+                                                kind="rule", status="confirmed"))
+        assert ok, said
+    finally:
+        c.close()
     page = DictActivity()
     try:
         refresh_skills(page)
         refresh_pages(page)
         rules = page._rules.rows                                   # noqa: SLF001
         knowledge = page._pages.rows                               # noqa: SLF001
-        assert rules and all(p.kind == "rule" for p in rules)
+        assert [p.title for p in rules] == ["本厂转格式那条"], \
+            "随程序发的是程序规则（2026-10-12）：「AI 规矩」页签不摆它们，只摆库里的"
         assert knowledge and all(p.kind != "rule" for p in knowledge)
         said = page.apply_params({"focus": "skills", "feature": "chat"})
-        assert "AI 规矩" in said and page._rules.table.rowCount() == 0, "随包规则都是转格式的"  # noqa: SLF001
+        assert "AI 规矩" in said and page._rules.table.rowCount() == 0, "库里那一条是转格式的"  # noqa: SLF001
         said = page.apply_params({"focus": "skills", "feature": "format"})
         assert "转格式用的" in said and page._rules.table.rowCount() == len(rules)  # noqa: SLF001
     finally:

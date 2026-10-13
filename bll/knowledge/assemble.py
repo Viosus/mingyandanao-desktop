@@ -54,7 +54,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from bll.knowledge.config import budget_for, settings
-from bll.knowledge.model import DOC_LAYOUTS, LAYOUT_ALIAS, Page, is_inbox_page, is_memory, is_rule
+from bll.knowledge.model import DOC_LAYOUTS, LAYOUT_ALIAS, Page, is_hard_rule, is_inbox_page, is_memory, is_rule
 
 #: 知识段的抬头：说清这是什么、序号与上面的规则无关
 HEAD = "〔公司知识 · 本厂资料，由人工确认；与上面各节的序号无关〕"
@@ -70,6 +70,16 @@ RULES_HEAD = ("〔规则 · 必须遵守；「规则N」的编号只在这一段
               "规则之间互相指的时候按【】里的标题认。"
               "两条规则说法不一时：标了（必守）的为准；都没标或都标了，越具体的为准"
               "——点名客户的 > 只管图纸的 > 只管某一种单据或某个阶段的 > 通用的〕")
+#: 这一次带了程序规则（随程序发的那几条，`model.is_hard_rule`，2026-10-12）时换这一份抬头：它们标「（通用写法）」，
+#: 本厂的规则和它说法不一样时以本厂的为准（用户拍板「厂里的规则为准」），标了必守的除外。没带程序规则时（对话、核对）
+#: 照旧用上面那一份，提示词逐字节不变。
+HARD_MARK = "（通用写法）"
+RULES_HEAD_HARD = ("〔规则 · 必须遵守；「规则N」的编号只在这一段里有效，"
+                   "规则之间互相指的时候按【】里的标题认。"
+                   f"标了{HARD_MARK}的是程序给每一家厂的通用写法，其余的是本厂自己的规则。"
+                   "两条规则说法不一时：标了（必守）的为准；其次本厂的规则压过标了"
+                   f"{HARD_MARK}的；再其次越具体的为准"
+                   "——点名客户的 > 只管图纸的 > 只管某一种单据或某个阶段的 > 通用的〕")
 
 
 @dataclass(frozen=True)
@@ -232,15 +242,21 @@ def _render_page(page: Page) -> str:
 
 
 def _render_rule(n: int, page: Page) -> str:
-    must = "（必守）" if int(page.priority or 0) >= 3 else ""
-    return f"规则{n}【{page.title}】{must}\n{page.body.strip()}"
+    if int(page.priority or 0) >= 3:
+        mark = "（必守）"
+    elif is_hard_rule(page):
+        mark = HARD_MARK
+    else:
+        mark = ""
+    return f"规则{n}【{page.title}】{mark}\n{page.body.strip()}"
 
 
 def render_rules(pages: list[Page]) -> str:
     """规则段：抬头 + 连号的条目。给不经过 `assemble` 的地方（维护模式列全册）也用这一份写法。"""
     if not pages:
         return ""
-    return RULES_HEAD + "\n" + "\n\n".join(_render_rule(i + 1, p) for i, p in enumerate(pages))
+    head = RULES_HEAD_HARD if any(is_hard_rule(p) for p in pages) else RULES_HEAD
+    return head + "\n" + "\n\n".join(_render_rule(i + 1, p) for i, p in enumerate(pages))
 
 
 def _visible(page: Page, ctx: Context, owner: str, probe: str,

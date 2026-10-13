@@ -58,11 +58,21 @@ def ui_db(monkeypatch, tmp_path):
     return db.connect
 
 
-def _shipped():
+def _shipped(connect):
+    """右边那一条：照随程序发的「日期写法」抄一条公司库里已确认的本厂规则。2026-10-12 起随程序发的是程序规则、
+    不进体检（本厂规则和它说法不一样是允许的），对照窗右边只会是本厂规则或护栏。"""
     from bll.knowledge.sources import load_shipped
+    from bll.rules import store
+    from tests.rules_fixtures import insert_rule
 
     pages, _bad = load_shipped()
-    return next(p for p in pages if p.slug == SHIPPED_SLUG)
+    src = next(p for p in pages if p.slug == SHIPPED_SLUG)
+    c = connect()
+    try:
+        rid = insert_rule(c, src.body, feature="format", layout="forms", title=src.title, slug="co-date-style")
+        return store.page_of(c, f"rule:{rid}")
+    finally:
+        c.close()
 
 
 def _propose(connect, title="日期写成 2026.09.18", body="日期照原件写成 2026.09.18 这种点隔开的样子。", by="czzhy"):
@@ -114,7 +124,7 @@ def test_the_window_puts_the_two_rules_side_by_side_and_marks_the_clash(monkeypa
 
     as_user(_who("kb.review", "rules.edit"))
     ref = _propose(ui_db)
-    shipped = _shipped()
+    shipped = _shipped(ui_db)
     _fake_audit(monkeypatch, [(ref, shipped.id, "矛盾", LEFT_QUOTE, RIGHT_QUOTE)])
     page = DictActivity()
     try:
@@ -139,7 +149,7 @@ def test_a_reviewer_saves_in_the_window_and_it_takes_effect_and_the_pair_goes_aw
 
     as_user(_who("kb.review", "rules.edit"))
     ref = _propose(ui_db)
-    shipped = _shipped()
+    shipped = _shipped(ui_db)
     _fake_audit(monkeypatch, [(ref, shipped.id, "矛盾", LEFT_QUOTE, RIGHT_QUOTE)])
     page = DictActivity()
     try:
@@ -195,7 +205,7 @@ def test_a_guard_side_is_read_only_and_several_conflicts_can_be_switched(monkeyp
 
     as_user(_who("kb.review", "rules.edit"))
     ref = _propose(ui_db, title="默认精磨四边", body="磨边，底单中如无特殊要求则默认精磨四边。")
-    shipped = _shipped()
+    shipped = _shipped(ui_db)
     guard = next(g for g in audit.guardrails() if g.feature == "format")
     _fake_audit(monkeypatch, [(ref, shipped.id, "重复", "默认精磨四边", RIGHT_QUOTE),
                               (ref, guard.code, "与护栏相反", "默认精磨四边", guard.text[:10].strip())])

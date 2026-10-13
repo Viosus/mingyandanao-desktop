@@ -422,28 +422,16 @@ def _add_rules(*titles) -> dict:
 
 
 def _edit_shipped(body: str = "改过的写法。", *, confirm: bool = False) -> int:
-    """给随程序发的那一条（`_SHIPPED_SLUG`）交一份改法（`confirm` = 当场确认），回规则编号。"""
-    from bll.auth import caps
-    from bll.auth.service import Identity
-    from bll.knowledge.model import Page
-    from bll.rules import store
+    """公司库里给随程序发的那一条（`_SHIPPED_SLUG`）留着的一份改法，回规则编号。2026-10-12 起随程序发的是程序规则、
+    交不出新的改法（写入口拒收），这里直接写两张表，模拟那之前交上来的（锦绣前程库里张浩雨那三条就是这种）。
+    `confirm` = 已生效，否则只有等审的那一版。"""
     from bll.store import db
+    from tests.rules_fixtures import insert_rule
 
     conn = db.connect()
     try:
-        page = Page(slug=_SHIPPED_SLUG, title=_SHIPPED_TITLE, body=body, feature="format", layout="forms",
-                    kind="rule", status="pending", source="shipped")
-        ok, said = store.add_file_edit(conn, page, updated_by="测试")
-        assert ok, said
-        if confirm:
-            ident = Identity("boss", "admin", "cloud", "jxqc")
-            real = caps._identity                                               # noqa: SLF001
-            caps._identity = lambda ident_=None: ident_ if ident_ is not None else ident   # noqa: SLF001
-            try:
-                assert store.confirm(conn, [page.id]).startswith("已确认 1 条")
-            finally:
-                caps._identity = real                                           # noqa: SLF001
-        return page.db_id
+        return insert_rule(conn, body, status="confirmed" if confirm else "pending", feature="format",
+                           layout="forms", title=_SHIPPED_TITLE, slug=_SHIPPED_SLUG, who="张浩雨（czzhy）")
     finally:
         conn.close()
 
@@ -557,27 +545,89 @@ def test_picking_one_that_still_conflicts_with_a_third_rejects_the_other_only(pa
     assert "「规则甲」还和「规则丁」有冲突，这一次没确认。" in panel.hint.text(), panel.hint.text()
 
 
-def test_an_edit_of_a_shipped_rule_waits_beside_it_and_confirming_covers_it(page, monkeypatch) -> None:
-    """2026-10-09 规则中心：同一条规则最多一份等审的改法——「同一条的两个版本」从结构上不会再有（原先那条用例测的是
-    程序把 S 与 S-2 认成两个版本）。这里锁：改法等在随包原条旁边（原条照旧生效、不被藏掉），确认之后盖住它。"""
+def test_program_rules_are_not_listed_and_take_no_new_edits(page, monkeypatch) -> None:
+    """2026-10-12 用户：「如果有默认的部分，全部都变成硬规则，不予显示」。随程序发的那几条不摆在「AI 规矩」页签上、
+    交不出改法；公司库里之前交过的改法（库里的一行）照旧摆、照旧代替程序里那一条（同日拍板「照旧代替默认那条」）。"""
     from activity import knowledge_pages_panel as panel_mod
+    from bll.knowledge.assemble import Context, assemble
+    from bll.knowledge.model import Page
+    from bll.knowledge.sources import load_pages
+    from bll.rules import store
+    from bll.store import db
 
     monkeypatch.setattr(panel_mod.PagesPanel, "_conflict_threads", False)
-    rid = _edit_shipped()
-    _as(monkeypatch)
+    _as(monkeypatch, "kb.review", "rules.edit")
     refresh_skills(page)
     panel = page._rules                                                              # noqa: SLF001
-    same = [(p.source, p.status) for p in panel.rows if p.slug == _SHIPPED_SLUG]
-    assert same == [("shipped", "confirmed"), ("db", "pending")], "待确认的改法不把随包原条藏掉：它一直在生效"
+    assert not any(p.source == "shipped" for p in panel.rows), "程序规则不摆"
+    conn = db.connect()
+    try:
+        ok, said = store.add_file_edit(conn, Page(slug=_SHIPPED_SLUG, title=_SHIPPED_TITLE, body="改", kind="rule",
+                                                  feature="format", layout="forms", source="shipped"))
+        assert not ok and said == f"「{_SHIPPED_TITLE}」是程序规则，改不了也关不掉，没存。", said
+        assert conn.execute("SELECT COUNT(*) FROM rules").fetchone()[0] == 0
+    finally:
+        conn.close()
 
-    _as(monkeypatch, "kb.review")
+    rid = _edit_shipped("张浩雨改过的写法。", confirm=True)
     refresh_skills(page)
-    _select(panel, {rid})
-    panel.confirm_selected()
-    db_rows = [(p.db_id, p.slug, p.status) for p in panel.rows if p.db_id is not None]
-    assert db_rows == [(rid, _SHIPPED_SLUG, "confirmed")], db_rows
-    assert not any(p.source == "shipped" and p.slug == _SHIPPED_SLUG for p in panel.rows), \
-        "确认之后它盖住随包那条"
+    same = [(p.source, p.status, p.body) for p in panel.rows if p.slug == _SHIPPED_SLUG]
+    assert same == [("db", "confirmed", "张浩雨改过的写法。")], "之前交过的改法照旧摆（库里的一行）"
+    conn = db.connect()
+    try:
+        pages, _status = load_pages(conn, owner="")
+    finally:
+        conn.close()
+    got = assemble(Context(feature="format", layout="contract"), pages=pages)
+    bodies = [p.body for p in got.rule_pages if p.slug == _SHIPPED_SLUG]
+    assert bodies == ["张浩雨改过的写法。"], "照旧代替程序里那一条，同一件事不说两遍"
+    assert f"rule:{rid}" in got.rules
+
+
+def test_closing_an_old_edit_of_a_program_rule_brings_the_program_rule_back(page, monkeypatch) -> None:
+    """关掉公司库里那一份改法：那一行摆成「已关掉」（重新打开还能代替回去），程序里那一条照常生效。
+    右键不再有「退回随程序发的 / 连随程序发的一起关」——程序规则关不掉。"""
+    from PySide6.QtWidgets import QMenu
+
+    from activity import knowledge_pages_panel as panel_mod
+    from bll.knowledge.assemble import Context, assemble
+    from bll.knowledge.sources import load_pages
+    from bll.store import db
+
+    monkeypatch.setattr(panel_mod.PagesPanel, "_conflict_threads", False)
+    first = _edit_shipped(confirm=True)
+    _as(monkeypatch, "rules.edit")
+    refresh_skills(page)
+    panel = page._rules                                                              # noqa: SLF001
+    i = next(i for i, p in enumerate(panel.rows) if p.db_id == first)
+    panel.table.selectRow(i)
+    menu = QMenu()
+    try:
+        panel._menu_extra(menu, [panel.row_dict(i)])                                 # noqa: SLF001
+        assert [a.text() for a in menu.actions() if a.text()] == []
+    finally:
+        menu.deleteLater()
+    panel.hide_selected()
+    said = panel.hint.text()
+    assert "已关掉 1 条" in said and f"「{_SHIPPED_TITLE}」改用程序里的通用写法。" in said, said
+    assert [(p.db_id, p.status) for p in panel.rows if p.slug == _SHIPPED_SLUG] == [(first, "hidden")], \
+        "关掉的改法摆成「已关掉」那一行"
+
+    def carried_bodies():
+        conn = db.connect()
+        try:
+            pages, _status = load_pages(conn, owner="")
+        finally:
+            conn.close()
+        got = assemble(Context(feature="format", layout="contract"), pages=pages)
+        return [(p.source, p.body) for p in got.rule_pages if p.slug == _SHIPPED_SLUG]
+
+    assert [src for src, _b in carried_bodies()] == ["shipped"], "程序规则回到原位、照常发给模型"
+    _as(monkeypatch, "kb.review", "rules.edit")
+    refresh_skills(page)
+    panel.table.selectRow(next(i for i, p in enumerate(panel.rows) if p.db_id == first))
+    panel.confirm_selected()                                          # 确认一条关着的 = 重新打开
+    assert carried_bodies() == [("db", "改过的写法。")], "重新打开之后又代替回去"
 
 
 def test_the_reject_button_follows_the_review_cap(page, monkeypatch) -> None:
@@ -598,51 +648,6 @@ def test_the_reject_button_follows_the_review_cap(page, monkeypatch) -> None:
     _as(monkeypatch)
     refresh_skills(page)
     assert not panel.reject_btn.isEnabled()
-
-
-def test_switching_off_a_confirmed_edit_of_a_shipped_rule_offers_two_ways(page, monkeypatch) -> None:
-    from PySide6.QtWidgets import QMenu
-
-    from activity import knowledge_pages_panel as panel_mod
-
-    monkeypatch.setattr(panel_mod.PagesPanel, "_conflict_threads", False)
-    first = _edit_shipped(confirm=True)
-    refresh_skills(page)
-    panel = page._rules                                                              # noqa: SLF001
-    i = next(i for i, p in enumerate(panel.rows) if p.db_id == first)
-    panel.table.selectRow(i)
-    menu = QMenu()
-    try:
-        panel._menu_extra(menu, [panel.row_dict(i)])                                 # noqa: SLF001
-        assert [a.text() for a in menu.actions() if a.text()] == ["退回随程序发的", "连随程序发的一起关"]
-    finally:
-        menu.deleteLater()
-    panel.hide_selected()                                               # 「关掉选中」那颗键：缺省退回随程序发的
-    assert "已退回随程序发的 1 条" in panel.hint.text(), panel.hint.text()
-    assert first not in {p.db_id for p in panel.rows}, "改法退回了：列表上它自己那一行不摆"
-    _as(monkeypatch, "rules.edit")                                    # 有「维护 AI 规则」、没有「审核确认」
-    refresh_skills(page)
-    i = next(i for i, p in enumerate(panel.rows) if p.source == "shipped" and p.slug == _SHIPPED_SLUG)
-    # 改法还在历史里：随包原条那一行摆「历史版本」，有「审核确认」的人能回滚回来（2026-10-09）
-    panel.table.selectRow(i)
-    assert not panel.history_btn.isHidden()
-    panel.show_history()
-    vid, label, can = panel.last_history[0]
-    assert "被替下" in label and can is False, "没有审核权限，回滚不了"
-    _as(monkeypatch, "kb.review", "rules.edit")
-    refresh_skills(page)
-    panel.table.selectRow(next(i for i, p in enumerate(panel.rows) if p.source == "shipped"
-                               and p.slug == _SHIPPED_SLUG))
-    panel.show_history()
-    assert panel.last_history[0][2] is True
-    panel.rollback_to(vid)
-    assert "已回滚到第 1 版" in panel.hint.text(), panel.hint.text()
-    assert _statuses(panel)[_SHIPPED_TITLE] == "confirmed"
-    panel.table.selectRow(next(i for i, p in enumerate(panel.rows) if p.db_id == first))
-    panel.hide_selected(with_shipped=True)
-    assert f"随程序发的「{_SHIPPED_TITLE}」也跟着关掉了（能恢复）" in panel.hint.text(), panel.hint.text()
-    assert not any(p.source == "shipped" and p.slug == _SHIPPED_SLUG for p in panel.rows), \
-        "连带关掉之后随包那条被已关掉的那一行盖住"
 
 
 # ---------------------------------------------------------------- 2026-10-04 收件规则进「AI 规矩」页签（实现计划第 9 步）

@@ -179,8 +179,11 @@ def test_fill_uses_the_program_rows_not_the_models(tmp_path, monkeypatch) -> Non
     # 提示词：items 换成「留空 + 写配置」，讲 items 怎么取的那一块不出现
     assert "留空：逐片明细共 3 行" in seen["prompt"] and '"configs"' in seen["prompt"]
     assert "items 取**最细的那一份**" not in seen["prompt"]
-    # 客户料单没有金额、也没有合同：合计金额核不出，照旧空着并说明
-    assert form.data["total_amount"] is None
+    # 客户料单没有金额列、给了单价、没有合同：2026-10-12 起由程序按面积 × 单价算（用户「给了价格就自动计算」）
+    # ——乘的是料单上那个面积，逐行五入留两位，合计是这几行加出来的
+    assert [it["amount"] for it in items] == [3916.83, 7833.66, 7833.66]
+    assert form.data["total_amount"] == pytest.approx(19584.15)
+    assert "3 行金额按面积 × 单价算的（原件没写，程序算的）" in form.flags
     assert form.data["total_area"] == pytest.approx(10.5860215 + 21.172043 * 2, abs=1e-4)
 
 

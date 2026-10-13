@@ -51,11 +51,21 @@ def ui_db(monkeypatch, tmp_path):
     return db.connect
 
 
-def _shipped():
+def _shipped(connect):
+    """和待确认那一条打架的那一条：照随程序发的「日期写法」抄一条公司库里已确认的本厂规则。2026-10-12 起随程序发的
+    是程序规则、不进体检（本厂规则和它说法不一样是允许的），体检里另一边只会是本厂规则或护栏。"""
     from bll.knowledge.sources import load_shipped
+    from bll.rules import store
+    from tests.rules_fixtures import insert_rule
 
     pages, _bad = load_shipped()
-    return next(p for p in pages if p.slug == SHIPPED_SLUG)
+    src = next(p for p in pages if p.slug == SHIPPED_SLUG)
+    c = connect()
+    try:
+        rid = insert_rule(c, src.body, feature="format", layout="forms", title=src.title, slug="co-date-style")
+        return store.page_of(c, f"rule:{rid}")
+    finally:
+        c.close()
 
 
 def _propose(connect, title="日期写成 2026.09.18", body="日期照原件写成 2026.09.18 这种点隔开的样子。"):
@@ -80,7 +90,7 @@ def test_the_rules_tab_shows_the_audit_and_picks_one(monkeypatch, ui_db, as_user
 
     as_user(_who())
     ref = _propose(ui_db)
-    shipped = _shipped()
+    shipped = _shipped(ui_db)
     asked: list = []
 
     def fake_run(live, pending, **_kw):
@@ -103,7 +113,7 @@ def test_the_rules_tab_shows_the_audit_and_picks_one(monkeypatch, ui_db, as_user
         panel.table.selectRow(i)
         assert not panel.conflict_box.isHidden() and "AI 看出来的，需人工核实" in panel.conflict_text.text()
         assert panel.keep_a_btn.isEnabled(), "有审核确认权限就能二选一"
-        panel.keep_b_btn.click()                                              # 留随程序发的那条
+        panel.keep_b_btn.click()                                              # 留已生效的那条
         assert "驳回" in panel.hint.text(), panel.hint.text()
         assert all(p.id != ref for p in panel.rows)
         assert panel.conflict_box.isHidden()

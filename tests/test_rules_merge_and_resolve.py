@@ -131,17 +131,22 @@ def test_resolve_pair_confirms_a_pending_keep_and_rejects_a_pending_drop(conn, a
     assert store.get_rule(conn, drop.db_id) is None, "新提的那一条驳回之后整条没了"
 
 
-def test_resolve_pair_against_a_shipped_rule_masks_it(conn, as_user):
+def test_resolve_pair_never_touches_a_program_rule(conn, as_user):
+    """随程序发的那几条 2026-10-12 起是程序规则：关不掉、改不了，二选一与合并都不许动它（体检本来也不拿它比）。"""
     from bll.knowledge.sources import load_shipped, merge as merge_pages
 
     shipped, _bad = load_shipped()
     file_page = [p for p in shipped if p.slug == SHIPPED_SLUG][0]
-    as_user(_who("kb.review"))
+    as_user(_who("kb.review", "rules.edit"))
     keep = _live_one(conn, "日期写法（本厂）", "日期写成 2026-09-18。")
-    ok, _said = store.resolve_pair(conn, keep, file_page, updated_by="审")
-    assert ok
+    for a, b in ((keep, file_page), (file_page, keep)):
+        ok, said = store.resolve_pair(conn, a, b, updated_by="审")
+        assert not ok and said == f"「{file_page.title}」是程序规则，改不了也关不掉，没有改。", said
+    ok, said = store.merge_pair(conn, keep, file_page, "合并", "合并稿。", updated_by="审")
+    assert not ok and "是程序规则" in said
     live, _why = store.live_pages(conn, "")
-    assert not [p for p in merge_pages(shipped, live) if p.slug == SHIPPED_SLUG]
+    assert [p.source for p in merge_pages(shipped, live) if p.slug == SHIPPED_SLUG] == ["shipped"]
+    assert store.find_slot(conn, "", SHIPPED_SLUG) is None
 
 
 def test_keeping_my_own_rule_only_closes_the_company_one_for_me(conn, as_user):

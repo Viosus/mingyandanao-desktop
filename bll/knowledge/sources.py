@@ -26,7 +26,7 @@ import sys
 from pathlib import Path
 
 from bll.knowledge import snapshot
-from bll.knowledge.model import Page
+from bll.knowledge.model import Page, is_hard_rule, is_rule
 
 SHIPPED_GLOB = "prompt_knowledge_*.md"
 
@@ -186,14 +186,31 @@ def refresh_snapshot(conn, owner: str = "") -> tuple[bool, str]:
 
 
 def merge(shipped: list[Page], db_pages: list[Page]) -> list[Page]:
-    """库里的页按 (owner, slug) 覆盖文件里的；hidden 的库行把同 slug 的文件页关掉、自己也不出场。"""
-    by_key: dict[tuple[str, str], Page] = {(p.owner, p.slug): p for p in shipped}
+    """库里的页按 (owner, slug) 覆盖文件里的；hidden 的库行把同 slug 的文件页关掉、自己也不出场。
+
+    **程序规则（随程序发的 AI 规则，`model.is_hard_rule`）关不掉**（2026-10-12）：同 slug 的库行关掉的只是那一份改法，
+    程序规则照常在。库里已确认的改法照旧代替它（同日拍板「照旧代替默认那条」），**必守的那几条除外**——
+    推不翻的不许被代替，库里那一份当一条另加的规则一起留着。"""
+    by_key: dict[tuple, Page] = {(p.owner, p.slug): p for p in shipped}
+    hard = {p.slug: p for p in shipped if is_hard_rule(p)}
     for p in db_pages:
         key = (p.owner, p.slug)
+        kept = hard.get(p.slug) if is_rule(p) else None
         if p.status == "hidden":
+            if kept is not None:
+                # 关掉的是改法（公司那一份、或这个人对他自己关掉公司那一份），程序规则回到原位、照常生效。
+                # 原位那个键还在就直接换回去——先删再加会把它挪到最后，规则的先后就变了
+                if p.owner:
+                    by_key.pop(key, None)
+                by_key.pop(("", p.slug, "db"), None)
+                by_key[("", p.slug)] = kept
+                continue
             by_key.pop(key, None)
             # 个人 hidden 也能关掉公司共享 / 随包那页（对他自己而言）
             by_key.pop(("", p.slug), None)
+            continue
+        if kept is not None and int(kept.priority or 0) >= 3:
+            by_key[(p.owner, p.slug, "db")] = p
             continue
         by_key[key] = p
     return list(by_key.values())

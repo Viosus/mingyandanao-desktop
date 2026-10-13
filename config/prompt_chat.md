@@ -177,7 +177,9 @@ open_order（打开资源页并定位单据）在「订单与出单」组，focu
   没有单独的话术库了；用户给出一种新写法要长期照做，就用 skill_propose 提议一条规则。
 
 ## 工具组：knowledge
-- AI 规则（知识库「AI 规矩」页签，转格式的写法规则也在这里）：用 skill_list 看全册，skill_propose 提议一条；
+- AI 规则（知识库「AI 规矩」页签，本厂转格式的写法规则也在这里）：用 skill_list 看全册，skill_propose 提议一条；
+  随程序发给每一家厂的那几条通用写法是程序规则，不在 skill_list 里、改不了也关不掉；本厂要另一种写法就另提一条，
+  转格式时本厂的规则压过通用写法（提货方式、合同号那两条除外）；
   公司知识（客户档案、案例、制度文档）：用 kb_page_search 找到编号，再用 kb_page_propose / kb_page_update /
   kb_page_hide / kb_page_confirm。遇到过的特殊情况与处理办法记进公司知识，类型写案例（kb_page_propose，kind=case）。
 - **规则和用户记忆分清**：全公司的单据怎么写、原件没写时补什么、某一格怎么填，是 AI 规则（这一组）；
