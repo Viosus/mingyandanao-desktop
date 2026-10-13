@@ -1115,7 +1115,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._file_grid, kind="file", label="文件",
             on_delete=lambda rows: self._delete_files([r["id"] for r in rows]),
             on_result=self._hint_later, on_open=self._preview_target,
-            extra=self._files_menu_extra)
+            extra=self._files_menu_extra, copy_mime=self._library_mime_of)
         self._file_grid_menu.ask_ai.connect(self.ask_ai)
         # 按住选中的文件卡片拖出去 = 把库里这几份交给整理 / 核对 / 明言AI（2026-10-07，见 `_library_mime_of`）
         self._file_grid.set_drag_source(
@@ -1136,7 +1136,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             row_getter=lambda i: self._files[i] if 0 <= i < len(self._files) else None,
             on_delete=lambda rows: self._delete_files([r["id"] for r in rows]),
             on_result=self._hint_later, on_open=self._preview_target,
-            extra=self._files_menu_extra)
+            extra=self._files_menu_extra, copy_mime=self._library_mime_of)
         self._files_menu.ask_ai.connect(self.ask_ai)
         self._files_table.set_drag_source(
             lambda rows: self._library_mime_of([f for f in (self._file_at(r) for r in rows) if f]))

@@ -211,6 +211,13 @@ class ExcelActivity(PageDragFeedback, PageActivity):
     def on_files_dropped(self, paths: list[str]) -> None:
         self._import_then_open(paths[0])
 
+    def paste_files(self, rows: list[dict], paths: list[str]) -> str:
+        """Ctrl+V 收文件（2026-10-13，口径在 `ui/widgets/paste_files`）：同拖进这一页——打开它。
+        剪贴板上没有文件时这个快捷键关着，表格自己的「从当前格往下粘贴文字」照旧。"""
+        if rows:
+            return self.on_library_files_dropped(rows)
+        return self._import_then_open(paths[0]) if paths else ""
+
     def on_library_files_dropped(self, rows: list[dict]) -> str:
         """资源页文件列表拖来的「库里的文件」（{id, name}，2026-10-12）：按编号在后台取回再打开。
 

@@ -89,6 +89,10 @@ class PageWindow(QWidget):
         lay.addWidget(self._title_bar)
         lay.addWidget(page, 1)
         page.show()
+        # 这扇窗里的 Ctrl+V 收文件交给装着的这一页（2026-10-13，口径在 ui/widgets/paste_files）
+        from ui.widgets.paste_files import PasteFiles
+
+        self._paste_files = PasteFiles(self, lambda: self._page)
 
     @property
     def key(self) -> str:

@@ -657,6 +657,11 @@ class MainWindow(QMainWindow):
         self._tab_prev_shortcut.activated.connect(self._cycle_tab_backward)
         self._tab_close_shortcut = QShortcut(QKeySequence("Ctrl+W"), self)
         self._tab_close_shortcut.activated.connect(self._close_current_tab)
+        # Ctrl+V 收文件（2026-10-13 用户「现在所有的功能界面里面不能直接黏贴在资源页里复制的文件」）：
+        # 剪贴板上有文件时才接，交给眼前那一页的 paste_files（口径在 ui/widgets/paste_files）
+        from ui.widgets.paste_files import PasteFiles
+
+        self._paste_files = PasteFiles(self, self._paste_target)
         #: 快速跳转关窗时还没回来的查询线程（收养到这里，关窗口时等它们）
         self._adopted_workers: list = []
 
@@ -794,6 +799,20 @@ class MainWindow(QMainWindow):
         """人此刻在用的那一页：分屏时是活动的那一格（焦点在哪格、点了哪格的签），否则同 `current_page_key`。"""
         ctl = getattr(self, "_split_ctl", None)
         return ctl.active_key() if ctl is not None else self.current_page_key()
+
+    def _paste_target(self):
+        """Ctrl+V 收文件交给谁：焦点落在哪一页里就是哪一页（右边 AI 栏里就是明言AI），
+        否则是此刻在用的那一页（`active_page_key`）。"""
+        from PySide6.QtWidgets import QApplication
+
+        from activity._base import PageActivity
+
+        widget = QApplication.focusWidget()
+        while widget is not None:
+            if isinstance(widget, PageActivity) and widget.window() is self:
+                return widget
+            widget = widget.parentWidget()
+        return self._pages.get(self.active_page_key())
 
     def visible_page_keys(self) -> list:
         """此刻摆在工作区里的一两页（从左到右）；明言AI 占满工作区时是空的。"""
@@ -1613,9 +1632,13 @@ class MainWindow(QMainWindow):
         话和附件一起清了。现在与不带附件那条同一份判据（`ChatActivity.refusal_reason`）：接不住
         就一样都不放（附件也不放——话和附件留在首页框里，下次再发不会多出一套附件卡），回原因。
         只有附件没有话时不问：放附件卡碰不到输入框，什么都丢不了。
+
+        **库里的文件**（资源页复制来粘进首页的，{id, name}，2026-10-13）本来就登记着，没有卡片要选：
+        记成这一回的文件（`on_library_files_dropped`），话照常发出去。
         """
         self._bring_forward()
-        paths = [str(p) for p in (paths or []) if p]
+        files = [dict(p) for p in (paths or []) if isinstance(p, dict)]
+        paths = [str(p) for p in (paths or []) if p and not isinstance(p, dict)]
         self.open_ai_panel(focus=False)
         if paths:
             if text and text.strip():
@@ -1623,10 +1646,21 @@ class MainWindow(QMainWindow):
                 if why:
                     self._footer.notice(why)
                     return why
+            if files:
+                self._chat.on_library_files_dropped(files)
             self._chat.offer_files(paths)
             if text:
                 self._chat.prefill_input(text)
             return ""
+        if files:
+            if text and text.strip():
+                why = self._chat.refusal_reason()
+                if why:
+                    self._footer.notice(why)
+                    return why
+            self._chat.on_library_files_dropped(files)
+            if not (text and text.strip()):
+                return ""
         said = self._chat.submit(text)
         if said:
             self._footer.notice(said)
@@ -1640,7 +1674,8 @@ class MainWindow(QMainWindow):
         就在右边打开，人看得见它正在回答、或者输入框里那半句，好去处理）。
         """
         self._bring_forward()
-        paths = [str(p) for p in (paths or []) if p]
+        files = [dict(p) for p in (paths or []) if isinstance(p, dict)]
+        paths = [str(p) for p in (paths or []) if p and not isinstance(p, dict)]
         if text and text.strip():
             why = self._chat.refusal_reason()
             if why:
@@ -1649,6 +1684,8 @@ class MainWindow(QMainWindow):
                 self.show_status(why)
                 return why
         self._go("chat")
+        if files:
+            self._chat.on_library_files_dropped(files)
         if paths:
             self._chat.offer_files(paths)
         if text:

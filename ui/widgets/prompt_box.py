@@ -8,6 +8,8 @@
 - 麦克风**不做**：本仓没有任何语音链路，摆一颗点不动的键就是骗人；
 - 右下角发送：没字时灰、有字时是强调色。**Enter 发送，Shift+Enter 换行**（同对话页的手感）；
 - 文件拖到输入框上 / 粘贴进来也是附件（`ChatInput`，2026-09-26）——对话页的输入框用的是同一个类。
+  资源页复制的「库里的文件」（2026-10-13，`ui/widgets/paste_files`）粘进来也是附件：挂一个只有名字的
+  附件块（`add_library`），发送 / 展开时跟着话交给明言AI（壳层按编号记成这一回的文件，不再登记）。
 
 纯界面：发送 / 展开只发信号，发到哪儿由首页与壳层定。
 
@@ -34,11 +36,14 @@ from PySide6.QtWidgets import (
 
 from bll.widgets.theme import T
 from ui.styles.loader import refresh_style
+from ui.widgets.library_mime import carries_library_files, library_rows
 from ui.widgets.line_icons import IconButton, paint_icon, token_color
 from ui.widgets.press_feedback import press_offset
 from ui.widgets.tips import data_tip, name_tip
 
 PLACEHOLDER = "有什么可以帮到你的吗？"
+#: 库里的文件在附件里的键：`library:<编号>`（不是路径，`paths()` 不交它）
+_LIBRARY_KEY = "library:"
 
 
 class ChatInput(QPlainTextEdit):
@@ -54,9 +59,13 @@ class ChatInput(QPlainTextEdit):
     所以：带本机文件的 mime 一律发 `files_dropped([路径…])`、正文一个字不动；纯文字照旧交给
     父类插进去。粘贴一份从资源管理器复制的文件，效果与拖进来相同——名字里的 dropped 指的是
     「落到框上的文件」。文件之外的东西（网页链接、图片剪贴）不是本机文件，仍按 Qt 缺省处理。
+
+    资源页复制的「库里的文件」（2026-10-13）同样不插字：发 `library_dropped([{id, name}…])`。
+    那份 mime 里还带着一段文字（粘进别的输入框用），在这里认文件、不认字。
     """
 
     files_dropped = Signal(list)
+    library_dropped = Signal(list)
 
     @staticmethod
     def _local_files(src) -> list:
@@ -65,11 +74,15 @@ class ChatInput(QPlainTextEdit):
         return [u.toLocalFile() for u in src.urls() if u.isLocalFile() and u.toLocalFile()]
 
     def canInsertFromMimeData(self, src) -> bool:  # noqa: N802
-        if self._local_files(src):
+        if carries_library_files(src) or self._local_files(src):
             return True
         return super().canInsertFromMimeData(src)
 
     def insertFromMimeData(self, src) -> None:  # noqa: N802
+        rows = library_rows(src)
+        if rows:
+            self.library_dropped.emit(rows)
+            return
         paths = self._local_files(src)
         if paths:
             self.files_dropped.emit(paths)
@@ -109,16 +122,17 @@ class AttachmentChip(QFrame):
 
     removed = Signal(str)
 
-    def __init__(self, path: str, parent: QWidget | None = None) -> None:
+    def __init__(self, path: str, parent: QWidget | None = None, *, label: str = "") -> None:
         super().__init__(parent)
         self.path = path
         self.setObjectName("attachmentChip")
         row = QHBoxLayout(self)
         row.setContentsMargins(T.px(8), T.px(2), T.px(2), T.px(2))
         row.setSpacing(T.px(2))
-        label = QLabel(Path(path).name)
-        data_tip(label, path)               # 全路径：数据
-        row.addWidget(label)
+        # 库里的文件（`add_library`）没有本机路径：显示登记的名字，悬停写名字
+        shown = QLabel(label or Path(path).name)
+        data_tip(shown, shown.text() if path.startswith(_LIBRARY_KEY) else path)   # 全路径 / 名字：数据
+        row.addWidget(shown)
         close = IconButton("close", "移除", size=T.px(28), icon_size=T.px(16))
         close.clicked.connect(lambda: self.removed.emit(self.path))
         row.addWidget(close)
@@ -137,6 +151,8 @@ class PromptBox(QFrame):
         self.setObjectName("promptBox")
         self.setProperty("focused", "false")
         self._paths: list[str] = []
+        #: 粘进来的「库里的文件」（2026-10-13）：[{id, name}]，与 `_paths` 分开记
+        self._library: list[dict] = []
         self._max_lines = max(2, int(max_lines))
         #: 测试时置 False：附件的文件对话框只建不弹
         self._exec_dialogs = True
@@ -154,6 +170,7 @@ class PromptBox(QFrame):
         self._input.setFrameShape(QFrame.Shape.NoFrame)
         self._input.textChanged.connect(self._sync)
         self._input.files_dropped.connect(self.add_paths)
+        self._input.library_dropped.connect(self.add_library)
         self._input.installEventFilter(self)
         top.addWidget(self._input, stretch=1)
         self._expand_btn = IconButton("expand", "展开")
@@ -194,12 +211,15 @@ class PromptBox(QFrame):
         self._input.clear()
         for path in list(self._paths):
             self.remove_path(path)
+        for row in list(self._library):
+            self.remove_path(f"{_LIBRARY_KEY}{row['id']}")
 
     def focus_input(self) -> None:
         self._input.setFocus()
 
     def _sync(self) -> None:
-        self._send_btn.setEnabled(bool(self._input.toPlainText().strip() or self._paths))
+        self._send_btn.setEnabled(bool(self._input.toPlainText().strip() or self._paths
+                                       or self._library))
         self._send_btn.update()
         lines = max(2, min(self._max_lines, int(self._input.document().blockCount())))
         line_h = self._input.fontMetrics().lineSpacing()
@@ -234,9 +254,34 @@ class PromptBox(QFrame):
                 self._chips.insertWidget(self._chips.count() - 1, chip)
         self._sync()
 
+    def add_library(self, rows) -> int:
+        """挂上几份库里的文件（{id, name}；没编号的不收、已挂着的不重复）。返回这一回新挂上的份数。"""
+        added = 0
+        for r in rows or ():
+            try:
+                fid = int(r.get("id"))
+            except (AttributeError, TypeError, ValueError):
+                continue
+            if any(x["id"] == fid for x in self._library):
+                continue
+            name = str(r.get("name") or "") or f"文件 #{fid}"
+            self._library.append({"id": fid, "name": name})
+            chip = AttachmentChip(f"{_LIBRARY_KEY}{fid}", label=name)
+            chip.removed.connect(self.remove_path)
+            self._chips.insertWidget(self._chips.count() - 1, chip)
+            added += 1
+        self._sync()
+        return added
+
+    def attachments(self) -> list:
+        """发出去的附件：本机路径（字符串）在前，库里的文件（{id, name}）在后。"""
+        return list(self._paths) + [dict(r) for r in self._library]
+
     def remove_path(self, path: str) -> None:
         if path in self._paths:
             self._paths.remove(path)
+        if path.startswith(_LIBRARY_KEY):
+            self._library = [r for r in self._library if f"{_LIBRARY_KEY}{r['id']}" != path]
         for i in range(self._chips.count()):
             w = self._chips.itemAt(i).widget()
             if isinstance(w, AttachmentChip) and w.path == path:
@@ -256,9 +301,9 @@ class PromptBox(QFrame):
 
     def _on_send(self) -> None:
         text = self._input.toPlainText().strip()
-        if not text and not self._paths:
+        if not text and not self._paths and not self._library:
             return
-        self.submitted.emit(text, list(self._paths))
+        self.submitted.emit(text, self.attachments())
 
     def _on_expand(self) -> None:
-        self.expand_requested.emit(self._input.toPlainText().strip(), list(self._paths))
+        self.expand_requested.emit(self._input.toPlainText().strip(), self.attachments())

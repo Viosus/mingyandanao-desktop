@@ -349,6 +349,8 @@ class CheckDropBox(QFrame):
         edit.textChanged.connect(self.notes_changed)
         # 粘贴到这个小框上的文件照常进框（ChatInput 只交文件、不插路径文字）
         edit.files_dropped.connect(self.add_paths)
+        # 资源页复制的库里的文件粘到这个小框上（2026-10-13）：同拖到框上，交给页面按编号取回
+        edit.library_dropped.connect(self._on_notes_library)
         # **拖到这个小框上的文件交给框自己收**（2026-10-05 复核改，见 `eventFilter`）：
         # 交给文字控件收的话它只会回 Copy——从别的框拖过来的那份在那边不会被拿掉，
         # 同一份文件同时摆在两个框里；拖着经过小框时框的高亮也灭了，而在那儿松手其实是被收下的
@@ -626,6 +628,10 @@ class CheckDropBox(QFrame):
         if event.button() == Qt.MouseButton.LeftButton:
             self.clicked.emit()
         super().mouseReleaseEvent(event)
+
+    def _on_notes_library(self, rows: list) -> None:
+        if callable(self.library_handler) and rows:
+            self.library_handler(rows)
 
     def _takes_library(self, mime) -> bool:
         """这一回拖的是资源页的「库里的文件」、而且有人接。"""

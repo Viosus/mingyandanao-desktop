@@ -298,6 +298,10 @@ class EyeDock(QFrame):
         self._check_signal = None
         #: 整理小窗盯着的「转出来的文件」那张表：(它的 model, 那一栏)；没盯就是 None（2026-10-05）
         self._products_watch = None
+        # 小窗里的 Ctrl+V 收文件交给借着的那一页（整理 / 核对 / 明言AI；2026-10-13，ui/widgets/paste_files）
+        from ui.widgets.paste_files import PasteFiles
+
+        self._paste_files = PasteFiles(self, lambda: self._page_getter(self._key) if self._key else None)
         #: 配置里说这个浮层多大（开的时候读一次；屏幕变了不再翻配置文件）
         self._want_size = None
         #: 整块摆进来的面板（「新建订单文件夹」，不是借的；没有就是 None）

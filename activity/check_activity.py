@@ -1121,6 +1121,12 @@ class CheckActivity(PageActivity):
                               ("整个文件夹都放进来…", self._pick_whole_folder)):
             a = menu.addAction(text)
             a.triggered.connect(lambda _=False, h=handler, b=box: h(b))
+        # 剪贴板上有文件（资源页复制的、资源管理器复制的）才点得动（2026-10-13，同 Ctrl+V）
+        from ui.widgets.paste_files import has_clipboard_files
+
+        a = menu.addAction("粘贴")
+        a.setEnabled(has_clipboard_files())
+        a.triggered.connect(lambda _=False, b=box: self.paste_into(b))
         menu.addSeparator()
         a = menu.addAction("清空这个框")
         a.setEnabled(bool(box.paths()))
@@ -1229,6 +1235,41 @@ class CheckActivity(PageActivity):
             self._hint.setText("没有选择文件。")
             return "没有选择文件。"
         return self._take_order_files(box, picked)
+
+    def paste_files(self, rows: list[dict], paths: list[str]) -> str:
+        """Ctrl+V 收文件（2026-10-13，口径在 `ui/widgets/paste_files`）：放进哪个框——指针停在哪个框上
+        就是哪个；指针不在框上时放进第一个空着的框；都有文件了放进最后一个框。返回中文一句话。"""
+        box = self._paste_target_box()
+        if box is None:
+            return ""
+        return self._paste_into(box, rows, paths)
+
+    def paste_into(self, box: CheckDropBox) -> str:
+        """框菜单里的「粘贴」：剪贴板上的文件放进这个框。"""
+        from ui.widgets.paste_files import clipboard_files
+
+        rows, paths = clipboard_files()
+        return self._paste_into(box, rows, paths)
+
+    def _paste_into(self, box: CheckDropBox, rows: list[dict], paths: list[str]) -> str:
+        if rows:
+            return self.take_library_files(box, rows)
+        if paths:
+            _added, said = box.add_paths(paths)       # 同拖进这个框（框发 changed，这一页照常排核对）
+            return said
+        return ""
+
+    def _paste_target_box(self) -> CheckDropBox | None:
+        live = [b for b in self._boxes if b is not None]
+        if not live:
+            return None
+        for b in live:
+            if b.isVisible() and b.underMouse():
+                return b
+        for b in live:
+            if not b.paths():
+                return b
+        return live[-1]
 
     def take_library_files(self, box: CheckDropBox, rows) -> str:
         """库里的这几份文件（资源页拖过来的、或右键「放进核对框 N」交过来的，2026-10-07）放进这个框。

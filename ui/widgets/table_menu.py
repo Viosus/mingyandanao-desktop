@@ -17,6 +17,9 @@
    它们是一套批量操作。
 4. **「问 AI」只填输入框不发送**（人在环，与阶段底栏的「问 AI」同一口径）。
 5. 菜单项一律纯中文、无图形记号（铁律 5，有测试扫）。
+6. **文件列表复制的是文件（2026-10-13）**：给了 `copy_mime`（资源页文件卡片与「详细信息」）时多一项
+   「复制文件」，Ctrl+C 也连文件一起复制——剪贴板里是「库里的文件」格式 + 原来那段文字，粘进整理 / 核对 /
+   明言AI 是那几份文件、粘进输入框还是那段字（收的一边见 `ui/widgets/paste_files`）。
 
 **卡片也用这一份菜单（2026-09-24 明言大脑电脑版改版）**：资源页与首页的文件夹、文件改成
 得到那样的卡片（`ui/widgets/card_grid.py`），「详细信息」那张表照旧在。卡片的右键、卡片上的「···」、
@@ -223,7 +226,8 @@ class RowMenu(QObject):
                  on_result: Callable[[str], None] | None = None,
                  extra: Callable[[QMenu, list[dict]], None] | None = None,
                  on_open: Callable[[object], str] | None = None,
-                 open_label: str | None = None) -> None:
+                 open_label: str | None = None,
+                 copy_mime: Callable[[list[dict]], object] | None = None) -> None:
         super().__init__(table)
         self._table = table
         self._view = _CardAdapter(table) if isinstance(table, CardGridView) else _TableAdapter(table)
@@ -237,6 +241,9 @@ class RowMenu(QObject):
         self._extra = extra
         self._on_open = on_open
         self._open_label = open_label or _OPEN_LABELS.get(kind, "打开")
+        #: 复制时连「库里的文件」一起放进剪贴板（资源页文件列表给，2026-10-13，`ui/widgets/paste_files`）：
+        #: `copy_mime(行列表)` 回一份 QMimeData（只带那个格式），这里再把原来那段文字放进去
+        self._copy_mime = copy_mime
 
         table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         table.customContextMenuRequested.connect(self._show)
@@ -271,13 +278,36 @@ class RowMenu(QObject):
         shown = text if len(text) <= 40 else text[:40] + "…"
         self._say(f"已复制{what}：{shown}")
 
+    def copy_files(self, rows: list[dict], text: str = "") -> bool:
+        """把这几份文件放进剪贴板（「库里的文件」格式 + 一段文字），能粘进整理 / 核对 / 明言AI。
+        没给 `copy_mime`、或这几行一份带编号的都没有时什么都不做，回 False。"""
+        from PySide6.QtWidgets import QApplication
+
+        if self._copy_mime is None or not rows:
+            return False
+        mime = self._copy_mime(rows)
+        if mime is None:
+            return False
+        from ui.widgets.library_mime import library_rows
+
+        picked = library_rows(mime)
+        names = [r["name"] or f"文件 #{r['id']}" for r in picked]
+        mime.setText(text or "\n".join(names))
+        QApplication.clipboard().setMimeData(mime)
+        shown = "、".join(names[:3]) + ("……" if len(names) > 3 else "")
+        self._say(f"已复制 {len(names)} 份文件：{shown}" if len(names) > 1 else f"已复制文件：{shown}")
+        return True
+
     def copy_selection(self) -> None:
         """Ctrl+C：表格一行选中时复制当前格、多行选中时复制整行（每行一行、格间制表符）；
-        卡片复制选中那几张的全部信息。"""
+        卡片复制选中那几张的全部信息。给了 `copy_mime`（资源页文件列表）时连文件一起复制：
+        粘进输入框还是那段文字，粘进整理 / 核对 / 明言AI 是那几份文件。"""
         got = self._view.copy_current()
         if got is None:
             return
         text, what = got
+        if text and self.copy_files(self.selected_rows(), text):
+            return
         self.copy_text(text, what)
 
     # ---------------------------------------------------------------- 选中行
@@ -337,6 +367,11 @@ class RowMenu(QObject):
         if self._on_open is not None:
             self._add_open_action(menu, index, sel_rows)
         # 复制两项放最前：单号 / 单据号 / 客户名 / 日期……随手复制到微信、ERP 里去
+        if self._copy_mime is not None:
+            # 文件列表多一项「复制文件」：粘进整理 / 核对 / 明言AI 的是这几份文件（2026-10-13）
+            act_files = menu.addAction(f"复制文件（{len(rows)} 份）" if len(rows) > 1 else "复制文件",
+                                       lambda: self.copy_files(rows))
+            act_files.setEnabled(bool(rows))
         cell = view.text_at(index, pos) if index.isValid() else ""
         shown = cell if len(cell) <= 24 else cell[:24] + "…"
         act_copy = menu.addAction(f"复制「{shown}」" if cell else "复制这一格",

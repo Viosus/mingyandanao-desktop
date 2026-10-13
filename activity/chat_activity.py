@@ -625,6 +625,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._input.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self._input.textChanged.connect(self._autosize_input)
         self._input.files_dropped.connect(self._on_input_files)
+        # 资源页复制的库里的文件粘进输入框（2026-10-13）：同拖到这一页上
+        self._input.library_dropped.connect(self._on_input_library)
         cv.addWidget(self._input)
 
         action_row = QHBoxLayout()
@@ -1481,6 +1483,20 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             self._drop_empty_hint()
             self._add(NoticeLine("已放进对话：" + "、".join(names)))
             self._scroll_to_bottom()
+
+    def paste_files(self, rows: list[dict], paths: list[str]) -> str:
+        """Ctrl+V 收文件（2026-10-13，口径在 `ui/widgets/paste_files`）：库里的文件记成这一回的文件，
+        本机文件出卡片——同拖进这一页。"""
+        if rows:
+            self.on_library_files_dropped(rows)
+        if paths:
+            self.offer_files(paths)
+        return ""
+
+    def _on_input_library(self, rows: list[dict]) -> None:
+        """库里的文件落在输入框上（Ctrl+V 粘贴资源页复制的文件，或拖到框上）：同拖到页面上。"""
+        self.on_library_files_dropped(rows)
+        self.page_drop_done()
 
     def _on_input_files(self, paths: list[str]) -> None:
         """文件落在输入框上（拖到框上，或 Ctrl+V 粘贴一份复制来的文件）：与拖到页面上同一条路。

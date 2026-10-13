@@ -909,6 +909,17 @@ class FormatActivity(PageDragFeedback, PageActivity):
         """资源页的文件拖到这一页上（没落在框上）：同落在框上。"""
         self.take_library_files(rows)
 
+    def paste_files(self, rows: list[dict], paths: list[str]) -> str:
+        """Ctrl+V 收文件（2026-10-13，口径在 `ui/widgets/paste_files`）：同拖进「要转的文件」框——
+        资源页复制的库里的文件按编号取回，从资源管理器复制的本机文件直接放进去。指针停在「其他」那张
+        空白表的框上时，本机文件放进那个框（同拖到那个框上）。返回中文一句话。"""
+        if paths and not rows and self._tpl_box.isVisible() and self._tpl_box.underMouse():
+            _added, said = self._tpl_box.add_paths(paths)
+            return said
+        if rows:
+            return self.take_library_files(rows)
+        return self.open_paths(paths) if paths else ""
+
     # 拖放事件一族（含高亮）在 PageDragFeedback 里
     def on_files_dropped(self, paths: list[str]) -> None:
         """拖到页面空白处 = 拖进那个框，**几份就收几份**。
@@ -1297,9 +1308,14 @@ class FormatActivity(PageDragFeedback, PageActivity):
         Win7 那次就是栽在菜单从没被真正 exec 过（CLAUDE.md Win7 那条）。"""
         from PySide6.QtWidgets import QMenu
 
+        from ui.widgets.paste_files import has_clipboard_files
+
         menu = QMenu(self.dialog_parent())
         act_order = menu.addAction("从这一单的文件里选（含云端）")
         act_local = menu.addAction("从电脑上选")
+        # 剪贴板上有文件（资源页复制的、资源管理器复制的）才点得动（2026-10-13，同 Ctrl+V）
+        act_paste = menu.addAction("粘贴")
+        act_paste.setEnabled(has_clipboard_files())
         menu.addSeparator()
         act_clear = menu.addAction("清空这个框")
         act_clear.setEnabled(bool(self._src_box.paths()))
@@ -1312,16 +1328,24 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # 它们是菜单的子对象。PySide2 上 Qt 可能已在 exec 里把它删了，所以包着 RuntimeError。
         try:
             picked = menu.exec(self._src_box.mapToGlobal(self._src_box.rect().center()))
-            self._on_source_menu_picked(picked, act_order, act_local, act_clear)
+            self._on_source_menu_picked(picked, act_order, act_local, act_clear, act_paste)
         finally:
             try:
                 menu.deleteLater()
             except RuntimeError:
                 pass
 
-    def _on_source_menu_picked(self, picked, act_order, act_local, act_clear) -> None:
+    def _on_source_menu_picked(self, picked, act_order, act_local, act_clear, act_paste=None) -> None:
         if picked is act_order:
             self._choose_order_file("any")
+        elif act_paste is not None and picked is act_paste:
+            from ui.widgets.paste_files import clipboard_files
+
+            rows, paths = clipboard_files()
+            if rows:
+                self.take_library_files(rows)
+            elif paths:
+                self.open_paths(paths)
         elif picked is act_local:
             paths, _ = QFileDialog.getOpenFileNames(self.dialog_parent(), "选要转的文件", "",
                                                     "所有文件 (*)")

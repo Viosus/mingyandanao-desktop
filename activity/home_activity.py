@@ -962,6 +962,18 @@ class HomeActivity(PageDragFeedback, PageActivity):
         self._prompt.add_paths(paths)
         self._say(f"已附上 {len(paths)} 份文件。")
 
+    def paste_files(self, rows: list[dict], paths: list[str]) -> str:
+        """Ctrl+V 收文件（2026-10-13，口径在 `ui/widgets/paste_files`）：挂进会话框当附件。
+        资源页复制的库里的文件只挂名字，发出去时按编号交给明言AI（不再登记一遍）。"""
+        added = self._prompt.add_library(rows) if rows else 0
+        if paths:
+            self._prompt.add_paths(paths)
+            added += len(paths)
+        said = f"已附上 {added} 份文件。" if added else ""
+        if said:
+            self._say(said)
+        return said
+
     def apply_params(self, params: dict) -> str:
         opened = f"已打开首页{self._list_sentence()}。"
         text = str((params or {}).get("prefill") or "").strip()
