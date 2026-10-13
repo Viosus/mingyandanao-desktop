@@ -148,6 +148,38 @@ def test_images_and_rotation_hold_the_lock(audit, pdfs, tmp_path):
     _check(audit)
 
 
+def test_pdf_to_same_excel_holds_the_lock(audit, pdfs, tmp_path):
+    """PDF 照原样转 Excel（2026-10-13）：逐字取字、走页面对象、取图片位图、整页贴图都在锁里，
+    读完的东西关在锁里（文字页、页、位图、文档）。文字版、图纸（线多到整页贴图）、扫描件各转一遍。"""
+    from bll.formats import pdf_excel
+
+    for key in ("text", "vector", "scan"):
+        path, said = pdf_excel.export_pdf_same_xlsx(pdfs[key])
+        assert path and Path(path).is_file(), (key, said)
+    # 小图（红章那种）：取图片对象的位图那一段也在锁里
+    import io
+
+    from PIL import Image
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
+
+    buf = io.BytesIO()
+    Image.new("RGBA", (120, 120), (220, 30, 30, 200)).save(buf, format="PNG")
+    buf.seek(0)
+    stamp = tmp_path / "红章.pdf"
+    c = canvas.Canvas(str(stamp))
+    c.drawString(72, 700, "Seal")
+    c.drawImage(ImageReader(buf), 100, 500, width=90, height=90, mask="auto")
+    c.showPage()
+    c.save()
+    path, said = pdf_excel.export_pdf_same_xlsx(stamp)
+    assert path, said
+    from openpyxl import load_workbook
+
+    assert len(load_workbook(path).active._images) == 1               # noqa: SLF001
+    _check(audit)
+
+
 def test_vector_conversion_and_scale_hold_the_lock(audit, pdfs, tmp_path):
     from bll.dwg import pdf_scale, pdf_vector
     from bll.formats.exporters import export_pdf_dxf

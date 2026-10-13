@@ -34,6 +34,7 @@ _IDENT = re.compile(r"[A-Za-z_][\w-]*\Z")
 DATA_MAPS = {
     ("inbox", "text_patterns"): "规则名 → 正则，bll/inbox/evidence.py 整张循环",
     ("plant", "equipment"): "设备 → 参数清单，bll/inbox/capability.missing_params 整张循环",
+    ("formats", "pdf_excel", "font_map"): "PDF 字体名 → Excel 字体名，bll/formats/pdf_excel.load_params 整张并进去",
 }
 
 #: 放行名单：模板里有、程序代码里没人读，但有理由留着的格子。每一条都写明为什么。

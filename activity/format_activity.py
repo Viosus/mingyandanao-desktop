@@ -213,6 +213,10 @@ _NOTES_UNUSED = "临时信息这一次没用上。"
 #: 照 Claude 给 S1 配套楼平立面图出的那份统计）。程序读数、qwen 看语义，见 `bll/formats/glass_takeoff.py`
 _TAKEOFF = "glass_takeoff"
 
+#: PDF 转 Excel 的「照原样排版」（2026-10-13 用户：「把pdf转成一模一样的excel，格式字体等等都一样」）。
+#: 不经过模型：字、线、字体、红章照 PDF 上的位置搬进格子，见 `bll/formats/pdf_excel.py`
+_PDF_SAME = "pdf_same"
+
 #: 「转换规则」小窗里，不带规则的那几条转换各摆的那一句事实（2026-10-05，`_rules_scope`）
 _NO_MODEL_SAID = "这一条转换不经过模型，不带规则。"
 _SHEET_SAID = "Excel 与 CSV 逐格照搬，不经过模型，不带规则。"
@@ -414,6 +418,13 @@ def _dxf_numbering(_src, *, conn=None, progress=None, should_stop=None, scan_tab
     from bll.formats.exporters import export_scan_dxf
 
     return export_scan_dxf(scan_table, conn=conn)
+
+
+def _pdf_same(src, **kwargs):
+    """PDF → 照原样排版的 Excel（`bll/formats/pdf_excel`）。pdfium 的锁由它逐页自己拿，进度与停止在两页之间。"""
+    from bll.formats.pdf_excel import export_pdf_same_xlsx
+
+    return export_pdf_same_xlsx(src, **kwargs)
 
 
 def _images_pdf(src, **kwargs):
@@ -1556,6 +1567,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return none(_TAKEOFF_SAID)
         if target == "xlsx" and kind == "drawing" and not option and (one or all_cad):
             return none(_NO_MODEL_SAID)
+        if target == "xlsx" and option == _PDF_SAME:
+            return none(_NO_MODEL_SAID)       # 照原样排版不经过模型（2026-10-13）
         if option in DOC_LAYOUTS:
             return uses(option)
         if option == _CUSTOM_LAYOUT:
@@ -1660,6 +1673,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
                        (_TAKEOFF, "玻璃尺寸统计（立面图）", True)]
             else:
                 out = [("", "不指定", True)]
+                if target == "xlsx" and got is not None and got.is_pdf:
+                    out.append((_PDF_SAME, "照原样排版", True))
             for lay in self._layouts():
                 if not lay.ok:
                     # 摆出来但点不中——悄悄少一项，人只会以为系统没有这个功能（铁律 3）
@@ -2073,6 +2088,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
             # 一份图纸，或框里**全是**图纸（加工图 + 编号图一起出一份清单，图号对照才对得上）。
             # 选了合同 / 订单这些版式的不走这条（2026-09-22），往下交给 qwen 填真模板。
             self._export_sheet_index()
+            return
+        if target == "xlsx" and option == _PDF_SAME:
+            # 照原样排版（2026-10-13）：不经过模型，一次一份（闸门在 _convert_blocked）
+            self._export_pdf_same()
             return
         from bll.formats.any_export import DOC_LAYOUTS
 
@@ -2674,6 +2693,12 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 return ""
             return f"「{name}」是{zh}，出不了图片。"
         if target in _TABLE_TARGETS:
+            if target == "xlsx" and self._current_option() == _PDF_SAME:
+                if got is None or not got.is_pdf:
+                    return f"「{name}」是{zh}，照原样排版只转 PDF。"
+                if n > 1:
+                    return f"框里放着 {n} 份文件，这一条一次只转一份。"
+                return ""
             if kind == "drawing":
                 if target in ("xlsx", "pdf"):
                     return ""       # Excel = 玻璃清单 + 每张小图 + 图号对照；PDF = 画出来
@@ -3185,6 +3210,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
     def _export_pdf_images(self) -> None:
         """PDF → 图片（逐页渲，不经过模型）。"""
         self._run_export(_images_pdf, "图片（PDF 逐页）")
+
+    def _export_pdf_same(self) -> None:
+        """PDF → 照原样排版的 Excel（不经过模型，跑在线程里，能停）。"""
+        self._run_export(_pdf_same, "Excel（照原样排版）")
 
     def _export_content(self, target: str, option: str) -> None:
         """任何文件 → xlsx / pdf / docx（qwen 主线，跑在线程里）。
