@@ -675,6 +675,9 @@ def main() -> int:
                     setattr(page, attr, True)
             cases.append((label, lambda p=page: p._confirm_delete(      # noqa: SLF001
                 "删除选中的 1 条？删除后不可恢复。")))
+            # 拖进「公司知识」之前那一问（2026-10-13）：关掉窗返回 False，什么都不导
+            cases.append(("知识库 拖进公司知识（确认导入）",
+                          lambda p=page: p._confirm_import(["报价说明.pdf", "钢化工艺.docx"])))  # noqa: SLF001
 
     # 2026-09-24 得到式外壳新加的两扇窗：侧栏「搜索」/ Ctrl+K 的快速跳转、首页「导出合同」挑一单
     cases.append(("壳层 快速跳转（Ctrl+K）", lambda: window.open_switcher()))

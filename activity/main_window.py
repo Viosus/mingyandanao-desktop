@@ -2331,6 +2331,10 @@ class MainWindow(QMainWindow):
             notes.append("整理页还在转换；退出会先请它停下，等它停了再关，窗口先收起来。")
         if _thread_running(getattr(getattr(self, "_chat", None), "_worker", None)):
             notes.append("明言AI 还在回答；退出会等这一次回答停下来再关，窗口先收起来。")
+        # 知识库「公司知识」在后台整理拖进来的文件（2026-10-13）：退出会请它停下，正在整理的那一份一页都不存
+        importing = getattr(pages.get("dict"), "importing_files", None)
+        if callable(importing) and importing():
+            notes.append("知识库还在整理拖进来的文件；退出会先请它停下（正在整理的那一份不存），窗口先收起来。")
         settings = pages.get("settings")
         oda = getattr(settings, "oda_installing", None)
         if callable(oda) and oda():

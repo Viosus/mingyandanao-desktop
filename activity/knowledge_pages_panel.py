@@ -322,6 +322,44 @@ class _JudgeWorker(QThread):
         self.done.emit(self._page, got)
 
 
+class _DropImportWorker(QThread):
+    """拖进「公司知识」的文件逐份读全文、让 AI 写要点、存两页（`bll/knowledge/doc_digest`，会打网，2026-10-13）。
+    线程里不碰控件；库连接在线程里开、用完就关（同 `upload_tasks.UploadTask`）。"""
+
+    progress = Signal(int, int, str)    # (第几份, 共几份, 文件名)
+    done = Signal(object)               # list[doc_digest.Outcome]
+
+    def __init__(self, items, *, who: str, viewer: str, parent=None) -> None:
+        super().__init__(parent)
+        self._items, self._who, self._viewer = list(items), who, viewer
+
+    def run(self) -> None:  # noqa: D102
+        from bll.knowledge import doc_digest
+        from bll.store import db
+
+        try:
+            conn = db.connect()
+        except Exception as exc:  # noqa: BLE001 - DbUnavailable 带中文原因（照说）；别的只说打不开
+            why = str(exc) if isinstance(exc, OSError) and str(exc) else "打不开数据库"
+            self.done.emit([doc_digest.Outcome(name="", said=f"没有导入：{why}")])
+            return
+        try:
+            outs = doc_digest.import_all(conn, self._items, updated_by=self._who, viewer=self._viewer,
+                                         progress=lambda i, n, name: self.progress.emit(i, n, name),
+                                         should_stop=self.isInterruptionRequested)
+        except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
+            import sys
+
+            print(f"[kb-digest] 导入出错: {exc!r}", file=sys.stderr, flush=True)
+            outs = [doc_digest.Outcome(name="", said="导入时出错了。")]
+        finally:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001 - 关不上也不该把结果吞掉
+                pass
+        self.done.emit(outs)
+
+
 class PagesPanel(QWidget):
     """一个页签：列表 + 筛选 + 动作 + 编辑区。`rules` 决定列的是 AI 规则还是公司知识。"""
 
@@ -1799,6 +1837,64 @@ class PagesPanel(QWidget):
 
     def workers_running(self) -> bool:
         return any(w.isRunning() for w in self._conflict_workers)
+
+    # ---------------------------------------------------------------- 拖进来的文件（2026-10-13，只对公司知识）
+
+    #: 测试里置 False：拖进来的文件不起线程，当场导（conftest 把模型钉成 mock，`doc_digest` 不会打网）
+    _import_threads = True
+
+    def importing(self) -> bool:
+        """拖进来的文件还在整理（壳层退出时说一句用）。"""
+        return any(isinstance(w, _DropImportWorker) and w.isRunning() for w in self._conflict_workers)
+
+    def import_dropped(self, items) -> str:
+        """拖进 / 粘进「公司知识」的文件（`DictActivity` 已经问过「确认导入」）：后台逐份读全文、让 AI 写一页要点、
+        全文另存一页参考资料（`bll/knowledge/doc_digest`）。返回中文一句话。"""
+        items = list(items or ())
+        if self.rules or self.scope is not None or self._closing or not items:
+            return ""
+        if self.importing():
+            said = "上一批文件还在整理。"
+            self.hint.setText(said)
+            return said
+        if not self._import_threads:
+            from bll.knowledge import doc_digest
+
+            conn = self._host._open_db(self.hint)                 # noqa: SLF001
+            if conn is None:
+                return self.hint.text()
+            try:
+                outs = doc_digest.import_all(conn, items, updated_by=who_label(), viewer=owner_name())
+            finally:
+                conn.close()
+            return self._import_done(outs)
+        worker = _DropImportWorker(items, who=who_label(), viewer=owner_name(), parent=self)
+        worker.progress.connect(self._import_progress)
+        worker.done.connect(self._import_done)
+        worker.finished.connect(lambda w=worker: self._forget_worker(w))
+        self._conflict_workers.append(worker)
+        worker.start()
+        said = f"正在整理 {len(items)} 份文件……"
+        self.hint.setText(said)
+        return said
+
+    def _import_progress(self, index: int, total: int, name: str) -> None:
+        if self._closing:
+            return
+        shown = f"「{name}」" if name else "文件"
+        self.hint.setText(f"正在整理{shown}（第 {index} / {total} 份）……" if total > 1 else f"正在整理{shown}……")
+
+    def _import_done(self, outs) -> str:
+        said = " ".join(str(getattr(o, "said", "") or "") for o in outs or ()).strip() or "没有导入。"
+        if self._closing:
+            return said
+        self.refresh()
+        # 选中第一份新存的那一页（有要点就是要点）：AI 写了什么，编辑区里当场看得到
+        first = next((o.page_ids[0] for o in outs or () if getattr(o, "saved", 0) and o.page_ids), None)
+        if first is not None:
+            self.select_page(first)
+        self.hint.setText(said)
+        return said
 
     # ---------------------------------------------------------------- 编辑区
 

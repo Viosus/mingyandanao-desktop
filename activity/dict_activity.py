@@ -25,19 +25,33 @@ AI 在对话 / 转格式 / 核对 / 识图里按键取用。前三个页签的 k
 
 2026-10-04 收件规则：资源页「AI收件箱」页签的「收件规则」键与行上的「看规则」跳过来时带 `feature="inbox"`
 （只列收件规则，那句话说「收件核对用的」）与 `select=规则编号`（刷完选中那一条，状态筛选先放回「全部状态」）。
+
+2026-10-13 拖进「公司知识」（用户：「加一个功能：让用户可以直接把文件拖进知识库里的公司知识，拖进之后默认全阶段
+和版式和应带级别。只要弹窗出一个确认导入就行。ai就可以开始整理进入的文档了。」）：「公司知识」页签收拖放与 Ctrl+V
+（本机文件、资源页的库里的文件），问一句「确认导入」，点了交给那个页签在后台整理（`PagesPanel.import_dropped` →
+`bll/knowledge/doc_digest`：全文存一页参考资料、AI 写一页要点）。别的页签不收、不亮。
+- 确认窗排到下一轮才弹（`QTimer.singleShot(0, …)`）：在落下那一下当场弹模态，拖文件的那个程序（资源管理器）
+  要等这扇窗关了才缓过来；
+- 那一页里几个输入框收文件时交给页面（`_FilesToPage`）：不然 QLineEdit / QPlainTextEdit 把文件路径当一段字插进去，
+  人以为导入了；拖一段字照旧交给输入框。
 """
 
 from __future__ import annotations
 
+from pathlib import Path
+
+from PySide6.QtCore import QEvent, QObject, QTimer
 from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -46,11 +60,38 @@ from activity._base import PageActivity
 from activity.knowledge_header import KnowledgeHeader
 from activity.knowledge_pages_panel import _NO_PAGES, _NO_RULES, PagesPanel  # noqa: F401 - 测试按老名字取
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
+from ui.widgets.drag_feedback import PageDragFeedback
 from ui.widgets.line_icons import IconButton
+from ui.widgets.paste_files import files_in
 from ui.widgets.table_menu import install_row_menu
 from ui.widgets.tips import bare_placeholder
 
-class DictActivity(PageActivity):
+
+class _FilesToPage(QObject):
+    """「公司知识」页签里的输入框收到带文件的拖放时交给页面（见文件头）；拖一段字照旧交给输入框。"""
+
+    def __init__(self, page) -> None:
+        super().__init__(page)
+        self._page = page
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        kind = event.type()
+        if kind in (QEvent.Type.DragEnter, QEvent.Type.DragMove, QEvent.Type.Drop):
+            rows, paths = files_in(event.mimeData())
+            if rows or paths:
+                if kind == QEvent.Type.Drop:
+                    self._page.dropEvent(event)
+                elif kind == QEvent.Type.DragEnter:
+                    self._page.dragEnterEvent(event)
+                else:
+                    self._page.dragMoveEvent(event)
+                return True
+        elif kind == QEvent.Type.DragLeave:
+            self._page.page_drag_over(False)
+        return False
+
+
+class DictActivity(PageDragFeedback, PageActivity):
     page_key = "dict"
     #: 2026-10-08 起知识库只剩这一页，名字跟侧栏那一项一样（原先叫「规则与知识」，那时知识库第一段在 kb 页）
     page_title = "知识库"
@@ -103,6 +144,13 @@ class DictActivity(PageActivity):
         self._quiet_switch = False
         layout.addWidget(self._tabs, stretch=1)
         wire_button_cursors(self)
+        # 拖进「公司知识」（2026-10-13）：页面收拖放；那一页里的输入框收到文件时交给页面（见文件头）
+        self.setAcceptDrops(True)
+        self._files_to_page = _FilesToPage(self)
+        for edit in self._pages.findChildren(QLineEdit):
+            edit.installEventFilter(self._files_to_page)
+        for edit in [*self._pages.findChildren(QPlainTextEdit), *self._pages.findChildren(QTextEdit)]:
+            edit.viewport().installEventFilter(self._files_to_page)
 
     #: 页签 key → 索引（AI 用 focus_dict 定位时按 key 找）
     #: 「remarks」（话术库）2026-10-08 撤了：AI 还按老名字带过来时落到「AI 规矩」（`apply_params`）
@@ -295,11 +343,83 @@ class DictActivity(PageActivity):
     # ---------------- AI 规矩 / 公司知识（activity/knowledge_pages_panel.py） ----------------
 
     def stop_workers(self) -> None:
-        """关窗时：「AI 规矩」页签在后台让 AI 查冲突的线程，停下并等到它停（同核对页那条）。"""
+        """关窗时：「AI 规矩」页签在后台让 AI 查冲突、「公司知识」页签在后台整理拖进来的文件，都请它停下并等到停
+        （同核对页那条：还在跑的 QThread 被析构就是 0xC0000409）。"""
         self._rules.stop_workers()
+        self._pages.stop_workers()
 
     def workers_running(self) -> bool:
-        return self._rules.workers_running()
+        return self._rules.workers_running() or self._pages.workers_running()
+
+    def importing_files(self) -> bool:
+        """「公司知识」页签还在整理拖进来的文件（壳层退出时说一句）。"""
+        return self._pages.importing()
+
+    # ---------------- 拖进「公司知识」（2026-10-13，见文件头） ----------------
+
+    def _accept_drag(self, event) -> None:
+        """只有「公司知识」页签收文件（拖进来就是导入公司知识）；别的页签不亮、不收。"""
+        if self._tab_key(self._tabs.currentIndex()) != "pages":
+            event.ignore()
+            return
+        super()._accept_drag(event)
+
+    def on_files_dropped(self, paths: list[str]) -> None:
+        """本机文件落在这一页上：排到下一轮再问「确认导入」（见文件头第一条）。"""
+        QTimer.singleShot(0, lambda: self.take_files([], list(paths)))
+
+    def on_library_files_dropped(self, rows: list[dict]) -> None:
+        """资源页的文件拖过来：同上。"""
+        QTimer.singleShot(0, lambda: self.take_files(list(rows), []))
+
+    def paste_files(self, rows: list[dict], paths: list[str]) -> str:
+        """Ctrl+V 收文件（口径在 `ui/widgets/paste_files`）：「公司知识」页签同拖进来；别的页签什么都不做。"""
+        return self.take_files(rows, paths)
+
+    def take_files(self, rows, paths) -> str:
+        """拖进 / 粘进「公司知识」的文件：问一句「确认导入」，点了交给那个页签在后台整理。
+        返回中文一句话；不在「公司知识」页签上、或者点了取消，是空串。"""
+        if self._tab_key(self._tabs.currentIndex()) != "pages":
+            return ""
+        from bll.knowledge.doc_digest import Item
+
+        items = []
+        for row in rows or ():
+            if isinstance(row, dict) and row.get("id") is not None:
+                try:
+                    items.append(Item(name=str(row.get("name") or ""), file_id=int(row["id"])))
+                except (TypeError, ValueError):
+                    continue
+        items += [Item(name=Path(p).name, path=str(p)) for p in paths or () if p]
+        if not items:
+            return ""
+        if self._pages.importing():
+            said = "上一批文件还在整理。"           # 先说，不先问「确认导入」再拒
+            self._pages.hint.setText(said)
+            return said
+        if not self._confirm_import([i.name or "文件" for i in items]):
+            return ""
+        return self._pages.import_dropped(items)
+
+    def _confirm_import(self, names: list[str]) -> bool:
+        """导入之前问一句（用户：「只要弹窗出一个确认导入就行」）。正文只有问题与文件名（铁律 12）。
+        `_confirm_dialogs=False` 直接放行（测试用）；`_exec_dialogs=False` 只建不弹、按没确认算（同 `_confirm_delete`）。"""
+        if not self._confirm_dialogs:
+            return True
+        from ui.widgets.confirm_dialog import ConfirmDialog
+
+        shown = names[:8] + ([f"还有 {len(names) - 8} 份"] if len(names) > 8 else [])
+        body = f"把这 {len(names)} 份文件导入公司知识？\n" + "\n".join(shown)
+        dlg = ConfirmDialog(self, "导入公司知识", body, confirm_text="确认导入", cancel_text="取消")
+        if not self._exec_dialogs:
+            if self._last_confirm is not None:
+                self._last_confirm.deleteLater()
+            self._last_confirm = dlg
+            return False
+        try:
+            return int(dlg.exec()) == 1
+        finally:
+            dlg.deleteLater()
 
     # ---------------- 归一词典 ----------------
 

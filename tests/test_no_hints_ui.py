@@ -429,6 +429,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/update/service.py", "bll/update/client.py",
     # PDF 照原样转 Excel（2026-10-13）：转完那句话与扫描页没认成的原因进整理页状态行
     "bll/formats/pdf_excel.py", "bll/formats/pdf_excel_scan.py",
+    # 拖进「公司知识」（2026-10-13）：每一份导完那一句进知识库「公司知识」页签的状态行
+    "bll/knowledge/doc_digest.py",
 )
 
 

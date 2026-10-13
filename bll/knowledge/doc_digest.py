@@ -1,0 +1,525 @@
+"""拖进「公司知识」的文件：读出全文、让 AI 写一页要点、全文另存一页参考资料（2026-10-13）。
+
+用户原话：「加一个功能：让用户可以直接把文件拖进知识库里的公司知识，拖进之后默认全阶段和版式和应带级别。
+只要弹窗出一个确认导入就行。ai就可以开始整理进入的文档了。」
+同日用户拍板两问：
+- 「要点一页 + 全文检索」：AI 把文件整理成一页要点（几百到一千多字，数字照原文、程序回查），全阶段 / 都适用 / 应带；
+  原文另存一页「参考资料」，问到时按问题检索出原段落（`retrieve.py`）。长文件也不丢内容。
+- 「照现在的权限」：有「审核确认」的人导入就直接生效；没有的交成待确认，等有权限的人确认。
+
+分工（铁律 1）：
+- **读全文是程序**：文字版 PDF 与 Word 走 `doc_import`（国标按条款、Word 按标题切，零模型，同「从文件导入」）；
+  别的格式走整理页那一份读法（`content.read_content` + `ai_convert.extract_text`：文字版零模型，图片与扫描件
+  让视觉模型逐字抄）。
+- **要点是模型写的**：只交原文；模型回 `{"summary": "…", "points": ["…"]}`。程序收：每一条里的数字要在原文里
+  找得到（`ai_convert.check_numbers`，整理页那一道），找不到那一条丢掉、报数；去掉 emoji 与 Markdown；
+  超过 `digest.summary_chars` 从最后一条往前去掉、报数。**标题不问模型**：用文件自己的名字（认出封面的国标用
+  标准号与名称），人和模型都靠标题认这一页。
+- **存是 `store.add_page`**：新增两页——「新增」人人可交，有「审核确认」直接生效、没有降成待确认（`add_page` 那道闸，
+  即用户说的「照现在的权限」）。归属一律公司共享（这是「公司知识」）。
+
+几条口径（别改松）：
+① **字是模型认的（图片、扫描件）两页一律存成待确认**，不管谁导：抄错的字程序核不出来（2026-08-27 视觉实测：
+   会认错、会编造），要人对着原件看过再确认。这一条压过「照现在的权限」。
+② **同一份文件（按内容）导过就不再导**：来历里记着内容指纹（`source_ref_of`），两页各自认——要点那一页已经有了就
+   不再问模型（省钱），全文那一页已经有了就不再存。人删掉过的那一页再拖一次会补回来。
+③ **要点没写成**（模型没配、没按格式回答、每一条都有原文里找不到的数）照样存全文那一页并说原因——全文照样能按问题
+   检索；**全文读不出就两页都不存**。
+④ **停下来**（关程序）：正在整理的那一份一页都不存，后面的不碰——不存半截。
+⑤ 原文超过 `digest.source_chars` 只拿前面那一截写要点（说一句），全文那一页照存读出来的全文。
+⑥ **库那边出错（表没建、没权限、断了）就停下**，后面的不再读、不再问模型——存不进去还花钱读，是白花。
+
+要点那一页按标签带进每个功能的提示词（全阶段 / 都适用 / 应带），挤公司知识的预算：一次只带约 3000 字
+（`knowledge.yaml` 的 `budget_chars`，识图 800），装不下的整页略去并在回执里点名（`assemble`）。所以要点限在
+`summary_chars`（缺省 1000）以内。全文那一页是参考资料，永不整页进提示词，只按问题检索。
+
+纯 bll、零 Qt。写库只经 `store`。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from bll.knowledge import store
+from bll.knowledge.doc_import import REFERENCE_DOC_KIND, REFERENCE_KIND
+from bll.knowledge.model import STATUS_ZH, Page, slugify
+from bll.knowledge.rule_keys import model_ready
+
+#: 代码层缺省（升级上来的机器上 knowledge.yaml 没有 `digest` 这一段；覆盖安装不合并配置）
+DEFAULTS: dict = {
+    "summary_chars": 1000,    # 要点那一页最多多少字（含开头那一句）
+    "source_chars": 30000,    # 写要点时最多交给模型多少字原文
+    "max_points": 15,         # 要点最多几条
+    "model": "",              # 留空 = llm.yaml 的 text 段
+}
+
+#: 来历那一格的开头：「拖进来的文件：报价说明.pdf（内容指纹 1a2b3c4d5e6f）」。按整格认这份文件导没导过（口径 ②）
+REF_HEAD = "拖进来的文件："
+#: 要点那一页的类型（制度文档，`model.KIND_ZH`）
+SUMMARY_KIND = "doc"
+
+_PROMPT = """你在给一家玻璃深加工厂整理公司知识：把下面这份文件整理成一页要点。以后 AI 回答问题、填单据、核对时
+都会带上这一页；原文另外存着，问到细节时能查。只输出一个 JSON 对象，不要别的字：
+{{"summary": "一句话：这份文件是什么、管什么", "points": ["要点", "要点"]}}
+
+要求：
+1. 只写原文里有的内容，不补充、不推测、不评价；原文里没有的数不要写。
+2. 数字、型号、规格、日期、金额照原文逐字写，不换算、不四舍五入、不自己算。
+3. 每条要点一句话，写清对象和要求（什么东西、怎么做、多少）；挑以后办事最用得上的：规格参数、做法与要求、
+   禁止的事、价格与条件、适用范围。
+4. 最多 {max_points} 条，合起来不超过 {chars} 字；原文内容少就少写。
+5. 不要标题、序号、Markdown、表情符号。
+
+文件：{name}
+原文：
+{text}
+"""
+
+#: 模型在条目前面自己加的序号 / 条目符号（提示词说了不要，它偶尔照样加）
+_LEAD_RE = re.compile(r"^(?:[-•·*]\s*|[（(]?\d{1,2}[.、．)）]\s*)")
+#: 别处的说明里带着的异常类名（「这份 Word 打不开（PackageNotFoundError）。」）：类名只进日志（铁律 6）
+_EXC_RE = re.compile(r"（[A-Za-z][A-Za-z0-9_.]*）")
+
+
+def settings(cfg: dict | None = None) -> dict:
+    """`knowledge.yaml` 的 `digest` 段，逐项盖在代码缺省上；数字越界夹回去。"""
+    out = dict(DEFAULTS)
+    try:
+        from bll.knowledge.config import settings as _knowledge_settings
+
+        got = (_knowledge_settings(cfg) or {}).get("digest") or {}
+    except Exception:  # noqa: BLE001 - 配置坏了按缺省
+        got = {}
+    if isinstance(got, dict):
+        for key in DEFAULTS:
+            if key in got and got[key] is not None:
+                out[key] = got[key]
+    for key, lo, hi in (("summary_chars", 300, 3000), ("source_chars", 2000, 200000), ("max_points", 3, 40)):
+        try:
+            value = float(out[key])
+            if value != value:      # NaN
+                raise ValueError
+            out[key] = int(min(max(value, lo), hi))
+        except (TypeError, ValueError, OverflowError):
+            out[key] = DEFAULTS[key]
+    out["model"] = str(out.get("model") or "").strip()
+    return out
+
+
+# ---------------------------------------------------------------- 一份文件
+
+@dataclass
+class Item:
+    """一份要导进来的文件：本机文件给 `path`；资源页拖 / 复制过来的库里的文件给 `file_id`（取件走 `blobs.materialize`）。"""
+
+    name: str
+    path: str = ""
+    file_id: int | None = None
+
+
+@dataclass
+class Outcome:
+    """一份文件导完的结果。`said` 是说给人听的那一句。"""
+
+    name: str
+    said: str = ""
+    #: 存进了至少一页（或者两页早就在）
+    ok: bool = False
+    page_ids: list[int] = field(default_factory=list)
+    #: 这一回新存进了几页（导过的不算）
+    saved: int = 0
+    stopped: bool = False
+    #: 库那边出错（口径 ⑥）：后面的不再碰
+    db_failed: bool = False
+
+
+@dataclass
+class Full:
+    """一份文件的全文。"""
+
+    title: str = ""
+    #: 全文那一页的正文（文字版 PDF / Word 带条款标题行，`retrieve` 照它切段）
+    body: str = ""
+    ok: bool = False
+    #: 字是模型认的（图片、扫描件，口径 ①）
+    by_model: bool = False
+    #: 读不出时的原因
+    note: str = ""
+    #: 全文只读到前面一截（整理页那份读法的上限 `formats.yaml` 的 `text.max_chars`）
+    clipped: bool = False
+    stopped: bool = False
+
+
+@dataclass
+class Digest:
+    """模型写的要点（过了程序那一道）。"""
+
+    body: str = ""
+    ok: bool = False
+    #: 没写成的原因，或者收的时候去掉了几条
+    note: str = ""
+    stopped: bool = False
+
+
+def title_of(name: str) -> str:
+    """文件名 → 标题：去掉后缀与开头的「1. 」这种序号。"""
+    stem = Path(str(name or "")).stem.strip()
+    stem = re.sub(r"^\d+[.、．]\s*", "", stem).strip()
+    return stem or Path(str(name or "")).stem.strip() or "资料"
+
+
+def fingerprint(path: str | Path) -> str:
+    """文件内容的指纹（sha256 前 12 位）。同一份文件换个名字、换个地方放，指纹都一样。"""
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()[:12]
+
+
+def source_ref_of(name: str, digest: str) -> str:
+    return f"{REF_HEAD}{name}（内容指纹 {digest}）"
+
+
+def _settle(conn) -> None:
+    """读完收一下事务：后面要读文件、问模型，一等几十秒，别让一个只读事务挂着（共库上它攥着元数据锁）。"""
+    try:
+        conn.rollback()
+    except Exception:  # noqa: BLE001 - 收不了也不该把导入拖黄
+        pass
+
+
+def _local_path(conn, item: Item) -> tuple[str, str]:
+    """这一份在本机的路径；拿不到回 ("", 为什么)。库里的文件按编号取回（只在云上的先下载）。"""
+    if item.path:
+        p = Path(item.path)
+        if p.is_dir():
+            return "", "这是一个文件夹。"
+        if not p.is_file():
+            return "", "找不到这份文件。"
+        return str(p), ""
+    if item.file_id is None:
+        return "", "这条记录没有带库里的编号。"
+    from bll.store import blobs
+
+    try:
+        path, note = blobs.materialize(conn, {"id": int(item.file_id), "name": item.name})
+    except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
+        print(f"[kb-digest] 取件出错 {item.file_id}: {exc!r}", file=sys.stderr, flush=True)
+        path, note = "", "取不回这份文件。"
+    _settle(conn)
+    if not path:
+        return "", str(note or "取不回这份文件。")
+    return str(path), ""
+
+
+# ---------------------------------------------------------------- 读全文
+
+def read_full(path: str | Path, name: str = "", *, should_stop=None, cfg: dict | None = None,
+              llm_cfg: dict | None = None) -> Full:
+    """读出一份文件的全文（文件头「分工」第一条）。永不抛。`name` 是人看到的文件名（库里取回的文件本机叫哈希名）。"""
+    p = Path(str(path))
+    title = title_of(name or p.name)
+    try:
+        from bll.formats.sniff import sniff
+
+        got = sniff(p)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[kb-digest] 判档出错 {p}: {exc!r}", file=sys.stderr, flush=True)
+        return Full(note="读不出这份文件。")
+    from bll.knowledge import doc_import
+
+    if got.kind == "docx":
+        imp = doc_import.from_word(p, title=title, cfg=cfg)
+        if imp.ok and imp.page is not None:
+            return Full(title=title, body=imp.page.body, ok=True)
+        return Full(note=_EXC_RE.sub("", imp.note or "这份 Word 读不出来。"))
+    if got.kind == "pdf_text":
+        imp = doc_import.from_standard_pdf(p, cfg=cfg)
+        if imp.ok and imp.page is not None:
+            # 认出封面的国标用「标准号 名称」；别的 PDF doc_import 用的是本机文件名（库里取回的那份叫哈希名）
+            shown = imp.page.title if imp.page.title != p.stem else title
+            return Full(title=shown, body=imp.page.body, ok=True)
+        # 文字层太少（doc_import 当扫描件不收）：交给整理页那份读法（扫描件整份交给模型认）
+    if got.kind == "doc":
+        return Full(note="老版 Word（.doc）读不了。")
+    from bll.formats import ai_convert
+    from bll.formats import content as content_mod
+
+    if got.kind not in content_mod.READABLE_KINDS:
+        return Full(note=got.why or f"{got.zh}读不了。")
+    content = content_mod.read_content(p, known=got)
+    if not content.ok:
+        return Full(note=content.note or "读不出这份文件。")
+    if content.raw_pdf is not None or ai_convert.needs_transcribe(content):
+        # 字在图上（图片、扫描件）：要让模型认。模型没配好（演示模式回的是一句演示样例）就不认——
+        # 把演示样例当全文存进公司知识，比不存糟
+        ready, why = model_ready(llm_cfg)
+        if not ready:
+            return Full(note=f"这份文件的字在图上，要让 AI 认，{why}")
+    stop = should_stop or (lambda: False)
+    text = ai_convert.extract_text(content, should_stop=stop)
+    if stop():
+        return Full(stopped=True)
+    if not text.ok or not text.text.strip():
+        return Full(note=text.note or "这份文件里没读出字。")
+    # Windows 上的文本文件多是 CRLF：存进库里一律换成 LF（切段、显示都按 LF 走）
+    body = text.text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    return Full(title=title, body=body, ok=True, by_model=bool(text.needs_review), clipped=bool(content.truncated))
+
+
+# ---------------------------------------------------------------- 要点
+
+def head_line(title: str) -> str:
+    """要点那一页的开头一句（模型也看得到：这是摘要，细节去查原文）。"""
+    return f"AI 按《{title}》整理的要点（原文存在参考资料「{title}」里，细节以原文为准）："
+
+
+def _numbers_ok(text: str, source: str) -> bool:
+    from bll.formats.ai_convert import check_numbers
+
+    return not check_numbers([[text]], source)
+
+
+def _clean(text) -> str:
+    from bll.ai.sanitize import sanitize_reply
+
+    return " ".join(sanitize_reply(str(text or "")).split())
+
+
+def build_body(obj: dict, source: str, title: str, conf: dict) -> tuple[str, int, int]:
+    """模型回的那份 JSON → 要点正文。返回 (正文, 数字没过回查丢了几条, 超长去掉了几条)。正文空 = 没写成。"""
+    dropped = cut = 0
+    each = max(60, min(300, conf["summary_chars"] // 3))
+    summary = _clean((obj or {}).get("summary"))[:200]
+    if summary and not _numbers_ok(summary, source):
+        summary, dropped = "", dropped + 1
+    points: list[str] = []
+    raw = (obj or {}).get("points")
+    for item in raw if isinstance(raw, list) else []:
+        text = _LEAD_RE.sub("", _clean(item)).strip()[:each]
+        if not text or text in points:
+            continue
+        if not _numbers_ok(text, source):
+            dropped += 1
+            continue
+        points.append(text)
+    if len(points) > conf["max_points"]:
+        cut += len(points) - conf["max_points"]
+        points = points[:conf["max_points"]]
+    if not points:
+        return "", dropped, cut
+
+    def render() -> str:
+        return "\n".join([head_line(title), *([summary] if summary else []), *(f"- {p}" for p in points)])
+
+    body = render()
+    while len(body) > conf["summary_chars"] and len(points) > 1:
+        points.pop()
+        cut += 1
+        body = render()
+    if len(body) > conf["summary_chars"] and summary:
+        summary = ""
+        body = render()
+    return body, dropped, cut
+
+
+def _reason(exc: Exception) -> str:
+    """模型那头的错说成一句人话：`LlmError` 本身就是中文原因；别的只进日志。"""
+    from bll.ai.llm_client import LlmError
+
+    if isinstance(exc, LlmError):
+        lines = str(exc).strip().splitlines()
+        return (lines[0] if lines else "连不上模型服务").rstrip("。")
+    print(f"[kb-digest] 问模型出错: {exc!r}", file=sys.stderr, flush=True)
+    return "问模型时出错了"
+
+
+def summarize(text: str, *, title: str, name: str = "", conf: dict | None = None, llm_cfg: dict | None = None,
+              chat_fn=None, should_stop=None) -> Digest:
+    """让模型写要点，过程序那一道。**会打网**，只在后台线程里调。永不抛。
+    `chat_fn` 给测试用（不给 = `llm_client.chat`，这时先看模型配齐了没有）。"""
+    conf = conf or settings()
+    source = str(text or "").strip()
+    if not source:
+        return Digest(note="原文是空的")
+    fn = chat_fn
+    if fn is None:
+        ready, why = model_ready(llm_cfg)
+        if not ready:
+            return Digest(note=why)
+        from bll.ai.llm_client import chat as fn
+    prompt = _PROMPT.format(max_points=conf["max_points"], chars=int(conf["summary_chars"] * 0.85),
+                            name=name or title, text=source[:conf["source_chars"]])
+    stop = should_stop or (lambda: False)
+    try:
+        # 流式：非流式时请求超时管的是整次生成（120 秒），长文件写要点会被它盖死（同看图那一条）
+        result = fn([{"role": "user", "content": prompt}], cfg=llm_cfg, temperature=0.0, model=conf["model"],
+                    thinking=False, should_stop=stop, stream_cb=lambda _piece: None)
+    except Exception as exc:  # noqa: BLE001 - 模型那头的错只说原因
+        return Digest(note=f"没问成模型（{_reason(exc)}）")
+    if getattr(result, "stopped", False) or stop():
+        return Digest(stopped=True)
+    if getattr(result, "truncated", False):
+        return Digest(note="模型写的要点被截断了")
+    from bll.ai.llm_client import extract_json_object
+
+    obj = extract_json_object(str(getattr(result, "content", "") or ""))
+    if not isinstance(obj, dict):
+        return Digest(note="模型这次没有按格式回答")
+    body, dropped, cut = build_body(obj, source, title, conf)
+    notes = []
+    if dropped:
+        notes.append(f"{dropped} 条要点里有原文里找不到的数字，没收")
+    if cut:
+        notes.append(f"要点超过 {conf['summary_chars']} 字，后面 {cut} 条没收")
+    if len(source) > conf["source_chars"]:
+        notes.append(f"原文 {len(source)} 字，要点只按前 {conf['source_chars']} 字写")
+    if not body:
+        return Digest(note="；".join(notes) or "模型没写出要点")
+    return Digest(body=body, ok=True, note="；".join(notes))
+
+
+# ---------------------------------------------------------------- 导一份 / 一批
+
+def _status_said(pages: list[Page], by_model: bool) -> str:
+    states = {p.status for p in pages}
+    if states == {"confirmed"}:
+        return "已生效"
+    if by_model:
+        return "字是视觉模型认的，都存成了待确认，确认之前不会发给 AI"
+    if states == {"pending"}:
+        return "没有「审核确认」权限，都是待确认，确认之前不会发给 AI"
+    return "、".join(f"「{p.title}」{STATUS_ZH.get(p.status, p.status)}" for p in pages)
+
+
+def import_item(conn, item: Item, *, owner: str = "", updated_by: str = "", conf: dict | None = None,
+                llm_cfg: dict | None = None, chat_fn=None, should_stop=None, cfg: dict | None = None) -> Outcome:
+    """导一份：取到本机 → 认导没导过 → 读全文 → 写要点 → 存两页（文件头口径 ①～⑥）。永不抛。"""
+    name = item.name or Path(item.path).name or "文件"
+    out = Outcome(name=name)
+    stop = should_stop or (lambda: False)
+    conf = conf or settings(cfg)
+
+    def stopped() -> Outcome:
+        out.stopped, out.said = True, f"「{name}」停下了，没有存。"
+        return out
+
+    path, why = _local_path(conn, item)
+    if not path:
+        out.said = f"「{name}」没导入：{why}"
+        return out
+    try:
+        digest = fingerprint(path)
+    except OSError as exc:
+        print(f"[kb-digest] 读不出 {path}: {exc!r}", file=sys.stderr, flush=True)
+        out.said = f"「{name}」没导入：读不出这份文件。"
+        return out
+    ref = source_ref_of(name, digest)
+    found, why = store.find_by_source(conn, owner, ref)
+    _settle(conn)
+    if why:
+        out.said, out.db_failed = f"「{name}」没导入：{why}", True
+        return out
+    have_summary = next((p for p in found if p.kind == SUMMARY_KIND), None)
+    have_full = next((p for p in found if p.kind == REFERENCE_KIND), None)
+    if have_summary is not None and have_full is not None:
+        out.ok, out.page_ids = True, [have_summary.db_id, have_full.db_id]
+        out.said = f"「{name}」导入过了（编号 {have_summary.db_id}、{have_full.db_id}），没有再导。"
+        return out
+    if stop():
+        return stopped()
+    full = read_full(path, name, should_stop=stop, cfg=cfg, llm_cfg=llm_cfg)
+    if full.stopped or stop():
+        return stopped()
+    if not full.ok:
+        out.said = f"「{name}」没导入：{full.note}"
+        return out
+    digest_got = None
+    if have_summary is None:
+        digest_got = summarize(full.body, title=full.title, name=name, conf=conf, llm_cfg=llm_cfg,
+                               chat_fn=chat_fn, should_stop=stop)
+        if digest_got.stopped or stop():
+            return stopped()
+
+    status = "pending" if full.by_model else "confirmed"
+    saved: list[tuple[str, Page]] = []
+    if have_full is None:
+        page = Page(slug=slugify(full.title), title=full.title, body=full.body, kind=REFERENCE_KIND,
+                    feature="any", layout="any", stage="global", doc_kind=REFERENCE_DOC_KIND, priority=2,
+                    owner=owner, status=status, source_ref=ref, file_id=item.file_id)
+        ok, said = store.add_page(conn, page, updated_by=updated_by)
+        if not ok:
+            out.said, out.db_failed = f"「{name}」没导入：{said}", True
+            return out
+        saved.append(("参考资料", page))
+    summary_said = ""
+    if digest_got is not None and digest_got.ok:
+        page = Page(slug=slugify(f"{full.title}-要点"), title=f"{full.title}（要点）", body=digest_got.body,
+                    kind=SUMMARY_KIND, feature="any", layout="any", stage="global", priority=2,
+                    owner=owner, status=status, source_ref=ref, file_id=item.file_id)
+        ok, said = store.add_page(conn, page, updated_by=updated_by)
+        if ok:
+            saved.insert(0, ("要点", page))
+        else:
+            summary_said = f"要点没存进去：{said.rstrip('。')}"
+    elif digest_got is not None:
+        summary_said = f"要点没写成：{digest_got.note}"
+
+    out.ok, out.saved = bool(saved), len(saved)
+    out.page_ids = [p.db_id for _w, p in saved if p.db_id is not None]
+    parts = [f"{word}「{p.title}」（编号 {p.db_id}）" for word, p in saved]
+    tail: list[str] = []
+    if have_full is not None:
+        tail.append(f"参考资料早就在（编号 {have_full.db_id}）")
+    if have_summary is not None:
+        tail.append(f"要点早就在（编号 {have_summary.db_id}）")
+    if summary_said:
+        tail.append(summary_said)
+    elif digest_got is not None and digest_got.note:
+        tail.append(digest_got.note)
+    if full.clipped:
+        tail.append("全文只读到了前面一截")
+    head = f"「{name}」：记下了{'与'.join(parts)}，{_status_said([p for _w, p in saved], full.by_model)}" if parts \
+        else f"「{name}」：没有新记下的页"
+    out.said = head + ("；" + "；".join(tail) if tail else "") + "。"
+    return out
+
+
+def import_all(conn, items: list[Item], *, owner: str = "", updated_by: str = "", viewer: str | None = None,
+               progress=None, should_stop=None, llm_cfg: dict | None = None, chat_fn=None,
+               cfg: dict | None = None) -> list[Outcome]:
+    """一批文件挨个导。`progress(第几份, 共几份, 文件名)` 在开始导每一份之前调。停下来（口径 ④）或库那边出错
+    （口径 ⑥）就不再往后，剩下几份说一句。存进了页就把本机快照刷成库里现在的样子（转格式与核对只读快照）；
+    `viewer` 是快照按谁取（他自己的个人页也在快照里），不给 = 现在登录的人。永不抛。"""
+    conf = settings(cfg)
+    stop = should_stop or (lambda: False)
+    outs: list[Outcome] = []
+    for i, item in enumerate(items, start=1):
+        if stop():
+            break
+        if progress is not None:
+            progress(i, len(items), item.name)
+        got = import_item(conn, item, owner=owner, updated_by=updated_by, conf=conf, llm_cfg=llm_cfg,
+                          chat_fn=chat_fn, should_stop=stop, cfg=cfg)
+        outs.append(got)
+        if got.stopped or got.db_failed:
+            break
+    left = len(items) - len(outs)
+    if left:
+        outs.append(Outcome(name="", said=(f"后面 {left} 份没有整理。" if outs else f"{left} 份文件没有整理。")))
+    if any(o.saved for o in outs):
+        from bll.knowledge.sources import current_owner_name, refresh_snapshot
+
+        try:
+            ok, said = refresh_snapshot(conn, current_owner_name() if viewer is None else viewer)
+        except Exception as exc:  # noqa: BLE001 - 快照没刷成不该把导入的结果吞掉
+            print(f"[kb-digest] 刷快照出错: {exc!r}", file=sys.stderr, flush=True)
+            ok, said = False, "本机快照没刷成。"
+        if not ok and said:
+            outs.append(Outcome(name="", said=said))
+    return outs

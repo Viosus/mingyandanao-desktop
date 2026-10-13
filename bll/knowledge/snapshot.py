@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 from dataclasses import asdict
 from pathlib import Path
 
@@ -83,7 +84,9 @@ def write(pages: list[Page]) -> Path | None:
         target.parent.mkdir(parents=True, exist_ok=True)
         body = {"taken_at": clock.now_str(),
                 "pages": [_to_json(p) for p in pages if p.source == "db"]}
-        tmp = target.with_name(target.name + ".tmp")
+        # 临时文件名带上进程号与线程号（2026-10-13）：启动刷快照、拖进公司知识导完刷快照都在后台线程里写，
+        # 与界面线程同时写同一个 .tmp 会互相截断、把半截 JSON 换成快照
+        tmp = target.with_name(f"{target.name}.{os.getpid()}-{threading.get_ident()}.tmp")
         with open(tmp, "w", encoding="utf-8", newline="\n") as f:
             json.dump(body, f, ensure_ascii=False, indent=1)
         os.replace(tmp, target)
