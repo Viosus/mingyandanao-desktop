@@ -1,6 +1,6 @@
 """整理页「转 Excel · 照原样排版」（2026-10-13 用户：「把pdf转成一模一样的excel，格式字体等等都一样」）。
 
-只在框里放的是 PDF、目标是转 Excel 时摆出来；确认转换交给 `bll/formats/pdf_excel`（不经过模型、不带规则）；
+只在框里放的是 PDF、目标是转 Excel 时摆出来；确认转换交给 `bll/formats/pdf_excel`（不带规则；扫描页由视觉模型认字）；
 一次只转一份。出口本身的版面、字体、数字在 `tests/test_pdf_excel.py` 里测。
 """
 
@@ -77,7 +77,7 @@ def test_confirming_runs_the_same_layout_export_without_a_model(monkeypatch) -> 
         assert len(seen) == 1 and seen[0][0] is fa._pdf_same and seen[0][1] == "Excel（照原样排版）"  # noqa: SLF001
         assert "notes" not in seen[0][2], "不收临时信息（没用上时结果那句会说一声）"
         _title, ctx, said = page._rules_scope()                          # noqa: SLF001
-        assert ctx is None and said == fa._NO_MODEL_SAID                  # noqa: SLF001
+        assert ctx is None and said == fa._PDF_SAME_SAID                  # noqa: SLF001
     finally:
         page.deleteLater()
 

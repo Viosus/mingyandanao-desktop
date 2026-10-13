@@ -2,9 +2,11 @@
 
 定位
 ----
-整理页「转 Excel」第二个框里的「照原样排版」，**不经过模型**：PDF 里存的就是每个字在哪、用什么字体、
-多大、多粗，每条线在哪、多粗——照着搬进 Excel 是换一种存法，不是识别（同 `bll/dwg/pdf_vector`
+整理页「转 Excel」第二个框里的「照原样排版」。**有文字层的页不经过模型**：PDF 里存的就是每个字在哪、
+用什么字体、多大、多粗，每条线在哪、多粗——照着搬进 Excel 是换一种存法，不是识别（同 `bll/dwg/pdf_vector`
 那条「唯一不用猜的」）。所以数字一个都不会读错：格子里的字就是 PDF 文字层里的字。
+**扫描页**（整页是一张图）没有字可搬，交给 `pdf_excel_scan`：程序找格子线与每一行字的位置，视觉模型逐行认字
+（2026-10-13 第二版，用户：「其实是需要视觉模型参与，然后扒出上面的所有文字和排版格式的」）。
 
 怎么搬
 ------
@@ -32,12 +34,14 @@
 
 做不到的，说在明处（结果那句话里点名，铁律 3）
 --------------------------------------------
-- **扫描页**（整页是一张图、几乎没有字）：没有字可以搬，整页贴成一张图片，点名哪几页的字改不了；
+- **扫描页**（整页是一张图、几乎没有字）：字是视觉模型认的，**恒要人核**——结果那句话与工作簿最后一张「说明」
+  都写着；模型用不了、关着（`scan_vision`）或这一页没认成，照旧整页贴成一张图片，点名哪几页的字改不了、为什么；
 - **图纸页**（线段多到不像表格，`max_rules_per_page`）：同样整页贴图；
 - 曲线、斜线、圆不画；字体名照 PDF 里写的换成 Excel 认得的名字（`font_map`），本机没装那款字体时
   Excel 自己换一款相近的——这一条程序管不了。
 
-零 Qt、零模型、不联网（铁律 9）；参数在 `config/formats.yaml` 的 `pdf_excel` 段，代码层同缺省
+零 Qt；有文字层的页零模型、不联网，扫描页只走 llm.yaml 的 vision 段（铁律 9）；参数在 `config/formats.yaml`
+的 `pdf_excel` 段，代码层同缺省
 （升级上来的机器读不到新增段那个坑）。返回 (路径, 中文说明)，不抛（铁律 6）。
 """
 
@@ -107,6 +111,11 @@ DEFAULTS: dict = {
     "snap_pt": 1.5,              # 线条、边界离得这么近就并成一条（pt）
     "gap_em": 0.8,               # 同一行两个字之间空出超过几个字宽就分成两格
     "font_map": {},              # 并到 FONT_MAP_DEFAULT 上
+    # 扫描页（2026-10-13 第二版）：视觉模型认字、程序找线，见 bll/formats/pdf_excel_scan
+    "scan_vision": True,         # 扫描页交给视觉模型认字（关了就照旧整页贴图）
+    "scan_max_edge": 2400,       # 渲扫描页的图最长边最多多少像素
+    "scan_workers": 4,           # 几页一起认
+    "scan_batch": 30,            # 一张清单图排几行字交给模型认
 }
 
 #: 中文字体：一个空格算半个字宽（西文字体约四分之一）。拼字串时按空出来的宽度补空格用。
@@ -157,6 +166,10 @@ def load_params() -> dict:
         out[key] = _clamp_num(cfg.get(key), DEFAULTS[key], lo, hi, int)
     for key, lo, hi in (("snap_pt", 0.1, 10.0), ("gap_em", 0.1, 10.0)):
         out[key] = _clamp_num(cfg.get(key), DEFAULTS[key], lo, hi, float)
+    for key, lo, hi in (("scan_max_edge", 800, 4000), ("scan_workers", 1, 8), ("scan_batch", 5, 80)):
+        out[key] = _clamp_num(cfg.get(key), DEFAULTS[key], lo, hi, int)
+    vision = cfg.get("scan_vision", DEFAULTS["scan_vision"])
+    out["scan_vision"] = vision if isinstance(vision, bool) else DEFAULTS["scan_vision"]
     fonts = {k.lower(): v for k, v in FONT_MAP_DEFAULT.items()}
     extra = cfg.get("font_map")
     if isinstance(extra, dict):
@@ -230,6 +243,11 @@ class PageGrab:
     extra_pics: int = 0      # 超过一页上限、没贴的图
     picture: bytes = b""     # 整页贴图时的 PNG
     picture_why: str = ""    # 为什么整页贴图（扫描页 / 图纸页）
+    lines: list = field(default_factory=list)       # list[list[_Char]]：现成的一行行字（扫描页），排版不再按字连段
+    vision: str = ""         # 这一页的字是视觉模型认的：模型名（扫描页，`pdf_excel_scan`）
+    vision_note: str = ""    # 扫描页没让模型认、或没认成的原因（照旧整页贴图）
+    vision_stats: dict = field(default_factory=dict)   # 转了几度、扶正几度、认出几行、没认出几块、贴了几块
+    scan_ppt: float = 0.0    # 扫描页那张图的原始清晰度（每 pt 几像素）：交给视觉模型时照它渲，不放大也不糊
 
 
 # ---------------------------------------------------------------- 字体名
@@ -483,6 +501,8 @@ def _read_page(doc, index: int, params: dict) -> PageGrab:
         if grab.picture_why:
             dpi = float(params["picture_dpi"])
             with pdfium_guard.held():
+                if grab.picture_why == "scan":
+                    grab.scan_ppt = _image_ppt(raw, page, images)
                 img = pdfium_guard.render_pil(page, scale=dpi / 72.0)
             buf = io.BytesIO()
             img.save(buf, format="PNG")
@@ -515,6 +535,21 @@ def _read_page(doc, index: int, params: dict) -> PageGrab:
             if page is not None:
                 pdfium_guard.close_quietly(page)
     return grab
+
+
+def _image_ppt(raw, page, images: list) -> float:
+    """这一页上最大那张图的原始清晰度（每 pt 几像素）；读不出回 0。在锁里调（`images` 是这一页还开着的对象）。
+    位置用 `walk` 算好的那份（套在表单对象里的图也算进了外层的变换）。"""
+    best = 0.0
+    meta = raw.FPDF_IMAGEOBJ_METADATA()
+    for obj, x0, y0, x1, y1 in images:
+        span = max(x1 - x0, y1 - y0)
+        if span <= 1 or not raw.FPDFImageObj_GetImageMetadata(obj, page.raw, ctypes.byref(meta)):
+            continue
+        pixels = max(int(meta.width), int(meta.height))
+        if pixels > 0:
+            best = max(best, pixels / span)
+    return best
 
 
 def _image_png(pdfium, obj, page, doc, rotation: int, w_pt: float, h_pt: float) -> bytes:
@@ -654,7 +689,42 @@ def read_pdf(path: str | Path, params: dict, *, progress=None,
     finally:
         with pdfium_guard.held():
             pdfium_guard.close_quietly(doc)
+    if not stopped:
+        stopped = _read_scans(p, pages, params, progress=progress, should_stop=should_stop)
     return pages, total, "", stopped
+
+
+def _read_scans(path: Path, pages: list, params: dict, *, progress=None, should_stop=None) -> bool:
+    """扫描页交给视觉模型认字（`pdf_excel_scan`），认成的换掉整页贴图那一份。回停没停。
+
+    关着（`scan_vision: false`）、模型用不了、这一页没认成：照旧整页贴图，原因记在 `vision_note`。"""
+    scans = [i for i, g in enumerate(pages) if g.picture and g.picture_why == "scan"]
+    if not scans or not params.get("scan_vision", True):
+        return False
+    from bll.formats import pdf_excel_scan as scan
+
+    why = scan.vision_unready()
+    if why:
+        for i in scans:
+            pages[i].vision_note = why
+        return False
+    model = scan.vision_model_name()
+    results, stopped = scan.read_scan_pages(path, scans, params, native={i: pages[i].scan_ppt for i in scans},
+                                            progress=progress, should_stop=should_stop)
+    if stopped:
+        return True
+    for i in scans:
+        got = results.get(i)
+        if got is None:
+            continue
+        if got.grab is None:
+            pages[i].vision_note = got.why or "视觉模型没认成。"
+            continue
+        got.grab.vision = model or "视觉模型"
+        got.grab.vision_stats = {"turn": got.turn, "skew": round(got.skew, 2), "lines": got.lines,
+                                 "unread": got.unread, "leftover": got.leftover}
+        pages[i] = got.grab
+    return False
 
 
 # ---------------------------------------------------------------- 排
@@ -671,6 +741,7 @@ class _Seg:
     bottom: float = 0.0
     size: float = 0.0
     last_cx: float = 0.0            # 最后一个看得见的字的中心（判两字之间隔没隔竖线用）
+    ink: bool = False               # 扫描页上量墨迹量出来的一行（左右是墨迹的边，不是字框的边）
 
     def refresh(self) -> None:
         body = [c for c in self.chars if c.ch.strip()] or self.chars
@@ -949,12 +1020,39 @@ class SheetPlan:
     squeezed: int = 0                              # 挤不下、并进旁边那一格的字段
 
 
-def _centered(left_gap: float, right_gap: float) -> bool:
-    """字在格子里是不是居中：两边空出来的差不多（差不过两边合计的一成，或者 2.5pt 以内）。
+def _centered(left_gap: float, right_gap: float, slack: float = 0.0) -> bool:
+    """字在格子里是不是居中：两边空出来的差不多（差不过两边合计的一成，或者 2.5pt 以内，或者 `slack` 以内）。
 
     别按格子宽度的比例判——一行字几乎占满宽格子时（左边空 3pt、右边空 50pt），按格宽一成算也「居中」，
-    左对齐的字就被摆到中间去了（金昌达合同「产品名称：…」那一行第一版就是这样）。"""
-    return abs(left_gap - right_gap) <= max(2.5, 0.1 * (left_gap + right_gap))
+    左对齐的字就被摆到中间去了（金昌达合同「产品名称：…」那一行第一版就是这样）。
+
+    `slack`：扫描页的一行是按墨迹量的，左右是笔画的边、不是字框的边——「1」左边空得多、「2」右边几乎不空，
+    居中的「12」量出来偏右 2.4pt，小字号的序号一半被摆成了右对齐（2026-10-13 真扫描件实见）。那种行传 0.4 个字号。"""
+    return abs(left_gap - right_gap) <= max(2.5, 0.1 * (left_gap + right_gap), slack)
+
+
+def _ink_slack(seg) -> float:
+    return 0.4 * seg.size if seg.ink else 0.0
+
+
+def _align_ink_columns(cells: list) -> None:
+    """扫描页：同一列（整格合并、格子左右边一样）的格子六成以上居中，剩下几格也居中。
+
+    墨迹量出来的左右空白有一两个点的出入，放宽 `_ink_slack` 之后一列序号里还是偶尔有一格（「16」）被摆成右对齐；
+    表格里一列的对齐本来就是一样的。只管量墨迹的那几格（PDF 文字层的照旧逐格判）。"""
+    groups: dict = {}
+    for c in cells:
+        if c.rank == 0 and c.seg.ink and c.seg.box is not None:
+            L, _T, R, _B = c.seg.box
+            groups.setdefault((round(L, 1), round(R, 1)), []).append(c)
+    for members in groups.values():
+        if len(members) < 3:
+            continue
+        if sum(1 for c in members if c.h == "center") * 5 < len(members) * 3:
+            continue
+        for c in members:
+            if c.h != "center":
+                c.h, c.xs = "center", c.seg.box[0]
 
 
 def _border_style(width: float) -> str:
@@ -974,6 +1072,13 @@ def layout(grab: PageGrab, params: dict) -> SheetPlan:
     gap_em = float(params["gap_em"])
     rules_h, rules_v = _merge_rules(grab.rules, tol)
     segs = _segments(grab.chars, rules_v, gap_em)
+    for line in grab.lines:
+        # 扫描页：一行字是程序按墨迹找出来、模型认出来的一整行，原样当一段（按字重新连段会把挨得近的
+        # 上下两行交错成一行——2026-10-13 第一版实见「NMOF:G 1D1W1GB…」）
+        if line:
+            seg = _Seg(chars=list(line), ink=True)
+            seg.refresh()
+            segs.append(seg)
     rules_h = _mark_underlines(segs, rules_h, rules_v)
     vsegs = _vertical_segments(grab.chars, gap_em)
     hposes = [r.pos for r in rules_h]
@@ -994,7 +1099,7 @@ def layout(grab: PageGrab, params: dict) -> SheetPlan:
             s = members[0]
             gl, gr = s.x0 - L, R - s.x1
             gt, gb = s.top - T, B - s.bottom
-            if _centered(gl, gr):
+            if _centered(gl, gr, _ink_slack(s)):
                 h, xs = "center", L
             elif gr < gl:
                 h, xs = "right", L
@@ -1015,13 +1120,14 @@ def layout(grab: PageGrab, params: dict) -> SheetPlan:
                 lines.append([s])
         for line in lines:
             line.sort(key=lambda s: s.x0)
-            if len(line) == 1 and _centered(line[0].x0 - L, R - line[0].x1):
+            if len(line) == 1 and _centered(line[0].x0 - L, R - line[0].x1, _ink_slack(line[0])):
                 cells.append(_Cell(seg=line[0], top=0, bottom=0, xs=L, xe=R, h="center", rank=1))
                 continue
             for k, s in enumerate(line):
                 xs = L if (k == 0 and s.x0 - L <= indent) else max(L, s.x0 - padx)
                 xe = (max(L, line[k + 1].x0 - padx) if k + 1 < len(line) else R)
                 cells.append(_Cell(seg=s, top=0, bottom=0, xs=xs, xe=max(xe, xs + 0.5), rank=1))
+    _align_ink_columns(cells)
     for s in segs:
         if s.box is None:
             cells.append(_Cell(seg=s, top=0, bottom=0, xs=s.x0 - padx, xe=None, rank=2))
@@ -1410,20 +1516,55 @@ def build_workbook(pages: list, params: dict):
     _pin_base_font(wb)
     wb.remove(wb.active)
     stats = {"pictures": [], "curves": 0, "big_pics": 0, "extra_pics": 0, "squeezed": 0, "blank": [],
-             "unreadable": 0}
+             "unreadable": 0, "vision": [], "vision_failed": [], "unread": 0, "leftover": 0, "model": ""}
     for i, grab in enumerate(pages, start=1):
         plan = layout(grab, params)
         _write_sheet(wb, f"第{i}页", plan)
         if grab.picture:
             stats["pictures"].append((i, grab.picture_why))
+            if grab.vision_note:
+                stats["vision_failed"].append((i, grab.vision_note))
         elif not plan.cells and not plan.pics:
             stats["blank"].append(i)
+        if grab.vision:
+            stats["vision"].append(i)
+            stats["model"] = grab.vision
+            stats["unread"] += int(grab.vision_stats.get("unread", 0))
+            stats["leftover"] += int(grab.vision_stats.get("leftover", 0))
         stats["curves"] += grab.curves
         stats["unreadable"] += grab.unreadable
         stats["big_pics"] += grab.big_pics
         stats["extra_pics"] += grab.extra_pics
         stats["squeezed"] += plan.squeezed
+    if stats["vision"] or stats["vision_failed"]:
+        _write_vision_notes(wb, pages)
     return wb, stats
+
+
+def _write_vision_notes(wb, pages: list) -> None:
+    """最后一张「说明」：哪几页的字是视觉模型认的（恒要人核，8-27 视觉实测口径），每页怎么认的。
+    跟着文件走——这份 Excel 转给别人看，「这些字是模型认的」不能只留在当时那句提示条里。"""
+    from openpyxl.styles import Font
+
+    ws = wb.create_sheet("说明")
+    model = next((g.vision for g in pages if g.vision), "")
+    ws.append([f"扫描页的字是视觉模型（{model or '未提供'}）抄录的，需人工核对；格子线与字的位置由程序从图上找出。"])
+    ws["A1"].font = Font(bold=True)
+    ws.append([])
+    ws.append(["页", "怎么读的", "转正（度）", "扶正（度）", "认出的行", "没认出字的块", "按原样贴成图片的块"])
+    for cell in ws[3]:
+        cell.font = Font(bold=True)
+    for i, g in enumerate(pages, start=1):
+        if g.vision:
+            st = g.vision_stats
+            ws.append([f"第{i}页", "视觉模型认字", st.get("turn", 0), st.get("skew", 0.0), st.get("lines", 0),
+                       st.get("unread", 0), st.get("leftover", 0)])
+        elif g.picture and g.vision_note:
+            ws.append([f"第{i}页", f"整页贴图：{g.vision_note}"])
+    ws.column_dimensions["A"].width = 10
+    ws.column_dimensions["B"].width = 36
+    for col in "CDEFG":
+        ws.column_dimensions[col].width = 14
 
 
 def _pages_said(nums: list) -> str:
@@ -1475,8 +1616,15 @@ def export_pdf_same_xlsx(src: str | Path, *, conn=None, progress=None, should_st
         said.append(f"这份 PDF 有 {total} 页，只转了前 {len(pages)} 页。")
     scans = [n for n, why in stats["pictures"] if why == "scan"]
     drawings = [n for n, why in stats["pictures"] if why == "drawing"]
+    if stats["vision"]:
+        said.append(f"{_pages_said(stats['vision'])}是扫描件，字是视觉模型（{stats['model']}）认的，需人工核对。")
+        if stats["leftover"]:
+            said.append(f"印章、签名、图形、没认出的字等 {stats['leftover']} 块按原样贴成了图片。")
+    failed = dict(stats["vision_failed"])
     if scans:
-        said.append(f"{_pages_said(scans)}是扫描件，没有文字层，整页贴成了图片，字改不了。")
+        reasons = sorted({failed[n] for n in scans if n in failed})
+        why = f"（{'；'.join(r.rstrip('。') for r in reasons)}）" if reasons else ""
+        said.append(f"{_pages_said(scans)}是扫描件，没有认出字{why}，整页贴成了图片，字改不了。")
     if drawings:
         said.append(f"{_pages_said(drawings)}线条太多、不像表格，整页贴成了图片。")
     if stats["blank"]:

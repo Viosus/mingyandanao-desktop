@@ -180,6 +180,20 @@ def test_pdf_to_same_excel_holds_the_lock(audit, pdfs, tmp_path):
     _check(audit)
 
 
+def test_scan_pages_read_by_the_vision_model_hold_the_lock(audit, pdfs, monkeypatch):
+    """扫描页交给视觉模型（2026-10-13 第二版）：读页时量那张图多清楚、几页并着渲图，都在锁里。模型打桩。"""
+    from bll.formats import pdf_excel, pdf_excel_scan
+
+    monkeypatch.setattr(pdf_excel_scan, "vision_unready", lambda: "")
+    monkeypatch.setattr(pdf_excel_scan, "vision_model_name", lambda: "qwen-vl-test")
+    monkeypatch.setattr(pdf_excel_scan, "ask_turn", lambda rgb, should_stop=None: (0, ""))
+    monkeypatch.setattr(pdf_excel_scan, "read_lines",
+                        lambda rgb, boxes, batch, should_stop=None: ({k: f"C{k}" for k in range(len(boxes))}, ""))
+    path, said = pdf_excel.export_pdf_same_xlsx(pdfs["scan"])
+    assert path and "字是视觉模型（qwen-vl-test）认的" in said, said
+    _check(audit)
+
+
 def test_vector_conversion_and_scale_hold_the_lock(audit, pdfs, tmp_path):
     from bll.dwg import pdf_scale, pdf_vector
     from bll.formats.exporters import export_pdf_dxf

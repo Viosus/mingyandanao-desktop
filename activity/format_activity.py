@@ -214,7 +214,8 @@ _NOTES_UNUSED = "临时信息这一次没用上。"
 _TAKEOFF = "glass_takeoff"
 
 #: PDF 转 Excel 的「照原样排版」（2026-10-13 用户：「把pdf转成一模一样的excel，格式字体等等都一样」）。
-#: 不经过模型：字、线、字体、红章照 PDF 上的位置搬进格子，见 `bll/formats/pdf_excel.py`
+#: 有文字层的页不经过模型：字、线、字体、红章照 PDF 上的位置搬进格子，见 `bll/formats/pdf_excel.py`；
+#: 扫描页（同日第二版）程序找线与每一行字的位置、视觉模型只认字，见 `bll/formats/pdf_excel_scan.py`
 _PDF_SAME = "pdf_same"
 
 #: 「转换规则」小窗里，不带规则的那几条转换各摆的那一句事实（2026-10-05，`_rules_scope`）
@@ -222,6 +223,7 @@ _NO_MODEL_SAID = "这一条转换不经过模型，不带规则。"
 _SHEET_SAID = "Excel 与 CSV 逐格照搬，不经过模型，不带规则。"
 _RAW_TEXT_SAID = "原样纯文字不带规则：文字直接从文件里抽，图片与扫描件只让模型逐字照抄。"
 _TAKEOFF_SAID = "玻璃尺寸统计不带规则：宽高由程序从图上读，模型只认部位与待确认。"
+_PDF_SAME_SAID = "照原样排版不带规则：有文字层的页照搬，扫描页只让视觉模型逐行照抄。"
 
 #: 第二个框的标题，跟着目标变
 _OPTION_LABEL = {
@@ -1592,7 +1594,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if target == "xlsx" and kind == "drawing" and not option and (one or all_cad):
             return none(_NO_MODEL_SAID)
         if target == "xlsx" and option == _PDF_SAME:
-            return none(_NO_MODEL_SAID)       # 照原样排版不经过模型（2026-10-13）
+            return none(_PDF_SAME_SAID)       # 照原样排版不带规则（扫描页的字由视觉模型照抄，2026-10-13）
         if option in DOC_LAYOUTS:
             return uses(option)
         if option == _CUSTOM_LAYOUT:
@@ -2114,7 +2116,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._export_sheet_index()
             return
         if target == "xlsx" and option == _PDF_SAME:
-            # 照原样排版（2026-10-13）：不经过模型，一次一份（闸门在 _convert_blocked）
+            # 照原样排版（2026-10-13）：不带规则，一次一份（闸门在 _convert_blocked）
             self._export_pdf_same()
             return
         from bll.formats.any_export import DOC_LAYOUTS
@@ -3236,7 +3238,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._run_export(_images_pdf, "图片（PDF 逐页）")
 
     def _export_pdf_same(self) -> None:
-        """PDF → 照原样排版的 Excel（不经过模型，跑在线程里，能停）。"""
+        """PDF → 照原样排版的 Excel（扫描页由视觉模型认字，跑在线程里，能停）。"""
         self._run_export(_pdf_same, "Excel（照原样排版）")
 
     def _export_content(self, target: str, option: str) -> None:

@@ -427,6 +427,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/formats/form_check.py", "bll/formats/any_export.py", "bll/exports_contract_xls.py",
     # 应用内自动更新（2026-10-11）：弹窗、底栏、关于页那几句都出自这两个模块
     "bll/update/service.py", "bll/update/client.py",
+    # PDF 照原样转 Excel（2026-10-13）：转完那句话与扫描页没认成的原因进整理页状态行
+    "bll/formats/pdf_excel.py", "bll/formats/pdf_excel_scan.py",
 )
 
 
