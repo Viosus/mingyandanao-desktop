@@ -425,8 +425,9 @@ class PagesPanel(QWidget):
         new.clicked.connect(self.new_page)
         # 「从文件导入」挪到这一排、挨着「新增」（2026-10-04 加「驳回选中」之后下面那排六颗键把页面顶到 640，
         # 超过工作区下限 600；导入和新增都是往表里加东西）
-        imp = QPushButton("从文件导入")
-        set_btn_role(imp, "ghost")
+        # 2026-10-13 换成图标键（名字照旧「从文件导入」，悬停与读屏都是它）：10-12 字号 +2px 之后这一排最小 606px，
+        # 页面再加 28px 页边就顶穿工作区下限 600（`test_knowledge_section_offscreen` 逮到的），文字键占 114px、图标键 36px
+        imp = IconButton("upload", label="从文件导入")
         imp.clicked.connect(self.import_pages)
         #: 小窗（2026-10-12）：「公司共享 / 我自己」那一对摆在这一排最前面，窗在这一排末尾接上「下一次会带几条」
         self.top_bar = bar

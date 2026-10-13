@@ -798,6 +798,27 @@ def main() -> int:
                 audit.run = real_run
                 panel._conflict_threads = real_threads                      # noqa: SLF001
             if not panel.rows:
+                # 随程序发的规则 2026-10-13 起不在页签里摆（b68d3c1）：沙箱库是空的，先往**沙箱库**里放一条
+                # 公司共享的待确认规则（这一关开头 `_isolate_db_for_selftest` 已把库换成沙箱，不碰真数据）
+                from bll.knowledge.model import Page
+                from bll.rules import store as rule_store
+                from bll.store import db as _db
+
+                conn = _db.connect()
+                try:
+                    rule_store.add_page(conn, Page(slug="sweep-demo", title="对照窗演示", body="演示用的一条规则。",
+                                                   feature="format", kind="rule", status="pending"),
+                                        updated_by="sweep")
+                finally:
+                    conn.close()
+                audit.run = lambda live, pending, **_kw: audit.Audit(ok=True, checked=len(live) + len(pending))
+                panel._conflict_threads = False                             # noqa: SLF001
+                try:
+                    panel.refresh()
+                finally:
+                    audit.run = real_run
+                    panel._conflict_threads = real_threads                  # noqa: SLF001
+            if not panel.rows:
                 raise RuntimeError("「AI 规矩」一条规则都没列出来，对照窗没得摆")
             return RuleConflictWindow(panel, panel.rows[0]).exec()
 
@@ -810,8 +831,11 @@ def main() -> int:
         field = DateField("起始日期")
         field.show()
         field.open_popup()
+        # 先看、再转事件循环：每一条入口都排着 80 / 260 / 600ms 的「关掉弹着的窗」，上一条留下的那几个
+        # 在这里一转就会把这个（不是模态的）小窗关掉——机器一忙就红（2026-10-13 全套测试同时在跑时实见）
+        shown = field._popup is not None and field._popup.isVisible()   # noqa: SLF001
         app.processEvents()
-        if field._popup is None or not field._popup.isVisible():   # noqa: SLF001
+        if not shown:
             raise RuntimeError("日期框的月历小窗没有弹出来")
         field._popup.calendar.clicked.emit(field._popup.calendar.selectedDate())  # noqa: SLF001
         ok = bool(field.text())
