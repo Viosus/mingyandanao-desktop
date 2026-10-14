@@ -74,9 +74,10 @@ def test_db_status_tool_reports_engine_and_cloud_tables(tmp_path) -> None:
         conn.close()
     assert "本机 SQLite" in said
     assert "不是公司云数据库" in said
-    # 若依那几张表在本机库里当然没有——如实说没有，不许装读到了
-    assert "tb_hrmcrm_customer" in said
-    assert "读得到" not in said.split("综合管理系统")[-1]
+    # 原先这里还要求它报若依那几张表读不读得到（`tb_hrmcrm_customer`）。2026-10-14 用户「若依相关的都可以删了」：
+    # 程序里读若依表的代码删了，这条断言跟着去掉；`bll/ai/tools._db_status` 那段试读归主会话删
+    # （删之前它照旧如实说「读不到」，删之后不再提若依——两种这条用例都不拦）。
+    assert "tb_hrmcrm_customer 读得到" not in said
 
 
 def test_db_status_counts_erpf_tables(tmp_path) -> None:

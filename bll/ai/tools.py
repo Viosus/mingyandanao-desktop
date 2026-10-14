@@ -35,8 +35,11 @@ from bll import clock
 # 读任意文件 / 转格式 / 核对三条的 handler 在隔壁（2026-09-20）：本文件已经一千多行，
 # 而那三条各自要拖进格式页与核对页的一大摞模块。**它不在模块层 import 本文件**
 # （取件那个 `_library_file` 在函数里现取），所以不会绕成环。
+from bll.ai import biz_tools as _biz_tools
+from bll.ai import brain_tools as _brain_tools
 from bll.ai import file_tools as _file_tools
 from bll.ai import kb_tools as _kb_tools
+from bll.ai import library_tools as _library_tools
 from bll.ai import memory_tools as _memory_tools
 from bll.ai import web_tools as _web_tools
 from bll.config import load_remark_slots
@@ -61,9 +64,7 @@ def _db_stats(conn: sqlite3.Connection, args: dict) -> str:
     return _dump(out)
 
 
-#: db_status 探测云库时读的若依表（只 SELECT 1，不取数据）。
-#: 这三张分别代表客户、ERP 订单、补片号——读得到就说明共库这条路是通的。
-_CLOUD_PROBE_TABLES = ("tb_hrmcrm_customer", "tb_hrmpdteam_order", "tb_api_erp_bupian")
+# 原先这里有 `_CLOUD_PROBE_TABLES`（db_status 顺手试读三张若依表），2026-10-14 随若依整套删了（用户「若依相关的都可以删了」）
 
 
 def _db_status(conn: sqlite3.Connection, args: dict) -> str:  # noqa: ARG001
@@ -95,20 +96,6 @@ def _db_status(conn: sqlite3.Connection, args: dict) -> str:  # noqa: ARG001
         except Exception:  # noqa: BLE001 - 某张表读不到不该把整份体检拖垮
             counts.append(f"{zh} 读不到")
     lines.append("本程序自己的表：" + "、".join(counts))
-
-    # 综合管理系统（若依）那边读不读得到——财务与 JX 号都靠它
-    probed: list[str] = []
-    for table in _CLOUD_PROBE_TABLES:
-        try:
-            conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
-            probed.append(f"{table} 读得到")
-        except Exception as exc:  # noqa: BLE001
-            args_ = getattr(exc, "args", ())
-            code = args_[0] if args_ and isinstance(args_[0], int) else None
-            why = ("没有授权" if code == 1142 else
-                   "这个库里没有这张表" if (code == 1146 or "no such table" in str(exc)) else "读不了")
-            probed.append(f"{table} {why}")
-    lines.append("综合管理系统（若依）的表：" + "、".join(probed))
     return "\n".join(lines)
 
 
@@ -338,25 +325,77 @@ def _excel_read(conn: sqlite3.Connection, args: dict) -> str:
     path, note, _fid = _library_file(conn, args)
     if not path:
         return note
-    data, said = read_sheet(path, str(args.get("sheet") or ""),
-                            max_rows=min(int(args.get("max_rows") or 100), 300))
+    # 2026-10-14 用户「一次把用户要改的东西改完」：原先最多读 300 行、读不到后面的。现在一次最多 2000 行，
+    # 读不完的用 start_row 接着读（读表那一步照旧从头读到 start_row + max_rows，再切出这一段）
+    try:
+        want = max(1, min(int(args.get("max_rows") or 300), _EXCEL_READ_CAP))
+    except (TypeError, ValueError):
+        want = 300
+    try:
+        start = max(0, int(args.get("start_row") or 0))
+    except (TypeError, ValueError):
+        start = 0
+    data, said = read_sheet(path, str(args.get("sheet") or ""), max_rows=start + want)
     if data is None:
         return said
-    out = {"sheet": data["sheet"], "rows": data["rows"]}
+    rows = data["rows"][start:start + want]
+    out = {"sheet": data["sheet"], "rows": rows}
+    if start:
+        out["这次从第几行起"] = start + 1
+        out["说明"] = f"rows 里第一行是表上的第 {start + 1} 行（改格时地址照表上的行号写）"
     if note:
         out["取件说明"] = note
     if data["truncated"]:
-        out["note"] = data["truncated"]
+        out["note"] = data["truncated"] + (f"；接着读传 start_row={start + len(rows)}" if rows else "")
     if not data["editable"]:
         out["readonly"] = data["why_readonly"]
     return _dump(out)
+
+
+#: excel_read 一次最多读几行
+_EXCEL_READ_CAP = 2000
+#: 确认卡上最多逐格摆几格「原值 → 新值」（再多的说个数，参数原值里逐格都有）
+_EXCEL_PREVIEW_LINES = 300
+
+
+def _cell_text(value) -> str:
+    if value is None or value == "":
+        return "空"
+    return str(value)
+
+
+def preview_excel_set_cells(conn: sqlite3.Connection, args: dict) -> list[str]:
+    """确认卡上摆「改的是哪份表、哪几格、原值 → 新值」（2026-10-14：一次能改几千格之后，人得看得见每一格改成什么）。
+    要先把文件取回本机读原值；取不回、读不出就只摆新值。查不到文件返回空列表，不拦确认。"""
+    from bll.excel.session import peek_cells
+
+    cells = args.get("cells") if isinstance(args.get("cells"), list) else []
+    if not cells:
+        return []
+    label = file_label(conn, args.get("file_id")) if args.get("file_id") is not None else ""
+    path, _note, _fid = _library_file(conn, args)
+    addrs = [str(c.get("cell") or "").strip().upper() for c in cells if isinstance(c, dict)]
+    sheet, old = peek_cells(path, str(args.get("sheet") or ""), addrs) if path else ("", {})
+    lines = [f"动的是：{label or '这份表'}{('的工作表「' + sheet + '」') if sheet else ''}，一共 {len(cells)} 格"]
+    for c in cells[:_EXCEL_PREVIEW_LINES]:
+        if not isinstance(c, dict):
+            continue
+        addr = str(c.get("cell") or "").strip().upper()
+        new = _cell_text(c.get("value"))
+        if addr in old:
+            lines.append(f"改的是：{addr}「{_cell_text(old[addr])}」→「{new}」")
+        else:
+            lines.append(f"改的是：{addr} 改成「{new}」")
+    if len(cells) > _EXCEL_PREVIEW_LINES:
+        lines.append(f"改的是：另外还有 {len(cells) - _EXCEL_PREVIEW_LINES} 格（下面的参数里逐格都有）")
+    return lines
 
 
 def _excel_set_cells(conn: sqlite3.Connection, args: dict) -> str:
     """改 Excel 单元格（**写操作**：readonly=False 先弹确认卡片，参数原值回显）。
 
     真正的逻辑在 `bll/excel/session.set_cells`——界面上的「保存」走同一个函数：
-    先备份原件再写、坏地址整批拒绝、一次上限 20 格。
+    先备份原件再写、坏地址整批拒绝、一次上限 `max_cells_per_write()`（缺省 5000，2026-10-14 前是 20）。
     """
     from bll.excel.session import inspect_book, set_cells
 
@@ -613,7 +652,7 @@ def _export_material_list(conn: sqlite3.Connection, args: dict) -> str:
             from bll.auth.service import can_see_price
 
             allowed = can_see_price()
-        except Exception as exc:  # noqa: BLE001 - 判不出权限一律按没有权限（同 _finance_allowed）
+        except Exception as exc:  # noqa: BLE001 - 判不出权限一律按没有权限（同 price_allowed）
             import sys
 
             print(f"[tools] 看价权限判定失败: {exc!r}", file=sys.stderr, flush=True)
@@ -788,11 +827,8 @@ def _add_chat_note(conn: sqlite3.Connection, args: dict) -> str:
     return f"已记入「{customer}」的沟通记录（id={mid}{where}）。"
 
 
-def _sync_crm(conn: sqlite3.Connection, args: dict) -> str:  # noqa: ARG001
-    """从综合管理系统同步（只读对方表，写自己的镜像表；本包无删除）。"""
-    from bll.erp_link.sync import sync_all
-
-    return sync_all(conn)
+# 原先这里还有 `_sync_crm`（从综合管理系统同步），2026-10-14 随若依的三个 AI 工具一起删了
+# （用户「若依的工具全删」：若依 2026-10-09 起弃用）。同日第二轮若依整套删了（`bll/erp_link/` 与设置页那颗同步键）。
 
 
 def _order_export_readiness(conn: sqlite3.Connection, args: dict) -> str:
@@ -854,10 +890,11 @@ def _get_customer_info(conn: sqlite3.Connection, args: dict) -> str:
     return "\n".join(profile_lines(row))
 
 
-def _finance_allowed() -> str:
-    """财务数据的看价门控。返回空串 = 放行，否则是中文拒绝理由。
+def price_allowed() -> str:
+    """AI 工具的看价门控（只此一份，对话里凡是交出单价金额的工具都调它）。返回空串 = 放行，否则是中文拒绝理由。
 
-    口径同「导出带价文书」：单价金额受 can_see_price 管，回款欠款比单价更敏感，同样受它管。
+    原名 `_finance_allowed`，给若依那两个财务工具用；2026-10-14 那两个工具删了，报价、价目表那几个工具接着用它，
+    改成公开名（`bll/ai/biz_tools.py` 在函数体里延迟导入）。
 
     **判不出就拒绝，不放行（2026-09-13 修）**：原先写的是 `except ImportError: allowed = True`，
     注释说「账号模块未就绪 = 单机模式」——这个前提是错的。单机模式的信号是 `auth.yaml` 的
@@ -875,44 +912,12 @@ def _finance_allowed() -> str:
         import sys
 
         print(f"[tools] 看价权限判定失败: {exc!r}", file=sys.stderr, flush=True)
-        return ("判不出当前账号有没有看价权限（权限模块没加载起来），财务数据先不显示。"
-                "请联系管理员检查安装是否完整。")
-    return "" if allowed else "当前账号没有查看价格的权限，财务数据不予显示。需要请联系管理员。"
+        return "判不出当前账号有没有看价权限，价格先不显示。"
+    return "" if allowed else "当前账号没有查看价格的权限，价格不予显示。"
 
 
-def _get_customer_finance(conn: sqlite3.Connection, args: dict) -> str:
-    """查一个客户的钱（只读，来自综合管理系统 CRM）。"""
-    from bll.erp_link.finance import FinanceUnavailable, customer_finance
-
-    why = _finance_allowed()
-    if why:
-        return why
-    customer = str(args.get("customer") or "").strip()
-    if not customer:
-        return "参数缺失：customer（客户名）"
-    try:
-        data = customer_finance(conn, customer, limit=int(args.get("limit") or 20))
-    except FinanceUnavailable as exc:
-        return str(exc)
-    except ValueError as exc:
-        return str(exc)
-    if not data.get("found"):
-        return str(data.get("note") or f"查不到「{customer}」的财务数据")
-    return _dump(data)
-
-
-def _get_receivables(conn: sqlite3.Connection, args: dict) -> str:
-    """全厂应收概览（只读）。"""
-    from bll.erp_link.finance import FinanceUnavailable, receivables_overview
-
-    why = _finance_allowed()
-    if why:
-        return why
-    try:
-        data = receivables_overview(conn, limit=int(args.get("limit") or 20))
-    except FinanceUnavailable as exc:
-        return str(exc)
-    return _dump(data) if data["count"] else "综合管理系统里还没有任何客户的合同或回款记录。"
+# 原先这里还有 `_get_customer_finance` / `_get_receivables`（读若依 CRM 的回款与应收），2026-10-14 删了，
+# 连同只给它们用的 bll/erp_link/finance.py（用户「若依的工具全删」）。
 
 
 def _update_customer_info(conn: sqlite3.Connection, args: dict) -> str:
@@ -968,6 +973,29 @@ class ToolSpec:
     #: False = handler 不碰数据库（2026-10-12 联网查 `web_search`）：chat_service._exec_tool 不为它开连接，
     #: conn 传 None——库连不上时别的工具都回「要读数据库」，联网查不该被库挡住。缺省 True，既有工具一个不动。
     needs_db: bool = True
+    #: 写操作的确认卡预览（2026-10-14 删除放开时加）：fn(conn, args) -> list[str]，返回摆在确认卡上的几行
+    #: （每行以 `activity/chat_activity._CARD_FACT_PREFIXES` 里的开头起头：「动的是：」「删掉之后：」「改的是：」…）。
+    #: 参数原值里只有编号时人看不出自己在确认什么（铁律 2）。查不到返回空列表，chat_service 照常弹卡。
+    preview: Callable | None = None
+    #: True = 只给管理员（2026-10-14 用户「只给管理员删」：删价目行）。判据 `bll.auth.service.can_admin`（单机模式放行）；
+    #: 不是管理员的人 tool_schemas 不给模型看，chat_service._deny_reason 出卡片前与执行前各拦一次
+    requires_admin: bool = False
+    #: 写操作弹卡之前的检查（2026-10-14）：fn(conn, args) -> str，回一句原因 = 这一次做不了、不弹卡（原因回灌给模型）；
+    #: 空串放行。给「此刻做不了」的情形用（比如那一场正从这台电脑上传）——别让人确认一个执行不了的操作
+    precheck: Callable | None = None
+
+
+def admin_allowed() -> bool:
+    """这个人是不是管理员（判不出一律当不是，fail closed）。"""
+    try:
+        from bll.auth.service import can_admin
+
+        return bool(can_admin())
+    except Exception as exc:  # noqa: BLE001
+        import sys
+
+        print(f"[tools] 判管理员权限失败: {exc!r}", file=sys.stderr, flush=True)
+        return False
 
 
 @dataclass(frozen=True)
@@ -1018,24 +1046,44 @@ def _app_guide(conn: sqlite3.Connection, args: dict) -> str:  # noqa: ARG001
     """
     from bll.onboarding.tour import guide_text
 
-    return guide_text(str(args.get("page") or ""))
+    page = str(args.get("page") or "")
+    question = str(args.get("question") or "").strip()
+    parts = []
+    if page or not question:
+        parts.append(guide_text(page))
+    if question:
+        # 2026-10-14：新手引导只有十页、每页两三行，「怎么设提醒时间」「报价在哪」这类答不上；
+        # 按问题从随包的《使用手册》里找最相关的几节原文（`bll/onboarding/manual.py`，零模型）
+        try:
+            from bll.onboarding import manual
+
+            found = manual.answer_text(question)
+        except Exception as exc:  # noqa: BLE001 - 手册读不出就只交引导文案
+            import sys
+
+            print(f"[tools] 使用手册检索出错: {exc!r}", file=sys.stderr, flush=True)
+            found = ""
+        parts.append(found or f"使用手册里没找到和「{question}」对得上的一节。")
+    return "\n\n".join(p for p in parts if p)
 
 
 TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     ToolSpec("db_stats", "统计数据库里订单/合同/料单/任务单/文件的条数",
              _p({}), _db_stats, True),
     ToolSpec("db_status",
-             "查现在连的是本机库还是公司云数据库（主机/库名/各表条数/综合管理系统的表读不读得到）。"
+             "查现在连的是本机库还是公司云数据库（主机/库名/各表条数）。"
              "用户问「你能看到云数据库吗」「怎么查不到数据」「是不是没连上」，"
              "或者你查出来的条数明显不对（比如库里一单都没有）时，先用这个查清楚再回答。只读",
              _p({}), _db_status, True),
     ToolSpec("app_guide",
-             "软件自带的新手引导文案：某一页在侧栏哪儿、里面几件东西怎么用。"
-             "用户问「X 在哪」「X 怎么用」「忘了怎么操作」时先调它，再照它的原话转述——"
-             "它交回的是人写的引导，不是你编的；它没写的按钮、步骤一个字不补。只读，不碰库",
+             "软件自带的用法说明：新手引导文案（某一页在侧栏哪儿、里面几件东西怎么用）+ 使用手册里和问题最相关的几节原文。"
+             "用户问「X 在哪」「X 怎么用」「怎么做某件事」「忘了怎么操作」时先调它（把用户的问题原样放进 question），"
+             "再照它的原话转述——它交回的是人写的说明，不是你编的；它没写的按钮、步骤一个字不补。只读，不碰库",
              _p({"page": {"type": "string",
                           "description": "页 key 或侧栏上的名字：首页 / 待办 / 资源 / 明言AI / 整理 / 核对 / "
-                                         "知识库 / 客户 / 会话记录 / 设置；不给就每页一行「在哪」"}}),
+                                         "知识库 / 客户 / 会话记录 / 设置；不给就每页一行「在哪」"},
+                 "question": {"type": "string",
+                              "description": "用户问的那件事（如「怎么设提醒时间」「报价在哪」），按它从使用手册里找"}}),
              _app_guide, True),
     ToolSpec("query_task_sheets", "按关键词查生产任务单（合同号/客户/项目/产品/业务员），返回单头列表",
              _p({"keyword": {"type": "string", "description": "检索关键词，空=全部"},
@@ -1066,18 +1114,24 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _file_tools.recent_files, True, needs_ctx=True),
     ToolSpec("read_file",
              "读一份文件的内容：PDF、Word、txt、CSV、Excel、CAD 图纸都认，返回正文与表格。"
-             "用户让你看某份单据、问它里面写了什么时用这个。file_id 不传 = 用户本会话刚放进来的"
-             "最近那一份。扫描件与照片没有电子文字，这条会如实说读不出并告诉你走哪条路",
-             _p({"file_id": {"type": "integer", "description": "库里的文件编号（order_files / recent_files 查得到）；不传 = 本会话刚放进来的最近那份"},
-                 "max_chars": {"type": "integer", "description": "最多返回多少字正文，默认 3000"},
-                 "max_rows": {"type": "integer", "description": "每张表最多返回多少行，默认 30"}}),
+             "用户让你看某份单据、问它里面写了什么时用这个。file_id 不传 = 用户最近放进来的那一份。"
+             "长的读不完时结果里写着怎么接着读（offset / start_row），要处理整份就读完整份再动手。"
+             "扫描件与照片没有电子文字，这条会如实说读不出并告诉你走哪条路",
+             _p({"file_id": {"type": "integer", "description": "库里的文件编号（order_files / search_files / recent_files 查得到）；不传 = 用户最近放进来的那份"},
+                 "max_chars": {"type": "integer", "description": "这次最多返回多少字正文，默认 6000，最多 40000"},
+                 "offset": {"type": "integer", "description": "正文从第几个字接着读（0 起数）"},
+                 "max_rows": {"type": "integer", "description": "每张表这次最多返回多少行，默认 200，最多 2000"},
+                 "start_row": {"type": "integer", "description": "表格从第几行接着读（0 起数）"},
+                 "table": {"type": "string", "description": "只读哪一张表（表名或序号 1、2…）；不给就几张表一起给"}}),
              _file_tools.read_file, True, needs_ctx=True),
     ToolSpec("convert_file",
              "把一份或几份文件转成另一种格式（与整理页同一条路）：target 填 text 提取文字 / "
              "excel / pdf / word / images。转 Excel 时 layout 可以指定厂里的单据版式——"
              "order 订单、contract 加工承揽合同（附明细）、contract_flat 合同（不附明细）、"
              "detail 订货明细、statement 对账单（带序号）、statement_plain 对账单（不带序号）；"
-             "留空就由模型看着整理。转出来的文件会直接摆在对话里让用户点开。"
+             "另外三种不经过版式表：same 照原样排版（一份 PDF 搬成一模一样的 Excel）、"
+             "glass_takeoff 玻璃尺寸统计（DWG/DXF 幕墙立面图）、drawing_sheets 图纸清单（DWG/DXF：玻璃 / 小图 / 图号对照），"
+             "这三种 target 都填 excel；留空就由模型看着整理。转出来的文件会直接摆在对话里让用户点开。"
              "转 CAD（DXF）这里做不了，要去整理页定比例。写操作，需用户确认",
              _p({"file_ids": {"type": "array", "items": {"type": "integer"},
                               "description": "要转的文件编号，可以几份一起转成一份；不传 = 用户本会话刚放进来的那几份"},
@@ -1086,9 +1140,12 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "layout": {"type": "string",
                             "description": "厂里的单据版式，只在 target=excel 时管用；留空=不指定"},
                  "notes": {"type": "string",
-                           "description": "用户在对话里对这次转换的更正或补充，逐字转述（与原件冲突时以它为准）；没有就不传"}},
+                           "description": "用户在对话里对这次转换的更正或补充，逐字转述（与原件冲突时以它为准）；没有就不传"},
+                 "merge": {"type": "boolean",
+                           "description": "几份 CAD 图纸转 PDF 时用：true = 并成一份，false = 分开转（每份一份）。"
+                                          "先问用户要哪一种，问清了再填；别的情况不传"}},
                 ["target"]),
-             _file_tools.convert_file, False, needs_ctx=True),
+             _file_tools.convert_file, False, needs_ctx=True, precheck=_file_tools.precheck_convert_file),
     ToolSpec("check_files",
              "拿几份文件互相核对（与核对页的核对框同一条路，只读、不落库），"
              "出一份简单版报告。file_ids 是第一个框，compare_with 是第二个框"
@@ -1104,15 +1161,17 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _file_tools.check_files, True, needs_ctx=True),
     ToolSpec("excel_read",
              "读一份 Excel 表格的内容（xlsx/xls）。用户让你看或改某份表时，"
-             "先用这个把现状读出来。文件本体在云端，按 file_id 自动取回，不需要路径",
-             _p({"file_id": {"type": "integer", "description": "库里的文件编号（order_files 查得到）"},
+             "先用这个把现状读出来——要改哪几行就读到哪几行，表长就用 start_row 接着读，别只看前面一段就动手。"
+             "文件本体在云端，按 file_id 自动取回，不需要路径",
+             _p({"file_id": {"type": "integer", "description": "库里的文件编号（order_files / search_files 查得到）"},
                  "sheet": {"type": "string", "description": "工作表名，空=第一张"},
-                 "max_rows": {"type": "integer"}}, ["file_id"]),
+                 "max_rows": {"type": "integer", "description": "这次读几行，缺省 300，最多 2000"},
+                 "start_row": {"type": "integer", "description": "从第几行接着读（0 起数，缺省 0）"}}, ["file_id"]),
              _excel_read, True),
     ToolSpec("excel_set_cells",
              "改一份 xlsx 的若干单元格并保存（保存前自动备份原件）。"
-             "一次最多 20 格；单元格地址写 D5 这种格式；值以 = 开头就是写公式。"
-             "写操作，需用户确认",
+             "用户要改的格子**一次全交上来**（最多几千格，一张确认卡逐格摆原值与新值），别拆成好几批；"
+             "单元格地址写 D5 这种格式；值以 = 开头就是写公式。写操作，需用户确认",
              _p({"file_id": {"type": "integer", "description": "库里的文件编号（order_files 查得到）；改完自动回传云端"},
                  "sheet": {"type": "string", "description": "工作表名，空=第一张"},
                  "cells": {"type": "array", "description": "要改的格",
@@ -1120,7 +1179,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                                "cell": {"type": "string"},
                                "value": {}}, "required": ["cell"]}}},
                 ["file_id", "cells"]),
-             _excel_set_cells, False),
+             _excel_set_cells, False, preview=preview_excel_set_cells),
     ToolSpec("skill_propose",
              "把一条 AI 规则记成待确认的提议（发现 AI 哪里做错了、厂里有新的写法要求，就用这个记下来）。"
              "确认之后才会真正约束 AI。任何人都能提议。已有一条说的是同一件事时，给 rule_id 交一份那一条的改法，"
@@ -1158,7 +1217,13 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                                            "格式见 skill_check 交回的类型目录"},
                  "source_text": {"type": "string",
                                  "description": "用户在这段对话里说这条规则时的原话（逐字摘抄，分几句说的每句照抄、"
-                                                "用「／」隔开，别改写、别加自己的话；只留档、不发给 AI）"}},
+                                                "用「／」隔开，别改写、别加自己的话；只留档、不发给 AI）"},
+                 "mine": {"type": "boolean",
+                          "description": "true = 记成用户「我自己」的规则（只管他自己、不用审核、交了就生效）；"
+                                         "用户说「我自己这么写」「只对我」时才填；缺省是公司共享、待确认"},
+                 "confirm_now": {"type": "boolean",
+                                 "description": "true = 交完当场确认生效（只对有「审核确认」权限的人管用，没有的照旧待确认）。"
+                                                "用户明说「直接生效 / 直接确认」才填"}},
                 ["title", "body"]),
              _kb_tools.skill_propose, False, needs_ctx=True),
     ToolSpec("skill_check",
@@ -1180,27 +1245,54 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "stage": {"type": "string"},
                  "status": {"type": "string",
                             "description": "pending 待确认 / confirmed 已确认 / hidden 已关掉，空=全部"},
-                 "keyword": {"type": "string"}}),
+                 "keyword": {"type": "string"},
+                 "limit": {"type": "integer", "description": "这次列几条，缺省 50，最多 100"},
+                 "offset": {"type": "integer", "description": "从第几条接着列（0 起数）"}}),
              _kb_tools.skill_list, True),
+    ToolSpec("skill_get", "读一条规则的全文（skill_list 只给正文开头）：标题、正文、用在哪、状态、谁交的、程序执行的参数。只读",
+             _p({"id": {"type": "string", "description": "skill_list 里 id 那一格（rule:N / ver:N / local:…）"}}, ["id"]),
+             _kb_tools.skill_get, True),
     ToolSpec("skill_confirm",
-             "把规则标记为已确认（开始约束 AI）。只有维护模式对话可用。写操作，需用户确认",
+             "把等审的规则确认（开始约束 AI）。要「审核确认」权限。确认之前会看一眼 AI 体检的结果，和别的规则打架的不确认、说出和谁打架。"
+             "写操作，需用户确认",
              _p({"ids": {"type": "array", "items": {"type": "string"},
                          "description": "skill_list 里 id 那一格：等审的那一版 ver:N（或它那一条 rule:N）"}}, ["ids"]),
-             _kb_tools.skill_confirm, False, requires_mode="maintenance", requires_cap="kb.review"),
+             _kb_tools.skill_confirm, False, requires_cap="kb.review",
+             preview=_kb_tools.preview_skill_ids("确认")),
+    ToolSpec("skill_reject",
+             "驳回等审的规则：新提的整条没了；给已有那一条交的改法驳回之后，生效的那一版不动。要「审核确认」权限。写操作，需用户确认",
+             _p({"ids": {"type": "array", "items": {"type": "string"},
+                         "description": "skill_list 里 id 那一格：等审的那一版 ver:N（或它那一条 rule:N）"}}, ["ids"]),
+             _kb_tools.skill_reject, False, requires_cap="kb.review",
+             preview=_kb_tools.preview_skill_ids("驳回")),
+    ToolSpec("skill_close",
+             "关掉生效的规则（不再发给 AI，能重新打开）。要「维护 AI 规则」权限（自己的个人规则不用）。写操作，需用户确认",
+             _p({"ids": {"type": "array", "items": {"type": "string"},
+                         "description": "skill_list 里 id 那一格：rule:N 或 local:…"}}, ["ids"]),
+             _kb_tools.skill_close, False, requires_cap="rules.edit",
+             preview=_kb_tools.preview_skill_ids("关掉")),
+    ToolSpec("skill_reopen",
+             "重新打开关掉的规则（那一版重新发给 AI）。要「审核确认」权限。写操作，需用户确认",
+             _p({"ids": {"type": "array", "items": {"type": "string"},
+                         "description": "skill_list 里 id 那一格：rule:N"}}, ["ids"]),
+             _kb_tools.skill_reopen, False, requires_cap="kb.review",
+             preview=_kb_tools.preview_skill_ids("重新打开")),
     ToolSpec("skill_update",
-             "修改一条规则（只改给到的字段）：交一份新的改法，确认之前生效的那一版不动。随程序发的规则交一份它的改法，确认之后盖住它。"
-             "收件规则（收件核对）不在这里改。只有维护模式对话可用。写操作，需用户确认",
+             "修改一条规则（只改给到的字段）：交一份新的改法，确认之前生效的那一版不动。"
+             "收件规则（收件核对）不在这里改。要「维护 AI 规则」权限（没有的人用 skill_propose 给 rule_id 交改法）。写操作，需用户确认",
              _p({"id": {"type": "string",
                         "description": "skill_list 里 id 那一格：rule:N / ver:N，随程序发的是 shipped:… 那一串"},
                  "title": {"type": "string"}, "body": {"type": "string"},
                  "feature": {"type": "string"}, "layout": {"type": "string"},
                  "stage": {"type": "string"}, "severity": {"type": "string"}}, ["id"]),
-             _kb_tools.skill_update, False, requires_mode="maintenance", requires_cap="rules.edit"),
+             _kb_tools.skill_update, False, requires_cap="rules.edit"),
     ToolSpec("skill_delete",
-             "删除公司库里的规则（随程序发的删不了）；ver:N 是撤回那一份等审的改法。只有维护模式对话可用。写操作，需用户确认",
+             "删除规则库里的规则（程序规则删不了）；ver:N 是撤回那一份等审的改法。要「维护 AI 规则」权限（自己的个人规则不用）。"
+             "删了就找不回来；只是不想让它生效用 skill_close。写操作，需用户确认",
              _p({"ids": {"type": "array", "items": {"type": "string"},
                          "description": "skill_list 里 id 那一格：rule:N（整条删）/ ver:N（撤回等审的改法）"}}, ["ids"]),
-             _kb_tools.skill_delete, False, requires_mode="maintenance", requires_cap="rules.edit"),
+             _kb_tools.skill_delete, False, requires_cap="rules.edit",
+             preview=_kb_tools.preview_skill_ids("删除", "找不回来（每一版与审计记录留在库里）")),
     ToolSpec("run_check",
              "重新跑一遍信息核对（拿库里的合同、料单、任务单互相对）。"
              "用户说「重新核对一下」「再对一遍」时用这个；只是想看上次结果就用"
@@ -1227,11 +1319,18 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _link_drawing_no, True),
     # 公司知识（2026-09-29）：查、提议、改、关掉、确认。提议人人可；关掉能恢复（AI 不能删）
     ToolSpec("kb_page_search",
-             "查公司知识里的页（按关键词找标题、正文、客户、命中词；可按状态筛）。"
-             "用户问公司知识里写了什么、想改哪一页时先用这个找到编号。只读",
+             "查公司知识里的页（公司库里的 + 随程序发的 + 本机文件里的；按关键词找标题、正文、客户、命中词；可按状态筛；能翻页）。"
+             "用户问公司知识里写了什么、想改哪一页时先用这个找到编号，要全文用 kb_page_get。只读",
              _p({"keyword": {"type": "string"},
-                 "status": {"type": "string", "description": "pending 待确认 / confirmed 已确认 / hidden 已关掉，空=全部"}}),
+                 "status": {"type": "string", "description": "pending 待确认 / confirmed 已确认 / hidden 已关掉，空=全部"},
+                 "limit": {"type": "integer", "description": "这次列几页，缺省 20，最多 100"},
+                 "offset": {"type": "integer", "description": "从第几页接着列（0 起数）"}}),
              _kb_tools.kb_page_search, True),
+    ToolSpec("kb_page_get",
+             "读公司知识一页的全文（kb_page_search 只给开头）。长的分段读：结果里写着下一次传多少 offset。只读",
+             _p({"id": {"type": "string", "description": "kb_page_search 列出来的 id（公司库里的是数字，文件里的是一串）"},
+                 "offset": {"type": "integer", "description": "从第几个字接着读（0 起数）"}}, ["id"]),
+             _kb_tools.kb_page_get, True),
     # 参考资料检索（2026-09-30 第二期）：国标、作业指导书全文按条款切好，按问题找几段原文、带出处
     ToolSpec("search_reference",
              "按问题从资料库（国家标准、本厂作业指导书与公司知识）里检索几段原文，每段带出处"
@@ -1266,6 +1365,12 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              "关掉公司知识的几页（不再发给 AI，能恢复）。要「维护知识库」权限。写操作，需用户确认",
              _p({"ids": {"type": "array", "items": {"type": "integer"}}}, ["ids"]),
              _kb_tools.kb_page_hide, False, requires_cap="kb.edit"),
+    ToolSpec("kb_page_delete",
+             "删除公司知识的几页（只删公司库里的；随程序发的、本机文件里的删不了，只能关掉）。"
+             "公司共享的要「维护知识库」权限，自己的个人页不用。删了找不回来；只是不想发给 AI 用 kb_page_hide。写操作，需用户确认",
+             _p({"ids": {"type": "array", "items": {"type": "integer"}, "description": "kb_page_search 列出来的数字 id"}},
+                ["ids"]),
+             _kb_tools.kb_page_delete, False, preview=_kb_tools.preview_kb_page_delete),
     ToolSpec("kb_page_confirm",
              "把公司知识里待确认的页确认（开始发给 AI）。要「审核确认」权限。写操作，需用户确认",
              _p({"ids": {"type": "array", "items": {"type": "integer"}}}, ["ids"]),
@@ -1289,7 +1394,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     # ---- 单号与归属（2026-09-04；只存、只改、不删）----
     ToolSpec("create_order",
              "新建一个合同号（订单）。contract_no 留空就按厂里的规则出临时号（前缀见配置，如 LS）；"
-             "JX 开头的是 ERP 出的号，只能在库里或综合管理系统里查得到时采用、不能编。"
+             "JX 开头的是 ERP 出的号，只能在库里（已有的订单或导进来的生产任务单）查得到时采用、不能编。"
              "已存在会拒绝。写操作，需用户确认",
              _p({"customer": {"type": "string", "description": "客户名（必填）"},
                  "project_name": {"type": "string"},
@@ -1339,16 +1444,6 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              "查一个客户的资料：联系人、电话、地址、税号、开户行、账号、分类等。只读",
              _p({"customer": {"type": "string"}}, ["customer"]),
              _get_customer_info, True),
-    ToolSpec("get_customer_finance",
-             "查一个客户的钱：合同总额、已开票、已回款、还欠多少，以及逐笔回款、发票、回款计划。"
-             "数据来自综合管理系统 CRM，只读。需要账号有看价权限",
-             _p({"customer": {"type": "string"}, "limit": {"type": "integer"}}, ["customer"]),
-             _get_customer_finance, True),
-    ToolSpec("get_receivables",
-             "全厂应收概览：按客户列出合同总额、已回款、欠款，欠得多的排前面。"
-             "用户问「谁还欠钱」「应收情况」时用它。只读，需要看价权限",
-             _p({"limit": {"type": "integer"}}),
-             _get_receivables, True),
     ToolSpec("update_customer_info",
              "录入或修改客户资料（联系人 contact、联系电话 phone、手机 mobile、地址 address、"
              "税号 tax_no、开户行 bank、银行账号 bank_account、简称 short_name、备注 note 等）。"
@@ -1357,10 +1452,6 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "fields": {"type": "object", "additionalProperties": {"type": "string"}}},
                 ["customer", "fields"]),
              _update_customer_info, False),
-    ToolSpec("sync_crm",
-             "从综合管理系统（若依 CRM）同步客户、ERP 的 JX 订单与图纸链接、跟进记录到本库。"
-             "只读对方的表、写本库的镜像，不删任何东西。写操作，需用户确认",
-             _p({}), _sync_crm, False),
 
     # ---- 界面动作（surface="ui"）----
     # 这几个的 handler 永远不会被调用（chat_service 见 surface="ui" 就改抛事件），
@@ -1412,8 +1503,9 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _p({}), _memory_tools.memory_list, True),
     ToolSpec("memory_save",
              "把这个人的一条习惯或说法记进「用户记忆」，以后的对话 / 整理都会带上（换电脑登录同一个账号也在）。"
-             "只记习惯与写法（「回答先说结论」「这家客户合同需方写全称」），**不记库里的事实**（订单、金额、单号——"
-             "那些一律查库）。**全公司的单据写法、原件没写时补什么不记在这里**，那是 AI 规则（skill_check / skill_propose）。"
+             "只记他自己的习惯与说法（「称呼我张工」「回答先说结论」「我出的单制单人写我的名字」），**不记库里的事实**（订单、金额、单号——"
+             "那些一律查库）。**单据怎么写、原件没写时补什么不记在这里**，哪怕只对他自己——那是 AI 规则"
+             "（skill_check / skill_propose，只对他自己的带 mine=true）；他说「记一条规则」就是规则。"
              "用户明说「记住 / 以后都这样」才发起，别自己替他决定记什么。写操作，需用户确认",
              _p({"text": {"type": "string", "description": "要记的那句话，用用户自己的说法"},
                  "scope": {"type": "string", "description": "用在哪：chat 对话 / format 整理 / any 都用；缺省 any"},
@@ -1424,7 +1516,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     ToolSpec("memory_forget", "删掉「用户记忆」里的几条（先用 memory_list 拿编号）。只能删自己的。写操作，需用户确认",
              _p({"ids": {"type": "array", "items": {"type": "integer"}, "description": "要删的记忆编号"}},
                 ["ids"]),
-             _memory_tools.memory_forget, False),
+             _memory_tools.memory_forget, False, preview=_memory_tools.preview_memory_forget),
     ToolSpec("focus_dict",
              "打开知识库里的归一词典 / AI 规矩 / 公司知识 / 用户记忆并定位"
              "（用户问归一词典、AI 规矩、公司知识页怎么用或想改一条时带他过去）",
@@ -1432,6 +1524,158 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                          "description": "normalize 归一词典 / skills AI 规矩 / pages 公司知识 / memory 用户记忆"},
                  "keyword": {"type": "string", "description": "定位关键词，可空"}}),
              _ui_only, True, surface="ui", ui_action="focus_dict"),
+
+    # ---- 2026-10-14：找文件、删除放开、换号、改单据类型（`bll/ai/library_tools.py`）----
+    # 用户拍板「删除要放开到所有，可以推翻 9.04 的那一条，用户确定就行」：每个删除都是写操作、过确认卡片，
+    # 卡片上由 `preview` 摆出删的是什么、删了能不能找回
+    ToolSpec("search_files",
+             "在全库里找文件：按文件名（关键词）、客户、合同号、单据类型、登记日期筛，新的在前，能翻页。"
+             "用户说「找一下某某客户那份合同」「上个月的料单」时用它拿 file_id（只认一单名下的用 order_files）。只读",
+             _p({"keyword": {"type": "string", "description": "文件名里的字"},
+                 "customer": {"type": "string", "description": "客户名（按文件挂着的那一单找）"},
+                 "order_no": {"type": "string", "description": "合同号或单据号"},
+                 "doc_kind": {"type": "string", "description": "单据类型：合同 / 料单 / 任务单 / 底单 / 图纸 / 报价 / 转格式产物…（中文或码都行）"},
+                 "date_from": {"type": "string", "description": "登记日期起 YYYY-MM-DD"},
+                 "date_to": {"type": "string", "description": "登记日期止 YYYY-MM-DD（含这一天）"},
+                 "limit": {"type": "integer", "description": "这次列几份，缺省 20，最多 100"},
+                 "offset": {"type": "integer", "description": "从第几份接着列（0 起数）"}}),
+             _library_tools.search_files, True),
+    ToolSpec("file_delete",
+             "删除库里的几份文件：档案记录连同由它解析出的任务单、料单、合同一起删（与资源页「删除」同一条路；原件不动）。"
+             "删了找不回来。写操作，需用户确认",
+             _p({"file_ids": {"type": "array", "items": {"type": "integer"}, "description": "要删的文件编号"}},
+                ["file_ids"]),
+             _library_tools.file_delete, False, preview=_library_tools.preview_file_delete),
+    ToolSpec("file_parse",
+             "把库里已经登记的一份文件解析入库：读成料单 / 合同 / 生产任务单的明细写进业务库（与对话里拖进文件点「解析入库」"
+             "同一套解析，写回原来那条档案、不重复登记）。order_no 填挂到哪一单（合同例外，按合同上的合同号自己落单）；"
+             "不填就照这份文件原来挂的。扫描件、图片、Word 不解析。写操作，需用户确认",
+             _p({"file_id": {"type": "integer"},
+                 "order_no": {"type": "string", "description": "挂到哪一单（合同号或单据号）；不填就照原来挂的"}},
+                ["file_id"]),
+             _library_tools.file_parse, False, preview=_library_tools.preview_file_parse),
+    ToolSpec("file_set_kind",
+             "改一份文件的单据类型（与资源页「改单据类型」同一条路）：合同 / 料单 / 任务单 / 底单 / 图纸 / 报价 / 未分类。写操作，需用户确认",
+             _p({"file_id": {"type": "integer"},
+                 "doc_kind": {"type": "string", "description": "改成哪一种（中文或码都行）"}}, ["file_id", "doc_kind"]),
+             _library_tools.file_set_kind, False, preview=_library_tools.preview_file_set_kind),
+    ToolSpec("order_delete",
+             "删除几个合同号（订单）：只删这一行，名下的文件、任务单、料单、合同、报价、核对记录都解绑、内容都还在"
+             "（与资源页「删除合同号」同一条路）。写操作，需用户确认",
+             _p({"order_nos": {"type": "array", "items": {"type": "string"}, "description": "合同号或单据号"}},
+                ["order_nos"]),
+             _library_tools.order_delete, False, preview=_library_tools.preview_order_delete),
+    ToolSpec("order_rename",
+             "把一单的合同号换成另一个（比如临时号 LS 换成 ERP 出的 JX 号；与资源页「换合同号」同一条路，号的格式与查重由它判）。"
+             "写操作，需用户确认",
+             _p({"order_no": {"type": "string", "description": "现在的合同号或单据号"},
+                 "new_no": {"type": "string", "description": "换成哪个号"}}, ["order_no", "new_no"]),
+             _library_tools.order_rename, False, preview=_library_tools.preview_order_rename),
+    ToolSpec("sessions_list", "列明言AI 的对话（编号、名字、最后更新、几条记录），删对话之前拿编号用。只读",
+             _p({"keyword": {"type": "string", "description": "对话名字里的字"},
+                 "limit": {"type": "integer", "description": "最多列几个，缺省 30"}}),
+             _library_tools.sessions_list, True),
+    ToolSpec("chat_session_delete",
+             "删除几个明言AI 对话（连同里面的全部记录；眼前这个对话删不了）。删了找不回来。写操作，需用户确认",
+             _p({"session_ids": {"type": "array", "items": {"type": "integer"}, "description": "sessions_list 里的编号"}},
+                ["session_ids"]),
+             _library_tools.chat_session_delete, False, needs_ctx=True,
+             preview=_library_tools.preview_chat_session_delete),
+
+    # ---- 2026-10-14：待办、AI 收件箱、报价与价目表、归一词典（`bll/ai/biz_tools.py`）----
+    ToolSpec("todo_list", "列自己手写的待办：key、内容、提醒时间、到点没有、做完没有（会后待办在客户与会话记录那边）。只读",
+             _p({"include_done": {"type": "boolean", "description": "true = 做完的也列；缺省只列没做完的"}}),
+             _biz_tools.todo_list, True, needs_db=False),
+    ToolSpec("todo_add",
+             "记一条手写待办，可以带提醒时间（到点会弹出来提醒）。写操作，需用户确认",
+             _p({"title": {"type": "string", "description": "要做的事"},
+                 "remind_at": {"type": "string", "description": "提醒时间「YYYY-MM-DD HH:MM」（北京时间）；不提醒就不填"}},
+                ["title"]),
+             _biz_tools.todo_add, False, needs_db=False, preview=_biz_tools.preview_todo_add),
+    ToolSpec("todo_update",
+             "改一条手写待办：内容、提醒时间（传空串 = 清掉提醒）、做完没有（todo_list 里拿 key）。写操作，需用户确认",
+             _p({"key": {"type": "string"}, "title": {"type": "string"},
+                 "remind_at": {"type": "string", "description": "「YYYY-MM-DD HH:MM」；空串 = 清掉提醒"},
+                 "done": {"type": "boolean"}}, ["key"]),
+             _biz_tools.todo_update, False, needs_db=False, preview=_biz_tools.preview_todo_update),
+    ToolSpec("todo_delete", "删掉几条手写待办（todo_list 里拿 key）。删了找不回来。写操作，需用户确认",
+             _p({"keys": {"type": "array", "items": {"type": "string"}}}, ["keys"]),
+             _biz_tools.todo_delete, False, needs_db=False, preview=_biz_tools.preview_todo_delete),
+    ToolSpec("inbox_status",
+             "看一单的 AI 收件箱核对结论：收到了哪些项、没收到的、可推断的（还没人确认）、有冲突的、工厂能不能做 / 要外协。"
+             "零模型、只读，与资源页文件夹里「AI收件箱」页签同一份判法",
+             _p({"order_no": {"type": "string", "description": "合同号或单据号"}}, ["order_no"]),
+             _biz_tools.inbox_status, True),
+    ToolSpec("quote_preview",
+             "按报价页的算法算一单的报价（逐行配置、面积、单价、金额，算不出的写原因，再给合计），不存。要看价权限。只读",
+             _p({"order_no": {"type": "string"},
+                 "book_id": {"type": "integer", "description": "按哪一张价目表算（price_books 里拿）；不给照报价页的挑法"}},
+                ["order_no"]),
+             _biz_tools.quote_preview, True),
+    ToolSpec("quote_save",
+             "算一单的报价并存成新的一版（与报价页「报价」同一条路）。要看价权限。写操作，需用户确认",
+             _p({"order_no": {"type": "string"}, "book_id": {"type": "integer"}}, ["order_no"]),
+             _biz_tools.quote_save, False, preview=_biz_tools.preview_quote_save),
+    ToolSpec("price_books",
+             "看价目表：不给 book_id 列全部价目表；给了列那一张的价目行与加价规则（带 id，删的时候用）。要看价权限。只读",
+             _p({"book_id": {"type": "integer"}}),
+             _biz_tools.price_books, True),
+    ToolSpec("price_rows_delete",
+             "删价目表里的几行：table 填 price_items（价目行）或 price_rules（加价规则），ids 从 price_books 里拿。"
+             "只有管理员能删。删了找不回来。写操作，需用户确认",
+             _p({"table": {"type": "string", "description": "price_items / price_rules"},
+                 "ids": {"type": "array", "items": {"type": "integer"}}}, ["table", "ids"]),
+             _biz_tools.price_rows_delete, False, preview=_biz_tools.preview_price_rows_delete,
+             requires_admin=True),
+    ToolSpec("normalize_list",
+             "查知识库里的归一词典（同一个东西的几种写法 → 标准写法）：id、类型、别写法、标准写法、状态。只读",
+             _p({"keyword": {"type": "string"},
+                 "status": {"type": "string", "description": "pending 待确认 / confirmed 生效 / 空=全部"},
+                 "limit": {"type": "integer", "description": "最多列几条，缺省 50，最多 500"}}),
+             _biz_tools.normalize_list, True),
+    ToolSpec("normalize_add",
+             "往归一词典里加一条（别写法 → 标准写法）。没有「维护 AI 规则」权限的人加进去是待确认。写操作，需用户确认",
+             _p({"dict_type": {"type": "string", "description": "客户名 / 品名 / 工序名 / 膜系 / 胶片 / 单位 / 其他"},
+                 "variant": {"type": "string", "description": "别写法"},
+                 "standard": {"type": "string", "description": "标准写法"}}, ["dict_type", "variant", "standard"]),
+             _biz_tools.normalize_add, False, preview=_biz_tools.preview_normalize_add),
+    ToolSpec("normalize_delete", "删归一词典里的几条（normalize_list 里拿 id）。删了找不回来。写操作，需用户确认",
+             _p({"ids": {"type": "array", "items": {"type": "integer"}}}, ["ids"]),
+             _biz_tools.normalize_delete, False, preview=_biz_tools.preview_normalize_delete),
+    ToolSpec("normalize_confirm", "把归一词典里待确认的几条确认生效。要「审核确认」权限。写操作，需用户确认",
+             _p({"ids": {"type": "array", "items": {"type": "integer"}}}, ["ids"]),
+             _biz_tools.normalize_confirm, False, preview=_biz_tools.preview_normalize_confirm),
+
+    # ---- 2026-10-14：明言大脑服务器上的客户与会话记录（与手机端同一份，`bll/ai/brain_tools.py`）----
+    ToolSpec("brain_customers",
+             "列明言大脑服务器上的客户（客户页那一份，与手机端同一份；不是本机「客户资料」）：id、名称、主联系人、电话、归属人。只读",
+             _p({"keyword": {"type": "string", "description": "名称、简称、联系人、电话里的字"},
+                 "limit": {"type": "integer", "description": "最多列几家，缺省 20（别一次列太多）"}}),
+             _brain_tools.brain_customers, True, needs_db=False),
+    ToolSpec("brain_customer",
+             "看明言大脑服务器上一家客户的详情与复盘摘要（联系人、没做完的会后待办、最近几场记录）。只读",
+             _p({"customer_id": {"type": "integer", "description": "brain_customers 里的 id"}}, ["customer_id"]),
+             _brain_tools.brain_customer, True, needs_db=False),
+    ToolSpec("brain_meetings",
+             "列会话记录（销售在手机上录的拜访）：id、标题、客户、状态、时间。可按客户、关键词筛。只列这个账号自己录的。只读",
+             _p({"customer_id": {"type": "integer"}, "keyword": {"type": "string"},
+                 "limit": {"type": "integer", "description": "最多列几场，缺省 20"}}),
+             _brain_tools.brain_meetings, True, needs_db=False),
+    ToolSpec("brain_meeting",
+             "看一场会话记录的详情：状态、纪要、总结、要点、会后待办（有什么给什么）。只读",
+             _p({"meeting_id": {"type": "integer"}}, ["meeting_id"]),
+             _brain_tools.brain_meeting, True, needs_db=False),
+    ToolSpec("brain_customer_delete",
+             "删除明言大脑服务器上的一家客户（手机和电脑上都不再显示；只有归属人和管理员能删）。写操作，需用户确认",
+             _p({"customer_id": {"type": "integer"}}, ["customer_id"]),
+             _brain_tools.brain_customer_delete, False, needs_db=False,
+             preview=_brain_tools.preview_brain_customer_delete),
+    ToolSpec("brain_meeting_delete",
+             "删除一场会话记录（录音原件一起删掉，找不回来；正从这台电脑上传的那一场删不了）。写操作，需用户确认",
+             _p({"meeting_id": {"type": "integer"}}, ["meeting_id"]),
+             _brain_tools.brain_meeting_delete, False, needs_db=False,
+             preview=_brain_tools.preview_brain_meeting_delete,
+             precheck=_brain_tools.precheck_brain_meeting_delete),
 )}
 
 
@@ -1457,7 +1701,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
 
 #: 常驻：估计每天都会用、而且多半是一句话里第一步就要调的
 CORE_TOOLS: tuple[str, ...] = (
-    "db_stats", "db_status", "get_order", "order_files", "recent_files", "read_file",
+    "db_stats", "db_status", "get_order", "order_files", "recent_files", "search_files", "read_file",
     "get_contract", "query_task_sheets", "get_task_sheet", "search_material_lines",
     "get_check_report", "search_reference", "web_search", "open_page", "app_guide", "open_tools",
 )
@@ -1468,26 +1712,41 @@ TOOL_GROUPS: dict[str, tuple[str, str, tuple[str, ...]]] = {
               "重新跑核对、拿几份文件互相核对、把界面带到核对出的问题上",
               ("check_files", "run_check", "show_check_errors")),
     "files": ("文件转换与表格",
-              "转格式（转 Excel / PDF / Word / 文字 / 图片，套合同订单对账单版式）、按工作表读改 Excel、读图纸文字与图号",
-              ("convert_file", "excel_read", "excel_set_cells", "read_drawing_text", "link_drawing_no")),
+              "转格式（转 Excel / PDF / Word / 文字 / 图片，套合同订单对账单版式，照原样排版、立面图玻璃尺寸统计、图纸清单）、"
+              "按工作表读改 Excel、读图纸文字与图号、库里的文件解析入库、删文件、改单据类型",
+              ("convert_file", "excel_read", "excel_set_cells", "read_drawing_text", "link_drawing_no",
+               "file_parse", "file_delete", "file_set_kind")),
     "orders": ("订单与出单",
-               "新建订单、填单据号、把文件挂到某一单、改订单字段、看能不能出单、打开某一单或合同表单、导出任务单与料单、记一条客户沟通",
-               ("create_order", "set_doc_no", "assign_to_order", "update_order_field",
+               "新建订单、换合同号、删合同号、填单据号、把文件挂到某一单、改订单字段、看能不能出单、打开某一单或合同表单、"
+               "导出任务单与料单、记一条客户沟通、看一单的 AI 收件箱结论",
+               ("create_order", "order_rename", "order_delete", "set_doc_no", "assign_to_order", "update_order_field",
                 "order_export_readiness", "open_order", "open_form",
-                "export_task_sheets_csv", "export_material_list", "add_chat_note")),
-    "customers": ("客户与账款",
-                  "本机客户资料（联系人、电话、地址、税号）的查改、客户回款与应收、同步 CRM",
-                  ("get_customer_info", "update_customer_info", "get_customer_finance",
-                   "get_receivables", "sync_crm")),
+                "export_task_sheets_csv", "export_material_list", "add_chat_note", "inbox_status")),
+    "pricing": ("报价与价目表",
+                "算一单的报价（只算 / 存成一版）、看价目表与加价规则、删价目行（都要看价权限）",
+                ("quote_preview", "quote_save", "price_books", "price_rows_delete")),
+    "customers": ("客户与会话记录",
+                  "本机客户资料（合同落款用）的查改；明言大脑服务器上的客户（客户页，与手机端同一份）与会话记录（手机上录的拜访）的查看与删除",
+                  ("get_customer_info", "update_customer_info", "brain_customers", "brain_customer",
+                   "brain_meetings", "brain_meeting", "brain_customer_delete", "brain_meeting_delete")),
+    "todos": ("待办",
+              "看、记、改、删自己手写的待办（能带提醒时间）",
+              ("todo_list", "todo_add", "todo_update", "todo_delete")),
+    "chats": ("对话管理",
+              "列明言AI 的对话、删对话",
+              ("sessions_list", "chat_session_delete")),
     # 话术库 2026-10-08 撤了（与 AI 规矩重合），这一组只剩排版；组 key 不变（open_tools 的契约）
     "remarks": ("备注排版",
                 "按工序把几条备注排成一段规范备注",
                 ("compose_remark",)),
     "knowledge": ("知识库与规则",
-                  "查公司知识页、看 AI 规则全册、提议 / 修改 / 确认规则与知识页、打开知识库页签",
-                  ("kb_page_search", "kb_page_propose",
-                   "kb_page_update", "kb_page_hide", "kb_page_confirm", "skill_list", "skill_check", "skill_propose",
-                   "skill_confirm", "skill_update", "skill_delete", "focus_dict")),
+                  "查公司知识页与全文、看 AI 规则全册与全文、提议 / 修改 / 确认 / 驳回 / 关掉 / 重新打开 / 删除规则与知识页、"
+                  "查改归一词典、打开知识库页签",
+                  ("kb_page_search", "kb_page_get", "kb_page_propose",
+                   "kb_page_update", "kb_page_hide", "kb_page_confirm", "kb_page_delete",
+                   "skill_list", "skill_get", "skill_check", "skill_propose",
+                   "skill_confirm", "skill_reject", "skill_close", "skill_reopen", "skill_update", "skill_delete",
+                   "normalize_list", "normalize_add", "normalize_delete", "normalize_confirm", "focus_dict")),
     "memory": ("用户记忆",
                "看、记、删这个人自己的习惯与说法（以后的对话与整理都会带上）",
                ("memory_list", "memory_save", "memory_forget")),
@@ -1519,7 +1778,7 @@ def visible(name: str, groups) -> bool:
 
 
 def _open_tools_description() -> str:
-    lines = ["打开一组或几组工具。常驻的只有查库、查订单、查文件、读文件、查记录库与国标、联网查、开页面、查软件用法这几个；",
+    lines = ["打开一组或几组工具。常驻的只有查库、查订单、查文件、在全库找文件、读文件、查国标与资料、联网查、开页面、查软件用法这几个；",
              "下面这些组要先打开，下一步才看得到组里的工具与用法（可以一次打开几组）："]
     for key, (zh, what, _names) in TOOL_GROUPS.items():
         lines.append(f"{key}「{zh}」：{what}")
@@ -1565,6 +1824,8 @@ def tool_schemas(session_mode: str = "normal", groups=None) -> list[dict]:
         if t.requires_mode and t.requires_mode != session_mode:
             continue
         if t.requires_cap and not caps.has(t.requires_cap):
+            continue
+        if t.requires_admin and not admin_allowed():
             continue
         out.append({"type": "function", "function": {
             "name": t.name, "description": t.description, "parameters": t.parameters}})

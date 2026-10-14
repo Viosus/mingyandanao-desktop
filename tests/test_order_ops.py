@@ -298,3 +298,105 @@ def test_the_local_folder_lookup_is_gone(tmp_path):
     for name in ("order_folder_of", "open_order_folder", "open_folder", "reveal_in_explorer",
                  "_local_only_path", "file_paths"):
         assert not hasattr(files_open, name), f"本机盘那条路 {name} 又长回来了"
+
+
+# ---------------------------------------------------------------- 2026-10-14 若依弃用：JX 号只认本库、采用挪进本模块
+
+def test_jx_numbers_are_only_looked_up_in_this_db_not_in_ruoyi_tables():
+    """用户 2026-10-14「若依相关的都可以删了」：`external_order_exists` 原先查完本库还去综合管理系统的
+    班组订单表 / 补片表里查一遍（那边有就放行）。那一半连同 `bll/erp_link` 整个删了——库里就算还躺着
+    若依那几张表、里面写着这个号，也**不放行**；只认本库已采用的订单与任务单号。"""
+    conn = db.connect(":memory:")
+    conn.execute("CREATE TABLE tb_hrmpdteam_order(pdteam_id INTEGER PRIMARY KEY, order_no TEXT, del_flag TEXT)")
+    conn.execute("CREATE TABLE tb_api_erp_bupian(id INTEGER PRIMARY KEY, sodjno TEXT, del_flag TEXT)")
+    conn.execute("INSERT INTO tb_hrmpdteam_order VALUES(1, 'JX260801001', '0')")
+    conn.execute("INSERT INTO tb_api_erp_bupian VALUES(1, 'JX260802009', '0')")
+    conn.commit()
+    for no in ("JX260801001", "JX260802009"):
+        assert not order_ops.external_order_exists(conn, no), no
+        with pytest.raises(ValueError, match="订单和任务单里都没有"):
+            order_ops.create_order(conn, customer="甲", contract_no=no)
+    assert not order_ops.external_order_exists(conn, "")
+    # 本库里查得到的照旧放行：任务单号（去掉 .n）、已采用的订单（合同号或记下的 ERP 号）
+    conn.execute("INSERT INTO task_sheets(task_no, customer) VALUES('JX260801001.1','甲')")
+    conn.execute("INSERT INTO orders(contract_no, customer, external_order_no) VALUES('LS1','乙','JX260803003')")
+    conn.commit()
+    assert order_ops.external_order_exists(conn, "JX260801001")
+    assert order_ops.external_order_exists(conn, "JX260803003")
+    conn.close()
+
+
+def test_adopt_order_fills_blanks_but_never_overwrites():
+    """`adopt_order` 2026-10-14 从 `bll/erp_link/orders.py` 挪来（只碰本库）：已有的单只补空着的格子。"""
+    conn = db.connect(":memory:")
+    oid, _ = order_ops.create_order(conn, customer="甲公司", contract_no="LS260905001")
+    conn.execute("UPDATE orders SET project_name = '运营改过的', order_date = '' WHERE id = ?", (oid,))
+    conn.commit()
+    same, created = order_ops.adopt_order(conn, "LS260905001", customer="别的名", project_name="别的项目",
+                                          order_date="2026-01-01", source="lkd", external_ref="x")
+    assert same == oid and not created
+    row = order_ops.find_order(conn, "LS260905001")
+    assert row["customer"] == "甲公司" and row["project_name"] == "运营改过的"
+    assert row["order_date"] == "2026-01-01", "空着的字段才补"
+    assert row["external_order_no"] == "LS260905001" and row["source"] == "lkd"
+
+    new_id, created = order_ops.adopt_order(conn, "JX260801001", customer="乙公司", project_name="一期",
+                                            source="lkd", external_ref="task_sheet")
+    assert created and new_id != oid
+    row = order_ops.find_order(conn, "JX260801001")
+    assert row["external_order_no"] == "JX260801001" and row["external_ref"] == "task_sheet"
+    assert conn.execute("SELECT COUNT(*) FROM customers WHERE name='乙公司'").fetchone()[0] == 1
+    conn.close()
+
+
+def test_importer_adopts_jx_from_task_sheet():
+    from bll.sources.importer import adopt_order_for_sheet
+    from schemas.order import TaskSheet
+
+    conn = db.connect(":memory:")
+    ts = TaskSheet(task_no="JX260801001.1", customer="甲公司", project_name="一期", order_date="2026-08-01")
+    oid, created = adopt_order_for_sheet(conn, ts)
+    assert created and oid
+    row = order_ops.find_order(conn, "JX260801001")
+    assert row["id"] == oid and row["source"] == "lkd" and row["external_ref"] == "task_sheet"
+    assert row["customer"] == "甲公司" and row["project_name"] == "一期"
+    oid2, created2 = adopt_order_for_sheet(conn, TaskSheet(task_no="JX260801001.2", customer="甲公司"))
+    assert oid2 == oid and not created2
+    assert adopt_order_for_sheet(conn, TaskSheet(task_no="T-1", customer="甲公司")) == (None, False)
+    assert adopt_order_for_sheet(conn, TaskSheet(task_no="", customer="甲公司")) == (None, False)
+    assert conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 1
+    conn.close()
+
+
+def test_import_task_sheet_pdf_binds_sheets_to_adopted_order(monkeypatch, tmp_path):
+    from bll.parsers import pdf_task_sheet
+    from bll.sources import importer
+    from schemas.order import TaskSheet
+
+    conn = db.connect(":memory:")
+    monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
+    # 只换 order_no 那一段（采不采用 JX 号每次现读）；数据盘根由 conftest 换
+    monkeypatch.setattr(importer, "load_app_config",
+                        lambda: {"order_no": {"adopt_from_task_sheets": True}})
+    sheets = [TaskSheet(task_no="JX260801001.1", customer="甲公司", project_name="一期"),
+              TaskSheet(task_no="JX260801001.2", customer="甲公司", project_name="一期")]
+    monkeypatch.setattr(pdf_task_sheet, "parse_task_sheets", lambda path: sheets)
+    pdf = tmp_path / "ReportServer.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    res = importer._import_task_sheets(conn, pdf, "pdf", "task_sheet", None, None)   # noqa: SLF001
+    assert res.ok and "已入库生产任务单 2 张" in res.message
+    assert "归到 1 个订单（新建 1 单）" in res.message
+    oid = order_ops.find_order(conn, "JX260801001")["id"]
+    assert res.order_id == oid
+    assert [r[0] for r in conn.execute("SELECT order_id FROM task_sheets")] == [oid, oid]
+    assert conn.execute("SELECT order_id FROM files WHERE id = ?", (res.file_id,)).fetchone()[0] == oid
+
+    # 配置关掉就不采用（每次现读）
+    monkeypatch.setattr(importer, "load_app_config",
+                        lambda: {"order_no": {"adopt_from_task_sheets": False}})
+    conn.execute("DELETE FROM task_sheets")
+    conn.execute("DELETE FROM files")
+    conn.commit()
+    res2 = importer._import_task_sheets(conn, pdf, "pdf", "task_sheet", None, None)   # noqa: SLF001
+    assert res2.ok and "归到" not in res2.message and res2.order_id is None
+    conn.close()

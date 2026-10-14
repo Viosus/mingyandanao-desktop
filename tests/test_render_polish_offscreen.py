@@ -641,17 +641,18 @@ def test_resizing_the_rotate_dialog_does_not_render_the_page_again(tmp_path, mon
         _pump(2)
     assert calls["n"] == opened, "改大小又把这一页渲了一遍"
     assert dlg._view.pixmap() is not None and not dlg._view.pixmap().isNull()   # noqa: SLF001
+    # 2026-10-14 逐页转之后大预览按页记着，人转的那一下在界面上转图，转一下不重渲
     dlg._add_turn(90)                                                           # noqa: SLF001
-    assert calls["n"] == opened + 1
+    assert calls["n"] == opened, "转一下又把这一页渲了一遍"
     dlg._add_turn(-90)                                                          # noqa: SLF001
-    assert calls["n"] == opened + 1, "转回原来的角度用记着的那张"
+    assert calls["n"] == opened, "转回原来的角度用记着的那张"
     dlg.close()
     dlg.deleteLater()
     _flush_deletes()
 
 
 def test_a_closed_rotate_dialog_lets_go_of_its_previews(tmp_path) -> None:
-    """格式页弹完窗只读 turn()、窗挂在页面上一直活着：确定 / 取消之后记着的整页预览要放掉。"""
+    """格式页弹完窗只读 turns()、窗挂在页面上一直活着：确定 / 取消之后记着的整页预览要放掉。"""
     from PySide6.QtWidgets import QWidget
 
     from tests.test_pdf_rotate_confirm import _upright_pdf
@@ -665,11 +666,11 @@ def test_a_closed_rotate_dialog_lets_go_of_its_previews(tmp_path) -> None:
         _pump()
         dlg._add_turn(90)                                                       # noqa: SLF001
         dlg._add_turn(90)                                                       # noqa: SLF001
-        assert len(dlg._renders) == 3                                           # noqa: SLF001
+        assert len(dlg._renders) == 1                                           # noqa: SLF001 - 按页记，一页一张
         getattr(dlg, close)()
         _pump()
         assert dlg._renders == {}, f"{close} 之后整页预览还记着"                  # noqa: SLF001
-        assert dlg.turn() == 180
+        assert dlg.turns() == {0: 180}
         dlg.resize(900, 900)                                                    # 关着改大小不重渲
         _pump()
         assert dlg._renders == {}                                               # noqa: SLF001
@@ -678,7 +679,7 @@ def test_a_closed_rotate_dialog_lets_go_of_its_previews(tmp_path) -> None:
 
 
 def test_a_failed_preview_is_tried_again(tmp_path, monkeypatch) -> None:
-    """渲不出来的（文件一时被占着）不记：转一圈回来要重新渲，渲得出来就摆出来。"""
+    """渲不出来的（文件一时被占着）不记：转一下要重新渲，渲得出来就摆出来、记下来（之后再转不重渲）。"""
     from bll.formats import pdf_rotate
     from tests.test_pdf_rotate_confirm import _upright_pdf
     from ui.widgets.pdf_rotate_dialog import PdfRotateDialog
@@ -702,9 +703,11 @@ def test_a_failed_preview_is_tried_again(tmp_path, monkeypatch) -> None:
         _pump(2)
     assert state["n"] == 1, "渲不出来的那一页改大小又去渲"
     state["fail"] = False
-    for _ in range(4):                                                          # 转一整圈回到 0 度
+    dlg._add_turn(90)                                                           # noqa: SLF001
+    assert state["n"] == 2, "渲不出来的那一页转一下要重新渲"
+    for _ in range(3):                                                          # 转满一圈回到 0 度
         dlg._add_turn(90)                                                       # noqa: SLF001
-    assert state["n"] == 5
+    assert state["n"] == 2, "渲出来的那一张记着，再转不重渲"
     pix = dlg._view.pixmap()                                                    # noqa: SLF001
     assert pix is not None and not pix.isNull(), "文件放开之后回到这一页还摆着渲不出来"
     dlg.close()

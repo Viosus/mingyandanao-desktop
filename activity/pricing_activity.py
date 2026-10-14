@@ -268,13 +268,11 @@ class PricingActivity(PageActivity):
             return False
 
     def _can_admin(self) -> bool:
-        """改价盘要管理员。单机模式（没启用账号）恒为真，老机器行为逐字不变；导入链坏了不放行。"""
+        """改价盘要管理员。判据只在 `bll.auth.service.can_admin`（单机模式恒为真）；导入链坏了不放行。"""
         try:
-            from bll.auth.service import can, current_identity
+            from bll.auth.service import can_admin
 
-            if current_identity().via == "standalone":
-                return True
-            return can("admin")
+            return can_admin()
         except ImportError as exc:
             import sys
 
@@ -300,6 +298,10 @@ class PricingActivity(PageActivity):
         return "当前账号没有查看价格的权限，报价内容不予显示。"
 
     def refresh(self) -> None:
+        admin = self._can_admin()
+        for btn in (getattr(self, "_remove_item_btn", None), getattr(self, "_remove_rule_btn", None)):
+            if btn is not None:
+                btn.setEnabled(admin)
         if not self._can_see_price():
             # 不藏入口，进来如实说没权限（公司文案惯例）
             self._hint.setText(self._price_denied_text())
@@ -573,6 +575,8 @@ class PricingActivity(PageActivity):
         set_btn_role(remove, "fail")
         remove.clicked.connect(lambda: self._delete_row("price_items", self._items_table))
         bar.addWidget(remove)
+        #: 删价目行只给管理员（2026-10-14 用户「只给管理员删」）：没有权限就灰着（铁律 12：灰着不说为什么）
+        self._remove_item_btn = remove
         col.addLayout(bar)
 
         self._items_table = QTableWidget(0, 8)
@@ -685,6 +689,7 @@ class PricingActivity(PageActivity):
         set_btn_role(remove, "fail")
         remove.clicked.connect(lambda: self._delete_row("price_rules", self._rules_table))
         bar.addWidget(remove)
+        self._remove_rule_btn = remove
         col.addLayout(bar)
 
         self._rules_table = QTableWidget(0, 5)
@@ -885,15 +890,18 @@ class PricingActivity(PageActivity):
             self._hint.setText(f"打不开数据库：{exc}")
             return
         try:
-            conn.execute(f"DELETE FROM {table_name} WHERE id = ?", (int(item.text()),))
-            conn.commit()
+            # 删的那一句收进 bll（2026-10-14：明言AI 也走它，`bll/pricing/engine.delete_price_rows`；
+            # 只给管理员删、每条记一笔更改记录，都在那一处）
+            from bll.pricing.engine import delete_price_rows
+
+            said = delete_price_rows(conn, table_name, [int(item.text())])
             if table_name == "price_items":
                 self._reload_items(conn)
             else:
                 self._reload_rules(conn)
         finally:
             conn.close()
-        self._hint.setText("已删除。")
+        self._hint.setText(said)
 
 
 def _spin(name: str, lo: float, hi: float, decimals: int) -> QDoubleSpinBox:

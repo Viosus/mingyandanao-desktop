@@ -152,6 +152,14 @@ class FileDropCard(QFrame):
             b.setEnabled(False)
         self.decided.emit(action, self._path)
 
+    def is_undecided(self) -> bool:
+        """三颗键都还没点过（对话页发消息时把这种卡片按「让 AI 读」处理，2026-10-14）。"""
+        return self._read_btn.isEnabled()
+
+    def decide(self, action: str) -> None:
+        """程序替人点一下（同点那颗键，键一样灰掉）。发消息时还没点的卡片走这里。"""
+        self._decide(action)
+
     def set_result(self, text: str) -> None:
         """把处理结果写回卡片（人话，不是异常）。"""
         for b in self._buttons:

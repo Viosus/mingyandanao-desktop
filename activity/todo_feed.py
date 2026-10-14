@@ -321,6 +321,12 @@ class TodoFeed(QObject):
         self._manual_loaded = True
         self._store_note = local_store.last_note()
 
+    def reload_manual(self) -> None:
+        """别处改过 todos.json（明言AI 的待办工具，2026-10-14）：内存里那份作废、下次用到时重读，并通知界面。
+        不重读的话，人之后在界面上勾一下就把内存里那份整份写回去——AI 刚加的被冲掉、刚删的被写回来。"""
+        self._manual_loaded = False
+        self.changed.emit()
+
     def add_manual(self, title: str, remind_at="") -> TodoItem:
         """加一条手写待办（可带提醒时间）。空白标题、认不出的提醒时间抛 ValueError（中文）；
         落盘失败不抛，条目照样在清单里、原因在 `note()`。"""

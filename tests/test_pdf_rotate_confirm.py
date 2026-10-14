@@ -202,20 +202,22 @@ def test_a_broken_pdf_says_so_in_chinese(tmp_path) -> None:
 # ---------------------------------------------------------------- 这扇窗
 
 def test_the_dialog_starts_at_no_turn_and_the_buttons_move_it(tmp_path) -> None:
+    """缺省不转；「这一页…」那几颗动的是选中的这一页（2026-10-14 起逐页，`turns()` 按页交回）。"""
     from PySide6.QtWidgets import QApplication
 
     QApplication.instance() or QApplication([])
     from ui.widgets.pdf_rotate_dialog import PdfRotateDialog
 
     dlg = PdfRotateDialog(_upright_pdf(tmp_path / "窗.pdf"))
-    assert dlg.turn() == 0, "缺省不转——绝大多数单据本来就是正的"
+    assert dlg.turns() == {}, "缺省不转——绝大多数单据本来就是正的"
     dlg._right.click()                                       # noqa: SLF001
-    assert dlg.turn() == 90
+    assert dlg.turns() == {0: 90}
     dlg._right.click()                                       # noqa: SLF001
-    assert dlg.turn() == 180
+    assert dlg.turns() == {0: 180}
     dlg._left.click()                                        # noqa: SLF001
-    assert dlg.turn() == 90
-    assert not dlg._prev.isVisible()                         # noqa: SLF001 - 一页的文件不摆翻页键
+    assert dlg.turns() == {0: 90}
+    assert dlg._list.isHidden()                              # noqa: SLF001 - 一页的文件不摆那一列缩略图
+    assert dlg._all_row.isHidden()                           # noqa: SLF001 - 也不摆「全部…」那一排
     dlg.close()
 
 
@@ -231,25 +233,25 @@ def _two_page_pdf(path: Path) -> Path:
     return path
 
 
-def test_the_icon_buttons_carry_only_their_names(tmp_path) -> None:
-    """四颗图标键的悬停与读屏名就是名字本身（2026-09-28 铁律 12）：不接「：一句说明」，
-    翻页键灰着就是灰着，悬停不换成「已经是第一页了」（2026-09-26 那条「置灰要说为什么」由铁律 12 取代）。"""
+def test_the_buttons_carry_only_their_names(tmp_path) -> None:
+    """键上只有名字（2026-09-28 铁律 12），悬停与读屏名不接「：一句说明」；
+    2026-10-14 起是「这一页…」「全部…」两排带字的键，原先那四颗图标键（转两颗、翻页两颗）没了——翻页靠左边那一列。"""
     from PySide6.QtWidgets import QApplication
 
     QApplication.instance() or QApplication([])
     from ui.widgets.pdf_rotate_dialog import PdfRotateDialog
 
     dlg = PdfRotateDialog(_two_page_pdf(tmp_path / "两页.pdf"))
-    prev, nxt = dlg._prev, dlg._next                         # noqa: SLF001
-    names = {dlg._left: "向左转 90 度", dlg._right: "向右转 90 度",   # noqa: SLF001
-             prev: "上一页", nxt: "下一页"}
+    names = {dlg._left: "这一页逆时针转", dlg._right: "这一页顺时针转",          # noqa: SLF001
+             dlg._flip: "这一页转 180 度", dlg._all_left: "全部逆时针转",          # noqa: SLF001
+             dlg._all_right: "全部顺时针转", dlg._all_flip: "全部转 180 度",       # noqa: SLF001
+             dlg._all_reset: "全部不转"}                                            # noqa: SLF001
     for btn, name in names.items():
-        assert btn.toolTip() == name and btn.accessibleName() == name, (btn.toolTip(), name)
-    assert not prev.isEnabled() and nxt.isEnabled()
-    nxt.click()
-    assert not nxt.isEnabled() and prev.isEnabled()
-    for btn, name in names.items():
-        assert btn.toolTip() == name, "翻页之后悬停不许换成一句为什么"
+        assert btn.text() == name
+        assert btn.toolTip() in ("", name), (btn.toolTip(), name)
+    assert dlg._list.count() == 2                            # noqa: SLF001
+    dlg._list.setCurrentRow(1)                               # noqa: SLF001
+    assert dlg._page == 2                                    # noqa: SLF001
     dlg.close()
 
 

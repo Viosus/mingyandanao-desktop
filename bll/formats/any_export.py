@@ -886,6 +886,111 @@ def export_drawing_pdf(src: str | Path, *, conn: sqlite3.Connection | None = Non
     return got.path, said
 
 
+def _unique(path: Path) -> Path:
+    """同一秒里出两份同名的（`A.dwg` 与 `A.dxf`）不许互相盖掉：撞名就在后面接 _2、_3……"""
+    if not path.exists():
+        return path
+    for k in range(2, 1000):
+        cand = path.with_name(f"{path.stem}_{k}{path.suffix}")
+        if not cand.exists():
+            return cand
+    return path
+
+
+def _flags_said(flags: list[str], limit: int) -> str:
+    if not flags:
+        return ""
+    more = f"等 {len(flags)} 条" if len(flags) > limit else ""
+    return "　要注意的：" + "；".join(flags[:limit]) + more
+
+
+def export_drawings_pdf(paths, *, merge: bool, conn: sqlite3.Connection | None = None,
+                        out_path: str | Path | None = None, should_stop=None,
+                        progress: Callable[[str], None] | None = None,
+                        names: list[str] | None = None, page_mode: str = "auto",
+                        **_ignored) -> tuple[list[str], str]:
+    """几份 CAD 图纸 → PDF：分开转（每份一份 PDF）或并成一份（2026-10-14 用户「放几份图纸转pdf的时候
+    就问用户是分开转还是并成一份」）。返回 (产物路径列表, 一句话)；`merge=True` 时列表最多一份。
+
+    - `page_mode`：分页办法（auto / sheet / layout / whole / tile），对每一份都管用（`bll/dwg/to_pdf`）；
+    - `names`：产物命名与书签用的显示名（云端取回的件按内容寻址命名，路径的名字认不出是哪份）；没给按路径的名字；
+    - `out_path`：并成一份时是那一份的路径；分开转时当**目录**用（给的是一个 .pdf 文件名就取它所在的目录）；
+      都没给落导出目录；
+    - 并成一份：一份画不出来就整份不出并点名（`to_pdf.render_pdfs`）；
+    - 分开转：画不出来的那几份点名、其余照出；**按了停止就一份都不留**（已经出的也删掉，同图纸转图片那条：
+      半套和整套从外观上分不出缺了哪几份），所以登记放在全部画完之后；
+    - 登记照单份那一条（`doc_kind='converted'`）。
+    """
+    from bll.dwg.to_pdf import STOPPED_NOTE, render_pdf, render_pdfs
+
+    items = _paths_of(paths) if paths else []
+    if not items:
+        return [], "没有要转的图纸。"
+    given = list(names or [])
+    shown = [str(given[i]) if i < len(given) and given[i] else p.name for i, p in enumerate(items)]
+    try:
+        folder = _out_dir()
+    except OSError as exc:
+        return [], f"导出目录建不出来：{exc}"
+    stamp = clock.stamp()
+
+    if merge:
+        first = Path(shown[0]).stem or "图纸"
+        stem = first if len(items) == 1 else f"{first}等{len(items)}份"
+        out = Path(out_path) if out_path else _unique(folder / f"{stem}_图纸_{stamp}.pdf")
+        got = render_pdfs(items, out, mode=page_mode, names=shown, should_stop=should_stop,
+                          progress=progress)
+        if not got.ok:
+            return [], got.note or "这几份图纸没并成一份。"
+        _register(conn, got.path)
+        said = (f"已把 {len(items)} 份图纸并成一份 PDF：共 {got.pages} 页，"
+                f"出到 {Path(got.path).name}。") + _flags_said(got.flags, 4)
+        return [got.path], said
+
+    if out_path:
+        dest = Path(out_path)
+        dest = dest.parent if dest.suffix.lower() == ".pdf" else dest
+    else:
+        dest = folder
+    made: list[str] = []
+    lines: list[str] = []
+    failed: list[str] = []
+    flags: list[str] = []
+    stopped = False
+    for i, (p, name) in enumerate(zip(items, shown), start=1):
+        if should_stop is not None and should_stop():
+            stopped = True
+            break
+        prefix = f"第 {i} / {len(items)} 份「{name}」："
+        say = (lambda text, _p=prefix: progress(_p + text)) if progress is not None else None
+        target = _unique(dest / f"{Path(name).stem or '图纸'}_图纸_{stamp}.pdf")
+        got = render_pdf(p, target, mode=page_mode, should_stop=should_stop, progress=say)
+        if got.stopped:
+            stopped = True
+            break
+        if not got.ok:
+            failed.append(f"{name}：{(got.note or '没转出来。').rstrip('。')}")
+            continue
+        made.append(got.path)
+        lines.append(f"{Path(got.path).name}（{got.note}）")
+        flags += [f"{name}：{f}" for f in got.flags]
+    if stopped:
+        for one in made:
+            try:
+                Path(one).unlink()
+            except OSError:
+                pass
+        return [], STOPPED_NOTE
+    for one in made:
+        _register(conn, one)
+    bits = []
+    if made:
+        bits.append(f"已转成 {len(made)} 份 PDF：" + "、".join(lines) + "。")
+    if failed:
+        bits.append("没转出来的：" + "；".join(failed) + "。")
+    return made, "".join(bits) + _flags_said(flags, 4)
+
+
 def export_drawing_images(src: str | Path, *, conn: sqlite3.Connection | None = None,
                           page_mode: str = "auto", dpi: int = 150,
                           progress: Callable[[str], None] | None = None,
@@ -1019,6 +1124,6 @@ def image_for_cad(src: str | Path) -> tuple[str, str]:
 # 只剩三条用例在用，用例改成直接调 `export_content_as(..., fmt="xlsx")`。
 
 __all__ = ["AiDoc", "AiTable", "AiText", "Content", "DOC_KIND", "ExcelLayout", "TABLE_FORMATS",
-           "export_content_as", "export_doc", "export_doc_with_layout",
+           "export_content_as", "export_doc", "export_doc_with_layout", "export_drawings_pdf",
            "export_scan_table_as", "export_table", "export_text_file", "image_for_cad",
            "write_doc_xlsx", "write_table_xlsx"]

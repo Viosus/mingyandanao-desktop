@@ -151,6 +151,153 @@ def rules_window_case(fmt):
     return label, run
 
 
+def rotate_dialog_case(fmt, workdir):
+    """整理页「PDF 方向确认窗」（2026-09-18 加；2026-10-14 改成逐页：左边一列缩略图在**后台线程**里渲）。
+
+    样本现造（三页 A4，第 2 页字倒着写；reportlab，不读 samples、不联网），落在隔离出来的目录里。
+    先**不模态地**露出来，等缩略图线程把三页渲完、按字的方向判出第 2 页该转 180 度（这一步要在 PySide2 上
+    真走一遍：线程、信号、QImage），点「这一页顺时针转」「全部顺时针转」核一遍角度；再真 exec 一次，由自己排的
+    计时器关掉（没 exec 到就抛，不许空跑报绿）。返回 (说明, 可调对象)。
+    """
+    label = "整理页 PDF 方向确认窗（逐页缩略图 + 后台线程）"
+
+    def run() -> None:
+        import time
+        from pathlib import Path
+
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication
+        from reportlab.lib.pagesizes import A4
+        from reportlab.pdfgen import canvas
+
+        from ui.widgets.pdf_rotate_dialog import PdfRotateDialog
+
+        pdf = Path(str(workdir)) / "win7_sweep_rotate.pdf"
+        c = canvas.Canvas(str(pdf), pagesize=A4)
+        w, h = A4
+        for i in range(3):
+            c.saveState()
+            if i == 1:
+                c.translate(w, h)
+                c.rotate(180)
+            for k in range(3):
+                c.drawString(60, h - 100 - k * 30, f"WIN7 SWEEP ROTATE PAGE {i + 1} LINE {k + 1} 12345")
+            c.restoreState()
+            c.showPage()
+        c.save()
+
+        dlg = PdfRotateDialog(pdf, parent=fmt)
+        try:
+            dlg.setModal(False)
+            dlg.show()
+            end = time.monotonic() + 30
+            while time.monotonic() < end and (dlg._worker is not None or len(dlg._thumb_raw) < 3):  # noqa: SLF001
+                QApplication.processEvents()
+                time.sleep(0.02)
+            if len(dlg._thumb_raw) != 3:                                  # noqa: SLF001
+                raise RuntimeError(f"缩略图没渲全：{sorted(dlg._thumb_raw)}")   # noqa: SLF001
+            if dlg.turns() != {1: 180}:
+                raise RuntimeError(f"按字的方向没判出第 2 页倒着：{dlg.turns()}")
+            dlg._list.setCurrentRow(0)                                    # noqa: SLF001
+            dlg._right.click()                                            # noqa: SLF001
+            dlg._all_right.click()                                        # noqa: SLF001
+            if dlg.turns() != {0: 180, 1: 270, 2: 90}:
+                raise RuntimeError(f"逐页 / 全部转出来的角度不对：{dlg.turns()}")
+            dlg.hide()
+            # exec 真被调到那一下记一笔（外面每条入口都排着 80 / 260 / 600ms 的「关掉弹着的窗」，上一条留下的
+            # 那几个可能抢在自己的计时器前头把它关掉——那也算弹出来了，只是角度不归它核）
+            seen: list = []
+            accepted: list = []
+            real_exec = PdfRotateDialog.exec
+
+            def spy(self, *a, **k):
+                seen.append(True)
+                return real_exec(self, *a, **k)
+
+            def closer(tries=[0]) -> None:                               # noqa: B006 - 一次 run 里共用的计数
+                m = QApplication.activeModalWidget()
+                if m is dlg:
+                    accepted.append(True)
+                    m.accept()
+                    return
+                tries[0] += 1
+                if tries[0] < 200 and not dlg.isHidden():
+                    QTimer.singleShot(30, closer)
+
+            dlg.setModal(True)
+            PdfRotateDialog.exec = spy
+            try:
+                QTimer.singleShot(30, closer)
+                code = dlg.exec()
+            finally:
+                PdfRotateDialog.exec = real_exec
+            if not seen:
+                raise RuntimeError("方向确认窗没有真弹出来")
+            if accepted and int(code) != 1:
+                raise RuntimeError(f"点了「按这个方向转」，窗回的是 {code}")
+            if dlg._worker is not None:                                   # noqa: SLF001
+                raise RuntimeError("关窗之后缩略图线程还挂着")
+        finally:
+            dlg.deleteLater()
+
+    return label, run
+
+
+def drawings_pdf_choice_case(fmt):
+    """整理页「几份图纸转 PDF：分开转还是并成一份」那扇小窗（2026-10-14 加，QDialog 不是 QMessageBox）。
+
+    走**真入口** `_ask_drawings_pdf_mode`：自己排的计时器认出那扇窗、点「并成一份」，入口要回 merge；
+    没 exec 到就抛（不许空跑报绿）。跑完把整理页的开关复位。返回 (说明, 可调对象)。
+    """
+    label = "整理页 几份图纸转 PDF（分开转 / 并成一份）"
+
+    def run() -> None:
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication
+
+        from activity.format_activity import _DrawingsPdfModeDialog
+
+        saved = fmt._exec_dialogs                                     # noqa: SLF001
+        # exec 真被调到那一下记一笔（同 `rotate_dialog_case`：上一条留下的计时器可能抢先把它关掉——那也算弹出来了，
+        # 只是那一次入口回空串）；自己的计时器点到了「并成一份」，入口就得回 merge
+        seen: list = []
+        clicked: list = []
+        over: list = []
+        real_exec = _DrawingsPdfModeDialog.exec
+
+        def spy(self, *a, **k):
+            seen.append(True)
+            return real_exec(self, *a, **k)
+
+        def closer(tries=[0]) -> None:                               # noqa: B006 - 一次 run 里共用的计数
+            m = QApplication.activeModalWidget()
+            if isinstance(m, _DrawingsPdfModeDialog):
+                clicked.append(True)
+                m._merge.click()                                      # noqa: SLF001
+                return
+            tries[0] += 1
+            if tries[0] < 200 and not over:
+                QTimer.singleShot(30, closer)
+
+        _DrawingsPdfModeDialog.exec = spy
+        try:
+            fmt._exec_dialogs = True                                  # noqa: SLF001
+            QTimer.singleShot(30, closer)
+            got = fmt._ask_drawings_pdf_mode(3)                       # noqa: SLF001
+        finally:
+            over.append(True)                                         # 还排着的计时器不再接着找
+            _DrawingsPdfModeDialog.exec = real_exec
+            fmt._exec_dialogs = saved                                 # noqa: SLF001
+        if not seen:
+            raise RuntimeError("「分开转 / 并成一份」那扇窗没有真弹出来")
+        if clicked and got != "merge":
+            raise RuntimeError(f"点了「并成一份」，入口回的是「{got}」")
+        if not clicked and got != "":
+            raise RuntimeError(f"窗被关掉了，入口回的却是「{got}」")
+
+    return label, run
+
+
 def caption_close_case(window):
     """壳层「标题栏关闭（有草稿）」：自绘标题栏右上角那颗关闭键（2026-09-28 真无边框）。
 
@@ -562,20 +709,11 @@ def main() -> int:
     if fmt is not None:
         # PDF 方向确认窗（2026-09-18 加）。**它是 QDialog 不是 QMessageBox**，
         # 所以上面那条「QMessageBox 在 PySide2 + offscreen 上必段错误」的缺口不适用，
-        # 这一关对它是真 exec 得到的。样本用仓库里的真 PDF；samples 不在就跳过这一条
-        # （samples 是真实客户数据、不进 git，别因为它缺就让整关变红）。
-        from pathlib import Path
-
-        sample = (Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-                  / "samples" / "26.8.17金昌达合同带料钢均质夹胶.pdf")
-        if sample.is_file():
-            def _pdf_rotate_dialog():
-                from ui.widgets.pdf_rotate_dialog import PdfRotateDialog
-
-                dlg = PdfRotateDialog(sample, parent=fmt)
-                return dlg.exec()
-
-            cases.append(("格式页 PDF 方向确认窗", _pdf_rotate_dialog))
+        # 这一关对它是真 exec 得到的。2026-10-14 改成逐页（左边一列缩略图在后台线程里渲）：
+        # 样本改成现造的三页 PDF（原先用 samples 里的真合同，samples 不在就整条跳过），见 `rotate_dialog_case`。
+        cases.append(rotate_dialog_case(fmt, sandbox))
+        # 几份图纸转 PDF 先问「分开转 / 并成一份」（2026-10-14 加，QDialog）。见 `drawings_pdf_choice_case`
+        cases.append(drawings_pdf_choice_case(fmt))
 
     # 「转换规则」编辑窗（2026-09-18 加）2026-09-30 撤掉了：转换规则并进 AI 规则库，那颗键改成跳到
     # 知识库「AI 规矩」页签，不再弹窗，这一关少一个模态入口。

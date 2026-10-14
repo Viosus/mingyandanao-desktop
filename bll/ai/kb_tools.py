@@ -7,8 +7,12 @@ AI 只是被动收到装配好的几页。（记录库 / 常用功能那两个 `
 口径：
 - 写操作一律 `readonly=False`，过确认卡片；**权限的判据在 bll 那一层**（`bll/knowledge/store` 调 `bll/auth/caps.py`），这里不另判一份。工具上的 `requires_cap` 只是让模型在出卡片之前就知道做不了。
 - 提议人人可：`kb_page_propose` 存成待确认、公司共享。
-- **AI 不能删**（2026-09-04 用户第 6 条，`tests/test_ai_no_delete.py` 锁着）：公司知识给的是「关掉」
-  （状态改成已关掉，能恢复）；要删回界面上由有权限的人删。
+- **删除放开了**（2026-10-14 用户「删除要放开到所有，可以推翻 9.04 的那一条，用户确定就行」）：原先「AI 不能删」，
+  公司知识只给「关掉」。现在 `kb_page_delete` / `skill_delete` 都在普通对话里，每次都过确认卡片（readonly=False），
+  权限照界面同一道闸（`bll/knowledge/store` / `bll/rules/store` 调 `bll/auth/caps.py`）。
+- **普通对话里能确认规则**（同日拍板「普通对话里有审核权限的人可以直接确认规则」）：`skill_confirm` / `skill_reject` /
+  `skill_reopen` 要「审核确认」、`skill_update` / `skill_close` / `skill_delete` 要「维护 AI 规则」，不再要维护模式对话；
+  `skill_propose` 带 `confirm_now` 时有审核权限的人一张卡交完就生效，带 `mine` 记成「我自己」的规则（不用审核，同 10-08 口径）。
 - 检索只看公司库里的页（知识文件里随程序发的那几页不在这里改，也改不了）。
 - **收件规则不从对话里交、也不从对话里改**（2026-10-04，`model.is_inbox_page`）：它是程序照着判 AI收件箱
   「这一项算不算缺」的结构化句式，第一版不让 AI 起草（评审：AI 起草会漏掉客户，规则一下就放宽到所有单）；
@@ -53,26 +57,160 @@ def _owner_zh(owner: str) -> str:
 
 # ---------------------------------------------------------------- 公司知识
 
+#: kb_page_search 一次最多列几页；kb_page_get 一次最多交多少字正文（参考资料一页能有几万字，分段取）
+_PAGE_LIST_CAP = 100
+_PAGE_TEXT_CAP = 8000
+
+
+def _int_arg(args: dict, key: str, default: int, lo: int, hi: int) -> int:
+    try:
+        n = int(args.get(key) if args.get(key) not in (None, "") else default)
+    except (TypeError, ValueError):
+        n = default
+    return max(lo, min(hi, n))
+
+
+def _file_knowledge(keyword: str, status: str) -> list:
+    """知识文件里的页（随程序发的、本机数据盘上的；规则与用户记忆不算）。公司库里同 (归属, slug) 的那一行盖住它，
+    由调用方去重。关键词按标题 / 正文 / 命中词逐字找（同库里那条 LIKE 的口径）。"""
+    from bll.knowledge.model import MEMORY_KIND, RULE_KIND
+    from bll.knowledge.sources import load_shipped
+
+    try:
+        files, _problems = load_shipped()
+    except Exception:  # noqa: BLE001 - 文件读不出就只列库里的
+        return []
+    out = []
+    for p in files:
+        if p.kind in (RULE_KIND, MEMORY_KIND):
+            continue
+        if status and p.status != status:
+            continue
+        if keyword and keyword not in (p.title + p.body + "".join(p.match_terms or ())):
+            continue
+        out.append(p)
+    return out
+
+
+def _page_row(p, snippet: int = 300) -> dict:
+    from bll.knowledge.model import FEATURE_ZH, KIND_ZH, SOURCE_ZH, STATUS_ZH
+
+    body = p.body or ""
+    return {"id": p.db_id if p.db_id is not None else p.id, "title": p.title,
+            "status": STATUS_ZH.get(p.status, p.status), "kind": KIND_ZH.get(p.kind, p.kind),
+            "feature": FEATURE_ZH.get(p.feature, p.feature), "owner": _owner_zh(p.owner),
+            "source": SOURCE_ZH.get(p.source, p.source), "字数": len(body),
+            "body": body[:snippet] + ("…" if len(body) > snippet else "")}
+
+
 def kb_page_search(conn, args: dict) -> str:
-    """按关键词查公司库里的知识页（标题、正文、客户、命中词）。只读。**不含规则**——规则用 skill_list。"""
+    """按关键词查公司知识的页：公司库里的 + 知识文件里的（随程序发的、本机文件）。只读。**不含规则**——规则用 skill_list。
+    2026-10-14：原先只列公司库里的、一次最多 20 页，看不全；现在能翻页（`offset`），正文全文用 kb_page_get。"""
     from bll.knowledge import store
-    from bll.knowledge.model import FEATURE_ZH, KIND_ZH, STATUS_ZH
     from bll.knowledge.sources import current_owner_name
 
     keyword = str(args.get("keyword") or "").strip()
     status = str(args.get("status") or "").strip()
+    limit = _int_arg(args, "limit", 20, 1, _PAGE_LIST_CAP)
+    offset = _int_arg(args, "offset", 0, 0, 100000)
     pages, why = store.list_pages(conn, owner=current_owner_name(), keyword=keyword, status=status,
-                                  rules=False, limit=20)
-    if why:
-        return why
-    if not pages:
+                                  rules=False, limit=5000)
+    keys = {(p.owner, p.slug) for p in pages}
+    files = [p for p in _file_knowledge(keyword, status) if (p.owner, p.slug) not in keys]
+    every = list(pages) + files
+    if not every:
+        if why:
+            return why
         return "公司知识里没有相关的页" if keyword else "公司知识里还没有页"
-    return _dump({"count": len(pages), "pages": [
-        {"id": p.db_id, "title": p.title, "status": STATUS_ZH.get(p.status, p.status),
-         "kind": KIND_ZH.get(p.kind, p.kind),
-         "feature": FEATURE_ZH.get(p.feature, p.feature), "owner": _owner_zh(p.owner),
-         "body": p.body[:300] + ("…" if len(p.body) > 300 else "")}
-        for p in pages]})
+    shown = every[offset:offset + limit]
+    out = {"count": len(every), "这次列的是": f"第 {offset + 1}～{offset + len(shown)} 页" if shown else "没有了",
+           "pages": [_page_row(p) for p in shown],
+           "说明": "正文只列了开头；要看全文用 kb_page_get 传 id。"}
+    if offset + len(shown) < len(every):
+        out["后面还有"] = f"{len(every) - offset - len(shown)} 页，接着列传 offset={offset + len(shown)}"
+    if why:
+        out["公司库"] = why
+    return _dump(out)
+
+
+def _find_page(conn, raw):
+    """kb_page_get / 预览用：整数 = 公司库里的那一页；字串 = 知识文件里的那一页（kb_page_search 列出来的 id）。
+    返回 (Page 或 None, 找不到时那一句)。"""
+    from bll.knowledge import store
+
+    text = str(raw if raw is not None else "").strip()
+    if not text:
+        return None, "参数缺失：id（kb_page_search 列出来的 id）"
+    if text.isdigit():
+        try:
+            row = conn.execute(f"SELECT * FROM {store.TABLE} WHERE id = ?", (int(text),)).fetchone()
+        except Exception as exc:  # noqa: BLE001
+            return None, store._trouble(exc, "读不出这一页")       # noqa: SLF001
+        if row is None:
+            return None, f"没有编号为 {text} 的页。"
+        return store.row_to_page(row), ""
+    hit = next((p for p in _file_knowledge("", "") if p.id == text), None)
+    if hit is None:
+        return None, f"公司知识里没有「{text}」这一页。"
+    return hit, ""
+
+
+def kb_page_get(conn, args: dict) -> str:
+    """读公司知识的一页全文（2026-10-14 用户「可否查询所有公司知识」：原先只看得到前 300 字）。只读。
+    一次最多交 `_PAGE_TEXT_CAP` 字，长的（参考资料一页能有几万字）按 `offset` 接着取。"""
+    from bll.knowledge.model import RULE_KIND
+
+    page, why = _find_page(conn, args.get("id"))
+    if page is None:
+        return why
+    if page.kind == RULE_KIND:
+        return f"「{page.title}」是 AI 规则，用 skill_get 看。"
+    body = page.body or ""
+    offset = _int_arg(args, "offset", 0, 0, max(0, len(body)))
+    part = body[offset:offset + _PAGE_TEXT_CAP]
+    row = _page_row(page, snippet=0)
+    row.pop("body", None)
+    row["正文"] = part
+    end = offset + len(part)
+    if end < len(body):
+        row["后面还有"] = f"{len(body) - end} 字，接着读传 offset={end}"
+    if offset:
+        row["这次从第几个字起"] = offset + 1
+    if page.match_terms:
+        row["命中词"] = "、".join(page.match_terms)
+    if page.customer:
+        row["客户"] = page.customer
+    return _dump(row)
+
+
+def kb_page_delete(conn, args: dict) -> str:
+    """删公司知识的几页（2026-10-14 删除放开：过确认卡片；权限照界面那道闸，公司共享的要「维护知识库」，
+    自己的个人页不拦）。只删公司库里的页——知识文件里的（随程序发的、本机文件）删不了，只能关掉。"""
+    from bll.knowledge import store
+
+    ids = _ids(args)
+    if not ids:
+        return "参数缺失：ids（公司库里那几页的编号，整数）"
+    return store.delete_pages(conn, ids, updated_by=_who())
+
+
+def preview_kb_page_delete(conn, args: dict) -> list[str]:
+    """确认卡上摆的那几行：删的是哪几页、删了找不回来。查不到返回空列表，不拦确认。"""
+    from bll.knowledge import store
+
+    ids = _ids(args)
+    if not ids:
+        return []
+    try:
+        marks = ",".join("?" * len(ids))
+        rows = conn.execute(f"SELECT * FROM {store.TABLE} WHERE id IN ({marks})", ids).fetchall()
+        pages = [store.row_to_page(r) for r in rows]
+    except Exception:  # noqa: BLE001
+        return []
+    if not pages:
+        return []
+    names = "；".join(f"「{p.title}」（编号 {p.db_id}，{_owner_zh(p.owner)}）" for p in pages)
+    return [f"动的是：删除公司知识 {len(pages)} 页：{names}", "删掉之后：找不回来"]
 
 
 def search_reference(conn, args: dict) -> str:
@@ -246,6 +384,8 @@ def skill_propose(conn, args: dict, ctx=None) -> str:
     from bll.rules import assistant
     from bll.rules import store as rules_store
 
+    from bll.knowledge.sources import current_owner_name
+
     program_rule = str(args.get("enforce") or "") == "program"
     title = str(args.get("title") or "").strip()
     body = str(args.get("body") or "").strip()
@@ -254,12 +394,22 @@ def skill_propose(conn, args: dict, ctx=None) -> str:
     base, why = _base_page(conn, args.get("rule_id"))
     if why:
         return why
+    # 「我自己」的规则（2026-10-14）：归属记成现在登录的这个人，提了就生效、只对他自己（`rules_store.propose` 认 owner）。
+    # 改已有的那一条时归属照那一条的（公司共享的那一条交的改法还是公司的，要审核）。
+    mine = _truthy(args.get("mine")) and base is None
+    owner = ""
+    if mine:
+        owner = current_owner_name()
+        if not owner:
+            return "没登录公司账号，记不了「我自己」的规则（个人规则按账号记）。"
+    elif base is not None:
+        owner = str(getattr(base, "owner", "") or "")
     args = assistant.with_base_scope(args, base)
     page = Page(slug=slugify(title), title=title or "程序执行的规则", body=body or "（由程序按参数写）",
                 feature=str(args.get("feature") or assistant.DEFAULT_FEATURE).strip() or assistant.DEFAULT_FEATURE,
                 layout=str(args.get("layout") or "any").strip() or "any",
                 stage=str(args.get("stage") or "global").strip() or "global",
-                kind=RULE_KIND, priority=_rule_priority(args), owner="", status="pending",
+                kind=RULE_KIND, priority=_rule_priority(args), owner=owner, status="pending",
                 source="db", source_ref=str(getattr(ctx, "source_ref", "") or "对话里提议"))
     if is_inbox_page(page):
         return _inbox_refused("交")
@@ -271,10 +421,22 @@ def skill_propose(conn, args: dict, ctx=None) -> str:
         page.slug = base.slug
     wanted = str(args.get("source_text") or "").strip()
     source_text = assistant.said_by_user(conn, getattr(ctx, "session_id", 0), wanted) if wanted else ""
-    ok, said, _ref = rules_store.propose(conn, page, base=base, updated_by=_who(), source_text=source_text)
+    ok, said, ref = rules_store.propose(conn, page, base=base, updated_by=_who(), source_text=source_text)
     if ok and wanted and not source_text:
         said += " 原话没在这段对话里找到，没存原话。"
+    if ok and _truthy(args.get("confirm_now")) and str(ref).startswith("ver:"):
+        # 有「审核确认」的人交完当场确认（2026-10-14 拍板「普通对话里有审核权限的人可以直接确认规则」）：
+        # 只走 `rules_store.confirm` 那一条路（权限、收件规则、程序参数那几道闸一道不少），没权限时那一句照实接在后面。
+        # 冲突在交之前已经由 skill_check 查过并告诉了用户（chat_service 拦着「没查过不许交」）
+        _live, confirmed = rules_store.confirm_now(conn, ref, updated_by=_who())
+        said = f"{said} {confirmed}"
     return said
+
+
+def _truthy(value) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "是", "对")
+    return bool(value)
 
 
 def _feature_hit(page, feature: str) -> bool:
@@ -299,6 +461,8 @@ def skill_list(conn, args: dict) -> str:
     stage = str(args.get("stage") or "").strip()
     status = str(args.get("status") or "").strip()
     keyword = str(args.get("keyword") or "").strip()
+    limit = _int_arg(args, "limit", 50, 1, _PAGE_LIST_CAP)
+    offset = _int_arg(args, "offset", 0, 0, 100000)
     picked = [p for p in rules
               if _feature_hit(p, feature)
               and (not stage or p.stage in (stage, "global"))
@@ -310,10 +474,12 @@ def skill_list(conn, args: dict) -> str:
     if not picked:
         return _dump({**head, "rules": [], "说明": "没有匹配的规则"})
     out = []
-    for p in picked[:50]:
+    shown = picked[offset:offset + limit]
+    for p in shown:
         extra = p.extra or {}
         row = {"id": p.id, "title": p.title,
                "status": STATUS_ZH.get(p.status, p.status), "level": priority_zh(p),
+               "owner": "我自己" if p.owner else "公司共享",
                "feature": _INBOX_FEATURE_SHOWN if is_inbox_rule(p) else FEATURE_ZH.get(p.feature, p.feature),
                "layout": LAYOUT_ZH.get(p.layout, p.layout),
                "stage": STAGE_ZH.get(p.stage, p.stage),
@@ -324,7 +490,124 @@ def skill_list(conn, args: dict) -> str:
         if extra.get("enforce") == "program":
             row["怎么执行"] = "程序执行（不发给 AI）"
         out.append(row)
+    head["这次列的是"] = f"第 {offset + 1}～{offset + len(shown)} 条" if shown else "没有了"
+    head["说明"] = "正文只列了开头；要看全文用 skill_get 传 id。"
+    if offset + len(shown) < len(picked):
+        head["后面还有"] = f"{len(picked) - offset - len(shown)} 条，接着列传 offset={offset + len(shown)}"
     return _dump({**head, "rules": out})
+
+
+def skill_get(conn, args: dict) -> str:
+    """读一条规则的全文（2026-10-14 用户「可否查询所有 AI 规矩」：skill_list 只给前 300 字）。只读。
+    等审的改法与生效的那一版都在时两份都给；程序执行的规则给参数。程序规则（`shipped:…`）不在规则库里。"""
+    from bll.knowledge.model import FEATURE_ZH, LAYOUT_ZH, SOURCE_ZH, STAGE_ZH, STATUS_ZH, priority_zh
+
+    ref = _ref_of(args.get("id"))
+    if not ref:
+        return "参数缺失：id（skill_list 里 id 那一格）"
+    if ref.startswith("shipped:"):
+        return _HARD_REFUSED.format(ref=ref)
+    rules, why = _all_rules(conn)
+    hits = [p for p in rules if p.id == ref or (ref.startswith("rule:") and f"rule:{p.db_id}" == ref)]
+    if not hits:
+        return why or f"规则库里没有「{ref}」这一条（skill_list 里 id 那一格写的是什么就传什么）。"
+    out = []
+    for p in hits:
+        extra = p.extra or {}
+        row = {"id": p.id, "title": p.title, "status": STATUS_ZH.get(p.status, p.status),
+               "level": priority_zh(p), "owner": "我自己" if p.owner else "公司共享",
+               "feature": FEATURE_ZH.get(p.feature, p.feature), "layout": LAYOUT_ZH.get(p.layout, p.layout),
+               "stage": STAGE_ZH.get(p.stage, p.stage), "source": SOURCE_ZH.get(p.source, p.source),
+               "body": p.body}
+        if getattr(p, "updated_by", ""):
+            row["提议人 / 改的人"] = p.updated_by
+        if extra.get("enforce") == "program":
+            row["怎么执行"] = "程序执行（不发给 AI）"
+            row["参数"] = extra.get("params") or {}
+        out.append(row)
+    return _dump(out[0] if len(out) == 1 else {"这一条有几份": len(out), "rules": out})
+
+
+def skill_reject(conn, args: dict) -> str:
+    """驳回等审的规则（新提的整条没了；给已有那一条交的改法驳回之后生效的那一版不动）。要「审核确认」。"""
+    from bll.rules import store as rules_store
+
+    refs = _refs(args)
+    if not refs:
+        return "参数缺失：ids（skill_list 里 id 那一格：ver:N 或 rule:N）"
+    hard = next((r for r in refs if r.startswith(("shipped:", "local:"))), "")
+    if hard:
+        return f"{hard} 不是等审的规则，驳回不了。"
+    return rules_store.reject(conn, refs, updated_by=_who())
+
+
+def skill_close(conn, args: dict) -> str:
+    """关掉生效的规则（不再发给 AI，能重新打开）。要「维护 AI 规则」（自己的个人规则不拦）。
+    本机文件里的那一条在这个位置上记一行「已关掉」（`close_file_rule`）。"""
+    from bll.rules import store as rules_store
+
+    refs = _refs(args)
+    if not refs:
+        return "参数缺失：ids（skill_list 里 id 那一格）"
+    hard = next((r for r in refs if r.startswith("shipped:")), "")
+    if hard:
+        return _HARD_REFUSED.format(ref=hard)
+    said: list[str] = []
+    local = [r for r in refs if r.startswith("local:")]
+    if local:
+        files, _why = _all_rules(conn)
+        for ref in local:
+            page = next((p for p in files if p.id == ref), None)
+            if page is None:
+                said.append(f"规则库里没有「{ref}」这一条。")
+                continue
+            _ok, one = rules_store.close_file_rule(conn, page, updated_by=_who())
+            said.append(one)
+    rest = [r for r in refs if not r.startswith("local:")]
+    if rest:
+        said.append(rules_store.close(conn, rest, updated_by=_who()))
+    return " ".join(s for s in said if s)
+
+
+def skill_reopen(conn, args: dict) -> str:
+    """重新打开关掉的规则（那一版重新发给 AI）。要「审核确认」。"""
+    from bll.rules import store as rules_store
+
+    refs = _refs(args)
+    if not refs:
+        return "参数缺失：ids（skill_list 里 id 那一格：rule:N）"
+    return rules_store.reopen(conn, refs, updated_by=_who())
+
+
+def _rule_titles(conn, refs) -> list[str]:
+    """确认卡上点名用：编号 → 「标题」（编号）。查不到的照编号写。"""
+    from bll.rules import store as rules_store
+
+    out = []
+    for ref in refs:
+        try:
+            page = rules_store.page_of(conn, ref)
+        except Exception:  # noqa: BLE001
+            page = None
+        out.append(f"「{page.title}」（{ref}）" if page is not None else ref)
+    return out
+
+
+def preview_skill_ids(verb: str, tail: str = ""):
+    """给几个按编号动规则的写工具造确认卡预览：「动的是：<verb> N 条规则：…」+ 可选的后果那一行。"""
+    def preview(conn, args: dict) -> list[str]:
+        refs = _refs(args)
+        if not refs:
+            return []
+        try:
+            names = _rule_titles(conn, refs)
+        except Exception:  # noqa: BLE001
+            return []
+        lines = [f"动的是：{verb} {len(refs)} 条规则：" + "；".join(names)]
+        if tail:
+            lines.append(f"删掉之后：{tail}")
+        return lines
+    return preview
 
 
 def skill_confirm(conn, args: dict) -> str:
@@ -391,7 +674,8 @@ def _is_prompt_rule(conn, ref: str) -> bool:
 
 
 def skill_delete(conn, args: dict) -> str:
-    """删规则（只在维护模式里给看）。要「维护 AI 规则」。`ver:N` = 撤回那一份等审的改法；随程序发的删不了，只能关掉。"""
+    """删规则（2026-10-14 起普通对话里也有，过确认卡片）。要「维护 AI 规则」（自己的个人规则不拦）。
+    `ver:N` = 撤回那一份等审的改法；程序规则删不了。"""
     from bll.rules import store as rules_store
 
     refs = _refs(args)
@@ -406,7 +690,7 @@ def skill_delete(conn, args: dict) -> str:
 
 
 def skill_update(conn, args: dict) -> str:
-    """改一条规则（只改给到的字段）：交一份新的改法，确认之前生效的那一版不动。要「维护 AI 规则」。
+    """改一条规则（只改给到的字段）：交一份新的改法，确认之前生效的那一版不动。要「维护 AI 规则」（2026-10-14 起普通对话里也有）。
 
     `id`：skill_list 里 id 那一格——`rule:N` / `ver:N`（老的整数当 `rule:N`）= 规则中心里的那一条；
     `local:…` = 本机文件里的那一条，交一份它在这家公司的改法，确认之后盖住它。
@@ -498,7 +782,7 @@ def _page_ids(conn, args: dict) -> tuple[list[int], str]:
     """ids 里只收公司知识的页（照 `_rule_ids` 反过来写）：混进了规则如实说、一条都不动。
 
     2026-10-04：普通会话里有「审核确认」的人用 kb_page_confirm 就能确认规则（它原先不分类型），
-    绕过了「确认规则只在维护模式」，也绕过了确认规则前看冲突那一眼（skill_confirm）。"""
+    绕过了确认规则前看冲突那一眼（skill_confirm）。2026-10-14 起 skill_confirm 也在普通对话里了，这道分流照旧留着。"""
     from bll.knowledge import store
     from bll.knowledge.model import RULE_KIND
 
@@ -513,12 +797,12 @@ def _page_ids(conn, args: dict) -> tuple[list[int], str]:
     rules = [int(r["id"]) for r in rows if str(r["kind"] or "") == RULE_KIND]
     if rules:
         return [], (f"编号 {'、'.join(map(str, rules))} 是 AI 规则，没有确认"
-                    "（规则用 skill_confirm（维护模式））。")
+                    "（规则用 skill_confirm）。")
     return ids, ""
 
 
 def kb_page_confirm(conn, args: dict) -> str:
-    """待确认 → 已确认（开始发给 AI）。要「审核确认」。只收公司知识的页，规则用 skill_confirm（维护模式）。"""
+    """待确认 → 已确认（开始发给 AI）。要「审核确认」。只收公司知识的页，规则用 skill_confirm。"""
     from bll.knowledge import store
 
     ids, why = _page_ids(conn, args)

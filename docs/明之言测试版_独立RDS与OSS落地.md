@@ -298,9 +298,8 @@ curl -s -o /dev/null -w "%{http_code}\n" http://106.15.230.133/erpf/            
 
 | 功能 | 在 `mzy` 上 | 判据在哪 |
 |---|---|---|
-| 设置页「同步综合管理系统」、AI 工具 `sync_crm` | 三步各说「读不了综合管理系统的表（表不存在）」 | `bll/erp_link/sync.py` |
-| AI 查客户回款 / 应收（`get_customer_finance` / `get_receivables`） | 「表不存在」 | `bll/erp_link/finance.py` |
-| 合同号像 `JX` 加九位数字时去若依查号 | 查不到当不存在（不放行、不报错） | `bll/store/order_ops.is_external_order_no` |
+| ~~设置页「同步综合管理系统」、AI 工具 `sync_crm`、AI 查客户回款 / 应收~~ | 2026-10-14 若依整套删了，两家都没有了 | — |
+| 合同号像 `JX` 加九位数字 | 只认库里的订单与导进来的生产任务单（2026-10-14 起两家一样，不再去若依查号） | `bll/store/order_ops.external_order_exists` |
 | 资源页「导入客户资料表」、客户页「双端同步」 | 照常（都不碰若依） | — |
 | AI 收件箱「工厂能不能做」 | 没放 `plant.yaml` 就「判断不了：设备参数还没填」 | `bll/inbox/capability.py` |
 | 知识库 | 随包的 17 条规则照用；公司知识、参考资料、我的记忆从空开始（表在第 2 节建了） | `bll/knowledge/` |

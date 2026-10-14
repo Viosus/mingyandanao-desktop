@@ -29,8 +29,12 @@ heavy_model: ""
 heavy_min_chars: 120
 
 # 二、这一轮已经跑到第几次模型调用。绕了好几轮工具的，按定义就不是简单问题。
-#     （上限是 chat_service._MAX_TOOL_ROUNDS = 8）
+#     （上限是下面的 max_tool_rounds）
 heavy_tool_rounds: 3
+
+# 用户说一句话，明言AI 最多调几次模型（读表、开工具组、改、再核一遍都各算一次）。
+# 2026-10-14 前写死 8，改一张长表常常撞上；缺省 20，夹在 4～50。代码层有同样一份缺省
+max_tool_rounds: 20
 
 # 三、维护模式会话（要改本厂规矩，得看全册）一律用强模型。
 heavy_in_maintenance: true
@@ -45,9 +49,6 @@ heavy_tools:
   - excel_set_cells
   - read_drawing_text
   - link_drawing_no
-  - get_customer_finance
-  - get_receivables
-  - sync_crm
   - open_form
   # 规则助手（2026-10-10）：问清、查草稿、交规则是要动脑子的活，查过一次草稿之后的那几轮走强模型
   - skill_check

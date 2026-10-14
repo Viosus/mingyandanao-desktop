@@ -1,0 +1,106 @@
+"""明言AI 每个对话里用户放进过哪些文件（2026-10-14，存在本机）。
+
+由来：用户 2026-10-14 核对明言AI：「可否不错误读取会话历史中的文件，而是正确读取用户最近发的文件？」。
+2026-09-23 起对话页记着「这个会话里放进来的文件」、每轮交给模型当缺省，但名单**只在内存里**——重启程序、
+重新打开一个老对话，名单就空了，模型只能从历史回答里提到的旧编号去猜。现在存进本机一份。
+
+口径：
+- 文件 `<data_root>/cache/chat_session_files.json`，按 `db_identity.db_key()` 分库存（两个库的对话编号会撞号）。
+- 一个对话一条：`files` = [{file_id, name, seq}]（先放的在前，`seq` = 放的时候这个对话里已经发过几句话），
+  `sends` = 发过几句话。「最近那一批」= seq 最大的那几份，由对话页算（`activity/chat_activity.context_files`）。
+- 只存编号与文件名，不存路径、不存内容；每个库最多留 `_KEEP_SESSIONS` 个对话（老的先丢）。
+- 读写失败一律当没有：这只是给模型的一个缺省，坏了最多回到「模型自己去找」，绝不拦住对话。写用临时文件 + 替换。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+#: 每个库最多记几个对话（一个对话一条，几十个字节）
+_KEEP_SESSIONS = 300
+#: 一个对话最多记几份文件（新的留着）
+_KEEP_FILES = 40
+
+
+def _path() -> Path:
+    from bll.config import data_path
+
+    return Path(data_path("cache", "chat_session_files.json"))
+
+
+def _read() -> dict:
+    try:
+        raw = json.loads(_path().read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _db() -> str:
+    from bll.store.db_identity import db_key
+
+    return db_key()
+
+
+def load(session_id) -> tuple[list[dict], int]:
+    """(这个对话里放过的文件, 发过几句话)。没有就 ([], 0)。"""
+    try:
+        entry = _read().get(_db(), {}).get(str(int(session_id)), {})
+    except (TypeError, ValueError, AttributeError):
+        return [], 0
+    files = []
+    for f in entry.get("files") or []:
+        try:
+            files.append({"file_id": int(f["file_id"]), "name": str(f.get("name") or ""),
+                          "seq": int(f.get("seq") or 0)})
+        except (TypeError, ValueError, KeyError):
+            continue
+    try:
+        sends = int(entry.get("sends") or 0)
+    except (TypeError, ValueError):
+        sends = 0
+    return files, sends
+
+
+def save(session_id, files: list[dict], sends: int) -> None:
+    """存这个对话的名单（整条替换）。失败只进 stderr。"""
+    try:
+        sid = str(int(session_id))
+    except (TypeError, ValueError):
+        return
+    try:
+        data = _read()
+        mine = data.setdefault(_db(), {})
+        mine.pop(sid, None)                 # 挪到最后：最近用过的最后丢
+        mine[sid] = {"files": [{"file_id": int(f["file_id"]), "name": str(f.get("name") or ""),
+                                "seq": int(f.get("seq") or 0)} for f in files[-_KEEP_FILES:]],
+                     "sends": int(sends)}
+        while len(mine) > _KEEP_SESSIONS:
+            mine.pop(next(iter(mine)))
+        p = _path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, p)
+    except Exception as exc:  # noqa: BLE001 - 记不下最多是下次打开这个对话名单是空的
+        print(f"[chat] 对话文件名单没存下: {exc!r}", file=sys.stderr, flush=True)
+
+
+def forget(session_id) -> None:
+    """对话删掉了：名单一起丢。"""
+    try:
+        sid = str(int(session_id))
+        data = _read()
+        mine = data.get(_db(), {})
+        if sid not in mine:
+            return
+        mine.pop(sid, None)
+        p = _path()
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, p)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[chat] 对话文件名单没删掉: {exc!r}", file=sys.stderr, flush=True)

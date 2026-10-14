@@ -51,8 +51,7 @@ Word 合同 `exports_contract._fmt`、对账单 `exports_statement_xls`、立面
 `dwg/pieces`（14 处）、`check/cross_box._sizes_text`、`dwg/service` 的自动读取上限也都换成了 `fmt_num`。
 
 **有意没收进来的**（别「顺手」并掉）：`exports_order._num` 读不成数时原样交出原值（「数值原样」：
-库里那一格写着字，单据上就照那几个字印，不变成空、也不变成 None）；`erp_link/finance._num` 只把若依库的
-Decimal 转成 float、读不成的原样交回；
+库里那一格写着字，单据上就照那几个字印，不变成空、也不变成 None）；
 `formats/drawing_sheets._fmt_num` 给 xlsx 格子的是**数**不是字（换成字，格子类型就变了）；
 对账单的 `yuan()` 是钱的写法（带角分的固定两位，17377.20 不去尾零，照原版）；
 `dwg/pdf_vector` 那一处 `.6g` 是比例换算系数，本来就只要 6 位有效数字。

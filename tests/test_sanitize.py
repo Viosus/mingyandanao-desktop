@@ -22,8 +22,27 @@ def test_strip_emoji_real_case() -> None:
 
 
 def test_strip_emoji_variety() -> None:
-    for ch in "✅❌⚠️🔴📋🎉👍★●■→":
+    for ch in "✅❌⚠️🔴📋🎉👍★●■↑":
         assert strip_emoji(f"前{ch}后") == "前后", ch
+
+
+def test_an_arrow_between_two_numbers_becomes_a_word_not_a_glued_number() -> None:
+    """2026-10-14 真 qwen 改完 80 格回「D5 1001→1011」，原先箭头整个删掉，屏上成了「10011011」。"""
+    from bll.ai.sanitize import sanitize_reply
+
+    assert sanitize_reply("D5 1001→1011") == "D5 1001 到 1011"
+    assert sanitize_reply("宽 1001 → 1011，高 2000⇒2010") == "宽 1001 到 1011，高 2000 到 2010"
+    assert sanitize_reply("合同↔料单") == "合同 对 料单"
+    assert sanitize_reply("1011←1001") == "1011 从 1001"
+    # 别的箭头照删，但两个数不许焊在一起
+    assert strip_emoji("12↑34") == "12 34"
+    # 行首当列表符号用的、行尾的照删
+    assert sanitize_reply("→ 先核对\n然后报价 →") == "先核对\n然后报价"
+    # 数字一个字不改
+    out = sanitize_reply("D5–D84 共 80 行（1001→1011 … 1080→1090）")
+    for n in ("1001", "1011", "1080", "1090"):
+        assert n in out
+    assert "10011011" not in out
 
 
 def test_strip_bold_keeps_content() -> None:

@@ -1,0 +1,437 @@
+"""明言AI 的业务工具（`bll/ai/biz_tools.py`，2026-10-14）：待办、AI 收件箱、报价与价目表、归一词典。
+
+全部落在 `tmp_path` 的临时 SQLite 与 conftest 隔离好的 `todos.json` 里，零联网（模型钉成 mock）。
+看价权限按 `tests/test_price_gate_fails_closed.py` 的写法 monkeypatch `bll.auth.service.can_see_price`；
+归一词典的身份按 `tests/test_caps_gates.py` 的写法钉 `bll.auth.caps._identity`。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest  # noqa: E402
+
+from bll.ai import biz_tools as bt  # noqa: E402
+from bll.auth import caps  # noqa: E402
+from bll.auth.service import Identity  # noqa: E402
+from bll.store import db as db_mod  # noqa: E402
+
+
+@pytest.fixture
+def conn(tmp_path):
+    c = db_mod.connect(str(tmp_path / "biz.db"))
+    yield c
+    c.close()
+
+
+@pytest.fixture
+def price_ok(monkeypatch):
+    import bll.auth.service as svc
+
+    monkeypatch.setattr(svc, "can_see_price", lambda *a, **k: True)
+
+
+@pytest.fixture
+def price_denied(monkeypatch):
+    import bll.auth.service as svc
+
+    monkeypatch.setattr(svc, "can_see_price", lambda *a, **k: False)
+
+
+@pytest.fixture
+def price_unknown(monkeypatch):
+    import bll.auth.service as svc
+
+    def boom(*a, **k):
+        raise RuntimeError("配置读坏了")
+
+    monkeypatch.setattr(svc, "can_see_price", boom)
+
+
+def _who(*granted, membership="basic", username="sales"):
+    return Identity(username, membership, "cloud", "jxqc", caps=tuple(granted))
+
+
+@pytest.fixture
+def as_user(monkeypatch):
+    def use(ident):
+        monkeypatch.setattr(caps, "_identity", lambda ident_=None: ident_ if ident_ is not None else ident)
+    return use
+
+
+# ================================================================ 待办
+
+def _todos():
+    from bll.todos import local_store
+
+    return local_store.load()
+
+
+def test_todo_add_list_update_delete_roundtrip(conn):
+    said = bt.todo_add(conn, {"title": "给冠鲁回电话", "remind_at": "2099-01-02 09:30"})
+    assert said.startswith("已记下待办「给冠鲁回电话」") and "2099-01-02 09:30" in said
+    bt.todo_add(conn, {"title": "催料单"})
+    listed = json.loads(bt.todo_list(conn, {}))
+    assert listed["条数"] == 2
+    by_title = {r["内容"]: r for r in listed["手写待办"]}
+    assert by_title["给冠鲁回电话"]["提醒时间"] == "2099-01-02 09:30"
+    assert by_title["给冠鲁回电话"]["到点没有"] == "还没到"
+    assert by_title["催料单"]["提醒时间"] == "不提醒"
+    assert "会后待办" in listed["说明"]
+
+    key = by_title["给冠鲁回电话"]["key"]
+    said = bt.todo_update(conn, {"key": key, "title": "给冠鲁回电话（王总）", "remind_at": "", "done": True})
+    assert "内容改成「给冠鲁回电话（王总）」" in said and "清掉了提醒时间" in said and "标成做完了" in said
+    item = next(t for t in _todos() if t.key == key)
+    assert item.title == "给冠鲁回电话（王总）" and item.remind_at == "" and item.done
+
+    # 做完的缺省不列，include_done 才列
+    assert json.loads(bt.todo_list(conn, {}))["条数"] == 1
+    assert json.loads(bt.todo_list(conn, {"include_done": True}))["条数"] == 2
+
+    said = bt.todo_delete(conn, {"keys": [key, "manual:不存在"]})
+    assert "已删除 1 条待办" in said and "给冠鲁回电话（王总）" in said and "manual:不存在" in said
+    assert [t.title for t in _todos()] == ["催料单"]
+
+
+def test_todo_add_refuses_bad_input_and_writes_nothing(conn):
+    assert "没有加" in bt.todo_add(conn, {"title": "  "})
+    said = bt.todo_add(conn, {"title": "催款", "remind_at": "明天上午"})
+    assert "不是「年-月-日 时:分」的样子" in said and "没有加" in said
+    said = bt.todo_add(conn, {"title": "催款", "remind_at": "2026-02-30 09:00"})
+    assert "不是一个真日子" in said
+    assert _todos() == []
+
+
+def test_todo_update_refuses_before_touching_the_file(conn):
+    bt.todo_add(conn, {"title": "催料单"})
+    key = _todos()[0].key
+    assert "没有改" in bt.todo_update(conn, {"key": key})
+    assert "没有改" in bt.todo_update(conn, {"key": key, "title": "新的", "remind_at": "下周"})
+    assert "没有改" in bt.todo_update(conn, {"key": key, "done": "也许"})
+    assert "没有改" in bt.todo_update(conn, {"key": key, "title": ""})
+    assert _todos()[0].title == "催料单"                    # 一样都没动
+    assert "没有这条待办" in bt.todo_update(conn, {"key": "manual:nope", "done": True})
+    assert "会后待办" in bt.todo_update(conn, {"key": "meeting:3:4", "done": True})
+    assert "参数缺失" in bt.todo_update(conn, {"done": True})
+
+
+def test_todo_update_treats_null_as_not_given(conn):
+    """模型常把没打算改的参数也带上、值是 null：那不是「把内容改成空」，是没给。"""
+    bt.todo_add(conn, {"title": "催料单", "remind_at": "2099-01-02 09:30"})
+    key = _todos()[0].key
+    said = bt.todo_update(conn, {"key": key, "title": None, "remind_at": None, "done": True})
+    assert said == "待办「催料单」：标成做完了。"
+    item = _todos()[0]
+    assert item.done and item.title == "催料单" and item.remind_at == "2099-01-02 09:30"
+    assert bt.preview_todo_update(conn, {"key": key, "title": None, "done": False}) == [
+        "动的是：改待办「催料单」：标成没做完"]
+
+
+def test_todo_delete_needs_keys_and_skips_meeting_ones(conn):
+    assert "参数缺失" in bt.todo_delete(conn, {"keys": []})
+    said = bt.todo_delete(conn, {"keys": ["meeting:3:4"]})
+    assert "会后待办删不了" in said and "一条都没有删" in said
+
+
+def test_todo_previews(conn):
+    assert bt.preview_todo_add(conn, {"title": "催款", "remind_at": "2099-01-02 09:30"}) == [
+        "动的是：新加一条待办「催款」，到 2099-01-02 09:30 提醒"]
+    assert bt.preview_todo_add(conn, {"title": ""}) == []
+    assert bt.preview_todo_add(conn, {"title": "催款", "remind_at": "随便"}) == []
+    bt.todo_add(conn, {"title": "催料单"})
+    key = _todos()[0].key
+    lines = bt.preview_todo_update(conn, {"key": key, "done": True})
+    assert lines == ["动的是：改待办「催料单」：标成做完了"]
+    assert bt.preview_todo_update(conn, {"key": "manual:nope", "done": True}) == []
+    assert bt.preview_todo_update(conn, {"key": key, "title": ""}) == []
+    lines = bt.preview_todo_delete(conn, {"keys": [key]})
+    assert lines == ["动的是：删除待办「催料单」", "删掉之后：找不回来"]
+    assert bt.preview_todo_delete(conn, {"keys": ["manual:nope"]}) == []
+    for line in lines:
+        assert line.startswith(("动的是：", "删掉之后："))
+
+
+# ================================================================ AI 收件箱
+
+def test_inbox_status_reports_the_zero_model_verdict(tmp_path, monkeypatch):
+    from bll.ai import llm_client
+    from tests.inbox_builders import add_contract, add_file, add_material, add_order, new_db
+
+    def no_model(*a, **k):
+        raise AssertionError("收件箱查询不许叫模型")
+
+    monkeypatch.setattr(llm_client, "chat", no_model)
+    c = new_db(tmp_path)
+    oid = add_order(c)
+    cf = add_file(c, oid, "冠鲁合同.xls", doc_kind="contract")
+    mf = add_file(c, oid, "冠鲁料单.xls", doc_kind="material_list")
+    add_contract(c, oid, cf, requirements="1、精磨四边\n2、钢化打3C标+代码\n3、铁架裸片运至工地")
+    add_material(c, oid, mf, [("6超白钢+12A+6超白钢", 1200, 2400), ("6超白钢+12A+6超白钢", 1000, None)])
+    out = json.loads(bt.inbox_status(c, {"order_no": "JX260814051"}))
+    assert out["合同号"] == "JX260814051" and out["文件夹里的文件"] == 2
+    assert out["结论"].startswith("收到")
+    received = {r["项"]: r for r in out["已收到"]}
+    assert any("磨边" in k or "边" in k for k in received), received
+    assert out["没收到"], "冠鲁这一单缺业务员等几项"
+    assert all("项" in r and "说明" in r for r in out["没收到"])
+    assert "可推断" in out and all(r["注意"].startswith("这是推断") for r in out["可推断"])
+    assert "零模型" in out["怎么算的"]
+    c.close()
+
+
+def test_inbox_status_not_found(conn):
+    assert "没有找到合同号或单据号「JX999」" in bt.inbox_status(conn, {"order_no": "JX999"})
+    assert "参数缺失" in bt.inbox_status(conn, {})
+
+
+# ================================================================ 报价与价目表
+
+def _seed_pricing(conn, *, bad_line=False) -> int:
+    oid = int(conn.execute("INSERT INTO orders(contract_no, customer) VALUES('HT001','山东冠鲁')").lastrowid)
+    ml = int(conn.execute("INSERT INTO material_lists(order_id, project_name) VALUES(?, '歇甲庄')",
+                          (oid,)).lastrowid)
+    conn.execute("INSERT INTO material_lines(material_list_id, glass_no, product_config, width_mm, height_mm,"
+                 " qty, remark) VALUES(?, '1-1', '6厚钢化', 1000, 2000, 2, '')", (ml,))
+    if bad_line:
+        conn.execute("INSERT INTO material_lines(material_list_id, glass_no, product_config, width_mm,"
+                     " height_mm, qty, remark) VALUES(?, '1-2', '价目表里没有的配置', 1000, 1000, 1, '')", (ml,))
+    conn.execute("INSERT INTO price_books(name, enabled) VALUES('标准价目表', 1)")
+    conn.execute("INSERT INTO price_items(price_book_id, product_config, unit_price) VALUES(1, '6厚钢化', 128)")
+    conn.execute("INSERT INTO price_items(price_book_id, product_config, unit_price) VALUES(1, '8厚钢化', 150)")
+    conn.execute("INSERT INTO price_rules(price_book_id, name, kind, amount, condition_json, enabled, seq)"
+                 " VALUES(1, '异形加价', 'percent_of_base', 15, ?, 1, 0)",
+                 (json.dumps({"remark_contains": ["异形"]}, ensure_ascii=False),))
+    conn.commit()
+    return oid
+
+
+def test_quote_preview_computes_without_saving(conn, price_ok):
+    _seed_pricing(conn)
+    out = json.loads(bt.quote_preview(conn, {"order_no": "HT001"}))
+    assert out["价目表"] == "标准价目表" and out["行数"] == 1
+    row = out["明细"][0]
+    assert row["玻璃编号"] == "1-1" and row["单价元每㎡"] == "128" and row["金额元"] == "512"
+    assert out["合计金额元"] == "512" and out["合计面积㎡"] == "4"
+    assert conn.execute("SELECT COUNT(*) FROM quotes").fetchone()[0] == 0
+
+
+def test_quote_preview_unpriceable_line_gives_reason_and_no_total(conn, price_ok):
+    _seed_pricing(conn, bad_line=True)
+    out = json.loads(bt.quote_preview(conn, {"order_no": "HT001"}))
+    bad = [r for r in out["明细"] if "算不出" in r]
+    assert len(bad) == 1 and "金额元" not in bad[0]
+    assert out["合计金额元"].startswith("不给出")
+
+
+def test_quote_tools_refuse_without_price_permission(conn, price_denied):
+    _seed_pricing(conn)
+    for said in (bt.quote_preview(conn, {"order_no": "HT001"}), bt.price_books(conn, {}),
+                 bt.price_books(conn, {"book_id": 1})):
+        assert "没有查看价格的权限" in said and "128" not in said
+    assert "没有存报价" in bt.quote_save(conn, {"order_no": "HT001"})
+    assert conn.execute("SELECT COUNT(*) FROM quotes").fetchone()[0] == 0
+    assert "没有删" in bt.price_rows_delete(conn, {"table": "price_items", "ids": [1]})
+    assert conn.execute("SELECT COUNT(*) FROM price_items").fetchone()[0] == 2
+
+
+def test_price_gate_unknown_refuses(conn, price_unknown):
+    _seed_pricing(conn)
+    said = bt.quote_preview(conn, {"order_no": "HT001"})
+    assert "判不出" in said and "128" not in said and "RuntimeError" not in said
+
+
+def test_quote_preview_not_found_and_no_material(conn, price_ok):
+    assert "没有找到合同号或单据号「HT404」" in bt.quote_preview(conn, {"order_no": "HT404"})
+    conn.execute("INSERT INTO orders(contract_no, customer) VALUES('HT002','甲')")
+    conn.commit()
+    assert "还没有料单明细" in bt.quote_preview(conn, {"order_no": "HT002"})
+    _seed_pricing(conn)
+    assert "没有编号为 99 的价目表" in bt.quote_preview(conn, {"order_no": "HT001", "book_id": 99})
+
+
+def test_quote_save_stores_a_new_version_each_time(conn, price_ok):
+    _seed_pricing(conn)
+    said = bt.quote_save(conn, {"order_no": "HT001"})
+    assert said == "合同号「HT001」已存为第 1 版报价：共 1 行，合计面积 4 ㎡，合计金额 512 元。"
+    assert "第 2 版" in bt.quote_save(conn, {"order_no": "HT001"})
+    rows = conn.execute("SELECT version, total_amount FROM quotes ORDER BY version").fetchall()
+    assert [(r[0], r[1]) for r in rows] == [(1, 512.0), (2, 512.0)]
+    assert "没有存" in bt.quote_save(conn, {"order_no": "HT404"})
+
+
+def test_preview_quote_save(conn, price_ok):
+    _seed_pricing(conn)
+    lines = bt.preview_quote_save(conn, {"order_no": "HT001"})
+    assert lines == ["动的是：给合同号「HT001」存一版报价（第 1 版，按「标准价目表」算，共 1 行，合计金额 512 元）"]
+    assert bt.preview_quote_save(conn, {"order_no": "HT404"}) == []
+
+
+def test_preview_quote_save_hides_money_without_permission(conn, price_denied):
+    _seed_pricing(conn)
+    lines = bt.preview_quote_save(conn, {"order_no": "HT001"})
+    assert lines and "512" not in lines[0]
+
+
+def test_price_books_lists_books_and_one_book(conn, price_ok):
+    _seed_pricing(conn)
+    out = json.loads(bt.price_books(conn, {}))
+    assert out["价目表"] == [{"id": 1, "名称": "标准价目表", "客户": "通用", "启用": "是", "价目行": 2, "加价规则": 1}]
+    one = json.loads(bt.price_books(conn, {"book_id": 1}))
+    assert [r["id"] for r in one["价目行"]] == [1, 2]
+    assert one["价目行"][0]["单价元每㎡"] == "128"
+    rule = one["加价规则"][0]
+    assert rule["计价方式"] == "按基价百分比" and rule["触发条件"] == "备注含：异形"
+    assert "没有编号为 7 的价目表" in bt.price_books(conn, {"book_id": 7})
+
+
+def test_price_rows_delete_and_preview(conn, price_ok):
+    _seed_pricing(conn)
+    lines = bt.preview_price_rows_delete(conn, {"table": "price_items", "ids": [1, 9]})
+    assert lines[0] == "动的是：删除价目行 #1「6厚钢化」，单价 128 元/㎡"
+    assert lines[1].startswith("删掉之后：")
+    said = bt.price_rows_delete(conn, {"table": "price_items", "ids": [1, 9]})
+    assert said == "已删除 1 条价目行（编号 1）。编号 9 已经不在了。"
+    assert [r[0] for r in conn.execute("SELECT id FROM price_items")] == [2]
+    assert "已删除 1 条加价规则" in bt.price_rows_delete(conn, {"table": "price_rules", "ids": [1]})
+    assert "table 只能是" in bt.price_rows_delete(conn, {"table": "orders", "ids": [1]})
+    assert "参数缺失" in bt.price_rows_delete(conn, {"table": "price_items", "ids": ["一"]})
+    assert bt.preview_price_rows_delete(conn, {"table": "price_items", "ids": [404]}) == []
+    assert bt.preview_price_rows_delete(conn, {"table": "orders", "ids": [1]}) == []
+
+
+def test_preview_price_rows_delete_hides_price_without_permission(conn, price_denied):
+    _seed_pricing(conn)
+    lines = bt.preview_price_rows_delete(conn, {"table": "price_items", "ids": [1]})
+    assert lines[0] == "动的是：删除价目行 #1「6厚钢化」" and "128" not in "".join(lines)
+
+
+def test_delete_price_rows_only_takes_the_two_price_tables(conn):
+    from bll.pricing.engine import delete_price_rows
+
+    _seed_pricing(conn)
+    before = conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0]
+    for bad in ("orders", "price_books", "price_items; DROP TABLE orders", "", "PRICE_ITEMS"):
+        said = delete_price_rows(conn, bad, [1])
+        assert said.startswith("不能删") and "price_items" in said
+    assert conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == before
+    assert conn.execute("SELECT COUNT(*) FROM price_items").fetchone()[0] == 2
+    assert delete_price_rows(conn, "price_items", [7, 8]) == "编号 7、8 已经不在了。一条都没有删。"
+    assert "不是整数" in delete_price_rows(conn, "price_items", ["x"])
+    assert delete_price_rows(conn, "price_items", [1, 1, 2]) == "已删除 2 条价目行（编号 1、2）。"
+
+
+def test_pricing_page_delete_row_goes_through_the_engine(tmp_path, monkeypatch):
+    """报价页「删除选中」改走 `engine.delete_price_rows`；提示条说那一句（删了几条、编号，2026-10-14 起）。"""
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    path = str(tmp_path / "pricing_ui.db")
+    c = db_mod.connect(path)
+    _seed_pricing(c)
+    c.close()
+    real = db_mod.connect
+    monkeypatch.setattr(db_mod, "connect", lambda p=None: real(path))
+    calls = []
+    import bll.pricing.engine as engine
+
+    real_delete = engine.delete_price_rows
+    monkeypatch.setattr(engine, "delete_price_rows", lambda *a, **k: calls.append(a[1:]) or real_delete(*a, **k))
+
+    from activity.pricing_activity import PricingActivity
+
+    page = PricingActivity()
+    monkeypatch.setattr(page, "_can_see_price", lambda: True)
+    page.refresh()
+    page.show_section("items")
+    assert page._items_table.rowCount() == 2                     # noqa: SLF001
+    page._items_table.selectRow(0)                               # noqa: SLF001
+    page._delete_row("price_items", page._items_table)           # noqa: SLF001
+    assert page._hint.text().startswith("已删除 1 条价目行")       # noqa: SLF001 - 说 bll 那一句（2026-10-14）
+    assert page._items_table.rowCount() == 1                     # noqa: SLF001
+    assert calls == [("price_items", [1])]
+    page.deleteLater()
+
+
+# ================================================================ 归一词典
+
+def _norm(conn, dict_type, variant, standard, status="confirmed") -> int:
+    cur = conn.execute("INSERT INTO normalize_dict(dict_type, variant, standard, status) VALUES(?,?,?,?)",
+                       (dict_type, variant, standard, status))
+    conn.commit()
+    return int(cur.lastrowid)
+
+
+def test_normalize_list_filters(conn):
+    _norm(conn, "品名", "精磨", "精磨边")
+    _norm(conn, "品名", "粗磨", "粗磨边", status="pending")
+    _norm(conn, "客户名", "冠鲁", "山东冠鲁玻璃有限公司")
+    out = json.loads(bt.normalize_list(conn, {}))
+    assert out["词典一共"] == 3 and out["符合条件的"] == 3
+    assert {r["状态"] for r in out["词条"]} == {"生效", "待确认"}
+    pend = json.loads(bt.normalize_list(conn, {"status": "pending"}))
+    assert [r["别写法"] for r in pend["词条"]] == ["粗磨"]
+    hit = json.loads(bt.normalize_list(conn, {"keyword": "冠鲁"}))
+    assert [r["标准写法"] for r in hit["词条"]] == ["山东冠鲁玻璃有限公司"]
+    lim = json.loads(bt.normalize_list(conn, {"limit": 1}))
+    assert len(lim["词条"]) == 1 and "没列出的" in lim
+    assert "status 只能是" in bt.normalize_list(conn, {"status": "maybe"})
+
+
+def test_normalize_add_goes_through_the_gate(conn, as_user):
+    as_user(_who())
+    said = bt.normalize_add(conn, {"dict_type": "品名", "variant": "精磨", "standard": "精磨边"})
+    assert "待确认的提议" in said
+    assert conn.execute("SELECT status FROM normalize_dict").fetchone()[0] == "pending"
+    as_user(_who("rules.edit"))
+    assert bt.normalize_add(conn, {"dict_type": "品名", "variant": "粗磨", "standard": "粗磨边"}).startswith("已添加")
+    assert "都要填" in bt.normalize_add(conn, {"dict_type": "品名", "variant": "", "standard": "x"})
+
+
+def test_normalize_delete_and_confirm(conn, as_user):
+    a = _norm(conn, "品名", "精磨", "精磨边", status="pending")
+    b = _norm(conn, "品名", "粗磨", "粗磨边")
+    as_user(_who())
+    assert "没有删" in bt.normalize_delete(conn, {"ids": [a]})
+    assert "没有确认" in bt.normalize_confirm(conn, {"ids": [a]})
+    as_user(_who("kb.review"))
+    said = bt.normalize_confirm(conn, {"ids": [a, b, 99]})
+    assert said.startswith("已确认 1 条") and f"编号 {b} 本来就生效" in said and "编号 99 不在词典里" in said
+    assert "没有待确认的词条" in bt.normalize_confirm(conn, {"ids": [b]})
+    as_user(_who("rules.edit"))
+    said = bt.normalize_delete(conn, {"ids": [a, 99]})
+    assert said.startswith("已删除 1 条") and "编号 99 本来就不在词典里" in said
+    assert "不在词典里，没有删" in bt.normalize_delete(conn, {"ids": [99]})
+    assert "参数缺失" in bt.normalize_delete(conn, {"ids": []})
+    assert [r[0] for r in conn.execute("SELECT id FROM normalize_dict")] == [b]
+
+
+def test_normalize_previews(conn, as_user):
+    a = _norm(conn, "品名", "精磨", "精磨边", status="pending")
+    b = _norm(conn, "品名", "粗磨", "粗磨边")
+    as_user(_who())
+    add = bt.preview_normalize_add(conn, {"dict_type": "品名", "variant": "钢", "standard": "钢化"})
+    assert add == ["动的是：新加归一词条「钢」→「钢化」（品名），存成待确认的提议（没有「维护 AI 规则」权限）"]
+    assert bt.preview_normalize_add(conn, {"dict_type": "品名"}) == []
+    dele = bt.preview_normalize_delete(conn, {"ids": [a, 99]})
+    assert dele[0] == f"动的是：删除归一词条 #{a}「精磨」→「精磨边」（品名）" and dele[1].startswith("删掉之后：")
+    assert bt.preview_normalize_delete(conn, {"ids": [99]}) == []
+    conf = bt.preview_normalize_confirm(conn, {"ids": [a, b]})
+    assert conf == [f"动的是：确认归一词条 #{a}「精磨」→「精磨边」（品名），确认之后核对时生效"]
+    assert bt.preview_normalize_confirm(conn, {"ids": [b]}) == []
+
+
+def test_previews_never_raise_on_garbage(conn):
+    for fn in (bt.preview_todo_add, bt.preview_todo_update, bt.preview_todo_delete, bt.preview_quote_save,
+               bt.preview_price_rows_delete, bt.preview_normalize_add, bt.preview_normalize_delete,
+               bt.preview_normalize_confirm):
+        assert fn(conn, {"ids": "x", "keys": 3, "order_no": None, "table": 5}) == []

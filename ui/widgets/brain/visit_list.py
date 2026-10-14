@@ -82,9 +82,9 @@ PLAY_BLOCKED_TRANSCRIBING = "还在转写，放不了"
 PLAY_BLOCKED_OTHER = "录音还没整理完，放不了"
 #: 正在从这台电脑上传的那一场：徽章上的字、卡片上那一行（进度；页面拒动作时说的也是这一句，2026-09-27 S7）
 UPLOADING_LABEL = "上传中"
-UPLOADING_LINE = "录音正在从这台电脑上传"
-#: 按了「停止」、还没收完的那一场（复核 #210）：不会再提交，会被删掉
-STOPPING_LINE = "正在停止上传，这场会被删掉"
+#: 「录音正在从这台电脑上传」与按了「停止」那一句（复核 #210）只此一份在 `bll/brain/upload_state`（2026-10-14：
+#: 明言AI 说这一场的状态、拦删除时说的是同一句），这里转引
+from bll.brain.upload_state import STOPPING_LINE, UPLOADING_LINE  # noqa: E402
 #: 转写中那一场卡片上那一行（进度）
 TRANSCRIBING_LINE = "语音转写中，AI 正在整理复盘"
 NOTE_TRANSCRIBING_LINE = "AI 正在整理这条笔记"

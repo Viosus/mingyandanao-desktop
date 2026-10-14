@@ -13,7 +13,8 @@
 - **上云失败绝不拦主流程**：导入照常入库，`files.oss_key` 留空，日后可重传（同归档失败不拦的口径）。
   返回值一律 `(成功与否, 中文人话)`，调用方要不要显示自己决定（铁律 3 / 6）。
 - **对象键按内容寻址**：键里的 sha256 取**文件真实字节**算出来的值，不用 `files.sha256`——
-  云端图纸那种行的 `files.sha256` 存的是 URL 的哈希（见 stores.register_url_file），
+  云端图纸那种行（`kind='url'`）的 `files.sha256` 存的是 URL 的哈希（插件 erp-assistant 写的，以及
+  2026-10-14 之前若依同步登记的老行，原 `stores.register_url_file`），
   拿它当键会把不同内容指到一起。`files.sha256` 本身一个字不改（register_file 的幂等靠它）。
 - **同键即同内容**：传之前先 HEAD 一次，云上已有就只记键不重传（省流量，也让重复导入零成本）。
 - **云端为真，本机只是缓存**（2026-09-12 用户「绝对不能把读取本地文件变成主要读取方法」改的口径）：
@@ -210,7 +211,8 @@ def cache_path_for(cfg: "oss.OssConfig", oss_key: str) -> Path:
 
     为什么不能用 `files.sha256`（2026-09-12 实查）：
     - 插件 erp-assistant 写的 URL 行，`files.sha256` 存的是 **URL 的哈希**
-      （见 `stores.register_url_file`，实测 id=1 与 `sha256(src_path)` 逐字吻合）；
+      （若依同步登记的老行也一样——原 `stores.register_url_file`，2026-10-14 删了；实测 id=1 与
+      `sha256(src_path)` 逐字吻合）；
     - 那批件补传后的 `oss_key` 才是内容哈希，两者天然对不上。
     `oss_key` 是「要下载的那个对象」的唯一身份，不管它是 ERPF 的内容寻址键
     （`erpf/blobs/<2位>/<sha256><ext>`）还是插件的 UUID 键

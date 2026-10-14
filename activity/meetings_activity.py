@@ -1396,6 +1396,7 @@ class MeetingsActivity(PageActivity):
         # 按新账号是不是开这一趟的那个人再定怎么说）
         self._uploading = set()
         self._detail.set_uploading(())
+        self._publish_upload_state()
         # 正在跑、按住的那几场是上一个账号的：详情上先全放开（新账号看不到它们）；记录不清——按账号记着
         # （`_rerun_unsure` 的键带账号名，复核 #123），换回那个人时 `_show_rerun_state` 再摆回去，计时器照走
         self._detail.set_rerun_busy(False)
@@ -3191,8 +3192,19 @@ class MeetingsActivity(PageActivity):
         return {mid}
 
     def _sync_detail_uploading(self) -> None:
-        """把「哪几场正在上传、其中哪一场按了停止」交给详情（卡片那边随 `_render_list` 一起交）。"""
+        """把「哪几场正在上传、其中哪一场按了停止」交给详情（卡片那边随 `_render_list` 一起交），
+        也交一份给 `bll/brain/upload_state`（2026-10-14：明言AI 看得见、删不了正在传的那一场）。"""
         self._detail.set_uploading(self._uploading, stopping=self._stopping_ids())
+        self._publish_upload_state()
+
+    def _publish_upload_state(self) -> None:
+        """这台电脑此刻真正在传的那一场（不管列表上标没标——换了账号时列表不标上一个人那一趟，可它照样在传，
+        明言AI 删它照样会把正在传的录音弄坏）。"""
+        from bll.brain import upload_state
+
+        mid = self._upload_mid if self.upload_running() else None
+        ids = {mid} if isinstance(mid, int) else set()
+        upload_state.publish(ids, stopping=ids if self._upload_stopping else ())
 
     def _on_upload_progress(self, text: str, tag: Any) -> None:
         if tag is not self._upload_tag:
@@ -3212,6 +3224,7 @@ class MeetingsActivity(PageActivity):
         if mid is None:
             return
         self._upload_mid = mid
+        self._publish_upload_state()                # 不管列表标不标，明言AI 都得知道它在传（2026-10-14）
         if self._is_other(self._upload_user):
             return                                  # 上一个账号的那一场：新账号的列表里没有它，不标、不重取
         self._uploading.add(mid)

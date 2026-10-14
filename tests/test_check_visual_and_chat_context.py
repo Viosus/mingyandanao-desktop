@@ -174,11 +174,17 @@ def test_the_note_before_the_user_message_names_the_files() -> None:
     from bll.ai.chat_service import context_files_note
 
     said = context_files_note([{"file_id": 38, "name": "料单.xls"}, {"file_id": 37, "name": "合同.pdf"}])
-    assert said.startswith("【本会话里用户刚放进来的文件")
+    assert said.startswith("【用户最近放进来的文件")
     assert "#38 料单.xls、#37 合同.pdf" in said
-    assert "不传编号就默认用这几份" in said and "recent_files" in said
+    assert "不传编号" in said and "默认用它们" in said and "recent_files" in said
     assert context_files_note([]) == ""
     assert context_files_note([{"file_id": "x"}]) == ""
+    # 2026-10-14：带 batch 时分两组——最近那一批默认用，早先放的只在用户点名时用
+    said = context_files_note([{"file_id": 40, "name": "新料单.xls", "batch": True},
+                               {"file_id": 37, "name": "旧合同.pdf", "batch": False}])
+    head, tail = said.split("【这个会话早先放进来的文件】")
+    assert "#40 新料单.xls" in head and "#37" not in head
+    assert "#37 旧合同.pdf" in tail and "点名" in tail
 
 
 def test_run_turn_puts_the_note_right_before_the_user_line(tmp_path, monkeypatch) -> None:
@@ -238,8 +244,17 @@ def test_check_and_read_default_to_the_files_just_dropped(conn, tmp_path, monkey
 
     listed = file_tools.recent_files(conn, {}, ctx)
     head, _rest = listed.split('"文件"', 1)
-    assert "本会话刚放进来的" in head and "刚放进来的料单.csv" in head
+    assert "最近那一批" in head and "刚放进来的料单.csv" in head
     assert f'"file_id": {old_id}' in _rest and f'"file_id": {new_id}' not in _rest
+
+    # 2026-10-14：会话里早先放的那份（batch 为假）不再被「这几份」带进去，只有最近那一批
+    ctx2 = SimpleNamespace(context_files=[{"file_id": new_id, "name": new.name, "batch": True},
+                                          {"file_id": old_id, "name": old.name, "batch": False}],
+                           outputs=[], should_stop=None)
+    said = file_tools.check_files(conn, {}, ctx2)
+    assert f"#{new_id}" in said and f"#{old_id}" not in said, said
+    listed = file_tools.recent_files(conn, {}, ctx2)
+    assert "这个会话早先放进来的" in listed and "别人家的旧料单.csv" in listed
 
     # 没有上下文、也没传编号：照旧说参数缺失，不替人猜
     assert "参数缺失" in file_tools.check_files(conn, {}, SimpleNamespace(context_files=[]))
@@ -255,7 +270,7 @@ def test_the_tools_declare_the_default_and_take_the_context() -> None:
     assert "file_id" not in TOOLS["read_file"].parameters["required"]
     assert TOOLS["convert_file"].parameters["required"] == ["target"]
     text = (ROOT / "config" / "prompt_chat.md").read_text(encoding="utf-8")
-    assert "刚放进对话的文件优先" in text
+    assert "最近放进对话的文件优先" in text
 
 
 def test_the_chat_page_remembers_dropped_files_and_sends_them(tmp_path, monkeypatch) -> None:
@@ -280,8 +295,8 @@ def test_the_chat_page_remembers_dropped_files_and_sends_them(tmp_path, monkeypa
     page.offer_files([a, b])
     page._on_file_decided("register", a)                                   # noqa: SLF001
     page._on_file_decided("register", b)                                   # noqa: SLF001
-    assert page.context_files() == [{"file_id": 38, "name": "料单.xls"},
-                                    {"file_id": 37, "name": "合同.pdf"}]
+    assert page.context_files() == [{"file_id": 38, "name": "料单.xls", "batch": True},
+                                    {"file_id": 37, "name": "合同.pdf", "batch": True}]
     # 失败 / 取消的不记
     monkeypatch.setattr("bll.sources.importer.import_file",
                         lambda conn, path, **kw: ImportResult(False, None, "坏了。"))
@@ -305,6 +320,104 @@ def test_the_chat_page_remembers_dropped_files_and_sends_them(tmp_path, monkeypa
     page._session_titled = True                                            # noqa: SLF001
     page._input.setPlainText("核对这两份")                                  # noqa: SLF001
     page._send()                                                           # noqa: SLF001
-    assert sent["files"] == [{"file_id": 38, "name": "料单.xls"}, {"file_id": 37, "name": "合同.pdf"}]
+    assert sent["files"] == [{"file_id": 38, "name": "料单.xls", "batch": True},
+                             {"file_id": 37, "name": "合同.pdf", "batch": True}]
     page._session_id = 6                                                   # noqa: SLF001
     assert page.context_files() == []
+
+
+def test_a_later_drop_is_the_new_batch_and_the_list_survives_a_restart(tmp_path, monkeypatch) -> None:
+    """2026-10-14 用户「不错误读取会话历史中的文件，而是正确读取用户最近发的文件」：发过一句话之后再放进来的是新的一批，
+    早先那几份标成不是这一批；名单存在本机，新开一个对话页（重开程序）照样拿得回来。"""
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    from activity import chat_activity
+    from activity.chat_activity import ChatActivity
+    from bll.sources.importer import ImportResult
+    from bll.store import db
+
+    db.connect(str(tmp_path / "c.db")).close()
+    page = ChatActivity()
+    page._session_id = 9                                                   # noqa: SLF001
+    counter = iter([51, 52])
+    monkeypatch.setattr("bll.sources.importer.import_file",
+                        lambda conn, path, **kw: ImportResult(True, next(counter), "登记了。"))
+    a, b = str(tmp_path / "旧合同.pdf"), str(tmp_path / "新料单.xls")
+    Path(a).write_bytes(b"x")
+    Path(b).write_bytes(b"x")
+
+    class FakeWorker:
+        def __init__(self, service, sid, text, parent=None, *, context_files=None):
+            self.files = context_files
+            self.finished = SimpleNamespace(connect=lambda *_: None)
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(chat_activity, "ChatTurnWorker", FakeWorker)
+    monkeypatch.setattr(page, "_wire_worker", lambda w: None)
+    page._service = SimpleNamespace(rename_session=lambda *a, **k: None)  # noqa: SLF001
+    page._session_titled = True                                            # noqa: SLF001
+
+    # 第一句之前放了 A，卡片没点就发——程序替人点「让 AI 读」，A 跟着这一句走
+    page.offer_files([a])
+    page._input.setPlainText("看看这份")                                    # noqa: SLF001
+    page._send()                                                           # noqa: SLF001
+    assert page._worker.files == [{"file_id": 51, "name": "旧合同.pdf", "batch": True}]  # noqa: SLF001
+    page._worker = None                                                    # noqa: SLF001
+
+    # 说过一句之后再放 B：B 是最近那一批，A 不是
+    page.offer_files([b])
+    page._on_file_decided("register", b)                                   # noqa: SLF001
+    assert page.context_files() == [{"file_id": 52, "name": "新料单.xls", "batch": True},
+                                    {"file_id": 51, "name": "旧合同.pdf", "batch": False}]
+
+    # 重开程序：新的对话页从本机那份读回同一份名单
+    again = ChatActivity()
+    again._session_id = 9                                                  # noqa: SLF001
+    assert again.context_files() == page.context_files()
+
+
+def test_sending_while_a_file_is_still_uploading_waits_for_it(tmp_path, monkeypatch) -> None:
+    """发的时候还有文件在传：那一句先不发，传完再发，并且带上这份文件（2026-10-14）。"""
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    from activity import chat_activity, upload_tasks
+    from activity.chat_activity import ChatActivity
+    from bll.sources.importer import ImportResult
+    from bll.store import db
+
+    db.connect(str(tmp_path / "c.db")).close()
+    page = ChatActivity()
+    page._session_id = 11                                                  # noqa: SLF001
+    pending: list = []
+
+    def fake_run_task(parent, job, *, label="", on_done=None, **_kw):
+        pending.append(lambda: on_done(ImportResult(True, 61, "登记了。"), "登记了。", False))
+
+    monkeypatch.setattr(upload_tasks, "run_task", fake_run_task)
+    sent: list = []
+
+    class FakeWorker:
+        def __init__(self, service, sid, text, parent=None, *, context_files=None):
+            sent.append((text, context_files))
+            self.finished = SimpleNamespace(connect=lambda *_: None)
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(chat_activity, "ChatTurnWorker", FakeWorker)
+    monkeypatch.setattr(page, "_wire_worker", lambda w: None)
+    page._service = SimpleNamespace(rename_session=lambda *a, **k: None)  # noqa: SLF001
+    page._session_titled = True                                            # noqa: SLF001
+    f = str(tmp_path / "合同.pdf")
+    Path(f).write_bytes(b"x")
+    page.offer_files([f])
+    page._input.setPlainText("核对一下")                                     # noqa: SLF001
+    page._send()                                                           # noqa: SLF001
+    assert sent == [], "文件还没传完，这一句不许先发"
+    assert "传完就发" in page._busy_hint.text()                              # noqa: SLF001
+    pending.pop()()                                                        # 传完了
+    assert sent == [("核对一下", [{"file_id": 61, "name": "合同.pdf", "batch": True}])]

@@ -44,6 +44,8 @@ DDL 翻译（`to_mysql_ddl` / `to_mysql_index`，给工具与测试用）
 ERPF 业务数据的第二去向 = RDS MySQL `jxqchrm2026` 库的 `erpf_*` 表，与综合管理系统共库、不存 ECS；
 ERPF 只读它的 5 张表、零写入；客户以 CRM 为准、单号以 LKD 的 JX 号为准（只采用不生成，临时号 LS）；
 连接口令走 bll/auth/db_provision.py 登录下发，不进安装包、不进 git。
+2026-10-14 起（用户「若依相关的都可以删了」，若依 2026-10-09 起弃用）程序一张若依的表都不读了
+（读它们的 `bll/erp_link/` 整个删了）；共库、零写入、JX 号只采用不生成照旧。
 """
 
 from __future__ import annotations

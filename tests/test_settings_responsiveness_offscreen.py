@@ -501,37 +501,6 @@ def test_a_rejected_refresh_does_not_touch_the_footer(monkeypatch) -> None:
     page.close()
 
 
-def test_crm_sync_runs_off_the_gui_thread(monkeypatch, threaded) -> None:
-    from activity.settings_activity import SettingsActivity
-    from bll.erp_link import sync
-
-    gate = threading.Event()
-    ran_on: list = []
-
-    def slow_sync(conn):
-        ran_on.append(threading.current_thread() is threading.main_thread())
-        assert gate.wait(5)
-        return "客户：新增 0 家。\n订单：新增 0 单。\n跟进记录：新增 0 条。"
-
-    monkeypatch.setattr(sync, "sync_all", slow_sync)
-    page = SettingsActivity()
-    _hooks(page, [])
-    page._do_sync_crm()                                                     # noqa: SLF001
-    try:
-        assert not page._sync_btn.isEnabled()                              # noqa: SLF001
-        from activity import brain_tasks
-
-        asking = [t.label for t in brain_tasks.asking_tasks()]
-        assert asking == ["正在同步综合管理系统"], f"同步在跑时点 × 不问一句：{asking}"
-    finally:
-        gate.set()
-    _settle_tasks()
-    assert ran_on == [False]
-    assert page._sync_btn.isEnabled()                                      # noqa: SLF001
-    assert page._hint.text().startswith("客户：新增 0 家。")                   # noqa: SLF001
-    page.close()
-
-
 def test_caps_list_runs_off_the_gui_thread(monkeypatch, threaded) -> None:
     from activity.settings_activity import SettingsActivity
     from bll.auth import caps_admin

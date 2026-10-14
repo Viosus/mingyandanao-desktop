@@ -91,7 +91,7 @@ def test_cache_path_comes_from_the_key_not_from_files_sha256():
     """缓存**按 `oss_key` 落盘**。
 
     为什么不能用 `files.sha256`（2026-09-12 实查共库）：插件 erp-assistant 写的 URL 行，
-    那一列存的是 **URL 的哈希**（见 `stores.register_url_file`），与内容毫无关系；
+    那一列存的是 **URL 的哈希**（若依同步登记的老行也是——原 `stores.register_url_file`，2026-10-14 删了），与内容毫无关系；
     拿它当缓存文件名，两份不同内容会指到同一个位置。
     """
     key = "erpf/blobs/ab/" + "ab" * 32 + ".xlsx"

@@ -102,58 +102,34 @@ def _readable_copy(conn, row, *, may_upload: bool) -> tuple[Path | None, str]:
 
 
 def _classify(path: Path) -> tuple[str, object, str]:
-    """判这份文件是什么。返回 (doc_kind, 已解析对象, 格式)；认不出 doc_kind 为空串。"""
-    from bll.parsers.registry import detect_format
-    from bll.sources.importer import _sniff_xls  # noqa: PLC2701 - 同仓工具，共用同一套判据
-    from bll.sources.scanner import can_auto_parse, classify_doc_kind
+    """判这份文件是什么。返回 (doc_kind, 已解析对象, 格式)；认不出 doc_kind 为空串。
 
-    fmt = detect_format(path)
-    if not can_auto_parse(fmt):
+    判据只此一份在 `bll/sources/reparse.classify`（2026-10-14：明言AI 的 file_parse 也用它）。那边认得生产任务单 PDF，
+    **这份工具照旧只重解析合同与料单**——任务单交回空串，行为与原先逐字相同。"""
+    from bll.sources.reparse import classify
+
+    kind, parsed, fmt = classify(path)
+    if kind == "task_sheet":
         return "", None, fmt
-    if fmt in ("xls", "xlsx"):
-        kind, parsed = _sniff_xls(path, classify_doc_kind(path.name))
-        return kind, parsed, fmt
-    if fmt == "pdf_text":
-        from bll.parsers.pdf_contract import is_contract_pdf, parse_contract_pdf
-
-        if is_contract_pdf(path):
-            return "contract", parse_contract_pdf(path), fmt
-    return "", None, fmt
+    return kind, parsed, fmt
 
 
 def _drop_phantom_task_sheets(conn, file_id: int) -> int:
-    """删掉这份文件从前被误判成生产任务单时留下的空壳。返回删了几张。"""
-    ids = [int(r[0]) for r in conn.execute(
-        "SELECT id FROM task_sheets WHERE file_id = ?", (file_id,)).fetchall()]
-    for tid in ids:
-        conn.execute("DELETE FROM task_lines WHERE task_sheet_id = ?", (tid,))
-        conn.execute("DELETE FROM task_sheets WHERE id = ?", (tid,))
-    return len(ids)
+    """删掉这份文件从前被误判成生产任务单时留下的空壳。返回删了几张（实现在 `bll/sources/reparse`）。"""
+    from bll.sources.reparse import drop_phantom_task_sheets
+
+    return drop_phantom_task_sheets(conn, file_id)
 
 
 def _drop_stale_bindings(conn, file_id: int, order_id) -> int:
-    """删掉这份文件挂在**别的单**下的旧解析结果。返回删了几条。
+    """删掉这份文件挂在**别的单**下的旧解析结果。返回删了几条（实现在 `bll/sources/reparse`）。
 
     `save_contract` / `save_material_list` 的去重键都带 order_id，改挂之后旧单下那份
     不会自己消失——真实踩到：金昌达合同从 347 改挂到 350，347 下面还留着一份合同
-    和 3 行明细。改挂必须连带清干净，否则一份文件在两张单上各算一次钱。
+    和 3 行明细。改挂必须连带清干净，否则一份文件在两张单上各算一次钱。"""
+    from bll.sources.reparse import drop_stale_bindings
 
-    比对在 Python 侧做，不写 `order_id IS NOT ?`——那是 SQLite 专有写法，MySQL 上 1064
-    （见 `bll/store/stores.py::_order_scope`）。
-    """
-    dropped = 0
-    for row in conn.execute("SELECT id, order_id FROM material_lists WHERE file_id = ?",
-                            (file_id,)).fetchall():
-        if row["order_id"] != order_id:
-            conn.execute("DELETE FROM material_lines WHERE material_list_id = ?", (row["id"],))
-            conn.execute("DELETE FROM material_lists WHERE id = ?", (row["id"],))
-            dropped += 1
-    for row in conn.execute("SELECT id, order_id FROM contracts WHERE file_id = ?",
-                            (file_id,)).fetchall():
-        if row["order_id"] != order_id:
-            conn.execute("DELETE FROM contracts WHERE id = ?", (row["id"],))
-            dropped += 1
-    return dropped
+    return drop_stale_bindings(conn, file_id, order_id)
 
 
 def _reparse_one(conn, row, *, apply: bool) -> tuple[str, str]:

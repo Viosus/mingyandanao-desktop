@@ -44,7 +44,9 @@ from bll.store.customer_overview import doc_kind_zh
 STATUS_ZH = {"draft": "草稿", "confirmed": "已确认", "quoted": "已报价",
              "delivered": "已交付", "closed": "已关闭"}
 #: 订单来源码 → 中文（同上，来自 `_SOURCE_ZH`）
-SOURCE_ZH = {"erpf": "本系统", "lkd": "ERP 补片表", "pdteam": "班组订单"}
+#: `lkd` = 用的是 ERP 出的 JX 号（任务单按号采用、或换成 JX 号的单）。原先写「ERP 补片表」——那是若依那张补片表来的老单的叫法，
+#: 2026-10-14 若依整套删了之后新单只会从任务单采用，叫法跟着改；`pdteam` 是若依班组订单表镜像来的老单，库里还有，照旧显示
+SOURCE_ZH = {"erpf": "本系统", "lkd": "ERP 单号", "pdteam": "班组订单"}
 
 #: 排序方式。`order_date` 是缺省（2026-09-24 改版：原先按最近改动，改成按下单日期、按月分组）
 SORT_KEYS = ("order_date", "updated", "contract_no")

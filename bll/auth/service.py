@@ -434,6 +434,18 @@ def can(level: str, cfg: dict | None = None) -> bool:
     return current_identity(cfg).can(level)
 
 
+def can_admin(cfg: dict | None = None) -> bool:
+    """只给管理员的动作（导入成本模型价表、删价目表里的行，2026-10-14 收成这一处）。
+
+    单机模式（没启用账号）恒为真——那种形态下本来就只有运营自己在用，老机器行为逐字不变；
+    启用账号时要 admin。判不出来由调用方按「没有权限」处理（fail closed，同看价闸门）。
+    """
+    identity = current_identity(cfg)
+    if identity.via == "standalone":
+        return True
+    return identity.can("admin")
+
+
 def can_see_price(cfg: dict | None = None) -> bool:
     """单价/金额字段的**账号维**可见性。
 

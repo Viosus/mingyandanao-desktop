@@ -597,8 +597,7 @@ def _adopt_enabled() -> bool:
 def adopt_order_for_sheet(conn, ts) -> tuple[int | None, bool]:
     """任务单 JX260801001.1 → 订单号 JX260801001：库里有就挂上，没有就按 LKD 来源建单。
     不是 ERP 形态的任务单号不采用。返回 (order_id | None, 是否新建)。"""
-    from bll.erp_link.orders import adopt_order
-    from bll.store.order_ops import is_external_order_no
+    from bll.store.order_ops import adopt_order, is_external_order_no
 
     base = str(getattr(ts, "task_no", "") or "").split(".")[0].strip()
     if not is_external_order_no(base):

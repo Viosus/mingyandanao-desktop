@@ -8,12 +8,15 @@
 用法
     python tools/db_migrate_to_mysql.py --print-ddl [--prefix erpf_]
         打印全部表（必需的 + 可选的）的建表语句 + 索引语句（MySQL 8.0.13+），管理员账号在 RDS 上执行。
-    python tools/db_migrate_to_mysql.py --print-grants [--user erpf_app] [--host %] [--db jxqchrm2026] [--no-ruoyi]
-        打印建专用账号与授权的语句：erpf_* 逐表 DML，若依 5 张表 + 财务 6 张只读。
-        `--no-ruoyi`（2026-10-10 明之言测试版）：这个库里**没有**综合管理系统（若依）的表——只印 erpf_* 的
-        GRANT，若依那十一张一条不印。MySQL 的表级 GRANT 要求表存在，对着一个只有 erpf_* 表的新库照常规
-        输出执行，第一条若依 GRANT 就报 1146、后面整段中断。程序那一侧读不到若依表本来就会如实说
-        「表不存在」（bll/erp_link/sync.py、finance.py），不用再给它们授权。
+    python tools/db_migrate_to_mysql.py --print-grants [--user erpf_app] [--host %] [--db jxqchrm2026]
+        打印建专用账号与授权的语句：erpf_* 逐表 DML（必需的 + 可选的），别的一张不授。
+        **2026-10-14 起不再授综合管理系统（若依）的表**（用户「若依相关的都可以删了」，若依 2026-10-09 起弃用）：
+        程序里读若依表的代码（原 `bll/erp_link/` 整个包）全删了，原先那十一张只读 GRANT（客户 / 班组订单 /
+        补片 / 跟进 / 附件 5 张 + 销售侧财务 6 张）随之不印。原先 2026-10-10 为明之言测试版加的 `--no-ruoyi`
+        （只印 erpf_* 那段）从此就是唯一的行为；**这个开关留作无害的兼容参数**：照旧收、什么都不改——
+        《明之言测试版_独立RDS与OSS落地》等留档里的命令照抄能跑，不至于报「不认识的参数」。
+        锦绣前程那台 RDS 上 `erpf_app` 早先拿到的若依只读权限没人收，留着无害（程序不再读）；
+        要收就由管理员自己 REVOKE，本脚本不印。
     python tools/db_migrate_to_mysql.py --check
         读 <数据盘>/config/db.yaml 连上去核对：缺表 / 缺列 / 缺索引逐条打印可执行语句。
     python tools/db_migrate_to_mysql.py --migrate [--sqlite D:/明之言ERPF系统_data/erpf.db] [--yes]
@@ -45,21 +48,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-#: ERPF 只读的若依表，v1 的 5 张（2026-09-05 共库拍板；docs/锦绣前程综合管理系统_结构说明.md 第八节）
-RUOYI_READ_TABLES = (
-    "tb_hrmcrm_customer", "tb_hrmpdteam_order", "tb_api_erp_bupian",
-    "tb_hrmcrm_follow_up", "tb_hrmcrm_attachment",
-)
-#: 销售侧财务，只读（2026-09-07 用户「管理系统财务方面的数据没法用 ERPF 的 AI 读」拍板开的）。
-#: 只加这 6 张：客户回款、回款计划与分期、开票、CRM 合同金额、销售订单金额。
-#: **采购侧一张不给**——与玻璃订单对不上，属于全厂查询，不在本次范围。
-#: 明细子表（invoice_detail / contract_detail / sales_order_detail）也不给，等真有需要再单独拍。
-#: ⚠ 表名以 **RDS 真库**为准：转储里的 `tb_hrmcrm_payment_plan_installment` 真库没有（1146），
-#: 分期记录的真名是 `tb_hrmcrm_payment_record`（2026-09-07 实测）。
-RUOYI_FINANCE_TABLES = (
-    "tb_hrmcrm_payment", "tb_hrmcrm_payment_plan", "tb_hrmcrm_payment_record",
-    "tb_hrmcrm_invoice", "tb_hrmcrm_contract", "tb_hrmcrm_sales_order",
-)
+#: 原先这里有 `RUOYI_READ_TABLES`（若依 5 张）与 `RUOYI_FINANCE_TABLES`（销售侧财务 6 张）两份名单，
+#: 给 `--print-grants` 印只读 GRANT、给 `tools/db_smoke.py` 试读；2026-10-14 随若依弃用删了（见文件头）。
 BATCH = 500
 
 
@@ -139,9 +129,8 @@ def added_column_alters(prefix: str) -> list[str]:
     return out
 
 
-def print_grants(user: str, host: str, database: str, prefix: str, *, ruoyi: bool = True) -> None:
-    """`ruoyi=False`：这个库里没有综合管理系统的表（明之言测试版那种只有 erpf_* 表的库），
-    若依那十一张 GRANT 一条不印——印了对着新库执行就是 1146，见文件头。"""
+def print_grants(user: str, host: str, database: str, prefix: str) -> None:
+    """建专用账号 + erpf_* 逐表 DML。2026-10-14 起若依的表一张不授（原先的 `ruoyi=` 形参随之删了），见文件头。"""
     from bll.store import db
 
     _say(f"-- 专用账号（口令自己定，与 /opt/erpf/private/<公司>/db.yaml 里的一致；不要用 root）")
@@ -151,16 +140,6 @@ def print_grants(user: str, host: str, database: str, prefix: str, *, ruoyi: boo
     # 只建表不授权 = 表在那儿而应用读不到，症状与「没建」一模一样，却更难查。
     for name in {**db._TABLES, **db._OPTIONAL_TABLES}:  # noqa: SLF001
         _say(f"GRANT SELECT, INSERT, UPDATE, DELETE ON {database}.{prefix}{name} TO '{user}'@'{host}';")
-    if not ruoyi:
-        _say("-- 这个库里没有综合管理系统（若依）的表（--no-ruoyi）：不授若依那几张，程序读不到会如实说「表不存在」。")
-        _say("FLUSH PRIVILEGES;")
-        return
-    _say("-- 若依的表：只读，且只给 ERPF 真会读的这几张（写回是第 2 期，另拍板另授权）")
-    for name in RUOYI_READ_TABLES:
-        _say(f"GRANT SELECT ON {database}.{name} TO '{user}'@'{host}';")
-    _say("-- 销售侧财务（2026-09-07 拍板）：只读。采购侧与各明细子表**不给**。")
-    for name in RUOYI_FINANCE_TABLES:
-        _say(f"GRANT SELECT ON {database}.{name} TO '{user}'@'{host}';")
     _say("FLUSH PRIVILEGES;")
 
 
@@ -353,8 +332,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--user", default="erpf_app")
     p.add_argument("--host", default="%")
     p.add_argument("--db", default="jxqchrm2026")
-    p.add_argument("--no-ruoyi", action="store_true",
-                   help="--print-grants 用：这个库里没有综合管理系统（若依）的表，只授 erpf_* 表")
+    # 兼容参数（2026-10-14）：照旧收、什么都不改——若依的表从此一律不授，见文件头
+    p.add_argument("--no-ruoyi", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--sqlite", default="")
     p.add_argument("--yes", action="store_true")
     args = p.parse_args(argv)
@@ -363,7 +342,7 @@ def main(argv: list[str] | None = None) -> int:
         print_ddl(args.prefix)
         return 0
     if args.print_grants:
-        print_grants(args.user, args.host, args.db, args.prefix, ruoyi=not args.no_ruoyi)
+        print_grants(args.user, args.host, args.db, args.prefix)
         return 0
     if args.check:
         return check(_load_db_cfg())

@@ -14,8 +14,11 @@ material_lists.order_id / contracts.order_id / chat_messages.order_id。
   AI 只能**提议**单号（传 contract_no 进来），最终仍走 create_order 的校验与去重。
 - **JX 号只采用不生成（2026-09-05 拍板）**：真实生产订单号 `JX+YYMMDD+3 位` 由外部 LKD ERP 出
   （见 docs/锦绣前程综合管理系统_结构说明.md 第四、七节）。命中 `order_no.external_pattern`
-  的号，必须在本库（任务单号、已采用的订单）或综合管理系统里查得到才允许当 contract_no；
+  的号，必须在本库（任务单号、已采用的订单）里查得到才允许当 contract_no（2026-10-14 起不再去查
+  综合管理系统的表，见 `external_order_exists`）；
   `generate_order_no` 只出临时号（缺省前缀 LS），配置若把前缀改成会撞 JX 形态的值，直接拒绝出号。
+- **按任务单号采用订单（`adopt_order`）只碰本库**：2026-10-14 从 `bll/erp_link/orders.py` 挪来
+  （那个包随若依弃用整个删了，导入任务单时按 JX 号挂单 / 建单这件事从来不碰若依的表，留着）。
 - create_order 顺手给客户建档（upsert_customer），保证客户名册里有它。
 - 归属操作只改 order_id 一列，不动任何内容；取消归属 = order_id 置空。
 - 本模块**没有删除**：删除集中在 bll/store/deletes.py，AI 工具够不着（用户第 6 条）。
@@ -82,8 +85,16 @@ def is_external_order_no(contract_no: str) -> bool:
 
 
 def external_order_exists(conn: sqlite3.Connection, contract_no: str) -> bool:
-    """ERP 形态的单号在哪里能查到：本库已采用的订单、任务单号（JX…​.1 去掉后缀就是订单号）、
-    综合管理系统的表（bll/erp_link，只在共库时可用；没接上就如实当作查不到）。"""
+    """ERP 形态的单号在本库里查不查得到：已采用的订单（合同号或记下的 ERP 号）、
+    任务单号（JX…​.1 去掉后缀就是订单号）。查不到返回 False——JX 号只采用不生成，查不到就不放行。
+
+    **2026-10-14 行为变化**（用户「若依相关的都可以删了」）：此前查完本库还会去综合管理系统（若依）的
+    班组订单表与补片表（`tb_hrmpdteam_order` / `tb_api_erp_bupian`）里查一遍，那边有就放行
+    （`bll/erp_link/orders.external_order_exists_remote`）。若依 2026-10-09 起弃用，那一半连同
+    `bll/erp_link` 整个删了：**从此「ERP 出号形态的号」只认本库里查得到的**——要拿一个 JX 号建单或
+    换号，先把带这个号的生产任务单导进来（导入时会按任务单号自动采用 / 挂上那一单，见 `adopt_order`）。
+    没共库的厂（明之言测试版那种）原先那一半本来就查不到，行为不变。
+    """
     no = (contract_no or "").strip()
     if not no:
         return False
@@ -91,18 +102,9 @@ def external_order_exists(conn: sqlite3.Connection, contract_no: str) -> bool:
             "SELECT 1 FROM orders WHERE contract_no = ? OR external_order_no = ?",
             (no, no)).fetchone() is not None:
         return True
-    if conn.execute(
-            "SELECT 1 FROM task_sheets WHERE task_no = ? OR task_no LIKE ?",
-            (no, no + ".%")).fetchone() is not None:
-        return True
-    try:
-        from bll.erp_link.orders import external_order_exists_remote
-    except ImportError:
-        return False
-    try:
-        return bool(external_order_exists_remote(conn, no))
-    except Exception:  # noqa: BLE001 - 远端查不到（断网/没配）不等于号不存在，但不能放行：如实返回 False
-        return False
+    return conn.execute(
+        "SELECT 1 FROM task_sheets WHERE task_no = ? OR task_no LIKE ?",
+        (no, no + ".%")).fetchone() is not None
 
 
 def generate_order_no(conn: sqlite3.Connection, when: datetime | None = None) -> str:
@@ -319,7 +321,7 @@ def create_order(conn: sqlite3.Connection, *, customer: str, project_name: str =
         raise ValueError(f"合同号「{contract_no}」已存在。")
     if contract_no and is_external_order_no(contract_no) and not external_order_exists(conn, contract_no):
         raise ValueError(
-            f"「{contract_no}」是 ERP 出的合同号形态，但库里的任务单和综合管理系统里都没有这个号，"
+            f"「{contract_no}」是 ERP 出的合同号形态，但库里的订单和任务单里都没有这个号，"
             "JX 号只能采用、不能编。")
     order_date = (order_date or "").strip() or clock.today_str()
     delivery_date = (delivery_date or "").strip()
@@ -357,6 +359,52 @@ def create_order(conn: sqlite3.Connection, *, customer: str, project_name: str =
                      field="合同号", new=contract_no, note=f"客户「{customer}」", commit=False)
     conn.commit()
     return oid, contract_no
+
+
+def adopt_order(conn: sqlite3.Connection, no: str, *, customer: str = "", project_name: str = "",
+                order_date: str = "", source: str = "lkd", external_ref: str = "") -> tuple[int, bool]:
+    """按单号采用一单：有就补空字段并返回 (id, False)；没有就新建返回 (id, True)。
+
+    调用方：导入生产任务单时按「任务单号去掉 .n 后缀」认出 JX 订单号
+    （`bll/sources/importer.adopt_order_for_sheet`）。**只读写本库**：2026-10-14 从
+    `bll/erp_link/orders.py` 挪来，那个包随若依弃用整个删了，这件事从来不碰若依的表。
+    已有的单只补空着的客户 / 项目 / 下单日期 / ERP 来源，**不覆盖**运营在本程序里改过的值。
+    不提交——由调用方连同任务单一起提交。
+    """
+    no = (no or "").strip()
+    customer = (customer or "").strip()
+    project_name = (project_name or "").strip()
+    row = find_order(conn, no)
+    if row is not None:
+        oid = int(row["id"])
+        sets, params = [], []
+        if customer and not str(row.get("customer") or "").strip():
+            sets += ["customer = ?", "customer_raw = ?"]
+            params += [customer, customer]
+        if project_name and not str(row.get("project_name") or "").strip():
+            sets.append("project_name = ?")
+            params.append(project_name)
+        if order_date and not str(row.get("order_date") or "").strip():
+            sets.append("order_date = ?")
+            params.append(order_date)
+        if not str(row.get("external_order_no") or "").strip():
+            sets += ["external_order_no = ?", "source = ?", "external_ref = ?"]
+            params += [no, source, external_ref]
+        if sets:
+            conn.execute(f"UPDATE orders SET {', '.join(sets)} WHERE id = ?", [*params, oid])
+        return oid, False
+    cur = conn.execute(
+        "INSERT INTO orders(contract_no, customer, customer_raw, project_name, status, order_date,"
+        " external_order_no, source, external_ref) VALUES(?,?,?,?,'draft',?,?,?,?)",
+        (no, customer, customer, project_name, order_date, no, source, external_ref))
+    if customer:
+        try:
+            from bll.sources.store import upsert_customer
+
+            upsert_customer(conn, customer)
+        except Exception:  # noqa: BLE001 - 建档失败不该拦住采用单号
+            pass
+    return int(cur.lastrowid), True
 
 
 def orders_for_selector(conn: sqlite3.Connection, names: list[str]) -> list[dict]:
@@ -517,7 +565,7 @@ def rename_order_no(conn: sqlite3.Connection, order_id: int, new_no: str) -> str
     external = is_external_order_no(new_no)
     if external and not external_order_exists(conn, new_no):
         raise ValueError(
-            f"「{new_no}」是 ERP 出号的形态，但库里和综合管理系统里都查不到这个号。")
+            f"「{new_no}」是 ERP 出号的形态，但库里的订单和任务单里都查不到这个号。")
     if is_external_order_no(old) and not external:
         raise ValueError(
             f"「{old}」是 ERP 出的号，不能换回临时号——那会把 ERP 的事实抹掉。")

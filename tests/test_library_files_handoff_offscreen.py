@@ -244,7 +244,7 @@ def test_the_chat_page_remembers_dropped_library_files_without_registering_again
     _MADE.append(page)
     page._session_id = 42                                             # noqa: SLF001
     page.on_library_files_dropped([{"id": 3, "name": "合同.pdf"}])
-    assert page.context_files() == [{"file_id": 3, "name": "合同.pdf"}]
+    assert page.context_files() == [{"file_id": 3, "name": "合同.pdf", "batch": True}]
 
 
 # ---------------------------------------------------------------- 资源页：拖出去、右键交过去

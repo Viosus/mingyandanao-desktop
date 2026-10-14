@@ -56,6 +56,17 @@ def test_a_row_without_an_id_cannot_be_opened_and_says_so(tmp_path):
     assert path == "" and "没法按云端取件" in note, "不带 id 的行又去看本机路径了"
 
 
+def test_best_path_explains_cloud_files():
+    """不带 id 的取件网址行（插件 erp-assistant 写的那种；2026-10-14 前若依同步也写过）：如实说没法按云端取件。
+    原在 tests/test_erp_link.py，2026-10-14 那份随若依弃用删了，这一条与若依无关、挪到这里。"""
+    url = "https://example.invalid/a.dwg"
+    path, note = files_open.best_path({"src_path": url, "archive_path": ""})
+    # 2026-09-15 起不带 id 的行不再退回看 src_path（本机盘接口全部弃用）：如实说没法按云端取件；
+    # 2026-09-28 铁律 12 起只说原因，不再指去「文件」页签
+    assert path == "" and "云端" in note and "文件」页签" not in note
+    assert "取到本机" not in note                       # 没有 id 就没有云端记录可取，别说成「已取到」
+
+
 def test_db_unavailable_is_relayed_not_papered_over_with_a_local_copy(tmp_path, monkeypatch):
     """连不上库（没登录）时原先「打开的是本机那份，可能不是最新的」——现在把原因原样交出去。"""
     real = tmp_path / "备份.xls"
@@ -283,14 +294,16 @@ def test_chat_open_session_explains_when_history_cannot_be_read(monkeypatch):
 # ================================================================ 写入侧：本机备份目录与指向本机目录的配置（当晚拍板）
 
 def test_no_module_writes_a_local_backup_any_more():
-    """用户「本机备份目录去掉」：复制进 archive/ 的函数、开关、把云端图纸下到 archive/ 的函数全没了。"""
-    from bll.erp_link import drawings
+    """用户「本机备份目录去掉」：复制进 archive/ 的函数、开关、把云端图纸下到 archive/ 的函数全没了。
+    （把云端图纸下到 archive/ 的 `bll/erp_link/drawings.ensure_local` 所在的整个包 2026-10-14 随若依弃用删了，
+    由 tests/test_wave5_dead_code_gone.py 的 GONE_MODULES 钉着。）"""
+    import importlib.util
+
     from bll.sources import importer
 
-    for mod, names in ((importer, ("archive_file", "_archive_enabled", "_archive")),
-                       (drawings, ("ensure_local", "_target_path"))):
-        for name in names:
-            assert not hasattr(mod, name), f"{mod.__name__}.{name} 又长回来了"
+    for name in ("archive_file", "_archive_enabled", "_archive"):
+        assert not hasattr(importer, name), f"{importer.__name__}.{name} 又长回来了"
+    assert importlib.util.find_spec("bll.erp_link") is None
     src = (ROOT / "tools" / "first_run_setup.py").read_text(encoding="utf-8")
     assert 'data_root / "archive"' not in src, "装机脚本又去建 archive/ 了"
 

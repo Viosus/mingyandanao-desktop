@@ -174,9 +174,8 @@ _log = logging.getLogger(__name__)
 #: （范围那一句「其中 N 个已有任务单」、当前单那一行「任务单：N 张」），表格与卡片不再各带一个数
 _ORDER_COLUMNS = ("合同号", "单据号", "客户名称", "项目名称", "状态", "来源", "下单日期", "交货日期")
 _LOG_COLUMNS = ("时间", "谁", "动作", "对象", "内容")
-#: 「改单据类型」可选的类型码（导出产物 / 台账导出是系统自己写的，不给人改）
-_EDITABLE_DOC_KINDS = ("contract", "material_list", "task_sheet", "base_sheet",
-                       "drawing", "quote", "unknown")
+#: 「改单据类型」可选的类型码：只此一份在 bll（AI 的 file_set_kind 也用它，2026-10-14）
+from bll.store.customer_overview import EDITABLE_DOC_KINDS as _EDITABLE_DOC_KINDS  # noqa: E402
 #: 状态 / 来源的中文：2026-09-24 起只有 `bll/widgets/card_text` 一份，这里转引（卡片与表格说同一句话）
 _STATUS_ZH = card_text.STATUS_ZH
 _SOURCE_ZH = card_text.SOURCE_ZH

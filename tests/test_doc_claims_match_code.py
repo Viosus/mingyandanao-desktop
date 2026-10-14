@@ -194,12 +194,21 @@ def test_dry_run_and_list_never_upload_or_write(tmp_path, monkeypatch) -> None:
 def test_dry_run_skips_url_only_rows_instead_of_calling_them_failures(tmp_path, monkeypatch, capsys) -> None:
     """还没上云、只有取件网址的行：--apply 会从网址取件并补传，试跑不去取——按「跳过」算，
     不能打「取不到文件」、不能计进「没处理成」、退出码不能是 1（P9 复核查出）。"""
+    import hashlib
+
     import tools.reparse_files as rp
-    from bll.store import blobs, db as db_mod, stores
+    from bll.store import blobs, db as db_mod
 
     path = str(tmp_path / "t.db")
     conn = db_mod.connect(path)
-    stores.register_url_file(conn, "https://example.invalid/a.xls", kind="other")
+    # 只有取件网址的行（插件 erp-assistant 写的那种；原先由若依同步的 `stores.register_url_file` 写，
+    # 2026-10-14 随若依弃用删了）：sha256 是 URL 的哈希，没有 oss_key
+    url = "https://example.invalid/a.xls"
+    conn.execute(
+        "INSERT INTO files(order_id, sha256, src_path, archive_path, kind, parse_status, parsed_json,"
+        " doc_kind, customer) VALUES(?,?,?,?,?,?,?,?,?)",
+        (None, hashlib.sha256(url.encode("utf-8")).hexdigest(), url, "", "other", "registered", "{}",
+         "drawing", ""))
     conn.commit()
     conn.close()
     calls = []

@@ -633,6 +633,10 @@ class MainWindow(QMainWindow):
             for pg in todo_pages:
                 pg.bind_todo_feed(self._todo_feed)
             self._todo_feed.changed.connect(self._sync_todo_badge)
+            # 明言AI 改了待办（todo_add / todo_update / todo_delete，2026-10-14）：这一份内存里的作废重读
+            chat = self._pages.get("chat")
+            if chat is not None and hasattr(chat, "todos_changed"):
+                chat.todos_changed.connect(self._todo_feed.reload_manual)
             self._todo_reminder = ReminderScheduler(self, self._todo_feed)
             self._sync_todo_badge()
 

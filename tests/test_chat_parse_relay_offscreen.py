@@ -317,7 +317,7 @@ def test_results_follow_the_session_the_file_was_dropped_in(app, monkeypatch, tm
     _wait_idle(app, lambda: not upload_tasks.live_tasks())
 
     assert checked == [7], "核对照样跑（记录落库，核对页看得到）"
-    assert page._session_files.get(3) == [{"file_id": 31, "name": Path(src).name}]   # noqa: SLF001
+    assert page._session_files.get(3) == [{"file_id": 31, "name": Path(src).name, "seq": 0}]   # noqa: SLF001
     assert not page._session_files.get(4), "文件记到了换过去的那个会话名下"          # noqa: SLF001
     assert "已自动核对:这一单没有问题。" not in _notices(page), "核对结果摆进了别的会话"
 

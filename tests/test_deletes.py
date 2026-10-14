@@ -127,3 +127,6 @@ def test_task_sheet_and_chat_deletes_are_gone():
     「删除」）同日随 D2 删了，之后只剩用例在调。ERPF 里从此没有删这两样的路，删合同号只解绑（上一条）。"""
     assert not hasattr(deletes, "delete_task_sheets")
     assert not hasattr(deletes, "delete_chat_messages")
+    # 原在 tests/test_erp_link.py（2026-10-14 随若依弃用删了）：从综合管理系统镜像进来的跟进记录
+    # （chat_messages.source='crm_follow_up'）老行还在库里、照常显示；删模块里不许再长出一个碰 chat 的函数来
+    assert not [name for name in dir(deletes) if "chat" in name.lower()]

@@ -1,9 +1,12 @@
-"""AI 只能存、管、改，不能删（2026-09-04 用户第 6 条）+ 新增的存储 / 归属工具。
+"""AI 删东西一律过确认卡片、卡上写清删的是什么（2026-10-14）+ 存储 / 归属工具。
 
-护栏：
-- bll/ai/tools.py 不 import bll/store/deletes.py；
-- 除 skill_delete（维护模式下删 AI 自己的规矩，2026-08-30 第 13 条既有）外，
-  没有任何工具的 handler 里出现 DELETE 语句，工具名也不含 delete / remove。
+由来：2026-09-04 用户第 6 条「AI 只能存、管、改，不能删」，这份测试原先锁的就是它；2026-10-14 用户拍板
+「删除要放开到所有，可以推翻 9.04 的那一条，用户确定就行」——现在锁的是「删得了，但每一次都要用户确定」：
+- 会删东西的工具都在 `_DELETERS` 里，**每一个都是写工具**（readonly=False → 确认卡片），**每一个都配了预览**
+  （`ToolSpec.preview`：卡上摆删的是哪几样、删了能不能找回）；
+- 名单外的工具名字不许像删除、handler 里不许有 DELETE / delete_——新加一个删除工具必须同时登记进名单；
+- bll/ai/tools.py 自己仍不 import bll/store/deletes.py：删业务数据走 `bll/ai/library_tools.py`，
+  与资源页按钮同一个函数（`deletes.delete_files` / `delete_order`）。
 """
 
 import inspect
@@ -18,8 +21,10 @@ from bll import exports  # noqa: E402
 from bll.ai import tools  # noqa: E402
 from bll.store import db  # noqa: E402
 
-#: 唯一允许的例外：维护模式里删 AI 规矩，不碰业务数据
-_ALLOWED = {"skill_delete"}
+#: 会删东西的工具（2026-10-14 删除放开）。新加一个删除工具要同时登记在这里
+_DELETERS = {"file_delete", "order_delete", "kb_page_delete", "skill_delete", "memory_forget",
+             "todo_delete", "price_rows_delete", "normalize_delete", "chat_session_delete",
+             "brain_customer_delete", "brain_meeting_delete"}
 
 
 def test_tools_module_never_imports_deletes():
@@ -27,14 +32,23 @@ def test_tools_module_never_imports_deletes():
     assert "bll.store.deletes" not in src and "from bll.store import deletes" not in src
 
 
-def test_no_tool_deletes_business_data():
+def test_every_deleting_tool_asks_first_and_says_what_goes():
+    for name in sorted(_DELETERS):
+        spec = tools.TOOLS.get(name)
+        assert spec is not None, f"{name} 不在工具表里"
+        assert spec.readonly is False, f"{name} 会删东西，必须是写工具（过确认卡片）"
+        assert spec.surface == "data", name
+        assert spec.preview is not None, f"{name} 没有确认卡预览，人看不出删的是什么"
+
+
+def test_no_other_tool_deletes_business_data():
     offenders = []
     for name, spec in tools.TOOLS.items():
-        if name in _ALLOWED:
+        if name in _DELETERS:
             continue
         lowered = name.lower()
-        if "delete" in lowered or "remove" in lowered:
-            offenders.append(f"{name}: 名字像删除")
+        if "delete" in lowered or "remove" in lowered or "forget" in lowered:
+            offenders.append(f"{name}: 名字像删除却不在 _DELETERS 里")
         try:
             body = inspect.getsource(spec.handler)
         except (OSError, TypeError):
@@ -42,6 +56,29 @@ def test_no_tool_deletes_business_data():
         if "DELETE FROM" in body.upper() or "delete_" in body:
             offenders.append(f"{name}: handler 里有删除")
     assert not offenders, offenders
+
+
+def test_business_deletes_go_through_the_same_functions_as_the_buttons(tmp_path):
+    """删文件 / 删合同号走的是资源页按钮那两个函数；删合同号只删这一行、名下的东西解绑。"""
+    conn = db.connect(str(tmp_path / "d.db"))
+    tools.TOOLS["create_order"].handler(conn, {"customer": "甲", "contract_no": "LS260101001"})
+    oid = conn.execute("SELECT id FROM orders").fetchone()[0]
+    fid = conn.execute("INSERT INTO files(sha256, src_path, order_id) VALUES('x','a.xls',?)", (oid,)).lastrowid
+    ml = conn.execute("INSERT INTO material_lists(file_id, order_id) VALUES(?, ?)", (fid, oid)).lastrowid
+    conn.execute("INSERT INTO material_lines(material_list_id, glass_no) VALUES(?, 'G')", (ml,))
+    conn.commit()
+    preview = tools.TOOLS["order_delete"].preview(conn, {"order_nos": ["LS260101001"]})
+    assert preview and preview[0].startswith("动的是：") and "LS260101001" in preview[0]
+    said = tools.TOOLS["order_delete"].handler(conn, {"order_nos": ["LS260101001"]})
+    assert said.startswith("已删除合同号「LS260101001」")
+    assert conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 0
+    assert conn.execute("SELECT order_id FROM files WHERE id=?", (fid,)).fetchone()[0] is None
+    preview = tools.TOOLS["file_delete"].preview(conn, {"file_ids": [fid]})
+    assert any(ln.startswith("删掉之后：") for ln in preview), preview
+    said = tools.TOOLS["file_delete"].handler(conn, {"file_ids": [fid]})
+    assert "已删除 1 份文件" in said and "1 份料单" in said
+    assert conn.execute("SELECT COUNT(*) FROM material_lines").fetchone()[0] == 0
+    conn.close()
 
 
 def test_modules_reachable_from_new_tools_have_no_delete_sql():
@@ -63,7 +100,7 @@ def _counts(conn) -> dict:
 
 
 def test_write_tools_never_shrink_business_tables(monkeypatch, tmp_path):
-    """行为护栏：把每个写工具真的跑一遍，业务表行数只增不减。"""
+    """行为护栏：把不删东西的写工具真的跑一遍，业务表行数只增不减（删除工具在 `_DELETERS` 里另有用例）。"""
     monkeypatch.setattr(exports, "export_root", lambda: tmp_path / "exports")
     conn = db.connect(":memory:")
     tools.TOOLS["create_order"].handler(conn, {"customer": "甲"})
@@ -87,7 +124,6 @@ def test_write_tools_never_shrink_business_tables(monkeypatch, tmp_path):
         ("update_order_field", {"contract_no": no, "field": "order_date", "value": "2026-09-04"}),
         ("kb_page_propose", {"kind": "case", "title": "t", "body": "b"}),   # 原 kb_add（常用功能，2026-10-08 删了）
         ("update_customer_info", {"customer": "甲", "fields": {"contact": "张三", "mobile": "13800000000"}}),
-        ("sync_crm", {}),
     ]
     for name, args in calls:
         said = tools.TOOLS[name].handler(conn, args)
@@ -165,4 +201,5 @@ def test_tool_schemas_expose_new_tools():
     names = {t["function"]["name"] for t in tools.tool_schemas("normal")}
     assert {"create_order", "assign_to_order", "add_chat_note", "order_export_readiness",
             "get_customer_info", "update_customer_info"} <= names
-    assert "skill_delete" not in names          # 维护模式才可见（既有口径）
+    # 2026-10-14 起删规则不再只在维护模式里：有「维护 AI 规则」的人普通对话里就看得见（权限另有用例）
+    assert tools.TOOLS["skill_delete"].requires_mode == ""

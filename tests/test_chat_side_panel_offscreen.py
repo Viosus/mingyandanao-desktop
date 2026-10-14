@@ -161,7 +161,9 @@ def test_tools_list_updates(db):
 
     panel.set_tools(["get_check_report", "show_check_errors"])
     texts = " ".join(w.text() for w in panel.findChildren(FlowLabel) if w.text())
-    assert "get_check_report" in texts and "show_check_errors" in texts
+    # 2026-10-14 起摆中文名（同工具条与确认卡那一份），不再摆工具码
+    assert "取核对结果" in texts and "带你看核对问题" in texts
+    assert "get_check_report" not in texts
 
 
 def test_chat_records_tools_for_the_panel(db):

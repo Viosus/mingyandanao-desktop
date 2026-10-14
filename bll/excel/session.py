@@ -45,8 +45,10 @@ from pathlib import Path
 from bll import clock
 
 
-#: 一次批量改格的上限（AI 工具用；防一句话铺满整张表）
-MAX_CELLS_PER_WRITE = 20
+#: 一次批量改格的上限（AI 工具用）。原先是 20（「防一句话铺满整张表」），2026-10-14 用户「可否脱离一次 30 行的
+#: 更改限制，一次把用户要改的东西改完」：改一列 75 行就要 4 张确认卡、还会撞上一轮 8 次的上限。现在缺省 5000，
+#: `config/formats.yaml` 的 `excel.max_cells_per_write` 可改；确认卡上逐格摆原值与新值（`peek_cells`），人一次看全再点。
+MAX_CELLS_PER_WRITE = 5000
 #: 一张表最多显示多少张浮动图片（`config/formats.yaml` 的 `excel.max_images` 读不到时的缺省）
 MAX_IMAGES_DEFAULT = 60
 #: 缩略图最长边（像素）
@@ -73,6 +75,51 @@ def max_images() -> int:
         return min(got, 2000)
     except Exception:  # noqa: BLE001 - 配置坏了按缺省
         return MAX_IMAGES_DEFAULT
+
+
+def max_cells_per_write() -> int:
+    """`excel.max_cells_per_write`（formats.yaml），读不到按 `MAX_CELLS_PER_WRITE`；写坏了（负数、不是数）也按缺省。"""
+    try:
+        from bll.config import load_formats_config
+
+        raw = ((load_formats_config() or {}).get("excel") or {}).get("max_cells_per_write")
+        if raw is None or isinstance(raw, bool):
+            return MAX_CELLS_PER_WRITE
+        got = int(raw)
+        return got if got > 0 else MAX_CELLS_PER_WRITE
+    except Exception:  # noqa: BLE001 - 配置坏了按缺省
+        return MAX_CELLS_PER_WRITE
+
+
+def peek_cells(path: str | Path, sheet: str, addrs: list[str]) -> tuple[str, dict]:
+    """几格现在是什么（确认卡上摆「原值 → 新值」用，2026-10-14）。返回 (工作表名, {地址: 原值})。
+    只读、不改文件；读不出来返回 ("", {})。地址写错的那一格不在结果里（写的那一步会整批拒收并说清）。"""
+    try:
+        info, _said = inspect_book(path)
+        if info is None:
+            return "", {}
+        name = (sheet or "").strip() or info["sheets"][0]
+        if name not in info["sheets"]:
+            return "", {}
+        if Path(str(path)).suffix.lower() == ".xls":
+            return name, {}
+        from openpyxl import load_workbook
+
+        wb = load_workbook(str(path), read_only=True, data_only=False)
+        try:
+            ws = wb[name]
+            out: dict = {}
+            for a in addrs:
+                pos = parse_cell(str(a or ""))
+                if pos is None:
+                    continue
+                out[str(a).strip().upper()] = ws.cell(row=pos[0], column=pos[1]).value
+            return name, out
+        finally:
+            wb.close()
+    except Exception as exc:  # noqa: BLE001 - 只是给确认卡补几行，读不出就不摆
+        _log(f"读原值没成: {exc!r}")
+        return "", {}
 
 
 def inspect_book(path: str | Path) -> tuple[dict | None, str]:
@@ -614,10 +661,10 @@ def backup_path_of(path: str | Path) -> Path:
 
 def set_cells(path: str | Path, sheet: str,
               cells: list[dict]) -> tuple[bool, str]:
-    """AI 工具用的批量改格：一次最多 `MAX_CELLS_PER_WRITE` 格，其余同 `write_cells`。"""
-    if isinstance(cells, list) and len(cells) > MAX_CELLS_PER_WRITE:
-        return False, (f"一次最多改 {MAX_CELLS_PER_WRITE} 格（这次给了 {len(cells)} 格）。"
-                       "拆成几批来，每批都会弹确认。")
+    """AI 工具用的批量改格：一次最多 `max_cells_per_write()` 格（缺省 5000），其余同 `write_cells`。"""
+    cap = max_cells_per_write()
+    if isinstance(cells, list) and len(cells) > cap:
+        return False, f"一次最多改 {cap} 格，这次给了 {len(cells)} 格，一格都没改。"
     return write_cells(path, sheet, cells)
 
 

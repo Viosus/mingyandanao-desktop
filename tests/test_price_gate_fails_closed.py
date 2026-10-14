@@ -35,7 +35,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from bll.ai.tools import TOOLS, _finance_allowed  # noqa: E402
+from bll.ai.tools import TOOLS, price_allowed  # noqa: E402
 
 
 def _break_auth_import(monkeypatch):
@@ -54,26 +54,26 @@ def _auth_raises(monkeypatch, exc=RuntimeError("配置读坏了")):
     monkeypatch.setattr(svc, "can_see_price", lambda *a, **k: (_ for _ in ()).throw(exc))
 
 
-# ---------------------------------------------------------------- AI 查财务
+# ---------------------------------------------------------------- AI 看价闸门（2026-10-14 起报价、价目表那几个工具用；原先给若依财务工具用）
 
-def test_finance_refuses_when_auth_module_cannot_be_imported(monkeypatch) -> None:
+def test_price_gate_refuses_when_auth_module_cannot_be_imported(monkeypatch) -> None:
     _break_auth_import(monkeypatch)
-    said = _finance_allowed()
+    said = price_allowed()
     assert said, "判不出权限时必须返回拒绝理由，返回空串就是放行"
     assert "判不出" in said and "权限" in said
     assert "异常" not in said and "Error" not in said     # 铁律 6：不给用户看异常类名
 
 
-def test_finance_refuses_when_can_see_price_raises(monkeypatch) -> None:
+def test_price_gate_refuses_when_can_see_price_raises(monkeypatch) -> None:
     _auth_raises(monkeypatch)
-    assert _finance_allowed(), "can_see_price 自己抛时也必须拒绝"
+    assert price_allowed(), "can_see_price 自己抛时也必须拒绝"
 
 
-def test_finance_allows_when_permission_really_granted(monkeypatch) -> None:
+def test_price_gate_allows_when_permission_really_granted(monkeypatch) -> None:
     import bll.auth.service as svc
 
     monkeypatch.setattr(svc, "can_see_price", lambda *a, **k: True)
-    assert _finance_allowed() == "", "真有权限时不该被这次改动误伤"
+    assert price_allowed() == "", "真有权限时不该被这次改动误伤"
 
 
 # ---------------------------------------------------------------- AI 导带价料单

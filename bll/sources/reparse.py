@@ -1,0 +1,187 @@
+"""把库里**已经登记**的一份文件解析入库（不新建档案行），结果写回原来那条 file_id（2026-10-14）。
+
+由来：用户 2026-10-14「解析入库还是需要的」——明言AI 要能对库里已有的文件做「解析入库」（读成料单 / 合同 / 任务单明细
+写进业务库）。在此之前只有两条路：对话里拖进来那张卡片上的「解析入库…」（`importer.import_file`，**新登记**一份），
+与开发者用的命令行 `tools/reparse_files.py`。对库里已有的文件调 `import_file` 不行：取件回来的是缓存路径，
+`register_file` 会因为 src_path 不同而多出一条同内容的重复档案（那份工具文件头记着）。
+
+所以这里做的是 `tools/reparse_files.py` 那件事——「取回来、重解析、写回原来那条档案」——外加两样它没有的：
+**生产任务单 PDF**（那份工具只认合同与料单），与**调用方指定挂哪一单**（对话里用户说「解析进 JX… 那一单」）。
+
+口径（与导入、与那份工具同一份规矩）：
+1. **取件只走 `blobs.materialize`**（云端为真；还没上云而本机有本体的会先补传，同 `--apply`）。取不到照原话说。
+2. **扫描件与图片永远不自动解析入库**（CLAUDE.md「真实模型实测结论」：qwen-vl 会把供需方认反、编造公司名；
+   `scanner.can_auto_parse` 守着）——如实说只留档案。Word 只登记全文，不解析成明细（同导入）。
+3. **合同挂哪一单由合同上的合同号说了算**（`importer.contract_order_id`，口径 5：挡住「甲客户的单上挂着乙客户的合同」）；
+   指定的那一单只在合同上没有合同号时用得上。结果里照「真正落到哪一单」说。
+4. 料单挂指定的那一单（没指定就照这份文件原来挂的）；任务单没指定时按任务单号采用 ERP 合同号
+   （`importer.adopt_order_for_sheet`，同导入）。改挂之后旧单下的陈行清掉（`drop_stale_bindings`），一份文件不在两张单上各算一次钱。
+5. 存的那几步按 file_id 去重（`save_*` 的 replace），反复解析结果一样。
+6. 返回中文人话（铁律 6），写操作的结果会印在对话的确认卡上，按铁律 12 只说结果与原因。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass
+class ParseOutcome:
+    #: ok / skip（按规矩不解析，不算失败） / fail
+    status: str
+    said: str
+    order_id: int | None = None
+    doc_kind: str = ""
+
+
+def classify(path: Path) -> tuple[str, object, str]:
+    """判这份文件是什么、能不能解析。返回 (doc_kind, 已解析对象, 格式)；认不出 doc_kind 为空串。
+    `tools/reparse_files.py` 与这里共用这一份判据。任务单 PDF 返回 ("task_sheet", None, fmt)，解析在存的那一步做。"""
+    from bll.parsers.registry import detect_format
+    from bll.sources.importer import _sniff_xls  # noqa: PLC2701 - 同一份判据
+    from bll.sources.scanner import can_auto_parse, classify_doc_kind
+
+    fmt = detect_format(path)
+    if not can_auto_parse(fmt):
+        return "", None, fmt
+    if fmt in ("xls", "xlsx"):
+        kind, parsed = _sniff_xls(path, classify_doc_kind(path.name))
+        return kind, parsed, fmt
+    if fmt == "pdf_text":
+        from bll.parsers.pdf_contract import is_contract_pdf, parse_contract_pdf
+
+        if is_contract_pdf(path):
+            return "contract", parse_contract_pdf(path), fmt
+        return "task_sheet", None, fmt
+    return "", None, fmt
+
+
+def drop_phantom_task_sheets(conn, file_id: int) -> int:
+    """删掉这份文件从前被误判成生产任务单时留下的空壳。返回删了几张。"""
+    ids = [int(r[0]) for r in conn.execute(
+        "SELECT id FROM task_sheets WHERE file_id = ?", (file_id,)).fetchall()]
+    for tid in ids:
+        conn.execute("DELETE FROM task_lines WHERE task_sheet_id = ?", (tid,))
+        conn.execute("DELETE FROM task_sheets WHERE id = ?", (tid,))
+    return len(ids)
+
+
+def drop_stale_bindings(conn, file_id: int, order_id) -> int:
+    """删掉这份文件挂在**别的单**下的旧解析结果（料单、合同）。返回删了几条。
+    比对在 Python 侧做，不写 `order_id IS NOT ?`（SQLite 专有，MySQL 上 1064）。"""
+    dropped = 0
+    for row in conn.execute("SELECT id, order_id FROM material_lists WHERE file_id = ?",
+                            (file_id,)).fetchall():
+        if row["order_id"] != order_id:
+            conn.execute("DELETE FROM material_lines WHERE material_list_id = ?", (row["id"],))
+            conn.execute("DELETE FROM material_lists WHERE id = ?", (row["id"],))
+            dropped += 1
+    for row in conn.execute("SELECT id, order_id FROM contracts WHERE file_id = ?",
+                            (file_id,)).fetchall():
+        if row["order_id"] != order_id:
+            conn.execute("DELETE FROM contracts WHERE id = ?", (row["id"],))
+            dropped += 1
+    return dropped
+
+
+def _where(conn, order_id) -> str:
+    from bll.sources.importer import order_no_of
+
+    if order_id is None:
+        return "没挂到哪一单"
+    return f"挂在合同号「{order_no_of(conn, order_id) or '未提供'}」名下"
+
+
+def parse_registered(conn, file_id: int, *, order_id: int | None = None) -> ParseOutcome:
+    """把库里第 `file_id` 份文件取回来解析入库。`order_id` = 指定挂哪一单（None = 照这份文件原来挂的）。"""
+    from bll import readout
+    from bll.ai.tools import name_of
+    from bll.sources.importer import (_adopt_enabled, adopt_order_for_sheet,  # noqa: PLC2701
+                                      contract_order_id, save_contract_pieces)
+    from bll.store import blobs, changelog, stores
+
+    row = conn.execute("SELECT * FROM files WHERE id = ?", (int(file_id),)).fetchone()
+    if row is None:
+        return ParseOutcome("fail", f"库里没有编号为 {file_id} 的文件。")
+    row = dict(row)
+    name = name_of(row) or f"文件 #{file_id}"
+    path, why = blobs.materialize(conn, row)
+    if not path:
+        return ParseOutcome("fail", f"「{name}」取不到：{why or '原因未提供'}")
+    path = Path(path)
+    doc_kind, parsed, fmt = classify(path)
+    if fmt == "docx":
+        return ParseOutcome("skip", f"「{name}」是 Word 文件，只登记全文、不解析成明细（同导入）。")
+    if not doc_kind:
+        from bll.sources.scanner import can_auto_parse
+
+        if not can_auto_parse(fmt):
+            return ParseOutcome("skip", f"「{name}」是扫描件或图片这一类，按规矩不自动解析入库，只留档案。")
+        return ParseOutcome("fail", f"「{name}」读不出是合同、料单还是任务单，没有入库。")
+
+    fid = int(file_id)
+    target = order_id if order_id is not None else row.get("order_id")
+    note = ""
+    if doc_kind == "contract":
+        was = row.get("order_id")
+        target, _said = contract_order_id(conn, path, parsed, target)
+        if was != target:
+            conn.execute("UPDATE files SET order_id = ? WHERE id = ?", (target, fid))
+        drop_stale_bindings(conn, fid, target)
+        stores.save_contract(conn, parsed, order_id=target, file_id=fid)
+        pieces = save_contract_pieces(conn, path, fmt, target, fid)
+        readout.save_readout(conn, fid, readout.contract_snapshot(parsed, piece_lines=pieces))
+        drop_phantom_task_sheets(conn, fid)
+        what = f"合同「{parsed.contract_no or '未提供合同号'}」，价档 {len(parsed.price_rows)} 行"
+        if pieces:
+            what += f"，逐片明细 {pieces} 行"
+        if order_id is not None and target != order_id:
+            note = "（合同按合同上的合同号落单，没有跟着指定的那一单走）"
+        kind = "contract_pdf" if fmt.startswith("pdf") else "contract_xls"
+    elif doc_kind == "material_list":
+        if target != row.get("order_id"):
+            conn.execute("UPDATE files SET order_id = ? WHERE id = ?", (target, fid))
+        drop_stale_bindings(conn, fid, target)
+        stores.save_material_list(conn, parsed, order_id=target, file_id=fid)
+        readout.save_readout(conn, fid, readout.material_snapshot(parsed))
+        n = sum(len(s.lines) for s in parsed.sheets)
+        what = f"料单 {len(parsed.sheets)} 张分表共 {n} 行"
+        if getattr(parsed, "warnings", None):
+            what += "（" + "；".join(parsed.warnings) + "）"
+        kind = "material_xls"
+    else:
+        from bll.parsers.pdf_task_sheet import parse_task_sheets
+
+        sheets = [ts for ts in parse_task_sheets(path)
+                  if getattr(ts, "lines", None) or str(getattr(ts, "task_no", "") or "").strip()]
+        if not sheets:
+            return ParseOutcome("fail", f"「{name}」里没读出生产任务单，没有入库。")
+        adopted: set[int] = set()
+        adopt = target is None and _adopt_enabled()
+        for ts in sheets:
+            oid = target
+            if adopt:
+                oid, _new = adopt_order_for_sheet(conn, ts)
+                if oid is not None:
+                    adopted.add(oid)
+            stores.save_task_sheet(conn, ts, order_id=oid, file_id=fid)
+        readout.save_readout(conn, fid, readout.task_sheet_snapshot(sheets))
+        if target is None and len(adopted) == 1:
+            target = next(iter(adopted))
+        if target != row.get("order_id"):
+            conn.execute("UPDATE files SET order_id = ? WHERE id = ?", (target, fid))
+        what = f"生产任务单 {len(sheets)} 张"
+        if len(adopted) > 1:
+            what += f"（按任务单号分到 {len(adopted)} 单）"
+        kind = "task_sheet_pdf"
+    conn.execute("UPDATE files SET kind = ?, doc_kind = ?, parse_status = 'parsed' WHERE id = ?",
+                 (kind, doc_kind, fid))
+    try:
+        changelog.record(conn, action="parse_file", entity_kind="file", entity_id=fid, order_id=target,
+                         new=name, note=what, commit=False)
+    except Exception:  # noqa: BLE001 - 记账写不进去不拦入库
+        pass
+    conn.commit()
+    return ParseOutcome("ok", f"「{name}」已解析入库：{what}，{_where(conn, target)}{note}。",
+                        order_id=target, doc_kind=doc_kind)

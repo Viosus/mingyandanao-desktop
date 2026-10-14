@@ -28,6 +28,8 @@ ACTION_ZH = {
     "set_doc_no": "填单据号",
     "delete_order": "删除合同号",
     "import_file": "导入文件",
+    # 2026-10-14：库里已登记的文件重新解析入库（明言AI 的 file_parse，`bll/sources/reparse.parse_registered`）
+    "parse_file": "解析入库",
     "delete_file": "删除文件",
     "move_file": "文件归到合同号",
     "set_doc_kind": "改单据类型",
@@ -36,6 +38,9 @@ ACTION_ZH = {
     "move_task_sheet": "任务单归到合同号",
     "delete_task_sheet": "删除任务单",
     "update_order_field": "改订单字段",
+    # 2026-10-14 报价页「删除选中」与明言AI 的 price_rows_delete（`bll/pricing/engine.delete_price_rows`，只给管理员）：
+    # 字段 = 价目行 / 加价规则、改前 = 配置或名称（不记单价，更改记录谁都看得到）
+    "delete_price_row": "删除价目行",
     "inbox_answer": "收件箱补答",
     # 2026-10-04：驳回一条待确认的规则提议（字段 = 标题、改后 = 正文）。2026-10-05：原先「别的电脑迁移旧规则时
     # 按正文跳过」的那个读者随迁移删了（D14）；现在读这几笔的是收件箱 `bll/inbox/answers._gone_fate` 与更改记录

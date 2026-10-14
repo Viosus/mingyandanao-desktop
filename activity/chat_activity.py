@@ -158,7 +158,9 @@ def _quitting() -> bool:
 #: 补的「动的是：<哪几份文件>」（铁律 2：参数原值回显要让人看得懂自己在确认什么）；
 #: `chat_service._rule_arg_note` 补的改的是哪一条规则、它现在的正文、程序执行的规则写成的那一句（2026-10-09）、
 #: 用在哪（改已有那一条时范围变没变，2026-10-10）。
-_CARD_FACT_PREFIXES = ("动的是：", "现在的正文：", "程序会写成：", "用在哪：")
+#: 2026-10-14 加「删掉之后：」「改的是：」：删除放开之后确认卡要说删的是什么、找不找得回来；
+#: 批量改表要逐格摆原值与新值（`ToolSpec.preview` 交来的那几行）
+_CARD_FACT_PREFIXES = ("动的是：", "现在的正文：", "程序会写成：", "用在哪：", "删掉之后：", "改的是：")
 
 
 def _card_facts(description) -> str:
@@ -187,6 +189,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
     collapse_requested = Signal()
     #: 借在眼睛浮窗里时面板头的「在工作台打开」（只在 dock 模式露出来）
     open_full_requested = Signal()
+    #: 明言AI 改了手写待办（2026-10-14）：壳层接去让 TodoFeed 重读 todos.json
+    todos_changed = Signal()
 
     def _build(self) -> None:
         self._service: ChatService | None = None
@@ -240,11 +244,20 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         #: 队列里同一单只留一份（核对是按单跑的，跑一次就把这一单名下的都对了）。
         self._relay_busy = False
         self._relay_queue: list = []
-        #: 每个会话里用户放进对话、已经拿到 file_id 的文件 {session_id: [{file_id, name}, …]}，
-        #: 先放的在前。每一轮发给对话服务，工具不传编号时默认只用这几份（2026-09-23 用户
-        #: 「时常读错文件，引用错误的历史文件……前后脚放进对话框……默认只读这几个」）。
-        #: 只在内存里：换个会话、重开程序就从头记——历史里那几份是「当时的」。
+        #: 每个会话里用户放进对话、已经拿到 file_id 的文件 {session_id: [{file_id, name, seq}, …]}，
+        #: 先放的在前。每一轮发给对话服务，工具不传编号时默认只用**最近那一批**（2026-09-23 用户
+        #: 「时常读错文件，引用错误的历史文件……前后脚放进对话框……默认只读这几个」；2026-10-14
+        #: 「不错误读取会话历史中的文件，而是正确读取用户最近发的文件」）。`seq` = 放的时候这个会话已经发过几句话，
+        #: seq 最大的那几份就是最近那一批。名单存一份在本机（`bll/ai/session_files.py`），重开程序、重开老对话还在。
         self._session_files: dict = {}
+        #: 每个会话发过几句话 {session_id: n}（给 seq 用，同上一起落盘）
+        self._session_sends: dict = {}
+        #: 每张文件卡片放在哪个会话 {路径: session_id}（发消息时只认这个会话里还没点的那几张）
+        self._card_session: dict = {}
+        #: 每个会话里正在导入、还没拿到编号的文件份数 {session_id: n}
+        self._imports_in_flight: dict = {}
+        #: 等文件放好再发的那句话 {session_id: 文字}（发的时候还有文件在传，2026-10-14）
+        self._held_send: dict = {}
         #: 会话里开着的表单卡片 {form_key: 卡片}
         self._form_cards: dict = {}
         #: 本轮调过的工具名（右侧功能栏显示）
@@ -376,6 +389,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         except OSError as exc:
             self._hint.setText(f"打不开数据库，删不了：{exc}")
             return
+        self._session_files.pop(session_id, None)
+        self._session_sends.pop(session_id, None)
         if session_id == self._session_id:
             # 删的是当前会话：把这一轮的残留状态一并收干净，
             # 否则挂起上下文会指向一个已经不存在的会话。
@@ -767,6 +782,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         同时写在底下那行提示里。2026-09-28 铁律 12：不再接「等它说完或先点停止」那条下一步。
         """
         if self._worker is None:
+            if self._session_id in self._held_send:
+                return self._refuse(f"上一句还在等放进对话的文件传完，{outcome}。")
             return ""
         return self._refuse(f"明言AI 正在回答上一个问题，{outcome}。")
 
@@ -1240,6 +1257,34 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._autosize_input()
         self._drop_empty_hint()
         self._add(MessageBlock("user", text))
+        # 放进来还没点的文件卡片按「让 AI 读」处理，正在传的等它传完再发（2026-10-14 用户「正确读取用户最近发的文件」）：
+        # 原先发消息那一刻没拿到编号的文件一律不算进去，模型不知道有它，只能去全库最近登记的文件里猜
+        session = self._session_id
+        self._register_pending_cards(session)
+        if self._imports_in_flight.get(session, 0) > 0:
+            self._held_send[session] = text
+            self._set_busy(True)
+            self._busy_hint.setText("正在放进对话的文件还没传完，传完就发。")
+            return
+        self._dispatch(text)
+
+    def _register_pending_cards(self, session) -> None:
+        """这个会话里还没点的文件卡片，按「让 AI 读」（登记 + 上云 + 拿编号）处理。卡片已经被删掉的跳过。"""
+        for path, card in list(self._drop_cards.items()):
+            if self._card_session.get(path) != session:
+                continue
+            try:
+                undecided = card.is_undecided()
+            except RuntimeError:          # 卡片随会话切换被删了
+                self._drop_cards.pop(path, None)
+                continue
+            if undecided:
+                card.decide("register")
+
+    def _dispatch(self, text: str) -> None:
+        """把这句话交给对话服务（`_send` 收了字、处理完文件之后；等文件传完的那一句也走这里）。"""
+        if self._service is None or self._session_id is None or self._worker is not None:
+            return
         if not self._session_titled:
             # **给会话起名不许拦住发送**（2026-09-15，erpf-21 复现）：没登录时 rename_session 里的
             # db.connect() 抛 DbUnavailable，而这时用户那条消息已经上屏、输入框已经清空——异常在
@@ -1264,8 +1309,13 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         #: 这一轮调过的工具（不管功能栏开没开），一轮答完记进本机使用记录（2026-10-08，`bll/use_log.py`）
         self._turn_used = []
         self._current_block = None
+        files = self.context_files()
+        # 发过一句话：之后再放进来的文件是新的一批（seq 加一）
+        self._files_of(self._session_id)
+        self._session_sends[self._session_id] = self._session_sends.get(self._session_id, 0) + 1
+        self._save_files(self._session_id)
         worker = ChatTurnWorker(self._service, self._session_id, text, self,
-                                context_files=self.context_files())
+                                context_files=files)
         self._wire_worker(worker)
         self._worker = worker
         worker.start()
@@ -1277,6 +1327,10 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         """
         worker = self._worker
         if worker is None:
+            # 还在等文件传完的那一句：不发了（文件照样传完、记进这个对话）
+            if self._held_send.pop(self._session_id, None) is not None:
+                self._set_busy(False)
+                self._busy_hint.setText("这一句没发出去。")
             return
         self._busy_hint.setText("正在停止…")
         worker.requestInterruption()
@@ -1376,6 +1430,16 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         name = str(payload.get("name") or "")
         # 取消 / 被权限闸门拦下的那一趟什么都没改（`cancelled`），不算「干完了」
         finished = not payload.get("cancelled")
+        if name in ("todo_add", "todo_update", "todo_delete") and finished:
+            self.todos_changed.emit()
+        if name == "chat_session_delete" and finished:
+            # AI 删了几个对话（2026-10-14）：右边那张对话历史跟着重列，别摆着已经没了的对话；
+            # 内存里记的别的对话的文件名单放掉（本机那份已经随删对话丢了，用到时再读）
+            keep = self._session_id
+            for sid in [k for k in self._session_files if k != keep]:
+                self._session_files.pop(sid, None)
+                self._session_sends.pop(sid, None)
+            self._reload_sessions()
         strip = self._live_tools.get(name)
         if strip is not None:
             strip.set_result(result)
@@ -1468,7 +1532,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             self._add(NoticeLine("还没有打开的对话，文件没有放进来。", "warn"))
             self._scroll_to_bottom()
             return
-        files = self._session_files.setdefault(self._session_id, [])
+        files = self._files_of(self._session_id)
+        seq = self._session_sends.get(self._session_id, 0)
         names = []
         for r in rows or ():
             try:
@@ -1477,9 +1542,10 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
                 continue
             name = str(r.get("name") or "") or f"文件 #{fid}"
             files[:] = [f for f in files if f.get("file_id") != fid]
-            files.append({"file_id": fid, "name": name})
+            files.append({"file_id": fid, "name": name, "seq": seq})
             names.append(f"{name}（文件编号 #{fid}）")
         if names:
+            self._save_files(self._session_id)
             self._drop_empty_hint()
             self._add(NoticeLine("已放进对话：" + "、".join(names)))
             self._scroll_to_bottom()
@@ -1517,6 +1583,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             card.decided.connect(self._on_file_decided)
             self._add(card)
             self._drop_cards[path] = card
+            self._card_session[path] = self._session_id
         self._scroll_to_bottom()
 
     def _remember_file(self, result, path: str) -> None:
@@ -1534,15 +1601,43 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         fid = getattr(result, "file_id", None)
         if not fid:
             return
-        rows = self._session_files.setdefault(session, [])
+        rows = self._files_of(session)
         rows[:] = [r for r in rows if r.get("file_id") != int(fid)]
-        rows.append({"file_id": int(fid), "name": Path(path).name})
+        rows.append({"file_id": int(fid), "name": Path(path).name,
+                     "seq": self._session_sends.get(session, 0)})
+        self._save_files(session)
 
     def context_files(self) -> list[dict]:
-        """本会话里用户放进对话、已有 file_id 的文件，**新的在前**（每轮随消息发给对话服务）。"""
+        """本会话里用户放进对话、已有 file_id 的文件，**新的在前**（每轮随消息发给对话服务）。
+        每份带 `batch`：最近那一批（seq 最大的那几份，即最近一次放文件那一回放进来的）为真，工具不传编号时只用它们。"""
         if self._session_id is None:
             return []
-        return [dict(r) for r in reversed(self._session_files.get(self._session_id, []))]
+        rows = self._files_of(self._session_id)
+        if not rows:
+            return []
+        top = max(int(r.get("seq") or 0) for r in rows)
+        return [{"file_id": r["file_id"], "name": r.get("name") or "",
+                 "batch": int(r.get("seq") or 0) == top} for r in reversed(rows)]
+
+    def _files_of(self, session) -> list:
+        """这个会话的文件名单（内存里没有就先从本机那份读回来）。"""
+        if session not in self._session_files:
+            files, sends = [], 0
+            if session is not None:
+                from bll.ai import session_files
+
+                files, sends = session_files.load(session)
+            self._session_files[session] = files
+            self._session_sends[session] = max(sends, self._session_sends.get(session, 0))
+        return self._session_files[session]
+
+    def _save_files(self, session) -> None:
+        if session is None:
+            return
+        from bll.ai import session_files
+
+        session_files.save(session, self._session_files.get(session, []),
+                           self._session_sends.get(session, 0))
 
     def _pick_from_disk(self) -> None:
         """「文件」按钮：从电脑上当场选文件放进对话（2026-09-15，替掉翻已链接文件夹那条）。"""
@@ -1616,13 +1711,16 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             return result, said, bool(getattr(result, "parsed", False))
 
         outcome: list = []
+        self._imports_in_flight[session] = self._imports_in_flight.get(session, 0) + 1
 
         def on_done(result, said, _parsed):
             outcome.append(said)
+            self._imports_in_flight[session] = max(0, self._imports_in_flight.get(session, 0) - 1)
             # 没跑成时 `result` 是 `[]`（`run_task` 的口径）——只把原因写上卡片
             self._after_file_import(card, path, action,
                                     result if not isinstance(result, list) else None, said,
                                     session=session)
+            self._release_held_send(session)
 
         upload_tasks.run_task(self, job, label="正在导入这份文件", on_done=on_done)
         if outcome:                      # 当场跑完了（SYNC）
@@ -1665,6 +1763,18 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             self._run_pipeline(getattr(result, "order_id", None), Path(path).name,
                                session=session)
         self._scroll_to_bottom()
+
+    def _release_held_send(self, session) -> None:
+        """等文件传完再发的那一句：这个会话里的文件都传完了（成没成都算完）就发出去。
+        人这时换到了别的会话就不发（那一句已经上过屏、没有回答，人回来看得到）。"""
+        if self._imports_in_flight.get(session, 0) > 0:
+            return
+        text = self._held_send.pop(session, None)
+        if text is None or session != self._session_id:
+            return
+        self._set_busy(False)
+        self._busy_hint.setText("")
+        self._dispatch(text)
 
     def _ask_parse_target(self, conn, path: str):
         """解析入库前问一句：挂到哪一单（2026-09-20 用户「需要让用户选择入哪个库」）。

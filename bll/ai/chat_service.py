@@ -72,8 +72,11 @@ _HARD_RULES = (
     "二、数字只能来自工具返回或用户原话；查不到就说「未提供」，绝不编数。\n"
     "三、写操作必须经用户确认后才执行，不许绕过确认卡片。")
 
-# 每轮工具循环的安全上限（防模型兜圈；到限后强制收口）
-_MAX_TOOL_ROUNDS = 8
+# 每轮工具循环的安全上限（防模型兜圈；到限后强制收口）。原先写死 8，2026-10-14 用户「一次把用户要改的东西改完」：
+# 读几段表、开一组工具、改一批、再核一遍，8 次就撞墙了。现在缺省 20，`ai_routing.yaml` 的 `max_tool_rounds` 可改
+# （夹在 4～50；老机器上的 yaml 没有这一格，按缺省）。只开工具组的那几次照旧不算「绕了几次」（分流那边）
+_MAX_TOOL_ROUNDS = 20
+_MAX_TOOL_ROUNDS_CAP = 50
 # 带入上下文的历史轮数上限
 _HISTORY_TURNS = 30
 #: 一轮里的连接隔了这么久没用（中间等过模型）就先探一下活再用（秒）
@@ -232,6 +235,20 @@ def _unseen_standards_note(answer: str, messages: list[dict]) -> str:
             "是模型凭记忆说的，版本与条号未经核对。")
 
 
+_WEEKDAYS = "一二三四五六日"
+
+
+def now_note() -> str:
+    """这一轮的北京时间，只给模型看（2026-10-14 真 qwen 实测：「提醒我明天上午 9 点…」它不知道今天几号，
+    绕了 8 轮去查库、翻文件、看核对记录，最后照「库里最新登记时间」推明天）。摆在用户这句话前面、不存历史，
+    不进第一条（那一条要整段命中缓存）。"""
+    from bll import clock
+
+    t = clock.now()
+    return (f"现在是北京时间 {t:%Y-%m-%d} 星期{_WEEKDAYS[t.weekday()]} {t:%H:%M}。"
+            "用户说的「今天」「明天」「下周一」「月底」都按这个算，不用去库里推日子。")
+
+
 def context_files_note(files: list[dict]) -> str:
     """摆在用户这句话前面的那条 system 提示：本会话刚放进来的是哪几份（2026-09-23）。
 
@@ -240,19 +257,29 @@ def context_files_note(files: list[dict]) -> str:
     模型此前只能靠 `recent_files` 猜——那里列的是**全库**最近登记的文件，别的机器、别的单子
     导入的也在里面，于是「刚放进来的两份」常常被换成库里更早的历史文件。
     """
-    rows = []
+    batch, earlier = [], []
+    has_batch = any(isinstance(f, dict) and "batch" in f for f in files)
     for f in files[:12]:
         try:
             fid = int(f.get("file_id"))
         except (TypeError, ValueError):
             continue
-        rows.append(f"#{fid} {str(f.get('name') or '').strip() or '（无文件名）'}")
-    if not rows:
+        one = f"#{fid} {str(f.get('name') or '').strip() or '（无文件名）'}"
+        (batch if (not has_batch or f.get("batch")) else earlier).append(one)
+    if not batch and not earlier:
         return ""
-    return ("【本会话里用户刚放进来的文件，新的在前】" + "、".join(rows)
-            + "。用户说「这几份」「刚才的文件」「放进来的文件」，或放完文件紧接着要求核对、"
-              "转格式、读内容，指的就是它们：read_file / convert_file / check_files 不传编号"
-              "就默认用这几份，不要去 recent_files 里挑更早的历史文件。")
+    # 2026-10-14 分成「最近那一批」与「早先放的」（用户「不错误读取会话历史中的文件，而是正确读取用户最近发的文件」）：
+    # 原先整个会话放过的都算「刚放进来的」，第 1 轮的 A 与第 10 轮的 B 在「核对这几份」时被一起用上
+    text = ""
+    if batch:
+        text = ("【用户最近放进来的文件，新的在前】" + "、".join(batch)
+                + "。用户说「这几份」「刚才的文件」「放进来的文件」，或放完文件紧接着要求核对、"
+                  "转格式、读内容，指的就是这几份：read_file / convert_file / check_files 不传编号"
+                  "就默认用它们，不要去 recent_files 里挑更早的历史文件，也不要拿对话历史里提到过的旧编号。")
+    if earlier:
+        text += (("\n" if text else "") + "【这个会话早先放进来的文件】" + "、".join(earlier)
+                 + "。只有用户点名（说出文件名、编号，或说「之前那份」）才用它们。")
+    return text
 
 
 def _current_stage_key(conn) -> str:
@@ -468,6 +495,45 @@ class ChatService:
             return ""
         return ("\n动的是：" + "；".join(labels)) if labels else ""
 
+    def _precheck(self, spec, call) -> str:
+        """`ToolSpec.precheck`（2026-10-14）：写操作弹卡之前问一句「此刻做得了吗」，做不了回原因（拦在卡片之前）。
+        只读工具不问；检查自己出错当放行（handler 那一步还会再判一次）。"""
+        fn = getattr(spec, "precheck", None)
+        if fn is None or getattr(spec, "readonly", True):
+            return ""
+        args = _parse_args(call.arguments)
+        try:
+            if getattr(spec, "needs_db", True):
+                with self._borrow() as conn:
+                    return str(fn(conn, args) or "")
+            return str(fn(None, args) or "")
+        except Exception as exc:  # noqa: BLE001
+            print(f"[tool] {spec.name} 弹卡前检查出错: {exc!r}", file=sys.stderr, flush=True)
+            return ""
+
+    def _preview_note(self, spec, arguments: str) -> str:
+        """工具自己带的确认卡预览（`ToolSpec.preview`，2026-10-14 删除放开时加）：删的是哪几份、删了能不能找回、
+        改的是哪几格原值是什么。查不到、出错都返回空串——卡片照常弹，只是少几行说明。"""
+        fn = getattr(spec, "preview", None)
+        if fn is None:
+            return ""
+        try:
+            args = json.loads(arguments) if arguments.strip() else {}
+        except ValueError:
+            return ""
+        if not isinstance(args, dict):
+            return ""
+        try:
+            if getattr(spec, "needs_db", True):
+                with self._borrow() as conn:
+                    lines = fn(conn, args)
+            else:
+                lines = fn(None, args)
+        except Exception as exc:  # noqa: BLE001 - 只是补几行，连不上库、出错都不拦确认
+            print(f"[tool] {spec.name} 预览出错: {exc!r}", file=sys.stderr, flush=True)
+            return ""
+        return "".join("\n" + str(ln) for ln in (lines or []) if str(ln).strip())
+
     def _rule_arg_note(self, name: str, arguments: str) -> str:
         """规则那几个写工具（`skill_propose` / `skill_update`）的确认卡上补的数据（2026-10-09 规则中心第 ⑧ 件）：
         改的是哪一条、它现在的正文；程序执行的规则由程序写成的那一句（参数不对就照实说存不进去）。
@@ -569,17 +635,7 @@ class ChatService:
         """
         conn = self._connect()
         try:
-            row = conn.execute("SELECT title FROM chat_sessions WHERE id = ?",
-                               (session_id,)).fetchone()
-            if row is None:
-                return "这个对话已经不在了。"
-            n = conn.execute("SELECT COUNT(*) FROM chat_turns WHERE session_id = ?",
-                             (session_id,)).fetchone()[0]
-            with conn:                      # 一个事务，中途出错整体回滚
-                conn.execute("DELETE FROM chat_turns WHERE session_id = ?", (session_id,))
-                conn.execute("DELETE FROM chat_sessions WHERE id = ?", (session_id,))
-            title = str(row["title"] or "新对话")
-            return f"已删除对话「{title}」，连同 {n} 条对话记录。"
+            return delete_session_rows(conn, session_id)
         finally:
             conn.close()
 
@@ -710,6 +766,7 @@ class ChatService:
             messages.append({"role": turn["role"], "content": turn["content"]})
         # 随这一句变的东西一律摆在历史之后、用户这句话之前（2026-10-06）：前面那段
         # （提示词 + 工具表 + 历史）一轮轮只往后长，平台的前缀缓存才接得上
+        messages.append({"role": "system", "content": now_note()})
         if knowledge is not None and knowledge.text:
             messages.append({"role": "system", "content": knowledge.text})
         open_groups = self._groups_to_carry(session_id, mode)
@@ -904,7 +961,7 @@ class ChatService:
             if not self._process_queue(state, on_event):
                 state.awaiting = True
                 return state  # 等确认
-            if state.rounds >= _MAX_TOOL_ROUNDS:
+            if state.rounds >= _max_tool_rounds():
                 # 2026-09-28 铁律 12：这句是程序替模型说的收尾，上屏；只说停在哪儿，
                 # 「请把需求拆小一点再问我」是下一步，删
                 final = "工具调用次数达到本轮上限，先说到这里。"
@@ -1023,7 +1080,8 @@ class ChatService:
                                        "readonly": True})
                 result = self._open_tools_result(state, call)
                 on_event("tool_result", {"name": call.name, "result": result})
-            elif (deny := _deny_reason(spec, state) or self._unchecked_rule(call, state)):
+            elif (deny := _deny_reason(spec, state) or self._unchecked_rule(call, state)
+                  or self._precheck(spec, call)):
                 # 权限闸门（第 13 条的两级权限）：**拦在弹确认卡片之前**——
                 # 否则用户会确认一个根本执行不了的操作。拒绝原因当工具结果
                 # 回灌给模型，让它改说人话而不是反复重试。
@@ -1056,8 +1114,11 @@ class ChatService:
                     "name": call.name,
                     # 参数里只有 `file_id: 37` 时人看不出是哪份表，把文件名一起摆到卡上
                     # （铁律 2「参数原值回显」的本意是让人看得懂自己在确认什么）
-                    "description": (spec.description + self._file_arg_note(call.arguments)
-                                    + self._rule_arg_note(call.name, call.arguments)),
+                    "description": (spec.description
+                                    + ("" if getattr(spec, "preview", None) is not None
+                                       else self._file_arg_note(call.arguments))
+                                    + self._rule_arg_note(call.name, call.arguments)
+                                    + self._preview_note(spec, call.arguments)),
                     "arguments": _pretty_args(call.arguments),
                     "state": state,
                 })
@@ -1200,6 +1261,23 @@ class ChatService:
         return rowid
 
 
+def delete_session_rows(conn, session_id: int) -> str:
+    """删一个对话连同它的全部轮次，一个事务（对话页右键「删除」与 AI 的 chat_session_delete 共用这一份，2026-10-14）。
+    返回中文人话。`chat_turns.session_id` 上没有外键级联，只删 `chat_sessions` 会留下读不到的孤儿轮次。"""
+    row = conn.execute("SELECT title FROM chat_sessions WHERE id = ?", (session_id,)).fetchone()
+    if row is None:
+        return "这个对话已经不在了。"
+    n = conn.execute("SELECT COUNT(*) FROM chat_turns WHERE session_id = ?", (session_id,)).fetchone()[0]
+    with conn:                      # 一个事务，中途出错整体回滚
+        conn.execute("DELETE FROM chat_turns WHERE session_id = ?", (session_id,))
+        conn.execute("DELETE FROM chat_sessions WHERE id = ?", (session_id,))
+    from bll.ai import session_files
+
+    session_files.forget(session_id)       # 本机记的「这个对话里放过哪些文件」一起丢
+    title = str(row["title"] or "新对话")
+    return f"已删除对话「{title}」，连同 {n} 条对话记录。"
+
+
 def _insert_turn(conn, session_id: int, role: str, content: str, trace_json: str) -> int:
     rowid = _write_turn(conn, session_id, role, content, trace_json)
     conn.commit()
@@ -1243,6 +1321,20 @@ def _history(conn, session_id: int) -> list[dict]:
 #: 就整段不命中缓存（5120 → 2048 token）。开着的组每次多带的那几千字绝大多数命中缓存，
 #: 比「三轮没用就收、再用再开」各丢一次缓存划算。
 CARRY_TURNS_DEFAULT = 30
+
+
+def _max_tool_rounds() -> int:
+    """一句话里最多调几次模型（`ai_routing.yaml` 的 `max_tool_rounds`，缺省 `_MAX_TOOL_ROUNDS`）。"""
+    try:
+        from bll.config import load_ai_routing_config
+
+        raw = (load_ai_routing_config() or {}).get("max_tool_rounds")
+        if raw is None or isinstance(raw, bool):
+            return _MAX_TOOL_ROUNDS
+        value = int(raw)
+    except Exception:  # noqa: BLE001 - 配置坏了按缺省
+        return _MAX_TOOL_ROUNDS
+    return max(4, min(value, _MAX_TOOL_ROUNDS_CAP))
 
 
 def _carry_turns() -> int:
@@ -1365,8 +1457,13 @@ def _deny_reason(spec, state: TurnState) -> str:
         from bll.auth import caps
 
         if not caps.has(cap):
-            return (f"{caps.denied_said(cap)}，{spec.name} 做不了。可以用 kb_page_propose / kb_add / "
+            return (f"{caps.denied_said(cap)}，{spec.name} 做不了。可以用 kb_page_propose / "
                     "skill_propose 把想改的记成待确认的提议，等有权限的人确认。")
+    if getattr(spec, "requires_admin", False):
+        from bll.ai.tools import admin_allowed
+
+        if not admin_allowed():
+            return f"只有管理员能用 {spec.name}，这个账号不是管理员，没有做。"
     return ""
 
 

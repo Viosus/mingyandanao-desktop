@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
 """接第二家公司（明之言测试版，2026-10-10）：一个只有 erpf_* 表、没有综合管理系统（若依）的库，三样工具要跟得上。
 
-1. `db_migrate_to_mysql.print_grants(..., ruoyi=False)` / 命令行 `--no-ruoyi`：若依那十一张 GRANT 一条不印——
-   MySQL 的表级 GRANT 要求表存在，对着新库照常规输出执行，第一条若依 GRANT 就 1146、后面整段中断。
-   **缺省行为逐字不变**（锦绣前程那条路照旧印若依的）。
-2. `db_smoke --no-ruoyi`：若依那几张不试读、不算问题；不带这个开关时读不了照旧算问题（别把两种库混成一种判法）。
+1. `db_migrate_to_mysql.print_grants`：若依那十一张 GRANT 一条不印——MySQL 的表级 GRANT 要求表存在，
+   对着新库执行，第一条若依 GRANT 就 1146、后面整段中断。2026-10-10 时这是 `--no-ruoyi` 的行为、缺省照旧印若依的；
+   **2026-10-14 若依弃用（用户「若依相关的都可以删了」）之后它就是唯一的行为**，`--no-ruoyi` 留作照收、什么都不改的
+   兼容参数（留档里照抄的命令要能跑）。
+2. `db_smoke`：同一天起不再试读若依那几张（缺省就不碰），`--no-ruoyi` 同样只是兼容参数。
 3. `tools/setup_private_routing.sh`：按公司目录分发的是五份（auth|db|oss|company|plant，与 2026-09-29 之后的真机一致），
    老的三份正则不许再印出来给人贴；服务器上的 shell 脚本必须 LF、无 BOM
    （docs/发版与运维.md：BOM+CRLF 让 `set -e` 与 reload 静默失效）。
@@ -27,30 +28,30 @@ def _grants(capsys, **kw) -> str:
     return capsys.readouterr().out
 
 
-def test_grants_without_ruoyi_skip_every_crm_table(capsys):
-    out = _grants(capsys, ruoyi=False)
+def test_grants_never_cover_any_crm_table(capsys):
+    """2026-10-14 起缺省就是只授 erpf_* 表：若依的表一张不授，`ruoyi=` 形参与两份若依表名单都删了。"""
+    from tools import db_migrate_to_mysql as tool
+
+    out = _grants(capsys)
     assert "CREATE USER 'erpf_app'@'%' IDENTIFIED BY '<口令>' REQUIRE SSL;" in out
     assert "GRANT SELECT, INSERT, UPDATE, DELETE ON mzy_erpf.erpf_orders TO 'erpf_app'@'%';" in out
     assert "GRANT SELECT, INSERT, UPDATE, DELETE ON mzy_erpf.erpf_knowledge_pages TO" in out, "可选表也要授"
     assert not _CRM.search(out), _CRM.search(out).group(0)
-    assert "没有综合管理系统" in out and out.rstrip().endswith("FLUSH PRIVILEGES;")
+    assert out.rstrip().endswith("FLUSH PRIVILEGES;")
+    assert not hasattr(tool, "RUOYI_READ_TABLES") and not hasattr(tool, "RUOYI_FINANCE_TABLES")
 
 
-def test_grants_default_still_cover_the_crm_tables(capsys):
-    from tools.db_migrate_to_mysql import RUOYI_FINANCE_TABLES, RUOYI_READ_TABLES
-
-    out = _grants(capsys)
-    for name in (*RUOYI_READ_TABLES, *RUOYI_FINANCE_TABLES):
-        assert f"GRANT SELECT ON mzy_erpf.{name} TO 'erpf_app'@'%';" in out, name
-
-
-def test_cli_no_ruoyi_flag_reaches_print_grants(capsys):
+def test_cli_no_ruoyi_flag_is_still_accepted_and_changes_nothing(capsys):
+    """留档里照抄的 `--no-ruoyi` 照旧能跑（兼容参数），输出与不带它逐字相同。"""
     from tools import db_migrate_to_mysql as tool
 
     assert tool.main(["--print-grants", "--no-ruoyi", "--db", "mzy_erpf", "--user", "erpf_app"]) == 0
-    out = capsys.readouterr().out
-    assert "ON mzy_erpf.erpf_orders TO 'erpf_app'@'%'" in out
-    assert not _CRM.search(out)
+    with_flag = capsys.readouterr().out
+    assert tool.main(["--print-grants", "--db", "mzy_erpf", "--user", "erpf_app"]) == 0
+    without = capsys.readouterr().out
+    assert with_flag == without
+    assert "ON mzy_erpf.erpf_orders TO 'erpf_app'@'%'" in with_flag
+    assert not _CRM.search(with_flag)
 
 
 class _Row:
@@ -89,19 +90,19 @@ def _patched_smoke(monkeypatch):
     return db_smoke
 
 
-def test_db_smoke_no_ruoyi_skips_the_crm_tables_and_passes(monkeypatch, capsys):
+def test_db_smoke_never_reads_the_crm_tables(monkeypatch, capsys):
+    """2026-10-14 起缺省就不碰若依的表（假库一碰就抛 1146 那样的错）：只有 erpf_* 表的库全部通过。"""
+    db_smoke = _patched_smoke(monkeypatch)
+    assert db_smoke.main([]) == 0
+    out = capsys.readouterr().out
+    assert "全部通过" in out and "读不了" not in out
+    assert not _CRM.search(out)
+
+
+def test_db_smoke_still_accepts_the_old_no_ruoyi_flag(monkeypatch, capsys):
     db_smoke = _patched_smoke(monkeypatch)
     assert db_smoke.main(["--no-ruoyi"]) == 0
-    out = capsys.readouterr().out
-    assert "不试读" in out and "全部通过" in out
-    assert "读不了" not in out
-
-
-def test_db_smoke_without_the_flag_still_counts_missing_crm_tables_as_problems(monkeypatch, capsys):
-    db_smoke = _patched_smoke(monkeypatch)
-    assert db_smoke.main([]) == 1
-    out = capsys.readouterr().out
-    assert "读不了" in out and "全部通过" not in out
+    assert "全部通过" in capsys.readouterr().out
 
 
 def test_print_ddl_also_prints_the_added_columns_a_fresh_db_would_lack(capsys):

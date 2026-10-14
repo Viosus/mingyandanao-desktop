@@ -32,8 +32,6 @@
 from __future__ import annotations
 
 import dataclasses
-import hashlib
-import json
 import logging
 import math
 import sys
@@ -53,19 +51,11 @@ _log = logging.getLogger(__name__)
 
 
 def db_key() -> str:
-    """「连的是哪个库」的一个短名：卡片状态缓存按它分开存（两个库的订单 id 会撞号）。不含口令。"""
-    try:
-        from bll.config import load_db_config
-        from bll.store import db
+    """「连的是哪个库」的一个短名：卡片状态缓存按它分开存（两个库的订单 id 会撞号）。不含口令。
+    判据 2026-10-14 挪到 `bll/store/db_identity.db_key`（明言AI 的对话文件名单也按它分库存），这里转调。"""
+    from bll.store.db_identity import db_key as _key
 
-        cfg = dict(load_db_config() or {})
-        if str(cfg.get("engine") or "") != "mysql":
-            cfg = {"engine": "sqlite", "path": str(db.default_db_path())}
-        safe = {k: v for k, v in cfg.items() if not any(w in str(k).lower() for w in ("pass", "secret", "key"))}
-        return hashlib.sha1(json.dumps(safe, ensure_ascii=False, sort_keys=True, default=str)
-                            .encode("utf-8")).hexdigest()[:16]
-    except Exception:  # noqa: BLE001 - 认不出库就用一个固定名，最坏是换库后卡片先挂一会儿旧状态
-        return "default"
+    return _key()
 
 
 def _forget_customers() -> None:

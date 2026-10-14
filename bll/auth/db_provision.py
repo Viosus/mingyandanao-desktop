@@ -10,7 +10,7 @@ ERPF 用专用账号 `erpf_app`，口令**不进安装包、不进 git**——�
 通道复用 bll/auth/provision.py（与 llm.yaml 同一条路）；本模块只管**校验规则**与文案：
 
 - `engine` 必须是 mysql；
-- 主机必须命中**代码里写死**的白名单（阿里云 RDS 的地址后缀；过渡期加了若依现在的自建库 IP）——
+- 主机必须命中**代码里写死**的白名单（阿里云 RDS 的地址后缀）——
   配置可改的白名单等于没有白名单（同 llm_provision._ALLOWED_HOSTS 的做法）；服务器被改也不会
   把订单数据发去别家的库；
 - 账号不许是 root 一类的管理员账号（应用只该有 DML）；口令非空非占位；
@@ -33,8 +33,9 @@ import yaml
 #: 明之言测试版那台 RDS 下发下来会被整份拒收（当天用 `host_allowed` 实查为 False）。
 #: 放宽到 `.rds.aliyuncs.com`：仍只是阿里云 RDS 自己的域名，`engine` 另有一道只认 mysql。
 _ALLOWED_HOST_SUFFIXES = (".rds.aliyuncs.com",)
-#: 过渡期：若依系统现在的自建库（迁到 RDS 后可删掉这一行）
-_ALLOWED_HOSTS = ("112.124.69.234",)
+#: 原先这里还有一份逐个点名的主机名单 `_ALLOWED_HOSTS`，只装着过渡期若依系统的自建库 IP。
+#: 2026-10-14 用户「若依相关的都可以删了」（若依 2026-10-09 起弃用）：那一行与名单一起删了，
+#: 从此只认阿里云 RDS 的地址后缀；服务器若下发一个指向那台自建库的 db.yaml，整份拒收。
 _ROOT_LIKE = ("root", "admin", "administrator", "sa")
 _PREFIX_RE = re.compile(r"^[a-z][a-z0-9_]*_$")
 
@@ -43,8 +44,6 @@ def host_allowed(host: str) -> bool:
     h = str(host or "").strip().lower()
     if not h:
         return False
-    if h in _ALLOWED_HOSTS:
-        return True
     for suffix in _ALLOWED_HOST_SUFFIXES:
         if not h.endswith(suffix):
             continue

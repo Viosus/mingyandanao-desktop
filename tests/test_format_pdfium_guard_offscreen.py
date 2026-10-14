@@ -424,7 +424,7 @@ def test_resniff_does_not_refresh_the_page_while_holding_the_lock(monkeypatch, t
 
 
 def test_rotation_dialogs_are_released_after_use(monkeypatch, tmp_path):
-    """方向确认窗读完 turn() 就拆掉（原先挂在主窗口下一直留到退出，每一扇还记着几张预览图）。"""
+    """方向确认窗读完 turns() 就拆掉（原先挂在主窗口下一直留到退出，每一扇还记着几张预览图）。"""
     from PySide6.QtWidgets import QDialog
 
     import ui.widgets.pdf_rotate_dialog as prd
@@ -440,8 +440,8 @@ def test_rotation_dialogs_are_released_after_use(monkeypatch, tmp_path):
         def exec(self):                                              # noqa: A003
             return QDialog.DialogCode.Accepted if len(made) == 1 else QDialog.DialogCode.Rejected
 
-        def turn(self):
-            return 0
+        def turns(self):
+            return {}
 
         def deleteLater(self):                                       # noqa: N802
             self.deleted = True

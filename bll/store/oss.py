@@ -11,8 +11,7 @@ Excel 料单原件、图纸、聊天截图原图**全部上云**，不许只存�
 --------------------------------
 项目一贯避免重依赖（PyMySQL 选纯 Python、pdfplumber 绕 AGPL）。`oss2` 带一串 C 扩展依赖
 （crcmod / pycryptodome / aliyun-python-sdk-core），装机与 PyInstaller 都更重。OSS 的 REST 接口
-带 HMAC-SHA1 签名（V1）本身很简单，用已有的 httpx + hashlib/hmac 直接实现，和
-`bll/erp_link/drawings.py` 的 httpx 下载一脉相承，**零新依赖**。
+带 HMAC-SHA1 签名（V1）本身很简单，用已有的 httpx + hashlib/hmac 直接实现，**零新依赖**。
 
 口径（与铁律对齐）
 ------------------

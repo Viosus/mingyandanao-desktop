@@ -190,14 +190,14 @@ def test_header_carries_no_explanatory_note() -> None:
     texts = [w.text() for w in page.findChildren(QLabel)]
     assert not any("只列可调项" in t for t in texts), texts
     assert not any("「关于」页" in t for t in texts), "还在指一个侧栏上已经没有的关于页"
-    # 同步按钮底下那句常驻说明也砍了，并进按钮的 tooltip；结果写到页面提示条
+    # 同步按钮底下那句常驻说明也砍了（2026-09-25），按钮本身 2026-10-14 随若依弃用一起删了
     assert not any("共库后点这里同步" in t for t in texts), texts
     assert not hasattr(page, "_sync_hint")
     from PySide6.QtWidgets import QPushButton
 
-    # 那句说明 2026-09-25 挪进了按钮的 tooltip，2026-09-28 铁律 12 连 tooltip 也删了
-    btn = [b for b in page.findChildren(QPushButton) if b.text() == "同步综合管理系统"][0]
-    assert btn.toolTip() == ""
+    assert not [b for b in page.findChildren(QPushButton) if "综合管理系统" in b.text()]
+    assert not any("综合管理系统" in t for t in texts), texts
+    assert not hasattr(page, "_do_sync_crm") and not hasattr(page, "_sync_btn")
     # 外观 / 模型 / CAD / 高级几组的常驻说明段一并删了
     assert not any("改动即时生效" in t or "模型与 key 在" in t or "ODA File Converter 免费" in t
                    or "数据盘位置在" in t for t in texts), texts

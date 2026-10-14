@@ -559,7 +559,7 @@ def require_price_permission() -> None:
 
     **判不出权限也抛**（2026-09-13 修）：原先 `except ImportError: allowed = True`，
     等于导入链一坏就把带价合同放出去。判不出是「缺值」不是「无限制」（铁律 3），
-    口径与 `bll/ai/tools._finance_allowed`、`activity/deliver_activity._sync_price_permission` 一致。
+    口径与 `bll/ai/tools.price_allowed`、`activity/deliver_activity._sync_price_permission` 一致。
 
     两种版式（Word 大合同 / Excel 加工承揽合同）共用这一道闸门，别各写各的。
     """

@@ -189,10 +189,28 @@ class ToolStrip(QFrame):
         "add_chat_note": "记一条沟通记录",
         "order_export_readiness": "出单前查缺项",
         "get_customer_info": "查客户资料",
+        # 下面三个若依工具 2026-10-14 删了，名字留着：重开老对话时工具条照旧摆中文
         "get_customer_finance": "查客户回款与欠款",
         "get_receivables": "查全厂应收",
         "update_customer_info": "改客户资料",
         "sync_crm": "同步综合管理系统",
+        # 2026-10-14：明言AI 接上应用里其余功能、删除放开
+        "skill_get": "看一条规矩全文", "skill_reject": "驳回规矩", "skill_close": "关掉规矩",
+        "skill_reopen": "重新打开规矩",
+        "kb_page_get": "看公司知识全文", "kb_page_delete": "删除公司知识",
+        "search_files": "在全库找文件", "file_delete": "删除文件", "file_set_kind": "改单据类型",
+        "file_parse": "解析入库",
+        "order_delete": "删除合同号", "order_rename": "换合同号",
+        "sessions_list": "列对话", "chat_session_delete": "删除对话",
+        "todo_list": "查看待办", "todo_add": "记一条待办", "todo_update": "改待办", "todo_delete": "删除待办",
+        "inbox_status": "看收件箱结论",
+        "quote_preview": "试算报价", "quote_save": "存一版报价",
+        "price_books": "查看价目表", "price_rows_delete": "删除价目行",
+        "normalize_list": "查归一词典", "normalize_add": "加一条归一词", "normalize_delete": "删除归一词",
+        "normalize_confirm": "确认归一词",
+        "brain_customers": "列手机端客户", "brain_customer": "看手机端客户",
+        "brain_meetings": "列会话记录", "brain_meeting": "看一场会话记录",
+        "brain_customer_delete": "删除手机端客户", "brain_meeting_delete": "删除会话记录",
     }
 
     def __init__(self, name: str, arguments: str, parent: QWidget | None = None) -> None:

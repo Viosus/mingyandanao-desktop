@@ -33,6 +33,13 @@
   不用在 PDF 里凑 CAD 字体——而 CAD 字体（尤其天正那些）本机多半没有，凑必然凑错。
   代价是文字不可选中、文件更大；这是给人看的图纸，不是给人复制文字的（要文字走「提取文字」）。
 
+几份并成一份（`render_pdfs`，2026-10-14 用户「放几份图纸转pdf的时候就问用户是分开转还是并成一份」）
+------------------------------------------------------------------------------------------
+几份图纸按给的顺序画进**同一张 reportlab 画布**，不是各出一份再拼：pypdfium2 能拼页（`import_pages`），
+但**写不了书签**，拼出来的那份左栏是空的；画在同一张画布上，书签照样分两层（每一份的名字 → 它的每一张小图）。
+读图、分页、画页与单份走同一段代码（`_prepare` / `_draw_sheets`），两条路说的是同一些话。
+一份画不出来就整份不出并点名——要哪几份能出，人选「分开转」（整理页那扇小窗问的就是这个）。
+
 三条口径
 --------
 - **只画，不判业务**：不认玻璃编号、不读尺寸、不改一个坐标。图上有什么画什么。
@@ -381,15 +388,29 @@ def _say(progress, text: str) -> None:
         pass
 
 
-def _render_pdf(p: Path, target: Path, mode: str, out: RenderResult, should_stop,
-                progress) -> RenderResult:
+#: 整份图纸一个图元都没画出来时的那句（单份、并成一份两条路同一句）
+_NOTHING_DRAWN = "整份图纸一个图元都没画出来（可能是天正这类用代理实体画的图，读不出来）。"
+#: 画的途中出了错（图里有还不支持的实体）
+_CANNOT_DRAW = "这份图纸画不出来（图里可能有还不支持的实体）。"
+#: 没分成页要如实说——人拿到一张挤在 A4 上的总图，得知道这不是图本来的样子
+_WHOLE_FLAG = "这份图纸里既没有图纸空间布局、也没切出图框，所以整张排成了一页，看着会比较挤"
+_NO_REPORTLAB = "这台机器缺少 reportlab，出不了 PDF 版图纸。"
+
+
+def _prepare(p: Path, mode: str, out: RenderResult, should_stop, progress, max_pages: int):
+    """读图、配中文字体、去白色遮罩、定分页。返回 (doc, 用的分页, 页清单)。
+
+    平铺（`tile`）不在这里定页（页数由 `_draw_tiles` 按比例算），页清单回 None。
+    读不出 / 这一次不出时 doc 回 None，原因写进 `out.note`。转换途中按了停止抛 `_Stopped`。
+    单份（`render_pdf`）与几份并成一份（`render_pdfs`）共用这一段，两条路说的是同一些话。
+    """
     _say(progress, "正在读图……")
     doc, why = _open(p, should_stop)
     if _stop_requested(should_stop):
         raise _Stopped()
     if doc is None:
         out.note = why
-        return out
+        return None, "", None
     if why.startswith("NOTE:"):
         out.flags.append(why[len("NOTE:"):])      # 转换器报告的那几处失败实体，随产物一起说
     if not _use_cjk_fonts(doc):
@@ -400,99 +421,228 @@ def _render_pdf(p: Path, target: Path, mode: str, out: RenderResult, should_stop
     if masks:
         out.flags.append(f"图上有 {masks} 处白色遮罩（索引符号那种），打印时去掉了——"
                          "留着会被一起印成黑块、把符号里的编号盖没")
-
-    max_pages = _limit("max_pages", 200)
     if mode == "tile":
-        try:
-            from reportlab.pdfgen import canvas as _canvas
-        except ImportError:
-            out.note = "这台机器缺少 reportlab，出不了 PDF 版图纸。"
-            return out
-        target.parent.mkdir(parents=True, exist_ok=True)
-        c = _canvas.Canvas(str(target))
         out.mode = "tile"
-        try:
-            drawn = _draw_tiles(c, doc, doc.modelspace(), out, max_pages,
-                                should_stop=should_stop, progress=progress)
-            c.save()
-        except Exception as exc:  # noqa: BLE001
-            print(f"[to_pdf] 平铺 {p} 失败: {exc!r}", file=sys.stderr, flush=True)
-            out.note = "这份图纸画不出来（图里可能有还不支持的实体）。"
-            return out
-        if not drawn:
-            out.note = "整份图纸一个图元都没画出来（可能是天正这类用代理实体画的图，读不出来）。"
-            return out
-        out.path, out.ok = str(target), True
-        out.note = f"{MODE_ZH['tile']}，共 {out.pages} 页"
-        return out
+        return doc, "tile", None
 
     used, pages = _pages_of(doc, p, mode if mode in PAGE_MODES else "auto")
     out.mode = used
     if not pages:
         out.note = ("这份图纸里没有" + ("图纸空间布局" if used == "layout" else "图框或视口")
                     + "，这一次没出 PDF。")
-        return out
+        return None, used, None
     if len(pages) > max_pages:
         out.note = (f"这份图纸要出 {len(pages)} 页，超过上限 {max_pages} 页，没有出。"
                     "**不截断**：出一半的图纸和完整的图纸从外观上分不出来，比不出更危险。"
                     .replace("**", ""))
-        return out
+        return None, used, None
+    return doc, used, pages
 
+
+def _draw_sheets(c, doc, pages, out: RenderResult, *, should_stop=None, progress=None,
+                 first: int = 0, level: int = 0, group: tuple | None = None) -> int:
+    """按定好的页清单一页一页画到画布 `c` 上，每页挂一个书签。返回画了多少个图元。
+
+    `first`：这一份之前画布上已经有几页（并成一份时书签的锚要全局不重）；
+    `level` / `group`：单份时书签是第一层（「1. 图号 图名」）；并成一份时第一层是每一份图纸的名字
+    （`group` = (锚, 名字)，挂在这一份的第一页上），小图挂在它下面一层。
+    """
+    drawn_total = 0
+    # **一片空间只录一遍**：59 个图框那张图如果每页重录一次整个模型空间，
+    # 就是把最贵的那一步做 59 遍（实测卡到十分钟以上）。录一次，之后每页只
+    # 复制记录再裁 —— `Player.copy()` 复制的是画好的图元，不是 DXF 实体。
+    recorded: dict[int, object] = {}
+    for n_page, (title, space, rect) in enumerate(pages, start=1):
+        if _stop_requested(should_stop):
+            raise _Stopped()
+        _say(progress, f"正在排版：第 {n_page} / {len(pages)} 页……")
+        key = id(space)
+        if key not in recorded:
+            recorded[key] = _record(doc, space, should_stop)[0]
+        n = _draw_page(c, recorded[key], rect)
+        drawn_total += n
+        out.titles.append(title)
+        if not n:
+            out.flags.append(f"「{title}」这一页上没画出任何东西（这张小图可能本来就是空的）")
+        # 书签：每一页挂上小图的标题（图号 + 图名），PDF 阅读器左栏能按图号直接跳
+        # ——「每一张图的编号和信息对应上」在 PDF 这一侧就是这个（2026-09-21）。
+        # 页序与 Excel 清单「每张小图」的序号一致，两边按序号就能对上（并成一份时序号按每一份自己数）。
+        try:
+            if group is not None and n_page == 1:
+                c.bookmarkPage(group[0])
+                c.addOutlineEntry(group[1], group[0], level=0, closed=False)
+            mark = f"p{first + n_page}"
+            c.bookmarkPage(mark)
+            c.addOutlineEntry(f"{n_page}. {title}", mark, level=level, closed=False)
+        except Exception:  # noqa: BLE001 - 书签失败不该拦住出图
+            pass
+        c.showPage()
+    return drawn_total
+
+
+def _render_pdf(p: Path, target: Path, mode: str, out: RenderResult, should_stop,
+                progress) -> RenderResult:
+    max_pages = _limit("max_pages", 200)
+    doc, used, pages = _prepare(p, mode, out, should_stop, progress, max_pages)
+    if doc is None:
+        return out
     try:
         from reportlab.pdfgen import canvas as _canvas
     except ImportError:
-        out.note = "这台机器缺少 reportlab，出不了 PDF 版图纸。"
+        out.note = _NO_REPORTLAB
         return out
 
     target.parent.mkdir(parents=True, exist_ok=True)
     c = _canvas.Canvas(str(target))
+    if used == "tile":
+        try:
+            drawn = _draw_tiles(c, doc, doc.modelspace(), out, max_pages,
+                                should_stop=should_stop, progress=progress)
+            c.save()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[to_pdf] 平铺 {p} 失败: {exc!r}", file=sys.stderr, flush=True)
+            out.note = _CANNOT_DRAW
+            return out
+        if not drawn:
+            out.note = _NOTHING_DRAWN
+            return out
+        out.path, out.ok = str(target), True
+        out.note = f"{MODE_ZH['tile']}，共 {out.pages} 页"
+        return out
+
     try:
         c.setTitle(p.name)
     except Exception:  # noqa: BLE001 - 元数据写不进去不影响出图
         pass
-    drawn_total = 0
     try:
-        # **一片空间只录一遍**：59 个图框那张图如果每页重录一次整个模型空间，
-        # 就是把最贵的那一步做 59 遍（实测卡到十分钟以上）。录一次，之后每页只
-        # 复制记录再裁 —— `Player.copy()` 复制的是画好的图元，不是 DXF 实体。
-        recorded: dict[int, object] = {}
-        for n_page, (title, space, rect) in enumerate(pages, start=1):
-            if _stop_requested(should_stop):
-                raise _Stopped()
-            _say(progress, f"正在排版：第 {n_page} / {len(pages)} 页……")
-            key = id(space)
-            if key not in recorded:
-                recorded[key] = _record(doc, space, should_stop)[0]
-            n = _draw_page(c, recorded[key], rect)
-            drawn_total += n
-            out.titles.append(title)
-            if not n:
-                out.flags.append(f"「{title}」这一页上没画出任何东西（这张小图可能本来就是空的）")
-            # 书签：每一页挂上小图的标题（图号 + 图名），PDF 阅读器左栏能按图号直接跳
-            # ——「每一张图的编号和信息对应上」在 PDF 这一侧就是这个（2026-09-21）。
-            # 页序与 Excel 清单「每张小图」的序号一致，两边按序号就能对上。
-            try:
-                mark = f"p{n_page}"
-                c.bookmarkPage(mark)
-                c.addOutlineEntry(f"{n_page}. {title}", mark, level=0, closed=False)
-            except Exception:  # noqa: BLE001 - 书签失败不该拦住出图
-                pass
-            c.showPage()
+        drawn_total = _draw_sheets(c, doc, pages, out, should_stop=should_stop, progress=progress)
         c.save()
     except Exception as exc:  # noqa: BLE001 - 画不出来说人话，别把异常摆给用户
         print(f"[to_pdf] 画 {p} 失败: {exc!r}", file=sys.stderr, flush=True)
-        out.note = "这份图纸画不出来（图里可能有还不支持的实体）。"
+        out.note = _CANNOT_DRAW
         return out
 
     out.path, out.pages, out.ok = str(target), len(pages), True
     out.note = f"{MODE_ZH.get(used, used)}，共 {len(pages)} 页"
     if used == "whole":
-        # 没分成页要如实说——人拿到一张挤在 A4 上的总图，得知道这不是图本来的样子
-        out.flags.append("这份图纸里既没有图纸空间布局、也没切出图框，所以整张排成了一页，"
-                         "看着会比较挤")
+        out.flags.append(_WHOLE_FLAG)
     if not drawn_total:
         out.ok = False
-        out.note = "整份图纸一个图元都没画出来（可能是天正这类用代理实体画的图，读不出来）。"
+        out.note = _NOTHING_DRAWN
+    return out
+
+
+# ---------------------------------------------------------------- 几份并成一份
+
+def _prefixed(progress, prefix: str):
+    """把「第 i / n 份「名字」：」接在每一句进度前面。"""
+    if progress is None:
+        return None
+    return lambda text: _say(progress, f"{prefix}{text}")
+
+
+def render_pdfs(srcs, out_path: str | Path, *, mode: str = "auto", names=None,
+                should_stop=None, progress=None) -> RenderResult:
+    """几份图纸按给的顺序画进**同一份** PDF（2026-10-14 用户「放几份图纸转pdf的时候就问用户是分开转还是并成一份」）。
+
+    每一份照单份的分页办法分页（`mode` 对每一份都管用）；书签分两层：第一层是每一份图纸的名字（`names`，
+    没给就用文件名），点开是这一份的每一张小图（「1. 图号 图名」，序号按这一份自己数，同单份那一条）。
+    平铺的那一份只挂第一层（单份平铺本来就不挂小图书签）。
+
+    **一份画不出来就整份不出，并点名是哪一份**：几份并在一起最凶的失败是「少了一份而没人发现」
+    （同 `content.read_contents` 那条）——要哪几份能出，选「分开转」。
+    页数上限（`dwg.yaml` `render.max_pages`）管的是**整份**的页数：并起来超了同样拒绝、不截断。
+    画布只在最后 `save` 那一下落盘：停在这之前、或哪一份没成，一个字节都没写。
+    """
+    items = [Path(str(s)) for s in (srcs or [])]
+    shown = [str((names or [])[i]) if i < len(names or []) and (names or [])[i] else items[i].name
+             for i in range(len(items))]
+    out = RenderResult(mode=mode)
+    if not items:
+        out.note = "没有要转的图纸。"
+        return out
+    for p, name in zip(items, shown):
+        if not p.is_file():
+            out.note = f"找不到文件：{name}"
+            return out
+    target = Path(str(out_path))
+    try:
+        return _render_merged(items, shown, target, mode, out, should_stop, progress)
+    except _Stopped:
+        out.path, out.ok, out.stopped, out.pages = "", False, True, 0
+        out.note = STOPPED_NOTE
+        return out
+
+
+def _render_merged(items: list, shown: list, target: Path, mode: str, out: RenderResult,
+                   should_stop, progress) -> RenderResult:
+    try:
+        from reportlab.pdfgen import canvas as _canvas
+    except ImportError:
+        out.note = _NO_REPORTLAB
+        return out
+    max_pages = _limit("max_pages", 200)
+    total = len(items)
+    c = None
+    pages_done = 0
+    modes: list[str] = []
+    for i, (p, name) in enumerate(zip(items, shown), start=1):
+        say = _prefixed(progress, f"第 {i} / {total} 份「{name}」：")
+        one = RenderResult(mode=mode)
+        doc, used, pages = _prepare(p, mode, one, should_stop, say, max_pages)
+        if doc is None:
+            out.note = f"「{name}」没转出来：{one.note or '读不出来。'}没有并成一份。"
+            return out
+        if pages is not None and pages_done + len(pages) > max_pages:
+            out.note = f"并成一份要出 {pages_done + len(pages)} 页以上，超过上限 {max_pages} 页，没有出。"
+            return out
+        if c is None:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            c = _canvas.Canvas(str(target))
+            try:
+                c.setTitle(f"{shown[0]}等 {total} 份图纸" if total > 1 else shown[0])
+            except Exception:  # noqa: BLE001 - 元数据写不进去不影响出图
+                pass
+        try:
+            if used == "tile":
+                mark = f"f{i}"
+                c.bookmarkPage(mark)
+                c.addOutlineEntry(name, mark, level=0, closed=False)
+                drawn = _draw_tiles(c, doc, doc.modelspace(), one, max_pages,
+                                    should_stop=should_stop, progress=say)
+                here = one.pages
+            else:
+                drawn = _draw_sheets(c, doc, pages, one, should_stop=should_stop, progress=say,
+                                     first=pages_done, level=1, group=(f"f{i}", name))
+                here = len(pages)
+        except Exception as exc:  # noqa: BLE001 - 画不出来说人话
+            print(f"[to_pdf] 画 {p} 失败: {exc!r}", file=sys.stderr, flush=True)
+            out.note = f"「{name}」没转出来：{_CANNOT_DRAW}没有并成一份。"
+            return out
+        if not drawn:
+            out.note = f"「{name}」没转出来：{_NOTHING_DRAWN}没有并成一份。"
+            return out
+        pages_done += here
+        if pages_done > max_pages:
+            out.note = f"并成一份要出 {pages_done} 页以上，超过上限 {max_pages} 页，没有出。"
+            return out
+        out.titles += [f"{name}：{t}" for t in one.titles]
+        out.flags += [f"{name}：{f}" for f in one.flags]
+        if used == "whole":
+            out.flags.append(f"{name}：{_WHOLE_FLAG}")
+        modes.append(used)
+        del doc
+    if _stop_requested(should_stop):
+        raise _Stopped()
+    try:
+        c.save()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[to_pdf] 存 {target} 失败: {exc!r}", file=sys.stderr, flush=True)
+        out.note = f"PDF 写不进 {target.name}。"
+        return out
+    out.path, out.pages, out.ok = str(target), pages_done, True
+    out.mode = modes[0] if len(set(modes)) == 1 else "mixed"
+    out.note = f"{total} 份图纸并成一份，共 {pages_done} 页"
     return out
 
 

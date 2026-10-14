@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import sys
 from dataclasses import dataclass, field
 
 from bll.config import load_pricing_config
@@ -742,6 +743,82 @@ def latest_quote_id(conn: sqlite3.Connection, order_id: int) -> int | None:
 
 def rule_kind_zh(kind: str) -> str:
     return _KIND_ZH.get(kind, kind)
+
+
+# ---------------------------------------------------------------- 删价目行 / 加价规则
+
+#: 能删的两张表 → 叫什么。表名只从这张表里取、绝不拼调用方给的字（防 SQL 注入）
+_DELETABLE = {"price_items": "价目行", "price_rules": "加价规则"}
+#: IN 每块几个（Win7 那套 SQLite 上限 999）
+_IN_CHUNK = 900
+
+
+def delete_price_rows(conn: sqlite3.Connection, table: str, ids: list[int]) -> str:
+    """删几条价目行（`price_items`）或加价规则（`price_rules`），成批、一次事务。返回中文人话：删了几条、哪几条已经不在了。
+
+    2026-10-14：报价页「删除选中」原先自己写一句 DELETE；明言AI 也要能删（用户拍板「删除也放开到所有」），
+    收成这一处两边共用。`table` 只认上面两张，别的一律拒（不抛，回一句话）。
+    **只给管理员删**（同日用户「只给管理员删」：价目表里有成本模型那几格内部成本价，删了全厂自动算价都跟着变）：
+    判据是 `bll.auth.service.can_admin`（单机模式放行），判不出一律不删。看价闸门照旧是调用方的事。
+    每删一条记一笔更改记录（`delete_price_row`，只记配置 / 名称，不记单价——更改记录谁都看得到）。
+    库那边出错先回滚再原样抛，调用方说原因。"""
+    name = _DELETABLE.get(str(table or ""))
+    if name is None:
+        return f"不能删「{table}」里的东西：只能删价目行（price_items）或加价规则（price_rules）。"
+    try:
+        from bll.auth.service import can_admin
+
+        allowed = can_admin()
+    except Exception as exc:  # noqa: BLE001 - 判不出权限一律按没有权限
+        print(f"[pricing] 判管理员权限失败，按没有权限处理: {exc!r}", file=sys.stderr, flush=True)
+        allowed = False
+    if not allowed:
+        return f"只有管理员能删{name}，一条都没有删。"
+    want: list[int] = []
+    for i in ids or []:
+        try:
+            n = int(i)
+        except (TypeError, ValueError):
+            return f"编号「{i}」不是整数，一条都没有删。"
+        if n not in want:
+            want.append(n)
+    if not want:
+        return f"没有给要删的{name}编号。"
+    tbl = str(table)                    # 上面已经按白名单核过
+    there: list[int] = []
+    label_col = "product_config" if tbl == "price_items" else "name"
+    try:
+        from bll.store import changelog
+
+        for start in range(0, len(want), _IN_CHUNK):
+            chunk = want[start:start + _IN_CHUNK]
+            marks = ",".join("?" * len(chunk))
+            rows = [dict(r) for r in conn.execute(
+                f"SELECT id, price_book_id, {label_col} AS label FROM {tbl} WHERE id IN ({marks})", chunk)]
+            there += [int(r["id"]) for r in rows]
+            conn.execute(f"DELETE FROM {tbl} WHERE id IN ({marks})", chunk)
+            for r in rows:
+                changelog.record(conn, action="delete_price_row", entity_kind=tbl, entity_id=int(r["id"]),
+                                 field=name, old=str(r.get("label") or ""),
+                                 note=f"价目表 {r.get('price_book_id')}", commit=False)
+        conn.commit()
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001 - 回滚失败不盖掉原来那个错
+            pass
+        raise
+    found = set(there)
+    gone = [i for i in want if i in found]
+    missing = [i for i in want if i not in found]
+    said = ""
+    if gone:
+        said = f"已删除 {len(gone)} 条{name}（编号 {'、'.join(str(i) for i in gone)}）。"
+    if missing:
+        said += f"编号 {'、'.join(str(i) for i in missing)} 已经不在了。"
+    if not gone:
+        said += "一条都没有删。"
+    return said
 
 
 # ---------------------------------------------------------------- 从合同建表

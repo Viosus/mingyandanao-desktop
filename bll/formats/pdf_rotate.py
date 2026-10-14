@@ -21,6 +21,12 @@
 **不改原件**：副本落 `<data_root>/cache/rotated/`，按「原文件 + 大小 + 改动时间 + 角度」
 取名，同一份文件转同一个角度第二次直接命中，不会越堆越多。
 
+**逐页转（2026-10-14 用户「pdf要求用户的旋转的时候要把所有页用一列的方式列在旁边，用户可以一眼看到哪几页需要旋转，
+也可以选择全部页一起旋转」）**：预览窗左边一列是所有页的缩略图，每一页各有自己的角度；确认之后 `apply_turns`
+把每一页自己的角度写进同一份副本（复用 `rotated_pages_copy`，AI 收件箱自动摆正也走它，**签名别改**）。
+副本名里算进了每一页转了多少，同一份文件换一种转法不会命中旧副本。缩略图多大、最多给几页渲缩略图在
+`config/formats.yaml` 的 `pdf.rotate_thumb_px` / `pdf.rotate_thumb_max_pages`（`thumb_settings`，代码层同缺省）。
+
 **这一页本来写着的 `/Rotate` 是起点**：人在预览里看到的本来就是转过之后的样子，人选的那一下叠在它上面
 （`preview_png` 渲染时、`rotated_copy` 写副本时都是就地读这一页的 `/Rotate` 再加）。原先另有一个只读它的
 `current_rotation`，生产代码一处都没调，2026-10-04 卡顿与瘦身第五波删了；用例改成自己问 pdfium。
@@ -39,6 +45,35 @@ TURNS = (0, 90, 180, 270)
 
 #: 预览图最长边（像素）。够看清方向就行，不必看清字——这一步问的是「正没正」
 PREVIEW_MAX_PX = 1100
+
+
+#: 方向确认窗那一列缩略图的缺省（`config/formats.yaml` 的 `pdf` 段读不到时用；两处同值，测试钉着）
+THUMB_DEFAULTS = {
+    "rotate_thumb_px": 120,          # 缩略图最长边（像素，按屏幕像素比再放大渲）
+    "rotate_thumb_max_pages": 300,   # 最多给几页渲缩略图（再往后的页只摆页码，点了照样看大图、照样能转）
+}
+
+
+def thumb_settings() -> dict:
+    """缩略图那两格，逐格读、坏值退回缺省（铁律 4：限值进配置，代码层同一份缺省——升级机器读不到新增的格）。"""
+    try:
+        from bll.config import load_formats_config
+
+        raw = ((load_formats_config() or {}).get("pdf") or {})
+    except Exception:      # noqa: BLE001 - 配置读不出就按缺省，方向确认窗不该因此打不开
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    out = dict(THUMB_DEFAULTS)
+    for key, lo, hi in (("rotate_thumb_px", 48, 400), ("rotate_thumb_max_pages", 1, 5000)):
+        got = raw.get(key)
+        if isinstance(got, bool):
+            continue
+        try:
+            out[key] = max(lo, min(hi, int(got)))
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return out
 
 
 def _norm(deg) -> int:
@@ -203,6 +238,53 @@ def rotated_pages_copy(path: str | Path, turns: dict, *, out_dir: Path | None = 
     except Exception as exc:      # noqa: BLE001 - 细节进日志，界面给人话
         print(f"[pdf_rotate] 转不动 {p}: {exc!r}", file=sys.stderr, flush=True)
         return p, "没能把这份 PDF 转正（文件可能有写保护或已损坏）。"
+
+
+def _pages_said(indices) -> str:
+    return "、".join(str(int(i) + 1) for i in sorted(indices))
+
+
+def turn_text(deg) -> str:
+    """一个角度怎么说：90 →「顺时针转 90 度」、180 →「转 180 度」、270 →「逆时针转 90 度」、0 → 空串。
+    预览窗的页码旁边、结果那一句都用它（一处说法）。"""
+    return {90: "顺时针转 90 度", 180: "转 180 度", 270: "逆时针转 90 度"}.get(_norm(deg), "")
+
+
+def turns_said(turns: dict, total: int = 0) -> str:
+    """「第 1、3 页顺时针转 90 度，第 2 页转 180 度」；每一页都转了同一个角度时说「整份顺时针转 90 度」。
+    只说事实（铁律 12）。`turns` = {页序号（从 0 起）: 顺时针度数}，0 度的页不算。"""
+    want = {int(i): _norm(t) for i, t in (turns or {}).items()}
+    want = {i: t for i, t in want.items() if t}
+    if not want:
+        return ""
+    if total and len(want) == int(total) and len(set(want.values())) == 1:
+        return "整份" + turn_text(next(iter(want.values())))
+    bits = []
+    for deg in (90, 180, 270):
+        pages = [i for i, t in want.items() if t == deg]
+        if pages:
+            bits.append(f"第 {_pages_said(pages)} 页{turn_text(deg)}")
+    return "，".join(bits)
+
+
+def apply_turns(path: str | Path, turns: dict, *, total: int = 0,
+                out_dir: Path | None = None) -> tuple[Path, str]:
+    """把预览窗里**每一页自己的角度**写进一份副本，返回 (要拿去转的那份, 中文说明)。
+
+    一页都不用转时原样返回原文件、一个字都不说（绝大多数单据本来就是正的）；写不出副本退回原文件并说清
+    （同 `rotated_copy` 的口径：转出来的东西方向不对，比转不出来轻，但人得知道这一次没转成）。
+    `total` 是这份一共几页（说「整份」要用；不给就自己数）。
+    """
+    p = Path(str(path))
+    want = {int(i): _norm(t) for i, t in (turns or {}).items()}
+    want = {i: t for i, t in want.items() if t and i >= 0}
+    if not want:
+        return p, ""
+    out, why = rotated_pages_copy(p, want, out_dir=out_dir)
+    if why or str(out) == str(p):
+        return p, (why or "没能把这份 PDF 转正。").rstrip("。") + "，按原方向转的。"
+    said = turns_said(want, total or page_count(p))
+    return out, f"已按你选的方向转正：{said}。"
 
 
 def rotated_copy(path: str | Path, turn: int, *, out_dir: Path | None = None) -> tuple[Path, str]:

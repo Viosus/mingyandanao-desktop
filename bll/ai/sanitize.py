@@ -58,9 +58,43 @@ _HR_RE = re.compile(r"^\s*([-*_])\s*(?:\1\s*){2,}$", flags=re.MULTILINE)
 _LINK_RE = re.compile(r"\[([^\]\n]+)\]\(([^)\n]+)\)")
 
 
+# 夹在两段字中间的箭头是有意思的（「1001→1011」= 从 1001 改成 1011），换成字，不删。
+# 2026-10-14 真 qwen 跑出来的：改 80 格之后它回「D5 1001→1011」，原先整个删掉，屏上成了「10011011」
+# ——两个数焊成一个，正是文件头说的「数字一个字不改」的反面。往右的写「到」、双向的写「对」、往左的写「从」；
+# 别的箭头（上下、斜的）照删，但删完两边是 ASCII 字母数字就留一个空格，别把两个数焊在一起。
+_ARROW_WORDS = (
+    (re.compile(r"[ \t]*[→⇒⇨⟶⟹➔➙➛➜➝➞➟➠➡➢➣➤➥➦➧⭢]+[ \t]*"), " 到 "),
+    (re.compile(r"[ \t]*[↔⇔⟷⟺⬌⭤]+[ \t]*"), " 对 "),
+    (re.compile(r"[ \t]*[←⇐⇦⟵⟸⬅⭠]+[ \t]*"), " 从 "),
+)
+
+
+def _arrows_to_words(text: str) -> str:
+    """两边都有字的箭头换成字；行首（当列表符号用的）、行尾的照旧交给 emoji 那一道删。"""
+    for pattern, word in _ARROW_WORDS:
+        text = pattern.sub(lambda m: word if _between_text(m) else m.group(0), text)
+    return text
+
+
+def _between_text(m: re.Match) -> bool:
+    s = m.string
+    before = s[:m.start()].rsplit("\n", 1)[-1]
+    after = s[m.end():].split("\n", 1)[0]
+    return bool(before.strip()) and bool(after.strip())
+
+
+def _drop_symbol(m: re.Match) -> str:
+    s = m.string
+    left = s[m.start() - 1] if m.start() else ""
+    right = s[m.end()] if m.end() < len(s) else ""
+    if left.isascii() and left.isalnum() and right.isascii() and right.isalnum():
+        return " "
+    return ""
+
+
 def strip_emoji(text: str) -> str:
-    """删 emoji 与图形符号；顺手清掉因此产生的行首多余空格。"""
-    cleaned = _EMOJI_RE.sub("", text)
+    """删 emoji 与图形符号；夹在两段字中间的箭头换成字；顺手清掉因此产生的连续空格。"""
+    cleaned = _EMOJI_RE.sub(_drop_symbol, _arrows_to_words(text))
     return re.sub(r"[ \t]{2,}", " ", cleaned)
 
 

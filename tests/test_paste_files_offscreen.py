@@ -345,10 +345,10 @@ def test_chat_home_and_excel_pages_take_pasted_files(monkeypatch, tmp_path) -> N
     _MADE.append(chat)
     chat._session_id = 42                                               # noqa: SLF001
     chat.paste_files([{"id": 3, "name": "合同.pdf"}], [])
-    assert chat.context_files() == [{"file_id": 3, "name": "合同.pdf"}]
+    assert chat.context_files() == [{"file_id": 3, "name": "合同.pdf", "batch": True}]
     # 输入框上粘贴：同拖到页面上
     chat._input.insertFromMimeData(make_library_mime([{"id": 4, "name": "料单.xls"}]))   # noqa: SLF001
-    assert {"file_id": 4, "name": "料单.xls"} in chat.context_files()
+    assert {"file_id": 4, "name": "料单.xls", "batch": True} in chat.context_files()
 
     home = HomeActivity()
     _MADE.append(home)

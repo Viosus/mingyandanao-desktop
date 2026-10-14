@@ -1,10 +1,12 @@
-"""维护模式会话与两级权限（用户反馈第 13 条的「高权限对话」）。
+"""维护模式会话与规则的权限闸门（用户反馈第 13 条的「高权限对话」；2026-10-14 改口径）。
 
-三道闸门都要真的拦得住（**不打桩闸门本身**，走 chat_service 的真链路）：
-1. 软闸门：普通会话的工具表里根本没有 skill_confirm（模型看不见就不会调）；
-2. 硬闸门一：普通会话里硬调 skill_confirm，_process_queue 在**弹确认卡片之前**
+2026-10-14 用户拍板「普通对话里有审核权限的人可以直接确认规则」：确认 / 修改 / 删除规则不再要维护模式对话，
+改按维护权限（`requires_cap`）。三道闸门照旧都要真的拦得住（**不打桩闸门本身**，走 chat_service 的真链路）：
+1. 软闸门：没有那一项权限的人，工具表里根本没有 skill_confirm（模型看不见就不会调）；
+2. 硬闸门一：没权限的人硬调 skill_confirm，_process_queue 在**弹确认卡片之前**
    拦下——不能让用户确认一个执行不了的操作；
 3. 硬闸门二：_exec_tool 再拦一道（它是 handler 唯一的调用口）。
+有权限的人在普通对话里看得见、照样过确认卡片（写操作，铁律 2 不因有权限而豁免）。
 
 外加口令三条底线：没配置绝不放行、错口令进不来、口令不落盘不回显。
 """
@@ -143,24 +145,43 @@ def _add_rule(conn, title: str) -> None:
 
 # ---------------------------------------------------------------- 软闸门
 
-def test_tool_table_hides_maintenance_tools_from_normal_sessions() -> None:
+def _no_caps(monkeypatch) -> None:
+    """钉一个没有任何维护权限的销售账号（同 tests/test_caps_ai_tools.py 的写法）。"""
+    from bll.auth import caps
+    from bll.auth.service import Identity
+
+    ident = Identity("sales", "basic", "cloud", "jxqc", caps=())
+    monkeypatch.setattr(caps, "_identity", lambda ident_=None: ident_ if ident_ is not None else ident)
+
+
+def _all_caps(monkeypatch) -> None:
+    from bll.auth import caps
+    from bll.auth.service import Identity
+
+    ident = Identity("czzhy", "pro", "cloud", "jxqc", caps=("kb.edit", "rules.edit", "kb.review"))
+    monkeypatch.setattr(caps, "_identity", lambda ident_=None: ident_ if ident_ is not None else ident)
+
+
+def test_rule_tools_follow_the_caps_not_the_session_mode(monkeypatch) -> None:
     from bll.ai.tools import tool_schemas
 
+    _no_caps(monkeypatch)
+    for mode in ("normal", "maintenance"):
+        got = {t["function"]["name"] for t in tool_schemas(mode)}
+        assert not ({"skill_confirm", "skill_update", "skill_delete"} & got), mode
+        # 提议与查看谁都能用
+        assert "skill_propose" in got and "skill_list" in got
+    _all_caps(monkeypatch)
     normal = {t["function"]["name"] for t in tool_schemas("normal")}
-    maint = {t["function"]["name"] for t in tool_schemas("maintenance")}
-    assert "skill_confirm" not in normal
-    assert "skill_update" not in normal
-    assert "skill_delete" not in normal
-    assert {"skill_confirm", "skill_update", "skill_delete"} <= maint
-    # 提议与查看两个会话都能用
-    assert "skill_propose" in normal and "skill_list" in normal
+    assert {"skill_confirm", "skill_update", "skill_delete"} <= normal, "有权限就不用开维护模式"
 
 
 # ---------------------------------------------------------------- 硬闸门
 
-def test_normal_session_calling_skill_confirm_is_denied_before_the_card(
+def test_calling_skill_confirm_without_the_cap_is_denied_before_the_card(
         tmp_path, monkeypatch) -> None:
-    """普通会话硬调 skill_confirm：**不弹确认卡片**，拒绝原因直接回灌给模型。"""
+    """没有「审核确认」的人硬调 skill_confirm：**不弹确认卡片**，拒绝原因直接回灌给模型、把人引向提议。"""
+    _no_caps(monkeypatch)
     svc, _ = make_service(tmp_path)
     sid = svc.create_session("普通")
     monkeypatch.setattr(cs, "chat", scripted_chat([
@@ -172,7 +193,21 @@ def test_normal_session_calling_skill_confirm_is_denied_before_the_card(
     assert state is None, "被拒的调用不该挂起等确认"
     assert "confirm_required" not in ev.kinds(), "居然弹了确认卡片——用户会确认一个执行不了的操作"
     denied = [p for k, p in ev.items if k == "tool_result"]
-    assert denied and "维护模式对话" in str(denied[0].get("result"))
+    assert denied and "skill_propose" in str(denied[0].get("result"))
+
+
+def test_with_the_cap_skill_confirm_works_in_a_normal_session_after_the_card(tmp_path, monkeypatch) -> None:
+    """2026-10-14：有「审核确认」的人在普通对话里确认规则，照样先过确认卡片。"""
+    _all_caps(monkeypatch)
+    svc, _ = make_service(tmp_path)
+    sid = svc.create_session("普通")
+    monkeypatch.setattr(cs, "chat", scripted_chat([
+        _tool_round("skill_confirm", '{"ids": ["ver:1"]}'),
+        ChatResult(content="已确认。"),
+    ]))
+    ev = Events()
+    state = svc.run_turn(sid, "把那条规矩确认了", ev)
+    assert state is not None and state.awaiting_kind == "confirm", "写操作没过确认卡片"
 
 
 def test_denied_call_does_not_touch_the_database(tmp_path, monkeypatch) -> None:
@@ -193,13 +228,14 @@ def test_denied_call_does_not_touch_the_database(tmp_path, monkeypatch) -> None:
         conn.close()
 
 
-def test_exec_tool_gate_holds_even_if_queue_gate_is_bypassed(tmp_path) -> None:
-    """第二道闸门独立成立：直接打 _exec_tool 也过不去。"""
+def test_exec_tool_gate_holds_even_if_queue_gate_is_bypassed(tmp_path, monkeypatch) -> None:
+    """第二道闸门独立成立：没有权限时直接打 _exec_tool 也过不去。"""
+    _no_caps(monkeypatch)
     svc, _ = make_service(tmp_path)
     state = cs.TurnState(session_id=1, messages=[], mode="normal")
     call = ToolCall(call_id="c1", name="skill_confirm", arguments='{"ids": [1]}')
     result = svc._exec_tool(call, Events(), state)   # noqa: SLF001
-    assert "维护模式对话" in result
+    assert "做不了" in result and "skill_propose" in result
 
 
 # ---------------------------------------------------------------- 维护会话真链路

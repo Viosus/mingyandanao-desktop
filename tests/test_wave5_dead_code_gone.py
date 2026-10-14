@@ -16,6 +16,9 @@
 登记在这里是同一个理由：别有人「顺手」接回来。`bll/formats/rules_doc` 原先在 `GONE` 里钉着四个编辑件，
 整个模块删了之后改由 `GONE_MODULES` 钉。
 
+2026-10-14 若依弃用（用户「若依的工具全删」「若依相关的都可以删了」）：读若依 CRM 的三个 AI 工具、`bll/erp_link`
+整个包、设置页「同步综合管理系统」、只为若依存在的几个名字，同样登记在这里——是用户拍板撤掉的功能，不是没人调的死代码。
+
 为什么要钉：这些名字一旦有人「顺手」加回来，十有八九又是一个没人调、却被测试锁着的壳——
 正是这一轮花了五波去清的那种东西。真要接回某一样，先把这里那一行删掉，并在模块文件头写明谁调它。
 """
@@ -154,6 +157,21 @@ GONE = (
     ("bll.remarks.backfill", "", "seed_templates_from_db"),
     ("activity.dict_activity", "DictActivity", "refresh_remarks"),
     ("activity.dict_activity", "DictActivity", "_build_remarks_tab"),
+    # ---- 2026-10-14 若依弃用：读若依 CRM 的三个 AI 工具删了（用户「若依的工具全删」）----
+    ("bll.ai.tools", "", "_sync_crm"),
+    ("bll.ai.tools", "", "_get_customer_finance"),
+    ("bll.ai.tools", "", "_get_receivables"),
+    ("bll.ai.tools", "", "_finance_allowed"),
+    # ---- 2026-10-14 若依弃用第二步：剩下读若依的代码全删（用户「若依相关的都可以删了」）----
+    # 设置页「同步综合管理系统」那颗键（`bll/erp_link` 整个包见 GONE_MODULES）
+    ("activity.settings_activity", "SettingsActivity", "_do_sync_crm"),
+    # 只为若依云端图纸登记网址行的那一个（唯一调用方是 erp_link/drawings）
+    ("bll.store.stores", "", "register_url_file"),
+    # db.yaml 主机白名单里过渡期若依自建库那一行（整份名单只装着它）
+    ("bll.auth.db_provision", "", "_ALLOWED_HOSTS"),
+    # 给若依表印只读 GRANT / 试读用的两份表名单（`--no-ruoyi` 留作照收、什么都不改的兼容参数）
+    ("tools.db_migrate_to_mysql", "", "RUOYI_READ_TABLES"),
+    ("tools.db_migrate_to_mysql", "", "RUOYI_FINANCE_TABLES"),
 )
 
 #: 整个模块 / 脚本删掉的（2026-10-05 D14）。`bll.formats.rules_doc` 原先在 `GONE` 里钉着四个编辑件，模块删了改钉这里
@@ -164,6 +182,15 @@ GONE_MODULES = (
     "ui.widgets.legacy_rules_dialog",
     "bll.remarks.library",
     "bll.remarks.seed",
+    "bll.erp_link.finance",
+    # 2026-10-14 若依弃用第二步：整个包删了（按 JX 号采用订单的 `adopt_order` 只碰本库，挪进了
+    # `bll/store/order_ops.py`；别的全是读若依表的）
+    "bll.erp_link",
+    "bll.erp_link.customers",
+    "bll.erp_link.drawings",
+    "bll.erp_link.follow_ups",
+    "bll.erp_link.orders",
+    "bll.erp_link.sync",
 )
 GONE_FILES = (
     "bll/knowledge/migrate_rules.py",
@@ -172,6 +199,15 @@ GONE_FILES = (
     "ui/widgets/legacy_rules_dialog.py",
     "tools/make_legacy_rule_hashes.py",
     "tools/seed_remarks.py",
+    "bll/erp_link/finance.py",
+    "tests/test_finance.py",
+    "bll/erp_link/__init__.py",
+    "bll/erp_link/customers.py",
+    "bll/erp_link/drawings.py",
+    "bll/erp_link/follow_ups.py",
+    "bll/erp_link/orders.py",
+    "bll/erp_link/sync.py",
+    "tests/test_erp_link.py",
 )
 
 
@@ -189,9 +225,17 @@ def test_the_drawing_text_digest_module_is_gone() -> None:
     assert not (ROOT / "bll" / "dwg" / "text_digest.py").exists()
 
 
+def _spec(module: str):
+    """`find_spec("a.b.c")` 会先导入 `a.b`；整个包删了时它抛 ModuleNotFoundError——那也算「没了」。"""
+    try:
+        return importlib.util.find_spec(module)
+    except ModuleNotFoundError:
+        return None
+
+
 @pytest.mark.parametrize("module", GONE_MODULES)
 def test_deleted_modules_stay_deleted(module: str) -> None:
-    assert importlib.util.find_spec(module) is None, f"{module} 又回来了"
+    assert _spec(module) is None, f"{module} 又回来了"
 
 
 @pytest.mark.parametrize("rel", GONE_FILES)

@@ -176,8 +176,11 @@ class ChatSidePanel(QFrame):
         if not names:
             box.addWidget(_note("这一轮没有调用工具"))
             return
+        # 摆中文名（同工具条与确认卡那一份，`ToolStrip._NAME_ZH`）：原先摆的是工具码，人看到的是一串英文（铁律 6）
+        from ui.widgets.chat_bubbles import ToolStrip
+
         for name in names[-8:]:
-            box.addWidget(_note(f"· {name}"))
+            box.addWidget(_note(f"· {ToolStrip._NAME_ZH.get(name, name)}"))   # noqa: SLF001
 
     def _link(self, caption: str, page: str, params: dict) -> QPushButton:
         btn = QPushButton(caption)

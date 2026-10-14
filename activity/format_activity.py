@@ -91,6 +91,14 @@ worker 不碰控件）。
   原样纯文字。只有临时信息时它们拦下并说一句原因（「框里只有临时信息，转不了 DXF。」）；有文件时
   照常只转文件，结果那句后面接一次「临时信息这一次没用上。」（`_notes_unused_said`）。
 - 首页交过来一批文件直接开跑的那一趟不用它（同那一趟先把框里原先的文件拿出去，2026-09-24）。
+
+2026-10-14 用户两条：
+- 「放几份图纸转pdf的时候就问用户是分开转还是并成一份」：框里几份**全是**图纸、转 PDF 时，「确认转换」先弹
+  `_DrawingsPdfModeDialog`（「分开转」「并成一份」「取消」，QDialog）；两种都走 `_ExportWorker`
+  （`_drawings_pdf` → `any_export.export_drawings_pdf`），分页那一条对每一份都管用。原先这里没拦，几份图纸
+  掉进 qwen 整理那条路、分页那一条还被当成版式交了过去。混着别的文件（主文件是图纸）照「一次只转一份」拦。
+- 「pdf要求用户的旋转的时候要把所有页用一列的方式列在旁边……也可以选择全部页一起旋转」：方向确认窗改成逐页
+  （`ui/widgets/pdf_rotate_dialog.py`），`dlg.turns()` 交回每一页的角度，`pdf_rotate.apply_turns` 写进副本。
 """
 
 from __future__ import annotations
@@ -435,6 +443,79 @@ def _images_pdf(src, **kwargs):
     from bll.formats.any_export import pdf_to_images
 
     return pdf_to_images(src, **kwargs)
+
+
+def _drawings_pdf(src, *, merge: bool = False, names=None, page_mode: str = "auto", **kwargs):
+    """几份图纸 → PDF（分开转 / 并成一份，2026-10-14）。`any_export.export_drawings_pdf` 交回一串路径，
+    `_ExportWorker.done` 只认一个字符串：几份路径用换行接起来（Windows 的路径里不会有换行），
+    `_on_export_done` 那边拆开、一份一份摆进「转出来的文件」。"""
+    from bll.formats.any_export import export_drawings_pdf
+
+    paths, said = export_drawings_pdf(list(src) if isinstance(src, (list, tuple)) else [src],
+                                      merge=merge, names=names, page_mode=page_mode, **kwargs)
+    return "\n".join(paths), said
+
+
+#: 「分开转 / 并成一份」那扇小窗回的两个值（取消回空串）
+_SPLIT, _MERGE = "split", "merge"
+
+
+class _DrawingsPdfModeDialog(QDialog):
+    """框里几份图纸转 PDF：分开转（每份一份 PDF）还是并成一份（2026-10-14 用户「放几份图纸转pdf的时候
+    就问用户是分开转还是并成一份」）。
+
+    QDialog 不是 QMessageBox（后者在 PySide2 + offscreen 上 exec 必段错误，Win7 那一关验不到）；
+    样子照 `ui/widgets/confirm_dialog.py`（同一个 objectName，同一套样式）。窗上只写问题 + 几份（铁律 12），
+    三颗键的名字就是做法。`choice()` 回 `_SPLIT` / `_MERGE`，取消 / Esc / 关窗回空串。
+    """
+
+    def __init__(self, parent: QWidget | None, count: int) -> None:
+        super().__init__(parent)
+        from bll.widgets.theme import T
+
+        self._choice = ""
+        self.setObjectName("confirmDialog")
+        self.setWindowTitle("转成 PDF")
+        self.setModal(True)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(T.px(20), T.px(18), T.px(20), T.px(16))
+        v.setSpacing(T.px(14))
+        body = QLabel()
+        body.setObjectName("confirmBody")
+        body.setTextFormat(Qt.TextFormat.PlainText)
+        body.setText(f"把这 {int(count)} 份图纸转成 PDF：分开转，还是并成一份？")
+        body.setWordWrap(True)
+        v.addWidget(body)
+        # 一句话摆得下一行就别折（折出半个「份？」不好看），太长再折
+        want = body.fontMetrics().horizontalAdvance(body.text()) + T.px(48)
+        self.setMinimumWidth(min(max(T.px(380), want), T.px(640)))
+        row = QHBoxLayout()
+        row.addStretch()
+        self._cancel = QPushButton("取消")
+        set_btn_role(self._cancel, "muted")
+        self._cancel.clicked.connect(self.reject)
+        # 两种做法一样分量（不替人偏向哪一种）：都是描边键，回车落在「分开转」上（每份照单份那条出，什么都不并）
+        self._split = QPushButton("分开转")
+        set_btn_role(self._split, "outline")
+        self._split.clicked.connect(lambda: self._pick(_SPLIT))
+        self._merge = QPushButton("并成一份")
+        set_btn_role(self._merge, "outline")
+        self._merge.clicked.connect(lambda: self._pick(_MERGE))
+        for btn in (self._cancel, self._split, self._merge):
+            row.addWidget(btn)
+        v.addLayout(row)
+        self._split.setDefault(True)
+        self._split.setAutoDefault(True)
+        self._split.setFocus()
+        wire_button_cursors(self)
+
+    def _pick(self, choice: str) -> None:
+        self._choice = choice
+        self.accept()
+
+    def choice(self) -> str:
+        """人点的那一种：`_SPLIT` / `_MERGE`；取消、Esc、关窗都是空串。"""
+        return self._choice if self.result() == 1 else ""
 
 
 def _file_stamp(path: str) -> tuple | None:
@@ -1587,7 +1668,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return uses("")
         if target in ("dxf", "image"):
             return none(_NO_MODEL_SAID)
-        if kind == "drawing" and target == "pdf" and one:
+        if kind == "drawing" and target == "pdf":
+            # 一份或几份图纸画成 PDF（几份时问分开转还是并成一份，2026-10-14），都不经过模型；
+            # 混着别的文件时「确认转换」拦着（`_convert_blocked`）、哪儿都不去
             return none(_NO_MODEL_SAID)
         if target == "xlsx" and option == _TAKEOFF and (not paths or (kind == "drawing" and (one or all_cad))):
             return none(_TAKEOFF_SAID)
@@ -2099,6 +2182,20 @@ class FormatActivity(PageDragFeedback, PageActivity):
             # 图纸画成 PDF / 图片（2026-09-17）。大图要一两分钟，走后台线程 + 停止键。
             self._export_drawing(target, option or "auto")
             return
+        if kind == "drawing" and target == "pdf":
+            # 框里几份图纸转 PDF（2026-10-14 用户「放几份图纸转pdf的时候就问用户是分开转还是并成一份」）。
+            # 原先这里没拦，几份图纸掉进下面 qwen 整理那条路、分页那一条还被当成版式交了过去。
+            # **混着别的文件不转**（`_convert_blocked` 已经拦着，这里再兜一次：别掉进模型那条路）
+            paths = self._drawing_sources()
+            if not paths:
+                self._hint.setText(f"框里放着 {len(self._all_sources())} 份文件，这一条一次只转一份。")
+                return
+            mode = self._ask_drawings_pdf_mode(len(paths))
+            if not mode:
+                self._hint.setText("取消了，没有转。")
+                return
+            self._export_drawings_pdf(option or "auto", merge=mode == _MERGE)
+            return
         if target == "image" and one:
             self._export_pdf_images()
             return
@@ -2239,6 +2336,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
         ——倒过来的数本来就在原文里，回查必然查得到。转正之后一个数不差。
         所以这一下确认的不是「好不好看」，是**数对不对**。
 
+        2026-10-14 起逐页：窗左边一列是所有页的缩略图，每一页各有自己的角度（`dlg.turns()`），
+        `pdf_rotate.apply_turns` 把它们写进同一份副本；一页都没转就不生副本（同原先 `turn == 0`）。
+
         关掉走 `config/formats.yaml` 的 `pdf.confirm_rotation`（铁律 4）；
         离屏用例里 `_exec_dialogs=False`，不弹窗、按「不转」走，老用例逐字不变。
         """
@@ -2260,16 +2360,17 @@ class FormatActivity(PageDragFeedback, PageActivity):
                                   display_name=self._src_box.display_name(path),
                                   parent=self.dialog_parent())
             accepted = dlg.exec() == QDialog.DialogCode.Accepted
-            turn = dlg.turn()
+            # 每一页自己的角度（2026-10-14 逐页转）：{页序号: 顺时针度数}，没转的页不列
+            turns = dlg.turns()
             # 窗挂在主窗口下面，不拆就一直留到退出（每一扇还记着几张预览图）；
-            # 不用 WA_DeleteOnClose：上面还要在 exec 回来之后读 turn()
+            # 不用 WA_DeleteOnClose：上面还要在 exec 回来之后读 turns()
             dlg.deleteLater()
             if not accepted:
                 self._hint.setText("这一次没转——你在方向确认那一步点了取消。")
                 return False
-            if not turn:
+            if not turns:
                 continue
-            out, why = pdf_rotate.rotated_copy(path, turn)
+            out, why = pdf_rotate.apply_turns(path, turns)
             if str(out) != str(path):
                 self._rotated[str(path)] = str(out)
             if why:
@@ -2726,6 +2827,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
                     return f"框里放着 {n} 份文件，这一条一次只转一份。"
                 return ""
             if kind == "drawing":
+                if target == "pdf" and n > 1 and not self._drawing_sources():
+                    # 几份**都是图纸**才能转 PDF（问一句分开转还是并成一份，2026-10-14）；混着别的文件时
+                    # 原先掉进 qwen 整理那条路、分页那一条还被当成版式交过去——照「一次只转一份」那句拦
+                    return f"框里放着 {n} 份文件，这一条一次只转一份。"
                 if target in ("xlsx", "pdf"):
                     return ""       # Excel = 玻璃清单 + 每张小图 + 图号对照；PDF = 画出来
                 from bll.formats.any_export import TABLE_FORMATS
@@ -3233,6 +3338,33 @@ class FormatActivity(PageDragFeedback, PageActivity):
         else:
             self._run_export(export_drawing_images, "图片（图纸）", page_mode=page_mode)
 
+    def _ask_drawings_pdf_mode(self, count: int) -> str:
+        """框里几份图纸转 PDF：问一句分开转还是并成一份。回 `_SPLIT` / `_MERGE`，取消回空串。
+
+        离屏用例（`_exec_dialogs=False`）不真弹：按「分开转」走（每份照单份那条出，什么都不并）。
+        窗用完就拆（同方向确认窗那条：挂在页面上不拆就一直留到退出）。
+        """
+        dlg = _DrawingsPdfModeDialog(self.dialog_parent(), count)
+        try:
+            if not self._exec_dialogs:
+                return _SPLIT
+            dlg.exec()
+            return dlg.choice()
+        finally:
+            dlg.deleteLater()
+
+    def _export_drawings_pdf(self, page_mode: str, *, merge: bool) -> None:
+        """框里几份图纸 → PDF：分开转（每份一份）或并成一份（书签按每份图纸、每张小图分好）。
+
+        与单份那条同一条后台线程（`_run_export` → `_ExportWorker`，能停、停了不出文件）；分页那一条
+        （第二个框）对每一份都管用。产物的名字与书签用框里显示的名字（云端取回的件按内容寻址命名）。
+        """
+        paths = self._all_sources()
+        names = [self._src_box.display_name(p) for p in paths]
+        label = "PDF（图纸，并成一份）" if merge else "PDF（图纸）"
+        self._run_export(_drawings_pdf, label, multi=True, merge=merge, names=names,
+                         page_mode=page_mode)
+
     def _export_pdf_images(self) -> None:
         """PDF → 图片（逐页渲，不经过模型）。"""
         self._run_export(_images_pdf, "图片（PDF 逐页）")
@@ -3545,7 +3677,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if path:
             from bll.formats.any_export import DOC_KIND
 
-            self._add_product(path, fmt, doc_kind=DOC_KIND)
+            # 几份图纸分开转出来的是一串（`_drawings_pdf` 用换行接起来）：一份一行摆进「转出来的文件」
+            for one in path.split("\n"):
+                if one:
+                    self._add_product(one, fmt, doc_kind=DOC_KIND)
             self.notify_stage_changed()
 
     def _export_underlay(self) -> None:

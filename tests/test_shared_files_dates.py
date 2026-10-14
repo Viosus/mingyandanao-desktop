@@ -392,8 +392,9 @@ def test_the_order_file_queries_translate_for_mysql(seeded) -> None:
 #
 # 此前五条日期正则（合同 xls / pdf 两份逐字相同）各认各的：合同只认「年月日」、任务单不许空格、
 # AI 填表认两位年份却把「13.5.2026」读成 2013 年、若依那条截前 10 个字。现在都走 `bll/dates.parse`，
-# 每家**只保留自己写明的退路与输出格式**：合同写空串、任务单留原文、AI 填表留原文且写厂里那种写法、
-# 若依那条截 10 个字。下面这张表是真实单据上见过 / 手敲最常见的写法，一行一行过每一家。
+# 每家**只保留自己写明的退路与输出格式**：合同写空串、任务单留原文、AI 填表留原文且写厂里那种写法。
+# （若依班组订单那一家 2026-10-14 随若依弃用删了，`bll/erp_link/orders._iso_date` 与它那两条断言一起没了。）
+# 下面这张表是真实单据上见过 / 手敲最常见的写法，一行一行过每一家。
 
 #: (原文, 四位年份时认出的日子, 允许两位年份时认出的日子)；None = 认不出
 _DATE_TABLE = (
@@ -431,7 +432,6 @@ _DATE_TABLE = (
 @pytest.mark.parametrize("raw, four, two", _DATE_TABLE)
 def test_one_date_table_reads_the_same_through_every_caller(raw, four, two) -> None:
     from bll import dates
-    from bll.erp_link import orders as erp_orders
     from bll.formats.ai_form import _norm_date
     from bll.parsers import pdf_contract, pdf_task_sheet, xls_contract
 
@@ -442,9 +442,6 @@ def test_one_date_table_reads_the_same_through_every_caller(raw, four, two) -> N
     assert pdf_contract._iso_date(raw) == (four or "")                     # noqa: SLF001
     # 任务单：认不出按原文如实保留
     assert pdf_task_sheet._iso_date(raw) == (four or raw.strip())          # noqa: SLF001
-    # 若依班组订单：认不出照旧截前 10 个字
-    cut = raw.strip()[:10] if len(raw.strip()) >= 10 else raw.strip()
-    assert erp_orders._iso_date(raw) == (four or cut)                      # noqa: SLF001
     # AI 填表：两位年份也认，写厂里那种写法；认不出原样返回
     want = dates.zh(dates.parse(two)) if two else raw
     assert _norm_date(raw) == want
@@ -461,18 +458,6 @@ def test_dates_module_formats_and_objects() -> None:
     assert dates.parse(datetime(2026, 8, 14, 10, 30)) == date(2026, 8, 14)
     assert dates.parse(date(2026, 8, 14)) == date(2026, 8, 14)
     assert dates.parse(None) is None
-
-
-def test_erp_link_keeps_reading_database_dates() -> None:
-    """若依那条拿到的多半是 DATETIME / DATE 对象，或「YYYY-MM-DD hh:mm:ss」字符串——照旧读对。"""
-    from datetime import date, datetime
-
-    from bll.erp_link import orders as erp_orders
-
-    assert erp_orders._iso_date(datetime(2026, 8, 1, 9, 0)) == "2026-08-01"   # noqa: SLF001
-    assert erp_orders._iso_date(date(2026, 8, 1)) == "2026-08-01"             # noqa: SLF001
-    assert erp_orders._iso_date(None) == ""                                   # noqa: SLF001
-    assert erp_orders._iso_date("2026-08-01 09:00:00") == "2026-08-01"        # noqa: SLF001
 
 
 def test_contract_pdf_order_date_is_only_looked_for_before_the_delivery_date() -> None:

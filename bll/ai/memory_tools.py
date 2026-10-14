@@ -56,3 +56,26 @@ def memory_forget(conn: sqlite3.Connection, args: dict) -> str:
     if not isinstance(ids, list):
         ids = [ids] if ids is not None else []
     return memory.forget(conn, ids)
+
+
+def preview_memory_forget(conn: sqlite3.Connection, args: dict) -> list[str]:
+    """确认卡上摆删的是哪几条记忆（2026-10-14 删除放开时各删除工具都配一个预览）。只认自己的；查不到返回空列表。"""
+    from bll.knowledge import memory, store
+
+    ids = args.get("ids")
+    if not isinstance(ids, list):
+        ids = [ids] if ids is not None else []
+    want = [int(i) for i in ids if str(i).strip().lstrip("-").isdigit()]
+    owner = memory.who()
+    if not want or not owner:
+        return []
+    try:
+        marks = ",".join("?" for _ in want)
+        rows = conn.execute(f"SELECT id, title, body FROM {store.TABLE} WHERE id IN ({marks}) AND owner = ? AND kind = ?",
+                            (*want, owner, memory.MEMORY_KIND)).fetchall()
+    except Exception:  # noqa: BLE001 - 只是补几行说明，不拦确认
+        return []
+    if not rows:
+        return []
+    names = "；".join(f"「{(r['body'] or r['title'] or '')[:60]}」（编号 {r['id']}）" for r in rows)
+    return [f"动的是：删掉 {len(rows)} 条用户记忆：{names}", "删掉之后：找不回来"]

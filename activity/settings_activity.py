@@ -27,7 +27,7 @@ CAD 通道状态、数据口径声明、库统计、版本、文档入口这些*
   进门时那一组只由 `apply_params` 读一次（`on_enter`）。停在「模型」那一组时进门仍会数一次「待上云」、
   量一遍本机缓存——**2026-10-04 第五波起这两样也挪到后台**（`_count_model_numbers`，同一个 `_run_job`）：
   进门那一下当场只摆读配置就得到的几行，两个数回来才接上，回来之前那两格不写任何新字。
-- **登录、登出、刷新配置、同步综合管理系统、列出 / 保存维护权限在后台跑**（`_run_job`，借
+- **登录、登出、刷新配置、列出 / 保存维护权限在后台跑**（`_run_job`，借
   `brain_tasks.BrainTask` 的退出等待与「正在退出」开关，不要明言大脑 client）：跑着时对应的键灰着，
   结果回界面线程才摆；登录那串的先后（auth.yaml 先取、令牌先验再落盘）与逐份那几行在 bll 里，一字没动；
   点之前照旧先 `_forget_db_failures()`。测试缝只认 `upload_tasks.SYNC` 那一个。
@@ -35,7 +35,8 @@ CAD 通道状态、数据口径声明、库统计、版本、文档入口这些*
   `_APPEARANCE_DEBOUNCE_MS` 没再换才重抛光最后那次（整个应用重抛光一遍）。**ui.yaml 每换一格当场写**
   （带 ui_version，几毫秒）：延迟的只有重抛光——选完不到 300 毫秒就关程序，下次启动照样是人选的那个；
   写不下去当场说「外观设置存不下来」、不排重抛光（复核同日改：原先连写也一起延迟，关得快就静默丢了）。
-- **登录 / 登出 / 刷新配置、同步综合管理系统在跑时点 ×，壳层先问一句**（`asks_on_quit`）：
+- **登录 / 登出 / 刷新配置在跑时点 ×，壳层先问一句**（`asks_on_quit`）：
+  （原先还有「同步综合管理系统」，2026-10-14 随若依弃用删了）
   每份配置各有超时，退出要等它做完，窗口一藏人以为关了、马上重开就是两份进程同时写配置。
 - **「关于」每次进门只读一遍**，拆旧标签之前先藏（`AboutPanel._fill`、`_fill_grid`）：原先重进一次
   冒出 24～48 张没有主人的标签小窗。
@@ -102,7 +103,7 @@ _FONT_SCALES = (("小", 0.9), ("标准", 1.0), ("大", 1.15), ("特大", 1.3))
 _APPEARANCE_DEBOUNCE_MS = 300
 
 #: 在跑时点标题栏 × 也要先问一句的那几把（`BrainTask.asks_on_quit`）：退出要等得久、人又看不见
-_ASK_ON_QUIT_KEYS = frozenset({"auth", "crm"})
+_ASK_ON_QUIT_KEYS = frozenset({"auth"})
 
 #: 后台活跑着时退出确认框说的那句（`brain_tasks.busy_quit_note` 收它）。只说事实：在做什么、退出会怎样。
 #: 不写秒数——一次登录要取四五份配置、每份各有超时，没有一个兜得住的总数
@@ -145,7 +146,7 @@ def _mask_key(key: str) -> str:
 
 
 def _forget_db_failures() -> None:
-    """人点的登录 / 刷新配置 / 同步：留着的公司库连接关掉、上一次「连不上」的缓存清掉（2026-10-04，
+    """人点的登录 / 刷新配置：留着的公司库连接关掉、上一次「连不上」的缓存清掉（2026-10-04，
     见 bll/store/conn_reuse.py）——网刚恢复、人马上点一下，要的是真去连一次，不是 10 秒内的那句旧原因。"""
     try:
         from bll.store import db
@@ -658,13 +659,12 @@ class SettingsActivity(PageActivity):
         """每件后台活管哪几颗键（跑着时灰着）。登录、登出、刷新配置都要写配置 / 凭证，互相不能并着跑，
         所以共用一个 key「auth」：哪一件在跑，三颗键一起灰。"""
         names = {"auth": ("_login_btn", "_logout_btn", "_provision_btn"),
-                 "crm": ("_sync_btn",),
                  "caps": ("_caps_load_btn", "_caps_save_btn")}.get(key, ())
         return [b for b in (getattr(self, n, None) for n in names) if b is not None]
 
     def _sync_job_buttons(self) -> None:
         """按「哪件活在跑」摆每颗键的灰亮。保存权限键另看手上有没有名单（没有名单时本来就灰着）。"""
-        for key in ("auth", "crm", "caps"):
+        for key in ("auth", "caps"):
             idle = key not in self._jobs
             for btn in self._job_buttons(key):
                 try:
@@ -679,7 +679,7 @@ class SettingsActivity(PageActivity):
         """把要走网络 / 连库的那一段 `job()` 放到后台跑，跑完在界面线程上调 `on_done(结果, 出错了没有)`。
 
         2026-10-04 卡顿与瘦身 W12（F5-11）：登录（一次登录请求 + 四五份配置，每份 10 秒超时）、刷新配置、
-        同步综合管理系统（每个客户一两条语句）、列出 / 保存维护权限原先全在界面线程上跑，网络一慢窗口就
+        列出 / 保存维护权限（当时还有「同步综合管理系统」，2026-10-14 删了）原先全在界面线程上跑，网络一慢窗口就
         「未响应」。现在用 `brain_tasks.BrainTask`（不要明言大脑的 client：`client_factory` 给 None）：
         - 退出时壳层 `brain_tasks.wait_all(None)` 等它跑完（写配置写到一半就析构线程是 qFatal），
           写类的活在退出确认框里说一句（`_QUIT_SAID`）；正在退出时不再起新的；
@@ -721,8 +721,8 @@ class SettingsActivity(PageActivity):
         task = brain_tasks.BrainTask(
             lambda _client, _cancel, _progress: job(), client_factory=lambda: None,
             label=label, writes=writes, quit_note=_QUIT_SAID.format(label=label) if writes else "",
-            # 登录 / 登出 / 刷新配置（四五份配置，每份各有超时）与同步综合管理系统（每个客户一两条语句）
-            # 退出要等很久、人又看不见：× 也先问一句，别让人以为关了马上重开、两份进程同时写配置（同 #124）
+            # 登录 / 登出 / 刷新配置（四五份配置，每份各有超时）退出要等很久、人又看不见：
+            # × 也先问一句，别让人以为关了马上重开、两份进程同时写配置（同 #124）
             asks_on_quit=key in _ASK_ON_QUIT_KEYS)
         # BrainTask 把漏出来的异常记日志后交一个 BrainError 回来（err 不为 None）：这里只当「出错了」
         task.done.connect(lambda result, err: finish(result, err is not None))
@@ -1097,57 +1097,10 @@ class SettingsActivity(PageActivity):
         cl.addWidget(clear_btn)
         grid.addWidget(cache_row, 95, 1)
 
-        # 共库后的一键同步（2026-09-05）：只读若依的表，写本库镜像；接单页不自动拉（公网慢）
-        grid.addWidget(_label("综合管理系统"), 93, 0)
-        sync_row = QWidget()
-        sl = QHBoxLayout(sync_row)
-        sl.setContentsMargins(0, 0, 0, 0)
-        sl.setSpacing(6)
-        sync_btn = QPushButton("同步综合管理系统")
-        set_btn_role(sync_btn, "ghost")
-        # 按钮下面原先常驻一句说明，2026-09-25 挪进 tooltip，2026-09-28 铁律 12 连 tooltip 也删了；
-        # 同步的结果写到页面提示条（`_hint`）
-        sync_btn.clicked.connect(self._do_sync_crm)
-        self._sync_btn = sync_btn
-        sl.addWidget(sync_btn)
-        sl.addStretch()
-        grid.addWidget(sync_row, 93, 1)
+        # 原先这里还有一行「综合管理系统」+「同步综合管理系统」键（2026-09-05 共库：只读若依的表、写本库镜像）。
+        # 2026-10-14 用户「若依相关的都可以删了」（若依 2026-10-09 起弃用）：连同 `_do_sync_crm` 与
+        # `bll/erp_link` 整个删了。库里已经镜像进来的客户、订单、跟进记录照常显示，一列都没动。
         return page
-
-    def _do_sync_crm(self) -> str:
-        """同步综合管理系统（只读若依的表、写本库镜像）。W12 起在后台跑：每个客户一两条语句，
-        云库上一条 40～60 毫秒，客户一多界面线程上就是几十秒的「未响应」。
-        返回此刻 `_hint` 那一行（测试里当场跑完时就是逐段那几行）。"""
-        if "crm" in self._jobs:
-            self._hint.setText("上一次还没做完。")
-            return self._hint.text()
-        self._hint.setText("正在同步…")
-        _forget_db_failures()       # 人点的同步：真去连一次，不吃上一次「连不上」的缓存
-
-        def job():
-            from bll.erp_link.sync import sync_all
-            from bll.store import db
-
-            try:
-                conn = db.connect()
-            except OSError as exc:
-                # DbUnavailable 的中文原因原样说出来（未登录 / 口令被换 / 连不上）
-                return f"打不开数据库：{exc}"
-            try:
-                return sync_all(conn)
-            except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
-                import sys
-
-                print(f"[erp_link] 同步异常: {exc!r}", file=sys.stderr, flush=True)
-                return "同步时出了内部错误。"
-            finally:
-                conn.close()
-
-        def done(result, failed: bool) -> None:
-            self._hint.setText("同步时出了内部错误。" if failed else str(result or ""))
-
-        self._run_job("crm", job, label="正在同步综合管理系统", writes=True, on_done=done)
-        return self._hint.text()
 
     def _do_refresh_provision(self) -> str:
         """「刷新配置」：用凭证里留着的会话令牌重拉四份配置，**不再要账号密码**。

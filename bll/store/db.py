@@ -261,12 +261,12 @@ CREATE TABLE IF NOT EXISTS {name} (
 # 客户沟通记录（2026-09-04 接单页「客户工作台」第三页签；那个页签 2026-10-04 随 D2 删了，
 # 「导入聊天记录」同日第五波删了）。
 # 与 chat_sessions/chat_turns（AI 对话）是两码事：这里是**客户与业务员之间**的聊天。
-# 现在只有两处往这张表里加行：明言AI「记沟通要点」（bll/store/chat_records.add_message，AI 工具传 source='ai'、
-# source_ref 留空）与若依 CRM 跟进记录的只读镜像（bll/erp_link/follow_ups.py，source='crm_follow_up'、
-# source_ref='crm:follow:<follow_id>'）。
+# 现在只有一处往这张表里加行：明言AI「记沟通要点」（bll/store/chat_records.add_message，AI 工具传 source='ai'、
+# source_ref 留空）。另一处若依 CRM 跟进记录的只读镜像（原 bll/erp_link/follow_ups.py，source='crm_follow_up'、
+# source_ref='crm:follow:<follow_id>'）2026-10-14 随若依弃用删了，已经镜像进来的老行照常显示。
 # customer 存客户名文本，口径同 orders.customer；customer_id 对得上客户档案时才填。
-# source_ref 非空时唯一（SQLite 上是部分唯一索引 idx_chatmsg_ref；MySQL 上不是唯一索引，follow_ups 先把
-# 已镜像过的一次读回再成批插，靠它保幂等）。
+# source_ref 非空时唯一（SQLite 上是部分唯一索引 idx_chatmsg_ref；MySQL 上不是唯一索引——原先那条镜像
+# 先把已镜像过的一次读回再成批插，靠它保幂等）。
 _CHAT_MESSAGES_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS {name} (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -809,17 +809,17 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         # 2026-09-04 用户第 3 条：沟通记录也绑单号（同天建的老表靠这里补列）
         "order_id": "INTEGER",
     },
-    # ── 2026-09-05 与综合管理系统共库（bll/erp_link）──
+    # ── 2026-09-05 与综合管理系统共库（原 bll/erp_link，2026-10-14 随若依弃用删了；列照留、老行照常显示）──
     "orders": {
         "external_order_no": "TEXT NOT NULL DEFAULT ''",   # 采用的 ERP（JX）单号
-        "source": "TEXT NOT NULL DEFAULT 'erpf'",          # erpf / lkd / pdteam
+        "source": "TEXT NOT NULL DEFAULT 'erpf'",          # erpf / lkd / pdteam（pdteam 是 2026-10-14 前若依同步来的老行）
         "external_ref": "TEXT NOT NULL DEFAULT ''",        # 来源表的主键，如 pdteam:3
         # 2026-09-07 用户第 2、8 条：ERP 给的**单据号**（S 打头），与 JX 号是两套号；
         # 订单主表 A 列单号、B 列单据号。只由人填（order_ops.set_doc_no），改动进 change_log。
         "doc_no": "TEXT NOT NULL DEFAULT ''",
     },
     "customers": {
-        "crm_customer_id": "INTEGER",                      # tb_hrmcrm_customer.customer_id
+        "crm_customer_id": "INTEGER",                      # tb_hrmcrm_customer.customer_id（2026-10-14 起不再写，老行照留）
         # 2026-09-05 用户第 4 条「录入客户信息」：ERP（LKD）客户资料表的字段落成列，
         # 合同表单的甲方信息从这里带；全部原始字段原样存 profile_json
         "customer_no": "TEXT NOT NULL DEFAULT ''",         # ERP 客户编号，如 01862
@@ -1110,7 +1110,7 @@ def _open_mysql(cfg: dict):
 def reset_connection_pool() -> None:
     """把界面线程上留着的公司库连接全关掉、断库快速失败的记录清掉。
 
-    调它的是设置页里人点的那几下（登录、刷新配置、同步综合管理系统）：网刚恢复、人马上点一下，
+    调它的是设置页里人点的那几下（登录、刷新配置）：网刚恢复、人马上点一下，
     要的是真去连一次。退出程序由 conn_reuse 自己的 atexit 收，换账号由连接配置的指纹变了自然作废。"""
     from bll.store import conn_reuse
 

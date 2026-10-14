@@ -244,7 +244,7 @@ def test_every_ai_tool_has_a_chinese_name() -> None:
     （2026-09-28 铁律 12）之后，缺一个中文名，人在确认一次**写操作**时就只看得见英文码
     与一串 JSON（铁律 2：参数原值回显要让人看得懂自己在确认什么；铁律 6：不摆原码）。
     复核抓到过六个写工具（create_order / set_doc_no / assign_to_order / add_chat_note /
-    update_customer_info / sync_crm）缺名；只读的也一并要有，工具条上同样会摆出来。"""
+    update_customer_info）缺名；只读的也一并要有，工具条上同样会摆出来。"""
     from bll.ai.tools import TOOLS
     from ui.widgets.chat_bubbles import ConfirmCard, ToolStrip
 

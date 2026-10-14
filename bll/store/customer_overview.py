@@ -113,6 +113,10 @@ DOC_KIND_ZH = {
 #: 看到的与问 AI 听到的是同一句话。**不用「其他」**——那是已知码 `other` 的译名，插件明确标成
 #: 「其他」的件与我们根本认不出的码会被说成一回事。
 UNKNOWN_DOC_KIND_ZH = "未知类型"
+#: 「改单据类型」能改成的那几种（导出产物 / 台账导出 / 转格式产物是系统自己写的，不给人改）。
+#: 资源页那扇选单与 AI 的 file_set_kind 共用这一份（2026-10-14 从 activity/orders_activity 挪来）。
+EDITABLE_DOC_KINDS = ("contract", "material_list", "task_sheet", "base_sheet",
+                      "drawing", "quote", "unknown")
 
 
 def doc_kind_zh(code) -> str:

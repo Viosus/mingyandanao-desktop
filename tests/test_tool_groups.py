@@ -246,6 +246,30 @@ def test_knowledge_goes_right_before_the_user_line_not_into_the_first_system(tmp
     assert msgs[-1]["role"] == "user"
 
 
+def test_every_turn_tells_the_model_what_day_it_is_beijing_time(tmp_path, monkeypatch) -> None:
+    """2026-10-14 真 qwen：「提醒我明天上午 9 点…」它不知道今天几号，绕了 8 轮查库推日子。
+    北京时间摆在用户这句话前面（不进第一条——那一条要整段命中缓存），不存历史。"""
+    from datetime import datetime, timedelta, timezone
+
+    from bll import clock
+
+    fixed = datetime(2026, 10, 14, 22, 46, tzinfo=timezone(timedelta(hours=8)))
+    monkeypatch.setattr(clock, "now", lambda: fixed)
+    svc = _service(tmp_path)
+    fake = Recorder([ChatResult(content="好"), ChatResult(content="好")])
+    monkeypatch.setattr(cs, "chat", fake)
+    sid = svc.create_session()
+    svc.run_turn(sid, "提醒我明天上午 9 点回电话", _events()[1])
+    msgs = fake.calls[0]["messages"]
+    notes = [m["content"] for m in msgs[1:-1] if m["role"] == "system" and "北京时间" in m["content"]]
+    assert notes == ["现在是北京时间 2026-10-14 星期三 22:46。"
+                     "用户说的「今天」「明天」「下周一」「月底」都按这个算，不用去库里推日子。"]
+    assert "2026-10-14" not in msgs[0]["content"]
+    svc.run_turn(sid, "再记一条", _events()[1])
+    second = fake.calls[1]["messages"]
+    assert sum("北京时间 2026-10-14" in m["content"] for m in second if m["role"] == "system") == 1
+
+
 # ---------------------------------------------------------------- 用量
 
 def test_stream_usage_is_collected(monkeypatch) -> None:

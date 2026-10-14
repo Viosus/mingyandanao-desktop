@@ -38,11 +38,14 @@ import sqlite3
 from pathlib import Path
 
 #: read_file 一次最多回给模型多少正文 / 表格行。上下文是钱，缺省给够看清一份单据即可，
-#: 模型嫌不够可以自己加大到上限。
-_TEXT_DEFAULT, _TEXT_CAP = 3000, 20000
-_ROWS_DEFAULT, _ROWS_CAP = 30, 200
-#: 一次最多摆几张表（一份 Excel 十几个工作表是常事，全摆出来一轮就把上下文吃光）
-_GRID_CAP = 6
+#: 模型嫌不够可以自己加大到上限，或者用 offset / start_row 接着往下读。
+#: 2026-10-14 用户「可否脱离一次 30 行的更改限制，一次把用户要改的东西改完」：原先每张表缺省只给 30 行
+#: （上限 200）、正文 3000 字，模型看到的就只是前 30 行，于是只改前 30 行。现在缺省 200 行 / 6000 字，
+#: 上限 2000 行 / 40000 字，而且读不完的部分能接着读（`start_row` / `offset`），整张表看得全。
+_TEXT_DEFAULT, _TEXT_CAP = 6000, 40000
+_ROWS_DEFAULT, _ROWS_CAP = 200, 2000
+#: 一次最多摆几张表（一份 Excel 十几个工作表是常事，全摆出来一轮就把上下文吃光）；要哪一张用 `table` 点名
+_GRID_CAP = 10
 
 #: 对话这一侧能转成什么。key 是给模型的 target，值是说给人听的名字。
 #: **与格式页那个下拉同一批出口**，少了「转 DXF」一条（见文件头口径 5）。
@@ -81,10 +84,18 @@ class Got:
         return first if len(self.names) == 1 else f"{first}等{len(self.names)}份"
 
 
-def context_ids(ctx) -> list[int]:
-    """本会话里用户刚放进对话的文件编号（新的在前）。拿不到 ctx 就是空。"""
+def context_ids(ctx, *, batch_only: bool = True) -> list[int]:
+    """本会话里用户放进对话的文件编号（新的在前）。拿不到 ctx 就是空。
+
+    `batch_only`（2026-10-14 用户「不错误读取会话历史中的文件，而是正确读取用户最近发的文件」）：只要**最近那一批**
+    ——对话页给每份文件标了 `batch`（最近一次放文件那一回放进来的那几份为真）。原先整个会话里放过的都算
+    「刚放进来的」（最多 12 份），第 1 轮放的 A 与第 10 轮放的 B 在「核对这几份」时被一起拿去用。
+    条目里没有 `batch` 这一格（老调用方、用例）时整份都算这一批，行为同原先。"""
+    rows = [f for f in (getattr(ctx, "context_files", None) or [])]
+    if batch_only and any(isinstance(f, dict) and "batch" in f for f in rows):
+        rows = [f for f in rows if isinstance(f, dict) and f.get("batch")]
     out: list[int] = []
-    for f in (getattr(ctx, "context_files", None) or []):
+    for f in rows:
         try:
             fid = int(f.get("file_id") if isinstance(f, dict) else f)
         except (TypeError, ValueError):
@@ -166,6 +177,9 @@ def read_file(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
     path = got.paths[0]
     max_chars = _clamp(args.get("max_chars"), _TEXT_DEFAULT, _TEXT_CAP)
     max_rows = _clamp(args.get("max_rows"), _ROWS_DEFAULT, _ROWS_CAP)
+    offset = _clamp0(args.get("offset"))
+    start_row = _clamp0(args.get("start_row"))
+    table_want = str(args.get("table") or "").strip()
 
     content = read_content(path)
     out: dict = {"文件": got.names[0], "这份是": content.zh}
@@ -182,23 +196,41 @@ def read_file(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
         return _dump(out)
 
     text = content.text or ""
-    if len(text) > max_chars:
-        out["正文"] = text[:max_chars]
-        out["正文还没给完"] = (f"这份一共 {len(text)} 字，上面只给了前 {max_chars} 字。"
-                               f"要接着看就把 max_chars 加大（最多 {_TEXT_CAP}）。")
-    elif text:
-        out["正文"] = text
+    if text and not table_want:
+        part = text[offset:offset + max_chars]
+        out["正文"] = part
+        end = offset + len(part)
+        if offset:
+            out["正文从第几个字起"] = offset + 1
+        if end < len(text):
+            out["正文还没给完"] = (f"这份一共 {len(text)} 字，这次给了第 {offset + 1}～{end} 字。"
+                                   f"接着看传 offset={end}（每次最多 {_TEXT_CAP} 字）。")
     if content.grids:
+        grids = list(content.grids)
+        if table_want:
+            picked = [(n, r) for i, (n, r) in enumerate(grids)
+                      if table_want == str(n) or table_want == str(i + 1)]
+            if not picked:
+                out["表格"] = []
+                out["表名对不上"] = ("没有叫「" + table_want + "」的表。这份的表：" +
+                                  "、".join(f"{i + 1}.{n}" for i, (n, _r) in enumerate(grids)))
+                return _dump(out)
+            grids = picked
         tables = []
-        for name, rows in content.grids[:_GRID_CAP]:
+        for name, rows in grids[:_GRID_CAP]:
+            shown = rows[start_row:start_row + max_rows]
             one: dict = {"表名": name, "总行数": len(rows),
-                         "行": [[str(c) for c in r] for r in rows[:max_rows]]}
-            if len(rows) > max_rows:
-                one["没给完"] = f"只给了前 {max_rows} 行"
+                         "行": [[str(c) for c in r] for r in shown]}
+            if start_row:
+                one["这次从第几行起"] = start_row + 1
+            if start_row + len(shown) < len(rows):
+                one["没给完"] = (f"这次给了第 {start_row + 1}～{start_row + len(shown)} 行；"
+                               f"接着读传 table=「{name}」、start_row={start_row + len(shown)}")
             tables.append(one)
         out["表格"] = tables
-        if len(content.grids) > _GRID_CAP:
-            out["还有表没给"] = f"这份一共 {len(content.grids)} 张表，上面只给了前 {_GRID_CAP} 张。"
+        if len(grids) > _GRID_CAP:
+            out["还有表没给"] = (f"这份一共 {len(grids)} 张表，上面只给了前 {_GRID_CAP} 张；"
+                               "要别的表用 table 传表名或序号。")
     if content.is_visual:
         # 有图没字 = 扫描件或照片。**别装作读出来了**（8-27 视觉实测口径不放宽）
         out["正文"] = ""
@@ -216,6 +248,14 @@ def _clamp(value, default: int, cap: int) -> int:
     except (TypeError, ValueError):
         return default
     return max(1, min(got, cap))
+
+
+def _clamp0(value) -> int:
+    """从第几个起（0 起数）：不给、给坏了、给负数都当 0。"""
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
 
 
 # ---------------------------------------------------------------- 转格式
@@ -240,6 +280,12 @@ def convert_file(conn: sqlite3.Connection, args: dict, ctx) -> str:
                   "转 CAD（DXF）这里做不了——那一条要先定图上的比例，比例错了玻璃就切错，"
                   "必须在整理页当面确认；用 open_page 打开 format（整理页）做。")
     layout = str(args.get("layout") or "").strip()
+    from bll.ai import convert_more
+
+    if layout in convert_more.LAYOUTS:
+        # 整理页「转 Excel」里另外三条（2026-10-14 补进对话）：照原样排版 / 玻璃尺寸统计 / 图纸清单，
+        # 走 `bll/ai/convert_more` → 整理页同一份出口；不在 excel_layouts 那张版式表里，先截走
+        return _convert_more(conn, args, ctx, layout, target)
     if layout:
         why = _check_layout(layout, target)
         if why:
@@ -262,7 +308,9 @@ def convert_file(conn: sqlite3.Connection, args: dict, ctx) -> str:
         path, said = _to_images(any_export, paths, kinds, conn, should_stop=stop)
     elif target == "pdf" and all(k == "drawing" for k in kinds):
         if len(paths) > 1:
-            return "图纸一次只转一份（几张图要分几次转）。"
+            # 几份图纸转 PDF：分开转还是并成一份，要用户说（2026-10-14 用户「放几份图纸转pdf的时候就问用户是分开转
+            # 还是并成一份」，与整理页那扇小窗同一个问题、同一个出口 `any_export.export_drawings_pdf`）
+            return _drawings_pdf(conn, args, ctx, got, stop)
         path, said = any_export.export_drawing_pdf(paths[0], conn=conn, out_path=out_path,
                                                    should_stop=stop)
     elif layout in any_export.DOC_LAYOUTS:
@@ -284,6 +332,81 @@ def convert_file(conn: sqlite3.Connection, args: dict, ctx) -> str:
     _offer(ctx, file_id=fid, name=Path(path).name, path=path, note=said)
     tail = (f"　这份文件已经放进对话里了（文件 #{fid}），用户点卡片上的「打开」就能看。"
             if fid else "　这份文件已经放进对话里了，用户点卡片上的「打开」就能看。")
+    if got.notes:
+        tail += "　取件说明：" + "；".join(got.notes)
+    return said + tail
+
+
+def _convert_more(conn: sqlite3.Connection, args: dict, ctx, layout: str, target: str) -> str:
+    """照原样排版 / 玻璃尺寸统计 / 图纸清单：三条都只出 Excel。产物照常摆进对话（`ctx.outputs`）。"""
+    from bll.ai import convert_more
+
+    title = convert_more.LAYOUTS[layout]
+    if target != "excel":
+        return f"「{title}」只出 Excel，把 target 改成 excel。"
+    ids, defaulted = _default_ids(args, "file_ids", ctx)
+    got, why = _fetch(conn, ids)
+    if got is None:
+        return why
+    if defaulted:
+        got.notes.insert(0, defaulted)
+    path, said, fid = convert_more.run(layout, conn, got.paths, got.names,
+                                       should_stop=getattr(ctx, "should_stop", None))
+    if not path:
+        return said or "这一次没转出文件来。"
+    _offer(ctx, file_id=fid, name=Path(path).name, path=path, note=said)
+    tail = (f"　这份文件已经放进对话里了（文件 #{fid}），用户点卡片上的「打开」就能看。"
+            if fid else "　这份文件已经放进对话里了，用户点卡片上的「打开」就能看。")
+    if got.notes:
+        tail += "　取件说明：" + "；".join(got.notes)
+    return said + tail
+
+
+#: 几份图纸转 PDF 没说分开还是并成一份时回给模型的那句（只给模型看：让它去问用户）
+ASK_MERGE = ("这几份都是图纸，转 PDF 之前要先问用户：分开转（每份各出一份 PDF），还是并成一份（按顺序画进同一份 PDF，"
+             "书签按每份图纸分好）？问清了再调一次 convert_file，merge 填 true（并成一份）或 false（分开转）。")
+
+
+def _merge_choice(args: dict):
+    """`merge` 那一格：True / False；没给或认不出返回 None（= 还没问用户）。"""
+    raw = args.get("merge")
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, str) and raw.strip().lower() in ("true", "false", "是", "否"):
+        return raw.strip().lower() in ("true", "是")
+    return None
+
+
+def precheck_convert_file(conn: sqlite3.Connection, args: dict) -> str:
+    """弹确认卡之前看一眼（`ToolSpec.precheck`）：几份图纸转 PDF 而没说分开还是并成一份，先拦下叫模型去问用户，
+    别让人确认一张参数不全的卡。只按库里的文件名认图纸（.dwg / .dxf），不取件；认不出的交给 handler 再判一次。"""
+    from bll.ai.tools import file_name
+
+    if str(args.get("target") or "").strip().lower() != "pdf" or _merge_choice(args) is not None:
+        return ""
+    ids = args.get("file_ids")
+    if not isinstance(ids, list) or len(ids) < 2:
+        return ""
+    names = [file_name(conn, i) for i in ids]
+    if names and all(str(n).lower().endswith((".dwg", ".dxf")) for n in names):
+        return ASK_MERGE
+    return ""
+
+
+def _drawings_pdf(conn: sqlite3.Connection, args: dict, ctx, got: Got, stop) -> str:
+    """几份图纸转 PDF：分开转 / 并成一份（`any_export.export_drawings_pdf`，整理页那扇小窗选完走的就是它）。"""
+    from bll.formats import any_export
+
+    merge = _merge_choice(args)
+    if merge is None:
+        return ASK_MERGE
+    paths, said = any_export.export_drawings_pdf(got.paths, merge=merge, conn=conn, should_stop=stop,
+                                                 names=got.names)
+    if not paths:
+        return said or "这一次没转出文件来。"
+    for path in paths:
+        _offer(ctx, file_id=_registered_id(conn, path), name=Path(path).name, path=path, note=said)
+    tail = "　转出来的文件已经放进对话里了，用户点卡片上的「打开」就能看。"
     if got.notes:
         tail += "　取件说明：" + "；".join(got.notes)
     return said + tail
@@ -485,11 +608,13 @@ def recent_files(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
 
     limit = _clamp(args.get("limit"), 10, 50)
     mine = context_ids(ctx)
+    earlier = [i for i in context_ids(ctx, batch_only=False) if i not in mine]
+    session_ids = mine + earlier
     rows = [dict(r) for r in conn.execute(
         "SELECT f.id, f.src_path, f.archive_path, f.oss_key, f.doc_kind, f.created_at,"
         " o.contract_no FROM files f LEFT JOIN orders o ON o.id = f.order_id"
         " ORDER BY f.id DESC LIMIT ?", (limit,))]
-    if not rows and not mine:
+    if not rows and not session_ids:
         return "库里还没有登记任何文件。"
 
     def _row(r: dict) -> dict:
@@ -500,19 +625,26 @@ def recent_files(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
                 "登记时间": r.get("created_at") or "未提供",
                 "挂在哪一单": r.get("contract_no") or "还没挂单"}
 
-    out = [_row(r) for r in rows if int(r["id"]) not in mine]
+    out = [_row(r) for r in rows if int(r["id"]) not in session_ids]
     payload: dict = {"说明": f"库里最近登记的 {len(out)} 份文件，新的排在前面。"
                              "读内容用 read_file，转格式用 convert_file，核对用 check_files。"}
-    if mine:
-        # **本会话刚放进来的单列在前**（2026-09-23）：用户说「这几份」指的就是它们，
-        # 别拿库里更早的历史文件顶上——那正是「时常读错文件，引用错误的历史文件」的来处
-        marks = ",".join("?" for _ in mine)
+    if session_ids:
+        # **本会话放进来的单列在前**（2026-09-23）：用户说「这几份」指的是最近那一批，
+        # 别拿库里更早的历史文件顶上——那正是「时常读错文件，引用错误的历史文件」的来处。
+        # 2026-10-14 再分两组：最近那一批 / 这个会话早先放进来的（后者只在用户点名时才用）
+        marks = ",".join("?" for _ in session_ids)
         got = {int(r["id"]): dict(r) for r in conn.execute(
             "SELECT f.id, f.src_path, f.archive_path, f.oss_key, f.doc_kind, f.created_at,"
             f" o.contract_no FROM files f LEFT JOIN orders o ON o.id = f.order_id"
-            f" WHERE f.id IN ({marks})", tuple(mine))}
-        payload["本会话刚放进来的（新的在前，用户说「这几份」指的就是它们）"] = [
-            _row(got[i]) if i in got else {"file_id": i, "文件名": "（库里查不到这条记录）"}
-            for i in mine]
+            f" WHERE f.id IN ({marks})", tuple(session_ids))}
+
+        def _listed(ids):
+            return [_row(got[i]) if i in got else {"file_id": i, "文件名": "（库里查不到这条记录）"}
+                    for i in ids]
+
+        if mine:
+            payload["最近那一批（用户说「这几份」「刚才的文件」指的就是它们）"] = _listed(mine)
+        if earlier:
+            payload["这个会话早先放进来的（用户点名才用）"] = _listed(earlier)
     payload["文件"] = out
     return _dump(payload)
