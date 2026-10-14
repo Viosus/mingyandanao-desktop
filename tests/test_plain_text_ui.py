@@ -272,12 +272,33 @@ def _inbox_excuse_dialog(_tmp_path):
     return dlg
 
 
+def _inbox_items_dialog(_tmp_path):
+    from ui.widgets.inbox_items_dialog import InboxItemsDialog, demo_kwargs
+
+    # 资源页「AI收件箱」页签的「检查项」窗（2026-10-14 收件检查项）：示例数据（不连库、不调模型）
+    return InboxItemsDialog(None, **demo_kwargs())
+
+
+def _inbox_item_edit_dialog(_tmp_path):
+    from ui.widgets.inbox_items_dialog import InboxItemEditDialog, demo_kwargs
+
+    # 「检查项」窗里新加 / 改一项的那一扇：改的是示例里本厂加的那一项（单选、带怎么认），条件挑上一道单选题
+    kw = demo_kwargs()
+    row = kw["rows"][-1]
+    dlg = InboxItemEditDialog(None, controls=[("transport", "运输方式", ("客户自提", "我司送货（附位置）"))],
+                              item=row.item, own_key=row.key)
+    dlg.when.setCurrentIndex(1)
+    return dlg
+
+
 _DIALOG_BUILDERS = (
     ("PdfRotateDialog", _pdf_rotate_dialog),
     ("ImageViewer", _image_viewer),
     ("QuickSwitcher", _quick_switcher),
     ("CustomerSyncDialog", _customer_sync_dialog),
     ("InboxExcuseDialog", _inbox_excuse_dialog),
+    ("InboxItemsDialog", _inbox_items_dialog),
+    ("InboxItemEditDialog", _inbox_item_edit_dialog),
 )
 
 

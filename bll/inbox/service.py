@@ -236,7 +236,12 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
     `rules`：这一次用的收件规则（`policy.load` 的结果；后台一轮读一次交进来）。不给就现读——界面线程那条走这里，
     与后台是同一个函数、同一个库，结论逐字一样。开关关着时读到的是一份空的，只套这一单的人工判断。
     """
-    settings = settings if settings is not None else inbox_settings()
+    if settings is None:
+        # 收件检查项（2026-10-14）：清单 = 模板 + 数据盘 + 这家公司在规则中心里加的 / 停的（`policy.load` 拼好的那一份）。
+        # 规则还没读就先读：读规则那一下同时拼出这一层，后面判定、读文件、套规则用的是同一份清单
+        if rules is None:
+            rules = policy.load(conn)
+        settings = rules.settings if getattr(rules, "settings", None) else inbox_settings()
     plant = plant if plant is not None else plant_settings()
     if names is None:
         names = evidence.CustomerNames(conn)
@@ -286,6 +291,10 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
     result.customer_label = _customer_label(data, result.items)
     result.class_values = _class_values(result.items, settings)
     result.canonical_customer = dict(data.canonical_customer or {})     # 已经查好的，原样留着（不多查一趟）
+    if not judges_capability(specs):
+        # 「加工」这一项停掉了（2026-10-14 收件检查项：别的行业把随程序发的那份玻璃清单整份停掉）：
+        # 工厂能不能做那一段按玻璃的工序与设备判，跟着不判、一句话都不说
+        return result
     result.capability = _judge(data, result.items, plant)
     if result.capability is None:
         result.notes.append("工厂能不能做这次没判成（plant.yaml 可能写坏了），其余照常")
@@ -384,6 +393,15 @@ def _class_values(items: list, settings: dict) -> dict:
             continue
         out[key] = tuple(r.values)
     return out
+
+
+#: 工厂能不能做那一段只在清单上还有这一项时判：它的工序与设备都是按玻璃深加工写的（`capability`、plant.yaml）
+CAPABILITY_KEY = "process"
+
+
+def judges_capability(specs) -> bool:
+    """这份清单判不判工厂能不能做：「加工」还在就判（2026-10-14：别的行业把随程序发的玻璃清单停掉之后不判）。"""
+    return any(getattr(s, "key", "") == CAPABILITY_KEY for s in specs or [])
 
 
 def _judge(data, items: list, plant: dict):
@@ -494,7 +512,9 @@ def fingerprints(conn: sqlite3.Connection, order_ids, *, extra: str = "") -> tup
 #: 带着旧指纹，不加一的话资料没变的空文件夹会一直挂着「缺 N 项」。
 #: 4 = 2026-10-11：图纸（DWG / DXF、矢量图纸 PDF）也交给 AI 读了（`ai_read.read_drawings_on`）——有图纸、资料没变的单
 #: 指纹不变就永远轮不到读图纸；加一让列着的单整批重算一遍，`pending_files` 把图纸排进去读。
-LOGIC_VERSION = 4
+#: 5 = 2026-10-14：读文件先自动摆正（PDF 逐页、图片），没有文字层的矢量图纸 PDF 交给视觉模型认（`ai_read.READER_REV` 2）
+#: ——近 `auto_read_days` 天、照老读法读过的 PDF 与图片要再读一遍；资料没变的单指纹不变就轮不到，加一让列着的单整批重算。
+LOGIC_VERSION = 5
 
 
 def global_tag(settings: dict, plant: dict, ai_ready: bool, rules_version: str = "") -> str:
@@ -509,6 +529,10 @@ def global_tag(settings: dict, plant: dict, ai_ready: bool, rules_version: str =
     不算缺可能就不生效了）才算进来，那时该重算。"""
     from bll.inbox.config import INBOX_DEFAULTS
 
+    # 收件检查项（2026-10-14）盖在清单上之后，settings 里还带着底（`_base`）与几样记号（`_company`）：
+    # 新加 / 停用的项已经在 items 里了，那两格不进指纹（底与 items 重复，记号是 items 算出来的）
+    if isinstance(settings, dict) and any(str(k).startswith("_") for k in settings):
+        settings = {k: v for k, v in settings.items() if not str(k).startswith("_")}
     if isinstance(settings, dict) and settings.get("relax") == INBOX_DEFAULTS.get("relax"):
         settings = {k: v for k, v in settings.items() if k != "relax"}
     # `ai.max_file_mb`（2026-10-04 卡顿与瘦身新加）同理：等于代码缺省时不进指纹，升级上来的厂不整批重算
@@ -520,9 +544,11 @@ def global_tag(settings: dict, plant: dict, ai_ready: bool, rules_version: str =
             settings = dict(settings, ai={k: v for k, v in ai.items() if k != "max_file_mb"})
     # `ai.max_chunks_per_file`（2026-10-07 长文件分段读）只管**往后**怎么读一份文件，已经存下的读后记录不变、
     # 每一单的结论不变：一律不进指纹（升级上来不整批重算，改了它也不整批重算）
+    # `ai.auto_orient` / `ai.orient_scan_pages`（2026-10-14 读之前自动摆正）同理：只管往后怎么读
     ai = settings.get("ai") if isinstance(settings, dict) else None
-    if isinstance(ai, dict) and "max_chunks_per_file" in ai:
-        settings = dict(settings, ai={k: v for k, v in ai.items() if k != "max_chunks_per_file"})
+    _later = ("max_chunks_per_file", "auto_orient", "orient_scan_pages")
+    if isinstance(ai, dict) and any(k in ai for k in _later):
+        settings = dict(settings, ai={k: v for k, v in ai.items() if k not in _later})
     # `scan` 段 0.13.1 新加的两格（接着排停几秒、一时没读成冷却多久）只管调度、不影响任何一单的结论：
     # 一律不进指纹——升级上来不整批重算，改了它们也不整批重算。`max_orders` 0.13.0 就在指纹里，照旧（拿掉也会整批重算一次）
     scan = settings.get("scan") if isinstance(settings, dict) else None

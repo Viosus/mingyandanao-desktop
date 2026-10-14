@@ -63,6 +63,9 @@ class ItemSpec:
     required: bool = True
     when: dict = field(default_factory=dict)
     multi: bool = False
+    #: 2026-10-14 收件检查项（`bll/inbox/custom_items.py`）：交给读文件的模型的那一句「怎么认」；`custom` = 这家厂自己加的项
+    hint: str = ""
+    custom: bool = False
 
 
 @dataclass
@@ -140,7 +143,8 @@ def load_specs(settings: dict) -> list[ItemSpec]:
             options=tuple(str(o) for o in (raw.get("options") or [])),
             required=bool(raw.get("required", True)),
             when={str(k): [str(v) for v in (vs or [])] for k, vs in when.items()} if isinstance(when, dict) else {},
-            multi=bool(raw.get("multi", False))))
+            multi=bool(raw.get("multi", False)),
+            hint=str(raw.get("hint") or "").strip(), custom=bool(raw.get("custom", False))))
     out.sort(key=lambda s: s.no)          # 稳定排序：同题号（第 3 题三格）保持配置里的先后
     return out
 

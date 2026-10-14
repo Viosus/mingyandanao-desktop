@@ -3,7 +3,8 @@
 钉住的口径（`bll/inbox/ai_read.py` 文件头）：
 - DWG / DXF 走 `read_content(automatic=True)`：正文是程序整理的清单 + 图上文字，交给模型的只是文字；读到的项**只算可推断**，
   证据 rule 是 `DRAWING_RULE`、source 写「AI 读图纸」；读后记录带 `origin="drawing"`；
-- 矢量图纸 PDF 读文字层；没有文字层记成没读成，**不渲染成图交给视觉模型**；
+- 矢量图纸 PDF 读文字层；没有文字层、连图都没备出来的记成没读成（2026-10-14 起备得出图的交给模型认，
+  见 `tests/test_auto_orient.py`）；
 - DWG 转不出而本机没有 CAD 通道算一时没成（不记进公司共享的读后记录）；
 - 单据类型标成「图纸」的照片走图片那条路（视觉模型抄字），不再被一刀切跳过；
 - 开关 `ai.read_drawings` 关着时回到原先：DWG / DXF 不读、矢量 PDF 记成 `NOT_READ_DRAWING_PDF`、小窗按「DWG / DXF 图纸」数；

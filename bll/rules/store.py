@@ -58,6 +58,8 @@ _TABLES = (RULES, VERSIONS, EVENTS, CONFLICTS, USAGE)
 REJECT_ACTION = "kb_rule_reject"
 INBOX_ACTIONS = {"add": "kb_inbox_rule_add", "edit": "kb_inbox_rule_edit", "confirmed": "kb_inbox_rule_confirm",
                  "hidden": "kb_inbox_rule_hide", "pending": "kb_inbox_rule_pending", "delete": "kb_inbox_rule_delete"}
+#: 收件检查项（2026-10-14，`bll/inbox/custom_items`）的同几种：收件规则的动作名 → 检查项的动作名（`_changelog` 换）
+ITEM_ACTIONS = {v: v.replace("kb_inbox_rule_", "kb_inbox_item_") for v in INBOX_ACTIONS.values()}
 
 MISSING_SAID = "公司库里还没有规则中心的那几张表（erpf_rules 等），规则存不进去也读不出来。"
 
@@ -363,6 +365,9 @@ def _changelog(conn, action: str, rule_id: int, page: Page, *, old: str = "", no
     """照旧记进 change_log 的那几笔（收件规则的变动、驳回）。`changelog.record` 本身绝不抛。"""
     from bll.store import changelog
 
+    if _is_item(page) and action in INBOX_ACTIONS.values():
+        # 收件检查项（2026-10-14）记成自己的那几种，「更改记录」里不写成「收件规则」
+        action = ITEM_ACTIONS.get(action, action)
     changelog.record(conn, action=action, entity_kind="rule", entity_id=rule_id, order_id=order_id,
                      field=page.title, old=old, new=page.body, note=note, commit=False)
 
@@ -428,6 +433,31 @@ def _named(rule: Rule, page: Page | None = None) -> str:
 
 # ---------------------------------------------------------------- 收件规则那一道（`bll/inbox/policy`）
 
+def _is_item(page) -> bool:
+    """收件检查项（2026-10-14，`bll/inbox/custom_items`）：正文以「收件规则·检查项」开头的那一种收件页。"""
+    from bll.inbox import custom_items
+
+    return custom_items.is_item_body(getattr(page, "body", ""))
+
+
+def _needs_fresh_items(page) -> bool:
+    """新加一项的那一种（停用那一种只认随程序发的清单，不用重读）。"""
+    from bll.inbox import custom_items
+
+    return custom_items.is_new_item_body(getattr(page, "body", ""))
+
+
+def _refresh_inbox_layer(conn) -> None:
+    """重读一遍这家公司的收件检查项（`policy.load` 读规则时顺手拼那一层、记进这个进程）：存检查项、确认之前查重名与条件
+    要对着库里现在的那几项，别对着这个进程上一次读到的（另一台机器刚加的那一项看不见）。读不成就照上一次的。"""
+    try:
+        from bll.inbox import policy
+
+        policy.load(conn)
+    except Exception:  # noqa: BLE001 - 读不成就照上一次记着的那一份查
+        _LOG.warning("规则中心：重读收件检查项没成", exc_info=True)
+
+
 def _inbox_problems(page: Page) -> list[str]:
     """写入口那一道：带着收件规则的记号就交给 `policy.write_problems`（开关、句式、列值）。不带记号的回空。"""
     from bll.inbox import policy
@@ -464,6 +494,8 @@ def _inbox_confirm_holds(conn, cands: list[tuple[Rule, Page]]) -> dict[int, str]
     （`policy.review_conflicts` 的「矛盾」），同一批里互相说法相反的几条都不确认。回 {身份编号: 没确认的原因}。"""
     from bll.inbox import policy
 
+    if any(_needs_fresh_items(page) for _rule, page in cands):
+        _refresh_inbox_layer(conn)
     holds: dict[int, str] = {}
     ready: list[tuple[Rule, Page]] = []
     for rule, page in cands:
@@ -538,6 +570,8 @@ def propose(conn, page: Page, *, base: str | Page | None = None, updated_by: str
     bad = validate_keys(page)
     if bad:
         return False, "；".join(bad), ""
+    if is_inbox_page(page) and _needs_fresh_items(page):
+        _refresh_inbox_layer(conn)     # 新加的检查项要对着库里现在的那几项查重名、认条件（2026-10-14）
     problems = _inbox_problems(page)
     if problems:
         return False, f"没存：{_joined(problems)}。", ""
@@ -599,8 +633,9 @@ def propose(conn, page: Page, *, base: str | Page | None = None, updated_by: str
         return False, _trouble(exc, "没存进公司库"), ""
     if mine:
         return True, f"已记下「{page.title}」（编号 {rule.id}，我自己的规则，直接生效）。", rule.ref
-    what = "收件规则" if inbox else "这一版"
-    use = "拿来判缺" if inbox else "发给 AI"
+    item = inbox and _is_item(page)
+    what = "检查项" if item else "收件规则" if inbox else "这一版"
+    use = "用在收件箱里" if item else "拿来判缺" if inbox else "发给 AI"
     head = f"已记下「{page.title}」（编号 {rule.id}，待确认）" if new_rule \
         else f"已交上「{page.title}」的改法（编号 {rule.id}，待确认）"
     return True, " ".join(s for s in (f"{head}，{what}确认之前不会{use}。", replaced) if s), f"ver:{vid}"

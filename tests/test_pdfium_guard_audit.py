@@ -148,6 +148,20 @@ def test_images_and_rotation_hold_the_lock(audit, pdfs, tmp_path):
     _check(audit)
 
 
+def test_auto_orient_holds_the_lock(audit, pdfs, tmp_path, monkeypatch):
+    """AI 收件箱读之前自动摆正（2026-10-14，`bll/formats/auto_orient`）：数字的方向、认扫描页、渲图问方向、逐页写副本。"""
+    from bll.formats import auto_orient
+    from bll.formats import pdf_excel_scan as scan
+
+    turns, _unsure, total = auto_orient.text_turns(pdfs["text"])
+    assert total == 3 and turns == {}
+    monkeypatch.setattr(scan, "ask_turn", lambda rgb, should_stop=None: (90, ""))   # 渲图那一步照真的走
+    got = auto_orient.upright_pdf(pdfs["scan"], scan_pages=1, out_dir=tmp_path / "rot")
+    assert got.turns and Path(got.path).is_file()
+    auto_orient.text_turns(pdfs["vector"])
+    _check(audit)
+
+
 def test_pdf_to_same_excel_holds_the_lock(audit, pdfs, tmp_path):
     """PDF 照原样转 Excel（2026-10-13）：逐字取字、走页面对象、取图片位图、整页贴图都在锁里，
     读完的东西关在锁里（文字页、页、位图、文档）。文字版、图纸（线多到整页贴图）、扫描件各转一遍。"""

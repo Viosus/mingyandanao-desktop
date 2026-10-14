@@ -203,8 +203,9 @@ def test_without_inbox_rules_the_global_tag_is_the_old_one_plus_the_logic_versio
     before = {k: v for k, v in settings.items() if k != "relax"}
     # `ai.max_file_mb` 同理（2026-10-04 卡顿与瘦身新加，等于代码缺省时不进指纹）
     # `ai.max_chunks_per_file`（2026-10-07 长文件分段读）只管往后怎么读，一律不进指纹
+    # `ai.auto_orient` / `ai.orient_scan_pages`（2026-10-14 读之前自动摆正）同理
     before["ai"] = {k: v for k, v in (before.get("ai") or {}).items()
-                    if k not in ("max_file_mb", "max_chunks_per_file")}
+                    if k not in ("max_file_mb", "max_chunks_per_file", "auto_orient", "orient_scan_pages")}
     # `scan` 段 0.13.1 新加的两格（接着排、冷却）只管调度，一律不进指纹（2026-10-05）
     before["scan"] = {k: v for k, v in (before.get("scan") or {}).items()
                       if k not in ("continue_after_s", "retry_after_min")}

@@ -14,15 +14,21 @@
 - **图纸也读（2026-10-11 用户「检查 AI 收件箱是否可以自行浏览所有格式的文件，包括 CAD 和图片」→「多几分钟都可以，你做吧」）**：
   DWG / DXF 走整理页与核对框那条自动读法（`formats.content.read_content(automatic=True)`：转 DXF、
   `dwg.service.open_drawing_full` 一次解析，正文 = 程序整理的玻璃清单「编号 | 数量 | 宽 | 高 | 配置 | 加工图号 | 小图」
-  + 图上散着的文字与技术要求），交给模型的只是这段**文字**，闸门照旧「quote 逐字在原文里」；矢量图纸 PDF 读它的文字层
-  （没有文字层就记成没读成，**不渲染成图交给视觉模型**——图纸上的字视觉模型认不准，白花钱）。读到的项一律只算
+  + 图上散着的文字与技术要求），交给模型的只是这段**文字**，闸门照旧「quote 逐字在原文里」；矢量图纸 PDF 读它的文字层。
+  **没有文字层的矢量图纸 PDF**（字转成了线条）：2026-10-11 那一版记成没读成；2026-10-14 用户「不能读就改成能读」，
+  改成同扫描件交给模型认（整份直发或渲染成图，`_drawing_source`）。读到的项一律只算
   **可推断**、证据写「来自图纸、需对着图纸核对」（2026-09-14 口径：从 CAD 读出的数恒 needs_review）。
   上限沿用自动那条路的 `check_rules.yaml` `auto_read.max_dxf_mb`（缺省 80）与这里的 `ai.max_file_mb`；DWG 转不出而本机
   没有 CAD 通道算**一时没成**（别的机器转得出，不记进公司共享的读后记录）。开关 `ai.read_drawings`（缺省开，代码层同缺省）：
   关了回到 2026-10-11 之前——DWG / DXF 不读、矢量图纸 PDF 记成「没读成」、小窗里按「DWG / DXF 图纸 N 份」数。
   之前存下的「矢量图纸 PDF 不交给 AI 读」那种记录在开关开着时当没读过，再读一次（`_fact_of`）。
   照片 / 扫描件哪怕单据类型标成「图纸」也照图片读（视觉模型抄字）。
-  超过 `ai.max_file_mb`（缺省 20）的文件记成没读成；首页写着任务单 / 合同抬头的画线单据 `legacy_kind` 改判成 pdf_text、照常读。
+  超过 `ai.max_file_mb`（缺省 20）的文件记成没读成；首页写着任务单 / 合同抬头的画线单据 `legacy_kind` 改判成 pdf_text、照常读
+  （2026-10-14 起交给 `read_content` 的也是 pdf_text：原先仍按矢量图纸读，表不划、朝向不判）。
+- **读之前先摆正（2026-10-14）**：PDF 逐页（有文字层的按字的方向判、扫描页问视觉模型）、图片（EXIF + 视觉模型），
+  `bll/formats/auto_orient`；倒着的页原先抽出来的字是逐字倒读的、过得了闸门却是错的。开关 `ai.auto_orient`。
+- **这家厂自己加的检查项（2026-10-14，`bll/inbox/custom_items`）**：清单上每一项连同「怎么认」交给模型；读后记录记着
+  照哪一份清单读的（`items_tag`）、照哪一版读法读的（`rev`），变了的近几天的文件再读一遍（`stale`）。
 - 读后记录一次 evaluate 一条 `IN` 查询（`known_facts`），`model_evidence` 与 `pending_files` 共用。
 - **只自动读登记时间在 `ai.auto_read_days` 天内的文件**；更老的要人点「让 AI 读一遍」才读——
   否则第一次开资源页就会把全库几百份历史文件全送去读一遍。
@@ -75,6 +81,23 @@ DRAWING_RULE = "图纸由程序读出（块属性、轮廓、图上文字），�
 ORIGIN_DRAWING = "drawing"
 NOT_READ_TOO_BIG = "文件有 {size}，超过交给 AI 读的上限 {cap}"
 
+#: 读法的版本（存进读后记录的 `rev`）。2 = 2026-10-14：读之前先自动摆正（PDF 逐页、图片，`bll/formats/auto_orient`），
+#: 没有文字层的矢量图纸 PDF 交给视觉模型认。照老读法读过的 PDF 与图片（没有 `rev` 或比它小）在近 `auto_read_days`
+#: 天内会再读一遍——倒着的 PDF 原先抽出来的字是逐字倒读的（「93395.15」读成「51.59339」），过得了闸门、却是错的
+READER_REV = 2
+#: 摆不摆正（`config/inbox.yaml` 的 `ai.auto_orient`，铁律 4）；数据盘那份没有这一格时照这个
+AUTO_ORIENT = True
+#: 一份 PDF 里最多几页扫描页逐页问视觉模型方向（`ai.orient_scan_pages`）；有文字层的页按字的方向判，不花钱
+ORIENT_SCAN_PAGES = 5
+#: 会被「摆正」改变读法的文件：PDF 与图片（看名字；判不出的照读后记录里「是不是抄出来的」那一格认）
+_ORIENTABLE = (".pdf", ".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp", ".gif")
+#: 这家厂自己加的那几项的口径变了（名字、选项、怎么认），读后记录要照新清单再读：`stale` 的两种原因
+STALE_ITEMS = "items"
+STALE_REV = "rev"
+#: 清单里有这几项才把提示词里玻璃那一段交给模型（`config/prompt_inbox.md` 里 `GLASS_MARK` 之后那一段）
+GLASS_KEYS = ("process", "film_type", "coating", "spacer", "gas")
+GLASS_MARK = "<!-- glass -->"
+
 
 def _mb(n: int) -> str:
     return f"{n / (1024 * 1024):.1f} MB"
@@ -99,6 +122,10 @@ class FileFacts:
     #: 正文从哪来：空 = 原件里的字（或模型抄的，看 transcribed）；`ORIGIN_DRAWING` = 图纸（程序整理的清单与图上文字），
     #: 证据只算可推断（2026-10-11）。老记录没有这一格 = 空
     origin: str = ""
+    #: 照哪一版读法读的（`READER_REV`）；老记录没有这一格 = 1
+    rev: int = 0
+    #: 读的时候清单上这家厂自己加的那几项是什么样（`custom_items.signature`）；空 = 没有自己加的项
+    items_tag: str = ""
 
     def to_dict(self) -> dict:
         out = {"items": self.items, "transcribed": self.transcribed, "dropped": self.dropped,
@@ -107,13 +134,22 @@ class FileFacts:
             out["final"] = True
         if self.origin:
             out["origin"] = self.origin
+        if self.rev:
+            out["rev"] = int(self.rev)
+        if self.items_tag:
+            out["items_tag"] = self.items_tag
         return out
 
     @classmethod
     def from_dict(cls, d: dict) -> "FileFacts":
+        try:
+            rev = int(d.get("rev") or 0)
+        except (TypeError, ValueError):
+            rev = 0
         return cls(items=list(d.get("items") or []), transcribed=bool(d.get("transcribed")),
                    dropped=list(d.get("dropped") or []), note=str(d.get("note") or ""),
-                   ok=bool(d.get("ok")), final=bool(d.get("final")), origin=str(d.get("origin") or ""))
+                   ok=bool(d.get("ok")), final=bool(d.get("final")), origin=str(d.get("origin") or ""),
+                   rev=rev, items_tag=str(d.get("items_tag") or ""))
 
 
 @dataclass
@@ -303,6 +339,50 @@ def skipped(f: dict, settings: dict | None) -> bool:
     return not read_drawings_on(settings) and is_drawing(f)
 
 
+def auto_orient_on(settings: dict | None) -> bool:
+    """读之前摆不摆正（`ai.auto_orient`，缺省 `AUTO_ORIENT`）。"""
+    val = ((settings or {}).get("ai") or {}).get("auto_orient", AUTO_ORIENT)
+    if isinstance(val, str):
+        return val.strip().lower() not in ("false", "0", "no", "off", "否")
+    return bool(val)
+
+
+def _orientable(f: dict) -> bool:
+    name = str(f.get("src_path") or f.get("name") or "").split("?", 1)[0].lower()
+    return name.endswith(_ORIENTABLE)
+
+
+def _is_parsed(data: evidence.OrderData, f: dict) -> bool:
+    """解析器已经结构化过的文件（交给模型的是库里那几段正文，不碰原件，摆不摆正都一样）。"""
+    return _parsed_kind(f) in _PARSED_KINDS or any(
+        f.get("id") in (r.get("file_id") for r in rows) for rows in (data.contracts, data.lists, data.sheets))
+
+
+def stale(got: dict | None, f: dict, settings: dict | None, *, parsed: bool = False) -> str:
+    """这份读后记录是不是照旧的读法 / 旧的清单读的：「」/ `STALE_ITEMS`（这家厂自己加的项变了）/ `STALE_REV`
+    （读法改了：2026-10-14 起先摆正、没有文字层的矢量图纸 PDF 交给视觉模型）。旧的照用到再读成为止
+    （`model_evidence`：清单变了的那份不用它里面自己加的项），只在近 `auto_read_days` 天登记的文件上自动再读。"""
+    if not got:
+        return ""
+    from bll.inbox import custom_items
+
+    try:
+        rev = int(got.get("rev") or 1)
+    except (TypeError, ValueError):
+        rev = 1
+    if got.get("ok"):
+        sig = custom_items.signature(settings)
+        if sig and str(got.get("items_tag") or "") != sig:
+            return STALE_ITEMS
+        if rev < READER_REV and not parsed and (got.get("transcribed") or _orientable(f)):
+            return STALE_REV
+        return ""
+    if (rev < READER_REV and str(got.get("note") or "") == NOT_READ_DRAWING_NO_TEXT
+            and read_drawings_on(settings)):
+        return STALE_REV                    # 原先没有文字层的矢量图纸 PDF 不交给视觉模型认，现在认
+    return ""
+
+
 def pending_files(conn: sqlite3.Connection, data: evidence.OrderData, settings: dict, *,
                   include_old: bool = False, now: _dt.datetime | None = None) -> tuple[list[dict], int]:
     """这一单还没读过的文件。返回 (要读的, 因为太老而没自动读的份数)。
@@ -323,7 +403,9 @@ def pending_files(conn: sqlite3.Connection, data: evidence.OrderData, settings: 
         if skipped(f, settings):
             continue
         got = _fact_of(known, f, settings)
-        if got is not None and (got.get("ok") or (got.get("final") and not include_old)):
+        # 照旧读法 / 旧清单读的（`stale`）：近几天登记的再读一遍，老的照用旧记录（人点「让 AI 读一遍」才重读）
+        again = bool(stale(got, f, settings, parsed=_is_parsed(data, f)))
+        if got is not None and not again and (got.get("ok") or (got.get("final") and not include_old)):
             continue
         if not include_old and not _recent(f, days, now):
             if got is None:            # 老的「没读成」不算进「太老没自动读」：它读过，照「没读成」那一句说
@@ -360,6 +442,10 @@ def unread(conn: sqlite3.Connection, files, settings: dict, *, now: _dt.datetime
             out["drawing"] += 1
             continue
         got = _fact_of(known, f, settings)
+        if got is not None and stale(got, f, settings, parsed=_parsed_kind(f) in _PARSED_KINDS) \
+                and _recent(f, days, now):
+            out["todo"] += 1                # 照旧读法 / 旧清单读的，这一轮会再读（同 `pending_files`）
+            continue
         if got is not None:
             if not got.get("ok"):
                 out["failed"] += 1
@@ -469,9 +555,35 @@ def source_text(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, *,
     return text, transcribed, why
 
 
+def _vision_ready() -> bool:
+    """这一刻视觉模型用不用得上（问方向要花一次视觉调用；演示模式、没配模型就不问）。"""
+    try:
+        from bll.ai import availability
+
+        return bool(availability.llm_available()[0])
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _scan_pages_cap(settings: dict | None) -> int:
+    return _int(((settings or {}).get("ai") or {}).get("orient_scan_pages"), ORIENT_SCAN_PAGES, low=0)
+
+
 def _source(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, *,
             should_stop=None, settings: dict | None = None) -> tuple[str, bool, str, bool, str]:
     """同 `source_text`，多交两格：「没读成是不是一时的」、「正文从哪来」（空 / `ORIGIN_DRAWING`）。
+    读成了也要说在明处的那句（自动摆正了哪几页）要 `_source_full` 的第六格。"""
+    return _source_full(conn, data, f, should_stop=should_stop, settings=settings)[:5]
+
+
+def _source_full(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, *,
+                 should_stop=None, settings: dict | None = None) -> tuple[str, bool, str, bool, str, str]:
+    """同 `_source`，多交第六格：读成了也要说在明处的那句（自动摆正了哪几页，2026-10-14），`read_one` 记进读后记录。
+
+    摆正（2026-10-14 用户「确实现在的 ai 收件箱能不能读图纸和没有正确转向的 pdf，不能读就改成能读」，
+    `bll/formats/auto_orient`）：PDF 读之前逐页摆正（有文字层的按字的方向判、扫描页问视觉模型）、图片问视觉模型；
+    开关 `ai.auto_orient`。按了停止算一时没成。
+    没有文字层的矢量图纸 PDF（2026-10-14 起）：同扫描件交给模型认（整份直发或渲染成图），只算可推断、来自图纸。
 
     图纸（2026-10-11）：DWG / DXF 与矢量图纸 PDF 走 `read_content(automatic=True)`，正文是程序整理的清单 + 图上文字；
     图纸读不出（转不出、超上限、没有文字层）记成没读成，**不渲染成图交给视觉模型**；DWG 转不出而本机没有 CAD 通道
@@ -481,60 +593,93 @@ def _source(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, *,
     这台没配云存储、文件只在别的机器上），以及**抄扫描件 / 图片时连不上模型、按了停止**。读后记录是**公司共享**的，
     这两种原先都记成「没读成」存进去——之后哪台机器都不再自动读它（别的机器明明取得回来、连得上），
     要人点「让 AI 读一遍」才再试。现在交给 `read_one` 当一时没成处理：不存，下一轮再读。"""
-    parsed = _parsed_kind(f) in _PARSED_KINDS or any(
-        f.get("id") in (r.get("file_id") for r in rows)
-        for rows in (data.contracts, data.lists, data.sheets))
-    if parsed:
+    if _is_parsed(data, f):
         text = _structured_text(data, f)
         if text.strip() or _parsed_with_body(data, f):
-            return text, False, "", False, ""
+            return text, False, "", False, "", ""
         # 解析出的是空壳：照没解析过的读原件（见 _parsed_with_body）
-    from bll.formats import ai_convert, content
+    from bll.formats import ai_convert, auto_orient, content
     from bll.store import blobs
 
     path, said = blobs.materialize(conn, {"id": f.get("id")})
     if not path:
-        return "", False, said or "文件取不回来", True, ""
+        return "", False, said or "文件取不回来", True, "", ""
     cap = max_file_bytes(settings)
     try:
         size = Path(str(path)).stat().st_size
     except OSError:
         size = 0
     if cap and size > cap:
-        return "", False, NOT_READ_TOO_BIG.format(size=_mb(size), cap=_mb(cap)), False, ""
+        return "", False, NOT_READ_TOO_BIG.format(size=_mb(size), cap=_mb(cap)), False, "", ""
+    from dataclasses import replace as _replace
+
     from bll.formats.sniff import sniff
     from bll.parsers.registry import legacy_kind
 
     kind = sniff(path)
-    vector_pdf = legacy_kind(kind, path) == "pdf_vector"
+    legacy = legacy_kind(kind, path)
+    vector_pdf = legacy == "pdf_vector"
     if vector_pdf and not read_drawings_on(settings):
         # 首页写着任务单 / 合同抬头的画线单据 `legacy_kind` 已经改判成 pdf_text，照常读
-        return "", False, NOT_READ_DRAWING_PDF, False, ""
+        return "", False, NOT_READ_DRAWING_PDF, False, "", ""
+    known = kind
+    if kind.kind == "pdf_vector" and legacy == "pdf_text":
+        # 画满表格线的单据（首页写着任务单 / 合同抬头，`legacy_kind` 改判过的）照文字版读：原先仍按矢量图纸读，
+        # 表不划、朝向不判，还挂一句「被判成矢量图纸」（2026-10-14 查实）
+        known = _replace(kind, kind="pdf_text")
+    told: list = []
+    orient = auto_orient_on(settings)
+    vision = orient and _vision_ready()
+    if orient and str(kind.kind or "").startswith("pdf"):
+        fixed = auto_orient.upright_pdf(path, scan_pages=_scan_pages_cap(settings), vision=vision,
+                                        should_stop=should_stop)
+        if fixed.stopped:
+            return "", False, "已停下来了", True, "", ""
+        path = fixed.path
+        told += [n for n in fixed.notes if n]
     # 图纸走自动那条路的上限（`check_rules.yaml` 的 `auto_read.max_dxf_mb`）；别的文件 `automatic` 不起作用
-    got = content.read_content(path, known=kind, automatic=True)
+    got = content.read_content(path, known=known, automatic=True)
+    if got.fmt == "image" and got.images and vision:
+        turned, note, stopped = auto_orient.upright_image(got.images[0], should_stop=should_stop)
+        if stopped:
+            return "", False, "已停下来了", True, "", ""
+        got.images[0] = turned
+        if note:
+            told.append(note)
+    said_told = "；".join(dict.fromkeys(told))
     if vector_pdf or got.fmt == "drawing":
-        return _drawing_source(got, kind, vector_pdf)
+        return _drawing_source(got, kind, vector_pdf, should_stop=should_stop) + (said_told,)
     if not got.ok and not got.images and not got.raw_pdf:
-        return "", False, got.note or "这份文件读不出内容", False, ""
+        return "", False, got.note or "这份文件读不出内容", False, "", ""
     if got.text.strip() and not got.images:
-        return got.text, False, "", False, ""
+        return got.text, False, "", False, "", said_told
     if got.text.strip():
         shot, note = ai_convert.transcribe_first(got, should_stop=should_stop)
-        return shot.text, True, note, False, ""
+        return shot.text, True, note, False, "", said_told
     said = ai_convert.extract_text(got, should_stop=should_stop)
     if said.ok and said.text.strip():
-        return said.text, True, "", False, ""
-    return "", False, said.note or "图上的字没抄出来", bool(said.transient), ""
+        return said.text, True, "", False, "", said_told
+    return "", False, said.note or "图上的字没抄出来", bool(said.transient), "", ""
 
 
-def _drawing_source(got, kind, vector_pdf: bool) -> tuple[str, bool, str, bool, str]:
+def _drawing_source(got, kind, vector_pdf: bool, *, should_stop=None) -> tuple[str, bool, str, bool, str]:
     """图纸读出来的正文（2026-10-11）：有字就交（程序整理的清单在前、散文字在后，`content._read_drawing` 排的），
-    没字记成没读成。矢量图纸 PDF 没有文字层也记成没读成——**不把图纸渲染成图交给视觉模型**。
-    DWG 转不出而本机没有 CAD 通道：一时没成（别的机器有通道，不记进公司共享的读后记录）。"""
+    没字记成没读成。DWG 转不出而本机没有 CAD 通道：一时没成（别的机器有通道，不记进公司共享的读后记录）。
+
+    **没有文字层的矢量图纸 PDF**（字被转成了线条的那种）：2026-10-11 那一版记成没读成、不交给视觉模型（「图纸上的字
+    视觉模型认不准，白花钱」）；2026-10-14 用户「不能读就改成能读」——同扫描件交给模型认（整份直发让它自己认，
+    或渲染成图交给视觉模型，`content._read_pdf` 已经备好了），读出来的**只算可推断**（`transcribed` + 图纸）。"""
     if got.text.strip():
         return got.text, False, "", False, ORIGIN_DRAWING
     if vector_pdf:
-        return "", False, NOT_READ_DRAWING_NO_TEXT, False, ""
+        if getattr(got, "raw_pdf", None) is None and not getattr(got, "images", None):
+            return "", False, NOT_READ_DRAWING_NO_TEXT, False, ""     # 连图都渲不出来（页数超上限、打不开）
+        from bll.formats import ai_convert
+
+        said = ai_convert.extract_text(got, should_stop=should_stop)
+        if said.ok and said.text.strip():
+            return said.text, True, "", False, ORIGIN_DRAWING
+        return "", False, said.note or "图上的字没抄出来", bool(said.transient), ""
     why = got.note or "这份图纸里没读出文字"
     transient = False
     if str(getattr(kind, "kind", kind) or "").lower() == "dwg":
@@ -554,12 +699,27 @@ def _prompt(text: str, specs: list, settings: dict) -> str:
     if not rules.strip():
         rules = ("只交原文里真写了的项，quote 逐字抄原文，数字照抄，不猜不推。"
                  '只输出 {"items": [{"key", "value", "quote"}]}。')
+    rules = prompt_rules(rules, specs)
     lines = []
     for s in specs:
         opts = f"｜选项：{' / '.join(s.options)}" if s.options else ""
-        lines.append(f"- {s.key}｜{s.label}{opts}")
-    return (f"{rules.strip()}\n\n收件清单（键｜名字｜选项）：\n" + "\n".join(lines)
+        hint = f"｜怎么认：{s.hint}" if getattr(s, "hint", "") else ""
+        lines.append(f"- {s.key}｜{s.label}{opts}{hint}")
+    return (f"{rules.strip()}\n\n收件清单（键｜名字｜选项｜怎么认）：\n" + "\n".join(lines)
             + f"\n\n原文：\n{text}\n\n{_TAIL}")
+
+
+def prompt_rules(rules: str, specs: list) -> str:
+    """提示词里玻璃那一段（`GLASS_MARK` 之后）只在清单上还有玻璃那几项（`GLASS_KEYS`）时交给模型
+    （2026-10-14 用户「最后不能说只用于玻璃行业」：别的行业把随程序发的玻璃清单停掉之后，提示词里一个玻璃的字都不留）。
+    没有那个记号的整份照交。"""
+    head, mark, glass = str(rules or "").partition(GLASS_MARK)
+    if not mark:
+        return str(rules or "")
+    keys = {getattr(s, "key", "") for s in specs or []}
+    if keys & set(GLASS_KEYS):
+        return f"{head.rstrip()}\n\n{glass.strip()}"
+    return head.rstrip()
 
 
 def ask(text: str, specs: list, settings: dict, *, should_stop=None, cfg: dict | None = None
@@ -597,7 +757,8 @@ def read_one(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, specs:
              should_stop=None, cfg: dict | None = None) -> FileFacts:
     """读一份文件并过闸门（不存）。`FileFacts.retry` 为真 = 这次没成是一时的（连不上 / 按了停止 / 原件这一刻
     取不回来），别记成失败。"""
-    text, transcribed, why, transient, origin = _source(conn, data, f, should_stop=should_stop, settings=settings)
+    text, transcribed, why, transient, origin, told = _source_full(conn, data, f, should_stop=should_stop,
+                                                                   settings=settings)
     if not text.strip():
         # 已解析文件没有正文可给（料单只有表体）不算没读成：零模型那一遍已经全看过了
         out = FileFacts(ok=not why, note=why)
@@ -634,7 +795,7 @@ def read_one(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, specs:
                 kept.append(item)
         dropped.extend(d for d in lost if d not in dropped)
     covered = chunk_end(text, chunks)
-    notes = [n for n in (f"只读了前 {covered} 字，后面的没交给 AI" if covered < len(text) else "",
+    notes = [n for n in (told, f"只读了前 {covered} 字，后面的没交给 AI" if covered < len(text) else "",
                          why if transcribed else "") if n]
     return FileFacts(items=kept, transcribed=transcribed, dropped=dropped, note="；".join(notes), ok=True,
                      origin=origin)
@@ -730,6 +891,9 @@ def read_order(conn: sqlite3.Connection, order_id: int, *, files: list | None = 
         known_facts(conn, data, settings, fresh=True)   # 管理员可能刚把表建好：手上那份是按「表不在」取的
     todo, report.skipped_old = pending_files(conn, data, settings, include_old=include_old)
     ver = int(settings.get("spec_version") or 1)
+    from bll.inbox import custom_items
+
+    items_tag = custom_items.signature(settings)
     limit = int(ai.get("max_files_per_pass") or 20)
     report.left = max(0, len(todo) - limit)
     for n_done, f in enumerate(todo[:limit]):
@@ -758,6 +922,9 @@ def read_order(conn: sqlite3.Connection, order_id: int, *, files: list | None = 
             # 记成「读失败」：不在每次刷新时自动重读（重读多半一样、每次都花钱），人点「让 AI 读一遍」再试。
             # 打上「定了的」：没有这一格的老记录会被自动再读一次（见 `FileFacts.final`）
             facts.final = True
+        # 照哪一版读法、哪一份清单读的（`stale` 按它认要不要再读，2026-10-14）
+        facts.rev = READER_REV
+        facts.items_tag = items_tag
         where = facts_store.put(conn, fact_key(f), facts.to_dict(),
                                 model=str(ai.get("model") or ""), spec_version=ver)
         if not where:
@@ -799,7 +966,10 @@ def aspect_of(key: str, value: str) -> str:
 
 def model_evidence(conn: sqlite3.Connection, data: evidence.OrderData, settings: dict) -> tuple[list, list]:
     """这一单读过的文件里模型读到的，变成证据。返回 (证据, 说在明处的话)。"""
+    from bll.inbox import custom_items
+
     owned = set(CONFIG_OWNED) if data.lines else set()
+    mine = custom_items.custom_keys(settings)
     out: list[Evidence] = []
     notes: list[str] = []
     known = known_facts(conn, data, settings)
@@ -814,9 +984,11 @@ def model_evidence(conn: sqlite3.Connection, data: evidence.OrderData, settings:
         if not facts.ok:
             notes.append(f"《{name}》AI 没读成：{facts.note}" if facts.note else f"《{name}》AI 没读成")
             continue
+        # 照旧清单读的那一份（这家厂自己加的项后来改过名字、选项、怎么认）：里面自己加的项不用，随程序发的那几项照用
+        old_items = stale(got, f, settings, parsed=_is_parsed(data, f)) == STALE_ITEMS
         for it in facts.items:
             key = str(it.get("key") or "")
-            if key in owned:
+            if key in owned or (old_items and key in mine):
                 continue
             value = str(it.get("value") or "")
             base = dict(quote=str(it.get("quote") or ""), file_id=f.get("id"), by_model=True,

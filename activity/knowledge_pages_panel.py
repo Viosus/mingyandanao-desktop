@@ -1289,8 +1289,21 @@ class PagesPanel(QWidget):
     def inbox_readout(self, page) -> str:
         """「程序读到的：项 封胶｜不算缺｜所有客户｜加工是中空」；读不出就「程序读不出：第 3 行…」；
         读得出但存不进去的另起一行「存不进去：…」（同 store 写入口那一道 `policy.check_page`，不管开关）。"""
-        from bll.inbox import policy
+        from bll.inbox import custom_items, policy
 
+        if custom_items.is_item_body(page.body):
+            # 收件检查项（2026-10-14）：「程序读到的：新加 付款方式｜单选｜…」/「程序读不出：…」
+            try:
+                own = custom_items.item_key(page.db_id) if getattr(page, "db_id", None) is not None else ""
+                obj, bad = custom_items.parse_body(page.body, custom_items.lexicon(), own_key=own)
+            except Exception:  # noqa: BLE001 - 解析出错只是这一行不摆
+                import logging
+
+                logging.getLogger(__name__).exception("收件检查项那一行没读成")
+                return ""
+            if obj is None:
+                return "程序读不出：" + "；".join(str(b).rstrip("。") for b in bad)
+            return "程序读到的：" + custom_items.readout(obj)
         try:
             lex = self._inbox_lexicon()
             rule, bad = policy.parse_body(page.body, lex=lex)
@@ -2065,8 +2078,19 @@ class PagesPanel(QWidget):
             if not title or not slug:
                 # 手写的收件规则：标题空着就照句式拼（「收件：封胶不算缺（加工是中空）」），新的一条 slug 用 inbox-<项键>
                 # （同收件箱小窗交上来的那种，`policy.make_page`）。正文读不出就照人写的存，store 那一道会点名
-                from bll.inbox import policy
+                from bll.inbox import custom_items, policy
 
+                if custom_items.is_item_body(page.body):
+                    # 手写的收件检查项（2026-10-14）：标题照句式拼（「检查项：付款方式」「停用检查项：封胶」）
+                    try:
+                        obj, _bad = custom_items.parse_body(page.body, custom_items.lexicon())
+                    except Exception:  # noqa: BLE001
+                        obj = None
+                    if obj is not None:
+                        page.title = title or custom_items.title_for(obj)
+                        page.slug = slug or ("inbox-item" if isinstance(obj, custom_items.CustomItem)
+                                             else f"inbox-stop-{obj.key}")
+                    return page
                 try:
                     lex = self._inbox_lexicon()
                     rule, _bad = policy.parse_body(page.body, lex=lex)

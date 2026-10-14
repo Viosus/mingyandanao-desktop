@@ -157,7 +157,12 @@ class InboxWorker(QThread):
         from bll.ai import availability
         from bll.inbox.config import ensure_plant, plant_settings
 
-        settings = inbox_settings()
+        # 收件规则与收件检查项（2026-10-04 / 2026-10-14）：一轮读一次，交给这一轮的每一次 evaluate（`policy.load` 永不抛；
+        # 规则开关关着时规则是空的，检查项照读）。清单 = 模板 + 数据盘 + 这家公司加的 / 停的那一层（`rules.settings`）——
+        # 指纹、判定、读文件都用这一份。读不到的那句话由 evaluate 放进每单的「说明」，这里不另说
+        current = inbox_settings()          # 盖过上一次那一层也不要紧：policy.load 取回它记着的底重拼
+        rules = policy.load(conn, settings=current)
+        settings = rules.settings or current
         self.scan_cfg = dict(settings.get("scan") or {})
         ensure_plant()                   # 工厂能力按公司下发，这台机器还没有就顺手取一次（走网络，所以放线程里）
         plant = plant_settings()
@@ -171,9 +176,6 @@ class InboxWorker(QThread):
             _log.exception("收件箱判断模型能不能用时出错")
             ai_ready = False
             ai_why = "判断不了模型这会儿能不能用"
-        # 收件规则（2026-10-04）：一轮读一次，交给这一轮的每一次 evaluate（`policy.load` 永不抛；开关关着是一份空的）。
-        # 读不到的那句话由 evaluate 放进每单的「说明」，这里不另说
-        rules = policy.load(conn, settings=settings)
         # 指纹带上全局那一截：配置改了、模型从用不上变成用得上（登录之后）、收件规则确认 / 改 / 关掉了，每一单都该重算、补读
         tag = service.global_tag(settings, plant, ai_ready, service.rules_tag(conn, rules))
         fps, files = service.fingerprints(conn, self._ids, extra=tag)

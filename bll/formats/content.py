@@ -1070,10 +1070,17 @@ def _read_image(p: Path, out: Content, cfg: dict) -> None:
 
         with Image.open(io.BytesIO(data)) as im:
             if im.format not in ("JPEG", "PNG"):
-                # 视觉接口只收 jpeg/png；多帧的取第一帧
+                # 视觉接口只收 jpeg/png；多帧的取第一帧（转之前先照 EXIF 摆正：转成 PNG 之后方向那一格就没了）
+                from PIL import ImageOps
+
                 buf = io.BytesIO()
-                im.convert("RGB").save(buf, format="PNG")
+                ImageOps.exif_transpose(im).convert("RGB").save(buf, format="PNG")
                 data = buf.getvalue()
+        # 照片带 EXIF 方向的照它摆正（2026-10-14）：交给视觉模型的那张原先是躺着的，而「图片转 CAD」那条路
+        # 走 cv2 会照 EXIF 摆正——同一张照片两条路方向不一致（CLAUDE.md 2026-09-18 记过的已知项）
+        from bll.formats.auto_orient import exif_upright
+
+        data = exif_upright(data)
     except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
         print(f"[content] 图片读不了 {p}: {exc!r}", file=sys.stderr, flush=True)
         out.note = "这张图片打不开（格式损坏，或者根本不是图片）。"

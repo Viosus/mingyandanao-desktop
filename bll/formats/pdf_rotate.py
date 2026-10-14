@@ -8,7 +8,8 @@
 为什么是「写一份转好的副本」而不是「往下游传一个角度」
 ------------------------------------------------------
 下游要看这份 PDF 的地方有四处，各自对旋转的态度还不一样：
-  · pdfium 抽文字 / 渲染 —— **不应用 `/Rotate`**（渲染时要显式传 rotation）
+  · pdfium 抽文字 / 渲染 —— 渲染**照 `/Rotate` 转**（2026-10-14 实测更正：原先这里写「不应用」，预览因此多转了一次）；
+    抽文字时倒着的页逐字倒读
   · pdfplumber 划表      —— **应用 `/Rotate`**
   · 整份直发给 qwen 让它自己 OCR —— 那是**平台在读这份文件**，我们传什么参数都没用
   · 判档 `classify_pdf`
@@ -115,9 +116,10 @@ def preview_png(path: str | Path, *, page_no: int = 1, turn: int = 0,
                     w, h = float(page.get_width()), float(page.get_height())
                     long_pt = max(w, h) or 1.0
                     scale = max(0.2, min(4.0, float(max_px) / long_pt))
-                    # **渲染要把本来的 /Rotate 一起传**：pdfium 渲染不会自己应用它
-                    img = pdfium_guard.render_pil(page, scale=scale,
-                                                  rotation=_norm(base + _norm(turn)))
+                    # **只传人额外转的那一下**：pdfium 渲染本来就照这一页的 /Rotate 转（2026-10-14 实测：A4 写着
+                    # /Rotate 90 的页渲出来是横的）。原先把本来的 /Rotate 再传一遍，写着 /Rotate 的页在预览里多转了一次
+                    # ——人照着预览「转正」，写进副本的角度就是错的（同 `pdf_excel_scan._render` 2026-10-13 那条实测）
+                    img = pdfium_guard.render_pil(page, scale=scale, rotation=_norm(turn))
                 finally:
                     page.close()
         if not total:
@@ -156,6 +158,51 @@ def _cache_name(p: Path, turn: int) -> str:
     except OSError:
         sig = f"{p}|{turn}"
     return hashlib.sha1(sig.encode("utf-8")).hexdigest()[:20] + ".pdf"
+
+
+def rotated_pages_copy(path: str | Path, turns: dict, *, out_dir: Path | None = None) -> tuple[Path, str]:
+    """逐页转：`turns` = {页序号（从 0 起）: 顺时针度数}，写进一份副本（AI 收件箱读之前自动摆正用，2026-10-14，
+    `bll/formats/auto_orient`）。一页都不用转时原样返回原文件；写不出副本退回原文件并说为什么（同 `rotated_copy`）。
+    副本名算进每一页转了多少——同一份文件换一种转法不会命中旧副本。"""
+    p = Path(str(path))
+    want = {int(i): _norm(t) for i, t in (turns or {}).items()}
+    want = {i: t for i, t in want.items() if t and i >= 0}
+    if not want:
+        return p, ""
+    try:
+        import pypdfium2 as pdfium
+    except ImportError:
+        return p, "这台机器缺少 pypdfium2，没能把这份 PDF 转正。"
+    folder = out_dir or _cache_dir()
+    sig = ",".join(f"{i}:{t}" for i, t in sorted(want.items()))
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        out = folder / _cache_name(p, sig)
+        if out.is_file() and out.stat().st_size > 0:
+            return out, ""
+        from bll import pdfium_guard
+
+        with pdfium_guard.held():
+            doc = pdfium.PdfDocument(str(p))
+            try:
+                for i in range(len(doc)):
+                    if i not in want:
+                        continue
+                    page = doc[i]
+                    try:
+                        page.set_rotation(_norm(int(page.get_rotation()) + want[i]))
+                    finally:
+                        page.close()
+                    pdfium_guard.breathe()
+                doc.save(str(out))
+            finally:
+                pdfium_guard.close_quietly(doc)
+        if not out.is_file() or not out.stat().st_size:
+            return p, "没能把这份 PDF 转正（写副本失败）。"
+        return out, ""
+    except Exception as exc:      # noqa: BLE001 - 细节进日志，界面给人话
+        print(f"[pdf_rotate] 转不动 {p}: {exc!r}", file=sys.stderr, flush=True)
+        return p, "没能把这份 PDF 转正（文件可能有写保护或已损坏）。"
 
 
 def rotated_copy(path: str | Path, turn: int, *, out_dir: Path | None = None) -> tuple[Path, str]:

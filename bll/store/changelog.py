@@ -48,6 +48,13 @@ ACTION_ZH = {
     "kb_inbox_rule_hide": "关掉收件规则",
     "kb_inbox_rule_pending": "收件规则退回待确认",
     "kb_inbox_rule_delete": "删除收件规则",
+    # 2026-10-14 收件检查项（`bll/rules/store.ITEM_ACTIONS`）：这家厂自己加的检查项、停用随程序发的检查项
+    "kb_inbox_item_add": "新增收件检查项",
+    "kb_inbox_item_edit": "改收件检查项",
+    "kb_inbox_item_confirm": "确认收件检查项",
+    "kb_inbox_item_hide": "关掉收件检查项",
+    "kb_inbox_item_pending": "收件检查项退回待确认",
+    "kb_inbox_item_delete": "删除收件检查项",
     # 收件箱这一单的两种人工判断（「这一单不算缺」「这一单还是要问」，2026-10-04）照旧记 inbox_answer、用备注分
     # （`bll/inbox/answers._LOGGED`）：另起动作码的话，0.10～0.12 的「更改记录」翻不出、把原码摆给人看
 }

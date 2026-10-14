@@ -698,6 +698,20 @@ def main() -> int:
 
         InboxExcuseDialog(None, **demo_kwargs()).exec()
     cases.append(("资源页 AI收件箱 不算缺小窗", _inbox_excuse))
+
+    def _inbox_items() -> None:
+        # 资源页「AI收件箱」页签的「检查项」窗（2026-10-14 收件检查项，QDialog，这一关真 exec 得到）：示例数据，关掉 = 什么都不存
+        from ui.widgets.inbox_items_dialog import InboxItemsDialog, demo_kwargs
+
+        InboxItemsDialog(None, **demo_kwargs()).exec()
+    cases.append(("资源页 AI收件箱 检查项窗", _inbox_items))
+
+    def _inbox_item_edit() -> None:
+        # 检查项窗里新加一项的那一扇（QDialog）：关掉 = 不存
+        from ui.widgets.inbox_items_dialog import InboxItemEditDialog
+
+        InboxItemEditDialog(None, controls=[("transport", "运输方式", ("客户自提", "我司送货（附位置）"))]).exec()
+    cases.append(("资源页 AI收件箱 新加检查项", _inbox_item_edit))
     # 「知识库 导入旧转换规则（预检窗）」那一扇 2026-10-05 随旧规则迁移整条链删了（D14）
 
     def _order_picker():

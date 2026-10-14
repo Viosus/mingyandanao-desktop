@@ -30,7 +30,10 @@ INBOX_DEFAULTS: dict = {
            "auto_read_days": 14, "max_chars_per_file": 12000, "max_chunks_per_file": 4,
            "max_files_per_pass": 20,
            # 图纸也交给 AI 读（2026-10-11，`ai_read.READ_DRAWINGS` 同值）：DWG / DXF 转成文字清单、矢量图纸 PDF 读文字层
-           "read_drawings": True},
+           "read_drawings": True,
+           # 读之前自动摆正（2026-10-14，`ai_read.AUTO_ORIENT` / `ORIENT_SCAN_PAGES` 同值，`bll/formats/auto_orient`）：
+           # 有文字层的页按字的方向判（不花钱），扫描页与图片问视觉模型（一份 PDF 最多问这么多页）
+           "auto_orient": True, "orient_scan_pages": 5},
     # continue_after_s / retry_after_min：2026-10-05「全查并补漏」（`activity/inbox_board`）；改了不让列着的单整批重算
     # （只管调度：`service.global_tag` 一律把这两格剔出指纹，填什么值都一样）
     "scan": {"max_orders": 30, "continue_after_s": 5, "retry_after_min": 10},
@@ -72,9 +75,20 @@ def _layered(stem: str, defaults: dict, cfg: dict | None) -> dict:
     return _merge(merged, cfg if isinstance(cfg, dict) else {})
 
 
-def inbox_settings(cfg: dict | None = None) -> dict:
-    """现在生效的 inbox 配置。`cfg` 给了就用它盖在模板上（测试用），不给就现读（铁律 4）。"""
-    return _layered("inbox", INBOX_DEFAULTS, cfg)
+def inbox_settings(cfg: dict | None = None, *, company: bool = True) -> dict:
+    """现在生效的 inbox 配置。`cfg` 给了就用它盖在模板上（测试用），不给就现读（铁律 4）。
+
+    `company`（2026-10-14 收件检查项）：不给 `cfg` 时，再把这家公司在清单上改的那一层（新加的项、停用的项，
+    `bll/inbox/custom_items`，`policy.load` 读库时记下的那一份）盖上去——收件箱、补答窗、不算缺小窗、「AI 规矩」页签
+    看到的是同一份清单。`company=False` = 只要模板 + 数据盘那份（`policy.load` 拿它当底重建那一层）。
+    给了 `cfg` 时不盖（测试按自己给的那份清单判，不沾别的用例读库时记下的那一层）。"""
+    base = _layered("inbox", INBOX_DEFAULTS, cfg)
+    if cfg is not None or not company:
+        return base
+    from bll.inbox import custom_items
+
+    layer = custom_items.current()
+    return custom_items.apply(base, layer) if layer is not None else base
 
 
 def plant_settings(cfg: dict | None = None) -> dict:

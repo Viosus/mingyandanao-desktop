@@ -156,6 +156,35 @@ def test_preview_comes_out_for_every_turn(tmp_path) -> None:
         assert "第 1 页 / 共 1 页" in said
 
 
+def test_preview_shows_a_rotated_page_the_way_viewers_do(tmp_path) -> None:
+    """写着 /Rotate 90 的竖版 A4 在看图软件里是横的；预览也要是横的（2026-10-14 查实：原先把 /Rotate 再传一遍、多转一次，
+    人照着预览「转正」，写进副本的角度就错了）。"""
+    import io
+
+    import pypdfium2 as pdfium
+    from PIL import Image
+
+    from bll.formats import pdf_rotate
+
+    src = _upright_pdf(tmp_path / "竖版.pdf")
+    doc = pdfium.PdfDocument(str(src))
+    doc[0].set_rotation(90)
+    turned = tmp_path / "写着转90.pdf"
+    doc.save(str(turned))
+    doc.close()
+
+    def size(path, turn):
+        png, _said = pdf_rotate.preview_png(path, turn=turn, max_px=400)
+        return Image.open(io.BytesIO(png)).size
+
+    w0, h0 = size(src, 0)
+    assert h0 > w0                                         # 竖版本来就是竖的
+    w, h = size(turned, 0)
+    assert w > h, "写着 /Rotate 90 的页预览要是横的（同看图软件）"
+    w, h = size(turned, 90)
+    assert h > w
+
+
 def test_a_broken_pdf_says_so_in_chinese(tmp_path) -> None:
     """读不出要说人话、不抛——这条线上抛异常的表现正好是「点了没反应」（铁律 6）。"""
     from bll.formats import pdf_rotate

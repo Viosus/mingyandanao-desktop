@@ -116,7 +116,9 @@ def test_one_evaluate_reads_the_facts_table_once(tmp_path):
     res = service.evaluate(conn, oid)
     assert count.n("inbox_facts") == 1                       # 原先每份文件两趟（model_evidence + pending_files）
     assert "还有 3 份文件没交给 AI 读" in res.notes
-    assert count.n() <= 14, count.sql                         # 一单七份文件：原先 28 条
+    # 一单七份文件：原先 28 条。2026-10-14 起收件规则开关关着也读一次规则表（收件检查项不受开关管）：+2 条
+    # （PRAGMA database_list 认库 + SELECT rules）
+    assert count.n() <= 16, count.sql
 
 
 def test_drawing_rows_are_not_looked_up_for_model_evidence(tmp_path):

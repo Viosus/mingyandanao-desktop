@@ -221,6 +221,7 @@ class InboxPanel(QWidget):
     ask_requested = Signal(str)              # 这一单还是要问（推翻收件规则的放宽，只管这一单）
     unask_requested = Signal(str)            # 撤回「这一单还是要问」
     rules_requested = Signal(str)            # 看规则：规则编号；空串 = 只筛「收件核对」
+    items_requested = Signal()               # 2026-10-14 收件检查项：开「检查项」窗（新加 / 停用清单上的项）
 
     #: 测试缝：False = 补答小窗不 exec，改由 `answer_hook(dialog)` 决定（离屏用例用）
     exec_dialogs = True
@@ -267,6 +268,10 @@ class InboxPanel(QWidget):
         self._rules_btn.clicked.connect(lambda: self.rules_requested.emit(""))
         self._rules_btn.hide()
         top.addWidget(self._rules_btn)
+        # 收件检查项（2026-10-14）：清单上加项、停项。不受收件规则开关管，一直摆着
+        self._items_btn = IconButton("list", label="检查项")
+        self._items_btn.clicked.connect(self.items_requested)
+        top.addWidget(self._items_btn)
         col.addLayout(top)
 
         self._tree = QTreeWidget()

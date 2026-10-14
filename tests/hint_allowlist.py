@@ -211,6 +211,10 @@ DATA_LABELS.update(_names(
     "inboxExcuseUnread inboxExcuseTrial inboxExcuseScopeMine inboxExcuseCond",
     "AI收件箱「不算缺」小窗（2026-10-04）：这一单还有几份文件 AI 没读到内容、拿草拟的规则当场试跑的结果与存不进去的原因"
     "（数据与结果）；「只这家：」后面是这一单的客户、条件那几个勾是这一单着落的值（名字 + 数据）"))
+DATA_LABELS.update(_names(
+    "inboxItemsSaid inboxItemEditProblems inboxItemEditMore",
+    "AI收件箱「检查项」窗（2026-10-14 收件检查项）：做完一下的结果（交成了 / 存不进去的原话，规则中心那一道说的）、"
+    "编辑窗里存不进去的原因（同 store 写入口那一道）、手写进去的另几条条件（数据）"))
 DATA_LABELS["dictRuleReadout"] = (
     "知识库「AI 规矩」编辑区正文下面那一行（2026-10-04）：程序读到的收件规则「项｜处理｜客户｜条件」、"
     "读不出的第几行、存不进去的原因（数据与结果）")

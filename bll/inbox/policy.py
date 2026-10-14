@@ -219,6 +219,10 @@ class Policy:
     version: str = ""                               # 已确认的收件规则的指纹；没有 = 空串
     enabled: bool = False                           # 这家公司开没开收件规则（`switch_on`）
     read_at: str = ""                               # 这一份是几点读成的（兜底时说）
+    #: 2026-10-14 收件检查项（`bll/inbox/custom_items`）：这家公司在清单上改的那一层（新加的项、停用的项），
+    #: 与盖上它之后的那一份 settings（`load` 拼好的；收件箱这一轮判定、读文件都用它）。**不受收件规则开关管**
+    layer: object = None
+    settings: dict | None = None
 
     @property
     def by_customer(self) -> bool:
@@ -227,7 +231,9 @@ class Policy:
 
     def copy(self) -> "Policy":
         return Policy(rules=list(self.rules), pending=list(self.pending), notes=list(self.notes),
-                      version=self.version, enabled=self.enabled, read_at=self.read_at)
+                      version=self.version, enabled=self.enabled, read_at=self.read_at,
+                      layer=self.layer.copy() if self.layer is not None else None,
+                      settings=self.settings)
 
 
 # ---------------------------------------------------------------- 开关
@@ -286,6 +292,10 @@ def _lexicon(specs=None, settings: dict | None = None) -> _Lexicon:
     else:
         tmpl = {s.key: s for s in mine}
         synonyms = settings.get("synonyms") or {}
+    # 这家厂自己加的项（2026-10-14 收件检查项）存在公司库里、每台机器都一样：名字与选项照它认，同随包模板里的项
+    for s in mine:
+        if s.custom:
+            tmpl.setdefault(s.key, s)
     return _Lexicon(specs={s.key: s for s in mine}, tmpl=tmpl,
                     synonyms=synonyms if isinstance(synonyms, dict) else {}, settings=settings)
 
@@ -765,6 +775,11 @@ def check_page(page, specs=None, settings: dict | None = None, *, lex: _Lexicon 
             or str(getattr(page, "stage", "") or "global") not in ("", "global")
             or str(getattr(page, "doc_kind", "") or "")):
         problems.append("收件规则的「版式」「阶段」「单据」只能是缺省的")
+    from bll.inbox import custom_items
+
+    if custom_items.is_item_body(getattr(page, "body", "")):
+        # 收件检查项（2026-10-14）：列值同收件规则（上面那几道），正文是另一种句式
+        return problems + custom_items.check_page(page, custom_items.lexicon(settings))
     lex = lex if lex is not None else _lexicon(specs, settings)
     rule, bad = _parse(getattr(page, "body", ""), lex)
     problems.extend(bad)
@@ -778,9 +793,11 @@ def write_problems(page, specs=None, settings: dict | None = None, *, switch: bo
     （拍板第 4 条：关着时存不进收件规则，只说事实）；开着回 `check_page` 的问题。判据只此一处。"""
     if not looks_inbox(page):
         return []
+    from bll.inbox import custom_items
+
     on = switch_on() if switch is None else bool(switch)
-    if not on:
-        return [SWITCH_OFF_SAID]
+    if not on and not custom_items.is_item_body(getattr(page, "body", "")):
+        return [SWITCH_OFF_SAID]          # 收件检查项不受这个开关管（2026-10-14，`custom_items` 文件头）
     return check_page(page, specs, settings)
 
 
@@ -861,11 +878,23 @@ def _rule_of(page: Page, lex: _Lexicon) -> tuple:
 
 def build(pages: list, specs=None, settings: dict | None = None) -> Policy:
     """几行收件规则 → 一份 Policy（`load` 读完库调它；测试也直接喂页）。"""
+    from bll.inbox import custom_items
+
     lex = _lexicon(specs, settings)
     pol = Policy(enabled=True, version=_version(pages))
+    # 这家公司停掉的项（连带停掉的也算，2026-10-14 收件检查项）：管它们的收件规则不用、也不说——项都不在清单上了
+    part = custom_items.company_part(settings)
+    gone = set(part.get("stopped") or []) | set((part.get("followed") or {}).keys())
+    base_lex = _lexicon(None, custom_items.base_settings(settings)) if gone else None
     for page in sorted(pages, key=lambda p: int(p.db_id or 0)):
         if not is_inbox_rule(page) or str(page.owner or "") or page.status not in ("pending", "confirmed"):
             continue
+        if custom_items.is_item_body(page.body):
+            continue                        # 收件检查项另拼（`load` → `custom_items.build_layer`），不是「不算缺」那一类
+        if gone:
+            raw, _bad = _parse(page.body, base_lex)
+            if raw is not None and (raw.item in gone or any(c in gone for c, _o in raw.conds)):
+                continue
         rule, problems = _rule_of(page, lex)
         if rule is None:
             if page.status == "confirmed":
@@ -890,13 +919,21 @@ def _when(read_at: str) -> str:
     return text
 
 
-def _fallback(key: str, exc: Exception) -> Policy:
-    """读库出错：表不存在不说话；别的错先用这个进程里上一次读成的那一份，说原因与几点读的。"""
+def _fallback(key: str, exc: Exception, on: bool = True, base: dict | None = None) -> Policy:
+    """读库出错：表不存在不说话；别的错先用这个进程里上一次读成的那一份，说原因与几点读的。
+    开关关着时（2026-10-14 起关着也读：收件检查项不受开关管）只留上一次那一份里的检查项，不带规则。"""
     from bll.rules import store
     from bll.store import dbapi
 
     if store.is_missing_table(exc):
-        return Policy(enabled=True)
+        return Policy(enabled=on, settings=base)
+    if not on:
+        with _LAST_LOCK:
+            last = _LAST.get(key)
+            last = last.copy() if last is not None else None
+        if last is not None:
+            return Policy(enabled=False, layer=last.layer, settings=last.settings)
+        return Policy(enabled=False, settings=base)
     if store.is_denied(exc):
         why = store.DENIED_SAID
     elif isinstance(exc, dbapi.DbUnavailable) and str(exc).strip():
@@ -911,26 +948,45 @@ def _fallback(key: str, exc: Exception) -> Policy:
     if last is not None:
         last.notes = [f"{head}，按 {_when(last.read_at)} 读到的那一份判。"] + last.notes
         return last
-    return Policy(enabled=True, notes=[f"{head}，按清单原样判。"])
+    return Policy(enabled=True, notes=[f"{head}，按清单原样判。"], settings=base)
 
 
 def load(conn, specs=None, settings: dict | None = None, *, switch: bool | None = None) -> Policy:
-    """这一次判缺用的收件规则。开关关着（`switch_on`）回一份空的、一句话都不说。永不抛。
+    """这一次判缺用的收件规则与收件检查项。永不抛。
 
-    `specs` / `settings`：这台电脑的清单（不给就现读）；`switch`：给了就不读本厂资料（测试、后台一轮只读一次）。"""
+    - 收件规则：开关关着（`switch_on`）一条都不用、一句话都不说；
+    - 收件检查项（2026-10-14，`custom_items`）：**开关关着也读**——新加的项、停用的项拼成一层（`Policy.layer`），
+      盖在清单上的那一份是 `Policy.settings`，并记进这个进程（`custom_items.remember`），之后 `inbox_settings()` 都带着它。
+
+    `settings`：清单的**底**（模板 + 数据盘那份；给了盖过的那一份也行，取回它记着的底）；不给就现读。
+    `specs`：判收件规则用的清单（不给就照盖好的那一份）；`switch`：给了就不读本厂资料（测试、后台一轮只读一次）。"""
+    from bll.inbox import custom_items
+
     on = switch_on() if switch is None else bool(switch)
-    if not on:
-        return Policy(enabled=False)
+    base = custom_items.base_settings(settings)
     key = _db_key(conn)
     try:
         pages = _read_pages(conn)
     except Exception as exc:  # noqa: BLE001 - 读不到也不许拖垮收件箱
-        return _fallback(key, exc)
+        return _fallback(key, exc, on, base)
     try:
-        pol = build(pages, specs, settings)
-    except Exception:  # noqa: BLE001 - 解析出错就当没有规则，并说一句
-        _LOG.exception("收件规则解析出错")
-        return Policy(enabled=True, notes=["收件规则这一次没解析成，按清单原样判。"])
+        layer = custom_items.build_layer(pages, base)
+    except Exception:  # noqa: BLE001 - 检查项拼不出来就照清单原样，并说一句
+        _LOG.exception("收件检查项解析出错")
+        layer = custom_items.Layer(notes=["收件检查项这一次没解析成，按清单原样判。"])
+    eff = custom_items.apply(base, layer)
+    custom_items.remember(layer)
+    if on:
+        try:
+            pol = build(pages, specs, eff)
+        except Exception:  # noqa: BLE001 - 解析出错就当没有规则，并说一句
+            _LOG.exception("收件规则解析出错")
+            pol = Policy(enabled=True, notes=["收件规则这一次没解析成，按清单原样判。"])
+    else:
+        pol = Policy(enabled=False)
+    pol.layer = layer
+    pol.settings = eff
+    pol.notes = list(layer.notes) + list(pol.notes)
     try:
         from bll import clock
 

@@ -1051,6 +1051,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         panel.ask_requested.connect(self._inbox_ask)
         panel.unask_requested.connect(self._inbox_unask)
         panel.rules_requested.connect(self._inbox_open_rules)
+        panel.items_requested.connect(self._inbox_open_items)
         self._inbox_panel = panel
         self._inbox.changed.connect(self._on_inbox_changed)
         self._inbox.all_changed.connect(self._on_inbox_all_changed)
@@ -3731,6 +3732,20 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if text.isdigit():
             params["select"] = int(text)
         self.go("dict", params)
+
+    def _inbox_open_items(self) -> None:
+        """「检查项」那颗键（2026-10-14 收件检查项）：开窗（`activity/inbox_items_flow`）；存成过东西就让收件箱重算
+        ——清单变了，列着的单下一轮按新清单判（指纹里带着清单），眼前这一单当场算一遍摆上。"""
+        from activity import inbox_items_flow
+
+        if not inbox_items_flow.open_window(self):
+            return
+        self._inbox_scan(self._order_rows)
+        oid = self._current_inbox_oid()
+        if oid is not None:
+            self._inbox_evaluate_now(oid)
+            self._show_inbox()
+            self._inbox.recheck(oid)
 
     def _inbox_open_file(self, file_id: int) -> None:
         row = next((f for f in self._files if _as_id(f.get("id")) == int(file_id)), None)
