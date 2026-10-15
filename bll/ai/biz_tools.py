@@ -401,6 +401,10 @@ def _cap_said(cap) -> dict | None:
     return out
 
 
+#: 收件箱工具回给模型的尺寸最多几行（一单几百行全给，模型的上下文就被尺寸占满了）
+_INBOX_SIZE_ROWS = 60
+
+
 def inbox_status(conn, args: dict) -> str:
     """一单的收件核对结论（只读、零模型）。args：order_no（合同号或单据号）。"""
     from bll.inbox import policy, service
@@ -421,7 +425,7 @@ def inbox_status(conn, args: dict) -> str:
     for name, items in res.groups():
         rows = []
         for r in items:
-            label = r.spec.label
+            label = r.spec.label + ("（重要）" if getattr(r.spec, "important", False) else "")
             if name == "没收到":
                 rows.append({"项": label, "说明": r.note or "没收到"})
             elif name == "有冲突":
@@ -439,6 +443,17 @@ def inbox_status(conn, args: dict) -> str:
             else:
                 rows.append({"项": label, "状态": STATUS_ZH.get(r.status, "未提供"), "说明": r.note or "未提供"})
         out[name] = rows
+    # 产品明细与尺寸逐行（2026-10-14，同页签那两行展开的；只给产品、尺寸、数量，不给价）
+    from bll.inbox import products as pm
+
+    if res.products:
+        out["产品"] = [{"产品": c[0], "行数与片数": c[1] or "未提供", "出处": c[2]}
+                      for c in (pm.product_cells(p) for p in pm.products(res.products))]
+        sized = pm.sized(res.products)
+        out["尺寸"] = [{"编号": c[0], "尺寸": c[1], "出处": c[2]}
+                      for c in (pm.size_cells(i, p) for i, p in enumerate(sized[:_INBOX_SIZE_ROWS], 1))]
+        if len(sized) > _INBOX_SIZE_ROWS:
+            out["尺寸还有"] = f"{len(sized) - _INBOX_SIZE_ROWS} 行没列出"
     cap = _cap_said(res.capability)
     if cap is not None:
         out["工厂能不能做"] = cap

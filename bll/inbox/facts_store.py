@@ -2,6 +2,8 @@
 
 - **按文件内容指纹（sha256）存**：同一份文件只读一次；两台机器看同一单时拿同一份，结论一样、不重复花 token。
   清单改了（`spec_version` 变）才重读——老的那份缺新加的项。
+- 同一张表另存**每一单的工厂能力判断**（2026-10-15，键 `cap-order-<库>-<订单>`，`bll/inbox/capability_ai.order_key`）：
+  sha256 那一格放的是这个键，不是文件指纹。
 - **`inbox_facts` 是可选表**（`db._OPTIONAL_TABLES`）：共库上 `erpf_app` 没有建表权，管理员执行
   `--print-ddl` / `--print-grants` 里那两条之前它不在。**没有这张表只是少一个功能**：退回本机
   `<data_root>/cache/inbox/facts/<sha256>.json`，并如实说「只存在这台机器上」（`where()`）。
@@ -94,24 +96,37 @@ def get(conn: sqlite3.Connection, sha: str, spec_version: int) -> dict | None:
 _MANY_CHUNK = 200
 
 
-def get_many(conn: sqlite3.Connection, shas, spec_version: int) -> dict:
+def get_many(conn: sqlite3.Connection, shas, spec_version: int, *, extra: dict | None = None) -> dict:
     """几份文件的读后记录一次取齐：{指纹: 记录}，没有的不在里面。先库（一条 `IN` 查询，按块）、后本机。
 
     2026-10-04 复核：收件箱「不算缺」小窗打开之前在界面线程上数这一单还有几份文件没读到（`ai_read.unread`），
     原先逐份 `get`、每份一趟库——共库上一份四十毫秒，四十多份文件的单要等将近两秒窗才出来。口径同 `get`
-    （同一份取最新的那一行、本机那份要对得上 spec_version、表不在 / 没权限就只看本机）。"""
-    want = sorted({str(s or "").strip() for s in (shas or [])} - {""})
+    （同一份取最新的那一行、本机那份要对得上 spec_version、表不在 / 没权限就只看本机）。
+
+    `extra`：{键: 它的 spec_version}，同一趟顺手取的别的记录（2026-10-15：这一单存着的工厂能力判断，
+    `capability_ai.order_key`——界面线程那条 evaluate 不为它多跑一趟库）。"""
+    versions: dict = {k: int(spec_version) for k in {str(s or "").strip() for s in (shas or [])} - {""}}
+    for key, ver in (extra or {}).items():
+        key = str(key or "").strip()
+        if key:
+            versions[key] = int(ver)
+    want = sorted(versions)
     out: dict = {}
     if not want:
         return out
+    vers = sorted(set(versions.values()))
     if not _TABLE_MISSING["hit"]:
         try:
             for i in range(0, len(want), _MANY_CHUNK):
                 part = want[i:i + _MANY_CHUNK]
                 marks = ",".join("?" * len(part))
-                rows = conn.execute(f"SELECT sha256, facts_json FROM {TABLE} WHERE spec_version = ?"
-                                    f" AND sha256 IN ({marks}) ORDER BY id", [int(spec_version), *part]).fetchall()
+                vmarks = ",".join("?" * len(vers))
+                rows = conn.execute(f"SELECT sha256, spec_version, facts_json FROM {TABLE}"
+                                    f" WHERE spec_version IN ({vmarks}) AND sha256 IN ({marks}) ORDER BY id",
+                                    [*vers, *part]).fetchall()
                 for row in rows:                       # 按编号排：同一份文件留最新的那一行（同 `_db_get`）
+                    if int(row["spec_version"] or 0) != versions.get(str(row["sha256"])):
+                        continue
                     try:
                         got = json.loads(row["facts_json"] or "{}")
                     except ValueError:
@@ -130,7 +145,7 @@ def get_many(conn: sqlite3.Connection, shas, spec_version: int) -> dict:
         try:
             if path.is_file():
                 got = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(got, dict) and int(got.get("spec_version") or 0) == int(spec_version):
+                if isinstance(got, dict) and int(got.get("spec_version") or 0) == versions[sha]:
                     out[sha] = got
         except (OSError, ValueError):
             continue

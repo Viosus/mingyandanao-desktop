@@ -7,8 +7,9 @@
 
 给界面的三样也在这里算，界面只摆：
 - `chip()`：卡片页脚那枚状态片，只写一样最要紧的。优先级：正在读 > 缺 N 项（文件夹里一份文件都没有时写
-  「未上传文件」，2026-10-05 用户拍板：没放东西进来，数缺几项没有意义）> 有冲突 > 需外协 / 部分外协
-  > 待确认 N 项 > 异形 / 钻铣没问到 > 齐了（N 项不算缺）> 齐了。**「判断不了」不上卡片**——设备参数还没填时
+  「未上传文件」，2026-10-05 用户拍板：没放东西进来，数缺几项没有意义；**缺的里面有「重要」的项时标红**，
+  `LEVEL_IMPORTANT`，2026-10-14）> 有冲突 > 需外协 / 部分外协 > 待确认 N 项（只数必答的，可不填的读到了不催）
+  > 异形 / 钻铣没问到 > 齐了（N 项不算缺）> 齐了。**「判断不了」不上卡片**——设备参数还没填时
   几乎每一单都判断不了，摆上去等于每张卡片都挂同一句话，把真要看的「缺几项」挤掉；它只在页签里说。
 - `summary()`：页签顶上那一句结论。
 - `followup_text()`：「复制追问清单」——没收到 + 有冲突整理成一段能直接发给业务员的话。
@@ -62,6 +63,9 @@ LEVEL_CONFLICT = "error"
 LEVEL_OUTSOURCE = "out"
 LEVEL_CONFIRM = "wait"
 LEVEL_OK = "ok"
+#: 缺的里面有「重要」的项（2026-10-14 用户：「用户可以选择哪些需要查的项比较重要，于是缺少的时候需要在资源界面的标签上
+#: 就标红」）：字照旧是「缺 N 项」，颜色换成红（`ui/widgets/card_grid._STATUS_COLORS`）
+LEVEL_IMPORTANT = "alarm"
 
 #: 「不算缺」与「不用问 / 待定 / 可不填」两组缺省收起（页签按 `InboxResult.folded` 摆；人展开过的照人的来）
 EXCUSED_GROUP = "不算缺"
@@ -79,12 +83,28 @@ def _unasked(items) -> list:
     return [(word, assumed) for key, word, assumed in _ASSUMED if key in excused]
 
 
+def _unmentioned(items) -> list:
+    """可不填（2026-10-14 起「是否异形」「钻铣」缺省可不填）、文件里又一个字没提的这两项：[(叫什么, 按什么判的), …]。
+    它们不催、不上卡片，但工厂能不能做是按「没有」判的，那一行要说在明处。"""
+    from bll.inbox.checklist import MISSING
+
+    by_key = {r.spec.key: r for r in items or []}
+    out = []
+    for key, word, assumed in _ASSUMED:
+        r = by_key.get(key)
+        if r is not None and r.status == MISSING and not r.effective_required and not r.excused_kind:
+            out.append((word, assumed))
+    return out
+
+
 def unasked_said(items) -> str:
-    """「异形 / 钻铣没问到，按不异形、不钻铣判的」；没有被放过的这两项回空串。"""
-    got = _unasked(items)
-    if not got:
-        return ""
-    return f"{' / '.join(w for w, _a in got)}没问到，按{'、'.join(a for _w, a in got)}判的"
+    """「异形 / 钻铣没问到，按不异形、不钻铣判的」（被放过的）、「异形 / 钻铣没提到，按……判的」（可不填、没提的）；
+    都没有回空串。"""
+    bits = []
+    for got, how in ((_unasked(items), "没问到"), (_unmentioned(items), "没提到")):
+        if got:
+            bits.append(f"{' / '.join(w for w, _a in got)}{how}，按{'、'.join(a for _w, a in got)}判的")
+    return "；".join(bits)
 
 
 @dataclass
@@ -104,6 +124,15 @@ class InboxResult:
     #: 订单客户名的几种写法 → 标准名（`evidence.load` 已经查好的那一份，原样留着）。小窗拿草拟的规则对列着的几单
     #: 当场试跑时，`policy.customer_names(结论, 结论.items)` 拿它认客户（结论本身就有 `order` 与这一格）——试跑不再逐单查库
     canonical_customer: dict = field(default_factory=dict)
+    #: 这一单的每一种产品、每一行尺寸（`bll/inbox/products.Piece`，2026-10-14）：页签上「产品明细」「尺寸」那两行展开的东西
+    products: list = field(default_factory=list)
+    #: AI 读文件时抄下来的加工要求原句（`ai_read.requirement_lines`，2026-10-15）：交给 `capability_ai` 判工厂能不能做
+    requirements: list = field(default_factory=list)
+    #: 工厂能不能做由 AI 照知识库判（2026-10-15，`bll/inbox/capability_ai`）：这一单存着的那一份判断（一单一份，没有是 None）、
+    #: 该不该交给后台判（没判过 / 文件夹里有它没见过的文件，`capability_ai.needs_judging`）、存着的是不是判成了
+    capability_record: dict | None = None
+    capability_pending: bool = False
+    capability_ok: bool = False
 
     # ---- 给界面的字
     def excused(self) -> int:
@@ -121,14 +150,17 @@ class InboxResult:
             # 「缺 20 项」只是订单本身那几格之外全空，给不了任何线索。只换这一句，有冲突 / 外协 / 齐了照旧。
             if not self.files:
                 return "未上传文件", LEVEL_MISSING
-            return f"缺 {t.missing} 项", LEVEL_MISSING
+            # 缺的里面有重要的项：标红（2026-10-14）。文件夹一份文件都没有时照旧写「未上传文件」、不标红——
+            # 那时重要的项必然都缺，新建的文件夹会一片红，而它缺的是「文件」不是哪一项
+            return f"缺 {t.missing} 项", (LEVEL_IMPORTANT if t.important_missing else LEVEL_MISSING)
         if t.conflict:
             return f"有冲突 {t.conflict} 项", LEVEL_CONFLICT
         cap = self.capability
         if cap is not None and getattr(cap, "chip", ""):
             return cap.chip, LEVEL_OUTSOURCE
-        if t.inferred:
-            return f"待确认 {t.inferred} 项", LEVEL_CONFIRM
+        if t.to_confirm:
+            # 只数必答的：可不填的项（加工选项缺省就是）读到了照摆在「可推断」里，不催（2026-10-14）
+            return f"待确认 {t.to_confirm} 项", LEVEL_CONFIRM
         # 被放过的项绝不许只写「齐了」（2026-10-04 评审）：异形 / 钻铣被放过时工厂判断是按「没有」算的，不落到「齐了」
         unasked = _unasked(self.items)
         if unasked:
@@ -146,7 +178,7 @@ class InboxResult:
         if t.inferred:
             bits.append(f"可推断 {t.inferred}")
         if t.missing:
-            bits.append(f"没收到 {t.missing}")
+            bits.append(f"没收到 {t.missing}" + (f"（重要 {t.important_missing}）" if t.important_missing else ""))
         if self.excused():
             how = "、".join(x for x in (f"按规则 {t.excused_rule}" if t.excused_rule else "",
                                         f"人工 {t.excused_manual}" if t.excused_manual else "") if x)
@@ -172,6 +204,8 @@ class InboxResult:
         o = self.order
         head = " · ".join(x for x in (str(o.get("contract_no") or ""), str(o.get("project_name") or "")) if x)
         missing = [r for r in self.items if r.counts_as_missing]
+        # 重要的排前面、标出来（2026-10-14）：发给业务员的这一段，最要紧的那几项先补
+        missing = [r for r in missing if r.spec.important] + [r for r in missing if not r.spec.important]
         conflicts = [r for r in self.items if r.status == CONFLICT]
         if not missing and not conflicts:
             return ""
@@ -180,7 +214,7 @@ class InboxResult:
             extra = ""
             if r.status == PARTIAL and r.note:
                 extra = f"（{r.note}）"
-            lines.append(f"{i}. {r.spec.label}{extra}")
+            lines.append(f"{i}. {r.spec.label}{extra}" + ("（重要）" if r.spec.important else ""))
         if conflicts:
             lines.append("下面几项几份资料写的不一样，请确认以哪个为准：")
             for r in conflicts:
@@ -254,12 +288,24 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
     if not specs:
         result.notes.append("收件清单没读到（config/inbox.yaml 与随程序发的模板都没有 items），没法核对")
         return result
+    fact_rows: list = []
+    # 这一单存着的工厂能力判断跟读后记录同一趟取（`capability_ai.order_key`），不多跑一趟库；没跟着取到的（调用方自己给了
+    # model_evidence）由 `_judge_by_knowledge` 自己取。`cap_looked` 是一格元组 = 取过了（里面的 None = 没有）
+    from bll.inbox import capability_ai
+
+    cap_key = capability_ai.order_key(order_id) if (capability_ai.enabled(settings)
+                                                    and judges_capability(specs)) else ""
+    cap_looked: tuple | None = None
     if model_evidence is None:
         from bll.inbox import ai_read, facts_store
 
         try:
-            ai_read.known_facts(conn, data, settings, fresh=True)     # 一次 evaluate 取一次，下面两处共用
+            known = ai_read.known_facts(conn, data, settings, fresh=True,     # 一次 evaluate 取一次，下面三处共用
+                                        extra={cap_key: capability_ai.SPEC_VERSION} if cap_key else None)
+            if cap_key:
+                cap_looked = (known.get(cap_key),)
             model_evidence, said = ai_read.model_evidence(conn, data, settings)
+            fact_rows = ai_read.fact_rows(conn, data, settings)       # 不再查库：读后记录在 data.facts 里
         except Exception:  # noqa: BLE001 - 读过的取不出来，就当这一单还没被 AI 读过
             import logging
 
@@ -269,8 +315,24 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
         where = facts_store.where()
         if where and model_evidence:
             result.notes.append(where)
+    result.products = _products(data, fact_rows)
+    if fact_rows:
+        from bll.inbox import ai_read
+
+        result.requirements = ai_read.requirement_lines(fact_rows)
     found = evidence.collect(data, settings) + list(model_evidence or [])
-    found += infer.infer(data, found, settings, plant)
+    # 没有料单时，AI 读到的产品配置也照料单那样推（不带 R 不充气、没镀膜……，2026-10-15）；有料单时 infer 自己不用它
+    configs: list = []
+    if fact_rows and not data.lines:
+        from bll.inbox import ai_read
+
+        try:
+            configs = ai_read.product_configs(fact_rows)
+        except Exception:  # noqa: BLE001 - 只是少几条推断
+            import logging
+
+            logging.getLogger(__name__).exception("收件箱取 AI 读到的产品配置出错")
+    found += infer.infer(data, found, settings, plant, configs=configs)
     # 人工答案随 `evidence.load` 的那一条草稿查询一起读过了；调用方自己造的 OrderData 没带就照旧另读
     ans = data.answers if data.answers is not None else answers_mod.load(conn, order_id)
 
@@ -295,17 +357,55 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
         # 「加工」这一项停掉了（2026-10-14 收件检查项：别的行业把随程序发的那份玻璃清单整份停掉）：
         # 工厂能不能做那一段按玻璃的工序与设备判，跟着不判、一句话都不说
         return result
-    result.capability = _judge(data, result.items, plant)
-    if result.capability is None:
-        result.notes.append("工厂能不能做这次没判成（plant.yaml 可能写坏了），其余照常")
-    elif getattr(result.capability, "missing", None):
-        # 工厂能力按公司下发（2026-09-29）：没取到时判到的参数一路「还没填」，得说出是没取到，不是厂里没填
-        from bll.inbox.config import plant_fetch_said
-
-        said = plant_fetch_said()
-        if said:
-            result.notes.append(f"工厂能力没从公司服务器取到：{said}")
+    _judge_by_knowledge(conn, data, result, settings, looked=cap_looked)
     return result
+
+
+def _judge_by_knowledge(conn, data, result: InboxResult, settings: dict, *, looked: tuple | None = None) -> None:
+    """工厂能不能做（2026-10-15 用户「工厂能不能做是要看知识库中的内容的」→ 拍板「先用 AI 读知识库直接判」）：
+    这里**只查这一单存着的那一份判断**（一条查询），不调模型、不读知识库——界面线程上也走这里。没判过的写
+    「判断不了（AI 还没按知识库判）」；文件夹里有它没见过的文件时照旧摆它、说明里说一句。真去判的是后台
+    （`activity/inbox_board.InboxWorker._capability`，`capability_pending` 为真才判）。判法、什么时候重判、花钱的地方
+    见 `bll/inbox/capability_ai.py` 文件头。"""
+    from bll.inbox import capability_ai
+
+    if not capability_ai.enabled(settings):
+        return
+    try:
+        record = looked[0] if looked is not None else capability_ai.stored_for(conn, result.order_id)
+        if not isinstance(record, dict):
+            record = None
+        fresh = capability_ai.new_files(record, data)
+    except Exception:  # noqa: BLE001 - 工厂能不能做是旁路：出了岔子别让整份结论出不来
+        import logging
+
+        logging.getLogger(__name__).exception("收件箱取工厂能力判断出错")
+        result.notes.append("工厂能不能做这次没取出来，其余照常")
+        return
+    has_products = bool(result.products)
+    verdict = capability_ai.verdict_of(record, has_products=has_products)
+    said = unasked_said(result.items)
+    if said and verdict.groups:
+        verdict.summary = f"{verdict.summary}，{said}"
+    result.capability = verdict
+    result.notes.extend(capability_ai.notes_of(record, fresh))
+    result.capability_record = record
+    result.capability_pending = capability_ai.needs_judging(record, data, has_products=has_products)
+    result.capability_ok = bool(record and record.get("ok"))
+
+
+def _products(data, fact_rows: list) -> list:
+    """这一单的每一行产品与尺寸（`bll/inbox/products`）：库里的料单 / 任务单 / 合同价表 + 读后记录里的。
+    只是给页签展开看的数据：出了岔子就空着、记日志，结论照出（判缺看的是证据，不是这一份）。"""
+    try:
+        from bll.inbox import products
+
+        return products.from_order(data) + products.from_fact_rows(fact_rows)
+    except Exception:  # noqa: BLE001
+        import logging
+
+        logging.getLogger(__name__).exception("收件箱整理产品明细出错")
+        return []
 
 
 def _relax(conn, data, items: list, specs: list, ans: dict, settings: dict, rules, names=None) -> list:
@@ -395,42 +495,13 @@ def _class_values(items: list, settings: dict) -> dict:
     return out
 
 
-#: 工厂能不能做那一段只在清单上还有这一项时判：它的工序与设备都是按玻璃深加工写的（`capability`、plant.yaml）
+#: 工厂能不能做那一段只在清单上还有这一项时判（2026-10-14；2026-10-15 起由 AI 照知识库判，`_judge_by_knowledge`）
 CAPABILITY_KEY = "process"
 
 
 def judges_capability(specs) -> bool:
     """这份清单判不判工厂能不能做：「加工」还在就判（2026-10-14：别的行业把随程序发的玻璃清单停掉之后不判）。"""
     return any(getattr(s, "key", "") == CAPABILITY_KEY for s in specs or [])
-
-
-def _judge(data, items: list, plant: dict):
-    """工厂能不能做：料单逐行 + 整单的异形 / 钻铣 + 加工要求里有没有「先钢化后镀膜」。
-
-    「是否异形」「钻铣」被放过（这一单不算缺 / 按收件规则不算缺）时，它们没着落，下面就是按「不异形、不钻铣」判的——
-    判过料单的，工厂判断那一行接一句「异形 / 钻铣没问到，按不异形、不钻铣判的」（2026-10-04 评审），别让人以为问过了。"""
-    from bll.inbox import capability
-
-    # 只认有着落的（收到 / 人工 / 已确认）：原文「提到了打孔」只是可推断，不拿它去判钻铣设备
-    values = {r.spec.key: r.values for r in items if r.status in SETTLED}
-    shape = "是（附图纸）" in values.get("shape", ())
-    drill = "是（附图纸）" in values.get("cnc", ())
-    texts = [str(c.get("requirements_text") or "") for c in data.contracts]
-    texts += [str(m.get("notes_json") or "") for m in data.lists]
-    texts += [str(ln.get("remark") or "") for ln in data.lines]
-    texts += [str(s.get("remark_raw") or "") for s in data.sheets]
-    try:
-        verdict = capability.judge(data.lines, plant, shape=shape, drill=drill,
-                                   coat_after_temper=capability.coat_after_temper_in(texts, plant))
-    except Exception:  # noqa: BLE001 - 能力配置手改坏了不该让整份收件结论出不来
-        import logging
-
-        logging.getLogger(__name__).exception("收件箱判工厂能力出错")
-        return None
-    said = unasked_said(items)
-    if said and verdict.total and verdict.status != "none":
-        verdict.summary = f"{verdict.summary}，{said}"
-    return verdict
 
 
 # ---------------------------------------------------------------- 指纹
@@ -514,10 +585,32 @@ def fingerprints(conn: sqlite3.Connection, order_ids, *, extra: str = "") -> tup
 #: 指纹不变就永远轮不到读图纸；加一让列着的单整批重算一遍，`pending_files` 把图纸排进去读。
 #: 5 = 2026-10-14：读文件先自动摆正（PDF 逐页、图片），没有文字层的矢量图纸 PDF 交给视觉模型认（`ai_read.READER_REV` 2）
 #: ——近 `auto_read_days` 天、照老读法读过的 PDF 与图片要再读一遍；资料没变的单指纹不变就轮不到，加一让列着的单整批重算。
-LOGIC_VERSION = 5
+#: 6 = 2026-10-14 收件箱三条：重要的项缺了卡片标红、可不填的不催（控制项没提到下游不问、「待确认」只数必答的）、
+#: 产品明细与尺寸全部读出来（`ai_read.READER_REV` 3：近几天交过这两项的文件与图纸再读一遍）——同样的资料判出来不一样，
+#: 本机缓存的状态片带着旧指纹，不加一的话资料没变的单一直挂着旧的「缺 N 项」与旧颜色。
+#: 同一版（2026-10-15，还没发出去）又加了：没有料单时 AI 读到的产品配置也拆成加工、膜系……、「膜系、膜面」那一整句按膜系号 / 膜面认
+#: ——都在 6 里，不另加一；工厂能不能做改由 AI 照知识库判（`capability_ai`，plant.yaml 不再用）也在 6 里：
+#: 判过的一单存一份，只在文件夹里出现了它没见过的文件时重判，不靠这个数。
+LOGIC_VERSION = 6
 
 
-def global_tag(settings: dict, plant: dict, ai_ready: bool, rules_version: str = "") -> str:
+def knowledge_version(pages) -> str:
+    """公司知识那一截指纹（2026-10-15 工厂能不能做由 AI 照知识库判）：公司共享、已确认的知识页（不含规则）的编号、改动时间、
+    正文长度的摘要。知识库改了，列着的单下一轮整批重算（零模型：判过的单照用存着的那一份、不重判，见 `capability_ai`
+    文件头）——只有上一次「知识库里一页都挑不出」的单这时会真去判。没有页回空串。"""
+    rows = []
+    for p in pages or []:
+        if getattr(p, "kind", "") == "rule" or getattr(p, "owner", "") or getattr(p, "status", "") != "confirmed":
+            continue
+        rows.append([str(getattr(p, "id", "")), str(getattr(p, "updated_at", "") or ""),
+                     len(str(getattr(p, "body", "") or ""))])
+    if not rows:
+        return ""
+    return _digest(json.dumps(sorted(rows), ensure_ascii=False))
+
+
+def global_tag(settings: dict, plant: dict, ai_ready: bool, rules_version: str = "", *,
+               knowledge: str = "") -> str:
     """指纹里全局的那一截：清单 / 能力配置改了、模型从不能用变成能用了（登录之后）、判法改了（`LOGIC_VERSION`），
     都该让每一单重算一遍。
     `rules_version`（`rules_tag`）：收件规则确认 / 改 / 关掉之后版本就变，列着的单下一轮整批重算（零模型，
@@ -560,7 +653,9 @@ def global_tag(settings: dict, plant: dict, ai_ready: bool, rules_version: str =
     except (TypeError, ValueError):
         text = ""
     tag = f"{_digest(text)}|{'ai' if ai_ready else 'noai'}|j{LOGIC_VERSION}"
-    return f"{tag}|{rules_version}" if rules_version else tag
+    if rules_version:
+        tag = f"{tag}|{rules_version}"
+    return f"{tag}|k{knowledge}" if knowledge else tag
 
 
 def rules_tag(conn, pol) -> str:

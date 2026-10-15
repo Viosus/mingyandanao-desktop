@@ -9,9 +9,12 @@
 - **停用**：随程序发的那几项，一次可以选好几项（别的行业整份停掉）；停用一项连带停掉条件里用到它的那几项，
   表上写「跟着停用」；
 - **恢复** / **删除**：撤掉一条停用 / 删掉本厂加的项（规则中心删，要「维护 AI 规则」）。
+- **级别**（2026-10-14）：选几项定成重要 / 必答 / 可不填（重要的没收到时资源页卡片标红；可不填的没收到不催），
+  随程序发的、本厂加的都能定；「恢复」也撤掉定过的级别、回到缺省。
 
 **零业务逻辑**：数据与动作由资源页交进来（`activity/inbox_items_flow.py`）——`save(草稿, 改的是哪一条, 编号)`、
-`stop(键)`、`withdraw(编号)`、`reload()`、`check(草稿, 编号)` 回 [存不进去的原因]。
+`stop(键)`、`withdraw(编号)`、`reload()`、`check(草稿, 编号)` 回 [存不进去的原因]、
+`levels([(键, 定级别那一条的编号), …], 级别, 理由)` 回那一句。
 界面照铁律 12：只有名字、数据、结果；灰着的键不说为什么。QDialog 不是 QMessageBox（Win7 模态那一关真 exec 得到）；
 `demo_kwargs()` 给那一关与界面护栏建窗用（不连库、不调模型，名字是通用写法，不是哪一家厂的）。纯文字（铁律 5）。
 """
@@ -40,13 +43,17 @@ from PySide6.QtWidgets import (
 from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role, wire_button_cursors
 
-_COLUMNS = ("名字", "类型", "必答", "什么时候问", "来源", "状态")
+_COLUMNS = ("名字", "类型", "级别", "什么时候问", "来源", "状态")
 _KIND_ZH = {"text": "填空", "choice": "单选", "file": "附件"}
 _KINDS = (("text", "填空"), ("choice", "单选"), ("file", "附件"))
 #: 来源 / 状态那两格的字（同 `bll/inbox/custom_items` 的 SOURCE_* / ST_*，这里只认不判）
 SOURCE_OWN = "本厂加的"
 _ON, _OFF, _OFF_PENDING = "在用", "停用", "停用待确认"
+#: 在用的几种（改过级别、级别待确认也是在用）：能停用、能定级别
+_LIVE = (_ON, "改过级别", "级别待确认")
 NO_CONDITION = "无"
+#: 级别（同 `bll/inbox/custom_items.LEVELS`，这里只认不判）
+LEVELS = ("重要", "必答", "可不填")
 
 
 def _data_label(object_name: str) -> QLabel:
@@ -237,6 +244,60 @@ class InboxItemEditDialog(QDialog):
         self._save.setEnabled(bool(draft["label"]) and not problems and picked_ok)
 
 
+class InboxLevelDialog(QDialog):
+    """给选中的几项定级别：一格级别 + 一格理由。`exec()` 之后看 `level()` / `reason()`。
+    缺省停在这几项现在一样的那个级别，不一样就空着（不替人挑）。"""
+
+    def __init__(self, parent: QWidget | None, *, names=(), current: str = "") -> None:
+        super().__init__(parent)
+        self.setObjectName("inboxLevelDialog")
+        names = [str(n) for n in names or ()]
+        self.setWindowTitle(f"定级别：{'、'.join(names[:3])}{' 等' if len(names) > 3 else ''}")
+        self.setModal(True)
+        self.setMinimumWidth(T.px(380))
+        col = QVBoxLayout(self)
+        col.setContentsMargins(T.px(20), T.px(18), T.px(20), T.px(16))
+        col.setSpacing(T.px(10))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(T.px(10))
+        grid.setVerticalSpacing(T.px(8))
+        grid.addWidget(QLabel("级别"), 0, 0)
+        self._level = QComboBox()
+        self._level.setObjectName("inboxLevelCombo")
+        self._level.addItems(list(LEVELS))
+        self._level.setCurrentIndex(LEVELS.index(current) if current in LEVELS else -1)
+        grid.addWidget(self._level, 0, 1)
+        grid.addWidget(QLabel("理由"), 1, 0)
+        self._reason = QLineEdit()
+        self._reason.setObjectName("inboxLevelReason")
+        grid.addWidget(self._reason, 1, 1)
+        grid.setColumnStretch(1, 1)
+        col.addLayout(grid)
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        cancel = QPushButton("取消")
+        set_btn_role(cancel, "ghost")
+        cancel.clicked.connect(self.reject)
+        btns.addWidget(cancel)
+        self._save = QPushButton("保存")
+        set_btn_role(self._save, "primary")
+        self._save.clicked.connect(self.accept)
+        btns.addWidget(self._save)
+        col.addLayout(btns)
+        self._level.currentIndexChanged.connect(self._sync)
+        self._sync()
+        wire_button_cursors(self)
+
+    def _sync(self, *_a) -> None:
+        self._save.setEnabled(self.level() in LEVELS)
+
+    def level(self) -> str:
+        return self._level.currentText().strip() if self._level.currentIndex() >= 0 else ""
+
+    def reason(self) -> str:
+        return self._reason.text().strip()
+
+
 class InboxItemsDialog(QDialog):
     """「收件检查项」：一张表 + 新增 / 修改 / 停用 / 恢复 / 删除。动作交给资源页给的回调，做完重读一遍摆上。"""
 
@@ -244,7 +305,7 @@ class InboxItemsDialog(QDialog):
     exec_dialogs = True
 
     def __init__(self, parent: QWidget | None, *, rows=(), controls=(), save=None, stop=None, withdraw=None,
-                 reload=None, check=None) -> None:
+                 reload=None, check=None, levels=None) -> None:
         super().__init__(parent)
         self.setObjectName("inboxItemsDialog")
         self.setWindowTitle("收件检查项")
@@ -254,7 +315,10 @@ class InboxItemsDialog(QDialog):
         self._controls = list(controls or ())
         self._save_cb, self._stop_cb, self._withdraw_cb = save, stop, withdraw
         self._reload_cb, self._check_cb = reload, check
+        self._levels_cb = levels
         self.edit_hook = None
+        #: 测试缝（同 `edit_hook`）：`exec_dialogs=False` 时定级别那扇小窗交给它替人挑、回 True / False
+        self.level_hook = None
 
         col = QVBoxLayout(self)
         col.setContentsMargins(T.px(16), T.px(14), T.px(16), T.px(12))
@@ -264,10 +328,11 @@ class InboxItemsDialog(QDialog):
         bar.setSpacing(T.px(6))
         self._add = QPushButton("新增")
         self._edit = QPushButton("修改")
+        self._level = QPushButton("级别")
         self._stop = QPushButton("停用")
         self._restore = QPushButton("恢复")
         self._delete = QPushButton("删除")
-        for b in (self._add, self._edit, self._stop, self._restore, self._delete):
+        for b in (self._add, self._edit, self._level, self._stop, self._restore, self._delete):
             set_btn_role(b, "outline")
             bar.addWidget(b)
         bar.addStretch(1)
@@ -300,6 +365,7 @@ class InboxItemsDialog(QDialog):
 
         self._add.clicked.connect(lambda: self.edit(None))
         self._edit.clicked.connect(self._edit_selected)
+        self._level.clicked.connect(self.level_selected)
         self._stop.clicked.connect(self.stop_selected)
         self._restore.clicked.connect(self.restore_selected)
         self._delete.clicked.connect(self.delete_selected)
@@ -316,8 +382,8 @@ class InboxItemsDialog(QDialog):
         self._rows = list(rows or [])
         self._table.setRowCount(len(self._rows))
         for i, r in enumerate(self._rows):
-            cells = (r.label, _KIND_ZH.get(r.kind, r.kind), "是" if r.required else "否", r.when or NO_CONDITION,
-                     r.source, r.status)
+            level = str(getattr(r, "level", "") or "") or ("必答" if r.required else "可不填")
+            cells = (r.label, _KIND_ZH.get(r.kind, r.kind), level, r.when or NO_CONDITION, r.source, r.status)
             for j, text in enumerate(cells):
                 item = QTableWidgetItem(str(text or ""))
                 self._table.setItem(i, j, item)
@@ -340,10 +406,19 @@ class InboxItemsDialog(QDialog):
         own = [r for r in rows if r.source == SOURCE_OWN]
         shipped = [r for r in rows if r.source != SOURCE_OWN]
         self._edit.setEnabled(len(rows) == 1 and bool(own))
-        self._stop.setEnabled(bool(rows) and not own and all(r.status == _ON for r in shipped))
-        self._restore.setEnabled(bool(rows) and not own and all(r.status in (_OFF, _OFF_PENDING) and r.ref
-                                                               for r in shipped))
+        # 定级别：在用的（含改过级别的），本厂加的有改法在等也行；停用了的、还没生效的新项不行
+        self._level.setEnabled(bool(rows) and all(r.status in _LIVE or (r.source == SOURCE_OWN and r.status == "改法待确认")
+                                                  for r in rows))
+        self._stop.setEnabled(bool(rows) and not own and all(r.status in _LIVE for r in shipped))
+        self._restore.setEnabled(bool(rows) and all(self._restore_ref(r) for r in rows))
         self._delete.setEnabled(bool(rows) and not shipped and all(r.ref for r in own))
+
+    @staticmethod
+    def _restore_ref(r) -> str:
+        """「恢复」撤哪一条：随程序发的停用了的撤停用；别的撤定过的级别（2026-10-14）。没有可撤的回空串。"""
+        if r.source != SOURCE_OWN and r.status in (_OFF, _OFF_PENDING) and r.ref:
+            return r.ref
+        return str(getattr(r, "level_ref", "") or "")
 
     def _say(self, text: str) -> None:
         self._said.setText(str(text or ""))
@@ -390,8 +465,30 @@ class InboxItemsDialog(QDialog):
         self._reload()
         return bool(done)
 
+    def level_selected(self) -> str:
+        """给选中的几项定级别（2026-10-14）。返回那一句（没定 = 空串）。"""
+        rows = self.selected()
+        if not rows or self._levels_cb is None or not self._level.isEnabled():
+            return ""
+        now = {str(getattr(r, "level", "") or "") for r in rows}
+        dlg = InboxLevelDialog(self, names=[r.label for r in rows], current=now.pop() if len(now) == 1 else "")
+        try:
+            if self.exec_dialogs:
+                ok = dlg.exec() == QDialog.DialogCode.Accepted
+            else:
+                ok = bool(self.level_hook(dlg)) if self.level_hook is not None else False
+            if not ok or not dlg.level():
+                return ""
+            level, reason = dlg.level(), dlg.reason()
+        finally:
+            dlg.deleteLater()
+        said = self._levels_cb([(r.key, str(getattr(r, "level_ref", "") or "")) for r in rows], level, reason)
+        self._say(said)
+        self._reload()
+        return said
+
     def stop_selected(self) -> str:
-        rows = [r for r in self.selected() if r.source != SOURCE_OWN and r.status == _ON]
+        rows = [r for r in self.selected() if r.source != SOURCE_OWN and r.status in _LIVE]
         if not rows or self._stop_cb is None:
             return ""
         said = self._stop_cb([r.key for r in rows])
@@ -400,10 +497,10 @@ class InboxItemsDialog(QDialog):
         return said
 
     def restore_selected(self) -> str:
-        rows = [r for r in self.selected() if r.source != SOURCE_OWN and r.ref]
-        if not rows or self._withdraw_cb is None:
+        refs = [ref for ref in (self._restore_ref(r) for r in self.selected()) if ref]
+        if not refs or self._withdraw_cb is None:
             return ""
-        said = self._withdraw_cb([r.ref for r in rows])
+        said = self._withdraw_cb(refs)
         self._say(said)
         self._reload()
         return said
@@ -412,7 +509,9 @@ class InboxItemsDialog(QDialog):
         rows = [r for r in self.selected() if r.source == SOURCE_OWN and r.ref]
         if not rows or self._withdraw_cb is None:
             return ""
-        said = self._withdraw_cb([r.ref for r in rows])
+        # 定过级别的连那一条一起删：项都没了，留着那一条只会在说明里报「没用上」
+        refs = [r.ref for r in rows] + [str(r.level_ref) for r in rows if getattr(r, "level_ref", "")]
+        said = self._withdraw_cb(refs)
         self._say(said)
         self._reload()
         return said
@@ -428,7 +527,9 @@ def demo_kwargs() -> dict:
                       hint="合同末尾写的付款方式", page_id=7, status="confirmed")
     rows = [
         Row(key="customer", label="客户名称", kind="text", required=True, when="", source="随程序发",
-            status=_ON),
+            status=_ON, level="重要"),
+        Row(key="gas", label="充气", kind="choice", required=False, when="", source="随程序发",
+            status="改过级别", level="必答", level_ref="rule:8", options=("氩气", "否", "其他")),
         Row(key="transport", label="运输方式", kind="choice", required=True, when="", source="随程序发",
             status=_OFF, ref="rule:6", options=("客户自提", "我司送货（附位置）")),
         Row(key="c7", label=paid.label, kind=paid.kind, required=True, when="", source=SOURCE_OWN, status=_ON,
@@ -436,7 +537,8 @@ def demo_kwargs() -> dict:
     ]
     controls = [("c7", "付款方式", ("现金", "转账"))]
     return {"rows": rows, "controls": controls, "save": lambda _d, _r: (False, ""), "stop": lambda _k: "",
-            "withdraw": lambda _r: "", "reload": lambda: (rows, controls), "check": lambda _d, _r: []}
+            "withdraw": lambda _r: "", "reload": lambda: (rows, controls), "check": lambda _d, _r: [],
+            "levels": lambda _p, _l, _r: ""}
 
 
-__all__ = ["InboxItemsDialog", "InboxItemEditDialog", "demo_kwargs"]
+__all__ = ["InboxItemsDialog", "InboxItemEditDialog", "InboxLevelDialog", "demo_kwargs"]

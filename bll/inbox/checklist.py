@@ -23,8 +23,16 @@
 
 收件规则（2026-10-04）：`resolve` 之后由 `bll/inbox/policy.apply` 再走一遍，**只改「算不算缺」**
 （`ItemResult.required` / `partial_ok` 那几格），状态、值、证据一个字不动；`_resolve_one` 与 `_condition`
-一行没改——它们问的是「要不要问」，规则问的是「没收到算不算缺」，两件事。`counts_as_missing` 按有效必答算，
+不为规则改——它们问的是「要不要问」，规则问的是「没收到算不算缺」，两件事（2026-10-14 `_condition` 多了一条与规则无关的：
+可不填的控制项没提到时下游不问，见下）。`counts_as_missing` 按有效必答算，
 没套规则时与原先逐字相同。
+
+级别（2026-10-14 用户三条里的两条）：
+- **重要**（`ItemSpec.important`）：只影响卡片状态片的颜色——算缺的里面有重要的，`Tally.important_missing` 不为零，
+  `service.InboxResult.chip` 标红。状态、算不算缺一格不动。
+- **可不填**（`required: false`）：没收到不算缺（原先就是）；**可推断的也不催**（`Tally.to_confirm` 只数有效必答的，
+  「待确认 N 项」不数它们，它们照旧摆在「可推断」那一组）；**控制项可不填又没提到时，下游跟着不问**（`_condition`：
+  没提飞边就不问飞边图纸，原先挂在待定里）。加工选项缺省可不填，见 `config/inbox.example.yaml` 文件头。
 """
 
 from __future__ import annotations
@@ -66,6 +74,8 @@ class ItemSpec:
     #: 2026-10-14 收件检查项（`bll/inbox/custom_items.py`）：交给读文件的模型的那一句「怎么认」；`custom` = 这家厂自己加的项
     hint: str = ""
     custom: bool = False
+    #: 2026-10-14 重要：这一项算缺时卡片状态片标红（`service.LEVEL_IMPORTANT`）。级别在「检查项」窗里按公司改
+    important: bool = False
 
 
 @dataclass
@@ -113,11 +123,15 @@ class ItemResult:
     rule_notes: tuple = ()             # 悬停里的几行：按哪条规则、理由、在等什么（都是数据）
 
     @property
+    def effective_required(self) -> bool:
+        """有效必答：收件规则 / 这一单的人工判断改过就按改过的，否则照清单（`spec.required`）。"""
+        return self.spec.required if self.required is None else bool(self.required)
+
+    @property
     def counts_as_missing(self) -> bool:
         """算不算进「缺 N 项」：有效必答，并且没收到、或者没收齐而又不是「没收齐不算缺」。
         没套过收件规则时（`required` 为 None、`partial_ok` 为假）与原先逐字相同。"""
-        required = self.spec.required if self.required is None else bool(self.required)
-        if not required:
+        if not self.effective_required:
             return False
         if self.status == MISSING:
             return True
@@ -144,7 +158,8 @@ def load_specs(settings: dict) -> list[ItemSpec]:
             required=bool(raw.get("required", True)),
             when={str(k): [str(v) for v in (vs or [])] for k, vs in when.items()} if isinstance(when, dict) else {},
             multi=bool(raw.get("multi", False)),
-            hint=str(raw.get("hint") or "").strip(), custom=bool(raw.get("custom", False))))
+            hint=str(raw.get("hint") or "").strip(), custom=bool(raw.get("custom", False)),
+            important=raw.get("important") is True))
     out.sort(key=lambda s: s.no)          # 稳定排序：同题号（第 3 题三格）保持配置里的先后
     return out
 
@@ -280,6 +295,10 @@ def _condition(spec: ItemSpec, done: dict[str, ItemResult]) -> tuple[str, str]:
         label = dep.spec.label
         if dep.status == NOT_NEEDED:
             return NOT_NEEDED, f"「{label}」这一单不用问，这一项跟着不用问"
+        if dep.status == MISSING and not dep.spec.required:
+            # 控制项是可不填的、文件里又一个字没提（2026-10-14 用户：加工选项「默认是不会提醒没收到的」）：
+            # 没提飞边就不问飞边图纸。待定会挂在「待定 N」里，等一个没人会答的问题
+            return NOT_NEEDED, f"「{label}」没提到，这一项跟着不问"
         if dep.status in (MISSING, PENDING) or not dep.values:
             return PENDING, f"先要知道「{label}」"
         # 下面三种都**不许判「不用问」**（2026-09-28 复核）：那会把要问的项悄悄藏掉，卡片还可能说「齐了」
@@ -419,6 +438,8 @@ class Tally:
     optional_missing: int = 0   # 非必答没收到
     excused_rule: int = 0       # 原本算缺、按收件规则不算缺（2026-10-04）
     excused_manual: int = 0     # 原本算缺、这一单人工判了不算缺
+    important_missing: int = 0  # 算缺的里面「重要」的那几项（2026-10-14：有就把卡片状态片标红）
+    to_confirm: int = 0         # 可推断里有效必答的那几项：卡片上「待确认 N 项」只数它们（可不填的读到了照摆、不催）
 
 
 def tally(results: list[ItemResult]) -> Tally:
@@ -430,12 +451,16 @@ def tally(results: list[ItemResult]) -> Tally:
             t.conflict += 1
         elif r.status == INFERRED:
             t.inferred += 1
+            if r.effective_required:
+                t.to_confirm += 1
         elif r.status == NOT_NEEDED:
             t.not_needed += 1
         elif r.status == PENDING:
             t.pending += 1
         elif r.counts_as_missing:
             t.missing += 1
+            if r.spec.important:
+                t.important_missing += 1
         elif r.excused_kind == "rule":
             t.excused_rule += 1
         elif r.excused_kind == "manual":

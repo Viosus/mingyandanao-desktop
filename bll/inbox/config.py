@@ -37,6 +37,8 @@ INBOX_DEFAULTS: dict = {
     # continue_after_s / retry_after_min：2026-10-05「全查并补漏」（`activity/inbox_board`）；改了不让列着的单整批重算
     # （只管调度：`service.global_tag` 一律把这两格剔出指纹，填什么值都一样）
     "scan": {"max_orders": 30, "continue_after_s": 5, "retry_after_min": 10},
+    # 工厂能不能做由 AI 照知识库判（2026-10-15，`bll/inbox/capability_ai.DEFAULTS` 同值）
+    "capability": {"enabled": True, "model": "", "max_rows_per_product": 30, "knowledge_chars": 8000},
     # 收件规则（2026-10-04，`bll/inbox/policy.py`）：「以后都不算缺」窗里「条件」那一格摆哪几项（这一单已着落的值）。
     # 判不得的项（never）与依赖数上限（max_dependents）**不在这份缺省里**：写在 `policy.NEVER` /
     # `policy.MAX_DEPENDENTS`（代码常量）。数据盘那份只许往里加——never 取并集、max_dependents 只认更严的——
@@ -45,6 +47,52 @@ INBOX_DEFAULTS: dict = {
 }
 
 PLANT_DEFAULTS: dict = {}
+
+#: 2026-10-14 之前随程序发的那份清单里、这一版改了缺省的那几项**原样**（2026-09-28 起 items 那一段一个字没变过，
+#: 历次提交逐版比过）。
+#:
+#: 为什么要它：`tools/first_run_setup.py` 装机时把每份模板抄成 `_internal/config/inbox.yaml`、之后从不覆盖，
+#: 数据盘上也有人整份抄过模板——那一份里这几项写的还是老缺省（加工选项 `required: true`），逐键盖到新模板上，
+#: 新版「加工选项缺省可不填」在升级上来的机器上就一行都不生效（CLAUDE.md 反复记过的「升级机器读不到」那个坑的变体：
+#: 这次不是读不到新的一段，是旧的一段盖住了新的值）。所以**一项写得和这里逐字一样的，当成「抄来的、没人改过」**，
+#: 照新模板；人真改过（哪怕只改了一个字）的照人的来。同 `bll.config.is_legacy_eye_offset` 那条判据的路子。
+LEGACY_ITEMS: dict = {
+    "product_detail": {"qno": 5, "label": "产品明细", "kind": "file", "required": True},
+    "sizes": {"qno": 6, "label": "尺寸", "kind": "file", "required": True},
+    "process": {"qno": 8, "label": "加工", "kind": "choice",
+                "options": ["普通单片", "钢化单片", "夹层", "中空", "夹层中空"], "required": True, "multi": True},
+    "edge": {"qno": 10, "label": "磨边", "kind": "choice", "options": ["精磨四边", "粗磨四边", "其他"],
+             "required": True},
+    "shape": {"qno": 11, "label": "是否异形", "kind": "choice", "options": ["是（附图纸）", "否"], "required": True},
+    "cnc": {"qno": 13, "label": "钻铣 / 加工中心", "kind": "choice", "options": ["是（附图纸）", "否"],
+            "required": True},
+    "mark": {"qno": 16, "label": "马克", "kind": "choice",
+             "options": ["打CCC", "打CCC+代码", "打客户自带标", "不打任何钢化标"], "required": True,
+             "when": {"process": ["钢化单片", "夹层", "中空", "夹层中空"]}},
+    "heat_soak": {"qno": 19, "label": "是否均质", "kind": "choice", "options": ["是", "否"], "required": True,
+                  "multi": True, "when": {"process": ["钢化单片", "夹层", "中空", "夹层中空"]}},
+    "fly_edge": {"qno": 20, "label": "飞边", "kind": "choice", "options": ["是（附图纸）", "否"], "required": True,
+                 "when": {"process": ["夹层", "中空", "夹层中空"]}},
+    "gas": {"qno": 23, "label": "充气", "kind": "choice", "options": ["氩气", "否", "其他"], "required": True,
+            "multi": True, "when": {"process": ["中空", "夹层中空"]}},
+    "sealant": {"qno": 24, "label": "封胶", "kind": "choice", "options": ["黑色结构胶", "其他"], "required": True,
+                "when": {"process": ["中空", "夹层中空"]}},
+    "seal_depth": {"qno": 25, "label": "胶深（结构胶+铝隔条）", "kind": "text", "required": True,
+                   "when": {"process": ["中空", "夹层中空"]}},
+}
+
+
+def _drop_legacy_items(cfg: dict) -> dict:
+    """数据盘 / 安装目录那份清单里，和老模板逐字一样的那几项拿掉（见 `LEGACY_ITEMS`）。不改 `cfg`。"""
+    items = cfg.get("items") if isinstance(cfg, dict) else None
+    if not isinstance(items, dict):
+        return cfg
+    kept = {k: v for k, v in items.items() if not (k in LEGACY_ITEMS and v == LEGACY_ITEMS[k])}
+    if len(kept) == len(items):
+        return cfg
+    out = dict(cfg)
+    out["items"] = kept
+    return out
 
 
 def _merge(base: dict, over: dict) -> dict:
@@ -72,6 +120,8 @@ def _layered(stem: str, defaults: dict, cfg: dict | None) -> dict:
         except Exception:  # noqa: BLE001
             cfg = {}
     merged = _merge(defaults, template if isinstance(template, dict) else {})
+    if stem == "inbox" and isinstance(cfg, dict):
+        cfg = _drop_legacy_items(cfg)
     return _merge(merged, cfg if isinstance(cfg, dict) else {})
 
 

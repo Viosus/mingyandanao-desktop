@@ -22,9 +22,15 @@ from bll.inbox import answers, checklist, evidence, policy, service
 from bll.inbox.checklist import PARTIAL, Evidence
 from bll.inbox.config import inbox_settings
 from bll.knowledge.model import INBOX_SENTINEL, Page
-from tests.inbox_builders import add_file, add_material, add_order, item, new_db
+from tests.inbox_builders import add_file, add_material, add_order, item, new_db, legacy_checklist
 
 _WHO = "张浩雨（czzhy）"
+
+
+@pytest.fixture(autouse=True)
+def _old_checklist(monkeypatch):
+    """规则这台机器照 2026-10-14 之前那份清单测（加工选项都必答、没有「重要」），见 `inbox_builders.legacy_checklist`。"""
+    legacy_checklist(monkeypatch)
 
 
 @pytest.fixture(autouse=True)

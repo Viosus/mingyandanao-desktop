@@ -99,6 +99,8 @@ class InboxWorker(QThread):
         self.leftover: list[int] = []
         #: 这一轮读到的 `scan` 段（调度拿它定接着排要停几秒、冷却多久，不在界面线程上再读一遍配置）
         self.scan_cfg: dict = {}
+        #: 这一轮读到的公司知识（工厂能不能做由 AI 照它判，2026-10-15）；None = 没读成，evaluate 读本机快照
+        self._pages = None
 
     def request_stop(self) -> None:
         self._stop = True
@@ -145,7 +147,7 @@ class InboxWorker(QThread):
         from bll.inbox.config import inbox_settings
 
         from bll.ai import availability
-        from bll.inbox.config import ensure_plant, plant_settings
+        from bll.inbox.config import plant_settings
 
         # 收件规则与收件检查项（2026-10-04 / 2026-10-14）：一轮读一次，交给这一轮的每一次 evaluate（`policy.load` 永不抛；
         # 规则开关关着时规则是空的，检查项照读）。清单 = 模板 + 数据盘 + 这家公司加的 / 停的那一层（`rules.settings`）——
@@ -154,8 +156,10 @@ class InboxWorker(QThread):
         rules = policy.load(conn, settings=current)
         settings = rules.settings or current
         self.scan_cfg = dict(settings.get("scan") or {})
-        ensure_plant()                   # 工厂能力按公司下发，这台机器还没有就顺手取一次（走网络，所以放线程里）
+        # 工厂能不能做由 AI 照知识库判（2026-10-15）：公司知识一轮读一次（顺手刷本机快照），交给这一轮的每一次 evaluate；
+        # plant.yaml 不再用来判，不再为它顺手去服务器取（`ensure_plant` 留着没人调）
         plant = plant_settings()
+        knowledge = self._knowledge_pages(conn)
         ai_on = bool((settings.get("ai") or {}).get("enabled", True))
         ai_why = ""
         try:
@@ -167,7 +171,9 @@ class InboxWorker(QThread):
             ai_ready = False
             ai_why = "判断不了模型这会儿能不能用"
         # 指纹带上全局那一截：配置改了、模型从用不上变成用得上（登录之后）、收件规则确认 / 改 / 关掉了，每一单都该重算、补读
-        tag = service.global_tag(settings, plant, ai_ready, service.rules_tag(conn, rules))
+        tag = service.global_tag(settings, plant, ai_ready, service.rules_tag(conn, rules),
+                                 knowledge=service.knowledge_version(knowledge))
+        self._pages = knowledge
         fps, files = service.fingerprints(conn, self._ids, extra=tag)
         changed = [oid for oid in self._ids if oid not in self._force and fps.get(oid) != self._known.get(oid)]
         # 一时没读成的（指纹只差 `|retry` 记号：资料没变）在冷却期内不排；资料变了指纹就变了，照算（2026-10-05）
@@ -226,13 +232,15 @@ class InboxWorker(QThread):
         if res is None:
             return False
         res.fingerprint = fps.get(oid, "")
+        res = self._without_knowledge(conn, oid, data, res, settings, ai_ready)
         self.evaluated.emit(oid, res)
         if not ai_on:
             return False
         # 读后记录用第一次 evaluate 取好的那一份（`data.facts`），不再查库
         pending, _old = ai_read.pending_files(conn, data, settings, include_old=oid in self._old)
         if not pending:
-            self.ai_said.emit(oid, "")
+            said = self._capability(conn, oid, data, res, settings, plant, rules, names, files, ai_ready)
+            self.ai_said.emit(oid, said)
             return False
         if not ai_ready:
             # 同 `read_order` 在模型用不上时交回来的那句（不存、不打记号：模型回来时全局那一截变了，整批重算）
@@ -263,9 +271,129 @@ class InboxWorker(QThread):
             again = None                                                 # 一字不差的那一份已经交过了
         if again is not None:
             again.fingerprint = again_fp
+            again = self._without_knowledge(conn, oid, data, again, settings, ai_ready)
             self.evaluated.emit(oid, again)
-        self.ai_said.emit(oid, "；".join(said))
+        if not report.stopped:
+            # 还没读完的那几份（一时没读成、这一轮没轮到）：工厂能不能做先不按它们判，读完了照「新文件」再判
+            unsettled = ()
+            if report.retry or report.left:
+                try:
+                    still, _old2 = ai_read.pending_files(conn, data, settings, include_old=oid in self._old)
+                    unsettled = tuple(int(f["id"]) for f in still)
+                except Exception:  # noqa: BLE001 - 数不出来就当都没读完（宁可这一轮不判）
+                    _log.exception("收件箱数还没读完的文件出错")
+                    unsettled = tuple(int(f["id"]) for f in pending)
+            said.append(self._capability(conn, oid, data, again if again is not None else res, settings, plant,
+                                         rules, names, files, ai_ready, unsettled=unsettled))
+        self.ai_said.emit(oid, "；".join(x for x in said if x))
         return bool(report.stopped and self._yield and not self._stop)
+
+    def _knowledge_pages(self, conn):
+        """这一轮的公司知识（顺手按刷新间隔刷本机快照）。读不成回 None：evaluate 照本机快照判，这一轮的指纹不带知识那一截。"""
+        try:
+            from bll.knowledge.sources import load_pages
+
+            pages, _status = load_pages(conn, owner="")
+            return pages
+        except Exception:  # noqa: BLE001
+            _log.exception("收件箱读公司知识出错")
+            return None
+
+    def _capability(self, conn, oid: int, data, res, settings: dict, plant: dict, rules, names, files,
+                    ai_ready: bool, *, unsettled=()) -> str:
+        """工厂能不能做（2026-10-15 由 AI 照知识库判，`bll/inbox/capability_ai`）。返回要说的那一句（空 = 没事）。
+
+        **一单存一份、只在文件夹里有新文件时重判**（用户 2026-10-15「只有文件夹里新加了文件再重新判，已经判过的保存就行」）：
+        `res.capability_pending`（`capability_ai.needs_judging`）为真才动——没判过、文件夹里有存着的那份没见过的文件、
+        上一次知识库里一页都挑不出。人点「让 AI 读一遍」（`include_old`）整单重判。
+        - 新文件还没读完（`unsettled`）而这一单已经判过：这一轮不判，读完了再判（判早了，读完那份就不会再判了）；
+        - 交给模型的那一段跟存着的那份一个字没差（新文件里没有新东西）：不问模型，只记下见过这几份文件；
+        - 知识库里一页都挑不出：不问模型（`_without_knowledge` 在交结论之前已经存好、照它摆了）。"""
+        from bll.inbox import capability_ai
+
+        if getattr(res, "capability", None) is None:
+            return ""                                   # 开关关着 / 清单上没有「加工」：不判
+        force = oid in self._old
+        if not getattr(res, "capability_pending", False) and not force:
+            return ""
+        if not getattr(res, "products", None):
+            return ""
+        record = getattr(res, "capability_record", None)
+        if unsettled and record is not None and not force:
+            return ""
+        if not ai_ready or self._stop or self._yield:
+            return ""
+        job = capability_ai.prepare(data, res.items, res.products, settings, pages=self._pages,
+                                    said=getattr(res, "requirements", None) or ())
+        if job is None:
+            return ""
+        if not job.key:
+            return ""                                   # 知识库里一页都挑不出：不问模型（`_without_knowledge` 已经存好、说了）
+        if (record is not None and record.get("ok") and not force
+                and str(record.get("key") or "") == job.key):
+            # 新文件读完了，交给模型的那一段一个字没变：判断照旧，只记下见过这几份（不花 token）
+            kept = capability_ai.finish(record, job, data, unsettled=unsettled,
+                                        judged_at=str(record.get("judged_at") or ""))
+            if capability_ai.store(conn, oid, kept, settings):
+                self._emit_again(conn, oid, data, res, settings, plant, rules, names, files)
+            return ""
+        self.reading.emit(oid, 1)
+        try:
+            got, why, transient = capability_ai.judge(job, settings, should_stop=self.stopping)
+        finally:
+            self.reading.emit(oid, 0)
+        if got is None:
+            if transient:
+                # 一时没成（连不上、限流、停了）：不存，指纹打 `|retry` 记号，下一次扫到时照样再判（同读文件那一条）
+                fp = str(res.fingerprint or "")
+                if not fp.endswith("|retry"):
+                    self.evaluated.emit(oid, dataclasses.replace(res, fingerprint=f"{fp}|retry"))
+                if not self._stop:
+                    self.retried.emit(oid)
+            return f"工厂能不能做这次没判成：{why}" if why and why != "已停下来了" else ""
+        if not capability_ai.store(conn, oid, capability_ai.finish(got, job, data, unsettled=unsettled), settings):
+            return "工厂能不能做判出来了，没存下来"
+        self._emit_again(conn, oid, data, res, settings, plant, rules, names, files)
+        return ""
+
+    def _without_knowledge(self, conn, oid: int, data, res, settings: dict, ai_ready: bool):
+        """该判的单、知识库里一页都挑不出时：在交出这一单的结论**之前**定下来——存一份「知识库里没有」（不问模型），
+        结论照它摆，不另交一次结论、也不再算一遍；界面线程那条 evaluate 读的是同一份，两边说的一字不差。
+        模型用不上的这一轮不动（照「还没判」摆，也不写库）；知识库里有东西、判过的、不该判的，原样交回 `res`。"""
+        from bll.inbox import capability_ai
+
+        if not ai_ready or getattr(res, "capability", None) is None or not getattr(res, "capability_pending", False):
+            return res
+        if not getattr(res, "products", None):
+            return res
+        record = getattr(res, "capability_record", None)
+        if record is not None and not record.get("no_knowledge"):
+            return res
+        try:
+            job = capability_ai.prepare(data, res.items, res.products, settings, pages=self._pages,
+                                        said=getattr(res, "requirements", None) or ())
+        except Exception:  # noqa: BLE001 - 整理不出来就照原样交，后面那一步再试
+            _log.exception("收件箱整理工厂能力判断出错")
+            return res
+        if job is None or job.key:
+            return res
+        if record is None or capability_ai.new_files(record, data):
+            fresh = capability_ai.no_knowledge_record(job, data)
+            if not capability_ai.store(conn, oid, fresh, settings):
+                return res
+            record = fresh
+        return dataclasses.replace(res, capability=capability_ai.verdict_of(record), capability_record=record,
+                                   capability_pending=False)
+
+    def _emit_again(self, conn, oid: int, data, res, settings: dict, plant: dict, rules, names, files) -> None:
+        """存了这一单的判断之后零模型再算一遍、交出去（指纹照这一单原来那一份）。"""
+        from bll.inbox import service
+
+        again = service.evaluate(conn, oid, files=files.get(oid), settings=settings, plant=plant, rules=rules,
+                                 data=data, names=names)
+        if again is not None:
+            again.fingerprint = res.fingerprint
+            self.evaluated.emit(oid, again)
 
 
 class InboxBoard(QObject):

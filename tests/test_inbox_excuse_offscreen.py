@@ -27,12 +27,18 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from activity import inbox_board  # noqa: E402
 from bll.inbox import answers, policy  # noqa: E402
-from tests.inbox_builders import add_contract, add_file, add_material, add_order  # noqa: E402
+from tests.inbox_builders import add_contract, add_file, add_material, add_order, legacy_checklist  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
 _WHO = "张浩雨（czzhy）"
+
+
+@pytest.fixture(autouse=True)
+def _old_checklist(monkeypatch):
+    """规则这台机器照 2026-10-14 之前那份清单测（加工选项都必答、没有「重要」），见 `inbox_builders.legacy_checklist`。"""
+    legacy_checklist(monkeypatch)
 
 
 @pytest.fixture(autouse=True)

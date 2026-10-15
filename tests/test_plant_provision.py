@@ -156,7 +156,9 @@ def test_the_company_profile_fetch_still_says_the_same_words(logged_in):
     assert not ok and said == "公司服务器上还没有放本厂资料。"
 
 
-def test_ensure_plant_asks_once_and_the_inbox_says_why(monkeypatch, tmp_path):
+def test_ensure_plant_asks_once_and_the_inbox_no_longer_talks_about_it(monkeypatch, tmp_path):
+    """`ensure_plant` 照旧一个进程只试一次；2026-10-15 起收件箱判工厂能不能做看的是知识库（`bll/inbox/capability_ai`），
+    不再用 plant.yaml，也就不再说「工厂能力没从公司服务器取到」。"""
     from bll.auth import provision
     import bll.config as config
 
@@ -183,7 +185,7 @@ def test_ensure_plant_asks_once_and_the_inbox_says_why(monkeypatch, tmp_path):
         fid = add_file(conn, oid, "料单.xls", doc_kind="material")
         add_material(conn, oid, fid, [("6+12A+6钢化中空", 1200, 800)])
         res = service.evaluate(conn, oid, model_evidence=[], plant=plant_settings({}))
-        assert any("工厂能力没从公司服务器取到" in n and "还没有放工厂能力" in n for n in res.notes), res.notes
+        assert not any("工厂能力没从公司服务器取到" in n for n in res.notes), res.notes
     finally:
         inbox_config.reset_plant_fetch()
 

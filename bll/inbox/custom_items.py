@@ -36,6 +36,19 @@
     停用：封胶（sealant）
     理由：本厂不问打胶
 
+第三种（2026-10-14）：**给一项定级别**——重要 / 必答 / 可不填。用户原话：「用户可以选择哪些需要查的项比较重要，于是缺少的
+时候需要在资源界面的标签上就标红」+「飞边、充气、以及各种加工选项很多时候都不是必查项目，这些默认是不会提醒没收到的」。
+随程序发的与本厂加的都能定；重要 = 必答 + 没收到时卡片状态片标红；可不填 = 没收到不算缺、读到了才写进来、不催。
+可不填只许给放得宽的项（判不得的客户名称、产品明细、尺寸、加工……与决定着好几项问不问的，同「不算缺」那一道
+`policy.can_relax`）。同一项一条（slug `inbox-level-<键>`），再定一次 = 交一版改法；「恢复」= 撤掉这一条、回到缺省。
+
+    收件规则·检查项（只给 AI收件箱用：读文件时照这一项找，不发给对话里的 AI）
+    调整：充气（gas）
+    级别：必答
+    理由：本厂中空一律问充不充氩
+
+0.20.0 及以前的客户端不认「调整」「级别」两格，读到这种行会在收件箱「说明」里说一句「没用上」，升级就好。
+
 键
 --
 新加的一项叫 `c<规则编号>`（规则中心里这一条的身份编号）：改名、改选项都不变——人工答案、AI 读后记录、收件规则都按它认。
@@ -72,7 +85,15 @@ HEADER = f"{ITEM_HEAD}（只给 AI收件箱用：读文件时照这一项找，�
 
 F_NAME, F_KIND, F_OPTIONS, F_REQUIRED, F_WHEN, F_HINT, F_STOP, F_REASON = (
     "名字", "类型", "选项", "必答", "什么时候问", "怎么认", "停用", "理由")
-FIELDS = (F_NAME, F_KIND, F_OPTIONS, F_REQUIRED, F_WHEN, F_HINT, F_STOP, F_REASON)
+#: 2026-10-14 级别：「调整：充气（gas）」+「级别：重要 / 必答 / 可不填」
+F_ADJUST, F_LEVEL = "调整", "级别"
+FIELDS = (F_NAME, F_KIND, F_OPTIONS, F_REQUIRED, F_WHEN, F_HINT, F_STOP, F_ADJUST, F_LEVEL, F_REASON)
+
+#: 一项的三种级别（2026-10-14 用户：「用户可以选择哪些需要查的项比较重要，于是缺少的时候需要在资源界面的标签上就标红」
+#: +「飞边、充气、以及各种加工选项很多时候都不是必查项目，这些默认是不会提醒没收到的」）：
+#: 重要 = 必答，没收到时卡片状态片标红；必答 = 没收到算缺；可不填 = 没收到不算缺，读到了才写进收件箱、不催
+LEVEL_IMPORTANT, LEVEL_REQUIRED, LEVEL_OPTIONAL = "重要", "必答", "可不填"
+LEVELS = (LEVEL_IMPORTANT, LEVEL_REQUIRED, LEVEL_OPTIONAL)
 
 KIND_ZH = {"text": "填空", "choice": "单选", "file": "附件"}
 _KIND_WORDS = {**{v: k for k, v in KIND_ZH.items()}, **{k: k for k in KIND_ZH}}
@@ -150,6 +171,21 @@ class StopItem:
     at: str = ""
 
 
+@dataclass(frozen=True)
+class LevelItem:
+    """给一项定级别（2026-10-14）：随程序发的、本厂加的都能定。存成规则中心里一行，同停用。"""
+
+    key: str
+    level: str
+    label: str = ""
+    reason: str = ""
+    page_id: int | None = None
+    status: str = ""
+    title: str = ""
+    by: str = ""
+    at: str = ""
+
+
 @dataclass
 class Layer:
     """这家公司在收件清单上改的那一层（`policy.load` 读出来、`apply` 盖上去）。"""
@@ -161,14 +197,17 @@ class Layer:
     notes: list = field(default_factory=list)        # 进收件箱「说明」组的话（哪一条没用上、为什么）
     #: apply 之后才知道的：被连带停掉的项 {键: 带走它的那一项的名字}
     followed: dict = field(default_factory=dict)
+    levels: list = field(default_factory=list)       # 已确认的 LevelItem（2026-10-14）
+    pending_levels: list = field(default_factory=list)
 
     def copy(self) -> "Layer":
         return Layer(items=list(self.items), stops=list(self.stops), pending_items=list(self.pending_items),
-                     pending_stops=list(self.pending_stops), notes=list(self.notes), followed=dict(self.followed))
+                     pending_stops=list(self.pending_stops), notes=list(self.notes), followed=dict(self.followed),
+                     levels=list(self.levels), pending_levels=list(self.pending_levels))
 
     @property
     def empty(self) -> bool:
-        return not self.items and not self.stops
+        return not self.items and not self.stops and not self.levels
 
 
 # ---------------------------------------------------------------- 这个进程记着的那一份
@@ -299,6 +338,67 @@ def _resolve_builtin(text: str, lex: _Lex) -> tuple[str, str]:
     return "", f"清单里没有「{t}」这一项"
 
 
+def _resolve_any(text: str, lex: _Lex) -> tuple[str, str, str]:
+    """「充气」「充气（gas）」「付款方式（c12）」→ (键, 名字, 问题)：随程序发的、数据盘那份里的、本厂加的（已确认的）都认。"""
+    t = str(text or "").strip()
+    if not t:
+        return "", "", f"「{F_ADJUST}」后面没写是哪一项"
+    pool = dict(lex.tmpl)
+    pool.update(lex.builtins)
+    pool.update(lex.customs)
+    m = _KEYED.match(t)
+    if m:
+        spec = pool.get(m.group(2))
+        if spec is not None:
+            return spec.key, spec.label, ""
+        return "", "", f"清单里没有「{t}」这一项"
+    want = norm_text(t)
+    for spec in pool.values():
+        if norm_text(spec.label) == want:
+            return spec.key, spec.label, ""
+    return "", "", f"清单里没有「{t}」这一项"
+
+
+def _parse_level(got: dict, reason: str, lex: _Lex) -> tuple:
+    """「调整：X」+「级别：…」那一种（2026-10-14）。可不填只许给放得宽的项：判不得的（客户名称、产品明细、尺寸、加工……）
+    与决定着好几项问不问的，同收件规则「不算缺」那一道（`policy.can_relax`，判据只此一处）。"""
+    problems: list = []
+    extra = [name for name in got if name not in (F_ADJUST, F_LEVEL)]
+    if extra:
+        problems.append(f"写了「{F_ADJUST}」就只能再写「{F_LEVEL}」「{F_REASON}」（多了 {'、'.join(extra)}）")
+    n, text = got[F_ADJUST]
+    key, label, bad = _resolve_any(text, lex)
+    if bad:
+        problems.append(f"第 {n} 行{bad}")
+    if F_LEVEL not in got:
+        problems.append(f"少了「{F_LEVEL}」那一行")
+        return None, problems
+    ln, level_text = got[F_LEVEL]
+    level = _squash(level_text)
+    if level not in LEVELS:
+        problems.append(f"第 {ln} 行「{F_LEVEL}」写的是「{level_text}」，只认 {' / '.join(LEVELS)}")
+    if problems:
+        return None, problems
+    if level == LEVEL_OPTIONAL:
+        from bll.inbox import policy
+
+        ok, why = policy.can_relax(key, list(lex.active().values()), lex.settings)
+        if not ok:
+            return None, [f"第 {ln} 行：{why}，不许改成{LEVEL_OPTIONAL}"]
+    return LevelItem(key=key, level=level, label=label, reason=reason), []
+
+
+def level_of(raw) -> str:
+    """一项（清单里那一格的字典，或 `ItemSpec`）现在是什么级别。"""
+    if isinstance(raw, dict):
+        important, required = raw.get("important") is True, bool(raw.get("required", True))
+    else:
+        important, required = bool(getattr(raw, "important", False)), bool(getattr(raw, "required", True))
+    if important:
+        return LEVEL_IMPORTANT
+    return LEVEL_REQUIRED if required else LEVEL_OPTIONAL
+
+
 def _parse_options(text: str, n: int, problems: list) -> tuple:
     out: list = []
     seen: set = set()
@@ -386,6 +486,10 @@ def parse_body(body: str, lex: _Lex | None = None, *, own_key: str = "", with_co
             return None, problems
         label = (lex.tmpl.get(key) or lex.builtins.get(key)).label
         return StopItem(key=key, label=label, reason=reason), []
+    if F_ADJUST in got:
+        return _parse_level(got, reason, lex)
+    if F_LEVEL in got:
+        problems.append(f"第 {got[F_LEVEL][0]} 行：「{F_LEVEL}」只跟「{F_ADJUST}」一起写（新加的项用「{F_REQUIRED}」）")
     for must in (F_NAME, F_KIND):
         if must not in got:
             problems.append(f"少了「{must}」那一行")
@@ -487,10 +591,33 @@ def format_stop_body(stop: StopItem, lex: _Lex | None = None) -> str:
     return "\n".join([HEADER, f"{F_STOP}：{label}（{stop.key}）", f"{F_REASON}：{str(stop.reason or '').strip()}"])
 
 
+def format_level_body(item: LevelItem, lex: _Lex | None = None) -> str:
+    """给一项定级别的正文。`parse_body(format_level_body(x))` 往返稳定。"""
+    lex = lex if lex is not None else lexicon()
+    pool = dict(lex.tmpl)
+    pool.update(lex.builtins)
+    pool.update(lex.customs)
+    spec = pool.get(item.key)
+    label = spec.label if spec is not None else (item.label or item.key)
+    return "\n".join([HEADER, f"{F_ADJUST}：{label}（{item.key}）", f"{F_LEVEL}：{item.level}",
+                      f"{F_REASON}：{str(item.reason or '').strip()}"])
+
+
 def title_for(obj) -> str:
     if isinstance(obj, StopItem):
         return f"停用检查项：{obj.label or obj.key}"
+    if isinstance(obj, LevelItem):
+        return f"检查项级别：{obj.label or obj.key} {obj.level}"
     return f"检查项：{obj.label}"
+
+
+def slug_for(obj) -> str:
+    """库里这一条的 slug：新加的项都叫 inbox-item（身份靠编号），停用、级别按项的键各一条（同一项再交一次 = 一版改法）。"""
+    if isinstance(obj, StopItem):
+        return f"inbox-stop-{obj.key}"
+    if isinstance(obj, LevelItem):
+        return f"inbox-level-{obj.key}"
+    return "inbox-item"
 
 
 def readout(obj, lex: _Lex | None = None) -> str:
@@ -498,6 +625,8 @@ def readout(obj, lex: _Lex | None = None) -> str:
     lex = lex if lex is not None else lexicon()
     if isinstance(obj, StopItem):
         return f"停用 {obj.label or obj.key}"
+    if isinstance(obj, LevelItem):
+        return f"{obj.label or obj.key} 定为{obj.level}"
     bits = [f"新加 {obj.label}", KIND_ZH.get(obj.kind, obj.kind)]
     if obj.options:
         bits.append("、".join(obj.options))
@@ -512,10 +641,12 @@ def make_page(obj, *, updated_by: str = "", lex: _Lex | None = None) -> Page:
     """交成待确认的那一页（列值同收件规则：都是缺省、命中词带记号，`policy.make_page` 的口径）。"""
     lex = lex if lex is not None else lexicon()
     if isinstance(obj, StopItem):
-        body, slug = format_stop_body(obj, lex), f"inbox-stop-{obj.key}"
+        body = format_stop_body(obj, lex)
+    elif isinstance(obj, LevelItem):
+        body = format_level_body(obj, lex)
     else:
-        body, slug = format_item_body(obj, lex), "inbox-item"
-    return Page(slug=slug, title=title_for(obj), body=body, feature=INBOX_FEATURE, layout="any", stage="global",
+        body = format_item_body(obj, lex)
+    return Page(slug=slug_for(obj), title=title_for(obj), body=body, feature=INBOX_FEATURE, layout="any", stage="global",
                 doc_kind="", customer="", match_terms=(INBOX_SENTINEL,), kind=RULE_KIND, priority=2,
                 owner="", status="pending", source="db", updated_by=updated_by)
 
@@ -560,7 +691,7 @@ def build_layer(pages: list, base: dict) -> Layer:
     # 新加的项：先认名字、类型、选项（条件里可能用到别的新加项），再整条解析
     first: dict = {}
     for p in rows:
-        if _stop_like(p.body) or p.status != "confirmed":
+        if _stop_like(p.body) or _level_like(p.body) or p.status != "confirmed":
             continue
         key = item_key(p.db_id)
         obj, _bad = parse_body(p.body, lex, own_key=key, with_conds=False)
@@ -571,7 +702,7 @@ def build_layer(pages: list, base: dict) -> Layer:
             first[key] = _spec_of(replace(obj, page_id=p.db_id), 0)
     lex.customs = first
     for p in rows:
-        if _stop_like(p.body):
+        if _stop_like(p.body) or _level_like(p.body):
             continue
         key = item_key(p.db_id)
         # 重名的后来那一条不在 `first` 里：整条解析时照「和清单里的 X 重名」说
@@ -588,7 +719,30 @@ def build_layer(pages: list, base: dict) -> Layer:
     if loop:
         layer.items = [it for it in layer.items if it.key not in loop]
         layer.notes.append("检查项的「什么时候问」绕成了一圈，这几项没用上：" + "、".join(sorted(loop.values())))
+        for key in loop:
+            lex.customs.pop(key, None)
+    # 级别（2026-10-14）：本厂加的项也能定，所以等新加的项都认得了再解析；同一项有几条已确认的，编号最大那条作数
+    live_levels: dict = {}
+    for p in rows:
+        if not _level_like(p.body):
+            continue
+        obj, bad = parse_body(p.body, lex)
+        if not isinstance(obj, LevelItem):
+            if p.status == "confirmed":
+                layer.notes.append(f"检查项「{p.title or p.slug}」（编号 {p.db_id}）没用上：" + "；".join(bad))
+            continue
+        level = replace(obj, **_meta(p))
+        if p.status == "confirmed":
+            live_levels[level.key] = level
+        else:
+            layer.pending_levels.append(level)
+    layer.levels = list(live_levels.values())
     return layer
+
+
+def _level_like(body) -> bool:
+    got, _reason, _problems = _parse_fields(body)
+    return F_ADJUST in got
 
 
 def _stop_like(body) -> bool:
@@ -597,7 +751,7 @@ def _stop_like(body) -> bool:
 
 
 def is_new_item_body(body) -> bool:
-    """新加一项的正文（不是停用那一种）：存之前要对着库里现在的那几项查重名、认条件。"""
+    """新加一项、或给一项定级别的正文（不是停用那一种）：存之前要对着库里现在的那几项查重名、认条件、认得出本厂加的项。"""
     return is_item_body(body) and not _stop_like(body)
 
 
@@ -661,10 +815,21 @@ def apply(base: dict, layer: Layer | None) -> dict:
                 changed = True
     followed = {k: by for k, by in removed.items() if by}
     layer.followed = dict(followed)
+    # 级别（2026-10-14）：重要 = 必答 + 标红；必答；可不填。停掉的项不管
+    leveled: dict = {}
+    for lv in layer.levels:
+        raw = items.get(lv.key)
+        if raw is None:
+            continue
+        raw = dict(raw)
+        raw["required"] = lv.level != LEVEL_OPTIONAL
+        raw["important"] = lv.level == LEVEL_IMPORTANT
+        items[lv.key] = raw
+        leveled[lv.key] = lv.level
     out["items"] = items
     out["_base"] = base
     out["_company"] = {"stopped": sorted(s.key for s in layer.stops), "followed": followed,
-                       "custom": [it.key for it in layer.items]}
+                       "custom": [it.key for it in layer.items], "levels": leveled}
     return out
 
 
@@ -692,7 +857,7 @@ def _ordered(items: list) -> list:
 def company_part(settings: dict | None) -> dict:
     """盖过的 settings 里这一层留下的记号（停了哪几项、带走了哪几项、新加了哪几项）。没盖过回空的。"""
     got = (settings or {}).get("_company") if isinstance(settings, dict) else None
-    return got if isinstance(got, dict) else {"stopped": [], "followed": {}, "custom": []}
+    return got if isinstance(got, dict) else {"stopped": [], "followed": {}, "custom": [], "levels": {}}
 
 
 def signature(settings: dict | None) -> str:
@@ -719,6 +884,8 @@ SOURCE_SHIPPED = "随程序发"
 SOURCE_OWN = "本厂加的"
 ST_ON, ST_OFF, ST_FOLLOW, ST_OFF_PENDING, ST_NEW_PENDING, ST_EDIT_PENDING = (
     "在用", "停用", "跟着停用", "停用待确认", "待确认", "改法待确认")
+#: 级别（2026-10-14）：改过级别（已确认）/ 级别待确认
+ST_LEVELED, ST_LEVEL_PENDING = "改过级别", "级别待确认"
 
 
 @dataclass
@@ -737,6 +904,9 @@ class Row:
     hint: str = ""
     options: tuple = ()
     followed_by: str = ""
+    #: 2026-10-14 级别：现在生效的（重要 / 必答 / 可不填）与规则中心里定级别的那一条（「恢复」撤它）
+    level: str = ""
+    level_ref: str = ""
 
     @property
     def custom(self) -> bool:
@@ -747,7 +917,7 @@ def rows_of(base: dict, layer: Layer) -> list:
     """清单底 + 这一层 → 检查项窗上的那几行：随程序发的（在用 / 停用 / 跟着停用 / 停用待确认）在前，
     本厂加的（在用 / 改法待确认 / 待确认 / 跟着停用）在后。纯函数。"""
     lex = _make_lex(base, layer)
-    apply(base, layer)                    # 顺手把「被谁带走」记进 layer.followed
+    eff_items = (apply(base, layer).get("items") or {})   # 顺手把「被谁带走」记进 layer.followed
     followed = dict(layer.followed)
     stopped = {s.key: s for s in layer.stops}
     pending_stop = {s.key: s for s in layer.pending_stops}
@@ -781,6 +951,25 @@ def rows_of(base: dict, layer: Layer) -> list:
                        when=_cond_text(shown.conds, lex), source=SOURCE_OWN, status=status, ref=f"rule:{pid}",
                        item=shown, hint=shown.hint, options=tuple(shown.options),
                        followed_by=followed.get(it.key, "")))
+    return _with_levels(out, eff_items, layer)
+
+
+def _with_levels(rows: list, eff_items: dict, layer: Layer) -> list:
+    """每一行摆上现在生效的级别、定级别那一条的编号；在用的行改过级别的写「改过级别」、有待确认的写「级别待确认」。"""
+    live = {lv.key: lv for lv in layer.levels}
+    pend = {lv.key: lv for lv in layer.pending_levels}
+    out = []
+    for r in rows:
+        raw = eff_items.get(r.key)
+        level = level_of(raw) if isinstance(raw, dict) else level_of({"required": r.required})
+        got = pend.get(r.key) or live.get(r.key)
+        ref = f"rule:{got.page_id}" if got is not None and got.page_id is not None else ""
+        status = r.status
+        if status == ST_ON and r.key in pend:
+            status = ST_LEVEL_PENDING
+        elif status == ST_ON and r.key in live:
+            status = ST_LEVELED
+        out.append(replace(r, level=level, level_ref=ref, status=status))
     return out
 
 
@@ -862,6 +1051,41 @@ def stop_items(conn, keys, *, reason: str = "") -> tuple[int, str]:
     return done, " ".join(s for s in said if s)
 
 
+def save_levels(conn, picks, level: str, *, reason: str = "") -> tuple[int, str]:
+    """给几项定级别（2026-10-14）：`picks` = [(项的键, 那一项现在定级别的那一条「rule:N」或空串), …]。
+    每一项一条（审核时一条条看，同停用）；那一项已经有一条了就交一版改法。有「审核确认」的人交了当场生效。
+    返回 (交成了几条, 那几句)。"""
+    from bll.rules import store
+
+    if level not in LEVELS:
+        return 0, f"级别只认 {' / '.join(LEVELS)}。"
+    lex = lexicon()
+    pool = dict(lex.tmpl)
+    pool.update(lex.builtins)
+    pool.update(lex.customs)
+    done = 0
+    said: list = []
+    for key, base_ref in picks or []:
+        spec = pool.get(key)
+        if spec is None:
+            said.append(f"清单里没有「{key}」这一项。")
+            continue
+        item = LevelItem(key=key, level=level, label=spec.label, reason=reason)
+        page = make_page(item, updated_by=_proposer(), lex=lex)
+        problems = check_page(page, lex)
+        if problems:
+            said.append(f"「{spec.label}」没定成{level}：" + "；".join(str(p).rstrip("。") for p in problems) + "。")
+            continue
+        if base_ref:
+            page.db_id = _ref_num(base_ref)[1]
+        ok, one, ref = store.propose(conn, page, base=base_ref or None, updated_by=_proposer())
+        if ok:
+            done += 1
+            _live, one = _confirm_if_reviewer(conn, ref, one)
+        said.append(one)
+    return done, " ".join(s for s in said if s)
+
+
 def withdraw(conn, refs) -> str:
     """删掉本厂加的项、或撤掉一条停用（= 那一项恢复）：交给规则中心删（要「维护 AI 规则」，每一版与审计留着）。"""
     from bll.rules import store
@@ -875,7 +1099,8 @@ def _ref_num(ref: str) -> tuple[str, int | None]:
     return ref_kind(str(ref or ""))
 
 
-__all__ = ["ITEM_HEAD", "HEADER", "KIND_ZH", "CustomItem", "StopItem", "Layer", "is_item_body", "is_item_page",
-           "item_key", "parse_body", "format_item_body", "format_stop_body", "title_for", "readout", "make_page",
-           "check_page", "build_layer", "apply", "remember", "current", "reset", "lexicon", "base_settings",
-           "company_part", "signature", "custom_keys"]
+__all__ = ["ITEM_HEAD", "HEADER", "KIND_ZH", "CustomItem", "StopItem", "LevelItem", "Layer", "is_item_body",
+           "is_item_page", "item_key", "parse_body", "format_item_body", "format_stop_body", "format_level_body",
+           "title_for", "slug_for", "readout", "make_page", "check_page", "build_layer", "apply", "remember", "current",
+           "reset", "lexicon", "base_settings", "company_part", "signature", "custom_keys", "level_of", "save_levels",
+           "LEVELS", "LEVEL_IMPORTANT", "LEVEL_REQUIRED", "LEVEL_OPTIONAL"]

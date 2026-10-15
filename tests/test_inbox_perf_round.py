@@ -195,7 +195,8 @@ def test_model_unavailable_round_does_not_enter_read_order(tmp_path, monkeypatch
     assert [k for k, _v in got] == ["ev", "said"]
     assert got[1][1] == "AI 这次没读：没配模型"                 # 原话一字不差
     assert not got[0][1].fingerprint.endswith("|retry")
-    assert count.n() <= 22, count.sql                         # 原先 80 条
+    # 原先 80 条；2026-10-15 工厂能不能做改由 AI 照知识库判，一轮多读一次公司知识（AI 规则 + 知识页两条）
+    assert count.n() <= 24, count.sql
     assert count.n("SELECT * FROM orders WHERE id") == 1               # 这一单的行只读一遍
 
 

@@ -19,9 +19,15 @@ from bll.forms import load_draft, save_draft
 from bll.inbox import answers, checklist, policy, service
 from bll.inbox.checklist import CONFLICT, MISSING, RECEIVED
 from bll.inbox.config import inbox_settings
-from tests.inbox_builders import add_contract, add_file, add_material, add_order, add_task_sheet, item, new_db
+from tests.inbox_builders import add_contract, add_file, add_material, add_order, add_task_sheet, item, new_db, legacy_checklist
 
 _ACTOR = "czlq@PC-1"
+
+
+@pytest.fixture(autouse=True)
+def _old_checklist(monkeypatch):
+    """规则这台机器照 2026-10-14 之前那份清单测（加工选项都必答、没有「重要」），见 `inbox_builders.legacy_checklist`。"""
+    legacy_checklist(monkeypatch)
 
 
 @pytest.fixture(autouse=True)

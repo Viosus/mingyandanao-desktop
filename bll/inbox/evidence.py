@@ -495,50 +495,63 @@ def _from_lines(data: OrderData) -> list[Evidence]:
 
     for config, group in config_groups([r for r in rows if not note_row(r)]):
         n = len(group)
-        spec = glass_spec.read(config)
         base = dict(source="料单 · 玻璃配置", quote=config, scope=config or "（没写配置）", lines=n)
-        if spec.unreadable:
+        out.extend(config_evidence(config, n, base))
+    return out
+
+
+def config_evidence(config: str, n: int, base: dict, *, unreadable_partial: bool = True) -> list[Evidence]:
+    """一种玻璃配置能读出的几项：加工、钢化、均质、膜系、铝条、充气、胶片厚度 / 类别 / 颜色（`glass_spec.read`，零模型）。
+    `base` = 每条证据都带的那几格（出处、原文、按哪种配置分组、几行；AI 读来的另带 kind / rule / file_id / by_model）。
+
+    料单逐行（`_from_lines`）与 AI 读到的产品配置（`ai_read.product_configs`，2026-10-15 用户「要补」）共用这一份读法。
+    `unreadable_partial`：读不出的配置记一条「加工：没收齐」（料单：那几行确实是玻璃、只是没写清）；AI 读来的读不出就不记
+    ——那多半根本不是玻璃配置（「钢化玻璃」「付款方式」这种名字），记成没收齐会让「加工」恒算缺。"""
+    out: list[Evidence] = []
+    spec = glass_spec.read(config)
+    if spec.unreadable:
+        if unreadable_partial:
             out.append(Evidence("process", f"读不出：{config or '空'}", partial=f"{n} 行{spec.unreadable}", **base))
-            continue
-        proc = spec.process
-        if proc:
-            out.append(Evidence("process", proc, **base))
-        # 钢化：只有夹层 / 中空才问（问卷第 15 题的条件），单片的钢不钢已经在加工里
-        if proc in ("夹层", "中空", "夹层中空"):
-            tempers = [p.temper for p in spec.panes]
-            known = sorted(set(t for t in tempers if t))
-            if known:
-                partial = "有几片没写钢不钢" if "" in tempers else ""
-                out.append(Evidence("temper", "+".join(known), partial=partial, **base))
-        if any(p.homogenized for p in spec.panes):
-            out.append(Evidence("heat_soak", "是", **base))
-        coats = [p.coat for p in spec.panes if p.coat]
-        if coats:
-            shown = "、".join(dict.fromkeys(
-                "Low-E（没写几银）" if c == "?" else ("镀膜" if c == "镀膜" else f"{c}Low-E") for c in coats))
-            out.append(Evidence("coating", shown, aspect="coat", partial="膜系号、膜面没写",
-                                needs=(("series", "膜系号"), ("surface", "膜面")), **base))
-        if spec.spacers:
-            widths = _joined(f"{glass_spec.fmt_mm(s.mm)}{'Ar' if s.argon else 'A'}" for s in spec.spacers)
-            out.append(Evidence("spacer", widths, aspect="width", **base))
-            if all(s.argon for s in spec.spacers):
-                out.append(Evidence("gas", "氩气", **base))
-            elif any(s.argon for s in spec.spacers):
-                out.append(Evidence("gas", "一腔充氩一腔不充", off_option=True, **base))
-        if spec.films:
-            thick = _joined(glass_spec.fmt_mm(f.thickness_mm) for f in spec.films)
-            out.append(Evidence("film_thickness", thick, **base))
-            kinds = sorted({f.kind for f in spec.films})
-            origins = {f.origin for f in spec.films}
-            if "" in origins:
-                out.append(Evidence("film_type", "、".join(kinds), aspect="type",
-                                    partial="国产还是进口没写", **base))
-            else:
-                shown = "、".join(dict.fromkeys(f"{f.origin}{f.kind}" for f in spec.films))
-                out.append(Evidence("film_type", shown, aspect="type", **base))
-            colors = [f.color for f in spec.films if f.color]
-            if colors:
-                out.append(Evidence("film_color", "、".join(dict.fromkeys(colors)), **base))
+        return out
+    proc = spec.process
+    if proc:
+        out.append(Evidence("process", proc, **base))
+    # 钢化：只有夹层 / 中空才问（问卷第 15 题的条件），单片的钢不钢已经在加工里
+    if proc in ("夹层", "中空", "夹层中空"):
+        tempers = [p.temper for p in spec.panes]
+        known = sorted(set(t for t in tempers if t))
+        if known:
+            partial = "有几片没写钢不钢" if "" in tempers else ""
+            out.append(Evidence("temper", "+".join(known), partial=partial, **base))
+    if any(p.homogenized for p in spec.panes):
+        out.append(Evidence("heat_soak", "是", **base))
+    coats = [p.coat for p in spec.panes if p.coat]
+    if coats:
+        shown = "、".join(dict.fromkeys(
+            "Low-E（没写几银）" if c == "?" else ("镀膜" if c == "镀膜" else f"{c}Low-E") for c in coats))
+        out.append(Evidence("coating", shown, aspect="coat", partial="膜系号、膜面没写",
+                            needs=(("series", "膜系号"), ("surface", "膜面")), **base))
+    if spec.spacers:
+        widths = _joined(f"{glass_spec.fmt_mm(s.mm)}{'Ar' if s.argon else 'A'}" for s in spec.spacers)
+        out.append(Evidence("spacer", widths, aspect="width", **base))
+        if all(s.argon for s in spec.spacers):
+            out.append(Evidence("gas", "氩气", **base))
+        elif any(s.argon for s in spec.spacers):
+            out.append(Evidence("gas", "一腔充氩一腔不充", off_option=True, **base))
+    if spec.films:
+        thick = _joined(glass_spec.fmt_mm(f.thickness_mm) for f in spec.films)
+        out.append(Evidence("film_thickness", thick, **base))
+        kinds = sorted({f.kind for f in spec.films})
+        origins = {f.origin for f in spec.films}
+        if "" in origins:
+            out.append(Evidence("film_type", "、".join(kinds), aspect="type",
+                                partial="国产还是进口没写", **base))
+        else:
+            shown = "、".join(dict.fromkeys(f"{f.origin}{f.kind}" for f in spec.films))
+            out.append(Evidence("film_type", shown, aspect="type", **base))
+        colors = [f.color for f in spec.films if f.color]
+        if colors:
+            out.append(Evidence("film_color", "、".join(dict.fromkeys(colors)), **base))
     return out
 
 

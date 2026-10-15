@@ -62,7 +62,8 @@ def test_groups_rows_and_tooltips(shown):
     panel, _ = shown
     groups = [panel.tree().topLevelItem(i).text(0) for i in range(panel.tree().topLevelItemCount())]
     assert groups[0].startswith("没收到（") and any(g.startswith("有冲突（") for g in groups)
-    assert any(g.startswith("工厂能不能做：判断不了") for g in groups)
+    # 2026-10-15 起工厂能不能做由 AI 照知识库判：这份临时库里一页公司知识都没有，那一组照实说判断不了
+    assert any(g.startswith("工厂能不能做：") and "判断不了" in g for g in groups)
     sm = panel.row_for("salesman")
     assert sm.text(1) == "未提供" and sm.parent().text(0).startswith("没收到")
     gas = panel.row_for("gas")
@@ -113,8 +114,11 @@ def test_answer_dialog_fill_and_confirm(shown):
     def confirm(dlg):
         dlg._done("confirm")
     panel.answer_hook = confirm
-    assert panel.answer("heat_soak") == "confirm"
-    assert got == [("fill", "salesman", "张三"), ("confirm", "heat_soak", "否")]
+    # 2026-10-14 起「是否均质」缺省可不填、没提不推；拿配置里没有镀膜推出来的「膜系、膜面」当可推断的那一行
+    shown_value = panel.result().items[[r.spec.key for r in panel.result().items].index("coating")].value
+    assert shown_value.startswith("无镀膜")
+    assert panel.answer("coating") == "confirm"
+    assert got == [("fill", "salesman", "张三"), ("confirm", "coating", shown_value)]
 
 
 def test_empty_save_does_nothing():
@@ -126,7 +130,7 @@ def test_empty_save_does_nothing():
 
 def test_row_menus_and_double_click(shown):
     panel, _ = shown
-    inferred = panel.build_menu(panel.row_for("heat_soak"))
+    inferred = panel.build_menu(panel.row_for("coating"))
     assert [a.text() for a in inferred.actions()] == ["填写…", "确认"]
     received = panel.row_for("edge")
     menu = panel.build_menu(received)

@@ -53,7 +53,9 @@ def test_partial_and_conflict_are_reported(tmp_path):
     gas = item(res, "gas")
     assert gas.status == CONFLICT
     assert any(e.kind == INFERRED and "R 代表充氩气" in e.rule for e in gas.evidences)
-    assert res.chip() == (f"缺 {res.tally.missing} 项", service.LEVEL_MISSING)
+    # 尺寸是「重要」的（2026-10-14 缺省）：1 行没写宽高 = 没收齐、算缺，状态片标红
+    assert res.tally.important_missing == 1
+    assert res.chip() == (f"缺 {res.tally.missing} 项", service.LEVEL_IMPORTANT)
 
 
 def test_followup_text_lists_missing_and_conflicts(tmp_path):

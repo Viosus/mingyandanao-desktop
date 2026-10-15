@@ -37,12 +37,18 @@ from bll.inbox.checklist import MISSING, PARTIAL, PENDING, Evidence  # noqa: E40
 from bll.inbox.config import inbox_settings  # noqa: E402
 from bll.knowledge.model import INBOX_SENTINEL  # noqa: E402
 from tests.rules_fixtures import delete_rules_titled, set_rule_body, set_rule_status  # noqa: E402
-from tests.inbox_builders import add_contract, add_file, add_material, add_order, item, new_db  # noqa: E402
+from tests.inbox_builders import add_contract, add_file, add_material, add_order, item, new_db, legacy_checklist  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
 _ACTOR = "czlq@PC-1"
 _WHO = "张浩雨（czzhy）"
+
+
+@pytest.fixture(autouse=True)
+def _old_checklist(monkeypatch):
+    """规则这台机器照 2026-10-14 之前那份清单测（加工选项都必答、没有「重要」），见 `inbox_builders.legacy_checklist`。"""
+    legacy_checklist(monkeypatch)
 
 
 @pytest.fixture(autouse=True)
@@ -323,12 +329,37 @@ def test_excused_items_never_leave_the_chip_saying_just_done(tmp_path, switch):
     assert _evaluate(conn, oid).chip() == ("齐了", service.LEVEL_OK)
 
 
+#: 工厂能不能做由 AI 照知识库判（2026-10-15）：这几条用例给一页公司知识，判断照「能做」存好（不调模型）
+def _plant_pages():
+    from bll.knowledge.model import Page
+
+    return [Page(slug="plant", title="设备与加工能力", body="平钢化炉：长 400～22000，宽不超过 3600。", id="db:1",
+                 kind="doc", feature="any", status="confirmed", owner="")]
+
+
+def _judged(conn, oid):
+    """评一次；工厂能不能做还没判过就照「能做」存一份（依据是那一页的原文），再评一次。"""
+    from bll.inbox import capability_ai, evidence
+
+    res = _evaluate(conn, oid)
+    if res.capability_pending:
+        data = evidence.load(conn, oid)
+        job = capability_ai.prepare(data, res.items, res.products, inbox_settings(), pages=_plant_pages(),
+                                    said=res.requirements)
+        record = {"ok": True, "products": [{"product": n, "verdict": "ok",
+                                            "reasons": [{"why": "尺寸在钢化炉范围内", "quote": "宽不超过 3600"}]}
+                                           for n in job.products], "dropped": [], "pages": ["设备与加工能力"]}
+        assert capability_ai.store(conn, oid, capability_ai.finish(record, job, data), inbox_settings())
+        res = _evaluate(conn, oid)
+    return res
+
+
 def test_unasked_shape_and_drilling_keep_the_chip_off_done_and_the_factory_line_says_so(tmp_path):
     conn, oid = _order(tmp_path)
     _confirm_inferred(conn, oid)
     for key in ("salesman", "rebate", "fly_edge", "sealant", "seal_depth", "shape", "cnc"):
         answers.waive(conn, oid, key, actor=_ACTOR)
-    res = _evaluate(conn, oid)
+    res = _judged(conn, oid)
     assert res.tally.missing == 0 and res.excused() == 7
     assert res.chip() == ("异形 / 钻铣没问到", service.LEVEL_CONFIRM)
     said = "异形 / 钻铣没问到，按不异形、不钻铣判的"
@@ -336,15 +367,15 @@ def test_unasked_shape_and_drilling_keep_the_chip_off_done_and_the_factory_line_
     assert f"工厂判断：{res.capability.summary}" in res.summary()
     # 只放过「是否异形」：只说异形那一半
     answers.fill(conn, oid, "cnc", "否", actor=_ACTOR)
-    one = _evaluate(conn, oid)
+    one = _judged(conn, oid)
     assert one.chip() == ("异形没问到", service.LEVEL_CONFIRM)
     assert one.capability.summary.endswith("，异形没问到，按不异形判的")
-    # 没有料单明细（工厂判断本来就判断不了）时不接这一句
+    # 没有产品明细（工厂判断本来就判断不了）时不接这一句
     bare = new_db(tmp_path / "bare")
     oid2 = add_order(bare)
     answers.waive(bare, oid2, "shape", actor=_ACTOR)
-    nothing = _evaluate(bare, oid2)
-    assert nothing.capability.summary == "没收到料单明细，判断不了"
+    nothing = _judged(bare, oid2)
+    assert nothing.capability.summary == "没有产品明细，判断不了"
 
 
 def test_the_row_below_an_excused_control_item_says_it_follows(tmp_path, switch):

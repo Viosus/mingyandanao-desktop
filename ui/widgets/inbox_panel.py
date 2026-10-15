@@ -65,11 +65,14 @@ def _signature(result, ai_said: str) -> tuple:
     """这一份摆出来是什么样（比「要不要重摆」用）：每一项的状态、值、出处、说明、算不算缺的那几格，外加结论与说明页。
     「算不算缺」那几格必须在里面（2026-10-04）：标了「不算缺」之后状态与值一个字没变，不带它们页签就不重摆。"""
     items = tuple((r.spec.key, r.status, r.value, r.note, _sources(r.evidences),
-                   tuple((e.value, e.quote, e.rule) for e in r.evidences), _relaxed(r)) for r in result.items)
+                   tuple((e.value, e.quote, e.rule) for e in r.evidences), _relaxed(r),
+                   bool(getattr(r.spec, "important", False))) for r in result.items)
     cap = result.capability
     cap_sig = (cap.summary, tuple((g.config, g.status, g.lines, tuple(g.reasons)) for g in cap.groups),
                len(cap.missing)) if cap is not None else None
-    return (result.order_id, result.summary(), items, cap_sig, tuple(result.notes), ai_said)
+    # 产品明细与尺寸展开的那几行（2026-10-14）：读后记录多读出一行、改了一个尺寸，状态与值可能都没变
+    products = tuple(getattr(result, "products", None) or ())
+    return (result.order_id, result.summary(), items, cap_sig, tuple(result.notes), ai_said, products)
 
 
 def _sources(evidences) -> str:
@@ -79,7 +82,8 @@ def _sources(evidences) -> str:
 def _tooltip(res) -> str:
     from bll.inbox.checklist import STATUS_ZH
 
-    lines = [f"{res.spec.label}：{STATUS_ZH.get(res.status, res.status)}"]
+    level = "（重要）" if getattr(res.spec, "important", False) else ""
+    lines = [f"{res.spec.label}{level}：{STATUS_ZH.get(res.status, res.status)}"]
     if res.note:
         lines.append(res.note)
     for e in res.evidences:
@@ -344,10 +348,11 @@ class InboxPanel(QWidget):
                 if sub.childCount():
                     expanded[_group_key(sub.text(0))] = sub.isExpanded()
         self._tree.clear()
+        pieces = list(getattr(result, "products", None) or ())
         for name, rows in result.groups():
             group = self._group(f"{name}（{len(rows)}）")
             for r in rows:
-                self._row(group, r)
+                self._row(group, r, pieces, expanded)
             # 「不算缺」与「不用问 / 待定 / 可不填」缺省收起（哪几组由 service 定，`InboxResult.folded`）
             group.setExpanded(expanded.get(name, not result.folded(name)))
         self._capability(result, expanded)
@@ -375,7 +380,7 @@ class InboxPanel(QWidget):
         it.setData(0, _ROLE, None)
         return it
 
-    def _row(self, group: QTreeWidgetItem, res) -> None:
+    def _row(self, group: QTreeWidgetItem, res, pieces=(), expanded: dict | None = None) -> None:
         value = res.value
         if not value:
             value = res.note if res.status in ("pending", "not_needed") else "未提供"
@@ -387,6 +392,16 @@ class InboxPanel(QWidget):
         tip = _tooltip(res)
         for c in range(len(_COLUMNS)):
             item_data_tip(it, tip, c)
+        if getattr(res.spec, "important", False) and res.counts_as_missing:
+            # 重要的项没收到（2026-10-14）：这一行的名字与值标红，同卡片上那枚状态片（颜色是界面元素，不是字）
+            from PySide6.QtGui import QBrush
+
+            from ui.widgets.line_icons import token_color
+
+            red = QBrush(token_color("state.error"))
+            it.setForeground(0, red)
+            it.setForeground(1, red)
+        self._product_rows(it, res.spec.key, pieces, expanded or {})
         file_id = next((e.file_id for e in res.evidences if e.file_id), None)
         it.setData(0, _ROLE, {"key": res.spec.key, "status": res.status, "file_id": file_id,
                               "shown": res.value, "label": res.spec.label, "kind": res.spec.kind,
@@ -397,6 +412,29 @@ class InboxPanel(QWidget):
                               "asked": bool(getattr(res, "asked_by", "")),
                               "rule_ref": _rule_ref(res)})
 
+    def _product_rows(self, it: QTreeWidgetItem, key: str, pieces, expanded: dict) -> None:
+        """「产品明细」下面一种产品一行、「尺寸」下面一行尺寸一行（2026-10-14 用户：「全部产品都读出来，然后在 ai 收件箱里
+        可以详细展开查看」）。字与排法全在 `bll/inbox/products`（数据，铁律 12）；缺省收着，人展开过的照人的来。"""
+        from bll.inbox import products as pm
+
+        if key == pm.PRODUCT_KEY:
+            rows = [(pm.product_cells(p), p.file_id) for p in pm.products(pieces)]
+        elif key == pm.SIZES_KEY:
+            sized = pm.sized(pieces)
+            rows = [(pm.size_cells(i, p), p.file_id) for i, p in enumerate(sized[:pm.MAX_SIZE_ROWS], 1)]
+            if len(sized) > pm.MAX_SIZE_ROWS:
+                rows.append(((f"还有 {len(sized) - pm.MAX_SIZE_ROWS} 行", "", ""), None))
+        else:
+            return
+        for cells, file_id in rows:
+            sub = QTreeWidgetItem(it, list(cells))
+            for c, text in enumerate(cells):
+                if text:
+                    item_data_tip(sub, text, c)
+            sub.setData(0, _ROLE, {"piece": True, "file_id": file_id})
+        if rows:
+            it.setExpanded(expanded.get(_group_key(it.text(0)), False))
+
     def _capability(self, result, expanded: dict) -> None:
         cap = result.capability
         if cap is None:
@@ -405,8 +443,9 @@ class InboxPanel(QWidget):
 
         group = self._group(f"工厂能不能做：{cap.summary}")
         for g in cap.groups:
-            it = QTreeWidgetItem(group, [g.config, f"{STATUS_ZH.get(g.status, g.status)}（{g.lines} 行）",
-                                         "；".join(g.reasons)])
+            # 2026-10-15 起 AI 照知识库按产品判：只有产品名、没有逐行尺寸的那种（合同价档、AI 读到的产品明细）不写「0 行」
+            shown = STATUS_ZH.get(g.status, g.status) + (f"（{g.lines} 行）" if g.lines else "")
+            it = QTreeWidgetItem(group, [g.config, shown, "；".join(g.reasons)])
             tip = "\n".join([g.config] + list(g.reasons))
             for c in range(len(_COLUMNS)):
                 item_data_tip(it, tip, c)
@@ -458,6 +497,11 @@ class InboxPanel(QWidget):
     def _on_double(self, item: QTreeWidgetItem, _col: int = 0) -> None:
         d = item.data(0, _ROLE) if item is not None else None
         if not isinstance(d, dict):
+            return
+        if d.get("piece"):
+            # 产品明细 / 尺寸展开的那一行：打开它出自的那份文件
+            if d.get("file_id"):
+                self.open_file_requested.emit(int(d["file_id"]))
             return
         if d["status"] in ("received",) and d.get("file_id"):
             self.open_file_requested.emit(int(d["file_id"]))
@@ -545,6 +589,10 @@ class InboxPanel(QWidget):
         if not isinstance(d, dict):
             return None
         menu = QMenu(self)
+        if d.get("piece"):
+            if d.get("file_id"):
+                menu.addAction("打开出处文件", lambda: self.open_file_requested.emit(int(d["file_id"])))
+            return menu if menu.actions() else None
         key = d["key"]
         if d["status"] in _ASKABLE:
             menu.addAction("填写…", lambda: self.answer(key))

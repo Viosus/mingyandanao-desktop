@@ -749,6 +749,8 @@ class CardDelegate(QStyledItemDelegate):
     #: 状态片的级别 → (字的颜色, 底色, 底色透明度)。级别名见 `bll/inbox/service` 的 LEVEL_*
     _STATUS_COLORS = {
         "warn": ("state.warn", "state.warn", 40),
+        # 缺的里面有「重要」的项（2026-10-14）：实心红底白字，比「有冲突」那种淡红底更显眼（与危险按钮同一对色，过对比度）
+        "alarm": ("text.onDanger", "state.errorBg", 255),
         "error": ("state.error", "state.errorSoft", 255),
         "out": ("accent.primary", "accent.soft", 255),
         "wait": ("state.info", "state.info", 36),

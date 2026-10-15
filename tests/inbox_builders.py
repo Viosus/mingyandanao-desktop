@@ -63,6 +63,36 @@ def add_task_sheet(conn, oid, fid=None, *, salesman="", packaging="", remark="",
     return int(cur.lastrowid)
 
 
+def legacy_checklist(monkeypatch) -> None:
+    """把随程序发的收件清单换回 2026-10-14 之前那一份：加工选项（磨边、异形、钻铣、马克、均质、飞边、充气、封胶、胶深）
+    都是必答、哪一项都不「重要」（`bll.inbox.config.LEGACY_ITEMS`）。
+
+    收件规则、「这一单不算缺」那几份测试测的是**规则怎么放宽必答的项**，原型单的数（中空单缺 7 → 0……）都是照那一份
+    清单量的；2026-10-14 起这几项缺省可不填，规则对它们本来就没事可做。那几份测试照旧在老清单上跑，钉住规则这台机器；
+    新缺省（可不填不催、重要的标红）另在 `tests/test_inbox_levels_products.py` 里测。只换模板，数据盘那一层照旧。"""
+    import copy
+
+    from bll import config as _cfg
+    from bll.inbox.config import LEGACY_ITEMS
+
+    real = _cfg.load_template_yaml
+
+    def old_template(stem):
+        got = real(stem)
+        if stem != "inbox" or not isinstance(got, dict):
+            return got
+        got = copy.deepcopy(got)
+        items = got.get("items") or {}
+        for key, raw in LEGACY_ITEMS.items():
+            if key in items:
+                items[key] = copy.deepcopy(raw)
+        return got
+
+    monkeypatch.setattr(_cfg, "load_template_yaml", old_template)
+    # 数据盘与安装目录都没有 inbox.yaml 时，`load_inbox_config` 退到模板本身——那一份也得是老的，不然它盖回新缺省
+    monkeypatch.setattr(_cfg, "load_inbox_config", lambda: old_template("inbox"))
+
+
 def item(result, key):
     for r in result.items:
         if r.spec.key == key:

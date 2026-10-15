@@ -13,9 +13,15 @@
 #   label     名字（界面与追问清单上的说法）
 #   kind      text 填空 / choice 单选 / file 要附的资料
 #   options   单选的选项（逐字照问卷）
-#   required  必答；false 的没收到不算「缺」
-#   when      出现条件 {另一项的键: [那一项取哪几个值时才问]}；不写 = 恒问
+#   required  必答；false 的没收到不算「缺」（可不填：文件里读到了才写进收件箱，没提到不催）
+#   important true = 重要：这一项没收到时，资源页卡片上那枚状态片标红（2026-10-14）
+#   when      出现条件 {另一项的键: [那一项取哪几个值时才问]}；不写 = 恒问。控制项是可不填的、文件里又没提到时，
+#             下游跟着不问（没提飞边，就不问飞边图纸）
 #   multi     true = 一单里可以按玻璃配置分几种值（中空 60 行、钢化单片 15 行），不算冲突
+#
+# 级别（重要 / 必答 / 可不填）在资源页「AI收件箱」页签的「检查项」窗里按公司改，全公司一样；这里是随程序发的缺省。
+# 加工选项（磨边、异形、钻铣、马克、均质、飞边、充气、封胶、胶深）缺省可不填（2026-10-14 用户：「很多时候都不是
+# 必查项目，这些默认是不会提醒没收到的，只有 ai 查看了图纸和文件后发现有相关加工要求才会读了然后写进收件箱里」）。
 
 spec_version: 1
 
@@ -26,8 +32,8 @@ items:
   project_name:   {qno: 3, label: 项目名称, kind: text, required: true}
   contact_phone:  {qno: 3, label: 联系人电话, kind: text, required: true}
   invoice_info:   {qno: 4, label: 客户开票信息, kind: text, required: false}
-  product_detail: {qno: 5, label: 产品明细, kind: file, required: true}
-  sizes:          {qno: 6, label: 尺寸, kind: file, required: true}
+  product_detail: {qno: 5, label: 产品明细, kind: file, required: true, important: true}
+  sizes:          {qno: 6, label: 尺寸, kind: file, required: true, important: true}
   rebate:
     qno: 7
     label: 是否有返利
@@ -40,6 +46,7 @@ items:
     kind: choice
     options: [普通单片, 钢化单片, 夹层, 中空, 夹层中空]
     required: true
+    important: true
     multi: true
   coating:        {qno: 9, label: 膜系、膜面, kind: text, required: true, multi: true}
   edge:
@@ -47,13 +54,13 @@ items:
     label: 磨边
     kind: choice
     options: [精磨四边, 粗磨四边, 其他]
-    required: true
+    required: false
   shape:
     qno: 11
     label: 是否异形
     kind: choice
     options: [是（附图纸）, 否]
-    required: true
+    required: false
   shape_drawing:
     qno: 12
     label: 异形图纸
@@ -65,7 +72,7 @@ items:
     label: 钻铣 / 加工中心
     kind: choice
     options: [是（附图纸）, 否]
-    required: true
+    required: false
   cnc_drawing:
     qno: 14
     label: 钻铣 / 加工中心图纸
@@ -85,7 +92,7 @@ items:
     label: 马克
     kind: choice
     options: [打CCC, 打CCC+代码, 打客户自带标, 不打任何钢化标]
-    required: true
+    required: false
     when: {process: [钢化单片, 夹层, 中空, 夹层中空]}
   mark_drawing:
     qno: 17
@@ -104,7 +111,7 @@ items:
     label: 是否均质
     kind: choice
     options: [是, 否]
-    required: true
+    required: false
     multi: true
     when: {process: [钢化单片, 夹层, 中空, 夹层中空]}
   fly_edge:
@@ -112,7 +119,7 @@ items:
     label: 飞边
     kind: choice
     options: [是（附图纸）, 否]
-    required: true
+    required: false
     when: {process: [夹层, 中空, 夹层中空]}
   fly_edge_drawing:
     qno: 21
@@ -132,7 +139,7 @@ items:
     label: 充气
     kind: choice
     options: [氩气, 否, 其他]
-    required: true
+    required: false
     multi: true
     when: {process: [中空, 夹层中空]}
   sealant:
@@ -140,13 +147,13 @@ items:
     label: 封胶
     kind: choice
     options: [黑色结构胶, 其他]
-    required: true
+    required: false
     when: {process: [中空, 夹层中空]}
   seal_depth:
     qno: 25
     label: 胶深（结构胶+铝隔条）
     kind: text
-    required: true
+    required: false
     when: {process: [中空, 夹层中空]}
   film_thickness:
     qno: 26
@@ -305,7 +312,7 @@ form_draft_keys:
 
 # 可推断的规则开关（规则本身写在 bll/inbox/infer.py，依据取自工艺文档与问卷条件）
 infer:
-  # 配置与加工要求里都没提「均质」→ 可推断「否」（请确认）
+  # 配置与加工要求里都没提「均质」→ 可推断「否」（请确认）。「是否均质」可不填时（缺省）不推：没提就是没提，不催
   absent_heat_soak_means_no: true
   # 配置里没有 Low-E / 镀膜 → 膜系膜面可推断「无镀膜」
   absent_coating_means_none: true
@@ -335,6 +342,19 @@ ai:
   auto_orient: true
   # 一份 PDF 里最多几页扫描页逐页问方向；后面的扫描页照前面问过的那几页（说法一样才转）
   orient_scan_pages: 5
+
+# 工厂能不能做（2026-10-15 用户「工厂能不能做是要看知识库中的内容的」）：AI 读知识库「公司知识」里人工确认过的页
+# （设备与加工能力、作业指导书……），对照这一单的产品与尺寸逐种判能做 / 外协 / 要确认，每条依据都要是知识库原文
+# （程序逐字核对）。一单判一次、只在后台跑、判过的存下来，之后只在文件夹里加了新文件时再判。比较耗 token，
+# 费用高了再改判法（见代码地图 docs/claude/平台/24）。判法在 bll/inbox/capability_ai.py；plant.yaml 收件箱不再用来判
+capability:
+  enabled: true
+  # 留空 = 上面 ai.model
+  model: ""
+  # 每种产品交给模型的逐行尺寸最多几行（最长边 / 最短边照全部行算）
+  max_rows_per_product: 30
+  # 一次最多交给模型多少字的公司知识（对话那一档只有 3000 字，按命中词挑上的作业指导书会把「设备与加工能力」挤掉）
+  knowledge_chars: 8000
 
 # 资源页刷新后一轮最多重算几单
 scan:

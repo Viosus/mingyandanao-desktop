@@ -2088,8 +2088,7 @@ class PagesPanel(QWidget):
                         obj = None
                     if obj is not None:
                         page.title = title or custom_items.title_for(obj)
-                        page.slug = slug or ("inbox-item" if isinstance(obj, custom_items.CustomItem)
-                                             else f"inbox-stop-{obj.key}")
+                        page.slug = slug or custom_items.slug_for(obj)
                     return page
                 try:
                     lex = self._inbox_lexicon()

@@ -83,8 +83,13 @@ NOT_READ_TOO_BIG = "文件有 {size}，超过交给 AI 读的上限 {cap}"
 
 #: 读法的版本（存进读后记录的 `rev`）。2 = 2026-10-14：读之前先自动摆正（PDF 逐页、图片，`bll/formats/auto_orient`），
 #: 没有文字层的矢量图纸 PDF 交给视觉模型认。照老读法读过的 PDF 与图片（没有 `rev` 或比它小）在近 `auto_read_days`
-#: 天内会再读一遍——倒着的 PDF 原先抽出来的字是逐字倒读的（「93395.15」读成「51.59339」），过得了闸门、却是错的
-READER_REV = 2
+#: 天内会再读一遍——倒着的 PDF 原先抽出来的字是逐字倒读的（「93395.15」读成「51.59339」），过得了闸门、却是错的。
+#: 3 = 2026-10-14 产品明细全部读出来：提示词要模型把每一种产品、每一行尺寸都交出来（原先交一条就算答过），图纸上程序整理的
+#: 玻璃清单改由程序读。照老读法读过、交过「产品明细」「尺寸」的近几天的文件，与图纸，再读一遍（`stale`）
+READER_REV = 3
+#: 2 那一版的改动只涉及 PDF 与图片（摆正）；3 那一版只涉及交过产品明细 / 尺寸的、与图纸
+_REV_ORIENT = 2
+_REV_PRODUCTS = 3
 #: 摆不摆正（`config/inbox.yaml` 的 `ai.auto_orient`，铁律 4）；数据盘那份没有这一格时照这个
 AUTO_ORIENT = True
 #: 一份 PDF 里最多几页扫描页逐页问视觉模型方向（`ai.orient_scan_pages`）；有文字层的页按字的方向判，不花钱
@@ -126,10 +131,16 @@ class FileFacts:
     rev: int = 0
     #: 读的时候清单上这家厂自己加的那几项是什么样（`custom_items.signature`）；空 = 没有自己加的项
     items_tag: str = ""
+    #: 原文里说加工方式、用什么设备、先后顺序、特殊工艺的原句（逐字，过了 `gate_requirements`；2026-10-15）。
+    #: 清单上那几项的值是归过一的（「是否异形：是」），「需水刀切割圆弧」「先钢化后镀膜」这种话只在原句里——
+    #: 判工厂能不能做（`capability_ai`）要看它。老记录没有这一格 = 空
+    requirements: list = field(default_factory=list)
 
     def to_dict(self) -> dict:
         out = {"items": self.items, "transcribed": self.transcribed, "dropped": self.dropped,
                "note": self.note, "ok": self.ok}
+        if self.requirements:
+            out["requirements"] = list(self.requirements)
         if self.final:
             out["final"] = True
         if self.origin:
@@ -149,7 +160,8 @@ class FileFacts:
         return cls(items=list(d.get("items") or []), transcribed=bool(d.get("transcribed")),
                    dropped=list(d.get("dropped") or []), note=str(d.get("note") or ""),
                    ok=bool(d.get("ok")), final=bool(d.get("final")), origin=str(d.get("origin") or ""),
-                   rev=rev, items_tag=str(d.get("items_tag") or ""))
+                   rev=rev, items_tag=str(d.get("items_tag") or ""),
+                   requirements=[str(x) for x in d.get("requirements") or [] if isinstance(x, str) and x.strip()])
 
 
 @dataclass
@@ -203,6 +215,18 @@ def _bare(text: str) -> str:
 
 #: 原文片段最多多长：提示词写的是 60 字，放宽一点；一整篇当片段，数字检查就形同虚设
 _QUOTE_MAX = 80
+#: 「产品明细」「尺寸」的片段可以比值本身多这么多字（2026-10-15 真模型：冠鲁回传合同扫描件上的三玻两腔夹胶配置一行就 70 多字，
+#: 「8mm超白钢化+1.9PVB(透明)+8mm超白双银Low-E钢化+18Ar(结)+…【无飞边】」，按 80 字一刀切 8 种产品丢了 4 种）
+_QUOTE_OVER_VALUE = 40
+
+
+def _quote_cap(key: str, value: str) -> int:
+    """片段的上限：一般 80 字；产品明细、尺寸按值本身的长度放宽（片段只许比值多 `_QUOTE_OVER_VALUE` 字，整篇照旧当不了片段）。"""
+    from bll.inbox.products import PRODUCT_KEYS
+
+    if key in PRODUCT_KEYS:
+        return max(_QUOTE_MAX, len(_squash(value)) + _QUOTE_OVER_VALUE)
+    return _QUOTE_MAX
 #: 「是否…」这类项上，「无 / 没有 / 否」是真回答（否），不是占位话
 _NO_WORDS = {"无", "没有", "否", "不", "不需要", "不用"}
 _TOKEN_RE = re.compile(r"[一-鿿]+|[A-Za-z0-9]+(?:[.\-][A-Za-z0-9]+)*")
@@ -260,8 +284,9 @@ def gate(raw_items, source_text: str, specs: list, *, own=(), negations: dict | 
         if not quote or squashed_quote not in src:
             dropped.append(f"{name}「{value}」：给的原文片段在文件里找不到")
             continue
-        if len(squashed_quote) > _QUOTE_MAX:
-            dropped.append(f"{name}「{value}」：给的原文片段太长（超过 {_QUOTE_MAX} 字）")
+        cap = _quote_cap(key, value)
+        if len(squashed_quote) > cap:
+            dropped.append(f"{name}「{value}」：给的原文片段太长（超过 {cap} 字）")
             continue
         if key in _OWN_KEYS and any(o in _bare(value) for o in own):
             dropped.append(f"{name}「{value}」：是本厂自己的，不是客户的")
@@ -275,8 +300,95 @@ def gate(raw_items, source_text: str, specs: list, *, own=(), negations: dict | 
         if bad:
             dropped.append(f"{name}「{value}」：数字 {'、'.join(bad)} 不在原文片段里")
             continue
-        kept.append({"key": key, "value": value, "quote": quote[:120]})
+        extra, why = _size_extras(raw, key, squashed_quote, quote, is_placeholder, source_text)
+        if why:
+            dropped.append(f"{name}「{value}」：{why}")
+            continue
+        kept.append({"key": key, "value": value, "quote": quote[:120], **extra})
     return kept, dropped
+
+
+#: 加工要求原句：一句最长多少字（提示词说 60）、一段最多收几句、一份文件最多存几句
+REQ_QUOTE_MAX = 80
+REQ_PER_CHUNK = 10
+REQ_PER_FILE = 20
+
+
+def gate_requirements(raw, source_text: str) -> tuple[list[str], list[str]]:
+    """模型交回来的加工要求原句（`requirements`）过闸门：要**逐字**在交给它的那一段原文里、不超过 `REQ_QUOTE_MAX` 字，
+    占位话不要，同一句只收一次，一段最多 `REQ_PER_CHUNK` 句。返回 (留下的, 丢掉的原因)。不是列表就当没交。"""
+    from bll.formats.ai_convert import is_placeholder
+
+    src = _squash(source_text)
+    kept: list[str] = []
+    seen: set = set()
+    dropped: list[str] = []
+    for raw_line in raw if isinstance(raw, list) else []:
+        line = str(raw_line if isinstance(raw_line, str) else "").strip()
+        if not line or is_placeholder(line):
+            continue
+        sq = _squash(line)
+        if sq in seen:
+            continue
+        if sq not in src:
+            dropped.append(f"加工要求原句「{line[:40]}」在文件里找不到")
+            continue
+        if len(sq) > REQ_QUOTE_MAX:
+            dropped.append(f"加工要求原句「{line[:40]}…」太长（超过 {REQ_QUOTE_MAX} 字）")
+            continue
+        seen.add(sq)
+        kept.append(line)
+        if len(kept) >= REQ_PER_CHUNK:
+            break
+    return kept, dropped
+
+
+def requirement_lines(rows) -> list[str]:
+    """这一单读后记录里的加工要求原句（`fact_rows` 的结果），按文件顺序、去重。给 `capability_ai` 交给模型。"""
+    out: list[str] = []
+    seen: set = set()
+    for _f, facts, _name, _old in rows or []:
+        for line in getattr(facts, "requirements", None) or []:
+            sq = _squash(line)
+            if sq and sq not in seen:
+                seen.add(sq)
+                out.append(str(line))
+    return out
+
+
+#: 「尺寸」那一条能多带的三格（2026-10-14 产品明细全部读出来）：格名 → 说的时候叫什么
+_SIZE_EXTRAS = (("qty", "数量"), ("no", "编号"), ("name", "产品"))
+
+
+def _size_extras(raw: dict, key: str, squashed_quote: str, quote: str, is_placeholder,
+                 source_text: str = "") -> tuple[dict, str]:
+    """「尺寸」那一条带的数量 / 编号 / 产品：数量里的数、编号的每个词要在这一行的片段里；**产品要在交给模型的原文里**
+    （不必在这一行）。有一格对不上整条不要（同「值里的数不在片段里」那一道：一行尺寸配错了数量，比少一行糟）。别的项不带这几格。
+
+    产品为什么放宽到整段原文（2026-10-15 真模型跑出来的）：下单资料、聊天记录常写成「1、6钢化+12Ar+6Low-E钢化中空，
+    C1 1500×2100 4片，C2 1200×1800 6片」，产品名在分组那一行上、尺寸行里没有；qwen 照样把分组的产品名填进每一行的 name，
+    要求它逐字在那一行里，五行尺寸一行不剩、「尺寸」整项成了没收到（重要的，卡片还标红）。产品名是原文里真写着的字，
+    挂到哪一行是模型的判断——页签上那一格本来就要人对着原件看。"""
+    from bll.inbox.products import SIZES_KEY
+
+    if key != SIZES_KEY:
+        return {}, ""
+    out: dict = {}
+    for field_name, zh in _SIZE_EXTRAS:
+        val = str(raw.get(field_name) if raw.get(field_name) is not None else "").strip()
+        if not val or is_placeholder(val):
+            continue
+        if field_name == "qty":
+            nums = _NUM_RE.findall(val)
+            if not nums or any(not _num_in_quote(n, squashed_quote, quote) for n in nums):
+                return {}, f"{zh}「{val}」不在原文片段里"
+        elif field_name == "name":
+            if not _value_in_quote(val, source_text or quote):
+                return {}, f"{zh}「{val}」原文里没有"
+        elif not _value_in_quote(val, quote):
+            return {}, f"{zh}「{val}」不在原文片段里"
+        out[field_name] = val
+    return out, ""
 
 
 # ---------------------------------------------------------------- 哪些文件要读
@@ -301,17 +413,19 @@ def _recent(f: dict, days: int, now: _dt.datetime) -> bool:
 
 
 def known_facts(conn: sqlite3.Connection, data: evidence.OrderData, settings: dict, *,
-                fresh: bool = False) -> dict:
+                fresh: bool = False, extra: dict | None = None) -> dict:
     """这一单（图纸以外）每份文件的读后记录，一条 `IN` 查询取齐（`facts_store.get_many`）：{指纹: 记录}。
 
     2026-10-04 卡顿与瘦身：原先 `model_evidence` 与 `pending_files` 各逐份 `facts_store.get`，一次 evaluate
     两倍文件数那么多趟库。现在**一次 evaluate 取一次**（`fresh=True`，`service.evaluate` 调），放在
     `data.facts` 里给这两处和后台那一单接着用；读后又存了新的（`read_order`）就作废，下一次 evaluate 重取。
-    表不在 / 没权限的探测、本机那份的退路、`facts_store.where()` 那句话都在 `get_many` 里，口径同 `get`。"""
+    表不在 / 没权限的探测、本机那份的退路、`facts_store.where()` 那句话都在 `get_many` 里，口径同 `get`。
+    `extra`：同一趟顺手取的别的记录（`facts_store.get_many`；evaluate 拿它取这一单存着的工厂能力判断）。"""
     ver = int(settings.get("spec_version") or 1)
     if not fresh and ver in data.facts:
         return data.facts[ver]
-    got = facts_store.get_many(conn, [fact_key(f) for f in data.files if not skipped(f, settings)], ver)
+    got = facts_store.get_many(conn, [fact_key(f) for f in data.files if not skipped(f, settings)], ver,
+                               extra=extra)
     data.facts = {ver: got}
     return got
 
@@ -374,13 +488,22 @@ def stale(got: dict | None, f: dict, settings: dict | None, *, parsed: bool = Fa
         sig = custom_items.signature(settings)
         if sig and str(got.get("items_tag") or "") != sig:
             return STALE_ITEMS
-        if rev < READER_REV and not parsed and (got.get("transcribed") or _orientable(f)):
+        if rev < _REV_ORIENT and not parsed and (got.get("transcribed") or _orientable(f)):
             return STALE_REV
+        if rev < _REV_PRODUCTS and not parsed and (str(got.get("origin") or "") == ORIGIN_DRAWING
+                                                    or _has_product_items(got)):
+            return STALE_REV                # 原先模型只交了第一种产品 / 第一行尺寸；图纸的清单原先由模型逐行抄
         return ""
-    if (rev < READER_REV and str(got.get("note") or "") == NOT_READ_DRAWING_NO_TEXT
+    if (rev < _REV_ORIENT and str(got.get("note") or "") == NOT_READ_DRAWING_NO_TEXT
             and read_drawings_on(settings)):
         return STALE_REV                    # 原先没有文字层的矢量图纸 PDF 不交给视觉模型认，现在认
     return ""
+
+
+def _has_product_items(got: dict) -> bool:
+    from bll.inbox.products import PRODUCT_KEYS
+
+    return any(isinstance(it, dict) and it.get("key") in PRODUCT_KEYS for it in (got.get("items") or []))
 
 
 def pending_files(conn: sqlite3.Connection, data: evidence.OrderData, settings: dict, *,
@@ -692,6 +815,48 @@ def _drawing_source(got, kind, vector_pdf: bool, *, should_stop=None) -> tuple[s
     return "", False, why, transient, ""
 
 
+#: 图纸正文里程序整理的那张玻璃清单的表头（`bll/formats/drawing_sheets.digest_lines` 写的，前五格）。
+#: 只认它的前五格：后面几格（加工图号、小图、要注意的）将来加减不影响这里；`tests/test_inbox_products.py` 拿
+#: `digest_lines` 真写一遍再读回来，两边对不上当场红
+_DIGEST_HEAD = ("玻璃编号", "数量", "宽", "高", "玻璃配置")
+
+
+def drawing_items(text: str) -> list[dict]:
+    """图纸正文里**程序整理好的**那张玻璃清单 → 读后记录里的「尺寸」几条（带 `program`，2026-10-14）。
+
+    那一段是 `open_drawing_full` 按块属性 / 轮廓读出来的（编号、数量、宽、高、配置），原先整段交给模型、模型再逐行抄回来
+    （claude-d4 2026-10-14 真跑：flash 把 72 行抄成 72 条「尺寸」，40 秒、几千 token）——数是程序读的，抄一遍只会多出抄错的机会。
+    现在程序照那一段直接读，模型不再问这两项（`read_one`）。「-」= 没有；只有编号没有宽高的（没找到轮廓）照样一行。
+    读出来的照旧只算可推断、要对着图纸核（2026-09-14 口径：CAD 里读出的数恒 needs_review）。"""
+    lines = str(text or "").splitlines()
+    out: list[dict] = []
+    head = None
+    for i, line in enumerate(lines):
+        cells = [c.strip() for c in line.split("|")]
+        if tuple(cells[:len(_DIGEST_HEAD)]) == _DIGEST_HEAD:
+            head = i
+            break
+    if head is None:
+        return out
+    for line in lines[head + 1:]:
+        if not line.strip() or line.lstrip().startswith(("【", "（还有")):
+            break
+        cells = [c.strip() for c in line.split("|")]
+        if len(cells) < len(_DIGEST_HEAD):
+            break
+        no, qty, w, h, cfg = (("" if c == "-" else c) for c in cells[:len(_DIGEST_HEAD)])
+        if not no:
+            continue
+        item = {"key": "sizes", "value": f"{w}×{h}" if w and h else "", "quote": line.strip()[:120],
+                "no": no, "program": True}
+        if qty:
+            item["qty"] = qty
+        if cfg:
+            item["name"] = cfg
+        out.append(item)
+    return out
+
+
 def _prompt(text: str, specs: list, settings: dict) -> str:
     from bll.config import load_prompt_text
 
@@ -712,19 +877,56 @@ def _prompt(text: str, specs: list, settings: dict) -> str:
 def prompt_rules(rules: str, specs: list) -> str:
     """提示词里玻璃那一段（`GLASS_MARK` 之后）只在清单上还有玻璃那几项（`GLASS_KEYS`）时交给模型
     （2026-10-14 用户「最后不能说只用于玻璃行业」：别的行业把随程序发的玻璃清单停掉之后，提示词里一个玻璃的字都不留）。
-    没有那个记号的整份照交。"""
-    head, mark, glass = str(rules or "").partition(GLASS_MARK)
-    if not mark:
-        return str(rules or "")
+    没有那个记号的整份照交。
+
+    `PRODUCTS_OPEN` / `PRODUCTS_CLOSE` 夹着的几段（「产品明细」「尺寸」要全部交、尺寸带哪几格，2026-10-14）只在清单上还有这两项时交：
+    图纸那份程序已经读了清单、这两项不问模型（`read_one`），2026-10-15 真模型跑出来——提示词里照留着「要全部交出来」那一条，
+    flash 照样把 73 行清单逐行抄回来（50 秒、六千多 token），抄完被程序扔掉。"""
+    from bll.inbox.products import PRODUCT_KEYS
+
     keys = {getattr(s, "key", "") for s in specs or []}
+    text = _products_block(str(rules or ""), keep=bool(keys & set(PRODUCT_KEYS)))
+    head, mark, glass = text.partition(GLASS_MARK)
+    if not mark:
+        return text
     if keys & set(GLASS_KEYS):
         return f"{head.rstrip()}\n\n{glass.strip()}"
     return head.rstrip()
 
 
+PRODUCTS_OPEN = "<!-- products -->"
+PRODUCTS_CLOSE = "<!-- /products -->"
+
+
+def _products_block(text: str, *, keep: bool) -> str:
+    """去掉记号（`keep`）或连记号带夹着的那几段一起去掉。记号没配对的照原样（别把后半份提示词吞了）。"""
+    out: list[str] = []
+    rest = text
+    while True:
+        head, mark, tail = rest.partition(PRODUCTS_OPEN)
+        out.append(head)
+        if not mark:
+            break
+        body, close, after = tail.partition(PRODUCTS_CLOSE)
+        if not close:
+            out.append(tail)
+            break
+        if keep:
+            out.append(body)
+        rest = after
+    return "".join(out)
+
+
 def ask(text: str, specs: list, settings: dict, *, should_stop=None, cfg: dict | None = None
         ) -> tuple[list, str, bool]:
-    """问一次模型。返回 (原样的 items, 没成时的说明, 没成是不是一时的)。
+    """问一次模型。返回 (原样的 items, 没成时的说明, 没成是不是一时的)。加工要求原句另见 `ask_full`。"""
+    items, _reqs, err, retry = ask_full(text, specs, settings, should_stop=should_stop, cfg=cfg)
+    return items, err, retry
+
+
+def ask_full(text: str, specs: list, settings: dict, *, should_stop=None, cfg: dict | None = None
+             ) -> tuple[list, list, str, bool]:
+    """问一次模型。返回 (原样的 items, 原样的加工要求原句 requirements, 没成时的说明, 没成是不是一时的)。
 
     一时的（连不上、按了停止、限流、key / 额度，见 `LlmError.retryable`）下一轮再读；截断、没按格式回答、
     内容审核没过、文件太大 / 格式不认这种重读多半一样，记成失败、不自动重读。"""
@@ -741,16 +943,17 @@ def ask(text: str, specs: list, settings: dict, *, should_stop=None, cfg: dict |
     except LlmError as exc:
         # 一时的才下一轮再读（`LlmError.retryable`）：内容审核没过、太大这类重来多半一样，记成没读成；
         # 欠费（百炼是 400 Arrearage）、key、限流算一时的，充了值 / 改了配置下一轮就读得上
-        return [], str(exc), getattr(exc, "retryable", True)
+        return [], [], str(exc), getattr(exc, "retryable", True)
     if result.stopped:
-        return [], "已停下来了", True
+        return [], [], "已停下来了", True
     if result.truncated:
-        return [], result.truncated_note, False
+        return [], [], result.truncated_note, False
     obj = extract_json_object(result.content)
     if not isinstance(obj, dict) or not isinstance(obj.get("items"), list):
         print(f"[inbox] 模型输出不是约定的 JSON: {result.content[:200]!r}", file=sys.stderr, flush=True)
-        return [], "模型这次没有按格式回答", False
-    return obj["items"], "", False
+        return [], [], "模型这次没有按格式回答", False
+    reqs = obj.get("requirements")
+    return obj["items"], reqs if isinstance(reqs, list) else [], "", False
 
 
 def read_one(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, specs: list, settings: dict, *,
@@ -772,13 +975,27 @@ def read_one(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, specs:
     kept: list[dict] = []
     dropped: list[str] = []
     seen: set = set()
+    reqs: list[str] = []
+    # 图纸上程序整理好的玻璃清单（2026-10-14）：程序照那一段读「尺寸」，模型不再问「产品明细」「尺寸」这两项
+    # （它只会把清单逐行抄回来，见 `drawing_items`）；别的项照旧交给模型
+    skip_keys: tuple = ()
+    if origin == ORIGIN_DRAWING and not transcribed:
+        from bll.inbox.products import PRODUCT_KEYS
+
+        prog = drawing_items(text)
+        if prog:
+            kept.extend(prog)
+            skip_keys = PRODUCT_KEYS
+            specs = [s for s in specs if s.key not in PRODUCT_KEYS]
+            if not specs:
+                chunks = []
     for cut in chunks:
         if should_stop is not None and should_stop():
             # 停在半路：这一份一条都不交（半截结果比没有更糟），按一时没成处理、下一轮再读
             out = FileFacts(ok=False, note="已停下来了", transcribed=transcribed, origin=origin)
             out.retry = True
             return out
-        items, err, retry = ask(cut, specs, settings, should_stop=should_stop, cfg=cfg)
+        items, said, err, retry = ask_full(cut, specs, settings, should_stop=should_stop, cfg=cfg)
         if err:
             # **一段没成整份算没成**：前几段读成了也不存——存下去这一份就算「读过了」，没读成的那几段再也不会有人读
             out = FileFacts(ok=False, note=err, transcribed=transcribed, origin=origin)
@@ -786,6 +1003,9 @@ def read_one(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, specs:
             # 按了停止回来的那一句也是 retry，但停止由 `read_order` 自己看 should_stop，不算模型用不上
             out.model_busy = retry and not (should_stop is not None and should_stop())
             return out
+        if skip_keys:
+            # 程序已经读了这两项、没问模型；它照样交回来的不算「不是清单上的项」，悄悄不要
+            items = [it for it in items if not (isinstance(it, dict) and str(it.get("key") or "") in skip_keys)]
         # 每一段只拿它自己那一段原文过闸门：quote 必须逐字在**交给模型的那一段**里
         got, lost = gate(items, cut, specs, own=own, negations=negations)
         for item in got:
@@ -794,11 +1014,15 @@ def read_one(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, specs:
                 seen.add(mark)
                 kept.append(item)
         dropped.extend(d for d in lost if d not in dropped)
-    covered = chunk_end(text, chunks)
+        lines, lost = gate_requirements(said, cut)
+        known_lines = {_squash(x) for x in reqs}
+        reqs.extend(x for x in lines if _squash(x) not in known_lines)
+        dropped.extend(d for d in lost if d not in dropped)
+    covered = chunk_end(text, chunks) if chunks else len(text)
     notes = [n for n in (told, f"只读了前 {covered} 字，后面的没交给 AI" if covered < len(text) else "",
                          why if transcribed else "") if n]
     return FileFacts(items=kept, transcribed=transcribed, dropped=dropped, note="；".join(notes), ok=True,
-                     origin=origin)
+                     origin=origin, requirements=reqs[:REQ_PER_FILE])
 
 
 #: 长文件分段读（2026-10-07，用户「整理和 ai 收件箱对于上下文过长问题可能还没有完全解决」）：
@@ -942,6 +1166,25 @@ def read_order(conn: sqlite3.Connection, order_id: int, *, files: list | None = 
 
 # ---------------------------------------------------------------- 读过的 → 证据
 
+#: 一格「膜系、膜面」里写的是膜系号 / 膜面（不是「双银 Low-E」这种膜的种类）
+_SERIES_RE = re.compile(r"膜系|[A-Z]{2,}\d{2,}")
+_SURFACE_RE = re.compile(r"膜面|第\s*[一二三四五六1-6]\s*面")
+
+
+def coating_aspects(value: str) -> list[str]:
+    """模型交的「膜系、膜面」那一格说的是膜系号、膜面，还是两样都说了（2026-10-15 真模型：冠鲁回传合同扫描件上那一格是
+    「双银膜系为XDTN0080，单银膜系为XETN0080，双银膜面在室外看第二面，单银膜面在室外看第四面」——里面有「银」字，原先按
+    膜的种类（coat）认，跟配置里拆出来的「双银Low-E」比成了冲突；它说的其实是膜系号和膜面，补的正是配置里那两样没写的）。
+    两样都没说回空表（照原先那样按种类认）。"""
+    text = str(value or "")
+    out = []
+    if _SERIES_RE.search(text):
+        out.append("series")
+    if _SURFACE_RE.search(text):
+        out.append("surface")
+    return out
+
+
 def aspect_of(key: str, value: str) -> str:
     """模型读到的这一条是这一项的哪个侧面（与 `evidence` 里零模型那一遍用的同一套名字）。
 
@@ -954,6 +1197,9 @@ def aspect_of(key: str, value: str) -> str:
     if key == "spacer":
         return "width" if re.match(r"^\s*\d+(?:\.\d+)?\s*(?:mm)?\s*A", text, re.IGNORECASE) else "type"
     if key == "coating":
+        said = coating_aspects(text)
+        if said:
+            return said[0]
         if re.search(r"low-?e|银|镀膜", text, re.IGNORECASE):
             return "coat"
         return "surface" if "面" in text else "series"
@@ -964,14 +1210,10 @@ def aspect_of(key: str, value: str) -> str:
 
 
 
-def model_evidence(conn: sqlite3.Connection, data: evidence.OrderData, settings: dict) -> tuple[list, list]:
-    """这一单读过的文件里模型读到的，变成证据。返回 (证据, 说在明处的话)。"""
-    from bll.inbox import custom_items
-
-    owned = set(CONFIG_OWNED) if data.lines else set()
-    mine = custom_items.custom_keys(settings)
-    out: list[Evidence] = []
-    notes: list[str] = []
+def fact_rows(conn: sqlite3.Connection, data: evidence.OrderData, settings: dict) -> list[tuple]:
+    """这一单有读后记录的那几份：[(文件行, FileFacts, 文件名, 是不是照旧清单读的), …]。读后记录用 `known_facts`
+    （这一次 evaluate 已经取过就不再查库）；`model_evidence` 与产品明细（`products.from_fact_rows`）共用。"""
+    out: list[tuple] = []
     known = known_facts(conn, data, settings)
     for f in data.files:
         if skipped(f, settings):
@@ -979,31 +1221,146 @@ def model_evidence(conn: sqlite3.Connection, data: evidence.OrderData, settings:
         got = _fact_of(known, f, settings)
         if got is None:
             continue
-        facts = FileFacts.from_dict(got)
-        name = data.file_name(f.get("id"))
+        # 照旧清单读的那一份（这家厂自己加的项后来改过名字、选项、怎么认）：里面自己加的项不用，随程序发的那几项照用
+        old_items = stale(got, f, settings, parsed=_is_parsed(data, f)) == STALE_ITEMS
+        out.append((f, FileFacts.from_dict(got), data.file_name(f.get("id")), old_items))
+    return out
+
+
+#: 扫描件 / 图片抄来的证据写的那一句依据（`model_evidence` 与 `product_configs` 共用）
+TRANSCRIBED_RULE = "扫描件 / 图片由模型抄录，需对着原件核对"
+
+
+def product_configs(rows) -> list[dict]:
+    """读后记录里 AI 读到的产品配置（「产品明细」的值、「尺寸」那一条的 `name`），一份文件里同一种只算一次（2026-10-15 用户「要补」）。
+
+    给 `model_evidence` 与 `infer` 照料单那条口径拆出加工、钢化、充气、膜系……（`evidence.config_evidence`，零模型）：
+    原先只有料单逐行的配置会被拆，扫描件、下单资料、聊天记录里读到的「10mm超白双银Low-E钢化+16Ar(结)+…」只摆在产品明细里，
+    没有料单的单上「膜系、膜面」「中空铝条规格」于是常是没收到。返回 [{config, lines, source, file_id, by_model, kind, rule}]：
+    扫描件 / 图片抄来的、图纸上读的只算可推断（带 rule）；`lines` = 这一种下面有几行尺寸（没有就 0）。
+    **有料单时调用方不用它**（料单逐行是原值，同 `CONFIG_OWNED` 那条口径）。"""
+    from bll.inbox.products import PRODUCT_KEY, PRODUCT_KEYS, SIZES_KEY
+
+    out: list[dict] = []
+    for f, facts, name, _old in rows or []:
+        if not facts.ok:
+            continue
+        drawing = facts.origin == ORIGIN_DRAWING
+        seen: dict = {}
+        for it in facts.items:
+            if not isinstance(it, dict) or it.get("key") not in PRODUCT_KEYS:
+                continue
+            config = str((it.get("value") if it.get("key") == PRODUCT_KEY else it.get("name")) or "").strip()
+            if not config:
+                continue
+            prog = bool(it.get("program"))
+            slot = (config, prog)
+            if slot not in seen:
+                if prog:
+                    how = dict(source=f"《{name}》（图纸，程序读）· 玻璃配置", by_model=False, kind=INFERRED,
+                               rule=DRAWING_RULE)
+                elif facts.transcribed:
+                    how = dict(source=f"《{name}》（AI 读）· 产品配置", by_model=True, kind=INFERRED, rule=TRANSCRIBED_RULE)
+                elif drawing:
+                    how = dict(source=f"《{name}》（AI 读图纸）· 产品配置", by_model=True, kind=INFERRED, rule=DRAWING_RULE)
+                else:
+                    how = dict(source=f"《{name}》（AI 读）· 产品配置", by_model=True, kind=checklist.RECEIVED, rule="")
+                seen[slot] = dict(config=config, lines=0, file_id=f.get("id"), **how)
+            if it.get("key") == SIZES_KEY:
+                seen[slot]["lines"] += 1
+        out.extend(seen.values())
+    return out
+
+
+def _config_evidence(cfgs: list) -> list[Evidence]:
+    """`product_configs` 那几种 → 证据（读不出的不记：多半不是玻璃配置）。"""
+    out: list[Evidence] = []
+    for c in cfgs:
+        base = dict(source=c["source"], quote=c["config"], scope=c["config"], lines=int(c["lines"] or 0),
+                    file_id=c["file_id"], by_model=bool(c["by_model"]), kind=c["kind"])
+        if c.get("rule"):
+            base["rule"] = c["rule"]
+        out.extend(evidence.config_evidence(c["config"], int(c["lines"] or 0), base, unreadable_partial=False))
+    return out
+
+
+def _product_evidence(items: list, *, file_id, how: dict) -> list[Evidence]:
+    """一份文件里「产品明细」「尺寸」那几条 → 各收成一条证据。只有一条时值照原样（同原先）；几条时写数：
+    「3 种产品」「12 行尺寸」（没写宽高的几行也数进去并说一句）。程序读的（图纸清单，`program`）与模型读的同口径。"""
+    from bll.inbox.products import PRODUCT_KEY, SIZES_KEY, from_items, sized
+
+    if not items:
+        return []
+    out: list[Evidence] = []
+    named = [it for it in items if (it.get("key") == PRODUCT_KEY and str(it.get("value") or "").strip())
+             or (it.get("key") == SIZES_KEY and str(it.get("name") or "").strip())]
+    names = list(dict.fromkeys(str(it.get("value") if it.get("key") == PRODUCT_KEY else it.get("name")).strip()
+                               for it in named))
+    if names:
+        value = names[0] if len(names) == 1 else f"{len(names)} 种产品"
+        out.append(Evidence(PRODUCT_KEY, value, quote=str(named[0].get("quote") or ""), file_id=file_id,
+                            by_model=True, **how))
+    size_items = [it for it in items if it.get("key") == SIZES_KEY]
+    rows = sized(from_items(size_items, source=""))
+    if rows:
+        if len(size_items) == 1 and str(size_items[0].get("value") or "").strip():
+            value = str(size_items[0]["value"]).strip()
+        else:
+            bare = sum(1 for p in rows if not p.has_size and not p.text)
+            value = f"{len(rows)} 行尺寸" + (f"（{bare} 行没写宽高）" if bare else "")
+        out.append(Evidence(SIZES_KEY, value, quote=str(size_items[0].get("quote") or ""), file_id=file_id,
+                            by_model=True, **how))
+    return out
+
+
+def model_evidence(conn: sqlite3.Connection, data: evidence.OrderData, settings: dict) -> tuple[list, list]:
+    """这一单读过的文件里模型读到的，变成证据。返回 (证据, 说在明处的话)。
+
+    「产品明细」「尺寸」那几条（2026-10-14 起一条一种产品 / 一行尺寸）每份文件收成**一条**证据（「3 种产品」「12 行尺寸」），
+    逐行的摆在页签那一行展开的下面（`products`）——一行一条证据的话，那一行的值就是几十个尺寸拼成的一长串。
+
+    读到的产品配置（2026-10-15 用户「要补」）照料单那条口径拆成加工、钢化、充气、膜系……（`product_configs`）：
+    **有料单时不拆**（料单逐行是原值）；拆出了认得的配置，这一单从文字里读到的加工 / 钢化 / 胶片厚度就不用
+    （`CONFIG_OWNED`，同「有料单逐行配置时」那条：一段文字里的「中空」多半只说了其中一种）。"""
+    from bll.inbox import custom_items
+    from bll.inbox.products import PRODUCT_KEYS
+
+    rows = fact_rows(conn, data, settings)
+    cfg_ev = [] if data.lines else _config_evidence(product_configs(rows))
+    owned = set(CONFIG_OWNED) if (data.lines or any(e.key == "process" for e in cfg_ev)) else set()
+    mine = custom_items.custom_keys(settings)
+    out: list[Evidence] = list(cfg_ev)
+    notes: list[str] = []
+    for f, facts, name, old_items in rows:
         if not facts.ok:
             notes.append(f"《{name}》AI 没读成：{facts.note}" if facts.note else f"《{name}》AI 没读成")
             continue
-        # 照旧清单读的那一份（这家厂自己加的项后来改过名字、选项、怎么认）：里面自己加的项不用，随程序发的那几项照用
-        old_items = stale(got, f, settings, parsed=_is_parsed(data, f)) == STALE_ITEMS
+        if facts.transcribed:
+            # 扫描件 / 图片是模型抄成字再读的：**只算可推断**，要人对着原件点确认（2026-08-27 视觉口径：
+            # 识别结果恒 needs_review；原先当成已收到，卡片可以只凭 OCR 就说「齐了」）
+            how = dict(kind=INFERRED, source=f"《{name}》（AI 读）", rule=TRANSCRIBED_RULE)
+        elif facts.origin == ORIGIN_DRAWING:
+            # 图纸（2026-10-11）：正文是程序从块属性 / 轮廓 / 图上文字整理的，2026-09-14 口径恒 needs_review——同样只算可推断
+            how = dict(kind=INFERRED, source=f"《{name}》（AI 读图纸）", rule=DRAWING_RULE)
+        else:
+            how = dict(source=f"《{name}》（AI 读）")
         for it in facts.items:
             key = str(it.get("key") or "")
-            if key in owned or (old_items and key in mine):
+            if key in owned or (old_items and key in mine) or key in PRODUCT_KEYS:
                 continue
             value = str(it.get("value") or "")
-            base = dict(quote=str(it.get("quote") or ""), file_id=f.get("id"), by_model=True,
-                        aspect=aspect_of(key, value))
-            if facts.transcribed:
-                # 扫描件 / 图片是模型抄成字再读的：**只算可推断**，要人对着原件点确认（2026-08-27 视觉口径：
-                # 识别结果恒 needs_review；原先当成已收到，卡片可以只凭 OCR 就说「齐了」）
-                out.append(Evidence(key, value, kind=INFERRED, source=f"《{name}》（AI 读）",
-                                    rule="扫描件 / 图片由模型抄录，需对着原件核对", **base))
-            elif facts.origin == ORIGIN_DRAWING:
-                # 图纸（2026-10-11）：正文是程序从块属性 / 轮廓 / 图上文字整理的，2026-09-14 口径恒 needs_review——同样只算可推断
-                out.append(Evidence(key, value, kind=INFERRED, source=f"《{name}》（AI 读图纸）",
-                                    rule=DRAWING_RULE, **base))
-            else:
-                out.append(Evidence(key, value, source=f"《{name}》（AI 读）", **base))
+            both = coating_aspects(value) if key == "coating" else []
+            # 一格里膜系号、膜面都说了：两个侧面各记一条（配置里「Low-E 没写膜系号、膜面」那两样才都算补上）
+            for aspect in (both if len(both) > 1 else [aspect_of(key, value)]):
+                out.append(Evidence(key, value, quote=str(it.get("quote") or ""), file_id=f.get("id"), by_model=True,
+                                    aspect=aspect, **how))
+        prods = [it for it in facts.items if isinstance(it, dict) and it.get("key") in PRODUCT_KEYS]
+        prog = [it for it in prods if it.get("program")]
+        if prog:
+            # 图纸上程序整理的清单（`drawing_items`）：出处写明是程序读的，照旧只算可推断
+            out += _product_evidence(prog, file_id=f.get("id"),
+                                     how=dict(kind=INFERRED, source=f"《{name}》（图纸，程序读）", rule=DRAWING_RULE))
+        out += _product_evidence([it for it in prods if not it.get("program")], file_id=f.get("id"), how=how)
         if facts.note:
             notes.append(f"《{name}》：{facts.note}")
         if facts.dropped:

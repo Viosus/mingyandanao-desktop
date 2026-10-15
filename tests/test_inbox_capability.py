@@ -8,11 +8,10 @@ from __future__ import annotations
 
 import copy
 
-from bll.inbox import capability, service
+from bll.inbox import capability
 from bll.inbox.capability import CONFIRM, OK, OUTSOURCE, UNKNOWN, judge, judge_line, missing_params
 from bll.inbox.config import plant_settings
 from bll.inbox.glass_spec import read
-from tests.inbox_builders import add_contract, add_file, add_material, add_order, new_db
 
 
 def _filled(**over) -> dict:
@@ -130,17 +129,5 @@ def test_missing_size_or_unreadable_config_is_unknown():
     assert judge([], _filled()).summary == "没收到料单明细，判断不了"
 
 
-def test_evaluate_puts_the_verdict_into_the_summary_and_chip(tmp_path):
-    conn = new_db(tmp_path)
-    oid = add_order(conn)
-    cf = add_file(conn, oid, "合同.xls", doc_kind="contract")
-    add_contract(conn, oid, cf, requirements="精磨四边")
-    mf = add_file(conn, oid, "料单.xls", doc_kind="material_list")
-    add_material(conn, oid, mf, [("6钢", 2500, 4000)])
-    plant = _filled(**{"temper_flat.max_long": 3600})
-    res = service.evaluate(conn, oid, plant=plant)
-    assert "工厂判断：需外协" in res.summary()
-    # 还缺东西时卡片先说缺几项；外协排在缺项、冲突之后
-    assert res.chip()[0].startswith("缺 ")
-    res2 = service.evaluate(conn, oid)                     # 模板参数：判断不了，只进页签不上卡片
-    assert "判断不了" in res2.summary()
+# 2026-10-15 起收件箱「工厂能不能做」由 AI 照知识库判（`bll/inbox/capability_ai`），这一份程序判法收件箱不再调；
+# 端到端那几条在 tests/test_inbox_capability_ai.py。上面这些照旧钉着程序判法本身（模块留着）。

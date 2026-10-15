@@ -3,7 +3,7 @@
 用户原话：「起码要能自由的加新的检查项，而且最后不能说只用于玻璃行业。」
 窗本身（`ui/widgets/inbox_items_dialog.py`）一件业务不做，这里也只是接线：读这家公司现在的清单（`custom_items.read_state`
 ——走 `policy.load`，读的同时记进这个进程，之后收件箱判定就用它）、新增 / 修改交 `save_item`、停用交 `stop_items`、
-恢复 / 删除交 `withdraw`，每一下做完窗自己重读一遍。权限与审核全在规则中心那一道（`bll/rules/store`）：
+定级别交 `save_levels`（2026-10-14）、恢复 / 删除交 `withdraw`，每一下做完窗自己重读一遍。权限与审核全在规则中心那一道（`bll/rules/store`）：
 任何人都能交，有「审核确认」的人交了当场生效；删、撤停用要「维护 AI 规则」，没有的照它的原话说。
 库的读写在界面线程上（同「不算缺」小窗交收件规则那一条，人点一下做一件，几条查询）。
 """
@@ -95,6 +95,15 @@ def open_window(page) -> bool:
         changed["any"] = True
         return got
 
+    def levels(picks, level: str, reason: str) -> str:
+        # 定级别（2026-10-14）：重要 / 必答 / 可不填，一项一条交给规则中心
+        got, why = run(lambda conn: ci.save_levels(conn, picks, level, reason=reason))
+        if got is None:
+            return why
+        done, said = got
+        changed["any"] = changed["any"] or bool(done)
+        return said
+
     try:
         rows, controls = read()
     except OSError as exc:
@@ -107,7 +116,7 @@ def open_window(page) -> bool:
     parent_of = getattr(page, "dialog_parent", None)
     parent = parent_of() if callable(parent_of) else page
     dlg = InboxItemsDialog(parent, rows=rows, controls=controls, save=save, stop=stop, withdraw=withdraw,
-                           reload=read, check=check)
+                           reload=read, check=check, levels=levels)
     try:
         if window_hook is not None:
             window_hook(dlg)

@@ -850,6 +850,13 @@ def main() -> int:
 
         InboxItemEditDialog(None, controls=[("transport", "运输方式", ("客户自提", "我司送货（附位置）"))]).exec()
     cases.append(("资源页 AI收件箱 新加检查项", _inbox_item_edit))
+
+    def _inbox_level() -> None:
+        # 检查项窗里「级别」那一扇（2026-10-14，QDialog）：关掉 = 不存
+        from ui.widgets.inbox_items_dialog import InboxLevelDialog
+
+        InboxLevelDialog(None, names=["充气", "封胶"], current="可不填").exec()
+    cases.append(("资源页 AI收件箱 定级别", _inbox_level))
     # 「知识库 导入旧转换规则（预检窗）」那一扇 2026-10-05 随旧规则迁移整条链删了（D14）
 
     def _order_picker():
