@@ -35,6 +35,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from bll import errtext
 from bll.store import oss
 
 
@@ -357,7 +358,7 @@ def upload_file(conn: sqlite3.Connection, file_id: int, *,
                 cli.put_object(key, data, progress=progress)
     except oss.OssUnavailable as exc:
         _log(f"上传失败 {key}: {exc!r}")
-        return False, str(exc)
+        return False, errtext.said(exc)
 
     # 内容来自**本机一份真实文件**时，顺手把它的 mtime / 大小记成基准（2026-09-12）。
     # 这是 `has_unsynced_local_change` 判「本机改过没回传」的唯一基准：没有基准就判不出来。
@@ -533,7 +534,7 @@ def materialize(conn: sqlite3.Connection, file_row: dict, *,
         data = cli.get_object(key) if progress is None else cli.get_object(key, progress=progress)
     except oss.OssUnavailable as exc:
         _log(f"下载失败 {key}: {exc!r}")
-        return "", f"云端没取回来：{exc}"
+        return "", f"云端没取回来：{errtext.said(exc)}"
     if want and sha256_bytes(data) != want:
         # 云上那份与库里记的对不上：**不落盘、不将就**，这是数据完整性问题（铁律 3）
         return "", "云端那份文件与记录的哈希对不上，没有取用。"
@@ -654,7 +655,7 @@ def resync_if_changed(conn: sqlite3.Connection, file_id: int, *,
             cli.put_object(key, data)
     except (OSError, oss.OssUnavailable) as exc:
         _log(f"回传失败 {local}: {exc!r}")
-        return False, f"本机改过了，但没能回传云端：{exc}"
+        return False, f"本机改过了，但没能回传云端：{errtext.said(exc)}"
     old_key = str(row.get("oss_key") or "")
     # 改的若是缓存里那份，它的文件名是**老键**——内容已经变了，名字就不再对应内容了。
     # 把它搬到新键的位置：不搬的话下次取件一核哈希就判「缓存坏了」，白下载一遍。

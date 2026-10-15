@@ -55,6 +55,8 @@ import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from bll import errtext
+
 #: 图层名（DXF 里人看到的）。与 sketch_vector 的「自动描线 / 原图底图」同一风格。
 LAYER_LINE = "PDF-线条"
 LAYER_TEXT = "PDF-文字"
@@ -362,7 +364,7 @@ def pdf_to_dxf(pdf_path: str | Path, out_path: str | Path, *, page_no: int = 1,
         written = write_dxf(page, out_path, mm_per_pt=mm_per_pt,
                             dxf_version=dxf_version, params=params)
     except OSError as exc:
-        return "", f"DXF 写不出去：{exc}", {}
+        return "", f"DXF 写不出去：{errtext.said(exc)}", {}
     except Exception as exc:                # noqa: BLE001
         import sys
 

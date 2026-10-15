@@ -24,6 +24,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from bll import errtext
+
 COPY_FILE = "prompt_tour.md"
 #: 认门那一节的名字
 APP = "app"
@@ -147,7 +149,7 @@ def load_tour() -> Tour:
         _CACHE["tour"] = (stamp, tour)
         return tour
     except OSError as exc:
-        return Tour(note=f"读不出新手引导文案 {path.name}：{exc}")
+        return Tour(note=f"读不出新手引导文案 {path.name}：{errtext.said(exc)}")
 
 
 def app_steps() -> tuple:

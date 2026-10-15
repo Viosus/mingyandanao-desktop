@@ -14,6 +14,10 @@
 - **交给模型的只有统计数字**（`use_log` 只记做了哪类事，没有文件名、客户、金额、原话），模型回的每个数字都要
   在那份统计里逐字找得到，找不到那一句丢掉（铁律 1：数不由模型编）。
 - 人改过那一条（`updated_by` 不是程序），下一次总结把人的说法当作上一版交给模型、并要它保留——不拿统计盖掉人写的话。
+  **光靠提示词不够**（2026-10-14 真跑：人加的「我主要负责华东区客户的对账」那一行，flash 照样丢了，下一次总结
+  连「本人改过」的记号都没了，那一行就此没了）：程序记着自己上一次写的正文（本机 `profile_state.json` 的
+  `last_body`），人改过时，上一次程序没写过的那几行就是人的话（`human_lines`），每次总结都原样接在开头那句后面；
+  人自己删掉的那几行不再补回。本机没记着上一次写的什么（别的电脑写的、升级前写的）时只靠提示词。
 
 **省**：
 - 频率：同一个人在同一台机器上至少隔 `min_hours`（缺省 24）小时、并且这期间新攒了 `min_new_events`（缺省 30）条
@@ -304,6 +308,38 @@ def build_body(obj: dict, source: str, conf: dict) -> tuple[str, int]:
     return body[:conf["max_chars"]], dropped
 
 
+def human_lines(old_body: str, last_auto: str, carried: list) -> list[str]:
+    """人在这一条里自己写的那几行：上一次程序写的正文里没有的行（开头那句除外）。
+
+    `carried` 是上一次已经认出来、接着保留的；人这次把其中哪几行删掉了，就不再算（人删掉的不补回）。
+    不知道上一次程序写的什么（`last_auto` 空）时一行都不认——认不准就不认，交给提示词那一句。"""
+    if not str(last_auto or "").strip():
+        return []
+    auto = {ln.strip() for ln in str(last_auto).splitlines()}
+    carried = {str(x).strip() for x in carried or ()}
+    out: list[str] = []
+    for ln in (x.strip() for x in str(old_body or "").splitlines()):
+        if not ln or (ln in auto and ln not in carried):
+            continue
+        if ln.startswith(HEAD):          # 开头那句里的概括被人改了：留改过的那一截，免责的话由程序每次重写
+            ln = ln[len(HEAD):].strip()
+        if ln and ln not in out:
+            out.append(ln)
+    return out
+
+
+def merge_human(body: str, keep: list, conf: dict) -> str:
+    """把人的那几行接在开头那句后面，模型写的里面跟它们重复的去掉；超长先去模型写的，人写的不去。"""
+    if not body or not keep:
+        return body
+    head, *rest = body.splitlines()
+    rest = [ln for ln in rest if ln.strip() not in keep]
+    out = [head, *keep, *rest]
+    while len("\n".join(out)) > conf["max_chars"] and len(out) > 1 + len(keep):
+        out.pop()
+    return "\n".join(out)
+
+
 def _current(conn, owner: str):
     """库里这个人现在那一条画像（store 的行）；没有 / 表没建回 None。"""
     from bll.knowledge import store
@@ -411,11 +447,17 @@ def _run(owner, *, conn, should_stop, cfg, llm_cfg, now) -> tuple[bool, str]:
         if not body:
             _write_state(owner, last_try=now.strftime(_TS))
             return False, "模型没回出能用的画像"
+        # 人写的那几行由程序接着带上（光靠提示词，模型会丢）；人没改过时照上一次认出来的接着带
+        keep = list(mine.get("human_lines") or [])
+        if old is not None and str(old.updated_by or "") not in ("", WRITER):
+            keep = human_lines(old.body, str(mine.get("last_body") or ""), keep)
+        body = merge_human(body, keep, conf)
         ok, said = _save(conn, owner, body, old)
         if not ok:
             _write_state(owner, last_try=now.strftime(_TS))
             return False, f"没存进去：{said}"
-        _write_state(owner, last_run=now.strftime(_TS), last_try=now.strftime(_TS))
+        _write_state(owner, last_run=now.strftime(_TS), last_try=now.strftime(_TS), last_body=body,
+                     human_lines=keep)
         return True, f"画像已更新（丢掉 {dropped} 句数字对不上的）" if dropped else "画像已更新"
     finally:
         if own_conn:

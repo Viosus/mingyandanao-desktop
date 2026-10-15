@@ -198,7 +198,7 @@ def test_ai_can_name_the_key_columns_for_two_plain_tables(tmp_path) -> None:
                           "b": {"file": 2, "sheet": "", "key": "玻璃编号"}}]}
     res = ar.run_ai_check(boxes, rules_cfg=CFG, llm_cfg=LLM, chat_fn=_fake(payload))
     assert res.ok
-    assert any("对齐列「编号」↔「玻璃编号」" in n for n in res.notes), res.notes
+    assert any("对齐列「编号」对「玻璃编号」" in n for n in res.notes), res.notes
 
 
 # ---------------------------------------------------------------- 没成也要说清
@@ -267,13 +267,46 @@ def test_validation_drops_what_it_does_not_recognise() -> None:
     views = [ar.FileView(index=1, box="核对框 1", path="a.csv", name="a.csv")]
     raw = {"files": [{"file": 9, "doc_kind": "material_list"}],
            "pairs": [{"a": {"file": 1, "field": "x"}, "b": {"file": 1, "field": "y"},
-                      "verdict": "maybe", "why": "说不清"}],
+                      "a_text": "精磨", "b_text": "磨边", "verdict": "maybe", "why": "说不清"}],
            "tasks": [{"task": "sum_column"}],
            "notes": ["ok", ""]}
     u, dropped = ar.validate_understanding(raw, views)
     assert u["files"] == [] and u["tasks"] == [] and u["notes"] == ["ok"]
     assert u["pairs"][0]["verdict"] == "differ"
     assert len(dropped) == 3, dropped
+
+
+def test_a_pair_with_text_on_one_side_only_is_not_compared() -> None:
+    """模型照样交「只有一边写了」的比对（2026-10-14 真 qwen 两轮都交了 2 条，why 里自己写着「只有一边写了不比」），
+    不丢就成了第一节里两条假的「要核实」。"""
+    views = [ar.FileView(index=1, box="核对框 1", path="a.csv", name="a.csv"),
+             ar.FileView(index=2, box="核对框 2", path="b.csv", name="b.csv")]
+    raw = {"files": [], "tasks": [], "notes": [],
+           "pairs": [{"a": {"file": 1, "field": "客户"}, "b": {"file": 2, "field": "客户"},
+                      "a_text": "山东冠鲁", "b_text": "", "verdict": "differ", "why": "只有一边写了不比"},
+                     {"a": {"file": 1, "field": "提货"}, "b": {"file": 2, "field": "提货"},
+                      "a_text": "自提", "b_text": "送货", "verdict": "differ", "why": "不一样"}]}
+    u, dropped = ar.validate_understanding(raw, views)
+    assert [p["a_text"] for p in u["pairs"]] == ["自提"]
+    assert any("只有一边" in d for d in dropped), dropped
+
+
+def test_a_two_row_header_is_read_with_the_ais_column_names() -> None:
+    """「规格尺寸（mm）」下面再分「宽度 W / 高度 H」——真料单最常见的表头，原先 AI 给的列名一律对不上（2026-10-14）。"""
+    grid = [["某某项目玻璃料单", "", "", "", ""],
+            ["编号", "规格尺寸（mm）", "", "数量", "备注"],
+            ["", "宽度W", "高度H", "", ""],
+            ["BL-1", "1000", "2000", "2", ""],
+            ["BL-2", "1500", "2000", "1", "客厅"]]
+    mapping = {"header_row": 2, "columns": {"glass_no": "编号", "width_mm": "宽度W", "height_mm": "高度H",
+                                            "qty": "数量"}}
+    ml, why = ar.build_material_list(grid, mapping, sheet="1")
+    assert ml is not None, why
+    lines = ml.sheets[0].lines
+    assert [(ln.glass_no, ln.width_mm, ln.height_mm, ln.qty) for ln in lines] == [
+        ("BL-1", 1000, 2000, 2), ("BL-2", 1500, 2000, 1)]
+    bad, why = ar.build_material_list(grid, dict(mapping, columns=dict(mapping["columns"], width_mm="备注")), sheet="1")
+    assert bad is None and why, "宽那一列不是数字照样拦"
 
 
 def test_prompt_forbids_arithmetic_and_demands_json() -> None:
@@ -296,3 +329,10 @@ def test_the_automatic_box_check_stays_free_of_ai() -> None:
         src = (ROOT / "bll" / "check" / name).read_text(encoding="utf-8")
         assert not re.search(r"^\s*(from|import)\s+.*ai_review", src, re.M), name
         assert not re.search(r"^\s*(from|import)\s+bll\.ai\b", src, re.M), name
+
+
+def test_a_short_number_is_only_found_as_a_whole_number() -> None:
+    """数字闸门按「一个数」找，不按子串（2026-10-14 复核：「第 9 行」的 9 在 93395.15 里「找得到」，短数等于不查）。"""
+    corpus = "合计 93395.15 元，第 12 行，单价 700"
+    assert ar._foreign_numbers("第 9 行", corpus) == ["9"]
+    assert ar._foreign_numbers("第 12 行、93395.15、700.00", corpus) == []

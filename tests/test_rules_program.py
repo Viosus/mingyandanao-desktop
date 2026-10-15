@@ -111,3 +111,29 @@ def test_a_program_rule_is_stored_with_the_sentence_the_program_writes(tmp_path,
         assert not ok and said.startswith("程序规则的参数不对")
     finally:
         conn.close()
+
+
+def test_asking_wins_over_filling_for_the_same_process():
+    """「有一片小于 300 毫米就问磨边、别的补精磨四边」是一问一补两条：问了就不再补（不然确认窗里答了又补一行，两行磨边）；
+    没有小片时照补（2026-10-14，锦绣前程那条加工要求规则拆成程序规则时立的）。"""
+    ask_small = dict(GRIND, mode="ask_prefilled", when="small_piece", n=300)
+    rules = [("rule:1", "when_missing", GRIND), ("rule:2", "when_missing", ask_small)]
+    tiny = [{"product_config": "6mm钢化", "width_mm": 254, "height_mm": 2639}]
+    got = program.apply(rules, REQ, "无", tiny, "contract")
+    assert got.added == [] and [a.name for a in got.asks] == ["磨边"] and got.requirements == REQ
+    got = program.apply(rules, REQ, "无", ITEMS, "contract")
+    assert got.added == ["磨边（精磨四边）"] and got.asks == []
+
+
+def test_head_items_go_to_the_top_unnumbered_and_lowe_layers_are_told_apart():
+    """膜面补在开头那几行（项目名称 / 膜系）后面、不编号；单层与多层 Low-E 是两个条件（膜面的缺省不一样）。"""
+    one = {"name": "膜面", "detect": ["膜面", "第二面"], "value": "在室外看第二面", "mode": "fill", "when": "lowe_one"}
+    many = dict(one, value="每个单片的外视第2面", when="lowe_many")
+    rules = [("r1", "when_missing", one), ("r2", "when_missing", many)]
+    single = [{"product_config": "6Low-E+12A+6钢化中空"}]
+    double = [{"product_config": "6Low-E+12Ar+6Low-E+12Ar+6钢化"}]
+    got = program.apply(rules, REQ, "无", single, "contract")
+    assert got.requirements.splitlines()[:2] == ["项目名称：某项目", "膜面：在室外看第二面；"]
+    assert program.apply(rules, REQ, "无", double, "contract").added == ["膜面（每个单片的外视第2面）"]
+    assert program.apply(rules, REQ, "无", ITEMS, "contract").added == [], "没有 Low-E 不补"
+    assert program.validate("when_missing", one) == [] and program.validate("when_missing", many) == []

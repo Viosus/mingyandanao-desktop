@@ -35,6 +35,10 @@ WHENS = {
     "insulated": "配置里有中空",
     "laminated": "配置里有夹层",
     "lowe": "配置里有 Low-E",
+    # 膜面的缺省按单层 / 多层 Low-E 分两种（2026-10-14 锦绣前程那条规则：单层「在室外看第二面」、
+    # 多层「每个单片的外视第2面」）。一片配置里 Low-E（或镀膜）出现两次以上算多层
+    "lowe_one": "配置里只有单层 Low-E",
+    "lowe_many": "有一片配置里有两层以上 Low-E",
     "small_piece": "有一片的宽或高小于 N 毫米",
 }
 #: 做法
@@ -163,6 +167,13 @@ def _configs(items) -> str:
     return " ".join(str(it.get("product_config") or "") for it in items or [] if isinstance(it, dict)).upper()
 
 
+def _lowe_layers(item: dict) -> int:
+    """一片配置里写了几层 Low-E（「Low-E」「LOWE」「镀膜」各算一次，同一处只算一次）。"""
+    text = str(item.get("product_config") or "").upper().replace(" ", "")
+    text = text.replace("LOW-E", "\x00").replace("LOWE", "\x00").replace("镀膜", "\x00")
+    return text.count("\x00")
+
+
 def condition_met(params: dict, items) -> bool:
     """条件成不成立（只看程序读得出的东西：玻璃配置、每片的宽高）。"""
     when = str(params.get("when") or "always")
@@ -180,6 +191,10 @@ def condition_met(params: dict, items) -> bool:
         return any(k in configs for k in _LAMINATED)
     if when == "lowe":
         return any(k in configs.replace(" ", "") for k in _LOWE)
+    if when in ("lowe_one", "lowe_many"):
+        layers = [_lowe_layers(it) for it in items or [] if isinstance(it, dict)]
+        many = any(n >= 2 for n in layers)
+        return many if when == "lowe_many" else (not many and any(n == 1 for n in layers))
     if when == "small_piece":
         n = int(params.get("n") or 0)
         for it in items or []:
@@ -199,12 +214,16 @@ def _present(params: dict, *texts) -> bool:
     return any(w.upper() in joined for w in words)
 
 
+#: 写在加工要求开头、不编号的那几项（厂里单据上项目名称、膜系、膜面写在编号工艺前面）
+HEAD_NAMES = ("项目名称", "膜系", "膜面")
+
+
 def insert_line(requirements: str, name: str, value: str) -> str:
-    """补一行：接在编号条目末尾、往下接着编号；原件没编号就接在开头那几行（项目名称 / 膜系 / 膜面）后面、不编号。
-    **原有的行一个字不动。**"""
+    """补一行：接在编号条目末尾、往下接着编号；原件没编号、或补的是开头那几项（项目名称 / 膜系 / 膜面）时
+    接在开头那几行后面、不编号（2026-10-14：膜面原先会被补成编号工艺的最后一条）。**原有的行一个字不动。**"""
     lines = str(requirements or "").splitlines()
     numbered = [(i, int(m.group(1))) for i, line in enumerate(lines) if (m := _NUMBERED.match(line))]
-    if numbered:
+    if numbered and str(name).strip() not in HEAD_NAMES:
         last_i = numbered[-1][0]
         no = max(n for _i, n in numbered) + 1
         lines.insert(last_i + 1, f"{no}、{name}：{value}；")
@@ -223,7 +242,12 @@ def apply(rules, requirements: str, source_text: str, items, layout_key: str) ->
     if layout_key not in LAYOUTS_WITH_REQUIREMENTS:
         return out
     blind = not str(source_text or "").strip()
-    for ref, type_code, params in rules or []:
+    # **同一道工序先问后补**（2026-10-14）：「有小于 300 毫米的就问磨边、别的补精磨四边」是两条——一条问、一条补。
+    # 照规则的先后跑，补的那一条先跑就补上了一行、问的那一条再看「原件写了」就不问；问的先跑、补的照样补，
+    # 人在确认窗里答了又补一行，就成两行磨边。所以问的那几条先跑，问过的工序不再补
+    ordered = sorted(rules or [], key=lambda r: str((r[2] or {}).get("mode") or "") == "fill")
+    asked: set[str] = set()
+    for ref, type_code, params in ordered:
         if type_code != "when_missing":
             continue
         if validate(type_code, params):
@@ -234,10 +258,13 @@ def apply(rules, requirements: str, source_text: str, items, layout_key: str) ->
         if _present(params, out.requirements, source_text):
             continue
         name, value, mode = str(params["name"]).strip(), str(params.get("value") or "").strip(), params["mode"]
+        if name in asked:
+            continue                    # 这一道工序已经在确认窗里问了
         if mode == "fill":
             out.requirements = insert_line(out.requirements, name, value)
             out.added.append(f"{name}（{value}）")
         else:
+            asked.add(name)
             out.asks.append(Ask(name=name, prefill=value if mode == "ask_prefilled" else "", rule_ref=str(ref)))
     if out.added:
         out.flags.append("这几项按本厂缺省补的：" + "、".join(out.added) + "。")

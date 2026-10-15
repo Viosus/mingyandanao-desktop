@@ -39,6 +39,8 @@ import time
 
 from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
+from bll import errtext
+
 #: 测试缝：True = start() 当场跑完（不起线程）
 SYNC = False
 #: 测试缝：False = 资源页刷新之后不自动排（conftest 缺省关）
@@ -129,7 +131,7 @@ class InboxWorker(QThread):
             conn = db.connect()
         except Exception as exc:  # noqa: BLE001 - 原因五花八门，一条都不许让线程带着异常死掉
             print(f"[inbox] 连库失败：{type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
-            self.failed.emit(str(exc) if isinstance(exc, OSError) and str(exc) else "打不开数据库，这一轮没核对")
+            self.failed.emit(errtext.said(exc) if isinstance(exc, OSError) and errtext.said(exc) else "打不开数据库，这一轮没核对")
             return
         try:
             self._work(conn)

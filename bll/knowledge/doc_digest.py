@@ -64,7 +64,7 @@ SUMMARY_KIND = "doc"
 
 _PROMPT = """你在给一家玻璃深加工厂整理公司知识：把下面这份文件整理成一页要点。以后 AI 回答问题、填单据、核对时
 都会带上这一页；原文另外存着，问到细节时能查。只输出一个 JSON 对象，不要别的字：
-{{"summary": "一句话：这份文件是什么、管什么", "points": ["要点", "要点"]}}
+{{"summary": "这份文件是什么、管什么（一句话）", "points": ["要点", "要点"]}}
 
 要求：
 1. 只写原文里有的内容，不补充、不推测、不评价；原文里没有的数不要写。
@@ -279,10 +279,18 @@ def head_line(title: str) -> str:
     return f"AI 按《{title}》整理的要点（原文存在参考资料「{title}」里，细节以原文为准）："
 
 
+#: 原件里小数点后面断了一个空格（「< 2. 5m」，Word 排版常见）：回查时另备一份接起来的，不然模型写的「2.5」
+#: 会被当成原文没有的数丢掉（2026-10-14 真跑：磨边那份最要紧的进料速度就这么没了）
+_SPLIT_DECIMAL_RE = re.compile(r"(?<=\d)\.\s+(?=\d)")
+#: 模型照提示词的格式说明把「一句话：」抄进了概述（2026-10-14 真跑两份都是）
+_SUMMARY_LEAD_RE = re.compile(r"^(?:一句话|概述|摘要)\s*[：:]\s*")
+
+
 def _numbers_ok(text: str, source: str) -> bool:
     from bll.formats.ai_convert import check_numbers
 
-    return not check_numbers([[text]], source)
+    joined = _SPLIT_DECIMAL_RE.sub(".", source)
+    return not check_numbers([[text]], source if joined == source else source + "\n" + joined)
 
 
 def _clean(text) -> str:
@@ -295,7 +303,7 @@ def build_body(obj: dict, source: str, title: str, conf: dict) -> tuple[str, int
     """模型回的那份 JSON → 要点正文。返回 (正文, 数字没过回查丢了几条, 超长去掉了几条)。正文空 = 没写成。"""
     dropped = cut = 0
     each = max(60, min(300, conf["summary_chars"] // 3))
-    summary = _clean((obj or {}).get("summary"))[:200]
+    summary = _SUMMARY_LEAD_RE.sub("", _clean((obj or {}).get("summary")))[:200]
     if summary and not _numbers_ok(summary, source):
         summary, dropped = "", dropped + 1
     points: list[str] = []

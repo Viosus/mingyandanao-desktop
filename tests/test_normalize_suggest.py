@@ -82,12 +82,26 @@ def test_the_model_may_only_pick_from_the_group(monkeypatch) -> None:
                    '{"n": 3, "same": false, "standard": "8钢化", "variants": ["8钢"]},'
                    '{"n": 4, "same": true, "standard": "6+12A+6", "variants": ["6mm+12A+6mm", "6+12A+6"]}]}')
 
+    asked = []
     monkeypatch.setattr("bll.knowledge.rule_keys.model_ready", lambda cfg=None: (True, ""))
-    monkeypatch.setattr(llm_client, "chat", lambda messages, **k: _R())
+    monkeypatch.setattr(llm_client, "chat", lambda messages, **k: asked.append(messages) or _R())
     pairs, why = ns.judge(groups)
     assert why == ""
-    assert pairs == [(ns.CUSTOMER, "冠鲁玻璃", "山东冠鲁玻璃有限公司")], \
-        "标准写法不在组里（第 2 组）、判不是同一个（第 3 组）、把标准写法当别写法（第 4 组）都整组不收"
+    # 只差 mm 的那一组由程序定、不交给模型（2026-10-14）；模型回的「第 4 组」已经出了范围，不认
+    assert "6mm+12A+6mm" not in asked[0][0]["content"]
+    assert pairs == [(ns.PRODUCT, "6mm+12A+6mm", "6+12A+6"), (ns.CUSTOMER, "冠鲁玻璃", "山东冠鲁玻璃有限公司")], \
+        "标准写法不在组里（第 2 组）、判不是同一个（第 3 组）都整组不收"
+
+
+def test_the_model_never_picks_the_standard_of_a_spelling_only_group(monkeypatch) -> None:
+    """只差空格、大小写、mm 的一组由程序挑（最常见的那个），模型挑不了（2026-10-14 真跑：它挑了最少见的「12MM 超白钢化」）。"""
+    from bll.ai import llm_client
+
+    groups = [ns.Group(ns.PRODUCT, [("12mm超白钢化", 4), ("12超白钢化", 2), ("12MM 超白钢化", 1)], True, "12mm超白钢化")]
+    monkeypatch.setattr("bll.knowledge.rule_keys.model_ready", lambda cfg=None: (True, ""))
+    monkeypatch.setattr(llm_client, "chat", lambda *a, **k: (_ for _ in ()).throw(AssertionError("不该问模型")))
+    pairs, why = ns.judge(groups)
+    assert why == "" and pairs == [(ns.PRODUCT, "12超白钢化", "12mm超白钢化"), (ns.PRODUCT, "12MM 超白钢化", "12mm超白钢化")]
 
 
 def test_propose_is_pending_and_never_twice(conn) -> None:
@@ -137,3 +151,26 @@ def test_the_dict_tab_button_runs_it(monkeypatch, tmp_path) -> None:
 def test_counter_type_is_what_gather_returns(conn) -> None:
     names, _ = ns.gather(conn)
     assert set(names) == {ns.CUSTOMER, ns.PRODUCT} and all(isinstance(c, Counter) for c in names.values())
+
+
+def test_groups_judged_not_the_same_are_not_asked_again(conn, monkeypatch) -> None:
+    """AI 判过「不是同一个」的那几组记在本机，写法没变就不再问（2026-10-14 真跑：每整理一次都把同几组再问一遍）。"""
+    from bll.ai import llm_client
+
+    _seed(conn)
+    asked: list = []
+
+    class _R:
+        content = '{"groups": []}'
+
+    monkeypatch.setattr("bll.knowledge.rule_keys.model_ready", lambda cfg=None: (True, ""))
+    monkeypatch.setattr(llm_client, "chat", lambda messages, **k: asked.append(messages) or _R())
+    ns.tidy(conn)
+    assert len(asked) == 1
+    said = ns.tidy(conn)
+    assert len(asked) == 1, "判过不是同一个的组不再问"
+    assert "以前判过不是同一个" in said
+    conn.execute("INSERT INTO orders(contract_no, customer) VALUES('', '冠鲁玻璃厂')")   # 组里多了一种写法：再问
+    conn.commit()
+    ns.tidy(conn)
+    assert len(asked) == 2

@@ -56,8 +56,8 @@ def test_create_rename_docno_delete_all_leave_trail(conn):
     actions = [r["action"] for r in changelog.list_changes(conn, order_id=oid)]
     assert actions == ["delete_order", "set_doc_no", "rename_order", "create_order"]   # 倒序
     texts = [r["text"] for r in changelog.list_changes(conn, order_id=oid)]
-    assert any("单据号：（空） → S2026-001" in t for t in texts)
-    assert any("LS260907001 → LS260907009" in t for t in texts)
+    assert any("单据号：（空） 改成 S2026-001" in t for t in texts)
+    assert any("LS260907001 改成 LS260907009" in t for t in texts)
 
 
 def test_doc_no_rules(conn):
@@ -165,7 +165,7 @@ def test_doc_no_clear_reuse_uppercase_and_db_level_uniqueness(conn):
     assert "已清掉" in order_ops.set_doc_no(conn, oid1, "")
     assert conn.execute("SELECT doc_no FROM orders WHERE id = ?", (oid1,)).fetchone()["doc_no"] == ""
     texts = [r["text"] for r in changelog.list_changes(conn, order_id=oid1)]
-    assert any("单据号：S1-ABC → （空）" in t for t in texts)
+    assert any("单据号：S1-ABC 改成 （空）" in t for t in texts)
     assert "S1-ABC" in order_ops.set_doc_no(conn, oid2, "S1-ABC")       # 清掉后可给另一单
     with pytest.raises(sqlite3.IntegrityError):                          # 绕过 set_doc_no 也被库层拦
         conn.execute("UPDATE orders SET doc_no = 'S1-ABC' WHERE id = ?", (oid1,))

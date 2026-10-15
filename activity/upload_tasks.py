@@ -64,6 +64,8 @@ from typing import Any, Callable, Optional
 
 from PySide6.QtCore import QElapsedTimer, QThread, QTimer, Signal
 
+from bll import errtext
+
 #: 正在跑的任务（强引用：没有 parent 的 QThread 在跑的时候被 Python 回收会直接崩）
 _LIVE: set = set()
 
@@ -120,7 +122,7 @@ class UploadTask(QThread):
             print(f"[upload_tasks] 任务「{self.label or _DEFAULT_LABEL}」连库失败：{type(exc).__name__}: {exc}",
                   file=sys.stderr, flush=True)
             # 结果 + 原因（2026-09-28 铁律 12：不接「请检查数据盘后重试」这类下一步）
-            why = str(exc) if isinstance(exc, OSError) and str(exc) else "打不开数据库"
+            why = errtext.said(exc) if isinstance(exc, OSError) and errtext.said(exc) else "打不开数据库"
             self.failed.emit(f"{self.label or _DEFAULT_LABEL}没做成：{why}")
             return
         try:

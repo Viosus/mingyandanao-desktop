@@ -158,7 +158,7 @@ def test_waive_and_ask_are_logged_with_the_action_old_clients_can_read(tmp_path,
     monkeypatch.setattr(changelog, "ACTION_ZH", _OLD_ACTION_ZH)               # 老客户端打开同一单的「更改记录」
     texts = [r["text"] for r in changelog.list_changes(conn, order_id=oid)]
     assert all(r["action_zh"] == "收件箱补答" for r in changelog.list_changes(conn, order_id=oid))
-    assert "收件箱补答，是否有返利：（空） → 不算缺：这家从来不谈返利，标为这一单不算缺" in texts
+    assert "收件箱补答，是否有返利：（空） 改成 不算缺：这家从来不谈返利，标为这一单不算缺" in texts
 
 
 # ======================================================================= 「不算缺」小窗数没读到的文件：一条查询

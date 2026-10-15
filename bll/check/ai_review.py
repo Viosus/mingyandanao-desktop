@@ -545,6 +545,11 @@ def validate_understanding(raw: dict, views: list[FileView]) -> tuple[dict, list
         if ia not in by_index or ib not in by_index:
             dropped.append("AI 的一条语义比对指向不存在的文件，丢掉")
             continue
+        if not (_s(pr.get("a_text")) and _s(pr.get("b_text"))):
+            # 提示词写着「只有一边写了就不比」，模型照样交（2026-10-14 真 qwen 两轮都交了 2 条，
+            # why 里自己写着「只有一边写了不比」）——不丢就成了第一节里两条「要核实」
+            dropped.append("AI 的一条语义比对只有一边有原文，没比")
+            continue
         verdict = _s(pr.get("verdict"))
         if verdict not in VERDICTS:
             dropped.append(f"AI 的一条语义比对结论「{verdict or '空'}」不在四种之内，按「认不出关系」算")
@@ -596,22 +601,35 @@ def _cell(row: list, ci: int | None) -> str:
     return str(row[ci] or "").strip()
 
 
-def _find_header_row(grid: list[list[str]], cols: dict, preferred: int) -> int | None:
-    """表头在第几行（0 起）：AI 说的那一行先看，不对就往下扫。判据只有一条：
-    编号、宽、高三个列名都得逐字在那一行里。"""
+def _header_cells(grid: list[list[str]], r: int, span: int) -> list[str]:
+    """表头那一（两）行合成一行：两行表头时下一行有字取下一行、没字取上一行（「规格尺寸」下面分「宽度 W / 高度 H」）。"""
+    top = [_compact(c) for c in grid[r]]
+    if span == 1 or r + 1 >= len(grid):
+        return top
+    bottom = [_compact(c) for c in grid[r + 1]]
+    n = max(len(top), len(bottom))
+    return [(bottom[i] if i < len(bottom) and bottom[i] else (top[i] if i < len(top) else "")) for i in range(n)]
+
+
+def _find_header_row(grid: list[list[str]], cols: dict, preferred: int) -> tuple[int, int] | None:
+    """表头在第几行（0 起）、占几行：AI 说的那一行先看，不对就往下扫。判据只有一条：
+    编号、宽、高三个列名都得逐字在那一行里；一行凑不齐再看「这一行 + 下一行」合成的两行表头。"""
     wanted = [_compact(cols[r]) for r in _REQUIRED_ROLES if cols.get(r)]
 
-    def ok(r: int) -> bool:
-        cells = [_compact(c) for c in grid[r]]
+    def ok(r: int, span: int) -> bool:
+        cells = _header_cells(grid, r, span)
         return all(w in cells for w in wanted)
 
     order: list[int] = []
     if 1 <= preferred <= len(grid):
         order.append(preferred - 1)
     order.extend(r for r in range(min(len(grid), _HEADER_SCAN)) if r not in order)
-    for r in order:
-        if ok(r):
-            return r
+    for span in (1, 2):
+        for r in order:
+            if span == 2 and r + 1 >= len(grid):
+                continue
+            if ok(r, span):
+                return r, span
     return None
 
 
@@ -627,18 +645,19 @@ def build_material_list(grid: list[list[str]], mapping: dict, *, sheet: str = ""
     for need in _REQUIRED_ROLES:
         if not cols.get(need):
             return None, f"缺「{ROLE_ZH[need]}」这一列的映射，至少要有编号、宽、高三列才算逐片明细"
-    header_idx = _find_header_row(grid, cols, preferred=int(mapping.get("header_row") or 0))
-    if header_idx is None:
+    found = _find_header_row(grid, cols, preferred=int(mapping.get("header_row") or 0))
+    if found is None:
         names = "、".join(f"「{cols[r]}」" for r in _REQUIRED_ROLES)
         return None, f"表头里找不到 AI 说的列名（{names}）"
-    header = [_compact(c) for c in grid[header_idx]]
+    header_idx, span = found
+    header = _header_cells(grid, header_idx, span)
     col_at: dict[str, int] = {}
     for role, name in cols.items():
         try:
             col_at[role] = header.index(_compact(name))
         except ValueError:
             continue            # 选填的列名对不上就当没映射，不算错
-    body = grid[header_idx + 1:]
+    body = grid[header_idx + span:]
     for role in [r for r in col_at if r in NUMERIC_ROLES]:
         filled = [x for x in (_cell(row, col_at[role]) for row in body) if x]
         nums = [x for x in filled if _num(x) is not None]
@@ -671,7 +690,7 @@ def build_material_list(grid: list[list[str]], mapping: dict, *, sheet: str = ""
         qty_f = _num(_cell(row, col_at.get("qty")))
         qty = int(qty_f) if qty_f is not None and float(qty_f).is_integer() else None
         lines.append(MaterialLine(
-            seq=header_idx + 2 + offset, glass_no=glass_no, width_mm=w, height_mm=h, qty=qty,
+            seq=header_idx + span + 1 + offset, glass_no=glass_no, width_mm=w, height_mm=h, qty=qty,
             piece_area_m2=_num(_cell(row, col_at.get("piece_area_m2"))),
             total_area_m2=_num(_cell(row, col_at.get("total_area_m2"))),
             unit_price=_num(_cell(row, col_at.get("unit_price"))),
@@ -788,21 +807,31 @@ def _run_compare_tasks(boxes, views: list[FileView], u: dict, *, vocab,
         except Exception:       # noqa: BLE001 - 猜不出就当没猜
             guessed = ("", "")
         if tuple(guessed) == (a["key"], b["key"]):
-            notes.append(f"AI 指定的对齐列「{a['key']}」↔「{b['key']}」与模块自动猜的一致，没有重复比。")
+            notes.append(f"AI 指定的对齐列「{a['key']}」对「{b['key']}」与模块自动猜的一致，没有重复比。")
             continue
         found, how = compare_tables(ta, tb, left_label=str(box_a.label), right_label=str(box_b.label),
                                     key_left=a["key"], key_right=b["key"], vocab=vocab, cfg=cfg)
         out.extend(found)
-        notes.append(f"按 AI 指定的对齐列「{a['key']}」↔「{b['key']}」模块又比了一遍：{how}"
+        notes.append(f"按 AI 指定的对齐列「{a['key']}」对「{b['key']}」模块又比了一遍：{how}"
                      f"{len(found)} 条发现。")
     return out, notes
 
 
 # ---------------------------------------------------------------- AI 的意见 → 发现
 
+def _in_corpus(tok: str, corpus: str) -> bool:
+    """这个数在原文里**作为一个数**出现过：前后不能紧挨着别的数字（2026-10-14 真跑复核：按子串找，「第 9 行」的 9
+    在任何带 9 的长数里都「找得到」，短数等于不查）；或者按 `num_in_text` 认得出（700 对 700.00）。"""
+    from bll.formats.ai_convert import num_in_text
+
+    if re.search(rf"(?<![\d.]){re.escape(tok)}(?!\d)", corpus):
+        return True
+    return num_in_text(tok, corpus)
+
+
 def _foreign_numbers(text: str, corpus: str) -> list[str]:
     """AI 文字里哪些数字在给它看的原文里找不到。找得到 = 它在引用，找不到 = 它在算或编。"""
-    return [tok for tok in _NUM_RE.findall(text or "") if tok not in corpus]
+    return [tok for tok in _NUM_RE.findall(text or "") if not _in_corpus(tok, corpus)]
 
 
 def ai_findings(u: dict, views: list[FileView],

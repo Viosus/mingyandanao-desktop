@@ -59,6 +59,7 @@ from PySide6.QtWidgets import (
 from activity._base import PageActivity
 from activity.knowledge_header import KnowledgeHeader
 from activity.knowledge_pages_panel import _NO_PAGES, _NO_RULES, PagesPanel  # noqa: F401 - 测试按老名字取
+from bll import errtext
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
 from ui.widgets.drag_feedback import PageDragFeedback
 from ui.widgets.line_icons import IconButton
@@ -290,8 +291,8 @@ class DictActivity(PageDragFeedback, PageActivity):
                 variant = self._d_table.item(r, 2)
                 standard = self._d_table.item(r, 3)
                 return (f"已打开「{where}」并定位到"
-                        f"「{variant.text() if variant else keyword}」→"
-                        f"「{standard.text() if standard else '未提供'}」。")
+                        f"「{variant.text() if variant else keyword}」那一条（统一写成"
+                        f"「{standard.text() if standard else '未提供'}」）。")
         return f"已打开「{where}」，但表里没有含「{keyword}」的映射。"
 
     def _open_db(self, hint):
@@ -307,8 +308,8 @@ class DictActivity(PageDragFeedback, PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            hint.setText(f"打不开数据库：{exc}")
-            self._db_why = str(exc)
+            hint.setText(f"打不开数据库：{errtext.said(exc)}")
+            self._db_why = errtext.said(exc)
             return None
         self._db_why = ""
         return conn

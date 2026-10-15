@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 )
 
 from activity._base import PageActivity
+from bll import errtext
 from bll.todos.model import KIND_MANUAL, KIND_MEETING, is_due, remind_dt, tag_of
 from bll.widgets.theme import T
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
@@ -339,7 +340,7 @@ class TodosActivity(PageActivity):
         try:
             item = feed.add_manual(title, remind)
         except ValueError as exc:
-            return self._say(str(exc))
+            return self._say(errtext.said(exc))
         self._title_edit.clear()
         self._date.clear()
         self._time.setTime(DEFAULT_TIME)
@@ -373,7 +374,7 @@ class TodosActivity(PageActivity):
         try:
             feed.update_manual(key, title=title, remind_at=remind_at)
         except ValueError as exc:
-            return self._say(str(exc))
+            return self._say(errtext.said(exc))
         return self._say(f"改好了，{remind_at} 提醒。" if remind_at else "改好了，不提醒。")
 
     def clear_remind(self, key: str) -> str:

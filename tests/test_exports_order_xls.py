@@ -222,6 +222,23 @@ def test_preparer_falls_back_but_never_keeps_someone_elses_name(out_dir, monkeyp
     conn.close()
 
 
+def test_preparer_is_never_a_login_id_or_the_word_for_this_machine(out_dir, monkeypatch):
+    """单机模式下登录名是「本机」，公司账号是 czzhy 这种：都不是人名，不印（2026-10-14 真跑查出「制单人：本机」）。"""
+    from bll.auth import service
+
+    conn = db.connect(":memory:")
+    oid = _seed(conn)
+    monkeypatch.setattr("bll.exports_order.load_company_config", lambda: {})
+    monkeypatch.setattr(service, "display_name", lambda cfg=None: "")
+    path, _missing, _note = exports_order_xls.render_order_xlsx(conn, oid, dict(_VALUES, preparer=""))
+    text = _texts(_sheet(path))
+    assert "本机" not in text and "制单人：张浩雨" not in text
+    monkeypatch.setattr(service, "display_name", lambda cfg=None: "李群")
+    path, _missing, _note = exports_order_xls.render_order_xlsx(conn, oid, dict(_VALUES, preparer=""))
+    assert "制单人：李群" in _texts(_sheet(path))
+    conn.close()
+
+
 def test_generated_order_can_be_read_back_by_our_own_parser(out_dir):
     """自己出的订单自己还能读回来——`bll/parsers/piece_table` 本来就认这张表。"""
     from bll.parsers.piece_table import find_piece_table

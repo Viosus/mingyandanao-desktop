@@ -553,15 +553,13 @@ def test_home_grid_text_is_plain(home) -> None:
     assert not _offenders(pairs)
 
 
-# ---------------------------------------------------------------- 接真的资源页（那边落地后才跑）
+# ---------------------------------------------------------------- 接真的资源页
 
 def _real_feed_or_skip():
-    feed_file = ROOT / "activity" / "orders_feed.py"
+    # 原先这里在 FolderFeed 落地之前 skip；早就落地了（activity/orders_feed.py、OrdersActivity.folder_feed），
+    # 那一句 skip 再也不会触发，2026-10-14 拿掉：真缺了就该红，不该悄悄跳过
     from activity.orders_activity import OrdersActivity
 
-    if not feed_file.is_file() or not hasattr(OrdersActivity, "folder_feed"):
-        pytest.skip("资源页的 FolderFeed（activity/orders_feed.py + OrdersActivity.folder_feed）"
-                    "还没落地——另一组在写，落地后重跑这一条")
     return OrdersActivity
 
 

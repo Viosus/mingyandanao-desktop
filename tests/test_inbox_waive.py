@@ -104,9 +104,9 @@ def test_withdrawing_or_overwriting_says_what_was_there(tmp_path):
     from bll.store import changelog
 
     texts = [r["text"] for r in changelog.list_changes(conn, order_id=oid)]
-    assert "收件箱补答，业务员姓名：张三 → 不算缺，标为这一单不算缺" in texts
-    assert "收件箱补答，是否有返利：不算缺：另谈 → （空），撤回" in texts
-    assert "收件箱补答，是否有返利：（空） → 这一单要问，定了这一单要问" in texts
+    assert "收件箱补答，业务员姓名：张三 改成 不算缺，标为这一单不算缺" in texts
+    assert "收件箱补答，是否有返利：不算缺：另谈 改成 （空），撤回" in texts
+    assert "收件箱补答，是否有返利：（空） 改成 这一单要问，定了这一单要问" in texts
 
 
 def test_waive_and_ask_keep_the_other_cells(tmp_path):

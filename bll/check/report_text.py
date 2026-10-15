@@ -132,6 +132,13 @@ def _reason_key(message: str) -> str:
     return text
 
 
+def _one_line(text) -> str:
+    """一条发现里的换行并成「 / 」：报告一条一行，原文里带换行（AI 摘的多行原文）时后面几行会顶格、把缩进打乱
+    （2026-10-14 真跑）。字一个不改，只换换行。"""
+    lines = [ln.strip() for ln in str(text or "").splitlines() if ln.strip()]
+    return " / ".join(lines)
+
+
 def _add(out: list, text: str, kind: str = "text", finding: int = -1) -> None:
     out.append(ReportLine(text=text, kind=kind, finding=finding))
 
@@ -206,7 +213,7 @@ def build_lines(findings, *, checked_rules=(), tallies=(), scope: str = "",
     tally_of = {str(getattr(t, "rule_id", "") or ""): t for t in (tallies or [])}
 
     # 分桶。**带着下标一起走**——报告要能点回原来那一条（用户第 2 条）
-    tagged = [(i, f, bucket_of(_get(f, "severity"), cfg=cfg)) for i, f in enumerate(rows)]
+    tagged = [(i, f, bucket_of(_get(f, "severity"), cfg=cfg, rule_id=_get(f, "rule_id"))) for i, f in enumerate(rows)]
     todo = [(i, f) for i, f, b in tagged if b == "todo"]
     cannot = [(i, f) for i, f, b in tagged if b == "cannot_check"]
     # info 那几条是「可关注」不是「要核实」：范本把结构胶颜色、尺寸方向这类摆在第三节，
@@ -236,7 +243,11 @@ def build_lines(findings, *, checked_rules=(), tallies=(), scope: str = "",
     _add(out, f"时间：{when or now_str()}", "meta")
     if scope:
         _add(out, f"比的是：{scope}", "meta")
-    _add(out, _opening(len(main), len(cannot), len(counted)), "meta")
+    # 开场那句的数（2026-10-14 真跑查出两处不准）：「对上了」只数这一趟真对上、没报过问题的规则
+    # （报过问题的那几条在第二节写「其中 N 处对不上」，不算对上了）；「没核成的 N 类」数的是归拢后的类，不是条数
+    n_ok = sum(1 for rid, _t in counted if not n_bad_of.get(rid))
+    n_kinds = len({_reason_key(_get(f, "message")) for _i, f in cannot})
+    _add(out, _opening(len(main), n_kinds, n_ok), "meta")
     _add(out, "")
 
     # ── 一、要核实的 ────────────────────────────────────────────────
@@ -251,13 +262,15 @@ def build_lines(findings, *, checked_rules=(), tallies=(), scope: str = "",
         place = _place_of(f, cfg)
         head = f"{n}. [{mark}] {rule_title(_get(f, 'rule_id'))}"
         _add(out, head + (f"（{place}）" if place else ""), "item", idx)
-        body = clip(_get(f, "message"), lim["example_chars"])
+        body = clip(_one_line(_get(f, "message")), lim["example_chars"])
         if body:
             _add(out, _INDENT + body, "detail", idx)
         # 「应为 / 实际」= 范本那张对照表落得了地的那一半。**两边都原样取自发现**，
         # 一个字不算、一个数不凑（铁律 1）。发现没带这两格就不摆——
         # 编一张看着很像真的对照表，比没有表严重得多。
-        expect, actual = _get(f, "expected"), _get(f, "actual")
+        expect, actual = _one_line(_get(f, "expected")), _one_line(_get(f, "actual"))
+        if expect and actual and expect in body and actual in body:
+            expect = actual = ""        # 两边的原话这一句里都已经摆着了（AI 的比对就是这样）：不再印一遍
         if expect:
             _add(out, _INDENT + f"{_MARKS['expect']}：{expect}", "table", idx)
         if actual:
@@ -291,7 +304,7 @@ def build_lines(findings, *, checked_rules=(), tallies=(), scope: str = "",
         wrote = True
     for idx, f in soft[: lim["max_todo"]]:
         place = _place_of(f, cfg)       # 同上：出处的判据只此一份
-        said = clip(_get(f, "message"), lim["example_chars"])
+        said = clip(_one_line(_get(f, "message")), lim["example_chars"])
         _add(out, _BULLET + (f"{said}（{place}）" if place else said), "item", idx)
         wrote = True
     if len(soft) > lim["max_todo"]:
@@ -305,7 +318,7 @@ def build_lines(findings, *, checked_rules=(), tallies=(), scope: str = "",
     for key, fs in list(groups.items())[: lim["max_cannot"]]:
         if len(fs) == 1:
             idx, f = fs[0]
-            _add(out, _BULLET + clip(_get(f, "message"), lim["example_chars"]), "detail", idx)
+            _add(out, _BULLET + clip(_one_line(_get(f, "message")), lim["example_chars"]), "detail", idx)
         else:
             names: list[str] = []
             for _i, f in fs:

@@ -399,8 +399,9 @@ def test_the_window_lists_what_the_conversion_would_carry(monkeypatch, db_file, 
             assert all(line.page.layout != "contract" for line in win.panel.lines), "订单不带合同的规则"
             assert "layout" in groups
         if layout == "detail":
-            # 订货明细不带「各种单据」（2026-10-05 用户拍板）；随包规则里没有都适用的与明细的，只剩图纸那一族
-            assert "forms" not in groups and groups <= {"drawing"}
+            # 订货明细不带「各种单据」（2026-10-05 用户拍板）；随包的只有明细自己那一条（2026-10-14 加，备注只写这一片的事）
+            # 与图纸那一族
+            assert "forms" not in groups and groups <= {"drawing", "layout"}
         assert ("drawing" in groups) == drawing, "框里有 CAD 图纸才带图纸那一族"
         # 新加一条的缺省：适用 = 转格式，版式 = 这一条转换的版式（同族归一）
         win.panel.new_page()
@@ -443,6 +444,29 @@ def test_zero_model_targets_say_so_in_one_line(monkeypatch, db_file, target, opt
         win = page.last_rules_window
         assert win.panel is None
         assert win.none_label.text() == getattr(fa, said)
+    finally:
+        page.last_rules_window.deleteLater()
+        page.deleteLater()
+
+
+@pytest.mark.parametrize(("target", "option"), [("text", "ai_txt"), ("text", "ai_xlsx"), ("xlsx", "")])
+def test_one_excel_plus_notes_goes_to_the_model_so_rules_are_listed(monkeypatch, db_file, target, option) -> None:
+    """一份 Excel / CSV + 框底下的临时信息：`read_contents` 并成几份、`to_document` 交给模型并带规则——
+    窗里得照常列规则，不许说「逐格照搬」（2026-10-14 查缺补漏，2026-10-06 写文档时就记着没修）。"""
+    import activity.format_activity as fa
+
+    page = _format_page(monkeypatch, {"a.xls": "sheet"})
+    try:
+        page._src_box._notes.setPlainText("交货时间改成 10 月 30 日")         # noqa: SLF001
+        assert page.choose_target(target, option) == ""
+        page._open_rules()                                               # noqa: SLF001
+        win = page.last_rules_window
+        assert win.panel is not None, win.none_label.text()
+        assert win.none_label is None or win.none_label.text() != fa._SHEET_SAID  # noqa: SLF001
+        page.last_rules_window.deleteLater()
+        page._src_box._notes.setPlainText("")                            # noqa: SLF001
+        page._open_rules()                                               # noqa: SLF001
+        assert page.last_rules_window.none_label.text() == fa._SHEET_SAID  # noqa: SLF001
     finally:
         page.last_rules_window.deleteLater()
         page.deleteLater()
@@ -879,7 +903,7 @@ def test_the_detail_path_now_carries_the_rules(tmp_path, monkeypatch) -> None:
     同日用户拍板**不带「各种单据」那几条**：只带都适用、明细自己的、图纸那一族（原文来自 CAD 时）。"""
     from bll.formats import ai_convert, any_export
     from bll.knowledge import snapshot
-    from bll.knowledge.assemble import RULES_HEAD, assemble
+    from bll.knowledge.assemble import RULES_HEAD_HARD, assemble
 
     src = tmp_path / "明细.txt"
     src.write_text("编号 高度 宽度 数量\nA1 1000 500 2\n", encoding="utf-8")
@@ -897,8 +921,9 @@ def test_the_detail_path_now_carries_the_rules(tmp_path, monkeypatch) -> None:
                                                out_path=tmp_path / "明细.xlsx")
     assert path and seen
     want = assemble(_ctx("detail"))
-    assert [p.title for p in want.rule_pages] == ["都适用的那条", "明细的那条"]
-    assert RULES_HEAD in seen[-1]
+    assert [p.title for p in want.rule_pages if p.source != "shipped"] == ["都适用的那条", "明细的那条"]
+    assert [p.slug for p in want.rule_pages if p.source == "shipped"] == ["fmt-detail-remarks"]
+    assert RULES_HEAD_HARD in seen[-1]          # 带着随包那条明细规则（程序规则）时是这一版抬头
     for p in want.rule_pages:
         assert f"【{p.title}】" in seen[-1]
     for gone in ("各种单据的那条", "合同的那条", "图纸的那条"):

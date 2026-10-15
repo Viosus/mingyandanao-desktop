@@ -266,13 +266,27 @@ def build_requirements(data: dict, values: dict) -> tuple[str, bool]:
     free = text_of(values.get("requirements")) or text_of(data.get("requirements"))
     if free:
         lines.extend(line.rstrip() for line in free.splitlines() if line.strip())
-    project = text_of(values.get("project_name")) or text_of(data.get("project_name"))
+    # 项目名称在原件里折过行（格子里换了行）时并成一行（2026-10-14 真跑：折下来的那一截在加工要求里印了两遍）
+    project = " ".join((text_of(values.get("project_name")) or text_of(data.get("project_name"))).split())
     if project:
         # **原文里已经有「项目名称：…」那一行就先摘掉**（2026-09-18 真跑看到的）：
         # 提示词里写着「项目名称单独填，别写进加工要求」，模型仍会顺手抄一遍，于是正式合同上
         # 那一行印两遍。摘的时候不看值——两行写着不同的项目名，比印两遍同一个还糟，
         # 该作数的是结构化的那一格。`project` 为空时一行不摘：那时原文那一行是唯一的来源。
-        lines = [ln for ln in lines if not ln.lstrip().startswith("项目名称：")]
+        # 那一行**连同它折下来的续行**一起摘：紧跟着的、整行就是项目名称里一截的那几行也摘掉
+        folded = "".join(project.split())
+        kept: list[str] = []
+        after_label = False
+        for ln in lines:
+            bare = "".join(ln.split())
+            if bare.startswith("项目名称："):
+                after_label = True
+                continue
+            if after_label and bare and bare in folded:
+                continue
+            after_label = False
+            kept.append(ln)
+        lines = kept
         # 真实开出去的单据（samples/26.8.13 山东冠鲁、26.8.19 米兰之窗，以及空白的
         # `订单.xls` 里预印的提示）这一栏第一行写的就是「项目名称：…」——同一批玻璃
         # 配同一个项目，车间靠它认活。

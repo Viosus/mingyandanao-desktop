@@ -11,6 +11,8 @@
 
 from __future__ import annotations
 
+from bll import errtext
+
 
 class FormFlowMixin:
     """表单流程。提交仍过确认卡片（铁律 2）：人填的也要回显终值再产文件。"""
@@ -29,7 +31,7 @@ class FormFlowMixin:
             conn = db.connect()
         except OSError as exc:
             # 返回值回给 AI / 调用方；页面本身也得有一句，不然工作区切过来是空的（2026-09-15）
-            said = f"打不开数据库：{exc}"
+            said = f"打不开数据库：{errtext.said(exc)}"
             if hasattr(self, "_add"):
                 from ui.widgets.chat_bubbles import NoticeLine
 
@@ -99,7 +101,7 @@ class FormFlowMixin:
             conn = db.connect()
         except OSError as exc:
             if card is not None:
-                card._problem.setText(f"草稿存不下来：{exc}")   # noqa: SLF001
+                card._problem.setText(f"草稿存不下来：{errtext.said(exc)}")   # noqa: SLF001
                 card._problem.show()                            # noqa: SLF001
             return
         try:
@@ -178,17 +180,17 @@ class FormFlowMixin:
                 paths = [path]
         except (RuntimeError, ValueError, PermissionError) as exc:
             if card is not None:
-                card.set_result(str(exc))
+                card.set_result(errtext.said(exc))
             return
         except DbUnavailable as exc:
             # 没登录时 _render_order / _render_contract 里的 db.connect() 抛它；
             # 它是 OSError 子类，原先落进下面那句「文件写不出去」——原因对、标签错（2026-09-15）
             if card is not None:
-                card.set_result(f"打不开数据库：{exc}")
+                card.set_result(f"打不开数据库：{errtext.said(exc)}")
             return
         except OSError as exc:
             if card is not None:
-                card.set_result(f"文件写不出去：{exc}")
+                card.set_result(f"文件写不出去：{errtext.said(exc)}")
             return
         listed = chr(10).join(str(p) for p in paths)
         if card is not None:
@@ -250,7 +252,7 @@ class FormFlowMixin:
                 try:
                     path, missing, note = render(conn, int(spec.order_id), values)
                 except (RuntimeError, ValueError, OSError) as exc:
-                    failed.append(f"{title}没出成：{exc}")
+                    failed.append(f"{title}没出成：{errtext.said(exc)}")
                     continue
                 paths.append(path)
                 if missing:

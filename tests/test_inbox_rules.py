@@ -344,22 +344,31 @@ def test_switch_off_changes_nothing_but_the_order_level_waive_still_works(tmp_pa
     assert not [r for r in res2.items if r.counts_as_missing]
 
 
-def test_switch_reads_the_company_profile_and_only_true_counts(jx_company):
-    assert policy.switch_on() is False                       # 锦绣前程那份资料里没有 inbox 这一段
+def test_switch_reads_the_company_profile_and_is_on_unless_written_off(jx_company):
+    # 2026-10-14 用户拍板 1.0 起缺省开：没这一段、没这一格都算开，只有写明关才关
+    assert policy.switch_on() is True                        # 锦绣前程那份资料里没有 inbox 这一段
     assert policy.switch_on({"inbox": {"rules_enabled": True}}) is True
-    for bad in ({"inbox": {"rules_enabled": "true"}}, {"inbox": {"rules_enabled": 1}}, {"inbox": True},
-                {"inbox": {}}, {}, None):
-        assert policy.switch_on(bad if bad is not None else {}) is False
+    for still_on in ({"inbox": {}}, {"inbox": True}, {}, {"inbox": {"rules_enabled": "true"}},
+                     {"inbox": {"rules_enabled": 1}}, {"inbox": {"rules_enabled": None}}):
+        assert policy.switch_on(still_on) is True, still_on
+    for off in (False, "false", "FALSE", " no ", "off", "0", 0, "关", "否"):
+        assert policy.switch_on({"inbox": {"rules_enabled": off}}) is False, off
 
 
-def test_switch_template_default_is_off(monkeypatch):
+def test_switch_template_default_is_on(monkeypatch):
     from bll import company
 
     monkeypatch.setattr(company, "load_company_config", lambda: {})
-    assert policy.switch_on() is False
+    assert policy.switch_on() is True
+
+    def broken():
+        raise OSError("读不出")
+
+    monkeypatch.setattr(company, "load_company_config", broken)
+    assert policy.switch_on() is True                        # 读不出本厂资料按缺省（开）
     from bll.config import load_template_yaml
 
-    assert load_template_yaml("company")["inbox"]["rules_enabled"] is False
+    assert load_template_yaml("company")["inbox"]["rules_enabled"] is True
 
 
 # ======================================================================= 判定口径

@@ -69,7 +69,7 @@ def as_user(monkeypatch):
 
 @pytest.fixture
 def switch(monkeypatch):
-    """按公司下发的收件规则开关：缺省关（同代码层缺省）；`switch(True)` 打开。"""
+    """按公司下发的收件规则开关：夹具先关着（代码层 1.0 起缺省开）；`switch(True)` 打开。"""
     from bll import company
 
     def use(on: bool) -> None:

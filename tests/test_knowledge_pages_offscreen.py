@@ -659,7 +659,7 @@ def test_the_reject_button_follows_the_review_cap(page, monkeypatch) -> None:
 
 @pytest.fixture
 def inbox_switch(monkeypatch):
-    """按公司下发的收件规则开关（本厂资料 company.yaml 的 `inbox.rules_enabled`）：缺省关，`inbox_switch(True)` 打开。"""
+    """按公司下发的收件规则开关（本厂资料 company.yaml 的 `inbox.rules_enabled`）：夹具先关着，`inbox_switch(True)` 打开（代码层 1.0 起缺省开）。"""
     from bll import company
     from bll.inbox import policy
 

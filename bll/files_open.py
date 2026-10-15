@@ -28,6 +28,7 @@ import os
 import sys
 from pathlib import Path
 
+from bll import errtext
 from bll.config import load_dwg_config
 
 #: 能交给 CAD 打开的扩展名
@@ -133,7 +134,7 @@ def _open_via_com(p: Path) -> tuple[bool, str]:
     try:
         from bll.dwg.channels import ComChannel
     except ImportError as exc:
-        return False, f"CAD 通道模块加载不了（{exc}）。"
+        return False, f"CAD 通道模块加载不了（{errtext.said(exc)}）。"
 
     try:
         channel = ComChannel()
@@ -214,7 +215,7 @@ def local_path_for(file_id_or_row) -> tuple[str, str]:
         conn = db.connect()
     except OSError as exc:                      # DbUnavailable 是 OSError 子类
         _log(f"取件时连不上库 {row.get('id')}: {exc!r}")
-        return "", str(exc)
+        return "", errtext.said(exc)
     try:
         return blobs.materialize(conn, row)
     finally:

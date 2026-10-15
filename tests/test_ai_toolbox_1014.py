@@ -304,7 +304,7 @@ def test_excel_read_pages_and_set_cells_takes_a_big_batch(conn, tmp_path, monkey
     cells = [{"cell": f"B{r}", "value": 9000 + r} for r in range(2, 82)]          # 80 格，原先上限 20
     preview = tools.TOOLS["excel_set_cells"].preview(conn, {"file_id": fid, "cells": cells})
     assert "一共 80 格" in preview[0] and "料单" in preview[0]
-    assert "改的是：B2「1001」→「9002」" in preview
+    assert "改的是：B2「1001」改成「9002」" in preview
     said = tools.TOOLS["excel_set_cells"].handler(conn, {"file_id": fid, "cells": cells})
     assert "已改 80 格" in said, said
     from openpyxl import load_workbook
@@ -393,8 +393,8 @@ def test_the_preview_lines_go_onto_the_confirm_card(conn, tmp_path, monkeypatch)
 def test_the_card_shows_the_new_fact_lines():
     from activity.chat_activity import _card_facts
 
-    text = "写给模型的说明\n动的是：删除 1 份文件\n删掉之后：找不回来\n改的是：B2「1」→「2」"
-    assert _card_facts(text).splitlines() == ["动的是：删除 1 份文件", "删掉之后：找不回来", "改的是：B2「1」→「2」"]
+    text = "写给模型的说明\n动的是：删除 1 份文件\n删掉之后：找不回来\n改的是：B2「1」改成「2」"
+    assert _card_facts(text).splitlines() == ["动的是：删除 1 份文件", "删掉之后：找不回来", "改的是：B2「1」改成「2」"]
 
 
 # ---------------------------------------------------------------- 对话文件名单落盘

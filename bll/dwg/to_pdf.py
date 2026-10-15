@@ -56,6 +56,8 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from bll import errtext
+
 #: A4，单位是 PDF 点（1/72 英寸）
 _A4_SHORT, _A4_LONG = 595.28, 841.89
 #: 页边距（点）
@@ -280,7 +282,7 @@ def _open(src: Path, should_stop=None) -> tuple[object, str]:
             # 2026-09-28：那句只在补得出新东西时才接——通道不通时异常本身已经说了
             # 「本机还没有可用的 CAD 通道」，再接一遍同一句就是在屏幕上把原因念两遍。
             hint = channel_hint()
-            said = str(exc)
+            said = errtext.said(exc)
             extra = "" if hint.rstrip("。") in said else "　" + hint
             return None, f"这份 DWG 转不成 DXF，画不出来：{said}{extra}"
     try:

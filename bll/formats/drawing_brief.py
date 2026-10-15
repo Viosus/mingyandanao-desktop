@@ -46,7 +46,7 @@ from bll.formats.ai_convert import _ask_text as _ask
 from bll.formats.content import Content
 
 #: 模块整理的玻璃清单在图纸正文里的标题（`content._read_drawing` 写的）
-LIST_TITLE = "【模块从图上读出的玻璃清单"
+from bll.formats.drawing_sheets import LIST_TITLE  # noqa: E402  （标题只此一份）
 #: 散文字那一段的标题
 TEXTS_TITLE = "【图上的文字"
 
@@ -137,14 +137,27 @@ _BRIEF_TEMPLATE = (
 )
 
 
-def drawing_prompt(text: str, files: list[str], rules: str, knowledge: str = "") -> str:
+#: 程序已经从料单读出逐片时，items 那一格的问法（2026-10-14 真跑：73 行清单让模型逐行抄了 95 秒、5.7k 输出 token，
+#: 而第二层的逐片用的是程序读的料单，图上的清单程序也会原样摆给第二层）
+_ITEMS_LINE = ('  "items": [{"glass_no": "玻璃编号", "qty": 数量或null, "width_mm": 宽或null, '
+               '"height_mm": 高或null, "product_config": "玻璃配置或null", "drawing_no": "加工图号或null", '
+               '"note": "备注或null"}],\n')
+_ITEMS_SKIPPED = '  "items": [] （留空：这一单的逐片明细程序已经从料单里读了，图上的玻璃清单程序也会原样带上）,\n'
+_ITEMS_RULE = "2. 逐片（items）优先从「模块从图上读出的玻璃清单」那几行取，写着「-」的格子就是没有；\n"
+
+
+def drawing_prompt(text: str, files: list[str], rules: str, knowledge: str = "", *,
+                   with_items: bool = True) -> str:
     """第一层的问法：只有图纸、只带图纸规则（`rules` 是规则库里挑中的图纸那一族规则，
-    `knowledge` 是公司知识层挑出来的图纸相关页，都可空）。"""
+    `knowledge` 是公司知识层挑出来的图纸相关页，都可空）。`with_items=False`：逐片明细不让模型抄（见 `_ITEMS_SKIPPED`）。"""
     where = "、".join(files) if files else "图纸"
+    template = _BRIEF_TEMPLATE
+    if not with_items:
+        template = template.replace(_ITEMS_LINE, _ITEMS_SKIPPED, 1).replace(_ITEMS_RULE, "", 1)
     return (
         f"下面是从 CAD 图纸（{where}）里读出来的全部内容：开头是程序整理的玻璃清单与每张小图，"
         "后面是图上散着的文字。请只按图纸来，把它整理成一份「图纸信息」。\n"
-        + _BRIEF_TEMPLATE
+        + template
         + (("\n" + rules.strip() + "\n") if rules.strip() else "")
         + (("\n" + knowledge.strip() + "\n") if knowledge.strip() else "")
         + "\n【原文开始】\n" + text + "\n【原文结束】"
@@ -160,7 +173,12 @@ def _merged_text(parts: list[Content]) -> str:
 
 
 def _s(value) -> str:
-    return "" if value is None else str(value).strip()
+    """模型回的一格。「未提供」「无」「-」这类占位话当没有（2026-10-14 真跑：图纸信息回了 `drawing_nos: ["未提供"]`，
+    第二层提示词里就出现一句「图号：未提供」——当成真值传下去了）。"""
+    from bll.formats.ai_convert import is_placeholder
+
+    text = "" if value is None else str(value).strip()
+    return "" if is_placeholder(text) else text
 
 
 _NUM_RE = re.compile(r"\d+(?:\.\d+)?")
@@ -223,7 +241,7 @@ NOTES_FOR_DRAWING_HEAD = ("\n【用户手写的临时信息（更正或补充）
 
 def brief_drawings(parts: list[Content], *, cfg: dict | None = None,
                    progress: Callable[[int], None] | None = None,
-                   should_stop=None, notes: str = "") -> DrawingBrief:
+                   should_stop=None, notes: str = "", with_items: bool = True) -> DrawingBrief:
     """让模型只看图纸、只按图纸规则整理一份「图纸信息」。永不抛。
 
     `notes`（2026-10-06）：整理页的临时信息。给了才在提示词后面接一段（不给时提示词逐字节不变），
@@ -244,7 +262,7 @@ def brief_drawings(parts: list[Content], *, cfg: dict | None = None,
         out.flags.append("规则库里没有图纸那一族的规则，这一次图纸只按程序里的通用规矩整理")
     if knowledge.note:
         out.flags.append(knowledge.note)
-    prompt = drawing_prompt(text, out.files, knowledge.rules_text, knowledge.knowledge_text)
+    prompt = drawing_prompt(text, out.files, knowledge.rules_text, knowledge.knowledge_text, with_items=with_items)
     if notes:
         prompt += NOTES_FOR_DRAWING_HEAD + notes + "\n"
     obj, err = _ask(prompt, cfg=cfg, progress=progress, should_stop=should_stop)
@@ -315,7 +333,7 @@ def _skeleton_of(part: Content) -> str:
 
 def prepare_mixed(content: Content, *, cfg: dict | None = None,
                   progress: Callable[[int], None] | None = None,
-                  should_stop=None) -> tuple[Content, DrawingBrief | None, list[str]]:
+                  should_stop=None, with_items: bool = True) -> tuple[Content, DrawingBrief | None, list[str]]:
     """几份文件里同时有图纸与非图纸时，图纸先单独过一层。
 
     返回 (给第二层的内容, 图纸信息 | None, 要写进说明的几句)。
@@ -332,7 +350,7 @@ def prepare_mixed(content: Content, *, cfg: dict | None = None,
     said_notes = "\n".join((p.text or "").strip() for p in others
                            if getattr(p, "method", "") == _NOTES_METHOD and (p.text or "").strip())
     brief = brief_drawings(drawings, cfg=cfg, progress=progress, should_stop=should_stop,
-                           notes=said_notes)
+                           notes=said_notes, with_items=with_items)
     if not brief.ok:
         return content, brief, [
             f"图纸那 {len(drawings)} 份本该先单独过一层图纸规矩，这一步没成（{brief.note}），"

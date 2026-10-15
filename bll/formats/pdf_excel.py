@@ -56,7 +56,7 @@ from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from bll import clock
+from bll import clock, errtext
 
 #: 登记用的单据类型。**与 `bll.formats.any_export.DOC_KIND` 一样**（交付阶段数的是 export，别改成它；用例钉着两边相等）
 DOC_KIND = "converted"
@@ -1603,7 +1603,7 @@ def export_pdf_same_xlsx(src: str | Path, *, conn=None, progress=None, should_st
         out = Path(export_root()) / f"{p.stem}_照原样_{clock.stamp()}.xlsx"
         wb.save(str(out))
     except OSError as exc:
-        return "", f"存不下这份 Excel：{exc}"
+        return "", f"存不下这份 Excel：{errtext.said(exc)}"
     if conn is not None:
         try:
             from bll.store.stores import register_export

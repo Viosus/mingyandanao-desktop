@@ -544,7 +544,9 @@ def check_files(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
         ai_note = (f"AI 那一步：用的是 {got.model or '未提供'}。" if got.ok
                    else f"AI 那一步没成：{got.error or '未提供原因'}；下面这份是模块按规则跑出来的。")
         if got.notes:
-            ai_note += "　" + "；".join(got.notes[:5])
+            from bll.check.ai_review import dedupe_notes
+
+            ai_note += "　" + "；".join(dedupe_notes(got.notes)[:5])
     else:
         from bll.check.from_files import run_box_check
 

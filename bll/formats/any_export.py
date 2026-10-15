@@ -26,7 +26,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from bll import clock
+from bll import clock, errtext
 from bll.formats.ai_convert import AiDoc, AiTable, AiText, extract_text, to_document, to_table
 from bll.formats.content import NOTES_NAME, Content, first_page_png, read_contents
 from bll.formats.excel_layouts import ExcelLayout, load_layout
@@ -155,7 +155,7 @@ def export_text_file(src: str | Path, *, conn: sqlite3.Connection | None = None,
     try:
         folder = _out_dir()
     except OSError as exc:
-        return "", f"导出目录建不出来：{exc}"
+        return "", f"导出目录建不出来：{errtext.said(exc)}"
     out = Path(out_path) if out_path else folder / f"{_src_stem(src)}_文字_{clock.stamp()}.txt"
     head = [f"来源：{_src_label(src)}", f"这份文件是：{content.zh}",
             f"读取方式：{text.method}", f"说明：{text.note}"]
@@ -167,7 +167,7 @@ def export_text_file(src: str | Path, *, conn: sqlite3.Connection | None = None,
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(body, encoding="utf-8-sig")
     except OSError as exc:
-        return "", f"文字写不进导出目录：{exc}"
+        return "", f"文字写不进导出目录：{errtext.said(exc)}"
     _register(conn, out)
     return str(out), f"已提取文字：{len(text.text)} 字，出到 {out.name}。{text.note}"
 
@@ -402,9 +402,9 @@ def render_plan(plan: DocPlan, *, conn: sqlite3.Connection | None = None,
         # 接单页那条路不传它，没有明细照旧当场拦住。
         out, missing, note = render(data, values, out_path=out_path, allow_empty=True)
     except PermissionError as exc:
-        return "", str(exc)
+        return "", errtext.said(exc)
     except (ValueError, OSError) as exc:
-        return "", str(exc)
+        return "", errtext.said(exc)
     _register(conn, out)
     said = f"已按《{plan.title}》的版式出好：{note}{said_filled}"
     if plan.rule_titles:
@@ -441,7 +441,7 @@ def _render_custom(plan: DocPlan, *, conn, out_path, filled: dict | None) -> tup
     try:
         out, notes = render_blank_form(blank, cells, out_path)
     except (OSError, ValueError) as exc:
-        return "", f"写不出这份表：{exc}"
+        return "", f"写不出这份表：{errtext.said(exc)}"
     _register(conn, out)
     said = f"已按你放进来的《{blank.name}》填好：{'；'.join(notes)}{said_filled}"
     flags = list(plan.flags)
@@ -604,7 +604,7 @@ def export_table(table: AiTable, *, fmt: str, source_name: str,
     try:
         folder = _out_dir()
     except OSError as exc:
-        return "", f"导出目录建不出来：{exc}"
+        return "", f"导出目录建不出来：{errtext.said(exc)}"
     stem = stem or Path(source_name).stem or "转换"
     out = Path(out_path) if out_path else folder / f"{stem}_整理_{clock.stamp()}.{fmt}"
     notes = (_note_lines(table, content, source_name) if content is not None
@@ -642,7 +642,7 @@ def export_table(table: AiTable, *, fmt: str, source_name: str,
             out.parent.mkdir(parents=True, exist_ok=True)
             doc.save(str(out))
         except OSError as exc:
-            return "", f"Word 写不出去：{exc}"
+            return "", f"Word 写不出去：{errtext.said(exc)}"
         path = str(out)
     _register(conn, path)
     said = (f"已整理成 {TABLE_FORMATS[fmt]}：{len(table.rows)} 行 {len(table.headers)} 列，"
@@ -671,7 +671,7 @@ def export_doc(doc: AiDoc, *, fmt: str, source_name: str,
     try:
         folder = _out_dir()
     except OSError as exc:
-        return "", f"导出目录建不出来：{exc}"
+        return "", f"导出目录建不出来：{errtext.said(exc)}"
     stem = stem or Path(source_name).stem or "转换"     # `stem` 的口径同 `export_table`
     out = Path(out_path) if out_path else folder / f"{stem}_整理_{clock.stamp()}.{fmt}"
 
@@ -873,7 +873,7 @@ def export_drawing_pdf(src: str | Path, *, conn: sqlite3.Connection | None = Non
     try:
         folder = _out_dir()
     except OSError as exc:
-        return "", f"导出目录建不出来：{exc}"
+        return "", f"导出目录建不出来：{errtext.said(exc)}"
     stem = Path(str(src)).stem or "图纸"
     out = Path(out_path) if out_path else folder / f"{stem}_图纸_{clock.stamp()}.pdf"
     got = render_pdf(src, out, mode=page_mode, should_stop=should_stop, progress=progress)
@@ -931,7 +931,7 @@ def export_drawings_pdf(paths, *, merge: bool, conn: sqlite3.Connection | None =
     try:
         folder = _out_dir()
     except OSError as exc:
-        return [], f"导出目录建不出来：{exc}"
+        return [], f"导出目录建不出来：{errtext.said(exc)}"
     stamp = clock.stamp()
 
     if merge:
@@ -1004,7 +1004,7 @@ def export_drawing_images(src: str | Path, *, conn: sqlite3.Connection | None = 
     try:
         folder = _out_dir()
     except OSError as exc:
-        return "", f"导出目录建不出来：{exc}"
+        return "", f"导出目录建不出来：{errtext.said(exc)}"
     stem = Path(str(src)).stem or "图纸"
     got = render_images(src, folder, mode=page_mode, dpi=dpi, stem=f"{stem}_{clock.stamp()}",
                         should_stop=should_stop, progress=progress)
@@ -1029,7 +1029,7 @@ def pdf_to_images(src: str | Path, *, conn: sqlite3.Connection | None = None,
     try:
         folder = _out_dir()
     except OSError as exc:
-        return "", f"导出目录建不出来：{exc}"
+        return "", f"导出目录建不出来：{errtext.said(exc)}"
     p = Path(str(src))
     stem = f"{p.stem}_{clock.stamp()}"
     made: list[str] = []
@@ -1110,12 +1110,12 @@ def image_for_cad(src: str | Path) -> tuple[str, str]:
     try:
         folder = _out_dir()
     except OSError as exc:
-        return "", f"导出目录建不出来：{exc}"
+        return "", f"导出目录建不出来：{errtext.said(exc)}"
     out = folder / f"{p.stem}_底图_{clock.stamp()}.png"
     try:
         out.write_bytes(data)
     except OSError as exc:
-        return "", f"底图写不进导出目录：{exc}"
+        return "", f"底图写不进导出目录：{errtext.said(exc)}"
     return str(out), ""
 
 

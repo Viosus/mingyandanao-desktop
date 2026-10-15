@@ -383,7 +383,7 @@ def preview_excel_set_cells(conn: sqlite3.Connection, args: dict) -> list[str]:
         addr = str(c.get("cell") or "").strip().upper()
         new = _cell_text(c.get("value"))
         if addr in old:
-            lines.append(f"改的是：{addr}「{_cell_text(old[addr])}」→「{new}」")
+            lines.append(f"改的是：{addr}「{_cell_text(old[addr])}」改成「{new}」")
         else:
             lines.append(f"改的是：{addr} 改成「{new}」")
     if len(cells) > _EXCEL_PREVIEW_LINES:

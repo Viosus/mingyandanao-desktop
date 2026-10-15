@@ -70,6 +70,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from bll import errtext
 from bll.widgets.theme import T
 from ui.styles.loader import wire_button_cursors
 from ui.widgets.line_icons import IconButton, token_color
@@ -820,7 +821,7 @@ class _RenderWorker(QThread):
                     if not self._stop.is_set():
                         self.found.emit(index, str(arg), int(matches), list(rects))
         except OSError as exc:
-            self.failed.emit(str(exc))
+            self.failed.emit(errtext.said(exc))
         except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
             _log(f"渲染线程出错 {self._path}: {exc!r}")
             self.failed.emit("这份 PDF 渲染不出来（文件可能损坏）。")

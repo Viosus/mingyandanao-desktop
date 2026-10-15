@@ -6,8 +6,7 @@
 
 七类检查（都不调 LLM，纯确定性；参数在 `config/check_rules.yaml` 的 `scan` 段与
 `rules.area-formula` 段，改完即生效；代码里另有同值缺省，升级上来的机器读不到新增的键也照查。
-**已知例外**：合计对账那条的相对容差 0.5% 仍是 `_check_totals` 里写死的字面量——2026-10-04 这一波
-只给配置加了 `area_relative_tol` 一个键，这一格留给下一笔）：
+合计对账那条的相对容差原先是 `_check_totals` 里写死的 0.5%，2026-10-14 挪进 `scan.total_relative_tol`）：
 
 | 类别 | 抓什么 |
 |---|---|
@@ -82,6 +81,7 @@ _FALLBACK = {
     "area_tolerance_m2": 0.01,
     "area_relative_tol": 0.01,
     "total_tolerance_m2": 0.05,
+    "total_relative_tol": 0.005,
 }
 
 
@@ -284,7 +284,8 @@ def _check_totals(table: ScanTable, lim: dict) -> None:
     total_row = table.total_row
     if total_row is None:
         return
-    tol = float(lim["total_tolerance_m2"])
+    tol = _float(lim, "total_tolerance_m2")
+    rel = _float(lim, "total_relative_tol")
 
     written_area = _n(total_row, "total_area_m2")
     if written_area is not None:
@@ -293,7 +294,7 @@ def _check_totals(table: ScanTable, lim: dict) -> None:
         if missing:
             table.issues.append(
                 f"有 {len(missing)} 行的总面积没读出来，没法跟合计对账")
-        elif abs(got - written_area) > max(tol, written_area * 0.005):
+        elif abs(got - written_area) > max(tol, written_area * rel):
             table.issues.append(
                 f"合计面积对不上：明细加起来是 {got:.2f} ㎡，"
                 f"图上合计写的是 {cell_text(written_area)} ㎡，差 {abs(got - written_area):.2f} ㎡"

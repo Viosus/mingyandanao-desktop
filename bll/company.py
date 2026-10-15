@@ -103,6 +103,27 @@ def value_of(name: str, prof: dict | None = None) -> str:
     return value
 
 
+#: 认「这是我方自己的」用的那几格（收件箱的闸门 `bll/inbox/ai_read.own_values` 用的是同一组）
+OWN_FIELDS = ("name", "short_name", "tax_id", "address", "phone", "bank_name", "bank_account")
+
+
+def bare(text) -> str:
+    """比「是不是本厂自己的」用：去空白与分隔符（账号有写成「5380 1201 …」「5380-1201-…」的）。"""
+    import unicodedata
+
+    return re.sub(r"[\s\-－—_/·.]", "", unicodedata.normalize("NFKC", str(text or "")))
+
+
+def own_marks(fields=OWN_FIELDS, prof: dict | None = None) -> list[str]:
+    """本厂资料里那几格去掉分隔符之后的样子（读不出就是空表；短于 4 个字的不要，免得误伤）。"""
+    try:
+        prof = profile() if prof is None else prof
+        values = [value_of(k, prof) for k in fields]
+    except Exception:  # noqa: BLE001 - 本厂资料读不出只是少一道拦截
+        return []
+    return [b for b in (bare(v) for v in values) if len(b) >= 4]
+
+
 def ensure_profile() -> dict:
     """本厂资料；这台机器上还没有（连厂名都没有）时，**顺手去公司服务器取一次**。
 

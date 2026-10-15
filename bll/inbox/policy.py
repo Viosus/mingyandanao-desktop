@@ -8,7 +8,8 @@
 程序和模型都不替人判，规则只记人判过的结论。用户 2026-10-04 拍板（四条都按推荐），落在这里的是后两条：
 
 3. 收件规则这一版**只管催不催**：处理只有三种——不算缺 / 没收齐不算缺 / 算缺。不写缺省值、不替单据填任何值；
-4. 收件规则有一个**按公司下发的开关，缺省关**（本厂资料 company.yaml 的 `inbox.rules_enabled`，`switch_on`）。
+4. 收件规则有一个**按公司下发的开关**（本厂资料 company.yaml 的 `inbox.rules_enabled`，`switch_on`）。
+   原先缺省关、等三位审核人升级后再开；**2026-10-14 用户拍板 1.0 起缺省开**（「改成缺省开」），只有写明 false 才关。
    关着时：不套任何收件规则（`load` 回一份空的）、存不进新的收件规则（store 写入口调 `write_problems`，只说一句事实）、
    「以后都不算缺」与收件规则的编辑骨架不摆。**「这一单不算缺 / 这一单还是要问」不受它管**：那两种存在每一单
    自己那里（form_drafts 那一格的 mode = `WAIVE` / `ASK`），老客户端不认、照旧报缺，无害。
@@ -238,19 +239,36 @@ class Policy:
 
 # ---------------------------------------------------------------- 开关
 
+#: 写成这几样之一才算关（YAML 的 false / no / off 读出来本来就是 False，加引号写成字的也认）
+_OFF_WORDS = frozenset({"false", "no", "off", "0", "关", "否", "不用"})
+
+
+def _says_off(value) -> bool:
+    if value is False:
+        return True
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value == 0
+    return isinstance(value, str) and value.strip().lower() in _OFF_WORDS
+
+
 def switch_on(prof: dict | None = None) -> bool:
-    """这家公司开没开收件规则（拍板第 4 条）：本厂资料 company.yaml 的 `inbox.rules_enabled`，**只认 true**，
-    其余一律当关（缺省关）。读法同 `bll/company.profile`：只读本机这一份（登录时随本厂资料按公司下发），
+    """这家公司开没开收件规则（拍板第 4 条）：本厂资料 company.yaml 的 `inbox.rules_enabled`。
+
+    **缺省开**（2026-10-14 用户拍板 1.0 起缺省开；原先「只认 true、缺省关」是为了等三位审核人升级）：
+    没这一段、没这一格、读不出本厂资料都算开，只有写明关（false / no / off / 0，或加引号写成「关」这类字）才关。
+    没人写过收件规则时开着也不起作用。读法同 `bll/company.profile`：只读本机这一份（登录时随本厂资料按公司下发），
     **不去服务器取**——界面线程上也会调它。`prof` 给了就用它（测试）。"""
     if prof is None:
         try:
             from bll import company
 
             prof = company.profile()
-        except Exception:  # noqa: BLE001 - 读不出本厂资料就当没开
-            return False
+        except Exception:  # noqa: BLE001 - 读不出本厂资料就按缺省（开）
+            return True
     sect = prof.get("inbox") if isinstance(prof, dict) else None
-    return isinstance(sect, dict) and sect.get("rules_enabled") is True
+    if not isinstance(sect, dict):
+        return True
+    return not _says_off(sect.get("rules_enabled", True))
 
 
 # ---------------------------------------------------------------- 清单与闸门

@@ -254,3 +254,34 @@ def test_scheduler_starts_a_worker_only_when_due(me, monkeypatch) -> None:
     sched.stop()
     assert sched.tick() is False and len(started) == 1
     host.deleteLater()
+
+
+def test_the_persons_own_lines_are_carried_by_the_program_not_the_prompt(me, conn, auto_on, monkeypatch) -> None:
+    """模型丢了人写的那一行也照样留着；人自己删掉的不再补回（2026-10-14 真跑：flash 把人加的那行丢了，从此没了）。"""
+    calls: list = []
+    monkeypatch.setattr(llm_client, "chat", _fake_chat(json.dumps({"profile": "做合同", "habits": ["核对多走 AI"]},
+                                                                  ensure_ascii=False), calls))
+    _fill(40)
+    assert profile.run("zhang", conn=conn, llm_cfg=REAL_LLM, now=NOW)[0]
+    pid, body = conn.execute(f"SELECT id, body FROM {store.TABLE}").fetchone()
+    assert memory.edit(conn, pid, body + "\n- 本人补充：我主要负责华东区客户的对账") == "已存。"
+    t = NOW
+    for _ in range(2):                    # 人改过之后那一次、程序自己写过之后再一次，都还在
+        t += timedelta(hours=25)
+        _fill(40, start=t - timedelta(hours=2))
+        assert profile.run("zhang", conn=conn, llm_cfg=REAL_LLM, now=t)[0]
+        body = conn.execute(f"SELECT body FROM {store.TABLE}").fetchone()[0]
+        assert body.startswith(profile.HEAD + "做合同")
+        assert "- 本人补充：我主要负责华东区客户的对账" in body.splitlines()
+        assert body.count("核对多走 AI") == 1
+    # 人自己把那一行删了：不再补回
+    assert memory.edit(conn, pid, profile.HEAD + "做合同\n- 核对多走 AI") == "已存。"
+    t += timedelta(hours=25)
+    _fill(40, start=t - timedelta(hours=2))
+    assert profile.run("zhang", conn=conn, llm_cfg=REAL_LLM, now=t)[0]
+    assert "华东区" not in conn.execute(f"SELECT body FROM {store.TABLE}").fetchone()[0]
+
+
+def test_without_knowing_the_last_auto_text_no_line_is_claimed_as_the_persons() -> None:
+    assert profile.human_lines(profile.HEAD + "做合同\n- 甲", "", []) == []
+    assert profile.human_lines(profile.HEAD + "改过的概括\n- 甲", profile.HEAD + "做合同\n- 甲", []) == ["改过的概括"]

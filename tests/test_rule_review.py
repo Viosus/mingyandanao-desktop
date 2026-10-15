@@ -337,3 +337,11 @@ def test_the_confirm_window_lists_what_the_review_left() -> None:
     assert any("AI 复查还有 1 处说没守住规则" in t for t in texts)
     assert any("漏了第一条" in t for t in texts)
     assert dlg.windowTitle() == "出之前看一眼"
+
+
+def test_the_reviewer_is_told_a_missing_key_means_the_form_has_no_such_cell() -> None:
+    """对账单上没有订货 / 交货时间（2026-10-14 真跑：复查照「各种单据」的日期规则要它补上，白多两次调用）。"""
+    from bll.formats.rule_review import build_review_prompt
+
+    text = build_review_prompt("对账单", [], source_text="原件", obj={"customer": "甲"})
+    assert "JSON 里没有的键就是这张单据上没有那一格" in text

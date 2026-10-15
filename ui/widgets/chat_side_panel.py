@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from bll import errtext
 from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role
 from ui.widgets.flow_label import FlowLabel
@@ -118,7 +119,7 @@ class ChatSidePanel(QFrame):
         try:
             conn = db.connect()
         except OSError as exc:
-            self._show_only_note(f"读不到库：{exc}")
+            self._show_only_note(f"读不到库：{errtext.said(exc)}")
             return
         except Exception as exc:  # noqa: BLE001 - 辅助面板失败不该拖垮对话，但要留一句话
             # 英文类名只进日志（铁律 6；2026-09-25 P9 复核查出原先「侧栏读不出来（RuntimeError）」上了屏）

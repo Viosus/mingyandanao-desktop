@@ -340,3 +340,45 @@ def test_the_closing_does_not_promise_what_the_system_cannot_do() -> None:
     text = build([_one()], checked_rules=["contract-vs-material"], tallies=[])
     assert "要你来定" in text
     assert "生成新版" not in text and "改出新版" not in text
+
+
+def test_what_the_ai_noticed_is_shown_in_full_not_collapsed_as_not_run() -> None:
+    """AI 的意见是 info，原先照级别进「没核成」、被收成一行「AI 看出来的——这 N 条没跑」，原话一个字不摆
+    （2026-10-14 真 qwen：「两份不是同一笔业务」就埋在那一行里）。现在落「其他可关注的」、整句摆出来。"""
+    from bll.check.present import bucket_of, count_buckets
+
+    rows = [CheckFinding(rule_id="ai-semantic", severity="info",
+                         message="AI 看出来的，需人工核实：两份不是同一笔业务，客户与项目都不一样"),
+            CheckFinding(rule_id="ai-mapping", severity="info",
+                         message="AI 看出来的，需人工核实：这张表是逐片明细"),
+            CheckFinding(rule_id="drawing-crossref", severity="info",
+                         message="没有图纸参与本次核对，图号对不上号这半边查不了")]
+    text = build(rows, checked_rules=["ai-semantic", "drawing-crossref"])
+    soft = text.split("二、其他可关注的", 1)[1]
+    assert "两份不是同一笔业务，客户与项目都不一样" in soft
+    assert "这张表是逐片明细" in soft
+    assert "这 2 条没跑" not in text
+    assert bucket_of("info", rule_id="ai-semantic") == "todo" and bucket_of("info") == "cannot_check"
+    assert count_buckets([{"severity": "info", "rule_id": "ai-semantic"}, {"severity": "info"}])["cannot_check"] == 1
+
+
+def test_the_opening_counts_rules_that_really_matched_and_kinds_not_lines() -> None:
+    """「对上了」不数报过问题的规则；「没核成的 N 类」数的是归拢后的类（2026-10-14 真跑查出 18 条说成 18 类）。"""
+    tallies = [CheckTally(rule_id="contract-vs-material", compared=8, unit="个价档"),
+               CheckTally(rule_id="area-formula", compared=75, unit="行")]
+    rows = [CheckFinding(rule_id="area-formula", severity="error", message="第 3 行单件面积与宽×高不符"),
+            *[CheckFinding(rule_id=rid, severity="info", message=f"任务单未提供，无法核对{rid}")
+              for rid in ("perimeter-formula", "packaging-consistency", "drawing-ref")]]
+    text = build(rows, checked_rules=["contract-vs-material", "area-formula", "perimeter-formula",
+                                      "packaging-consistency", "drawing-ref"], tallies=tallies)
+    assert "要核实的 1 处" in text and "对上了 1 项" in text and "没核成的 1 类" in text, text.splitlines()[:4]
+
+
+def test_multi_line_quotes_stay_on_one_line_and_pairs_are_not_repeated() -> None:
+    """AI 摘的原文带换行时后几行顶格、缩进乱；AI 比对的两边原话已经在那一句里，不再在应为 / 实际下面印一遍（2026-10-14）。"""
+    f = CheckFinding(rule_id="ai-semantic", severity="warning",
+                     message="AI 看出来的，需人工核实：加工要求不是一回事——「精磨四边\n钢化」对「粗磨四边」",
+                     expected="精磨四边\n钢化", actual="粗磨四边")
+    lines = build([f]).splitlines()
+    body = [ln for ln in lines if "精磨四边" in ln]
+    assert len(body) == 1 and "精磨四边 / 钢化" in body[0], body

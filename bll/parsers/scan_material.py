@@ -25,6 +25,7 @@ from collections.abc import Callable
 
 from pathlib import Path
 
+from bll import errtext
 from bll.parsers.scan_table import COLUMNS, ScanCell, ScanRow, ScanTable
 
 #: 提示词里列名的说明（列集与 COLUMNS 对齐，别另抄一份）
@@ -98,7 +99,7 @@ def recognize_material_photo(image_bytes: bytes, *, source_file: str = "",
         result = chat(messages, cfg=cfg, use_vision=True, json_mode=True,
                       temperature=0.0, stream_cb=_on_piece, should_stop=should_stop)
     except LlmError as exc:
-        table.note = str(exc)
+        table.note = str(exc)            # 模型那边的原因是中文人话（llm_client 说的），照说
         return table
 
     if result.stopped:
@@ -160,7 +161,7 @@ def read_image_bytes(path: str | Path) -> tuple[bytes, str]:
     try:
         return p.read_bytes(), ""
     except OSError as exc:
-        return b"", f"读不了这个文件:{exc}"
+        return b"", f"读不了这个文件:{errtext.said(exc)}"
 
 
 def pdf_page_count(path: str | Path) -> int:

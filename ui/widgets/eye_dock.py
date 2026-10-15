@@ -110,6 +110,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from bll import errtext
 from bll.version import AI_NAME
 from bll.widgets.theme import T
 from ui.styles.loader import refresh_style, set_btn_role, wire_button_cursors
@@ -997,7 +998,7 @@ class EyeDock(QFrame):
             # （2026-09-23 对抗式复核实跑逮到）。
             self._borrow(box, self._box_col, index=self._after_last_box(box))
         except RuntimeError as exc:
-            self._say(f"新框加出来了，但没能摆进这个小页面：{exc}")
+            self._say(f"新框加出来了，但没能摆进这个小页面：{errtext.said(exc)}")
             return
         self._wire_box(box)
         # 只说结果（铁律 12：原先接「框与框之间两两都会比对」，是说明）

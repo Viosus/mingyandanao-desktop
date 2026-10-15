@@ -28,7 +28,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-from bll import clock
+from bll import clock, errtext
 from bll.numfmt import parse_num
 from bll.parsers.scan_table import COLUMNS, ScanTable
 from schemas.order import MaterialLine, MaterialList, MaterialSheet
@@ -113,7 +113,7 @@ def save_scan_as_order_material(table: ScanTable, conn: sqlite3.Connection, *,
     try:
         folder = export_root()
     except OSError as exc:
-        return "", f"导出目录建不出来：{exc}"
+        return "", f"导出目录建不出来：{errtext.said(exc)}"
     stamp = clock.stamp()
     src_name = Path(source_path).stem if source_path else "识别"
     out = folder / f"料单_{src_name}_核对后_{stamp}.xlsx"
@@ -133,7 +133,7 @@ def save_scan_as_order_material(table: ScanTable, conn: sqlite3.Connection, *,
     try:
         written = _write_tables([("识别核对后", SHEET_COLUMNS, items)], out)
     except OSError as exc:
-        return "", f"料单写不进导出目录：{exc}"
+        return "", f"料单写不进导出目录：{errtext.said(exc)}"
 
     fid = stores.register_file(conn, src_path=written, kind="material_xlsx",
                                order_id=int(order_id), parse_status="parsed")

@@ -49,7 +49,6 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 import copy
 import json
 import subprocess
@@ -150,22 +149,15 @@ CASES = [
                   "26.8.13山东冠鲁歇甲城料单带单价.xls"],
         "make_files": ["long_filler"],
         "notes": "需方：测试客户甲有限公司\n交货时间：2026 年 10月 08日",
-        "truth_from": "临时信息是人这一次写的；那条规则是量法临时塞进去的（_INJECTED_RULE），只认「测试客户甲」",
+        # 原先还塞一条只认「测试客户甲」的规则、量「按客户挑规则只看前 2 万字」：2026-10-08 起规则不再按客户挑
+        # （`assemble._customer_hit` 对规则恒命中），那一项量的什么都不是，2026-10-14 拿掉。现在只量
+        # 临时信息填的那几格过了一段很长的原文之后还在不在
+        "truth_from": "临时信息是人这一次写的",
         "truth": {},
         "must_be_empty": [],
         "notes_truth": {"customer": "测试客户甲有限公司", "delivery_date": "2026 年 10月 08日"},
-        "inject_rule": True,
-        "expect_rules": ["测试：甲客户专属规则"],
     },
 ]
-
-#: 遗忘C 用的那一条规则：只在原文里出现「测试客户甲」时才该被挑上（量「按客户挑规则只看前 2 万字」）
-_INJECTED_RULE = {
-    "slug": "measure-only-customer-a", "title": "测试：甲客户专属规则",
-    "body": "这家客户的合同，加工要求第一行写「包装加护角」。",
-    "customer": "测试客户甲", "feature": "format", "layout": "any", "kind": "rule",
-}
-
 
 def _make_photo_table(folder: Path) -> Path:
     """现画一张「料单照片」：两行只在这张图上有的编号。不用中文字（不依赖字体）。"""
@@ -258,9 +250,19 @@ def _fixed_wording(raw, form):
     return None, not twice, said
 
 
+#: 玻璃工艺那几样（规矩「加工要求怎么排」要编号的那一类）
+_PROCESS_WORDS = ("磨边", "钢化", "中空", "夹层", "夹胶", "均质", "镀膜", "钻孔", "丝印")
+
+
 def _numbering(raw, form):
-    nums = [int(n) for n in _NUMBERED_RE.findall(_t(raw.get("requirements")))]
+    req = _t(raw.get("requirements"))
+    nums = [int(n) for n in _NUMBERED_RE.findall(req)]
     if not nums:
+        # 写了玻璃工艺却一条都没编号也算没守住（2026-10-14：原先一律「不适用」，金昌达 4 遍都这样，一次都没数进来）
+        if any(w in req for w in _PROCESS_WORDS):
+            final_req = str(form.data.get("requirements") or "")
+            final_ok = bool(_NUMBERED_RE.findall(final_req)) or not any(w in final_req for w in _PROCESS_WORDS)
+            return False, final_ok, "写了玻璃工艺，却一条都没编号"
         return None, None, "加工要求里没有编号条目"
     final_nums = [int(n) for n in _NUMBERED_RE.findall(str(form.data.get("requirements") or ""))]
     ok = nums == list(range(1, len(nums) + 1))
@@ -439,28 +441,6 @@ def _fill_capturing(content, layout_key: str, *, verify: bool):
     return form, got
 
 
-@contextlib.contextmanager
-def _injected_rule(on: bool):
-    """遗忘C：往这一次装配的页里塞一条只认「测试客户甲」的规则（只在这一次调用期间，跑完放回）。"""
-    if not on:
-        yield
-        return
-    from bll.knowledge import sources
-    from bll.knowledge.model import Page
-
-    real = sources.load_pages
-
-    def load(*a, **kw):
-        pages, status = real(*a, **kw)
-        return list(pages) + [Page(id="measure:injected", **_INJECTED_RULE)], status
-
-    sources.load_pages = load
-    try:
-        yield
-    finally:
-        sources.load_pages = real
-
-
 def run_case(case: dict, *, verify: bool) -> dict:
     """跑一份，回一条结果。**不抛**——一份崩了别把整轮毁掉。"""
     from bll.formats.content import read_contents
@@ -475,8 +455,7 @@ def run_case(case: dict, *, verify: bool) -> dict:
     t0 = time.perf_counter()
     try:
         content = read_contents([str(p) for p in paths], notes=case.get("notes"))
-        with _injected_rule(bool(case.get("inject_rule"))):
-            form, got = _fill_capturing(content, case["layout"], verify=verify)
+        form, got = _fill_capturing(content, case["layout"], verify=verify)
     except Exception as exc:  # noqa: BLE001
         return {"样本": case["name"], "秒": round(time.perf_counter() - t0, 1), "崩了": repr(exc)}
     seconds = round(time.perf_counter() - t0, 1)

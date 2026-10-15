@@ -32,7 +32,7 @@ def add(conn, dict_type: str, variant: str, standard: str) -> tuple[bool, str]:
     conn.commit()
     if status == PENDING:
         return True, "没有「维护 AI 规则」权限，已作为待确认的提议记下，确认之前不生效。"
-    return True, f"已添加「{variant}」→「{standard}」。"
+    return True, f"已添加：「{variant}」统一写成「{standard}」。"
 
 
 def delete(conn, ids: list[int]) -> str:

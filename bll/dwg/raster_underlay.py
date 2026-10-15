@@ -18,6 +18,8 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+from bll import errtext
+
 
 def write_underlay_dxf(image_path: str | Path, out_path: str | Path, *,
                        note: str = "") -> tuple[str, str]:
@@ -58,7 +60,7 @@ def write_underlay_dxf(image_path: str | Path, out_path: str | Path, *,
         if img_copy.resolve() != src.resolve():
             shutil.copy2(src, img_copy)
     except OSError as exc:
-        return "", f"底图复制不过去:{exc}"
+        return "", f"底图复制不过去:{errtext.said(exc)}"
 
     doc = ezdxf.new("R2010", setup=True)
     msp = doc.modelspace()
@@ -75,7 +77,7 @@ def write_underlay_dxf(image_path: str | Path, out_path: str | Path, *,
     try:
         doc.saveas(str(out))
     except OSError as exc:
-        return "", f"DXF 写不出去:{exc}"
+        return "", f"DXF 写不出去:{errtext.said(exc)}"
     # 2026-09-28 铁律 12：只说做成了什么（底图怎么挂、建了哪一层、没有比例尺）；原先接的
     # 「在 CAD 里打开后照着底图画」「请先量一段已知尺寸把图缩放到位」两句下一步删了
     return str(out), (

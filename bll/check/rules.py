@@ -477,25 +477,32 @@ def check_contract_vs_material(ctx: CheckContext, params: dict) -> list[CheckFin
                     key = round(ln.unit_price, 2)
                     groups[key] = groups.get(key, 0.0) + ln.total_area_m2
         n_tier = n_tier_skip = 0
+        # 料单只按单价归组，所以合同上同一个单价的几个价档（不同配置、同价）也要先加在一起再比——
+        # 逐档比的话每一档都拿去对整组的面积，一份自洽的合同报出几条「必改」（金昌达：19mm 与 10mm 都是 610）
+        tiers: dict[float, list] = {}
         for row in c.price_rows:
             if row.unit_price is None or row.area_m2 is None:
                 n_tier_skip += 1
                 continue
             n_tier += 1
-            key = round(row.unit_price, 2)
+            tiers.setdefault(round(row.unit_price, 2), []).append(row)
+        for key, rows in tiers.items():
+            area = sum(r.area_m2 for r in rows)
+            what = "、".join(r.product_config or "（没写配置）" for r in rows)
             if key not in groups:
                 findings.append(_finding(
                     rule_id, params,
-                    f"合同价档 {_fmt(row.unit_price)} 元/㎡（{row.product_config}）"
+                    f"合同价档 {_fmt(key)} 元/㎡（{what}）"
                     f"在带价料单里找不到同单价的行",
-                    expected=f"料单中该价档面积合计 {_fmt(row.area_m2)}㎡", actual="料单无此单价",
+                    expected=f"料单中该价档面积合计 {_fmt(area)}㎡", actual="料单无此单价",
                     where=where_c, src=c))
-            elif abs(groups[key] - row.area_m2) > area_tol + _EPS:
+            elif abs(groups[key] - area) > area_tol + _EPS:
+                said = f"合同写 {_fmt(area)}㎡" + (f"（{len(rows)} 个同价价档相加）" if len(rows) > 1 else "")
                 findings.append(_finding(
                     rule_id, params,
-                    f"价档 {_fmt(row.unit_price)} 元/㎡ 面积对不上：合同写 {_fmt(row.area_m2)}㎡，"
+                    f"价档 {_fmt(key)} 元/㎡ 面积对不上：{said}，"
                     f"带价料单同价行合计 {groups[key]:.3f}㎡",
-                    expected=_fmt(row.area_m2), actual=f"{groups[key]:.3f}", where=where_c, src=c))
+                    expected=_fmt(area), actual=f"{groups[key]:.3f}", where=where_c, src=c))
         # 记一笔：几个价档真对过、料单那边几行喂进了归组。数字全是刚数出来的，不反推。
         _tally(ctx, rule_id, compared=n_tier, skipped=n_tier_skip, unit="个价档",
                note=f"料单 {n_lines_used}/{n_lines} 行带单价参与归组，"

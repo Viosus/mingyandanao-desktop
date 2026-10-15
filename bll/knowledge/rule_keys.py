@@ -35,8 +35,9 @@ stage（这条规则只在哪个业务阶段的对话里有用）只能从这几
 - 只有规则明确只讲某一个阶段（比如只讲报价怎么算、只讲交付怎么发货）才填那个阶段。拿不准就填 global。
 
 level（AI 守得多严）只能从这几个里挑一个：必守、应当、提示。
-- 必守：违反了单据上就会印错、印出不该印的东西、或者把钱 / 运输责任弄错。
-- 应当：一般的写法规矩（缺省选它）。
+- 绝大多数规则都是 应当：日期怎么写、加工要求怎么排、哪几样不印、需方怎么认、用什么叫法、先查什么再答，都填 应当。
+- 必守：只给极少数「一违反就会把钱、运输责任、合同号这类关键事实弄错或编出来」的。
+  例：原文没写提货方式就不许填；原件上没有合同号就不许编一个。
 - 提示：只是建议、说明背景，不守也不会出错。
 拿不准就填 应当。
 
@@ -90,11 +91,11 @@ def decide(raw: dict | None, *, feature: str, fallback: tuple[str, int]) -> Judg
     stage = str(raw.get("stage") or "").strip()
     if stage in STAGE_ZH.values():                   # 模型回了中文名
         stage = next(k for k, v in STAGE_ZH.items() if v == stage)
-    if stage not in STAGES:
+    if not stage_matters(feature):
+        stage = DEFAULT_STAGE           # 不是对话的规则谈不上阶段：模型回什么都不算「没判出来」
+    elif stage not in STAGES:
         notes.append("阶段没判出来")
         stage = stage0
-    if not stage_matters(feature):
-        stage = DEFAULT_STAGE
     level = str(raw.get("level") or "").strip()
     if level in LEVELS:
         priority = LEVELS[level]

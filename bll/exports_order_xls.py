@@ -54,19 +54,21 @@ def template_name() -> str:
 
 
 def _preparer(values: dict, data: dict) -> str:
-    """制单人：表单填的 → `config/company.yaml` 的 `default_agent` → 当前登录账号 → 空着。
+    """制单人：表单填的 → `config/company.yaml` 的 `default_agent`（经取数结果 `data` 带进来）
+    → 登录公司账号时记下的中文姓名 → 空着。
 
     **绝不留原版里预印的那个人名**——那是别人的名字，印在自己开的单据上是编数（铁律 3）。
-    单机模式下登录账号是空的（`Identity.username` 为空串），那就空着，不编一个。
+    **也不印登录名**（2026-10-14 真跑查出）：原先退到 `current_identity().username`，单机模式下那是「本机」，
+    订单上印出「制单人：本机」；登录公司账号时是一串登录账号，也不是人名。只认 `display_name`
+    （账号服务记下的中文姓名，单机与对不上号的一律空串），没有就空着。
     """
     text = sheet.text_of(values.get("preparer")) or sheet.text_of(data.get("preparer"))
     if text:
         return text
     try:
-        from bll.auth.service import current_identity
+        from bll.auth.service import display_name
 
-        who = current_identity()
-        return sheet.text_of(who.username) if who.authenticated else ""
+        return sheet.text_of(display_name())
     except Exception:                                   # noqa: BLE001 - 取不到就空着
         return ""
 

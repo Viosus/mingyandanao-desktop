@@ -38,6 +38,8 @@ from typing import Any, Optional
 
 from PySide6.QtCore import QThread, Signal
 
+from bll import errtext
+
 
 @dataclass
 class StageSnapshot:
@@ -65,7 +67,7 @@ def compute() -> StageSnapshot:
     try:
         conn = db.connect()
     except OSError as exc:
-        return StageSnapshot(unreachable=True, reason=str(exc))
+        return StageSnapshot(unreachable=True, reason=errtext.said(exc))
     except Exception as exc:  # noqa: BLE001 - 导航辅助失败不打断主流程
         print(f"[stage_refresh] 连库出错：{type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
         return StageSnapshot()

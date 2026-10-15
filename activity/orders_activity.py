@@ -144,7 +144,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from bll import clock
+from bll import clock, errtext
 from bll.widgets import card_text
 from bll.widgets.card_text import CardItem
 from bll.widgets.theme import T
@@ -1231,7 +1231,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         try:
             filters = order_filter.resolve_filters(conn, **src)
         except ValueError as exc:
-            layer.bad_filter = str(exc)
+            layer.bad_filter = errtext.said(exc)
             return layer
         layer.filters = filters
         layer.stats_base = stores.order_stats_text(conn)
@@ -1343,7 +1343,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
             conn = db.connect()
         except OSError as exc:
-            self._db_down(str(exc))
+            self._db_down(errtext.said(exc))
             return
         except Exception:  # noqa: BLE001 - 开库时 SQLite 抛的不是 OSError（别的线程正建表时的「database is locked」，
             # W13 后台读多了之后撞得上）：原文进日志、说列不出，别让它从槽里冒出去（点了没反应）
@@ -1381,7 +1381,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             # 日期格式不对等人为错误：说人话，不动列表（铁律 6）。某一单的文件夹不叠检索栏的条件
             # （见文件头），开着它就照样把这一单列出来——原先整个 return，进 B 的文件夹时屏幕上还是
             # 上一回列表层的那一堆文件（A 的合同……），还说「已打开合同号 B 的文件夹，4 份文件」（P6 复核）
-            bad_filter = str(exc)
+            bad_filter = errtext.said(exc)
             folder_data = self._folder_only_data(conn)
         except Exception:  # noqa: BLE001 - 读到一半断了（驱动的英文报错）：原文进日志，界面说人话
             _log.exception("资源页列订单时读库出错")
@@ -2302,7 +2302,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             conn = db.connect()
         except OSError as exc:
             # AI 直传 kind 也走这里：原因要进返回值，模型才拿得到（2026-09-15）
-            said = f"打不开数据库，单据类型没改成：{exc}"
+            said = f"打不开数据库，单据类型没改成：{errtext.said(exc)}"
             self._hint.setText(said)
             return said
         saids: list[str] = []
@@ -2335,7 +2335,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            said = f"打不开数据库，查不到现在的单据号，先不弹填写框：{exc}"
+            said = f"打不开数据库，查不到现在的单据号，先不弹填写框：{errtext.said(exc)}"
             self._hint.setText(said)
             return said
         try:
@@ -2364,13 +2364,13 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            said = f"打不开数据库，单据号没填成：{exc}"
+            said = f"打不开数据库，单据号没填成：{errtext.said(exc)}"
             self._hint.setText(said)
             return said
         try:
             said = set_doc_no(conn, oid, doc_no)
         except ValueError as exc:
-            said = str(exc)
+            said = errtext.said(exc)
         finally:
             conn.close()
         self.refresh()
@@ -2400,7 +2400,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 try:
                     said = fn()
                 except OSError as exc:             # 库连不上这类：原因本来就是中文人话
-                    said = f"没做成：{exc}"
+                    said = f"没做成：{errtext.said(exc)}"
                     if say is None:                # 资源页自己的菜单：照样写进本页提示条，别吞掉
                         self._hint.setText(said)
                 if say is not None and isinstance(said, str) and said:
@@ -2544,13 +2544,13 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            said = f"打不开数据库，状态没改成：{exc}"
+            said = f"打不开数据库，状态没改成：{errtext.said(exc)}"
             self._hint.setText(said)
             return said
         try:
             said = set_status(conn, order_ids, status)
         except ValueError as exc:
-            said = str(exc)
+            said = errtext.said(exc)
         finally:
             conn.close()
         self.refresh()
@@ -2900,12 +2900,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            self._hint.setText(f"打不开数据库：{exc}")
+            self._hint.setText(f"打不开数据库：{errtext.said(exc)}")
             return False
         try:
             suggested = generate_order_no(conn)
         except ValueError as exc:
-            self._hint.setText(str(exc))
+            self._hint.setText(errtext.said(exc))
             return False
         finally:
             conn.close()
@@ -2962,7 +2962,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            said = f"打不开数据库：{exc}"
+            said = f"打不开数据库：{errtext.said(exc)}"
             self._hint.setText(said)
             return said
         try:
@@ -2970,7 +2970,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                                    order_date=order_date, delivery_date=delivery_date,
                                    contract_no=contract_no)
         except ValueError as exc:
-            said = str(exc)
+            said = errtext.said(exc)
             self._hint.setText(said)
             return said
         finally:
@@ -3032,13 +3032,13 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            said = f"打不开数据库：{exc}"
+            said = f"打不开数据库：{errtext.said(exc)}"
             self._hint.setText(said)
             return said
         try:
             said = rename_order_no(conn, oid, new_no)
         except ValueError as exc:
-            said = str(exc)
+            said = errtext.said(exc)
             self._hint.setText(said)
             return said
         finally:
@@ -3063,7 +3063,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            said = f"打不开数据库，合同号「{no}」没删成：{exc}"
+            said = f"打不开数据库，合同号「{no}」没删成：{errtext.said(exc)}"
             self._hint.setText(said)
             return said
         try:
@@ -3090,7 +3090,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            said = f"打不开数据库，{len(ids)} 个合同号都没删成：{exc}"
+            said = f"打不开数据库，{len(ids)} 个合同号都没删成：{errtext.said(exc)}"
             self._hint.setText(said)
             return said
         try:
@@ -3490,7 +3490,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            self._hint.setText(f"「{label}」没记下：{exc}")
+            self._hint.setText(f"「{label}」没记下：{errtext.said(exc)}")
             return
         try:
             if action == "fill":
@@ -3663,7 +3663,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            self._hint.setText(f"「{label}」没交：{exc}")
+            self._hint.setText(f"「{label}」没交：{errtext.said(exc)}")
             return
         try:
             pol = policy.load(conn)
@@ -3830,7 +3830,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            self._db_down(str(exc))
+            self._db_down(errtext.said(exc))
             return False, f"没能定位这一单：打不开数据库——{self._db_why}"
         except Exception:  # noqa: BLE001 - 开库时 SQLite 抛的不是 OSError（「database is locked」）：同 refresh
             _log.exception("资源页定位一单时开库出错")
@@ -4407,7 +4407,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            said = f"打不开数据库：{exc}"
+            said = f"打不开数据库：{errtext.said(exc)}"
             self._hint.setText(said)
             return said
         try:
@@ -4435,7 +4435,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            said = f"打不开数据库：{exc}"
+            said = f"打不开数据库：{errtext.said(exc)}"
             self._hint.setText(said)
             return said
         try:
@@ -4444,7 +4444,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             else:
                 said = update_customer(conn, customer_id, fields)
         except ValueError as exc:
-            said = str(exc)
+            said = errtext.said(exc)
         finally:
             conn.close()
         self.refresh()
@@ -4577,7 +4577,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            said = f"打不开数据库：{exc}"
+            said = f"打不开数据库：{errtext.said(exc)}"
             self._hint.setText(said)
             return said
         try:
@@ -4643,10 +4643,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 sheets = order_filter.filter_task_sheets(conn, **filters.sheet_kwargs())
             except ValueError as exc:
                 # 日期格式不对这类人为错误：说人话，不导（铁律 6）
-                return None, f"检索栏的条件有误，台账没有导出：{exc}", False
+                return None, f"检索栏的条件有误，台账没有导出：{errtext.said(exc)}", False
             except OSError as exc:
                 # 含 DbUnavailable：中文原因原样交出去
-                return None, f"查不了任务单，台账没有导出：{exc}", False
+                return None, f"查不了任务单，台账没有导出：{errtext.said(exc)}", False
             except Exception:  # noqa: BLE001 - 驱动的英文报错：原文进日志，界面说人话
                 _log.exception("导出台账前按检索条件查任务单时读库出错")
                 return None, "读库时出了错，台账没有导出", False
@@ -4654,9 +4654,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             try:
                 path = export_ledger(conn, task_sheet_ids=ids, customer=customer)
             except ValueError as exc:
-                return None, str(exc), False
+                return None, errtext.said(exc), False
             except OSError as exc:
-                return None, f"导出文件写不出去：{exc}", False
+                return None, f"导出文件写不出去：{errtext.said(exc)}", False
             return (str(path), export_in_cloud(conn, path)), "", True
 
         outcome: list = []
@@ -5002,13 +5002,13 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            said = f"打不开数据库，文件没归到单上：{exc}"
+            said = f"打不开数据库，文件没归到单上：{errtext.said(exc)}"
             self._hint.setText(said)
             return said
         try:
             said = bind_files(conn, order_id, file_ids)
         except ValueError as exc:
-            said = str(exc)
+            said = errtext.said(exc)
         finally:
             conn.close()
         self.refresh()
@@ -5039,7 +5039,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            said = f"打不开数据库，文件没删成：{exc}"
+            said = f"打不开数据库，文件没删成：{errtext.said(exc)}"
             self._hint.setText(said)
             return said
         try:
@@ -5069,7 +5069,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            return f"打不开数据库——{exc}"
+            return f"打不开数据库——{errtext.said(exc)}"
         except Exception:  # noqa: BLE001 - 开库时 SQLite 抛的不是 OSError（别的线程正建表时的「database is locked」）：
             # 原文进日志、说人话，别让它从 apply_params（槽）里冒出去（同 refresh，2026-10-04 W13 复核）
             _log.exception("资源页按关键词定位任务单时开库出错")
@@ -5077,7 +5077,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         try:
             return order_filter.locate_task_sheet(conn, keyword, **f.sheet_kwargs())
         except ValueError as exc:               # 条件本身不对（日期格式……）：原话就是人话
-            return str(exc)
+            return errtext.said(exc)
         except Exception:  # noqa: BLE001 - 读到一半断了：原文进日志，界面说人话
             _log.exception("资源页按关键词定位任务单时读库出错")
             return _READ_FAILED

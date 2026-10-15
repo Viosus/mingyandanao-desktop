@@ -133,6 +133,9 @@ def print_grants(user: str, host: str, database: str, prefix: str) -> None:
     """建专用账号 + erpf_* 逐表 DML。2026-10-14 起若依的表一张不授（原先的 `ruoyi=` 形参随之删了），见文件头。"""
     from bll.store import db
 
+    # 0.14.0 放行审 ⑤（2026-10-14 补进输出）：原先这句只在注释与 db.py 文件头里，照着输出办事的人看不到
+    _say("-- 注意：这份只授现在程序用到的表。还有机器没升到新版之前，别照它新建或重建应用账号——"
+         "老版本还要那几张退役的表（见 bll/store/db.py 文件头「退役的五张表」），授权少了它们整台连不上公司库。")
     _say(f"-- 专用账号（口令自己定，与 /opt/erpf/private/<公司>/db.yaml 里的一致；不要用 root）")
     _say(f"CREATE USER '{user}'@'{host}' IDENTIFIED BY '<口令>' REQUIRE SSL;")
     _say(f"-- ERPF 自己的表：只给 DML（建表 / 补列由管理员执行 --print-ddl 的输出）")

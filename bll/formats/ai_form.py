@@ -98,12 +98,10 @@ def _text_model() -> str:
 
 
 def _thinking() -> bool | None:
-    """同 ai_convert._thinking：填表单是照抄原文，不需要思考链（实测快 20 倍以上）。"""
-    model = _cfg().get("model") or {}
-    if "thinking" not in model:
-        return False        # 老配置里没有这一格：按关的算，别把 211 秒还给人
-    got = model.get("thinking")
-    return None if got is None else bool(got)
+    """填表单是照抄原文，不需要思考链（实测快 20 倍以上）。判据只此一份：`ai_convert._thinking`。"""
+    from bll.formats.ai_convert import _thinking as _formats_thinking
+
+    return _formats_thinking()
 
 
 # ---------------------------------------------------------------- 格式上的写法（规则）
@@ -608,8 +606,10 @@ def _numbered(*blocks) -> str:
 
 
 def _from_drawing(content: Content) -> bool:
-    """这份内容是不是从 CAD 图纸读出来的（几份并在一起时看有没有那段清单的标题）。"""
-    return content.fmt == "drawing" or "【模块从图上读出的玻璃清单" in (content.text or "")
+    """这份内容是不是从 CAD 图纸读出来的。判据只此一份：`ai_convert.from_drawing`。"""
+    from bll.formats.ai_convert import from_drawing
+
+    return from_drawing(content)
 
 
 def _file_count(content: Content) -> int:
@@ -720,10 +720,22 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     from bll.formats.drawing_brief import prepare_mixed
     from bll.formats.excel_layouts import load_layout, template_has
 
+    # **能直接读的 Excel 料单，逐片明细由程序读、不经模型**（2026-09-28 用户「都修，怎么稳妥怎么来」）。
+    # 真跑量出来的：冠鲁那份料单里 BL-503 / BL-504 各写两遍，模型三遍都删掉一遍，合计因此印不出。
+    # 合同原件（按价档签的 Excel）里的钱也一并由程序读，加得平才用（`sheet_facts` 文件头）。
+    # 读不了的（PDF、扫描件、图片、Word）照旧交给模型；PDF 表体只读个行数给下面那道提醒当参照。
+    # 排在图纸那一层之前（2026-10-14）：读的是这一批文件本身（`parts` 里的路径），图纸那一层不改它们；
+    # 程序已经读出逐片时图纸那一层不必再让模型把清单逐行抄一遍（真跑 73 行抄了 95 秒，第二层又用不上）
+    from bll.formats import sheet_facts
+
+    facts = sheet_facts.from_scan_table(reviewed) if reviewed is not None else sheet_facts.SheetFacts()
+    if not facts.has_rows:
+        facts = sheet_facts.collect(content)
+
     # **图纸和别的文件一起转时，图纸先单独过一层图纸规矩**（2026-09-23 用户拍板）：
     # 第二层拿到的是「料单 + 一小段图纸信息」，不再是「料单 + 几百条散着的标注」。
     content, brief, said_mixed = prepare_mixed(content, cfg=cfg, progress=progress,
-                                               should_stop=should_stop)
+                                               should_stop=should_stop, with_items=not facts.has_rows)
     out.flags.extend(said_mixed)
     # 抄出来的字、图纸清单与图纸信息接进来之后再按上限控一次（2026-10-06）：后面复查与逐格核对
     # 看的都是这一份，不再各截各的
@@ -737,15 +749,6 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
 
     beside_notes = notes_beside_files(content)
 
-    # **能直接读的 Excel 料单，逐片明细由程序读、不经模型**（2026-09-28 用户「都修，怎么稳妥怎么来」）。
-    # 真跑量出来的：冠鲁那份料单里 BL-503 / BL-504 各写两遍，模型三遍都删掉一遍，合计因此印不出。
-    # 合同原件（按价档签的 Excel）里的钱也一并由程序读，加得平才用（`sheet_facts` 文件头）。
-    # 读不了的（PDF、扫描件、图片、Word）照旧交给模型；PDF 表体只读个行数给下面那道提醒当参照。
-    from bll.formats import sheet_facts
-
-    facts = sheet_facts.from_scan_table(reviewed) if reviewed is not None else sheet_facts.SheetFacts()
-    if not facts.has_rows:
-        facts = sheet_facts.collect(content)
     row_reference = None if facts.has_rows else sheet_facts.pdf_row_reference(content)
 
     layout = load_layout(layout_key)

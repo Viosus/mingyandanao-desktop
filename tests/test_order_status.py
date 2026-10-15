@@ -60,7 +60,7 @@ def test_set_status_writes_logs_and_says_so(conn) -> None:
     rows = changelog.list_changes(conn, order_id=oid)
     hit = [r for r in rows if r["action"] == "update_order_field"]
     assert len(hit) == 1 and hit[0]["field"] == "状态"
-    assert "草稿 → 已报价" in hit[0]["text"]
+    assert "草稿 改成 已报价" in hit[0]["text"]
     # 本来就是的不写、不记
     assert "本来就是「已报价」" in order_ops.set_status(conn, [oid], "quoted")
     assert len([r for r in changelog.list_changes(conn, order_id=oid)

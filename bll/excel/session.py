@@ -42,7 +42,7 @@ import zipfile
 from html.parser import HTMLParser
 from pathlib import Path
 
-from bll import clock
+from bll import clock, errtext
 
 
 #: 一次批量改格的上限（AI 工具用）。原先是 20（「防一句话铺满整张表」），2026-10-14 用户「可否脱离一次 30 行的
@@ -703,7 +703,7 @@ def write_cells(path: str | Path, sheet: str,
     try:
         shutil.copy2(p, backup)
     except OSError as exc:
-        return False, f"备份不了原件（{exc}），为安全起见没有动它。"
+        return False, f"备份不了原件（{errtext.said(exc)}），为安全起见没有动它。"
 
     try:
         from openpyxl import load_workbook
@@ -716,7 +716,7 @@ def write_cells(path: str | Path, sheet: str,
         wb.save(str(p))
         wb.close()
     except Exception as exc:  # noqa: BLE001 - 写坏了如实报，备份还在
-        return False, (f"写入失败（{exc}）。原件的备份在 {backup.name}，"
+        return False, (f"写入失败（{errtext.said(exc)}）。原件的备份在 {backup.name}，"
                        "文件可能处于半截状态。")
     return True, (f"已改 {len(parsed)} 格并保存。改动前的原件备份为 {backup.name}"
                   "（与文件同目录）。")
@@ -819,11 +819,11 @@ def _html_xls_to_xlsx(p: Path, out_dir) -> tuple[Path | None, str]:
     try:
         from openpyxl import Workbook
     except ImportError as exc:
-        return None, f"缺少转换需要的库（{exc}）。"
+        return None, f"缺少转换需要的库（{errtext.said(exc)}）。"
     try:
         text = _decode_html(p.read_bytes())
     except OSError as exc:
-        return None, f"读不了这份文件（{exc}）。"
+        return None, f"读不了这份文件（{errtext.said(exc)}）。"
     parser = _HtmlTables()
     parser.feed(text)
     if not parser.tables:
@@ -848,7 +848,7 @@ def _html_xls_to_xlsx(p: Path, out_dir) -> tuple[Path | None, str]:
     try:
         wb.save(str(out))
     except OSError as exc:
-        return None, f"副本写不出去（{exc}）。"
+        return None, f"副本写不出去（{errtext.said(exc)}）。"
     n = sum(len(t) for t in parser.tables)
     note = f"{len(parser.tables)} 张表共 {n} 行" if multi else f"{n} 行"
     return out, (f"已把网页表格式的 {p.name} 转成真 Excel 副本 {out.name}（在 {out_dir},{note}）。"
@@ -881,7 +881,7 @@ def convert_xls_to_xlsx(path: str | Path, out_dir: str | Path | None = None,
         from openpyxl.styles import Alignment, Font, PatternFill
         from openpyxl.utils import get_column_letter
     except ImportError as exc:
-        return None, f"缺少转换需要的库（{exc}）。"
+        return None, f"缺少转换需要的库（{errtext.said(exc)}）。"
     has_fmt = True
     try:
         book = xlrd.open_workbook(str(p), formatting_info=True)
@@ -946,7 +946,7 @@ def convert_xls_to_xlsx(path: str | Path, out_dir: str | Path | None = None,
     try:
         wb.save(str(out))
     except OSError as exc:
-        return None, f"副本写不出去（{exc}）。"
+        return None, f"副本写不出去（{errtext.said(exc)}）。"
     kept = "合并格、列宽、粗斜、字号、字色、底色、对齐、行高都带过来了；边框没有带" if styled or has_fmt \
         else "合并格与列宽保留了；这份 .xls 不带格式记录，字体、底色没有带过来"
     return out, (f"已把 {p.name} 转成 {out.name}（在 {out_dir}）。"

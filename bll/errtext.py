@@ -1,0 +1,70 @@
+"""出错时给人看的那一句（铁律 6，2026-10-14 1.0 实战测试版前查缺补漏）。
+
+由来：界面上有七十来处 `f"打不开数据库：{exc}"`、`f"没写成：{exc}"` 这种写法。连库那一路抛的是 `DbUnavailable`，
+它的原文本来就是中文人话，照说没错；可同一个口子也接得住别的 OSError——文件被 Excel 占着、盘满、目录不在、
+网络断开——它们的原文是 `[Errno 13] Permission denied: 'D:\\…'`、`[WinError 32] 另一个程序正在使用此文件…`，
+原样摆到屏幕上就是铁律 6 禁的那种。
+
+`said(exc)` 只做一件事：**原文已经是我们自己写的中文人话就原样交回**（DbUnavailable、各模块 raise 的
+ValueError(中文)），否则按异常的种类说一句中文、把原文与类名写进运行记录（`bll/runlog`，没接上时就是 stderr）。
+所以把 `{exc}` 换成 `{said(exc)}` 对原来就说得对的那些一个字不变，只改掉漏出来的那几种。
+"""
+from __future__ import annotations
+
+import errno
+import re
+import sys
+
+#: 带这些记号的就不是我们写的人话：errno / WinError 编号、Python 的类名与堆栈、英文的系统原文
+_RAW = re.compile(r"\[(?:Errno|WinError) ?-?\d+\]|Traceback|\b[A-Z][A-Za-z]+(?:Error|Exception)\b|"
+                  r"Errno \d+|errno|0x[0-9A-Fa-f]{6,}")
+_CJK = re.compile(r"[\u4e00-\u9fff]")
+
+#: 什么都认不出时的那一句
+FALLBACK = "出了意外错误"
+
+
+def _log(exc: BaseException) -> None:
+    try:
+        print(f"[errtext] {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+    except Exception:  # noqa: BLE001 - 记不下来就算了
+        pass
+
+
+def is_human(text: str) -> bool:
+    """这一句是不是已经能直接给人看（有中文、没有 errno / 类名 / 堆栈这些原文记号）。"""
+    text = str(text or "").strip()
+    return bool(text) and bool(_CJK.search(text)) and not _RAW.search(text)
+
+
+def said(exc: BaseException, fallback: str = FALLBACK) -> str:
+    """给人看的那一句。已经是人话就原样交回；否则按种类说中文，原文进运行记录。"""
+    text = str(exc or "").strip()
+    if is_human(text):
+        return text
+    try:
+        from bll.store.dbapi import DbUnavailable
+    except Exception:  # noqa: BLE001
+        DbUnavailable = ()                                 # noqa: N806
+    if DbUnavailable and isinstance(exc, DbUnavailable) and _CJK.search(text):
+        return text                                        # 连库那几道诚实闸门的原因（带路径、带库名）原样说
+    _log(exc)
+    code = getattr(exc, "errno", None)
+    winerror = getattr(exc, "winerror", None)
+    if isinstance(exc, PermissionError) or code == errno.EACCES or winerror in (5, 32, 33):
+        return "没有权限，或文件正被别的程序（比如 Excel、WPS）打开着"
+    if isinstance(exc, FileNotFoundError) or code == errno.ENOENT or winerror in (2, 3):
+        return "文件或文件夹不在了"
+    if code == errno.ENOSPC or winerror == 112:
+        return "磁盘满了"
+    if isinstance(exc, IsADirectoryError):
+        return "那是一个文件夹，不是文件"
+    if isinstance(exc, TimeoutError) or winerror in (10060, 121):
+        return "等了太久没有回音"
+    if isinstance(exc, ConnectionError) or winerror in (10051, 10054, 10061, 10065):
+        return "网络连不上"
+    if isinstance(exc, UnicodeError):
+        return "文字编码认不出"
+    if isinstance(exc, MemoryError):
+        return "内存不够了"
+    return fallback

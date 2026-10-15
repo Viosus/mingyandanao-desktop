@@ -22,6 +22,7 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from bll import errtext
 from bll.dwg.channels import DwgChannelError, DwgStopped, get_channel
 from bll.dwg.dxf_reader import read_dxf, read_drawing
 from bll.numfmt import fmt_num
@@ -305,9 +306,9 @@ def resolve_dxf_path(path: str | Path, *, fmt: str = "",
     try:
         return convert_dwg_to_dxf(src, should_stop=should_stop), ""
     except DwgChannelError as exc:
-        return None, str(exc)
+        return None, errtext.said(exc)
     except OSError as exc:
-        return None, f"转换图纸时读写出错：{exc}"
+        return None, f"转换图纸时读写出错：{errtext.said(exc)}"
 
 
 def open_drawing_full(path: str | Path, *, fmt: str = "", ezdoc=None,
@@ -330,7 +331,7 @@ def open_drawing_full(path: str | Path, *, fmt: str = "", ezdoc=None,
             _refuse_if_too_big(Path(dxf), max_dxf_mb,
                                "这份 DXF 图纸" if str(dxf) == str(Path(path)) else "这份 DWG 转成 DXF 后")
         except DrawingTooLarge as exc:
-            out.why = str(exc)
+            out.why = errtext.said(exc)
             return out
     if ezdoc is None:
         try:
@@ -344,7 +345,7 @@ def open_drawing_full(path: str | Path, *, fmt: str = "", ezdoc=None,
     try:
         doc = read_dxf(dxf, doc=ezdoc)
     except ValueError as exc:
-        out.why = str(exc)
+        out.why = errtext.said(exc)
         return out
     src = Path(path)
     if str(dxf) != str(src):
@@ -401,7 +402,7 @@ def channel_status() -> dict:
         ok, why = channel.available()
     except Exception as exc:  # noqa: BLE001 - 状态查询绝不抛栈
         return {"channel": "", "label": "未配置通道", "ok": False,
-                "why": f"读取通道配置时出错：{exc}", "exe": "", "source": ""}
+                "why": f"读取通道配置时出错：{errtext.said(exc)}", "exe": "", "source": ""}
     exe, source = "", ""
     if isinstance(channel, OdaChannel):
         try:
@@ -445,7 +446,7 @@ def probe_channel() -> tuple[bool, str]:
         if not ok:
             return False, why
     except Exception as exc:  # noqa: BLE001
-        return False, f"读取通道配置时出错：{exc}"
+        return False, f"读取通道配置时出错：{errtext.said(exc)}"
 
     work = Path(tempfile.mkdtemp(prefix="erpf_probe_"))
     try:
@@ -460,13 +461,13 @@ def probe_channel() -> tuple[bool, str]:
             src = work / "探针.dxf"
             doc.saveas(str(src))
         except Exception as exc:  # noqa: BLE001
-            return False, f"造测试图纸时出错：{exc}"
+            return False, f"造测试图纸时出错：{errtext.said(exc)}"
         t0 = time.perf_counter()
         try:
             dwg = channel.dxf_to_dwg(str(src), str(work / "探针.dwg"))
             back = channel.dwg_to_dxf(dwg, str(work / "探针_回转.dxf"))
         except DwgChannelError as exc:
-            return False, str(exc)
+            return False, errtext.said(exc)
         except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
             import sys
 
@@ -477,7 +478,7 @@ def probe_channel() -> tuple[bool, str]:
             doc2 = read_dxf(back)
             layers = set(doc2.layers)
         except ValueError as exc:
-            return False, f"转出来的 DXF 读不回来：{exc}"
+            return False, f"转出来的 DXF 读不回来：{errtext.said(exc)}"
         if "ERPF-探针" not in layers:
             return False, "转换跑完了，但转出来的图里没有我们画进去的图层，转换器可能没正常工作。"
         return True, (f"通道已打通：{channel.label}，DXF 转 DWG 再转回来共用了 {seconds:.1f} 秒，"
@@ -518,10 +519,10 @@ def open_drawing(path: str | Path, *, thumbnail_dir: str | Path | None = None,
     try:
         dxf_path = convert_dwg_to_dxf(src, should_stop=should_stop)
     except DwgChannelError as e:   # 含 DwgStopped：说「已停下，这一次没有转。」
-        base.warnings.append(str(e))
+        base.warnings.append(errtext.said(e))
         return base
     except OSError as e:
-        base.warnings.append(f"转换图纸时读写出错：{e}")
+        base.warnings.append(f"转换图纸时读写出错：{errtext.said(e)}")
         return base
 
     _refuse_if_too_big(Path(dxf_path), max_dxf_mb, "这份 DWG 转成 DXF 后")

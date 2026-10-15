@@ -46,7 +46,11 @@ import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from bll import clock
+from bll import clock, errtext
+
+#: 图纸清单那一段的标题开头。几份并在一起时别处靠它认「这份原文来自 CAD 图纸」（`ai_convert.from_drawing`、
+#: `drawing_brief`），只此一份
+LIST_TITLE = "【模块从图上读出的玻璃清单"
 
 _GLASS_COLUMNS = (
     ("glass_no", "玻璃编号"),
@@ -209,7 +213,7 @@ def export_sheet_index_xlsx(drawing_path, *,
     try:
         written = _write_tables(tables, out)
     except OSError as exc:
-        return "", f"清单写不出去（{exc}）。换个导出目录再试。"
+        return "", f"清单写不出去（{errtext.said(exc)}）。换个导出目录再试。"
 
     if conn is not None:
         try:
@@ -520,7 +524,7 @@ def digest_lines(read, *, max_pieces: int = 400, max_sheets: int = 200) -> list[
     lines: list[str] = []
     px = getattr(read, "pieces", None)
     if px is not None and (px.pieces or px.labels_only):
-        lines.append("【模块从图上读出的玻璃清单（未经核对，宽高只在图上有块内矩形或闭合轮廓时才有）】")
+        lines.append(LIST_TITLE + "（未经核对，宽高只在图上有块内矩形或闭合轮廓时才有）】")
         lines.append(px.note)
         lines.append("玻璃编号 | 数量 | 宽 | 高 | 玻璃配置 | 加工图号 | 备注 | 在哪几张小图上 | 要注意的")
         for p in list(px.pieces)[:max_pieces]:

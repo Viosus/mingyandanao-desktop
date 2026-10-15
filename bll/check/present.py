@@ -225,11 +225,16 @@ def _triage(cfg: dict | None) -> dict:
     return out
 
 
-def bucket_of(severity: str, *, cfg: dict | None = None) -> str:
+def bucket_of(severity: str, *, cfg: dict | None = None, rule_id: str = "") -> str:
     """一条发现该进哪个分区：`"todo"`（要处理的）/ `"cannot_check"`（没核成）。
 
     认不出的级别一律归 `"todo"`——**宁可多摆在人眼前，也不要悄悄收进折叠区**（铁律 3）。
+    **AI 看出来的（`ai-` 开头的规则）一律算要处理的**（2026-10-14 真 qwen 实跑）：它们是 info，原先照级别进了
+    「没核成」、在报告里被归拢成一行「AI 看出来的——这 N 条没跑」，AI 说的「两份不是同一笔业务」一个字都没摆出来。
+    AI 的意见是看出来的事，不是「这一项没核成」；info 的那几条在报告里落「其他可关注的」。
     """
+    if str(rule_id or "").startswith("ai-"):
+        return "todo"
     sev = str(severity or "").strip()
     tri = _triage(cfg)
     if sev in tri["cannot_check"]:
@@ -287,7 +292,8 @@ def sort_findings(rows, *, cfg: dict | None = None) -> list:
     """
     def key(r):
         sev = str((r.get("severity") if isinstance(r, dict) else getattr(r, "severity", "")) or "")
-        return (bucket_of(sev, cfg=cfg) != "todo", _SEV_RANK.get(sev, 1))
+        rid = str((r.get("rule_id") if isinstance(r, dict) else getattr(r, "rule_id", "")) or "")
+        return (bucket_of(sev, cfg=cfg, rule_id=rid) != "todo", _SEV_RANK.get(sev, 1))
 
     return sorted(rows, key=key)
 
@@ -297,7 +303,8 @@ def count_buckets(rows, *, cfg: dict | None = None) -> dict:
     n = {"error": 0, "warning": 0, "todo": 0, "cannot_check": 0}
     for r in rows:
         sev = str((r.get("severity") if isinstance(r, dict) else getattr(r, "severity", "")) or "")
-        n[bucket_of(sev, cfg=cfg)] += 1
+        rid = str((r.get("rule_id") if isinstance(r, dict) else getattr(r, "rule_id", "")) or "")
+        n[bucket_of(sev, cfg=cfg, rule_id=rid)] += 1
         if sev in ("error", "warning"):
             n[sev] += 1
     return n

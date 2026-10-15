@@ -134,6 +134,7 @@ from activity.pricing_activity import PricingActivity
 from activity.settings_activity import SettingsActivity
 from activity.split_controller import SplitController
 from activity.todos_activity import TodosActivity
+from bll import errtext
 from bll.version import AI_NAME, APP_NAME, APP_TITLE
 from bll.widgets.theme import T
 from ui.widgets.back_fab import BackFab, GeometryWatch
@@ -312,7 +313,7 @@ class _BlobSweepWorker(QThread):
             try:
                 conn = db.connect()
             except OSError as exc:
-                self.done.emit(0, 0, "", f"没能补传上云：{exc}")
+                self.done.emit(0, 0, "", f"没能补传上云：{errtext.said(exc)}")
                 return
             try:
                 # 退出程序时 closeEvent 会请它停：两份之间看一眼，别让人关完窗还等一整批传完

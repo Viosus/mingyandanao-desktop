@@ -340,3 +340,21 @@ def test_format_page_runs_both_exports_in_worker(monkeypatch, tmp_path) -> None:
     assert page._product_rows[-1]["src_path"].endswith(".xlsx")                  # noqa: SLF001
     assert page._export_worker is None                                            # noqa: SLF001
     assert "1 行" in page._hint.text()                                            # noqa: SLF001
+
+
+def test_the_factorys_own_account_never_lands_in_a_detail_row(monkeypatch) -> None:
+    """2026-10-14 真跑：订货明细前两行的备注抄进了供方的开户行与账号（那串数本来在原文落款里，数字回查拦不住）。
+    厂里版式的表体里，本厂自己的账号、税号、电话、地址那一截去掉；别的话照留。"""
+    from bll import company
+    from bll.formats import ai_convert
+
+    prof = {"name": "某某玻璃有限公司", "bank_name": "中国银行青县支行", "bank_account": "5380 1201 9988",
+            "phone": "0317-5281158", "tax_id": "91130922MA0000000X"}
+    monkeypatch.setattr(company, "profile", lambda: prof)
+    rows = [["BL-1", "1000", "2000", "精磨四边；开户行：中国银行青县支行；账号：538012019988"],
+            ["BL-2", "1000", "2000", "电话 0317-5281158"],
+            ["BL-3", "1000", "2000", "异形"]]
+    assert ai_convert.strip_own_marks(rows) == 2
+    assert rows[0][3] == "精磨四边；" and rows[1][3] == "" and rows[2][3] == "异形"
+    monkeypatch.setattr(company, "profile", lambda: {})
+    assert ai_convert.strip_own_marks([["x", "538012019988"]]) == 0, "本厂资料读不出就不拦"

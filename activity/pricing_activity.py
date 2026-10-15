@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from activity._base import PageActivity
+from bll import errtext
 from bll.numfmt import fmt_num
 from bll.pricing.engine import RULE_KINDS, rule_kind_zh
 from bll.widgets.theme import T
@@ -229,7 +230,7 @@ class PricingActivity(PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            said = f"打不开数据库：{exc}"
+            said = f"打不开数据库：{errtext.said(exc)}"
             self._hint.setText(said)
             return said
         try:
@@ -316,7 +317,7 @@ class PricingActivity(PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            self._hint.setText(f"打不开数据库：{exc}")
+            self._hint.setText(f"打不开数据库：{errtext.said(exc)}")
             return
         try:
             self._reload_books(conn)
@@ -451,7 +452,7 @@ class PricingActivity(PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            self._hint.setText(f"打不开数据库：{exc}")
+            self._hint.setText(f"打不开数据库：{errtext.said(exc)}")
             return
         try:
             self._quote = quote_for_order(conn, self._order_id,
@@ -524,7 +525,7 @@ class PricingActivity(PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            self._hint.setText(f"打不开数据库：{exc}")
+            self._hint.setText(f"打不开数据库：{errtext.said(exc)}")
             return
         try:
             # 版本号由存的那一步交回来，不再回查一次（2026-10-04 W10）
@@ -635,7 +636,7 @@ class PricingActivity(PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            self._hint.setText(f"打不开数据库：{exc}")
+            self._hint.setText(f"打不开数据库：{errtext.said(exc)}")
             return
         try:
             conn.execute(
@@ -757,7 +758,7 @@ class PricingActivity(PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            self._hint.setText(f"打不开数据库：{exc}")
+            self._hint.setText(f"打不开数据库：{errtext.said(exc)}")
             return
         try:
             conn.execute(
@@ -786,7 +787,7 @@ class PricingActivity(PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            self._hint.setText(f"打不开数据库：{exc}")
+            self._hint.setText(f"打不开数据库：{errtext.said(exc)}")
             return
         try:
             book_id, said = seed_book_from_contract(conn, self._order_id)
@@ -810,7 +811,7 @@ class PricingActivity(PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            self._hint.setText(f"打不开数据库：{exc}")
+            self._hint.setText(f"打不开数据库：{errtext.said(exc)}")
             return
         try:
             book_id, said = seed_book_from_material_list(conn, self._order_id)
@@ -840,7 +841,7 @@ class PricingActivity(PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            self._hint.setText(f"打不开数据库：{exc}")
+            self._hint.setText(f"打不开数据库：{errtext.said(exc)}")
             return
         try:
             book_id, said = seed_cost_model_book(conn)
@@ -859,7 +860,7 @@ class PricingActivity(PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            self._hint.setText(f"打不开数据库：{exc}")
+            self._hint.setText(f"打不开数据库：{errtext.said(exc)}")
             return
         try:
             n = conn.execute("SELECT COUNT(*) FROM price_books").fetchone()[0]
@@ -887,7 +888,7 @@ class PricingActivity(PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            self._hint.setText(f"打不开数据库：{exc}")
+            self._hint.setText(f"打不开数据库：{errtext.said(exc)}")
             return
         try:
             # 删的那一句收进 bll（2026-10-14：明言AI 也走它，`bll/pricing/engine.delete_price_rows`；

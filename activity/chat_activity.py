@@ -49,6 +49,7 @@ from PySide6.QtWidgets import (
 
 from activity._base import PageActivity
 from activity.form_flow import FormFlowMixin
+from bll import errtext
 from bll.ai.chat_service import ChatService, TurnState
 from bll.ai.stream import ChatResumeWorker, ChatTurnWorker
 from bll.widgets.theme import T
@@ -348,7 +349,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             self._service.rename_session(session_id, title)
         except OSError as exc:
             # 没登录时服务层 _connect() 抛 DbUnavailable；原先从 QMenu 的槽里逸出，改名无反应（2026-09-15）
-            self._hint.setText(f"打不开数据库，没改成：{exc}")
+            self._hint.setText(f"打不开数据库，没改成：{errtext.said(exc)}")
             return
         item.setText(_session_label(title[:20], mode))
         item.setData(Qt.ItemDataRole.UserRole + 2, title[:20])
@@ -378,7 +379,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             n = self._service.count_turns(session_id)
         except OSError as exc:
             # 没登录时这里先抛，连确认框都弹不出来——「点了没反应」（2026-09-15）
-            self._hint.setText(f"打不开数据库，删不了：{exc}")
+            self._hint.setText(f"打不开数据库，删不了：{errtext.said(exc)}")
             return
         # 直接比 1（= Accepted）：枚举转 int 在 PySide2 / PySide6 上口径不一，数字两边都认
         if int(self._delete_confirm(item.text(), n).exec()) != 1:
@@ -387,7 +388,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         try:
             said = self._service.delete_session(session_id)
         except OSError as exc:
-            self._hint.setText(f"打不开数据库，删不了：{exc}")
+            self._hint.setText(f"打不开数据库，删不了：{errtext.said(exc)}")
             return
         self._session_files.pop(session_id, None)
         self._session_sends.pop(session_id, None)
@@ -728,7 +729,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             self._service = ChatService()
             self._reload_sessions()
         except OSError as exc:
-            self._hint.setText(f"打不开数据库：{exc}")
+            self._hint.setText(f"打不开数据库：{errtext.said(exc)}")
 
     def _reload_sessions(self, select_id: int | None = None) -> None:
         assert self._service is not None
@@ -799,7 +800,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             # 没登录时 _init_service 已把原因写在提示条上，但点「开始新会话」本身也得有回应，
             # 不然人以为按钮坏了（2026-09-15，两轮扫描里被反驳过——理由是「原因在别处可见」——
             # 但按钮无声这件事本身没被反驳）
-            self._hint.setText(f"打不开数据库，开不了新对话：{exc}")
+            self._hint.setText(f"打不开数据库，开不了新对话：{errtext.said(exc)}")
             return
         self._session_titled = False
         self._reload_sessions(select_id=sid)
@@ -830,11 +831,11 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         try:
             sid = self._service.create_session("新对话", mode="maintenance")
         except ValueError as exc:
-            self._hint.setText(str(exc))
+            self._hint.setText(errtext.said(exc))
             return
         except OSError as exc:
             # 口令验过了才走到这里；连不上库要单独说，别让提示条停在上一句「口令不对」上
-            self._hint.setText(f"口令对了，但打不开数据库，开不了维护对话：{exc}")
+            self._hint.setText(f"口令对了，但打不开数据库，开不了维护对话：{errtext.said(exc)}")
             return
         self._reload_sessions(select_id=sid)
         # 维护会话不用首条消息改标题——「维护 · 」前缀已经说明了它是什么。
@@ -861,7 +862,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             mode = "normal" if history else self._service.session_mode(session_id)
             why = ""
         except OSError as exc:
-            history, mode, why = [], "normal", str(exc)
+            history, mode, why = [], "normal", errtext.said(exc)
         self._show_session(session_id, history, mode, why)
 
     def _show_session(self, session_id: int, history: list, mode: str, why: str) -> None:
@@ -1684,7 +1685,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
                 conn = db.connect()
             except OSError as exc:
                 self._drop_cards.pop(path, None)
-                said = f"打不开数据库：{exc}"
+                said = f"打不开数据库：{errtext.said(exc)}"
                 if card is not None:
                     card.set_result(said)
                 return said

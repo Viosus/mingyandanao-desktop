@@ -143,6 +143,19 @@ def test_a_point_with_a_number_not_in_the_source_is_dropped(conn, tmp_path, as_u
     assert "1 条要点里有原文里找不到的数字，没收" in out.said
 
 
+def test_a_decimal_split_by_a_space_in_the_source_still_counts(conn, tmp_path, as_user) -> None:
+    """原件写「< 2. 5m」（Word 排版断开的小数）、模型写「2.5」：是同一个数，不许当编的丢掉；
+    概述前面抄来的「一句话：」去掉（2026-10-14 真跑两处）。"""
+    as_user("kb.review")
+    src = tmp_path / "c.txt"
+    src.write_text("磨边工艺作业指导书\n进料速度 < 2. 5m/min，磨轮转速 2800 转。\n", encoding="utf-8")
+    reply = {"summary": "一句话：磨边怎么做", "points": ["进料速度不超过 2.5m/min", "磨轮转速 2800 转"]}
+    out = D.import_item(conn, D.Item(name="c.txt", path=str(src)), chat_fn=_chat(reply))
+    summary = next(p for p in _pages(conn) if p.kind == "doc")
+    assert "2.5m/min" in summary.body, out.said
+    assert "一句话：" not in summary.body and "磨边怎么做" in summary.body
+
+
 def test_when_no_point_survives_only_the_full_text_is_kept(conn, tmp_path, as_user) -> None:
     as_user("kb.review")
     reply = {"summary": "加工要求。", "points": ["钢化炉最大 9999mm", "单价 777 元"]}

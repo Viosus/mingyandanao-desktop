@@ -207,16 +207,21 @@ def _take(group: Group, item: dict) -> list[tuple[str, str, str]]:
 def judge(groups: list[Group], *, cfg: dict | None = None, should_stop=None) -> tuple[list, str]:
     """让 AI 判几组。返回 ([(类型, 别写法, 标准写法)], 没让 AI 判时的原因——空串 = 判过了)。**会打网**，后台线程里调。
 
-    没让 AI 判（模型没配齐、没问成、回的不是 JSON）：只收①那一种（程序给的缺省标准写法），原因交回去。"""
+    ①那一种（只差空格、大小写、标点、mm）一律由程序定、不交给模型；只有别的几种问模型。
+    没让 AI 判（模型没配齐、没问成、回的不是 JSON）：只收①那一种，原因交回去。"""
     from bll.knowledge.rule_keys import model_ready
 
+    # ①那一种（只差空格、大小写、标点、mm）不问模型、由程序定（2026-10-14 真跑：「12mm超白钢化」×4 /「12超白钢化」×2 /
+    # 「12MM 超白钢化」×1 交给模型，它挑了最少见、最不规范的那个当标准写法，常用的那个反倒成了它的待确认别写法）
+    sure = [(g.dict_type, m, g.standard) for g in groups if g.certain
+            for m, _n in g.members if m != g.standard]
+    groups = [g for g in groups if not g.certain]
+
     def certain_only(why: str) -> tuple[list, str]:
-        out = [(g.dict_type, m, g.standard) for g in groups if g.certain
-               for m, _n in g.members if m != g.standard]
-        return out, why
+        return list(sure), why
 
     if not groups:
-        return [], ""
+        return list(sure), ""
     ok, why = model_ready(cfg)
     if not ok:
         return certain_only(why)
@@ -240,7 +245,7 @@ def judge(groups: list[Group], *, cfg: dict | None = None, should_stop=None) -> 
             continue
         if 1 <= n <= len(groups):
             out += _take(groups[n - 1], item)
-    return out, ""
+    return list(sure) + out, ""
 
 
 def propose(conn, pairs: list[tuple[str, str, str]]) -> int:
@@ -266,10 +271,66 @@ def tidy(conn, *, cfg: dict | None = None, should_stop=None) -> str:
     groups = candidate_groups(names, shorts, _known(conn))
     if not groups:
         return "没找到新的替代写法。"
-    pairs, why = judge(groups, cfg=cfg, should_stop=should_stop)
+    # AI 判过「不是同一个」的那几组记在本机，组里的写法没变就不再问（2026-10-14 真跑：每整理一次都把同几组再问一遍）
+    seen = _judged_not_same()
+    skipped = [g for g in groups if not g.certain and _group_key(g) in seen]
+    ask = [g for g in groups if g not in skipped]
+    pairs, why = judge(ask, cfg=cfg, should_stop=should_stop) if ask else ([], "")
+    if not why:
+        # 只看模型那一半的回答：只差空格大小写的那几组由程序定，它们的别写法也可能出现在别的组里
+        by_program = {(g.dict_type, m) for g in ask if g.certain for m, _n in g.members if m != g.standard}
+        took = {(t, v) for t, v, _s in pairs} - by_program
+        _remember_not_same([g for g in ask if not g.certain
+                            and not any((g.dict_type, m) in took for m, _n in g.members)])
     added = propose(conn, pairs)
     said = f"找出 {len(groups)} 组可能是同一个东西的写法，记成待确认 {added} 条。"
+    if skipped:
+        said += f"其中 {len(skipped)} 组以前判过不是同一个，这次没再问。"
     if why:
         said += f"这一次没让 AI 判（{why}），只记了写法只差空格、大小写、标点的那几组。"
     return said
+
+
+_JUDGED_NAME = "normalize_not_same.json"
+
+
+def _group_key(g: Group) -> str:
+    return g.dict_type + "|" + "\x1f".join(sorted(m for m, _n in g.members))
+
+
+def _judged_path():
+    try:
+        from bll.config import data_path
+
+        return data_path("knowledge", _JUDGED_NAME)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _judged_not_same() -> set[str]:
+    import json
+
+    path = _judged_path()
+    try:
+        got = json.loads(path.read_text(encoding="utf-8-sig")) if path is not None and path.is_file() else []
+    except (OSError, ValueError):
+        return set()
+    return {str(x) for x in got} if isinstance(got, list) else set()
+
+
+def _remember_not_same(groups: list[Group]) -> None:
+    """记下这几组「不是同一个」。写不下去就算了：下次多问一遍而已。"""
+    import json
+
+    path = _judged_path()
+    if path is None or not groups:
+        return
+    keys = sorted(_judged_not_same() | {_group_key(g) for g in groups})[-2000:]
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(keys, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
 

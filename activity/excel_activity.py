@@ -52,6 +52,7 @@ from PySide6.QtWidgets import (
 )
 
 from activity._base import PageActivity
+from bll import errtext
 from ui.styles.loader import (
     mark_table,
     set_btn_role,
@@ -264,7 +265,7 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            said = f"打不开数据库，这份表没法登记：{exc}"
+            said = f"打不开数据库，这份表没法登记：{errtext.said(exc)}"
             self._hint.setText(said)
             return said
         try:
@@ -396,7 +397,7 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            return None, "", f"没有登记进库：{exc}"
+            return None, "", f"没有登记进库：{errtext.said(exc)}"
         try:
             order_id, customer = None, ""
             if self._file_id is not None:
@@ -698,7 +699,7 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            return f"　没能回传云端：{exc}"
+            return f"　没能回传云端：{errtext.said(exc)}"
         try:
             changed, note = blobs.resync_if_changed(conn, self._file_id, local_path=self._path,
                                                     on_moved=self._set_path)

@@ -126,6 +126,7 @@ from PySide6.QtWidgets import (
 )
 
 from activity._base import PageActivity
+from bll import errtext
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
 from ui.widgets.busy_spinner import BusyHintRow
 from ui.widgets.coach_mark import mark_anchor
@@ -311,7 +312,7 @@ class _RecognizeWorker(QThread):
                 conn = db.connect()
             except OSError as exc:
                 # 没登录时原先落进下面那句「识别时出错了，请重试」——重试也一样（2026-09-15）
-                self.done.emit(None, f"打不开数据库，没法识别：{exc}")
+                self.done.emit(None, f"打不开数据库，没法识别：{errtext.said(exc)}")
                 return
             try:
                 self._t0 = time.monotonic()
@@ -377,7 +378,7 @@ def _export_job(fn, src, kwargs: dict, *, progress, should_stop) -> tuple[str, s
         try:
             conn = db.connect()
         except OSError as exc:
-            conn, no_db = None, str(exc)      # 没登录也能转，只是登记不进档案
+            conn, no_db = None, errtext.said(exc)      # 没登录也能转，只是登记不进档案
         try:
             path, said = fn(src, conn=conn, progress=progress, should_stop=should_stop, **kwargs)
         finally:
@@ -631,14 +632,14 @@ class _SheetIndexWorker(QThread):
                 conn = db.connect()
             except Exception as exc:  # noqa: BLE001 - 连不上库照样能导，只是不登记档案
                 conn = None
-                no_db = str(exc)
+                no_db = errtext.said(exc)
             path, said = export_sheet_index_xlsx(self._path, conn=conn)
             if path and no_db:
                 # 导是导出来了，但没登记进档案——不说的话人以为它已经在这一单名下了（2026-09-15）
                 said += f"　没登记进档案（打不开数据库：{no_db}）。"
         except Exception as exc:    # noqa: BLE001 - 线程里抛出去没人接（铁律 6）
             log.exception("整理图纸文字清单失败：%s", self._path)
-            path, said = "", f"整理不出来：{exc}"
+            path, said = "", f"整理不出来：{errtext.said(exc)}"
         finally:
             if conn is not None:
                 conn.close()
@@ -670,7 +671,7 @@ class _TakeoffWorker(QThread):
                 conn = db.connect()
             except Exception as exc:  # noqa: BLE001 - 连不上库照样能导，只是不登记档案
                 conn = None
-                no_db = str(exc)
+                no_db = errtext.said(exc)
             path, said = export_takeoff_xlsx(self._path, conn=conn, progress=self.progress.emit,
                                              should_stop=lambda: self._stop)
             if path and no_db:
@@ -805,7 +806,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            return f"打不开数据库：{exc}"
+            return f"打不开数据库：{errtext.said(exc)}"
         try:
             row = conn.execute("SELECT id, contract_no, doc_no, customer, project_name FROM orders"
                                " WHERE id = ?", (oid,)).fetchone()
@@ -1621,7 +1622,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         - 订货明细这类别的版式 → `ai_convert.to_table`，带那一种版式（2026-10-05 接上装配）；
         - 框里有 CAD 图纸：图纸那一族也带（只有图纸时同一层带；混着别的文件时图纸先单独过一层带）；
         - 不经过模型的（转 DXF、转图片、图纸清单、料单表摆表、Excel / CSV 逐格照搬——一份 Excel / CSV 选「提取文字」
-          的 qwen 整理也是逐格照搬，`to_document` 第一步就不叫模型）、原样纯文字、玻璃尺寸统计：
+          的 qwen 整理也是逐格照搬，`to_document` 第一步就不叫模型；**写了临时信息时不算**，那时并成几份、交给模型）、
+          原样纯文字、玻璃尺寸统计：
           不带规则，只摆一句事实。
         - 这一条本身转不了（`_convert_blocked` 给出的是文件那一头的原因，比如图纸出不了 Word）：不带规则，摆那一句原因。
         框里空着也照这样分：人常常是先想改合同的规矩，手上还没放文件。"""
@@ -1643,6 +1645,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             cad.append(each is not None and each.kind == "drawing")
         has_cad, all_cad = any(cad), bool(cad) and all(cad)
         has_table = bool(self._table_data and self._table_data.rows) and one
+        notes = bool(self._notes_text())
 
         def uses(layout: str, drawing: bool = has_cad):
             return title, Context(feature="format", layout=layout, drawing=drawing), ""
@@ -1662,8 +1665,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
             if option not in _TEXT_OPTIONS:
                 return none(_RAW_TEXT_SAID)
             # 一份 Excel / CSV 交给「qwen 整理」时，`to_document` 第一步就逐格照搬、一次模型都不叫
-            # （2026-10-05 复核：原先这里照样列规则、说「下一次会带 N 条」，是一句假话）
-            if kind in ("sheet", "csv") and one:
+            # （2026-10-05 复核：原先这里照样列规则、说「下一次会带 N 条」，是一句假话）。
+            # **写了临时信息就不是了**（2026-10-14）：`read_contents` 把一份文件 + 临时信息并成 multi，
+            # `to_document` 不再照搬、交给模型并带规则——这时照常列规则
+            if kind in ("sheet", "csv") and one and not notes:
                 return none(_SHEET_SAID)
             return uses("")
         if target in ("dxf", "image"):
@@ -1684,7 +1689,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return uses("", drawing=False)
         if has_table:
             return none(_NO_MODEL_SAID)
-        if not option and kind in ("sheet", "csv") and one:
+        if not option and kind in ("sheet", "csv") and one and not notes:
             return none(_SHEET_SAID)
         return uses(option)
 
@@ -2744,7 +2749,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         except OSError as exc:
             # 没库也自检（算术/量纲那几条不靠库），但要说清词典那几条没跑（2026-09-15）
             selfcheck(table)
-            self._hint.setText(f"这次自检没用上库里的词典（打不开数据库：{exc}），只查了算术与量纲。")
+            self._hint.setText(f"这次自检没用上库里的词典（打不开数据库：{errtext.said(exc)}），只查了算术与量纲。")
         self._fill_grid()
 
     def _sync_issue_label(self) -> None:
@@ -2960,7 +2965,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         try:
             return db.connect(), ""
         except OSError as exc:
-            return None, str(exc)
+            return None, errtext.said(exc)
 
     # ---- 转 DXF：一律在后台线程里转（2026-10-04 卡顿排查 F7-6） ----
 
@@ -3253,7 +3258,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            said = f"打不开数据库：{exc}"
+            said = f"打不开数据库：{errtext.said(exc)}"
             self._hint.setText(said)
             return said
         try:
@@ -3278,7 +3283,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            self._hint.setText(f"打不开数据库：{exc}")
+            self._hint.setText(f"打不开数据库：{errtext.said(exc)}")
             return
         try:
             path, said = fn(self._table_data, conn=conn)

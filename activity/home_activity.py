@@ -77,6 +77,7 @@ from PySide6.QtWidgets import (
 
 from activity._base import PageActivity
 from activity.home_actions import home_choice, home_int, home_setting, registry
+from bll import errtext
 from bll.todos.model import KIND_MANUAL, KIND_MEETING
 from bll.widgets.theme import T
 from ui.styles.loader import wire_button_cursors
@@ -899,7 +900,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
                 conn.close()
         except OSError as exc:
             # 列不出来不等于没有单（铁律）：说真原因
-            self._pick_note = f"列不出订单文件夹，{what}没有做：{exc}"
+            self._pick_note = f"列不出订单文件夹，{what}没有做：{errtext.said(exc)}"
             return "cancel", None
         if not self._exec_dialogs:
             return ("picked", current) if current is not None else ("skip", None)

@@ -32,6 +32,8 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
+from bll import errtext
+
 #: 图层名（DXF 里人看到的）
 LAYER_LINES = "自动描线"
 LAYER_UNDERLAY = "原图底图"
@@ -293,7 +295,7 @@ def sketch_to_dxf(image_path: str | Path, out_path: str | Path, *,
     try:
         gray = read_gray(src)
     except RuntimeError as exc:
-        return "", str(exc), {}
+        return "", errtext.said(exc), {}
     if gray is None:
         return "", f"读不出这张图（不是图片或已损坏）:{src.name}", {}
 

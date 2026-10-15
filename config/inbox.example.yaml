@@ -366,7 +366,7 @@ scan:
 
 # 收件规则（2026-10-04）：知识库「AI 规矩」里「适用：收件核对」的那一类规则，由程序照着判「这一项算不算缺」
 # ——只有三种处理：不算缺 / 没收齐不算缺 / 算缺，不写任何值（判定在 bll/inbox/policy.py）。
-# 用不用由本厂资料 company.yaml 的 inbox.rules_enabled 按公司定（缺省关）；这一段只管放宽时的几道闸。
+# 用不用由本厂资料 company.yaml 的 inbox.rules_enabled 按公司定（缺省开，写 false 才关）；这一段只管放宽时的几道闸。
 relax:
   # 「以后都不算缺」那扇窗里「条件」一格摆哪几项（只摆这一单已经着落的值）
   class_keys: [process, transport]

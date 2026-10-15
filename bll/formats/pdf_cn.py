@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from bll import errtext
+
 #: 注册进 reportlab 的字体名（注册成功后排版用这个名字引用）
 FONT_NAME = "ERPF-CJK"
 
@@ -121,7 +123,7 @@ def render_table_pdf(out_path: str | Path, *, title: str,
                           topMargin=14 * mm, bottomMargin=14 * mm,
                           leftMargin=12 * mm, rightMargin=12 * mm).build(story)
     except OSError as exc:
-        return "", f"PDF 写不出去:{exc}"
+        return "", f"PDF 写不出去:{errtext.said(exc)}"
     said = f"已生成 PDF:{out.name}"
     if font_note:
         said += font_note

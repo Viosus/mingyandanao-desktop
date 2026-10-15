@@ -152,6 +152,17 @@ def test_brief_numbers_must_be_on_the_drawing(tmp_path, monkeypatch) -> None:
     assert any("2 片" in f and "找不到" in f for f in out.flags), out.flags
 
 
+def test_placeholder_words_in_the_brief_are_not_passed_on_as_values(tmp_path, monkeypatch) -> None:
+    """模型回 `drawing_nos: ["未提供"]`、项目名称「无」：第二层提示词里不许出现「图号：未提供」（2026-10-14 真跑）。"""
+    odd = dict(_GOOD_BRIEF, drawing_nos=["未提供", "BLJG-101"], project_name="无", customer="-")
+    first, second = [], []
+    monkeypatch.setattr(drawing_brief, "_ask", _fake_stage1(first, obj=odd))
+    monkeypatch.setattr(ai_form, "_ask", _fake_stage2(second))
+    content = read_contents([str(_sheet(tmp_path)), str(_dxf(tmp_path))])
+    ai_form.fill_doc_form(content, "contract")
+    assert "图号：未提供" not in second[0] and "图号：BLJG-101" in second[0]
+
+
 def test_when_the_drawing_pass_fails_the_old_single_pass_runs_and_says_so(tmp_path, monkeypatch) -> None:
     first, second = [], []
     monkeypatch.setattr(drawing_brief, "_ask", _fake_stage1(first, obj=None, err="连不上模型服务"))
@@ -220,3 +231,23 @@ def test_to_document_uses_the_same_two_layers(tmp_path, monkeypatch) -> None:
 def test_the_shipped_config_and_manual_mention_it() -> None:
     yaml_text = (ROOT / "config" / "formats.example.yaml").read_text(encoding="utf-8")
     assert "two_pass" in yaml_text
+
+
+def test_the_drawing_pass_does_not_recopy_rows_the_program_already_read(tmp_path, monkeypatch) -> None:
+    """程序已经从 Excel 料单读出逐片时，图纸那一层不再让模型把清单逐行抄一遍（2026-10-14 真跑：73 行抄了 95 秒，
+    第二层又用不上）；读不了的料单（这里是 txt）照旧要它抄。"""
+    from bll.formats import sheet_facts
+
+    first: list = []
+    monkeypatch.setattr(drawing_brief, "_ask", _fake_stage1(first))
+    monkeypatch.setattr(ai_form, "_ask", _fake_stage2([]))
+    content = read_contents([str(_sheet(tmp_path)), str(_dxf(tmp_path))])
+    ai_form.fill_doc_form(content, "contract")
+    assert drawing_brief._ITEMS_LINE in first[-1] and drawing_brief._ITEMS_SKIPPED not in first[-1]
+
+    read = sheet_facts.SheetFacts(rows=[{"glass_no": "BL-101", "qty": 2, "width_mm": 1000, "height_mm": 2000}],
+                                  row_files=["料单.xls"])
+    monkeypatch.setattr(sheet_facts, "collect", lambda _content: read)
+    ai_form.fill_doc_form(read_contents([str(_sheet(tmp_path)), str(_dxf(tmp_path))]), "contract")
+    assert drawing_brief._ITEMS_SKIPPED in first[-1] and drawing_brief._ITEMS_LINE not in first[-1]
+    assert drawing_brief._ITEMS_RULE not in first[-1]

@@ -186,6 +186,32 @@ def test_word_instructions_split_on_their_own_numbered_titles(tmp_path) -> None:
     assert "第 1 页" not in got.page.body
 
 
+def test_tables_nested_inside_a_layout_cell_are_read_in_order(tmp_path) -> None:
+    """作业指导书把表套在排版用的大格子里（2026-10-14 真跑查出：`_Cell.text` 只拼格子自己的段落，
+    钢化那份 68% 的内容、磨边那份的「磨轮配置明细表」整张没了、一句话都没说）。套着的表要读，而且照格子里的先后。"""
+    import docx
+
+    doc = docx.Document()
+    outer = doc.add_table(rows=1, cols=1)
+    cell = outer.cell(0, 0)
+    cell.paragraphs[0].text = "4、基本磨轮配置"
+    inner = cell.add_table(rows=2, cols=2)
+    inner.cell(0, 0).text, inner.cell(0, 1).text = "磨轮", "规格"
+    inner.cell(1, 0).text, inner.cell(1, 1).text = "粗磨轮", "150目"
+    cell.add_paragraph("5、常见故障与处理")
+    two = doc.add_table(rows=1, cols=2)
+    two.cell(0, 0).text = "左格"
+    two.cell(0, 1).text = "右格"
+    two.cell(0, 1).add_table(rows=1, cols=2)
+    two.cell(0, 1).tables[0].cell(0, 0).text = "崩边"
+    two.cell(0, 1).tables[0].cell(0, 1).text = "降速"
+    path = tmp_path / "磨边.docx"
+    doc.save(str(path))
+    blocks = [text for _style, text in doc_import._docx_blocks(path)]          # noqa: SLF001
+    assert blocks[:4] == ["4、基本磨轮配置", "磨轮 | 规格", "粗磨轮 | 150目", "5、常见故障与处理"], blocks
+    assert "崩边 | 降速" in blocks and blocks.index("左格 | 右格") < blocks.index("崩边 | 降速")
+
+
 def test_old_word_and_unknown_files_are_refused_in_plain_words(tmp_path) -> None:
     doc = tmp_path / "a.doc"
     doc.write_bytes(b"\xd0\xcf\x11\xe0" + b"\0" * 100)

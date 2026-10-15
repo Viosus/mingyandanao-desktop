@@ -38,6 +38,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from bll import errtext
 from bll.dwg.elevation import MISSING, ElevationRead, PendingZone, TakeoffRow, _fmt
 
 log = logging.getLogger(__name__)
@@ -657,7 +658,7 @@ def export_takeoff_xlsx(path, *, conn=None, out_path: str | Path | None = None,
     try:
         written = write_xlsx(combined, review, out, files=[p.name for p in paths], conv_notes=conv_notes)
     except OSError as exc:
-        return "", f"表写不出去（{exc}）。"
+        return "", f"表写不出去（{errtext.said(exc)}）。"
     if conn is not None:
         try:
             from bll.store.stores import register_export

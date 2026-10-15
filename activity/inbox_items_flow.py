@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import logging
 
+from bll import errtext
+
 _log = logging.getLogger(__name__)
 
 #: 测试缝：给了就不 exec 检查项窗，改由它替人点（同收件箱补答窗的 `exec_dialogs` / `answer_hook`）
@@ -55,7 +57,7 @@ def open_window(page) -> bool:
         try:
             conn = db.connect()
         except OSError as exc:
-            return None, str(exc)
+            return None, errtext.said(exc)
         try:
             return job(conn), ""
         except Exception:  # noqa: BLE001 - 堆栈进日志，界面说人话
@@ -107,7 +109,7 @@ def open_window(page) -> bool:
     try:
         rows, controls = read()
     except OSError as exc:
-        page._hint.setText(f"收件检查项没读出来：{exc}")  # noqa: SLF001
+        page._hint.setText(f"收件检查项没读出来：{errtext.said(exc)}")  # noqa: SLF001
         return False
     except Exception:  # noqa: BLE001
         _log.exception("收件检查项没读出来")

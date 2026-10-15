@@ -93,6 +93,7 @@ from PySide6.QtWidgets import (
 )
 
 from activity._base import PageActivity
+from bll import errtext
 from bll.widgets.theme import T
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
 from ui.widgets.busy_spinner import BusyHintRow
@@ -196,7 +197,7 @@ class _RunCheckWorker(QThread):
                 conn.close()
             self.done.emit(run_id, said)
         except OSError as e:
-            self.done.emit(None, f"打不开数据库：{e}")
+            self.done.emit(None, f"打不开数据库：{errtext.said(e)}")
         except Exception as e:  # noqa: BLE001 - 细节进日志，界面给人话
             import sys
 
@@ -285,7 +286,7 @@ class _BoxCheckWorker(QThread):
             # **要说出来**（2026-09-15，erpf-21 离屏复现）：没登录时 db.connect() 抛 DbUnavailable，
             # 原先这里静默退回空词表按字面比，而空词表下 semantics._plain 会对每个不相等的格说
             # 「词典里也查不到这两个词的关系」——词典根本没打开却宣称查过。
-            return Vocabulary(), f"这一次没用上知识库「归一词典」里的语义词表，文字只按字面比——原因：{exc}"
+            return Vocabulary(), f"这一次没用上知识库「归一词典」里的语义词表，文字只按字面比——原因：{errtext.said(exc)}"
         finally:
             if conn is not None:
                 try:
@@ -372,6 +373,8 @@ class CheckActivity(PageActivity):
         #: 当前只看哪一级（""=看全部）。AI 跳转与阶段条都通过 apply_params 设它。
         self._filter = ""
         self._severities: list[str] = []
+        #: 与 `_severities` 一一对应：AI 看出来的（`ai-` 开头）不按级别分区（`present.bucket_of`）
+        self._rule_ids: list[str] = []
         self._run_worker: _RunCheckWorker | None = None
         #: 按框核对的工作线程，**两种只有这一个槽位**（2026-09-27）：模型用得上时是
         #: `_AiCheckWorker`，用不上时是 `_BoxCheckWorker`。`_ai_worker` 是它的只读视图。
@@ -907,6 +910,7 @@ class CheckActivity(PageActivity):
         self._table.setRowCount(0)
         self._rows = []
         self._severities = []
+        self._rule_ids = []
 
     def _say_run_result(self, text: str) -> None:
         """这一次核对的结果那句话写上提示条。
@@ -1586,7 +1590,7 @@ class CheckActivity(PageActivity):
 
             conn = db.connect()
         except OSError as exc:
-            self._hint.setText(f"打不开数据库：{exc}")
+            self._hint.setText(f"打不开数据库：{errtext.said(exc)}")
             return
         try:
             run = conn.execute(
@@ -1666,6 +1670,7 @@ class CheckActivity(PageActivity):
                                  else "这一次没有发现问题。")
         self._rows = rows
         self._severities = [str(row.get("severity") or "") for row in rows]
+        self._rule_ids = [str(row.get("rule_id") or "") for row in rows]
         # 报告排版归 `report_text`（核对页与对话那条路共用同一份，不会出两种报告）。
         # 每一行带着它对应 `self._rows` 里第几条，`_line_finding` 就是那份对照表
         # ——双击跳转、右键忽略、按分区隐藏都照它走。
@@ -1785,7 +1790,7 @@ class CheckActivity(PageActivity):
             return
         from bll.check.present import count_buckets
 
-        n = count_buckets([{"severity": s} for s in self._severities], cfg=self._cfg())
+        n = count_buckets(self._bucket_rows(), cfg=self._cfg())
         self._bucket = "todo" if n["todo"] else "all"
 
     @staticmethod
@@ -1993,7 +1998,7 @@ class CheckActivity(PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            self._hint.setText(f"打不开数据库：{exc}")
+            self._hint.setText(f"打不开数据库：{errtext.said(exc)}")
             return
         try:
             said = (restore_findings if restore else dismiss_findings)(conn, ids)
@@ -2193,8 +2198,9 @@ class CheckActivity(PageActivity):
                     self._table.setRowHidden(r, False)
                     continue
                 sev = self._severities[idx] if idx < len(self._severities) else ""
+                rid = self._rule_ids[idx] if idx < len(self._rule_ids) else ""
                 by_sev = bool(self._filter) and sev != self._filter
-                by_bucket = self._bucket != "all" and bucket_of(sev, cfg=cfg) != self._bucket
+                by_bucket = self._bucket != "all" and bucket_of(sev, cfg=cfg, rule_id=rid) != self._bucket
                 self._table.setRowHidden(r, by_sev or by_bucket)
         # 此刻按哪一级筛着——状态；后半句「点「看全部」恢复」是用法，铁律 12 删了（那颗键就在旁边）
         self._filter_hint.setText(
@@ -2217,11 +2223,16 @@ class CheckActivity(PageActivity):
     #: 老名字留成别名——`apply_params` 与测试都在调它，没必要跟着改
     _apply_filter = _refresh_visibility
 
+    def _bucket_rows(self) -> list[dict]:
+        """分区计数用的那几格（级别 + 规则；AI 的意见不按级别分区）。"""
+        ids = self._rule_ids if len(self._rule_ids) == len(self._severities) else [""] * len(self._severities)
+        return [{"severity": s, "rule_id": r} for s, r in zip(self._severities, ids)]
+
     def _sync_bucket_buttons(self) -> None:
         """按钮上写真实条数，当前分区的那个按下去。条数是数出来的，不估（铁律 3）。"""
         from bll.check.present import count_buckets
 
-        n = count_buckets([{"severity": s} for s in self._severities], cfg=self._cfg())
+        n = count_buckets(self._bucket_rows(), cfg=self._cfg())
         for key, btn, label in (("todo", self._todo_btn, "要处理的"),
                                 ("cannot_check", self._blocked_btn, "没核成的"),
                                 ("all", self._all_btn, "全部")):

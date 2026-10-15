@@ -24,6 +24,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from bll import errtext
 from bll.parsers.registry import detect_format
 
 
@@ -186,10 +187,10 @@ def _open_cad(src: Path, fmt: str, thumbnail_dir, *, max_dxf_mb: float = 0,
         doc = open_drawing(src, thumbnail_dir=thumbnail_dir, fmt=fmt, max_dxf_mb=max_dxf_mb,
                            convert_dwg=convert_dwg, should_stop=should_stop)
     except ValueError as exc:
-        out.note = str(exc)
+        out.note = errtext.said(exc)
         return out
     except OSError as exc:
-        out.note = f"读取图纸文件出错：{exc}"
+        out.note = f"读取图纸文件出错：{errtext.said(exc)}"
         return out
 
     out.texts = [t.text for t in getattr(doc, "texts", [])]

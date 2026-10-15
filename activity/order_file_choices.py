@@ -34,6 +34,8 @@ importer 那条），而资源页这一单的文件夹里明明列着它。
 
 from __future__ import annotations
 
+from bll import errtext
+
 #: 「在哪儿」的三种说法（2026-09-15 收口，原先两页各写一份）：本机缓存 = 已经取回来过、点了马上能用；
 #: 云端 = 要现取；还没上云 = 只在导入它的那台机器上。**不探本机两列路径**——真取件一律走 materialize。
 WHERE_CACHED = "本机缓存"
@@ -57,7 +59,7 @@ def list_order_files(order_id, *, include_outputs: bool = False,
     try:
         conn = db.connect()
     except OSError as exc:
-        return [], f"列不出这一单的文件——{exc}"
+        return [], f"列不出这一单的文件——{errtext.said(exc)}"
     try:
         rows = order_file_rows(conn, int(order_id), include_outputs=include_outputs, skip_kinds=skip_kinds)
     finally:

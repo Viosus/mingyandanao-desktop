@@ -50,7 +50,7 @@ def _fresh_policy_cache():
 
 @pytest.fixture
 def switch(monkeypatch):
-    """按公司下发的收件规则开关（本厂资料 company.yaml 的 `inbox.rules_enabled`）：缺省关，`switch(True)` 打开。"""
+    """按公司下发的收件规则开关（本厂资料 company.yaml 的 `inbox.rules_enabled`）：夹具先关着，`switch(True)` 打开（代码层 1.0 起缺省开）。"""
     from bll import company
 
     def use(on: bool) -> None:

@@ -818,7 +818,7 @@ def normalize_confirm(conn, args: dict) -> str:
 
 
 def _norm_line(r: dict) -> str:
-    return f"#{r['id']}「{r.get('variant') or '未提供'}」→「{r.get('standard') or '未提供'}」（{r.get('dict_type') or '未提供'}）"
+    return f"#{r['id']}「{r.get('variant') or '未提供'}」统一写成「{r.get('standard') or '未提供'}」（{r.get('dict_type') or '未提供'}）"
 
 
 def preview_normalize_add(conn, args: dict) -> list[str]:
@@ -831,7 +831,7 @@ def preview_normalize_add(conn, args: dict) -> list[str]:
         if not dict_type or not variant or not standard:
             return []
         how = "直接生效" if caps.has(caps.RULES_EDIT) else "存成待确认的提议（没有「维护 AI 规则」权限）"
-        return [f"动的是：新加归一词条「{variant}」→「{standard}」（{dict_type}），{how}"]
+        return [f"动的是：新加归一词条「{variant}」统一写成「{standard}」（{dict_type}），{how}"]
     except Exception:  # noqa: BLE001 - 预览绝不抛
         return []
 

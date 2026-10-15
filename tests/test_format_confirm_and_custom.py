@@ -93,6 +93,42 @@ def test_the_printed_cells_are_never_overwritten(tmp_path) -> None:
     assert "原本就印着字" in said_all and "表以外" in said_all
 
 
+def test_merged_cells_label_slots_and_numbers(tmp_path) -> None:
+    """2026-10-14 真跑查出的三处：① 写到合并格中间那一格整份抛错、一格都没写出来——改写到左上角；
+    ② 标签右边空着的那一格要点给模型看（它把客户、日期写进了标签那一格，全被拒填）；
+    ③ 金额、数量写成数（原先整张表都是「以文本形式存储的数字」），手机号、编号照字写。"""
+    from bll.formats.custom_form import read_blank_form, render_blank_form
+
+    wb = Workbook()
+    ws = wb.active
+    ws["A1"] = "某某玻璃送货单"
+    ws["A2"] = "客户："
+    ws.merge_cells("B2:C2")
+    ws["D2"] = "日期："
+    ws["A3"] = "编号"
+    ws["B3"] = "数量"
+    ws["C3"] = "金额"
+    ws["D3"] = "电话"
+    ws["E3"] = "备注"
+    ws.merge_cells("A1:D1")
+    src = tmp_path / "合并.xlsx"
+    wb.save(src)
+    form = read_blank_form(src)
+    assert form.ok, form.why
+    assert "标签后面空着、等着填的格子：B2（客户：）、E2（日期：）" in form.picture
+    out, said = render_blank_form(
+        form,
+        [("C2", "河北金昌达"), ("B1", "抬头里"), ("A4", "007"), ("B4", "7"), ("C4", "93395.15"),
+         ("D4", "13800000000")],
+        tmp_path / "填好.xlsx")
+    got = load_workbook(out).active
+    assert got["B2"].value == "河北金昌达", "写到合并格中间的改写到左上角"
+    assert got["A1"].value == "某某玻璃送货单"
+    assert "合并格的中间" in "；".join(said)
+    assert got["B4"].value == 7 and got["C4"].value == 93395.15
+    assert got["A4"].value == "007" and got["D4"].value == "13800000000"
+
+
 def test_body_rows_below_the_printed_area_are_not_treated_as_outside(tmp_path) -> None:
     """空白表的 `max_row` 正好停在表头那一行，**下面本来就是空的，那才是要填的地方**。
     第一版拿 `nrows` 当写入行界限，于是每一条表体行都被当成「落在表外」拒掉，

@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from bll import clock
+from bll import clock, errtext
 from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role, wire_button_cursors
 from ui.widgets.date_field import DateField
@@ -226,7 +226,7 @@ class NewFolderPanel(QWidget):
                                        project_name=project, order_date=order_date,
                                        delivery_date=delivery)
             except ValueError as exc:
-                return None, str(exc), False
+                return None, errtext.said(exc), False
             said = f"已新建合同号「{no}」。"
             if not paths:
                 return (oid, no), said, True

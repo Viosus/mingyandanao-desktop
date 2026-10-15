@@ -19,6 +19,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from bll import errtext
+
 #: 下载页在账号服务那台主机上的路径（nginx 静态目录，发版文档「云服务器网页下载」）
 DOWNLOAD_PATH = "/erpf/"
 _CHUNK = 256 * 1024
@@ -143,7 +145,7 @@ def download(url: str, dest: Path, *, size: int, sha256: str, report=None, shoul
         dest.parent.mkdir(parents=True, exist_ok=True)
         free = shutil.disk_usage(str(dest.parent)).free
     except OSError as exc:
-        return None, f"写不进数据盘：{exc}"
+        return None, f"写不进数据盘：{errtext.said(exc)}"
     if want and free < int(want * 1.2):
         return None, SAID_NO_SPACE
     hasher = hashlib.sha256()
@@ -173,7 +175,7 @@ def download(url: str, dest: Path, *, size: int, sha256: str, report=None, shoul
         return None, "下载中断：" + SAID_NO_NET
     except OSError as exc:
         _drop(part)
-        return None, f"写不进数据盘：{exc}"
+        return None, f"写不进数据盘：{errtext.said(exc)}"
     if want and done != want:
         _drop(part)
         return None, f"下载下来的大小对不上（{done} / {want} 字节），没有用它。"
@@ -185,7 +187,7 @@ def download(url: str, dest: Path, *, size: int, sha256: str, report=None, shoul
         part.replace(dest)
     except OSError as exc:
         _drop(part)
-        return None, f"写不进数据盘：{exc}"
+        return None, f"写不进数据盘：{errtext.said(exc)}"
     return dest, ""
 
 

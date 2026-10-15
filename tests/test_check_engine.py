@@ -243,6 +243,20 @@ def test_contract_price_tier_area_mismatch():
     assert "合同 20260814051-1" in findings[0].where
 
 
+def test_two_contract_tiers_at_the_same_price_are_compared_together():
+    """料单只按单价归组，合同上同一个单价的两档（不同配置、同价）要先加在一起再比（2026-10-14 真跑：
+    金昌达 19mm 与 10mm 都是 610 元/㎡，原先每一档都拿去对整组面积，一份对的合同报出 2 条「必改」）。"""
+    ctx = full_pass_context()
+    ctx.contract.price_rows[0].area_m2 = 4.0
+    ctx.contract.price_rows[0].amount = 400.0
+    ctx.contract.price_rows.append(ContractPriceRow(product_config="6钢化超白", size_tier="6米以内",
+                                                    area_m2=1.5, unit_price=100.0, amount=150.0))
+    assert _cvm(ctx) == []
+    ctx.contract.price_rows[1].area_m2 = 6.5                     # 两档加起来 10.5，料单 5.5：照样逮得到
+    found = _cvm(ctx)
+    assert len(found) == 1 and "2 个同价价档相加" in found[0].message, found
+
+
 def test_contract_price_tier_not_found_in_material():
     ctx = full_pass_context()
     ctx.contract.price_rows.append(ContractPriceRow(

@@ -58,6 +58,17 @@ RULE_IDS = ("box-piece-diff", "box-config-diff", "box-total-diff",
 _PAIR_RULE_IDS = ("box-piece-diff", "box-config-diff", "box-total-diff",
                   "box-drawing-diff", "box-head-diff")
 
+#: 各条跨框规则 `enabled` 那一格**没写时**算开还是关。只此一份：`compare_boxes` 报 `checked`、各条规则自己判开关都读它。
+#: 2026-10-14（1.0 前查缺补漏）：`box-drawing-diff` 模板里写着「默认关」（实测 45 条噪声），代码却按缺省开读；
+#: `checked` 又一律按开算——升级机器的 check_rules.yaml 没这一段时，配置关着的两条要么真跑出一堆噪声、
+#: 要么没跑却被报成「跑过」。跟模板对齐：这两条没写就是关。
+_DEFAULT_ENABLED = {"box-config-diff": False, "box-drawing-diff": False}
+
+
+def _enabled(rules_section: dict, rule_id: str) -> bool:
+    params = rules_section.get(rule_id) or {}
+    return bool(params.get("enabled", _DEFAULT_ENABLED.get(rule_id, True)))
+
 #: `box-text-diff` 读不到配置时的缺省。**别指望 YAML 里有这一段**——厂里机器上的
 #: `config/check_rules.yaml` 是装机那天铺出来的，之后覆盖安装原样保留，而 `bll/config`
 #: 命中第一份就整份返回、不与模板合并（`material-dup` 缺省严重度那个坑，这是第 N 次）。
@@ -330,8 +341,7 @@ def compare_boxes(boxes, cfg: dict | None = None, *,
             where=b.label))
 
     # 只报**本函数自己**跑的那几条（见 `_PAIR_RULE_IDS` 的留档）。
-    checked = [rid for rid in _PAIR_RULE_IDS
-               if bool((rules_section.get(rid) or {}).get("enabled", True))]
+    checked = [rid for rid in _PAIR_RULE_IDS if _enabled(rules_section, rid)]
     if len(usable) < 2:
         who = f"只有「{usable[0].label}」一个框读出了内容" if usable else "一个框都没读出内容"
         findings.append(_info(
@@ -575,7 +585,7 @@ def _config_diff(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFin
     """
     rule_id = "box-config-diff"
     params = rules_section.get(rule_id) or {}
-    if not params.get("enabled", False):
+    if not _enabled(rules_section, rule_id):
         return []
     cap = _int(params, "max_report")
     if cap is None:
@@ -665,7 +675,7 @@ def _drawing_diff(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFi
     """两个框里出现的图号集合。图纸、料单的加工图编号、任务单加工要求里的「图号：X」都算。"""
     rule_id = "box-drawing-diff"
     params = rules_section.get(rule_id) or {}
-    if not params.get("enabled", True):
+    if not _enabled(rules_section, rule_id):
         return []
     cap = _int(params, "max_report")
     if cap is None:

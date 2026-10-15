@@ -21,7 +21,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-from bll import clock
+from bll import clock, errtext
 from bll.parsers.scan_table import COLUMNS, ScanTable
 
 
@@ -68,7 +68,7 @@ def export_scan_xlsx(table: ScanTable, *, conn: sqlite3.Connection | None = None
     try:
         written = _write_tables([("识别核对后", columns, items)], out)
     except OSError as exc:
-        return "", f"Excel 写不出去:{exc}"
+        return "", f"Excel 写不出去:{errtext.said(exc)}"
     _register(conn, str(written))
     return str(written), f"已导出 Excel:{written.name}，{_tally(len(rows), skipped)}。"
 
@@ -100,7 +100,7 @@ def export_scan_docx(table: ScanTable, *, conn: sqlite3.Connection | None = None
     try:
         doc.save(str(out))
     except OSError as exc:
-        return "", f"Word 写不出去:{exc}"
+        return "", f"Word 写不出去:{errtext.said(exc)}"
     _register(conn, str(out))
     return str(out), f"已导出 Word:{out.name}，{_tally(len(rows), skipped)}。"
 
@@ -159,7 +159,7 @@ def export_scan_dxf(table: ScanTable, *, conn: sqlite3.Connection | None = None,
         written = write_numbering_dxf(
             spec, out, generated_at=clock.now().strftime("%Y-%m-%d %H:%M"))
     except (ValueError, OSError) as exc:
-        return "", f"DXF 生成失败:{exc}"
+        return "", f"DXF 生成失败:{errtext.said(exc)}"
     _register(conn, str(written))
     said = f"已导出编号图 DXF:{Path(written).name}（{len(spec.pieces)} 片）"
     if dropped:

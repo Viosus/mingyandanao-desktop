@@ -34,6 +34,7 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
+from bll import errtext
 from bll import readout
 from bll.config import load_app_config
 from bll.parsers.registry import detect_format
@@ -312,7 +313,7 @@ def import_file(
         # 解析器说不认识这份文件：如实转述，仍把档案登记上
         res = _register_only(conn, src, fmt, doc_kind, order_id, source_id,
                              asked_to_parse=False, customer=customer, progress=progress)
-        res.message = f"解析不了这份文件（{exc}），已只登记档案。"
+        res.message = f"解析不了这份文件（{errtext.said(exc)}），已只登记档案。"
         return res
     except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
         import sys

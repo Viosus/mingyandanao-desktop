@@ -71,6 +71,9 @@ class BlankForm:
     printed: set = field(default_factory=set)
     #: 印着字的格子 → 那一格的字（整句，不截断）。说「哪几格按临时信息填的」时拿左边那一格当标签（2026-10-05）
     texts: dict = field(default_factory=dict)
+    #: 合并区里不是左上角的那些格 → 左上角那一格（2026-10-14 真跑：模型往 B2:C2 里的 C2 写，openpyxl 当场抛、
+    #: 整份一格都没写出来）。写到这些格的值改写到左上角（左上角空着时），不然拒填
+    merged: dict = field(default_factory=dict)
     truncated: str = ""
     ok: bool = False
     why: str = ""
@@ -151,6 +154,11 @@ def read_blank_form(path: str | Path) -> BlankForm:
             out.truncated = (f"这张表很大（{ws.max_row} 行 × {ws.max_column} 列），"
                              f"只看了前 {nrows} 行 × {ncols} 列。")
         lines: list[str] = []
+        for rng in ws.merged_cells.ranges:
+            for r in range(rng.min_row, rng.max_row + 1):
+                for c in range(rng.min_col, rng.max_col + 1):
+                    if (r, c) != (rng.min_row, rng.min_col):
+                        out.merged[(r, c)] = (rng.min_row, rng.min_col)
         for r in range(1, nrows + 1):
             for c in range(1, ncols + 1):
                 text = _text(ws.cell(row=r, column=c).value)
@@ -162,6 +170,11 @@ def read_blank_form(path: str | Path) -> BlankForm:
                     text = text[:_CELL_CHARS] + "…"
                 lines.append(f"{col_letter(c)}{r}={text}")
         out.nrows, out.ncols = nrows, ncols
+        slots = _label_slots(out)
+        if slots:
+            # 标签右边空着的那一格点出来（2026-10-14 真跑：模型把客户 / 日期 / 单号写进了标签那一格，全被拒填）
+            lines.append("")
+            lines.append("标签后面空着、等着填的格子：" + "、".join(slots))
         out.picture = "\n".join(lines)
     finally:
         wb.close()
@@ -171,6 +184,43 @@ def read_blank_form(path: str | Path) -> BlankForm:
         return out
     out.ok = True
     return out
+
+
+_LABEL_END = ("：", ":")
+
+
+def _label_slots(form: BlankForm) -> list[str]:
+    """印着「客户：」「日期：」这类标签的格子右边、空着的那一格（合并格算左上角）。只点名，不替模型决定填什么。"""
+    out: list[str] = []
+    for (r, c), text in sorted(form.texts.items()):
+        if not text.endswith(_LABEL_END):
+            continue
+        nc = c + 1
+        while form.merged.get((r, nc)) == (r, c):
+            nc += 1                     # 标签自己横着合并了几格：跳过
+        target = form.merged.get((r, nc), (r, nc))
+        if nc <= form.ncols and target not in form.printed:
+            label = f"{col_letter(target[1])}{target[0]}（{text}）"
+            if label not in out:
+                out.append(label)
+    return out[:40]
+
+
+#: 一格写成数而不是字：只认不带前导零、整数部分不超过 9 位的十进制数（金额、面积、数量、单价）。
+#: 手机号（11 位）、合同号、编号「007」照字写——写成数 Excel 会显示成 1.38E+10 或把前导零吃掉
+_PLAIN_NUMBER_RE = re.compile(r"^-?(?:0|[1-9]\d{0,8})(?:\.\d+)?$")
+
+
+def _cell_value(value):
+    """模型回的一律是字符串（提示词要它这样）；像金额、数量的写成数，Excel 里才算得起来（2026-10-14 真跑：
+    整张表的数都是「以文本形式存储的数字」）。"""
+    text = str(value or "").strip()
+    if _PLAIN_NUMBER_RE.match(text):
+        try:
+            return float(text) if "." in text else int(text)
+        except ValueError:
+            return value
+    return value
 
 
 _PROMPT = """你要把一份原始资料填进一张**空白表**里。
@@ -371,19 +421,28 @@ def render_blank_form(form: BlankForm, cells, out_path: str | Path) -> tuple[str
     wb = load_workbook(form.path)
     try:
         ws = wb.active
-        wrote = on_printed = outside = 0
+        wrote = on_printed = outside = in_merged = 0
         last_row = form.nrows + MAX_WRITE_ROWS_BELOW
+        taken: set = set()
         for ref, value in cells:
             row, col = parse_ref(ref)
             if not row or not col:
                 continue
+            if (row, col) in form.merged:
+                # 合并区中间那一格写不进去（openpyxl 当场抛）：改写到左上角；左上角印着字或已经填过就拒填
+                anchor = form.merged[(row, col)]
+                if anchor in form.printed or anchor in taken:
+                    in_merged += 1
+                    continue
+                row, col = anchor
             if (row, col) in form.printed:
                 on_printed += 1
                 continue
             if row > last_row or col > form.ncols:
                 outside += 1
                 continue
-            ws.cell(row=row, column=col).value = value
+            ws.cell(row=row, column=col).value = _cell_value(value)
+            taken.add((row, col))
             wrote += 1
         out = Path(out_path)
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -397,5 +456,7 @@ def render_blank_form(form: BlankForm, cells, out_path: str | Path) -> tuple[str
                     "——那几格是这张表本来的样子，覆盖掉就成了一份改坏的表。")
     if outside:
         said.append(f"有 {outside} 格落在这张表以外（列数超了、或者太靠下），已拒填。")
+    if in_merged:
+        said.append(f"有 {in_merged} 格落在合并格的中间、而那一块已经印着字或填过了，已拒填。")
     said.append(f"按「{form.name}」的样子填了 {wrote} 格。")
     return str(out), said

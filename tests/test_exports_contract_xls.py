@@ -789,3 +789,16 @@ def test_without_a_profile_the_factory_cells_stay_blank_and_say_so(out_dir, monk
     assert "刷新配置" not in said
     assert "供方所在地人民法院" in said
     conn.close()
+
+
+def test_a_wrapped_project_name_is_printed_once() -> None:
+    """原件格子里折了行的项目名称：结构化那一格并成一行，加工要求里那一行连同折下来的续行一起摘
+    （2026-10-14 真跑：续行在加工要求里印了两遍）。"""
+    from bll.exports_piece_sheet import build_requirements
+
+    values = {"project_name": "北京某某项目\nA地块幕墙",
+              "requirements": "项目名称：北京某某项目\nA地块幕墙\n1、钢化\n2、精磨四边"}
+    text, real = build_requirements({}, values)
+    assert real
+    assert text.splitlines()[:3] == ["项目名称：北京某某项目 A地块幕墙", "1、钢化", "2、精磨四边"], text
+    assert text.count("A地块幕墙") == 1

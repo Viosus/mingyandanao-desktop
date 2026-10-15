@@ -258,12 +258,26 @@ def save(conn, *, body: str = "", feature: str = "any", layout: str = "any", cus
                 ok, said = store.confirm_now(conn, existing, updated_by=who_label)
             if ok:
                 refresh_snapshot(conn, owner)
-            return ok, (f"已改成：{title}。" if ok else said)
+            return ok, (f"已改成：{title}。" if ok else _as_memory(said))
     ok, said = store.add_page(conn, page, updated_by=who_label)
     if ok:
         refresh_snapshot(conn, owner)
         return True, f"已记下：{title}。"
-    return False, said
+    return False, _as_memory(said)
+
+
+#: 记忆存在公司知识那张表里（kind=memory），但表没建 / 没权限时 `store` 那两句说的是「公司知识」——
+#: 记一条记忆没成，却说「公司知识的页存不进去」，人对不上（0.14.0 放行审 ⑦，2026-10-14 收）。
+MISSING_SAID = "公司库里还没有存记忆的那张表（erpf_knowledge_pages），所以现在记不进去，也改不了、删不了。"
+
+
+def _as_memory(said: str) -> str:
+    """把 `store` 交回来的那句换成说记忆的；别的原样。"""
+    from bll.knowledge import store
+
+    if said == store.MISSING_SAID:
+        return MISSING_SAID
+    return said.replace("存公司知识的那张表", "存记忆的那张表")
 
 
 def _find_slug(conn, owner: str, slug: str) -> int | None:
@@ -293,7 +307,7 @@ def edit(conn, page_id, body: str) -> str:
                            (int(page_id), owner, MEMORY_KIND)).fetchone()
     except Exception as exc:  # noqa: BLE001
         if store.is_missing_table(exc):
-            return store.MISSING_SAID
+            return MISSING_SAID
         raise
     if row is None:
         return "这一条不是你的记忆，没改。"
@@ -306,7 +320,7 @@ def edit(conn, page_id, body: str) -> str:
     if ok:
         refresh_snapshot(conn, owner)
         return "已存。"
-    return said
+    return _as_memory(said)
 
 
 def forget(conn, ids) -> str:
@@ -326,12 +340,12 @@ def forget(conn, ids) -> str:
                             (*want, owner, MEMORY_KIND)).fetchall()
     except Exception as exc:  # noqa: BLE001
         if store.is_missing_table(exc):
-            return store.MISSING_SAID
+            return MISSING_SAID
         raise
     mine = [int(r[0]) for r in rows]
     if not mine:
         return "这几条不是你的记忆，没删。"
-    said = store.delete_pages(conn, mine, updated_by=current_proposer_label())
+    said = _as_memory(store.delete_pages(conn, mine, updated_by=current_proposer_label()))
     refresh_snapshot(conn, owner)
     other = len(want) - len(mine)
     return said + (f"另有 {other} 条不是你的记忆，没删。" if other else "")

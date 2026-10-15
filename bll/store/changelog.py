@@ -151,9 +151,9 @@ def describe(row: dict) -> str:
     note = str(row.get("note") or "")
     bits = [action]
     if field and (old or new):
-        bits.append(f"{field}：{old or '（空）'} → {new or '（空）'}")
+        bits.append(f"{field}：{old or '（空）'} 改成 {new or '（空）'}")
     elif old or new:
-        bits.append(f"{old or '（空）'} → {new or '（空）'}" if old else new)
+        bits.append(f"{old or '（空）'} 改成 {new or '（空）'}" if old else new)
     if note:
         bits.append(note)
     return "，".join(bits)

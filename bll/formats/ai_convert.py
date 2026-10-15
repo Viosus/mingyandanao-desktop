@@ -380,7 +380,9 @@ def _probe(content: Content) -> str:
 
 def from_drawing(content: Content) -> bool:
     """这份内容是不是从 CAD 图纸读出来的（几份并在一起时看正文里有没有那段清单的标题）。"""
-    return content.fmt == "drawing" or "【模块从图上读出的玻璃清单" in (content.text or "")
+    from bll.formats.drawing_sheets import LIST_TITLE
+
+    return content.fmt == "drawing" or LIST_TITLE in (content.text or "")
 
 
 def _rules_for_prompt(layout_key: str, *, drawing: bool, probe: str) -> tuple[str, str]:
@@ -704,6 +706,35 @@ def _s(value) -> str:
 
 # ---------------------------------------------------------------- 整理成表
 
+#: 一格里拿来分段的记号：只去掉写着本厂资料的那一截，别的照留
+_SEGMENT_SPLIT_RE = re.compile(r"(?<=[；;。\n])")
+#: 厂里版式的表体里不该出现的本厂资料（厂名不算：备注里写「本厂」「我司」的说法也会撞上）
+_OWN_IN_ROWS = ("tax_id", "address", "phone", "bank_name", "bank_account")
+
+
+def strip_own_marks(rows: list[list[str]]) -> int:
+    """厂里版式的表体（订货明细这类）：格子里抄进了本厂自己的账号、税号、电话、地址，那一截去掉，返回动了几格。
+
+    2026-10-14 真跑：一份合同 PDF 转订货明细两遍，前两行的「备注」都抄进了整段加工要求和供方的开户行与账号
+    ——数字回查拦不住（那串数本来就在原文里，是落款上我方的账号）。规则写了「不写进备注」，这里是程序那一道。"""
+    from bll import company
+
+    marks = company.own_marks(_OWN_IN_ROWS)
+    if not marks:
+        return 0
+    changed = 0
+    for row in rows:
+        for i, cell in enumerate(row):
+            text = str(cell or "")
+            if not text or not any(m in company.bare(text) for m in marks):
+                continue
+            parts = [p for p in _SEGMENT_SPLIT_RE.split(text) if p]
+            kept = [p for p in parts if not any(m in company.bare(p) for m in marks)]
+            row[i] = "".join(kept).strip()
+            changed += 1
+    return changed
+
+
 def to_table(content: Content, *, cfg: dict | None = None,
              layout: ExcelLayout | None = None,
              progress: Callable[[int], None] | None = None,
@@ -849,6 +880,10 @@ def to_table(content: Content, *, cfg: dict | None = None,
     if not headers or not rows:
         out.note = "模型没整理出表格内容（原文里可能没有表；或者模型这次没答好）。"
         return out
+    if layout is not None and layout.ok:
+        stripped = strip_own_marks(rows)
+        if stripped:
+            out.flags.append(f"有 {stripped} 格里写着本厂自己的账号、税号、电话或地址，那一截没印")
     _fit(out, headers, rows, max_rows, max_cols)
     out.method = method
     out.ok = True

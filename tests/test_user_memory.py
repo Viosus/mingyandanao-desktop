@@ -132,3 +132,17 @@ def test_memory_without_owner_fails_validation() -> None:
 
     bad = validate_keys(Page(slug="m", title="t", body="b", kind="memory", owner=""))
     assert any("用户记忆" in b for b in bad)
+
+
+def test_a_missing_table_is_said_as_memory_not_company_knowledge(me, tmp_path) -> None:
+    """表没建时记一条记忆没成，不许说「公司知识的页存不进去」（0.14.0 放行审 ⑦，2026-10-14 收）。"""
+    import sqlite3
+
+    bare = sqlite3.connect(str(tmp_path / "bare.db"))           # 一张表都没有
+    ok, said = memory.save(bare, body="称呼我张工")
+    assert not ok and said == memory.MISSING_SAID, said
+    assert memory.edit(bare, 1, "x") == memory.MISSING_SAID
+    assert memory.forget(bare, [1]) == memory.MISSING_SAID
+    assert "公司知识" not in memory.MISSING_SAID
+    denied = memory._as_memory(f"没存进去：{store.DENIED_SAID}")
+    assert "存记忆的那张表" in denied and "存公司知识的那张表" not in denied

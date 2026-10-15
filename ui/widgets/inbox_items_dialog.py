@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from bll import errtext
 from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role, wire_button_cursors
 
@@ -429,7 +430,7 @@ class InboxItemsDialog(QDialog):
         try:
             rows, controls = self._reload_cb()
         except Exception as exc:  # noqa: BLE001 - 读不出就留着手上那一份
-            self._say(f"没重读出来：{exc}")
+            self._say(f"没重读出来：{errtext.said(exc)}")
             return
         self.show_rows(rows, controls)
 

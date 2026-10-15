@@ -204,6 +204,27 @@ def test_drawing_numbers_are_compared_across_boxes() -> None:
     assert "BLJG-101" in said and "BLJG-999" in said, said
 
 
+def test_rules_the_template_turns_off_stay_off_when_the_section_is_missing() -> None:
+    """升级机器的 check_rules.yaml 是装机那天铺的、没有新段（2026-10-14 查缺补漏）：模板里写着关的
+    box-drawing-diff / box-config-diff 没写时也算关——既不跑（不出那 45 条噪声），也不报进 checked。"""
+    a = _box("核对框 1", mls=[_ml([("BL-101", 1000.0, 2000.0, 1, "6+12A+6", "BLJG-101")])])
+    b = _box("核对框 2", mls=[_ml([("BL-101", 1000.0, 2000.0, 1, "6+12A+6钢化", "BLJG-999")],
+                                  src="另一份.xls")])
+    bare = {"rules": {k: v for k, v in CFG["rules"].items()
+                      if k not in ("box-drawing-diff", "box-config-diff")}}
+    findings, checked = compare_boxes([a, b], bare)
+    assert not _msgs(findings, "box-drawing-diff") and not _msgs(findings, "box-config-diff")
+    assert "box-drawing-diff" not in checked and "box-config-diff" not in checked
+    assert "box-piece-diff" in checked
+    import yaml
+
+    shipped = yaml.safe_load((ROOT / "config" / "check_rules.example.yaml").read_text(encoding="utf-8"))
+    from bll.check import cross_box
+
+    for rid, on in cross_box._DEFAULT_ENABLED.items():
+        assert shipped["rules"][rid]["enabled"] is on, rid
+
+
 def test_config_diff_is_off_by_default_in_the_shipped_config() -> None:
     """料单写客户写法、任务单写厂内规范式，默认开会刷屏——模板里必须是关的。"""
     import yaml

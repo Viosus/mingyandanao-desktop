@@ -149,6 +149,7 @@ from activity.brain_tasks import (
     session_reason,
     wait_tasks_idle,
 )
+from bll import errtext
 from bll.brain import present
 from bll.brain.drafts import NAME_REQUIRED, CustomerDraft, bank_info_of
 from bll.brain.errors import BrainError
@@ -313,7 +314,7 @@ def _open_local_db() -> Any:
     try:
         return _db.connect()
     except DbUnavailable as exc:
-        raise BrainError("server", str(exc)) from None
+        raise BrainError("server", errtext.said(exc)) from None
     except Exception as exc:  # noqa: BLE001 - SQLite 那条路抛的是 sqlite3.OperationalError，不是 OSError（复核 F9）
         _log(f"双端同步：开本机库出错：{type(exc).__name__}: {exc}")
         raise BrainError("server", SYNC_DB_OPEN_FAILED) from None
@@ -358,7 +359,7 @@ def sync_read_job(client: Any, cancel: Callable[[], bool], progress: Callable[[s
     except BrainError:
         raise
     except DbUnavailable as exc:           # 共库中途断了：原因已是人话
-        raise BrainError("server", str(exc)) from None
+        raise BrainError("server", errtext.said(exc)) from None
     except Exception as exc:  # noqa: BLE001 - 库错误：异常名只进日志
         _log(f"双端同步：读本机客户表出错：{type(exc).__name__}: {exc}")
         raise BrainError("server", SYNC_DB_OPEN_FAILED) from None
@@ -392,7 +393,7 @@ def sync_apply_job(plan: Any, choices: Any) -> Callable[..., Any]:
             _log(f"双端同步：写本机库出错：{type(ab.cause).__name__}: {ab.cause}")
             raise BrainError("server", f"{SYNC_DB_FAILED}{done}") from None
         except DbUnavailable as exc:
-            raise BrainError("server", str(exc)) from None
+            raise BrainError("server", errtext.said(exc)) from None
         except Exception as exc:  # noqa: BLE001 - 库错误：异常名只进日志
             _log(f"双端同步：写本机库出错：{type(exc).__name__}: {exc}")
             raise BrainError("server", SYNC_DB_FAILED) from None

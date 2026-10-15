@@ -374,6 +374,41 @@ def _docx_blocks(path: Path) -> list[tuple[str, str]]:
         seen.add(key)
         out.append((style, text))
 
+    def walk(table) -> None:
+        """一张表按行读。**格子里套着的表也读**（2026-10-14 真跑查出）：作业指导书常把整页排进一个大格子、
+        表套在格子里，而 `_Cell.text` 只拼格子自己的段落——钢化那份 68% 的内容、磨边那份的「磨轮配置明细表」
+        「常见故障与处理」就这么整张没了，一句话都没说。只有一格的行（排版用的大格子）按格子里的先后读段落与表；
+        几格的行照旧拼成一行，格子里套着的表接在这一行后面。"""
+        for row in table.rows:
+            cells = []
+            owners = []
+            for cell in row.cells:
+                if not cells or cells[-1] is not cell._tc:      # noqa: SLF001 - 合并格同一个 tc
+                    cells.append(cell._tc)                      # noqa: SLF001
+                    owners.append(cell)
+            if len(cells) == 1:
+                for sub in cells[0].iterchildren():
+                    sub_tag = sub.tag.rsplit("}", 1)[-1]
+                    if sub_tag == "p":
+                        for line in Paragraph(sub, owners[0]).text.splitlines():
+                            put("__cell__", line)
+                    elif sub_tag == "tbl":
+                        walk(Table(sub, owners[0]))
+                continue
+            texts = []
+            for tc in cells:
+                lines = [x.strip() for x in _Cell(tc, table).text.splitlines() if x.strip()]
+                if lines and (not texts or texts[-1] != lines):
+                    texts.append(lines)
+            if len(texts) == 1:
+                for line in texts[0]:
+                    put("__cell__", line)
+            elif texts:
+                put("__table__", " | ".join(" ".join(t) for t in texts))
+            for cell in owners:
+                for inner in cell.tables:
+                    walk(inner)
+
     for child in doc.element.body.iterchildren():
         tag = child.tag.rsplit("}", 1)[-1]
         if tag == "p":
@@ -381,22 +416,7 @@ def _docx_blocks(path: Path) -> list[tuple[str, str]]:
             style = getattr(para.style, "name", "") or ""
             put(style, para.text)
         elif tag == "tbl":
-            table = Table(child, doc)
-            for row in table.rows:
-                cells = []
-                for cell in row.cells:
-                    if not cells or cells[-1] is not cell._tc:      # noqa: SLF001 - 合并格同一个 tc
-                        cells.append(cell._tc)                      # noqa: SLF001
-                texts = []
-                for tc in cells:
-                    lines = [x.strip() for x in _Cell(tc, table).text.splitlines() if x.strip()]
-                    if lines and (not texts or texts[-1] != lines):
-                        texts.append(lines)
-                if len(texts) == 1:
-                    for line in texts[0]:
-                        put("__cell__", line)
-                elif texts:
-                    put("__table__", " | ".join(" ".join(t) for t in texts))
+            walk(Table(child, doc))
     return out
 
 

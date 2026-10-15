@@ -130,6 +130,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from bll import errtext
 from ui.styles.loader import mark_table, set_btn_role
 from ui.widgets.line_icons import IconButton
 from ui.widgets.table_menu import install_row_menu
@@ -340,7 +341,7 @@ class _DropImportWorker(QThread):
         try:
             conn = db.connect()
         except Exception as exc:  # noqa: BLE001 - DbUnavailable 带中文原因（照说）；别的只说打不开
-            why = str(exc) if isinstance(exc, OSError) and str(exc) else "打不开数据库"
+            why = errtext.said(exc) if isinstance(exc, OSError) and errtext.said(exc) else "打不开数据库"
             self.done.emit([doc_digest.Outcome(name="", said=f"没有导入：{why}")])
             return
         try:
@@ -2492,7 +2493,7 @@ class PagesPanel(QWidget):
         try:
             Path(path).write_text(text, encoding="utf-8")
         except OSError as exc:
-            self.hint.setText(f"没写成：{exc}")
+            self.hint.setText(f"没写成：{errtext.said(exc)}")
             return
         self.hint.setText(f"已把 {len(pages)} {self._unit}写到 {path}。")
 
@@ -2525,7 +2526,7 @@ class PagesPanel(QWidget):
         try:
             raw = Path(path).read_bytes()
         except OSError as exc:
-            said = f"读不出这份文件：{exc}"
+            said = f"读不出这份文件：{errtext.said(exc)}"
             self.hint.setText(said)
             return said
         if not self.rules and raw[:4] in (b"%PDF", b"PK\x03\x04", b"\xd0\xcf\x11\xe0"):

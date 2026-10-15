@@ -71,6 +71,7 @@ from PySide6.QtWidgets import (
 
 from activity._base import PageActivity
 from activity.about_activity import AboutPanel
+from bll import errtext
 from bll.widgets.theme import T
 from ui.widgets.flow_label import FlowLabel
 from ui.widgets.tips import bare_placeholder
@@ -466,7 +467,7 @@ class SettingsActivity(PageActivity):
             update_ui_config(eye={"enabled": bool(self._eye_box.currentData()),
                                   "corner": str(self._eye_corner_box.currentData())})
         except OSError as exc:
-            self._hint.setText(f"眼睛助手的设置存不下来：{exc}")
+            self._hint.setText(f"眼睛助手的设置存不下来：{errtext.said(exc)}")
             return
         # 走壳层注入的回调（2026-09-25）：设置页可能开在单独窗口里，那时 `self.window()`
         # 是那扇窗、找不到眼睛，改了开关却一点动静都没有
@@ -511,7 +512,7 @@ class SettingsActivity(PageActivity):
             update_ui_config(theme=theme, font_scale=scale, font_family=family,
                              ui_version=UI_CONFIG_VERSION)
         except OSError as exc:
-            self._hint.setText(f"外观设置存不下来：{exc}")
+            self._hint.setText(f"外观设置存不下来：{errtext.said(exc)}")
             return False
         return True
 
@@ -1027,7 +1028,7 @@ class SettingsActivity(PageActivity):
             try:
                 logout()
             except AuthError as exc:
-                return False, str(exc)
+                return False, errtext.said(exc)
             return True, ""
 
         def done(result, failed: bool) -> None:
@@ -1151,7 +1152,7 @@ class SettingsActivity(PageActivity):
         except OSError as exc:
             # 原先回空串——「云存储」那一行就少掉整句，人不知道是数完了还是没数。
             # 没登录是现在最常见的失败，原因要写出来（2026-09-15）
-            return f"　待上云数量读不出来：打不开数据库——{exc}"
+            return f"　待上云数量读不出来：打不开数据库——{errtext.said(exc)}"
         try:
             n = blobs.pending_count(conn)
         except Exception:  # noqa: BLE001 - 数不出来就不说数字，但要说没数出来
@@ -1434,7 +1435,7 @@ class SettingsActivity(PageActivity):
         try:
             update_dwg_config(channel="oda", oda_converter_path=str(p).replace("\\", "/"))
         except (OSError, PermissionError) as exc:
-            said = f"转换器路径存不下来：{exc}"
+            said = f"转换器路径存不下来：{errtext.said(exc)}"
             self._hint.setText(said)
             return said
         self._refresh_cad()

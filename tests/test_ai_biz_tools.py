@@ -420,13 +420,13 @@ def test_normalize_previews(conn, as_user):
     b = _norm(conn, "品名", "粗磨", "粗磨边")
     as_user(_who())
     add = bt.preview_normalize_add(conn, {"dict_type": "品名", "variant": "钢", "standard": "钢化"})
-    assert add == ["动的是：新加归一词条「钢」→「钢化」（品名），存成待确认的提议（没有「维护 AI 规则」权限）"]
+    assert add == ["动的是：新加归一词条「钢」统一写成「钢化」（品名），存成待确认的提议（没有「维护 AI 规则」权限）"]
     assert bt.preview_normalize_add(conn, {"dict_type": "品名"}) == []
     dele = bt.preview_normalize_delete(conn, {"ids": [a, 99]})
-    assert dele[0] == f"动的是：删除归一词条 #{a}「精磨」→「精磨边」（品名）" and dele[1].startswith("删掉之后：")
+    assert dele[0] == f"动的是：删除归一词条 #{a}「精磨」统一写成「精磨边」（品名）" and dele[1].startswith("删掉之后：")
     assert bt.preview_normalize_delete(conn, {"ids": [99]}) == []
     conf = bt.preview_normalize_confirm(conn, {"ids": [a, b]})
-    assert conf == [f"动的是：确认归一词条 #{a}「精磨」→「精磨边」（品名），确认之后核对时生效"]
+    assert conf == [f"动的是：确认归一词条 #{a}「精磨」统一写成「精磨边」（品名），确认之后核对时生效"]
     assert bt.preview_normalize_confirm(conn, {"ids": [b]}) == []
 
 

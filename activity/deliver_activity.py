@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
 )
 
 from activity._base import PageActivity
+from bll import errtext
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
 from ui.widgets.table_menu import install_row_menu
 from ui.widgets.tips import item_data_tip
@@ -154,9 +155,9 @@ class DeliverActivity(PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            self._state_said = f"打不开数据库:{exc}"
+            self._state_said = f"打不开数据库:{errtext.said(exc)}"
             self._hint.setText(self._state_said)
-            self._db_why = str(exc)
+            self._db_why = errtext.said(exc)
             return
         self._db_why = ""
         try:
@@ -311,9 +312,9 @@ class DeliverActivity(PageActivity):
             try:
                 path = write(conn)
             except ValueError as exc:
-                return None, str(exc), False
+                return None, errtext.said(exc), False
             except OSError as exc:
-                return None, f"导出文件写不出去:{exc}", False
+                return None, f"导出文件写不出去:{errtext.said(exc)}", False
             return (str(path), export_in_cloud(conn, path)), "", True
 
         outcome: list = []
