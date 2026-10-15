@@ -1343,6 +1343,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # `notes=`：框底下那个「临时信息」小文本框（2026-10-05，见 `_notes_text`）——长在框里，
         # 眼睛的整理小窗借这个框时它跟着走
         self._src_box = CheckDropBox("要转的文件", notes=_NOTES_NAME)
+        # 框的通用下限 260（核对页那几个并排的框靠它）在这一页放到 210（2026-10-15 发 1.0 前在 PySide2 上量的）：
+        # Qt5 上三栏最小宽 260 + 146 + 188 加间距是 632，比外壳给工作区的下限 600 宽，Win7 上 1280 宽一开对话栏
+        # 第 1 栏就压住第 2 栏（0.6.13 起每次发版都记成已知、一直没治；放到 220 还差 4 像素，页面外面还有一圈边距）。
+        # 框里的文件名本来就从中间省略，窄 50 不碍事
+        from bll.widgets.theme import T
+
+        self._src_box.setMinimumWidth(T.px(210))
         mark_anchor(self._src_box, "source")        # 新手引导的锚（config/prompt_tour.md `page:format`）
         self._src_box.changed.connect(self._on_source_box_changed)
         # 资源页文件列表拖来的库里的文件：按编号取回再放进来（2026-10-07）
