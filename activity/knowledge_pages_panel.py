@@ -90,6 +90,11 @@
 `_scope_editable` 定读写——公司共享的只读、新加的一律归我自己（`store.own`，存了就生效）；检索、状态筛子、确认 / 驳回 / 关掉 / 删除
 （`acts_box`）、AI 体检、效果账、右键删除与关掉都不在小窗里；表格至少 `SCOPE_ROWS` 行、正文至少 `SCOPE_BODY_LINES` 行
 （`_fit_scope_heights`，按眼前的字号现量）。
+**2026-10-15 公司共享那一栏也能新加**（用户：「转换规则的小弹窗里面需要可以新增公司共享规则，现在文本框虽然在，但是没有新增按键，
+没法往空框里写东西」）：「新增一条」两栏都摆；在「公司共享」那一栏新加的一条归公司，有「审核确认」的存了就当场确认
+（`_confirm_after_save` → `store.confirm_now`，同 2026-10-05 与冲突对照窗那条口径；当场确认的这一条不经 AI 按意思查冲突，
+下一次「AI 规矩」页签体检时它在里面），没有的存成待确认；公司共享**已有的**那几条照旧只能看（改、确认、驳回、关掉、删除在
+「AI 规矩」页签）。新加公司共享的不要登录（单机模式没有登录这回事），新加自己的照旧要。
 
 规则不让人填的四格（2026-10-08 用户：「转换规则里不要让用户自己填写阶段和级别，ai自行判断，客户和命中词这两栏也砍掉
 不要让用户填写，特别是客户这一栏，直接在规则里全局弃用。此外，用户需要能单门看到属于『我自己』的规则，这些规则不用审核
@@ -774,11 +779,13 @@ class PagesPanel(QWidget):
                     self.use_merge_btn):           # 二选一、不算冲突、合并都是审核
             btn.setEnabled(review)
         if self.scope is not None:
-            # 格式页小窗（2026-10-12）：「新增一条」只在「我自己」那一栏露出来，存的一律是自己的规则（不用审核、存了就生效）；
-            # 公司共享的只能看。连不上公司库时摆的是本机快照，什么都改不了（2026-10-05）
-            self.new_btn.setVisible(self._owner_tab() == "mine")
+            # 格式页小窗：「我自己」那一栏新加的归自己（不用审核、存了就生效，2026-10-12）；「公司共享」那一栏也能新加一条
+            # （2026-10-15 用户「转换规则的小弹窗里面需要可以新增公司共享规则」），有「审核确认」的存了就生效、没有的存成
+            # 待确认（`_confirm_after_save`）；公司共享已有的那几条照旧只能看。个人规则要登录了才存得了，公司共享的不要
+            # （单机模式没有登录这回事）。连不上公司库时摆的是本机快照，什么都改不了（2026-10-05）
+            mine = self._owner_tab() == "mine"
             for btn in (self.new_btn, self.save_btn):
-                btn.setEnabled(not self.offline and bool(owner_name()))
+                btn.setEnabled(not self.offline and (bool(owner_name()) or not mine))
             self._sync_scope_editor()
             if self.offline:
                 for btn in (self.confirm_btn, self.reject_btn, self.hide_btn, self.delete_btn,
@@ -1010,13 +1017,19 @@ class PagesPanel(QWidget):
         return str(self.owner_filter.currentData() or "") if self.rules else ""
 
     def _scope_editable(self) -> bool:
-        """小窗里编辑区现在能不能改、能不能存（2026-10-12）：连得上公司库、登录了、在「我自己」那一栏，摆着的是新的一条
-        或自己的一条（程序执行的规则标题与正文由程序写，照旧不让改）。公司共享的规则在这里只能看——确认、驳回、关掉、
-        删除、改公司共享的都在知识库「AI 规矩」页签做。知识库那一页恒为真（不管）。"""
+        """小窗里编辑区现在能不能改、能不能存（2026-10-12）：连得上公司库，并且
+        - 「我自己」那一栏：登录了，摆着的是新的一条或自己的一条（程序执行的规则标题与正文由程序写，照旧不让改）；
+        - 「公司共享」那一栏：摆着的是新的一条（2026-10-15 用户「需要可以新增公司共享规则」）。公司共享已有的规则在这里
+          照旧只能看——改、确认、驳回、关掉、删除都在知识库「AI 规矩」页签做。
+        知识库那一页恒为真（不管）。"""
         if self.scope is None:
             return True
+        if self.offline:
+            return False
+        if self._owner_tab() != "mine":
+            return not self.edit_id
         me = owner_name()
-        if self.offline or not me or self._owner_tab() != "mine":
+        if not me:
             return False
         if not self.edit_id:
             return True
@@ -2164,7 +2177,9 @@ class PagesPanel(QWidget):
             return
         page = self.page_from_editor()
         if self.scope is not None and not self.edit_id:
-            page.owner = owner_name()          # 小窗里新加的一条一律归我自己（不用审核、存了就生效）
+            # 小窗里新加的一条：在「我自己」那一栏归我自己（不用审核、存了就生效）；在「公司共享」那一栏归公司（2026-10-15，
+            # 有「审核确认」的当场确认，没有的存成待确认）
+            page.owner = owner_name() if self._owner_tab() == "mine" else ""
         if self.scope is not None and self.edit_id and self._shown_key is not None \
                 and self._editor_key() == self._shown_key:
             # 小窗（2026-10-05 复核）：选中一条、一格没改就点保存，原先照样另存一行同 slug 的、审核人那里还当场确认——
@@ -2284,6 +2299,9 @@ class PagesPanel(QWidget):
                 self.edit_id = page.id
                 self._edit_row = page
                 self._shown_key = self._editor_key()      # 编辑区现在摆的就是刚存下的这一条
+                # 小窗：编辑区现在摆的是已有的一条了——在「公司共享」那一栏刚存下的那条从此只能看（2026-10-15），
+                # 读写与保存键跟着换，不然键还摆着、一点却说「这一条在这里改不了」
+                self._sync_scope_editor()
             elif page.id and showing:
                 # 冲突对照窗改的正是编辑区摆着的那一条：编辑区换成刚存下的
                 self.select_page(page.db_id if page.db_id is not None else page.id)

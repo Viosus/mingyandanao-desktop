@@ -607,8 +607,8 @@ def _to_shared(win) -> None:
 def test_the_window_shows_only_the_switch_new_and_save(db_file, as_user) -> None:
     """2026-10-12 用户：「需要的功能只有以下：1. 切换公司共享和我自己的规则。2. 写新规则，如果是给自己。3. 确认选中、
     驳回选中、关掉选中、删除选中全在专门的ai规矩界面搞，这里不用。4. 在保存这一条右边不需要出现正在改。。。等等的提示」。
-    看得见的键只剩「公司共享 / 我自己」，「新增一条」与「保存这一条」只在「我自己」那一栏；表格只摆三列；
-    没有检索、状态筛子、确认 / 驳回 / 关掉 / 删除、「正在改…」、二选一、历史版本、窗上的标题行与「关闭」键。"""
+    看得见的键只剩「公司共享 / 我自己」、「新增一条」与「保存这一条」（2026-10-15 起「公司共享」那一栏也有：新加公司共享的
+    规则）；表格只摆三列；没有检索、状态筛子、确认 / 驳回 / 关掉 / 删除、「正在改…」、二选一、历史版本、窗上的标题行与「关闭」键。"""
     from PySide6.QtWidgets import QLabel, QPushButton
 
     as_user(_who(caps.KB_REVIEW, caps.RULES_EDIT))      # 有权限的人也一样：维护在「AI 规矩」页签做
@@ -626,7 +626,7 @@ def test_the_window_shows_only_the_switch_new_and_save(db_file, as_user) -> None
         assert shown_buttons() == {"公司共享", "我自己", "新增一条", "保存这一条"}
         assert not panel.editing.isVisible()
         _to_shared(win)
-        assert shown_buttons() == {"公司共享", "我自己"}
+        assert shown_buttons() == {"公司共享", "我自己", "新增一条", "保存这一条"}
         for w in (panel.keyword, panel.status, panel.feature_filter, panel.owner_filter, panel.acts_box,
                   panel.confirm_btn, panel.reject_btn, panel.hide_btn, panel.delete_btn, panel.editing,
                   panel.history_btn, panel.conflict_box, panel.conflict_note, panel.keys_box, panel.workbench):
@@ -646,7 +646,8 @@ def test_the_window_shows_only_the_switch_new_and_save(db_file, as_user) -> None
 
 
 def test_without_a_login_the_window_opens_on_company_rules(db_file, as_user) -> None:
-    """没登录（单机、或者凭证过期）：个人规则存不了，打开时摆公司共享，「我自己」那一栏里新增与保存都灰着。"""
+    """没登录（单机、或者凭证过期）：个人规则存不了，打开时摆公司共享，「我自己」那一栏里新增与保存都灰着；
+    「公司共享」那一栏照样能新加一条（2026-10-15：单机模式没有登录这回事）。"""
     as_user(_who(username=""))
     _seed_company_copies()
     win = _window(_ctx("contract"))
@@ -654,6 +655,7 @@ def test_without_a_login_the_window_opens_on_company_rules(db_file, as_user) -> 
         panel = win.panel
         assert panel.owner_tabs.current() == "shared" and panel.owner_filter.currentData() == "shared"
         assert panel.rows, "公司共享的照样列出来"
+        assert panel.new_btn.isEnabled() and panel.save_btn.isEnabled() and not panel.save_btn.isHidden()
         _to_mine(win)
         assert not panel.new_btn.isEnabled() and panel.save_btn.isHidden()
     finally:
@@ -730,8 +732,9 @@ def test_writing_my_own_rule_in_the_window_takes_effect_now(db_file, as_user) ->
 
 
 def test_company_rules_are_read_only_in_the_window(db_file, as_user) -> None:
-    """「公司共享」那一栏只能看：选中一条摆进编辑区、只读、没有保存键，代码硬调保存也什么都不存——
-    改公司共享的、确认、驳回、关掉、删除都在知识库「AI 规矩」页签做（有审核权限的人也一样）。"""
+    """「公司共享」那一栏已有的规则只能看：选中一条摆进编辑区、只读、没有保存键，代码硬调保存也什么都不存——
+    改公司共享的、确认、驳回、关掉、删除都在知识库「AI 规矩」页签做（有审核权限的人也一样）。
+    点「新增一条」摆出来的空的一条能写（2026-10-15，见下一条用例）。"""
     from bll.store import db
 
     as_user(_who(caps.KB_REVIEW, caps.RULES_EDIT))
@@ -758,7 +761,8 @@ def test_company_rules_are_read_only_in_the_window(db_file, as_user) -> None:
         panel.save()
         assert panel.hint.text() == "这一条在这里改不了。"
         panel.new_page()
-        assert panel.body.isReadOnly() and not panel.save_btn.isVisible() and not panel.new_btn.isVisible()
+        assert not panel.title.isReadOnly() and not panel.body.isReadOnly()
+        assert panel.save_btn.isVisible() and panel.new_btn.isVisible()
         conn = db.connect()
         try:
             assert conn.execute("SELECT COUNT(*) FROM rule_versions").fetchone()[0] == seeded, "一版都没多"
@@ -766,6 +770,63 @@ def test_company_rules_are_read_only_in_the_window(db_file, as_user) -> None:
             conn.close()
         # 右键菜单里没有删除与关掉那几项
         assert panel._row_menu._on_delete is None and panel._row_menu._extra is None   # noqa: SLF001
+    finally:
+        win.deleteLater()
+
+
+@pytest.mark.parametrize("review", [True, False], ids=["reviewer", "proposer"])
+def test_adding_a_company_rule_in_the_window(db_file, as_user, review) -> None:
+    """2026-10-15 用户：「转换规则的小弹窗里面需要可以新增公司共享规则，现在文本框虽然在，但是没有新增按键，没法往空框里
+    写东西」。在「公司共享」那一栏点「新增一条」写一条：归公司（归属空着）、用在这一条转换（转格式 + 合同）；
+    有「审核确认」的存了就生效、下一次转换就带上，没有的存成待确认、这一次不带。存完那一条在这里只能看
+    （公司共享已有的规则照旧在「AI 规矩」页签改）。"""
+    from bll.knowledge.assemble import assemble
+    from bll.store import db
+
+    title = "需方照红章写全称"
+    as_user(_who(caps.KB_REVIEW) if review else _who())
+    win = _window(_ctx("contract"))
+    try:
+        win.show()
+        _app.processEvents()
+        _to_shared(win)
+        panel = win.panel
+        assert panel.new_btn.isVisible() and panel.new_btn.isEnabled()
+        panel.new_btn.click()
+        _app.processEvents()
+        assert not panel.title.isReadOnly() and not panel.body.isReadOnly() and panel.save_btn.isVisible()
+        panel.title.setText(title)
+        panel.body.setPlainText("需方一格照红章上的字样写公司全称。")
+        panel.save_btn.click()
+        _app.processEvents()
+        said = panel.hint.text()
+        conn = db.connect()
+        try:
+            row = conn.execute("SELECT r.status, r.owner, v.feature, v.layout FROM rules r JOIN rule_versions v"
+                               " ON v.id = COALESCE(r.live_version_id, r.pending_version_id) WHERE v.title = ?",
+                               (title,)).fetchone()
+        finally:
+            conn.close()
+        assert row is not None, said
+        assert (row[1] or "", row[2], row[3]) == ("", "format", "contract"), (tuple(row), said)
+        carried = [p.title for p in assemble(_ctx("contract")).rule_pages]
+        if review:
+            assert row[0] == "confirmed", said
+            assert title in carried
+        else:
+            assert row[0] == "pending", said
+            assert "待确认" in said, said
+            assert title not in carried
+        assert title in [p.title for p in panel.rows], "存下的这一条列在「公司共享」那一栏"
+        assert all(not p.owner for p in panel.rows)
+        # 存下的这一条从此在这里只能看：读写与保存键跟着换，硬调保存什么都不存
+        assert panel.title.isReadOnly() and panel.body.isReadOnly() and not panel.save_btn.isVisible()
+        panel.save()
+        assert panel.hint.text() == "这一条在这里改不了。"
+        # 再点「新增一条」又能写下一条
+        panel.new_btn.click()
+        _app.processEvents()
+        assert not panel.body.isReadOnly() and panel.save_btn.isVisible()
     finally:
         win.deleteLater()
 
