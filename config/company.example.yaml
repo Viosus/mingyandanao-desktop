@@ -67,6 +67,9 @@ contract_wording:
   # 原件没写交货时间、这一单又是中空玻璃：按订货日期往后这么多天填，并在提示里说明。
   # 0 = 不补，交货时间空着让人手填。
   insulated_lead_days: 0
+  # 加工承揽合同的订货时间填开单当天（转合同那天，北京时间），不照原件上写的日期。
+  # false = 照原件写的日期（原件没写就空着）。
+  order_date_today: false
 
 # 对账单
 statement:

@@ -92,6 +92,10 @@ def _wording_problem(wording) -> str:
     if days is not None:
         if isinstance(days, bool) or not isinstance(days, int) or not 0 <= days <= 365:
             return "里的 insulated_lead_days 应当是 0 到 365 之间的整数（0 = 不补交期）"
+    today = wording.get("order_date_today")
+    if today is not None and not isinstance(today, bool):
+        # 写成 "true" 这种带引号的字是一段文字，不是开关：照字面认就是谁也说不清开没开
+        return "里的 order_date_today 应当是 true 或 false（不加引号）"
     return ""
 
 

@@ -118,18 +118,35 @@ def _thinking() -> bool | None:
 
 #: 哪几种单据要贴加工要求栏尾部那段固定话术。**只有合同**——用户 2026-09-18 给的那份固定段说的是
 #: 加工承揽合同；订单那张表最右栏虽然也装加工要求，但没有样本，不擅自贴。
+#: 判「是不是合同」走 `_is_contract`（认版式的别名）：不附明细的合同 layout_key 是 `contract_flat`，
+#: 2026-10-16 之前这里拿 layout_key 直接比，不附明细的合同加工要求末尾那段固定话术一直没贴上。
 _WORDING_LAYOUTS = ("contract",)
+
+
+def _is_contract(layout_key: str) -> bool:
+    """这一种版式是不是加工承揽合同（附明细的 `contract` 与不附的 `contract_flat` 都算）。"""
+    from bll.knowledge.model import LAYOUT_ALIAS
+
+    return LAYOUT_ALIAS.get(layout_key, layout_key) in _WORDING_LAYOUTS
 
 #: 固定话术与「中空玻璃默认交期」的**代码缺省是空的**（2026-09-28 用户：软件不只给一家厂用，
 #: 写死的内容不能影响别的公司）。原先这里写着一家厂的那几句话与「12 天」，别的厂不改配置就照它
 #: 出合同。现在按公司下发：本厂资料的 `contract_wording` > formats.yaml 里的老位置 > 这里
 #: （`bll/company.contract_wording`）。只有「凭什么认中空」那几个词是行业通用的，留在代码里。
+#: 凭什么认中空（行业通用，代码里垫底）。本厂资料或 formats.yaml 里配的词**并进来，不替换**（`_is_insulated`）：
+#: 老机器装机那天抄出来的那份配置只有前五个词。2026-10-16 补后四个：ALA 那一单的配置写的是
+#: 「16A黑色铝条(结)」，前五个词一个都不在里面，这一单没被认成中空。
+_INSULATED_MARKS = ("中空", "暖边", "空气层", "Ar", "氩", "铝条", "隔条", "(结)", "（结）")
+
 _WORDING_DEFAULTS = {
     "price_note": "",
     "tail": [],
     "drop_when_ship": [],
     "insulated_lead_days": 0,
-    "insulated_marks": ["中空", "暖边", "空气层", "Ar", "氩"],
+    "insulated_marks": list(_INSULATED_MARKS),
+    # 加工承揽合同的订货时间填开单当天（2026-10-16 用户拍板「开单当天」：员工两次都这么填，ALA 那单下单资料写 10-12、
+    # 合同写 10-13）。代码缺省不开——别的厂照原件上的日期；开不开按本厂资料（`contract_wording.order_date_today`）
+    "order_date_today": False,
 }
 
 
@@ -196,7 +213,8 @@ def _norm_date(text: str) -> str:
 
 
 def _is_insulated(items: list[dict]) -> bool:
-    marks = [str(x) for x in (_wording().get("insulated_marks") or []) if str(x).strip()]
+    configured = [str(x) for x in (_wording().get("insulated_marks") or []) if str(x).strip()]
+    marks = list(dict.fromkeys([*_INSULATED_MARKS, *configured]))
     for it in items:
         config = str(it.get("product_config") or "")
         if any(m in config for m in marks):
@@ -246,6 +264,13 @@ def apply_answers(values: dict, data: dict, filled: dict) -> tuple[dict, dict, l
             values["delivery_date"] = data["delivery_date"] = when
             said.append(why)
     return values, data, said
+
+
+def _issue_day() -> str:
+    """开单当天（北京时间，`bll/clock`），写成单据上那个样子（`2026 年 10月 16日`）。"""
+    from bll import clock, dates
+
+    return dates.zh(clock.now().date())
 
 
 def _lead_delivery(order_date: str, items: list[dict]) -> tuple[str, str]:
@@ -1087,6 +1112,13 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         "contract_extras": extras,
         "requirements": _s(obj.get("requirements")),
     }
+    if _is_contract(layout_key) and _wording().get("order_date_today") is True:
+        # 合同的订货时间填开单当天（2026-10-16 用户拍板，本厂资料 `contract_wording.order_date_today`）。
+        # 跑在复查与落地前核对**之后**：模型抄回原件上的日期、复查要它照原件，都改不回这一格
+        today = _issue_day()
+        if data["order_date"] != today:
+            data["order_date"] = today
+            out.flags.append(f"订货时间填的是开单当天「{today}」。")
     if not data["delivery_date"]:
         # 中空玻璃、原件又没写交期：按厂里的缺省天数补，**并且说出来**
         when, said = _lead_delivery(data["order_date"], items)
@@ -1102,7 +1134,7 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         data["requirements"] = applied.requirements
         out.flags.extend(applied.flags)
         out.program_asks = list(applied.asks)
-    if layout_key in _WORDING_LAYOUTS:
+    if _is_contract(layout_key):
         data["requirements"] = _apply_wording(data["requirements"], mode)
     # 原件给了价格就由程序算价（2026-10-12，程序规则）：面积、金额只补原件没写的那几格，原件写着的一个不动。
     # 对账单不走这里：它在表里按本厂的最低计费面积写面积与金额的公式，自己就会算（`exports_statement_xls`）

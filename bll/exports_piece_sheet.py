@@ -656,6 +656,13 @@ def render_sheet(wb, src, layout: Layout, body: list[dict], totals: dict,
             # 真实合同把前几列并成一格让那句话写得下（samples/26.8.13 山东冠鲁实测）。
             # 格子里 wrap 是开的、行高固定，不并就只印得出「6米以内具体尺」半句。
             _merge_through(dst, r, cols.get("area"))
+        elif "glass_no" in cols and data.get("glass_no"):
+            # 编号写了两行（弯钢玻璃编号下面一行写半径「R3256」，2026-10-16 照员工开的 ALA 合同）、或者编号长到
+            # 一格里折了行：行高是模板那一行抄来的固定值，**不加高第二行就被裁掉**（同产品名称那一行）
+            no_cell = dst.cell(row=r, column=cols["glass_no"])
+            fit_row_height(dst, r, str(data["glass_no"]),
+                           merged_width(src, cols["glass_no"], cols["glass_no"]),
+                           src.row_dimensions[style_row].height, no_cell.font.size)
 
     for r in range(total_row, src.max_row + 1):         # 合计行及以下整体下移
         new_r = r + offset

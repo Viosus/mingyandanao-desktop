@@ -62,8 +62,9 @@ TEMPLATE_KEYS: dict[str, tuple[str, str]] = {
 _FALLBACK = {"word_bank_name": "bank_name", "word_bank_account": "bank_account"}
 #: 诉讼法院没配时印的那句（对哪一家都成立，不编具体法院）
 COURT_DEFAULT = "供方所在地人民法院"
-#: 合同话术的键（与 formats.yaml 老位置同名）
-WORDING_KEYS = ("price_note", "tail", "drop_when_ship", "insulated_lead_days", "insulated_marks")
+#: 合同话术的键（与 formats.yaml 老位置同名）。`order_date_today`（2026-10-16）：合同的订货时间填开单当天
+WORDING_KEYS = ("price_note", "tail", "drop_when_ship", "insulated_lead_days", "insulated_marks",
+                "order_date_today")
 
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*(company_[a-z_]+)\s*\}\}")
 
