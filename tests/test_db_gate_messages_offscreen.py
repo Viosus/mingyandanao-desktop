@@ -237,6 +237,7 @@ def test_chat_page_buttons_say_why(gate, monkeypatch) -> None:
 
     class Svc:
         def create_session(self, *a, **k): raise DbUnavailable(REASON)
+        def set_session_mode(self, *a, **k): raise DbUnavailable(REASON)
         def rename_session(self, *a, **k): raise DbUnavailable(REASON)
         def load_history(self, *a, **k): raise DbUnavailable(REASON)
         def count_turns(self, *a, **k): raise DbUnavailable(REASON)
@@ -261,7 +262,9 @@ def test_chat_page_buttons_say_why(gate, monkeypatch) -> None:
     monkeypatch.setattr("bll.auth.maintenance.is_configured", lambda: True)
     monkeypatch.setattr("bll.auth.maintenance.verify_passphrase", lambda t: (True, ""))
     monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("口令", True)))
-    page._new_maintenance_session()                                # noqa: SLF001
+    # 2026-10-16 维护模式挪进「模式切换」：口令对了、换模式那一下连不上库，也要说为什么
+    page._session_id = 3                                           # noqa: SLF001
+    page._switch_mode("maintenance")                               # noqa: SLF001
     assert REASON in page._hint.text()                             # noqa: SLF001
 
 

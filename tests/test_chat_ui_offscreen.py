@@ -208,7 +208,7 @@ def test_no_usage_hints_anywhere(tmp_path) -> None:
     assert page._input.toolTip() == ""                              # noqa: SLF001
     assert page._input.placeholderText() == ""                      # noqa: SLF001
     assert page._session_list.toolTip() == ""                       # noqa: SLF001
-    assert page._maint_btn.toolTip() == ""                          # noqa: SLF001
+    assert page._mode_btn.toolTip() == "" and page._mode_btn.text() == "模式切换"  # noqa: SLF001
     texts = [w.text() for w in page.findChildren(QLabel)]
     assert not any("Enter 发送" in t or "右键对话可重命名" in t for t in texts), texts
     for btn, name in ((page._send_btn, "发送"), (page._stop_btn, "停止"),   # noqa: SLF001

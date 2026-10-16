@@ -20,7 +20,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtCore import QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
@@ -29,7 +29,7 @@ from bll.widgets.theme import T
 from ui.styles.loader import wire_button_cursors
 from ui.widgets.coach_mark import mark_anchor
 from ui.widgets.line_icons import IconButton, paint_icon, token_color
-from ui.widgets.tips import name_tip
+from ui.widgets.tips import data_tip, name_tip
 
 HOST_MODES = ("page", "panel", "dock")
 
@@ -49,6 +49,42 @@ class _EyeMark(QWidget):
                        stroke=max(1.4, self.width() * 0.09))
         finally:
             painter.end()
+
+
+class _ModeName(QLabel):
+    """名字右边那一小段：这个对话的工作模式（2026-10-16，`bll/ai/work_modes.py`）。普通对话时藏着。
+
+    是数据（人建的模式名字是人起的，`aiHeadMode` 登在 DATA_LABELS）。栏窄时从后面收成「…」、悬停是全名
+    ——眼睛的小窗只有 400 宽，十二个字的名字摆不下。"""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("aiHeadMode")
+        self._full = ""
+        self.hide()
+
+    def set_name(self, name: str) -> None:
+        self._full = str(name or "").strip()
+        self.setVisible(bool(self._full))
+        self.updateGeometry()
+        self._fit()
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        hint = super().sizeHint()
+        return QSize(self.fontMetrics().horizontalAdvance(self._full) + T.px(4), hint.height())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(0, super().minimumSizeHint().height())
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self) -> None:
+        shown = self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideRight, max(0, self.width()))
+        if shown != self.text():
+            self.setText(shown)
+        data_tip(self, self._full if shown != self._full else "")
 
 
 class AiPanelHeader(QWidget):
@@ -80,6 +116,8 @@ class AiPanelHeader(QWidget):
         self._title = QLabel(AI_NAME)
         self._title.setObjectName("aiHeadTitle")
         row.addWidget(self._title)
+        self._mode_name = _ModeName()
+        row.addWidget(self._mode_name)
         row.addStretch(1)
 
         # 三颗图标键：objectName 仍叫 aiHeadBtn（换图标前就叫这个，找它的地方不用改）。
@@ -113,3 +151,7 @@ class AiPanelHeader(QWidget):
 
     def host_mode(self) -> str:
         return self._mode
+
+    def set_work_mode(self, name: str) -> None:
+        """这个对话的工作模式叫什么（普通对话给空串，那一小段藏起来）。"""
+        self._mode_name.set_name(name)

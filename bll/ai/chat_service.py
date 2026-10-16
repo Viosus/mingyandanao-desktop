@@ -174,8 +174,11 @@ class TurnState:
     #: - "confirm"   等用户点确认卡片（写操作）
     #: - "ui_action" 等 UI 在主线程里执行完界面动作并回灌中文结果
     awaiting_kind: str = ""
-    #: 本轮所属会话的模式（normal/maintenance）。run_turn 开头读一次，本轮内不变。
+    #: 本轮所属会话的模式（normal / maintenance / rule_learn / custom:<编号>，`bll/ai/work_modes.py`）。
+    #: run_turn 开头读一次，本轮内不变。
     mode: str = "normal"
+    #: 这个工作模式要全程用强模型时分流写的原因（`work_modes.strong_reason`）；空 = 照平常的四个信号判
+    strong_reason: str = ""
     #: 本轮用户那条 chat_turns 的 rowid——skill 条目的 source_ref 用它回指
     #: 「哪次会话的哪一轮」。
     user_turn_id: int = 0
@@ -315,6 +318,28 @@ def _base_prompt() -> tuple[str, bool]:
 
 #: 提示词里「某一组工具怎么用」那几节的标题（2026-10-06 按需分组）：`## 工具组：check`
 _GUIDE_HEAD = "## 工具组："
+#: 提示词里「某一种工作模式怎么干活」那几节的标题（2026-10-16 工作模式，`bll/ai/work_modes.py`）：
+#: `## 工作模式：rule_learn`。只在那个模式的对话里接进第一条 system，别的时候哪儿都不发
+_MODE_HEAD = "## 工作模式："
+
+
+def split_prompt(text: str) -> tuple[str, dict[str, str], dict[str, str]]:
+    """把提示词拆成三份：每次都发的那段、每组工具的用法（key → 正文）、每种工作模式的指令（key → 正文）。"""
+    lines = str(text or "").splitlines(keepends=True)
+    head: list[str] = []
+    guides: dict[str, list[str]] = {}
+    modes: dict[str, list[str]] = {}
+    into: list[str] | None = None
+    for line in lines:
+        if line.startswith(_GUIDE_HEAD):
+            into = guides.setdefault(line[len(_GUIDE_HEAD):].strip(), [])
+            continue
+        if line.startswith(_MODE_HEAD):
+            into = modes.setdefault(line[len(_MODE_HEAD):].strip(), [])
+            continue
+        (into if into is not None else head).append(line)
+    return ("".join(head).rstrip() + "\n", {k: "".join(v).strip() for k, v in guides.items()},
+            {k: "".join(v).strip() for k, v in modes.items()})
 
 
 def split_tool_guides(text: str) -> tuple[str, dict[str, str]]:
@@ -322,21 +347,10 @@ def split_tool_guides(text: str) -> tuple[str, dict[str, str]]:
 
     `config/prompt_chat.md` 末尾那几节「## 工具组：<key>」只在那一组打开时随 open_tools 的结果
     交给模型（固定开销瘦身，2026-10-06）。**用法仍写在提示词文件里**，现场照旧能改；
-    老机器上没有这几节的覆盖文件整份当常驻段，行为与以前相同。"""
-    lines = str(text or "").splitlines(keepends=True)
-    head: list[str] = []
-    guides: dict[str, list[str]] = {}
-    key = ""
-    for line in lines:
-        if line.startswith(_GUIDE_HEAD):
-            key = line[len(_GUIDE_HEAD):].strip()
-            guides.setdefault(key, [])
-            continue
-        if key:
-            guides[key].append(line)
-        else:
-            head.append(line)
-    return "".join(head).rstrip() + "\n", {k: "".join(v).strip() for k, v in guides.items()}
+    老机器上没有这几节的覆盖文件整份当常驻段，行为与以前相同。
+    「## 工作模式：<key>」那几节两边都不进（2026-10-16，见 `split_prompt`）。"""
+    head, guides, _modes = split_prompt(text)
+    return head, guides
 
 
 def _group_guides() -> dict[str, str]:
@@ -346,7 +360,7 @@ def _group_guides() -> dict[str, str]:
 
 
 def build_system_prompt_ex(conn, stage: str, mode: str, *, user_text: str = "",
-                          split_knowledge: bool = False):
+                          split_knowledge: bool = False, work=None):
     """拼一轮对话的 system 消息，连同公司知识层的装配结果（2026-09-26）。
 
     结构：基础提示词 + 硬规矩（无条件，程序里的护栏） + 规则库里挑中的对话规则 + 公司知识页。
@@ -363,9 +377,13 @@ def build_system_prompt_ex(conn, stage: str, mode: str, *, user_text: str = "",
     `split_knowledge=True`（run_turn 用，2026-10-06）：规则与知识页**不拼进**返回的提示词，由调用方
     另起一条 system 消息摆在用户这句话前面——它们随这句话的命中词变，留在第一条里会把后面整段
     （工具表、历史）的平台前缀缓存打断。提示词末尾的「## 工具组」几节一律不在这里（见 split_tool_guides）。
+
+    `work`（2026-10-16 工作模式，`bll/ai/work_modes.py`）：这个对话照哪个工作模式答，不给就按 `mode` 现认。
+    不是普通对话、维护模式的，把那个模式的指令接在最后（「## 工作模式：<key>」那一节或人写的指令）——
+    同一个对话里不变，接在第一条里不打断前缀缓存；换了模式那一轮才变。
     """
     base, fell_back = _base_prompt()
-    base, _guides = split_tool_guides(base)
+    base, _guides, mode_texts = split_prompt(base)
     parts = [base, _HARD_RULES]
     knowledge = None
     try:
@@ -381,7 +399,22 @@ def build_system_prompt_ex(conn, stage: str, mode: str, *, user_text: str = "",
     if mode == "maintenance":
         parts.append("\n【本会话是维护模式】你可以用 skill_list 看规则库里的全部规则，用 skill_confirm /"
                      " skill_update / skill_delete 管理它们（写操作仍要用户确认）。")
+    from bll.ai import work_modes
+
+    if work is None:
+        work = work_modes.resolve(conn, mode)
+    block = work_modes.prompt_block(work, mode_texts)
+    if block:
+        parts.append("\n\n" + block)
     return "".join(parts), fell_back, knowledge
+
+
+def _require_maintenance_configured() -> None:
+    """维护模式的底线：没配置维护口令就开不出来、也切不过去（不信任「界面验过了」，见 `create_session`）。"""
+    from bll.auth.maintenance import is_configured
+
+    if not is_configured():
+        raise ValueError("还没有配置维护口令，暂时不能开维护模式对话。")
 
 
 class ChatService:
@@ -590,14 +623,13 @@ class ChatService:
         **服务层自己再验一次口令已配置**——不信任「UI 校验过了」：没配置口令时
         维护模式必须开不出来，不管哪条路调进来（绝不默认放行）。
         口令本身的校验在 UI 层做（人机交互），这里守的是「未配置」这条底线。
+        2026-10-16 起 `mode` 也可以是别的工作模式（`bll/ai/work_modes.py`）；认不得的一律当普通对话。
         """
-        if mode not in ("normal", "maintenance"):
-            mode = "normal"
-        if mode == "maintenance":
-            from bll.auth.maintenance import is_configured
+        from bll.ai import work_modes
 
-            if not is_configured():
-                raise ValueError("还没有配置维护口令，暂时不能开维护模式对话。")
+        mode = work_modes.normalize_key(mode)
+        if mode == "maintenance":
+            _require_maintenance_configured()
         conn = self._connect()
         try:
             cur = conn.execute(
@@ -605,6 +637,53 @@ class ChatService:
                 (title or "新对话", mode))
             conn.commit()
             return int(cur.lastrowid)
+        finally:
+            conn.close()
+
+    def set_session_mode(self, session_id: int, mode: str) -> str:
+        """「模式切换」：这个对话从下一句起照哪个工作模式答（2026-10-16）。回写进去的那个键。
+
+        维护模式同 `create_session` 那道底线：没配置口令就开不出来（口令本身在界面上验）。
+        不动 `updated_at`——换个模式不算这个对话有了新内容，列表里不该因此排到最前。"""
+        from bll.ai import work_modes
+
+        mode = work_modes.normalize_key(mode)
+        if mode == "maintenance":
+            _require_maintenance_configured()
+        conn = self._connect()
+        try:
+            conn.execute("UPDATE chat_sessions SET mode = ? WHERE id = ?", (mode, int(session_id)))
+            conn.commit()
+        finally:
+            conn.close()
+        return mode
+
+    def work_modes(self) -> tuple[list, str]:
+        """「模式切换」里摆的：随程序发的三个 + 这个人看得见的人建模式。回 (模式, 人建的读不出来时那一句)。"""
+        from bll.ai import work_modes
+
+        conn = self._connect()
+        try:
+            return work_modes.available(conn)
+        finally:
+            conn.close()
+
+    def save_work_mode(self, **draft) -> tuple[bool, str, object]:
+        """建 / 改一个人建的工作模式（参数同 `work_modes.save`）。"""
+        from bll.ai import work_modes
+
+        conn = self._connect()
+        try:
+            return work_modes.save(conn, **draft)
+        finally:
+            conn.close()
+
+    def delete_work_mode(self, key) -> str:
+        from bll.ai import work_modes
+
+        conn = self._connect()
+        try:
+            return work_modes.delete(conn, key)
         finally:
             conn.close()
 
@@ -673,13 +752,18 @@ class ChatService:
         一个会话都没有时为 None。**连不上库照旧抛**（调用方当「列不出会话」说）；连上了而记录那一句读不出来
         **不抛**，中文原因放在 `history_error`——列表已经出来了，记录读不出要单独说一句，不许让人以为是空会话。
         `with_history=False`：只要列表（正在回答时重列会话用不上那份记录，别在界面线程上白读一整段长会话）。
+        另带 `modes` / `modes_why`（2026-10-16）：「模式切换」里摆的工作模式，同一条连接读（`work_modes.available`）
+        ——列表上「总结规则 · …」这种前缀要模式的名字，弹菜单之前也不再连库。
         """
+        from bll.ai import work_modes
+
         conn = self._connect()
         try:
             sessions = _sessions(conn)
             target = select_id if select_id is not None else (sessions[0]["id"] if sessions else None)
+            modes, modes_why = work_modes.available(conn)
             out = {"sessions": sessions, "target": target, "history": [], "mode": "normal",
-                   "history_error": ""}
+                   "history_error": "", "modes": modes, "modes_why": modes_why}
             if target is None or not with_history:
                 return out
             mode = next((str(s.get("mode") or "normal") for s in sessions if s["id"] == target), None)
@@ -722,8 +806,13 @@ class ChatService:
                                    (session_id,)).fetchone()
                 mode = str(row["mode"] or "normal") if row else "normal"
                 stage = _current_stage_key(conn)
+                # 这个对话的工作模式（2026-10-16，`bll/ai/work_modes.py`）：指令进第一条 system、
+                # 一开始就开着的组、要不要全程用强模型，三样都从它来
+                from bll.ai import work_modes
+
+                work = work_modes.resolve(conn, mode)
                 prompt, fell_back, knowledge = build_system_prompt_ex(
-                    conn, stage, mode, user_text=user_text, split_knowledge=True)
+                    conn, stage, mode, user_text=user_text, split_knowledge=True, work=work)
                 frozen, delta = self._memory_blocks(conn, session_id)
         except DbUnavailable as exc:
             # 连不上公司数据库：它自带的就是中文人话（主机名、下一步怎么办），
@@ -769,7 +858,7 @@ class ChatService:
         messages.append({"role": "system", "content": now_note()})
         if knowledge is not None and knowledge.text:
             messages.append({"role": "system", "content": knowledge.text})
-        open_groups = self._groups_to_carry(session_id, mode)
+        open_groups = self._groups_to_carry(session_id, mode, work.groups)
         carried = _guides_note(open_groups)
         if carried:
             messages.append({"role": "system", "content": carried})
@@ -790,13 +879,15 @@ class ChatService:
         state = TurnState(session_id=session_id, messages=messages,
                           db_path=self._db_path, mode=mode,
                           user_turn_id=user_turn_id, user_text=user_text,
-                          context_files=files, open_groups=list(open_groups))
+                          context_files=files, open_groups=list(open_groups),
+                          strong_reason=work_modes.strong_reason(work))
         return self._loop(state, on_event)
 
     # ---- 工具组（2026-10-06 按需分组） ----
 
-    def _groups_to_carry(self, session_id: int, mode: str) -> list[str]:
-        """这一轮开轮就开着的组：这个对话最近几轮用过的（模型自己打开过的），外加维护模式那一组。
+    def _groups_to_carry(self, session_id: int, mode: str, extra=()) -> list[str]:
+        """这一轮开轮就开着的组：这个对话最近几轮用过的（模型自己打开过的），外加维护模式那一组、
+        这个对话的工作模式一开始就开着的那几组（`extra`，2026-10-16 `bll/ai/work_modes.py`；不认得的组名不开）。
 
         「最近几轮」= `ai_routing.yaml` 的 `tool_groups.carry_turns`（缺省 30，等于整段对话）。追问「那里面 BL-503 几片」
         时上一轮刚开的「文件」组还在，不用再绕一次 open_tools。顺带把这个会话的轮数往前数一。"""
@@ -811,6 +902,7 @@ class ChatService:
             keep = {g for g, last in memory.items() if n - last <= carry}
         if mode == "maintenance":
             keep.update(tools_mod.MAINTENANCE_GROUPS)
+        keep.update(str(g) for g in (extra or ()))
         return [g for g in tools_mod.TOOL_GROUPS if g in keep]
 
     def _memory_blocks(self, conn, session_id: int) -> tuple[str, str]:
@@ -986,7 +1078,8 @@ class ChatService:
             # 只开了工具组的那几次不算「绕了几次」（2026-10-06：那是分组带来的额外一步）
             route = pick_route(state.user_text, mode=state.mode,
                                rounds=state.rounds - state.open_only_rounds,
-                               tools_used=_tools_used(state.messages))
+                               tools_used=_tools_used(state.messages),
+                               strong=getattr(state, "strong_reason", ""))
             import sys
             print(f"[route] 第{state.rounds}轮 {route.profile}"
                   f" model={route.model or '(配置缺省)'} 因为={route.why}",
@@ -1447,8 +1540,9 @@ def _deny_reason(spec, state: TurnState) -> str:
     """
     required = getattr(spec, "requires_mode", "")
     if required and required != state.mode:
-        return (f"{spec.name} 只能在维护模式对话里用。请在「对话历史」里点"
-                "「维护模式对话…」、输入维护口令新开一个对话再来改规矩；"
+        # 2026-10-16 维护模式挪进了输入框旁边「模式切换」的列表（原先是对话历史那一栏的「维护模式对话…」）
+        return (f"{spec.name} 只能在维护模式的对话里用。用户可以在输入框旁边「模式切换」的列表里换到"
+                "「维护模式」（要维护口令）再来改规矩；"
                 "在普通对话里你可以用 skill_propose 先把问题记成待确认的提议。")
     # 维护权限（2026-09-29，按人按公司随令牌下发，判据在 bll/auth/caps.py）。这句是回灌给模型的，
     # 要它转告用户并改走提议那条路

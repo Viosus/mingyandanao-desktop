@@ -348,6 +348,9 @@ def _compare_lines(result: dict, contract_diff) -> list[str]:
 
 
 def _regress_lines(row: dict) -> list[str]:
+    if "样本库" in row:
+        # 样本库整个列不出来（`_sample_cases` 那一支）：原先照一份样本的样子拼，印成「样本：…差 None 处」
+        return [f"样本库读不出来：{row['样本库']}"]
     title = row.get("样本", "")
     if "没跑成" in row:
         return [f"样本{title}没跑成：{row['没跑成']}"]

@@ -783,6 +783,11 @@ def main() -> int:
     if chat is not None and hasattr(chat, "_delete_confirm"):
         cases.append(("对话页 删除对话（确认框）",
                       lambda: chat._delete_confirm("示例对话", 3).exec()))     # noqa: SLF001
+    if chat is not None and hasattr(chat, "_mode_dialog"):
+        # 明言AI「模式切换」里的「创建工作模式…」（2026-10-16，QDialog）与删人建模式前那扇确认小窗
+        cases.append(("对话页 创建工作模式", lambda: chat._mode_dialog().exec()))          # noqa: SLF001
+        cases.append(("对话页 删除工作模式（确认框）",
+                      lambda: chat._mode_delete_confirm("示例模式").exec()))              # noqa: SLF001
     cases.append(("壳层 退出确认", lambda: window._confirm_exit()))      # noqa: SLF001
 
     # Excel 页 有未保存改动时换表 / 换文件（2026-09-28 从 QMessageBox 换成 ConfirmDialog）：

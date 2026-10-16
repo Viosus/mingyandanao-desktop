@@ -78,10 +78,13 @@ def _armed_signals(cfg: dict) -> list[str]:
     return armed
 
 
-def _heavy_reason(text: str, *, mode: str, rounds: int, tools_used, cfg: dict) -> str:
+def _heavy_reason(text: str, *, mode: str, rounds: int, tools_used, cfg: dict, strong: str = "") -> str:
     """要不要升级到强模型。要就返回中文理由，不要就返回空串。"""
     if mode == "maintenance" and cfg.get("heavy_in_maintenance", True):
         return "维护模式会话"
+    if strong:
+        # 工作模式要全程用强模型（2026-10-16，`bll/ai/work_modes.py`：「总结规则」、人建时勾了「全程用强模型」的）
+        return strong
 
     heavy_tools = {str(t) for t in (cfg.get("heavy_tools") or [])}
     for name in tools_used:
@@ -110,11 +113,12 @@ def _heavy_reason(text: str, *, mode: str, rounds: int, tools_used, cfg: dict) -
 
 
 def pick_route(user_text: str, *, mode: str = "normal", rounds: int = 0,
-               tools_used=(), cfg: dict | None = None) -> Route:
+               tools_used=(), cfg: dict | None = None, strong: str = "") -> Route:
     """选这一轮用的模型。cfg 留空 = 现读 config/ai_routing.yaml（铁律 4）。
 
     `rounds` 传本轮**第几次**模型调用（首次传 1）；`tools_used` 传本轮已经调过的
     工具名（顺序不限）。两者都是随轮次单调增长的量，保证升级单向。
+    `strong`：这个对话的工作模式要全程用强模型时的原因（`bll/ai/work_modes.strong_reason`），给了就走强模型。
     """
     cfg = cfg if cfg is not None else _load_cfg()
     fast = str(cfg.get("fast_model") or "").strip()
@@ -129,7 +133,7 @@ def pick_route(user_text: str, *, mode: str = "normal", rounds: int = 0,
                      degraded=True)
 
     why = _heavy_reason(str(user_text or ""), mode=mode, rounds=rounds,
-                        tools_used=tools_used, cfg=cfg)
+                        tools_used=tools_used, cfg=cfg, strong=str(strong or ""))
     if why:
         return Route(heavy, HEAVY, why)
     return Route(fast, FAST, "简单问题")

@@ -23,6 +23,8 @@ from bll.knowledge.model import SAMPLE_KIND, Page
 
 #: 能当样本的版式（厂里那几种单据；「不附明细的合同」也是合同）
 LAYOUTS = ("contract", "contract_flat", "order", "statement", "statement_plain", "detail")
+#: 样本那一行「单据」那一格的值（见 `add`：老版本按它跳过）
+SAMPLE_DOC_KIND = "规则样本"
 
 
 @dataclass
@@ -91,8 +93,10 @@ def add(conn, *, originals, human, layout: str, title: str = "", note: str = "",
     title = str(title or "").strip() or f"样本（原件 #{orig[0]}，人工 #{hum[0]}）"
     body = json.dumps({"originals": orig, "human": hum[0], "layout": layout, "note": str(note or "").strip()},
                       ensure_ascii=False)
+    # 「单据」恒填「规则样本」：没有这个类型的老版本（2026-10-16 之前）装配公司知识时，看见这一格对不上
+    # 就跳过这一页（同参考资料那个办法）——不然老版本转合同时会把这段 JSON 当一页公司知识发给模型
     page = Page(slug="", title=title, body=body, kind=SAMPLE_KIND, owner="", status="confirmed",
-                feature="format", layout=layout)
+                feature="format", layout=layout, doc_kind=SAMPLE_DOC_KIND)
     ok, said = store.add_page(conn, page, updated_by=updated_by)
     if not ok:
         return False, said, None

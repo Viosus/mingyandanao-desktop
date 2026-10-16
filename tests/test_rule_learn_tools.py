@@ -206,6 +206,12 @@ def test_samples_of_the_same_order_are_not_used_to_regress_itself(conn, tmp_path
     assert "样本库里还没有别的加工承揽合同样本，这一次没回归。" in said.splitlines(), said
 
 
+def test_a_sample_library_that_cannot_be_listed_says_so_instead_of_none(monkeypatch) -> None:
+    """样本库整个列不出来时那一行原先照一份样本的样子拼，印成「样本：照现有规则和员工那份差 None 处……」。"""
+    assert rule_learn_tools._regress_lines({"样本库": "从公司库读知识页没成。"}) == [   # noqa: SLF001
+        "样本库读不出来：从公司库读知识页没成。"]
+
+
 # ---------------------------------------------------------------- ④ skill_check 查样本原话
 
 def test_skill_check_points_out_words_copied_from_the_files_in_this_chat(conn, tmp_path, monkeypatch) -> None:

@@ -291,6 +291,20 @@ def _inbox_item_edit_dialog(_tmp_path):
     return dlg
 
 
+def _work_mode_dialog(_tmp_path):
+    from bll.ai.tools import TOOL_GROUPS
+    from ui.widgets.work_mode_dialog import WorkModeDialog
+
+    # 「改工作模式」那一扇（2026-10-16）：带着一份填好的，窗底那一行存不进去的原因也摆出来一起扫
+    groups = [(key, entry[0]) for key, entry in TOOL_GROUPS.items()]
+    dlg = WorkModeDialog(None, groups=groups, can_mine=True, can_share=True,
+                         initial={"name": "出报价", "instructions": "先查价目表再算", "groups": ["pricing"],
+                                  "strong": True, "shared": True},
+                         on_save=lambda draft: (False, "已经有叫「出报价」的工作模式了，没存。"))
+    dlg._save()                                                   # noqa: SLF001
+    return dlg
+
+
 _DIALOG_BUILDERS = (
     ("PdfRotateDialog", _pdf_rotate_dialog),
     ("ImageViewer", _image_viewer),
@@ -299,6 +313,7 @@ _DIALOG_BUILDERS = (
     ("InboxExcuseDialog", _inbox_excuse_dialog),
     ("InboxItemsDialog", _inbox_items_dialog),
     ("InboxItemEditDialog", _inbox_item_edit_dialog),
+    ("WorkModeDialog", _work_mode_dialog),
 )
 
 

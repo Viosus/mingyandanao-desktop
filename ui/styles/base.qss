@@ -694,6 +694,14 @@ QLabel#aiHeadTitle {
     font-weight: 600;
 }
 
+/* 名字右边那一小段：这个对话的工作模式（2026-10-16，bll/ai/work_modes.py）。普通对话时藏着 */
+QLabel#aiHeadMode {
+    color: @{accent.primary};
+    font-size: 15px;
+    font-weight: 600;
+    padding-left: 6px;
+}
+
 /* 面板头右边那三颗（objectName 仍是 aiHeadBtn）2026-09-26 起是 IconButton，自己画底与图标，
    原来这里那套带字按钮的 padding / 底色规则对它不起作用，删了 */
 

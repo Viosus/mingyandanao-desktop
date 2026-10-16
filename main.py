@@ -255,6 +255,9 @@ def selftest_menu_targets(window) -> list:
         ("页签右键", window, "show_tab_menu"),
         # 侧栏「待办」页那棵树的右键（2026-10-12）：改… / 清掉提醒时间 / 去会话记录 / 删除；空清单时几项都灰着
         ("待办页『右键』", getattr(window, "_pages", {}).get("todos"), "show_tree_menu"),
+        # 明言AI 输入框那一排的「模式切换」（2026-10-16 工作模式）：普通对话 / 总结规则 / 维护模式 / 人建的，
+        # 下面「创建工作模式…」与改、删人建的两个子菜单
+        ("明言AI『模式切换』", getattr(window, "_pages", {}).get("chat"), "show_mode_menu"),
     ]
     out = []
     for label, owner, attr in targets:

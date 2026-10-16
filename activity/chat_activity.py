@@ -10,9 +10,16 @@
 对话内核在 bll/ai/chat_service.py（QThread 包装 bll/ai/stream.py），本页只做界面。
 llm mock=true 时全流程可离线演示。
 
+工作模式（2026-10-16 用户：「把总结规则做成ai会话的一个既定模式……"模式切换"的按钮，按下以后会有工作模式的列表，
+以及创建工作模式」，`bll/ai/work_modes.py`）：输入框那一排的「模式切换」弹出模式列表（普通对话 / 总结规则 / 维护模式 /
+人建的），点一个就把**眼前这个对话**换过去（下一句起照它答，记在 chat_sessions.mode）；维护模式先验口令。
+列表下面是「创建工作模式…」和改、删人建的那两组。面板头名字右边摆着眼前这个对话的模式（普通对话不摆）。
+「开始新对话」接着用眼前的模式（维护模式除外——每一次都要验口令）。原先对话历史那一栏里的「维护模式对话…」
+那颗键随之拿掉，维护模式挪进了这个列表。人建模式的列表进对话页时读一次（`_reload_sessions`），弹菜单之前不连库。
+
 右边那一列（2026-09-26 用户「对话历史的展开放到 ai 会话的右边」）：对话历史与功能栏
 **竖着叠在消息流右侧同一列里**（`#chatRightColumn`，最宽取功能栏那份 `PANEL_WIDTH`）——
-上半是对话历史（开始新对话 / 维护模式对话… / 列表），下半是功能栏；两样各有各的开关
+上半是对话历史（开始新对话 / 列表），下半是功能栏；两样各有各的开关
 （面板头的「对话历史」= `toggle_history`、输入框那排的「功能栏」键），列本身没有开关，
 哪一样露着它就露着，两样都藏着它就整列不占位（`_sync_right_col`）。
 **列的宽度让着消息列**：对话摆在右半边 AI 栏（最窄 320px）或眼睛的小窗（缺省 400px）里时，
@@ -74,13 +81,17 @@ from ui.widgets.line_icons import IconButton
 from ui.widgets.prompt_box import ChatInput, SendButton
 from ui.widgets.tips import name_tip
 
-def _session_label(title: str, mode: str) -> str:
-    """会话在列表里的显示名。维护模式加纯文字前缀（铁律 5 禁图形记号）。
+def _session_label(title: str, mode: str, names: dict | None = None) -> str:
+    """会话在列表里的显示名。维护模式加纯文字前缀（铁律 5 禁图形记号）；别的工作模式（2026-10-16）
+    前面加模式的名字（`names` = 模式键 → 名字；认不出的——人建的模式删了、是别人的——不加）。
 
     **只用于显示**：落库、重命名预填走原始标题，绝不能让「维护 · 」回流进库
     ——那样重命名一次就叠一层前缀。
     """
-    return f"维护 · {title}" if mode == "maintenance" else title
+    if mode == "maintenance":
+        return f"维护 · {title}"
+    name = (names or {}).get(mode) if mode and mode != "normal" else ""
+    return f"{name} · {title}" if name else title
 
 
 _INPUT_MIN_H = 44
@@ -205,6 +216,12 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._resume_request: tuple[TurnState, bool, str | None] | None = None
         self._last_confirm_card: ConfirmCard | None = None
         self._session_titled = False
+        #: 眼前这个对话的工作模式键（chat_sessions.mode，`bll/ai/work_modes.py`）
+        self._mode = "normal"
+        #: 「模式切换」里摆的模式（随程序发的 + 这个人看得见的人建模式），进对话页 / 重列会话时读一次
+        self._modes: list = []
+        #: 人建的那几个读不出来时那一句（弹「模式切换」时写在提示条上）
+        self._modes_why = ""
         self._empty_hint: EmptyHint | None = None
         self._live_tools: dict[str, ToolStrip] = {}
         #: 这个对话里还没摆出来的那段较早的记录（按先后，`_show_session` 只摆最后几条，见
@@ -274,7 +291,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
     # ---------------- 右边那一列：对话历史 + 功能栏 ----------------
 
     def _build_sidebar(self) -> QWidget:
-        """对话历史那半（开始新对话 / 维护模式对话… / 列表）。宽度不自己定——2026-09-26 起它是
+        """对话历史那半（开始新对话 / 列表）。宽度不自己定——2026-09-26 起它是
         右边那一列的上半，跟着列走（原先 `setFixedWidth(212)`，比功能栏窄一截，叠在同一列里
         就会露出一条底色）。"""
         panel = QFrame()
@@ -288,12 +305,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         new_btn.clicked.connect(self._new_session)
         v.addWidget(new_btn)
 
-        # 维护模式会话（用户反馈第 13 条：只有高权限对话可以更改 skill）。
-        # 不用 QPushButton.setMenu 做下拉——Qt 会画一个三角箭头，违反铁律 5。
-        self._maint_btn = QPushButton("维护模式对话…")
-        set_btn_role(self._maint_btn, "muted")
-        self._maint_btn.clicked.connect(self._new_maintenance_session)
-        v.addWidget(self._maint_btn)
+        # 原先这里还有一颗「维护模式对话…」（用户反馈第 13 条：只有高权限对话可以更改 skill），
+        # 2026-10-16 起维护模式挪进输入框那一排「模式切换」的列表里（`show_mode_menu`）
 
         cap = QLabel("对话历史")
         cap.setProperty("class", "panelCaption")
@@ -351,7 +364,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             # 没登录时服务层 _connect() 抛 DbUnavailable；原先从 QMenu 的槽里逸出，改名无反应（2026-09-15）
             self._hint.setText(f"打不开数据库，没改成：{errtext.said(exc)}")
             return
-        item.setText(_session_label(title[:20], mode))
+        item.setText(_session_label(title[:20], mode, self._mode_names()))
         item.setData(Qt.ItemDataRole.UserRole + 2, title[:20])
         if session_id == self._session_id:
             self._session_titled = True
@@ -667,6 +680,17 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._panel_btn.clicked.connect(self._toggle_side_panel)
         action_row.addWidget(self._panel_btn)
 
+        # 「模式切换」（2026-10-16 用户点名要这个名字的键）：弹出工作模式列表与「创建工作模式…」。
+        # 不用 QPushButton.setMenu——那样 Qt 在键上画一个下拉箭头，键也会变宽；菜单由 `show_mode_menu` 自己弹。
+        # **回答的时候藏起来**（`_set_busy`）：那时本来就换不了模式（`_busy_refusal`），转圈与「正在思考…」接着摆在
+        # 它这个位置上——最窄的 AI 栏（320）里这一排只放得下其中一样（量过：两样一起要 386，栏里只给 301）
+        self._mode_btn = QPushButton("模式切换")
+        self._mode_btn.setObjectName("chatModeBtn")
+        set_btn_role(self._mode_btn, "ghost")
+        mark_anchor(self._mode_btn, "mode")         # 新手引导的锚（config/prompt_tour.md `page:chat`）
+        self._mode_btn.clicked.connect(self.show_mode_menu)
+        action_row.addWidget(self._mode_btn)
+
         #: 「正在思考…」旁边转的那个圈（2026-09-15）。眼睛的 thinking 态离输入框很远，
         #: 人的视线在这一排上，所以这里也要有个动的东西。
         self._busy_spinner = BusySpinner(self, size=T.icon_px(14))
@@ -739,9 +763,14 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         busy = self._worker is not None
         entry = self._service.sessions_with_history(select_id, with_history=not busy)
         sessions = entry["sessions"]
+        # 「模式切换」里摆的模式同一条连接读回来（2026-10-16）：列表上的「总结规则 · …」前缀要它们的名字
+        if entry.get("modes"):
+            self._modes = list(entry["modes"])
+        self._modes_why = str(entry.get("modes_why") or "")
+        names = self._mode_names()
         for s in sessions:
             mode = str(s.get("mode") or "normal")
-            item = QListWidgetItem(_session_label(s["title"], mode))
+            item = QListWidgetItem(_session_label(s["title"], mode, names))
             item.setData(Qt.ItemDataRole.UserRole, s["id"])
             item.setData(Qt.ItemDataRole.UserRole + 1, mode)
             # 原始标题单独存一份：重命名预填要用它，不能用带前缀的显示名
@@ -794,8 +823,10 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         # 面板头「新建对话」、侧栏「开始新会话」都走这里：回答途中不许换（复核 #11）
         if self._busy_refusal("没开新对话"):
             return
+        # 新对话接着用眼前这个对话的工作模式（2026-10-16）；维护模式除外——每一次都要验口令
+        mode = self._mode if self._mode != "maintenance" else "normal"
         try:
-            sid = self._service.create_session()
+            sid = self._service.create_session(mode=mode)
         except OSError as exc:
             # 没登录时 _init_service 已把原因写在提示条上，但点「开始新会话」本身也得有回应，
             # 不然人以为按钮坏了（2026-09-15，两轮扫描里被反驳过——理由是「原因在别处可见」——
@@ -805,43 +836,209 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._session_titled = False
         self._reload_sessions(select_id=sid)
 
-    def _new_maintenance_session(self) -> None:
-        """开一个维护模式会话：口令对了才建（第 13 条的「高权限对话」）。
+    # ---------------- 工作模式（2026-10-16，`bll/ai/work_modes.py`，见文件头） ----------------
 
-        口令原文只在这个函数的局部变量里走一遭——不存、不回显、不进日志。
-        """
+    def _all_modes(self) -> list:
+        """「模式切换」里摆的：进对话页时读到的那一份；一份都没读到（打不开库）时只摆随程序发的三个。"""
+        from bll.ai import work_modes
+
+        return list(self._modes) or work_modes.builtins()
+
+    def _mode_names(self) -> dict:
+        """模式键 → 名字（列表上「总结规则 · …」那种前缀、面板头那一小段用）。"""
+        return {m.key: m.name for m in self._all_modes()}
+
+    def _sync_mode_label(self) -> None:
+        """面板头名字右边那一小段跟着眼前这个对话的模式走（普通对话、认不出的模式不摆）。"""
+        name = "" if self._mode == "normal" else self._mode_names().get(self._mode, "")
+        self._header.set_work_mode(name)
+
+    def _relabel_rows(self) -> None:
+        """模式的名字变了（改名、删了）之后，把列表上每一行的前缀重写一遍（只动显示名，原始标题照旧）。"""
+        names = self._mode_names()
+        for i in range(self._session_list.count()):
+            item = self._session_list.item(i)
+            title = str(item.data(Qt.ItemDataRole.UserRole + 2) or item.text())
+            mode = str(item.data(Qt.ItemDataRole.UserRole + 1) or "normal")
+            item.setText(_session_label(title, mode, names))
+
+    def _row_mode(self, session_id) -> str | None:
+        """列表上那一行记着的模式；列表上没有这一行回 None（由调用方去库里查）。"""
+        for i in range(self._session_list.count()):
+            item = self._session_list.item(i)
+            if item.data(Qt.ItemDataRole.UserRole) == session_id:
+                return str(item.data(Qt.ItemDataRole.UserRole + 1) or "normal")
+        return None
+
+    def show_mode_menu(self) -> None:
+        """「模式切换」：工作模式的列表（眼前这个对话用的那个勾着），下面「创建工作模式…」与改、删人建的。
+
+        **弹之前不连库**：人建的那几个是进对话页 / 重列会话时一起读好的（`sessions_with_history`）。
+        菜单项只有名字（铁律 12）；创建不了时那一项灰着、不说为什么。"""
+        from bll.ai import work_modes
+
+        if self._modes_why:
+            self._hint.setText(self._modes_why)
+        menu = QMenu(self)
+        modes = self._all_modes()
+        custom = [m for m in modes if not m.builtin]
+        for mode in modes:
+            if mode is (custom[0] if custom else None):
+                menu.addSeparator()
+            act = menu.addAction(mode.name, lambda key=mode.key: self._switch_mode(key))
+            act.setCheckable(True)
+            act.setChecked(mode.key == self._mode)
+        menu.addSeparator()
+        create = menu.addAction("创建工作模式…", self._create_mode)
+        create.setEnabled(work_modes.can_create())
+        me = work_modes.who()
+        mine = [m for m in custom if work_modes.can_change(m, me)]
+        if mine:
+            edit_menu = menu.addMenu("改工作模式")
+            for mode in mine:
+                edit_menu.addAction(mode.name, lambda m=mode: self._edit_mode(m))
+            delete_menu = menu.addMenu("删除工作模式")
+            for mode in mine:
+                delete_menu.addAction(mode.name, lambda m=mode: self._delete_mode(m))
+        # 键在页面最底下那一排：菜单摆在键的上面（摆不下 Qt 自己挪）
+        pos = self._mode_btn.mapToGlobal(QPoint(0, -menu.sizeHint().height()))
+        try:
+            menu.exec(pos)
+        finally:
+            # 用完就删（同对话列表的右键菜单，2026-10-04 卡顿排查 F9-11）；PySide2 上 exec 期间 Qt 可能已经删了它
+            try:
+                menu.deleteLater()
+            except RuntimeError:
+                pass
+
+    def _switch_mode(self, key: str) -> None:
+        """把眼前这个对话换到 `key` 那个工作模式，下一句起照它答。维护模式先验口令。"""
         if self._service is None:
+            self._init_service()
+        if self._service is None or self._session_id is None:
+            return                     # 打不开库：原因 `_init_service` 已经写在提示条上
+        if key == self._mode:
             return
-        if self._busy_refusal("没开维护对话"):      # 同「新建对话」（复核 #11）
+        if self._busy_refusal("没切换模式"):
             return
-        from bll.auth.maintenance import is_configured, verify_passphrase
-
-        if not is_configured():
-            # 原先还接了一段「请让管理员跑 tools/maintenance_passphrase.py…」，2026-09-28 铁律 12 删
-            self._hint.setText("这台机器还没有配置维护口令，开不了维护对话。")
-            return
-        text, ok = QInputDialog.getText(
-            self, "维护模式对话", "维护口令", QLineEdit.EchoMode.Password)
-        if not ok:
-            return
-        passed, why = verify_passphrase(text)
-        if not passed:
-            self._hint.setText(why or "口令不对。")
+        if key == "maintenance" and not self._passphrase_ok():
             return
         try:
-            sid = self._service.create_session("新对话", mode="maintenance")
+            mode = self._service.set_session_mode(self._session_id, key)
         except ValueError as exc:
             self._hint.setText(errtext.said(exc))
             return
         except OSError as exc:
-            # 口令验过了才走到这里；连不上库要单独说，别让提示条停在上一句「口令不对」上
-            self._hint.setText(f"口令对了，但打不开数据库，开不了维护对话：{errtext.said(exc)}")
+            self._hint.setText(f"打不开数据库，没切换模式：{errtext.said(exc)}")
             return
-        self._reload_sessions(select_id=sid)
-        # 维护会话不用首条消息改标题——「维护 · 」前缀已经说明了它是什么。
-        # 必须放在 _reload_sessions 之后：_open_session 会把这个标志按历史重置。
-        self._session_titled = True
-        self._hint.setText("已开维护模式对话。")
+        self._mode = mode
+        if mode == "maintenance":
+            # 维护模式的对话不用第一句话改名（「维护 · 」前缀已经说明它是什么，同 `_show_session`）
+            self._session_titled = True
+        for i in range(self._session_list.count()):
+            item = self._session_list.item(i)
+            if item.data(Qt.ItemDataRole.UserRole) == self._session_id:
+                item.setData(Qt.ItemDataRole.UserRole + 1, mode)
+        self._relabel_rows()
+        self._sync_mode_label()
+        self._hint.setText(f"已切换到「{self._mode_names().get(mode, '普通对话')}」。")
+
+    def _passphrase_ok(self) -> bool:
+        """换到维护模式之前验口令（第 13 条的「高权限对话」）。
+
+        口令原文只在这个函数的局部变量里走一遭——不存、不回显、不进日志。"""
+        from bll.auth.maintenance import is_configured, verify_passphrase
+
+        if not is_configured():
+            # 原先还接了一段「请让管理员跑 tools/maintenance_passphrase.py…」，2026-09-28 铁律 12 删
+            self._hint.setText("这台机器还没有配置维护口令，没切换到维护模式。")
+            return False
+        text, ok = QInputDialog.getText(self, "维护模式", "维护口令", QLineEdit.EchoMode.Password)
+        if not ok:
+            return False
+        passed, why = verify_passphrase(text)
+        if not passed:
+            self._hint.setText(why or "口令不对。")
+            return False
+        return True
+
+    def _mode_dialog(self, initial: dict | None = None, on_save=None):
+        """「创建工作模式」/「改工作模式」那一扇窗。拆出来是给 `tools/win7_dialog_sweep.py` 真 exec 一遍用的。"""
+        from bll.ai import tools as tools_mod
+        from bll.ai import work_modes
+        from ui.widgets.work_mode_dialog import WorkModeDialog
+
+        groups = [(key, entry[0]) for key, entry in tools_mod.TOOL_GROUPS.items()]
+        return WorkModeDialog(self, groups=groups, name_max=work_modes.settings()["name_max"],
+                              can_mine=bool(work_modes.who()), can_share=work_modes.can_share(),
+                              initial=initial, on_save=on_save)
+
+    def _create_mode(self) -> None:
+        self._open_mode_dialog(None)
+
+    def _edit_mode(self, mode) -> None:
+        self._open_mode_dialog(mode)
+
+    def _open_mode_dialog(self, mode) -> None:
+        """建（`mode` 空）或改一个人建的工作模式。存成了重读一遍列表，那一句写在提示条上。"""
+        if self._service is None:
+            self._init_service()
+        if self._service is None or not self._exec_dialogs:
+            return
+        db_id = None if mode is None else mode.db_id
+        initial = None if mode is None else {
+            "name": mode.name, "instructions": mode.instructions, "groups": list(mode.groups),
+            "strong": mode.strong, "shared": not mode.owner}
+
+        def on_save(draft: dict) -> tuple[bool, str]:
+            try:
+                ok, said, _saved = self._service.save_work_mode(db_id=db_id, **draft)
+            except OSError as exc:
+                return False, f"打不开数据库，没存：{errtext.said(exc)}"
+            return ok, said
+
+        dialog = self._mode_dialog(initial, on_save)
+        try:
+            # 直接比 1（= Accepted）：枚举转 int 在 PySide2 / PySide6 上口径不一，数字两边都认
+            if int(dialog.exec()) != 1 or not dialog.saved:
+                return
+            said = dialog.saved
+        finally:
+            dialog.deleteLater()
+        self._reload_modes()
+        self._hint.setText(said)
+
+    def _mode_delete_confirm(self, name: str):
+        """删人建的工作模式前那扇确认小窗（拆出来同 `_delete_confirm`：给 Win7 弹窗关真 exec 用）。
+        正文只有问题 + 对象名（铁律 12）。"""
+        from ui.widgets.confirm_dialog import ConfirmDialog
+
+        return ConfirmDialog(self, "删除工作模式", f"删除工作模式「{name}」？",
+                             confirm_text="删除", danger=True)
+
+    def _delete_mode(self, mode) -> None:
+        if self._service is None or not self._exec_dialogs:
+            return
+        if int(self._mode_delete_confirm(mode.name).exec()) != 1:
+            return
+        try:
+            said = self._service.delete_work_mode(mode.key)
+        except OSError as exc:
+            self._hint.setText(f"打不开数据库，没删：{errtext.said(exc)}")
+            return
+        self._reload_modes()
+        self._hint.setText(said)
+
+    def _reload_modes(self) -> None:
+        """建、改、删过人建的模式之后重读一遍列表，列表上的前缀与面板头那一小段跟着换。"""
+        try:
+            modes, why = self._service.work_modes()
+        except OSError as exc:
+            self._modes_why = f"自己建的工作模式读不出来：{errtext.said(exc)}"
+            return
+        self._modes, self._modes_why = list(modes), why
+        self._relabel_rows()
+        self._sync_mode_label()
 
     def _on_session_clicked(self, item: QListWidgetItem) -> None:
         sid = item.data(Qt.ItemDataRole.UserRole)
@@ -852,14 +1049,18 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             self._select_session_row(self._session_id)
             return
         self._session_titled = True
-        self._open_session(sid)
+        self._open_session(sid, str(item.data(Qt.ItemDataRole.UserRole + 1) or "normal"))
 
-    def _open_session(self, session_id: int) -> None:
+    def _open_session(self, session_id: int, mode: str | None = None) -> None:
+        """打开一个会话。`mode` 不给就看列表上那一行记着的；列表上没有这一行才去库里查（2026-10-16 起
+        有记录的会话也要知道模式：面板头摆着它）。"""
         assert self._service is not None
+        if mode is None:
+            mode = self._row_mode(session_id)
         try:
             history = self._service.load_history(session_id)
-            # 只有空会话才要问模式（见 `_show_session`）：有记录的会话本来就算已命名
-            mode = "normal" if history else self._service.session_mode(session_id)
+            if mode is None:
+                mode = self._service.session_mode(session_id)
             why = ""
         except OSError as exc:
             history, mode, why = [], "normal", errtext.said(exc)
@@ -868,6 +1069,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
     def _show_session(self, session_id: int, history: list, mode: str, why: str) -> None:
         """把一个会话摆进消息区。`why` 非空 = 记录读不出来（中文原因）。"""
         self._session_id = session_id
+        self._mode = str(mode or "normal")
+        self._sync_mode_label()
         self._clear_messages()
         # 消息区已经清空了，历史读不出来（没登录时 db.connect() 抛 DbUnavailable）必须在流里
         # 说一句，否则人看到的是一片空白、以为这个会话本来就是空的（2026-09-15）
@@ -1303,7 +1506,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
                 if row >= 0:
                     item = self._session_list.item(row)
                     mode = str(item.data(Qt.ItemDataRole.UserRole + 1) or "normal")
-                    item.setText(_session_label(text[:20], mode))
+                    item.setText(_session_label(text[:20], mode, self._mode_names()))
                     item.setData(Qt.ItemDataRole.UserRole + 2, text[:20])
         self._set_busy(True)
         self._turn_tools = []
@@ -2101,6 +2304,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
     def _set_busy(self, busy: bool, *, keep_hint: bool = False) -> None:
         self._send_btn.setVisible(not busy)
         self._stop_btn.setVisible(busy)
+        # 回答的时候换不了模式：「模式切换」让出位置给转圈与「正在思考…」（见它建的地方）
+        self._mode_btn.setVisible(not busy)
         self._input.setReadOnly(busy)
         if busy:
             self._busy_hint.setText("正在思考…")
