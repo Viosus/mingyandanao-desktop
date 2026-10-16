@@ -162,6 +162,28 @@ def test_findings_about_the_draft_name_the_other_rule_and_the_guard(conn) -> Non
     assert "原来是「转格式 · 各种单据」" in moved["用在哪改了"], "草稿改了范围要在查草稿时摆出来（真 qwen 顺手改过一次）"
 
 
+def test_a_finding_carries_the_draft_sentence_it_is_about(conn) -> None:
+    """体检每一对只报一条、理由可能说偏（2026-10-16 真跑：真毛病是「〈原片品牌〉原片」，理由却说成质量要求那一行，
+    规则助手照理由删错了）：把体检摘的、程序核过的那一句原样交给规则助手。摘得不对的那一句不交。"""
+    body = "切割：只写原片品牌，如「〈原片品牌〉原片」。\n质量要求：一律写「成品质量符合国标。」"
+
+    def reply_with(a_text: str):
+        def fake(messages, **_kw):
+            text = messages[0]["content"]
+            draft = next(line.split("]")[0].lstrip("[") for line in text.splitlines()
+                         if line.startswith("[N") and "【加工要求顺序】" in line)
+            return _Reply(json.dumps({"conflicts": [
+                {"a": draft, "b": "G1", "kind": "与护栏相反", "why": "原件没写品牌时要编一个",
+                 "a_text": a_text, "b_text": "绝不编"}]}, ensure_ascii=False))
+        return fake
+
+    args = {"title": "加工要求顺序", "body": body, "feature": "format", "layout": "forms"}
+    hit = assistant.check(conn, args, "zhy", llm_cfg=_REAL, chat_fn=reply_with("如「〈原片品牌〉原片」"))["和它有关的"][0]
+    assert hit["种类"] == "与护栏相反" and hit["草稿里打架的那一句"] == "如「〈原片品牌〉原片」", hit
+    hit = assistant.check(conn, args, "zhy", llm_cfg=_REAL, chat_fn=reply_with("草稿里没有的一句话"))["和它有关的"][0]
+    assert "草稿里打架的那一句" not in hit, "摘的不在草稿里（程序核不上清空了）就不交"
+
+
 def test_conflicts_the_amended_rule_already_had_are_set_apart(conn) -> None:
     """真 qwen 实测（2026-10-10）：只改 rule:2 切割那一句的改法带着整条正文，rule:2 原来就和随包两条打架，
     每查一次都再报一遍，模型为它们反复改草稿查了 4 遍、近 7 分钟。原来那一版也有的冲突单列出来，并说明不是这次改出来的。"""

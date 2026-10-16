@@ -51,8 +51,13 @@ DEFAULTS = {"name_max": 12, "instructions_max": 2000}
 
 #: 「总结规则」模式的指令，提示词文件里那一节读不到时用（数据盘上老的覆盖文件没有「## 工作模式：rule_learn」那一节）
 RULE_LEARN_FALLBACK = ("本对话是「总结规则」：用户会放进一单的原件和员工开的那份单据（常常还有明言大脑转出的那份），"
-                       "要你照员工的写法总结出 AI 规则。「规则学习」与「知识库与规则」两组一开始就开着，"
+                       "要你照员工的写法总结出 AI 规则。「规则学习」「知识库与规则」「文件转换与表格」三组一开始就开着，"
                        "照「规则学习」那一组的用法一步步做。")
+
+#: 「总结规则」一开始就开着的组。「文件转换与表格」（2026-10-16 真千问跑出来的）：原件多半是扫描件，要先 convert_file
+#: 抄成文字、员工那份 Excel 要 excel_read 细看——不开着的话第一件事就是 open_tools 绕一轮，工具表一变后面那几次调用
+#: 整段丢前缀缓存（百炼把工具表排在系统提示前面，见 `tool_groups.carry_turns` 那条实测）
+RULE_LEARN_GROUPS = ("rule_learn", "knowledge", "files")
 
 
 @dataclass(frozen=True)
@@ -78,7 +83,7 @@ def builtins() -> list[WorkMode]:
     from bll.ai.tools import MAINTENANCE_GROUPS
 
     return [WorkMode(NORMAL, "普通对话"),
-            WorkMode(RULE_LEARN, "总结规则", groups=("rule_learn", "knowledge"), strong=True),
+            WorkMode(RULE_LEARN, "总结规则", groups=RULE_LEARN_GROUPS, strong=True),
             WorkMode(MAINTENANCE, "维护模式", groups=tuple(MAINTENANCE_GROUPS))]
 
 

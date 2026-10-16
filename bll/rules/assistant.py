@@ -253,10 +253,12 @@ def check(conn, args: dict, owner: str = "", *, base=None, cfg: dict | None = No
         out["用在哪对不上"] = wrong
         return out
     if (page.extra or {}).get("enforce") != "program" and looks_like_default(page.body):
-        out["像是程序执行的那一类"] = ("正文像是「原件没写就补一个缺省值」或「先问一句」：这一类由程序照着做更稳"
-                                    "（模型同时收到这句与护栏「原文没有就空着」，做与不做都会印到单据上）。"
+        # 2026-10-16：原先括号里写「模型同时收到这句与护栏『原文没有就空着』」——10-15 护栏改了措辞（规则写明的缺省
+        # 算提供了信息），这句话成了假的；这一类照样能交成写给模型的规则，交给程序只是更稳
+        out["像是程序执行的那一类"] = ("正文像是「原件没写就补一个缺省值」或「先问一句」：这一类交给程序照着做更稳"
+                                    "（写给模型的，模型偶尔照原文留空）。加工要求那一栏里的一项工序，"
                                     "问清楚工序名、认它的字、本厂写法、什么条件下才补、是补还是问，"
-                                    "交成 enforce=program 的规则。")
+                                    "交成 enforce=program 的规则；程序管不了的（不是一项工序），照旧交成写给模型的规则。")
         out["程序执行的规则能做的"] = catalog()
     try:
         live, pending, why = audit.gather(conn, owner)
@@ -304,6 +306,12 @@ def check(conn, args: dict, owner: str = "", *, base=None, cfg: dict | None = No
             hit = {"种类": f.kind, "另一条": p.title if p is not None else other, "编号": other,
                    "正文": (p.body[:300] + ("…" if len(p.body) > 300 else "")) if p is not None else "",
                    "为什么": f.why}
+        # 草稿里打架的是哪一句（体检摘的、程序逐字核过的）：每一对只报一条，理由可能说偏——2026-10-16 真千问跑
+        # 「总结规则」，规则 9 草稿里真违反护栏的是「〈原片品牌〉原片」（原件没写品牌会被编一个），体检那一遍的理由却说成
+        # 「质量要求一律写固定的一句」，规则助手照理由删掉了用户点名要的那一行、真毛病留着。给了原句，照它改
+        quote = f.a_text if f.a == DRAFT_ID else f.b_text
+        if quote:
+            hit["草稿里打架的那一句"] = quote
         (old if other in already else hits).append(hit)
     out["体检"] = f"和已有的 {len(live)} 条、等审的 {len(pending)} 条、程序护栏一起看过（{report.model or '模型'}）"
     out["和它有关的"] = hits or "没有矛盾、重复或与护栏相反的"

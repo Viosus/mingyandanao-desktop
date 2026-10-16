@@ -5,7 +5,7 @@
 "模式切换"的按钮，按下以后会有工作模式的列表，以及创建工作模式。」
 
 钉住的口径：
-- 随程序发的三个：普通对话 / 总结规则 / 维护模式；总结规则一开始就开着「规则学习」与「知识库与规则」两组、全程强模型、
+- 随程序发的三个：普通对话 / 总结规则 / 维护模式；总结规则一开始就开着「规则学习」「知识库与规则」「文件转换与表格」三组、全程强模型、
   指令取提示词文件「## 工作模式：rule_learn」那一节（那一节不进常驻段、也不混进工具组的用法）；
 - 人建的存在 form_drafts（老版本看不见），公司知识那张表里一行都不多；「我自己」的别人看不见；
 - 权限：「我自己」的要登录；「公司共享」的建、改、删要「维护 AI 规则」；
@@ -62,7 +62,7 @@ def test_builtins_are_normal_rule_learn_and_maintenance_in_that_order() -> None:
     names = [m.name for m in work_modes.builtins()]
     assert names == ["普通对话", "总结规则", "维护模式"]
     rule = work_modes.builtins()[1]
-    assert rule.groups == ("rule_learn", "knowledge") and rule.strong
+    assert rule.groups == ("rule_learn", "knowledge", "files") and rule.strong
     assert set(rule.groups) <= set(TOOL_GROUPS)
     assert work_modes.builtins()[2].groups == tuple(MAINTENANCE_GROUPS)
     assert all(m.builtin for m in work_modes.builtins())
@@ -259,8 +259,8 @@ def test_rule_learn_mode_opens_its_groups_routes_heavy_and_adds_its_block(tmp_pa
     sid = svc.create_session(mode="rule_learn")
     svc.run_turn(sid, "你好", lambda *_a: None)
     assert "【本对话的工作模式：总结规则】" in seen["system"]
-    assert {"contract_diff", "rule_trial", "skill_check", "skill_propose"} <= seen["tools"], \
-        "「规则学习」与「知识库与规则」两组一开始就开着"
+    assert {"contract_diff", "rule_trial", "skill_check", "skill_propose", "convert_file", "excel_read"} <= seen["tools"], \
+        "「规则学习」「知识库与规则」「文件转换与表格」三组一开始就开着（原件多半是扫描件，要先 convert_file 抄成文字）"
     assert routes and routes[0][0] == "「总结规则」模式" and routes[0][2] == "「总结规则」模式"
 
     # 普通对话：这几样都没有

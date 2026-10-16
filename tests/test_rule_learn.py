@@ -246,6 +246,40 @@ def test_check_drafts_does_not_count_the_rule_being_rewritten_as_known(conn, tmp
     assert found == {"草稿": ["信义原片"]}, "改写的正是它：原来就带着的样本原话也要点出来"
 
 
+# 2026-10-16 真千问跑「总结规则」：规则 9 一份草稿点出 24 段，大半是「这些细节不写」清单里的工艺词、
+# 半截数字「=325」、现有老例子里的「12mm」，真该看的几段淹在里面，模型三次试转都没理
+
+def test_leak_check_skips_the_dont_write_lists_but_not_the_examples() -> None:
+    sample = ["钢化：表面应力24~52之间，调半径。包装：木箱高度2550以内，玻璃夹6mm软木垫，用木箱包装。"]
+    draft = ("钢化：只写弯的方向和钢化标，表面应力、调半径这类细节一律不写。"
+             "包装：只写一行关键词，如「木箱包装」；工艺细节不写进合同，包括木箱高度、软木垫。")
+    known = ["钢化：打CCC+代码"]                       # 「钢化」这种词现有规则里本来就有
+    assert leak_check.specific_bits(draft, sample, known) == ["木箱包装"]
+
+
+def test_leak_check_does_not_cut_a_number_or_flag_a_bare_size() -> None:
+    sample = ["正弯,U型槽,R=3256；总胶深26mm；12mm超白"]
+    draft = "圆形玻璃写「飞边；圆D=3250」；厚度写成「12mm」"
+    assert leak_check.specific_bits(draft, sample, []) == [], "「=325」是把两个数各切了一半，「12mm」只是一个量"
+
+
+def test_check_drafts_counts_company_knowledge_as_known_words(conn, tmp_path) -> None:
+    from bll.knowledge.sources import refresh_snapshot
+
+    sample = tmp_path / "原件.txt"
+    sample.write_text("钢化：表面应力24~52之间；原片：信义原片。", encoding="utf-8")
+    draft = [("草稿", "钢化标的样式照原件写，例如表面应力也照写；原片写品牌，例如信义原片")]
+    found, _notes = leak_check.check_drafts(draft, [sample])
+    assert found == {"草稿": ["表面应力", "信义原片"]}, found
+    conn.execute("INSERT INTO knowledge_pages(slug, owner, feature, kind, title, body, status)"
+                 " VALUES('tempering', '', 'any', 'reference', '钢化作业指导书', '表面应力控制在 24～52 MPa', 'confirmed')")
+    conn.commit()
+    ok, said = refresh_snapshot(conn, "")
+    assert ok, said
+    found, _notes = leak_check.check_drafts(draft, [sample])
+    assert found == {"草稿": ["信义原片"]}, "公司知识与参考资料里本来就有的词是这一行的说法"
+
+
 # ---------------------------------------------------------------- 样本库
 
 def test_samples_live_in_the_knowledge_table_but_never_reach_a_prompt(conn, tmp_path) -> None:

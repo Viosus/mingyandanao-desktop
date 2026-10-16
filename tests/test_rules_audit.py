@@ -55,8 +55,12 @@ def test_guardrails_come_from_what_the_model_really_receives():
 
     got = audit.guardrails()
     fmt = [g.text for g in got if g.feature == "format"]
-    assert fmt[:2] == [ai_form._BASE_RULES[1].replace("**", "").rstrip("；"),
-                       ai_form._BASE_RULES[4].replace("**", "").rstrip("；")]
+    assert fmt[:2] == [ai_form._NULL_GUARD, ai_form._BASE_RULES[4].replace("**", "").rstrip("；")]
+    # 第一条 = 第 2 条并上前言里那句例外（模型拿到的就是挨着的这两句）：规则写好的固定写法不算与它相反，
+    # 要 AI 自己算 / 编的照样算（2026-10-16 真跑）。两处说的要是同一个意思：
+    assert "原文里没有提供信息" in ai_form._BASE_RULES[1] and "原文里没有提供信息" in fmt[0]
+    assert "绝不编、绝不算" in ai_form._BASE_RULES[1] and "绝不编、绝不算" in fmt[0]
+    assert "原文没写也算提供了信息" in ai_form._RULES_PREAMBLE and "固定写法照规则填" in fmt[0]
     # 2026-10-12 起随程序发的是程序规则：本厂规则推得翻它们，推不翻的只有标了必守的那两条，也当护栏查
     hard = [g for g in got if g.code.startswith(audit.GUARD_PREFIX + "format-fmt-")]
     assert [g.code for g in hard] == [audit.GUARD_PREFIX + "format-fmt-delivery-mode",

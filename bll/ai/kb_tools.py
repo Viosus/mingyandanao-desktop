@@ -432,8 +432,10 @@ def skill_propose(conn, args: dict, ctx=None) -> str:
         # 有「审核确认」的人交完当场确认（2026-10-14 拍板「普通对话里有审核权限的人可以直接确认规则」）：
         # 只走 `rules_store.confirm` 那一条路（权限、收件规则、程序参数那几道闸一道不少），没权限时那一句照实接在后面。
         # 冲突在交之前已经由 skill_check 查过并告诉了用户（chat_service 拦着「没查过不许交」）
-        _live, confirmed = rules_store.confirm_now(conn, ref, updated_by=_who())
-        said = f"{said} {confirmed}"
+        live, confirmed = rules_store.confirm_now(conn, ref, updated_by=_who())
+        # 当场生效了就说「已生效」一句（2026-10-16 真千问跑「总结规则」：原先接成「（编号 8，待确认）。 已确认 1 条。」，
+        # 卡片上前后打架）；没生效照旧「待确认」+ 没确认的原因
+        said = said.replace("，待确认）", "，已生效）", 1) if live else f"{said} {confirmed}"
     return said
 
 

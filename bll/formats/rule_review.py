@@ -430,8 +430,11 @@ def _call(messages: list[dict], *, model: str, thinking, llm_cfg, chat_fn, shoul
 
     ask = chat_fn or chat
     try:
+        # 走流式（回调什么都不做）：非流式时 `request.timeout_s`（缺省 120 秒）管的是整次生成——2026-10-16 真千问跑
+        # 「总结规则」，ALA 那一单（11 片弯钢夹胶中空、规则十几条）复查一次 114～117 秒，规则再长一点就 ReadTimeout、
+        # 复查白跑还让人干等两分钟；流式时那 120 秒只管两段回传之间（同 09-16 看图那条）。`should_stop` 也只在流式时管用
         result = ask(messages, cfg=llm_cfg, temperature=0.0, model=model, thinking=thinking,
-                     should_stop=should_stop)
+                     should_stop=should_stop, stream_cb=lambda _piece: None)
     except LlmError as exc:
         return None, str(exc)
     if getattr(result, "stopped", False):

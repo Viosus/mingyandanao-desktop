@@ -193,7 +193,7 @@ def test_confirm_now_works_only_with_the_review_cap(conn, as_user):
     args = {"title": "需方写全称", "body": "需方一律写公司全称", "feature": "format", "layout": "contract",
             "confirm_now": True}
     said = kb_tools.skill_propose(conn, args, _checked_ctx(args))
-    assert "已确认 1 条" in said, said
+    assert "已生效" in said and "待确认" not in said, said      # 卡片上一句结果，不前后打架
     assert rules_store.load_rules(conn)[0].status == "confirmed"
 
     as_user(_who(user="sales2"))
