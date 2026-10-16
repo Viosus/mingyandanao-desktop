@@ -29,6 +29,12 @@ llm mock=true 时全流程可离线演示。
 2026-09-28 铁律 12（界面上不写提示）起不说了：列藏着就是藏着，栏一拉宽自己回来。
 **2026-09-15 / 09-23 那套「最左边缘悬浮触发带 + 浮出的『对话历史』按钮 + 鼠标移开自动收」
 随之退役**：那两次拍板被这一次推翻，`ui/widgets/arrow_marks.EdgeArrowTab` 一并删了。
+
+2026-10-15 用户：「不要出现任何关于ai的工作状况的提醒文字」「检查所有页面上的提醒文字，全删」（铁律 12 延伸）。
+这一页删掉的：删对话确认框里的「删了找不回来」；拦住换会话 / 发送时的「明言AI 正在回答上一个问题」改成
+「上一个问题还在回答」；写操作确认卡的「删掉之后：…」那一族（`_CARD_FACT_PREFIXES` 里那个开头一起拿掉）；
+转格式结果后面的「　要注意的：…」在源头就不拼了（`bll/formats/any_export`），确认卡与做好的文件卡上只剩结果。
+对话里的旁白（`chat_service` 的 notice）也删了三句：知识页裁掉了几页、分流口径没读进来、回答里的标准号是凭记忆说的。
 """
 
 from __future__ import annotations
@@ -170,10 +176,10 @@ def _quitting() -> bool:
 #: 补的「动的是：<哪几份文件>」（铁律 2：参数原值回显要让人看得懂自己在确认什么）；
 #: `chat_service._rule_arg_note` 补的改的是哪一条规则、它现在的正文、程序执行的规则写成的那一句（2026-10-09）、
 #: 用在哪（改已有那一条时范围变没变，2026-10-10）。
-#: 2026-10-14 加「删掉之后：」「改的是：」：删除放开之后确认卡要说删的是什么、找不找得回来；
-#: 批量改表要逐格摆原值与新值（`ToolSpec.preview` 交来的那几行）
-_CARD_FACT_PREFIXES = ("动的是：", "现在的正文：", "程序会写成：", "用在哪：", "删掉之后：", "改的是：")
-
+#: 2026-10-14 加「改的是：」：批量改表要逐格摆原值与新值（`ToolSpec.preview` 交来的那几行）。
+#: 同日还加过「删掉之后：」（删除放开之后说找不找得回来）——2026-10-15 用户「检查所有页面上的提醒文字，
+#: 全删」，确认卡只留问题 + 对象，各个 `preview_*` 不再交那一行，开头也从这里拿掉了
+_CARD_FACT_PREFIXES = ("动的是：", "现在的正文：", "程序会写成：", "用在哪：", "改的是：")
 
 def _card_facts(description) -> str:
     """确认卡上只摆数据，不摆工具说明（2026-09-28 铁律 12）。
@@ -377,12 +383,13 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         必段错误，Win7 弹窗关一次都没真 exec 过它；危险动作缺省焦点在「取消」，手滑回车不删。
 
         2026-09-28 铁律 12：正文只留问题 + 对象名 + 删了找不回来那半句（条数是数据，留着）。
+        2026-10-15 用户「检查所有页面上的提醒文字，全删」：「删了找不回来」也删，只剩问题 + 对象名。
         """
         from ui.widgets.confirm_dialog import ConfirmDialog
 
         return ConfirmDialog(
             self, "确认删除",
-            f"删除对话「{label}」和里面的 {n} 条记录？删了找不回来。",
+            f"删除对话「{label}」和里面的 {n} 条记录？",
             confirm_text="删除", cancel_text="取消", danger=True)
 
     def _delete_session(self, session_id: int, item: QListWidgetItem) -> None:
@@ -810,12 +817,14 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         一直只读、「停止」一直亮着、提示一直「正在思考…」。原先只有 `submit()` 看 `_worker`。
         措辞与 `submit()` 那句同一个样子：原因在前、这一下没做成的是什么在后（`outcome`），
         同时写在底下那行提示里。2026-09-28 铁律 12：不再接「等它说完或先点停止」那条下一步。
+        2026-10-15：原因原先写「明言AI 正在回答上一个问题」，界面上不让 AI 当进度的主语（铁律 12 延伸），
+        改成「上一个问题还在回答」——意思不变。
         """
         if self._worker is None:
             if self._session_id in self._held_send:
                 return self._refuse(f"上一句还在等放进对话的文件传完，{outcome}。")
             return ""
-        return self._refuse(f"明言AI 正在回答上一个问题，{outcome}。")
+        return self._refuse(f"上一个问题还在回答，{outcome}。")
 
     def _new_session(self) -> None:
         if self._service is None:

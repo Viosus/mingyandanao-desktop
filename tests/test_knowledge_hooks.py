@@ -85,7 +85,8 @@ def test_chat_customer_page_needs_the_word_in_the_users_sentence(conn, pages) ->
 
 
 def test_run_turn_notices_only_when_pages_were_dropped(conn, pages, monkeypatch, tmp_path) -> None:
-    """裁了页才发 notice；「表没建」那类说明只进回执，不每轮弹。"""
+    """裁了页原先发一句 notice；2026-10-15 用户「不要出现任何关于ai的工作状况的提醒文字」，对话里不再说，
+    只进回执（与「表没建」那类说明一样）。"""
     from bll.ai import chat_service
     from bll.ai.llm_client import ChatResult
 
@@ -99,7 +100,7 @@ def test_run_turn_notices_only_when_pages_were_dropped(conn, pages, monkeypatch,
     events = []
     svc.run_turn(sid, "你好", lambda kind, payload: events.append((kind, payload)))
     notices = [p for k, p in events if k == "notice"]
-    assert any("为省篇幅略去 1 页" in n for n in notices), events
+    assert not any("略去" in n for n in notices), events
     from bll.knowledge import knowledge_log
 
     rows = [json.loads(l) for l in knowledge_log.log_path().read_text(encoding="utf-8-sig").splitlines()]

@@ -33,6 +33,9 @@ Excel」；PDF 那边只拿它读出的行数给落地前那道行数提醒当�
 数字、层数、加号、括号、别的字一个都不许动，多出别的就不采用、照原文印（`apply_config_names`）。
 
 纯 bll、零 Qt、零模型、不落库。
+
+2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——notes 里「没有让模型再读一遍」
+「模型想写成」这种讲模型的说法、「请对着原件…」的半句删了；说的事实一个不少。
 """
 
 from __future__ import annotations
@@ -157,7 +160,7 @@ def from_scan_table(table, *, name: str = "") -> SheetFacts:
     facts.configs = list(dict.fromkeys(r["product_config"] for r in facts.rows if r["product_config"]))
     if facts.rows:
         facts.row_files = [name or "核对过的料单表"]
-        facts.notes.append(f"逐片明细用的是你在核对窗里核过、勾上的那 {len(facts.rows)} 行，没有让模型再读一遍")
+        facts.notes.append(f"逐片明细用的是你在核对窗里核过、勾上的那 {len(facts.rows)} 行")
     return facts
 
 
@@ -172,7 +175,7 @@ def _take_rows(lists: list, facts: SheetFacts) -> None:
                            "比如带价版与下车间分单），只算了一份")
     if len(kept) > 1:
         facts.notes.append(f"{len(kept)} 份料单写的不是同一批玻璃，逐片明细按文件顺序并在一起、"
-                           "一行都没删——请对着原件看是不是都该进这一张单据")
+                           "一行都没删")
     kept_ids = {id(ml) for ml in kept}
     for ml in (m for m in lists if id(m) in kept_ids):      # 照放进来的顺序，去重函数会重排
         facts.row_files.append(str(ml.source_file))
@@ -202,8 +205,7 @@ def _take_money(found: list, facts: SheetFacts) -> None:
     if not found:
         return
     if len(found) > 1:
-        facts.notes.append(f"{len(found)} 份 Excel 都像是合同，合同上的钱这一次不从哪一份取"
-                           "——请对着原件核")
+        facts.notes.append(f"{len(found)} 份 Excel 都像是合同，合同上的钱这一次不从哪一份取")
         return
     name, c = found[0]
     tiers = [{"config": str(r.product_config or "").strip(),
@@ -324,7 +326,7 @@ def apply_config_names(rows: list[dict], answer, *, cfg: dict | None = None) -> 
         if not src or not dst or src == dst:
             continue
         if _skeleton(src, inserts) != _skeleton(dst, inserts):
-            rejected.append(f"玻璃配置「{src}」模型想写成「{dst}」，改动超出了规矩里说的那几个字"
+            rejected.append(f"玻璃配置「{src}」写成「{dst}」的改动超出了规矩里说的那几个字"
                             f"（只许补{'、'.join(inserts)}），没采用、照原文印")
             continue
         mapping[src] = dst

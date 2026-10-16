@@ -38,7 +38,7 @@ RECHECK_MS = 3_600_000
 #: 底栏进度环上的动词
 DOWNLOAD_VERB = "下载新版本"
 #: 退出确认里那一句（正在下载时）
-DOWNLOAD_QUIT_TEXT = "新版本还在下载，退出会先停掉这次下载。"
+DOWNLOAD_QUIT_TEXT = "新版本还在下载。"
 
 
 class _CheckWorker(QThread):

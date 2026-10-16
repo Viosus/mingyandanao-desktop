@@ -86,7 +86,7 @@ class ReportLine:
     """
 
     text: str
-    kind: str = "text"      # title / meta / head / item / detail / table / tail
+    kind: str = "text"      # title / meta / head / item / detail / table
     finding: int = -1       # 对应 findings 里第几条；-1 = 不对应任何一条
 
 
@@ -336,17 +336,10 @@ def build_lines(findings, *, checked_rules=(), tallies=(), scope: str = "",
     if not wrote:
         _add(out, _BULLET + "没有别的要说的。", "detail")
 
-    # ── 结尾 ────────────────────────────────────────────────────────
-    # 范本末尾问「要不要我直接按这套改动生成新版合同」。**那个能力现在没有**
-    # ——按核对发现改出一版合同，系统做不到，写出来就是空头支票（铁律 3 那一族：
-    # 不承诺做不到的事）。所以结尾只说「哪几条得人来定」。
-    # 2026-09-28 铁律 12：原先还接一句「双击一条可以跳到原件里…」教人怎么操作，
-    # 那是用法说明，删；「规则只能指出…得人拍板」是解释，也删。只留这一趟的结论。
-    if main:
-        _add(out, "")
-        n = min(len(main), lim["max_todo"])
-        which = "、".join(str(i) for i in range(1, n + 1))
-        _add(out, f"上面第 {which} 条要你来定。", "tail")
+    # ── 结尾：没有了 ────────────────────────────────────────────────
+    # 范本末尾问「要不要我直接按这套改动生成新版合同」（那个能力没有，从没照抄）；原先结尾一句
+    # 「上面第 1、2 条要你来定。」——2026-10-15 用户：界面上不留提醒（铁律 12 延伸），叫人做事的那句删了，
+    # 报告停在第二节最后一条。
 
     while out and not out[-1].text:
         out.pop()

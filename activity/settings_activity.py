@@ -106,9 +106,9 @@ _APPEARANCE_DEBOUNCE_MS = 300
 #: 在跑时点标题栏 × 也要先问一句的那几把（`BrainTask.asks_on_quit`）：退出要等得久、人又看不见
 _ASK_ON_QUIT_KEYS = frozenset({"auth"})
 
-#: 后台活跑着时退出确认框说的那句（`brain_tasks.busy_quit_note` 收它）。只说事实：在做什么、退出会怎样。
-#: 不写秒数——一次登录要取四五份配置、每份各有超时，没有一个兜得住的总数
-_QUIT_SAID = "{label}，还没做完。退出会等它做完再关（网络慢时要等到它超时），只是这次看不到结果。"
+#: 后台活跑着时退出确认框说的那句（`brain_tasks.busy_quit_note` 收它）。只说在做什么（2026-10-15 用户：
+#: 界面上不留提醒——「退出会等它做完再关……只是这次看不到结果」那半句删了）
+_QUIT_SAID = "{label}，还没做完。"
 
 
 class _WheelOnlyWhenFocused(QObject):

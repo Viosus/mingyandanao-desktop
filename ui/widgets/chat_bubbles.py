@@ -303,7 +303,8 @@ class ConfirmCard(QFrame):
         layout.setSpacing(7)
 
         zh = ToolStrip._NAME_ZH.get(name, name)
-        title = QLabel(f"需要你确认：{zh}")
+        # 标题就是那一问（2026-10-15：原先写「需要你确认：X」，「需要你…」的口吻按不留提醒删了）
+        title = QLabel(f"确认{zh}？")
         title.setProperty("class", "confirmTitle")
         layout.addWidget(title)
 

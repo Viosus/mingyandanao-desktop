@@ -50,6 +50,9 @@
 - 灰着的键不说为什么；只有图标的键（播放、复制）悬停与读屏名就是名字；副标题、「怎么用」的说明一律不摆
   （2026-09-28 铁律 12，取代原先「置灰的键都挂 tooltip 说清为什么」）；
 - 纯界面：一切动作只发信号，由页面（`activity/meetings_activity.py`）在线程里跟服务器打交道。
+- 2026-10-15 用户：界面上不说 AI 怎么干的活（铁律 12 延伸）——「AI 正在转写并整理复盘」换成「正在转写并生成复盘。」，
+  「说话人角色由 AI 推断」那一行、高亮时刻下面那行「AI 整理，未对上原话」、性质后面的「（AI 判定）」、
+  说话人后面的「（AI 推断）」都不摆了（`present` 里那几样只剩明言AI 的工具读给模型）。
 """
 
 from __future__ import annotations
@@ -108,16 +111,14 @@ FAILED_NO_REASON_TEXT = "服务器没有说明原因。"
 #: 状态说明条（事实；2026-09-28 铁律 12 起不接下一步——原先那几句都带「点上面的…」「在手机上…」）
 UPLOADING_BAR = UPLOADING_LINE + "。"
 LOCAL_ONLY_TEXT = "这场录音只存在手机上，还没上传。"
-TRANSCRIBING_TEXT = "AI 正在转写并整理复盘。"
-NOTE_TRANSCRIBING_TEXT = "AI 正在整理这条笔记。"
+TRANSCRIBING_TEXT = "正在转写并生成复盘。"
+NOTE_TRANSCRIBING_TEXT = "正在整理这条笔记。"
 NOTE_DRAFT_TEXT = "这条笔记还没整理。"
 RECORDING_STUCK_TEXT = "这条记录还停在录音中，没有提交生成复盘。"
 IMPORTED_STUCK_TEXT = "这条导入的录音还停在「录音中」，没有提交生成复盘。"
 #: 云端收没收到录音（接在「停在录音中」「超时已停」后面）
 HAS_AUDIO_TEXT = "云端有这场的录音。"
 NO_AUDIO_TEXT = "云端还没有这场的录音。"
-#: 说话人角色那一行（数据的来历；手机端原文多一句「仅供参考」，不上屏）
-SPEAKER_INFERRED_TEXT = "说话人角色由 AI 推断"
 #: 纪要里「定下的事」那一小节的名字（手机端原文带着括号里的用法「原话，可回听」，
 #: 铁律 12：名字不带括号里的用法）
 DECISIONS_TITLE = "定下的事"
@@ -125,13 +126,6 @@ DECISIONS_TITLE = "定下的事"
 ORDER_CHECK_SKIPPED_TEXT = present.ORDER_CHECK_TITLE + "（本场未谈明细）"
 #: 复盘一节缺料、服务器没说缺什么时那一行（`present.DEBRIEF_MISSING_UNSPECIFIED` 后半句「内容仅供参考」不上屏）
 DEBRIEF_SECTION_INCOMPLETE = "这一节资料不全。"
-
-
-def note_line(note: str) -> str:
-    """高亮时刻 / 定下的事那一行下面的小字：没对上原话时只说数据的来历「AI 整理，未对上原话」
-    （`present.HIGHLIGHT_NOT_VERBATIM_NOTE` 后面还接「请回听核实」，是下一步，铁律 12）。"""
-    note = str(note or "")
-    return present.NOT_VERBATIM_NOTE if note.startswith(present.NOT_VERBATIM_NOTE) else note
 
 
 def section_missing_line(text: str) -> str:
@@ -601,7 +595,7 @@ class VisitDetail(QWidget):
         purpose = _s(_get(m, "visit_purpose"))
         summary = " · ".join([f"联系人 {contact}" if contact else "未指定联系人",
                               purpose or "未标注目的",
-                              present.kind_text(_get(m, "conversation_kind"))])
+                              present.kind_label(_get(m, "conversation_kind"))])
         row = QHBoxLayout()
         row.addWidget(_flow(present.plain(summary), "visitDetailSummary"), 1)
         info = _link(INFO_LABEL)
@@ -853,8 +847,6 @@ class VisitDetail(QWidget):
         text = f"「{row.text}」" if (quote and row.text) else row.text
         line.addWidget(_flow(text, "visitBody"), 1)
         v.addLayout(line)
-        if row.note:
-            v.addWidget(_flow(note_line(row.note), "visitMuted"))
         return w
 
     # ------------------------------------------------------------------ 复盘页签
@@ -1138,8 +1130,6 @@ class VisitDetail(QWidget):
         m = self._m
         box, v = self._section(TRANSCRIPT_TITLE)
         roles = _get(m, "speaker_roles")
-        if roles:
-            v.addWidget(_flow(SPEAKER_INFERRED_TEXT, "visitSectionNote"))
         mid = self.mid()
         if self._tr_state == "" and mid is not None:
             self._tr_state = "loading"

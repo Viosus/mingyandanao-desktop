@@ -151,8 +151,9 @@ def find_row_in_xls(path: str | Path, sheet_name: str, glass_no: str, *,
     if not glass_no:
         return None, "这一条没有点名是哪一片玻璃，只能定位到工作表。"
     if not str(sheet_name or "").strip():
-        return None, ("这一条没有点名是哪一张分表，而同一个编号常常在几张分表上都有，"
-                      "猜一个就可能翻错地方——只能定位到整份文件。")
+        # 同一个编号常常在几张分表上都有，猜一个就可能翻错地方——所以只定位到整份文件。
+        # 2026-10-15：这句上屏只说结果与原因，中间那段解释挪进这条注释（不留提醒）
+        return None, "这一条没有点名是哪一张分表，只能定位到整份文件。"
     if not p.is_file():
         return None, "这份文件在本机找不到了。"
     suffix = p.suffix.lower()

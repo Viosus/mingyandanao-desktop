@@ -48,9 +48,9 @@ def test_hand_drawn_image_never_pretends_to_read(tmp_path):
     assert out.fmt == "image"
     assert out.readable is False
     assert out.texts == []                    # 一个字都没编
-    assert "没有可靠的自动读取方式" in out.note
-    assert "逐格人工核对" in out.note
-    assert "不能直接入库" in out.note
+    assert "读不出图内文字" in out.note
+    # 2026-10-15：不再接「得走识别 + 自检 + 逐格人工核对那条路」那半句（不留提醒）；不读的闸门照旧
+    assert "人工核对" not in out.note and "不能直接入库" not in out.note
 
 
 @pytest.mark.skipif(not SCAN_PDF.is_file(), reason="samples/ 不在本机")

@@ -5,6 +5,10 @@
 合同表单从此开在**工作区**（activity/form_activity.py），不再占会话。
 对话页保留同一套方法（继承本 Mixin）供既有测试与兜底路径用，口径只有一份。
 
+2026-10-15 用户：界面上不留提醒（铁律 12 延伸）——打开表单那句只说开了哪张、按哪一单、哪几项带不出来
+（「需要人工填」「填了更完整……」「请核对后生成」「点表单上的……可以核对」删了）；确认卡不再摆
+「按料单明细与最新报价自动填入」那句说明与「空着的：」那一行；生成结果后面不再接「单据里空着的：」。
+
 宿主要提供：`_add(widget)`、`_scroll_to_bottom()`、`_form_cards: dict`、
 `notify_stage_changed()`；可选 `_drop_empty_hint()`。
 """
@@ -76,21 +80,19 @@ class FormFlowMixin:
         self._form_cards[form_key] = card
         self._scroll_to_bottom()
 
-        where = (f"已在{self._FORM_WHERE}里打开「{spec.title}」表单，"
-                 "点表单上的「从文件读出来的信息」可以核对文件里读到的每一项。")
+        where = f"已在{self._FORM_WHERE}里打开「{spec.title}」表单。"
         if picked_newest:
-            where += " 没有指定哪一单，按最新录入的那一单预填，不对的话先在资源里双击进那一单的文件夹再开。"
+            where += " 没有指定哪一单，按最新录入的那一单预填。"
         blank = spec.missing_required()
         if blank:
             return (where + f" 其中 {len(blank)} 项必填还带不出来"
-                    f"（{'、'.join(f.label for f in blank)}），需要人工填。")
+                    f"（{'、'.join(f.label for f in blank)}）。")
         advised = spec.missing_advised()
         if advised:
-            # 建议填的缺项**不拦**生成（2026-09-08 用户：硬约束只有产品参数），但要说出来
+            # 建议填的缺项**不拦**生成（2026-09-08 用户：硬约束只有产品参数）
             return (where + f" 有 {len(advised)} 项合同上的信息还带不出来"
-                    f"（{'、'.join(f.label for f in advised)}），"
-                    "填了更完整，不填也能生成（文书里照样空着）。")
-        return where + " 能带的都带出来了，请核对后生成。"
+                    f"（{'、'.join(f.label for f in advised)}）。")
+        return where
 
     def _save_form_draft(self, form_key: str, order_id, values: dict, *, card=None) -> None:
         from bll.forms import save_draft
@@ -128,7 +130,6 @@ class FormFlowMixin:
                 continue
             lines.append(f"{label}：{v or '未提供'}")
         if spec.key == "contract" and spec.order_id is not None:
-            lines.append("产品表、合计与大写：按这一单的料单明细与最新报价自动填入。")
             which = self._FORMATS.get(str(values.get("doc_format") or "").strip(),
                                       ("xlsx", "docx"))
             from bll.exports_contract_xls import wants_detail
@@ -137,15 +138,9 @@ class FormFlowMixin:
                      "docx": "大合同（Word）"}
             lines.append("会生成：" + "、".join(names[k] for k in which))
         elif spec.key == "order" and spec.order_id is not None:
-            lines.append("明细、合计、合计金额与应付余额：按这一单的料单明细与最新报价自动填入。")
             lines.append("会生成：订单（Excel）")
-        # 「建议填」的缺项在这里说一次（2026-09-08 用户：硬约束只有产品参数，
-        # 所以表单不拦，但人按下确认之前得知道文书上哪几格是空的）。只列字段名（数据）：
-        # 原先的 `spec.advice_text()` 还接着「不填也能生成（…），填了更完整。」那半句说明，
-        # 2026-09-28 铁律 12 删，措辞同 `_render_order` 的「单据里空着的：」
-        advised = spec.missing_advised()
-        if advised:
-            lines.append("空着的：" + "、".join(f.label for f in advised))
+        # 「建议填」的缺项原先在这里列一行「空着的：…」（2026-09-08），2026-10-15 用户「检查所有页面上的
+        # 提醒文字，全删」之后不摆了；产品表、合计「按料单明细与最新报价自动填入」那句说明同样删了。
         # 卡片上只有问题（标题）与要写进去的值（2026-09-28 铁律 12：原先那句
         # 「确认之后会生成文件，请核对以下内容：」与「合同是另一种单据：……右键……」都删了）
         confirm = ConfirmCard(f"生成{spec.title}", "", chr(10).join(lines))
@@ -210,21 +205,21 @@ class FormFlowMixin:
                 "两份都出": ("xlsx", "docx")}
 
     def _render_order(self, spec, values: dict):
-        """订单（Excel）。返回 (路径列表, 说明)；缺项并进说明里（单据里空着，不编）。"""
+        """订单（Excel）。返回 (路径列表, 说明)。缺项单据里照样空着、不编；2026-10-15 起说明后面
+        不再接「单据里空着的：」那一串（界面上不留提醒）。"""
         from bll.exports_order_xls import render_order_xlsx
         from bll.store import db
 
         conn = db.connect()
         try:
-            path, missing, note = render_order_xlsx(conn, int(spec.order_id), values)
+            path, _missing, note = render_order_xlsx(conn, int(spec.order_id), values)
         finally:
             conn.close()
-        if missing:
-            note += "　单据里空着的：" + "；".join(missing)
         return [path], note
 
     def _render_contract(self, spec, values: dict):
-        """合同版订单文书。返回 (路径列表, 说明)；缺项并进说明里（文书里空着，不编）。
+        """合同版订单文书。返回 (路径列表, 说明)。缺项文书里照样空着、不编（2026-10-15 起说明后面不再接
+        「文书里空着的：」那一串）。
 
         两种版式（2026-09-14 用户「docs 里有大合同模板和合同模板02.28，必须按照那两个格式来」）：
         - `xlsx` = 厂里的《加工承揽合同》，逐片明细，客户签字盖章回传的就是这一份；
@@ -250,13 +245,11 @@ class FormFlowMixin:
                     from bll.exports_contract import render_contract_docx as render
                     title = "大合同"
                 try:
-                    path, missing, note = render(conn, int(spec.order_id), values)
+                    path, _missing, note = render(conn, int(spec.order_id), values)
                 except (RuntimeError, ValueError, OSError) as exc:
                     failed.append(f"{title}没出成：{errtext.said(exc)}")
                     continue
                 paths.append(path)
-                if missing:
-                    note += "　文书里空着的：" + "；".join(missing)
                 notes.append(f"【{title}】{note}")
         finally:
             conn.close()

@@ -9,7 +9,8 @@ RAG 的原理又是什么？」「可以用最新版，以及原文可以每次�
    表格里一行一个序号不当章号；
 ③ 问句里资料没有的词按最稀有算进分母（实测踩过：「今天有哪些订单还没交付」覆盖率 1.00）；
 ④ 顺着「符合 X.Y 的规定」再取一跳，但不从前言里引；
-⑤ 对话里提到的标准号不在这一轮查到的资料里，要说一句。
+⑤ 认得出回答里提到、而这一轮资料里没有的标准号（`retrieve.unseen_standards`）。对话里原先据此接一句
+   「……是模型凭记忆说的」，2026-10-15 用户「不要出现任何关于ai的工作状况的提醒文字」删了。
 不碰真 PDF（国标原文不进仓库）：用合成的条款正文。
 """
 
@@ -127,13 +128,11 @@ def test_unseen_standards_in_an_answer_are_named() -> None:
     assert retrieve.unseen_standards("依据 GB 15763.2-2005 第 6.4 条", seen) == ["GB 15763.2"]
 
 
-def test_chat_notice_when_the_answer_cites_an_unseen_standard() -> None:
-    from bll.ai.chat_service import _unseen_standards_note
+def test_chat_no_longer_notices_an_unseen_standard() -> None:
+    """对话里那句「……是模型凭记忆说的，版本与条号未经核对」2026-10-15 删了（连同 `_unseen_standards_note`）。"""
+    from bll.ai import chat_service
 
-    msgs = [{"role": "system", "content": "（没有查到任何资料）"}, {"role": "user", "content": "钢化玻璃碎片要求"}]
-    said = _unseen_standards_note("依据 GB 15763.2-2005 第 6.4 条，最少 40 片。", msgs)
-    assert "GB 15763.2" in said and "凭记忆" in said
-    assert _unseen_standards_note("没查到。", msgs) == ""
+    assert not hasattr(chat_service, "_unseen_standards_note")
 
 
 # ---------------------------------------------------------------- 读成一页
@@ -215,7 +214,8 @@ def test_tables_nested_inside_a_layout_cell_are_read_in_order(tmp_path) -> None:
 def test_old_word_and_unknown_files_are_refused_in_plain_words(tmp_path) -> None:
     doc = tmp_path / "a.doc"
     doc.write_bytes(b"\xd0\xcf\x11\xe0" + b"\0" * 100)
-    assert "另存成 .docx" in doc_import.from_file(doc).note
+    note = doc_import.from_file(doc).note
+    assert "老版 Word" in note and "另存" not in note, note     # 2026-10-15：只说原因，不教下一步（铁律 12）
     txt = tmp_path / "a.txt"
     txt.write_text("随便写点", encoding="utf-8")
     assert "只收 PDF 与 Word" in doc_import.from_file(txt).note

@@ -322,15 +322,14 @@ class InboxPanel(QWidget):
     def rules_enabled(self) -> bool:
         return not self._rules_btn.isHidden()
 
-    def show_result(self, result, *, ai_said: str = "", reading: bool = False) -> None:
+    def show_result(self, result, *, ai_said: str = "") -> None:
+        """2026-10-15 起顶上那一句不再接「AI 正在读这一单的文件；」（用户：界面上不说 AI 怎么干的活，铁律 12 延伸）
+        ——在读时转圈与「停止」照旧露着（`set_busy`）。"""
         self._result = result
         self._copy_btn.setEnabled(True)
         self._read_btn.setEnabled(True)
         self._recheck_btn.setEnabled(True)
-        summary = result.summary()
-        if reading:
-            summary = f"AI 正在读这一单的文件；{summary}"
-        self._summary.setText(summary)
+        self._summary.setText(result.summary())
         # 摆的东西一个字没变就不重摆（补答一格会连发两三次 changed，每次都整棵重摆，滚动回顶、选中丢了）
         sig = _signature(result, ai_said)
         if sig == getattr(self, "_shown_sig", None):

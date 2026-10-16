@@ -138,7 +138,9 @@ def test_organized_document_can_be_written_as_plain_text(tmp_path) -> None:
     assert "项目名称：格拉斯1045" in text
     assert "玻璃编号 | 数量 | 宽 | 高" in text and "C1 | 1 | 1500 | 2000" in text
     assert "【技术要求】" in text and "倒角" in text
-    assert "【说明】" in text and "要人核对" in text
+    # 2026-10-15：「说明」那一段不再写「要人核对之后才能采信：数字回查只查了…」（不讲模型怎么干的活）
+    assert "【说明】" in text and "来源：图.dwg" in text
+    assert "要人核对" not in text and "数字回查" not in text
     # 别的没见过的格式仍然拒绝
     assert export_doc(doc, fmt="rtf", source_name="图.dwg")[0] == ""
 

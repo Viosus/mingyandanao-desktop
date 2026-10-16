@@ -207,7 +207,7 @@ def _stage_format(conn: sqlite3.Connection, order_id: int | None) -> StageState:
 
     st.state = "done"
     st.badge = f"{wanted} 张"
-    st.detail = f"{wanted} 张手写/拍照单据都已人工核对完毕。"
+    st.detail = f"{wanted} 张手写/拍照单据都已逐格核过。"
     return st
 
 

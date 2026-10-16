@@ -60,6 +60,10 @@ TARGETS = {
 #: `any_export.export_content_as` 的 fmt 名
 _FMT_OF = {"excel": "xlsx", "pdf": "pdf", "word": "docx"}
 
+#: 转出文件之后接在结果后面的那一句。**写操作的结果印在确认卡上**（对话页 `_on_tool_result` → `mark_done`），
+#: 所以按上屏的口径只说结果；原先接的「用户点卡片上的「打开」就能看」是下一步，2026-10-15 删了（铁律 12 延伸）
+_OFFERED = "　转出来的文件已经放进对话里了{}。"
+
 
 def _dump(obj) -> str:
     return json.dumps(obj, ensure_ascii=False, default=str)
@@ -234,9 +238,9 @@ def read_file(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
     if content.is_visual:
         # 有图没字 = 扫描件或照片。**别装作读出来了**（8-27 视觉实测口径不放宽）
         out["正文"] = ""
+        # 只回给模型（工具结果）：告诉它走哪条工具。2026-10-15 去掉「恒需人工核对」那半句免责
         out["怎么办"] = ("这份没有电子文字（扫描件或照片），内容全在图里，这条工具读不出来。"
-                         "要把它逐字抄出来，用 convert_file、target 填 text——那条会叫视觉模型"
-                         "抄录，抄出来的东西恒需人工核对。")
+                         "要把它逐字抄出来，用 convert_file、target 填 text。")
     elif content.has_visual_pages:
         out["还要注意"] = "这份里有几页只有图、没有文字层，那几页的内容不在上面的正文里。"
     return _dump(out)
@@ -330,8 +334,7 @@ def convert_file(conn: sqlite3.Connection, args: dict, ctx) -> str:
         return said or "这一次没转出文件来。"
     fid = _registered_id(conn, path)
     _offer(ctx, file_id=fid, name=Path(path).name, path=path, note=said)
-    tail = (f"　这份文件已经放进对话里了（文件 #{fid}），用户点卡片上的「打开」就能看。"
-            if fid else "　这份文件已经放进对话里了，用户点卡片上的「打开」就能看。")
+    tail = _OFFERED.format(f"（文件 #{fid}）" if fid else "")
     if got.notes:
         tail += "　取件说明：" + "；".join(got.notes)
     return said + tail
@@ -355,8 +358,7 @@ def _convert_more(conn: sqlite3.Connection, args: dict, ctx, layout: str, target
     if not path:
         return said or "这一次没转出文件来。"
     _offer(ctx, file_id=fid, name=Path(path).name, path=path, note=said)
-    tail = (f"　这份文件已经放进对话里了（文件 #{fid}），用户点卡片上的「打开」就能看。"
-            if fid else "　这份文件已经放进对话里了，用户点卡片上的「打开」就能看。")
+    tail = _OFFERED.format(f"（文件 #{fid}）" if fid else "")
     if got.notes:
         tail += "　取件说明：" + "；".join(got.notes)
     return said + tail
@@ -406,7 +408,7 @@ def _drawings_pdf(conn: sqlite3.Connection, args: dict, ctx, got: Got, stop) -> 
         return said or "这一次没转出文件来。"
     for path in paths:
         _offer(ctx, file_id=_registered_id(conn, path), name=Path(path).name, path=path, note=said)
-    tail = "　转出来的文件已经放进对话里了，用户点卡片上的「打开」就能看。"
+    tail = _OFFERED.format("")
     if got.notes:
         tail += "　取件说明：" + "；".join(got.notes)
     return said + tail
@@ -508,7 +510,7 @@ def check_files(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
     → `report_text.build` 出两节报告（要核实的 / 其他可关注的；对上了什么与没核成的
     都在第二节，2026-09-20 起的形状）。
     `use_ai=true` 时改走 `ai_review.run_ai_check`——AI 先看文件理解语义，**数字仍然由
-    模块算**（铁律 1），AI 的意见单列成「AI 看出来的，需人工核实」。
+    模块算**（铁律 1），AI 的意见是报告里 rule_id 以 `ai-` 开头的那几条。
     """
     from bll.check.from_files import describe_boxes, read_box
 
@@ -529,9 +531,7 @@ def check_files(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
     boxes = [read_box(paths, label=label, should_stop=stop) for label, paths in jobs]
     if not any(b.has_content() for b in boxes):
         # 扫描件与照片 2026-09-23 起也读（先让视觉模型抄成文字）；走到这儿是连抄都没抄出来
-        return ("这几份文件里没有一份读得出可核对的内容（扫描件与照片靠视觉模型抄录，"
-                "这一次没抄出来，就算读不出，得人工核对）。各框的情况："
-                + describe_boxes(boxes))
+        return "这几份文件里没有一份读得出可核对的内容。各框的情况：" + describe_boxes(boxes)
 
     vocab, vocab_note = _vocabulary(conn)
     cfg = _rules_cfg()
@@ -541,8 +541,10 @@ def check_files(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
 
         got = run_ai_check(boxes, rules_cfg=cfg, vocab=vocab)
         report = got.report
-        ai_note = (f"AI 那一步：用的是 {got.model or '未提供'}。" if got.ok
-                   else f"AI 那一步没成：{got.error or '未提供原因'}；下面这份是模块按规则跑出来的。")
+        # 只回给模型（读的工具，结果在工具条「展开」里）：模型要知道 use_ai 这一趟成没成，好如实回答。
+        # 2026-10-15 改了措辞（不再写「AI 那一步…」）
+        ai_note = (f"模型 {got.model or '未提供'} 看过这几份文件。" if got.ok
+                   else f"模型没看成：{got.error or '未提供原因'}；报告是按规则跑的。")
         if got.notes:
             from bll.check.ai_review import dedupe_notes
 
@@ -593,7 +595,7 @@ def _vocabulary(conn: sqlite3.Connection):
         import sys
 
         print(f"[ai] 语义词表读不到，本次按字面比: {exc!r}", file=sys.stderr, flush=True)
-        return Vocabulary(), f"这一次没用上知识库「归一词典」里的语义词表，文字只按字面比——原因：{exc}"
+        return Vocabulary(), f"这一次没用上知识库「归一词典」：{exc}"
 
 
 # ---------------------------------------------------------------- 刚放进来的那份

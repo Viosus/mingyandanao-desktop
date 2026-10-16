@@ -146,14 +146,14 @@ def test_the_missing_info_dialog_marks_the_factory_value_until_someone_changes_i
 
     QApplication.instance() or QApplication([])
     key = PROGRAM_ASK + "钢化标"
-    dlg = MissingInfoDialog("加工承揽合同", [(key, "钢化标", "打CCC+代码")], [], factory={key: "打CCC+代码"})
+    dlg = MissingInfoDialog("加工承揽合同", [(key, "钢化标", "打CCC+代码")], factory={key: "打CCC+代码"})
     try:
         names = [w.text() for w in dlg.findChildren(QLabel) if w.objectName() == "missingInfoField"]
         assert names == ["钢化标" + FROM_FACTORY], names
         assert dlg.filled() == {key: "打CCC+代码"}
     finally:
         dlg.deleteLater()
-    dlg = MissingInfoDialog("加工承揽合同", [(key, "钢化标", "")], [], factory={key: "打CCC+代码"})
+    dlg = MissingInfoDialog("加工承揽合同", [(key, "钢化标", "")], factory={key: "打CCC+代码"})
     try:
         names = [w.text() for w in dlg.findChildren(QLabel) if w.objectName() == "missingInfoField"]
         assert names == ["钢化标"], "预填的不是本厂那一份（空着问）就不标"

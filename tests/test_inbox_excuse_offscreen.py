@@ -4,9 +4,11 @@
 - 右键「不算缺…」弹小窗（`ui/widgets/inbox_excuse_dialog.py`），缺省「只这一单」：存进这一单那一格，这一项挪进收起的
   「不算缺」组、卡片计数跟着变、能撤回；
 - 「以后都不算缺」**只在按公司下发的开关打开时摆出来**（拍板第 4 条），交成待确认的收件规则、这一单也先不算缺；
-  同一项同范围同处理的不再交，同一项范围不同的待确认提议点名，交成了写明老版机器上照旧算缺；
+  同一项同范围同处理的不再交（2026-10-15 起不再点名范围不同的待确认提议、不再写「老版机器上照旧算缺」：
+  界面上不留提醒）；
 - 被规则放过的行右键「这一单还是要问」只管这一单、能撤回；「看规则」跳到知识库「AI 规矩」并选中那一条；
-- 小窗摆数据：这一单还有几份文件 AI 没读到内容、拿草拟的规则对这一单与这次核对过的另外几单当场试跑的结果；
+- 小窗摆数据：拿草拟的规则对这一单与这次核对过的另外几单当场试跑的结果（2026-10-15 起不再摆「这一单有 N 份文件
+  AI 没读到内容」那一行）；
   订单没有客户时范围不给缺省；判控制项时提示条点名跟着不问的下游。
 库是临时 SQLite（`db.connect` 钉到它上面）；调度自动排、线程当场跑完（conftest 的 `SYNC`）；零模型。
 """
@@ -351,13 +353,13 @@ def test_proposing_stores_a_pending_rule_and_waives_this_order(page, switch):
     assert int(log["order_id"]) == page.ids["A"], "交规则那一笔挂在那一单上"
     hint = page._hint.text()                                                  # noqa: SLF001
     assert hint.startswith(f"已交待确认的收件规则「收件：封胶不算缺（加工是中空）」（编号 {rid}）；这一单已标不算缺")
-    assert hint.endswith("；老版机器上这一项照旧算缺"), hint
+    assert "老版机器" not in hint, hint                       # 2026-10-15 那条提醒删了
     assert _group(panel, "sealant").startswith("不算缺") and _missing(page, "A") == before - 1
     assert f"待审核：规则「收件：封胶不算缺（加工是中空）」（编号 {rid}）" in panel.row_for("sealant").toolTip(0)
     assert {"看规则", "撤回不算缺"} <= set(_menu(panel, "sealant"))
 
 
-def test_the_same_rule_is_not_submitted_twice_and_a_sibling_proposal_is_named(page, switch):
+def test_the_same_rule_is_not_submitted_twice_and_a_sibling_proposal_is_not_named(page, switch):
     switch(True)
     panel = _enter(page, "A")
     _excuse(panel, "sealant", _rule("加工是中空"))
@@ -372,12 +374,11 @@ def test_the_same_rule_is_not_submitted_twice_and_a_sibling_proposal_is_named(pa
     assert page._hint.text() == (                                             # noqa: SLF001
         f"没再交：同一项、同一个范围、同样处理的「收件：封胶不算缺（加工是中空）」（编号 {first}，待确认）已经有了")
     assert _group(panel, "sealant").startswith("没收到"), "没勾「这一单也先不算缺」：这一单不动"
-    # 同一项、范围不同（只这家）：照交，并点名那一条待确认的
+    # 同一项、范围不同（只这家）：照交；2026-10-15 起不再点名那一条待确认的、不再接「老版机器上…」（界面上不留提醒）
     _excuse(panel, "sealant", _rule(mine=True))
     hint = page._hint.text()                                                  # noqa: SLF001
     assert hint.startswith("已交待确认的收件规则「收件：封胶不算缺（别家门窗）」"), hint
-    assert f"同一项还有待确认的「收件：封胶不算缺（加工是中空）」（编号 {first}）" in hint
-    assert hint.endswith("老版机器上这一项照旧算缺")
+    assert "同一项还有待确认的" not in hint and "老版机器" not in hint, hint
     conn = _conn(page)
     try:
         assert conn.execute("SELECT COUNT(*) FROM rules").fetchone()[0] == 2
@@ -461,7 +462,10 @@ def test_a_rule_on_a_control_item_needs_a_scope(page, switch):
 
 # ======================================================================= 小窗里的数据
 
-def test_the_window_shows_unread_files_and_the_trial(page, switch):
+def test_the_window_shows_the_trial_and_not_the_unread_files(page, switch):
+    """2026-10-15 用户：界面上不说 AI 怎么干的活（铁律 12 延伸）——窗顶那一行「这一单有 N 份文件 AI 没读到内容：…」
+    不摆了；试跑结果照旧。"""
+    from PySide6.QtWidgets import QLabel
     from datetime import timedelta
 
     from bll import clock
@@ -485,17 +489,17 @@ def test_the_window_shows_unread_files_and_the_trial(page, switch):
     seen = {}
 
     def inspect(dlg):
-        seen["unread"] = (dlg._unread.text() if not dlg._unread.isHidden() else "")
+        seen["labels"] = [w.text() for w in dlg.findChildren(QLabel)]
+        seen["has_unread"] = hasattr(dlg, "_unread")
         ps.pick_rule_mode(dlg)
         ps.pick_conds(dlg, "加工是中空")
         ps.set_why(dlg, "返利另谈")
         seen["trial"] = ps.trial_text(dlg).splitlines()
         dlg.reject()
     _excuse(panel, "rebate", inspect)
-    # 2026-10-11 起图纸也交给 AI 读：那张 DWG 算「还没读的」（原先是「DWG / DXF 图纸 1 份」），和 A合同 / A料单
-    # 那两份一起是 3 份还没读的（这一页的夹具不装模型，谁都没读）
-    assert seen["unread"].startswith("这一单有 5 份") and "AI 没读到内容：14 天前登记的 1 份、" \
-        "上次没读成 1 份、还没读的 3 份" in seen["unread"], seen["unread"]
+    # 这一单照样有没读到内容的文件（图纸、老资料、读不出的那份），窗上一个字都不说
+    assert not seen["has_unread"]
+    assert not any("没读到内容" in t or "AI" in t for t in seen["labels"]), seen["labels"]
     # 列着的另外两单：B 是混单（加工里还有钢化单片）、C 的加工没收到——都套不上
     assert seen["trial"] == ["这一单套得上", "这次核对过的另外 2 单里，「是否有返利」没收到或没收齐的 2 单，能套上 0 单"]
 
@@ -603,8 +607,8 @@ def test_the_windows_carry_only_names_and_data(monkeypatch):
     from ui.widgets.inbox_excuse_dialog import InboxExcuseDialog, demo_kwargs
     from ui.widgets.inbox_panel import InboxAnswerDialog
 
-    for name in ("inboxExcuseUnread", "inboxExcuseTrial", "inboxExcuseScopeMine", "inboxExcuseCond"):
-        monkeypatch.setitem(allow.DATA_LABELS, name, "「不算缺」小窗：没读到的文件、试跑结果、客户与条件的值（数据）")
+    for name in ("inboxExcuseTrial", "inboxExcuseScopeMine", "inboxExcuseCond"):
+        monkeypatch.setitem(allow.DATA_LABELS, name, "「不算缺」小窗：试跑结果、客户与条件的值（数据）")
     dlg = InboxExcuseDialog(None, **demo_kwargs())
     answer = InboxAnswerDialog(None, label="是否有返利", kind="choice", options=("是", "否"), can_excuse=True)
     try:
@@ -702,7 +706,7 @@ def test_a_partly_received_row_offers_the_partial_option(page, switch):
     assert ctx is not None and ctx["actions"] == [(policy.PARTIAL_OK, policy.ACTION_ZH[policy.PARTIAL_OK])]
 
 
-def test_proposing_names_an_opposite_rule_and_the_items_that_follow(page, switch):
+def test_proposing_does_not_name_an_opposite_rule_but_names_the_items_that_follow(page, switch):
     switch(True)
     conn = _conn(page)
     try:
@@ -713,7 +717,9 @@ def test_proposing_names_an_opposite_rule_and_the_items_that_follow(page, switch
     panel = _enter(page, "A")
     _excuse(panel, "sealant", _rule("加工是中空"))
     hint = page._hint.text()                                                  # noqa: SLF001
-    assert f"说法相反的「收件：封胶算缺（加工是中空）」（编号 {opp}，已确认）也在" in hint, hint
+    # 2026-10-15 界面上不留提醒：原先接「说法相反的「…」也在」，删了（规则照交）
+    assert "说法相反的" not in hint and f"编号 {opp}" not in hint, hint
+    assert hint.startswith("已交待确认的收件规则"), hint
     # 控制项：交规则时提示条点名跟着不问的下游
     _excuse(panel, "shape", _rule(mine=True, why="这家一律不做异形"))
     hint = page._hint.text()                                                  # noqa: SLF001

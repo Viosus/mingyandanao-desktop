@@ -33,6 +33,10 @@
   （铁律 1），在 flags 里加一句「这几格按临时信息填的：交货时间、需方。」，叫法用模板上那一格的标签；
   值一个字不改。逐片明细与钱是程序照 Excel 原件读的那一种，临时信息改不动它们——临时信息点名了哪一片、
   写了定金合计，就说一句没按它改（`_program_ignores_notes`）。
+
+2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——`FormResult.flags` 里讲模型怎么干的活的
+那几句（复查结论、「先让视觉模型抄了一道」、「没经过模型」、「模型说明：…」）在源头删了；`say`（复查那几步的进度）
+随复查的进度一起删了。flags 本身照旧生成，界面上不摆（`any_export.render_plan` 只说一句结果）。
 """
 
 from __future__ import annotations
@@ -76,7 +80,7 @@ class FormResult:
     rows_from: str = ""
     #: 这一次带了哪几条规则（标题，按发给模型的顺序）——给人看「这次按什么规矩填的」（2026-09-30）
     rule_titles: list[str] = field(default_factory=list)
-    #: AI 逐条复查的结果（`bll/formats/rule_review.ReviewResult`）；这种单据不复查时是 None
+    #: 逐条复查的结果（`bll/formats/rule_review.ReviewResult`，只进回执）；这种单据不复查时是 None
     review: object = None
     #: 这一次转换的上下文（`conversion_context.ConversionContext`，2026-10-06）；人答完缺漏确认窗后重算要用
     context: object = None
@@ -712,20 +716,16 @@ def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
 
 def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                   progress: Callable[[int], None] | None = None,
-                  should_stop=None, say: Callable[[str], None] | None = None,
-                  reviewed=None) -> FormResult:
+                  should_stop=None, reviewed=None) -> FormResult:
     """让 qwen 把一份文件的内容填成单据表单。返回可直接渲染的 data / values。
 
-    `say`：一句话的进度（复查那几步用；`progress` 只报收到了多少字）。
+    `progress` 只报收到了多少字（2026-10-15 起复查那几步不报进度，`say` 删了）。
     `reviewed`（2026-10-06）：人在逐格核对窗里核过的料单表（`ScanTable`）。给了且勾上了行，逐片明细就用它
     （同 Excel 料单由程序直接读那一支），不再让模型重读同一张图。"""
     out = FormResult()
     if not content.ok:
         out.note = content.note
         return out
-    #: 原文是不是模型自己抄出来的（图片那条走过 transcribe_first）。
-    #: 落地前那道回查要靠它说一句「查的是抄出来的字、不是原图」。
-    transcribed = False
     # 判据 `needs_transcribe`（2026-10-05）：图，或者「一份整页扫描的 PDF + 临时信息」里挂着的那份 PDF
     # ——正文已经有临时信息那一段，不先抄，下面「有字就只发字」那一支会把 PDF 静默丢掉
     if needs_transcribe(content):
@@ -735,15 +735,13 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         # **判据是「有没有图」不是「有没有文字」**（2026-09-20 修）：几份并在一起时，
         # 一份文字版 PDF + 一张照片这种组合里，正文是 PDF 的、照片的内容一个字都没进来，
         # 而下面只看 `content.text` ——照片就此静默消失。
-        content, said_first = transcribe_first(content, cfg=cfg, should_stop=should_stop,
-                                               progress=(lambda n: progress(n))
-                                               if progress is not None else None)
-        if said_first:
-            out.flags.append(said_first)
-            transcribed = True
+        # 「先抄了一道」那句不进 flags（2026-10-15：不说 AI 怎么干的活）
+        content, _said = transcribe_first(content, cfg=cfg, should_stop=should_stop,
+                                          progress=(lambda n: progress(n))
+                                          if progress is not None else None)
     if not content.text.strip() and content.raw_pdf is None:
         # 2026-09-28 铁律 12：只说结果，「换一张更清楚的照片，或者先用「提取文字」…」删了
-        out.note = "这份文件没有可读的文字，视觉模型也没从图上抄出字来。"
+        out.note = "这份文件里没读出文字。"
         return out
 
     from bll.formats.drawing_brief import prepare_mixed
@@ -836,7 +834,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         return out
     out.raw = obj
     # **append，不是整份重新赋值**（2026-09-23 修）：原先这里写 `out.flags = list(...)`，
-    # 把上面刚 append 的 `said_first`（视觉模型抄录那句）静默吞掉——干了的活说不出来。
+    # 把前面已经 append 的几句静默吞掉
     out.flags.extend(f for f in content.flags if f not in out.flags)
     out.flags.extend(f for f in said_mixed if f not in out.flags)
     if why_no_rules:
@@ -848,7 +846,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         # 「自提」被打了勾，图上一个字都没提过）。正式合同上印错运输责任比空着严重得多——
         # 规则 > AI（铁律 1）：不采信，两个框都空着，签之前人手工勾。
         obj["delivery_mode"] = None
-        out.flags.append("提货方式图纸上不会写，模型给的那一个没有依据、不采信——合同上两个框都空着")
+        out.flags.append("提货方式图纸上不会写，不采信——合同上两个框都空着")
     if isinstance(obj, dict) and knowledge.rule_pages:
         from bll.formats import rule_review
 
@@ -862,11 +860,10 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                 knowledge_text=knowledge.knowledge_text, rows_by_program=facts.has_rows,
                 fill_messages=fill_messages, fill_model=_text_model(), fill_thinking=_thinking(),
                 locked=("delivery_mode",) if from_drawing else (),
-                llm_cfg=cfg, should_stop=should_stop, progress=say,
+                llm_cfg=cfg, should_stop=should_stop,
                 precedence=ctx.precedence_lines(), protected=ctx.notes_cells(obj))
-            out.review = reviewed
+            out.review = reviewed       # 只进回执（2026-10-15：复查的结论不上屏）
             out.raw = obj
-            out.flags.extend(reviewed.flags)
     # **落地前逐格核对**（2026-09-23 用户「规则太多，qwen3.8 忘记规则」查出来的真问题）：
     # 这条出签章单据的路此前一道确定性校验都没有——`check_numbers` 的调用方在
     # ai_convert / custom_form / drawing_brief 都有，唯独这里零命中，而唯一的算术闸门
@@ -882,8 +879,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         except Exception:      # noqa: BLE001 - 读不出空白原版只少一条检查，不该让转换崩
             picture = ""
         checked = verify(obj, content.text, layout_key=layout_key, template=picture,
-                         cfg=cfg, from_model_text=transcribed,
-                         rows_by_program=facts.has_rows, row_reference=row_reference)
+                         cfg=cfg, rows_by_program=facts.has_rows, row_reference=row_reference)
         out.flags.extend(checked.flags)
         # 留一条回执（**只记长度与字段名，不记原文与值**）：「这一次忘了哪条」在此之前
         # 是量不出来的——`out.raw` 全仓没有一处读它，改动的收益只能凭感觉。
@@ -1054,7 +1050,7 @@ def _use_program_rows(out: FormResult, obj: dict, facts) -> None:
     obj["items"] = rows
     out.rows_from = "program"
     said = (f"逐片明细 {len(rows)} 行是程序直接从 Excel 料单读的（{'、'.join(facts.row_files)}），"
-            "一行不删、一行不改，没经过模型")
+            "一行不删、一行不改")
     if renamed:
         said += f"；玻璃配置按格式规矩改写了 {renamed} 种写法"
     out.flags.append(said)
@@ -1184,8 +1180,8 @@ def _build(out: FormResult, obj: dict, layout_key: str,
 
     out.data, out.values, out.ok = data, values, True
     texts = [t for t in (obj.get("texts") or []) if isinstance(t, dict) and t.get("body")]
-    said = _s(obj.get("note"))
-    bits = [f"qwen 读出 {len(items)} 行明细"]
+    # 模型自己写的「说明」（obj["note"]）不上屏（2026-10-15：不说 AI 怎么干的活）
+    bits = [f"读出 {len(items)} 行明细"]
     if extras:
         bits.append(f"{len(extras)} 行附加计费")
     if data["requirements"]:
@@ -1193,8 +1189,6 @@ def _build(out: FormResult, obj: dict, layout_key: str,
     if texts:
         bits.append(f"另有 {len(texts)} 段文字（付款方式 / 备注这类）随产物附出")
         out.flags.extend(f"{_s(t.get('title')) or '一段文字'}：{_s(t.get('body'))[:60]}" for t in texts[:5])
-    if said:
-        bits.append(f"模型说明：{said}")
     out.note = "。".join(bits)
 
 
@@ -1309,7 +1303,7 @@ def _totals(out: FormResult, data: dict, obj: dict, items: list, extras: list, *
             # 模型交回的这个合计在原文里逐字找不到（2026-10-12）：可能是它自己加的，也可能原件只写了大写金额
             # （「玖万叁仟…」）——分不清，所以照旧两个都不采用（给错数比不给数糟），只是不说成「原文写的是」
             unseen = bool(source_text.strip()) and not num_in_text(str(obj.get(src_key)), source_text)
-            head = f"模型读出来的是 {_fmt(said)}（原文里没找到这个数）" if unseen else f"原文写的是 {_fmt(said)}"
+            head = f"读出来的是 {_fmt(said)}（原文里没找到这个数）" if unseen else f"原文写的是 {_fmt(said)}"
             out.flags.append(f"合计{zh}对不上：{head}，"
                              f"逐行加出来是 {_fmt(got)}"
                              "——两个都没采用")

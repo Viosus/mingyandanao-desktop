@@ -246,7 +246,9 @@ def test_the_layout_path_goes_through_the_real_template(monkeypatch, tmp_path) -
     assert path and Path(path).suffix == ".xlsx"
     wb = openpyxl.load_workbook(path)
     assert "加工承揽合同" in wb.sheetnames
-    assert "逐格核对" in said and "**" not in said          # 铁律 5：产物文案纯文字
+    assert "**" not in said                                 # 铁律 5：产物文案纯文字
+    # 2026-10-15：结果只说一句，「这份是模型从原文读出来再套版式的，签字盖章之前逐格核对」不再接上
+    assert "逐格核对" not in said and "模型" not in said and "要注意的" not in said, said
 
 
 # ------------------------------------------ ④ 把空白原版本身喂给模型（2026-09-17 用户）

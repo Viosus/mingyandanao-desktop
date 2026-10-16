@@ -82,7 +82,8 @@ def shown_text(page) -> str:
     key, value = value_of(page)
     return f"{key_label(key)} 常用值：{value}" if key else str(page.body or "")
 
-NOT_LOGGED_IN = "没登录公司账号，记不了「用户记忆」（不登录时记下的会变成全公司共享）。"
+#: 2026-10-15：后面原先接「（不登录时记下的会变成全公司共享）」——说明，删了（铁律 12 延伸）
+NOT_LOGGED_IN = "没登录公司账号，记不了「用户记忆」。"
 
 CHAT_HEAD = ("【用户记忆：这个人自己的习惯与常用说法，不是库里的数据；涉及订单、文件、金额等库里的事实，"
              "一律以查询为准】")
@@ -298,7 +299,7 @@ def edit(conn, page_id, body: str) -> str:
         return NOT_LOGGED_IN
     body = str(body or "").strip()
     if not body:
-        return "内容是空的，没存（要删就点删除）。"
+        return "内容是空的，没存。"
     from bll.knowledge import store
     from bll.knowledge.sources import current_proposer_label, refresh_snapshot
 

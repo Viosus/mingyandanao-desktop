@@ -208,12 +208,22 @@ def test_direct_pdf_does_not_claim_pages_are_missing(tmp_path) -> None:
     assert not any("没有进来" in f for f in got.flags), got.flags
 
 
-# ------------------------------------------------ ⑥ 钱的提示不许被省略号吃掉
+# ------------------------------------------------ ⑥ 钱的提示（2026-10-15 起不再接在结果后面）
 
-def test_money_warnings_come_first() -> None:
-    from bll.formats.any_export import _money_first          # noqa: PLC2701
+def test_flags_stay_in_the_plan_and_out_of_the_result_line(tmp_path) -> None:
+    """原先这里锁「钱的提示排最前、不许被省略号吃掉」（`_money_first`）。2026-10-15 用户：界面上不留提醒
+    ——结果只说一句，flags 一条都不拼上去（`_money_first` 随之删了）；flags 本身照旧生成在 plan 里。"""
+    from bll.formats import any_export
+    from bll.formats.ai_form import FormResult
+    from bll.formats.any_export import DocPlan, render_plan
 
+    assert not hasattr(any_export, "_money_first")
     flags = ["这份 PDF 上划出了 1 张表", "有行没读出数量", "提货方式认不出来",
              "合计金额对不上：原文写的是 93395.15，逐行加出来是 85657.18"]
-    assert "合计金额对不上" in _money_first(flags)[0]
-    assert len(_money_first(flags)) == len(flags), "只换顺序，一条都不许少"
+    form = FormResult(ok=True, data={"customer": "甲", "items": []}, values={"customer": "甲"})
+    plan = DocPlan(layout_key="statement", title="对账单（带序号）", form=form, ok=True, flags=list(flags))
+    path, said = render_plan(plan, out_path=tmp_path / "对账单.xlsx")
+    assert path, said
+    assert said.startswith("已按《对账单（带序号）》的版式出好：")
+    assert "合计金额对不上" not in said and "要注意的" not in said, said
+    assert plan.flags == flags, "flags 照旧生成，一条都不少"

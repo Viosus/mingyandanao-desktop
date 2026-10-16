@@ -95,7 +95,9 @@ def test_sniff_file_reads_only_the_head_and_never_raises(tmp_path) -> None:
 
 
 def test_texts_match_the_server_and_are_plain() -> None:
-    assert audio_sniff.UNKNOWN_FORMAT_MSG == "这个录音格式认不出来，请导出为 wav 或 mp3 后再导入"
+    # 2026-10-15 界面上不留提醒：只说认不出来（服务器原话的前半句），「请导出为 wav 或 mp3 后再导入」那半句删了
+    assert audio_sniff.UNKNOWN_FORMAT_MSG == "这个录音格式认不出来"
+    assert "请" not in audio_sniff.UNKNOWN_FORMAT_MSG
     assert audio_sniff.SNIFF_BYTES == 16
     assert audio_sniff.FILE_FILTER.split(";;")[1] == "所有文件 (*)"
     assert "*.3gp" in audio_sniff.FILE_FILTER and "*.wav" in audio_sniff.FILE_FILTER

@@ -747,9 +747,9 @@ def test_detail_renders_every_block_from_a_contract_shaped_fixture() -> None:
     texts = d.visible_texts()
     joined = "\n".join(texts)
     for piece in ("幕墙玻璃报价与交期", "记录 #11", "录音 2026-09-23 10:36", "联系人 王总",
-                  "报价跟进", "生意洽谈（AI 判定）", "本场信息",
+                  "报价跟进", "生意洽谈", "本场信息",
                   "录音中有 1 通来电或语音通话", "定下的事", "「9 月底交货」",
-                  "03:12", "「老王的儿子今年高考」", "「交期能不能提前」", "AI 整理，未对上原话",
+                  "03:12", "「老王的儿子今年高考」", "「交期能不能提前」",
                   "「370 可以接受」", "发报价单", "原话：「回去把报价发我」", "时间要求：明天",
                   "玻璃明细", "明细 1 · 6+12A+6 超白钢化中空", "1200 × 2400 mm · 12 片 · 加工：磨边",
                   "370 元/㎡", "19000 元", "录单前检查", "【缺漏】交货地址没说", "【风险】账期没谈",
@@ -759,6 +759,9 @@ def test_detail_renders_every_block_from_a_contract_shaped_fixture() -> None:
     assert "重新生成复盘" in joined                       # 2026-09-27 S7：已复盘的场摆这颗键
     # 2026-09-28 铁律 12：名字不带括号里的用法、数据的来历不接下一步（「可回听」「请回听核实」「仅供参考」）
     for gone in ("可回听", "请回听核实", "仅供参考", "位置见转写全文"):
+        assert gone not in joined, gone
+    # 2026-10-15 界面上不说 AI 怎么干的活：「（AI 判定）」「AI 整理，未对上原话」不摆了
+    for gone in ("（AI 判定）", "AI 整理", "未对上原话"):
         assert gone not in joined, gone
     assert not _offenders([("详情", t) for t in texts]), _offenders([("详情", t) for t in texts])
     # 过程提醒里不再重复录单前检查列过的缺漏 / 风险
@@ -775,9 +778,9 @@ def test_transcript_is_fetched_only_when_its_tab_is_first_opened() -> None:
     page.wait_idle(3000)
     assert fake.names().count("get_transcript") == 1
     joined = "\n".join(d.visible_texts())
-    from ui.widgets.brain.visit_detail import SPEAKER_INFERRED_TEXT
-    assert SPEAKER_INFERRED_TEXT in joined                # 数据的来历（「仅供参考」那半句不上屏）
-    assert "销售（AI 推断）" in joined and "客户（AI 推断）" in joined
+    # 2026-10-15 界面上不说 AI 怎么干的活：「说话人角色由 AI 推断」那一行与说话人后面的「（AI 推断）」都不摆了
+    assert "AI" not in joined
+    assert "销售" in joined and "客户" in joined
     assert "第 01:30 起有一通电话（约 1 分钟），现场录音中断" in joined
     assert "本场章节" in joined and "00:00–01:00　寒暄" in joined
     d.set_tab("review")
@@ -964,7 +967,7 @@ def test_info_dialog_builds_offline_and_greys_out() -> None:
     ok = VisitInfoDialog(None, MeetingDetail.from_api(DETAIL_11))
     assert ok.button("contact").isEnabled() and ok._values.get("contact", "") == "王总"  # noqa: SLF001
     assert ok.button("share").text() == "撤回共享"
-    assert ok._values.get("kind", "") == "生意洽谈（AI 判定）"        # noqa: SLF001
+    assert ok._values.get("kind", "") == "生意洽谈"                  # noqa: SLF001 - 2026-10-15 不接「（AI 判定）」
     ok.pick("purpose")
     assert ok.chosen_action() == "purpose"
     assert VisitInfoDialog.ask(None, no_customer, exec_dialog=False) == ""
@@ -985,8 +988,9 @@ def test_info_purpose_patch_says_the_recap_is_not_recomputed(monkeypatch) -> Non
     assert page.wait_idle(5000)
     assert ("patch_meeting", 11, {"visit_purpose": "需求洽谈"}) in fake.calls
     msg = page.detail_state().message()
-    # 只说事实（2026-09-28 铁律 12：原先接「要按新的来就点「重新生成复盘」」）
-    assert msg == "目的已改成「需求洽谈」。" + ma.KIND_CHANGED_TEXT
+    # 只说结果（2026-09-28 铁律 12：原先接「要按新的来就点「重新生成复盘」」；2026-10-15 起
+    # 「复盘没有跟着重算」那条尾巴也删了）
+    assert msg == "目的已改成「需求洽谈」。"
     assert "「重新生成复盘」" not in msg
     assert seen["kw"]["current"] == "报价跟进" and seen["kw"]["clear_text"] == "清除标注"
     assert "需求洽谈" in seen["options"]
@@ -1007,9 +1011,9 @@ def test_info_kind_clear_hands_back_to_ai(monkeypatch) -> None:
     assert page.wait_idle(5000)
     assert ("patch_meeting", 11, {"conversation_kind": None}) in fake.calls
     # 键上只是名字（铁律 12：原先是「清除（交回 AI 判定）」，括号里那半句是说明）；
-    # 交回 AI 这件事由点完之后那句结果来说
+    # 点完之后那句结果只说清除了（2026-10-15：不说 AI 怎么干的活）
     assert seen["kw"]["clear_text"] == ma.KIND_CLEAR_LABEL == "清除"
-    assert page.detail_state().message().startswith("对话性质已交回 AI 判定。")
+    assert page.detail_state().message() == "对话性质已清除。"
 
 
 def test_info_customer_and_contact_patch(monkeypatch) -> None:
@@ -1736,7 +1740,8 @@ def test_stopped_and_transcribing_meetings_cannot_be_played(tmp_path) -> None:
 
 
 def test_finish_asks_first_and_says_unsent_audio_would_be_lost() -> None:
-    """C3：「生成复盘」前先问一句——手机上没传完的录音，生成之后就再也传不上来了。没确认就不发。"""
+    """C3：「生成复盘」前先问一句——手机上没传完的录音，生成之后就再也传不上来了。没确认就不发。
+    2026-10-15 起确认框只留问题（不可逆那半句删了），闸照旧。"""
     from activity.meetings_activity import FINISH_CONFIRM_BODY, confirm_dialog
 
     page, fake = _loaded()
@@ -1747,7 +1752,7 @@ def test_finish_asks_first_and_says_unsent_audio_would_be_lost() -> None:
     assert "finish_meeting" not in fake.names()
     dlg = page._last_confirm                             # noqa: SLF001
     assert dlg is not None and ps.body_text(dlg) == FINISH_CONFIRM_BODY
-    assert "再也传不上来" in ps.body_text(dlg) and "补传本机录音并生成复盘" not in ps.body_text(dlg)
+    assert "再也传不上来" not in ps.body_text(dlg) and "补传本机录音并生成复盘" not in ps.body_text(dlg)
     assert dlg._ok.text() == "仍然生成"                    # noqa: SLF001
     assert dlg._cancel.isDefault()                       # noqa: SLF001 - 危险动作：缺省在「取消」
     same = confirm_dialog(None, "finish")                # Win7 排查脚本建的那扇，同一份字
@@ -1888,7 +1893,8 @@ def test_a_meeting_deleted_on_the_phone_stops_the_poll_and_says_so() -> None:
     fake.total -= 1
     page._poll_tick()                                   # noqa: SLF001
     assert page.wait_idle(5000)
-    assert "这一场已经不在了，可能在手机上删掉了" in page.detail_state().message()
+    assert ma.DETAIL_GONE_TEXT in page.detail_state().message()
+    assert "可能在手机上删掉了" not in page.detail_state().message()       # 2026-10-15 猜的原因删了
     assert not poll_active(page)
     n = fake.names().count("get_meeting")
     page._poll_tick()                                   # noqa: SLF001
@@ -2072,16 +2078,18 @@ def test_a_result_said_while_away_survives_coming_back_to_an_empty_list() -> Non
     assert page.list_state().message() == NO_MEETINGS_TEXT
 
 
-def test_finish_confirm_is_the_question_with_its_irreversible_half() -> None:
-    """「生成复盘」确认框只剩问题 + 不可逆那半句（2026-09-28 铁律 12）；原先还叫人去手机上确认、
-    点「补传本机录音并生成复盘」，详情那一条说明也同样指路——两处都删了。"""
+def test_finish_confirm_is_only_the_question() -> None:
+    """「生成复盘」确认框只剩问题（2026-09-28 铁律 12 删了指路；2026-10-15 用户「检查所有页面上的提醒文字，全删」
+    之后不可逆那半句也删了）。三扇确认框都一样。"""
     from activity.meetings_activity import FINISH_CONFIRM_BODY
 
-    assert FINISH_CONFIRM_BODY.startswith(ma.FINISH_CONFIRM_TITLE)
-    assert "再也传不上来" in FINISH_CONFIRM_BODY
+    assert FINISH_CONFIRM_BODY == ma.FINISH_CONFIRM_TITLE == "现在就生成复盘？"
+    assert "再也传不上来" not in FINISH_CONFIRM_BODY
     assert "「" not in FINISH_CONFIRM_BODY and "先在手机上" not in FINISH_CONFIRM_BODY
-    assert ma.DELETE_CONFIRM_BODY == "删掉这场录音？删了找不回来。"
-    assert ma.RERUN_CONFIRM_BODY.startswith(ma.RERUN_CONFIRM_TITLE)
+    assert ma.DELETE_CONFIRM_BODY == "删掉这场录音？"
+    assert ma.RERUN_CONFIRM_BODY == ma.RERUN_CONFIRM_TITLE == "重新生成复盘？"
+    for body in (ma.DELETE_CONFIRM_BODY, ma.RERUN_CONFIRM_BODY):
+        assert "找不回来" not in body and "重建" not in body and "AI" not in body
 
 
 def test_the_refresh_key_is_named_by_its_name_and_the_poll_message_points_nowhere() -> None:
@@ -2350,10 +2358,9 @@ def test_a_second_upload_while_one_runs_is_refused(tmp_path, monkeypatch) -> Non
 
 
 def test_quit_notes_say_what_happens_to_an_upload_and_a_rerun(tmp_path, monkeypatch) -> None:
-    """退出确认框：上传会被中断、删空记录、最多等十几秒（「写不打断」的有意例外）；
-    重新生成复盘会等它做完（最多约 3 分钟）。两句都由任务自带（`quit_note`），壳层照拼。
-    十几秒 = 一秒上下停下正在发的那一块 + 最多 10 秒收拾空记录（S7 复核 4 / 5：写死「最多等 10 秒」是
-    只算了后一段）。"""
+    """退出确认框：上传与重新生成复盘各说一句在做什么（都由任务自带 `quit_note`，壳层照拼）。
+    2026-10-15 用户：界面上不留提醒——「会中断、删空记录、最多等十几秒」「会等它做完（最多约 3 分钟）」
+    那半句都删了；中断与等不等照旧由 `brain_tasks.wait_all` 管。"""
     _pick_kind(monkeypatch)
     fake = FakeClient()
     fake.upload_gate = threading.Event()
@@ -2361,10 +2368,9 @@ def test_quit_notes_say_what_happens_to_an_upload_and_a_rerun(tmp_path, monkeypa
     page.start_upload(_wav(tmp_path))
     assert _spin(lambda: 90 in uploading_ids(page))
     note = brain_tasks.busy_quit_note()
-    assert note == ma.UPLOAD_QUIT_TEXT
-    for piece in ("中断", "删掉", "最多等十几秒"):
-        assert piece in note, piece
-    assert "10 秒" not in note and "等它做完" not in note
+    assert note == ma.UPLOAD_QUIT_TEXT == "正在上传录音，还没传完。"
+    for piece in ("中断", "删掉", "最多等十几秒", "作废"):
+        assert piece not in note, piece
     fake.upload_gate.set()
     assert page.wait_idle(8000)
     assert brain_tasks.busy_quit_note() == ""
@@ -2373,8 +2379,8 @@ def test_quit_notes_say_what_happens_to_an_upload_and_a_rerun(tmp_path, monkeypa
     _open(page, 11)
     page.rerun(11)
     assert _spin(lambda: fake.started["rerun_debrief"].is_set())
-    assert brain_tasks.busy_quit_note() == ma.rerun_quit_note(180)
-    assert "等它做完" in ma.rerun_quit_note(180)
+    assert brain_tasks.busy_quit_note() == ma.rerun_quit_note() == "正在重新生成复盘，还没做完。"
+    assert "等它做完" not in ma.rerun_quit_note() and "看不到结果" not in ma.rerun_quit_note()
     assert page.wait_idle(8000)
 
 
@@ -2463,11 +2469,11 @@ def test_rerun_confirm_dialog_is_a_confirm_dialog_with_cancel_focus() -> None:
     assert "rerun_debrief" not in fake.names()
     dlg = page._last_confirm                            # noqa: SLF001
     body = ps.body_text(dlg)
-    # 2026-09-28 铁律 12：确认框只剩问题 + 会重写 / 会重建那半句（不可逆）；原先那段说明（多久、跑几次模型、
-    # 哪些待办保留）删了
-    assert body == ma.RERUN_CONFIRM_BODY and body.startswith(ma.RERUN_CONFIRM_TITLE)
-    for piece in ("整个重写", "待办会重建"):
-        assert piece in body, piece
+    # 2026-09-28 铁律 12：原先那段说明（多久、跑几次模型、哪些待办保留）删了；2026-10-15 起会重写 / 会重建
+    # 那半句也删了，确认框只剩问题（闸照旧：没确认就不发）
+    assert body == ma.RERUN_CONFIRM_BODY == ma.RERUN_CONFIRM_TITLE
+    for piece in ("整个重写", "待办会重建", "AI"):
+        assert piece not in body, piece
     assert dlg._ok.text() == ma.RERUN_CONFIRM_OK         # noqa: SLF001
     assert dlg._cancel.isDefault()                       # noqa: SLF001 - 缺省焦点在「取消」
     same = ma.confirm_dialog(None, "rerun")              # Win7 排查脚本建的那扇，同一份字
@@ -2486,11 +2492,10 @@ def test_rerun_on_a_failed_record_checks_the_transcript_first() -> None:
     assert ("get_transcript", 14) in fake.calls
     assert "rerun_debrief" not in fake.names()
     assert page.detail_state().message() == ma.RERUN_NO_TRANSCRIPT
-    # 三次复核 #213 那半截（「先下下来复制走、再删掉重传」）是下一步，2026-09-28 铁律 12 删了；
-    # 删不删得回来由删除确认那一问说（「删了找不回来」）。这里只说结果 + 原因
+    # 三次复核 #213 那半截（「先下下来复制走、再删掉重传」）是下一步，2026-09-28 铁律 12 删了。这里只说结果 + 原因
     msg = ma.RERUN_NO_TRANSCRIPT
-    assert "转写那一步就失败了" in msg and "播放录音" not in msg and "再删" not in msg
-    assert "找不回来" in ma.DELETE_CONFIRM_BODY
+    assert msg.startswith("没有重新生成：")
+    assert "转写那一步就失败了" in msg and "播放录音" not in msg and "再删" not in msg and "帮不上" not in msg
     play = action_button(d, "播放录音")
     assert play is not None and not play.isHidden() and play.isEnabled()
     fake.transcripts[14] = SEGMENTS
@@ -3031,8 +3036,8 @@ def test_upload_param_does_not_switch_to_team_or_open_a_record_first(monkeypatch
 
 
 def test_changing_purpose_says_the_recap_was_not_redone_and_points_nowhere(monkeypatch) -> None:
-    """复核 23：改了目的 / 性质之后那句话不许指向一颗不存在的键。2026-09-28 铁律 12 起一律不指路：
-    只说事实「复盘没有跟着重算。」（笔记是「笔记没有跟着重新整理。」），那颗键摆不摆都一样。"""
+    """复核 23：改了目的 / 性质之后那句话不许指向一颗不存在的键。2026-09-28 铁律 12 起一律不指路；
+    2026-10-15 起「复盘没有跟着重算」那条尾巴也删了：只说改成了什么，那颗键摆不摆都一样。"""
     def fake_choose(parent, title, options, **kw):
         return "需求洽谈" if title == "目的" else "business"
 
@@ -3045,17 +3050,17 @@ def test_changing_purpose_says_the_recap_was_not_redone_and_points_nowhere(monke
         page.run_info_action(action)
         assert page.wait_idle(5000)
         msg = page.detail_state().message()
-        assert "重新生成" not in msg and msg.endswith(ma.KIND_CHANGED_NOTE_TEXT), msg
+        assert "重新生成" not in msg and "没有跟着" not in msg, msg
     _open(page, 21)                                      # 已复盘、可只存在手机上
     page.run_info_action("purpose")
     assert page.wait_idle(5000)
     msg = page.detail_state().message()
-    assert "重新生成复盘" not in msg and msg.endswith(ma.KIND_CHANGED_TEXT), msg
+    assert "重新生成复盘" not in msg and msg == "目的已改成「需求洽谈」。", msg
     _open(page, 11)                                      # 那颗键摆着：同一句，不指向它
     page.run_info_action("kind")
     assert page.wait_idle(5000)
     msg = page.detail_state().message()
-    assert msg.endswith(ma.KIND_CHANGED_TEXT) and "「重新生成复盘」" not in msg, msg
+    assert msg.endswith("。") and "没有跟着" not in msg and "「重新生成复盘」" not in msg, msg
     assert "改了之后复盘不会自动重算" not in msg
 
 
@@ -3266,8 +3271,8 @@ def test_stop_swaps_the_quit_note_and_the_upload_key_tooltip(tmp_path, monkeypat
         st = page.list_state()
         trigger_action(st)                             # 停止
         note = brain_tasks.busy_quit_note()
-        assert note == ma.UPLOAD_STOPPING_QUIT_TEXT
-        assert "还没传完" not in note and "最多等十几秒" in note
+        assert note == ma.UPLOAD_STOPPING_QUIT_TEXT == "正在停止上传录音。"
+        assert "还没传完" not in note and "最多等十几秒" not in note
         tip = upload_button(page).toolTip()
         assert tip == ma.UPLOAD_LABEL                      # 悬停只剩名字（铁律 12），不说「可以停止」
         assert page.start_upload() == ma.UPLOAD_WAIT_STOPPING
@@ -3340,7 +3345,7 @@ def test_a_running_rerun_asks_on_quit() -> None:
     tasks = [t for t in brain_tasks.live_tasks() if t.label == "正在重新生成复盘"]
     assert len(tasks) == 1 and tasks[0].asks_on_quit is True
     assert tasks[0] in brain_tasks.asking_tasks()       # 壳层那一侧（标题栏 ×）按它问
-    assert brain_tasks.busy_quit_note() == ma.rerun_quit_note(180)
+    assert brain_tasks.busy_quit_note() == ma.rerun_quit_note()
     assert page.wait_idle(8000)
     assert not [t for t in brain_tasks.live_tasks() if t.asks_on_quit]
     assert not brain_tasks.asking_tasks()
@@ -3733,7 +3738,7 @@ def test_changing_purpose_while_a_rerun_is_held_does_not_point_at_the_grey_key(m
     page.run_info_action("purpose")
     assert page.wait_idle(5000)
     msg = page.detail_state().message()
-    assert msg.endswith(ma.KIND_CHANGED_TEXT) and "改了之后复盘不会自动重算" not in msg, msg
+    assert msg == "目的已改成「需求洽谈」。" and "改了之后复盘不会自动重算" not in msg, msg
     assert "「重新生成复盘」" not in msg and "刷新" not in msg     # 不指路（铁律 12）
 
 
@@ -3870,7 +3875,7 @@ def test_changing_purpose_while_a_rerun_runs_does_not_point_at_the_grey_key(monk
         page.run_info_action("purpose")
         assert _spin(lambda: "目的已改成" in page.detail_state().message())
         msg = page.detail_state().message()
-        assert msg.endswith(ma.KIND_CHANGED_TEXT), msg
+        assert "没有跟着重算" not in msg, msg
         assert "改了之后复盘不会自动重算" not in msg and "「重新生成复盘」" not in msg
     finally:
         gate.set()
@@ -4320,11 +4325,9 @@ def test_a_logged_out_refusal_goes_away_on_logging_back_in_with_records_on_the_l
     assert ma.UPLOAD_CANT_PREFIX not in page.list_state().message(), page.list_state().message()
 
 
-def test_playing_a_recording_says_which_cache_folder_it_landed_in(tmp_path, monkeypatch) -> None:
-    """四次复核 F3（#213 的后半）：转写就失败的场叫人先点「播放录音」把录音下到电脑上再删——可下下来的那份在本机缓存里、
-    按大小淘汰、「清理缓存」随时清，播放成了那一句原先只写文件名，人找不到它，删掉那场之后缓存一清就再也没有了。
-    现在写出文件夹与「会被自动清理」（数据 + 事实）。2026-09-28 铁律 12：原先还接「要留着，把它复制到别处存好」，
-    转写失败那句也教人先复制再删——两处下一步都删了。"""
+def test_playing_a_recording_says_only_that_it_opened(tmp_path, monkeypatch) -> None:
+    """四次复核 F3 原先在播放成了那一句后面写出缓存文件夹与「会被自动清理」；2026-09-28 铁律 12 删了「复制到别处存好」
+    那半句下一步，2026-10-15 用户「检查所有页面上的提醒文字，全删」之后缓存文件夹那一句提醒也删了——只说打开了哪一份。"""
     from bll import files_open
 
     monkeypatch.setattr(files_open, "open_file", lambda p: (True, "ok"))
@@ -4334,7 +4337,7 @@ def test_playing_a_recording_says_which_cache_folder_it_landed_in(tmp_path, monk
     assert page.wait_idle(5000)
     msg = page.detail_state().message()
     assert msg.startswith("已用电脑上的播放器打开录音"), msg
-    assert str(tmp_path) in msg and "会被自动清理" in msg
+    assert "会被自动清理" not in msg and "本机缓存里" not in msg
     assert "复制到别处" not in msg and "复制到别处" not in ma.RERUN_NO_TRANSCRIPT
 
 

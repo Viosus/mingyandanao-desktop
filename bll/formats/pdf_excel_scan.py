@@ -47,7 +47,8 @@
 
 做不到的，说在明处
 ------------------
-- 字是视觉模型认的，**恒要人核**（8-27 视觉实测口径不放宽）：结果那句话与工作簿最后一张「说明」都写着；
+- 字是视觉模型认的（8-27 视觉实测口径不放宽：产物不入库）；2026-10-15 起结果那句话与工作簿都不再说「需人工核对」
+  （用户「不要出现任何关于ai的工作状况的提醒文字」）；
   扫描件上没有文字层可对，核不了「这个数是不是原件上那个数」（实测仍会把 XYTJ 认成 XTTJ 这类小字）。
 - 字体只写宋体（扫描件看不出字体）；字号是按原件上的宽与高估的。
 - 碰着线的字（压在尺寸线上的标注）分不出来，跟线一起贴图；手写的字模型多半写「#」。
@@ -1766,14 +1767,14 @@ def read_scan_pages(path, indexes: list, params: dict, *, native: dict | None = 
             n = done[0]
         if progress is not None:
             try:
-                progress(f"视觉模型正在认扫描页：已认完 {n} / {total} 页……")
+                progress(f"正在读扫描页：已读完 {n} / {total} 页……")
             except Exception:               # noqa: BLE001 - 进度说不出不碍事
                 pass
         return index, page
 
     results: dict = {}
     if progress is not None:
-        progress(f"视觉模型正在认扫描页：共 {total} 页……")
+        progress(f"正在读扫描页：共 {total} 页……")
     workers = max(1, min(int(sp["scan_workers"]), total or 1))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for index, page in pool.map(one, indexes):

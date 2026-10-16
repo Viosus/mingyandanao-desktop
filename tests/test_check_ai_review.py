@@ -6,7 +6,8 @@
 - AI 不能推翻模块自己读出的东西，只能说一句「认法不一致」；
 - AI 意见里出现原文没有的数字 → 整条丢掉并说明（它不许算数）；
 - mock / 没东西可看 → 如实说，规则照跑；
-- 语义比对 → 每条以「AI 看出来的，需人工核实」开头，级别按配置；
+- 语义比对 → 发现的 rule_id 是 `ai-semantic`，级别按配置；正文不带署名（2026-10-15 起「AI 看出来的，
+  需人工核实：」那个开头删了，界面上不说 AI 怎么干的活）；
 - 给模型看的东西有上限、扫描件不给看；拖进框自动跑的那条路仍然零 AI。
 """
 
@@ -133,8 +134,12 @@ def test_ai_cannot_override_what_the_module_already_read(tmp_path) -> None:
     assert box.material_lists == [ml] and box.files[0].doc_kind == "material_list"
     assert any("以模块读出的为准" in n for n in res.notes)
     mapped = [f for f in res.report.findings if f.rule_id == "ai-mapping"]
-    assert len(mapped) == 1 and mapped[0].message.startswith(ar.AI_PREFIX)
-    assert "AI 认为是图纸" in mapped[0].message and "以模块读出的为准" in mapped[0].message
+    assert len(mapped) == 1
+    # 发现正文只说数据（这份像什么、按什么读的），署名「AI 看出来的」「AI 认为」与「以…为准」2026-10-15 删了
+    assert "是图纸（像一张图纸）" in mapped[0].message and "按料单读的" in mapped[0].message, mapped[0].message
+    for gone in ("AI 看出来的", "需人工核实", "AI 认为", "以模块读出的为准"):
+        assert gone not in mapped[0].message, gone
+    assert not hasattr(ar, "AI_PREFIX")
 
 
 # ---------------------------------------------------------------- 数字闸门与语义发现
@@ -171,18 +176,20 @@ def test_semantic_pairs_become_marked_findings_with_configured_severity(tmp_path
     res = ar.run_ai_check(boxes, rules_cfg=CFG, llm_cfg=LLM, chat_fn=_fake(payload))
     sem = [f for f in res.report.findings if f.rule_id == "ai-semantic"]
     assert len(sem) == 2, "same 的不出发现，只计数"
-    assert all(f.message.startswith(ar.AI_PREFIX) for f in sem)
+    assert all("看出来的" not in f.message and "需人工核实" not in f.message for f in sem)
+    assert all("AI 的理由" not in f.message for f in sem) and "理由：磨边工艺不同" in "".join(f.message for f in sem)
     by_sev = {f.severity: f for f in sem}
     assert set(by_sev) == {"warning", "info"}
     assert "不是一回事" in by_sev["warning"].message and "精磨四边" in by_sev["warning"].message
     assert "笼统" in by_sev["info"].message
     tally = {t.rule_id: t for t in res.report.tallies}["ai-semantic"]
-    assert tally.compared == 3 and tally.unit == "处文字" and "需人工核实" in tally.note
+    assert tally.compared == 3 and tally.unit == "处文字" and not tally.note   # 「AI 的判断，需人工核实」2026-10-15 删了
     # differ 与 broader 分开数：一个笼统一个具体不是「不是一个意思」（复核指出，2026-09-28）
     assert any("比了 3 处文字，1 处认为是一个意思，1 处认为不是一回事，1 处认为一个笼统一个具体"
                in n for n in res.notes), res.notes
     assert not any("不是一个意思" in n for n in res.notes)
     assert not any("下面" in n for n in res.notes), "铁律 12：说数就停，不指路"
+    assert not any("需人工核实" in n for n in res.notes), "2026-10-15：免责那半句删了"
 
 
 def test_ai_can_name_the_key_columns_for_two_plain_tables(tmp_path) -> None:
@@ -209,8 +216,9 @@ def test_mock_mode_says_the_ai_did_not_look_and_the_rules_still_run(tmp_path) ->
     res = ar.run_ai_check([box], rules_cfg=CFG, llm_cfg={"mock": True})
     assert not res.ok and "mock" in res.error
     assert res.report is not None, "AI 没成，模块那份报告照样有"
-    assert res.describe_lines()[0].startswith("AI 这一步没成")
-    assert "下面" not in res.describe_lines()[0], "铁律 12：只说没成与结果，不指路"
+    # 核对页那块「AI 这一步没成：…」（`describe_lines`）2026-10-15 撤了；原因只留在 error 里（对话那条路回给模型）
+    assert not hasattr(res, "describe_lines")
+    assert "AI 这一步" not in res.error
 
 
 def test_a_model_that_returns_prose_instead_of_json_is_reported(tmp_path) -> None:

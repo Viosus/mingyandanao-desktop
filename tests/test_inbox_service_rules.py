@@ -354,7 +354,7 @@ def _judged(conn, oid):
     return res
 
 
-def test_unasked_shape_and_drilling_keep_the_chip_off_done_and_the_factory_line_says_so(tmp_path):
+def test_unasked_shape_and_drilling_keep_the_chip_off_done(tmp_path):
     conn, oid = _order(tmp_path)
     _confirm_inferred(conn, oid)
     for key in ("salesman", "rebate", "fly_edge", "sealant", "seal_depth", "shape", "cnc"):
@@ -362,15 +362,15 @@ def test_unasked_shape_and_drilling_keep_the_chip_off_done_and_the_factory_line_
     res = _judged(conn, oid)
     assert res.tally.missing == 0 and res.excused() == 7
     assert res.chip() == ("异形 / 钻铣没问到", service.LEVEL_CONFIRM)
-    said = "异形 / 钻铣没问到，按不异形、不钻铣判的"
-    assert res.capability.summary.endswith(f"，{said}")
+    # 2026-10-15 用户「检查所有页面上的提醒文字，全删」：工厂判断那一行不再接「按不异形、不钻铣判的」
+    assert "判的" not in res.capability.summary
     assert f"工厂判断：{res.capability.summary}" in res.summary()
     # 只放过「是否异形」：只说异形那一半
     answers.fill(conn, oid, "cnc", "否", actor=_ACTOR)
     one = _judged(conn, oid)
     assert one.chip() == ("异形没问到", service.LEVEL_CONFIRM)
-    assert one.capability.summary.endswith("，异形没问到，按不异形判的")
-    # 没有产品明细（工厂判断本来就判断不了）时不接这一句
+    assert "没问到" not in one.capability.summary
+    # 没有产品明细：工厂判断本来就判断不了
     bare = new_db(tmp_path / "bare")
     oid2 = add_order(bare)
     answers.waive(bare, oid2, "shape", actor=_ACTOR)

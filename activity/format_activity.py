@@ -99,6 +99,14 @@ worker 不碰控件）。
   掉进 qwen 整理那条路、分页那一条还被当成版式交了过去。混着别的文件（主文件是图纸）照「一次只转一份」拦。
 - 「pdf要求用户的旋转的时候要把所有页用一列的方式列在旁边……也可以选择全部页一起旋转」：方向确认窗改成逐页
   （`ui/widgets/pdf_rotate_dialog.py`），`dlg.turns()` 交回每一页的角度，`pdf_rotate.apply_turns` 写进副本。
+
+2026-10-15 用户：「不要出现任何关于ai的工作状况的提醒文字」「检查所有页面上的提醒文字，全删」（铁律 12 延伸）：
+- 识别途中「图片已发给模型，等它看图……」「模型正在回传识别结果：已到第 N 行……」删了（有转圈与「停止」），
+  开头那句改成「正在识别……」；转换途中 bll 那一侧的「正在让 qwen…」也删了；
+- 缺漏确认窗不再摆 AI 复查那几处、也不再为它们单独弹窗；「先不出」那句只说没读出来的格数；
+  出完单据之后「有 N 格没读出来，单据上空着」不再接在结果后面；
+- 「转换规则」小窗里不带规则的那几句不提模型（「这一条转换不带规则。」）；
+- 识别完那句「自检发现 N 行有问题」后面的「（已标出、默认不勾选）」删了（勾不勾照旧由自检定）。
 """
 
 from __future__ import annotations
@@ -228,11 +236,12 @@ _TAKEOFF = "glass_takeoff"
 _PDF_SAME = "pdf_same"
 
 #: 「转换规则」小窗里，不带规则的那几条转换各摆的那一句事实（2026-10-05，`_rules_scope`）
-_NO_MODEL_SAID = "这一条转换不经过模型，不带规则。"
-_SHEET_SAID = "Excel 与 CSV 逐格照搬，不经过模型，不带规则。"
-_RAW_TEXT_SAID = "原样纯文字不带规则：文字直接从文件里抽，图片与扫描件只让模型逐字照抄。"
-_TAKEOFF_SAID = "玻璃尺寸统计不带规则：宽高由程序从图上读，模型只认部位与待确认。"
-_PDF_SAME_SAID = "照原样排版不带规则：有文字层的页照搬，扫描页只让视觉模型逐行照抄。"
+#: 2026-10-15 起这几句不提模型怎么干的活（用户：不讲 AI 的工作状况），只说带不带规则
+_NO_MODEL_SAID = "这一条转换不带规则。"
+_SHEET_SAID = "Excel 与 CSV 逐格照搬，不带规则。"
+_RAW_TEXT_SAID = "原样纯文字不带规则。"
+_TAKEOFF_SAID = "玻璃尺寸统计不带规则。"
+_PDF_SAME_SAID = "照原样排版不带规则。"
 
 #: 第二个框的标题，跟着目标变
 _OPTION_LABEL = {
@@ -260,36 +269,20 @@ class _RecognizeWorker(QThread):
     image_ready = Signal(bytes)     # 读到的图片字节（PDF 是渲染出的第一页），给左侧原图看
     progress = Signal(str)          # 识别途中的一句进度（中文），给提示条
 
-    #: 进度最快多久刷一次：流式一秒回十几段，段段刷提示条只是闪
-    _PROGRESS_EVERY_S = 0.7
-
     def __init__(self, path: str, parent=None) -> None:
         super().__init__(parent)
         self._path = path
-        self._t0 = 0.0
-        self._last_progress = 0.0
         self._stop = False
 
     def request_stop(self) -> None:
         """用户按了「停止」。"""
         self._stop = True
 
-    def _on_progress(self, chars: int, rows: int) -> None:
-        # 跑在工作线程里：只发信号，不碰控件。
-        import time
-
-        now = time.monotonic()
-        if now - self._last_progress < self._PROGRESS_EVERY_S:
-            return
-        self._last_progress = now
-        self.progress.emit(
-            f"模型正在回传识别结果：已到第 {rows} 行左右（已收 {chars} 字，"
-            f"用时 {now - self._t0:.0f} 秒）……")
+    # 识别途中「模型正在回传识别结果：已到第 N 行……」那句进度 2026-10-15 删了（用户：不讲 AI 的工作状况；
+    # 有转圈与「停止」），`_on_progress` 随之删了
 
     def run(self) -> None:  # noqa: D102
         try:
-            import time
-
             from bll.parsers.scan_material import read_image_bytes, recognize_material_photo
             from bll.parsers.scan_selfcheck import selfcheck
             from bll.store import db
@@ -307,7 +300,7 @@ class _RecognizeWorker(QThread):
             # 多页扫描件只识别第 1 页。以前这件事**一个字都不说**（函数 docstring 写着
             # 「其余页如实在说明里提醒」，而那句提醒从来没实现过），2026-09-16 补上。
             if pages > 1:
-                self.progress.emit(f"这份 PDF 共 {pages} 页，只识别第 1 页。正在发给模型……")
+                self.progress.emit(f"这份 PDF 共 {pages} 页，只识别第 1 页。")
             try:
                 conn = db.connect()
             except OSError as exc:
@@ -315,11 +308,7 @@ class _RecognizeWorker(QThread):
                 self.done.emit(None, f"打不开数据库，没法识别：{errtext.said(exc)}")
                 return
             try:
-                self._t0 = time.monotonic()
-                # 不写死秒数：看图那一步 flash 几秒、max 半分钟，模型名由服务器下发的配置定
-                self.progress.emit("图片已发给模型，等它看图……")
-                table = recognize_material_photo(data, source_file=self._path,
-                                                 conn=conn, progress=self._on_progress,
+                table = recognize_material_photo(data, source_file=self._path, conn=conn,
                                                  should_stop=lambda: self._stop)
                 if table.rows:
                     selfcheck(table, conn=conn)
@@ -2421,7 +2410,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             # 「对着左边的原图逐格核对，把没问题的行勾上…」那句怎么核的说明）
             self._review_head.setText(
                 f"{self._source_name or Path(self._source_path).name}：{table.note or ''}　"
-                f"自检发现 {n_issues} 行有问题（已标出、默认不勾选）。")
+                f"自检发现 {n_issues} 行有问题。")
             if self._exec_dialogs and dlg.exec() != QDialog.DialogCode.Accepted:
                 self._hint.setText(f"取消了，没有{doing}。")
                 return False
@@ -2567,8 +2556,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 self._photo_for = str(path)
         # 2026-09-16 实测（40 行、2560px）：qwen3.8-max 看图 35 秒、之后每行约 1.5 秒，一张几十行
         # 的料单要一两分钟；同日拍板视觉换 qwen3.8-flash（首字 4～7 秒、40 行 42～50 秒）。
-        # 秒数与行数由进度那句逐段说（`_RecognizeWorker._on_progress`），这里只说开始了
-        self._hint.setText("正在读图并发给模型……")
+        # 只说开始了（2026-10-15 起识别途中不报模型的进度，有转圈与「停止」）
+        self._hint.setText("正在识别……")
         self._busy.set_busy(True)
         self._worker = _RecognizeWorker(path, self)
         self._worker.image_ready.connect(self._show_photo_bytes)
@@ -2664,7 +2653,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             say(table.note or "没识别出内容。")
             return
         n_issues = sum(1 for r in table.detail_rows if r.issues)
-        say(f"{table.note}　自检发现 {n_issues} 行有问题（已标出、默认不勾选）。")
+        say(f"{table.note}　自检发现 {n_issues} 行有问题。")
 
     def _fill_grid(self) -> None:
         from bll.parsers.scan_table import COLUMNS
@@ -3593,25 +3582,17 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # 不弹窗时（关了缺漏确认、离屏）也按「我的记忆」补空格（2026-10-06，同对话那条）；弹了窗就以人在窗里的为准
         filled: dict = dict(getattr(plan, "remembered", {}) or {})
         remember: dict = {}
-        review_open = list(getattr(plan, "review_open", []) or [])
-        if (plan.asks or review_open) and self._confirm_missing() and self._exec_dialogs:
+        # 只为缺漏弹窗（2026-10-15：AI 复查那几处不再摆、也不再为它们单独弹窗）
+        if plan.asks and self._confirm_missing() and self._exec_dialogs:
             from ui.widgets.missing_info_dialog import MissingInfoDialog
 
-            # AI 复查之后仍说没守住的几处也摆在这扇窗上（2026-09-30）：那是 AI 看出来的，
-            # 程序不替人改，出不出由人定
-            # 复查那几处窗上单列了，提示里同一句就不再摆一遍
-            flags = [f for f in plan.flags if "需人工核实）：" not in f] if review_open else plan.flags
-            dlg = MissingInfoDialog(plan.title, plan.asks, flags, self.dialog_parent(),
-                                    review=review_open,
+            dlg = MissingInfoDialog(plan.title, plan.asks, self.dialog_parent(),
                                     remembered=getattr(plan, "remembered", {}) or {},
                                     rememberable=getattr(plan, "rememberable", []) or [],
                                     factory=getattr(plan, "factory", {}) or {})
             if dlg.exec() != QDialog.DialogCode.Accepted:
                 # **「先不出」就真的不出**：半份单据比没有单据糟
-                why = "，".join(x for x in (
-                    f"有 {len(plan.asks)} 格没读出来" if plan.asks else "",
-                    f"AI 复查还有 {len(review_open)} 处说没守住规则" if review_open else "") if x)
-                self._hint.setText(f"这一次没有出文件（{why}，你选了先不出）。")
+                self._hint.setText(f"这一次没有出文件：有 {len(plan.asks)} 格没读出来。")
                 self._show_handoff_note()
                 return
             filled = dlg.filled()
@@ -3635,9 +3616,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 conn.close()
         if path and no_db:
             said += f"（这份产物没登记进档案：{no_db}）"
-        if not filled and plan.asks:
-            # 弹窗关掉 / 离屏时也要把「有几格空着」说出来，别只在窗里说过
-            said += f"　有 {len(plan.asks)} 格没读出来，单据上空着。"
+        # 「有 N 格没读出来，单据上空着」不再接在结果后面（2026-10-15：结果只说一句）
         self._on_export_done(path, self._notes_unused_said(path, said, notes_unused), label)
 
     def _remember_answers(self, conn, plan, remember: dict) -> str:

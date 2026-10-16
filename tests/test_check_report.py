@@ -334,12 +334,15 @@ def test_the_report_carries_no_emoji_or_pictographs() -> None:
 
 def test_the_closing_does_not_promise_what_the_system_cannot_do() -> None:
     """范本末尾问「要不要我直接按这套改动生成新版合同」。**那个能力现在没有**
-    ——按核对发现改出一版合同系统做不到，写出来就是空头支票。"""
-    from bll.check.report_text import build
+    ——按核对发现改出一版合同系统做不到，写出来就是空头支票。
+    结尾那句「上面第 N 条要你来定。」2026-10-15 也删了（不留提醒）：报告停在第二节最后一条。"""
+    from bll.check.report_text import build, build_lines
 
     text = build([_one()], checked_rules=["contract-vs-material"], tallies=[])
-    assert "要你来定" in text
+    assert "要你来定" not in text
     assert "生成新版" not in text and "改出新版" not in text
+    assert not [ln for ln in build_lines([_one()], checked_rules=["contract-vs-material"], tallies=[])
+                if ln.kind == "tail"]
 
 
 def test_what_the_ai_noticed_is_shown_in_full_not_collapsed_as_not_run() -> None:

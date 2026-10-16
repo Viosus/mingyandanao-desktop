@@ -107,10 +107,11 @@ def test_decide_only_takes_vocabulary_and_forces_global_outside_chat() -> None:
     assert "阶段没判出来" in got.note and "级别没判出来" in got.note
 
 
-def test_judge_without_a_model_falls_back_and_says_why() -> None:
+def test_judge_without_a_model_falls_back_and_notes_why() -> None:
     got = rule_keys.judge("标题", "正文", feature="format", layout="any", fallback=("global", 2))
     assert (got.stage, got.priority, got.by_model) == ("global", 2, False) and got.note
-    assert "没让 AI 定" in rule_keys.said(got)
+    # 「阶段和级别没让 AI 定（…）」那一句（`rule_keys.said`）2026-10-15 删了：原因只记在 note 里，不上屏
+    assert not hasattr(rule_keys, "said")
 
 
 def test_judge_parses_the_model_reply(monkeypatch) -> None:
@@ -150,7 +151,8 @@ def test_saving_a_new_rule_asks_for_the_keys_and_drops_customer(page, as_user, m
     row = _db_rows()["报价要带税"]
     assert (row.stage, row.priority, row.customer, row.match_terms) == ("quote", 3, "", ())
     assert asked == [("报价要带税", ("global", 2))]
-    assert "AI 定的是阶段「报价」、级别「必守」" in panel.hint.text()
+    # 「AI 定的是阶段…、级别…」2026-10-15 起不接在结果后面（表里那两列就是数据）
+    assert "AI" not in panel.hint.text() and panel.hint.text().startswith("已记下「报价要带税」")
 
     # 改已有的一条、文字没动（只换了归属之外什么都没动）：不问，照原值
     asked.clear()

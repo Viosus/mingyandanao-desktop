@@ -4,10 +4,10 @@
 数据是服务器读时现算的（`GET /api/customers/{cid}/recap`，契约 v0.10.1，零 LLM、逐条原话核验），
 这里**只排版，不打分、不去重、不排序**（反复承诺同一件事本身就是信息，照手机端 `customer_recap.dart`）。
 
-五段的标题、空态文字**逐字取自 `bll.brain.present`**（`RECAP_TITLES` / `RECAP_EMPTY` /
-`NOT_VERBATIM_NOTE`），这里不另写——两页、测试与手机端对的是同一份。三条口径：
-- 一条回看：正文 → 元信息行（`recap_item_meta`：类别 · 日期 · 电话 · mm:ss）→ 不是逐字原话时
-  追一行「AI 整理，未对上原话」（那是这一条数据的来历，不是提示）。**mm:ss 只在逐字原话且有时间点时才出现**；
+五段的标题、空态文字**逐字取自 `bll.brain.present`**（`RECAP_TITLES` / `RECAP_EMPTY`），
+这里不另写——两页、测试与手机端对的是同一份。三条口径：
+- 一条回看：正文 → 元信息行（`recap_item_meta`：类别 · 日期 · 电话 · mm:ss）。**mm:ss 只在逐字原话且有时间点时才出现**
+  （2026-10-15 用户：界面上不说 AI 怎么干的活——不是逐字原话时原先追的那行「AI 整理，未对上原话」不摆了）；
 - 服务器来的文本（原话摘录、待办标题）一律先过 `present.plain()`——模型输出会带 emoji 与 Markdown。
 - 2026-09-28 铁律 12：「上次没谈定的」下面那行副标（手机端原文「上次记到的未确认疑点，可能已谈定」）不再摆；
   开头那句只留数据「按最近 N 场已复盘的记录整理」（`header_for`），手机端原文后半句
@@ -210,9 +210,6 @@ class RecapView(QFrame):
         if meta:
             col.addWidget(_plain_label(meta, "recapMeta"))
             parts.append(meta)
-        if getattr(item, "is_verbatim", False) is not True:
-            col.addWidget(_plain_label(present.NOT_VERBATIM_NOTE, "recapMeta"))
-            parts.append(present.NOT_VERBATIM_NOTE)
         return row, "\n".join(parts)
 
     def _todo_row(self, parent: QWidget, card: Any):

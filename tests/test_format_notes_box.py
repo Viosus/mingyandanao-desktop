@@ -562,7 +562,8 @@ def test_a_scan_beside_notes_is_still_sent_whole(tmp_path) -> None:
     assert got.ok and got.raw_pdf is not None and not got.images, got.note
     assert not any("没有进来" in f for f in got.flags), got.flags
     assert got.text.startswith(f"【第 2 份 / 共 2 份：{NOTES_NAME}】"), got.text[:40]
-    assert "整份交给 qwen" in got.note and "临时信息" in got.note
+    # 2026-10-15：note 只说事实（没有文字层），不讲交给谁认
+    assert "没有文字层" in got.note and "临时信息" in got.note and "qwen" not in got.note
 
 
 def test_detail_layout_reads_the_scan_beside_the_notes(page, tmp_path, monkeypatch) -> None:

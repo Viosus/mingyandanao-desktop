@@ -177,9 +177,10 @@ def scan_folder(
     walk(root_path, 0)
 
     if stopped and seen >= max_files:
-        result.truncated = (
-            f" 达到单次上限 {max_files} 个文件就停下了，可能还有没扫到的——"
-            f"要扫全请把上限调大（config/sources.yaml 的 scan.max_files）。")
+        # 2026-10-15 用户「检查所有页面上的提醒文字，全删」：后半句「可能还有没扫到的——要扫全请把上限调大
+        # （config/sources.yaml 的 scan.max_files）」是下一步，删了；停在上限这个结果照说（上限是哪一格配的照写）
+        result.truncated = (f" 达到单次上限 {max_files} 个文件（config/sources.yaml 的 scan.max_files）"
+                            "就停下了。")
     elif stopped:
         result.truncated = " 扫描被中止，结果不完整。"
     return result

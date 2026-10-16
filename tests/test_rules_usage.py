@@ -2,7 +2,7 @@
 """全公司共享的规则效果账（`bll/rules/usage.py`，2026-10-09）。
 
 钉住的口径：本机回执是真身，补传只补新的、一行不重；老回执里的 `db:N` 换成搬家后的 `rule:M`；
-数账按规则按版本，读不出库退回本机那份并说是本机的。
+每一行按规则按版本记下查没查、没守住、改好没有（2026-10-15 起数账 `tally` 随界面上那一句效果账删了）。
 """
 
 from __future__ import annotations
@@ -55,24 +55,14 @@ def test_sync_adds_only_new_rows_and_maps_old_ids(conn):
     assert usage.sync(conn)[0] == 1, "同一秒里多出来的那一行也补上"
 
 
-def test_tally_counts_by_rule_and_version(conn):
+def test_sync_records_checked_violated_and_fixed_per_rule_and_version(conn):
+    """库里的统计照记（2026-10-15 起界面上不再摆效果账、`tally` 删了，补传那一半不动）。"""
     _write([_receipt("2026-10-09 10:00:00", ["rule:1"], {"rule:1": "v1"}, ran=True, bad=["rule:1"], left=[]),
             _receipt("2026-10-09 11:00:00", ["rule:1"], {"rule:1": "v1"}, ran=True, bad=["rule:1"],
                      left=["rule:1"]),
             _receipt("2026-10-09 12:00:00", ["rule:1"], {"rule:1": "v2"})])
     usage.sync(conn)
-    got, where = usage.tally(conn)
-    assert where == "全公司"
-    v1 = got["rule:1"].versions["v1"]
-    assert (v1.carried, v1.reviewed, v1.breached, v1.left) == (2, 2, 2, 1)
-    assert got["rule:1"].versions["v2"].carried == 1
-
-
-def test_tally_falls_back_to_this_machine_when_the_table_cannot_be_read(tmp_path):
-    import sqlite3
-
-    raw = sqlite3.connect(tmp_path / "bare.db")
-    raw.row_factory = sqlite3.Row
-    _got, where = usage.tally(raw)
-    assert where == "本机"
-    raw.close()
+    rows = [tuple(r) for r in conn.execute("SELECT fp, checked, violated, fixed FROM rule_usage WHERE ref = 'rule:1'"
+                                           " ORDER BY id").fetchall()]
+    assert rows == [("v1", 1, 1, 1), ("v1", 1, 1, 0), ("v2", 0, 0, 0)]
+    assert not hasattr(usage, "tally")

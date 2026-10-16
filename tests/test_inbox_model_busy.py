@@ -73,7 +73,7 @@ def test_model_busy_stops_the_rest_of_the_order(tmp_path, calls, exc):
     assert calls["n"] == 1                                       # 撞了一次就停，没把剩下三份逐份再撞
     assert report.retry and not report.stopped
     assert report.left == 0                                      # 不算「没轮到」：要进冷却期
-    assert any("剩下 3 份这一轮先不读" in s for s in report.transient), report.transient
+    # 「模型这会儿用不上，剩下 N 份这一轮先不读」那一句 2026-10-15 删了（讲 AI 那一步的）；停下来这件事照旧（只问了一次）
     assert all(_stored(conn, oid, f) is None for f in ids)       # 一份都没记：冷却过后照常读
 
 
@@ -100,7 +100,6 @@ def test_a_file_that_cannot_be_fetched_does_not_stop_the_others(tmp_path, monkey
     monkeypatch.setattr(blobs, "materialize", fake)
     report = ai_read.read_order(conn, oid)
     assert report.retry and calls["n"] == 2
-    assert not any("这一轮先不读" in s for s in report.transient)
     assert (_stored(conn, oid, a) or {}).get("ok") is True
     assert (_stored(conn, oid, b) or {}).get("ok") is True
 
@@ -111,7 +110,7 @@ def test_the_last_file_failing_says_nothing_about_the_rest(tmp_path, calls):
     calls["raise_with"] = LlmError("模型服务这会儿太忙（429），请稍后再试")
     report = ai_read.read_order(conn, oid)
     assert report.retry and calls["n"] == 1
-    assert not any("这一轮先不读" in s for s in report.transient)
+    assert not hasattr(report, "transient")                      # 一时的那几句 2026-10-15 起不再交出去
 
 
 def test_pressing_stop_is_not_model_busy(tmp_path, monkeypatch):

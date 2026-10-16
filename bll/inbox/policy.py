@@ -819,21 +819,6 @@ def write_problems(page, specs=None, settings: dict | None = None, *, switch: bo
     return check_page(page, specs, settings)
 
 
-def unknown_customers(rule: InboxRule, conn) -> list:
-    """规则里写的客户名，在客户资料和订单（任务单、文件、沟通记录）里都找不到的那几个（保存时点名用，评审第 4 条）。
-    读不出就当都找得到（不拦人，也不编一句假话）。"""
-    out: list = []
-    try:
-        from bll.store import customer_overview
-
-        for name in rule.customers:
-            if not customer_overview.resolve_customer(conn, name):
-                out.append(name)
-    except Exception:  # noqa: BLE001
-        return []
-    return out
-
-
 # ---------------------------------------------------------------- 读库
 
 #: 进程里上一次读成的那一份（按库分）：{库: Policy}。界面线程与后台线程都读写，所以加锁（评审第 18 条）
@@ -1571,7 +1556,7 @@ __all__ = [
     "max_dependents", "class_keys", "dependents", "controlled", "is_drawing", "can_relax", "waivable", "lexicon",
     "parse_body", "format_body", "skeleton", "title_for", "readout", "PROPOSAL_HEAD", "proposal_line", "make_page",
     "looks_inbox", "check_page", "write_problems",
-    "unknown_customers", "build",
+    "build",
     "load", "reset_cache", "customer_names", "condition_state", "apply", "review_conflicts", "find_same",
     "trial", "trial_lines",
 ]

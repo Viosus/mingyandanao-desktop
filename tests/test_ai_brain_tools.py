@@ -24,7 +24,8 @@ from bll.brain.settings import settings_from
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "http://106.15.230.133/sales"
 TOKEN = "a" * 48
-PREFIXES = ("动的是：", "删掉之后：")
+#: 确认卡预览每一行的开头。2026-10-15 起只剩「动的是：」——「删掉之后：…」那一行后果说明删了（确认卡只留问题 + 对象）
+PREFIXES = ("动的是：",)
 
 
 # ── 假服务器 ─────────────────────────────────────────────────────────────────
@@ -435,9 +436,9 @@ def test_delete_results_carry_no_html(server) -> None:
 def test_preview_customer_delete_lines(server) -> None:
     server.routes[("GET", "/api/customers/12")] = (200, CUSTOMER)
     lines = bt.preview_brain_customer_delete(None, {"customer_id": 12})
-    assert lines[0] == "动的是：删除手机端客户「某某玻璃」（编号 12，归属人 zhangsan）"
+    assert lines == ["动的是：删除手机端客户「某某玻璃」（编号 12，归属人 zhangsan）"]
     assert all(ln.startswith(PREFIXES) for ln in lines)
-    assert "手机和电脑上都不再显示" in lines[1]               # 客户页删除确认框那句的实话
+    assert not any("删掉之后" in ln for ln in lines)
     assert [c[0] for c in server.calls] == ["GET"]           # 预览只读，不删
 
 
@@ -446,11 +447,12 @@ def test_preview_meeting_delete_lines(server) -> None:
     lines = bt.preview_brain_meeting_delete(None, {"meeting_id": 30})
     assert lines[0] == ("动的是：删除会话记录 记录 #30「报价跟进」"
                         "（某某玻璃，2026-09-30 09:00，已复盘，已共享给运营）")
-    assert lines[1] == bt.AFTER_MEETING_DELETE and "找不回来" in lines[1]
-    assert len(lines) == 2 and all(ln.startswith(PREFIXES) for ln in lines)
+    assert len(lines) == 1 and all(ln.startswith(PREFIXES) for ln in lines)
+    assert not hasattr(bt, "AFTER_MEETING_DELETE") and not hasattr(bt, "AFTER_CUSTOMER_DELETE")
     server.routes[("GET", "/api/meetings/30")] = (200, dict(MEETING_A, status="recording"))
     lines = bt.preview_brain_meeting_delete(None, {"meeting_id": 30})
-    assert lines[2] == "删掉之后：这场还在「录音中」，之后再传上来的录音收不进来"
+    # 还在录的那一场：状态照旧印在括号里（数据），「之后再传上来的录音收不进来」那一行后果说明 2026-10-15 删了
+    assert len(lines) == 1 and "录音中" in lines[0] and "收不进来" not in lines[0]
     assert all(ln.startswith(PREFIXES) for ln in lines)
     assert all(c[0] == "GET" for c in server.calls)
 

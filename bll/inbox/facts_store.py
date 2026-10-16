@@ -6,7 +6,8 @@
   sha256 那一格放的是这个键，不是文件指纹。
 - **`inbox_facts` 是可选表**（`db._OPTIONAL_TABLES`）：共库上 `erpf_app` 没有建表权，管理员执行
   `--print-ddl` / `--print-grants` 里那两条之前它不在。**没有这张表只是少一个功能**：退回本机
-  `<data_root>/cache/inbox/facts/<sha256>.json`，并如实说「只存在这台机器上」（`where()`）。
+  `<data_root>/cache/inbox/facts/<sha256>.json`。原先页签上说一句「只存在这台机器上」（`where()`）；
+  2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——那一句删了，`put` 照旧回存在哪儿。
   认 1146 / no such table / 1142 的写法照 `bll/knowledge/store`（那边的判据绑着它自己的表名，这里另写一份）。
 - 一行的 `facts_json` 长这样（`ai_read.FileFacts.to_dict`）：
   `{"items": [{"key", "value", "quote"}…], "transcribed": bool, "dropped": [..], "note": "…", "ok": bool}`
@@ -44,14 +45,6 @@ def is_missing_table(exc: Exception) -> bool:
 def is_denied(exc: Exception) -> bool:
     said = str(exc).lower()
     return TABLE in said and ("1142" in said or "command denied" in said)
-
-
-def where() -> str:
-    """AI 读到的东西现在存在哪儿（页签上如实说一句用）。"""
-    if _TABLE_MISSING["hit"]:
-        return ("AI 读到的内容只存在这台机器上：公司库里还没有 erpf_inbox_facts 这张表"
-                "（或应用账号没有它的权限），换台机器要重新读一遍")
-    return ""
 
 
 def _db_get(conn, sha: str, spec_version: int) -> dict | None:
@@ -99,8 +92,7 @@ _MANY_CHUNK = 200
 def get_many(conn: sqlite3.Connection, shas, spec_version: int, *, extra: dict | None = None) -> dict:
     """几份文件的读后记录一次取齐：{指纹: 记录}，没有的不在里面。先库（一条 `IN` 查询，按块）、后本机。
 
-    2026-10-04 复核：收件箱「不算缺」小窗打开之前在界面线程上数这一单还有几份文件没读到（`ai_read.unread`），
-    原先逐份 `get`、每份一趟库——共库上一份四十毫秒，四十多份文件的单要等将近两秒窗才出来。口径同 `get`
+    2026-10-04 复核：原先逐份 `get`、每份一趟库——共库上一份四十毫秒，四十多份文件的单要等将近两秒。口径同 `get`
     （同一份取最新的那一行、本机那份要对得上 spec_version、表不在 / 没权限就只看本机）。
 
     `extra`：{键: 它的 spec_version}，同一趟顺手取的别的记录（2026-10-15：这一单存着的工厂能力判断，

@@ -10,14 +10,14 @@
 - **没结构化的**（docx 下单资料、txt / 聊天记录、没认出的 PDF、图片、扫描件、插件写进来的
   `customer_source` / `other`）：走云端取件 `blobs.materialize` → `formats.content.read_content`；
   只有图的（图片、扫描件）先让模型抄成字（`ai_convert.extract_text`，整份扫描 PDF 直发、图片走视觉），
-  有字又有图的走 `transcribe_first`。**抄出来的恒标「模型抄录，需人工核对」**（2026-08-27 视觉口径）。
+  有字又有图的走 `transcribe_first`。**抄出来的恒只算可推断**（2026-08-27 视觉口径）。
 - **图纸也读（2026-10-11 用户「检查 AI 收件箱是否可以自行浏览所有格式的文件，包括 CAD 和图片」→「多几分钟都可以，你做吧」）**：
   DWG / DXF 走整理页与核对框那条自动读法（`formats.content.read_content(automatic=True)`：转 DXF、
   `dwg.service.open_drawing_full` 一次解析，正文 = 程序整理的玻璃清单「编号 | 数量 | 宽 | 高 | 配置 | 加工图号 | 小图」
   + 图上散着的文字与技术要求），交给模型的只是这段**文字**，闸门照旧「quote 逐字在原文里」；矢量图纸 PDF 读它的文字层。
   **没有文字层的矢量图纸 PDF**（字转成了线条）：2026-10-11 那一版记成没读成；2026-10-14 用户「不能读就改成能读」，
   改成同扫描件交给模型认（整份直发或渲染成图，`_drawing_source`）。读到的项一律只算
-  **可推断**、证据写「来自图纸、需对着图纸核对」（2026-09-14 口径：从 CAD 读出的数恒 needs_review）。
+  **可推断**（2026-09-14 口径：从 CAD 读出的数恒 needs_review）。
   上限沿用自动那条路的 `check_rules.yaml` `auto_read.max_dxf_mb`（缺省 80）与这里的 `ai.max_file_mb`；DWG 转不出而本机
   没有 CAD 通道算**一时没成**（别的机器转得出，不记进公司共享的读后记录）。开关 `ai.read_drawings`（缺省开，代码层同缺省）：
   关了回到 2026-10-11 之前——DWG / DXF 不读、矢量图纸 PDF 记成「没读成」、小窗里按「DWG / DXF 图纸 N 份」数。
@@ -32,15 +32,19 @@
 - 读后记录一次 evaluate 一条 `IN` 查询（`known_facts`），`model_evidence` 与 `pending_files` 共用。
 - **只自动读登记时间在 `ai.auto_read_days` 天内的文件**；更老的要人点「让 AI 读一遍」才读——
   否则第一次开资源页就会把全库几百份历史文件全送去读一遍。
-- `unread` / `unread_said`（2026-10-04）：这一单还有几份文件 AI 没读到内容（图纸、太老、上次没读成、还没读），
-  「不算缺」小窗摆成一行数据——判「这一项不要紧」之前人得看得到原件里可能还有没读的。
+- 「这一单还有几份文件没读到内容」（`unread` / `unread_said`，2026-10-04 起摆在「不算缺」小窗上）2026-10-15 随那一行删了。
+
+2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——证据出处的「（AI 读）」「（AI 读图纸）」
+「（图纸，程序读）」、依据里的「由模型抄录，需对着原件核对」「需对着图纸核对」、「说明」里「AI 没读成」「AI 读到的有
+N 条没过核对」「还有 N 份文件没交给 AI 读」「N 天前登记的，没自动交给 AI 读」这几句都删了；判法（只算可推断、闸门、
+哪几份要读）一条没动。
 
 **落地前闸门**（铁律 1，照 `formats/form_check` 的口径，代码层、不靠提示词）：
 - key 必须是清单里的项；
 - quote 必须逐字在给模型看的原文里（去空白、NFKC 之后比）；
 - value 里的每个数字必须在 quote 里（`ai_convert.num_in_text`）；
 - 占位话丢掉（`ai_convert.is_placeholder`）。
-丢掉几条、为什么，记进这一份的 `dropped`，页签上说在明处。
+丢掉几条、为什么，记进这一份的 `dropped`（存着，界面上不说）。
 
 **玻璃配置说了算的几项**（加工、钢化、胶片厚度）：这一单有料单逐行配置时，模型从文字里读到的这几项不用
 ——配置是逐行的原值，一段文字里的「中空」多半只说了其中一种玻璃，拿来比会造出一堆假冲突。
@@ -72,14 +76,14 @@ _TAIL = "再说一遍：只交原文里真写了的项，quote 逐字、数字�
 #: 一份文件超过多少 MB 不交给 AI 读（`config/inbox.yaml` 的 `ai.max_file_mb`，铁律 4；数据盘那份没有这一格时照这个）。
 #: 2026-10-04 卡顿与瘦身：没有文字层的 PDF 是整份直发给模型的，实见 21 MB 的一份被整份送出去
 MAX_FILE_MB = 20
-#: 没读成的两种说明（记进读后记录的 note，页签上照「《文件》AI 没读成：…」说）
+#: 没读成的两种说明（记进读后记录的 note；**字一个不改**——老记录按这两句原文认，见 `_fact_of` / `stale`）。
+#: 2026-10-15 起界面上不说它们
 NOT_READ_DRAWING_PDF = "这是一份矢量图纸 PDF，图纸不交给 AI 读"
 NOT_READ_DRAWING_NO_TEXT = "这是一份矢量图纸 PDF，没有文字层，图纸不交给视觉模型认"
-#: 来自图纸的证据恒只算可推断（2026-09-14 口径：CAD 里读出的数恒 needs_review），这一句写在证据的 rule 上
-DRAWING_RULE = "图纸由程序读出（块属性、轮廓、图上文字），需对着图纸核对"
-#: 读后记录里「正文从哪来」那一格的值（`FileFacts.origin`）：图纸（DWG / DXF / 矢量图纸 PDF 的文字层）
+#: 读后记录里「正文从哪来」那一格的值（`FileFacts.origin`）：图纸（DWG / DXF / 矢量图纸 PDF 的文字层）。
+#: 来自图纸的证据恒只算可推断（2026-09-14 口径：CAD 里读出的数恒 needs_review）
 ORIGIN_DRAWING = "drawing"
-NOT_READ_TOO_BIG = "文件有 {size}，超过交给 AI 读的上限 {cap}"
+NOT_READ_TOO_BIG = "文件有 {size}，超过读文件的上限 {cap}"
 
 #: 读法的版本（存进读后记录的 `rev`）。2 = 2026-10-14：读之前先自动摆正（PDF 逐页、图片，`bll/formats/auto_orient`），
 #: 没有文字层的矢量图纸 PDF 交给视觉模型认。照老读法读过的 PDF 与图片（没有 `rev` 或比它小）在近 `auto_read_days`
@@ -173,7 +177,6 @@ class ReadReport:
     stored_where: set = field(default_factory=set)
     left: int = 0                                       # 这一轮没轮到（份数上限 / 停了）的份数
     retry: bool = False                                 # 有一时没成的：下一轮该再来
-    transient: list = field(default_factory=list)      # 一时的话（模型用不上、连不上、停了）：不存，只这一轮说
 
 
 # ---------------------------------------------------------------- 闸门
@@ -419,7 +422,7 @@ def known_facts(conn: sqlite3.Connection, data: evidence.OrderData, settings: di
     2026-10-04 卡顿与瘦身：原先 `model_evidence` 与 `pending_files` 各逐份 `facts_store.get`，一次 evaluate
     两倍文件数那么多趟库。现在**一次 evaluate 取一次**（`fresh=True`，`service.evaluate` 调），放在
     `data.facts` 里给这两处和后台那一单接着用；读后又存了新的（`read_order`）就作废，下一次 evaluate 重取。
-    表不在 / 没权限的探测、本机那份的退路、`facts_store.where()` 那句话都在 `get_many` 里，口径同 `get`。
+    表不在 / 没权限的探测、本机那份的退路都在 `get_many` 里，口径同 `get`。
     `extra`：同一趟顺手取的别的记录（`facts_store.get_many`；evaluate 拿它取这一单存着的工厂能力判断）。"""
     ver = int(settings.get("spec_version") or 1)
     if not fresh and ver in data.facts:
@@ -538,59 +541,6 @@ def pending_files(conn: sqlite3.Connection, data: evidence.OrderData, settings: 
     return todo, old
 
 
-#: `unread` 的几种原因 → 说的时候叫什么（`days` 那一种另拼）。「drawing」那一档只在 `ai.read_drawings` 关着时有数
-_UNREAD_WORDS = (("drawing", "DWG / DXF 图纸"), ("old", ""), ("failed", "上次没读成"), ("todo", "还没读的"))
-
-
-def unread(conn: sqlite3.Connection, files, settings: dict, *, now: _dt.datetime | None = None) -> dict:
-    """这一单的文件里 AI 没读到内容的几份，按原因数（2026-10-04 评审第 16 条：人在收件箱里判「这一单不算缺」的时候，
-    要看得到这一单还有几份文件没让 AI 读过——原件里可能正好写着这一项）：
-    {"drawing": 图纸（只在 `ai.read_drawings` 关着时：DWG / DXF 不读）, "old": 登记超过 `ai.auto_read_days` 天、没自动读的,
-     "failed": 读过、没读成的, "todo": 还没读到的（模型用不上、还没轮到）}。
-    口径同 `pending_files`（按登记时间判老、读后记录取不出的当没读）。`files` 是 `evidence.load` 列的那几行。"""
-    from bll import clock
-
-    now = now or clock.now().replace(tzinfo=None)
-    ver = int(settings.get("spec_version") or 1)
-    days = int((settings.get("ai") or {}).get("auto_read_days") or 14)
-    out = {key: 0 for key, _word in _UNREAD_WORDS}
-    files = list(files or [])
-    # 一次取齐（`facts_store.get_many`，2026-10-04 复核：原先逐份一趟库，在界面线程上、小窗出来之前）
-    try:
-        known = facts_store.get_many(conn, [fact_key(f) for f in files if not skipped(f, settings)], ver)
-    except Exception:  # noqa: BLE001 - 读后记录取不出就当没读（宁可多说一份）
-        known = {}
-    for f in files:
-        if skipped(f, settings):
-            out["drawing"] += 1
-            continue
-        got = _fact_of(known, f, settings)
-        if got is not None and stale(got, f, settings, parsed=_parsed_kind(f) in _PARSED_KINDS) \
-                and _recent(f, days, now):
-            out["todo"] += 1                # 照旧读法 / 旧清单读的，这一轮会再读（同 `pending_files`）
-            continue
-        if got is not None:
-            if not got.get("ok"):
-                out["failed"] += 1
-            continue
-        out["todo" if _recent(f, days, now) else "old"] += 1
-    return out
-
-
-def unread_said(counts: dict, settings: dict) -> str:
-    """「这一单有 4 份文件 AI 没读到内容：DWG / DXF 图纸 1 份、14 天前登记的 2 份、上次没读成 1 份」（数据）；
-    一份都没有回空串。"""
-    days = int((settings.get("ai") or {}).get("auto_read_days") or 14)
-    parts: list[str] = []
-    total = 0
-    for key, word in _UNREAD_WORDS:
-        n = int((counts or {}).get(key) or 0)
-        if n:
-            total += n
-            parts.append(f"{word or f'{days} 天前登记的'} {n} 份")
-    return f"这一单有 {total} 份文件 AI 没读到内容：{'、'.join(parts)}" if total else ""
-
-
 def fact_key(f: dict) -> str:
     """一份文件读后记录的键：内容指纹；没有指纹的行（有的插件行、取件网址行）用 `id-<文件 id>`。
 
@@ -671,7 +621,7 @@ def source_text(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, *,
 
     取回原件之后先挡两种（2026-10-04 卡顿与瘦身，见 `NOT_READ_*`）：**矢量图纸 PDF**（图纸不读，同 DWG / DXF；
     原先整份 PDF 直发给模型，实见 21 MB）与**超过 `ai.max_file_mb` 的文件**。都记成「没读成」（`ok=False`）、
-    带一句说明：之后不在每次刷新时自动重试，页签上照「《文件》AI 没读成：…」如实说。
+    带一句说明（存进读后记录）：之后不在每次刷新时自动重试。
     要知道「没读成是不是一时的」用 `_source`（`read_one` 用它）。"""
     text, transcribed, why, _transient, _origin = _source(conn, data, f, should_stop=should_stop,
                                                            settings=settings)
@@ -1019,7 +969,7 @@ def read_one(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, specs:
         reqs.extend(x for x in lines if _squash(x) not in known_lines)
         dropped.extend(d for d in lost if d not in dropped)
     covered = chunk_end(text, chunks) if chunks else len(text)
-    notes = [n for n in (told, f"只读了前 {covered} 字，后面的没交给 AI" if covered < len(text) else "",
+    notes = [n for n in (told, f"只读了前 {covered} 字" if covered < len(text) else "",
                          why if transcribed else "") if n]
     return FileFacts(items=kept, transcribed=transcribed, dropped=dropped, note="；".join(notes), ok=True,
                      origin=origin, requirements=reqs[:REQ_PER_FILE])
@@ -1102,8 +1052,7 @@ def read_order(conn: sqlite3.Connection, order_id: int, *, files: list | None = 
     if cfg is None:
         ok, why = availability.llm_available()
         if not ok:
-            report.failed.append(f"AI 这次没读：{why}")
-            report.transient.append(f"AI 这次没读：{why}")
+            report.failed.append(str(why or "模型用不上"))
             return report
     if data is None:
         data = evidence.load(conn, order_id, files=files)
@@ -1135,12 +1084,10 @@ def read_order(conn: sqlite3.Connection, order_id: int, *, files: list | None = 
             report.failed.append(f"《{name}》：{facts.note}")
             if facts.retry:
                 report.retry = True        # 一时没成（连不上）：不记，下一轮再读
-                report.transient.append(f"《{name}》这次没读成：{facts.note}")
                 rest = len(todo[:limit]) - n_done - 1
                 if facts.model_busy and rest > 0:
                     # 模型那头一时用不上：剩下几份这一轮不再问（`FileFacts.model_busy`）。它们没存记录，冷却过后照常读；
                     # **不算进 `left`**——算进去就成了「没轮到」，不进冷却期，下一次刷新马上又撞一遍
-                    report.transient.append(f"模型这会儿用不上，这一单剩下 {rest} 份这一轮先不读，过一阵再试")
                     break
                 continue
             # 记成「读失败」：不在每次刷新时自动重读（重读多半一样、每次都花钱），人点「让 AI 读一遍」再试。
@@ -1152,7 +1099,7 @@ def read_order(conn: sqlite3.Connection, order_id: int, *, files: list | None = 
         where = facts_store.put(conn, fact_key(f), facts.to_dict(),
                                 model=str(ai.get("model") or ""), spec_version=ver)
         if not where:
-            report.failed.append(f"《{name}》：AI 读到的内容没存下来")
+            report.failed.append(f"《{name}》：没存下来")
             report.retry = True
             continue
         report.stored_where.add(where)
@@ -1227,17 +1174,13 @@ def fact_rows(conn: sqlite3.Connection, data: evidence.OrderData, settings: dict
     return out
 
 
-#: 扫描件 / 图片抄来的证据写的那一句依据（`model_evidence` 与 `product_configs` 共用）
-TRANSCRIBED_RULE = "扫描件 / 图片由模型抄录，需对着原件核对"
-
-
 def product_configs(rows) -> list[dict]:
     """读后记录里 AI 读到的产品配置（「产品明细」的值、「尺寸」那一条的 `name`），一份文件里同一种只算一次（2026-10-15 用户「要补」）。
 
     给 `model_evidence` 与 `infer` 照料单那条口径拆出加工、钢化、充气、膜系……（`evidence.config_evidence`，零模型）：
     原先只有料单逐行的配置会被拆，扫描件、下单资料、聊天记录里读到的「10mm超白双银Low-E钢化+16Ar(结)+…」只摆在产品明细里，
-    没有料单的单上「膜系、膜面」「中空铝条规格」于是常是没收到。返回 [{config, lines, source, file_id, by_model, kind, rule}]：
-    扫描件 / 图片抄来的、图纸上读的只算可推断（带 rule）；`lines` = 这一种下面有几行尺寸（没有就 0）。
+    没有料单的单上「膜系、膜面」「中空铝条规格」于是常是没收到。返回 [{config, lines, source, file_id, by_model, kind}]：
+    扫描件 / 图片抄来的、图纸上读的只算可推断；`lines` = 这一种下面有几行尺寸（没有就 0）。
     **有料单时调用方不用它**（料单逐行是原值，同 `CONFIG_OWNED` 那条口径）。"""
     from bll.inbox.products import PRODUCT_KEY, PRODUCT_KEYS, SIZES_KEY
 
@@ -1256,15 +1199,12 @@ def product_configs(rows) -> list[dict]:
             prog = bool(it.get("program"))
             slot = (config, prog)
             if slot not in seen:
+                # 出处只写文件名与位置（2026-10-15：不再挂「（AI 读）」「（图纸，程序读）」）；只算不算可推断照旧
                 if prog:
-                    how = dict(source=f"《{name}》（图纸，程序读）· 玻璃配置", by_model=False, kind=INFERRED,
-                               rule=DRAWING_RULE)
-                elif facts.transcribed:
-                    how = dict(source=f"《{name}》（AI 读）· 产品配置", by_model=True, kind=INFERRED, rule=TRANSCRIBED_RULE)
-                elif drawing:
-                    how = dict(source=f"《{name}》（AI 读图纸）· 产品配置", by_model=True, kind=INFERRED, rule=DRAWING_RULE)
+                    how = dict(source=f"《{name}》· 玻璃配置", by_model=False, kind=INFERRED)
                 else:
-                    how = dict(source=f"《{name}》（AI 读）· 产品配置", by_model=True, kind=checklist.RECEIVED, rule="")
+                    how = dict(source=f"《{name}》· 产品配置", by_model=True,
+                               kind=INFERRED if (facts.transcribed or drawing) else checklist.RECEIVED)
                 seen[slot] = dict(config=config, lines=0, file_id=f.get("id"), **how)
             if it.get("key") == SIZES_KEY:
                 seen[slot]["lines"] += 1
@@ -1278,8 +1218,6 @@ def _config_evidence(cfgs: list) -> list[Evidence]:
     for c in cfgs:
         base = dict(source=c["source"], quote=c["config"], scope=c["config"], lines=int(c["lines"] or 0),
                     file_id=c["file_id"], by_model=bool(c["by_model"]), kind=c["kind"])
-        if c.get("rule"):
-            base["rule"] = c["rule"]
         out.extend(evidence.config_evidence(c["config"], int(c["lines"] or 0), base, unreadable_partial=False))
     return out
 
@@ -1313,8 +1251,11 @@ def _product_evidence(items: list, *, file_id, how: dict) -> list[Evidence]:
     return out
 
 
-def model_evidence(conn: sqlite3.Connection, data: evidence.OrderData, settings: dict) -> tuple[list, list]:
-    """这一单读过的文件里模型读到的，变成证据。返回 (证据, 说在明处的话)。
+def model_evidence(conn: sqlite3.Connection, data: evidence.OrderData, settings: dict) -> list:
+    """这一单读过的文件里模型读到的，变成证据。
+
+    2026-10-15 起只交证据：原先另交几句「说明」（哪份 AI 没读成、几条没过核对、还有几份没交给 AI 读），
+    那是讲 AI 怎么干的活，界面上不说了（用户：「不要出现任何关于ai的工作状况的提醒文字」）。
 
     「产品明细」「尺寸」那几条（2026-10-14 起一条一种产品 / 一行尺寸）每份文件收成**一条**证据（「3 种产品」「12 行尺寸」），
     逐行的摆在页签那一行展开的下面（`products`）——一行一条证据的话，那一行的值就是几十个尺寸拼成的一长串。
@@ -1330,20 +1271,17 @@ def model_evidence(conn: sqlite3.Connection, data: evidence.OrderData, settings:
     owned = set(CONFIG_OWNED) if (data.lines or any(e.key == "process" for e in cfg_ev)) else set()
     mine = custom_items.custom_keys(settings)
     out: list[Evidence] = list(cfg_ev)
-    notes: list[str] = []
     for f, facts, name, old_items in rows:
         if not facts.ok:
-            notes.append(f"《{name}》AI 没读成：{facts.note}" if facts.note else f"《{name}》AI 没读成")
             continue
-        if facts.transcribed:
-            # 扫描件 / 图片是模型抄成字再读的：**只算可推断**，要人对着原件点确认（2026-08-27 视觉口径：
-            # 识别结果恒 needs_review；原先当成已收到，卡片可以只凭 OCR 就说「齐了」）
-            how = dict(kind=INFERRED, source=f"《{name}》（AI 读）", rule=TRANSCRIBED_RULE)
-        elif facts.origin == ORIGIN_DRAWING:
-            # 图纸（2026-10-11）：正文是程序从块属性 / 轮廓 / 图上文字整理的，2026-09-14 口径恒 needs_review——同样只算可推断
-            how = dict(kind=INFERRED, source=f"《{name}》（AI 读图纸）", rule=DRAWING_RULE)
+        # 出处只写文件名（2026-10-15：不再挂「（AI 读）」「（AI 读图纸）」）
+        if facts.transcribed or facts.origin == ORIGIN_DRAWING:
+            # 扫描件 / 图片是模型抄成字再读的、图纸是程序从块属性 / 轮廓 / 图上文字整理的：**只算可推断**，
+            # 要人点确认（2026-08-27 视觉口径、2026-09-14 CAD 口径：恒 needs_review；原先当成已收到，
+            # 卡片可以只凭 OCR 就说「齐了」）
+            how = dict(kind=INFERRED, source=f"《{name}》")
         else:
-            how = dict(source=f"《{name}》（AI 读）")
+            how = dict(source=f"《{name}》")
         for it in facts.items:
             key = str(it.get("key") or "")
             if key in owned or (old_items and key in mine) or key in PRODUCT_KEYS:
@@ -1357,22 +1295,7 @@ def model_evidence(conn: sqlite3.Connection, data: evidence.OrderData, settings:
         prods = [it for it in facts.items if isinstance(it, dict) and it.get("key") in PRODUCT_KEYS]
         prog = [it for it in prods if it.get("program")]
         if prog:
-            # 图纸上程序整理的清单（`drawing_items`）：出处写明是程序读的，照旧只算可推断
-            out += _product_evidence(prog, file_id=f.get("id"),
-                                     how=dict(kind=INFERRED, source=f"《{name}》（图纸，程序读）", rule=DRAWING_RULE))
+            # 图纸上程序整理的清单（`drawing_items`）：照旧只算可推断
+            out += _product_evidence(prog, file_id=f.get("id"), how=dict(kind=INFERRED, source=f"《{name}》"))
         out += _product_evidence([it for it in prods if not it.get("program")], file_id=f.get("id"), how=how)
-        if facts.note:
-            notes.append(f"《{name}》：{facts.note}")
-        if facts.dropped:
-            notes.append(f"《{name}》里 AI 读到的有 {len(facts.dropped)} 条没过核对、没采用："
-                         + "；".join(facts.dropped[:3]) + ("……" if len(facts.dropped) > 3 else ""))
-    try:
-        todo, old = pending_files(conn, data, settings)
-    except Exception:  # noqa: BLE001 - 数不出来就不说这一句
-        todo, old = [], 0
-    days = int((settings.get("ai") or {}).get("auto_read_days") or 14)
-    if todo:
-        notes.append(f"还有 {len(todo)} 份文件没交给 AI 读")
-    if old:
-        notes.append(f"有 {old} 份文件是 {days} 天前登记的，没自动交给 AI 读")
-    return out, notes
+    return out

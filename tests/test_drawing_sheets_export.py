@@ -115,7 +115,9 @@ def test_没切出小图的编号图照样出清单并如实说(tmp_path):
     glass = {r["玻璃编号"]: r for r in _rows(wb["玻璃清单"])}
     assert glass["BL-105"]["数量（片）"] == 8 and glass["BL-105"]["宽（mm）"] == 1971
     assert _rows(wb["每张小图"]) == []
-    assert "没切出小图" in said and "从整张图读的" in said
+    assert "没切出小图" in said
+    # 2026-10-15：后面那段解释（「图上没有图框块 / 视口…，玻璃清单是从整张图读的」）不再接在结果后面
+    assert "从整张图读的" not in said and "未经核对" not in said
     # 没切出小图的那份，图上全部文字都列在「没归到小图的文字」里，不许是一张空表
     loose = _rows(wb["没归到小图的文字"])
     assert any(r["文字"] == "BL-105" for r in loose)
@@ -181,4 +183,6 @@ def test_提取文字对图纸也带上玻璃清单(tmp_path):
     assert c.ok
     assert "BL-105" in c.text and "【模块从图上读出的玻璃清单" in c.text
     assert "整理出 2 种玻璃编号共 4 片" in c.note or "整理出 3 种玻璃编号共 4 片" in c.note
-    assert any("未经核对" in f for f in c.flags)
+    assert any("程序从块属性与轮廓里读出来的" in f for f in c.flags)
+    # 2026-10-15：「未经核对，转述时要说明来自图纸」「整理出来的行列要人核对」那两半句删了（不留提醒）
+    assert not any("未经核对" in f or "要人核对" in f for f in c.flags), c.flags

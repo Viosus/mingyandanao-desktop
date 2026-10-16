@@ -77,7 +77,7 @@ def test_unsaved_edits_are_not_dropped_without_asking(tmp_path):
     page.open_path(str(b))
     dlg = page._last_confirm                                  # noqa: SLF001
     assert isinstance(dlg, ConfirmDialog)
-    assert ps.body_text(dlg) == "不保存这 1 处改动就换走？丢了找不回来。"
+    assert ps.body_text(dlg) == "不保存这 1 处改动就换走？"       # 2026-10-15 只留问题
     assert page._path == before and page._dirty               # noqa: SLF001 - 没人确认就不丢
 
 

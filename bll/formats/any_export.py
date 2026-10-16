@@ -6,9 +6,15 @@
 转一份 PDF 就把交付判成 done（同 `drawing_sheets` 那条教训）。**不入业务库**：
 这两条出的是给人看的文件，不是料单 / 合同数据。
 
-产物里必须把「怎么来的」写在明处：文字是抽的还是模型抄的、表是直接摆的还是 qwen 整理的、
-数字回查查了什么**又没查什么**、哪几页没进来——读者拿到一份 xlsx，不该猜它可不可信。
+产物的「说明」页写来源、这份文件是什么、哪几页没进来这些事实。
 **这里生成的话会原样印进产物与提示条，一律纯文字**（铁律 5）。
+
+2026-10-15 用户：「不要出现任何关于ai的工作状况的提醒文字」「检查所有页面上的提醒文字，全删」（铁律 12 延伸）：
+- 回给界面（也回给模型）的那一句**只说结果**：出到哪个文件、几行几列；「　要注意的：…」「这次按 N 条规则填的」
+  「这份是模型从原文读出来再套版式的…」「其中 N 格是你在确认窗里手填的」都不再拼上去（`_money_first` 随之删了）；
+- 产物「说明」页里讲模型怎么干的活的那几句（「数字回查只查了…」「没有经过模型」「以下文字里有模型认出来的部分」）删了，
+  flags 里别的事实照旧写进去；
+- 进度里不再出现「正在让 qwen…」「模型正在抄录…」（整理页有转圈与停止键）。
 
 2026-10-05「临时信息」：整理页那个小文本框里的字经 `notes=` 交进来（`export_content_as` /
 `export_doc_with_layout` / `plan_doc_with_layout` / 「其他」那条），由 `read_contents` 并成最后一份；
@@ -41,18 +47,6 @@ def _register(conn: sqlite3.Connection | None, path: Path | str) -> None:
     from bll.store.stores import register_export
 
     register_export(conn, str(path), doc_kind=DOC_KIND)
-
-
-#: 钱字样。带这些字的提示**必须排在最前面**：它们说的是「这一格为什么空着」，
-#: 被省略号吃掉就等于活没干成而没人说得清哪儿没干成（2026-09-16 对抗式复核）。
-_MONEY_WORDS = ("合计", "定金", "货款", "余款", "金额", "单价")
-
-
-def _money_first(flags: list[str]) -> list[str]:
-    """带钱字样的排前面，其余按原序跟在后面。只换顺序，一条不删、一个字不改。"""
-    money = [f for f in flags if any(w in f for w in _MONEY_WORDS)]
-    rest = [f for f in flags if f not in money]
-    return money + rest
 
 
 def _out_dir() -> Path:
@@ -124,18 +118,27 @@ def _salvage_doc(content: Content, why: str) -> AiDoc | None:
               for name, rows in grids if len(rows) >= 2]
     texts = [("从文件里读到的原文", text)] if text else []
     return AiDoc(
-        doc_type="没整理完的半成品",
+        doc_type=SALVAGE_TYPE,
         tables=tables, texts=texts,
         note="这一份没有整理完：" + why,
-        method=content.method or "只抽了文字，没经过模型整理",
+        method=content.method or "只抽了文字，没有整理",
         needs_review=True,
         flags=[why,
-               "这是半成品：模型那一步没成，下面摆的是从文件里原样读到的内容，"
+               "这是半成品：下面摆的是从文件里原样读到的内容，"
                "没有按单据的格式整理过，也没有逐格核对。缺的格子就空着——一个数都没有补。",
                "想要整理好的版本：换一种转法（比如先「提取文字」），"
                "或者把原件补全了再转一次。"],
         ok=True,
     )
+
+
+#: 半成品（`_salvage_doc`）的 doc_type。结果那一句认它：半成品要说「没整理完」，不能说成「已整理成」
+SALVAGE_TYPE = "没整理完的半成品"
+
+
+def _salvage_said(doc: AiDoc, name: str) -> str:
+    """半成品的结果那一句：没整理完、为什么、读到的原文摆进了哪个文件（一句话，2026-10-15）。"""
+    return f"{str(doc.note or '这一份没有整理完').rstrip('。')}。读到的原文摆进了 {name}。"
 
 
 def export_text_file(src: str | Path, *, conn: sqlite3.Connection | None = None,
@@ -145,11 +148,8 @@ def export_text_file(src: str | Path, *, conn: sqlite3.Connection | None = None,
     """提取全部文字 → .txt（utf-8-sig，记事本直接打开不乱码）。返回 (路径, 中文说明)。"""
     content = read_contents(_paths_of(src))
     if progress is not None:
-        progress("已读出文件内容：" + (content.note or "")
-                 + ("；正在让视觉模型逐字抄录……" if content.is_visual else ""))
-    text = extract_text(content, cfg=cfg, should_stop=should_stop,
-                        progress=(lambda n: progress(f"模型正在抄录：已收到 {n} 字……"))
-                        if progress is not None else None)
+        progress("已读出文件内容：" + (content.note or ""))
+    text = extract_text(content, cfg=cfg, should_stop=should_stop)
     if not text.ok:
         return "", text.note or "没读出文字。"
     try:
@@ -157,10 +157,11 @@ def export_text_file(src: str | Path, *, conn: sqlite3.Connection | None = None,
     except OSError as exc:
         return "", f"导出目录建不出来：{errtext.said(exc)}"
     out = Path(out_path) if out_path else folder / f"{_src_stem(src)}_文字_{clock.stamp()}.txt"
-    head = [f"来源：{_src_label(src)}", f"这份文件是：{content.zh}",
-            f"读取方式：{text.method}", f"说明：{text.note}"]
-    if text.needs_review:
-        head.append("注意：以下文字里有模型认出来的部分，属于识别件，逐字核对后才能采信。")
+    head = [f"来源：{_src_label(src)}", f"这份文件是：{content.zh}"]
+    if text.method:
+        head.append(f"读取方式：{text.method}")
+    if text.note:
+        head.append(f"说明：{text.note}")
     head.extend(f"要注意的：{f}" for f in text.flags)
     body = "\n".join(head) + "\n" + "-" * 40 + "\n" + text.text
     try:
@@ -169,7 +170,7 @@ def export_text_file(src: str | Path, *, conn: sqlite3.Connection | None = None,
     except OSError as exc:
         return "", f"文字写不进导出目录：{errtext.said(exc)}"
     _register(conn, out)
-    return str(out), f"已提取文字：{len(text.text)} 字，出到 {out.name}。{text.note}"
+    return str(out), f"已提取文字：{len(text.text)} 字，出到 {out.name}。"
 
 
 #: 版式 key → 渲染那种单据的函数名（都在 bll/exports_*，与接单页「导出合同 / 导出订单」同一份代码）
@@ -215,9 +216,6 @@ class DocPlan:
     flags: list = field(default_factory=list)
     ok: bool = False
     note: str = ""
-    #: 这一次按哪几条规则填的（标题）；AI 复查之后仍没守住、要人看一眼的那几处（2026-09-30）
-    rule_titles: list = field(default_factory=list)
-    review_open: list = field(default_factory=list)
     #: 「我的记忆」（2026-10-06）：按记忆预填的空格（格 → 值）、能勾「以后都这样」的格、这一单认出的需方
     remembered: dict = field(default_factory=dict)
     rememberable: list = field(default_factory=list)
@@ -263,19 +261,14 @@ def plan_doc_with_layout(src: str | Path, *, layout_key: str,
     plan = DocPlan(layout_key=layout_key, title=_LAYOUT_ZH.get(layout_key, layout_key))
     content = read_contents(_paths_of(src), notes=notes)
     if progress is not None:
-        progress(f"已读出文件内容：{content.note or ''}；正在让 qwen 把它填成单据……")
+        progress(f"已读出文件内容：{content.note or ''}")
     form = fill_doc_form(content, layout_key, cfg=cfg, should_stop=should_stop,
-                         progress=(lambda n: progress(f"qwen 正在填表：已收到 {n} 字……"))
-                         if progress is not None else None, say=progress, reviewed=reviewed)
+                         reviewed=reviewed)
     plan.form = form
     if not form.ok:
         plan.note = form.note or "没填出这份单据。"
         return plan
     plan.flags = list(form.flags)
-    plan.rule_titles = list(getattr(form, "rule_titles", []) or [])
-    from bll.formats.rule_review import open_items
-
-    plan.review_open = open_items(getattr(form, "review", None))
     layout = load_layout(layout_key)
     if layout.ok:
         plan.asks = _plan_asks(form, layout)
@@ -331,10 +324,8 @@ def _plan_custom(src: str | Path, template: str | Path | None, *, cfg: dict | No
     plan.title = f"其他（按「{blank.name}」）"
     content = read_contents(_paths_of(src), notes=notes)
     if progress is not None:
-        progress(f"已读出文件内容：{content.note or ''}；正在让 qwen 按「{blank.name}」逐格填……")
-    got = fill_blank_form(content, blank, cfg=cfg, should_stop=should_stop,
-                          progress=(lambda n: progress(f"qwen 正在填表：已收到 {n} 字……"))
-                          if progress is not None else None)
+        progress(f"已读出文件内容：{content.note or ''}")
+    got = fill_blank_form(content, blank, cfg=cfg, should_stop=should_stop)
     plan.form = got
     plan.flags = list(got.flags)
     if blank.truncated:
@@ -352,6 +343,7 @@ def render_plan(plan: DocPlan, *, conn: sqlite3.Connection | None = None,
     """把 `plan_doc_with_layout` 的结果落成文件。`filled` 是人在确认窗里补的那几格。
 
     **人补的值优先**（铁律 2：数字不由 LLM 静默落地——人明确写进去的那一份才作数）。
+    回的那一句只说结果（2026-10-15）：flags、按了几条规则、哪几格是手填的都不拼上去。
     """
     if not plan.ok:
         return "", plan.note or "没填出这份单据。"
@@ -363,35 +355,13 @@ def render_plan(plan: DocPlan, *, conn: sqlite3.Connection | None = None,
     form = plan.form
     values = dict(getattr(form, "values", {}) or {})
     data = dict(getattr(form, "data", {}) or {})
-    said_filled = ""
-    answered: list[str] = []
-    from bll.formats.ai_form import PROGRAM_ASK
-
-    # 程序规则要问人、而这一次没人填的那几项（确认窗关着、或人清空了）：加工要求里空着，说一句（2026-10-09）
-    unasked = [label for key, label, _v in plan.asks
-               if key.startswith(PROGRAM_ASK) and not str((filled or {}).get(key) or "").strip()]
     if filled:
         got = {k: str(v).strip() for k, v in filled.items() if str(v or "").strip()}
         if got:
             # 并进来之后程序那几道确定性的处理再跑一遍（日期写法、中空默认交期，2026-10-06）
             from bll.formats.ai_form import apply_answers
 
-            values, data, answered = apply_answers(values, data, got)
-            # 哪几格来自「我的记忆」、哪几格是人这一次写的，分开说（2026-10-06）
-            from_memory = [k for k, v in got.items() if plan.remembered.get(k) == v]
-            # 程序规则预填的本厂写法、人没改就点了（2026-10-09）：不算「你手填的」，apply_answers 那一句已经点名补了什么
-            from_factory = [k for k, v in got.items() if k not in from_memory and plan.factory.get(k) == v]
-            typed = len(got) - len(from_memory) - len(from_factory)
-            bits = []
-            if typed:
-                bits.append(f"其中 {typed} 格是你在确认窗里手填的")
-            if from_memory:
-                from bll.formats.ai_form import _short_label
-
-                names = {k: label for k, label, _v in plan.asks}
-                bits.append("这几格按你记下的填（原件上没有）："
-                            + "、".join(_short_label(names.get(k, k)) or k for k in from_memory))
-            said_filled = ("　" + "；".join(bits) + "。") if bits else ""
+            values, data, _answered = apply_answers(values, data, got)
 
     where = _SHEET_RENDERERS.get(plan.layout_key)
     mod = importlib.import_module(where[0])
@@ -400,25 +370,13 @@ def render_plan(plan: DocPlan, *, conn: sqlite3.Connection | None = None,
         # `allow_empty=True`：格式页这条路是「从一份文件里读出多少算多少」，
         # 读不出逐片明细也要出一份表体空着的单据（2026-09-18 用户「不要直接不出了」）。
         # 接单页那条路不传它，没有明细照旧当场拦住。
-        out, missing, note = render(data, values, out_path=out_path, allow_empty=True)
+        out, _missing, note = render(data, values, out_path=out_path, allow_empty=True)
     except PermissionError as exc:
         return "", errtext.said(exc)
     except (ValueError, OSError) as exc:
         return "", errtext.said(exc)
     _register(conn, out)
-    said = f"已按《{plan.title}》的版式出好：{note}{said_filled}"
-    if plan.rule_titles:
-        # 这次按哪几条规则填的（2026-09-30 用户「怎么查验 qwen 是否漏读？用户怎么知道？」）：
-        # 规则发没发给它是程序的事、可以说死；守没守住看下面「要注意的」里 AI 复查那一句
-        said += (f"　这次按 {len(plan.rule_titles)} 条规则填的："
-                 + "、".join(f"【{t}】" for t in plan.rule_titles))
-    flags = list(plan.flags) + list(answered) + list(missing)
-    if unasked:
-        flags.append("加工要求里这几项原件没写、也没人填，空着：" + "、".join(unasked))
-    if flags:
-        said += "　要注意的：" + "；".join(_money_first(flags))
-    said += "　这份是模型从原文读出来再套版式的，签字盖章之前逐格核对"
-    return str(out), said
+    return str(out), f"已按《{plan.title}》的版式出好：{note}"
 
 
 def _render_custom(plan: DocPlan, *, conn, out_path, filled: dict | None) -> tuple[str, str]:
@@ -428,14 +386,12 @@ def _render_custom(plan: DocPlan, *, conn, out_path, filled: dict | None) -> tup
 
     blank, got = plan.blank, plan.form
     cells = list(got.cells)
-    said_filled = ""
     if filled:
         by_ref = {str(k).strip().upper(): str(v).strip() for k, v in filled.items()
                   if str(v or "").strip()}
         if by_ref:
             cells = [(ref, by_ref.pop(ref, value)) for ref, value in cells]
             cells.extend(by_ref.items())
-            said_filled = f"　其中 {len(filled)} 格是你在确认窗里手填的。"
     if out_path is None:
         out_path = Path(export_root()) / f"{Path(blank.name).stem}-已填-{clock.stamp()}.xlsx"
     try:
@@ -443,13 +399,8 @@ def _render_custom(plan: DocPlan, *, conn, out_path, filled: dict | None) -> tup
     except (OSError, ValueError) as exc:
         return "", f"写不出这份表：{errtext.said(exc)}"
     _register(conn, out)
-    said = f"已按你放进来的《{blank.name}》填好：{'；'.join(notes)}{said_filled}"
-    flags = list(plan.flags)
-    if flags:
-        said += "　要注意的：" + "；".join(_money_first(flags))
-    said += ("　这一条是模型照着你那张表逐格填的，我们只保证没覆盖表上原有的字、"
-             "数字在原文里查得到——落在哪一格对不对，要你自己看一遍")
-    return str(out), said
+    # 只说填了几格（`render_blank_form` 最后一句恒是它）；拒填了哪几格、flags 不拼上去（2026-10-15）
+    return str(out), f"已按你放进来的《{blank.name}》{notes[-1] if notes else '填好了。'}"
 
 
 def export_doc_with_layout(src: str | Path, *, layout_key: str,
@@ -474,9 +425,8 @@ def export_doc_with_layout(src: str | Path, *, layout_key: str,
     加在这里界面那条路就读不到，两条路出来的单据会不一样，正是本仓反复记的
     「同一份文件两个答案」。不弹窗的调用方（用例、AI 工具）行为逐字不变。
 
-    这条出口的提示**一句都不截**：产物是一份要签字盖章的文书，模板里没有「说明」页
-    可以兜底，提示条是唯一的交代通道（2026-09-16 对抗式复核：最要紧的「合计金额对不上」
-    正好被省略号吃掉，而合同上合计三格空着、没人说得清为什么）。
+    回的那一句只说结果（2026-10-15 用户：界面上不留提醒）——原先这里把合计对不上、几格空着这些
+    提示一句不截地接在后面（2026-09-16 对抗式复核），现在那几句只在 `plan.flags` 里。
     """
     where = _SHEET_RENDERERS.get(layout_key)
     if where is None and layout_key != CUSTOM_LAYOUT:
@@ -524,19 +474,17 @@ def export_content_as(src: str | Path, *, fmt: str = "xlsx",
     if not layout_key:
         content = read_contents(_paths_of(src), notes=notes)
         if progress is not None:
-            progress(f"已读出文件内容：{content.note or ''}；正在让 qwen 把有用的信息整理出来……")
-        doc = to_document(content, cfg=cfg, should_stop=should_stop,
-                          progress=(lambda n: progress(f"qwen 正在整理：已收到 {n} 字……"))
-                          if progress is not None else None)
+            progress(f"已读出文件内容：{content.note or ''}")
+        doc = to_document(content, cfg=cfg, should_stop=should_stop)
         if not doc.ok:
             # **整理没成也要出一份半成品**（2026-09-18 用户「不要直接不出了」）：
             # 文件里读到的原文与表原样摆进去，缺的格子空着，说明里写清是半成品。
-            doc = _salvage_doc(content, doc.note or "模型没整理出内容。")
+            doc = _salvage_doc(content, doc.note or "没整理出内容。")
             if doc is None:
                 return "", (content.note or "这份文件里一个字都没读出来，没东西可转。")
         return export_doc(doc, fmt=fmt, source_name=label, conn=conn,
                           out_path=out_path, content=content, stem=stem)
-    content, table, err = _organize(src, cfg, layout_key, progress, "表", should_stop,
+    content, table, err = _organize(src, cfg, layout_key, progress, should_stop,
                                     notes=notes)
     if err:
         doc = _salvage_doc(content, err)
@@ -548,7 +496,7 @@ def export_content_as(src: str | Path, *, fmt: str = "xlsx",
                         out_path=out_path, content=content, stem=stem)
 
 
-def _organize(src, cfg, layout_key: str, progress, doing: str, should_stop=None,
+def _organize(src, cfg, layout_key: str, progress, should_stop=None,
               notes: str | None = None):
     """三条「整理成一张表」的出口共用的前半段：读内容 → qwen 整理（可带版式）。
 
@@ -557,27 +505,30 @@ def _organize(src, cfg, layout_key: str, progress, doing: str, should_stop=None,
     content = read_contents(_paths_of(src), notes=notes)
     layout = load_layout(layout_key) if layout_key else None
     if progress is not None:
-        which = f"，按《{layout.title}》的版式" if (layout is not None and layout.ok) else ""
-        progress(f"已读出文件内容：{content.note or ''}；正在让 qwen 整理成{doing}{which}……")
-    table = to_table(content, cfg=cfg, layout=layout, should_stop=should_stop,
-                     progress=(lambda n: progress(f"qwen 正在整理：已收到 {n} 字……"))
-                     if progress is not None else None)
+        progress(f"已读出文件内容：{content.note or ''}")
+    table = to_table(content, cfg=cfg, layout=layout, should_stop=should_stop)
     if not table.ok:
         return content, table, (table.note or "没整理出表。")
     return content, table, ""
 
 
 def _note_lines(table: AiTable, content: Content, source_name: str) -> list[str]:
-    """产物里那几句「怎么来的」。三种产物共用一份，免得三处说法不一致。"""
-    lines = [f"来源：{source_name}", f"这份文件是：{content.zh}",
-             f"整理方式：{table.method}", f"说明：{table.note}"]
-    if table.needs_review:
-        lines.append("这张表要人核对之后才能采信：数字回查只查了每个数字在不在原文里，"
-                     "查不出它落在哪一列哪一行；行列对不对、有没有串行，要对着原件看一眼。")
-    else:
-        lines.append("这张表是逐格照搬原表摆出来的，没有经过模型。")
+    """产物「说明」页那几句。三种产物共用一份，免得三处说法不一致。
+    2026-10-15 起不写模型怎么干的活（「数字回查只查了…」「没有经过模型」删了）。"""
+    lines = [f"来源：{source_name}", f"这份文件是：{content.zh}"]
+    lines.extend(_method_note_lines(table.method, table.note))
     lines.extend(table.flags)
     return lines
+
+
+def _method_note_lines(method: str, note: str) -> list[str]:
+    """「整理方式」「说明」两行，空的那一行不印（源头那边把讲模型的说法删空了时，别留一行「说明：」）。"""
+    out = []
+    if str(method or "").strip():
+        out.append(f"整理方式：{method}")
+    if str(note or "").strip():
+        out.append(f"说明：{note}")
+    return out
 
 
 #: 三种产物的写法（转 Excel / 转 PDF / 转 Word 共用同一份表，只是落成不同文件）
@@ -608,7 +559,7 @@ def export_table(table: AiTable, *, fmt: str, source_name: str,
     stem = stem or Path(source_name).stem or "转换"
     out = Path(out_path) if out_path else folder / f"{stem}_整理_{clock.stamp()}.{fmt}"
     notes = (_note_lines(table, content, source_name) if content is not None
-             else [f"来源：{source_name}", f"整理方式：{table.method}", f"说明：{table.note}",
+             else [f"来源：{source_name}", *_method_note_lines(table.method, table.note),
                    *table.flags])
     notes = list(notes) + list(extra_notes or [])
     if fmt == "xlsx":
@@ -618,7 +569,7 @@ def export_table(table: AiTable, *, fmt: str, source_name: str,
     elif fmt == "pdf":
         from bll.formats.pdf_cn import render_table_pdf
 
-        path, said = render_table_pdf(out, title=f"{stem}（{table.method}）",
+        path, said = render_table_pdf(out, title=f"{stem}（{table.method}）" if table.method else stem,
                                       headers=table.headers, rows=table.rows, footers=notes)
         if not path:
             return "", said
@@ -645,12 +596,8 @@ def export_table(table: AiTable, *, fmt: str, source_name: str,
             return "", f"Word 写不出去：{errtext.said(exc)}"
         path = str(out)
     _register(conn, path)
-    said = (f"已整理成 {TABLE_FORMATS[fmt]}：{len(table.rows)} 行 {len(table.headers)} 列，"
-            f"出到 {Path(path).name}。{table.note}")
-    if table.flags:
-        shown = _money_first(table.flags)
-        said += "　要注意的：" + "；".join(shown[:3]) + ("…" if len(shown) > 3 else "")
-    return str(path), said
+    return str(path), (f"已整理成 {TABLE_FORMATS[fmt]}：{len(table.rows)} 行 {len(table.headers)} 列，"
+                       f"出到 {Path(path).name}。")
 
 
 def export_doc(doc: AiDoc, *, fmt: str, source_name: str,
@@ -700,13 +647,11 @@ def export_doc(doc: AiDoc, *, fmt: str, source_name: str,
         except OSError:
             return "", "文件写不进导出目录。"
         _register(conn, out)
+        if doc.doc_type == SALVAGE_TYPE:
+            return str(out), _salvage_said(doc, out.name)
         counted = sum(len(rows) for _t, _h, rows in doc.tables)
-        said = (f"已整理成文字：{len(doc.fields)} 个字段、{len(doc.tables)} 张表（共 {counted} 行）、"
-                f"{len(doc.texts)} 段文字，出到 {out.name}。{doc.note}")
-        if doc.flags:
-            shown = _money_first(doc.flags)
-            said += "　要注意的：" + "；".join(shown[:3]) + ("…" if len(shown) > 3 else "")
-        return str(out), said
+        return str(out), (f"已整理成文字：{len(doc.fields)} 个字段、{len(doc.tables)} 张表（共 {counted} 行）、"
+                          f"{len(doc.texts)} 段文字，出到 {out.name}。")
 
     if fmt != "xlsx":
         main = doc.main_table
@@ -720,22 +665,23 @@ def export_doc(doc: AiDoc, *, fmt: str, source_name: str,
                         note=doc.note, flags=list(doc.flags))
         if not table.ok:
             return "", doc.note or "没有可写的内容。"
-        return export_table(table, fmt=fmt, source_name=source_name, conn=conn,
-                            out_path=out_path, content=content,
-                            extra_notes=_doc_body_lines(doc, skip_main=main is not None),
-                            stem=stem)
+        path, said = export_table(table, fmt=fmt, source_name=source_name, conn=conn,
+                                  out_path=out_path, content=content,
+                                  extra_notes=_doc_body_lines(doc, skip_main=main is not None),
+                                  stem=stem)
+        if path and doc.doc_type == SALVAGE_TYPE:
+            said = _salvage_said(doc, Path(path).name)
+        return path, said
 
     path = write_doc_xlsx(doc, out, source_name=source_name, content=content)
     if not path:
         return "", "文件写不进导出目录。"
     _register(conn, path)
+    if doc.doc_type == SALVAGE_TYPE:
+        return str(path), _salvage_said(doc, Path(path).name)
     counted = sum(len(rows) for _t, _h, rows in doc.tables)
-    said = (f"已整理成 Excel：{len(doc.fields)} 个字段、{len(doc.tables)} 张表（共 {counted} 行）、"
-            f"{len(doc.texts)} 段文字，出到 {Path(path).name}。{doc.note}")
-    if doc.flags:
-        shown = _money_first(doc.flags)
-        said += "　要注意的：" + "；".join(shown[:3]) + ("…" if len(shown) > 3 else "")
-    return str(path), said
+    return str(path), (f"已整理成 Excel：{len(doc.fields)} 个字段、{len(doc.tables)} 张表（共 {counted} 行）、"
+                       f"{len(doc.texts)} 段文字，出到 {Path(path).name}。")
 
 
 def _doc_body_lines(doc: AiDoc, *, skip_main: bool) -> list[str]:
@@ -758,18 +704,13 @@ def _doc_body_lines(doc: AiDoc, *, skip_main: bool) -> list[str]:
 
 
 def _doc_note_lines(doc: AiDoc, content: Content | None, source_name: str) -> list[str]:
-    """产物「说明」页那几句「怎么来的」。口径与 `_note_lines` 一致。"""
+    """产物「说明」页那几句。口径与 `_note_lines` 一致（2026-10-15 起不写模型怎么干的活）。"""
     lines = [f"来源：{source_name}"]
     if content is not None:
         lines.append(f"这份文件是：{content.zh}")
     if doc.doc_type:
         lines.append(f"看着是：{doc.doc_type}")
-    lines.append(f"整理方式：{doc.method}")
-    lines.append(f"说明：{doc.note}")
-    if doc.needs_review:
-        lines.append("这份东西要人核对之后才能采信：数字回查只查了每个数字在不在原文里，"
-                     "查不出它落在哪一列哪一行；字段与成段文字是模型从原文里挑出来的，"
-                     "有没有漏、有没有挑错，要对着原件看一眼。")
+    lines.extend(_method_note_lines(doc.method, doc.note))
     lines.extend(doc.flags)
     return lines
 
@@ -829,10 +770,10 @@ def export_scan_table_as(src: str | Path = "", *, scan_table=None, fmt: str = "x
         return "", layout.why or f"版式「{layout_key}」用不了。"
     headers, rows, said = rows_from_scan(scan_table, layout)
     if not rows:
-        return "", "一行都没勾上，没有可转的内容——有问题的行改好了才让勾。"
+        return "", "一行都没勾上，没有可转的内容。"
     table = AiTable(headers=headers, rows=rows, ok=True, needs_review=False,
                     layout=layout.key, flags=list(said),
-                    method=f"按《{layout.title}》的版式逐格摆（没有经过模型）",
+                    method=f"按《{layout.title}》的版式逐格摆",
                     note=(f"料单表 {len(rows)} 行，按《{layout.title}》的表体版式摆。"
                           "值全是你核对勾选过的那一份，一个字没改"))
     return export_table(table, fmt=fmt, source_name=source_name, conn=conn, out_path=out_path)
@@ -847,7 +788,7 @@ def write_table_xlsx(table: AiTable, out: Path, *, source_name: str = "",
     columns = tuple(zip(keys, [h or f"列{i + 1}" for i, h in enumerate(table.headers)]))
     items = [dict(zip(keys, row)) for row in table.rows]
     notes = (_note_lines(table, content, source_name) if content is not None
-             else [f"来源：{source_name}", f"整理方式：{table.method}", f"说明：{table.note}",
+             else [f"来源：{source_name}", *_method_note_lines(table.method, table.note),
                    *table.flags])
     note_items = [{"n": str(i), "t": t} for i, t in enumerate(notes, start=1)]
     try:
@@ -880,10 +821,7 @@ def export_drawing_pdf(src: str | Path, *, conn: sqlite3.Connection | None = Non
     if not got.ok:
         return "", got.note or "这份图纸没转出来。"
     _register(conn, got.path)
-    said = f"已转成 PDF：{got.note}，出到 {Path(got.path).name}。"
-    if got.flags:
-        said += "　要注意的：" + "；".join(got.flags[:3])
-    return got.path, said
+    return got.path, f"已转成 PDF：{got.note}，出到 {Path(got.path).name}。"
 
 
 def _unique(path: Path) -> Path:
@@ -895,13 +833,6 @@ def _unique(path: Path) -> Path:
         if not cand.exists():
             return cand
     return path
-
-
-def _flags_said(flags: list[str], limit: int) -> str:
-    if not flags:
-        return ""
-    more = f"等 {len(flags)} 条" if len(flags) > limit else ""
-    return "　要注意的：" + "；".join(flags[:limit]) + more
 
 
 def export_drawings_pdf(paths, *, merge: bool, conn: sqlite3.Connection | None = None,
@@ -943,9 +874,8 @@ def export_drawings_pdf(paths, *, merge: bool, conn: sqlite3.Connection | None =
         if not got.ok:
             return [], got.note or "这几份图纸没并成一份。"
         _register(conn, got.path)
-        said = (f"已把 {len(items)} 份图纸并成一份 PDF：共 {got.pages} 页，"
-                f"出到 {Path(got.path).name}。") + _flags_said(got.flags, 4)
-        return [got.path], said
+        return [got.path], (f"已把 {len(items)} 份图纸并成一份 PDF：共 {got.pages} 页，"
+                            f"出到 {Path(got.path).name}。")
 
     if out_path:
         dest = Path(out_path)
@@ -955,7 +885,6 @@ def export_drawings_pdf(paths, *, merge: bool, conn: sqlite3.Connection | None =
     made: list[str] = []
     lines: list[str] = []
     failed: list[str] = []
-    flags: list[str] = []
     stopped = False
     for i, (p, name) in enumerate(zip(items, shown), start=1):
         if should_stop is not None and should_stop():
@@ -973,7 +902,6 @@ def export_drawings_pdf(paths, *, merge: bool, conn: sqlite3.Connection | None =
             continue
         made.append(got.path)
         lines.append(f"{Path(got.path).name}（{got.note}）")
-        flags += [f"{name}：{f}" for f in got.flags]
     if stopped:
         for one in made:
             try:
@@ -988,7 +916,7 @@ def export_drawings_pdf(paths, *, merge: bool, conn: sqlite3.Connection | None =
         bits.append(f"已转成 {len(made)} 份 PDF：" + "、".join(lines) + "。")
     if failed:
         bits.append("没转出来的：" + "；".join(failed) + "。")
-    return made, "".join(bits) + _flags_said(flags, 4)
+    return made, "".join(bits)
 
 
 def export_drawing_images(src: str | Path, *, conn: sqlite3.Connection | None = None,
@@ -1012,10 +940,7 @@ def export_drawing_images(src: str | Path, *, conn: sqlite3.Connection | None = 
         return "", got.note or "这份图纸没转出来。"
     for one in got.images:
         _register(conn, one)
-    said = f"已转成图片：{got.note}，出到 {Path(got.images[0]).name} 那一批。"
-    if got.flags:
-        said += "　要注意的：" + "；".join(got.flags[:3])
-    return got.images[0], said
+    return got.images[0], f"已转成图片：{got.note}，出到 {Path(got.images[0]).name} 那一批。"
 
 
 def pdf_to_images(src: str | Path, *, conn: sqlite3.Connection | None = None,

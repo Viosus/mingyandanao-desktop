@@ -155,9 +155,10 @@ def skip_reason(fmt: str, *, registered: bool = True) -> str:
     # pdf_vector / pdf_scan_marked / doc / csv / text 是 2026-10-04（W09）导入换成按内容判档
     # （`registry.detect_format` → sniff）之后才会出现的档名：没有这几条，界面上就会摆出
     # 「「pdf_vector」这种格式还不能自动解析」这种代码词（铁律 6）
+    # 2026-10-15：「识别结果不可靠（会认错公司名、把数字读串）」那半句删了（用户：不讲 AI 靠不靠得住）；
+    # 扫描件与图片照旧不自动入库（`scanner.can_auto_parse`），这里只说事实
     if fmt in ("pdf_scan", "pdf_scan_marked", "image"):
-        return ("扫描件与图片的识别结果不可靠（会认错公司名、把数字读串），"
-                f"不能自动入库，{kept}。")
+        return f"扫描件与图片不能自动入库，{kept}。"
     if fmt in ("dwg", "dxf"):
         return f"图纸不在这里解析，{kept}。"
     if fmt == "pdf_vector":

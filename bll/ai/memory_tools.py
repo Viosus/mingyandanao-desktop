@@ -40,8 +40,9 @@ def memory_save(conn: sqlite3.Connection, args: dict) -> str:
     if not text:
         return "要记的话是空的，没记。"
     if _FACTISH.search(text):
-        return ("这句话里有金额或一长串数字，像是库里的事实——事实一律查库，不记成记忆。"
-                "只记这个人的习惯与说法（「回答先说结论」「这家客户合同需方写全称」）。")
+        # 结果印在确认卡上：只说没记与原因（2026-10-15 删了后面那句「只记这个人的习惯与说法（…）」——那是教法，
+        # 工具描述里写着给模型看）
+        return "这句话里有金额或一长串数字，像是库里的事实——事实一律查库，不记成记忆。"
     scope = str(args.get("scope") or "any").strip()
     ok, said = memory.save(conn, body=text, feature=scope if scope in memory.FEATURES else "any",
                            layout=str(args.get("layout") or "any").strip() or "any",
@@ -78,4 +79,4 @@ def preview_memory_forget(conn: sqlite3.Connection, args: dict) -> list[str]:
     if not rows:
         return []
     names = "；".join(f"「{(r['body'] or r['title'] or '')[:60]}」（编号 {r['id']}）" for r in rows)
-    return [f"动的是：删掉 {len(rows)} 条用户记忆：{names}", "删掉之后：找不回来"]
+    return [f"动的是：删掉 {len(rows)} 条用户记忆：{names}"]

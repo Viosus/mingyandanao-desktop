@@ -305,7 +305,8 @@ def test_moved_rows_land_in_pending_and_numbers_never_change(tmp_path) -> None:
     G.apply_review(read, review)
     assert read.rows[0].part == "栏板"
     assert target.rid not in {r.rid for r in read.rows}
-    assert any("qwen 挪过来的：像是百叶" in p.reason and p.w == 2000.0 for p in read.pending)
+    # 2026-10-15：原因前不再挂「qwen 挪过来的：」（不讲 AI 怎么干的活），原因原样摆
+    assert any(p.reason == "像是百叶" and p.w == 2000.0 for p in read.pending)
     after = {(r.config, r.w, r.h): r.qty for r in read.rows}
     assert all(before[k] == v for k, v in after.items()), "改名、挪行都不许动一个数"
 
@@ -434,7 +435,8 @@ def test_the_workbook_has_the_four_sheets_with_formulas(tmp_path, monkeypatch) -
     lines = [r[0] for r in wb["说明"].iter_rows(values_only=True)]
     assert lines[0].startswith("结果：共 ") and "其中 2 块缺宽或高" in lines[0]
     assert lines[1].startswith("缺数据：2 块玻璃的宽或高图上没有标注") and "没有编数" in lines[1]
-    assert any("这一次没有请 qwen 看：打桩：没调模型。" in x for x in lines)
+    # 2026-10-15：说明页不再说这一次请没请 qwen 看（不讲 AI 怎么干的活）
+    assert not any("qwen" in str(x) or "打桩" in str(x) for x in lines)
 
 
 def test_stopping_writes_no_half_file(tmp_path) -> None:
@@ -472,7 +474,9 @@ def test_the_model_output_goes_through_the_gate_end_to_end(tmp_path, monkeypatch
     lines = [r[0] for r in wb["说明"].iter_rows(values_only=True)]
     text = "\n".join(lines)
     assert "- 门扇宽度看标注" in text and "31415" not in text
-    assert "有 1 条带着摘要里没有的数字，已整条丢掉" in text
+    # 2026-10-15：闸门照样丢，但「丢了几条」「qwen 看过的」不再写进说明页；待核实那一节的标题不署名
+    assert "已整条丢掉" not in text and "qwen" not in text and "看出来的" not in text
+    assert "待核实：" in text
 
 
 # ── 真图金标准：samples 里那份 S1 配套楼，与 Claude 出的那份逐项比 ──────────────

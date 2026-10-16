@@ -317,7 +317,8 @@ def kind_label(kind: Any) -> str:
 
 
 def kind_text(obj: Any) -> str:
-    """带出处的性质：AI 判的后缀「（AI 判定）」——那不是装饰，是契约要求的明示。"""
+    """带出处的性质：AI 判的后缀「（AI 判定）」。2026-10-15 起只给明言AI 的工具读给模型
+    （`bll/ai/brain_tools.py`）；界面上不说 AI 怎么干的活，页面摆 `kind_label`。"""
     k, inferred = _kind_parts(obj)
     return kind_label(k) + (AI_JUDGED_SUFFIX if inferred and k else "")
 
@@ -584,7 +585,6 @@ HIGHLIGHT_NOT_VERBATIM_NOTE = "AI 整理，未对上原话，请回听核实"
 SIGNALS_TITLE = "成交信号"
 TODOS_TITLE = "会后待办"
 ORDER_CHECK_TITLE = "订单信息核对"
-AI_INFERRED_SUFFIX = "（AI 推断）"
 TRANSCRIPT_EMPTY = "没有可显示的转写内容。"
 DEBRIEF_MISSING_TITLE = "复盘内容缺失"
 STOPPED_NOTE = "录音超时已自动停止，没有提交生成复盘。"
@@ -639,7 +639,8 @@ class NoteRow:
     #: mm:ss；没有时间点（或没对上原话）为空串
     clock: str
     start_ms: Optional[int]
-    #: 追在下面的那行小字（如「AI 整理，未对上原话，请回听核实」）；没有为空串
+    #: 追在下面的那行小字（如「AI 整理，未对上原话，请回听核实」）；没有为空串。
+    #: 2026-10-15 起界面不摆它，只有明言AI 的工具读给模型
     note: str = ""
 
 
@@ -787,14 +788,15 @@ FACTS_ITEMS_EMPTY = "这场对话里没有谈到具体的玻璃配置与尺寸�
 # ── 转写 ──────────────────────────────────────────────────────────────────
 
 def speaker_label(speaker: Any, speaker_roles: Any = None) -> str:
-    """说话人：角色表里查得到写「销售（AI 推断）/ 客户（AI 推断）」，查不到写「说话人N」。"""
+    """说话人：角色表里查得到写「销售 / 客户」，查不到写「说话人N」。
+    2026-10-15 用户：界面上不说 AI 怎么干的活——原先后面接的「（AI 推断）」删了。"""
     spk = _text(speaker)
     labels = _get(speaker_roles, "labels") if speaker_roles is not None else None
     role = _text((labels or {}).get(spk)) if isinstance(labels, dict) else ""
     if role == "sales":
-        return "销售" + AI_INFERRED_SUFFIX
+        return "销售"
     if role == "customer":
-        return "客户" + AI_INFERRED_SUFFIX
+        return "客户"
     if spk.isdigit() and spk.isascii():
         return f"说话人{int(spk) + 1}"
     # 服务商给的说话人标签认不出（不是数字编号）：不把原码摆出来
@@ -838,7 +840,6 @@ def transcript_lines(segments: Iterable[Any], speaker_roles: Any = None,
                      call_breaks: Iterable[Any] = ()) -> List[TranscriptLine]:
     """转写全文：每句 mm:ss + 说话人 + 正文；来电边界按 start_ms 插成一行。
 
-    有 speaker_roles 时页面要在最上面摆 `visit_detail.SPEAKER_INFERRED_TEXT`——角色是推断，不是事实。
     没时间戳的句子不参与和边界比较位置。
     """
     segs = list(segments or [])

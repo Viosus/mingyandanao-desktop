@@ -4,7 +4,7 @@
 
 钉住的：
 - 看的人有「审核确认」才让 AI 体检（体检一次花一次强模型，没权限的人看了也处理不了），没有就一次都不调模型；
-- 体检结果进冲突列（「矛盾：「另一条」…」）、选中一行摆出那一对（标明「AI 看出来的，需人工核实」）；
+- 体检结果进冲突列（「矛盾：「另一条」…」）、选中一行摆出那一对（2026-10-15 起不挂「AI 看出来的，需人工核实」）；
 - 二选一点下去真改了：留随程序发的那一条，新提的那一条驳回、从列表上没了；
 - 提议人那一列写的是「姓名（账号）」。
 模型全是假的（`audit.run` 打桩），库是临时 SQLite，身份用 monkeypatch 钉住。
@@ -111,7 +111,8 @@ def test_the_rules_tab_shows_the_audit_and_picks_one(monkeypatch, ui_db, as_user
         assert panel.table.item(i, heads.index("冲突")).text().startswith(f"矛盾：「{shipped.title}」")
         assert panel.table.item(i, heads.index("提议人")).text() == "李群（czlq）"
         panel.table.selectRow(i)
-        assert not panel.conflict_box.isHidden() and "AI 看出来的，需人工核实" in panel.conflict_text.text()
+        assert not panel.conflict_box.isHidden() and "矛盾——" in panel.conflict_text.text()
+        assert "AI" not in panel.conflict_text.text() and "AI" not in panel.conflict_note.text()
         assert panel.keep_a_btn.isEnabled(), "有审核确认权限就能二选一"
         panel.keep_b_btn.click()                                              # 留已生效的那条
         assert "驳回" in panel.hint.text(), panel.hint.text()

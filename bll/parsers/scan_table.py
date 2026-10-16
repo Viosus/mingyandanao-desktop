@@ -97,7 +97,7 @@ class ScanTable:
     rows: list[ScanRow] = field(default_factory=list)
     #: 整表级的问题（如合计对不上）
     issues: list[str] = field(default_factory=list)
-    #: 模型对这张表的说明（原样保留，不当结论用）
+    #: 读出了什么那一句（`scan_material` / `sheet_scan` 写的；2026-10-15 起不再夹带模型自己的说明）
     note: str = ""
 
     @property
@@ -119,17 +119,5 @@ class ScanTable:
     def problem_rows(self) -> list[ScanRow]:
         return [r for r in self.detail_rows if r.issues]
 
-    def summary_text(self) -> str:
-        """一句中文人话。**把注意力引到可疑的行上**，而不是笼统说「全部待核」。"""
-        n = len(self.detail_rows)
-        if not n:
-            return "没有从这张图里读出任何料单行。"
-        bad = self.problem_rows
-        head = f"识别出 {n} 行"
-        if self.issues:
-            head += f"；整表有 {len(self.issues)} 处对不上"
-        if bad:
-            head += f"；其中 {len(bad)} 行自检没过，已默认不勾选"
-        head += ("。这 " + str(n - len(bad)) + " 行自检算得平，但仍需逐格对着原图核对——"
-                 "识别结果不能直接入库。")
-        return head
+    # 2026-10-15 删了 `summary_text`：生产代码里没人调（整理页说的是 `note` + 自检行数），只剩那句
+    # 「仍需逐格对着原图核对——识别结果不能直接入库」的提醒（用户：提醒文字系统性全删）。上面那几道护栏一道没松。

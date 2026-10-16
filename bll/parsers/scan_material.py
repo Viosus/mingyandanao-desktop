@@ -16,6 +16,9 @@ needs_review）和 `scan_selfcheck`（算术 / 量纲 / 唯一性 / 合计对账
 原先还有一路：读图纠错页签里人工确认过的 `read_hints` 条目也拼进这份提示词——
 2026-09-28 随读图纠错整个删掉（用户「把读图纠错的整个功能删掉」），共库里那张表留着、
 代码不再读（2026-10-05 那张表退役：程序不建不核对，等用户自己删，见 `bll/store/db.py` 文件头）。这是那次删除唯一的行为变化：库里确认过的读图认知从此不再进识别提示词。
+
+2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——识别结果那句只说识别出几行，
+「每一格都要人工核对之后才能入库」「（模型说明：…）」删了；上面那几道护栏一道没松。
 """
 
 from __future__ import annotations
@@ -115,9 +118,8 @@ def recognize_material_photo(image_bytes: bytes, *, source_file: str = "",
         # 措辞只说查得到的事：这条路上的输入**一定**是图片或真扫描件（文字版 PDF 走不到这里，
         # 2026-09-16 起按内容分流），所以「糊 / 斜」是有可能的猜测，但不能只给这一个出路——
         # 「它根本不是料单」同样常见，那时候该去转格式那条路（铁律 6：说人话并指路）。
-        table.note = ("模型没认出料单表格。可能这张图太糊、太斜，也可能它本来就不是料单——"
-                      "是料单就拍正一点、光线亮一点再试；不是料单的话，"
-                      "中间选「文件内容整理成 Excel」把它整理成表。")
+        # 2026-10-15：只说没认出与原因，「拍正一点再试」「选文件内容整理成 Excel」这两条下一步删了（铁律 12）
+        table.note = "模型没认出料单表格。可能这张图太糊、太斜，也可能它本来就不是料单。"
         return table
 
     for i, raw in enumerate(raw_rows):
@@ -133,11 +135,10 @@ def recognize_material_photo(image_bytes: bytes, *, source_file: str = "",
         if row.cells:
             table.rows.append(row)
 
-    note = str(obj.get("note") or "").strip()
+    # 2026-10-15：只说识别出了什么；「每一格都要人工核对之后才能入库」「（模型说明：…）」删了
+    # （逐格核对窗、行默认不勾、needs_review 这几道闸门一道没松）
     table.note = (f"识别出 {len(table.detail_rows)} 行明细"
-                  + (f"，1 行合计" if table.total_row else "")
-                  + "。每一格都要人工核对之后才能入库。"
-                  + (f"（模型说明：{note}）" if note else ""))
+                  + ("，1 行合计" if table.total_row else "") + "。")
     return table
 
 
@@ -156,8 +157,7 @@ def read_image_bytes(path: str | Path) -> tuple[bytes, str]:
     if got.is_pdf:
         return pdf_first_page_image(p)
     if got.kind != "image":
-        return b"", (f"这是{got.zh}，不是图片或扫描件。手写 / 拍照 / 扫描的料单请给图片或 PDF；"
-                     "Excel 料单在资源页「导入资料」直接入库，不用识别。")
+        return b"", f"这是{got.zh}，不是图片或扫描件。"     # 2026-10-15：「请给图片…」那半句删了
     try:
         return p.read_bytes(), ""
     except OSError as exc:

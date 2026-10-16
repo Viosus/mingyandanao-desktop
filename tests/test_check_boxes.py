@@ -371,7 +371,8 @@ def test_scanned_pdf_is_reported_as_unreadable_not_guessed(monkeypatch) -> None:
     note = box.files[0].note
     assert box.files[0].fmt == "pdf_scan"
     assert not box.files[0].read and not box.has_content()
-    assert "视觉模型抄录也没成" in note and "模型服务没配" in note
+    # 原因照说；「让视觉模型抄录也没成」这层过程说法 2026-10-15 删了（界面上不说 AI 怎么干的活）
+    assert "没读出内容" in note and "模型服务没配" in note and "视觉模型" not in note
     assert "只登记了档案" not in note, note
 
 

@@ -81,7 +81,9 @@ def test_a_merge_draft_is_not_offered_across_scopes_or_in_mock_mode():
     b = _page("乙", "正文", layout="order")
     assert merge.draft(a, b, llm_cfg={"text": {"model": "m"}}).note.startswith("两条用在的地方不一样")
     c = _page("丙", "正文")
-    assert "mock" in merge.draft(a, c, llm_cfg={"mock": True, "text": {"model": "m"}}).note
+    # 2026-10-15 起没写成说「合并稿没写成：原因」，不拿 AI 当主语
+    note = merge.draft(a, c, llm_cfg={"mock": True, "text": {"model": "m"}}).note
+    assert note.startswith("合并稿没写成") and "演示模式" in note and "AI" not in note
 
 
 def test_a_merge_draft_that_passes_the_gate_is_offered():

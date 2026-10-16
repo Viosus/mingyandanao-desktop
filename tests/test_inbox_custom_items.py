@@ -389,7 +389,7 @@ def test_a_record_read_before_the_item_existed_is_read_again_only_when_recent(tm
     todo, _old = ai_read.pending_files(conn, data, eff)
     assert [f["id"] for f in todo] == [fresh]
     by_file: dict = {}
-    for ev in ai_read.model_evidence(conn, data, eff)[0]:
+    for ev in ai_read.model_evidence(conn, data, eff):          # 2026-10-15 起只交证据（不再另交「说明」）
         by_file.setdefault(ev.file_id, set()).add(ev.key)
     assert by_file[old] == {"salesman"}                 # 旧清单读的：自己加的项不用，随程序发的照用
     assert ai_read.stale({"ok": True, "items_tag": custom_items.signature(eff), "rev": ai_read.READER_REV},

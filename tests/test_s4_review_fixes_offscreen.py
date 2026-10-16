@@ -501,13 +501,14 @@ def test_the_dock_says_why_when_a_check_gives_no_result(monkeypatch) -> None:
 
 
 def test_the_exit_note_for_uploads_promises_no_upper_bound(monkeypatch) -> None:
-    """0.9.0 放行审：原先写「最多约 60 秒」，而 60 秒超时只管单次读写停顿，整批没有总上限。"""
+    """0.9.0 放行审：原先写「最多约 60 秒」，而 60 秒超时只管单次读写停顿，整批没有总上限。
+    2026-10-15 界面上不留提醒：那句只说在做什么，「退出会等它传完、好几分钟、在后台传完」那半句也删了。"""
     from activity import upload_tasks
 
     monkeypatch.setattr(upload_tasks, "busy_reason", lambda: "正在导入")
     note = upload_tasks.busy_quit_note()
-    assert note.startswith("正在导入还没传完") and "60 秒" not in note and "最多" not in note
-    assert "好几分钟" in note and "后台" in note
+    assert note == "正在导入还没传完。" and "60 秒" not in note and "最多" not in note
+    assert "好几分钟" not in note and "后台" not in note
     monkeypatch.setattr(upload_tasks, "busy_reason", lambda: "")
     assert upload_tasks.busy_quit_note() == ""
 

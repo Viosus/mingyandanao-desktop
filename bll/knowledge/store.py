@@ -15,6 +15,8 @@
 每个函数都兜住 1146 / no such table，返回的那句话点名表名，只认这一种。**没有这张表的权限**（1142）另说一句，
 而且**不断言表已经建了**：MySQL 先查权限再开表，对一张不存在又没授过权的表同样回 1142（0.9.0 放行审的复核实测口径）。
 读与写各自带上「什么没成」，读的时候不许说「没存进去」。别的错只说没成；异常类名与原文只进日志（铁律 6）。
+2026-10-15 用户「检查所有页面上的提醒文字，全删」：结果后面原先接的「确认之前不会发给 AI」「改过的内容要重新确认才会
+发给 AI」「下一次装配开始生效」都删了。
 
 权限（2026-09-29，`bll/auth/caps.py`）：新增为「待确认」人人可（提议）；直接存成「已确认」要「审核确认」，没有就降成
 待确认；改 / 关掉 / 删 / 导入要「维护知识库」；确认要「审核确认」。**自己的个人页不拦**（用户记忆、个人知识页）。
@@ -375,9 +377,8 @@ def _add_page(conn, page: Page, updated_by: str) -> tuple[bool, str, bool]:
     page.db_id = new_id
     page.id = f"db:{page.db_id}"
     page.slug = slug
-    said = f"已记下「{page.title}」（编号 {page.db_id}，状态：{STATUS_ZH.get(page.status, page.status)}）"
-    if page.status == "pending":
-        said += "，确认之前不会发给 AI。"
+    # 2026-10-15 用户「检查所有页面上的提醒文字，全删」：待确认时后面原先接「，确认之前不会发给 AI」，删了
+    said = f"已记下「{page.title}」（编号 {page.db_id}，状态：{STATUS_ZH.get(page.status, page.status)}）。"
     return True, said, False
 
 
@@ -415,7 +416,7 @@ def update_page(conn, page_id: int, page: Page, *, updated_by: str = "") -> tupl
         if is_missing_table(exc):
             return False, MISSING_SAID
         return False, _trouble(exc, "没存进公司库")
-    return True, f"已修改第 {page_id} 页，并退回「待确认」——改过的内容要重新确认才会发给 AI。"
+    return True, f"已修改第 {page_id} 页，并退回「待确认」。"
 
 
 def _confirm_holds(pages: list[Page]) -> dict[int, str]:
@@ -490,8 +491,7 @@ def set_status(conn, ids: list[int], status: str, *, updated_by: str = "",
         return _trouble(exc, "没改成")
     done = sum(1 for to in plan.values() if to == status)
     verb = {"confirmed": "已确认", "hidden": "已关掉", "pending": "已退回待确认"}[status]
-    tail = "，下一次装配开始生效。" if status != "pending" else "。"
-    head = f"{verb} {done} 页{tail}" if done else ""
+    head = f"{verb} {done} 页。" if done else ""
     return " ".join(s for s in [head, *notes] if s) or f"{verb} 0 页。"
 
 
@@ -573,5 +573,5 @@ def import_pages(conn, pages: list[Page], *, owner: str = "", status: str = "pen
     if refused:
         said += f"；{len(refused)} 页没存进去：{refused[0]}"
     if status == "pending" and kept:
-        said += "；都是「待确认」，确认之前不会发给 AI"
+        said += "；都是「待确认」"
     return kept, taken + len(refused), said + "。"

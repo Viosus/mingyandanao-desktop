@@ -34,14 +34,19 @@
 
 做不到的，说在明处（结果那句话里点名，铁律 3）
 --------------------------------------------
-- **扫描页**（整页是一张图、几乎没有字）：字是视觉模型认的，**恒要人核**——结果那句话与工作簿最后一张「说明」
-  都写着；模型用不了、关着（`scan_vision`）或这一页没认成，照旧整页贴成一张图片，点名哪几页的字改不了、为什么；
+- **扫描页**（整页是一张图、几乎没有字）：字是视觉模型认的（`GrabbedPage.vision`）；模型用不了、关着（`scan_vision`）
+  或这一页没认成，照旧整页贴成一张图片，没认成的原因只进运行记录（`vision_note`）；
 - **图纸页**（线段多到不像表格，`max_rules_per_page`）：同样整页贴图；
 - **字码抽不出来的字**（字体没有字码对照表，pdfium 抽出来是控制字符；生产任务单 PDF 上折行处的「-」就是）：
   照图交给视觉模型认（`_read_blind`，2026-10-15）；认不出来的、模型用不了的
   按原位置贴成透明小图——不丢、也不报「认不出几个字」（用户：「报告出来没有任何用」）；
 - 曲线、斜线、圆不画；字体名照 PDF 里写的换成 Excel 认得的名字（`font_map`），本机没装那款字体时
   Excel 自己换一款相近的——这一条程序管不了。
+
+2026-10-15 用户：「不要出现任何关于ai的工作状况的提醒文字」「检查所有页面上的提醒文字，全删」（铁律 12 延伸）：
+结果那句话只说转成了什么、出到哪（只转了前几页时说几页）；「第 N 页是扫描件，字是视觉模型认的，需人工核对」、
+没认出字的原因、整页贴成了图片、曲线没画、底图没贴、挤并了几处这些都不再拼上去；工作簿最后那张「说明」
+（视觉模型怎么认的每一页）整张删了（`_write_vision_notes`）。每页怎么认的照记在 `GrabbedPage.vision_stats` 上。
 
 零 Qt；有文字层的页零模型、不联网，扫描页只走 llm.yaml 的 vision 段（铁律 9）；参数在 `config/formats.yaml`
 的 `pdf_excel` 段，代码层同缺省
@@ -1561,41 +1566,9 @@ def build_workbook(pages: list, params: dict):
         stats["big_pics"] += grab.big_pics
         stats["extra_pics"] += grab.extra_pics
         stats["squeezed"] += plan.squeezed
-    if stats["vision"] or stats["vision_failed"]:
-        _write_vision_notes(wb, pages)
+    for i, why in stats["vision_failed"]:
+        print(f"[pdf_excel] 第{i}页扫描件没认成字，整页贴图：{why}", file=sys.stderr, flush=True)
     return wb, stats
-
-
-def _write_vision_notes(wb, pages: list) -> None:
-    """最后一张「说明」：哪几页的字是视觉模型认的（恒要人核，8-27 视觉实测口径），每页怎么认的。
-    跟着文件走——这份 Excel 转给别人看，「这些字是模型认的」不能只留在当时那句提示条里。
-    **不列「没认出几块」**（2026-10-15 用户：「报告出来没有任何用」）：认不出来的程序已经换法子再认过，
-    还认不出来的照原样贴着图，人看得见。"""
-    from openpyxl.styles import Font
-
-    ws = wb.create_sheet("说明")
-    model = next((g.vision for g in pages if g.vision), "")
-    ws.append([f"扫描页的字是视觉模型（{model or '未提供'}）抄录的，需人工核对；格子线与字的位置由程序从图上找出。"])
-    ws["A1"].font = Font(bold=True)
-    ws.append([])
-    ws.append(["页", "怎么读的", "转正（度）", "扶正（度）", "认出的行", "按原样贴成图片的块"])
-    for cell in ws[3]:
-        cell.font = Font(bold=True)
-    for i, g in enumerate(pages, start=1):
-        if g.vision:
-            st = g.vision_stats
-            ws.append([f"第{i}页", "视觉模型认字", st.get("turn", 0), st.get("skew", 0.0), st.get("lines", 0),
-                       st.get("leftover", 0)])
-        elif g.picture and g.vision_note:
-            ws.append([f"第{i}页", f"整页贴图：{g.vision_note}"])
-    ws.column_dimensions["A"].width = 10
-    ws.column_dimensions["B"].width = 36
-    for col in "CDEF":
-        ws.column_dimensions[col].width = 14
-
-
-def _pages_said(nums: list) -> str:
-    return "、".join(f"第 {n} 页" for n in nums[:8]) + (f" 等 {len(nums)} 页" if len(nums) > 8 else "")
 
 
 def export_pdf_same_xlsx(src: str | Path, *, conn=None, progress=None, should_stop=None,
@@ -1618,7 +1591,7 @@ def export_pdf_same_xlsx(src: str | Path, *, conn=None, progress=None, should_st
     if not pages:
         return "", "这份 PDF 一页都没有。"
     try:
-        wb, stats = build_workbook(pages, params)
+        wb, _stats = build_workbook(pages, params)
     except Exception as exc:                     # noqa: BLE001 - 细节进日志，界面给人话
         print(f"[pdf_excel] 排 {p.name} 出错: {exc!r}", file=sys.stderr, flush=True)
         return "", "照原样排这份 PDF 时出错了。"
@@ -1638,28 +1611,6 @@ def export_pdf_same_xlsx(src: str | Path, *, conn=None, progress=None, should_st
             register_export(conn, str(out), doc_kind=DOC_KIND)
         except Exception as exc:                 # noqa: BLE001 - 登记不进档案不算没转成
             print(f"[pdf_excel] 登记失败: {exc!r}", file=sys.stderr, flush=True)
-    said = [f"已照原样转成 Excel：{len(pages)} 页，一页一张表，出到 {out.name}。"]
     if total > len(pages):
-        said.append(f"这份 PDF 有 {total} 页，只转了前 {len(pages)} 页。")
-    scans = [n for n, why in stats["pictures"] if why == "scan"]
-    drawings = [n for n, why in stats["pictures"] if why == "drawing"]
-    if stats["vision"]:
-        said.append(f"{_pages_said(stats['vision'])}是扫描件，字是视觉模型（{stats['model']}）认的，需人工核对。")
-    failed = dict(stats["vision_failed"])
-    if scans:
-        reasons = sorted({failed[n] for n in scans if n in failed})
-        why = f"（{'；'.join(r.rstrip('。') for r in reasons)}）" if reasons else ""
-        said.append(f"{_pages_said(scans)}是扫描件，没有认出字{why}，整页贴成了图片，字改不了。")
-    if drawings:
-        said.append(f"{_pages_said(drawings)}线条太多、不像表格，整页贴成了图片。")
-    if stats["blank"]:
-        said.append(f"{_pages_said(stats['blank'])}是空白页。")
-    if stats["curves"]:
-        said.append(f"曲线、斜线 {stats['curves']} 处画不进格子，没画。")
-    if stats["big_pics"]:
-        said.append(f"盖住半页以上的底图 {stats['big_pics']} 张没贴（贴进去会盖住字）。")
-    if stats["extra_pics"]:
-        said.append(f"图片超过每页上限，{stats['extra_pics']} 张没贴。")
-    if stats["squeezed"]:
-        said.append(f"{stats['squeezed']} 处挤在一起的字并进了旁边那一格。")
-    return str(out), "".join(said)
+        return str(out), f"已照原样转成 Excel：这份 PDF 有 {total} 页，转了前 {len(pages)} 页，一页一张表，出到 {out.name}。"
+    return str(out), f"已照原样转成 Excel：{len(pages)} 页，一页一张表，出到 {out.name}。"

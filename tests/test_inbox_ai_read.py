@@ -101,7 +101,8 @@ def test_read_order_stores_and_evaluate_uses_it(tmp_path, model):
     res = service.evaluate(conn, oid)
     sm = item(res, "salesman")
     assert sm.status == RECEIVED and sm.value == "张三"
-    assert "（AI 读）" in sm.evidences[0].source and sm.evidences[0].by_model
+    # 出处只写文件名（2026-10-15 起不挂「（AI 读）」，铁律 12 延伸）；是不是模型读的照记在 by_model 上
+    assert sm.evidences[0].source == "《下单资料.txt》" and sm.evidences[0].by_model
     # 读过的不再读
     again = ai_read.read_order(conn, oid)
     assert again.read == 0 and len(fake.prompts) == 1
@@ -130,7 +131,7 @@ def test_parsed_contract_sends_only_its_free_text(tmp_path, model):
     assert "6钢+12A+6钢" not in fake.prompts[0]       # 表体不重发
 
 
-def test_missing_table_falls_back_to_this_machine_and_says_so(tmp_path, model):
+def test_missing_table_falls_back_to_this_machine_without_a_word(tmp_path, model):
     model([{"key": "salesman", "value": "张三", "quote": "业务员：张三"}])
     conn, oid, _ = _order_with_txt(tmp_path, "业务员：张三")
     conn.execute("DROP TABLE inbox_facts")
@@ -140,7 +141,8 @@ def test_missing_table_falls_back_to_this_machine_and_says_so(tmp_path, model):
     assert list((facts_store.cache_dir() / "facts").glob("*.json"))
     res = service.evaluate(conn, oid)
     assert item(res, "salesman").value == "张三"
-    assert any("只存在这台机器上" in n for n in res.notes)
+    # 「AI 读到的内容只存在这台机器上」那一句 2026-10-15 删了（界面上不说 AI 怎么干的活）
+    assert not any("只存在这台机器上" in n or "AI" in n for n in res.notes), res.notes
 
 
 def test_stopping_midway_stores_nothing_for_that_file(tmp_path, model):
@@ -179,7 +181,9 @@ def test_truncated_output_says_why_instead_of_try_again(tmp_path, model):
 def test_model_unavailable_is_said_plainly(tmp_path):
     conn, oid, _ = _order_with_txt(tmp_path, "业务员：张三")
     report = ai_read.read_order(conn, oid)              # conftest 把模型钉成不可用
-    assert report.read == 0 and report.failed and report.failed[0].startswith("AI 这次没读")
+    # 原因照记（报告里的数据，不上屏）；2026-10-15 起不带「AI 这次没读：」那个头
+    assert report.read == 0 and report.failed and "演示模式" in report.failed[0]
+    assert not report.failed[0].startswith("AI")
 
 
 def test_config_owned_items_from_text_are_not_used_when_lines_exist(tmp_path, model):

@@ -107,8 +107,8 @@
   `bll/inbox/policy.py`）：页签右键「不算缺…」弹小窗（`ui/widgets/inbox_excuse_dialog.py`），这一页备数据
   （`_inbox_excuse_context`：开关、客户、能摆的条件、没读到的文件、试跑、规则全文）、把人的选择写下去：
   只这一单 → `answers.waive`（写之前先过 `policy.waivable`，过不了只说原因、不写库）；以后都不算缺 →
-  `_inbox_propose` 交一条待确认的收件规则（同一项同范围同处理的不再交、范围不同的待确认提议点名、交成了写明
-  老版机器上照旧算缺），勾了「这一单也先不算缺」的再标这一单；「这一单还是要问」/ 撤回两种格；「收件规则」键与
+  `_inbox_propose` 交一条待确认的收件规则（同一项同范围同处理的不再交；2026-10-15 起不再点名范围不同的待确认提议、
+  不再写「老版机器上照旧算缺」——界面上不留提醒），勾了「这一单也先不算缺」的再标这一单；「这一单还是要问」/ 撤回两种格；「收件规则」键与
   「看规则」跳到知识库「AI 规矩」（`_inbox_open_rules`，同格式页「转换规则」那颗键 2026-10-04 之前的路；
   2026-10-05 起那颗键改开小窗、只列那一条转换的规则，这边照旧跳页）。
 """
@@ -3373,7 +3373,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if res is None:
             panel.show_empty("正在核对" if self._inbox.is_busy() else "还没核对")
         else:
-            panel.show_result(res, ai_said=self._inbox.ai_said(oid), reading=self._inbox.is_reading(oid))
+            panel.show_result(res, ai_said=self._inbox.ai_said(oid))
         panel.set_busy(self._inbox.is_busy())
         panel.set_rules_enabled(self._inbox_rules_on())
 
@@ -3597,26 +3597,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
         return dict(label=row.spec.label, key=key,
                     allow_rule=self._inbox_rules_on() and bool(actions), customer=res.customer_label,
-                    classes=classes, actions=actions, unread=self._inbox_unread(res, settings),
+                    classes=classes, actions=actions,
                     preview=preview, compose=compose)
-
-    @staticmethod
-    def _inbox_unread(res, settings: dict) -> str:
-        """「这一单有 N 份文件 AI 没读到内容：…」（评审第 16 条）。读不出就不说这一句（它只是一行数据）。"""
-        from bll.inbox import ai_read
-        from bll.store import db
-
-        try:
-            conn = db.connect()
-        except OSError:
-            return ""
-        try:
-            return ai_read.unread_said(ai_read.unread(conn, res.files, settings), settings)
-        except Exception:  # noqa: BLE001
-            _log.exception("收件箱数没读到的文件出错")
-            return ""
-        finally:
-            conn.close()
 
     def _inbox_excuse(self, key: str, opts) -> None:
         """「不算缺」小窗点了「确定」：只这一单 → 标这一格；以后都不算缺 → 交规则（`_inbox_propose`）。"""
@@ -3630,9 +3612,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         """「以后都不算缺」：交一条待确认的收件规则，勾了「这一单也先不算缺」的再标这一单（`answers.waive` 记着那条规则的编号，
         审核的人驳回之后这一单的悬停照它说一句）。
         - 同一项、同一个范围、同样处理的已经有了：不再交，说出那一条的编号与状态；
-        - 同一项同一个范围说法相反的已经有了：照交，结果里接一句那一条；
-        - 同一项还有范围不同的待确认提议：结果里接一句那几条（评审第 12 条：近似的提议越堆越多）；
-        - 交成了：结果里写明老版机器上这一项照旧算缺（评审：新老版本混用，老版不读收件规则）；
+        - 同一项同一个范围说法相反的已经有了：照交（2026-10-15 起结果里不再接一句那一条：界面上不留提醒）；
+        - 同一项还有范围不同的待确认提议：同上，不再接（评审第 12 条那一句 2026-10-15 删了）；
+        - 交成了：原先接「老版机器上这一项照旧算缺」，2026-10-15 删了（提醒）；
         - 表没建：转述那一句，这一单的不算缺照样记下；
         - 规则交进去了、后面标这一单那一步出错：照实说规则交了、这一单没标成（2026-10-04 复核：原先一律说「没交」）；
         - 这一单那一格标上之后照重算的结论说（`_inbox_waive_missed`），不照「写进去了」说。"""
@@ -3657,7 +3639,6 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         who = current_proposer_label()
         order_no = str((shown.order or {}).get("contract_no") or "")
         said: list = []
-        extra: list = []
         submitted = False
         stale = self._inbox.result(oid)
         try:
@@ -3667,8 +3648,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             return
         try:
             pol = policy.load(conn)
-            same, opposite = policy.find_same(pol, rule)
-            near = [r for r in pol.pending if r.item == rule.item and r.slot != rule.slot]
+            same, _opposite = policy.find_same(pol, rule)
             rule_id = None
             if same:
                 hit = same[0]
@@ -3687,10 +3667,6 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                     if msg.startswith("没存："):                 # store 写入口那一道的说法自带「没存：」
                         msg = msg[len("没存："):]
                     said.append(f"规则没交：{msg}")
-            for r in opposite:
-                extra.append(f"说法相反的「{r.name}」（编号 {r.page_id}，{STATUS_ZH.get(r.status, r.status)}）也在")
-            if near:
-                extra.append("同一项还有待确认的" + "、".join(f"「{r.name}」（编号 {r.page_id}）" for r in near))
             if also and waive_ok:
                 answers.waive(conn, oid, key, rule.reason, label=label, rule_id=rule_id)
             self._inbox_evaluate_now(oid, conn)
@@ -3700,7 +3676,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 # 规则已经交进库里了（`add_page` 自己提交），出错的是后面标这一单那一步：照实说规则交了、这一单没标成
                 # （2026-10-04 复核：原先一律说「没交」，人再交一次才看到「已经有了」）
                 tail = ["这一单没标成不算缺：写库出错了"] if also and waive_ok else []
-                self._hint.setText("；".join(said + tail + extra + ["老版机器上这一项照旧算缺"]))
+                self._hint.setText("；".join(said + tail))
             else:
                 self._hint.setText(f"「{label}」没交：写库出错了")
             return
@@ -3718,9 +3694,6 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             said.append(bit)
         elif also:
             said.append(f"这一单没标不算缺：{waive_why}")
-        said += extra
-        if submitted:
-            said.append("老版机器上这一项照旧算缺")
         self._hint.setText("；".join(said))
 
     def _inbox_open_rules(self, page_id: str = "") -> None:
@@ -4592,10 +4565,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if status["lines"] == 0:
             # 2026-09-06 用户点出：明细在合同模板与大合同模板里本来就有——有合同就能出，
             # 不必非等料单。产品表取合同价档，逐片尺寸仍以料单为准（合同上写的就是「见料单」）。
+            # 2026-10-15：原先接「其中 N 行没有金额，单据里会空着……」，是提醒，删了（表单上照样列缺项）
             said = (f"合同号「{no}」名下还没有料单，表体取自合同里的价档"
                     f"（{status['contract_rows']} 行）；已打开{what}表单。")
-            if status["contract_unpriced"]:
-                said += f" 其中 {status['contract_unpriced']} 行没有金额，单据里会空着并如实列为缺项。"
             self._hint.setText(said)
             self.go("form", {"form": form_key, "order_id": oid})
             return said
@@ -4606,9 +4578,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self.go("pricing", {"order_id": oid, "focus": "quote",
                                 "return_to": "orders_export", "doc": form_key})
             return said
+        # 2026-10-15：原先接「其中 N 片的价格取自最新一版报价」，是附带说明，删了
         said = f"合同号「{no}」的价格齐了，已打开{what}表单。"
-        if status["quote_covers"]:
-            said += f" 其中 {status['quote_covers']} 片的价格取自最新一版报价。"
         self._hint.setText(said)
         self.go("form", {"form": form_key, "order_id": oid})
         return said
@@ -5028,10 +4999,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             return "没有选中要删除的文件。"
         names = [f["file_name"] for f in self._files if f.get("id") in ids][:5]
         more = f" 等 {len(ids)} 份" if len(ids) > 5 else ""
-        # 确认框只留问题、对象名与删了收不回来的那一半（铁律 12）
-        if not self._confirm("删除文件",
-                             f"要删除 {'、'.join(names)}{more} 吗？由它们解析出的任务单、料单、合同会一起删掉。",
-                             "删除"):
+        # 确认框只留问题与对象名（铁律 12；2026-10-15 起「解析出的…会一起删掉」那半句也删了）
+        if not self._confirm("删除文件", f"要删除 {'、'.join(names)}{more} 吗？", "删除"):
             return ""
         from bll.store import db
         from bll.store.deletes import delete_files

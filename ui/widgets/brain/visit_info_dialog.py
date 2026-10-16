@@ -10,7 +10,7 @@
   Win7 模态排查那一关可以直接 `VisitInfoDialog(None, {...}).exec()`；
 - 联系人一行没挂客户时那颗键灰着；存放是「只在录音的手机上」、或服务器没说存在哪时共享键灰着。
   **灰着不说为什么**（2026-09-28 铁律 12，取代原先「置灰的键都说为什么」）；删除键下面那行说明
-  与它的悬停一并删掉，删不删得回来由确认框那一问说（「删掉这场录音？删了找不回来。」）。
+  与它的悬停一并删掉（确认框 2026-10-15 起只问「删掉这场录音？」）。
   `share_block_reason` 仍是共享键灰不灰的判据，页面在走别的路（AI）点到时拿它当结果的原因说；
 - 叫法照契约 v0.12.1：「目的」「记录」（不再叫「拜访目的」）；
 - QDialog 不是 QMessageBox（后者在 PySide2 离屏上必段错误）。
@@ -99,7 +99,7 @@ class VisitInfoDialog(QDialog):
         cid = _get(m, "contact_id")
         contact = contact_name or (f"#{cid}" if isinstance(cid, int) else "未指定")
         purpose = present.plain(_get(m, "visit_purpose")) or "未标注"
-        kind = present.kind_text(_get(m, "conversation_kind"))
+        kind = present.kind_label(_get(m, "conversation_kind"))
         share_state = _get(m, "share_state")
 
         grid = QGridLayout()

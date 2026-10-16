@@ -88,6 +88,8 @@
   原先各等 3 秒就放手，进程退出时析构还在跑的线程就是 0xC0000409）→ `stop_child_threads` 兜底 → 眼睛 dispose。
   `main.py` 在 `app.exec()` 之后把明言大脑与上传两份 `wait_all(None)` 各再等一次、再兜一次 `stop_child_threads`。
   整理页转换、明言AI 回答、CAD 测试在跑时 × 也先问一句（`_work_quit_notes`）。
+  2026-10-15 用户「检查所有页面上的提醒文字，全删」：退出确认只留问题 + 在跑的 / 没保存的是什么（「整理页还在转换。」
+  「客户「甲」的改动还没保存。」），「退出会先请它停下、窗口先收起来」「退出就丢了」那半句一律删了；问不问、等不等照旧。
 - **上传进度交给底栏**（2026-09-27 #13b）：每一页都注入 `progress_sink = 底栏.set_progress` 与
   `progress_done = _clear_progress_if_idle`（还有别的上传在跑就不清——一枚圈是共用的，先完的那份
   不许把后完那份的圈灭掉），页面把导入 / 上传交给 `activity/upload_tasks.run_import`，
@@ -2347,34 +2349,36 @@ class MainWindow(QMainWindow):
         # 整理页的转换、明言AI 的回答、设置页的 CAD 通道测试（2026-10-04）：退出会等它们停下来，
         # 有的要等一两分钟，窗口先收起来——不说一声人以为关了就会再开一份或去杀进程（同上传那条）
         warns.extend(self._work_quit_notes())
-        # 有页面攥着没保存的改动（客户页的草稿）也要说——退出就没了（P8a 复核 R2#14）
+        # 有页面攥着没保存的改动（客户页的草稿）也要说（P8a 复核 R2#14）
         for said in (self._unsaved_reasons() if unsaved is None else unsaved):
-            warns.append(f"{said}，退出就丢了。")
-        # 正文只有这三样（2026-09-28 铁律 12）：问题本身、会被打断 / 会丢的是什么（任务、草稿的名字）、
-        # 丢了找不回来那半句。标题就是这件事的名字「退出」（原先写「提示」）
+            warns.append(f"{said}。")
+        # 正文只有这两样（2026-09-28 铁律 12）：问题本身、在跑的 / 没保存的是什么（任务、草稿的名字）。
+        # 2026-10-15 用户：界面上不留提醒——「退出就丢了」「退出会怎样、窗口先收起来」那半句也删了。
+        # 标题就是这件事的名字「退出」（原先写「提示」）
         body = question if question else "是否确认退出软件？"
         if warns:
             body = "\n".join(warns) + "\n\n" + body
         return bool(ask(self, title, body, confirm_text=confirm_text))
 
     def _work_quit_notes(self) -> list:
-        """退出要等、而人看不见的页面后台活，每样一句（只说正在做什么、退出会怎样：铁律 12）。"""
+        """退出要等、而人看不见的页面后台活，每样一句（只说正在做什么：铁律 12；2026-10-15 起
+        「退出会怎样、窗口先收起来」那半句也删了）。"""
         pages = dict(getattr(self, "_pages", None) or {})
         notes = []
         if _page_workers_running(pages.get("format")):
-            notes.append("整理页还在转换；退出会先请它停下，等它停了再关，窗口先收起来。")
+            notes.append("整理页还在转换。")
         if _thread_running(getattr(getattr(self, "_chat", None), "_worker", None)):
-            notes.append("明言AI 还在回答；退出会等这一次回答停下来再关，窗口先收起来。")
+            notes.append("明言AI 还在回答。")
         # 知识库「公司知识」在后台整理拖进来的文件（2026-10-13）：退出会请它停下，正在整理的那一份一页都不存
         importing = getattr(pages.get("dict"), "importing_files", None)
         if callable(importing) and importing():
-            notes.append("知识库还在整理拖进来的文件；退出会先请它停下（正在整理的那一份不存），窗口先收起来。")
+            notes.append("知识库还在整理拖进来的文件。")
         settings = pages.get("settings")
         oda = getattr(settings, "oda_installing", None)
         if callable(oda) and oda():
-            notes.append("ODA 转换器还在下载；退出会先停掉这次下载。")
+            notes.append("ODA 转换器还在下载。")
         elif _page_workers_running(settings):
-            notes.append("CAD 转换器测试还在跑；退出会等它跑完再关，窗口先收起来。")
+            notes.append("CAD 转换器测试还在跑。")
         # 新版本正在下载（2026-10-11 自动更新）：退出会先停掉这次下载（每一块之间看停止标志）
         update = getattr(self, "_update_ctl", None)
         if update is not None and update.downloading():

@@ -167,7 +167,7 @@ def test_dialog_marks_remembered_rows_and_returns_only_new_ticks() -> None:
     from ui.widgets.missing_info_dialog import FROM_MEMORY, MissingInfoDialog
 
     dlg = MissingInfoDialog("订单", [("preparer", "制单人：＿＿", "王五"), ("salesman", "业务经理：＿＿", ""),
-                                    ("delivery_date", "交货日期：＿＿", "")], [],
+                                    ("delivery_date", "交货日期：＿＿", "")],
                             remembered={"preparer": "王五"}, rememberable=["preparer", "salesman"])
     labels = [w.text() for w in dlg.findChildren(QLabel) if w.objectName() == "missingInfoField"]
     assert labels[0].endswith(FROM_MEMORY) and not labels[1].endswith(FROM_MEMORY)

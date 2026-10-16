@@ -83,30 +83,6 @@ def _unasked(items) -> list:
     return [(word, assumed) for key, word, assumed in _ASSUMED if key in excused]
 
 
-def _unmentioned(items) -> list:
-    """可不填（2026-10-14 起「是否异形」「钻铣」缺省可不填）、文件里又一个字没提的这两项：[(叫什么, 按什么判的), …]。
-    它们不催、不上卡片，但工厂能不能做是按「没有」判的，那一行要说在明处。"""
-    from bll.inbox.checklist import MISSING
-
-    by_key = {r.spec.key: r for r in items or []}
-    out = []
-    for key, word, assumed in _ASSUMED:
-        r = by_key.get(key)
-        if r is not None and r.status == MISSING and not r.effective_required and not r.excused_kind:
-            out.append((word, assumed))
-    return out
-
-
-def unasked_said(items) -> str:
-    """「异形 / 钻铣没问到，按不异形、不钻铣判的」（被放过的）、「异形 / 钻铣没提到，按……判的」（可不填、没提的）；
-    都没有回空串。"""
-    bits = []
-    for got, how in ((_unasked(items), "没问到"), (_unmentioned(items), "没提到")):
-        if got:
-            bits.append(f"{' / '.join(w for w, _a in got)}{how}，按{'、'.join(a for _w, a in got)}判的")
-    return "；".join(bits)
-
-
 @dataclass
 class InboxResult:
     order_id: int
@@ -218,11 +194,10 @@ class InboxResult:
         if conflicts:
             lines.append("下面几项几份资料写的不一样，请确认以哪个为准：")
             for r in conflicts:
-                parts = "；".join(f"{e.source}写「{e.value}」" for e in r.evidences if e.kind != INFERRED)
-                inferred = [e for e in r.evidences if e.kind == INFERRED]
-                if inferred:
-                    parts += "；" + "；".join(f"按{e.rule}" for e in inferred)
-                lines.append(f"- {r.spec.label}：{parts}")
+                # 按规则推的写「按…」；扫描件 / 图纸上读到的（只算可推断、没有推断依据）照原件写的说（2026-10-15）
+                bits = [f"{e.source}写「{e.value}」" for e in r.evidences if e.kind != INFERRED or not e.rule]
+                bits += [f"按{e.rule}" for e in r.evidences if e.kind == INFERRED and e.rule]
+                lines.append(f"- {r.spec.label}：{'；'.join(bits)}")
         return "\n".join(lines)
 
     # ---- 分组（页签用）
@@ -297,24 +272,20 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
                                                     and judges_capability(specs)) else ""
     cap_looked: tuple | None = None
     if model_evidence is None:
-        from bll.inbox import ai_read, facts_store
+        from bll.inbox import ai_read
 
         try:
             known = ai_read.known_facts(conn, data, settings, fresh=True,     # 一次 evaluate 取一次，下面三处共用
                                         extra={cap_key: capability_ai.SPEC_VERSION} if cap_key else None)
             if cap_key:
                 cap_looked = (known.get(cap_key),)
-            model_evidence, said = ai_read.model_evidence(conn, data, settings)
+            model_evidence = ai_read.model_evidence(conn, data, settings)
             fact_rows = ai_read.fact_rows(conn, data, settings)       # 不再查库：读后记录在 data.facts 里
-        except Exception:  # noqa: BLE001 - 读过的取不出来，就当这一单还没被 AI 读过
+        except Exception:  # noqa: BLE001 - 读过的取不出来，就当这一单还没被 AI 读过（只记日志，界面上不说，2026-10-15）
             import logging
 
-            logging.getLogger(__name__).exception("收件箱取 AI 读后记录出错")
-            model_evidence, said = [], ["AI 读过的内容这次没取出来，下面只有程序自己读出的"]
-        result.notes.extend(said)
-        where = facts_store.where()
-        if where and model_evidence:
-            result.notes.append(where)
+            logging.getLogger(__name__).exception("收件箱取读后记录出错")
+            model_evidence = []
     result.products = _products(data, fact_rows)
     if fact_rows:
         from bll.inbox import ai_read
@@ -331,7 +302,7 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
         except Exception:  # noqa: BLE001 - 只是少几条推断
             import logging
 
-            logging.getLogger(__name__).exception("收件箱取 AI 读到的产品配置出错")
+            logging.getLogger(__name__).exception("收件箱取读到的产品配置出错")
     found += infer.infer(data, found, settings, plant, configs=configs)
     # 人工答案随 `evidence.load` 的那一条草稿查询一起读过了；调用方自己造的 OrderData 没带就照旧另读
     ans = data.answers if data.answers is not None else answers_mod.load(conn, order_id)
@@ -364,7 +335,7 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
 def _judge_by_knowledge(conn, data, result: InboxResult, settings: dict, *, looked: tuple | None = None) -> None:
     """工厂能不能做（2026-10-15 用户「工厂能不能做是要看知识库中的内容的」→ 拍板「先用 AI 读知识库直接判」）：
     这里**只查这一单存着的那一份判断**（一条查询），不调模型、不读知识库——界面线程上也走这里。没判过的写
-    「判断不了（AI 还没按知识库判）」；文件夹里有它没见过的文件时照旧摆它、说明里说一句。真去判的是后台
+    「判断不了」；文件夹里有它没见过的文件时照旧摆它（2026-10-15 起「说明」里不再说那一句）。真去判的是后台
     （`activity/inbox_board.InboxWorker._capability`，`capability_pending` 为真才判）。判法、什么时候重判、花钱的地方
     见 `bll/inbox/capability_ai.py` 文件头。"""
     from bll.inbox import capability_ai
@@ -375,20 +346,15 @@ def _judge_by_knowledge(conn, data, result: InboxResult, settings: dict, *, look
         record = looked[0] if looked is not None else capability_ai.stored_for(conn, result.order_id)
         if not isinstance(record, dict):
             record = None
-        fresh = capability_ai.new_files(record, data)
     except Exception:  # noqa: BLE001 - 工厂能不能做是旁路：出了岔子别让整份结论出不来
         import logging
 
         logging.getLogger(__name__).exception("收件箱取工厂能力判断出错")
-        result.notes.append("工厂能不能做这次没取出来，其余照常")
+        result.notes.append("工厂能不能做这次没取出来")
         return
     has_products = bool(result.products)
     verdict = capability_ai.verdict_of(record, has_products=has_products)
-    said = unasked_said(result.items)
-    if said and verdict.groups:
-        verdict.summary = f"{verdict.summary}，{said}"
     result.capability = verdict
-    result.notes.extend(capability_ai.notes_of(record, fresh))
     result.capability_record = record
     result.capability_pending = capability_ai.needs_judging(record, data, has_products=has_products)
     result.capability_ok = bool(record and record.get("ok"))
@@ -678,6 +644,6 @@ def rules_tag(conn, pol) -> str:
     return version
 
 
-__all__ = ["InboxResult", "evaluate", "fingerprints", "global_tag", "rules_tag", "unasked_said",
+__all__ = ["InboxResult", "evaluate", "fingerprints", "global_tag", "rules_tag",
            "LEVEL_BUSY", "LEVEL_MISSING", "LEVEL_CONFLICT", "LEVEL_OUTSOURCE", "LEVEL_CONFIRM", "LEVEL_OK",
            "EXCUSED_GROUP", "REST_GROUP", "FOLDED_GROUPS", "NOT_NEEDED", "PENDING", "ItemResult"]

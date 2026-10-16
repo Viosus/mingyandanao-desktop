@@ -168,11 +168,14 @@ def test_a_scanned_table_comes_out_as_text_in_its_own_cells(tmp_path, vision_on,
     img, items = _page()
     seen: list = []
     monkeypatch.setattr(S, "read_lines", _fake_reader(items, seen=seen))
-    wb, said = _convert(_pdf(tmp_path / "扫描.pdf", img))
-    assert wb.sheetnames == ["第1页", "说明"]
+    src = _pdf(tmp_path / "扫描.pdf", img)
+    wb, said = _convert(src)
+    # 2026-10-15 用户「不要出现任何关于ai的工作状况的提醒文字」：「说明」页整张删了，结果只说转成了什么
+    assert wb.sheetnames == ["第1页"]
     ws = wb["第1页"]
-    assert "第 1 页是扫描件，字是视觉模型（qwen-vl-test）认的，需人工核对。" in said, said
-    assert "没认出" not in said and "贴成了图片" not in said, said     # 认不出来的不报数（2026-10-15）
+    assert said.startswith("已照原样转成 Excel：1 页"), said
+    for gone in ("视觉模型", "需人工核对", "没认出", "贴成了图片", "字改不了"):
+        assert gone not in said, said
     code, qty, amount = _find(ws, "CODE"), _find(ws, "QTY"), _find(ws, "AMOUNT")
     assert code.row == qty.row == amount.row
     assert code.column < qty.column < amount.column
@@ -196,11 +199,10 @@ def test_a_scanned_table_comes_out_as_text_in_its_own_cells(tmp_path, vision_on,
     assert len(ws._images) == 1                                 # 签名贴成图   # noqa: SLF001
     heights = sorted(b[3] - b[1] for b in seen)
     assert heights and heights[-1] < 3 * heights[len(heights) // 2]   # 签名那么高的块不送去认
-    note = wb["说明"]
-    assert "视觉模型（qwen-vl-test）" in note["A1"].value and "需人工核对" in note["A1"].value
-    row = [c.value for c in note[4]]
-    assert row[:3] == ["第1页", "视觉模型认字", 0] and row[4] == 10 and row[5] == 1
-    assert "没认出字的块" not in [c.value for c in note[3]]
+    pages, _total, _why, _stopped = pe.read_pdf(src, pe.load_params())   # 每页怎么认的照记在页上
+    st = pages[0].vision_stats
+    assert pages[0].vision == "qwen-vl-test"
+    assert st["turn"] == 0 and st["lines"] == 10 and st["leftover"] == 1
 
 
 def test_a_page_lying_on_its_side_is_turned_upright_before_it_is_read(tmp_path, vision_on, monkeypatch) -> None:
@@ -213,12 +215,14 @@ def test_a_page_lying_on_its_side_is_turned_upright_before_it_is_read(tmp_path, 
 
     monkeypatch.setattr(S, "ask_turn", ask_turn)
     monkeypatch.setattr(S, "read_lines", _fake_reader(items))
-    wb, said = _convert(_pdf(tmp_path / "躺着.pdf", img.rotate(-90, expand=True)))
+    src = _pdf(tmp_path / "躺着.pdf", img.rotate(-90, expand=True))
+    wb, said = _convert(src)
     assert asked and asked[0][0] > asked[0][1]                  # 问方向时交的是躺着（竖长）的那张
     ws = wb["第1页"]
     code, a1 = _find(ws, "CODE"), _find(ws, "A-1")
     assert a1.column == code.column and a1.row > code.row
-    assert [c.value for c in wb["说明"][4]][2] == 270
+    pages, _total, _why, _stopped = pe.read_pdf(src, pe.load_params())
+    assert pages[0].vision_stats["turn"] == 270
 
 
 def test_the_rotate_written_on_the_page_is_honoured_when_rendering(tmp_path) -> None:
@@ -253,15 +257,16 @@ def test_a_mark_the_model_calls_a_graphic_is_pasted_as_a_picture(tmp_path, visio
     assert "贴成了图片" not in said
 
 
-def test_when_the_model_cannot_read_the_page_it_stays_a_picture_and_says_why(tmp_path, vision_on,
-                                                                              monkeypatch) -> None:
+def test_when_the_model_cannot_read_the_page_it_stays_a_picture(tmp_path, vision_on, monkeypatch, capsys) -> None:
     img, _items = _page()
     monkeypatch.setattr(S, "read_lines", lambda rgb, boxes, batch, should_stop=None: ({}, "连不上模型服务。"))
     wb, said = _convert(_pdf(tmp_path / "扫描.pdf", img))
-    assert "第 1 页是扫描件，没有认出字（连不上模型服务），整页贴成了图片，字改不了。" in said, said
+    # 2026-10-15：没认成的原因不上屏、不进产物，只进运行记录
+    assert "连不上模型服务" not in said and "贴成了图片" not in said, said
+    assert "连不上模型服务" in capsys.readouterr().err
     ws = wb["第1页"]
     assert len(ws._images) == 1 and not any(c.value for row in ws.iter_rows() for c in row)   # noqa: SLF001
-    assert [c.value for c in wb["说明"][4]][:3] == ["第1页", "整页贴图：连不上模型服务。", None]
+    assert wb.sheetnames == ["第1页"]
 
 
 def test_when_the_turn_cannot_be_told_twice_the_page_stays_a_picture(tmp_path, vision_on, monkeypatch) -> None:
@@ -274,16 +279,16 @@ def test_when_the_turn_cannot_be_told_twice_the_page_stays_a_picture(tmp_path, v
 
     monkeypatch.setattr(S, "ask_turn", ask_turn)
     monkeypatch.setattr(S, "read_lines", _fake_reader(items))
-    _wb, said = _convert(_pdf(tmp_path / "扫描.pdf", img))
+    wb, said = _convert(_pdf(tmp_path / "扫描.pdf", img))
     assert len(calls) == 2
-    assert "没有认出字（模型没说哪一张是正的）" in said, said
+    assert "没有认出字" not in said and len(wb["第1页"]._images) == 1, said   # noqa: SLF001
 
 
-def test_in_demo_mode_the_scanned_page_stays_a_picture_and_says_why(tmp_path) -> None:
-    """测试全程是演示模式（conftest 把模型钉成 mock）：不调模型，照旧整页贴图，原因说出来。"""
+def test_in_demo_mode_the_scanned_page_stays_a_picture(tmp_path) -> None:
+    """测试全程是演示模式（conftest 把模型钉成 mock）：不调模型，照旧整页贴图（原因只进运行记录，2026-10-15）。"""
     img, _items = _page()
     wb, said = _convert(_pdf(tmp_path / "扫描.pdf", img))
-    assert "没有认出字（现在是演示模式，不调视觉模型），整页贴成了图片，字改不了。" in said, said
+    assert "演示模式" not in said and "字改不了" not in said, said
     assert len(wb["第1页"]._images) == 1                        # noqa: SLF001
 
 
@@ -292,8 +297,8 @@ def test_turning_the_vision_model_off_keeps_the_old_whole_page_picture(tmp_path,
     monkeypatch.setattr(S, "vision_unready", lambda: pytest.fail("关着就不该去问模型能不能用"))
     img, _items = _page()
     wb, said = _convert(_pdf(tmp_path / "扫描.pdf", img))
-    assert "第 1 页是扫描件，没有认出字，整页贴成了图片，字改不了。" in said, said
-    assert wb.sheetnames == ["第1页"]
+    assert said.startswith("已照原样转成 Excel：1 页") and "扫描件" not in said, said
+    assert wb.sheetnames == ["第1页"] and len(wb["第1页"]._images) == 1   # noqa: SLF001
 
 
 def test_stopping_while_the_model_reads_leaves_no_file(tmp_path, vision_on, monkeypatch) -> None:

@@ -225,10 +225,11 @@ class Page:
 def validate_keys(page: Page) -> list[str]:
     """键合不合法。返回要说给人听的几句；空列表 = 合法。"""
     bad: list[str] = []
+    # 2026-10-15：这两句后面原先接一句「为什么」（「人和模型都靠它认」「约束不了任何人」），删了（铁律 12 延伸）
     if not str(page.title or "").strip():
-        bad.append("标题是空的——一页得有个标题，人和模型都靠它认")
+        bad.append("标题是空的")
     if not str(page.body or "").strip():
-        bad.append("正文是空的——没有内容的页约束不了任何人")
+        bad.append("正文是空的")
     if page.feature not in FEATURES:
         bad.append(f"「适用」只能是 {'/'.join(FEATURES)}，收到的是「{page.feature}」")
     layout = LAYOUT_ALIAS.get(page.layout, page.layout)

@@ -98,7 +98,7 @@ def test_new_chat_is_refused_while_the_ai_is_answering(win) -> None:
     assert chat._current_block is block                             # noqa: SLF001
     assert block.parentWidget() is not None, "正在写的那条回答被删了"
     assert block.text() == "正在回答的半句"
-    assert "正在回答" in chat._hint.text() and "新对话" in chat._hint.text()  # noqa: SLF001
+    assert "还在回答" in chat._hint.text() and "新对话" in chat._hint.text()  # noqa: SLF001
     # 侧栏那颗「开始新会话」走的是 _new_session，一样拦
     chat._new_session()                                             # noqa: SLF001
     assert chat._session_id == sid                                  # noqa: SLF001
@@ -131,7 +131,7 @@ def test_switching_sessions_is_refused_while_answering_and_the_row_goes_back(win
     assert chat._session_id == sid                                  # noqa: SLF001
     assert block.text() == "正在回答的半句"
     assert lst.currentItem().data(Qt.ItemDataRole.UserRole) == sid, "列表高亮要挪回正在回答的那一个"
-    assert "正在回答" in chat._hint.text()                           # noqa: SLF001
+    assert "还在回答" in chat._hint.text()                           # noqa: SLF001
 
 
 def test_deleting_another_session_while_answering_does_not_reopen_the_stream(win) -> None:
@@ -195,7 +195,7 @@ def test_home_send_with_files_is_refused_while_the_ai_is_answering(win, monkeypa
     chat._worker = _FakeWorker()                                    # noqa: SLF001
 
     said = win.submit_to_ai("再看看这份", ["D:/x/a.xls"])
-    assert "正在回答" in said and offered == []
+    assert "还在回答" in said and offered == []
     assert chat._input.toPlainText() == ""                          # noqa: SLF001
     # 只有附件、没有话：放附件卡碰不到输入框，照常放
     assert win.submit_to_ai("", ["D:/x/a.xls"]) == ""
@@ -228,7 +228,7 @@ def test_expand_is_refused_while_the_ai_is_answering(win) -> None:
     _app.processEvents()
     chat._worker = _FakeWorker()                                    # noqa: SLF001
     said = win.expand_to_ai("接着写")
-    assert "正在回答" in said
+    assert "还在回答" in said
     assert chat._input.toPlainText() == ""                          # noqa: SLF001
 
 
@@ -239,7 +239,7 @@ def test_submit_and_the_handoffs_share_one_refusal_wording(win) -> None:
     _app.processEvents()
     chat._worker = _FakeWorker()                                    # noqa: SLF001
     assert chat.submit("问一句") == chat.refusal_reason() == \
-        "明言AI 正在回答上一个问题，没发出去。"
+        "上一个问题还在回答，没发出去。"
     chat._worker = None                                             # noqa: SLF001
     chat._input.setPlainText("半句")                                 # noqa: SLF001
     assert chat.submit("问一句") == chat.refusal_reason() == \

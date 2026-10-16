@@ -21,7 +21,7 @@
 写（主会话先弹确认卡，用户点了确认才调）：
 - `brain_customer_delete(conn, args)`：删手机端那家客户（客户页「删除客户」走的同一个 `BrainClient.delete_customer`）；
 - `brain_meeting_delete(conn, args)`：删一场记录（会话记录页「删除这场录音」走的同一个 `BrainClient.delete_meeting`）。
-确认卡预览（主会话弹卡之前调，每一行以「动的是：」或「删掉之后：」开头；查不到返回空列表，绝不抛）：
+确认卡预览（主会话弹卡之前调，每一行以「动的是：」开头；查不到返回空列表，绝不抛）：
 - `preview_brain_customer_delete(conn, args)`、`preview_brain_meeting_delete(conn, args)`。
 
 口径（照 CLAUDE.md「客户与会话记录走明言大脑服务器」那一条与 docs/claude/平台/22，别改松）
@@ -44,21 +44,21 @@
 删除那两条照着界面那条路
 ------------------------
 - 删客户：客户页 `customers_activity.delete_customer` 删之前只查「正在写」「本机登录失效」两样（后一样就是
-  `from_login` 那道闸），确认框正文是 `delete_body`「删除客户「X」？删了手机和电脑上都不再显示。」——预览的
-  「删掉之后：」照这句写，再补两条对着服务器代码核过的事实：服务器是软删、挂在它名下的会话记录还在；本工具只动
-  服务器，本机合同用的「客户资料」（`customers` 表）那一份不动（双端同步也不会把它建回手机端）。
+  `from_login` 那道闸），确认框正文是 `delete_body`。本工具只动服务器（软删、挂在它名下的会话记录还在），
+  本机合同用的「客户资料」（`customers` 表）那一份不动（双端同步也不会把它建回手机端）。
+  2026-10-15 用户「检查所有页面上的提醒文字，全删」：预览原先另写一行「删掉之后：…」，确认卡只留问题 + 对象，删了。
   **同公司看得见、删不了**（2026-10-08 服务器放开「同公司都看全部客户」，改删照旧只认归属人与管理员，别人的回 404
   「客户不存在或已删除」）：删的那一步回 404 时再读一次这家，读得到就照实说「在 X 名下，只有归属人和管理员能删」，
   不把那句「不存在」当原因转给人（读不到才是真不在了）。
 - 删记录：会话记录页 `meetings_activity.delete` 先拦「这一场的录音正从这台电脑上传」（`visit_list.UPLOADING_LINE`），
   确认框「删掉这场录音？删了找不回来。」。服务器（`routers/meetings.py::delete_meeting`）软删这一场、**真删录音原件**；
   销售删自己已共享给运营的场回 409「这场已经共享给运营了，先撤回共享再删」，删别人的 403——原话照转。
-  还在「录音中 / 录音超时已停」、或者只存在手机上还没上传（share_state=local）的场，预览多一行
-  「之后再传上来的录音收不进来」（手机上没传完的录音，这一场删了之后服务器不收）。
+  还在「录音中 / 录音超时已停」、或者只存在手机上还没上传（share_state=local）的场，删了之后手机上没传完的录音
+  服务器不收——预览原先为此多一行「之后再传上来的录音收不进来」，2026-10-15 随「删掉之后」那一族一起删了
+  （确认卡只留问题 + 对象；那一场的状态照旧印在「动的是」的括号里）。
 - **已知缺口：拿不到界面上「正在从这台电脑上传」的状态**。那是会话记录页内存里的 `_uploading`（页面状态，bll 够不着）。
   从服务器上看，正在从这台电脑上传的那一场是 `mode=imported`、`status=recording`、`has_audio=False`——可手机上导入还没
-  传完的、从这台电脑传断了的也是这个样子，后两种界面上都许删，所以这里**不按形状拦**，只在预览里说「之后再传上来的
-  录音收不进来」。真在传时删掉，界面那一趟上传会撞 404、照它自己的收尾说「那一场已经不在了」。要真拦，得由界面层
+  传完的、从这台电脑传断了的也是这个样子，后两种界面上都许删，所以这里**不按形状拦**。真在传时删掉，界面那一趟上传会撞 404、照它自己的收尾说「那一场已经不在了」。要真拦，得由界面层
   把那一页的 `_uploading` 交给主会话、在弹卡之前判（本模块不做）。
 - 超时 / 断连（`maybe_sent` 为真：请求可能已经到了服务器）落在**删的那一步**时说「不确定删掉没有」，落在删之前
   读那一家的那一步时照常说「没删成」（那时什么都还没删）。
@@ -95,13 +95,8 @@ UNKNOWN = present.UNKNOWN
 #: HTML 标签（`plain()` 不剥它；确认卡上的标签是 AutoText，`<b>` 会被画成粗体）
 _TAG_RE = re.compile(r"</?[A-Za-z][^<>]*>")
 
-#: 删掉一家客户之后（照客户页删除确认框 `delete_body` 那句，再补两条核过的事实，见文件头）
-AFTER_CUSTOMER_DELETE = ("删掉之后：手机和电脑上都不再显示（服务器上挂在它名下的会话记录还在，"
-                         "本机「客户资料」里的那一份不动）")
-#: 删掉一场记录之后（照会话记录页删除确认框「删了找不回来」，服务器真删录音原件）
-AFTER_MEETING_DELETE = "删掉之后：这场的录音原件一起删掉，找不回来；手机和电脑上都不再显示这场记录"
-#: 还在录 / 录音超时已停的场：手机上没传完的块，删了之后服务器不收
-_STILL_UPLOADING_STATUSES = ("recording", "stopped")
+# 原先这里有 `AFTER_CUSTOMER_DELETE` / `AFTER_MEETING_DELETE` 两行「删掉之后：…」与只给它们用的
+# `_STILL_UPLOADING_STATUSES`——2026-10-15 确认卡只留问题 + 对象（铁律 12 延伸），一起删了。
 
 #: 截断的几档：(一段文字最多几个字, 一张清单最多几条)，从宽到窄一档一档试
 _SHRINK_STEPS: Tuple[Tuple[int, int], ...] = (
@@ -752,7 +747,7 @@ def brain_meeting_delete(conn: Any, args: dict) -> str:  # noqa: ARG001 - 不碰
 # ── 确认卡预览（查不到返回空列表，绝不抛） ──────────────────────────────────────
 
 def preview_brain_customer_delete(conn: Any, args: dict) -> List[str]:  # noqa: ARG001
-    """删客户的确认卡上摆的几行（「动的是：」「删掉之后：」开头）。查不到 / 出错 → []。"""
+    """删客户的确认卡上摆的那一行（「动的是：」开头）。查不到 / 出错 → []。"""
     try:
         cid = _id_arg(args, "customer_id")
         if cid is None:
@@ -763,14 +758,14 @@ def preview_brain_customer_delete(conn: Any, args: dict) -> List[str]:  # noqa: 
         owner = _t(c.owner_username)
         head = (f"动的是：删除手机端客户「{_customer_name(c, cid)}」（编号 {cid}"
                 + (f"，归属人 {owner}" if owner else "") + "）")
-        return [head, AFTER_CUSTOMER_DELETE]
+        return [head]
     except Exception as exc:  # noqa: BLE001 - 预览只是补几行，出错不拦确认
         _log(f"删客户预览出错：{type(exc).__name__}: {exc}")
         return []
 
 
 def preview_brain_meeting_delete(conn: Any, args: dict) -> List[str]:  # noqa: ARG001
-    """删会话记录的确认卡上摆的几行（「动的是：」「删掉之后：」开头）。查不到 / 出错 → []。"""
+    """删会话记录的确认卡上摆的那一行（「动的是：」开头）。查不到 / 出错 → []。"""
     try:
         mid = _id_arg(args, "meeting_id")
         if mid is None:
@@ -782,10 +777,7 @@ def preview_brain_meeting_delete(conn: Any, args: dict) -> List[str]:  # noqa: A
         facts = [_untag(present.customer_name_for(m)) or UNKNOWN, _when(m.started_at), status]
         if m.share_state == "shared":
             facts.append(present.share_state_label("shared"))
-        lines = [f"动的是：删除会话记录 {_meeting_label(m, mid)}（{'，'.join(facts)}）", AFTER_MEETING_DELETE]
-        if m.status in _STILL_UPLOADING_STATUSES or m.share_state == "local":
-            lines.append(f"删掉之后：这场还在「{status}」，之后再传上来的录音收不进来")
-        return lines
+        return [f"动的是：删除会话记录 {_meeting_label(m, mid)}（{'，'.join(facts)}）"]
     except Exception as exc:  # noqa: BLE001 - 预览只是补几行，出错不拦确认
         _log(f"删记录预览出错：{type(exc).__name__}: {exc}")
         return []

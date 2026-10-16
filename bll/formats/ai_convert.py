@@ -43,6 +43,11 @@
 `to_table` 发给模型的那段话在临时信息旁边有文件的字时多一句 `_NOTES_HINT`（不写临时信息时一个字节不变）；
 `to_document` 读出字段之后由程序回原文比出哪几个字段是按临时信息填的（`content.notes_filled_line`，
 不问模型），写进 flags。`to_table` 只出行、没有一格一个值的字段，不数。
+
+2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——note 里「没有经过模型」「数字回查：…」
+「回查只查了…」「每个字都要人对着原件核」「模型说明」、抄字那一步的说明与 flags、读法里的「qwen / 视觉模型」都删了，
+知识层那句改进日志；`transcribe_first` 的第二格从此恒为空串。逐格查出的「第 N 行…在原文里找不到」照旧进 flags（数据），
+回查本身、needs_review 一条没松。
 """
 
 from __future__ import annotations
@@ -61,13 +66,21 @@ _NUM_RE = re.compile(r"\d+(?:[.,]\d+)*")
 #: 用户按了停止时统一的那句话。**说清没有写出任何文件**——半截产物比没有产物糟
 _STOPPED = "已停下来了，这一次没有出文件。"
 
+#: 读法（`method`，产物「读取方式 / 整理方式」那一行印的就是它）。2026-10-15 起只说怎么读的，
+#: 不写谁读的（原先是「qwen 直接读 PDF」「qwen 视觉逐字抄录」「qwen 整理文字」…）
+_METHOD_WHOLE_PDF = "整份读 PDF"
+_METHOD_IMAGE_TEXT = "读图上的字"
+_METHOD_ORGANIZE_TEXT = "按文字整理"
+_METHOD_ORGANIZE_PDF = "整份读 PDF 整理"
+_METHOD_ORGANIZE_IMAGE = "按图整理"
+
 
 @dataclass
 class AiTable:
     headers: list[str] = field(default_factory=list)
     rows: list[list[str]] = field(default_factory=list)
     note: str = ""
-    method: str = ""              # 直接摆表 / qwen 整理文字 / qwen 看图整理
+    method: str = ""              # 直接摆表 / 按文字整理 / 按图整理（`_METHOD_*`）
     needs_review: bool = True
     #: 防幻觉与截断提示，每条一句人话（产物的「说明」页逐条印出来）
     flags: list[str] = field(default_factory=list)
@@ -80,7 +93,7 @@ class AiTable:
 class AiText:
     text: str = ""
     note: str = ""
-    method: str = ""              # 直接抽文字 / qwen 看图抄录
+    method: str = ""              # 读法（文字层直接抽 / 读图上的字 / 整份读 PDF）
     needs_review: bool = False
     flags: list[str] = field(default_factory=list)
     ok: bool = False
@@ -177,9 +190,9 @@ def check_numbers(rows: list[list[str]], source_text: str) -> list[str]:
                 if n and n not in src and not num_in_text(n, source_text):
                     bad.append(m)
         if bad:
-            # 2026-09-28 铁律 12：只说结果与原因，「请对着原件核」那半句删了
-            out.append(f"第 {i} 行的数字 {' / '.join(sorted(set(bad)))} 在原文里找不到，"
-                       "可能是模型算出来或编出来的")
+            # 2026-09-28 铁律 12：只说结果与原因，「请对着原件核」那半句删了；
+            # 2026-10-15「可能是模型算出来或编出来的」那半句也删了（不讲 AI 怎么干的活）
+            out.append(f"第 {i} 行的数字 {' / '.join(sorted(set(bad)))} 在原文里找不到")
     return out
 
 
@@ -203,23 +216,22 @@ def extract_text(content: Content, *, cfg: dict | None = None,
         out.text = content.text
         out.method = content.method
         out.ok = True
-        out.note = content.note + "。文字是从文件里直接抽出来的，没有经过模型。"
+        out.note = content.note
         if content.has_visual_pages:
             out.needs_review = True
-            out.flags.append("有几页没有文字层，那几页的内容不在这份文字里——"
-                             "它们只能靠视觉模型认")      # 铁律 12：不接「要的话把那几页单独放进来」
+            out.flags.append("有几页没有文字层，那几页的内容不在这份文字里")
         return out
     if content.text.strip() and needs_transcribe(content):
         # 两半都要：文件里本来就有的电子文字 + 图上抄下来的字，接起来一并交出去
         # （2026-10-05 起也含「整份扫描 PDF + 临时信息」：PDF 那一半由 qwen 整份读出来）
-        got, said = transcribe_first(content, cfg=cfg, progress=progress,
-                                     should_stop=should_stop)
+        got, _said = transcribe_first(content, cfg=cfg, progress=progress,
+                                      should_stop=should_stop)
         out.text = got.text
         out.method = (got.method or content.method)
         out.needs_review = True
         out.flags = list(got.flags)
         out.ok = bool(out.text.strip())
-        out.note = content.note + "。" + (said or "图上的字没能抄下来，只交出了电子文字那一半。")
+        out.note = content.note
         return out
     if content.raw_pdf is not None:
         # 整份 PDF 直发：平台自己 OCR，比我们渲染成图再打视觉准（2026-09-16 实测：
@@ -237,9 +249,8 @@ def extract_text(content: Content, *, cfg: dict | None = None,
         if not text:
             out.note = "模型没从这份 PDF 里抄出文字（可能它是空白的，或者扫得太糊）。"
             return out
-        out.text, out.method, out.needs_review, out.ok = text, "qwen 直接读 PDF（平台自己 OCR）", True, True
-        out.note = (f"{content.note}。文字是模型认的，每个字都要人对着原件核"
-                    "（2026-08-27 实测：视觉识别会认错、会编造）。")
+        out.text, out.method, out.needs_review, out.ok = text, _METHOD_WHOLE_PDF, True, True
+        out.note = content.note
         return out
     if not content.images:
         out.note = content.note or "这份文件里既没有文字也没有图。"
@@ -261,11 +272,10 @@ def extract_text(content: Content, *, cfg: dict | None = None,
         out.note = "模型没抄出文字（图太糊、太斜，或者图上本来没有字）。"
         return out
     out.text = text
-    out.method = "qwen 视觉逐字抄录"
+    out.method = _METHOD_IMAGE_TEXT
     out.needs_review = True
     out.ok = True
-    out.note = (f"{content.note}。文字是视觉模型抄的，每个字都要人对着原图核"
-                "（2026-08-27 实测：视觉模型会认错、会编造）。")
+    out.note = content.note
     return out
 
 
@@ -346,7 +356,7 @@ _DRAWING_HINT = (
 
 #: 图纸先单独过了一层、这一层拿到的是「别的文件 + 图纸信息」时的提示（2026-09-23）
 _MIXED_HINT = (
-    "原文末尾那段「图纸信息」是图纸先单独按图纸规矩整理出来的（模型认的，不是原件）：逐片、尺寸、"
+    "原文末尾那段「图纸信息」是图纸先单独按图纸规矩整理出来的（不是原件）：逐片、尺寸、"
     "数量以料单 / 单据那几份为准，图纸信息只用来补加工要求、玻璃配置、项目名称，对不上的写进 texts 说明；"
     "「图纸上由程序整理的清单」那一段是确定性读出来的骨架，可以照它出一张表。"
 )
@@ -385,15 +395,23 @@ def from_drawing(content: Content) -> bool:
     return content.fmt == "drawing" or LIST_TITLE in (content.text or "")
 
 
-def _rules_for_prompt(layout_key: str, *, drawing: bool, probe: str) -> tuple[str, str]:
-    """规则与公司知识那一段（`assemble`，与别的几条模型路同一个挑法）：返回 (接进提示词的那一段, 要说给人听的那一句)。
+def _rules_for_prompt(layout_key: str, *, drawing: bool, probe: str) -> str:
+    """规则与公司知识那一段（`assemble`，与别的几条模型路同一个挑法）：返回接进提示词的那一段。
     什么都没挑到时那一段是空串——提示词与以前逐字相同。2026-10-05 起 `to_table`（订货明细）与 `to_document`
-    整份 PDF / 看图那两支用它；`to_document` 文字那一支照旧在原处自己挑（那一支的提示词一个字不动）。"""
+    整份 PDF / 看图那两支用它；`to_document` 文字那一支照旧在原处自己挑（那一支的提示词一个字不动）。
+    2026-10-15：知识层那句（略去了几页之类）只进日志，不再说给人听（不讲 AI 怎么干的活）。"""
     from bll.knowledge.assemble import Context as _KnowledgeContext, assemble as _assemble_knowledge
 
     knowledge = _assemble_knowledge(_KnowledgeContext(feature="format", layout=layout_key,
                                                       drawing=drawing, text_probe=probe))
-    return (("\n" + knowledge.text + "\n") if knowledge.text else ""), (knowledge.note or "")
+    _log_knowledge(knowledge.note)
+    return ("\n" + knowledge.text + "\n") if knowledge.text else ""
+
+
+def _log_knowledge(note: str) -> None:
+    """知识层的那句说明（略去了几页、快照过旧…）只进日志（2026-10-15）。"""
+    if note:
+        print(f"[ai_convert] {note}", file=sys.stderr, flush=True)
 
 
 def _parts_with_transcript(content: Content, text: str) -> list:
@@ -419,7 +437,7 @@ def _parts_with_transcript(content: Content, text: str) -> list:
         parts[visual[0]] = one
         return parts
     extra = Content(path="视觉抄录", kind="text", fmt="txt", text=text, ok=True,
-                    method="视觉模型逐字抄录")
+                    method=_METHOD_IMAGE_TEXT)
     at = len(parts) - 1 if getattr(parts[-1], "method", "") == NOTES_METHOD else len(parts)
     parts.insert(at, extra)
     return parts
@@ -430,7 +448,9 @@ def transcribe_first(content: Content, *, cfg: dict | None = None,
                      should_stop=None) -> tuple[Content, str]:
     """**只有图的内容，先让视觉模型逐字抄一道**，再把抄出来的文字当正文用。
 
-    返回 `(带上文字的 Content, 中文说明)`；不是纯图、或抄不出来时原样返回、说明为空串。
+    返回 `(带上文字的 Content, "")`；不是纯图、或抄不出来时原样返回。第二格 2026-10-15 起恒为空串
+    （「先让视觉模型把图上的字抄了一道」那句与抄不出来的说明都不再说给人听，用户：不讲 AI 怎么干的活）；
+    形状留着，调用方照旧拆两格。
 
     2026-09-18 用户：「图片直接转化为 excel，中间没有自动提取文字。」
     **这不是省事，是准确度**——本仓 2026-08-27 的实测口径写着：视觉模型**抽结构化业务
@@ -440,7 +460,7 @@ def transcribe_first(content: Content, *, cfg: dict | None = None,
     视觉只管抄字、文字模型只管把字排进结构——每一步都落在各自擅长的那一格。
 
     **抄出来的东西恒 `needs_review`**：它毕竟是模型认的，不是文件里本来就有的电子文字
-    （8-27 那条护栏不放宽）。调用方要把这一点原样写进产物。
+    （8-27 那条护栏不放宽；2026-10-15 起只是标志，不再写成一句话进产物）。
 
     2026-10-05：「一份整页扫描的 PDF + 临时信息」那种内容（`raw_pdf` 挂着、正文只有临时信息）
     也在这里抄——让 qwen 整份读那份 PDF（平台自己 OCR，比渲染成图再看准），抄出来的接在
@@ -457,28 +477,25 @@ def transcribe_first(content: Content, *, cfg: dict | None = None,
     import copy
     from pathlib import Path
 
-    from bll.formats.content import NOTES_NAME, notes_block_at
+    from bll.formats.content import notes_block_at
 
     shot = copy.copy(content)
     shot.text = ""                       # 让 extract_text 走「看图抄录」/「整份读 PDF」那一支
     said = extract_text(shot, cfg=cfg, progress=progress, should_stop=should_stop)
     if not said.ok or not said.text.strip():
-        # 抄不出来就照旧往下走（总比什么都不出强），但要说清这一步没成
-        if pdf_beside:
-            name = content.raw_pdf[0] if content.raw_pdf else "这份扫描件"
-            why = (said.note or "模型没回字").rstrip("。")
-            return content, f"{name} 没抄出字来（{why}），这一次只按{NOTES_NAME}整理。"
-        return content, (said.note or "图上的文字没抄出来。")
+        # 抄不出来就照旧往下走（总比什么都不出强）；为什么没抄出来只进日志（2026-10-15 不再说给人听）
+        print(f"[ai_convert] 图上的字没抄出来：{said.note or '没回字'}", file=sys.stderr, flush=True)
+        return content, ""
 
     got = copy.copy(content)
     if pdf_beside:
         parts = list(content.parts or [])
         first = Path(parts[0].path).name if parts and parts[0].path else content.raw_pdf[0]
         head = (f"【第 1 份 / 共 {max(2, len(parts))} 份：{first}】\n"
-                "【以下是这份扫描件上的字，由 qwen 整份读 PDF 逐字抄录】\n")
+                "【以下是这份扫描件上的字】\n")
         got.raw_pdf = None               # 内容已经在正文里了，别再挂一遍
     else:
-        head = "【以下是图片 / 扫描页上的字，由视觉模型逐字抄录】\n"
+        head = "【以下是图片 / 扫描页上的字】\n"
     cut = notes_block_at(content)
     if cut >= 0:
         # 临时信息永远是最后一段：抄出来的插在它前面（它前面那些原有的字一个不动）
@@ -490,23 +507,10 @@ def transcribe_first(content: Content, *, cfg: dict | None = None,
         got.text = said.text
     got.parts = _parts_with_transcript(content, head + said.text)
     got.flags = list(content.flags) + list(said.flags)
-    if pdf_beside:
-        got.flags.append(
-            "这份扫描件的文字是 qwen 整份读 PDF 抄出来的，不是文件里本来就有的电子文字"
-            "——下面的每一格都要对着原件核一遍。"
-            "所以产物里那句「数字回查」查的是抄出来的这份文字，不是原件：抄错了的数，回查照样说找得到。")
-        got.method = (content.method or "") + "；" + (said.method or "qwen 直接读 PDF")
-        return got, (f"先让 qwen 把整份扫描件上的字抄了一道（{len(said.text)} 字），"
-                     f"再按这些字和{NOTES_NAME}整理。")
-    got.flags.append(
-        "这份的文字是视觉模型逐字抄出来的，不是文件里本来就有的电子文字"
-        "——下面的每一格都要对着原图核一遍。"
-        # **这一句非说不可**：`check_numbers` 的「原文」从这一刻起指的是抄出来的那份文字，
-        # 不是那张图。不说的话，产物上「每个数字都在原文里找得到」会被读成「和原图对过了」
-        # ——那是这条链上最像真话的一句假话（同本仓「数字回查证明不了行列对不对」那族）。
-        "所以产物里那句「数字回查」查的是抄出来的这份文字，不是原图：抄错了的数，回查照样说找得到。")
-    got.method = (content.method or "") + "；" + (said.method or "视觉模型抄录")
-    return got, f"先让视觉模型把图上的字抄了一道（{len(said.text)} 字），再按这些字整理。"
+    # 2026-10-15：「这份的文字是视觉模型逐字抄出来的…数字回查查的是抄出来的这份文字」那句删了——
+    # 当初它是为了不让「数字回查：每个数字都找得到」被读成「和原图对过了」；那句回查的话现在也不说了
+    got.method = (content.method or "") + "；" + (said.method or _METHOD_IMAGE_TEXT)
+    return got, ""
 
 
 def _pdf_beside_text(content: Content) -> bool:
@@ -538,11 +542,9 @@ def to_document(content: Content, *, cfg: dict | None = None,
         return out
     # **只有图的先抄一道文字**（2026-09-18 用户点名）：看图直接吐结构化 JSON 是视觉模型
     # 最不擅长的活（8-27 实测 6 个字段最好只对 1 个），逐字抄录才是它准的那一格。
-    content, said_first = transcribe_first(content, cfg=cfg, progress=progress,
-                                           should_stop=should_stop)
+    content, _said = transcribe_first(content, cfg=cfg, progress=progress,
+                                      should_stop=should_stop)
     out.flags = list(content.flags)
-    if said_first:
-        out.flags.append(said_first)
     # 图纸和别的文件一起时，图纸先单独过一层图纸规矩（2026-09-23，同 ai_form.fill_doc_form）
     from bll.formats.drawing_brief import prepare_mixed
 
@@ -569,8 +571,7 @@ def to_document(content: Content, *, cfg: dict | None = None,
             out.note = content.note or "这份表里一行内容都没有。"
             return out
         out.ok, out.method, out.needs_review = True, "直接摆表", False
-        out.note = (f"{content.note}。Excel / CSV 本来就是表，逐格照搬"
-                    f"（共 {len(out.tables)} 张工作表），没有经过模型")
+        out.note = content.note
         return out
 
     if content.text.strip():
@@ -595,32 +596,27 @@ def to_document(content: Content, *, cfg: dict | None = None,
             text_probe=_probe(content)))
         if knowledge.text:
             hint += "\n" + knowledge.text + "\n"
-        if knowledge.note:
-            out.flags.append(knowledge.note)
+        _log_knowledge(knowledge.note)
         obj, err = _ask_text("下面是从一份文件里抽出来的文字。请把其中所有有用的信息整理出来，"
                              "不要只挑数字。" + hint + _DOC_TEMPLATE
                              + "\n\n【原文开始】\n" + content.text + "\n【原文结束】"
                              + _notes_tail(content),
                              cfg=cfg, progress=progress, should_stop=should_stop)
-        method = "qwen 整理文字"
+        method = _METHOD_ORGANIZE_TEXT
     elif content.raw_pdf is not None:
         # 整份 PDF 直发、看图那两支也带规则（2026-10-05）：原先只有文字那一支带，格式页「转换规则」小窗
         # 说「下一次会带 N 条」，对扫描件就成了假话。没有原文可查命中词，客户专用的不带
-        rules, said = _rules_for_prompt("", drawing=False, probe="")
-        if said:
-            out.flags.append(said)
+        rules = _rules_for_prompt("", drawing=False, probe="")
         obj, err = _ask_text("请把这份 PDF 里所有有用的信息整理出来，不要只挑数字。"
                              + rules + _DOC_TEMPLATE, cfg=cfg, progress=progress,
                              pdf=content.raw_pdf, should_stop=should_stop)
-        method = "qwen 直接读 PDF"
+        method = _METHOD_WHOLE_PDF
     elif content.images:
-        rules, said = _rules_for_prompt("", drawing=False, probe="")
-        if said:
-            out.flags.append(said)
+        rules = _rules_for_prompt("", drawing=False, probe="")
         obj, err = _ask_vision("请把图上所有有用的信息整理出来，不要只挑数字。" + rules + _DOC_TEMPLATE,
                                content.images, cfg=cfg, progress=progress,
                                should_stop=should_stop)
-        method = "qwen 看图整理"
+        method = _METHOD_ORGANIZE_IMAGE
     else:
         out.note = content.note or "这份文件里既没有文字也没有图。"
         return out
@@ -678,17 +674,9 @@ def to_document(content: Content, *, cfg: dict | None = None,
         bits.append(f"看着是{out.doc_type}")
     bits.append(f"读出 {len(out.fields)} 个字段、{len(out.tables)} 张表、{len(out.texts)} 段文字")
     if content.text.strip():
-        bad: list[str] = []
+        # 数字回查照跑（查不到的逐行进 flags，那是数据）；「数字回查：…」那句话不说了（2026-10-15）
         for _title, _heads, rows in out.tables:
-            bad.extend(check_numbers(rows, content.text))
-        out.flags.extend(bad)
-        bits.append(_recheck_said(bad, [r for _t, _h, rs in out.tables for r in rs]))
-        bits.append("回查只查了数字在不在原文里，没查它落在哪一列哪一行")
-    else:
-        bits.append("没有原文可回查，每一格都要人对着原件核")
-    said = _s(obj.get("note"))
-    if said:
-        bits.append(f"模型说明：{said}")
+            out.flags.extend(check_numbers(rows, content.text))
     out.note = "。".join(b for b in bits if b)
     return out
 
@@ -766,7 +754,7 @@ def to_table(content: Content, *, cfg: dict | None = None,
         out.method = "直接摆表"
         out.needs_review = False
         out.ok = bool(out.headers)
-        out.note = (f"Excel / CSV 本来就是表，逐格照搬（工作表「{name}」），没有经过模型"
+        out.note = (f"工作表「{name}」"
                     + (f"；另有 {len(content.grids) - 1} 张工作表没有一起摆"
                        if len(content.grids) > 1 else ""))
         return out
@@ -775,14 +763,12 @@ def to_table(content: Content, *, cfg: dict | None = None,
         # **有字、又有还不在正文里的图 / 扫描件：先抄成字再整理**（2026-10-05 复核改，见文件头）。
         # 下面那一支看到有字就只发字——不先抄，图与扫描件就被静默丢掉。
         # 只有图、没有字的不进这里：那条照旧走看图整理（行为不变）。
-        content, said_first = transcribe_first(content, cfg=cfg, progress=progress,
-                                               should_stop=should_stop)
+        content, _said = transcribe_first(content, cfg=cfg, progress=progress,
+                                          should_stop=should_stop)
         from bll.formats.content import recap
 
         content = recap(content)    # 抄出来的字接进来之后再控一次字数（2026-10-06）
         out.flags.extend(f for f in content.flags if f not in out.flags)
-        if said_first:
-            out.flags.append(said_first)
 
     layout_block = prompt_block(layout) if (layout is not None and layout.ok) else ""
     if layout_block:
@@ -801,10 +787,7 @@ def to_table(content: Content, *, cfg: dict | None = None,
     # 提货方式，明细表上没有这几格）同日用户拍板**不带**，判据在装配那一份词表（`knowledge.model.DOC_LAYOUTS`）。
     # 不给版式时不挑（应用里走到这儿的一律带着版式，`any_export._organize`；不指定版式的走 `to_document`）
     if layout is not None:
-        rules, said = _rules_for_prompt(layout.key, drawing=from_drawing(content), probe=_probe(content))
-        template = rules + template
-        if said:
-            out.flags.append(said)
+        template = _rules_for_prompt(layout.key, drawing=from_drawing(content), probe=_probe(content)) + template
 
     if content.text.strip():
         hint = ""
@@ -818,19 +801,19 @@ def to_table(content: Content, *, cfg: dict | None = None,
                   + hint + template + "\n\n【原文开始】\n" + content.text + "\n【原文结束】"
                   + _notes_tail(content))
         obj, err = _ask_text(prompt, cfg=cfg, progress=progress, should_stop=should_stop)
-        method = "qwen 整理文字"
+        method = _METHOD_ORGANIZE_TEXT
     elif content.raw_pdf is not None:
         obj, err = _ask_text("请把这份 PDF 里的内容整理成一张表。" + template,
                              cfg=cfg, progress=progress, pdf=content.raw_pdf,
                              should_stop=should_stop)
-        method = "qwen 直接读 PDF 整理"
+        method = _METHOD_ORGANIZE_PDF
     elif content.images:
         prompt = ("请把图上的内容整理成一张表。" + template
                   + ("这是多页文件，各页的行按顺序接在同一张表里。"
                      if len(content.images) > 1 else ""))
         obj, err = _ask_vision(prompt, content.images, cfg=cfg, progress=progress,
                                should_stop=should_stop)
-        method = "qwen 看图整理"
+        method = _METHOD_ORGANIZE_IMAGE
     else:
         out.note = content.note or "这份文件里既没有文字也没有图。"
         return out
@@ -860,13 +843,10 @@ def to_table(content: Content, *, cfg: dict | None = None,
             pass                                    # 逐字一样，按位置就是按列名
         elif moved:
             order = matched
-            said_lost = (f"，这几列没对上、留空了：{'、'.join(lost)}" if lost else "")
-            # 铁律 12：只说做了什么，「请逐列核对」「逐列核对一眼」删了
-            out.flags.append(f"模型回的表头与《{layout.title}》的列序对不上，"
-                             f"已经按列名把每一格挪到对应的列上{said_lost}")
-        else:
-            out.flags.append(f"模型回的表头与《{layout.title}》的不一样，已经按版式那一份摆正"
-                             "（认得出的列都还在原来的位置，值按原序对位）")
+            # 铁律 12：只说做了什么，「请逐列核对」「逐列核对一眼」删了；2026-10-15 不以模型为主语，
+            # 「表头与版式一样按原序对位」那一句（什么都没挪）整句删了
+            if lost:
+                out.flags.append(f"《{layout.title}》的这几列没对上、留空了：{'、'.join(lost)}")
     for r in raw_rows:
         if isinstance(r, list):
             cells = ["" if c is None else str(c) for c in r]
@@ -889,19 +869,12 @@ def to_table(content: Content, *, cfg: dict | None = None,
     out.ok = True
     # 模型整理出来的表**恒待核**：数字回查证明不了行列对不对（见 check_numbers 的说明）
     out.needs_review = True
-    said = str((obj or {}).get("note") or "").strip()
-    bits = [content.note, f"qwen 整理成 {len(out.rows)} 行 {len(out.headers)} 列"]
+    bits = [content.note, f"整理成 {len(out.rows)} 行 {len(out.headers)} 列"]
     if layout is not None and layout.ok:
         bits.append(f"按《{layout.title}》的表体版式摆")
-    if said:
-        bits.append(f"模型说明：{said}")
     if content.text.strip():
-        bad = check_numbers(out.rows, content.text)
-        out.flags.extend(bad)
-        bits.append(_recheck_said(bad, out.rows))
-        bits.append("回查只查了数字在不在原文里，没查它落在哪一列哪一行")
-    else:
-        bits.append("图片没有原文可回查，每一格都要人对着原图核")
+        # 数字回查照跑（查不到的逐行进 flags，那是数据）；「数字回查：…」那句话不说了（2026-10-15）
+        out.flags.extend(check_numbers(out.rows, content.text))
     if layout is not None and layout.ok and layout.roles:
         # 原件给了价格就由程序算价（2026-10-12，程序规则，`price_fill`）：放在数字回查**之后**——
         # 算出来的面积、金额本来就不在原文里，拿去回查只会被当成「原文找不到的数」
@@ -910,16 +883,6 @@ def to_table(content: Content, *, cfg: dict | None = None,
         out.flags.extend(price_fill.fill_table(out.rows, list(layout.roles)).said())
     out.note = "。".join(b for b in bits if b)
     return out
-
-
-def _recheck_said(bad: list[str], rows: list[list[str]]) -> str:
-    """回查那句话。**表里一个数字都没有时不许说「每个数字都找得到」**
-    （2026-09-16 对抗式复核：零条发现不等于对上了，那是空过）。"""
-    if bad:
-        return f"数字回查：{len(bad)} 行里有原文找不到的数，已经标出来"
-    if not any(_NUM_RE.search(str(c)) for row in rows for c in row):
-        return "数字回查：这张表里一个数字都没有，没什么可回查的"
-    return "数字回查：表里每个数字都在原文里找得到"
 
 
 def _norm_head(text: str) -> str:

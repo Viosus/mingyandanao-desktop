@@ -194,7 +194,8 @@ def test_confirm_card_shows_raw_arguments() -> None:
     joined = "\n".join(texts)
     assert "客户带料处理" in joined
     assert "去掉切割工序" in joined
-    assert "需要你确认" in joined
+    # 标题就是那一问（2026-10-15：「需要你确认：X」的口吻删了，不留提醒）
+    assert "确认" in joined and "需要你确认" not in joined
 
 
 def test_no_usage_hints_anywhere(tmp_path) -> None:

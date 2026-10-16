@@ -168,7 +168,7 @@ def test_missing_advised_fields_are_listed_by_name(conn):
     missing = spec.missing_advised()
     labels = {f.label for f in missing}
     assert "合同编号" in labels and "项目名称" in labels
-    # 措辞（「空着的：…」只列字段名）在 activity/form_flow._confirm_form 那一处；
+    # 原先确认卡上那一行「空着的：…」（activity/form_flow._confirm_form）2026-10-15 删了（界面上不留提醒）；
     # 原先这里还锁着 `FormSpec.advice_text` 那份没人上屏的措辞，2026-10-04 随函数一起删
 
 
@@ -226,7 +226,8 @@ def test_no_draft_returns_empty(conn):
 # ---------------------------------------------------------------- docx
 
 def test_plain_layout_says_it_is_a_fallback(tmp_path, monkeypatch):
-    """没有模板时如实说这份不能直接当正式合同用（铁律 3、6）。"""
+    """没有模板时如实说这一份是按朴素排版生成的（铁律 3、6）。
+    2026-10-15：后面那半句「——这一份不能直接当正式合同用」删了（界面上不留提醒）。"""
     pytest.importorskip("docx")
     from bll import exports_docx
 
@@ -239,7 +240,7 @@ def test_plain_layout_says_it_is_a_fallback(tmp_path, monkeypatch):
         labels={"customer": "需方", "total_amount": "合计金额"})
 
     assert path.is_file()
-    assert "不能直接当正式合同用" in note
+    assert "已按朴素排版生成" in note and "不能直接当正式合同用" not in note
     assert "合同模板.docx" in note          # 告诉用户模板该放哪儿
 
 

@@ -61,8 +61,8 @@ def test_clean_rows_still_need_review():
     assert table.problem_rows == []
     row = table.detail_rows[0]
     assert all(c.needs_review for c in row.cells.values())
-    assert "逐格对着原图核对" in table.summary_text()
-    assert "不能直接入库" in table.summary_text()
+    # 2026-10-15：那句「仍需逐格对着原图核对——识别结果不能直接入库」的提醒连同 summary_text 删了（闸门照旧）
+    assert not hasattr(table, "summary_text")
 
 
 def test_problem_rows_are_never_selected():
@@ -102,7 +102,8 @@ def test_centimeters_mistaken_for_millimeters():
     table = selfcheck(_table(_good_row(0, width_mm="12", piece_area_m2="0.024",
                                        total_area_m2="0.072")))
     issues = " ".join(table.detail_rows[0].issues)
-    assert "单位可疑" in issues and "cm" in issues
+    assert "单位可疑" in issues
+    assert "cm" not in issues, "2026-10-15：后面那句猜测「是不是把 cm 当 mm 读了？」删了（不留提醒）"
 
 
 def test_out_of_range_size_is_caught():
@@ -172,7 +173,7 @@ def test_total_row_catches_a_wrong_detail_line():
     assert any("合计面积对不上" in t for t in table.issues)
     joined = " ".join(table.issues)
     assert "20.00" in joined and "18" in joined
-    assert "某一行抄错了或漏了一行" in joined
+    assert "某一行抄错了或漏了一行" not in joined, "2026-10-15：那句猜测删了，只说对不上多少"
 
 
 def test_total_row_catches_a_dropped_line():
@@ -243,7 +244,7 @@ def test_unknown_config_is_flagged_against_db(tmp_path):
     table = selfcheck(_table(unknown), conn=conn)
     issues = " ".join(table.detail_rows[0].issues)
     assert "库里没见过" in issues
-    assert "可能是新配置" in issues       # 不武断
+    assert "可能是新配置" not in issues and "请对着原件确认" not in issues   # 2026-10-15：只说没见过，不留提醒
     conn.close()
 
 
@@ -265,17 +266,18 @@ def test_report_points_at_the_suspicious_rows():
     rows[2].cells["width_mm"] = ScanCell("width_mm", raw="abc")
     table = selfcheck(_table(*rows))
 
-    said = table.summary_text()
-    assert "识别出 3 行" in said and "1 行自检没过" in said
     bad = table.problem_rows
     assert [r.get("glass_no") for r in bad] == ["BL-103"]
     assert any("不是纯数字" in i for i in bad[0].issues), bad[0].issues
-    assert "None" not in said and "{" not in said
+    assert not bad[0].selected, "有问题的行默认不勾"
+    # 2026-10-15：`summary_text`（那句「仍需逐格对着原图核对——识别结果不能直接入库」）删了，生产代码里本来没人调
+    assert not hasattr(table, "summary_text")
 
 
-def test_empty_table_says_so():
+def test_empty_table_has_no_rows_to_select():
+    """空表：一行可勾的都没有（2026-10-15 起 `summary_text` 那句话随提醒一起删了）。"""
     table = selfcheck(_table())
-    assert "没有从这张图里读出任何料单行" in table.summary_text()
+    assert table.detail_rows == [] and table.clean_rows == []
 
 
 # ---------------------------------------------------------------- 挡不住什么

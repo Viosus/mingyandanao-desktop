@@ -14,6 +14,10 @@
    填过了，铁律 8 不再踩第二遍）。
 3. 每条出口成功后 `register_export` 登记档案——交付阶段的完成判定数的就是它。
 4. 全部返回 (路径, 中文说明)，失败路径为空串，**不抛**（铁律 6）。
+
+2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——Word / PDF 产物上「本表由视觉识别 + 逐格人工核对
+产生」「（手写件识别·人工核对后）」那种署名删了（标题就叫「料单」），结果句后面「——有问题的行核对完才能勾」
+「先逐格核对并勾选要入库的行」这类下一步删了。
 """
 
 from __future__ import annotations
@@ -43,7 +47,7 @@ def _selected_rows(table: ScanTable) -> tuple[list[list[str]], int]:
 def _tally(n: int, skipped: int) -> str:
     said = f"共 {n} 行"
     if skipped:
-        said += f"（另有 {skipped} 行没勾选、没导出——有问题的行核对完才能勾）"
+        said += f"（另有 {skipped} 行没勾选、没导出）"
     return said
 
 
@@ -59,7 +63,7 @@ def export_scan_xlsx(table: ScanTable, *, conn: sqlite3.Connection | None = None
                      out_path: str | Path | None = None) -> tuple[str, str]:
     rows, skipped = _selected_rows(table)
     if not rows:
-        return "", "没有勾选任何行，没什么可导出的。先逐格核对并勾选要入库的行。"
+        return "", "没有勾选任何行，没什么可导出的。"
     from bll.exports import _write_tables, export_root
 
     out = Path(out_path) if out_path else export_root() / f"格式转换_{_stamp()}.xlsx"
@@ -87,7 +91,7 @@ def export_scan_docx(table: ScanTable, *, conn: sqlite3.Connection | None = None
     out = Path(out_path) if out_path else export_root() / f"格式转换_{_stamp()}.docx"
     out.parent.mkdir(parents=True, exist_ok=True)
     doc = Document()
-    doc.add_heading("料单（手写件识别·人工核对后）", level=1)
+    doc.add_heading("料单", level=1)
     t = doc.add_table(rows=1, cols=len(COLUMNS))
     for i, (_key, zh) in enumerate(COLUMNS):
         t.rows[0].cells[i].text = zh
@@ -96,7 +100,7 @@ def export_scan_docx(table: ScanTable, *, conn: sqlite3.Connection | None = None
         for i, value in enumerate(row):
             cells[i].text = value
     src = Path(table.source_path).name if table.source_path else "（未记录）"
-    doc.add_paragraph(f"来源:{src}。本表由视觉识别 + 逐格人工核对产生。")
+    doc.add_paragraph(f"来源:{src}。")
     try:
         doc.save(str(out))
     except OSError as exc:
@@ -115,7 +119,7 @@ def export_scan_pdf(table: ScanTable, *, conn: sqlite3.Connection | None = None,
 
     out = Path(out_path) if out_path else export_root() / f"格式转换_{_stamp()}.pdf"
     path, said = render_table_pdf(
-        out, title="料单（手写件识别·人工核对后）",
+        out, title="料单",
         headers=[zh for _key, zh in COLUMNS], rows=rows,
         footers=[f"来源:{Path(table.source_path).name if table.source_path else '未记录'}"])
     if not path:

@@ -9,7 +9,8 @@
 3. **验证动作不联网**：`main._isolate_db_for_selftest()`（自检、截图、两个 Win7 排查都走它）
    把明言大脑服务器屏蔽掉；两页进页时说的是屏蔽的原因，不是「还没有客户 / 记录」（列不出 ≠ 没有）。
 4. 退出前等后台任务（`brain_tasks.wait_all`）；正往服务器写东西时退出确认要说出来——说哪句由
-   `brain_tasks.busy_quit_note()` 给（2026-09-27 第二轮 S7：缺省「会等它做完」，上传录音自带「会被中断并清理」）。
+   `brain_tasks.busy_quit_note()` 给（2026-09-27 第二轮 S7：缺省一句、上传录音自带一句；2026-10-15 起两句都只说
+   在做什么，「会等它做完 / 会被中断、要等多久」那半句删了：界面上不留提醒）。
 5. 登录 / 登出之后 `refresh_identity` 转调各页的 `on_identity_changed`，一页出错不拦别的页。
 6. 两页卡片的「···」菜单进了自检的菜单名单（自检与 Win7 点击排查共用那一份）。
 
@@ -49,10 +50,10 @@ pytestmark = pytest.mark.usefixtures("no_slot_errors")
 
 _NEW = ("customers", "meetings")
 
-#: 上传录音那句退出说明的同义字面量（原文归会话记录页 `UPLOAD_QUIT_TEXT`；这里只管「自带的话原样说出来」）
-_UPLOAD_NOTE = "正在上传录音，还没传完；退出会中断上传、删掉服务器上那场空记录（最多等十几秒），这次上传作废。"
-#: 重新生成复盘那句退出说明的同义字面量（原文归会话记录页 `rerun_quit_note`，缺省 `timeout.rerun_s` 180 秒）
-_RERUN_NOTE = "正在重新生成复盘，还没做完；退出会等它做完再关（最多约 3 分钟），这次看不到结果。"
+#: 上传录音那句退出说明的同一句字面量（原文归会话记录页 `UPLOAD_QUIT_TEXT`；这里只管「自带的话原样说出来」）
+_UPLOAD_NOTE = "正在上传录音，还没传完。"
+#: 重新生成复盘那句退出说明的同一句字面量（原文归会话记录页 `rerun_quit_note`）
+_RERUN_NOTE = "正在重新生成复盘，还没做完。"
 
 
 def _window():
@@ -226,8 +227,9 @@ def test_exit_confirmation_names_an_unsaved_draft(monkeypatch) -> None:
 
 
 def test_exit_confirmation_names_a_running_write(monkeypatch) -> None:
-    """C34：写请求不会被打断，而是等它做完（只是这次看不到结果）——照实说。2026-09-28 铁律 12 起
-    不再接「下次打开先刷新看看存上没有，别重复新建」那半句下一步（防重复建档的闸在客户页）。
+    """C34：写请求不会被打断，而是等它做完。确认框说出在做的是什么。2026-09-28 铁律 12 起
+    不再接「下次打开先刷新看看存上没有，别重复新建」那半句下一步（防重复建档的闸在客户页）；
+    2026-10-15 起「退出会等它做完再关……只是这次看不到结果」那半句也删了（界面上不留提醒）。
     原先说「现在退出会把它打断」，对「正在新建客户」那是一句会引人再建一家的假话。
     2026-09-27 第二轮 S7 起那句由 `brain_tasks.default_quit_note` 给（没自带 `quit_note` 的写任务都用它）。"""
     from activity import brain_tasks
@@ -240,12 +242,11 @@ def test_exit_confirmation_names_a_running_write(monkeypatch) -> None:
                         lambda parent, title, body, **kw: bodies.append(body) or False)
     win = _window()
     win._confirm_exit()                                              # noqa: SLF001
-    assert bodies and "正在新建客户" in bodies[0]
+    assert bodies and "正在新建客户，还没做完。" in bodies[0]
     assert "打断" not in bodies[0], bodies[0]
-    assert "等它做完" in bodies[0] and "看不到结果" in bodies[0], bodies[0]
+    assert "等它做完" not in bodies[0] and "看不到结果" not in bodies[0], bodies[0]
     assert "先刷新" not in bodies[0] and "别重复新建" not in bodies[0], bodies[0]
-    # 等多久说个数：缺省连接 5 秒 + 读取 20 秒
-    assert "约 25 秒" in bodies[0], bodies[0]
+    assert "秒" not in bodies[0], bodies[0]
 
     bodies.clear()
     monkeypatch.setattr(brain_tasks, "busy_quit_note", lambda: "")
@@ -255,7 +256,7 @@ def test_exit_confirmation_names_a_running_write(monkeypatch) -> None:
 
 def test_exit_confirmation_names_a_running_upload(monkeypatch) -> None:
     """2026-09-27 S4 #13b：文件正往云端传时退出，closeEvent 会等它传完（一次 PUT 打断不了），
-    确认框要照实说——不说的话人会以为退出就把上传取消了。"""
+    确认框说出在传的是什么。2026-10-15 起「退出会等它传完……结果不再显示」那半句删了（界面上不留提醒）。"""
     from activity import brain_tasks, upload_tasks
     from ui.widgets import confirm_dialog
 
@@ -266,8 +267,8 @@ def test_exit_confirmation_names_a_running_upload(monkeypatch) -> None:
                         lambda parent, title, body, **kw: bodies.append(body) or False)
     win = _window()
     win._confirm_exit()                                              # noqa: SLF001
-    assert bodies and "正在上传 料单.xls" in bodies[0], bodies
-    assert "等它传完" in bodies[0] and "不再显示" in bodies[0], bodies[0]
+    assert bodies and "正在上传 料单.xls还没传完。" in bodies[0], bodies
+    assert "等它传完" not in bodies[0] and "不再显示" not in bodies[0], bodies[0]
     assert "取消" not in bodies[0] and "打断" not in bodies[0], bodies[0]
 
     bodies.clear()
@@ -278,9 +279,8 @@ def test_exit_confirmation_names_a_running_upload(monkeypatch) -> None:
 
 def test_exit_confirmation_says_an_upload_will_be_interrupted(monkeypatch) -> None:
     """2026-09-27 第二轮 S7：上传录音是「写请求不打断」的有意例外——退出会中断上传、把服务器上那场空记录
-    删掉（约一秒停下 + 最多 10 秒清理，同日复核改说「最多等十几秒」；那是退出落在发录音那一步的常见情形，
-    落在建场 / 提交那两次普通请求上照普通请求等，见 `brain_tasks.wait_all`）。任务自带的 `quit_note` 原样进确认框，
-    不许再拼缺省那句「会等它做完」（对它是假话）。
+    删掉（见 `brain_tasks.wait_all`）。任务自带的 `quit_note` 原样进确认框，不拼缺省那句。
+    2026-10-15 起那句只说在做什么（「会中断、删掉、最多等十几秒」那半句删了：界面上不留提醒）。
     这里起一条真的后台写任务、不换掉 `busy_quit_note`，外壳到 `brain_tasks` 那一段一起验。
     那句的原文归会话记录页；这里用同样意思的字面量，只管「自带的话原样说出来」。"""
     import threading
@@ -320,9 +320,9 @@ def test_exit_confirmation_says_an_upload_will_be_interrupted(monkeypatch) -> No
     assert bodies, bodies
     body = bodies[0]
     assert note in body, body
-    assert "中断" in body and "删掉" in body and "最多等十几秒" in body, body
+    assert "中断" not in body and "删掉" not in body and "最多等十几秒" not in body, body
     assert "等它做完" not in body, body
-    assert body.endswith("\n\n是否确认退出软件？"), body
+    assert body == note + "\n\n是否确认退出软件？", body
 
 
 def test_refresh_identity_tells_the_pages_and_one_failure_does_not_stop_the_rest() -> None:
@@ -423,8 +423,8 @@ def test_closing_by_the_title_bar_asks_about_an_unsaved_draft(monkeypatch) -> No
     try:
         ev = QCloseEvent()
         win.closeEvent(ev)
-        assert len(bodies) == 1 and "客户「甲」的改动还没保存" in bodies[0], bodies
-        assert "退出就丢了" in bodies[0]
+        assert len(bodies) == 1 and "客户「甲」的改动还没保存。" in bodies[0], bodies
+        assert "退出就丢了" not in bodies[0]                    # 2026-10-15 后果那半句删了
         assert not ev.isAccepted(), "人点了取消，窗还是关了"
         assert waited == [], "人点了取消，却已经开始收尾"
         assert not win._eye_ctl._disposed                              # noqa: SLF001
@@ -595,7 +595,7 @@ def test_closing_by_the_title_bar_with_a_draft_and_an_upload_asks_once(monkeypat
         win.closeEvent(ev)
         assert len(bodies) == 1, bodies
         assert bodies[0].count(_UPLOAD_NOTE) == 1, bodies[0]
-        assert "客户「甲」的改动还没保存，退出就丢了。" in bodies[0]
+        assert "客户「甲」的改动还没保存。" in bodies[0] and "退出就丢了" not in bodies[0]
         assert not ev.isAccepted() and task.isRunning() and cleaned == []
     finally:
         del customers.unsaved_reason
@@ -635,7 +635,7 @@ def _running_rerun(done: list):
 
 
 def test_closing_by_the_title_bar_mid_rerun_asks_first(monkeypatch) -> None:
-    """× 时正在重新生成复盘：问一次，说的就是它自带那句（等它做完、最多约 3 分钟、下次打开刷新看看）。
+    """× 时正在重新生成复盘：问一次，说的就是它自带那句（2026-10-15 起只说在做什么）。
     人点取消：窗不关、任务不被打断；人点退出：照常收尾，**等它做完**（不是打断），然后才关。"""
     import threading
     import time

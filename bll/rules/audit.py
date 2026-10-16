@@ -12,7 +12,9 @@
 - 模型只回三种：**矛盾**（同一种情况下两条要的做法不一样）、**重复**（说的是同一件事）、**与护栏相反**
   （规则要模型做的，正是护栏不许的——比如原文没写就补一个缺省值）。
 - **程序只做确定性的那一半**（铁律 1）：编号必须是这一次摆出去的，对不上整条丢掉并数出来；「与护栏相反」的另一边
-  必须是护栏、规则之间的不许是它；理由里的编号换成标题；结果恒标「AI 看出来的，需人工核实」，怎么处理由人定。
+  必须是护栏、规则之间的不许是它；理由里的编号换成标题；怎么处理由人定。（原先结果恒标「AI 看出来的，需人工核实」；
+  2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——那个标、「没能让 AI 体检」这类说明都删了，
+  没体检成的原因改成「没体检成：原因」，只交给对话里的规则助手。）
 - **按内容缓存**：同一批（规则的编号、正文、范围、状态，护栏的原文，模型）问过一次就记在本机，不重复花钱；
   人的决定（不算冲突 / 二选一）记在公司库 `rule_conflicts`，按两边各自那一版的指纹认，任一边改了就重开。
 - **说出打架的是哪一句**（2026-10-12 用户：「需要有一个办法搞清楚AI规则之间的冲突具体在哪里，可以有一个小窗口，
@@ -384,7 +386,7 @@ def cached(live: list[Page], pending: list[Page], *, guards: list[Guard] | None 
     out.model = shown
     hit = _cache_read(fingerprint(live, pending, guards, shown))
     if hit is None:
-        out.note = "这一批规则还没让 AI 体检过。"
+        out.note = "这一批规则还没体检过。"
         return out
     out.ok, out.cached = True, True
     out.findings = _from_cache(hit)
@@ -417,7 +419,7 @@ def run(live: list[Page], pending: list[Page], *, guards: list[Guard] | None = N
             out.dropped = int(hit.get("dropped") or 0)
             return out
     if (llm_cfg or {}).get("mock"):
-        out.note = "现在是 mock 模式，没有真的让 AI 体检规则。"
+        out.note = "没体检：演示模式不调用模型。"
         return out
     prompt, codes = build_prompt(live, pending, guards)
     fn = chat_fn
@@ -428,19 +430,19 @@ def run(live: list[Page], pending: list[Page], *, guards: list[Guard] | None = N
                     model=model, thinking=thinking, should_stop=should_stop)
     except Exception as exc:  # noqa: BLE001 - 连不上 / 超时都只说没查成
         print(f"[rule-audit] 让 AI 体检规则没成: {exc!r}", file=sys.stderr, flush=True)
-        out.note = "这一次没能让 AI 体检规则（连不上模型或超时了）。"
+        out.note = "没体检成：连不上模型服务或超时了。"
         return out
     if getattr(result, "stopped", False):
         out.note = "体检停下来了。"
         return out
     if getattr(result, "truncated", False):
-        out.note = getattr(result, "truncated_note", "") or "AI 的回答被截断了，这一次没查成。"
+        out.note = getattr(result, "truncated_note", "") or "没体检成：回答被截断了。"
         return out
     from bll.ai.llm_client import extract_json_object
 
     obj = extract_json_object(str(getattr(result, "content", "") or ""))
     if obj is None:
-        out.note = "AI 回的不是能读的结果，这一次没查成。"
+        out.note = "没体检成：回的不是能读的结果。"
         return out
     titles = {p.id: p.title for p in live + pending}
     titles.update({g.code: (g.text[:16] + ("…" if len(g.text) > 16 else "")) for g in guards})

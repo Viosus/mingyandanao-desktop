@@ -6,8 +6,11 @@
 锁的几件事：
 ① 复查说没守住，**证据要在结果或原件里逐字找得到**才照它改（铁律 1：AI 的结论要有程序能核的依据）；
 ② 改只落在被点名的键上；合计 / 定金 / 余款永远不取模型改的值；逐片明细只改文字格，行数变了一格不取；
-③ 改完再查一遍，还没守住的留给确认窗；没跑成要在提示第一句说出来；
-④ 出单据时说出这次按哪几条规则填的。
+③ 改完再查一遍，还没守住的记在结果里（`left`）；没跑成记在 `error` 里；
+④ 这次按哪几条规则填的记在 `rule_titles` 里（回执用）。
+2026-10-15 用户：「不要出现任何关于ai的工作状况的提醒文字，比如……"复查多处没守住"」——复查照跑、改法照收，
+界面上与产物里一句都不说：`ReviewResult.flags`、`summary_lines`、`open_items`、进度、确认窗上那一块、
+结果那句「这次按 N 条规则填的」都删了。下面几条锁「不说」，查与改的判据一条没松。
 """
 
 from __future__ import annotations
@@ -215,8 +218,7 @@ def test_review_fix_recheck_happy_path() -> None:
     assert [m["role"] for m in fix_msgs] == ["user", "assistant", "user"]
     assert "原件第一条没写进去" in fix_msgs[-1]["content"]
     assert script.calls[1]["model"] == "qwen3.8-flash"
-    said = "；".join(res.flags)
-    assert "查出 1 处没守住" in said and "改完再查一遍，规则都守住了" in said
+    assert not hasattr(res, "flags"), "复查的结论不再写成说给人听的话（2026-10-15）"
 
 
 def test_what_is_still_broken_after_the_fix_is_left_for_a_person() -> None:
@@ -225,9 +227,8 @@ def test_what_is_still_broken_after_the_fix_is_left_for_a_person() -> None:
     moved = dict(_OBJ, requirements="钢化：打客户自带标；")
     script = _Script(bad, json.dumps(moved, ensure_ascii=False), bad)
     _obj, res = _run(script)
-    assert res.rechecked and len(res.left) == 1
-    assert rule_review.open_items(res) and "漏了第一条" in rule_review.open_items(res)[0]
-    assert any("需人工核实" in f for f in res.flags)
+    assert res.rechecked and len(res.left) == 1 and res.left[0].why == "漏了第一条"
+    assert not hasattr(rule_review, "open_items") and not hasattr(rule_review, "summary_lines")
 
 
 def test_a_refused_fix_is_said_and_left_for_a_person() -> None:
@@ -237,22 +238,22 @@ def test_a_refused_fix_is_said_and_left_for_a_person() -> None:
     assert obj["requirements"] == _OBJ["requirements"]
     assert len(script.calls) == 2 and not res.rechecked
     assert res.refused == ["requirements：改成的值在原件里找不到"]
-    said = "；".join(res.flags)
-    assert "程序没收" in said and "需人工核实" in said
+    assert len(res.left) == 1, "没收的那一处照旧算没守住（只进回执）"
 
 
-def test_a_clean_result_is_said_to_be_clean_and_nothing_is_fixed() -> None:
+def test_a_clean_result_changes_nothing() -> None:
     script = _Script(_review_reply(_check("R1", "守住"), _check("R2", "不适用")))
     obj, res = _run(script)
     assert len(script.calls) == 1 and obj == _OBJ
-    assert res.flags and "没查出没守住的" in res.flags[0]
+    assert res.ran and res.found == [] and res.left == []
 
 
-def test_a_failed_review_says_so_first_and_changes_nothing() -> None:
+def test_a_failed_review_is_kept_in_error_and_changes_nothing() -> None:
+    """没跑成记在 `error` 里（只进回执，2026-10-15 起不上屏），「没查」和「查了没问题」照样分得出来。"""
     script = _Script("这不是 JSON")
     obj, res = _run(script)
     assert not res.ran and obj == _OBJ
-    assert res.flags[0].startswith("AI 复查这一次没跑成")
+    assert res.error
 
 
 def test_fix_off_only_reports() -> None:
@@ -297,46 +298,49 @@ def test_fill_doc_form_runs_the_review_and_takes_the_fix(monkeypatch) -> None:
                      json.dumps(fixed, ensure_ascii=False),
                      _review_reply(_check("R1", "守住")))
     monkeypatch.setattr(client, "chat", script)
-    said: list[str] = []
     form = fill_doc_form(Content(path="a.pdf", kind="pdf_text", fmt="pdf_text", text=src, ok=True),
-                         "contract", say=said.append)
+                         "contract")
     assert form.rule_titles, "这次按哪几条规则填的要记下来"
     assert form.review is not None and form.review.changed[0].startswith("requirements")
     assert "客户提供已切磨打孔好的原片和胶片" in form.data["requirements"]
-    assert any("复查" in s for s in said)
+    # 2026-10-15：复查的进度与结论都不说给人听（`say` 删了，flags 里也没有）
+    assert not any("复查" in f or "没守住" in f for f in form.flags), form.flags
     # 复查用的模型是 llm.yaml 的强模型（model 空串），改用的是填表那个模型
     assert script.calls[1]["model"] == ""
 
 
-def test_the_rendered_note_says_which_rules_were_used() -> None:
+def test_the_rendered_note_does_not_say_which_rules_were_used(tmp_path) -> None:
+    """原先结果那句接「这次按 N 条规则填的：【…】」。2026-10-15 起结果只说一句（不讲 AI 怎么干的活），
+    `DocPlan.rule_titles` 随之删了（`FormResult.rule_titles` 照旧记着，回执与量法用）。"""
     from bll.formats.any_export import DocPlan, render_plan
     from bll.formats.ai_form import FormResult
 
-    form = FormResult(ok=True, data={"items": [], "customer": "甲"}, values={"customer": "甲"})
-    plan = DocPlan(layout_key="statement", title="对账单", form=form, ok=True,
-                   rule_titles=["日期怎么写", "加工要求一条不许少"])
-    import tempfile
-
-    out = Path(tempfile.mkdtemp()) / "对账单.xlsx"
-    path, said = render_plan(plan, out_path=out)
+    form = FormResult(ok=True, data={"items": [], "customer": "甲"}, values={"customer": "甲"},
+                      rule_titles=["日期怎么写", "加工要求一条不许少"])
+    plan = DocPlan(layout_key="statement", title="对账单", form=form, ok=True)
+    assert not hasattr(plan, "rule_titles") and not hasattr(plan, "review_open")
+    path, said = render_plan(plan, out_path=tmp_path / "对账单.xlsx")
     assert path
-    assert "这次按 2 条规则填的：【日期怎么写】、【加工要求一条不许少】" in said
+    assert "条规则" not in said and "日期怎么写" not in said, said
 
 
-def test_the_confirm_window_lists_what_the_review_left() -> None:
-    from PySide6.QtWidgets import QApplication
+def test_the_confirm_window_has_no_review_block() -> None:
+    """缺漏确认窗不再摆 AI 复查那几处（2026-10-15）：没有 `review` 参数、没有那句计数、没有原话标签。"""
+    import inspect
+
+    from PySide6.QtWidgets import QApplication, QLabel
 
     from ui.widgets.missing_info_dialog import MissingInfoDialog
 
     _app = QApplication.instance() or QApplication([])
-
-    dlg = MissingInfoDialog("加工承揽合同", [], ["别的提示"], review=["【加工要求一条不许少】漏了第一条"])
-    from PySide6.QtWidgets import QLabel
-
-    texts = [w.text() for w in dlg.findChildren(QLabel)]
-    assert any("AI 复查还有 1 处说没守住规则" in t for t in texts)
-    assert any("漏了第一条" in t for t in texts)
-    assert dlg.windowTitle() == "出之前看一眼"
+    assert "review" not in inspect.signature(MissingInfoDialog.__init__).parameters
+    dlg = MissingInfoDialog("加工承揽合同", [("contract_no", "合同号：＿＿", "")])
+    try:
+        texts = [w.text() for w in dlg.findChildren(QLabel)]
+        assert not any("复查" in t or "没守住" in t for t in texts), texts
+        assert any(t == "《加工承揽合同》有 1 格没读出来，就这样出吗？" for t in texts), texts
+    finally:
+        dlg.deleteLater()
 
 
 def test_the_reviewer_is_told_a_missing_key_means_the_form_has_no_such_cell() -> None:

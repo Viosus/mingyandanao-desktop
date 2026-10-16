@@ -26,9 +26,10 @@ class PipelineOutcome:
     """一次接力的结果：逐步的中文报告 + 下一步建议。"""
 
     steps: list[str] = field(default_factory=list)
-    #: 建议动作："open_contract_form" 或空串（没有建议就不硬凑）
+    #: 建议动作："open_contract_form" 或空串（没有建议就不硬凑）。键上只写名字（「打开合同表单」，
+    #: 对话页自己摆）；原先另有 `suggestion_label`（「打开合同表单（已按库里的数据预填）」），
+    #: 2026-09-28 起界面不用、2026-10-15 删了
     suggestion: str = ""
-    suggestion_label: str = ""
 
 
 def after_import(conn: sqlite3.Connection,
@@ -93,10 +94,11 @@ def after_import(conn: sqlite3.Connection,
         "报价试算完成:全部 "
         f"{len(quote.lines)} 行都算得出"
         + (f"，合计 {total:,.2f} 元" if isinstance(total, (int, float)) else "")
-        + "（试算结果，未存为正式报价）。")
+        + "。")
+    # 2026-10-15 用户：界面上不留提醒（铁律 12 延伸）——合计后面那句「（试算结果，未存为正式报价）」删了；
+    # 试算不落库这件事本身没变（`quote_for_order` 纯计算）
 
     # 第 3 步：建议开合同表单（不自动开——产文件要人发起）
     out.suggestion = "open_contract_form"
-    out.suggestion_label = "打开合同表单（已按库里的数据预填）"
     out.steps.append("核对无错误、报价算得平。")
     return out

@@ -448,7 +448,7 @@ def from_word(path: str | Path, *, title: str = "", cfg: dict | None = None) -> 
     p = Path(path)
     got = Imported()
     if p.suffix.lower() == ".doc":
-        got.note = "老版 Word（.doc）程序读不了，要先在 Word / WPS 里另存成 .docx 再导入。"
+        got.note = "老版 Word（.doc）程序读不了。"
         return got
     try:
         blocks = _docx_blocks(p)
@@ -496,5 +496,5 @@ def from_file(path: str | Path, *, cfg: dict | None = None) -> Imported:
     if head.startswith(b"PK"):
         return from_word(p, cfg=cfg)
     if head.startswith(b"\xd0\xcf\x11\xe0"):
-        return Imported(note="老版 Word（.doc）程序读不了，要先在 Word / WPS 里另存成 .docx 再导入。")
+        return Imported(note="老版 Word（.doc）程序读不了。")
     return Imported(note="只收 PDF 与 Word（.docx）两种资料文件。")

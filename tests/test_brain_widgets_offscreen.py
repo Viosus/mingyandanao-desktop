@@ -622,12 +622,16 @@ def test_rerun_button_shows_for_analyzed_and_failed_and_greys_while_busy(status:
 
 def test_detail_keeps_the_data_origin_and_drops_the_advice() -> None:
     """复盘详情里几处取自 `present` 的字带着提示（2026-09-28 铁律 12）：名字括号里的用法「原话，可回听」、
-    数据来历后面的「请回听核实」「仅供参考」。控件只摆名字与数据那一半，`present` 原文不动。"""
+    数据来历后面的「请回听核实」「仅供参考」。控件只摆名字与数据那一半，`present` 原文不动。
+    2026-10-15 界面上不说 AI 怎么干的活：高亮时刻下面那行「AI 整理，未对上原话」整行不摆了（`note_line` 删了），
+    转写中的进度不拿 AI 当主语。"""
     from bll.brain import present
     from ui.widgets.brain import visit_detail as vd
+    from ui.widgets.brain import visit_list as vl
 
-    assert vd.note_line(present.HIGHLIGHT_NOT_VERBATIM_NOTE) == present.NOT_VERBATIM_NOTE
-    assert vd.note_line("") == "" and vd.note_line("别的小字") == "别的小字"
+    assert not hasattr(vd, "note_line") and not hasattr(vd, "SPEAKER_INFERRED_TEXT")
+    for text in (vd.TRANSCRIBING_TEXT, vd.NOTE_TRANSCRIBING_TEXT, vl.TRANSCRIBING_LINE, vl.NOTE_TRANSCRIBING_LINE):
+        assert "AI" not in text, text
     assert vd.section_missing_line(present.DEBRIEF_MISSING_UNSPECIFIED) == vd.DEBRIEF_SECTION_INCOMPLETE
     assert vd.section_missing_line("资料不全：交货地址") == "资料不全：交货地址"
     assert vd.ORDER_CHECK_SKIPPED_TEXT.startswith(present.ORDER_CHECK_TITLE)

@@ -11,7 +11,7 @@ import pytest
 
 from bll.ai import availability, llm_client
 from bll.ai.llm_client import ChatResult
-from bll.inbox import ai_read, answers, capability, checklist, facts_store, glass_spec, service
+from bll.inbox import ai_read, answers, capability, checklist, evidence, facts_store, glass_spec, service
 from bll.inbox.checklist import (CONFLICT, INFERRED, MANUAL, MISSING, NOT_NEEDED, PARTIAL, PENDING,
                                  RECEIVED, Evidence)
 from bll.inbox.config import inbox_settings, plant_settings
@@ -272,7 +272,7 @@ def test_empty_sha_rows_are_read_once(tmp_path, monkeypatch):
     assert item(service.evaluate(conn, oid), "salesman").value == "张三"
 
 
-def test_truncation_and_failures_are_said_and_failures_are_not_retried_automatically(tmp_path, monkeypatch):
+def test_truncation_and_failures_are_recorded_and_not_retried_automatically(tmp_path, monkeypatch):
     fake = _Fake([], finish="length")
     monkeypatch.setattr(llm_client, "chat", fake)
     monkeypatch.setattr(availability, "llm_available", lambda *a, **k: (True, ""))
@@ -281,17 +281,24 @@ def test_truncation_and_failures_are_said_and_failures_are_not_retried_automatic
     ai_read.read_order(conn, oid)
     assert fake.calls == 1                                   # 失败记下了，不每轮都重读
     res = service.evaluate(conn, oid)
-    assert any("AI 没读成" in n and "截断" in n for n in res.notes)
+    # 截断照记进读后记录；「《X》AI 没读成：…」那一句 2026-10-15 起不上页签（界面上不说 AI 怎么干的活）
+    assert not any("没读成" in n or "截断" in n for n in res.notes), res.notes
+    sha = conn.execute("SELECT sha256 FROM files").fetchone()[0]
+    stored = facts_store.get(conn, sha, int(inbox_settings().get("spec_version") or 1))
+    assert stored is not None and not stored.get("ok") and "截断" in str(stored.get("note") or "")
     ai_read.read_order(conn, oid, include_old=True)          # 人点「让 AI 读一遍」才重读
     assert fake.calls == 2
 
 
-def test_long_file_note_is_shown(tmp_path, monkeypatch):
+def test_long_file_note_is_recorded_not_shown(tmp_path, monkeypatch):
+    """「只读了前 N 字」照记进读后记录；2026-10-15 起不上页签（讲 AI 读了多少的，铁律 12 延伸）。"""
     monkeypatch.setattr(llm_client, "chat", _Fake([]))
     monkeypatch.setattr(availability, "llm_available", lambda *a, **k: (True, ""))
     conn, oid = _txt_order(tmp_path, "说明" * 8000)
     ai_read.read_order(conn, oid)
-    assert any("只读了前" in n for n in service.evaluate(conn, oid).notes)
+    sha = conn.execute("SELECT sha256 FROM files").fetchone()[0]
+    assert "只读了前" in str((facts_store.get(conn, sha, int(inbox_settings().get("spec_version") or 1)) or {}).get("note") or "")
+    assert not any("只读了前" in n for n in service.evaluate(conn, oid).notes)
 
 
 def test_transcribed_items_are_only_inferred(tmp_path):
@@ -300,12 +307,16 @@ def test_transcribed_items_are_only_inferred(tmp_path):
     facts_store.put(conn, sha, {"items": [{"key": "salesman", "value": "张三", "quote": "业务员：张三"}],
                                 "transcribed": True, "ok": True}, model="m", spec_version=1)
     sm = item(service.evaluate(conn, oid), "salesman")
-    assert sm.status == INFERRED and "模型抄录" in sm.evidences[0].rule
+    # 只算可推断（判据不动）；2026-10-15 起依据格不再写「由模型抄录，需对着原件核对」、出处不挂「（AI 读）」
+    assert sm.status == INFERRED and not sm.evidences[0].rule and "AI" not in sm.evidences[0].source
 
 
-def test_unread_files_are_said_after_a_restart(tmp_path):
+def test_unread_files_are_counted_after_a_restart_but_not_said(tmp_path):
     conn, oid = _txt_order(tmp_path, "业务员：张三")
-    assert any("还有 1 份文件没交给 AI 读" in n for n in service.evaluate(conn, oid).notes)
+    todo, _old = ai_read.pending_files(conn, evidence.load(conn, oid), inbox_settings())
+    assert len(todo) == 1
+    # 「还有 N 份文件没交给 AI 读」2026-10-15 删了（界面上不说 AI 怎么干的活）
+    assert not any("没交给 AI 读" in n for n in service.evaluate(conn, oid).notes)
 
 
 def test_is_drawing_means_a_cad_file_not_the_doc_kind():

@@ -14,12 +14,13 @@
   又缺省选着，人被迫交出一条全局规则而不自知）。
 
 窗里摆的数据（铁律 12：界面上只有名字、数据、结果）：
-- 这一单还有几份文件 AI 没读到内容（DWG / 14 天前登记的 / 上次没读成，评审第 16 条：原件里可能正好写着这一项）；
 - 将要交上去的规则全文（只读，随选项现拼——程序将来照着执行的就是这一份）；
 - 拿草拟的规则对这一单与资源页列着的单当场跑一遍的结果（评审第 2 条：「这一单套得上 / 套不上：…」
   「这次核对过的另外 N 单里……能套上 M 单」）；
 - 存不进去的原因（同 store 写入口那一道，`policy.check_page`）——这时「确定」灰着。
 选了「以后都不算缺」而范围没选、理由空着、存不进去时「确定」灰着，不写为什么（铁律 12）。
+2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——原先窗顶那一行「这一单有 N 份文件 AI 没读到内容：…」
+（评审第 16 条）删了，连同数这几份文件的那一路（`ai_read.unread`）。
 
 **零业务逻辑**：数据由页面（资源页）算好交进来——`preview(rule)` 回那几行试跑结果，`compose(rule)` 回
 （规则全文, 存不进去的原因）；这里只按人的选择拼一条 `policy.InboxRule`。
@@ -77,7 +78,7 @@ class InboxExcuseDialog(QDialog):
     `preview(rule)` → [试跑结果的几行]；`compose(rule)` → (规则全文, [存不进去的原因])。"""
 
     def __init__(self, parent: QWidget | None, *, label: str, key: str, allow_rule: bool = False,
-                 customer: str = "", classes=(), actions=(), unread: str = "", preview=None,
+                 customer: str = "", classes=(), actions=(), preview=None,
                  compose=None) -> None:
         super().__init__(parent)
         self.setObjectName("inboxExcuseDialog")
@@ -98,12 +99,6 @@ class InboxExcuseDialog(QDialog):
         col = QVBoxLayout(self)
         col.setContentsMargins(T.px(20), T.px(18), T.px(20), T.px(16))
         col.setSpacing(T.px(10))
-
-        # 数据：这一单还有几份文件 AI 没读到内容（原件里可能正好写着这一项）
-        self._unread = _data_label("inboxExcuseUnread")
-        self._unread.setText(str(unread or ""))
-        self._unread.setVisible(bool(unread))
-        col.addWidget(self._unread)
 
         # 两档：只这一单（缺省）/ 以后都不算缺（开关打开、这一项能交规则时才摆）
         self._modes = QButtonGroup(self)
@@ -326,6 +321,5 @@ def demo_kwargs() -> dict:
     return dict(label="封胶", key="sealant", allow_rule=True, customer="示例门窗有限公司",
                 classes=(("process", "加工", ("中空",)), ("transport", "运输", ("客户自提",))),
                 actions=(("excuse", "不算缺"),),
-                unread="这一单有 1 份文件 AI 没读到内容：DWG / DXF 图纸 1 份",
                 preview=lambda _rule: ["这一单套得上", "这次核对过的另外 3 单里，「封胶」没收到或没收齐的 2 单，能套上 2 单"],
                 compose=None)

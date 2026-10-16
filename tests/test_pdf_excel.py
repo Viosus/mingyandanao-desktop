@@ -238,7 +238,7 @@ def test_a_scanned_page_is_pasted_as_a_picture_and_said_so(tmp_path) -> None:
     c.save()
     wb, said, _out = _convert(src)
     ws = wb.active
-    assert "第 1 页是扫描件" in said and "字改不了" in said
+    assert "扫描件" not in said and "字改不了" not in said, said          # 2026-10-15：结果只说转成了什么
     assert len(ws._images) == 1                                    # noqa: SLF001
     assert not any(cell.value for row in ws.iter_rows() for cell in row)
 

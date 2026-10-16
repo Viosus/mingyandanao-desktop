@@ -256,7 +256,7 @@ def test_kb_page_get_reads_the_whole_page_in_parts(conn, as_user):
     listed = json.loads(kb_tools.kb_page_search(conn, {"keyword": "长页"}))
     assert listed["pages"][0]["字数"] == 9000
     preview = tools.TOOLS["kb_page_delete"].preview(conn, {"ids": [pid]})
-    assert "长页" in preview[0] and preview[1].startswith("删掉之后：")
+    assert preview == [preview[0]] and "长页" in preview[0]   # 「删掉之后：…」2026-10-15 删了
     assert "已删除 1 页" in kb_tools.kb_page_delete(conn, {"ids": [pid]})
 
 
@@ -372,7 +372,7 @@ def test_the_preview_lines_go_onto_the_confirm_card(conn, tmp_path, monkeypatch)
     kind, payload = events[-1]
     assert kind == "confirm_required"
     assert f"#{fid}《要删的料单.xls》" in payload["description"]
-    assert "删掉之后：" in payload["description"]
+    assert "删掉之后：" not in payload["description"]   # 确认卡只留问题 + 对象（2026-10-15）
 
     # 预览抛了也照常弹卡
     def boom(conn, args):
@@ -393,8 +393,9 @@ def test_the_preview_lines_go_onto_the_confirm_card(conn, tmp_path, monkeypatch)
 def test_the_card_shows_the_new_fact_lines():
     from activity.chat_activity import _card_facts
 
+    # 「删掉之后：」2026-10-15 起不再是卡上的数据行（各 preview 不交了，开头也从名单上拿掉）
     text = "写给模型的说明\n动的是：删除 1 份文件\n删掉之后：找不回来\n改的是：B2「1」改成「2」"
-    assert _card_facts(text).splitlines() == ["动的是：删除 1 份文件", "删掉之后：找不回来", "改的是：B2「1」改成「2」"]
+    assert _card_facts(text).splitlines() == ["动的是：删除 1 份文件", "改的是：B2「1」改成「2」"]
 
 
 # ---------------------------------------------------------------- 对话文件名单落盘

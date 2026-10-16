@@ -158,12 +158,13 @@ def test_skill_confirm_reads_the_audit_cache_before_confirming(conn, as_user):
     ids = _propose_rules(conn, "规则甲", "规则乙", "规则丙")
     as_user(_who("kb.review"))
     said = kb_tools.skill_confirm(conn, {"ids": [ids["规则丙"]]})
-    assert said.startswith("已确认 1 条") and "这一批规则还没让 AI 体检过。" in said, said
+    # 2026-10-15：没体检过照确认，结果只说确认了几条——「这一批规则还没让 AI 体检过」那句删了（不说 AI 怎么干的活）
+    assert said.startswith("已确认 1 条") and "体检" not in said, said
 
     _seed_audit_cache(conn, "sales", [(ids["规则甲"], ids["规则乙"])])
     said = kb_tools.skill_confirm(conn, {"ids": [ids["规则甲"]]})
     assert f"{ids['规则甲']}「规则甲」没确认" in said and "它和「规则乙」矛盾——两条说法相反" in said, said
-    assert "还没让 AI 体检过" not in said
+    assert "体检" not in said, said
     rows = conn.execute("SELECT v.title, r.status FROM rules r JOIN rule_versions v"
                         " ON v.id = COALESCE(r.live_version_id, r.pending_version_id)").fetchall()
     assert dict(rows) == {"规则甲": "pending", "规则乙": "pending", "规则丙": "confirmed"}

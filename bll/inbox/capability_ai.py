@@ -19,8 +19,11 @@
   与一句知识库原文；这种产品的结论由**程序**取站得住的理由里最重的那一档（外协 > 判断不了 > 要确认 > 能做）。
 - **闸门**（`gate`，代码层）：产品要是给它的那几种之一；能做 / 外协 / 要确认的理由，原文要**逐字**在给它的本厂资料里、不超过 150 字（提示词里说 80），
   理由里的数要在本厂资料或这一单的产品里写着、理由不超过 120 字；说得更重的那一条核不上，这种产品就降成「判断不了」
-  （不许因为它被拿掉就落到更轻的结论上）。漏判的产品写「判断不了：AI 没判这一种」。
-- 结果恒是 **AI 判断、需人工核对**（页签上那一组的标题与「说明」里写着），不进任何写库的判定。
+  （不许因为它被拿掉就落到更轻的结论上）。漏判的产品记成「判断不了」。
+- 结果恒是 **AI 判断、要人核**，不进任何写库的判定。2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）
+  ——页签上「AI 按知识库判的，需人工核对」、「判断不了（AI 还没按知识库判 / AI 这次没判成：…）」括号里那半截、
+  理由格里「AI 给的依据核不上本厂资料」「AI 没说为什么」「AI 没判这一种」、「说明」里「用到的公司知识」「没带上的公司知识」
+  「AI 给的有 N 条没过核对」「有 N 份文件是判之后才加的」都删了；闸门、存着的那几格（pages / omitted / dropped）照旧。
 
 花钱的地方与怎么省（用户点名「比较耗 token」，**费用高了回来改这里**）
 ------------------------------------------------------------------
@@ -71,8 +74,8 @@ _NUM_RE = re.compile(r"\d+(?:\.\d+)?")
 #: 一条理由（why）最长多少字（提示词说 40）。2026-10-15 真跑：思考链关着时 flash 会把一整段推理写进 why（一条两千多字），
 #: 那不是理由，不收
 _WHY_MAX = 120
-NOT_YET = "判断不了（AI 还没按知识库判）"
-REVIEW_SAID = "AI 按知识库判的，需人工核对"
+#: 还没判过的那一单页签上写的（2026-10-15 起不带「（AI 还没按知识库判）」）
+NOT_YET = "判断不了"
 
 
 def params(settings: dict | None) -> dict:
@@ -338,17 +341,17 @@ def gate(raw, job: Job) -> tuple[list[dict], list[str]]:
             continue
         worst = max((_RANK[r["verdict"]] for r in reasons), default=-1)
         if lost_worst > worst:
-            # 说得更重的那一条核不上：不能就此当它没说过，也不能照它说的定
-            reasons.append({"verdict": UNKNOWN, "why": "AI 给的依据核不上本厂资料", "quote": ""})
+            # 说得更重的那一条核不上：不能就此当它没说过，也不能照它说的定。补一条没有理由的「判断不了」
+            # （2026-10-15 起理由格空着，不写「AI 给的依据核不上」；为什么记在 dropped 里）
+            reasons.append({"verdict": UNKNOWN, "why": "", "quote": ""})
             dropped.append(f"「{name}」最要紧的那一条依据核不上，改成判断不了")
         if not reasons:
-            reasons = [{"verdict": UNKNOWN, "why": "AI 没说为什么", "quote": ""}]
+            reasons = [{"verdict": UNKNOWN, "why": "", "quote": ""}]
         top = max(reasons, key=lambda r: _RANK[r["verdict"]])["verdict"]
         kept[name] = {"product": name, "verdict": top, "reasons": reasons}
     for name in job.products:
         if name not in kept:
-            kept[name] = {"product": name, "verdict": UNKNOWN,
-                          "reasons": [{"verdict": UNKNOWN, "why": "AI 没判这一种", "quote": ""}]}
+            kept[name] = {"product": name, "verdict": UNKNOWN, "reasons": [{"verdict": UNKNOWN, "why": "", "quote": ""}]}
     return [kept[n] for n in job.products], dropped
 
 
@@ -506,7 +509,7 @@ def store(conn, order_id, record: dict, settings: dict) -> str:
 # ---------------------------------------------------------------- 变成页签上那一组
 
 def verdict_of(record: dict | None, *, has_products: bool = True) -> Verdict:
-    """存着的判断 → `capability.Verdict`（页签、卡片、AI 工具照旧摆）。没判过的写「判断不了（AI 还没按知识库判）」。"""
+    """存着的判断 → `capability.Verdict`（页签、卡片、AI 工具照旧摆）。没判过的、没判成的都写「判断不了」。"""
     v = Verdict()
     if record is None:
         if not has_products:
@@ -519,7 +522,7 @@ def verdict_of(record: dict | None, *, has_products: bool = True) -> Verdict:
         return v
     v.total = len(record.get("names") or record.get("products") or [])
     if not record.get("ok"):
-        v.status, v.summary = UNKNOWN, f"判断不了（AI 这次没判成：{record.get('note') or '没说原因'}）"
+        v.status, v.summary = UNKNOWN, NOT_YET           # 没判成的原因记在 note 里，界面上不说（2026-10-15）
         return v
     lines = record.get("lines") if isinstance(record.get("lines"), dict) else {}
     counts = {OK: 0, OUTSOURCE: 0, UNKNOWN: 0, CONFIRM: 0}
@@ -532,9 +535,7 @@ def verdict_of(record: dict | None, *, has_products: bool = True) -> Verdict:
         rows = [r for r in p.get("reasons") or [] if isinstance(r, dict)]
         # 一种产品下的理由结论不一样时（能做的尺寸 + 外协的工序），每条前面写它自己的结论
         mixed = len({r.get("verdict") for r in rows if r.get("verdict")}) > 1
-        reasons = [(f"{_VERDICT_ZH.get(r.get('verdict'), '')}：" if mixed and r.get("verdict") in _VERDICT_ZH else "")
-                   + (f"{r['why']}（依据：{r['quote']}）" if r.get("quote") else str(r.get("why") or ""))
-                   for r in rows]
+        reasons = [t for t in (_reason_text(r, mixed) for r in rows) if t]
         try:
             n_lines = int(lines.get(p.get("product"), 0) or 0)
         except (TypeError, ValueError):
@@ -560,30 +561,25 @@ def verdict_of(record: dict | None, *, has_products: bool = True) -> Verdict:
     return v
 
 
-def notes_of(record: dict | None, fresh=()) -> list[str]:
-    """「说明」组里那几句（数据）：什么时候按哪几页公司知识判的、哪几页因为太长没带、AI 给的哪几条没过核对、
-    文件夹里有几份文件是判过之后才加的（还没按它们重判）。"""
-    out: list[str] = []
-    if record is None:
-        return out
-    if record.get("ok"):
-        when = str(record.get("judged_at") or "")[:16]
-        pages = record.get("pages") or []
-        head = f"工厂能不能做是 {REVIEW_SAID}" + (f"（{when} 判的）" if when else "")
-        out.append(head + (f"；用到的公司知识：{'、'.join(str(p) for p in pages)}" if pages else ""))
-        omitted = record.get("omitted") or []
-        if omitted:
-            out.append(f"工厂能不能做那次没带上的公司知识（太长装不下）：{'、'.join(str(p) for p in omitted)}")
-        dropped = record.get("dropped") or []
-        if dropped:
-            out.append(f"工厂能不能做里 AI 给的有 {len(dropped)} 条没过核对、没采用："
-                       + "；".join(dropped[:3]) + ("……" if len(dropped) > 3 else ""))
-    if fresh and not record.get("no_knowledge"):
-        out.append(f"文件夹里有 {len(fresh)} 份文件是判工厂能不能做之后才加的，还没按它们重判")
-    return out
+#: 2026-10-15 之前闸门补的那几条没有理由的「判断不了」，理由格写的是这几句（讲 AI 怎么回事）；存着的老判断照旧摆，
+#: 这几句不摆
+_OLD_PLACEHOLDER_WHYS = frozenset({"AI 给的依据核不上本厂资料", "AI 没说为什么", "AI 没判这一种"})
 
 
-__all__ = ["Job", "prepare", "judge", "gate", "store", "stored_for", "verdict_of", "notes_of", "params", "enabled",
+def _reason_text(r: dict, mixed: bool) -> str:
+    """一条理由摆成的字：「（结论：）理由（依据：原文）」。没有理由也没有原文的（闸门补的「判断不了」）只在几种结论混着时
+    写它的结论；什么都没有回空串（不摆）。"""
+    why = str(r.get("why") or "")
+    if why in _OLD_PLACEHOLDER_WHYS:
+        why = ""
+    body = f"{why}（依据：{r['quote']}）" if r.get("quote") else why
+    zh = _VERDICT_ZH.get(r.get("verdict"), "") if mixed else ""
+    if zh and body:
+        return f"{zh}：{body}"
+    return zh or body
+
+
+__all__ = ["Job", "prepare", "judge", "gate", "store", "stored_for", "verdict_of", "params", "enabled",
            "product_groups", "payload_text", "knowledge_for", "needs_judging", "new_files", "file_ids", "finish",
            "no_knowledge_record", "order_key", "NOT_YET", "NO_KNOWLEDGE_SAID", "KEY_PREFIX", "ORDER_PREFIX",
            "DEFAULTS"]

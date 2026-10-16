@@ -43,7 +43,7 @@ def test_sheet_scan_reads_factory_order_sheet(tmp_path) -> None:
     assert first.get("glass_no") == ""                        # 订单版首列本来就空，不是问题
     assert all(r.selected for r in table.detail_rows), [r.issues for r in table.detail_rows]
     assert table.total_row is not None and table.total_row.get("qty") == "5"
-    assert "不经模型" in table.note and "3 行" in table.note
+    assert "从 Excel 直接读出 3 行" in table.note and "模型" not in table.note   # 2026-10-15 不讲经没经过模型
 
 
 def test_sheet_scan_module_never_touches_the_model() -> None:
@@ -126,7 +126,7 @@ def test_format_page_takes_xlsx_and_exports_without_review(monkeypatch, tmp_path
     page, _db = _page(monkeypatch, tmp_path)
     path = _order_sheet(tmp_path / "订单.xlsx")
     said = page.open_path(str(path))
-    assert "3 行" in said and "不经模型" in said
+    assert "3 行" in said and "模型" not in said
     assert page._table_data is not None and len(page._table_data.detail_rows) == 3  # noqa: SLF001
     assert page._reviewed_for == str(path)                                          # noqa: SLF001
     assert page._grid.rowCount() == 3                                               # noqa: SLF001
@@ -188,7 +188,7 @@ def test_sheet_hint_says_only_what_was_read(monkeypatch, tmp_path) -> None:
     「在「转成什么格式」里选一种、点「确认转换」就直接转…」那段下一步，删了。"""
     page, _db = _page(monkeypatch, tmp_path)
     said = page.open_path(str(_order_sheet(tmp_path / "订单.xlsx")))
-    assert "3 行" in said and "不经模型" in said, said
+    assert "3 行" in said and "模型" not in said, said
     for tail in ("「转成什么格式」", "「确认转换」", "中间"):
         assert tail not in said, said
     assert page._hint.text() == said                                                # noqa: SLF001

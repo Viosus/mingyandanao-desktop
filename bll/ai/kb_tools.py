@@ -210,7 +210,7 @@ def preview_kb_page_delete(conn, args: dict) -> list[str]:
     if not pages:
         return []
     names = "；".join(f"「{p.title}」（编号 {p.db_id}，{_owner_zh(p.owner)}）" for p in pages)
-    return [f"动的是：删除公司知识 {len(pages)} 页：{names}", "删掉之后：找不回来"]
+    return [f"动的是：删除公司知识 {len(pages)} 页：{names}"]
 
 
 def search_reference(conn, args: dict) -> str:
@@ -597,8 +597,11 @@ def _rule_titles(conn, refs) -> list[str]:
     return out
 
 
-def preview_skill_ids(verb: str, tail: str = ""):
-    """给几个按编号动规则的写工具造确认卡预览：「动的是：<verb> N 条规则：…」+ 可选的后果那一行。"""
+def preview_skill_ids(verb: str):
+    """给几个按编号动规则的写工具造确认卡预览：「动的是：<verb> N 条规则：…」。
+
+    原先还收一个 `tail`，删除那条配「删掉之后：找不回来（每一版与审计记录留在库里）」——2026-10-15 用户
+    「检查所有页面上的提醒文字，全删」，确认卡只留问题 + 对象，那一行与这个参数一起删了。"""
     def preview(conn, args: dict) -> list[str]:
         refs = _refs(args)
         if not refs:
@@ -607,10 +610,7 @@ def preview_skill_ids(verb: str, tail: str = ""):
             names = _rule_titles(conn, refs)
         except Exception:  # noqa: BLE001
             return []
-        lines = [f"动的是：{verb} {len(refs)} 条规则：" + "；".join(names)]
-        if tail:
-            lines.append(f"删掉之后：{tail}")
-        return lines
+        return [f"动的是：{verb} {len(refs)} 条规则：" + "；".join(names)]
     return preview
 
 
@@ -618,8 +618,11 @@ def skill_confirm(conn, args: dict) -> str:
     """等审的那一版 → 生效（开始约束 AI）。要「审核确认」。
 
     确认之前看一眼本机缓存里的规则体检（`bll/rules/audit.cached`：只读缓存、不调模型；体检看的是已生效的、等审的、
-    规则推翻不了的护栏一起）：这几条有还没判过「不算冲突」的问题就不确认，说出和谁打架；这一批没体检过照确认，
-    并写一句「这一批规则还没让 AI 体检过」。收件规则不在体检那一批里（程序另查、确认时拦说法相反的）。"""
+    规则推翻不了的护栏一起）：这几条有还没判过「不算冲突」的问题就不确认，说出和谁打架；这一批没体检过照确认。
+    收件规则不在体检那一批里（程序另查、确认时拦说法相反的）。
+    结果印在确认卡上：2026-10-15 用户「不要出现任何关于ai的工作状况的提醒文字」（铁律 12 延伸）——没确认的那条原先写
+    「没确认：AI 体检过这一批，它和「X」矛盾——…」，「AI 体检过这一批」删了，原因（和谁打架、为什么）照说；
+    没体检过时末尾那句「这一批规则还没让 AI 体检过。」也删了（连同只给它用的 `_is_prompt_rule`）。"""
     from bll.knowledge.sources import current_owner_name
     from bll.rules import audit
     from bll.rules import store as rules_store
@@ -629,7 +632,6 @@ def skill_confirm(conn, args: dict) -> str:
         return "参数缺失：ids（skill_list 里 id 那一格：ver:N 或 rule:N）"
     held: list[str] = []
     ok_refs: list[str] = []
-    checked = False
     try:
         live, pending, _why = audit.gather(conn, current_owner_name())
         report = audit.cached(live, pending)
@@ -639,8 +641,7 @@ def skill_confirm(conn, args: dict) -> str:
         titles.update({g.code: "程序护栏：" + g.text for g in guards})
         pending_by_rule = {f"rule:{p.db_id}": p.id for p in pending}
         open_ = audit.open_findings(report, live + pending, guards, dismissed) if report.ok else []
-        checked = report.ok
-    except Exception as exc:  # noqa: BLE001 - 看不了缓存就当没体检过，照确认并说出来
+    except Exception as exc:  # noqa: BLE001 - 看不了缓存就当没体检过，照确认
         import sys
 
         print(f"[rule-audit] 对话里确认前读缓存出错: {exc!r}", file=sys.stderr, flush=True)
@@ -653,28 +654,12 @@ def skill_confirm(conn, args: dict) -> str:
             continue
         f = hits[0]
         other = titles.get(f.b if f.a == ver else f.a, "另一条规则")
-        held.append(f"{ref}「{titles.get(ver, '')}」没确认：AI 体检过这一批，它和「{other}」{f.kind}——{f.why}")
-    # 收件规则不在体检那一批里（`audit.gather`）：这一次只确认收件规则（或编号都对不上）时，「还没体检过」那句与它们无关
-    prompted = [r for r in ok_refs if _is_prompt_rule(conn, r)]
+        held.append(f"{ref}「{titles.get(ver, '')}」没确认：它和「{other}」{f.kind}——{f.why}")
     parts: list[str] = []
     if ok_refs:
         parts.append(rules_store.confirm(conn, ok_refs, updated_by=_who()))
     parts += [h + "。" for h in held]
-    if not checked and prompted:
-        parts.append("这一批规则还没让 AI 体检过。")
     return " ".join(p for p in parts if p)
-
-
-def _is_prompt_rule(conn, ref: str) -> bool:
-    """这个编号是不是一条发给模型的规则（在规则中心里、不是收件规则）。读不出当是：宁可多说一句「还没体检过」。"""
-    from bll.knowledge.model import is_inbox_page
-    from bll.rules import store as rules_store
-
-    try:
-        page = rules_store.page_of(conn, ref)
-    except Exception:  # noqa: BLE001
-        return True
-    return page is not None and not is_inbox_page(page)
 
 
 def skill_delete(conn, args: dict) -> str:

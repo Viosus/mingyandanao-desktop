@@ -36,7 +36,7 @@ from bll.auth import caps  # noqa: E402
 from bll.auth.service import Identity  # noqa: E402
 from bll.inbox import policy  # noqa: E402
 from bll.knowledge import assemble as A  # noqa: E402
-from bll.knowledge import lint, pagefile, sources  # noqa: E402
+from bll.knowledge import pagefile, sources  # noqa: E402
 from bll.knowledge.model import INBOX_SENTINEL, Page  # noqa: E402
 from bll.rules import store  # noqa: E402
 from bll.store import changelog  # noqa: E402
@@ -127,7 +127,7 @@ def test_an_inbox_rule_is_saved_only_with_a_good_body_and_is_marked_as_one(conn,
     good = _inbox_page("封胶", cond="加工是中空")
     good.match_terms = ()                    # 编辑区不摆命中词：收件规则认的是「适用」，记号不再要
     ok, said = store.add_page(conn, good, updated_by=_WHO)
-    assert ok and said.endswith("确认之前不会拿来判缺。") and "发给 AI" not in said, said
+    assert ok and said.endswith("（编号 1，待确认）。") and "发给 AI" not in said and "判缺" not in said, said
     row = conn.execute("SELECT v.feature, v.enforce, r.owner, r.status FROM rules r"
                        " JOIN rule_versions v ON v.id = r.pending_version_id").fetchone()
     assert tuple(row) == ("inbox", "inbox", "", "pending")
@@ -154,14 +154,14 @@ def test_the_switch_off_refuses_inbox_rules_with_one_fact_and_nothing_else(conn,
     assert (ok, said) == (False, "没存：这家公司还没开收件规则。")
     ok, said = store.add_page(conn, Page(slug="", title="合同号别编", body="没有就空着", feature="format",
                                          kind="rule", status="pending"))
-    assert ok and said.endswith("确认之前不会发给 AI。")
+    assert ok and said.endswith("待确认）。") and "发给 AI" not in said, said  # 2026-10-15 起不接「确认之前不会…」「…开始生效」（铁律 12 延伸）
 
     rid = _insert(conn, _body("封胶"), title="收件：封胶不算缺", slug="inbox-a")
     said = store.set_status(conn, [rid], "confirmed")
     assert said == f"「收件：封胶不算缺」（编号 {rid}）没确认：这家公司还没开收件规则。"
     assert _status(conn, rid) == "pending"
     live = _insert(conn, _body("飞边"), status="confirmed", title="收件：飞边不算缺", slug="inbox-c")
-    assert store.set_status(conn, [live], "hidden") == "已关掉 1 条，下一轮收件核对开始生效。"
+    assert store.set_status(conn, [live], "hidden") == "已关掉 1 条。"  # 2026-10-15 起不接「确认之前不会…」「…开始生效」（铁律 12 延伸）
     assert _status(conn, live) == "hidden"
     # 关掉的再打开 = 让它重新管收件箱：开关关着，打不开
     said = store.set_status(conn, [live], "confirmed")
@@ -239,7 +239,7 @@ def test_update_rechecks_and_keeps_the_body_before_and_after(conn, as_user, swit
     edited.title = "收件：封胶不算缺（加工是中空）"
     edited.match_terms = ()
     ok, said = store.update_page(conn, pid, edited, updated_by=_WHO)
-    assert ok and said.endswith("确认之前不会拿来判缺。"), said
+    assert ok and said.endswith("的改法（编号 {}，待确认）。".format(pid)) and "判缺" not in said, said  # 2026-10-15 起不接「确认之前不会…」「…开始生效」（铁律 12 延伸）
     assert _status(conn, pid) == "pending"
     action, kind, eid, field, old, new, note = _log(conn)[-1]
     assert (action, kind, eid, field, old, new) == (
@@ -255,7 +255,7 @@ def test_update_rechecks_and_keeps_the_body_before_and_after(conn, as_user, swit
     plain = _row(conn, pid)
     plain.feature, plain.title, plain.body, plain.match_terms = "format", "合同号别编", "没有就空着", ()
     ok, said = store.update_page(conn, pid, plain, updated_by=_WHO)
-    assert ok and said.endswith("确认之前不会发给 AI。"), said
+    assert ok and said.endswith("待确认）。") and "发给 AI" not in said, said  # 2026-10-15 起不接「确认之前不会…」「…开始生效」（铁律 12 延伸）
     assert _log(conn)[-1][:6] == ("kb_inbox_rule_edit", "rule", pid, "合同号别编", edited.body, "没有就空着")
 
 
@@ -296,7 +296,7 @@ def test_confirming_rechecks_the_body_and_the_feature(conn, as_user, switch):
     broken = _insert(conn, _body("封胶", action="无所谓"), title="写坏了", slug="inbox-b")              # 老版交进来的
     good = _insert(conn, _body("是否有返利"), title="收件：是否有返利不算缺", slug="inbox-c")
     said = store.set_status(conn, [forced, broken, good], "confirmed", updated_by=_WHO)
-    assert said.startswith("已确认 1 条，下一轮收件核对开始生效。"), said
+    assert said.startswith("已确认 1 条。") and "开始生效" not in said, said  # 2026-10-15 起不接「确认之前不会…」「…开始生效」（铁律 12 延伸）
     assert f"「收件：封胶不算缺」（编号 {forced}）没确认：正文是收件规则，「适用」却是「都适用」。" in said
     assert f"「写坏了」（编号 {broken}）没确认：第 3 行「处理」写的是「无所谓」" in said
     assert [_status(conn, i) for i in (forced, broken, good)] == ["pending", "pending", "confirmed"]
@@ -340,16 +340,16 @@ def test_opposite_rules_in_one_tier_are_not_confirmed(conn, as_user, switch):
     assert store.set_status(conn, [h2], "confirmed").startswith("已确认 1 条")
 
 
-def test_reopening_needs_the_review_permission_and_says_when_it_takes_effect(conn, as_user, switch):
+def test_reopening_needs_the_review_permission(conn, as_user, switch):
     """打开 = 那一条重新管收件箱（重新发给模型的同理），要「审核确认」；关掉只要「维护 AI 规则」。"""
     switch(True)
     as_user(_who("rules.edit"))
     rid = _insert(conn, _body("封胶"), status="confirmed", title="收件：封胶不算缺", slug="inbox-a")
-    assert store.set_status(conn, [rid], "hidden") == "已关掉 1 条，下一轮收件核对开始生效。"
+    assert store.set_status(conn, [rid], "hidden") == "已关掉 1 条。"  # 2026-10-15 起不接「确认之前不会…」「…开始生效」（铁律 12 延伸）
     said = store.set_status(conn, [rid], "confirmed")
     assert "没有重新打开" in said and _status(conn, rid) == "hidden", said
     as_user(_who("kb.review"))
-    assert store.set_status(conn, [rid], "confirmed") == "已重新打开 1 条，下一轮收件核对开始生效。"
+    assert store.set_status(conn, [rid], "confirmed") == "已重新打开 1 条。"  # 2026-10-15 起不接「确认之前不会…」「…开始生效」（铁律 12 延伸）
     assert _status(conn, rid) == "confirmed"
     assert _log(conn)[-1][0] == "kb_inbox_rule_confirm" and _log(conn)[-1][6] == "从已关掉改成已确认"
 
@@ -379,7 +379,7 @@ def test_pick_one_never_keeps_an_inbox_rule_over_another_kind_of_rule(conn, as_u
     # 反过来：留写单据的规则、驳回收件规则的提议照常
     ok, said = store.resolve_conflict(conn, _row(conn, fmt.db_id), _row(conn, inbox), updated_by=_WHO)
     assert ok and "「收件：封胶不算缺」驳回了" in said, said
-    assert said.endswith("下一次装配与下一轮收件核对开始生效。"), said
+    assert said.endswith("驳回了。") and "开始生效" not in said, said  # 2026-10-15 起不接「确认之前不会…」「…开始生效」（铁律 12 延伸）
     assert _row(conn, inbox) is None and _log(conn)[-1][0] == store.REJECT_ACTION
 
 
@@ -390,8 +390,7 @@ def test_pick_one_between_inbox_rules_logs_both_and_rechecks_the_kept_one(conn, 
                 slug="inbox-a")
     b = _insert(conn, _body("封胶", "算缺", cond="加工是中空"), title="收件：封胶算缺（加工是中空）", slug="inbox-b")
     ok, said = store.resolve_conflict(conn, _row(conn, b), _row(conn, a), updated_by=_WHO)
-    assert ok and said == ("「收件：封胶算缺（加工是中空）」确认了，「收件：封胶不算缺（加工是中空）」关掉了，"
-                           "下一轮收件核对开始生效。"), said
+    assert ok and said == "「收件：封胶算缺（加工是中空）」确认了，「收件：封胶不算缺（加工是中空）」关掉了。", said
     assert (_status(conn, a), _status(conn, b)) == ("hidden", "confirmed")
     got = {r[0]: (r[2], r[6]) for r in _log(conn)}
     assert got["kb_inbox_rule_hide"] == (a, f"从已确认改成已关掉；二选一留下「收件：封胶算缺（加工是中空）」；{_WHO}")
@@ -407,7 +406,7 @@ def test_pick_one_between_inbox_rules_logs_both_and_rechecks_the_kept_one(conn, 
     ok, said = store.resolve_conflict(conn, _row(conn, d), _row(conn, e), updated_by=_WHO)
     assert ok and (f"「收件：飞边算缺（运输是客户自提）」（编号 {d}）和已确认的「收件：飞边不算缺（加工是中空）」"
                    f"（编号 {c}）说法相反，这一条没确认") in said, said
-    assert said.startswith("「收件：飞边算缺（加工是中空）」关掉了，"), said
+    assert said.startswith("「收件：飞边算缺（加工是中空）」关掉了。"), said     # 2026-10-15 起不接「…开始生效」
     assert (_status(conn, c), _status(conn, d), _status(conn, e)) == ("confirmed", "pending", "hidden")
 
 
@@ -554,22 +553,8 @@ def test_the_proposal_line_records_who_when_and_which_order(conn, as_user, switc
 
 
 # ---------------------------------------------------------------- 保存提醒
-
-def test_lint_keeps_model_side_reminders_off_inbox_rules_and_asks_for_a_reason():
-    noisy = _inbox_page("封胶", why="照第三条，合计 93395.15 元")
-    forced = replace(noisy, feature="any")
-    assert lint.lint_pages([noisy, forced]) == []
-    bare = _inbox_page("封胶", why="")
-    notes = lint.lint_pages([bare])
-    assert [n.what for n in notes] == ["没写理由，审核的人看不出这一项为什么这样判"]
-    assert "没写理由" in lint.say(notes)
-    # 程序接在理由末尾的「提议：谁 时间（从哪一单）」那一行不算理由
-    rule, _bad = policy.parse_body(bare.body)
-    proposed = policy.make_page(rule, updated_by=_WHO, order="JX1", at="2026-10-04 10:30")
-    assert "提议：" in proposed.body and len(lint.lint_pages([proposed])) == 1
-    # 对照：同样的话写在转格式的规则里照旧提醒
-    assert lint.lint_pages([Page(slug="f", title="f", body="照第三条，合计 93395.15 元", feature="format",
-                                 kind="rule")])
+# 2026-10-15 用户「检查所有页面上的提醒文字，全删」：保存那一刻的提醒（`bll/knowledge/lint.py`）整个删了，
+# 原先这里那一条（收件规则只提醒「没写理由」）随之删掉；`tests/test_form_check.py` 钉着模块不在了。
 
 
 # ---------------------------------------------------------------- 对话
@@ -630,5 +615,5 @@ def test_skill_confirm_runs_inbox_rules_through_the_store_gates(conn, as_user, s
     assert (f"「收件：封胶算缺」（编号 {b}）和已确认的「收件：封胶不算缺」（编号 {a}）说法相反" in said
             and "还没让 AI 体检过" not in said), said
     said = kb_tools.skill_confirm(conn, {"ids": [c]})
-    assert said == "已确认 1 条，下一轮收件核对开始生效。", "收件规则不在体检那一批里，不说「还没体检过」"
+    assert said == "已确认 1 条。", "收件规则不在体检那一批里，不说「还没体检过」"  # 2026-10-15 起不接「确认之前不会…」「…开始生效」（铁律 12 延伸）
     assert (_status(conn, b), _status(conn, c)) == ("pending", "confirmed")

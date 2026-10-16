@@ -130,15 +130,10 @@ def test_a_processing_option_that_is_written_down_is_shown(tmp_path):
     assert item(res, "gas").status in (RECEIVED, "conflict")      # 配置写 12A、文字写充氩气：照旧是冲突
 
 
-def test_unmentioned_shape_and_drilling_are_said_on_the_factory_line():
-    from bll.inbox.checklist import ItemResult, ItemSpec
+def test_the_factory_line_no_longer_explains_unmentioned_shape_and_drilling():
+    # 2026-10-15 用户「检查所有页面上的提醒文字，全删」：「异形 / 钻铣没提到，按不异形、不钻铣判的」删了
+    assert not hasattr(service, "unasked_said")
 
-    items = [ItemResult(ItemSpec("shape", 11, "是否异形", required=False), MISSING),
-             ItemResult(ItemSpec("cnc", 13, "钻铣 / 加工中心", required=False), MISSING)]
-    assert service.unasked_said(items) == "异形 / 钻铣没提到，按不异形、不钻铣判的"
-
-
-# ======================================================================= 1. 重要的项缺了标红
 
 def test_an_important_item_missing_turns_the_chip_red(tmp_path):
     conn, oid = _hollow(tmp_path, rows=[("6钢+12A+6钢", 1200, 2400), ("6钢+12A+6钢", None, None)])
@@ -434,7 +429,7 @@ def test_a_drawing_with_a_list_is_not_copied_back_by_the_model(tmp_path, monkeyp
     facts.origin = ai_read.ORIGIN_DRAWING
     got = {e.key: e for e in ai_read._product_evidence(  # noqa: SLF001
         [it for it in facts.items if it.get("program")], file_id=1,
-        how=dict(kind=INFERRED, source="《图.dxf》（图纸，程序读）", rule=ai_read.DRAWING_RULE))}
+        how=dict(kind=INFERRED, source="《图.dxf》"))}
     assert got["product_detail"].value == "6+12A+6" and got["sizes"].kind == INFERRED
 
 
@@ -531,7 +526,9 @@ def test_scanned_configs_only_count_as_inferred(tmp_path):
                                   transcribed=True)
     res = service.evaluate(conn, oid, plant={})
     proc = item(res, "process")
-    assert proc.status == INFERRED and all(e.rule == ai_read.TRANSCRIBED_RULE for e in proc.evidences)
+    # 只算可推断（判据不动）；2026-10-15 起依据格不再写「扫描件 / 图片由模型抄录，需对着原件核对」
+    assert proc.status == INFERRED and all(e.kind == INFERRED and not e.rule for e in proc.evidences)
+    assert all("AI" not in e.source for e in proc.evidences)
 
 
 def test_a_material_list_wins_over_configs_read_by_ai(tmp_path):

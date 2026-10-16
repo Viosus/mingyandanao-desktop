@@ -25,7 +25,7 @@
 3. **右上角「增加核对框」**：想三份四份一起对就加框，两两都会比。
 4. **图片与 CAD 先转文字再对**：DXF/DWG 走 `bll/drawings.open_any_drawing` 读图内
    文字与图号（确定性解析，零 AI）；文字版 PDF 读文字层。扫描件与图片 2026-09-23 起由视觉模型逐字抄字
-   （`from_files._read_visual`，用户「什么格式都要读内容」），抄出来的东西恒标「视觉模型抄录、需人工核对」、
+   （`from_files._read_visual`，用户「什么格式都要读内容」），抄出来的东西 `BoxFile.by_model` 标着、
    不入库不落档；抄不出来照旧如实说没读（原先这里写「绝不叫模型」，那是 09-23 之前的口径）。
 
 两套核对并存，互不替换：
@@ -52,7 +52,7 @@
 - **拖进框那一拍先问模型可不可用**（`bll/ai/availability.llm_available`，判据只此一处：
   ai_review.enabled 关着 / 演示模式 / 没配模型或密钥）：可用就起 `_AiCheckWorker`
   （AI 先认单据、认列、比文字的意思，数字仍由模块算，`bll/check/ai_review`），不可用才起
-  `_BoxCheckWorker`，并在提示条第一句说「这一次没用 AI（为什么）」——退回模块不许是静默的。
+  `_BoxCheckWorker`。（原先退回模块时提示条第一句说「这一次没用 AI（为什么）」，2026-10-15 删了，见文件末节。）
   两种线程**只有一个槽位** `_box_worker`；`_ai_worker` 只是它的只读视图。
 - **合并连续拖入的那一拍分两档**：模块 250ms、AI 1500ms——AI 一趟十几秒到一分钟，人拖第二份
   慢半拍就白跑一趟。AI 正跑着时框里又变了：记下「跑完再补一次」并请求中断那条线程
@@ -70,6 +70,13 @@
 表头括号里的用法、所有按钮与菜单项的说明悬停（含「导入文件到这一单」灰着时的为什么）、
 结果句后面的下一步（「请重试」「先到资源页……」「点上面的……」）。`_bar`（HintBar）对象留着、
 本页不再显示它；提示条 `_hint` 留着、闲着时是空的。报告那一列每一行的悬停是报告内容本身（数据），留着。
+
+2026-10-15 用户：「不要出现任何关于ai的工作状况的提醒文字」「检查所有页面上的提醒文字，全删」
+（铁律 12 延伸）。这一页删掉的：「AI 核对」那一块（模型名、AI 看了几份、认表经过，整块撤了）、
+报告抬头与右上角的「AI 核对」字样（两条路一律「按框核对」）、`run_box_check` 回的「AI 先看这几份文件，
+数字由模块算，比完会在下面列出结果」、进度「AI 正在看这些文件……」（两种线程同一句中性的话）、
+提示条上的「这一次没用 AI（…），按模块核对。」「AI 这一步没成（…），按模块核对。」「结果不写进数据库。」，
+以及词表那句后半截「文字只按字面比」。走不走 AI、退回模块的判据一个字没动。
 """
 
 from __future__ import annotations
@@ -164,10 +171,6 @@ def box_role_text(index: int) -> str:
         return "被查"
     return "也参与"
 
-#: 按框核对跑完时提示条上的那个事实：这些发现关页就没了（人会拿这一页当台账）。
-#: 铁律 12 下只留事实，不接「要留档请用…」的下一步。两条路（模块 / AI）共用这一句。
-_NOT_SAVED = "结果不写进数据库。"
-
 #: 拖窗口时重排列宽的防抖毫秒数。手感参数，不是业务限值。
 #: （原先这里还有五列发现表的列宽口径 `_TABLE_W` / `_table_w()` 与 check_rules.yaml 的
 #: `presentation.table`。2026-09-20 报告取代发现表、只剩一列铺满，它们从此没人调用——
@@ -223,10 +226,8 @@ class _BoxCheckWorker(QThread):
         self.vocab_note = ""
         #: 行号补得怎么样（`bll/check/rowhint.say` 的那句话）。同上，拼进提示条。
         self.row_note = ""
-        #: 这一趟为什么没走 AI（2026-09-27 起模型可用就缺省走 AI，退回模块要说在明处）。
-        #: 页面起线程时填，`_on_box_checked` 把它写成提示条第一句；空串 = 没人问过这个问题
-        #: （直接调 `_on_box_checked` 的用例、AI 那条路复用它时）。
-        self.no_ai_why = ""
+        # 原先还有 `no_ai_why`（这一趟为什么没走 AI，写成提示条第一句「这一次没用 AI（…），按模块核对。」）。
+        # 2026-10-15 用户：界面上不说 AI 怎么干的活（铁律 12 延伸），那句与这一格一起删了。
 
     def run(self) -> None:  # noqa: D102
         try:
@@ -286,7 +287,8 @@ class _BoxCheckWorker(QThread):
             # **要说出来**（2026-09-15，erpf-21 离屏复现）：没登录时 db.connect() 抛 DbUnavailable，
             # 原先这里静默退回空词表按字面比，而空词表下 semantics._plain 会对每个不相等的格说
             # 「词典里也查不到这两个词的关系」——词典根本没打开却宣称查过。
-            return Vocabulary(), f"这一次没用上知识库「归一词典」里的语义词表，文字只按字面比——原因：{errtext.said(exc)}"
+            # 2026-10-15：只说没用上与原因（子步骤没做成的事实），「文字只按字面比」那半句解释删了
+            return Vocabulary(), f"这一次没用上知识库「归一词典」：{errtext.said(exc)}"
         finally:
             if conn is not None:
                 try:
@@ -328,7 +330,7 @@ class _AiCheckWorker(QThread):
             import sys
 
             print(f"[check] AI 核对异常: {e!r}", file=sys.stderr, flush=True)
-            self.done.emit(None, None, "AI 核对时出错了。")
+            self.done.emit(None, None, "核对时出错了。")
 
 
 def _file_size(conn, row: dict) -> int:
@@ -482,33 +484,11 @@ class CheckActivity(PageActivity):
         # 分级计数进了开场那句、对上了什么进了第二节），而那份报告本来就是拿去发给人的。
         # 页面上不再摆第二处结论——同一件事两个地方说，正是 09-14「晦涩难懂」的成因。
         #
-        # 原地换成**只给 AI 用**的一块（用户同日第二条：「没有一个地方专门贴 ai 的输出」）。
-        # 在此之前 AI 的话是**塞进总结区**的（`_on_ai_checked` 往 `_digest` 前面插几行），
-        # 于是 AI 说的和模块算的混在一段灰字里分不出谁说的；总结区一砍，AI 的输出
-        # 连唯一的落点都没了。所以这两件事是同一件事。
-        self._ai_panel = QWidget()
-        self._ai_panel.setObjectName("aiOutput")
-        ai_box = QVBoxLayout(self._ai_panel)
-        ai_box.setContentsMargins(T.px(10), T.px(8), T.px(10), T.px(8))
-        ai_box.setSpacing(T.px(4))
-        self._ai_title = QLabel("AI 核对")
-        self._ai_title.setObjectName("checkAiTitle")      # AI 说的话（数据），跑过才有
-        self._ai_title.setProperty("class", "infoText")
-        ai_box.addWidget(self._ai_title)
-        self._ai_text = QLabel("")
-        self._ai_text.setObjectName("checkAiText")
-        self._ai_text.setProperty("class", "infoText")
-        self._ai_text.setWordWrap(True)
-        self._ai_text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        ai_box.addWidget(self._ai_text)
-        ai_scroll = QScrollArea()
-        ai_scroll.setWidgetResizable(True)
-        ai_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        ai_scroll.setWidget(self._ai_panel)
-        ai_scroll.setMaximumHeight(T.px(150))   # 话多了自己滚，别把发现表挤没
-        self._ai_scroll = ai_scroll
-        ai_scroll.hide()                        # AI 没看过这一次就整块不出现
-        layout.addWidget(ai_scroll)
+        # 原地换成过**只给 AI 用**的一块（2026-09-17 用户：「没有一个地方专门贴 ai 的输出」），
+        # 摆的是「AI 核对（模型 X）：AI 看了 N 份文件，认为…。数字全部由模块算。」与 AI 认表的经过。
+        # 2026-10-15 用户：「不要出现任何关于ai的工作状况的提醒文字」（铁律 12 延伸）——那一块装的全是
+        # AI 怎么干的活，整块撤了（`checkAiTitle` / `checkAiText` 两枚标签一起没了）。AI 看出来的东西
+        # 本身照旧是报告里的发现（rule_id `ai-` 开头）。
 
         # 分区（2026-09-14）：实跑里 15 行发现有 9 行是「XX未提供，无法核对」的没核成条目，
         # 和真问题挤在一张表里，5 条复尺、1 条抬头被埋掉。按钮上直接写真实条数、一点就开
@@ -838,13 +818,14 @@ class CheckActivity(PageActivity):
         # 用 ai 而非模块，模块只是辅助 ai」）。判据只此一处：`bll/ai/availability.llm_available`。
         from bll.ai import availability     # 调用时取，conftest 钉的是模块属性
 
-        ai_ok, why = availability.llm_available()
-        self._start_box_worker(jobs, use_ai=ai_ok, no_ai_why=why)
-        if ai_ok:
-            return "已开始核对：AI 先看这几份文件，数字由模块算，比完会在下面列出结果。"
-        return f"已开始按核对框比对（这一次没用 AI：{why}），比完会在下面列出结果。"
+        ai_ok, _why = availability.llm_available()
+        self._start_box_worker(jobs, use_ai=ai_ok)
+        # 2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——原先两句是
+        # 「已开始核对：AI 先看这几份文件，数字由模块算，比完会在下面列出结果。」与
+        # 「已开始按核对框比对（这一次没用 AI：…），比完…」，走不走 AI、「比完会在下面」都删了
+        return "已开始核对。"
 
-    def _start_box_worker(self, jobs: list, *, use_ai: bool, no_ai_why: str = "") -> None:
+    def _start_box_worker(self, jobs: list, *, use_ai: bool) -> None:
         """起那唯一一条按框核对线程。`use_ai` 定起哪一种；两种都落在 `_box_worker` 这一个槽位，
         跑完都到 `_clear_box_worker`（圈停在那儿、「跑完再补一次」也在那儿兑现）。"""
         if getattr(self, "_closing", False):
@@ -854,14 +835,14 @@ class CheckActivity(PageActivity):
                 b.show_reading()
         self._busy.set_busy(True)
         self._box_worker_stale = False
+        # 进度两种线程说同一句中性的话（2026-10-15：原先 AI 那种写「AI 正在看这些文件……」，
+        # 界面上不说 AI 怎么干的活；两句不一样也等于在说走没走 AI）
+        self._hint.setText("正在读这些文件并逐项比对……")
         if use_ai:
-            self._hint.setText("AI 正在看这些文件……")
             worker = _AiCheckWorker(jobs, self, key_column=self._key_column)
             worker.done.connect(self._on_ai_checked)
         else:
-            self._hint.setText("正在读这些文件并逐项比对……")
             worker = _BoxCheckWorker(jobs, self, key_column=self._key_column)
-            worker.no_ai_why = str(no_ai_why or "")
             worker.done.connect(self._on_box_checked)
         worker.finished.connect(self._clear_box_worker)
         # 收尾槽跑完再交给 Qt 收（2026-10-04 W11，F6-9）：它是这一页的子对象，光把引用置 None
@@ -892,8 +873,6 @@ class CheckActivity(PageActivity):
         self._report_tallies = []
         self._report_scope = ""
         self._report_heading = ""
-        # AI 那块同理：框空了还挂着上一次 AI 的话，看着就像它刚看过这一次（2026-09-17）
-        self._clear_ai_output()
 
     def _show_nothing(self) -> None:
         """清成空白：报告状态、提示条、右上角那一句、表格。库里没有核对记录时（`refresh`）与闲着进本页时
@@ -986,9 +965,6 @@ class CheckActivity(PageActivity):
                                if any(_same_box_path(f.path, p) for p in now)])
 
         self._showing_boxes = True
-        # 上一次 AI 说的话不许留在屏幕上配这一次模块跑的结果（同「残留报告」那个病）。
-        # `_on_ai_checked` 会在这之后再把 AI 那块摆回来。
-        self._clear_ai_output()
         self._sync_key_selector(boxes)
         self._report_rules = list(report.checked_rules)
         self._report_tallies = list(getattr(report, "tallies", []) or [])
@@ -999,22 +975,15 @@ class CheckActivity(PageActivity):
         # 原先这里写「通过」、正下方写「6 处提醒」，同屏打架，而「通过」只表示没有 error
         self._summary.setText(f"按框核对 · {len(filled)} 个框")
         data_tip(self._summary, "这一次用的是：" + describe_boxes(boxes))
-        # **不落库**要说在明处：人会拿这一页当台账，得知道这些发现关页就没了。
-        # 2026-09-28 铁律 12 只留这个事实（调研口径第 4 条「防丢数据的后果只留事实」），
-        # 原先的「按框比对是即时的……（要留档请用右上角「···」里的…）」说明与下一步删了。
-        # 词表没装上要说在提示条上（2026-09-15）：没登录时词典打不开，文字只按字面比，
-        # 而语义规则的措辞会像查过词典一样——人得知道这一次没查
+        # 2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——原先开头两句
+        # 「这一次没用 AI（…），按模块核对。」「结果不写进数据库。」删了（后者是 09-28 留下的那个事实，
+        # 这一轮按「提醒」一并删）。下面只说这一次读了哪几份（数据）与两个子步骤的结果：
+        # 词表没装上（没登录时词典打不开，语义规则的措辞会像查过词典一样——人得知道这一次没查），
+        # 行号补得怎么样（有几条查不到行号是常态，但人得看得出「这一次到底有没有查」，铁律 3）
         vocab_note = str(getattr(self._box_worker, "vocab_note", "") or "")
-        # 行号补得怎么样也说在明处：有几条查不到行号是常态（缺件说明、跨框合成出处
-        # 本来就不指向某一行），但人得看得出「这一次到底有没有查」（铁律 3）
         row_note = str(getattr(self._box_worker, "row_note", "") or "")
-        # 这一趟为什么没走 AI（2026-09-27 起模型可用就缺省走 AI）：退回模块**必须说在第一句**，
-        # 不然人以为 AI 看过了。空串 = 没人问过这个问题（AI 那条路复用本函数、用例直接调）。
-        no_ai_why = str(getattr(self._box_worker, "no_ai_why", "") or "")
         self._say_run_result(
-            (f"这一次没用 AI（{no_ai_why}），按模块核对。" if no_ai_why else "")
-            + _NOT_SAVED
-            + f"这一次用的是：{describe_boxes(boxes)}"
+            f"这一次用的是：{describe_boxes(boxes)}"
             + (f"　{row_note}" if row_note else "")
             + (f"　{vocab_note}" if vocab_note else ""))
         # 报告摆好了才说「跑完了」——放在最后一句，中途 return 的那几条路不会误报成功
@@ -1026,14 +995,13 @@ class CheckActivity(PageActivity):
     def _ai_worker(self):
         """此刻跑着的如果是 AI 那种线程就是它，否则 None——**只读视图**（2026-09-27）。
 
-        两种线程只有 `_box_worker` 一个槽位；这个名字留着是因为用例与 `_on_ai_checked` 按它
-        读 `vocab_note`。别给它加 setter：两处各存一份「谁在跑」，迟早一处说跑着一处说没跑。
+        两种线程只有 `_box_worker` 一个槽位；这个名字留着是因为用例按它认「跑着的是不是 AI 那种」。
+        别给它加 setter：两处各存一份「谁在跑」，迟早一处说跑着一处说没跑。
         """
         w = self._box_worker
         return w if isinstance(w, _AiCheckWorker) else None
 
     def _on_ai_checked(self, boxes, result, error: str) -> None:
-        worker = self._box_worker
         if self._box_worker_stale:
             # 框里的文件在 AI 看的时候变了（`_schedule_check` 请它停的），这一趟看的已经不是
             # 现在这几份。作废、说一句（自动模式等 `_clear_box_worker` 按新的再对一遍，
@@ -1044,57 +1012,16 @@ class CheckActivity(PageActivity):
             return
         if result is None or getattr(result, "report", None) is None:
             self._boxes_stop_reading("这一次没核成")
-            self._say_run_result(error or "AI 核对没有出结果。")
+            self._say_run_result(error or "按框核对没有出结果。")
             # 没出结果也要告诉浮层「这一次没成」，不然它一直等在「正在核对」上
             self.box_check_shown.emit(False)
             return
-        from bll.check.from_files import describe_boxes
-
-        vocab_note = str(getattr(worker, "vocab_note", "") or "")
-        # 表格与报告走按框核对那条路（口径只有一份）；AI 说的话单独摆
+        # 表格、报告、提示条全走按框核对那条路（口径只有一份；词表没装上那句也在那儿说，
+        # 它从 `self._box_worker.vocab_note` 取——此刻那就是这条 AI 线程）。
+        # 2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——原先这里另换抬头
+        # 「核对报告 · AI 核对」、右上角「AI 核对 · N 个框」、报告「比的是」后面接「AI 核对（模型 X）：
+        # AI 看了…」、AI 自己那一块、提示条「AI 这一步没成（…），按模块核对。」，都删了
         self._on_box_checked(boxes, result.report, "")
-        self._report_heading = "核对报告 · AI 核对"
-        ai_lines = result.describe_lines()
-        # `describe_boxes` 自己以「。」收尾，中间不再补一个（原先印成「。。」，2026-10-11 修）
-        self._report_scope = describe_boxes(boxes) + ai_lines[0]
-        self._show_ai_output(ai_lines)
-        filled = [b for b in boxes if b.files]
-        self._summary.setText(f"AI 核对 · {len(filled)} 个框")
-        # 提示条只说结果：AI 那一步没成就说没成、为什么（浮层借走框时 AI 那块不在小窗里，
-        # 这一句是那儿唯一的交代），然后是「不写进数据库」这个事实。「需人工核实 / 数字由模块算」
-        # 由 AI 那块标题说（`describe_lines` 的第一行），原先这里再抄一遍，2026-09-28 铁律 12 删了。
-        err = str(getattr(result, "error", "") or "").strip().rstrip("。")
-        failed = ("" if result.ok else
-                  f"AI 这一步没成（{err}），按模块核对。" if err else "AI 这一步没成，按模块核对。")
-        self._say_run_result(failed + _NOT_SAVED
-                             + (f"　{vocab_note}" if vocab_note else ""))
-
-    def _show_ai_output(self, lines: list[str]) -> None:
-        """把 AI 说的话摆进它自己那块（2026-09-17 用户「没有一个地方专门贴 ai 的输出」）。
-
-        在此之前 AI 的话是塞进总结区的，和模块算出来的数字混在一段灰字里，
-        分不出哪句是谁说的——而总结区这一轮按用户要求整块砍掉了，
-        不给它另开一块，AI 的输出就一个字都没地方去。
-        标题里带上模型名与成没成，正文逐行原样摆（**一句都不改写**，铁律 3）。
-        """
-        lines = [str(x) for x in (lines or []) if str(x).strip()]
-        if not lines:
-            self._clear_ai_output()
-            return
-        self._ai_title.setText(lines[0])
-        # 只有一行时正文空着（原先填一句「（AI 这一次没有别的话要说。）」，2026-09-28 铁律 12 删了）
-        self._ai_text.setText(chr(10).join(lines[1:]))
-        self._ai_text.setVisible(len(lines) > 1)
-        self._ai_scroll.show()
-
-    def _clear_ai_output(self) -> None:
-        """把 AI 那块收起来。**每次重新按框核对都要收**——上一次 AI 说的话留在屏幕上，
-        配着这一次模块刚跑出来的发现，看着就像 AI 也参与了这一次（同「残留报告」那个病）。
-        """
-        self._ai_title.setText("AI 核对")
-        self._ai_text.setText("")
-        self._ai_text.hide()
-        self._ai_scroll.hide()
 
     # ---- 点框：从哪儿选文件 ----
 

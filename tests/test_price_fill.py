@@ -115,7 +115,8 @@ def test_a_total_not_found_in_the_original_is_not_called_the_originals(monkeypat
     但不说成「原文写的是」。"""
     form = _fill(monkeypatch, {"items": [dict(_ITEM)], "total_amount": 15000, "texts": []})
     assert form.data["total_amount"] is None
-    assert ("合计金额对不上：模型读出来的是 15000（原文里没找到这个数），逐行加出来是 16093.98——两个都没采用"
+    # 2026-10-15：不说「模型读出来的」（不讲 AI 怎么干的活），说「读出来的」
+    assert ("合计金额对不上：读出来的是 15000（原文里没找到这个数），逐行加出来是 16093.98——两个都没采用"
             in form.flags), form.flags
 
 

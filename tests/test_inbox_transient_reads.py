@@ -84,7 +84,8 @@ def test_a_file_that_cannot_be_fetched_right_now_is_retried_not_recorded(tmp_pat
     monkeypatch.setattr(blobs, "materialize", fake)
     report = ai_read.read_order(conn, oid)
     assert report.retry                                            # 打 retry：下一轮再读
-    assert any("聊天记录.txt" in s and "连不上云存储" in s for s in report.transient), report.transient
+    # 原因照记在报告里（`failed`）；2026-10-15 起「《X》这次没读成」不再交给页签（`transient` 删了）
+    assert any("聊天记录.txt" in s and "连不上云存储" in s for s in report.failed), report.failed
     assert _stored(conn, oid, gone) is None                         # 没记进公司共享的读后记录
     assert (_stored(conn, oid, good) or {}).get("ok") is True       # 取得回来的那份照常读、照常存
 
@@ -145,7 +146,7 @@ def test_a_scan_the_model_could_not_be_reached_for_is_not_recorded(tmp_path, mon
         assert not report.retry
     else:
         assert got is None                                         # 一时的：公司共享的读后记录里没有它
-        assert report.retry and any("回传合同.png" in s for s in report.transient)
+        assert report.retry and any("回传合同.png" in s for s in report.failed)
 
 
 def test_which_http_failures_count_as_one_off():

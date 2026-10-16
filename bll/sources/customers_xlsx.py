@@ -104,7 +104,8 @@ def _locate(path: str | Path):
         raise ValueError("这台机器缺少 openpyxl，读不了 xlsx 客户资料表。") from exc
     p = Path(path)
     if p.suffix.lower() != ".xlsx":
-        raise ValueError("客户资料表只认 .xlsx（ERP 导出的就是 xlsx；老 .xls 请另存为 xlsx 再导）。")
+        # 2026-10-15：只说原因，「老 .xls 请另存为 xlsx 再导」那半句下一步删了（不留提醒）
+        raise ValueError("客户资料表只认 .xlsx。")
     wb = openpyxl.load_workbook(str(p), read_only=True, data_only=True)
     for ws in wb.worksheets:
         rows = ws.iter_rows(values_only=True)

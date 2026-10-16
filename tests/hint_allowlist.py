@@ -18,7 +18,7 @@
   「空状态只说事实」），逐字写死——换成别的句子就得回来登记。
 
 送给模型的字（提示词、工具描述、`apply_params` 回给模型的那句）不在射程里，但护栏分不出哪句最后
-上了屏，所以它们也在这里逐条登记（`rule="tail-marker"`，理由写「送给模型」）；同一句不许再写到页面上。
+上了屏，所以它们也在这里逐条登记（`rule="tail-marker"` / `"reminder"`，理由写「送给模型」）；同一句不许再写到页面上。
 
 **用户点名要加回来的提示**，照铁律 12 写进 CLAUDE.md 那条下面（日期 + 原话），再在这里登一条；
 别处不许自己加回去。
@@ -34,7 +34,8 @@ class Site(NamedTuple):
 
     #: 哪一条规矩：tooltip-call / placeholder-call / statustip-call / whatsthis-call /
     #: tooltips-visible / tooltip-role / hint-name / label-literal / iconbutton-name / name-tip /
-    #: tail-marker（bll 那几个会上屏的消息模块只查这一条，见 test_no_hints_ui.BLL_MESSAGE_MODULES）
+    #: tail-marker / reminder（bll 那几个会上屏的消息模块只查这两条，见 test_no_hints_ui.BLL_MESSAGE_MODULES；
+    #: reminder 是 2026-10-15 加的：讲 AI 怎么干的活、叫人小心的那几句）
     rule: str
     #: 仓库相对路径（正斜杠）
     path: str
@@ -46,6 +47,7 @@ class Site(NamedTuple):
     contains: str = ""
 
 
+_PROMPT_ONLY = "只给模型看的提示词，不上屏"
 _AI = "送给模型的字：只经 apply_params / on_enter 的返回值回给 AI，人自己点进这一页时这句被丢掉、不上屏"
 
 SITES: tuple[Site, ...] = (
@@ -96,8 +98,26 @@ SITES: tuple[Site, ...] = (
          + "（带着电话 / 会话记录开新建客户时补的那半句）"),
     Site("tail-marker", "activity/format_activity.py", "FormatActivity._open_order_file_picker", _AI
          + "（没锁定单时回给模型的那句；页面提示条走 _handoff_note，只写事实）"),
-    Site("tail-marker", "activity/form_flow.py", "FormFlowMixin.open_form", _AI
-         + "（open_form 的返回只回给模型或被丢掉，从不写进标签——G5 2026-09-28 核过）"),
+    # ------------------------------------------------------------ 「提醒」记号：不上屏的（2026-10-15）
+    Site("reminder", "bll/formats/ai_form.py", "_MIXED_RULES",
+         _PROMPT_ONLY + "（告诉模型「图纸信息」那一段不是原件）"),
+    Site("reminder", "bll/formats/glass_takeoff.py", "_PROMPT",
+         _PROMPT_ONLY + "（叫模型写「需要人工核实」的那几条——它们是数据，上屏时标题叫「待核实」）"),
+    Site("reminder", "bll/formats/rule_review.py", "_REVIEW_HEAD", _PROMPT_ONLY + "（复查员那一次）"),
+    Site("reminder", "bll/formats/rule_review.py", "_FIX_HEAD", _PROMPT_ONLY + "（让填表的模型按复查改）"),
+    Site("reminder", "bll/formats/rule_review.py", "PRECEDENCE_HEAD", _PROMPT_ONLY + "（程序定的先后那一节的标题）"),
+    Site("reminder", "bll/formats/rule_review.py", "VERDICT_BAD",
+         "复查员回的 JSON 里的判定词（模型协议，程序拿它认「没守住」），不上屏"),
+    Site("reminder", "bll/knowledge/rule_stats.py", "review_ids",
+         "转格式记录.log 回执里的 JSON 键名（「复查」「第一遍没守住」），只进日志与效果账，不上屏"),
+    Site("reminder", "bll/rules/usage.py", "_rows_of",
+         "读转格式记录.log 回执的 JSON 键名（「复查」「第一遍没守住」），补传效果账用，不上屏"),
+    Site("reminder", "bll/inbox/ai_read.py", "NOT_READ_DRAWING_PDF",
+         "存进读后记录的老标记，老记录按原文等值认（`_fact_of`），不上屏"),
+    Site("reminder", "bll/inbox/ai_read.py", "NOT_READ_DRAWING_NO_TEXT",
+         "存进读后记录的老标记，老记录按原文等值认（`_fact_of`），不上屏"),
+    Site("reminder", "bll/knowledge/profile.py", "OLD_HEAD",
+         "2026-10-15 之前存下的使用画像的开头，只用来认老画像（`human_lines`），新写的不再带"),
     Site("tail-marker", "activity/orders_activity.py", "OrdersActivity.apply_params", _AI
          + "（focus=filter 那一句：首页「筛选」跳过来时返回值被丢弃）"),
 )
@@ -134,12 +154,12 @@ DATA_LABELS.update(_names(
     "pdfRotateQuestion pdfRotateNote pdfRotatePreview",
     "PDF 方向确认窗：问题本身、第几页 / 渲不出来的原因（数据与结果）"))
 DATA_LABELS.update(_names(
-    "missingInfoQuestion missingInfoMore missingInfoFlags missingInfoField",
-    "缺漏确认窗：问题本身、模板上那一格的原话（取自模板）、模型没对上的地方（结果）"))
+    "missingInfoQuestion missingInfoMore missingInfoField",
+    "缺漏确认窗：问题本身、模板上那一格的原话（取自模板）"))
 DATA_LABELS.update(_names(
-    "checkSummary checkFilterState checkAiTitle checkAiText checkDropState checkDropRowName "
+    "checkSummary checkFilterState checkDropState checkDropRowName "
     "checkDropRowNote checkDropTitle",
-    "核对页：核对报告与小结、AI 核对的原话、框里每份文件读出了什么（数据）"))
+    "核对页：核对报告与小结、框里每份文件读出了什么（数据）"))
 DATA_LABELS.update(_names(
     "noticeLine sidePanelNote readoutCaption readoutFile readoutReason readoutRow formFieldHint "
     "formDraftLine formProblem fileDropName fileDropInfo fileDropPath parseTargetFile chatHint busyHint",
@@ -205,10 +225,10 @@ DATA_LABELS.update(_names(
 DATA_LABELS.update(_names(
     "docPageLabel docHint confirmBody",
     "预览窗（PDF 与图片同一扇，ui/widgets/doc_viewer.py，2026-10-12）的页码「第 N / M 页」与上一个动作的结果 / "
-    "打不开的原因（数据与结果）、确认框的问题本身（问题 + 对象名 + 删了找不回来）"))
+    "打不开的原因（数据与结果）、确认框的问题本身（问题 + 对象名）"))
 DATA_LABELS.update(_names(
-    "inboxExcuseUnread inboxExcuseTrial inboxExcuseScopeMine inboxExcuseCond",
-    "AI收件箱「不算缺」小窗（2026-10-04）：这一单还有几份文件 AI 没读到内容、拿草拟的规则当场试跑的结果与存不进去的原因"
+    "inboxExcuseTrial inboxExcuseScopeMine inboxExcuseCond",
+    "AI收件箱「不算缺」小窗（2026-10-04）：拿草拟的规则当场试跑的结果与存不进去的原因"
     "（数据与结果）；「只这家：」后面是这一单的客户、条件那几个勾是这一单着落的值（名字 + 数据）"))
 DATA_LABELS.update(_names(
     "inboxItemsSaid inboxItemEditProblems inboxItemEditMore",

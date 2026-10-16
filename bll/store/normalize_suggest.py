@@ -13,7 +13,8 @@
 3. **落库**（`propose`）：一律存成**待确认**（不看这个人有没有「维护 AI 规则」——自动整理出来的东西都要人过目），
    同一类型下这个别写法已经在词典里（不管生效还是待确认）就不再记。核对只认生效的（`semantics.Vocabulary.from_db`），
    待确认的不影响核对。
-模型没配齐 / 没问成：只记①那一种（标准写法取出现次数最多的那个，一样多取最长的），②一组都不记，并说为什么。
+模型没配齐 / 没问成：只记①那一种（标准写法取出现次数最多的那个，一样多取最长的），②一组都不记。
+2026-10-15 用户：界面上不说 AI 怎么干的活——结果那句不再接「这一次没让 AI 判（…）」「以前判过、这次没再问」。
 
 一次最多交 `MAX_GROUPS` 组给模型（按出现次数排，先交最常见的），剩下的下一次再整理（已经记下的不会重复）。
 """
@@ -283,12 +284,9 @@ def tidy(conn, *, cfg: dict | None = None, should_stop=None) -> str:
         _remember_not_same([g for g in ask if not g.certain
                             and not any((g.dict_type, m) in took for m, _n in g.members)])
     added = propose(conn, pairs)
-    said = f"找出 {len(groups)} 组可能是同一个东西的写法，记成待确认 {added} 条。"
-    if skipped:
-        said += f"其中 {len(skipped)} 组以前判过不是同一个，这次没再问。"
-    if why:
-        said += f"这一次没让 AI 判（{why}），只记了写法只差空格、大小写、标点的那几组。"
-    return said
+    # 2026-10-15 用户：界面上不说 AI 怎么干的活——原先接「其中 N 组以前判过不是同一个，这次没再问」
+    # 「这一次没让 AI 判（…），只记了…那几组」，删了；判法（问不问、只收哪几组）一点没变
+    return f"找出 {len(groups)} 组可能是同一个东西的写法，记成待确认 {added} 条。"
 
 
 _JUDGED_NAME = "normalize_not_same.json"

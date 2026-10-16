@@ -10,7 +10,8 @@
   提交成了才挪；写不进去就下次再补。
 - 一次转换里带了的每条规则一行：复查真跑过记 `checked`，第一遍没守住记 `violated`，没守住而改完不剩记 `fixed`。
 - **老回执里的规则编号是 `db:N`**（搬家前 `knowledge_pages` 的编号）：按 `rules.legacy_ids` 换成 `rule:M`，换不出原样记。
-- 数账（`tally`）按规则按版本数，读不出库就退回本机那份（`bll/knowledge/rule_stats.load`）并说是本机的。
+- 数账（`tally`）原先给「AI 规矩」页签选中一条时那一句效果账用；2026-10-15 用户：界面上不说 AI 怎么干的活
+  （铁律 12 延伸）——那一句删了，`tally` 跟着删了；补传照旧，库里的统计照记。
 - 只记规则的编号、指纹、次数，不记原文（同回执的口径）。
 
 纯 bll、零 Qt。
@@ -151,27 +152,3 @@ def sync(conn, *, actor: str = "") -> tuple[int, str]:
         from bll.rules.store import _trouble  # noqa: PLC0415
 
         return 0, _trouble(exc, "效果账没补传上去")
-
-
-def tally(conn=None) -> tuple[dict, str]:
-    """{规则编号: `rule_stats.RuleTally`}，按全公司数；读不出库就用本机那份。返回 (账, 说明)。"""
-    from bll.knowledge.rule_stats import RuleTally, Tally, load
-
-    if conn is None:
-        return load(), "本机"
-    try:
-        rows = conn.execute(f"SELECT ref, fp, COUNT(*) AS carried, SUM(checked) AS reviewed, SUM(violated) AS bad,"
-                            f" SUM(violated) - SUM(fixed) AS left_over, MAX(at) AS last FROM {USAGE}"
-                            " GROUP BY ref, fp").fetchall()
-    except Exception:  # noqa: BLE001
-        return load(), "本机"
-    out: dict[str, RuleTally] = {}
-    for r in rows:
-        acc = out.setdefault(str(r["ref"]), RuleTally())
-        t = Tally(carried=int(r["carried"] or 0), reviewed=int(r["reviewed"] or 0), breached=int(r["bad"] or 0),
-                  left=int(r["left_over"] or 0), last=str(r["last"] or ""))
-        if r["fp"]:
-            acc.versions[str(r["fp"])] = t
-        else:
-            acc.unknown = t
-    return out, "全公司"

@@ -151,7 +151,7 @@ def test_saving_a_lossy_book_asks_first_and_cancel_writes_nothing(tmp_path) -> N
     page._save()                                                              # noqa: SLF001
     dlg = page._last_confirm                                                  # noqa: SLF001
     assert isinstance(dlg, ConfirmDialog)
-    assert ps.body_text(dlg) == "这份表里的格子里的 1 张图片（WPS 嵌入）存不进去，照样保存？丢了找不回来。"
+    assert ps.body_text(dlg) == "这份表里的格子里的 1 张图片（WPS 嵌入）存不进去，照样保存？"   # 2026-10-15 只留问题
     assert f.read_bytes() == before and page._dirty, "取消了还把文件写了 / 把改动丢了"   # noqa: SLF001
     assert not list(tmp_path.glob("*.bak.xlsx"))
 

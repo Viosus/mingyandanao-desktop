@@ -7,7 +7,8 @@ ai自行判断」）。
 口径（别改松）：
 - **模型只回两个词**，程序按词表收（铁律 1）：阶段只认 `model.STAGES`、级别只认「必守 / 应当 / 提示」；回的不在词表里、
   不是 JSON、模型没配 / 连不上 → 一律退回「人原先那一份」（改的是已有的一条）或「全阶段 · 应当」（新的一条），
-  并把为什么说出来，不猜、不拦存。
+  为什么记在 `Judged.note` 里，不猜、不拦存。2026-10-15 用户：界面上不说 AI 怎么干的活（铁律 12 延伸）——存完之后
+  原先接在提示条上的「AI 定的是…」「阶段和级别没让 AI 定（…）」（`said`）删了，表里「阶段」「级别」两列就是数据。
 - **只有「适用」是对话的规则才谈得上阶段**：转格式、核对、识图、都适用的规则阶段恒为全阶段——装配按阶段等值挑
   （`assemble._stage_ok`），转格式那几条路的现场是全阶段，模型给一条转格式规则判个「报价」，它就再也不会被带上，
   而且一句话都不说。这一道在代码层（`decide`），不靠提示词。
@@ -136,15 +137,3 @@ def judge(title: str, body: str, *, feature: str, layout: str,
 def _short(exc: Exception) -> str:
     text = str(exc or "").strip().splitlines()
     return (text[0] if text else "出错了")[:60]
-
-
-def said(j: Judged) -> str:
-    """存完之后接在提示条上的那一句（数据：AI 判的是什么；没判成就说原因）。"""
-    from bll.knowledge.model import RULE_PRIORITY_ZH
-
-    shown = f"阶段「{STAGE_ZH.get(j.stage, j.stage)}」、级别「{RULE_PRIORITY_ZH.get(j.priority, j.priority)}」"
-    if j.by_model:
-        return f"AI 定的是{shown}。"
-    return f"阶段和级别没让 AI 定（{j.note}），用的是{shown}。"
-
-

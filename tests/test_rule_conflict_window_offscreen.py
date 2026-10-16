@@ -131,7 +131,8 @@ def test_the_window_puts_the_two_rules_side_by_side_and_marks_the_clash(monkeypa
         _panel, win = _open(page, ref)
         assert win.left.title.text() == "日期写成 2026.09.18"
         assert win.right.title.text() == shipped.title
-        assert win.why.text().startswith("AI 看出来的，需人工核实：矛盾——")
+        # 只摆冲突本身（2026-10-15 起不挂「AI 看出来的，需人工核实：」，铁律 12 延伸）
+        assert win.why.text() == "矛盾——两条说法相反" and "AI" not in win.why.text()
         assert _marked(win.left) == LEFT_QUOTE and _marked(win.right) == RIGHT_QUOTE
         assert win.others.isHidden(), "只和一条冲突时不摆下拉"
         # 改着字把那一句改没了，就不再标亮

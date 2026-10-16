@@ -221,9 +221,10 @@ def elsewhere_note(conn, results: list[ImportResult], order_id: int | None) -> s
     for oid in others:
         no = _order_no_of(conn, oid) or f"内部编号 {oid}"
         bits.append(f"「{no}」")
-    return ("　注意：其中有单据按它自己写的合同号落到了另外的合同号上（"
-            + "、".join(bits)
-            + "）——合同挂哪一单由合同上的号决定，不跟当前锁定的合同号走。")
+    # 2026-10-15 用户：界面上不留提醒（铁律 12 延伸）——落到了哪一单是结果，照说；开头的「注意：」
+    # 与后面那半句解释（「合同挂哪一单由合同上的号决定，不跟当前锁定的合同号走」）删了
+    return ("　其中有单据按它自己写的合同号落到了另外的合同号上（"
+            + "、".join(bits) + "）。")
 
 
 def import_file(
@@ -518,9 +519,10 @@ def _import_material(conn, src: Path, fmt: str, order_id, source_id, *,
     conn.commit()
 
     price_note = "带单价" if ml.has_price else "无单价（下车间版）"
-    # 解析器的提醒（如公式格没缓存值导致数字读成空）**必须带给用户**——
-    # 报「已入库」却不说数字缺了，等于把失真藏起来（铁律 3）
-    warn_note = ("　注意：" + "；".join(ml.warnings)) if ml.warnings else ""
+    # 解析器的 `warnings`（如公式格没缓存值导致数字读成空）**必须带给用户**——
+    # 报「已入库」却不说数字缺了，等于把失真藏起来（铁律 3，2026-08-30）。
+    # 2026-10-15 用户「检查所有页面上的提醒文字，全删」：开头那个「注意：」标签删了，读成空的事实照说
+    warn_note = ("　" + "；".join(ml.warnings)) if ml.warnings else ""
     return ImportResult(
         True, fid,
         f"{src.name}：已入库料单，{len(ml.sheets)} 张分表共 {n} 行，{price_note}。"

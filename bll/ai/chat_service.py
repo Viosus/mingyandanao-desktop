@@ -27,6 +27,10 @@ build_system_prompt_ex（原先另有一个只回二元组的 `build_system_prom
 重连走 `db.connect`，连不上照旧抛 DbUnavailable，那句中文原因原样交给模型与界面。
 **绝不跨挂起持有**：等确认卡片、等界面动作时这一轮的 run 已经返回，连接随之关掉；回程（resume）
 跑在另一个线程上，自己再借一条。
+
+2026-10-15 用户：「不要出现任何关于ai的工作状况的提醒文字」（铁律 12 延伸）——`notice` 旁白删了三句：
+知识页裁掉了几页（只进 stderr 与回执）、分流口径没读进来（只进 [route] 日志）、回答里的标准号是凭记忆说的
+（`_unseen_standards_note` 整个删了）；提示词文件找不到那句只剩「找不到提示词文件 prompt_chat.md。」。
 """
 
 from __future__ import annotations
@@ -223,19 +227,9 @@ def _reference_note(user_text: str) -> str:
     return text
 
 
-def _unseen_standards_note(answer: str, messages: list[dict]) -> str:
-    """回答里提到的标准号，这一轮交给模型的东西里一处都没有 → 说一句（2026-09-30）。
-
-    同日实测：不给原文时 qwen 张口就是「依据 GB/T 11944-2012 第 5.3.2 条」，版本条号几乎全错。
-    这道是确定性的：只比标准号在不在这一轮的提示词、用户原话与工具结果里，不判内容对不对。"""
-    from bll.knowledge.retrieve import unseen_standards
-
-    seen = "\n".join(str(m.get("content") or "") for m in messages if isinstance(m.get("content"), str))
-    missing = unseen_standards(answer, seen)
-    if not missing:
-        return ""
-    return ("回答里提到的 " + "、".join(missing) + " 不在这一轮查到的资料里，"
-            "是模型凭记忆说的，版本与条号未经核对。")
+# 原先这里有 `_unseen_standards_note`（2026-09-30）：回答里提到的标准号这一轮的资料里没有时，回答后面接一行
+# 「……是模型凭记忆说的，版本与条号未经核对。」——2026-10-15 用户「不要出现任何关于ai的工作状况的提醒文字」，
+# 那一行与这个函数删了。不许凭记忆说标准条文这件事仍由提示词管（`config/prompt_chat.md`「不许凭记忆说标准里怎么规定」）。
 
 
 _WEEKDAYS = "一二三四五六日"
@@ -823,12 +817,13 @@ class ChatService:
             return None
         if fell_back:
             # 两份提示词文件都丢了：**显式告知**，不许静默用极简串装没事
-            # （2026-09-28 铁律 12：只说出了什么事、后果是什么，「请检查安装目录」删）
-            on_event("notice", "找不到提示词文件 prompt_chat.md，本轮用的是内置的"
-                               "极简提示词——AI 的回答质量会明显变差。")
+            # （2026-09-28 铁律 12：只说出了什么事，「请检查安装目录」删；2026-10-15 用户「不要出现任何关于ai的
+            # 工作状况的提醒文字」：后半句「本轮用的是内置的极简提示词——AI 的回答质量会明显变差」也删，只说文件找不到）
+            on_event("notice", "找不到提示词文件 prompt_chat.md。")
         if knowledge is not None:
-            # 公司知识层的记账（2026-09-26）：带了哪几页进 stderr 与回执；**裁了页才打提示**
-            # ——「表还没建」那类说明每轮都弹会把人烦走，它进日志与知识库页顶上那一行
+            # 公司知识层的记账（2026-09-26）：带了哪几页进 stderr 与回执。原先**裁了页**还在对话里打一行提示
+            # （`knowledge.note`），2026-10-15 用户「不要出现任何关于ai的工作状况的提醒文字」，那一行删了，
+            # 只进 stderr 与回执
             if knowledge.included or knowledge.omitted or knowledge.rules:
                 print(f"[knowledge] 对话带了 {len(knowledge.rules)} 条规则"
                       f"（{knowledge.rules_chars} 字）、{len(knowledge.included)} 页公司知识"
@@ -836,7 +831,7 @@ class ChatService:
                       + (f"；略去 {knowledge.omitted}" if knowledge.omitted else ""),
                       file=sys.stderr, flush=True)
             if knowledge.omitted and knowledge.note:
-                on_event("notice", knowledge.note)
+                print(f"[knowledge] {knowledge.note}", file=sys.stderr, flush=True)
             try:
                 from bll.knowledge.knowledge_log import record as record_knowledge
 
@@ -1084,12 +1079,9 @@ class ChatService:
             print(f"[route] 第{state.rounds}轮 {route.profile}"
                   f" model={route.model or '(配置缺省)'} 因为={route.why}",
                   file=sys.stderr, flush=True)
-            if route.degraded and state.rounds == 1:
-                # 口径同上面的提示词兜底：降级了就说一声，别让它静默
-                # （分流口径没读进来时全部问题都会走强模型，贵但不会答错）
-                # （2026-09-28 铁律 12：只说原因与这一轮怎么走的，「请检查那份配置」删）
-                on_event("notice", "分流口径没读进来（config/ai_routing.yaml 里四个判据一个都没配），"
-                                   "这一轮按长难问题走强模型。")
+            # 分流口径没读进来（`route.degraded`）时全部问题都会走强模型，贵但不会答错。原先第一轮在对话里
+            # 打一行「分流口径没读进来……这一轮按长难问题走强模型」，2026-10-15 用户「不要出现任何关于ai的
+            # 工作状况的提醒文字」，删了；上面那行 [route] 日志照记（`因为=` 后面写着降级的原因）
             tools = tool_schemas(state.mode, state.open_groups)
             try:
                 result: ChatResult = chat(
@@ -1130,9 +1122,6 @@ class ChatService:
             # （UI 纯文字铁律；只去格式记号，不改文字与数字）
             final = sanitize_reply(result.content) or "（模型没有返回内容）"
             on_event("done", final)
-            said = _unseen_standards_note(final, state.messages)
-            if said:
-                on_event("notice", said)
             self._finish(state, final)
             return None
 

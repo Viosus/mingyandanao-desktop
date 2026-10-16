@@ -3,7 +3,7 @@
 - 读文件那段时间人在页签上填了一项（`answers.fill` 不叫 recheck）：后台读完交的结论必须带着它，
   不许拿读之前那份答案把它盖回「缺」——读后存下了东西（再算一遍）与只打 `|retry` 记号两条路都锁；
 - `CustomerNames` 作废之后重读时抛了：不许留着「已经换过代」的旧写法表，下一次用时照样重读；
-- 判模型能不能用时抛了：说一句人话的原因，不许只剩「AI 这次没读：」半句。
+- 判模型能不能用时抛了：不读、不抛（2026-10-15 起「AI 这次没读：原因」那一句不说了，界面上不说 AI 怎么干的活）。
 
 库是临时 SQLite（`tests/inbox_builders`），模型全是假的，一次网络都不连。
 """
@@ -111,7 +111,7 @@ def test_customer_names_retry_after_a_failed_reload(tmp_path, monkeypatch):
     assert "山东冠鲁玻璃有限公司" in names.match("鲁冠")     # 没拿旧表顶着：下一次用时重读到了新别名
 
 
-def test_llm_check_that_raises_still_says_why(tmp_path, monkeypatch):
+def test_llm_check_that_raises_skips_reading_without_a_word(tmp_path, monkeypatch):
     conn, oid, _loose = _seven(tmp_path)
 
     def boom(*a, **k):
@@ -120,5 +120,4 @@ def test_llm_check_that_raises_still_says_why(tmp_path, monkeypatch):
     monkeypatch.setattr(ai_read, "read_order", lambda *a, **k: pytest.fail("判不出能不能用就不读"))
     got = _round(conn, oid)
     said = [v for k, v in got if k == "said"]
-    assert said == ["AI 这次没读：判断不了模型这会儿能不能用"]
-    assert "RuntimeError" not in said[0]
+    assert said == [""]                                       # 上一回挂着的那句清掉，这一回什么都不说

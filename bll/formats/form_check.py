@@ -27,7 +27,7 @@
    `num_in_text` 必然返回 False，跑下去是把正确的宽高数量单价全清掉。跳了要**改口**，
    别再说「每一格都没法核对」（那在改完之后是反向的假话）。
    图片走过 `transcribe_first` 之后，原文是模型自己抄的那份字，回查变成拿模型的输出
-   查模型的输出——那一条只说一句，不假装查过（同本仓「零条发现不等于对上了」那一族）。
+   查模型的输出——2026-10-15 起这件事不再写成一句话（用户：不讲 AI 怎么干的活），只在这里记着。
 ④ **行数只报不改**。留档记着模型在 75 行的真实料单上读回 73 行，而漏掉的那两行里
    每个数都回查得到、每行都算得平——逐格查对「漏抄」的覆盖率是结构性的零。
    所以另数一遍原文，只说一句「原文看着有 N 行，交回 M 行」，一格都不动。
@@ -42,6 +42,10 @@
 2026-10-11 说明句只说发生了什么与为什么（铁律 12，用户「新人不看转换之后那一大段话」）：
 「请对着原件核」「签之前手工勾一个」「在确认窗里填」「请对着原件数一遍」这类教人下一步的半句全删，
 清了几格、少了几行、哪一格空着这些事实一个不少；「要注意的：」前缀也去掉（any_export 摆出来时自己会加，原先印两遍）。
+
+2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——这几句话不再上屏（`any_export.render_plan`
+只说一句结果），只进回执；讲模型的那几处改成不提模型（「模型只交回 N 行」→「只交回 N 行」），
+「原文是模型从图上抄下来的」那一句与 `from_model_text` 参数删了。
 """
 
 from __future__ import annotations
@@ -292,15 +296,13 @@ def _check_delivery(obj: dict, source: str, rep: VerifyReport) -> None:
 
 
 def verify(obj: dict, source_text: str, *, layout_key: str = "", template: str = "",
-           cfg: dict | None = None, from_model_text: bool = False,
+           cfg: dict | None = None,
            rows_by_program: bool = False, row_reference: int | None = None) -> VerifyReport:
     """核查模型回的那份 JSON。**原地改 `obj`**（把查不过的格子清成 None），返回这一趟的说明。
 
     `source_text`：交给模型看的那份原文。空 = 整份 PDF 直发那条路，一格都查不了。
     `template`：这份单据空白原版印出来的样子（`excel_layouts.template_picture`），
         用来认「照抄了表上印着的字」。取不到就跳过那一条。
-    `from_model_text`：原文本身是模型抄出来的（图片走过 `transcribe_first`），
-        这时回查是拿模型的输出查模型的输出，要说在明处。
     `rows_by_program`：逐片明细由程序直接从 Excel 读（`sheet_facts`），不看模型的——行数提醒不报。
     `row_reference`：原件逐片明细有几行，**程序直接从表体读出来的**（厂里合同 PDF，
         `sheet_facts.pdf_row_reference`）。给了就拿它比、报具体数；不给就只凭粗数提醒去数一遍，
@@ -314,7 +316,7 @@ def verify(obj: dict, source_text: str, *, layout_key: str = "", template: str =
     rep = VerifyReport()
     if not params["enabled"]:
         rep.why_not = ("config/formats.yaml 的 verify 段把「落地前逐格核查」关掉了，"
-                       "这一次模型填的每一格都没有核对过。")
+                       "这一次填的每一格都没有核对过。")
         rep.flags.append(rep.why_not)
         return rep
     source = str(source_text or "")
@@ -326,9 +328,8 @@ def verify(obj: dict, source_text: str, *, layout_key: str = "", template: str =
         # ——于是最要命的那条路上反而一道闸门都没有。
         # 面积 = 高 × 宽 × 数量、金额 = 面积 × 单价，这两条不需要原文；别的几条需要，跳过。
         rep.checked = True
-        rep.why_not = ("这一次是把整份文件直接交给模型认的（没有可回查的原文）："
-                       "面积与金额按每一行的宽高数量算过一遍，"
-                       "而宽 / 高 / 数量 / 单价、合同号、提货方式这几样没法回原文核对。")
+        rep.why_not = ("没有可回查的原文：面积与金额按每一行的宽高数量算过一遍，"
+                       "宽 / 高 / 数量 / 单价、合同号、提货方式这几样没法回原文核对。")
         rep.flags.append(rep.why_not)
         _check_items(obj, source, float(params["tol"]), rep, has_source=False)
         if rep.cleared:
@@ -348,7 +349,7 @@ def verify(obj: dict, source_text: str, *, layout_key: str = "", template: str =
             if row_reference > n_model:
                 rep.flags.append(
                     f"原件表体里逐片明细有 {row_reference} 行（程序直接从表体读的），"
-                    f"模型只交回 {n_model} 行，少了 {row_reference - n_model} 行（没有改动任何一格）")
+                    f"只交回 {n_model} 行，少了 {row_reference - n_model} 行（没有改动任何一格）")
         else:
             n_src = source_row_count(source)
             if n_src and n_src - n_model >= int(params["row_margin"]):
@@ -356,12 +357,9 @@ def verify(obj: dict, source_text: str, *, layout_key: str = "", template: str =
                 # 这类行也会被数进去（2026-09-28 真跑：金昌达真 3 行数成 13 行、冠鲁真 75 行
                 # 数成 100 行）。报一个假数会让人以为模型经常漏行，真漏了的反而被淹掉。
                 rep.flags.append(
-                    f"模型交回 {n_model} 行逐片明细，原件里看着可能比这多——程序数不准原件到底"
+                    f"交回 {n_model} 行逐片明细，原件里看着可能比这多——程序数不准原件到底"
                     "有几行（原件不是能直接读的表格），没有改动任何一格")
 
-    if from_model_text:
-        rep.flags.append("这一份的原文是模型从图上逐字抄下来的，"
-                         "上面这几格「回原文核对」查的是抄出来的那份文字，不是原图。")
     if rep.cleared:
         rep.flags.insert(0, f"落地前逐格核对：{rep.cleared} 格没通过，已经空着。")
     return rep

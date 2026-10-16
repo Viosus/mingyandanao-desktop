@@ -136,7 +136,8 @@ def test_convert_file_hands_the_product_to_the_conversation(conn, tmp_path, monk
     assert len(ctx.outputs) == 1
     assert ctx.outputs[0]["name"] == out.name
     assert ctx.outputs[0]["path"] == str(out)
-    assert "已提取文字" in said and "打开" in said
+    # 结果印在确认卡上：只说放进对话了（结果），「用户点卡片上的「打开」就能看」那条下一步 2026-10-15 删了
+    assert "已提取文字" in said and "放进对话里了" in said and "就能看" not in said
 
 
 def test_convert_file_reports_the_file_id_only_when_it_really_got_one(conn, tmp_path,

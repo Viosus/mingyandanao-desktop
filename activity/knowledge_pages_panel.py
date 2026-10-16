@@ -23,7 +23,10 @@
   「写合并稿」（程序核过数字与引号里的字才给「用合并稿」，审核的人读过点了才换）；与护栏相反的那一种不给二选一；
 - 选中一条等审的改法：编辑区下面摆写规则的人的原话、它和生效那一版的逐行对比（`workbench`，数据）；
   「历史版本」列出这一条的每一版，能回滚到生效过的那一版（要「审核确认」）；
-- 选中一条时那一句效果账按全公司数（`bll/rules/usage.tally`，读不出库退回本机那份并说是本机的）。
+- 选中一条时原先还摆一句效果账（`bll/rules/usage.tally`）。
+2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——效果账那一句、「正在让 AI 体检…」「AI 体检了 N 条规则」
+「AI 看出来的，需人工核实」「程序查出来的」「正在让 AI 写合并稿」「正在让 AI 定阶段和级别」、保存时接的提醒与「AI 定的是…」、
+确认框里的「删除后不可恢复」都删了；冲突那一行只摆查出几处。判据与闸门一条没动。
 「同一条规则的两个版本」那一种程序查出的冲突没有了：一条规则一个身份、最多一版生效，结构上不会出现。
 
 `host` 是 `DictActivity`：开库（`_open_db`，顺带记 `_db_why`）、删之前问一句（`_confirm_delete`）、
@@ -102,7 +105,7 @@
 - 编辑区不摆「阶段」「级别」「客户」「命中词」，表里不摆「客户」那一列（「阶段」「级别」两列照摆，是 AI 定下来的数据）；
 - **阶段与级别存之前问一次模型**（`bll/knowledge/rule_keys`，后台线程 `_JudgeWorker`）：新的一条一定问；改已有的一条只在
   标题、正文、适用、版式变了时问，没变就照原来的值。模型没配、没问成、回的不在词表里都退回原值（新的一条是全阶段 · 应当）
-  并说出来，不拦存。阶段只对「适用」是对话的规则有意义，别的一律全阶段（代码层，`rule_keys.decide`）。收件规则不问。
+  （2026-10-15 起不说出来），不拦存。阶段只对「适用」是对话的规则有意义，别的一律全阶段（代码层，`rule_keys.decide`）。收件规则不问。
 - 客户与命中词规则里一律空着（`model.normalize`），装配也不看（`assemble._customer_hit`）；
 - 「全部归属 / 公司共享 / 我自己」筛子（`owner_filter`），选「我自己」时新增一条缺省归我自己；**我自己的规则存了就生效**，
   不等审核（`bll/rules/store.own`）。
@@ -278,7 +281,7 @@ class _AuditWorker(QThread):
             import sys
 
             print(f"[rule-audit] 体检出错: {exc!r}", file=sys.stderr, flush=True)
-            report = audit.Audit(note="这一次没能让 AI 体检规则。")
+            report = audit.Audit(note="体检出错了。")         # 不上屏（2026-10-15 起没跑成不说）
         self.done.emit(report, self._key)
 
 
@@ -300,7 +303,7 @@ class _MergeWorker(QThread):
             import sys
 
             print(f"[rule-merge] 写合并稿出错: {exc!r}", file=sys.stderr, flush=True)
-            got = merge.Merged(note="这一次没能让 AI 写合并稿。")
+            got = merge.Merged(note="合并稿没写成。")
         self.done.emit(self._a, self._b, got)
 
 
@@ -410,14 +413,11 @@ class PagesPanel(QWidget):
         self._conflict_workers: list = []      # 还在跑的线程（留着引用，关窗时等它们停）
         self._closing = False
         self._pair = None                      # 编辑区下面那个框现在摆的是哪一对 (a, b, 那一条发现)
-        self._ai_note = ""                     # 「AI 体检」那一行的 AI 那一半（查着 / 查出几处 / 没查成）
+        self._ai_note = ""                     # 冲突那一行的体检那一半（只摆查出几处，2026-10-15）
         self._dismissed: set = set()           # 公司库里判过「不算冲突」的那几对（`rules.store.dismissed_keys`）
         self._conflict_window = None           # 开着的冲突对照窗（`activity/rule_conflict_window.py`，2026-10-12）
         self._guards: list = []                # 程序护栏（`audit.guardrails`），每次刷新现取
         self._draft = None                     # 写好的合并稿 (a, b, Merged)，只对眼前那一对
-        #: 选中一条时那一句效果账（`rules.usage.tally`）：刷新时读一次，读不出库退回本机
-        self._tallies = None
-        self._tally_where = "本机"
         self._shipped_titles: dict = {}        # 随程序发的页 slug → 标题（右键「连随程序发的一起关」看它）
         #: 收件规则（2026-10-04）：编辑区正在摆一条（换「适用」时别动正文与那几格）；这一次刷新读到的收件清单
         self._filling = False
@@ -924,9 +924,8 @@ class PagesPanel(QWidget):
                     got, why = store.list_pages(conn, owner=owner, status=status, keyword=keyword,
                                                 rules=self.rules)
                 if self.rules and not scope:
-                    # 小窗不查冲突、不读效果账与历史版本那一份（2026-10-12：这些都在知识库「AI 规矩」页签做）
+                    # 小窗不查冲突、不读历史版本那一份（2026-10-12：这些都在知识库「AI 规矩」页签做）
                     conflict_input = self._gather_conflicts(conn, owner)
-                    self._read_tallies(conn)
                     self._follow, _fwhy = store.follow_slots(conn, owner)
                 if self.scope is not None and not self._snapshot_synced:
                     # 小窗一打开先把本机快照刷成库里现在的样子：转格式只读快照，列出来的「已确认」才是下一次真会带的
@@ -1401,10 +1400,13 @@ class PagesPanel(QWidget):
             return False
 
     def _set_note(self, text: str) -> None:
-        """「AI 体检」那一行：AI 那一半是 `text`，前面接上程序查出来的收件规则重复或说法相反（零模型，谁打开都有）。"""
+        """冲突那一行（数据）：体检查出的那一半是 `text`（「N 处说法打架。」，没有就空），前面接上收件规则之间的
+        重复或说法相反（程序查的，零模型，谁打开都有）。2026-10-15 用户：界面上不说 AI 怎么干的活（铁律 12 延伸）——
+        「正在让 AI 体检…」「AI 体检了 N 条规则」「AI 看出来的，需人工核实」「没能让 AI 体检」「程序查出」这些都不摆了，
+        只摆查出几处。"""
         self._ai_note = text
         inbox = len(self._program_conflicts)
-        head = f"程序查出 {inbox} 处收件规则重复或说法相反。" if inbox else ""
+        head = f"{inbox} 处收件规则重复或说法相反。" if inbox else ""
         said = " ".join(s for s in (head, text) if s)
         self.conflict_note.setText(said)
         self.conflict_note.setVisible(bool(said) and self.scope is None)
@@ -1446,8 +1448,7 @@ class PagesPanel(QWidget):
         if not self._conflict_threads:
             self.apply_conflicts(audit.run(live, pending, guards=self._guards), key)
             return
-        n = len(audit.ai_batch(live)) + len(audit.ai_batch(pending))
-        self._set_note(f"正在让 AI 体检这 {n} 条规则（已生效的、待确认的，对着程序护栏一起看）…")
+        self._set_note("")
         # 上一批的 AI 结果不能留在冲突列上：它对的是上一批，「确认选中」照它跳过就跳错了
         self._refresh_conflict_view()
         worker = _AuditWorker(live, pending, key, parent=self)
@@ -1466,15 +1467,8 @@ class PagesPanel(QWidget):
         if key != self._conflict_key or self._closing:
             return
         self.conflicts = report
-        if not report.ok:
-            self._set_note(report.note or "这一次没能让 AI 体检规则。")
-        else:
-            n = len(self._open_findings())
-            said = (f"AI 体检了 {report.checked} 条规则："
-                    + (f"{n} 处说法打架（AI 看出来的，需人工核实）。" if n else "没有发现说法打架的。"))
-            if report.dropped:
-                said += f"另有 {report.dropped} 条回答对不上规则编号，没有采用。"
-            self._set_note(said)
+        n = len(self._open_findings()) if report.ok else 0
+        self._set_note(f"{n} 处说法打架。" if n else "")
         self._refresh_conflict_view()
 
     def _open_findings(self) -> list:
@@ -1520,9 +1514,9 @@ class PagesPanel(QWidget):
         name = other.title if other is not None else "另一条"
         num = f"#{other.db_id}" if other is not None and other.db_id is not None else ""
         pending = "（待确认）" if other is not None and other.status == "pending" else ""
-        by = "（程序查出）" if h.by == "program" else ""
         more = f" 等 {len(related)} 处" if len(related) > 1 else ""
-        return f"{h.kind}{by}：「{name}」{num}{pending}{more}"
+        # 2026-10-15：不再标「（程序查出）」（同 AI 那一种不再标「AI 看出来的」，铁律 12 延伸）
+        return f"{h.kind}：「{name}」{num}{pending}{more}"
 
     def _refresh_conflict_view(self) -> None:
         """「冲突」那一列与下面那个框跟着结果重摆（不重新读库）。"""
@@ -1614,10 +1608,11 @@ class PagesPanel(QWidget):
             self.conflict_box.setVisible(False)
             return
         self._pair = (page, other, h)
+        # 只摆冲突本身（2026-10-15：「程序查出来的：」「AI 看出来的，需人工核实：」两种署名都摘了，铁律 12 延伸）
         if h.by == "program":
-            text = f"程序查出来的：{h.why}"
+            text = h.why
         else:
-            text = f"AI 看出来的，需人工核实：「{page.title}」和「{other.title}」{h.kind}——{h.why}"
+            text = f"「{page.title}」和「{other.title}」{h.kind}——{h.why}"
         if len(related) > 1:
             text += f"（这一条还和另外 {len(related) - 1} 条有冲突）"
         draft = self._draft
@@ -1716,7 +1711,7 @@ class PagesPanel(QWidget):
             self._apply_draft(a, b, merge.draft(a, b))
             return
         self.merge_btn.setEnabled(False)
-        self.hint.setText("正在让 AI 写合并稿……")
+        self.hint.setText("正在写合并稿……")
         worker = _MergeWorker(a, b, parent=self)
         worker.done.connect(self._apply_draft)
         worker.finished.connect(lambda w=worker: self._forget_worker(w))
@@ -1763,15 +1758,6 @@ class PagesPanel(QWidget):
         self._draft = None
         self.refresh()
         self.hint.setText(said)
-
-    def _read_tallies(self, conn) -> None:
-        """选中一条时那一句效果账（`bll/rules/usage.tally`：全公司数，读不出库退回本机那份）。"""
-        try:
-            from bll.rules import usage
-
-            self._tallies, self._tally_where = usage.tally(conn)
-        except Exception:  # noqa: BLE001
-            self._tallies, self._tally_where = None, "本机"
 
     # ---------------------------------------------------------------- 历史版本（2026-10-09 规则中心）
 
@@ -1968,17 +1954,8 @@ class PagesPanel(QWidget):
         text = f"正在改：{p.title}（{'，'.join(facts)}）"
         if p.source_ref:
             text += f"　来历：{p.source_ref}"
-        if self.rules and self.scope is None:
-            # 这一条在转格式里带了几次、复查查出几次没守住（2026-10-07，`rule_stats`；2026-10-09 起按全公司数，
-            # 读不出库退回本机那份）：数据，给有权限的人定要不要改、要不要关；按版本分开数，改过之后旧账不算到新的这一版头上
-            from bll.knowledge import rule_stats
-
-            if self._tallies is not None:
-                said = rule_stats.said_for(p, self._tallies, self._tally_where)
-            else:
-                said = rule_stats.said_for(p)
-            if said:
-                text += f"　{said}"
+        # 原先这里接一句效果账（「这一版带了 N 次，复查 N 次里查出没守住 N 次」，2026-10-07）；2026-10-15 用户：界面上不说
+        # AI 怎么干的活（铁律 12 延伸）——那一句删了，回执与公司库 `rule_usage` 照记
         self.editing.setText(text)
         # 小窗（2026-10-12）：等审改法的对比、二选一、历史版本都在知识库「AI 规矩」页签做，这里不摆
         bench = self._workbench_text(p) if self.scope is None else ""
@@ -2144,7 +2121,7 @@ class PagesPanel(QWidget):
             self.rule_saved.emit(None, f"「{row.title}」没有改动，没有存。")
             return
         if self._judging():
-            self.rule_saved.emit(None, "上一条还在让 AI 定阶段和级别。")
+            self.rule_saved.emit(None, "上一条还在存。")
             return
         fallback, ask = self._judge_plan(page, row, editor=False)
         if not ask:
@@ -2187,7 +2164,7 @@ class PagesPanel(QWidget):
             self.hint.setText(f"「{page.title}」没有改动，没有存。")
             return
         if self._judging():
-            self.hint.setText("上一条还在让 AI 定阶段和级别。")
+            self.hint.setText("上一条还在存。")
             return
         fallback, ask = self._judge_plan(page)
         if not ask:
@@ -2197,13 +2174,14 @@ class PagesPanel(QWidget):
 
         ready, _why = rule_keys.model_ready()
         if not ready or not self._judge_threads:
-            # 模型没配齐（或测试不起线程）：当场按词表收，退回原值 / 缺省并说为什么
+            # 模型没配齐（或测试不起线程）：当场按词表收，退回原值 / 缺省（2026-10-15 起不说为什么）
             got = rule_keys.judge(page.title, page.body, feature=page.feature, layout=page.layout,
                                   fallback=fallback)
             self._apply_judged(page, got)
             return
         self.save_btn.setEnabled(False)
-        self.hint.setText("正在让 AI 定阶段和级别……")
+        # 存之前先问一次模型（几秒），这一格没有转圈：写一句不提 AI 的进度，免得像点了没反应（2026-10-15）
+        self.hint.setText("正在存……")
         worker = _JudgeWorker(page, fallback, parent=self)
         worker.done.connect(self._apply_judged)
         worker.finished.connect(lambda w=worker: self._forget_worker(w))
@@ -2235,24 +2213,23 @@ class PagesPanel(QWidget):
         return fallback, changed
 
     def _apply_judged(self, page, got, target=None) -> None:
-        """AI 定下来的阶段与级别写进这一页，接着存。线程里回来的也走这里。`target` 见 `_store_page`。"""
+        """AI 定下来的阶段与级别写进这一页，接着存。线程里回来的也走这里。`target` 见 `_store_page`。
+        定成了什么、没定成为什么，2026-10-15 起不接在结果后面（用户：界面上不说 AI 怎么干的活）——表里那两列就是数据。"""
         if self._closing:
             return
-        from bll.knowledge import rule_keys
-
         page.stage, page.priority = got.stage, int(got.priority)
         if target is None:
             _pick(self.stage, page.stage)
             _pick(self.priority, page.priority)
-        self._store_page(page, rule_keys.said(got), target=target)
+        self._store_page(page, target=target)
 
-    def _store_page(self, page, judged: str = "", *, target=None) -> None:
-        """真正写库那一段（原先的 `save` 后半）。`judged` 是「AI 定的阶段级别」那一句，接在结果后面。
+    def _store_page(self, page, *, target=None) -> None:
+        """真正写库那一段（原先的 `save` 后半）。
 
         `target`（2026-10-12 冲突对照窗）：`(编号, 那一行)`——改的是那一条、不是编辑区摆着的那一条；有「审核确认」的
-        当场确认（`_confirm_after_save(force=True)`）；编辑区摆着的不是它就不动编辑区；存完交给 `rule_saved`。"""
-        from bll.knowledge.lint import lint_pages, say
-
+        当场确认（`_confirm_after_save(force=True)`）；编辑区摆着的不是它就不动编辑区；存完交给 `rule_saved`。
+        2026-10-15 用户「检查所有页面上的提醒文字，全删」：结果后面原先接的三样——保存时的提醒（`bll/knowledge/lint`，
+        「要注意的：有 N 处可能不生效…」）、「AI 定的阶段级别」、「规则里的客户在客户资料和订单里都找不到」——都不接了。"""
         store = self._store
         conn = self._host._open_db(self.hint)                     # noqa: SLF001
         if conn is None:
@@ -2261,7 +2238,6 @@ class PagesPanel(QWidget):
             return
         edit_id = self.edit_id if target is None else str(target[0] or "")
         who = who_label()
-        unknown: list = []
         #: 小窗里存的这一条还归不归这一条转换用（「适用」「版式」改走了就不归）：不归的不当场确认（2026-10-05 复核）
         belongs = True
         try:
@@ -2283,16 +2259,9 @@ class PagesPanel(QWidget):
                 if belongs:
                     said = self._confirm_after_save(conn, page, said, force=target is not None, edit_id=edit_id)
                 said += " " + self._snapshot_said(conn)
-                unknown = self._unknown_customers(conn, page)
         finally:
             conn.close()
         if ok:
-            said += say(lint_pages([page]))
-            if judged:
-                said += " " + judged
-            if unknown:
-                # 评审第 4 条：按客户写的规则只认精确相等的名字，写了一个库里认不出的名字，这条规则就一单都套不上
-                said += f" 规则里的客户「{'、'.join(unknown)}」在客户资料和订单里都找不到。"
             showing = target is None or (self.edit_id and self.edit_id == edit_id)
             self.refresh()
             if page.id and target is None:
@@ -2313,20 +2282,6 @@ class PagesPanel(QWidget):
         self.hint.setText(said.strip())
         if target is not None:
             self.rule_saved.emit(page if ok else None, said.strip())
-
-    def _unknown_customers(self, conn, page) -> list:
-        """收件规则里写的客户名，在客户资料和订单里都找不到的那几个（`policy.unknown_customers`）；不是收件规则回空。"""
-        from bll.knowledge.model import is_inbox_rule
-
-        if not self.rules or not is_inbox_rule(page):
-            return []
-        try:
-            from bll.inbox import policy
-
-            rule, _bad = policy.parse_body(page.body, lex=self._inbox_lexicon())
-            return policy.unknown_customers(rule, conn) if rule is not None and rule.customers else []
-        except Exception:  # noqa: BLE001 - 查不出就不说这一句
-            return []
 
     # ---------------------------------------------------------------- 动作
 
@@ -2349,7 +2304,7 @@ class PagesPanel(QWidget):
         held: list = []
         if self.rules and len(in_db) > 1:
             if self._checking():
-                self.hint.setText("AI 还在查这一批有没有冲突，这一次没确认。")
+                self.hint.setText("这一批还在查冲突，这一次没确认。")
                 return
             # 已确认的选进来只是不动（重确认一遍什么都不变），不算「有冲突没确认」
             held = [p for p in in_db if p.status != "confirmed" and self._related(p.id)]
@@ -2389,7 +2344,7 @@ class PagesPanel(QWidget):
         # 窗题与确认键照这个动作写（2026-10-04 复核：原先借删除那一扇，写的是「确认删除」「删除」——
         # 只有审核权限的人点的是「驳回选中」，「删除选中」那颗键对他是灰的）
         if n and not self._host._confirm_delete(                      # noqa: SLF001
-                f"驳回选中的 {n} 条提议？驳回后不可恢复。", title="确认驳回", confirm_text="驳回"):
+                f"驳回选中的 {n} 条提议？", title="确认驳回", confirm_text="驳回"):
             return
         conn = self._host._open_db(self.hint)                     # noqa: SLF001
         if conn is None:
@@ -2457,7 +2412,7 @@ class PagesPanel(QWidget):
             return
         noun = f" {self._noun}" if self.rules else self._noun      # 「1 条 AI 规则」「1 页公司知识」
         if not self._host._confirm_delete(                         # noqa: SLF001
-                f"删除选中的 {len(ids)} {self._unit}{noun}？删除后不可恢复。"):
+                f"删除选中的 {len(ids)} {self._unit}{noun}？"):
             return
         said = self.menu_delete([{"id": i} for i in ids])
         if in_files:
@@ -2569,8 +2524,8 @@ class PagesPanel(QWidget):
         if origin:
             said = f"来历：{origin}。" + said
         if other:
-            said += (f" 文件里另有 {other} 条不是{self._noun}，这里没收"
-                     f"（到「{'公司知识' if self.rules else 'AI 规矩'}」页签导入）。")
+            # 2026-10-15：后面原先接「（到「…」页签导入）」——指路，删了（铁律 12）
+            said += f" 文件里另有 {other} 条不是{self._noun}，这里没收。"
         if problems:
             said += " 有几条没进来：" + "；".join(problems)
         self.refresh()
@@ -2595,9 +2550,8 @@ class PagesPanel(QWidget):
                 updated_by=who_label())
         finally:
             conn.close()
+        # `got.warnings`（没按意思并段、没按条款切这类）2026-10-15 起不接在结果后面（铁律 12 延伸：结果一句话说完就停）
         said = got.note + said
-        if got.warnings:
-            said += " " + "；".join(got.warnings)
         self.refresh()
         self.hint.setText(said)
         return said

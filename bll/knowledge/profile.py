@@ -8,7 +8,8 @@
 定期总结、直接存成这个人「已确认」的一条用户记忆，不弹确认卡片。为了让这个例外不变成「AI 往记忆里塞东西」，
 收得很窄：
 - **只有一条、位置固定**（slug `mem-profile-auto`）：每次总结覆盖它，不另起；人能在「用户记忆」页签里看到、改、删。
-  正文第一句写明「AI 按使用记录自动总结，可能不准」，进提示词时模型也看得到这句。
+  正文第一句是「使用画像：」开头的那一句概括（2026-10-15 起不再写「AI 按本人的使用记录自动总结，可能不准」——
+  用户：界面上不说 AI 怎么干的活、不留提醒，铁律 12 延伸；库里已经存着的老画像照样认得出那个老开头，`HEADS`）。
 - **只用在对话**（feature = chat），**不进整理**：整理那条路的记忆是「写法意见」，画像不是写法。
 - **只能是偏好那种形状**：正文永远不是「格：…/值：…」，所以绝不会被当成常用值去补合同上的格（`memory.value_of`）。
 - **交给模型的只有统计数字**（`use_log` 只记做了哪类事，没有文件名、客户、金额、原话），模型回的每个数字都要
@@ -55,7 +56,10 @@ DEFAULTS: dict = {
 
 SLUG = "mem-profile-auto"
 TITLE = "使用画像（自动总结）"
-HEAD = "使用画像（AI 按本人的使用记录自动总结，可能不准）："
+HEAD = "使用画像："
+#: 2026-10-15 之前写的开头（库里已经存着的老画像、人改过的老画像都还是它）：认人写的那几行时照样剥掉
+OLD_HEAD = "使用画像（AI 按本人的使用记录自动总结，可能不准）："
+HEADS = (OLD_HEAD, HEAD)
 #: 程序写这一条时记的「谁改的」——不是它就是人改过
 WRITER = "明言AI（自动总结）"
 STATE_NAME = "profile_state.json"
@@ -321,8 +325,9 @@ def human_lines(old_body: str, last_auto: str, carried: list) -> list[str]:
     for ln in (x.strip() for x in str(old_body or "").splitlines()):
         if not ln or (ln in auto and ln not in carried):
             continue
-        if ln.startswith(HEAD):          # 开头那句里的概括被人改了：留改过的那一截，免责的话由程序每次重写
-            ln = ln[len(HEAD):].strip()
+        head = next((h for h in HEADS if ln.startswith(h)), "")
+        if head:                         # 开头那句里的概括被人改了：留改过的那一截，开头由程序每次重写
+            ln = ln[len(head):].strip()
         if ln and ln not in out:
             out.append(ln)
     return out
@@ -359,7 +364,7 @@ def _save(conn, owner: str, body: str, old) -> tuple[bool, str]:
     from bll.knowledge.sources import refresh_snapshot
 
     page = Page(slug=SLUG, title=TITLE, body=body, kind=MEMORY_KIND, owner=owner, status="confirmed",
-                feature="chat", layout="any", source_ref=f"AI 按使用记录自动总结（{clock.today_str()}）")
+                feature="chat", layout="any", source_ref=f"使用记录自动总结（{clock.today_str()}）")
     if old is not None and old.db_id is not None:
         ok, said = store.update_page(conn, int(old.db_id), page, updated_by=WRITER)
         if ok:

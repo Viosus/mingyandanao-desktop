@@ -244,33 +244,21 @@ def test_log_records_versions_and_review_and_stats_count_per_version():
     assert row["规则版本"][a1.id] == rule_stats.version_of(a1)
     assert row["复查"]["第一遍没守住"] == [a1.id] and row["复查"]["改完还剩"] == [a1.id]
 
-    said = rule_stats.said_for(a1)
-    assert "这一版带了 2 次" in said and "没守住 2 次" in said and "改完还剩 2 次" in said
-    assert "没守住 0 次" in rule_stats.said_for(b)
-
-    # 规则改过一个字：旧账算在「改之前的版本」头上，新的这一版从零数起
+    # 规则改过一个字：指纹跟着换（新旧两版的账分得开）
     a2 = _rule("需方写全称", "新写法", 1)
-    convert_log.record(layout_key="contract", model="m", prompt_chars=1, source_chars=1,
-                       reply_chars=1, obj={}, rules=[a2.id],
-                       rule_versions=rule_stats.versions([a2]),
-                       review=rule_stats.review_ids(ReviewResult(ran=True, rules=1), [a2]))
-    said = rule_stats.said_for(a2)
-    assert said.startswith("本机转格式：这一版带了 1 次") and "没守住 0 次" in said.split("；")[0]
-    assert "改之前的版本带了 2 次" in said
+    assert rule_stats.version_of(a2) != rule_stats.version_of(a1)
+    assert rule_stats.version_of(_rule("需方写全称", "旧写法", 1)) == rule_stats.version_of(a1)
 
 
-def test_old_log_lines_without_versions_are_counted_apart():
-    from bll.formats import convert_log
+def test_the_tally_line_is_gone_from_the_rules_tab():
+    """2026-10-15 用户：界面上不说 AI 怎么干的活（铁律 12 延伸）——「AI 规矩」页签选中一条时那一句效果账
+    （「本机转格式：这一版带了 N 次，复查 N 次里查出没守住 N 次」）删了，只给它数账的几样一起删了；回执照记（上一条）。"""
     from bll.knowledge import rule_stats
+    from bll.rules import usage
 
-    path = convert_log.log_path()
-    if path is not None and path.exists():
-        path.unlink()
-    a = _rule("需方写全称", "写法", 1)
-    convert_log.record(layout_key="contract", model="m", prompt_chars=1, source_chars=1,
-                       reply_chars=1, obj={}, rules=[a.id])
-    assert rule_stats.said_for(a) == "本机转格式：没记版本的老记录带了 1 次"
-    assert rule_stats.said_for(_rule("从没带过", "x", 9)) == ""
+    for name in ("said_for", "load", "Tally", "RuleTally"):
+        assert not hasattr(rule_stats, name), name
+    assert not hasattr(usage, "tally")
 
 
 def test_review_that_did_not_run_is_not_counted_as_checked():

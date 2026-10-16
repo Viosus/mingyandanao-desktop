@@ -690,7 +690,8 @@ def _create_order(conn: sqlite3.Connection, args: dict) -> str:
             contract_no=str(args.get("contract_no") or ""))
     except ValueError as exc:
         return str(exc)
-    said = f"已新建合同号「{no}」（客户 {customer}，订单 id={oid}）。文件、任务单、沟通记录可以归到它名下。"
+    # 结果印在确认卡上：只说结果（2026-10-15 删了后面那句「文件、任务单、沟通记录可以归到它名下。」——那是下一步）
+    said = f"已新建合同号「{no}」（客户 {customer}，订单 id={oid}）。"
     # 接单时一口气报了 S 打头的单据号：同一张确认卡片里一并落地（2026-09-07 审计）
     doc_no = str(args.get("doc_no") or "").strip()
     if doc_no:
@@ -975,7 +976,7 @@ class ToolSpec:
     #: conn 传 None——库连不上时别的工具都回「要读数据库」，联网查不该被库挡住。缺省 True，既有工具一个不动。
     needs_db: bool = True
     #: 写操作的确认卡预览（2026-10-14 删除放开时加）：fn(conn, args) -> list[str]，返回摆在确认卡上的几行
-    #: （每行以 `activity/chat_activity._CARD_FACT_PREFIXES` 里的开头起头：「动的是：」「删掉之后：」「改的是：」…）。
+    #: （每行以 `activity/chat_activity._CARD_FACT_PREFIXES` 里的开头起头：「动的是：」「改的是：」…）。
     #: 参数原值里只有编号时人看不出自己在确认什么（铁律 2）。查不到返回空列表，chat_service 照常弹卡。
     preview: Callable | None = None
     #: True = 只给管理员（2026-10-14 用户「只给管理员删」：删价目行）。判据 `bll.auth.service.can_admin`（单机模式放行）；
@@ -1293,7 +1294,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _p({"ids": {"type": "array", "items": {"type": "string"},
                          "description": "skill_list 里 id 那一格：rule:N（整条删）/ ver:N（撤回等审的改法）"}}, ["ids"]),
              _kb_tools.skill_delete, False, requires_cap="rules.edit",
-             preview=_kb_tools.preview_skill_ids("删除", "找不回来（每一版与审计记录留在库里）")),
+             preview=_kb_tools.preview_skill_ids("删除")),
     ToolSpec("run_check",
              "重新跑一遍信息核对（拿库里的合同、料单、任务单互相对）。"
              "用户说「重新核对一下」「再对一遍」时用这个；只是想看上次结果就用"

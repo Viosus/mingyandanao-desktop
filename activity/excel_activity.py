@@ -27,7 +27,9 @@ Office/WPS 才验得了，留作后续）。
 图片：`read_sheet` 给的浮动图（锚点那一格）与 WPS 嵌入格的图（`=DISPIMG()`）在格里等比画缩略（`_ImageDelegate`），
 嵌入格的格子文字清空、不可编辑；双击那一格开 `DocPreviewDialog` 看原图。**保存会丢东西要先问**（`inspect_book` 的
 `lossy`：WPS / 365 嵌入格的图、图形、WMF / EMF、表单控件，openpyxl 3.1.5 存不回去）——`ConfirmDialog`
-「这份表里的…存不进去，照样保存？丢了找不回来。」，`_exec_dialogs=False` 当取消。
+「这份表里的…存不进去，照样保存？」（2026-10-15 起不接「丢了找不回来」），`_exec_dialogs=False` 当取消。
+2026-10-15 用户：界面上不留提醒（铁律 12 延伸）——保存成了那句不再接「备份在同目录的 .bak 文件里」，
+两扇确认框只留问题。
 小件：公式格悬停给 Excel 存过的缓存值；Ctrl+V 从当前格粘贴（按制表符 / 换行拆、越界截断）；
 资源页拖来的 Excel 卡片（`on_library_files_dropped`）按编号后台取回再打开。
 """
@@ -675,8 +677,8 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         total = len(cells)
         self._dirty = {}
         self._sync_save_btn()
-        said = (f"已保存 {total} 处改动。原件改动前的备份在同目录的 .bak 文件里。"
-                + self._resync_to_cloud())
+        # 2026-10-15：原先接「原件改动前的备份在同目录的 .bak 文件里」，是提醒，删了（备份照做）
+        said = f"已保存 {total} 处改动。" + self._resync_to_cloud()
         self._hint.setText(said)
 
     def _set_path(self, new_path: str) -> None:
@@ -730,14 +732,14 @@ class ExcelActivity(PageDragFeedback, PageActivity):
 
         `ConfirmDialog`（QDialog），不是 QMessageBox：后者在 PySide2 + offscreen 上必段错误，
         Win7 弹窗关里这一问一直验不到。丢改动是危险动作：确认键红、缺省焦点在「取消」。
-        正文只剩问题本身 + 不可逆那半句（2026-09-28 铁律 12）。没人按下「不保存，继续」就不该丢。
+        正文只剩问题本身（2026-09-28 铁律 12；2026-10-15 起不可逆那半句也删了）。没人按下「不保存，继续」就不该丢。
         """
         if not self._dirty:
             return True
         from ui.widgets.confirm_dialog import ConfirmDialog
 
         dlg = ConfirmDialog(self.dialog_parent(), "有未保存的改动",
-                            f"不保存这 {len(self._dirty)} 处改动就换走？丢了找不回来。",
+                            f"不保存这 {len(self._dirty)} 处改动就换走？",
                             confirm_text="不保存，继续", cancel_text="取消", danger=True)
         return self._run_confirm(dlg)
 
@@ -748,7 +750,7 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         from ui.widgets.confirm_dialog import ConfirmDialog
 
         dlg = ConfirmDialog(self.dialog_parent(), "保存",
-                            f"这份表里的{'、'.join(self._lossy)}存不进去，照样保存？丢了找不回来。",
+                            f"这份表里的{'、'.join(self._lossy)}存不进去，照样保存？",
                             confirm_text="照样保存", cancel_text="取消", danger=True)
         return self._run_confirm(dlg)
 

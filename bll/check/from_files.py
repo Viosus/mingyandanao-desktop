@@ -27,8 +27,8 @@ AI 辅助，能用模块用模块」。
    影响……不能因为给的是 pdf 或者 png 文件就不读其中文字了，而是什么格式都要读内容，
    至于是图还是文字，都要读」）：它们没有电子文字，`_read_visual` 先让视觉模型把图上的字
    逐字抄下来（与格式页「提取文字」同一条路 `bll/formats/ai_convert.extract_text`），
-   抄出来的字像逐片明细时再按料单识别一遍读成料单行；**两步的产物都是模型认的、恒需人工
-   核对**，`BoxFile.by_model` 标着、报告里说着。2026-08-27「视觉识别不可用于自动抽取业务
+   抄出来的字像逐片明细时再按料单识别一遍读成料单行；**两步的产物都是模型认的**，
+   `BoxFile.by_model` 标着。2026-08-27「视觉识别不可用于自动抽取业务
    数据」的口径没有推翻：这里不入库、不落档，只是把它们摆进核对里让规则去比。
    开关与阈值在 `config/check_rules.yaml` 的 `visual` 段（代码层同样缺省）。
 3. **判据一份**。判一份 xls 是合同还是料单用的是导入链路那同一个 `_sniff_xls`
@@ -40,6 +40,9 @@ AI 辅助，能用模块用模块」。
 `bll/check/cross_box.py` 的跨框比对——那才是「框 1 对框 2」这个动作本身要的东西。
 
 2026-10-11 铁律 12：视觉模型抄出来的那份文件说明只标「需人工核对」（数据状态），不再写「每个字都要人对着原件核」。
+2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——框里那一行只说读出了什么
+（「扫描件：1069 字」「料单 N 行」），「视觉模型逐字抄出」「需人工核对」「这些数都是模型认的」、
+框的小结里「内容由视觉模型抄录、需人工核对」、Excel 料单那一行解析器事实前面的「注意：」标签都删了。
 """
 
 from __future__ import annotations
@@ -174,12 +177,11 @@ class Box:
                              if getattr(t, "sheet_name", "") == JSON_SHEET)
                 bits.append(f"JSON 文件 {len(structured)} 份（{fields} 个字段）")
         unread = sum(1 for f in self.files if not f.read)
-        by_model = sum(1 for f in self.files if f.read and f.by_model)
         if not bits:
             return f"{len(self.files)} 份文件都没读出可核对的内容"
         said = "、".join(bits)
-        if by_model:
-            said += f"（其中 {by_model} 份是扫描件或图片，内容由视觉模型抄录、需人工核对）"
+        # 2026-10-15：原先这里接「（其中 N 份是扫描件或图片，内容由视觉模型抄录、需人工核对）」，
+        # 界面上不说 AI 怎么干的活（铁律 12 延伸），删了；`BoxFile.by_model` 那面旗照留
         if self.dropped_views:
             said += (f"（其中 {self.dropped_views} 份是同一批玻璃的另一种写法，"
                      "只算一份）")
@@ -549,8 +551,8 @@ def _transcribe(path: Path) -> tuple[str, str, str]:
         return "", "", content.note or "这份文件打不开。"
     got = extract_text(content)
     if not got.ok or not (got.text or "").strip():
-        return "", "", got.note or "模型没抄出文字。"
-    return got.text, got.method or "视觉模型逐字抄录", ""
+        return "", "", got.note or "没读出文字。"
+    return got.text, got.method or "", ""
 
 
 def _recognize_table(path: Path):
@@ -579,12 +581,12 @@ def _recognize_table(path: Path):
         return None, "识别出来的行一行都没有编号与尺寸。"
     n = sum(len(sh.lines) for sh in ml.sheets)
     bad = len(table.problem_rows)
-    ml.warnings.append("这份料单是视觉模型从扫描件 / 图片上认出来的（只看了第 1 页），"
-                       "每一格都要人对着原件核，不能直接入库")
-    said = (f"读成 {n} 行料单（只看第 1 页）"
+    # 2026-10-15：原先往 `ml.warnings` 里塞一句「视觉模型从扫描件上认出来的……每一格都要人对着原件核」、
+    # 这句话尾巴上接「这些数都是模型认的」——都是署名与免责（界面上不说 AI 怎么干的活），删了。
+    # 不入库这道闸不靠这句话：本模块一个字节都不写（源码扫描测试钉着）
+    said = (f"料单 {n} 行（第 1 页）"
             + (f"，其中 {bad} 行自检有疑问" if bad else "")
-            + (f"，整表 {len(table.issues)} 处对不上" if table.issues else "")
-            + "；这些数都是模型认的")
+            + (f"，整表 {len(table.issues)} 处对不上" if table.issues else ""))
     return ml, said
 
 
@@ -598,28 +600,25 @@ def _read_visual(box: Box, path: Path, fmt: str) -> None:
     if not cfg["enabled"]:
         box.files.append(BoxFile(
             path=str(path), fmt=fmt, doc_kind="drawing", read=False,
-            note=readout.skip_reason(fmt, registered=False)
-            + "（check_rules.yaml 的 visual 段把「让视觉模型抄录」关掉了，这一次没读它的内容。）"))
+            note=f"{what}，这一次没有读它的内容：check_rules.yaml 的 visual 段关着。"))
         return
-    text, how, why = _transcribe(path)
+    text, _how, why = _transcribe(path)
     if not text.strip():
         box.files.append(BoxFile(
             path=str(path), fmt=fmt, doc_kind="drawing", read=False,
-            note=f"{what}：没有电子文字，让视觉模型抄录也没成——{why}"
-                 "　这一次没有读它的内容。"))
+            note=f"{what}，没读出内容：{why}"))
         return
     box.texts.append(text)
-    # 2026-10-11 铁律 12：「每个字都要人对着原件核」收成状态词「需人工核对」（同 summary_text 那句）
-    note = f"{what}：没有电子文字，视觉模型逐字抄出 {len(text)} 字（{how}），需人工核对。"
+    # 2026-10-15：框里这一行只说读出了什么（数据），「视觉模型逐字抄出…（法子），需人工核对」删了
+    note = f"{what}：{len(text)} 字。"
     doc_kind = "text"
     if cfg["material_table"] and looks_like_piece_list(text, cfg["min_piece_lines"]):
         ml, said = _recognize_table(path)
         if ml is not None:
             box.material_lists.append(ml)
             doc_kind = "material_list"
-            note += "　抄出来的字像逐片明细，又按料单识别了一遍：" + said + "。"
-        else:
-            note += "　抄出来的字像逐片明细，但按料单识别没成：" + (said or "未提供原因") + "。"
+            note += "　" + said + "。"
+        # 没读成料单不说（2026-10-15：这份的字照样读出来了，AI 那一步没成而这一趟照样有结果，不报 AI 的工作状况）
     box.files.append(BoxFile(path=str(path), fmt=fmt, doc_kind=doc_kind, read=True,
                              by_model=True, text=text, note=note))
 
@@ -645,7 +644,8 @@ def _read_sheet(box: Box, path: Path, fmt: str) -> None:
         note = (f"料单，{len(parsed.sheets)} 张分表共 {n} 行，"
                 f"{'带单价' if parsed.has_price else '无单价（下车间版）'}。")
         if parsed.warnings:
-            note += "　注意：" + "；".join(parsed.warnings)
+            # 解析器说的事实（数字读成空、合计对不上）照说，前面的「注意：」标签 2026-10-15 删了（不留提醒）
+            note += "　" + "；".join(parsed.warnings)
         box.files.append(BoxFile(path=str(path), fmt=fmt, doc_kind="material_list",
                                  read=True, note=note))
         return

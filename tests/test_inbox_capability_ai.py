@@ -3,7 +3,7 @@
 
 钉住的口径（`bll/inbox/capability_ai.py` 文件头）：
 - 程序整理产品（同名并一种）、最长边 / 最短边、加工要求；只挑公司共享、已确认的知识页（规则、国标全文、个人页不带）；
-- 界面线程那条 evaluate 只查这一单存着的判断（一单一份）、不调模型、不读知识库；没判过的写「判断不了（AI 还没按知识库判）」；
+- 界面线程那条 evaluate 只查这一单存着的判断（一单一份）、不调模型、不读知识库；没判过的写「判断不了」（2026-10-15 起不带「（AI 还没按知识库判）」）；
 - 闸门：产品认得、依据逐字在知识页里、数在知识页或这一单里，站不住的降成判断不了，漏判的补成判断不了；
 - **判过的一单只在文件夹里出现它没见过的文件时重判**（2026-10-15 用户「每次重判token消耗感觉很严重」）：补答、
   知识库改页、AI 重读都不重判；新文件还没读完先不判；读完了交给模型的那一段一个字没变就不问模型；人点「让 AI 读一遍」整单重判；
@@ -184,7 +184,10 @@ def test_judged_once_stored_and_shown(tmp_path, monkeypatch):
     assert cap.summary.startswith("部分外协（1 种产品）") and cap.chip == "外协 1 种"
     assert [(g.config, g.status, g.lines) for g in cap.groups] == [("6钢+12A+6钢", OUTSOURCE, 2), ("8钢化", OK, 1)]
     assert "（依据：宽不超过 3600）" in cap.groups[0].reasons[0]
-    assert any("AI 按知识库判的，需人工核对" in n and "设备与加工能力" in n for n in after.notes)
+    # 「工厂能不能做是 AI 按知识库判的，需人工核对；用到的公司知识：…」那一句 2026-10-15 删了（铁律 12 延伸），
+    # 用到哪几页照存在记录里
+    assert not any("AI" in n or "需人工核对" in n for n in after.notes), after.notes
+    assert "设备与加工能力" in " ".join(str(x) for x in (after.capability_record or {}).get("pages") or [])
     assert "【本厂资料】" in fake.prompts[0] and "最长边" in fake.prompts[0]
 
 
@@ -199,7 +202,8 @@ def test_the_gate_drops_what_does_not_stand(tmp_path):
     ]}, job)
     by = {k["product"]: k for k in kept}
     assert by["6钢+12A+6钢"]["verdict"] == UNKNOWN                 # 一条站得住的依据都没有：降成判断不了
-    assert by["8钢化"]["verdict"] == UNKNOWN and by["8钢化"]["reasons"][0]["why"] == "AI 没判这一种"
+    # 漏判的那一种：判断不了，理由格空着（2026-10-15 起不写「AI 没判这一种」）
+    assert by["8钢化"]["verdict"] == UNKNOWN and by["8钢化"]["reasons"][0]["why"] == ""
     assert any("3800" in d for d in dropped) and any("找不到" in d for d in dropped)
     assert any("不是这一单的产品" in d for d in dropped)
 
@@ -286,7 +290,8 @@ def test_a_transient_failure_in_the_round_marks_retry(tmp_path, monkeypatch):
     got = _board_round(conn, oid, monkeypatch, _pages())
     marks = [v.fingerprint for k, v in got if k == "ev"]
     assert marks[-1].endswith("|retry") and ("retry", oid) in got
-    assert any(k == "said" and "工厂能不能做这次没判成" in v for k, v in got)
+    # 「工厂能不能做这次没判成：…」那一句 2026-10-15 删了（讲 AI 那一步的）；记号与冷却照旧
+    assert not any(k == "said" and ("没判成" in v or "AI" in v) for k, v in got)
 
 
 # ======================================================================= 加工要求原句（2026-10-15 真跑补的）
@@ -392,7 +397,8 @@ def test_the_product_verdict_is_the_worst_reason_that_stands(tmp_path):
     assert by["6钢+12A+6钢"]["verdict"] == OUTSOURCE
     # 说得更重的那一条核不上：不许落到「能做」
     assert by["8钢化"]["verdict"] == UNKNOWN
-    assert any(r["why"] == "AI 给的依据核不上本厂资料" for r in by["8钢化"]["reasons"])
+    # 补的那一条「判断不了」理由格空着（2026-10-15 起不写「AI 给的依据核不上本厂资料」），为什么记在 dropped 里
+    assert any(r["verdict"] == UNKNOWN and r["why"] == "" for r in by["8钢化"]["reasons"])
     assert any("找不到" in d for d in dropped) and any("最要紧的那一条" in d for d in dropped)
     record = {"ok": True, "products": kept, "dropped": dropped, "pages": job.pages}
     v = capability_ai.verdict_of(capability_ai.finish(record, job, data))
@@ -439,12 +445,12 @@ def test_a_judged_order_is_not_judged_again_until_a_new_file_arrives(tmp_path, m
     assert [v for k, v in got if k == "ev"][-1].capability.chip == "外协 1 种"
     res = _evaluate(conn, oid)
     assert not res.capability_pending and res.capability_ok
-    assert any("判的）" in n for n in res.notes)                   # 什么时候判的，说在说明里
-    # 文件夹里新加了一份带新产品的料单：界面那条先照旧摆、说一句，后台重判一次
+    assert not any("判的）" in n for n in res.notes)               # 2026-10-15 起什么时候判的不再说在说明里
+    # 文件夹里新加了一份带新产品的料单：界面那条先照旧摆，后台重判一次
     fid = _add_line(conn, oid, "补充料单.xls", config="10钢化", created_at="2020-01-01 00:00:00")
     res = _evaluate(conn, oid)
     assert res.capability_pending and res.capability.chip == "外协 1 种"
-    assert any("1 份文件是判工厂能不能做之后才加的" in n for n in res.notes)
+    assert not any("判工厂能不能做之后才加的" in n for n in res.notes)   # 2026-10-15 起不说这一句
     _board_round(conn, oid, monkeypatch, _pages())
     assert len(fake.prompts) == 2 and "10钢化" in fake.prompts[-1]
     record = capability_ai.stored_for(conn, oid)

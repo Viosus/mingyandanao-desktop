@@ -132,7 +132,8 @@ def test_a_drawing_with_a_sheet_goes_through_its_own_prompt_first(tmp_path, monk
     assert "图上的文字" not in p2.split("【原文开始】", 1)[1], "第二层不再看图上的散文字"
     assert "以料单 / 合同那几份为准" in p2, "第二层要多那三条「以料单为准」"
     assert "来自 **CAD 图纸**" not in p2, "第二层不按图纸那套走（那套是给只有图纸时用的）"
-    assert any("图纸先单独过了一层" in f for f in out.flags)
+    # 2026-10-15：成了不再说「图纸先单独过了一层…这些都是模型认的」（不讲 AI 怎么干的活）
+    assert not any("先单独过了一层" in f or "模型认的" in f for f in out.flags), out.flags
 
 
 def test_brief_numbers_must_be_on_the_drawing(tmp_path, monkeypatch) -> None:
@@ -174,7 +175,8 @@ def test_when_the_drawing_pass_fails_the_old_single_pass_runs_and_says_so(tmp_pa
     assert len(first) == 1 and len(second) == 1
     assert drawing_brief.LIST_TITLE in second[0], "退回老路：图纸原文和料单一起交"
     assert drawing_brief.BRIEF_TITLE not in second[0]
-    assert any("没成" in f and "连不上模型服务" in f for f in out.flags), out.flags
+    # 2026-10-15：图纸那一层没成、活照样出了——那一步没成的话只进日志，不写进说明
+    assert not any("单独过一层" in f for f in out.flags), out.flags
 
 
 def test_the_switch_in_formats_yaml_turns_the_second_layer_off(tmp_path, monkeypatch) -> None:
@@ -187,7 +189,7 @@ def test_the_switch_in_formats_yaml_turns_the_second_layer_off(tmp_path, monkeyp
     out = ai_form.fill_doc_form(content, "contract")
 
     assert first == [] and len(second) == 1
-    assert any("关了" in f for f in out.flags)
+    assert not any("关了" in f for f in out.flags), "2026-10-15：开关关着不再说给人听"
     assert drawing_brief.two_pass_enabled() is False
     monkeypatch.setattr(drawing_brief, "_formats_cfg", lambda: {})
     assert drawing_brief.two_pass_enabled() is True, "老配置没这一格按开"
@@ -220,7 +222,7 @@ def test_to_document_uses_the_same_two_layers(tmp_path, monkeypatch) -> None:
 
     assert len(first) == 1 and len(second) == 1
     assert drawing_brief.BRIEF_TITLE in second[0] and "以料单 / 单据那几份为准" in second[0]
-    assert any("图纸先单独过了一层" in f for f in doc.flags)
+    assert not any("先单独过了一层" in f for f in doc.flags), doc.flags     # 2026-10-15 不再说
     # 图纸单独整理：一次调用，带图纸规矩
     first.clear()
     second.clear()

@@ -2,7 +2,8 @@
 左边放原文，右边放和其起冲突的规则，让用户可以对照着改」）。
 
 「AI 规矩」页签选中一条有冲突的规则，冲突框里点「对照着改」开这扇窗（非模态，开着照样能看列表）：
-- 顶上一行是冲突种类与理由（AI 体检的那句「AI 看出来的，需人工核实」原样，程序查出的照写「程序查出来的」）；
+- 顶上一行是冲突种类与理由（2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——原先前面挂的
+  「AI 看出来的，需人工核实」「程序查出来的」两种署名都摘了，护栏那一栏的「（规则推翻不了它）」也删了）；
 - 左栏 = 选中的这一条，右栏 = 和它冲突的那一条（这一条和几条冲突，右栏顶上一个下拉换着看）；每栏标题框 + 正文框 +
   一行数据（用在哪、状态、来源），**打架的那一句标亮**——体检里模型逐字摘的、程序核过的那一句
   （`bll/rules/audit.Finding.a_text / b_text`），改着字时跟着重找，改没了就不标；
@@ -293,10 +294,11 @@ class RuleConflictWindow(QDialog):
             return
         right = self._panel.conflict_side(hit.other)
         self._right_ident = identity(right)
+        # 只摆冲突本身：「程序查出来的：」「AI 看出来的，需人工核实：」两种署名 2026-10-15 都摘了（铁律 12 延伸）
         if hit.by == "program":
-            self.why.setText(f"程序查出来的：{hit.why}")
+            self.why.setText(hit.why)
         else:
-            self.why.setText(f"AI 看出来的，需人工核实：{hit.kind}——{hit.why}")
+            self.why.setText(f"{hit.kind}——{hit.why}")
         f = hit.finding
         quote_left = quote_right = ""
         if f is not None:
@@ -322,7 +324,7 @@ class RuleConflictWindow(QDialog):
         if page is None:
             return ""
         if str(page.id or "").startswith("guard:"):
-            return "程序护栏（规则推翻不了它）"
+            return "程序护栏"
         from bll.knowledge.model import FEATURE_ZH, LAYOUT_ZH, SOURCE_ZH, STATUS_ZH
 
         bits = [f"用在：{FEATURE_ZH.get(page.feature, page.feature)}"]

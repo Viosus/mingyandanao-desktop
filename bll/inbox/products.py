@@ -15,7 +15,8 @@
 - 料单逐行（`material_lines`，纯说明行不算，`evidence.note_row`）；没有料单时用任务单明细（产品名称在单头）；
 - 合同价表（`contracts.price_rows_json`）：按产品与尺寸档汇总、不逐片，摆成「价档」（只摆产品、尺寸档、面积，**不摆单价金额**
   ——价格是敏感字段，低权限账号不显示）；
-- 模型读到的（`ai_read.fact_rows`）：「产品明细」一条一种产品，「尺寸」一条一行；扫描件 / 图片抄来的、图纸上的要人对着原件核；
+- 模型读到的（`ai_read.fact_rows`）：「产品明细」一条一种产品，「尺寸」一条一行；扫描件 / 图片抄来的、图纸上的打 `review`
+  （2026-10-15 起出处只写文件名，不挂「（AI 读）」）；
 - 图纸（DWG / DXF）上程序整理好的玻璃清单（`ai_read.drawing_items`）：不再交给模型逐行抄回来（2026-10-14 真跑：
   flash 把 72 行清单逐行抄成 72 条「尺寸」，40 秒、几千 token），程序照那一段读、存进读后记录。
 
@@ -58,7 +59,7 @@ class Piece:
     height: str = ""
     qty: str = ""
     area: str = ""            # ㎡（原件写着的，或库里那一行存的总面积）
-    source: str = ""          # 「料单《…》」「《…》（AI 读）」
+    source: str = ""          # 「料单《…》」「《…》」
     file_id: int | None = None
     quote: str = ""           # 原文片段（模型 / 程序读到的才有）
     tier: str = ""            # 合同价档那一格（「6 米以内具体尺寸见料单」）；空 = 不是价档
@@ -214,11 +215,12 @@ def from_fact_rows(rows) -> list[Piece]:
         review = bool(facts.transcribed) or drawing
         prog = [it for it in items if it.get("program")]
         said = [it for it in items if not it.get("program")]
+        # 出处只写文件名（2026-10-15 用户：界面上不说 AI 怎么干的活——原先挂「（AI 读）」「（AI 读图纸）」「（图纸，程序读）」）。
+        # 同一份文件里程序读的与模型读的不会同时有（图纸上程序读了清单，这两项就不问模型，`ai_read.read_one`），按出处并不会并错
         if prog:
-            out += from_items(prog, source=f"《{name}》（图纸，程序读）", file_id=f.get("id"), review=True)
+            out += from_items(prog, source=f"《{name}》", file_id=f.get("id"), review=True)
         if said:
-            how = "AI 读图纸" if drawing else "AI 读"
-            out += from_items(said, source=f"《{name}》（{how}）", file_id=f.get("id"), review=review)
+            out += from_items(said, source=f"《{name}》", file_id=f.get("id"), review=review)
     return out
 
 

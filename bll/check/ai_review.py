@@ -21,15 +21,20 @@
    确定性校验（列名要真的在表头里、数字列要真的是数字），过不了就不照做并说为什么。
 4. **AI 不能推翻模块读出来的东西**：模块自己认出的料单 / 合同 / 任务单一行不动；AI 只能
    给模块**没认出来**的表补认法，认法不一致时**说一句**（info 级）。规则 > AI（铁律 1）：
-   AI 判错一次是一条「需人工核实」的提醒，规则判错一次是放错单。
+   AI 判错一次是报告里多一条发现，规则判错一次是放错单。
 
 产出
 ----
-AI 的语义意见成为 `CheckFinding`（rule_id `ai-semantic`），**每条都以「AI 看出来的，
-需人工核实」开头**，级别缺省 differ → 提醒、其余 → 说明（`config/check_rules.yaml` 的
-`ai_review` 段，铁律 4；代码层有同样的缺省——升级机器读不到那一段也不会变成错误）。
+AI 的语义意见成为 `CheckFinding`（rule_id `ai-semantic` / `ai-mapping`），级别缺省
+differ → 提醒、其余 → 说明（`config/check_rules.yaml` 的 `ai_review` 段，铁律 4；代码层有
+同样的缺省——升级机器读不到那一段也不会变成错误）。报告与分区认 AI 的发现**按 rule_id 的
+`ai-` 前缀**（`present.bucket_of`），不靠正文里的字。
 AI 认表的经过（照做了哪些、拒了哪些、模型是哪个）以中文写进 `AiCheckResult.notes`，
-界面与报告原样列出；AI 这一步没成（没配模型、mock、超时）也如实说，规则照跑。
+只交给对话里的模型（`bll/ai/file_tools.check_files`）；AI 这一步没成（没配模型、mock、超时）
+时规则照跑，`error` 里是原因。
+2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——每条发现开头的
+「AI 看出来的，需人工核实：」、计数后面的「AI 的判断，需人工核实」、核对页那块
+「AI 核对（模型 X）：AI 看了…」（`describe_lines`）都删了，发现正文照留。
 
 不做的
 ------
@@ -40,7 +45,7 @@ AI 认表的经过（照做了哪些、拒了哪些、模型是哪个）以中�
 - 纯 bll 零 Qt。`from_files.py` / `cross_box.py` **不许反过来 import 本模块**
   ——那两份有「零 AI」的源码扫描测试锁着：模块层仍零 AI。拖进框自动跑那条路 2026-09-27 起由核对页
   按 `bll/ai/availability.llm_available()` 选路，模型可用就走本模块（用户拍板「放进框就自动跑 AI」），
-  不可用退回纯模块并说一句为什么——选路在页面，不在这两份模块里。
+  不可用退回纯模块（2026-10-15 起界面上不再说走没走 AI）——选路在页面，不在这两份模块里。
 """
 
 from __future__ import annotations
@@ -61,8 +66,6 @@ from schemas.order import (
 
 RULE_AI_SEMANTIC = "ai-semantic"
 RULE_AI_MAPPING = "ai-mapping"
-#: 每条 AI 意见的开头。界面与报告靠这几个字分辨「这是 AI 说的」。
-AI_PREFIX = "AI 看出来的，需人工核实："
 
 #: `config/check_rules.yaml` 的 `ai_review` 段读不到时的缺省（升级机器上那份 YAML
 #: 是装机那天铺的，新增的段一行都读不到——2026-09-15 放行前审那条教训）。
@@ -175,26 +178,8 @@ class AiCheckResult:
     model: str = ""
     ok: bool = False
     error: str = ""
-
-    def describe_lines(self) -> list[str]:
-        """给界面 AI 输出区与报告用的几行中文。第一行说 AI 这一步成没成、看了什么。"""
-        if not self.ok:
-            # 2026-09-28 铁律 12：「下面的…」是指路，删；「结果全是模块算的」是这一趟的结果，留
-            return [f"AI 这一步没成：{self.error} 结果全是模块算的。"]
-        by_index = {v.index: v for v in self.views}
-        kinds: list[str] = []
-        for f in self.understanding.get("files") or []:
-            v = by_index.get(f.get("file"))
-            if v is None:
-                continue
-            ak = DOC_KIND_ZH.get(f.get("doc_kind", ""), "其他")
-            mk = DOC_KIND_ZH.get(v.module_kind, v.module_kind or "认不出")
-            same = f.get("doc_kind") == v.module_kind
-            kinds.append(f"文件 {v.index}「{v.name}」是{ak}"
-                         + ("（模块也是）" if same else f"（模块判成{mk}）"))
-        head = (f"AI 核对（模型 {self.model or '配置缺省'}）：AI 看了 {len(self.views)} 份文件"
-                + (f"，认为：{'；'.join(kinds)}" if kinds else "") + "。数字全部由模块算。")
-        return [head] + [f"　· {n}" for n in dedupe_notes(self.notes)]
+    # 原先这里有个 `describe_lines()`：给核对页那块「AI 核对（模型 X）：AI 看了 N 份文件…」
+    # 拼几行话。2026-10-15 那块整个撤了（界面上不说 AI 怎么干的活），方法随之删了。
 
 
 def dedupe_notes(notes) -> list[str]:
@@ -272,7 +257,8 @@ def _fill_view(v: FileView, box, bf, p: dict) -> None:
         if not text.strip():
             v.note = "扫描件或图片：视觉模型没抄出文字，AI 也没看。"
             return
-        v.note = "扫描件或图片：下面的文字是视觉模型逐字抄的，不是原件里的电子文字，要人核。"
+        # 只进提示词（`render_prompt_text` 的「注意：」那一行），不上屏
+        v.note = "扫描件或图片：下面的文字是从图上抄下来的，不是原件里的电子文字。"
         if len(text) > max_chars:
             v.note += f"　正文 {len(text)} 字，只给模型看了前 {max_chars} 字"
             text = text[:max_chars]
@@ -425,9 +411,9 @@ def understand(views: list[FileView], *, cfg: dict | None = None,
             llm_cfg = llm_client.load_llm_config()
         except Exception as exc:    # noqa: BLE001 - 配置坏了如实说
             print(f"[ai_check] 读模型配置失败: {exc!r}", file=sys.stderr, flush=True)
-            return None, "", "读不到模型配置，AI 这一步作废。"
+            return None, "", "读不到模型配置。"
     if llm_cfg.get("mock"):
-        return None, "", "模型是演示（mock）模式，AI 这一步没有真的看文件。"
+        return None, "", "模型是演示（mock）模式，没有真的看文件。"
 
     from bll.ai.llm_client import LlmError, chat, extract_json_object
 
@@ -466,10 +452,10 @@ def understand(views: list[FileView], *, cfg: dict | None = None,
         return None, shown, f"连模型没成：{e}"
     except Exception as e:      # noqa: BLE001 - 细节进日志，界面给人话（铁律 6）
         print(f"[ai_check] 调模型异常: {e!r}", file=sys.stderr, flush=True)
-        return None, shown, "调模型时出错了，AI 这一步作废。"
+        return None, shown, "调模型时出错了。"
     raw = extract_json_object(str(getattr(result, "content", "") or ""))
     if raw is None:
-        return None, shown, "模型返回的不是可解析的结构，AI 这一步作废。"
+        return None, shown, "模型返回的不是可解析的结构。"
     u, dropped = validate_understanding(raw, views)
     u["_dropped"] = dropped
     return u, shown, ""
@@ -760,8 +746,9 @@ def apply_mapping(boxes, views: list[FileView], u: dict, cfg: dict | None = None
                                   and str(getattr(x, "sheet_name", "")) == tv.sheet)]
             bf.doc_kind = "material_list"
             bf.read = True
-            bf.note = ((bf.note + " ") if bf.note else "") + \
-                f"AI 认成料单，模块照它的列映射读出 {n} 行并跑了规则。"
+            # 这一句摆在核对框那一行上（数据）：只说读成了什么，不说谁认的（2026-10-15）
+            where = f"表「{tv.sheet}」" if tv.sheet else ""
+            bf.note = ((bf.note + " ") if bf.note else "") + f"{where}读成料单 {n} 行。"
             notes.append(f"文件 {v.index}「{v.name}」表「{tv.sheet}」：AI 认成逐片明细（{said}），"
                          f"模块照这个映射读出 {n} 行，规则照跑。")
     return notes
@@ -836,7 +823,7 @@ def _foreign_numbers(text: str, corpus: str) -> list[str]:
 
 def ai_findings(u: dict, views: list[FileView],
                 cfg: dict | None = None) -> tuple[list[CheckFinding], list[str], CheckTally | None]:
-    """语义比对与 AI 的其它意见 → 发现。每条以 AI_PREFIX 开头；数字闸门在这里。"""
+    """语义比对与 AI 的其它意见 → 发现（rule_id 以 `ai-` 开头，正文不带署名）；数字闸门在这里。"""
     from bll.ai.sanitize import sanitize_reply
 
     p = _params(cfg)
@@ -866,9 +853,9 @@ def ai_findings(u: dict, views: list[FileView],
         quoted = ""
         if a_text or b_text:
             quoted = f"前者写「{a_text or '未提供'}」，后者写「{b_text or '未提供'}」。"
-        msg = (f"{AI_PREFIX}文件 {va.index}「{va.name}」的「{pr['a']['field']}」与"
+        msg = (f"文件 {va.index}「{va.name}」的「{pr['a']['field']}」与"
                f"文件 {vb.index}「{vb.name}」的「{pr['b']['field']}」{VERDICT_ZH[pr['verdict']]}。"
-               f"{quoted}" + (f"AI 的理由：{why}" if why else ""))
+               f"{quoted}" + (f"理由：{why}" if why else ""))
         out.append(CheckFinding(
             rule_id=RULE_AI_SEMANTIC,
             severity=sev_differ if pr["verdict"] == "differ" else sev_other,
@@ -884,7 +871,7 @@ def ai_findings(u: dict, views: list[FileView],
             n_dropped += 1
             continue
         out.append(CheckFinding(rule_id=RULE_AI_SEMANTIC, severity=sev_other,
-                                message=f"{AI_PREFIX}{text}", where="AI 核对"))
+                                message=text, where="AI 核对"))
 
     for f in u.get("files") or []:
         v = by_index.get(f.get("file"))
@@ -897,9 +884,9 @@ def ai_findings(u: dict, views: list[FileView],
                 why = ""
             out.append(CheckFinding(
                 rule_id=RULE_AI_MAPPING, severity=sev_other,
-                message=(f"{AI_PREFIX}文件 {v.index}「{v.name}」AI 认为是{DOC_KIND_ZH.get(ak, '其他')}"
+                message=(f"文件 {v.index}「{v.name}」是{DOC_KIND_ZH.get(ak, '其他')}"
                          + (f"（{why}）" if why else "")
-                         + f"，模块是按{DOC_KIND_ZH.get(mk, mk)}读的；以模块读出的为准。"),
+                         + f"，按{DOC_KIND_ZH.get(mk, mk)}读的。"),
                 where=f"{v.box} / {v.name}", source_file=v.path))
 
     n_pairs = len(u.get("pairs") or [])
@@ -914,12 +901,10 @@ def ai_findings(u: dict, views: list[FileView],
             bits.append(f"{n_differ} 处认为不是一回事")
         if n_listed - n_differ:
             bits.append(f"{n_listed - n_differ} 处认为一个笼统一个具体")
-        line = f"AI 语义比对：比了 {n_pairs} 处文字，" + "，".join(bits)
-        if n_listed:
-            line += f"（这 {n_listed} 处都标「需人工核实」）"
-        notes.append(line + "。")
-        tally = CheckTally(rule_id=RULE_AI_SEMANTIC, compared=kept, unit="处文字",
-                           note="AI 的判断，需人工核实")
+        # 2026-10-15：原先接「（这 N 处都标「需人工核实」）」、计数挂 note「AI 的判断，需人工核实」，
+        # 那是署名与免责（界面上不说 AI 怎么干的活），删了；比了几处、各怎么判的是数据，留
+        notes.append(f"AI 语义比对：比了 {n_pairs} 处文字，" + "，".join(bits) + "。")
+        tally = CheckTally(rule_id=RULE_AI_SEMANTIC, compared=kept, unit="处文字")
     if n_dropped:
         notes.append(f"AI 有 {n_dropped} 条意见里写了原文里没有的数字，已整条丢掉（它不许算数）。")
     for d in u.get("_dropped") or []:

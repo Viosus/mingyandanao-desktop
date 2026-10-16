@@ -86,8 +86,8 @@ UPLOADING_LABEL = "上传中"
 #: 明言AI 说这一场的状态、拦删除时说的是同一句），这里转引
 from bll.brain.upload_state import STOPPING_LINE, UPLOADING_LINE  # noqa: E402
 #: 转写中那一场卡片上那一行（进度）
-TRANSCRIBING_LINE = "语音转写中，AI 正在整理复盘"
-NOTE_TRANSCRIBING_LINE = "AI 正在整理这条笔记"
+TRANSCRIBING_LINE = "语音转写中"
+NOTE_TRANSCRIBING_LINE = "正在整理这条笔记"
 
 
 def _get(m: Any, key: str, default: Any = None) -> Any:

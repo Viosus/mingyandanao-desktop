@@ -2,10 +2,10 @@
 
 锁五件事，每件都连着「口径不许变」那一半一起锁：
 - 读后记录一次 evaluate 一条 `IN` 查询（`ai_read.known_facts`），`model_evidence` 与 `pending_files` 共用，
-  图纸行不去取；表不在时本机那份照用、`facts_store.where()` 那句照说；
+  图纸行不去取；表不在时本机那份照用（2026-10-15 起「只存在这台机器上」那一句不说了）；
 - 三种表单草稿一条查询（`COALESCE(order_id, -1)` 那样比单号），人工答案与 `answers.load` 一字不差；
 - 后台那一单只 `evidence.load` 一次；读完文件**存下了东西**才再算一遍；`|retry` 记号逐字不变；
-  模型用不上时不进 `read_order`、照原话说「AI 这次没读：原因」；
+  模型用不上时不进 `read_order`（2026-10-15 起不再说「AI 这次没读：原因」）；
 - 客户写法表一轮一份（`evidence.CustomerNames`），判据逐字同 `customer_overview.match_names` /
   `customers.get_customer`，`forget_customer_names` 之后重读，下一轮绝不沿用上一轮的；
 - 矢量图纸 PDF 与超过 `ai.max_file_mb` 的文件记成「没读成」、不交给模型；`ai.max_file_mb` 等于代码缺省时
@@ -115,7 +115,8 @@ def test_one_evaluate_reads_the_facts_table_once(tmp_path):
     count = _Count(conn)
     res = service.evaluate(conn, oid)
     assert count.n("inbox_facts") == 1                       # 原先每份文件两趟（model_evidence + pending_files）
-    assert "还有 3 份文件没交给 AI 读" in res.notes
+    # 「还有 N 份文件没交给 AI 读」2026-10-15 删了（讲 AI 怎么干的活）
+    assert not any("AI" in n for n in res.notes), res.notes
     # 一单七份文件：原先 28 条。2026-10-14 起收件规则开关关着也读一次规则表（收件检查项不受开关管）：+2 条
     # （PRAGMA database_list 认库 + SELECT rules）
     assert count.n() <= 16, count.sql
@@ -131,11 +132,11 @@ def test_drawing_rows_are_not_looked_up_for_model_evidence(tmp_path):
     count = _Count(conn)
     ai_read.known_facts(conn, data, inbox_settings(), fresh=True)
     assert sha not in count.sql[-1]                           # 图纸的指纹不在 IN 里
-    found, _notes = ai_read.model_evidence(conn, data, inbox_settings())
+    found = ai_read.model_evidence(conn, data, inbox_settings())
     assert not [e for e in found if e.value == "李四"]
 
 
-def test_missing_facts_table_falls_back_to_this_machine_and_says_so(tmp_path):
+def test_missing_facts_table_falls_back_to_this_machine(tmp_path):
     conn, oid, loose = _seven(tmp_path)
     ver = int(inbox_settings().get("spec_version") or 1)
     sha = conn.execute("SELECT sha256 FROM files WHERE id = ?", (loose[0],)).fetchone()[0]
@@ -145,8 +146,11 @@ def test_missing_facts_table_falls_back_to_this_machine_and_says_so(tmp_path):
                                        "ok": True}, model="m", spec_version=ver) == "本机"
     facts_store.reset_probe()
     res = service.evaluate(conn, oid)
-    assert facts_store.where() in res.notes                   # 「只存在这台机器上」那句照说
-    assert "还有 5 份文件没交给 AI 读" in res.notes            # 库里那三份没了，本机那份照用（六份减一）
+    # 本机那份照用；「只存在这台机器上」「还有 N 份文件没交给 AI 读」两句 2026-10-15 删了（铁律 12 延伸）
+    assert any(e.value == "张三" for r in res.items if r.spec.key == "salesman" for e in r.evidences)
+    assert not any("只存在这台机器上" in n or "AI" in n for n in res.notes), res.notes
+    todo, _old = ai_read.pending_files(conn, evidence.load(conn, oid), inbox_settings())
+    assert len(todo) == 5                                     # 库里那三份没了，本机那份照用（六份减一）
 
 
 # ---------------------------------------------------------------- 3 三种草稿一条查询
@@ -193,7 +197,7 @@ def test_model_unavailable_round_does_not_enter_read_order(tmp_path, monkeypatch
     count = _Count(conn)
     got = _round(conn, oid)
     assert [k for k, _v in got] == ["ev", "said"]
-    assert got[1][1] == "AI 这次没读：没配模型"                 # 原话一字不差
+    assert got[1][1] == ""                                    # 2026-10-15 起不说「AI 这次没读：…」
     assert not got[0][1].fingerprint.endswith("|retry")
     # 原先 80 条；2026-10-15 工厂能不能做改由 AI 照知识库判，一轮多读一次公司知识（AI 规则 + 知识页两条）
     assert count.n() <= 24, count.sql
@@ -219,8 +223,8 @@ def test_reading_files_re_evaluates_with_the_same_rows(tmp_path, model):
     assert len(evs) == 2 and len(model) == 3                  # 存下了东西：再算一遍
     assert count.n("SELECT * FROM orders WHERE id") == 1               # 两次 evaluate + read_order 共用一份
     assert count.n("FROM customers") <= 3                     # 写法表一轮一份
-    assert "还有 3 份文件没交给 AI 读" in evs[0].notes
-    assert not any("没交给 AI 读" in n for n in evs[1].notes)  # 第二次重取了读后记录
+    # 「还有 N 份文件没交给 AI 读」2026-10-15 删了；第二次照样重取读后记录（下面那句记号与上面的计数钉着）
+    assert not any("AI" in n for n in evs[0].notes + evs[1].notes)
     assert evs[0].fingerprint == evs[1].fingerprint and not evs[1].fingerprint.endswith("|retry")
 
 
@@ -241,17 +245,16 @@ def test_transient_failure_marks_the_fingerprint_without_re_evaluating(tmp_path,
     assert len(calls) == 1                                    # 什么都没存：不再算
     assert len(evs) == 2 and evs[1].fingerprint == evs[0].fingerprint + "|retry"   # 记号逐字不变
     assert evs[1].items is evs[0].items                       # 同一份结论，只换记号
-    assert got[-1] == ("said", "《下单资料.txt》这次没读成：连不上；《聊天记录.txt》这次没读成：连不上；"
-                                "《补充.txt》这次没读成：连不上")
+    assert got[-1] == ("said", "")                            # 「《X》这次没读成：…」2026-10-15 起不说
 
 
-def test_stored_failure_re_evaluates_and_says_it(tmp_path, monkeypatch):
+def test_stored_failure_re_evaluates_without_a_word(tmp_path, monkeypatch):
     conn, oid, _loose = _seven(tmp_path)
     monkeypatch.setattr(availability, "llm_available", lambda *a, **k: (True, ""))
     monkeypatch.setattr(ai_read, "read_one", lambda *a, **k: ai_read.FileFacts(ok=False, note="没按格式回答"))
     evs = [v for k, v in _round(conn, oid) if k == "ev"]
-    assert len(evs) == 2
-    assert "《下单资料.txt》AI 没读成：没按格式回答" in evs[1].notes
+    assert len(evs) == 2                                      # 存下了「没读成」：再算一遍
+    assert not any("没读成" in n for n in evs[1].notes)       # 2026-10-15 起「《X》AI 没读成：…」不说了
 
 
 # ---------------------------------------------------------------- 5 客户写法表
@@ -333,7 +336,7 @@ def test_vector_drawing_pdf_is_recorded_as_not_read_when_drawings_are_off(tmp_pa
     ai_read.read_order(conn, oid)
     assert len(model) == 2                                    # 另两份照读，图纸那份一个字没发
     res = service.evaluate(conn, oid)
-    assert f"《立面图.pdf》AI 没读成：{ai_read.NOT_READ_DRAWING_PDF}" in res.notes
+    assert not any("立面图.pdf" in n for n in res.notes)       # 2026-10-15 起「AI 没读成」那一句不说了
 
 
 def test_vector_drawing_pdf_text_layer_is_read_when_drawings_are_on(tmp_path, model, monkeypatch):
@@ -363,7 +366,7 @@ def test_files_over_the_cap_are_not_sent(tmp_path, model):
     data = evidence.load(conn, oid)
     f = next(x for x in data.files if x["id"] == loose[0])
     text, transcribed, why = ai_read.source_text(conn, data, f, settings=settings)
-    assert (text, transcribed) == ("", False) and why.startswith("文件有 ") and "超过交给 AI 读的上限" in why
+    assert (text, transcribed) == ("", False) and why.startswith("文件有 ") and "超过读文件的上限" in why
     assert ai_read.source_text(conn, data, f, settings=inbox_settings({"ai": {"max_file_mb": 0}}))[0]  # 0 = 不设
     assert ai_read.max_file_bytes(inbox_settings()) == ai_read.MAX_FILE_MB * 1024 * 1024
     assert ai_read.max_file_bytes({}) == ai_read.MAX_FILE_MB * 1024 * 1024    # 数据盘与模板都没有这一格

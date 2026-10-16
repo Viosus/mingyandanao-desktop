@@ -3,8 +3,9 @@
 
 锁（用户拍板「要点一页 + 全文检索」「照现在的权限」）：
 - 两页的键：要点是制度文档 / 都适用 / 全阶段 / 应带；全文是参考资料（永不整页进提示词，只按问题检索）；
-- 要点里原文没有的数，那一条丢掉并报数；一条都没剩就不存要点、照存全文并说原因；超长从后往前去掉；
-- 模型没配（演示模式）照样存全文，原因说出来；
+- 要点里原文没有的数，那一条丢掉；一条都没剩就不存要点、照存全文并说「要点没写成」；超长从后往前去掉
+  （2026-10-15 起丢了几条、去掉几条不报数，没写成的原因不上屏，铁律 12 延伸）；
+- 模型没配（演示模式）照样存全文；
 - 「照现在的权限」：有「审核确认」的人导入就生效，没有的是待确认；字是视觉模型认的两页一律待确认；
 - 同一份文件（按内容）导过就不再导，只缺一页时只补那一页——要点在就不再问模型；
 - 停下来正在整理的那一份一页都不存、后面不碰；库那边出错就停、不读不问模型；读不出两页都不存；
@@ -94,6 +95,8 @@ def test_a_text_file_becomes_a_summary_page_and_a_reference_page(conn, tmp_path,
         ("doc", "any", "any", "global", 2)
     assert summary.title == "钢化工艺（要点）"
     assert summary.body.startswith(D.head_line("钢化工艺"))
+    # 2026-10-15 起开头只写「《X》要点：」（原先「AI 按《X》整理的要点……细节以原文为准」，铁律 12 延伸）
+    assert summary.body.startswith("《钢化工艺》要点：") and "AI" not in summary.body.splitlines()[0]
     assert "- 中空玻璃间隔条用 12A 铝条，充氩气" in summary.body
     assert {full.status, summary.status} == {"confirmed"}
     assert full.owner == summary.owner == ""                  # 公司共享
@@ -108,7 +111,8 @@ def test_without_review_rights_both_pages_wait_for_confirmation(conn, tmp_path, 
     out = D.import_item(conn, D.Item(name="a.txt", path=str(_txt(tmp_path, "a.txt"))), chat_fn=_chat(GOOD))
     assert out.ok
     assert {p.status for p in _pages(conn)} == {"pending"}
-    assert "没有「审核确认」权限" in out.said and "确认之前不会发给 AI" in out.said
+    assert "没有「审核确认」权限" in out.said and "都是待确认" in out.said
+    assert "发给 AI" not in out.said                          # 2026-10-15 起不说「确认之前不会发给 AI」
 
 
 def test_pages_read_by_the_vision_model_always_wait_for_confirmation(conn, tmp_path, as_user, monkeypatch) -> None:
@@ -117,8 +121,8 @@ def test_pages_read_by_the_vision_model_always_wait_for_confirmation(conn, tmp_p
     monkeypatch.setattr(D, "read_full", lambda *a, **k: D.Full(title="样图", body=SOURCE, ok=True, by_model=True))
     out = D.import_item(conn, D.Item(name="样图.png", path=str(_txt(tmp_path, "样图.png"))), chat_fn=_chat(GOOD))
     assert out.ok
-    assert {p.status for p in _pages(conn)} == {"pending"}
-    assert "视觉模型" in out.said
+    assert {p.status for p in _pages(conn)} == {"pending"}    # 判据不动：模型认的字一律待确认
+    assert "都是待确认" in out.said and "视觉模型" not in out.said   # 2026-10-15 起不说「字是视觉模型认的」
 
 
 def test_a_picture_is_not_read_in_demo_mode(conn, tmp_path, as_user) -> None:
@@ -139,8 +143,8 @@ def test_a_point_with_a_number_not_in_the_source_is_dropped(conn, tmp_path, as_u
     reply = dict(GOOD, points=GOOD["points"] + ["钢化炉最大加工宽度 4200mm"])
     out = D.import_item(conn, D.Item(name="b.txt", path=str(_txt(tmp_path, "b.txt"))), chat_fn=_chat(reply))
     summary = next(p for p in _pages(conn) if p.kind == "doc")
-    assert "4200" not in summary.body
-    assert "1 条要点里有原文里找不到的数字，没收" in out.said
+    assert "4200" not in summary.body                         # 闸门照旧
+    assert "原文里找不到的数字" not in out.said                # 2026-10-15 起丢了几条不报数（讲 AI 怎么写的）
 
 
 def test_a_decimal_split_by_a_space_in_the_source_still_counts(conn, tmp_path, as_user) -> None:
@@ -162,15 +166,15 @@ def test_when_no_point_survives_only_the_full_text_is_kept(conn, tmp_path, as_us
     out = D.import_item(conn, D.Item(name="c.txt", path=str(_txt(tmp_path, "c.txt"))), chat_fn=_chat(reply))
     kinds = [p.kind for p in _pages(conn)]
     assert kinds == ["reference"]
-    assert out.ok and "要点没写成" in out.said and "2 条要点里有原文里找不到的数字" in out.said
+    assert out.ok and "要点没写成" in out.said and "原文里找不到的数字" not in out.said
 
 
-def test_demo_mode_keeps_the_full_text_and_says_why_there_is_no_summary(conn, tmp_path, as_user) -> None:
-    """conftest 把模型钉成演示模式：不问模型、只存全文、原因照说。"""
+def test_demo_mode_keeps_the_full_text_and_says_there_is_no_summary(conn, tmp_path, as_user) -> None:
+    """conftest 把模型钉成演示模式：不问模型、只存全文、说一句「要点没写成」。"""
     as_user("kb.review")
     out = D.import_item(conn, D.Item(name="d.txt", path=str(_txt(tmp_path, "d.txt"))))
     assert [p.kind for p in _pages(conn)] == ["reference"]
-    assert "要点没写成：模型是演示模式" in out.said
+    assert "要点没写成" in out.said and "演示模式" not in out.said   # 2026-10-15 起没写成只说这一句，原因留在 note
 
 
 def test_a_long_summary_is_trimmed_from_the_end(conn, tmp_path, as_user) -> None:
@@ -182,7 +186,7 @@ def test_a_long_summary_is_trimmed_from_the_end(conn, tmp_path, as_user) -> None
     summary = next(p for p in _pages(conn) if p.kind == "doc")
     assert len(summary.body) <= 400 and summary.body.splitlines()[1].startswith("- 甲：")
     assert "癸：" not in summary.body                   # 从最后一条往前去掉
-    assert "要点超过 400 字" in out.said
+    assert "要点超过" not in out.said                          # 2026-10-15 起去掉几条不报数
 
 
 def test_the_same_file_is_not_imported_twice_and_the_model_is_not_asked_again(conn, tmp_path, as_user) -> None:

@@ -52,7 +52,8 @@ def test_scanned_pdf_is_sent_whole_instead_of_rendered() -> None:
     name, data = c.raw_pdf
     assert name.endswith(".pdf") and data[:4] == b"%PDF"
     assert not c.images, "走了直发就不该再渲染一份图（白花一倍 token）"
-    assert "整份交给 qwen 自己认" in c.note
+    # 2026-10-15：note 只说事实（没有文字层），不讲交给谁认
+    assert "没有文字层" in c.note and "qwen" not in c.note and "模型" not in c.note
 
 
 def test_too_many_pages_falls_back_to_rendering(monkeypatch) -> None:
@@ -108,7 +109,7 @@ def test_the_direct_path_is_actually_used(monkeypatch) -> None:
     monkeypatch.setattr(client, "chat", fake_chat)
     got = extract_text(read_content(_scan()))
     assert got.ok and got.text == "认出来的字"
-    assert got.needs_review and "直接读 PDF" in got.method
+    assert got.needs_review and got.method == "整份读 PDF"       # 2026-10-15 读法里不写 qwen
     assert seen.get("use_vision") is not True, "vision 段实测拒收 PDF"
     parts = seen["messages"][0]["content"]
     assert any(p.get("type") == "file" for p in parts)

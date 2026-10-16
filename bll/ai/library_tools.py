@@ -13,8 +13,10 @@
    `stores.set_doc_kind`——与资源页、对话页按钮走的是同一个函数，口径一个字不差（删文件只删档案与解析内容、
    原件与云端对象不动；删合同号只删这一行、名下的东西解绑）。
 2. **写操作一律 readonly=False，过确认卡片**；每个写函数配一个 `preview_*`，返回摆在确认卡上的几行
-   （「动的是：…」「删掉之后：…」，开头在 `activity/chat_activity._CARD_FACT_PREFIXES` 里），人看得懂自己在确认什么
+   （「动的是：…」，开头在 `activity/chat_activity._CARD_FACT_PREFIXES` 里），人看得懂自己在确认什么
    （铁律 2 的「参数原值回显」）。预览查不到就返回空列表，绝不抛、不拦确认。
+   2026-10-15 用户「检查所有页面上的提醒文字，全删」：原先还有一行「删掉之后：…找不回来」，删了，
+   确认卡只留问题 + 对象（连带删掉的东西算对象，并进「动的是」）。
 3. **删对话不许删眼前这一个**（handler 拿得到 ctx.session_id）：删掉正在说话的这个对话，这一轮的回答就没处存了。
 4. 写操作的返回句会印在确认卡上，按铁律 12 只说结果与原因。
 5. 找文件只读、只交 file_id / 文件名 / 单据类型 / 所属合同号 / 客户 / 登记时间，**不交本机路径**
@@ -187,8 +189,8 @@ def preview_file_delete(conn: sqlite3.Connection, args: dict) -> list[str]:
         f"#{i}《{name_of(rows[i]) or '无文件名'}》（{doc_kind_zh(rows[i].get('doc_kind'))}，"
         f"{('合同号 ' + rows[i]['contract_no']) if rows[i].get('contract_no') else '还没挂单'}）"
         for i in ids if i in rows)
-    lines = [f"动的是：删除 {len(rows)} 份文件：{names}",
-             "删掉之后：档案记录连同由它解析出的任务单、料单、合同一起删掉，找不回来"]
+    # 2026-10-15：确认卡只留问题 + 对象（铁律 12 延伸）——连带删掉的解析内容并进「动的是」，「找不回来」删了
+    lines = [f"动的是：删除 {len(rows)} 份文件（连同由它解析出的任务单、料单、合同）：{names}"]
     missing = [i for i in ids if i not in rows]
     if missing:
         lines.append("动的是：库里已经没有的编号（不会动）：" + "、".join(f"#{i}" for i in missing))
@@ -238,8 +240,8 @@ def preview_order_delete(conn: sqlite3.Connection, args: dict) -> list[str]:
         return []
     names = "；".join(f"「{o.get('contract_no') or '未提供'}」（客户 {o.get('customer') or '未提供'}，"
                      f"项目 {o.get('project_name') or '未提供'}）" for o in found)
-    lines = [f"动的是：删除 {len(found)} 个合同号：{names}",
-             "删掉之后：这一行找不回来；名下的文件、任务单、料单、合同、报价只是解绑，内容都还在"]
+    # 2026-10-15：「删掉之后：这一行找不回来；名下的…只是解绑」那一行后果说明删了（确认卡只留问题 + 对象）
+    lines = [f"动的是：删除 {len(found)} 个合同号：{names}"]
     if missing:
         lines.append("动的是：没找到的（不会动）：" + "、".join(f"「{n}」" for n in missing))
     return lines
@@ -384,7 +386,7 @@ def preview_chat_session_delete(conn: sqlite3.Connection, args: dict) -> list[st
         return []
     names = "；".join(f"「{r['title'] or '新对话'}」（编号 {r['id']}，{counts.get(int(r['id']), 0)} 条记录）"
                      for r in rows)
-    return [f"动的是：删除 {len(rows)} 个对话：{names}", "删掉之后：里面的记录一起删掉，找不回来"]
+    return [f"动的是：删除 {len(rows)} 个对话：{names}"]
 
 
 def sessions_list(conn: sqlite3.Connection, args: dict) -> str:

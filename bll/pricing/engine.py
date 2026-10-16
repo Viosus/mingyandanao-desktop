@@ -118,14 +118,13 @@ class Quote:
         return round(base, 2)
 
     def summary_text(self) -> str:
-        """一句中文人话。算不全时如实说，不给半截数字。"""
+        """一句中文人话。算不全时如实说，不给半截数字（2026-10-15 起不接「先把这几行补齐」那半句下一步）。"""
         n = len(self.lines)
         if not n:
             return "没有可报价的料单明细。"
         bad = self.needs_input_lines
         if bad:
-            return (f"共 {n} 行，其中 {len(bad)} 行算不出价（缺参数），"
-                    f"所以**合计暂不给出**——先把这 {len(bad)} 行补齐。".replace("**", ""))
+            return f"共 {n} 行，其中 {len(bad)} 行算不出价（缺参数），合计暂不给出。"
         return f"共 {n} 行，合计面积 {_num(self.total_area_m2)} ㎡，合计金额 {_num(self.total_amount)} 元。"
 
 

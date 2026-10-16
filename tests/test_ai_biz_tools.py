@@ -155,10 +155,11 @@ def test_todo_previews(conn):
     assert bt.preview_todo_update(conn, {"key": "manual:nope", "done": True}) == []
     assert bt.preview_todo_update(conn, {"key": key, "title": ""}) == []
     lines = bt.preview_todo_delete(conn, {"keys": [key]})
-    assert lines == ["动的是：删除待办「催料单」", "删掉之后：找不回来"]
+    # 2026-10-15：确认卡只留问题 + 对象，「删掉之后：找不回来」那一行删了
+    assert lines == ["动的是：删除待办「催料单」"]
     assert bt.preview_todo_delete(conn, {"keys": ["manual:nope"]}) == []
     for line in lines:
-        assert line.startswith(("动的是：", "删掉之后："))
+        assert line.startswith("动的是：")
 
 
 # ================================================================ AI 收件箱
@@ -297,8 +298,7 @@ def test_price_books_lists_books_and_one_book(conn, price_ok):
 def test_price_rows_delete_and_preview(conn, price_ok):
     _seed_pricing(conn)
     lines = bt.preview_price_rows_delete(conn, {"table": "price_items", "ids": [1, 9]})
-    assert lines[0] == "动的是：删除价目行 #1「6厚钢化」，单价 128 元/㎡"
-    assert lines[1].startswith("删掉之后：")
+    assert lines == ["动的是：删除价目行 #1「6厚钢化」，单价 128 元/㎡"]   # 「删掉之后：…」2026-10-15 删了
     said = bt.price_rows_delete(conn, {"table": "price_items", "ids": [1, 9]})
     assert said == "已删除 1 条价目行（编号 1）。编号 9 已经不在了。"
     assert [r[0] for r in conn.execute("SELECT id FROM price_items")] == [2]
@@ -423,10 +423,10 @@ def test_normalize_previews(conn, as_user):
     assert add == ["动的是：新加归一词条「钢」统一写成「钢化」（品名），存成待确认的提议（没有「维护 AI 规则」权限）"]
     assert bt.preview_normalize_add(conn, {"dict_type": "品名"}) == []
     dele = bt.preview_normalize_delete(conn, {"ids": [a, 99]})
-    assert dele[0] == f"动的是：删除归一词条 #{a}「精磨」统一写成「精磨边」（品名）" and dele[1].startswith("删掉之后：")
+    assert dele == [f"动的是：删除归一词条 #{a}「精磨」统一写成「精磨边」（品名）"]   # 「删掉之后：…」2026-10-15 删了
     assert bt.preview_normalize_delete(conn, {"ids": [99]}) == []
     conf = bt.preview_normalize_confirm(conn, {"ids": [a, b]})
-    assert conf == [f"动的是：确认归一词条 #{a}「精磨」统一写成「精磨边」（品名），确认之后核对时生效"]
+    assert conf == [f"动的是：确认归一词条 #{a}「精磨」统一写成「精磨边」（品名）"]   # 后果说明 2026-10-15 删了
     assert bt.preview_normalize_confirm(conn, {"ids": [b]}) == []
 
 

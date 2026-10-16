@@ -314,16 +314,12 @@ def _open_picture(src: Path, fmt: str, thumbnail_dir) -> AnyDrawing:
     out = AnyDrawing(path=str(src), fmt=fmt, readable=False)
     out.thumbnail_path = _make_preview(src, thumbnail_dir)
 
+    # 2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒——「得走识别 + 自检 + 逐格人工核对那条路，
+    # 识别结果实测经常出错」那半句删了，只说读不出（扫描件与图片永不自动入库的闸门在 scanner.can_auto_parse，没动）
     if fmt == "pdf_scan":
-        out.note = (
-            "这份 PDF 是扫描件（没有文字层），读不出图内文字。"
-            "要把上面的内容录进来，得走「识别 + 自检 + 逐格人工核对」那条路——"
-            "识别结果实测经常出错，不能直接入库。")
+        out.note = "这份 PDF 是扫描件（没有文字层），读不出图内文字。"
     else:
-        out.note = (
-            "这是图片（手绘图或拍照件），没有可靠的自动读取方式。"
-            "要把上面的料单内容录进来，得走「识别 + 自检 + 逐格人工核对」那条路——"
-            "识别结果实测经常出错，不能直接入库。")
+        out.note = "这是图片（手绘图或拍照件），读不出图内文字。"
     return out
 
 

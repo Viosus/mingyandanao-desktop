@@ -259,10 +259,10 @@ def test_cancel_asks_the_job_to_stop() -> None:
 
 
 # ── 2026-09-27 第二轮 S7：退出确认说哪句（`quit_note` / `busy_quit_note`） ───────────────
-# 缺省那句是「退出会等它做完再关」（写请求打断不了，C34）；上传录音退出会被中断并清理，自带一句。
-# 自带那句的原文归会话记录页，这里用一句同样意思的字面量——这份用例只管「自带的话原样说出来」。
+# 缺省那句只说在做什么、还没做完（2026-10-15 起「退出会等它做完再关……」那半句删了：界面上不留提醒）；
+# 上传录音自带一句。自带那句的原文归会话记录页，这里用同一句字面量——这份用例只管「自带的话原样说出来」。
 
-_OWN_NOTE = "正在上传录音，还没传完；退出会中断上传、删掉服务器上那场空记录（最多等十几秒），这次上传作废。"
+_OWN_NOTE = "正在上传录音，还没传完。"
 
 
 def _blocking(release: threading.Event):
@@ -299,7 +299,7 @@ def test_nothing_running_says_nothing() -> None:
 
 
 def test_a_running_write_with_its_own_note_says_exactly_that() -> None:
-    """自带的那句原样说出来，不拼缺省那句「会等它做完」（对会被中断的上传那是假话）；读请求不算。"""
+    """自带的那句原样说出来，不拼缺省那句；读请求不算。"""
     release = threading.Event()
     upload = BrainTask(_blocking(release), client_factory=_FakeClient, label="正在上传录音",
                        writes=True, quit_note=_OWN_NOTE)
@@ -309,26 +309,26 @@ def test_a_running_write_with_its_own_note_says_exactly_that() -> None:
     try:
         note = brain_tasks.busy_quit_note()
         assert note == _OWN_NOTE
-        assert "等它做完" not in note
+        assert "读请求" not in note
     finally:
         _stop_all(release, upload, read)
     assert brain_tasks.busy_quit_note() == ""
 
 
 def test_a_running_write_without_a_note_gets_the_default_sentence_once() -> None:
-    """没自带的用缺省句（C34：等它做完、看不到结果、等多久说个数）；同一句只说一遍。
-    2026-09-28 铁律 12：原先末尾「下次打开先刷新看看存上没有，别重复新建」是下一步，删了——这里钉它不再回来。"""
+    """没自带的用缺省句；同一句只说一遍。2026-09-28 铁律 12：原先末尾「下次打开先刷新看看存上没有，
+    别重复新建」是下一步，删了；2026-10-15 起「退出会等它做完再关（每次请求最多约 N 秒），只是这次看不到结果」
+    那半句也删了——这里钉它们不再回来。"""
     release = threading.Event()
     write = BrainTask(_blocking(release), client_factory=_FakeClient, label="正在新建客户", writes=True)
     twin = BrainTask(_blocking(release), client_factory=_FakeClient, label="正在新建客户", writes=True)
     _start_all(write, twin)
     try:
         note = brain_tasks.busy_quit_note()
-        assert note == brain_tasks.default_quit_note("正在新建客户")
-        assert note.startswith("正在新建客户，还没做完。")
-        assert "等它做完" in note and "看不到结果" in note
+        assert note == brain_tasks.default_quit_note("正在新建客户") == "正在新建客户，还没做完。"
+        assert "等它做完" not in note and "看不到结果" not in note
         assert "别重复新建" not in note and "下次打开" not in note
-        assert "约 25 秒" in note                                  # 缺省连接 5 秒 + 读取 20 秒
+        assert "秒" not in note and "分钟" not in note
         assert "\n" not in note
     finally:
         _stop_all(release, write, twin)
@@ -354,22 +354,16 @@ def test_every_running_write_gets_its_own_line() -> None:
         _stop_all(release, upload, write, silent)
 
 
-def test_default_quit_note_counts_the_wait_from_the_config(monkeypatch) -> None:
-    """等多久按 `config/brain.yaml` 的连接 + 读取两个超时说；满两分钟改说分钟；读不出配置按缺省 25 秒。"""
+def test_default_quit_note_does_not_read_the_config_or_say_how_long(monkeypatch) -> None:
+    """2026-10-15 界面上不留提醒：缺省那句不再按 `config/brain.yaml` 说要等多久，也就不读配置——
+    配置读不出来时照样是同一句。"""
     from bll.brain import settings as brain_settings
 
-    class _Slow:
-        connect_s = 5
-        read_s = 175
-
-    monkeypatch.setattr(brain_settings, "load_settings", lambda: _Slow())
-    assert "每次请求最多约 3 分钟" in brain_tasks.default_quit_note("正在保存客户")
-
     def _broken():
-        raise OSError("配置文件读不出来")
+        raise AssertionError("退出那句话不该去读配置")
 
     monkeypatch.setattr(brain_settings, "load_settings", _broken)
-    assert "每次请求最多约 25 秒" in brain_tasks.default_quit_note("正在保存客户")
+    assert brain_tasks.default_quit_note("正在保存客户") == "正在保存客户，还没做完。"
 
 
 # ── 2026-09-27 第二轮 S7 复核：`busy_reason` 退役；`interrupts_on_quit` / `interrupting_tasks` ─────
@@ -434,9 +428,9 @@ def test_a_flagged_read_task_still_says_why() -> None:
 # × 不问，人以为已经关了、马上重开，新进程里那颗键亮着，同一场跑两轮。它举 `asks_on_quit`，
 # × 按 `asking_tasks()` 问；`interrupting_tasks()` 照旧只数会被中断的，并且就是 `asking_tasks()`
 # 会被中断那一半的来源（第三轮复核 #212，见本文件末尾两条）。
-# 那句原文归会话记录页（`rerun_quit_note`），这里用同样意思的字面量。
+# 那句原文归会话记录页（`rerun_quit_note`），这里用同一句字面量（2026-10-15 起只说在做什么）。
 
-_RERUN_NOTE = "正在重新生成复盘，还没做完；退出会等它做完再关（最多约 3 分钟），这次看不到结果。"
+_RERUN_NOTE = "正在重新生成复盘，还没做完。"
 
 
 def test_asks_on_quit_defaults_off_and_is_a_plain_attribute() -> None:

@@ -93,7 +93,7 @@ def conn():
 
 @pytest.fixture
 def no_model(monkeypatch):
-    """立面图统计那一步 qwen 打桩：表照出，说明页写着没调模型。"""
+    """立面图统计那一步 qwen 打桩：表照出（2026-10-15 起说明页不再说调没调模型）。"""
     from bll.formats import glass_takeoff as G
 
     monkeypatch.setattr(G, "review_with_ai", lambda read, **kw: G.AiReview(note="打桩：没调模型。"))
@@ -271,7 +271,8 @@ def test_drawing_sheets_two_drawings_make_one_list_with_library_names(tmp_path, 
     assert path, said
     out = Path(path)
     assert out.name.startswith("图纸清单_01-加工图等2份_")
-    assert "数字未经核对" in said, "要人核的那一句原样交回"
+    # 2026-10-15：图纸清单那句「数字未经核对，不入库、不进报价」删了（界面上不留提醒），这里也不该再有
+    assert "未经核对" not in said
     assert "c0ffee" not in said
     assert _files(conn) == [{"id": fid, "src_path": path, "doc_kind": "drawing_sheets"}]
     wb = openpyxl.load_workbook(path)

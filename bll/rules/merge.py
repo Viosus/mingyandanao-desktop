@@ -9,6 +9,7 @@
 - 合并稿里**多出来的数字**（两条原文里都没有的）一样不给——那是编的；
 - 两条用在的地方（功能 / 单据 / 阶段）不一样时不给合并稿：合到哪边是人的决定，不是模型的。
 只给「重复」的那一种：矛盾的两条合并，等于让模型替人决定照哪边——那是审核的事。
+2026-10-15 用户：界面上不说 AI 怎么干的活（铁律 12 延伸）——没写成的那几句改成「合并稿没写成：原因」，不再拿 AI 当主语。
 
 纯 bll、零 Qt。
 """
@@ -96,7 +97,7 @@ def draft(a: Page, b: Page, *, cfg: dict | None = None, llm_cfg: dict | None = N
     except Exception:  # noqa: BLE001
         model, llm_cfg = "", llm_cfg or {}
     if (llm_cfg or {}).get("mock"):
-        return Merged(note="现在是 mock 模式，没有让 AI 写合并稿。")
+        return Merged(note="合并稿没写成：演示模式不调用模型。")
     prompt = _PROMPT.format(ta=a.title, ba=a.body.strip(), tb=b.title, bb=b.body.strip())
     fn = chat_fn
     if fn is None:
@@ -106,7 +107,7 @@ def draft(a: Page, b: Page, *, cfg: dict | None = None, llm_cfg: dict | None = N
                     thinking=False, should_stop=should_stop)
     except Exception as exc:  # noqa: BLE001
         print(f"[rule-merge] 让 AI 写合并稿没成: {exc!r}", file=sys.stderr, flush=True)
-        return Merged(note="这一次没能让 AI 写合并稿（连不上模型或超时了）。")
+        return Merged(note="合并稿没写成：连不上模型服务或超时了。")
     if getattr(result, "stopped", False) or getattr(result, "truncated", False):
         return Merged(note="合并稿没写完。")
     from bll.ai.llm_client import extract_json_object
@@ -115,7 +116,7 @@ def draft(a: Page, b: Page, *, cfg: dict | None = None, llm_cfg: dict | None = N
     title = str((obj or {}).get("title") or "").strip()
     body = str((obj or {}).get("body") or "").strip()
     if not title or not body:
-        return Merged(note="AI 回的不是能读的合并稿。")
+        return Merged(note="合并稿没写成：模型回的不是能读的合并稿。")
     try:
         from bll.ai.sanitize import sanitize_reply
 

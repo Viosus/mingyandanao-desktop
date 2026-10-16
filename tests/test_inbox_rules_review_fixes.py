@@ -161,35 +161,6 @@ def test_waive_and_ask_are_logged_with_the_action_old_clients_can_read(tmp_path,
     assert "收件箱补答，是否有返利：（空） 改成 不算缺：这家从来不谈返利，标为这一单不算缺" in texts
 
 
-# ======================================================================= 「不算缺」小窗数没读到的文件：一条查询
-
-def test_counting_unread_files_asks_the_database_once(tmp_path):
-    from bll.inbox import ai_read, facts_store
-
-    conn = new_db(tmp_path)
-    oid = add_order(conn, contract_no="JX261004003")
-    for i in range(12):
-        add_file(conn, oid, f"资料{i}.xls", doc_kind="contract")
-    add_file(conn, oid, "图.dwg", kind="dwg")
-    files = [dict(r) for r in conn.execute("SELECT * FROM files WHERE order_id = ? ORDER BY id", (oid,))]
-    settings = _settings()
-    ver = int(settings.get("spec_version") or 1)
-    facts_store.put(conn, ai_read.fact_key(files[0]), {"ok": True, "items": []}, model="m", spec_version=ver)
-    facts_store.put(conn, ai_read.fact_key(files[1]), {"ok": False, "items": []}, model="m", spec_version=ver)
-    seen: list = []
-    conn.set_trace_callback(seen.append)
-    try:
-        got = ai_read.unread(conn, files, settings)
-    finally:
-        conn.set_trace_callback(None)
-    asked = [s for s in seen if "inbox_facts" in s]
-    assert len(asked) == 1, asked
-    # 2026-10-11 起图纸也读：那张 DWG 算「还没读的」，「drawing」那一档只在 `ai.read_drawings` 关着时有数
-    assert got == {"drawing": 0, "old": 0, "failed": 1, "todo": 11}, got
-    off = dict(settings, ai=dict(settings.get("ai") or {}, read_drawings=False))
-    assert ai_read.unread(conn, files, off) == {"drawing": 1, "old": 0, "failed": 1, "todo": 10}
-
-
 # ======================================================================= 原先没有用例走到的几支（复核行覆盖）
 
 @pytest.mark.parametrize("body, said", [

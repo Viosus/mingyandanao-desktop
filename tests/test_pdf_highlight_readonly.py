@@ -58,7 +58,7 @@ def test_highlighting_never_touches_the_file(tmp_path) -> None:
 
 @pytest.mark.skipif(not _REAL.is_file(), reason="samples 里那份真合同不在（不进 git）")
 def test_a_string_on_the_page_really_lights_up(tmp_path) -> None:
-    """真合同上的合计金额要点得亮，且**说辞里写明没有改文件**。"""
+    """真合同上的合计金额要点得亮，文件一个字节不动（2026-10-15 起说辞里不再写「没有改这份 PDF」：界面上不留提醒）。"""
     from ui.widgets.pdf_viewer import PdfPreviewDialog
 
     pdf = tmp_path / _REAL.name
@@ -69,7 +69,7 @@ def test_a_string_on_the_page_really_lights_up(tmp_path) -> None:
         dlg.wait_for_highlight(5000)
         assert dlg.hits >= 1, "页面上明摆着的合计金额没点亮"
         said = dlg.highlight_note()
-        assert "点亮" in said and "没有改这份 PDF" in said
+        assert "点亮" in said and "没有改这份 PDF" not in said
         assert _sha(pdf) == before
     finally:
         dlg.done(0)

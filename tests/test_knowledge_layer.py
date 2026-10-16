@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -23,7 +24,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from bll.knowledge import assemble as A  # noqa: E402
-from bll.knowledge import knowledge_log, lint, pagefile, snapshot, sources, store  # noqa: E402
+from bll.knowledge import knowledge_log, pagefile, snapshot, sources, store  # noqa: E402
 from bll.knowledge.model import Page, normalize, validate_keys  # noqa: E402
 from bll.store import db  # noqa: E402
 
@@ -103,9 +104,11 @@ def test_shipped_seed_files_parse_clean() -> None:
     pages, problems = sources.load_shipped()
     assert problems == [], problems
     assert any(p.id.startswith("shipped:") for p in pages)
-    # 种子页的正文不带金额 / 面积数字（知识页只管写法与取舍，铁律 2 / 3）
+    # 种子页的正文不带金额 / 面积数字（知识页只管写法与取舍，铁律 2 / 3）。判据原先借 `lint._MONEY_RE`，
+    # 2026-10-15 保存提醒（`bll/knowledge/lint.py`）整个删了，同一条正则搬到这里
+    money = re.compile(r"\d[\d,]*(?:\.\d+)?\s*(?:元|块|万元|㎡|平方米|平米|平方)")
     for p in pages:
-        assert not lint._MONEY_RE.search(p.body), p.id
+        assert not money.search(p.body), p.id
 
 
 # ---------------------------------------------------------------- 装配
@@ -404,23 +407,8 @@ def test_sqlite_builds_the_optional_tables(conn) -> None:
 
 # ---------------------------------------------------------------- lint 与回执
 
-def test_lint_flags_refs_money_taken_cells_and_oversize() -> None:
-    pages = [
-        _page("ref", "互指", "按上面第四条排好", feature="format"),
-        _page("money", "钱", "合同价 93395.15 元照这个写", feature="format"),
-        _page("taken", "合计", "合计金额要写在最后一行", feature="format"),
-        _page("big", "太长", "字" * 4000, feature="check", priority=2),
-        _page("fine", "好页", "需方看红章上的全称", feature="format"),
-    ]
-    notes = lint.lint_pages(pages)
-    said = " ".join(n.where + n.what for n in notes)
-    assert "「互指」" in said and "第四条" in said
-    assert "「钱」" in said and "93395.15 元" in said
-    assert "「合计」" in said and "由程序" in said
-    assert "「太长」" in said and "预算" in said
-    assert "「好页」" not in said
-    assert lint.say([]) == "" and "要注意的" in lint.say(notes)
-    assert "照样可以保存" not in lint.say(notes)          # 2026-09-28 铁律 12：只说哪几处可能不生效
+# 保存那一刻的提醒（`bll/knowledge/lint.py`，「第四条指不明」「合计由程序算」「太长装不下」）2026-10-15 整个删了
+# （用户「检查所有页面上的提醒文字，全删」）；模块不在了由 `tests/test_form_check.py` 钉着。
 
 
 def test_knowledge_log_writes_jsonl_and_never_raises(monkeypatch) -> None:

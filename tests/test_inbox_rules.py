@@ -837,11 +837,10 @@ def test_store_gate_says_the_switch_first_then_the_page_problems():
     assert any("「类型」只能是规矩" in p for p in policy.write_problems(doc, settings=settings, switch=True))
 
 
-def test_unknown_customers_are_named(tmp_path):
-    conn = new_db(tmp_path)
-    add_order(conn, customer="某某门窗")
-    rule = _rule("封胶", customer="某某门窗、没见过的门窗")
-    assert policy.unknown_customers(rule, conn) == ["没见过的门窗"]
+def test_unknown_customers_are_no_longer_named_on_save():
+    """2026-10-15 用户「检查所有页面上的提醒文字，全删」：保存收件规则时原先接一句「规则里的客户「X」在客户资料和订单里
+    都找不到」（`policy.unknown_customers`，评审第 4 条），那一句连同只给它用的函数删了。"""
+    assert not hasattr(policy, "unknown_customers")
 
 
 # ======================================================================= 程序查冲突

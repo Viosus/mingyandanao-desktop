@@ -165,10 +165,18 @@ def test_with_no_source_only_the_arithmetic_runs_and_it_says_which() -> None:
     assert "没有可回查的原文" in said and "没法回原文核对" in said
 
 
-def test_text_that_came_from_the_model_says_so() -> None:
+def test_the_flags_never_talk_about_the_model() -> None:
+    """2026-10-15 用户：不讲 AI 怎么干的活——「原文是模型从图上抄下来的」那一句与 `from_model_text`
+    参数删了，行数提醒也不再说「模型交回」。查的东西一格不少（闸门不松）。"""
     obj = {"items": [_row(area_m2="22.9914")]}
-    rep = form_check.verify(obj, SRC, layout_key="contract", from_model_text=True)
-    assert any("抄下来" in f and "不是原图" in f for f in rep.flags), rep.flags
+    rep = form_check.verify(obj, SRC, layout_key="contract")
+    assert not any("模型" in f or "抄下来" in f for f in rep.flags), rep.flags
+    src = "\n".join(f"BL-{i:03d} 1000 2000 2 2.0 300 600" for i in range(1, 21))
+    rep = form_check.verify({"items": [{"glass_no": "BL-001", "width_mm": "1000", "height_mm": "2000",
+                                        "qty": "2", "unit_price": "300"}]}, src, layout_key="contract")
+    assert rep.flags and not any("模型" in f for f in rep.flags), rep.flags
+    rep = form_check.verify({"items": [_row(area_m2="11.4957")]}, "", layout_key="contract")
+    assert rep.cleared == 1 and not any("模型" in f for f in rep.flags), rep.flags
 
 
 def test_the_row_count_only_reports_and_never_changes_anything() -> None:
@@ -325,30 +333,12 @@ def test_every_consumer_uses_the_shared_judgement() -> None:
 
 # ---------------------------------------------------------------- 保存规则时的提醒
 
-def test_the_lint_only_reports_what_is_really_broken() -> None:
-    """第一版在真文件上命中 5 条而只有 2 条是真的（精度 40%）——误报会让人学会忽略提醒。
-    随程序发的规则必须一条都不报（2026-09-30 起提醒挂在规则 / 知识页保存那一刻，`bll/knowledge/lint.py`）。"""
-    from bll.knowledge.lint import lint_pages
-    from bll.knowledge.model import Page
-    from bll.knowledge.sources import load_shipped
+def test_saving_a_rule_no_longer_carries_reminders() -> None:
+    """2026-10-15 用户「检查所有页面上的提醒文字，全删」：规则 / 知识页保存那一刻的提醒（`bll/knowledge/lint.py`，
+    「第 X 条指不明」「合计由程序算」这几句）整个删了，保存结果后面什么都不接。"""
+    import importlib.util
 
-    shipped, _problems = load_shipped()
-    assert lint_pages([p for p in shipped if p.kind == "rule"]) == [], "随程序发的规则自己要干净"
-
-    bad = [Page(slug="a", title="照上面第四条排", body="照上面第四条排。", feature="format", kind="rule"),
-           Page(slug="b", title="合计", body="合计那一格你自己加一遍写进去。", feature="format", kind="rule")]
-    notes = [(n.where, n.what) for n in lint_pages(bad)]
-    assert any("照上面第四条排" in w and "没有固定序号" in t for w, t in notes), notes
-    assert any(w == "「合计」" and "由程序算" in t for w, t in notes), notes
-
-
-def test_the_lint_does_not_flag_telling_the_model_to_fill_null() -> None:
-    """图纸规则写着「合同号、单价、金额、定金一律 null」——那是对的写法，报它是误伤。"""
-    from bll.knowledge.lint import lint_pages
-    from bll.knowledge.model import Page
-
-    page = Page(slug="d", title="图签", body="合同号、定金、金额一律 null。", feature="format", kind="rule")
-    assert lint_pages([page]) == []
+    assert importlib.util.find_spec("bll.knowledge.lint") is None
 
 
 # ---------------------------------------------------------------- 回原文查的两个方向

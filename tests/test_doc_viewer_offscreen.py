@@ -264,7 +264,8 @@ def test_pdf_pages_render_in_the_background_and_the_highlight_is_counted(tmp_pat
         marks = [i for i in dlg.viewer.view().scene().items()
                  if isinstance(i, QGraphicsRectItem) and i.parentItem() is not None]
         assert len(marks) == 12
-        assert "点亮" in dlg.highlight_note() and "没有改这份 PDF" in dlg.highlight_note()
+        # 2026-10-15 界面上不留提醒：「没有改这份 PDF」那半句删了（文件不动由 sha256 那条用例守）
+        assert "点亮" in dlg.highlight_note() and "没有改这份 PDF" not in dlg.highlight_note()
         assert pv.page_label_text(dlg.viewer) == "第 2 / 3 页"
     finally:
         dlg.done(0)

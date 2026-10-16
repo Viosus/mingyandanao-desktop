@@ -345,7 +345,7 @@ def _render(layout_key: str, data: dict, values: dict, *,
                else "按 高 × 宽 × 数量 算出来是")
         missing.append(
             f"合计与原文写的不一样：原文 {yuan(said_total)} 元，{way} {yuan(total_amount)} 元"
-            "——对账单上印的是算出来的那个，发出去之前请对一下")
+            "——对账单上印的是算出来的那个")
     note += "。"
     return out, missing, note
 

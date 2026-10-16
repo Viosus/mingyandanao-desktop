@@ -188,8 +188,9 @@ def test_advised_fields_do_not_block_submit(db):
     assert labels == ["项目名称", "合同编号"], labels
 
 
-def test_confirm_card_lists_missing_advised(db):
-    """建议填的缺项要写进确认卡——人按确认之前得知道文书上哪几格空着。"""
+def test_confirm_card_does_not_list_missing_advised(db):
+    """建议填的缺项原先写进确认卡（「空着的：…」）；2026-10-15 用户「检查所有页面上的提醒文字，全删」之后不摆了，
+    卡片上只有问题与要写进去的值（缺项照样不拦生成，文书里照样空着）。"""
     from activity.chat_activity import ChatActivity
     from PySide6.QtWidgets import QLabel
     from ui.widgets.chat_bubbles import ConfirmCard
@@ -203,9 +204,8 @@ def test_confirm_card_lists_missing_advised(db):
     confirms = page.findChildren(ConfirmCard)
     assert confirms
     text = " ".join(w.text() for w in confirms[-1].findChildren(QLabel) if w.text())
-    assert "空着的：" in text and "项目名称" in text and "合同编号" in text
-    # 卡片上只有问题与要写进去的值（2026-09-28 铁律 12）：缺项只列名字，
-    # 不接「不填也能生成（…），填了更完整」那半句说明
+    assert "空着的：" not in text and "自动填入" not in text
+    # 卡片上只有问题与要写进去的值（2026-09-28 铁律 12），不接「不填也能生成（…），填了更完整」那半句说明
     assert "确认之后会生成文件" not in text
     assert "不填也能生成" not in text and "填了更完整" not in text
 
@@ -275,7 +275,8 @@ def test_submitting_goes_through_a_confirm_card(db):
 
     text = " ".join(w.text() for w in confirms[-1].findChildren(QLabel) if w.text())
     assert "1.9" in text and "签订后付 30% 定金" in text
-    assert "钢化：未提供" not in text and "产品表" in text
+    # 2026-10-15 界面上不留提醒：「产品表、合计与大写：按…自动填入」那句说明不摆了，「会生成：」照摆
+    assert "钢化：未提供" not in text and "自动填入" not in text and "会生成：" in text
 
 
 def test_cancelling_the_confirm_generates_nothing(db, tmp_path, monkeypatch):

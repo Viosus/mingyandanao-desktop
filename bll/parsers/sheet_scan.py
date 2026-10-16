@@ -126,8 +126,9 @@ def read_sheet_table(path: str | Path) -> ScanTable:
 
     n = len(table.detail_rows)
     n_issues = sum(1 for r in table.detail_rows if r.issues)
-    parts = [f"从 Excel 直接读出 {n} 行明细（代码解析，不经模型"
-             + (f"，{len(sheets)} 张工作表并成一张" if len(sheets) > 1 else "") + "）"]
+    # 2026-10-15：「（代码解析，不经模型）」那半句删了（用户：界面上不说 AI 怎么干的活）
+    parts = [f"从 Excel 直接读出 {n} 行明细"
+             + (f"（{len(sheets)} 张工作表并成一张）" if len(sheets) > 1 else "")]
     if ml.has_price:
         parts.append("源表带单价，这条路只带明细不带价")
     if ml.warnings:

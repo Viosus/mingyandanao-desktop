@@ -157,7 +157,7 @@ def test_files_dropped_on_the_editor_go_to_the_page_not_into_the_text(page, tmp_
     assert sorted(p.kind for p in _db_rows(page)) == ["doc", "reference"]
     # 导完编辑区摆的是 AI 写的那一页要点（选中了它），不是文件路径
     assert "file:" not in body.toPlainText() and str(tmp_path) not in body.toPlainText()
-    assert body.toPlainText().startswith("AI 按《钢化工艺》整理的要点")
+    assert body.toPlainText().startswith("《钢化工艺》要点：")    # 2026-10-15 起开头不写「AI 按…整理的」
 
 
 def test_dragging_plain_text_into_the_editor_still_works(page) -> None:

@@ -34,7 +34,9 @@ def test_validate_takes_only_well_formed_params():
 def test_render_writes_the_sentence_people_see():
     title, body = program.render("when_missing", GRIND)
     assert title == "原件没写磨边，补「精磨四边」"
-    assert "「磨」" in body and "不发给 AI" in body
+    assert "「磨」" in body and "精磨四边" in body
+    # 2026-10-15：正文不再讲 AI 怎么回事（「不发给 AI」「模型抄回来的」）、不再说提示条上会点名（铁律 12 延伸）
+    assert "AI" not in body and "模型" not in body and "提示条" not in body
 
 
 def test_fill_inserts_after_the_numbered_block_and_leaves_every_line_alone():
@@ -77,9 +79,12 @@ def test_unnumbered_requirements_get_an_unnumbered_line_after_the_head():
     assert got.requirements.splitlines() == ["项目名称：某项目", "磨边：精磨四边；", "钢化：打客户自带标；", "此单价含税。"]
 
 
-def test_it_says_so_when_it_cannot_see_the_source():
+def test_it_fills_but_says_nothing_about_the_model_when_it_cannot_see_the_source():
+    """原文是空的（整份交给模型读）：照模型抄回来的判「原件没写」、照补；2026-10-15 起不再另接「原件是整份交给模型读的、
+    程序看不到原文……」那一句（讲 AI 怎么干的活，铁律 12 延伸）。"""
     got = program.apply([("r", "when_missing", GRIND)], REQ, "", ITEMS, "contract")
-    assert any("程序看不到原文" in f for f in got.flags)
+    assert got.added == ["磨边（精磨四边）"]
+    assert not any("模型" in f or "看不到原文" in f for f in got.flags), got.flags
 
 
 def test_broken_params_are_skipped_and_said():

@@ -525,7 +525,7 @@ def test_nothing_is_confirmed_in_bulk_while_the_ai_is_still_checking(page, monke
     assert panel.workers_running()
     _select(panel, set(ids.values()))
     panel.confirm_selected()
-    assert panel.hint.text() == "AI 还在查这一批有没有冲突，这一次没确认。"
+    assert panel.hint.text() == "这一批还在查冲突，这一次没确认。"     # 2026-10-15 起不拿 AI 当主语
     assert set(_statuses(panel).values()) == {"pending"}
 
 
@@ -794,7 +794,8 @@ def test_a_new_inbox_rule_gets_the_skeleton_and_the_option_follows_the_switch(pa
     panel._sync_readout()                                                            # noqa: SLF001
     assert panel.readout.text() == "程序读到的：项 封胶｜不算缺｜所有客户｜加工是中空"
     panel.save()
-    assert "确认之前不会拿来判缺" in panel.hint.text(), panel.hint.text()
+    assert panel.hint.text().startswith("已记下") and "待确认" in panel.hint.text(), panel.hint.text()
+    assert "确认之前不会" not in panel.hint.text()                 # 2026-10-15 起不接这句说明
     conn = db.connect()
     try:
         row = conn.execute("SELECT r.slug, v.title, v.feature, v.enforce, r.status, v.layout, v.stage, r.owner"
@@ -855,10 +856,11 @@ def test_inbox_rules_that_disagree_show_up_as_a_program_conflict(page, inbox_swi
     new = _insert_inbox(_sealant("require"), status="pending")
     refresh_skills(page)
     panel = page._rules                                                              # noqa: SLF001
-    assert _cells(panel, new)["冲突"] == f"矛盾（程序查出）：「收件：封胶不算缺（加工是中空）」#{old}"
-    assert "程序查出 1 处收件规则重复或说法相反。" in panel.conflict_note.text()
+    # 2026-10-15 起不标「（程序查出）」「程序查出来的：」（同 AI 那一种不再标「AI 看出来的」，铁律 12 延伸）
+    assert _cells(panel, new)["冲突"] == f"矛盾：「收件：封胶不算缺（加工是中空）」#{old}"
+    assert panel.conflict_note.text() == "1 处收件规则重复或说法相反。"
     panel.table.selectRow(next(i for i, p in enumerate(panel.rows) if p.db_id == new))
-    assert panel.conflict_text.text().startswith("程序查出来的：")
+    assert "程序查出" not in panel.conflict_text.text() and "收件：封胶" in panel.conflict_text.text()
     assert panel.keep_a_btn.text().endswith(f"#{new}") and panel.keep_b_btn.text().endswith(f"#{old}")
     # 只选它一条点「确认选中」：store 那道闸拦下（同档说法相反的不确认）
     panel.confirm_selected()

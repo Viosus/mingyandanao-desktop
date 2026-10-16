@@ -205,8 +205,9 @@ def _rule_rank(page: Page) -> int:
 #: 规则归哪一组（`rule_group`）。顺序就是格式页「转换规则」小窗里摆的顺序（2026-10-05）。
 #: `scoped` = 写了阶段或单据种类的（对话、核对那几条路才有），转格式碰不到这一组。
 RULE_GROUPS = ("any", "forms", "layout", "scoped", "drawing", "customer", "program")
+#: 2026-10-15：「程序执行」原先写「程序执行（不发给模型）」，括号里那半句是说明，删了（铁律 12 延伸）
 RULE_GROUP_ZH = {"any": "通用", "forms": "各种单据", "layout": "这一种版式", "scoped": "按阶段或单据",
-                 "drawing": "图纸", "customer": "客户专用", "program": "程序执行（不发给模型）"}
+                 "drawing": "图纸", "customer": "客户专用", "program": "程序执行"}
 
 
 def rule_group(page) -> str:

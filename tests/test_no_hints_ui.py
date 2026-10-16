@@ -26,9 +26,13 @@
      那一句不上屏，留着就是死字）；没给 `label=` 时第二个参数就是名字，同样要短；
    - `name_tip(w, "…")` 的字面量要是个名字（它把悬停与读屏名设成同一句，运行时「悬停 = 读屏名」
      对一句说明照样成立，所以在源码里就拦）；
-   - 不是 docstring、不是日志的中文字串里不许有「下一步」的记号（`_TAIL_MARKERS`）。
-   **bll 里会上屏的那几个消息模块**（`BLL_MESSAGE_MODULES`，第三波收过的）也扫，只查「下一步」那一条——
-   那些话进底栏悬停、账号键悬停、整理页状态行，界面这边一个字面量都看不见。
+   - 不是 docstring、不是日志的中文字串里不许有「下一步」的记号（`_TAIL_MARKERS`）；
+   - 也不许有「提醒」的记号（`_REMINDER_MARKERS`，2026-10-15 用户：「不要出现任何关于ai的工作状况的
+     提醒文字，比如"ai读出..."，"复查多处没守住"，这些提醒文字系统性的全删」「检查所有页面上的提醒文字，
+     全删」）：「AI 看出来的」「需人工核实」「（AI 读）」「AI 正在…」「复查…没守住」「数字回查」
+     「删了找不回来」这一族。只给模型看的提示词里出现这些字样的，登记放行（`rule="reminder"`）。
+   **bll 里会上屏的那几个消息模块**（`BLL_MESSAGE_MODULES`，第三波收过的）也扫，只查「下一步」与「提醒」
+   这两条——那些话进底栏悬停、账号键悬停、整理页状态行，界面这边一个字面量都看不见。
    放行一律登记在 `tests/hint_allowlist.py`，而且每条放行都得还逮得到东西。
 2. **运行时扫描**：把每一页（`test_plain_text_ui` 那份名单外加 Excel 与表单两页）单独建出来、
    `on_enter(None)` 走一遍（conftest 给的是空的沙箱库），再建一个真 MainWindow（十五页都进一遍、
@@ -120,6 +124,27 @@ def _is_name(text: str) -> bool:
 
 def _tail_marker(text: str) -> str:
     for marker in _TAIL_MARKERS:
+        if marker in (text or ""):
+            return marker
+    return ""
+
+
+#: 「提醒」的记号（2026-10-15 用户：「不要出现任何关于ai的工作状况的提醒文字，比如"ai读出..."，
+#: "复查多处没守住"，这些提醒文字系统性的全删」「检查所有页面上的提醒文字，全删」）：
+#: 讲 AI / 模型怎么干的活、靠不靠得住、做到哪了（署名、免责、过程报告、AI 当主语的进度），
+#: 以及叫人小心的那几句（「找不回来」「要你来定」）。名字（「AI 核对」「让 AI 读」）不含这些字样。
+_REMINDER_MARKERS = (
+    "看出来的", "需人工核", "人工核实", "人工核对", "要人对着", "没守住", "复查",
+    "AI 正在", "正在让 AI", "AI 体检", "（AI 读", "AI 没读", "交给 AI 读", "AI 读到", "AI 读过",
+    "AI 按", "模型说明", "数字回查", "回查只查", "没用 AI", "由 AI 推断", "可能不准",
+    "视觉模型抄", "视觉模型认", "视觉模型逐", "模型认的", "模型抄", "条规则填",
+    "经过模型", "发给模型", "等它看图", "模型正在", "AI 这一步", "AI 那一步", "AI 这次",
+    "签字盖章之前", "找不回来", "不可恢复", "要你来定", "需要人工",
+)
+
+
+def _reminder_marker(text: str) -> str:
+    for marker in _REMINDER_MARKERS:
         if marker in (text or ""):
             return marker
     return ""
@@ -368,6 +393,9 @@ class _Scanner(ast.NodeVisitor):
         marker = _tail_marker(text)
         if marker:
             self._hit("tail-marker", getattr(node, "lineno", 0), f"「{marker}」{text[:70]}")
+        marker = _reminder_marker(text)
+        if marker:
+            self._hit("reminder", getattr(node, "lineno", 0), f"「{marker}」{text[:70]}")
 
 
 def scan_source(source: str, path: str) -> list[Hit]:
@@ -408,7 +436,7 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/exports_contract.py", "bll/exports_docx.py", "bll/exports_order.py",
     "bll/formats/ai_convert.py", "bll/formats/ai_form.py", "bll/formats/content.py",
     "bll/formats/pdf_cn.py", "bll/formats/to_order.py", "bll/knowledge/assemble.py",
-    "bll/knowledge/lint.py", "bll/knowledge/sources.py", "bll/parsers/sheet_scan.py",
+    "bll/knowledge/sources.py", "bll/parsers/sheet_scan.py",
     "bll/search/quick.py", "bll/store/links.py", "bll/store/order_filter.py",
     # 2026-09-29 立面图玻璃尺寸统计：进度与结果进整理页状态行
     "bll/dwg/elevation.py", "bll/formats/glass_takeoff.py",
@@ -442,6 +470,14 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/formats/pdf_excel.py", "bll/formats/pdf_excel_scan.py",
     # 拖进「公司知识」（2026-10-13）：每一份导完那一句进知识库「公司知识」页签的状态行
     "bll/knowledge/doc_digest.py",
+    # 2026-10-15 删提醒（AI 工作状况与提醒文字）：这几处的话进整理页结果、缺漏确认窗、收件箱页签、
+    # 「AI 规矩」页签、记忆页签与产物「说明」页
+    "bll/formats/rule_review.py", "bll/formats/drawing_brief.py", "bll/formats/custom_form.py",
+    "bll/formats/sheet_facts.py", "bll/formats/price_fill.py", "bll/formats/conversion_context.py",
+    "bll/inbox/capability_ai.py", "bll/inbox/products.py", "bll/inbox/facts_store.py",
+    "bll/knowledge/rule_stats.py", "bll/knowledge/profile.py", "bll/rules/usage.py",
+    "bll/check/present.py", "bll/drawings.py",
+    "bll/parsers/scan_material.py", "bll/parsers/scan_selfcheck.py", "bll/parsers/xls_material.py",
 )
 
 
@@ -455,7 +491,7 @@ def scan_tree(root: Path = ROOT) -> list[Hit]:
         p = root / rel
         if p.is_file():                     # 挪走 / 删掉了由下面那条用例说，这里不抛
             source = p.read_text(encoding="utf-8-sig")
-            hits.extend(h for h in scan_source(source, rel) if h.rule == "tail-marker")
+            hits.extend(h for h in scan_source(source, rel) if h.rule in ("tail-marker", "reminder"))
     return hits
 
 
@@ -767,15 +803,14 @@ def _extra_dialog_builders():
     def confirm(_tmp):
         from ui.widgets.confirm_dialog import ConfirmDialog
 
-        return ConfirmDialog(None, "确认删除", "从列表中删除选中的 1 条订单？删除后不可恢复。",
+        return ConfirmDialog(None, "确认删除", "从列表中删除选中的 1 条订单？",
                              confirm_text="删除", danger=True)
 
     def missing(_tmp):
         from ui.widgets.missing_info_dialog import MissingInfoDialog
 
         return MissingInfoDialog("加工承揽合同（附明细表）",
-                                 [("contract_no", "合同号：＿＿", ""), ("order_date", "订货时间：＿＿", "")],
-                                 ["合计金额对不上：原文写 100，明细加出来 90"])
+                                 [("contract_no", "合同号：＿＿", ""), ("order_date", "订货时间：＿＿", "")])
 
     def parse_target(_tmp):
         from ui.widgets.parse_target_dialog import ParseTargetDialog
@@ -1005,6 +1040,10 @@ class Page:
         log.warning("连不上，请稍后再试")
         assert x, "双击那一行"
         self._say("连不上模型服务，请检查网络后重试")
+        self._hint.setText(f"AI 复查还有 {n} 处说没守住规则")
+        self._why.setText("AI 看出来的，需人工核实：两份不是同一笔业务")
+        self._src.setText(f"《{name}》（AI 读）")
+        self._ok.setText("已转成 合同.xlsx")
         return "没连上，请稍后再试"
 '''
 
@@ -1016,8 +1055,13 @@ def test_the_source_scan_catches_every_rule() -> None:
         by_rule.setdefault(h.rule, []).append(h)
     for rule in ("tooltip-call", "placeholder-call", "statustip-call", "whatsthis-call",
                  "tooltips-visible", "tooltip-role", "hint-name", "label-literal",
-                 "iconbutton-name", "name-tip", "tail-marker"):
+                 "iconbutton-name", "name-tip", "tail-marker", "reminder"):
         assert rule in by_rule, f"护栏逮不住 {rule}：{hits}"
+    # 提醒（2026-10-15）：AI 工作状况三句都逮住（f-string 里的字面量也算），结果句与名字放过
+    reminders = "\n".join(h.text for h in by_rule["reminder"])
+    assert "没守住" in reminders and "看出来的" in reminders and "（AI 读" in reminders
+    assert "删了找不回来" in reminders
+    assert "已转成" not in reminders
     texts = "\n".join(str(h) for h in hits)
     # 该放过的都放过了
     assert "docstring" not in texts and "方法说明" not in texts

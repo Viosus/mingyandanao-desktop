@@ -2,7 +2,7 @@
 
 钉住的口径（`bll/inbox/ai_read.py` 文件头）：
 - DWG / DXF 走 `read_content(automatic=True)`：正文是程序整理的清单 + 图上文字，交给模型的只是文字；读到的项**只算可推断**，
-  证据 rule 是 `DRAWING_RULE`、source 写「AI 读图纸」；读后记录带 `origin="drawing"`；
+  证据出处只写文件名（2026-10-15 起不挂「（AI 读图纸）」、依据格不写「需对着图纸核对」）；读后记录带 `origin="drawing"`；
 - 矢量图纸 PDF 读文字层；没有文字层、连图都没备出来的记成没读成（2026-10-14 起备得出图的交给模型认，
   见 `tests/test_auto_orient.py`）；
 - DWG 转不出而本机没有 CAD 通道算一时没成（不记进公司共享的读后记录）；
@@ -102,7 +102,7 @@ def test_a_dxf_is_read_as_text_and_its_items_count_only_as_inferred(tmp_path, mo
     text, transcribed, why, transient, origin = ai_read._source(conn, data, f, settings=inbox_settings())  # noqa: SLF001
     assert "精磨四边" in text and "6+12A+6" in text, text
     assert not transcribed and why == "" and not transient and origin == ai_read.ORIGIN_DRAWING
-    # 读后记录带 origin；证据是「AI 读图纸」、只算可推断
+    # 读后记录带 origin；证据只算可推断
     todo, _old = ai_read.pending_files(conn, data, inbox_settings())
     assert [x["id"] for x in todo] == [f["id"]], "图纸要排进待读"
     report = ai_read.read_order(conn, oid)
@@ -114,7 +114,8 @@ def test_a_dxf_is_read_as_text_and_its_items_count_only_as_inferred(tmp_path, mo
     who = item(res, "salesman")
     assert who.status == INFERRED and who.value == "张三", (who.status, who.value)
     ev = who.evidences[0]
-    assert ev.rule == ai_read.DRAWING_RULE and "AI 读图纸" in ev.source and ev.quote == "业务员：张三"
+    assert ev.kind == INFERRED and ev.source == "《编号图.dxf》" and ev.quote == "业务员：张三"
+    assert not ev.rule                                    # 2026-10-15 起依据格空着（原先写「需对着图纸核对」）
 
 
 def test_a_dxf_without_any_text_is_recorded_as_not_read_for_good(tmp_path, model):
@@ -189,10 +190,9 @@ def test_switch_off_restores_the_old_behaviour(tmp_path):
     assert ai_read.skipped(f, off)
     todo, _old = ai_read.pending_files(conn, data, off)
     assert todo == []
-    counts = ai_read.unread(conn, data.files, off)
-    assert counts["drawing"] == 1 and counts["todo"] == 0
-    assert "DWG / DXF 图纸 1 份" in ai_read.unread_said(counts, off)
     on = inbox_settings()
-    counts = ai_read.unread(conn, data.files, on)
-    assert counts["drawing"] == 0 and counts["todo"] == 1
-    assert "还没读的 1 份" in ai_read.unread_said(counts, on)
+    assert not ai_read.skipped(f, on)
+    todo, _old = ai_read.pending_files(conn, data, on)
+    assert [t["id"] for t in todo] == [f["id"]]
+    # 2026-10-15：「这一单有 N 份文件没读到内容」那一行连同数它的 `unread` / `unread_said` 删了
+    assert not hasattr(ai_read, "unread") and not hasattr(ai_read, "unread_said")

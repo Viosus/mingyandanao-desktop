@@ -33,6 +33,9 @@ C28 卡片与角标提示按字面显示、C8 壳层补调进出门钩子时页�
 （只说原因、不跳）；B9「置灰都说原因」反过来——灰着的键一颗都不挂悬停；空态只说事实；结果只说成没成与
 原因，不接「点「X」」「到「会话记录」……」；确认框只剩问题 + 对象名 + 后果。**防重复建档的闸与那几句
 事实一字不松**（「不确定存上没有」「再存会多建一家」，查过再点先提醒一次、再点才新建）。
+2026-10-15 用户「检查所有页面上的提醒文字，全删」：确认框只剩问题 + 对象名（后果那半句删了）；
+「再存会多建一家」那几句后果删了，**闸照旧**（查过再点先停一次、说一句结果，再点才新建）；
+上次这家不再追「AI 整理，未对上原话」那一行。
 """
 
 from __future__ import annotations
@@ -556,7 +559,7 @@ def test_delete_asks_first_then_deletes() -> None:
     page.delete_customer()
     assert page.last_confirm[0] == "delete" and "山东冠鲁" in page.last_confirm[2]
     # 确认框只剩问题 + 对象名 + 删了之后怎样（铁律 12）
-    assert page.last_confirm[2] == "删除客户「山东冠鲁」？删了手机和电脑上都不再显示。"
+    assert page.last_confirm[2] == "删除客户「山东冠鲁」？"           # 2026-10-15 后果那半句删了
     assert not fake.called("delete_customer") and page.showing_detail()
     page.confirm_answers = {"delete": True}
     page.delete_customer()
@@ -583,7 +586,8 @@ def test_contacts_change_rereads_and_asks_on_conflict() -> None:
     assert page.editor().edit("short_name").text() == "手机上改过的简称"
     assert page.editor().contact_rows()[0].edit("role").text() == "总经理"
     assert page.detail_state().message() == ca.RELOADED_TEXT
-    assert page.last_confirm[2] == ca.CONFLICT_BODY and "？" in ca.CONFLICT_BODY   # 问题 + 不可逆那半句
+    assert page.last_confirm[2] == ca.CONFLICT_BODY and ca.CONFLICT_BODY.endswith("？")   # 只剩问题
+    assert "不保存" not in ca.CONFLICT_BODY and "不覆盖" not in ca.CONFLICT_BODY
 
     # 再改一次、这回「仍然保存」：照发（不再重读一遍卡住）
     page.editor().contact_rows()[0].edit("role").setText("董事长")
@@ -696,9 +700,10 @@ def test_recap_titles_notes_and_not_verbatim_line() -> None:
     assert header_text(rv) == "按最近 3 场已复盘的记录整理"
     concerns = section_texts(rv, "concerns")
     assert concerns[0] == "担心交期赶不上\n疑虑 · 2026-09-23 · 03:12"
-    # 非原话：追一行免责、不标 mm:ss；服务器文本过了 plain()（剥掉 emoji 与粗体记号）
-    assert concerns[1] == "在意膜的品牌\n在意 · 2026-09-18\n" + present.NOT_VERBATIM_NOTE \
-        or concerns[1].endswith(present.NOT_VERBATIM_NOTE)
+    # 非原话：不标 mm:ss；服务器文本过了 plain()（剥掉 emoji 与粗体记号）。
+    # 2026-10-15 界面上不说 AI 怎么干的活：原先追的那行「AI 整理，未对上原话」不摆了
+    assert concerns[1].endswith("在意膜的品牌\n在意 · 2026-09-18"), concerns[1]
+    assert present.NOT_VERBATIM_NOTE not in "\n".join(concerns)
     assert "**" not in concerns[1] and "00:05" not in concerns[1]
     assert section_texts(rv, "promises") == [present.RECAP_EMPTY["promises"]]
     assert section_texts(rv, "todos_open") == ["发两套报价\n2026-09-23"]
@@ -1314,8 +1319,9 @@ def test_b6_create_timeout_offers_a_list_check_instead_of_retry() -> None:
     trigger_action(st)
     assert page.wait_idle(5000)
     assert fake.called("list_customers")[-1][1] == "新客户乙"
-    # 结论与后果（再存会多建一家）照说；原先接的「确认是这家就点「返回客户列表」……」删了（铁律 12）
-    assert "已经有 1 家叫「新客户乙」" in st.message() and "再存会多建一家" in st.message()
+    # 结论照说；原先接的「确认是这家就点「返回客户列表」……」删了（铁律 12），「再存会多建一家」那半句后果
+    # 2026-10-15 也删了（闸照旧）
+    assert "已经有 1 家叫「新客户乙」" in st.message() and "再存会多建一家" not in st.message()
     assert "点「" not in st.message()
     assert len(fake.called("create_customer")) == 1
     assert page.editor().edit("name").text() == "新客户乙"        # 草稿一个字不动
@@ -1596,7 +1602,7 @@ def test_c10_check_created_reads_every_page_before_saying_not_saved() -> None:
     offsets = [c[3] for c in fake.called("list_customers") if c[1] == "新客户乙"]
     assert offsets == [0, 2]                                       # 翻到了第二页
     msg = page.detail_state().message()
-    assert "已经有 1 家叫「新客户乙」" in msg and "再存会多建一家" in msg, msg
+    assert "已经有 1 家叫「新客户乙」" in msg and "多建一家" not in msg, msg
     assert "没存上" not in msg
 
 
@@ -1650,7 +1656,7 @@ def test_c11_unsure_create_survives_the_lock_and_save_checks_first(monkeypatch) 
     page.save()                                                   # 查过、已经有了：先提醒一次
     assert page.wait_idle(5000)
     assert len(fake.called("create_customer")) == 1 and st.message() == ca.FOUND_SAVE_TEXT
-    assert "再存就会多建一家" in st.message()                      # 后果的事实照说（铁律 12 下照留）
+    assert st.message().startswith("没存：") and "多建一家" not in st.message()   # 结果 + 原因（2026-10-15 后果删了）
     page.save()                                                   # 再点才真的再建一家（人自己定）
     assert page.wait_idle(5000)
     assert len(fake.called("create_customer")) == 2
@@ -1975,7 +1981,8 @@ def test_c11_a_check_that_cannot_tell_does_not_trap_the_save(case) -> None:
     st = page.detail_state()
     trigger_action(st)                                           # 「刷新列表」：说不准
     assert page.wait_idle(5000)
-    assert "再存可能多建一家" in st.message(), st.message()       # 说不准 + 后果（不接「再决定……」）
+    assert "没能确认" in st.message() or "看不出" in st.message(), st.message()   # 说不准（后果 2026-10-15 删了）
+    assert "多建一家" not in st.message(), st.message()
     fake.fail.clear()
     checks = len(fake.called("list_customers"))
     page.save()                                                   # 查过了：先提醒一次，不再查

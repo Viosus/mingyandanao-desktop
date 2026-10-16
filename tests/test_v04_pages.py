@@ -371,7 +371,10 @@ def test_pipeline_reaches_contract_suggestion_when_clean(tmp_path) -> None:
         conn.close()
     assert any("报价试算完成" in s for s in out.steps), out.steps
     assert out.suggestion == "open_contract_form"
-    assert "预填" in out.suggestion_label
+    # 2026-10-15：`suggestion_label`（「…（已按库里的数据预填）」）界面早就不用，删了；
+    # 合计后面那句「（试算结果，未存为正式报价）」也删了（不留提醒）
+    assert not hasattr(out, "suggestion_label")
+    assert not any("未存为正式报价" in s for s in out.steps), out.steps
 
 
 def test_pipeline_does_not_guess_prices(tmp_path) -> None:

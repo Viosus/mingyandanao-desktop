@@ -31,6 +31,10 @@
 「怎么填」多一条 `_NOTES_RULE`（不写临时信息时提示词一个字节不变）；填完由程序回原文比
 （`content.notes_filled_line`，不问模型），在 flags 里点名「这几格按临时信息填的：交货日期。」，
 叫法取那一格同一行左边印着的字（`label_of`）——表体格子左边没有印着的字，于是只点名「标签：值」那种格子。
+
+2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——flags 与拒填那几句里讲模型的说法改成
+不提模型（「模型回了 N 个认不出的格子号」→「有 N 个认不出的格子号」），「先抄了一道」「表里每一格都要人逐个核对」
+「这一条不让模型算数」这几句删了；闸门（拒填、数字回查丢格、占位话当没填）一道没松。
 """
 
 from __future__ import annotations
@@ -291,16 +295,13 @@ def fill_blank_form(content, form: BlankForm, *, cfg: dict | None = None,
     if needs_transcribe(content):
         # 只有图的那几份先让视觉模型抄一道（同 ai_form：判据是「有没有图」不是「有没有文字」）；
         # 2026-10-05 起也含「整份扫描 PDF + 临时信息」里挂着的那份 PDF（判据见 `needs_transcribe`）
-        content, said = transcribe_first(content, cfg=cfg, should_stop=should_stop,
-                                         progress=progress)
+        content, _said = transcribe_first(content, cfg=cfg, should_stop=should_stop,
+                                          progress=progress)
         from bll.formats.content import recap
 
         content = recap(content)    # 抄出来的字接进来之后再控一次字数（2026-10-06）
-        if said:
-            out.flags.append(said)
     if not content.text.strip() and content.raw_pdf is None:
-        out.note = ("这份原始资料没有可读的文字，视觉模型也没从图上抄出字来"
-                    "——换一份更清楚的，或者先用「提取文字」看看抄不抄得出来。")
+        out.note = "这份原始资料里没读出文字。"
         return out
 
     # 公司知识层（2026-09-26）：「其他」版式没有版式 key，只带「都适用」的页
@@ -355,10 +356,10 @@ def fill_blank_form(content, form: BlankForm, *, cfg: dict | None = None,
             continue
         cells.append((ref, value))
     if bad_ref:
-        out.flags.append(f"模型回了 {bad_ref} 个认不出的格子号，已丢掉。")
+        out.flags.append(f"有 {bad_ref} 个认不出的格子号，已丢掉。")
     if placeholders:
-        out.flags.append(f"有 {placeholders} 格模型填的是「无」「未提供」这类占位话，按没填处理"
-                         "——那几格空着，不往表上写（原文里没有的一个字都不补）。")
+        out.flags.append(f"有 {placeholders} 格填的是「无」「未提供」这类占位话，按没填处理，"
+                         "那几格空着。")
 
     # **数字回原文查**（铁律 1 那道闸门：提示词里禁算只是第一道）。
     # **一格一次调用**：`check_numbers` 按「第 N 行」回报，一次全送进去就得从那句中文里
@@ -368,17 +369,13 @@ def fill_blank_form(content, form: BlankForm, *, cfg: dict | None = None,
         kept = [(ref, value) for ref, value in cells
                 if not check_numbers([[value]], content.text)]
         if len(kept) != len(cells):
-            out.flags.append(f"有 {len(cells) - len(kept)} 格里的数字在原文里查不到，已整格丢掉"
-                             "（这一条不让模型算数，只让它照抄）。")
+            out.flags.append(f"有 {len(cells) - len(kept)} 格里的数字在原文里查不到，已整格丢掉。")
         cells = kept
-    else:
-        out.flags.append("原始资料是扫描件 / 图片，没有可逐字回查的原文"
-                         "——表里每一格都要人逐个核对。")
 
     out.cells = cells
     out.ok = True
     if not cells:
-        out.note = "模型没从这份原始资料里填出任何一格。"
+        out.note = "没从这份原始资料里填出任何一格。"
         out.ok = False
     if beside_notes and cells:
         # 哪几格是按临时信息填的（2026-10-05）：程序回原文比，不问模型；值一个字不改
@@ -452,11 +449,11 @@ def render_blank_form(form: BlankForm, cells, out_path: str | Path) -> tuple[str
     # 两种拒填**分开说**：一种是「差点把人家的表头改掉」，一种是「这张表没有那一格」，
     # 对读的人是两件事
     if on_printed:
-        said.append(f"有 {on_printed} 格模型想写到表上原本就印着字的位置，已拒填"
-                    "——那几格是这张表本来的样子，覆盖掉就成了一份改坏的表。")
+        said.append(f"有 {on_printed} 格落在表上原本就印着字的位置，已拒填。")
     if outside:
         said.append(f"有 {outside} 格落在这张表以外（列数超了、或者太靠下），已拒填。")
     if in_merged:
         said.append(f"有 {in_merged} 格落在合并格的中间、而那一块已经印着字或填过了，已拒填。")
-    said.append(f"按「{form.name}」的样子填了 {wrote} 格。")
+    # 最后一句恒是填了几格：`any_export._render_custom` 只说这一句（2026-10-15）
+    said.append(f"填了 {wrote} 格。")
     return str(out), said

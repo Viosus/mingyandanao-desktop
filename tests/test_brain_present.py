@@ -233,9 +233,10 @@ def test_transcript_lines_roles_and_call_breaks() -> None:
     breaks = [{"kind": "phone", "start_ms": 60_000, "end_ms": 190_000, "contact_name": "李工",
                "child_meeting_id": 44}]
     lines = P.transcript_lines(segs, roles, breaks)
+    # 2026-10-15 界面上不说 AI 怎么干的活：说话人后面原先接的「（AI 推断）」删了
     assert [(ln.kind, ln.clock, ln.speaker) for ln in lines] == [
-        ("segment", "00:00", "销售（AI 推断）"), ("break", "01:00", ""),
-        ("segment", "01:10", "客户（AI 推断）"), ("segment", "", "客户（AI 推断）")]
+        ("segment", "00:00", "销售"), ("break", "01:00", ""),
+        ("segment", "01:10", "客户"), ("segment", "", "客户")]
     assert lines[1].text == "第 01:00 起有一通电话（约 3 分钟），现场录音中断，对方是 李工"
     assert lines[1].child_meeting_id == 44
     assert lines[2].text == "价格呢"

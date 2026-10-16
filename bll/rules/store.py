@@ -1,6 +1,8 @@
 """规则中心五张表的唯一写入口（界面、对话工具、收件箱交规则、搬家共用；SQL 不许散到别处）。
 
 函数返回人话（铁律 12：只说结果与原因）。改动一律在一个事务里，出错先回滚。
+2026-10-15 用户「检查所有页面上的提醒文字，全删」：结果后面原先接的「确认之前不会发给 AI」「下一次装配开始生效」
+「要改就交一份改法，要停就关掉」这几句都删了，状态一个字不动。
 
 权限（2026-09-29 拍板的那三项，`bll/auth/caps.py`；自己的个人规则一律不拦）：
 - **提议人人可**：新提一条、给已有的规则交一份改法，都是等审的一版，不生效。
@@ -633,12 +635,10 @@ def propose(conn, page: Page, *, base: str | Page | None = None, updated_by: str
         return False, _trouble(exc, "没存进公司库"), ""
     if mine:
         return True, f"已记下「{page.title}」（编号 {rule.id}，我自己的规则，直接生效）。", rule.ref
-    item = inbox and _is_item(page)
-    what = "检查项" if item else "收件规则" if inbox else "这一版"
-    use = "用在收件箱里" if item else "拿来判缺" if inbox else "发给 AI"
+    # 2026-10-15 用户「检查所有页面上的提醒文字，全删」：后面原先接「，这一版确认之前不会发给 AI」这类说明，删了
     head = f"已记下「{page.title}」（编号 {rule.id}，待确认）" if new_rule \
         else f"已交上「{page.title}」的改法（编号 {rule.id}，待确认）"
-    return True, " ".join(s for s in (f"{head}，{what}确认之前不会{use}。", replaced) if s), f"ver:{vid}"
+    return True, " ".join(s for s in (f"{head}。", replaced) if s), f"ver:{vid}"
 
 
 def _base_version(rule: Rule | None, base) -> Version | None:
@@ -789,19 +789,9 @@ def confirm(conn, refs, *, updated_by: str = "") -> str:
         return _trouble(exc, "没确认成")
     said = []
     if done:
-        when = _takes_effect([p for _r, p in done])
-        said.append(f"已确认 {len(done)} 条，{when}。")
+        said.append(f"已确认 {len(done)} 条。")
     said += list(dict.fromkeys(holds.values())) + notes
     return " ".join(said) or "已确认 0 条。"
-
-
-def _takes_effect(pages) -> str:
-    pages = list(pages)
-    inbox = any(is_inbox_page(p) for p in pages)
-    other = not pages or any(not is_inbox_page(p) for p in pages)
-    if inbox and other:
-        return "下一次装配与下一轮收件核对开始生效"
-    return "下一轮收件核对开始生效" if inbox else "下一次装配开始生效"
 
 
 def confirm_now(conn, ref: str, *, updated_by: str = "") -> tuple[bool, str]:
@@ -873,7 +863,7 @@ def rollback(conn, rule_ref: str, version_id: int, *, updated_by: str = "") -> t
         if v is None or v.rule_id != rule.id:
             return False, f"第 {version_id} 版不是{_named(rule)}的。"
         if v.decision not in ("confirmed", "superseded"):
-            return False, f"第 {v.no} 版没生效过，不能回滚到它；它要先确认。"
+            return False, f"第 {v.no} 版没生效过，不能回滚到它。"
         if rule.live_version_id == v.id:
             return False, f"{_named(rule)}现在生效的就是第 {v.no} 版。"
         _make_live(conn, rule.id, v.id, updated_by, _shipped_slugs(), action="rollback",
@@ -882,7 +872,7 @@ def rollback(conn, rule_ref: str, version_id: int, *, updated_by: str = "") -> t
     except Exception as exc:  # noqa: BLE001
         _rollback(conn)
         return False, _trouble(exc, "没回滚成")
-    return True, f"{_named(rule)}已回滚到第 {v.no} 版，下一次装配开始生效。"
+    return True, f"{_named(rule)}已回滚到第 {v.no} 版。"
 
 
 # ---------------------------------------------------------------- 关掉 / 退回随程序发的 / 重新打开 / 删掉（要「维护 AI 规则」）
@@ -946,7 +936,7 @@ def close(conn, refs, *, updated_by: str = "") -> str:
         return _trouble(exc, "没关成")
     said = []
     if closed:
-        said.append(f"已关掉 {len(closed)} 条，{_takes_effect(closed)}。")
+        said.append(f"已关掉 {len(closed)} 条。")
         tail = _proposed_tail(conn, closed)
         if tail:
             said.append(tail)
@@ -984,7 +974,7 @@ def close_file_rule(conn, page: Page, *, owner: str = "", updated_by: str = "") 
         _rollback(conn)
         return False, _trouble(exc, "没存进公司库")
     who = "（只对你自己）" if owner else ""
-    return True, f"已关掉「{page.title}」{who}，下一次装配开始生效。"
+    return True, f"已关掉「{page.title}」{who}。"
 
 
 def reopen(conn, refs, *, updated_by: str = "") -> str:
@@ -1031,7 +1021,7 @@ def reopen(conn, refs, *, updated_by: str = "") -> str:
     except Exception as exc:  # noqa: BLE001
         _rollback(conn)
         return _trouble(exc, "没改成")
-    said = [f"已重新打开 {len(done)} 条，{_takes_effect(done)}。"] if done else []
+    said = [f"已重新打开 {len(done)} 条。"] if done else []
     said += list(dict.fromkeys(holds.values())) + notes
     return " ".join(said).strip() or "重新打开 0 条。"
 
@@ -1277,9 +1267,11 @@ def _keep_live(conn, keep: Page, who: str, shipped: dict, *, drop_title: str = "
 
 
 def _pair_said(kept: str, held: str, dropped: str, pages) -> str:
-    """二选一那一句：「留下的怎么了，不要的怎么了，什么时候生效。」留下的那一条没换上去就把原因接在后面。"""
+    """二选一那一句：「留下的怎么了，不要的怎么了。」留下的那一条没换上去就把原因接在后面。
+    （2026-10-15 起不再接「什么时候生效」那半句；`pages` 留着，调用方还在传。）"""
+    del pages
     head = "，".join(s for s in (kept, dropped) if s)
-    return " ".join(s for s in (f"{head}，{_takes_effect(pages)}。", held) if s)
+    return " ".join(s for s in (f"{head}。", held) if s)
 
 
 def _pair_gate(keep: Page, drop: Page) -> str:
@@ -1442,10 +1434,10 @@ def set_status(conn, refs, status: str, *, updated_by: str = "") -> str:
     if status == "hidden":
         pending_only = [r for r in refs or [] if str(r).startswith("ver:")]
         if pending_only and len(pending_only) == len(list(refs or [])):
-            return "等审的那一版要驳回或删掉，不是关掉。"
+            return "等审的那一版关不了。"
         live = [r for r in refs or [] if not str(r).startswith("ver:")]
         return close(conn, live, updated_by=updated_by)
-    return "已生效的规则不再退回待确认：要改就交一份改法，要停就关掉。"
+    return "已生效的规则不再退回待确认。"
 
 
 def _closed_ref(conn, ref) -> bool:
@@ -1515,7 +1507,7 @@ def import_pages(conn, pages: list[Page], *, owner: str = "", status: str = "pen
     if inbox_refused:
         said += f"；收件规则那几条没存：{inbox_refused[0]}"
     if status == "pending" and kept:
-        said += "；都是「待确认」，确认之前不会发给 AI"
+        said += "；都是「待确认」"
     return kept, skipped, said + "。"
 
 
@@ -1538,4 +1530,4 @@ def resolve_conflict(conn, keep: Page, drop: Page, *, updated_by: str = "",
     except Exception as exc:  # noqa: BLE001
         _rollback(conn)
         return False, _trouble(exc, "没改成")
-    return True, f"{said}，{_takes_effect([drop])}。"
+    return True, f"{said}。"

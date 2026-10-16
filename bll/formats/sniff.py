@@ -212,7 +212,8 @@ def _as_zip(p: Path, head: bytes) -> tuple[str, str]:
         return "docx", ""
     if any(n.startswith("ppt/") for n in names):
         return "unknown", "这是一份 PowerPoint，这一页还不会读。"
-    return "unknown", "这是一个压缩包，不是单独的文件。请解压之后，把里面要转的那一份放进来。"
+    # 2026-10-15：「请解压之后，把里面要转的那一份放进来」那句下一步删了（铁律 12：只说原因）
+    return "unknown", "这是一个压缩包，不是单独的文件。"
 
 
 def _as_ole2(p: Path, head: bytes) -> tuple[str, str]:

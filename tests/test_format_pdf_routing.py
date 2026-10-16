@@ -300,15 +300,17 @@ def test_a_tilted_page_gets_no_table_and_says_why(tmp_path) -> None:
     src = _s(TEXT_PDF)
     upright = read_content(_rotated_copy(src, tmp_path / "正立.pdf", 0))
     assert upright.grids, "正立那一路行为一个字不变：照划表"
-    # 2026-10-11 铁律 12：给人看的那句只说事实「整理按的是这几张」（「以…为准」那句留在交给模型的正文里）
-    assert any("按版面对齐，整理按的是这几张" in f for f in upright.flags)
+    # 2026-10-11 铁律 12：给人看的那句只说事实（「以…为准」那句留在交给模型的正文里）；
+    # 2026-10-15「整理按的是这几张」那半句（讲整理怎么干的活）也删了
+    assert any("列与行已经按版面对齐" in f for f in upright.flags)
+    assert not any("整理按的是" in f for f in upright.flags)
 
     for deg, word in ((90, "横躺"), (270, "横躺"), (180, "倒过来")):
         c = read_content(_rotated_copy(src, tmp_path / f"转{deg}.pdf", deg))
         assert c.ok, c.note
         assert not c.grids, f"/Rotate={deg}：不正的页不许划表"
-        assert not any("整理按的是这几张" in f for f in c.flags), \
-            f"/Rotate={deg}：一张表都没划，不许再说「整理按的是这几张」"
+        assert not any("按版面对齐" in f for f in c.flags), \
+            f"/Rotate={deg}：一张表都没划，不许再说「按版面对齐」"
         assert any(word in f for f in c.flags), f"/Rotate={deg} 要说清为什么：{c.flags}"
 
     # 倒置那一页连纯文字都是倒的（pdfium 逐字倒着抽），这件事必须单独说
@@ -348,15 +350,17 @@ def test_model_tables_are_always_review_and_wording_is_honest(monkeypatch, tmp_p
                        '"rows":[["7920","2415","1","19.1268","610.00","11667.35",""]]}', seen)
     path, said = export_content_as(_s(TEXT_PDF), fmt="xlsx", layout_key="contract")
     assert path
-    assert "没查它落在哪一列哪一行" in said
+    # 2026-10-15：结果那句不再讲回查怎么干的活（needs_review 照旧恒真）
+    assert "回查" not in said and "没查它落在哪一列哪一行" not in said
 
     from openpyxl import load_workbook
 
     wb = load_workbook(path)
     notes = [str(r[1]) for r in wb["说明"].iter_rows(min_row=2, values_only=True) if r and r[1]]
     joined = "\n".join(notes)
-    assert "要人核对之后才能采信" in joined
-    assert "查不出它落在哪一列哪一行" in joined
+    # 2026-10-15：产物「说明」页也不再写回查怎么干的活（「要人核对之后才能采信：数字回查只查了…」删了）
+    assert "要人核对之后才能采信" not in joined and "数字回查" not in joined
+    assert "来源：" in joined
     # 铁律 5：发出去的产物里不许有星号这类记号
     assert "**" not in joined and "**" not in said
 
@@ -377,7 +381,8 @@ def test_layout_pins_the_headers_even_if_the_model_drifts(monkeypatch, tmp_path)
     assert heads[:3] == ["编号", "高度H（mm）", "宽度W（mm）"]
     notes = "\n".join(str(r[1]) for r in load_workbook(path)["说明"].iter_rows(min_row=2, values_only=True)
                       if r and r[1])
-    assert "已经按版式那一份摆正" in notes
+    # 2026-10-15：「模型回的表头与版式不一样，已经按版式那一份摆正」不再说（讲模型怎么干的活）
+    assert "模型回的表头" not in notes and "已经按版式那一份摆正" not in notes
     prompt = seen["calls"][-1]["messages"][0]["content"]
     assert "「高度H（mm）」" in prompt and "绝不算、绝不补、绝不编" in prompt
 

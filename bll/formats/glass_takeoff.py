@@ -12,8 +12,8 @@ Claude 那份的做法是九步（转 DXF → 递归抽实体 → 看图 → 图
 - **qwen 只做语义那一半**（本模块 `review_with_ai`）：给每一行起部位名（栏板玻璃 / 主幕墙 / 门扇 /
   亮子 / 窗…）、把不像一块玻璃的行挪去待确认、给没有图名的立面起名、写「需要人工核实」的几条。
   **它碰不到数字**：部位名里不许有数字；挪行的理由、立面名、核实的话里出现的数字必须在给它看的
-  摘要里逐字找得到，找不到那一条整条丢掉并在说明页点名丢了几条（同 `ai_convert.check_numbers`
-  的口径，铁律 1 / 2）。qwen 没配、没回 JSON、被停下，**表照出**，说明页第一句写清这一次没请 qwen 看。
+  摘要里逐字找得到，找不到那一条整条丢掉（同 `ai_convert.check_numbers` 的口径，铁律 1 / 2；
+  2026-10-15 起丢了几条不再写进说明页）。qwen 没配、没回 JSON、被停下，**表照出**（原因只进日志）。
 
 出的表照 Claude 那份的四张（用户要的就是那个样子）：
 1. **玻璃明细**：序号、图号、立面、部位、玻璃配置、宽、高、数量、单块面积（公式）、小计面积（公式）、
@@ -23,10 +23,15 @@ Claude 那份的做法是九步（转 DXF → 递归抽实体 → 看图 → 图
 2. **按配置尺寸汇总**：只汇宽高齐全的行，数量用 SUMIFS 从明细取；缺宽或高的块数单独一行；
    最后一行「汇总合计减明细里宽高齐全的块数」应为 0。
 3. **未计入_待确认**：有玻璃填充、没有分块尺寸的区（不编分块），qwen 挪过来的行也在这里。
-4. **说明**：结果一句话、各配置用在哪、取值规则、配置怎么判的、要人核实的、这一次 qwen 看没看。
+4. **说明**：结果一句话、各配置用在哪、取值规则、配置怎么判的、待核实的几条。
 
 产物恒 needs_review，不落库、不进报价与导出；登记成 `converted`（转格式产物），不把交付判成 done。
 纯 bll、零 Qt。
+
+2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——说明页「部位名称…是 qwen 看过的；
+qwen 没有改过一个数…丢掉了几条」「这一次没有请 qwen 看」、待核实那一节标题里的「（qwen 看出来的）」、
+待确认原因前的「qwen 挪过来的：」、立面名后面的「qwen 起的名」、「正在请 qwen 看…」「qwen 已回 N 字」这两句进度都删了；
+闸门照旧（丢掉、剔掉的照样丢、照样剔，只是不说）。
 """
 
 from __future__ import annotations
@@ -62,8 +67,7 @@ class AiReview:
     """qwen 看过之后的决定。全部是「怎么叫、挪不挪」，没有一个数。"""
 
     ran: bool = False
-    model: str = ""
-    note: str = ""                                   # 这一次看没看、为什么没看
+    note: str = ""                                   # 这一次看没看、为什么没看（只是记录，2026-10-15 起不上说明页）
     parts: dict[str, str] = field(default_factory=dict)          # 行号 → 部位名
     moves: dict[str, str] = field(default_factory=dict)          # 行号 → 为什么挪去待确认
     elevations: dict[int, str] = field(default_factory=dict)     # 立面序号 → 新名字
@@ -206,7 +210,7 @@ def validate_review(obj: dict, read: ElevationRead, source: str) -> AiReview:
         if not _numbers_ok(why, source):
             out.dropped += 1
             continue
-        out.moves[rid] = why or "qwen 认为这一行不像一块玻璃"
+        out.moves[rid] = why or "不像一块玻璃"
     names = obj.get("elevations") if isinstance(obj, dict) else None
     renamable = {e.idx: e for e in read.elevations if e.name_how in ("编号", "轴号")}
     for k, v in (names.items() if isinstance(names, dict) else []):
@@ -326,19 +330,16 @@ def review_with_ai(read: ElevationRead, *, cfg: dict | None = None, progress=Non
         return AiReview(note="明细是空的，没有请 qwen 看。")
     source = digest(read)
     prompt = _PROMPT + source
-    say = progress or (lambda _m: None)
-    say("正在请 qwen 看部位与待确认")
+    # 2026-10-15：「正在请 qwen 看部位与待确认」「qwen 已回 N 字」两句进度删了（整理页有转圈与停止键）
     try:
-        obj, err = ai_convert._ask_text(prompt, cfg=cfg, progress=lambda n: say(f"qwen 已回 {n} 字"),
-                                        should_stop=should_stop)
+        obj, err = ai_convert._ask_text(prompt, cfg=cfg, progress=None, should_stop=should_stop)
     except Exception as exc:  # noqa: BLE001 - 模型那一步坏了，表照出
         print(f"[glass_takeoff] qwen 复核异常: {exc!r}", file=sys.stderr, flush=True)
         return AiReview(note="这一次 qwen 没有看（调用出错了）。")
     if obj is None:
+        print(f"[glass_takeoff] qwen 没有看：{err or '没有回答'}", file=sys.stderr, flush=True)
         return AiReview(note=f"这一次 qwen 没有看：{err or '没有回答'}")
-    out = validate_review(obj, read, source)
-    out.model = ai_convert._text_model() or ""
-    return out
+    return validate_review(obj, read, source)
 
 
 def apply_review(read: ElevationRead, review: AiReview) -> None:
@@ -348,7 +349,7 @@ def apply_review(read: ElevationRead, review: AiReview) -> None:
     for e in read.elevations:
         if e.idx in review.elevations:
             e.name = review.elevations[e.idx]
-            e.name_how = "qwen 起的名"
+            e.name_how = "起的名"
     name_of = {e.idx: e.name for e in read.elevations}
     kept: list[TakeoffRow] = []
     for r in read.rows:
@@ -358,7 +359,7 @@ def apply_review(read: ElevationRead, review: AiReview) -> None:
         if r.rid in review.moves:
             read.pending.append(PendingZone(
                 r.elev, r.sheet_no, r.elevation, f"{r.part} {size_text(r)}（{r.qty} 块，原 {r.rid}）",
-                r.config, "qwen 挪过来的：" + review.moves[r.rid], r.w or 0, r.h or 0))
+                r.config, review.moves[r.rid], r.w or 0, r.h or 0))
             continue
         kept.append(r)
     for p in read.pending:
@@ -429,17 +430,7 @@ def _explain_lines(read: ElevationRead, review: AiReview, files: list[str], conv
                      "没有编数、没有拿别处的标注去套；图上量得的数单列在「图上量得（仅供参考）」一栏，"
                      "不进面积、不进汇总。要补这些尺寸，得看门窗深化图、玻璃加工图或下单表。")
         lines += [f"- {x}" for x in missing_lines(read.rows)]
-    if review.ran:
-        lines.append(f"部位名称、待确认的挪动与要核实的几条是 qwen（{review.model or '文本模型'}）看过的；"
-                     "所有数字都是程序从图上算的，qwen 没有改过一个数。"
-                     + (f" qwen 回的话里有 {review.dropped} 条带着摘要里没有的数字，已整条丢掉。"
-                        if review.dropped else "")
-                     + (f" 有 {review.guessing} 条叫人按比例、反推或按周边分格去算尺寸，已整条丢掉"
-                        "（立面图上没有的数，算出来的就是编的）。" if review.guessing else "")
-                     + (f" 核实里有 {review.refs_removed} 个行号不属于它说的那一类，已剔掉。"
-                        if review.refs_removed else ""))
-    else:
-        lines.append("这一次没有请 qwen 看：" + (review.note or "没有调用。") + " 部位名称是程序给的缺省名。")
+    # 2026-10-15：「部位名称…是 qwen 看过的…丢掉了几条」「这一次没有请 qwen 看」两句删了（不讲 AI 怎么干的活）
     lines.append("图纸来源：" + "、".join(files) + "（产物由程序从图上读出，未经核对）。")
     sheets = sorted({(e.sheet_no, e.sheet_title) for e in read.elevations if e.sheet_no})
     if sheets:
@@ -468,7 +459,7 @@ def _explain_lines(read: ElevationRead, review: AiReview, files: list[str], conv
         gap = f"，其中 {d['missing']} 块缺宽或高、面积没算进来" if d["missing"] else ""
         lines.append(f"- {cfg_name}：{d['pieces']} 块、宽高齐全的约 {d['area']:.2f}㎡{gap}（{where}）")
     if review.checks:
-        lines.append("需要人工核实（qwen 看出来的）：")
+        lines.append("待核实：")
         lines += [f"- {c}" for c in review.checks]
     return lines
 

@@ -94,7 +94,9 @@ def test_readout_lists_unparsed_files_with_the_reason(conn):
     assert len(entries) == 1
     e = entries[0]
     assert e["name"] == "回传合同.pdf" and e["parsed"] is False
-    assert "扫描件" in e["reason"] and "识别结果不可靠" in e["reason"]
+    # 2026-10-15：只说事实（不能自动入库），「识别结果不可靠（会认错公司名…）」那半句删了
+    assert "扫描件" in e["reason"] and "不能自动入库" in e["reason"]
+    assert "不可靠" not in e["reason"]
     assert e["fmt"] == "PDF（扫描件）"
 
 

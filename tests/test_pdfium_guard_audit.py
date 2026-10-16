@@ -201,10 +201,16 @@ def test_scan_pages_read_by_the_vision_model_hold_the_lock(audit, pdfs, monkeypa
     monkeypatch.setattr(pdf_excel_scan, "vision_unready", lambda: "")
     monkeypatch.setattr(pdf_excel_scan, "vision_model_name", lambda: "qwen-vl-test")
     monkeypatch.setattr(pdf_excel_scan, "ask_turn", lambda rgb, should_stop=None: (0, ""))
-    monkeypatch.setattr(pdf_excel_scan, "read_lines",
-                        lambda rgb, boxes, batch, should_stop=None, **_kw: ({k: f"C{k}" for k in range(len(boxes))}, ""))
+    asked: list = []
+
+    def read_lines(rgb, boxes, batch, should_stop=None, **_kw):
+        asked.append(len(boxes))
+        return {k: f"C{k}" for k in range(len(boxes))}, ""
+
+    monkeypatch.setattr(pdf_excel_scan, "read_lines", read_lines)
     path, said = pdf_excel.export_pdf_same_xlsx(pdfs["scan"])
-    assert path and "字是视觉模型（qwen-vl-test）认的" in said, said
+    # 真走了视觉那一路（2026-10-15 起结果那句话不再说「字是视觉模型认的」，改看认字那一步有没有被叫到）
+    assert path and asked, said
     _check(audit)
 
 

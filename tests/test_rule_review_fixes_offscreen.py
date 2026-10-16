@@ -247,7 +247,7 @@ def test_the_reject_window_says_reject_and_cancelling_changes_nothing(page, monk
     panel.reject_selected()                                          # 不 exec：等于人点了「取消」
     dlg = page._last_confirm                                                         # noqa: SLF001
     assert dlg is not None and dlg.windowTitle() == "确认驳回" and dlg._ok.text() == "驳回"   # noqa: SLF001
-    assert ps.body_text(dlg) == "驳回选中的 1 条提议？驳回后不可恢复。"
+    assert ps.body_text(dlg) == "驳回选中的 1 条提议？"      # 2026-10-15 起确认框只留问题（铁律 12 延伸）
     assert _row(rid) is not None, "没点「驳回」就不该驳回"
 
 
@@ -280,8 +280,10 @@ def test_the_pick_buttons_carry_object_names_the_rule12_scan_can_register(page, 
 
 
 # ======================================================================= 保存收件规则时点名找不到的客户
+# 2026-10-15 用户「检查所有页面上的提醒文字，全删」：保存结果后面原先接的「规则里的客户「X」在客户资料和订单里都找不到」
+# （评审第 4 条）连同只给它用的 `policy.unknown_customers` 删了；这一条改钉「不再说」。
 
-def test_saving_an_inbox_rule_names_customers_nobody_knows(page, inbox_switch) -> None:
+def test_saving_an_inbox_rule_no_longer_names_customers_nobody_knows(page, inbox_switch) -> None:
     from activity.knowledge_pages_panel import _pick
     from bll.inbox import policy
 
@@ -295,4 +297,5 @@ def test_saving_an_inbox_rule_names_customers_nobody_knows(page, inbox_switch) -
     panel.body.setPlainText(policy.format_body(rule))
     panel.save()
     said = panel.hint.text()
-    assert "确认之前不会拿来判缺" in said and "规则里的客户「谁都不认识的门窗」在客户资料和订单里都找不到。" in said, said
+    assert said.startswith("已记下") and "待确认" in said, said
+    assert "找不到" not in said and "确认之前不会" not in said, said

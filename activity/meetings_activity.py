@@ -23,7 +23,8 @@
   这里把它那句话原样摆出来（删没删、留了哪一场），不另编一句。
   **退出时正在上传会被中断**——这是「写请求不打断」那条的有意例外：任务带
   `quit_note=UPLOAD_QUIT_TEXT` 与 `interrupts_on_quit=True`（按了「停止」就放下，那时它已经在作废了），
-  退出确认框照实说「会中断、删掉空记录、最多等十几秒」，标题栏 × / Alt+F4 也照样问。按了「停止」之后
+  退出确认框说一句正在上传（2026-10-15 起「会中断、删掉空记录、最多等十几秒」那半句删了），标题栏 × / Alt+F4
+  也照样问。按了「停止」之后
   那一句换成 `UPLOAD_STOPPING_QUIT_TEXT`（正在停、正在删那场记录），× 不再为它问。
 - **重新生成复盘**（详情动作行那颗键，摆不摆由 `visit_detail.can_rerun` 判）：服务器同步跑九次上下的
   模型调用，一两分钟。**闸在客户端**：只放已复盘 / 复盘失败、不是笔记、录音在云端的场——服务器不拦
@@ -218,15 +219,18 @@ S7 五次复核之后补的一条（2026-09-27，别退回去）
   「加载更多」的原因）都删了，`_sync_upload_btn` 随之删掉——闸（拒动作、按住、同一时间一段）一道没动。
 - 结果那几句只留成没成、做到哪、为什么，不接「过几分钟点「刷新」」「换回那个账号」「在手机上……」这类下一步：
   按住那几分钟再点，说的是「没有重新生成：上一次……可能还在跑」（事实），不再叫人别点、过几分钟刷新。
-- 确认框只留问题 + 不可逆那半句：「删掉这场录音？删了找不回来。」「现在就生成复盘？手机上这场没传完的录音，
-  生成之后就再也传不上来了。」「重新生成复盘？复盘、纪要、要点会整个重写，AI 提的待办会重建。」
-- 退出确认那几句（`UPLOAD_QUIT_TEXT` / `UPLOAD_STOPPING_QUIT_TEXT` / `rerun_quit_note`）只说正在做什么、
-  退出会怎样，不再说「下次打开重新上传 / 刷新看看」。
+- 确认框只留问题：「删掉这场录音？」「现在就生成复盘？」「重新生成复盘？」（2026-10-15 不可逆那半句也删了）。
+- 退出确认那几句（`UPLOAD_QUIT_TEXT` / `UPLOAD_STOPPING_QUIT_TEXT` / `rerun_quit_note`）只说正在做什么
+  （2026-10-15 起「退出会怎样、要等多久」那半句也删了）。
 - 选「目的」「对话性质」那两扇小窗不再带说明（`PURPOSE_NOTE`、`present.KIND_PICK_NOTE*`），只有问题；
   性质窗的清除键也只叫「清除」（`KIND_CLEAR_LABEL`；原先 `present.KIND_CLEAR_TEXT` 带着括号说明）。
-  改完之后那一句只说「复盘没有跟着重算」（事实），不再指向「重新生成复盘」那颗键。
+  改完之后那一句只说改成了什么（2026-10-15 起「复盘没有跟着重算」那条尾巴也删了）。
 - 搜索框只写「搜索」；「只在已加载的 N 场里搜；更早的先点「加载更多」」那一行删掉（`_hint` 控件留着、一直藏着）。
 - AI 读的那些返回值（`apply_params` 的返回、`UPLOAD_PICKER_QUEUED`、`TEAM_NOT_ADMIN`……）不在射程里，照旧。
+
+2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——「AI 正在转写并整理」「对话性质已交回 AI 判定」
+换成不提 AI 的结果（「已提交生成复盘。」「对话性质已清除。」），确认框与退出确认的后果说明、改完目的 / 性质之后那条
+「复盘没有跟着重算」、播放成了之后那句「在本机缓存里、会被自动清理」都删了。闸（先问、按住、拒动作）一道没动。
 """
 
 from __future__ import annotations
@@ -306,22 +310,23 @@ STALE_FAILED = "刷新没成功（下面是上一次取回来的）："
 NO_MEETINGS_TEXT = "没有你录的记录。"
 NO_MATCH_TEXT = "没有符合筛选条件的记录。"
 BACK_TEXT = "返回会话记录"
-#: 确认框只留问题 + 不可逆那半句（铁律 12）
+#: 确认框只留问题（铁律 12；2026-10-15 不可逆那半句也删了）
 DELETE_CONFIRM_TITLE = "删掉这场录音？"
-DELETE_CONFIRM_BODY = "删掉这场录音？删了找不回来。"
+DELETE_CONFIRM_BODY = "删掉这场录音？"
 DELETED_TEXT = "已删除这场录音。"
 PURPOSE_PROMPT = "这次是去做什么的？"
 KIND_PROMPT = "这场对话是什么性质？"
 #: 性质窗「清除」那颗键：只是名字（铁律 12）。`present.KIND_CLEAR_TEXT` 带着括号说明，不再上屏；
-#: 点了之后那句结果「对话性质已交回 AI 判定。」照说
+#: 点了之后那句结果只说「对话性质已清除。」（2026-10-15：不说 AI 怎么干的活）
 KIND_CLEAR_LABEL = "清除"
 CONTACT_PROMPT = "这场在和谁说？"
 NO_CONTACTS_TEXT = "这个客户没有联系人。"
-FINISH_DONE = "已提交生成复盘，AI 正在转写并整理。"
+FINISH_DONE = "已提交生成复盘。"
 #: 「生成复盘」前那一问（C3）：录音超时已停的场，块可能还在手机上没传完；一生成，服务器就不再收这一场的
-#: 录音了，手机上剩下的块永远传不上来。电脑版看不见手机上还有没有块，只能照实问一句（问题 + 不可逆那半句）
+#: 录音了，手机上剩下的块永远传不上来。电脑版看不见手机上还有没有块，只能问一句（2026-10-15 只留问题，
+#: 不可逆那半句删了；闸——录音超时已停的场先问——一道没动）
 FINISH_CONFIRM_TITLE = "现在就生成复盘？"
-FINISH_CONFIRM_BODY = "现在就生成复盘？手机上这场没传完的录音，生成之后就再也传不上来了。"
+FINISH_CONFIRM_BODY = "现在就生成复盘？"
 FINISH_CONFIRM_OK = "仍然生成"
 #: 能在这里生成复盘的两种（`finish` 的闸）：导入的场（从这台电脑传的、手机上导入的文件与通话录音都算）
 #: 录音传上云端之后还停在「录音中」也能点——那是传完了没提交，不是「中途断了」（复核 #119，同 #8 的口径）。
@@ -331,7 +336,7 @@ FINISH_BLOCKED = "这一场现在生成不了复盘。"
 FINISH_NO_AUDIO_TEXT = "云端还没有这场的录音，生成不了复盘。"
 DELETE_CONFIRM_OK = "删除"
 #: 开着的那一场读回来「记录不存在」（C25）
-DETAIL_GONE_TEXT = "这一场已经不在了，可能在手机上删掉了。"
+DETAIL_GONE_TEXT = "这一场已经不在了。"
 AUDIO_BUSY = "正在下载录音……"
 ATTACHMENT_BUSY = "正在下载资料……"
 #: 「加载更多」没取回来那句的开头（再点一次时按它摘掉，复核 #208）
@@ -365,7 +370,7 @@ UPLOAD_PICK_TITLE = "选一段录音文件"
 UPLOAD_KIND_TITLE = "录音类型"
 UPLOAD_KIND_PROMPT = "这段录音是："
 UPLOAD_KIND_OPTIONS = (("in_person", "当面谈话"), ("phone", "电话录音"))
-UPLOAD_DONE = "录音已上传并提交生成复盘，AI 正在转写并整理。"
+UPLOAD_DONE = "录音已上传并提交生成复盘。"
 #: 传完的时候本机登录已经失效（复核 #126）：这句接在身份失效那句前面。原先两句差在「本页会自动刷新」
 #: （轮询停着时那是假话）；那半句是说明，2026-09-28 铁律 12 删掉之后两句一样
 UPLOAD_DONE_LOGGED_OUT = UPLOAD_DONE
@@ -396,12 +401,11 @@ UPLOAD_WAIT_STOPPING = "上一段录音正在停止上传。"
 #: 删掉（`upload.CLEANUP_TIMEOUT_S` 秒）。两段加起来是「十几秒」，不写死成那一段的秒数。
 #: 「十几秒」说的是退出落在发录音那一步（最常见）；落在建场 / 提交上照普通请求等，缺省配置下可到四十秒上下，
 #: 已经发出去的提交不作废（复核 #104，见 `brain_tasks.wait_all`）——别把它当上限引用
-#: 只说正在做什么、退出会怎样、要等多久（事实）；2026-09-28 铁律 12 删掉的是「下次打开重新上传」那半句下一步
-UPLOAD_QUIT_TEXT = "正在上传录音，还没传完；退出会中断上传、删掉服务器上那场空记录（最多等十几秒），这次上传作废。"
+#: 只说正在做什么（2026-10-15：退出会怎样、要等多久那半句也删了，确认框只留问题 + 对象名）
+UPLOAD_QUIT_TEXT = "正在上传录音，还没传完。"
 #: 按了「停止」之后换上的那一句（`cancel_upload` 换进 `task.quit_note`，复核 #107 / #129）：这时它已经在停、
-#: 在删那场记录（不一定是空的：录音可能已经整份发出去了），再说「还没传完、退出会中断」就是假话
-UPLOAD_STOPPING_QUIT_TEXT = ("正在停止上传录音、删掉服务器上那场记录；退出会等它清理完再关（最多等十几秒），"
-                             "这次上传作废。")
+#: 在删那场记录，再说「还没传完」就是假话
+UPLOAD_STOPPING_QUIT_TEXT = "正在停止上传录音。"
 #: 进页参数带着 `focus: "upload"`：上传的是自己的记录，不先切到团队共享 / 不先打开那一场（切过去马上又被切回来）
 UPLOAD_SKIPS_TEAM = "上传录音要回「我的」，没切到团队共享"
 UPLOAD_SKIPS_OPEN = "上传录音要回「我的」列表，没打开记录 #{mid}"
@@ -417,15 +421,10 @@ TEAM_SKIPS_FOR_OPEN = "记录 #{mid} 在「我的」那边打开，没切到团�
 # ── 重新生成复盘（2026-09-27 第二轮 S7）──
 
 
-def rerun_quit_note(rerun_s: Any = 180) -> str:
+def rerun_quit_note() -> str:
     """重新生成复盘在跑时退出，确认框说的那句。它不看中断标志（一次同步请求，最多等 `timeout.rerun_s` 秒），
-    退出会等它做完——等多久按那一格现算（改了配置不说错数），不到一分钟也说「约 1 分钟」。
-    只说正在做什么、退出会怎样（2026-09-28 铁律 12：原先接「下次打开刷新看看」，删掉）。"""
-    try:
-        minutes = max(1, int(round(float(rerun_s) / 60)))
-    except (TypeError, ValueError):
-        minutes = 3
-    return f"正在重新生成复盘，还没做完；退出会等它做完再关（最多约 {minutes} 分钟），这次看不到结果。"
+    退出会等它做完。2026-10-15 用户：界面上不留提醒——只说正在做什么，退出会怎样、要等多久那半句删了。"""
+    return "正在重新生成复盘，还没做完。"
 
 
 #: 「不确定成没成」之后按住的下限（秒，**从发出去那一刻算**，2026-09-27 复核 #128）。服务器同步跑九次上下的
@@ -456,9 +455,9 @@ def _rerun_maybe_ran(err: Any) -> bool:
     return getattr(err, "kind", "") in ("timeout", "offline") and bool(getattr(err, "maybe_sent", True))
 
 
-#: 确认框：问题 + 会重写 / 会重建那半句（不可逆；铁律 12）
+#: 确认框只留问题（2026-10-15：会重写 / 会重建那半句也删了）
 RERUN_CONFIRM_TITLE = "重新生成复盘？"
-RERUN_CONFIRM_BODY = "重新生成复盘？复盘、纪要、要点会整个重写，AI 提的待办会重建。"
+RERUN_CONFIRM_BODY = "重新生成复盘？"
 RERUN_CONFIRM_OK = "重新生成"
 RERUN_BUSY = "正在重新生成复盘……"
 RERUN_DONE = "复盘已重新生成。"
@@ -472,17 +471,11 @@ RERUN_OTHER_UNSURE = "重新生成时服务器太久没回应，不确定成没�
 RERUN_MAYBE_RUNNING = "没有重新生成：上一次重新生成服务器没回话，可能还在跑。"
 #: 失败的场点了重新生成、还在看有没有转写时人走开了：不替他接着弹确认框，也不一声不吭地丢掉
 RERUN_LEFT = "没有接着重新生成复盘：查转写的时候你离开了这一场。"
-#: 改了目的 / 性质之后接在结果后面的那一句（事实；原先按那颗键在不在、灰不灰分五种说法指路，铁律 12 删掉）
-KIND_CHANGED_TEXT = "复盘没有跟着重算。"
-KIND_CHANGED_NOTE_TEXT = "笔记没有跟着重新整理。"
 RERUN_BLOCKED = "这一场现在重新生成不了复盘。"
 RERUN_NOTE_NOT_READY = "电脑版重新整理不了笔记。"
 #: 转写那一步就失败的场（复核 #213）：重新生成只重跑分析、不重新转写，服务器上一段转写都没有就不发。
-#: 原先还教人「先把录音下下来复制走、再删掉重传」，那是下一步，2026-09-28 铁律 12 删掉——删不删得回来
-#: 由删除确认那一问说（「删了找不回来」）
-RERUN_NO_TRANSCRIPT = "转写那一步就失败了（服务器上没有这场的转写），重新生成帮不上。"
-#: 录音播放成了那一句后面接的（`_on_file_ready`）：下下来的那份在哪、会被清理（数据）
-AUDIO_CACHE_TEXT = "这份录音在本机缓存里（{folder}），会被自动清理。"
+#: 原先还教人「先把录音下下来复制走、再删掉重传」，那是下一步，2026-09-28 铁律 12 删掉
+RERUN_NO_TRANSCRIPT = "没有重新生成：转写那一步就失败了，服务器上没有这场的转写。"
 RERUN_CHECKING = "正在看这场有没有转写……"
 RERUN_WAIT_SAVE = "没有重新生成：这场有改动还在保存。"
 RERUN_CHECK_FAILED = "没法判断能不能重新生成："
@@ -791,15 +784,6 @@ def confirm_dialog(parent: Optional[QWidget], which: str):
     给 `tools/win7_dialog_sweep.py` 真 exec 用。"""
     title, body, ok = _CONFIRMS[which]
     return _make_confirm(parent, title, body, ok)
-
-
-def _recap_tail(m: Any) -> str:
-    """改了目的 / 性质之后接在结果后面的那一句：只对已经整理好的场说，只说事实（复盘 / 笔记没有跟着重算）。
-    2026-09-28 铁律 12：原先按那颗「重新生成复盘」摆没摆、灰不灰（按住 #127、正在跑 #205）分几种说法指路，
-    现在一律不指路，也就不用再分。"""
-    if _s(_get(m, "status")) != "analyzed":
-        return ""
-    return KIND_CHANGED_NOTE_TEXT if is_note(m) else KIND_CHANGED_TEXT
 
 
 def _upload_kind_note(filename: Any) -> str:
@@ -2918,15 +2902,15 @@ class MeetingsActivity(PageActivity):
             mid, audio_sha256=sha, cancel=cancel, progress=progress), "下载录音")
         task.progress.connect(lambda text, t=tag: self._busy_progress(text, t))
         task.done.connect(lambda r, e, m_=mid: self._on_file_ready(
-            m_, r, e, "录音", "播放器", retry=lambda x=m_: self.play(x), cache_note=True))
+            m_, r, e, "录音", "播放器", retry=lambda x=m_: self.play(x)))
         task.finished.connect(lambda m_=mid: (self._playing.discard(m_), self._play_tags.pop(m_, None)))
         self._busy_until_finished(task, tag)
         self._start(task)
 
     def _on_file_ready(self, mid: Optional[int], path: Any, err: Any, what: str, app: str, *,
-                       retry: Optional[Callable[[], Any]] = None, cache_note: bool = False) -> None:
-        """下好了就交给电脑上的程序开。`cache_note`（录音）：开成了也写出那份在哪个缓存文件夹、会被清理
-        （`AUDIO_CACHE_TEXT`，数据，四次复核 F3）。"""
+                       retry: Optional[Callable[[], Any]] = None) -> None:
+        """下好了就交给电脑上的程序开。2026-10-15：录音开成了之后原先还接一句「在本机缓存里、会被自动清理」
+        （`AUDIO_CACHE_TEXT`），是提醒，删了。"""
         if err is not None:
             # 「这种格式为了安全不下载」（unsupported）重试也还是不下：不摆重试键，只说原因
             if getattr(err, "kind", "") == "unsupported":
@@ -2942,7 +2926,7 @@ class MeetingsActivity(PageActivity):
         name = present.plain(p.name) or what
         if ok:
             said = f"已用电脑上的{app}打开{what}（{name}）。"
-            self._panel_say(mid, said + AUDIO_CACHE_TEXT.format(folder=p.parent) if cache_note else said)
+            self._panel_say(mid, said)
         else:
             suffix = present.plain(p.suffix.lstrip(".")) or "这种"
             self._panel_say(mid, f"{what}下载好了，但电脑上没能打开它：可能没有装能打开 {suffix} 格式的{app}。"
@@ -3505,7 +3489,7 @@ class MeetingsActivity(PageActivity):
         self._start_write(mid, lambda c, _cancel, _progress: c.rerun_debrief(mid), "正在重新生成复盘",
                           lambda seq, r, e, m_=mid, u=user, t0=started, s0=status0:
                           self._on_rerun_done(m_, seq, r, e, u, t0, s0),
-                          busy_tag=tag, quit_note=rerun_quit_note(_settings().rerun_s),
+                          busy_tag=tag, quit_note=rerun_quit_note(),
                           on_finished=lambda m_=mid, u=user: self._on_rerun_finished(m_, u),
                           asks_on_quit=True)
 
@@ -3822,14 +3806,13 @@ class MeetingsActivity(PageActivity):
             clear_text="清除标注" if current else "", exec_dialog=self._exec_dialogs)
         if picked is None:
             return
-        tail = _recap_tail(m)
         if picked is ChoiceDialog.CLEAR:
-            self._patch(mid, "目的", "目的已清除。" + tail, visit_purpose=None)
+            self._patch(mid, "目的", "目的已清除。", visit_purpose=None)
             return
         # 服务器上存的目的不在清单里时，挑选窗多摆一项、选中返回的是原值（C30）：说给人听的那一句先过
         # plain()，发给服务器的仍是原值（一个字不动）
         shown = present.plain(str(picked)) or "清单外的值"
-        self._patch(mid, "目的", f"目的已改成「{shown}」。" + tail, visit_purpose=picked)
+        self._patch(mid, "目的", f"目的已改成「{shown}」。", visit_purpose=picked)
 
     def _pick_kind(self, mid: Any) -> None:
         mid = _int(mid)
@@ -3845,11 +3828,10 @@ class MeetingsActivity(PageActivity):
             clear_text=KIND_CLEAR_LABEL if kind else "", exec_dialog=self._exec_dialogs)
         if picked is None:
             return
-        tail = _recap_tail(m)
         if picked is ChoiceDialog.CLEAR:
-            self._patch(mid, "对话性质", "对话性质已交回 AI 判定。" + tail, conversation_kind=None)
+            self._patch(mid, "对话性质", "对话性质已清除。", conversation_kind=None)
             return
-        self._patch(mid, "对话性质", f"对话性质已改成「{present.kind_label(picked)}」。" + tail,
+        self._patch(mid, "对话性质", f"对话性质已改成「{present.kind_label(picked)}」。",
                     conversation_kind=picked)
 
     def _patch(self, mid: Optional[int], what: str, done_text: str, **fields: Any) -> None:

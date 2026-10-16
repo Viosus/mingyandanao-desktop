@@ -346,7 +346,7 @@ def collect(data: OrderData, settings: dict) -> list[Evidence]:
     # 订单行上的日期只当兜底：新建合同号时缺省就填当天（order_ops.create_order），未必是客户下单那天——
     # 当成「已收到」的话，合同上写的真订货时间一来就成了「有冲突」（2026-09-28 复核抓到）
     add(_ev("order_date", o.get("order_date"), kind=INFERRED, fallback=True, source="订单信息 · 下单日期",
-            rule="订单上登记的日期（新建合同号时缺省是当天），未必是客户下单那天",
+            rule="订单上登记的日期",          # 2026-10-15：「未必是客户下单那天」这半句提醒删了（铁律 12 延伸）
             norm=norm_date(o.get("order_date") or "")))
 
     # ---- 合同
@@ -502,7 +502,7 @@ def _from_lines(data: OrderData) -> list[Evidence]:
 
 def config_evidence(config: str, n: int, base: dict, *, unreadable_partial: bool = True) -> list[Evidence]:
     """一种玻璃配置能读出的几项：加工、钢化、均质、膜系、铝条、充气、胶片厚度 / 类别 / 颜色（`glass_spec.read`，零模型）。
-    `base` = 每条证据都带的那几格（出处、原文、按哪种配置分组、几行；AI 读来的另带 kind / rule / file_id / by_model）。
+    `base` = 每条证据都带的那几格（出处、原文、按哪种配置分组、几行；AI 读来的另带 kind / file_id / by_model）。
 
     料单逐行（`_from_lines`）与 AI 读到的产品配置（`ai_read.product_configs`，2026-10-15 用户「要补」）共用这一份读法。
     `unreadable_partial`：读不出的配置记一条「加工：没收齐」（料单：那几行确实是玻璃、只是没写清）；AI 读来的读不出就不记

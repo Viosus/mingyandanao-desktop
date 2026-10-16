@@ -5,7 +5,7 @@
 - 知识库「AI 规矩」页签选中一条程序执行的规则：标题与正文改不了（由程序按参数写，改了存的时候也会被写回去，
   那就成了「改了没反应」），参数摆在正文下面那一行（数据）；改了「用在哪」再存，交上去的那一版**还是程序执行的、参数不变**
   ——原先编辑器不带它们，存一下就成了一条发给模型的规则，正文是「这一条由程序执行，不发给 AI」；
-- 格式页「转换规则」小窗把键对得上的程序执行规则也列出来（组「程序执行（不发给模型）」，排在最后），
+- 格式页「转换规则」小窗把键对得上的程序执行规则也列出来（组「程序执行」，排在最后），
   不算进「下一次会带 N 条」，另说一句「程序执行 N 条」（2026-10-12 小窗收窄后的短说法）；
 - `rules_for` 里程序执行的那几行 `carried` 恒假（「carried 的那几条恒等于装配真带的」那条口径不破），`executes` 说程序照不照它做。
 库是临时 SQLite，模型全是假的（存的时候问阶段级别那一步打桩）。
@@ -118,7 +118,7 @@ def test_the_format_window_lists_program_rules_apart_and_does_not_count_them(db_
         panel = win.panel
         panel.owner_tabs.buttons["shared"].click()   # 打开时先摆「我自己」（2026-10-12）；这一条是公司共享的
         i = next(k for k, p in enumerate(panel.rows) if p.db_id == rid)
-        assert panel.table.item(i, 0).text() == "程序执行（不发给模型）"
+        assert panel.table.item(i, 0).text() == "程序执行"         # 2026-10-15 起组名不带括号里的说明
         assert i == len(panel.rows) - 1, "排在最后"
         n = sum(1 for line in panel.lines if line.carried)
         assert f"下一次会带 {n} 条规则" in win.count.text() and "程序执行 1 条" in win.count.text()

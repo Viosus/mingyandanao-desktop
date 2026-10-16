@@ -210,8 +210,8 @@ def describe_inputs(inputs) -> str:
     said = "、".join(bits)
     dropped = int(inputs.get("material_views_dropped") or 0)
     if dropped:
-        said += (f"（另有 {dropped} 份是同一批玻璃的另一种写法，"
-                 "带价料单与提料分单只算一份，否则每片会查两遍）")
+        # 2026-10-15：后半截解释（「带价料单与提料分单只算一份，否则每片会查两遍」）删了，同按框核对那句
+        said += f"（另有 {dropped} 份是同一批玻璃的另一种写法，只算一份）"
     rest = int(inputs.get("task_sheets_unassigned") or 0)
     if rest:
         # 2026-09-24 改版 P6：原先指的是「在订单页选中它们、右键「移动」」——那张任务单表

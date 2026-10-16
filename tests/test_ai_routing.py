@@ -219,8 +219,9 @@ def test_shipped_config_is_not_degraded() -> None:
     assert pick_route("随便问问", rounds=1, cfg=_cfg()).degraded is False
 
 
-def test_turn_tells_the_user_once_when_routing_config_is_blind(tmp_path, monkeypatch) -> None:
-    """降级了要说一句，而且只说一句（别每轮刷屏）。"""
+def test_turn_routes_heavy_when_routing_config_is_blind_without_a_notice(tmp_path, monkeypatch) -> None:
+    """降级时两轮都走强模型。原先第一轮在对话里说一句「分流口径没读进来……」，2026-10-15 用户「不要出现任何
+    关于ai的工作状况的提醒文字」，那句旁白删了（只进 [route] 日志）。"""
     import bll.ai.router as router_mod
 
     svc = _service(tmp_path)
@@ -236,5 +237,5 @@ def test_turn_tells_the_user_once_when_routing_config_is_blind(tmp_path, monkeyp
                  lambda k, p: events.append((k, p)))
 
     notices = [p for k, p in events if k == "notice" and "分流口径" in str(p)]
-    assert len(notices) == 1, f"应当只说一次，实际 {len(notices)} 次"
+    assert notices == [], f"不该再在对话里说，实际 {notices}"
     assert seen == ["", ""], "降级时两轮都该走强模型（heavy_model 留空 = llm.yaml 的主力模型）"

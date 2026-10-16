@@ -7,6 +7,8 @@
   也是靠指纹变了被发现的**（应用里没有文件监视，也不新加）。进文件夹、点「重新核对」直接排这一单（`recheck`）。
 - **线程里做什么**：自己 `db.connect()`；每一单先跑零模型那一遍、马上交出结论，再把这一单还没读过的
   文件逐份送 qwen（`ai_read.read_order`），读到东西就再算一遍交出去。停下来不存半截（`ai_read` 那边管）。
+  2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——读不了、没读成、模型用不上、没判成这几句
+  不再交给页签（`ai_said` 只剩没核对成 / 停下来了 / 判出来没存下来）。
 - **一单读一遍库**（2026-10-04 卡顿与瘦身）：`evidence.load` 一次，两次 evaluate 与 `read_order` 共用；读后记录一次
   evaluate 一条 `IN` 查询；三种表单草稿一条查询；客户写法表一轮一份（`evidence.CustomerNames`，绝不跨轮，
   `scan` / `recheck` 时作废）；读完文件存下了东西才再算一遍；模型用不上时不进 `read_order`。
@@ -78,7 +80,9 @@ class InboxWorker(QThread):
     evaluated = Signal(int, object)
     #: (订单 id, 正在读的文件份数；0 = 这一单读完了)
     reading = Signal(int, int)
-    #: (订单 id, AI 那一步的一句话：读不了 / 老文件没自动读 / 丢了几条)
+    #: (订单 id, 后台那一轮这一单的一句结果：没核对成 / 停下来了 / 工厂能不能做判出来了没存下来；空 = 没事)。
+    #: 2026-10-15 用户：界面上不说 AI 怎么干的活（铁律 12 延伸）——「AI 这次没读」「《X》这次没读成」「模型这会儿用不上」
+    #: 「工厂能不能做这次没判成」不再从这里说
     ai_said = Signal(int, str)
     #: 连不上库之类，整轮没跑成（中文原因）
     failed = Signal(str)
@@ -163,15 +167,12 @@ class InboxWorker(QThread):
         plant = plant_settings()
         knowledge = self._knowledge_pages(conn)
         ai_on = bool((settings.get("ai") or {}).get("enabled", True))
-        ai_why = ""
         try:
-            ok, why = availability.llm_available() if ai_on else (False, "")
+            ok, _why = availability.llm_available() if ai_on else (False, "")
             ai_ready = ai_on and bool(ok)
-            ai_why = "" if ai_ready else str(why or "")
-        except Exception:  # noqa: BLE001 - 判不出就当用不上（原因说人话，堆栈进日志）
+        except Exception:  # noqa: BLE001 - 判不出就当用不上（堆栈进日志）
             _log.exception("收件箱判断模型能不能用时出错")
             ai_ready = False
-            ai_why = "判断不了模型这会儿能不能用"
         # 指纹带上全局那一截：配置改了、模型从用不上变成用得上（登录之后）、收件规则确认 / 改 / 关掉了，每一单都该重算、补读
         tag = service.global_tag(settings, plant, ai_ready, service.rules_tag(conn, rules),
                                  knowledge=service.knowledge_version(knowledge))
@@ -203,7 +204,7 @@ class InboxWorker(QThread):
                 return
             interrupted = False
             try:
-                interrupted = self._one(conn, oid, fps, files, settings, plant, ai_on, rules, ai_ready, ai_why, names)
+                interrupted = self._one(conn, oid, fps, files, settings, plant, ai_on, rules, ai_ready, names)
             except Exception:  # noqa: BLE001 - 一单出错不许整轮作废（后面那些单的状态片永远空着）
                 _log.exception("收件箱核对订单 %s 出错", oid)
                 self.ai_said.emit(oid, "这一单这次没核对成")
@@ -213,15 +214,15 @@ class InboxWorker(QThread):
                 return
 
     def _one(self, conn, oid: int, fps: dict, files: dict, settings: dict, plant: dict, ai_on: bool,
-             rules=None, ai_ready=None, ai_why: str = "", names=None) -> bool:
+             rules=None, ai_ready=None, names=None) -> bool:
         """跑一单。返回这一单的读文件是不是被「让路」打断了（打断了要交回去重排）。
         `rules`：这一轮读到的收件规则（`_work` 读一次），两次 evaluate 都用它。
-        `ai_ready` / `ai_why`：这一轮模型用不用得上、用不上的原因（`_work` 问一次）；`names`：这一轮的客户写法表。
+        `ai_ready`：这一轮模型用不用得上（`_work` 问一次）；`names`：这一轮的客户写法表。
 
         2026-10-04 卡顿与瘦身（原先一单最多读四遍库里那一单、读后记录逐份查两遍）：这一单的行只 `evidence.load` 一次，
         两次 evaluate 与 `read_order` 共用；读完文件**存下了东西**（`stored_where` 非空：读到的、记成没读成的、
         改存本机的）才再算一遍，否则结论与第一次一字不差，只在要重来时给第一次那份的指纹打 `|retry` 记号再交一次。
-        模型用不上时不进 `read_order`，照原样说「AI 这次没读：原因」（有要读的文件才说，同原先）。"""
+        模型用不上时不进 `read_order`（2026-10-15 起不再说「AI 这次没读：原因」）。"""
         from bll.inbox import ai_read, evidence, service
 
         if ai_ready is None:
@@ -245,14 +246,14 @@ class InboxWorker(QThread):
             self.ai_said.emit(oid, said)
             return False
         if not ai_ready:
-            # 同 `read_order` 在模型用不上时交回来的那句（不存、不打记号：模型回来时全局那一截变了，整批重算）
-            self.ai_said.emit(oid, f"AI 这次没读：{ai_why}")
+            # 模型用不上：不读（不存、不打记号：模型回来时全局那一截变了，整批重算）。上一回挂着的那句清掉
+            self.ai_said.emit(oid, "")
             return False
         self.reading.emit(oid, len(pending))
         report = ai_read.read_order(conn, oid, files=files.get(oid), include_old=oid in self._old,
                                     should_stop=self.stopping, settings=settings, data=data)
         self.reading.emit(oid, 0)
-        said = list(report.transient)
+        said: list = []
         if report.stopped and self._stop:
             said.append("已停下来了")
         # 有一时没成的、没轮到的：指纹打个记号，下一次扫到时照样重来（别让它就此「算过了」）
@@ -341,7 +342,7 @@ class InboxWorker(QThread):
             return ""
         self.reading.emit(oid, 1)
         try:
-            got, why, transient = capability_ai.judge(job, settings, should_stop=self.stopping)
+            got, _why, transient = capability_ai.judge(job, settings, should_stop=self.stopping)
         finally:
             self.reading.emit(oid, 0)
         if got is None:
@@ -352,7 +353,9 @@ class InboxWorker(QThread):
                     self.evaluated.emit(oid, dataclasses.replace(res, fingerprint=f"{fp}|retry"))
                 if not self._stop:
                     self.retried.emit(oid)
-            return f"工厂能不能做这次没判成：{why}" if why and why != "已停下来了" else ""
+            # 没判成（一时的、或模型回的不能用）：页签上那一组照旧写「判断不了」，这里不另说为什么（2026-10-15，
+            # 「工厂能不能做这次没判成：…」是讲 AI 那一步的，删了）
+            return ""
         if not capability_ai.store(conn, oid, capability_ai.finish(got, job, data, unsettled=unsettled), settings):
             return "工厂能不能做判出来了，没存下来"
         self._emit_again(conn, oid, data, res, settings, plant, rules, names, files)
@@ -399,7 +402,7 @@ class InboxWorker(QThread):
 
 
 class InboxBoard(QObject):
-    """资源页手里的那一份：每单的状态片、最近一次的结论、AI 那一步的话；排队起线程。"""
+    """资源页手里的那一份：每单的状态片、最近一次的结论、后台那一轮的一句结果；排队起线程。"""
 
     #: 某一单的状态变了（界面重画那张卡片 / 页签）
     changed = Signal(int)
@@ -481,9 +484,6 @@ class InboxBoard(QObject):
 
     def is_busy(self) -> bool:
         return self._worker is not None
-
-    def is_reading(self, order_id) -> bool:
-        return order_id is not None and int(order_id) in self._reading
 
     # ------------------------------------------------------------ 排
 

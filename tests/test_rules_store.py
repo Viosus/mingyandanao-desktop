@@ -175,7 +175,7 @@ def test_an_old_edit_still_covers_the_program_rule_and_closing_it_brings_the_rul
     assert [p.body for p in merge(shipped, _live(conn)) if p.slug == SHIPPED_SLUG] == ["日期一律写成 2026-09-18。"]
     as_user(_who("rules.edit"))
     said = store.close(conn, [f"rule:{rid}"])
-    assert said == f"已关掉 1 条，下一次装配开始生效。 「{base.title}」改用程序里的通用写法。", said
+    assert said == f"已关掉 1 条。 「{base.title}」改用程序里的通用写法。", said  # 2026-10-15 起不接「确认之前不会…」「…开始生效」（铁律 12 延伸）
     assert store.get_rule(conn, rid).status == "hidden"
     assert [(p.source, p.body) for p in merge(shipped, _live(conn)) if p.slug == SHIPPED_SLUG] == \
         [("shipped", base.body)], "关掉的只是那一份改法，程序规则照常生效"

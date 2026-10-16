@@ -133,7 +133,7 @@ def test_real_sample_has_no_false_warning() -> None:
 
 
 def test_import_surfaces_the_warning(tmp) -> None:
-    """导入回执要把提醒带给用户——失真不许藏。"""
+    """导入回执要把数字读成空这件事带给用户——失真不许藏（铁律 3）。2026-10-15 起前面不再挂「注意：」标签。"""
     from bll.sources.importer import import_file
     from bll.store import db
 
@@ -143,7 +143,7 @@ def test_import_surfaces_the_warning(tmp) -> None:
         res = import_file(conn, p)
     finally:
         conn.close()
-    assert res.parsed and "注意" in res.message and "公式" in res.message
+    assert res.parsed and "公式" in res.message and "注意：" not in res.message
 
 
 # ---------------------------------------------------------------- docx 死胡同

@@ -582,7 +582,7 @@ def make_lossy_xlsx(path, *, image_id: str = "ID_6B0C5D6F"):
 
 def excel_lossy_save_case(excel, workdir):
     """Excel 页「保存会丢东西要先问」（2026-10-12）：一份带 WPS 嵌入格图片的 xlsx，打开、改一格、点保存
-    → `ConfirmDialog`「这份表里的…存不进去，照样保存？丢了找不回来。」真 exec（外面的计时器会取消它），
+    → `ConfirmDialog`「这份表里的…存不进去，照样保存？」真 exec（外面的计时器会取消它），
     取消之后文件没被写、改动还在。窗没弹出来就抛（不许空跑报绿）。跑完把页面复位。返回 (说明, 可调对象)。
     """
     from pathlib import Path
@@ -745,8 +745,7 @@ def main() -> int:
 
             dlg = MissingInfoDialog("加工承揽合同（附明细表）",
                                     [("contract_no", "合同号：＿＿", ""),
-                                     ("order_date", "订货时间：＿＿", "")],
-                                    ["合计金额对不上：原文写 100，明细加出来 90"], fmt)
+                                     ("order_date", "订货时间：＿＿", "")], fmt)
             return dlg.exec()
 
         cases.append(("格式页 缺漏确认窗", _missing_dialog))
@@ -772,7 +771,7 @@ def main() -> int:
     def _confirm_danger():
         from ui.widgets.confirm_dialog import ConfirmDialog
 
-        return ConfirmDialog(window, "确认删除", "从列表中删除选中的 1 条订单？删除后不可恢复。",
+        return ConfirmDialog(window, "确认删除", "从列表中删除选中的 1 条订单？",
                              confirm_text="删除", danger=True).exec()
 
     cases.append(("通用确认小窗（删除类）", _confirm_danger))
@@ -817,7 +816,7 @@ def main() -> int:
                 if hasattr(page, attr):
                     setattr(page, attr, True)
             cases.append((label, lambda p=page: p._confirm_delete(      # noqa: SLF001
-                "删除选中的 1 条？删除后不可恢复。")))
+                "删除选中的 1 条？")))
             # 拖进「公司知识」之前那一问（2026-10-13）：关掉窗返回 False，什么都不导
             cases.append(("知识库 拖进公司知识（确认导入）",
                           lambda p=page: p._confirm_import(["报价说明.pdf", "钢化工艺.docx"])))  # noqa: SLF001

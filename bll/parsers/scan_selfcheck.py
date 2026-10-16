@@ -57,6 +57,10 @@ format_activity 那边的事，等用户拍板。
 
 产出不是「全部标待核」（那等于没重点，人还得逐项看），而是**把注意力引到最可疑的
 行上**：「这 3 行算得平、这 2 行合计对不上、这 1 行编号库里查无此名」。
+
+2026-10-15 用户：界面上不留提醒（铁律 12 延伸）——问题那几句只说查出了什么，后面挂的猜测与叫人做事的
+半句（「是不是把 cm 当 mm 读了？」「可能读错了」「多半是某一行抄错了或漏了一行」「请对着原件确认」）删了；
+判据一条没动。
 """
 
 from __future__ import annotations
@@ -195,8 +199,7 @@ def _check_dimensions(row: ScanRow, lim: dict) -> None:
         name = COLUMN_ZH[key]
         if value < tiny:
             # 手写单上「120」有时是 cm——比「超出范围」更具体的怀疑
-            row.issues.append(
-                f"{name} {cell_text(value)} 太小了，单位可疑（是不是把 cm 当 mm 读了？）")
+            row.issues.append(f"{name} {cell_text(value)} 太小了，单位可疑")
         elif value < lo:
             row.issues.append(f"{name} {cell_text(value)} 小于常见下限 {fmt_num(lo)}mm")
         elif value > hi:
@@ -258,7 +261,7 @@ def _check_thickness(row: ScanRow, lim: dict) -> None:
     if first not in options and first > 3:
         row.issues.append(
             f"配置里的厚度 {fmt_num(first)}mm 不在常见档位（"
-            f"{'/'.join(fmt_num(o) for o in options)}），可能读错了")
+            f"{'/'.join(fmt_num(o) for o in options)}）")
 
 
 # ---------------------------------------------------------------- 唯一性
@@ -297,8 +300,7 @@ def _check_totals(table: ScanTable, lim: dict) -> None:
         elif abs(got - written_area) > max(tol, written_area * rel):
             table.issues.append(
                 f"合计面积对不上：明细加起来是 {got:.2f} ㎡，"
-                f"图上合计写的是 {cell_text(written_area)} ㎡，差 {abs(got - written_area):.2f} ㎡"
-                f"——多半是某一行抄错了或漏了一行")
+                f"图上合计写的是 {cell_text(written_area)} ㎡，差 {abs(got - written_area):.2f} ㎡")
 
     written_qty = _n(total_row, "qty")
     if written_qty is not None:
@@ -337,6 +339,5 @@ def _check_against_db(table: ScanTable, conn: sqlite3.Connection) -> None:
         if any(same_product(known, config) for known in known_configs):
             continue
         row.issues.append(
-            f"配置「{config[:24]}…」库里没见过——可能是新配置，"
-            f"也可能是读错了，请对着原件确认" if len(config) > 24 else
-            f"配置「{config}」库里没见过——可能是新配置，也可能是读错了，请对着原件确认")
+            f"配置「{config[:24]}…」库里没见过" if len(config) > 24 else
+            f"配置「{config}」库里没见过")

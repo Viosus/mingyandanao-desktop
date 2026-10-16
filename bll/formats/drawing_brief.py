@@ -24,7 +24,8 @@
   也要在原文里找得到，找不到整片丢掉并在说明里点名丢了几片（同 `ai_convert.check_numbers`
   的口径：回查只证明「数在原文里」，证明不了它落在对的格，所以产物照旧恒 needs_review）。
 - **这一层没成就退回老路**：模型没配、回的不是 JSON、一片都没整理出来，图纸照旧和别的文件
-  一起交给第二层，并在说明里写清「图纸那一层没成」——不许静默少一层。
+  一起交给第二层，「图纸那一层没成」写进日志（2026-10-15 起不再写进说明——用户：界面上不说 AI 怎么干的活、
+  不留提醒（铁律 12 延伸），这一层成了也不再说「图纸先单独过了一层…这些都是模型认的，要人核」）。
 - **第二层不再看图纸的散文字**：替掉的那一段是「图上的文字」（几百条散句），
   模块整理的玻璃清单骨架照旧带着（那是确定性读出来的，不是模型认的），第二层的
   数字回查还要靠它。
@@ -37,6 +38,7 @@ from __future__ import annotations
 
 import copy
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -258,10 +260,12 @@ def brief_drawings(parts: list[Content], *, cfg: dict | None = None,
     knowledge = _assemble_knowledge(_KnowledgeContext(feature="format", layout="drawing",
                                                       drawing=True,
                                                       text_probe=(notes + "\n\n" + text) if notes else text))
+    # 2026-10-15：「规则库里没有图纸那一族的规则」与知识层那句（讲给 AI 带了什么）只进日志，不再说给人听
     if not knowledge.rules:
-        out.flags.append("规则库里没有图纸那一族的规则，这一次图纸只按程序里的通用规矩整理")
+        print("[drawing_brief] 规则库里没有图纸那一族的规则，这一次图纸只按程序里的通用规矩整理",
+              file=sys.stderr, flush=True)
     if knowledge.note:
-        out.flags.append(knowledge.note)
+        print(f"[drawing_brief] {knowledge.note}", file=sys.stderr, flush=True)
     prompt = drawing_prompt(text, out.files, knowledge.rules_text, knowledge.knowledge_text, with_items=with_items)
     if notes:
         prompt += NOTES_FOR_DRAWING_HEAD + notes + "\n"
@@ -286,10 +290,8 @@ def brief_drawings(parts: list[Content], *, cfg: dict | None = None,
         out.note = "模型没从图纸里整理出任何东西。"
         return out
     out.ok = True
-    out.note = (f"图纸先单独过了一层图纸规矩：{len(out.items)} 片、"
-                f"{len(out.requirements)} 条加工要求"
-                + (f"、{len(out.notes)} 条要注意的" if out.notes else "")
-                + "——这些都是模型认的，要人核")
+    # 2026-10-15：成了不说话——原先那句「图纸先单独过了一层图纸规矩：N 片…——这些都是模型认的，要人核」
+    # 讲的是 AI 怎么干的活（用户：这类提醒系统性全删）
     return out
 
 
@@ -337,14 +339,15 @@ def prepare_mixed(content: Content, *, cfg: dict | None = None,
     """几份文件里同时有图纸与非图纸时，图纸先单独过一层。
 
     返回 (给第二层的内容, 图纸信息 | None, 要写进说明的几句)。
-    不是混合的、或者关掉了两层，原样返回；图纸那一层没成也原样返回并说清。
+    不是混合的、或者关掉了两层，原样返回；图纸那一层没成也原样返回（原因进日志）。
+    第三格 2026-10-15 起只剩数据那一类（图纸信息里丢掉了几片）：「关掉了两层」「这一层没成，一起交给模型」
+    讲的是 AI 怎么干的活，不再说给人听。
     """
     drawings, others = split_parts(content)
     if not drawings or not others:
         return content, None, []
     if not two_pass_enabled():
-        return content, None, ["几份文件里有图纸，但 formats.yaml 把「图纸单独过一层」关了，"
-                               "这次图纸和别的文件一起交给模型"]
+        return content, None, []
     from bll.formats.content import NOTES_METHOD as _NOTES_METHOD
 
     said_notes = "\n".join((p.text or "").strip() for p in others
@@ -352,9 +355,9 @@ def prepare_mixed(content: Content, *, cfg: dict | None = None,
     brief = brief_drawings(drawings, cfg=cfg, progress=progress, should_stop=should_stop,
                            notes=said_notes, with_items=with_items)
     if not brief.ok:
-        return content, brief, [
-            f"图纸那 {len(drawings)} 份本该先单独过一层图纸规矩，这一步没成（{brief.note}），"
-            "这次图纸和别的文件一起交给模型"]
+        print(f"[drawing_brief] 图纸那 {len(drawings)} 份单独过一层没成（{brief.note}），"
+              "这次图纸和别的文件一起交给模型", file=sys.stderr, flush=True)
+        return content, brief, []
     total = len(drawings) + len(others)
     from bll.formats.content import NOTES_METHOD, NOTES_NAME
 
@@ -371,13 +374,13 @@ def prepare_mixed(content: Content, *, cfg: dict | None = None,
         chunks.append(f"【第 {i} 份 / 共 {total} 份：{name}】\n{p.text}")
     skeletons = [s for s in (_skeleton_of(p) for p in drawings) if s.strip()]
     if skeletons:
-        chunks.append("【图纸上由程序整理的清单（确定性读出，不是模型认的）】\n" + "\n\n".join(skeletons))
+        chunks.append("【图纸上由程序整理的清单（确定性读出）】\n" + "\n\n".join(skeletons))
     chunks.append(brief_block(brief))
     for p in notes:
         if (p.text or "").strip():
             chunks.append(f"【第 {total} 份 / 共 {total} 份：{NOTES_NAME}】\n{p.text}")
     out = copy.copy(content)
     out.text = "\n\n".join(chunks)
-    out.flags = list(content.flags) + list(brief.flags) + [brief.note]
+    out.flags = list(content.flags) + list(brief.flags)
     out.parts = list(getattr(content, "parts", None) or [])
-    return out, brief, [brief.note] + list(brief.flags)
+    return out, brief, list(brief.flags)

@@ -213,7 +213,7 @@ def export_sheet_index_xlsx(drawing_path, *,
     try:
         written = _write_tables(tables, out)
     except OSError as exc:
-        return "", f"清单写不出去（{errtext.said(exc)}）。换个导出目录再试。"
+        return "", f"清单写不出去（{errtext.said(exc)}）。"
 
     if conn is not None:
         try:
@@ -497,16 +497,15 @@ def _said(written: Path, ones: list[_One], readable: list[_One], xref: list[dict
     elif n_sheets and kinds:
         parts.append("图上没有一片玻璃带加工图号，图号对照那张表没出。")
     elif n_sheets:
-        parts.append("图上没读出带加工图号的玻璃（只放了加工图？把编号图一起放进来才对得上），"
-                     "图号对照那张表没出。")
+        parts.append("图上没读出带加工图号的玻璃，图号对照那张表没出。")
     no_sheet = [o.name for o in readable if o.read.sheets is not None and not o.read.sheets.sheets]
     if no_sheet:
-        parts.append("没切出小图的：" + "、".join(no_sheet) + "（图上没有图框块 / 视口 / 画出来的图框，"
-                     "玻璃清单是从整张图读的）。")
+        parts.append("没切出小图的：" + "、".join(no_sheet) + "。")
     failed = [f"{o.name}（{o.read.why}）" for o in ones if o.read.doc is None]
     if failed:
         parts.append("读不了的：" + "、".join(failed) + "。")
-    parts.append("（这份清单是给人看的，数字未经核对，不入库、不进报价。）")
+    # 「（这份清单是给人看的，数字未经核对，不入库、不进报价。）」2026-10-15 删了（界面上不留提醒；
+    # 产物「这份清单读了什么」那一页照旧写着可信度）
     extra = _unreadable_line(readable)
     if extra:
         parts.append("另外：" + extra)

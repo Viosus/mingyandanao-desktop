@@ -258,7 +258,7 @@ def _total_mismatch_warnings(ml: MaterialList) -> list[str]:
             continue
         if abs(sum(got) - s.total_area_m2) > 0.01:
             out.append(f"「{s.sheet_name}」逐行面积合计 {sum(got):.4f} ㎡，"
-                       f"与表内「合计」{s.total_area_m2:.4f} ㎡ 对不上，请人工核对是否有漏行。")
+                       f"与表内「合计」{s.total_area_m2:.4f} ㎡ 对不上。")   # 2026-10-15「请人工核对…」删了
     return out
 
 

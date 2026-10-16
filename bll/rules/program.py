@@ -137,15 +137,17 @@ def render(type_code: str, params: dict) -> tuple[str, str]:
     cond = "" if str(p.get("when") or "always") == "always" else f"（{when}时）"
     if mode == "fill":
         title = f"原件没写{name}，补「{value}」"
-        did = f"程序在加工要求里补一行「{name}：{value}」，并在提示条上点名是按本厂缺省填的"
+        did = f"程序在加工要求里补一行「{name}：{value}」"
     elif mode == "ask_prefilled":
         title = f"原件没写{name}，问一句（预填「{value}」）"
         did = f"程序在缺漏确认窗里问「{name}」，预填「{value}」，人改了照人填的"
     else:
         title = f"原件没写{name}，问一句"
         did = f"程序在缺漏确认窗里问「{name}」，空着让人填"
-    body = (f"{cond}原件的加工要求里没有{words}这几个字（模型抄回来的与原文里都没有）时，{did}。"
-            "这一条由程序执行，不发给 AI。")
+    # 2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——正文原先还带「（模型抄回来的与原文里都没有）」
+    # 「并在提示条上点名是按本厂缺省填的」「这一条由程序执行，不发给 AI。」，删了；判法（两处都没写才算没写）一点没变。
+    # 库里已经存着的老正文不迁移
+    body = f"{cond}原件的加工要求里没有{words}这几个字时，{did}。"
     return title, body
 
 
@@ -241,7 +243,6 @@ def apply(rules, requirements: str, source_text: str, items, layout_key: str) ->
     out = Applied(requirements=str(requirements or ""))
     if layout_key not in LAYOUTS_WITH_REQUIREMENTS:
         return out
-    blind = not str(source_text or "").strip()
     # **同一道工序先问后补**（2026-10-14）：「有小于 300 毫米的就问磨边、别的补精磨四边」是两条——一条问、一条补。
     # 照规则的先后跑，补的那一条先跑就补上了一行、问的那一条再看「原件写了」就不问；问的先跑、补的照样补，
     # 人在确认窗里答了又补一行，就成两行磨边。所以问的那几条先跑，问过的工序不再补
@@ -268,6 +269,6 @@ def apply(rules, requirements: str, source_text: str, items, layout_key: str) ->
             out.asks.append(Ask(name=name, prefill=value if mode == "ask_prefilled" else "", rule_ref=str(ref)))
     if out.added:
         out.flags.append("这几项按本厂缺省补的：" + "、".join(out.added) + "。")
-        if blind:
-            out.flags.append("原件是整份交给模型读的、程序看不到原文，「原件没写」只按模型抄回来的判断。")
+        # 原先原文是空的（整份交给模型读）时另接一句「原件是整份交给模型读的……只按模型抄回来的判断」——讲 AI 怎么
+        # 干的活，2026-10-15 删了
     return out

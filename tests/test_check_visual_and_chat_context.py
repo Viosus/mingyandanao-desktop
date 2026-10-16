@@ -8,7 +8,9 @@
 6. 「核对功能不应该受到文件本身的 tag 的影响，不管是图纸还是料单还是什么都不重要，不能因为
    给的是 pdf 或者 png 文件就不读其中文字了，而是什么格式都要读内容，至于是图还是文字，都要读。」
    → 核对框里的扫描件与图片先让视觉模型抄成文字（与格式页「提取文字」同一条路），像料单再
-   按料单识别一遍读成料单行交给规则算；产物恒标「模型认的」。模型是假的（打桩），不联网。
+   按料单识别一遍读成料单行交给规则算；产物 `BoxFile.by_model` 标着。模型是假的（打桩），不联网。
+   2026-10-15 用户「不要出现任何关于ai的工作状况的提醒文字」：框里那一行与框的小结不再说「视觉模型抄录、
+   需人工核对」「这些数都是模型认的」，只说读出了什么——下面几条改成钉「不再出现」。
 """
 
 from __future__ import annotations
@@ -55,12 +57,14 @@ def test_a_photo_is_transcribed_and_its_text_takes_part(tmp_path, monkeypatch) -
     box = read_box([str(_png(tmp_path))], label="核对框 1")
     got = box.files[0]
     assert got.read and got.by_model and got.doc_kind == "text"
-    assert "视觉模型逐字抄出" in got.note and "需人工核对" in got.note
-    assert "对着原件" not in got.note, "铁律 12：只标数据状态，不教人下一步"
+    # 框里那一行只说读出了什么（数据）：几个字。谁认的、要不要人核一个字都不写（2026-10-15）
+    assert got.note == f"图片：{len(got.text)} 字。", got.note
+    for gone in ("视觉模型", "需人工核对", "对着原件", "假视觉模型"):
+        assert gone not in got.note, gone
     assert box.texts == ["合同号 20260814051-1\n项目：歇甲城"]
     assert got.text == box.texts[0]
     assert box.has_content()
-    assert "视觉模型抄录" in box.summary_text() and "需人工核对" in box.summary_text()
+    assert "视觉模型" not in box.summary_text() and "需人工核" not in box.summary_text()
 
 
 def test_a_scanned_piece_list_becomes_material_rows_for_the_rules(tmp_path, monkeypatch) -> None:
@@ -76,7 +80,8 @@ def test_a_scanned_piece_list_becomes_material_rows_for_the_rules(tmp_path, monk
     got = box.files[0]
     assert got.read and got.by_model and got.doc_kind == "material_list"
     assert box.material_lists and box.material_lists[0].sheets[0].lines[0].glass_no == "BL-101"
-    assert "又按料单识别了一遍" in got.note and "只看第 1 页" in got.note
+    assert "读成 1 行料单（只看第 1 页）" in got.note           # 识别那一步交回来的那句原样接在后面（数据）
+    assert "又按料单识别了一遍" not in got.note and "抄出来的字" not in got.note   # 过程说明 2026-10-15 删了
     assert "料单 1 份（1 行）" in box.summary_text()
 
 
@@ -86,7 +91,9 @@ def test_when_the_model_reads_nothing_the_file_is_honestly_unread(tmp_path, monk
     box = read_box([str(_png(tmp_path))], label="核对框 1")
     got = box.files[0]
     assert not got.read and not got.by_model
-    assert "连不上模型服务" in got.note and "没有读它的内容" in got.note
+    # 这份整个没读成：原因照说（铁律 6，哪怕原因里有「模型」二字）；「让视觉模型抄录也没成」这层过程说法 2026-10-15 删了
+    assert "连不上模型服务" in got.note and "没读出内容" in got.note
+    assert "视觉模型抄录" not in got.note
     assert not box.texts and not box.has_content()
 
 
@@ -94,7 +101,7 @@ def test_mock_mode_transcribes_nothing_and_says_so(tmp_path) -> None:
     """不打桩、mock 模型：抄不出字（mock 回的不是 JSON），照旧如实说没读——测试里不会假成功。"""
     box = read_box([str(_png(tmp_path))], label="核对框 1")
     got = box.files[0]
-    assert not got.read and "视觉模型抄录也没成" in got.note
+    assert not got.read and "没读出内容" in got.note and "视觉模型抄录" not in got.note
 
 
 def test_the_visual_switch_in_the_yaml_turns_it_off(tmp_path, monkeypatch) -> None:
@@ -104,7 +111,7 @@ def test_the_visual_switch_in_the_yaml_turns_it_off(tmp_path, monkeypatch) -> No
     monkeypatch.setattr(from_files, "_transcribe", lambda path: called.append(path) or ("字", "x", ""))
     box = read_box([str(_png(tmp_path))], label="核对框 1")
     assert called == [] and not box.files[0].read
-    assert "关掉了" in box.files[0].note
+    assert "visual 段关着" in box.files[0].note and "视觉模型" not in box.files[0].note
 
 
 def test_visual_params_fall_back_to_code_defaults() -> None:
@@ -130,15 +137,21 @@ def test_the_ai_check_sees_the_transcribed_text(tmp_path) -> None:
                                               read=True, by_model=True, text="项目：歇甲城",
                                               note="视觉模型抄的")])
     views = ar.render_boxes([box], {"ai_review": {}})
-    assert views[0].text == "项目：歇甲城" and "视觉模型逐字抄的" in views[0].note
+    # `note` 只进给模型的那段话（`render_prompt_text` 的「注意：」），告诉它这段字是从图上抄的
+    assert views[0].text == "项目：歇甲城" and "从图上抄下来的" in views[0].note
+    assert "要人核" not in views[0].note
 
 
-def test_the_report_scope_says_the_content_came_from_a_model(tmp_path, monkeypatch) -> None:
+def test_the_report_scope_no_longer_says_who_read_it(tmp_path, monkeypatch) -> None:
+    """报告「比的是」那一行（`describe_boxes`）原先写「视觉模型抄录、需人工核对」，2026-10-15 删了：
+    界面上不说 AI 怎么干的活。`by_model` 那面旗照旧标着。"""
     from bll.check.from_files import describe_boxes
 
     monkeypatch.setattr(from_files, "_transcribe", lambda path: ("项目：歇甲城", "假视觉模型", ""))
     box = read_box([str(_png(tmp_path))], label="核对框 1")
-    assert "视觉模型抄录、需人工核对" in describe_boxes([box])
+    said = describe_boxes([box])
+    assert "视觉模型" not in said and "需人工核" not in said, said
+    assert box.files[0].by_model
 
 
 # ---------------------------------------------------------------- 1. 刚放进对话的那几份优先

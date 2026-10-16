@@ -173,8 +173,7 @@ def test_a_line_the_first_pass_skipped_is_read_again_and_not_reported(tmp_path, 
     assert _find(ws, "B-7").column == _find(ws, "A-1").column
     assert seen and len(ws._images) == 0                                   # noqa: SLF001
     assert "没认出" not in said
-    head = [c.value for c in wb["说明"][3]]
-    assert "没认出字的块" not in head and head[-1] == "按原样贴成图片的块"
+    assert wb.sheetnames == ["第1页"]                                      # 「说明」页 2026-10-15 删了
 
 
 def test_what_does_not_fit_is_asked_again_by_the_stronger_model(tmp_path, vision_on, monkeypatch) -> None:

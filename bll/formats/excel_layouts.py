@@ -211,8 +211,7 @@ def load_layout(key: str) -> ExcelLayout:
 
     path = find_template(row["template"])
     if path is None:
-        out.why = (f"找不到版式模板「{row['template']}」——它应该在安装目录的 templates 里，"
-                   f"或者放一份到数据盘的 templates 目录。这一次按「不指定」整理。")
+        out.why = f"找不到版式模板「{row['template']}」。这一次按「不指定」整理。"
         return out
     stamp = _template_stamp(path)
     slot = (row["key"], str(path))

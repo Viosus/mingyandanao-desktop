@@ -22,11 +22,15 @@
 没登录时这个勾不出现（调用方不给 `rememberable`）。
 
 零业务逻辑：它只负责把 `asks` 摆出来、把人填的收回去。判据在 `any_export.DocPlan`。
+
+2026-10-15 用户：「不要出现任何关于ai的工作状况的提醒文字，比如……"复查多处没守住"」「检查所有页面上的提醒文字，全删」
+（铁律 12 延伸）——「AI 复查还有 N 处说没守住规则」那一块（`review` 参数、计数句、原话标签）与窗底下那串
+「填的时候查出来的问题原文」（`flags` 参数）都删了：窗上只剩问题 + 对象名 + 要填的那几格。
+「（按你记下的）」「（本厂缺省）」照留——说的是预填的那个值从哪儿来的（数据），不是提醒。
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -53,13 +57,10 @@ REMEMBER_TEXT = "以后都这样"
 class MissingInfoDialog(QDialog):
     """「这几格没读出来，要不要就这样出」。`filled()` 给人填进去的那几格；`to_remember()` 给勾了「以后都这样」的。"""
 
-    def __init__(self, title: str, asks, flags, parent=None, *, review=None,
+    def __init__(self, title: str, asks, parent=None, *,
                  remembered=None, rememberable=(), factory=None) -> None:
         super().__init__(parent)
-        #: AI 复查之后仍没守住的那几处（2026-09-30）：一处一行的人话，**只摆不改**——
-        #: 那是 AI 看出来的，要人看一眼再决定出不出
-        self._review = [str(x) for x in (review or []) if str(x).strip()]
-        self.setWindowTitle("有几格没读出来" if asks else "出之前看一眼")
+        self.setWindowTitle("有几格没读出来")
         self._asks = list(asks or [])[:MAX_ASKS]
         self._cut = max(0, len(asks or []) - MAX_ASKS)
         self._edits: dict[str, QLineEdit] = {}
@@ -67,9 +68,9 @@ class MissingInfoDialog(QDialog):
         self._rememberable = set(rememberable or ())
         self._factory = dict(factory or {})
         self._keep: dict[str, QCheckBox] = {}
-        self._build(title, list(flags or []))
+        self._build(title)
 
-    def _build(self, title: str, flags: list[str]) -> None:
+    def _build(self, title: str) -> None:
         v = QVBoxLayout(self)
         v.setContentsMargins(16, 14, 16, 14)
         v.setSpacing(10)
@@ -77,23 +78,11 @@ class MissingInfoDialog(QDialog):
         # 只留问题 + 对象名（2026-09-28 铁律 12；原先后面接着「现在填进去，或者留空就这样出
         # （留空的格子在单据上也空着，不会编数）」那句说明——留空就空着是代码的规矩，不靠这句话）
         n = len(self._asks) + self._cut
-        bits = []
-        if n:
-            bits.append(f"有 {n} 格没读出来")
-        if self._review:
-            bits.append(f"AI 复查还有 {len(self._review)} 处说没守住规则")
-        head = QLabel(f"《{title}》{'，'.join(bits) or '填好了'}，就这样出吗？")
+        head = QLabel(f"《{title}》有 {n} 格没读出来，就这样出吗？" if n
+                      else f"《{title}》就这样出吗？")
         head.setObjectName("missingInfoQuestion")
         head.setWordWrap(True)
         v.addWidget(head)
-
-        if self._review:
-            # AI 复查的原话（数据），objectName 给提示护栏认
-            said = QLabel("\n".join(f"{i + 1}. {x}" for i, x in enumerate(self._review)))
-            said.setObjectName("missingInfoReview")
-            said.setWordWrap(True)
-            said.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            v.addWidget(said)
 
         if self._asks:
             inner = QWidget()
@@ -129,27 +118,14 @@ class MissingInfoDialog(QDialog):
             area.setWidget(inner)
             area.setMinimumHeight(min(320, 40 + 34 * len(self._asks)))
             v.addWidget(area)
-        elif not self._review:
-            none = QLabel("没有空着的格子")
-            none.setProperty("class", "infoText")
-            v.addWidget(none)
 
         if self._cut:
-            # 事实：还有几格没列出来、单据上空着（不静默截断）
-            more = QLabel(f"另有 {self._cut} 格没列出来，单据上空着。")
+            # 事实：还有几格没列出来（不静默截断；问题那一句的格数里已经算上了它们）
+            more = QLabel(f"另有 {self._cut} 格没列出来。")
             more.setObjectName("missingInfoMore")
             more.setWordWrap(True)
             more.setProperty("class", "infoText")
             v.addWidget(more)
-
-        if flags:
-            # 这一份单据填的时候查出来的问题原文（数据），objectName 给提示护栏认
-            said = QLabel("；".join(flags))
-            said.setObjectName("missingInfoFlags")
-            said.setWordWrap(True)
-            said.setProperty("class", "infoText")
-            said.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            v.addWidget(said)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
                                    | QDialogButtonBox.StandardButton.Cancel)

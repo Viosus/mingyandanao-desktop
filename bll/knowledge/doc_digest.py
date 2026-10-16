@@ -33,6 +33,10 @@
 （`knowledge.yaml` 的 `budget_chars`，识图 800），装不下的整页略去并在回执里点名（`assemble`）。所以要点限在
 `summary_chars`（缺省 1000）以内。全文那一页是参考资料，永不整页进提示词，只按问题检索。
 
+2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——要点页开头不再写「AI 按《X》整理的要点……
+细节以原文为准」（改成「《X》要点：」）；结果那一句不再说「字是视觉模型认的」「确认之前不会发给 AI」，丢了几条、
+去掉几条、只按前 N 字写这几句「报数」也不接了，要点没写成只说「要点没写成」（原因留在 `Digest.note`）。判法一条没动。
+
 纯 bll、零 Qt。写库只经 `store`。
 """
 
@@ -260,7 +264,7 @@ def read_full(path: str | Path, name: str = "", *, should_stop=None, cfg: dict |
         # 把演示样例当全文存进公司知识，比不存糟
         ready, why = model_ready(llm_cfg)
         if not ready:
-            return Full(note=f"这份文件的字在图上，要让 AI 认，{why}")
+            return Full(note=f"这份文件的字在图上，{why}")
     stop = should_stop or (lambda: False)
     text = ai_convert.extract_text(content, should_stop=stop)
     if stop():
@@ -275,8 +279,11 @@ def read_full(path: str | Path, name: str = "", *, should_stop=None, cfg: dict |
 # ---------------------------------------------------------------- 要点
 
 def head_line(title: str) -> str:
-    """要点那一页的开头一句（模型也看得到：这是摘要，细节去查原文）。"""
-    return f"AI 按《{title}》整理的要点（原文存在参考资料「{title}」里，细节以原文为准）："
+    """要点那一页的开头一句（模型也看得到：这是哪份文件的要点）。
+
+    2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——原先写「AI 按《X》整理的要点（原文存在参考资料
+    「X」里，细节以原文为准）：」，新生成的改成这一句；库里已经存着的老要点页不迁移（没有代码按开头认要点页）。"""
+    return f"《{title}》要点："
 
 
 #: 原件里小数点后面断了一个空格（「< 2. 5m」，Word 排版常见）：回查时另备一份接起来的，不然模型写的「2.5」
@@ -398,10 +405,9 @@ def _status_said(pages: list[Page], by_model: bool) -> str:
     states = {p.status for p in pages}
     if states == {"confirmed"}:
         return "已生效"
-    if by_model:
-        return "字是视觉模型认的，都存成了待确认，确认之前不会发给 AI"
-    if states == {"pending"}:
-        return "没有「审核确认」权限，都是待确认，确认之前不会发给 AI"
+    if by_model or states == {"pending"}:
+        # 2026-10-15：「字是视觉模型认的」「确认之前不会发给 AI」都删了（铁律 12 延伸）；没有权限是原因，照说
+        return "都是待确认" if by_model else "没有「审核确认」权限，都是待确认"
     return "、".join(f"「{p.title}」{STATUS_ZH.get(p.status, p.status)}" for p in pages)
 
 
@@ -476,7 +482,7 @@ def import_item(conn, item: Item, *, owner: str = "", updated_by: str = "", conf
         else:
             summary_said = f"要点没存进去：{said.rstrip('。')}"
     elif digest_got is not None:
-        summary_said = f"要点没写成：{digest_got.note}"
+        summary_said = "要点没写成"          # 没写成的原因只记在 note 里（2026-10-15：讲 AI 那一步的话不上屏）
 
     out.ok, out.saved = bool(saved), len(saved)
     out.page_ids = [p.db_id for _w, p in saved if p.db_id is not None]
@@ -488,8 +494,7 @@ def import_item(conn, item: Item, *, owner: str = "", updated_by: str = "", conf
         tail.append(f"要点早就在（编号 {have_summary.db_id}）")
     if summary_said:
         tail.append(summary_said)
-    elif digest_got is not None and digest_got.note:
-        tail.append(digest_got.note)
+    # 写成了的要点另带的那几句（几条数字没过回查、超长去掉几条、只按前 N 字写）2026-10-15 起不接（讲 AI 怎么写的）
     if full.clipped:
         tail.append("全文只读到了前面一截")
     head = f"「{name}」：记下了{'与'.join(parts)}，{_status_said([p for _w, p in saved], full.by_model)}" if parts \

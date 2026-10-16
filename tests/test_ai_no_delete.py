@@ -75,7 +75,9 @@ def test_business_deletes_go_through_the_same_functions_as_the_buttons(tmp_path)
     assert conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 0
     assert conn.execute("SELECT order_id FROM files WHERE id=?", (fid,)).fetchone()[0] is None
     preview = tools.TOOLS["file_delete"].preview(conn, {"file_ids": [fid]})
-    assert any(ln.startswith("删掉之后：") for ln in preview), preview
+    # 连带删掉的解析内容并进「动的是」（对象）；「删掉之后：…找不回来」那一行 2026-10-15 删了（确认卡只留问题 + 对象）
+    assert preview and preview[0].startswith("动的是：") and "解析出的任务单、料单、合同" in preview[0], preview
+    assert not any(ln.startswith("删掉之后：") for ln in preview), preview
     said = tools.TOOLS["file_delete"].handler(conn, {"file_ids": [fid]})
     assert "已删除 1 份文件" in said and "1 份料单" in said
     assert conn.execute("SELECT COUNT(*) FROM material_lines").fetchone()[0] == 0

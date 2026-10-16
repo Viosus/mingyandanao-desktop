@@ -118,7 +118,8 @@ def test_propose_is_pending_and_never_twice(conn) -> None:
 def test_tidy_twice_adds_nothing_new(conn) -> None:
     _seed(conn)
     first = ns.tidy(conn)
-    assert "记成待确认" in first and "没让 AI 判" in first
+    # 2026-10-15 界面上不说 AI 怎么干的活：模型没配齐时只记程序那一半，结果那句不再接「没让 AI 判」
+    assert "记成待确认" in first and "没让 AI 判" not in first and "AI" not in first
     n = conn.execute("SELECT COUNT(*) FROM normalize_dict").fetchone()[0]
     assert n >= 3
     assert all(r[0] == "pending" for r in conn.execute("SELECT status FROM normalize_dict"))
@@ -169,7 +170,8 @@ def test_groups_judged_not_the_same_are_not_asked_again(conn, monkeypatch) -> No
     assert len(asked) == 1
     said = ns.tidy(conn)
     assert len(asked) == 1, "判过不是同一个的组不再问"
-    assert "以前判过不是同一个" in said
+    # 2026-10-15 界面上不说 AI 怎么干的活：结果那句不再接「其中 N 组以前判过不是同一个，这次没再问」
+    assert "以前判过不是同一个" not in said and said.startswith("找出 ")
     conn.execute("INSERT INTO orders(contract_no, customer) VALUES('', '冠鲁玻璃厂')")   # 组里多了一种写法：再问
     conn.commit()
     ns.tidy(conn)

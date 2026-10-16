@@ -14,7 +14,7 @@ Excel、DWG/DXF），用代码把文字抽出来，只把文字发给模型；�
 - **PDF 逐页决定，不由第 1 页替整份定性**。原先 `classify_pdf(p)` 只判第 1 页：首页是封面或
   扫描页，整份文字版就被丢给视觉模型；反过来首页有文字、后面几页是扫描图，那几页**一张都不发**
   而 note 还写「N 页都读了」。现在先把每页文字层抽一遍，有字的页走文字、没字的页渲染成图，
-  两种页并进同一份 Content，并在 note 里点名哪几页是抽的、哪几页是模型认的、哪几页没处理。
+  两种页并进同一份 Content，并在 note 里点名哪几页是抽的、哪几页没有文字层、哪几页没处理。
 - **文字版 PDF 要带版面**：只抽纯文字层会把**表格的行边界拼没**（真实合同上实测：右边那格的
   下一个「产品名称：」组头被拼到上一条明细的行尾，读的人与模型都会算在上一行头上）。
   所以 `pdf_text` 的页再用 pdfplumber 划一遍表，结果进 `grids`，并以对齐好的行摆进 `text`。
@@ -49,6 +49,9 @@ Excel、DWG/DXF），用代码把文字抽出来，只把文字发给模型；�
 
 2026-10-11 铁律 12：给人看的 flags 只说事实——矢量图纸那句不再指去一条界面上已经没有的选项（「PDF 矢量图纸转 DXF」），
 划表那句改说「整理按的是这几张」；交给模型的那段正文里「以这一份为准」照旧。
+
+2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——note / flags / method 里「交给视觉模型认」
+「整份交给 qwen 自己认」「要人核对」这几半句删了，只留读出了什么、哪几页没有文字层这类事实。
 """
 
 from __future__ import annotations
@@ -290,8 +293,7 @@ def read_contents(paths, *, known: Sniff | None = None, automatic: bool = False,
             # 模型收到的就是那两句占位话，出来的产物当然是空的。单张能读，
             # 正因为一份时根本不走这条合并的路。
             # 现在只记在 `flags` 里（人看得见），正文留给真正的内容。
-            out.flags.append(f"{p.name}：没有可读的电子文字（{got.note or '只有图'}）"
-                             "——它的内容要靠视觉模型认")
+            out.flags.append(f"{p.name}：没有可读的电子文字（{got.note or '只有图'}）")
         out.flags.extend(f"{p.name}：{flag}" for flag in got.flags)
 
     if not ok_names and extra is None:
@@ -329,7 +331,7 @@ def read_contents(paths, *, known: Sniff | None = None, automatic: bool = False,
     if bad:
         bits.append(f"{len(bad)} 份没读出来（" + "、".join(bad) + "）")
     if out.images:
-        bits.append(f"{len(out.images)} 页只能靠视觉模型认")
+        bits.append(f"{len(out.images)} 页是图片或扫描页")
     if extra is not None:
         bits.append(f"另有{extra.note}")
     out.note = "；".join(bits)
@@ -378,7 +380,7 @@ def recap(content: Content, cfg: dict | None = None) -> Content:
         out.text = text[:limit]
     out.truncated = True
     out.flags = list(content.flags) + [
-        f"加上抄出来的字与图纸整理之后正文超过上限，后面那部分没有进来（上限 {limit} 字）"]
+        f"正文超过上限，后面那部分没有进来（上限 {limit} 字）"]
     return out
 
 
@@ -718,9 +720,9 @@ def _read_pdf(p: Path, out: Content, cfg: dict, got: Sniff, *,
     if text_pages:
         bits.append(f"其中 {len(text_pages)} 页抽到了文字层")
     if out.raw_pdf is not None:
-        bits.append("没有文字层，整份交给 qwen 自己认（它会 OCR，比渲染成图再看更准）")
+        bits.append("没有文字层")
     if out.images:
-        bits.append(f"{len(out.images)} 页没有文字层，渲染成图交给视觉模型认")
+        bits.append(f"{len(out.images)} 页没有文字层，渲染成图")
     out.note = "；".join(bits)
     if watermarked:
         # **说在明处**：这几页明明抽到了字，我们却当它没有文字层——不说一句，
@@ -729,7 +731,7 @@ def _read_pdf(p: Path, out: Content, cfg: dict, got: Sniff, *,
         out.flags.append(f"第 {_page_list(sorted(watermarked))} 页整页就是一张图，"
                          f"页上那点文字（{sizes}）是扫描 App 的水印，不是单据内容，"
                          "已按扫描页处理")
-    # **走了整份直发就不该再说这句**：那几页不是「没进来」，是整份交给模型自己认了
+    # **走了整份直发就不该再说这句**：那几页不是「没进来」，是整份直接读了
     if out.raw_pdf is None and blank_pages and len(out.images) < len(blank_pages):
         missed = blank_pages[len(out.images):]
         out.truncated = True
@@ -744,7 +746,7 @@ def _read_pdf(p: Path, out: Content, cfg: dict, got: Sniff, *,
         out.flags.append(f"这份 PDF 共 {total} 页，这一次只处理了前 {len(pages)} 页，"
                          f"第 {len(pages) + 1} 页往后没有进来")
     out.method = ("pdfium 读 PDF 文字层" + ("（表格另用 pdfplumber 划过行列）" if out.grids else "")
-                  if text_pages else "扫描页渲染成图，交给视觉模型")
+                  if text_pages else "扫描页渲染成图")
     if got.kind == "pdf_vector":
         out.flags.append("这份被判成矢量图纸，下面的文字是图上散着的标注，本来就不是一张表")
 
@@ -897,7 +899,7 @@ def _fill_pdf_text(p: Path, out: Content, cfg: dict, pages: list[tuple[int, str]
     if clipped:
         out.flags.append("文字超过了一次能发出去的上限，后面的内容没有进来")
     if out.grids:
-        out.flags.append(f"这份 PDF 上划出了 {len(out.grids)} 张表，列与行已经按版面对齐，整理按的是这几张")
+        out.flags.append(f"这份 PDF 上划出了 {len(out.grids)} 张表，列与行已经按版面对齐")
     if tilted:
         # **这句断言只对正立的页成立**，所以躺着 / 倒着的页一张表都不划，并且说出来
         # （2026-09-18 erpf-55 实测报出、本会话用 /Rotate 四向复验）。
@@ -1088,8 +1090,8 @@ def _read_image(p: Path, out: Content, cfg: dict) -> None:
     out.images.append(data)
     out.pages = 1
     out.ok = True
-    out.method = "图片交给视觉模型"
-    out.note = "一张图片，内容要由视觉模型认"
+    out.method = "读图片"
+    out.note = "一张图片"
 
 
 def _read_drawing(p: Path, out: Content, cfg: dict, *, automatic: bool = False) -> None:
@@ -1150,10 +1152,9 @@ def _read_drawing(p: Path, out: Content, cfg: dict, *, automatic: bool = False) 
         bits.append(f"切出 {len(read.sheets.sheets)} 张小图")
     out.note = "，".join(bits) if bits else note_when_empty
     if texts:
-        out.flags.append("图纸上的文字是散着的标注，本来就不是一张表；整理出来的行列要人核对")
+        out.flags.append("图纸上的文字是散着的标注，本来就不是一张表")
     if digest:
-        out.flags.append("末尾那段「玻璃清单 / 每张小图」是模块从块属性与轮廓里读出来的，未经核对，"
-                         "转述时要说明来自图纸")
+        out.flags.append("开头那段「玻璃清单 / 每张小图」是程序从块属性与轮廓里读出来的")
     out.flags.extend(w for w in warnings if w not in out.flags)
 
 

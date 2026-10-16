@@ -219,7 +219,8 @@ def test_what_the_person_types_wins_over_the_model(tmp_path, monkeypatch) -> Non
     body = "".join(str(c.value) for r in load_workbook(out).active.iter_rows()
                    for c in r if c.value)
     assert "JX-TEST-001" in body
-    assert "手填" in said
+    # 2026-10-15：「其中 N 格是你在确认窗里手填的」不再接在结果后面（结果只说一句）
+    assert "手填" not in said and "要注意的" not in said, said
 
 
 def test_leaving_a_blank_empty_writes_nothing_at_all(tmp_path, monkeypatch) -> None:
@@ -262,7 +263,7 @@ def test_the_dialog_returns_only_what_was_typed() -> None:
 
     _app = QApplication.instance() or QApplication([])
     dlg = MissingInfoDialog("加工承揽合同", [("contract_no", "合同号：＿＿", ""),
-                                             ("order_date", "订货时间：＿＿", "")], ["提醒一句"])
+                                             ("order_date", "订货时间：＿＿", "")])
     assert dlg.filled() == {}, "一个格子都不该替人填"
     dlg._edits["contract_no"].setText("  JX-1  ")        # noqa: SLF001
     assert dlg.filled() == {"contract_no": "JX-1"}, "要去掉首尾空格，空的那格不返回"

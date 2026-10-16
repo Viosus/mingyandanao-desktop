@@ -246,13 +246,14 @@ def test_box_findings_land_in_the_table_with_chinese_rule_names(
     assert rid == "box-piece-diff", "原始 rule_id 要留在数据里供追溯"
 
 
-def test_the_page_says_box_results_are_not_saved(monkeypatch, tmp_path) -> None:
-    """人会拿这一页当台账——不落库这件事必须说在明处（铁律 3）。"""
+def test_the_page_says_what_was_read_and_no_longer_says_not_saved(monkeypatch, tmp_path) -> None:
+    """跑完说这一次读了哪几份（数据）。「结果不写进数据库。」原先是 09-28 留下的那个事实，
+    2026-10-15 用户「检查所有页面上的提醒文字，全删」按提醒删了（不落库这件事本身没变）。"""
     page = _page(monkeypatch, tmp_path, ctx=_CTX)
     boxes, report = _report_and_boxes()
     page._on_box_checked(boxes, report, "")                   # noqa: SLF001
     said = page._hint.text()                                  # noqa: SLF001
-    assert "不写进数据库" in said and "核对框 1" in said, said
+    assert "不写进数据库" not in said and "核对框 1" in said, said
     # 2026-09-28 铁律 12：只留这个事实，不接「要留档请用右上角「···」里的…」那条下一步
     assert "要留档" not in said and "导入文件到这一单" not in said, said
     assert "按框核对" in page._summary.text()                  # noqa: SLF001

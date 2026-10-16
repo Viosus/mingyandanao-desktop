@@ -250,7 +250,7 @@ def test_selecting_a_finding_leaves_the_hint_alone_and_the_rest_is_in_the_toolti
 
 
 def test_selecting_rows_never_touches_the_run_result_sentence(page) -> None:
-    """跑完一次核对，提示条上写着这一次的结果（不落库、这一次用的是、词表没装上那句）。
+    """跑完一次核对，提示条上写着这一次的结果（这一次用的是、词表没装上那句）。
     选中带编号的一条、选回抬头、清掉选中——那句话一个字都不动（S1 复核那条的意图：
     结果那句话不许被盖掉；2026-09-28 起选中一行本来就不写字）。"""
     from types import SimpleNamespace
@@ -273,7 +273,8 @@ def test_selecting_rows_never_touches_the_run_result_sentence(page) -> None:
     page._box_worker = SimpleNamespace(vocab_note=vocab, row_note="")
     page._on_box_checked([a, b], report, "")
     run_line = page._hint.text()
-    assert "不写进数据库" in run_line and "这一次用的是" in run_line and vocab in run_line
+    assert "这一次用的是" in run_line and vocab in run_line
+    assert "不写进数据库" not in run_line, "「结果不写进数据库。」2026-10-15 按提醒删了"
 
     at = _row_of(page, 0)
     page._table.selectRow(at)

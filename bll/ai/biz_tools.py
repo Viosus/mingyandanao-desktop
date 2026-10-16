@@ -8,8 +8,9 @@
 （会成环），要用它的看价闸门 `price_allowed` 一律在函数体里延迟导入。
 
 签名一律 `fn(conn, args: dict) -> str`（conn 是 chat_service 开好的库连接，sqlite3 或项目的 MySQL 包装）；
-写操作另配一个 `preview_<名字>(conn, args) -> list[str]`，交回确认卡上要摆的几行，每行以「动的是：」或「删掉之后：」开头，
-查不到返回空列表、绝不抛。
+写操作另配一个 `preview_<名字>(conn, args) -> list[str]`，交回确认卡上要摆的几行，每行以「动的是：」开头，
+查不到返回空列表、绝不抛。（原先删除类还配一行「删掉之后：找不回来…」，2026-10-15 用户「检查所有页面上的提醒文字，
+全删」——确认卡只留问题 + 对象，删了。）
 
 口径
 ----
@@ -363,7 +364,7 @@ def preview_todo_delete(conn, args: dict) -> list[str]:
         hit = [titles[k] for k in keys if k in titles]
         if not hit:
             return []
-        return ["动的是：删除待办" + "、".join(f"「{t}」" for t in hit), "删掉之后：找不回来"]
+        return ["动的是：删除待办" + "、".join(f"「{t}」" for t in hit)]
     except Exception:  # noqa: BLE001 - 预览绝不抛
         return []
 
@@ -706,8 +707,7 @@ def preview_price_rows_delete(conn, args: dict) -> list[str]:
                 found.append(f"#{r['id']}「{what}」{price}")
         if not found:
             return []
-        return [f"动的是：删除{_PRICE_TABLES[table]} " + "；".join(found),
-                "删掉之后：找不回来，按这张价目表算报价时不再用它们"]
+        return [f"动的是：删除{_PRICE_TABLES[table]} " + "；".join(found)]
     except Exception as exc:  # noqa: BLE001 - 预览绝不抛
         _log(f"预览删价目行出错：{exc!r}")
         return []
@@ -843,7 +843,7 @@ def preview_normalize_delete(conn, args: dict) -> list[str]:
         hit = [_norm_line(rows[i]) for i in ids if i in rows]
         if not hit:
             return []
-        return ["动的是：删除归一词条 " + "；".join(hit), "删掉之后：找不回来，核对时不再把这几种写法当成一回事"]
+        return ["动的是：删除归一词条 " + "；".join(hit)]
     except Exception:  # noqa: BLE001 - 预览绝不抛
         return []
 
@@ -857,6 +857,7 @@ def preview_normalize_confirm(conn, args: dict) -> list[str]:
         hit = [_norm_line(rows[i]) for i in ids if i in rows and _norm_status(rows[i].get("status")) == PENDING]
         if not hit:
             return []
-        return ["动的是：确认归一词条 " + "；".join(hit) + "，确认之后核对时生效"]
+        # 2026-10-15：后面那半句「，确认之后核对时生效」是后果说明，确认卡只留问题 + 对象，删了
+        return ["动的是：确认归一词条 " + "；".join(hit)]
     except Exception:  # noqa: BLE001 - 预览绝不抛
         return []

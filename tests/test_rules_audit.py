@@ -158,7 +158,8 @@ def test_mock_mode_does_not_call_the_model():
     calls: list = []
     got = audit.run(LIVE, [], llm_cfg={"mock": True, "text": {"model": "m"}}, chat_fn=_fake({}, calls),
                     use_cache=False)
-    assert not got.ok and "mock" in got.note and calls == []
+    assert not got.ok and "演示模式" in got.note and calls == []
+    assert "AI" not in got.note                              # 2026-10-15 起不拿 AI 当主语
 
 
 def _who(*granted):

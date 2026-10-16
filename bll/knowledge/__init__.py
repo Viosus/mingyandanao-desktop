@@ -27,7 +27,6 @@
 - `snapshot.py`   `<data_root>/knowledge/pages.json`
 - `store.py`      `knowledge_pages` 表的唯一写入口
 - `assemble.py`   唯一装配函数：按键挑、按优先级排、按预算裁、逐页记账
-- `lint.py`       保存时的提醒（只提醒不拦）
 - `chunking.py`   参考资料怎么切段：按条款 / 按段落 / 按意思，大小按估算 token（2026-10-10）
 - `retrieve.py`   参考资料按问题检索：BM25 + 向量两路 RRF 融合（2026-09-30 词法、2026-10-10 接上向量）
 - `vectors.py`    参考资料的向量：百炼 text-embedding-v4，只存本机 `<data_root>/knowledge/vectors/`
@@ -35,6 +34,8 @@
 - `startup.py`    启动时与登录之后在后台：刷一次本机快照、补齐参考资料缺的向量
 - `knowledge_log.py`  `<data_root>/知识引用记录.log`
 - `config.py`     `config/knowledge.yaml` 的读取与代码层缺省
+
+（原先还有 `lint.py`：规则 / 知识页保存那一刻的提醒。2026-10-15 用户「检查所有页面上的提醒文字，全删」，整个删了。）
 
 纯 bll、零 Qt。
 """

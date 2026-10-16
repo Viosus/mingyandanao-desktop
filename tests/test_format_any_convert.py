@@ -213,7 +213,9 @@ def test_text_source_goes_to_qwen_and_numbers_are_checked(monkeypatch, tmp_path)
     _stub_chat(monkeypatch, '{"headers": ["编号", "宽", "高"], "rows": [["A1", "1000", "500"], '
                             '["A2", "800", "650"]], "note": "两行"}', seen)
     t = to_table(read_content(txt), progress=lambda n: None)
-    assert t.ok and t.method == "qwen 整理文字" and len(t.rows) == 2
+    # 2026-10-15：读法与结果那句只说怎么读的、读出了什么，不写谁读的、不讲回查
+    assert t.ok and t.method == "按文字整理" and len(t.rows) == 2
+    assert "qwen" not in t.note and "回查" not in t.note and "模型说明" not in t.note
     assert seen.get("json_mode") is True and callable(seen.get("stream_cb"))   # 流式 + JSON
     assert seen.get("model") == "qwen3.8-flash"        # 2026-09-16 拍板：文字整理走 flash（formats.yaml model.text）
     assert "1,000" in seen["messages"][0]["content"]                            # 原文进了提示词
@@ -229,9 +231,10 @@ def test_image_source_is_always_review(monkeypatch) -> None:
     _stub_chat(monkeypatch, '{"headers": ["a"], "rows": [["1"]], "text": "图上的字"}', seen)
     c = Content(path="p.png", fmt="image", images=[b"\x89PNG"], ok=True, note="一张图片")
     t = to_table(c)
-    assert t.ok and t.method == "qwen 看图整理" and t.needs_review and seen.get("use_vision") is True
+    assert t.ok and t.method == "按图整理" and t.needs_review and seen.get("use_vision") is True
     x = extract_text(c)
-    assert x.ok and x.needs_review and x.text == "图上的字" and "视觉" in x.method
+    assert x.ok and x.needs_review and x.text == "图上的字" and x.method == "读图上的字"
+    assert "人对着" not in x.note and "视觉" not in x.note      # 2026-10-15：不再说「每个字都要人对着原图核」
 
 
 def test_text_source_extract_is_free(tmp_path) -> None:
@@ -241,7 +244,7 @@ def test_text_source_extract_is_free(tmp_path) -> None:
     txt = tmp_path / "a.txt"
     txt.write_text("原文", encoding="utf-8")
     x = extract_text(read_content(txt))
-    assert x.ok and x.text == "原文" and not x.needs_review and "没有经过模型" in x.note
+    assert x.ok and x.text == "原文" and not x.needs_review and "模型" not in x.note   # 2026-10-15 不讲经没经过模型
 
 
 def test_model_failure_is_a_note_not_an_exception(monkeypatch, tmp_path) -> None:
@@ -291,13 +294,14 @@ def test_exports_land_in_export_dir_and_register_as_converted(monkeypatch, tmp_p
         notes: list[str] = []
         path, said = export_text_file(src, conn=conn, progress=notes.append)
         assert path and Path(path).is_file() and "12.5" in Path(path).read_text(encoding="utf-8-sig")
-        assert "直接" in said and notes
+        assert "已提取文字" in said and "模型" not in said and notes    # 2026-10-15 不讲经没经过模型
         path2, said2 = export_content_as(src, fmt="xlsx", conn=conn)
         assert path2 and Path(path2).suffix == ".xlsx" and "1 行" in said2
         wb = openpyxl.load_workbook(path2)
         assert wb.sheetnames == ["内容", "说明"]
         assert [c.value for c in wb["内容"][2]] == ["面积", "12.5"]
-        assert any("找得到" in str(c.value) for row in wb["说明"].iter_rows() for c in row)
+        # 2026-10-15：「数字回查：表里每个数字都在原文里找得到」那句不再写进说明页（回查照跑）
+        assert not any("都在原文里找得到" in str(c.value) for row in wb["说明"].iter_rows() for c in row)
         kinds = [r[0] for r in conn.execute("SELECT doc_kind FROM files ORDER BY id")]
         assert kinds == ["converted", "converted"]
     finally:

@@ -214,10 +214,10 @@ def busy_quit_note() -> str:
     task = _busy_task()
     if task is not None and not getattr(task, "transfer", True):
         # 不搬字节的活（明言AI 解析入库之后的自动核对，2026-10-04）：说「还没传完」是假话
-        return f"{label}还没做完；退出会等它做完再关，窗口先收起来，这一次的结果不再显示。"
-    # 只说退出会怎样、要等多久（事实）：窗口先收起来那半句要留——人以为卡死就会去杀进程或再开一份
-    return (f"{label}还没传完；退出会等它传完：文件大、份数多时要好几分钟，"
-            "窗口先收起来、程序在后台传完再关，这一次的结果不再显示。")
+        return f"{label}还没做完。"
+    # 2026-10-15 用户：界面上不留提醒——只说正在做什么，「退出会等它传完、窗口先收起来、
+    # 结果不再显示」那半句删了（等不等照旧由 `wait_all` 管）
+    return f"{label}还没传完。"
 
 
 def wait_all(timeout_ms: Optional[int] = 3000) -> bool:

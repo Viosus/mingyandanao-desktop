@@ -23,8 +23,12 @@
    一处都不收。只看复查点名的键；合计 / 定金 / 余款永远不取（程序自己算，铁律 2）；逐片明细只许
    动文字格，尺寸数量单价金额一格不动（`form_check` 逐格回原文查）；由程序从 Excel 读的明细整片不碰。
    不上单据的键（note / texts / supplier）不交给复查、也不收改动。
-3. **改完再查一遍**，还没守住的如实列出、标明「需人工核实」，交给确认窗；不许把「改过了」说成「改好了」。
-4. **复查没跑成要说出来**（模型没配 / 回的不是 JSON / 被截断），「没查」和「查了没问题」必须分得出来。
+3. **改完再查一遍**；还没守住的记在 `left` 里（回执按规则数账，`bll/knowledge/rule_stats.py`），程序不替人改。
+4. **复查没跑成记在 `error` 里**（模型没配 / 回的不是 JSON / 被截断），「没查」和「查了没问题」在回执里分得出来。
+
+2026-10-15 用户：「不要出现任何关于ai的工作状况的提醒文字，比如……"复查多处没守住"，这些提醒文字系统性的全删」
+——复查照跑、改法照收，**界面上与产物里一句都不说**：进度（「AI 正在逐条复查…」）、结果（`summary_lines`）、
+确认窗上那几处（`open_items`）、`ReviewResult.flags` 整个删了；跑没跑成、查出哪几条只进回执。
 
 参数在 `config/formats.yaml` 的 `review` 段，代码层同样一份缺省（`DEFAULTS`）——升级上来的机器
 读不到新增的配置段，这个坑本仓踩过多次。
@@ -95,7 +99,6 @@ class ReviewResult:
     rechecked: bool = False
     seconds: float = 0.0
     error: str = ""
-    flags: list[str] = field(default_factory=list)
 
 
 def settings(cfg: dict | None = None) -> dict:
@@ -308,7 +311,7 @@ def accept_change(old, new, source: str) -> tuple[bool, str]:
 
 
 #: 按临时信息填的格被要求改时说的那句（2026-10-06）
-PROTECTED_SAID = "这一格是按临时信息填的，临时信息与原件冲突时以它为准，不按复查改回"
+PROTECTED_SAID = "这一格是按临时信息填的，临时信息与原件冲突时以它为准，不改回"
 
 
 def merge_fix(original: dict, fixed: dict, breaches: list[Breach], *, source_text: str = "",
@@ -369,20 +372,13 @@ def merge_fix(original: dict, fixed: dict, breaches: list[Breach], *, source_tex
 
 # ---------------------------------------------------------------- 跑
 
-def _short(text: str, n: int = 40) -> str:
-    text = re.sub(r"\s+", " ", str(text or "")).strip()
-    return text if len(text) <= n else text[:n] + "…"
-
-
-def _breach_line(b: Breach, *, full: bool = False) -> str:
-    """一处没守住说成一行。`full=True` 给「让填表的模型改」那一步用：说明与引文一个字不截
-    （2026-10-06：原先截到 60 / 40 字，改的那一方只看得到半句问题）；界面上的摘要照旧短。"""
+def _breach_line(b: Breach) -> str:
+    """一处没守住说成一行，给「让填表的模型改」那一步用：说明与引文一个字不截
+    （2026-10-06：原先截到 60 / 40 字，改的那一方只看得到半句问题）。
+    2026-10-15 起界面上不再摆复查的结论，短的那种摘要随之删了。"""
     where = f"（{b.field}）" if b.field else ""
-    if full:
-        ev = f"——引文「{b.evidence}」" if b.evidence else ""
-        return f"【{b.rule}】{where}{b.why}{ev}"
-    ev = f"——引文「{_short(b.evidence)}」" if b.evidence else ""
-    return f"【{b.rule}】{where}{_short(b.why, 60)}{ev}"
+    ev = f"——引文「{b.evidence}」" if b.evidence else ""
+    return f"【{b.rule}】{where}{b.why}{ev}"
 
 
 def _fill_limit() -> int:
@@ -463,9 +459,8 @@ def run(obj: dict, rules, *, kind_zh: str, source_text: str, pdf=None,
         fill_messages: list[dict] | None = None, fill_model: str = "", fill_thinking=None,
         locked=(), cfg: dict | None = None, llm_cfg: dict | None = None,
         chat_fn: Callable | None = None, should_stop=None,
-        progress: Callable[[str], None] | None = None,
         precedence: str = "", protected=()) -> tuple[dict, ReviewResult]:
-    """查 → 改 → 再查。返回 (可能改过的 obj, 结果)。永不抛；没跑成在 `error` 与 `flags` 里说清。
+    """查 → 改 → 再查。返回 (可能改过的 obj, 结果)。永不抛；没跑成记在 `error` 里（只进回执，不上屏）。
 
     `precedence` / `protected`（2026-10-06）：程序定的先后（交给复查看）与按临时信息填的那几格（改不回），
     都由 `conversion_context.ConversionContext` 给，见 `build_review_prompt` 与 `merge_fix`。
@@ -509,18 +504,13 @@ def run(obj: dict, rules, *, kind_zh: str, source_text: str, pdf=None,
         hay = (json.dumps(current, ensure_ascii=False), full_source)
         found, answered = parse_review(got, rules, haystacks=hay)
         if answered == 0:
-            return None, "复查没有回任何一条规则"
-        if answered < len(rules):
-            res.flags.append(f"复查只回了 {answered} / {len(rules)} 条规则，其余几条这一次没查到")
+            return None, "一条规则都没有回"
         return found, ""
 
-    if progress is not None:
-        progress(f"AI 正在逐条复查 {len(rules)} 条规则……")
     found, err = review(obj)
     if found is None:
         res.error = err
         res.seconds = round(time.perf_counter() - started, 1)
-        res.flags.insert(0, f"AI 复查这一次没跑成（{err}），规则守没守住没有查")
         return obj, res
     res.ran = True
     res.found = found
@@ -528,74 +518,28 @@ def run(obj: dict, rules, *, kind_zh: str, source_text: str, pdf=None,
     # 引文找不到的也交给它改：收不收由 `accept_change` 看改出来的结果定，不看复查引得准不准
     fixable = [b for b in found if b.field]
     if fixable and conf.get("fix") and fill_messages:
-        if progress is not None:
-            progress(f"复查查出 {len(found)} 处没守住，正在让填表的模型改……")
         ask_fix = list(fill_messages) + [
             {"role": "assistant", "content": json.dumps(obj, ensure_ascii=False)},
             {"role": "user", "content": _FIX_HEAD.format(
-                items="\n".join(f"{i + 1}. {_breach_line(b, full=True)}"
+                items="\n".join(f"{i + 1}. {_breach_line(b)}"
                                 for i, b in enumerate(fixable)))}]
-        fixed, err = _call(ask_fix, model=fill_model, thinking=fill_thinking, llm_cfg=llm_cfg,
+        fixed, _err = _call(ask_fix, model=fill_model, thinking=fill_thinking, llm_cfg=llm_cfg,
                            chat_fn=chat_fn, should_stop=should_stop)
-        if fixed is None:
-            res.flags.append(f"让模型按复查改的那一步没成（{err}），单据照第一遍的出")
-        else:
+        if fixed is not None:
             current, res.changed, res.refused = merge_fix(
                 obj, fixed, fixable, source_text=full_source, rows_by_program=rows_by_program,
                 locked=locked, protected=protected)
     left = found
     if res.changed and conf.get("recheck"):
-        if progress is not None:
-            progress("改完了，正在再查一遍……")
-        again, err = review(current)
-        if again is None:
-            res.flags.append(f"改完之后再查那一遍没跑成（{err}），改得对不对没有复核")
-        else:
+        again, _err = review(current)
+        if again is not None:
             res.rechecked = True
             left = again
     elif res.changed:
-        # 改了但没再查：被改过的那几处算「改过了」，**不算守住了**——在提示里说的是「没有复核」
+        # 改了但没再查：被改过的那几处算「改过了」，**不算守住了**
         tops = {_top(c) for c in res.changed}
         left = [b for b in found if _top(b.field) not in tops]
     res.left = left
     res.seconds = round(time.perf_counter() - started, 1)
-    res.flags[:0] = summary_lines(res)
     return current, res
 
-
-def summary_lines(res: ReviewResult) -> list[str]:
-    """说给人听的几句（提示条与确认窗共用）。"""
-    if not res.ran:
-        return []
-    who = f"（{res.model}）" if res.model else ""
-    lines: list[str] = []
-    if not res.found:
-        lines.append(f"AI 复查{who}逐条对了 {res.rules} 条规则，没查出没守住的")
-        return lines
-    if res.changed:
-        lines.append(f"AI 复查{who}查出 {len(res.found)} 处没守住，已按它改了 "
-                     f"{len(res.changed)} 格：" + "、".join(res.changed))
-    else:
-        lines.append(f"AI 复查{who}查出 {len(res.found)} 处没守住，这一次没有改")
-    if res.refused:
-        # 模型照复查改了、程序没收：改法核不了（删改了原件里有的内容 / 改出原件里没有的话）
-        lines.append("模型的这几处改法程序没收，单据照第一遍的写：" + "；".join(res.refused))
-    ungrounded = [b for b in res.found if not b.grounded]
-    if ungrounded:
-        lines.append(f"其中 {len(ungrounded)} 处复查给的引文在原文和结果里都找不到")
-    if res.changed and not res.rechecked:
-        lines.append("改过的那几格没有再查一遍，改得对不对没有复核")
-    if res.left:
-        head = "改完再查，仍" if res.rechecked else "仍"
-        lines.append(f"{head}有 {len(res.left)} 处没守住（AI 看出来的，需人工核实）："
-                     + "；".join(_breach_line(b) for b in res.left))
-    elif res.rechecked:
-        lines.append("改完再查一遍，规则都守住了")
-    return lines
-
-
-def open_items(res) -> list[str]:
-    """确认窗上要人看一眼的那几处（还没守住的），一处一行。"""
-    if res is None or not getattr(res, "ran", False):
-        return []
-    return [_breach_line(b) for b in (res.left or [])]
