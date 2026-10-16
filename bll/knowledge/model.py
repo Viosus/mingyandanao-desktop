@@ -66,11 +66,15 @@ STAGE_ZH = {"global": "全阶段", **STAGE_TITLES}
 #: 「我的记忆」（2026-10-06 用户：「跨会话的个人长期记忆库很重要，主要作用于 ai 会话和用户在整理功能里面的意见管理」）：
 #: 一个人自己的习惯与常用值，**只按人取、不进公司知识与规则的挑法、不进参考资料检索**（`bll/knowledge/memory.py`）。
 #: 放在这张表里是因为它已在公司库上建好并授权、`owner` 本来就分人、本机快照让整理离线也能用——零 DDL。
-KINDS = ("rule", "profile", "case", "doc", "reference", "memory")
+#: 「规则样本」（2026-10-16「规则学习」第 ⑤ 件，`bll/rules/samples.py`）：一单的原件 + 员工开的单据，草稿规则试转时
+#: 拿来回归。正文是一段 JSON（几个文件编号与版式），**不是给模型看的字**——同「我的记忆」，不进规则与公司知识的挑法、
+#: 不进参考资料检索、不进知识库那两个页签（`assemble._keys_ok`、`retrieve.searchable`、`store.list_pages`）。
+KINDS = ("rule", "profile", "case", "doc", "reference", "memory", "sample")
 KIND_ZH = {"rule": "规矩", "profile": "客户档案", "case": "案例", "doc": "制度文档",
-           "reference": "参考资料", "memory": "用户记忆"}
+           "reference": "参考资料", "memory": "用户记忆", "sample": "规则样本"}
 RULE_KIND = "rule"
 MEMORY_KIND = "memory"
+SAMPLE_KIND = "sample"
 #: 公司知识那几类（知识库「公司知识」页签列这些，「AI 规矩」页签列规矩）
 KNOWLEDGE_KINDS = ("profile", "case", "doc", "reference")
 
@@ -90,6 +94,10 @@ def is_hard_rule(page) -> bool:
 
 def is_memory(page) -> bool:
     return str(getattr(page, "kind", "") or "") == MEMORY_KIND
+
+
+def is_sample(page) -> bool:
+    return str(getattr(page, "kind", "") or "") == SAMPLE_KIND
 
 
 def first_line(text) -> str:

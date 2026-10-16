@@ -46,6 +46,11 @@ def record(*, feature: str, included: list[str], omitted: list[str], chars: int,
     `rules`：这一次带了哪几条规则（2026-09-30 起规则也从这里挑，一条不裁，所以只记带了哪几条）。
     `retrieved`：按问题从参考资料里检索出、交给模型的那几段的出处（2026-09-30 第二期）。"""
     try:
+        from bll.rules.drafts import in_trial
+
+        if in_trial():
+            # 规则学习的试转（2026-10-16，`bll/rules/drafts.py`）不记：这份回执是规则效果账的真身
+            return None
         path = log_path()
         if path is None:
             return None

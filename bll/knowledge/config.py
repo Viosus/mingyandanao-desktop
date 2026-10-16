@@ -56,6 +56,13 @@ DEFAULTS: dict = {
     # 规则量（2026-10-09 规则中心第 ④ 件）：一条转换带的规则段超过这么多字，格式页「转换规则」小窗里那个数标成警示色。
     # 只是一个数据事实，**不裁规则**（规则一条不裁的口径不动）。2026-10-09 实测：转合同 15 条 4256 字、加图纸 20 条 5465 字
     "rules": {"warn_chars": 8000},
+    # 规则学习（2026-10-16，`bll/rules/contract_diff` / `trial` / `leak_check`）：员工开的合同和明言大脑转出的对照、
+    # 草稿规则试转与样本回归、草稿里带没带样本原话。area_tol / money_tol：面积、钱差多少以内不算不一样（四舍五入）；
+    # list_cap：对照结果每一类最多摆几条；original_match：员工那一行在原件里「像几成」才算找到；
+    # leak_min_chars / leak_cap：草稿里一段至少几个汉字才查、最多点几段；regress_samples：缺省拿几份样本回归（每份要转两次）；
+    # parallel：几份样本并着转
+    "rule_learn": {"area_tol": 0.001, "money_tol": 0.1, "list_cap": 30, "original_match": 0.5,
+                   "leak_min_chars": 2, "leak_cap": 12, "regress_samples": 2, "parallel": 3},
 }
 
 

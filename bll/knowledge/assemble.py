@@ -281,6 +281,9 @@ def _keys_ok(page: Page, ctx: Context, owner: str) -> bool:
     if page.kind == "reference":
         # 参考资料（国标、作业指导书全文）只按问题检索（`retrieve.py`），整页带一份就是几万字
         return False
+    if page.kind == "sample":
+        # 规则样本（2026-10-16，`bll/rules/samples.py`）：几个文件编号的 JSON，草稿试转回归用，不是给模型看的字
+        return False
     if page.owner and ctx.owner is not None and page.owner != owner:
         return False
     if page.feature not in ("any", ctx.feature):

@@ -223,7 +223,9 @@ def _embedding(cfg: dict | None) -> dict:
 
 def searchable(pages: list[Page]) -> list[Page]:
     """检索范围：已确认的参考资料与知识页（规则不在里面——规则一条不漏地全带，不靠检索）。"""
-    return [p for p in pages if p.status == "confirmed" and not is_rule(p) and not is_memory(p)]
+    # 规则样本（2026-10-16，`bll/rules/samples.py`）是几个文件编号的 JSON，不是资料，也不进向量
+    return [p for p in pages if p.status == "confirmed" and not is_rule(p) and not is_memory(p)
+            and p.kind != "sample"]
 
 
 def index_for(pages: list[Page], cfg: dict | None = None) -> Index:

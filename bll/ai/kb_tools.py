@@ -361,8 +361,12 @@ def skill_check(conn, args: dict, ctx=None) -> str:
     base, why = _base_page(conn, args.get("rule_id"))
     if why:
         return why
+    # 这段对话里放进来的单据（2026-10-16「规则学习」第 ④ 件）：草稿里带着它们上的原话就点出来（只提醒不拦）
+    from bll.ai.rule_learn_tools import session_sample_paths
+
     got = assistant.check(conn, args, current_owner_name(), base=base,
-                          should_stop=getattr(ctx, "should_stop", None))
+                          should_stop=getattr(ctx, "should_stop", None),
+                          samples=session_sample_paths(conn, ctx))
     checked = getattr(ctx, "checked", None)
     if checked is not None and not {"程序规则的参数对不上", "说明", "用在哪对不上"} & set(got):
         # 查过的这一份记下来，chat_service 弹确认卡之前按它认「交的是不是查过的那一份」（体检没跑成也算查过：

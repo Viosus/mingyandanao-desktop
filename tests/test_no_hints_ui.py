@@ -419,6 +419,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/knowledge/versions.py", "bll/knowledge/pagefile.py",
     "bll/inbox/policy.py", "bll/inbox/service.py",
     "bll/inbox/answers.py", "bll/inbox/ai_read.py",
+    # 2026-10-16 规则学习：按草稿试转、存样本、删样本的结果印在对话的确认卡上
+    "bll/ai/rule_learn_tools.py", "bll/rules/trial.py", "bll/rules/drafts.py", "bll/rules/samples.py",
     # 2026-10-14 收件检查项与读之前自动摆正：检查项窗与收件箱「说明」组、读后记录里那几句都上屏
     "bll/inbox/custom_items.py", "bll/formats/auto_orient.py",
     # 2026-10-09 规则中心：确认 / 驳回 / 二选一 / 体检 / 合并稿 / 程序执行的规则那几句都上屏

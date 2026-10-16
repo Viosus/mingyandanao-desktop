@@ -172,6 +172,10 @@ def list_pages(conn, *, owner: str | None = None, status: str = "", feature: str
         # 「我的记忆」只在明说要它时列（2026-10-06）：「公司知识」页签与管理视角都不摆别人的记忆
         sql += " AND kind <> ?"
         params.append(MEMORY_KIND)
+    if kind != "sample":
+        # 规则样本同理（2026-10-16，`bll/rules/samples.py`）：几个文件编号的 JSON，不是公司知识
+        sql += " AND kind <> ?"
+        params.append("sample")
     for col, val in (("status", status), ("feature", feature), ("layout", layout), ("kind", kind)):
         if val:
             sql += f" AND {col} = ?"

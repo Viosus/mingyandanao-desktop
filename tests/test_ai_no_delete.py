@@ -24,7 +24,8 @@ from bll.store import db  # noqa: E402
 #: 会删东西的工具（2026-10-14 删除放开）。新加一个删除工具要同时登记在这里
 _DELETERS = {"file_delete", "order_delete", "kb_page_delete", "skill_delete", "memory_forget",
              "todo_delete", "price_rows_delete", "normalize_delete", "chat_session_delete",
-             "brain_customer_delete", "brain_meeting_delete"}
+             "brain_customer_delete", "brain_meeting_delete",
+             "rule_sample_delete"}          # 2026-10-16 规则学习：删规则样本（原件与员工那份文件不动）
 
 
 def test_tools_module_never_imports_deletes():

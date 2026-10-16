@@ -1,0 +1,456 @@
+"""对话里的「规则学习」（2026-10-16）：拿员工开的单据和明言大脑转出的对照，总结规则、试转、回归。
+
+用户：「现在的ai会话框里面可不可以进行我们现在的规则总结，我指通过发给你三份文件，然后自己总结规则」，
+答完拍板「这些都做吧，下次有总结工作的时候你和它各跑一遍，看看谁效果好」。照 ALA 那一单的做法拆成五件，
+**能算的程序算、判断交给模型、决定交给人**（铁律 1）：
+
+① `contract_diff`（只读）：员工开的加工承揽合同和明言大脑转出的逐格对照（`bll/rules/contract_diff`），交回差异、
+   程序本来就怎么做（`assistant.PROGRAM_FACTS`）、本厂资料里配了什么；有原件就在原件的字里给每一行找最像的一句
+   ——判「原件里写着的，还是员工自己知道的」的证据，不是结论。
+② `rule_trial`（写操作，过确认卡片：要花好几次模型调用）：按草稿把原件重转一遍（`bll/rules/trial`，草稿不进规则库，
+   产物不登记、不上云、不进回执），和员工那份对照；再拿样本库里的合同照现有规则、照草稿各转一遍，报新冒出来的与修好了的差异。
+③ 把差异分四类（写法 → 起草规则 / 原件没有、员工自己知道的 / 程序或本厂资料管的 / 要人拍板的）：教在
+   `config/prompt_chat.md` 的「## 工具组：rule_learn」里，这里只交事实。
+④ 草稿里带没带样本单据上的原话（`bll/rules/leak_check`）：`rule_trial` 与 `skill_check` 都查，只提醒不拦。
+   `skill_check` 拿的是这段对话里放进来的文件（`session_sample_paths`）。
+⑤ 样本库（`bll/rules/samples`）：`rule_sample_add`（写）/ `rule_sample_list`（只读）/ `rule_sample_delete`（删，过确认卡片）。
+
+登记在 `bll/ai/tools.TOOLS`（组 `rule_learn`「规则学习」），这里只放处理函数与确认卡预览（同 `library_tools` 的分法）。
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+
+def _dump(obj) -> str:
+    return json.dumps(obj, ensure_ascii=False, default=str)
+
+
+def _who() -> str:
+    """记在「谁存的」那一格：对话里谁在说话（同 `kb_tools._who`）。"""
+    try:
+        from bll.knowledge.sources import current_proposer_label
+
+        return f"对话（{current_proposer_label()}）"
+    except Exception:  # noqa: BLE001
+        return "对话"
+
+
+def _one_id(raw) -> int | None:
+    try:
+        n = int(str(raw).strip().lstrip("#"))
+    except (TypeError, ValueError):
+        return None
+    return n if n > 0 else None
+
+
+def _id_list(raw) -> list[int]:
+    if isinstance(raw, (int, str)):
+        raw = [raw]
+    out: list[int] = []
+    for x in raw or []:
+        n = _one_id(x)
+        if n is not None and n not in out:
+            out.append(n)
+    return out
+
+
+def _truthy(value, default: bool = False) -> bool:
+    if value is None or value == "":
+        return default
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "是", "对")
+    return bool(value)
+
+
+def _conf() -> dict:
+    from bll.knowledge.config import settings
+
+    return settings().get("rule_learn") or {}
+
+
+def _layout_zh(layout: str) -> str:
+    from bll.formats.any_export import _LAYOUT_ZH  # noqa: PLC2701 - 版式中文名只此一份
+
+    return _LAYOUT_ZH.get(layout, layout)
+
+
+def session_sample_paths(conn, ctx, *, cap: int = 6) -> list[str]:
+    """这段对话里用户放进来的文件（本机路径，取不回来的跳过；最多 `cap` 份）。`skill_check` 拿它查草稿里的样本原话。"""
+    from bll.ai.file_tools import context_ids
+    from bll.ai.tools import _library_file  # noqa: PLC2701 - 取件只此一处
+
+    if conn is None or ctx is None:
+        return []
+    paths: list[str] = []
+    for fid in context_ids(ctx, batch_only=False)[:cap]:
+        try:
+            path, _note, _fid = _library_file(conn, {"file_id": fid})
+        except Exception:  # noqa: BLE001 - 取不回来就少查一份
+            continue
+        if path:
+            paths.append(path)
+    return paths
+
+
+def factory_facts() -> dict | str:
+    """本厂资料里配了的、程序照着补的那几样（给模型分「程序或本厂资料管的」用）。"""
+    try:
+        from bll.formats.ai_form import _wording  # noqa: PLC2701 - 本厂话术的读法只此一份
+
+        w = _wording()
+    except Exception:  # noqa: BLE001
+        return "读不出本厂资料。"
+    out: dict = {}
+    if str(w.get("price_note") or "").strip():
+        out["加工要求末尾的价格说明"] = str(w["price_note"]).strip()
+    tail = [str(x).strip() for x in (w.get("tail") or []) if str(x).strip()]
+    if tail:
+        out["加工要求末尾的固定话术"] = tail
+    drop = [str(x).strip() for x in (w.get("drop_when_ship") or []) if str(x).strip()]
+    if drop:
+        out["提货方式是代办运输时去掉的那一句"] = drop
+    try:
+        lead = int(w.get("insulated_lead_days") or 0)
+    except (TypeError, ValueError):
+        lead = 0
+    if lead > 0:
+        out["中空玻璃原件没写交期时补几天"] = lead
+    if w.get("order_date_today") is True:
+        out["加工承揽合同的订货时间"] = "填开单当天"
+    return out or "本厂资料里没配合同话术、默认交期与订货时间的写法。"
+
+
+# ---------------------------------------------------------------- ① 对照两份合同
+
+def _human_lines(result: dict, a_name: str = "人工") -> list[str]:
+    """对照结果里员工那份独有、或写法不同的那几行（拿去原件里找证据）。"""
+    from bll.rules.contract_diff import items_of
+
+    lines: list[str] = []
+    for row in items_of(result.get("产品名称不一样的")):
+        value = str(row.get(a_name) or "")
+        if value and not value.startswith("（"):
+            lines.append(value)
+    req = result.get("加工要求") or {}
+    if isinstance(req, dict):
+        lines += [str(row.get(a_name) or "") for row in items_of(req.get("写法不同"))]
+        lines += [str(x) for x in items_of(req.get(f"只在{a_name}那份"))]
+    return [x for x in dict.fromkeys(lines) if x.strip()]
+
+
+def _original_evidence(result: dict, paths: list[str], names: list[str]) -> dict:
+    from bll.rules import contract_diff, leak_check
+
+    texts, notes = leak_check.texts_of(paths)
+    out: dict = {"原件": names}
+    if notes:
+        out["原件里没查的"] = notes
+    if not texts:
+        out["原件对照"] = ("原件都没有电子文字（扫描件或图片），程序在原件里找不了；要对照，先用 convert_file"
+                       "（target=text）把原件抄成文字再看。")
+        return out
+    try:
+        threshold = float(_conf().get("original_match") or 0.5)
+    except (TypeError, ValueError):
+        threshold = 0.5
+    rows = []
+    for line in _human_lines(result):
+        best, score = contract_diff.nearest_in(line, texts, threshold)
+        rows.append({"人工那一行": line, "原件里最像的一句": best or "（没找到像的）", "像几成": score})
+    if rows:
+        out["人工那几行在原件里"] = rows
+    return out
+
+
+def contract_diff(conn, args: dict, ctx=None) -> str:
+    """员工开的合同 vs 明言大脑转出的（只读）。`original_file_ids` 不传 = 这段对话里放进来的别的文件。"""
+    from bll.ai.file_tools import _fetch, context_ids  # noqa: PLC2701
+    from bll.rules import assistant
+    from bll.rules import contract_diff as cdiff
+
+    human, made = _one_id(args.get("human_file_id")), _one_id(args.get("machine_file_id"))
+    if human is None or made is None:
+        return "参数缺失：human_file_id（员工开的那份）与 machine_file_id（明言大脑转出的那份）都要。"
+    got, why = _fetch(conn, [human, made])
+    if got is None:
+        return why
+    result = cdiff.diff(cdiff.read_contract(got.paths[0], got.names[0]),
+                        cdiff.read_contract(got.paths[1], got.names[1]))
+    originals = _id_list(args.get("original_file_ids"))
+    if not originals:
+        originals = [fid for fid in context_ids(ctx, batch_only=False) if fid not in (human, made)]
+    if originals:
+        og, why = _fetch(conn, originals, what="original_file_ids")
+        if og is None:
+            result["原件对照"] = why
+        else:
+            result.update(_original_evidence(result, og.paths, og.names))
+    result["程序本来就怎么做"] = assistant.PROGRAM_FACTS
+    result["本厂资料里配了的"] = factory_facts()
+    if got.notes:
+        result["取件说明"] = got.notes
+    return _dump(result)
+
+
+# ---------------------------------------------------------------- ② 按草稿试转
+
+def _drafts_arg(args: dict) -> list:
+    raw = args.get("drafts")
+    if isinstance(raw, dict):
+        raw = [raw]
+    return raw if isinstance(raw, list) else []
+
+
+def _sample_cases(conn, args: dict, layout: str, original_ids: list[int]) -> tuple[list, list]:
+    """回归用哪几份样本 → (trial.Case 几份, 取不回来的那几份说明)。"""
+    from bll.ai.file_tools import _fetch  # noqa: PLC2701
+    from bll.rules import samples, trial
+
+    listed, why = samples.list_samples(conn, layout=layout)
+    if why:
+        return [], [{"样本库": why}]
+    want = _id_list(args.get("sample_ids"))
+    if want:
+        missing = [i for i in want if i not in {s.id for s in listed}]
+        listed = [s for s in listed if s.id in want]
+        notes = [{"样本": f"#{i}", "没跑成": "样本库里没有这一份（或不是这一种单据）"} for i in missing]
+    else:
+        # 这一单自己的原件不拿来回归（试转那一步已经对过）
+        listed = [s for s in listed if set(s.originals) != set(original_ids)][: trial.regress_count()]
+        notes = []
+    cases = []
+    for s in listed:
+        title = f"#{s.id}「{s.title}」"
+        og, why = _fetch(conn, s.originals, what="样本原件")
+        hg, why2 = (_fetch(conn, [s.human], what="样本里员工开的那份") if og is not None else (None, ""))
+        if og is None or hg is None:
+            notes.append({"样本": title, "没跑成": why or why2})
+            continue
+        cases.append(trial.Case(key=str(s.id), title=title,
+                                layout=s.layout if s.layout in trial.DIFF_LAYOUTS else layout,
+                                originals=og.paths, human=hg.paths[0], human_name=hg.names[0]))
+    return cases, notes
+
+
+def rule_trial(conn, args: dict, ctx=None) -> str:
+    """按草稿规则试转（写操作：花模型调用、落一份试转文件；草稿不进规则库）。"""
+    from bll import clock
+    from bll.ai.file_tools import _fetch, _offer, context_ids  # noqa: PLC2701
+    from bll.knowledge.sources import current_owner_name, refresh_snapshot
+    from bll.rules import drafts, leak_check, trial
+
+    raw = _drafts_arg(args)
+    if not raw:
+        return "参数缺失：drafts（草稿规则）。"
+    layout = str(args.get("layout") or "contract").strip()
+    if layout not in trial.LAYOUTS:
+        return f"layout 只能是 {' / '.join(trial.LAYOUTS)}，收到的是「{layout}」。"
+    human_id = _one_id(args.get("human_file_id"))
+    ids = _id_list(args.get("file_ids")) or [fid for fid in context_ids(ctx) if fid != human_id]
+    if not ids:
+        return "参数缺失：file_ids（原件的文件编号）。"
+    owner = current_owner_name()
+    if conn is not None:
+        try:
+            # 试转读的是本机快照（同转格式），先刷成公司库现在的样子；刷不成就照现有那份快照试
+            refresh_snapshot(conn, owner)
+        except Exception:  # noqa: BLE001
+            pass
+    edits, problems = drafts.build(conn, raw, owner=owner)
+    if problems:
+        return "草稿交不上，没有试转：" + "；".join(problems)
+    got, why = _fetch(conn, ids)
+    if got is None:
+        return why
+    human = None
+    if human_id is not None:
+        human, why = _fetch(conn, [human_id], what="human_file_id")
+        if human is None:
+            return why
+    stop = getattr(ctx, "should_stop", None)
+
+    # ④ 草稿里带没带这一单上的原话（只提醒不拦；程序执行的规则正文由程序写，不查）
+    leaks: dict = {}
+    texts = [(e.label, f"{e.page.title}\n{e.page.body}") for e in edits
+             if e.page is not None and (e.page.extra or {}).get("enforce") != "program"]
+    if texts:
+        leaks, _notes = leak_check.check_drafts(texts, got.paths + (human.paths if human else []),
+                                                exclude_ids=[e.target for e in edits if e.target])
+
+    # 回归用的样本先在这个线程里取回来（取件要用这条库连接）；之后试转与回归并着跑，库连接不进别的线程
+    regress_said, cases, regress_notes = "", [], []
+    if _truthy(args.get("regress"), default=True):
+        if layout not in trial.DIFF_LAYOUTS:
+            regress_said = "样本回归只做加工承揽合同，这一次没回归。"
+        else:
+            cases, regress_notes = _sample_cases(conn, args, layout, ids)
+            if not cases and not regress_notes:
+                regress_said = "样本库里还没有别的加工承揽合同样本，这一次没回归。"
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="rule-trial-main") as pool:
+        main = pool.submit(trial.convert, got.paths, layout, edits, should_stop=stop,
+                           out_path=trial.out_dir() / f"{got.stem}_试转_{clock.stamp()}.xlsx")
+        regressed = trial.regress(cases, edits, should_stop=stop) if cases else []
+        made = main.result()
+    if callable(stop) and stop():
+        return "已停下来了，这一次没试完。"
+    if made.ok:
+        _offer(ctx, file_id=None, name=Path(made.path).name, path=made.path, note="按草稿规则试转的，没存进库")
+    return _trial_report(layout, edits, made, human, leaks, regress_said, regress_notes + regressed,
+                         list(got.notes) + (list(human.notes) if human is not None else []))
+
+
+def _trial_report(layout: str, edits, made, human, leaks: dict, regress_said: str, regressed: list,
+                  fetch_notes: list) -> str:
+    """试转的结果写成几行字（写操作的结果印在确认卡上：只说结果与原因，铁律 12；交给模型的也是这一份）。"""
+    from bll.rules import contract_diff, trial
+
+    lines = [f"草稿：{'；'.join(e.label for e in edits)}。"]
+    if not made.ok:
+        lines.insert(0, f"没转出来：{made.note}")
+    else:
+        lines.insert(0, f"按草稿试转了一份《{_layout_zh(layout)}》：「{Path(made.path).name}」，没存进库。")
+        if made.asks:
+            lines.append("试转时空着、转的时候会问人的几格：" + "、".join(made.asks) + "。")
+        if human is not None:
+            if layout not in trial.DIFF_LAYOUTS:
+                lines.append("和员工那份没对照：对照只认加工承揽合同。")
+            else:
+                result = trial.compare(human.paths[0], made.path, human_name=human.names[0],
+                                       made_name=Path(made.path).name, names=("人工", "试转"))
+                lines += _compare_lines(result, contract_diff)
+    for label, bits in leaks.items():
+        lines.append(f"带着样本原话的（{label}）：" + "、".join(bits) + "。")
+    if regress_said:
+        lines.append(regress_said)
+    for row in regressed:
+        lines += _regress_lines(row)
+    if fetch_notes:
+        lines.append("取件：" + "；".join(fetch_notes))
+    return "\n".join(lines)
+
+
+def _compare_lines(result: dict, contract_diff) -> list[str]:
+    if "抬头不一样的" not in result:
+        return ["和员工那份没比成：" + "；".join(result.get("说明") or ["有一份没读出来。"])]
+    diffs = contract_diff.difference_lines(result, names=("人工", "试转"))
+    pieces = result.get("逐片") or {}
+    req = result.get("加工要求") or {}
+    head = (f"和员工那份比：差 {len(diffs)} 处（逐片对上 {pieces.get('对得上的片数', 0)} 片，"
+            f"加工要求一样的 {req.get('一样的行数', 0) if isinstance(req, dict) else 0} 行）"
+            + ("。" if not diffs else "："))
+    return [head] + [f"- {x}" for x in diffs] + [f"（{x}）" for x in result.get("说明") or []]
+
+
+def _regress_lines(row: dict) -> list[str]:
+    title = row.get("样本", "")
+    if "没跑成" in row:
+        return [f"样本{title}没跑成：{row['没跑成']}"]
+    new = row.get("新冒出来的")
+    fixed = row.get("修好了的")
+    new = new if isinstance(new, list) else []
+    fixed = fixed if isinstance(fixed, list) else []
+    out = [f"样本{title}：照现有规则和员工那份差 {row.get('照现有规则和员工那份差几处')} 处，"
+           f"照草稿差 {row.get('照草稿和员工那份差几处')} 处；新冒出来 {len(new)} 处，修好了 {len(fixed)} 处"
+           + ("" if not new and not fixed else "：")]
+    out += [f"- 新冒出来：{x}" for x in new] + [f"- 修好了：{x}" for x in fixed]
+    if row.get("截了"):
+        out.append(f"（{row['截了']}）")
+    if row.get("照现有规则那一次"):
+        out.append(f"（照现有规则那一次{row['照现有规则那一次']}）")
+    return out
+
+
+def preview_rule_trial(conn, args: dict) -> list[str]:
+    """确认卡上摆：转哪几份、按哪种单据、草稿改的是哪几条、要不要拿样本回归。"""
+    from bll.ai.tools import file_name
+    from bll.rules import drafts, trial
+
+    ids = _id_list(args.get("file_ids"))
+    layout = str(args.get("layout") or "contract").strip()
+    what = "、".join(f"#{i}「{file_name(conn, i) or '无文件名'}」" for i in ids) if ids else "这段对话里刚放进来的那几份"
+    lines = [f"动的是：按草稿规则把 {what} 试转成{_layout_zh(layout)}，草稿不进规则库、转出来的文件不存进库"]
+    for raw in _drafts_arg(args):
+        if not isinstance(raw, dict):
+            continue
+        ref = str(raw.get("rule_id") or "").strip()
+        if ref:
+            base, _why = drafts.base_of(conn, ref)
+            name = f"{ref}「{base.title}」" if base is not None else ref
+            closing = raw.get("close") in (True, "true", "是", 1)
+            lines.append(f"改的是：{'这一次不带' if closing else '改'} {name}")
+        else:
+            lines.append(f"改的是：新加「{str(raw.get('title') or '').strip() or '（没标题）'}」")
+    if _truthy(args.get("regress"), default=True) and layout in trial.DIFF_LAYOUTS:
+        n = len(_id_list(args.get("sample_ids"))) or trial.regress_count()
+        if n:
+            lines.append(f"动的是：再拿样本库里最多 {n} 份合同照现有规则、照草稿各转一遍对照")
+    return lines
+
+
+# ---------------------------------------------------------------- ⑤ 样本库
+
+def rule_sample_list(conn, args: dict) -> str:
+    from bll.ai.tools import file_name
+    from bll.rules import samples
+
+    listed, why = samples.list_samples(conn, layout=str(args.get("layout") or "").strip())
+    if why:
+        return why
+    if not listed:
+        return "样本库里还没有样本。"
+    rows = []
+    for s in listed:
+        row = s.shown()
+        row["原件"] = [f"#{i}「{file_name(conn, i) or '无文件名'}」" for i in s.originals]
+        if s.human:
+            row["人工开的"] = f"#{s.human}「{file_name(conn, s.human) or '无文件名'}」"
+        rows.append(row)
+    return _dump({"样本": rows})
+
+
+def rule_sample_add(conn, args: dict, ctx=None) -> str:
+    from bll.ai.file_tools import context_ids
+    from bll.rules import samples
+
+    human = _one_id(args.get("human_file_id"))
+    originals = _id_list(args.get("file_ids")) or [fid for fid in context_ids(ctx) if fid != human]
+    _ok, said, _sid = samples.add(conn, originals=originals, human=human, layout=str(args.get("layout") or "contract"),
+                                  title=str(args.get("title") or ""), note=str(args.get("note") or ""),
+                                  updated_by=_who())
+    return said
+
+
+def preview_rule_sample_add(conn, args: dict) -> list[str]:
+    from bll.ai.tools import file_name
+
+    originals = _id_list(args.get("file_ids"))
+    human = _one_id(args.get("human_file_id"))
+    what = ("、".join(f"#{i}「{file_name(conn, i) or '无文件名'}」" for i in originals)
+            if originals else "这段对话里刚放进来的那几份")
+    who = f"#{human}「{file_name(conn, human) or '无文件名'}」" if human else "（没说）"
+    title = str(args.get("title") or "").strip()
+    head = f"存一份规则样本{f'「{title}」' if title else ''}"
+    layout = str(args.get("layout") or "contract")
+    return [f"动的是：{head}：原件 {what}，员工开的 {who}（{_layout_zh(layout)}）"]
+
+
+def rule_sample_delete(conn, args: dict) -> str:
+    from bll.rules import samples
+
+    return samples.delete(conn, _id_list(args.get("ids")), updated_by=_who())
+
+
+def preview_rule_sample_delete(conn, args: dict) -> list[str]:
+    from bll.rules import samples
+
+    want = _id_list(args.get("ids"))
+    listed, _why = samples.list_samples(conn)
+    names = {s.id: s.title for s in listed}
+    shown = "、".join(f"#{i}「{names[i]}」" if i in names else f"#{i}" for i in want) or "（没说）"
+    return [f"动的是：删规则样本 {shown}（原件与员工开的那份文件不动）"]

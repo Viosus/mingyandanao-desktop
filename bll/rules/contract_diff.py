@@ -1,0 +1,433 @@
+"""对照两份加工承揽合同：员工开的（人工）与明言大脑转出的，逐格摆差异（2026-10-16「规则学习」第 ① 件）。
+
+用户：「现在的ai会话框里面可不可以进行我们现在的规则总结……通过发给你三份文件，然后自己总结规则」，答完拍板「这些都做吧」。
+照 ALA 那一单的做法：**哪儿不一样由程序对出来（铁律 1），为什么不一样、该不该写成规则由模型判、由人拍板**。
+让千问自己从两份几十行的表里找差异，容易漏，也容易把员工自己知道的事当成规则。
+
+读法只用现成的两个解析器（对得上「自己出的合同自己的导入解析器还认得出」那条往返测试）：
+- 抬头、加工要求整段、合计、定金余款：`bll/parsers/xls_contract.parse_contract`（xlrd 1.2，.xls 与 .xlsx 都认）；
+- 逐片：`bll/parsers/piece_table.find_piece_table`，每张工作表都看，取有宽高的那一张（附明细的合同逐片在第二张）。
+
+比法：
+- 抬头那几格逐格比（日期按 ISO 比，写法不同不算不一样）；
+- 产品名称按出现先后比（同一种写法上的差别，正是写全称那类规则要管的）；
+- 逐片按编号第一行对（编号下面那一行是半径一类的备注，单独比）；对不上的那几片按先后成对摆出来——
+  扫描件把字母 O 认成数字 0 的那种，就是成对摆出来的样子；
+- 加工要求逐行比：比的时候去掉空白、编号（1、2、）、句末标点，分号逗号顿号一律当一种，所以
+  「信义原片;精磨四边。」与「信义原片，精磨四边。」算一样；本厂资料那一段（公司名称、开户行、账号、行号）是模板印好的，不比；
+- 钱与面积按 `knowledge.yaml` 的 `rule_learn` 容差比（代码层同缺省），差几分钱的四舍五入不算不一样。
+
+**只摆事实不下结论**：哪一处该写成规则、哪一处是员工自己知道的、哪一处归程序管，交给模型判（`PROGRAM_FACTS` 一并交回）。
+
+另外两样给别处用：`difference_lines` 把一份对照摊成一行一处差异的话（试转回归时比「草稿前 / 草稿后」：多出来的是新冒出来的、
+少了的是修好了的；两次对照的 `names` 要一样）；`nearest_in` 在原件的字里给员工那一行找最像的一句（判「原件里写着的，还是员工
+自己知道的」的证据，冒号后面那一截在原件里出现了也算有依据）。
+纯 bll、零 Qt、不写库、不调模型。
+"""
+
+from __future__ import annotations
+
+import difflib
+import re
+import unicodedata
+from dataclasses import dataclass, field
+from pathlib import Path
+
+#: 抬头比哪几格（`Contract` 的属性 → 叫法）
+HEAD_FIELDS = (("customer", "需方"), ("contract_no", "合同号"), ("order_date", "订货时间"),
+               ("delivery_date", "交货时间"), ("pickup_method", "提货方式"), ("project_name", "项目名称"))
+#: 加工要求栏里模板印好的本厂那一段（不比）
+_COMPANY_LINE = re.compile(r"^(公司名称|开户行|账\s*号|行\s*号)\s*[：:]")
+#: 加工要求一行开头的编号（「1、」「2.」「３．」）
+_NUMBERED = re.compile(r"^\s*\d+\s*[、.．]\s*")
+
+
+@dataclass
+class Piece:
+    product: str
+    glass_no: str          # 编号那一格的全文（下面一行可能是半径）
+    height: float | None
+    width: float | None
+    qty: float | None
+    area: float | None
+    unit_price: float | None
+    amount: float | None
+
+    @property
+    def no_head(self) -> str:
+        return (self.glass_no or "").splitlines()[0].strip() if self.glass_no else ""
+
+    @property
+    def no_rest(self) -> str:
+        return "\n".join(x.strip() for x in (self.glass_no or "").splitlines()[1:] if x.strip())
+
+
+@dataclass
+class ContractDoc:
+    path: str
+    name: str
+    head: dict = field(default_factory=dict)
+    products: list = field(default_factory=list)
+    pieces: list = field(default_factory=list)
+    requirements: list = field(default_factory=list)
+    numbered: bool = False
+    totals: dict = field(default_factory=dict)
+    notes: list = field(default_factory=list)
+    ok: bool = False
+
+
+def _fold(text) -> str:
+    """比字用：全角半角归一、去掉所有空白。"""
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(text or "")))
+
+
+def line_key(line: str) -> str:
+    """加工要求一行的比较键：去空白、去开头编号、分号逗号顿号当一种、去句末标点。"""
+    text = _NUMBERED.sub("", unicodedata.normalize("NFKC", str(line or "")))
+    text = re.sub(r"\s+", "", text)
+    text = re.sub(r"[;；,，、]", "，", text)
+    return text.rstrip("，。.;；")
+
+
+def _requirements(text: str) -> tuple[list[str], bool]:
+    """加工要求整段 → 一行一条（去掉「加工要求：」那个标题、本厂那一段、空行）；回 (行, 有没有编号)。"""
+    lines: list[str] = []
+    for raw in str(text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if _COMPANY_LINE.match(line):
+            continue
+        if re.match(r"^加工要求\s*[：:]?\s*$", line):
+            continue
+        line = re.sub(r"^加工要求\s*[：:]\s*", "", line)
+        if line:
+            lines.append(line)
+    return lines, any(_NUMBERED.match(x) for x in lines)
+
+
+def read_contract(path: str | Path, name: str = "") -> ContractDoc:
+    """读一份加工承揽合同（.xls / .xlsx）。永不抛：读不出在 notes 里说。"""
+    path = str(path)
+    doc = ContractDoc(path=path, name=name or Path(path).name)
+    try:
+        import xlrd
+
+        from bll.parsers.piece_table import find_piece_table
+        from bll.parsers.xls_contract import parse_contract
+
+        contract = parse_contract(path)
+        book = xlrd.open_workbook(path)
+    except Exception as exc:  # noqa: BLE001 - 读不出就说读不出，不让调用方崩
+        from bll import errtext
+
+        doc.notes.append(f"「{doc.name}」读不出来（{errtext.said(exc)}），只能比 Excel 合同（.xls / .xlsx）。")
+        return doc
+    doc.head = {key: str(getattr(contract, key, "") or "").strip() for key, _zh in HEAD_FIELDS}
+    doc.requirements, doc.numbered = _requirements(contract.requirements_text)
+    best = None
+    for i in range(book.nsheets):
+        try:
+            table = find_piece_table(book.sheet_by_index(i))
+        except Exception:  # noqa: BLE001 - 一张表读不出就看下一张
+            continue
+        if table is None or not table.rows:
+            continue
+        sized = [r for r in table.rows if r.height_mm is not None or r.width_mm is not None]
+        if sized and (best is None or len(sized) > len(best[1])):
+            best = (table, sized)
+    if best is not None:
+        table, rows = best
+        doc.pieces = [Piece(product=r.product_config, glass_no=r.glass_no, height=r.height_mm, width=r.width_mm,
+                            qty=r.qty, area=r.total_area_m2, unit_price=r.unit_price, amount=r.amount) for r in rows]
+        doc.totals = {"合计数量": table.total_qty, "合计面积": table.total_area_m2,
+                      "合计金额": table.total_amount}
+    else:
+        doc.totals = {"合计数量": None, "合计面积": contract.total_area_m2, "合计金额": contract.total_amount}
+        doc.notes.append(f"「{doc.name}」里没读出逐片明细（只有按价档写的表体，或者表体是空的）。")
+    if contract.total_area_m2 is not None:
+        doc.totals["合计面积"] = contract.total_area_m2
+    if contract.total_amount is not None:
+        doc.totals["合计金额"] = contract.total_amount
+    doc.totals["预付定金"] = contract.deposit
+    doc.totals["应结算货款"] = contract.balance_due
+    products = [p.product for p in doc.pieces] or [r.product_config for r in contract.price_rows]
+    doc.products = list(dict.fromkeys(x for x in products if str(x or "").strip()))
+    doc.ok = True
+    return doc
+
+
+def _settings(cfg: dict | None = None) -> dict:
+    from bll.knowledge.config import settings
+
+    return settings(cfg).get("rule_learn") or {}
+
+
+def _num_differs(a, b, tol: float) -> bool:
+    if a is None and b is None:
+        return False
+    if a is None or b is None:
+        return True
+    try:
+        return abs(float(a) - float(b)) > tol
+    except (TypeError, ValueError):
+        return str(a) != str(b)
+
+
+def _shown(value) -> str:
+    if value is None or value == "":
+        return "（空着）"
+    if isinstance(value, float):
+        from bll.numfmt import fmt_num
+
+        return fmt_num(value)
+    return str(value)
+
+
+def _capped(rows: list, cap: int) -> dict | list:
+    if cap <= 0 or len(rows) <= cap:
+        return rows
+    return {"前几条": rows[:cap], "一共": len(rows)}
+
+
+def _cap_of(conf: dict, cap: int | None) -> int:
+    if cap is not None:
+        return int(cap)
+    try:
+        return int(conf.get("list_cap") if conf.get("list_cap") is not None else 30)
+    except (TypeError, ValueError):
+        return 30
+
+
+def _tol(conf: dict, key: str, default: float) -> float:
+    try:
+        value = conf.get(key)
+        return float(value) if value is not None else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _pieces(human: ContractDoc, machine: ContractDoc, conf: dict, names: tuple[str, str], cap: int) -> dict:
+    a_name, b_name = names
+    area_tol = _tol(conf, "area_tol", 0.001)
+    money_tol = _tol(conf, "money_tol", 0.1)
+    a = [p.no_head for p in human.pieces]
+    b = [p.no_head for p in machine.pieces]
+    matcher = difflib.SequenceMatcher(a=a, b=b, autojunk=False)
+    same, differs, renamed, only_h, only_m = 0, [], [], [], []
+    for op, i1, i2, j1, j2 in matcher.get_opcodes():
+        if op == "equal":
+            for hp, mp in zip(human.pieces[i1:i2], machine.pieces[j1:j2]):
+                bits = []
+                if _fold(hp.no_rest) != _fold(mp.no_rest):
+                    bits.append(f"编号下面那一行：{a_name}「{hp.no_rest or '（没有）'}」，{b_name}「{mp.no_rest or '（没有）'}」")
+                for label, x, y, tol in (("高", hp.height, mp.height, 0.5), ("宽", hp.width, mp.width, 0.5),
+                                         ("数量", hp.qty, mp.qty, 0.0), ("面积", hp.area, mp.area, area_tol),
+                                         ("单价", hp.unit_price, mp.unit_price, money_tol),
+                                         ("金额", hp.amount, mp.amount, money_tol)):
+                    if _num_differs(x, y, tol):
+                        bits.append(f"{label}：{a_name} {_shown(x)}，{b_name} {_shown(y)}")
+                if bits:
+                    differs.append({"编号": hp.no_head, "不一样的": bits})
+                else:
+                    same += 1
+            continue
+        hs, ms = human.pieces[i1:i2], machine.pieces[j1:j2]
+        if op == "replace":
+            for hp, mp in zip(hs, ms):
+                renamed.append({a_name: hp.glass_no, b_name: mp.glass_no})
+            hs, ms = hs[len(ms):], ms[len(hs):]
+        only_h += [p.glass_no for p in hs]
+        only_m += [p.glass_no for p in ms]
+    out: dict = {"对得上的片数": same}
+    if differs:
+        out["编号对上了、别的格不一样"] = _capped(differs, cap)
+    if renamed:
+        out["编号对不上（按先后成对摆）"] = _capped(renamed, cap)
+    if only_h:
+        out[f"只在{a_name}那份"] = _capped(only_h, cap)
+    if only_m:
+        out[f"只在{b_name}那份"] = _capped(only_m, cap)
+    return out
+
+
+def _requirements_diff(human: ContractDoc, machine: ContractDoc, names: tuple[str, str], cap: int) -> dict:
+    a_name, b_name = names
+    a = [line_key(x) for x in human.requirements]
+    b = [line_key(x) for x in machine.requirements]
+    matcher = difflib.SequenceMatcher(a=a, b=b, autojunk=False)
+    same, rewritten, only_h, only_m = [], [], [], []
+    for op, i1, i2, j1, j2 in matcher.get_opcodes():
+        if op == "equal":
+            same += human.requirements[i1:i2]
+            continue
+        hs, ms = list(human.requirements[i1:i2]), list(machine.requirements[j1:j2])
+        if op == "replace":
+            # 一对一对认：像的（相似度过半）算「写法不同」，剩下的各归各
+            used = set()
+            for h in list(hs):
+                best, score = None, 0.0
+                for k, m in enumerate(ms):
+                    if k in used:
+                        continue
+                    ratio = difflib.SequenceMatcher(a=line_key(h), b=line_key(m), autojunk=False).ratio()
+                    if ratio > score:
+                        best, score = k, ratio
+                if best is not None and score >= 0.5:
+                    used.add(best)
+                    rewritten.append({a_name: h, b_name: ms[best]})
+                    hs.remove(h)
+            ms = [m for k, m in enumerate(ms) if k not in used]
+        only_h += hs
+        only_m += ms
+    # 整行挪了位置的（difflib 只认先后一致的那几段）：两边都有的不算多出来、也不算少了
+    moved_h = {line_key(x) for x in only_h} & {line_key(x) for x in only_m}
+    moved = [x for x in only_h if line_key(x) in moved_h]
+    only_h = [x for x in only_h if line_key(x) not in moved_h]
+    only_m = [x for x in only_m if line_key(x) not in moved_h]
+    out: dict = {"一样的行数": len(same) + len(moved)}
+    if rewritten:
+        out["写法不同"] = _capped(rewritten, cap)
+    if only_h:
+        out[f"只在{a_name}那份"] = _capped(only_h, cap)
+    if only_m:
+        out[f"只在{b_name}那份"] = _capped(only_m, cap)
+    if moved:
+        out["两边都有、先后不同"] = _capped(moved, cap)
+    if human.numbered != machine.numbered:
+        out["编号"] = (f"{a_name}那份" + ("编了号" if human.numbered else "没编号") + f"，{b_name}那份"
+                     + ("编了号" if machine.numbered else "没编号"))
+    return out
+
+
+#: 缺省的两边叫法（`diff` 的 `names`）。回归时「草稿前」「草稿后」两次对照都用它，两次的差异行才比得上
+NAMES = ("人工", "明言大脑")
+
+
+def diff(human: ContractDoc, machine: ContractDoc, cfg: dict | None = None, *,
+         names: tuple[str, str] = NAMES, cap: int | None = None) -> dict:
+    """两份合同的差异（给模型看的一份 dict，不上屏）。只摆事实，不下结论。
+
+    `names`：两边怎么叫（试转那一份叫「试转」）；`cap`：每一类最多摆几条（缺省照 `rule_learn.list_cap`，0 = 不截）。"""
+    conf = _settings(cfg)
+    cap = _cap_of(conf, cap)
+    money_tol = _tol(conf, "money_tol", 0.1)
+    area_tol = _tol(conf, "area_tol", 0.001)
+    a_name, b_name = names
+    out: dict = {a_name: human.name, b_name: machine.name}
+    notes = list(human.notes) + list(machine.notes)
+    if not human.ok or not machine.ok:
+        out["说明"] = notes or ["有一份没读出来，没法比。"]
+        return out
+    head = []
+    for key, zh in HEAD_FIELDS:
+        x, y = human.head.get(key, ""), machine.head.get(key, "")
+        if _fold(x) != _fold(y):
+            head.append({"格": zh, a_name: x or "（空着）", b_name: y or "（空着）"})
+    out["抬头不一样的"] = head or "没有"
+    products = []
+    for k in range(max(len(human.products), len(machine.products))):
+        x = human.products[k] if k < len(human.products) else ""
+        y = machine.products[k] if k < len(machine.products) else ""
+        if _fold(x) != _fold(y):
+            products.append({"第几种": k + 1, a_name: x or "（没有这一种）", b_name: y or "（没有这一种）"})
+    out["产品名称不一样的"] = products or "没有"
+    out["逐片"] = _pieces(human, machine, conf, names, cap)
+    out["加工要求"] = _requirements_diff(human, machine, names, cap)
+    totals = []
+    for label in ("合计数量", "合计面积", "合计金额", "预付定金", "应结算货款"):
+        x, y = human.totals.get(label), machine.totals.get(label)
+        tol = area_tol if label == "合计面积" else (0.0 if label == "合计数量" else money_tol)
+        if _num_differs(x, y, tol):
+            totals.append({"格": label, a_name: _shown(x), b_name: _shown(y)})
+    out["合计与付款不一样的"] = totals or "没有"
+    if notes:
+        out["说明"] = notes
+    return out
+
+
+def diff_files(human_path: str | Path, machine_path: str | Path, *, human_name: str = "", machine_name: str = "",
+               cfg: dict | None = None, names: tuple[str, str] = NAMES, cap: int | None = None) -> dict:
+    return diff(read_contract(human_path, human_name), read_contract(machine_path, machine_name), cfg,
+                names=names, cap=cap)
+
+
+def items_of(value) -> list:
+    """`_capped` 截过的一类拆回列表（截过的只剩前几条，回归时用 `cap=0` 不截）。"""
+    if isinstance(value, dict) and "前几条" in value:
+        return list(value.get("前几条") or [])
+    return list(value) if isinstance(value, list) else []
+
+
+def difference_lines(result: dict, names: tuple[str, str] = NAMES) -> list[str]:
+    """一份对照结果摊成一行一处差异的话（回归时比「草稿前 / 草稿后」：多出来的是新冒出来的，少了的是修好了的）。
+
+    只认差异本身，不认条数：同一处差异两次都在，那一行一字不差。两次对照的 `names` 要一样。"""
+    a_name, b_name = names
+    lines: list[str] = []
+    for row in items_of(result.get("抬头不一样的")):
+        lines.append(f"抬头「{row.get('格')}」：{a_name}「{row.get(a_name)}」，{b_name}「{row.get(b_name)}」")
+    for row in items_of(result.get("产品名称不一样的")):
+        lines.append(f"产品名称第 {row.get('第几种')} 种：{a_name}「{row.get(a_name)}」，{b_name}「{row.get(b_name)}」")
+    pieces = result.get("逐片") or {}
+    if isinstance(pieces, dict):
+        for row in items_of(pieces.get("编号对上了、别的格不一样")):
+            for bit in row.get("不一样的") or []:
+                lines.append(f"逐片 {row.get('编号')} 的{bit}")
+        for row in items_of(pieces.get("编号对不上（按先后成对摆）")):
+            lines.append(f"逐片编号对不上：{a_name}「{row.get(a_name)}」，{b_name}「{row.get(b_name)}」")
+        for no in items_of(pieces.get(f"只在{a_name}那份")):
+            lines.append(f"逐片只在{a_name}那份：{no}")
+        for no in items_of(pieces.get(f"只在{b_name}那份")):
+            lines.append(f"逐片只在{b_name}那份：{no}")
+    req = result.get("加工要求") or {}
+    if isinstance(req, dict):
+        for row in items_of(req.get("写法不同")):
+            lines.append(f"加工要求写法不同：{a_name}「{row.get(a_name)}」，{b_name}「{row.get(b_name)}」")
+        for line in items_of(req.get(f"只在{a_name}那份")):
+            lines.append(f"加工要求只在{a_name}那份：{line}")
+        for line in items_of(req.get(f"只在{b_name}那份")):
+            lines.append(f"加工要求只在{b_name}那份：{line}")
+        for line in items_of(req.get("两边都有、先后不同")):
+            lines.append(f"加工要求先后不同：{line}")
+        if req.get("编号"):
+            lines.append(f"加工要求编号：{req.get('编号')}")
+    for row in items_of(result.get("合计与付款不一样的")):
+        lines.append(f"{row.get('格')}：{a_name} {row.get(a_name)}，{b_name} {row.get(b_name)}")
+    return lines
+
+
+def line_fold(line: str) -> str:
+    """比两次对照的差异行用（全角半角、空白不算不一样）。"""
+    return _fold(line)
+
+
+def nearest_in(line: str, texts: list[str], threshold: float = 0.5) -> tuple[str, float]:
+    """在几份原件的字里找跟这一行最像的一句（按行与按句号分号切开比）。回 (那一句, 像几成)；都不到 `threshold` 回 ("", 最高的那个数)。
+
+    给模型判「这一行是原件里写着的，还是员工自己知道的」用：只是证据，不是结论。"""
+    key = line_key(line)
+    if not key:
+        return "", 0.0
+    # 「磨边：精磨四边」这种：冒号后面那一截在原件里出现了，也算有依据（原件常写成「…，精磨四边。」）
+    value = key.split(":", 1)[1] if ":" in key else ""
+    best, score = "", 0.0
+    for text in texts or []:
+        folded_all = re.sub(r"[;；,，、]", "，", _fold(text))
+        if key in folded_all:
+            return line.strip(), 1.0
+        sentences = re.split(r"[\n。；;]+", str(text or ""))
+        pieces = [p for s in sentences for p in re.split(r"[，,、]+", s)]
+        for raw in sentences + pieces:
+            cand = raw.strip()
+            ck = line_key(cand)
+            if not ck:
+                continue
+            ratio = difflib.SequenceMatcher(a=key, b=ck, autojunk=False).ratio()
+            if len(value) >= 2 and value in ck:
+                ratio = max(ratio, 0.5 + 0.5 * len(value) / len(key))
+            if ratio > score:
+                best, score = cand, ratio
+    if score < threshold:
+        return "", round(score, 2)
+    return best, round(score, 2)

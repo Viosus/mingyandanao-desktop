@@ -17,6 +17,8 @@
   交上去的那一版把用户没说过的范围与例子写了进去）。只看会变成规则的那几格：标题、正文（程序执行的看参数）、用在哪、改的是哪一条。
 - **`with_base_scope`**：改已有的那一条、模型没给「用在哪」时照那一条原来的（原先缺省成「对话 · 各种单据」，
   一份只想改正文的提议会把一条合同规则悄悄挪到对话里去）。
+- **`check(..., samples=)`**（2026-10-16「规则学习」第 ④ 件）：给了这段对话里放进来的单据，草稿里带着它们上的原话
+  （`bll/rules/leak_check`）就点出来——只提醒不拦。照 ALA 那一单改规则时，示例里 ALA 的「信义原片」被模型抄到了另一单上。
 
 纯 bll、零 Qt。
 """
@@ -54,6 +56,8 @@ PROGRAM_FACTS = {
     "对账单每一行的面积与金额": "是表里的公式按高、宽、数量、单价算的",
     "提货方式": "原件明确写了才勾，没写两个框都空",
     "交货时间与加工要求末尾的固定话术": "中空玻璃、原件没写交期时按本厂资料配的天数补交货时间；固定话术按本厂资料补（都是配了才补）",
+    "合同的订货时间": ("本厂资料配了「填开单当天」（order_date_today）时，加工承揽合同的订货时间由程序填转单那天的日期，"
+                "原件上写的那个日子不用；没配就照原件抄（2026-10-16 起）"),
     "向人提问": ("转格式时模型不会问人；缺漏确认窗只问模板上一格一个值的空（合同号、需方、交货时间、业务经理这类），"
               "以及程序执行的规则要问的那几项工序，出文件之前让人补；表体每一行的数（面积、单价、金额）不在窗里问"),
     "规则什么时候用得上": "规则只在「用在哪」那个功能里发给模型：用在核对的只在核对时带，转合同时不带；反过来也一样",
@@ -193,14 +197,43 @@ def _scope(page: Page) -> str:
     return scope_zh(page.feature, page.layout)
 
 
+def _sample_said(page: Page, base, samples) -> dict:
+    """草稿里带没带样本单据上的原话（2026-10-16「规则学习」第 ④ 件，`bll/rules/leak_check`）：只提醒不拦。"""
+    if not samples:
+        return {}
+    from bll.rules import leak_check
+
+    exclude = [base.id] if base is not None else []
+    if base is not None and getattr(base, "db_id", None) is not None:
+        exclude.append(f"rule:{base.db_id}")
+    try:
+        found, notes = leak_check.check_drafts([("草稿", f"{page.title}\n{page.body}")], samples, exclude_ids=exclude)
+    except Exception as exc:  # noqa: BLE001 - 只是提醒，查不了不拦体检
+        import sys
+
+        print(f"[rule-assistant] 查样本原话出错: {exc!r}", file=sys.stderr, flush=True)
+        return {}
+    out: dict = {}
+    if found.get("草稿"):
+        out["带着样本原话的"] = found["草稿"]
+        out["带着样本原话的·说明"] = leak_check.SAID
+    if notes:
+        out["样本里没查的"] = notes
+    return out
+
+
 def check(conn, args: dict, owner: str = "", *, base=None, cfg: dict | None = None, llm_cfg: dict | None = None,
-          chat_fn=None, should_stop=None) -> dict:
+          chat_fn=None, should_stop=None, samples=()) -> dict:
     """查一份草稿（只读）。`base`：改的是已有的哪一条（规则中心那一条的 `Page`，或随程序发的那一条），没有就是新提一条。
+    `samples`：这段对话里用户放进来的那几份单据（本机路径）——草稿里带着它们上的原话就点出来（只提醒不拦）。
     交回给模型看的一份 dict（不上屏）。永不抛。"""
     from bll.rules import audit
 
     page, bad = draft_page(with_base_scope(args, base))
     out: dict = {"草稿": {"标题": page.title, "正文": page.body, "用在哪": _scope(page)}}
+    if (page.extra or {}).get("enforce") != "program":
+        # 程序执行的规则正文由程序按参数写，不发给模型，不查
+        out.update(_sample_said(page, base, samples))
     if base is not None:
         out["改的是"] = {"编号": base.id, "标题": base.title, "现在的正文": base.body}
         was = _scope(base)

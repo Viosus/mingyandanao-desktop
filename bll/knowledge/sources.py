@@ -230,4 +230,8 @@ def load_pages(conn=None, *, owner: str | None = None,
     status["how"] = how
     if why:
         status["db"] = why
-    return merge(shipped, db_pages), status
+    # 草稿规则试转（2026-10-16「规则学习」）：`with bll.rules.drafts.drafted(...)` 这一段里，合好的页照草稿改一遍；
+    # 没有草稿时原样交回。库里、快照里一个字节都不动
+    from bll.rules import drafts
+
+    return drafts.apply(merge(shipped, db_pages)), status

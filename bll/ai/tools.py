@@ -41,6 +41,7 @@ from bll.ai import file_tools as _file_tools
 from bll.ai import kb_tools as _kb_tools
 from bll.ai import library_tools as _library_tools
 from bll.ai import memory_tools as _memory_tools
+from bll.ai import rule_learn_tools as _rule_learn_tools
 from bll.ai import web_tools as _web_tools
 from bll.config import load_remark_slots
 
@@ -1679,6 +1680,78 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
 )}
 
 
+# ---------------------------------------------------------------- 规则学习（2026-10-16，`bll/ai/rule_learn_tools.py`）
+# 用户「现在的ai会话框里面可不可以进行我们现在的规则总结……通过发给你三份文件，然后自己总结规则」→「这些都做吧」：
+# 哪儿不一样由程序对出来、按草稿试转由程序跑，为什么不一样、该不该写成规则由模型判、由人拍板（铁律 1）
+
+#: 一份草稿规则的参数（同 skill_propose 那一套）
+_DRAFT_RULE = {"type": "object", "properties": {
+    "rule_id": {"type": "string", "description": "改已有的那一条时它的 id（skill_list 里 id 那一格）；新加一条不填"},
+    "close": {"type": "boolean", "description": "true = 这一次试转不带 rule_id 那一条（看它关掉之后怎样）"},
+    "title": {"type": "string"}, "body": {"type": "string"},
+    "feature": {"type": "string", "description": "同 skill_propose；转格式的规则填 format"},
+    "layout": {"type": "string", "description": "同 skill_propose：contract / order / statement / forms / any"},
+    "stage": {"type": "string"},
+    "enforce": {"type": "string", "description": "program = 程序执行的规则"},
+    "type": {"type": "string"}, "params": {"type": "object"},
+    "mine": {"type": "boolean", "description": "true = 当成用户「我自己」的规则试（只管他自己）"}}}
+
+for _spec in (
+    ToolSpec("contract_diff",
+             "拿员工开的加工承揽合同和明言大脑转出的那份逐格对照（只读，不调模型）：抬头、产品名称、逐片、加工要求逐行、"
+             "合计与付款哪儿不一样；同时交回程序本来就怎么做、本厂资料里配了什么。给了原件（不给就用这段对话里放进来的别的文件）"
+             "就在原件的字里给员工那几行找最像的一句（原件是扫描件时程序找不了，交回里写着）。"
+             "总结规则先调它，别自己从两张表里找差异",
+             _p({"human_file_id": {"type": "integer", "description": "员工开的那份（库里的文件编号）"},
+                 "machine_file_id": {"type": "integer", "description": "明言大脑转出的那份（库里的文件编号）"},
+                 "original_file_ids": {"type": "array", "items": {"type": "integer"},
+                                       "description": "原件（下单资料、料单…）；不传 = 这段对话里放进来的别的文件"}},
+                ["human_file_id", "machine_file_id"]),
+             _rule_learn_tools.contract_diff, True, needs_ctx=True),
+    ToolSpec("rule_trial",
+             "按草稿规则把原件重转一遍（草稿不进规则库，转出来的文件不存进库，会摆进对话），和员工开的那份对照；"
+             "再拿样本库里别的合同照现有规则、照草稿各转一遍，报新冒出来的与修好了的差异；"
+             "顺带查草稿里有没有带着这一单上的原话（带着就会被抄到别的单上）。"
+             "drafts 每一份照 skill_propose 的参数写；改已有那一条带 rule_id，看关掉它会怎样带 close=true。"
+             "要花好几次模型调用、一两分钟。写操作，需用户确认",
+             _p({"drafts": {"type": "array", "items": _DRAFT_RULE, "description": "要试的几份草稿规则"},
+                 "file_ids": {"type": "array", "items": {"type": "integer"},
+                              "description": "原件；不传 = 这段对话里刚放进来的那几份（去掉 human_file_id）"},
+                 "layout": {"type": "string",
+                            "description": "转成哪种单据：contract（附明细）/ contract_flat（不附明细）/ order / statement / "
+                                           "statement_plain / detail，缺省 contract；对照与样本回归只认合同"},
+                 "human_file_id": {"type": "integer", "description": "员工开的那份；给了就拿试转出来的和它对照"},
+                 "regress": {"type": "boolean", "description": "拿样本库回归，缺省 true"},
+                 "sample_ids": {"type": "array", "items": {"type": "integer"},
+                                "description": "回归用哪几份样本（rule_sample_list 的编号）；不传 = 最近的几份"}},
+                ["drafts"]),
+             _rule_learn_tools.rule_trial, False, needs_ctx=True, preview=_rule_learn_tools.preview_rule_trial),
+    ToolSpec("rule_sample_list",
+             "列规则样本库：每份是一单的原件 + 员工开的那份单据，试转草稿规则时拿来回归。只读",
+             _p({"layout": {"type": "string", "description": "只列哪一种单据（contract / order …）；空 = 全部"}}),
+             _rule_learn_tools.rule_sample_list, True),
+    ToolSpec("rule_sample_add",
+             "存一份规则样本：一单的原件 + 员工开的那份单据（库里的文件编号），以后试转草稿规则时拿来回归。"
+             "总结完一单的规则、员工那份确认是对的时存。写操作，需用户确认",
+             _p({"file_ids": {"type": "array", "items": {"type": "integer"},
+                              "description": "原件；不传 = 这段对话里刚放进来的那几份（去掉 human_file_id）"},
+                 "human_file_id": {"type": "integer", "description": "员工开的那份"},
+                 "layout": {"type": "string", "description": "员工那份是哪种单据：contract / contract_flat / order / "
+                                                             "statement / statement_plain / detail，缺省 contract"},
+                 "title": {"type": "string", "description": "叫什么（客户 + 项目，例如「沐鑫 9.16」）"},
+                 "note": {"type": "string", "description": "这一单有什么特别的（可空）"}},
+                ["human_file_id"]),
+             _rule_learn_tools.rule_sample_add, False, needs_ctx=True,
+             preview=_rule_learn_tools.preview_rule_sample_add),
+    ToolSpec("rule_sample_delete",
+             "删规则样本（只删样本那一条，原件与员工开的那份文件不动）。写操作，需用户确认",
+             _p({"ids": {"type": "array", "items": {"type": "integer"}, "description": "rule_sample_list 的编号"}},
+                ["ids"]),
+             _rule_learn_tools.rule_sample_delete, False, preview=_rule_learn_tools.preview_rule_sample_delete),
+):
+    TOOLS[_spec.name] = _spec
+
+
 # ---------------------------------------------------------------- 工具按需分组（2026-10-06）
 #
 # 由来：用户「对话工具按需分组是要做的」「现在比较重要的是做一个固定开销的瘦身」，并拍板
@@ -1750,6 +1823,11 @@ TOOL_GROUPS: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "memory": ("用户记忆",
                "看、记、删这个人自己的习惯与说法（以后的对话与整理都会带上）",
                ("memory_list", "memory_save", "memory_forget")),
+    # 2026-10-16：拿员工开的单据总结规则（`bll/ai/rule_learn_tools.py`）。交规则仍走「知识库与规则」那一组
+    "rule_learn": ("规则学习",
+                   "拿员工开的合同和明言大脑转出的逐格对照、按草稿规则试转并拿样本库回归（草稿不进规则库）、"
+                   "存 / 列 / 删规则样本（一单的原件 + 员工开的那份）",
+                   ("contract_diff", "rule_trial", "rule_sample_list", "rule_sample_add", "rule_sample_delete")),
 }
 
 #: 维护模式对话开轮就打开的组（它本来就是来管规矩的）

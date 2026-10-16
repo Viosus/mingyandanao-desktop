@@ -83,6 +83,11 @@ def record(*, layout_key: str, model: str, prompt_chars: int, source_chars: int,
     （2026-10-07，`bll/knowledge/rule_stats.py` 读回来按规则数「带了几次、没守住几次」）。传了才记。
     """
     try:
+        from bll.rules.drafts import in_trial
+
+        if in_trial():
+            # 规则学习的试转（2026-10-16，`bll/rules/drafts.py`）不记：这份回执是规则效果账的真身
+            return None
         path = log_path()
         if path is None:
             return None
