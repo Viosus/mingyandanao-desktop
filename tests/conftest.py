@@ -152,6 +152,11 @@ def pytest_configure(config):
     from bll.dwg import oda_install as _oda_install
 
     _oda_install.block_network("测试不联网，这里不去 ODA 官网。")
+    # 侧栏「ERP」（2026-10-15）：测试全程不起 Edge、不交给默认浏览器（要看命令的用例自己打开 `LAUNCH_ENABLED`
+    # 并换掉 `_popen` / `_startfile`）
+    from bll import erp_web as _erp_web
+
+    _erp_web.LAUNCH_ENABLED = False
 
     # 导出目录与用户模板目录（2026-09-28 那一回）不用再单独换：`export_root` / `templates_dir` 从
     # 2026-10-04 起都经上面换掉的 `_data_root` 出，晚到的计时器让交付页 / 整理页 refresh 一次也只会在

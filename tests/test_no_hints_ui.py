@@ -429,6 +429,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/formats/form_check.py", "bll/formats/any_export.py", "bll/exports_contract_xls.py",
     # 应用内自动更新（2026-10-11）：弹窗、底栏、关于页那几句都出自这两个模块
     "bll/update/service.py", "bll/update/client.py",
+    # 侧栏「ERP」（2026-10-15）：打开成没成那一句进底栏
+    "bll/erp_web.py",
     # 2026-10-14 明言AI 接上应用里其余功能、删除放开：写操作的结果与预览那几行印在对话的确认卡上
     "bll/ai/library_tools.py", "bll/ai/biz_tools.py", "bll/ai/brain_tools.py", "bll/ai/convert_more.py",
     "bll/ai/kb_tools.py", "bll/ai/memory_tools.py", "bll/ai/file_tools.py",

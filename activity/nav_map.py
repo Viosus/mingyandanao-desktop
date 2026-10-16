@@ -33,6 +33,11 @@ NAV_SECTIONS = (
 #: 侧栏最下面、头像上方那一项
 NAV_BOTTOM = (("settings", "设置", "gear"),)
 
+#: 侧栏最下面、「设置」上方的外部入口（2026-10-15）：点了打开另一个程序，**不是一页**——
+#: 不进 `SIDEBAR_KEYS`、不亮、没有右键菜单、不进新手引导。「ERP」只在本厂资料写了 ERP 地址时才摆
+#: （`bll/erp_web.configured_url`），壳层 `Sidebar.set_link_visible` 开关它。
+NAV_LINKS = (("erp", "ERP", "link"),)
+
 #: 侧栏上全部的 key（顺序即自上而下）
 SIDEBAR_KEYS = tuple(k for _t, items in NAV_SECTIONS for k, _l, _i in items) + \
     tuple(k for k, _l, _i in NAV_BOTTOM)

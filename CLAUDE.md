@@ -4370,6 +4370,25 @@
   用户气泡与流式中仍是纯文字。⑥ 常驻从 15 个变成 **16 个**（10-08 删 `kb_search`、10-11 加 `app_guide`、10-12 加 `web_search`），
   `_open_tools_description` 与提示词【工具分组】那句都加了「联网查」。
   **2026-10-12 用户「用key跑」之后真跑过**（qwen3.8-max / flash，ASTM C1048、ASTM E2190、EN 12150 各问）：搜索真跑了（提示词从百来个 token 涨到 3000～4600）；**turbo 对 ASTM C1048 回「没搜到」、max 查到「全钢化 ≥ 69 MPa（10,000 psi）、半钢化 24～52 MPa」**，EN 12150「50mm 方框 ≥ 40 粒」也对；思考链开着 34～63 秒、关掉 6～14 秒。于是改成**缺省 max + `thinking=False`**；内层提示词照实写「资料可能被标成『搜索结果』或『知识库』」——原先那句「只根据联网搜索到的内容」让模型把标成知识库的那批当不算数、回没搜到；并禁写「知识库」字样（没标题写「网上资料」），否则用户会当成公司知识库。**平台不给网址**（OpenAI 兼容协议拿不到来源），来源只有资料标题，提示词与工具描述都不再硬要网址。`freshness` 传整数没单独验（实测几问都没带它）。
+- **侧栏「ERP」：用 Edge 独立窗口开公司自己的 ERP（2026-10-15 用户：「评估一个计划：让这个应用可以像浏览器一样可以访问其他网站」
+  →「我设想的情况是员工可以直接在这个客户端里面登录公司自己的 erp」）**。代码地图 `docs/claude/平台/17-界面与视觉.md`「侧栏的外部入口」。
+  **评估结论（别再重新评估一遍）**：通用浏览器不做——Qt 自带的 Chromium 光 `Qt6WebEngineCore.dll` 就 203MB（程序目录约翻倍、安装包
+  约多 90MB）、要撤回 10-04 瘦身删掉的 Quick/QML 那一串（spec 里「必须删到」会让构建失败）、每页多一个一两百 MB 的子进程、
+  Win7 那套是 2020 年的 Chromium 83、浏览器内核要跟着补丁发版，而 10-14 起明言AI 能删能改，网页内容会变成喂给模型的指令。
+  只开公司自己的 ERP 时风险小得多，三条路：Edge 独立窗口 / 嵌进页签用 WebView2 / 嵌进页签用 Qt 内核；**用户拍板先做 Edge 独立窗口**，
+  不用 UKey、没有 Win7 电脑要开 ERP。**LKD 那一套查实的**（2026-10-15 只读了登录页与 login.js / Syunew6.js，没登录）：锦绣前程是
+  `https://bjjxqc.lkderp.com/`（ASP.NET，登录页 `/Index/doLogin` 302 到 `/`），账号密码是一张普通表单；UKey 登录可选、要本机装 LKD 的
+  UKey 服务（`wss://localhost:4007`）；LKD 自己的客户端会注入 `jgjsevent.GetMacAndSign` 交网卡地址与签名、浏览器登录 `isclient=0`
+  ——**员工是用浏览器登录的（用户确认），所以网页这条路走得通；绝不模仿它客户端的签名**；「记住密码」把密码 base64 存 cookie 30 天；
+  证书 TrustAsia → Certum 根，Win7 也认得。
+  **落地**：`bll/erp_web.py`（地址只认本厂资料 `company.yaml` 的 `erp.url`、只认 http / https、不带用户名密码与空白；
+  `msedge --app=<地址> --user-data-dir=<data_root>/erp_web/<我们的登录账号>`，每个账号一份 Edge 档案、不碰人自己那份 Edge；
+  找不到 Edge 交给默认浏览器并照实说）；侧栏「设置」上方 `nav_map.NAV_LINKS` / `Sidebar.links`——**不是一页**（不进 `buttons` /
+  `SIDEBAR_KEYS`、不亮、没有右键），本厂资料没写地址就不摆，`refresh_identity` 时重看；结果一句进底栏。随包模板 `erp.url` 空着
+  （这个软件不只给一家厂用）。测试与自检 `erp_web.LAUNCH_ENABLED = False`（conftest 会话级、`_isolate_db_for_selftest`）。
+  测试 `tests/test_erp_web.py`、`tests/test_erp_link_offscreen.py`；真 Edge 无窗口跑过一次（中文带空格的档案路径、登录页渲得出来）。
+  **没做的**：服务器上锦绣前程那份本厂资料还没加 `erp.url`（加了各机登录 / 「刷新配置」后才出现这一项）；点侧栏开出真窗口没在真桌面上看过；
+  ERP 下载的文件进 Windows「下载」、不进订单文件夹；明言AI 没有「打开 ERP」的工具；要嵌进页签得先做 WebView2 的样品。
 - **资源页「详细信息」列显示全、照资源管理器的样子（2026-10-12，人性化改动第 8 条；用户 2026-10-11：资源页「详细信息」列被截
   且难看，要照 Windows 资源管理器改）**。病根：订单表 / 文件表只在填表那一刻 `resizeColumnsToContents()`、之后切视图 / 换字号都不重算，
   `mark_table` 又把每列封在 320px；**首页那张「详细信息」从来没量过列宽**（`defaultSectionSize=100`，合同号 / 单据号 / 客户名称在

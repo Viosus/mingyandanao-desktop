@@ -65,6 +65,10 @@ x=29 滑到 101 再在动画到头那一刻跳回 26；字 `setText` / `setVisib
   **数据**（为什么没登录的原因、单机模式用的是哪个库），不接「到设置页…」「联系管理员」这类下一步。
 - **新手引导能把栏按住在展开态**（`hold_open`，2026-10-11）：引导的气泡指着侧栏项时栏不能收，
   `_maybe_collapse` 把它当弹出层开着那样看待；松开之后鼠标不在栏上就当场收回图标轨。
+- **「设置」上方的外部入口**（`NAV_LINKS`，2026-10-15「ERP」）：长得与导航项一样（同一个 `NavButton`），
+  但**不是一页**——不可勾选、不亮、没有右键菜单、点了发 `link_requested`。它们放在 `self.links`、**不进
+  `self.buttons`**（那一份是页面 key，右键菜单、`set_current`、各条用例都按它当页面走）；缺省藏着，
+  壳层 `set_link_visible` 开。露面 / 藏起都会改侧栏的全高，所以要重量一次紧凑档（`_remeasure_compact`）。
 """
 
 from __future__ import annotations
@@ -94,6 +98,7 @@ from PySide6.QtWidgets import (
 from activity.nav_map import (
     FOLDED_OWNER,
     NAV_BOTTOM,
+    NAV_LINKS,
     NAV_SECTIONS,
     NOT_A_TRANSIENT_OWNER,
     owner_of,
@@ -640,6 +645,8 @@ class Sidebar(QFrame):
 
     nav_requested = Signal(str)
     window_requested = Signal(str)
+    #: 点了外部入口（`NAV_LINKS`，2026-10-15「ERP」）：交给壳层去开另一个程序
+    link_requested = Signal(str)
     search_requested = Signal()
     #: 头像菜单：account / about / exit
     account_requested = Signal(str)
@@ -670,6 +677,8 @@ class Sidebar(QFrame):
         #: 正在给动画换起止值（那两句各发一次 valueChanged，不是帧，`_on_anim_value` 不理）
         self._arming = False
         self.buttons: dict[str, NavButton] = {}
+        #: 外部入口（不是页面，见文件头）：key → 按钮，缺省藏着
+        self.links: dict[str, NavButton] = {}
         self._section_labels: list[_SectionCaption] = []
 
         # 鼠标挪进 / 挪开之后的两个延时与宽度动画（时长见 TIMING_DEFAULT，壳层 `set_timing` 可改）
@@ -722,6 +731,8 @@ class Sidebar(QFrame):
                 col.addWidget(self._make_button(k, label, icon))
 
         col.addStretch(1)
+        for k, label, icon in NAV_LINKS:
+            col.addWidget(self._make_link(k, label, icon))
         for k, label, icon in NAV_BOTTOM:
             if wanted is None or k in wanted:
                 col.addWidget(self._make_button(k, label, icon))
@@ -746,6 +757,27 @@ class Sidebar(QFrame):
             lambda pos, k=key, b=btn: self.show_nav_menu(k, b.mapToGlobal(pos)))
         self.buttons[key] = btn
         return btn
+
+    def _make_link(self, key: str, label: str, icon: str) -> NavButton:
+        """外部入口：同一个 NavButton，但不可勾选、没有右键菜单，点了发 `link_requested`；缺省藏着。"""
+        btn = NavButton(key, label, icon)
+        btn.setCheckable(False)
+        btn.clicked.connect(lambda _=False, k=key: self.link_requested.emit(k))
+        btn.hide()
+        self.links[key] = btn
+        return btn
+
+    def set_link_visible(self, key: str, visible: bool) -> None:
+        """摆不摆某个外部入口（壳层按本厂资料定）。全高变了，紧凑档重量一次。"""
+        btn = self.links.get(key)
+        if btn is None or btn.isHidden() == (not visible):
+            return
+        btn.setVisible(bool(visible))
+        self._remeasure_compact()
+
+    def _items(self) -> list:
+        """栏上全部的导航项：页面那几项 + 外部入口（换样子、字的淡入淡出、紧凑档都要两样一起走）。"""
+        return [*self.buttons.values(), *self.links.values()]
 
     def _on_clicked(self, key: str) -> None:
         # 高亮由壳层在真的切过去之后再设（set_current）；这里先把勾还原，免得点了没切成还亮着
@@ -801,8 +833,17 @@ class Sidebar(QFrame):
         want = self.height() < getattr(self, "_full_h", 0)
         if want != getattr(self, "_compact", False):
             self._compact = want
-            for btn in self.buttons.values():
+            for btn in self._items():
                 btn.set_compact(want)
+
+    def _remeasure_compact(self) -> None:
+        """栏上的项变了（外部入口露面 / 藏起）：先回到不紧凑量一次全高，再按现在的高度定档。
+        紧凑时 `_sync_compact` 不重量（免得来回跳），不回一下的话全高还是加项之前那一份。"""
+        if getattr(self, "_compact", False):
+            self._compact = False
+            for btn in self._items():
+                btn.set_compact(False)
+        self._sync_compact()
 
     def set_todo_count(self, n: int) -> None:
         """「待办」挂到点了、没做完的条数（2026-10-12）；0 = 摘掉。图标轨上是一个主色的点。"""
@@ -911,7 +952,7 @@ class Sidebar(QFrame):
     def _set_reveal(self, value: float) -> None:
         value = _clamp01(value)
         self._reveal = value
-        for w in (self._search, self._account, self._wordmark, *self._section_labels, *self.buttons.values()):
+        for w in (self._search, self._account, self._wordmark, *self._section_labels, *self._items()):
             w.set_reveal(value)
 
     def _finish_mode(self) -> None:
@@ -980,7 +1021,7 @@ class Sidebar(QFrame):
         for cap in self._section_labels:
             cap.refresh_metrics()
             cap.set_rail(rail)
-        for btn in self.buttons.values():
+        for btn in self._items():
             btn.set_rail(rail)
         self.setProperty("rail", "true" if rail else "false")
         refresh_style(self)
@@ -1044,7 +1085,7 @@ class Sidebar(QFrame):
         """
         self.set_expanded(self._expanded, animate=False)
         for w in (self._logo, self._wordmark, self._search, self._account, *self._section_labels,
-                  *self.buttons.values()):
+                  *self._items()):
             w.update()
         self._rearm_hover_timers()
 

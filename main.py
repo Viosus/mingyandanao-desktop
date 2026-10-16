@@ -472,6 +472,10 @@ def _isolate_db_for_selftest() -> str:
     from bll.dwg import oda_install as _oda_install
 
     _oda_install.block_network("自检与截图不联网，这里不去 ODA 官网。")
+    # 侧栏「ERP」也不起（2026-10-15）：哪一关真点了它，开发机桌面上就弹出一个 Edge 窗口
+    from bll import erp_web as _erp_web
+
+    _erp_web.LAUNCH_ENABLED = False
     # **模型也钉成 mock**（2026-10-12 发 0.17.0 前跑 Win7 弹窗关查出）：沙箱里没有 llm.yaml、退回仓库模板，模板里
     # mock 是关的——知识库「AI 规矩」页签一刷新就起规则体检线程，拿模板里的占位 key 真往模型服务发了一次请求
     # （窗口关得快，0.1 秒就断开）。同 conftest 会话级那一道：配置照读，只把 mock 旗钉上，`llm_client.chat` 见旗不打网。

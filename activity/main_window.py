@@ -506,8 +506,10 @@ class MainWindow(QMainWindow):
         self._sidebar.nav_requested.connect(self._on_nav)
         self._sidebar.window_requested.connect(self._on_window_requested)
         self._sidebar.search_requested.connect(self.open_switcher)
+        self._sidebar.link_requested.connect(self._on_link)
         self._sidebar.account_requested.connect(self._on_account_action)
         self._sidebar.width_changed.connect(self._place_sidebar)
+        self._sync_links()
         # 侧栏顶上标志那一块：按住拖窗、双击最大化 / 还原（走客户区，不算标题栏——见 `_WindowDragSurface`）
         self._drag_surface = _WindowDragSurface(self, self._chrome)
         self._drag_surface.watch(getattr(self._sidebar, "_logo", None))
@@ -1757,6 +1759,31 @@ class MainWindow(QMainWindow):
         elif action == "exit":
             self._confirm_exit()
 
+    def _on_link(self, key: str) -> None:
+        """侧栏外部入口（2026-10-15「ERP」）：交给 bll 去开那个程序，结果一句写底栏。"""
+        if key != "erp":
+            return
+        from bll import erp_web
+
+        try:
+            _ok, said = erp_web.open_erp()
+        except Exception as exc:  # noqa: BLE001 - 开不了外部程序不该拦住界面
+            from bll.errtext import said as human
+
+            said = f"没打开 ERP：{human(exc)}"
+        self._footer.notice(said)
+
+    def _sync_links(self) -> None:
+        """「ERP」只在本厂资料写了 ERP 地址时才摆（建窗口时、身份刷新后各看一次；只读本机那份配置，不联网）。"""
+        try:
+            from bll import erp_web
+
+            show = bool(erp_web.configured_url())
+        except Exception as exc:  # noqa: BLE001 - 本厂资料读不出就当没配
+            print(f"[main] 读本厂资料里的 ERP 地址出错：{exc!r}", file=__import__("sys").stderr, flush=True)
+            show = False
+        self._sidebar.set_link_visible("erp", show)
+
     def _load_sidebar_timing(self) -> None:
         """侧栏鼠标展开 / 收起的三个时长：**读一次交给侧栏**（建窗口时、界面配置重载时各一次），
         resize 与每次悬停都不读盘（2026-09-24 对抗式复核 #42 那条口径：拖一下窗口边不该是几十次读盘）。
@@ -2189,6 +2216,8 @@ class MainWindow(QMainWindow):
             self._sidebar.refresh_identity()
         except Exception:  # noqa: BLE001 - 头像块刷不出来不该拦住主流程
             pass
+        # 登录 / 刷新配置会换掉本厂资料（按公司下发）：ERP 地址可能刚到、也可能换了公司没了（2026-10-15）
+        self._sync_links()
         # 新手引导的看过记录按账号记（2026-10-11）：没登录时看过的算到刚登录的账号头上
         tour = getattr(self, "_tour_ctl", None)
         if tour is not None:
