@@ -37,6 +37,9 @@
 - **扫描页**（整页是一张图、几乎没有字）：字是视觉模型认的，**恒要人核**——结果那句话与工作簿最后一张「说明」
   都写着；模型用不了、关着（`scan_vision`）或这一页没认成，照旧整页贴成一张图片，点名哪几页的字改不了、为什么；
 - **图纸页**（线段多到不像表格，`max_rules_per_page`）：同样整页贴图；
+- **字码抽不出来的字**（字体没有字码对照表，pdfium 抽出来是控制字符；生产任务单 PDF 上折行处的「-」就是）：
+  照图交给视觉模型认（`_read_blind`，2026-10-15）；认不出来的、模型用不了的
+  按原位置贴成透明小图——不丢、也不报「认不出几个字」（用户：「报告出来没有任何用」）；
 - 曲线、斜线、圆不画；字体名照 PDF 里写的换成 Excel 认得的名字（`font_map`），本机没装那款字体时
   Excel 自己换一款相近的——这一条程序管不了。
 
@@ -238,7 +241,8 @@ class PageGrab:
     fills: list = field(default_factory=list)       # list[_Fill]
     pics: list = field(default_factory=list)        # list[_Pic]
     curves: int = 0          # 画不进格子的曲线、斜线
-    unreadable: int = 0      # 认不出来的字（字体没有字码对照表，抽出来是控制字符），没搬
+    blind: list = field(default_factory=list)       # list[_Char]：字码抽不出来的字（ch 空着），照图认（`_read_blind`）
+    blind_read: int = 0      # 其中视觉模型照图认出来的个数
     big_pics: int = 0        # 盖住半页以上、没贴的图
     extra_pics: int = 0      # 超过一页上限、没贴的图
     picture: bytes = b""     # 整页贴图时的 PNG
@@ -246,7 +250,7 @@ class PageGrab:
     lines: list = field(default_factory=list)       # list[list[_Char]]：现成的一行行字（扫描页），排版不再按字连段
     vision: str = ""         # 这一页的字是视觉模型认的：模型名（扫描页，`pdf_excel_scan`）
     vision_note: str = ""    # 扫描页没让模型认、或没认成的原因（照旧整页贴图）
-    vision_stats: dict = field(default_factory=dict)   # 转了几度、扶正几度、认出几行、没认出几块、贴了几块
+    vision_stats: dict = field(default_factory=dict)   # 转了几度、扶正几度、认出几行、贴了几块
     scan_ppt: float = 0.0    # 扫描页那张图的原始清晰度（每 pt 几像素）：交给视觉模型时照它渲，不放大也不糊
 
 
@@ -375,13 +379,14 @@ def _read_page(doc, index: int, params: dict) -> PageGrab:
                 code = int(raw.FPDFText_GetUnicode(text_page, j))
                 if code in (0xFFFE, 0xFFFF) or code in (10, 13):
                     continue
+                blind = False
                 if code == 9:
                     code = 32                   # 制表符当空格
                 elif code < 32 or 0x7F <= code < 0xA0:
-                    # 控制字符：字体没有字码对照表（ToUnicode）时抽出来就是它，不是页上那个字。
-                    # 写进 Excel 还会整份存不下（openpyxl 拒收；生产任务单 PDF 实见 \x02）——数出来、说一声
-                    grab.unreadable += 1
-                    continue
+                    # 控制字符：字体没有字码对照表（ToUnicode）时抽出来就是它，不是页上那个字（写进 Excel 还会
+                    # 整份存不下）。生产任务单 PDF 实见 \x02，页上画的是折行处的「-」（「HNMK-HDMLC20…」）——
+                    # 原先丢掉、编号拼错了。位置、字体照记下来（ch 空着），读完整份之后照图认（`_read_blind`）
+                    blind = True
                 if not raw.FPDFText_GetLooseCharBox(text_page, j, ctypes.byref(rect)):
                     continue
                 obj = raw.FPDFText_GetTextObject(text_page, j)
@@ -412,7 +417,7 @@ def _read_page(doc, index: int, params: dict) -> PageGrab:
                     scale = math.hypot(mat.c, mat.d) or math.hypot(mat.a, mat.b) or 1.0
                 else:
                     vec, scale = (1.0, 0.0), 1.0
-                raw_chars.append((chr(code), rect.left, rect.top, rect.right, rect.bottom,
+                raw_chars.append(("" if blind else chr(code), rect.left, rect.top, rect.right, rect.bottom,
                                   float(raw.FPDFText_GetFontSize(text_page, j)) * scale, fname, fflags,
                                   weight, mode, rgba, vec))
                 if not j & 0xFF:
@@ -507,7 +512,7 @@ def _read_page(doc, index: int, params: dict) -> PageGrab:
             buf = io.BytesIO()
             img.save(buf, format="PNG")
             grab.picture = buf.getvalue()
-            grab.chars, grab.rules, grab.fills = [], [], []
+            grab.chars, grab.rules, grab.fills, grab.blind = [], [], [], []
             return grab
 
         # ---- 图：小的照原样贴，盖住半页以上的不贴（Excel 的图浮在格子上，会把字盖住）
@@ -644,9 +649,9 @@ def _build_chars(grab: PageGrab, raw_chars: list, params: dict, vis, place) -> N
         bold = name_bold or mode == 2 or weight >= 600 or bool(fflags & (1 << 18))
         italic = name_italic or bool(fflags & (1 << 6))
         color = _hex_color(*rgba[:3]) if rgba[3] > 8 else ""
-        grab.chars.append(_Char(ch=ch, x0=min(xs), x1=max(xs), top=min(ys), bottom=max(ys),
-                                size=max(1.0, float(size)), font=font, bold=bold, italic=italic,
-                                color=color, deg=deg))
+        (grab.chars if ch else grab.blind).append(
+            _Char(ch=ch, x0=min(xs), x1=max(xs), top=min(ys), bottom=max(ys), size=max(1.0, float(size)),
+                  font=font, bold=bold, italic=italic, color=color, deg=deg))
 
 
 def read_pdf(path: str | Path, params: dict, *, progress=None,
@@ -691,6 +696,8 @@ def read_pdf(path: str | Path, params: dict, *, progress=None,
             pdfium_guard.close_quietly(doc)
     if not stopped:
         stopped = _read_scans(p, pages, params, progress=progress, should_stop=should_stop)
+    if not stopped:
+        stopped = _read_blind(p, pages, params, progress=progress, should_stop=should_stop)
     return pages, total, "", stopped
 
 
@@ -722,8 +729,29 @@ def _read_scans(path: Path, pages: list, params: dict, *, progress=None, should_
             continue
         got.grab.vision = model or "视觉模型"
         got.grab.vision_stats = {"turn": got.turn, "skew": round(got.skew, 2), "lines": got.lines,
-                                 "unread": got.unread, "leftover": got.leftover}
+                                 "leftover": got.leftover}
         pages[i] = got.grab
+    return False
+
+
+def _read_blind(path: Path, pages: list, params: dict, *, progress=None, should_stop=None) -> bool:
+    """有文字层的页上字码抽不出来的字（`PageGrab.blind`）照图认（`pdf_excel_scan.read_blind`）：认出来的并回
+    `chars`，认不出来的、模型用不了的按原位置贴成透明的小图——不丢、也不报「认不出几个字」
+    （2026-10-15 用户：「既然它自己意识到没识别出来，就再自己想办法识别。报告出来没有任何用。」）。回停没停。"""
+    todo = {i: (g.blind, g.chars) for i, g in enumerate(pages) if g.blind and not g.picture}
+    if not todo:
+        return False
+    from bll.formats import pdf_excel_scan as scan
+
+    results, stopped = scan.read_blind(path, todo, params, progress=progress, should_stop=should_stop)
+    if stopped:
+        return True
+    for i, got in results.items():
+        g = pages[i]
+        g.chars.extend(got.chars)
+        g.pics.extend(got.pics)
+        g.blind_read = got.read
+        g.blind = []
     return False
 
 
@@ -1516,7 +1544,7 @@ def build_workbook(pages: list, params: dict):
     _pin_base_font(wb)
     wb.remove(wb.active)
     stats = {"pictures": [], "curves": 0, "big_pics": 0, "extra_pics": 0, "squeezed": 0, "blank": [],
-             "unreadable": 0, "vision": [], "vision_failed": [], "unread": 0, "leftover": 0, "model": ""}
+             "vision": [], "vision_failed": [], "model": ""}
     for i, grab in enumerate(pages, start=1):
         plan = layout(grab, params)
         _write_sheet(wb, f"第{i}页", plan)
@@ -1529,10 +1557,7 @@ def build_workbook(pages: list, params: dict):
         if grab.vision:
             stats["vision"].append(i)
             stats["model"] = grab.vision
-            stats["unread"] += int(grab.vision_stats.get("unread", 0))
-            stats["leftover"] += int(grab.vision_stats.get("leftover", 0))
         stats["curves"] += grab.curves
-        stats["unreadable"] += grab.unreadable
         stats["big_pics"] += grab.big_pics
         stats["extra_pics"] += grab.extra_pics
         stats["squeezed"] += plan.squeezed
@@ -1543,7 +1568,9 @@ def build_workbook(pages: list, params: dict):
 
 def _write_vision_notes(wb, pages: list) -> None:
     """最后一张「说明」：哪几页的字是视觉模型认的（恒要人核，8-27 视觉实测口径），每页怎么认的。
-    跟着文件走——这份 Excel 转给别人看，「这些字是模型认的」不能只留在当时那句提示条里。"""
+    跟着文件走——这份 Excel 转给别人看，「这些字是模型认的」不能只留在当时那句提示条里。
+    **不列「没认出几块」**（2026-10-15 用户：「报告出来没有任何用」）：认不出来的程序已经换法子再认过，
+    还认不出来的照原样贴着图，人看得见。"""
     from openpyxl.styles import Font
 
     ws = wb.create_sheet("说明")
@@ -1551,19 +1578,19 @@ def _write_vision_notes(wb, pages: list) -> None:
     ws.append([f"扫描页的字是视觉模型（{model or '未提供'}）抄录的，需人工核对；格子线与字的位置由程序从图上找出。"])
     ws["A1"].font = Font(bold=True)
     ws.append([])
-    ws.append(["页", "怎么读的", "转正（度）", "扶正（度）", "认出的行", "没认出字的块", "按原样贴成图片的块"])
+    ws.append(["页", "怎么读的", "转正（度）", "扶正（度）", "认出的行", "按原样贴成图片的块"])
     for cell in ws[3]:
         cell.font = Font(bold=True)
     for i, g in enumerate(pages, start=1):
         if g.vision:
             st = g.vision_stats
             ws.append([f"第{i}页", "视觉模型认字", st.get("turn", 0), st.get("skew", 0.0), st.get("lines", 0),
-                       st.get("unread", 0), st.get("leftover", 0)])
+                       st.get("leftover", 0)])
         elif g.picture and g.vision_note:
             ws.append([f"第{i}页", f"整页贴图：{g.vision_note}"])
     ws.column_dimensions["A"].width = 10
     ws.column_dimensions["B"].width = 36
-    for col in "CDEFG":
+    for col in "CDEF":
         ws.column_dimensions[col].width = 14
 
 
@@ -1618,8 +1645,6 @@ def export_pdf_same_xlsx(src: str | Path, *, conn=None, progress=None, should_st
     drawings = [n for n, why in stats["pictures"] if why == "drawing"]
     if stats["vision"]:
         said.append(f"{_pages_said(stats['vision'])}是扫描件，字是视觉模型（{stats['model']}）认的，需人工核对。")
-        if stats["leftover"]:
-            said.append(f"印章、签名、图形、没认出的字等 {stats['leftover']} 块按原样贴成了图片。")
     failed = dict(stats["vision_failed"])
     if scans:
         reasons = sorted({failed[n] for n in scans if n in failed})
@@ -1629,8 +1654,6 @@ def export_pdf_same_xlsx(src: str | Path, *, conn=None, progress=None, should_st
         said.append(f"{_pages_said(drawings)}线条太多、不像表格，整页贴成了图片。")
     if stats["blank"]:
         said.append(f"{_pages_said(stats['blank'])}是空白页。")
-    if stats["unreadable"]:
-        said.append(f"{stats['unreadable']} 个字的字体没有字码对照表，认不出是什么字，没搬。")
     if stats["curves"]:
         said.append(f"曲线、斜线 {stats['curves']} 处画不进格子，没画。")
     if stats["big_pics"]:

@@ -202,7 +202,7 @@ def test_scan_pages_read_by_the_vision_model_hold_the_lock(audit, pdfs, monkeypa
     monkeypatch.setattr(pdf_excel_scan, "vision_model_name", lambda: "qwen-vl-test")
     monkeypatch.setattr(pdf_excel_scan, "ask_turn", lambda rgb, should_stop=None: (0, ""))
     monkeypatch.setattr(pdf_excel_scan, "read_lines",
-                        lambda rgb, boxes, batch, should_stop=None: ({k: f"C{k}" for k in range(len(boxes))}, ""))
+                        lambda rgb, boxes, batch, should_stop=None, **_kw: ({k: f"C{k}" for k in range(len(boxes))}, ""))
     path, said = pdf_excel.export_pdf_same_xlsx(pdfs["scan"])
     assert path and "字是视觉模型（qwen-vl-test）认的" in said, said
     _check(audit)

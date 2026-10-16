@@ -103,7 +103,7 @@ def _fake_reader(items, *, overrides=None, seen=None):
     `overrides`：{画上去的字: 要交回的字}（比如交「#」）；`seen`：收下每一次交来的框。"""
     overrides = overrides or {}
 
-    def read_lines(rgb, boxes, batch, should_stop=None):
+    def read_lines(rgb, boxes, batch, should_stop=None, **_kw):
         sx, sy = rgb.shape[1] / IMG_W, rgb.shape[0] / IMG_H
         out = {}
         for k, (x0, y0, x1, y1) in enumerate(boxes):
@@ -172,7 +172,7 @@ def test_a_scanned_table_comes_out_as_text_in_its_own_cells(tmp_path, vision_on,
     assert wb.sheetnames == ["第1页", "说明"]
     ws = wb["第1页"]
     assert "第 1 页是扫描件，字是视觉模型（qwen-vl-test）认的，需人工核对。" in said, said
-    assert "印章、签名、图形、没认出的字等 1 块按原样贴成了图片。" in said, said
+    assert "没认出" not in said and "贴成了图片" not in said, said     # 认不出来的不报数（2026-10-15）
     code, qty, amount = _find(ws, "CODE"), _find(ws, "QTY"), _find(ws, "AMOUNT")
     assert code.row == qty.row == amount.row
     assert code.column < qty.column < amount.column
@@ -199,7 +199,8 @@ def test_a_scanned_table_comes_out_as_text_in_its_own_cells(tmp_path, vision_on,
     note = wb["说明"]
     assert "视觉模型（qwen-vl-test）" in note["A1"].value and "需人工核对" in note["A1"].value
     row = [c.value for c in note[4]]
-    assert row[:3] == ["第1页", "视觉模型认字", 0] and row[4] == 10 and row[5] == 0 and row[6] == 1
+    assert row[:3] == ["第1页", "视觉模型认字", 0] and row[4] == 10 and row[5] == 1
+    assert "没认出字的块" not in [c.value for c in note[3]]
 
 
 def test_a_page_lying_on_its_side_is_turned_upright_before_it_is_read(tmp_path, vision_on, monkeypatch) -> None:
@@ -249,7 +250,7 @@ def test_a_mark_the_model_calls_a_graphic_is_pasted_as_a_picture(tmp_path, visio
     ws = wb["第1页"]
     assert not any(str(c.value) == "B-7" for row in ws.iter_rows() for c in row if c.value is not None)
     assert len(ws._images) == 1                                 # noqa: SLF001
-    assert "1 块按原样贴成了图片" in said
+    assert "贴成了图片" not in said
 
 
 def test_when_the_model_cannot_read_the_page_it_stays_a_picture_and_says_why(tmp_path, vision_on,
@@ -313,7 +314,7 @@ def test_stopping_while_the_model_reads_leaves_no_file(tmp_path, vision_on, monk
 def test_the_turn_is_asked_as_a_choice_among_four_pictures(monkeypatch) -> None:
     got: list = []
 
-    def ask(prompt, images, max_edge, should_stop):
+    def ask(prompt, images, max_edge, should_stop, model=""):
         got.append(images)
         return answers.pop(0), ""
 
@@ -366,7 +367,7 @@ def test_lines_the_model_skipped_are_asked_again_in_smaller_sheets(monkeypatch) 
     prompts: list = []
     replies = [{"t": {"1": "a", "3": "c"}}, {"t": {"1": "b", "2": "d"}}, {"t": {"1": "e"}}]
 
-    def ask(prompt, images, max_edge, should_stop):
+    def ask(prompt, images, max_edge, should_stop, model=""):
         prompts.append(prompt.split("排着 ")[1].split(" 行")[0])
         return replies.pop(0), ""
 
@@ -379,7 +380,7 @@ def test_lines_the_model_skipped_are_asked_again_in_smaller_sheets(monkeypatch) 
 
 
 def test_lines_the_model_never_reads_are_left_out_not_made_up(monkeypatch) -> None:
-    monkeypatch.setattr(S, "_ask", lambda prompt, images, max_edge, should_stop: (None, "模型这次没有按格式回答。"))
+    monkeypatch.setattr(S, "_ask", lambda prompt, images, max_edge, should_stop, model="": (None, "模型这次没有按格式回答。"))
     rgb = np.full((200, 300, 3), 255, np.uint8)
     texts, why = S.read_lines(rgb, [(10, 10, 100, 30), (10, 50, 100, 70)], 30)
     assert texts == {} and why == "模型这次没有按格式回答。"
@@ -510,7 +511,7 @@ def test_a_signature_is_not_cut_into_lines() -> None:
 
 def test_vertical_text_and_tall_narrow_marks_stay_pictures() -> None:
     found = [(10, 10, 30, 28), (100, 10, 118, 60), (200, 10, 300, 28)]   # 一个字、竖着的「L1」、一行字
-    assert S.graphic_blocks(found, 18.0, set()) == {1}
+    assert S.graphic_blocks(found, 18.0) == {1}
 
 
 def test_specks_hardly_darker_than_the_paper_are_neither_read_nor_pasted(tmp_path, vision_on, monkeypatch) -> None:
@@ -549,7 +550,7 @@ def test_a_reading_that_does_not_fit_its_block_is_pasted_instead(tmp_path, visio
     ws = wb["第1页"]
     assert not any(str(c.value) == "0" for row in ws.iter_rows() for c in row if c.value is not None)
     assert len(ws._images) == 1                                 # noqa: SLF001
-    assert [c.value for c in wb["说明"][4]][5] == 1               # 没认出字的块：1
+    assert "没认出" not in said
 
 
 def test_the_font_size_also_fits_the_width_the_line_took_on_the_page() -> None:
