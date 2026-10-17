@@ -44,9 +44,12 @@ class LlmError(Exception):
     那一种（`_http_retryable`）与图片本身坏了这类「这份东西本身过不去」的不是（重来多半一样）。收件箱读文件按它分「记不记成没读成」（2026-10-04 发 0.13.0
     前的放行审：原先一律当一时的，一份模型每次都拒收的文件会每一轮、每台机器都整份重传一遍）。"""
 
-    def __init__(self, message: str = "", *, retryable: bool = True) -> None:
+    def __init__(self, message: str = "", *, retryable: bool = True, status: int = 0) -> None:
         super().__init__(message)
         self.retryable = bool(retryable)
+        #: 模型服务回的 HTTP 状态码；不是 HTTP 回的错（连不上、超时、配置缺失）是 0。
+        #: `chat` 按它判要不要自动再试一次（5xx，见 `_server_retry`）
+        self.status = int(status or 0)
 
 
 #: 模型服务回这几种状态码 = 这份请求本身过不去（太大、格式不认），重来多半一样
@@ -142,6 +145,42 @@ def _pick_backend(cfg: dict, use_vision: bool) -> tuple[str, str, str, float]:
         str(section.get("api_key") or ""),
         timeout_s,
     )
+
+
+#: 模型服务回 5xx 时自动再试几次、每次隔几秒（2026-10-16 用户报整理页「模型服务暂时故障」：百炼回 500
+#: InternalError.Algo「Please try again later」，人手再点一次就过了）。llm.yaml 由服务器整份下发，下发的那份
+#: 没写这两格时用这里的数；夹在 `_SERVER_RETRY_LIMITS` 里（再试一次可能又等一整个 timeout_s，次数不许配大）。
+SERVER_RETRY_DEFAULTS = {"server_error_retries": 1, "server_error_wait_s": 3.0}
+_SERVER_RETRY_LIMITS = {"server_error_retries": (0, 3), "server_error_wait_s": (0.0, 30.0)}
+
+
+def _server_retry(cfg: dict) -> tuple[int, float]:
+    """(5xx 时自动再试几次, 每次先等几秒)。写坏的（不是数、NaN、负数）当没写，越界的夹回去。"""
+    req = cfg.get("request") or {}
+    got: dict = {}
+    for key, default in SERVER_RETRY_DEFAULTS.items():
+        lo, hi = _SERVER_RETRY_LIMITS[key]
+        raw = req.get(key, default) if isinstance(req, dict) else default
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            value = float(default)
+        if isinstance(raw, bool) or value != value:     # True / NaN 都不是数
+            value = float(default)
+        got[key] = min(max(value, lo), hi)
+    return int(got["server_error_retries"]), got["server_error_wait_s"]
+
+
+def _pause_unless_stopped(seconds: float, should_stop) -> bool:
+    """等 `seconds` 秒；这期间要停就当场交回 True（停止键在等着再试时照样一秒内有用）。"""
+    end = time.monotonic() + max(0.0, seconds)
+    while True:
+        if should_stop is not None and _asked_to_stop(should_stop):
+            return True
+        left = end - time.monotonic()
+        if left <= 0:
+            return False
+        time.sleep(min(_STOP_POLL_S, left))
 
 
 def llm_ready(cfg: dict | None = None, *, use_vision: bool = False) -> bool:
@@ -412,6 +451,29 @@ def chat(
               file=sys.stderr, flush=True)
         return ChatResult(finish_reason="stopped")
 
+    # 模型服务回 5xx（百炼的 InternalError.Algo 这类，它自己写着「稍后再试」）：隔几秒自动再试，次数见 `_server_retry`。
+    # 5xx 是在状态行上回的，这时一个字都还没交给 stream_cb，再试一次不会把半截内容交两遍。
+    retries, wait_s = _server_retry(cfg)
+    attempt = 0
+    while True:
+        try:
+            return _call_once(base_url, api_key, payload, timeout_s, use_vision, stream_cb, should_stop)
+        except LlmError as e:
+            if attempt >= retries or not 500 <= e.status < 600:
+                raise
+            attempt += 1
+            print(f"[llm] model={model} vision={use_vision} 上游 {e.status}，"
+                  f"{wait_s:.1f} 秒后自动再试（第 {attempt} 次）", file=sys.stderr, flush=True)
+            if _pause_unless_stopped(wait_s, should_stop):
+                print(f"[llm] model={model} vision={use_vision} 等着再试时已要求停止，没再发请求",
+                      file=sys.stderr, flush=True)
+                return ChatResult(finish_reason="stopped")
+
+
+def _call_once(base_url: str, api_key: str, payload: dict, timeout_s: float, use_vision: bool,
+               stream_cb, should_stop) -> ChatResult:
+    """发一次请求（流式或非流式），连接层的错换成中文 `LlmError`。"""
+    model = payload["model"]
     t0 = time.monotonic()
     try:
         if stream_cb is None:
@@ -467,7 +529,7 @@ def _post_once(base_url: str, api_key: str, payload: dict, timeout_s: float,
     if resp.status_code != 200:
         print(f"[llm] 上游非 200 响应体: {resp.text[:500]}", file=sys.stderr, flush=True)
         raise LlmError(_http_error_text(resp.status_code),
-                       retryable=_http_retryable(resp.status_code, resp.text))
+                       retryable=_http_retryable(resp.status_code, resp.text), status=resp.status_code)
     try:
         msg = resp.json()["choices"][0]
         content = msg["message"].get("content") or ""
@@ -548,7 +610,8 @@ def _read_stream(client: httpx.Client, base_url: str, api_key: str, payload: dic
         if resp.status_code != 200:
             body = resp.read().decode("utf-8", errors="replace")
             print(f"[llm] 流式上游非 200: {body[:500]}", file=sys.stderr, flush=True)
-            raise LlmError(_http_error_text(resp.status_code), retryable=_http_retryable(resp.status_code, body))
+            raise LlmError(_http_error_text(resp.status_code), retryable=_http_retryable(resp.status_code, body),
+                           status=resp.status_code)
         for line in resp.iter_lines():
             if should_stop is not None and _asked_to_stop(should_stop):
                 stopped = True

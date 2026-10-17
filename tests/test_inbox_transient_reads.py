@@ -233,8 +233,9 @@ class _Reply:
 
         self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        # 5xx 会自动再试一次（2026-10-16），这里不等那 3 秒
         self.cfg = {"text": {"base_url": f"http://127.0.0.1:{self.srv.server_port}/v1", "model": "m",
-                             "api_key": "sk-test"}, "request": {"timeout_s": 10}}
+                             "api_key": "sk-test"}, "request": {"timeout_s": 10, "server_error_wait_s": 0}}
 
     def close(self) -> None:
         self.srv.shutdown()

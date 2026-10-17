@@ -40,7 +40,7 @@ DATA_MAPS = {
 #: 放行名单：模板里有、程序代码里没人读，但有理由留着的格子。每一条都写明为什么。
 ALLOWED_UNREAD = {
     ("llm",): "llm.yaml 由服务器整份下发覆盖，改模板到不了现场；text/vision.provider 是给人看的标签"
-              "（模板自己的「换回 DeepSeek」那段说明要用），request.max_retries 模板自己写着「保留字段」",
+              "（模板自己的「换回 DeepSeek」那段说明要用）",
     ("paths", "web_release"): "只给开发机上的 tools/publish_release.py / publish_resume.py 读；"
                               "2026-09-15 发版前审定为随包发（空值写 TODO），test_publish_web 锁着",
     ("plant", "insulating", "spacer_types"): "plant.yaml 按公司由服务器下发，归 AI 收件箱（erpf-24）；"

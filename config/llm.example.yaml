@@ -62,7 +62,11 @@ vision:
 # 「两段回传之间最长多少秒没有回音就放弃」，活再大也不会因为整体耗时长而超时；
 # 非流式调用里它就是整次请求的上限。料单识别原先是非流式，实测 40 行的表要 96 秒
 # （模型看图 35 秒 + 每行约 1.5 秒），真实料单 60～75 行必撞 120 秒，故已改成流式。
-# max_retries 目前没有代码在读（保留字段）。
+# server_error_retries / server_error_wait_s（2026-10-16）：模型服务回 5xx（百炼「InternalError.Algo …
+# Please try again later」这类）时自动再试几次、每次先等几秒。次数 0～3、秒数 0～30，没写按 1 次 / 3 秒
+# （bll/ai/llm_client.SERVER_RETRY_DEFAULTS）。再试一次最长可能又等一整个 timeout_s，别配大。
+# 原先这里的 max_retries 从来没有代码读过，2026-10-16 换成上面这两格；下发的旧文件里还写着它也没关系。
 request:
   timeout_s: 120
-  max_retries: 3
+  server_error_retries: 1
+  server_error_wait_s: 3
