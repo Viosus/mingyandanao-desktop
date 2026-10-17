@@ -87,6 +87,8 @@ class FormResult:
     #: 程序执行的规则要问人的那几项（`bll/rules/program.Ask`，2026-10-09）：缺漏确认窗里多几问，
     #: 键是 `PROGRAM_ASK` + 工序名，人填的由 `apply_answers` 写成加工要求的一行
     program_asks: list = field(default_factory=list)
+    #: 底单上的记号说明了分组时那一步做了什么（`bll/formats/mark_regroup.Regroup`，2026-10-17，只进回执）
+    regroup: object = None
 
 
 #: 缺漏确认窗里「程序规则要问人」那几格的键前缀（模板上的键都是英文小写，撞不上）
@@ -452,7 +454,7 @@ _UNIT_TAIL = re.compile(r"(?<=\d)\s*(块|片|件|个|套|樘|张|元|平方米|�
 
 
 def _drop_outsourcing_no(obj, source_text: str, scope: str = ""):
-    """合同号写成了委外单号的清掉（2026-10-16 比对组第二轮：派雅那一份把「委外单号 W2610-0073」填进了合同号）。
+    """合同号写成了委外单号的清掉（2026-10-16 比对组第二轮：两张委外单分开出时，有一份把它的委外单号填进了合同号）。
     委外单号是对方的单号，合同号是本厂 ERP 给的，原件上没有就该空着——落地前那道闸只查「在不在原文里」，拦不住它。
     判据：等于这一份的委外单号（几份委外单分开出时程序知道），或者原文里「委外单号」后面写的就是它。"""
     if not isinstance(obj, dict):
@@ -723,15 +725,23 @@ _NOTES_RULES_PROGRAM = (
 
 #: 每次都发的那六条（程序里的护栏，不进规则库——2026-09-30 用户拍板「护栏留在程序里」）。
 #: **第 1 条与第 5 条是规则库里的规则不许推翻的**（见 `_RULES_PREAMBLE`）。
+#: **改单那一种是第 1、5 条自己带着的例外**（2026-10-16 比对组第二轮，用户拍板「放开护栏」）：组4 聊天里客户说「画三角是15厘，
+#: 其余是10厘」「再给改一下单子」，底单是改之前开出去的订货明细；规则里写了按记号重新分组、旧定金不抄，强模型五遍都照底单抄——
+#: 前言说规则只许改写法、第 5 条说定金只照抄原文，规则推不翻它们。例外写进护栏本身，体检拿规则对着查的也是这两句（`guardrails`）。
+#: 数照旧要在原文里找得到（落地前那道闸一道没松），金额与合计由程序按明细重算。
 _BASE_RULES = (
-    "每一格都逐字照抄原文，不换算、不补全、不润色；",
+    "每一格都逐字照抄原文，不换算、不补全、不润色；**同一批原文里后来写明了改动的**（聊天记录、临时信息里明确说了"
+    "这一单改过、哪几片改成什么、手写记号代表什么），受改动影响的那几格（产品名称、单价这类）照改后的说法填，"
+    "改动没说到的照旧逐字照抄；",
     "**原文里没有提供信息的一律填 null**，绝不编、绝不算、也不要写「无」「未提供」这类占位话；",
     "表上印好的固定文字（供方的名称地址电话、条款、括号里的说明）**不要抄进来**，"
     "它们本来就在表上；",
     "items 里**每一行都要带 product_config**（「产品名称：」那一行管到下一个同类行为止，"
     "这中间的每一片都属于它）；",
     "合计、定金、余款、每一行的面积与金额**照抄原文，一个都不要自己算**——"
-    "加法与面积由程序做，你算出来的数程序会当场查出来并把那一格清空；",
+    "加法与面积由程序做，你算出来的数程序会当场查出来并把那一格清空；"
+    "原文里写明改了单的（见第 1 条），改之前开出去的那份底单上的定金、余款、合计，和受改动影响的那几片的金额，"
+    "都是旧的，填 null（程序按明细重算）；",
     "texts 放剩下那些成段的文字（付款方式、备注条款、账户信息…），别丢。",
 )
 
@@ -747,7 +757,7 @@ _RULES_PREAMBLE = (
     "下面提到过的东西，原文里没有提供信息的照样填 null；下面写明了「原文没写就按某某」的，"
     "原文没写也算提供了信息，照它填。\n"
     "**例外：第 5 条（钱与面积不要自己算）下面这些规矩推不翻。**"
-    "无论下面怎么说，合计、定金、余款、每一行的面积与金额都只照抄原文——"
+    "无论下面怎么说，合计、定金、余款、每一行的面积与金额都只照抄原文（第 5 条里写着的改了单那一种填 null）——"
     "程序会拿明细自己算一遍并逐格回原文核对，你算出来的数会被清空，于是那一格反而空着。\n"
 )
 
@@ -1081,6 +1091,20 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                 llm_cfg=cfg, should_stop=should_stop,
                 precedence=ctx.precedence_lines(), protected=ctx.notes_cells(obj))
             out.review = reviewed       # 只进回执（2026-10-15：复查的结论不上屏）
+            out.raw = obj
+    if isinstance(obj, dict) and not facts.has_rows and content.text.strip():
+        # **底单上的手写记号说明了分组、填出来的却照底单上印的分组**（2026-10-17 比对组组4，1A 之后）：
+        # 程序认出来，单拎出来交给模型只改每一行的产品名称与单价，程序核过才收（`mark_regroup` 文件头）。
+        # 排在复查之后：复查看不到这一步改的，也就改不回去
+        from bll.formats import mark_regroup
+
+        obj, regrouped = mark_regroup.run(
+            obj, source_text=content.text, rules_text=knowledge.rules_text,
+            protected=ctx.notes_cells(obj), model=_text_model(), thinking=_thinking(),
+            llm_cfg=cfg, should_stop=should_stop)
+        out.regroup = regrouped
+        out.flags.extend(f for f in regrouped.flags if f not in out.flags)
+        if regrouped.done:
             out.raw = obj
     obj = _strip_cell_marks(obj)
     obj = _drop_outsourcing_no(obj, content.text, scope)

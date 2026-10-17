@@ -216,8 +216,8 @@ _MARK_ID_RE = re.compile(r"[0-9A-Za-z]")
 
 def _glass_no(sheet: xlrd.sheet.Sheet, r: int, cols: dict[str, int]) -> str:
     """这一片的编号（2026-10-16 比对组组2、用户拍板）：表上有「标识」列且这一格像编号就取它，
-    否则取「编号」那一列（委外单上就是「分架编号」）。两份委外单员工各用了一种：皇派那份标识是
-    126101000900010、员工写的就是它；派雅那份标识是「/261007-J013-C2F1」，员工写的是分架编号。"""
+    否则取「编号」那一列（委外单上就是「分架编号」）。两份委外单员工各用了一种：一份的标识是
+    一长串数字、员工写的就是它；另一份的标识是斜杠开头的一串（「/…-…」），员工写的是分架编号。"""
     mark = _text(sheet, r, _col(cols, "mark")).strip() if "mark" in cols else ""
     if mark and _MARK_ID_RE.match(mark):
         return mark

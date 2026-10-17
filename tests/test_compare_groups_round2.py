@@ -489,3 +489,22 @@ def test_piece_rows_are_read_by_position_when_height_and_width_share_a_header_ce
     assert [(p.product, p.glass_no, p.height, p.width, p.qty, p.unit_price) for p in doc.pieces] == [
         ("10mm超白钢化", "B-XY-01", 2489.0, 3183.0, 1.0, 80.0), ("15mm超白钢化", "D-XY-02", 2684.0, 6588.0, 1.0, 170.0)]
     assert doc.requirements == ["1、精磨直边，异形边粗磨。"]                        # 条目比标题往右挪了一格
+
+
+def test_rules_one_and_five_carry_the_changed_order_exception() -> None:
+    """1A（2026-10-17 用户拍板「放开护栏」）：原文里后来写明改了单的，受影响的格子照改后的说法填、旧底单上的钱填 null。
+
+    例外写进护栏本身（第 1、5 条与前言），体检拿规则对着查的也是这两句；原文之后重述的第 5 条同样带着它。
+    """
+    from bll.formats import ai_form
+    from bll.rules import audit
+
+    one, five = ai_form._BASE_RULES[0], ai_form._BASE_RULES[4]                    # noqa: SLF001
+    assert one.startswith("每一格都逐字照抄原文") and "后来写明了改动的" in one
+    assert "改动没说到的照旧逐字照抄" in one
+    assert "一个都不要自己算" in five
+    assert "改之前开出去的那份底单上的定金、余款、合计" in five and "填 null（程序按明细重算）" in five
+    assert "改了单那一种填 null" in ai_form._RULES_PREAMBLE                          # noqa: SLF001
+    guards = [g.text for g in audit.guardrails() if g.feature == "format"]
+    assert any("改之前开出去的那份底单" in t for t in guards)
+    assert "改之前开出去的那份底单" in ai_form.restate_tail()
