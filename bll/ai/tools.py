@@ -1699,8 +1699,8 @@ _DRAFT_RULE = {"type": "object", "properties": {
 
 for _spec in (
     ToolSpec("contract_diff",
-             "拿员工开的加工承揽合同和明言大脑转出的那份逐格对照（只读，不调模型；Excel 合同和合同另存成的 PDF 都认，"
-             "扫描件对照不了）：抬头、产品名称、逐片、加工要求逐行、"
+             "拿员工开的加工承揽合同和明言大脑转出的那份逐格对照（只读；Excel 合同和合同另存成的 PDF 都认，"
+             "员工那份是扫描件时先照原样把字认一遍再对，认过的记着）：抬头、产品名称、逐片、加工要求逐行、"
              "合计与付款哪儿不一样；同时交回程序本来就怎么做、本厂资料里配了什么。给了原件（不给就用这段对话里放进来的别的文件）"
              "就在原件的字里给员工那几行找最像的一句（原件是扫描件时程序找不了，交回里写着）。"
              "总结规则先调它，别自己从两张表里找差异",
@@ -1723,6 +1723,7 @@ for _spec in (
                             "description": "转成哪种单据：contract（附明细）/ contract_flat（不附明细）/ order / statement / "
                                            "statement_plain / detail，缺省 contract；对照与样本回归只认合同"},
                  "human_file_id": {"type": "integer", "description": "员工开的那份；给了就拿试转出来的和它对照"},
+                 "notes": {"type": "string", "description": "这一单转的时候要一起交进去的临时信息（员工开单时手边那几句人写的话，可空）"},
                  "regress": {"type": "boolean", "description": "拿样本库回归，缺省 true"},
                  "sample_ids": {"type": "array", "items": {"type": "integer"},
                                 "description": "回归用哪几份样本（rule_sample_list 的编号）；不传 = 最近的几份"}},
@@ -1741,7 +1742,9 @@ for _spec in (
                  "layout": {"type": "string", "description": "员工那份是哪种单据：contract / contract_flat / order / "
                                                              "statement / statement_plain / detail，缺省 contract"},
                  "title": {"type": "string", "description": "叫什么（客户 + 项目，例如「沐鑫 9.16」）"},
-                 "note": {"type": "string", "description": "这一单有什么特别的（可空）"}},
+                 "note": {"type": "string", "description": "这一单有什么特别的（可空）"},
+                 "notes": {"type": "string", "description": "转这一单时要和原件一起交进去的临时信息"
+                                                            "（员工开单时手边那几句人写的话；回归时照它转，可空）"}},
                 ["human_file_id"]),
              _rule_learn_tools.rule_sample_add, False, needs_ctx=True,
              preview=_rule_learn_tools.preview_rule_sample_add),

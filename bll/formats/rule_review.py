@@ -265,6 +265,34 @@ def _numbered(text) -> list[str]:
     return out
 
 
+#: 加工要求里「〈包装〉，〈提货〉。」那一行用的固定说法（2026-10-16 比对组第二轮）：这一行是厂里规则规定的写法
+#: （「裸片，送至天津。」），原件上本来就不会逐字有——原件写的是「含运送至天津」。复查照规则把漏掉的这一行补回来，
+#: 原先一律当「原件里找不到」不收，规则要求每一份都写的那一行就这么丢了（真跑三遍里一遍）
+#: 每个固定说法要原件里有哪几个字撑着才收（「裸片」是规则里「原件没写包装」时的写法，不要求原件有）
+_PACK_WORDS = {"裸片": (), "木箱": ("木箱",), "标准木箱": ("木箱",), "铁架": ("铁架",), "珍珠棉": ("珍珠棉",),
+               "纸箱": ("纸箱",), "自提": ("自提", "出厂", "自取"), "送货": ("送", "运"), "工厂装柜": ("装柜",),
+               "回厂": ("回厂",), "送至客户工厂": ("回厂",)}
+_SHIP_TO = re.compile(r"^(?:与前面订单一起)?送至(.+)$")
+
+
+def _pack_line_ok(line: str, src: str) -> bool:
+    """补回来的这一行是不是只用了包装、提货的固定说法（原件里有撑着它的字）加原件里有的地点——每一截都得对得上。"""
+    pieces = [x for x in re.split(r"[，,、。；;+]", str(line or "")) if x]
+    if not pieces:
+        return False
+    for piece in pieces:
+        if piece in src:
+            continue
+        need = _PACK_WORDS.get(piece)
+        if need is not None and (not need or any(w in src for w in need)):
+            continue
+        got = _SHIP_TO.match(piece)
+        if got and len(got.group(1)) >= 2 and got.group(1) in src:
+            continue
+        return False
+    return True
+
+
 def accept_change(old, new, source: str) -> tuple[bool, str]:
     """**程序核得了的改法才收**（2026-09-30 真跑逼出来的）。返回 (收不收, 一句话)。
 
@@ -273,7 +301,7 @@ def accept_change(old, new, source: str) -> tuple[bool, str]:
     所以不能拿「复查有没有依据」当闸门，要看**改出来的结果**：
     - 清空 → 收（空着的格子出单前确认窗会问人，铁律 3）；
     - 多行文字（加工要求）→ 只收「补回原件里逐字有的句子 / 调顺序 / 删掉原件里没有的句子」，
-      删掉或改写原件里有的句子一律不收；
+      删掉或改写原件里有的句子一律不收；包装与提货那一行只用了固定说法加原件里有的地点的也收（`_pack_line_ok`）；
     - 一格一值 → 改成的值在原件里逐字找得到才收；
     - 别的形态（列表、对象）不收。
     """
@@ -299,7 +327,7 @@ def accept_change(old, new, source: str) -> tuple[bool, str]:
         common = [x for x in new_n if x in old_n]
         if common != [x for x in old_n if x in common]:
             return False, "改法打乱了原有编号条目的先后"
-        alien = [x for x in added if x not in src]
+        alien = [x for x in added if x not in src and not _pack_line_ok(x, src)]
         if alien:
             return False, "改出来的话在原件里找不到"
         if added:
@@ -358,10 +386,21 @@ def merge_fix(original: dict, fixed: dict, breaches: list[Breach], *, source_tex
                 rows = range(len(old_rows)) if idx is None else [idx]
                 wanted = [c for c in cells if c in ITEM_TEXT_KEYS] or (
                     list(ITEM_TEXT_KEYS) if "" in cells else [])
+                swap_asked = bool({"height_mm", "width_mm", ""} & set(cells))
+                if swap_asked and idx is not None and _all_swapped(old_rows, new_rows):
+                    # 复查多半只点名第一行（「items[0].height_mm 填反了」），改的那一步把每一行都对调了：
+                    # 只收点名那一行，表里就一半对调一半没调——每一行都正好对调时一起收
+                    rows = range(len(old_rows))
                 for r in rows:
                     if not (0 <= r < len(old_rows)) or not isinstance(new_rows[r], dict) \
                             or not isinstance(out["items"][r], dict):
                         continue
+                    if swap_asked and _swapped(old_rows[r], new_rows[r]):
+                        # 高宽对调（2026-10-16 比对组第二轮：复查指出「A×B=N块」前一个该填高度、JSON 填反了，改的那一步
+                        # 也对调对了，而数字格不交给复查改，于是没收）。对调不出新数——两个数原样、只换了格——所以收
+                        out["items"][r]["height_mm"], out["items"][r]["width_mm"] = \
+                            new_rows[r].get("height_mm"), new_rows[r].get("width_mm")
+                        changed.append(f"items[{r}] 高宽（对调）")
                     for cell in wanted:
                         take(f"items[{r}].{cell}", old_rows[r].get(cell), new_rows[r].get(cell),
                              lambda v, rr=r, cc=cell: out["items"][rr].__setitem__(cc, v))
@@ -369,6 +408,35 @@ def merge_fix(original: dict, fixed: dict, breaches: list[Breach], *, source_tex
             refused.append("items：改完行数变了，按位置对不上")
     _drop_cleared_project_line(original, out, changed)
     return out, changed, refused
+
+
+def _swapped(old_row: dict, new_row: dict) -> bool:
+    """这一行的高和宽是不是正好对调了（两格都有数、新高 = 旧宽、新宽 = 旧高、两个数不一样）。"""
+    def num(v):
+        try:
+            return float(str(v).strip())
+        except (TypeError, ValueError):
+            return None
+    oh, ow = num(old_row.get("height_mm")), num(old_row.get("width_mm"))
+    nh, nw = num(new_row.get("height_mm")), num(new_row.get("width_mm"))
+    if None in (oh, ow, nh, nw) or oh == ow:
+        return False
+    return nh == ow and nw == oh
+
+
+def _all_swapped(old_rows: list, new_rows: list) -> bool:
+    """每一行的高宽都正好对调了（高宽一样的那一行不算数、也不拦）。"""
+    hit = False
+    for old, new in zip(old_rows, new_rows):
+        if not isinstance(old, dict) or not isinstance(new, dict):
+            return False
+        if _swapped(old, new):
+            hit = True
+        elif not (str(old.get("height_mm")) == str(new.get("height_mm"))
+                  and str(old.get("width_mm")) == str(new.get("width_mm"))
+                  and str(old.get("height_mm")) == str(old.get("width_mm"))):
+            return False
+    return hit
 
 
 def _drop_cleared_project_line(original: dict, out: dict, changed: list[str]) -> None:

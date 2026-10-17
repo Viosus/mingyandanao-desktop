@@ -223,6 +223,8 @@ class DocPlan:
     #: 程序规则预填的本厂写法（2026-10-09）：格 → 值。确认窗里那一行名字后面标「（本厂缺省）」——
     #: 那是厂里定下的写法，不是猜的；人改了照人填的，清空了就不补
     factory: dict = field(default_factory=dict)
+    #: 几份委外单分开出单据时这一份是哪一张（2026-10-16，`plan_docs_with_layout`）；一份时空着
+    order_no: str = ""
 
 
 def _plan_asks(form, layout: ExcelLayout) -> list[tuple[str, str, str]]:
@@ -247,7 +249,7 @@ def plan_doc_with_layout(src: str | Path, *, layout_key: str,
                          cfg: dict | None = None,
                          progress: Callable[[str], None] | None = None,
                          should_stop=None, notes: str | None = None, reviewed=None,
-                         **_ignored) -> DocPlan:
+                         scope: str = "", **_ignored) -> DocPlan:
     """读文件 + 让 qwen 填表单，**到此为止不落文件**。慢的那一半都在这里，放线程里跑。
 
     `notes`：整理页那段「临时信息」（2026-10-05），并进原文当最后一份；不给 = 老行为。
@@ -263,7 +265,7 @@ def plan_doc_with_layout(src: str | Path, *, layout_key: str,
     if progress is not None:
         progress(f"已读出文件内容：{content.note or ''}")
     form = fill_doc_form(content, layout_key, cfg=cfg, should_stop=should_stop,
-                         reviewed=reviewed)
+                         reviewed=reviewed, scope=scope)
     plan.form = form
     if not form.ok:
         plan.note = form.note or "没填出这份单据。"
@@ -278,6 +280,35 @@ def plan_doc_with_layout(src: str | Path, *, layout_key: str,
     _apply_memory(plan, form, layout_key)
     plan.ok = True
     return plan
+
+
+def plan_docs_with_layout(src, *, layout_key: str, progress: Callable[[str], None] | None = None,
+                          should_stop=None, **kwargs) -> list[DocPlan]:
+    """几份委外单一起转时**一份委外单一份单据**（2026-10-16 用户拍板，`order_split`），别的情形就一份。
+
+    每一份照常走 `plan_doc_with_layout`；不是委外单的那几份（扫描件、图纸、截图）每一份都带上，
+    并告诉模型这一份只开哪一张委外单（`scope`）。「其他」版式不拆（人放进来的空白表就一张）。"""
+    from bll.formats.order_split import split_by_order
+
+    groups = (split_by_order(_paths_of(src)) if layout_key != CUSTOM_LAYOUT else [("", _paths_of(src))])
+    if len(groups) <= 1:
+        return [plan_doc_with_layout(src, layout_key=layout_key, progress=progress,
+                                     should_stop=should_stop, **kwargs)]
+    kwargs.pop("reviewed", None)            # 核过的料单表只对单独一份文件
+    plans: list[DocPlan] = []
+    for i, (order_no, files) in enumerate(groups, 1):
+        if should_stop is not None and should_stop():
+            break
+
+        def _said(text: str, i=i, order_no=order_no) -> None:
+            if progress is not None:
+                progress(f"第 {i} 份 / 共 {len(groups)} 份（委外单 {order_no}）：{text}")
+
+        plan = plan_doc_with_layout([str(p) for p in files], layout_key=layout_key, progress=_said,
+                                    should_stop=should_stop, scope=order_no, **kwargs)
+        plan.order_no = order_no
+        plans.append(plan)
+    return plans
 
 
 def _apply_memory(plan: DocPlan, form, layout_key: str) -> None:
@@ -439,6 +470,24 @@ def export_doc_with_layout(src: str | Path, *, layout_key: str,
     # 不弹确认窗的这条（对话、用例）：空着的格按「我的记忆」里的常用值补，结果里点名（2026-10-06）
     return render_plan(plan, conn=conn, out_path=out_path,
                        filled=dict(plan.remembered) or None)
+
+
+def export_docs_with_layout(src, *, layout_key: str, conn: sqlite3.Connection | None = None,
+                            cfg: dict | None = None, out_path: str | Path | None = None,
+                            progress: Callable[[str], None] | None = None,
+                            should_stop=None, notes: str | None = None,
+                            **_ignored) -> list[tuple[str, str]]:
+    """同 `export_doc_with_layout`，几份委外单一起放进来时一份委外单出一份（2026-10-16，`plan_docs_with_layout`）。
+    回 [(产物路径, 一句话)]；只有一份时与 `export_doc_with_layout` 一样（`out_path` 只对那一份有用）。"""
+    if _SHEET_RENDERERS.get(layout_key) is None:
+        return [export_doc_with_layout(src, layout_key=layout_key, conn=conn, cfg=cfg, out_path=out_path,
+                                       progress=progress, should_stop=should_stop, notes=notes, **_ignored)]
+    plans = plan_docs_with_layout(src, layout_key=layout_key, cfg=cfg, progress=progress,
+                                  should_stop=should_stop, notes=notes, **_ignored)
+    if len(plans) == 1:
+        return [render_plan(plans[0], conn=conn, out_path=out_path,
+                            filled=dict(plans[0].remembered) or None)]
+    return [render_plan(plan, conn=conn, filled=dict(plan.remembered) or None) for plan in plans]
 
 
 #: 版式 key → 中文名（说话用）

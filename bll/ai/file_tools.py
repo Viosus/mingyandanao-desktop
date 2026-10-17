@@ -322,9 +322,13 @@ def convert_file(conn: sqlite3.Connection, args: dict, ctx) -> str:
         if target != "excel":
             return (f"《{_layout_title(layout)}》是照厂里那份真模板填出来的，模板本身就是 Excel，"
                     f"出不了{TARGETS[target]}。要这一种版式就把 target 改成 excel。")
-        path, said = any_export.export_doc_with_layout(
+        # 几份委外单一起转时一份委外单出一份（2026-10-16 用户拍板，`any_export.export_docs_with_layout`）
+        docs = any_export.export_docs_with_layout(
             paths, layout_key=layout, conn=conn, out_path=out_path, should_stop=stop,
             notes=notes)
+        if len(docs) > 1:
+            return _offer_many(conn, ctx, got, docs)
+        path, said = docs[0]
     else:
         path, said = any_export.export_content_as(
             paths, fmt=_FMT_OF[target], conn=conn, layout_key=layout, out_path=out_path,
@@ -471,6 +475,23 @@ def _layout_title(layout: str) -> str:
         if row.key == layout:
             return row.title
     return layout
+
+
+def _offer_many(conn: sqlite3.Connection, ctx, got, docs: list[tuple[str, str]]) -> str:
+    """一次转出几份（几份委外单各出一份单据）：每一份都摆进对话，回给模型的话逐份说。"""
+    lines, offered = [], 0
+    for i, (path, said) in enumerate(docs, 1):
+        if not path:
+            lines.append(f"第 {i} 份没转出来：{said or '原因不明'}")
+            continue
+        fid = _registered_id(conn, path)
+        _offer(ctx, file_id=fid, name=Path(path).name, path=path, note=said)
+        offered += 1
+        lines.append(f"第 {i} 份{f'（文件 #{fid}）' if fid else ''}：{said}")
+    tail = _OFFERED.format(f"（共 {offered} 份）") if offered else ""
+    if got.notes:
+        tail += "　取件说明：" + "；".join(got.notes)
+    return "　".join(lines) + tail
 
 
 def _registered_id(conn: sqlite3.Connection, path: str) -> int | None:

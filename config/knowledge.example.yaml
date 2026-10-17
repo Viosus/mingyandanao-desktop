@@ -110,7 +110,9 @@ rule_learn:
   original_match: 0.5     # 员工那一行在原件里「像几成」才算找到
   leak_min_chars: 2       # 草稿里一段至少几个汉字才查是不是样本原话
   leak_cap: 12            # 最多点几段
-  regress_samples: 2      # 缺省拿几份样本回归（每份照现有规则、照草稿各转一次）
+  regress_samples: 2      # regress_all 关着时缺省拿几份样本回归（每份照现有规则、照草稿各转一次）
+  regress_all: true       # 试规则时拿样本库里全部的样本回归（2026-10-16 用户拍板：比对组一组一份样本，全部要对得上）
+  regress_max: 20         # 全部回归时最多几份（每份要转两次，一份两三分钟）
   parallel: 3             # 几份样本并着转
 
 # 拖进「公司知识」的文件（2026-10-13，bll/knowledge/doc_digest.py）：程序读出全文存成一页「参考资料」

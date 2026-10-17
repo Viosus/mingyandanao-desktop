@@ -35,6 +35,9 @@ class Sample:
     originals: list = field(default_factory=list)
     human: int | None = None
     note: str = ""
+    #: 转这一单时要和原件一起交进去的「临时信息」（2026-10-16 比对组：组1、组4 的员工是看着人手写的那几句开的，
+    #: 回归时不带上它，转出来的天然对不上）
+    notes: str = ""
     status: str = "confirmed"
     created_by: str = ""
 
@@ -43,6 +46,7 @@ class Sample:
 
         return {"编号": self.id, "叫什么": self.title, "版式": self.layout, "原件": [f"#{i}" for i in self.originals],
                 "人工开的": f"#{self.human}" if self.human else "（没有）", "说明": self.note,
+                "临时信息": self.notes or "（没有）",
                 "状态": STATUS_ZH.get(self.status, self.status), "谁存的": self.created_by}
 
 
@@ -70,12 +74,14 @@ def _from_page(page: Page) -> Sample | None:
     human = _ids(data.get("human"))
     return Sample(id=int(page.db_id or 0), title=page.title, layout=str(data.get("layout") or ""),
                   originals=_ids(data.get("originals")), human=human[0] if human else None,
-                  note=str(data.get("note") or ""), status=page.status, created_by=page.updated_by or "")
+                  note=str(data.get("note") or ""), notes=str(data.get("notes") or ""),
+                  status=page.status, created_by=page.updated_by or "")
 
 
 def add(conn, *, originals, human, layout: str, title: str = "", note: str = "",
-        updated_by: str = "") -> tuple[bool, str, int | None]:
-    """存一份样本。回 (成没成, 说给人听的一句, 编号)。文件编号要在库里（`files` 表）真有。"""
+        updated_by: str = "", notes: str = "") -> tuple[bool, str, int | None]:
+    """存一份样本。回 (成没成, 说给人听的一句, 编号)。文件编号要在库里（`files` 表）真有。
+    `notes`：转这一单时要一起交进去的临时信息（回归时照它转）。"""
     from bll.knowledge import store
 
     orig = _ids(originals)
@@ -91,8 +97,10 @@ def add(conn, *, originals, human, layout: str, title: str = "", note: str = "",
     if missing:
         return False, "库里没有这几份文件：" + "、".join(f"#{i}" for i in missing) + "。", None
     title = str(title or "").strip() or f"样本（原件 #{orig[0]}，人工 #{hum[0]}）"
-    body = json.dumps({"originals": orig, "human": hum[0], "layout": layout, "note": str(note or "").strip()},
-                      ensure_ascii=False)
+    data = {"originals": orig, "human": hum[0], "layout": layout, "note": str(note or "").strip()}
+    if str(notes or "").strip():
+        data["notes"] = str(notes).strip()
+    body = json.dumps(data, ensure_ascii=False)
     # 「单据」恒填「规则样本」：没有这个类型的老版本（2026-10-16 之前）装配公司知识时，看见这一格对不上
     # 就跳过这一页（同参考资料那个办法）——不然老版本转合同时会把这段 JSON 当一页公司知识发给模型
     page = Page(slug="", title=title, body=body, kind=SAMPLE_KIND, owner="", status="confirmed",

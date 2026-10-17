@@ -98,7 +98,25 @@ def _cfg() -> dict:
 
 
 def _text_model() -> str:
-    return str((_cfg().get("model") or {}).get("text") or "").strip()
+    """填厂里的单据（合同、订单、对账单，及「其他」版式）用哪个模型：`config/formats.yaml` 的 `model.form`。
+
+    2026-10-16 用户拍板改用强模型（比对组：flash 两遍里有一遍漏行、宽高填反、照抄图纸标注、乱写项目名称）。
+    **留空或没有这一格 = llm.yaml text 段的模型（max）**——升级上来的机器上，装机那天铺下的 formats.yaml
+    没有这一格，照样走 max；那份里写着的 `model.text: qwen3.8-flash` 只管整理成文、订货明细那几条（`ai_convert`）。"""
+    return str((_cfg().get("model") or {}).get("form") or "").strip()
+
+
+def _model_name() -> str:
+    """回执里记的模型名：`model.form` 留空时记 llm.yaml text 段那个（记成空串就看不出这一次用的是谁）。"""
+    name = _text_model()
+    if name:
+        return name
+    try:
+        from bll.ai.llm_client import load_llm_config
+
+        return str(((load_llm_config() or {}).get("text") or {}).get("model") or "").strip()
+    except Exception:  # noqa: BLE001 - 只是回执里的一格，读不出就空着
+        return ""
 
 
 def _thinking() -> bool | None:
@@ -182,6 +200,25 @@ def _tidy_requirements(requirements: str) -> str:
             text = "".join(kept).strip()
             if text or not piece.strip():
                 out.append(text if text else piece)
+    return "\n".join(out)
+
+
+#: 「原片」前面只有厚度、颜色这类字的那一截（「19mm超白钢化原片」「15mm超白原片」）：那不是原片品牌
+_SPEC_SHEET = re.compile(r"^\s*(\d+(\.\d+)?\s*(mm|MM|厘|毫米)?)?\s*(超白玻|超白|白玻|普白|浮法|钢化|半钢化|玻璃)*\s*原片\s*[；;，,。]?\s*")
+
+
+def _drop_spec_sheet(requirements: str) -> str:
+    """加工要求里「〈厚度颜色〉原片；」那一截拿掉（2026-10-16 比对组第二轮：强模型照规则里「〈原片品牌〉原片；精磨四边。」
+    那一行的样子填，原件没写品牌就拿厚度和颜色顶上，「19mm超白钢化原片；精磨四边。」）。原片那半句只写品牌，
+    前面只有厚度、颜色的就不是品牌。「信义原片」「信义超白原片」这种带着别的字的照留。别的一个字不动。"""
+    out = []
+    for line in str(requirements or "").splitlines():
+        got = _SPEC_SHEET.match(line)
+        if got and got.group(0).strip() and got.end() < len(line.rstrip()):
+            line = line[got.end():]
+        elif got and got.end() >= len(line.rstrip()) and line.strip():
+            continue                    # 整行就是「15mm超白原片。」
+        out.append(line)
     return "\n".join(out)
 
 
@@ -406,6 +443,56 @@ def _num(value):
     return parse_num(value)
 
 
+#: 逐片明细里只该是数的那几格
+_ITEM_NUMBER_KEYS = ("height_mm", "width_mm", "qty", "area_m2", "unit_price", "amount")
+#: 数字后面跟着的一截括号说明（「2684（画了三角）」「1（打勾）」）
+_MARK_TAIL = re.compile(r"\s*[（(][^（）()]{0,24}[)）]\s*$")
+#: 数字后面跟着的单位（「7块」「2片」「180元」）：原件手写清单就这么写，模型照抄进了数字格
+_UNIT_TAIL = re.compile(r"(?<=\d)\s*(块|片|件|个|套|樘|张|元|平方米|平方|平米|㎡|m²|mm|毫米)\s*$")
+
+
+def _drop_outsourcing_no(obj, source_text: str, scope: str = ""):
+    """合同号写成了委外单号的清掉（2026-10-16 比对组第二轮：派雅那一份把「委外单号 W2610-0073」填进了合同号）。
+    委外单号是对方的单号，合同号是本厂 ERP 给的，原件上没有就该空着——落地前那道闸只查「在不在原文里」，拦不住它。
+    判据：等于这一份的委外单号（几份委外单分开出时程序知道），或者原文里「委外单号」后面写的就是它。"""
+    if not isinstance(obj, dict):
+        return obj
+    no = _s(obj.get("contract_no"))
+    if not no:
+        return obj
+    key = re.sub(r"\s+", "", no)
+    nos = {re.sub(r"\s+", "", scope)} if scope else set()
+    nos |= {m.group(1) for m in re.finditer(r"委外单号\s*[：:]?\s*[|｜]?\s*([A-Za-z0-9][A-Za-z0-9.\-]*)",
+                                            source_text or "")}
+    if key in nos:
+        return {**obj, "contract_no": None}
+    return obj
+
+
+def _strip_cell_marks(obj):
+    """逐片明细的数字格后面跟着括号里的记号、单位时去掉那一截（2026-10-16 比对组组4、组1）：抄字时手画的记号照写在
+    挨着的那一格后面（「2684（画了三角）」），手写清单写「=7块」，模型连记号、单位一起抄进了数字格，读不成数，
+    那几片的高度、数量就空了（面积、金额、合计跟着全空）。
+    只动那几格数字，去掉之后还得读得成一个数才换，否则照原样；回一份新的，模型交回的那一份不动。"""
+    items = obj.get("items") if isinstance(obj, dict) else None
+    if not isinstance(items, list):
+        return obj
+    cleaned = []
+    for item in items:
+        if not isinstance(item, dict):
+            cleaned.append(item)
+            continue
+        row = dict(item)
+        for key in _ITEM_NUMBER_KEYS:
+            value = row.get(key)
+            if isinstance(value, str) and _num(value) is None:
+                cut = _UNIT_TAIL.sub("", _MARK_TAIL.sub("", value))
+                if _num(cut) is not None:
+                    row[key] = cut
+        cleaned.append(row)
+    return {**obj, "items": cleaned}
+
+
 #: 模板读不出来时的兜底字段表（老写法，逐字保留）。**只在读不到空白原版时用**
 _FALLBACK_FIELDS = (
     '  "customer": "需方（客户）公司全称",\n'
@@ -610,6 +697,18 @@ _NOTES_RULES = (
     ),
 )
 
+def _scope_rules(order_no: str):
+    """几份委外单一起转、一份委外单出一份单据时，这一份只管哪一张（2026-10-16 用户拍板，`order_split`）。
+    同一批里共用的扫描件常常把几张委外单都印着，不说清楚，这一份就会抄到另一张的交期、项目、送货地点。"""
+    return (
+        f"这一次几份委外单是分开出单据的，这一份**只开委外单号 {order_no} 那一张**：",
+        (
+            f"原文里写着别的委外单号的那几页、那几份（同一批的另一张委外单）是另一份单据的，"
+            f"那里面的交货时间、项目、送货地点、加工要求、明细都不要用；只用委外单号 {order_no} 那一张上的。",
+        ),
+    )
+
+
 #: 同上，逐片明细由程序直接从 Excel 读的那一种（`_PROGRAM_RULES` 在场时）：items 不归模型，
 #: 第二条换成「明细的改动不用写进 items」——程序在结果里点名临时信息提到了哪几片（`_program_ignores_notes`）。
 _NOTES_RULES_PROGRAM = (
@@ -703,6 +802,21 @@ _TAIL_MUST_HEAD = "上面「这种单据在格式上的细节」里标了（必�
 _TAIL_NOTES = "标着「临时信息」的那一段是用户手写的更正：它和文件对不上时，以临时信息为准。"
 
 
+#: 抄字时记下的手写记号（`ai_convert.HANDWRITTEN_MARKS` 让视觉模型写成「（画了三角）」这样）
+_MARK_SEEN = re.compile(r"（(画了|圈了|打了叉|划掉|这一行被划掉)")
+
+
+def marks_tail(text: str) -> str:
+    """原文里抄到了手写记号时，原文之后再交代一句怎么用它（2026-10-16 比对组组4）：聊天里说「画三角是15厘，其余是10厘」，
+    订货明细上那几行抄成了「2684（画了三角）」，规则里也写了按记号重新分组，强模型四遍都照底单上印的分组抄——规则在两万多字的
+    提示词中间，模型动笔前读到的最后一段是原件。没有记号时一个字不加（提示词逐字节不变）。"""
+    if not _MARK_SEEN.search(str(text or "")):
+        return ""
+    return ("\n（原文里抄到了手写记号，写成「（画了…）」这样跟在那一格后面。聊天记录、临时信息里说明了记号意思的"
+            "（画了这种记号的是哪种玻璃、其余是哪种），**先按记号定每一行是哪一种**，产品名称、单价跟着改——"
+            "底单上印的产品名称分组是改之前的；记号本身不写进单据，数字格里只填数字。）")
+
+
 def restate_tail(cfg: dict | None = None, *, must_titles=(), notes: bool = False) -> str:
     """原文之后重述的那一小段。关掉或取不到就返回空串。`must_titles`：这一次挑中的必守规则的标题。
     `notes`：原文里有临时信息、旁边还有文件的字（`content.notes_beside_files`）；缺省 False 时逐字节不变。"""
@@ -763,7 +877,7 @@ def _file_count(content: Content) -> int:
 def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
             drawing: bool = False, mixed: bool = False,
             knowledge: str = "", program=None, notes: bool = False,
-            rule_pages=()) -> tuple[str, list[str]]:
+            rule_pages=(), scope: str = "") -> tuple[str, list[str]]:
     """问法。返回 (提示词, 这份模板上的空格 key)。
 
     `files`：这一次并了几份文件（>1 时多给三条「怎么合」的规矩，见 `_MULTI_RULES`）。
@@ -780,6 +894,7 @@ def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
     缺省 False，提示词与以前逐字相同。
     `rule_pages`：`rules` 那一段里的规则页（同序）。给了就在 JSON 每一项后面补「另照规则N」
     （`_with_rule_refs`，2026-10-07）；不给时提示词与以前逐字相同。
+    `scope`：几份委外单分开出单据时这一份的委外单号（2026-10-16，`_scope_rules`）；空 = 提示词与以前逐字相同。
     """
     from bll.formats.excel_layouts import template_picture
 
@@ -807,6 +922,7 @@ def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
                     *rule_blocks,
                     *([_DRAWING_RULES] if drawing else []),
                     *([_MIXED_RULES] if mixed else []),
+                    *([_scope_rules(scope)] if scope else []),
                     *([_NOTES_RULES_PROGRAM if by_program else _NOTES_RULES] if notes else []))
         + ((_RULES_PREAMBLE + f"{rules}\n") if rules.strip() else "")
         + (("\n" + knowledge.strip() + "\n") if knowledge.strip() else "")
@@ -816,12 +932,13 @@ def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
 
 def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                   progress: Callable[[int], None] | None = None,
-                  should_stop=None, reviewed=None) -> FormResult:
+                  should_stop=None, reviewed=None, scope: str = "") -> FormResult:
     """让 qwen 把一份文件的内容填成单据表单。返回可直接渲染的 data / values。
 
     `progress` 只报收到了多少字（2026-10-15 起复查那几步不报进度，`say` 删了）。
     `reviewed`（2026-10-06）：人在逐格核对窗里核过的料单表（`ScanTable`）。给了且勾上了行，逐片明细就用它
-    （同 Excel 料单由程序直接读那一支），不再让模型重读同一张图。"""
+    （同 Excel 料单由程序直接读那一支），不再让模型重读同一张图。
+    `scope`：几份委外单分开出单据时这一份的委外单号（2026-10-16，见 `bll/formats/order_split.py`）。"""
     out = FormResult()
     if not content.ok:
         out.note = content.note
@@ -909,14 +1026,15 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                                knowledge=(knowledge.knowledge_text + "\n\n" + memory_text).strip()
                                if memory_text else knowledge.knowledge_text,
                                program=facts, notes=beside_notes,
-                               rule_pages=knowledge.rule_pages)
+                               rule_pages=knowledge.rule_pages, scope=scope)
     out.rule_titles = [p.title for p in knowledge.rule_pages]
     if content.text.strip():
         # **原文之后再说一遍最硬的那几条**（2026-09-23）：指令全在前面、原文一万多字在后面，
         # 模型动笔前读到的最后一行是原件的落款行。扫描件直发那一支不接（见下面那支的说明）。
         # 规则库里标了必守的那几条，这里再点一次名（2026-09-30）。
         asked = (head + content.text + "\n【原文结束】"
-                 + restate_tail(cfg, must_titles=knowledge.must_titles, notes=beside_notes))
+                 + restate_tail(cfg, must_titles=knowledge.must_titles, notes=beside_notes)
+                 + marks_tail(content.text))
         obj, err = _ask(asked, cfg=cfg, progress=progress, should_stop=should_stop)
         fill_messages = _messages(asked, None)
     else:
@@ -964,6 +1082,8 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                 precedence=ctx.precedence_lines(), protected=ctx.notes_cells(obj))
             out.review = reviewed       # 只进回执（2026-10-15：复查的结论不上屏）
             out.raw = obj
+    obj = _strip_cell_marks(obj)
+    obj = _drop_outsourcing_no(obj, content.text, scope)
     # **落地前逐格核对**（2026-09-23 用户「规则太多，qwen3.8 忘记规则」查出来的真问题）：
     # 这条出签章单据的路此前一道确定性校验都没有——`check_numbers` 的调用方在
     # ai_convert / custom_form / drawing_brief 都有，唯独这里零命中，而唯一的算术闸门
@@ -987,7 +1107,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         from bll.knowledge import rule_stats
 
         said_rows = f"逐片明细 {len(facts.rows)} 行由程序直接从 Excel 读" if facts.has_rows else ""
-        record(layout_key=layout_key, model=_text_model(),
+        record(layout_key=layout_key, model=_model_name(),
                prompt_chars=len(head), source_chars=len(content.text),
                reply_chars=len(json.dumps(obj, ensure_ascii=False)) if obj else 0,
                obj=obj, rules=knowledge.rules, verify=checked,
@@ -1206,7 +1326,8 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         "delivery_date": _date(obj.get("delivery_date")),
         "items": items,
         "contract_extras": extras,
-        "requirements": _drop_product_lines(_tidy_requirements(_s(obj.get("requirements"))), items),
+        "requirements": _drop_spec_sheet(_drop_product_lines(_tidy_requirements(_s(obj.get("requirements"))),
+                                                             items)),
     }
     if _is_contract(layout_key) and _wording().get("order_date_today") is True:
         # 合同的订货时间填开单当天（2026-10-16 用户拍板，本厂资料 `contract_wording.order_date_today`）。
@@ -1372,6 +1493,24 @@ def _totals_from_contract(out: FormResult, data: dict, items: list, facts) -> No
                      + f"正好加出合同上的合计 {_fmt(total)}，没有拿料单重算")
 
 
+_SOURCE_NUMBER = re.compile(r"(?<![\d.])\d[\d,]*(?:\.\d+)?")
+
+
+def _seen_in_source(value: float, source_text: str, tol: float = 0.006) -> bool:
+    """这个数原文里印着没有——按数比、不按字比（原件写 21141.536、这里是 21141.536 加出来的 21141.54 也算）。
+    只给合计金额用：数量、面积这种小数在原文里到处都有，按数找一定找得到，等于没查。"""
+    if not source_text or value is None:
+        return False
+    for m in _SOURCE_NUMBER.finditer(source_text):
+        try:
+            n = float(m.group(0).replace(",", ""))
+        except ValueError:
+            continue
+        if abs(n - float(value)) <= tol:
+            return True
+    return False
+
+
 def _totals(out: FormResult, data: dict, obj: dict, items: list, extras: list, *, source_text: str = "") -> None:
     """合计**不采信模型**：拿明细自己加一遍，对不上就两个都不采用并说清差多少。
 
@@ -1405,6 +1544,11 @@ def _totals(out: FormResult, data: dict, obj: dict, items: list, extras: list, *
             continue
         got = sum(parts)
         said = _num(obj.get(src_key))
+        if said is not None and abs(said - got) > max(0.01, abs(said) * 0.001) \
+                and key == "total_amount" and _seen_in_source(got, source_text):
+            # 模型抄错了哪一格当合计（2026-10-16 比对组：委外单小计行「金额 20241.54 附费 900 总额 21141.54」，
+            # 模型抄了只算玻璃的那一格），而逐行加出来的这个数**原件上印着**：用逐行加出来的，不算对不上
+            said = None
         if said is not None and abs(said - got) > max(0.01, abs(said) * 0.001):
             data[key] = None
             # 模型交回的这个合计在原文里逐字找不到（2026-10-12）：可能是它自己加的，也可能原件只写了大写金额

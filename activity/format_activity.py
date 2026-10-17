@@ -586,11 +586,12 @@ class _DocPlanWorker(QThread):
 
     def run(self) -> None:          # pragma: no cover - 线程体，离屏用例直接调 bll
         try:
-            from bll.formats.any_export import plan_doc_with_layout
+            from bll.formats.any_export import plan_docs_with_layout
 
-            plan = plan_doc_with_layout(self._src, progress=self.progress.emit,
-                                        should_stop=lambda: self._stop, **self._kwargs)
-            self.done.emit(plan, "")
+            # 几份委外单一起转时一份委外单一份单据（2026-10-16 用户拍板），回的是一串；只有一份时一串里就一个
+            plans = plan_docs_with_layout(self._src, progress=self.progress.emit,
+                                          should_stop=lambda: self._stop, **self._kwargs)
+            self.done.emit(plans[0] if len(plans) == 1 else plans, "")
         except Exception as e:  # noqa: BLE001 - 细节进日志，界面给人话
             import sys
 
@@ -3572,13 +3573,45 @@ class FormatActivity(PageDragFeedback, PageActivity):
     def _on_doc_planned(self, plan, why: str, label: str, notes_unused: bool = False) -> None:
         """填完了。缺了格子就先弹窗问，确认了才渲染（渲染不调模型，主线程上就够快）。
 
+        `plan` 是一串时（几份委外单一起转、一份委外单一份单据，2026-10-16）逐份问、逐份出，结果一起说。
         `notes_unused`：框底下写着临时信息、而这一趟没用它（首页交接直接开跑那一趟，2026-10-05）。"""
         if getattr(self, "_closing", False):
             return                   # 正在退出：排队送到的结果不再弹窗、不再登记产物（2026-10-04 复核）
-        if plan is None or not getattr(plan, "ok", False):
-            self._hint.setText(why or getattr(plan, "note", "") or "没填出这份单据。")
+        if isinstance(plan, list):
+            self._on_doc_plans(plan, why, label, notes_unused)
+            return
+        path, said, ok = self._render_planned(plan, why)
+        if not ok:
+            self._hint.setText(said)
             self._show_handoff_note()
             return
+        # 「有 N 格没读出来，单据上空着」不再接在结果后面（2026-10-15：结果只说一句）
+        self._on_export_done(path, self._notes_unused_said(path, said, notes_unused), label)
+
+    def _on_doc_plans(self, plans: list, why: str, label: str, notes_unused: bool) -> None:
+        """几份委外单分开出单据（`any_export.plan_docs_with_layout`）：一份一份问缺漏、一份一份落文件，
+        哪一份「先不出」就只少那一份；结果一句话里逐份说。"""
+        paths, saids = [], []
+        for plan in plans:
+            if getattr(self, "_closing", False):
+                return
+            no = str(getattr(plan, "order_no", "") or "")
+            path, said, _ok = self._render_planned(plan, why, order_no=no)
+            if path:
+                paths.append(path)
+            saids.append(f"委外单 {no}：{said}" if no else said)
+        said = "　".join(x for x in saids if x)
+        if not paths:
+            self._hint.setText(said)
+            self._show_handoff_note()
+            return
+        self._on_export_done("\n".join(paths), self._notes_unused_said(paths[0], said, notes_unused), label)
+
+    def _render_planned(self, plan, why: str, order_no: str = "") -> tuple[str, str, bool]:
+        """一份填好的单据：缺了格子先弹窗问，确认了才渲染。回 (产物路径, 一句话, 出没出成)；
+        没出成时那句话就是原因（没填出来 / 人点了先不出 / 写的时候出错）。"""
+        if plan is None or not getattr(plan, "ok", False):
+            return "", why or getattr(plan, "note", "") or "没填出这份单据。", False
         # 不弹窗时（关了缺漏确认、离屏）也按「我的记忆」补空格（2026-10-06，同对话那条）；弹了窗就以人在窗里的为准
         filled: dict = dict(getattr(plan, "remembered", {}) or {})
         remember: dict = {}
@@ -3586,15 +3619,14 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if plan.asks and self._confirm_missing() and self._exec_dialogs:
             from ui.widgets.missing_info_dialog import MissingInfoDialog
 
-            dlg = MissingInfoDialog(plan.title, plan.asks, self.dialog_parent(),
+            title = f"{plan.title}（委外单 {order_no}）" if order_no else plan.title
+            dlg = MissingInfoDialog(title, plan.asks, self.dialog_parent(),
                                     remembered=getattr(plan, "remembered", {}) or {},
                                     rememberable=getattr(plan, "rememberable", []) or [],
                                     factory=getattr(plan, "factory", {}) or {})
             if dlg.exec() != QDialog.DialogCode.Accepted:
                 # **「先不出」就真的不出**：半份单据比没有单据糟
-                self._hint.setText(f"这一次没有出文件：有 {len(plan.asks)} 格没读出来。")
-                self._show_handoff_note()
-                return
+                return "", f"这一次没有出文件：有 {len(plan.asks)} 格没读出来。", False
             filled = dlg.filled()
             remember = dlg.to_remember()
         from bll.formats.any_export import render_plan
@@ -3608,16 +3640,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
             import sys
 
             print(f"[format] 落单据异常: {exc!r}", file=sys.stderr, flush=True)
-            self._hint.setText("写这份单据的时候出错了。")
-            self._show_handoff_note()
-            return
+            return "", "写这份单据的时候出错了。", False
         finally:
             if conn is not None:
                 conn.close()
         if path and no_db:
             said += f"（这份产物没登记进档案：{no_db}）"
-        # 「有 N 格没读出来，单据上空着」不再接在结果后面（2026-10-15：结果只说一句）
-        self._on_export_done(path, self._notes_unused_said(path, said, notes_unused), label)
+        return path, said, bool(path)
 
     def _remember_answers(self, conn, plan, remember: dict) -> str:
         """缺漏确认窗里勾了「以后都这样」的那几格记进「我的记忆」（2026-10-06）。跟着人的记成人的，

@@ -40,6 +40,11 @@ WHENS = {
     "lowe_one": "配置里只有单层 Low-E",
     "lowe_many": "有一片配置里有两层以上 Low-E",
     "small_piece": "有一片的宽或高小于 N 毫米",
+    # 原件或模型抄回来的加工要求里提到某几个字时（另要一个 about：那几个字）。2026-10-16 比对组组3：彩釉没写哪一面，
+    # 用户拍板「确认窗里问、不预填」——只在这一单有彩釉时问，别的单不问。
+    # **1.0.0 及以前的程序不认这一个条件**（`validate` 回「条件只能是…」、转合同时提示条冒一句参数不对），
+    # 用它的规则要等各台机器升到带它的版本再交进公司库
+    "mentions": "原件或加工要求里提到某几个字",
 }
 #: 做法
 MODES = {
@@ -113,6 +118,12 @@ def validate(type_code: str, params: dict) -> list[str]:
         bad.append("条件只能是：" + "、".join(WHENS.values()))
     if "bare" in p and not isinstance(p.get("bare"), bool):
         bad.append("「整行照写」只能是 true 或 false")
+    if when == "mentions":
+        about = p.get("about")
+        if not isinstance(about, list) or not [w for w in about if str(w).strip()]:
+            bad.append("「提到某几个字时」要写是哪几个字（至少一个）")
+        elif any(len(str(w).strip()) > 10 for w in about):
+            bad.append("「提到某几个字时」每个字最多 10 个字")
     if when == "small_piece":
         try:
             n = int(p.get("n"))
@@ -125,6 +136,9 @@ def validate(type_code: str, params: dict) -> list[str]:
 
 def _when_zh(p: dict) -> str:
     when = str(p.get("when") or "always")
+    if when == "mentions":
+        about = "、".join(f"「{str(w).strip()}」" for w in p.get("about") or [] if str(w).strip())
+        return f"原件或加工要求里提到{about}"
     if when == "small_piece":
         return f"有一片的宽或高小于 {int(p.get('n') or 0)} 毫米"
     return WHENS.get(when, when)
@@ -183,11 +197,15 @@ def _lowe_layers(item: dict) -> int:
     return text.count("\x00")
 
 
-def condition_met(params: dict, items) -> bool:
-    """条件成不成立（只看程序读得出的东西：玻璃配置、每片的宽高）。"""
+def condition_met(params: dict, items, *texts) -> bool:
+    """条件成不成立（只看程序读得出的东西：玻璃配置、每片的宽高；`mentions` 看 `texts`——加工要求与原文）。"""
     when = str(params.get("when") or "always")
     if when == "always":
         return True
+    if when == "mentions":
+        words = [str(w).strip().upper() for w in params.get("about") or [] if str(w).strip()]
+        joined = "\n".join(str(t or "") for t in texts).upper()
+        return any(w in joined for w in words)
     configs = _configs(items)
     if when == "insulated":
         try:
@@ -310,7 +328,7 @@ def apply(rules, requirements: str, source_text: str, items, layout_key: str) ->
         if validate(type_code, params):
             out.flags.append(f"程序规则「{(params or {}).get('name') or ref}」参数不对，这一次没用上。")
             continue
-        if not condition_met(params, items):
+        if not condition_met(params, items, out.requirements, source_text):
             continue
         if _present(params, out.requirements, source_text):
             continue

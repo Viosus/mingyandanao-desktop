@@ -71,7 +71,7 @@ def out_dir() -> Path:
 
 
 def convert(paths, layout_key: str, edits=(), *, out_path: str | Path | None = None,
-            should_stop=None) -> Converted:
+            should_stop=None, notes: str | None = None) -> Converted:
     """按草稿（`edits` 空着 = 照现有规则）把几份原件转成 `layout_key` 那种单据。永不抛。"""
     from bll import errtext
     from bll.formats import any_export
@@ -91,7 +91,8 @@ def convert(paths, layout_key: str, edits=(), *, out_path: str | Path | None = N
     with drafts.drafted(edits):
         try:
             if layout_key in any_export.DOC_LAYOUTS:
-                plan = any_export.plan_doc_with_layout(paths, layout_key=layout_key, should_stop=should_stop)
+                plan = any_export.plan_doc_with_layout(paths, layout_key=layout_key, should_stop=should_stop,
+                                                       notes=notes or None)
                 if not plan.ok:
                     return Converted(note=plan.note or "没填出这份单据。")
                 # 缺漏确认窗当人一路按「照这样出」：程序规则预填的本厂写法、「我的记忆」照填，别的空着
@@ -104,7 +105,8 @@ def convert(paths, layout_key: str, edits=(), *, out_path: str | Path | None = N
                             if not str(filled.get(key) or value or "").strip()]
                 return got
             path, said = any_export.export_content_as(paths, fmt="xlsx", conn=None, layout_key=layout_key,
-                                                      out_path=out_path, should_stop=should_stop)
+                                                      out_path=out_path, should_stop=should_stop,
+                                                      notes=notes or None)
             return Converted(ok=bool(path), path=path, note=said)
         except Exception as exc:  # noqa: BLE001 - 一份转不出不该拖垮别的样本
             import sys
@@ -156,9 +158,42 @@ def forget_baselines() -> None:
 
 # ---------------------------------------------------------------- 对照与回归
 
+def readable_human(path: str, *, should_stop=None) -> str:
+    """员工那份是扫描件（没有文字层的 PDF）时，按「照原样排版」抄成一份 Excel 再拿来对照，抄过的按文件内容记着
+    （2026-10-16 比对组：四组里两组的员工合同是扫描件，`contract_diff` 只读得了有文字层的，回归时这两组一直「对照不了」）。
+    抄出来的字是视觉模型认的，只拿来对照、不进任何业务数据。不是扫描件、或抄不成，照旧交回原来那份。"""
+    import hashlib
+    import shutil
+
+    p = Path(str(path))
+    try:
+        from bll.parsers.pdf_contract import is_contract_pdf
+
+        if not contract_diff._is_pdf(str(p)) or is_contract_pdf(str(p)):
+            return str(p)
+        digest = hashlib.sha256(p.read_bytes()).hexdigest()[:24]
+        cached = out_dir() / "human_copies" / f"{digest}.xlsx"
+        if cached.is_file():
+            return str(cached)
+        from bll.formats.pdf_excel import export_pdf_same_xlsx
+
+        made, _said = export_pdf_same_xlsx(str(p), conn=None, should_stop=should_stop)
+        if not made or not Path(made).is_file():
+            return str(p)
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(made, cached)
+        return str(cached)
+    except Exception as exc:  # noqa: BLE001 - 抄不成就照旧（对照那一步会照实说读不出）
+        import sys
+
+        print(f"[rule_trial] 员工那份没抄成 Excel: {exc!r}", file=sys.stderr, flush=True)
+        return str(p)
+
+
 def compare(human_path: str, made_path: str, *, human_name: str = "", made_name: str = "",
             names: tuple[str, str] = contract_diff.NAMES, cap: int | None = None,
             cfg: dict | None = None) -> dict:
+    human_path = readable_human(human_path)
     return contract_diff.diff_files(human_path, made_path, human_name=human_name, machine_name=made_name,
                                     names=names, cap=cap, cfg=cfg)
 
@@ -173,6 +208,8 @@ class Case:
     originals: list
     human: str
     human_name: str = ""
+    #: 转这一单时一起交进去的临时信息（样本里存着的，2026-10-16）
+    notes: str = ""
 
 
 def _diff_lines(case: Case, made: Converted, cfg: dict | None) -> tuple[list, str]:
@@ -195,7 +232,7 @@ def _one(case: Case, edits, fingerprint: str, should_stop, cfg: dict | None) -> 
     hit = _baseline_get(key)
     if hit is None:
         base = convert(case.originals, case.layout, (), should_stop=should_stop,
-                       out_path=out_dir() / f"样本{case.key}_照现有规则_{stamp}.xlsx")
+                       out_path=out_dir() / f"样本{case.key}_照现有规则_{stamp}.xlsx", notes=case.notes)
         base_lines, base_note = _diff_lines(case, base, cfg)
         if not base_note:
             _baseline_put(key, base_lines, base_note)
@@ -206,7 +243,7 @@ def _one(case: Case, edits, fingerprint: str, should_stop, cfg: dict | None) -> 
     if callable(should_stop) and should_stop():
         return {"样本": case.title, "没跑成": "已停下来了。"}
     made = convert(case.originals, case.layout, edits, should_stop=should_stop,
-                   out_path=out_dir() / f"样本{case.key}_照草稿_{stamp}.xlsx")
+                   out_path=out_dir() / f"样本{case.key}_照草稿_{stamp}.xlsx", notes=case.notes)
     draft_lines, draft_note = _diff_lines(case, made, cfg)
     if draft_note:
         return {"样本": case.title, "没跑成": f"照草稿那一次：{draft_note}"}
@@ -240,5 +277,10 @@ def regress(cases: list[Case], edits, *, should_stop=None, cfg: dict | None = No
 
 
 def regress_count(cfg: dict | None = None) -> int:
-    """缺省拿几份样本回归（`rule_learn.regress_samples`）。"""
-    return _int(_settings(cfg), "regress_samples", 2, 0, 10)
+    """缺省拿几份样本回归。2026-10-16 用户拍板「试规则时自动拿全部组回归」：`rule_learn.regress_all`（缺省开）
+    时是样本库里全部的（最多 `regress_max` 份）；关了才看 `regress_samples`。新加一格而不改 `regress_samples` 的缺省：
+    装过 1.0.0 的机器上那份 knowledge.yaml 里已经写着 `regress_samples: 2`，改缺省到不了它们。"""
+    conf = _settings(cfg)
+    if conf.get("regress_all", True) not in (False, "false", "no", "off", 0, "0"):
+        return _int(conf, "regress_max", 20, 1, 50)
+    return _int(conf, "regress_samples", 2, 0, 10)

@@ -198,6 +198,15 @@ def check_numbers(rows: list[list[str]], source_text: str) -> list[str]:
 
 # ---------------------------------------------------------------- 提取文字
 
+#: 抄字时手写的记号也要抄出来（2026-10-16 比对组组4：订货明细上客户手画了三角，聊天里说「画三角是15厘，其余是10厘」，
+#: 员工照三角改了厚度；而视觉模型逐字抄录时把三角当成墨迹丢掉了，连压在三角底下的高度数字也一起丢了）。
+#: 记号写成字、跟在那一格后面，下一步填表的模型才看得见；记号本身是什么意思由聊天、临时信息、规则说，这里只管抄
+HANDWRITTEN_MARKS = ("手写或画上去的记号也要抄：三角、圆圈、勾、叉、星号、箭头、划掉的字，"
+                     "用括号写在它挨着的那个字或那一格后面（如「2684（画了三角）」「（这一行被划掉）」），"
+                     "记号压着的数字照样抄出来；一个数被划掉或涂黑、旁边另写了一个数的，"
+                     "就在原来那个位置抄成另写的那个数，后面括号写「（改过）」；")
+
+
 def extract_text(content: Content, *, cfg: dict | None = None,
                  progress: Callable[[int], None] | None = None,
                  should_stop=None) -> AiText:
@@ -239,6 +248,7 @@ def extract_text(content: Content, *, cfg: dict | None = None,
         obj, err, transient = _ask_text_x(
             "请把这份 PDF 里能看到的全部文字逐字抄录下来，按阅读顺序一行一行写；"
             "表格按行写、格与格之间用竖线「|」隔开；看不清的字写「？」，"
+            + HANDWRITTEN_MARKS +
             "不要补全、不要翻译、不要解释、不要加任何原件上没有的内容。"
             "只输出一个 JSON 对象：{\"text\": \"抄录的全文\"}",
             cfg=cfg, progress=progress, pdf=content.raw_pdf, should_stop=should_stop)
@@ -258,6 +268,7 @@ def extract_text(content: Content, *, cfg: dict | None = None,
 
     prompt = ("请把图上能看到的全部文字逐字抄录下来，按图上的阅读顺序、一行一行写；"
               "表格按行写、格与格之间用竖线「|」隔开；看不清的字写「？」，"
+              + HANDWRITTEN_MARKS +
               "不要补全、不要翻译、不要解释、不要加任何图上没有的内容。"
               "只输出一个 JSON 对象：{\"text\": \"抄录的全文\"}"
               + ("。这是多页文件，按页顺序抄，每页开头写「【第 N 页】」。"

@@ -166,9 +166,20 @@ def test_totals_that_disagree_are_left_blank_with_a_reason(monkeypatch) -> None:
     from bll.formats.ai_form import fill_doc_form
 
     _stub(monkeypatch, _payload(total_amount="99999.99"))
-    form = fill_doc_form(_content(), "contract")
+    # 原文里的合计那一格拿掉（逐行加出来的 93395.15 原件上要是印着，就用它，见下一条）
+    form = fill_doc_form(_content(_SOURCE.replace("93395.15", "")), "contract")
     assert form.data["total_amount"] is None
     assert any("合计金额对不上" in f and "99999.99" in f for f in form.flags), form.flags
+
+
+def test_a_wrong_total_from_the_model_gives_way_to_the_row_sum_printed_on_the_original(monkeypatch) -> None:
+    """2026-10-16 比对组：模型抄了只算玻璃的「金额」当合计，逐行加上附加费的那个数原件上就印着（「总额」）——用它。"""
+    from bll.formats.ai_form import fill_doc_form
+
+    _stub(monkeypatch, _payload(total_amount="99999.99"))
+    form = fill_doc_form(_content(), "contract")                     # 原文里印着 93395.15
+    assert abs(form.data["total_amount"] - 93395.15) < 0.01
+    assert not any("合计金额对不上" in f for f in form.flags), form.flags
 
 
 def test_missing_deposit_or_balance_drops_both(monkeypatch) -> None:

@@ -177,7 +177,10 @@ def contract_diff(conn, args: dict, ctx=None) -> str:
     got, why = _fetch(conn, [human, made])
     if got is None:
         return why
-    result = cdiff.diff(cdiff.read_contract(got.paths[0], got.names[0]),
+    from bll.rules.trial import readable_human
+
+    # 员工那份是扫描件时先照原样抄成 Excel 再对（2026-10-16，抄过的记着）
+    result = cdiff.diff(cdiff.read_contract(readable_human(got.paths[0]), got.names[0]),
                         cdiff.read_contract(got.paths[1], got.names[1]))
     originals = _id_list(args.get("original_file_ids"))
     if not originals:
@@ -231,7 +234,8 @@ def _sample_cases(conn, args: dict, layout: str, original_ids: list[int]) -> tup
             continue
         cases.append(trial.Case(key=str(s.id), title=title,
                                 layout=s.layout if s.layout in trial.DIFF_LAYOUTS else layout,
-                                originals=og.paths, human=hg.paths[0], human_name=hg.names[0]))
+                                originals=og.paths, human=hg.paths[0], human_name=hg.names[0],
+                                notes=s.notes))
     return cases, notes
 
 
@@ -294,7 +298,8 @@ def rule_trial(conn, args: dict, ctx=None) -> str:
 
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="rule-trial-main") as pool:
         main = pool.submit(trial.convert, got.paths, layout, edits, should_stop=stop,
-                           out_path=trial.out_dir() / f"{got.stem}_试转_{clock.stamp()}.xlsx")
+                           out_path=trial.out_dir() / f"{got.stem}_试转_{clock.stamp()}.xlsx",
+                           notes=str(args.get("notes") or "").strip() or None)
         regressed = trial.regress(cases, edits, should_stop=stop) if cases else []
         made = main.result()
     if callable(stop) and stop():
@@ -425,7 +430,7 @@ def rule_sample_add(conn, args: dict, ctx=None) -> str:
     originals = _id_list(args.get("file_ids")) or [fid for fid in context_ids(ctx) if fid != human]
     _ok, said, _sid = samples.add(conn, originals=originals, human=human, layout=str(args.get("layout") or "contract"),
                                   title=str(args.get("title") or ""), note=str(args.get("note") or ""),
-                                  updated_by=_who())
+                                  updated_by=_who(), notes=str(args.get("notes") or ""))
     return said
 
 
@@ -440,7 +445,11 @@ def preview_rule_sample_add(conn, args: dict) -> list[str]:
     title = str(args.get("title") or "").strip()
     head = f"存一份规则样本{f'「{title}」' if title else ''}"
     layout = str(args.get("layout") or "contract")
-    return [f"动的是：{head}：原件 {what}，员工开的 {who}（{_layout_zh(layout)}）"]
+    lines = [f"动的是：{head}：原件 {what}，员工开的 {who}（{_layout_zh(layout)}）"]
+    notes = str(args.get("notes") or "").strip()
+    if notes:
+        lines.append(f"临时信息：{notes}")
+    return lines
 
 
 def rule_sample_delete(conn, args: dict) -> str:

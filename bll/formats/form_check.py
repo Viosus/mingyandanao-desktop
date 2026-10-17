@@ -186,6 +186,15 @@ def _charge_areas(h, w, q) -> list[float]:
     return out
 
 
+def _stale_amount(amount: float, area, want, price: float, prices: list, tol: float) -> bool:
+    """这一行的金额对不上「面积 × 这一行的单价」，却正好等于「面积 × 另一行的单价」。"""
+    bases = ([area] if area is not None else []) + list(want or [])
+    if not bases or any(_close(amount, b * price, tol) for b in bases):
+        return False
+    others = {p for p in prices if p is not None and not _close(p, price, 0.0001)}
+    return any(_close(amount, b * p, tol) for b in bases for p in others)
+
+
 def _check_items(obj: dict, source: str, tol: float, rep: VerifyReport, *,
                  has_source: bool = True) -> None:
     """逐片那几格。**只清那一格，不丢整行**（丢整行等于替人删了一片玻璃）。
@@ -195,6 +204,7 @@ def _check_items(obj: dict, source: str, tol: float, rep: VerifyReport, *,
     ① 那段（宽 / 高 / 数量 / 单价必须在原文里）**必须整条跳过**——原文是空的，
     `num_in_text` 必然返回 False，跑下去会把正确的宽高数量单价四格全清掉（实跑验证过）。
     """
+    prices = [_num(raw.get("unit_price")) for raw in obj.get("items") or [] if isinstance(raw, dict)]
     for i, raw in enumerate(obj.get("items") or [], start=1):
         if not isinstance(raw, dict):
             continue
@@ -243,6 +253,13 @@ def _check_items(obj: dict, source: str, tol: float, rep: VerifyReport, *,
                     rep.flags.append(
                         f"第 {i} 行的金额 {_fmt(amount)} 原文里没有，按面积 × 单价算出来是"
                         f" {_fmt(base * price)}，对不上，这一格空着了")
+            elif base is not None and price is not None and _stale_amount(amount, area, want, price, prices, tol):
+                # 原文里有这个数，可它是按**别的单价**算的（2026-10-16 比对组组4：改单之后这一片的单价从 130 改成 80，
+                # 模型把旧金额 875.65 照抄了，875.65 在原件里——原先「在原文里就放行」）。只认「正好等于面积 × 另一行的单价」
+                # 这一种，最低计费面积那种（同一个单价、面积不同）照旧放行
+                raw["amount"] = None
+                rep.cleared += 1
+                rep.flags.append(f"第 {i} 行的金额 {_fmt(amount)} 是按别的单价算的，和这一行的单价对不上，这一格空着了")
 
 
 def _check_not_self(obj: dict, rep: VerifyReport) -> None:

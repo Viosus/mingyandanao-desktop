@@ -198,8 +198,167 @@ def read_contract(path: str | Path, name: str = "") -> ContractDoc:
     doc.totals["应结算货款"] = contract.balance_due
     products = [p.product for p in doc.pieces] or [r.product_config for r in contract.price_rows]
     doc.products = list(dict.fromkeys(x for x in products if str(x or "").strip()))
+    _fill_from_cells(doc)
+    if not doc.pieces:
+        got = _pieces_from_cells(doc.path)
+        if got:
+            doc.pieces = got
+            doc.notes = [x for x in doc.notes if "没读出逐片明细" not in x]
+            doc.products = list(dict.fromkeys(x for x in [p.product for p in got] + list(doc.products)
+                                              if str(x or "").strip()))
     doc.ok = True
     return doc
+
+
+# ---------------------------------------------------------------- 按格子位置补读（照原样排版抄出来的那种表）
+
+_STOP_WORDS = ("公司名称", "开户行", "账号", "账", "行号", "备注", "以下为空白")
+
+
+def _grids_of(path: str) -> list[list[list[str]]]:
+    """每一张工作表的格子（字）。读不出回 []。"""
+    try:
+        from bll.check.table_read import read_grids
+        from bll.formats.sniff import sheet_format
+
+        grids = read_grids(path, fmt=sheet_format(path))
+    except Exception:  # noqa: BLE001 - 补读不成就算了，原来读出的照用
+        return []
+    return [g[1] for g in grids]
+
+
+def _grid_of(path: str) -> list[list[str]]:
+    """第一张工作表的格子（字）。读不出回 []。"""
+    grids = _grids_of(path)
+    return grids[0] if grids else []
+
+
+def _pieces_from_cells(path: str) -> list[Piece]:
+    """按位置读逐片（照原样抄出来的那种表：「高度(mm) 宽度W(mm)」挤在一格里，按表头认不出列）：表头那一行有「编号」，
+    下面每一行编号那一格有字、右边跟着六个数，就照厂里单据的列序读成 高、宽、数量、面积、单价、金额；
+    「产品名称：」那一行管到下一个为止。凑不齐六个数的行（价档汇总、小计、合计）不算。"""
+    out: list[Piece] = []
+    for grid in _grids_of(path):
+        head = next(((r, c) for r, row in enumerate(grid) for c, x in enumerate(row) if _fold(x) == "编号"), None)
+        if head is None:
+            continue
+        hr, nc = head
+        product = ""
+        for row in grid[hr + 1:]:
+            first = next((str(x).strip() for x in row if str(x).strip()), "")
+            got = re.match(r"^产品名称\s*[：:]\s*(.+)$", first)
+            if got:
+                product = got.group(1).strip()
+                continue
+            no = str(row[nc]).strip() if nc < len(row) else ""
+            if not no or _money(no) is not None and re.fullmatch(r"[\d.,]+", no):
+                continue
+            nums = []
+            for x in row[nc + 1:]:
+                if not _fold(x):
+                    continue
+                v = _money(x)
+                if v is None or not re.fullmatch(r"[¥￥]?[\d,]+(?:\.\d+)?", _fold(x)):
+                    continue
+                nums.append(v)
+            if len(nums) < 6:
+                continue
+            h, w, q, area, price, amount = nums[-6:]
+            out.append(Piece(product=product, glass_no=no, height=h, width=w, qty=q, area=area,
+                             unit_price=price, amount=amount))
+    return out
+
+
+def _money(text: str):
+    got = re.search(r"([\d,]+(?:\.\d+)?)", str(text or "").replace("¥", "").replace("￥", ""))
+    if not got:
+        return None
+    try:
+        return float(got.group(1).replace(",", ""))
+    except ValueError:
+        return None
+
+
+def _right_number(row: list[str], c: int):
+    for cell in row[c + 1:]:
+        if _fold(cell):
+            return _money(cell)
+    return None
+
+
+def _fill_from_cells(doc: ContractDoc) -> None:
+    """员工那份是扫描件、按「照原样排版」抄成 Excel 的（2026-10-16 比对组：组1、组4 的员工合同是扫描件）：
+    字都在，只是一格一格按原件的位置摆——加工要求一行一格、「合 计」两个字和数字差一行、需方连着标签写在一格里，
+    `parse_contract` 认不出这几样。这里只**补原来没读出的那几样**，读出了的一格不动。"""
+    grid = _grid_of(doc.path)
+    if not grid:
+        return
+    cells = [(r, c, str(t or "").strip()) for r, row in enumerate(grid) for c, t in enumerate(row)
+             if str(t or "").strip()]
+    if not str(doc.head.get("customer") or "").strip():
+        for _r, _c, t in cells:
+            got = re.match(r"^需\s*方\s*[：:]\s*(\S.*)$", t)
+            if got and "单" not in _fold(got.group(1))[:1]:
+                doc.head["customer"] = got.group(1).strip()
+                break
+    if not str(doc.head.get("pickup_method") or "").strip():
+        ticked = [w for w in ("代办运输", "自提") for _r, _c, t in cells
+                  if re.search(w + r"\s*[（(]\s*√\s*[）)]", t)]       # 合同模板上打的就是「√」
+        if len(ticked) == 1:
+            doc.head["pickup_method"] = ticked[0]
+    if not doc.requirements:
+        anchor = next(((r, c, t) for r, c, t in cells if re.match(r"^加工要求\s*[：:]?", t)), None)
+        if anchor is not None:
+            ar, ac, at = anchor
+            lines = [re.sub(r"^加工要求\s*[：:]?\s*", "", at)]
+            empty = 0
+            for r in range(ar + 1, len(grid)):
+                row = grid[r]
+                if any(_fold(x).startswith(_STOP_WORDS) for x in row[max(0, ac - 1):]):
+                    break
+                # 照原样抄出来的那几行常常比标题往右挪一两格（组4：「加工要求:」在 X 列、条目在 Y 列）
+                text = next((str(row[c]).strip() for c in range(ac, min(ac + 3, len(row))) if str(row[c]).strip()), "")
+                if text:
+                    lines.append(text)
+                    empty = 0
+                else:
+                    empty += 1
+                    if empty > 6:
+                        break
+            doc.requirements, doc.numbered = _requirements("\n".join(x for x in lines if x))
+    totals = doc.totals
+    if totals.get("合计金额") is None or totals.get("合计面积") is None or totals.get("合计数量") is None:
+        head_row = next((r for r, row in enumerate(grid)
+                         if any(_fold(x).startswith("数量") for x in row) and any("面积" in _fold(x) for x in row)), None)
+        mark = next((r for r, row in enumerate(grid)
+                     if any(_fold(x) == "合计" for x in row)
+                     or ("合" in [_fold(x) for x in row] and "计" in [_fold(x) for x in row])), None)
+        if head_row is not None and mark is not None:
+            head = grid[head_row]
+            cols = {"合计数量": next((c for c, x in enumerate(head) if _fold(x).startswith("数量")), None),
+                    "合计面积": next((c for c, x in enumerate(head) if "面积" in _fold(x)), None),
+                    "合计金额": next((c for c, x in enumerate(head) if _fold(x).startswith("金额")), None)}
+            for r in (mark, mark - 1, mark + 1, mark - 2, mark + 2):
+                if not 0 <= r < len(grid):
+                    continue
+                row = grid[r]
+                got = {k: _money(row[c]) for k, c in cols.items() if c is not None and c < len(row) and _fold(row[c])}
+                if got.get("合计金额") is not None:
+                    for k, v in got.items():
+                        if totals.get(k) is None and v is not None:
+                            totals[k] = int(v) if k == "合计数量" and float(v).is_integer() else v
+                    break
+    for key, word in (("预付定金", "预付定金"), ("应结算货款", "应结算货款")):
+        if totals.get(key) is not None:
+            continue
+        for r, c, t in cells:
+            if word not in _fold(t):
+                continue
+            tail = re.split(r"[：:]", t, maxsplit=1)
+            value = _money(tail[1]) if len(tail) > 1 and _fold(tail[1]) else _right_number(grid[r], c)
+            if value is not None:
+                totals[key] = value
+            break
 
 
 def _settings(cfg: dict | None = None) -> dict:

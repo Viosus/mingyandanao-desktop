@@ -210,6 +210,20 @@ def _col(cols: dict[str, int], name: str) -> int:
     return cols.get(name, -1)
 
 
+#: 「标识」那一格像编号：字母或数字开头（委外单上见过「/261007-J013-C2F1」这种斜杠开头的，不当编号）
+_MARK_ID_RE = re.compile(r"[0-9A-Za-z]")
+
+
+def _glass_no(sheet: xlrd.sheet.Sheet, r: int, cols: dict[str, int]) -> str:
+    """这一片的编号（2026-10-16 比对组组2、用户拍板）：表上有「标识」列且这一格像编号就取它，
+    否则取「编号」那一列（委外单上就是「分架编号」）。两份委外单员工各用了一种：皇派那份标识是
+    126101000900010、员工写的就是它；派雅那份标识是「/261007-J013-C2F1」，员工写的是分架编号。"""
+    mark = _text(sheet, r, _col(cols, "mark")).strip() if "mark" in cols else ""
+    if mark and _MARK_ID_RE.match(mark):
+        return mark
+    return _text(sheet, r, _col(cols, "glass_no"))
+
+
 def _after_colon(text: str) -> str:
     return re.split(r"[：:]", text, maxsplit=1)[-1].strip()
 
@@ -221,6 +235,8 @@ def _map_header_cell(compact: str, cols: dict[str, int], c: int) -> None:
 
     if compact == "序号":
         put("seq")
+    elif compact == "标识":                 # 委外单的「标识」：编号优先取它，见 `_glass_no`（2026-10-16 比对组）
+        put("mark")
     elif compact.endswith("编号"):          # 「编号」/「玻璃编号」
         put("glass_no")
     elif compact.startswith("高度"):
@@ -397,7 +413,7 @@ def find_piece_table(sheet: xlrd.sheet.Sheet) -> PieceTable | None:
             seq = _num(sheet, r, _col(cols, "seq"))
             table.rows.append(PieceRow(
                 product_config=config,
-                glass_no=_text(sheet, r, _col(cols, "glass_no")),
+                glass_no=_glass_no(sheet, r, cols),
                 seq=int(seq) if seq is not None else None,
                 width_mm=width,
                 height_mm=height,

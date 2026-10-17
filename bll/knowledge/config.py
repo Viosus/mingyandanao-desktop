@@ -62,7 +62,9 @@ DEFAULTS: dict = {
     # leak_min_chars / leak_cap：草稿里一段至少几个汉字才查、最多点几段；regress_samples：缺省拿几份样本回归（每份要转两次）；
     # parallel：几份样本并着转
     "rule_learn": {"area_tol": 0.001, "money_tol": 0.1, "list_cap": 30, "original_match": 0.5,
-                   "leak_min_chars": 2, "leak_cap": 12, "regress_samples": 2, "parallel": 3},
+                   "leak_min_chars": 2, "leak_cap": 12, "regress_samples": 2, "parallel": 3,
+                   # regress_all：试规则时拿样本库里全部的回归（最多 regress_max 份，2026-10-16 用户拍板）
+                   "regress_all": True, "regress_max": 20},
 }
 
 

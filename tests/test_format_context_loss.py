@@ -320,9 +320,10 @@ def test_chat_convert_passes_what_the_user_said_as_notes(monkeypatch) -> None:
 
     def fake_export(paths, **kw):
         seen.update(kw)
-        return "D:/x.xlsx", "好了"
+        return [("D:/x.xlsx", "好了")]
 
-    monkeypatch.setattr(any_export, "export_doc_with_layout", fake_export)
+    # 2026-10-16 起对话走 `export_docs_with_layout`（几份委外单一起放进来时一份委外单出一份）
+    monkeypatch.setattr(any_export, "export_docs_with_layout", fake_export)
     ctx = SimpleNamespace(should_stop=None, context_files=[], outputs=[])
     file_tools.convert_file(None, {"file_ids": [3], "target": "excel", "layout": "contract",
                                    "notes": "交期改 10 月 8 日"}, ctx)
