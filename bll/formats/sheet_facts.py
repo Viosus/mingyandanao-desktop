@@ -306,12 +306,96 @@ def _skeleton(text: str, inserts: tuple[str, ...]) -> str:
     return out
 
 
-def apply_config_names(rows: list[dict], answer, *, cfg: dict | None = None) -> tuple[int, list[str]]:
+import re as _re
+import unicodedata as _ud
+
+_NUM_RE = _re.compile(r"\d+(?:\.\d+)?")
+_SEP_RE = _re.compile(r"[+/]")
+_LETTERS_RE = _re.compile(r"[A-Z]+")
+_PAREN_RE = _re.compile(r"[(]([^()]*)[)]")
+_CJK_RUN_RE = _re.compile(r"[一-鿿]+")
+#: 「厚度数字后面的 C」是超白（锦绣前程等厂的写法，`8C半钢弯钢`）——只有这时 C 可以写成「超白」
+_C_SUPER_RE = _re.compile(r"\d(?:MM|厘)?C(?![A-Z])")
+#: 一片玻璃上改了就是另一种玻璃的那几样（有没有要两边一样）
+_KEEP_MARKS = ("弯", "均质", "暖边", "铝", "结", "夹层", "夹胶")
+_LOWE_MARKS = ("LOW-E", "LOWE", "LOW E", "双银", "单银", "三银", "镀膜")
+
+
+def _norm_config(text: str) -> str:
+    return _ud.normalize("NFKC", str(text or "")).upper().replace("＋", "+").replace("／", "/")
+
+
+def _temper(layer: str) -> str:
+    if "钢" not in layer:
+        return ""
+    return "半钢" if "半" in layer else "钢化"
+
+
+def _color(layer: str) -> str:
+    if "超白" in layer or _C_SUPER_RE.search(layer):
+        return "超白"
+    if "白玻" in layer:
+        return "白玻"
+    return ""
+
+
+def _config_safe(src: str, dst: str, context: str) -> str:
+    """模型照本厂规则改写的配置名**会不会切错玻璃**。回「哪里不对」，空 = 收。
+
+    2026-10-16 比对组第二组：Excel 料单（新华强委外单）由程序读逐片，配置名原先只许补「mm」「化」两个字，
+    「15mm超白(半钢)/3.04PVB/15mm超白(半钢)」照规则 8 写成「15mm超白半钢化+3.04PVB（透明）+15mm超白半钢化」
+    （人工合同就是这么写的）一律被拒、照原文印。改成只守「改了就是另一种玻璃」的那几样，写法交给规则：
+    - 数字一个不改、先后不变（厚度、胶片厚度、中空层、膜系号里的数）；
+    - 几层几片不变（`+` 与 `/` 都算片与片之间的分隔）；
+    - 每一片：钢化还是半钢化、超白还是白玻、弯、均质、Low-E、暖边 / 铝条、(结) 两边一样；
+      原文这一片没写颜色的，只许写成别的片上写着的那种颜色（规则 8：照同一组夹层里另一片的颜色写）；
+    - 字母（PVB、SGP、Ar、A、膜系号、(T)）一个不丢、不添，只许多出 mm、「8C」的 C 写成超白；
+    - 新加的括号里的字（「（透明）」）要在原件里找得到，否则不收。
+    """
+    s, d = _norm_config(src), _norm_config(dst)
+    if _NUM_RE.findall(s) != _NUM_RE.findall(d):
+        return "改了数字"
+    s_layers, d_layers = _SEP_RE.split(s), _SEP_RE.split(d)
+    if len(s_layers) != len(d_layers):
+        return "改了层数"
+    s_colors = {c for c in (_color(x) for x in s_layers) if c}
+    for a, b in zip(s_layers, d_layers):
+        if _temper(a) != _temper(b):
+            return "改了钢化程度"
+        ca, cb = _color(a), _color(b)
+        if ca and ca != cb:
+            return "改了玻璃颜色"
+        if not ca and cb and cb not in s_colors:
+            return "添了原文里没有的玻璃颜色"
+        if any((m in a) != (m in b) for m in _KEEP_MARKS):
+            return "改了弯、均质、间隔条这类工艺"
+        if any(m in a for m in _LOWE_MARKS) != any(m in b for m in _LOWE_MARKS):
+            return "改了镀膜"
+    s_letters = set(_LETTERS_RE.findall(s.replace("MM", " ")))
+    d_letters = set(_LETTERS_RE.findall(d.replace("MM", " ")))
+    if _C_SUPER_RE.search(s):
+        s_letters.discard("C")
+    if not d_letters <= s_letters | {"C"} or not s_letters - {"C"} <= d_letters:
+        return "改了字母（胶片、膜系、中空层）"
+    old_parens = set(_PAREN_RE.findall(s))
+    ctx = _norm_config(context)
+    for inner in _PAREN_RE.findall(d):
+        if inner in old_parens:
+            continue
+        for run in _CJK_RUN_RE.findall(inner):
+            if run not in ctx and run not in s:
+                return f"括号里添了原件里没有的「{run}」"
+    return ""
+
+
+def apply_config_names(rows: list[dict], answer, *, cfg: dict | None = None,
+                       context: str = "") -> tuple[int, list[str]]:
     """把模型交回的「原文 → 写成」用到逐片行上（**就地改** `rows`）。返回 (改了几种写法, 没采用的说明)。
 
-    **只许多出 `allowed_inserts` 那几个字**：两边都去掉那几个字之后必须逐字相同，
-    否则不采用、照原文印——模型改到了数字、层数、括号或别的字，那是改坏了配置，
-    而配置印错就是切错玻璃。模型没交回、交回的不是列表，一律照原文。
+    两道闸任一道过了就收：只多出 `allowed_inserts` 那几个字（老的那道，两边去掉那几个字后逐字相同）；
+    或者 `_config_safe`——数字、层数、每一片的钢化程度 / 颜色 / 弯 / 均质 / 镀膜 / 间隔条、字母都没动
+    （2026-10-16，见 `_config_safe`）。两道都过不了就不采用、照原文印：配置印错就是切错玻璃。
+    `context`：原件的全文，新加的括号说明（「（透明）」）要在里面找得到。模型没交回、交回的不是列表，一律照原文。
     """
     if not isinstance(answer, list):
         return 0, []
@@ -326,9 +410,10 @@ def apply_config_names(rows: list[dict], answer, *, cfg: dict | None = None) -> 
         if not src or not dst or src == dst:
             continue
         if _skeleton(src, inserts) != _skeleton(dst, inserts):
-            rejected.append(f"玻璃配置「{src}」写成「{dst}」的改动超出了规矩里说的那几个字"
-                            f"（只许补{'、'.join(inserts)}），没采用、照原文印")
-            continue
+            why = _config_safe(src, dst, context)
+            if why:
+                rejected.append(f"玻璃配置「{src}」写成「{dst}」{why}，没采用、照原文印")
+                continue
         mapping[src] = dst
     used: set[str] = set()
     for row in rows:

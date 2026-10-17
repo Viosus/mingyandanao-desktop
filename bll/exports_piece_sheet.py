@@ -544,6 +544,19 @@ def copy_sheet_into(wb, src, title: str):
     return dst
 
 
+#: 表体里数字格的显示格式（2026-10-16 比对组）：员工的合同面积 4 位、单价与金额 2 位（「180.00」「13900.57」）。
+#: 原先一律「常规」——从委外单读来的金额印成「18492.0689」，单价印成「180」
+NUMBER_FORMATS = {"area": "0.0000", "unit_price": "0.00", "amount": "0.00"}
+
+
+def _put_number(cell, role: str, value) -> None:
+    """写一格；是数字就按它那一列的显示格式（`NUMBER_FORMATS`）。字（「300元/个」、公式）照原样写。"""
+    cell.value = value
+    fmt = NUMBER_FORMATS.get(role)
+    if fmt and isinstance(value, (int, float)) and not isinstance(value, bool):
+        cell.number_format = fmt
+
+
 def _copy_cell(src, dst) -> None:
     from copy import copy
 
@@ -631,7 +644,7 @@ def render_sheet(wb, src, layout: Layout, body: list[dict], totals: dict,
             dst.cell(row=r, column=1).value = _SUBTOTAL_ANCHOR
             for role in ("qty", "area", "amount"):
                 if role in cols:
-                    dst.cell(row=r, column=cols[role]).value = data.get(role)
+                    _put_number(dst.cell(row=r, column=cols[role]), role, data.get(role))
             _merge_through(dst, r, cols.get("qty"))
             continue
         if kind == "extra":
@@ -640,7 +653,7 @@ def render_sheet(wb, src, layout: Layout, body: list[dict], totals: dict,
             if "unit_price" in cols:
                 dst.cell(row=r, column=cols["unit_price"]).value = data.get("price_text") or None
             if "amount" in cols:
-                dst.cell(row=r, column=cols["amount"]).value = data.get("amount")
+                _put_number(dst.cell(row=r, column=cols["amount"]), "amount", data.get("amount"))
             _merge_through(dst, r, cols.get("unit_price"))
             continue
         seq += 1
@@ -650,7 +663,7 @@ def render_sheet(wb, src, layout: Layout, body: list[dict], totals: dict,
             dst.cell(row=r, column=cols["glass_no"]).value = data.get("glass_no") or None
         for role in ("height", "width", "qty", "area", "unit_price", "amount"):
             if role in cols:
-                dst.cell(row=r, column=cols[role]).value = data.get(role)
+                _put_number(dst.cell(row=r, column=cols[role]), role, data.get(role))
         if data.get("height") is None and data.get("width") is None and data.get("qty") is None:
             # 尺寸档那种行（「6米以内具体尺寸见料单」）：高度 / 宽度 / 数量本来就没有，
             # 真实合同把前几列并成一格让那句话写得下（samples/26.8.13 山东冠鲁实测）。
@@ -673,7 +686,7 @@ def render_sheet(wb, src, layout: Layout, body: list[dict], totals: dict,
     new_total = total_row + offset
     for role, key in (("qty", "qty"), ("area", "area"), ("amount", "amount")):
         if role in cols:
-            dst.cell(row=new_total, column=cols[role]).value = totals.get(key)
+            _put_number(dst.cell(row=new_total, column=cols[role]), role, totals.get(key))
 
     def shift(row: int) -> int:
         if row <= group_row:
@@ -765,6 +778,7 @@ def write_after_label(ws, row: int, label: str, value) -> bool:
                 after = max(after, rng.max_col + 1)
         if after > ws.max_column:
             return False
-        ws.cell(row=row, column=after).value = value
+        # 写在标签右边的都是钱（定金、应结算货款、合计金额…）：照员工的合同印两位小数（「15000.00」）
+        _put_number(ws.cell(row=row, column=after), "amount", value)
         return True
     return False

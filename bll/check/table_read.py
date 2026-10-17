@@ -19,6 +19,8 @@
   猜错了不该是个死结——`GenericTable.header_row` 与 `note` 都端出来，界面上可以换。
 - **一个格子都不改**：数字、日期、前后空格原样留成字符串，归一与容差是比对那一步的事
   （`bll/check/semantics.py` / `generic_diff.py`）。这里只负责「把表摆平」。
+  「原样」指**表上显示的样子**（2026-10-16）：xls 的日期格写成 `2026/10/27` 而不是序号 `46322`，
+  显示格式里写死了说明字的数字格接上那几个字（`单价:1175`），见 `_xls_text`。
 - **空行不算数据行，但行号照原样记**（跳过不等于重新编号）。
 - 读不出来就返回空表 + 中文原因，**不抛**（铁律 6）；调用方照样把这份文件列出来。
 - 纯 bll 零 Qt。
@@ -27,6 +29,8 @@
 from __future__ import annotations
 
 import csv
+import datetime as _dt
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -85,7 +89,75 @@ def _text(value) -> str:
     极小 / 极大的数还会印成 `1e-05` 这种科学计数法，AI 核对按「纯数字」认格子时就认不出来了。
     现在照 Excel 的口径写 15 位有效数字（8.0789968 原样，不截成 6 位小数——数字闸门按子串比对原文）。
     """
+    if isinstance(value, (_dt.datetime, _dt.date)):
+        return _date_text(value)
     return cell_text(value)
+
+
+def _date_text(value) -> str:
+    """日期格写成表上显示的样子（`2026/10/27`），带时刻的才接时刻。
+
+    2026-10-16 比对组第二组查出来的：委外单上的「订单交期」在 xls 里是日期格，原先交给模型的是
+    它的序号 `46322`——模型不可能知道那是 10 月 27 日，交货时间就空着了，而人工那份照它写了。
+    """
+    if isinstance(value, _dt.datetime):
+        if (value.hour, value.minute, value.second) == (0, 0, 0):
+            return value.strftime("%Y/%m/%d")
+        return value.strftime("%Y/%m/%d %H:%M")
+    return value.strftime("%Y/%m/%d")
+
+
+#: 数字格式里写死的说明字：`[$单价:-0804]0.00`、`"单价："0.00`。只认带汉字的那种——`[$¥-804]` 这类货币符号不算
+_FMT_LABEL_RES = (re.compile(r"\[\$([^\]\-]*[一-鿿][^\]\-]*)-[0-9A-Fa-f]+\]"),
+                  re.compile(r'"([^"]*[一-鿿][^"]*)"'))
+
+
+def xls_format_label(book, cell) -> str:
+    """一格数字的显示格式里写死的那几个字（「单价:」），没有返回空串。要 `formatting_info=True` 打开的簿。"""
+    try:
+        fmt = book.format_map[book.xf_list[cell.xf_index].format_key].format_str
+    except Exception:  # noqa: BLE001 - 没带格式信息、索引越界，都当没有
+        return ""
+    first = str(fmt or "").split(";", 1)[0]
+    for pattern in _FMT_LABEL_RES:
+        got = pattern.search(first)
+        if got:
+            return got.group(1).strip()
+    return ""
+
+
+def _xls_open(p: Path):
+    """打开 xls。**带格式信息**：日期格与「单价:」这类写在显示格式里的字要它；个别老文件读不了格式信息就退回不带的。"""
+    import xlrd
+
+    try:
+        return xlrd.open_workbook(str(p), formatting_info=True)
+    except Exception:  # noqa: BLE001 - 退回不带格式信息（日期照样认得出，只是没有显示格式里的字）
+        return xlrd.open_workbook(str(p))
+
+
+def _xls_text(book, sheet, r: int, c: int) -> str:
+    """xls 的一格按表上显示的样子写成字（2026-10-16 比对组第二组）。
+
+    - 日期格（xlrd 的 `XL_CELL_DATE`）→ `2026/10/27`，原先是序号 `46322`；
+    - 数字格的显示格式里写死了说明字的（新华强委外单「小计」行：`[$单价:-0804]0.00`，屏幕上是「单价: 1175.00」），
+      前面接上那几个字：`单价:1175`。原先交给模型的只是一串没有名字的数，模型认不出哪个是单价。
+    数字本身照旧 15 位有效数字、不按显示格式截（数字闸门按子串回查原文）。
+    """
+    import xlrd
+
+    cell = sheet.cell(r, c)
+    if cell.ctype == xlrd.XL_CELL_DATE:
+        try:
+            return _date_text(xlrd.xldate.xldate_as_datetime(cell.value, book.datemode))
+        except Exception:  # noqa: BLE001 - 不像日期的序号，原样
+            return _text(cell.value)
+    text = _text(cell.value)
+    if cell.ctype == xlrd.XL_CELL_NUMBER and text:
+        label = xls_format_label(book, cell)
+        if label:
+            return f"{label}{text}"
+    return text
 
 
 def _looks_numeric(text: str) -> bool:
@@ -267,11 +339,9 @@ def read_grids(path: str | Path, *, max_rows: int = MAX_ROWS,
             n_rows, n_cols = len(grid), max((len(r) for r in grid), default=0)
             return [("", grid[:max_rows], n_rows, n_cols)]
         if suffix == ".xls":
-            import xlrd
-
-            book = xlrd.open_workbook(str(p))
+            book = _xls_open(p)
             return [(s.name,
-                     [[_text(s.cell_value(r, c)) for c in range(min(s.ncols, max_cols))]
+                     [[_xls_text(book, s, r, c) for c in range(min(s.ncols, max_cols))]
                       for r in range(min(s.nrows, max_rows))],
                      s.nrows, s.ncols) for s in book.sheets()]
         if suffix in (".xlsx", ".xlsm"):
@@ -331,12 +401,10 @@ def _read_csv(p: Path, max_rows: int, max_cols: int) -> GenericTable:
 
 
 def _read_xls(p: Path, max_rows: int, max_cols: int) -> list[GenericTable]:
-    import xlrd
-
-    book = xlrd.open_workbook(str(p))
+    book = _xls_open(p)
     out = []
     for sheet in book.sheets():
-        grid = [[_text(sheet.cell_value(r, c)) for c in range(min(sheet.ncols, max_cols))]
+        grid = [[_xls_text(book, sheet, r, c) for c in range(min(sheet.ncols, max_cols))]
                 for r in range(min(sheet.nrows, max_rows))]
         note = _truncated_note(sheet.nrows, sheet.ncols, max_rows, max_cols)
         out.append(_from_grid(grid, source=str(p), sheet_name=sheet.name, truncated=note))

@@ -245,6 +245,32 @@ def _check_items(obj: dict, source: str, tol: float, rep: VerifyReport, *,
                         f" {_fmt(base * price)}，对不上，这一格空着了")
 
 
+def _check_not_self(obj: dict, rep: VerifyReport) -> None:
+    """**需方不会是本厂自己**（2026-10-16 比对组：两份委外单一起转，模型把抬头「委外单位：本厂」当成了需方，
+    合同上「需方」印的是供方的名字）。本厂全称读本厂资料，只认整个名字相同（去掉空白、全角半角一样）——
+    名字里带着本厂字号的兄弟公司不是本厂，照旧。不用原文，整份扫描件直接交给模型时也查。"""
+    import unicodedata
+
+    from bll import company
+
+    text = str(obj.get("customer") or "").strip()
+    if not text or is_placeholder(text):
+        return
+    try:
+        own = company.value_of("name")
+    except Exception:  # noqa: BLE001 - 本厂资料读不出只是少一道拦截
+        own = ""
+
+    def bare(value: str) -> str:
+        return "".join(unicodedata.normalize("NFKC", value).split())
+
+    if own and bare(text) == bare(own):
+        rep.compared += 1
+        obj["customer"] = None
+        rep.cleared += 1
+        rep.flags.append(f"需方「{text}」是本厂自己，这一格空着了")
+
+
 def _check_identity(obj: dict, source: str, template: str, rep: VerifyReport) -> None:
     """身份那几格。
 
@@ -277,6 +303,14 @@ def _check_identity(obj: dict, source: str, template: str, rep: VerifyReport) ->
                 "——那是表上的固定文字，不是这一单的内容")
 
 
+#: 原文里出现这几个词才算「提过谁拉货」。**与随程序发的必守规则「提货方式只在原文明确说了才回答」那一条认的词同一份**
+#: （`config/prompt_knowledge_rules.md` 的 fmt-delivery-mode）：规则教模型认「出厂价」「运送至」，这里不认的话
+#: 模型照规则填了也会被当成没依据清掉——2026-10-16 比对组第一组「含税含运送至天津」、第三组「含税出厂价」就是这么空的，
+#: 而人工合同一份勾了代办运输、一份勾了自提。
+DELIVERY_WORDS = ("提货", "自提", "自取", "送货", "代办", "运输", "配送", "物流",
+                  "运送", "送至", "送到", "运至", "运费", "出厂价", "工厂交货", "装柜")
+
+
 def _check_delivery(obj: dict, source: str, rep: VerifyReport) -> None:
     """提货方式：原文里一个提货词都没提过，模型给的那个勾就没有依据。
 
@@ -287,7 +321,7 @@ def _check_delivery(obj: dict, source: str, rep: VerifyReport) -> None:
     if not mode or is_placeholder(mode):
         return
     rep.compared += 1
-    if any(word in source for word in ("提货", "自提", "送货", "代办", "运输", "配送", "物流")):
+    if any(word in source for word in DELIVERY_WORDS):
         return
     obj["delivery_mode"] = None
     rep.cleared += 1
@@ -321,6 +355,7 @@ def verify(obj: dict, source_text: str, *, layout_key: str = "", template: str =
         return rep
     source = str(source_text or "")
     has_source = bool(source.strip())
+    _check_not_self(obj, rep)
     if not has_source:
         # **整份扫描 PDF 直发：没有可回查的原文，但算术那两条照跑**（2026-09-23 复核抓出来的）。
         # 原先这里整趟早退、一格不查，而 samples 里三份真 PDF 有**两份**走这条路

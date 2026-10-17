@@ -4,8 +4,9 @@
 同日拍板：面积按实际面积；原件写了合计、和逐行加出来的对不上时两个都不印、说清差多少。
 
 锁住的：
-- 算法只在 `bll/formats/price_fill.py`：面积 = 宽 × 高 × 数量 ÷ 1,000,000 留 4 位，金额 = 印在单据上的面积 × 单价
-  留 2 位，四舍五入是「五入」不是银行家舍入（青岛沐鑫那份人工开的合同 22.9914 ㎡ × 700 = 16093.98 照得出来）；
+- 算法只在 `bll/formats/price_fill.py`：面积 = 宽 × 高 × 数量 ÷ 1,000,000 留 4 位，金额 = **没取整的**面积 × 单价
+  留 2 位，四舍五入是「五入」不是银行家舍入。2026-10-16 起照员工的 Excel（比对组三单 + ALA 一单都是这么算的）：
+  6451 × 1782 × 2 × 700 = 16093.95；之前乘的是印出来的 22.9914（= 16093.98，照 09-18 青岛沐鑫那一份人工合同），改了；
 - 只补原件没写的那几格，原件写着的面积、金额一个不动；只有单价、没有尺寸的行算不出照旧空着；附加计费按数量 × 单价；
 - 填合同 / 订单那条路（`ai_form`）：算了哪几格在提示条上说出来；原件的合计和逐行加出来的对不上 → 两个都不印；
   对账单不走这里（它在表里按本厂的最低计费面积写公式）；
@@ -26,7 +27,7 @@ from bll.formats.content import Content
 
 def test_area_and_amount_follow_the_hand_made_contract() -> None:
     assert price_fill.piece_area(6451, 1782, 2) == 22.9914
-    assert price_fill.times(22.9914, 700) == 16093.98, "乘的是印在单据上的面积，不是没留位的 22.991364"
+    assert price_fill.times(22.9914, 700) == 16093.98, "times 本身就是两个数相乘"
     assert price_fill.piece_area("6,451", "1782", "2") == 22.9914, "读数照 numfmt 那一份"
 
 
@@ -53,7 +54,7 @@ def test_fill_items_only_fills_the_blanks() -> None:
               {"name": "粘附框", "qty": 3.5, "unit_price": 12, "amount": 40.0}]
     got = price_fill.fill_items(items, extras)
     assert [it["area_m2"] for it in items] == [22.9914, 1.2, 1.0, None, 1.0]
-    assert [it["amount"] for it in items] == [16093.98, 120.0, 99.0, None, None]
+    assert [it["amount"] for it in items] == [16093.95, 120.0, 99.0, None, None], "乘没取整的 22.991364"
     assert [ex["amount"] for ex in extras] == [120.0, 40.0], "原件写着的金额一个不动（哪怕和数量×单价对不上）"
     assert got.area_rows == [0, 4] and got.amount_rows == [0, 1] and got.extra_rows == [0]
     assert got.said() == ["2 行面积按宽 × 高 × 数量算的、2 行金额按面积 × 单价算的、"
@@ -69,7 +70,7 @@ def test_fill_table_goes_by_column_roles() -> None:
             ["4", "C004", "", "", "", "", "100", "", ""]]
     got = price_fill.fill_table(rows, roles)
     assert [r[5] for r in rows] == ["22.9914", "1.2", "1", ""]
-    assert [r[7] for r in rows] == ["16093.98", "120", "88", ""]
+    assert [r[7] for r in rows] == ["16093.95", "120", "88", ""]
     assert got.area_rows == [0, 2] and got.amount_rows == [0, 1]
     no_money = [["1", "C001", "6451", "1782", "2", "", ""]]
     assert price_fill.fill_table(no_money, ["seq", "glass_no", "height", "width", "qty", "area", "remark"]).said() == []
@@ -93,18 +94,18 @@ _ITEM = {"product_config": "15超白钢+18Ar暖边(结)+15超白钢", "glass_no"
 def test_a_contract_gets_area_amount_and_total_when_a_price_is_given(monkeypatch) -> None:
     form = _fill(monkeypatch, {"customer": None, "items": [dict(_ITEM)], "texts": []})
     item = form.data["items"][0]
-    assert (item["area_m2"], item["amount"]) == (22.9914, 16093.98)
-    assert form.data["total_amount"] == 16093.98 and form.data["total_area"] == 22.9914
+    assert (item["area_m2"], item["amount"]) == (22.9914, 16093.95)
+    assert form.data["total_amount"] == 16093.95 and form.data["total_area"] == 22.9914
     assert "1 行面积按宽 × 高 × 数量算的、1 行金额按面积 × 单价算的（原件没写，程序算的）" in form.flags
 
 
 def test_a_total_that_disagrees_with_the_rows_prints_neither(monkeypatch) -> None:
     form = _fill(monkeypatch, {"items": [dict(_ITEM)], "total_amount": 16000, "texts": []},
                  text=_SOURCE + "合计金额：16000 元\n")
-    assert form.data["items"][0]["amount"] == 16093.98, "逐行照算"
+    assert form.data["items"][0]["amount"] == 16093.95, "逐行照算"
     assert form.data["total_amount"] is None
     said = [f for f in form.flags if f.startswith("合计金额对不上")]
-    assert said == ["合计金额对不上：原文写的是 16000，逐行加出来是 16093.98——两个都没采用"], form.flags
+    assert said == ["合计金额对不上：原文写的是 16000，逐行加出来是 16093.95——两个都没采用"], form.flags
     i, j = form.flags.index(said[0]), form.flags.index(
         "1 行面积按宽 × 高 × 数量算的、1 行金额按面积 × 单价算的（原件没写，程序算的）")
     assert j < i, "先说算了哪几格，再说合计对不上"
@@ -116,7 +117,7 @@ def test_a_total_not_found_in_the_original_is_not_called_the_originals(monkeypat
     form = _fill(monkeypatch, {"items": [dict(_ITEM)], "total_amount": 15000, "texts": []})
     assert form.data["total_amount"] is None
     # 2026-10-15：不说「模型读出来的」（不讲 AI 怎么干的活），说「读出来的」
-    assert ("合计金额对不上：读出来的是 15000（原文里没找到这个数），逐行加出来是 16093.98——两个都没采用"
+    assert ("合计金额对不上：读出来的是 15000（原文里没找到这个数），逐行加出来是 16093.95——两个都没采用"
             in form.flags), form.flags
 
 
@@ -199,6 +200,6 @@ def test_the_detail_table_gets_its_amounts(monkeypatch) -> None:
                             layout=layout)
     assert t.ok
     got = dict(zip(layout.roles, t.rows[0]))
-    assert (got["area"], got["amount"]) == ("22.9914", "16093.98")
+    assert (got["area"], got["amount"]) == ("22.9914", "16093.95")
     assert "1 行面积按宽 × 高 × 数量算的、1 行金额按面积 × 单价算的（原件没写，程序算的）" in t.flags
     assert not any("找不到" in f for f in t.flags), "算出来的数不拿去回查原文"

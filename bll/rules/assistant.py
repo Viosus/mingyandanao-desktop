@@ -148,6 +148,7 @@ def catalog() -> dict:
             "mode": dict(program.MODES),
             "when": dict(program.WHENS),
             "n": "when 是 small_piece 时要写的毫米数（1 到 10000）",
+            "bare": "true = 补的那一行照写法原样写、不接「工序名：」（「精磨四边。」）；不写 = 「磨边：精磨四边；」",
         },
         "只管哪几种单据": "合同、不附明细的合同、订单（有加工要求那一栏的）；layout 填 contract / order / forms",
         "只管什么": ("加工要求那一栏里的一项工序（磨边、钢化标、中空、结构胶、膜面……）：原件的加工要求里没写这一项时，"

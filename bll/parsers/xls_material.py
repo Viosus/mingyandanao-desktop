@@ -174,7 +174,11 @@ def parse_material_list(path: str) -> MaterialList:
     has_price 以任一表表头含「单价」为准（同一文件各表格式一致）。
     解析不出的字段留契约默认值，绝不编数。
     """
-    book = xlrd.open_workbook(str(path))
+    # 带格式信息打开（2026-10-16）：新华强委外单把单价写在「小计」行、名字只在显示格式里（`[$单价:-0804]0.00`），
+    # `piece_table._read_subtotal_row` 靠它认；个别老文件读不了格式信息就退回不带的（照旧读，只是认不出那几格）
+    from bll.check.table_read import _xls_open
+
+    book = _xls_open(path)
     result = MaterialList(source_file=str(path))
     for sheet in book.sheets():
         parsed = _parse_sheet(sheet)

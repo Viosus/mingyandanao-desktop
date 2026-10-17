@@ -84,7 +84,7 @@ def _fold(text) -> str:
 def line_key(line: str) -> str:
     """加工要求一行的比较键：去空白、去开头编号、分号逗号顿号当一种、去句末标点。"""
     text = _NUMBERED.sub("", unicodedata.normalize("NFKC", str(line or "")))
-    text = re.sub(r"\s+", "", text)
+    text = re.sub(r"\s+", "", text).lstrip("·•")       # 员工合同有用「·」打头的（2026-10-16 比对组）
     text = re.sub(r"[;；,，、]", "，", text)
     return text.rstrip("，。.;；")
 
@@ -106,10 +106,54 @@ def _requirements(text: str) -> tuple[list[str], bool]:
     return lines, any(_NUMBERED.match(x) for x in lines)
 
 
+def _is_pdf(path: str) -> bool:
+    try:
+        with open(path, "rb") as f:
+            return f.read(5) == b"%PDF-"
+    except OSError:
+        return False
+
+
+def _read_pdf_contract(path: str, doc: ContractDoc) -> ContractDoc:
+    """厂里合同打印 / 另存成的 PDF（有文字层）：同导入那条路的 `pdf_contract` 读抬头、逐片、加工要求、合计。
+
+    2026-10-16 比对组：四份员工合同三份是 Excel 另存的 PDF，对照原先只认 .xls / .xlsx，交回一句「读不出来（出了意外错误）」，
+    规则学习那一组就只能自己从两份文件里找差异。扫描件没有文字层，照实说对照不了。"""
+    from bll.parsers import pdf_contract
+
+    try:
+        is_contract = pdf_contract.is_contract_pdf(path)
+        contract, rows = pdf_contract.contract_and_rows(path) if is_contract else (None, [])
+    except Exception as exc:  # noqa: BLE001 - 读不出就说读不出
+        from bll import errtext
+
+        doc.notes.append(f"「{doc.name}」读不出来（{errtext.said(exc)}）。")
+        return doc
+    if contract is None:
+        doc.notes.append(f"「{doc.name}」是 PDF，但读不出厂里那种加工承揽合同的字（扫描件没有文字层，或者不是这种合同），"
+                         "对照不了。")
+        return doc
+    doc.head = {key: str(getattr(contract, key, "") or "").strip() for key, _zh in HEAD_FIELDS}
+    doc.requirements, doc.numbered = _requirements(contract.requirements_text)
+    doc.pieces = [Piece(product=r.product_config, glass_no=r.glass_no, height=r.height_mm, width=r.width_mm,
+                        qty=r.qty, area=r.total_area_m2, unit_price=r.unit_price, amount=r.amount) for r in rows]
+    qty = [r.qty for r in rows if r.qty is not None]
+    doc.totals = {"合计数量": sum(qty) if rows and len(qty) == len(rows) else None,
+                  "合计面积": contract.total_area_m2, "合计金额": contract.total_amount,
+                  "预付定金": contract.deposit, "应结算货款": contract.balance_due}
+    if not rows:
+        doc.notes.append(f"「{doc.name}」里没读出逐片明细。")
+    doc.products = list(dict.fromkeys(p.product for p in doc.pieces if str(p.product or "").strip()))
+    doc.ok = True
+    return doc
+
+
 def read_contract(path: str | Path, name: str = "") -> ContractDoc:
-    """读一份加工承揽合同（.xls / .xlsx）。永不抛：读不出在 notes 里说。"""
+    """读一份加工承揽合同：.xls / .xlsx，或者厂里合同另存成的 PDF（有文字层）。永不抛：读不出在 notes 里说。"""
     path = str(path)
     doc = ContractDoc(path=path, name=name or Path(path).name)
+    if _is_pdf(path):
+        return _read_pdf_contract(path, doc)
     try:
         import xlrd
 
@@ -121,7 +165,8 @@ def read_contract(path: str | Path, name: str = "") -> ContractDoc:
     except Exception as exc:  # noqa: BLE001 - 读不出就说读不出，不让调用方崩
         from bll import errtext
 
-        doc.notes.append(f"「{doc.name}」读不出来（{errtext.said(exc)}），只能比 Excel 合同（.xls / .xlsx）。")
+        doc.notes.append(f"「{doc.name}」读不出来（{errtext.said(exc)}），"
+                         "只能比 Excel 合同（.xls / .xlsx）和厂里合同另存成的 PDF。")
         return doc
     doc.head = {key: str(getattr(contract, key, "") or "").strip() for key, _zh in HEAD_FIELDS}
     doc.requirements, doc.numbered = _requirements(contract.requirements_text)

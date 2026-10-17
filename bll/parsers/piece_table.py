@@ -121,7 +121,8 @@ class PieceTable:
 
     @property
     def has_price(self) -> bool:
-        return "unit_price" in self.cols
+        # 委外单没有单价列、单价写在小计行（`_read_subtotal_row`），读出来了也算带价
+        return "unit_price" in self.cols or any(r.unit_price is not None for r in self.rows)
 
 
 @dataclass
@@ -226,7 +227,7 @@ def _map_header_cell(compact: str, cols: dict[str, int], c: int) -> None:
         put("height_mm")
     elif compact.startswith("宽度"):
         put("width_mm")
-    elif compact.startswith("数量"):        # 「数 量/片」「数量（块）」
+    elif compact.startswith(("数量", "片数", "块数", "件数")):   # 「数 量/片」「数量（块）」；委外单写「片数」
         put("qty")
     elif compact.startswith("面积") or compact.startswith("平方米"):
         put("total_area_m2")
@@ -311,6 +312,31 @@ def _read_extra_row(sheet: xlrd.sheet.Sheet, r: int, text: str,
     return extra
 
 
+def _read_subtotal_row(sheet: xlrd.sheet.Sheet, r: int, group: list) -> None:
+    """小计行里**显示格式写着名字**的数（`[$单价:-0804]0.00`）：单价补给这一组没写单价的行；
+    这一组只有一行、那一行又没写金额时，金额也给它（一行的小计金额就是这一行的金额，不是算出来的）。
+
+    只认名字写在格式里的那几格——小计行的格子不跟表头对齐（委外单：「单价」落在「高度」那一列下面），
+    按列位读必错。工作簿要用 `formatting_info=True` 打开（`xls_material.parse_material_list`），否则一格都认不出、什么都不补。
+    """
+    if not group:
+        return
+    from bll.check.table_read import xls_format_label
+
+    book = getattr(sheet, "book", None)
+    for c in range(sheet.ncols):
+        cell = sheet.cell(r, c)
+        if cell.ctype != xlrd.XL_CELL_NUMBER:
+            continue
+        label = _compact(xls_format_label(book, cell))
+        if label.startswith("单价"):
+            for row in group:
+                if row.unit_price is None:
+                    row.unit_price = float(cell.value)
+        elif label.startswith("金额") and len(group) == 1 and group[0].amount is None:
+            group[0].amount = float(cell.value)
+
+
 def find_piece_table(sheet: xlrd.sheet.Sheet) -> PieceTable | None:
     """读一张工作表的逐片明细表体；不是这种版式返回 None（`rows` 可能为空）。"""
     found = _locate_header(sheet)
@@ -324,6 +350,7 @@ def find_piece_table(sheet: xlrd.sheet.Sheet) -> PieceTable | None:
                                    _col(cols, "remark"))
     config = ""
     table_done = False
+    group_start = 0                               # 这一组（「产品名称」管到的那几行）从 rows 的第几行起
 
     for r in range(data_row, sheet.nrows):
         first_text = _text(sheet, r, 0)
@@ -331,9 +358,24 @@ def find_piece_table(sheet: xlrd.sheet.Sheet) -> PieceTable | None:
 
         if first.startswith("产品名称"):
             config = _after_colon(first_text)
+            if not config or config == first:
+                # 标签与配置分在两格（新华强委外单：「产品名称 | 15mm超白(半钢)/3.04PVB/…」）：取右边第一格有字的。
+                # 原先把「产品名称」四个字本身当成了配置（2026-10-16 比对组第二组）
+                config = next((t for c in range(1, sheet.ncols) if (t := _text(sheet, r, c))), "")
             note = _text(sheet, r, remark_c) if remark_c >= 0 else ""
             if note.startswith("加工要求"):
                 table.notes.append(note)
+            group_start = len(table.rows)
+            continue
+
+        if first.startswith("小计") or first == "总计":
+            # 小计 / 总计行不是一片玻璃（2026-10-16 比对组第二组：委外单这两行的格子正好落在高度、宽度两列上，
+            # 原先被当成两片玻璃读了进去）。委外单把单价写在小计行、名字在显示格式里（「单价: 1175.00」），
+            # 读得出就补给这一组没写单价的行；这一组只有一行时，金额也是它的
+            _read_subtotal_row(sheet, r, table.rows[group_start:])
+            group_start = len(table.rows)
+            if first == "总计":
+                table_done = True
             continue
 
         if first == "合计":                       # 「合    计」去空白后

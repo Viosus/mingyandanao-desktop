@@ -69,6 +69,8 @@ class Ask:
     name: str
     prefill: str = ""
     rule_ref: str = ""
+    #: 人答了之后那一行照原样写、不接「工序名：」（参数 `bare`，见 `line_text`）
+    bare: bool = False
 
 
 @dataclass
@@ -109,6 +111,8 @@ def validate(type_code: str, params: dict) -> list[str]:
     when = str(p.get("when") or "always")
     if when not in WHENS:
         bad.append("条件只能是：" + "、".join(WHENS.values()))
+    if "bare" in p and not isinstance(p.get("bare"), bool):
+        bad.append("「整行照写」只能是 true 或 false")
     if when == "small_piece":
         try:
             n = int(p.get("n"))
@@ -137,7 +141,7 @@ def render(type_code: str, params: dict) -> tuple[str, str]:
     cond = "" if str(p.get("when") or "always") == "always" else f"（{when}时）"
     if mode == "fill":
         title = f"原件没写{name}，补「{value}」"
-        did = f"程序在加工要求里补一行「{name}：{value}」"
+        did = f"程序在加工要求里补一行「{line_text(name, value, bool(p.get('bare')))}」"
     elif mode == "ask_prefilled":
         title = f"原件没写{name}，问一句（预填「{value}」）"
         did = f"程序在缺漏确认窗里问「{name}」，预填「{value}」，人改了照人填的"
@@ -160,7 +164,10 @@ def summary(type_code: str, params: dict) -> str:
     value = str(p.get("value") or "").strip()
     mode = str(p.get("mode") or "")
     did = {"fill": f"补「{value}」", "ask_prefilled": f"问，预填「{value}」", "ask_empty": "问，空着"}.get(mode, mode)
-    return "｜".join([f"工序 {str(p.get('name') or '').strip()}", f"认 {words}", did, _when_zh(p)])
+    bits = [f"工序 {str(p.get('name') or '').strip()}", f"认 {words}", did, _when_zh(p)]
+    if p.get("bare") is True:
+        bits.append("整行照写")
+    return "｜".join(bits)
 
 
 # ---------------------------------------------------------------- 执行
@@ -220,21 +227,70 @@ def _present(params: dict, *texts) -> bool:
 HEAD_NAMES = ("项目名称", "膜系", "膜面")
 
 
-def insert_line(requirements: str, name: str, value: str) -> str:
+_ENDS = "。；;.，, "
+
+
+def line_text(name: str, value: str, bare: bool = False) -> str:
+    """补进加工要求的那一行长什么样：缺省「工序名：写法；」；参数 `bare`（整行照写）是 true 的照写法原样、句号收尾
+    （2026-10-16 比对组：四份人工合同的磨边都写「精磨四边。」，程序补的却是「磨边：精磨四边；」）。
+    `bare` 是**另加的参数**：1.0.0 及以前的程序不认它、照旧写「磨边：精磨四边；」——改写法本身（比如写成「精磨四边。」）
+    会让老程序印出「磨边：精磨四边。；」，所以不拿写法的标点当开关。"""
+    name, value = str(name or "").strip(), str(value or "").strip().rstrip(_ENDS)
+    if bare:
+        return f"{value}。"
+    return f"{name}：{value}；"
+
+
+def insert_line(requirements: str, name: str, value: str, *, bare: bool = False) -> str:
     """补一行：接在编号条目末尾、往下接着编号；原件没编号、或补的是开头那几项（项目名称 / 膜系 / 膜面）时
-    接在开头那几行后面、不编号（2026-10-14：膜面原先会被补成编号工艺的最后一条）。**原有的行一个字不动。**"""
+    接在开头那几行后面、不编号（2026-10-14：膜面原先会被补成编号工艺的最后一条）。**原有的行一个字不动。**
+    那一行长什么样见 `line_text`。"""
     lines = str(requirements or "").splitlines()
     numbered = [(i, int(m.group(1))) for i, line in enumerate(lines) if (m := _NUMBERED.match(line))]
     if numbered and str(name).strip() not in HEAD_NAMES:
         last_i = numbered[-1][0]
         no = max(n for _i, n in numbered) + 1
-        lines.insert(last_i + 1, f"{no}、{name}：{value}；")
+        lines.insert(last_i + 1, f"{no}、{line_text(name, value, bare)}")
         return "\n".join(lines)
     head = 0
     while head < len(lines) and lines[head].strip().startswith(("项目名称", "膜系", "膜面")):
         head += 1
-    lines.insert(head, f"{name}：{value}；")
+    at = head
+    rank = _rank(str(name).strip())
+    if rank is not None and str(name).strip() not in HEAD_NAMES:
+        # 不编号的加工要求按工序的先后找位置（2026-10-16 比对组：人工合同是 磨边 → 钢化 → 彩釉 → 均质 → 中空，
+        # 原先程序补的 / 确认窗里答的一律插在项目名称后面，钢化排到了「精磨四边。」前头）：
+        # 接在最后一行排在它前面（或同一道）的工序后面；一行都没有就照旧接在开头那几行后面
+        for i, line in enumerate(lines):
+            got = _line_rank(line)
+            if got is not None and got <= rank:
+                at = max(at, i + 1)
+    lines.insert(at, line_text(name, value, bare))
     return "\n".join(lines)
+
+
+#: 加工要求里各道工序的先后（厂里合同的排法，行业通用）。不在这里的行（成品质量、价格、包装）都排在它们后面
+_ORDER = ("项目名称", "膜系", "膜面", "原片", "磨边", "钢化", "彩釉", "均质", "夹层", "中空", "铝条", "结构胶", "充气")
+
+
+def _rank(name: str) -> int | None:
+    for i, word in enumerate(_ORDER):
+        if name.startswith(word):
+            return i
+    return None
+
+
+def _line_rank(line: str) -> int | None:
+    """加工要求里已有的一行是哪一道工序：看行首的「工序名：」；不带名字的「精磨四边。」「某某原片；精磨四边。」按字认。"""
+    s = _NUMBERED.sub("", str(line or "").strip())
+    got = _rank(s)
+    if got is not None:
+        return got
+    if "磨" in s and len(s) <= 20:
+        return _ORDER.index("磨边")
+    if "原片" in s and len(s) <= 20:
+        return _ORDER.index("原片")
+    return None
 
 
 def apply(rules, requirements: str, source_text: str, items, layout_key: str) -> Applied:
@@ -261,12 +317,14 @@ def apply(rules, requirements: str, source_text: str, items, layout_key: str) ->
         name, value, mode = str(params["name"]).strip(), str(params.get("value") or "").strip(), params["mode"]
         if name in asked:
             continue                    # 这一道工序已经在确认窗里问了
+        bare = params.get("bare") is True
         if mode == "fill":
-            out.requirements = insert_line(out.requirements, name, value)
+            out.requirements = insert_line(out.requirements, name, value, bare=bare)
             out.added.append(f"{name}（{value}）")
         else:
             asked.add(name)
-            out.asks.append(Ask(name=name, prefill=value if mode == "ask_prefilled" else "", rule_ref=str(ref)))
+            out.asks.append(Ask(name=name, prefill=value if mode == "ask_prefilled" else "", rule_ref=str(ref),
+                                bare=bare))
     if out.added:
         out.flags.append("这几项按本厂缺省补的：" + "、".join(out.added) + "。")
         # 原先原文是空的（整份交给模型读）时另接一句「原件是整份交给模型读的……只按模型抄回来的判断」——讲 AI 怎么

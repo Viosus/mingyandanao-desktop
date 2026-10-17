@@ -82,7 +82,7 @@ def _wording_problem(wording) -> str:
     note = wording.get("price_note")
     if note is not None and not isinstance(note, str):
         return "里的 price_note 应当是一段文字"
-    for key in ("tail", "drop_when_ship", "insulated_marks"):
+    for key in ("before_price", "tail", "drop_when_ship", "insulated_marks"):
         value = wording.get(key)
         if value is None:
             continue

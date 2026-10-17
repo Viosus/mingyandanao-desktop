@@ -367,7 +367,25 @@ def merge_fix(original: dict, fixed: dict, breaches: list[Breach], *, source_tex
                              lambda v, rr=r, cc=cell: out["items"][rr].__setitem__(cc, v))
         else:
             refused.append("items：改完行数变了，按位置对不上")
+    _drop_cleared_project_line(original, out, changed)
     return out, changed, refused
+
+
+def _drop_cleared_project_line(original: dict, out: dict, changed: list[str]) -> None:
+    """复查判定「这不是项目名」、项目名称那一格清空了：模型在加工要求里自己写的那一行「项目名称：X」一并拿掉
+    （2026-10-16 比对组：委外单上括号里的品牌被当成项目名，复查清掉了 project_name，加工要求第一行的「项目名称：某品牌」
+    还印着——那一行本来就该由程序按 project_name 摆，见 `exports_piece_sheet.build_requirements`）。只拿掉写的正是那个旧名字的行。"""
+    old = _fold(original.get("project_name"))
+    if not old or _fold(out.get("project_name")):
+        return
+    req = out.get("requirements")
+    if not isinstance(req, str) or not req:
+        return
+    wanted = {_fold(f"项目名称：{original.get('project_name')}"), _fold(f"项目：{original.get('project_name')}")}
+    kept = [line for line in req.splitlines() if _fold(line).rstrip("。；;") not in wanted]
+    if len(kept) != len(req.splitlines()):
+        out["requirements"] = "\n".join(kept)
+        changed.append("requirements（项目名称清空了，加工要求里那一行「项目名称」一并拿掉）")
 
 
 # ---------------------------------------------------------------- 跑

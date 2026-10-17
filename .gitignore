@@ -63,6 +63,8 @@ docs/锦绣前程加工工艺/
 docs/下单资料-ALA*.pdf
 docs/*ALA项目*.xls
 docs/*ALA项目*.xlsx
+# 2026-10-16 比对组：三组真实客户原件 + 员工开的合同 + 明言大脑转出的合同（校准 AI 规矩用）
+docs/比对组/
 
 # IDE
 .idea/

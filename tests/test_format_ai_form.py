@@ -432,8 +432,10 @@ def test_the_fixed_tail_is_pasted_by_the_module_not_the_model(monkeypatch, jx_co
     from bll.formats.ai_form import fill_doc_form
 
     _stub(monkeypatch, _payload(requirements="1、磨边：精磨四边；\n裸片，自提\n此单价含自爆。"))
-    form = fill_doc_form(_content(), "contract")
+    # 原件上真写着「此单价含自爆」（2026-10-16 起原文里没写过的「含…」不并，见 `ai_form._said_in`）
+    form = fill_doc_form(_content(_SOURCE + "\n此单价含自爆。\n"), "contract")
     lines = form.values["requirements"].splitlines()
+    # 价格那一句模型写在哪儿就贴在哪儿（2026-10-16）：这里模型写在最后，照旧
     assert lines == ["1、磨边：精磨四边；", "裸片，自提", "此单价含税含自爆。",
                      "发货前付清余款", "如需代办运输运费另计。"]
 

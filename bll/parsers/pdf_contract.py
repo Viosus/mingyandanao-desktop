@@ -70,8 +70,9 @@ def _after_colon(text: str) -> str:
 
 
 def _to_num(text: str) -> float | None:
-    t = text.replace(",", "").strip()
-    return float(t) if _NUM_RE.match(text.strip()) else None
+    """一个词是不是一个数。「¥7,000.00」「￥12,392.07」也认（2026-10-16 比对组：员工合同上的定金、余款带人民币符号，原先读不出）。"""
+    t = text.strip().lstrip("¥￥").strip()
+    return float(t.replace(",", "")) if _NUM_RE.match(t) else None
 
 
 def _group_lines(words: list[dict]) -> list[list[dict]]:
@@ -160,6 +161,11 @@ def _parse_page(path: str | Path) -> tuple[Contract, list[PieceRow]]:
             _read_requirements(
                 [w for w in words if float(w["x0"]) >= right_x], notes_top, contract)
     return contract, rows
+
+
+def contract_and_rows(path: str | Path) -> tuple[Contract, list[PieceRow]]:
+    """(抬头与合计已填好的 Contract, 逐片明细)，逐片不并成配置行（规则学习的逐格对照要一片一片比，`contract_diff`）。"""
+    return _parse_page(path)
 
 
 def parse_contract_pdf(path: str | Path) -> Contract:
@@ -294,11 +300,14 @@ def _read_body(words: list[dict], contract: Contract, *,
         if state.table_done or not (body_top or state.in_body):
             continue
 
+        # 一行明细 = 最后六个数（高 宽 数量 面积 单价 金额），前面有字的是编号（2026-10-16 比对组：原先要求整行
+        # 恰好六个数，编号格写了「FX-39」「126101000900010」的行一行都读不出——厂里自己开的合同带编号的全丢）
         nums = [_to_num(w["text"]) for w in line]
-        if len(nums) == 6 and all(v is not None for v in nums):
-            height, width, qty, area, price, amount = nums
+        if len(nums) >= 6 and all(v is not None for v in nums[-6:]):
+            height, width, qty, area, price, amount = nums[-6:]
+            glass_no = " ".join(w["text"] for w in line[:-6]).strip()
             rows.append(PieceRow(
-                product_config=state.config, height_mm=height, width_mm=width,
+                product_config=state.config, glass_no=glass_no, height_mm=height, width_mm=width,
                 qty=int(qty), total_area_m2=area, unit_price=price, amount=amount,
                 page_no=page_no))
     return rows, body_top
@@ -324,10 +333,16 @@ def _read_payment_line(line: list[dict], contract: Contract) -> None:
                 contract.balance_due = value
             continue
         t = w["text"]
+        # 标签和数字粘成一个词（「预付定金:￥7,000.00」，2026-10-16 比对组员工合同）：冒号后面那一截是数就是它
+        stuck = _to_num(re.split(r"[：:]", t, maxsplit=1)[1]) if re.search(r"[：:]", t) else None
         if "定金" in t or "订金" in t:
             want_deposit, want_balance = True, False
+            if stuck is not None and contract.deposit is None:
+                contract.deposit, want_deposit = stuck, False
         elif "结算" in t or "余额" in t or "余款" in t:
             want_deposit, want_balance = False, True
+            if stuck is not None and contract.balance_due is None:
+                contract.balance_due, want_balance = stuck, False
 
 
 def _read_requirements(words: list[dict], body_top: float, contract: Contract) -> None:

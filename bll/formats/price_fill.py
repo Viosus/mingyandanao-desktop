@@ -9,8 +9,14 @@
 
 - 面积：一行没写面积、宽 / 高 / 数量都在 → 宽 × 高 × 数量 ÷ 1,000,000，留 4 位（实际面积；人工开出去的那份
   青岛沐鑫合同 6451 × 1782 × 2 写的就是 22.9914 ㎡）。
-- 金额：一行给了单价、没写金额、面积在（原件写的或刚算的）→ 面积 × 单价，留 2 位，**乘的是印在单据上的那个面积**
-  （同一份合同：22.9914 × 700 = 16093.98；拿没留位的面积去乘是 16093.95，和面积那一格对不上）。
+- 金额：一行给了单价、没写金额 → 面积 × 单价，留 2 位。**宽 / 高 / 数量都在时乘的是没取整的面积**
+  （宽 × 高 × 数量 ÷ 1,000,000 原样，`exact_area`），和员工的 Excel 一样：2026-10-16 比对组三单 + ALA 那一单的员工合同
+  都是这么算的（3334 × 439 × 2 × 370：没取整 1083.08，人工合同写的就是 1083.08；先取整成 2.9273 再乘是 1083.10）。
+  原件写着的面积和没取整的面积不只是差在取整上（比如原件按最低计费面积写的），就乘原件写的那个。
+  **2026-10-16 之前乘的是印在单据上的那个面积**（照 09-18 青岛沐鑫那一份人工合同：22.9914 × 700 = 16093.98），
+  四份新的人工合同都不是这么算的，改了；沐鑫那一单现在算出来是 16093.95。
+  合计金额照 Excel 的 SUM 加没取整的金额再留 2 位（`EXACT_AMOUNT`，`ai_form._totals` 用），所以合计可能比逐行印出来的
+  加起来多或少一分——员工的合同就是这样（比对组西安那一单：逐行加 12369.39、合计 12369.40）。
 - 附加计费行（粘附框按米、切边按个）：给了数量和单价、没写金额 → 数量 × 单价。
 - 四舍五入是「五入」（同 Excel 的 ROUND），不是 Python 的银行家舍入；算的时候走 Decimal（不带二进制尾差）。
 - 只有单价、没有尺寸也没有面积的行算不出，照旧空着；价档表（「4 米以内 370 元」）对不上是哪一片，不拿它算。
@@ -50,12 +56,23 @@ def _half_up(value: Decimal, places: int) -> float:
     return float(value.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP))
 
 
-def piece_area(height, width, qty) -> float | None:
-    """宽 × 高 × 数量 ÷ 1,000,000（实际面积，留 4 位）。三样缺一样、或不是正数，回 None。"""
+#: 逐片行上记着「没取整的金额」的那一格（不印，只给合计照 Excel 的 SUM 加，`ai_form._totals`）
+EXACT_AMOUNT = "_amount_exact"
+EXACT_AREA = "_area_exact"
+
+
+def exact_area(height, width, qty) -> Decimal | None:
+    """宽 × 高 × 数量 ÷ 1,000,000，**不取整**。三样缺一样、或不是正数，回 None。"""
     h, w, q = _dec(height), _dec(width), _dec(qty)
     if h is None or w is None or q is None or h <= 0 or w <= 0 or q <= 0:
         return None
-    return _half_up(h * w * q / Decimal(1_000_000), AREA_PLACES)
+    return h * w * q / Decimal(1_000_000)
+
+
+def piece_area(height, width, qty) -> float | None:
+    """宽 × 高 × 数量 ÷ 1,000,000（实际面积，留 4 位）。三样缺一样、或不是正数，回 None。"""
+    got = exact_area(height, width, qty)
+    return None if got is None else _half_up(got, AREA_PLACES)
 
 
 def times(a, b) -> float | None:
@@ -64,6 +81,33 @@ def times(a, b) -> float | None:
     if x is None or y is None:
         return None
     return _half_up(x * y, MONEY_PLACES)
+
+
+def money(value) -> float | None:
+    """钱留 2 位、五入（合计用）。读不出回 None。"""
+    got = _dec(value)
+    return None if got is None else _half_up(got, MONEY_PLACES)
+
+
+def _money_area(printed, exact: Decimal | None) -> Decimal | None:
+    """算金额用哪个面积：尺寸算得出、原件写的面积（或刚算的）只是它取整之后的样子 → 用没取整的；
+    原件写的和它差得不只是取整（按最低计费面积写的这类）→ 用原件写的。"""
+    shown = _dec(printed)
+    if exact is None:
+        return shown
+    if shown is None or abs(shown - exact) <= Decimal("0.00005") + Decimal("1e-9"):
+        return exact
+    return shown
+
+
+def amount_of(printed_area, unit_price, height=None, width=None, qty=None) -> tuple[float | None, float | None]:
+    """一行的金额：(印出来的那个、留 2 位；没取整的那个)。单价或面积缺一样回 (None, None)。"""
+    price = _dec(unit_price)
+    area = _money_area(printed_area, exact_area(height, width, qty))
+    if price is None or area is None:
+        return None, None
+    raw = area * price
+    return _half_up(raw, MONEY_PLACES), float(raw)
 
 
 @dataclass
@@ -90,15 +134,19 @@ def fill_items(items: list[dict], extras: list[dict] | None = None) -> Priced:
     （`qty` / `unit_price` / `amount`）里空着的面积、金额由程序算上（就地改）。返回算了哪几格。"""
     out = Priced()
     for i, it in enumerate(items):
-        if it.get("area_m2") is None:
-            area = piece_area(it.get("height_mm"), it.get("width_mm"), it.get("qty"))
-            if area is not None:
-                it["area_m2"] = area
-                out.area_rows.append(i)
+        dims = (it.get("height_mm"), it.get("width_mm"), it.get("qty"))
+        exact = exact_area(*dims)
+        if it.get("area_m2") is None and exact is not None:
+            it["area_m2"] = _half_up(exact, AREA_PLACES)
+            out.area_rows.append(i)
+        money_area = _money_area(it.get("area_m2"), exact)
+        if money_area is not None and money_area == exact:
+            it[EXACT_AREA] = float(exact)
         if it.get("amount") is None:
-            amount = times(it.get("area_m2"), it.get("unit_price"))
+            amount, raw = amount_of(it.get("area_m2"), it.get("unit_price"), *dims)
             if amount is not None:
                 it["amount"] = amount
+                it[EXACT_AMOUNT] = raw
                 out.amount_rows.append(i)
     for i, ex in enumerate(extras or []):
         if ex.get("amount") is None:
@@ -131,7 +179,8 @@ def fill_table(rows: list[list[str]], roles: list[str]) -> Priced:
                 row[col["area"]] = fmt_num(area, AREA_PLACES)
                 out.area_rows.append(r)
         if blank(cell(row, "amount")) and col["amount"] < len(row) and "area" in col:
-            amount = times(cell(row, "area"), cell(row, "unit_price"))
+            amount, _raw = amount_of(cell(row, "area"), cell(row, "unit_price"),
+                                     cell(row, "height"), cell(row, "width"), cell(row, "qty"))
             if amount is not None:
                 row[col["amount"]] = fmt_num(amount, MONEY_PLACES)
                 out.amount_rows.append(r)

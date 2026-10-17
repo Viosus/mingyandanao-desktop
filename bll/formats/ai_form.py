@@ -144,6 +144,7 @@ _INSULATED_MARKS = ("中空", "暖边", "空气层", "Ar", "氩", "铝条", "隔
 
 _WORDING_DEFAULTS = {
     "price_note": "",
+    "before_price": [],
     "tail": [],
     "drop_when_ship": [],
     "insulated_lead_days": 0,
@@ -165,7 +166,67 @@ def _wording() -> dict:
     return out
 
 
-def _apply_wording(text: str, mode: str) -> str:
+#: 加工要求里「这一项没有」的填空话：「原片品牌未提供」「膜系：无」（比对组真跑里出现过；人工合同从来不写，没有的那一项整行不写）
+_FILLER_RE = re.compile(r"^[^：:，,。；;]{0,8}(未提供|未指定|未写|未注明|不详|无)$")
+
+
+def _tidy_requirements(requirements: str) -> str:
+    """加工要求的两样机械毛病收一下（2026-10-16 比对组真跑，flash 时有时无）：
+    几句用「。；」粘成一行的拆回几行；「原片品牌未提供；」「膜系：无」这种填空的那一截拿掉（整行都是就整行拿掉）。
+    别的一个字不动。"""
+    out: list[str] = []
+    for line in str(requirements or "").splitlines():
+        for piece in re.split(r"(?<=。)\s*[；;]\s*", line):
+            parts = re.split(r"(?<=[；;])", piece)
+            kept = [p for p in parts if not (p.strip() and _FILLER_RE.match(_wording_core(p)))]
+            text = "".join(kept).strip()
+            if text or not piece.strip():
+                out.append(text if text else piece)
+    return "\n".join(out)
+
+
+def _drop_product_lines(requirements: str, items: list[dict]) -> str:
+    """加工要求里**整行就是某一种产品名称**的那几行拿掉（2026-10-16 比对组：临时信息写「19mm超白钢化，180/平方米…」，
+    模型把「19mm超白钢化」单独抄成了加工要求的一行）。只拿掉和逐片明细里某个产品名称一字不差的行（去掉空白与句末标点），
+    别的一个字不动——产品名称有自己的那一行，加工要求里再印一遍就是印了两遍。"""
+    names = {_wording_core(str(it.get("product_config") or "")) for it in items or [] if isinstance(it, dict)}
+    names.discard("")
+    if not names or not requirements:
+        return requirements
+    kept: list[str] = []
+    for line in requirements.splitlines():
+        if _wording_core(line) in names:
+            continue
+        # 「19mm超白钢化；精磨四边。」：分号前那一截就是产品名称，拿掉那一截、后半句留着（同一天第二遍真跑看到的）
+        parts = re.split(r"(?<=[；;])", line)
+        if len(parts) > 1 and any(_wording_core(p) in names for p in parts):
+            line = "".join(p for p in parts if _wording_core(p) not in names).strip()
+            if not line:
+                continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
+def _said_in(extra: str, source: str | None) -> bool:
+    """「此单价含X」的 X 原文里写过没有（见 `_apply_wording`）。原文是空的查不了，当写过。"""
+    src = re.sub(r"\s+", "", str(source or ""))
+    if not src:
+        return True
+    return f"含{extra}" in src or (bool(extra) and f"含{extra[0]}" in src)
+
+
+_CORE_NO_RE = re.compile(r"^\s*\d{1,2}\s*[、.．]\s*")
+_CORE_LABEL_RE = re.compile(r"^[^：:，。；]{1,6}[：:]")
+
+
+def _wording_core(line: str) -> str:
+    """一行话去掉编号、「质量要求：」这种短前缀、句末标点之后的样子——认「模型写的就是那一句固定话术」用。"""
+    s = _CORE_NO_RE.sub("", str(line or "").strip())
+    s = _CORE_LABEL_RE.sub("", s)
+    return s.strip().rstrip("。；;.，, ").strip()
+
+
+def _apply_wording(text: str, mode: str, *, source: str | None = None) -> str:
     """加工要求栏尾部的固定段（2026-09-18 用户「此段为固定格式」）。
 
     **这几句由模块贴，不问模型**（铁律 1）：它是每份合同都一样的商务话术，
@@ -174,27 +235,52 @@ def _apply_wording(text: str, mode: str) -> str:
 
     `如需代办运输运费另计。` 在提货方式已经是代办运输时去掉（用户原话：
     「如订单为代办运输则删掉这句」）。
+
+    「此单价含税…」那一句**模型写在哪儿就贴在哪儿**（2026-10-16 比对组：四份人工合同里三份是
+    「成品质量符合国标。／此单价含税。／裸片，自提。／发货前付清余款」，价格那句在包装那一行前面；
+    原先一律排到最后）。位置由本厂的规则定（加工要求怎么排那一条），程序只照着放、并上「含运费」这类；
+    模型没写这一句就照旧接在最后。
+
+    `before_price`（2026-10-16）：每份合同都要有、贴在价格那一句**前面**的几句——锦绣前程是「成品质量符合国标。」：
+    四份人工合同一字不差，原件写没写质量要求、写的是客户自己的标准，都照写这一句。原先交给模型（规则写「底单没写质量要求
+    就不写」），比对组两单原件没提质量、人工照写了、转出来的没有。模型自己写了一样的（含「质量要求：」这种前缀、
+    带不带句号）就只印一遍。
+
+    `source`（原文）给了、又不是空的：模型那句「此单价含…」里**原文没写过的「含…」不并**（2026-10-16 比对组：
+    原文写「含税出厂价」——出厂价正是不含运费——模型写成「此单价含运费。」，合同上就印成了含运费）。
+    认法：原文里有「含X」或「含」+ X 的头一个字（「含运送至天津」认「运费」）。原文是空的（整份扫描件直接交给模型）
+    查不了，照模型写的并。
     """
     w = _wording()
     base = str(w.get("price_note") or "").strip()
+    before = [str(x).strip() for x in (w.get("before_price") or []) if str(x).strip()]
+    before_cores = {_wording_core(x) for x in before}
     tail = [str(x).strip() for x in (w.get("tail") or []) if str(x).strip()]
     drop = {str(x).strip() for x in (w.get("drop_when_ship") or [])}
 
     kept: list[str] = []
     extras: list[str] = []
+    price_at: int | None = None
     for line in (text or "").splitlines():
         s = line.strip()
         if s in tail:
             continue                    # 模型自己抄了一遍，别印两遍
+        if s and _wording_core(s) in before_cores:
+            continue                    # 固定那几句由程序贴在价格那一句前面
         if base and s.startswith("此单价"):
             # 「此单价含自爆。」→ 记下「自爆」，「含税」由固定话术出
-            extras.extend(x for x in re.findall(r"含([^含。；，、\s]+)", s) if x != "税")
+            extras.extend(x for x in re.findall(r"含([^含。；，、\s]+)", s) if x != "税" and _said_in(x, source))
+            if price_at is None:
+                price_at = len(kept)
             continue
         kept.append(line.rstrip())
     while kept and not kept[-1]:
         kept.pop()
+    block = list(before)
     if base:
-        kept.append(base + "".join(f"含{x}" for x in dict.fromkeys(extras)) + "。")
+        block.append(base + "".join(f"含{x}" for x in dict.fromkeys(extras)) + "。")
+    at = price_at if price_at is not None and price_at < len(kept) else len(kept)
+    kept[at:at] = block
     for line in tail:
         if mode == "乙方送货" and line in drop:
             continue
@@ -248,7 +334,7 @@ def apply_answers(values: dict, data: dict, filled: dict) -> tuple[dict, dict, l
 
         req = str(data.get("requirements") or values.get("requirements") or "")
         for name, value in asked.items():
-            req = program.insert_line(req, name, value)
+            req = program.insert_line(req, name, value, bare=name in set(data.get("program_bare") or ()))
         values["requirements"] = data["requirements"] = req
         # 「确认窗里定的」：人填的、或预填的本厂写法人看过点了，两样都算（`any_export.render_plan` 不把后者数成手填）
         said.append("这几项按确认窗里定的补进了加工要求：" + "、".join(f"{n}（{v}）" for n, v in asked.items()) + "。")
@@ -372,8 +458,9 @@ def _program_items_field(facts) -> str:
 _PROGRAM_RULES = (
     "这一次**逐片明细由程序直接从 Excel 料单读**，不用你抄。再加两条：",
     (
-        "items 留空数组；configs 里把列出来的每一种玻璃配置都写一条，只许补格式规矩里说的那几个字，"
-        "数字、层数、加号、括号一个都不许动，不用改就原样写；",
+        "items 留空数组；configs 里把列出来的每一种玻璃配置都写一条，照格式规矩里写玻璃配置的那一条写成全称；"
+        "厚度和别的数字、几层几片、超白还是白玻、钢化还是半钢化、弯、均质、镀膜、间隔条一样都不许改，"
+        "不用改就原样写；",
         "几份文件时，抬头、合同号、日期、定金这类一格一个值的，取合同 / 订单那一份。",
     ),
 )
@@ -917,7 +1004,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     if facts.has_rows and isinstance(obj, dict):
         # **跑在落地前核对之后**：那道闸门只查模型交回的东西；程序读的是原件原样，
         # 不该被当成模型的数去回查（误清一格比漏拦更糟）
-        _use_program_rows(out, obj, facts)
+        _use_program_rows(out, obj, facts, context=content.text)
     needs_pickup = layout.ok and template_has(layout, "pickup_ship")
     _build(out, obj, layout_key, blank_keys, needs_pickup=needs_pickup, facts=facts,
            program_rules=knowledge.program_rules, source_text=content.text)
@@ -1054,12 +1141,12 @@ def _program_ignores_notes(content: Content, facts) -> str:
             "没按临时信息改。")
 
 
-def _use_program_rows(out: FormResult, obj: dict, facts) -> None:
+def _use_program_rows(out: FormResult, obj: dict, facts, *, context: str = "") -> None:
     """把程序从 Excel 料单读出的逐片行换进模型那份 JSON，玻璃配置按模型给的全称改写（有护栏）。"""
     from bll.formats.sheet_facts import apply_config_names
 
     rows = [dict(r) for r in facts.rows]
-    renamed, rejected = apply_config_names(rows, obj.get("configs"))
+    renamed, rejected = apply_config_names(rows, obj.get("configs"), context=context)
     obj["items"] = rows
     out.rows_from = "program"
     said = (f"逐片明细 {len(rows)} 行是程序直接从 Excel 料单读的（{'、'.join(facts.row_files)}），"
@@ -1119,7 +1206,7 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         "delivery_date": _date(obj.get("delivery_date")),
         "items": items,
         "contract_extras": extras,
-        "requirements": _s(obj.get("requirements")),
+        "requirements": _drop_product_lines(_tidy_requirements(_s(obj.get("requirements"))), items),
     }
     if _is_contract(layout_key) and _wording().get("order_date_today") is True:
         # 合同的订货时间填开单当天（2026-10-16 用户拍板，本厂资料 `contract_wording.order_date_today`）。
@@ -1143,8 +1230,10 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         data["requirements"] = applied.requirements
         out.flags.extend(applied.flags)
         out.program_asks = list(applied.asks)
+        # 问人的那几项里「整行照写」的（参数 `bare`）：人答了之后 `apply_answers` 照它写那一行（它手上只有 data）
+        data["program_bare"] = [a.name for a in applied.asks if getattr(a, "bare", False)]
     if _is_contract(layout_key):
-        data["requirements"] = _apply_wording(data["requirements"], mode)
+        data["requirements"] = _apply_wording(data["requirements"], mode, source=source_text)
     # 原件给了价格就由程序算价（2026-10-12，程序规则）：面积、金额只补原件没写的那几格，原件写着的一个不动。
     # 对账单不走这里：它在表里按本厂的最低计费面积写面积与金额的公式，自己就会算（`exports_statement_xls`）
     from bll.formats import price_fill
@@ -1294,11 +1383,16 @@ def _totals(out: FormResult, data: dict, obj: dict, items: list, extras: list, *
     ——照旧说「这一格空着」，就会出现「提示说合计算不出来，而单据上合计印着 590584.14」
     这种自相矛盾。产物上哪一格空着，由渲染那边自己报（它们本来就报）。
     """
+    from bll.formats import price_fill
+
     for key, src_key, zh in (("total_qty", "total_qty", "数量"),
                              ("total_area", "total_area", "面积"),
                              ("total_amount", "total_amount", "金额")):
         field_name = {"total_qty": "qty", "total_area": "area_m2", "total_amount": "amount"}[key]
-        parts = [it.get(field_name) for it in items]
+        # 程序按尺寸算的那几行，合计照员工的 Excel 那样加没取整的（`price_fill.EXACT_*`，2026-10-16 比对组）
+        exact_key = {"total_area": price_fill.EXACT_AREA, "total_amount": price_fill.EXACT_AMOUNT}.get(key)
+        parts = [it.get(exact_key) if exact_key and it.get(exact_key) is not None else it.get(field_name)
+                 for it in items]
         if key == "total_amount":
             parts += [e.get("amount") for e in extras]
         if not parts:
@@ -1317,11 +1411,18 @@ def _totals(out: FormResult, data: dict, obj: dict, items: list, extras: list, *
             # （「玖万叁仟…」）——分不清，所以照旧两个都不采用（给错数比不给数糟），只是不说成「原文写的是」
             unseen = bool(source_text.strip()) and not num_in_text(str(obj.get(src_key)), source_text)
             head = f"读出来的是 {_fmt(said)}（原文里没找到这个数）" if unseen else f"原文写的是 {_fmt(said)}"
+            shown = price_fill.money(got) if key == "total_amount" else got
             out.flags.append(f"合计{zh}对不上：{head}，"
-                             f"逐行加出来是 {_fmt(got)}"
+                             f"逐行加出来是 {_fmt(shown)}"
                              "——两个都没采用")
         else:
-            data[key] = round(got, 4) if key != "total_qty" else int(round(got))
+            if key == "total_qty":
+                data[key] = int(round(got))
+            elif key == "total_amount":
+                # 钱留 2 位、五入（同 Excel 的 ROUND；Python 的 round 是银行家舍入）
+                data[key] = price_fill.money(got)
+            else:
+                data[key] = round(got, 4)
 
     # 定金与余款：**这两格是客户照着付款的数，不能原样采信模型**
     # （2026-09-16 对抗式复核查出的洞：它们此前是 ai_form 里唯一不与合计对账的钱。
