@@ -731,13 +731,25 @@ def test_writing_my_own_rule_in_the_window_takes_effect_now(db_file, as_user) ->
         win.deleteLater()
 
 
-def test_company_rules_are_read_only_in_the_window(db_file, as_user) -> None:
-    """「公司共享」那一栏已有的规则只能看：选中一条摆进编辑区、只读、没有保存键，代码硬调保存也什么都不存——
-    改公司共享的、确认、驳回、关掉、删除都在知识库「AI 规矩」页签做（有审核权限的人也一样）。
-    点「新增一条」摆出来的空的一条能写（2026-10-15，见下一条用例）。"""
+def _versions_of(conn, title: str) -> tuple:
+    """标题是这个的那一条规则：(状态, 生效那一版的正文, 等审那一版的正文)。"""
+    row = conn.execute("SELECT r.status, lv.body AS live, pv.body AS pending FROM rules r"
+                       " LEFT JOIN rule_versions lv ON lv.id = r.live_version_id"
+                       " LEFT JOIN rule_versions pv ON pv.id = r.pending_version_id"
+                       " WHERE COALESCE(lv.title, pv.title) = ?", (title,)).fetchone()
+    return (row["status"], row["live"], row["pending"]) if row is not None else None
+
+
+@pytest.mark.parametrize("review", [True, False], ids=["reviewer", "proposer"])
+def test_company_rules_can_be_edited_in_the_window(db_file, as_user, review) -> None:
+    """2026-10-17 用户：「盘查一下整理页面不能修改选中的转换规则的问题」——原先「公司共享」那一栏已有的规则选中了只读、
+    没有保存键。现在选中一条就能改、能存：存是交一份这一条的改法；有「审核确认」的存了就生效、下一次转换带的就是改过的
+    那一版，没有的存成待确认、生效的那一版不动。一格没改就点保存什么都不存；存完接着改照样存得上。
+    确认、驳回、关掉、删除照旧不在小窗里（右键菜单也没有删除与关掉）。"""
+    from bll.knowledge.assemble import assemble
     from bll.store import db
 
-    as_user(_who(caps.KB_REVIEW, caps.RULES_EDIT))
+    as_user(_who(caps.KB_REVIEW, caps.RULES_EDIT) if review else _who())
     _seed_company_copies()
     conn = db.connect()
     try:
@@ -756,20 +768,84 @@ def test_company_rules_are_read_only_in_the_window(db_file, as_user) -> None:
         panel.table.selectRow(i)
         panel.show_selected()
         assert panel.title.text() == target.title and panel.body.toPlainText() == target.body
-        assert panel.title.isReadOnly() and panel.body.isReadOnly() and not panel.save_btn.isVisible()
-        panel.body.setPlainText(target.body + "\n- 补一句。")
+        assert not panel.title.isReadOnly() and not panel.body.isReadOnly() and panel.save_btn.isVisible()
         panel.save()
-        assert panel.hint.text() == "这一条在这里改不了。"
-        panel.new_page()
-        assert not panel.title.isReadOnly() and not panel.body.isReadOnly()
-        assert panel.save_btn.isVisible() and panel.new_btn.isVisible()
+        assert panel.hint.text() == f"「{target.title}」没有改动，没有存。"
         conn = db.connect()
         try:
-            assert conn.execute("SELECT COUNT(*) FROM rule_versions").fetchone()[0] == seeded, "一版都没多"
+            assert conn.execute("SELECT COUNT(*) FROM rule_versions").fetchone()[0] == seeded, "一格没改不存"
         finally:
             conn.close()
+
+        first = target.body + "\n- 补一句。"
+        panel.body.setPlainText(first)
+        panel.save_btn.click()
+        _app.processEvents()
+        said = panel.hint.text()
+        conn = db.connect()
+        try:
+            got = _versions_of(conn, target.title)
+        finally:
+            conn.close()
+        carried = {p.title: p.body for p in assemble(_ctx("contract")).rule_pages}
+        if review:
+            assert got == ("confirmed", first, None), (got, said)
+            assert carried[target.title] == first, "下一次转换带的是改过的那一版"
+        else:
+            assert got == ("confirmed", target.body, first), (got, said)
+            assert "待确认" in said, said
+            assert carried[target.title] == target.body, "确认之前生效的那一版不动"
+        # 存完编辑区摆着的还是这一条，照样能接着改、接着存
+        assert not panel.body.isReadOnly() and panel.save_btn.isVisible()
+        second = first + "\n- 再补一句。"
+        panel.body.setPlainText(second)
+        panel.save_btn.click()
+        _app.processEvents()
+        conn = db.connect()
+        try:
+            got = _versions_of(conn, target.title)
+        finally:
+            conn.close()
+        assert got == (("confirmed", second, None) if review else ("confirmed", target.body, second)), \
+            (got, panel.hint.text())
         # 右键菜单里没有删除与关掉那几项
         assert panel._row_menu._on_delete is None and panel._row_menu._extra is None   # noqa: SLF001
+    finally:
+        win.deleteLater()
+
+
+def test_program_rules_stay_read_only_in_the_window(db_file, as_user) -> None:
+    """程序执行的规则（标题与正文由程序按参数写）在小窗里两栏都只能看：改了存的时候也会被程序写回去。"""
+    import json
+
+    from bll.store import db
+    from tests.rules_fixtures import insert_rule
+
+    as_user(_who(caps.KB_REVIEW, caps.RULES_EDIT))
+    grind = {"name": "磨边", "detect": ["磨"], "value": "精磨四边", "mode": "fill", "when": "always"}
+    conn = db.connect()
+    try:
+        insert_rule(conn, "程序写的正文", feature="format", layout="contract", title="磨边（本厂缺省）",
+                    slug="prog-grind", enforce="program", type_code="when_missing", params_json=json.dumps(grind))
+        insert_rule(conn, "程序写的正文", feature="format", layout="contract", title="我的磨边缺省",
+                    slug="prog-mine", owner="sales", enforce="program", type_code="when_missing",
+                    params_json=json.dumps(grind))
+    finally:
+        conn.close()
+    win = _window(_ctx("contract"))
+    try:
+        win.show()
+        _app.processEvents()
+        for tab, slug in (("shared", "prog-grind"), ("mine", "prog-mine")):
+            win.panel.owner_tabs.buttons[tab].click()
+            _app.processEvents()
+            panel = win.panel
+            i = next(i for i, p in enumerate(panel.rows) if p.slug == slug)
+            panel.table.selectRow(i)
+            panel.show_selected()
+            assert panel.title.isReadOnly() and panel.body.isReadOnly() and not panel.save_btn.isVisible(), tab
+            panel.save()
+            assert panel.hint.text() == "这一条在这里改不了。", tab
     finally:
         win.deleteLater()
 
@@ -778,8 +854,8 @@ def test_company_rules_are_read_only_in_the_window(db_file, as_user) -> None:
 def test_adding_a_company_rule_in_the_window(db_file, as_user, review) -> None:
     """2026-10-15 用户：「转换规则的小弹窗里面需要可以新增公司共享规则，现在文本框虽然在，但是没有新增按键，没法往空框里
     写东西」。在「公司共享」那一栏点「新增一条」写一条：归公司（归属空着）、用在这一条转换（转格式 + 合同）；
-    有「审核确认」的存了就生效、下一次转换就带上，没有的存成待确认、这一次不带。存完那一条在这里只能看
-    （公司共享已有的规则照旧在「AI 规矩」页签改）。"""
+    有「审核确认」的存了就生效、下一次转换就带上，没有的存成待确认、这一次不带。存完那一条照样能接着改
+    （2026-10-17，原先存完就只能看）。"""
     from bll.knowledge.assemble import assemble
     from bll.store import db
 
@@ -819,10 +895,10 @@ def test_adding_a_company_rule_in_the_window(db_file, as_user, review) -> None:
             assert title not in carried
         assert title in [p.title for p in panel.rows], "存下的这一条列在「公司共享」那一栏"
         assert all(not p.owner for p in panel.rows)
-        # 存下的这一条从此在这里只能看：读写与保存键跟着换，硬调保存什么都不存
-        assert panel.title.isReadOnly() and panel.body.isReadOnly() and not panel.save_btn.isVisible()
+        # 存下的这一条编辑区还摆着、照样能改（2026-10-17）；一格没改就点保存什么都不存
+        assert not panel.title.isReadOnly() and not panel.body.isReadOnly() and panel.save_btn.isVisible()
         panel.save()
-        assert panel.hint.text() == "这一条在这里改不了。"
+        assert panel.hint.text() == f"「{title}」没有改动，没有存。"
         # 再点「新增一条」又能写下一条
         panel.new_btn.click()
         _app.processEvents()
