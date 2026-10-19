@@ -21,8 +21,21 @@
 判法的优先级同 `capability`：外协 > 判断不了 > 要确认 > 能做。知识库里一页都挑不出 / 参数表一格都没填出来，整单「判断不了」并说清缺哪几格
 （`Review.missing`：「平钢化炉最大长边」这种——知识库要补的正是这几格，不是判法要改）。
 
-花钱：知识库每变一次一次模型调用（`capability.model` 那一档，缺省 flash；输入 = 知识页 + 参数表，几千 token）。
-纯 bll、零 Qt；模型调用只在 `extract` 里。
+2026-10-19 同日第二版：数字由程序按格式读，模型只逐组复核、两遍都认才收
+----------------------------------------------------------------
+第一版让模型整页读成参数表，真 qwen3.8-max 两遍各漏了七到九格「300～22000」这种一眼能读的最大长边、把性能报告里试验配置的
+12A 当成了能做的中空层、两遍之间还差两格；我照同一份文字手填了 51 格。用户拍板：「花多少 token、核查花多少时间，对于工厂来说
+完全没有负担。如果 max 的复杂任务做的比 flash 好，就全盘用 max，不考虑成本。」于是：
+- **数字这一层由程序读**（`plant_parse.parse`：这一页本来就是「设备名：A～B，宽 C～D；能做 X」的写法，连页上的两条约定
+  「最小 N 指两条边都不能小于 N」「最大尺寸按钢化炉判」也认），每格带着它出自的那一句，照旧过 `gate`；
+- **模型只复核**（`verify_group`）：一组一组问（一台设备一组，只给它那几句资料 + 这一组的格 + 程序读出来的值），
+  逐格答「对 / 错」，资料写了而程序没读到的格补上；**同一组问 `review_runs`（缺省 2）遍，两遍都答「对」的程序值才留、
+  两遍都补且值一样的才收**，有一遍不认的格丢掉并记进 `disagree`（那一片照旧「判断不了」并列出缺哪几格——宁可少填，不填错）；
+- 复核用强模型（`capability.review_model` 留空 = `ai_routing.yaml` 的 heavy_model，再空 = llm.yaml text 段，锦绣前程是 qwen3.8-max）；
+- 交给参数表的知识不带拖进来的文件写出来的「要点」页（那是模型写的摘要，不是厂里的资料；`knowledge_text` 过滤，
+  `_for_params`）。
+花钱：知识库每变一次约「组数 × review_runs」次强模型调用（锦绣前程那页约 16 组 × 2），每一单零模型。
+纯 bll、零 Qt；模型调用只在 `extract` / `verify_group` 里。
 """
 
 from __future__ import annotations
@@ -43,10 +56,15 @@ from bll.inbox.checklist import norm_text
 _log = logging.getLogger(__name__)
 
 #: 存进读后记录那张表的版本（骨架 / 提示词 / 闸门改了、老的参数表要作废时加一）
-SPEC_VERSION = 1
+#: 2 = 2026-10-19 第二版：程序解析 + 逐组复核两遍（第一版整页让模型读的那份作废）
+SPEC_VERSION = 2
 KEY_PREFIX = "cap-plant-"
-#: 设置的代码层缺省（`config/inbox.example.yaml` 的 `capability.review_rows` 同值）
-DEFAULTS = {"review_rows": True}
+#: 设置的代码层缺省（`config/inbox.example.yaml` 的 `capability.review_rows` / `review_model` / `review_runs` 同值）
+DEFAULTS = {"review_rows": True, "review_model": "", "review_runs": 2}
+#: 复核那一步要强模型的原因（`router.pick_route(strong=)`）
+STRONG_WHY = "工艺审核逐格复核参数表"
+#: 一组最多问几次才凑够 review_runs 遍有效回答（没按格式回答的那一遍不算）
+_MAX_ATTEMPTS_EXTRA = 1
 #: 一格原文最长多少字（同 `capability_ai._QUOTE_MAX`）
 _QUOTE_MAX = 150
 _NUM_RE = re.compile(r"\d+(?:\.\d+)?")
@@ -241,18 +259,79 @@ def fill(plant: dict, values: dict) -> dict:
     return out
 
 
-def extract(knowledge: str, settings: dict, *, should_stop=None, cfg: dict | None = None) -> tuple[dict | None, str, bool]:
-    """让模型把知识库读成参数表、程序把关。返回 (要存的那一份, 没成时的说明, 没成是不是一时的)。"""
-    from bll.ai.llm_client import LlmError, chat, extract_json_object
+def _check_prompt_rules() -> str:
+    from bll.config import load_prompt_text
+
+    rules, _where = load_prompt_text("prompt_inbox_plant_check.md")
+    if not rules.strip():
+        rules = ("逐格复核程序从本厂资料里读出来的设备参数：每一格答「对」或「错」；资料里明确写了而程序没读到的格补上，"
+                 '每格配一句逐字原文。只输出 {"checks": [{"path", "verdict", "why"}], "values": [{"path", "value", "quote"}]}。')
+    return rules.strip()
+
+
+def review_model(settings: dict) -> str:
+    """复核那一步用哪个模型：`capability.review_model`；留空 = 强模型（`ai_routing.yaml` 的 heavy_model，再空 = llm.yaml text 段）。"""
     from bll.inbox.capability_ai import params as cap_params
 
-    plant = template_plant()
-    slots = catalog(plant)
-    if not slots or not str(knowledge or "").strip():
-        return None, "没有参数表骨架或知识库是空的", False
-    model = str(cap_params(settings).get("model") or (settings.get("ai") or {}).get("model") or "")
-    prompt = (f"{_prompt_rules()}\n\n【本厂资料】\n{knowledge}\n\n{catalog_text(slots)}\n\n"
-              "再说一遍：只填本厂资料里明确写了的格，每格配本厂资料逐字原文，只输出那一个 JSON。")
+    name = str(cap_params(settings).get("review_model") or "").strip()
+    if name:
+        return name
+    try:
+        from bll.ai.router import pick_route
+
+        return str(pick_route("", strong=STRONG_WHY).model or "")
+    except Exception:  # noqa: BLE001 - 分流配置读不出就不覆盖模型名（llm.yaml 的 text 段本来就是强模型）
+        _log.exception("工艺审核取强模型名出错")
+        return ""
+
+
+def review_runs(settings: dict) -> int:
+    from bll.inbox.capability_ai import params as cap_params
+
+    try:
+        return max(1, min(5, int(cap_params(settings).get("review_runs") or DEFAULTS["review_runs"])))
+    except (TypeError, ValueError, OverflowError):
+        return DEFAULTS["review_runs"]
+
+
+def _group_title(group: str, plant: dict) -> str:
+    eq = (plant.get("equipment") or {}).get(group)
+    if isinstance(eq, dict):
+        return str(eq.get("name") or group)
+    return {"raw_glass": "原片", "interlayer": "胶片", "insulating": "中空层", "coating": "镀膜"}.get(group, group)
+
+
+def _shown(value) -> str:
+    """程序读出来的值印给模型看：是 / 否那几格印「是」「否」（印成 True 真 qwen3.8-max 一遍答对一遍答错），列表用顿号。"""
+    if isinstance(value, bool):
+        return "是" if value else "否"
+    if isinstance(value, list):
+        return "、".join(_num_text(v) if isinstance(v, (int, float)) else str(v) for v in value)
+    return _num_text(value) if isinstance(value, (int, float)) else str(value)
+
+
+def _check_prompt(title: str, context: str, slots, program: dict, quotes: dict) -> str:
+    lines = [f"{s.path} | {_shown(program[s.path])} | 出自：{quotes.get(s.path, '')}" for s in slots if s.path in program]
+    read = "\n".join(lines) if lines else "（程序这一组一格都没读出来）"
+    return (f"{_check_prompt_rules()}\n\n【本厂资料（只摘了与「{title}」有关的几句）】\n{context}\n\n"
+            f"{catalog_text(slots).replace('【参数表（', '【参数表（这一组：', 1)}\n\n【程序按格式读出来的（path | 值 | 出自哪一句）】\n{read}\n\n"
+            "再说一遍：程序读出来的每一格都要答「对」或「错」；资料里明确写了而程序没读到的才补进 values、每格配逐字原文；"
+            "只输出那一个 JSON。")
+
+
+_MISSING = object()
+
+
+def _norm_value(v):
+    if isinstance(v, list):
+        return tuple(_norm_value(x) for x in v)
+    return str(v).strip().lower()
+
+
+def _ask_once(prompt: str, model: str, settings: dict, *, should_stop, cfg):
+    """问一遍。返回 (ChatResult | None, 没成时的说明, 是不是一时的)。"""
+    from bll.ai.llm_client import LlmError, chat
+
     try:
         result = chat([{"role": "user", "content": prompt}], cfg=cfg, json_mode=True, temperature=0.0, model=model,
                       thinking=bool((settings.get("ai") or {}).get("thinking", False)), should_stop=should_stop,
@@ -261,14 +340,107 @@ def extract(knowledge: str, settings: dict, *, should_stop=None, cfg: dict | Non
         return None, str(exc), getattr(exc, "retryable", True)
     if result.stopped:
         return None, "已停下来了", True
-    if result.truncated:
-        return {"ok": False, "note": result.truncated_note}, result.truncated_note, False
-    obj = extract_json_object(result.content)
-    if not isinstance(obj, dict) or not isinstance(obj.get("values"), list):
-        print(f"[inbox] 工艺参数表不是约定的 JSON: {result.content[:200]!r}", file=sys.stderr, flush=True)
-        return {"ok": False, "note": "模型这次没有按格式回答"}, "模型这次没有按格式回答", False
-    values, quotes, dropped = gate(obj, slots, knowledge)
-    return {"ok": True, "plant": fill(plant, values), "values": values, "quotes": quotes, "dropped": dropped}, "", False
+    return result, "", False
+
+
+def verify_group(group: str, title: str, context: str, slots, program: dict, quotes: dict, knowledge: str,
+                 settings: dict, *, model: str, runs: int, should_stop=None, cfg: dict | None = None) -> dict:
+    """一组参数交给模型复核 `runs` 遍：程序读出的格两遍都答「对」（且没给出另一个值）才留；程序没读到、两遍都补且值一样的才收。
+    返回 {"values", "quotes", "verified", "added", "disagree", "notes"}，或 {"error": 说明, "transient": bool}（整趟停下）。"""
+    from bll.ai.llm_client import extract_json_object
+
+    prompt = _check_prompt(title, context, slots, program, quotes)
+    got_runs: list[dict] = []
+    attempts = 0
+    notes: list[str] = []
+    while len(got_runs) < runs and attempts < runs + _MAX_ATTEMPTS_EXTRA:
+        attempts += 1
+        result, why, transient = _ask_once(prompt, model, settings, should_stop=should_stop, cfg=cfg)
+        if result is None:
+            return {"error": why, "transient": transient}
+        obj = extract_json_object(result.content) if not result.truncated else None
+        if not isinstance(obj, dict):
+            notes.append(f"{title}：模型有一遍没按格式回答" + ("（回答被截断）" if result.truncated else ""))
+            continue
+        checks: dict = {}
+        for c in obj.get("checks") or []:
+            if isinstance(c, dict):
+                checks[str(c.get("path") or "").strip()] = str(c.get("verdict") or "").strip()
+        values, vquotes, _dropped = gate({"values": obj.get("values") or []}, slots, knowledge)
+        got_runs.append({"checks": checks, "values": values, "quotes": vquotes})
+    out = {"values": {}, "quotes": {}, "verified": [], "added": [], "disagree": [], "notes": notes}
+    if len(got_runs) < runs:
+        out["disagree"] += [f"{s.title}：没凑够 {runs} 遍有效复核，没有采用" for s in slots if s.path in program]
+        return out
+    for s in slots:
+        p = s.path
+        if p in program:
+            verdicts = [r["checks"].get(p, "") for r in got_runs]
+            others = [r["values"][p] for r in got_runs if p in r["values"] and _norm_value(r["values"][p]) != _norm_value(program[p])]
+            if all(v.startswith("对") for v in verdicts) and not others:
+                out["values"][p] = program[p]
+                out["quotes"][p] = quotes[p]
+                out["verified"].append(p)
+            else:
+                said = "、".join(v or "没答" for v in verdicts)
+                extra = f"，另给了 {others[0]!r}" if others else ""
+                out["disagree"].append(f"{s.title}：程序读出 {program[p]!r}，复核答「{said}」{extra}，没有采用")
+            continue
+        vals = [r["values"].get(p, _MISSING) for r in got_runs]
+        if all(v is not _MISSING for v in vals) and len({_norm_value(v) for v in vals}) == 1:
+            out["values"][p] = vals[0]
+            out["quotes"][p] = got_runs[0]["quotes"][p]
+            out["added"].append(p)
+        elif any(v is not _MISSING for v in vals):
+            shown = "、".join("没填" if v is _MISSING else repr(v) for v in vals)
+            out["disagree"].append(f"{s.title}：程序没读到，复核 {runs} 遍给的不一致（{shown}），没有采用")
+    return out
+
+
+def extract(knowledge: str, settings: dict, *, should_stop=None, cfg: dict | None = None) -> tuple[dict | None, str, bool]:
+    """知识库 → 参数表：程序按格式解析，模型逐组复核两遍，两遍都认的才留。返回 (要存的那一份, 没成时的说明, 没成是不是一时的)。"""
+    from bll.inbox import plant_parse
+
+    plant = template_plant()
+    slots = catalog(plant)
+    if not slots or not str(knowledge or "").strip():
+        return None, "没有参数表骨架或知识库是空的", False
+    parsed = plant_parse.parse(knowledge, [s.path for s in slots])
+    raw = {"values": [{"path": p, "value": v, "quote": parsed.quotes.get(p, "")} for p, v in parsed.values.items()]}
+    program, pquotes, dropped = gate(raw, slots, knowledge)
+    model = review_model(settings)
+    runs = review_runs(settings)
+    groups: dict[str, list] = {}
+    for s in slots:
+        groups.setdefault(plant_parse.group_of(s.path), []).append(s)
+    values: dict = {}
+    quotes: dict = {}
+    verified: list = []
+    added: list = []
+    disagree: list = []
+    notes: list = list(dropped)
+    asked = 0
+    for group, gslots in groups.items():
+        gprogram = {s.path: program[s.path] for s in gslots if s.path in program}
+        if not gprogram and not plant_parse.mentioned(knowledge, group):
+            continue                        # 资料里没提到这一组，没得复核也没得补（约定那几句不算提到）
+        context = plant_parse.context_lines(knowledge, group)
+        got = verify_group(group, _group_title(group, plant), context, gslots, gprogram, pquotes, knowledge, settings,
+                           model=model, runs=runs, should_stop=should_stop, cfg=cfg)
+        if "error" in got:
+            return None, str(got["error"]), bool(got.get("transient", True))
+        asked += 1
+        values.update(got["values"])
+        quotes.update(got["quotes"])
+        verified += got["verified"]
+        added += got["added"]
+        disagree += got["disagree"]
+        notes += got["notes"]
+    for d in disagree:
+        print(f"[inbox] 工艺参数表复核没采用：{d}", file=sys.stderr, flush=True)
+    return {"ok": True, "plant": fill(plant, values), "values": values, "quotes": quotes, "dropped": notes,
+            "parsed": dict(program), "verified": verified, "added": added, "disagree": disagree,
+            "groups_asked": asked, "runs": runs, "model": model}, "", False
 
 
 # ---------------------------------------------------------------- 存一份、什么时候重读
@@ -302,12 +474,38 @@ def store(conn, record: dict, settings: dict) -> str:
     return facts_store.put(conn, plant_key(), record, model=model, spec_version=SPEC_VERSION)
 
 
+def _for_params(pages) -> list:
+    """给参数表用的页：去掉拖进来的文件写出来的「要点」页（模型写的摘要，不是厂里的资料——2026-10-19 真跑把一份性能报告
+    要点里试验配置的 12A 当成了能做的中空层）。全文那一页是参考资料，`assemble` 本来就不按标签带。"""
+    try:
+        from bll.knowledge.doc_digest import REF_HEAD
+    except Exception:  # noqa: BLE001
+        REF_HEAD = "拖进来的文件："
+    out = []
+    for pg in pages or []:
+        title = str(getattr(pg, "title", "") or "").strip()
+        ref = str(getattr(pg, "source_ref", "") or "")
+        if title.endswith(("（要点）", "(要点)")) or ref.startswith(REF_HEAD):
+            continue
+        out.append(pg)
+    return out
+
+
 def knowledge_text(settings: dict, *, conn=None, pages=None) -> tuple[str, list]:
-    """给参数表用的本厂资料：同按产品判那一路（公司共享、已确认的知识页），探针是参数表本身。回 (正文, 带了哪几页)。"""
+    """给参数表用的本厂资料：同按产品判那一路（公司共享、已确认的知识页，不带「要点」页），探针是参数表本身。回 (正文, 带了哪几页)。"""
     from bll.inbox.capability_ai import knowledge_for, params as cap_params
 
+    if pages is None:
+        try:
+            from bll.knowledge.sources import load_pages
+
+            pages, _status = load_pages(conn, owner="")
+        except Exception:  # noqa: BLE001
+            _log.exception("工艺审核读知识页出错")
+            pages = []
     probe = catalog_text(catalog())
-    text, included, _omitted = knowledge_for(probe, conn=conn, pages=pages, budget=cap_params(settings)["knowledge_chars"])
+    text, included, _omitted = knowledge_for(probe, conn=conn, pages=_for_params(pages),
+                                             budget=cap_params(settings)["knowledge_chars"])
     return text, included
 
 
@@ -472,5 +670,5 @@ def review_said(rv: Review | None) -> dict | None:
 
 
 __all__ = ["SPEC_VERSION", "DEFAULTS", "Slot", "Review", "RowReview", "enabled", "template_plant", "catalog",
-           "catalog_text", "gate", "fill", "extract", "stored", "store", "ensure", "record_tag", "review",
-           "review_said", "plant_key", "knowledge_text", "STATUS_ZH"]
+           "catalog_text", "gate", "fill", "extract", "verify_group", "review_model", "review_runs", "stored", "store",
+           "ensure", "record_tag", "review", "review_said", "plant_key", "knowledge_text", "STATUS_ZH"]

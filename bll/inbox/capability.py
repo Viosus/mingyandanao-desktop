@@ -180,6 +180,18 @@ def _machine(line: _Line, plant: dict, eq_key: str, long_: float | None, short: 
             # 能不能做得问车间。超过最大值照旧判外协——炉子放不进去就是放不进去。
             line.mark(CONFIRM, f"{name}：{side} {_fmt(got)} 小于最小 {_fmt(limit)}，要跟车间确认")
             fine = False
+    # 「超过多长要跟车间确认」（2026-10-19，可选的一档）：设备表与作业指导书对不上时两个数都收得进去——最大长边照设备表，
+    # 这一格照知识页「超过 N 的单子要跟车间确认」；没填不算判断不了
+    eq = _equipment(plant).get(eq_key) or {}
+    if "confirm_long" in (eq.get("params") or {}) and long_ is not None:
+        value, _prm = _param(plant, eq_key, "confirm_long")
+        limit = _num(value)
+        if limit is not None and long_ > limit:
+            top, _ = _param(plant, eq_key, "max_long")
+            top_n = _num(top)
+            if top_n is None or long_ <= top_n:
+                line.mark(CONFIRM, f"{name}：长边 {_fmt(long_)} 超过 {_fmt(limit)}，要跟车间确认")
+                fine = False
     return fine
 
 

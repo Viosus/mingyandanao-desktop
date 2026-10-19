@@ -5,7 +5,9 @@
 以判断一单中哪些玻璃能做哪些不能做。」
 
 锁的：
-- 参数表的格子取自随程序发的骨架；模型填的每一格要在表里、原文逐字在知识库里、值里的数在原文里，否则丢；
+- 参数表的格子取自随程序发的骨架；填进来的每一格要在表里、原文逐字在知识库里、值里的数在原文里，否则丢；
+- 2026-10-19 第二版：数字由程序按格式读（`plant_parse`），模型只逐组复核两遍——程序读出的格两遍都答「对」才留、
+  程序没读到的格两遍都补且值一样才收，有一遍不认的丢掉并记进 disagree；拖进来文件的「要点」页不进参数表那一路；
 - 逐片判走原有的确定性判法：超尺寸外协、参数没填判断不了（不当成能做）、配置读不出判断不了；按产品判得更重时每一片跟着；
 - 参数表知识库每变一次读一次、公司共享；模型用不上不读；
 - evaluate 零模型拿存着的那份判，卡片上「外协 N 片」；页签一片一行。
@@ -17,6 +19,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -65,6 +68,8 @@ def _filled_plant() -> dict:
                 cell["value"] = 3
             elif key == "thickness_max":
                 cell["value"] = 25
+            elif key == "confirm_long":
+                cell["value"] = 6000           # 不低于最大长边就永远不触发
             elif unit:
                 cell["value"] = 10
             else:
@@ -192,19 +197,150 @@ def _data():
 
 # ---------------------------------------------------------------- 知识库每变一次读一次
 
+_PATH_RE = re.compile(r"^((?:equipment|raw_glass|interlayer|insulating|coating)\.[\w.]+) \| ", re.M)
+_READ_RE = re.compile(r"^((?:equipment|raw_glass|interlayer|insulating|coating)\.[\w.]+) \| .*? \| 出自：", re.M)
+
+
 class _Fake:
-    def __init__(self, answer):
+    """按组答（`process_review.verify_group` 一组问几遍）：程序读出来的格一律答「对」，`wrong` 里的答「错」；
+    `answer["values"]` 里属于这一组的格补进 values；`flaky` 里的格只在这一组第一遍补（两遍对不上）。"""
+
+    def __init__(self, answer, wrong=(), flaky=()):
         self.answer = answer
+        self.wrong = set(wrong)
+        self.flaky = set(flaky)
         self.prompts: list = []
+        self.seen: dict = {}
 
     def __call__(self, messages, **kw):
-        self.prompts.append(messages[-1]["content"])
-        return ChatResult(content=json.dumps(self.answer, ensure_ascii=False), finish_reason="stop")
+        text = messages[-1]["content"]
+        self.prompts.append(text)
+        group = frozenset(_PATH_RE.findall(text))
+        self.seen[group] = self.seen.get(group, 0) + 1
+        checks = [{"path": p, "verdict": "错" if p in self.wrong else "对", "why": "照资料"} for p in _READ_RE.findall(text)]
+        vals = [v for v in self.answer.get("values", []) if v["path"] in group
+                and (v["path"] not in self.flaky or self.seen[group] == 1)]
+        return ChatResult(content=json.dumps({"checks": checks, "values": vals}, ensure_ascii=False), finish_reason="stop")
 
 
 _ANSWER = {"values": [{"path": "equipment.temper_flat.params.max_long", "value": 3600, "quote": "可加工玻璃最大 3600×2440"},
                       {"path": "equipment.temper_flat.present", "value": "是", "quote": "平钢化炉一台"},
                       {"path": "equipment.waterjet.present", "value": "否", "quote": "厂里没有水刀"}]}
+
+#: 「设备名：正文」写法的一页（程序读得出）；均质炉那一句故意不按格式写（只有模型补得上）
+KNOWLEDGE2 = ("设备与加工能力\n尺寸单位毫米；「最小 N」指两条边都不能小于 N。\n"
+              "- 切割：版面 6000×3300，玻璃厚度 3～19。\n"
+              "- 平钢化炉：长 300～3600，宽不超过 2440。超过 3000 的单子要跟车间确认。\n"
+              "- 中空线：400～3500；能充氩气。\n"
+              "- 厂里没有：水刀。\n"
+              "- 工厂可加工的最大尺寸按钢化炉判。\n"
+              "原片常用厚度 5、6、8、10、12。均质炉有一台。\n")
+
+
+def _settings():
+    return inbox_settings()
+
+
+def test_extract_keeps_program_values_only_when_every_run_confirms(monkeypatch) -> None:
+    fake = _Fake({"values": []})
+    monkeypatch.setattr(llm_client, "chat", fake)
+    got, why, transient = pr.extract(KNOWLEDGE2, _settings())
+    assert got and got["ok"] and not why and not transient
+    v = got["values"]
+    assert v["equipment.cutting.params.max_long"] == 6000 and v["equipment.cutting.params.max_short"] == 3300
+    assert v["equipment.cutting.params.thickness_min"] == 3 and v["equipment.cutting.params.thickness_max"] == 19
+    assert v["equipment.temper_flat.params.min_long"] == 300 and v["equipment.temper_flat.params.max_long"] == 3600
+    assert v["equipment.temper_flat.params.max_short"] == 2440 and v["equipment.temper_flat.params.confirm_long"] == 3000
+    assert v["equipment.temper_flat.params.min_short"] == 300, "页上写了「最小 N 指两条边」，只写长 300～3600 时最小短边也是 300"
+    assert v["equipment.insulating_line.params.max_long"] == 3500 and v["equipment.insulating_line.params.max_short"] == "不限"
+    assert v["equipment.insulating_line.params.argon"] is True and v["equipment.waterjet.present"] is False
+    assert v["raw_glass.thicknesses_mm"] == [5, 6, 8, 10, 12]
+    assert set(got["verified"]) == set(v) and got["added"] == [] and got["disagree"] == []
+    assert got["runs"] == 2 and got["groups_asked"] >= 4
+    # 每一组问了两遍、提示词里只有这一组的格与程序读出来的值
+    tf = [p for p in fake.prompts if "equipment.temper_flat.params.max_long |" in p]
+    assert len(tf) == 2 and "equipment.cutting.params.max_long" not in tf[0] and "出自：" in tf[0] and "【参数表" in tf[0]
+    assert "超过 3000 的单子要跟车间确认" in tf[0], "只给这一组有关的那几句"
+    # 资料里没提到的组（夹胶线）一遍都不问
+    assert not any("equipment.laminating.params.max_long |" in p for p in fake.prompts)
+
+
+def test_a_run_that_rejects_a_program_value_drops_it(monkeypatch) -> None:
+    fake = _Fake({"values": []}, wrong={"equipment.cutting.params.max_long"})
+    monkeypatch.setattr(llm_client, "chat", fake)
+    got, _why, _t = pr.extract(KNOWLEDGE2, _settings())
+    assert "equipment.cutting.params.max_long" not in got["values"] and got["values"]["equipment.cutting.params.max_short"] == 3300
+    assert got["parsed"]["equipment.cutting.params.max_long"] == 6000, "程序读出来的照记，只是没采用"
+    assert any("自动切割机版面最大长边：程序读出 6000" in d and "没有采用" in d for d in got["disagree"])
+    assert got["plant"]["equipment"]["cutting"]["params"]["max_long"]["value"] == "TODO(plant)"
+
+
+def test_model_additions_need_both_runs_to_agree(monkeypatch) -> None:
+    answer = {"values": [{"path": "equipment.heat_soak.present", "value": "是", "quote": "均质炉有一台"},
+                         {"path": "equipment.heat_soak.params.max_long", "value": 3500, "quote": "中空线：400～3500"}]}
+    fake = _Fake(answer, flaky={"equipment.heat_soak.params.max_long"})
+    monkeypatch.setattr(llm_client, "chat", fake)
+    got, _why, _t = pr.extract(KNOWLEDGE2, _settings())
+    assert got["values"]["equipment.heat_soak.present"] is True and "equipment.heat_soak.present" in got["added"]
+    assert "equipment.heat_soak.params.max_long" not in got["values"]
+    assert any("热浸炉）最大长边：程序没读到，复核 2 遍给的不一致（3500、没填）" in d for d in got["disagree"])
+
+
+def test_a_run_without_json_does_not_count_and_the_group_is_asked_again(monkeypatch) -> None:
+    calls = {"n": 0}
+    good = _Fake({"values": []})
+
+    def flaky(messages, **kw):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return ChatResult(content="不是 JSON", finish_reason="stop")
+        return good(messages, **kw)
+
+    monkeypatch.setattr(llm_client, "chat", flaky)
+    got, _why, _t = pr.extract(KNOWLEDGE2, _settings())
+    assert got["values"]["raw_glass.thicknesses_mm"] == [5, 6, 8, 10, 12], "第一遍没按格式回答，再问一遍凑够两遍"
+    assert any("没按格式回答" in n for n in got["dropped"])
+
+
+def test_model_failure_leaves_nothing_stored(tmp_path, monkeypatch) -> None:
+    from bll.ai.llm_client import LlmError
+
+    def boom(messages, **kw):
+        raise LlmError("连不上模型服务")
+
+    monkeypatch.setattr(llm_client, "chat", boom)
+    conn = new_db(tmp_path)
+    rec, said = pr.ensure(conn, _settings(), [_page(KNOWLEDGE2)], True)
+    assert rec is None and said == "连不上模型服务" and pr.stored(conn) is None
+
+
+def test_parameter_pages_exclude_digests_of_dropped_in_files() -> None:
+    digest = Page(slug="report-要点", title="性能参数报告（要点）", body="- 中空结构为 6mm 基片+12A+6C", id="db:9",
+                  kind="doc", owner="", status="confirmed", source_ref="拖进来的文件：报告.pdf（内容指纹 abc）", db_id=9)
+    by_ref = Page(slug="x", title="别的", body="中空层 12A", id="db:10", kind="doc", owner="", status="confirmed",
+                  source_ref="拖进来的文件：x.pdf（内容指纹 def）", db_id=10)
+    plant = _page(KNOWLEDGE2)
+    kept = pr._for_params([plant, digest, by_ref])             # noqa: SLF001
+    assert kept == [plant]
+    text, included = pr.knowledge_text(_settings(), pages=[plant, digest, by_ref])
+    assert "12A" not in text and included == ["设备与加工能力"]
+
+
+def test_review_model_defaults_to_the_strong_model(monkeypatch) -> None:
+    from bll.ai import router
+
+    seen = {}
+
+    def fake_route(text, **kw):
+        seen.update(kw)
+        return router.Route("qwen-strong", router.HEAVY, "x")
+
+    monkeypatch.setattr(router, "pick_route", fake_route)
+    assert pr.review_model(_settings()) == "qwen-strong" and seen["strong"] == pr.STRONG_WHY
+    assert pr.review_model(inbox_settings({"capability": {"review_model": "qwen3.8-max"}})) == "qwen3.8-max"
+    assert pr.review_runs(_settings()) == 2 and pr.review_runs(inbox_settings({"capability": {"review_runs": 9}})) == 5
+    assert inbox_settings()["capability"]["review_runs"] == pr.DEFAULTS["review_runs"], "模板与代码缺省一致"
+    assert inbox_settings()["capability"]["review_model"] == pr.DEFAULTS["review_model"]
 
 
 def test_ensure_reads_the_table_once_per_knowledge_version(tmp_path, monkeypatch) -> None:
@@ -214,25 +350,30 @@ def test_ensure_reads_the_table_once_per_knowledge_version(tmp_path, monkeypatch
     settings = inbox_settings()
     pages = [_page()]
     rec, said = pr.ensure(conn, settings, pages, True)
-    assert not said and rec["ok"] and len(fake.prompts) == 1
+    n1 = len(fake.prompts)
+    assert not said and rec["ok"] and n1 >= 2
+    # 这一页不是「设备名：正文」的写法，程序只读得出原片厚度那一格，其余全靠模型补、两遍一致才收
+    assert rec["parsed"] == {"raw_glass.thicknesses_mm": [5, 6, 8, 10, 12]}
+    assert set(rec["added"]) | set(rec["verified"]) == set(rec["values"]) and rec["verified"] == ["raw_glass.thicknesses_mm"]
     assert rec["values"]["equipment.temper_flat.params.max_long"] == 3600 and rec["values"]["equipment.waterjet.present"] is False
     assert rec["plant"]["equipment"]["temper_flat"]["params"]["max_long"]["value"] == 3600
-    assert "【参数表" in fake.prompts[0] and "3600×2440" in fake.prompts[0]
+    assert all("【参数表" in p for p in fake.prompts) and any("3600×2440" in p for p in fake.prompts)
     assert rec["knowledge"] == service.knowledge_version(pages) and rec["pages"] == ["设备与加工能力"]
     # 存下了：再来一轮不问模型
     again, _ = pr.ensure(conn, settings, pages, True)
-    assert again["values"] == rec["values"] and len(fake.prompts) == 1
+    assert again["values"] == rec["values"] and len(fake.prompts) == n1
     assert pr.stored(conn)["ok"]
     # 知识库改了（版本变了）才重读
     changed = [_page(KNOWLEDGE.replace("3600×2440", "4200×2440"), updated="2026-10-20 08:00:00")]
     fake.answer = {"values": [{"path": "equipment.temper_flat.params.max_long", "value": 4200, "quote": "最大 4200×2440"}]}
     rec3, _ = pr.ensure(conn, settings, changed, True)
-    assert len(fake.prompts) == 2 and rec3["values"]["equipment.temper_flat.params.max_long"] == 4200
+    n3 = len(fake.prompts)
+    assert n3 > n1 and rec3["values"]["equipment.temper_flat.params.max_long"] == 4200
     assert pr.record_tag(rec3) != pr.record_tag(rec) and pr.record_tag(None) == ""
     # 模型用不上：不问，照存着的那份
     newer = [_page(KNOWLEDGE, updated="2026-10-21 08:00:00")]
     rec4, _ = pr.ensure(conn, settings, newer, False)
-    assert len(fake.prompts) == 2 and rec4 is not None and rec4["values"] == rec3["values"]
+    assert len(fake.prompts) == n3 and rec4 is not None and rec4["values"] == rec3["values"]
 
 
 def test_no_knowledge_page_stores_an_empty_table_without_asking(tmp_path, monkeypatch) -> None:

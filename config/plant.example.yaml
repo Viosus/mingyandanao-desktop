@@ -108,6 +108,8 @@ equipment:
       max_short: {value: TODO(plant), label: 最大短边, unit: mm, ask: 平钢化炉最大能进多宽的玻璃（短边，毫米）？}
       min_long: {value: TODO(plant), label: 最小长边, unit: mm, ask: 平钢化炉最小能钢化多长的玻璃（长边，毫米）？}
       min_short: {value: TODO(plant), label: 最小短边, unit: mm, ask: 平钢化炉最小能钢化多宽的玻璃（短边，毫米）？}
+      # 超过这个长度、没超过最大长边的判「要确认」（2026-10-19：厂里设备表 22000、作业指导书 18000 对不上，知识页写「超过 18000 要跟车间确认」）
+      confirm_long: {value: TODO(plant), label: 超过多长要跟车间确认, unit: mm, ask: 平钢化炉超过多长的玻璃要先跟车间确认（长边，毫米）？}
   temper_bent:
     name: 弯钢化炉
     present: TODO(plant)
