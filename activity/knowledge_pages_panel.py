@@ -966,7 +966,7 @@ class PagesPanel(QWidget):
             if self.rules:
                 values.append(self._conflict_cell(p))
             values += [SOURCE_ZH.get(p.source, p.source),
-                       p.updated_by if p.db_id is not None else "", p.title]
+                       p.updated_by if p.db_id is not None else "", self._inbox_sentence(p) if inbox else p.title]
             if self.scope is not None:
                 values.insert(0, self._group_said(self.lines[i]) if i < len(self.lines) else "")
             for c, value in enumerate(values):
@@ -1254,6 +1254,15 @@ class PagesPanel(QWidget):
             self._lex = policy.lexicon()
         return self._lex
 
+    def _inbox_sentence(self, page) -> str:
+        """表格最后一格：收件那一类的行摆大白话（2026-10-18，`bll/inbox/plain.explain`），读不出照旧摆标题。"""
+        try:
+            from bll.inbox import plain
+
+            return plain.explain(page, plex=self._inbox_lexicon()) or page.title
+        except Exception:  # noqa: BLE001 - 解释不出只是这一格退回标题
+            return page.title
+
     def _editor_inbox(self) -> bool:
         """编辑区现在的「适用」是不是收件核对。"""
         from bll.knowledge.model import INBOX_FEATURE
@@ -1324,13 +1333,18 @@ class PagesPanel(QWidget):
                 return ""
             if obj is None:
                 return "程序读不出：" + "；".join(str(b).rstrip("。") for b in bad)
-            return "程序读到的：" + custom_items.readout(obj)
+            # 2026-10-18 起摆大白话（`bll/inbox/plain.explain`），六行句式照旧在编辑区里
+            from bll.inbox import plain
+
+            return "程序读到的：" + (plain.explain(obj) or custom_items.readout(obj))
         try:
+            from bll.inbox import plain
+
             lex = self._inbox_lexicon()
             rule, bad = policy.parse_body(page.body, lex=lex)
             if rule is None:
                 return "程序读不出：" + "；".join(str(b).rstrip("。") for b in bad)
-            lines = ["程序读到的：" + policy.readout(rule, lex=lex)]
+            lines = ["程序读到的：" + (plain.explain(rule, plex=lex) or policy.readout(rule, lex=lex))]
             more = [p for p in policy.check_page(page, lex=lex) if p not in bad]
         except Exception:  # noqa: BLE001 - 解析出错只是这一行不摆
             import logging

@@ -1300,6 +1300,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         panel.unask_requested.connect(self._inbox_unask)
         panel.rules_requested.connect(self._inbox_open_rules)
         panel.items_requested.connect(self._inbox_open_items)
+        # 一句话写规则（2026-10-18，`bll/inbox/plain`）：翻译在后台，人点「存」才写
+        panel.say_requested.connect(self._inbox_say)
+        panel.say_confirmed.connect(self._inbox_say_commit)
         self._inbox_panel = panel
         self._inbox.changed.connect(self._on_inbox_changed)
         self._inbox.all_changed.connect(self._on_inbox_all_changed)
@@ -3851,8 +3854,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             return policy.trial_lines(rule, mine, others, settings)
 
         def compose(rule) -> tuple:
+            from bll.inbox import plain
+
             page = policy.make_page(rule, updated_by=who, order=order_no, at=at, lex=lex)
-            return page.body, policy.check_page(page, lex=lex)
+            # 第一行是大白话（2026-10-18），下面照旧是程序将来照着执行的那六行
+            return "\n".join(s for s in (plain.explain(rule, plex=lex), page.body) if s), policy.check_page(page, lex=lex)
 
         return dict(label=row.spec.label, key=key,
                     allow_rule=self._inbox_rules_on() and bool(actions), customer=res.customer_label,
@@ -3954,6 +3960,77 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         elif also:
             said.append(f"这一单没标不算缺：{waive_why}")
         self._hint.setText("；".join(said))
+
+    # ---------------------------------------------------------------- 一句话写规则（2026-10-18，`bll/inbox/plain`）
+
+    def _inbox_say_order(self) -> dict | None:
+        """这一句是在哪一单上说的：那一单的结论（`plain.order_ctx`）；页签上摆的不是这一单回 None。"""
+        from bll.inbox import plain
+
+        oid = self._current_inbox_oid()
+        res = self._inbox_panel.result()
+        if oid is None or res is None or int(getattr(res, "order_id", -1)) != int(oid):
+            return None
+        others = [o for o in (self._inbox.result(_as_id(r.get("id"))) for r in self._order_rows)
+                  if o is not None and o.items and int(o.order_id) != int(oid)]
+        return plain.order_ctx(res, others)
+
+    def _inbox_say(self, text: str) -> None:
+        """页签上那一句交给后台翻译（一次模型调用），回来摆成程序读到的那一句；人点「存」才走 `_inbox_say_commit`。"""
+        from bll.knowledge.sources import current_proposer_label
+
+        panel = self._inbox_panel
+        order = self._inbox_say_order()
+        who = current_proposer_label()
+
+        def job(conn, _report):
+            from bll.inbox import plain, policy
+
+            pol = policy.load(conn)
+            return plain.draft(text, pol=pol, settings=pol.settings, order=order, who=who)
+
+        def on_done(payload, said, _ok):
+            from bll.inbox.plain import Draft
+
+            if not isinstance(payload, Draft):
+                panel.set_say_busy(False)
+                self._hint.setText(f"这一句没整理成：{said}" if said else "这一句没整理成")
+                return
+            panel.show_say_draft(payload)
+
+        self._run_page_task(job, label="正在整理这一句", on_done=on_done)
+
+    def _inbox_say_commit(self, draft) -> None:
+        """人点了「存」：只这一单的走补答那条路（当场重算）；别的交给 `plain.commit`，存成了让收件箱按新规矩重算。"""
+        from bll.inbox import plain
+        from bll.knowledge.sources import current_proposer_label
+        from bll.store import db
+
+        panel = self._inbox_panel
+        oid = self._current_inbox_oid()
+        if draft.kind == plain.ONCE:
+            panel.clear_say()
+            self._inbox_write(draft.item, "waive", draft.reason)
+            return
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            self._hint.setText(f"没存：{errtext.said(exc)}")
+            return
+        try:
+            ok, said = plain.commit(conn, draft, who=current_proposer_label(), order_id=oid)
+            if ok and oid is not None:
+                self._inbox_evaluate_now(oid, conn)
+        finally:
+            conn.close()
+        self._hint.setText(said if ok else f"没存：{said}")
+        if not ok:
+            return
+        panel.clear_say()
+        self._inbox_scan(self._order_rows)
+        if oid is not None:
+            self._show_inbox()
+            self._inbox.recheck(oid)
 
     def _inbox_open_rules(self, page_id: str = "") -> None:
         """「收件规则」那颗键 /「看规则」：跳到知识库「AI 规矩」、筛好「收件核对」，给了编号就选中那一条

@@ -36,7 +36,7 @@ from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role, wire_button_cursors
 from ui.widgets.busy_spinner import BusySpinner
 from ui.widgets.line_icons import IconButton
-from ui.widgets.tips import item_data_tip
+from ui.widgets.tips import bare_placeholder, item_data_tip
 
 _ROLE = Qt.ItemDataRole.UserRole
 _COLUMNS = ("项", "值", "从哪来")
@@ -230,6 +230,9 @@ class InboxPanel(QWidget):
     unask_requested = Signal(str)            # 撤回「这一单还是要问」
     rules_requested = Signal(str)            # 看规则：规则编号；空串 = 只筛「收件核对」
     items_requested = Signal()               # 2026-10-14 收件检查项：开「检查项」窗（新加 / 停用清单上的项）
+    # 一句话写规则（2026-10-18，`bll/inbox/plain`）：那一句交给资源页去翻译；人看过程序读到的那一句、点「存」才存
+    say_requested = Signal(str)              # 一句话原文
+    say_confirmed = Signal(object)           # 人点了「存」：`plain.Draft`
 
     #: 测试缝：False = 补答小窗不 exec，改由 `answer_hook(dialog)` 决定（离屏用例用）
     exec_dialogs = True
@@ -282,6 +285,46 @@ class InboxPanel(QWidget):
         top.addWidget(self._items_btn)
         col.addLayout(top)
 
+        # 一句话写规则（2026-10-18）：输入框 + 「整理」；程序读到的那一句摆在下面，人点「存」才写库（铁律 2）
+        say = QHBoxLayout()
+        say.setSpacing(T.px(6))
+        self._say = QLineEdit()
+        self._say.setObjectName("inboxSayEdit")
+        bare_placeholder(self._say, "一句话写规则")
+        self._say.returnPressed.connect(self._on_say)
+        say.addWidget(self._say, stretch=1)
+        self._say_spinner = BusySpinner(self)
+        say.addWidget(self._say_spinner)
+        self._say_btn = IconButton("send", label="整理")
+        self._say_btn.clicked.connect(self._on_say)
+        say.addWidget(self._say_btn)
+        col.addLayout(say)
+        self._say_box = QWidget()
+        self._say_box.setObjectName("inboxSayBox")
+        box = QHBoxLayout(self._say_box)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(T.px(6))
+        self._say_out = QLabel("")
+        self._say_out.setObjectName("inboxSayReadout")
+        self._say_out.setProperty("class", "infoText")
+        self._say_out.setTextFormat(Qt.TextFormat.PlainText)
+        self._say_out.setWordWrap(True)
+        self._say_out.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        box.addWidget(self._say_out, stretch=1)
+        self._say_ok = QPushButton("存")
+        self._say_ok.setObjectName("inboxSayOk")
+        set_btn_role(self._say_ok, "primary")
+        self._say_ok.clicked.connect(self._on_say_ok)
+        box.addWidget(self._say_ok, alignment=Qt.AlignmentFlag.AlignTop)
+        self._say_no = QPushButton("取消")
+        self._say_no.setObjectName("inboxSayCancel")
+        set_btn_role(self._say_no, "ghost")
+        self._say_no.clicked.connect(self.clear_say)
+        box.addWidget(self._say_no, alignment=Qt.AlignmentFlag.AlignTop)
+        self._say_box.hide()
+        self._say_draft = None
+        col.addWidget(self._say_box)
+
         self._tree = QTreeWidget()
         self._tree.setObjectName("inboxTree")
         self._tree.setColumnCount(len(_COLUMNS))
@@ -318,6 +361,44 @@ class InboxPanel(QWidget):
         else:
             self._spinner.stop()
         self._stop_btn.setVisible(busy)
+
+    # ------------------------------------------------------------ 一句话写规则（2026-10-18）
+
+    def _on_say(self) -> None:
+        text = self._say.text().strip()
+        if not text:
+            return
+        self.set_say_busy(True)
+        self.say_requested.emit(text)
+
+    def set_say_busy(self, busy: bool) -> None:
+        self._say.setEnabled(not busy)
+        self._say_btn.setEnabled(not busy)
+        if busy:
+            self._say_spinner.start()
+        else:
+            self._say_spinner.stop()
+
+    def show_say_draft(self, draft) -> None:
+        """程序读到的那一句（`plain.Draft`）摆出来；能存的才露「存」。"""
+        self.set_say_busy(False)
+        self._say_draft = draft
+        self._say_out.setText("\n".join(draft.lines()))
+        self._say_ok.setVisible(bool(getattr(draft, "ok", False)))
+        self._say_box.show()
+
+    def clear_say(self) -> None:
+        self.set_say_busy(False)
+        self._say_draft = None
+        self._say_out.setText("")
+        self._say_box.hide()
+
+    def _on_say_ok(self) -> None:
+        draft = self._say_draft
+        if draft is None or not getattr(draft, "ok", False):
+            return
+        self._say.clear()
+        self.say_confirmed.emit(draft)
 
     def set_rules_enabled(self, on: bool) -> None:
         """收件规则开关（按公司下发，`policy.switch_on`，资源页每次摆页签时告诉这里）：开着才摆「收件规则」那颗键。"""

@@ -1014,6 +1014,10 @@ def _confirm_if_reviewer(conn, ref: str, said: str) -> tuple[bool, str]:
     return live, (more if live else f"{said} {more}".strip())
 
 
+#: 一句话写规则（`bll/inbox/plain`）交收件规则之后也走这一道
+confirm_if_reviewer = _confirm_if_reviewer
+
+
 def save_item(conn, item: CustomItem, *, base_ref: str = "") -> tuple[bool, str]:
     """新加一项（`base_ref` 空）或给本厂加的那一项交一份改法（`base_ref` = 「rule:N」）。返回 (成没成, 那一句)。"""
     from bll.rules import store

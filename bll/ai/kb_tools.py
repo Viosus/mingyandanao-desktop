@@ -268,8 +268,8 @@ _SEVERITY = {"must": 3, "should": 2, "hint": 1}
 
 
 #: 对话里碰到收件规则时回给模型的那半句（文件头最后一条）
-_INBOX_NOT_HERE = ("收件核对的规则不从对话里{verb}——它由程序照着判 AI收件箱里哪一项算不算缺、不发给 AI，"
-                   "只在资源页 AI收件箱那一单上交，交成待确认、由审核的人确认")
+_INBOX_NOT_HERE = ("收件核对的规则不从这里{verb}——它由程序照着判 AI收件箱里哪一项算不算缺、不发给 AI；"
+                   "要改就把用户那一句交给 inbox_rule_draft，他点头了再用 inbox_rule_save 存")
 #: skill_list 里收件规则「用在哪」那一格
 _INBOX_FEATURE_SHOWN = "收件核对（收件规则，程序判缺用，不发给 AI）"
 

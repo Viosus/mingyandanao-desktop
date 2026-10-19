@@ -204,6 +204,7 @@ class ToolStrip(QFrame):
         "sessions_list": "列对话", "chat_session_delete": "删除对话",
         "todo_list": "查看待办", "todo_add": "记一条待办", "todo_update": "改待办", "todo_delete": "删除待办",
         "inbox_status": "看收件箱结论",
+        "inbox_rule_draft": "读一句收件规矩", "inbox_rule_save": "存一条收件规矩",
         "quote_preview": "试算报价", "quote_save": "存一版报价",
         "price_books": "查看价目表", "price_rows_delete": "删除价目行",
         "normalize_list": "查归一词典", "normalize_add": "加一条归一词", "normalize_delete": "删除归一词",

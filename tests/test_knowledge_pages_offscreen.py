@@ -743,7 +743,8 @@ def test_selecting_an_inbox_rule_shows_what_the_program_reads(page, inbox_switch
     panel = page._rules                                                              # noqa: SLF001
     panel.table.selectRow(next(i for i, p in enumerate(panel.rows) if p.db_id == real))
     assert not panel.readout.isHidden()
-    assert panel.readout.text() == "程序读到的：项 封胶｜不算缺｜所有客户｜加工是中空"
+    # 2026-10-18 起那一行是大白话（`bll/inbox/plain.explain`），六行句式只在编辑区里
+    assert panel.readout.text() == "程序读到的：加工是中空的单子，「封胶」没收到不算缺。"
     assert panel.feature.currentData() == "inbox" and panel.terms.text() == "", "命中词那个记号不摆出来"
     assert not any(w.isEnabled() for w in (panel.layout_combo, panel.stage, panel.customer, panel.terms,
                                            panel.owner, panel.priority))
@@ -755,7 +756,7 @@ def test_selecting_an_inbox_rule_shows_what_the_program_reads(page, inbox_switch
     panel.table.selectRow(next(i for i, p in enumerate(panel.rows) if p.db_id == forced))
     assert panel.feature.currentData() == "any"
     lines = panel.readout.text().splitlines()
-    assert lines[0] == "程序读到的：项 封胶｜不算缺｜某某门窗｜加工是中空"
+    assert lines[0] == "程序读到的：某某门窗的单子，加工是中空时，「封胶」没收到不算缺。"
     assert lines[1].startswith("存不进去：正文是收件规则，「适用」却是「都适用」"), lines
     # 开关关上之后：选着收件规则时「适用」里照样摆得出「收件核对」（不然这一格显示不出它真正的值）
     inbox_switch(False)
@@ -792,7 +793,7 @@ def test_a_new_inbox_rule_gets_the_skeleton_and_the_option_follows_the_switch(pa
     panel.body.setPlainText(policy.skeleton().replace("项：", "项：封胶").replace("处理：", "处理：不算缺")
                             .replace("条件：无", "条件：加工是中空").replace("理由：", "理由：本厂习惯"))
     panel._sync_readout()                                                            # noqa: SLF001
-    assert panel.readout.text() == "程序读到的：项 封胶｜不算缺｜所有客户｜加工是中空"
+    assert panel.readout.text() == "程序读到的：加工是中空的单子，「封胶」没收到不算缺。"
     panel.save()
     assert panel.hint.text().startswith("已记下") and "待确认" in panel.hint.text(), panel.hint.text()
     assert "确认之前不会" not in panel.hint.text()                 # 2026-10-15 起不接这句说明

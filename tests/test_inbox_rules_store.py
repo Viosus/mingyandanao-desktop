@@ -566,14 +566,15 @@ def test_chat_neither_proposes_nor_rewrites_inbox_rules(conn, as_user, switch):
     for args in ({"title": "封胶不算缺", "body": _body("封胶"), "feature": "inbox"},
                  {"title": "封胶不算缺", "body": _body("封胶"), "feature": "any"}):       # 正文首行就认得出
         said = kb_tools.skill_propose(conn, args)
-        assert said.startswith("没有记下：收件核对的规则不从对话里交——"), said
+        # 2026-10-18 起那句指去 inbox_rule_draft / inbox_rule_save（一句话写收件规矩）
+        assert said.startswith("没有记下：收件核对的规则不从这里交——") and "inbox_rule_draft" in said, said
     assert kb_tools.kb_page_propose(conn, {"title": "t", "body": "b", "feature": "inbox"}).startswith("没有记下")
     assert _count(conn) == 0
     assert int(conn.execute("SELECT COUNT(*) FROM knowledge_pages").fetchone()[0]) == 0
 
     rid = _insert(conn, _body("封胶"), title="收件：封胶不算缺", slug="inbox-a")
     said = kb_tools.skill_update(conn, {"id": rid, "body": _body("封胶", customer="某某门窗")})
-    assert said.startswith("没有改：收件核对的规则不从对话里改——"), said
+    assert said.startswith("没有改：收件核对的规则不从这里改——"), said
     # 公司知识那个工具根本够不着规则（规则在规则中心，不在 knowledge_pages）
     assert kb_tools.kb_page_update(conn, {"id": rid, "title": "新标题"}) == f"没有编号为 {rid} 的页。"
     assert _row(conn, rid).body == _body("封胶") and _row(conn, rid).title == "收件：封胶不算缺"

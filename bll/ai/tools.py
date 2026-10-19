@@ -38,6 +38,7 @@ from bll import clock
 from bll.ai import biz_tools as _biz_tools
 from bll.ai import brain_tools as _brain_tools
 from bll.ai import file_tools as _file_tools
+from bll.ai import inbox_tools as _inbox_tools
 from bll.ai import kb_tools as _kb_tools
 from bll.ai import library_tools as _library_tools
 from bll.ai import memory_tools as _memory_tools
@@ -1240,6 +1241,27 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "enforce": {"type": "string"}, "type": {"type": "string"},
                  "params": {"type": "object"}}, ["body"]),
              _kb_tools.skill_check, True, needs_ctx=True),
+    # 收件核对的规矩用一句话写（2026-10-18，`bll/inbox/plain`）：先翻译（只读），用户点头再存（写操作、过卡片）
+    ToolSpec("inbox_rule_draft",
+             "把用户关于 AI收件箱的一句话翻成程序认得的改动（某一项没收到算不算缺、只这一单不算缺、清单上加一项 / 停一项 / 改级别、"
+             "撤掉某一条），交回程序读到的那一句、试跑结果、存不进去的原因和一份草稿。只读，要花一次模型调用。"
+             "用户在说某一单时把合同号填进 order_no",
+             _p({"text": {"type": "string", "description": "用户那一句原话"},
+                 "order_no": {"type": "string", "description": "他在说的那一单的合同号或单据号；没点名就不填"}}, ["text"]),
+             _inbox_tools.inbox_rule_draft, True, needs_ctx=True),
+    ToolSpec("inbox_rule_save",
+             "把 inbox_rule_draft 交回的「草稿」原样存进去（一字不改，加上 order_no）。程序会重新认一遍再存。写操作，需用户确认",
+             _p({"kind": {"type": "string", "description": "草稿里的 kind"},
+                 "item": {"type": "string"}, "action": {"type": "string"},
+                 "customers": {"type": "array", "items": {"type": "string"}},
+                 "conds": {"type": "array", "items": {"type": "object"}},
+                 "reason": {"type": "string"}, "name": {"type": "string"}, "type": {"type": "string"},
+                 "options": {"type": "array", "items": {"type": "string"}}, "required": {"type": "boolean"},
+                 "when": {"type": "object"}, "hint": {"type": "string"}, "level": {"type": "string"},
+                 "ref": {"type": "string"}, "also_waive": {"type": "boolean"},
+                 "order_no": {"type": "string"}}, ["kind"]),
+             _inbox_tools.inbox_rule_save, False, needs_ctx=True,
+             preview=_inbox_tools.preview_inbox_rule_save, precheck=_inbox_tools.precheck_inbox_rule_save),
     ToolSpec("skill_list", "查看规则库里的规则（随程序发的与公司库里的都在；按适用 / 阶段 / 状态 / 关键词筛）",
              _p({"feature": {"type": "string",
                              "description": "chat / format / check / scan / inbox（收件规则：程序照它判 AI收件箱"
@@ -1819,9 +1841,10 @@ TOOL_GROUPS: dict[str, tuple[str, str, tuple[str, ...]]] = {
                 ("compose_remark",)),
     "knowledge": ("知识库与规则",
                   "查公司知识页与全文、看 AI 规则全册与全文、提议 / 修改 / 确认 / 驳回 / 关掉 / 重新打开 / 删除规则与知识页、"
-                  "查改归一词典、打开知识库页签",
+                  "用一句话改 AI收件箱的收件核对规矩（哪一项不算缺、加项停项改级别）、查改归一词典、打开知识库页签",
                   ("kb_page_search", "kb_page_get", "kb_page_propose",
                    "kb_page_update", "kb_page_hide", "kb_page_confirm", "kb_page_delete",
+                   "inbox_rule_draft", "inbox_rule_save",
                    "skill_list", "skill_get", "skill_check", "skill_propose",
                    "skill_confirm", "skill_reject", "skill_close", "skill_reopen", "skill_update", "skill_delete",
                    "normalize_list", "normalize_add", "normalize_delete", "normalize_confirm", "focus_dict")),

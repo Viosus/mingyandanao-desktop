@@ -322,7 +322,10 @@ def test_the_rule_option_and_the_rules_button_follow_the_switch(page, switch):
     assert seen["allowed"] and seen["scopes"] == ["所有客户", "只这家：某某门窗"] and seen["chosen"] == "all"
     assert seen["conds"] == ["加工是中空", "运输是客户自提"] and seen["actions"] == ["不算缺"]
     assert not seen["blank_ok"] and seen["ok"], "理由空着「确定」灰着"
-    assert seen["text"].startswith(policy.HEADER) and "项：是否有返利（rebate）" in seen["text"]
+    # 2026-10-18 起第一行是大白话（`bll/inbox/plain.explain`），下面照旧是程序将来照着执行的那六行
+    lines = seen["text"].splitlines()
+    assert lines[0] == "所有单子，「是否有返利」没收到不算缺。" and lines[1] == policy.HEADER
+    assert "项：是否有返利（rebate）" in seen["text"]
     assert "条件：无" in seen["text"] and "理由：返利另谈" in seen["text"]
     assert "提议：" in seen["text"] and "JX261001001" in seen["text"]
     assert seen["trial"].splitlines()[0] == "这一单套得上"
@@ -574,7 +577,7 @@ def test_look_at_the_rule_jumps_to_the_rules_tab_and_selects_it(page, switch):
         assert rules.feature_filter.currentData() == "inbox" and rules.status.currentIndex() == 0
         assert [p.db_id for p in rules.selected()] == [rid]
         assert "收件核对用的" in said and f"选中了「收件：封胶不算缺（加工是中空）」（编号 {rid}）" in said
-        assert rules.readout.text() == "程序读到的：项 封胶｜不算缺｜所有客户｜加工是中空"
+        assert rules.readout.text() == "程序读到的：加工是中空的单子，「封胶」没收到不算缺。"
     finally:
         d.deleteLater()
 
