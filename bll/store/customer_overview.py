@@ -81,7 +81,15 @@ _DEFAULT_PREVIEW: dict[str, tuple[str, ...]] = {
 #: **全仓只此一份**（2026-10-04 第五波 W21）：底栏的文件数（`stores.order_stats_text`）与 Ctrl+K 的
 #: 文件组（`bll/search/quick.py`）原先各抄一份，前者一直只排除 export——台账、图纸清单、转格式产物
 #: 都被数成了「客户来的单据」。
-_NOT_CUSTOMER_DOC_KINDS = ("export", "ledger", "drawing_sheets", "converted")
+#: 2026-10-19 多一种 `contract_final`（已制合同，见 `FINAL_CONTRACT_KIND`）：员工开好、放进订单文件夹专门那一格的
+#: 成品合同。它是厂里自己出的，不是客户给的资料——不进「文件」页签、不进 AI 收件箱的取证与读文件（读了会把
+#: 自己开的合同当成客户提供的信息）、不进 Ctrl+K 的文件组与底栏的文件数；只在文件夹「已制合同」页签里列。
+_NOT_CUSTOMER_DOC_KINDS = ("export", "ledger", "drawing_sheets", "converted", "contract_final")
+
+#: 已制合同的单据类型码（2026-10-19 用户：「专门设计一个放已经制好的合同的地方」）。放进去的那一刻收件箱卡片写
+#: 「完单」（`bll/inbox/service.LEVEL_DONE`）；每天后台拿它和按现有规则转出来的那一份逐格对照、总结规则
+#: （`bll/rules/contract_learn.py`）。判「这一单有没有已制合同」一律按这个码，不按文件名。
+FINAL_CONTRACT_KIND = "contract_final"
 
 #: 核对页「从这一单的文件里选」那扇窗不列的：只有导出文书与台账（它 2026-09-11 立的口径「不含导出产物与台账」，
 #: f460897 的 SQL 也只排除这两样）。转格式产物与图纸文字清单照列——是人从客户单据转出来、存进本单的，
@@ -100,6 +108,8 @@ DOC_KIND_ZH = {
     "drawing_sheets": "图纸文字清单",
     # 格式页「提取文字 / 整理成 Excel」的产物（2026-09-16）：同上，单列一种码不混进 export
     "converted": "转格式产物",
+    # 已制合同（2026-10-19）：员工开好的成品合同，放在订单文件夹「已制合同」页签里；见 FINAL_CONTRACT_KIND
+    "contract_final": "已制合同",
     "customer_list": "客户资料表",
     # 下面两个不是 ERPF 写的：插件 erp-assistant 直接往共库 erpf_files 里写的 doc_kind
     # （2026-09-11 实查共库，12 行；全仓搜 customer_source 零命中）。没有这两行的话
@@ -115,8 +125,9 @@ DOC_KIND_ZH = {
 UNKNOWN_DOC_KIND_ZH = "未知类型"
 #: 「改单据类型」能改成的那几种（导出产物 / 台账导出 / 转格式产物是系统自己写的，不给人改）。
 #: 资源页那扇选单与 AI 的 file_set_kind 共用这一份（2026-10-14 从 activity/orders_activity 挪来）。
+#: 「已制合同」也在里面（2026-10-19）：员工先把成品合同当「合同」导进了文件夹的，右键改成它就挪进专门那一格。
 EDITABLE_DOC_KINDS = ("contract", "material_list", "task_sheet", "base_sheet",
-                      "drawing", "quote", "unknown")
+                      "drawing", "quote", "contract_final", "unknown")
 
 
 def doc_kind_zh(code) -> str:
@@ -619,8 +630,6 @@ def order_file_rows(conn: sqlite3.Connection, order_id: int, *, include_outputs:
 
 def _files(conn: sqlite3.Connection, f: LedgerFilter, orders: list[dict],
            limit: int) -> list[dict]:
-    from bll.ai.tools import name_of   # 文件名的取法只此一份（见文件头）
-
     conds, params = _files_where(f)
     sql = (f"SELECT {_FILE_COLS} FROM files WHERE {' AND '.join(conds)}"
            " ORDER BY id DESC LIMIT ?")
@@ -651,9 +660,6 @@ def _files(conn: sqlite3.Connection, f: LedgerFilter, orders: list[dict],
             order_label[int(hit["id"])] = _order_label_text(hit["contract_no"], hit["project_name"])
     out: list[dict] = []
     for row in rows:
-        src, archive = str(row.get("src_path") or ""), str(row.get("archive_path") or "")
-        file_name = name_of(row) or "未提供"
-        kind = preview_kind(file_name, table)
         oid = row.get("order_id")
         if oid is not None:
             label = order_label.get(int(oid), "")
@@ -661,30 +667,56 @@ def _files(conn: sqlite3.Connection, f: LedgerFilter, orders: list[dict],
             # 同一份文件被好几单够着（合同在甲单、任务单在乙单）就都写上：只写一单是说了一半
             label = "、".join(order_label[o] for o in reached.get(int(row["id"]), ())
                              if order_label.get(o))
-        out.append({
-            "id": int(row["id"]),
-            "file_name": file_name,
-            "doc_kind": str(row.get("doc_kind") or ""),
-            "doc_kind_zh": doc_kind_zh(row.get("doc_kind")),
-            "kind": str(row.get("kind") or ""),
-            "preview_kind": kind,
-            "preview_zh": PREVIEW_ZH.get(kind, PREVIEW_ZH["other"]),
-            "size_bytes": row.get("size_bytes"),
-            "size_text": size_text(row.get("size_bytes")),
-            "created_at": str(row.get("created_at") or ""),
-            # 文件自己的修改时间（epoch 秒，REAL；没量到是 None）。2026-09-24 起透传：资源页的
-            # 文件卡片页脚写「…修改」用它，**原值交出去、不在这里换算**——换成哪个时区的
-            # 墙上时间是 bll/widgets/card_text 的事（按厂里的北京时间），0 / 负数 / 乱值也由那边判缺。
-            "mtime": row.get("mtime"),
-            "src_path": src,
-            "archive_path": archive,
-            "sha256": str(row.get("sha256") or ""),
-            "oss_key": str(row.get("oss_key") or ""),   # 让文件页签/预览知道哪份在云上（2026-09-06）
-            "order_id": oid,
-            "order_label": label or "",
-            "customer": str(row.get("customer") or ""),
-        })
+        out.append(_shape_file(row, label, table))
     return out
+
+
+def _shape_file(row: dict, label: str, table) -> dict:
+    """一条 files 行摆给界面的那一份（文件夹「文件」页签与「已制合同」页签同一个形状，2026-10-19 抽出来）。
+    `table` = `preview_table()`（判「怎么看」用）。"""
+    from bll.ai.tools import name_of   # 文件名的取法只此一份（见文件头）
+
+    src, archive = str(row.get("src_path") or ""), str(row.get("archive_path") or "")
+    file_name = name_of(row) or "未提供"
+    kind = preview_kind(file_name, table)
+    return {
+        "id": int(row["id"]),
+        "file_name": file_name,
+        "doc_kind": str(row.get("doc_kind") or ""),
+        "doc_kind_zh": doc_kind_zh(row.get("doc_kind")),
+        "kind": str(row.get("kind") or ""),
+        "preview_kind": kind,
+        "preview_zh": PREVIEW_ZH.get(kind, PREVIEW_ZH["other"]),
+        "size_bytes": row.get("size_bytes"),
+        "size_text": size_text(row.get("size_bytes")),
+        "created_at": str(row.get("created_at") or ""),
+        # 文件自己的修改时间（epoch 秒，REAL；没量到是 None）。2026-09-24 起透传：资源页的
+        # 文件卡片页脚写「…修改」用它，**原值交出去、不在这里换算**——换成哪个时区的
+        # 墙上时间是 bll/widgets/card_text 的事（按厂里的北京时间），0 / 负数 / 乱值也由那边判缺。
+        "mtime": row.get("mtime"),
+        "src_path": src,
+        "archive_path": archive,
+        "sha256": str(row.get("sha256") or ""),
+        "oss_key": str(row.get("oss_key") or ""),   # 让文件页签/预览知道哪份在云上（2026-09-06）
+        "order_id": row.get("order_id"),
+        "order_label": label or "",
+        "customer": str(row.get("customer") or ""),
+    }
+
+
+def final_contract_rows(conn: sqlite3.Connection, order_id: int) -> list[dict]:
+    """这一单文件夹「已制合同」页签里列的那几份（2026-10-19）：`files.order_id` 是这一单、单据类型是
+    `FINAL_CONTRACT_KIND` 的行，新的在前，形状同「文件」页签那一份（`_shape_file`）。
+    只认挂在这一单上的（成品合同是人放进这个文件夹的，不走五路并集）。"""
+    rows = [dict(r) for r in conn.execute(
+        f"SELECT {_FILE_COLS} FROM files WHERE order_id = ? AND doc_kind = ? ORDER BY id DESC",
+        (int(order_id), FINAL_CONTRACT_KIND))]
+    if not rows:
+        return []
+    hit = conn.execute("SELECT contract_no, project_name FROM orders WHERE id = ?", (int(order_id),)).fetchone()
+    label = _order_label_text(hit["contract_no"], hit["project_name"]) if hit is not None else ""
+    table = preview_table()
+    return [_shape_file(r, label, table) for r in rows]
 
 
 def _sheet_stats(conn: sqlite3.Connection, f: LedgerFilter) -> tuple[int, str]:

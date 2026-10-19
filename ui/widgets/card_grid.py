@@ -759,6 +759,8 @@ class CardDelegate(QStyledItemDelegate):
     }
 
     @classmethod
+        # 完单（2026-10-19 用户：「ai收件箱的提示自动显示完单（蓝字）」）：主色的字、不铺底——与「外协」那种蓝字淡蓝底分得开
+        "done": ("accent.primary", "accent.soft", 0),
     def _paint_status(cls, painter: QPainter, rect: QRect, text: str, level: str, font,
                       fm=None) -> None:
         """AI 收件箱状态片：一块圆角底 + 状态词（数据，不是说明；颜色每次现取，换主题跟着变）。"""

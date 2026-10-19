@@ -468,10 +468,10 @@ class InboxBoard(QObject):
             # 第一次摆卡片时就把本机缓存读进来（只读配置与一个小文件，不连库）：卡片是先摆、后扫的，
             # 等到扫的时候才读，指纹没变的那些单就一直空着——缓存等于白存
             self._ensure_loaded()
-        if oid in self._reading:
-            st = self._states.get(oid) or {}
-            return "正在读", "busy", str(st.get("tooltip") or "")
         st = self._states.get(oid)
+        if oid in self._reading and str((st or {}).get("level") or "") != "done":
+            # 完单的单照旧写「完单」（2026-10-19）：合同开出去了，后台在读文件不是这张卡片要说的事
+            return "正在读", "busy", str((st or {}).get("tooltip") or "")
         if not st:
             return "", "", ""
         return str(st.get("chip") or ""), str(st.get("level") or ""), str(st.get("tooltip") or "")

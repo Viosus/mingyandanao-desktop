@@ -187,15 +187,24 @@ _IMPORT_FILTER = ("单据与图纸 (*.xls *.xlsx *.pdf *.docx *.dwg *.dxf *.png 
 
 #: 「当前范围的全部文件、概况与更改记录」那个视图的 `_folder_key`（不属于哪一单）
 _SCOPE = "scope"
-#: 文件夹里四个页签的 key，顺序 = 页签顺序（inbox = AI 收件箱，2026-09-28；「当前范围」视图里藏着）
-_FOLDER_TABS = ("files", "summary", "log", "inbox")
-#: 五个区块的名字（AI 与测试问「现在在哪」用；列表层叫「订单文件夹」，同列表头那行字）
+#: 文件夹里五个页签的 key，顺序 = 页签顺序（inbox = AI 收件箱，2026-09-28；final = 已制合同，2026-10-19；
+#: 这两个按一单看，「当前范围」视图里藏着）
+_FOLDER_TABS = ("files", "summary", "log", "inbox", "final")
+#: 六个区块的名字（AI 与测试问「现在在哪」用；列表层叫「订单文件夹」，同列表头那行字）
 _SECTION_TITLES = {"orders": "订单文件夹", "files": "文件", "summary": "订单概况", "log": "更改记录",
-                   "inbox": "AI收件箱"}
+                   "inbox": "AI收件箱", "final": "已制合同"}
+#: 只按一单看的那两个页签（范围视图里藏起来、进文件夹时亮出来）
+_ORDER_ONLY_TABS = ("inbox", "final")
 #: AI / 别的页带来的 focus 词 → 区块。旧的几个词（drawings / overview / changes）一个都不许丢（AI 契约）
 _SECTION_ALIASES = {"orders": "orders", "files": "files", "drawings": "files", "folder": "files",
                     "overview": "summary", "summary": "summary", "log": "log", "changes": "log",
-                    "inbox": "inbox", "AI收件箱": "inbox", "收件箱": "inbox"}
+                    "inbox": "inbox", "AI收件箱": "inbox", "收件箱": "inbox",
+                    "final": "final", "已制合同": "final", "完单": "final"}
+#: 「已制合同」页签那张表的列（文件名 / 大小 / 登记时间 / 最后修改 = `card_text.file_values` 的第 0 / 3 / 5 / 6 格）
+_FINAL_COLUMNS = ("文件名", "大小", "登记时间", "最后修改")
+_FINAL_VALUE_INDEXES = (0, 3, 5, 6)
+_FINAL_IMPORT_LABEL = "放入已制合同"
+_FINAL_FILTER = "合同 (*.xls *.xlsx *.pdf *.docx *.png *.jpg *.jpeg);;所有文件 (*.*)"
 #: 排序方式与说法（缺省按下单日期，同 card_text.DEFAULT_SORT）
 _SORT_CHOICES = (("order_date", "按下单日期（新的在前）"),
                  ("updated", "按最近改动（新的在前）"),
@@ -263,6 +272,8 @@ class _FolderLoad:
     counts: dict = field(default_factory=dict)
     logs: list = field(default_factory=list)
     inbox: Any = None
+    #: 「已制合同」页签里的那几份（`customer_overview.final_contract_rows`，2026-10-19）
+    final: list = field(default_factory=list)
     gone: bool = False
     failed: str = ""
 
@@ -275,6 +286,38 @@ def _as_id(value):
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def _put_final_contracts(conn, paths: list[str], oid: int, customer: str, report) -> tuple[list, str, bool]:
+    """「放入已制合同」那一趟在工作线程上做的事（不碰控件，2026-10-19）：逐份登记档案（不解析）+ 上云 +
+    单据类型记成已制合同（`stores.set_doc_kind`，更改记录里有一笔）。回 `(放成的几份, 一句汇总, 放成了没有)`。
+    同一份文件早先当「合同」导进过这一单的（sha 与路径都相同），登记那一步拿回的是原来那一行，只改它的单据类型。"""
+    from activity.upload_tasks import progress_kwargs
+    from bll.sources.importer import import_file
+    from bll.store import stores
+    from bll.store.customer_overview import FINAL_CONTRACT_KIND
+
+    done, bad, cloud = [], [], []
+    for p in paths:
+        name = Path(p).name
+        res = import_file(conn, p, parse=False, order_id=int(oid), customer=customer,
+                          **progress_kwargs(import_file, report, name))
+        if not res.ok or res.file_id is None:
+            bad.append(f"{name}：{res.message}")
+            continue
+        stores.set_doc_kind(conn, int(res.file_id), FINAL_CONTRACT_KIND)
+        done.append(res)
+        if getattr(res, "cloud_note", ""):
+            cloud.append(f"{name}：{res.cloud_note}")
+    bits = []
+    if done:
+        bits.append(f"已放入已制合同 {len(done)} 份")
+    if bad:
+        bits.append(f"没放进去 {len(bad)} 份（" + "；".join(bad) + "）")
+    said = "，".join(bits) + "。"
+    if cloud:
+        said += " " + "；".join(cloud)
+    return done, said, bool(done)
 
 
 def _docx_text_or_empty(path) -> str:
@@ -818,8 +861,14 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._folder_tabs.addTab(self._build_summary_tab(), _SECTION_TITLES["summary"])
         self._folder_tabs.addTab(self._build_log_tab(), _SECTION_TITLES["log"])
         self._folder_tabs.addTab(self._build_inbox_tab(), _SECTION_TITLES["inbox"])
+        self._folder_tabs.addTab(self._build_final_tab(), _SECTION_TITLES["final"])
         col.addWidget(self._folder_tabs, stretch=1)
         return page
+
+    def _set_order_only_tabs(self, on: bool) -> None:
+        """AI 收件箱与已制合同两个页签按一单看：进文件夹亮出来、范围视图里藏起来（不摆一张空页）。"""
+        for key in _ORDER_ONLY_TABS:
+            self._folder_tabs.setTabVisible(_FOLDER_TABS.index(key), on)
 
     # ------------------------------------------------------------ 检索栏折叠
 
@@ -913,6 +962,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         """
         target = self._drop_target
         self._set_drop_target(None)
+        if isinstance(self._folder_key, int) and target is None and self.current_section() == "final":
+            # 停在「已制合同」页签上拖进来的（2026-10-19）：放进专门那一格，不当客户资料导
+            self.import_final_contracts(paths)
+            return
         if self._folder_key is None:
             if target is not None:
                 self.enter_folder(target)
@@ -922,6 +975,202 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 self.enter_scope_view()
         self._folder_tabs.setCurrentIndex(_FOLDER_TABS.index("files"))
         self.import_paths(paths)
+
+    # ================================================================ 已制合同（2026-10-19）
+    #
+    # 用户：「专门设计一个放已经制好的合同的地方……当制好的合同放进去以后，ai收件箱的提示自动显示完单（蓝字）」。
+    # 文件夹里第五个页签：员工开好的成品合同放这儿（拖进来 / 「放入已制合同」从电脑上选 / 「文件」页签右键「放进已制合同」）。
+    # 放进去 = 登记档案（不解析：成品合同按合同号另立一单那条路对它不成立）+ 上云 + 单据类型记成 `contract_final`。
+    # 它不是客户资料（`customer_overview._NOT_CUSTOMER_DOC_KINDS`）：「文件」页签、收件箱取证与 AI 读文件都不碰它；
+    # 收件箱按 `evidence.OrderData.final_files` 判「完单」。每天后台拿它总结规则的在 `bll/rules/contract_learn.py`。
+
+    def _build_final_tab(self) -> QWidget:
+        page = QWidget()
+        col = QVBoxLayout(page)
+        col.setContentsMargins(0, 8, 0, 0)
+        col.setSpacing(8)
+        bar = QHBoxLayout()
+        put = QPushButton(_FINAL_IMPORT_LABEL)
+        set_btn_role(put, "primary")
+        put.clicked.connect(self._pick_final_contracts)
+        bar.addWidget(put)
+        preview = IconButton("eye", "预览")
+        preview.clicked.connect(lambda: self._preview_file(self._selected_final_file()))
+        bar.addWidget(preview)
+        unmark = IconButton("close", "移出已制合同")
+        unmark.clicked.connect(lambda: self.unmark_final_contracts(self._selected_final_files()))
+        bar.addWidget(unmark)
+        delete = IconButton("trash", "删除文件")
+        delete.clicked.connect(lambda: self._delete_files(self._selected_final_ids()))
+        bar.addWidget(delete)
+        bar.addStretch()
+        self._final_note = QLabel("")
+        self._final_note.setObjectName("finalNote")
+        self._final_note.setProperty("class", "infoText")
+        self._final_note.setWordWrap(True)
+        bar.addWidget(self._final_note, stretch=2)
+        col.addLayout(bar)
+        for b in (put, preview, unmark, delete):
+            b.setMinimumWidth(b.sizeHint().width())
+        self._final_buttons = (put, preview, unmark, delete)
+
+        self._final_files: list[dict] = []
+        self._final_table = _EnterTable(0, len(_FINAL_COLUMNS))
+        self._final_table.setHorizontalHeaderLabels(_FINAL_COLUMNS)
+        self._final_table.verticalHeader().setVisible(False)
+        self._final_table.setAlternatingRowColors(True)
+        self._final_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._final_table.horizontalHeader().setStretchLastSection(True)
+        self._final_table.set_key_columns(0)
+        self._final_menu = install_row_menu(
+            self._final_table, kind="file", label="已制合同",
+            row_getter=lambda i: self._final_files[i] if 0 <= i < len(self._final_files) else None,
+            on_delete=lambda rows: self._delete_files([r["id"] for r in rows]),
+            on_result=self._hint_later, on_open=self._preview_target,
+            extra=self._final_menu_extra, copy_mime=self._library_mime_of)
+        self._final_menu.ask_ai.connect(self.ask_ai)
+        self._final_table.set_drag_source(
+            lambda rows: self._library_mime_of([f for f in (self._final_at(r) for r in rows) if f]))
+        self._final_table.itemDoubleClicked.connect(lambda item: self._preview_file(self._final_at(item.row())))
+        self._final_table.open_row.connect(lambda r: self._preview_file(self._final_at(r)))
+        col.addWidget(self._final_table, stretch=1)
+        return page
+
+    def _final_at(self, index: int) -> dict | None:
+        return self._final_files[index] if 0 <= index < len(self._final_files) else None
+
+    def _selected_final_files(self) -> list[dict]:
+        rows = sorted({i.row() for i in self._final_table.selectedIndexes()})
+        return [f for f in (self._final_at(r) for r in rows) if f is not None]
+
+    def _selected_final_file(self) -> dict | None:
+        picked = self._selected_final_files()
+        f = picked[0] if picked else self._final_at(self._final_table.currentRow())
+        if f is None:
+            self._hint.setText("没有选中文件。")
+        return f
+
+    def _selected_final_ids(self) -> list[int]:
+        return [int(f["id"]) for f in self._selected_final_files() if f.get("id") is not None]
+
+    def _final_menu_extra(self, menu, rows: list[dict]) -> None:
+        """「已制合同」页签那张表的右键：移出（改回未分类）、放进整理 / 两个核对框（拿成品合同去比）。"""
+        menu.addAction("移出已制合同", lambda: self.unmark_final_contracts(rows))
+        menu.addSeparator()
+        usable = bool(self._library_rows(rows))
+
+        def sender(page: str, box: int | None):
+            return lambda: self.send_files_to(page, rows, box=box)
+
+        for text, page, box in (("放进整理", "format", None),
+                                ("放进核对框 1", "check", 1),
+                                ("放进核对框 2", "check", 2)):
+            act = menu.addAction(text, sender(page, box))
+            act.setEnabled(usable)
+
+    def _fill_final(self, rows: list[dict]) -> None:
+        """「已制合同」页签那张表（四列）与它旁边那句数（「共 N 份」/「没有已制合同」）。"""
+        files = [self._shown_file(f) for f in (rows or [])]
+        self._final_files = files
+        table = self._final_table
+        table.setRowCount(len(files))
+        for r, f in enumerate(files):
+            values = card_text.file_values(f)
+            for c, k in enumerate(_FINAL_VALUE_INDEXES):
+                item = QTableWidgetItem(str(values[k]))
+                if c == 0:
+                    key = str(f.get("oss_key") or "").strip()
+                    item_data_tip(item, f"云端：{key}" if key else "还没上云")
+                table.setItem(r, c, item)
+        table.fit_columns()
+        self._final_note.setText(f"共 {len(files)} 份" if files else "没有已制合同")
+
+    def _clear_final(self) -> None:
+        self._final_files = []
+        self._final_table.setRowCount(0)
+        self._final_note.setText("")
+
+    def _final_order_id(self):
+        """放进哪一单：开着的那一单的文件夹，否则当前单。"""
+        return self._folder_key if isinstance(self._folder_key, int) else self.current_order_id()
+
+    def _pick_final_contracts(self) -> None:
+        """「放入已制合同」：从电脑上选几份，放进这一单专门那一格。"""
+        if self._final_order_id() is None:
+            self._no_current("已制合同没放进去")
+            return
+        if not self._exec_dialogs:
+            return
+        from PySide6.QtWidgets import QFileDialog
+
+        paths, _flt = QFileDialog.getOpenFileNames(self, "选择已制合同", self._last_import_dir, _FINAL_FILTER)
+        if not paths:
+            self._hint.setText("没有选择文件。")
+            return
+        self._last_import_dir = str(Path(paths[0]).parent)
+        self.import_final_contracts(paths)
+
+    def import_final_contracts(self, paths: list[str]) -> str:
+        """把几份本机文件放进这一单的「已制合同」：登记档案（不解析）+ 上云 + 单据类型记成 `contract_final`。
+        跑在后台（同导入）；回来刷新、叫收件箱重算这一单（卡片换成「完单」）。返回中文一句。
+
+        **不走 `import_paths`**：那条路会把 .xls 合同按合同上的合同号解析、落到另一单上（口径 5）——成品合同的
+        合同号是厂里自己的，不该再立一单；它也不该进任何解析表（那是客户资料的事）。"""
+        from activity import upload_tasks
+
+        oid = self._final_order_id()
+        if oid is None:
+            return self._no_current("已制合同没放进去")
+        paths = [str(p) for p in (paths or []) if str(p).strip()]
+        if not paths:
+            said = "没有要放进去的文件。"
+            self._hint.setText(said)
+            return said
+        customer = self._order_customer.get(oid, "") or self.current_customer()
+        outcome: list = []
+
+        def job(conn, report):
+            return _put_final_contracts(conn, paths, oid, customer, report)
+
+        def on_done(_payload, said, _ok):
+            outcome.append(said)
+            self._after_final_import(oid, said)
+
+        upload_tasks.run_task(self, job, label=_FINAL_IMPORT_LABEL, on_done=on_done)
+        if outcome:
+            return outcome[0]
+        said = f"正在放入已制合同 {len(paths)} 份。"
+        self._hint.setText(said)
+        return said
+
+    def _after_final_import(self, oid: int, said: str) -> None:
+        """放进去之后（界面线程）：重列这一单、卡片与页签按「完单」重算、通知阶段。没成也走这里（原因在 `said` 里）。"""
+        self.refresh()
+        self._hint.setText(said)
+        if isinstance(self._folder_key, int) and self._folder_key == oid:
+            self._folder_tabs.setCurrentIndex(_FOLDER_TABS.index("final"))
+        self._inbox.recheck(oid)
+        self.notify_stage_changed()
+
+    def mark_final_contracts(self, rows: list[dict]) -> str:
+        """「文件」页签里选中的几份改成已制合同（右键「放进已制合同」）：只改单据类型，文件本身不动。"""
+        from bll.store.customer_overview import FINAL_CONTRACT_KIND
+
+        said = self._change_doc_kind(rows, kind=FINAL_CONTRACT_KIND)
+        oid = self._final_order_id()
+        if oid is not None and rows:
+            self._inbox.recheck(oid)
+            self.notify_stage_changed()
+        return said
+
+    def unmark_final_contracts(self, rows: list[dict]) -> str:
+        """从「已制合同」里移出（改回未分类）：文件留在这一单的文件夹里，由人再定它是什么。"""
+        said = self._change_doc_kind(rows, kind="unknown")
+        oid = self._final_order_id()
+        if oid is not None and rows:
+            self._inbox.recheck(oid)
+            self.notify_stage_changed()
+        return said
 
     def _build_summary_tab(self) -> QWidget:
         """订单概况（2026-09-07）：这一单的关键事实一屏看完；范围视图里看当前客户 / 检索范围的汇总。
@@ -1358,6 +1607,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         try:
             filters, order_rows, sheet_counts, numbered = self._load_folder_layer(conn)
             # 文件夹那一单被筛掉了（或别处删了）：退回列表，并说一声——停在一个列表里已经
+        final_rows: list = []
             # 看不见的单的文件夹里，操作会打在一单「不存在」的单上
             if isinstance(self._folder_key, int) and not self._row_listed(order_rows, self._folder_key):
                 self._set_list_view()
@@ -1380,6 +1630,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         except ValueError as exc:
             # 日期格式不对等人为错误：说人话，不动列表（铁律 6）。某一单的文件夹不叠检索栏的条件
             # （见文件头），开着它就照样把这一单列出来——原先整个 return，进 B 的文件夹时屏幕上还是
+            # 「已制合同」页签（2026-10-19）：只在某一单的文件夹里才有东西列
+            final_rows = (customer_overview.final_contract_rows(conn, self._folder_key)
+                          if isinstance(self._folder_key, int) else [])
             # 上一回列表层的那一堆文件（A 的合同……），还说「已打开合同号 B 的文件夹，4 份文件」（P6 复核）
             bad_filter = errtext.said(exc)
             folder_data = self._folder_only_data(conn)
@@ -1413,6 +1666,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._update_stats_text()
         self._sync_order_buttons()
         self._sync_crumbs()
+        self._fill_final(final_rows)
         # 折叠栏跟着筛选项走：AI 跳转、点订单行都会**程序性**地填字段，
         # 不同步的话那些字填了却仍藏着，人看不见自己正被什么条件筛（2026-09-08）。
         # 原先这里还点名了 `select_order()`——那是只给用例用的锁单入口，2026-10-06 测试专用的界面方法
@@ -1468,7 +1722,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._hint.setText(note)
         self._sync_crumbs()
         self.back_state_changed.emit()
-        self._folder_tabs.setTabVisible(_FOLDER_TABS.index("inbox"), True)
+        self._set_order_only_tabs(True)
         if self._inbox.result(oid) is not None:
             self._show_inbox()
         else:
@@ -1542,6 +1796,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         except Exception:  # noqa: BLE001 - 读到一半断了（驱动的英文报错）：原文进日志，界面说人话
             _log.exception("资源页列文件夹那一单时读库出错")
             load.failed = _READ_FAILED
+            load.final = customer_overview.final_contract_rows(conn, oid)
             return load
         load.inbox = self._inbox_evaluate_in(conn, oid)
         return load
@@ -1603,6 +1858,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._update_stats_text()
         self._sync_order_buttons()
         self._sync_crumbs()
+        self._fill_final(load.final)
         self._apply_filter_collapse()
         self._emit_changed()
 
@@ -1676,6 +1932,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     def _begin_folder_loading(self, oid: int, *, disable: bool) -> None:
         self._folder_loading = oid
+        self._clear_final()
         self._folder_spinner.start()
         if disable:
             for b in self._files_buttons:
@@ -1714,7 +1971,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         except Exception:  # noqa: BLE001 - 读到一半断了：原文进日志，界面说人话
             _log.exception("资源页（检索栏写错时）列文件夹那一单读库出错")
             return _READ_FAILED
-        return overview, counts, logs
+            final = customer_overview.final_contract_rows(conn, self._folder_key)
+        return overview, counts, logs, final
 
     def _on_bad_filter(self, bad: str, folder_data) -> None:
         """检索栏写错（日期格式……）之后：说人话；列表不动；文件与概况只摆**现在这一层**的——
@@ -1725,7 +1983,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._pending_notice = bad
         self._bar.clear()
         if isinstance(folder_data, tuple):
-            overview, counts, logs = folder_data
+            overview, counts, logs, final = folder_data
             self._overview = overview
             self._fill_summary(overview, self._order_rows, self._sheet_counts, counts)
             self._fill_log(logs)
@@ -1733,6 +1991,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         elif folder_data == _READ_FAILED:
             self._db_down(_READ_FAILED)
         else:
+            self._fill_final(final)
             self._files_unavailable(f"列不出文件：检索栏里的条件有误——{bad}")
             self._panels_unavailable(f"列不出：检索栏里的条件有误——{bad}")
         # 页眉「当前单是谁」、删除键、面包屑不查库，照现在的状态跟上（进了 B 的文件夹，页眉就得说 B）
@@ -3281,8 +3540,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._folder_key = _SCOPE
         self._views.setCurrentIndex(1)
         self._folder_tabs.setCurrentIndex(_FOLDER_TABS.index("files"))
-        # AI 收件箱按一单看：范围视图不是一单，这个页签藏起来（不摆一张空页）
-        self._folder_tabs.setTabVisible(_FOLDER_TABS.index("inbox"), False)
+        # AI 收件箱与已制合同按一单看：范围视图不是一单，这两个页签藏起来（不摆一张空页）
+        self._set_order_only_tabs(False)
         self.refresh()
         self._sync_crumbs()
         self.back_state_changed.emit()
@@ -3318,14 +3577,14 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         """进一单的文件夹：页签亮出来、当场零模型算一遍摆上（不等后台那一轮），再交给调度补读文件。
         整页刷新那条路（列表那一层不是新的）走这里，在界面线程上算；列表那一层是新的时这一遍算在进文件夹
         那一趟后台读里（`_folder_load_data`），回来走 `_inbox_enter_with`。"""
-        self._folder_tabs.setTabVisible(_FOLDER_TABS.index("inbox"), True)
+        self._set_order_only_tabs(True)
         self._inbox_evaluate_now(oid)
         self._inbox_enter_with(oid, None)
 
     def _inbox_enter_with(self, oid, res) -> None:
         """`_inbox_enter` 的后半：`res`（当场零模型算好的那一份；没算成是 None）交给调度记下、页签重摆，
         再叫调度补读文件。"""
-        self._folder_tabs.setTabVisible(_FOLDER_TABS.index("inbox"), True)
+        self._set_order_only_tabs(True)
         if res is not None:
             self._inbox.put_result(oid, res)
         self._show_inbox()
@@ -3973,10 +4232,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 self.leave_folder()
             return f"已切到「{_SECTION_TITLES['orders']}」列表"
         opened = ""
-        if section == "inbox" and not isinstance(self._folder_key, int):
-            # AI 收件箱按一单看：范围视图里没有这个页签，进不了一单就如实说
+        if section in _ORDER_ONLY_TABS and not isinstance(self._folder_key, int):
+            # AI 收件箱与已制合同按一单看：范围视图里没有这两个页签，进不了一单就如实说
             if self.current_order_id() is None:
-                return self._no_current("AI收件箱没打开")
+                return self._no_current(f"{_SECTION_TITLES[section]}没打开")
             opened = self.enter_folder()
             if not isinstance(self._folder_key, int):
                 return opened
@@ -4699,7 +4958,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         return make_library_mime(self._library_rows(rows))
 
     def _files_menu_extra(self, menu, rows: list[dict]) -> None:
-        """文件右键（卡片与「详细信息」两种视图同一份）：改单据类型，外加放进整理 / 两个核对框。"""
+        """文件右键（卡片与「详细信息」两种视图同一份）：改单据类型、放进已制合同，外加放进整理 / 两个核对框。"""
         menu.addAction("改单据类型…", lambda: self._change_doc_kind(rows))
         menu.addSeparator()
         usable = bool(self._library_rows(rows))
@@ -4778,6 +5037,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     def _select_file_cards(self, ids) -> None:
         grid = self._file_grid
+        menu.addAction("放进已制合同", lambda: self.mark_final_contracts(rows))
         model = grid.card_model()
         sm = grid.selectionModel()
         if model is None or sm is None:
@@ -4997,7 +5257,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
     def _delete_files(self, ids: list[int]) -> str:
         if not ids:
             return "没有选中要删除的文件。"
-        names = [f["file_name"] for f in self._files if f.get("id") in ids][:5]
+        names = [f["file_name"] for f in self._files + self._final_files if f.get("id") in ids][:5]
         more = f" 等 {len(ids)} 份" if len(ids) > 5 else ""
         # 确认框只留问题与对象名（铁律 12；2026-10-15 起「解析出的…会一起删掉」那半句也删了）
         if not self._confirm("删除文件", f"要删除 {'、'.join(names)}{more} 吗？", "删除"):

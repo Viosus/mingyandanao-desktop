@@ -2575,6 +2575,10 @@ class MainWindow(QMainWindow):
         sched = getattr(self, "_profile_sched", None)
         if sched is not None:
             sched.stop()
+        # 每天分析已制合同的定时器同理（2026-10-19）：在跑的那一条由 stop_child_threads 请停、等停
+        learn = getattr(self, "_learn_sched", None)
+        if learn is not None:
+            learn.stop()
         # 待办到点提醒（2026-10-12）：停计时器、收起提醒小窗（它是没有父窗口的顶层窗，不收就留在桌面上）
         reminder = getattr(self, "_todo_reminder", None)
         if reminder is not None:

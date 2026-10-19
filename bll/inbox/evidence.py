@@ -92,6 +92,9 @@ class OrderData:
     #: 模型读后记录（`ai_read.known_facts` 一次取齐、按 spec_version 放）：{版本: {指纹: 记录}}。
     #: **一次 evaluate 取一次**，`model_evidence` 与 `pending_files` 共用，后台那一单接着用它数还没读的
     facts: dict = field(default_factory=dict)
+    #: 放进文件夹「已制合同」那一格的成品合同（`files.doc_kind = contract_final`，2026-10-19）：有就是「完单」。
+    #: **不在 `files` 里**（它不是客户资料，`_NOT_CUSTOMER_DOC_KINDS` 挡着）——不取证、不交给 AI 读；只管卡片上那一句
+    final_files: list = field(default_factory=list)
 
     def file_name(self, file_id) -> str:
         for f in self.files:
@@ -230,6 +233,10 @@ def load(conn: sqlite3.Connection, order_id: int, *, files: list | None = None,
             f.setdefault("parsed_json", got.get("parsed_json") or "{}")
             f.setdefault("archive_path", got.get("archive_path") or "")
     oid = int(order_id)
+    # 已制合同（2026-10-19）：只认挂在这一单上的那几行；一条查询，有就是「完单」
+    data.final_files = _rows(conn, "SELECT id, sha256, src_path, archive_path, oss_key, created_at FROM files"
+                                   " WHERE order_id = ? AND doc_kind = ? ORDER BY id DESC",
+                             (oid, customer_overview.FINAL_CONTRACT_KIND))
     data.contracts = _rows(conn, "SELECT * FROM contracts WHERE order_id = ? ORDER BY id", (oid,))
     data.lists = _rows(conn, "SELECT * FROM material_lists WHERE order_id = ? ORDER BY id", (oid,))
     list_ids = [int(r["id"]) for r in data.lists]

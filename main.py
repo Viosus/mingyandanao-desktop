@@ -471,6 +471,10 @@ def _isolate_db_for_selftest() -> str:
     from activity import todo_reminder as _todo_reminder
 
     _todo_reminder.AUTO = False
+    # 每天后台拿「已制合同」改规则（2026-10-19）：自检 / 截图不起定时器、不问模型、不交规则
+    from bll.rules import contract_learn as _contract_learn
+
+    _contract_learn.AUTO = False
     # ODA 官网也不去（2026-10-12 设置页「下载安装转换器」）：自检真点那颗键也挡在网络之前
     from bll.dwg import oda_install as _oda_install
 
@@ -636,6 +640,12 @@ def main() -> None:
 
     window._profile_sched = ProfileScheduler(window)  # noqa: SLF001
     window._profile_sched.start()  # noqa: SLF001
+    # 每天后台拿「已制合同」改转合同的规则（2026-10-19，`activity/contract_learn_task.py`）：同上，只在真正启动这条路上
+    # 起定时器；一天最多一次、到点了才起一条最低优先级的线程，交上去的规则一律待确认
+    from activity.contract_learn_task import ContractLearnScheduler
+
+    window._learn_sched = ContractLearnScheduler(window)  # noqa: SLF001
+    window._learn_sched.start()  # noqa: SLF001
     # 待办到点提醒（2026-10-12，`activity/todo_reminder.py`）：同上，只在真正启动这条路上起——先把程序关着时
     # 过了点的弹出来，再对准下一个；自检与截图把 `todo_reminder.AUTO` 关着
     window.start_todo_reminders()

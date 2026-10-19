@@ -4427,6 +4427,38 @@
   **没验的**：没用真 DWG 与真模型跑过（ODA 通道、`open_drawing_full` 那半早在整理页与核对框上验过）；一张 20 MB 编号图第一次读
   约十几秒到几分钟，在收件箱后台线程里。
 
+- **收件核对的规矩用一句话写、用大白话看（2026-10-18 用户：「收件核对的规则有人反应不知道怎么填，每一栏填什么」→「现在这个太难理解了，
+  能否做成用户可以直接写自然语言进行维护」）**。拍板四条（问过，别再问）：入口在 AI收件箱页签**和**明言AI 两处；一句话能管全部
+  （某一项没收到算不算缺 / 只这一单不算缺 / 清单上加一项 / 停一项 / 改级别 / 撤掉一条）；有「审核确认」的人交了当场生效、没有的待确认；
+  六行句式与点选的窗照留，表格那一格与「程序读到的」那一行改成大白话（「加工是中空的单子，「封胶」没收到不算缺。」）。
+  代码地图 `docs/claude/平台/24-AI收件箱.md`「收件规矩用一句话写」。判据只在 `bll/inbox/plain.py`：**模型只翻译、程序认**——
+  翻出来的 JSON 拼成原来那六行句式走同一个解析器（`policy.parse_body` / `custom_items.parse_body`），清单上没有的项、不许放宽的项、
+  要带范围的图纸项、对不上选项的一个都存不进去，说不清就是「没听懂」+ 要问的一句、不猜相近的项；**人点了才存**（页签上先摆程序读到的
+  那一句与试跑，点「存」才写；对话里 `inbox_rule_draft` 只读、`inbox_rule_save` 过确认卡，草稿往返逐字相同）；存走原来那几条路
+  （`store.add_page` + 审核人当场确认、`custom_items.save_item / stop_items / save_levels`、`store.delete`、`answers.waive`），
+  权限与审核一道不少；从一单的文件夹里写的规则那一单套得上就顺手标这一单不算缺（同小窗缺省勾着的那一格）。
+  库里存的标题照旧 `policy.title_for`，大白话只是显示。翻译用 inbox.yaml `ai.model` 那个模型。**没用真模型跑过翻译那一步**。
+  测试 `tests/test_inbox_plain.py`、`tests/test_inbox_plain_offscreen.py`。
+- **已制合同：文件夹里专门一格放成品合同，卡片写「完单」（蓝字），每天后台拿它改转合同的规则（2026-10-19 用户：「专门设计一个放已经
+  制好的合同的地方，每天自动对已经完成的合同进行分析，以此改进转合同功能的ai规矩上的不足。以及当制好的合同放进去以后，ai收件箱的提示
+  自动显示完单（蓝字）。」）**。没问用户、按这几条定的：成品合同是一种单据类型 `contract_final`（中文「已制合同」，
+  `customer_overview.FINAL_CONTRACT_KIND`），**不是客户资料**（进 `_NOT_CUSTOMER_DOC_KINDS`：「文件」页签、收件箱取证与 AI 读文件、
+  Ctrl+K、底栏文件数都不碰它；AI 的 `order_files` 照列，是产物）；文件夹第五个页签「已制合同」（`_FOLDER_TABS` 的 `final`，范围视图里藏着，
+  同 AI收件箱）：「放入已制合同」从电脑上选、停在这个页签上拖进来、「文件」页签右键「放进已制合同」、「改单据类型」里也有它；
+  放进去 = 登记档案（**`import_file(parse=False)`，绝不走 `import_paths`**——成品合同按合同上的合同号解析会另立一单）+ 上云 +
+  `set_doc_kind`（更改记录有一笔），后台 `upload_tasks.run_task`；「移出已制合同」改回未分类。收件箱：`evidence.OrderData.final_files`
+  单独一条查询，`InboxResult.chip()` 第一句 `done` → 「完单」`LEVEL_DONE`（`card_grid._STATUS_COLORS["done"]` 主色、不铺底），
+  **压过缺 / 冲突 / 外协 / 正在读**（`InboxBoard.chip` 对 done 的单不写「正在读」）；指纹多一截 `F`（只有有已制合同的单才加，别的单
+  逐字节不变，不动 `LOGIC_VERSION`）。每天后台 `bll/rules/contract_learn.py` + `activity/contract_learn_task.py`（写法同使用画像那一套：
+  只在 `main.py` 真正启动那条路起定时器、看一眼只读本机 `knowledge/contract_learn_state.json`、一天最多一次、一次最多 `max_orders` 单）：
+  每单照**现在生效的规则**把文件夹里的客户资料（不含图纸）试转一份合同（`trial.convert`，不进回执）→ 程序逐格对照（`contract_diff`）
+  → 没差异只存样本；有差异问一次强模型（`config/prompt_contract_learn.md`）分四类、只对「写法」起草 → 程序把关（依据的差异行逐字是
+  程序对出来的、改的是库里真有的规则、同标题等审的不再交、样本原话写进依据）→ `rules_store.propose` **一律待确认**，提议人
+  「每日合同分析（谁登录着）」、依据写合同号与差异数 → `samples.add`（原件 + 成品合同）**同时就是「这一份分析过了」的记号**（公司共享）。
+  模型是演示模式 / 没配齐不跑；成品合同读不出逐格内容的记在本机不再读；取不到件、模型没回算一时没成下次再来。参数 `knowledge.yaml`
+  的 `rule_learn.daily`（代码层 `contract_learn.DEFAULTS` 同值）。测试与自检 `contract_learn.AUTO = False`。
+  **没验的**：没用真模型跑过起草那一步（全程假模型）；没在真桌面上看过页签与蓝字。代码地图 `docs/claude/平台/24`「完单」、
+  `25` 四之八、`阶段/01` 文件夹层。测试 `tests/test_final_contracts.py`、`tests/test_final_contracts_offscreen.py`。
 - **收件检查项：厂里自己加项、停项，不分行业；收件箱读之前自动摆正（2026-10-14 用户：「起码要能自由的加新的检查项，而且最后不能说
   只用于玻璃行业。另外，确实现在的 ai 收件箱能不能读图纸和没有正确转向的 pdf，不能读就改成能读」）**。代码地图
   `docs/claude/平台/24-AI收件箱.md`「收件检查项」那一节。资源页文件夹「AI收件箱」页签多一颗「检查项」：新加一项（名字、填空 / 单选 / 附件、

@@ -199,8 +199,10 @@ def test_model_unavailable_round_does_not_enter_read_order(tmp_path, monkeypatch
     assert [k for k, _v in got] == ["ev", "said"]
     assert got[1][1] == ""                                    # 2026-10-15 起不说「AI 这次没读：…」
     assert not got[0][1].fingerprint.endswith("|retry")
-    # 原先 80 条；2026-10-15 工厂能不能做改由 AI 照知识库判，一轮多读一次公司知识（AI 规则 + 知识页两条）
-    assert count.n() <= 24, count.sql
+    # 原先 80 条；2026-10-15 工厂能不能做改由 AI 照知识库判，一轮多读一次公司知识（AI 规则 + 知识页两条）；
+    # 2026-10-19 已制合同（完单）多两条：指纹那一截（`fingerprints`）与取证（`evidence.load`）各单独一条查 contract_final
+    # ——它不在五路并集里（不是客户资料），只能另查
+    assert count.n() <= 26, count.sql
     assert count.n("SELECT * FROM orders WHERE id") == 1               # 这一单的行只读一遍
 
 

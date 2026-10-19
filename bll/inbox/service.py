@@ -68,6 +68,11 @@ LEVEL_OK = "ok"
 LEVEL_IMPORTANT = "alarm"
 
 #: 「不算缺」与「不用问 / 待定 / 可不填」两组缺省收起（页签按 `InboxResult.folded` 摆；人展开过的照人的来）
+#: 文件夹「已制合同」那一格里放了成品合同（2026-10-19 用户：「当制好的合同放进去以后，ai收件箱的提示自动显示完单（蓝字）」）：
+#: 字是「完单」，蓝字（`card_grid._STATUS_COLORS["done"]` = 主色、不铺底）；压过缺 / 冲突 / 外协 / 正在读——单子已经开完了，
+#: 缺几项、读到哪儿都不再是这张卡片要说的事。判据只认 `files.doc_kind = contract_final`（`evidence.OrderData.final_files`）
+LEVEL_DONE = "done"
+DONE_CHIP = "完单"
 EXCUSED_GROUP = "不算缺"
 REST_GROUP = "不用问 / 待定 / 可不填"
 FOLDED_GROUPS = (EXCUSED_GROUP, REST_GROUP)
@@ -113,14 +118,24 @@ class InboxResult:
     # ---- 给界面的字
     def excused(self) -> int:
         """被放过（原本算缺、现在不算）的项数：按收件规则的 + 这一单人工判的。"""
+    #: 「已制合同」那一格里的几份（`evidence.OrderData.final_files`，2026-10-19）：非空 = 完单
+    final_files: list = field(default_factory=list)
         return self.tally.excused_rule + self.tally.excused_manual
 
     def chip(self) -> tuple[str, str]:
         t = self.tally
         if self.reading:
             return "正在读", LEVEL_BUSY
+    @property
+    def done(self) -> bool:
+        """这一单已经开出成品合同（文件夹「已制合同」里有文件）。"""
+        return bool(self.final_files)
+
         if not self.items:
             return "", ""
+        if self.done:
+            # 完单压过一切（含「正在读」）：合同已经开出去了，卡片上只说这一件事
+            return DONE_CHIP, LEVEL_DONE
         if t.missing:
             # 文件夹里一份文件都没有（2026-10-05 用户拍板）：缺的是「文件」，不是 31 项里的哪几项——数出来的
             # 「缺 20 项」只是订单本身那几格之外全空，给不了任何线索。只换这一句，有冲突 / 外协 / 齐了照旧。
@@ -158,6 +173,9 @@ class InboxResult:
         if self.excused():
             how = "、".join(x for x in (f"按规则 {t.excused_rule}" if t.excused_rule else "",
                                         f"人工 {t.excused_manual}" if t.excused_manual else "") if x)
+        if self.done:
+            # 数据：已制合同那一格里有几份（卡片上那句「完单」的依据）
+            bits.insert(0, f"{DONE_CHIP}（已制合同 {len(self.final_files)} 份）")
             bits.append(f"不算缺 {self.excused()}（{how}）")
         if t.conflict:
             bits.append(f"有冲突 {t.conflict}")
@@ -258,7 +276,8 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
         data = evidence.load(conn, order_id, files=files, names=names)
     if data is None:
         return None
-    result = InboxResult(order_id=int(order_id), order=data.order, files=data.files)
+    result = InboxResult(order_id=int(order_id), order=data.order, files=data.files,
+                         final_files=list(getattr(data, "final_files", None) or []))
     specs = checklist.load_specs(settings)
     if not specs:
         result.notes.append("收件清单没读到（config/inbox.yaml 与随程序发的模板都没有 items），没法核对")
@@ -516,6 +535,11 @@ def fingerprints(conn: sqlite3.Connection, order_ids, *, extra: str = "") -> tup
                 r["requirements_text"], r["price_rows_json"])
         for r in conn.execute(f"SELECT ml.order_id AS oid, ml.id AS id, ml.notes_json AS notes,"
                               f" ml.project_name AS project, COUNT(l.id) AS n, MAX(l.id) AS last"
+        # 已制合同（2026-10-19）：不在五路并集里（不是客户资料），单独一截——放进去、拿掉都要让这一单重算成「完单」/ 不是；
+        # 没有的单一个戳都不加，指纹与原先逐字节相同（升级上来不整批重算）
+        for r in conn.execute(f"SELECT order_id, id, sha256 FROM files WHERE order_id IN ({holes}) AND doc_kind = ?",
+                              chunk + [customer_overview.FINAL_CONTRACT_KIND]):
+            put(r["order_id"], "F", r["id"], r["sha256"])
                               f" FROM material_lists ml LEFT JOIN material_lines l ON l.material_list_id = ml.id"
                               f" WHERE ml.order_id IN ({holes})"
                               f" GROUP BY ml.order_id, ml.id, ml.notes_json, ml.project_name", chunk):
@@ -647,3 +671,4 @@ def rules_tag(conn, pol) -> str:
 __all__ = ["InboxResult", "evaluate", "fingerprints", "global_tag", "rules_tag",
            "LEVEL_BUSY", "LEVEL_MISSING", "LEVEL_CONFLICT", "LEVEL_OUTSOURCE", "LEVEL_CONFIRM", "LEVEL_OK",
            "EXCUSED_GROUP", "REST_GROUP", "FOLDED_GROUPS", "NOT_NEEDED", "PENDING", "ItemResult"]
+           "LEVEL_IMPORTANT", "LEVEL_DONE", "DONE_CHIP",

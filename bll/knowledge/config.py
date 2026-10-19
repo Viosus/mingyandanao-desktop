@@ -64,7 +64,14 @@ DEFAULTS: dict = {
     "rule_learn": {"area_tol": 0.001, "money_tol": 0.1, "list_cap": 30, "original_match": 0.5,
                    "leak_min_chars": 2, "leak_cap": 12, "regress_samples": 2, "parallel": 3,
                    # regress_all：试规则时拿样本库里全部的回归（最多 regress_max 份，2026-10-16 用户拍板）
-                   "regress_all": True, "regress_max": 20},
+                   "regress_all": True, "regress_max": 20,
+                   # daily：每天后台拿「已制合同」改规则（2026-10-19，`bll/rules/contract_learn.py`；那边 DEFAULTS 同值、
+                   # 越界夹回去）。min_hours 两次之间至少隔多久、retry_hours 没跑成隔多久再试、check_every_min 多久看一眼、
+                   # max_orders 一次最多几单、max_originals 一单最多拿几份原件去转、max_proposals 一单最多交几条规则、
+                   # lookback_days 只看最近多少天放进去的、model 起草用哪个模型（空 = 对话分流的强模型）
+                   "daily": {"enabled": True, "min_hours": 20, "retry_hours": 6, "check_every_min": 60,
+                             "max_orders": 3, "max_originals": 6, "max_proposals": 3, "lookback_days": 90,
+                             "model": ""}},
 }
 
 

@@ -80,7 +80,7 @@ def test_four_tabs_summary_and_log_scopes(monkeypatch, tmp_path):
     """四块（2026-09-24 改版后：订单文件夹列表 + 文件夹里三个页签）；没锁定单时概况讲范围，
     「当前范围」视图里强制讲范围。"""
     page = _page(monkeypatch, tmp_path)
-    assert page.section_titles() == ["订单文件夹", "文件", "订单概况", "更改记录", "AI收件箱"]
+    assert page.section_titles() == ["订单文件夹", "文件", "订单概况", "更改记录", "AI收件箱", "已制合同"]
     assert "当前范围的概况" in page._summary_title.text() or "概况" in page._summary_title.text()  # noqa: SLF001
     assert "订单：1 个" in page._summary.text()  # noqa: SLF001
     page.enter_scope_view()

@@ -144,6 +144,11 @@ def pytest_configure(config):
     from bll.knowledge import profile as _profile
 
     _profile.AUTO = False
+    # 每天后台拿「已制合同」改规则（2026-10-19）：测试全程不起定时器、不问模型（要测的用例直接调 `contract_learn.run`
+    # 并传假模型 / 自己把 AUTO 打开）
+    from bll.rules import contract_learn as _contract_learn
+
+    _contract_learn.AUTO = False
     # 待办到点提醒（2026-10-12）：测试全程不起计时器、不弹提醒小窗（要测的用例自己打开 `todo_reminder.AUTO`）
     from activity import todo_reminder as _todo_reminder
 
