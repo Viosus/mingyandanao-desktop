@@ -218,6 +218,13 @@ CONTRAST_PAIRS = [
     ("text.secondary", "table.row", 4.5, "详细信息表头：次要文字压行底（表头与行同色）"),
     ("text.primary", "bg.hover", 4.5, "详细信息悬停行上的正文"),
     ("accent.primary", "bg.card", 3.0, "引导气泡的三角与描边压卡片底"),
+    # 2026-10-19 收件箱状态片按「谁来补」分四种字色（card_grid._STATUS_COLORS）：红 / 黄 / 绿字压自己的淡底与卡片。
+    # 绿 state.minor 是 2026-10-04 D15 之后界面上唯一的一支绿，只给这枚状态片（theme.py 文件头）
+    ("state.minor", "bg.card", 4.5, "状态片绿字压卡片（只缺可不填的项）"),
+    ("state.minor", "bg.app", 3.0, "状态片绿字压页面底"),
+    ("state.error", "state.errorSoft", 4.5, "状态片红字压淡红底（缺重要的项 / 有冲突）"),
+    ("state.error", "bg.card", 4.5, "状态片红字压卡片"),
+    ("state.warn", "bg.card", 4.5, "状态片黄字压卡片（缺必答的项 / 待确认 / 外协）"),
 ]
 
 

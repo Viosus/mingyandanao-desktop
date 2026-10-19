@@ -163,7 +163,9 @@ def test_an_empty_folder_says_no_files_and_is_not_red(tmp_path):
 def test_the_card_paints_the_red_level():
     from ui.widgets.card_grid import CardDelegate
 
-    assert CardDelegate._STATUS_COLORS[service.LEVEL_IMPORTANT] == ("text.onDanger", "state.errorBg", 255)
+    # 2026-10-19 起是红字压淡红底（用户要的是「缺？项」的字色分红 / 黄 / 绿），不再是实心红底白字；整套字色锁在
+    # tests/test_inbox_chip_colors.py
+    assert CardDelegate._STATUS_COLORS[service.LEVEL_IMPORTANT] == ("state.error", "state.errorSoft", 255)
 
 
 # ======================================================================= 级别（检查项窗那一层）

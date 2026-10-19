@@ -1,5 +1,14 @@
 """设计 Token：深/浅两套语义色 + 尺寸，是全应用配色的**唯一真值源**。
 
+**2026-10-19 加回一支绿 ``state.minor``，只给 AI 收件箱的状态片**：用户「依然没有根据缺项的严重度区分“缺？项”的
+字体颜色……应该需要黄色（需要销售或者营运自己填）、绿色（缺少一些不关键的项）、红色（需要从客户那边获取）」，
+蓝字「完单」由做那一笔的人产生。绿取 Ant Design v5 的 ``green`` / ``greenDark`` 色阶（与 ``blue`` 同一份 presets，
+``_ANT_GREEN`` / ``_ANT_GREEN_DARK``）：浅色 green-8 #237804（压卡片 5.3:1，同 blue-7 那条「文字用加深一档」的做法；
+压 40/255 的自身淡底 4.3:1，与 ``state.warn`` 那一档一样），深色 greenDark-8 #8FD460（压卡片 8.9:1）。
+它**不是强调色、不进 QSS、不给按钮与页标题**（``tests/test_single_accent.py`` 那几条照旧），2026-10-04 D15
+「界面上不用绿」的口径只在这一枚状态片上放开；退休的 ``state.ok`` / ``brand.green`` 两个名字照旧不许回来。
+字色怎么分见 ``ui/widgets/card_grid.CardDelegate._STATUS_COLORS`` 与 ``bll/inbox/service`` 的 ``LEVEL_*``。
+
 **2026-10-12 换成「拂晓蓝 + Slate 灰」**——这一节压过下面 2026-09-24/25 的得到紫口径：
 - 用户原话：「现在的配色方案太素，去专业的配色网站找一套配色来」。给了三个候选（拂晓蓝 / 靛蓝 / 青绿），
   用户拍板**拂晓蓝**：强调色取 Ant Design v5 的品牌蓝 ``blue`` 色阶（@ant-design/colors 7.1.0 的
@@ -118,6 +127,12 @@ _ANT_BLUE = ("#E6F4FF", "#BAE0FF", "#91CAFF", "#69B1FF", "#4096FF",
 #: Ant Design v5 深色主题蓝 blueDark，10 档（同一份文件的 presets.blueDark）
 _ANT_BLUE_DARK = ("#111A2C", "#112545", "#15325B", "#15417E", "#1554AD",
                   "#1668DC", "#3C89E8", "#65A9F3", "#8DC5F8", "#B7DCFA")
+#: Ant Design v5 绿 green / greenDark，各 10 档（同一份 presets，2026-10-19 对着
+#: https://cdn.jsdelivr.net/npm/@ant-design/colors@7.1.0/es/presets.js 逐字抄的）。只给 state.minor 取档，见文件头
+_ANT_GREEN = ("#F6FFED", "#D9F7BE", "#B7EB8F", "#95DE64", "#73D13D",
+              "#52C41A", "#389E0D", "#237804", "#135200", "#092B00")
+_ANT_GREEN_DARK = ("#162312", "#1D3712", "#274916", "#306317", "#3C8618",
+                   "#49AA19", "#6ABE39", "#8FD460", "#B2E58B", "#D5F2BB")
 #: Radix Colors 3.0 slate 浅色，12 档（https://unpkg.com/@radix-ui/colors@3.0.0/slate.css；
 #: 1-2 页面底、3-5 组件底 / 悬停 / 选中、6-8 边框、9-10 实心填充、11-12 文字）
 _SLATE_LIGHT = ("#FCFCFD", "#F9F9FB", "#F0F0F3", "#E8E8EC", "#E0E1E6", "#D9D9E0",
@@ -135,6 +150,16 @@ def _b(step: int) -> str:
 def _bd(step: int) -> str:
     """blueDark-N（1–10）。"""
     return _ANT_BLUE_DARK[step - 1]
+
+
+def _g(step: int) -> str:
+    """green-N（1–10）。"""
+    return _ANT_GREEN[step - 1]
+
+
+def _gd(step: int) -> str:
+    """greenDark-N（1–10）。"""
+    return _ANT_GREEN_DARK[step - 1]
 
 
 def _sl(step: int) -> str:
@@ -205,7 +230,8 @@ DARK: dict[str, str] = {
     "eye.sclera": "#E8EDF4",     # 不在色阶里：眼白，也是瞳孔上那点高光（压底盘 3.01:1）
     "eye.pupil": "#05070C",      # 不在色阶里：瞳孔（两套都深）
     "eye.speaking": _bd(9),      # blueDark-9 说话时的外圈（比底盘亮一档）
-    # 状态色（成功绿 state.ok 2026-10-04 随 D15 删了：界面上不用绿，见文件头）。这几格 2026-10-12 原值不动
+    # 状态色（成功绿 state.ok 2026-10-04 随 D15 删了：界面上不用绿；2026-10-19 另起 state.minor 只给收件箱状态片，
+    # 见文件头）。老的这几格 2026-10-12 原值不动
     "state.warn": "#F0C24B",        # 黄：与橙拉开，警示才跳得出来（压 bg.app ≈ 11:1）
     "state.error": "#ff6b8a",       # 文字用的亮粉（画在暗底上）
     "state.errorBg": "#c0392f",     # 危险按钮的底（配白字 ≈5.3:1；亮粉当底只有 1.9:1）
@@ -213,6 +239,7 @@ DARK: dict[str, str] = {
                                     # 压 text.primary ≈ 11:1，压 state.error 描边 ≈ 4.6:1）
     "text.onDanger": "#ffffff",     # 深红底上的字：两套主题都用白（text.inverse 深色底时是深色，不通用）
     "state.info": _bd(8),           # blueDark-8 = accent.primary
+    "state.minor": _gd(8),          # greenDark-8 绿：收件箱状态片「只缺可不填的项」那一档的字（压卡片 8.9:1）
     # 品牌
     "text.onBrand": "#ffffff",      # 告警红底上的字：两套都用白
     "brand.alarmRed": "#d83a3a",
@@ -272,6 +299,7 @@ LIGHT: dict[str, str] = {
     "state.errorSoft": "#FDECEE",   # 淡红底（同深色那条：丢文件的带子；压 text.primary ≈ 14:1，压 state.error ≈ 4.7:1）
     "text.onDanger": "#ffffff",
     "state.info": _b(7),            # blue-7 = accent.primary
+    "state.minor": _g(8),           # green-8 绿：收件箱状态片「只缺可不填的项」那一档的字（压卡片 5.3:1，原色 green-6 只有 2.4:1）
     "text.onBrand": "#ffffff",
     "brand.alarmRed": "#c2334f",
     "table.row": "#FFFFFF",      # 不在色阶里：表格行纯白

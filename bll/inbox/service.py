@@ -56,7 +56,9 @@ from bll.inbox.checklist import (CONFLICT, INFERRED, MANUAL, MISSING, NOT_NEEDED
                                  RECEIVED, SETTLED, ItemResult, Tally)
 from bll.inbox.config import inbox_settings, plant_settings
 
-#: 状态片的级别（界面按它挑颜色）：warn 缺东西 / error 有冲突 / out 要外协 / busy 正在读 / wait 待确认 / ok 齐了
+#: 状态片的级别（界面按它挑字色，`ui/widgets/card_grid.CardDelegate._STATUS_COLORS`）。2026-10-19 用户定的字色：
+#: 红 = 要向客户要的（缺的里有「重要」的项、有冲突）；黄 = 销售 / 营运自己填或自己定的（缺必答的项、待确认、没问到、外协）；
+#: 绿 = 只缺可不填的项（不关键）；蓝 = 完单；灰 = 正在读 / 齐了
 LEVEL_BUSY = "busy"
 LEVEL_MISSING = "warn"
 LEVEL_CONFLICT = "error"
@@ -64,8 +66,10 @@ LEVEL_OUTSOURCE = "out"
 LEVEL_CONFIRM = "wait"
 LEVEL_OK = "ok"
 #: 缺的里面有「重要」的项（2026-10-14 用户：「用户可以选择哪些需要查的项比较重要，于是缺少的时候需要在资源界面的标签上
-#: 就标红」）：字照旧是「缺 N 项」，颜色换成红（`ui/widgets/card_grid._STATUS_COLORS`）
+#: 就标红」）：字照旧是「缺 N 项」，字色是红
 LEVEL_IMPORTANT = "alarm"
+#: 必答的都齐了、只缺可不填的项（2026-10-19）：字照旧是「缺 N 项」（只数可不填没收到的），字色是绿
+LEVEL_MINOR = "minor"
 
 #: 「不算缺」与「不用问 / 待定 / 可不填」两组缺省收起（页签按 `InboxResult.folded` 摆；人展开过的照人的来）
 #: 文件夹「已制合同」那一格里放了成品合同（2026-10-19 用户：「当制好的合同放进去以后，ai收件箱的提示自动显示完单（蓝字）」）：
@@ -156,6 +160,10 @@ class InboxResult:
         unasked = _unasked(self.items)
         if unasked:
             return f"{' / '.join(w for w, _a in unasked)}没问到", LEVEL_CONFIRM
+        # 必答的都齐了、只缺可不填的项：绿字「缺 N 项」（2026-10-19）。N 只数可不填没收到的；被放过的另算「不算缺」，
+        # 不进这个数（人或规则明说了不算缺）
+        if t.optional_missing:
+            return f"缺 {t.optional_missing} 项", LEVEL_MINOR
         if self.excused():
             return f"齐了（{self.excused()} 项不算缺）", LEVEL_OK
         return "齐了", LEVEL_OK
@@ -177,6 +185,8 @@ class InboxResult:
             # 数据：已制合同那一格里有几份（卡片上那句「完单」的依据）
             bits.insert(0, f"{DONE_CHIP}（已制合同 {len(self.final_files)} 份）")
             bits.append(f"不算缺 {self.excused()}（{how}）")
+        if t.optional_missing:
+            bits.append(f"可不填没收到 {t.optional_missing}")
         if t.conflict:
             bits.append(f"有冲突 {t.conflict}")
         if t.pending:

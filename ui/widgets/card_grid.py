@@ -746,14 +746,17 @@ class CardDelegate(QStyledItemDelegate):
 
         self._paint_more(painter, geo.more, self._view.more_hover_row() == index.row())
 
-    #: 状态片的级别 → (字的颜色, 底色, 底色透明度)。级别名见 `bll/inbox/service` 的 LEVEL_*
+    #: 状态片的级别 → (字的颜色, 底色, 底色透明度)。级别名见 `bll/inbox/service` 的 LEVEL_*。
+    #: 字色按「谁来补」分四种（2026-10-19 用户定）：红 = 要向客户要的、黄 = 销售 / 营运自己填或自己定的、
+    #: 绿 = 只缺不关键的、蓝 = 完单；正在读 / 齐了是灰。底是字色自己的淡底：有实色淡底 token 的用它（红 state.errorSoft），
+    #: 黄与绿是字色压 40/255 的透明度；字压淡底两套主题都 ≥ 4.2:1、压卡片 ≥ 5:1
     _STATUS_COLORS = {
-        "warn": ("state.warn", "state.warn", 40),
-        # 缺的里面有「重要」的项（2026-10-14）：实心红底白字，比「有冲突」那种淡红底更显眼（与危险按钮同一对色，过对比度）
-        "alarm": ("text.onDanger", "state.errorBg", 255),
-        "error": ("state.error", "state.errorSoft", 255),
-        "out": ("accent.primary", "accent.soft", 255),
-        "wait": ("state.info", "state.info", 36),
+        "alarm": ("state.error", "state.errorSoft", 255),   # 红：缺的里有重要的项（2026-10-14 起是实心红底白字，10-19 改成红字）
+        "error": ("state.error", "state.errorSoft", 255),   # 红：有冲突
+        "warn": ("state.warn", "state.warn", 40),           # 黄：缺必答的项 / 未上传文件
+        "wait": ("state.warn", "state.warn", 40),           # 黄：待确认 / 没问到（原先是蓝，蓝让给「完单」）
+        "out": ("state.warn", "state.warn", 40),            # 黄：外协（原先是主色压淡蓝底，同上）
+        "minor": ("state.minor", "state.minor", 40),        # 绿：只缺可不填的项
         "busy": ("text.secondary", "bg.hover", 255),
         "ok": ("text.hint", "bg.hover", 255),
     }

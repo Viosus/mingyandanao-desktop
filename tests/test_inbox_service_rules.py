@@ -320,11 +320,16 @@ def test_excused_items_never_leave_the_chip_saying_just_done(tmp_path, switch):
     _insert_rule(conn, _body("胶深（结构胶+铝隔条）"))
     res = _evaluate(conn, oid)
     assert (res.tally.missing, res.tally.conflict, res.tally.inferred) == (0, 0, 0)
-    assert res.chip() == ("齐了（5 项不算缺）", service.LEVEL_OK)
-    assert "不算缺 5（按规则 1、人工 4）" in res.summary()
+    # 2026-10-19 起字色按「谁来补」分：必答的都齐了、被放过的另算，这一单还剩老清单里两项可不填的没收到
+    # （客户开票信息、马克位置）→ 绿字「缺 2 项」，数的只是它们；「不算缺 5」照旧在悬停那一句里，被放过的绝不落到「齐了」
+    optional = [r.spec.key for r in res.items
+                if r.status in (MISSING, PARTIAL) and not r.spec.required and not r.excused_kind]
+    assert len(optional) == 2 == res.tally.optional_missing
+    assert res.chip() == ("缺 2 项", service.LEVEL_MINOR)
+    assert "不算缺 5（按规则 1、人工 4）" in res.summary() and "可不填没收到 2" in res.summary()
     assert res.followup_text() == ""
-    # 一项都没放过时照旧只写「齐了」
-    for key in ("salesman", "rebate", "fly_edge", "sealant", "seal_depth"):
+    # 一项都没放过、可不填的也都填了时照旧只写「齐了」
+    for key in ("salesman", "rebate", "fly_edge", "sealant", "seal_depth", *optional):
         answers.fill(conn, oid, key, "有", actor=_ACTOR)
     assert _evaluate(conn, oid).chip() == ("齐了", service.LEVEL_OK)
 
