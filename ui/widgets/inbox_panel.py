@@ -72,7 +72,11 @@ def _signature(result, ai_said: str) -> tuple:
                len(cap.missing)) if cap is not None else None
     # 产品明细与尺寸展开的那几行（2026-10-14）：读后记录多读出一行、改了一个尺寸，状态与值可能都没变
     products = tuple(getattr(result, "products", None) or ())
-    return (result.order_id, result.summary(), items, cap_sig, tuple(result.notes), ai_said, products)
+    # 工艺审核逐片那一组（2026-10-19）：参数表读出来之后每一片的结论会变，别的一个字都没变
+    rv = getattr(result, "review", None)
+    rv_sig = (rv.summary, rv.note, tuple(rv.missing),
+              tuple((r.no, r.size, r.name, r.status, tuple(r.reasons)) for r in rv.rows)) if rv is not None else None
+    return (result.order_id, result.summary(), items, cap_sig, tuple(result.notes), ai_said, products, rv_sig)
 
 
 def _sources(evidences) -> str:
@@ -354,6 +358,7 @@ class InboxPanel(QWidget):
                 self._row(group, r, pieces, expanded)
             # 「不算缺」与「不用问 / 待定 / 可不填」缺省收起（哪几组由 service 定，`InboxResult.folded`）
             group.setExpanded(expanded.get(name, not result.folded(name)))
+        self._review(result, expanded)
         self._capability(result, expanded)
         notes = list(result.notes) + ([ai_said] if ai_said else [])
         if notes:
@@ -433,6 +438,32 @@ class InboxPanel(QWidget):
             sub.setData(0, _ROLE, {"piece": True, "file_id": file_id})
         if rows:
             it.setExpanded(expanded.get(_group_key(it.text(0)), False))
+
+    def _review(self, result, expanded: dict) -> None:
+        """工艺审核（2026-10-19，`bll/inbox/process_review`）：一片一行——编号 · 尺寸 / 结论 / 理由（数据，不是说明）。
+        参数表那一头的事实（还没读出来 / 知识库里没有）与知识库里没写的参数各一行。"""
+        rv = getattr(result, "review", None)
+        if rv is None:
+            return
+        group = self._group(f"工艺审核：{rv.summary or '没得判'}")
+        if rv.note:
+            it = QTreeWidgetItem(group, [rv.note, "", ""])
+            it.setFirstColumnSpanned(True)
+            item_data_tip(it, rv.note, 0)
+        for r in rv.rows:
+            head = f"{r.no} · {r.size}" + (f" × {r.qty}" if r.qty else "")
+            it = QTreeWidgetItem(group, [head, r.status_zh, "；".join(r.reasons)])
+            tip = "\n".join([head, r.name or "", r.status_zh] + list(r.reasons))
+            for c in range(len(_COLUMNS)):
+                item_data_tip(it, tip, c)
+        if rv.missing:
+            sub = QTreeWidgetItem(group, [f"知识库里没写的参数（{len(rv.missing)}）", "", ""])
+            sub.setFirstColumnSpanned(True)
+            for title in rv.missing:
+                pi = QTreeWidgetItem(sub, [title, "", ""])
+                item_data_tip(pi, title, 0)
+            sub.setExpanded(expanded.get("知识库里没写的参数", False))
+        group.setExpanded(expanded.get("工艺审核", True))
 
     def _capability(self, result, expanded: dict) -> None:
         cap = result.capability

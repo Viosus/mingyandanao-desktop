@@ -1604,10 +1604,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         left_folder = ""
         bad_filter = ""
         folder_data = None
+        final_rows: list = []
         try:
             filters, order_rows, sheet_counts, numbered = self._load_folder_layer(conn)
             # 文件夹那一单被筛掉了（或别处删了）：退回列表，并说一声——停在一个列表里已经
-        final_rows: list = []
             # 看不见的单的文件夹里，操作会打在一单「不存在」的单上
             if isinstance(self._folder_key, int) and not self._row_listed(order_rows, self._folder_key):
                 self._set_list_view()
@@ -1627,12 +1627,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             # 本会话打开过的文件：本地改过就回传云端（用户第 3 条）；失败只提示不拦
             synced = self._resync_opened(conn)
             summary_counts, log_rows = self._panel_data(conn, order_rows, filters)
-        except ValueError as exc:
-            # 日期格式不对等人为错误：说人话，不动列表（铁律 6）。某一单的文件夹不叠检索栏的条件
-            # （见文件头），开着它就照样把这一单列出来——原先整个 return，进 B 的文件夹时屏幕上还是
             # 「已制合同」页签（2026-10-19）：只在某一单的文件夹里才有东西列
             final_rows = (customer_overview.final_contract_rows(conn, self._folder_key)
                           if isinstance(self._folder_key, int) else [])
+        except ValueError as exc:
+            # 日期格式不对等人为错误：说人话，不动列表（铁律 6）。某一单的文件夹不叠检索栏的条件
+            # （见文件头），开着它就照样把这一单列出来——原先整个 return，进 B 的文件夹时屏幕上还是
             # 上一回列表层的那一堆文件（A 的合同……），还说「已打开合同号 B 的文件夹，4 份文件」（P6 复核）
             bad_filter = errtext.said(exc)
             folder_data = self._folder_only_data(conn)
@@ -1663,10 +1663,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if said:
             self._hint.setText("；".join(said))
         self._fill_files(overview)
+        self._fill_final(final_rows)
         self._update_stats_text()
         self._sync_order_buttons()
         self._sync_crumbs()
-        self._fill_final(final_rows)
         # 折叠栏跟着筛选项走：AI 跳转、点订单行都会**程序性**地填字段，
         # 不同步的话那些字填了却仍藏着，人看不见自己正被什么条件筛（2026-09-08）。
         # 原先这里还点名了 `select_order()`——那是只给用例用的锁单入口，2026-10-06 测试专用的界面方法
@@ -1793,10 +1793,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 conn, filters=self._folder_files_filter(oid, row), orders=[row])
             load.synced = self._resync_files(conn, opened)
             load.counts, load.logs = self._order_panel_data(conn, oid)
+            load.final = customer_overview.final_contract_rows(conn, oid)
         except Exception:  # noqa: BLE001 - 读到一半断了（驱动的英文报错）：原文进日志，界面说人话
             _log.exception("资源页列文件夹那一单时读库出错")
             load.failed = _READ_FAILED
-            load.final = customer_overview.final_contract_rows(conn, oid)
             return load
         load.inbox = self._inbox_evaluate_in(conn, oid)
         return load
@@ -1855,10 +1855,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if load.synced:
             self._hint.setText("；".join(load.synced))
         self._fill_files(load.overview)
+        self._fill_final(load.final)
         self._update_stats_text()
         self._sync_order_buttons()
         self._sync_crumbs()
-        self._fill_final(load.final)
         self._apply_filter_collapse()
         self._emit_changed()
 
@@ -1929,10 +1929,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._log_rows = []
         self._log_table.setRowCount(0)
         self._log_note.setText("")
+        self._clear_final()
 
     def _begin_folder_loading(self, oid: int, *, disable: bool) -> None:
         self._folder_loading = oid
-        self._clear_final()
         self._folder_spinner.start()
         if disable:
             for b in self._files_buttons:
@@ -1968,10 +1968,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             overview = customer_overview.build_overview(
                 conn, filters=self._file_filter(None, self._order_rows))
             counts, logs = self._panel_data(conn, self._order_rows, None)
+            final = customer_overview.final_contract_rows(conn, self._folder_key)
         except Exception:  # noqa: BLE001 - 读到一半断了：原文进日志，界面说人话
             _log.exception("资源页（检索栏写错时）列文件夹那一单读库出错")
             return _READ_FAILED
-            final = customer_overview.final_contract_rows(conn, self._folder_key)
         return overview, counts, logs, final
 
     def _on_bad_filter(self, bad: str, folder_data) -> None:
@@ -1988,10 +1988,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._fill_summary(overview, self._order_rows, self._sheet_counts, counts)
             self._fill_log(logs)
             self._fill_files(overview)
+            self._fill_final(final)
         elif folder_data == _READ_FAILED:
             self._db_down(_READ_FAILED)
         else:
-            self._fill_final(final)
             self._files_unavailable(f"列不出文件：检索栏里的条件有误——{bad}")
             self._panels_unavailable(f"列不出：检索栏里的条件有误——{bad}")
         # 页眉「当前单是谁」、删除键、面包屑不查库，照现在的状态跟上（进了 B 的文件夹，页眉就得说 B）
@@ -4960,6 +4960,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
     def _files_menu_extra(self, menu, rows: list[dict]) -> None:
         """文件右键（卡片与「详细信息」两种视图同一份）：改单据类型、放进已制合同，外加放进整理 / 两个核对框。"""
         menu.addAction("改单据类型…", lambda: self._change_doc_kind(rows))
+        menu.addAction("放进已制合同", lambda: self.mark_final_contracts(rows))
         menu.addSeparator()
         usable = bool(self._library_rows(rows))
 
@@ -5037,7 +5038,6 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     def _select_file_cards(self, ids) -> None:
         grid = self._file_grid
-        menu.addAction("放进已制合同", lambda: self.mark_final_contracts(rows))
         model = grid.card_model()
         sm = grid.selectionModel()
         if model is None or sm is None:

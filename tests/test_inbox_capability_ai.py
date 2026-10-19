@@ -93,6 +93,9 @@ class _Fake:
         text = messages[-1]["content"]
         if "【本厂资料】" not in text:
             return ChatResult(content=json.dumps({"items": []}), finish_reason="stop")
+        if "【参数表" in text:
+            # 工艺审核那一问（2026-10-19，`process_review.extract`：知识库每变一次读一次参数表）：这里只数判产品的那一问
+            return ChatResult(content=json.dumps({"values": []}), finish_reason="stop")
         self.prompts.append(text)
         if self.error is not None:
             raise self.error

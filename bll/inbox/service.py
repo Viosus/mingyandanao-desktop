@@ -70,13 +70,13 @@ LEVEL_OK = "ok"
 LEVEL_IMPORTANT = "alarm"
 #: 必答的都齐了、只缺可不填的项（2026-10-19）：字照旧是「缺 N 项」（只数可不填没收到的），字色是绿
 LEVEL_MINOR = "minor"
-
-#: 「不算缺」与「不用问 / 待定 / 可不填」两组缺省收起（页签按 `InboxResult.folded` 摆；人展开过的照人的来）
 #: 文件夹「已制合同」那一格里放了成品合同（2026-10-19 用户：「当制好的合同放进去以后，ai收件箱的提示自动显示完单（蓝字）」）：
 #: 字是「完单」，蓝字（`card_grid._STATUS_COLORS["done"]` = 主色、不铺底）；压过缺 / 冲突 / 外协 / 正在读——单子已经开完了，
 #: 缺几项、读到哪儿都不再是这张卡片要说的事。判据只认 `files.doc_kind = contract_final`（`evidence.OrderData.final_files`）
 LEVEL_DONE = "done"
 DONE_CHIP = "完单"
+
+#: 「不算缺」与「不用问 / 待定 / 可不填」两组缺省收起（页签按 `InboxResult.folded` 摆；人展开过的照人的来）
 EXCUSED_GROUP = "不算缺"
 REST_GROUP = "不用问 / 待定 / 可不填"
 FOLDED_GROUPS = (EXCUSED_GROUP, REST_GROUP)
@@ -118,28 +118,30 @@ class InboxResult:
     capability_record: dict | None = None
     capability_pending: bool = False
     capability_ok: bool = False
+    #: 「已制合同」那一格里的几份（`evidence.OrderData.final_files`，2026-10-19）：非空 = 完单
+    final_files: list = field(default_factory=list)
+    #: 工艺审核（2026-10-19，`bll/inbox/process_review.Review`）：按知识库读出的参数表逐片判的结论；没有逐片尺寸是 None
+    review: object | None = None
 
     # ---- 给界面的字
     def excused(self) -> int:
         """被放过（原本算缺、现在不算）的项数：按收件规则的 + 这一单人工判的。"""
-    #: 「已制合同」那一格里的几份（`evidence.OrderData.final_files`，2026-10-19）：非空 = 完单
-    final_files: list = field(default_factory=list)
         return self.tally.excused_rule + self.tally.excused_manual
 
-    def chip(self) -> tuple[str, str]:
-        t = self.tally
-        if self.reading:
-            return "正在读", LEVEL_BUSY
     @property
     def done(self) -> bool:
         """这一单已经开出成品合同（文件夹「已制合同」里有文件）。"""
         return bool(self.final_files)
 
-        if not self.items:
-            return "", ""
+    def chip(self) -> tuple[str, str]:
+        t = self.tally
         if self.done:
             # 完单压过一切（含「正在读」）：合同已经开出去了，卡片上只说这一件事
             return DONE_CHIP, LEVEL_DONE
+        if self.reading:
+            return "正在读", LEVEL_BUSY
+        if not self.items:
+            return "", ""
         if t.missing:
             # 文件夹里一份文件都没有（2026-10-05 用户拍板）：缺的是「文件」，不是 31 项里的哪几项——数出来的
             # 「缺 20 项」只是订单本身那几格之外全空，给不了任何线索。只换这一句，有冲突 / 外协 / 齐了照旧。
@@ -150,6 +152,10 @@ class InboxResult:
             return f"缺 {t.missing} 项", (LEVEL_IMPORTANT if t.important_missing else LEVEL_MISSING)
         if t.conflict:
             return f"有冲突 {t.conflict} 项", LEVEL_CONFLICT
+        # 外协：逐片审核（2026-10-19）有数就按片说「外协 N 片」，没有逐片的照按产品判的那一段说「外协 N 种」
+        rv = self.review
+        if rv is not None and getattr(rv, "chip", ""):
+            return rv.chip, LEVEL_OUTSOURCE
         cap = self.capability
         if cap is not None and getattr(cap, "chip", ""):
             return cap.chip, LEVEL_OUTSOURCE
@@ -173,6 +179,9 @@ class InboxResult:
         if not self.items:
             return "收件清单没读到，没法核对"
         bits = ["文件夹里还没有文件"] if not self.files else []
+        if self.done:
+            # 数据：已制合同那一格里有几份（卡片上那句「完单」的依据）
+            bits.insert(0, f"{DONE_CHIP}（已制合同 {len(self.final_files)} 份）")
         bits.append(f"收到 {t.settled}")
         if t.inferred:
             bits.append(f"可推断 {t.inferred}")
@@ -181,9 +190,6 @@ class InboxResult:
         if self.excused():
             how = "、".join(x for x in (f"按规则 {t.excused_rule}" if t.excused_rule else "",
                                         f"人工 {t.excused_manual}" if t.excused_manual else "") if x)
-        if self.done:
-            # 数据：已制合同那一格里有几份（卡片上那句「完单」的依据）
-            bits.insert(0, f"{DONE_CHIP}（已制合同 {len(self.final_files)} 份）")
             bits.append(f"不算缺 {self.excused()}（{how}）")
         if t.optional_missing:
             bits.append(f"可不填没收到 {t.optional_missing}")
@@ -295,19 +301,29 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
     fact_rows: list = []
     # 这一单存着的工厂能力判断跟读后记录同一趟取（`capability_ai.order_key`），不多跑一趟库；没跟着取到的（调用方自己给了
     # model_evidence）由 `_judge_by_knowledge` 自己取。`cap_looked` 是一格元组 = 取过了（里面的 None = 没有）
-    from bll.inbox import capability_ai
+    from bll.inbox import capability_ai, process_review
 
     cap_key = capability_ai.order_key(order_id) if (capability_ai.enabled(settings)
                                                     and judges_capability(specs)) else ""
+    # 工艺审核（2026-10-19）用的参数表（知识库读出来的，一库一份）也跟这一趟取，不多跑一趟库
+    plant_key = process_review.plant_key() if (cap_key and process_review.enabled(settings)) else ""
     cap_looked: tuple | None = None
+    plant_looked: tuple | None = None
     if model_evidence is None:
         from bll.inbox import ai_read
 
         try:
+            extra = {}
+            if cap_key:
+                extra[cap_key] = capability_ai.SPEC_VERSION
+            if plant_key:
+                extra[plant_key] = process_review.SPEC_VERSION
             known = ai_read.known_facts(conn, data, settings, fresh=True,     # 一次 evaluate 取一次，下面三处共用
-                                        extra={cap_key: capability_ai.SPEC_VERSION} if cap_key else None)
+                                        extra=extra or None)
             if cap_key:
                 cap_looked = (known.get(cap_key),)
+            if plant_key:
+                plant_looked = (known.get(plant_key),)
             model_evidence = ai_read.model_evidence(conn, data, settings)
             fact_rows = ai_read.fact_rows(conn, data, settings)       # 不再查库：读后记录在 data.facts 里
         except Exception:  # noqa: BLE001 - 读过的取不出来，就当这一单还没被 AI 读过（只记日志，界面上不说，2026-10-15）
@@ -358,7 +374,26 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
         # 工厂能不能做那一段按玻璃的工序与设备判，跟着不判、一句话都不说
         return result
     _judge_by_knowledge(conn, data, result, settings, looked=cap_looked)
+    _review_rows(conn, data, result, settings, looked=plant_looked)
     return result
+
+
+def _review_rows(conn, data, result: InboxResult, settings: dict, *, looked: tuple | None = None) -> None:
+    """工艺审核（2026-10-19，`bll/inbox/process_review`）：拿存着的那份参数表（知识库读出来的，`ensure` 在后台那一轮存）
+    逐片判，零模型；参数表还没有就按骨架判（每一片「判断不了」并说清参数表还没读出来）。出了岔子不拦结论。"""
+    from bll.inbox import process_review
+
+    if not process_review.enabled(settings) or not result.products:
+        return
+    try:
+        record = looked[0] if looked is not None else process_review.stored(conn)
+        result.review = process_review.review(data, result.items, result.products, record, result.capability,
+                                              said=result.requirements)
+    except Exception:  # noqa: BLE001 - 旁路：堆栈进日志，页签上不摆这一组
+        import logging
+
+        logging.getLogger(__name__).exception("收件箱工艺审核出错")
+        result.review = None
 
 
 def _judge_by_knowledge(conn, data, result: InboxResult, settings: dict, *, looked: tuple | None = None) -> None:
@@ -535,6 +570,11 @@ def fingerprints(conn: sqlite3.Connection, order_ids, *, extra: str = "") -> tup
         for r in conn.execute(f"SELECT id, updated_at, customer, project_name, order_date FROM orders"
                               f" WHERE id IN ({holes})", chunk):
             put(r["id"], "o", r["updated_at"], r["customer"], r["project_name"], r["order_date"])
+        # 已制合同（2026-10-19）：不在五路并集里（不是客户资料），单独一截——放进去、拿掉都要让这一单重算成「完单」/ 不是；
+        # 没有的单一个戳都不加，指纹与原先逐字节相同（升级上来不整批重算）
+        for r in conn.execute(f"SELECT order_id, id, sha256 FROM files WHERE order_id IN ({holes}) AND doc_kind = ?",
+                              chunk + [customer_overview.FINAL_CONTRACT_KIND]):
+            put(r["order_id"], "F", r["id"], r["sha256"])
         for r in conn.execute(f"SELECT order_id, form_key, updated_at FROM form_drafts"
                               f" WHERE form_key IN (?, ?, ?) AND order_id IN ({holes})",
                               [answers_mod.FORM_KEY, "order", "contract"] + chunk):
@@ -545,11 +585,6 @@ def fingerprints(conn: sqlite3.Connection, order_ids, *, extra: str = "") -> tup
                 r["requirements_text"], r["price_rows_json"])
         for r in conn.execute(f"SELECT ml.order_id AS oid, ml.id AS id, ml.notes_json AS notes,"
                               f" ml.project_name AS project, COUNT(l.id) AS n, MAX(l.id) AS last"
-        # 已制合同（2026-10-19）：不在五路并集里（不是客户资料），单独一截——放进去、拿掉都要让这一单重算成「完单」/ 不是；
-        # 没有的单一个戳都不加，指纹与原先逐字节相同（升级上来不整批重算）
-        for r in conn.execute(f"SELECT order_id, id, sha256 FROM files WHERE order_id IN ({holes}) AND doc_kind = ?",
-                              chunk + [customer_overview.FINAL_CONTRACT_KIND]):
-            put(r["order_id"], "F", r["id"], r["sha256"])
                               f" FROM material_lists ml LEFT JOIN material_lines l ON l.material_list_id = ml.id"
                               f" WHERE ml.order_id IN ({holes})"
                               f" GROUP BY ml.order_id, ml.id, ml.notes_json, ml.project_name", chunk):
@@ -680,5 +715,5 @@ def rules_tag(conn, pol) -> str:
 
 __all__ = ["InboxResult", "evaluate", "fingerprints", "global_tag", "rules_tag",
            "LEVEL_BUSY", "LEVEL_MISSING", "LEVEL_CONFLICT", "LEVEL_OUTSOURCE", "LEVEL_CONFIRM", "LEVEL_OK",
-           "EXCUSED_GROUP", "REST_GROUP", "FOLDED_GROUPS", "NOT_NEEDED", "PENDING", "ItemResult"]
            "LEVEL_IMPORTANT", "LEVEL_DONE", "DONE_CHIP",
+           "EXCUSED_GROUP", "REST_GROUP", "FOLDED_GROUPS", "NOT_NEEDED", "PENDING", "ItemResult"]

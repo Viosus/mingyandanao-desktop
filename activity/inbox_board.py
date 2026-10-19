@@ -173,9 +173,23 @@ class InboxWorker(QThread):
         except Exception:  # noqa: BLE001 - 判不出就当用不上（堆栈进日志）
             _log.exception("收件箱判断模型能不能用时出错")
             ai_ready = False
+        # 工艺审核（2026-10-19，`bll/inbox/process_review`）：知识库变了就让模型重读一次参数表（公司共享、一库一份），
+        # 这一轮的每一次 evaluate 零模型逐片判；参数表换了，指纹跟着变，列着的单整批重算（受 max_orders 限速）
+        plant_tag = ""
+        try:
+            from bll.inbox import process_review
+
+            plant_record, said = process_review.ensure(conn, settings, knowledge, ai_ready, should_stop=self.stopping)
+            if said:
+                print(f"[inbox] 工艺参数表：{said}", file=sys.stderr, flush=True)
+            plant_tag = process_review.record_tag(plant_record)
+        except Exception:  # noqa: BLE001 - 旁路：堆栈进日志，这一轮照旧按存着的那份判
+            _log.exception("收件箱读工艺参数表出错")
         # 指纹带上全局那一截：配置改了、模型从用不上变成用得上（登录之后）、收件规则确认 / 改 / 关掉了，每一单都该重算、补读
         tag = service.global_tag(settings, plant, ai_ready, service.rules_tag(conn, rules),
                                  knowledge=service.knowledge_version(knowledge))
+        if plant_tag:
+            tag = f"{tag}|{plant_tag}"
         self._pages = knowledge
         fps, files = service.fingerprints(conn, self._ids, extra=tag)
         changed = [oid for oid in self._ids if oid not in self._force and fps.get(oid) != self._known.get(oid)]

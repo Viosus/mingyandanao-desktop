@@ -38,7 +38,9 @@ INBOX_DEFAULTS: dict = {
     # （只管调度：`service.global_tag` 一律把这两格剔出指纹，填什么值都一样）
     "scan": {"max_orders": 30, "continue_after_s": 5, "retry_after_min": 10},
     # 工厂能不能做由 AI 照知识库判（2026-10-15，`bll/inbox/capability_ai.DEFAULTS` 同值）
-    "capability": {"enabled": True, "model": "", "max_rows_per_product": 30, "knowledge_chars": 8000},
+    # review_rows（2026-10-19 工艺审核，`bll/inbox/process_review.DEFAULTS` 同值）：AI 把知识库读成参数表、程序逐片判
+    "capability": {"enabled": True, "model": "", "max_rows_per_product": 30, "knowledge_chars": 8000,
+                   "review_rows": True},
     # 收件规则（2026-10-04，`bll/inbox/policy.py`）：「以后都不算缺」窗里「条件」那一格摆哪几项（这一单已着落的值）。
     # 判不得的项（never）与依赖数上限（max_dependents）**不在这份缺省里**：写在 `policy.NEVER` /
     # `policy.MAX_DEPENDENTS`（代码常量）。数据盘那份只许往里加——never 取并集、max_dependents 只认更严的——

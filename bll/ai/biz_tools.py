@@ -455,6 +455,12 @@ def inbox_status(conn, args: dict) -> str:
                       for c in (pm.size_cells(i, p) for i, p in enumerate(sized[:_INBOX_SIZE_ROWS], 1))]
         if len(sized) > _INBOX_SIZE_ROWS:
             out["尺寸还有"] = f"{len(sized) - _INBOX_SIZE_ROWS} 行没列出"
+    # 工艺审核逐片（2026-10-19，`bll/inbox/process_review`）：哪几片能做、哪几片外协 / 要确认 / 判断不了
+    from bll.inbox.process_review import review_said
+
+    rv = review_said(getattr(res, "review", None))
+    if rv is not None:
+        out["工艺审核"] = rv
     cap = _cap_said(res.capability)
     if cap is not None:
         out["工厂能不能做"] = cap

@@ -63,7 +63,8 @@ KEY_PREFIX = "cap-"
 #: 存进去的版本（提示词 / 交给模型的格式改了、老的判断要作废时加一）
 SPEC_VERSION = 1
 #: 设置的代码层缺省（`config/inbox.example.yaml` 的 `capability` 段同值；升级机器读不到新增段那个坑）
-DEFAULTS = {"enabled": True, "model": "", "max_rows_per_product": 30, "knowledge_chars": 8000}
+#: `review_rows`（2026-10-19 工艺审核，`bll/inbox/process_review`）：AI 把知识库读成参数表、程序逐片判；同 `process_review.DEFAULTS`
+DEFAULTS = {"enabled": True, "model": "", "max_rows_per_product": 30, "knowledge_chars": 8000, "review_rows": True}
 #: 这几项是订单本身的信息，不交给模型判工厂能不能做
 _NOT_PROCESS = ("salesman", "order_date", "customer", "project_name", "contact_phone", "invoice_info",
                 "product_detail", "sizes", "rebate", "transport", "delivery_address", "packaging")
