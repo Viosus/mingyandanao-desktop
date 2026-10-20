@@ -76,7 +76,9 @@ CASES = [
         "truth_from": "CLAUDE.md 2026-09-18 那条真跑留档（qwen3.8-flash 9.7 秒出的那一份，"
                       "逐项与原件吻合）",
         "truth": {
-            "order_date": "2026 年 09月 16日",
+            # 2026-10-16 起合同的订货时间填开单当天（本厂资料 `contract_wording.order_date_today`，用户拍板）：
+            # 原件写的 09-16 不再是真值，「@today」= 跑的那一天（`ai_form._issue_day`）
+            "order_date": "@today",
             "items[0].glass_no": "C001",
             "items[0].width_mm": "~6451",
             "items[0].height_mm": "~1782",
@@ -395,6 +397,10 @@ def _dig(data: dict, path: str):
 
 
 def _matches(got, want: str) -> bool:
+    if want == "@today":
+        from bll.formats.ai_form import _issue_day
+
+        want = _issue_day()
     if want.startswith("~"):
         try:
             a, b = float(str(got).replace(",", "")), float(want[1:])

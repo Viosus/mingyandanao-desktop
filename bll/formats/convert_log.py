@@ -73,8 +73,11 @@ def record(*, layout_key: str, model: str, prompt_chars: int, source_chars: int,
            reply_chars: int, obj: dict | None, rules: list[str],
            verify=None, note: str = "", pages: list[str] | None = None,
            omitted: list[str] | None = None, rule_versions: dict | None = None,
-           review: dict | None = None) -> Path | None:
+           review: dict | None = None, wording: dict | None = None) -> Path | None:
     """记一条。返回写到哪儿；没记成返回 None（**绝不抛**）。
+
+    `wording`：写法整理那一步（`bll/formats/wording_pass.py`，2026-10-19）做了什么——改了几种配置、加工要求改没改、
+    程序拿掉了哪几截。传了才记。
 
     `rules`：这一次带了哪几条规则（规则的 id，2026-09-30 起规则一条一条挑，不再按节）。
     `pages` / `omitted`：这一次带了哪几页公司知识、为省篇幅略去了哪几页（2026-09-26 知识层）。
@@ -117,6 +120,8 @@ def record(*, layout_key: str, model: str, prompt_chars: int, source_chars: int,
             row["规则版本"] = {str(k): str(v) for k, v in rule_versions.items()}
         if review is not None:
             row["复查"] = review
+        if wording is not None:
+            row["写法整理"] = wording
         if pages is not None:
             row["带了哪几页知识"] = list(pages)
             row["为省篇幅略去"] = list(omitted or [])

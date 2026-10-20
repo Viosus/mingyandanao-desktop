@@ -118,6 +118,10 @@ def validate(type_code: str, params: dict) -> list[str]:
         bad.append("条件只能是：" + "、".join(WHENS.values()))
     if "bare" in p and not isinstance(p.get("bare"), bool):
         bad.append("「整行照写」只能是 true 或 false")
+    if "even_if_present" in p and not isinstance(p.get("even_if_present"), bool):
+        bad.append("「原件写了也问」只能是 true 或 false")
+    if p.get("even_if_present") is True and mode == "fill":
+        bad.append("「原件写了也问」只能配问人的做法，补一行的那种原件写了就不该再补")
     if when == "mentions":
         about = p.get("about")
         if not isinstance(about, list) or not [w for w in about if str(w).strip()]:
@@ -165,6 +169,11 @@ def render(type_code: str, params: dict) -> tuple[str, str]:
     # 2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——正文原先还带「（模型抄回来的与原文里都没有）」
     # 「并在提示条上点名是按本厂缺省填的」「这一条由程序执行，不发给 AI。」，删了；判法（两处都没写才算没写）一点没变。
     # 库里已经存着的老正文不迁移
+    if p.get("even_if_present") is True and mode != "fill":
+        # 原件写了也问（2026-10-19，`even_if_present`）：标题与正文都照实说，别让人以为它只在没写时才问
+        title = title.replace("原件没写", "原件写没写", 1) + "，原件写了也问"
+        body = f"{cond}不管原件的加工要求里有没有{words}这几个字，{did}。"
+        return title, body
     body = f"{cond}原件的加工要求里没有{words}这几个字时，{did}。"
     return title, body
 
@@ -181,6 +190,8 @@ def summary(type_code: str, params: dict) -> str:
     bits = [f"工序 {str(p.get('name') or '').strip()}", f"认 {words}", did, _when_zh(p)]
     if p.get("bare") is True:
         bits.append("整行照写")
+    if p.get("even_if_present") is True:
+        bits.append("原件写了也问")
     return "｜".join(bits)
 
 
@@ -330,7 +341,9 @@ def apply(rules, requirements: str, source_text: str, items, layout_key: str) ->
             continue
         if not condition_met(params, items, out.requirements, source_text):
             continue
-        if _present(params, out.requirements, source_text):
+        # `even_if_present`（2026-10-19 比对组组5，用户拍板「出现异形才提示」）：问人的那一种原件写了磨边也照问——
+        # 条件（提到「异形」）成立时这一道工序的写法要人定，原件那一句只当预填的参考。1.0.0 不认这个参数，照旧只在没写时问
+        if _present(params, out.requirements, source_text) and params.get("even_if_present") is not True:
             continue
         name, value, mode = str(params["name"]).strip(), str(params.get("value") or "").strip(), params["mode"]
         if name in asked:

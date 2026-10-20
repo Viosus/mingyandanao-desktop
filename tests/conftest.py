@@ -51,6 +51,8 @@ def pytest_configure(config):
 
     config.addinivalue_line(
         "markers", "rule_review: 这个用例要转格式填单据之后那一步 AI 复查（缺省关，见 _rule_review_off）")
+    config.addinivalue_line(
+        "markers", "wording_pass: 这个用例要转格式填单据之后那一步写法整理（缺省关，见 _wording_pass_off）")
 
     global SESSION_SANDBOX
     sandbox = Path(tempfile.mkdtemp(prefix="erpf_pytest_session_"))
@@ -509,6 +511,18 @@ def _rule_review_off(request, monkeypatch):
     from bll.formats import rule_review
 
     monkeypatch.setattr(rule_review, "enabled_for", lambda *_a, **_k: False)
+
+
+@pytest.fixture(autouse=True)
+def _wording_pass_off(request, monkeypatch):
+    """转格式填单据之后的写法整理（`bll/formats/wording_pass.py`，2026-10-19）在测试里缺省关，同 `_rule_review_off`
+    的理由：它是填表之后又一两次模型调用，现有用例把「最后一次发给模型的提示词」当填表那一次断言。
+    自己的行为在 `tests/test_compare_group5.py` 里测，那些用例挂 `@pytest.mark.wording_pass` 打开。"""
+    if request.node.get_closest_marker("wording_pass"):
+        return
+    from bll.formats import wording_pass
+
+    monkeypatch.setattr(wording_pass, "enabled_for", lambda *_a, **_k: False)
 
 
 @pytest.fixture(autouse=True)

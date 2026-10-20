@@ -195,6 +195,27 @@ def _stale_amount(amount: float, area, want, price: float, prices: list, tol: fl
     return any(_close(amount, b * p, tol) for b in bases for p in others)
 
 
+#: 报价单上并排两列价的叫法（2026-10-19 比对组组5：「合同单价」与「客户价格」）：原文里有这样的表头，
+#: 单价乘面积对不上金额、而原文里另一个数正好对得上时，单价换成那个数（用户拍板 5A：取合同单价那一列）
+_TWO_PRICE_HEADS = ("合同单价", "客户价格", "客户价", "客户单价")
+_PRICE_TOKEN_RE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)(?![\d.])")
+
+
+def _other_price_in_source(amount: float, area: float, price: float, source: str, tol: float):
+    """原文里哪个数乘这一行的面积正好等于金额（且不是这一行的单价）。恰好一个才回它，否则 None。"""
+    found = set()
+    for m in _PRICE_TOKEN_RE.finditer(source):
+        try:
+            p = float(m.group(1))
+        except ValueError:
+            continue
+        if p <= 0 or _close(p, price, 0.0001):
+            continue
+        if _close(amount, area * p, tol):
+            found.add(p)
+    return found.pop() if len(found) == 1 else None
+
+
 def _check_items(obj: dict, source: str, tol: float, rep: VerifyReport, *,
                  has_source: bool = True) -> None:
     """逐片那几格。**只清那一格，不丢整行**（丢整行等于替人删了一片玻璃）。
@@ -205,6 +226,7 @@ def _check_items(obj: dict, source: str, tol: float, rep: VerifyReport, *,
     `num_in_text` 必然返回 False，跑下去会把正确的宽高数量单价四格全清掉（实跑验证过）。
     """
     prices = [_num(raw.get("unit_price")) for raw in obj.get("items") or [] if isinstance(raw, dict)]
+    two_price_sheet = has_source and any(w in source for w in _TWO_PRICE_HEADS)
     for i, raw in enumerate(obj.get("items") or [], start=1):
         if not isinstance(raw, dict):
             continue
@@ -253,6 +275,14 @@ def _check_items(obj: dict, source: str, tol: float, rep: VerifyReport, *,
                     rep.flags.append(
                         f"第 {i} 行的金额 {_fmt(amount)} 原文里没有，按面积 × 单价算出来是"
                         f" {_fmt(base * price)}，对不上，这一格空着了")
+            elif (two_price_sheet and base is not None and price is not None
+                  and not _close(amount, base * price, tol)
+                  and (other := _other_price_in_source(amount, base, price, source, tol)) is not None):
+                # 报价单上「合同单价」「客户价格」两列并排，模型挑了另一列（2026-10-19 比对组组5：23 片的单价取了客户价格，
+                # 金额却是照合同单价算的、在原文里）：单价换成乘面积正好等于金额的那个数（用户拍板 5A）
+                raw["unit_price"] = _fmt(other)
+                rep.flags.append(f"第 {i} 行的单价「{_fmt(price)}」乘面积对不上金额 {_fmt(amount)}，"
+                                 f"原文里对得上的是「{_fmt(other)}」，单价按它改了（报价单两列价取合同单价那一列）")
             elif base is not None and price is not None and _stale_amount(amount, area, want, price, prices, tol):
                 # 原文里有这个数，可它是按**别的单价**算的（2026-10-16 比对组组4：改单之后这一片的单价从 130 改成 80，
                 # 模型把旧金额 875.65 照抄了，875.65 在原件里——原先「在原文里就放行」）。只认「正好等于面积 × 另一行的单价」
@@ -262,30 +292,62 @@ def _check_items(obj: dict, source: str, tol: float, rep: VerifyReport, *,
                 rep.flags.append(f"第 {i} 行的金额 {_fmt(amount)} 是按别的单价算的，和这一行的单价对不上，这一格空着了")
 
 
+def _bare(value: str) -> str:
+    import unicodedata
+
+    return "".join(unicodedata.normalize("NFKC", str(value or "")).split())
+
+
+def same_place(a: str, b: str) -> bool:
+    """两个地址是不是同一处：去空白、全角半角归一之后相等、一个包着另一个，或者前面 7 个字以上一样且那一截写到了市 / 县 / 区
+    （「河北省沧州市青县开发区」对本厂资料的「河北省沧州市青县经济开发区北区」）。两边都要有字。"""
+    x, y = _bare(a), _bare(b)
+    if not x or not y:
+        return False
+    if x == y or x in y or y in x:
+        return True
+    n = 0
+    for p, q in zip(x, y):
+        if p != q:
+            break
+        n += 1
+    return n >= 7 and any(ch in x[:n] for ch in "市县区")
+
+
+def own_address() -> str:
+    """本厂资料里的地址（读不出回空串）。"""
+    from bll import company
+
+    try:
+        return str(company.value_of("address") or "").strip()
+    except Exception:  # noqa: BLE001 - 本厂资料读不出只是少一道拦截
+        return ""
+
+
 def _check_not_self(obj: dict, rep: VerifyReport) -> None:
     """**需方不会是本厂自己**（2026-10-16 比对组：两份委外单一起转，模型把抬头「委外单位：本厂」当成了需方，
     合同上「需方」印的是供方的名字）。本厂全称读本厂资料，只认整个名字相同（去掉空白、全角半角一样）——
-    名字里带着本厂字号的兄弟公司不是本厂，照旧。不用原文，整份扫描件直接交给模型时也查。"""
-    import unicodedata
-
+    名字里带着本厂字号的兄弟公司不是本厂，照旧。不用原文，整份扫描件直接交给模型时也查。
+    **需方地址也不会是本厂的地址**（2026-10-19 比对组组6：委外订货单抬头「委外单位：本厂 地址电话：河北省沧州市青县开发区…」，
+    模型把它填进了需方地址，印在合同右边需方的落款上）——照本厂资料里的地址认（`same_place`）。"""
     from bll import company
 
     text = str(obj.get("customer") or "").strip()
-    if not text or is_placeholder(text):
-        return
     try:
         own = company.value_of("name")
     except Exception:  # noqa: BLE001 - 本厂资料读不出只是少一道拦截
         own = ""
-
-    def bare(value: str) -> str:
-        return "".join(unicodedata.normalize("NFKC", value).split())
-
-    if own and bare(text) == bare(own):
+    if text and not is_placeholder(text) and own and _bare(text) == _bare(own):
         rep.compared += 1
         obj["customer"] = None
         rep.cleared += 1
         rep.flags.append(f"需方「{text}」是本厂自己，这一格空着了")
+    addr = str(obj.get("customer_address") or "").strip()
+    if addr and not is_placeholder(addr) and same_place(addr, own_address()):
+        rep.compared += 1
+        obj["customer_address"] = None
+        rep.cleared += 1
+        rep.flags.append(f"需方地址「{addr}」是本厂的地址，这一格空着了")
 
 
 def _check_identity(obj: dict, source: str, template: str, rep: VerifyReport) -> None:

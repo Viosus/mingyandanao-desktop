@@ -40,7 +40,9 @@ Excel」；PDF 那边只拿它读出的行数给落地前那道行数提醒当�
 
 from __future__ import annotations
 
+import re as _re
 import sys
+import unicodedata as _ud
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -118,16 +120,95 @@ def _row_of(line) -> dict:
     area = line.total_area_m2
     if area is None and line.piece_area_m2 is not None and line.qty is not None:
         area = float(line.piece_area_m2) * float(line.qty)      # 原件两个数相乘，不是估的
+    radius = getattr(line, "radius_mm", None)
+    no = str(line.glass_no or "").strip()
+    if radius is not None and no and not _R_LINE_RE.search(no):
+        # 半径列有数的那一片：半径写在编号下一行「R1500」（2026-10-19 用户拍板 4A，同规则「弯钢玻璃的半径写在编号下面」）
+        no = f"{no}\n{_r_text(radius)}"
     return {
-        "product_config": str(line.product_config or "").strip(),
-        "glass_no": str(line.glass_no or "").strip(),
+        "product_config": repair_config_typos(str(line.product_config or "").strip()),
+        "glass_no": no,
         "height_mm": line.height_mm,
         "width_mm": line.width_mm,
         "qty": line.qty,
         "area_m2": area,
         "unit_price": line.unit_price,
         "amount": getattr(line, "amount", None),                # 只取原件写着的
+        #: 半径列有数 = 弯玻璃（给模型看配置时挂 `CURVED_MARK`，改写时每片许写「弯」；见 `apply_config_names`）
+        "curved": radius is not None,
     }
+
+
+#: 编号下面那一行的半径（「R1500」「R=900」）
+_R_LINE_RE = _re.compile(r"(?:^|\n)\s*R\s*=?\s*\d+(?:\.\d+)?\s*$")
+
+
+def _r_text(radius) -> str:
+    r = float(radius)
+    return f"R{int(r)}" if r.is_integer() else f"R{fmt_num(r, 1)}"
+
+
+#: 「12Ar8+1.52PVB」：中空层和下一片的厚度之间漏了「+」（2026-10-19 比对组组5的报价单，整列都这么写）。
+#: 只认「中空层记号紧跟一两位数字、后面就是 +」这一种，别的一个字不动
+_GLUED_SPACER_RE = _re.compile(r"(\d+(?:\.\d+)?\s*A[rR]?)(\d{1,2})(?=\+)")
+
+
+def repair_config_typos(config: str) -> str:
+    """配置原文里机械的笔误修一处：「12Ar8+」→「12Ar+8+」（中空层后面漏了加号）。改不改都说得清，别的一个字不动。"""
+    return _GLUED_SPACER_RE.sub(r"\1+\2", str(config or ""))
+
+
+_CONFIG_NUM_SPLIT_RE = _re.compile(r"(\d+(?:\.\d+)?)")
+
+
+def unify_autofill(rows: list[dict]) -> list[str]:
+    """同一张表里连着几行的配置只差一个数字、而且逐行加一（8、9、10…25）：那是表格拖出来的，按第一行统一
+    （2026-10-19 比对组组5，用户拍板 13A）。**就地改** `rows`，回说给人听的几句。
+
+    判据故意窄：连着三行以上、去掉数字之后一字不差、只有一个数字的位置不一样、那个数从第一行起每行正好加 1。
+    真正不同的配置（厚度 8 对 12、A 对 Ar）不会连着每行加一；两行的也不算（没法分清是拖的还是两种）。"""
+    said: list[str] = []
+    i = 0
+    while i < len(rows):
+        first = str(rows[i].get("product_config") or "")
+        parts = _CONFIG_NUM_SPLIT_RE.split(first)
+        j = i + 1
+        while j < len(rows):
+            other = _CONFIG_NUM_SPLIT_RE.split(str(rows[j].get("product_config") or ""))
+            if len(other) != len(parts) or other[0::2] != parts[0::2]:
+                break
+            diff = [k for k in range(1, len(parts), 2) if other[k] != parts[k]]
+            if len(diff) != 1:
+                break
+            k = diff[0]
+            try:
+                if float(other[k]) != float(parts[k]) + (j - i) or "." in parts[k] or "." in other[k]:
+                    break
+            except ValueError:
+                break
+            if j > i + 1:
+                prev = _CONFIG_NUM_SPLIT_RE.split(str(rows[j - 1].get("product_config") or ""))
+                if [x for x in range(1, len(parts), 2) if prev[x] != parts[x]] != [k]:
+                    break
+            j += 1
+        run = j - i
+        if run >= 3 and first:
+            k = next((x for x in range(1, len(parts), 2)
+                      if _CONFIG_NUM_SPLIT_RE.split(str(rows[i + 1].get("product_config") or ""))[x] != parts[x]), None)
+            last = _CONFIG_NUM_SPLIT_RE.split(str(rows[j - 1].get("product_config") or ""))[k] if k is not None else ""
+            for row in rows[i:j]:
+                row["product_config"] = first
+            said.append(f"第 {i + 1} 到 {j} 行的玻璃配置只有一个数字逐行加一（{parts[k]} 到 {last}），"
+                        f"是表格拖出来的，按第 {i + 1} 行统一成「{first}」")
+            i = j
+        else:
+            i += 1
+    return said
+
+
+#: 弯玻璃的配置给模型看时挂在后面的记号（半径列有数的那几片，2026-10-19 用户拍板 4A）：
+#: 同一个配置原文有的片带半径、有的不带，是两种产品，要两条改写
+CURVED_MARK = "〔带半径，弯玻璃〕"
 
 
 def from_scan_table(table, *, name: str = "") -> SheetFacts:
@@ -180,11 +261,14 @@ def _take_rows(lists: list, facts: SheetFacts) -> None:
     for ml in (m for m in lists if id(m) in kept_ids):      # 照放进来的顺序，去重函数会重排
         facts.row_files.append(str(ml.source_file))
         for sheet in ml.sheets:
-            facts.rows.extend(_row_of(line) for line in sheet.lines)
+            rows = [_row_of(line) for line in sheet.lines]
+            facts.notes.extend(f"{ml.source_file}「{sheet.sheet_name}」：{s}" for s in unify_autofill(rows))
+            facts.rows.extend(rows)
     for row in facts.rows:
         config = row["product_config"]
-        if config and config not in facts.configs:
-            facts.configs.append(config)
+        key = config + (CURVED_MARK if row.get("curved") else "") if config else ""
+        if key and key not in facts.configs:
+            facts.configs.append(key)
 
 
 # ---------------------------------------------------------------- 合同上的钱
@@ -339,35 +423,74 @@ def _color(layer: str) -> str:
     return ""
 
 
-def _config_safe(src: str, dst: str, context: str) -> str:
+#: 膜系号（「XDTN0080」「XETN0080」「QDE11-58」）：2026-10-19 用户拍板 2A——产品名称里只写「双银Low-E」「无银Low-e」，
+#: 膜系号写在加工要求「膜系」那一行。改写时从配置里拿掉它不算丢字母，只要原件里有这个号
+_FILM_CODE_RE = _re.compile(r"[A-Z]{2,}\d{2,}(?:-\d+)?")
+#: 整个配置末尾的品种字样（「夹胶中空玻璃」「钢化中空玻璃」）：说的是整块玻璃，不是最后那一片的工艺，比对时去掉
+_PRODUCT_SUFFIX_RE = _re.compile(r"(?:夹胶|夹层)?(?:中空)?(?:钢化)?玻璃$")
+#: 夹胶的胶片：它两边那两片是同一组，一片写了钢化程度、另一片没写的，按写了的那一片（同规则 8 颜色那一条）
+_FILM_LAYER_RE = _re.compile(r"PVB|SGP|EVA|胶片")
+
+
+def _partner_temper(layers: list[str], i: int) -> str:
+    """第 i 片隔着胶片的那一片写了什么钢化程度（夹胶的两片按写了的那一片；没有就空串）。"""
+    for j in (i - 2, i + 2):
+        if 0 <= j < len(layers) and 0 <= min(i, j) + 1 < len(layers) \
+                and _FILM_LAYER_RE.search(layers[min(i, j) + 1]) and _temper(layers[j]):
+            return _temper(layers[j])
+    return ""
+
+
+def _config_safe(src: str, dst: str, context: str, *, curved: bool = False) -> str:
     """模型照本厂规则改写的配置名**会不会切错玻璃**。回「哪里不对」，空 = 收。
 
     2026-10-16 比对组第二组：Excel 料单（客户的委外单）由程序读逐片，配置名原先只许补「mm」「化」两个字，
     「15mm超白(半钢)/3.04PVB/15mm超白(半钢)」照规则 8 写成「15mm超白半钢化+3.04PVB（透明）+15mm超白半钢化」
     （人工合同就是这么写的）一律被拒、照原文印。改成只守「改了就是另一种玻璃」的那几样，写法交给规则：
-    - 数字一个不改、先后不变（厚度、胶片厚度、中空层、膜系号里的数）；
+    - 数字一个不改、先后不变（厚度、胶片厚度、中空层里的数）；
     - 几层几片不变（`+` 与 `/` 都算片与片之间的分隔）；
     - 每一片：钢化还是半钢化、超白还是白玻、弯、均质、Low-E、暖边 / 铝条、(结) 两边一样；
       原文这一片没写颜色的，只许写成别的片上写着的那种颜色（规则 8：照同一组夹层里另一片的颜色写）；
-    - 字母（PVB、SGP、Ar、A、膜系号、(T)）一个不丢、不添，只许多出 mm、「8C」的 C 写成超白；
+    - 字母（PVB、SGP、Ar、A、(T)）一个不丢、不添，只许多出 mm、「8C」的 C 写成超白；
     - 新加的括号里的字（「（透明）」）要在原件里找得到，否则不收。
+
+    2026-10-19 比对组组5之后放开的几样（都是用户拍板或原件写明了的，不是猜）：
+    - `curved`（半径列有数）：每一片许写「弯」（4A）；
+    - 膜系号许从配置里拿掉——只要原件里有这个号（2A，它写在加工要求「膜系」行）；
+    - 原件说明里写了「超级节能膜」是无银膜的，配置里的「超级节能膜」按「无银Low-e」比（3A）；
+    - 原件说明里写了用结构胶合片的，中空层许添「(结)」；
+    - 夹胶两片一片写了钢化程度、另一片没写的，按写了的那一片（同颜色那一条的理）；
+    - 整个配置末尾的「夹胶中空玻璃」这类品种字样不算最后一片的工艺。
     """
     s, d = _norm_config(src), _norm_config(dst)
+    ctx = _norm_config(context)
+    for code in set(_FILM_CODE_RE.findall(s)):
+        if code not in d and code in ctx:
+            s = s.replace(code, "")
+    if "无银" in ctx and "超级节能膜" in s:
+        s = s.replace("超级节能膜", "无银LOW-E")
+    s, d = _PRODUCT_SUFFIX_RE.sub("", s), _PRODUCT_SUFFIX_RE.sub("", d)
     if _NUM_RE.findall(s) != _NUM_RE.findall(d):
         return "改了数字"
     s_layers, d_layers = _SEP_RE.split(s), _SEP_RE.split(d)
     if len(s_layers) != len(d_layers):
         return "改了层数"
     s_colors = {c for c in (_color(x) for x in s_layers) if c}
-    for a, b in zip(s_layers, d_layers):
-        if _temper(a) != _temper(b):
+    for i, (a, b) in enumerate(zip(s_layers, d_layers)):
+        if _temper(a) != _temper(b) and not (not _temper(a) and _temper(b) == _partner_temper(s_layers, i)):
             return "改了钢化程度"
         ca, cb = _color(a), _color(b)
         if ca and ca != cb:
             return "改了玻璃颜色"
         if not ca and cb and cb not in s_colors:
             return "添了原文里没有的玻璃颜色"
-        if any((m in a) != (m in b) for m in _KEEP_MARKS):
+        for m in _KEEP_MARKS:
+            if (m in a) == (m in b):
+                continue
+            if m == "弯" and curved and m in b:
+                continue
+            if m == "结" and m in b and "结构胶" in ctx:
+                continue
             return "改了弯、均质、间隔条这类工艺"
         if any(m in a for m in _LOWE_MARKS) != any(m in b for m in _LOWE_MARKS):
             return "改了镀膜"
@@ -378,7 +501,6 @@ def _config_safe(src: str, dst: str, context: str) -> str:
     if not d_letters <= s_letters | {"C"} or not s_letters - {"C"} <= d_letters:
         return "改了字母（胶片、膜系、中空层）"
     old_parens = set(_PAREN_RE.findall(s))
-    ctx = _norm_config(context)
     for inner in _PAREN_RE.findall(d):
         if inner in old_parens:
             continue
@@ -386,6 +508,57 @@ def _config_safe(src: str, dst: str, context: str) -> str:
             if run not in ctx and run not in s:
                 return f"括号里添了原件里没有的「{run}」"
     return ""
+
+
+#: 模型加在括号里、原件里没有的字（「（透明）」）：只去掉那一截，别的照收（2026-10-19）
+_ANY_PAREN_RE = _re.compile(r"[(（]([^()（）]*)[)）]")
+
+#: 规则 8 里两条原件写明了就该补、模型却常漏的括号说明，改由程序按原件补（2026-10-19 比对组组5、组6）：
+#: 中空层「(结)」——原件写了用结构胶（「用结构胶合片」「结构胶深8mm」）；胶片「(透明)」——原件写了「透明PVB」「PVB透明」
+_SPACER_LAYER_RE = _re.compile(r"^(\s*\d+(?:\.\d+)?\s*(?:Ar|AR|A)(?![A-Za-z])[^()（）]*?)(\s*)$")
+_FILM_PLAIN_RE = _re.compile(r"^\s*\d+(?:\.\d+)?\s*(?:PVB|SGP|EVA)\s*$", _re.I)
+_STRUCT_NEG_RE = _re.compile(r"(?:不用|不打|没有|无|不加|不要)\s*结构胶")
+_CLEAR_FILM_RE = _re.compile(r"透明\s*(?:PVB|SGP|EVA)|(?:PVB|SGP|EVA)\s*透明|透明胶片", _re.I)
+
+
+def source_marks(config: str, context: str) -> tuple[str, list[str]]:
+    """按原件补「(结)」「(透明)」。回 (补过的配置, 补了什么)。原件没写、或写明了不用的一个字不加。"""
+    text = str(config or "")
+    ctx = str(context or "")
+    if not text or not ctx:
+        return text, []
+    notes: list[str] = []
+    layers = _re.split(r"([+/])", text)
+    want_struct = "结构胶" in ctx and not _STRUCT_NEG_RE.search(ctx)
+    want_clear = bool(_CLEAR_FILM_RE.search(ctx))
+    for i, layer in enumerate(layers):
+        if layer in ("+", "/"):
+            continue
+        if want_struct and "结" not in layer and _SPACER_LAYER_RE.match(layer):
+            layers[i] = layer.rstrip() + "(结)" + layer[len(layer.rstrip()):]
+            notes.append("(结)")
+        elif want_clear and _FILM_PLAIN_RE.match(layer):
+            layers[i] = layer.rstrip() + "(透明)" + layer[len(layer.rstrip()):]
+            notes.append("(透明)")
+    return "".join(layers), notes
+
+
+def _drop_unsupported_parens(dst: str, src: str, context: str) -> tuple[str, list[str]]:
+    """去掉改写里原件、原文里都找不到的括号说明。回 (去掉之后的写法, 去掉了哪几截)。"""
+    s, ctx = _norm_config(src), _norm_config(context)
+    dropped: list[str] = []
+
+    def keep(m: _re.Match) -> str:
+        inner = m.group(1)
+        if _norm_config(inner) in set(_PAREN_RE.findall(s)):
+            return m.group(0)
+        for run in _CJK_RUN_RE.findall(_norm_config(inner)):
+            if run not in ctx and run not in s:
+                dropped.append(inner)
+                return ""
+        return m.group(0)
+
+    return _ANY_PAREN_RE.sub(keep, dst), dropped
 
 
 def apply_config_names(rows: list[dict], answer, *, cfg: dict | None = None,
@@ -397,28 +570,43 @@ def apply_config_names(rows: list[dict], answer, *, cfg: dict | None = None,
     （2026-10-16，见 `_config_safe`）。两道都过不了就不采用、照原文印：配置印错就是切错玻璃。
     `context`：原件的全文，新加的括号说明（「（透明）」）要在里面找得到。模型没交回、交回的不是列表，一律照原文。
     """
-    if not isinstance(answer, list):
-        return 0, []
     inserts = allowed_inserts(cfg)
-    mapping: dict[str, str] = {}
+    mapping: dict[tuple[str, bool], str] = {}
     rejected: list[str] = []
-    for item in answer:
+    for item in answer if isinstance(answer, list) else []:
         if not isinstance(item, dict):
             continue
         src = str(item.get("原文") or item.get("from") or item.get("original") or "").strip()
         dst = str(item.get("写成") or item.get("to") or item.get("written") or "").strip()
+        curved = src.endswith(CURVED_MARK)
+        src = src[:-len(CURVED_MARK)].strip() if curved else src
+        dst = dst.replace(CURVED_MARK, "").strip()
         if not src or not dst or src == dst:
             continue
         if _skeleton(src, inserts) != _skeleton(dst, inserts):
-            why = _config_safe(src, dst, context)
+            why = _config_safe(src, dst, context, curved=curved)
+            if why.startswith("括号里添了"):
+                dst2, dropped = _drop_unsupported_parens(dst, src, context)
+                if dropped and not _config_safe(src, dst2, context, curved=curved):
+                    rejected.append(f"玻璃配置「{dst2}」：括号里原件没有的「{'、'.join(dropped)}」去掉了")
+                    dst, why = dst2, ""
             if why:
                 rejected.append(f"玻璃配置「{src}」写成「{dst}」{why}，没采用、照原文印")
                 continue
-        mapping[src] = dst
+        mapping[(src, curved)] = dst
     used: set[str] = set()
+    marked: dict[str, str] = {}
     for row in rows:
-        new = mapping.get(row.get("product_config", ""))
+        key = (row.get("product_config", ""), bool(row.get("curved")))
+        new = mapping.get(key)
         if new:
-            used.add(row["product_config"])
+            used.add(key[0] + (CURVED_MARK if key[1] else ""))
             row["product_config"] = new
+        # 原件写了结构胶 / 透明胶片的，(结) / (透明) 由程序补（规则 8 那两条模型常漏，2026-10-19 比对组组5、组6）
+        fixed, added = source_marks(str(row.get("product_config") or ""), context)
+        if added:
+            marked[fixed] = "、".join(dict.fromkeys(added))
+            row["product_config"] = fixed
+    for fixed, what in marked.items():
+        rejected.append(f"玻璃配置「{fixed}」：原件写了结构胶 / 透明胶片，{what} 由程序补的")
     return len(used), rejected

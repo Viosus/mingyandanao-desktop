@@ -234,6 +234,7 @@ def _parse_piece_sheet(sheet: xlrd.sheet.Sheet) -> tuple[MaterialSheet, bool] | 
             # 不能拿面积 × 单价重算（四舍五入差几分也是改了客户的单据）
             amount=row.amount,
             remark=row.remark,
+            radius_mm=row.radius_mm,
         ))
     ms.total_qty = table.total_qty
     ms.total_area_m2 = table.total_area_m2
@@ -286,9 +287,11 @@ def _uncached_formula_warning(path: str, ml: MaterialList) -> str:
         except OSError:
             return ""
 
+    # 单件面积、总面积**两个都没有**才算缺（2026-10-19：厂里逐片表体那种版式本来就只有总面积一列，
+    # 原先把每一行都数成缺、只要工作簿别的页上有公式格就冒这句假话）
     missing = sum(
         1 for sheet in ml.sheets for ln in sheet.lines
-        if ln.piece_area_m2 is None or ln.total_area_m2 is None
+        if (ln.piece_area_m2 is None and ln.total_area_m2 is None)
         or ln.width_mm is None or ln.height_mm is None)
     if not missing:
         return ""

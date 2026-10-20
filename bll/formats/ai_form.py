@@ -89,6 +89,8 @@ class FormResult:
     program_asks: list = field(default_factory=list)
     #: 底单上的记号说明了分组时那一步做了什么（`bll/formats/mark_regroup.Regroup`，2026-10-17，只进回执）
     regroup: object = None
+    #: 写法整理那一步做了什么（`bll/formats/wording_pass.Result`，2026-10-19，只进回执）；这一次没跑是 None
+    wording: object = None
 
 
 #: 缺漏确认窗里「程序规则要问人」那几格的键前缀（模板上的键都是英文小写，撞不上）
@@ -246,6 +248,15 @@ def _drop_product_lines(requirements: str, items: list[dict]) -> str:
     return "\n".join(kept)
 
 
+_FREIGHT_IN_RE = re.compile(r"(?<!不)含(?:税)?运(?:费|送)")
+
+
+def _source_says_freight(source: str | None) -> bool:
+    """原文自己写明了单价含运费（「含运费」「含税含运费」「含运送至某地」）；「不含运费」不算。原文空着回 False。"""
+    src = re.sub(r"\s+", "", str(source or ""))
+    return bool(src) and bool(_FREIGHT_IN_RE.search(src))
+
+
 def _said_in(extra: str, source: str | None) -> bool:
     """「此单价含X」的 X 原文里写过没有（见 `_apply_wording`）。原文是空的查不了，当写过。"""
     src = re.sub(r"\s+", "", str(source or ""))
@@ -315,6 +326,10 @@ def _apply_wording(text: str, mode: str, *, source: str | None = None) -> str:
         kept.append(line.rstrip())
     while kept and not kept[-1]:
         kept.pop()
+    if base and _source_says_freight(source) and "运费" not in extras:
+        # 原文明说单价含运费（「含税含运费到货价格」「含运送至天津」），模型漏写也并上（2026-10-19 组5 真跑漏了）。
+        # 「不含运费」「出厂价」不算；原文是空的（整份扫描件直发）查不了，照旧只看模型写的
+        extras.append("运费")
     block = list(before)
     if base:
         block.append(base + "".join(f"含{x}" for x in dict.fromkeys(extras)) + "。")
@@ -434,6 +449,66 @@ def _lead_delivery(order_date: str, items: list[dict]) -> tuple[str, str]:
                   f"填的「{text}」——不对就在单据上改掉")
 
 
+#: 原件里的「工期 30 天」（2026-10-19 比对组组5，用户拍板 7A）：只认「工期 / 交期 / 交货期 / 货期 / 生产周期」后面紧跟的一个数。
+#: 「25-30 天」这种范围对不上（数后面不是「天」），不算；「工作日」不算（算不准是哪几天）
+_LEAD_DAYS_RE = re.compile(r"(?:工期|交期|交货期|货期|生产周期|交货周期)\s*[为是:：]?\s*(?:约|大约|大概)?\s*(\d{1,3})\s*(?:个)?\s*(?:天|日(?!期))")
+#: 原件里写着的定金（「定金：4万」「4万定金」「预付款 10000 元」）
+_DEPOSIT_RES = (
+    re.compile(r"(?:定金|订金|预付款)\s*[:：为是]?\s*(?:人民币|RMB)?\s*[¥￥]?\s*(\d+(?:\.\d+)?\s*(?:万|千)?)\s*(?:元)?"),
+    re.compile(r"[¥￥]?\s*(\d+(?:\.\d+)?\s*(?:万|千)?)\s*(?:元)?\s*(?:的)?\s*(?:定金|订金)"),
+)
+_MONEY_KEYS = ("deposit", "balance", "total_amount")
+
+
+def _delivery_from_lead(order_date: str, source_text: str) -> tuple[str, str]:
+    """原件写着工期 N 天、又没写交货时间：交货时间 = 订货时间往后 N 天。返回 (日期, 说给人听的那句)；
+    算不出两个都空：原件里的工期不止一个数（两份文件各写一个）、订货时间读不出，都不硬凑（铁律 3）。"""
+    days = sorted({int(m.group(1)) for m in _LEAD_DAYS_RE.finditer(str(source_text or ""))})
+    if len(days) != 1 or days[0] <= 0:
+        return "", ""
+    from datetime import timedelta
+
+    from bll import dates
+
+    got = dates.parse(order_date or "", two_digit_year=True)
+    if got is None:
+        return "", ""
+    try:
+        when = got + timedelta(days=days[0])
+    except OverflowError:
+        return "", ""
+    text = dates.zh(when)
+    return text, f"原件写着工期 {days[0]} 天，交货时间按订货时间往后 {days[0]} 天填的「{text}」。"
+
+
+def _money_in_plain(obj: dict) -> None:
+    """模型照抄回「4万」「1.5万」这种钱（`_num` 读不成数）：就地读成数字（`ai_convert.cn_money`）。别的值一个不动。"""
+    from bll.formats.ai_convert import cn_money
+
+    for key in _MONEY_KEYS:
+        value = obj.get(key)
+        if isinstance(value, str) and value.strip() and _num(value) is None:
+            got = cn_money(value)
+            if got is not None:
+                obj[key] = _fmt(got)
+
+
+def _deposit_in_source(source_text: str) -> tuple[float | None, str]:
+    """原件里写着的定金只有一处（一个数）时拿它。两处写了两个数、一处都没有，都回 None（不替人挑）。"""
+    from bll.formats.ai_convert import cn_money
+
+    found: dict[float, str] = {}
+    for rx in _DEPOSIT_RES:
+        for m in rx.finditer(str(source_text or "")):
+            got = cn_money(m.group(1).replace(" ", ""))
+            if got is not None and got > 0:
+                found.setdefault(got, m.group(0).strip())
+    if len(found) != 1:
+        return None, ""
+    value, raw = next(iter(found.items()))
+    return value, f"原件里写着「{raw}」，预付定金按它填的 {_fmt(value)}。"
+
+
 def _num(value):
     """读成数。读不出返回 None——**不猜、不用 0 顶替**（铁律 3）。
 
@@ -456,7 +531,9 @@ _UNIT_TAIL = re.compile(r"(?<=\d)\s*(块|片|件|个|套|樘|张|元|平方米|�
 def _drop_outsourcing_no(obj, source_text: str, scope: str = ""):
     """合同号写成了委外单号的清掉（2026-10-16 比对组第二轮：两张委外单分开出时，有一份把它的委外单号填进了合同号）。
     委外单号是对方的单号，合同号是本厂 ERP 给的，原件上没有就该空着——落地前那道闸只查「在不在原文里」，拦不住它。
-    判据：等于这一份的委外单号（几份委外单分开出时程序知道），或者原文里「委外单号」后面写的就是它。"""
+    判据：等于这一份的委外单号（几份委外单分开出时程序知道），或者原文里「委外单号」后面写的就是它，
+    或者等于模型自己交回的「客户自己的单号」（`customer_order_no`，2026-10-19 比对组组6：委外订货单是扫描件、
+    原文是空的，前两条判据都够不着，模型把委外单号 W2610-0109 填进了合同号）。"""
     if not isinstance(obj, dict):
         return obj
     no = _s(obj.get("contract_no"))
@@ -464,6 +541,9 @@ def _drop_outsourcing_no(obj, source_text: str, scope: str = ""):
         return obj
     key = re.sub(r"\s+", "", no)
     nos = {re.sub(r"\s+", "", scope)} if scope else set()
+    theirs = _s(obj.get("customer_order_no"))
+    if theirs:
+        nos.add(re.sub(r"\s+", "", theirs))
     nos |= {m.group(1) for m in re.finditer(r"委外单号\s*[：:]?\s*[|｜]?\s*([A-Za-z0-9][A-Za-z0-9.\-]*)",
                                             source_text or "")}
     if key in nos:
@@ -520,6 +600,9 @@ _BODY_REST = (
     '              "unit": "米 或 个", "unit_price": "单价", "amount": "金额"}],\n'
     '  "total_qty": "合计数量", "total_area": "合计面积", "total_amount": "合计金额",\n'
     '  "deposit": "预付定金", "balance": "应结算货款 / 应付余额",\n'
+    '  "customer_order_no": "原件上客户自己的单号（订购单号、PO 号、委外加工单上的单号、生产单号这类，不是合同号），没有填 null",\n'
+    '  "delivery_place": "交货地点 / 送货地点，送到哪儿（「送三水」「送货新华强工厂」「山东省烟台市…」这类，照原件抄；'
+    '几份文件说法不一致时以聊天记录、临时信息里最后说的为准；只写了自提、看不出送哪儿的填 null）",\n'
     '  "texts": [{"title": "这段文字是什么", "body": "整段原文"}],\n'
     '  "note": "一句话说明这是什么单据"\n'
 )
@@ -527,18 +610,27 @@ _BODY_REST = (
 # 2026-10-04 第五波合并删了（用例改成直接查两段）。
 
 
-def _program_items_field(facts) -> str:
+def _program_items_field(facts, *, ask_configs: bool = True) -> str:
     """逐片明细由程序直接从 Excel 读了的时候，问模型的那一项换成这个：
-    items 留空，只要它把料单里出现的玻璃配置写成全称（规矩 common 三），程序再逐行换上。"""
+    items 留空，只要它把料单里出现的玻璃配置写成全称（规矩 common 三），程序再逐行换上。
+    `ask_configs=False`（2026-10-19，写法整理那一步 `wording_pass` 接管了配置的改写）：只说 items 留空、不问 configs。
+    带 `CURVED_MARK` 的那一种是弯玻璃（半径列有数，用户拍板 4A），问的时候要说清记号的意思。"""
+    from bll.formats.sheet_facts import CURVED_MARK
+
+    head = (f'  "items": [] （留空：逐片明细共 {len(facts.rows)} 行，程序已经直接从 Excel 料单里'
+            '读出来了，一行不删一行不改，你不用抄）,\n')
+    if not ask_configs:
+        return head
     shown = facts.configs[:40]
     listed = "、".join(f"「{c}」" for c in shown)
     more = f" 等 {len(facts.configs)} 种" if len(facts.configs) > len(shown) else ""
+    curved = (f"；后面带着「{CURVED_MARK}」的那一种是弯玻璃（半径列有数），每一片写上「弯」、记号本身不写进去"
+              if any(str(c).endswith(CURVED_MARK) for c in facts.configs) else "")
     return (
-        f'  "items": [] （留空：逐片明细共 {len(facts.rows)} 行，程序已经直接从 Excel 料单里'
-        '读出来了，一行不删一行不改，你不用抄）,\n'
-        '  "configs": [{"原文": "料单上的玻璃配置原文", "写成": "照下面格式规矩里写玻璃配置的那一条'
+        head
+        + '  "configs": [{"原文": "料单上的玻璃配置原文", "写成": "照下面格式规矩里写玻璃配置的那一条'
         '写成的全称；不用改就原样写"}] （料单上的玻璃配置原文就是这几种，逐种写一条：'
-        f'{listed}{more}）,\n'
+        f'{listed}{more}{curved}）,\n'
     )
 
 
@@ -550,6 +642,15 @@ _PROGRAM_RULES = (
         "items 留空数组；configs 里把列出来的每一种玻璃配置都写一条，照格式规矩里写玻璃配置的那一条写成全称；"
         "厚度和别的数字、几层几片、超白还是白玻、钢化还是半钢化、弯、均质、镀膜、间隔条一样都不许改，"
         "不用改就原样写；",
+        "几份文件时，抬头、合同号、日期、定金这类一格一个值的，取合同 / 订单那一份。",
+    ),
+)
+
+#: 写法整理那一步接管了配置的改写时（2026-10-19，`wording_pass`）替掉 `_PROGRAM_RULES`：不再问 configs
+_PROGRAM_RULES_NO_CONFIGS = (
+    "这一次**逐片明细由程序直接从 Excel 料单读**，不用你抄（items 留空数组；玻璃配置的写法程序另外处理，你不用管）。"
+    "再加一条：",
+    (
         "几份文件时，抬头、合同号、日期、定金这类一格一个值的，取合同 / 订单那一份。",
     ),
 )
@@ -887,7 +988,7 @@ def _file_count(content: Content) -> int:
 def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
             drawing: bool = False, mixed: bool = False,
             knowledge: str = "", program=None, notes: bool = False,
-            rule_pages=(), scope: str = "") -> tuple[str, list[str]]:
+            rule_pages=(), scope: str = "", ask_configs: bool = True) -> tuple[str, list[str]]:
     """问法。返回 (提示词, 这份模板上的空格 key)。
 
     `files`：这一次并了几份文件（>1 时多给三条「怎么合」的规矩，见 `_MULTI_RULES`）。
@@ -905,6 +1006,8 @@ def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
     `rule_pages`：`rules` 那一段里的规则页（同序）。给了就在 JSON 每一项后面补「另照规则N」
     （`_with_rule_refs`，2026-10-07）；不给时提示词与以前逐字相同。
     `scope`：几份委外单分开出单据时这一份的委外单号（2026-10-16，`_scope_rules`）；空 = 提示词与以前逐字相同。
+    `ask_configs`（2026-10-19）：逐片由程序读时要不要让这一次把玻璃配置写成全称；写法整理那一步接管时传 False
+    （`_program_items_field` 不问 configs、规则块换 `_PROGRAM_RULES_NO_CONFIGS`）。缺省 True，提示词与以前逐字相同。
     """
     from bll.formats.excel_layouts import template_picture
 
@@ -919,7 +1022,8 @@ def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
         head += (f"\n【这份《{kind_zh}》的空白原版长这样，「＿＿」是要填的空】\n"
                  f"{picture}\n【原版到此为止】\n\n")
     if by_program:
-        items_field, rule_blocks = _program_items_field(program), [_PROGRAM_RULES]
+        items_field = _program_items_field(program, ask_configs=ask_configs)
+        rule_blocks = [_PROGRAM_RULES if ask_configs else _PROGRAM_RULES_NO_CONFIGS]
     else:
         items_field, rule_blocks = _ITEMS_FIELD, ([_MULTI_RULES] if files > 1 else [])
     return (
@@ -1022,6 +1126,23 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     knowledge = _assemble_knowledge(_KnowledgeContext(feature="format", layout=layout_key,
                                                       drawing=from_drawing, text_probe=ctx.probe()))
     kind_zh = _DOC_ZH.get(layout_key, "单据")
+    # **规则拆成两组**（2026-10-19 比对组组5，用户拍板 14A，见 `wording_pass` 文件头）：填表这一次只带「填什么」的规则，
+    # 「怎么写」的（标题带「配置」「加工要求」）挪到后面那一步小上下文整理——同一份一万字的提示词里写法规则每次只守一半，
+    # 复查改法又一律被拒收。这一步关着（或一条写法规则都没有）时提示词与以前逐字节相同
+    from bll.formats import wording_pass
+
+    pass_on = wording_pass.enabled_for(layout_key, cfg)
+    fill_pages, config_pages, req_pages = (wording_pass.split_rules(knowledge.rule_pages) if pass_on
+                                           else (list(knowledge.rule_pages), [], []))
+    split = pass_on and bool(config_pages or req_pages)
+    if split:
+        from bll.knowledge.assemble import render_rules
+
+        rules_text, rule_pages = render_rules(fill_pages), fill_pages
+        fill_titles = {p.title for p in fill_pages}
+        must_titles = [t for t in knowledge.must_titles if t in fill_titles]
+    else:
+        rules_text, rule_pages, must_titles = knowledge.rules_text, knowledge.rule_pages, knowledge.must_titles
     # 一条规则都没挑到要如实说：出来的单据和厂里开的那份差在哪，人是看不出来的
     why_no_rules = "" if knowledge.rules else (
         f"规则库里没有适用于《{kind_zh}》的规则，这一次只按程序里的通用规矩转"
@@ -1031,19 +1152,20 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     ctx.memory = _memory_for(layout_key, ctx.probe())
     memory_text = ctx.memory_text()
     head, blank_keys = _prompt(kind_zh, layout if layout.ok else None,
-                               files=_file_count(content), rules=knowledge.rules_text,
+                               files=_file_count(content), rules=rules_text,
                                drawing=from_drawing, mixed=mixed,
                                knowledge=(knowledge.knowledge_text + "\n\n" + memory_text).strip()
                                if memory_text else knowledge.knowledge_text,
                                program=facts, notes=beside_notes,
-                               rule_pages=knowledge.rule_pages, scope=scope)
+                               rule_pages=rule_pages, scope=scope,
+                               ask_configs=not (split and bool(config_pages)))
     out.rule_titles = [p.title for p in knowledge.rule_pages]
     if content.text.strip():
         # **原文之后再说一遍最硬的那几条**（2026-09-23）：指令全在前面、原文一万多字在后面，
         # 模型动笔前读到的最后一行是原件的落款行。扫描件直发那一支不接（见下面那支的说明）。
         # 规则库里标了必守的那几条，这里再点一次名（2026-09-30）。
         asked = (head + content.text + "\n【原文结束】"
-                 + restate_tail(cfg, must_titles=knowledge.must_titles, notes=beside_notes)
+                 + restate_tail(cfg, must_titles=must_titles, notes=beside_notes)
                  + marks_tail(content.text))
         obj, err = _ask(asked, cfg=cfg, progress=progress, should_stop=should_stop)
         fill_messages = _messages(asked, None)
@@ -1075,10 +1197,27 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         # 规则 > AI（铁律 1）：不采信，两个框都空着，签之前人手工勾。
         obj["delivery_mode"] = None
         out.flags.append("提货方式图纸上不会写，不采信——合同上两个框都空着")
+    wording = None
+    if isinstance(obj, dict) and split:
+        # **写法整理**（2026-10-19）：只拿「怎么写」那几条规则、小上下文改玻璃配置与加工要求，程序逐句核。
+        # 跑在复查、落地前核对之前（改过的配置照样过 `apply_config_names` 那道闸）；跑成了就不再跑复查改错那一轮
+        # （`wording.replace_review`，缺省开）。没成只进回执、不上屏（2026-10-15：不说 AI 怎么干的活），照旧往下走
+        wording = wording_pass.run(obj, source_text=content.text,
+                                   pdf=content.raw_pdf if not content.text.strip() else None,
+                                   rule_pages=knowledge.rule_pages, facts=facts,
+                                   program_rules=knowledge.program_rules, layout_key=layout_key,
+                                   llm_cfg=cfg, should_stop=should_stop, progress=progress, cfg=cfg)
+        out.wording = wording
+        if not facts.has_rows:
+            # 程序读逐片的那条路上这几句由 `_use_program_rows` 说（同一道闸再过一遍），这里不说两遍
+            out.flags.extend(n for n in wording.config_notes if n not in out.flags)
+        out.raw = obj
+    skip_review = (wording is not None and wording.ran
+                   and wording_pass.settings(cfg).get("replace_review") is not False)
     if isinstance(obj, dict) and knowledge.rule_pages:
         from bll.formats import rule_review
 
-        if rule_review.enabled_for(layout_key):
+        if rule_review.enabled_for(layout_key) and not skip_review:
             # **AI 逐条复查规则，没守住的让填表的模型改，改完再查一遍**（2026-09-30 用户：
             # 「既然能查出 qwen 漏了什么规则，为什么不查出之后直接让他补上呢」）。
             # 跑在落地前逐格核对**之前**：改过的那几格照样要过那道确定性闸门（铁律 1）。
@@ -1138,7 +1277,8 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                note="；".join(x for x in (why_no_rules, said_rows) if x),
                pages=knowledge.included, omitted=knowledge.omitted,
                rule_versions=rule_stats.versions(knowledge.rule_pages),
-               review=rule_stats.review_ids(out.review, knowledge.rule_pages))
+               review=rule_stats.review_ids(out.review, knowledge.rule_pages),
+               wording=wording.receipt() if wording is not None else None)
         from bll.knowledge.knowledge_log import record as record_knowledge
 
         record_knowledge(feature="format", included=knowledge.included,
@@ -1151,7 +1291,8 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         _use_program_rows(out, obj, facts, context=content.text)
     needs_pickup = layout.ok and template_has(layout, "pickup_ship")
     _build(out, obj, layout_key, blank_keys, needs_pickup=needs_pickup, facts=facts,
-           program_rules=knowledge.program_rules, source_text=content.text)
+           program_rules=knowledge.program_rules, source_text=content.text,
+           extra_asks=wording.asks if wording is not None else ())
     if not out.rows_from and out.data.get("items"):
         out.rows_from = "model"
     if beside_notes and out.ok and isinstance(obj, dict):
@@ -1307,7 +1448,9 @@ def _use_program_rows(out: FormResult, obj: dict, facts, *, context: str = "") -
 
 def _build(out: FormResult, obj: dict, layout_key: str,
            blank_keys: list[str] | None = None, *, needs_pickup: bool = True,
-           facts=None, program_rules=None, source_text: str = "") -> None:
+           facts=None, program_rules=None, source_text: str = "", extra_asks=()) -> None:
+    """`extra_asks`（2026-10-19）：写法整理那一步要交给缺漏确认窗问人的那几项（`program.Ask`，眼下只有原件提到异形时的磨边）；
+    同名的程序规则这一次不跑（不然它先补一行、人再答一行，就成两行磨边）。"""
     items = []
     for raw in (obj.get("items") or []):
         if not isinstance(raw, dict):
@@ -1322,6 +1465,11 @@ def _build(out: FormResult, obj: dict, layout_key: str,
             "unit_price": _num(raw.get("unit_price")),
             "amount": _num(raw.get("amount")),
         })
+    # 配置里只有一个数字逐行加一的那几行是表格拖出来的（2026-10-19 比对组组5，用户拍板 13A）：按第一行统一并说出来。
+    # 程序读的逐片在 `sheet_facts._take_rows` 里已经统一过，再跑一遍什么都不改
+    from bll.formats.sheet_facts import unify_autofill
+
+    out.flags.extend(s for s in unify_autofill(items) if s not in out.flags)
     extras = []
     for raw in (obj.get("extras") or []):
         if not isinstance(raw, dict):
@@ -1361,30 +1509,53 @@ def _build(out: FormResult, obj: dict, layout_key: str,
             data["order_date"] = today
             out.flags.append(f"订货时间填的是开单当天「{today}」。")
     if not data["delivery_date"]:
+        # 原件写着「工期 N 天」（2026-10-19 比对组组5，用户拍板 7A）：交货时间 = 订货时间往后 N 天，并说出来。
+        # 排在本厂中空缺省交期之前——原件自己写的工期比本厂缺省更算数
+        when, said = _delivery_from_lead(data["order_date"], source_text)
+        if when:
+            data["delivery_date"] = when
+            out.flags.append(said)
+    if not data["delivery_date"]:
         # 中空玻璃、原件又没写交期：按厂里的缺省天数补，**并且说出来**
         when, said = _lead_delivery(data["order_date"], items)
         if when:
             data["delivery_date"] = when
             out.flags.append(said)
-    if program_rules:
+    # 钱写成「4万」这种的读成数（2026-10-19 比对组组5：聊天里「定金4万」）；模型没抄定金、原件只有一处写着定金的，按原件填并说出来
+    _money_in_plain(obj)
+    if _num(obj.get("deposit")) is None and str(source_text or "").strip():
+        got, said = _deposit_in_source(source_text)
+        if got is not None:
+            obj["deposit"] = _fmt(got)
+            out.flags.append(said)
+    if program_rules or extra_asks:
         # 程序执行的规则（2026-10-09 规则中心，用户拍板「缺省值这类由程序执行」）：原件没写的那几项按本厂写法补并点名，
-        # 或者留给缺漏确认窗问人。**跑在固定话术之前**——补的行要落在编号条目末尾，不能排到「此单价含税」后面
+        # 或者留给缺漏确认窗问人。**跑在固定话术之前**——补的行要落在编号条目末尾，不能排到「此单价含税」后面。
+        # 写法整理那一步已经要问人的工序（`extra_asks`）：同名的程序规则这一次不跑、那一问接在后面
         from bll.rules import program
 
-        applied = program.apply(program_rules, data["requirements"], source_text, items, layout_key)
+        pre_asked = {str(getattr(a, "name", "") or "").strip() for a in extra_asks}
+        rules = [r for r in (program_rules or [])
+                 if not (r[1] == "when_missing" and isinstance(r[2], dict)
+                         and str(r[2].get("name") or "").strip() in pre_asked)]
+        applied = program.apply(rules, data["requirements"], source_text, items, layout_key)
         data["requirements"] = applied.requirements
         out.flags.extend(applied.flags)
-        out.program_asks = list(applied.asks)
+        asks = list(applied.asks)
+        names = {a.name for a in asks}
+        asks.extend(a for a in extra_asks if a.name not in names)
+        out.program_asks = asks
         # 问人的那几项里「整行照写」的（参数 `bare`）：人答了之后 `apply_answers` 照它写那一行（它手上只有 data）
-        data["program_bare"] = [a.name for a in applied.asks if getattr(a, "bare", False)]
+        data["program_bare"] = [a.name for a in asks if getattr(a, "bare", False)]
     if _is_contract(layout_key):
         data["requirements"] = _apply_wording(data["requirements"], mode, source=source_text)
     # 原件给了价格就由程序算价（2026-10-12，程序规则）：面积、金额只补原件没写的那几格，原件写着的一个不动。
     # 对账单不走这里：它在表里按本厂的最低计费面积写面积与金额的公式，自己就会算（`exports_statement_xls`）
     from bll.formats import price_fill
 
-    priced = (price_fill.fill_items(items, extras) if layout_key not in _PRICED_BY_SHEET
-              else price_fill.Priced())
+    by_program = facts is not None and getattr(facts, "has_rows", False)
+    priced = (price_fill.fill_items(items, extras, fix_rounded_area=not by_program)
+              if layout_key not in _PRICED_BY_SHEET else price_fill.Priced())
     at = len(out.flags)
     if facts is not None and facts.has_rows and facts.money:
         # 合同原件上的钱加得平（`sheet_facts._take_money`）：合计、定金取原件，不拿逐片重算

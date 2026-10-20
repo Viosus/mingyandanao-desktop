@@ -8,7 +8,9 @@
 程序只补原件**没写**的那几格，原件写着的面积、金额一个不动（铁律 1、3）。
 
 - 面积：一行没写面积、宽 / 高 / 数量都在 → 宽 × 高 × 数量 ÷ 1,000,000，留 4 位（实际面积；09-18 那一单人工开出去的
-  合同 6451 × 1782 × 2 写的就是 22.9914 ㎡）。
+  合同 6451 × 1782 × 2 写的就是 22.9914 ㎡）。**原件印的面积只是没取整面积取整后的样子**（委外单、报价单的 Excel
+  显示两位：6809 × 2329 印成 15.86）、而金额要由程序算的：面积也改写成 4 位的实际面积（2026-10-19 比对组组6，
+  员工合同写的是 15.858161 × 740 = 11735.04，照印出来的 15.86 乘是 11736.40）；原件自己写了金额的那一行两格都不动。
 - 金额：一行给了单价、没写金额 → 面积 × 单价，留 2 位。**宽 / 高 / 数量都在时乘的是没取整的面积**
   （宽 × 高 × 数量 ÷ 1,000,000 原样，`exact_area`），和员工的 Excel 一样：2026-10-16 比对组三单 + ALA 那一单的员工合同
   都是这么算的（3334 × 439 × 2 × 370：没取整 1083.08，人工合同写的就是 1083.08；先取整成 2.9273 再乘是 1083.10）。
@@ -89,13 +91,21 @@ def money(value) -> float | None:
     return None if got is None else _half_up(got, MONEY_PLACES)
 
 
+def is_rounded_of(shown: Decimal | None, exact: Decimal | None) -> bool:
+    """`shown` 是不是 `exact` 按它自己的位数（0～4 位）五入之后的样子（15.86 对 15.858161 是；1.2 对 1.0 不是）。"""
+    if shown is None or exact is None:
+        return False
+    places = max(0, min(4, -shown.as_tuple().exponent))
+    return shown == exact.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
+
+
 def _money_area(printed, exact: Decimal | None) -> Decimal | None:
     """算金额用哪个面积：尺寸算得出、原件写的面积（或刚算的）只是它取整之后的样子 → 用没取整的；
     原件写的和它差得不只是取整（按最低计费面积写的这类）→ 用原件写的。"""
     shown = _dec(printed)
     if exact is None:
         return shown
-    if shown is None or abs(shown - exact) <= Decimal("0.00005") + Decimal("1e-9"):
+    if shown is None or is_rounded_of(shown, exact):
         return exact
     return shown
 
@@ -117,11 +127,15 @@ class Priced:
     area_rows: list[int] = field(default_factory=list)
     amount_rows: list[int] = field(default_factory=list)
     extra_rows: list[int] = field(default_factory=list)
+    #: 原件印的是取整后的面积、程序改写成 4 位实际面积的那几行（只在金额也由程序算时）
+    area_fixed_rows: list[int] = field(default_factory=list)
 
     def said(self) -> list[str]:
         bits = []
         if self.area_rows:
             bits.append(f"{len(self.area_rows)} 行面积按宽 × 高 × 数量算的")
+        if self.area_fixed_rows:
+            bits.append(f"{len(self.area_fixed_rows)} 行面积原件印的是取整后的数、按宽 × 高 × 数量写成 4 位")
         if self.amount_rows:
             bits.append(f"{len(self.amount_rows)} 行金额按面积 × 单价算的")
         if self.extra_rows:
@@ -129,9 +143,11 @@ class Priced:
         return ["、".join(bits) + "（原件没写，程序算的）"] if bits else []
 
 
-def fill_items(items: list[dict], extras: list[dict] | None = None) -> Priced:
+def fill_items(items: list[dict], extras: list[dict] | None = None, *, fix_rounded_area: bool = True) -> Priced:
     """逐片行（`height_mm` / `width_mm` / `qty` / `area_m2` / `unit_price` / `amount`）与附加计费行
-    （`qty` / `unit_price` / `amount`）里空着的面积、金额由程序算上（就地改）。返回算了哪几格。"""
+    （`qty` / `unit_price` / `amount`）里空着的面积、金额由程序算上（就地改）。返回算了哪几格。
+    `fix_rounded_area`：原件印的面积只是取整后的样子、金额又由程序算时，面积也写成 4 位的实际面积——
+    只对模型从扫描件、PDF 上抄的行开（印出来的是显示值）；程序从 Excel 读的格子里是什么就是什么，调用方传 False。"""
     out = Priced()
     for i, it in enumerate(items):
         dims = (it.get("height_mm"), it.get("width_mm"), it.get("qty"))
@@ -148,6 +164,12 @@ def fill_items(items: list[dict], extras: list[dict] | None = None) -> Priced:
                 it["amount"] = amount
                 it[EXACT_AMOUNT] = raw
                 out.amount_rows.append(i)
+                if fix_rounded_area and i not in out.area_rows and exact is not None and money_area == exact:
+                    # 原件印的面积只是取整后的样子（委外单显示两位）：面积也写成 4 位的实际面积，和金额对得上
+                    fixed = _half_up(exact, AREA_PLACES)
+                    if _dec(it.get("area_m2")) != _dec(fixed):
+                        it["area_m2"] = fixed
+                        out.area_fixed_rows.append(i)
     for i, ex in enumerate(extras or []):
         if ex.get("amount") is None:
             amount = times(ex.get("qty"), ex.get("unit_price"))
@@ -179,9 +201,16 @@ def fill_table(rows: list[list[str]], roles: list[str]) -> Priced:
                 row[col["area"]] = fmt_num(area, AREA_PLACES)
                 out.area_rows.append(r)
         if blank(cell(row, "amount")) and col["amount"] < len(row) and "area" in col:
-            amount, _raw = amount_of(cell(row, "area"), cell(row, "unit_price"),
-                                     cell(row, "height"), cell(row, "width"), cell(row, "qty"))
+            dims = (cell(row, "height"), cell(row, "width"), cell(row, "qty"))
+            amount, _raw = amount_of(cell(row, "area"), cell(row, "unit_price"), *dims)
             if amount is not None:
                 row[col["amount"]] = fmt_num(amount, MONEY_PLACES)
                 out.amount_rows.append(r)
+                exact = exact_area(*dims)
+                shown = _dec(cell(row, "area"))
+                if r not in out.area_rows and exact is not None and is_rounded_of(shown, exact):
+                    fixed = fmt_num(_half_up(exact, AREA_PLACES), AREA_PLACES)
+                    if _dec(fixed) != shown:
+                        row[col["area"]] = fixed
+                        out.area_fixed_rows.append(r)
     return out

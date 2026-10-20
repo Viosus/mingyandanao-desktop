@@ -138,6 +138,34 @@ def is_placeholder(text: str) -> bool:
 #: 比数字串，宽松匹配——目的是抓「原文里根本没有这个数」的编造，不是对账。
 #: 比 `check_numbers` 多一层：`1000` 要能匹配原文里的 `1000.0` / `1000.00`，
 #: 反过来 `100` 不许匹配 `1000` 的前三位（`check_numbers` 的裸 `in` 会，那是它的已知宽松）。
+#: 「4万」「1.5万」「3千」：聊天里说钱常这么写（2026-10-19 比对组组5「4万定金」）。只认紧跟在数字后面的万 / 千
+_CN_UNIT_RE = re.compile(r"(\d+(?:\.\d+)?)(万|千)")
+
+
+def _expand_cn_units(text: str) -> str:
+    """原文里「4万」后面补一份「40000」（原样留着，只是多一份写法让 `num_in_text` 找得到）。"""
+    def put(m: re.Match) -> str:
+        try:
+            value = float(m.group(1)) * (10000 if m.group(2) == "万" else 1000)
+        except ValueError:
+            return m.group(0)
+        plain = str(int(value)) if value.is_integer() else f"{value:.2f}".rstrip("0").rstrip(".")
+        return f"{m.group(0)} {plain} "
+
+    return _CN_UNIT_RE.sub(put, text)
+
+
+def cn_money(value) -> float | None:
+    """「4万」「1.5万」「3千」读成数；别的写法交给 `bll/numfmt.parse_num`。读不出 None。"""
+    from bll.numfmt import parse_num
+
+    text = str(value or "").strip()
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(万|千)\s*(?:元)?\s*", text)
+    if m:
+        return float(m.group(1)) * (10000 if m.group(2) == "万" else 1000)
+    return parse_num(text)
+
+
 def num_in_text(num: str, source_text: str) -> bool:
     """`num` 这个数字串在 `source_text` 里出现过吗。两边都先去千分位逗号、做 NFKC 归一。
 
@@ -157,7 +185,7 @@ def num_in_text(num: str, source_text: str) -> bool:
     n = _norm_num(unicodedata.normalize("NFKC", str(num or "")).strip())
     if not n:
         return False
-    src = _norm_num(unicodedata.normalize("NFKC", source_text or ""))
+    src = _expand_cn_units(_norm_num(unicodedata.normalize("NFKC", source_text or "")))
     if re.search(r"(?<![\d.])" + re.escape(n) + r"(?![\d])", src):
         return True
     trimmed = n.rstrip("0").rstrip(".") if "." in n else n

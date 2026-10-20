@@ -81,6 +81,9 @@ class PieceRow:
     unit_price: float | None = None
     amount: float | None = None
     remark: str = ""
+    #: 「半径」列写着的数（2026-10-19 比对组组5：客户报价单一列「半径」，有数的那几片是弯玻璃；
+    #: 用户拍板 4A——每片写「弯」、和没半径的分成两种产品、半径写进编号下一行）。没有这一列或空着恒 None
+    radius_mm: float | None = None
     #: 这一行来自原件的第几页（PDF 那一路填；xls 没有页的概念，恒 None）。
     #: 2026-09-14 多页合同支持时加的——在此之前合同 PDF 只读第 1 页，
     #: 续页的明细根本没读出来过，也就无所谓「来自第几页」。
@@ -239,15 +242,24 @@ def _map_header_cell(compact: str, cols: dict[str, int], c: int) -> None:
         put("mark")
     elif compact.endswith("编号"):          # 「编号」/「玻璃编号」
         put("glass_no")
+    elif compact == "位置":                 # 客户报价单的「位置」（「GS-03/MQ4-04」）就是编号，照原样抄（2026-10-19 比对组组5，
+        put("glass_no_alt")                 # 员工合同编号列写的正是它）；表上另有「编号」列时让它（见 `_locate_header`）
+    elif compact in ("配置", "玻璃配置", "产品配置"):   # 一行一个配置的表（报价单）；「规格」不算：订货明细上它是压在高度宽度上面的合并表头
+        put("config")
+    elif compact.startswith("半径"):
+        put("radius")
     elif compact.startswith("高度"):
         put("height_mm")
     elif compact.startswith("宽度"):
         put("width_mm")
     elif compact.startswith(("数量", "片数", "块数", "件数")):   # 「数 量/片」「数量（块）」；委外单写「片数」
         put("qty")
-    elif compact.startswith("面积") or compact.startswith("平方米"):
+    elif compact.startswith(("面积", "平方米", "平方数", "平方")):   # 报价单写「平方数/㎡」
         put("total_area_m2")
-    elif compact.startswith("单价"):
+    elif compact.startswith(("客户价", "客户单价")):
+        # 报价单上「合同单价」「客户价格」两列并排：单价取合同单价那一列（2026-10-19 用户拍板 5A），这一列不收
+        return
+    elif compact.startswith(("单价", "合同单价")):
         put("unit_price")
     elif compact.startswith("金额"):
         put("amount")
@@ -263,12 +275,15 @@ def _locate_header(sheet: xlrd.sheet.Sheet) -> tuple[int, int, dict[str, int]] |
     """
     for r in range(min(sheet.nrows, _SCAN_ROWS)):
         texts = {c: _compact(_text(sheet, r, c)) for c in range(sheet.ncols)}
-        if not any(t.endswith("编号") for t in texts.values() if t):
+        if not any(t.endswith("编号") or t == "位置" for t in texts.values() if t):
             continue
         cols: dict[str, int] = {}
         for c, t in texts.items():
             if t:
                 _map_header_cell(t, cols, c)
+        alt = cols.pop("glass_no_alt", None)
+        if alt is not None and "glass_no" not in cols:
+            cols["glass_no"] = alt
         used_sub_row = False
         if "height_mm" not in cols or "width_mm" not in cols:
             for c in range(sheet.ncols):
@@ -411,8 +426,11 @@ def find_piece_table(sheet: xlrd.sheet.Sheet) -> PieceTable | None:
         if height is not None and width is not None and not table_done:
             qty = _num(sheet, r, _col(cols, "qty"))
             seq = _num(sheet, r, _col(cols, "seq"))
+            # 一行一个配置的表（客户报价单的「配置」列，2026-10-19 比对组组5）：那一格写了就是这一片的配置，
+            # 空着才跟着上面的「产品名称」行
+            own_config = _text(sheet, r, _col(cols, "config")) if "config" in cols else ""
             table.rows.append(PieceRow(
-                product_config=config,
+                product_config=own_config or config,
                 glass_no=_glass_no(sheet, r, cols),
                 seq=int(seq) if seq is not None else None,
                 width_mm=width,
@@ -422,6 +440,7 @@ def find_piece_table(sheet: xlrd.sheet.Sheet) -> PieceTable | None:
                 unit_price=_num(sheet, r, price_c),
                 amount=_num(sheet, r, amount_c),
                 remark=_text(sheet, r, remark_c) if remark_c >= 0 else "",
+                radius_mm=_num(sheet, r, _col(cols, "radius")) if "radius" in cols else None,
             ))
             continue
 

@@ -30,6 +30,9 @@ class MaterialLine(BaseModel):
     drawing_no: str = ""                  # 玻璃加工图编号（BLJG-xxx；DWG 连接键）
     frame_drawing_no: str = ""            # 副框加工图编号（FKJG-xxx；"-"=无副框）
     remark: str = ""
+    #: 原件「半径」列写着的数（2026-10-19，客户报价单一列「半径」）：有数的是弯玻璃。**不落库**
+    #: （`material_lines` 没有这一列，共库上也不能加），只给格式页程序读表出单据时用（`sheet_facts`）
+    radius_mm: float | None = None
 
 
 class MaterialSheet(BaseModel):

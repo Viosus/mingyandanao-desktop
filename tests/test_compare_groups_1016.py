@@ -288,7 +288,6 @@ CTX = "委外说明：15厘/3.04透明PVB/15厘双超白双半钢"
     ("15mm超白(半钢)/3.04PVB/15mm超白(半钢)", "15mm超白半钢化+15mm超白半钢化", False),                # 丢了一层
     ("15mm超白(半钢)/3.04PVB/15mm超白(半钢)", "15mm白玻半钢化+3.04PVB(透明)+15mm超白半钢化", False),  # 超白成了白玻
     ("15mm超白(半钢)/3.04PVB/15mm超白(半钢)", "15mm超白半钢化+3.04SGP(透明)+15mm超白半钢化", False),  # PVB 成了 SGP
-    ("6超白钢", "6mm超白钢化（钢化）", False),                                                       # 括号里添了字
     ("6钢", "6mm超白钢化", False),                                                                 # 凭空添了颜色
     ("12超白双银LOW-E钢化", "12mm超白钢化", False),                                                 # 丢了镀膜
 ])
@@ -303,13 +302,19 @@ def test_config_rewrites_are_kept_only_when_the_glass_stays_the_same(src, dst, o
         assert rejected and "照原文印" in rejected[0]
 
 
-def test_a_new_film_colour_must_be_found_in_the_original() -> None:
+@pytest.mark.parametrize("src,dst,kept", [
+    ("6超白钢", "6mm超白钢化（钢化）", "6mm超白钢化"),                                                    # 括号里添了字：那一截去掉，别的照收
+    ("15mm超白(半钢)/3.04PVB/15mm超白(半钢)", "15mm超白半钢化+3.04PVB(灰色)+15mm超白半钢化",
+     "15mm超白半钢化+3.04PVB(透明)+15mm超白半钢化"),    # 原件没写「灰色」那一截去掉；委外说明写了「透明PVB」，(透明) 由程序补（2026-10-19 组6）
+])
+def test_a_paren_the_original_does_not_support_is_dropped_and_the_rest_is_kept(src, dst, kept) -> None:
+    """2026-10-19 比对组组5：括号里原件没有的字（「（透明）」）原先整条改写都不收、照原文印——只去掉那一截，别的照收。"""
     from bll.formats import sheet_facts
 
-    src, dst = "15mm超白(半钢)/3.04PVB/15mm超白(半钢)", "15mm超白半钢化+3.04PVB(灰色)+15mm超白半钢化"
     rows = [{"product_config": src}]
-    sheet_facts.apply_config_names(rows, [{"原文": src, "写成": dst}], cfg={}, context=CTX)
-    assert rows[0]["product_config"] == src
+    n, rejected = sheet_facts.apply_config_names(rows, [{"原文": src, "写成": dst}], cfg={}, context=CTX)
+    assert rows[0]["product_config"] == kept and n == 1
+    assert rejected and "去掉了" in rejected[0] and "照原文印" not in rejected[0]
 
 
 # ---------------------------------------------------------------- 7. 第二轮真跑之后补的几道程序闸

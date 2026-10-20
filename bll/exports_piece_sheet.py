@@ -142,6 +142,10 @@ def build_body_rows(data: dict) -> list[dict]:
     return rows
 
 
+#: 整笔收的附加计费项的单位（「运费 1 项」）：这几种不写「共计」与「元/项」
+_LUMP_UNITS = {"项", "次", "式", "批", "车", "笔", "趟"}
+
+
 def _extra_rows(data: dict) -> list[dict]:
     out: list[dict] = []
     for r in data.get("contract_extras") or []:
@@ -149,11 +153,14 @@ def _extra_rows(data: dict) -> list[dict]:
         price = num_cell(r.get("unit_price"))
         qty = num_cell(r.get("qty"))
         name = text_of(r.get("name"))
-        if qty is not None and unit and "共计" not in name:
+        # 整笔收的那一项（运费 7500 元、1 项）：只写名字与金额，不写「共计1项」「7500元/项」
+        # （2026-10-19 比对组组6 员工合同：「运费 | | 7500」；按米、按个计的照旧「粘附框共计156.55米 | 12元/米」）
+        lump = unit in _LUMP_UNITS and (qty is None or qty == 1)
+        if qty is not None and unit and "共计" not in name and not lump:
             name = f"{name}共计{qty}{unit}"
         out.append({
             "kind": "extra", "glass_no": name,
-            "price_text": f"{price}元/{unit}" if price is not None and unit else "",
+            "price_text": f"{price}元/{unit}" if price is not None and unit and not lump else "",
             "amount": num_cell(r.get("amount")),
         })
     return out

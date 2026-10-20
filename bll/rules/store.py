@@ -538,13 +538,16 @@ def _inbox_confirm_holds(conn, cands: list[tuple[Rule, Page]]) -> dict[int, str]
 # ---------------------------------------------------------------- 提议（新提一条 / 给已有的交一份改法）
 
 def propose(conn, page: Page, *, base: str | Page | None = None, updated_by: str = "", source_text: str = "",
-            order_id: int | None = None) -> tuple[bool, str, str]:
+            order_id: int | None = None, replace_shipped: bool = False) -> tuple[bool, str, str]:
     """交一版。返回 (成没成, 那一句, 这一版的编号 `ver:N`；我自己的规则直接生效时是 `rule:N`)。
 
     `base`：改的是哪一条——空 = 新提一条；`rule:N` / `ver:N` = 已有的那一条；随程序发的那一条传它的 `Page`
     （来源是 shipped / local），公司库里没有那个位置就建一行。
     `source_text`：写规则的人的原话（对话里的规则助手给），只留档、永不发给模型。
-    `order_id`：从哪一单交上来的（收件箱里交收件规则时给），记进审计与 change_log。"""
+    `order_id`：从哪一单交上来的（收件箱里交收件规则时给），记进审计与 change_log。
+    `replace_shipped`（2026-10-19，用户拍板 1A）：`base` 是程序规则（随程序发的通用写法）时，把本厂的这一版存成它的改法
+    （同一个 slug，`sources.merge` 用它代替通用那条，通用那条不再发给模型）。缺省仍拒收（2026-10-12 口径）；
+    必守的那两条无论如何不许替。"""
     page = replace(page)
     page.kind = RULE_KIND
     page.extra = dict(page.extra or {})
@@ -582,7 +585,7 @@ def propose(conn, page: Page, *, base: str | Page | None = None, updated_by: str
         page.match_terms = (INBOX_SENTINEL,)
     shipped = _shipped_slugs()
     try:
-        rule, slot_note = _target_rule(conn, page, base, shipped)
+        rule, slot_note = _target_rule(conn, page, base, shipped, replace_shipped=replace_shipped)
         if isinstance(rule, str):
             _rollback(conn)
             return False, rule, ""
@@ -658,13 +661,16 @@ def _rules_edit_cap() -> str:
     return caps.RULES_EDIT
 
 
-def _target_rule(conn, page: Page, base, shipped: dict) -> tuple[Rule | str | None, str]:
+def _target_rule(conn, page: Page, base, shipped: dict, *, replace_shipped: bool = False) -> tuple[Rule | str | None, str]:
     """`propose` 改的是哪一条：(规则 / 拒绝的那句 / None = 新提, 记进审计的来历)。"""
     if base is None or base == "":
         return None, ""
     if isinstance(base, Page) and is_hard_rule(base):
-        # 程序规则（2026-10-12）：不再交得出它的改法。厂里要换写法就另提一条本厂规则（说法不一样时以本厂的为准）
-        return f"{HARD_SAID.format(title=base.title)}没存。", ""
+        # 程序规则（2026-10-12）：不再交得出它的改法。厂里要换写法就另提一条本厂规则（说法不一样时以本厂的为准）。
+        # 2026-10-19 用户拍板 1A 之后留一道明门：`replace_shipped` 把本厂这一版存成它的改法（同 slug 代替）；
+        # 必守的那两条（提货方式、合同抬头）推不翻，照旧拒
+        if not replace_shipped or int(base.priority or 0) >= 3:
+            return f"{HARD_SAID.format(title=base.title)}没存。", ""
     if isinstance(base, Page) and getattr(base, "source", "") in ("shipped", "local"):
         slug = base.slug
         owner = page.owner or ""
