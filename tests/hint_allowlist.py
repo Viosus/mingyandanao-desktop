@@ -203,8 +203,9 @@ DATA_LABELS.update(_names(
 DATA_LABELS.update(_names(
     "dictRulesHint dictRuleEditing dictRuleConflict "
     "dictRuleConflictNote dictPagesHint "
-    "dictPageEditing dictNormalizeHint",
-    "知识库各页：正在编辑哪一条、规矩正文（数据），各 *Hint 是做完一下的结果"))
+    "dictPageEditing dictNormalizeHint dictEditorNote",
+    "知识库各页：正在编辑哪一条、规矩正文（数据），各 *Hint 是做完一下的结果；dictEditorNote 是编辑小窗底下那一行"
+    "（2026-10-20，跟着列表下面那一行走：没存成的原因、正在存）"))
 DATA_LABELS.update(_names(
     "todosHint todosNote todoToastItem todoToastMore",
     "侧栏「待办」页与到点提醒小窗（2026-10-12）：todosHint 是做完一下的结果，todosNote 是会后待办取的结果 / "

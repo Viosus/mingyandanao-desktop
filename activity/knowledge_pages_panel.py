@@ -120,6 +120,16 @@
 - 读库出错时快照也刷不成，两边是同一句，只说一遍。
 **当场确认的规则存的那一刻不经 AI 按意思查**：收件规则那一道照拦；2026-10-09 起规则体检看的是**全部已生效的**规则，
 下一次有「审核确认」的人打开「AI 规矩」页签时它也在里面（原先只拿待确认的去查，存即确认的从来没被查过）。
+
+编辑区挪进小窗（2026-10-20 用户：「现在的ai规则界面以及公司知识界面同时显示了输入框和规则，能否做成默认只显示规则，
+只有选中规则或者新建规则的时候才出现小窗口显示所有的输入框」）——只对知识库那两个页签（`scope` 不给），格式页小窗照旧：
+- 编辑区（标题、几个键、正文、「程序读到的」、保存、「正在改」、历史版本、等审改法的对比）连同二选一那个框，建好之后整块交给
+  `activity/page_editor_window.PageEditorWindow`（`editor_window`，非模态，父对象是这个面板：控件仍是面板的子孙，名字一处没变）；
+- 开：人左键点一行、没按 Ctrl / Shift（`_on_row_clicked`；按着是在多选）、回车或双击（`activated`）、「新增」键（`_on_new_clicked`）、
+  收件箱「看规则」（`select_page(open_editor=True)`）。**程序自己选中一行只把编辑区填好、不开**（刷新、导入完、冲突对照窗存完）；
+- 关：存成了（结果在列表下面那一行）、二选一 / 合并稿 / 回滚做成了、列表上确认 / 驳回 / 关掉 / 删除动了正在改的那一条
+  （`_close_editor_for`：窗里摆的已经不是库里的样子）、换页签或离开这一页（`hideEvent`，只藏，改了一半的字照留）；
+  没存成窗留着，窗底下那一行跟着列表下面那一行走（`_HintLabel.said`）。
 """
 
 from __future__ import annotations
@@ -373,8 +383,20 @@ class _DropImportWorker(QThread):
         self.done.emit(outs)
 
 
+class _HintLabel(QLabel):
+    """列表下面那一行（做完一下的结果）：每写一次发一次 `said`，编辑小窗开着时跟着摆在窗底下（2026-10-20）。
+    这一页写结果的地方几十处、都走 `setText`（`_say_state`、`_open_db`、右键菜单的 `on_result`），在这里接一次就够。"""
+
+    said = Signal(str)
+
+    def setText(self, text) -> None:  # noqa: N802 - Qt 的名字
+        super().setText(text)
+        self.said.emit(str(text or ""))
+
+
 class PagesPanel(QWidget):
-    """一个页签：列表 + 筛选 + 动作 + 编辑区。`rules` 决定列的是 AI 规则还是公司知识。"""
+    """一个页签：列表 + 筛选 + 动作 + 编辑区。`rules` 决定列的是 AI 规则还是公司知识。
+    知识库那两个页签的编辑区在一扇小窗里（`editor_window`，2026-10-20）；格式页「转换规则」小窗（给了 `scope`）照旧摆在面板里。"""
 
     #: 冲突对照窗存了一条之后（2026-10-12）：(存下的那一页，没存成是 None；那一句结果)
     rule_saved = Signal(object, str)
@@ -470,7 +492,7 @@ class PagesPanel(QWidget):
         self.owner_filter.setVisible(self.rules and self.scope is None)
         new = QPushButton("新增一条" if self.rules else "新增一页")
         set_btn_role(new, "ghost")
-        new.clicked.connect(self.new_page)
+        new.clicked.connect(self._on_new_clicked)
         # 「从文件导入」挪到这一排、挨着「新增」（2026-10-04 加「驳回选中」之后下面那排六颗键把页面顶到 640，
         # 超过工作区下限 600；导入和新增都是往表里加东西）
         # 2026-10-13 换成图标键（名字照旧「从文件导入」，悬停与读屏都是它）：10-12 字号 +2px 之后这一排最小 606px，
@@ -569,6 +591,11 @@ class PagesPanel(QWidget):
             for c, name in enumerate(heads):
                 self.table.setColumnHidden(c, name not in _SCOPE_COLUMNS)
         self.table.itemSelectionChanged.connect(self.show_selected)
+        if self.scope is None:
+            # 编辑小窗（2026-10-20）：人点一行（左键、没按 Ctrl / Shift）、在一行上按回车或双击才开（`_open_editor`）；
+            # 程序自己选中一行（刷新、导入完）只把编辑区填好、不开
+            self.table.clicked.connect(self._on_row_clicked)
+            self.table.activated.connect(lambda _ix: self._open_editor())
         mark_table(self.table)
         menu = install_row_menu(
             self.table, kind="knowledge_page", label="规则" if self.rules else "知识页",
@@ -642,10 +669,9 @@ class PagesPanel(QWidget):
         self.body = QPlainTextEdit()
         bare_placeholder(self.body, "正文")
         self.body.setTabChangesFocus(True)
-        if self.scope is None:
-            self.body.setMaximumHeight(140)
-        # 小窗：正文跟着窗长，至少摆得下 `SCOPE_BODY_LINES` 行（`_fit_scope_heights`）
-        e.addWidget(self.body, 1 if self.scope is not None else 0)
+        # 正文跟着窗长：知识库那两个页签的编辑区在编辑小窗里（2026-10-20，原先摆在列表下面、最高 140）；
+        # 格式页小窗里至少摆得下 `SCOPE_BODY_LINES` 行（`_fit_scope_heights`）
+        e.addWidget(self.body, 1)
         # 收件规则（2026-10-04）：正文下面一行「程序读到的：项｜处理｜客户｜条件」——程序将来照着执行的那一份（数据），
         # 读不出就点名第几行、存不进去就说原因（结果）。只在这一条是收件规则时露出来
         self.readout = QLabel("")
@@ -686,7 +712,9 @@ class PagesPanel(QWidget):
         self.workbench.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.workbench.setVisible(False)
         e.addWidget(self.workbench)
-        v.addWidget(edit, 1 if self.scope is not None else 0)
+        if self.scope is not None:
+            v.addWidget(edit, 1)
+        # 知识库那两个页签：编辑区整块交给编辑小窗（下面 `editor_window`），列表下面只摆规则表与结果那一行
 
         # 二选一（2026-09-30 用户：「检测到新规则本身和已有规则冲突再提出二选一」）：选中一条有冲突的规则时摆出来
         self.conflict_box = QFrame()
@@ -732,10 +760,11 @@ class PagesPanel(QWidget):
         pick.addStretch()
         cb.addLayout(pick)
         self.conflict_box.setVisible(False)
-        v.addWidget(self.conflict_box)
+        if self.scope is not None:
+            v.addWidget(self.conflict_box)
 
         # 开页空着，只写动作的结果（2026-09-28 铁律 12）
-        self.hint = QLabel("")
+        self.hint = _HintLabel("")
         self.hint.setObjectName("dictRulesHint" if self.rules else "dictPagesHint")
         self.hint.setProperty("class", "infoText")
         self.hint.setWordWrap(True)
@@ -750,6 +779,12 @@ class PagesPanel(QWidget):
         self._readout_timer.timeout.connect(self._sync_readout)
         self.feature.currentIndexChanged.connect(self._on_feature_changed)
         self.body.textChanged.connect(self._readout_timer.start)
+        #: 编辑小窗（2026-10-20，`activity/page_editor_window.py`）：编辑区与二选一那个框在里面；格式页小窗里是 None
+        self.editor_window = None
+        if self.scope is None:
+            from activity.page_editor_window import PageEditorWindow
+
+            self.editor_window = PageEditorWindow(self, edit, self.conflict_box, save_row=row4)
         self._sync_inbox_option()
         self._scope_defaults()
         self._fit_scope_heights()
@@ -1202,9 +1237,10 @@ class PagesPanel(QWidget):
         """按「用在哪」筛（不重复刷新：换选项本身就会触发 refresh）。"""
         _pick(self.feature_filter, feature or "")
 
-    def select_page(self, page_id) -> bool:
+    def select_page(self, page_id, *, open_editor: bool = False) -> bool:
         """选中库里编号为 `page_id` 的那一条（收件箱「看规则」跳过来时用，2026-10-04）。选中了回 True；
-        这一条不在现在的列表里（筛掉了、已经不在了）回 False。"""
+        这一条不在现在的列表里（筛掉了、已经不在了）回 False。`open_editor`：顺手把编辑小窗打开（人点名要看这一条，
+        2026-10-20）；导入完、冲突对照窗存完那几处程序自己选中的不开。"""
         try:
             want = int(page_id)
         except (TypeError, ValueError):
@@ -1213,6 +1249,8 @@ class PagesPanel(QWidget):
             if p.db_id == want:
                 self.table.selectRow(i)
                 self.table.scrollToItem(self.table.item(i, 0))
+                if open_editor:
+                    self._open_editor()
                 return True
         return False
 
@@ -1688,6 +1726,8 @@ class PagesPanel(QWidget):
             said += f" 「{keep.title}」还和{names}有冲突，这一次没确认。"
         self.refresh()
         self.hint.setText(said.strip())
+        if ok:
+            self._close_editor_for(None)
 
     def _fp_of(self, ref: str) -> str:
         """一边的指纹：规则按标题 + 正文，护栏按编号 + 原文（同 `audit.open_findings` 认的那两种）。"""
@@ -1780,6 +1820,8 @@ class PagesPanel(QWidget):
         self._draft = None
         self.refresh()
         self.hint.setText(said)
+        if ok:
+            self._close_editor_for(None)
 
     # ---------------------------------------------------------------- 历史版本（2026-10-09 规则中心）
 
@@ -1855,6 +1897,8 @@ class PagesPanel(QWidget):
             conn.close()
         self.refresh()
         self.hint.setText(said)
+        if ok:
+            self._close_editor_for(None)
 
     def stop_workers(self) -> None:
         """关窗时：请查冲突的线程停下并等到它停（模型那头流式，收到下一片就停）。对照窗一并关掉。"""
@@ -1862,6 +1906,8 @@ class PagesPanel(QWidget):
         self._readout_timer.stop()
         if self._conflict_window is not None:
             self._conflict_window.close()
+        if self.editor_window is not None:
+            self.editor_window.close()
         for worker in list(self._conflict_workers):
             try:
                 if worker.isRunning():
@@ -1931,6 +1977,64 @@ class PagesPanel(QWidget):
         self.hint.setText(said)
         return said
 
+    # ---------------------------------------------------------------- 编辑小窗（2026-10-20，知识库那两个页签）
+
+    def _on_new_clicked(self) -> None:
+        """「新增一条 / 新增一页」：编辑区清空，知识库那两个页签把编辑小窗打开、光标放进标题框。"""
+        self.new_page()
+        self._open_editor(new=True)
+
+    def _on_row_clicked(self, _index) -> None:
+        """在列表上左键点了一行：只选中了这一行、又没按 Ctrl / Shift（按着是在多选，要批量确认、删除）才开编辑小窗。"""
+        from PySide6.QtWidgets import QApplication
+
+        mods = QApplication.keyboardModifiers()
+        if mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier):
+            return
+        if len(self.selected()) == 1:
+            self._open_editor()
+
+    def _open_editor(self, *, new: bool = False) -> None:
+        """把编辑小窗打开（开着就提到前面）。不是新的一条时摆的是选中的那一行：编辑区摆着的正是它就不重摆
+        （人在窗里改了一半关掉、再点同一行，改的字还在）。格式页小窗里没有这扇窗，什么都不做。"""
+        win = self.editor_window
+        if win is None:
+            return
+        if not new:
+            sel = self.selected()
+            if not sel:
+                return
+            if sel[0].id != self.edit_id:
+                self.show_selected()
+        win.open_for(self._editor_title(), focus=self.title if new else None)
+
+    def _editor_title(self) -> str:
+        """编辑小窗的窗题：正在改的那一条的标题（数据）；新的一条写「新增一条 / 新增一页」（名字）。"""
+        if self.edit_id and self._edit_row is not None:
+            return self._edit_row.title or self._noun
+        return "新增一条" if self.rules else "新增一页"
+
+    def _retitle_editor(self) -> None:
+        if self.editor_window is not None:
+            self.editor_window.setWindowTitle(self._editor_title())
+
+    def _close_editor_for(self, ids) -> None:
+        """列表上那几颗键（确认 / 驳回 / 关掉 / 删除）动了编辑小窗里摆着的那一条、或者二选一 / 合并 / 回滚做成了：
+        窗关掉——里面摆的已经不是库里现在的样子，接着存就是拿旧的一份去盖。`ids` 给 None = 不论是哪一条都关。"""
+        win = self.editor_window
+        if win is None or not win.isVisible():
+            return
+        if ids is None or (self.edit_id and self.edit_id in {str(i) for i in ids}):
+            win.close()
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt 的名字
+        """换页签、离开这一页：编辑小窗跟着藏起来（它是一扇单独的窗，不会随面板一起藏）。改了一半的字照留。
+        窗口最小化那种（系统发来的）不管：Windows 会把这扇窗跟主窗口一起收起来。"""
+        super().hideEvent(event)
+        win = getattr(self, "editor_window", None)
+        if win is not None and not event.spontaneous():
+            win.hide()
+
     # ---------------------------------------------------------------- 编辑区
 
     def show_selected(self) -> None:
@@ -1988,6 +2092,7 @@ class PagesPanel(QWidget):
         if self.rules and self.scope is None:
             self._show_pair(p)
         self._sync_scope_editor()
+        self._retitle_editor()
 
     def _workbench_text(self, p) -> str:
         """选中一条等审的改法时摆的数据（2026-10-09 规则中心）：写规则的人的原话、它和生效那一版的逐行对比。"""
@@ -2046,6 +2151,8 @@ class PagesPanel(QWidget):
         self._sync_inbox_option()                   # 刚才那一条若是收件规则、开关又关着：这一项收回去
         self._sync_readout()
         self._sync_scope_editor()
+        self._show_pair(None)                       # 二选一那个框说的是上一条，新的一条不摆
+        self._retitle_editor()
         self.title.setFocus()
 
     def page_from_editor(self):
@@ -2302,6 +2409,9 @@ class PagesPanel(QWidget):
                 said += " 这一条不归这一条转换用，列表里不摆它" + \
                     ("，也没有当场确认" if self._can_review() and page.status != "confirmed" else "") + "。"
         self.hint.setText(said.strip())
+        if ok and target is None and self.editor_window is not None:
+            # 编辑小窗（2026-10-20）：存成了就关，结果在列表下面那一行；没存成窗留着，原因在窗底下（跟着那一行）
+            self.editor_window.close()
         if target is not None:
             self.rule_saved.emit(page if ok else None, said.strip())
 
@@ -2348,6 +2458,8 @@ class PagesPanel(QWidget):
             said.append(f"{_file_pages_said(in_files, unit=self._unit)}本来就在生效。")
         self.refresh()
         self.hint.setText(" ".join(s for s in said if s))
+        if ids:
+            self._close_editor_for([p.id for p in in_db])
 
     def reject_selected(self) -> None:
         """驳回选中的待确认提议（2026-10-04 用户拍板：有「审核确认」就能驳回，只限待确认的）。
@@ -2380,6 +2492,7 @@ class PagesPanel(QWidget):
             said += f" 另外{_file_pages_said(in_files, unit=self._unit)}不是提议。"
         self.refresh()
         self.hint.setText((said + " " + note).strip())
+        self._close_editor_for([p.id for p in pages if p.db_id is not None])
 
     def _unit_word(self) -> str:
         return "规则" if self.rules else "页"
@@ -2422,6 +2535,7 @@ class PagesPanel(QWidget):
             conn.close()
         self.refresh()
         self.hint.setText(" ".join(s for s in said if s))
+        self._close_editor_for([p.id for p in pages])
 
     def delete_selected(self) -> None:
         pages = self.selected()
@@ -2464,6 +2578,9 @@ class PagesPanel(QWidget):
             said += f" 另外{_file_pages_said(in_files, unit=self._unit)}删不了。"
         self.refresh()
         self.hint.setText((said + " " + note).strip())
+        # 右键交来的行带 page_id；「删除选中」那颗键交来的只有 id（规则是 rule:N / ver:N，公司知识是数字，编辑区记的是 db:N）
+        gone = [r.get("page_id") or r.get("id") for r in rows if r.get("id") is not None]
+        self._close_editor_for(gone + [f"db:{i}" for i in ids if isinstance(i, int)])
         return said
 
     def export_pages(self) -> None:

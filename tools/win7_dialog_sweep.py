@@ -990,6 +990,15 @@ def main() -> int:
 
         cases.append(("知识库 AI 规矩 规则冲突对照窗", _rule_conflict_window))
 
+        def _page_editor_window(panel):
+            # 2026-10-20 知识库两个页签的编辑小窗（QDialog，页面上是非模态 show；这一关 exec 一次，看它在 Qt5 上建得出、
+            # 借进去的那一整块编辑区摆得出）。新的一条，不连库
+            panel.new_page()
+            return panel.editor_window.exec()
+
+        cases.append(("知识库 AI 规矩 编辑小窗", lambda: _page_editor_window(dict_page._rules)))      # noqa: SLF001
+        cases.append(("知识库 公司知识 编辑小窗", lambda: _page_editor_window(dict_page._pages)))     # noqa: SLF001
+
     def _date_field_popup():
         # 2026-10-12 日期一律点选：月历小窗是 Qt.Popup（不是模态），这里弹一次、看 QCalendarWidget 在 Qt5 上建得出
         from ui.widgets.date_field import DateField

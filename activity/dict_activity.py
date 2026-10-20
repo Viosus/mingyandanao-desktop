@@ -261,7 +261,8 @@ class DictActivity(PageDragFeedback, PageActivity):
                      if feature and panel.feature_filter.currentData() == feature else "")
             picked = ""
             if select not in (None, ""):
-                if panel.select_page(select):
+                # 点名要看这一条（收件箱「看规则」）：选中并把编辑小窗打开（2026-10-20）
+                if panel.select_page(select, open_editor=True):
                     row = next((p for p in panel.rows if str(p.db_id) == str(select).strip()), None)
                     picked = f"，选中了「{row.title}」（编号 {row.db_id}）" if row is not None else ""
                 else:
