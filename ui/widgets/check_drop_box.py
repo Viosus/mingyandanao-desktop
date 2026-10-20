@@ -370,6 +370,17 @@ class CheckDropBox(QFrame):
         """小文本框里此刻的字，原样（不剥空白——剥不剥是页面的口径）。没开就是空串。"""
         return self._notes.toPlainText() if self._notes is not None else ""
 
+    def set_notes_text(self, text: str) -> None:
+        """换掉小文本框里的字（整理页把 AI 收件箱读到的资料带进来，2026-10-20）。光标与滚动停在开头
+        （框只有三行高，停在末尾的话开头那一行名字就滚出去了）；照常发 `notes_changed`。没开就什么都不做。"""
+        if self._notes is None:
+            return
+        self._notes.setPlainText(str(text or ""))
+        cursor = self._notes.textCursor()
+        cursor.movePosition(cursor.MoveOperation.Start)
+        self._notes.setTextCursor(cursor)
+        self._notes.ensureCursorVisible()
+
     # ------------------------------------------------------------ 对外
 
     def paths(self) -> list[str]:

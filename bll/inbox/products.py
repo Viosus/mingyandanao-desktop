@@ -113,6 +113,27 @@ def _qty_number(text: str) -> str:
     return m.group(0) if m else str(text or "")
 
 
+#: 「=2件」「＝1 块」这种跟在尺寸后面的数量
+_EQ_QTY_RE = re.compile(r"[=＝]\s*\d+\s*(?:片|块|樘|件|套|pcs)?", re.IGNORECASE)
+_NAME_EDGE = " *×xX＊:：,，、;；=＝|/-"
+
+
+def name_without_size(name: str, no: str = "") -> str:
+    """「尺寸」那一条带的 name 里夹着这一行的尺寸时（2026-10-20：AI 读图纸文字把整行「FX-39:2447*3334*15mm=1件」
+    交成了 name，工艺审核照它读出 926mm 厚的玻璃、按产品判把每一行当成一种产品），去掉编号、宽 × 高、数量，剩下的才是规格
+    （上例剩「15mm」）。name 里没有宽 × 高就原样交回；剩下的一个数字都没有就回空串（不拿碎字当产品名）。"""
+    text = str(name or "").strip()
+    m = _WH_RE.search(text)
+    if not m:
+        return text
+    rest = text[:m.start()] + " " + text[m.end():]
+    if no and str(no).strip():
+        rest = rest.replace(str(no).strip(), " ", 1)
+    rest = _EQ_QTY_RE.sub(" ", rest)
+    rest = re.sub(r"\s+", " ", rest).strip(_NAME_EDGE).strip()
+    return rest if re.search(r"\d", rest) else ""
+
+
 def split_size(value: str) -> tuple[str, str, str, str]:
     """模型交的「尺寸」那一格 → (宽, 高, 数量, 剩下的字)。认不出宽高回 ("", "", "", 原样)。"""
     text = str(value or "").strip()
@@ -192,8 +213,8 @@ def from_items(items, *, source: str, file_id=None, review: bool = False) -> lis
         elif key == SIZES_KEY:
             w, h, qty, rest = split_size(value)
             qty = _qty_number(str(it.get("qty") or "").strip()) or qty
-            name = str(it.get("name") or "").strip()
             no = str(it.get("no") or "").strip()
+            name = name_without_size(str(it.get("name") or "").strip(), no)
             text = "" if (w and h) else value       # 认不出宽 × 高的一条：原样摆着，不丢，也不当成产品名
             out.append(Piece(name=name, no=no, width=w, height=h, qty=qty, source=source, file_id=file_id,
                              quote=quote, review=review, row=True, text=text))

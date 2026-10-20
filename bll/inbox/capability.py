@@ -333,6 +333,9 @@ class GroupVerdict:
     status: str
     lines: int
     reasons: list = field(default_factory=list)
+    #: 每条理由自己的结论：[(结论码, 摆出来的那句), …]（AI 照知识库按产品判的那一段才有，`capability_ai.verdict_of`；
+    #: 工艺审核逐片并它时按条认，2026-10-20）。空 = 每条的结论都是 `status`
+    items: list = field(default_factory=list)
 
 
 @dataclass

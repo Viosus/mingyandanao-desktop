@@ -74,6 +74,8 @@ _FLAG_WORDS_NO = ("不能", "否", "没有", "无", "no", "false")
 #: 知识库挑页时用的探针：参数表本身（命中「钢化」「磨边」「切割」这些词的作业指导书跟着带进来）
 _RANK = {OUTSOURCE: 3, UNKNOWN: 2, CONFIRM: 1, OK: 0}
 STATUS_ZH = capability.STATUS_ZH
+#: 有产品、没有一行带尺寸时那一组的结论（数据：`service._review_rows`）
+NO_ROWS = "没有逐片尺寸"
 
 
 def enabled(settings: dict | None) -> bool:
@@ -620,9 +622,113 @@ def _texts(data, said) -> list[str]:
     return [t for t in texts if t.strip()]
 
 
+def _num(v) -> float | None:
+    return pm._num(v)                                       # noqa: SLF001 - 同一份读法
+
+
+def _spec_sig(spec) -> tuple | None:
+    """一条配置读出来的层次（每片玻璃、每层胶片、每个中空层的厚度）；读不出回 None（跟谁都并得上）。
+    钢不钢、超白不超白不比：图纸上只写「15mm」、合同上写「15mm超白钢化」说的是同一片（miumiu 那一单）。"""
+    if spec.unreadable or not spec.panes:
+        return None
+    return (tuple(round(p.thickness_mm, 2) for p in spec.panes),
+            tuple(round(f.thickness_mm, 2) for f in spec.films),
+            tuple(round(s.mm, 2) for s in spec.spacers))
+
+
+def _same_pieces(rows, specs: dict) -> list[list]:
+    """几份文件里写的同一片收成一组（2026-10-20 用户报错审时实见：新华强那单家装单、回传单、委外单三份各写一遍，
+    两片玻璃在工艺审核里摆了六行，「4 片要确认、2 片判断不了」）。
+
+    只跨来源并（同一份文件里两行一样大的是两片，不并）：宽高一样（不分先后）、数量一样或有一边没写、两边的配置读出来
+    一样（加工方式 + 每片厚度；有一边读不出也并）。宽高没写全的不并。先到的那一行起一组，后面的按出现的先后各找一组。"""
+    groups: list[list] = []
+    for p in rows:
+        w, h = _num(p.width), _num(p.height)
+        hit = None
+        if w is not None and h is not None:
+            size = tuple(sorted((round(w, 1), round(h, 1))))
+            sig = _spec_sig(specs[p.name])
+            for g in groups:
+                head = g[0]
+                gw, gh = _num(head.width), _num(head.height)
+                if gw is None or gh is None or tuple(sorted((round(gw, 1), round(gh, 1)))) != size:
+                    continue
+                if any(q.source == p.source for q in g):
+                    continue
+                qtys = {str(q.qty).strip() for q in g + [p] if str(q.qty or "").strip()}
+                if len(qtys) > 1:
+                    continue
+                sigs = {x for x in (_spec_sig(specs[q.name]) for q in g) if x is not None}
+                if sig is not None and sigs and sig not in sigs:
+                    continue
+                hit = g
+                break
+        if hit is None:
+            groups.append([p])
+        else:
+            hit.append(p)
+    return groups
+
+
+_DIM_NUM_RE = re.compile(r"\d{3,}(?:\.\d+)?")
+
+
+def _dims(rows) -> set:
+    """这一单逐行的宽、高（毫米，取一位小数比）。"""
+    out = set()
+    for p in rows:
+        for v in (p.width, p.height):
+            n = _num(v)
+            if n is not None:
+                out.add(round(n, 1))
+    return out
+
+
+def _ai_reasons(groups, piece, dims: set) -> list:
+    """按产品判的几条理由里，落在这一片上的外协 / 要确认（[(结论码, 那句话)]，去重）。
+
+    2026-10-20 用户报错审之后改：原先这种产品判「要确认」，它的每一片就跟着「要确认」、理由照抄——而理由说的常常是
+    其中某一片的尺寸（「最短边150小于平钢化炉最小宽400」），宽 1148 的那几片也挂上了这一句。现在理由里（「依据」那半句
+    之前）提到了这一单的某个尺寸、却没提到这一片的宽或高，就不是在说这一片，不并；没提尺寸的（「先钢化后镀膜要外协」）
+    照旧每一片都并。判断不了、能做的那几条不并（尺寸、设备有没有程序自己逐片查过）。"""
+    mine = set()
+    for v in (piece.width, piece.height):
+        n = _num(v)
+        if n is not None:
+            mine.add(round(n, 1))
+    out: list = []
+    seen: set = set()
+    for g in groups:
+        pairs = list(getattr(g, "items", None) or ()) or [(g.status, t) for t in g.reasons]
+        for verdict, text in pairs:
+            if verdict not in (OUTSOURCE, CONFIRM) or not text or text in seen:
+                continue
+            why = str(text).split("（依据：", 1)[0]
+            cited = {round(float(n), 1) for n in _DIM_NUM_RE.findall(why)} & dims
+            if cited and not (cited & mine):
+                continue
+            seen.add(text)
+            out.append((verdict, text))
+    return out
+
+
+def _best_name(group, specs: dict) -> str:
+    """一组里拿哪一条配置判：读得出的里面写得最全的（字最多）；都读不出用第一条。"""
+    readable = [q.name for q in group if q.name and _spec_sig(specs[q.name]) is not None]
+    if readable:
+        return max(readable, key=lambda n: len(unicodedata.normalize("NFKC", n)))
+    return group[0].name or ""
+
+
 def review(data, items, pieces, record: dict | None, cap=None, *, said=()) -> Review | None:
     """这一单逐片的结论。没有逐片尺寸回 None（没得判）。`record` = `stored` 的那一份参数表；`cap` = 按产品判的那一段
-    （`capability.Verdict`，同一种产品那一段判得更重时每一片跟着它）。"""
+    （`capability.Verdict`）。
+
+    2026-10-20 用户报两单错审之后改的两处：
+    - 几份文件里写的同一片只判一次、只摆一行（`_same_pieces`），拿读得出的、写得最全的那条配置判；
+    - **按产品判的那一段只在它说「外协」「要确认」、而且有理由时才并进来**：它的「判断不了」（多半是它给的依据核不上本厂资料、
+      或者它没判这一种）不再把程序逐片判出的「能做」盖成「判断不了」——尺寸、设备有没有这些程序自己逐片查过。"""
     rows = pm.sized(pieces)
     if not rows:
         return None
@@ -638,30 +744,42 @@ def review(data, items, pieces, record: dict | None, cap=None, *, said=()) -> Re
     for g in getattr(cap, "groups", None) or []:
         by_product.setdefault(norm_text(g.config), g)
     specs: dict = {}
+    for p in rows:
+        name = str(p.name or "")
+        if name not in specs:
+            specs[name] = capability.glass_spec.read(name)
+    dims = _dims(rows)
     needs: list = []
     counts = {OK: 0, OUTSOURCE: 0, UNKNOWN: 0, CONFIRM: 0}
-    for i, p in enumerate(rows, 1):
-        name = str(p.name or "")
-        spec = specs.get(name) or specs.setdefault(name, capability.glass_spec.read(name))
+    groups = _same_pieces(rows, specs)
+    for i, group in enumerate(groups, 1):
+        p = group[0]
+        name = _best_name(group, specs)
+        spec = specs[name] if name in specs else capability.glass_spec.read(name)
         line = capability.judge_line(spec, p.width, p.height, plant, shape=shape, drill=drill,
                                      coat_after_temper=coat_after)
         status, reasons = line.status, list(line.reasons)
         for n in line.needs:
             if n.title not in needs:
                 needs.append(n.title)
-        g = by_product.get(norm_text(name))
-        if g is not None and _RANK.get(g.status, 0) > _RANK.get(status, 0):
-            status = g.status
-            reasons += [f"按产品判：{r}" for r in g.reasons] or ["按产品判"]
-        elif g is not None and g.status == status == OUTSOURCE:
-            reasons += [f"按产品判：{r}" for r in g.reasons]
+        # 按产品判的那一段：这一组里各条配置对得上的那几种，挑**落在这一片上的**外协 / 要确认理由（`_ai_reasons`）
+        named = [by_product.get(norm_text(q.name or "")) for q in group]
+        heavy = _ai_reasons([g for g in named if g is not None], p, dims)
+        top = max((v for v, _t in heavy), key=lambda v: _RANK.get(v, 0), default=None)
+        if top is not None and _RANK.get(top, 0) > _RANK.get(status, 0):
+            status = top
+            reasons += [f"按产品判：{t}" for _v, t in heavy]
+        elif top is not None and top == status == OUTSOURCE:
+            reasons += [f"按产品判：{t}" for v, t in heavy if v == OUTSOURCE]
         counts[status] += 1
         size = f"{p.width} × {p.height}" if p.has_size else (p.text or "宽高未提供")
-        out.rows.append(RowReview(no=p.no or f"第 {i} 行", size=size, name=name, qty=str(p.qty or ""),
-                                  status=status, reasons=reasons, source=p.source))
+        no = next((str(q.no) for q in group if str(q.no or "").strip()), "") or f"第 {i} 行"
+        qty = next((str(q.qty) for q in group if str(q.qty or "").strip()), "")
+        source = "、".join(dict.fromkeys(q.source for q in group if q.source))
+        out.rows.append(RowReview(no=no, size=size, name=name, qty=qty, status=status, reasons=reasons, source=source))
     out.counts = counts
     out.missing = needs
-    total = len(rows)
+    total = len(groups)
     bits = [f"{counts[k]} 片{STATUS_ZH[k]}" for k in (OK, OUTSOURCE, CONFIRM, UNKNOWN) if counts[k]]
     out.summary = "、".join(bits)
     if counts[OUTSOURCE]:
@@ -692,6 +810,6 @@ def review_said(rv: Review | None) -> dict | None:
     return out
 
 
-__all__ = ["SPEC_VERSION", "DEFAULTS", "Slot", "Review", "RowReview", "enabled", "template_plant", "catalog",
+__all__ = ["SPEC_VERSION", "DEFAULTS", "NO_ROWS", "Slot", "Review", "RowReview", "enabled", "template_plant", "catalog",
            "catalog_text", "gate", "fill", "extract", "verify_group", "review_model", "review_runs", "stored", "store",
            "ensure", "record_tag", "review", "review_said", "plant_key", "knowledge_text", "STATUS_ZH"]

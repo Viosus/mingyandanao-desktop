@@ -120,7 +120,8 @@ class InboxResult:
     capability_ok: bool = False
     #: 「已制合同」那一格里的几份（`evidence.OrderData.final_files`，2026-10-19）：非空 = 完单
     final_files: list = field(default_factory=list)
-    #: 工艺审核（2026-10-19，`bll/inbox/process_review.Review`）：按知识库读出的参数表逐片判的结论；没有逐片尺寸是 None
+    #: 工艺审核（2026-10-19，`bll/inbox/process_review.Review`）：按知识库读出的参数表逐片判的结论；有产品而没有一行带尺寸时
+    #: 是一份只写「没有逐片尺寸」的（2026-10-20），没有产品 / 开关关着是 None
     review: object | None = None
 
     # ---- 给界面的字
@@ -203,6 +204,11 @@ class InboxResult:
         cap = self.capability
         if cap is not None and getattr(cap, "summary", ""):
             text += f"；工厂判断：{cap.summary}"
+        # 工艺审核逐片的结论（2026-10-20 用户：「工艺审查的结果并没有显示」——原先只在页签整棵树的最底下，
+        # 顶上这一句与卡片悬停里一个字都没有）
+        rv = self.review
+        if rv is not None and getattr(rv, "summary", ""):
+            text += f"；工艺审核：{rv.summary}"
         return text
 
     def tooltip(self) -> str:
@@ -389,6 +395,9 @@ def _review_rows(conn, data, result: InboxResult, settings: dict, *, looked: tup
         record = looked[0] if looked is not None else process_review.stored(conn)
         result.review = process_review.review(data, result.items, result.products, record, result.capability,
                                               said=result.requirements)
+        if result.review is None:
+            # 有产品、没有一行带尺寸（只有合同价档、只有产品名）：照实说没有逐片尺寸，别让这一组整个不见（2026-10-20）
+            result.review = process_review.Review(summary=process_review.NO_ROWS)
     except Exception:  # noqa: BLE001 - 旁路：堆栈进日志，页签上不摆这一组
         import logging
 
@@ -417,7 +426,8 @@ def _judge_by_knowledge(conn, data, result: InboxResult, settings: dict, *, look
         result.notes.append("工厂能不能做这次没取出来")
         return
     has_products = bool(result.products)
-    verdict = capability_ai.verdict_of(record, has_products=has_products)
+    verdict = capability_ai.verdict_of(record, has_products=has_products,
+                                       sizes=capability_ai.sizes_of(result.products))
     result.capability = verdict
     result.capability_record = record
     result.capability_pending = capability_ai.needs_judging(record, data, has_products=has_products)
@@ -626,7 +636,9 @@ def fingerprints(conn: sqlite3.Connection, order_ids, *, extra: str = "") -> tup
 #: 同一版（2026-10-15，还没发出去）又加了：没有料单时 AI 读到的产品配置也拆成加工、膜系……、「膜系、膜面」那一整句按膜系号 / 膜面认
 #: ——都在 6 里，不另加一；工厂能不能做改由 AI 照知识库判（`capability_ai`，plant.yaml 不再用）也在 6 里：
 #: 判过的一单存一份，只在文件夹里出现了它没见过的文件时重判，不靠这个数。
-LOGIC_VERSION = 7
+#: 8 = 2026-10-20 用户报两单工艺审核错审：「/」分层的配置读得出了、尺寸当成配置的那一条不再读出 926mm 厚的玻璃、几份文件里
+#: 写的同一片只判一次、按产品判的「判断不了」不再盖过程序逐片判的、存着的判断里比大小说反了的不算——卡片上「外协 N 片」会变。
+LOGIC_VERSION = 8
 
 
 def knowledge_version(pages) -> str:

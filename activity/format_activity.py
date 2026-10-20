@@ -225,6 +225,9 @@ _CUSTOM_LAYOUT = "other"
 _NOTES_NAME = "临时信息"
 #: 框里写着临时信息、而这一条转法用不上它时，接在结果那句后面的一句（只说一次，只在出了文件时说）
 _NOTES_UNUSED = "临时信息这一次没用上。"
+#: AI 收件箱读到的资料带进「临时信息」（2026-10-20，`_carry_inbox`）。测试缝：conftest 会话级关掉
+#: （这一页在用例里成百次进门、点名一单，每次都在后台算一遍收件结论），要它的用例自己打开
+INBOX_CARRY = True
 
 #: 图纸转 Excel 的「玻璃尺寸统计（立面图）」（2026-09-29 用户：「要让 qwen 也能实现一样的功能」，
 #: 照 Claude 给 S1 配套楼平立面图出的那份统计）。程序读数、qwen 看语义，见 `bll/formats/glass_takeoff.py`
@@ -735,6 +738,14 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._ignore_notes_once = False
         #: 图纸清单 / 立面图统计那一趟没用上临时信息（结果那句后面要说一次，见 `_NOTES_UNUSED`）
         self._sheet_notes_unused = False
+        #: AI 收件箱带进临时信息的那一段（2026-10-20，`_carry_inbox`）：放进去的原文（还原样在框里时才非空）、
+        #: 它是哪一单的、人动过 / 删过那一段的几单（这几单这一次开着程序不再往里放）、第几趟（只认最后一趟的结果）、
+        #: 工艺审核那一句 (哪一单, 那一句)——摆在「当前单」那一行后面
+        self._carry_text = ""
+        self._carry_oid = None
+        self._carry_dropped: set = set()
+        self._carry_gen = 0
+        self._carry_review: tuple = (None, "")
 
         layout = QVBoxLayout(self)
         # 左右留白从 24 收到 12（2026-09-16）：页面的最小宽度 = 转换那一页(约 560) + 左右留白，
@@ -826,6 +837,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
         text = "当前单：" + " / ".join(bits)
         if ctx.get("doc_no"):
             text += f"（单据号 {ctx['doc_no']}）"
+        review_oid, review = getattr(self, "_carry_review", (None, ""))
+        if review and review_oid == ctx.get("order_id"):
+            text += f"　{review}"           # 收件箱工艺审核逐片的结论（数据，2026-10-20）
         self._ctx_label.setText(text)
 
     def _order_files(self, which: str) -> tuple[list[dict], str]:
@@ -1368,6 +1382,91 @@ class FormatActivity(PageDragFeedback, PageActivity):
     def _notes_for_run(self) -> str:
         """这一趟转换能用的临时信息：首页交接直接开跑的那一趟不用（`_confirm_handed_over`）。"""
         return "" if getattr(self, "_ignore_notes_once", False) else self._notes_text()
+
+    def _own_notes(self) -> str:
+        """临时信息里**人自己写的**那部分：AI 收件箱带进来、原样没动的那一段去掉。
+        「临时信息这一次没用上」只为人写的字说（带进来的那一段转 DXF 本来就用不上，每转一次说一遍是噪声）；
+        闲着的页面上也不因为带进来的那一段挂一句「转不了」。转换照旧用整段（`_notes_for_run`）。"""
+        text = self._notes_text()
+        carried = getattr(self, "_carry_text", "").strip()
+        if carried and carried in text:
+            text = text.replace(carried, "", 1).strip()
+        return text
+
+    # ---- AI 收件箱读到的资料带进「临时信息」（2026-10-20） ----
+    #
+    # 用户原话：「现在ai收件箱读出来的资料没有自动带入到整理界面，需要带。」带什么、为什么不带合同号见
+    # `bll/inbox/handoff.py` 文件头。这里只管三件事：当前单一换（进门、点名一单）就在后台零模型算一遍这一单的
+    # 收件结论；回来的那一段放进框底下的临时信息（框空着就整段放、人写过字就摆在人写的前面）；**人动过那一段
+    # 就不再碰它**——改了一个字、删了几行，那几行从此是人自己的字，这一单这一次开着程序不再往里放。
+    # 换到另一单时，上一单那段还原样在框里就换成这一单的；没有当前单了就把它拿掉（原样在的才拿）。
+
+    def _carry_inbox(self) -> None:
+        if not INBOX_CARRY or getattr(self, "_closing", False):
+            return
+        oid = self.order_context().get("order_id")
+        self._carry_gen += 1
+        gen = self._carry_gen
+        if oid is None:
+            self._apply_carry(None, "")
+            self._carry_review = (None, "")
+            self._sync_context()
+            return
+        from activity import upload_tasks
+
+        def job(conn, _report):
+            from bll.inbox import handoff
+
+            return handoff.for_order(conn, int(oid)), "", True
+
+        def on_done(payload, _said, ok):
+            try:
+                if gen != self._carry_gen or getattr(self, "_closing", False):
+                    return                  # 后面又换过一单：这一趟作废
+                if not ok or not isinstance(payload, tuple):
+                    return                  # 没算成（连不上库）：框里摆着的什么都不换
+                if self.order_context().get("order_id") != oid:
+                    return
+                block, review = payload
+                self._apply_carry(oid, str(block or ""))
+                self._carry_review = (oid, str(review or ""))
+                self._sync_context()
+            except RuntimeError:            # 页面已经关了
+                return
+
+        upload_tasks.run_task(self, job, label="正在取收件箱资料", on_done=on_done,
+                              transfer=False, ask_on_quit=False)
+
+    def _apply_carry(self, oid, block: str) -> None:
+        """把这一单的那一段换进临时信息框（见上面那段说明）。`block` 空 = 这一单没什么可带的。"""
+        box = getattr(self, "_src_box", None)
+        if box is None:
+            return
+        cur = box.notes_text()
+        prev = self._carry_text
+        if prev and prev not in cur:
+            # 人动过放进去的那一段：那几行从此算人自己的字，这一单不再往里放
+            if self._carry_oid is not None:
+                self._carry_dropped.add(self._carry_oid)
+            prev = ""
+            self._carry_text, self._carry_oid = "", None
+        if oid is not None and oid in self._carry_dropped:
+            block = ""
+        if prev:
+            i = cur.find(prev)
+            before, after = cur[:i], cur[i + len(prev):]
+            if not block and after.startswith("\n"):
+                after = after[1:]
+            new = before + block + after
+        elif block:
+            new = block + ("\n" + cur if cur.strip() else "")
+        else:
+            new = cur
+        # 先记下放进去的是哪一段、再换字：换字那一下就发 notes_changed，那边要认得出哪段不是人写的（`_own_notes`）
+        self._carry_text = block if (block and block in new) else ""
+        self._carry_oid = oid if self._carry_text else None
+        if new != cur:
+            box.set_notes_text(new)
 
     @staticmethod
     def _notes_unused_said(path: str, said: str, unused: bool) -> str:
@@ -2129,7 +2228,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             rec.setEnabled(self._worker is None)
             rec.setText("正在识别……" if self._worker is not None
                         else ("重新按料单识别" if has_table else "按料单识别"))
-        if why and (self._source_path or self._notes_text()):
+        if why and (self._source_path or self._own_notes()):
             # 已经放了文件（或写了临时信息，2026-10-05）却转不了：把原因说出来
             self._note_blocked(why)
         else:
@@ -2979,7 +3078,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if need_src and not src:
             return False
         # 转 DXF 只认文件：框底下写着临时信息时，结果那句后面说一次没用上（2026-10-05）
-        unused = bool(self._notes_text())
+        unused = bool(self._own_notes())
         return self._start_export(fn, src, lambda path, said, f=label, u=unused: self._on_dxf_done(
                                       path, self._notes_unused_said(path, said, u), f),
                                   busy_text="正在转 DXF……", dxf=True, **kwargs)
@@ -3133,7 +3232,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return
         self._hint.setText("正在读图纸、整理玻璃清单……")
         self._busy.set_busy(True)
-        self._sheet_notes_unused = bool(self._notes_text())   # 图纸清单只认图纸（2026-10-05）
+        self._sheet_notes_unused = bool(self._own_notes())   # 图纸清单只认图纸（2026-10-05）
         self._sheet_worker = _SheetIndexWorker(src if len(src) > 1 else src[0], self)
         self._sheet_worker.done.connect(self._on_sheet_index_done)
         # 线程整个没了也要停圈：done 目前必发（run 里 try/finally 包着），
@@ -3157,7 +3256,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._hint.setText("上一份图纸还在读。")
             return
         self._hint.setText("正在读立面图")
-        self._sheet_notes_unused = bool(self._notes_text())   # 立面图统计只认图纸（2026-10-05）
+        self._sheet_notes_unused = bool(self._own_notes())   # 立面图统计只认图纸（2026-10-05）
         self._sheet_worker = _TakeoffWorker(src if len(src) > 1 else src[0], self)
         self._sheet_worker.progress.connect(self._on_takeoff_progress)
         self._sheet_worker.done.connect(self._on_takeoff_done)
@@ -3287,7 +3386,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         finally:
             conn.close()
         # 核对过的料单表只摆它自己：框底下的临时信息用不上，说一次（2026-10-05）
-        self._hint.setText(self._notes_unused_said(path, said, bool(self._notes_text())))
+        self._hint.setText(self._notes_unused_said(path, said, bool(self._own_notes())))
         self._add_product(path, fmt)
         self.notify_stage_changed()
 
@@ -3438,7 +3537,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             kwargs["notes"] = text
         if not src and not text:
             return
-        unused = bool(self._notes_text()) and not text
+        unused = bool(self._own_notes()) and not text
         # **转正的副本在这里顶掉原件**（2026-09-18）。替换只放这一处：所有后台转换都
         # 从这个漏斗走，放在这儿改一次就够，判档 / 计数那些仍然看原件（不然文件名都变了）。
         src = ([self._rotated.get(p, p) for p in src] if isinstance(src, list)
@@ -3543,7 +3642,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         text = self._notes_for_run()
         if not src and not text:
             return
-        unused = bool(self._notes_text()) and not text
+        unused = bool(self._own_notes()) and not text
         src = [self._rotated.get(p, p) for p in src]
         if self._export_worker is not None:
             self._hint.setText("上一份还在转。")
@@ -3726,6 +3825,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
     def refresh(self) -> None:
         self._sync_context()
         self._ensure_choices()
+        self._carry_inbox()
 
     def choose_target(self, target: str, option: str = "") -> str:
         """代人选「转成什么格式」与第二个框。成了返回空串；认不得那个目标就说为什么。
@@ -3807,6 +3907,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         elif focus == "pick_order_file":
             self._pinned_order = None
             self._sync_context()
+        if params.get("order_id") is not None or focus == "pick_order_file":
+            self._carry_inbox()             # 当前单换了：收件箱的资料跟着换（进门那一次带的是换之前那一单）
         if many or (target and params.get("run")):
             from PySide6.QtCore import QTimer
 

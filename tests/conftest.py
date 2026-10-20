@@ -132,6 +132,11 @@ def pytest_configure(config):
     facts_store.cache_dir = lambda: sandbox / "inbox_cache"
     inbox_board.AUTO = False
     inbox_board.SYNC = True
+    # 整理页把 AI 收件箱读到的资料带进「临时信息」（2026-10-20）：整理页在用例里成百次进门、点名一单，
+    # 每次都算一遍收件结论还往框里放字，会改掉一大批照「框底下空着」写的用例。要测它的用例自己打开
+    from activity import format_activity as _format_activity
+
+    _format_activity.INBOX_CARRY = False
     # 新手引导（2026-10-11）：测试里 ui.yaml 恒退回模板、没有看过记录，不关每条建主窗口的用例都会冒泡；
     # `test_no_hints_ui` 的运行时扫描连藏着的标签都查。关着时气泡控件根本不建；要测它的用例自己打开
     from bll.onboarding import seen as _seen

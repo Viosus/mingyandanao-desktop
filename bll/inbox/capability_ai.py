@@ -76,6 +76,28 @@ _NUM_RE = re.compile(r"\d+(?:\.\d+)?")
 #: 一条理由（why）最长多少字（提示词说 40）。2026-10-15 真跑：思考链关着时 flash 会把一整段推理写进 why（一条两千多字），
 #: 那不是理由，不收
 _WHY_MAX = 120
+#: 比大小的说法（2026-10-20 用户报新华强一单：模型写「最长边6809超过双室钢化炉限制」，原文是「双室不超过 9000」——
+#: 6809 根本不超过 9000）。程序拿这一单的尺寸与原文里的上下限核一遍，说反了的那一条不收（`false_comparison`）
+#: 前面带着「不 / 未 / 没 / 没有 / 无」的不算（「不超过 3600」「没有小于」是说没超，不是说超了）
+_NOT_BEFORE = r"(?<![不未没无])(?<!没有)"
+_OVER_WORDS = _NOT_BEFORE + r"(?:超过|超出|超长|超宽|超限|大于|高于|长于|宽于)"
+_UNDER_WORDS = _NOT_BEFORE + r"(?:小于|不足|低于|短于|窄于)"
+_OVER_RE = re.compile(_OVER_WORDS)
+_UNDER_RE = re.compile(_UNDER_WORDS)
+_BIG_NUM = r"(\d{3,}(?:\.\d+)?)"
+#: 理由里自己写明了两个数：「6809 超过 9000」「短边 250 小于最小 300」
+_PAIR_OVER_RE = re.compile(_BIG_NUM + r"[^\d，。；,;]{0,16}?(?:" + _OVER_WORDS + r")[^\d，。；,;]{0,16}?" + _BIG_NUM)
+_PAIR_UNDER_RE = re.compile(_BIG_NUM + r"[^\d，。；,;]{0,16}?(?:" + _UNDER_WORDS + r")[^\d，。；,;]{0,16}?" + _BIG_NUM)
+#: 原文里写着的上限 / 下限（只认这几种写法；认不全时少认几个——少认只会让说反了的漏过去，不会把说对了的错删）
+_UPPER_RES = (re.compile(r"(?:不超过|不大于|不得超过|不能超过|不可超过|最大|最长|最宽|上限|至多|超过)\s*" + _BIG_NUM),
+              re.compile(_BIG_NUM + r"\s*(?:mm|毫米)?\s*(?:以内|以下|之内)"),
+              re.compile(r"\d+(?:\.\d+)?\s*(?:mm)?\s*[～~至]\s*" + _BIG_NUM),
+              re.compile(r"(?:最大|最长|版面)\s*\d+(?:\.\d+)?\s*[×xX*＊]\s*" + _BIG_NUM))
+_LOWER_RES = (re.compile(r"(?:不小于|不低于|不少于|不得小于|最小|最短|最窄|下限|至少)\s*" + _BIG_NUM),
+              re.compile(_BIG_NUM + r"\s*(?:mm|毫米)?\s*(?:以上|之上)"),
+              re.compile(_BIG_NUM + r"\s*(?:mm)?\s*[～~至]\s*\d"),
+              re.compile(r"最小\s*\d+(?:\.\d+)?\s*[×xX*＊]\s*" + _BIG_NUM))
+_DATE_RE = re.compile(r"\d{4}\s*[-./年]\s*\d{1,2}\s*[-./月]\s*\d{1,2}\s*日?")
 #: 还没判过的那一单页签上写的（2026-10-15 起不带「（AI 还没按知识库判）」）
 NOT_YET = "判断不了"
 
@@ -113,6 +135,7 @@ class Job:
     lines: dict = field(default_factory=dict)          # 产品名 → 行数（汇总「外协 N 种」时用）
     pages: list = field(default_factory=list)          # 带了哪几页公司知识（说给人听）
     omitted: list = field(default_factory=list)
+    sizes: list = field(default_factory=list)          # 这一单逐行的宽、高（闸门核比大小用，2026-10-20）
 
 
 def _fmt(v) -> str:
@@ -280,12 +303,12 @@ def prepare(data, items, pieces, settings: dict, *, conn=None, pages=None, said=
     knowledge, included, omitted = knowledge_for(payload, conn=conn, pages=pages,
                                                  budget=params(settings)["knowledge_chars"])
     if not knowledge:
-        return Job(key="", payload=payload, knowledge="", products=names, lines=counts)
+        return Job(key="", payload=payload, knowledge="", products=names, lines=counts, sizes=sizes_of(pieces))
     model = str(params(settings).get("model") or (settings.get("ai") or {}).get("model") or "")
     sig = hashlib.sha1(json.dumps([SPEC_VERSION, model, _prompt_rules(), payload, knowledge],
                                   ensure_ascii=False).encode("utf-8")).hexdigest()
     return Job(key=f"{KEY_PREFIX}{sig}", payload=payload, knowledge=knowledge, products=names, lines=counts,
-               pages=included, omitted=omitted)
+               pages=included, omitted=omitted, sizes=sizes_of(pieces))
 
 
 # ---------------------------------------------------------------- 闸门
@@ -337,6 +360,10 @@ def gate(raw, job: Job) -> tuple[list[dict], list[str]]:
                 dropped.append(f"「{name}」：{why_not}")
                 lost_worst = max(lost_worst, _RANK[verdict])
                 continue
+            if verdict in (CONFIRM, OUTSOURCE) and false_comparison(why, quote, job.sizes):
+                # 比大小说反了（「6809 超过 9000」）：这一条不收，也不当成「核不上」把这种产品拖成判断不了
+                dropped.append(f"「{name}」：「{why}」比大小说反了")
+                continue
             reasons.append({"verdict": verdict, "why": why, "quote": quote})
         if not given and said is None:
             dropped.append(f"「{name}」的结论「{item.get('verdict')}」认不出")
@@ -360,6 +387,71 @@ def gate(raw, job: Job) -> tuple[list[dict], list[str]]:
 #: 结论的轻重（产品的结论取站得住的理由里最重的那一档；`verdict_of` 排序也用它）
 _RANK = {OK: 0, CONFIRM: 1, UNKNOWN: 2, OUTSOURCE: 3}
 _VERDICT_ZH = {code: zh for zh, code in VERDICT_CODES.items()}
+
+
+def _bounds(text: str, patterns) -> list[float]:
+    text = _DATE_RE.sub(" ", str(text or ""))
+    out: list[float] = []
+    for rx in patterns:
+        for m in rx.finditer(text):
+            try:
+                out.append(float(m.group(1)))
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+def false_comparison(why: str, quote: str, sizes) -> bool:
+    """这一条理由比大小说反了没有（2026-10-20）。`sizes` = 这一单逐行的宽、高（毫米）。
+
+    只核**说得出两个数**的：理由里那个数得是这一单的一个尺寸（不然不知道它在比什么）；
+    「A 超过 / 大于 B」理由里自己写了 B 就拿 A 与 B 比，没写就拿原文里写着的上限比——**A 一个上限都不超过**才算说反了
+    （取最小的那个上限比：认错一个数只会让这里少删，不会把说对了的删掉）。「小于 / 不足」反过来对下限。"""
+    why = _DATE_RE.sub(" ", str(why or ""))
+    dims = set()
+    for s in sizes or ():
+        try:
+            dims.add(round(float(s), 1))
+        except (TypeError, ValueError):
+            continue
+    if not dims:
+        return False
+
+    def is_dim(n: str) -> bool:
+        try:
+            return round(float(n), 1) in dims
+        except ValueError:
+            return False
+
+    for m in _PAIR_OVER_RE.finditer(why):
+        if is_dim(m.group(1)) and not is_dim(m.group(2)) and float(m.group(1)) <= float(m.group(2)):
+            return True
+    for m in _PAIR_UNDER_RE.finditer(why):
+        if is_dim(m.group(1)) and not is_dim(m.group(2)) and float(m.group(1)) >= float(m.group(2)):
+            return True
+    said = [float(n) for n in re.findall(r"\d{3,}(?:\.\d+)?", why) if is_dim(n)]
+    if not said:
+        return False
+    if _OVER_RE.search(why) and not _PAIR_OVER_RE.search(why):
+        uppers = [u for u in _bounds(f"{why}\n{quote}", _UPPER_RES) if round(u, 1) not in dims]
+        if uppers and max(said) <= min(uppers):
+            return True
+    if _UNDER_RE.search(why) and not _PAIR_UNDER_RE.search(why):
+        lowers = [lo for lo in _bounds(f"{why}\n{quote}", _LOWER_RES) if round(lo, 1) not in dims]
+        if lowers and min(said) >= max(lowers):
+            return True
+    return False
+
+
+def sizes_of(pieces) -> list[float]:
+    """这一单逐行的宽、高（毫米，`false_comparison` 用）。"""
+    out: list[float] = []
+    for p in pieces or []:
+        for v in (getattr(p, "width", ""), getattr(p, "height", "")):
+            n = pm._num(v)                                    # noqa: SLF001 - 同一份读法
+            if n is not None:
+                out.append(n)
+    return out
 
 
 def _reason_problem(why: str, quote: str, verdict: str, knowledge: str, numbers_ok: str) -> str:
@@ -510,8 +602,10 @@ def store(conn, order_id, record: dict, settings: dict) -> str:
 
 # ---------------------------------------------------------------- 变成页签上那一组
 
-def verdict_of(record: dict | None, *, has_products: bool = True) -> Verdict:
-    """存着的判断 → `capability.Verdict`（页签、卡片、AI 工具照旧摆）。没判过的、没判成的都写「判断不了」。"""
+def verdict_of(record: dict | None, *, has_products: bool = True, sizes=None) -> Verdict:
+    """存着的判断 → `capability.Verdict`（页签、卡片、AI 工具照旧摆）。没判过的、没判成的都写「判断不了」。
+    `sizes`（这一单逐行的宽、高）给了的话，存着的理由里比大小说反了的不摆（2026-10-20：比大小那道闸门之前存下的判断
+    照样要核；这种产品的结论按剩下那几条重算，一条都不剩写「判断不了」）。"""
     v = Verdict()
     if record is None:
         if not has_products:
@@ -533,16 +627,25 @@ def verdict_of(record: dict | None, *, has_products: bool = True) -> Verdict:
         if not isinstance(p, dict):
             continue
         status = p.get("verdict") if p.get("verdict") in counts else UNKNOWN
-        counts[status] += 1
         rows = [r for r in p.get("reasons") or [] if isinstance(r, dict)]
+        if sizes:
+            kept = [r for r in rows if not (r.get("verdict") in (CONFIRM, OUTSOURCE)
+                                            and false_comparison(str(r.get("why") or ""), str(r.get("quote") or ""),
+                                                                 sizes))]
+            if len(kept) != len(rows):
+                rows = kept or [{"verdict": UNKNOWN, "why": "", "quote": ""}]
+                status = max((r.get("verdict") for r in rows if r.get("verdict") in counts),
+                             key=lambda s: _RANK[s], default=UNKNOWN)
+        counts[status] += 1
         # 一种产品下的理由结论不一样时（能做的尺寸 + 外协的工序），每条前面写它自己的结论
         mixed = len({r.get("verdict") for r in rows if r.get("verdict")}) > 1
-        reasons = [t for t in (_reason_text(r, mixed) for r in rows) if t]
+        items = [(r.get("verdict"), t) for r, t in ((r, _reason_text(r, mixed)) for r in rows) if t]
+        reasons = [t for _v, t in items]
         try:
             n_lines = int(lines.get(p.get("product"), 0) or 0)
         except (TypeError, ValueError):
             n_lines = 0
-        groups.append(GroupVerdict(str(p.get("product") or ""), status, n_lines, reasons))
+        groups.append(GroupVerdict(str(p.get("product") or ""), status, n_lines, reasons, items))
     v.groups = sorted(groups, key=lambda g: -_RANK.get(g.status, 0))
     total = len(groups)
     if counts[OUTSOURCE]:
@@ -584,4 +687,4 @@ def _reason_text(r: dict, mixed: bool) -> str:
 __all__ = ["Job", "prepare", "judge", "gate", "store", "stored_for", "verdict_of", "params", "enabled",
            "product_groups", "payload_text", "knowledge_for", "needs_judging", "new_files", "file_ids", "finish",
            "no_knowledge_record", "order_key", "NOT_YET", "NO_KNOWLEDGE_SAID", "KEY_PREFIX", "ORDER_PREFIX",
-           "DEFAULTS"]
+           "DEFAULTS", "false_comparison", "sizes_of"]

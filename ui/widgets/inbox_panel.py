@@ -433,14 +433,16 @@ class InboxPanel(QWidget):
                     expanded[_group_key(sub.text(0))] = sub.isExpanded()
         self._tree.clear()
         pieces = list(getattr(result, "products", None) or ())
+        # 工艺审核与工厂能不能做摆在最上面（2026-10-20 用户：「工艺审查的结果并没有显示」——原先排在几组清单之后，
+        # 三四十行以下，页签露出来的那一截里根本看不到）
+        self._review(result, expanded)
+        self._capability(result, expanded)
         for name, rows in result.groups():
             group = self._group(f"{name}（{len(rows)}）")
             for r in rows:
                 self._row(group, r, pieces, expanded)
             # 「不算缺」与「不用问 / 待定 / 可不填」缺省收起（哪几组由 service 定，`InboxResult.folded`）
             group.setExpanded(expanded.get(name, not result.folded(name)))
-        self._review(result, expanded)
-        self._capability(result, expanded)
         notes = list(result.notes) + ([ai_said] if ai_said else [])
         if notes:
             group = self._group("说明")
@@ -521,8 +523,14 @@ class InboxPanel(QWidget):
             it.setExpanded(expanded.get(_group_key(it.text(0)), False))
 
     def _review(self, result, expanded: dict) -> None:
-        """工艺审核（2026-10-19，`bll/inbox/process_review`）：一片一行——编号 · 尺寸 / 结论 / 理由（数据，不是说明）。
-        参数表那一头的事实（还没读出来 / 知识库里没有）与知识库里没写的参数各一行。"""
+        """工艺审核（2026-10-19，`bll/inbox/process_review`）：按结论分几组（外协 / 要确认 / 判断不了 / 能做），
+        每组下面一片一行——编号 · 尺寸 × 数量 / 玻璃配置 / 理由（数据，不是说明）。参数表那一头的事实（还没读出来 /
+        知识库里没有）与知识库里没写的参数各一行。
+
+        2026-10-20 按结论分组：几十上百片平铺下来，外协的那两片埋在能做的中间；外协与要确认缺省展开，
+        判断不了与能做缺省收着（人展开过的照人的来）。"""
+        from bll.inbox.capability import CONFIRM, OK, OUTSOURCE, UNKNOWN
+
         rv = getattr(result, "review", None)
         if rv is None:
             return
@@ -531,12 +539,16 @@ class InboxPanel(QWidget):
             it = QTreeWidgetItem(group, [rv.note, "", ""])
             it.setFirstColumnSpanned(True)
             item_data_tip(it, rv.note, 0)
+        by_status: dict = {}
         for r in rv.rows:
-            head = f"{r.no} · {r.size}" + (f" × {r.qty}" if r.qty else "")
-            it = QTreeWidgetItem(group, [head, r.status_zh, "；".join(r.reasons)])
-            tip = "\n".join([head, r.name or "", r.status_zh] + list(r.reasons))
-            for c in range(len(_COLUMNS)):
-                item_data_tip(it, tip, c)
+            by_status.setdefault(r.status, []).append(r)
+        for status in (OUTSOURCE, CONFIRM, UNKNOWN, OK):
+            rows = by_status.pop(status, [])
+            if rows:
+                self._review_status(group, rows, rows[0].status_zh,
+                                    expanded.get(rows[0].status_zh, status in (OUTSOURCE, CONFIRM)))
+        for rows in by_status.values():            # 认不得的结论码：照原样另摆一组，不丢
+            self._review_status(group, rows, rows[0].status_zh, expanded.get(rows[0].status_zh, True))
         if rv.missing:
             sub = QTreeWidgetItem(group, [f"知识库里没写的参数（{len(rv.missing)}）", "", ""])
             sub.setFirstColumnSpanned(True)
@@ -545,6 +557,23 @@ class InboxPanel(QWidget):
                 item_data_tip(pi, title, 0)
             sub.setExpanded(expanded.get("知识库里没写的参数", False))
         group.setExpanded(expanded.get("工艺审核", True))
+
+    @staticmethod
+    def _review_status(group: QTreeWidgetItem, rows: list, zh: str, opened: bool) -> None:
+        """工艺审核下面结论相同的那几片：「外协（2 片）」一行，下面一片一行。"""
+        sub = QTreeWidgetItem(group, [f"{zh}（{len(rows)} 片）", "", ""])
+        sub.setFirstColumnSpanned(True)
+        sub.setData(0, _ROLE, None)
+        for r in rows:
+            # 编号一格、尺寸 × 数量与配置一格（第一列窄、又缩进了两层，编号与尺寸挤在一起时尺寸被截掉）
+            size = r.size + (f" × {r.qty}" if r.qty else "")
+            what = "　".join(x for x in (size, r.name or "") if x)
+            reasons = "；".join(r.reasons)
+            it = QTreeWidgetItem(sub, [r.no, what, reasons])
+            tip = "\n".join([f"{r.no} · {size}", r.name or "", r.status_zh] + list(r.reasons))
+            for c in range(len(_COLUMNS)):
+                item_data_tip(it, tip, c)
+        sub.setExpanded(opened)
 
     def _capability(self, result, expanded: dict) -> None:
         cap = result.capability

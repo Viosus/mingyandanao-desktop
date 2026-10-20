@@ -61,7 +61,9 @@ def shown(conn):
 def test_groups_rows_and_tooltips(shown):
     panel, _ = shown
     groups = [panel.tree().topLevelItem(i).text(0) for i in range(panel.tree().topLevelItemCount())]
-    assert groups[0].startswith("没收到（") and any(g.startswith("有冲突（") for g in groups)
+    # 2026-10-20 起工艺审核与工厂能不能做排在最上面（用户：「工艺审查的结果并没有显示」），清单那几组跟在后面
+    assert groups[0].startswith("工艺审核：") and groups[1].startswith("工厂能不能做：")
+    assert groups[2].startswith("没收到（") and any(g.startswith("有冲突（") for g in groups)
     # 2026-10-15 起工厂能不能做由 AI 照知识库判：这份临时库里一页公司知识都没有，那一组照实说判断不了
     assert any(g.startswith("工厂能不能做：") and "判断不了" in g for g in groups)
     sm = panel.row_for("salesman")

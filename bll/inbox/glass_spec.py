@@ -12,6 +12,13 @@
   收件箱里没写就是「国产还是进口没写」。胶片颜色同理，只认原文写了的。
 
 读不出的配置（空、没有一片玻璃）如实交 `unreadable`，调用方说「这几行的配置读不出」，不猜加工方式。
+
+2026-10-20（用户报两单工艺审核错审）补两处：
+- **「/」也是分层的记号**：委外单 / 家装单上写「12mm超白(平钢.均质)/3.04PVB/12mm超白(平钢.均质)」，原先整条读不出、
+  每一片都「判断不了」。后面紧跟数字的「/」当「+」（「QDE11-58」「1/2」这种不跟在段尾、不受影响的写法照旧）。
+- **读出来的厚度超过 60mm 就不是玻璃配置**：AI 读图纸文字时把整行「926*3332*15mm=2件」当成了规格，`parse_layers`
+  照「段首数字是厚度」读出一片 926mm 的玻璃，工艺审核就报「原片厚度 926mm 不在常用厚度里」。哪一片都没有这么厚的玻璃，
+  如实交 `unreadable`（多半是把尺寸当成了配置），不拿它判。
 """
 
 from __future__ import annotations
@@ -30,6 +37,10 @@ _ARGON_RE = re.compile(r"\d(?:\.\d+)?\s*(?:mm)?\s*A\s*r", re.IGNORECASE)
 _FILM_COLOR_RE = re.compile(r"(透明|白色|黑色|茶色|瓷白|浅灰|灰色|蓝色|绿色|乳白)")
 # 整条末尾那种描述词：「钢化中空玻璃」「钢化夹层」「钢化夹胶玻璃」
 _TAIL_TEMPER_RE = re.compile(r"(半钢化|钢化)\s*(?:夹层|夹胶|中空|双中空|玻璃)")
+#: 「…)/3.04PVB/12mm…」：后面紧跟数字的「/」是分层记号，当「+」
+_SLASH_LAYER_RE = re.compile(r"\s*/\s*(?=\d)")
+#: 一片玻璃最厚也到不了这个数（毫米）；读出来超过它，读的就不是配置（多半是尺寸）
+MAX_PANE_MM = 60.0
 
 
 @dataclass
@@ -110,9 +121,13 @@ def read(config: str) -> GlassSpec:
     if not text:
         out.unreadable = "没写玻璃配置"
         return out
-    layers = parse_layers(text)
+    layers = parse_layers(_SLASH_LAYER_RE.sub("+", text))
     if not layers.panes:
         out.unreadable = "读不出这条配置里的玻璃"
+        return out
+    thick = [p.thickness_mm for p in layers.panes if p.thickness_mm and p.thickness_mm > MAX_PANE_MM]
+    if thick:
+        out.unreadable = f"读出来的厚度 {fmt_mm(thick[0])}mm 不像玻璃厚度"
         return out
     for p in layers.panes:
         coat = p.coat

@@ -445,8 +445,14 @@ def test_the_tool_and_the_panel_show_each_piece(tmp_path) -> None:
     groups = {tree.topLevelItem(i).text(0): tree.topLevelItem(i) for i in range(tree.topLevelItemCount())}
     name = next(k for k in groups if k.startswith("工艺审核："))
     assert name == "工艺审核：2 片能做、1 片外协"
-    rows = [(groups[name].child(j).text(0), groups[name].child(j).text(1)) for j in range(groups[name].childCount())]
-    assert ("BL-2 · 5000 × 2000 × 1", "外协") in rows and ("BL-1 · 1200 × 2400 × 1", "能做") in rows
+    # 2026-10-20 起按结论分组（「外协（1 片）」下面一片一行：编号 / 尺寸 × 数量 + 配置 / 理由）
+    rows = {}
+    for j in range(groups[name].childCount()):
+        sub = groups[name].child(j)
+        for k in range(sub.childCount()):
+            rows[sub.child(k).text(0)] = (sub.text(0), sub.child(k).text(1))
+    assert rows["BL-2"][0] == "外协（1 片）" and rows["BL-2"][1].startswith("5000 × 2000 × 1")
+    assert rows["BL-1"][0] == "能做（2 片）" and rows["BL-1"][1].startswith("1200 × 2400 × 1")
     sig_before = panel._shown_sig                          # noqa: SLF001
     pr.store(conn, _record(_filled_plant() | {"equipment": _filled_plant()["equipment"]}), inbox_settings())
     panel.show_result(service.evaluate(conn, oid, model_evidence=[], plant={}))
