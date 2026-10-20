@@ -161,9 +161,14 @@ class DeliverActivity(PageActivity):
             return
         self._db_why = ""
         try:
+            from bll.store.customer_overview import visible_files_cond
+
+            # 只看已确认文件夹的账号（2026-10-20）：只列挂在已确认的单上的导出文书
+            seen, seen_params = visible_files_cond()
             rows = [dict(r) for r in conn.execute(
                 "SELECT id, src_path, archive_path, oss_key, kind, created_at FROM files"
-                " WHERE doc_kind = 'export' ORDER BY id DESC LIMIT 200")]
+                " WHERE doc_kind = 'export'" + (f" AND {seen}" if seen else "")
+                + " ORDER BY id DESC LIMIT 200", seen_params)]
         finally:
             conn.close()
         self._rows = rows

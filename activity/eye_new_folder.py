@@ -205,6 +205,17 @@ class NewFolderPanel(QWidget):
         upload_tasks.run_task(self, job, label="正在读客户名册", on_done=done,
                               transfer=False, ask_on_quit=False)
 
+    def _sync_create_btn(self) -> None:
+        """「新建」那颗：正在建时灰着；只看已确认文件夹的账号也灰着（2026-10-20，`bll/auth/limits.py`——
+        建出来是草稿、他自己看不见）。灰着不说为什么（铁律 12）；闸门本身在 `order_ops.create_order`。"""
+        from bll.auth import limits
+
+        self._create_btn.setEnabled(not self._busy and not limits.confirmed_only())
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        self._sync_create_btn()          # 登录换人之后再露面要对一遍
+        super().showEvent(event)
+
     def _on_create(self) -> None:
         if self._busy:
             return
@@ -236,7 +247,7 @@ class NewFolderPanel(QWidget):
             return (oid, no), (f"{said}{summary}" if summary else said), True
 
         self._busy = True
-        self._create_btn.setEnabled(False)
+        self._sync_create_btn()
         self._spinner.start()
         self._say("正在新建")
         upload_tasks.run_task(self, job, label="正在新建订单文件夹", on_done=self._on_created)
@@ -244,7 +255,7 @@ class NewFolderPanel(QWidget):
     def _on_created(self, payload, said: str, ok: bool) -> None:
         try:
             self._busy = False
-            self._create_btn.setEnabled(True)
+            self._sync_create_btn()
             self._spinner.stop()
         except RuntimeError:
             return                       # 面板已经没了（关主窗口时）

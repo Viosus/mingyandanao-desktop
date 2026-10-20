@@ -44,8 +44,11 @@ class FormFlowMixin:
         picked_newest = False
         try:
             if order_id is None:
+                from bll.auth import limits   # 只看已确认文件夹的账号（2026-10-20）：只从他看得见的单里挑
+
                 row = conn.execute(
-                    "SELECT id FROM orders ORDER BY id DESC LIMIT 1").fetchone()
+                    "SELECT id FROM orders WHERE 1 = 1" + limits.order_clause()
+                    + " ORDER BY id DESC LIMIT 1").fetchone()
                 order_id = int(row["id"]) if row else None
                 # 没点名哪一单就按最新录入的那一单预填——这是替人选的，要说出来（P5 复核）
                 picked_newest = order_id is not None

@@ -153,8 +153,11 @@ class ChatSidePanel(QFrame):
         box = self._sections["context"]
         _clear(box)
 
+        from bll.auth import limits   # 只看已确认文件夹的账号（2026-10-20）：只摆他看得见的单
+
         row = conn.execute(
-            "SELECT contract_no, customer FROM orders ORDER BY id DESC LIMIT 1"
+            "SELECT contract_no, customer FROM orders WHERE 1 = 1" + limits.order_clause()
+            + " ORDER BY id DESC LIMIT 1"
         ).fetchone()
         if row is None:
             box.addWidget(_note("没有订单"))

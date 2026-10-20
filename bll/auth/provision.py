@@ -199,8 +199,7 @@ def login_and_provision(username: str, password: str, *,
     server_id = ""
     try:
         with httpx.Client(trust_env=False, timeout=timeout, transport=transport) as client:
-            r = client.post(base + _LOGIN_PATH, json={
-                "username": username, "password": password, "client": "desktop"})
+            r = client.post(base + _LOGIN_PATH, json=service.login_payload(username, password))
             if r.status_code in (400, 401, 403):
                 # 服务器给了中文原因就照说（glassauth 的 403 是「账号已停用」，不是密码错）
                 return False, [service._rejection_detail(r) or "账号或密码不对。"], ""

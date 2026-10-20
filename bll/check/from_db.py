@@ -32,8 +32,12 @@ from schemas.order import CheckReport
 
 
 def pick_order_id(conn: sqlite3.Connection) -> int | None:
-    """没指定订单时挑一个：最新的那个。库里没有订单就返回 None。"""
-    row = conn.execute("SELECT id FROM orders ORDER BY id DESC LIMIT 1").fetchone()
+    """没指定订单时挑一个：最新的那个。库里没有订单就返回 None。
+    只看已确认文件夹的账号（2026-10-20，bll/auth/limits.py）只从他看得见的单里挑。"""
+    from bll.auth import limits
+
+    row = conn.execute("SELECT id FROM orders WHERE 1 = 1" + limits.order_clause()
+                       + " ORDER BY id DESC LIMIT 1").fetchone()
     return int(row["id"]) if row else None
 
 

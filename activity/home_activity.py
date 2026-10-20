@@ -299,12 +299,24 @@ class HomeActivity(PageDragFeedback, PageActivity):
     def rebuild_actions(self) -> None:
         """按配置与已注册的页面重摆卡片（壳层把页面都建好之后调一次）。"""
         cards = []
+        self._qa_cards = {}
         for action in registry(self.available_pages):
             card = QuickActionCard(action.key, action.title, action.icon)
             card.clicked.connect(lambda _=False, k=action.key: self.run_quick_action(k))
             cards.append(card)
+            self._qa_cards[action.key] = card
         self._qa_row.set_cards(cards)
         self._qa_row.setVisible(bool(cards))
+        self._sync_quick_limits()
+
+    def _sync_quick_limits(self) -> None:
+        """「新建订单文件夹」那张卡：只看已确认文件夹的账号灰掉（2026-10-20，`bll/auth/limits.py`）。
+        登录换人之后进首页（`refresh`）再对一遍。"""
+        from bll.auth import limits
+
+        card = getattr(self, "_qa_cards", {}).get("new_order_folder")
+        if card is not None:
+            card.setEnabled(not limits.confirmed_only())
 
     def run_quick_action(self, key: str) -> str:
         """点一张卡。返回那一句（给 AI 与用例）；**跳了页就不写到首页上**：那一句是目标页回给
@@ -451,6 +463,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
 
     def refresh(self, force: bool = False) -> None:
         """进首页（`on_enter`）与点「刷新」时列一遍：交给资源页那一份去列（查库、补号都在那边）。
+        「新建订单文件夹」那张卡灰不灰也在这一下对一遍（2026-10-20，`_sync_quick_limits`）。
 
         进门那一下**该重列才重列**（`feed.refresh()` 缺省：从没列过、库里的东西变了、或过期了；
         2026-09-25 切页卡顿那一轮）；点「刷新」是人明说了要列，`force=True` 一定列。
@@ -458,6 +471,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
         会后待办也在这一下拉（`refresh_meetings()`，拉不拉由它按过期判）；那颗「刷新」键管的是
         订单文件夹，不替它强拉。
         """
+        self._sync_quick_limits()
         todos = self._todo_feed
         if todos is not None:
             try:

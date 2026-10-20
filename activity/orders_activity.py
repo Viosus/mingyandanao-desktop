@@ -1414,9 +1414,17 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         不刷就会把「列不出」说成「没找到」（2026-09-15「列不出不等于没有」）。重进本页照旧整页刷新。
         """
         params = params or {}
+        self._sync_new_order_btn()
         if not self._apply_params_relists(params):
             self.refresh()
         return self.apply_params(params)
+
+    def _sync_new_order_btn(self) -> None:
+        """「新建合同号」那颗键：只看已确认文件夹的账号灰掉（2026-10-20，`bll/auth/limits.py`；
+        建出来是草稿、他自己看不见）。灰着不说为什么（铁律 12）。闸门本身在 `order_ops.create_order`。"""
+        from bll.auth import limits
+
+        self._new_order_btn.setEnabled(not limits.confirmed_only())
 
     def on_leave(self) -> None:
         """离开本页：还在后台取的文件取回来不再打开（`file_fetch.supersede`，2026-10-04 复核）——
@@ -1590,6 +1598,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         # 整页刷新摆的比还在后台读的那两趟新（2026-10-04 W13）：首页那一趟列的文件夹、进文件夹那一趟读的
         # 文件与概况，晚到了一律不摆（收件箱那半照摆，见 `_on_folder_loaded`）；文件那一排键这一遍摆完就算数
         self._supersede_background_loads()
+        self._sync_new_order_btn()
         try:
             from bll.store import customer_overview, db, order_filter
 
@@ -2198,7 +2207,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if oid is not None:
             return self._order_panel_data(conn, oid)
         counts: dict = {}
-        if filters is not None and filters.is_empty() is False:
+        from bll.auth import limits
+
+        # 只看已确认文件夹的账号（2026-10-20）：没有检索条件时也只列他看得见的那几单的更改记录
+        if (filters is not None and filters.is_empty() is False) or limits.confirmed_only():
             ids = [int(o["id"]) for o in order_rows if o.get("id") is not None]
             logs = changelog.list_changes(conn, order_ids=ids)
         else:
@@ -3509,7 +3521,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._set_list_view()
         ok, note = self._ensure_visible(oid)
         if not ok:
-            if not note and (self._filters is None or not self._orders_listed):
+            from bll.auth import limits
+
+            if (not note or note.endswith(limits.HIDDEN_TAIL + "。")) and (
+                    self._filters is None or not self._orders_listed):
                 # 库里没有这一单，而本页从没列过（`on_enter` 为点名一单跳过了先刷那一遍）：整页列一遍，
                 # 别留一张什么都没有的空白页——那看着像库是空的（2026-10-04 复核）。只在找不到时多这一遍
                 self.refresh()
@@ -4154,6 +4169,13 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._clear_locating_filters()
             if self._order_listable(conn, oid):
                 return True, "检索栏里原先的条件把这一单筛掉了，为了看到它，已清掉检索栏里的筛选条件"
+            from bll.auth import limits
+
+            # 只看已确认文件夹的账号（2026-10-20）：库里有、只是他看不见——照实说，别说成「找不到」
+            if limits.confirmed_only() and conn.execute(
+                    "SELECT 1 FROM orders WHERE id = ?", (int(oid),)).fetchone() is not None:
+                self._restore_boxes(boxes, before)
+                return False, limits.HIDDEN_SAID + "。"
         except Exception:  # noqa: BLE001 - 读到一半断了（驱动的英文报错）：原文进日志，界面说人话
             _log.exception("资源页定位一单时读库出错")
             self._restore_boxes(boxes, before)

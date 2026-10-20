@@ -299,11 +299,32 @@ def find_order_by_any_no(conn: sqlite3.Connection, text: str) -> dict | None:
     if not text:
         return None
     hit = find_order(conn, text)
-    if hit is not None:
-        return hit
-    row = conn.execute("SELECT * FROM orders WHERE doc_no = ? ORDER BY id LIMIT 1",
-                       (normalize_doc_no(text),)).fetchone()
-    return dict(row) if row is not None else None
+    if hit is None:
+        row = conn.execute("SELECT * FROM orders WHERE doc_no = ? ORDER BY id LIMIT 1",
+                           (normalize_doc_no(text),)).fetchone()
+        hit = dict(row) if row is not None else None
+    # 只看已确认文件夹的账号（2026-10-20，bll/auth/limits.py）：他看不见的那一单当找不到——只有 AI 工具用这个函数，
+    # 话由 `missing_order_said` 说（说的是「不在你能看的范围里」，不说「库里没有」）。查重用的 `find_order` 不筛
+    from bll.auth import limits
+
+    if hit is not None and not limits.order_visible(hit.get("status")):
+        return None
+    return hit
+
+
+def missing_order_said(conn: sqlite3.Connection, text: str, tail: str = "") -> str:
+    """`find_order_by_any_no` 找不到时说的那句：真没有就说没有；有、但这个账号看不见就照实说不在范围里（2026-10-20）。"""
+    text = (text or "").strip()
+    from bll.auth import limits
+
+    if limits.confirmed_only():
+        hit = find_order(conn, text)
+        if hit is None:
+            row = conn.execute("SELECT id FROM orders WHERE doc_no = ? LIMIT 1", (normalize_doc_no(text),)).fetchone()
+            hit = row is not None
+        if hit:
+            return f"合同号或单据号「{text}」那一单不在你能看的范围里（只看已确认的订单文件夹）{tail}"
+    return f"没有找到合同号或单据号「{text}」{tail}"
 
 
 def create_order(conn: sqlite3.Connection, *, customer: str, project_name: str = "",
@@ -312,7 +333,13 @@ def create_order(conn: sqlite3.Connection, *, customer: str, project_name: str =
     """新建一个单号。contract_no 留空 = 按默认规则出号。返回 (order_id, 单号)。
 
     参数不合规抛 ValueError（中文原因）；同号已存在也抛，绝不静默复用。
+    只看已确认文件夹的账号不能新建（2026-10-20，`bll/auth/limits.py`：新单是草稿，他自己看不见）——
+    闸门在这一处，资源页、首页、眼睛小窗、AI 的 `create_order` 都走它。
     """
+    from bll.auth import limits
+
+    if limits.confirmed_only():
+        raise ValueError(limits.NEW_FOLDER_SAID + "。")
     customer = (customer or "").strip()
     if not customer:
         raise ValueError("客户名不能为空：合同号要归到某个客户名下。")
@@ -410,10 +437,18 @@ def adopt_order(conn: sqlite3.Connection, no: str, *, customer: str = "", projec
 def orders_for_selector(conn: sqlite3.Connection, names: list[str]) -> list[dict]:
     """接单页单号选择器：某客户（names 为空 = 全部）的订单，最近的在前。"""
     clean = [n for n in (names or []) if n and n.strip()]
-    where, params = "", []
+    conds, params = [], []
     if clean:
-        where = f" WHERE customer IN ({','.join('?' * len(clean))})"
-        params = clean
+        conds.append(f"customer IN ({','.join('?' * len(clean))})")
+        params = list(clean)
+    # 只看已确认文件夹的账号（2026-10-20，bll/auth/limits.py）：合同号补全、检索栏锁单、「归到合同号」、
+    # 首页挑文件夹那扇窗、对话「解析入库挂哪一单」都从这里取，别的状态的单一律不列
+    from bll.auth import limits
+
+    if limits.confirmed_only():
+        conds.append("status = ?")
+        params.append(limits.CONFIRMED)
+    where = f" WHERE {' AND '.join(conds)}" if conds else ""
     rows = conn.execute(
         "SELECT id, contract_no, doc_no, customer, project_name, status, order_date, delivery_date"
         f" FROM orders{where} ORDER BY order_date DESC, id DESC", params)

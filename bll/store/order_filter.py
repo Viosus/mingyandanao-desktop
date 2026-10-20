@@ -75,6 +75,14 @@ def build_task_sheet_where(
     conds: list[str] = []
     params: list = []
 
+    # 只看已确认文件夹的账号（2026-10-20，bll/auth/limits.py）：只看挂在已确认的单上的任务单。
+    # 资源页按任务单号 / 业务员筛文件夹、关键词定位、导出台账、AI 查任务单都走这一份 WHERE
+    from bll.auth import limits
+
+    if limits.confirmed_only():
+        conds.append("order_id IN (SELECT id FROM orders WHERE status = ?)")
+        params.append(limits.CONFIRMED)
+
     names = [n for n in (customer_names or ()) if _clean(n)]
     if names:
         conds.append(f"customer IN ({','.join('?' * len(names))})")
@@ -272,9 +280,11 @@ def resolve_filters(conn: sqlite3.Connection, **raw) -> LedgerFilter:
     if order_no:
         # 单号框同时认「单号」与「单据号」（2026-09-07：单据号与单号一一对应、对应整个文件夹，
         # 拿着 S 打头的单据号也要能找到那一单）
+        from bll.auth import limits   # 只看已确认文件夹的账号（2026-10-20）：别的状态的单不进这一组
+
         order_ids = tuple(int(r[0]) for r in conn.execute(
-            "SELECT id FROM orders WHERE contract_no LIKE ? OR doc_no LIKE ? ORDER BY id",
-            (f"%{order_no}%", f"%{order_no}%")))
+            "SELECT id FROM orders WHERE (contract_no LIKE ? OR doc_no LIKE ?)" + limits.order_clause()
+            + " ORDER BY id", (f"%{order_no}%", f"%{order_no}%")))
 
     return LedgerFilter(
         customer=customer, customer_names=names, order_no=order_no, order_ids=order_ids,

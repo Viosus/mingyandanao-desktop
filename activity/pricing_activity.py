@@ -421,7 +421,10 @@ class PricingActivity(PageActivity):
         from bll.pricing.engine import latest_quote_id, load_quote, quote_for_order
 
         if self._order_id is None:
-            row = conn.execute("SELECT id FROM orders ORDER BY id DESC LIMIT 1").fetchone()
+            from bll.auth import limits   # 只看已确认文件夹的账号（2026-10-20）：只从他看得见的单里挑
+
+            row = conn.execute("SELECT id FROM orders WHERE 1 = 1" + limits.order_clause()
+                               + " ORDER BY id DESC LIMIT 1").fetchone()
             self._order_id = int(row["id"]) if row else None
         if self._order_id is None:
             self._quote = None

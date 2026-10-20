@@ -127,14 +127,14 @@ def _price_ok() -> bool:
 
 def _find_order(conn, args: dict) -> tuple[dict | None, str]:
     """按合同号或单据号找一单：(订单, 找不到时那一句)。"""
-    from bll.store.order_ops import find_order_by_any_no
+    from bll.store.order_ops import find_order_by_any_no, missing_order_said
 
     text = str(args.get("order_no") or "").strip()
     if not text:
         return None, "参数缺失：order_no（合同号或单据号）"
     order = find_order_by_any_no(conn, text)
     if order is None:
-        return None, f"没有找到合同号或单据号「{text}」"
+        return None, missing_order_said(conn, text, "")
     return order, ""
 
 

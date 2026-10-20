@@ -126,6 +126,12 @@ def search_files(conn: sqlite3.Connection, args: dict) -> str:
         # 只给到日子的时候把那一整天算进去（created_at 是「2026-10-14 09:30:00」这样的串）
         where.append("f.created_at <= ?")
         params.append(date_to + (" 23:59:59" if len(date_to) <= 10 else ""))
+    from bll.store.customer_overview import visible_files_cond
+
+    seen, seen_params = visible_files_cond("f")   # 只看已确认文件夹的账号（2026-10-20）：同资源页「所有文件」
+    if seen:
+        where.append(seen)
+        params += seen_params
     sql_where = (" WHERE " + " AND ".join(where)) if where else ""
     base = (" FROM files f LEFT JOIN orders o ON o.id = f.order_id" + sql_where)
     total = conn.execute("SELECT COUNT(*) AS n" + base, tuple(params)).fetchone()
@@ -157,10 +163,16 @@ def search_files(conn: sqlite3.Connection, args: dict) -> str:
 def _file_rows(conn, ids: list[int]) -> dict[int, dict]:
     if not ids:
         return {}
+    from bll.store.customer_overview import hidden_file_ids
+
     marks = ",".join("?" * len(ids))
-    return {int(r["id"]): dict(r) for r in conn.execute(
+    rows = {int(r["id"]): dict(r) for r in conn.execute(
         "SELECT f.id, f.src_path, f.archive_path, f.oss_key, f.doc_kind, o.contract_no"
         f" FROM files f LEFT JOIN orders o ON o.id = f.order_id WHERE f.id IN ({marks})", tuple(ids))}
+    # 只看已确认文件夹的账号（2026-10-20）：他看不见的那几份当库里没有（删、改单据类型都不碰）
+    for fid in hidden_file_ids(conn, list(rows)):
+        rows.pop(fid, None)
+    return rows
 
 
 def file_delete(conn: sqlite3.Connection, args: dict) -> str:
@@ -250,7 +262,7 @@ def preview_order_delete(conn: sqlite3.Connection, args: dict) -> list[str]:
 def order_rename(conn: sqlite3.Connection, args: dict) -> str:
     """把一单的合同号换成另一个（临时号 LS 换成 ERP 出的 JX 号这类）。写操作，过确认卡片。
     与资源页「换合同号」同一个函数（`order_ops.rename_order_no`，号的格式与查重都在那里判）。"""
-    from bll.store.order_ops import find_order_by_any_no, rename_order_no
+    from bll.store.order_ops import find_order_by_any_no, missing_order_said, rename_order_no
 
     old = str(args.get("order_no") or "").strip()
     new = str(args.get("new_no") or "").strip()
@@ -258,7 +270,7 @@ def order_rename(conn: sqlite3.Connection, args: dict) -> str:
         return "参数缺失：order_no（现在的合同号或单据号）与 new_no（换成哪个号）都要给"
     row = find_order_by_any_no(conn, old)
     if row is None:
-        return f"没有找到合同号或单据号「{old}」。"
+        return missing_order_said(conn, old, "。")
     try:
         return rename_order_no(conn, int(row["id"]), new)
     except ValueError as exc:
@@ -318,7 +330,7 @@ def file_parse(conn: sqlite3.Connection, args: dict) -> str:
     （2026-10-14 用户「解析入库还是需要的」；`bll/sources/reparse.parse_registered`）。写操作，过确认卡片。
     `order_no` = 挂到哪一单（合同例外：按合同上的合同号自己落单）；不给就照这份文件原来挂的。"""
     from bll.sources.reparse import parse_registered
-    from bll.store.order_ops import find_order_by_any_no
+    from bll.store.order_ops import find_order_by_any_no, missing_order_said
 
     ids = _ints(args.get("file_id"))
     if not ids:
@@ -328,7 +340,7 @@ def file_parse(conn: sqlite3.Connection, args: dict) -> str:
     if order_no:
         row = find_order_by_any_no(conn, order_no)
         if row is None:
-            return f"没有找到合同号或单据号「{order_no}」，没有解析。"
+            return missing_order_said(conn, order_no, "，没有解析。")
         order_id = int(row["id"])
     return parse_registered(conn, ids[0], order_id=order_id).said
 

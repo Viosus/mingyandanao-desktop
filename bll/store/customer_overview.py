@@ -402,6 +402,12 @@ _ORDER_DATE_EXPR = "COALESCE(NULLIF(order_date, ''), SUBSTR(created_at, 1, 10))"
 
 def _orders(conn: sqlite3.Connection, f: LedgerFilter) -> list[dict]:
     conds, params = _customer_conds(f, "orders")
+    # 只看已确认文件夹的账号（2026-10-20，bll/auth/limits.py）：别的状态的单一律不列
+    from bll.auth import limits
+
+    if limits.confirmed_only():
+        conds.append("status = ?")
+        params.append(limits.CONFIRMED)
     if f.order_ids is not None:
         if f.order_ids:
             conds.append(f"id IN ({','.join('?' * len(f.order_ids))})")
@@ -446,6 +452,49 @@ _FILE_REFS: tuple[tuple[str, str], ...] = (
     ("contracts", "file_id"),
     ("contracts", "scan_file_id"),
 )
+
+
+def visible_files_cond(alias: str = "") -> tuple[str, list]:
+    """只看已确认文件夹的账号（2026-10-20，`bll/auth/limits.py`）：一份文件要经五路并集（`_FILE_REFS` +
+    files.order_id）挂在一个**已确认**的单上才列；没归到任何文件夹的、只挂在别的状态的单上的都不列。
+    没有这条限制时回 `("", [])`。`alias` = 查询里 files 表的别名（空 = 直接写列名，拼进 `FROM files` 的查询）。"""
+    from bll.auth import limits
+
+    if not limits.confirmed_only():
+        return "", []
+    col_of = (lambda c: f"{alias}.{c}") if alias else (lambda c: c)
+    ok = "SELECT id FROM orders WHERE status = ?"
+    parts = [f"{col_of('order_id')} IN ({ok})"] + [
+        f"{col_of('id')} IN (SELECT {col} FROM {table} WHERE {col} IS NOT NULL AND order_id IN ({ok}))"
+        for table, col in _FILE_REFS]
+    return "(" + " OR ".join(parts) + ")", [limits.CONFIRMED] * (1 + len(_FILE_REFS))
+
+
+def hidden_file_ids(conn: sqlite3.Connection, ids) -> set[int]:
+    """这几份文件里，只看已确认文件夹的账号**看不见**的那几份（2026-10-20）：挂在至少一单上（五路并集）、
+    而挂着的单没有一单是已确认的。**没挂任何单的不算看不见**——那是他自己刚放进对话、还没归档的文件，
+    按编号读它（AI 的 read_file 这一族）不拦；列表（资源页「所有文件」、Ctrl+K、AI 找文件）照 `visible_files_cond` 只列已确认的。
+    没有这条限制时恒为空集。"""
+    ids = sorted({int(i) for i in ids or [] if i is not None})
+    seen, seen_params = visible_files_cond()
+    if not ids or not seen:
+        return set()
+    hidden: set[int] = set()
+    attached = " OR ".join(["order_id IS NOT NULL"] + [
+        f"id IN (SELECT {col} FROM {table} WHERE {col} IS NOT NULL AND order_id IS NOT NULL)"
+        for table, col in _FILE_REFS])
+    for start in range(0, len(ids), _REACH_CHUNK):
+        chunk = ids[start:start + _REACH_CHUNK]
+        holes = ",".join("?" * len(chunk))
+        hits = conn.execute(
+            f"SELECT id FROM files WHERE id IN ({holes}) AND ({attached}) AND NOT {seen}",
+            (*chunk, *seen_params)).fetchall()
+        hidden.update(int(r["id"] if hasattr(r, "keys") else r[0]) for r in hits)
+    return hidden
+
+
+#: 按编号碰到他看不见的那份文件时说的那句（结果，不指路）
+HIDDEN_FILE_SAID = "这份文件在你看不到的订单文件夹里（只看已确认的订单文件夹）"
 
 
 def _files_where(f: LedgerFilter, *, include_outputs: bool = False,
@@ -513,6 +562,10 @@ def _files_where(f: LedgerFilter, *, include_outputs: bool = False,
     if f.date_to:
         conds.append("created_at <= ?")
         params.append(f.date_to + " 23:59:59")
+    seen, seen_params = visible_files_cond()
+    if seen:
+        conds.append(seen)
+        params += seen_params
     if not conds:
         # 连产物一起要、又什么都不筛：一个条件都没有，拼出来就是「WHERE 」——SQL 当场语法错
         # （2026-10-04 复核：现在没有调用方这么传，`order_file_rows` 与订单概况恒带单号；兜一句以防将来）
@@ -643,12 +696,28 @@ def _files(conn: sqlite3.Connection, f: LedgerFilter, orders: list[dict],
     # 自己没挂单号的文件：经五路并集的另外四路够得着哪一单（见文件头「所属订单那一格」）。
     # 按单号收窄时只认收窄的那几单；列表为空的真没有任何一单够得着它，才写「未归属」。
     scope = set(int(i) for i in f.order_ids) if f.order_ids else None
-    reached = _reaching_orders(
-        conn, [int(r["id"]) for r in rows if r.get("order_id") is None], scope)
+    # 只看已确认文件夹的账号（2026-10-20，bll/auth/limits.py）：文件自己挂的那一单他看不见时当它没挂，
+    # 照另外四路写；另外四路够着的单也只写他看得见的——「所属订单」那一格不许冒出他看不见的合同号
+    from bll.auth import limits
+
+    limited = limits.confirmed_only()
+    shown = (limits.visible_order_ids(conn, [r["order_id"] for r in rows if r.get("order_id") is not None])
+             if limited else None)
+
+    def own(r) -> int | None:
+        oid = r.get("order_id")
+        if oid is None or (shown is not None and int(oid) not in shown):
+            return None
+        return int(oid)
+
+    reached = _reaching_orders(conn, [int(r["id"]) for r in rows if own(r) is None], scope)
+    if limited:
+        ok = limits.visible_order_ids(conn, {o for oids in reached.values() for o in oids})
+        reached = {fid: [o for o in oids if o in ok] for fid, oids in reached.items()}
     # 所属订单不在 orders 里的（没按单号收窄时 orders 本来就不全），一次补查齐。
     # 2026-09-24 以前是逐行各查一次、且只取合同号：资源页不按单号列文件时就是几百次
     # 往返共库，而同一份文件在两条路上显示成「JX-1 · 歇甲庄」与「JX-1」两个样子。
-    wanted = {int(r["order_id"]) for r in rows if r.get("order_id") is not None}
+    wanted = {own(r) for r in rows if own(r) is not None}
     for oids in reached.values():
         wanted.update(oids)
     missing = sorted(wanted - set(order_label))
@@ -660,7 +729,7 @@ def _files(conn: sqlite3.Connection, f: LedgerFilter, orders: list[dict],
             order_label[int(hit["id"])] = _order_label_text(hit["contract_no"], hit["project_name"])
     out: list[dict] = []
     for row in rows:
-        oid = row.get("order_id")
+        oid = own(row)
         if oid is not None:
             label = order_label.get(int(oid), "")
         else:

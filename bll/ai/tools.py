@@ -118,6 +118,8 @@ def _query_task_sheets(conn: sqlite3.Connection, args: dict) -> str:
 
 
 def _get_task_sheet(conn: sqlite3.Connection, args: dict) -> str:
+    from bll.auth import limits   # 只看已确认文件夹的账号（2026-10-20）：只认挂在已确认的单上的任务单
+
     task_no = str(args.get("task_no") or "").strip()
     if not task_no:
         return "参数缺失：task_no（任务单号）"
@@ -125,7 +127,7 @@ def _get_task_sheet(conn: sqlite3.Connection, args: dict) -> str:
         "SELECT id, task_no, quality_grade, customer, project_name, salesman, order_date,"
         " delivery_date, packaging, product_name, process_flow_json, remark_raw,"
         " total_qty, total_area_m2, total_perimeter_m, page_no"
-        " FROM task_sheets WHERE task_no = ?", (task_no,)
+        " FROM task_sheets WHERE task_no = ?" + limits.order_id_clause("order_id"), (task_no,)
     ).fetchone()
     if sheet is None:
         return f"没有找到任务单 {task_no}"
@@ -141,6 +143,10 @@ def _get_task_sheet(conn: sqlite3.Connection, args: dict) -> str:
 
 
 def _search_material_lines(conn: sqlite3.Connection, args: dict) -> str:
+    from bll.auth import limits
+
+    seen = (" AND material_list_id IN (SELECT id FROM material_lists WHERE 1 = 1"
+            + limits.order_id_clause("order_id") + ")") if limits.confirmed_only() else ""
     keyword = str(args.get("keyword") or "").strip()
     limit = min(int(args.get("limit") or 20), 50)
     if not keyword:
@@ -149,9 +155,10 @@ def _search_material_lines(conn: sqlite3.Connection, args: dict) -> str:
         "SELECT sheet_name, seq, glass_no, product_config, width_mm, height_mm, qty,"
         " piece_area_m2, total_area_m2, drawing_no, frame_drawing_no, remark"
         " FROM material_lines"
-        " WHERE glass_no LIKE ? OR product_config LIKE ? OR drawing_no LIKE ?"
-        "    OR frame_drawing_no LIKE ?"
-        " ORDER BY id LIMIT ?",
+        " WHERE (glass_no LIKE ? OR product_config LIKE ? OR drawing_no LIKE ?"
+        "    OR frame_drawing_no LIKE ?)"
+        # 只看已确认文件夹的账号（2026-10-20）：只认挂在已确认的单上的料单
+        + seen + " ORDER BY id LIMIT ?",
         (f"%{keyword}%", f"%{keyword}%", f"%{keyword}%", f"%{keyword}%", limit),
     ))
     # 单价是敏感字段：本工具一律不返回（M4 接权限后按角色放开）
@@ -159,17 +166,21 @@ def _search_material_lines(conn: sqlite3.Connection, args: dict) -> str:
 
 
 def _get_contract(conn: sqlite3.Connection, args: dict) -> str:
+    from bll.auth import limits   # 只看已确认文件夹的账号（2026-10-20）：只认挂在已确认的单上的合同
+
+    seen = limits.order_id_clause("order_id")
     contract_no = str(args.get("contract_no") or "").strip()
     if contract_no:
         row = conn.execute(
             "SELECT contract_no, supplier, customer, order_date, delivery_date,"
-            " total_area_m2, requirements_text FROM contracts WHERE contract_no = ?",
+            " total_area_m2, requirements_text FROM contracts WHERE contract_no = ?" + seen,
             (contract_no,),
         ).fetchone()
     else:
         row = conn.execute(
             "SELECT contract_no, supplier, customer, order_date, delivery_date,"
-            " total_area_m2, requirements_text FROM contracts ORDER BY id DESC LIMIT 1",
+            " total_area_m2, requirements_text FROM contracts WHERE 1 = 1" + seen
+            + " ORDER BY id DESC LIMIT 1",
         ).fetchone()
     if row is None:
         return "库里没有合同记录" if not contract_no else f"没有找到合同 {contract_no}"
@@ -187,6 +198,13 @@ def _run_check(conn: sqlite3.Connection, args: dict) -> str:
     from bll.check.from_db import run_check_from_db
 
     order_id = args.get("order_id")
+    if isinstance(order_id, int):
+        from bll.auth import limits
+
+        if not limits.visible_order_ids(conn, [order_id]):     # 只看已确认文件夹的账号（2026-10-20）
+            hit = conn.execute("SELECT 1 FROM orders WHERE id = ?", (order_id,)).fetchone()
+            if hit is not None:
+                return f"订单编号 {order_id} 那一单{limits.HIDDEN_TAIL}，没有核对"
     run_id, said = run_check_from_db(
         conn, int(order_id) if isinstance(order_id, int) else None)
     if run_id is None:
@@ -222,6 +240,10 @@ def _library_file(conn: sqlite3.Connection, args: dict) -> tuple[str, str, int |
     row = conn.execute("SELECT id FROM files WHERE id = ?", (fid,)).fetchone()
     if row is None:
         return "", f"库里没有编号为 {fid} 的文件。用 order_files 查这一单实际有哪些。", fid
+    from bll.store.customer_overview import HIDDEN_FILE_SAID, hidden_file_ids
+
+    if fid in hidden_file_ids(conn, [fid]):     # 只看已确认文件夹的账号（2026-10-20）
+        return "", f"{HIDDEN_FILE_SAID}，没有打开（编号 {fid}）。", fid
     from bll.store import blobs
 
     path, note = blobs.materialize(conn, {"id": fid})
@@ -293,14 +315,14 @@ def _order_files(conn: sqlite3.Connection, args: dict) -> str:
     """
     from bll.store import blobs
     from bll.store.customer_overview import doc_kind_zh, order_file_rows
-    from bll.store.order_ops import find_order_by_any_no
+    from bll.store.order_ops import find_order_by_any_no, missing_order_said
 
     text = str(args.get("order_no") or "").strip()
     if not text:
         return "参数缺失：order_no（合同号或单据号）"
     order = find_order_by_any_no(conn, text)
     if order is None:
-        return f"没有找到合同号或单据号「{text}」"
+        return missing_order_said(conn, text, "")
     rows = order_file_rows(conn, int(order["id"]), include_outputs=True)
     if not rows:
         return f"合同号 {order.get('contract_no') or '未提供'} 名下库里没有登记任何文件。"
@@ -439,9 +461,12 @@ def _excel_set_cells(conn: sqlite3.Connection, args: dict) -> str:
 
 
 def _get_check_report(conn: sqlite3.Connection, args: dict) -> str:
+    from bll.auth import limits   # 只看已确认文件夹的账号（2026-10-20）
+
     limit = min(int(args.get("limit") or 30), 100)
     run = conn.execute(
-        "SELECT id, started_at, passed, summary FROM check_runs ORDER BY id DESC LIMIT 1"
+        "SELECT id, started_at, passed, summary FROM check_runs WHERE 1 = 1"
+        + limits.order_id_clause("order_id") + " ORDER BY id DESC LIMIT 1"
     ).fetchone()
     if run is None:
         return "还没有核对记录（先在资源页导入单据并跑核对）"
@@ -613,9 +638,13 @@ def _update_order_field(conn: sqlite3.Connection, args: dict) -> str:
     why = validate_order_field(fld, value)      # 日期格式 / 客户名不许抹空（2026-09-04）
     if why:
         return why
-    row = conn.execute("SELECT id FROM orders WHERE contract_no = ?", (contract_no,)).fetchone()
+    row = conn.execute("SELECT id, status FROM orders WHERE contract_no = ?", (contract_no,)).fetchone()
     if row is None:
         return f"没有找到合同号为 {contract_no} 的订单"
+    from bll.auth import limits
+
+    if not limits.order_visible(row["status"]):    # 只看已确认文件夹的账号（2026-10-20）
+        return f"合同号「{contract_no}」那一单{limits.HIDDEN_TAIL}，没有改"
     if fld == "status":
         # 状态走界面同一个口子（2026-10-12）：只收那五个、记变更日志
         from bll.store.order_ops import set_status
@@ -709,14 +738,14 @@ def _get_order(conn: sqlite3.Connection, args: dict) -> str:
     """按单号或单据号查一单（只读）：基本信息、名下单据数量、归档文件夹在哪（2026-09-07：
     「拿着单据号能到那一单的整个文件夹」——AI 要答得出路径）。"""
     from bll.store.customer_overview import order_summary
-    from bll.store.order_ops import find_order_by_any_no
+    from bll.store.order_ops import find_order_by_any_no, missing_order_said
 
     text = str(args.get("order_no") or "").strip()
     if not text:
         return "参数缺失：order_no（合同号或单据号）"
     order = find_order_by_any_no(conn, text)
     if order is None:
-        return f"没有找到合同号或单据号「{text}」"
+        return missing_order_said(conn, text, "")
     oid = int(order["id"])
     counts = order_summary(conn, oid)
     lines = [
@@ -742,7 +771,7 @@ def _get_order(conn: sqlite3.Connection, args: dict) -> str:
 
 def _set_doc_no(conn: sqlite3.Connection, args: dict) -> str:
     """给某单填 / 改 / 清「单据号」（ERP 给的 S 打头号，与单号一一对应；2026-09-07）。写操作，走确认卡片。"""
-    from bll.store.order_ops import find_order_by_any_no, set_doc_no
+    from bll.store.order_ops import find_order_by_any_no, missing_order_said, set_doc_no
 
     order_no = str(args.get("order_no") or "").strip()
     if not order_no:
@@ -751,7 +780,7 @@ def _set_doc_no(conn: sqlite3.Connection, args: dict) -> str:
         return "参数缺失：doc_no（S 打头的单据号；要清掉请显式传空串）"
     order = find_order_by_any_no(conn, order_no)
     if order is None:
-        return f"没有找到合同号或单据号「{order_no}」"
+        return missing_order_said(conn, order_no, "")
     try:
         return set_doc_no(conn, int(order["id"]), str(args.get("doc_no") or ""))
     except ValueError as exc:
@@ -767,6 +796,7 @@ def _assign_to_order(conn: sqlite3.Connection, args: dict) -> str:
         bind_files,
         bind_task_sheets,
         find_order_by_any_no,
+        missing_order_said,
     )
 
     order_no = str(args.get("order_no") or "").strip()
@@ -780,7 +810,7 @@ def _assign_to_order(conn: sqlite3.Connection, args: dict) -> str:
     if order_no:
         order = find_order_by_any_no(conn, order_no)     # 单号或单据号都认（2026-09-07）
         if order is None:
-            return f"没有找到合同号或单据号「{order_no}」"
+            return missing_order_said(conn, order_no, "")
         order_id = int(order["id"])
     elif unbind:
         order_id = None          # 显式要求取消归属
@@ -799,7 +829,7 @@ def _assign_to_order(conn: sqlite3.Connection, args: dict) -> str:
 
 def _add_chat_note(conn: sqlite3.Connection, args: dict) -> str:
     from bll.store.chat_records import add_message
-    from bll.store.order_ops import find_order_by_any_no
+    from bll.store.order_ops import find_order_by_any_no, missing_order_said
 
     customer = str(args.get("customer") or "").strip()
     content = str(args.get("content") or "").strip()
@@ -810,7 +840,7 @@ def _add_chat_note(conn: sqlite3.Connection, args: dict) -> str:
     if order_no:
         order = find_order_by_any_no(conn, order_no)
         if order is None:
-            return f"没有找到合同号或单据号「{order_no}」"
+            return missing_order_said(conn, order_no, "")
         order_id = int(order["id"])
     sent_at = str(args.get("sent_at") or "").strip()
     if sent_at:
@@ -839,14 +869,14 @@ def _order_export_readiness(conn: sqlite3.Connection, args: dict) -> str:
     单据本身由界面出（接单页那两个按钮 → 报价页 / 表单），AI 只能带路：open_page / open_form。"""
     from bll.exports_order import collect_order_sheet, price_status
     from bll.store.customers import get_customer
-    from bll.store.order_ops import find_order_by_any_no
+    from bll.store.order_ops import find_order_by_any_no, missing_order_said
 
     order_no = str(args.get("order_no") or "").strip()
     if not order_no:
         return "参数缺失：order_no（合同号或单据号）"
     order = find_order_by_any_no(conn, order_no)
     if order is None:
-        return f"没有找到合同号或单据号「{order_no}」"
+        return missing_order_said(conn, order_no, "")
     oid = int(order["id"])
     order_no = str(order.get("contract_no") or order_no)
     status = price_status(conn, oid)

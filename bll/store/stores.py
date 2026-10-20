@@ -532,16 +532,19 @@ def order_stats_text(conn: sqlite3.Connection) -> str:
     export，台账、图纸文字清单、转格式产物都被数成了客户来的单据）。这个数是**全库**的，
     不是哪一单的（那个看 `customer_overview.order_file_rows`）。
     """
-    from bll.store.customer_overview import _NOT_CUSTOMER_DOC_KINDS
+    from bll.auth import limits
+    from bll.store.customer_overview import _NOT_CUSTOMER_DOC_KINDS, visible_files_cond
 
     holes = ",".join("?" * len(_NOT_CUSTOMER_DOC_KINDS))
+    # 只看已确认文件夹的账号（2026-10-20）：三个数都只数他看得见的
+    seen, seen_params = visible_files_cond()
     # 三个数一条语句取回（2026-10-04 W10：原先三条，共库上每条 40～60 ms）
     row = conn.execute(
-        "SELECT (SELECT COUNT(*) FROM orders) AS o,"
-        " (SELECT COUNT(*) FROM task_sheets) AS s,"
+        "SELECT (SELECT COUNT(*) FROM orders WHERE 1 = 1" + limits.order_clause() + ") AS o,"
+        " (SELECT COUNT(*) FROM task_sheets WHERE 1 = 1" + limits.order_id_clause("order_id") + ") AS s,"
         " (SELECT COUNT(*) FROM files"
-        f" WHERE doc_kind IS NULL OR doc_kind NOT IN ({holes})) AS f",
-        tuple(_NOT_CUSTOMER_DOC_KINDS)).fetchone()
+        f" WHERE (doc_kind IS NULL OR doc_kind NOT IN ({holes}))" + (f" AND {seen}" if seen else "") + ") AS f",
+        (*_NOT_CUSTOMER_DOC_KINDS, *seen_params)).fetchone()
     orders, sheets, files = int(row["o"] or 0), int(row["s"] or 0), int(row["f"] or 0)
     return f"订单 {orders} 个，任务单 {sheets} 张，文件 {files} 份"
 

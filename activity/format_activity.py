@@ -809,13 +809,17 @@ class FormatActivity(PageDragFeedback, PageActivity):
         except OSError as exc:
             return f"打不开数据库：{errtext.said(exc)}"
         try:
-            row = conn.execute("SELECT id, contract_no, doc_no, customer, project_name FROM orders"
+            row = conn.execute("SELECT id, contract_no, doc_no, customer, project_name, status FROM orders"
                                " WHERE id = ?", (oid,)).fetchone()
         finally:
             conn.close()
         if row is None:
             return "库里没有这一单。"
         row = dict(row)
+        from bll.auth import limits
+
+        if not limits.order_visible(row.get("status")):   # 只看已确认文件夹的账号（2026-10-20）
+            return limits.HIDDEN_SAID + "。"
         base = PageActivity.order_context(self).get("order_id")
         self._pinned_order = (base, {
             "order_id": oid,

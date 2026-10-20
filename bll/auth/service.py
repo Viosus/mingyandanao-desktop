@@ -216,6 +216,9 @@ class Identity:
     #: 这个人在这家公司的能力（令牌里的 `c`，2026-09-29 知识库维护权限）；**None = 令牌里没有这一格**
     #: （账号服务还没升级 / 单机 / 未登录）。判据只在 `bll/auth/caps.py`，别在别处读它。
     caps: tuple[str, ...] | None = None
+    #: 这个人在这家公司的限制（令牌里的 `l`，2026-10-20「只能看到被标记已确认的云文件夹」）；
+    #: 没有限制 = 空元组。判据只在 `bll/auth/limits.py`，别在别处读它。
+    limits: tuple[str, ...] = ()
 
     @property
     def authenticated(self) -> bool:
@@ -389,6 +392,7 @@ def current_identity(cfg: dict | None = None) -> Identity:
         via="cloud",
         server_id=got_sid,
         caps=claims.get("caps"),
+        limits=claims.get("limits") or (),
     )
 
 
@@ -521,7 +525,8 @@ def save_session(*, username: str, token: str, session_token: str = "",
         },
     )
     return Identity(username=resolved_name, membership=membership, via="cloud",
-                    server_id=got_sid or str(server_id or ""), caps=claims.get("caps"))
+                    server_id=got_sid or str(server_id or ""), caps=claims.get("caps"),
+                    limits=claims.get("limits") or ())
 
 
 def _rejection_detail(resp) -> str:
@@ -565,7 +570,7 @@ def login(username: str, password: str, cfg: dict | None = None) -> Identity:
     try:
         resp = httpx.post(
             f"{base_url}{_LOGIN_PATH}",
-            json={"username": username, "password": password, "client": "desktop"},
+            json=login_payload(username, password),
             timeout=timeout_s,
             trust_env=False,  # Windows 系统代理会劫持鉴权请求，见文件头踩坑
         )
@@ -636,7 +641,15 @@ def login(username: str, password: str, cfg: dict | None = None) -> Identity:
         },
     )
     return Identity(username=resolved_name, membership=membership, via="cloud",
-                    server_id=got_sid, caps=claims.get("caps"))
+                    server_id=got_sid, caps=claims.get("caps"), limits=claims.get("limits") or ())
+
+
+def login_payload(username: str, password: str) -> dict:
+    """登录请求体（两条登录路共用）。`client_version`（2026-10-20）= 这一版的版本号：账号服务据此拦下
+    不认得某条限制的老电脑版（`server/limits.py` 的 `MIN_DESKTOP`）。老账号服务不认这一格、照收不误。"""
+    from bll.version import VERSION
+
+    return {"username": username, "password": password, "client": "desktop", "client_version": VERSION}
 
 
 _PROFILE_PATH = "/api/auth/profile"

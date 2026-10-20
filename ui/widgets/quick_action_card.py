@@ -54,7 +54,10 @@ class QuickActionCard(QAbstractButton):
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-            hover = self.underMouse() or self.hasFocus()
+            enabled = self.isEnabled()
+            if not enabled:
+                painter.setOpacity(0.45)     # 灰着（2026-10-20：只看已确认文件夹的账号，「新建订单文件夹」那张）
+            hover = enabled and (self.underMouse() or self.hasFocus())
             painter.setPen(QPen(token_color("accent.primary" if hover else "border.ctrl"), 1.0))
             painter.setBrush(token_color("bg.hover" if self.isDown() else "bg.card"))
             painter.drawRoundedRect(r, T.px(8), T.px(8))
@@ -85,6 +88,14 @@ class QuickActionCard(QAbstractButton):
                              fm.elidedText(self._title, Qt.TextElideMode.ElideRight, self.width() - 8))
         finally:
             painter.end()
+
+    def changeEvent(self, event) -> None:  # noqa: N802
+        """灰着 / 亮着换了要重画（画出来的卡，Qt 不替它换样子）。"""
+        from PySide6.QtCore import QEvent
+
+        if event.type() == QEvent.Type.EnabledChange:
+            self.update()
+        super().changeEvent(event)
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
         """回车也按（2026-09-24 对抗式复核 #9）：`QAbstractButton` 只认空格，文件头答应的

@@ -75,9 +75,14 @@ def export_material_list(
         "SELECT sheet_name, " + ", ".join(c[0] for c in columns) +
         " FROM material_lines"
     )
+    from bll.auth import limits
+
+    # 只看已确认文件夹的账号（2026-10-20）：只导挂在已确认的单上的料单
+    sql += (" WHERE material_list_id IN (SELECT id FROM material_lists WHERE 1 = 1"
+            + limits.order_id_clause("order_id") + ")")
     params: list = []
     if material_list_id is not None:
-        sql += " WHERE material_list_id = ?"
+        sql += " AND material_list_id = ?"
         params.append(material_list_id)
     sql += " ORDER BY id"
     rows = [dict(r) for r in conn.execute(sql, params)]
@@ -214,10 +219,12 @@ def export_task_sheets(
     **一个字都没导出去**。现在：单头带「备注/加工要求」与「工艺流程」两列，
     另出一张「明细」表把逐片的加工要求带上。
     """
-    where = ""
+    from bll.auth import limits
+
+    where = " WHERE 1 = 1" + limits.order_id_clause("order_id")   # 只看已确认文件夹的账号（2026-10-20）
     params: list = []
     if keyword:
-        where = " WHERE task_no LIKE ? OR customer LIKE ? OR project_name LIKE ?"
+        where += " AND (task_no LIKE ? OR customer LIKE ? OR project_name LIKE ?)"
         params = [f"%{keyword}%"] * 3
 
     rows, lines = _task_sheet_tables(conn, where, params)
@@ -272,10 +279,12 @@ def export_ledger(
 
     from bll.store.customer_overview import match_names
 
+    from bll.auth import limits
+
     names = match_names(conn, customer)
-    where, params = "", []
+    where, params = " WHERE 1 = 1" + limits.order_clause(), []   # 只看已确认文件夹的账号（2026-10-20）
     if names:
-        where = f" WHERE customer IN ({','.join('?' * len(names))})"
+        where += f" AND customer IN ({','.join('?' * len(names))})"
         params = list(names)
     orders = [dict(r) for r in conn.execute(
         "SELECT " + ", ".join(c[0] for c in _ORDER_COLUMNS) +

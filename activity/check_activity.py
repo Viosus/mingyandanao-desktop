@@ -1520,9 +1520,12 @@ class CheckActivity(PageActivity):
             self._hint.setText(f"打不开数据库：{errtext.said(exc)}")
             return
         try:
+            from bll.auth import limits   # 只看已确认文件夹的账号（2026-10-20）：只看他看得见的单的核对
+
             run = conn.execute(
                 "SELECT id, started_at, passed, summary, checked_rules_json,"
-                " inputs_json FROM check_runs ORDER BY id DESC LIMIT 1"
+                " inputs_json FROM check_runs WHERE 1 = 1" + limits.order_id_clause("order_id")
+                + " ORDER BY id DESC LIMIT 1"
             ).fetchone()
             if run is None:
                 # 库里一次核对记录都没有：清成空白（`_show_nothing`，与闲着进本页同一份）

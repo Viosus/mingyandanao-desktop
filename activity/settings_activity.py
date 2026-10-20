@@ -882,6 +882,15 @@ class SettingsActivity(PageActivity):
             # 知识库与 AI 规则的维护权限（2026-09-29，按人按公司随令牌下发，判据在 bll/auth/caps.py）
             ("维护权限", mine),
         ]
+        try:
+            # 限制（2026-10-20，少给的，随令牌下发，判据在 bll/auth/limits.py）：只在有的时候摆这一行
+            from bll.auth.limits import LIMIT_LABELS, held
+
+            limited = "、".join(LIMIT_LABELS[k] for k in held(identity))
+        except Exception:  # noqa: BLE001 - 判不出来就不摆，别拦住这一页
+            limited = ""
+        if limited:
+            rows.append(("限制", limited))
         if identity.via == "standalone":
             # **单机模式要说清「为什么没在用公司账号」**（2026-09-18 用户报「在其他电脑上
             # 出现此机器没有登陆过公司账号的问题，分明已经登录了」）：单机这条分支

@@ -87,10 +87,12 @@ def _like(text: str) -> str:
 
 
 def _orders(conn, text: str, n: int) -> list[Hit]:
+    from bll.auth import limits   # 只看已确认文件夹的账号（2026-10-20）：别的状态的单不列
+
     rows = conn.execute(
         "SELECT id, contract_no, doc_no, customer, project_name FROM orders"
-        " WHERE contract_no LIKE ? OR doc_no LIKE ? OR project_name LIKE ? OR customer LIKE ?"
-        " ORDER BY updated_at DESC, id DESC LIMIT ?",
+        " WHERE (contract_no LIKE ? OR doc_no LIKE ? OR project_name LIKE ? OR customer LIKE ?)"
+        + limits.order_clause() + " ORDER BY updated_at DESC, id DESC LIMIT ?",
         (_like(text), _like(text), _like(text), _like(text), int(n))).fetchall()
     out = []
     for r in rows:
@@ -106,30 +108,39 @@ def _orders(conn, text: str, n: int) -> list[Hit]:
 
 
 def _customers(conn, text: str, n: int) -> list[Hit]:
+    from bll.auth import limits
+
+    # 只看已确认文件夹的账号（2026-10-20）：只数挂在已确认的单上的任务单
+    seen = (" AND order_id IN (SELECT id FROM orders WHERE status = '%s')" % limits.CONFIRMED
+            if limits.confirmed_only() else "")
     rows = conn.execute(
         "SELECT customer, COUNT(*) AS n FROM task_sheets"
-        " WHERE customer LIKE ? AND TRIM(customer) <> ''"
-        " GROUP BY customer ORDER BY customer LIMIT ?", (_like(text), int(n))).fetchall()
+        " WHERE customer LIKE ? AND TRIM(customer) <> ''" + seen
+        + " GROUP BY customer ORDER BY customer LIMIT ?", (_like(text), int(n))).fetchall()
     return [Hit("资源", str(r["customer"]), f"客户　任务单 {int(r['n'])} 张", "orders",
                 {"customer": str(r["customer"])}) for r in rows]
 
 
 def _files(conn, text: str, n: int) -> list[Hit]:
     from bll.ai.tools import name_of   # 文件显示名的取法只此一份（2026-10-04 第五波 W21）
+    from bll.store.customer_overview import visible_files_cond
 
     marks = ", ".join("?" for _ in _SKIP_DOC_KINDS)
+    # 只看已确认文件夹的账号（2026-10-20）：只列挂在已确认的单上的文件（同资源页那一份判据）
+    seen, seen_params = visible_files_cond("f")
     sql = ("SELECT f.id, f.src_path, f.archive_path, f.order_id, o.contract_no, o.customer"
            " FROM files f LEFT JOIN orders o ON o.id = f.order_id"
            f" WHERE (f.src_path LIKE ? OR f.archive_path LIKE ?)"
            f" AND (f.doc_kind IS NULL OR f.doc_kind NOT IN ({marks}))"
-           " ORDER BY f.id DESC LIMIT ? OFFSET ?")
+           + (f" AND {seen}" if seen else "")
+           + " ORDER BY f.id DESC LIMIT ? OFFSET ?")
     folded = _fold(text)
     batch = max(int(n) * 4, 1)
     out: list[Hit] = []
     offset = 0
     # 一页不够就往下翻（见 `_FILE_SCAN_MAX`）：目录名命中的行不许把文件名命中的挤没
     while len(out) < n and offset < _FILE_SCAN_MAX:
-        rows = conn.execute(sql, (_like(text), _like(text), *_SKIP_DOC_KINDS,
+        rows = conn.execute(sql, (_like(text), _like(text), *_SKIP_DOC_KINDS, *seen_params,
                                   batch, offset)).fetchall()
         for r in rows:
             name = name_of(dict(r))
