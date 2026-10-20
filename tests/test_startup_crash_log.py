@@ -45,9 +45,18 @@ def _run_failing_start(tmp_path: Path) -> subprocess.CompletedProcess:
     import os
 
     env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    kw: dict = {}
+    if sys.platform == "win32":
+        # 跑测试的那个壳不一定有控制台（自动化壳里起的 python.exe 就没有）：子进程没有控制台时
+        # main.py 按设计弹原生错误框、最多等 600 秒，比这里的 180 秒长，用例就超时（2026-10-19 在出差
+        # 笔记本上撞到）。给子进程一个藏起来的控制台，它就只往 stderr 说、不弹框
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = 0          # SW_HIDE
+        kw = {"creationflags": subprocess.CREATE_NEW_CONSOLE, "startupinfo": si}
     return subprocess.run([sys.executable, "-c", code], capture_output=True,
                           text=True, encoding="utf-8", errors="replace",
-                          timeout=180, cwd=str(ROOT), env=env)
+                          timeout=180, cwd=str(ROOT), env=env, **kw)
 
 
 def test_a_failed_start_leaves_a_log_behind(tmp_path) -> None:

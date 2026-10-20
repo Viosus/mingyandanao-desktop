@@ -76,7 +76,8 @@ def test_entering_the_folder_shows_the_inbox_tab(page):
     page.refresh()
     said = page.enter_folder(page.ids["A"])
     assert "文件夹" in said
-    assert page.section_titles()[-1] == "AI收件箱"
+    # 2026-10-19：文件夹从 8dfc742 起多了第五个页签「已制合同」，AI收件箱不再是最后一个
+    assert "AI收件箱" in page.section_titles()
     assert "已切到「AI收件箱」页签" in page.show_section("AI收件箱")
     assert page.current_section() == "inbox"
     panel = page._inbox_panel        # noqa: SLF001
