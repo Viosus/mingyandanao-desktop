@@ -162,8 +162,10 @@ def _squash(text) -> str:
 
 
 def _num_text(v) -> str:
-    text = f"{float(v):g}" if isinstance(v, (int, float)) else str(v)
-    return text
+    """数印成人写的样子（22000、1.52、3.6），不带浮点噪声；写法只此一份 `bll/numfmt.fmt_num`（`%g` 只留 6 位有效数字）。"""
+    from bll.numfmt import fmt_num
+
+    return fmt_num(float(v), None) if isinstance(v, (int, float)) else str(v)
 
 
 def _flag(value):

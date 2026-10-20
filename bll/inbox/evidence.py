@@ -24,7 +24,7 @@ import sqlite3
 from dataclasses import dataclass, field
 
 from bll.inbox import glass_spec
-from bll.inbox.checklist import INFERRED, RECEIVED, Evidence
+from bll.inbox.checklist import INFERRED, RECEIVED, ROWS_ASPECT, Evidence
 
 #: 没前缀的全文里也能放心跑的 (工序, 槽位)；其余只跑在带那道工序前缀的条目上
 _FREE_TEXT_SAFE = {
@@ -491,20 +491,30 @@ def _from_lines(data: OrderData) -> list[Evidence]:
     # 纯说明行不进加工与尺寸的判定（`note_row`）；产品明细那一行的「N 行」照旧按原样数
     size_rows = [r for r in size_rows if not note_row(r)]
     if size_rows:
-        bad = [r for r in size_rows if not r.get("width_mm") or not r.get("height_mm")]
-        where = "料单" if rows else "任务单"
-        # 侧面「rows」：别的文件里读到一个尺寸，盖不住料单里「1 行没写宽高」
-        if bad:
-            out.append(Evidence("sizes", f"{len(size_rows) - len(bad)} / {len(size_rows)} 行有宽高",
-                                source=where, partial=f"{len(bad)} 行没写宽高", aspect="rows"))
-        else:
-            out.append(Evidence("sizes", f"{len(size_rows)} 行都有宽高", source=where, aspect="rows"))
+        out.append(rows_evidence(size_rows, source="料单" if rows else "任务单"))
 
     for config, group in config_groups([r for r in rows if not note_row(r)]):
         n = len(group)
         base = dict(source="料单 · 玻璃配置", quote=config, scope=config or "（没写配置）", lines=n)
         out.extend(config_evidence(config, n, base))
     return out
+
+
+def rows_evidence(size_rows: list[dict], *, source: str, kind: str = RECEIVED, **more) -> Evidence:
+    """「尺寸」那一项按行报：每一行都要有宽、高、数量，少一样就是没收齐（2026-10-19 用户：「不能出现 5 片中只有一片缺失参数，
+    但是由于其他 4 片有，就没有核查出来」）。`size_rows` 里每行是 dict，键 `width_mm` / `height_mm` / `qty`（料单 / 任务单的行），
+    也可以是模型读出的行（`ai_read._product_evidence` 先摊成同样的键）。侧面恒 `ROWS_ASPECT`：别的文件盖不住。
+    值照旧「4 / 5 行有宽高」「5 行都有宽高」；没写什么写进 `partial`（「1 行没写宽高；1 行没写数量」）。"""
+    n = len(size_rows)
+    bad_size = [r for r in size_rows if not r.get("width_mm") or not r.get("height_mm")]
+    bad_qty = [r for r in size_rows if not r.get("qty")]
+    notes = []
+    if bad_size:
+        notes.append(f"{len(bad_size)} 行没写宽高")
+    if bad_qty:
+        notes.append(f"{len(bad_qty)} 行没写数量")
+    value = f"{n - len(bad_size)} / {n} 行有宽高" if bad_size else f"{n} 行都有宽高"
+    return Evidence("sizes", value, kind=kind, source=source, partial="；".join(notes), aspect=ROWS_ASPECT, **more)
 
 
 def config_evidence(config: str, n: int, base: dict, *, unreadable_partial: bool = True) -> list[Evidence]:
@@ -530,6 +540,12 @@ def config_evidence(config: str, n: int, base: dict, *, unreadable_partial: bool
         if known:
             partial = "有几片没写钢不钢" if "" in tempers else ""
             out.append(Evidence("temper", "+".join(known), partial=partial, **base))
+        else:
+            # 这一组一片都没写钢不钢（「6+12A+6」）：是没写，不是「不钢化」——「不钢 / 非钢化 / 白玻」`glass_spec` 另有读法。
+            # 原先这一组一条证据都不出，别的组写了全钢就整单「全钢（4 行）」已收到（2026-10-19 探针实见）。
+            # 别的组的完整值盖不住它（`_covered` 按配置分组），合同加工要求整单写了「钢化」才盖得住。
+            # 值不许带「钢」字：单选题的值会按选项归一，「没写钢不钢」里的「不钢」会被认成选项「不钢化」（探针实见）
+            out.append(Evidence("temper", "没写", partial=f"{n} 行没写钢不钢", **base))
     if any(p.homogenized for p in spec.panes):
         out.append(Evidence("heat_soak", "是", **base))
     coats = [p.coat for p in spec.panes if p.coat]

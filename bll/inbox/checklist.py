@@ -43,6 +43,11 @@ from dataclasses import dataclass, field
 
 RECEIVED = "received"
 MANUAL = "manual"
+#: 「尺寸」那一项按行报的侧面（「4 / 5 行有宽高」「1 行没写宽高」「1 行没写数量」）。带这个侧面的「没收齐」说的是
+#: **某一份单据里的某几行**，别的文件（合同 PDF 上模型读出的几行尺寸）读得再全也填不上那几行——`_covered` 对它恒回 False
+#: （2026-10-19 用户：「不能出现 5 片中只有一片缺失参数，但是由于其他 4 片有，就没有核查出来」；探针实见料单「1 行没写宽高」
+#: 被同一单合同 PDF 上模型读出的「3 行尺寸」盖成了「已收到」）。只有人工答一句（MANUAL）才算补上。
+ROWS_ASPECT = "rows"
 CONFIRMED = "confirmed"
 INFERRED = "inferred"
 PARTIAL = "partial"
@@ -409,7 +414,10 @@ def _resolve_one(spec: ItemSpec, evs: list[Evidence], answer: dict, synonyms: di
 def _covered(partial: Evidence, whole: list[Evidence]) -> bool:
     """只收到一半的这一条，是不是已经被完整的盖住了：整单口径的原文专门说过**这一侧面**（「国产1.52SGP」
     盖住配置里只写的「SGP」），或同一组配置里有完整的同一侧面。**别的玻璃组里的完整值盖不住它**——
-    中空那几行写了全钢，不等于夹层那一行也写了。"""
+    中空那几行写了全钢，不等于夹层那一行也写了。**按行报的（`ROWS_ASPECT`）谁都盖不住**：那是某一份单据里某几行
+    的空格，另一份文件上读出的几行尺寸填不了它们（2026-10-19）。"""
+    if partial.aspect == ROWS_ASPECT:
+        return False
     for w in whole:
         if not w.scope and (not w.aspect or not partial.aspect or w.aspect == partial.aspect):
             return True

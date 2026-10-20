@@ -1222,9 +1222,14 @@ def _config_evidence(cfgs: list) -> list[Evidence]:
     return out
 
 
-def _product_evidence(items: list, *, file_id, how: dict) -> list[Evidence]:
+def _product_evidence(items: list, *, file_id, how: dict, sizes: bool = True) -> list[Evidence]:
     """一份文件里「产品明细」「尺寸」那几条 → 各收成一条证据。只有一条时值照原样（同原先）；几条时写数：
-    「3 种产品」「12 行尺寸」（没写宽高的几行也数进去并说一句）。程序读的（图纸清单，`program`）与模型读的同口径。"""
+    「3 种产品」「12 行尺寸」。程序读的（图纸清单，`program`）与模型读的同口径。
+
+    「尺寸」那一条**按行报没收齐**（2026-10-19）：没写宽高的行、写了别的行的数量而这一行没写的，都进 `partial`
+    （原先只写在值里「（1 行没写宽高）」，状态照旧「已收到」——5 行里缺 1 行查不出来）。数量只在这份文件里**有的行写了**
+    才查：模型一行数量都没交多半是单据上就没有那一列，不替它判缺。`sizes=False`：有料单时模型读出的尺寸不进「尺寸」那一项
+    （料单逐行是原值，同 `CONFIG_OWNED`），逐行照旧摆在页签「尺寸」展开的下面（`products`）。"""
     from bll.inbox.products import PRODUCT_KEY, SIZES_KEY, from_items, sized
 
     if not items:
@@ -1239,15 +1244,21 @@ def _product_evidence(items: list, *, file_id, how: dict) -> list[Evidence]:
         out.append(Evidence(PRODUCT_KEY, value, quote=str(named[0].get("quote") or ""), file_id=file_id,
                             by_model=True, **how))
     size_items = [it for it in items if it.get("key") == SIZES_KEY]
-    rows = sized(from_items(size_items, source=""))
+    rows = sized(from_items(size_items, source="")) if sizes else []
     if rows:
+        # 摊成料单行那几个键交给同一份判据（`evidence.rows_evidence`）：认不出宽 × 高、照原样摆着的那一行（`text`）
+        # 不算没写宽高（模型给了字，只是程序读不出），数量只在这份文件里有的行写了才查
+        any_qty = any(p.qty for p in rows)
+        flat = [{"width_mm": p.width or p.text, "height_mm": p.height or p.text, "qty": p.qty if any_qty else "1"}
+                for p in rows]
+        ev = evidence.rows_evidence(flat, source="", **{k: v for k, v in how.items() if k != "source"})
         if len(size_items) == 1 and str(size_items[0].get("value") or "").strip():
             value = str(size_items[0]["value"]).strip()
         else:
             bare = sum(1 for p in rows if not p.has_size and not p.text)
             value = f"{len(rows)} 行尺寸" + (f"（{bare} 行没写宽高）" if bare else "")
         out.append(Evidence(SIZES_KEY, value, quote=str(size_items[0].get("quote") or ""), file_id=file_id,
-                            by_model=True, **how))
+                            by_model=True, partial=ev.partial, aspect=ev.aspect, **how))
     return out
 
 
@@ -1294,8 +1305,12 @@ def model_evidence(conn: sqlite3.Connection, data: evidence.OrderData, settings:
                                     aspect=aspect, **how))
         prods = [it for it in facts.items if isinstance(it, dict) and it.get("key") in PRODUCT_KEYS]
         prog = [it for it in prods if it.get("program")]
+        # 有料单时模型 / 图纸上读出的尺寸不进「尺寸」那一项（料单逐行是原值；2026-10-19），逐行照旧进页签展开
+        want_sizes = not data.lines
         if prog:
             # 图纸上程序整理的清单（`drawing_items`）：照旧只算可推断
-            out += _product_evidence(prog, file_id=f.get("id"), how=dict(kind=INFERRED, source=f"《{name}》"))
-        out += _product_evidence([it for it in prods if not it.get("program")], file_id=f.get("id"), how=how)
+            out += _product_evidence(prog, file_id=f.get("id"), how=dict(kind=INFERRED, source=f"《{name}》"),
+                                     sizes=want_sizes)
+        out += _product_evidence([it for it in prods if not it.get("program")], file_id=f.get("id"), how=how,
+                                 sizes=want_sizes)
     return out

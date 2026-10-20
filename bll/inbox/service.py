@@ -626,7 +626,7 @@ def fingerprints(conn: sqlite3.Connection, order_ids, *, extra: str = "") -> tup
 #: 同一版（2026-10-15，还没发出去）又加了：没有料单时 AI 读到的产品配置也拆成加工、膜系……、「膜系、膜面」那一整句按膜系号 / 膜面认
 #: ——都在 6 里，不另加一；工厂能不能做改由 AI 照知识库判（`capability_ai`，plant.yaml 不再用）也在 6 里：
 #: 判过的一单存一份，只在文件夹里出现了它没见过的文件时重判，不靠这个数。
-LOGIC_VERSION = 6
+LOGIC_VERSION = 7
 
 
 def knowledge_version(pages) -> str:
