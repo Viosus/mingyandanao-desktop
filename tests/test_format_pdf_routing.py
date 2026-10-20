@@ -275,12 +275,15 @@ def test_pdf_tables_keep_row_boundaries() -> None:
 def _rotated_copy(src: Path, out: Path, deg: int) -> Path:
     """把一份 PDF 的 /Rotate 改成 deg 存一份副本（造「躺着 / 倒着的页」）。"""
     import pypdfium2 as pdfium
-    import pypdfium2.raw as raw
 
     doc = pdfium.PdfDocument(str(src))
     try:
         for i in range(len(doc)):
-            raw.FPDFPage_SetRotation(doc[i].raw, {0: 0, 90: 1, 180: 2, 270: 3}[deg])
+            # 页对象要拿住再改：原先写 `raw.FPDFPage_SetRotation(doc[i].raw, …)`，pypdfium2 5.14 起临时页对象
+            # 当场释放，拿到的是悬空句柄——改了等于没改，单独跑时直接访问违规（2026-10-19 出差笔记本上撞到）
+            page = doc[i]
+            page.set_rotation(deg)
+            page.close()
         doc.save(str(out))
     finally:
         doc.close()
