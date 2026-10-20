@@ -1,7 +1,7 @@
 """照 ALA 那一单（2026-10-16 用户「跟着 pdf 和员工出的合同，审核明言大脑出的合同」）修的几处程序口径。
 
 - 合同的订货时间填开单当天：本厂资料 `contract_wording.order_date_today`，代码缺省不开（别的厂照原件的日期）；
-  只管加工承揽合同（附 / 不附明细），订单与对账单照旧；
+  管加工承揽合同（附 / 不附明细）与订单（2026-10-19 比对组组7 起），对账单照旧；
 - 认中空：「16A黑色铝条(结)」这种写法里原先那五个词一个都没有，那一单没被认成中空；词表并进来不替换；
 - 不附明细的合同（layout_key 是 contract_flat）原先没贴加工要求末尾那段固定话术；
 - 编号格写两行（编号下面一行写半径「R3256」）时行高跟着加，不然第二行被裁掉。
@@ -41,7 +41,7 @@ def _wording(monkeypatch, **extra):
 
 # ---------------------------------------------------------------- 订货时间填开单当天
 
-@pytest.mark.parametrize("layout_key", ["contract", "contract_flat"])
+@pytest.mark.parametrize("layout_key", ["contract", "contract_flat", "order"])
 def test_contract_order_date_is_the_issue_day_when_the_factory_says_so(monkeypatch, frozen_day, layout_key):
     from bll.formats import ai_form
 
@@ -62,9 +62,9 @@ def test_order_date_stays_as_the_original_when_the_switch_is_off(monkeypatch, fr
     assert not any("开单当天" in f for f in out.flags)
 
 
-@pytest.mark.parametrize("layout_key", ["order", "statement"])
+@pytest.mark.parametrize("layout_key", ["statement"])
 def test_only_the_contract_takes_the_issue_day(monkeypatch, frozen_day, layout_key):
-    """订单、对账单没有样本，不擅自改（对账单本来就填对账那天）。"""
+    """对账单不擅自改（它本来就填对账那天）；订单 2026-10-19 起跟合同一样填开单当天（比对组组7）。"""
     from bll.formats import ai_form
 
     _wording(monkeypatch, order_date_today=True)
@@ -132,12 +132,13 @@ def test_both_contract_layouts_get_the_fixed_wording(monkeypatch, layout_key):
     assert lines[-2:] == ["此单价含税。", "发货前付清余款"], lines
 
 
-def test_the_order_layout_still_gets_no_contract_wording(monkeypatch):
+def test_the_statement_layout_still_gets_no_contract_wording(monkeypatch):
+    """订单 2026-10-19 起跟合同一样贴（比对组组7，见 `tests/test_compare_group7.py`）；对账单没有加工要求栏，不贴。"""
     from bll.formats import ai_form
 
     _wording(monkeypatch, price_note="此单价含税", tail=["发货前付清余款"])
     out = ai_form.FormResult()
-    ai_form._build(out, _obj(), "order", [], needs_pickup=False)             # noqa: SLF001
+    ai_form._build(out, _obj(), "statement", [], needs_pickup=False)         # noqa: SLF001
     assert "发货前付清余款" not in out.data["requirements"]
 
 

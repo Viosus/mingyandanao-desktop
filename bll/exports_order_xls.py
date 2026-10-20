@@ -87,6 +87,17 @@ def build_values(data: dict, values: dict, requirements: str) -> dict[str, str]:
     }
 
 
+def _numbered_requirements() -> bool:
+    """本厂资料 `contract_wording.order_numbered`：订单上的加工要求编号写（`exports_piece_sheet.number_requirement_lines`）。
+    读不出本厂资料就不编。"""
+    try:
+        from bll.formats.ai_form import _wording
+
+        return _wording().get("order_numbered") is True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def money(data: dict, values: dict) -> tuple[float | None, float | None, float | None]:
     """(合计金额, 预付订金, 应付余额)，单位元。算不出的那个就是 None，**绝不写 0**。"""
     from bll.exports_contract_xls import money as contract_money
@@ -151,6 +162,8 @@ def render_order_sheet(data: dict, values: dict, *,
         missing.append("没有逐片明细，表体整个是空的——这一份只填了抬头那几格，"
                        "空着的格子一个都没有补。")
     requirements, has_req = sheet.build_requirements(data, values)
+    if _numbered_requirements():
+        requirements = sheet.number_requirement_lines(requirements)
     if not has_req:
         missing.append("加工要求（订单上那一栏空着；下单信息也一项都没填）")
 

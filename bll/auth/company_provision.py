@@ -96,6 +96,9 @@ def _wording_problem(wording) -> str:
     if today is not None and not isinstance(today, bool):
         # 写成 "true" 这种带引号的字是一段文字，不是开关：照字面认就是谁也说不清开没开
         return "里的 order_date_today 应当是 true 或 false（不加引号）"
+    numbered = wording.get("order_numbered")
+    if numbered is not None and not isinstance(numbered, bool):
+        return "里的 order_numbered 应当是 true 或 false（不加引号）"
     return ""
 
 

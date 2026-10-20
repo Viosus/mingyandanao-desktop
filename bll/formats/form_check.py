@@ -388,6 +388,14 @@ def _check_identity(obj: dict, source: str, template: str, rep: VerifyReport) ->
 #: 而人工合同一份勾了代办运输、一份勾了自提。
 DELIVERY_WORDS = ("提货", "自提", "自取", "送货", "代办", "运输", "配送", "物流",
                   "运送", "送至", "送到", "运至", "运费", "出厂价", "工厂交货", "装柜")
+#: 「出厂价」与跟在价钱后面的「出厂」（「350元一平方出厂」，2026-10-19 比对组组7 聊天记录）都是出厂价 = 自提；
+#: 「出厂日期」「出厂检验」「出厂合格证」这类不算
+EXWORKS_RE = re.compile(r"出厂价|(?:元|价|平方|平米|㎡|M2|m2)[^，。；;,\n]{0,6}?出厂(?!日|检|标|合格|证|前|后|时|家|设)")
+
+
+def says_exworks(text: str | None) -> bool:
+    """原文说了出厂价（= 自提）没有：「含税出厂价」「350元一平方出厂」。"""
+    return bool(EXWORKS_RE.search(re.sub(r"\s+", "", str(text or ""))))
 
 
 def _check_delivery(obj: dict, source: str, rep: VerifyReport) -> None:
@@ -400,7 +408,7 @@ def _check_delivery(obj: dict, source: str, rep: VerifyReport) -> None:
     if not mode or is_placeholder(mode):
         return
     rep.compared += 1
-    if any(word in source for word in DELIVERY_WORDS):
+    if any(word in source for word in DELIVERY_WORDS) or says_exworks(source):
         return
     obj["delivery_mode"] = None
     rep.cleared += 1

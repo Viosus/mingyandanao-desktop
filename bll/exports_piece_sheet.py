@@ -258,6 +258,34 @@ def order_sheet_labels() -> tuple[tuple[str, str], ...]:
     return tuple((k, labels.get(k) or fallback.get(k) or k) for k in keys)
 
 
+_NUMBERED_LINE_RE = re.compile(r"^\s*\d+\s*[、.．]")
+
+
+def number_requirement_lines(text: str) -> str:
+    """订单「备注」栏的加工要求按「1、2、3」编号（本厂资料 `contract_wording.order_numbered`，2026-10-19 比对组组7：
+    员工开的订单与空白订单模板预印的都编着号；加工承揽合同按 10-16 拍板不编号）。开头的项目名称 / 膜系 / 膜面几行不编
+    （厂里单据上它们写在编号工艺前面，同 `bll/rules/program.HEAD_NAMES`），第一个空行往后（「下单信息：」那一块）不编；
+    已经编着号的一个字不动。"""
+    lines = str(text or "").splitlines()
+    if any(_NUMBERED_LINE_RE.match(ln) for ln in lines):
+        return str(text or "")
+    out: list[str] = []
+    n = 0
+    stopped = False
+    for ln in lines:
+        s = ln.strip()
+        if not s:
+            stopped = True
+            out.append(ln)
+            continue
+        if stopped or (n == 0 and s.startswith(("项目名称", "膜系", "膜面"))):
+            out.append(ln)
+            continue
+        n += 1
+        out.append(f"{n}、{s}")
+    return "\n".join(out)
+
+
 def build_requirements(data: dict, values: dict) -> tuple[str, bool]:
     """「加工要求」栏的正文。返回 (正文, **有没有真的加工口径**)。
 

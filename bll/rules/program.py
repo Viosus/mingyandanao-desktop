@@ -252,6 +252,19 @@ def _present(params: dict, *texts) -> bool:
     return any(w.upper() in joined for w in words)
 
 
+#: 原件明说不做这一道工序（「不钢化」「不用结构胶」「无需磨边」）也算写了——程序不补、不问（2026-10-19 比对组组7：
+#: 聊天记录写「精磨四边不钢化」，钢化标那条程序规则原先照问、试转里照预填成「打CCC标+代码」）
+_NEG_PREFIX = r"(?:不|非|无需|无须|不用|不做|不要|不需要|不必|免)\s*"
+
+
+def _negated(name: str, *texts) -> bool:
+    name = str(name or "").strip()
+    if not name:
+        return False
+    pat = re.compile(_NEG_PREFIX + re.escape(name))
+    return any(pat.search(str(t or "")) for t in texts)
+
+
 #: 写在加工要求开头、不编号的那几项（厂里单据上项目名称、膜系、膜面写在编号工艺前面）
 HEAD_NAMES = ("项目名称", "膜系", "膜面")
 
@@ -319,7 +332,21 @@ def _line_rank(line: str) -> int | None:
         return _ORDER.index("磨边")
     if "原片" in s and len(s) <= 20:
         return _ORDER.index("原片")
+    if _FILM_LINE_RE.search(s) and not s.startswith(("膜", "镀")) and len(s) <= 60:
+        return _ORDER.index("夹层")      # 「PVB瓷白胶片，PVB透明胶片，胶片厚度无要求」（订单上的胶片行，2026-10-19 组7）
     return None
+
+
+#: 胶片那一行长什么样（夹层那一道工序）
+_FILM_LINE_RE = re.compile(r"PVB|SGP|EVA|胶片", re.I)
+
+
+def sort_by_process(lines: list[str]) -> list[str]:
+    """把加工要求的几行按工序先后排（`_ORDER`）：认得出工序的行按它排、同一道工序的先后不变；认不出的行
+    （成品质量、价格、包装与提货这类）照原来的先后接在后面。2026-10-19 比对组组7：模型两遍都把胶片那一行摆在
+    磨边前面，员工的订单是磨边 → 胶片；排法是程序的事，不靠模型记得规则里那半句。"""
+    ranked = [(r if (r := _line_rank(ln)) is not None else len(_ORDER), i, ln) for i, ln in enumerate(lines)]
+    return [ln for _r, _i, ln in sorted(ranked, key=lambda x: (x[0], x[1]))]
 
 
 def apply(rules, requirements: str, source_text: str, items, layout_key: str) -> Applied:
@@ -345,6 +372,8 @@ def apply(rules, requirements: str, source_text: str, items, layout_key: str) ->
         # 条件（提到「异形」）成立时这一道工序的写法要人定，原件那一句只当预填的参考。1.0.0 不认这个参数，照旧只在没写时问
         if _present(params, out.requirements, source_text) and params.get("even_if_present") is not True:
             continue
+        if _negated(params.get("name"), out.requirements, source_text):
+            continue                    # 原件明说不做这一道，等于写了
         name, value, mode = str(params["name"]).strip(), str(params.get("value") or "").strip(), params["mode"]
         if name in asked:
             continue                    # 这一道工序已经在确认窗里问了

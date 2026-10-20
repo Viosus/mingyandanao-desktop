@@ -430,13 +430,26 @@ _FILM_CODE_RE = _re.compile(r"[A-Z]{2,}\d{2,}(?:-\d+)?")
 _PRODUCT_SUFFIX_RE = _re.compile(r"(?:夹胶|夹层)?(?:中空)?(?:钢化)?玻璃$")
 #: 夹胶的胶片：它两边那两片是同一组，一片写了钢化程度、另一片没写的，按写了的那一片（同规则 8 颜色那一条）
 _FILM_LAYER_RE = _re.compile(r"PVB|SGP|EVA|胶片")
+#: 配置末尾「双白玻」「双超白」这种说两片颜色的字样（「15+瓷白+15双白玻夹胶」，2026-10-19 比对组组7 聊天记录）：
+#: 说的是两片玻璃都是这个颜色，不是最后那一片的工艺；后面跟着的「夹胶」「夹层」是整块玻璃的品种
+_BOTH_COLOR_RE = _re.compile(r"双\s*(超白|白玻|白)\s*(?:夹胶|夹层|中空|玻璃)*$")
+#: 整个配置末尾光秃秃的「夹胶」「夹层」（「15+瓷白+15夹胶」）：同 `_PRODUCT_SUFFIX_RE`，说的是品种不是最后一片
+_LAMINATED_SUFFIX_RE = _re.compile(r"(?:夹胶|夹层)(?:中空)?(?:玻璃)?$")
+#: 夹胶里只写了胶片颜色的一层（「15+瓷白+15」里的「瓷白」）：那是一层胶片，写全称时成「PVB（瓷白）」
+_FILM_COLOR_ONLY_RE = _re.compile(r"^\s*(瓷白|乳白|彩色|透明|磨砂|灰色|茶色|蓝色|绿色|白色|黑色)\s*$")
+_FILM_LETTERS = ("PVB", "SGP", "EVA")
+
+
+def _is_film(layer: str) -> bool:
+    """这一层是胶片（写了 PVB / SGP / EVA / 胶片，或只写了胶片的颜色）。"""
+    return bool(_FILM_LAYER_RE.search(layer) or _FILM_COLOR_ONLY_RE.match(layer))
 
 
 def _partner_temper(layers: list[str], i: int) -> str:
     """第 i 片隔着胶片的那一片写了什么钢化程度（夹胶的两片按写了的那一片；没有就空串）。"""
     for j in (i - 2, i + 2):
         if 0 <= j < len(layers) and 0 <= min(i, j) + 1 < len(layers) \
-                and _FILM_LAYER_RE.search(layers[min(i, j) + 1]) and _temper(layers[j]):
+                and _is_film(layers[min(i, j) + 1]) and _temper(layers[j]):
             return _temper(layers[j])
     return ""
 
@@ -461,6 +474,11 @@ def _config_safe(src: str, dst: str, context: str, *, curved: bool = False) -> s
     - 原件说明里写了用结构胶合片的，中空层许添「(结)」；
     - 夹胶两片一片写了钢化程度、另一片没写的，按写了的那一片（同颜色那一条的理）；
     - 整个配置末尾的「夹胶中空玻璃」这类品种字样不算最后一片的工艺。
+
+    2026-10-19 比对组组7（聊天记录「15+瓷白+15双白玻夹胶」，员工写「15mm白玻+PVB（瓷白）+PVB（透明）+15mm白玻」）
+    放开的夹胶简写：末尾「双白玻」「双超白」是两片玻璃的颜色、不算最后一片的工艺；末尾光秃秃的「夹胶」是品种；
+    只写了颜色的一层（「瓷白」）是一层胶片，许写成「PVB（瓷白）」（字母 PVB 这时许添）；写成全称时许多出**没有厚度数字**的
+    胶片层（瓷白胶片外再配一层「PVB（透明）」，那是厂里的规则写的），玻璃片数与原件写了的那几层胶片一个不变。
     """
     s, d = _norm_config(src), _norm_config(dst)
     ctx = _norm_config(context)
@@ -470,13 +488,38 @@ def _config_safe(src: str, dst: str, context: str, *, curved: bool = False) -> s
     if "无银" in ctx and "超级节能膜" in s:
         s = s.replace("超级节能膜", "无银LOW-E")
     s, d = _PRODUCT_SUFFIX_RE.sub("", s), _PRODUCT_SUFFIX_RE.sub("", d)
+    lam_words = any(w in s for w in ("夹胶", "夹层", "胶片"))
+    both_color = ""
+    m = _BOTH_COLOR_RE.search(s)
+    if m:
+        both_color = "超白" if m.group(1) == "超白" else "白玻"
+        s = s[:m.start()]
+    s, d = _LAMINATED_SUFFIX_RE.sub("", s), _LAMINATED_SUFFIX_RE.sub("", d)
     if _NUM_RE.findall(s) != _NUM_RE.findall(d):
         return "改了数字"
     s_layers, d_layers = _SEP_RE.split(s), _SEP_RE.split(d)
-    if len(s_layers) != len(d_layers):
-        return "改了层数"
+    s_film_i = [i for i, x in enumerate(s_layers) if _is_film(x)]
+    shorthand = lam_words or any(_FILM_COLOR_ONLY_RE.match(s_layers[i]) for i in s_film_i)
+    extra_films: list[str] = []
+    if len(s_layers) == len(d_layers):
+        pairs = [(i, a, b) for i, (a, b) in enumerate(zip(s_layers, d_layers))]
+    else:
+        # 夹胶的简写写成全称时多出的胶片层（「PVB（透明）」，没有厚度数字）：玻璃片数与写了的那几层胶片都不变才收
+        d_film_i = [i for i, x in enumerate(d_layers) if _is_film(x)]
+        s_glass = [(i, x) for i, x in enumerate(s_layers) if i not in s_film_i]
+        d_glass = [x for i, x in enumerate(d_layers) if i not in d_film_i]
+        s_films = [(i, s_layers[i]) for i in s_film_i]
+        d_films = [d_layers[i] for i in d_film_i]
+        if not shorthand or len(s_glass) != len(d_glass) or not len(s_films) <= len(d_films) <= len(s_films) + 1:
+            return "改了层数"          # 多出的胶片层最多一层（瓷白胶片外配一层透明胶片）
+        extra_films = [f for f in d_films[len(s_films):] if not _NUM_RE.search(f) and _FILM_LAYER_RE.search(f)]
+        if len(extra_films) != len(d_films) - len(s_films):
+            return "改了层数"
+        pairs = [(i, a, b) for (i, a), b in zip(s_glass, d_glass)] + [(i, a, b) for (i, a), b in zip(s_films, d_films)]
     s_colors = {c for c in (_color(x) for x in s_layers) if c}
-    for i, (a, b) in enumerate(zip(s_layers, d_layers)):
+    if both_color:
+        s_colors.add(both_color)
+    for i, a, b in pairs:
         if _temper(a) != _temper(b) and not (not _temper(a) and _temper(b) == _partner_temper(s_layers, i)):
             return "改了钢化程度"
         ca, cb = _color(a), _color(b)
@@ -484,29 +527,35 @@ def _config_safe(src: str, dst: str, context: str, *, curved: bool = False) -> s
             return "改了玻璃颜色"
         if not ca and cb and cb not in s_colors:
             return "添了原文里没有的玻璃颜色"
-        for m in _KEEP_MARKS:
-            if (m in a) == (m in b):
+        if _FILM_COLOR_ONLY_RE.match(a) and a.strip() not in b:
+            return "改了胶片颜色"
+        for mark in _KEEP_MARKS:
+            if (mark in a) == (mark in b):
                 continue
-            if m == "弯" and curved and m in b:
+            if mark == "弯" and curved and mark in b:
                 continue
-            if m == "结" and m in b and "结构胶" in ctx:
+            if mark == "结" and mark in b and "结构胶" in ctx:
                 continue
             return "改了弯、均质、间隔条这类工艺"
-        if any(m in a for m in _LOWE_MARKS) != any(m in b for m in _LOWE_MARKS):
+        if any(mark in a for mark in _LOWE_MARKS) != any(mark in b for mark in _LOWE_MARKS):
             return "改了镀膜"
     s_letters = set(_LETTERS_RE.findall(s.replace("MM", " ")))
     d_letters = set(_LETTERS_RE.findall(d.replace("MM", " ")))
     if _C_SUPER_RE.search(s):
         s_letters.discard("C")
-    if not d_letters <= s_letters | {"C"} or not s_letters - {"C"} <= d_letters:
+    allowed = set(_FILM_LETTERS) if shorthand and not (s_letters & set(_FILM_LETTERS)) else set()
+    if not d_letters <= s_letters | {"C"} | allowed or not s_letters - {"C"} <= d_letters:
         return "改了字母（胶片、膜系、中空层）"
     old_parens = set(_PAREN_RE.findall(s))
-    for inner in _PAREN_RE.findall(d):
-        if inner in old_parens:
-            continue
-        for run in _CJK_RUN_RE.findall(inner):
-            if run not in ctx and run not in s:
-                return f"括号里添了原件里没有的「{run}」"
+    for layer in d_layers:
+        for inner in _PAREN_RE.findall(layer):
+            if inner in old_parens:
+                continue
+            if layer in extra_films and inner == "透明":
+                continue                # 多出的那层透明胶片：厂里的规则写的，不是原件上的字
+            for run in _CJK_RUN_RE.findall(inner):
+                if run not in ctx and run not in s:
+                    return f"括号里添了原件里没有的「{run}」"
     return ""
 
 

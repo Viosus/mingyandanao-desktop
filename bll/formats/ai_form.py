@@ -155,6 +155,18 @@ def _is_contract(layout_key: str) -> bool:
 
     return LAYOUT_ALIAS.get(layout_key, layout_key) in _WORDING_LAYOUTS
 
+
+#: 有「加工要求」那一栏、由程序贴固定话术与开单当天的版式：加工承揽合同（附 / 不附明细）与订单
+#: （2026-10-19 比对组组7：员工开的订单同样写「成品质量符合国标。」「此单价含税。」「…发货前付清余款」、
+#: 订货日期填开单当天）。对账单不在——它填对账那天、也没有加工要求栏
+_REQ_BLOCK_LAYOUTS = ("contract", "order")
+
+
+def _has_requirements_block(layout_key: str) -> bool:
+    from bll.knowledge.model import LAYOUT_ALIAS
+
+    return LAYOUT_ALIAS.get(layout_key, layout_key) in _REQ_BLOCK_LAYOUTS
+
 #: 固定话术与「中空玻璃默认交期」的**代码缺省是空的**（2026-09-28 用户：软件不只给一家厂用，
 #: 写死的内容不能影响别的公司）。原先这里写着一家厂的那几句话与「12 天」，别的厂不改配置就照它
 #: 出合同。现在按公司下发：本厂资料的 `contract_wording` > formats.yaml 里的老位置 > 这里
@@ -174,6 +186,10 @@ _WORDING_DEFAULTS = {
     # 加工承揽合同的订货时间填开单当天（2026-10-16 用户拍板「开单当天」：员工两次都这么填，ALA 那单下单资料写 10-12、
     # 合同写 10-13）。代码缺省不开——别的厂照原件上的日期；开不开按本厂资料（`contract_wording.order_date_today`）
     "order_date_today": False,
+    # 订单「备注」栏里的加工要求编号写（「1、精磨四边。2、…」，2026-10-19 比对组组7：员工开的订单与空白订单模板预印的
+    # 都编着号；加工承揽合同按 10-16 拍板不编号）。代码缺省不开，按本厂资料 `contract_wording.order_numbered`；
+    # 编号在出表那一步（`exports_order_xls`），确认窗里答的那几行也编得上
+    "order_numbered": False,
 }
 
 
@@ -266,6 +282,8 @@ def _said_in(extra: str, source: str | None) -> bool:
 
 
 _CORE_NO_RE = re.compile(r"^\s*\d{1,2}\s*[、.．]\s*")
+#: 加工要求末尾那一行「〈包装〉，〈提货〉。」长什么样（同 `wording_pass._PACK_LINE_RE`）：固定话术要贴在它前面
+_PACK_LINE_RE = re.compile(r"珍珠棉|木箱|铁架|裸片|装柜|自提|送至|送货")
 _CORE_LABEL_RE = re.compile(r"^[^：:，。；]{1,6}[：:]")
 
 
@@ -285,6 +303,9 @@ def _apply_wording(text: str, mode: str, *, source: str | None = None) -> str:
 
     `如需代办运输运费另计。` 在提货方式已经是代办运输时去掉（用户原话：
     「如订单为代办运输则删掉这句」）。
+
+    订单同样贴这几句（2026-10-19 比对组组7：员工开的订单写「成品质量符合国标。」「此单价含税。」
+    「裸片，自提，如需代办运输，运费另计，发货前付清余款。」，与合同一样的话术）。
 
     「此单价含税…」那一句**模型写在哪儿就贴在哪儿**（2026-10-16 比对组：四份人工合同里三份是
     「成品质量符合国标。／此单价含税。／裸片，自提。／发货前付清余款」，价格那句在包装那一行前面；
@@ -334,6 +355,10 @@ def _apply_wording(text: str, mode: str, *, source: str | None = None) -> str:
     if base:
         block.append(base + "".join(f"含{x}" for x in dict.fromkeys(extras)) + "。")
     at = price_at if price_at is not None and price_at < len(kept) else len(kept)
+    if price_at is None and kept and _PACK_LINE_RE.search(kept[-1]):
+        # 模型没写价格那一句（写法整理那一步本来就把固定的几句拿掉了）：固定那几句贴在包装与提货那一行**前面**
+        # （2026-10-16 四份人工合同与 2026-10-19 组7 的员工订单都是「成品质量符合国标。／此单价含税。／裸片，自提。／发货前付清余款」）
+        at = len(kept) - 1
     kept[at:at] = block
     for line in tail:
         if mode == "乙方送货" and line in drop:
@@ -460,10 +485,36 @@ _DEPOSIT_RES = (
 _MONEY_KEYS = ("deposit", "balance", "total_amount")
 
 
-def _delivery_from_lead(order_date: str, source_text: str) -> tuple[str, str]:
+#: 聊天 / 短信里光写「，7天。」的交期（2026-10-19 比对组组7：「…保定代丽 〈手机号〉,7天。」）：
+#: 一行末尾、前面是逗号或空白的「N天」才算；「7天内」「15 天左右」这种带着一两个字的尾巴也算，别的不算
+_LEAD_BARE_RE = re.compile(
+    r"(?:^|[，,;；、\s])(?:约|大约|大概)?(\d{1,3})\s*(?:个)?天(?:交货|出货|发货|完成|左右|内)?[。.!！]?\s*$", re.M)
+#: 第一遍把「7天」抄进 texts 时起的标题（「工期」「交期」）与那一段的样子（「7天」「约 10 天」）
+_LEAD_TITLE_RE = re.compile(r"工期|交期|交货|货期|周期|交付")
+_LEAD_BODY_RE = re.compile(r"^\s*(?:约|大约|大概)?(\d{1,3})\s*(?:个)?\s*天")
+
+
+def _lead_days_in(source_text: str, texts=None) -> set[int]:
+    """原件（与第一遍交回的说明段）里写着的工期天数，几种写法都认。"""
+    text = str(source_text or "")
+    found = {int(m.group(1)) for m in _LEAD_DAYS_RE.finditer(text)}
+    found.update(int(m.group(1)) for m in _LEAD_BARE_RE.finditer(text))
+    for t in texts or []:
+        if not isinstance(t, dict) or not _LEAD_TITLE_RE.search(str(t.get("title") or "")):
+            continue
+        body = str(t.get("body") or "")
+        m = _LEAD_BODY_RE.match(body)
+        if m:
+            found.add(int(m.group(1)))
+        found.update(int(x.group(1)) for x in _LEAD_BARE_RE.finditer(body))
+    return found
+
+
+def _delivery_from_lead(order_date: str, source_text: str, texts=None) -> tuple[str, str]:
     """原件写着工期 N 天、又没写交货时间：交货时间 = 订货时间往后 N 天。返回 (日期, 说给人听的那句)；
-    算不出两个都空：原件里的工期不止一个数（两份文件各写一个）、订货时间读不出，都不硬凑（铁律 3）。"""
-    days = sorted({int(m.group(1)) for m in _LEAD_DAYS_RE.finditer(str(source_text or ""))})
+    算不出两个都空：原件里的工期不止一个数（两份文件各写一个）、订货时间读不出，都不硬凑（铁律 3）。
+    `texts`：第一遍交回的说明段——聊天里光写「7天」的，模型常把它抄成标题「工期」的一段（2026-10-19 比对组组7）。"""
+    days = sorted(_lead_days_in(source_text, texts))
     if len(days) != 1 or days[0] <= 0:
         return "", ""
     from datetime import timedelta
@@ -1501,8 +1552,9 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         "requirements": _drop_spec_sheet(_drop_product_lines(_tidy_requirements(_s(obj.get("requirements"))),
                                                              items)),
     }
-    if _is_contract(layout_key) and _wording().get("order_date_today") is True:
-        # 合同的订货时间填开单当天（2026-10-16 用户拍板，本厂资料 `contract_wording.order_date_today`）。
+    if _has_requirements_block(layout_key) and _wording().get("order_date_today") is True:
+        # 合同的订货时间填开单当天（2026-10-16 用户拍板，本厂资料 `contract_wording.order_date_today`）；
+        # 订单同样（2026-10-19 比对组组7：员工开的订单订货日期是开单那天）。
         # 跑在复查与落地前核对**之后**：模型抄回原件上的日期、复查要它照原件，都改不回这一格
         today = _issue_day()
         if data["order_date"] != today:
@@ -1511,7 +1563,7 @@ def _build(out: FormResult, obj: dict, layout_key: str,
     if not data["delivery_date"]:
         # 原件写着「工期 N 天」（2026-10-19 比对组组5，用户拍板 7A）：交货时间 = 订货时间往后 N 天，并说出来。
         # 排在本厂中空缺省交期之前——原件自己写的工期比本厂缺省更算数
-        when, said = _delivery_from_lead(data["order_date"], source_text)
+        when, said = _delivery_from_lead(data["order_date"], source_text, texts=obj.get("texts"))
         if when:
             data["delivery_date"] = when
             out.flags.append(said)
@@ -1547,7 +1599,7 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         out.program_asks = asks
         # 问人的那几项里「整行照写」的（参数 `bare`）：人答了之后 `apply_answers` 照它写那一行（它手上只有 data）
         data["program_bare"] = [a.name for a in asks if getattr(a, "bare", False)]
-    if _is_contract(layout_key):
+    if _has_requirements_block(layout_key):
         data["requirements"] = _apply_wording(data["requirements"], mode, source=source_text)
     # 原件给了价格就由程序算价（2026-10-12，程序规则）：面积、金额只补原件没写的那几格，原件写着的一个不动。
     # 对账单不走这里：它在表里按本厂的最低计费面积写面积与金额的公式，自己就会算（`exports_statement_xls`）

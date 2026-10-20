@@ -67,6 +67,14 @@ _CCC_RE = re.compile(r"CCC|3C|3c|ccc")
 _NUM_FULL_RE = re.compile(r"(?<![\d.])\d+(?:\.\d+)?(?![\d.])")
 #: 包装 / 提货那一行里要有原件撑着的几个说法（2026-10-19 组5 真跑：底单写「含运费到货价格」，模型写成「裸片，自提。」）
 _PICKUP_SELF_RE = re.compile(r"自提|出厂价|自行提货|客户提货|自己来拉|来厂提")
+
+
+def _self_pickup_in(src: str) -> bool:
+    """原件说了自提没有：自提那几个词，或出厂价——含「350元一平方出厂」这种跟在价钱后面的「出厂」
+    （`form_check.says_exworks`，与落地前核对那道闸同一份判据；2026-10-19 比对组组7）。"""
+    from bll.formats.form_check import says_exworks
+
+    return bool(_PICKUP_SELF_RE.search(str(src or ""))) or says_exworks(src)
 _SHIP_TO_RE = re.compile(r"送至([^，,。；;]+)")
 #: 包装与提货那一行（2026-10-19 比对组组6：模型三遍写了三个样——「木箱，直发。」「珍珠棉+木箱，送货。」
 #: 「珍珠棉全密封箱，我司验货合格后装箱。」，规则 38 写得清清楚楚却守不住）：**由程序定型**——
@@ -98,7 +106,7 @@ def _delivery_checks():
         (re.compile(r"送至客户工厂"), lambda m, src: "回厂" in src or "客户工厂" in src),
         (re.compile(r"送至([^，,。；;]+)"), place_ok),
         (re.compile(r"工厂装柜"), lambda m, src: "装柜" in src),
-        (re.compile(r"自提"), lambda m, src: bool(_PICKUP_SELF_RE.search(src))),
+        (re.compile(r"自提"), lambda m, src: _self_pickup_in(src)),
         (re.compile(r"送货"), lambda m, src: "送" in src or "运" in src),
     )
 
@@ -379,6 +387,7 @@ def _req_prompt(current: str, rules_text: str, excerpt: str, configs: list[str],
         + blind_note +
         '{"requirements": ["一行一样", "一行一样"]}\n'
         "只整理写法与顺序：原件里有的一样都不许漏、原件里没有的一样都不许添（没写就不写，不写「无」）；"
+        "规则里写明「照配置写」的那一行按下面【这份单据的玻璃配置】写，配置里有的就算原件有的；"
         "每一行里的数字、面数、膜系号都要是原件写着的。\n"
         f"{rules_text}\n"
         f"\n【这份单据的玻璃配置（已按本厂写法）】\n{cfg_lines}\n"
@@ -567,7 +576,7 @@ def _vet_line(line: str, source: str, faces: set[str]) -> tuple[str, str]:
         if _CCC_RE.search(text) and not _CCC_RE.search(source):
             text = re.sub(r"[，,、]?\s*打?\s*(?:CCC|3C)\s*标?(?:\+代码)?", "", text, flags=re.I)
             notes.append("「CCC 标」原件里没写")
-    if "自提" in text and not _PICKUP_SELF_RE.search(source):
+    if "自提" in text and not _self_pickup_in(source):
         text = re.sub(r"[，,、]?\s*自提", "", text)
         notes.append("「自提」原件里没有依据")
     if "工厂装柜" in text and "装柜" not in source:
@@ -595,6 +604,7 @@ def run(obj: dict, *, source_text: str, pdf=None, rule_pages, facts, program_rul
     """跑这一步（**就地改** `obj`）。永不抛：没成就在 `error` 里说清，`obj` 原样。"""
     from bll.formats.ai_form import _ask
     from bll.formats.sheet_facts import CURVED_MARK
+    from bll.rules import program
 
     res = Result()
     if not isinstance(obj, dict):
@@ -642,6 +652,7 @@ def run(obj: dict, *, source_text: str, pdf=None, rule_pages, facts, program_rul
         else:
             lines = _vet_lines(_lines_of(answer), basis, program_rules, res,
                                place=str(obj.get("delivery_place") or ""))
+            lines = program.sort_by_process(lines)      # 磨边 → 钢化 → … → 夹层 → 中空，认不出的照旧排后面
             if lines or not current.strip():
                 new = "\n".join(lines)
                 res.requirements_changed = new.strip() != current.strip()
