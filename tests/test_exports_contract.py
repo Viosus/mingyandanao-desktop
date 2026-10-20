@@ -333,3 +333,27 @@ def test_the_contract_carries_no_strangers_name_in_its_properties(out_dir):
     assert not (cp.last_modified_by or "").strip(), f"合同属性里还留着上次保存者：{cp.last_modified_by!r}"
     assert cp.last_printed is None, f"合同属性里还留着打印时间：{cp.last_printed!r}"
     conn.close()
+
+
+def test_render_fills_a_default_deposit_from_the_factory_profile(out_dir, monkeypatch):
+    """2026-10-20 用户「合同默认收30%定金，并取整」（追问定取整到千元；用例用百元，种子单小）：表单没填定金时
+    Word 大合同定金那一格（万元）由本厂资料补、结果句说一句；代码缺省 0 照旧空着。判据只在 exports_contract_xls.default_deposit。"""
+    from bll import exports_contract_xls as cx
+    from bll.exports_order import collect_order_sheet
+    from bll.formats import ai_form
+
+    conn = db.connect(":memory:")
+    oid = _seed(conn)
+    total = collect_order_sheet(conn, oid)[0]["total_amount"]
+    assert total is not None
+    path, missing, note = exports_contract.render_contract_docx(conn, oid, {"customer": "甲公司"})
+    assert "定金金额" in "；".join(missing) and "缺省" not in note, "代码缺省不补：那一格空着、如实报"
+    monkeypatch.setattr(ai_form, "_wording",
+                        lambda: {**ai_form._WORDING_DEFAULTS, "deposit_percent": 30, "deposit_round_to": 100})  # noqa: SLF001
+    got, said = cx.default_deposit(total)
+    assert got is not None and got % 100 == 0 and abs(got - total * 0.3) <= 50
+    path, missing, note = exports_contract.render_contract_docx(conn, oid, {"customer": "甲公司"})
+    text = _text(path)
+    assert exports_contract._fmt(round(got / 10000, 4), 4) in text          # noqa: SLF001
+    assert said in note and "定金金额" not in "；".join(missing)
+    conn.close()

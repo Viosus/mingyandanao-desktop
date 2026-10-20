@@ -18,6 +18,7 @@
   面积那一列叫「平方米」不叫「面积/㎡」。**所以列位一律按表头文字认**，
   公共件在 `bll/exports_piece_sheet.py`。
 - 表尾是「合计金额 / 预付订金 / 应付余额」一行 + 「业务经理 / 客户确认 / 制单人」一行。
+  原件没写定金时预付订金空着、应付余额印合计（2026-10-20 拍板，只管订单，见 `money`）。
   数字写在标签**右边那一格**，不塞进标签文字里（原版就是这么排的）。
 - 「制单人」原版里预印着一个真人姓名，模板生成时已清掉——改由表单 / `company.yaml` 的
   `default_agent` / 当前登录账号来填，都取不到就空着，**绝不留着别人的名字**（铁律 3）。
@@ -99,12 +100,22 @@ def _numbered_requirements() -> bool:
 
 
 def money(data: dict, values: dict) -> tuple[float | None, float | None, float | None]:
-    """(合计金额, 预付订金, 应付余额)，单位元。算不出的那个就是 None，**绝不写 0**。"""
+    """(合计金额, 预付订金, 应付余额)，单位元。算不出的那个就是 None，**绝不写 0**。
+
+    原件没写预付定金时：预付订金那一格空着，**应付余额印合计**（没交定金就是全额应付）——
+    2026-10-20 用户照比对组组7 员工开的订单拍板（员工那张印「¥0.00」与合计；四个选项里选的是
+    「订单只填应付余额 = 合计，预付订金空着」）。**只管订单**；合同那两格照 2026-09-18 拍板都空着
+    （`exports_contract_xls.money` 一个字没动）。合计本身算不出时三格照旧都空着——合计空着而
+    余额印着，比两格都空更像一个真数（同 ai_form._totals 的口径）；原件写了定金的照旧 合计 − 定金。
+    """
     from bll.exports_contract_xls import money as contract_money
 
     deposit, balance = contract_money(data, values)
     total = data.get("total_amount")
-    return (round(float(total), 2) if total is not None else None, deposit, balance)
+    total_f = round(float(total), 2) if total is not None else None
+    if deposit is None and balance is None and total_f is not None:
+        balance = total_f
+    return (total_f, deposit, balance)
 
 
 # ---------------------------------------------------------------- 入口

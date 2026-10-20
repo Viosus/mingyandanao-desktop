@@ -63,9 +63,11 @@ _FALLBACK = {"word_bank_name": "bank_name", "word_bank_account": "bank_account"}
 #: 诉讼法院没配时印的那句（对哪一家都成立，不编具体法院）
 COURT_DEFAULT = "供方所在地人民法院"
 #: 合同话术的键（与 formats.yaml 老位置同名）。`order_date_today`（2026-10-16）：合同（2026-10-19 起含订单）的订货时间
-#: 填开单当天；`order_numbered`（2026-10-19）：订单「备注」栏的加工要求按「1、2、3」编号
+#: 填开单当天；`order_numbered`（2026-10-19）：订单「备注」栏的加工要求按「1、2、3」编号；
+#: `deposit_percent` / `deposit_round_to`（2026-10-20）：合同原件没写预付定金时按合计的百分之几补一笔、四舍五入取整到多少元
+#: （只管加工承揽合同与 Word 大合同；订单与对账单不补），算在 `exports_contract_xls.default_deposit`
 WORDING_KEYS = ("price_note", "before_price", "tail", "drop_when_ship", "insulated_lead_days", "insulated_marks",
-                "order_date_today", "order_numbered")
+                "order_date_today", "order_numbered", "deposit_percent", "deposit_round_to")
 
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*(company_[a-z_]+)\s*\}\}")
 

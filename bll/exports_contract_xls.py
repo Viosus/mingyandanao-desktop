@@ -176,6 +176,56 @@ def money(data: dict, values: dict) -> tuple[float | None, float | None]:
             round(float(balance), 2) if balance is not None else None)
 
 
+#: 取整到多少元的说法（别的数照印「N 元」）
+_UNIT_ZH = {1: "元", 10: "十元", 100: "百元", 1000: "千元", 10000: "万元"}
+
+
+def default_deposit(total) -> tuple[float | None, str]:
+    """原件没写预付定金时按本厂资料补的那一笔：合计 × `contract_wording.deposit_percent`%，
+    四舍五入取整到 `deposit_round_to` 元（2026-10-20 用户「合同默认收30%定金，并取整」，追问拍板「取整到千元」
+    ——锦绣前程那份本厂资料写 30 / 1000；代码缺省 0 / 1 = 不补，合同两格照 2026-09-18 拍板空着）。
+    回 (定金, 说明)：percent 是 0、合计算不出一律 (None, "")；取整之后是 0 的小单也回 None 并说出来
+    ——定金那一格空着不印 0（铁律 3：0 不是「有一笔 0 元的定金」）。
+    **只给两种合同调**（加工承揽合同 `money_with_default`、Word 大合同 `exports_contract.render_contract_docx`）；
+    订单 `exports_order_xls.money` 照 10-20 拍板只填应付余额 = 合计，对账单照 09-17 的口径，都仍调 `money`。
+    """
+    from decimal import ROUND_HALF_UP, Decimal
+
+    from bll.formats.ai_form import _wording
+    from bll.numfmt import fmt_num
+
+    w = _wording()
+    try:
+        percent = float(w.get("deposit_percent") or 0)
+        unit = float(w.get("deposit_round_to") or 1)
+    except (TypeError, ValueError):
+        return None, ""
+    if percent <= 0 or unit <= 0 or total is None:
+        return None, ""
+    q = Decimal(str(unit))
+    raw = Decimal(str(total)) * Decimal(str(percent)) / Decimal(100)
+    got = (raw / q).quantize(Decimal("1"), rounding=ROUND_HALF_UP) * q
+    unit_zh = _UNIT_ZH.get(int(unit), f"{fmt_num(unit)} 元") if float(unit).is_integer() else f"{fmt_num(unit)} 元"
+    head = f"预付定金原件没写，按本厂缺省 {fmt_num(percent)}% 取整到{unit_zh}"
+    if got <= 0:
+        return None, head + "是 0，那一格空着没印。"
+    value = float(got)
+    return value, head + f"填的 {fmt_num(value)} 元，应结算货款 = 合计 − 定金。"
+
+
+def money_with_default(data: dict, values: dict) -> tuple[float | None, float | None, str]:
+    """`money` 再加本厂缺省定金，回 (预付定金, 应结算货款, 说明)。原件 / 表单写了定金的一个字不动、说明是空串；
+    只给加工承揽合同调（Word 大合同自己调 `default_deposit`）。"""
+    deposit, balance = money(data, values)
+    if deposit is not None:
+        return deposit, balance, ""
+    total = data.get("total_amount")
+    got, said = default_deposit(total)
+    if got is None:
+        return deposit, balance, said
+    return got, round(float(total) - got, 2), said
+
+
 # ---------------------------------------------------------------- 明细那一张
 
 def _append_detail_sheet(wb, template: Path, pieces: list[dict], totals: dict,
@@ -327,7 +377,7 @@ def render_contract_sheet(data: dict, values: dict, *,
     out_layout = sheet.render_sheet(wb, wb.active, layout, body, totals, block_text=requirements)
     ws = wb[title]
 
-    deposit, balance = money(data, values)
+    deposit, balance, deposit_said = money_with_default(data, values)
     pay_row = sheet.row_of(ws, "付款方式", start=out_layout.total_row)
     if pay_row:
         if deposit is None:
@@ -387,4 +437,7 @@ def render_contract_sheet(data: dict, values: dict, *,
     if data.get("priced_from_quote"):
         note += f"，其中 {data['priced_from_quote']} 片的价格取自最新一版报价"
     note += "。"
+    if deposit_said:
+        # 进 note 不进 missing：整理页那条路只摆 note（any_export.render_plan），单据上凭空多一笔钱必须说出来
+        note += deposit_said
     return out, missing, note

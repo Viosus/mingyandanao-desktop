@@ -77,6 +77,12 @@ contract_wording:
   order_date_today: false
   # 订单「备注」栏里的加工要求按「1、2、3」编号（加工承揽合同不编）。false = 不编号。
   order_numbered: false
+  # 合同原件没写预付定金时：按合计的百分之几补一笔定金（四舍五入取整到下面那个数，单位元），
+  # 应结算货款 = 合计 − 定金，结果里说一句。只管加工承揽合同与 Word 大合同；订单（预付订金空着、应付余额印合计）
+  # 与对账单不补。0 = 不补，两格空着让人手填。例：deposit_percent: 30、deposit_round_to: 1000 = 收三成、取整到千元
+  # （取成 0 的小单两格照旧空着，不印 0）。
+  deposit_percent: 0
+  deposit_round_to: 1
 
 # 对账单
 statement:

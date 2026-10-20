@@ -99,6 +99,14 @@ def _wording_problem(wording) -> str:
     numbered = wording.get("order_numbered")
     if numbered is not None and not isinstance(numbered, bool):
         return "里的 order_numbered 应当是 true 或 false（不加引号）"
+    percent = wording.get("deposit_percent")
+    if percent is not None:
+        if isinstance(percent, bool) or not isinstance(percent, (int, float)) or not 0 <= percent <= 100:
+            return "里的 deposit_percent 应当是 0 到 100 之间的数（合同缺省定金占合计的百分之几，0 = 不补）"
+    unit = wording.get("deposit_round_to")
+    if unit is not None:
+        if isinstance(unit, bool) or not isinstance(unit, (int, float)) or not 0 < unit <= 1000000:
+            return "里的 deposit_round_to 应当是大于 0、不超过 1000000 的数（缺省定金四舍五入取整到多少元）"
     return ""
 
 

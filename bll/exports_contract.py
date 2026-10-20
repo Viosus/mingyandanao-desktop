@@ -598,6 +598,15 @@ def render_contract_docx(conn: sqlite3.Connection, order_id: int, values: dict, 
     data, missing = collect_order_sheet(conn, order_id)
     values = dict(values or {})
     filled_values = build_values(data, values)
+    deposit_said = ""
+    if not filled_values.get("deposit_wan"):
+        # 表单没填定金：按本厂资料补一笔缺省定金（2026-10-20，判据只在 exports_contract_xls.default_deposit 一处）。
+        # 这张模板上定金那一格是万元；取整到千元以下的数也照换算（0.023 万元），别拿 `_wan` 猜它是元还是万元
+        from bll.exports_contract_xls import default_deposit
+
+        got, deposit_said = default_deposit(data.get("total_amount"))
+        if got is not None:
+            filled_values["deposit_wan"] = _fmt(round(got / 10000, 4), 4)
 
     doc = Document(str(template))
     _filled, blank = fill_placeholders(doc, filled_values)
@@ -663,4 +672,6 @@ def render_contract_docx(conn: sqlite3.Connection, order_id: int, values: dict, 
     if data.get("priced_from_quote"):
         note += f"，其中 {data['priced_from_quote']} 片的价格取自最新一版报价"
     note += f"；下单信息附件 {n_optional} 项。" if n_optional else "；没有填下单信息，未附下单信息表。"
+    if deposit_said:
+        note += deposit_said
     return out, missing, note

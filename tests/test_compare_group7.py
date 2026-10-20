@@ -251,3 +251,100 @@ def test_requirement_lines_are_sorted_by_process_and_the_rest_keep_their_order()
     assert program.sort_by_process(kept) == kept, "已经按先后排好的一行不动"
     assert program.sort_by_process(["裸片。", "成品质量符合国标。", "精磨四边。"]) == ["精磨四边。", "裸片。", "成品质量符合国标。"]
     assert program.sort_by_process([]) == []
+
+
+_ORDER_DATA = {"customer": "保定代丽", "order_date": "2026 年 10月 20日", "delivery_date": "2026 年 10月 27日",
+               "items": [{"product_config": FULL, "glass_no": "", "height_mm": 2558, "width_mm": 858, "qty": 1,
+                          "area_m2": 2.1948, "unit_price": 350, "amount": 768.17}],
+               "total_qty": 1, "total_area": 2.1948, "total_amount": 768.17,
+               "requirements": "精磨四边。\n成品质量符合国标。\n此单价含税。\n裸片，自提。"}
+
+
+def _label_row(ws, label: str) -> int:
+    for row in ws.iter_rows():
+        for c in row:
+            if isinstance(c.value, str) and c.value.strip().startswith(label):
+                return c.row
+    raise AssertionError(f"表上没有「{label}」")
+
+
+def test_the_order_prints_the_balance_as_the_total_when_no_deposit_was_given(monkeypatch, tmp_path):
+    """2026-10-20 用户四选一「订单只填应付余额 = 合计，预付订金空着」；合同的缺省定金对订单不起作用。"""
+    from openpyxl import load_workbook
+
+    from bll import exports_order_xls
+
+    _wording(monkeypatch, deposit_percent=30, deposit_round_to=100)
+    assert exports_order_xls.money({"total_amount": 768.17}, {}) == (768.17, None, 768.17)
+    assert exports_order_xls.money({"total_amount": 93395.15, "deposit": 19000.0}, {}) == (93395.15, 19000.0, 74395.15)
+    assert exports_order_xls.money({"total_amount": None}, {}) == (None, None, None), "合计算不出三格都空着"
+    path, missing, note = exports_order_xls.render_order_sheet(dict(_ORDER_DATA), {}, out_path=tmp_path / "余额.xlsx")
+    ws = load_workbook(path).active
+    row = _label_row(ws, "合计金额")
+    assert round(ws.cell(row=row, column=3).value, 2) == 768.17
+    assert ws.cell(row=row, column=6).value is None, "预付订金空着、不印 0"
+    assert round(ws.cell(row=row, column=9).value, 2) == 768.17
+    joined = "；".join(missing)
+    assert "预付订金（订单上那一格空着）" in joined and "应付余额" not in joined and "缺省" not in note
+
+
+def test_the_contract_fills_a_default_deposit_from_the_factory_profile_rounded_to_the_unit(monkeypatch):
+    """2026-10-20 用户「合同默认收30%定金，并取整」→ 追问定「取整到千元」：两个数在本厂资料里，代码缺省 0 = 不补。"""
+    from bll import exports_contract_xls as cx
+
+    assert cx.default_deposit(93395.15) == (None, ""), "代码缺省不补，合同两格照 09-18 空着"
+    _wording(monkeypatch, deposit_percent=30, deposit_round_to=1000)
+    got, said = cx.default_deposit(93395.15)
+    assert got == 28000.0 and "30%" in said and "千元" in said and "28000" in said and "合计 − 定金" in said
+    got0, said0 = cx.default_deposit(768.17)
+    assert got0 is None and "是 0" in said0 and "空着" in said0, "取成 0 的小单不印 0"
+    assert cx.default_deposit(None) == (None, "")
+    assert cx.money_with_default({"total_amount": 93395.15}, {}) == (28000.0, 65395.15, said)
+    kept = cx.money_with_default({"total_amount": 93395.15, "deposit": 19000.0}, {})
+    assert kept == (19000.0, 74395.15, ""), "原件写了定金的一个字不动"
+    assert cx.money({"total_amount": 93395.15}, {}) == (None, None), "对账单那条路仍调 money，不补"
+    _wording(monkeypatch, deposit_percent=30, deposit_round_to=1)
+    assert cx.default_deposit(93395.15)[0] == 28019.0, "四舍五入"
+    _wording(monkeypatch, deposit_percent=30, deposit_round_to=100)
+    assert cx.default_deposit(93395.15)[0] == 28000.0
+    _wording(monkeypatch, deposit_percent=0, deposit_round_to=1000)
+    assert cx.default_deposit(93395.15) == (None, "")
+
+
+def test_the_contract_sheet_prints_the_default_deposit_and_says_so(monkeypatch, tmp_path):
+    from openpyxl import load_workbook
+
+    from bll import exports_contract_xls as cx
+
+    _wording(monkeypatch, deposit_percent=30, deposit_round_to=100)         # 768.17 × 30% = 230.45 → 200
+    path, missing, note = cx.render_contract_flat_sheet(dict(_ORDER_DATA), {}, out_path=tmp_path / "合同.xlsx")
+    ws = load_workbook(path)[load_workbook(path).sheetnames[0]]
+    row = _label_row(ws, "预付定金")
+    cells = [c.value for c in ws[row] if isinstance(c.value, (int, float)) and not isinstance(c.value, bool)]
+    assert 200 in cells and any(round(float(x), 2) == 568.17 for x in cells)
+    assert "按本厂缺省 30% 取整到百元填的 200 元" in note
+    assert "预付定金（合同上那一格空着）" not in "；".join(missing)
+    _wording(monkeypatch, deposit_percent=0, deposit_round_to=1)
+    _path, missing, note = cx.render_contract_flat_sheet(dict(_ORDER_DATA), {}, out_path=tmp_path / "空着.xlsx")
+    assert "预付定金（合同上那一格空着）" in "；".join(missing) and "缺省" not in note
+
+
+def test_the_deposit_keys_come_from_the_factory_profile_and_are_validated(monkeypatch, jx_company):
+    from bll import company
+    from bll.auth.company_provision import validate_company_yaml
+    from bll.formats import ai_form
+
+    assert "deposit_percent" in company.WORDING_KEYS and "deposit_round_to" in company.WORDING_KEYS
+    prof = {**jx_company, "contract_wording": {**jx_company["contract_wording"],
+                                              "deposit_percent": 30, "deposit_round_to": 1000}}
+    monkeypatch.setattr(company, "load_company_config", lambda: prof)
+    assert ai_form._wording()["deposit_percent"] == 30 and ai_form._wording()["deposit_round_to"] == 1000   # noqa: SLF001
+    assert ai_form._WORDING_DEFAULTS["deposit_percent"] == 0 and ai_form._WORDING_DEFAULTS["deposit_round_to"] == 1  # noqa: SLF001
+    ok = 'name: "x"\ncontract_wording:\n  deposit_percent: 30\n  deposit_round_to: 1000\n'
+    assert validate_company_yaml(ok)[0] is not None
+    for bad in ('name: "x"\ncontract_wording:\n  deposit_percent: "30"\n',
+                'name: "x"\ncontract_wording:\n  deposit_percent: 130\n',
+                'name: "x"\ncontract_wording:\n  deposit_round_to: 0\n',
+                'name: "x"\ncontract_wording:\n  deposit_round_to: true\n'):
+        got, why = validate_company_yaml(bad)
+        assert got is None and "deposit_" in why

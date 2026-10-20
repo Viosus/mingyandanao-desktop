@@ -190,6 +190,11 @@ _WORDING_DEFAULTS = {
     # 都编着号；加工承揽合同按 10-16 拍板不编号）。代码缺省不开，按本厂资料 `contract_wording.order_numbered`；
     # 编号在出表那一步（`exports_order_xls`），确认窗里答的那几行也编得上
     "order_numbered": False,
+    # 合同原件没写预付定金时按合计的百分之几补一笔、四舍五入取整到多少元（2026-10-20 用户「合同默认收30%定金，并取整」，
+    # 追问拍板取整到千元——那是锦绣前程的做法，写在它的本厂资料里：30 / 1000）。代码缺省 0 = 不补、两格照 09-18 拍板空着；
+    # 只管加工承揽合同与 Word 大合同，订单（10-20 拍板只填应付余额 = 合计）与对账单不补。算在 `exports_contract_xls.default_deposit`
+    "deposit_percent": 0,
+    "deposit_round_to": 1,
 }
 
 
@@ -1725,7 +1730,7 @@ def _totals_from_contract(out: FormResult, data: dict, items: list, facts) -> No
     deposit = money.get("deposit")
     if deposit is None:
         data["deposit"] = data["balance"] = None
-        out.flags.append("合同原件上没读出预付定金，定金与应结算货款两格空着")
+        out.flags.append("合同原件上没读出预付定金")       # 两格怎么印由渲染那边说（本厂缺省定金，2026-10-20）
     else:
         balance = round(total - float(deposit), 2)
         stated = money.get("balance_due")
@@ -1833,7 +1838,7 @@ def _totals(out: FormResult, data: dict, obj: dict, items: list, extras: list, *
         return
     if deposit is None:
         if balance is not None:
-            out.flags.append("只读出应结算货款、没读出预付定金，两个都没往单据上写"
+            out.flags.append("只读出应结算货款、没读出预付定金，两个都没采用"
                              "——缺一个就对不了账")
         data["deposit"] = data["balance"] = None
         return
