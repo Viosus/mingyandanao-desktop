@@ -1345,6 +1345,10 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         # **跑在落地前核对之后**：那道闸门只查模型交回的东西；程序读的是原件原样，
         # 不该被当成模型的数去回查（误清一格比漏拦更糟）
         _use_program_rows(out, obj, facts, context=content.text)
+    # 原文只报了一个价而模型一行都没填：程序填（2026-10-20 电动门第二次真跑）；跑在程序读的行换进来之后
+    _fill_flat_unit_price(out, obj, content, facts=facts)
+    # 图纸上数出来的孔、门夹、外形并进逐片行（2026-10-20 电动门）：跑在程序读的行换进来之后、_build 之前
+    _apply_drawing_features(out, obj, content, facts=facts)
     needs_pickup = layout.ok and template_has(layout, "pickup_ship")
     _build(out, obj, layout_key, blank_keys, needs_pickup=needs_pickup, facts=facts,
            program_rules=knowledge.program_rules, source_text=content.text,
@@ -1500,6 +1504,183 @@ def _use_program_rows(out: FormResult, obj: dict, facts, *, context: str = "") -
     if facts.money:
         # 合同原件上的附加计费（粘附框按米、切边按个）也由程序读——它们是合计的一部分
         obj["extras"] = [dict(e) for e in facts.extras]
+
+
+#: 原文里「孔 5 元一个」「门夹 10 元一个」这种单价（2026-10-20 电动门那一单的聊天记录）
+_HOLE_PRICE_RE = re.compile(r"(?:开|打|钻)?孔[^，。；,;\n]{0,4}?(\d+(?:\.\d+)?)\s*元")
+_CLAMP_PRICE_RE = re.compile(r"(?:门)?夹[^，。；,;\n]{0,4}?(\d+(?:\.\d+)?)\s*元")
+
+
+def _apply_drawing_features(out: FormResult, obj, content, facts=None) -> None:
+    """图纸上程序按几何数出来的孔、门夹、外形（`bll/dwg/features.py`）并进逐片行（2026-10-20 电动门那一单：
+    员工合同的编号写「py-7A/3孔2夹/图4」、另加「成品打孔共计36个 5元/个」「成品开夹共计8个 10元/个」，
+    py-4 / py-8A 的高按图纸标注 4245 / 3553 而不是料单的 4265 / 3590——料单自己写着「图4-图7不清楚看cad图纸尺寸」）。
+    判据全是确定性的：按编号对上（`features.norm_no`）；轮廓的两边与行里的两边对不上就按图纸（长对长、短对短，
+    高宽两列不换位）、面积与金额清掉由 `price_fill` 重算并说出来；编号后面接「N孔M夹」与「图N」（已经写了孔 / 夹的不动）；
+    孔、门夹按每行的数量乘出来做附加计费行，单价只认原文里写着的，没写就空着并说出来。
+    合同原件上的钱加得平那条路（`facts.money`）附加计费由程序照原件读，这里不另加。"""
+    figs = []
+    for part in (list(getattr(content, "parts", None) or []) or [content]):
+        fx = getattr(part, "features", None)
+        if fx is not None and getattr(fx, "figures", None):
+            figs.extend(fx.figures)
+    if not figs or not isinstance(obj, dict):
+        return
+    from bll.dwg.features import norm_no
+
+    by_no: dict = {}
+    for f in figs:
+        key = norm_no(f.glass_no) if f.glass_no else ""
+        if key and key not in by_no:
+            by_no[key] = f
+    items = [r for r in (obj.get("items") or []) if isinstance(r, dict)]
+    seen: set = set()
+    resized: list[str] = []
+    tagged = 0
+    holes = clamps = 0
+    qty_unknown = False
+    for raw in items:
+        no = _s(raw.get("glass_no"))
+        key = norm_no(no.split("/")[0].split("\n")[0]) if no else ""
+        f = by_no.get(key)
+        if f is None:
+            continue
+        seen.add(key)
+        q = _num(raw.get("qty"))
+        if q is None:
+            q = f.qty if f.qty is not None else 1
+            qty_unknown = qty_unknown or (f.qty is None and bool(f.holes or f.clamps))
+        holes += f.holes * int(q)
+        clamps += f.clamps * int(q)
+        h, w = _num(raw.get("height_mm")), _num(raw.get("width_mm"))
+        if f.width and f.height and h is not None and w is not None:
+            fl, fs = max(f.width, f.height), min(f.width, f.height)
+            rl, rs = max(h, w), min(h, w)
+            if abs(fl - rl) > 1.0 or abs(fs - rs) > 1.0:
+                nh, nw = (fl, fs) if h >= w else (fs, fl)
+                raw["height_mm"], raw["width_mm"] = nh, nw
+                raw["area_m2"] = None
+                raw["amount"] = None
+                resized.append(f"{no} 按图纸 {_fmt(nh)}×{_fmt(nw)}（料单写 {_fmt(h)}×{_fmt(w)}）")
+        if no and "孔" not in no and "夹" not in no:
+            bits = [no]
+            if f.feature_tag:
+                bits.append(f.feature_tag)
+            if f.drawing_no and f"图{f.drawing_no}" not in no:
+                bits.append(f"图{f.drawing_no}")
+            if len(bits) > 1:
+                raw["glass_no"] = "/".join(bits)
+                tagged += 1
+    missing = []
+    for f in figs:
+        key = norm_no(f.glass_no) if f.glass_no else ""
+        if key and key in seen:
+            continue
+        if f.glass_no:
+            missing.append(f.glass_no)
+        q = f.qty if f.qty is not None else 1
+        if f.qty is None and (f.holes or f.clamps):
+            qty_unknown = True
+        holes += f.holes * q
+        clamps += f.clamps * q
+    if resized:
+        out.flags.append("尺寸照图纸：" + "；".join(resized) + "（面积、金额按图纸尺寸算）")
+        # 料单上的合计是按旧尺寸写的（电动门那份 83.2049 对改完的 83.114）：不再采信模型抄回的那两个数，
+        # `_totals` 见 None 就按逐行加出来的填（员工合同的 83.11422 正是这么加的）
+        for key in ("total_area", "total_amount"):
+            if obj.get(key) not in (None, ""):
+                obj[key] = None
+        out.flags.append("合计面积、合计金额按图纸尺寸重算，不用料单上的合计")
+    if tagged:
+        out.flags.append(f"{tagged} 行编号后面带上了图上数出来的孔、门夹与图号")
+    if missing:
+        out.flags.append("图上有、逐片明细里没有的编号：" + "、".join(missing) + "（它们的孔与门夹也数进了合计）")
+    if qty_unknown:
+        out.flags.append("有的片数量没认出来，孔与门夹按 1 片算的")
+    if not (holes or clamps):
+        return
+    if facts is not None and getattr(facts, "money", None):
+        return
+    _ensure_feature_extras(out, obj, holes, clamps, str(getattr(content, "text", "") or ""))
+
+
+# 原文里像玻璃单价的「N元」「N/平」：后面紧跟「一个 / 个 / 片 / 块 / 米」的是按个按米计的附加费，前面是合计、定金、孔、夹、
+# 磨边这类的不算。真样本：电动门聊天「165元，孔5元一个，门夹10元一个，税金运费」（165 是每平方米的玻璃价）
+_GLASS_PRICE_RE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(?:元|(?=\s*/\s*(?:㎡|平方米|平米|平方|平)))")
+_PER_PIECE_AFTER_RE = re.compile(r"^[^\d，,。；;、\n]{0,4}?(?:一个|每个|/个|个|一片|每片|/片|片|一块|每块|/块|块|樘|一米|每米|/米|延米|/m\b)")
+_NOT_GLASS_BEFORE_RE = re.compile(r"(?:合计|总计|总价|总额|共计|定金|订金|余款|尾款|运费|税|孔|夹|打|钻|开|磨|胶|条|框|费|共)\s*[:：]?\s*$")
+FLAT_PRICE_MIN, FLAT_PRICE_MAX = 10.0, 5000.0
+
+
+def flat_glass_price(text: str) -> tuple[float | None, str]:
+    """原文里只报了一个玻璃单价时交回 (那个价, 它所在的那一句)；报了几个不一样的、一个都没有，回 (None, "")。
+    判据只看字面：「N元」或「N/平」，排除按个按米的附加费与合计定金这类（`_NOT_GLASS_BEFORE_RE` / `_PER_PIECE_AFTER_RE`）。"""
+    found: dict[float, str] = {}
+    for m in _GLASS_PRICE_RE.finditer(text or ""):
+        before = text[max(0, m.start() - 6):m.start()]
+        after = text[m.end():m.end() + 8]
+        if _NOT_GLASS_BEFORE_RE.search(before) or _PER_PIECE_AFTER_RE.match(after):
+            continue
+        v = _num(m.group(1))
+        if v is None or not FLAT_PRICE_MIN <= v <= FLAT_PRICE_MAX:
+            continue
+        line_start = text.rfind("\n", 0, m.start()) + 1
+        line_end = text.find("\n", m.end())
+        line = text[line_start:(line_end if line_end >= 0 else len(text))].strip()
+        found.setdefault(v, line[:40])
+    if len(found) != 1:
+        return None, ""
+    (v, line), = found.items()
+    return v, line
+
+
+def _fill_flat_unit_price(out: FormResult, obj: dict, content, facts=None) -> None:
+    """模型一行单价都没填、原文只报了一个玻璃单价、整单一种配置时，把那个价填进每一行（2026-10-20 电动门第二次真跑：
+    聊天里「165元，孔5元一个，门夹10元一个」，第一次模型给每行填了 165，第二次一行都没填，整份合同没有钱）。
+    价是原文里写着的、不是算的；填了就说一句。合同原件的钱加得平那条路（`facts.money`）不动。"""
+    if not isinstance(obj, dict) or getattr(facts, "money", None):
+        return
+    items = [it for it in (obj.get("items") or []) if isinstance(it, dict)]
+    if not items or any(_num(it.get("unit_price")) is not None for it in items):
+        return
+    configs = {_s(it.get("product_config")) for it in items} - {""}
+    if len(configs) > 1:
+        return
+    price, line = flat_glass_price(getattr(content, "text", "") or "")
+    if price is None:
+        return
+    for it in items:
+        it["unit_price"] = price
+    out.flags.append(f"单价 {_fmt(price)} 元/㎡按原文「{line}」填的：原文只报了这一个价、整单一种配置，每一行都填了")
+
+
+def _ensure_feature_extras(out: FormResult, obj: dict, holes: int, clamps: int, text: str) -> None:
+    """附加计费里孔与门夹那两行：数量按图纸数的，单价只认原文写着的。模型已经写了同名的行就只换数量。"""
+    extras = obj.get("extras") if isinstance(obj.get("extras"), list) else []
+    obj["extras"] = extras
+
+    def take(words: tuple[str, ...], name: str, count: int, price_re, zh: str) -> None:
+        if not count:
+            return
+        m = price_re.search(text)
+        price = _num(m.group(1)) if m else None
+        for ex in extras:
+            if isinstance(ex, dict) and any(w in str(ex.get("name") or "") for w in words):
+                if len(str(ex.get("name") or "").strip()) <= 4:        # 「孔」「门夹」「打孔费」这类改成本厂写法
+                    ex["name"] = name
+                ex["qty"] = count
+                ex["unit"] = "个"
+                if _num(ex.get("unit_price")) is None and price is not None:
+                    ex["unit_price"] = price
+                ex["amount"] = None
+                break
+        else:
+            extras.append({"name": name, "qty": count, "unit": "个", "unit_price": price, "amount": None})
+        out.flags.append(f"{zh}共 {count} 个按图纸数的" + (f"，单价 {_fmt(price)} 元/个取自原文" if price is not None
+                                                     else "，原文没写单价、金额空着"))
+
+    take(("孔",), "成品打孔", holes, _HOLE_PRICE_RE, "打孔")
+    take(("夹",), "成品开夹", clamps, _CLAMP_PRICE_RE, "开夹")
 
 
 def _build(out: FormResult, obj: dict, layout_key: str,

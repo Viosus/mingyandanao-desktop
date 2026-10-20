@@ -538,6 +538,10 @@ def digest_lines(read, *, max_pieces: int = 400, max_sheets: int = 200) -> list[
             lines.append("【加工图号 → 玻璃编号】")
             for dn, nos in list(px.drawing_refs.items())[:120]:
                 lines.append(f"{dn}：{'、'.join(nos)}")
+    fx = getattr(read, "features", None)
+    if fx is not None and getattr(fx, "figures", None):
+        # 程序按几何数出来的孔与门夹（2026-10-20 电动门）：也在散文字之前，第二层转换的骨架带着它
+        lines.extend(fx.digest_lines())
     idx = getattr(read, "sheets", None)
     if idx is not None and idx.sheets:
         from bll.dwg.pieces import load_params

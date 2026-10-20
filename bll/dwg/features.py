@@ -1,0 +1,422 @@
+# -*- coding: utf-8 -*-
+"""图纸上的加工特征：按轮廓分出每一片玻璃，数它的孔与门夹、取外形尺寸（2026-10-20，电动门那一单）。
+
+**为什么要有这个**：客户的加工图（DWG 图纸汇总）上，孔是画出来的圆、门夹是角上画出来的缺口（两条小圆弧
++ 缺口里一个圆），外形尺寸是标注——都是几何不是文字。原先图纸交给模型的只有图上散着的文字（编号、块数、
+「开孔直径20mm」），于是模型既不知道「夹」是什么、也数不出孔；员工开的合同却写着「py-7A/3孔2夹/图4」、
+「成品打孔共计36个 5元/个」「成品开夹共计8个 10元/个」。数几何是程序的事（铁律 1），模型只看程序数出来的字。
+
+**怎么认**（都是确定性的，参数在 config/dwg.yaml 的 `features` 段，代码层同缺省）：
+- 轮廓 = LINE 与 ARC 端点相接连成的闭合环（每个顶点恰好接两段）；包围盒的横边是宽、竖边是高，
+  两边都要在 `min_outline`～`max_outline` 之间（太小是符号，太大是图框）。闭合不上的不算（标注链、折断线）。
+- 门夹 = 轮廓自己的圆弧里半径不超过 `clamp_arc_max_r` 的那几条，彼此离得不超过 `clamp_group_gap` 的算一组，
+  一组 = 一个门夹；门夹要落在角上（离包围盒某个角不超过短边的 `corner_frac`），不在角上的照数、另记一句。
+- 孔 = 圆心落在轮廓包围盒里的 CIRCLE；离某个门夹的弧不超过 `clamp_group_gap` 的那个圆是门夹里的孔，不算孔。
+  孔径 = 圆的直径（去重）。
+- 编号 / 块数 / 图号 = 落在包围盒里的文字（TEXT / MTEXT）；轮廓里没有编号时取离它最近、不超过短边一半的那一条。
+- 外形标注（DIMENSION，组码 42 的 actual_measurement；ezdxf 自己画出来的标注不带 42，合成图要自己写进去，
+  真图纸 AutoCAD 存盘时都带）：按两个定义点离哪一片的包围盒最近挂（`dim_reach` 内；
+  真图上外形标注的定义点常离轮廓 100～400mm），挂上的里不小于那条边 `dim_overall_frac` 的是外形标注（链式的 120 / 820
+  不算）；它与轮廓量出来的对不上就**按标注**（人写明的尺寸；电动门 py-8A 轮廓画成 3590、标注 3553，员工合同写 3553）并说一句。
+
+**不读的、说在明处**：多段线（LWPOLYLINE）画的轮廓归 `pieces.py`（那边按块属性 / 闭合多段线读）；
+折断线画的「省略中段」轮廓闭合不上，这一片认不出；只有图没有编号的轮廓照列（编号空着）。
+真实样本只有电动门这一份（7 张图 32 个圆 16 条弧），别的绘图室的画法没验过——产出恒「未经核对」。
+"""
+from __future__ import annotations
+
+import logging
+import math
+import re
+from collections import defaultdict
+from dataclasses import dataclass, field
+
+from bll.dwg.dxf_reader import strip_text_codes
+from bll.dwg.geom import anchor as _anchor
+from bll.dwg.geom import dwg_params, xy
+from bll.numfmt import fmt_num
+
+log = logging.getLogger(__name__)
+
+_DEFAULTS: dict = {
+    # 轮廓的边长范围（图纸单位，一般是 mm）：太小是符号、太大是图框
+    "min_outline": 100.0,
+    "max_outline": 20000.0,
+    # 端点相接的容差（mm）
+    "snap": 0.5,
+    # 门夹缺口的圆弧半径上限：比它大的弧是圆角 / 弯弧，不当门夹
+    "clamp_arc_max_r": 200.0,
+    # 几条弧、弧与圆之间离得不超过这么多算同一个门夹
+    "clamp_group_gap": 200.0,
+    # 门夹要落在角上：离包围盒某个角不超过短边的这个比例
+    "corner_frac": 0.3,
+    # 「像一个编号」：字母开头、带短横的末尾 1～4 位数字（py-1 / py-7A / BL-101），不带短横的要 3 位数字起（C001；
+    # JT02 / XC23 这种节点代号不认，同 pieces.label_pattern 的理由）
+    "label_pattern": r"^[A-Za-z]{1,6}(?:(?:-[A-Za-z0-9]{1,6}){0,3}-\d{1,4}|\d{3,4})[A-Za-z]?$",
+    "qty_pattern": r"^(\d+)\s*[块片樘]$",
+    "figure_pattern": r"^图\s*-?\s*(\d+)$",
+    # 轮廓里没有编号时，到轮廓外多远去找一条编号文字（短边的比例）
+    "label_reach_frac": 0.5,
+    # 标注的两个定义点离轮廓包围盒多远以内算这一片的（mm）；不小于那条边这个比例的才是外形标注
+    "dim_reach": 500.0,
+    "dim_overall_frac": 0.8,
+}
+
+#: 图上数出来的清单那一段的标题（第二层转换的骨架按它认；`drawing_brief._skeleton_of` 截的是散文字标题之前的一切）
+FEATURES_TITLE = "【图上数出来的孔与门夹"
+
+
+def load_params(overrides: dict | None = None) -> dict:
+    return dwg_params("features", _DEFAULTS, overrides)
+
+
+@dataclass
+class Figure:
+    """一片玻璃的轮廓与它上面的特征。"""
+
+    glass_no: str = ""
+    drawing_no: str = ""            # 「图4」里的 4
+    qty: int | None = None
+    width: float | None = None      # 包围盒横向
+    height: float | None = None     # 包围盒纵向
+    holes: int = 0                  # 孔（不含门夹里的那个）
+    hole_dias: list[float] = field(default_factory=list)
+    clamps: int = 0                 # 门夹（角上的缺口）
+    texts: list[str] = field(default_factory=list)   # 轮廓里别的文字（开孔直径20mm、室外面）
+    space: str = "Model"
+    bbox: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+    flags: list[str] = field(default_factory=list)
+
+    @property
+    def feature_tag(self) -> str:
+        """「3孔2夹」这一截；什么都没有是空串。"""
+        bits = []
+        if self.holes:
+            bits.append(f"{self.holes}孔")
+        if self.clamps:
+            bits.append(f"{self.clamps}夹")
+        return "".join(bits)
+
+
+@dataclass
+class FeatureIndex:
+    figures: list[Figure] = field(default_factory=list)
+    skipped_open: int = 0           # 闭合不上的轮廓
+    note: str = ""
+    flags: list[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return bool(self.figures)
+
+    def totals(self) -> tuple[int, int, bool]:
+        """(孔总数, 门夹总数, 每片数量都认出来了没有)——按每片数量乘出来；数量不明的按 1 片算并说出来。"""
+        holes = clamps = 0
+        complete = True
+        for f in self.figures:
+            q = f.qty if f.qty is not None else 1
+            if f.qty is None and (f.holes or f.clamps):
+                complete = False
+            holes += f.holes * q
+            clamps += f.clamps * q
+        return holes, clamps, complete
+
+    def digest_lines(self, *, max_figures: int = 400) -> list[str]:
+        if not self.figures:
+            return []
+        lines = [FEATURES_TITLE + "（程序按轮廓里的圆与角上的缺口数的，未经核对；孔径按圆的直径）】",
+                 "玻璃编号 | 图号 | 数量 | 宽 | 高 | 孔（个/片） | 孔径 | 门夹（个/片） | 轮廓里的文字 | 要注意的"]
+        for f in self.figures[:max_figures]:
+            lines.append(" | ".join([
+                f.glass_no or "-", f"图{f.drawing_no}" if f.drawing_no else "-",
+                str(f.qty) if f.qty is not None else "-",
+                fmt_num(f.width) if f.width is not None else "-", fmt_num(f.height) if f.height is not None else "-",
+                str(f.holes), "、".join(f"Ø{fmt_num(d)}" for d in f.hole_dias) or "-", str(f.clamps),
+                "；".join(f.texts) or "-", "；".join(f.flags) or "-"]))
+        if len(self.figures) > max_figures:
+            lines.append(f"（还有 {len(self.figures) - max_figures} 片没列）")
+        holes, clamps, complete = self.totals()
+        tail = f"合计：孔 {holes} 个、门夹 {clamps} 个（每片的数乘数量）"
+        if not complete:
+            tail += "；有的片数量没认出来、按 1 片算的"
+        lines.append(tail)
+        lines.extend("要注意：" + s for s in self.flags)
+        return lines
+
+
+# ---------------------------------------------------------------- 几何
+
+def _dist(a, b) -> float:
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+class _Nodes:
+    """端点按 snap 归并成顶点。"""
+
+    def __init__(self, snap: float):
+        self.snap = max(float(snap), 1e-6)
+        self.bins: dict[tuple[int, int], list[tuple[tuple[float, float], int]]] = defaultdict(list)
+        self.pts: list[tuple[float, float]] = []
+
+    def node(self, p: tuple[float, float]) -> int:
+        bx, by = int(math.floor(p[0] / self.snap)), int(math.floor(p[1] / self.snap))
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for q, i in self.bins.get((bx + dx, by + dy), ()):
+                    if _dist(p, q) <= self.snap:
+                        return i
+        i = len(self.pts)
+        self.pts.append(p)
+        self.bins[(bx, by)].append((p, i))
+        return i
+
+
+def _segments(layout):
+    """(实体, 端点 a, 端点 b)：LINE 与 ARC。"""
+    out = []
+    for e in layout:
+        t = e.dxftype()
+        try:
+            if t == "LINE":
+                out.append((e, xy(e, e.dxf.start), xy(e, e.dxf.end)))
+            elif t == "ARC":
+                sp, ep = e.start_point, e.end_point
+                out.append((e, (float(sp.x), float(sp.y)), (float(ep.x), float(ep.y))))
+        except Exception:  # noqa: BLE001 - 坏实体跳过
+            continue
+    return out
+
+
+def _components(segs, snap: float):
+    nodes = _Nodes(snap)
+    parent = list(range(len(segs)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    by_node: dict[int, list[int]] = defaultdict(list)
+    ends: list[tuple[int, int]] = []
+    for k, (_e, a, b) in enumerate(segs):
+        na, nb = nodes.node(a), nodes.node(b)
+        ends.append((na, nb))
+        by_node[na].append(k)
+        by_node[nb].append(k)
+    for ks in by_node.values():
+        for k in ks[1:]:
+            parent[find(ks[0])] = find(k)
+    comps: dict[int, list[int]] = defaultdict(list)
+    for k in range(len(segs)):
+        comps[find(k)].append(k)
+    return nodes, ends, by_node, list(comps.values())
+
+
+def _closed(ks: list[int], ends, by_node) -> bool:
+    """每个顶点恰好接两段（简单闭合环）。"""
+    seen = set()
+    for k in ks:
+        for n in ends[k]:
+            if n in seen:
+                continue
+            seen.add(n)
+            if len(by_node[n]) != 2:
+                return False
+    return True
+
+
+def _arc_center(e) -> tuple[float, float]:
+    return xy(e, e.dxf.center)
+
+
+def _group_arcs(arcs, gap: float):
+    groups: list[list] = []
+    for a in arcs:
+        c = _arc_center(a)
+        for g in groups:
+            if any(_dist(c, _arc_center(o)) <= gap for o in g):
+                g.append(a)
+                break
+        else:
+            groups.append([a])
+    return groups
+
+
+def _near_corner(c, box, frac: float) -> bool:
+    x0, y0, x1, y1 = box
+    reach = frac * max(1.0, min(x1 - x0, y1 - y0))
+    return any(_dist(c, p) <= reach for p in ((x0, y0), (x1, y0), (x0, y1), (x1, y1)))
+
+
+def _inside(p, box, margin: float = 0.0) -> bool:
+    return box[0] - margin <= p[0] <= box[2] + margin and box[1] - margin <= p[1] <= box[3] + margin
+
+
+def _text_of(e) -> str:
+    try:
+        raw = e.plain_text() if e.dxftype() == "MTEXT" else strip_text_codes(str(e.dxf.text or ""))
+    except Exception:  # noqa: BLE001
+        return ""
+    return " ".join(str(raw or "").split())
+
+
+def _gap_to_box(p, box) -> float:
+    dx = max(box[0] - p[0], 0.0, p[0] - box[2])
+    dy = max(box[1] - p[1], 0.0, p[1] - box[3])
+    return math.hypot(dx, dy)
+
+
+def _natural(text: str) -> tuple:
+    return tuple((0, int(t)) if t.isdigit() else (1, t.lower()) for t in re.split(r"(\d+)", text))
+
+
+# ---------------------------------------------------------------- 入口
+
+def read_features(doc, *, params: dict | None = None) -> FeatureIndex:
+    """一份 ezdxf Drawing → 每片玻璃的孔、门夹、外形。**不抛**：读不了的布局跳过。"""
+    p = load_params(params)
+    label_re = re.compile(str(p["label_pattern"]))
+    qty_re = re.compile(str(p["qty_pattern"]))
+    fig_re = re.compile(str(p["figure_pattern"]))
+    lo, hi = float(p["min_outline"]), float(p["max_outline"])
+    gap = float(p["clamp_group_gap"])
+    out = FeatureIndex()
+    for layout in doc.layouts:
+        try:
+            _read_layout(layout, out, p, label_re, qty_re, fig_re, lo, hi, gap)
+        except Exception:  # noqa: BLE001 - 一个布局读坏了别拖累整张图
+            log.exception("features：布局 %s 读坏了", getattr(layout, "name", "?"))
+    out.figures.sort(key=lambda f: (_natural(f.glass_no or "~"), f.bbox[0], -f.bbox[1]))
+    n = len(out.figures)
+    if n:
+        holes, clamps, _complete = out.totals()
+        out.note = f"按轮廓数出 {n} 片的孔与门夹（孔 {holes} 个、门夹 {clamps} 个）"
+    if out.skipped_open:
+        out.flags.append(f"{out.skipped_open} 个像玻璃大小的轮廓闭合不上（折断线或没画完），没数")
+    return out
+
+
+def _read_layout(layout, out: FeatureIndex, p: dict, label_re, qty_re, fig_re, lo: float, hi: float, gap: float) -> None:
+    segs = _segments(layout)
+    if len(segs) < 3:
+        return
+    nodes, ends, by_node, comps = _components(segs, float(p["snap"]))
+    circles = []
+    dims = []
+    texts = []
+    for e in layout:
+        t = e.dxftype()
+        try:
+            if t == "CIRCLE":
+                circles.append((xy(e, e.dxf.center), float(e.dxf.radius)))
+            elif t == "DIMENSION" and e.dxf.hasattr("actual_measurement") and e.dxf.hasattr("defpoint2") \
+                    and e.dxf.hasattr("defpoint3"):
+                p2, p3 = e.dxf.defpoint2, e.dxf.defpoint3
+                dims.append(((float(p2.x), float(p2.y)), (float(p3.x), float(p3.y)), float(e.dxf.actual_measurement)))
+            elif t in ("TEXT", "MTEXT"):
+                a = _anchor(e)
+                s = _text_of(e)
+                if a is not None and s:
+                    texts.append((a, s))
+        except Exception:  # noqa: BLE001
+            continue
+    figures: list[Figure] = []
+    used_text: set[int] = set()
+    for ks in comps:
+        pts = [nodes.pts[n] for k in ks for n in ends[k]]
+        x0, y0 = min(q[0] for q in pts), min(q[1] for q in pts)
+        x1, y1 = max(q[0] for q in pts), max(q[1] for q in pts)
+        w, h = x1 - x0, y1 - y0
+        if w < lo or h < lo or w > hi or h > hi or len(ks) < 3:
+            continue
+        if not _closed(ks, ends, by_node):
+            out.skipped_open += 1
+            continue
+        box = (x0, y0, x1, y1)
+        f = Figure(width=round(w, 2), height=round(h, 2), space=str(layout.name), bbox=box)
+        arcs = [segs[k][0] for k in ks if segs[k][0].dxftype() == "ARC"
+                and float(segs[k][0].dxf.radius) <= float(p["clamp_arc_max_r"])]
+        groups = _group_arcs(arcs, gap)
+        clamp_centers = [_arc_center(a) for g in groups for a in g]
+        off_corner = 0
+        for g in groups:
+            cx = sum(_arc_center(a)[0] for a in g) / len(g)
+            cy = sum(_arc_center(a)[1] for a in g) / len(g)
+            if not _near_corner((cx, cy), box, float(p["corner_frac"])):
+                off_corner += 1
+        f.clamps = len(groups)
+        if off_corner:
+            f.flags.append(f"{off_corner} 个缺口不在角上，也按门夹数了")
+        dias: list[float] = []
+        for c, r in circles:
+            if not _inside(c, box, 1.0):
+                continue
+            if any(_dist(c, cc) <= gap for cc in clamp_centers):
+                continue                      # 门夹里的那个孔
+            f.holes += 1
+            d = round(2 * r, 1)
+            if d not in dias:
+                dias.append(d)
+        f.hole_dias = sorted(dias)
+        # 轮廓里的文字
+        for i, (a, s) in enumerate(texts):
+            if i in used_text or not _inside(a, box):
+                continue
+            if qty_re.match(s):
+                f.qty = int(qty_re.match(s).group(1)) if f.qty is None else f.qty
+            elif fig_re.match(s):
+                f.drawing_no = f.drawing_no or fig_re.match(s).group(1)
+            elif label_re.match(s):
+                f.glass_no = f.glass_no or s
+            else:
+                f.texts.append(s)
+            used_text.add(i)
+        figures.append(f)
+    # 外形标注：按两个定义点离哪一片最近挂，不小于那条边 dim_overall_frac 的才是外形；对不上按标注
+    reach_dim = float(p["dim_reach"])
+    frac = float(p["dim_overall_frac"])
+    hs: dict[int, list[float]] = defaultdict(list)
+    vs: dict[int, list[float]] = defaultdict(list)
+    for a, b, m in dims:
+        best = None
+        for i, f in enumerate(figures):
+            d = max(_gap_to_box(a, f.bbox), _gap_to_box(b, f.bbox))
+            if d <= reach_dim and (best is None or d < best[0]):
+                best = (d, i)
+        if best is None:
+            continue
+        (hs if abs(a[0] - b[0]) >= abs(a[1] - b[1]) else vs)[best[1]].append(m)
+    for i, f in enumerate(figures):
+        for name, got, side in (("宽", hs.get(i, []), f.width), ("高", vs.get(i, []), f.height)):
+            cands = [m for m in got if side and m >= frac * side]
+            if not cands:
+                continue
+            m = max(cands)
+            if abs(m - side) > 1.0:
+                f.flags.append(f"{name}按标注 {fmt_num(m)}（轮廓量出来 {fmt_num(side)}）")
+                if name == "宽":
+                    f.width = round(m, 2)
+                else:
+                    f.height = round(m, 2)
+    # 轮廓里没有编号的：取外面最近的一条编号文字（不超过短边的 label_reach_frac）
+    for f in figures:
+        if f.glass_no:
+            continue
+        reach = float(p["label_reach_frac"]) * min(f.width or 0.0, f.height or 0.0)
+        best = None
+        for i, (a, s) in enumerate(texts):
+            if i in used_text or not label_re.match(s):
+                continue
+            d = _gap_to_box(a, f.bbox)
+            if d <= reach and (best is None or d < best[0]):
+                best = (d, i, s)
+        if best is not None:
+            f.glass_no = best[2]
+            used_text.add(best[1])
+    out.figures.extend(figures)
+
+
+def norm_no(no: str) -> str:
+    """编号对得上的判据：去空白、全角短横归一、不分大小写。"""
+    return re.sub(r"\s+", "", str(no or "")).replace("－", "-").replace("—", "-").casefold()

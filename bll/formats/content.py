@@ -121,6 +121,9 @@ class Content:
     #: 2026-09-23 图纸要单独过一层 prompt：下游得分得出哪几份是图纸、哪几份是料单，
     #: 光看拼好的正文分不出（`bll/formats/drawing_brief.split_parts`）。单份内容这里是空的。
     parts: list = field(default_factory=list)
+    #: 图纸上程序按几何数出来的孔、门夹、外形（`bll.dwg.features.FeatureIndex`，2026-10-20 电动门）：
+    #: 转合同时按编号并进逐片行、生成附加计费行（`ai_form._apply_drawing_features`）。不是图纸是 None。
+    features: object = None
 
     @property
     def zh(self) -> str:
@@ -1150,6 +1153,10 @@ def _read_drawing(p: Path, out: Content, cfg: dict, *, automatic: bool = False) 
         bits.append(f"整理出 {len(read.pieces.pieces)} 种玻璃编号共 {read.pieces.total_qty} 片")
     if read.sheets is not None and read.sheets.sheets:
         bits.append(f"切出 {len(read.sheets.sheets)} 张小图")
+    fx = getattr(read, "features", None)
+    if fx is not None and getattr(fx, "ok", False):
+        bits.append(fx.note)
+        out.features = fx
     out.note = "，".join(bits) if bits else note_when_empty
     if texts:
         out.flags.append("图纸上的文字是散着的标注，本来就不是一张表")

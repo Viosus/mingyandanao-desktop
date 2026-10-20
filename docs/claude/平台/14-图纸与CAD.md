@@ -362,6 +362,33 @@ max 更快（19～22 秒对 28 秒）但只点一部分（14～55/61），所以
 不扣框；样本只有这一份真立面图，产物恒要人核、不落库、不进报价与导出。**没做的**：对话里 `convert_file`
 还没有这一条；Claude 第 6 步「问人取哪一排」没做成弹窗，靠 `width_row` 配置 + 备注里的另一排。
 
+## 三之四、图上数孔与门夹：LINE 画的矩形也是一片玻璃（2026-10-20 落地）
+
+电动门那一单（`docs/claude/阶段/02-格式.md` 末节）：客户 DWG 图纸汇总上 10 片门玻璃，矩形是四条 LINE、孔是 CIRCLE、
+门夹（角上装门夹的缺口）是两三段 ARC + LINE，**没有块、没有 LWPOLYLINE**，三之二那三种形态一片都认不出。
+落地 `bll/dwg/features.py`（纯读、零 Qt、零模型，参数在 `config/dwg.yaml` 的 `features` 段、代码层同缺省）：
+
+- **轮廓**：LINE / ARC 的端点按 `snap`（0.5mm）合并成节点，连通分量里每个节点都恰好接两条边 = 闭合轮廓，包围盒的
+  长短边就是宽高（`min_outline` 100 ～ `max_outline` 20000 之外的不算玻璃）；闭合不上的（折断线、没画完）**不数、报个数**
+  （`skipped_open`）。
+- **门夹**：轮廓里半径 ≤ `clamp_arc_max_r`（200）的圆弧按 `clamp_group_gap`（200）聚成一组，一组 = 一个门夹；离四个角远于短边
+  `corner_frac`（0.3）的标在「要注意的」里。**孔**：圆心在包围盒里、不挨着门夹圆弧的 CIRCLE，孔径按直径。
+- **文字**：落在包围盒里的 TEXT / MTEXT 归这一片：`label_pattern` 像编号的是玻璃编号（轮廓里没有就到外面
+  `label_reach_frac` × 短边内找最近的一条）、`qty_pattern`「2块」是数量、`figure_pattern`「图4」是图号，其余进「轮廓里的文字」
+  （「开孔直径20mm」「室外面」）。
+- **外形标注**：DIMENSION 按两个定义点离哪一片的包围盒最近挂（`dim_reach` 500；真图上定义点离轮廓 100～400mm），
+  挂上的里不小于那条边 `dim_overall_frac`（0.8）的才是外形（链式的 120 / 820 不算），与轮廓量出来的差 1mm 以上**按标注**
+  （人写明的尺寸；py-8A 轮廓画成 3590、标注 3553，员工合同写 3553）并写进「要注意的」。只认组码 42 的 `actual_measurement`
+  （2026-09-14 全仓禁 `get_measurement()`）——**ezdxf 自己 `render()` 出来的标注不带 42**，合成图测试要自己写进去
+  （`tests/test_dwg_features._dim`），AutoCAD 存盘的真图都带。
+
+`service.open_drawing_full` 多读一份 `DrawingRead.features`；`drawing_sheets.digest_lines` 与整理页给模型的图纸正文
+（`content._read_drawing`）多一段「【图上数出来的孔与门夹」（一片一行 + 「合计：孔 N 个、门夹 M 个」+ 要注意的）；
+怎么并进合同的逐片行与附加计费见 02 号文档末节。真图（电动门 DWG）：10 片全认出，孔 36、门夹 8，与员工合同一个数不差。
+
+**做不到的**：只认 DWG / DXF——我们自己转出的 PDF 里圆弧成了一段段折线，`pdf_vector` 那条路不数；门夹只认角上的圆弧组，
+别的缺口形状（直角缺、长条槽）没样本、不认；一片玻璃画了两遍（同编号两个轮廓）按两片算、不去重；样本只有这一份真图。
+
 ## 四、矢量 PDF → CAD（2026-09-14 拍板）
 
 **这是这条链上唯一不用猜的一段**——矢量 PDF 里存的就是精确坐标，抽出来写进 DXF 是等价变换，
@@ -507,6 +534,7 @@ tests/test_oda_real.py           真实 ODA 转换（需本机装 ODA）
 tests/test_dxf_reader.py         读 DXF
 tests/test_dwg_sheets.py         按小图切分与七条口径、画出来的图框、视口过滤
 tests/test_dwg_pieces.py         读玻璃：块属性 / 轮廓 / 裸文字、两种尺寸留空、编号判据、参数与模板一致
+tests/test_dwg_features.py       图上数孔与门夹：闭合轮廓、角上的圆弧组、外形标注按 42、并进逐片行与附加计费、原文只报一个价时程序填单价（2026-10-20）
 tests/test_drawing_sheets_export.py  清单 xlsx：玻璃 / 小图 / 图号对照、没切出小图照出、什么都没有才不出
 tests/test_pdf_to_cad.py         矢量 PDF → DXF、比例判据
 tests/test_format_dxf_worker_offscreen.py  整理页转 DXF 在后台线程、找比例不重找、鼠标双击确认不了没看过的比例

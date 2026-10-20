@@ -288,6 +288,7 @@ class DrawingRead:
     doc: DrawingDoc | None = None
     sheets: object | None = None        # bll.dwg.sheets.SheetIndex
     pieces: object | None = None        # bll.dwg.pieces.PieceIndex
+    features: object | None = None      # bll.dwg.features.FeatureIndex：每片的孔、门夹、外形（2026-10-20 电动门）
     dxf_path: str = ""
     why: str = ""
 
@@ -370,6 +371,12 @@ def open_drawing_full(path: str | Path, *, fmt: str = "", ezdoc=None,
         from bll.dwg.pieces import read_pieces
 
         out.pieces = read_pieces(ezdoc, out.sheets, path=str(src))
+        try:
+            from bll.dwg.features import read_features
+
+            out.features = read_features(ezdoc)
+        except Exception:  # noqa: BLE001 - 数孔数夹是附加的一步，读坏了别拖累整张图
+            log.exception("features：读 %s 失败", src)
     return out
 
 
