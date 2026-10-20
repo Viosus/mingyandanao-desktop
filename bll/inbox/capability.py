@@ -298,9 +298,13 @@ def judge_line(spec: glass_spec.GlassSpec, width, height, plant: dict, *,
 
     if spec.spacers:
         _machine(line, plant, "insulating_line", long_, short)
-        widths = [float(x) for x in (((plant or {}).get("insulating") or {}).get("spacer_mm") or [])]
+        insulating = (plant or {}).get("insulating") or {}
+        widths = [float(x) for x in (insulating.get("spacer_mm") or []) if _num(x) is not None]
+        spacer_max = _num(insulating.get("spacer_max_mm"))    # 「中空层厚度小于 30」这种只给上限的写法（2026-10-19）
         for s in spec.spacers:
-            if widths and float(s.mm) not in widths:
+            if spacer_max is not None and float(s.mm) > spacer_max:
+                line.mark(CONFIRM, f"中空层 {_fmt(s.mm)}mm 超过工厂最大 {_fmt(spacer_max)}mm")
+            elif widths and float(s.mm) not in widths:
                 line.mark(CONFIRM, f"中空层 {_fmt(s.mm)}mm 不在工艺清单里")
         if any(s.argon for s in spec.spacers):
             _switch(line, plant, "insulating_line", "argon", "充氩气")

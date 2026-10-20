@@ -57,7 +57,7 @@ _log = logging.getLogger(__name__)
 
 #: 存进读后记录那张表的版本（骨架 / 提示词 / 闸门改了、老的参数表要作废时加一）
 #: 2 = 2026-10-19 第二版：程序解析 + 逐组复核两遍（第一版整页让模型读的那份作废）
-SPEC_VERSION = 2
+SPEC_VERSION = 3
 KEY_PREFIX = "cap-plant-"
 #: 设置的代码层缺省（`config/inbox.example.yaml` 的 `capability.review_rows` / `review_model` / `review_runs` 同值）
 DEFAULTS = {"review_rows": True, "review_model": "", "review_runs": 2}
@@ -95,15 +95,27 @@ class Slot:
     kind: str = "number"  # number / flag / list
 
 
+#: 随包模板 `plant.example.yaml` 里这四份清单填的是**样例值**（原片厚度、PVB / SGP 单张、中空层），不是哪家厂的。
+#: 骨架里一律空着：判法里空清单 = 不查（`capability.judge_line`），知识库写了才按知识库的。不空的话知识页一字没提
+#: 中空层厚度的厂也会被按样例清单判「24A 不在工艺清单里」（2026-10-19 消化查缺补漏表时查出：米兰之窗那单就是 24A）。
+_SAMPLE_LISTS = (("raw_glass", "thicknesses_mm"), ("interlayer", "pvb_mm"), ("interlayer", "sgp_mm"),
+                 ("insulating", "spacer_mm"))
+
+
 def template_plant() -> dict:
     """参数表的骨架：随程序发的 `plant.example.yaml`（全是 TODO(plant)）盖在代码缺省上。**不读数据盘那份**——
-    这里要的是知识库说了什么，不是哪台机器上手填过什么。读不出回 {}。"""
+    这里要的是知识库说了什么，不是哪台机器上手填过什么。四份样例清单空着（`_SAMPLE_LISTS`）。读不出回 {}。"""
     try:
         from bll import config as _cfg
         from bll.inbox.config import PLANT_DEFAULTS, _merge  # noqa: PLC2701 - 同一份合并口径
 
         template = _cfg.load_template_yaml("plant")
-        return _merge(PLANT_DEFAULTS, template if isinstance(template, dict) else {})
+        plant = _merge(PLANT_DEFAULTS, template if isinstance(template, dict) else {})
+        for section, key in _SAMPLE_LISTS:
+            node = plant.get(section)
+            if isinstance(node, dict):
+                node[key] = []
+        return plant
     except Exception:  # noqa: BLE001
         _log.exception("工艺审核读参数表骨架出错")
         return {}
@@ -115,6 +127,7 @@ _FIXED_SLOTS = (
     Slot("interlayer.sgp_mm", "SGP 单张厚度", "mm", "list"),
     Slot("interlayer.max_stack", "胶片最多叠几张", "张", "number"),
     Slot("insulating.spacer_mm", "中空层厚度", "mm", "list"),
+    Slot("insulating.spacer_max_mm", "中空层最大厚度", "mm", "number"),
     Slot("coating.own_line", "厂里有没有自己的镀膜线", "", "flag"),
     Slot("coating.temper_after_coat_outsource", "先钢化后镀膜是不是外协", "", "flag"),
 )
@@ -179,6 +192,11 @@ def _flag(value):
     return None
 
 
+#: 列表格（原片厚度、胶片单张厚度、中空层厚度）的片段里带着这些词 = 资料给的是界、不是几档（「PVB 单张厚度不小于 1.52」），
+#: 不收：收了判法就把 1.52 当成唯一一档、0.76 两张叠成 1.52 也成了「叠不出来」（2026-10-19 真 qwen3.8-max 复核两遍都这么填）
+_BOUND_RE = re.compile(r"不小于|不大于|不超过|不低于|不少于|大于|小于|以上|以下|≥|≤|>=|<=")
+
+
 def gate(raw, slots, knowledge: str) -> tuple[dict, dict, list[str]]:
     """模型交回来的 → 过得了关的格子。回 ({path: 值}, {path: 原文}, 丢掉的原因)。
 
@@ -214,6 +232,9 @@ def gate(raw, slots, knowledge: str) -> tuple[dict, dict, list[str]]:
             value = got
         elif capability.is_unlimited(value):
             value = "不限"
+        elif slot.kind == "list" and _BOUND_RE.search(unicodedata.normalize("NFKC", quote)):
+            dropped.append(f"{slot.title}：「{quote[:30]}」是界不是清单")
+            continue
         else:
             nums = value if isinstance(value, list) else [value]
             cleaned: list = []

@@ -251,3 +251,83 @@ def test_own_values_come_from_the_company_profile(monkeypatch):
                                                       "phone": "123"})
     got = ai_read.own_values()
     assert got == ["某某玻璃有限公司"]            # TODO 当没有，太短的不要
+
+
+# ---------------------------------------------------------------- 真 qwen 跑真实单据查出的漏行（2026-10-19）
+
+_ALA_NAME = "(8C半钢弯钢+3.04PVB(透明)+8QDE11-58(T)半钢弯钢)+16A黑色铝条(结)+(10C半钢弯钢+3.04PVB(透明)+10C半钢弯钢)"
+_ALA_TEXT = (f"序号|产品名称|编号|宽度|高度|数量|面积\n1|{_ALA_NAME}|Z2-FF-OC-GL01-040 1792*3858|1815|3858|1|7.0023\n"
+             "2||Z2-FF-OC-GL01-037 1756*3858|1781|3858|1|6.8711\n合计|||||2|13.8734\n")
+
+
+def test_a_size_row_carrying_the_merged_product_name_keeps_its_long_quote():
+    """ALA 下单资料：产品名是跨 9 行的合并格，抄成字落在第 1 行里，那一行的片段 100 多字——按 80 字一刀切每张表丢第 1 行。"""
+    row1 = f"1|{_ALA_NAME}|Z2-FF-OC-GL01-040 1792*3858|1815|3858|1"
+    kept, dropped = ai_read.gate([
+        {"key": "sizes", "value": "1815*3858", "qty": "1", "no": "Z2-FF-OC-GL01-040", "name": _ALA_NAME, "quote": row1},
+        {"key": "sizes", "value": "1781*3858", "qty": "1", "no": "Z2-FF-OC-GL01-037", "name": _ALA_NAME,
+         "quote": "2||Z2-FF-OC-GL01-037 1756*3858|1781|3858|1"},
+    ], _ALA_TEXT, _specs())
+    assert [k["no"] for k in kept] == ["Z2-FF-OC-GL01-040", "Z2-FF-OC-GL01-037"] and not dropped
+    # 整篇当片段照旧不行：产品名、编号没那么长
+    kept, dropped = ai_read.gate([{"key": "sizes", "value": "1815*3858", "qty": "1", "no": "Z2-FF-OC-GL01-040",
+                                   "name": "玻璃", "quote": _ALA_TEXT.strip()}], _ALA_TEXT, _specs())
+    assert not kept and any("太长" in d for d in dropped)
+
+
+def test_a_second_size_under_the_same_code_on_the_next_line_keeps_its_code():
+    """miumiu 图纸文字：「FX-40:439*3334*15mm=2件」下一行「926*3332*15mm=2件」是同一个编号的第二种尺寸。"""
+    src = "西安 miumiu\nFX-40:439*3334*15mm=2件\n 926*3332*15mm=2件 3334\n15 3334\n"
+    kept, dropped = ai_read.gate([
+        {"key": "sizes", "value": "439×3334", "qty": "2", "no": "FX-40", "name": "FX-40", "quote": "FX-40:439*3334*15mm=2件"},
+        {"key": "sizes", "value": "926×3332", "qty": "2", "no": "FX-40", "name": "FX-40", "quote": "926*3332*15mm=2件"},
+    ], src, _specs())
+    assert [k["value"] for k in kept] == ["439×3334", "926×3332"] and not dropped
+    # 这一行自己带着别的编号（上一行的编号被安到了这一行）：照旧拒
+    src2 = "1|B-XY-01|2489|3183|1\n2|B-XY-02|2489|2842|1\n"
+    kept, dropped = ai_read.gate([{"key": "sizes", "value": "2842×2489", "qty": "1", "no": "B-XY-01",
+                                   "quote": "2|B-XY-02|2489|2842|1"}], src2, _specs())
+    assert not kept and any("编号" in d for d in dropped)
+    # 编号在太前面（不是上一行）也不算
+    src3 = "FX-40:439*3334*15mm=2件\n" + "烤黑油10mm高\n" * 20 + " 926*3332*15mm=2件\n"
+    kept, _ = ai_read.gate([{"key": "sizes", "value": "926×3332", "qty": "2", "no": "FX-40", "quote": "926*3332*15mm=2件"}],
+                           src3, _specs())
+    assert not kept
+
+
+def test_piece_totals_are_read_from_the_documents_total_lines():
+    assert ai_read.piece_totals(_ALA_TEXT) == [2]
+    assert ai_read.piece_totals("小计 | 27 | 238.9495 | | 34723.11\n小计 | 10 | 37.8404\n合计 | 37 | 276.7899 | | 38551.40\n"
+                                "合计金额：38551.40  预付定金：15000.00  应付余额：23551.40\n") == [37]
+    assert ai_read.piece_totals("小计 2 31.44 单价: 740.00 金额: 23268.53\n总计 2 31.44 金额: 23268.53 附费: 9100.00\n") == [2]
+    assert ai_read.piece_totals("小计 | 27 |\n小计 | 10 |\n") == [27, 10], "没有合计行才认小计"
+    assert ai_read.piece_totals("合计 93395.15 元\n合计面积 1283.86㎡\n合计 2026年10月\n") == []
+    assert ai_read.piece_totals("") == []
+
+
+def _rows(n, qty="1"):
+    return [{"key": "sizes", "value": "1200×800", "qty": qty, "no": f"C{i + 1}", "quote": f"C{i + 1} 1200×800 {qty}"}
+            for i in range(n)]
+
+
+def test_rows_fewer_than_the_documents_total_are_partial():
+    how = dict(source="《下单资料.pdf》")
+    ev = [e for e in ai_read._product_evidence(_rows(9), file_id=1, how=how, piece_totals=[9, 2]) if e.key == "sizes"][0]  # noqa: SLF001
+    assert ev.partial == "单据上合计 11 片，读出 9 片" and ev.value == "9 行尺寸（单据上合计 11 片，读出 9 片）"
+    from bll.inbox import checklist
+
+    assert ev.aspect == checklist.ROWS_ASPECT
+    # 对得上：等于几个合计之和，或等于其中最大的那个（整份的总计常和每页的合计一起印着）
+    for totals in ([11], [9, 2], [9, 2, 11]):
+        ev = [e for e in ai_read._product_evidence(_rows(11), file_id=1, how=how, piece_totals=totals) if e.key == "sizes"][0]  # noqa: SLF001
+        assert ev.partial == "" and ev.value == "11 行尺寸", totals
+    # 有一行没写数量加不出来、单据上没写合计：不说
+    items = _rows(4) + [{"key": "sizes", "value": "900×600", "no": "C5", "quote": "C5 900×600"}]
+    ev = [e for e in ai_read._product_evidence(items, file_id=1, how=how, piece_totals=[9]) if e.key == "sizes"][0]  # noqa: SLF001
+    assert "合计" not in ev.partial
+    ev = [e for e in ai_read._product_evidence(_rows(9), file_id=1, how=how, piece_totals=[]) if e.key == "sizes"][0]  # noqa: SLF001
+    assert ev.partial == ""
+    # 读后记录存得下、读得回
+    facts = ai_read.FileFacts(items=_rows(9), ok=True, piece_totals=[9, 2])
+    assert ai_read.FileFacts.from_dict(facts.to_dict()).piece_totals == [9, 2]
+    assert ai_read.FileFacts.from_dict({"items": [], "ok": True}).piece_totals == []

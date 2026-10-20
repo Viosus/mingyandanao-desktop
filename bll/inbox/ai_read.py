@@ -135,6 +135,10 @@ class FileFacts:
     rev: int = 0
     #: 读的时候清单上这家厂自己加的那几项是什么样（`custom_items.signature`）；空 = 没有自己加的项
     items_tag: str = ""
+    #: 原文里「合计 | 9 | 81.9177 | …」「总计 2」这种片数（程序按行读的，`piece_totals`；一张表一个数，几张表几个数；
+    #: 2026-10-19）：「尺寸」那一条读出的片数对不上它就是没收齐——模型漏了一行、程序的闸门丢了一行，逐片核对都看不见，
+    #: 这一道看得见。老记录没有这一格 = 没查
+    piece_totals: list = field(default_factory=list)
     #: 原文里说加工方式、用什么设备、先后顺序、特殊工艺的原句（逐字，过了 `gate_requirements`；2026-10-15）。
     #: 清单上那几项的值是归过一的（「是否异形：是」），「需水刀切割圆弧」「先钢化后镀膜」这种话只在原句里——
     #: 判工厂能不能做（`capability_ai`）要看它。老记录没有这一格 = 空
@@ -153,6 +157,8 @@ class FileFacts:
             out["rev"] = int(self.rev)
         if self.items_tag:
             out["items_tag"] = self.items_tag
+        if self.piece_totals:
+            out["piece_totals"] = [int(x) for x in self.piece_totals]
         return out
 
     @classmethod
@@ -165,6 +171,7 @@ class FileFacts:
                    dropped=list(d.get("dropped") or []), note=str(d.get("note") or ""),
                    ok=bool(d.get("ok")), final=bool(d.get("final")), origin=str(d.get("origin") or ""),
                    rev=rev, items_tag=str(d.get("items_tag") or ""),
+                   piece_totals=[int(x) for x in d.get("piece_totals") or [] if str(x).strip().isdigit()],
                    requirements=[str(x) for x in d.get("requirements") or [] if isinstance(x, str) and x.strip()])
 
 
@@ -223,12 +230,17 @@ _QUOTE_MAX = 80
 _QUOTE_OVER_VALUE = 40
 
 
-def _quote_cap(key: str, value: str) -> int:
-    """片段的上限：一般 80 字；产品明细、尺寸按值本身的长度放宽（片段只许比值多 `_QUOTE_OVER_VALUE` 字，整篇照旧当不了片段）。"""
-    from bll.inbox.products import PRODUCT_KEYS
+def _quote_cap(key: str, value: str, raw: dict | None = None) -> int:
+    """片段的上限：一般 80 字；产品明细、尺寸按值本身的长度放宽（片段只许比值多 `_QUOTE_OVER_VALUE` 字，整篇照旧当不了片段）。
+    「尺寸」那一行带着的产品名、编号、数量也算进去（2026-10-19 真模型跑 ALA 下单资料：产品名是跨 9 行的合并格，抄成字之后
+    落在每张表第 1 行里，那一行的片段 100 多字，按 80 字一刀切每张表都丢第 1 行——13 行丢了 4 行，逐片核对根本看不见）。"""
+    from bll.inbox.products import PRODUCT_KEYS, SIZES_KEY
 
     if key in PRODUCT_KEYS:
-        return max(_QUOTE_MAX, len(_squash(value)) + _QUOTE_OVER_VALUE)
+        extra = 0
+        if key == SIZES_KEY and isinstance(raw, dict):
+            extra = sum(len(_squash(str(raw.get(k) or ""))) for k in ("name", "no", "qty"))
+        return max(_QUOTE_MAX, len(_squash(value)) + extra + _QUOTE_OVER_VALUE)
     return _QUOTE_MAX
 #: 「是否…」这类项上，「无 / 没有 / 否」是真回答（否），不是占位话
 _NO_WORDS = {"无", "没有", "否", "不", "不需要", "不用"}
@@ -287,7 +299,7 @@ def gate(raw_items, source_text: str, specs: list, *, own=(), negations: dict | 
         if not quote or squashed_quote not in src:
             dropped.append(f"{name}「{value}」：给的原文片段在文件里找不到")
             continue
-        cap = _quote_cap(key, value)
+        cap = _quote_cap(key, value, raw)
         if len(squashed_quote) > cap:
             dropped.append(f"{name}「{value}」：给的原文片段太长（超过 {cap} 字）")
             continue
@@ -361,6 +373,25 @@ def requirement_lines(rows) -> list[str]:
 
 #: 「尺寸」那一条能多带的三格（2026-10-14 产品明细全部读出来）：格名 → 说的时候叫什么
 _SIZE_EXTRAS = (("qty", "数量"), ("no", "编号"), ("name", "产品"))
+#: 编号写在上一行时往前看多少字（去空白之后）；像编号的字：字母开头、带短横 / 点的（B-XY-02、FX-39A、Z1-FF-OC-GL01-048）
+#: 或字母接数字的（C001）
+_NO_WINDOW = 120
+_CODE_RE = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:[-.][A-Za-z0-9]+)+|[A-Za-z]+\d+[A-Za-z0-9]*")
+
+
+def _no_near_before(no: str, quote: str, source_text: str) -> bool:
+    """编号不在这一行、而在它前面 `_NO_WINDOW` 字之内，且这一行里**没有别的像编号的字**（2026-10-19 真模型跑 miumiu
+    图纸文字查出：「FX-40:439*3334*15mm=2件」下一行「926*3332*15mm=2件」是同一个编号的第二种尺寸，原先整行丢掉）。
+    这一行里另有像编号的字（「2|B-XY-02|…」里的 B-XY-02）而模型说的编号不是它，多半是把上一行的编号安到了这一行，照旧拒。"""
+    want = _squash(no)
+    if not want:
+        return False
+    others = [t for t in _CODE_RE.findall(_squash(quote)) if t.casefold() != want.casefold()]
+    if others:
+        return False
+    src, q = _squash(source_text), _squash(quote)
+    i = src.find(q) if q else -1
+    return i >= 0 and want in src[max(0, i - _NO_WINDOW):i]
 
 
 def _size_extras(raw: dict, key: str, squashed_quote: str, quote: str, is_placeholder,
@@ -388,7 +419,7 @@ def _size_extras(raw: dict, key: str, squashed_quote: str, quote: str, is_placeh
         elif field_name == "name":
             if not _value_in_quote(val, source_text or quote):
                 return {}, f"{zh}「{val}」原文里没有"
-        elif not _value_in_quote(val, quote):
+        elif not _value_in_quote(val, quote) and not _no_near_before(val, quote, source_text):
             return {}, f"{zh}「{val}」不在原文片段里"
         out[field_name] = val
     return out, ""
@@ -972,7 +1003,38 @@ def read_one(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, specs:
     notes = [n for n in (told, f"只读了前 {covered} 字" if covered < len(text) else "",
                          why if transcribed else "") if n]
     return FileFacts(items=kept, transcribed=transcribed, dropped=dropped, note="；".join(notes), ok=True,
-                     origin=origin, requirements=reqs[:REQ_PER_FILE])
+                     origin=origin, requirements=reqs[:REQ_PER_FILE], piece_totals=piece_totals(text))
+
+
+#: 单据上写着的片数合计（2026-10-19）：「合计 | 9 | 81.9177 | 135164.21」「总计 2 31.44」——那一行第一个**整数**（不带小数点、
+#: 不贴着别的数字）；金额、面积都带小数点，不会被当成片数。有「合计 / 总计 / 共计」的行就只认它们，没有才认「小计」。
+_TOTAL_WORDS = ("合计", "总计", "共计")
+_SUBTOTAL_WORDS = ("小计",)
+_TOTAL_INT = re.compile(r"(?<![0-9.])(\d{1,5})(?![0-9.年月日])")
+_TOTAL_MAX = 5000
+
+
+def piece_totals(text: str) -> list[int]:
+    """原文里每一行「合计 / 总计 / 共计」上的片数（一张表一个数）。读不出回 []。只给 `_product_evidence` 对数用，
+    判据在那里：读出的片数等于这几个数之和、或等于其中最大的那个（整份的总计常和每页的合计一起印着）就算对上。"""
+    totals: list[int] = []
+    subs: list[int] = []
+    for line in str(text or "").splitlines():
+        s = unicodedata.normalize("NFKC", line).strip()
+        if not s:
+            continue
+        hit = next((w for w in _TOTAL_WORDS if w in s), None)
+        bucket = totals if hit else (subs if any(w in s for w in _SUBTOTAL_WORDS) else None)
+        if bucket is None:
+            continue
+        word = hit or next(w for w in _SUBTOTAL_WORDS if w in s)
+        tail = s.split(word, 1)[1]
+        if "金额" in tail[:4] or "面积" in tail[:4]:
+            continue
+        m = _TOTAL_INT.search(tail)
+        if m and 1 <= int(m.group(1)) <= _TOTAL_MAX:
+            bucket.append(int(m.group(1)))
+    return totals or subs
 
 
 #: 长文件分段读（2026-10-07，用户「整理和 ai 收件箱对于上下文过长问题可能还没有完全解决」）：
@@ -1222,14 +1284,18 @@ def _config_evidence(cfgs: list) -> list[Evidence]:
     return out
 
 
-def _product_evidence(items: list, *, file_id, how: dict, sizes: bool = True) -> list[Evidence]:
+def _product_evidence(items: list, *, file_id, how: dict, sizes: bool = True,
+                      piece_totals: list | None = None) -> list[Evidence]:
     """一份文件里「产品明细」「尺寸」那几条 → 各收成一条证据。只有一条时值照原样（同原先）；几条时写数：
     「3 种产品」「12 行尺寸」。程序读的（图纸清单，`program`）与模型读的同口径。
 
     「尺寸」那一条**按行报没收齐**（2026-10-19）：没写宽高的行、写了别的行的数量而这一行没写的，都进 `partial`
     （原先只写在值里「（1 行没写宽高）」，状态照旧「已收到」——5 行里缺 1 行查不出来）。数量只在这份文件里**有的行写了**
     才查：模型一行数量都没交多半是单据上就没有那一列，不替它判缺。`sizes=False`：有料单时模型读出的尺寸不进「尺寸」那一项
-    （料单逐行是原值，同 `CONFIG_OWNED`），逐行照旧摆在页签「尺寸」展开的下面（`products`）。"""
+    （料单逐行是原值，同 `CONFIG_OWNED`），逐行照旧摆在页签「尺寸」展开的下面（`products`）。
+    `piece_totals`：单据上「合计」行写着的片数（`piece_totals(text)`，存在读后记录里）：每一行都写了数量时，读出的片数
+    既不等于它们之和、也不等于其中最大的那个，就是没收齐「单据上合计 N 片，读出 M 片」（2026-10-19：ALA 13 行丢了 4 行、
+    miumiu 5 行丢了 1 行，逐片核对看不见丢掉的行，这一道看得见）。"""
     from bll.inbox.products import PRODUCT_KEY, SIZES_KEY, from_items, sized
 
     if not items:
@@ -1252,14 +1318,39 @@ def _product_evidence(items: list, *, file_id, how: dict, sizes: bool = True) ->
         flat = [{"width_mm": p.width or p.text, "height_mm": p.height or p.text, "qty": p.qty if any_qty else "1"}
                 for p in rows]
         ev = evidence.rows_evidence(flat, source="", **{k: v for k, v in how.items() if k != "source"})
+        partial = ev.partial
+        short = _total_mismatch(rows, piece_totals)
         if len(size_items) == 1 and str(size_items[0].get("value") or "").strip():
             value = str(size_items[0]["value"]).strip()
         else:
             bare = sum(1 for p in rows if not p.has_size and not p.text)
             value = f"{len(rows)} 行尺寸" + (f"（{bare} 行没写宽高）" if bare else "")
+        if short:
+            value += f"（{short}）"
+            partial = "；".join(x for x in (partial, short) if x)
         out.append(Evidence(SIZES_KEY, value, quote=str(size_items[0].get("quote") or ""), file_id=file_id,
-                            by_model=True, partial=ev.partial, aspect=ev.aspect, **how))
+                            by_model=True, partial=partial, aspect=ev.aspect, **how))
     return out
+
+
+def _total_mismatch(rows, piece_totals) -> str:
+    """读出的片数对不上单据「合计」上的片数时那一句；对得上、单据上没写合计、有一行没写数量（加不出来）都回空。"""
+    totals = [int(x) for x in (piece_totals or []) if str(x).strip().isdigit() and int(x) > 0]
+    if not totals or not rows:
+        return ""
+    qtys = []
+    for p in rows:
+        try:
+            qtys.append(int(float(str(p.qty).strip())))
+        except (TypeError, ValueError):
+            return ""
+    got = sum(qtys)
+    # 整份的总计常和每页的合计一起印着（[9, 2, 11]）：最大的那个正好等于其余之和时，它就是整份的数
+    top = max(totals)
+    expected = top if len(totals) > 1 and top == sum(totals) - top else sum(totals)
+    if got == expected:
+        return ""
+    return f"单据上合计 {expected} 片，读出 {got} 片"
 
 
 def model_evidence(conn: sqlite3.Connection, data: evidence.OrderData, settings: dict) -> list:
@@ -1312,5 +1403,5 @@ def model_evidence(conn: sqlite3.Connection, data: evidence.OrderData, settings:
             out += _product_evidence(prog, file_id=f.get("id"), how=dict(kind=INFERRED, source=f"《{name}》"),
                                      sizes=want_sizes)
         out += _product_evidence([it for it in prods if not it.get("program")], file_id=f.get("id"), how=how,
-                                 sizes=want_sizes)
+                                 sizes=want_sizes, piece_totals=facts.piece_totals)
     return out

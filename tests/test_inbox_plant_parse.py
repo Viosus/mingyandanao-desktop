@@ -189,3 +189,39 @@ def test_fixed_samples_judged_from_the_parsed_table(table, name, w, h, shape, dr
     assert line.status == want, f"{name} {w}×{h}: {capability.STATUS_ZH[line.status]}；{'；'.join(line.reasons)}"
     if want == OK:
         assert line.reasons == []
+
+
+# ---------------------------------------------------------------- 查缺补漏表里的几种写法（2026-10-19）
+
+SHEET_PAGE = """〔db:2〕某厂：设备与加工能力
+尺寸单位毫米；「最小 N」指两条边都不能小于 N。
+- 平钢化炉：长 400～22000，宽 400～3660。超过 18000 的单子要跟车间确认。
+- 夹胶线：合片长 400～22000，宽 400～3660，高压釜 21000×3660；胶片 PVB、SGP，PVB 单张厚度不小于 1.52，SGP 单张厚度不小于 1.14，一道胶最多叠 2 张；合成片数不限；夹胶总厚度不限；整片重量不超过 10 吨；弯玻璃能夹胶。
+- 中空线：长 400～22000，宽 400～3660；中空层厚度小于 30；中空总厚度不限；能充氩气。
+- 单片最大重量 3800 公斤。
+"""
+
+
+def test_sheet_sentences_bounds_stack_and_weights() -> None:
+    """厂里填的是「不小于 1.52」「小于 30」这种界、不是清单：清单格空着，界进自己那一格；重量不是尺寸。"""
+    slots = pr.catalog()
+    v = plant_parse.parse(SHEET_PAGE, [s.path for s in slots])
+    values, quotes, dropped = pr.gate({"values": [{"path": p, "value": x, "quote": v.quotes[p]} for p, x in v.values.items()]},
+                                      slots, SHEET_PAGE)
+    assert not dropped and values == v.values
+    assert values["interlayer.max_stack"] == 2 and "最多叠 2 张" in quotes["interlayer.max_stack"]
+    assert "interlayer.pvb_mm" not in values and "interlayer.sgp_mm" not in values, "「不小于 1.52」不是清单"
+    assert values["insulating.spacer_max_mm"] == 30 and "insulating.spacer_mm" not in values
+    lam = "equipment.laminating.params."
+    assert values[lam + "autoclave_long"] == 21000 and values[lam + "max_plies"] == "不限" and values[lam + "max_short"] == 3660
+    assert values[lam + "max_long"] == 22000 and values["equipment.temper_flat.params.confirm_long"] == 18000
+    sizes = {p: x for p, x in values.items() if p.startswith("equipment.") and isinstance(x, (int, float))}
+    assert 10 not in sizes.values() and 3800 not in sizes.values(), "「10 吨」「3800 公斤」不是尺寸"
+
+
+def test_spacer_over_the_factory_maximum_is_a_confirm() -> None:
+    plant = pr.fill(pr.template_plant(), {"insulating.spacer_max_mm": 30})
+    over = judge_line(glass_spec.read("6+32A+6钢化中空"), 1200, 800, plant)
+    assert any(r == "中空层 32mm 超过工厂最大 30mm" for r in over.reasons)
+    fine = judge_line(glass_spec.read("6+24A+6钢化中空"), 1200, 800, plant)
+    assert not any("中空层" in r for r in fine.reasons)

@@ -451,3 +451,31 @@ def test_the_tool_and_the_panel_show_each_piece(tmp_path) -> None:
     pr.store(conn, _record(_filled_plant() | {"equipment": _filled_plant()["equipment"]}), inbox_settings())
     panel.show_result(service.evaluate(conn, oid, model_evidence=[], plant={}))
     assert panel._shown_sig == sig_before, "参数表没变就不重摆"          # noqa: SLF001
+
+
+
+def test_template_plant_leaves_the_sample_lists_empty() -> None:
+    """随包模板里原片厚度 / PVB / SGP / 中空层那四份清单是样例值：知识库没写就空着，空清单判法里不查
+    （原先 24A 会被按样例清单判「不在工艺清单里」）。"""
+    from bll.inbox.capability import glass_spec, judge_line
+
+    plant = pr.template_plant()
+    assert plant["raw_glass"]["thicknesses_mm"] == [] and plant["interlayer"]["pvb_mm"] == []
+    assert plant["interlayer"]["sgp_mm"] == [] and plant["insulating"]["spacer_mm"] == []
+    line = judge_line(glass_spec.read("5+24A+6钢化中空"), 1200, 800, plant)
+    assert not any("工艺清单" in r or "常用厚度" in r for r in line.reasons)
+    assert pr.SPEC_VERSION >= 3, "骨架变了，存着的参数表要重读"
+
+
+
+def test_a_bound_is_not_a_list_for_the_verify_gate() -> None:
+    """真 qwen3.8-max 两遍都把「PVB 单张厚度不小于 1.52」填成 pvb_mm = [1.52]：界不是清单，不收。"""
+    knowledge = "- 夹胶线：PVB 单张厚度不小于 1.52，SGP 单张厚度不小于 1.14；原片常用厚度 5、6、8。"
+    slots = pr.catalog()
+    values, _quotes, dropped = pr.gate({"values": [
+        {"path": "interlayer.pvb_mm", "value": [1.52], "quote": "PVB 单张厚度不小于 1.52"},
+        {"path": "interlayer.sgp_mm", "value": [1.14], "quote": "SGP 单张厚度不小于 1.14"},
+        {"path": "raw_glass.thicknesses_mm", "value": [5, 6, 8], "quote": "原片常用厚度 5、6、8"},
+    ]}, slots, knowledge)
+    assert values == {"raw_glass.thicknesses_mm": [5, 6, 8]}
+    assert len(dropped) == 2 and all("界不是清单" in d for d in dropped)

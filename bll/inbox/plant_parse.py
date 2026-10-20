@@ -156,7 +156,11 @@ def _clauses(body: str) -> list[str]:
 
 #: 数字后面跟着这些单位的句子不是尺寸（作业指导书里的气压、压力、温度、速度、目数、角度）；
 #: 「厚度」「角度」里的「度」、「毫米」里的「米」不算，所以按「数字 + 单位」认
-_NOT_SIZE = re.compile(rf"(?:{NUM}\s*(?:MPa|mpa|公斤|kg|°C|℃|%|秒|目|m/s|(?<!毫)米|度)|公差)")
+_NOT_SIZE = re.compile(rf"(?:{NUM}\s*(?:MPa|mpa|公斤|kg|吨|°C|℃|%|秒|目|m/s|(?<!毫)米|度)|公差)")
+#: 「一道胶最多叠 2 张」→ 胶片最多叠几张（参数表 `interlayer.max_stack`，2026-10-19 厂里填的查缺补漏表）
+_MAX_STACK = re.compile(rf"最多叠\s*({NUM})\s*(?:张|层)")
+#: 「中空层厚度小于 30」「中空层不超过 30」→ 中空层最大厚度（`insulating.spacer_max_mm`）；列出几档的仍走 `_LIST_HEAD`
+_SPACER_MAX = re.compile(rf"中空层(?:厚度)?\s*(?:不超过|不大于|最大|小于|≤)\s*({NUM})")
 _MIN_SIZE_MM = 50.0
 
 
@@ -223,6 +227,12 @@ def parse(knowledge: str, slot_paths) -> Parsed:
                 nums = [_num(x) for x in re.findall(NUM, m.group(1))]
                 if nums:
                     put(path, nums, _quote(orig, m.group(0)))
+        m = _MAX_STACK.search(line)
+        if m:
+            put("interlayer.max_stack", _num(m.group(1)), _quote(orig, m.group(0)))
+        m = _SPACER_MAX.search(line)
+        if m:
+            put("insulating.spacer_max_mm", _num(m.group(1)), _quote(orig, m.group(0)))
         m = _LINE.match(line)
         if not m:
             continue
