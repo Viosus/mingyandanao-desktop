@@ -15,6 +15,7 @@ budget_chars:
   format: 3000
   check: 1500
   scan: 800
+  quote: 2000      # 报价：明言AI 报价工具交给模型的那一段（报价页上的「相关知识」全摆、不裁）
 
 # 级别不低于这个数的页，预算装不下也带（3 = 必带，2 = 应带，1 = 提示）
 never_omit_priority: 3

@@ -457,7 +457,7 @@ class PagesPanel(QWidget):
 
     def _build(self) -> None:
         from bll.knowledge.model import (FEATURE_ZH, INBOX_FEATURE, KIND_ZH, KNOWLEDGE_KINDS,
-                                         PRIORITY_ZH, RULE_PRIORITY_ZH, STAGE_ZH, STATUS_ZH)
+                                         PRIORITY_ZH, QUOTE_FEATURE, RULE_PRIORITY_ZH, STAGE_ZH, STATUS_ZH)
 
         v = QVBoxLayout(self)
         v.setSpacing(8)
@@ -480,7 +480,7 @@ class PagesPanel(QWidget):
         self.feature_filter = _narrow_combo()
         self.feature_filter.addItem("全部功能", "")
         for key, zh in FEATURE_ZH.items():
-            if key != "any" and (self.rules or key != INBOX_FEATURE):
+            if key != "any" and (self.rules or key != INBOX_FEATURE) and not (self.rules and key == QUOTE_FEATURE):
                 self.feature_filter.addItem(zh, key)
         self.feature_filter.currentIndexChanged.connect(lambda _i: self.refresh())
         # 按归属筛（2026-10-08 用户「用户需要能单门看到属于『我自己』的规则」）：只在「AI 规矩」页签与小窗
@@ -624,7 +624,9 @@ class PagesPanel(QWidget):
         e.addLayout(row1)
         # 键分两排、下拉按内容取最小宽（同格式页那两个下拉的做法），不然这一排就要 700 多。
         # 「收件核对」不在这里放：只在「AI 规矩」页签、收件规则开关打开时由 `_sync_inbox_option` 补上（2026-10-04）
-        self.feature = _combo_of({k: v for k, v in FEATURE_ZH.items() if k != INBOX_FEATURE})
+        # 「报价」（2026-10-22）只给公司知识页：规则不许标它（`model.validate_keys`），「AI 规矩」页签不摆这一项
+        self.feature = _combo_of({k: v for k, v in FEATURE_ZH.items()
+                                  if k != INBOX_FEATURE and not (self.rules and k == QUOTE_FEATURE)})
         # 「版式」可以勾几种（2026-10-21 用户：「把规则适用的范围改成可勾选制，而非武断的适用于全部或者适用于其一」）。
         # 公司知识页同样是勾选框（2026-10-21 复核）：AI 与导入写进来的几种接成一串的版式，下拉摆不出来，人一存就悄悄变成都适用。
         # 名字照旧叫 layout_combo：取值、摆值、清空、收件规则锁住都按下拉的写法调它（`LayoutChecks` 认那几个名字）
@@ -1333,6 +1335,7 @@ class PagesPanel(QWidget):
         收件核对（下拉的最后一项，滚轮滚过去就停在它上面）再换回来，一条只管某某门窗、只管合同的规则存一次就成了
         对所有客户、所有版式生效的那种，审核的人看不出改过什么。"""
         from bll.inbox import policy
+        from bll.knowledge.model import QUOTE_FEATURE, QUOTE_STAGE
 
         inbox = self._editor_inbox()
         for w in self._inbox_locked:
@@ -1360,6 +1363,13 @@ class PagesPanel(QWidget):
         # 排在上面那一段之后：换进收件核对之前要先记下原来勾的几种，换回来才摆得回去
         feature = self.feature.currentData()
         self.layout_combo.lock_any(feature not in ("any", "format"), keep_value=self._filling)
+        if not self.rules:
+            # 报价那一档（2026-10-22）：阶段钉成报价、灰着（存的时候 `model.normalize` 也钉；为什么见 `QUOTE_STAGE` 上面那段）。
+            # 正在摆已有的一条时只灰不改值
+            quote = feature == QUOTE_FEATURE
+            if quote and not self._filling:
+                _pick(self.stage, QUOTE_STAGE)
+            self.stage.setEnabled(not quote)
         self._sync_readout()
 
     def _locked_values(self) -> tuple:

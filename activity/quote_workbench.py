@@ -191,7 +191,7 @@ class QuoteWorkbench(QFrame):
         v = QVBoxLayout(box)
         v.setContentsMargins(10, 10, 10, 10)
         v.setSpacing(6)
-        self._center_tabs = SegmentedTabs([("source", "原件"), ("rows", "明细")])
+        self._center_tabs = SegmentedTabs([("source", "原件"), ("rows", "明细"), ("knowledge", "相关知识")])
         self._center_tabs.picked.connect(self._show_center)
         v.addWidget(self._center_tabs, 0, Qt.AlignmentFlag.AlignLeft)
         self._center = QStackedWidget()
@@ -222,7 +222,39 @@ class QuoteWorkbench(QFrame):
         self._source_note.setObjectName("quoteSourceNote")
         self._source_note.setWordWrap(True)
         self._center.addWidget(self._source_note)
+
+        self._knowledge = self._build_knowledge()
+        self._center.addWidget(self._knowledge)
         v.addWidget(self._center, 1)
+        return box
+
+    def _build_knowledge(self) -> QWidget:
+        """「相关知识」（2026-10-22）：公司知识里标了用在报价上的页（`bll/quote/knowledge.py`）。
+        上面列标题，下面摆选中那一页的正文；只读，不动任何一块钱。"""
+        box = QWidget()
+        box.setObjectName("quoteKnowledge")
+        v = QVBoxLayout(box)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(6)
+        self._kb_pages: list = []
+        self._kb_empty = QLabel("")
+        self._kb_empty.setObjectName("quoteKnowledgeEmpty")
+        self._kb_empty.setWordWrap(True)
+        v.addWidget(self._kb_empty)
+        self._kb_split = QSplitter(Qt.Orientation.Vertical)
+        self._kb_list = QListWidget()
+        self._kb_list.setObjectName("quoteKnowledgeList")
+        _wrap_list(self._kb_list)
+        self._kb_list.currentRowChanged.connect(self._show_kb_page)
+        self._kb_body = QPlainTextEdit()
+        self._kb_body.setObjectName("quoteKnowledgeBody")
+        self._kb_body.setReadOnly(True)
+        self._kb_split.addWidget(self._kb_list)
+        self._kb_split.addWidget(self._kb_body)
+        self._kb_split.setStretchFactor(0, 1)
+        self._kb_split.setStretchFactor(1, 3)
+        v.addWidget(self._kb_split, 1)
+        self._fill_knowledge("")
         return box
 
     def _build_right(self) -> QWidget:
@@ -340,6 +372,8 @@ class QuoteWorkbench(QFrame):
         self._viewer.clear()
         self._last = {}
         self._last_label.hide()
+        self._kb_pages = []
+        self._fill_knowledge("")
         self._left.setCurrentIndex(0)
         self._render()
 
@@ -408,6 +442,7 @@ class QuoteWorkbench(QFrame):
         self._tables = None
         self._compute(conn, reload_tables=True)
         self._load_last(conn)
+        self._load_knowledge(conn)
         self._order_file = None
         if doc.order_id is not None and not doc.source_path and not doc.source_text.strip():
             try:
@@ -684,6 +719,8 @@ class QuoteWorkbench(QFrame):
     def _show_center(self, key: str) -> None:
         if key == "rows":
             self._center.setCurrentWidget(self._rows)
+        elif key == "knowledge":
+            self._center.setCurrentWidget(self._knowledge)
         else:
             self._show_source()
 
@@ -948,6 +985,52 @@ class QuoteWorkbench(QFrame):
         lp = self._last.get(config) if config else None
         self._last_label.setText(lp.line() if lp is not None else "")
         self._last_label.setVisible(lp is not None)
+
+    def _load_knowledge(self, conn) -> None:
+        """开一份报价单时读一次「相关知识」（与「上次报价」同一条连接）；读不出就说为什么，不拦开单。"""
+        from bll.quote import knowledge
+
+        doc = self.doc
+        if doc is None:
+            self._kb_pages = []
+            self._fill_knowledge("")
+            return
+        probe = " ".join([doc.title] + [i.config for i in doc.items])
+        got = knowledge.load(conn, customer=doc.customer, probe=probe)
+        self._kb_pages = got.pages
+        self._fill_knowledge(got.why)
+
+    def _fill_knowledge(self, why: str) -> None:
+        from bll.knowledge.model import KIND_ZH
+        from bll.quote.knowledge import is_customer_page
+
+        pages = self._kb_pages
+        n = len(pages)
+        self._center_tabs.buttons["knowledge"].setText(f"相关知识（{n}）" if n else "相关知识")
+        self._kb_list.blockSignals(True)
+        self._kb_list.clear()
+        for page in pages:
+            bits = [page.title]
+            if is_customer_page(page):
+                bits.append("（这家客户）")
+            if page.kind == "reference":
+                bits.append(f"（{KIND_ZH['reference']}）")
+            self._kb_list.addItem(QListWidgetItem("".join(bits)))
+        self._kb_list.blockSignals(False)
+        _fit_rows(self._kb_list)
+        # 空 ≠ 没读成：读不出来时说原因，读成了而没有才说「没有」
+        self._kb_empty.setText("" if n else (why or "没有用在报价上的公司知识。"))
+        self._kb_empty.setVisible(not n)
+        self._kb_split.setVisible(bool(n))
+        if n:
+            self._kb_list.setCurrentRow(0)
+            self._show_kb_page(0)
+        else:
+            self._kb_body.clear()
+
+    def _show_kb_page(self, row: int) -> None:
+        pages = self._kb_pages
+        self._kb_body.setPlainText(pages[row].body if 0 <= row < len(pages) else "")
 
     def _add_whole_item(self) -> None:
         if self.doc is None or not getattr(self._host, "_exec_dialogs", True):
