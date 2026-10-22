@@ -1070,11 +1070,11 @@ class CheckActivity(PageActivity):
                               ("整个文件夹都放进来…", self._pick_whole_folder)):
             a = menu.addAction(text)
             a.triggered.connect(lambda _=False, h=handler, b=box: h(b))
-        # 剪贴板上有文件（资源页复制的、资源管理器复制的）才点得动（2026-10-13，同 Ctrl+V）
-        from ui.widgets.paste_files import has_clipboard_files
+        # 剪贴板上有文件（资源页复制的、资源管理器复制的）或一张截图才点得动（2026-10-13 / 10-21，同 Ctrl+V）
+        from ui.widgets.paste_files import has_clipboard_files, has_clipboard_image
 
         a = menu.addAction("粘贴")
-        a.setEnabled(has_clipboard_files())
+        a.setEnabled(has_clipboard_files() or has_clipboard_image())
         a.triggered.connect(lambda _=False, b=box: self.paste_into(b))
         menu.addSeparator()
         a = menu.addAction("清空这个框")
@@ -1193,11 +1193,23 @@ class CheckActivity(PageActivity):
             return ""
         return self._paste_into(box, rows, paths)
 
+    def paste_image(self, image) -> str:
+        """Ctrl+V 时剪贴板上只有一张图（截图，2026-10-21，口径在 `ui/widgets/paste_files`）：存成一份 PNG
+        放进框里，挑哪个框同 `paste_files`。返回中文一句话。"""
+        box = self._paste_target_box()
+        if box is None:
+            return ""
+        return self._paste_image_into(box, image)
+
     def paste_into(self, box: CheckDropBox) -> str:
-        """框菜单里的「粘贴」：剪贴板上的文件放进这个框。"""
-        from ui.widgets.paste_files import clipboard_files
+        """框菜单里的「粘贴」：剪贴板上的文件（或只有一张截图时那张图）放进这个框。"""
+        from ui.widgets.paste_files import clipboard_files, clipboard_image
 
         rows, paths = clipboard_files()
+        if not rows and not paths:
+            image = clipboard_image()
+            if image is not None:
+                return self._paste_image_into(box, image)
         return self._paste_into(box, rows, paths)
 
     def _paste_into(self, box: CheckDropBox, rows: list[dict], paths: list[str]) -> str:
@@ -1207,6 +1219,15 @@ class CheckActivity(PageActivity):
             _added, said = box.add_paths(paths)       # 同拖进这个框（框发 changed，这一页照常排核对）
             return said
         return ""
+
+    def _paste_image_into(self, box: CheckDropBox, image) -> str:
+        from ui.widgets.paste_files import save_image
+
+        path, why = save_image(image)
+        if not path:
+            self._hint.setText(why)
+            return why
+        return self._paste_into(box, [], [path])
 
     def _paste_target_box(self) -> CheckDropBox | None:
         live = [b for b in self._boxes if b is not None]

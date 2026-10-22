@@ -62,10 +62,27 @@ class ChatInput(QPlainTextEdit):
 
     资源页复制的「库里的文件」（2026-10-13）同样不插字：发 `library_dropped([{id, name}…])`。
     那份 mime 里还带着一段文字（粘进别的输入框用），在这里认文件、不认字。
+
+    `takes_images=True`（2026-10-21，整理页文件框里那个「临时信息」小框开）：剪贴板上只有一张图（截图）时，
+    粘进来是把它存成一份 PNG、照文件发 `files_dropped`（口径在 `ui/widgets/paste_files` 文件头第 ④、⑤ 条）。
+    缺省关：对话页与首页的输入框收到图片照旧按 Qt 缺省处理（什么都不插）。
     """
 
     files_dropped = Signal(list)
     library_dropped = Signal(list)
+    #: 粘进来的图片没存下来（数据盘不在、写不进去）：原因。收的那一边写到它说结果的地方
+    paste_failed = Signal(str)
+
+    def __init__(self, parent: QWidget | None = None, *, takes_images: bool = False) -> None:
+        super().__init__(parent)
+        self._takes_images = bool(takes_images)
+
+    def _image(self, src):
+        if not self._takes_images:
+            return None
+        from ui.widgets.paste_files import image_in
+
+        return image_in(src)
 
     @staticmethod
     def _local_files(src) -> list:
@@ -74,7 +91,7 @@ class ChatInput(QPlainTextEdit):
         return [u.toLocalFile() for u in src.urls() if u.isLocalFile() and u.toLocalFile()]
 
     def canInsertFromMimeData(self, src) -> bool:  # noqa: N802
-        if carries_library_files(src) or self._local_files(src):
+        if carries_library_files(src) or self._local_files(src) or self._image(src) is not None:
             return True
         return super().canInsertFromMimeData(src)
 
@@ -86,6 +103,16 @@ class ChatInput(QPlainTextEdit):
         paths = self._local_files(src)
         if paths:
             self.files_dropped.emit(paths)
+            return
+        image = self._image(src)
+        if image is not None:
+            from ui.widgets.paste_files import save_image
+
+            path, why = save_image(image)
+            if path:
+                self.files_dropped.emit([path])
+            else:
+                self.paste_failed.emit(why)
             return
         super().insertFromMimeData(src)
 

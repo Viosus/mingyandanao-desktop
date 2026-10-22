@@ -272,6 +272,8 @@ class CheckDropBox(QFrame):
     clicked = Signal()
     #: 「临时信息」小文本框里的字变了（只有开了它的框才会发，2026-10-05）
     notes_changed = Signal()
+    #: 往「临时信息」小框上粘的图片没存下来：原因（2026-10-21，口径在 `ui/widgets/paste_files`）。页面写上提示条
+    paste_failed = Signal(str)
 
     #: 「临时信息」小文本框几行高：够写几句，又不把框里那张文件清单挤没
     _NOTES_LINES = 3
@@ -396,7 +398,9 @@ class CheckDropBox(QFrame):
         # 点名字 = 点进小文本框；不往上冒到框身上（那会当成点了框、弹「从哪儿拿文件」的菜单）
         self._notes_name.installEventFilter(self)
         col.addWidget(self._notes_name)
-        edit = ChatInput()
+        # 粘一张截图进来也是交文件（2026-10-21）：存成 PNG 照文件进框，见 `ui/widgets/paste_files`
+        edit = ChatInput(takes_images=True)
+        edit.paste_failed.connect(self.paste_failed)
         edit.setObjectName("checkDropNotes")
         edit.setAccessibleName(name)
         edit.setTabChangesFocus(True)

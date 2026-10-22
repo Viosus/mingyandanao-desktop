@@ -1028,6 +1028,17 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return self.take_library_files(rows)
         return self.open_paths(paths) if paths else ""
 
+    def paste_image(self, image) -> str:
+        """Ctrl+V 时剪贴板上只有一张图（截图，2026-10-21，口径在 `ui/widgets/paste_files`）：存成一份 PNG，
+        同粘贴一份本机图片文件放进「要转的文件」框。「当版式的空白表」那个框只收 xlsx，图片不放进那里。"""
+        from ui.widgets.paste_files import save_image
+
+        path, why = save_image(image)
+        if not path:
+            self._hint.setText(why)
+            return why
+        return self.open_paths([path])
+
     # 拖放事件一族（含高亮）在 PageDragFeedback 里
     def on_files_dropped(self, paths: list[str]) -> None:
         """拖到页面空白处 = 拖进那个框，**几份就收几份**。
@@ -1383,6 +1394,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._src_box.clicked.connect(self._show_source_menu)
         self._src_box.notes_changed.connect(self._on_notes_changed)
         self._src_box.picks_changed.connect(self._on_source_picks_changed)
+        # 粘到小框上的图片没存下来（2026-10-21）：原因写上提示条
+        self._src_box.paste_failed.connect(lambda why: self._hint.setText(why))
         return self._src_box
 
     # ---- 「临时信息」：框底下那个小文本框（2026-10-05） ----
@@ -1511,14 +1524,14 @@ class FormatActivity(PageDragFeedback, PageActivity):
         Win7 那次就是栽在菜单从没被真正 exec 过（CLAUDE.md Win7 那条）。"""
         from PySide6.QtWidgets import QMenu
 
-        from ui.widgets.paste_files import has_clipboard_files
+        from ui.widgets.paste_files import has_clipboard_files, has_clipboard_image
 
         menu = QMenu(self.dialog_parent())
         act_order = menu.addAction("从这一单的文件里选（含云端）")
         act_local = menu.addAction("从电脑上选")
-        # 剪贴板上有文件（资源页复制的、资源管理器复制的）才点得动（2026-10-13，同 Ctrl+V）
+        # 剪贴板上有文件（资源页复制的、资源管理器复制的）或一张截图才点得动（2026-10-13 / 10-21，同 Ctrl+V）
         act_paste = menu.addAction("粘贴")
-        act_paste.setEnabled(has_clipboard_files())
+        act_paste.setEnabled(has_clipboard_files() or has_clipboard_image())
         menu.addSeparator()
         act_clear = menu.addAction("清空这个框")
         act_clear.setEnabled(bool(self._src_box.paths()))
@@ -1549,6 +1562,12 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 self.take_library_files(rows)
             elif paths:
                 self.open_paths(paths)
+            else:
+                from ui.widgets.paste_files import clipboard_image
+
+                image = clipboard_image()
+                if image is not None:
+                    self.paste_image(image)
         elif picked is act_local:
             paths, _ = QFileDialog.getOpenFileNames(self.dialog_parent(), "选要转的文件", "",
                                                     "所有文件 (*)")

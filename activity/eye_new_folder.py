@@ -164,6 +164,28 @@ class NewFolderPanel(QWidget):
         if paths:
             self._box.set_result(f"{len(paths)} 份文件", [(p, "") for p in paths])
 
+    def paste_files(self, rows: list[dict], paths: list[str]) -> str:
+        """小窗里按 Ctrl+V（口径在 `ui/widgets/paste_files`）：从资源管理器复制的本机文件放进框里；
+        资源页复制的库里的文件不收（同第 5 条：那些已经挂在别的单上）。正在建的时候不收。"""
+        del rows
+        if self._busy or not paths:
+            return ""
+        _n, said = self._box.add_paths(paths)
+        self._say(said)
+        return said
+
+    def paste_image(self, image) -> str:
+        """Ctrl+V 时剪贴板上只有一张图（截图，2026-10-21）：存成一份 PNG 放进框里，建单时同别的文件一起导入。"""
+        if self._busy:
+            return ""
+        from ui.widgets.paste_files import save_image
+
+        path, why = save_image(image)
+        if not path:
+            self._say(why)
+            return why
+        return self.paste_files([], [path])
+
     def _choose_files(self) -> None:
         if not self._exec_dialogs or self._busy:
             return
