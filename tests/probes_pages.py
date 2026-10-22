@@ -61,6 +61,21 @@ def wait_workers(page, timeout_ms: int = 30000) -> None:
     _process_events()
 
 
+def wait_compare(dlg, ms: int = 10000) -> bool:
+    """等「对照」窗两边都读完、摆上（`ui/widgets/compare_dialog.py`，读文件在线程里；只给不 exec 的用例用）。"""
+    import time
+
+    from PySide6.QtWidgets import QApplication
+
+    t0 = time.monotonic()
+    panes = (dlg.left, dlg.right) if hasattr(dlg, "left") else (dlg,)
+    while any(p.kind == "loading" for p in panes) and (time.monotonic() - t0) * 1000 < ms:
+        QApplication.processEvents()
+        time.sleep(0.01)
+    _process_events()
+    return not any(p.kind == "loading" for p in panes)
+
+
 def carried_count(win) -> int:
     """格式页「转换规则」小窗上「下一次会带几条」那个数（原 `FormatRulesWindow.carried_count`）。
     程序规则（随程序发的那几条，2026-10-12）不摆、不数。"""

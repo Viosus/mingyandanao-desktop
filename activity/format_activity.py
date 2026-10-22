@@ -107,6 +107,21 @@ worker 不碰控件）。
   出完单据之后「有 N 格没读出来，单据上空着」不再接在结果后面；
 - 「转换规则」小窗里不带规则的那几句不提模型（「这一条转换不带规则。」）；
 - 识别完那句「自检发现 N 行有问题」后面的「（已标出、默认不勾选）」删了（勾不勾照旧由自检定）。
+
+2026-10-21 转换队列（用户调研黑湖科技之后拍板「可以全做」，任务本身与口径在 `activity/format_queue.py`）：
+- 转着的时候再点「确认转换」不拦，**排进队**；前一条转完自动接着转下一条（一次只转一条）。原先那句「上一份还在转。」
+  （`_convert_blocked` / 几个出口里）删了；确认键转着的时候照样亮着。连点两下同一条不排两份（`_submit` 认签名）。
+- **开跑时一律读任务里存的值，不读页面**：各个出口（`_run_export` / `_run_dxf` / `_run_doc_plan` / `_export_sheet_index` /
+  `_export_takeoff` / `_export_with`）只在点的那一刻把要用的东西装进 `ConvertJob.params`，真开跑在 `_launch`。
+  人要点的几道确认（方向确认窗、选页、`_convert_blocked`、按图上比例的两步式、逐格核对窗、分开转还是并成一份）照旧在
+  点的那一刻走完，过了才排进队。找比例那一下另占一个位子（`_scale_worker`），不跟转换抢。
+- 缺漏确认窗：排着轮到的那一条停在「待补 N 格」，人点那一条才弹（`_pop_now` 判当场弹不弹）；后面照常往下转。
+- 队列在右边那一栏「转出来的文件」上面（`ui/widgets/convert_queue.py`），每一条：名字、状态、分步进度
+  （读原件 / 填表 / 出文件，判据在 `format_queue`）；转好了的点一下就选中产物表里那一份，没转成的悬停是原因；
+  右键：对照 / 停止 / 拿掉。「停止」只停在转的那一条，排着的照常往下转。
+- 对照（同日第三件）：转好了的那一条或「转出来的文件」里那一份右键「对照」，开 `ui/widgets/compare_dialog.py`：
+  左边原件、右边产物。
+- 退出：有排着 / 待补的，关窗那道问一句（`unsaved_reason`）；在转的那一条照旧等它停（`stop_workers`），排着的不跑。
 """
 
 from __future__ import annotations
@@ -133,6 +148,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from activity import format_queue as fq
 from activity._base import PageActivity
 from bll import errtext
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
@@ -705,6 +721,14 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._compact = False
         self._worker: _RecognizeWorker | None = None
         self._export_worker: _ExportWorker | None = None
+        #: 「按图上的比例」第一下找比例的那条线程（2026-10-21 起另占一个位子：转换排着队时照样能找）
+        self._scale_worker: _ScaleWorker | None = None
+        #: 转换队列（2026-10-21，`activity/format_queue.py`）：全部任务（排队中 / 在转 / 待补 / 转完了的），
+        #: 在转的那一条，下一个编号，正在落进右栏的那一条（`_add_product` 认它记产物归哪一条）
+        self._jobs: list = []
+        self._running_job = None
+        self._job_seq = 0
+        self._landing_job = None
         self._source_path = ""
         #: 框里的**全部**文件（2026-09-18 用户「那就改成接受多份转」）。
         #: `_source_path` 仍然是「主文件」= 最后放进来的那一份，图纸 / 料单识别 /
@@ -2060,7 +2084,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         """现在还在跑的后台活。转圈停不停、提示条能不能改，都看它。"""
         return [w for w in (getattr(self, "_worker", None),
                             getattr(self, "_export_worker", None),
-                            getattr(self, "_sheet_worker", None)) if w is not None]
+                            getattr(self, "_sheet_worker", None),
+                            getattr(self, "_scale_worker", None)) if w is not None]
 
     def workers_running(self) -> bool:
         """还有没有后台活在跑（壳层退出前问：有就先把窗口藏起来再等）。"""
@@ -2097,11 +2122,14 @@ class FormatActivity(PageDragFeedback, PageActivity):
         """停掉所有正在跑的后台活。真正停下来要等模型那一侧断开，所以先说一声。"""
         stopped = 0
         unstoppable = False
+        job = self._running_job
         for w in self._workers():
             # 停不下来的（转 DXF、找比例）不算：别对着一条照样会出文件的活说「这一次不会出文件」
             if hasattr(w, "request_stop") and getattr(w, "stoppable", True):
                 w.request_stop()
                 stopped += 1
+                if job is not None and job.worker is w:
+                    job.stop_requested = True    # 只停在转的那一条：排着的照常往下转（2026-10-21）
             elif not getattr(w, "stoppable", True):
                 unstoppable = True
         if stopped:
@@ -2678,6 +2706,15 @@ class FormatActivity(PageDragFeedback, PageActivity):
         bv = QVBoxLayout(box)
         bv.setContentsMargins(0, 0, 0, 0)
         bv.setSpacing(6)
+        # 转换队列（2026-10-21）：空着时整栏藏起来；摆在「转出来的文件」上面——转着的、排着的、转好了的
+        # 一眼看得见，转好的那一条点一下就选中下面那张表里的那一份。它长在这一栏里，眼睛的整理小窗借这一栏时一起借走
+        from ui.widgets.convert_queue import ConvertQueue
+
+        self._queue = ConvertQueue(box)
+        self._queue.clicked.connect(self._on_queue_clicked)
+        self._queue.activated.connect(self._on_queue_activated)
+        self._queue.menu_requested.connect(self._on_queue_menu)
+        bv.addWidget(self._queue)
         title = QLabel("转出来的文件")
         title.setProperty("class", "infoText")
         title.setWordWrap(True)
@@ -2696,7 +2733,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         p_menu = install_row_menu(
             self._products, kind="file", label="转出来的文件",
             row_getter=lambda i: self._product_rows[i] if 0 <= i < len(self._product_rows) else None,
-            on_result=lambda t: self._hint.setText(t))
+            on_result=lambda t: self._hint.setText(t),
+            extra=self._product_menu_extra)
         p_menu.ask_ai.connect(self.ask_ai)
         bv.addWidget(self._products, stretch=1)
 
@@ -3040,8 +3078,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
             if self._notes_text():
                 return self._notes_only_blocked(target)
             return "框里还没有文件。"
-        if self._export_worker is not None:
-            return "上一份还在转。"
+        # 转着的时候**不拦**（2026-10-21 转换队列：再点一次就排进队）。只有找比例那一下要等：
+        # 「按图上的比例」第二下是确认比例，一次双击不能在比例还没摆出来时就点进去
+        if self._scale_worker is not None:
+            return "正在找图上的比例。"
         # **「还在识别」只拦真正要用料单表的目标**（2026-09-16）：
         # 原先它拦住所有目标，于是一份扫描件在识别那一两分钟里连「提取文字」都点不动
         # ——而提取文字根本用不上料单表。
@@ -3104,8 +3144,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
         要模型整理的那几条能转（临时信息就是原文）；只认文件的那几条说一句原因，不接下一步（铁律 12）。
         """
-        if self._export_worker is not None:
-            return "上一份还在转。"
+        if self._scale_worker is not None:
+            return "正在找图上的比例。"
         if target == "dxf":
             return "框里只有临时信息，转不了 DXF。"
         if target == "image":
@@ -3236,9 +3276,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
         src = self._copy_of(self._paged, src) or src   # 选了页的 PDF 只转那几页（2026-10-21）；转正的副本照旧不给它
         # 转 DXF 只认文件：框底下写着临时信息时，结果那句后面说一次没用上（2026-10-05）
         unused = bool(self._own_notes())
-        return self._start_export(fn, src, lambda path, said, f=label, u=unused: self._on_dxf_done(
-                                      path, self._notes_unused_said(path, said, u), f),
-                                  busy_text="正在转 DXF……", dxf=True, **kwargs)
+        # 排进队（2026-10-21）：开跑要用的这一刻全装进任务里，开跑时不再读页面
+        job = self._new_job("dxf", label, fn=fn, params={
+            "fn": fn, "src": src, "kwargs": dict(kwargs), "unused": unused,
+            "sheets": self._sheet_picks(), "busy_text": "正在转 DXF……"})
+        return self._submit(job)
 
     def _on_dxf_done(self, path: str, said: str, label: str) -> None:
         """转 DXF 那几条共用的收尾：结果写提示条，产物进右栏。
@@ -3276,8 +3318,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         src = self._source_path
         if not src:
             return
-        if self._export_worker is not None:
-            self._hint.setText("上一份还在转。")
+        if self._scale_worker is not None:
+            self._hint.setText("正在找图上的比例……")
             return
         stamp = _file_stamp(src)
         pend = self._pending_scale
@@ -3299,12 +3341,20 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return
         self._hint.setText("正在找图上的比例……")
         worker = _ScaleWorker(look, self)
-        self._export_worker = worker
+        # 另占一个位子（2026-10-21）：转换排着队、前一条还在转时，这一下照样能找（找到了才排进队）
+        self._scale_worker = worker
         worker.done.connect(lambda found, s=src, st=stamp: self._on_scale_found(s, st, found))
-        worker.finished.connect(self._clear_export_worker)
+        worker.finished.connect(self._clear_scale_worker)
         self._sync_busy()
         worker.start()
         self._refresh_confirm_state(self._current_target())
+
+    def _clear_scale_worker(self) -> None:
+        """找比例那条线程收尾（接 finished）：放开确认键，挪后的判档补上。"""
+        self._scale_worker = None
+        self._sync_busy()
+        self._resniff_deferred()
+        self._sync_convert_choices()
 
     def _too_soon_after_echo(self, shown_at: float) -> bool:
         """这一下是不是鼠标在比例刚摆上按钮的一个双击间隔里点进来的（`_ConfirmMouseClock` 记的时刻）。
@@ -3385,19 +3435,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
         src = self._drawing_sources() or ([self._source_path] if self._source_path else [])
         if not src:
             return
-        if self._sheet_worker is not None:
-            self._hint.setText("上一份清单还在整理。")
-            return
-        self._hint.setText("正在读图纸、整理玻璃清单……")
-        self._busy.set_busy(True)
-        self._sheet_notes_unused = bool(self._own_notes())   # 图纸清单只认图纸（2026-10-05）
-        self._sheet_worker = _SheetIndexWorker(src if len(src) > 1 else src[0], self)
-        self._sheet_worker.done.connect(self._on_sheet_index_done)
-        # 线程整个没了也要停圈：done 目前必发（run 里 try/finally 包着），
-        # 但转圈不该指望别人的 run 写得对——停两次是无害的。
-        self._sheet_worker.finished.connect(self._clear_sheet_worker)
-        self._sheet_worker.start()
-        self._sync_busy()               # 同上：停止键只有它在管
+        # 排进队（2026-10-21）：转着别的时候不再说「上一份清单还在整理」；开跑在 `_start_sheet`
+        job = self._new_job("sheet", "Excel（图纸清单：玻璃 / 小图 / 图号对照）", multi=True, params={
+            "src": src if len(src) > 1 else src[0],
+            "unused": bool(self._own_notes())})   # 图纸清单只认图纸（2026-10-05）
+        self._submit(job)
 
     def _export_takeoff(self) -> None:
         """幕墙立面图 → 玻璃尺寸统计 xlsx（程序读数 + qwen 看部位与待确认）。
@@ -3410,21 +3452,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
         src = self._drawing_sources() or ([self._source_path] if self._source_path else [])
         if not src:
             return
-        if self._sheet_worker is not None:
-            self._hint.setText("上一份图纸还在读。")
-            return
-        self._hint.setText("正在读立面图")
-        self._sheet_notes_unused = bool(self._own_notes())   # 立面图统计只认图纸（2026-10-05）
-        self._sheet_worker = _TakeoffWorker(src if len(src) > 1 else src[0], self)
-        self._sheet_worker.progress.connect(self._on_takeoff_progress)
-        self._sheet_worker.done.connect(self._on_takeoff_done)
-        self._sheet_worker.finished.connect(self._clear_sheet_worker)
-        self._sheet_worker.start()
-        self._sync_busy()
-
-    def _on_takeoff_progress(self, said: str) -> None:
-        if self._sheet_worker is not None:
-            self._hint.setText(said)
+        # 排进队（2026-10-21）：转着别的时候不再说「上一份图纸还在读」；开跑在 `_start_sheet`
+        job = self._new_job("takeoff", "Excel（玻璃尺寸统计）", multi=True, params={
+            "src": src if len(src) > 1 else src[0],
+            "unused": bool(self._own_notes())})   # 立面图统计只认图纸（2026-10-05）
+        self._submit(job)
 
     def _on_takeoff_done(self, path: str, said: str) -> None:
         if getattr(self, "_closing", False):
@@ -3435,10 +3467,6 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._add_product(path, "Excel（玻璃尺寸统计）", doc_kind="converted")
         if path:
             self.notify_stage_changed()
-
-    def _clear_sheet_worker(self) -> None:
-        self._sheet_worker = None
-        self._sync_busy()
 
     def _on_sheet_index_done(self, path: str, said: str) -> None:
         if getattr(self, "_closing", False):
@@ -3465,8 +3493,14 @@ class FormatActivity(PageDragFeedback, PageActivity):
         from PySide6.QtWidgets import QTableWidgetItem as _Item
 
         row = self._products.rowCount()
+        # 这一份是哪一条任务转出来的、原件是哪几份（2026-10-21：队列里点一下选中它、右键「对照」左边摆原件）。
+        # 不是从队里落进来的（「存为本单料单」、用例直接调出口）记眼下框里那几份
+        job = self._landing_job
         self._product_rows.append({"src_path": str(path), "archive_path": "",
-                                   "kind": "export", "doc_kind": doc_kind})
+                                   "kind": "export", "doc_kind": doc_kind,
+                                   "job": job.seq if job is not None else None,
+                                   "sources": list(job.sources) if job is not None else self._source_pairs(),
+                                   "notes": job.notes if job is not None else self._notes_text()})
         self._products.insertRow(row)
         for col, text in enumerate((clock.now_str(), fmt, Path(path).name)):
             self._products.setItem(row, col, _Item(text))
@@ -3530,23 +3564,42 @@ class FormatActivity(PageDragFeedback, PageActivity):
     # ---- 四条导出出口（bll/formats/exporters，全部登记档案） ----
 
     def _export_with(self, fn, fmt: str = "") -> None:
-        from bll.store import db
-
+        """核对过的料单表直接摆成 Excel / PDF / Word（零模型，在界面线程上当场出，很快）。
+        2026-10-21 起也排队：前一条还在转时排在它后面；料单表复制一份交给任务（排着的时候人还能改格子）。"""
         if self._table_data is None:
             return
+        job = self._new_job("table", fmt, params={
+            "fn": fn, "table": self._copy_table(self._table_data),
+            # 核对过的料单表只摆它自己：框底下的临时信息用不上，说一次（2026-10-05）
+            "unused": bool(self._own_notes())})
+        self._submit(job)
+
+    def _run_table(self, job) -> None:
+        """`_export_with` 那一条轮到了：当场出（同原先 `_export_with` 的身子，只是读任务里存的料单表）。"""
+        from bll.store import db
+
+        p = job.params
         try:
             conn = db.connect()
         except OSError as exc:
-            self._hint.setText(f"打不开数据库：{errtext.said(exc)}")
+            said = f"打不开数据库：{errtext.said(exc)}"
+            self._hint.setText(said)
+            self._end_job(job, [], said)
             return
         try:
-            path, said = fn(self._table_data, conn=conn)
+            path, said = p["fn"](p["table"], conn=conn)
         finally:
             conn.close()
-        # 核对过的料单表只摆它自己：框底下的临时信息用不上，说一次（2026-10-05）
-        self._hint.setText(self._notes_unused_said(path, said, bool(self._own_notes())))
-        self._add_product(path, fmt)
+        job.got(bool(path))
+        said = self._notes_unused_said(path, said, bool(p.get("unused")))
+        self._hint.setText(said)
+        self._landing_job = job
+        try:
+            self._add_product(path, job.label)
+        finally:
+            self._landing_job = None
         self.notify_stage_changed()
+        self._end_job(job, [path], said)
 
     def _export_xlsx(self) -> None:
         from bll.formats.exporters import export_scan_xlsx
@@ -3568,13 +3621,18 @@ class FormatActivity(PageDragFeedback, PageActivity):
         交给线程的是料单表的一份副本：转的那一会儿人还能在核对窗里改格子。"""
         if self._table_data is None:
             return
+        self._run_dxf(_dxf_numbering, "DXF（编号图）", need_src=False,
+                      scan_table=self._copy_table(self._table_data))
+
+    @staticmethod
+    def _copy_table(table):
+        """料单表复制一份交给任务：排着、转着的那一会儿人还能在核对窗里改格子（2026-10-04 起转 DXF 就这么做）。"""
         import copy
 
         try:
-            table = copy.deepcopy(self._table_data)
+            return copy.deepcopy(table)
         except Exception:  # noqa: BLE001 - 复制不了就用原表（与原先在界面线程上直接用一样）
-            table = self._table_data
-        self._run_dxf(_dxf_numbering, "DXF（编号图）", need_src=False, scan_table=table)
+            return table
 
     # ---- 任何文件 → 文字 / Excel（qwen 主线，bll/formats/any_export；跑在线程里） ----
 
@@ -3673,7 +3731,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         title = self._layout_combo.currentText()
         what = TABLE_FORMATS.get(target, target)
         self._run_export(export_scan_table_as, f"{what}（{title}）",
-                         fmt=target, layout_key=option, scan_table=table,
+                         fmt=target, layout_key=option, scan_table=self._copy_table(table),
                          source_name=self._source_name or Path(self._source_path).name)
 
     def _run_export(self, fn, label: str, *, multi: bool = False, notes: bool = False,
@@ -3700,43 +3758,44 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # 从这个漏斗走，放在这儿改一次就够，判档 / 计数那些仍然看原件（不然文件名都变了）。
         src = ([self._effective(p) for p in src] if isinstance(src, list)
                else self._effective(src))
-        self._start_export(fn, src, lambda path, said, f=label, u=unused: self._on_export_done(
-                               path, self._notes_unused_said(path, said, u), f),
-                           busy_text="正在读文件内容……", **kwargs)
+        # 排进队（2026-10-21）：开跑要用的这一刻全装进任务里——人排完队又换了框里的文件、换了勾的工作表，
+        # 排着的这一条照这一刻的转。开跑在 `_start_export`
+        job = self._new_job("export", label, multi=multi, fn=fn, notes=text, params={
+            "fn": fn, "src": src, "kwargs": dict(kwargs), "unused": unused,
+            "sheets": self._sheet_picks(), "busy_text": "正在读文件内容……"})
+        self._submit(job)
 
-    def _start_export(self, fn, src, on_done, *, busy_text: str, dxf: bool = False,
-                      **kwargs) -> bool:
-        """起一条 `_ExportWorker`（`_run_export` 与转 DXF 那几条共用）。起了返回 True。
+    def _start_export(self, job) -> None:
+        """一条 `export` / `dxf` 任务轮到了：起一条 `_ExportWorker`。**只读任务里存的东西**。
 
-        `dxf=True`（2026-10-04 F7-6）：① 那几条出口停不下来，不摆「停止」（`stoppable`）；
-        ② 起了就把确认键灰掉——转着的时候再点一次只会得到「上一份还在转」，而「按图上的比例」
-        那条的第二下点是**确认比例**，不能让一次双击在比例还没摆出来时就点进去；
-        ③ 测试里（`upload_tasks.SYNC`，本仓唯一的测试缝）当场在调用线程上跑完——同一段
-        `_export_job`，结果照样交给 `on_done`。
+        `dxf`（2026-10-04 F7-6）：① 那几条出口停不下来，不摆「停止」（`stoppable`）；
+        ② 测试里（`upload_tasks.SYNC`，本仓唯一的测试缝）当场在调用线程上跑完——同一段
+        `_export_job`，结果照样交给收尾。2026-10-21 起转着的时候确认键不再灰掉（再点一次就排进队）；
+        「按图上的比例」那条的双击闸门在找比例那一下（`_scale_worker`），不在这里。
         """
-        if self._export_worker is not None:
-            self._hint.setText("上一份还在转。")
-            return False
+        p = job.params
+        fn, src, kwargs = p["fn"], p["src"], dict(p.get("kwargs") or {})
+        dxf = job.kind == "dxf"
+        sheets = dict(p.get("sheets") or {})
         if dxf:
             from activity import upload_tasks
 
             if getattr(upload_tasks, "SYNC", False):
                 path, said = _export_job(fn, src, kwargs, progress=None,
-                                         should_stop=lambda: False, sheets=self._sheet_picks())
-                on_done(path, said)
-                return True
-        self._hint.setText(busy_text)
-        self._export_worker = _ExportWorker(fn, src, self, sheets=self._sheet_picks(), **kwargs)
+                                         should_stop=lambda: False, sheets=sheets)
+                self._job_result(job, path, said)
+                return
+        self._hint.setText(p.get("busy_text") or "正在读文件内容……")
+        worker = _ExportWorker(fn, src, self, sheets=sheets, **kwargs)
         if dxf:
-            self._export_worker.stoppable = False
+            worker.stoppable = False
+        self._export_worker = worker
+        job.worker = worker
         self._sync_busy()
-        self._export_worker.progress.connect(self._hint.setText)
-        self._export_worker.done.connect(on_done)
-        self._export_worker.finished.connect(self._clear_export_worker)
-        self._export_worker.start()
-        if dxf:
-            self._refresh_confirm_state(self._current_target())
-        return True
+        worker.progress.connect(lambda text, j=job: self._on_job_progress(j, text))
+        worker.done.connect(lambda path, said, j=job: self._job_result(j, path, said))
+        worker.finished.connect(lambda w=worker: self._on_worker_finished(w))
+        worker.start()
 
     # ---------------------------------------------------- 「其他」：人自己放的那张版式
 
@@ -3802,9 +3861,6 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return
         unused = bool(self._own_notes()) and not text
         src = [self._effective(p) for p in src]
-        if self._export_worker is not None:
-            self._hint.setText("上一份还在转。")
-            return
         template = self._custom_template_path() if layout_key == _CUSTOM_LAYOUT else None
         if layout_key == _CUSTOM_LAYOUT and not template:
             self._hint.setText("「当版式的空白表」里还没有表，没有转。")
@@ -3815,43 +3871,59 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if (layout_key != _CUSTOM_LAYOUT and len(src) == 1 and self._table_data is not None
                 and self._table_data.rows and self._reviewed_for
                 and self._reviewed_for == self._source_path):
-            reviewed = self._table_data
+            reviewed = self._copy_table(self._table_data)
+        # 排进队（2026-10-21）：开跑在 `_start_plan`，填好了在 `_on_job_planned`（缺格子时排着轮到的那一条停在待补）
+        job = self._new_job("plan", label, multi=True, notes=text, params={
+            "src": src, "layout_key": layout_key, "template": template, "notes": text or None,
+            "reviewed": reviewed, "sheets": self._sheet_picks(), "unused": unused})
+        self._submit(job)
+
+    def _start_plan(self, job) -> None:
+        """一条填单据的任务轮到了：起一条 `_DocPlanWorker`（只读任务里存的东西）。"""
+        p = job.params
         self._hint.setText("正在读文件内容……")
-        self._export_worker = _DocPlanWorker(src, self, sheets=self._sheet_picks(), layout_key=layout_key,
-                                             template=template, notes=text or None,
-                                             reviewed=reviewed)
+        worker = _DocPlanWorker(p["src"], self, sheets=dict(p.get("sheets") or {}),
+                                layout_key=p["layout_key"], template=p.get("template"),
+                                notes=p.get("notes"), reviewed=p.get("reviewed"))
+        self._export_worker = worker
+        job.worker = worker
         self._sync_busy()
-        self._export_worker.progress.connect(self._hint.setText)
-        self._export_worker.done.connect(
-            lambda plan, why, f=label, u=unused: self._on_doc_planned(plan, why, f, notes_unused=u))
-        self._export_worker.finished.connect(self._clear_export_worker)
-        self._export_worker.start()
+        worker.progress.connect(lambda text, j=job: self._on_job_progress(j, text))
+        worker.done.connect(lambda plan, why, j=job: self._on_job_planned(j, plan, why))
+        worker.finished.connect(lambda w=worker: self._on_worker_finished(w))
+        worker.start()
 
     def _on_doc_planned(self, plan, why: str, label: str, notes_unused: bool = False) -> None:
         """填完了。缺了格子就先弹窗问，确认了才渲染（渲染不调模型，主线程上就够快）。
 
         `plan` 是一串时（几份委外单一起转、一份委外单一份单据，2026-10-16）逐份问、逐份出，结果一起说。
-        `notes_unused`：框底下写着临时信息、而这一趟没用它（首页交接直接开跑那一趟，2026-10-05）。"""
+        `notes_unused`：框底下写着临时信息、而这一趟没用它（首页交接直接开跑那一趟，2026-10-05）。
+        2026-10-21 起队里的任务走 `_on_job_planned`（缺格子时可能先停在待补），落文件那一半与这里共用 `_land_plan`。"""
         if getattr(self, "_closing", False):
             return                   # 正在退出：排队送到的结果不再弹窗、不再登记产物（2026-10-04 复核）
+        self._land_plan(plan, why, label, notes_unused)
+
+    def _land_plan(self, plan, why: str, label: str, notes_unused: bool) -> tuple[list, str]:
+        """问缺漏（要问的话）、落文件、摆进右栏。返回 (产物路径, 那一句结果)；没出文件时路径是空的、那一句是原因。"""
         if isinstance(plan, list):
-            self._on_doc_plans(plan, why, label, notes_unused)
-            return
+            return self._on_doc_plans(plan, why, label, notes_unused)
         path, said, ok = self._render_planned(plan, why)
         if not ok:
             self._hint.setText(said)
             self._show_handoff_note()
-            return
+            return [], said
         # 「有 N 格没读出来，单据上空着」不再接在结果后面（2026-10-15：结果只说一句）
-        self._on_export_done(path, self._notes_unused_said(path, said, notes_unused), label)
+        said = self._notes_unused_said(path, said, notes_unused)
+        self._on_export_done(path, said, label)
+        return [path], said
 
-    def _on_doc_plans(self, plans: list, why: str, label: str, notes_unused: bool) -> None:
+    def _on_doc_plans(self, plans: list, why: str, label: str, notes_unused: bool) -> tuple[list, str]:
         """几份委外单分开出单据（`any_export.plan_docs_with_layout`）：一份一份问缺漏、一份一份落文件，
-        哪一份「先不出」就只少那一份；结果一句话里逐份说。"""
+        哪一份「先不出」就只少那一份；结果一句话里逐份说。返回同 `_land_plan`。"""
         paths, saids = [], []
         for plan in plans:
             if getattr(self, "_closing", False):
-                return
+                return paths, ""
             no = str(getattr(plan, "order_no", "") or "")
             path, said, _ok = self._render_planned(plan, why, order_no=no)
             if path:
@@ -3861,8 +3933,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if not paths:
             self._hint.setText(said)
             self._show_handoff_note()
-            return
-        self._on_export_done("\n".join(paths), self._notes_unused_said(paths[0], said, notes_unused), label)
+            return [], said
+        said = self._notes_unused_said(paths[0], said, notes_unused)
+        self._on_export_done("\n".join(paths), said, label)
+        return paths, said
 
     def _render_planned(self, plan, why: str, order_no: str = "") -> tuple[str, str, bool]:
         """一份填好的单据：缺了格子先弹窗问，确认了才渲染。回 (产物路径, 一句话, 出没出成)；
@@ -3940,11 +4014,381 @@ class FormatActivity(PageDragFeedback, PageActivity):
         return bool(got)
 
     def _clear_export_worker(self) -> None:
-        # 接 finished：成功 / 失败 / 异常三条路都走到这里，圈才停得下来
+        # 原先接 finished（成功 / 失败 / 异常三条路都走到这里，圈才停得下来）；2026-10-21 起队里的线程收尾走
+        # `_on_worker_finished`（认是哪一条线程，别把下一条刚起的那条也清掉），这里留给直接调它的地方
         self._export_worker = None
         self._sync_busy()
         self._resniff_deferred()   # 这条活拿着 pdfium 时落进框的 PDF，现在判（bll/pdfium_guard）
         self._sync_convert_choices()
+        self._pump()
+
+    # ------------------------------------------------------------ 转换队列（2026-10-21）
+    #
+    # 一次「确认转换」= 一条任务（`activity/format_queue.ConvertJob`）。各个出口只在点的那一刻把要用的东西装进
+    # `job.params`（`_new_job`）、交给 `_submit`：同一条还没完就不排第二份，否则排到最后，队空着就当场开跑（`_pump`）。
+    # 开跑（`_launch`）按种类起线程，**只读 `job.params`**；线程交回结果走原来那几个收尾（`_on_export_done` /
+    # `_on_dxf_done` / `_on_sheet_index_done` / `_on_takeoff_done` / `_land_plan`），落进右栏的产物记着是哪一条
+    # （`_landing_job`）；线程收尾（finished）才放下一条（`_on_worker_finished`）——在 done 里放的话，下一条的线程
+    # 会被上一条迟到的 finished 清掉引用。
+
+    def _source_pairs(self) -> list:
+        """框里这几份文件：[(路径, 显示名)]。"""
+        return [(p, self._src_box.display_name(p)) for p in self._all_sources()]
+
+    def _job_title(self) -> str:
+        """这一次转换叫什么：「转 Excel · 加工承揽合同（附明细表）」（两个框里的显示名）。"""
+        title = self._fmt_combo.currentText()
+        if self._layout_combo.count():
+            title += " · " + self._layout_combo.currentText()
+        return title
+
+    def _new_job(self, kind: str, label: str, *, params: dict, fn=None, multi: bool = False,
+                 notes: str = ""):
+        """把这一刻要用的全装进一条任务（排队那一刻定下来，之后不再读页面）。"""
+        pairs = self._source_pairs()
+        if not multi and self._source_path:
+            pairs = [(self._source_path, self._source_name or self._src_box.display_name(self._source_path))]
+        if pairs:
+            head = pairs[-1][1] + (f" 等 {len(pairs)} 份" if len(pairs) > 1 else "")
+        elif notes:
+            head = _NOTES_NAME
+        else:
+            head = ""
+        name = " · ".join(x for x in (head, self._job_title() or label) if x)
+        src = params.get("src")
+        paths = list(src) if isinstance(src, (list, tuple)) else ([src] if src else [])
+        stamps = tuple((self._pkey(p), _file_stamp(p)) for p in paths if p)
+        fn_id = (f"{getattr(fn, '__module__', '')}.{getattr(fn, '__qualname__', '')}"
+                 if fn is not None else "")
+        rest = {k: v for k, v in params.items() if k not in ("src", "fn", "busy_text", "unused")}
+        signature = (kind, label, fn_id, stamps, fq.simple_value(rest))
+        self._job_seq += 1
+        return fq.ConvertJob(seq=self._job_seq, kind=kind, name=name, label=label, params=params,
+                             steps=fq.steps_for(kind, fn), sources=pairs, notes=str(notes or ""),
+                             signature=signature)
+
+    def _submit(self, job) -> bool:
+        """排进队。同一条还没完（排着 / 在转 / 待补）就不排第二份——连点两下「确认转换」只转一次。
+        排上了返回 True（队空着时当场开跑）。"""
+        if getattr(self, "_closing", False):
+            return False             # 正在退出：不再起新的后台活（stop_workers 之后）
+        for other in self._jobs:
+            if other.is_open() and other.signature == job.signature:
+                said = {fq.RUNNING: "这一条正在转。", fq.QUEUED: "这一条已经排着。",
+                        fq.AWAITING: "这一条在等补格子。"}.get(other.state, "")
+                if said:
+                    self._hint.setText(said)
+                return False
+        job.solo = (not any(j.is_open() for j in self._jobs) and self._export_worker is None
+                    and self._sheet_worker is None)
+        self._jobs.append(job)
+        for gone in fq.prune_finished(self._jobs):
+            self._queue.drop_job(gone.seq)
+        self._render_job(job)
+        self._pump()
+        return True
+
+    def _pump(self) -> None:
+        """队里第一条排着的，开跑（前一条的线程收尾了才放下一条；同步跑完的那几种接着往下）。"""
+        while (not getattr(self, "_closing", False) and self._running_job is None
+               and self._export_worker is None and self._sheet_worker is None):
+            nxt = next((j for j in self._jobs if j.state == fq.QUEUED), None)
+            if nxt is None:
+                return
+            self._launch(nxt)
+
+    def _launch(self, job) -> None:
+        job.start()
+        self._running_job = job
+        self._render_job(job)
+        start = {"export": self._start_export, "dxf": self._start_export, "plan": self._start_plan,
+                 "sheet": self._start_sheet, "takeoff": self._start_sheet,
+                 "table": self._run_table}.get(job.kind)
+        try:
+            if start is None:
+                raise ValueError(f"认不出的任务种类：{job.kind}")
+            start(job)
+        except Exception:  # noqa: BLE001 - 细节进日志，界面给人话（铁律 6）；这一条作废，队接着往下
+            log.exception("转换任务起不来：%s", job.name)
+            self._hint.setText("转换时出错了。")
+            self._end_job(job, [], "转换时出错了。")
+
+    def _end_job(self, job, paths, said: str) -> None:
+        """这一条完了（转好了 / 没转成 / 停下了），摆上；在转的位子空出来（下一条等线程收尾才起）。"""
+        job.finish(paths, said)
+        if self._running_job is job:
+            self._running_job = None
+        self._render_job(job)
+
+    def _on_job_progress(self, job, text: str) -> None:
+        """在转的那一条报了一句进度：写上提示条，读完原件那一句把它推到「填表」。"""
+        if job is not self._running_job:
+            return
+        self._hint.setText(text)
+        if job.note_progress(text):
+            self._render_job(job)
+
+    def _job_result(self, job, path: str, said: str) -> None:
+        """`export` / `dxf` 那一条的线程交回结果：照原来那两个收尾落进右栏，再把这一条记成完了。"""
+        if getattr(self, "_closing", False):
+            return                   # 正在退出：排队送到的结果不再登记产物（同 `_on_export_done`）
+        job.got(bool(path))
+        self._render_job(job)
+        said = self._notes_unused_said(path, said, bool(job.params.get("unused")))
+        self._landing_job = job
+        try:
+            if job.kind == "dxf":
+                self._on_dxf_done(path, said, job.label)
+            else:
+                self._on_export_done(path, said, job.label)
+        finally:
+            self._landing_job = None
+        self._end_job(job, str(path or "").split("\n"), said)
+
+    def _start_sheet(self, job) -> None:
+        """图纸清单 / 立面图统计那一条轮到了（同原先 `_export_sheet_index` / `_export_takeoff` 起线程那一段）。"""
+        p = job.params
+        if job.kind == "sheet":
+            self._hint.setText("正在读图纸、整理玻璃清单……")
+            worker = _SheetIndexWorker(p["src"], self)
+        else:
+            self._hint.setText("正在读立面图")
+            worker = _TakeoffWorker(p["src"], self)
+            worker.progress.connect(lambda text, j=job: self._on_job_progress(j, text))
+        self._sheet_worker = worker
+        job.worker = worker
+        worker.done.connect(lambda path, said, j=job: self._job_sheet_done(j, path, said))
+        # 线程整个没了也要停圈：done 目前必发（run 里 try/finally 包着），但转圈不该指望别人的 run 写得对
+        worker.finished.connect(lambda w=worker: self._on_worker_finished(w))
+        worker.start()
+        self._sync_busy()               # 停止键只有它在管
+
+    def _job_sheet_done(self, job, path: str, said: str) -> None:
+        if getattr(self, "_closing", False):
+            return
+        job.got(bool(path))
+        unused = bool(job.params.get("unused"))
+        self._sheet_notes_unused = unused
+        self._landing_job = job
+        try:
+            if job.kind == "sheet":
+                self._on_sheet_index_done(path, said)
+            else:
+                self._on_takeoff_done(path, said)
+        finally:
+            self._landing_job = None
+        self._end_job(job, [path], self._notes_unused_said(path, said, unused))
+
+    def _on_job_planned(self, job, plan, why: str) -> None:
+        """填单据那一条填好了。缺格子时：只有这一条、人就在这一页上 = 当场弹缺漏确认窗（照原先的样子）；
+        否则停在「待补 N 格」，人点这一条才弹（`_finish_plan_job`），后面的照常往下转。"""
+        if getattr(self, "_closing", False):
+            return
+        job.plan, job.why = plan, str(why or "")
+        plans = plan if isinstance(plan, list) else [plan]
+        asks = sum(len(getattr(x, "asks", None) or []) for x in plans
+                   if x is not None and getattr(x, "ok", False))
+        job.got(any(x is not None and getattr(x, "ok", False) for x in plans))
+        if asks and self._confirm_missing():
+            job.await_answers(asks)
+            if self._running_job is job:
+                self._running_job = None
+            self._render_job(job)
+            if not self._pop_now(job):
+                return
+        self._finish_plan_job(job)
+
+    def _pop_now(self, job) -> bool:
+        """缺漏确认窗当场弹不弹：这一条是排队那一刻就当场开跑的、现在队里没有别的没完的、人就在这一页上
+        （或眼睛的整理小窗借着这一页）。离屏（`_exec_dialogs=False`）本来就不弹窗，照原先的样子当场落文件。"""
+        if not job.solo:
+            return False
+        if any(j is not job and j.is_open() for j in self._jobs):
+            return False
+        if not self._exec_dialogs:
+            return True
+        return self._in_view()
+
+    def _in_view(self) -> bool:
+        return bool(self._compact) or self.isVisible()
+
+    def _finish_plan_job(self, job) -> None:
+        """问缺漏（要问的话）、落文件、摆进右栏，这一条记成完了。人点「先不出」= 这一条作废（没转成）。"""
+        self._landing_job = job
+        try:
+            paths, said = self._land_plan(job.plan, job.why, job.label, bool(job.params.get("unused")))
+        finally:
+            self._landing_job = None
+        self._end_job(job, paths, said)
+        self._pump()
+
+    def _on_worker_finished(self, worker) -> None:
+        """队里一条线程收尾（接 finished：成功 / 失败 / 异常三条路都走到这里）：放下一条。"""
+        if self._export_worker is worker:
+            self._export_worker = None
+        if self._sheet_worker is worker:
+            self._sheet_worker = None
+        job = self._running_job
+        if job is not None and job.worker is worker:
+            if not job.got_result and not getattr(self, "_closing", False):
+                # 线程没交回结果就收了（run 里出了没接住的岔子）：这一条作废，队接着往下
+                self._end_job(job, [], "转换时出错了。")
+            elif self._running_job is job:
+                self._running_job = None
+        self._sync_busy()
+        self._resniff_deferred()   # 这条活拿着 pdfium 时落进框的 PDF，现在判（bll/pdfium_guard）
+        self._sync_convert_choices()
+        self._pump()
+
+    def _render_job(self, job) -> None:
+        queue = getattr(self, "_queue", None)
+        if queue is None:
+            return
+        tone = "warn" if job.state in (fq.AWAITING, fq.FAILED) else ""
+        queue.show_job(job.seq, job.name, job.state_text(), job.marks(),
+                       "" if job.is_open() else job.said, tone)
+
+    def _job_of(self, seq):
+        return next((j for j in self._jobs if j.seq == int(seq)), None)
+
+    def _on_queue_clicked(self, seq: int) -> None:
+        """点队里一条：待补的弹缺漏确认窗；转好了的选中「转出来的文件」里那一份。"""
+        job = self._job_of(seq)
+        if job is None:
+            return
+        if job.state == fq.AWAITING:
+            self._finish_plan_job(job)
+        elif job.state == fq.DONE:
+            self._select_products_of(job)
+
+    def _on_queue_activated(self, seq: int) -> None:
+        """双击转好了的一条：打开它转出来的（第一份）文件，同「转出来的文件」里双击。"""
+        job = self._job_of(seq)
+        if job is None or job.state != fq.DONE or not job.products:
+            return
+        from bll.files_open import open_file
+
+        _ok, said = open_file(job.products[0])
+        self._hint.setText(said)
+
+    def _select_products_of(self, job) -> None:
+        from PySide6.QtCore import QItemSelectionModel
+
+        table = self._products
+        rows = [i for i, r in enumerate(self._product_rows) if r.get("job") == job.seq]
+        table.clearSelection()
+        model = table.selectionModel()
+        for i in rows:
+            model.select(table.model().index(i, 0),
+                         QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
+        if rows:
+            table.scrollTo(table.model().index(rows[0], 0))
+
+    def _queue_menu(self, job):
+        """队里一条的右键：对照（转好了的）/ 停止（在转、停得下来的）/ 拿掉（不在转的）。没有这一条就几项全灰。"""
+        from PySide6.QtWidgets import QMenu
+
+        menu = QMenu(self.dialog_parent())
+        act = menu.addAction("对照", lambda j=job: self._compare_job(j))
+        act.setEnabled(bool(job is not None and job.state == fq.DONE and job.products))
+        act = menu.addAction("停止", lambda j=job: self._stop_job(j))
+        act.setEnabled(bool(job is not None and job.state == fq.RUNNING and hasattr(job.worker, "request_stop")
+                            and getattr(job.worker, "stoppable", True)))
+        act = menu.addAction("拿掉", lambda j=job: self._drop_job(j))
+        act.setEnabled(bool(job is not None and job.state != fq.RUNNING))
+        return menu
+
+    def _on_queue_menu(self, seq: int, pos) -> None:
+        self._exec_menu(self._queue_menu(self._job_of(seq)), pos)
+
+    def show_queue_menu(self) -> None:
+        """队里一条的右键菜单真 exec 一次（自检菜单闸门 `main.selftest_menu_targets` 与 Win7 点击那一关用：
+        从队里第一条弹；队空着时几项全灰，照样要真 exec 过）。"""
+        menu = self._queue_menu(self._jobs[0] if self._jobs else None)
+        self._exec_menu(menu, self._queue.mapToGlobal(self._queue.rect().center()), force=True)
+
+    def _exec_menu(self, menu, pos, *, force: bool = False) -> None:
+        if not (self._exec_dialogs or force):
+            menu.deleteLater()           # 离屏用例：不真 exec（同「要转的文件」那个菜单）
+            return
+        try:
+            menu.exec(pos)
+        finally:
+            try:
+                menu.deleteLater()
+            except RuntimeError:
+                pass                     # PySide2 上 Qt 可能已在 exec 里把它删了
+
+    def _stop_job(self, job) -> None:
+        """只停在转的这一条（排着的照常往下转）。"""
+        worker = job.worker if job is not None else None
+        if job is None or job.state != fq.RUNNING or not hasattr(worker, "request_stop") \
+                or not getattr(worker, "stoppable", True):
+            return
+        job.stop_requested = True
+        worker.request_stop()
+        self._hint.setText("正在停……这一次不会出文件。")
+        self._stop_btn.setEnabled(False)
+        self._stop_btn.setText("正在停…")
+
+    def _drop_job(self, job) -> None:
+        """拿掉一条（排着的就不转了；待补的作废；转完了的从队里收走）。在转的那一条拿不掉（先停）。"""
+        if job is None or job.state == fq.RUNNING or job not in self._jobs:
+            return
+        self._jobs.remove(job)
+        self._queue.drop_job(job.seq)
+
+    def unsaved_reason(self) -> str:
+        """有排着 / 待补的转换时说一句（壳层的退出确认接它；在转的那一条由「整理页还在转换。」那句说）。"""
+        waiting = [j for j in self._jobs if j.state in (fq.QUEUED, fq.AWAITING)]
+        if not waiting:
+            return ""
+        return f"整理页还有 {len(waiting)} 条转换没做完"
+
+    # ---- 对照（2026-10-21）
+
+    def _compare_job(self, job) -> None:
+        if job is None or not job.products:
+            return
+        self._open_compare(job.sources, [(p, Path(p).name) for p in job.products], job.notes, job.name)
+
+    def _product_menu_extra(self, menu, rows) -> None:
+        """「转出来的文件」右键多一项「对照」：左边原件（转这一份时框里那几份）、右边这一份。"""
+        row = getattr(menu, "anchor_row", None) or (rows[0] if len(rows) == 1 else None)
+        menu.addSeparator()
+        act = menu.addAction("对照", lambda r=row: self._compare_product(r))
+        act.setEnabled(bool(row and row.get("src_path")))
+
+    def _compare_product(self, row) -> None:
+        if not row or not row.get("src_path"):
+            return
+        path = str(row["src_path"])
+        self._open_compare(list(row.get("sources") or []), [(path, Path(path).name)],
+                           str(row.get("notes") or ""), Path(path).name)
+
+    def _open_compare(self, sources, products, notes: str, title: str = "") -> None:
+        """开对照窗（`ui/widgets/compare_dialog.py`，读文件在它自己的线程里）。离屏（`_exec_dialogs=False`）
+        只建不 exec，建好的那扇留在 `last_compare` 给用例看。"""
+        from ui.widgets.compare_dialog import CompareDialog
+
+        old = getattr(self, "last_compare", None)
+        if old is not None:
+            try:
+                old.shutdown()
+                old.deleteLater()
+            except RuntimeError:
+                pass                     # 已经被 Qt 释放了
+        dlg = CompareDialog(self.dialog_parent(), originals=list(sources or []), products=list(products or []),
+                            notes=notes, title=title)
+        self.last_compare = dlg
+        if not self._exec_dialogs:
+            return
+        try:
+            dlg.exec()
+        finally:
+            self.last_compare = None
+            dlg.shutdown()
+            dlg.deleteLater()
 
     def _on_export_done(self, path: str, said: str, fmt: str) -> None:
         if getattr(self, "_closing", False):
@@ -4105,7 +4549,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 # 同「从这一单的文件里选」那条：排到事件循环下一轮再开跑，别把壳层的切页卡在半路
                 self._show_handoff_note(keep=True)
                 QTimer.singleShot(0, self._confirm_handed_over)
-                said = (f"{said}　已经开始转。").strip()
+                # 前面还有一条在转（2026-10-21 转换队列）：这一趟排进队，轮到了才转
+                busy = self._running_job is not None or any(j.is_open() for j in self._jobs)
+                said = (f"{said}　{'已排进队。' if busy else '已经开始转。'}").strip()
             else:
                 self._show_handoff_note()
             return said

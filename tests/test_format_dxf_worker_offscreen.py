@@ -3,7 +3,8 @@
 锁的口径：
 - 矢量原样转（不定比例 / 按图上的比例）、描图底、自动描线、编号图五条出口都在**工作线程**上跑，
   产物照旧进右栏、按 `export` 记、转成了就通知阶段；连不上库只有一种说法（「这份产物没登记进档案：…」）；
-- 转 DXF 那几条停不下来：不摆「停止」，转着的时候确认键灰着；交给出口的是原件，不是转正的副本；
+- 转 DXF 那几条停不下来：不摆「停止」；交给出口的是原件，不是转正的副本（2026-10-21 起转着的时候确认键不灰：
+  再点一次就排进队，见 `test_format_queue_offscreen.py`）；
 - 「按图上的比例」第二下不再找一遍比例（用第一下找到的那个数，认这份文件的改动时间与大小），
   文件换了 / 改了才重新找；一次双击确认不了一个人还没看见的比例（铁律 2，不走模态）；
 - 整理页建出来时不读 6 份版式模板（子进程里 `MainWindow()` 之后 openpyxl 不在 sys.modules），
@@ -141,7 +142,8 @@ def test_each_dxf_exit_runs_off_the_gui_thread(threaded, monkeypatch, tmp_path, 
 
     getattr(page, method)()
     assert page._export_worker is not None, "要在后台线程上转，不在界面线程上当场转"  # noqa: SLF001
-    assert not page._confirm_btn.isEnabled(), "转着的时候确认键灰着"   # noqa: SLF001
+    # 2026-10-21 转换队列：转着的时候确认键不再灰掉（再点一次就排进队），这里看的是「它是队里在转的那一条」
+    assert page._running_job is not None and page._running_job.worker is page._export_worker  # noqa: SLF001
     assert page._stop_btn.isHidden(), "转 DXF 停不下来，不摆「停止」"   # noqa: SLF001
     _wait(page)
 
@@ -203,7 +205,8 @@ def test_the_confirming_scaled_click_does_not_look_for_the_scale_again(threaded,
     pdf = Path(page._source_path)                                    # noqa: SLF001
 
     page._export_pdf_dxf_scaled()                                    # noqa: SLF001
-    assert page._export_worker is not None                           # noqa: SLF001
+    # 找比例那一下另占一个位子（2026-10-21 转换队列：前一条还在转时照样能找），不占转换的那一个
+    assert page._scale_worker is not None and page._export_worker is None   # noqa: SLF001
     _wait(page)
     assert len(calls) == 1 and calls[0] != threading.get_ident(), "第一下在线程里找比例"
     assert page._hint.text() == "比例 1:5"                            # noqa: SLF001

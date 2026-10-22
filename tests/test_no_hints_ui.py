@@ -897,12 +897,32 @@ def _extra_dialog_builders():
         pv.pen_button(dlg.viewer).setChecked(True)
         return dlg
 
+    def compare(tmp):
+        # 整理页「对照」窗（2026-10-21）：左边一份 txt 原件、右边一份带合并格的 xlsx 产物，读完摆上再扫
+        from openpyxl import Workbook
+
+        from ui.widgets.compare_dialog import CompareDialog
+
+        src = tmp / "下单资料.txt"
+        src.write_text("宽 1000，高 2000，2 片", encoding="utf-8")
+        out = tmp / "合同.xlsx"
+        book = Workbook()
+        book.active["A1"] = "加工承揽合同"
+        book.active.merge_cells("A1:C1")
+        book.save(str(out))
+        dlg = CompareDialog(None, originals=[(str(src), src.name)], products=[(str(out), out.name)],
+                            notes="交货时间 10 月 30 日", title="下单资料.txt")
+        from tests.probes_pages import wait_compare
+
+        wait_compare(dlg, 5000)
+        return dlg
+
     return (("ConfirmDialog", confirm), ("MissingInfoDialog", missing),
             ("ParseTargetDialog", parse_target), ("OrderPickerDialog", order_picker),
             ("ChoiceDialog", choice), ("CustomerPickDialog", customer_pick),
             ("VisitInfoDialog", visit_info), ("InboxAnswerDialog", inbox_answer),
             ("CustomerDialog", customer), ("PdfPreviewDialog", pdf_preview),
-            ("DocPreviewDialog", doc_preview))
+            ("DocPreviewDialog", doc_preview), ("CompareDialog", compare))
 
 
 def _dialog_builders() -> tuple:
