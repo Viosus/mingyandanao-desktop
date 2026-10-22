@@ -134,6 +134,32 @@ def name_without_size(name: str, no: str = "") -> str:
     return rest if re.search(r"\d", rest) else ""
 
 
+#: 文件名的样子（2026-10-22：AI 读西安 miumiu 那一单把「西安miumiu客供玻璃尺寸_20260919.pdf」交成了一种产品，
+#: 按产品判工厂能不能做时它成了一种「判断不了」的产品）
+_FILE_NAME_RE = re.compile(r"\.(?:pdf|xlsx?|xlsm|csv|docx?|txt|dwg|dxf|jpe?g|png|bmp|gif|tiff?|webp|heic|zip|rar|7z)\s*$",
+                           re.IGNORECASE)
+#: 整行「FX-39:2447*3334*15mm=1件」打头的编号（冒号前那一截）
+_LEAD_NO_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9\-_.#]*)\s*[:：]")
+
+
+def product_name(value: str, file_name: str = "") -> str:
+    """模型交的「产品明细」那一格 → 产品名（2026-10-22）。是文件名（带文件后缀、或正是这份文件的名字）的不算产品，回空串；
+    整行带着宽 × 高的（「FX-39:2447*3334*15mm=1件」「926*3332*15mm=2件」）去掉编号、尺寸、数量，剩下的规格才是产品名
+    （同 `name_without_size`，上两例都剩「15mm」）；剩下一个数都没有的回空串。别的原样交回。"""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if _FILE_NAME_RE.search(text):
+        return ""
+    fname = str(file_name or "").strip()
+    if fname and (text == fname or text == re.sub(r"\.[^.]+$", "", fname)):
+        return ""
+    if _WH_RE.search(text):
+        lead = _LEAD_NO_RE.match(text)
+        return name_without_size(text, lead.group(1) if lead else "")
+    return text
+
+
 def split_size(value: str) -> tuple[str, str, str, str]:
     """模型交的「尺寸」那一格 → (宽, 高, 数量, 剩下的字)。认不出宽高回 ("", "", "", 原样)。"""
     text = str(value or "").strip()
@@ -197,9 +223,10 @@ def from_order(data) -> list[Piece]:
 
 # ---------------------------------------------------------------- 模型 / 程序读到的
 
-def from_items(items, *, source: str, file_id=None, review: bool = False) -> list[Piece]:
-    """一份文件读后记录里「产品明细」「尺寸」那几条 → 几行。「产品明细」一条 = 一种产品（只有名字）；
-    「尺寸」一条 = 一行（宽高从值里认，数量 / 编号 / 产品取那一条带的几格，没带的从值里认）。"""
+def from_items(items, *, source: str, file_id=None, review: bool = False, file_name: str = "") -> list[Piece]:
+    """一份文件读后记录里「产品明细」「尺寸」那几条 → 几行。「产品明细」一条 = 一种产品（只有名字，`product_name` 收拾过：
+    文件名不算产品、整行带尺寸的只留规格）；「尺寸」一条 = 一行（宽高从值里认，数量 / 编号 / 产品取那一条带的几格，没带的从值里认）。
+    `file_name`：这份文件叫什么（模型把文件名交成产品时认得出来）。"""
     out: list[Piece] = []
     for it in items or []:
         if not isinstance(it, dict):
@@ -208,8 +235,9 @@ def from_items(items, *, source: str, file_id=None, review: bool = False) -> lis
         value = str(it.get("value") or "").strip()
         quote = str(it.get("quote") or "")
         if key == PRODUCT_KEY:
-            if value:
-                out.append(Piece(name=value, source=source, file_id=file_id, quote=quote, review=review))
+            name = product_name(value, file_name)
+            if name:
+                out.append(Piece(name=name, source=source, file_id=file_id, quote=quote, review=review))
         elif key == SIZES_KEY:
             w, h, qty, rest = split_size(value)
             qty = _qty_number(str(it.get("qty") or "").strip()) or qty
@@ -239,9 +267,9 @@ def from_fact_rows(rows) -> list[Piece]:
         # 出处只写文件名（2026-10-15 用户：界面上不说 AI 怎么干的活——原先挂「（AI 读）」「（AI 读图纸）」「（图纸，程序读）」）。
         # 同一份文件里程序读的与模型读的不会同时有（图纸上程序读了清单，这两项就不问模型，`ai_read.read_one`），按出处并不会并错
         if prog:
-            out += from_items(prog, source=f"《{name}》", file_id=f.get("id"), review=True)
+            out += from_items(prog, source=f"《{name}》", file_id=f.get("id"), review=True, file_name=name)
         if said:
-            out += from_items(said, source=f"《{name}》", file_id=f.get("id"), review=review)
+            out += from_items(said, source=f"《{name}》", file_id=f.get("id"), review=review, file_name=name)
     return out
 
 

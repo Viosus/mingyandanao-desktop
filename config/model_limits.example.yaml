@@ -1,0 +1,56 @@
+# 模型服务一次能收多少（2026-10-22 调查：阿里云百炼官方文档 + 拿真 qwen3.8-max / qwen3.8-flash 实测）
+#
+# 用户 2026-10-22：「我现在比较担心 qwen3.8-max 对于 prompt 接收的物理限制……你做一个调查把结果写进配置文件里，
+# 这样以后的会话就不会越过界限。」
+#
+# 分两段：
+#   service —— 平台的物理上限。超了服务器当场拒收（HTTP 400）或直接断开连接。写在这里给人看，也给程序当天花板。
+#              平台哪天放宽了，改这一段（并在下面的「实测」里写上哪天测的）。
+#   budget  —— 本程序给自己定的预算，比上限低一截。发请求之前照它判（bll/model_limits.py），超了不发、说原因；
+#              转格式的整份 PDF、看图抄字、对话一轮里的工具结果在超之前就先自己让开（见各格说明）。
+#              budget 只许往小改：写得比 service 大，程序按 service 算。
+#
+# 代码层（bll/model_limits.py 的 SERVICE / BUDGET）有同样一份缺省，逐项相等——装机那天铺出去的这份
+# 以后覆盖安装不更新，新加的格子靠代码那一份兜底。
+#
+# 实测记录（2026-10-22，dashscope.aliyuncs.com/compatible-mode，北京；探针脚本没进仓库）：
+#   - 输入 991809 token 以上：400「Range of input length should be [1, 991808]」；开着思考链 983617 以上：400「[1, 983616]」。
+#     qwen3.8-max 出第一个字要等：15.7 万 token 6 秒、65.4 万 43 秒、80 万 63 秒、97.5 万 84 秒（开着思考链 98 万 88 秒）；
+#     qwen3.8-flash 65 万 21 秒。每一档半中间埋的一句话都找得到（只证明找得到一句话，不证明长了不出错）。
+#   - max_tokens 只收 [1, 131072]（两个模型一样，131073 就 400）。
+#   - 请求体里除去 data URI（图片、整份 PDF）之外的部分超过 16777216 字节：400「Exceeded limit on max bytes to request body」
+#     （15.9 MiB 照收、16.1 MiB 拒收）。**data URI 不算在这 16 MiB 里**：14 张图共 99.5 MiB 的请求照收。
+#   - 单个 data URI（一张图或一份整份 PDF，base64 之后）超过 20971520 字节：400「Exceeded limit on max bytes per data-uri item」。
+#     整份 PDF 原件 15.6 MB 照收、15.75 MB 拒收（base64 涨三分之一）。
+#   - 一次最多 250 个 data URI（第 251 张图就 400）；单个 JSON 字符串超过 2800 万字：400（Jackson 的上限）；整个请求 70 MB 以上的纯文本直接断开。
+#   - 整份 PDF 每页约 2147 个 image token（带一行字的页实测）。有文字层的 PDF **没有 256 页这道墙**：257 页、300 页、380 页都照收
+#     （380 页 82.5 万 token），但出第一个字要 149 / 156 / 229 秒——每页约 0.6 秒，比 request.timeout_s 的 120 秒长得多。
+#     每页一张图、没有文字层的扫描件 257 页同样照收（158 秒）。2026-09-16 那一次 380 页回过 400「maximum number of images
+#     allowed (256)」，今天这道墙不在了；程序照文档写的 256 页守（pdf_pages），平台哪天又收紧也不会越过去。
+#   - 一张图最多约 2502 个 image token（2400×2400 实测；平台按 max_pixels 2621440 缩，32×32 的小图 66 个）。
+#   - 中文单据（字里夹着数字）约 1.17 字一个 token，成段中文约 1.53 字，英文约 2.1 字。
+# 官方文档（2026-10-22 查）：上下文 100 万；不开思考链最多输入 991808、开着 983616（qwen3.8 缺省开着思考链）；
+#   最多输出 131072；思考链最多 262144；整份 PDF 文档写最多 256 页、150 MB，只在北京与新加坡、只走 Chat Completions；
+#   非流式请求 300 秒以上平台交回已生成的那一截；看整份 PDF 首字可能要 300 秒。
+
+service:
+  max_input_tokens: 991808            # 不开思考链（实测）
+  max_input_tokens_thinking: 983616   # 开着思考链（文档；qwen3.8 缺省开着）
+  max_output_tokens: 131072           # max_tokens 的上限（实测）
+  body_bytes: 16777216                # 请求体里除去 data URI 的部分（实测）
+  data_uri_bytes: 20971520            # 单个 data URI（图片 / 整份 PDF，base64 之后，实测）
+  data_uris: 250                      # 一次请求最多几个 data URI（实测）
+  pdf_pages: 256                      # 整份直发的 PDF 最多几页（文档写的；有文字层的实测 380 页照收，扫描件见上）
+
+budget:
+  max_input_tokens: 930000            # 估算出来的输入 token 超过这个数就不发（估算故意往大里估，见 chars_per_token）
+  chars_per_token: 1.1                # 估算用：几个字算一个 token（实测 1.17～2.1，取小的 = 往大里估）
+  image_tokens: 2600                  # 估算用：一张图算几个 token（实测最多约 2502）
+  pdf_page_tokens: 2300               # 估算用：整份 PDF 一页算几个 token（实测约 2147～2170）
+  body_bytes: 16000000                # 请求体里除去 data URI 的部分最多多少字节
+  data_uri_bytes: 20000000            # 单个 data URI 最多多少字节；整份直发的 PDF 原件按它的四分之三算（约 15 MB）
+  data_uris: 240                      # 一次最多几个 data URI；看图抄字超过就分几次问
+  tokens_per_second: 12000            # 估算首字要等多久：输入 token ÷ 这个数 × 1.5 + 30 秒（实测 97.5 万 token 84 秒，约每秒 1.16 万）
+  pdf_first_byte_s: 330               # 带整份 PDF 的请求，两段回传之间最少等多久（文档：首字可能要 300 秒）
+  pdf_seconds_per_page: 0.8           # 带整份 PDF 的请求，页多的再按页加：页数 × 这个数 + 60 秒（实测每页约 0.6 秒）
+  chat_keep_tool_results: 4           # 对话一轮里攒的工具结果太长时先收这几条以外的；还超再收这几条里早的，最后一条永远留着

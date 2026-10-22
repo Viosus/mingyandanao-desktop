@@ -32,6 +32,7 @@
   （2026-10-15 用户「只有文件夹里新加了文件再重新判，已经判过的保存就行」）：**只有文件夹里出现了它没见过的文件才重判**，
   而且要等新文件读完；读完之后交给模型的那一段一个字没变（新文件里没有新东西）也不问模型、只记下见过它。
   补答、AI 重读文件、知识库改页、换模型都不重判；人点「让 AI 读一遍」才整单重判。文件删了不重判；
+  **存着的判断里没判出来的那几种自动补判、只补那几种、每种只补一次**（2026-10-22，`unsettled_names` / `merge_partial`）；
 - 每种产品的逐行尺寸最多摆 `max_rows_per_product` 行（缺省 30），最长边 / 最短边照全部行算；公司知识最多 `knowledge_chars` 字（缺省 8000）；
 - 量账：`对话用量记录.log` 照旧记每一次调用（`llm_client` 那一层）。真跑（2026-10-15，qwen3.8-flash 四单）每单输入 2.8k～4.0k token、
   输出 180～580、4～9 秒；换 qwen3.8-max 用量差不多、结论不更好，缺省仍是 flash。详见代码地图 24。
@@ -172,11 +173,19 @@ def _sizes(rows) -> tuple:
     return longs, shorts
 
 
-def payload_text(data, items, pieces, settings: dict, said=()) -> tuple[str, list, dict]:
+def current_names(pieces) -> list[str]:
+    """这一单现在有哪几种产品（`product_groups` 的名字，同交给模型的那几种）。"""
+    return [g["name"] for g in product_groups(pieces)]
+
+
+def payload_text(data, items, pieces, settings: dict, said=(), *, only=None) -> tuple[str, list, dict]:
     """「这一单的产品」那一段：每种产品、行数片数、最长边 / 最短边、逐行尺寸（有上限），这一单着落的加工要求，加工要求原文。
-    返回 (正文, 产品名表, {产品名: 行数})。"""
+    返回 (正文, 产品名表, {产品名: 行数})。`only`：只摆这几种产品（补判没判出来的那几种，2026-10-22）。"""
     cap = params(settings)["max_rows_per_product"]
     groups = product_groups(pieces)
+    if only is not None:
+        wanted = {norm_text(n) for n in only}
+        groups = [g for g in groups if norm_text(g["name"]) in wanted]
     lines: list = ["【这一单的产品】"]
     names: list = []
     counts: dict = {}
@@ -294,12 +303,12 @@ def _prompt_rules() -> str:
     return rules.strip()
 
 
-def prepare(data, items, pieces, settings: dict, *, conn=None, pages=None, said=()) -> Job | None:
+def prepare(data, items, pieces, settings: dict, *, conn=None, pages=None, said=(), only=None) -> Job | None:
     """这一单要交给模型判的东西；没有产品、或知识库里一页都挑不出时回 None（调用方各说各的原因，不调模型）。
-    `said`：AI 读文件时抄下的加工要求原句（`InboxResult.requirements`）。"""
+    `said`：AI 读文件时抄下的加工要求原句（`InboxResult.requirements`）。`only`：只判这几种产品（`unsettled_names`）。"""
     if not pieces:
         return None
-    payload, names, counts = payload_text(data, items, pieces, settings, said)
+    payload, names, counts = payload_text(data, items, pieces, settings, said, only=only)
     if not names:
         return None
     knowledge, included, omitted = knowledge_for(payload, conn=conn, pages=pages,
@@ -555,15 +564,98 @@ def new_files(record: dict | None, data) -> list[int]:
     return [i for i in file_ids(data) if i not in seen]
 
 
-def needs_judging(record: dict | None, data, *, has_products: bool) -> bool:
-    """该不该交给后台判：没有产品不判；没判过、文件夹里有新文件才判。
-    **补答、AI 重读文件、知识库改了页、换了模型都不重判**（用户 2026-10-15），要重判由人点「让 AI 读一遍」。
-    上次知识库里一页都挑不出（`no_knowledge_record`，没问模型）的照「没判过」算：知识库补上之后就判。"""
+def needs_judging(record: dict | None, data, *, has_products: bool, names=None, sizes=None) -> bool:
+    """该不该交给后台判：没有产品不判；没判过、文件夹里有新文件才整单判；
+    存着的判断里有几种产品没判出来（`unsettled_names`，2026-10-22）只补判那几种。
+    **补答、AI 重读文件、知识库改了页、换了模型都不重判**（用户 2026-10-15），要整单重判由人点「让 AI 读一遍」。
+    上次知识库里一页都挑不出（`no_knowledge_record`，没问模型）的照「没判过」算：知识库补上之后就判。
+    `names` / `sizes`：这一单现在的产品名与逐行宽高（不给就不看补判那一条）。"""
     if not has_products:
         return False
     if record is None or record.get("no_knowledge"):
         return True
-    return bool(new_files(record, data))
+    if new_files(record, data):
+        return True
+    return names is not None and bool(unsettled_names(record, names, sizes))
+
+
+# ---------------------------------------------------------------- 只补判没判出来的那几种（2026-10-22）
+#
+# 用户 2026-10-22：「可以有自动重判，但不是全盘重判，只重判没判出来的可以嘛？」。起因：新华强一单存着的判断是「6809 超过 9000」
+# 判的外协，比大小那道闸门（`false_comparison`）之后摆不出来、只剩一句没有理由的「判断不了」；西安 miumiu 一单的产品名原先是
+# 文件名与整行尺寸（`products.product_name` 收拾过之后名字变了），存着的判断里找不到这几种。
+# 「没判出来」= 这一单现在有、存着的判断里没有的；或者判了「判断不了」却一句理由都没有的（闸门补的、比大小说反了删光的）。
+# 模型自己说了「判断不了」并给了理由的（「本厂资料里没写…」）是判出来了，不补——再问一遍还是那句。
+# 每种只补一次（`retried`），补完还没判出来的等文件夹里有新文件整单重判、或人点「让 AI 读一遍」，不来回问。
+
+def _norm(name) -> str:
+    return norm_text(str(name or "")) or str(name or "")
+
+
+def _effective(p: dict, sizes) -> tuple[str, list]:
+    """存着的一种产品摆出来是什么结论、哪几条理由：比大小说反了的理由不算，结论按剩下的重算（同 `verdict_of`）。"""
+    status = p.get("verdict") if p.get("verdict") in _RANK else UNKNOWN
+    rows = [r for r in p.get("reasons") or [] if isinstance(r, dict)]
+    if sizes:
+        kept = [r for r in rows if not (r.get("verdict") in (CONFIRM, OUTSOURCE)
+                                        and false_comparison(str(r.get("why") or ""), str(r.get("quote") or ""),
+                                                             sizes))]
+        if len(kept) != len(rows):
+            rows = kept or [{"verdict": UNKNOWN, "why": "", "quote": ""}]
+            status = max((r.get("verdict") for r in rows if r.get("verdict") in _RANK),
+                         key=lambda s: _RANK[s], default=UNKNOWN)
+    return status, rows
+
+
+def _said_unknown(rows) -> bool:
+    """理由里有没有模型自己说的「判断不了」（带一句理由的）。"""
+    for r in rows:
+        why = str(r.get("why") or "").strip()
+        if r.get("verdict") == UNKNOWN and why and why not in _OLD_PLACEHOLDER_WHYS:
+            return True
+    return False
+
+
+def unsettled_names(record: dict | None, names, sizes=None) -> list[str]:
+    """这一单现在的产品里，存着的那份判断没判出来的那几种（见上）。只看判成了的那一份；补过一次的不再补。"""
+    if not isinstance(record, dict) or not record.get("ok") or record.get("no_knowledge"):
+        return []
+    stored = {_norm(p.get("product")): p for p in record.get("products") or [] if isinstance(p, dict)}
+    retried = {_norm(n) for n in record.get("retried") or []}
+    out: list[str] = []
+    for name in names or []:
+        key = _norm(name)
+        if key in retried or name in out:
+            continue
+        p = stored.get(key)
+        if p is None:
+            out.append(name)
+            continue
+        status, rows = _effective(p, sizes)
+        if status == UNKNOWN and not _said_unknown(rows):
+            out.append(name)
+    return out
+
+
+def merge_partial(record: dict, got: dict | None, attempted) -> dict:
+    """补判的结果并进存着的那一份：补判成了的那几种换上新的，别的原样；补过的记进 `retried`（成没成都记，不来回问）。
+    `got` 是 `judge` 交回的那一份（没按格式回答、被截断的那种 `ok` 是假：只记下补过）。"""
+    out = dict(record)
+    products = {_norm(p.get("product")): p for p in record.get("products") or [] if isinstance(p, dict)}
+    order = list(products)
+    if isinstance(got, dict) and got.get("ok"):
+        for p in got.get("products") or []:
+            if not isinstance(p, dict):
+                continue
+            key = _norm(p.get("product"))
+            if key not in products:
+                order.append(key)
+            products[key] = p
+        out["dropped"] = list(record.get("dropped") or []) + list(got.get("dropped") or [])
+        out["pages"] = list(dict.fromkeys(list(record.get("pages") or []) + list(got.get("pages") or [])))
+    out["products"] = [products[k] for k in order]
+    out["retried"] = sorted({_norm(n) for n in record.get("retried") or []} | {_norm(n) for n in attempted or []})
+    return out
 
 
 def finish(record: dict, job: Job | None, data, *, unsettled=(), judged_at: str = "") -> dict:
@@ -604,10 +696,12 @@ def store(conn, order_id, record: dict, settings: dict) -> str:
 
 # ---------------------------------------------------------------- 变成页签上那一组
 
-def verdict_of(record: dict | None, *, has_products: bool = True, sizes=None) -> Verdict:
+def verdict_of(record: dict | None, *, has_products: bool = True, sizes=None, names=None) -> Verdict:
     """存着的判断 → `capability.Verdict`（页签、卡片、AI 工具照旧摆）。没判过的、没判成的都写「判断不了」。
     `sizes`（这一单逐行的宽、高）给了的话，存着的理由里比大小说反了的不摆（2026-10-20：比大小那道闸门之前存下的判断
-    照样要核；这种产品的结论按剩下那几条重算，一条都不剩写「判断不了」）。"""
+    照样要核；这种产品的结论按剩下那几条重算，一条都不剩写「判断不了」）。
+    `names`（这一单现在的产品名）给了的话，只摆这几种：存着的判断里有、这一单已经没有的不摆（原先当成产品的文件名、整行尺寸），
+    这一单有、存着的判断里还没有的写「判断不了」（后台补判，2026-10-22）。"""
     v = Verdict()
     if record is None:
         if not has_products:
@@ -625,19 +719,13 @@ def verdict_of(record: dict | None, *, has_products: bool = True, sizes=None) ->
     lines = record.get("lines") if isinstance(record.get("lines"), dict) else {}
     counts = {OK: 0, OUTSOURCE: 0, UNKNOWN: 0, CONFIRM: 0}
     groups = []
-    for p in record.get("products") or []:
-        if not isinstance(p, dict):
-            continue
-        status = p.get("verdict") if p.get("verdict") in counts else UNKNOWN
-        rows = [r for r in p.get("reasons") or [] if isinstance(r, dict)]
-        if sizes:
-            kept = [r for r in rows if not (r.get("verdict") in (CONFIRM, OUTSOURCE)
-                                            and false_comparison(str(r.get("why") or ""), str(r.get("quote") or ""),
-                                                                 sizes))]
-            if len(kept) != len(rows):
-                rows = kept or [{"verdict": UNKNOWN, "why": "", "quote": ""}]
-                status = max((r.get("verdict") for r in rows if r.get("verdict") in counts),
-                             key=lambda s: _RANK[s], default=UNKNOWN)
+    stored = [p for p in record.get("products") or [] if isinstance(p, dict)]
+    if names is not None:
+        by_name = {_norm(p.get("product")): p for p in stored}
+        stored = [by_name.get(_norm(n)) or {"product": n, "verdict": UNKNOWN, "reasons": []} for n in names]
+        v.total = len(stored)
+    for p in stored:
+        status, rows = _effective(p, sizes)
         counts[status] += 1
         # 一种产品下的理由结论不一样时（能做的尺寸 + 外协的工序），每条前面写它自己的结论
         mixed = len({r.get("verdict") for r in rows if r.get("verdict")}) > 1
@@ -689,4 +777,4 @@ def _reason_text(r: dict, mixed: bool) -> str:
 __all__ = ["Job", "prepare", "judge", "gate", "store", "stored_for", "verdict_of", "params", "enabled",
            "product_groups", "payload_text", "knowledge_for", "needs_judging", "new_files", "file_ids", "finish",
            "no_knowledge_record", "order_key", "NOT_YET", "NO_KNOWLEDGE_SAID", "KEY_PREFIX", "ORDER_PREFIX",
-           "DEFAULTS", "false_comparison", "sizes_of"]
+           "DEFAULTS", "false_comparison", "sizes_of", "current_names", "unsettled_names", "merge_partial"]

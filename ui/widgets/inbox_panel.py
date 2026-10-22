@@ -24,15 +24,18 @@
   理由、这一单人工判的、待审核的、要等哪一项定下来——都是数据）。`_signature` 带上这几格，判完之后状态与值都没变，
   不带的话页签不重摆，人看到的就是点了没反应。
 
-直接勾（2026-10-21 用户在截图上批的：「更改为可直接勾选的是/否，是则跳出填空框或其它选项的选择」）：
-- 单选题没着落（没收到 / 没收齐 / 有冲突 / 可推断 / 人工填的 / 已确认）那一行，「值」那一格摆键（`_ChoiceCell`）：
-  「否 / 是」题（`ItemSpec.no_option`）摆「是」「否」两颗；别的选项不多于 `_CHIPS_MAX` 个的一个选项一颗；再多是一个下拉。
-  人填过 / 确认过的那一个亮着（toggle 键的 `toggleActive`）。文件里读到的（已收到）照旧只摆字。
-- 点「否」/ 点一个不用再写什么的选项：当场记下（可推断的、点的正好是推断的那一个 = 确认推断）。
-- 点「是」/ 点一个要写具体的、或后面跟着要问几项的选项：弹 `InboxPickDialog`——几个「是」的选项挑一个、
-  选了「其他」写是什么、跟着的那几项（`checklist.follow_ups`：选了这一个之后才问的，比如钢化之后的马克、夹层之后的胶片）
-  一起填，点「保存」一次记下（`answers_requested`）。窗里**一格都不预填**（铁律 3），空着的就是没填。
-- 键与下拉都在 `_ROLE` 那份数据之外另记在 `_cells`（测试从 `tests/probes_inbox.py` 取）；那一行原来的字（「未提供」、可推断的值）照旧在
+直接选（2026-10-21 用户在截图上批的：「更改为可直接勾选的是/否，是则跳出填空框或其它选项的选择」；
+2026-10-22 用户：「选项的 ui 做的太粗糙，希望做成下拉式列表，如果核查出来了是选项中的某一项，直接显示此选项」）：
+- 单选题没着落（没收到 / 没收齐 / 有冲突 / 可推断 / 人工填的 / 已确认）那一行，「值」那一格摆一个下拉（`_ChoiceCell`），
+  列这一项的全部选项（「否 / 是」题就是「是」「否」，钢化是「全钢 / 半钢 / 弯钢 / 不钢化」，包装是那几种包法）。
+  核查推断出来的、人填过 / 确认过的正好是一个选项时下拉直接摆着它；没收到的下拉里摆灰色「未提供」；
+  没收齐、有冲突的不摆选项，原来那句值跟在后面。下拉一样宽排成一列（`_COMBO_MIN_W`）。
+  文件里读到的（已收到）照旧只摆字。下拉不收滚轮（`_ChoiceCombo`）：滚动这棵树时指针扫过它，不许替人记下一个答案。
+- 选一个不用再写什么、后面也不跟着问的选项：当场记下（可推断的、选的正好是推断的那一个 = 确认推断）。
+- 选一个要写具体的、或后面跟着要问几项的选项：弹 `InboxPickDialog`——选了「其他」写是什么、跟着的那几项
+  （`checklist.follow_ups`：选了这一个之后才问的，比如钢化之后的马克、夹层之后的胶片）一起填，点「保存」一次记下
+  （`answers_requested`）。窗里**一格都不预填**（铁律 3），空着的就是没填。没记下（取消了、写库没成）下拉放回原来那一个。
+- 下拉在 `_ROLE` 那份数据之外另记在 `_cells`（测试从 `tests/probes_inbox.py` 取）；那一行原来的字（「未提供」、可推断的值）照旧在
   `text(1)` 里、字色透明——复制、读屏、测试看的仍是它。
 """
 
@@ -57,11 +60,13 @@ _COLUMNS = ("项", "值", "从哪来")
 
 #: 能补答的状态
 _ASKABLE = ("missing", "partial", "conflict", "inferred", "manual", "confirmed")
-#: 「值」那一格摆键直接勾的状态（2026-10-21）：同能补答的
+#: 「值」那一格摆下拉的状态（2026-10-21）：同能补答的
 _INLINE = _ASKABLE
-#: 选项不多于这么多个一个选项一颗键；再多是一个下拉（「否 / 是」题恒是两颗）
-_CHIPS_MAX = 3
-#: 键上的名字去掉问卷上那半句（「是（附图纸）」→「是」，「我司送货（附位置）」→「我司送货」）
+#: 下拉直接摆着核查出来的那个选项的状态（2026-10-22）：推断出来的、人定的。没收齐、有冲突的不摆
+_SHOWS_PICK = ("inferred", "manual", "confirmed")
+#: 下拉至少这么宽（逻辑像素，随字号缩放），一列排齐
+_COMBO_MIN_W = 120
+#: 下拉上的名字去掉问卷上那半句（「是（附图纸）」→「是」，「我司送货（附位置）」→「我司送货」）
 _OPTION_NOTE_RE = re.compile(r"（(?:附|提供|需提供)[^）]*）$")
 
 
@@ -178,46 +183,65 @@ def _rule_ref(res) -> int | None:
     return None
 
 
-class _ChoiceCell(QWidget):
-    """「值」那一格的键（2026-10-21）：「否 / 是」两颗、几个选项各一颗、或一个下拉；后面跟着这一行原来的值（数据）。
-    点了什么发 `picked`（选项原文；点「是」发 `YES`），记不记、弹不弹窗由页签定。"""
+class _ChoiceCombo(QComboBox):
+    """「值」那一格的下拉：滚轮一律不收（2026-10-22）。
 
-    YES = "\x00yes"
+    QComboBox 自己的 wheelEvent 不看焦点就换格、而且照样发 `activated`——人滚动这棵树时指针扫过下拉，
+    就等于替他记下了一个答案。不收的滚轮交给外面那棵树接着滚；弹出来的列表是另一个控件，照常能滚。"""
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        event.ignore()
+
+
+class _ChoiceCell(QWidget):
+    """「值」那一格（2026-10-22 用户：「选项的 ui 做的太粗糙，希望做成下拉式列表，如果核查出来了是选项中的某一项，
+    直接显示此选项」）：一个下拉，列这一项的全部选项（键上的名字去掉「（附图纸）」这类半句）。
+    核查推断出来的（可推断）、人定的（人工填的、已确认）正好是其中一个选项时直接摆着它；没收到的摆灰色「未提供」，
+    没收齐、有冲突的不摆选项。
+    后面跟着这一行原来的值里下拉摆不下的那一截（「全钢（4 行）」的「（4 行）」、「其他：倒棱」的「倒棱」、几份资料各写的，数据）。
+    人在下拉里选了一个（选的正是摆着的那一个也算）发 `picked`（选项原文）；记不记、弹不弹窗由页签定，没记下就 `revert()`。"""
+
     picked = Signal(str)
 
-    def __init__(self, spec, values: tuple, shown: str, parent: QWidget | None = None) -> None:
+    def __init__(self, spec, values: tuple, shown: str, parent: QWidget | None = None, *,
+                 missing: bool = False) -> None:
         super().__init__(parent)
         self.setObjectName("inboxChoiceCell")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
         row = QHBoxLayout(self)
         row.setContentsMargins(0, T.px(2), 0, T.px(2))
-        row.setSpacing(T.px(4))
-        self.buttons: dict = {}
-        self.combo: QComboBox | None = None
+        row.setSpacing(T.px(6))
+        options = list(spec.options)
+        combo = _ChoiceCombo()
+        combo.setObjectName("inboxChoiceCombo")
+        for opt in options:
+            combo.addItem(option_name(opt), opt)
         values = tuple(values or ())
-        if spec.no_option:
-            yes_on = bool(values) and all(v in spec.yes_options for v in values)
-            for label, sent, on in (("是", self.YES, yes_on), ("否", spec.no_option, values == (spec.no_option,))):
-                row.addWidget(self._button(label, sent, on))
-        elif len(spec.options) <= _CHIPS_MAX:
-            for opt in spec.options:
-                row.addWidget(self._button(option_name(opt), opt, values == (opt,)))
-        else:
-            combo = QComboBox()
-            combo.setObjectName("inboxChoiceCombo")
-            combo.addItem("", "")
-            for opt in spec.options:
-                combo.addItem(option_name(opt), opt)
-            if len(values) == 1 and values[0] in spec.options:
-                combo.setCurrentIndex(list(spec.options).index(values[0]) + 1)
-            combo.activated.connect(lambda i: self._on_combo(i))
-            self.combo = combo
-            row.addWidget(combo)
-        lit = [name for name, btn in self.buttons.items() if btn.property("toggleActive")]
-        if shown and shown not in lit and (self.combo is None or shown != self.combo.currentText()):
-            # 后面跟着这一行原来的值（推断的、几份资料各写的、人填的「其他：…」）；和亮着的那一颗一样就不重复写。
-            # 放不下就截掉、不挤键（全文在悬停里）
-            value = QLabel(shown)
+        self._initial = options.index(values[0]) if len(values) == 1 and values[0] in options else -1
+        combo.setCurrentIndex(self._initial)
+        self._missing = bool(missing)
+        if missing:
+            # 没收到：下拉里摆灰色的「未提供」，同别的没收到的行（铁律 3）；不在列表里，选不中。
+            # 灰色由样式表按 `unset` 属性上（base.qss）：样式表给下拉定的正文色压过调色板里的占位色，
+            # 不另上的话它和选上的「否」一样深，看着像选了一个叫「未提供」的选项
+            bare_placeholder(combo, "未提供")
+        self.combo = combo
+        self._sync_unset()
+        combo.currentIndexChanged.connect(self._sync_unset)
+        # 一样宽排成一列（「是 / 否」那几个原先窄得参差不齐）；选项长的照长的来，弹开的列表按最长那一个的宽
+        # （「防雨膜+全封闭木箱」不许被截）
+        combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        combo.setMinimumContentsLength(4)
+        combo.setMinimumWidth(T.px(_COMBO_MIN_W))
+        longest = max((combo.fontMetrics().horizontalAdvance(combo.itemText(i)) for i in range(combo.count())),
+                      default=0)
+        combo.view().setMinimumWidth(longest + T.px(48))
+        combo.activated.connect(self._on_combo)
+        row.addWidget(combo)
+        rest = self._rest(shown)
+        if rest:
+            # 放不下就截掉、不挤下拉（全文在悬停里）
+            value = QLabel(rest)
             value.setObjectName("inboxChoiceValue")
             value.setTextFormat(Qt.TextFormat.PlainText)
             value.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -228,18 +252,29 @@ class _ChoiceCell(QWidget):
             row.addStretch(1)
         wire_button_cursors(self)
 
-    def _button(self, label: str, sent: str, on: bool) -> QPushButton:
-        btn = QPushButton(label)
-        btn.setObjectName("inboxChoiceButton")
-        set_btn_role(btn, "toggle")
-        btn.setProperty("toggleActive", bool(on))
-        refresh_style(btn)
-        btn.clicked.connect(lambda _c=False, v=sent: self.picked.emit(v))
-        self.buttons[label] = btn
-        return btn
+    def _rest(self, shown: str) -> str:
+        """这一行原来的值里，下拉上摆着的那个选项之外还要写的那一截。没摆选项就是整句。"""
+        shown = str(shown or "").strip()
+        name = self.combo.currentText() if self.combo.currentIndex() >= 0 else ""
+        if not shown or shown == name:
+            return ""
+        if name and shown.startswith(name):
+            return shown[len(name):].lstrip("：:").strip()
+        return shown
+
+    def _sync_unset(self, *_a) -> None:
+        """没收到、下拉上又什么都没摆：挂 `unset`，样式表把「未提供」画成提示灰。"""
+        unset = self._missing and self.combo.currentIndex() < 0
+        if bool(self.combo.property("unset")) != unset:
+            self.combo.setProperty("unset", unset)
+            refresh_style(self.combo)
+
+    def revert(self) -> None:
+        """没记下（小窗取消了、写库没成）：下拉放回原来摆着的那一个，别让人以为选上了。"""
+        self.combo.setCurrentIndex(self._initial)
 
     def _on_combo(self, index: int) -> None:
-        opt = self.combo.itemData(index) if self.combo is not None else ""
+        opt = self.combo.itemData(index) if index >= 0 else ""
         if opt:
             self.picked.emit(str(opt))
 
@@ -850,16 +885,28 @@ class InboxPanel(QWidget):
                               "rule_ref": _rule_ref(res)})
 
     def _choice_cell(self, it: QTreeWidgetItem, res, tip: str) -> None:
-        """「值」那一格摆键（2026-10-21）。那一行原来的字留在 `text(1)` 里、字色透明（复制、读屏、测试照旧看它）；
-        没收到的不在键后面再写「未提供」（键都没亮就是没答）。"""
+        """「值」那一格摆下拉（2026-10-21 键，2026-10-22 改下拉）。那一行原来的字留在 `text(1)` 里、字色透明
+        （复制、读屏、测试照旧看它）；没收到的下拉里摆灰色的「未提供」，不在后面再写一遍。
+        核查推断出来的、人定的正好是一个选项时下拉直接摆着它；没收齐、有冲突的不摆（摆一个就像这一单已经定了），
+        原来那句值照旧跟在后面。"""
         shown = "" if res.status == "missing" else str(res.value or "")
-        values = tuple(res.values or ()) if res.status in ("manual", "confirmed") else ()
-        cell = _ChoiceCell(res.spec, values, shown)
+        values = tuple(res.values or ()) if res.status in _SHOWS_PICK else ()
+        cell = _ChoiceCell(res.spec, values, shown, missing=res.status == "missing")
         data_tip(cell, tip)
-        cell.picked.connect(lambda opt, key=res.spec.key: self.choose(key, opt))
+        cell.picked.connect(lambda opt, key=res.spec.key, c=cell: self._on_pick(c, key, opt))
         it.setForeground(1, QBrush(QColor(0, 0, 0, 0)))
         self._tree.setItemWidget(it, 1, cell)
         self._cells[res.spec.key] = cell
+
+    def _on_pick(self, cell: "_ChoiceCell", key: str, option: str) -> None:
+        """下拉里选了一个：交给 `choose`。记下了页签会当场重摆（`_cells` 换了一份）；还是这一格就是没记下
+        （小窗取消了、写库没成），下拉放回原来摆着的那一个。"""
+        self.choose(key, option)
+        if self._cells.get(key) is cell:
+            try:
+                cell.revert()
+            except RuntimeError:        # 那一格已经被 Qt 收掉了
+                pass
 
     def _product_rows(self, it: QTreeWidgetItem, key: str, pieces, expanded: dict) -> None:
         """「产品明细」下面一种产品一行、「尺寸」下面一行尺寸一行（2026-10-14 用户：「全部产品都读出来，然后在 ai 收件箱里
@@ -1042,9 +1089,9 @@ class InboxPanel(QWidget):
         return action
 
     def choose(self, key: str, option: str) -> str:
-        """「值」那一格点了一下（2026-10-21）：`option` 是选项原文，点「是」是 `_ChoiceCell.YES`。
-        不用再写什么、后面也不跟着问的：当场记下（可推断、点的正好是推断的那一个 = 确认推断）；否则弹「是」那扇小窗。
-        返回做了什么：fill / confirm / save（小窗里保存了）/ 空串（取消了、或这一项不在页签上）。"""
+        """「值」那一格的下拉里选了一个（2026-10-21 键，2026-10-22 改下拉）：`option` 是选项原文。
+        不用再写什么、后面也不跟着问的：当场记下（可推断、选的正好是推断的那一个 = 确认推断）；否则弹小窗写具体的、
+        填跟着问的几项。返回做了什么：fill / confirm / save（小窗里保存了）/ 空串（取消了、或这一项不在页签上）。"""
         from bll.inbox import checklist
 
         res = self._result
@@ -1052,8 +1099,7 @@ class InboxPanel(QWidget):
         if row is None:
             return ""
         spec = row.spec
-        choices = spec.yes_options if option == _ChoiceCell.YES else (option,)
-        choices = tuple(c for c in choices if c in spec.options)
+        choices = tuple(c for c in (option,) if c in spec.options)
         if not choices:
             return ""
         settled = {r.spec.key for r in res.items if r.status in checklist.SETTLED}

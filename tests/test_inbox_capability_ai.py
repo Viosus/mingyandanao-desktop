@@ -457,7 +457,15 @@ def test_a_judged_order_is_not_judged_again_until_a_new_file_arrives(tmp_path, m
     _board_round(conn, oid, monkeypatch, _pages())
     assert len(fake.prompts) == 2 and "10钢化" in fake.prompts[-1]
     record = capability_ai.stored_for(conn, oid)
-    assert fid in record["files"] and not _evaluate(conn, oid).capability_pending
+    assert fid in record["files"]
+    # 假模型没判新的那一种（「10钢化」）：2026-10-22 起后台只拿这一种补问一次，补完不再问
+    assert _evaluate(conn, oid).capability_pending
+    _board_round(conn, oid, monkeypatch, _pages())
+    part = fake.prompts[-1].split("【这一单的产品】", 1)[1].split("\n【", 1)[0]
+    assert len(fake.prompts) == 3 and "10钢化" in part and "6钢+12A+6钢" not in part
+    assert not _evaluate(conn, oid).capability_pending
+    _board_round(conn, oid, monkeypatch, _pages())
+    assert len(fake.prompts) == 3
 
 
 def test_a_new_file_that_adds_nothing_costs_no_model_call(tmp_path, monkeypatch):

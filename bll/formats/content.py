@@ -67,6 +67,9 @@ from bll.formats.sniff import KIND_ZH, Sniff, sheet_format, sniff
 #: 整份 PDF 一次最多直发多少页。**平台的硬上限**，不是我们定的：2026-09-16 实测
 #: 380 页那份直接 HTTP 400「Too many PDF pages ... cannot exceed the maximum number of
 #: images allowed (256)」。页数是硬墙，token 不是（输入实测收下过 90 万 token）。
+#: 2026-10-22 再测：有文字层的 380 页、扫描件 257 页都照收了，这道墙今天不在；照文档写的 256 守着，
+#: 配置写得再大也不超过 `bll/model_limits.py` 的 `pdf_pages`。真正先撞上的是单个 data URI 的 20 MiB（原件约 15.7 MB，
+#: `_fits_direct`）与出第一个字的等待（每页约 0.6 秒，`model_limits.read_timeout` 按页放宽）。
 #: 要调小走 `config/formats.yaml` 的 `pdf.max_direct_pages`（铁律 4）。
 PDF_DIRECT_MAX_PAGES = 256
 
@@ -704,7 +707,8 @@ def _read_pdf(p: Path, out: Content, cfg: dict, got: Sniff, *,
     if text_pages:
         _fill_pdf_text(p, out, cfg, text_pages, got)
     if blank_pages:
-        if allow_direct and _wants_direct(cfg) and not text_pages and total <= _direct_cap(cfg):
+        if (allow_direct and _wants_direct(cfg) and not text_pages and total <= _direct_cap(cfg)
+                and _fits_direct(p)):
             # 整份没有文字层（真扫描件）：**整份交给模型自己 OCR**，比我们渲染成图再打视觉准
             try:
                 out.raw_pdf = (p.name, p.read_bytes())
@@ -798,8 +802,22 @@ def _wants_direct(cfg: dict) -> bool:
 
 
 def _direct_cap(cfg: dict) -> int:
-    """一次最多直发多少页。缺省取平台实测的硬上限。"""
-    return int((cfg.get("pdf") or {}).get("max_direct_pages", PDF_DIRECT_MAX_PAGES))
+    """一次最多直发多少页。缺省取平台的硬上限；配置写得再大也不超过它（`bll/model_limits.py`，2026-10-22）。"""
+    from bll import model_limits
+
+    want = int((cfg.get("pdf") or {}).get("max_direct_pages", PDF_DIRECT_MAX_PAGES))
+    return min(want, model_limits.pdf_pages_cap())
+
+
+def _fits_direct(p: Path) -> bool:
+    """整份直发的 PDF 原件放不放得进一个 data URI（2026-10-22 实测：base64 之后单个超过 20971520 字节平台就拒收，
+    原件约 15.7 MB）。放不下的照扫描页逐页渲染成图那条路走（`max_scan_pages` 页）。"""
+    from bll import model_limits
+
+    try:
+        return p.stat().st_size <= model_limits.pdf_direct_max_bytes()
+    except OSError:
+        return False
 
 
 def _page_list(nums: list[int]) -> str:
