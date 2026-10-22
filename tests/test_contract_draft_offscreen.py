@@ -101,6 +101,7 @@ def page(monkeypatch, tmp_path):
         return [_Plan(asks=[("contract_no", "合同号", "")])]
 
     def render(p, *, conn=None, out_path=None, filled=None):
+        calls["render"] = calls.get("render", 0) + 1
         Path(out_path).write_bytes(b"xlsx")
         return str(out_path), "已出好"
 
@@ -160,6 +161,28 @@ def test_save_into_the_order_registers_it_and_drops_the_draft(page, monkeypatch)
     assert "已存进合同号「JX-A」名下" in said
     assert not Path(path).exists() and page.contract_drafts.state(page.oid) is None
     assert page._inbox_panel._draft_box.isHidden()                                 # noqa: SLF001
+
+
+def test_a_draft_edited_in_excel_is_saved_as_edited(page, monkeypatch) -> None:
+    """人在 Excel 页改过草稿再存进本单：照人改的那份原样存，不按模型那一份重新渲染（会盖掉人改的）。"""
+    import os
+    import time
+
+    from bll.store import blobs
+
+    monkeypatch.setattr(blobs, "upload_file", lambda *a, **k: (None, "云存储没配"), raising=False)
+    page.refresh()
+    page.enter_folder(page.oid)
+    _app.processEvents()
+    path = page.contract_drafts.state(page.oid)["files"][0]["path"]
+    Path(path).write_bytes(b"edited by hand")
+    later = time.time() + 30
+    os.utime(path, (later, later))
+    renders = page.calls.get("render", 0)
+    page._draft_save(path)                                                         # noqa: SLF001
+    saved = [r for r in _file_rows(page) if r["doc_kind"] == "converted"]
+    assert len(saved) == 1 and Path(saved[0]["src_path"]).read_bytes() == b"edited by hand"
+    assert page.calls.get("render", 0) == renders
 
 
 def test_not_ready_orders_are_not_drafted_and_auto_off_skips_the_inbox_path(page, monkeypatch) -> None:

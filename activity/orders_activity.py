@@ -3782,7 +3782,13 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         no = self._order_contract.get(oid, "") or f"单{oid}"
         safe = "".join("_" if ch in '\\/:*?"<>|' else ch for ch in no).strip() or f"单{oid}"
         dest = Path(export_root()) / f"{safe}_加工承揽合同_{clock.stamp()}.xlsx"
+        from bll.formats.contract_draft import edited_since_made
+
         plan = self._drafts.plan_for(oid, path)
+        info = next((f for f in (self._drafts.state(oid) or {}).get("files") or []
+                     if str(f.get("path") or "") == str(path)), {})
+        if edited_since_made(info):
+            plan = None              # 人在 Excel 页改过：照人改的那份原样存，不按模型那一份重新渲染
         asks = list(getattr(plan, "asks", []) or []) if plan is not None else []
         if plan is not None and asks and self._confirm_missing_info():
             from PySide6.QtWidgets import QDialog

@@ -239,6 +239,15 @@ def make(conn, order_id: int, *, cfg: dict | None = None, should_stop=None, forc
         except Exception as exc:  # noqa: BLE001
             _log(f"查转格式产物出错 {order_id}: {exc!r}")
             return out
+    # 合同带单价金额：没有看价权限的账号出不了（渲染那一步本来也拦），在调模型之前先拦，别白花一次钱
+    from bll.exports_contract import require_price_permission
+
+    try:
+        require_price_permission()
+    except PermissionError as exc:
+        if force:
+            out.status, out.why = "failed", str(exc)
+        return out
     from bll.ai.availability import llm_available
 
     ok, why = llm_available()
@@ -286,7 +295,7 @@ def make(conn, order_id: int, *, cfg: dict | None = None, should_stop=None, forc
         os.replace(path, final)
         asks = [label for key, label, value in getattr(plan, "asks", [])
                 if not str(filled.get(key) or value or "").strip()]
-        files.append({"name": name, "path": str(final), "asks": asks})
+        files.append({"name": name, "path": str(final), "asks": asks, "mtime": _mtime(final)})
     if not files:
         reason = next((str(getattr(p, "note", "") or "") for p in plans if str(getattr(p, "note", "") or "")), "")
         out.status, out.why = "failed", reason or (notes[0] if notes else "没填出这份合同。")
@@ -307,6 +316,25 @@ def make(conn, order_id: int, *, cfg: dict | None = None, should_stop=None, forc
         _log(f"写不下说明 {order_id}: {exc!r}")
     out.status, out.meta, out.plans = "ready", meta, good
     return out
+
+
+def _mtime(path) -> float:
+    try:
+        return float(Path(str(path)).stat().st_mtime)
+    except OSError:
+        return 0.0
+
+
+def edited_since_made(f: dict) -> bool:
+    """这一份草稿转好之后有人改过没有（在 Excel 页里存过）。改过的存进本单时照人改的那份原样存，
+    **不再按模型那一份重新渲染**——那会把人改的东西盖掉。量不出（老说明里没记）当是改过的：宁可少问一次缺的几格。"""
+    made = f.get("mtime")
+    if made in (None, ""):
+        return True
+    try:
+        return abs(_mtime(f.get("path")) - float(made)) > 1.0
+    except (TypeError, ValueError):
+        return True
 
 
 def _remember_failed(out: Made, fp: str, layout: str) -> Made:

@@ -143,6 +143,22 @@ def test_no_model_no_draft_but_a_forced_redo_says_why(db, model, monkeypatch) ->
     assert model["plan"] == 0
 
 
+def test_no_price_permission_no_model_call(db, model, monkeypatch) -> None:
+    """合同带单价金额：没有看价权限的账号在调模型之前就拦下（不白花一次钱），「重新转」照实说原因。"""
+    from bll import exports_contract
+
+    def deny():
+        raise PermissionError("当前账号没有看价权限，带单价和金额的订单文书不生成。")
+
+    monkeypatch.setattr(exports_contract, "require_price_permission", deny)
+    oid = add_order(db)
+    add_file(db, oid, "资料.xlsx", created_at="2026-10-20 09:00:00")
+    assert cd.make(db, oid, now=_now()).status == "skipped"
+    forced = cd.make(db, oid, now=_now(), force=True)
+    assert forced.status == "failed" and "看价权限" in forced.why
+    assert model["plan"] == 0
+
+
 def test_a_failed_draft_is_remembered_and_not_retried_until_the_originals_change(db, model) -> None:
     model["render_ok"] = False
     oid = add_order(db)
