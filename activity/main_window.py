@@ -2568,6 +2568,13 @@ class MainWindow(QMainWindow):
                 inbox.shutdown()
             except RuntimeError:
                 pass          # 已经被 Qt 释放了
+        # 合同草稿（2026-10-21）：同一条理由——不再排，在转的那一单请它停、等它停
+        drafts = getattr(pages.get("orders"), "contract_drafts", None)
+        if drafts is not None:
+            try:
+                drafts.shutdown()
+            except RuntimeError:
+                pass
         brain_tasks.wait_all(None)
         # 上传 / 导入任务（2026-09-27 #13b）紧跟其后，同一条理由：进程退出时析构一条还在跑的 QThread
         # 就是 qFatal，所以等到全停；上传不可中途打断，而且没有总上限（60 秒超时只管单次读写停顿，

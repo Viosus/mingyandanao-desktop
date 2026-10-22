@@ -242,6 +242,9 @@ DATA_LABELS.update(_names(
     "inboxItemsSaid inboxItemEditProblems inboxItemEditMore",
     "AI收件箱「检查项」窗（2026-10-14 收件检查项）：做完一下的结果（交成了 / 存不进去的原话，规则中心那一道说的）、"
     "编辑窗里存不进去的原因（同 store 写入口那一道）、手写进去的另几条条件（数据）"))
+DATA_LABELS.update(_names(
+    "inboxDraftState inboxDraftName",
+    "2026-10-21 收件齐了后台先转的合同草稿：几点转好的 / 正在转 / 没转成的原因（结果），草稿的文件名（数据）"))
 DATA_LABELS["inboxSayReadout"] = (
     "AI收件箱页签「一句话写规则」那一行下面（2026-10-18）：程序从这一句里读到的那一句大白话、试跑结果、"
     "要问的话、存不进去的原因（数据与结果）；人点「存」才写库")

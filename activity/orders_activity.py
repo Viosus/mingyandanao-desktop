@@ -149,6 +149,7 @@ from bll.widgets import card_text
 from bll.widgets.card_text import CardItem
 from bll.widgets.theme import T
 from activity._base import PageActivity
+from activity.contract_drafts import DraftBoard
 from activity.inbox_board import InboxBoard
 from activity.orders_feed import FolderFeed
 from ui.styles.loader import refresh_style, set_btn_role, wire_button_cursors
@@ -501,6 +502,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         #: AI 收件箱（2026-09-28）：卡片状态片与「AI收件箱」页签的数据。**建窗口时不跑、不碰库**——
         #: 第一次 `scan` 在第一次列订单之后（`refresh` / `refresh_folders_if_stale`）
         self._inbox = InboxBoard(self)
+        #: 合同草稿（2026-10-21，`activity/contract_drafts`）：收件齐了后台先转一份加工承揽合同，摆在「AI收件箱」页签上，
+        #: 人点「存进本单」才登记。建窗口时不跑、不碰库
+        self._drafts = DraftBoard(self)
+        self._drafts.changed.connect(self._on_draft_changed)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
@@ -1326,6 +1331,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         panel.say_confirmed.connect(self._inbox_say_commit)
         # 直接勾（2026-10-21）：「是」那扇小窗里填的几项一次记下
         panel.answers_requested.connect(self._inbox_fill_many)
+        # 合同草稿（2026-10-21）：打开 / 存进本单 / 重新转
+        panel.draft_open_requested.connect(self._draft_open)
+        panel.draft_save_requested.connect(self._draft_save)
+        panel.draft_redo_requested.connect(self._draft_redo)
         self._inbox_panel = panel
         self._inbox.changed.connect(self._on_inbox_changed)
         self._inbox.all_changed.connect(self._on_inbox_all_changed)
@@ -3619,6 +3628,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         """主窗口关窗时要等它的线程停（`MainWindow.closeEvent`）；测试也拿它。"""
         return self._inbox
 
+    @property
+    def contract_drafts(self) -> DraftBoard:
+        """合同草稿的调度（主窗口关窗时请它停、等它停）。"""
+        return self._drafts
+
     def _inbox_scan(self, order_rows) -> None:
         ids = [_as_id(o.get("id")) for o in order_rows or []]
         # 按收件状态筛着时（2026-10-21），筛掉的那些单也要接着核对（排在屏幕上那几张后面）：
@@ -3646,6 +3660,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._inbox.put_result(oid, res)
         self._show_inbox()
         self._inbox.recheck(oid)
+        # 进了这一单：收件齐了还没有草稿就排上（同一个状态只排一次；原件没变不再转）
+        self._drafts.consider(oid, self._inbox_level(oid), tag=self._inbox.chip(oid))
 
     @staticmethod
     def _inbox_evaluate_in(conn, oid):
@@ -3692,6 +3708,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             panel.show_result(res, ai_said=self._inbox.ai_said(oid))
         panel.set_busy(self._inbox.is_busy())
         panel.set_rules_enabled(self._inbox_rules_on())
+        panel.show_draft(self._drafts.state(oid))
 
     @staticmethod
     def _inbox_rules_on() -> bool:
@@ -3711,6 +3728,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         （`_refill_for_inbox`，不重查库），后台一轮核对几十单时不至于一单一跳。"""
         if self._sort_key == "inbox" or self._inbox_filter():
             self._inbox_refill_timer.start()
+        # 收件齐了（齐了 / 只缺可不填的）：合同草稿排上（2026-10-21，`activity/contract_drafts`）
+        self._drafts.consider(oid, self._inbox_level(oid), tag=self._inbox.chip(oid))
         for r, o in enumerate(self._order_rows):
             if _as_id(o.get("id")) == oid:
                 n = self._folder_model.row_of_key(oid)
@@ -3721,6 +3740,126 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 break
         if oid == self._current_inbox_oid():
             self._show_inbox()
+
+    # ================================================================ 合同草稿（2026-10-21）
+
+    def _on_draft_changed(self, oid: int) -> None:
+        if oid == self._current_inbox_oid():
+            self._inbox_panel.show_draft(self._drafts.state(oid))
+
+    def _draft_open(self, path: str) -> str:
+        """打开一份草稿：去 Excel 编辑页（没登记、没有 file_id——改了存在草稿那一份上，存进本单时带过去）。"""
+        if not path or not Path(path).is_file():
+            said = "这份草稿已经不在了。"
+            self._hint.setText(said)
+            return said
+        self.go("excel", {"path": path})
+        said = f"已在 Excel 编辑页打开 {Path(path).name}。"
+        self._hint.setText(said)
+        return said
+
+    def _draft_redo(self) -> str:
+        oid = self._current_inbox_oid()
+        if oid is None:
+            return ""
+        self._drafts.redo(oid)
+        self._inbox_panel.show_draft(self._drafts.state(oid))
+        return ""
+
+    def _draft_save(self, path: str) -> str:
+        """「存进本单」：缺的几格先问一次（这一进程里转的才问得了；人补的优先，铁律 2），落一份到导出目录，
+        再登记进这一单（`converted`，同整理页「存进本单」）、上云——登记与上云在后台线程上。返回中文结果。"""
+        import shutil
+
+        from bll import clock
+        from bll.exports import export_root
+
+        oid = self._current_inbox_oid()
+        if oid is None or not path or not Path(path).is_file():
+            said = "这份草稿已经不在了。"
+            self._hint.setText(said)
+            return said
+        no = self._order_contract.get(oid, "") or f"单{oid}"
+        safe = "".join("_" if ch in '\\/:*?"<>|' else ch for ch in no).strip() or f"单{oid}"
+        dest = Path(export_root()) / f"{safe}_加工承揽合同_{clock.stamp()}.xlsx"
+        plan = self._drafts.plan_for(oid, path)
+        asks = list(getattr(plan, "asks", []) or []) if plan is not None else []
+        if plan is not None and asks and self._confirm_missing_info():
+            from PySide6.QtWidgets import QDialog
+
+            from ui.widgets.missing_info_dialog import MissingInfoDialog
+
+            from bll.formats.any_export import render_plan
+
+            filled = {**dict(getattr(plan, "factory", {}) or {}), **dict(getattr(plan, "remembered", {}) or {})}
+            dlg = MissingInfoDialog(getattr(plan, "title", "") or "加工承揽合同", asks, self.dialog_parent(),
+                                    remembered=getattr(plan, "remembered", {}) or {},
+                                    factory=getattr(plan, "factory", {}) or {})
+            try:
+                if self._exec_dialogs:
+                    if dlg.exec() != QDialog.DialogCode.Accepted:
+                        # 「先不出」就真的不存（半份单据比没有单据糟），草稿留着
+                        said = "这一次没有存进本单。"
+                        self._hint.setText(said)
+                        return said
+                    filled.update(dlg.filled())
+            finally:
+                dlg.deleteLater()
+            got, said_render = render_plan(plan, conn=None, out_path=dest, filled=filled or None)
+            if not got:
+                self._hint.setText(said_render)
+                return said_render
+        else:
+            try:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, dest)
+            except OSError as exc:
+                said = f"存不下这份草稿：{errtext.said(exc)}"
+                self._hint.setText(said)
+                return said
+        return self._register_draft(oid, no, str(dest), path)
+
+    def _register_draft(self, oid: int, no: str, dest: str, draft_path: str) -> str:
+        from activity import upload_tasks
+
+        def job(conn, report):
+            from bll.store import stores
+
+            fn = stores.register_export
+            kwargs = {"order_id": int(oid), "doc_kind": "converted"}
+            kwargs.update(upload_tasks.progress_kwargs(fn, report, Path(dest).name))
+            fid = fn(conn, dest, **kwargs)
+            if fid is None:
+                return False, "没存进本单：登记这份合同时出错了。", False
+            return True, f"已存进合同号「{no}」名下并上云：{Path(dest).name}。", True
+
+        outcome: list = []
+
+        def on_done(ok, said, _flag):
+            outcome.append(said)
+            self._hint.setText(said)
+            if ok is True:
+                self._drafts.drop_file(oid, draft_path)
+                self.notify_stage_changed()
+                self.refresh()
+
+        upload_tasks.run_task(self, job, label="正在存进本单", on_done=on_done)
+        if outcome:
+            return outcome[0]
+        said = f"已开始把 {Path(dest).name} 存进合同号「{no}」名下。"
+        self._hint.setText(said)
+        return said
+
+    @staticmethod
+    def _confirm_missing_info() -> bool:
+        """缺漏要不要问（同整理页 `_confirm_missing`：formats.yaml 的 confirm_missing，代码层缺省是问）。"""
+        try:
+            from bll.formats.content import load_formats_config
+
+            got = (load_formats_config() or {}).get("confirm_missing")
+        except Exception:  # noqa: BLE001
+            got = None
+        return True if got is None else bool(got)
 
     def _refill_for_inbox(self) -> None:
         if self._orders_listed and self._order_rows_all and self._folder_key is None:

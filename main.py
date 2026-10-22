@@ -400,6 +400,10 @@ def _isolate_db_for_selftest() -> str:
     from bll.onboarding import seen as _seen
 
     _seen.AUTO = False
+    # 收件齐了后台先转合同草稿（2026-10-21）：自检 / 截图不排、不问模型
+    from bll.formats import contract_draft as _contract_draft
+
+    _contract_draft.AUTO = False
 
     # **用户的界面配置也隔离**（2026-09-25 事故：只隔离了库，自检 / --shots / 探针脚本里切视图、存眼睛位置
     # 都直接写进了数据盘上真的 ui.yaml——P6 时真配置里凭空多了 `cards.view: rows`，P7 复核时一个探针把它

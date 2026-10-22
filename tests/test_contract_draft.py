@@ -1,0 +1,180 @@
+"""收件齐了，后台先转一份合同草稿（`bll/formats/contract_draft`，2026-10-21，用户拍板「做，草稿不登记」）。
+
+锁的是意图：
+- 只在必答项齐了（齐了 / 只缺可不填的）时才算够；
+- 转出来的草稿落本机缓存、**库里一行都不写**（不登记、不上云）；
+- 同样的原件（编号、sha256、大小 + 版式）不再转、不再花钱；原件变了才重转，旧的换掉；
+- 只转最近几天来过资料的单；人在这些原件之后自己转过 / 放过已制合同就不转；模型用不上就不转（人点「重新转」照实说原因）；
+- 没转成也记一笔（同样的原件不再每一轮花钱），「重新转」照转；
+- 参数在 formats.yaml 的 contract_draft 段，代码层同缺省。
+"""
+
+from __future__ import annotations
+
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from bll.formats import contract_draft as cd  # noqa: E402
+from tests.inbox_builders import add_file, add_order  # noqa: E402
+
+
+class _Plan:
+    def __init__(self, ok=True, note="", asks=()):
+        self.ok, self.note, self.asks = ok, note, list(asks)
+        self.factory, self.remembered, self.title, self.order_no = {}, {}, "加工承揽合同", ""
+
+
+@pytest.fixture
+def db(tmp_path, monkeypatch):
+    from bll.store import db as db_mod
+
+    path = str(tmp_path / "drafts.db")
+    real = db_mod.connect
+    monkeypatch.setattr(db_mod, "connect", lambda p=None: real(path))
+    conn = real(path)
+    yield conn
+    conn.close()
+
+
+@pytest.fixture
+def model(monkeypatch, tmp_path):
+    """假模型那一路：模型用得上、取件给本机文件、填表与落文件记次数。"""
+    from bll.ai import availability, file_tools
+    from bll.formats import any_export
+
+    calls = {"plan": 0, "render": 0, "plans": [_Plan(asks=[("contract_no", "合同号", "")])], "render_ok": True}
+    src = tmp_path / "下单资料.xlsx"
+    src.write_bytes(b"x")
+    monkeypatch.setattr(availability, "llm_available", lambda *a, **k: (True, ""))
+    monkeypatch.setattr(file_tools, "_fetch",
+                        lambda conn, ids, what="": (file_tools.Got([str(src)] * len(ids), ["资料"] * len(ids), []), ""))
+
+    def plan(paths, *, layout_key, should_stop=None, **_k):
+        calls["plan"] += 1
+        calls["layout"] = layout_key
+        return list(calls["plans"])
+
+    def render(p, *, conn=None, out_path=None, filled=None):
+        calls["render"] += 1
+        calls["conn"] = conn
+        if not calls["render_ok"]:
+            return "", "写这份合同的时候出错了。"
+        Path(out_path).write_bytes(b"xlsx")
+        return str(out_path), "已出好"
+
+    monkeypatch.setattr(any_export, "plan_docs_with_layout", plan)
+    monkeypatch.setattr(any_export, "render_plan", render)
+    return calls
+
+
+def _now():
+    return datetime(2026, 10, 21, 12, 0, 0)
+
+
+def _files_rows(conn) -> int:
+    return int(conn.execute("SELECT COUNT(*) FROM files").fetchone()[0])
+
+
+def test_settings_and_ready_levels() -> None:
+    assert cd.settings({}) == cd.DEFAULTS
+    assert cd.settings({"contract_draft": {"enabled": False, "recent_days": "3", "layout": "order"}}) == \
+        {"enabled": False, "layout": "order", "recent_days": 3}
+    assert cd.settings({"contract_draft": {"recent_days": "乱写"}})["recent_days"] == cd.DEFAULTS["recent_days"]
+    assert cd.ready("ok") and cd.ready("minor")
+    for level in ("alarm", "error", "warn", "wait", "out", "busy", "done", ""):
+        assert not cd.ready(level), level
+
+
+def test_a_draft_lands_in_the_cache_and_writes_nothing_to_the_library(db, model) -> None:
+    oid = add_order(db, contract_no="JX-A")
+    add_file(db, oid, "下单资料.xlsx", doc_kind="material_list", created_at="2026-10-20 09:00:00")
+    before = _files_rows(db)
+    made = cd.make(db, oid, now=_now())
+    assert made.status == "ready" and model["plan"] == 1 and model["conn"] is None
+    assert model["layout"] == "contract"
+    f = made.meta["files"][0]
+    assert f["name"] == "合同草稿_JX-A.xlsx" and Path(f["path"]).is_file()
+    assert Path(f["path"]).parent == cd.draft_dir(oid)
+    assert f["asks"] == ["合同号"]
+    assert _files_rows(db) == before                      # 不登记、不上云
+    assert cd.read_meta(oid)["fp"] == made.meta["fp"]
+    assert made.plans and made.plans[0].ok
+
+
+def test_the_same_originals_are_not_converted_twice(db, model) -> None:
+    oid = add_order(db)
+    add_file(db, oid, "下单资料.xlsx", created_at="2026-10-20 09:00:00")
+    cd.make(db, oid, now=_now())
+    again = cd.make(db, oid, now=_now())
+    assert again.status == "ready" and model["plan"] == 1          # 没再问模型
+    add_file(db, oid, "补的聊天截图.png", kind="png", created_at="2026-10-21 08:00:00")
+    third = cd.make(db, oid, now=_now())
+    assert third.status == "ready" and model["plan"] == 2          # 原件变了才重转
+
+
+def test_old_orders_and_orders_converted_by_hand_are_left_alone(db, model) -> None:
+    old = add_order(db, contract_no="JX-OLD")
+    add_file(db, old, "老资料.xlsx", created_at="2026-08-01 09:00:00")
+    assert cd.make(db, old, now=_now()).status == "skipped" and model["plan"] == 0
+    hand = add_order(db, contract_no="JX-HAND")
+    add_file(db, hand, "资料.xlsx", created_at="2026-10-20 09:00:00")
+    add_file(db, hand, "人转的合同.xlsx", doc_kind="converted", created_at="2026-10-20 10:00:00")
+    assert cd.make(db, hand, now=_now()).status == "skipped" and model["plan"] == 0
+    # 人点「重新转」：照转
+    assert cd.make(db, hand, now=_now(), force=True).status == "ready" and model["plan"] == 1
+
+
+def test_no_model_no_draft_but_a_forced_redo_says_why(db, model, monkeypatch) -> None:
+    from bll.ai import availability
+
+    monkeypatch.setattr(availability, "llm_available", lambda *a, **k: (False, "演示模式不调模型。"))
+    oid = add_order(db)
+    add_file(db, oid, "资料.xlsx", created_at="2026-10-20 09:00:00")
+    assert cd.make(db, oid, now=_now()).status == "skipped"
+    forced = cd.make(db, oid, now=_now(), force=True)
+    assert forced.status == "failed" and forced.why == "演示模式不调模型。"
+    assert model["plan"] == 0
+
+
+def test_a_failed_draft_is_remembered_and_not_retried_until_the_originals_change(db, model) -> None:
+    model["render_ok"] = False
+    oid = add_order(db)
+    add_file(db, oid, "资料.xlsx", created_at="2026-10-20 09:00:00")
+    first = cd.make(db, oid, now=_now())
+    assert first.status == "failed" and first.why == "写这份合同的时候出错了。"
+    assert cd.read_meta(oid)["status"] == "failed"
+    again = cd.make(db, oid, now=_now())
+    assert again.status == "failed" and model["plan"] == 1          # 同样的原件不再花钱
+    model["render_ok"] = True
+    assert cd.make(db, oid, now=_now(), force=True).status == "ready"
+
+
+def test_nothing_to_convert_and_switched_off(db, model) -> None:
+    empty = add_order(db, contract_no="JX-EMPTY")
+    assert cd.make(db, empty, now=_now()).status == "skipped"
+    oid = add_order(db)
+    add_file(db, oid, "资料.xlsx", created_at="2026-10-20 09:00:00")
+    assert cd.make(db, oid, now=_now(), cfg={"contract_draft": {"enabled": False}}).status == "skipped"
+    assert model["plan"] == 0
+
+
+def test_forget_removes_the_draft(db, model) -> None:
+    oid = add_order(db)
+    add_file(db, oid, "资料.xlsx", created_at="2026-10-20 09:00:00")
+    path = cd.make(db, oid, now=_now()).meta["files"][0]["path"]
+    cd.forget(oid)
+    assert not Path(path).exists() and cd.read_meta(oid) is None
+
+
+def test_the_template_section_matches_the_code_defaults() -> None:
+    import yaml
+
+    data = yaml.safe_load((ROOT / "config" / "formats.example.yaml").read_text(encoding="utf-8"))
+    assert data["contract_draft"] == cd.DEFAULTS

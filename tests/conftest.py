@@ -156,6 +156,10 @@ def pytest_configure(config):
     from bll.rules import contract_learn as _contract_learn
 
     _contract_learn.AUTO = False
+    # 收件齐了后台先转合同草稿（2026-10-21）：测试全程不排、不问模型（要测的用例自己打开 `contract_draft.AUTO`）
+    from bll.formats import contract_draft as _contract_draft
+
+    _contract_draft.AUTO = False
     # 待办到点提醒（2026-10-12）：测试全程不起计时器、不弹提醒小窗（要测的用例自己打开 `todo_reminder.AUTO`）
     from activity import todo_reminder as _todo_reminder
 

@@ -39,6 +39,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont
@@ -146,6 +147,23 @@ def _quote_of(e) -> str:
 def _piece_quote(p) -> str:
     """产品明细 / 尺寸展开的那一行停到哪一句：原文片段，没有就用产品名（同上）。"""
     return str(getattr(p, "quote", "") or getattr(p, "name", "") or "").strip()
+
+
+def _draft_state_text(state: dict) -> str:
+    """草稿那一行的字：排着 / 正在转 / 几点转好的 / 没转成的原因（数据与结果）。"""
+    status = str(state.get("status") or "")
+    if status == "queued":
+        return "排队中"
+    if status == "running":
+        return "正在转"
+    if status == "failed":
+        why = str(state.get("why") or "").strip()
+        return f"没转成：{why}" if why else "没转成"
+    made = str(state.get("made_at") or "").strip()
+    # 「2026-10-21 14:30:05」只摆月日时分
+    short = made[5:16] if len(made) >= 16 and made[4] == "-" else made
+    n = len(state.get("files") or [])
+    return (f"{short} 转好" if short else "转好了") + (f"，{n} 份" if n > 1 else "")
 
 
 def _rule_ref(res) -> int | None:
@@ -461,6 +479,10 @@ class InboxPanel(QWidget):
     say_confirmed = Signal(object)           # 人点了「存」：`plain.Draft`
     # 直接勾（2026-10-21）：「是」那扇小窗点了保存 / 选了一个要带具体的选项——{项的键: (值, 具体)} 一次记下
     answers_requested = Signal(object)
+    # 合同草稿（2026-10-21，`activity/contract_drafts`）：收件齐了后台先转的那一份
+    draft_open_requested = Signal(str)       # 那一份草稿的路径
+    draft_save_requested = Signal(str)       # 存进本单：那一份草稿的路径
+    draft_redo_requested = Signal()          # 重新转
 
     #: 测试缝：False = 补答小窗不 exec，改由 `answer_hook(dialog)` 决定（离屏用例用）
     exec_dialogs = True
@@ -557,6 +579,17 @@ class InboxPanel(QWidget):
         self._say_draft = None
         col.addWidget(self._say_box)
 
+        # 合同草稿（2026-10-21）：收件齐了后台先转的那一份，人点「存进本单」才登记；没有草稿就整块藏着（`show_draft`）。
+        # 摆在树外面：树每核对一次整棵重摆，草稿不跟着闪
+        self._draft_box = QWidget()
+        self._draft_box.setObjectName("inboxDraftBox")
+        self._draft_rows = QVBoxLayout(self._draft_box)
+        self._draft_rows.setContentsMargins(0, 0, 0, 0)
+        self._draft_rows.setSpacing(T.px(4))
+        self._draft_box.hide()
+        self._draft_shown = None
+        col.addWidget(self._draft_box)
+
         self._tree = QTreeWidget()
         self._tree.setObjectName("inboxTree")
         self._tree.setColumnCount(len(_COLUMNS))
@@ -594,6 +627,82 @@ class InboxPanel(QWidget):
         else:
             self._spinner.stop()
         self._stop_btn.setVisible(busy)
+
+    # ------------------------------------------------------------ 合同草稿（2026-10-21）
+
+    def show_draft(self, state: dict | None) -> None:
+        """摆这一单的合同草稿（`DraftBoard.state` 的形状）；None = 没有，整块藏起来。字是数据与结果，不写说明（铁律 12）。"""
+        key = repr(state)
+        if key == self._draft_shown:
+            return
+        self._draft_shown = key
+        while self._draft_rows.count():
+            item = self._draft_rows.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                # 先摘下来再交给 Qt 收：不摘的话 deleteLater 之前它还挂在页签底下，findChildren 照样找得到
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+        if not state:
+            self._draft_box.hide()
+            return
+        status = str(state.get("status") or "")
+        head = QWidget()
+        h = QHBoxLayout(head)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(T.px(6))
+        title = QLabel("合同草稿")
+        title.setObjectName("inboxDraftTitle")
+        font = QFont(title.font())
+        font.setBold(True)
+        title.setFont(font)
+        h.addWidget(title)
+        said = QLabel(_draft_state_text(state))
+        said.setObjectName("inboxDraftState")
+        said.setProperty("class", "infoText")
+        said.setTextFormat(Qt.TextFormat.PlainText)
+        said.setWordWrap(True)
+        said.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        h.addWidget(said, stretch=1)
+        if status in ("queued", "running"):
+            spin = BusySpinner(head)
+            h.addWidget(spin)
+            spin.start()
+        else:
+            redo = QPushButton("重新转")
+            redo.setObjectName("inboxDraftRedo")
+            set_btn_role(redo, "ghost")
+            redo.clicked.connect(self.draft_redo_requested)
+            h.addWidget(redo)
+        self._draft_rows.addWidget(head)
+        if status == "ready":
+            for f in state.get("files") or []:
+                self._draft_rows.addWidget(self._draft_file_row(f))
+        self._draft_box.show()
+
+    def _draft_file_row(self, f: dict) -> QWidget:
+        row = QWidget()
+        h = QHBoxLayout(row)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(T.px(6))
+        path = str(f.get("path") or "")
+        name = QLabel(str(f.get("name") or Path(path).name))
+        name.setObjectName("inboxDraftName")
+        name.setTextFormat(Qt.TextFormat.PlainText)
+        name.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        h.addWidget(name, stretch=1)
+        opened = QPushButton("打开")
+        opened.setObjectName("inboxDraftOpen")
+        set_btn_role(opened, "ghost")
+        opened.clicked.connect(lambda _=False, p=path: self.draft_open_requested.emit(p))
+        h.addWidget(opened)
+        save = QPushButton("存进本单")
+        save.setObjectName("inboxDraftSave")
+        set_btn_role(save, "primary")
+        save.clicked.connect(lambda _=False, p=path: self.draft_save_requested.emit(p))
+        h.addWidget(save)
+        return row
 
     # ------------------------------------------------------------ 一句话写规则（2026-10-18）
 
