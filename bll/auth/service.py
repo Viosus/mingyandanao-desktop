@@ -322,6 +322,31 @@ def display_name(cfg: dict | None = None) -> str:
         return ""
 
 
+def shown_name(who: Identity | None = None, cfg: dict | None = None) -> str:
+    """界面上怎么称呼现在这个人（2026-10-21 用户：「把用户名显示成实际名字，而非账号本身」）。
+
+    登录了公司账号：账号服务记下的中文姓名（登录 / 换令牌时记进凭证，同 `display_name`）；没记下（老凭证、
+    账号服务那边没填姓名）才退回登录账号。单机模式是「本机」；没登录是空串。**只给显示用**，判权一律看令牌。
+    给了 `who` 就不再算一遍身份（侧栏刷身份时手上已经有了）。"""
+    try:
+        who = who if who is not None else current_identity(cfg)
+    except Exception:  # noqa: BLE001 - 显示用的东西取不到就不显示
+        return ""
+    if not who.authenticated:
+        return ""
+    if who.via != "cloud":
+        return who.username
+    try:
+        cred = read_credential(cfg)
+    except Exception:  # noqa: BLE001
+        cred = {}
+    if str(cred.get("username") or "") == who.username:
+        name = str(cred.get("name") or "").strip()
+        if name:
+            return name
+    return who.username
+
+
 def _cache_still_valid(saved_at: str, cache_ttl_s: object, now: datetime) -> bool:
     """离线沿用闸：凭证存盘超过 cache_ttl_s 就不再认，即使令牌本身还没过期。
 

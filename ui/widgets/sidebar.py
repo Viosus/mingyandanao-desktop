@@ -57,7 +57,8 @@ x=29 滑到 101 再在动画到头那一刻跳回 26；字 `setText` / `setVisib
   （字藏起来了），展开时字就在键上、不另配悬停。
 - 右键导航项「在单独窗口打开」：双开窗口原先唯一的入口是阶段条「更多」菜单里那一条，
   阶段条退休后搬到这里。
-- 头像菜单：账号与权限 / 关于 / 退出。「退出」在最后（原先「更多」菜单的口径）。
+- 头像菜单：账号与权限 / 更换头像… / （换过才有）恢复默认头像 / 关于 / 检查更新 / 退出。「退出」在最后（原先「更多」菜单的口径）。
+  头像块的名字是实际姓名、不是登录账号，头像能自己换（2026-10-21，见 `AccountButton` 与 `bll/avatar.py`）。
 - 所有图标 QPainter 画（铁律 5：文字里不许有图形字符）；文字纯中文。分组标题图标轨上那条短线、
   词标与标题的字都是画出来的界面元素，文案里一个图形字符都没有。
 - **悬停只许名字与数据**（2026-09-28 铁律 12）：搜索框悬停就是「搜索」；两个右键菜单不开悬停、
@@ -84,7 +85,7 @@ from PySide6.QtCore import (
     QVariantAnimation,
     Signal,
 )
-from PySide6.QtGui import QColor, QCursor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QCursor, QFont, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -536,8 +537,11 @@ class NavButton(_Reveal, QPushButton):
 
 
 class AccountButton(_Reveal, QPushButton):
-    """最底下那块：圆头像（名字的第一个字）+ 名字 + 一行小字（身份与公司）。点了弹头像菜单。
-    头像固定在 x=4（两态都是）；名字与小字按 `reveal` 淡入。"""
+    """最底下那块：圆头像 + 名字 + 一行小字（身份与公司）。点了弹头像菜单。
+    头像固定在 x=4（两态都是）；名字与小字按 `reveal` 淡入。
+
+    圆头像缺省画名字的第一个字；人在头像菜单里换过头像（2026-10-21，`bll/avatar.py`）就画那张图，裁成圆的。
+    名字是账号服务记下的中文姓名（`service.shown_name`），不是登录账号。"""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -548,15 +552,28 @@ class AccountButton(_Reveal, QPushButton):
         self._detail = ""
         self._signed_in = False
         self._rail = False
+        #: 换过的头像（解好的图）；没换过 / 解不开是 None，画名字的第一个字
+        self._avatar: QPixmap | None = None
 
-    def set_identity(self, name: str, detail: str, *, signed_in: bool, tooltip: str = "") -> None:
-        """`tooltip` 只许是身份那一格的**数据**（没登录的原因、单机用的是哪个库），不许是说明（铁律 12）。"""
+    def set_identity(self, name: str, detail: str, *, signed_in: bool, tooltip: str = "",
+                     avatar: bytes = b"") -> None:
+        """`tooltip` 只许是身份那一格的**数据**（没登录的原因、单机用的是哪个库、登录账号），不许是说明（铁律 12）。
+        `avatar` 是换过的头像的 PNG 字节（`bll.avatar.load`），空字节 = 没换过；没登录时不画。"""
         self._name = name or "未登录"
         self._detail = detail or ""
         self._signed_in = bool(signed_in)
+        self._avatar = None
+        if avatar and self._signed_in:
+            pix = QPixmap()
+            if pix.loadFromData(bytes(avatar)) and not pix.isNull():
+                self._avatar = pix
         data_tip(self, tooltip)
         self.setAccessibleName(f"{self._name} {self._detail}".strip())
         self.update()
+
+    def has_avatar(self) -> bool:
+        """现在画的是不是换过的头像（头像菜单按它决定摆不摆「恢复默认头像」）。"""
+        return self._avatar is not None
 
     def text(self) -> str:  # noqa: D401 - 测试与读屏按名字取
         return self._name
@@ -588,7 +605,16 @@ class AccountButton(_Reveal, QPushButton):
             avatar = QRectF(self.avatar_rect())
             d = avatar.width()
             painter.setPen(Qt.PenStyle.NoPen)
-            if self._signed_in:
+            if self._signed_in and self._avatar is not None:
+                # 换过的头像：裁成圆的画（图本身已是正方形，`bll.avatar` 存的时候裁好了）
+                painter.save()
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                clip = QPainterPath()
+                clip.addEllipse(avatar)
+                painter.setClipPath(clip)
+                painter.drawPixmap(avatar, self._avatar, QRectF(self._avatar.rect()))
+                painter.restore()
+            elif self._signed_in:
                 painter.setBrush(token_color("accent.soft"))
                 painter.drawEllipse(avatar)
                 painter.setPen(token_color("accent.primary"))
@@ -648,7 +674,7 @@ class Sidebar(QFrame):
     #: 点了外部入口（`NAV_LINKS`，2026-10-15「ERP」）：交给壳层去开另一个程序
     link_requested = Signal(str)
     search_requested = Signal()
-    #: 头像菜单：account / about / exit
+    #: 头像菜单：account / avatar / avatar_reset / about / update / exit
     account_requested = Signal(str)
     #: 宽度变了（动画的每一帧、以及换字号之后）：壳层照着重摆浮层
     width_changed = Signal(int)
@@ -1038,15 +1064,23 @@ class Sidebar(QFrame):
         ——单机 = 全员管理员 = 单价财务全开，而同一个坏掉的状态下看价门（`can_see_price`）
         与公司库的登录闸都按「没权限 / 拦住」处理，界面上的话与程序的实际行为正好相反。
         现在与设置页「账号与权限」同一口径：身份读不出，按未登录处理，原文进 stderr。
+
+        名字是**实际姓名**（2026-10-21 用户：「把用户名显示成实际名字，而非账号本身」）：`service.shown_name`，
+        账号服务记下的中文姓名，没记下才退回登录账号；登录账号挪进悬停（数据）。头像换过就画换过的那张
+        （`bll.avatar`，按公司 + 账号存在本机数据盘；只读一份小 PNG，不联网、不连库）。
         """
+        self._avatar_key = ""
         try:
-            from bll.auth.service import current_identity, load_auth_config
+            from bll import avatar
+            from bll.auth.service import current_identity, load_auth_config, shown_name
             from bll.auth.tokens import membership_label
 
             conf = load_auth_config()
             if not bool(conf.get("enabled", False)):
+                self._avatar_key = avatar.STANDALONE_KEY
                 self._account.set_identity("本机", "单机模式", signed_in=True,
-                                           tooltip=_standalone_tip())
+                                           tooltip=_standalone_tip(),
+                                           avatar=avatar.load(self._avatar_key))
                 return
             who = current_identity(conf)
         except Exception as exc:  # noqa: BLE001 - 头像块画不出来不该拦住整个界面
@@ -1062,7 +1096,12 @@ class Sidebar(QFrame):
             detail = membership_label(who.membership)
             if who.server_id:
                 detail = f"{detail} · {who.server_id}"
-            self._account.set_identity(who.username or who.label, detail, signed_in=True)
+            name = shown_name(who, conf) or who.username or who.label
+            self._avatar_key = avatar.key_of(who)
+            # 悬停是登录账号（数据）：名字那一行换成了姓名，两个人同名时靠它分得出
+            tip = f"账号：{who.username}" if who.username and who.username != name else ""
+            self._account.set_identity(name, detail, signed_in=True, tooltip=tip,
+                                       avatar=avatar.load(self._avatar_key))
             return
         # 没登录：悬停就是为什么没登录（`why_not`，数据），不另补指路的话
         self._account.set_identity("未登录", "单价与金额不可见", signed_in=False,
@@ -1141,6 +1180,12 @@ class Sidebar(QFrame):
     def _build_account_menu(self) -> QMenu:
         menu = QMenu(self)
         menu.addAction("账号与权限", lambda: self.account_requested.emit("account"))
+        # 换头像（2026-10-21）：没登录没有「这个人」，灰着（铁律 12：不说为什么）；换过了才摆「恢复默认头像」
+        act = menu.addAction("更换头像…", lambda: self.account_requested.emit("avatar"))
+        act.setEnabled(bool(getattr(self, "_avatar_key", "")))
+        if self._account.has_avatar():
+            menu.addAction("恢复默认头像", lambda: self.account_requested.emit("avatar_reset"))
+        menu.addSeparator()
         menu.addAction("关于", lambda: self.account_requested.emit("about"))
         # 2026-10-11 自动更新：人自己查一次（结果写底栏）
         menu.addAction("检查更新", lambda: self.account_requested.emit("update"))

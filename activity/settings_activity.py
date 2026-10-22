@@ -873,10 +873,26 @@ class SettingsActivity(PageActivity):
             mine = "、".join(CAP_LABELS[c] for c in granted(identity)) or "只能提议"
         except Exception:  # noqa: BLE001 - 判不出来就说判不出来
             mine = "读不出来"
+        # 名字是实际姓名、不是登录账号（2026-10-21 用户）；登录账号另摆一行（数据），同名的两个人靠它分得出
+        shown = identity.label
+        login_row: list[tuple[str, str]] = []
+        if identity.via == "cloud":
+            try:
+                from bll.auth.service import shown_name
+                from bll.auth.tokens import membership_label
+
+                name = shown_name(identity, cfg)
+                if name:
+                    shown = f"{name}（{membership_label(identity.membership)}）"
+                if identity.username and name != identity.username:
+                    login_row = [("登录账号", identity.username)]
+            except Exception:  # noqa: BLE001 - 姓名取不到就照旧摆账号
+                pass
         rows = [
             ("运行模式", mode),
             # 未登录必须带原因（Identity.why_not）：「凭证已失效」和「配置文件读坏了」要分得出来
-            ("当前身份", identity.label + (f"　{identity.why_not}" if identity.why_not else "")),
+            ("当前身份", shown + (f"　{identity.why_not}" if identity.why_not else "")),
+            *login_row,
             ("单价与金额", "可查看" if price else
              ("不可查看（未登录）" if not identity.authenticated else "不可查看（需专业及以上权限）")),
             # 知识库与 AI 规则的维护权限（2026-09-29，按人按公司随令牌下发，判据在 bll/auth/caps.py）

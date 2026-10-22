@@ -1758,8 +1758,40 @@ class MainWindow(QMainWindow):
         elif action == "update":
             # 头像菜单「检查更新」（2026-10-11）：不看到没到点、不看「稍后」，结果写底栏
             self._update_ctl.check_now()
+        elif action == "avatar":
+            self._change_avatar()
+        elif action == "avatar_reset":
+            self._reset_avatar()
         elif action == "exit":
             self._confirm_exit()
+
+    def _change_avatar(self) -> None:
+        """头像菜单「更换头像…」（2026-10-21 用户：「让用户可以自己更改头像」）：从电脑上挑一张图，
+        `bll.avatar` 摆正、裁方、缩小存进本机数据盘（按公司 + 账号分开），侧栏当场换上；结果一句写底栏。
+        图在界面线程上处理：读之前先看像素数，太大的不读；JPEG 按缩小的分辨率解，一张手机照片零点几秒。"""
+        from PySide6.QtWidgets import QFileDialog
+
+        from bll import avatar
+
+        key = avatar.current_key()
+        if not key:
+            self._footer.notice("没有登录，没有换头像。")
+            return
+        path, _flt = QFileDialog.getOpenFileName(self, "更换头像", "",
+                                                 avatar.IMAGE_FILTER + ";;所有文件 (*)")
+        if not path:
+            return
+        _ok, said = avatar.save(path, key)
+        self._footer.notice(said)
+        self._sidebar.refresh_identity()      # 只换侧栏那块：账号没变，各页不用跟着刷
+
+    def _reset_avatar(self) -> None:
+        """头像菜单「恢复默认头像」：删掉换过的那张，侧栏回到名字的第一个字。"""
+        from bll import avatar
+
+        _ok, said = avatar.clear(avatar.current_key())
+        self._footer.notice(said)
+        self._sidebar.refresh_identity()      # 只换侧栏那块：账号没变，各页不用跟着刷
 
     def _on_link(self, key: str) -> None:
         """侧栏外部入口（2026-10-15「ERP」）：交给 bll 去开那个程序，结果一句写底栏。"""
