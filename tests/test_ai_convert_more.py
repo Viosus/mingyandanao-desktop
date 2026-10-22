@@ -207,7 +207,10 @@ def test_glass_takeoff_is_named_after_the_library_file_and_registered(tmp_path, 
     out = Path(path)
     assert out.name.startswith("玻璃尺寸统计_S1配套楼立面_") and out.suffix == ".xlsx"
     assert "其中 2 块缺宽或高" in said, "缺数据那一句原样交回"
-    assert _files(conn) == [{"id": fid, "src_path": path, "doc_kind": "converted"}]
+    rows = _files(conn)
+    assert rows[0] == {"id": fid, "src_path": path, "doc_kind": "converted"}
+    # 旁边那份编号对照图（2026-10-21，bll/dwg/bubbles）也登记了，单据类型同转格式产物（不是 export）
+    assert [(Path(r["src_path"]).name, r["doc_kind"]) for r in rows[1:]] == [(out.stem + "_编号对照.pdf", "converted")]
     wb = openpyxl.load_workbook(path)
     assert wb.sheetnames == ["玻璃明细", "按配置尺寸汇总", "未计入_待确认", "说明"]
     lines = [str(r[0]) for r in wb["说明"].iter_rows(values_only=True) if r[0]]
@@ -274,7 +277,10 @@ def test_drawing_sheets_two_drawings_make_one_list_with_library_names(tmp_path, 
     # 2026-10-15：图纸清单那句「数字未经核对，不入库、不进报价」删了（界面上不留提醒），这里也不该再有
     assert "未经核对" not in said
     assert "c0ffee" not in said
-    assert _files(conn) == [{"id": fid, "src_path": path, "doc_kind": "drawing_sheets"}]
+    rows = _files(conn)
+    assert rows[0] == {"id": fid, "src_path": path, "doc_kind": "drawing_sheets"}
+    # 旁边那份编号对照图（2026-10-21，bll/dwg/bubbles）也登记了，单据类型同转格式产物（不是 export）
+    assert [(Path(r["src_path"]).name, r["doc_kind"]) for r in rows[1:]] == [(out.stem + "_编号对照.pdf", "converted")]
     wb = openpyxl.load_workbook(path)
     assert "图号对照" in wb.sheetnames
     ws = wb["玻璃清单"]

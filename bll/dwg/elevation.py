@@ -228,6 +228,8 @@ class FlatHatch:
     parts: list[Box]          # 每条边界各自的外接矩形
     layer: str
     top: str                  # 顶层图块（名@句柄），顶层散着的是 ""
+    #: 在哪个布局里（"Model" 或图纸空间布局名）：编号对照图按它找页（`bll/dwg/bubbles`，2026-10-21）
+    space: str = "Model"
 
 
 @dataclass
@@ -310,6 +312,7 @@ class Zone:
     parts: list[Box]
     parent: int = -1          # 嵌在哪块玻璃区里（门、亮子）；-1 = 自己就是一块区
     elev: int = -1
+    space: str = "Model"      # 填充在哪个布局里（同 FlatHatch.space）
 
     @property
     def w(self) -> float:
@@ -344,6 +347,11 @@ class TakeoffRow:
     h_ref: float | None = None
     w_ref_how: str = ""       # 按填充范围量 / 按玻璃竖线量（…）
     h_ref_how: str = ""
+    #: 这一行的每一块玻璃在图上的中心：(布局名, x, y)，一块一条（几块并成一行时跟着并）。
+    #: 编号对照图在这几处画圈，圈里是这一行的序号（`bll/dwg/bubbles`，2026-10-21）
+    marks: list[tuple[str, float, float]] = field(default_factory=list)
+    #: 来自哪份图纸（`read_elevations` 的 path；几份图一起统计时编号对照图按它分份）
+    src: str = ""
 
     @property
     def complete(self) -> bool:
@@ -382,6 +390,9 @@ class PendingZone:
     reason: str
     w: float = 0.0
     h: float = 0.0
+    #: 这一处在图上的中心（同 TakeoffRow.marks）、来自哪份图纸
+    marks: list[tuple[str, float, float]] = field(default_factory=list)
+    src: str = ""
 
 
 @dataclass
@@ -517,6 +528,7 @@ def flatten(doc, params: dict | None = None, should_stop=None) -> Flat:
     min_line = float(params["min_zone_side"])
     out = Flat()
     relevant: dict[str, bool] = {}
+    here = ["Model"]                         # 正在抽哪个布局（填充记下它，编号对照图按它找页）
 
     def _relevant(name: str, seen: frozenset = frozenset()) -> bool:
         if name in relevant:
@@ -570,7 +582,7 @@ def flatten(doc, params: dict | None = None, should_stop=None) -> Flat:
                     key = pat
                     if int(e.dxf.get("solid_fill", 0) or 0) and pat.upper() == "SOLID":
                         key = f"SOLID/{int(e.dxf.get('color', 256) or 256)}"
-                    out.hatches.append(FlatHatch(pat, key, box, parts, lay, top))
+                    out.hatches.append(FlatHatch(pat, key, box, parts, lay, top, here[0]))
             elif t == "LINE":
                 s0, s1 = e.dxf.start, e.dxf.end
                 if abs(float(s0[0]) - float(s1[0])) < 1.0 and abs(float(s0[1]) - float(s1[1])) >= min_line:
@@ -605,6 +617,10 @@ def flatten(doc, params: dict | None = None, should_stop=None) -> Flat:
     except Exception:                        # noqa: BLE001
         pass
     for space in spaces:
+        try:
+            here[0] = str(space.name)
+        except Exception:                    # noqa: BLE001
+            here[0] = "Model"
         for e in space:
             if should_stop is not None and should_stop():
                 return out
@@ -858,7 +874,7 @@ def read_elevations(doc, *, path: str = "", params: dict | None = None,
             ambiguous_zones.append(h)
             continue
         if ent.is_glass:
-            zones.append(Zone(len(zones), ent.material, h.pattern, h.box, list(h.parts)))
+            zones.append(Zone(len(zones), ent.material, h.pattern, h.box, list(h.parts), space=h.space))
         else:
             facings.append((h.box, ent.material))
     if ambiguous_zones:
@@ -1005,6 +1021,10 @@ def read_elevations(doc, *, path: str = "", params: dict | None = None,
     for p in out.pending:
         p.elevation = name_of.get(p.elev, p.elevation)
     out.rows = _merge_rows(out.rows)
+    for row in out.rows:
+        row.src = path
+    for p in out.pending:
+        p.src = path
     out.note = _summary(out)
     return out
 
@@ -1205,15 +1225,19 @@ def _takeoff_one(info: ElevationInfo, zones: list[Zone], facings: list[tuple[Box
     n_row = [0]
     col_min = float(params["column_note_min"])
 
-    def _row(part: str, config: str, w: tuple, h: tuple, notes, x, y) -> None:
-        """w / h 是 (值或 None, 图上标注 / 缺数据, 量得的参考值或 None, 怎么量的 / 几段相加的算式)。"""
+    def _row(part: str, config: str, w: tuple, h: tuple, notes, x, y, at: tuple) -> None:
+        """w / h 是 (值或 None, 图上标注 / 缺数据, 量得的参考值或 None, 怎么量的 / 几段相加的算式)。
+        `at` = (布局名, x, y)：这一块玻璃在图上的中心（编号对照图画圈的位置）。"""
         n_row[0] += 1
         # 同一句备注只留一次：两排别的链写出同一句「上排为 2175」（西立面那行实见重复了两遍）
         notes = list(dict.fromkeys(notes))
         rows.append(TakeoffRow(f"E{info.idx}-{n_row[0]}", info.idx, info.sheet_no, info.name, part,
                                config, w[0], h[0], 1, w[1], h[1], list(notes), x, y,
                                w_ref=w[2], h_ref=h[2], w_ref_how=w[3] if w[0] is None else "",
-                               h_ref_how=h[3] if h[0] is None else ""))
+                               h_ref_how=h[3] if h[0] is None else "", marks=[at]))
+
+    def _mid(z: Zone) -> tuple:
+        return (z.space, (z.box[0] + z.box[2]) / 2.0, (z.box[1] + z.box[3]) / 2.0)
 
     # 立面边上的竖向尺寸管整条横向带子（西立面最左边那条 5050 管到最右那块玻璃）；立面**中间**某个
     # 构件旁边的竖向尺寸只管它自己——南立面圆柱外包板那串 1201、1059 被 18 米外一扇门的亮子拿去当了高
@@ -1372,7 +1396,7 @@ def _takeoff_one(info: ElevationInfo, zones: list[Zone], facings: list[tuple[Box
                 f"{_pos_word((z.box[0] + z.box[2]) / 2, info.box)}玻璃区"
                 f"（{_fmt(_round_measure(z.w, params))}×{_fmt(_round_measure(z.h, params))}）里没标宽度的一截",
                 z.config, f"按{_ROW_ZH[mode]}取宽度，约 {_fmt(_round_measure(left, params))} 宽没有落在任何一段标注里",
-                _round_measure(left, params), _round_measure(z.h, params)))
+                _round_measure(left, params), _round_measure(z.h, params), marks=[_mid(z)]))
 
     # ---- 挑中的每一段 → 一行（被嵌块占掉大半的那一段让给嵌块）
     for (_cid, _i), (z, c, s, others) in sorted(picked.items(), key=lambda kv: kv[1][2].a):
@@ -1403,7 +1427,8 @@ def _takeoff_one(info: ElevationInfo, zones: list[Zone], facings: list[tuple[Box
                 info.idx, info.sheet_no, info.name,
                 f"{_pos_word(s.a, info.box)}一段 {_fmt(s.value)} 宽的分格",
                 owner.config, f"这一段里有两块紧挨着的玻璃填充（{seam}），分界落在段中间，"
-                              f"分不清这一格是哪一块、是不是一块玻璃", s.value, h))
+                              f"分不清这一格是哪一块、是不是一块玻璃", s.value, h,
+                marks=[(owner.space, (s.a + s.b) / 2.0, (owner.box[1] + owner.box[3]) / 2.0)]))
             continue
         # 只有两块都占得不少才写「可能不止一块」：伸进旁边玻璃区三百来宽（北立面 4000 那段）
         # 那是分格线落在柱子另一边，不是两块玻璃；写了反而诱导 qwen 把整行挪走（实跑出过）
@@ -1427,7 +1452,8 @@ def _takeoff_one(info: ElevationInfo, zones: list[Zone], facings: list[tuple[Box
                 rel = "区外上方一排" if o.pos >= owner.box[3] else "区外下方一排"
             notes.append(f"{rel}为 " + "+".join(_fmt(x.value) for x in inner))
         part = "栏板玻璃" if _is_rail(owner, params) else "主幕墙"
-        _row(part, owner.config, (s.value, LABELED, None, ""), h, notes, s.a, c.pos)
+        _row(part, owner.config, (s.value, LABELED, None, ""), h, notes, s.a, c.pos,
+             (owner.space, (s.a + s.b) / 2.0, (owner.box[1] + owner.box[3]) / 2.0))
         got_width[owner.zid].append((s.value, s.a, s.b))
         rows_of[owner.zid].append(rows[-1])
 
@@ -1443,14 +1469,14 @@ def _takeoff_one(info: ElevationInfo, zones: list[Zone], facings: list[tuple[Box
                 f"{_pos_word((u.box[0] + u.box[2]) / 2, info.box)}嵌在 {parent.config} 里的一块"
                 f"（填充区约 {_fmt(_round_measure(u.w, params))}×{_fmt(_round_measure(u.h, params))}）",
                 u.config, "外圈玻璃区没有分块尺寸，这一块也没有", _round_measure(u.w, params),
-                _round_measure(u.h, params)))
+                _round_measure(u.h, params), marks=[_mid(u)]))
             continue
         notes = []
         if part == "门扇玻璃":
             notes.append("按门洞整体尺寸，单扇尺寸待门窗深化")
         if parent is not None and parent in unchained:
             notes.append(f"所在玻璃区（{parent.config}）没有分块尺寸，已列入待确认")
-        _row(part, u.config, w, h, notes, u.box[0], u.box[1])
+        _row(part, u.config, w, h, notes, u.box[0], u.box[1], _mid(u))
 
     # ---- 没挑到标注的区
     tol = float(params["touch_tol"])
@@ -1482,7 +1508,7 @@ def _takeoff_one(info: ElevationInfo, zones: list[Zone], facings: list[tuple[Box
                         r0.part = "门扇玻璃"
                         r0.notes.append("按门洞整体尺寸，单扇尺寸待门窗深化")
             notes = [f"宽度跟着{'下面' if above else '上面'}那块（{o.config}）的分格取"]
-            _row(part, z.config, (w, LABELED, None, ""), h, notes, z.box[0], z.box[1])
+            _row(part, z.config, (w, LABELED, None, ""), h, notes, z.box[0], z.box[1], _mid(z))
             continue
         group = _stack(z, unchained, params)
         alone = not any(o is not z and o not in group and _gap(o.box, z.box) <= tol for o in tops)
@@ -1495,7 +1521,7 @@ def _takeoff_one(info: ElevationInfo, zones: list[Zone], facings: list[tuple[Box
             h = _height(z)
             notes = ["没有分格标注" if w[0] is None else "宽度按与它两边对得上的那段标注取"]
             part = "栏板玻璃" if _is_rail(z, params) else "窗"
-            _row(part, z.config, w, h, notes, z.box[0], z.box[1])
+            _row(part, z.config, w, h, notes, z.box[0], z.box[1], _mid(z))
             continue
         alts = []
         for c in chains:
@@ -1512,7 +1538,7 @@ def _takeoff_one(info: ElevationInfo, zones: list[Zone], facings: list[tuple[Box
             info.idx, info.sheet_no, info.name,
             f"{_pos_word((z.box[0] + z.box[2]) / 2, info.box)}玻璃区"
             f"（填充区约 {_fmt(_round_measure(z.w, params))}×{_fmt(_round_measure(z.h, params))}）",
-            z.config, reason, _round_measure(z.w, params), _round_measure(z.h, params)))
+            z.config, reason, _round_measure(z.w, params), _round_measure(z.h, params), marks=[_mid(z)]))
     out.rows += rows
 
 
@@ -1651,8 +1677,9 @@ def _merge_rows(rows: list[TakeoffRow]) -> list[TakeoffRow]:
                tuple(r.notes))
         if key in merged:
             merged[key].qty += r.qty
+            merged[key].marks += r.marks
         else:
-            merged[key] = TakeoffRow(**{**r.__dict__, "notes": list(r.notes)})
+            merged[key] = TakeoffRow(**{**r.__dict__, "notes": list(r.notes), "marks": list(r.marks)})
             order.append(key)
     out = [merged[k] for k in order]
     for i, r in enumerate(out, start=1):

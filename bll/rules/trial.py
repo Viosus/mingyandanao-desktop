@@ -92,7 +92,7 @@ def convert(paths, layout_key: str, edits=(), *, out_path: str | Path | None = N
         try:
             if layout_key in any_export.DOC_LAYOUTS:
                 plan = any_export.plan_doc_with_layout(paths, layout_key=layout_key, should_stop=should_stop,
-                                                       notes=notes or None)
+                                                       notes=notes or None, bubbles=False)
                 if not plan.ok:
                     return Converted(note=plan.note or "没填出这份单据。")
                 # 缺漏确认窗当人一路按「照这样出」：程序规则预填的本厂写法、「我的记忆」照填，别的空着

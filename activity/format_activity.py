@@ -3474,6 +3474,12 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._products.scrollToBottom()
         # 2026-09-25 起第一份转出来时在提示条后面接过一句「已列进那一栏，可以直接拖出去」；
         # 2026-09-28 铁律 12 删了（那是用法说明）。提示条上留的是调用方刚写的这一次转换的结果。
+        # 编号对照图（2026-10-21，bll/dwg/bubbles）：图纸清单 / 玻璃尺寸统计 / 图纸来的单据旁边那一份，跟着摆一行
+        from bll.dwg.bubbles import DOC_KIND as _BUBBLES_KIND, companion_of
+
+        extra = companion_of(path)
+        if extra:
+            self._add_product(extra, "PDF（编号对照图）", doc_kind=_BUBBLES_KIND)
 
     def _open_product(self, item) -> None:
         path = self._products.path_of(item.row())

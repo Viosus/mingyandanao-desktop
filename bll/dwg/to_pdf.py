@@ -143,23 +143,52 @@ def _min_text_mm() -> float:
 
 # ---------------------------------------------------------------- reportlab 后端
 
+@dataclass(frozen=True)
+class PageFit:
+    """一页纸上「图纸坐标 → 纸面坐标（点）」的换算：纸面 = 图纸 × k + (dx, dy)。
+
+    **换算只此一处**（2026-10-21 编号对照图）：画图纸的 `_Canvas` 与画编号圈的 `bll/dwg/bubbles`
+    都调 `to_paper`——两边各写一份公式，迟早有一边改了另一边没改，圈就画到别处去了。
+    `width` / `height` 是这一页纸的大小（点）。
+    """
+
+    width: float
+    height: float
+    k: float
+    dx: float
+    dy: float
+
+    def to_paper(self, x: float, y: float) -> tuple[float, float]:
+        return (x * self.k + self.dx, y * self.k + self.dy)
+
+
+def fit_page(box) -> PageFit:
+    """按一页内容的外接框（ezdxf 的 BoundingBox）定纸张方向与比例：放得下、居中、四边留 `_MARGIN`。"""
+    size = box.size
+    w, h = max(float(size.x), 1e-9), max(float(size.y), 1e-9)
+    page_w, page_h = ((_A4_LONG, _A4_SHORT) if w >= h else (_A4_SHORT, _A4_LONG))
+    k = min((page_w - 2 * _MARGIN) / w, (page_h - 2 * _MARGIN) / h)
+    dx = (page_w - w * k) / 2.0 - float(box.extmin.x) * k
+    dy = (page_h - h * k) / 2.0 - float(box.extmin.y) * k
+    return PageFit(page_w, page_h, k, dx, dy)
+
+
 class _Canvas:
     """把 ezdxf 的绘图记录画到 reportlab 画布上。
 
     只实现「画线 / 画路径 / 填充」这几样——文字已经在前端被转成轮廓路径了。
-    `_scale` / `_dx` / `_dy` 把图纸坐标换算成页面上的点。
+    坐标换算走 `PageFit.to_paper`（只此一处）。
     """
 
-    def __init__(self, canvas, scale: float, dx: float, dy: float,
-                 min_width: float = 0.24) -> None:
+    def __init__(self, canvas, fit: PageFit, min_width: float = 0.24) -> None:
         self.c = canvas
-        self.k, self.dx, self.dy = scale, dx, dy
+        self.fit = fit
         self.min_width = min_width
         self.drawn = 0
 
     # -- 坐标 --
     def _pt(self, p) -> tuple[float, float]:
-        return (p.x * self.k + self.dx, p.y * self.k + self.dy)
+        return self.fit.to_paper(p.x, p.y)
 
     def _pen(self, properties) -> None:
         r, g, b = properties.rgb
@@ -319,8 +348,10 @@ def _paper_layouts(doc) -> list:
     return out
 
 
-def _pages_of(doc, src: Path, mode: str) -> tuple[str, list[tuple[str, object, tuple | None]]]:
+def _pages_of(doc, src: Path, mode: str, index=None) -> tuple[str, list[tuple[str, object, tuple | None]]]:
     """定分页。返回 (真正用的 mode, [(页名, 要画的 layout, 裁切矩形或 None)])。
+
+    `index`：调用方手上已经有这份图的 `SheetIndex`（编号对照图那条，2026-10-21）就交进来，省一次切图。
 
     **auto 先按小图切、再退回布局**（2026-09-17 在两份真实图纸上比过）：
     真实 `02-玻璃编号图.dwg` 只有一个布局，上面摆着 12 个视口（12 张立面图）——
@@ -331,7 +362,7 @@ def _pages_of(doc, src: Path, mode: str) -> tuple[str, list[tuple[str, object, t
         from bll.dwg.sheets import read_sheet_index
 
         try:
-            index = read_sheet_index(src, doc=doc)
+            index = index if index is not None else read_sheet_index(src, doc=doc)
         except Exception as exc:  # noqa: BLE001 - 切不出来就退回整张
             print(f"[to_pdf] 切图失败 {src}: {exc!r}", file=sys.stderr, flush=True)
             index = None
@@ -716,7 +747,7 @@ def _draw_tiles(c, doc, space, out: RenderResult, max_pages: int, *,
             top = y0 + (rows - r) * tile_h
             part = player.copy()
             part.crop_rect((left, top - tile_h), (left + tile_w, top), distance=_FLATTEN)
-            back = _Canvas(c, k, _MARGIN - left * k, _MARGIN - (top - tile_h) * k)
+            back = _Canvas(c, PageFit(page_w, page_h, k, _MARGIN - left * k, _MARGIN - (top - tile_h) * k))
             part.replay(back)
             drawn += back.drawn
             out.titles.append(f"第 {r + 1} 行 第 {col + 1} 列")
@@ -881,10 +912,16 @@ def _stoppable_recorder(recorder_cls, should_stop):
 
 
 def _draw_page(c, source, rect) -> int:
+    """画一页，返回画了多少个图元（`draw_page` 的老接口）。"""
+    return draw_page(c, source, rect)[0]
+
+
+def draw_page(c, source, rect) -> tuple[int, PageFit | None]:
     """画一页。`source` 是已经录好的 Player；`rect` 非空就先裁到那一块。
 
-    返回画了多少个图元。**裁之前先复制**——Player 的裁切是原地改的，
-    不复制就会把后面几页要用的那份记录一起裁没。
+    返回 (画了多少个图元, 这一页的换算)；一个图元都没有时换算是 None、纸张大小也没设。
+    **裁之前先复制**——Player 的裁切是原地改的，不复制就会把后面几页要用的那份记录一起裁没。
+    编号对照图（`bll/dwg/bubbles`）拿回来的换算往这一页上画编号圈。
     """
     player = source.copy() if rect else source
     if rect:
@@ -892,19 +929,13 @@ def _draw_page(c, source, rect) -> int:
         player.crop_rect((x0, y0), (x1, y1), distance=_FLATTEN)
     box = player.bbox()
     if not box.has_data:
-        return 0
+        return 0, None
 
-    size = box.size
-    w, h = max(float(size.x), 1e-9), max(float(size.y), 1e-9)
-    page_w, page_h = ((_A4_LONG, _A4_SHORT) if w >= h else (_A4_SHORT, _A4_LONG))
-    k = min((page_w - 2 * _MARGIN) / w, (page_h - 2 * _MARGIN) / h)
-    dx = (page_w - w * k) / 2.0 - float(box.extmin.x) * k
-    dy = (page_h - h * k) / 2.0 - float(box.extmin.y) * k
-
-    c.setPageSize((page_w, page_h))
-    back = _Canvas(c, k, dx, dy)
+    fit = fit_page(box)
+    c.setPageSize((fit.width, fit.height))
+    back = _Canvas(c, fit)
     player.replay(back)
-    return back.drawn
+    return back.drawn, fit
 
 
 # ---------------------------------------------------------------- 出图片

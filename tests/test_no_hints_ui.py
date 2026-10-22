@@ -482,6 +482,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/knowledge/rule_stats.py", "bll/knowledge/profile.py", "bll/rules/usage.py",
     "bll/check/present.py", "bll/drawings.py",
     "bll/parsers/scan_material.py", "bll/parsers/scan_selfcheck.py", "bll/parsers/xls_material.py",
+    # 2026-10-21 编号对照图：「编号对照图：X.pdf。」「编号对照图没出：原因」接在整理页结果句后面、印在产物说明页上
+    "bll/dwg/bubbles.py",
 )
 
 

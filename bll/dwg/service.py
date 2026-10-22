@@ -291,6 +291,9 @@ class DrawingRead:
     features: object | None = None      # bll.dwg.features.FeatureIndex：每片的孔、门夹、外形（2026-10-20 电动门）
     dxf_path: str = ""
     why: str = ""
+    #: 解析好的 ezdxf 文档：只在 `open_drawing_full(keep_doc=True)` 时留着（图纸清单要接着画编号对照图，
+    #: 省一次解析，2026-10-21）。别的调用方不留——一份 20MB 的图纸解析出来占几百 MB
+    ezdoc: object | None = None
 
 
 def resolve_dxf_path(path: str | Path, *, fmt: str = "",
@@ -314,12 +317,13 @@ def resolve_dxf_path(path: str | Path, *, fmt: str = "",
 
 def open_drawing_full(path: str | Path, *, fmt: str = "", ezdoc=None,
                       with_pieces: bool = True, should_stop=None,
-                      max_dxf_mb: float = 0) -> DrawingRead:
+                      max_dxf_mb: float = 0, keep_doc: bool = False) -> DrawingRead:
     """一次解析，读全一份图纸（文字 + 小图 + 玻璃）。**不抛**：读不了把原因放 `why`。
 
     `ezdoc` 传已经 `ezdxf.readfile` 好的 Drawing 可以再省一次解析（调用方手上有的话）。
     `max_dxf_mb > 0`：要解析的 DXF（DWG 就是转出来的那份）超过这么多 MB 就不解析，`why` 是那一句人话，
     `dxf_path` 照样填上（转换本身是成了的）。只给「自动」那几条路用（收件箱读订单文件夹，2026-10-04 复核）。
+    `keep_doc=True`：把解析好的 ezdxf 文档留在 `ezdoc` 上（图纸清单接着画编号对照图用，2026-10-21）。
     """
     out = DrawingRead()
     dxf, why = resolve_dxf_path(path, fmt=fmt, should_stop=should_stop)
@@ -363,6 +367,8 @@ def open_drawing_full(path: str | Path, *, fmt: str = "", ezdoc=None,
             doc.channel = "oda"
         doc.warnings.extend(conversion_notes(dxf))
     out.doc = doc
+    if keep_doc:
+        out.ezdoc = ezdoc
 
     from bll.dwg.sheets import read_sheet_index
 
