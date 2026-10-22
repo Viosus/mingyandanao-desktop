@@ -325,11 +325,16 @@ QPushButton[btnRole="toggle"][toggleActive="true"] {
     background-color: @{accent.soft};
 }
 
-/* AI收件箱页签「值」那一格直接勾的键（2026-10-21，ui/widgets/inbox_panel.py 的 _ChoiceCell）：同 toggle，只是窄——
- * 一格里要摆下「是 / 否」或三个选项，toggle 缺省 60px 最小宽、左右 18px 内边距，三颗就顶出了那一格（离屏截图实见） */
-QPushButton#inboxChoiceButton {
-    min-width: 0px;
-    padding: 2px 10px;
+/* AI收件箱页签「值」那一格的下拉（2026-10-22，ui/widgets/inbox_panel.py 的 _ChoiceCell）：摆在树的一格里，
+ * 比表单里的输入框矮一截，一行行排下来不显得挤 */
+QComboBox#inboxChoiceCombo {
+    min-height: 26px;
+    padding: 1px 8px;
+}
+
+/* 没收到、下拉上什么都没摆：那句「未提供」是提示灰，别像选上了一个选项（_ChoiceCell 挂的 unset 属性） */
+QComboBox#inboxChoiceCombo[unset="true"] {
+    color: @{text.hint};
 }
 
 QPushButton[btnRole="settingsNav"] {

@@ -325,7 +325,8 @@ class InboxWorker(QThread):
         上一次知识库里一页都挑不出。人点「让 AI 读一遍」（`include_old`）整单重判。
         - 新文件还没读完（`unsettled`）而这一单已经判过：这一轮不判，读完了再判（判早了，读完那份就不会再判了）；
         - 交给模型的那一段跟存着的那份一个字没差（新文件里没有新东西）：不问模型，只记下见过这几份文件；
-        - 知识库里一页都挑不出：不问模型（`_without_knowledge` 在交结论之前已经存好、照它摆了）。"""
+        - 知识库里一页都挑不出：不问模型（`_without_knowledge` 在交结论之前已经存好、照它摆了）；
+        - 文件夹里没有新文件、存着的判断里有几种没判出来：只补判那几种（`_capability_partial`，2026-10-22）。"""
         from bll.inbox import capability_ai
 
         if getattr(res, "capability", None) is None:
@@ -346,6 +347,11 @@ class InboxWorker(QThread):
             return ""
         if not job.key:
             return ""                                   # 知识库里一页都挑不出：不问模型（`_without_knowledge` 已经存好、说了）
+        if (record is not None and record.get("ok") and not force
+                and not capability_ai.new_files(record, data)):
+            # 文件夹里没有新文件：只补判存着的判断里没判出来的那几种（2026-10-22 用户「只重判没判出来的」）
+            return self._capability_partial(conn, oid, data, res, settings, plant, rules, names, files, record, job,
+                                            unsettled=unsettled)
         if (record is not None and record.get("ok") and not force
                 and str(record.get("key") or "") == job.key):
             # 新文件读完了，交给模型的那一段一个字没变：判断照旧，只记下见过这几份（不花 token）
@@ -371,6 +377,39 @@ class InboxWorker(QThread):
             # 「工厂能不能做这次没判成：…」是讲 AI 那一步的，删了）
             return ""
         if not capability_ai.store(conn, oid, capability_ai.finish(got, job, data, unsettled=unsettled), settings):
+            return "工厂能不能做判出来了，没存下来"
+        self._emit_again(conn, oid, data, res, settings, plant, rules, names, files)
+        return ""
+
+    def _capability_partial(self, conn, oid: int, data, res, settings: dict, plant: dict, rules, names, files,
+                            record: dict, job, *, unsettled=()) -> str:
+        """只补判没判出来的那几种产品（`capability_ai.unsettled_names`）：只把这几种交给模型，结果并进存着的那一份
+        （`merge_partial`），别的几种一个字不动、不重问。每种只补一次——没按格式回答的也记下补过，不来回问；
+        一时没成（连不上、限流、停了）不记，下一轮再补。"""
+        from bll.inbox import capability_ai
+
+        todo = capability_ai.unsettled_names(record, capability_ai.current_names(res.products),
+                                             capability_ai.sizes_of(res.products))
+        if not todo:
+            return ""
+        sub = capability_ai.prepare(data, res.items, res.products, settings, pages=self._pages,
+                                    said=getattr(res, "requirements", None) or (), only=todo)
+        if sub is None or not sub.key:
+            return ""
+        self.reading.emit(oid, 1)
+        try:
+            got, _why, transient = capability_ai.judge(sub, settings, should_stop=self.stopping)
+        finally:
+            self.reading.emit(oid, 0)
+        if got is None and transient:
+            fp = str(res.fingerprint or "")
+            if not fp.endswith("|retry"):
+                self.evaluated.emit(oid, dataclasses.replace(res, fingerprint=f"{fp}|retry"))
+            if not self._stop:
+                self.retried.emit(oid)
+            return ""
+        merged = capability_ai.merge_partial(record, got, todo)
+        if not capability_ai.store(conn, oid, capability_ai.finish(merged, job, data, unsettled=unsettled), settings):
             return "工厂能不能做判出来了，没存下来"
         self._emit_again(conn, oid, data, res, settings, plant, rules, names, files)
         return ""

@@ -1,4 +1,5 @@
-"""AI 收件箱照《下单信息表（新）》与《必查-从客户那来的信息》改的清单（2026-10-21），页签上直接勾「是 / 否」。
+"""AI 收件箱照《下单信息表（新）》与《必查-从客户那来的信息》改的清单（2026-10-21），页签上直接勾「是 / 否」
+（2026-10-22 改成下拉：列全部选项，核查推断出来的、人定的那一个直接摆着）。
 
 用户给的三份（`docs/ai收件箱/`）：下单信息表（新）定有哪几项、先后与选项；必查表上大字的是必查的（重要）、小字的是选了
 「是」之后才问的选项（可不填）；截图上批的「更改为可直接勾选的是/否，是则跳出填空框或其它选项的选择」。
@@ -227,7 +228,7 @@ def test_the_specifics_are_what_goes_into_the_notes():
     assert handoff.item_value(got["transport"], inbox_settings()) == "我司送货：工地北门"
 
 
-# ======================================================================= 页签上直接勾
+# ======================================================================= 页签上直接选（2026-10-22 起是下拉）
 
 @pytest.fixture
 def shown(tmp_path):
@@ -243,26 +244,41 @@ def shown(tmp_path):
     panel.deleteLater()
 
 
-def test_missing_choice_rows_get_buttons_and_received_ones_do_not(shown):
+def test_missing_choice_rows_get_a_dropdown_and_received_ones_do_not(shown):
     panel, _got = shown
     frit = probe.cell_for(panel, "frit")
-    assert frit is not None and set(frit.buttons) == {"是", "否"}
+    assert frit is not None and probe.option_names(frit) == ["是", "否"]
     assert panel.tree().itemWidget(panel.row_for("frit"), 1) is frit
+    assert probe.shown_option(frit) == ""                                # 没收到：下拉上没摆选项
+    assert frit.combo.placeholderText() == "未提供"                       # 摆的是灰色的「未提供」
+    assert frit.combo.property("unset") is True
     assert panel.row_for("frit").text(1) == "未提供"                      # 原来的字照旧在（复制、读屏）
-    assert set(probe.cell_for(panel, "transport").buttons) == {"客户自提", "我司送货", "工厂装柜"}
+    assert probe.option_names(probe.cell_for(panel, "transport")) == ["客户自提", "我司送货", "工厂装柜"]
     assert probe.cell_for(panel, "edge") is None                         # 文件里读到了：只摆字
     assert probe.cell_for(panel, "contact_phone") is None                # 填空题：双击补答
+    from PySide6.QtWidgets import QPushButton
+
+    assert not panel.findChildren(QPushButton, "inboxChoiceButton"), "改成下拉之后不再摆一颗颗的键"
+
+
+def test_the_dropdown_lists_every_option_including_the_packing_kinds(shown):
+    """「是 / 否」题不再只摆「是」「否」两颗再弹窗挑：包装那几种包法直接列在下拉里。"""
+    panel, _got = shown
+    cell = probe.cell_for(panel, "packaging")
+    spec = item(panel.result(), "packaging").spec
+    assert probe.option_names(cell) == [option_name(o) for o in spec.options]
+    assert "特殊包装" in probe.option_names(cell)
 
 
 def test_no_is_recorded_at_once(shown):
     panel, got = shown
-    probe.cell_for(panel, "frit").buttons["否"].click()
+    probe.choose(probe.cell_for(panel, "frit"), "否")
     assert got == [("fill", "frit", "否")]
 
 
-def test_yes_with_one_option_and_nothing_to_follow_is_recorded_at_once(shown):
+def test_an_option_with_nothing_to_follow_is_recorded_at_once(shown):
     panel, got = shown
-    assert panel.choose("rebate", probe.cell_for(panel, "rebate").YES) == "fill"
+    assert panel.choose("rebate", "是（提供价格）") == "fill"
     assert got == [("fill", "rebate", "是（提供价格）")]
 
 
@@ -276,7 +292,7 @@ def test_yes_opens_the_small_window_with_what_follows(shown):
         probe.click_save(dlg)
 
     panel.pick_hook = hook
-    probe.cell_for(panel, "frit").buttons["是"].click()
+    probe.choose(probe.cell_for(panel, "frit"), "是")
     assert seen == [["frit_pattern", "frit_color"]]
     assert got == [("save", {"frit": ("是", ""), "frit_pattern": ("满版彩釉", "")})]
 
@@ -292,22 +308,21 @@ def test_a_yes_that_wants_the_specifics_cannot_be_saved_empty(shown):
         probe.click_save(dlg)
 
     panel.pick_hook = hook
-    assert panel.choose("raw_glass", probe.cell_for(panel, "raw_glass").YES) == "save"
+    assert panel.choose("raw_glass", "是") == "save"
     assert states == [False, True]
     assert got == [("save", {"raw_glass": ("是", "信义")})]
 
 
-def test_packaging_yes_lets_you_pick_one_and_write_the_special_one(shown):
+def test_picking_the_special_packing_asks_how_it_is_packed(shown):
     panel, got = shown
 
     def hook(dlg):
-        probe.set_option(dlg, "特殊包装")
         assert not probe.save_enabled(dlg)
         probe.set_detail(dlg, "铁箱")
         probe.click_save(dlg)
 
     panel.pick_hook = hook
-    probe.cell_for(panel, "packaging").buttons["是"].click()
+    probe.choose(probe.cell_for(panel, "packaging"), "特殊包装")
     assert got == [("save", {"packaging": ("特殊包装", "铁箱")})]
 
 
@@ -320,34 +335,107 @@ def test_delivering_asks_for_the_place_in_the_same_window(shown):
         probe.click_save(dlg)
 
     panel.pick_hook = hook
-    probe.cell_for(panel, "transport").buttons["我司送货"].click()
+    probe.choose(probe.cell_for(panel, "transport"), "我司送货")
     assert got == [("save", {"transport": ("我司送货（附位置）", ""), "delivery_address": ("淄博", "")})]
 
 
-def test_cancelling_the_window_records_nothing(shown):
+def test_cancelling_the_window_records_nothing_and_puts_the_dropdown_back(shown):
     panel, got = shown
     panel.pick_hook = lambda dlg: dlg.reject()
-    assert panel.choose("frit", probe.cell_for(panel, "frit").YES) == ""
+    cell = probe.cell_for(panel, "frit")
+    probe.choose(cell, "是")
     assert got == []
+    assert probe.shown_option(cell) == "", "取消了：下拉不许停在「是」上，像是选上了"
+    assert cell.combo.property("unset") is True                         # 又摆回灰色的「未提供」
 
 
-def test_clicking_the_inferred_value_confirms_it(shown):
-    """12A 推出来「不充气」：点「否」= 确认推断，记成已确认，不是人工填写。"""
+def test_a_save_that_did_not_land_puts_the_dropdown_back(shown):
+    """写库没成（页签没跟着重摆）：下拉放回原来那一个。"""
     panel, got = shown
+    cell = probe.cell_for(panel, "frit")
+    probe.choose(cell, "否")
+    assert got == [("fill", "frit", "否")]
+    assert probe.shown_option(cell) == ""
+
+
+def test_the_inferred_option_is_shown_in_the_dropdown(shown):
+    """12A 推出来「不充气」：下拉直接摆着「否」（2026-10-22 用户：核查出来了是选项中的某一项，直接显示此选项）。"""
+    panel, _got = shown
     gas = item(panel.result(), "gas")
     assert gas.status == INFERRED and gas.values == ("否",)
-    probe.cell_for(panel, "gas").buttons["否"].click()
+    assert probe.shown_option(probe.cell_for(panel, "gas")) == "否"
+
+
+def test_picking_the_inferred_value_confirms_it(shown):
+    """推断的那一个再选一次 = 确认推断，记成已确认，不是人工填写。"""
+    panel, got = shown
+    gas = item(panel.result(), "gas")
+    probe.choose(probe.cell_for(panel, "gas"), "否")
     assert got == [("confirm", "gas", gas.value)]
 
 
-def test_a_manual_answer_lights_its_button(tmp_path):
+def test_the_wheel_never_changes_an_answer(shown):
+    """滚动这棵树时指针扫过下拉：不换格、不记答案。"""
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+
+    panel, got = shown
+    cell = probe.cell_for(panel, "frit")
+    combo = cell.combo
+    combo.setCurrentIndex(0)
+    before = combo.currentIndex()
+    for delta in (-120, 120, -120):
+        ev = QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(0, 0), QPoint(0, delta), Qt.MouseButton.NoButton,
+                         Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
+        QApplication.sendEvent(combo, ev)
+    assert combo.currentIndex() == before
+    assert got == []
+
+
+def test_a_manual_answer_is_shown_in_the_dropdown(tmp_path):
     conn, oid = _order(tmp_path, requirements="1、精磨四边")
     answers.fill(conn, oid, "frit", "否", label="彩釉", actor="t@pc")
     panel = InboxPanel()
     panel.show_result(service.evaluate(conn, oid, plant={}))
     cell = probe.cell_for(panel, "frit")
-    assert cell.buttons["否"].property("toggleActive") is True
-    assert cell.buttons["是"].property("toggleActive") is False
+    assert probe.shown_option(cell) == "否"
+    assert not cell.combo.property("unset") and cell.combo.placeholderText() == ""
+    from PySide6.QtWidgets import QLabel
+
+    assert not cell.findChildren(QLabel, "inboxChoiceValue"), "下拉上摆着的就是那个值，后面不再写一遍"
+    panel.deleteLater()
+
+
+def test_the_specifics_follow_the_option_shown(tmp_path):
+    """人选了「其他」又写了「倒棱」：下拉摆「其他」，后面跟着「倒棱」（数据）。"""
+    from PySide6.QtWidgets import QLabel
+
+    conn, oid = _order(tmp_path, requirements="1、彩釉：满版彩釉")
+    answers.fill(conn, oid, "edge", "其他", label="磨边", actor="t@pc", detail="倒棱")
+    panel = InboxPanel()
+    panel.show_result(service.evaluate(conn, oid, plant={}))
+    cell = probe.cell_for(panel, "edge")
+    assert probe.shown_option(cell) == "其他"
+    labels = [w.text() for w in cell.findChildren(QLabel, "inboxChoiceValue")]
+    assert labels == ["倒棱"]
+    panel.deleteLater()
+
+
+def test_a_conflict_shows_no_option_but_keeps_what_was_written(tmp_path):
+    """有冲突的不摆选项（摆一个就像这一单已经定了），几份资料各写的照旧跟在后面。"""
+    from PySide6.QtWidgets import QLabel
+
+    conn, oid = _order(tmp_path, requirements="1、精磨四边")
+    panel = InboxPanel()
+    res = service.evaluate(conn, oid, plant={})
+    gas = item(res, "gas")
+    gas.status = "conflict"
+    gas.values = ("否", "氩气")
+    gas.value = "否；氩气"
+    panel.show_result(res)
+    cell = probe.cell_for(panel, "gas")
+    assert probe.shown_option(cell) == ""
+    assert [w.text() for w in cell.findChildren(QLabel, "inboxChoiceValue")] == ["否；氩气"]
     panel.deleteLater()
 
 

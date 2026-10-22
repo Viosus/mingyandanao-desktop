@@ -426,11 +426,14 @@ def _judge_by_knowledge(conn, data, result: InboxResult, settings: dict, *, look
         result.notes.append("工厂能不能做这次没取出来")
         return
     has_products = bool(result.products)
-    verdict = capability_ai.verdict_of(record, has_products=has_products,
-                                       sizes=capability_ai.sizes_of(result.products))
+    sizes = capability_ai.sizes_of(result.products)
+    # 这一单现在的产品名：存着的判断里已经没有的那几种不摆、还没判的写「判断不了」并交给后台补判（2026-10-22）
+    names = capability_ai.current_names(result.products) if has_products else None
+    verdict = capability_ai.verdict_of(record, has_products=has_products, sizes=sizes, names=names)
     result.capability = verdict
     result.capability_record = record
-    result.capability_pending = capability_ai.needs_judging(record, data, has_products=has_products)
+    result.capability_pending = capability_ai.needs_judging(record, data, has_products=has_products,
+                                                            names=names, sizes=sizes)
     result.capability_ok = bool(record and record.get("ok"))
 
 
@@ -640,7 +643,9 @@ def fingerprints(conn: sqlite3.Connection, order_ids, *, extra: str = "") -> tup
 #: 写的同一片只判一次、按产品判的「判断不了」不再盖过程序逐片判的、存着的判断里比大小说反了的不算——卡片上「外协 N 片」会变。
 #: 9 = 2026-10-21 清单照《下单信息表（新）》与《必查-从客户那来的信息》改了（交货日期、原片要求、价格、彩釉、夹层、中空……；
 #: 钢化每一种玻璃都问、胶片挂在「夹层」下面、铝条挂在「中空」下面；大字的标重要、小字的可不填）——同样的资料判出来不一样。
-LOGIC_VERSION = 9
+#: 10 = 2026-10-22 模型交的「产品明细」是文件名的不算产品、整行带尺寸的只留规格（`products.product_name`）；「工厂能不能做」
+#: 只摆这一单现在的产品，存着的判断里没判出来的那几种由后台补判（`capability_ai.unsettled_names`）——卡片上的结论会变。
+LOGIC_VERSION = 10
 
 
 def knowledge_version(pages) -> str:

@@ -5,8 +5,30 @@ from __future__ import annotations
 
 
 def cell_for(panel, key: str):
-    """页签上这一项「值」那一格摆的键（`_ChoiceCell`）；没摆回 None。"""
+    """页签上这一项「值」那一格摆的下拉（`_ChoiceCell`）；没摆回 None。"""
     return panel._cells.get(key)                     # noqa: SLF001
+
+
+def shown_option(cell) -> str:
+    """那一格下拉上现在摆着的选项原文；空着回空串。"""
+    combo = cell.combo
+    return str(combo.currentData() or "") if combo.currentIndex() >= 0 else ""
+
+
+def option_names(cell) -> list:
+    """下拉里列的选项（下拉上的名字）。"""
+    return [cell.combo.itemText(i) for i in range(cell.combo.count())]
+
+
+def choose(cell, option: str) -> None:
+    """人在那一格的下拉里选一个（按选项原文或下拉上的名字认）：同真选，先换格再发 `activated`。"""
+    combo = cell.combo
+    for i in range(combo.count()):
+        if option in (combo.itemData(i), combo.itemText(i)):
+            combo.setCurrentIndex(i)
+            combo.activated.emit(i)
+            return
+    raise KeyError(option)
 
 
 def set_detail(dialog, text: str) -> None:
