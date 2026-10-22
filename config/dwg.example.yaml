@@ -1,6 +1,8 @@
 # DWG 通道配置模板：复制为 config/dwg.yaml 后按本机环境填写（dwg.yaml 不进 git）。
 
 # 通道选择：oda（无 CAD 依赖，DWG↔DXF 转换后用 ezdxf 处理）| com（驱动本机 CAD）
+#         | libredwg（只读：DWG → DXF，Win7 安装包随包带）| auto（先 ODA、再 CAD、再 LibreDWG）
+# 写 oda 而本机找不到 ODA 时，有 LibreDWG 读图通道就用它（2026-10-22：Win7 上装不了官网的 ODA）
 channel: oda
 
 # ODA File Converter 可执行文件路径（免费下载：https://www.opendesign.com/guestfiles/oda_file_converter）
@@ -18,6 +20,13 @@ oda_install:
   max_mb: 300
   signer: "OPEN DESIGN ALLIANCE"
   timeout_s: 60
+
+# LibreDWG 读图通道（2026-10-22，bll/dwg/libredwg.py）：GPLv3 的开源转换器，只读。Win7 安装包随包带
+# （程序目录 _internal\toolchain\libredwg\），会被自动找到，这一格可以一直空着；要指别处就填 dwg2dxf.exe 或它所在的目录。
+# 转完程序自己过一遍：块属性（玻璃编号、图号）少了一条就整份不用——AutoCAD 2000 格式的图它会丢块属性
+libredwg_path: ""
+# 一份图纸最长等多少秒（54MB 的图实测 6 秒）
+libredwg_timeout_s: 300
 
 # COM 通道：本机装的 CAD（autocad=AutoCAD.Application / zwcad=中望 / gcad=浩辰）
 com:

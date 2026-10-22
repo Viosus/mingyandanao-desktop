@@ -137,15 +137,25 @@ class AboutPanel(QWidget):
         channel = str(cfg.get("channel") or "oda")
         # 2026-09-08：状态按通道真实解析（含自动查找），不再只看 yaml 里填没填
         st = channel_status()
-        if st.get("ok"):
-            src = {"配置": "按配置", "自动找到": "自动找到"}.get(st.get("source") or "", "")
-            oda_state = f"{st.get('exe') or st.get('label')}　（已就绪{'，' + src if src else ''}）"
+        rows: list[tuple[str, str]] = []
+        if st.get("ok") and st.get("channel") == "libredwg":
+            # 2026-10-22：ODA 不在、退到了随包带的 LibreDWG 读图通道（Win7）——「ODA 转换器」那一行照实说 ODA 的现状
+            from bll.dwg.channels import OdaChannel
+
+            oda_ok, oda_why = OdaChannel(cfg).available()
+            oda_state = "已就绪" if oda_ok else f"未就绪：{oda_why or '未配置'}"
+            rows.append(("当前通道", f"{st.get('label')}（只读）"))
+            rows.append(("LibreDWG", st.get("exe") or ""))
         else:
-            oda_state = f"未就绪：{st.get('why') or '未配置'}"
+            if st.get("ok"):
+                src = {"配置": "按配置", "自动找到": "自动找到"}.get(st.get("source") or "", "")
+                oda_state = f"{st.get('exe') or st.get('label')}　（已就绪{'，' + src if src else ''}）"
+            else:
+                oda_state = f"未就绪：{st.get('why') or '未配置'}"
+            rows.append(("当前通道", {"oda": "ODA 转换器", "com": "本机 CAD（COM 自动化）",
+                                      "libredwg": "LibreDWG 读图通道（只读）"}.get(channel, channel)))
         com_cfg = cfg.get("com") or {}
-        return [
-            ("当前通道", {"oda": "ODA 转换器",
-                          "com": "本机 CAD（COM 自动化）"}.get(channel, channel)),
+        return rows + [
             ("ODA 转换器", oda_state),
             ("COM 目标 CAD", {"autocad": "AutoCAD", "zwcad": "中望 CAD",
                               "gcad": "浩辰 CAD"}.get(

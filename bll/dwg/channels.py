@@ -1,5 +1,8 @@
 """DWG 读写双通道适配器：ODA File Converter CLI（oda）＋ 本机 CAD 的 COM 自动化（com）。
 
+2026-10-22 起还有第三条：LibreDWG 读图通道（libredwg，只读，Win7 安装包随包带），见 `bll/dwg/libredwg.py`；
+本模块只在 `get_channel` / `auto_channel` 里挑它（ODA 不在时）。
+
 定位：
 - 上层（读图、编号图生成、AI 工具、设置页）只认 `DwgChannel` 这一个接口，换通道不改调用方；
   ezdxf 只会 DXF，DWG 的进出全靠本模块把 DWG↔DXF 摆渡过去。
@@ -803,27 +806,45 @@ class NullChannel(DwgChannel):
 
 # ---------- 选型 ----------
 
+def _libredwg(conf: dict) -> DwgChannel | None:
+    """LibreDWG 读图通道（Win7 安装包随包带，见 `bll/dwg/libredwg.py`）；本机没有就是 None。"""
+    from bll.dwg.libredwg import LibreDwgChannel
+
+    lib = LibreDwgChannel(conf)
+    return lib if lib.available()[0] else None
+
+
 def get_channel(cfg: dict | None = None) -> DwgChannel:
-    """按 config/dwg.yaml 的 channel 取通道：oda / com / auto。
+    """按 config/dwg.yaml 的 channel 取通道：oda / com / libredwg / auto。
 
     配置写错不抛异常——返回 NullChannel，让设置页能把中文原因显示出来。
+    **`oda`（模板缺省）而 ODA 找不到时退到 LibreDWG 读图通道**（2026-10-22 用户「只要保证 win7 可以读 cad」）：
+    Win7 上官网的 ODA 起不来、旧版又下不到，那几台机器的 dwg.yaml 写的都是 `oda`；本机没有 LibreDWG
+    （Win10 安装包不带）就照旧交 ODA 通道，原因还是 ODA 那一句。
     """
     conf = cfg if cfg is not None else load_dwg_config()
     picked = str(conf.get("channel") or "oda").strip().lower()
     if picked == "oda":
-        return OdaChannel(conf)
+        oda = OdaChannel(conf)
+        if oda.available()[0]:
+            return oda
+        return _libredwg(conf) or oda
     if picked == "com":
         return ComChannel(conf)
+    if picked == "libredwg":
+        from bll.dwg.libredwg import LibreDwgChannel
+
+        return LibreDwgChannel(conf)
     if picked in ("auto", ""):
         return auto_channel(conf)
     return NullChannel(
         f"config/dwg.yaml 里的 channel 填的是「{picked}」，不认识，"
-        "只认 oda（ODA 转换器）与 com（本机 CAD）。"
+        "只认 oda（ODA 转换器）、com（本机 CAD）、libredwg（LibreDWG 读图通道）与 auto。"
     )
 
 
 def auto_channel(cfg: dict | None = None) -> DwgChannel:
-    """自动挑：先 ODA（不依赖 CAD、更稳），再 CAD；都不行返回 NullChannel。"""
+    """自动挑：先 ODA（不依赖 CAD、更稳），再 CAD，再 LibreDWG（只读）；都不行返回 NullChannel。"""
     conf = cfg if cfg is not None else load_dwg_config()
     oda = OdaChannel(conf)
     oda_ok, oda_why = oda.available()
@@ -833,6 +854,9 @@ def auto_channel(cfg: dict | None = None) -> DwgChannel:
     com_ok, com_why = com.available()
     if com_ok:
         return com
+    lib = _libredwg(conf)
+    if lib is not None:
+        return lib
     return NullChannel(
         f"{_NO_CHANNEL_HINT}\n转换器通道：{oda_why}\nCAD 通道：{com_why}"
     )

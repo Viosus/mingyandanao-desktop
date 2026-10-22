@@ -82,7 +82,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from bll.dwg.dxf_reader import strip_text_codes
-from bll.dwg.geom import anchor, dwg_params, flip, tags_of, xy
+from bll.dwg.geom import anchor, dropped_tch, dwg_params, flip, tags_of, xy
 from bll.dwg.pdf_scale import is_scale_pair
 
 log = logging.getLogger(__name__)
@@ -443,6 +443,7 @@ def read_sheet_index(path: str | Path, *, doc=None, params: dict | None = None
                 _place_insert(e, cfg, owners_of, out)
 
     _collect_conflicts(out)
+    proxy += dropped_tch(doc)                   # LibreDWG 转的图里天正实体不输出，数在类表上（2026-10-22）
     out.note = _summary(out, proxy)
     if proxy:
         out.unreadable.append(

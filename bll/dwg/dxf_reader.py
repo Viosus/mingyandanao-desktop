@@ -144,6 +144,9 @@ def read_dxf(path: str | Path, *, doc=None) -> DrawingDoc:
                     dim_text.space = space_name
                     out.texts.append(dim_text)
 
+    from bll.dwg.geom import dropped_tch       # 局部 import：geom 的 tags_of 反过来 import 本模块
+
+    proxy += dropped_tch(doc)                   # LibreDWG 转的图里天正实体不输出，数在类表上（2026-10-22）
     if proxy:
         out.warnings.append(
             f"图里有 {proxy} 个天正/代理实体（TCH_* 之类），它们的文字读不出来——"

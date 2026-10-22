@@ -164,6 +164,11 @@ def pytest_configure(config):
     from bll.dwg import oda_install as _oda_install
 
     _oda_install.block_network("测试不联网，这里不去 ODA 官网。")
+    # LibreDWG 读图通道（2026-10-22）：测试全程不自动找它——开发机取回过 packaging/win7/libredwg/ 的话，
+    # 「ODA 不在」那几条用例会悄悄走到它上面去。要测的用例在配置里明写 libredwg_path（或自己打开 AUTO_FIND）
+    from bll.dwg import libredwg as _libredwg
+
+    _libredwg.AUTO_FIND = False
     # 侧栏「ERP」（2026-10-15）：测试全程不起 Edge、不交给默认浏览器（要看命令的用例自己打开 `LAUNCH_ENABLED`
     # 并换掉 `_popen` / `_startfile`）
     from bll import erp_web as _erp_web

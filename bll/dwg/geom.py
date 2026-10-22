@@ -89,6 +89,34 @@ def tags_of(insert) -> dict[str, str]:
     return out
 
 
+def dropped_tch(doc) -> int:
+    """转换时根本没进 DXF 的天正实体有几个（2026-10-22，LibreDWG 读图通道）。
+
+    读图那几处靠数 `ACAD_PROXY_ENTITY` / `TCH_*` 来说「图里有 N 个天正对象读不出来」——ODA 把天正实体写成
+    代理实体，数得到；**LibreDWG 不输出它们**，照老办法数是 0，那句如实交代就悄悄没了。它们的数还在 DXF 的
+    类表里（`TCH_DIMENSION2` 这类实体类的 instance_count，实测 220 个对 ODA 的 220 个代理实体）。
+    所以：类表里 `TCH_*` 实体类有实例、而整份文档里**一个代理实体都没有**时，回类表上的数；
+    ODA 的结果（有代理实体）回 0，读图那几处照老办法数，两边不会加重。类表读不了回 0。
+    这个数含块定义里的（ODA 那边只数图面上的），所以两条通道报的数可能不一样，都是图上真有的。
+    """
+    try:
+        total = 0
+        for c in doc.classes:
+            d = c.dxf
+            name = str(d.get("name", "") or "").upper()
+            if name.startswith("TCH_") and d.get("is_an_entity", 0):
+                total += max(0, int(d.get("instance_count", 0) or 0))
+        if total <= 0:
+            return 0
+        for e in doc.entitydb.values():
+            t = e.dxftype()
+            if t.startswith("ACAD_PROXY") or t.startswith("TCH_"):
+                return 0
+        return total
+    except Exception:  # noqa: BLE001 - 类表 / 实体库读不了就按没有算，不拖垮读图
+        return 0
+
+
 def new_doc(version: str):
     """按版本号新建一份 DXF 文档（ezdxf，`setup=True`）。
 

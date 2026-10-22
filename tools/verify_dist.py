@@ -29,6 +29,9 @@
      Win7 SP1 自带清单（`WIN7_SYSTEM_DLLS`）。延迟导入的缺口只记提醒（用到才加载）。
      Win7 另按**函数名**查一遍（`WIN8_ONLY_FUNCTIONS`）：DLL 在、函数是 Win8 以后才有的，
      静态导入判没过、延迟导入记提醒——光看 DLL 名会放过 cryptography 45 那一类（0.13.0 放行审查出）。
+6. **Win7：LibreDWG 读图通道**（2026-10-22）：`_internal/toolchain/libredwg/` 里三个程序文件与两份源码包的
+   sha256 对、许可证全文与测试图纸在（判据是 `tools/fetch_libredwg.check` 那一份）。它们在 Win7 上起不起得来，
+   上一项 DLL 闭包已经一起扫过。
 
 查完往包里写一份 `_internal/verify_stamp.json`（结果、提交、build_info 与 ERPF.exe 的 SHA-256）。
 `tools/publish_release.py` 的放行审要求这份戳在、结果是通过、而且和眼前这个包对得上
@@ -520,9 +523,26 @@ def verify(dist: Path, variant: str, repo: Path, selftest: bool = True) -> tuple
     for w in warnings:
         lines.append(f"[提醒] {w}")
 
+    # 6 Win7：随包带的 LibreDWG 读图通道（2026-10-22，Win7 上装不了官网的 ODA）——三个程序文件与两份源码包的
+    # sha256、许可证全文与测试图纸都得在；DLL 闭包上面那一项已经顺手查过它们在 Win7 上起不起得来
+    if variant == "win7":
+        problems = libredwg_problems(dist)
+        record("libredwg", not problems,
+               "LibreDWG 读图通道齐了" if not problems else "LibreDWG 读图通道：" + "；".join(problems))
+
     stamp = make_stamp(dist, variant, failed, checks)
     write_stamp(dist, stamp)
     return stamp, lines
+
+
+def libredwg_problems(dist: Path) -> list:
+    """包里 `toolchain/libredwg/` 缺什么、哪份哈希不对（空表 = 齐了）。判据就是 `fetch_libredwg.check` 那一份。"""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("_fetch_libredwg", str(Path(__file__).with_name("fetch_libredwg.py")))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.check(_internal(Path(dist)) / "toolchain" / "libredwg")
 
 
 def build_parser() -> argparse.ArgumentParser:

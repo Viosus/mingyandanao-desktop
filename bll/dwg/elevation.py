@@ -825,6 +825,10 @@ def read_elevations(doc, *, path: str = "", params: dict | None = None,
     if flat is None:
         say("正在进图块里抽填充、标注和文字")
         flat = flatten(doc, params, should_stop)
+    if not flat.proxies:
+        from bll.dwg.geom import dropped_tch
+
+        flat.proxies = dropped_tch(doc)         # LibreDWG 转的图里天正实体不输出，数在类表上（2026-10-22）
     out.stats = {"hatches": len(flat.hatches), "dims": len(flat.dims), "texts": len(flat.texts),
                  "proxies": flat.proxies, "skipped": flat.skipped}
     if flat.proxies:

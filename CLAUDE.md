@@ -938,6 +938,21 @@
   **真跑过**：下载、跳转、签名在开发机上对官网跑过（ODAFileConverter_QT6_vc16_amd64dll_27.9.msi，33 MB，5.6 秒，签名 Valid）。
   **没验的**：真 msiexec 那一段与装完自动认上（要一台没装 ODA 的机器）。客户文档《CAD通道装机指引》第二节加了「0. 一键下载安装」，
   手工装的 1～5 步留着给 Win7 与连不上官网的机器。测试 `tests/test_oda_install.py`。
+  （2026-10-22 起 Win7 不再手工装 ODA，见下一条。）
+
+- **Win7 读图：随 Win7 安装包带 GNU LibreDWG 当只读通道（2026-10-22 用户：「win7不能下oda convertor的问题有办法解决嘛？」
+  →「只要保证win7可以读cad就行了」）**。查实给 Win7 换旧版 ODA 这条路没了：官网只发 Qt6 版，能在 Win7 上跑的 Qt5 旧版
+  （23.x～24.x）当天实查一律 301 到 ODA 会员登录页；随包带 ODA 又违它的协议。LibreDWG 是 GPLv3、单独一个程序，我们只按命令行调
+  `dwg2dxf.exe`、交换文件，随包带它连同源码与许可证是合法的。代码 `bll/dwg/libredwg.py`，代码地图 `docs/claude/平台/14-图纸与CAD.md`
+  一节末「Win7 读图」。**实测**：21 份真实图纸（AutoCAD 2000～2018，最大 54MB）ODA 与 LibreDWG 各转一遍、经我们的读图链路比，
+  夜间版 0.14.8612 上 20 份文字、图号、小图、玻璃片、孔与门夹、S1 立面图 304 块逐项一样；0.14 稳定版在 S1 立面图上崩，所以钉夜间版。
+  **别退回去的**：① AutoCAD 2000 格式它丢块属性（一份图少 2808 条、玻璃少 1 种）——转完流式数一遍，块定义里有、引用上没有的属性
+  有一条就**整份不交**（ODA 的结果这个数全是 0）；② 2007 起的 DXF 长文字被它切在半个汉字上，转完把半个字挪回去（只动这一种）；
+  ③ 天正实体它不输出，读图四处的「图里有 N 个天正对象读不出来」由 `geom.dropped_tch` 从类表补数；④ **只读**，设置页「测试转换」
+  读随包 `probe.dwg`；⑤ 配置写 `oda` 而 ODA 找不到才退到它，Win10 包不带它、行为不变；测试会话 `libredwg.AUTO_FIND = False`；
+  ⑥ 二进制与源码包不进 git，`tools/fetch_libredwg.py` 按钉死的 sha256 取回（`build_win7.ps1` 自动跑，缓存 `C:\erpf7\cache\libredwg`
+  别清——夜间版发布页可能被删），spec 与 `verify_dist --variant win7` 各核一遍；**源码包随安装包发**（GPL / LGPL 的要求）。
+  **没验的**：Win7 真机（导入表只有 kernel32 / msvcrt / 包里两个 DLL）；R14 及更早格式。测试 `tests/test_libredwg_channel.py`。
 
 - **图纸放进转换框也要能选「合同」版式（2026-09-22 用户「CAD 文件一旦放进转化框，就没有了转化成
   excel 合同的选项。现在是要这个选项，因为 CAD 里面的信息很多是要写进合同的」）**。前一天把图纸转
