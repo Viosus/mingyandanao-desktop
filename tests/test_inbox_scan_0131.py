@@ -54,7 +54,8 @@ def test_the_background_check_goes_in_card_order(page, monkeypatch):
     from bll.widgets import card_text
 
     real_sort = card_text.sort_orders
-    monkeypatch.setattr(card_text, "sort_orders", lambda orders, key=None: list(reversed(real_sort(orders, key))))
+    monkeypatch.setattr(card_text, "sort_orders",
+                        lambda orders, key=None, **kw: list(reversed(real_sort(orders, key, **kw))))
     got: list = []
     monkeypatch.setattr(page.inbox_board, "scan", lambda ids: got.append(list(ids)))
     page.refresh()
