@@ -224,12 +224,15 @@ class DraftBoard(QObject):
         names = [str(f.get("path") or "") for f in st.get("files") or []]
         if str(path) in names and len(plans) == len(names):
             plans = [p for p, n in zip(plans, names) if n != str(path)]
-        try:
-            from pathlib import Path
+        from pathlib import Path
 
-            Path(str(path)).unlink()
-        except OSError:
-            pass
+        for gone in (str(path), cd.companion_of(path)):     # 旁边那份编号对照图一起拿掉
+            if not gone:
+                continue
+            try:
+                Path(gone).unlink()
+            except OSError:
+                pass
         if files:
             st["files"] = files
             self._states[oid] = st

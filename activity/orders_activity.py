@@ -3823,9 +3823,23 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 said = f"存不下这份草稿：{errtext.said(exc)}"
                 self._hint.setText(said)
                 return said
-        return self._register_draft(oid, no, str(dest), path)
+        # 草稿旁边有编号对照图（原文带图纸、程序数出了孔或门夹，`bll/dwg/bubbles`）：一起带过去、一起登记
+        extra = ""
+        from bll.formats.contract_draft import companion_of
 
-    def _register_draft(self, oid: int, no: str, dest: str, draft_path: str) -> str:
+        bubbles = companion_of(path)
+        if bubbles:
+            from bll.dwg.bubbles import companion_path
+
+            target = companion_path(dest)
+            try:
+                shutil.copyfile(bubbles, target)
+                extra = str(target)
+            except OSError as exc:
+                _log.warning("编号对照图没跟着带过去：%r", exc)
+        return self._register_draft(oid, no, str(dest), path, extra=extra)
+
+    def _register_draft(self, oid: int, no: str, dest: str, draft_path: str, *, extra: str = "") -> str:
         from activity import upload_tasks
 
         def job(conn, report):
@@ -3837,7 +3851,13 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             fid = fn(conn, dest, **kwargs)
             if fid is None:
                 return False, "没存进本单：登记这份合同时出错了。", False
-            return True, f"已存进合同号「{no}」名下并上云：{Path(dest).name}。", True
+            said = f"已存进合同号「{no}」名下并上云：{Path(dest).name}。"
+            if extra:
+                if fn(conn, extra, order_id=int(oid), doc_kind="converted") is None:
+                    said += "编号对照图没存进去：登记时出错了。"
+                else:
+                    said += f"编号对照图：{Path(extra).name}。"
+            return True, said, True
 
         outcome: list = []
 

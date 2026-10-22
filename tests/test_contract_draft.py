@@ -181,6 +181,25 @@ def test_nothing_to_convert_and_switched_off(db, model) -> None:
     assert model["plan"] == 0
 
 
+def test_the_bubbles_pdf_follows_the_draft_name(db, model, monkeypatch) -> None:
+    """原文带图纸时 `render_plan` 在临时名旁边放一份编号对照图（`bll/dwg/bubbles`）：草稿改名时它跟着改名、记进说明。"""
+    from bll.dwg.bubbles import companion_path
+    from bll.formats import any_export
+
+    def render(p, *, conn=None, out_path=None, filled=None):
+        Path(out_path).write_bytes(b"xlsx")
+        companion_path(out_path).write_bytes(b"%PDF-1.4")
+        return str(out_path), "已出好"
+
+    monkeypatch.setattr(any_export, "render_plan", render)
+    oid = add_order(db, contract_no="JX-B")
+    add_file(db, oid, "图纸.dwg", kind="dwg", created_at="2026-10-20 09:00:00")
+    f = cd.make(db, oid, now=_now()).meta["files"][0]
+    assert Path(f["bubbles"]) == companion_path(f["path"]) and Path(f["bubbles"]).is_file()
+    assert cd.companion_of(f["path"]) == f["bubbles"]
+    assert not list(cd.draft_dir(oid).glob("*.part*"))              # 临时名一个都没留
+
+
 def test_forget_removes_the_draft(db, model) -> None:
     oid = add_order(db)
     add_file(db, oid, "资料.xlsx", created_at="2026-10-20 09:00:00")

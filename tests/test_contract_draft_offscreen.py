@@ -163,6 +163,31 @@ def test_save_into_the_order_registers_it_and_drops_the_draft(page, monkeypatch)
     assert page._inbox_panel._draft_box.isHidden()                                 # noqa: SLF001
 
 
+def test_save_carries_the_bubbles_pdf_along(page, monkeypatch) -> None:
+    """草稿旁边有编号对照图：存进本单时一起带过去、一起登记（converted），草稿那一份一起拿掉。"""
+    from bll.dwg.bubbles import companion_path
+    from bll.formats import any_export
+    from bll.store import blobs
+
+    def render(p, *, conn=None, out_path=None, filled=None):
+        Path(out_path).write_bytes(b"xlsx")
+        companion_path(out_path).write_bytes(b"%PDF-1.4")
+        return str(out_path), "已出好"
+
+    monkeypatch.setattr(any_export, "render_plan", render)
+    monkeypatch.setattr(blobs, "upload_file", lambda *a, **k: (None, "云存储没配"), raising=False)
+    page.refresh()
+    page.enter_folder(page.oid)
+    _app.processEvents()
+    f = page.contract_drafts.state(page.oid)["files"][0]
+    said = page._draft_save(f["path"])                                              # noqa: SLF001
+    saved = [r for r in _file_rows(page) if r["doc_kind"] == "converted"]
+    names = sorted(Path(r["src_path"]).name for r in saved)
+    assert len(saved) == 2 and any(n.endswith("_编号对照.pdf") for n in names), (said, names)
+    assert "编号对照图" in said
+    assert not Path(f["bubbles"]).exists()
+
+
 def test_a_draft_edited_in_excel_is_saved_as_edited(page, monkeypatch) -> None:
     """人在 Excel 页改过草稿再存进本单：照人改的那份原样存，不按模型那一份重新渲染（会盖掉人改的）。"""
     import os

@@ -293,16 +293,19 @@ def make(conn, order_id: int, *, cfg: dict | None = None, should_stop=None, forc
             continue
         final = d / name
         os.replace(path, final)
+        # 原文带图纸、程序数出了孔或门夹时，`render_plan` 在临时名旁边放了一份编号对照图（`bll/dwg/bubbles`）：跟着改名
+        bubbles = _move_companion(path, final)
         asks = [label for key, label, value in getattr(plan, "asks", [])
                 if not str(filled.get(key) or value or "").strip()]
-        files.append({"name": name, "path": str(final), "asks": asks, "mtime": _mtime(final)})
+        files.append({"name": name, "path": str(final), "asks": asks, "mtime": _mtime(final),
+                      "bubbles": bubbles})
     if not files:
         reason = next((str(getattr(p, "note", "") or "") for p in plans if str(getattr(p, "note", "") or "")), "")
         out.status, out.why = "failed", reason or (notes[0] if notes else "没填出这份合同。")
         return _remember_failed(out, fp, layout)
     # 旧草稿里这一轮没再出的那几份删掉（委外单少了一张之类）
-    keep = {f["name"] for f in files}
-    for p in d.glob("合同草稿_*.xlsx"):
+    keep = {f["name"] for f in files} | {Path(f["bubbles"]).name for f in files if f.get("bubbles")}
+    for p in list(d.glob("合同草稿_*.xlsx")) + list(d.glob("合同草稿_*.pdf")):
         if p.name not in keep:
             try:
                 p.unlink()
@@ -316,6 +319,38 @@ def make(conn, order_id: int, *, cfg: dict | None = None, should_stop=None, forc
         _log(f"写不下说明 {order_id}: {exc!r}")
     out.status, out.meta, out.plans = "ready", meta, good
     return out
+
+
+def companion_of(path) -> str:
+    """这一份草稿旁边的编号对照图（没有回空串）。"""
+    try:
+        from bll.dwg.bubbles import companion_of as _of
+
+        return _of(path)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _move_companion(tmp, final) -> str:
+    """临时名旁边那份编号对照图挪到正式名旁边。没有回空串。"""
+    try:
+        from bll.dwg.bubbles import companion_path
+    except Exception:  # noqa: BLE001
+        return ""
+    src, dest = companion_path(tmp), companion_path(final)
+    if not src.is_file():
+        try:
+            if dest.is_file():
+                dest.unlink()           # 这一份没出对照图：上一回那份说的是上一回的草稿
+        except OSError:
+            pass
+        return ""
+    try:
+        os.replace(src, dest)
+    except OSError as exc:
+        _log(f"挪不动编号对照图 {src}: {exc!r}")
+        return ""
+    return str(dest)
 
 
 def _mtime(path) -> float:
