@@ -31,6 +31,10 @@ build_system_prompt_ex（原先另有一个只回二元组的 `build_system_prom
 2026-10-15 用户：「不要出现任何关于ai的工作状况的提醒文字」（铁律 12 延伸）——`notice` 旁白删了三句：
 知识页裁掉了几页（只进 stderr 与回执）、分流口径没读进来（只进 [route] 日志）、回答里的标准号是凭记忆说的
 （`_unseen_standards_note` 整个删了）；提示词文件找不到那句只剩「找不到提示词文件 prompt_chat.md。」。
+
+依据表（2026-10-21，用户调研黑湖科技的数据 Agent 之后拍板「可以全做」）：模型正常答完、这一轮只读工具交回了成列记录时，
+`_offer_evidence` 在 done 之后发一个 `file_ready`，把那些记录原样摆成一份 xlsx（`bll/ai/evidence_table.py`），
+对话页在回答下面摆一张文件卡。读的是这一轮交给模型的工具结果，模型那一侧一个字不变（不说附了表，前缀缓存不动）。
 """
 
 from __future__ import annotations
@@ -415,9 +419,12 @@ class ChatService:
     """无 UI 依赖的对话内核（bll 层；Qt 线程包装见 bll/ai/stream.py）。"""
 
     def __init__(self, db_path: str | None = None, cfg: dict | None = None,
-                 should_stop=None) -> None:
+                 should_stop=None, tool_names: dict | None = None) -> None:
         self._db_path = db_path
         self._cfg = cfg  # None = 每次调用现读 config/llm.yaml
+        #: 工具的中文名（对话页工具条那一份 `ToolStrip._NAME_ZH`，由界面层交进来——bll 不许 import ui，铁律 9）。
+        #: 只给「依据」表（`bll/ai/evidence_table.py`）的「说明」页用；没给就照工具码写
+        self.tool_names = dict(tool_names or {})
         # 可选的中断查询函数（UI 的「停止」按钮接这里）：返回 True 即尽快收笔。
         # 只在分片之间与工具轮之间检查——不硬杀 HTTP 连接，避免留下半截状态。
         self._should_stop = should_stop
@@ -1123,6 +1130,7 @@ class ChatService:
             final = sanitize_reply(result.content) or "（模型没有返回内容）"
             on_event("done", final)
             self._finish(state, final)
+            self._offer_evidence(state, final, on_event)
             return None
 
     def _process_queue(self, state: TurnState, on_event) -> bool:
@@ -1298,6 +1306,25 @@ class ChatService:
             # 只显示「执行中…」，干成没干成一个字都没有。
             on_event("tool_result", {"name": call.name, "result": result})
         return result
+
+    def _offer_evidence(self, state: TurnState, final: str, on_event) -> None:
+        """这一轮查库得来的成列记录原样摆成一份 xlsx，在回答下面附一张文件卡（2026-10-21，`bll/ai/evidence_table.py`）。
+
+        只在模型正常答完时附（停了、出错、撞上调用上限都不附），**排在 done 之后**：卡片摆在回答下面。
+        读的是这一轮交给模型的那些工具结果，模型那一侧一个字不变。永不抛：附不上不该把一轮答完的对话说成出错。"""
+        if on_event is None:
+            return
+        try:
+            from bll.ai import evidence_table
+
+            item = evidence_table.offer(state.messages, user_text=state.user_text, final=final,
+                                        mode=state.mode,
+                                        tool_names=getattr(self, "tool_names", None))
+        except Exception as exc:  # noqa: BLE001 - 依据表是旁路
+            print(f"[evidence] 这一轮的依据表没写成: {exc!r}", file=sys.stderr, flush=True)
+            return
+        if item:
+            on_event("file_ready", item)
 
     def _finish(self, state: TurnState, final: str) -> None:
         self._remember_groups(state)
