@@ -280,6 +280,42 @@ def statement_min_area(prof: dict | None = None) -> float:
     return m if 0 < m <= _MAX_MIN_AREA else 0.0
 
 
+# ---------------------------------------------------------------- 报价口径
+
+#: 报价那一段的数字项（本厂资料 `quote.*`）：键 → (下限, 上限)；超出范围、写错、写成布尔一律当没配
+_QUOTE_NUMBERS = {
+    "min_area_m2": (0, _MAX_MIN_AREA),        # 起算面积：单片不足这么多的按这么多算
+    "start_price": (0, 10_000_000),           # 整单起步价（元）
+    "max_discount_percent": (0, 100),         # 销售在列表价上最多让几个百分点（底价 = 列表价 × (1 − 这个 / 100)）
+}
+
+
+def quote_settings(prof: dict | None = None) -> dict:
+    """报价口径（本厂资料 `quote` 段，2026-10-21 独立报价功能）。
+
+    `min_area_m2`、`start_price`、`max_discount_percent`，没配 / 配错就不在返回里（调用方按「没有这一条」处理：
+    不设起算面积、不设起步价、底价等于列表价）。报价单上的条款（有效期、付款…）跟报价单导出一起加，
+    没有消费方之前不摆旋钮。
+    **只有真填过的本厂资料才算数**（同 `contract_wording`）。只看本机这份、不去服务器取——
+    报价一改参数就重算，不能每次都等网络。
+    """
+    prof = profile() if prof is None else prof
+    got = prof.get("quote") if value_of("name", prof) else None
+    got = got if isinstance(got, dict) else {}
+    out: dict = {}
+    for key, (lo, hi) in _QUOTE_NUMBERS.items():
+        value = got.get(key)
+        if value is None or isinstance(value, bool):
+            continue
+        try:
+            num = float(value)
+        except (TypeError, ValueError):
+            continue
+        if lo <= num <= hi and num == num:
+            out[key] = num
+    return out
+
+
 # ---------------------------------------------------------------- 合同话术
 
 def contract_wording(legacy: dict | None = None, *, fetch: bool = True) -> dict:

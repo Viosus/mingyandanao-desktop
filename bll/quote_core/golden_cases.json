@@ -1,0 +1,112 @@
+{
+  "core_version": "1",
+  "note": "全是编出来的数。改期望值之前先想清楚算法为什么变了，变了就把 version.CORE_VERSION 加一，两边一起同步。",
+  "cases": [
+    {
+      "name": "两种玻璃：价目表一行 + 成本模型兜底 + 延米磨边 + 按孔 + 铁架",
+      "items": [
+        {"key": "1", "glass_no": "GL-01", "config": "6超白钢+12A+6LowE钢", "width_mm": "1200", "height_mm": "1800", "qty": 20, "holes": 2},
+        {"key": "2", "glass_no": "GL-02", "config": "8白玻钢化", "width_mm": "900", "height_mm": "2100", "qty": 10}
+      ],
+      "tables": {
+        "book": {"id": 1, "name": "通用"},
+        "items": [{"id": 12, "product_config": "6超白钢+12A+6LowE钢", "unit_price": 285.0}],
+        "rules": [
+          {"id": 31, "name": "精磨四边", "kind": "per_meter", "amount": 3, "condition_json": "{}"},
+          {"id": 32, "name": "打孔", "kind": "per_hole", "amount": 5, "condition_json": "{\"config_pattern\": \"LowE\"}"}
+        ],
+        "cost_cells": [{"charge": "raw_glass", "glass": "白玻", "thickness_mm": 8, "amount": 1900, "rule_id": 901}],
+        "cost_params": {"enabled": true, "density_t_per_m3": 2.5, "breakage_rate": 0.97, "yield_rate_default": 0.85,
+                        "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000, "factor": 0.5}]}
+      },
+      "params": {"whole_items": [{"key": "rack", "name": "铁架", "amount": 400}]},
+      "expect": {
+        "total": "15194.20",
+        "nodes": {"item:1": "12872.00", "item:1:base": "12312.00", "item:1:rule:31": "360.00", "item:1:rule:32": "200.00",
+                  "item:2": "1922.20", "item:2:unit_price": "92.18", "item:2:base": "1742.20", "item:2:area": "18.9000"}
+      }
+    },
+    {
+      "name": "同上，本单把 GL-01 单价改成 255",
+      "items": [
+        {"key": "1", "glass_no": "GL-01", "config": "6超白钢+12A+6LowE钢", "width_mm": "1200", "height_mm": "1800", "qty": 20, "holes": 2},
+        {"key": "2", "glass_no": "GL-02", "config": "8白玻钢化", "width_mm": "900", "height_mm": "2100", "qty": 10}
+      ],
+      "tables": {
+        "book": {"id": 1, "name": "通用"},
+        "items": [{"id": 12, "product_config": "6超白钢+12A+6LowE钢", "unit_price": 285.0}],
+        "rules": [
+          {"id": 31, "name": "精磨四边", "kind": "per_meter", "amount": 3, "condition_json": "{}"},
+          {"id": 32, "name": "打孔", "kind": "per_hole", "amount": 5, "condition_json": "{\"config_pattern\": \"LowE\"}"}
+        ],
+        "cost_cells": [{"charge": "raw_glass", "glass": "白玻", "thickness_mm": 8, "amount": 1900, "rule_id": 901}],
+        "cost_params": {"enabled": true, "density_t_per_m3": 2.5, "breakage_rate": 0.97, "yield_rate_default": 0.85,
+                        "profit": [{"thickness_min": 5, "thickness_max": 19, "length_max_mm": 6000, "factor": 0.5}]}
+      },
+      "params": {"whole_items": [{"key": "rack", "name": "铁架", "amount": 400}]},
+      "overrides": {"item:1:unit_price": "255"},
+      "expect": {"total": "13898.20", "nodes": {"item:1": "11576.00", "item:1:unit_price": "255.00"}}
+    },
+    {
+      "name": "员工 Excel 口径：面积不取整再乘",
+      "items": [{"key": "x", "glass_no": "A", "config": "6钢", "width_mm": "3334", "height_mm": "439", "qty": 2}],
+      "tables": {"book": {"id": 1, "name": "通用"}, "items": [{"id": 1, "product_config": "6钢", "unit_price": 370}]},
+      "params": {},
+      "expect": {"total": "1083.08", "nodes": {"item:x:area": "2.9273", "item:x": "1083.08"}}
+    },
+    {
+      "name": "老算法：面积先留两位",
+      "items": [{"key": "x", "glass_no": "A", "config": "6钢", "width_mm": "3334", "height_mm": "439", "qty": 2}],
+      "tables": {"book": {"id": 1, "name": "通用"}, "items": [{"id": 1, "product_config": "6钢", "unit_price": 370}]},
+      "params": {"rounding": "area_first"},
+      "expect": {"total": "1084.10", "nodes": {"item:x:area": "2.93", "item:x": "1084.10"}}
+    },
+    {
+      "name": "两行各 1.005：逐行显示 1.01，合计 2.01，尾差 -0.01",
+      "items": [
+        {"key": "a", "config": "6钢", "width_mm": "1000", "height_mm": "1005", "qty": 1},
+        {"key": "b", "config": "6钢", "width_mm": "1000", "height_mm": "1005", "qty": 1}
+      ],
+      "tables": {"book": {"id": 1, "name": "通用"}, "items": [{"id": 1, "product_config": "6钢", "unit_price": 1}]},
+      "params": {},
+      "expect": {"total": "2.01", "nodes": {"item:a": "1.01", "item:b": "1.01"}, "residual": {"total": "-0.01"}}
+    },
+    {
+      "name": "起算面积按片、面积步长进位",
+      "items": [
+        {"key": "s", "config": "6钢", "width_mm": "300", "height_mm": "400", "qty": 3},
+        {"key": "t", "config": "6钢", "width_mm": "1000", "height_mm": "1100", "qty": 1}
+      ],
+      "tables": {"book": {"id": 1, "name": "通用"}, "items": [{"id": 1, "product_config": "6钢", "unit_price": 100}]},
+      "params": {"min_area_m2": "0.5", "area_step_m2": "0.5"},
+      "expect": {"total": "300.00", "nodes": {"item:s:area": "1.5000", "item:t:area": "1.5000"}}
+    },
+    {
+      "name": "整单起步价与让价",
+      "items": [{"key": "1", "config": "6钢", "width_mm": "1000", "height_mm": "1000", "qty": 1}],
+      "tables": {"book": {"id": 1, "name": "通用"}, "items": [{"id": 1, "product_config": "6钢", "unit_price": 100}]},
+      "params": {"start_price": "300", "discount": "10"},
+      "expect": {"total": "300.00", "nodes": {"pre_total": "90.00"}}
+    },
+    {
+      "name": "缺数量：这一行算不出，合计不给",
+      "items": [
+        {"key": "1", "config": "6钢", "width_mm": "1000", "height_mm": "1000", "qty": 1},
+        {"key": "2", "config": "6钢", "width_mm": "1000", "height_mm": "1000"}
+      ],
+      "tables": {"book": {"id": 1, "name": "通用"}, "items": [{"id": 1, "product_config": "6钢", "unit_price": 100}]},
+      "params": {},
+      "expect": {"total": null, "nodes": {"item:1": "100.00", "item:2": null},
+                 "missing": {"item:2": "料单这一行没写数量", "total": "1 行算不出"}}
+    },
+    {
+      "name": "缺口与门夹按图纸数",
+      "items": [{"key": "d", "config": "10钢", "width_mm": "1000", "height_mm": "2000", "qty": 4, "notches": 1, "clamps": 2}],
+      "tables": {"book": {"id": 1, "name": "通用"}, "items": [{"id": 1, "product_config": "10钢", "unit_price": 100}],
+                 "rules": [{"id": 1, "name": "缺口", "kind": "per_notch", "amount": 15, "condition_json": "{}"},
+                           {"id": 2, "name": "门夹", "kind": "per_clamp", "amount": 10, "condition_json": "{}"}]},
+      "params": {},
+      "expect": {"total": "940.00", "nodes": {"item:d:rule:1": "60.00", "item:d:rule:2": "80.00"}}
+    }
+  ]
+}

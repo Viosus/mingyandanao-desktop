@@ -535,6 +535,53 @@ CREATE TABLE IF NOT EXISTS {name} (
 )
 """
 
+# ── 报价单（2026-10-21 独立报价功能；`bll/quote/store.py`） ──
+# 报价从订单流程里独立出来：一份报价单可以不挂订单（粘贴规格、图纸、手机上新建），客户点头了再转成订单。
+# - `quote_docs`：报价单本身。`inputs_json` 是每一片的输入（`quote_core.QuoteItem.to_dict`，建单时的快照，
+#   料单后来改了不影响已经报出去的价）；`overrides_json` 是本单改动（参数 key → 新值）；`extras_json` 是
+#   整单项与让价；`confirmed_json` 是人点过「已确认」的条目 key。
+# - `quote_versions`：每存一版一行，只增不改。`ledger_json` 是那一版完整的计算明细（`quote_core.Ledger.to_dict`），
+#   `params_json` 是当时的口径快照（舍入、起算面积、价目表编号与名字、算法版本）——价目表后来改了，旧版照样摊得开。
+# 两张都是可选表（`_OPTIONAL_TABLES`）：共库上 `erpf_app` 没有建表权，管理员建之前报价单存不进公司库，
+# 挂在订单上的报价照旧走 `quotes` / `quote_lines`，谁都连得上库。
+_QUOTE_DOCS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL DEFAULT '',
+    customer TEXT NOT NULL DEFAULT '',
+    order_id INTEGER,
+    source TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'draft',
+    owner TEXT NOT NULL DEFAULT '',
+    price_book_id INTEGER,
+    inputs_json TEXT NOT NULL DEFAULT '[]',
+    overrides_json TEXT NOT NULL DEFAULT '{{}}',
+    extras_json TEXT NOT NULL DEFAULT '{{}}',
+    confirmed_json TEXT NOT NULL DEFAULT '[]',
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
+)
+"""
+
+_QUOTE_VERSIONS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_id INTEGER NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    ledger_json TEXT NOT NULL DEFAULT '{{}}',
+    params_json TEXT NOT NULL DEFAULT '{{}}',
+    total_amount REAL,
+    total_area_m2 REAL,
+    pieces INTEGER,
+    needs_input_count INTEGER NOT NULL DEFAULT 0,
+    below_floor INTEGER NOT NULL DEFAULT 0,
+    created_by TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
+)
+"""
+
 # ── 规则中心（2026-10-09，用户：若依弃用、可以建删表；代码地图 docs/claude/平台/25-规则中心.md） ──
 # AI 规则从 `knowledge_pages` 搬出来，一条规则一个身份、内容按版本只增不改（`bll/rules/`）：
 # - `rules`：身份。(owner, slug) 唯一；slug 等于随程序发的某一条时就是那一条在这家公司的改法 / 关法。
@@ -658,6 +705,8 @@ _OPTIONAL_TABLES: dict[str, str] = {
     "knowledge_pages": _KNOWLEDGE_PAGES_TABLE_SQL,       # 2026-09-26 公司知识页
     "knowledge_vectors": _KNOWLEDGE_VECTORS_TABLE_SQL,   # 同日预留给第三期
     "inbox_facts": _INBOX_FACTS_TABLE_SQL,               # 2026-09-28 AI 收件箱：模型读到的
+    "quote_docs": _QUOTE_DOCS_TABLE_SQL,                 # 2026-10-21 独立报价功能：报价单
+    "quote_versions": _QUOTE_VERSIONS_TABLE_SQL,         # 同上：报价单每一版的计算明细
 }
 
 _TABLES: dict[str, str] = {

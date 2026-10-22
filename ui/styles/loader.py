@@ -69,8 +69,9 @@ PAGE_STYLES: dict[str, str] = {
 }
 
 # 组件级 qss（按顺序拼在 base 之后）。brain = 两页共用的小控件（ui/widgets/brain/）；
-# details_table = 「详细信息」那种表（ui/widgets/details_table.py，2026-10-12）
-WIDGET_STYLES: tuple[str, ...] = ("buttons", "menus", "brain", "details_table")
+# details_table = 「详细信息」那种表（ui/widgets/details_table.py，2026-10-12）；
+# formula_tree = 报价页的计算明细树（ui/widgets/formula_tree.py，2026-10-21）
+WIDGET_STYLES: tuple[str, ...] = ("buttons", "menus", "brain", "details_table", "formula_tree")
 
 
 def _shift(hex_color: str, mode: str, percent: int) -> str:

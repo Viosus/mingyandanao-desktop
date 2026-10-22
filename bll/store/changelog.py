@@ -41,6 +41,14 @@ ACTION_ZH = {
     # 2026-10-14 报价页「删除选中」与明言AI 的 price_rows_delete（`bll/pricing/engine.delete_price_rows`，只给管理员）：
     # 字段 = 价目行 / 加价规则、改前 = 配置或名称（不记单价，更改记录谁都看得到）
     "delete_price_row": "删除价目行",
+    # 2026-10-21 独立报价功能（`bll/quote/service.py`）。**不记价钱**（更改记录谁都看得到）：字段 = 改的是哪一格，
+    # 改前改后留空；价钱在那一版的计算明细里，按看价权限看
+    "quote_create": "新建报价单",
+    "quote_version_save": "存报价单版本",
+    "quote_param_change": "报价单本单改动",
+    "quote_confirm_item": "确认报价条目",
+    "quote_to_order": "报价单转订单",
+    "quote_delete": "删除报价单",
     "inbox_answer": "收件箱补答",
     # 2026-10-04：驳回一条待确认的规则提议（字段 = 标题、改后 = 正文）。2026-10-05：原先「别的电脑迁移旧规则时
     # 按正文跳过」的那个读者随迁移删了（D14）；现在读这几笔的是收件箱 `bll/inbox/answers._gone_fate` 与更改记录

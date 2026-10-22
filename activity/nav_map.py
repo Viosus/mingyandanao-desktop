@@ -3,7 +3,8 @@
 用户定的侧栏：首页、资源（原接单）、明言AI、整理（原格式）、核对、知识库、客户、会话记录，
 最下面是设置与头像。**旧的 12 个页面 key 一个都不删**（它们是 AI 侧的对外契约，
 `activity/ui_actions.py` 锁着；2026-10-08 起 kb 页没了，key 落到 dict 页），不在侧栏上的六页收进相关位置：
-- 报价、交付 → 资源（报价在项目文件夹里，交付在资源的「更多」里）；
+- 交付 → 资源（交付在资源的「更多」里）；报价 2026-10-21 起是侧栏上自己的一项（独立报价功能，
+  用户「报价应该是一个单独的功能」），不再收在资源下面；
 - 词典与话术库 → 知识库（顶上一排页签）；
 - 关于 → 设置（设置里的一组）；
 - Excel 编辑、表单 → 按需打开的「过路页」，**高亮留在打开它的那一项上**
@@ -22,6 +23,7 @@ NAV_SECTIONS = (
     ("", (("home", "首页", "home"),
           ("todos", "待办", "todo"),
           ("orders", "资源", "folder"),
+          ("pricing", "报价", "tag"),
           ("chat", "明言AI", "eye"))),
     ("文件与知识", (("format", "整理", "convert"),
                 ("check", "核对", "check"),
@@ -43,7 +45,7 @@ SIDEBAR_KEYS = tuple(k for _t, items in NAV_SECTIONS for k, _l, _i in items) + \
     tuple(k for k, _l, _i in NAV_BOTTOM)
 
 #: 收进别处的页面 → 它归哪一项亮着
-FOLDED_OWNER = {"pricing": "orders", "deliver": "orders", "dict": "kb", "about": "settings"}
+FOLDED_OWNER = {"deliver": "orders", "dict": "kb", "about": "settings"}
 
 #: 过路页：谁打开的就留在谁那一项上
 TRANSIENT = frozenset({"excel", "form"})

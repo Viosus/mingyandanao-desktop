@@ -473,11 +473,13 @@ def test_settings_and_pricing_navs_have_no_collapse_button(win) -> None:
     """2026-09-25 用户推翻第 3 条在这两页上的做法：「设置里面的收起展开功能完全没用，删掉」。
 
     这一列只摆分组按钮：没有「收起 / 展开」那颗键，也没有 toggle / is_open 那套接口
-    （留着接口而没有键，等于一个谁也点不到的功能）。
+    （留着接口而没有键，等于一个谁也点不到的功能）。报价页 2026-10-21 起顶上是一排胶囊页签、
+    没有这一列了（独立报价功能），只剩设置页。
     """
     from PySide6.QtWidgets import QPushButton
 
-    for key in ("settings", "pricing"):
+    assert not hasattr(win._pages["pricing"], "_nav")   # noqa: SLF001
+    for key in ("settings",):
         page = win._pages[key]                 # noqa: SLF001
         rail = page._nav                       # noqa: SLF001
         texts = [b.text() for b in rail.findChildren(QPushButton)]

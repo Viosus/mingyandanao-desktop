@@ -26,9 +26,10 @@ from activity.ui_actions import KNOWN_PAGES  # noqa: E402
 
 def test_the_sidebar_is_what_the_user_asked_for() -> None:
     """用户定的：首页、资源、明言AI、整理、核对、知识库、客户、会话记录，最下面设置。
-    2026-10-12 用户加了「待办」（「在侧边栏里面专门有一个地方可以管理待办事项」），摆在首页下面。"""
+    2026-10-12 用户加了「待办」（「在侧边栏里面专门有一个地方可以管理待办事项」），摆在首页下面；
+    2026-10-21 「报价」成了自己的一项（「报价应该是一个单独的功能」），摆在资源下面。"""
     labels = [label for _t, items in NAV_SECTIONS for _k, label, _i in items]
-    assert labels == ["首页", "待办", "资源", "明言AI", "整理", "核对", "知识库", "客户", "会话记录"]
+    assert labels == ["首页", "待办", "资源", "报价", "明言AI", "整理", "核对", "知识库", "客户", "会话记录"]
     assert SIDEBAR_KEYS[-1] == "settings" and label_of("settings") == "设置"
     assert label_of("orders") == "资源" and label_of("format") == "整理"
 
@@ -39,8 +40,8 @@ def test_every_known_page_lights_a_sidebar_item() -> None:
 
 
 def test_folded_pages_light_their_owner() -> None:
-    assert FOLDED_OWNER == {"pricing": "orders", "deliver": "orders", "dict": "kb",
-                            "about": "settings"}
+    assert FOLDED_OWNER == {"deliver": "orders", "dict": "kb", "about": "settings"}
+    assert owner_of("pricing", "check") == "pricing", "报价 2026-10-21 起是侧栏上自己的一项"
     for key, owner in FOLDED_OWNER.items():
         assert owner_of(key, "check") == owner
 

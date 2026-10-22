@@ -1,0 +1,29 @@
+/* ── 计算明细树（ui/widgets/formula_tree.py，2026-10-21 独立报价功能）──
+ * 每一行的卡片、字、值都由委托自己画（颜色画的时候按 token 现取），这里只管三样：
+ * 树的底与边框、Qt 自带的格子底与选中底一律透明（不然样式会在卡片外面再铺一层）、改值时那个编辑框。
+ * 编辑框摆在卡片里值那一块，卡片最矮 36px，所以它的 min-height 要比 base.qss 输入框那条 32px 小。
+ * 全部走 token（test_theme_tokens 扫裸十六进制）；花括号不嵌套（test_qss_guards）。 */
+
+QTreeView#formulaTree {
+    background-color: @{bg.panel};
+    border: none;
+    outline: 0;
+    show-decoration-selected: 0;
+}
+
+QTreeView#formulaTree::item,
+QTreeView#formulaTree::item:selected,
+QTreeView#formulaTree::item:hover,
+QTreeView#formulaTree::branch {
+    background: transparent;
+    border: none;
+}
+
+QTreeView#formulaTree QLineEdit#formulaTreeEditor {
+    background-color: @{bg.input};
+    color: @{text.primary};
+    border: 1px solid @{accent.primary};
+    border-radius: 6px;
+    padding: 0px 6px;
+    min-height: 24px;
+}

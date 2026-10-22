@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from bll.numfmt import fmt_num, parse_num
+from bll.quote_core.num import q as _q
 
 #: 面积、金额各留几位（见文件头）
 AREA_PLACES = 4
@@ -55,7 +56,8 @@ def _dec(value) -> Decimal | None:
 
 
 def _half_up(value: Decimal, places: int) -> float:
-    return float(value.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP))
+    """五入（2026-10-21 起与报价算法 `quote_core.num.q` 同一份）。"""
+    return float(_q(value, places))
 
 
 #: 逐片行上记着「没取整的金额」的那一格（不印，只给合计照 Excel 的 SUM 加，`ai_form._totals`）

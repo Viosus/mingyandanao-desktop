@@ -1,0 +1,674 @@
+"""报价的输入从哪来：粘贴的规格、图纸、订单料单 → `QuoteItem`（2026-10-21 独立报价功能）。
+
+三条路，**全部零模型**（铁律 1：读数是程序的事）：
+- `parse_pasted(text)`        销售粘进来的几行规格（微信、Excel、手打的都算）→ (items, problems)
+- `items_from_drawing(path)`  DWG / DXF 图纸 → (items, problems)，读图走 `bll.dwg.service.open_drawing_full`
+- `items_from_order(conn, id)` 订单的料单 → items（`bll.pricing.engine` 那两个函数的薄包装）
+
+不猜（铁律 3，这一条压过一切）
+------------------------------
+- 读不出的格子留 None，**绝不填 0、绝不填一个看着像的数**；同时在 problems 里说一句是哪一行缺了什么。
+- 两个数对不上（数量写了两个、孔数写了两个、同一个编号几个轮廓尺寸不一样、一行里有两段都像配置）
+  ——**两个都不用**，那一格空着，problems 里把两个数都摆出来。人来定。
+- 粘贴的一行读不全也照样交回这一行（缺的格空着），不丢行；只有表头那种「全是编号 / 配置 / 尺寸 / 数量这类字、
+  一个数字都没有」的行不算一行规格，悄悄跳过。
+
+粘贴的规格怎么读（`parse_pasted`）
+--------------------------------
+- 一个非空行 = 一行规格。先把全角数字、字母与「＊＋－．＃」换成半角（一个字换一个字，位置不变）。
+- **尺寸 = 这一行第一个「A×B」**（×、x、X、*、＊ 都算乘号）。**前一个数是宽、后一个数是高**（2026-10-21 定：
+  厂里的料单、合同、手写清单都是「宽×高」照写，程序不按大小去换，换错了磨边延米、超宽加价全错；
+  真写反了由人在报价单上改）。紧跟着的第三个整数（`1200*1800*20`）是数量；后面写着 mm / 厘的是厚度，不当数量、
+  也不当配置，原文留在备注里。
+  没有 × 的「宽1200 高1800」也认。一行里还有第二个 A×B，不用、留在备注里、说一句。
+- **数量**：第三个数、「20片 / 块 / 件 / 樘」、「数量 20」，都没有时取**尺寸后面唯一的那个单独的整数，
+  而且它得是这一行最后一段**（`C1  5G+24A+6G  1500X2400  4`）。单独的整数不止一个就不取。
+- **编号**：行首那一段像编号（字母打头带数字：GL-01、C1、BL-503、py-7A；或「1#-01」这种）。
+- **配置**：剩下的段里带厚度（`quote_core.layers.thickness_sequence` 读得出）又带玻璃字样（钢、白、玻、中空、
+  夹胶、Low-E、PVB、12A……或用「+」连着几层；只写「6mm」「8厘」的要数字打头，「开孔直径20mm」不算）的那一段；
+  紧挨着它、只隔空白的「钢化」「超白」这类字并进来（隔着逗号、隔着尺寸的不并）。两段以上都像配置就不挑。
+  读不出厚度的就不是配置（「钢化玻璃 1200×1800」——没写几厘，不替人补），说一句。
+- **孔 / 缺口 / 门夹**（都是**每片**的个数）：「打孔2个」「3孔」「钻孔4」「缺口1个」「2个缺口」「门夹2个」「3孔2夹」。
+  读出的数进 holes / notches / clamps，**原文照样留在备注里**——加价规则按备注里有没有「打孔」「异形」这类字
+  判适不适用（`quote_core.match.rule_applies`），摘掉了规则就不加价了。
+- 其余认不出的一律原样进 `remark`（取原文，不取换过半角的那份）。
+- 每一格的出处都是「原件」，`source = Source("paste", "paste#行号", "粘贴第 N 行")`，key 是 `P<行号>`。
+- 词表与正则写在本文件顶上（铁律 4 的例外，说在明处：本模块是这一笔新写的、配置模板不在这一笔的文件里；
+  要让各厂自己改词表时挪进 config，代码层留同样的缺省）。
+
+图纸怎么读（`items_from_drawing`）
+--------------------------------
+- 两份读法并起来：`pieces`（编号、数量、宽高、配置、加工图号：块属性 / 闭合多段线 / 散线围成的环 / 窗型表格）
+  与 `features`（LINE 与 ARC 围成的轮廓上数的孔与门夹，外形按标注）。按 `features.norm_no` 归一后的编号对上。
+- 宽高、数量、配置取 pieces；孔、门夹取 features（状态「图纸」）。**两边说的不一样时**：
+  · 数量：features 是轮廓里写着的「2块」，pieces 对没写数量的轮廓是数出来几处（画了 1 处就是 1）——
+    pieces 的数正好等于对上的轮廓个数、又不是块属性件时，取轮廓里写着的那个；别的不一样一律空着、说清。
+  · 尺寸：一样（差不到 1mm）就用；features 那边是「按标注」改过的（人写明的尺寸，2026-10-20 电动门那条拍板）就用标注的；
+    别的不一样一律空着、说清。pieces 自己把一个编号画成几种尺寸而留空的，不拿 features 的数去填。
+  · 异形：pieces 说「轮廓外接矩形（异形）」的，宽高就是外接矩形，备注写「外接矩形（异形）」（按「异形」加价的规则
+    靠这几个字），problems 里也说。**features 不报轮廓是不是正放的矩形**，只有 features 读到的那一片，
+    宽高是它量的包围盒（或标注），程序判不出它是不是异形——说在明处，没法替它标。
+- 只有 features 读到的一片（pieces 认不得 py-7A 这种编号）也成一行；**没写编号的闭合轮廓不成行**（可能是图框、
+  详图的方框），只报一句有几个。pieces 归到「其他构件」的（型材之类）不进报价，报一句。
+- 加工图不读尺寸那条（2026-09-14）由 pieces 自己守着：占位矩形里没有编号，不会被认成玻璃；
+  落在加工图图框里的那几片 pieces 会带一句「宽高以料单为准」，原样进 problems。
+- 读不了（文件不在、DWG 通道不通、DXF 坏了）→ `([], [原因])`，原因用 `open_drawing_full` 给的那一句，
+  DWG 转不出来时再接 `service.channel_hint()` 那句（已经说过的不说两遍）；转换器报告的「几处实体转换失败」也交出去。
+- 来源 `Source("drawing", "文件名#编号", "图纸「文件名」编号")`，key 是 `D1`、`D2`……
+
+纯 bll、零 Qt（铁律 9），不写库、不写文件。
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from decimal import Decimal
+from pathlib import Path
+
+from bll.quote_core.layers import thickness_sequence
+from bll.quote_core.model import QuoteItem, Source
+from bll.quote_core.num import D
+
+log = logging.getLogger(__name__)
+
+#: 每一格的出处
+FROM_TEXT = "原件"
+FROM_DRAWING = "图纸"
+
+# ---------------------------------------------------------------- 粘贴：词表与正则
+
+#: 全角 → 半角（一个字换一个字，原文与换过的那份逐字对得上，备注从原文取）
+_FULLWIDTH = {0xFF10 + i: chr(0x30 + i) for i in range(10)}
+_FULLWIDTH.update({0xFF21 + i: chr(0x41 + i) for i in range(26)})
+_FULLWIDTH.update({0xFF41 + i: chr(0x61 + i) for i in range(26)})
+_FULLWIDTH.update({0xFF0A: "*", 0xFF0B: "+", 0xFF0D: "-", 0xFF0E: ".", 0xFF03: "#", 0xFF0F: "/",
+                   0xFF3F: "_", 0x3000: " ", 0x2014: "-", 0x2013: "-", 0x2212: "-",
+                   0x2715: "×", 0x2716: "×"})
+_FW = str.maketrans(_FULLWIDTH)
+
+#: 分隔：空白之外，中英文的逗号、顿号、分号、竖线、冒号
+_SEP = "，、；,;|:："
+_CHUNK_RE = re.compile(rf"[^\s\x00{_SEP}]+(?:[ \t]*\+[ \t]*[^\s\x00{_SEP}]+)*")
+
+_NUM = r"\d+(?:\.\d+)?"
+_MM = r"(?:\s*(?:mm|MM|毫米))?"
+_TIMES = r"\s*[×xX*]\s*"
+_UNIT = r"(?:片|块|件|樘)"
+#: 第一个 A×B（可带第三个整数当数量）。前面不许紧挨字母数字小数点（GL01x… 不是尺寸），后面不许紧跟字母数字「+」
+#: （「2×1.52PVB+6」那种是配置里的层，不是尺寸）
+_SIZE_RE = re.compile(
+    rf"(?<![0-9A-Za-z.])({_NUM}){_MM}{_TIMES}({_NUM}){_MM}"
+    rf"(?:{_TIMES}(?:(\d+)(?![\d.])(?!\s*(?:mm|MM|毫米|厘))(?:\s*{_UNIT})?|({_NUM})\s*(?:mm|MM|毫米|厘)))?"
+    r"(?![0-9A-Za-z.+])")
+_WIDTH_RE = re.compile(rf"宽(?:度)?\s*[:：]?\s*({_NUM}){_MM}")
+_HEIGHT_RE = re.compile(rf"高(?:度)?\s*[:：]?\s*({_NUM}){_MM}")
+
+_QTY_RES = (
+    re.compile(rf"(?:数量|片数|块数)\s*[:：]?\s*(\d+)(?![\d.])\s*{_UNIT}?"),
+    re.compile(rf"(?<![\d.])(\d+)\s*{_UNIT}"),
+)
+#: 「3孔2夹」（员工合同上的写法）：孔与门夹一起
+_HOLE_CLAMP_RE = re.compile(r"(?<![\d.])(\d+)\s*孔\s*(\d+)\s*夹(?![胶层丝])")
+_HOLE_RES = (
+    re.compile(r"(?:打孔|钻孔|开孔)\s*[:：]?\s*(\d+)(?![\d.])\s*(?:个|孔)?"),
+    re.compile(r"(?<![\d.])(\d+)\s*个?\s*孔(?![径距位边洞])"),
+)
+_NOTCH_RES = (
+    re.compile(r"缺口\s*[:：]?\s*(\d+)(?![\d.])\s*个?"),
+    re.compile(r"(?<![\d.])(\d+)\s*个?\s*缺口"),
+)
+_CLAMP_RES = (
+    re.compile(r"门夹\s*[:：]?\s*(\d+)(?![\d.])\s*个?"),
+    re.compile(r"(?<![\d.])(\d+)\s*个?\s*门夹"),
+)
+
+#: 像编号：字母打头带数字（GL-01 / C1 / BL-503 / py-7A / B-XY-01），或「1#-01」这种数字加井号
+_CODE_RE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9]*(?:[-_#][A-Za-z0-9]+)*|\d+#(?:-?[A-Za-z0-9]+)*)$")
+
+#: 玻璃字样：一段里带厚度又带这些字之一（或用「+」连着几层）才算配置
+_GLASS_RE = re.compile(
+    r"钢|玻|白|中空|夹胶|夹层|胶片|镀膜|彩釉|釉|均质|浮法|透明|超白|"
+    r"(?i:low-?e|pvb|sgp)|\d\s*(?:A|Ar|G)(?![A-Za-z])")
+#: 只写了「6mm」「8厘」的也算配置，但得是**数字打头**的那一段——「开孔直径20mm」里的 mm 不是玻璃厚度
+_THICK_ONLY_RE = re.compile(r"^\d+(?:\.\d+)?\s*(?:mm|MM|毫米|厘)")
+#: 没有数字、紧挨着配置那一段也并进配置的字（「6mm 钢化」）
+_GLASS_WORD_RE = re.compile(r"钢化|半钢|钢|超白|白玻|中空|夹胶|夹层|镀膜|彩釉|均质|浮法|玻璃|(?i:low-?e|pvb|sgp)")
+
+#: 表头里的字：一行全是这些、一个数字都没有，就是表头
+_HEADER_WORDS = ("编号", "序号", "配置", "规格", "尺寸", "宽", "高", "数量", "片数", "块数", "备注", "名称", "产品",
+                 "面积", "单价", "金额", "加工", "型号", "楼层", "位置", "单位", "玻璃", "厚度", "mm", "MM")
+
+_FREE, _KEEP, _USED = 0, 1, 2
+
+
+class _Line:
+    """一行粘贴文字：原文、换过半角的那份、每个字的去向（没用 / 用了但留在备注里 / 用掉了）。"""
+
+    def __init__(self, raw: str):
+        self.raw = raw
+        self.norm = raw.translate(_FW)
+        self.state = [_FREE] * len(self.norm)
+
+    def work(self) -> str:
+        """还没用掉的字原样、用过的换成 \\x00（挡住后面的正则，也挡住「挨着」的判断）。"""
+        return "".join(c if s == _FREE else "\x00" for c, s in zip(self.norm, self.state))
+
+    def take(self, start: int, end: int, *, keep: bool = False) -> None:
+        mark = _KEEP if keep else _USED
+        for i in range(start, end):
+            if self.state[i] == _FREE:
+                self.state[i] = mark
+
+    def use(self, start: int, end: int) -> None:
+        """先前标成「留在备注里」的那几个字改成用掉（数量采用了，就不再在备注里重复）。"""
+        for i in range(start, end):
+            if self.state[i] == _KEEP:
+                self.state[i] = _USED
+
+    def remark(self) -> str:
+        """没用掉的字 + 孔缺口门夹那几句，取**原文**，按空白与分隔符拆开再用一个空格接起来。"""
+        kept = "".join(c if s != _USED else " " for c, s in zip(self.raw, self.state))
+        parts = [p for p in re.split(rf"[\s{_SEP}]+", kept) if p]
+        return " ".join(parts)
+
+
+def _int(text: str) -> int | None:
+    try:
+        return int(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_header(norm: str) -> bool:
+    if re.search(r"\d", norm):
+        return False
+    tokens = [t for t in re.split(rf"[\s{_SEP}()（）]+", norm) if t]
+    return bool(tokens) and all(any(w in t for w in _HEADER_WORDS) for t in tokens)
+
+
+def _counts(line: _Line, regexes) -> list[tuple[int, int, int]]:
+    """几条正则依次在还没用掉的字上找，找到的都记下 (个数, 起, 止)，那几个字先标成「留在备注里」
+    （后面的正则就碰不到它们了；数量那一种采用了才改成用掉）。"""
+    found: list[tuple[int, int, int]] = []
+    for rx in regexes:
+        for m in list(rx.finditer(line.work())):
+            n = _int(m.group(1))
+            if n is None:
+                continue
+            found.append((n, m.start(), m.end()))
+            line.take(m.start(), m.end(), keep=True)
+    return found
+
+
+def _one(values: list[int]) -> tuple[int | None, bool]:
+    """(唯一的那个数, 是不是写了几个不一样的)。"""
+    uniq = list(dict.fromkeys(values))
+    if not uniq:
+        return None, False
+    if len(uniq) == 1:
+        return uniq[0], False
+    return None, True
+
+
+def _fmt_dec(v: Decimal | None) -> str:
+    if v is None:
+        return ""
+    v = v.normalize()
+    if v == v.to_integral_value():
+        v = v.quantize(Decimal(1))
+    return format(v, "f")
+
+
+def parse_pasted(text: str) -> tuple[list[QuoteItem], list[str]]:
+    """粘贴的几行规格 → (每行一个 QuoteItem, 读不全 / 说不清的那几句)。零模型、不抛。"""
+    items: list[QuoteItem] = []
+    problems: list[str] = []
+    for idx, raw in enumerate(str(text or "").splitlines()):
+        no = idx + 1
+        if not raw.strip():
+            continue
+        line = _Line(raw)
+        if _is_header(line.norm):
+            continue
+        item, said = _parse_line(line, no)
+        items.append(item)
+        problems.extend(said)
+    return items, problems
+
+
+def _parse_line(line: _Line, no: int) -> tuple[QuoteItem, list[str]]:
+    said: list[str] = []
+    missing: list[str] = []
+    details: list[str] = []
+    status: dict[str, str] = {}
+    width = height = None
+    qty_values: list[int] = []
+    size_end = -1
+
+    # —— 尺寸：第一个 A×B（第三个整数是数量）——
+    sizes = list(_SIZE_RE.finditer(line.work()))
+    if sizes:
+        m = sizes[0]
+        width, height = D(m.group(1)), D(m.group(2))
+        if m.group(3) is not None:
+            n = _int(m.group(3))
+            if n is not None:
+                qty_values.append(n)
+        if m.group(4) is not None:      # 「1200×1800×6mm」：第三个是厚度，原文留在备注里，不当数量也不当配置
+            line.take(m.start(), m.start(4))
+            line.take(m.start(4), m.end(), keep=True)
+        else:
+            line.take(m.start(), m.end())
+        size_end = m.end()
+        for extra in sizes[1:]:
+            said.append(f"第 {no} 行另有一个尺寸「{line.raw[extra.start():extra.end()].strip()}」，"
+                        "用的是第一个，这一个留在备注里")
+    else:
+        mw, mh = _WIDTH_RE.search(line.work()), _HEIGHT_RE.search(line.work())
+        if mw and mh:
+            width, height = D(mw.group(1)), D(mh.group(1))
+            line.take(mw.start(), mw.end())
+            line.take(mh.start(), mh.end())
+            size_end = max(mw.end(), mh.end())
+    if width is not None and height is not None and (width <= 0 or height <= 0):
+        details.append(f"尺寸写的是 {_fmt_dec(width)}×{_fmt_dec(height)}")
+        width = height = None
+    if width is not None and height is not None:
+        status["width"] = status["height"] = FROM_TEXT
+    else:
+        width = height = None
+        missing.append("尺寸")
+
+    # —— 孔 / 缺口 / 门夹（每片的个数）：原文留在备注里 ——
+    holes_found: list[int] = []
+    clamps_found: list[int] = []
+    for m in list(_HOLE_CLAMP_RE.finditer(line.work())):
+        holes_found.append(int(m.group(1)))
+        clamps_found.append(int(m.group(2)))
+        line.take(m.start(), m.end(), keep=True)
+    holes_found += [n for n, _s, _e in _counts(line, _HOLE_RES)]
+    notches_found = [n for n, _s, _e in _counts(line, _NOTCH_RES)]
+    clamps_found += [n for n, _s, _e in _counts(line, _CLAMP_RES)]
+    counts: dict[str, int | None] = {}
+    for field, word, values in (("holes", "孔数", holes_found), ("notches", "缺口数", notches_found),
+                                ("clamps", "门夹数", clamps_found)):
+        value, clash = _one(values)
+        counts[field] = value
+        if clash:
+            said.append(f"第 {no} 行{word}写了 {'、'.join(str(v) for v in dict.fromkeys(values))} 几个不一样的数，"
+                        "没取")
+        elif value is not None:
+            status[field] = FROM_TEXT
+
+    # —— 数量：「20片」「数量 20」（采用了才从备注里拿掉；几个数对不上就都留在备注里）——
+    qty_spans = _counts(line, _QTY_RES)
+    qty_values += [n for n, _s, _e in qty_spans]
+
+    # —— 编号：行首那一段 ——
+    work = line.work()
+    chunks = [(m.start(), m.end(), m.group(0)) for m in _CHUNK_RE.finditer(work)]
+    glass_no = ""
+    if chunks:
+        s, e, tok = chunks[0]
+        lead = line.norm[:s]
+        if not lead.strip(f" \t{_SEP}") and _CODE_RE.match(tok) and re.search(r"\d", tok) and len(tok) <= 24:
+            glass_no = tok
+            line.take(s, e)
+            chunks = chunks[1:]
+            status["glass_no"] = FROM_TEXT
+
+    # —— 配置：带厚度又带玻璃字样的那一段（紧挨着的「钢化」这类并进来）——
+    config, config_note, chunks = _pick_config(line, chunks)
+    if config:
+        status["config"] = FROM_TEXT
+    else:
+        missing.append("玻璃配置")
+        if config_note:
+            details.append(config_note)
+
+    # —— 数量还没有：尺寸后面唯一的单独整数，而且是最后一段 ——
+    if not qty_values:
+        lone = [c for c in chunks if re.fullmatch(r"\d+", c[2]) and c[0] >= size_end]
+        if len(lone) == 1 and chunks and lone[0] is chunks[-1]:
+            n = _int(lone[0][2])
+            if n is not None:
+                qty_values.append(n)
+                line.take(lone[0][0], lone[0][1], keep=True)
+                qty_spans.append((n, lone[0][0], lone[0][1]))
+        elif len(lone) > 1:
+            details.append(f"{'、'.join(c[2] for c in lone)} 分不清哪个是数量")
+    qty, clash = _one(qty_values)
+    if clash:
+        details.append(f"数量写了 {'、'.join(str(v) for v in dict.fromkeys(qty_values))} 几个不一样的数")
+    elif qty == 0:
+        details.append("数量写的是 0")
+        qty = None
+    elif qty is not None:
+        for _n, s, e in qty_spans:
+            line.use(s, e)
+    if qty is None:
+        missing.append("数量")
+    else:
+        status["qty"] = FROM_TEXT
+
+    if missing:
+        said.insert(0, f"第 {no} 行没读出{'、'.join(missing)}" + (f"（{'；'.join(details)}）" if details else ""))
+    item = QuoteItem(
+        key=f"P{no}", glass_no=glass_no, config=config, width_mm=width, height_mm=height, qty=qty,
+        holes=counts["holes"], notches=counts["notches"], clamps=counts["clamps"], remark=line.remark(),
+        source=Source("paste", f"paste#{no}", f"粘贴第 {no} 行"), status=status)
+    return item, said
+
+
+def _pick_config(line: _Line, chunks: list[tuple[int, int, str]]
+                 ) -> tuple[str, str, list[tuple[int, int, str]]]:
+    """从剩下的段里挑配置。返回 (配置, 读不出时的那半句, 没被挑走的段)。
+
+    一段带厚度又带玻璃字样 = 候选；只隔空白的相邻段（候选，或「钢化」这种没数字的玻璃字）并成一组。
+    恰好一组带候选才是配置；两组以上不替人挑。"""
+    work = line.work()
+
+    def candidate(tok: str) -> bool:
+        return bool(thickness_sequence(tok)) and (
+            "+" in tok or bool(_GLASS_RE.search(tok)) or bool(_THICK_ONLY_RE.match(tok)))
+
+    def glassy(tok: str) -> bool:
+        return not re.search(r"\d", tok) and bool(_GLASS_WORD_RE.search(tok))
+
+    groups: list[list[int]] = []
+    cur: list[int] = []
+    for i, (s, e, tok) in enumerate(chunks):
+        if candidate(tok) or glassy(tok):
+            if cur:
+                gap = work[chunks[cur[-1]][1]:s]
+                if gap.strip(" \t") == "":
+                    cur.append(i)
+                    continue
+                groups.append(cur)
+            cur = [i]
+        else:
+            if cur:
+                groups.append(cur)
+            cur = []
+    if cur:
+        groups.append(cur)
+    real = [g for g in groups if any(candidate(chunks[i][2]) for i in g)]
+    if len(real) == 1:
+        g = real[0]
+        s, e = chunks[g[0]][0], chunks[g[-1]][1]
+        config = line.norm[s:e].strip()
+        line.take(s, e)
+        rest = [c for i, c in enumerate(chunks) if i not in g]
+        return config, "", rest
+    if len(real) > 1:
+        texts = "」「".join(line.norm[chunks[g[0]][0]:chunks[g[-1]][1]].strip() for g in real)
+        return "", f"有 {len(real)} 段都像配置：「{texts}」", chunks
+    words = [chunks[i][2] for g in groups for i in g]
+    if words:
+        return "", f"「{' '.join(words)}」里没写厚度", chunks
+    return "", "", chunks
+
+
+# ---------------------------------------------------------------- 图纸
+
+def _is_dwg(path: Path) -> bool:
+    if path.suffix.lower() == ".dwg":
+        return True
+    try:
+        with open(path, "rb") as f:
+            return f.read(4) == b"AC10"
+    except OSError:
+        return False
+
+
+def _f(value) -> Decimal | None:
+    """图纸上的数（float，已按 2 位取过）→ Decimal；读不出 None。"""
+    v = D(value)
+    return None if v is None or v <= 0 else v
+
+
+def _same(a: tuple[Decimal, Decimal], b: tuple[Decimal, Decimal], tol: Decimal = Decimal(1)) -> bool:
+    return abs(a[0] - b[0]) <= tol and abs(a[1] - b[1]) <= tol
+
+
+def _size_text(size: tuple[Decimal, Decimal]) -> str:
+    return f"{_fmt_dec(size[0])}×{_fmt_dec(size[1])}"
+
+
+def _uniq_sizes(sizes: list[tuple[Decimal, Decimal]]) -> list[tuple[Decimal, Decimal]]:
+    out: list[tuple[Decimal, Decimal]] = []
+    for s in sizes:
+        if not any(_same(s, o) for o in out):
+            out.append(s)
+    return out
+
+
+def _qty_of(piece, figs) -> tuple[int | None, str]:
+    """(数量, 对不上时的那一句)。判据见文件头「数量」那条。"""
+    p_qty = getattr(piece, "qty", None) if piece is not None else None
+    p_qty = p_qty if isinstance(p_qty, int) and p_qty > 0 else None
+    f_qtys = [f.qty for f in figs]
+    f_qty = sum(f_qtys) if figs and all(isinstance(q, int) and q > 0 for q in f_qtys) else None
+    if f_qty is None:
+        return p_qty, ""
+    if p_qty is None or p_qty == f_qty:
+        return f_qty, ""
+    if getattr(piece, "method", "") != "block" and p_qty == len(figs):
+        return f_qty, ""        # pieces 数的是画了几处轮廓，轮廓里写着块数，取写着的
+    return None, f"数量对不上：编号清单是 {p_qty} 片，轮廓里写着 {f_qty} 块"
+
+
+def _size_of(piece, figs) -> tuple[tuple[Decimal, Decimal] | None, str]:
+    """(宽高, 对不上时的那一句)。判据见文件头「尺寸」那条。"""
+    p_size = None
+    if piece is not None:
+        w, h = _f(piece.width), _f(piece.height)
+        if w is not None and h is not None:
+            p_size = (w, h)
+    f_sizes = [(w, h) for w, h in ((_f(f.width), _f(f.height)) for f in figs) if w is not None and h is not None]
+    f_uniq = _uniq_sizes(f_sizes)
+    by_dim = any("按标注" in s for f in figs for s in (f.flags or []))
+    if p_size is not None:
+        if not f_uniq or all(_same(p_size, s) for s in f_uniq):
+            return p_size, ""
+        if len(f_uniq) == 1 and by_dim:
+            return f_uniq[0], ""    # 轮廓量出来的与标注对不上时按标注（features 的拍板），那一句在 features 的 flags 里
+        return None, ("尺寸对不上：编号清单是 " + _size_text(p_size) + "，轮廓量出来是 "
+                      + " / ".join(_size_text(s) for s in f_uniq))
+    if piece is not None and any("种尺寸" in s for s in (piece.flags or [])):
+        return None, ""             # pieces 自己说了画成几种尺寸、宽高留空，不拿轮廓的数去填
+    if len(f_uniq) == 1:
+        return f_uniq[0], ""
+    if len(f_uniq) > 1:
+        return None, "这个编号的几个轮廓尺寸不一样：" + " / ".join(_size_text(s) for s in f_uniq)
+    return None, ""
+
+
+def _count_of(figs, attr: str, word: str) -> tuple[int | None, str]:
+    if not figs:
+        return None, ""
+    values = list(dict.fromkeys(int(getattr(f, attr) or 0) for f in figs))
+    if len(values) == 1:
+        return values[0], ""
+    return None, f"这个编号的几个轮廓{word}不一样（{'、'.join(str(v) for v in values)}）"
+
+
+def _drawing_item(key: str, name: str, piece, figs) -> tuple[QuoteItem, str]:
+    """一片（一个编号）→ (QuoteItem, problems 里那一句或空串)。"""
+    glass_no = str(piece.glass_no if piece is not None else figs[0].glass_no or "")
+    reasons: list[str] = []
+    flags: list[str] = []
+    status: dict[str, str] = {"glass_no": FROM_DRAWING} if glass_no else {}
+
+    config = ""
+    if piece is not None and str(piece.config or "").strip():
+        if any("处配置写得不一样" in s for s in (piece.flags or [])):
+            config = ""              # 同一个编号几处配置写得不一样：那一句在 pieces 的 flags 里，不替人挑
+        else:
+            config = str(piece.config).strip()
+    size, size_note = _size_of(piece, figs)
+    qty, qty_note = _qty_of(piece, figs)
+    holes, holes_note = _count_of(figs, "holes", "孔数")
+    clamps, clamps_note = _count_of(figs, "clamps", "门夹数")
+
+    if piece is not None:
+        flags.extend(str(s) for s in (piece.flags or []))
+    for f in figs:
+        flags.extend(str(s) for s in (f.flags or []))
+    flags = list(dict.fromkeys(flags))
+    size_said = any(("尺寸读不出" in s or "宽高列留空" in s) for s in flags)
+
+    missing = []
+    if size is None and not size_said and not size_note:
+        missing.append("尺寸")
+    if qty is None and not qty_note:
+        missing.append("数量")
+    if not config:
+        missing.append("玻璃配置")
+    if missing:
+        reasons.append("没读出" + "、".join(missing))
+    for note in (size_note, qty_note, holes_note, clamps_note):
+        if note:
+            reasons.append(note)
+    if config and not thickness_sequence(config):
+        reasons.append(f"配置「{config}」读不出厚度")
+    reasons.extend(flags)
+
+    irregular = piece is not None and "异形" in str(getattr(piece, "size_from", "") or "") and size is not None
+    remark_bits: list[str] = []
+    if piece is not None and str(getattr(piece, "note", "") or "").strip():
+        remark_bits.append(str(piece.note).strip())
+    if holes:
+        dias = list(dict.fromkeys(d for f in figs for d in (f.hole_dias or [])))
+        remark_bits.append(f"打孔{holes}个" + (f"（孔径 {'、'.join(_fmt_dec(D(d)) for d in dias)}mm）" if dias else ""))
+    if clamps:
+        remark_bits.append(f"门夹{clamps}个")
+    if irregular:
+        remark_bits.append("外接矩形（异形）")
+    drawing_nos = []
+    if piece is not None and str(getattr(piece, "drawing_no", "") or "").strip():
+        drawing_nos.append(f"加工图 {str(piece.drawing_no).strip()}")
+    drawing_nos.extend(f"图{f.drawing_no}" for f in figs if f.drawing_no)
+    remark_bits.extend(dict.fromkeys(drawing_nos))
+    remark_bits.extend(dict.fromkeys(t for f in figs for t in (f.texts or []) if str(t).strip()))
+
+    width = height = None
+    if size is not None:
+        width, height = size
+        status["width"] = status["height"] = FROM_DRAWING
+    if qty is not None:
+        status["qty"] = FROM_DRAWING
+    if config:
+        status["config"] = FROM_DRAWING
+    if holes is not None:
+        status["holes"] = FROM_DRAWING
+    if clamps is not None:
+        status["clamps"] = FROM_DRAWING
+
+    label = glass_no or "没写编号的一片"
+    item = QuoteItem(
+        key=key, glass_no=glass_no, config=config, width_mm=width, height_mm=height, qty=qty,
+        holes=holes, notches=None, clamps=clamps, remark="；".join(dict.fromkeys(remark_bits)),
+        source=Source("drawing", f"{name}#{glass_no}", f"图纸「{name}」{glass_no}"), status=status)
+    said = f"图纸「{name}」{label}：{'；'.join(reasons)}" if reasons else ""
+    return item, said
+
+
+def items_from_drawing(path) -> tuple[list[QuoteItem], list[str]]:
+    """一份 DWG / DXF → (每个编号一行 QuoteItem, 要人看的那几句)。读不了回 ([], [原因])。零模型、不抛。"""
+    from bll import errtext
+    from bll.dwg import service
+    from bll.dwg.features import norm_no
+
+    src = Path(str(path))
+    name = src.name
+    try:
+        read = service.open_drawing_full(src)
+    except Exception as exc:  # noqa: BLE001 - open_drawing_full 说好不抛；真抛了也只说人话
+        log.exception("报价读图纸失败：%s", src)
+        return [], [f"图纸「{name}」读不出来：{errtext.said(exc)}"]
+    if read is None or getattr(read, "doc", None) is None:
+        why = str(getattr(read, "why", "") or "").strip() or "这份图纸读不出来。"
+        if src.is_file() and not getattr(read, "dxf_path", "") and _is_dwg(src):
+            try:
+                hint = service.channel_hint()
+            except Exception:  # noqa: BLE001 - 通道现状都查不了就不接那一句
+                hint = ""
+            if hint and hint.rstrip("。") not in why:
+                why = why.rstrip("。") + "。" + hint
+        return [], [f"图纸「{name}」读不出来：{why}"]
+
+    problems: list[str] = []
+    dxf_path = str(getattr(read, "dxf_path", "") or "")
+    if dxf_path and Path(dxf_path) != src:
+        try:
+            problems.extend(f"图纸「{name}」：{s}" for s in service.conversion_notes(dxf_path))
+        except Exception:  # noqa: BLE001
+            pass
+    px = getattr(read, "pieces", None)
+    fx = getattr(read, "features", None)
+    pieces = list(getattr(px, "pieces", None) or []) + list(getattr(px, "labels_only", None) or [])
+    figures = list(getattr(fx, "figures", None) or [])
+
+    by_no: dict[str, list] = {}
+    unlabeled = 0
+    for f in figures:
+        k = norm_no(f.glass_no)
+        if not k:
+            unlabeled += 1
+            continue
+        by_no.setdefault(k, []).append(f)
+
+    items: list[QuoteItem] = []
+    for p in pieces:
+        figs = by_no.pop(norm_no(p.glass_no), [])
+        item, said = _drawing_item(f"D{len(items) + 1}", name, p, figs)
+        items.append(item)
+        if said:
+            problems.append(said)
+    for figs in by_no.values():
+        item, said = _drawing_item(f"D{len(items) + 1}", name, None, figs)
+        items.append(item)
+        if said:
+            problems.append(said)
+
+    if unlabeled:
+        problems.append(f"图纸「{name}」上还有 {unlabeled} 个没写编号的闭合轮廓，没列进报价")
+    others = list(getattr(px, "others", None) or [])
+    if others:
+        problems.append(f"图纸「{name}」上有 {len(others)} 种带编号的构件不像玻璃编号（型材之类），没列进报价")
+    for t in list(getattr(px, "config_texts", None) or []):
+        problems.append(f"图纸「{name}」上写着配置「{t}」，没归到具体哪一片")
+    problems.extend(f"图纸「{name}」：{s}" for s in (getattr(px, "unreadable", None) or []))
+    if fx is None:
+        problems.append(f"图纸「{name}」上的孔与门夹没数成，孔数、门夹数空着")
+    else:
+        problems.extend(f"图纸「{name}」：{s}" for s in (getattr(fx, "flags", None) or []))
+    if not items:
+        note = str(getattr(px, "note", "") or "").strip()
+        problems.insert(0, f"图纸「{name}」上没读出玻璃" + (f"：{note}" if note else "。"))
+    return items, problems
+
+
+# ---------------------------------------------------------------- 订单料单
+
+def items_from_order(conn, order_id: int, *, prefer_given_area: bool = False) -> list[QuoteItem]:
+    """订单的料单 → 报价输入（同一批的两种写法只留一份，判据在 `engine.material_lists_for_quote`）。
+
+    `prefer_given_area`：area_first 口径（老算法）时传 True，原件写了单片面积就用原件的（同 `engine.ledger_for_order`）。
+    来源照 engine 给的（「料单第 N 行」）；读出来的每一格出处都是「原件」。
+    """
+    from bll.pricing.engine import items_from_lines, material_lists_for_quote
+
+    _ids, _dropped, lines = material_lists_for_quote(conn, int(order_id))
+    items = items_from_lines(lines, prefer_given_area=prefer_given_area)
+    for it in items:
+        status = dict(it.status or {})
+        for field, present in (("glass_no", bool(it.glass_no)), ("config", bool(it.config)),
+                               ("width", it.width_mm is not None), ("height", it.height_mm is not None),
+                               ("qty", it.qty is not None), ("area", it.piece_area_m2 is not None)):
+            if present:
+                status.setdefault(field, FROM_TEXT)
+        it.status = status
+    return items

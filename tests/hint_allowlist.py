@@ -225,8 +225,10 @@ DATA_LABELS.update(_names(
     "settingsHint accountHint provisionHint capsHint cacheState cadState settingsValue aboutValue",
     "设置与关于：每一格的值（路径、版本、身份、CAD 通道状态、库里的计数），各 *Hint 是结果"))
 DATA_LABELS.update(_names(
-    "pricingHint quoteExplain quoteSummary hintBarText",
-    "报价页：计算过程与合计（数据）、状态行与提示条（结果；空库时那一句见 IDLE_FACTS）"))
+    "pricingHint hintBarText quoteTitle quoteTotal quoteConfirmCount quoteWarnings quoteSourceNote quoteLastPrice",
+    "报价页（2026-10-21 三栏工作台）：报价单名字、总报价、「N/M 已确认」、算不出几行与低于底价、"
+    "这家客户上一次报这种玻璃的原值（数据），"
+    "原件那一格转不出 / 不在这台电脑上的原因、状态行与提示条（结果）"))
 DATA_LABELS.update(_names(
     "deliverDir deliverHint excelHint",
     "交付页的导出落点（路径是数据）、交付 / Excel 页做完一下的结果"))
@@ -282,6 +284,5 @@ PLACEHOLDERS: dict[str, str] = {
 #: 2026-09-28 主会话拍板的读法：「空状态只说事实」允许这一句写在状态行 `_hint` 上（它就是数据），
 #: 所以「一进页 `_hint` 为空」对这几页不成立、只对其余各页成立；换成别的句子得回来登记。
 IDLE_FACTS: dict[str, tuple[str, str]] = {
-    "PricingActivity": ("库里没有订单。", "空状态事实：原先接「先到资源页导入」，已删"),
     "DeliverActivity": ("没有导出记录。", "空状态事实：原先接「上面四枚按钮就是出口」，已删"),
 }

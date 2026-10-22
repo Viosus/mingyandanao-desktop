@@ -110,9 +110,9 @@ from ui.widgets.brand_logo import BrandLogo
 from ui.widgets.line_icons import paint_icon, token_color
 from ui.widgets.tips import data_tip, name_tip
 
-#: 阶段 → 它挂在哪一项上（报价与交付都在「资源」里）
+#: 阶段 → 它挂在哪一项上（交付在「资源」里；报价 2026-10-21 起是侧栏上自己的一项）
 STAGE_TO_NAV = {"intake": "orders", "format": "format", "check": "check",
-                "quote": "orders", "deliver": "orders"}
+                "quote": "pricing", "deliver": "orders"}
 #: 挂阶段角标的那几项（`set_states` 只重置它们；「待办」那一项的角标是待办数）
 _STAGE_NAVS = frozenset(STAGE_TO_NAV.values())
 
