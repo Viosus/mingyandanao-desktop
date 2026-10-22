@@ -104,12 +104,32 @@ _EXCLUDES = [
     "lxml.objectify", "lxml.html", "lxml.isoschematron",
 ]
 
+# ---------------------------------------------------------------- LibreDWG 读图通道（2026-10-22）
+# Win7 上装不了官网的 ODA 转换器（只发 Qt6 版），旧版又下不到——随包带 GNU LibreDWG 的 dwg2dxf 当只读通道
+# （为什么、实测对照见 bll/dwg/libredwg.py 文件头）。二进制与源码包不进 git，构建前由 tools/fetch_libredwg.py
+# 按钉死的 sha256 取回（tools/build_win7.ps1 自动跑）；这里再核一遍，缺一样、哪一份哈希不对都不许打包。
+# 放进 datas（原样拷贝），不放 binaries：放 binaries 的话 PyInstaller 会把它们依赖的两个 DLL 再收一份到包根上。
+import importlib.util as _ilu
+
+_spec_fl = _ilu.spec_from_file_location("_fetch_libredwg", str(_ROOT / "tools" / "fetch_libredwg.py"))
+_fetch_libredwg = _ilu.module_from_spec(_spec_fl)
+_spec_fl.loader.exec_module(_fetch_libredwg)
+_LIBREDWG = _ROOT / "packaging" / "win7" / "libredwg"
+_lrd_problems = _fetch_libredwg.check(_LIBREDWG)
+if _lrd_problems:
+    raise SystemExit("[ERPF_win7.spec] LibreDWG 读图通道不齐：" + "；".join(_lrd_problems)
+                     + "。先跑 python tools/fetch_libredwg.py（build_win7.ps1 会自动跑）。")
+_LIBREDWG_DATAS = [(str(_LIBREDWG / _n), "toolchain/libredwg")
+                   for _n in (*_fetch_libredwg.MEMBERS, *_fetch_libredwg.COMMITTED)]
+_LIBREDWG_DATAS += [(str(_LIBREDWG / "source" / _s["name"]), "toolchain/libredwg/source")
+                    for _s in _fetch_libredwg.SOURCES]
+
 a = Analysis(
     ["main.py"],
     # 让 `import PySide6` 落到转发给 PySide2 的垫片上
     pathex=[str(_ROOT / "packaging" / "win7")],
     binaries=[],
-    datas=[
+    datas=_LIBREDWG_DATAS + [
         ("ui/styles", "ui/styles"),
         ("ui/assets", "ui/assets"),
         ("config/*.example.yaml", "config"),

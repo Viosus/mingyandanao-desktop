@@ -86,3 +86,11 @@ docs/*.dxf
 # ——那天有三个会话同时在这个工作区里干活，谁顺手 `git add -A` 都会把客户数据提进去，
 # 而这种事一旦提交就再也擦不干净。挡住它，别等下一次。
 规则用/
+
+# Win7 安装包随包带的 LibreDWG 读图通道（2026-10-22）：二进制与源码包由 tools/fetch_libredwg.py 按钉死的 sha256 取回，
+# 不进 git；README、两份许可证全文、测试图纸 probe.dwg 进 git
+packaging/win7/libredwg/*
+!packaging/win7/libredwg/README.txt
+!packaging/win7/libredwg/COPYING
+!packaging/win7/libredwg/COPYING.LIB
+!packaging/win7/libredwg/probe.dwg

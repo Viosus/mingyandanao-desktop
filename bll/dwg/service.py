@@ -169,8 +169,9 @@ def _lock_for(out: Path) -> threading.Lock:
 
 
 def _to_dxf(channel, src: Path, out: Path, should_stop, **opts) -> None:
-    """调通道转一次。`should_stop` 只在给了的时候才往下传——别家通道（COM、测试替身）不收这个参数。"""
-    if should_stop is not None and _is_oda(channel):
+    """调通道转一次。`should_stop` 只在给了的时候才往下传——别家通道（COM、测试替身）不收这个参数。
+    收它的是 ODA 与 LibreDWG（类上 `stoppable = True`，2026-10-22）。"""
+    if should_stop is not None and (_is_oda(channel) or getattr(type(channel), "stoppable", False) is True):
         opts["should_stop"] = should_stop
     channel.dwg_to_dxf(str(src), str(out), **opts)
 
@@ -417,7 +418,7 @@ def channel_status() -> dict:
         return {"channel": "", "label": "未配置通道", "ok": False,
                 "why": f"读取通道配置时出错：{errtext.said(exc)}", "exe": "", "source": ""}
     exe, source = "", ""
-    if isinstance(channel, OdaChannel):
+    if isinstance(channel, OdaChannel) or getattr(channel, "name", "") == "libredwg":
         try:
             exe, source = channel.resolve_exe(cfg)
         except Exception:  # noqa: BLE001
@@ -461,6 +462,9 @@ def probe_channel() -> tuple[bool, str]:
     except Exception as exc:  # noqa: BLE001
         return False, f"读取通道配置时出错：{errtext.said(exc)}"
 
+    if getattr(channel, "read_only", False):
+        return _probe_read_only(channel)
+
     work = Path(tempfile.mkdtemp(prefix="erpf_probe_"))
     try:
         try:
@@ -496,6 +500,45 @@ def probe_channel() -> tuple[bool, str]:
             return False, "转换跑完了，但转出来的图里没有我们画进去的图层，转换器可能没正常工作。"
         return True, (f"通道已打通：{channel.label}，DXF 转 DWG 再转回来共用了 {seconds:.1f} 秒，"
                       "图层与文字都在。")
+    finally:
+        shutil.rmtree(str(work), ignore_errors=True)
+
+
+#: 只读通道的测试图纸里画着的东西（`packaging/win7/libredwg/probe.dwg`，ODA 生成的 AutoCAD 2018 小图）
+_PROBE_LAYER = "ERPF-探针"
+_PROBE_TEXTS = ("测试图纸 探针", "TZ-01")
+
+
+def _probe_read_only(channel) -> tuple[bool, str]:
+    """只读的通道（LibreDWG）写不了 DWG，往返测不了：读随包那份小图，图层、中文、块属性都要读得回来。"""
+    import shutil
+    import tempfile
+    import time
+
+    probe = channel.probe_file()
+    if probe is None:
+        return False, f"{channel.label}旁边少了测试图纸 probe.dwg，测不了。"
+    work = Path(tempfile.mkdtemp(prefix="erpf_probe_"))
+    try:
+        t0 = time.perf_counter()
+        try:
+            back = channel.dwg_to_dxf(str(probe), str(work / "probe.dxf"))
+        except DwgChannelError as exc:
+            return False, errtext.said(exc)
+        except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
+            import sys
+
+            print(f"[dwg] 探针转换异常: {exc!r}", file=sys.stderr, flush=True)
+            return False, "转换过程出了意外错误。"
+        seconds = time.perf_counter() - t0
+        try:
+            doc2 = read_dxf(back)
+        except ValueError as exc:
+            return False, f"转出来的 DXF 读不回来：{errtext.said(exc)}"
+        texts = {t.text.strip() for t in doc2.texts}
+        if _PROBE_LAYER not in set(doc2.layers) or not all(t in texts for t in _PROBE_TEXTS):
+            return False, "转换跑完了，但读回来的图里少了测试图纸上的图层或文字，转换器可能没正常工作。"
+        return True, f"通道已打通：{channel.label}，读一份测试图纸用了 {seconds:.1f} 秒，图层、文字与块属性都在。"
     finally:
         shutil.rmtree(str(work), ignore_errors=True)
 

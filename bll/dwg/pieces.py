@@ -67,7 +67,7 @@ from bll.dwg.dxf_reader import strip_text_codes
 from bll.dwg.geom import SNAP as _SNAP
 from bll.dwg.geom import anchor as _anchor
 from bll.dwg.geom import bbox as _bbox
-from bll.dwg.geom import dwg_params, tags_of
+from bll.dwg.geom import dropped_tch, dwg_params, tags_of
 from bll.dwg.geom import is_axis_rect as _is_axis_rect
 from bll.dwg.geom import point_in_polygon as _point_in_polygon
 from bll.dwg.geom import poly_points as _poly_points
@@ -664,6 +664,7 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
             refs[dn].add(p.glass_no)
     out.drawing_refs = {k: sorted(v, key=_natural) for k, v in sorted(refs.items())}
 
+    proxy += dropped_tch(doc)                   # LibreDWG 转的图里天正实体不输出，数在类表上（2026-10-22）
     if proxy:
         out.unreadable.append(
             f"这张图里有 {proxy} 个天正/代理实体（TCH_* 之类），它们的文字与尺寸读不出来——"

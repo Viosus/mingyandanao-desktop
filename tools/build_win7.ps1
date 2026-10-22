@@ -152,6 +152,12 @@ if ($LASTEXITCODE -ne 0) { throw "建工作树失败：$(($out | Select-Object -
 Write-Host "[win7] PyInstaller 构建（Python 3.8 + PySide2）"
 Push-Location $wt
 try {
+    # LibreDWG 读图通道（2026-10-22）：Win7 上装不了官网的 ODA 转换器，随包带它当只读通道。二进制与源码包不进 git，
+    # 按钉死的 sha256 取回到工作树的 packaging\win7\libredwg\；下载过一次就留在 $AsciiRoot\cache\libredwg 里
+    # （夜间版的发布页 GitHub 上可能被删）。哈希对不上返回 2，别绕过去
+    & "$Venv\Scripts\python.exe" (Join-Path $wt "tools\fetch_libredwg.py") --cache (Join-Path $AsciiRoot "cache\libredwg")
+    if ($LASTEXITCODE -ne 0) { throw "取不回 LibreDWG 读图通道（退出码 $LASTEXITCODE），没有打包" }
+
     $buildLog = Join-Path $AsciiRoot "build_win7.log"
     & "$Venv\Scripts\python.exe" -m PyInstaller ERPF_win7.spec --noconfirm --log-level WARN *> $buildLog
     if ($LASTEXITCODE -ne 0) {

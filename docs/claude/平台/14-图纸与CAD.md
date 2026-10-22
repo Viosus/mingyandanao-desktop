@@ -32,6 +32,7 @@
 |---|---|---|
 | `oda` | ODA File Converter CLI，DWG↔DXF | 装 ODA（免费），**缺省** |
 | `com` | 驱动本机 CAD 的 COM 自动化 | 现场装了 AutoCAD/浩辰 |
+| `libredwg` | GNU LibreDWG 的 `dwg2dxf`，**只读** DWG→DXF（2026-10-22） | Win7 安装包随包带；写 `oda` 而 ODA 找不到时自动退到它 |
 
 **实测（2026-09-14）**：真实 1.86MB DWG → 12.6MB DXF 0.86 秒；20MB 编号图 5.94 秒；
 DXF→DWG 往返 0.3 秒全通。文件头那句「真实转换路径未经端到端验证」**可以划掉了**。
@@ -64,6 +65,38 @@ DXF→DWG 往返 0.3 秒全通。文件头那句「真实转换路径未经端�
 断网闸门 `oda_install.block_network`：conftest 会话级与 `main._isolate_db_for_selftest` 关上。
 **真跑过的**：下载、跳转、签名在开发机上对官网跑过（ODAFileConverter_QT6_vc16_amd64dll_27.9.msi，33 MB，5.6 秒，签名 Valid）。**没验的**：真 msiexec 那一段。ODA 换了下载地址或主机，改 `dwg.yaml` 那一段即可，
 不用发版。测试 `tests/test_oda_install.py`。
+
+### Win7 读图：随包带 LibreDWG 当只读通道（2026-10-22）
+
+用户：「win7 不能下 oda convertor 的问题有办法解决嘛？」「只要保证 win7 可以读 cad 就行了」。查实**给 Win7 换个 ODA 旧版这条路没了**：
+官网只发 Qt6 版（Windows 10 起），能在 Win7 上跑的 Qt5 旧版（23.x～24.x，`download.opendesign.com/guestfiles/Demo/…QT5…msi`）
+2026-10-22 实查一律 301 到会员登录页；随包带 ODA 又违它的协议。改成随 Win7 安装包带 **GNU LibreDWG**（GPLv3）的 `dwg2dxf.exe`，
+只读。代码在 [bll/dwg/libredwg.py](../../../bll/dwg/libredwg.py)（`LibreDwgChannel`、`find_libredwg`、`check_and_repair`），
+挑通道在 `channels.get_channel` / `auto_channel`，计数补在 `geom.dropped_tch`。
+
+**实测对照（ODA 27.1 vs LibreDWG，21 份真实图纸，AutoCAD 2000～2018，最大 54MB，经我们自己的读图链路比）**：
+夜间版 0.14.8612 上 20 份读出来一样——文字一字不差、图号、小图、玻璃片（编号与宽高）、孔与门夹，S1 立面图 304 块
+玻璃尺寸统计逐行相同；0.14 稳定版在 S1 立面图上崩（0xC0000005）、只留半截，所以**钉的是夜间版**。剩下的差别与处理：
+
+| 差别 | 处理 |
+|---|---|
+| AutoCAD 2000 格式（AC1015）**丢块属性**（一份图 6431 条剩 3623，图号少 67、玻璃少 1 种；两个版本都丢，`--as r2018` 绕不过） | 转完流式数一遍：块定义里有（非常量 ATTDEF）、引用上没有的属性有一条就**整份不交**，说「丢了 N 条块属性…转出来的不全，没有用」。ODA 的 21 份与 LibreDWG 转对的 20 份这个数全是 0 |
+| 2007 起的 DXF 是 UTF-8，长文字按 250 字节一段写（组码 3 / 1），**汉字被劈在两段里**（3 份 2010 格式的图里各 1～3 处） | `_repair`：上一段末尾半个字、下一段开头正好是缺的续字节才挪，别的一个字节不动；2004 及更早按 GBK 写，不碰 |
+| 天正 / 代理实体不输出（ODA 写成 `ACAD_PROXY_ENTITY`） | `geom.dropped_tch(doc)`：类表里 `TCH_*` 实体类有实例、而整份文档一个代理实体都没有时回类表上的数；`dxf_reader` / `pieces` / `sheets` / `elevation` 四处加上它，「图里有 N 个天正对象读不出来」照说。这个数含块里的，两条通道报的数可能不一样 |
+| 弧长标注、大半径标注不输出；块表多几个匿名块 | 读图链路不用，不处理 |
+
+**别退回去的**：① 调它时拷到临时目录叫 `in.dwg`、在那个目录里跑 `dwg2dxf -y -o out.dxf in.dwg`——它是 MinGW 编的、按 ANSI
+代码页开文件，中文路径交给它不保险；② 退出码非 0 与没有 EOF 都算没转成（崩了会留半截文件）；③ **只读**：`dxf_to_dwg` 直说做不到
+（它自己的 README 写着 R2010～2018 写出来 CRC 不对），设置页「测试转换」改读随包的 `probe.dwg`（ODA 生成的 AutoCAD 2018 小图，
+带中文与块属性，`service._probe_read_only`）；④ 写 `oda` 而 ODA 在就用 ODA，本机没有 LibreDWG（Win10 安装包不带）照旧交 ODA 通道、
+原因还是 ODA 那一句；⑤ `libredwg.AUTO_FIND`：conftest 会话级关，开发机取回过 LibreDWG 时「ODA 不在」的用例才不会悄悄走到它上面。
+**打包**：二进制与源码包不进 git，`tools/fetch_libredwg.py` 按钉死的 sha256 取回到 `packaging/win7/libredwg/`（`build_win7.ps1` 在
+PyInstaller 之前自动跑，缓存 `C:\erpf7\cache\libredwg`——夜间版的发布页可能被删）；README、`COPYING`（GPLv3）、`COPYING.LIB`
+（libiconv 的 LGPL-2.1）、`probe.dwg` 进 git。`ERPF_win7.spec` 打包前用同一个 `check()` 核一遍、作为数据文件放进
+`_internal/toolchain/libredwg/`（放 binaries 的话依赖的两个 DLL 会被再收一份到包根）；`verify_dist --variant win7` 第 6 项再查一遍。
+**源码包一起随安装包发**（`source/libredwg-0.14.8612.tar.xz`、`source/libiconv-1.18.tar.gz`）：GPL / LGPL 要求拿到二进制的人也拿得到源码，
+放进同一个包最省心。**没验的**：没在 Win7 真机上跑过（导入表只有 kernel32 / msvcrt / 包里两个 DLL，子系统 5.2）；R14 及更早一份样本都没有。
+换 LibreDWG 版本要重做那一轮 21 份对照（脚本在当天会话 scratchpad，没进仓库）。测试 `tests/test_libredwg_channel.py`。
 
 ### DWG 缓存：按内容 sha 命名、每份一把锁、能停（2026-10-04）
 
@@ -551,6 +584,7 @@ svg 只出 SVG 而本仓没有 SVG → PDF 的路；所以写了个把 ezdxf 的
 tests/test_dwg_channels.py       双通道
 tests/test_oda_install.py        一键下载安装 ODA：跳转名单、大小与魔数、签名、退出码、设置页与整理页那一问
 tests/test_oda_real.py           真实 ODA 转换（需本机装 ODA）
+tests/test_libredwg_channel.py   LibreDWG 读图通道：修劈开的汉字、数块属性、通道怎么挑、跑转换器的几种结局、天正补数、打包（取回过才跑真转换）
 tests/test_dxf_reader.py         读 DXF
 tests/test_dwg_sheets.py         按小图切分与七条口径、画出来的图框、视口过滤
 tests/test_dwg_pieces.py         读玻璃：块属性 / 轮廓 / 裸文字、两种尺寸留空、编号判据、参数与模板一致
