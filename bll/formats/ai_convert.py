@@ -294,19 +294,32 @@ def extract_text(content: Content, *, cfg: dict | None = None,
         out.note = content.note or "这份文件里既没有文字也没有图。"
         return out
 
-    prompt = ("请把图上能看到的全部文字逐字抄录下来，按图上的阅读顺序、一行一行写；"
-              "表格按行写、格与格之间用竖线「|」隔开；看不清的字写「？」，"
-              + HANDWRITTEN_MARKS +
-              "不要补全、不要翻译、不要解释、不要加任何图上没有的内容。"
-              "只输出一个 JSON 对象：{\"text\": \"抄录的全文\"}"
-              + ("。这是多页文件，按页顺序抄，每页开头写「【第 N 页】」。"
-                 if len(content.images) > 1 else ""))
-    obj, err, transient = _ask_vision_x(prompt, content.images, cfg=cfg, progress=progress,
-                                        should_stop=should_stop)
-    if err:
-        out.note, out.transient = err, transient
-        return out
-    text = str((obj or {}).get("text") or "").strip()
+    head = ("请把图上能看到的全部文字逐字抄录下来，按图上的阅读顺序、一行一行写；"
+            "表格按行写、格与格之间用竖线「|」隔开；看不清的字写「？」，"
+            + HANDWRITTEN_MARKS +
+            "不要补全、不要翻译、不要解释、不要加任何图上没有的内容。"
+            "只输出一个 JSON 对象：{\"text\": \"抄录的全文\"}")
+    # 一次最多交几张图（2026-10-22 实测：平台一次只收 250 个 data URI，`bll/model_limits.py`）：超了分几次问，
+    # 每次说清这是第几页到第几页，抄出来的按页接起来；有一次没成整份算没成（少了几页没人发现比没抄出来糟）
+    from bll import model_limits
+
+    step = max(1, model_limits.max_data_uris())
+    images = list(content.images)
+    texts: list[str] = []
+    for start in range(0, len(images), step):
+        batch = images[start:start + step]
+        if len(images) <= step:
+            prompt = head + ("。这是多页文件，按页顺序抄，每页开头写「【第 N 页】」。" if len(images) > 1 else "")
+        else:
+            prompt = head + (f"。这是一份多页文件里的第 {start + 1}～{start + len(batch)} 页，按页顺序抄，"
+                             f"每页开头写「【第 N 页】」，N 从 {start + 1} 起。")
+        obj, err, transient = _ask_vision_x(prompt, batch, cfg=cfg, progress=progress,
+                                            should_stop=should_stop)
+        if err:
+            out.note, out.transient = err, transient
+            return out
+        texts.append(str((obj or {}).get("text") or "").strip())
+    text = "\n".join(t for t in texts if t).strip()
     if not text:
         out.note = "模型没抄出文字（图太糊、太斜，或者图上本来没有字）。"
         return out

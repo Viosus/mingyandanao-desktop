@@ -263,6 +263,11 @@ def load_ai_routing_config() -> dict:
     return _load_yaml("ai_routing")
 
 
+def load_model_limits_config() -> dict:
+    """模型服务一次能收多少与本程序的预算（2026-10-22 调查，`bll/model_limits.py` 按格并上代码缺省与随包模板）。"""
+    return _load_yaml("model_limits")
+
+
 def load_oss_config() -> dict:
     """阿里云 OSS 对象存储配置（2026-09-06 所有业务文件上云）。
 

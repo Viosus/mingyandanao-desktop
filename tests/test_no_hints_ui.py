@@ -442,6 +442,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/dwg/elevation.py", "bll/formats/glass_takeoff.py",
     # 2026-10-20 图上数孔与门夹：「按轮廓数出 N 片…」那一句进整理页的提示条
     "bll/dwg/features.py",
+    # 2026-10-22 模型服务一次能收多少：「这一次要交给模型的内容太长…」随 LlmError 上屏
+    "bll/model_limits.py",
     # 2026-10-03 客户双端同步：写完的那句话进客户页的状态条
     "bll/brain/sync_customers.py",
     # 2026-10-04 规则的几个版本 / 收件规则与「这一单不算缺」：二选一框与确认结果、收件箱说明组与悬停、

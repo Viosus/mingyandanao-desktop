@@ -445,6 +445,19 @@ def chat(
             continue            # 这几个由上面按参数写，不让 extra 顶掉
         payload[key] = value
 
+    # 模型服务一次能收多少（2026-10-22 调查，`bll/model_limits.py`）：超了不发、说原因——原先是服务器回一句英文 400；
+    # 输入大的、带整份 PDF 的首字本来就要等很久，两段回传之间最长等多久跟着放宽（原先照 120 秒等，活没出错也算「没有回音」）
+    from bll import model_limits
+
+    limits = model_limits.load()
+    est = model_limits.estimate(payload, limits["budget"])
+    too_big = model_limits.problem(payload, limits["budget"], est, limits["service"])
+    if too_big:
+        print(f"[llm] model={model} vision={use_vision} 没发：{too_big}（估算 {est.tokens} token、"
+              f"请求体 {est.body_bytes} 字节、{len(est.uris)} 个 data URI）", file=sys.stderr, flush=True)
+        raise LlmError(too_big, retryable=False)
+    timeout_s = model_limits.read_timeout(est, timeout_s, limits["budget"])
+
     if should_stop is not None and _asked_to_stop(should_stop):
         # 还没发就已经要停了：一个字节都不发（与流式「收第一行就停」结果相同，只是不白打一次网）
         print(f"[llm] model={model} vision={use_vision} 发出之前已要求停止，没发请求",

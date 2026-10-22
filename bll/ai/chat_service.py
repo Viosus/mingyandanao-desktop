@@ -1083,6 +1083,13 @@ class ChatService:
             # 打一行「分流口径没读进来……这一轮按长难问题走强模型」，2026-10-15 用户「不要出现任何关于ai的
             # 工作状况的提醒文字」，删了；上面那行 [route] 日志照记（`因为=` 后面写着降级的原因）
             tools = tool_schemas(state.mode, state.open_groups)
+            # 一轮里调了很多次工具、攒下的工具结果把输入推过模型一次能收的预算时，更早的那几条收起
+            # （2026-10-22，`bll/model_limits.fit_messages`；只动交给模型的这一份，存档不动）
+            from bll import model_limits
+
+            folded = model_limits.fit_messages(state.messages, tools)
+            if folded:
+                print(f"[chat] 第{state.rounds}轮：攒下的工具结果太长，收起了最早的 {folded} 条", file=sys.stderr, flush=True)
             try:
                 result: ChatResult = chat(
                     state.messages,
