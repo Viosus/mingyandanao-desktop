@@ -116,6 +116,18 @@ def _price_allowed() -> str:
     return price_allowed()
 
 
+def _admin_ok() -> bool:
+    """成本模型那本价表（内部成本价）只给管理员看（2026-10-21 堵外泄）。判据是 `bll.auth.service.can_admin`，
+    判不出一律当不是。"""
+    try:
+        from bll.auth.service import can_admin
+
+        return bool(can_admin())
+    except Exception as exc:  # noqa: BLE001 - 判不出按不是管理员
+        _log(f"判管理员权限失败：{exc!r}")
+        return False
+
+
 def _price_ok() -> bool:
     """预览里要不要摆价：判不出就当不能（同闸门口径），绝不抛。"""
     try:
@@ -609,11 +621,12 @@ def _rule_trigger(rule: dict) -> str:
 
 def price_books(conn, args: dict) -> str:
     """价目表（只读）。args：book_id（可空）。不给列全部价目表；给了列那一张的价目行与加价规则（带 id，删除要用）。"""
-    from bll.pricing.cost_model import is_cost_cell
+    from bll.pricing.cost_model import COST_BOOK_NAME, is_cost_cell
 
     deny = _price_allowed()
     if deny:
         return deny
+    admin = _admin_ok()
     raw = args.get("book_id")
     if raw in (None, ""):
         books = [dict(r) for r in conn.execute(
@@ -621,6 +634,8 @@ def price_books(conn, args: dict) -> str:
             " (SELECT COUNT(*) FROM price_items i WHERE i.price_book_id = b.id) AS n_items,"
             " (SELECT COUNT(*) FROM price_rules r WHERE r.price_book_id = b.id) AS n_rules"
             " FROM price_books b LEFT JOIN customers c ON c.id = b.customer_id ORDER BY b.id")]
+        if not admin:
+            books = [b for b in books if b.get("name") != COST_BOOK_NAME]
         rows = [{"id": int(b["id"]), "名称": _s(b.get("name")), "客户": b.get("customer") or "通用",
                  "启用": "是" if int(b.get("enabled") or 0) else "否",
                  "价目行": int(b.get("n_items") or 0), "加价规则": int(b.get("n_rules") or 0)} for b in books]
@@ -635,12 +650,16 @@ def price_books(conn, args: dict) -> str:
     if book is None:
         return f"没有编号为 {book_id} 的价目表"
     book = dict(book)
+    if not admin and book.get("name") == COST_BOOK_NAME:
+        return "成本模型那本是内部成本价，只有管理员看得到。"
     items = [dict(r) for r in conn.execute(
         "SELECT id, product_config, config_pattern, thickness_mm, area_min_m2, area_max_m2,"
         " unit_price, min_charge_m2 FROM price_items WHERE price_book_id = ? ORDER BY id", (book_id,))]
     rules = [dict(r) for r in conn.execute(
         "SELECT id, name, kind, amount, condition_json, enabled FROM price_rules"
         " WHERE price_book_id = ? ORDER BY seq, id", (book_id,))]
+    if not admin:
+        rules = [r for r in rules if not is_cost_cell(r)]
     item_rows = [{"id": int(i["id"]), "配置": i.get("product_config") or "未提供",
                   "配置正则": i.get("config_pattern") or "未提供", "厚度mm": _n(i.get("thickness_mm")),
                   "面积下限㎡": _n(i.get("area_min_m2")), "面积上限㎡": _n(i.get("area_max_m2")),

@@ -174,8 +174,10 @@ def test_the_sidebar_drives_navigation(win) -> None:
     _app.processEvents()
     assert win.current_page_key() == "check"
     assert win._sidebar.current() == "check"                      # noqa: SLF001
+    win._go("deliver")                                            # noqa: SLF001
+    assert win._sidebar.current() == "orders", "交付收进了资源，侧栏亮资源"   # noqa: SLF001
     win._go("pricing")                                            # noqa: SLF001
-    assert win._sidebar.current() == "orders", "报价收进了资源，侧栏亮资源"   # noqa: SLF001
+    assert win._sidebar.current() == "pricing", "报价 2026-10-21 起是侧栏上自己的一项"   # noqa: SLF001
     win._go("dict")                                               # noqa: SLF001
     assert win._sidebar.current() == "kb"                         # noqa: SLF001
 

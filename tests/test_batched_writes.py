@@ -505,31 +505,36 @@ def _seed_order_with_price(real_connect, path):
 
 
 def test_pricing_entry_with_an_order_connects_once(page_db, monkeypatch):
+    """带着订单进报价页：一条库连接、价目表只读一遍（2026-10-21 起「报价」那一段是工作台，
+    读价目表的是 `engine.load_tables`；原先数的是 `quote_for_order`）。"""
     path, hits = page_db
     from activity.pricing_activity import PricingActivity
+    from bll.quote import service
 
     real = sqlite_connect()
     _seed_order_with_price(real, path)
+    monkeypatch.setattr(service, "current_role", lambda: "pro")
     page = PricingActivity()
     monkeypatch.setattr(page, "_can_see_price", lambda: True)
     calls = {"n": 0}
     import bll.pricing.engine as engine
 
-    orig = engine.quote_for_order
+    orig = engine.load_tables
 
     def counting(*a, **k):
         calls["n"] += 1
         return orig(*a, **k)
 
-    monkeypatch.setattr(engine, "quote_for_order", counting)
+    monkeypatch.setattr(engine, "load_tables", counting)
     hits["n"] = 0
     said = page.on_enter({"order_id": 1, "focus": "quote", "return_to": "orders_export"})
     assert hits["n"] == 1 and calls["n"] == 1
-    assert said == ("已打开报价页的「报价单」。这一单是从「导出订单」转过来的："
+    assert said == ("已打开报价页的「报价」。这一单是从「导出订单」转过来的："
                     "报完价点提示条上的「报价完成，回去出订单」。")
     assert page._order_id == 1                                   # noqa: SLF001
     assert page._bar._alt_signal == "finish_return"              # noqa: SLF001 - 回程那颗键在刷新之后出现
-    assert page._quote is not None and page._quote.lines[0].amount is not None   # noqa: SLF001
+    wb = page._workbench                                         # noqa: SLF001
+    assert wb.computed is not None and str(wb.computed.ledger.total) == "512.00"
 
     hits["n"] = 0
     said = page.on_enter({"order_id": 1})
@@ -538,29 +543,32 @@ def test_pricing_entry_with_an_order_connects_once(page_db, monkeypatch):
     assert page.on_enter(None) == "" and hits["n"] == 1
 
 
-def test_pricing_entry_without_orders_still_says_so(page_db, monkeypatch):
+def test_pricing_entry_without_orders_connects_once_and_says_nothing(page_db, monkeypatch):
     path, hits = page_db
-    from activity.pricing_activity import _NO_ORDERS, PricingActivity
+    from activity.pricing_activity import PricingActivity
 
     page = PricingActivity()
     monkeypatch.setattr(page, "_can_see_price", lambda: True)
     hits["n"] = 0
-    assert page.on_enter({"focus": "quote"}) == "已打开报价页的「报价单」。"
-    assert hits["n"] == 1 and page._hint.text() == _NO_ORDERS     # noqa: SLF001
+    assert page.on_enter({"focus": "quote"}) == "已打开报价页的「报价」。"
+    assert hits["n"] == 1 and page._hint.text() == ""             # noqa: SLF001
 
 
-def test_pricing_save_says_the_version_without_reading_it_back(page_db, monkeypatch):
+def test_pricing_save_says_the_version(page_db, monkeypatch):
     path, hits = page_db
     from activity.pricing_activity import PricingActivity
+    from bll.quote import service
 
     _seed_order_with_price(sqlite_connect(), path)
+    monkeypatch.setattr(service, "current_role", lambda: "pro")
     page = PricingActivity()
     monkeypatch.setattr(page, "_can_see_price", lambda: True)
     page.on_enter({"order_id": 1})
-    page._save_quote()                                           # noqa: SLF001
-    page._quote_saved = False                                    # noqa: SLF001
-    page._save_quote()                                           # noqa: SLF001
-    assert page._hint.text() == "已存为第 2 版报价。"              # noqa: SLF001
+    wb = page._workbench                                         # noqa: SLF001
+    wb.save()
+    wb._dirty = True                                             # noqa: SLF001
+    wb.save()
+    assert page._hint.text() == "已存为第 2 版。"                  # noqa: SLF001
 
 
 def sqlite_connect():

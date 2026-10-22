@@ -2590,8 +2590,8 @@ class MainWindow(QMainWindow):
         dict_page = pages.get("dict")
         if dict_page is not None and hasattr(dict_page, "stop_workers"):
             dict_page.stop_workers()
-        # 整理页与设置页的后台活（2026-10-04）：同核对页那一条，请它停、等到停
-        for key in ("format", "settings"):
+        # 整理页、设置页、报价页（2026-10-21 原件预览的渲染线程）的后台活（2026-10-04）：同核对页那一条，请它停、等到停
+        for key in ("format", "settings", "pricing"):
             page = pages.get(key)
             stop = getattr(page, "stop_workers", None)
             if callable(stop):

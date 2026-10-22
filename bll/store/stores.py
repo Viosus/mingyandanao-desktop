@@ -90,7 +90,13 @@ def _line_amount(line: MaterialLine) -> float | None:
     """
     if line.total_area_m2 is None or line.unit_price is None:
         return None
-    return round(line.total_area_m2 * line.unit_price, 2)
+    # 2026-10-21：五入走报价算法那一份（`quote_core.num`，Decimal、五入同 Excel 的 ROUND）。
+    # 原先 `round()` 是银行家舍入，2.675 舍成 2.67，和报价、员工 Excel 差一分。
+    from bll.quote_core.num import D, q
+    area, price = D(line.total_area_m2), D(line.unit_price)
+    if area is None or price is None:
+        return None
+    return float(q(area * price, 2))
 
 
 def file_sha256(path: str | Path) -> str:

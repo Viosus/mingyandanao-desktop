@@ -32,7 +32,7 @@ from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
-_ALL = ["home", "orders", "chat", "format", "check", "kb", "customers", "meetings", "settings"]
+_ALL = ["home", "orders", "pricing", "chat", "format", "check", "kb", "customers", "meetings", "settings"]
 
 
 def _states(**overrides):
@@ -54,7 +54,7 @@ def test_only_the_pages_passed_in_get_an_item() -> None:
     full = Sidebar(pages=_ALL)
     assert list(full.buttons) == _ALL
     assert [full.buttons[k].label for k in _ALL] == [
-        "首页", "资源", "明言AI", "整理", "核对", "知识库", "客户", "会话记录", "设置"]
+        "首页", "资源", "报价", "明言AI", "整理", "核对", "知识库", "客户", "会话记录", "设置"]
 
 
 def test_every_stage_lands_on_a_nav_item() -> None:
@@ -90,8 +90,10 @@ def test_clicking_only_navigates_and_never_changes_states() -> None:
 
 def test_set_current_maps_folded_and_transient_pages() -> None:
     bar = Sidebar(pages=_ALL)
-    bar.set_current("pricing")
+    bar.set_current("deliver")
     assert bar.current() == "orders" and bar.buttons["orders"].isChecked()
+    bar.set_current("pricing")
+    assert bar.current() == "pricing", "报价 2026-10-21 起是侧栏上自己的一项"
     bar.set_current("check")
     bar.set_current("excel")
     assert bar.current() == "check", "过路页不改高亮"
@@ -185,21 +187,21 @@ def test_menus_offer_separate_windows_and_exit_last() -> None:
 
 
 def test_folded_pages_can_be_opened_from_their_owner_menu() -> None:
-    """报价 / 交付 / 词典 / 关于在侧栏上没有自己的项：右键它们的归属项要点得到（「更多」退休之后
-    它们原本只剩 Ctrl+K 与 AI 两条路）。窗口里没有的页不摆。"""
-    bar = Sidebar(pages=_ALL + ["pricing", "deliver", "dict", "about"])
+    """交付 / 词典 / 关于在侧栏上没有自己的项：右键它们的归属项要点得到（「更多」退休之后
+    它们原本只剩 Ctrl+K 与 AI 两条路）。窗口里没有的页不摆。报价 2026-10-21 起有自己的一项，不再摆在资源的右键里。"""
+    bar = Sidebar(pages=_ALL + ["deliver", "dict", "about"])
     got = []
     bar.nav_requested.connect(got.append)
     orders = {a.text(): a for a in bar._build_nav_menu("orders").actions()}      # noqa: SLF001
-    assert "打开「报价」" in orders and "打开「交付」" in orders
+    assert "打开「交付」" in orders and "打开「报价」" not in orders
     orders["打开「交付」"].trigger()
     kb = [a.text() for a in bar._build_nav_menu("kb").actions()]                 # noqa: SLF001
     # 2026-10-08 常用功能删了，知识库就是 dict 页：同名的那一条不再重复摆
     assert kb.count("打开「知识库」") == 1, kb
     assert got == ["deliver"]
-    bare = Sidebar(pages=_ALL)
+    bare = Sidebar(pages=[k for k in _ALL if k != "pricing"])
     assert not [a for a in bare._build_nav_menu("orders").actions()              # noqa: SLF001
-                if "报价" in a.text()], "窗口里没有的页不摆"
+                if "交付" in a.text()], "窗口里没有的页不摆"
 
 
 def test_all_sidebar_text_is_plain() -> None:

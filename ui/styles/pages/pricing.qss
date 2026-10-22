@@ -1,26 +1,55 @@
-/* 报价页。算不出价的行要显眼——那是要人去补参数的，不是可以忽略的。 */
+/* 报价页（2026-10-21 起三栏工作台，activity/quote_workbench.py）。
+   算不出价要显眼——那是要人去补参数的，不是可以忽略的。 */
 
-#pageRoot[pageKey="pricing"] #quoteExplain {
-    background-color: @{bg.input};
-    border: 1px solid @{border.main};
-    border-left: 3px solid @{accent.primary};
-    border-radius: 8px;
-    color: @{text.secondary};
-    font-size: 15px;
-    padding: 10px 12px;
+/* 右上角的总报价：主色大号字（照用户画的报价界面） */
+#pageRoot[pageKey="pricing"] #quoteTotal {
+    color: @{accent.primary};
+    font-size: 24px;
+    font-weight: 700;
 }
 
-#pageRoot[pageKey="pricing"] #quoteSummary {
-    color: @{text.secondary};
-    font-size: 15px;
-}
-
-/* 有行算不出价时，合计那句用橙色——它说的是「合计暂不给出」 */
-#pageRoot[pageKey="pricing"] #quoteSummary[tone="warn"] {
+/* 算不出：不给数，写「算不出」，用警示色 */
+#pageRoot[pageKey="pricing"] #quoteTotal[tone="warn"] {
     color: @{state.warn};
-    font-weight: 600;
+    font-size: 18px;
 }
 
-#pageRoot[pageKey="pricing"] #quoteSummary[tone="ok"] {
+#pageRoot[pageKey="pricing"] #quoteTitle {
+    font-size: 17px;
+}
+
+#pageRoot[pageKey="pricing"] #quoteConfirmCount {
+    color: @{text.secondary};
+    font-size: 14px;
+}
+
+/* 上次报价：只是参考，灰字、左边一道主色线，跟本次的数分得开 */
+#pageRoot[pageKey="pricing"] #quoteLastPrice {
+    color: @{text.secondary};
+    font-size: 14px;
+    border-left: 3px solid @{accent.primary};
+    padding: 4px 8px;
+}
+
+#pageRoot[pageKey="pricing"] #quoteWarnings {
+    color: @{state.warn};
+    font-size: 14px;
+}
+
+#pageRoot[pageKey="pricing"] #quoteSourceNote {
+    color: @{text.secondary};
+    font-size: 15px;
+    qproperty-alignment: AlignCenter;
+}
+
+#pageRoot[pageKey="pricing"] #quoteDocList::item,
+#pageRoot[pageKey="pricing"] #quoteItemList::item {
+    padding: 6px 4px;
+    border-bottom: 1px solid @{border.main};
+}
+
+#pageRoot[pageKey="pricing"] #quoteDocList::item:selected,
+#pageRoot[pageKey="pricing"] #quoteItemList::item:selected {
+    background-color: @{bg.active};
     color: @{text.primary};
 }

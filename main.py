@@ -260,6 +260,10 @@ def selftest_menu_targets(window) -> list:
         # 明言AI 输入框那一排的「模式切换」（2026-10-16 工作模式）：普通对话 / 总结规则 / 维护模式 / 人建的，
         # 下面「创建工作模式…」与改、删人建的两个子菜单
         ("明言AI『模式切换』", getattr(window, "_pages", {}).get("chat"), "show_mode_menu"),
+        # 报价页左上「新建」（2026-10-21 独立报价功能）：这一单的料单 / 选一单… / 粘贴规格… / 从图纸…；
+        # 没有当前订单时第一项灰着
+        ("报价页『新建』", getattr(getattr(window, "_pages", {}).get("pricing"), "_workbench", None),
+         "_show_new_menu"),
     ]
     out = []
     for label, owner, attr in targets:

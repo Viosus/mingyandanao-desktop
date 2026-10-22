@@ -1044,6 +1044,19 @@ def main() -> int:
 
     cases.append(("首页 导出合同 · 选云文件夹", _order_picker))
 
+    # 报价页的两扇小窗（2026-10-21 独立报价功能，QDialog）：粘贴规格建报价单、加一项整单项。关掉 = 什么都不建
+    def _quote_paste():
+        from ui.widgets.quote_dialogs import PasteSpecDialog
+
+        return PasteSpecDialog(window, customer="示例客户").exec()
+
+    def _quote_whole_item():
+        from ui.widgets.quote_dialogs import WholeItemDialog
+
+        return WholeItemDialog(window, name="铁架", amount="400").exec()
+
+    cases += [("报价页 粘贴规格", _quote_paste), ("报价页 整单项", _quote_whole_item)]
+
     # 客户 / 会话记录两页（2026-09-25 P8a）：八个入口——会话记录三扇（挑一项、关联客户、本场信息）、
     # 会话记录两扇确认（删除这一场、生成复盘，第二轮复核 D5 补进来的），客户页三扇确认。全是 QDialog，
     # 这一关真 exec 得到。不联网——`_isolate_db_for_selftest()` 已经把明言大脑服务器屏蔽了，挑客户那扇喂静态结果。

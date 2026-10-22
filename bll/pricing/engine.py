@@ -1,58 +1,57 @@
-"""报价引擎：按价目表与加价规则算价，**每一步都留痕**。
+"""报价引擎：从库里取料单、价目表、成本模型、本厂资料，交给 `bll/quote_core` 搭计算明细；
+再把计算明细摊成老界面认的 `Quote` / `QuoteLine` / `TraceStep`。
 
-定位（2026-08-28 用户反馈第 12 条「需要专门有一个界面可以记录定价细节」）。
+定位（2026-08-28 用户反馈第 12 条「需要专门有一个界面可以记录定价细节」；2026-10-21 起算法本身搬进
+`bll/quote_core`，电脑版与销售服务端同一份——「每一块钱是怎么来的都说清楚，并且可调」）。
 
 三条硬口径，一条都不能松：
 
-1. **算不出就不猜价**（铁律 3）。没匹配到价目表行、备注里读不出孔数、尺寸缺失——
-   任何一步缺参数，这一行的金额就是 `None`，标 `needs_input` 并写清缺什么。
-   绝不用 0 顶替、绝不用「大概」「参考」蒙混。一行算不出不影响别行照算。
-2. **每一分钱可追溯**。`trace` 记下逐步计算链，每步指回价目表某一行或料单某个字段。
-   界面点一行就能展开成中文人话给客户看。
-3. **纯 bll 零 Qt**（铁律 9），也不碰界面权限——价格能不能给人看是调用方的事
-   （`bll.auth.service.can_see_price`），本模块只忠实计算。
+1. **算不出就不猜价**（铁律 3）。没匹配到价目表行、读不出孔数、尺寸缺失——这一行的金额就是 `None`，
+   标 `needs_input` 并写清缺什么。绝不用 0 顶替。一行算不出不影响别行照算，但**合计不给**。
+2. **每一分钱可追溯**。完整的计算明细在 `Quote.ledger`（每个金额一个节点、点开到底）；`QuoteLine.trace`
+   是给老界面「计算过程」的逐句，存进 `quote_lines.trace_json` 时**不带成本模型的内部层**（元/吨、取材率、
+   利润系数只有内部核算看得到，2026-10-21 堵外泄）。
+3. **纯 bll 零 Qt**（铁律 9），不碰界面权限——给谁看哪种看法是调用方的事（`quote_core.views`）。
 
-舍入口径：**面积按 config 的 area_decimals 位四舍五入后再乘单价**，金额保留 2 位。
-真实业务里合同就是这么算的（面积先进位到 0.01 ㎡ 甚至 0.5 ㎡），先乘再舍会跟客户
-对不上账。舍入参数全在 config/pricing.yaml，不写死。
+舍入口径：`pricing.yaml` 的 `rounding.policy`——exact（缺省，照员工 Excel）或 area_first（面积先舍再乘，
+老算法）。参数全在 config，不写死（铁律 4）。
+
+料单取哪几份：这一单名下的**全部**料单，同一批玻璃的两种写法（带价版 + 提料分单）只留一份——判据就是
+核对用的 `check.from_db.dedupe_material_views`（逐行「编号 + 宽 + 高 + 数量」的集合相同）。2026-10-21 之前
+只挑一份，几栋楼几份不同料单的单子只报了其中一份。
 """
 
 from __future__ import annotations
 
 import json
-import re
 import sqlite3
 import sys
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 from bll.config import load_pricing_config
 from bll.numfmt import fmt_num
-from bll.pricing.cost_model import COST_BOOK_NAME, auto_unit_price, is_cost_cell, load_cost_cells
+from bll.pricing.cost_model import COST_BOOK_NAME, is_cost_cell, load_cost_cells
+from bll.quote_core import Ledger, QuoteItem, QuoteParams, Tables, build_ledger
+from bll.quote_core import Source as QSource
+from bll.quote_core.build import RULE_KIND_ZH, RULE_KINDS  # noqa: F401  （报价页与 AI 工具从这里取）
+from bll.quote_core.match import book_in_force, has_condition
+from bll.quote_core.match import match_price_item as _core_match
+from bll.quote_core.num import D
 
-#: 加价规则的算法。数据驱动——加新算法要同时改这里与 config 的说明。
-RULE_KINDS = (
-    "per_m2",           # 按面积：amount 元/㎡
-    "per_piece",        # 按片：amount 元/片
-    "per_hole",         # 按孔：amount 元/孔（孔数从备注里读，读不出就 needs_input）
-    "per_meter",        # 按延米：amount 元/米（周长）
-    "percent_of_base",  # 按基价百分比：amount 是百分数（15 表示 15%）
-    "fixed",            # 一口价：amount 元（整单一次，不乘数量）
-)
-
-_KIND_ZH = {
-    "per_m2": "按面积", "per_piece": "按片", "per_hole": "按孔",
-    "per_meter": "按延米", "percent_of_base": "按基价百分比", "fixed": "一口价",
-}
+_KIND_ZH = RULE_KIND_ZH
 
 
 @dataclass
 class TraceStep:
-    """一步计算。`source` 指回它的依据（价目表某行 / 料单某字段 / 规则某条）。"""
+    """一步计算。`source` 指回它的依据（价目表某行 / 料单某字段 / 规则某条）。
+    `internal`：成本模型的内部层（元/吨、利润系数…），只给管理员看、不存进 trace_json。"""
 
     label: str
     detail: str
     source: str = ""
     value: float | None = None
+    internal: bool = False
 
     def to_dict(self) -> dict:
         return {"label": self.label, "detail": self.detail,
@@ -77,12 +76,15 @@ class QuoteLine:
     reason: str = ""
     trace: list[TraceStep] = field(default_factory=list)
     material_line_id: int | None = None
+    #: 计算明细里这一行小计节点的 key（新界面点一行展开那棵树用）
+    ledger_key: str = ""
 
-    def explain(self) -> str:
-        """把计算链摊成中文人话（界面展开时显示）。"""
+    def explain(self, *, internal: bool = True) -> str:
+        """把计算链摊成中文人话（界面展开时显示）。`internal=False` 不摊成本模型的内部层。"""
         if self.needs_input:
             return f"这一行算不出价：{self.reason}"
-        lines = [f"{i}. {s.label}：{s.detail}" for i, s in enumerate(self.trace, 1)]
+        steps = [s for s in self.trace if internal or not s.internal]
+        lines = [f"{i}. {s.label}：{s.detail}" for i, s in enumerate(steps, 1)]
         return "\n".join(lines) if lines else "没有留下计算过程。"
 
 
@@ -91,10 +93,15 @@ class Quote:
     order_id: int | None = None
     price_book_id: int | None = None
     lines: list[QuoteLine] = field(default_factory=list)
-    #: 整单级加价（fixed 类规则），也带留痕
+    #: 整单级加价（fixed 类规则、本单填的整单项、让价），也带留痕
     order_extras: list[TraceStep] = field(default_factory=list)
-    #: 按哪一份料单报的（一个订单常有带价版与分单两份，是同一批玻璃）
+    #: 按哪一份料单报的（报了几份时是第一份；全部在 material_list_ids）
     material_list_id: int | None = None
+    material_list_ids: list[int] = field(default_factory=list)
+    #: 同一批玻璃的另一种写法丢掉了几份（带价版 + 分单只算一份）
+    dropped_views: int = 0
+    #: 完整的计算明细（2026-10-21）；手搓的 Quote（测试、老存档读回来）没有
+    ledger: Ledger | None = None
 
     @property
     def priced_lines(self) -> list[QuoteLine]:
@@ -110,15 +117,20 @@ class Quote:
 
     @property
     def total_amount(self) -> float | None:
-        """合计。**有任何一行算不出就返回 None**——半截的合计会被当成真数拿去签合同。"""
+        """合计。**有任何一行算不出就返回 None**——半截的合计会被当成真数拿去签合同。
+
+        有计算明细时取明细里的总报价（照舍入口径算的那个，可能和逐行显示值相加差一两分，差的在明细里叫尾差）。"""
         if self.needs_input_lines:
             return None
+        if self.ledger is not None:
+            total = self.ledger.total
+            return None if total is None else float(total)
         base = sum(ln.amount or 0.0 for ln in self.lines)
         base += sum(s.value or 0.0 for s in self.order_extras)
         return round(base, 2)
 
     def summary_text(self) -> str:
-        """一句中文人话。算不全时如实说，不给半截数字（2026-10-15 起不接「先把这几行补齐」那半句下一步）。"""
+        """一句中文人话。算不全时如实说，不给半截数字。"""
         n = len(self.lines)
         if not n:
             return "没有可报价的料单明细。"
@@ -137,43 +149,48 @@ def _cfg() -> dict:
         return {}
 
 
-def _rounding() -> tuple[int, int, float]:
-    """(面积小数位, 金额小数位, 面积进位步长)。步长 0 表示不做步进。"""
-    r = _cfg().get("rounding") or {}
-    return (
-        int(r.get("area_decimals", 2)),
-        int(r.get("amount_decimals", 2)),
-        float(r.get("area_step_m2", 0) or 0),
-    )
-
-
-def _round_area(value: float) -> float:
-    decimals, _amount_dec, step = _rounding()
-    if step > 0:
-        # 不足一个步长按一个步长算（真实业务里的「不足 0.5 ㎡ 按 0.5 计」）
-        steps = value / step
-        value = step * (int(steps) + (1 if steps > int(steps) else 0))
-    return round(value, decimals)
-
-
-def _round_amount(value: float) -> float:
-    _area_dec, decimals, _step = _rounding()
-    return round(value, decimals)
-
-
 def _num(value) -> str:
-    """给人看的数字：去掉无意义的尾零，**但一位有效数字都不许丢**。
+    """给人看的数字：去掉无意义的尾零，**但一位有效数字都不许丢**（写法是 `bll/numfmt.fmt_num`，4 位）。
 
-    坑（2026-08-28）：原先用 `f"{f:g}"`，而 `%g` 只保留 **6 位有效数字**——
-    622384.45 会显示成 622384、289503.85 会被四舍五入成 289504。
-    金额显示错在报价单上就是事故（客户拿着它对账）。改成定点格式再剥尾零。
-    2026-10-04 起写法收进 `bll/numfmt.fmt_num`（这一波收成的那一份），这里只留「4 位、缺值说未提供」
-    这一处的口径；读不成数的字照原样印（同原先，空字串也照原样印空），nan / inf 说「未提供」（原先在这里
-    抛异常）。
+    坑（2026-08-28）：原先用 `%g`，只保留 6 位有效数字——622384.45 显示成 622384。
+    读不成数的字照原样印（空字串照原样印空），nan / inf 说「未提供」。
     """
     if isinstance(value, str) and not value:
         return value
     return fmt_num(value, 4) or "未提供"
+
+
+def load_quote_params(*, discount=None, whole_items: list[dict] | None = None) -> QuoteParams:
+    """报价口径：舍入取 pricing.yaml 的 `rounding`，起算面积 / 起步价 / 让价上限取本厂资料 `quote`。"""
+    r = _cfg().get("rounding") or {}
+    r = r if isinstance(r, dict) else {}
+    policy = str(r.get("policy") or "exact").strip()
+
+    def _int(value, default):
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return default
+    try:
+        from bll.company import quote_settings
+        qs = quote_settings()
+    except Exception as exc:  # noqa: BLE001 - 本厂资料读不出就当没配，报价照算
+        print(f"[pricing] 本厂资料的报价口径读不出来：{exc!r}", file=sys.stderr, flush=True)
+        qs = {}
+
+    def _pos(key):
+        value = D(qs.get(key))
+        return value if value is not None and value > 0 else None
+    pct = D(qs.get("max_discount_percent"))
+    step = D(r.get("area_step_m2"))
+    return QuoteParams(
+        rounding="area_first" if policy == "area_first" else "exact",
+        area_decimals=_int(r.get("area_decimals"), 2), amount_decimals=_int(r.get("amount_decimals"), 2),
+        area_step_m2=step if step is not None and step > 0 else None,
+        min_area_m2=_pos("min_area_m2"), start_price=_pos("start_price"),
+        max_discount_percent=pct if pct is not None else None,
+        whole_items=list(whole_items or []), discount=D(discount),
+    )
 
 
 # ---------------------------------------------------------------- 取数
@@ -185,28 +202,43 @@ def load_price_book(conn: sqlite3.Connection, price_book_id: int) -> dict | None
     return dict(row) if row else None
 
 
+def _today():
+    try:
+        from bll import clock
+        return clock.now().date()
+    except Exception:  # noqa: BLE001 - 时钟读不出就不判有效期
+        return None
+
+
 def pick_price_book(conn: sqlite3.Connection, *, customer_id: int | None = None,
                     order_id: int | None = None) -> dict | None:
-    """挑一张适用的价目表：客户专属优先，其次通用。都没有返回 None（如实说没有）。"""
+    """挑一张适用的价目表：客户专属优先，其次通用；都没有返回 None（如实说没有）。
+
+    还没生效 / 已经过期的不挑（`valid_from` / `valid_to` 写成日子的才判；成本模型那本写的是版本号，不当日子）。
+    """
     if customer_id is None and order_id is not None:
         row = conn.execute(
             "SELECT c.id FROM orders o JOIN customers c ON c.name = o.customer"
             " WHERE o.id = ?", (order_id,)).fetchone()
         customer_id = int(row["id"]) if row else None
+    today = _today()
+
+    def first_in_force(rows) -> dict | None:
+        for r in rows:
+            book = dict(r)
+            if today is None or book_in_force(book, today):
+                return book
+        return None
 
     if customer_id is not None:
-        row = conn.execute(
-            "SELECT * FROM price_books WHERE enabled = 1 AND customer_id = ?"
-            " ORDER BY id DESC LIMIT 1", (customer_id,)).fetchone()
-        if row is not None:
-            return dict(row)
-
-    # 成本模型价目表不是拿来直接报价的表（它没有 price_items，只有价表格子），
-    # 挑通用表时跳过它——否则它会因为最新建而盖住真正的通用价目表（2026-09-08）
-    row = conn.execute(
+        got = first_in_force(conn.execute(
+            "SELECT * FROM price_books WHERE enabled = 1 AND customer_id = ? ORDER BY id DESC", (customer_id,)))
+        if got is not None:
+            return got
+    # 成本模型那本不是拿来直接报价的表（它只有价表格子），挑通用表时跳过它（2026-09-08）
+    return first_in_force(conn.execute(
         "SELECT * FROM price_books WHERE enabled = 1 AND customer_id IS NULL AND name <> ?"
-        " ORDER BY id DESC LIMIT 1", (COST_BOOK_NAME,)).fetchone()
-    return dict(row) if row else None
+        " ORDER BY id DESC", (COST_BOOK_NAME,)))
 
 
 def _items(conn: sqlite3.Connection, book_id: int) -> list[dict]:
@@ -218,254 +250,49 @@ def _rules(conn: sqlite3.Connection, book_id: int) -> list[dict]:
     rows = [dict(r) for r in conn.execute(
         "SELECT * FROM price_rules WHERE price_book_id = ? AND enabled = 1"
         " ORDER BY seq, id", (book_id,))]
-    # 成本模型的价表格子（condition_json 带 charge）只由 cost_model 消费，不进逐行加价循环——
-    # 否则把「原片 1300 元/吨」当成一条 per_ton 加价套到每行上（2026-09-08）
+    # 成本模型的价表格子（condition_json 带 charge）只由成本模型消费，不进逐行加价（2026-09-08）
     return [r for r in rows if not is_cost_cell(r)]
 
 
-# ---------------------------------------------------------------- 匹配
+def load_tables(conn: sqlite3.Connection, *, order_id: int | None = None, price_book_id: int | None = None,
+                customer_id: int | None = None) -> Tables:
+    """报价用到的公司数据。价目表给了编号就用它，没给就按客户 / 订单挑。"""
+    book = (load_price_book(conn, price_book_id) if price_book_id
+            else pick_price_book(conn, order_id=order_id, customer_id=customer_id))
+    cfg = _cfg()
+    cost_params = cfg.get("cost_model") if isinstance(cfg.get("cost_model"), dict) else None
+    cost_cells = None
+    if cost_params and cost_params.get("enabled", True):
+        cost_cells = load_cost_cells(conn) or None
+    if book is None and cost_cells:
+        # 没有普通价目表但成本模型能用：全部行走自动算价
+        return Tables(book={"id": None, "name": COST_BOOK_NAME}, items=[], rules=[],
+                      cost_cells=cost_cells, cost_params=cost_params)
+    if book is None:
+        return Tables(book=None, cost_cells=None, cost_params=cost_params)
+    return Tables(book=book, items=_items(conn, int(book["id"])), rules=_rules(conn, int(book["id"])),
+                  cost_cells=cost_cells, cost_params=cost_params)
+
+
+# ---------------------------------------------------------------- 匹配（老接口）
 
 def match_price_item(items: list[dict], line: dict) -> tuple[dict | None, str]:
-    """给一条料单行找价目表基价行。返回 (命中行, 没命中时的中文原因)。
-
-    匹配三条件全要满足：配置（精确或正则）、厚度、面积档。
-    **匹配不上就是匹配不上**——不退而求其次找个「差不多」的（那会算出错价）。
-    """
-    config = str(line.get("product_config") or "").strip()
-    if not config:
-        return None, "料单这一行没写玻璃配置，无法匹配价目表"
-
-    area = _piece_area(line)
-    thickness = _thickness_of(config)
-
-    candidates = []
-    for item in items:
-        if not _config_matches(item, config):
-            continue
-        if item.get("thickness_mm") is not None and thickness is not None:
-            if abs(float(item["thickness_mm"]) - thickness) > 1e-6:
-                continue
-        if area is not None:
-            lo, hi = item.get("area_min_m2"), item.get("area_max_m2")
-            if lo is not None and area < float(lo) - 1e-9:
-                continue
-            if hi is not None and area > float(hi) + 1e-9:
-                continue
-        candidates.append(item)
-
-    if not candidates:
-        # 字面对不上时按**厚度指纹**再试一次。
-        # 料单与合同对同一产品的写法差得很远（合同「8mm超白钢化+1.9PVB（透明）+…」，
-        # 料单「8超白+1.9PVB+…夹层双中空玻璃」），但厚度序列一模一样——
-        # 实测 150 行真实料单，按指纹能全部对上，按字面一条都对不上。
-        from bll.pricing.config_match import describe_fingerprint, match_by_fingerprint
-
-        hits, note = match_by_fingerprint(items, config)
-        if len(hits) == 1:
-            return hits[0], ""
-        if len(hits) > 1:
-            # 多条都对得上 → **不猜**，让人来指定（真实样例里合同把飞边/无飞边
-            # 分成两个价，而料单根本不写飞边，这时只能人工定）
-            return None, note
-        return None, (f"价目表里没有「{config}」对应的价格"
-                      f"（按{describe_fingerprint(config)}也没找到）")
-    if len(candidates) > 1:
-        # 多条命中时取最窄的档（区间跨度最小），并在留痕里写明有歧义
-        candidates.sort(key=_span)
-    return candidates[0], ""
+    """给一条料单行找价目表基价行。返回 (命中行, 没命中时的中文原因)。算法在 `quote_core.match`。"""
+    hit, why, _others = _core_match(items, line)
+    return hit, why
 
 
-def _span(item: dict) -> float:
-    lo = item.get("area_min_m2")
-    hi = item.get("area_max_m2")
-    if lo is None or hi is None:
-        return float("inf")
-    return float(hi) - float(lo)
-
-
-def _config_matches(item: dict, config: str) -> bool:
-    pattern = str(item.get("config_pattern") or "").strip()
-    if pattern:
-        try:
-            return re.search(pattern, config) is not None
-        except re.error:
-            return False        # 规则里的正则写坏了不该让整单报不出来
-    exact = str(item.get("product_config") or "").strip()
-    return bool(exact) and exact == config
-
-
-_THICKNESS_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:厚|mm)")
-
-
-def _thickness_of(config: str) -> float | None:
-    """从配置文法里读厚度。读不出返回 None（不猜）。"""
-    m = _THICKNESS_RE.search(config)
-    if m:
-        return float(m.group(1))
-    m = re.match(r"\s*(\d+(?:\.\d+)?)", config)
-    return float(m.group(1)) if m else None
-
-
-def _piece_area(line: dict) -> float | None:
-    """单片面积（㎡）。优先用料单给的，没有就按宽高算；宽高也缺则 None。"""
-    given = line.get("piece_area_m2")
-    if given is not None:
-        try:
-            return float(given)
-        except (TypeError, ValueError):
-            pass
-    w, h = line.get("width_mm"), line.get("height_mm")
-    if w is None or h is None:
-        return None
-    try:
-        return float(w) * float(h) / 1_000_000.0
-    except (TypeError, ValueError):
-        return None
-
-
-# ---------------------------------------------------------------- 加价规则
-
-_HOLE_RE = re.compile(r"(?:打孔|钻孔|开孔)[^0-9]{0,6}(\d+)\s*(?:个|孔)?")
-
-
-def _hole_count(line: dict) -> int | None:
-    """从备注里读孔数。**读不出返回 None**，由调用方标 needs_input——
-    孔数猜错，报价就错，客户拿着合同来对账时说不清。"""
-    remark = str(line.get("remark") or "")
-    m = _HOLE_RE.search(remark)
-    return int(m.group(1)) if m else None
-
-
-def _perimeter_m(line: dict) -> float | None:
-    w, h = line.get("width_mm"), line.get("height_mm")
-    if w is None or h is None:
-        return None
-    try:
-        return 2 * (float(w) + float(h)) / 1000.0
-    except (TypeError, ValueError):
-        return None
-
-
-def _rule_applies(rule: dict, line: dict) -> bool:
-    """规则的适用条件。条件全在 condition_json，不写死在代码里。"""
-    try:
-        cond = json.loads(rule.get("condition_json") or "{}")
-    except ValueError:
-        return False
-    if not isinstance(cond, dict) or not cond:
-        return True                      # 无条件 = 每行都适用
-
-    remark = str(line.get("remark") or "")
-    config = str(line.get("product_config") or "")
-    haystack = f"{remark} {config}"
-
-    for word in cond.get("remark_contains", []) or []:
-        if str(word) in haystack:
-            break
-    else:
-        if cond.get("remark_contains"):
-            return False
-
-    pattern = cond.get("config_pattern")
-    if pattern:
-        try:
-            if not re.search(str(pattern), config):
-                return False
-        except re.error:
-            return False
-
-    area = _piece_area(line)
-    if cond.get("area_min_m2") is not None:
-        if area is None or area < float(cond["area_min_m2"]):
-            return False
-    if cond.get("area_max_m2") is not None:
-        if area is None or area > float(cond["area_max_m2"]):
-            return False
-
-    # 尺寸档（2026-09-08 随成本模型一起加）：长边 / 短边按米分档，开下限闭上限，
-    # 与价格表写法「6<L≤9」一致；缺哪端就不按它筛。没有宽高的行对不上带尺寸档的规则。
-    if any(k in cond for k in ("length_min_m", "length_max_m", "width_min_m", "width_max_m")):
-        try:
-            w, h = float(line.get("width_mm")), float(line.get("height_mm"))
-        except (TypeError, ValueError):
-            return False
-        length_m, width_m = max(w, h) / 1000.0, min(w, h) / 1000.0
-        for value, lo_key, hi_key in ((length_m, "length_min_m", "length_max_m"),
-                                      (width_m, "width_min_m", "width_max_m")):
-            lo, hi = cond.get(lo_key), cond.get(hi_key)
-            if lo is not None and not value > float(lo) + 1e-9:
-                return False
-            if hi is not None and not value <= float(hi) + 1e-9:
-                return False
-    return True
-
-
-def _apply_rule(rule: dict, line: dict, base_amount: float | None,
-                charge_area: float | None, qty: int) -> tuple[float | None, str, str]:
-    """算一条加价。返回 (金额, 说明, 缺参数原因)。缺参数时金额为 None。"""
-    kind = str(rule.get("kind") or "")
-    amount = rule.get("amount")
-    name = str(rule.get("name") or "加价")
-    if amount is None:
-        return None, "", f"「{name}」这条规则没填金额"
-    amount = float(amount)
-
-    if kind == "per_m2":
-        if charge_area is None:
-            return None, "", f"「{name}」按面积计价，但这一行算不出面积"
-        value = amount * charge_area
-        return value, f"{_num(amount)} 元/㎡ × {_num(charge_area)} ㎡ = {_num(_round_amount(value))} 元", ""
-
-    if kind == "per_piece":
-        value = amount * qty
-        return value, f"{_num(amount)} 元/片 × {qty} 片 = {_num(_round_amount(value))} 元", ""
-
-    if kind == "per_hole":
-        holes = _hole_count(line)
-        if holes is None:
-            return None, "", f"「{name}」按孔计价，但备注里读不出孔数"
-        value = amount * holes * qty
-        return value, (f"{_num(amount)} 元/孔 × {holes} 孔 × {qty} 片 "
-                       f"= {_num(_round_amount(value))} 元"), ""
-
-    if kind == "per_meter":
-        per = _perimeter_m(line)
-        if per is None:
-            return None, "", f"「{name}」按延米计价，但这一行没有宽高算不出周长"
-        value = amount * per * qty
-        return value, (f"{_num(amount)} 元/米 × {_num(round(per, 3))} 米 × {qty} 片 "
-                       f"= {_num(_round_amount(value))} 元"), ""
-
-    if kind == "percent_of_base":
-        if base_amount is None:
-            return None, "", f"「{name}」按基价百分比计，但基价没算出来"
-        value = base_amount * amount / 100.0
-        return value, (f"基价 {_num(_round_amount(base_amount))} 元 × {_num(amount)}% "
-                       f"= {_num(_round_amount(value))} 元"), ""
-
-    if kind == "fixed":
-        return amount, f"一口价 {_num(amount)} 元", ""
-
-    return None, "", f"「{name}」的计价方式「{kind}」还不支持"
-
-
-# ---------------------------------------------------------------- 主流程
+# ---------------------------------------------------------------- 料单 → 输入
 
 def pick_material_list(conn: sqlite3.Connection, order_id: int | None = None) -> int | None:
-    """挑一份料单。带价版优先，其次最新的一份。
+    """挑一份料单：带价版优先，其次最新的一份。
 
-    **必须只取一份**（2026-08-28 用真实样例发现的真 bug）：一个订单下常同时有
-    「带价料单」和「提料分单」，那是**同一批玻璃的两个视图**（分单就是带价版
-    删掉单价列做出来的）。把两份的明细行加在一起报价，金额直接翻倍——实测
-    150 行里有 75 片是重复计的，面积正好是合同的 2 倍。
-
-    `order_id=None` 表示不限订单（生成编号图时用——那条路没有订单上下文，
-    但同样不能把两个视图的玻璃各画一遍，见 2026-08-29 的 B6）。
+    报价从 2026-10-21 起用 `material_lists_for_quote`（全部料单、同一批的两种写法只留一份）；这个函数留给
+    只要一份的地方（生成编号图：那条路没有订单上下文，也不能把两个视图的玻璃各画一遍，2026-08-29 的 B6）。
     """
     if order_id is None:
         row = conn.execute(
-            "SELECT id FROM material_lists ORDER BY has_price DESC, id DESC LIMIT 1"
-        ).fetchone()
+            "SELECT id FROM material_lists ORDER BY has_price DESC, id DESC LIMIT 1").fetchone()
     else:
         row = conn.execute(
             "SELECT id FROM material_lists WHERE order_id = ?"
@@ -473,193 +300,210 @@ def pick_material_list(conn: sqlite3.Connection, order_id: int | None = None) ->
     return int(row["id"]) if row else None
 
 
+_LINE_SQL = ("SELECT ml.id, ml.material_list_id, ml.seq, ml.glass_no, ml.product_config, ml.width_mm,"
+             " ml.height_mm, ml.qty, ml.piece_area_m2, ml.total_area_m2, ml.remark"
+             " FROM material_lines ml WHERE ml.material_list_id IN ({marks}) ORDER BY ml.material_list_id, ml.id")
+
+
+def material_lists_for_quote(conn: sqlite3.Connection, order_id: int) -> tuple[list[int], int, list[dict]]:
+    """这一单报价用哪几份料单：(料单编号, 丢掉了几份另一种写法, 全部明细行)。
+
+    判据同核对：`check.from_db.dedupe_material_views`（逐行「编号 + 宽 + 高 + 数量」的集合相同就是同一批，
+    带价版优先留）。认不出编号的料单照单收。
+    """
+    heads = [dict(r) for r in conn.execute(
+        "SELECT id, has_price FROM material_lists WHERE order_id = ? ORDER BY id", (int(order_id),))]
+    if not heads:
+        return [], 0, []
+    ids = [int(h["id"]) for h in heads]
+    rows = [dict(r) for r in conn.execute(_LINE_SQL.format(marks=",".join("?" * len(ids))), ids)]
+    by_list: dict[int, list[dict]] = {i: [] for i in ids}
+    for r in rows:
+        by_list[int(r["material_list_id"])].append(r)
+    views = [SimpleNamespace(id=int(h["id"]), has_price=bool(h["has_price"]),
+                             sheets=[SimpleNamespace(lines=[SimpleNamespace(
+                                 glass_no=str(r.get("glass_no") or ""), width_mm=r.get("width_mm"),
+                                 height_mm=r.get("height_mm"), qty=r.get("qty")) for r in by_list[int(h["id"])]])])
+             for h in heads]
+    from bll.check.from_db import dedupe_material_views
+    kept, dropped = dedupe_material_views(views)
+    keep_ids = sorted(int(v.id) for v in kept)
+    lines = [r for r in rows if int(r["material_list_id"]) in keep_ids]
+    return keep_ids, dropped, lines
+
+
+def items_from_lines(lines: list[dict], *, prefer_given_area: bool = False) -> list[QuoteItem]:
+    """料单明细行 → 报价输入。宽高都在时面积按宽 × 高算（照员工 Excel）；`prefer_given_area`（area_first 口径）
+    时原件写了单片面积就用原件的（老算法）。"""
+    out: list[QuoteItem] = []
+    for r in lines:
+        w, h = D(r.get("width_mm")), D(r.get("height_mm"))
+        given = D(r.get("piece_area_m2"))
+        use_given = given is not None and (prefer_given_area or w is None or h is None)
+        qty = r.get("qty")
+        try:
+            qty = int(qty) if qty is not None else None
+        except (TypeError, ValueError):
+            qty = None
+        seq = r.get("seq")
+        out.append(QuoteItem(
+            key=f"L{r.get('id')}", glass_no=str(r.get("glass_no") or ""),
+            config=str(r.get("product_config") or ""), width_mm=w, height_mm=h, qty=qty or None,
+            piece_area_m2=given if use_given else None, remark=str(r.get("remark") or ""),
+            source=QSource("material_line", f"material_lines#{r.get('id')}",
+                           f"料单第 {seq} 行" if seq else f"料单明细 {r.get('id')}"),
+            material_line_id=r.get("id")))
+    return out
+
+
+# ---------------------------------------------------------------- 主流程
+
+def ledger_for_order(conn: sqlite3.Connection, order_id: int, *, price_book_id: int | None = None,
+                     material_list_id: int | None = None, overrides: dict | None = None,
+                     params: QuoteParams | None = None) -> tuple[Ledger, dict, dict]:
+    """给一个订单搭计算明细（纯计算不落库）。返回 (Ledger, 成本模型逐句, 取了什么 meta)。"""
+    params = params or load_quote_params()
+    if material_list_id is not None:
+        ids, dropped = [int(material_list_id)], 0
+        lines = [dict(r) for r in conn.execute(_LINE_SQL.format(marks="?"), (int(material_list_id),))]
+    else:
+        ids, dropped, lines = material_lists_for_quote(conn, order_id)
+    tables = load_tables(conn, order_id=order_id, price_book_id=price_book_id)
+    items = items_from_lines(lines, prefer_given_area=params.rounding == "area_first")
+    ledger, steps = build_ledger(items, tables, params, overrides=overrides, today=_today())
+    meta = {"book": tables.book, "material_list_ids": ids, "dropped": dropped, "items": items, "tables": tables}
+    return ledger, steps, meta
+
+
 def quote_for_order(conn: sqlite3.Connection, order_id: int, *,
                     price_book_id: int | None = None,
-                    material_list_id: int | None = None) -> Quote:
+                    material_list_id: int | None = None,
+                    overrides: dict | None = None) -> Quote:
     """给一个订单算报价（**纯计算不落库**，要存调 save_quote）。
 
-    `material_list_id` 不给时自动挑一份（见 `pick_material_list`）——**绝不把
-    同一订单下的多份料单加在一起**，那是同一批玻璃的不同视图。
+    `material_list_id` 不给时取这一单全部料单（同一批的两种写法只留一份，见 `material_lists_for_quote`）。
     """
-    book = (load_price_book(conn, price_book_id) if price_book_id
-            else pick_price_book(conn, order_id=order_id))
-    quote = Quote(order_id=order_id,
-                  price_book_id=int(book["id"]) if book else None)
+    ledger, steps, meta = ledger_for_order(conn, order_id, price_book_id=price_book_id,
+                                           material_list_id=material_list_id, overrides=overrides)
+    return quote_from_ledger(ledger, steps, meta, order_id=order_id)
 
-    if material_list_id is None:
-        material_list_id = pick_material_list(conn, order_id)
-    quote.material_list_id = material_list_id
-    if material_list_id is None:
-        return quote
 
-    lines = [dict(r) for r in conn.execute(
-        "SELECT ml.id, ml.glass_no, ml.product_config, ml.width_mm, ml.height_mm,"
-        " ml.qty, ml.piece_area_m2, ml.total_area_m2, ml.remark"
-        " FROM material_lines ml WHERE ml.material_list_id = ?"
-        " ORDER BY ml.id", (material_list_id,))]
-
-    # 成本模型（2026-09-08 全自动算价）：公式系数在 pricing.yaml，价表格子在云库「成本模型」价目表。
-    # 只在 enabled 且价表已导入时参与——价目表里明确写的价永远优先，它只兜底对不上的行。
-    cfg = _cfg()
-    cost_params = cfg.get("cost_model") if isinstance(cfg.get("cost_model"), dict) else None
-    cost_cells: list[dict] | None = None
-    if cost_params and cost_params.get("enabled", True):
-        cost_cells = load_cost_cells(conn) or None
-
-    if book is None and cost_cells:
-        # 没有普通价目表但成本模型能用：全部行走自动算价（items/rules 为空，逐行进兜底）
-        book = {"id": None, "name": COST_BOOK_NAME}
-        items, rules = [], []
-    elif book is None:
-        # 没有可用价目表：每行都如实标算不出，不是报 0 元。
-        # **料单本身的事实照样填上**（宽高数量）——算不出价不代表这行没数据，
-        # 全写「未提供」会让人以为料单也缺（2026-08-28 截图实见）。
-        for row in lines:
-            quote.lines.append(QuoteLine(
-                glass_no=str(row.get("glass_no") or ""),
-                product_config=str(row.get("product_config") or ""),
-                width_mm=row.get("width_mm"),
-                height_mm=row.get("height_mm"),
-                qty=int(row.get("qty") or 0) or None,
-                material_line_id=row.get("id"),
-                needs_input=True,
-                reason="还没有可用的价目表，也没导入成本模型价表"))
-        return quote
-    else:
-        items = _items(conn, int(book["id"]))
-        rules = _rules(conn, int(book["id"]))
-
-    for row in lines:
-        quote.lines.append(_quote_one(row, items, rules, book, cost_cells, cost_params))
-
-    # 整单级的一口价（fixed 且条件为空的规则只加一次，不逐行加）
-    for rule in rules:
-        if str(rule.get("kind")) == "fixed" and not _has_condition(rule):
-            amount = rule.get("amount")
-            if amount is None:
-                continue
-            quote.order_extras.append(TraceStep(
-                label=str(rule.get("name") or "整单加价"),
-                detail=f"一口价 {_num(amount)} 元（整单一次）",
-                source=f"price_rules#{rule['id']}",
-                value=float(amount)))
+def quote_from_ledger(ledger: Ledger, steps: dict, meta: dict, *, order_id: int | None = None) -> Quote:
+    """计算明细 → 老界面认的 Quote（每行一条 QuoteLine，逐句 trace）。"""
+    book = meta.get("book") or {}
+    ids = list(meta.get("material_list_ids") or [])
+    quote = Quote(order_id=order_id, price_book_id=book.get("id"), ledger=ledger,
+                  material_list_id=ids[0] if ids else None, material_list_ids=ids,
+                  dropped_views=int(meta.get("dropped") or 0))
+    items: list[QuoteItem] = list(meta.get("items") or [])
+    rules = {int(r["id"]): r for r in (meta.get("tables").rules if meta.get("tables") else []) if r.get("id") is not None}
+    for item, key in zip(items, ledger.items):
+        quote.lines.append(_legacy_line(ledger, key, item, steps, book, rules))
+    for wk in ledger.whole:
+        n = ledger.nodes[wk]
+        src = n.source.ref if n.source else ""
+        detail = (f"一口价 {_num(_f(n.value))} 元（整单一次）" if src.startswith("price_rules#")
+                  else f"{_num(_f(n.value))} 元（本单填）")
+        quote.order_extras.append(TraceStep(n.name, detail, source=src, value=_f(n.display())))
+    if "discount" in ledger.nodes:
+        n = ledger.nodes["discount"]
+        quote.order_extras.append(TraceStep("让价", f"减 {_num(_f(n.value))} 元（本单填）",
+                                            value=None if n.value is None else -float(n.display())))
     return quote
 
 
-def _has_condition(rule: dict) -> bool:
-    try:
-        cond = json.loads(rule.get("condition_json") or "{}")
-    except ValueError:
-        return False
-    return bool(cond)
+def _f(value) -> float | None:
+    return None if value is None else float(value)
 
 
-def _quote_one(row: dict, items: list[dict], rules: list[dict],
-               book: dict, cost_cells: list[dict] | None = None,
-               cost_params: dict | None = None) -> QuoteLine:
+def _legacy_line(ledger: Ledger, key: str, item: QuoteItem, steps: dict, book: dict, rules: dict) -> QuoteLine:
+    nodes = ledger.nodes
+    sub = nodes[key]
+    area = nodes.get(f"{key}:area")
+    unit = nodes.get(f"{key}:unit_price")
+    base = nodes.get(f"{key}:base")
+    extras = nodes.get(f"{key}:extras")
     line = QuoteLine(
-        glass_no=str(row.get("glass_no") or ""),
-        product_config=str(row.get("product_config") or ""),
-        width_mm=row.get("width_mm"),
-        height_mm=row.get("height_mm"),
-        qty=int(row.get("qty") or 0) or None,
-        material_line_id=row.get("id"),
-    )
-
-    qty = line.qty
-    if not qty:
+        glass_no=item.glass_no, product_config=item.config,
+        width_mm=_f(item.width_mm), height_mm=_f(item.height_mm), qty=item.qty,
+        material_line_id=item.material_line_id, ledger_key=key)
+    if sub.value is None:
         line.needs_input = True
-        line.reason = "料单这一行没写数量"
+        line.reason = sub.missing
         return line
+    line.charge_area_m2 = _f(area.display()) if area is not None else None
+    line.base_unit_price = _f(unit.value) if unit is not None else None
+    line.base_amount = _f(base.display()) if base is not None else None
+    line.extra_amount = _f(extras.display()) if extras is not None else 0.0
+    line.amount = _f(sub.display())
 
-    piece_area = _piece_area(row)
-    if piece_area is None:
-        line.needs_input = True
-        line.reason = "料单这一行没有宽高也没有面积，算不出计费面积"
-        return line
-
-    item, why = match_price_item(items, row)
-    auto_unit: float | None = None
-    if item is None:
-        # 价目表对不上 → 成本模型自动算价（2026-09-08 用户「做全自动算价」）。
-        # 明确写在价目表里的价永远优先；成本模型只在对不上时兜底。它也算不出就把两边的原因都带上，不猜。
-        if cost_cells is not None and cost_params:
-            auto_unit, auto_steps, auto_why = auto_unit_price(row, cost_cells, cost_params)
-            if auto_unit is None:
-                line.needs_input = True
-                line.reason = f"{why}；成本模型也算不出：{auto_why}"
-                return line
-            for st in auto_steps:
-                line.trace.append(TraceStep(st.label, st.detail, source=st.source, value=st.value))
-        else:
-            line.needs_input = True
-            line.reason = why
-            return line
-
-    # 最小计费面积（只有价目表行才有这一档；成本模型没有）
-    charge_piece = piece_area
-    min_charge = item.get("min_charge_m2") if item is not None else None
-    if min_charge is not None and charge_piece < float(min_charge):
+    for label, detail, source, value in steps.get(f"{key}:unit_price", []):
+        line.trace.append(TraceStep(label, detail, source=source, value=_f(value), internal=True))
+    qty = item.qty
+    cp = nodes.get(f"{key}:charge_piece")
+    piece = nodes.get(f"{key}:piece_area")
+    if cp is not None and piece is not None and piece.value is not None and cp.value is not None and cp.value > piece.value:
+        mn = nodes[cp.args[1]]
         line.trace.append(TraceStep(
-            "最小计费面积",
-            f"实际单片 {_num(round(piece_area, 4))} ㎡ 不足 {_num(min_charge)} ㎡，"
-            f"按 {_num(min_charge)} ㎡ 计",
-            source=f"price_items#{item['id']}"))
-        charge_piece = float(min_charge)
-
-    charge_area = _round_area(charge_piece * qty)
-    line.charge_area_m2 = charge_area
+            "最小计费面积", f"实际单片 {_num(round(float(piece.value), 4))} ㎡ 不足 {_num(_f(mn.value))} ㎡，"
+            f"按 {_num(_f(mn.value))} ㎡ 计", source=mn.source.ref if mn.source else ""))
+    per_piece = (cp or piece)
+    pp = _f(per_piece.value) if per_piece is not None else None
     line.trace.append(TraceStep(
-        "计费面积",
-        f"{_num(round(charge_piece, 4))} ㎡/片 × {qty} 片 = {_num(charge_area)} ㎡",
-        source=f"material_lines#{row.get('id')}", value=charge_area))
-
-    if item is not None:
-        unit_price = item.get("unit_price")
-        if unit_price is None:
-            line.needs_input = True
-            line.reason = f"价目表第 {item['id']} 行没有填单价"
-            return line
-        unit_price = float(unit_price)
-        base_source = f"price_items#{item['id']}（{book.get('name') or '价目表'}）"
+        "计费面积", f"{_num(round(pp, 4) if pp is not None else None)} ㎡/片 × {qty} 片 = {_num(line.charge_area_m2)} ㎡",
+        source=item.source.ref if item.source else "", value=line.charge_area_m2))
+    from_book = unit is not None and unit.source is not None and unit.source.kind == "price_item"
+    if from_book:
+        base_source = f"{unit.source.ref}（{book.get('name') or '价目表'}）"
     else:
-        unit_price = float(auto_unit)
         base_source = f"成本模型自动算价（{COST_BOOK_NAME}）"
-    line.base_unit_price = unit_price
-
-    base = _round_amount(unit_price * charge_area)
-    line.base_amount = base
+    if unit is not None and "overridden" in unit.flags:
+        base_source += f"；本单改价，原价 {_num(_f(unit.default))} 元/㎡"
+    whence = "" if from_book else "（成本模型算的）"
     line.trace.append(TraceStep(
-        "基价",
-        f"{_num(unit_price)} 元/㎡ × {_num(charge_area)} ㎡ = {_num(base)} 元",
-        source=base_source, value=base))
+        "基价", f"{_num(line.base_unit_price)} 元/㎡{whence} × {_num(line.charge_area_m2)} ㎡ = {_num(line.base_amount)} 元",
+        source=base_source, value=line.base_amount))
 
-    extra_total = 0.0
-    for rule in rules:
-        if str(rule.get("kind")) == "fixed" and not _has_condition(rule):
-            continue                     # 整单级的，不逐行加
-        if not _rule_applies(rule, row):
-            continue
-        value, detail, problem = _apply_rule(rule, row, base, charge_area, qty)
-        if problem:
-            # 该加的价算不出来 → 整行标算不出，**不是当作没这条加价**
-            line.needs_input = True
-            line.reason = problem
-            return line
-        if value is None:
-            continue
-        extra_total += value
-        line.trace.append(TraceStep(
-            str(rule.get("name") or "加价"), detail,
-            source=f"price_rules#{rule['id']}", value=_round_amount(value)))
-
-    line.extra_amount = _round_amount(extra_total)
-    line.amount = _round_amount(base + extra_total)
+    for a in (extras.args if extras is not None else []):
+        rn = nodes[a]
+        rid = int(a.rsplit(":", 1)[1]) if a.rsplit(":", 1)[1].isdigit() else None
+        rule = rules.get(rid, {}) if rid is not None else {}
+        line.trace.append(TraceStep(rn.name, _rule_detail(nodes, key, rule, rn, qty, line),
+                                    source=rn.source.ref if rn.source else "", value=_f(rn.display())))
     line.trace.append(TraceStep(
-        "小计",
-        f"基价 {_num(base)} 元 + 加价 {_num(line.extra_amount)} 元 = {_num(line.amount)} 元",
+        "小计", f"基价 {_num(line.base_amount)} 元 + 加价 {_num(line.extra_amount)} 元 = {_num(line.amount)} 元",
         value=line.amount))
     return line
+
+
+def _rule_detail(nodes: dict, key: str, rule: dict, rn, qty, line: QuoteLine) -> str:
+    kind = str(rule.get("kind") or "")
+    amount = _f(D(rule.get("amount")))
+    v = _num(_f(rn.display()))
+    if kind == "per_m2":
+        return f"{_num(amount)} 元/㎡ × {_num(line.charge_area_m2)} ㎡ = {v} 元"
+    if kind == "per_piece":
+        return f"{_num(amount)} 元/片 × {qty} 片 = {v} 元"
+    if kind == "per_hole":
+        holes = nodes.get(f"{key}:holes")
+        return f"{_num(amount)} 元/孔 × {_num(_f(holes.value) if holes else None)} 孔 × {qty} 片 = {v} 元"
+    if kind in ("per_notch", "per_clamp"):
+        word, field = ("缺口", "notches") if kind == "per_notch" else ("门夹", "clamps")
+        cnt = nodes.get(f"{key}:{field}")
+        return f"{_num(amount)} 元/个 × {_num(_f(cnt.value) if cnt else None)} 个{word} × {qty} 片 = {v} 元"
+    if kind == "per_meter":
+        per = nodes.get(f"{key}:perimeter")
+        pm = _f(per.value) if per is not None else None
+        return f"{_num(amount)} 元/米 × {_num(round(pm, 3) if pm is not None else None)} 米 × {qty} 片 = {v} 元"
+    if kind == "percent_of_base":
+        return f"基价 {_num(line.base_amount)} 元 × {_num(amount)}% = {v} 元"
+    if kind == "fixed":
+        return f"一口价 {_num(amount)} 元"
+    return rn.shown
+
+
+def _has_condition(rule: dict) -> bool:
+    return has_condition(rule)
 
 
 # ---------------------------------------------------------------- 落库
@@ -693,7 +537,7 @@ def save_quote_versioned(conn: sqlite3.Connection, quote: Quote, *,
          ln.width_mm, ln.height_mm, ln.qty, ln.charge_area_m2,
          ln.base_unit_price, ln.base_amount, ln.extra_amount, ln.amount,
          1 if ln.needs_input else 0, ln.reason,
-         json.dumps([s.to_dict() for s in ln.trace], ensure_ascii=False))
+         json.dumps([s.to_dict() for s in ln.trace if not s.internal], ensure_ascii=False))
         for ln in quote.lines
     ]
     if rows:

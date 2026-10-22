@@ -123,8 +123,9 @@ def test_guide_text_is_the_copy_verbatim(real_tour) -> None:
 
 
 def test_guide_text_unknown_page_lists_what_it_can_answer() -> None:
-    said = tour.guide_text("报价")
-    assert said.startswith("没有「报价」这一页的引导。")
+    # 2026-10-21 起「报价」有引导了（侧栏上自己的一项），这里换一页没有引导的问
+    said = tour.guide_text("交付")
+    assert said.startswith("没有「交付」这一页的引导。")
     for zh in tour.PAGE_ZH.values():
         assert zh in said
 

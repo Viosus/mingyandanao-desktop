@@ -298,8 +298,18 @@ def _stage_quote(conn: sqlite3.Connection, order_id: int | None) -> StageState:
         st.detail = "还没出过报价。"
         return st
 
-    st.state = "done"
     st.badge = f"{n} 版"
+    if order_id is not None:
+        # 存过一版不等于报完了（2026-10-21）：最新那一版还有算不出的行，阶段就还在进行中
+        row = conn.execute(
+            "SELECT needs_input_count FROM quotes WHERE order_id = ? ORDER BY version DESC LIMIT 1",
+            (int(order_id),)).fetchone()
+        bad = int(row[0] or 0) if row is not None else 0
+        if bad:
+            st.state = "active"
+            st.detail = f"最新一版报价有 {bad} 行算不出价。"
+            return st
+    st.state = "done"
     st.detail = f"已有 {n} 版报价。"
     return st
 
