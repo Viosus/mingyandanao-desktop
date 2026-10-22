@@ -225,6 +225,11 @@ class DocPlan:
     factory: dict = field(default_factory=dict)
     #: 几份委外单分开出单据时这一份是哪一张（2026-10-16，`plan_docs_with_layout`）；一份时空着
     order_no: str = ""
+    #: 编号对照图（2026-10-21，`bll/dwg/bubbles`）：原文里有图纸、程序在图上数出了孔或门夹时，填表那一半（线程里）
+    #: 顺手把图纸画成一份带编号圈的 PDF，先放临时文件；落单据（`render_plan`）时挪到单据旁边、登记。
+    #: 画不出来时 `bubbles_note` 是原因（接在落单据那一句结果后面）
+    bubbles_pdf: str = ""
+    bubbles_note: str = ""
 
 
 def _plan_asks(form, layout: ExcelLayout) -> list[tuple[str, str, str]]:
@@ -249,11 +254,13 @@ def plan_doc_with_layout(src: str | Path, *, layout_key: str,
                          cfg: dict | None = None,
                          progress: Callable[[str], None] | None = None,
                          should_stop=None, notes: str | None = None, reviewed=None,
-                         scope: str = "", **_ignored) -> DocPlan:
+                         scope: str = "", bubbles: bool = True, **_ignored) -> DocPlan:
     """读文件 + 让 qwen 填表单，**到此为止不落文件**。慢的那一半都在这里，放线程里跑。
 
     `notes`：整理页那段「临时信息」（2026-10-05），并进原文当最后一份；不给 = 老行为。
-    `reviewed`：人在逐格核对窗里核过的料单表（2026-10-06），逐片明细用它，见 `fill_doc_form`。"""
+    `reviewed`：人在逐格核对窗里核过的料单表（2026-10-06），逐片明细用它，见 `fill_doc_form`。
+    `bubbles`：原文里的图纸上程序数出了孔或门夹时，另画一份编号对照图（2026-10-21，见 `DocPlan.bubbles_pdf`）；
+    试规则那条（`bll/rules/trial`）不要它。"""
     if layout_key == CUSTOM_LAYOUT:
         return _plan_custom(src, template, cfg=cfg, progress=progress, should_stop=should_stop,
                             notes=notes)
@@ -278,8 +285,55 @@ def plan_doc_with_layout(src: str | Path, *, layout_key: str,
 
     plan.factory = {k: v for k, _label, v in plan.asks if k.startswith(PROGRAM_ASK) and v}
     _apply_memory(plan, form, layout_key)
+    if bubbles:
+        _plan_bubbles(plan, content, should_stop=should_stop, progress=progress)
     plan.ok = True
     return plan
+
+
+def _plan_bubbles(plan: DocPlan, content, *, should_stop=None, progress=None) -> None:
+    """原文里的图纸上程序数出了孔或门夹（`bll/dwg/features`）：把那几份图纸画成一份编号对照图，先放临时文件。
+
+    一片轮廓一个号、孔「孔1」…、门夹「夹1」…（`bubbles.for_figures`）；合同是要签字的版式，不往里加列，
+    这一份的清单就是 PDF 的书签。没数出孔也没数出门夹就不画（不出一张空图）。不抛。
+    """
+    parts = list(getattr(content, "parts", None) or []) or [content]
+    groups: list = []
+    sources: list[str] = []
+    for part in parts:
+        figs = list(getattr(getattr(part, "features", None), "figures", None) or [])
+        path = str(getattr(part, "path", "") or "")
+        if figs and path:
+            groups.append((len(sources), figs))
+            sources.append(path)
+    if not any(f.holes or f.clamps for _src, figs in groups for f in figs):
+        return
+    from bll.dwg import bubbles
+
+    plan.bubbles_pdf, plan.bubbles_note = bubbles.make(
+        sources, bubbles.for_figures(groups), names=[Path(p).name for p in sources],
+        should_stop=should_stop, progress=progress)
+
+
+def _attach_bubbles(plan: DocPlan, out, conn) -> str:
+    """落单据之后：编号对照图挪到单据旁边、登记。返回接在结果句后面的那一句（可能是空串）。"""
+    tmp, why = plan.bubbles_pdf, plan.bubbles_note
+    plan.bubbles_pdf = plan.bubbles_note = ""
+    if not (tmp or why):
+        return ""
+    from bll.dwg import bubbles
+
+    return bubbles.attach(tmp, why, out, conn=conn)
+
+
+def _drop_bubbles(plan: DocPlan) -> None:
+    """单据没落成：临时的编号对照图删掉。"""
+    if plan.bubbles_pdf:
+        try:
+            Path(plan.bubbles_pdf).unlink()
+        except OSError:
+            pass
+    plan.bubbles_pdf = plan.bubbles_note = ""
 
 
 def plan_docs_with_layout(src, *, layout_key: str, progress: Callable[[str], None] | None = None,
@@ -403,11 +457,17 @@ def render_plan(plan: DocPlan, *, conn: sqlite3.Connection | None = None,
         # 接单页那条路不传它，没有明细照旧当场拦住。
         out, _missing, note = render(data, values, out_path=out_path, allow_empty=True)
     except PermissionError as exc:
+        _drop_bubbles(plan)
         return "", errtext.said(exc)
     except (ValueError, OSError) as exc:
+        _drop_bubbles(plan)
         return "", errtext.said(exc)
     _register(conn, out)
-    return str(out), f"已按《{plan.title}》的版式出好：{note}"
+    said = f"已按《{plan.title}》的版式出好：{note}"
+    tail = _attach_bubbles(plan, out, conn)
+    if tail:
+        said = said.rstrip() + ("" if said.rstrip().endswith("。") else "。") + tail
+    return str(out), said
 
 
 def _render_custom(plan: DocPlan, *, conn, out_path, filled: dict | None) -> tuple[str, str]:

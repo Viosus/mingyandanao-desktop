@@ -28,6 +28,10 @@ Claude 那份的做法是九步（转 DXF → 递归抽实体 → 看图 → 图
 产物恒 needs_review，不落库、不进报价与导出；登记成 `converted`（转格式产物），不把交付判成 done。
 纯 bll、零 Qt。
 
+编号对照图（2026-10-21，`bll/dwg/bubbles.py`）：表旁边另出一份《表名_编号对照.pdf》，玻璃明细每一行的每一块玻璃、
+待确认的每一处在立面图上画一个编号圈；明细最后一列「图上编号」就是圈里的号（= 那一行的序号），待确认那张表是「待1」…。
+**图真画成了才写那一列**；画不出来照旧只出表，原因接在结果句后面。读图时解析好的文档接着画，不再解析第二遍。
+
 2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——说明页「部位名称…是 qwen 看过的；
 qwen 没有改过一个数…丢掉了几条」「这一次没有请 qwen 看」、待核实那一节标题里的「（qwen 看出来的）」、
 待确认原因前的「qwen 挪过来的：」、立面名后面的「qwen 起的名」、「正在请 qwen 看…」「qwen 已回 N 字」这两句进度都删了；
@@ -56,6 +60,8 @@ _DETAIL_COLS = ("序号", "图号", "立面", "部位", "玻璃配置", "宽 W(m
                 "打孔", "飞边", "飞边涂黑", "挖缺", "备注")
 _SUM_COLS = ("玻璃配置", "宽 W(mm)", "高 H(mm)", "数量(块)", "小计面积(㎡)")
 _PEND_COLS = ("图号", "立面", "区域", "玻璃配置", "原因")
+#: 编号对照图画成了才有的那一列（明细与待确认两张表的最后一列）
+BUBBLE_COL = "图上编号"
 
 _YELLOW = "FFFFF2CC"        # 8 位色值（铁律 8）
 _RED = "FFFFC7CE"           # 缺数据的格子
@@ -83,13 +89,19 @@ class AiReview:
 def read_drawing(path: str | Path, *, progress=None, should_stop=None
                  ) -> tuple[ElevationRead | None, str, list[str]]:
     """一份 DWG / DXF → (读出来的东西, 读不了的中文原因, 转换时的说明)。不抛。"""
+    read, why, notes, _doc = _read_drawing_doc(path, progress=progress, should_stop=should_stop)
+    return read, why, notes
+
+
+def _read_drawing_doc(path: str | Path, *, progress=None, should_stop=None):
+    """同 `read_drawing`，外加解析好的 ezdxf 文档（编号对照图接着画，不再解析第二遍；读不了是 None）。"""
     from bll.dwg import elevation, service
 
     say = progress or (lambda _m: None)
     say("正在把图纸转成 DXF")
     dxf, why = service.resolve_dxf_path(path)
     if dxf is None:
-        return None, why, []
+        return None, why, [], None
     notes = service.conversion_notes(dxf) if str(dxf) != str(path) else []
     say("正在打开图纸")
     try:
@@ -98,11 +110,11 @@ def read_drawing(path: str | Path, *, progress=None, should_stop=None
         doc = ezdxf.readfile(str(dxf))
     except Exception:  # noqa: BLE001 - 坏文件说人话，不吐堆栈（铁律 6）
         log.exception("读 DXF 失败：%s", dxf)
-        return None, "这份图纸打不开（文件可能损坏，或者是这个版本还读不了）。", notes
+        return None, "这份图纸打不开（文件可能损坏，或者是这个版本还读不了）。", notes, None
     if should_stop is not None and should_stop():
-        return None, "", notes
+        return None, "", notes, None
     read = elevation.read_elevations(doc, path=str(path), progress=say, should_stop=should_stop)
-    return read, "", notes
+    return read, "", notes, doc
 
 
 # ── qwen 复核 ─────────────────────────────────────────────────────────────
@@ -359,7 +371,7 @@ def apply_review(read: ElevationRead, review: AiReview) -> None:
         if r.rid in review.moves:
             read.pending.append(PendingZone(
                 r.elev, r.sheet_no, r.elevation, f"{r.part} {size_text(r)}（{r.qty} 块，原 {r.rid}）",
-                r.config, review.moves[r.rid], r.w or 0, r.h or 0))
+                r.config, review.moves[r.rid], r.w or 0, r.h or 0, marks=list(r.marks), src=r.src))
             continue
         kept.append(r)
     for p in read.pending:
@@ -381,8 +393,9 @@ def _merged(rows: list[TakeoffRow]) -> list[TakeoffRow]:
         key = _key(r)
         if key in out:
             out[key].qty += r.qty
+            out[key].marks += r.marks
         else:
-            out[key] = TakeoffRow(**{**r.__dict__, "notes": list(r.notes)})
+            out[key] = TakeoffRow(**{**r.__dict__, "notes": list(r.notes), "marks": list(r.marks)})
             order.append(key)
     return [out[k] for k in order]
 
@@ -495,8 +508,12 @@ def renumber(text: str, serial_of: dict[str, int], moved: set[str]) -> str:
 
 
 def write_xlsx(read: ElevationRead, review: AiReview, out: Path, *, files: list[str],
-               conv_notes: list[str] | None = None) -> Path:
-    """四张表写进 out。面积用公式、合计用 SUM、汇总用 SUMIFS、最后一行核对。"""
+               conv_notes: list[str] | None = None, merged=None, marks=None) -> Path:
+    """四张表写进 out。面积用公式、合计用 SUM、汇总用 SUMIFS、最后一行核对。
+
+    `merged` = `_merged_with_serials(read.rows)` 已经算好的那一份（编号对照图按它编号，表按同一份写）；
+    `marks` = 画成了的编号对照图那份 `bubbles.Plan`：明细与待确认两张表最后多一列「图上编号」。
+    """
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
@@ -507,13 +524,14 @@ def write_xlsx(read: ElevationRead, review: AiReview, out: Path, *, files: list[
     bold = Font(bold=True)
     wrap = Alignment(wrap_text=True, vertical="top")
 
-    rows, serial_of = _merged_with_serials(read.rows)
+    rows, serial_of = merged if merged is not None else _merged_with_serials(read.rows)
     moved = set(review.moves)
     review_checks = [renumber(c, serial_of, moved) for c in review.checks]
     wb = Workbook()
     ws = wb.active
     ws.title = "玻璃明细"
-    ws.append(list(_DETAIL_COLS))
+    # 「图上编号」放在最后一列：前面那几列被面积公式与汇总表的 SUMIFS 按列号引用着，不挪
+    ws.append(list(_DETAIL_COLS) + ([BUBBLE_COL] if marks is not None else []))
     for n, r in enumerate(rows, start=1):
         i = n + 1
         # 缺数据的格子写「缺数据」，面积那两格用 IF 留空——**不拿量得的数去凑**
@@ -521,7 +539,8 @@ def write_xlsx(read: ElevationRead, review: AiReview, out: Path, *, files: list[
                    r.w if r.w is not None else MISSING, r.h if r.h is not None else MISSING, r.qty,
                    f'=IF(AND(ISNUMBER(F{i}),ISNUMBER(G{i})),F{i}*G{i}/1000000,"")',
                    f'=IF(ISNUMBER(I{i}),I{i}*H{i},"")', r.source, r.ref_text,
-                   NOT_MARKED, NOT_MARKED, NOT_MARKED, NOT_MARKED, "；".join(r.notes)])
+                   NOT_MARKED, NOT_MARKED, NOT_MARKED, NOT_MARKED, "；".join(r.notes)]
+                  + ([marks.label_of(r)] if marks is not None else []))
         for c, v in ((6, r.w), (7, r.h)):
             if v is None:
                 ws.cell(i, c).fill = red
@@ -537,14 +556,14 @@ def write_xlsx(read: ElevationRead, review: AiReview, out: Path, *, files: list[
     ws.append(["", "", "", "合计", "", "", "", f"=SUM(H2:H{last})", "", f"=SUM(J2:J{last})",
                "", "", "", "", "", "",
                (f"面积合计只含宽高齐全的行；另有 {missing} 块缺宽或高，面积没算进来" if missing else "")])
-    for c in range(1, len(_DETAIL_COLS) + 1):
+    for c in range(1, len(_DETAIL_COLS) + (2 if marks is not None else 1)):
         ws.cell(1, c).font = bold
         ws.cell(1, c).fill = head_fill
         ws.cell(total_row, c).font = bold
     for c in (9, 10):
         for i in range(2, total_row + 1):
             ws.cell(i, c).number_format = "0.000"
-    widths = (6, 8, 16, 14, 44, 10, 10, 9, 12, 12, 14, 30, 8, 8, 10, 8, 60)
+    widths = (6, 8, 16, 14, 44, 10, 10, 9, 12, 12, 14, 30, 8, 8, 10, 8, 60) + ((10,) if marks is not None else ())
     for c, w in enumerate(widths, start=1):
         ws.column_dimensions[get_column_letter(c)].width = w
     ws.freeze_panes = "A2"
@@ -581,20 +600,27 @@ def write_xlsx(read: ElevationRead, review: AiReview, out: Path, *, files: list[
     ws2.freeze_panes = "A2"
 
     ws3 = wb.create_sheet("未计入_待确认")
-    ws3.append(list(_PEND_COLS))
+    ws3.append(list(_PEND_COLS) + ([BUBBLE_COL] if marks is not None else []))
     for p in read.pending:
-        ws3.append([p.sheet_no or NOT_MARKED, p.elevation, p.region, p.config, p.reason])
+        ws3.append([p.sheet_no or NOT_MARKED, p.elevation, p.region, p.config, p.reason]
+                   + ([marks.label_of(p)] if marks is not None else []))
         ws3.cell(ws3.max_row, 5).alignment = wrap
-    for c in range(1, len(_PEND_COLS) + 1):
+    for c in range(1, len(_PEND_COLS) + (2 if marks is not None else 1)):
         ws3.cell(1, c).font = bold
         ws3.cell(1, c).fill = head_fill
-    for c, w in enumerate((8, 16, 40, 44, 80), start=1):
+    for c, w in enumerate((8, 16, 40, 44, 80) + ((10,) if marks is not None else ()), start=1):
         ws3.column_dimensions[get_column_letter(c)].width = w
     ws3.freeze_panes = "A2"
 
     ws4 = wb.create_sheet("说明")
     shown = AiReview(**{**review.__dict__, "checks": review_checks})
-    for line in _explain_lines(read, shown, files, conv_notes or []):
+    lines = _explain_lines(read, shown, files, conv_notes or [])
+    if marks is not None:
+        from bll.dwg.bubbles import companion_path
+
+        at = next((i + 1 for i, x in enumerate(lines) if x.startswith("图纸来源：")), len(lines))
+        lines.insert(at, f"图上编号：对应《{companion_path(out).name}》上的编号圈（玻璃明细是那一行的序号，待确认是「待1」…）。")
+    for line in lines:
         ws4.append([line])
         ws4.cell(ws4.max_row, 1).alignment = wrap
     ws4.column_dimensions["A"].width = 120
@@ -625,13 +651,15 @@ def export_takeoff_xlsx(path, *, conn=None, out_path: str | Path | None = None,
     combined = ElevationRead()
     conv_notes: list[str] = []
     whys: list[str] = []
+    docs: dict[str, object] = {}
     for p in paths:
-        read, why, notes = read_drawing(p, progress=progress, should_stop=stop)
+        read, why, notes, doc = _read_drawing_doc(p, progress=progress, should_stop=stop)
         if stop():
             return "", STOPPED
         if read is None:
             whys.append(f"{p.name}：{why}")
             continue
+        docs[str(p)] = doc
         conv_notes += notes
         _absorb(combined, read, p.name if len(paths) > 1 else "")
     if stop():
@@ -646,9 +674,31 @@ def export_takeoff_xlsx(path, *, conn=None, out_path: str | Path | None = None,
     apply_review(combined, review)
     stem = paths[0].stem if len(paths) == 1 else f"{paths[0].stem}等{len(paths)}份"
     out = Path(out_path) if out_path else export_root() / f"玻璃尺寸统计_{stem}_{clock.stamp()}.xlsx"
+    # 编号对照图：按表上那几行（并完之后的、序号就是它们的先后）编号，先画到临时文件，画成了表上才写那一列
+    from bll.dwg import bubbles
+
+    merged = _merged_with_serials(combined.rows)
+    srcs = [str(p) for p in paths]
+    plan = bubbles.for_takeoff(merged[0], combined.pending, srcs, combined.elevations)
+    tmp, why_not = bubbles.make(srcs, plan, docs=[docs.get(s) for s in srcs], names=[p.name for p in paths],
+                                should_stop=stop, progress=progress)
+    docs.clear()                         # 文档用完就放
+    if stop():
+        if tmp:
+            try:
+                Path(tmp).unlink()
+            except OSError:
+                pass
+        return "", STOPPED
     try:
-        written = write_xlsx(combined, review, out, files=[p.name for p in paths], conv_notes=conv_notes)
+        written = write_xlsx(combined, review, out, files=[p.name for p in paths], conv_notes=conv_notes,
+                             merged=merged, marks=plan if tmp else None)
     except OSError as exc:
+        if tmp:
+            try:
+                Path(tmp).unlink()
+            except OSError:
+                pass
         return "", f"表写不出去（{errtext.said(exc)}）。"
     if conn is not None:
         try:
@@ -660,7 +710,8 @@ def export_takeoff_xlsx(path, *, conn=None, out_path: str | Path | None = None,
     said = result_sentence(combined)
     if whys:
         said += "；没读成的：" + "；".join(whys)
-    return str(written), said
+    tail = bubbles.attach(tmp, why_not, written, conn=conn, order_id=order_id)
+    return str(written), (said + "。" + tail) if tail else said
 
 
 def result_sentence(read: ElevationRead, prefix: str = "") -> str:

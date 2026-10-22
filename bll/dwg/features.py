@@ -86,6 +86,16 @@ class Figure:
     space: str = "Model"
     bbox: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
     flags: list[str] = field(default_factory=list)
+    #: 每个孔的圆心、每个门夹那组圆弧的中心（图纸坐标，`space` 那个布局里的）——编号对照图在这几处画圈
+    #: （`bll/dwg/bubbles`，2026-10-21）。孔数 / 门夹数照旧看 `holes` / `clamps`，这两样只管位置
+    hole_points: list[tuple[float, float]] = field(default_factory=list)
+    clamp_points: list[tuple[float, float]] = field(default_factory=list)
+
+    @property
+    def center(self) -> tuple[float, float]:
+        """轮廓包围盒的中心（画玻璃编号圈的位置）。"""
+        x0, y0, x1, y1 = self.bbox
+        return ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
 
     @property
     def feature_tag(self) -> str:
@@ -343,6 +353,7 @@ def _read_layout(layout, out: FeatureIndex, p: dict, label_re, qty_re, fig_re, l
         for g in groups:
             cx = sum(_arc_center(a)[0] for a in g) / len(g)
             cy = sum(_arc_center(a)[1] for a in g) / len(g)
+            f.clamp_points.append((cx, cy))
             if not _near_corner((cx, cy), box, float(p["corner_frac"])):
                 off_corner += 1
         f.clamps = len(groups)
@@ -355,6 +366,7 @@ def _read_layout(layout, out: FeatureIndex, p: dict, label_re, qty_re, fig_re, l
             if any(_dist(c, cc) <= gap for cc in clamp_centers):
                 continue                      # 门夹里的那个孔
             f.holes += 1
+            f.hole_points.append((float(c[0]), float(c[1])))
             d = round(2 * r, 1)
             if d not in dias:
                 dias.append(d)

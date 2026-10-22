@@ -146,6 +146,9 @@ class Piece:
     raw_tags: dict[str, str] = field(default_factory=dict)
     flags: list[str] = field(default_factory=list)       # 要注意的：尺寸不一致 / 异形 / 只有编号…
     is_glass: bool = True
+    #: 这一片在图上画在哪几处：(布局名, x, y)，一处一条（块是块内最大矩形的中心、轮廓是包围盒中心、
+    #: 只有编号 / 表格的是那条文字的位置）。编号对照图在这几处画圈（`bll/dwg/bubbles`，2026-10-21）
+    marks: list[tuple[str, float, float]] = field(default_factory=list)
 
 
 @dataclass
@@ -313,6 +316,40 @@ def _size_of_block(doc, insert, params: dict
     return (round(w, 2), round(h, 2)), [round(d, 2) for d in dims], why
 
 
+def _block_center(doc, insert, cache: dict) -> tuple[float, float] | None:
+    """块引用里最大那个闭合矩形的中心，换到 WCS（编号对照图画圈的位置）。没有矩形回 None。
+
+    块内坐标 → WCS 用 ezdxf 自己的 `Insert.matrix44()`（插入点、缩放、旋转、OCS、块基点都算进去，
+    ezdxf 1.1.4 与 1.4.4 都有）。同一个块的矩形中心按块名记一次。
+    """
+    name = str(insert.dxf.name or "")
+    if name not in cache:
+        local = None
+        block = doc.blocks.get(name)
+        if block is not None:
+            best = None
+            for e in block:
+                if e.dxftype() not in ("LWPOLYLINE", "POLYLINE"):
+                    continue
+                pts = _poly_points(e)
+                if not pts or not _is_axis_rect(pts):
+                    continue
+                x0, y0, x1, y1 = _bbox(pts)
+                area = (x1 - x0) * (y1 - y0)
+                if best is None or area > best[0]:
+                    best = (area, ((x0 + x1) / 2.0, (y0 + y1) / 2.0))
+            local = best[1] if best else None
+        cache[name] = local
+    local = cache[name]
+    if local is None:
+        return None
+    try:
+        p = insert.matrix44().transform((local[0], local[1], 0.0))
+        return float(p[0]), float(p[1])
+    except Exception:                        # noqa: BLE001 - 换不过去就退回插入点
+        return None
+
+
 def _sheets_of(index, space_name: str, x: float, y: float) -> list[str]:
     if index is None:
         return []
@@ -362,6 +399,7 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
 
     # —— 第一路：块属性件 ——
     occurrences: dict[str, list[dict]] = defaultdict(list)
+    centers: dict[str, tuple[float, float] | None] = {}
     proxy = 0
     for space_name, space in spaces:
         for e in space:
@@ -378,8 +416,9 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
                 continue
             size, dims, why = _size_of_block(doc, e, cfg)
             x, y = _xy(e, e.dxf.insert)
+            mid = _block_center(doc, e, centers) or (x, y)
             occurrences[no].append({
-                "space": space_name, "x": x, "y": y, "size": size, "dims": dims, "why": why,
+                "space": space_name, "x": x, "y": y, "mid": mid, "size": size, "dims": dims, "why": why,
                 "fields": fields, "raw": raw, "sheets": _sheets_of(index, space_name, x, y),
             })
 
@@ -410,6 +449,7 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
         piece.flags.extend(whys)
         piece.dims = sorted({d for o in occ for d in o["dims"]})
         piece.sheets = list(dict.fromkeys(t for o in occ for t in o["sheets"]))
+        piece.marks = [(o["space"], o["mid"][0], o["mid"][1]) for o in occ]
         (out.pieces if piece.is_glass else out.others).append(piece)
 
     known = {p.glass_no for p in out.pieces} | {p.glass_no for p in out.others}
@@ -575,6 +615,7 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
                     sizes.append(rect_size)
                     froms.add("轮廓外接矩形（异形）")
                 piece.dims.extend(dims_of.get(i, []))
+                piece.marks.append((space_name, (bb[0] + bb[2]) / 2.0, (bb[1] + bb[3]) / 2.0))
                 piece.sheets.extend(_sheets_of(index, space_name, x, y))
                 if _in_frame_sheet(index, space_name, x, y) and _FRAME_CAVEAT not in piece.flags:
                     piece.flags.append(_FRAME_CAVEAT)
@@ -600,6 +641,7 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
             if no in known:
                 continue
             piece = Piece(glass_no=no, qty=n, method="label", space=space_name)
+            piece.marks = [(space_name, x, y) for text, x, y in bare if text == no]
             piece.flags.append("图上只有编号文字，没找到围着它的闭合轮廓，尺寸读不出")
             piece.sheets = list(dict.fromkeys(
                 t for text, x, y in bare if text == no for t in _sheets_of(index, space_name, x, y)))
@@ -694,7 +736,7 @@ def _form_pieces(space_name: str, texts: list[tuple[str, float, float, float]], 
         qty_text = nearest("qty")
         m = re.search(r"\d+", qty_text)
         piece = Piece(glass_no=value, qty=int(m.group()) if m else None, config=nearest("cfg"),
-                      method="form", space=space_name, sheets=list(here))
+                      method="form", space=space_name, sheets=list(here), marks=[(space_name, x, y)])
         piece.flags.append("从图上的表格读出（标签格右边同一行那一格），没有轮廓也没有块，尺寸读不出")
         if qty_text and not m:
             piece.flags.append(f"数量格写的是「{qty_text}」，读不出数字，数量留空")

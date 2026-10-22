@@ -25,6 +25,13 @@
    编号图 323 条落在所有小图之外，藏起来这份清单就是「看着全的不全」。
    没切出小图的那份图，它**全部**文字都列在这里（不然人拿到的是一张什么都没有的表）。
 ⑥ **这份清单读了什么**——每份文件读出什么、没读出什么、为什么，全摆出来。
+⑦ **孔与门夹**（2026-10-21）——程序按轮廓数出来的孔、门夹（`bll/dwg/features.py`），一片轮廓一行；有才出。
+
+编号对照图（2026-10-21，`bll/dwg/bubbles.py`）
+--------------------------------------------
+清单旁边另出一份《清单名_编号对照.pdf》：玻璃清单的每一片、孔与门夹那张表的每一片 / 每个孔 / 每个门夹，在图上
+画一个编号圈；玻璃清单与孔与门夹两张表第一列「图上编号」就是圈里的号（编号只从 `bubbles.Plan` 取一份）。
+**图真画成了才写那一列**——列里有号而图没出，人会去找一张不存在的图；画不出来只出 Excel，原因接在结果句后面。
 
 四条别退回去的
 --------------
@@ -67,6 +74,27 @@ _GLASS_COLUMNS = (
     ("file", "来源文件"),
     ("flags", "要注意的"),
 )
+
+#: 玻璃清单 / 孔与门夹两张表最前面那一列（编号对照图画成了才有，见文件头）
+_BUBBLE_COLUMN = ("bubble", "图上编号")
+
+_FEATURE_COLUMNS = (
+    ("glass_no", "玻璃编号"),
+    ("drawing_no", "图号"),
+    ("qty", "数量（块）"),
+    ("width", "宽（mm）"),
+    ("height", "高（mm）"),
+    ("holes", "孔（个/片）"),
+    ("hole_marks", "孔的图上编号"),
+    ("dias", "孔径"),
+    ("clamps", "门夹（个/片）"),
+    ("clamp_marks", "门夹的图上编号"),
+    ("texts", "轮廓里的文字"),
+    ("file", "来源文件"),
+    ("flags", "要注意的"),
+)
+#: 编号对照图没出时孔与门夹那张表不摆的两列
+_FEATURE_MARK_KEYS = ("hole_marks", "clamp_marks")
 
 _OTHER_COLUMNS = (
     ("glass_no", "编号"),
@@ -149,7 +177,9 @@ def _read_all(paths: list[Path], *, doc=None) -> list[_One]:
 
     out: list[_One] = []
     for i, p in enumerate(paths):
-        read = open_drawing_full(p, ezdoc=doc if (doc is not None and i == 0 and len(paths) == 1) else None)
+        # keep_doc：解析好的文档留着，接着画编号对照图（省一次解析，2026-10-21）
+        read = open_drawing_full(p, ezdoc=doc if (doc is not None and i == 0 and len(paths) == 1) else None,
+                                 keep_doc=True)
         one = _One(path=p, name=p.name, read=read)
         if read.doc is not None and read.sheets is not None and not read.sheets.sheets:
             one.all_texts = [{
@@ -165,12 +195,14 @@ def export_sheet_index_xlsx(drawing_path, *,
                             conn: sqlite3.Connection | None = None,
                             out_path: str | Path | None = None,
                             order_id: int | None = None,
-                            doc=None) -> tuple[str, str]:
-    """一份或几份 DWG/DXF → 一份「玻璃清单 + 每张小图 + 图号对照」的 xlsx。
+                            doc=None, should_stop=None, progress=None) -> tuple[str, str]:
+    """一份或几份 DWG/DXF → 一份「玻璃清单 + 每张小图 + 图号对照」的 xlsx（+ 旁边一份编号对照图 PDF）。
 
     `drawing_path` 传一条路径或一串路径（加工图 + 编号图一起放，图号对照才对得上）。
     DWG 先走 `bll.dwg.service.convert_dwg_to_dxf`（有缓存）。
     **只有什么都没读出来才返回空路径 + 说清为什么**（铁律 6）；读出一半也出，说明页写清。
+    返回的路径恒是清单那份 xlsx；编号对照图在它旁边（`bubbles.companion_path`），名字写在结果句里。
+    `should_stop` / `progress` 只管画编号对照图那一段（停了照出清单、不出那份图）。
     """
     from bll.exports import _write_tables, export_root
 
@@ -194,25 +226,51 @@ def export_sheet_index_xlsx(drawing_path, *,
         return "", ("这几份图纸里一条文字、一张小图、一片玻璃都没读出来（可能是纯线条图，"
                     "或者文字全在天正代理实体里）。" + _unreadable_line(readable))
 
+    stem = paths[0].stem if len(paths) == 1 else f"{paths[0].stem}等{len(paths)}份"
+    out = (Path(out_path) if out_path
+           else export_root() / f"图纸清单_{stem}_{clock.stamp()}.xlsx")
+
+    # 编号对照图先画到临时文件：画成了清单才写「图上编号」那一列（见文件头）
+    from bll.dwg import bubbles
+
+    plan = bubbles.for_sheet_list([o.read for o in readable])
+    tmp, why_not = bubbles.make([o.path for o in readable], plan,
+                                docs=[getattr(o.read, "ezdoc", None) for o in readable],
+                                names=[o.name for o in readable],
+                                indexes=[o.read.sheets for o in readable],
+                                should_stop=should_stop, progress=progress)
+    for o in readable:
+        o.read.ezdoc = None              # 文档用完就放：一份大图纸解析出来几百 MB
+    marks = plan if tmp else None
+
+    glass_columns = ((_BUBBLE_COLUMN,) + _GLASS_COLUMNS) if marks else _GLASS_COLUMNS
     tables: list[tuple[str, tuple, list[dict]]] = [
-        ("玻璃清单", _GLASS_COLUMNS, _glass_rows(readable)),
+        ("玻璃清单", glass_columns, _glass_rows(readable, marks)),
         ("每张小图", _SHEET_COLUMNS, _sheet_rows(readable)),
     ]
     xref = _xref_rows(readable)
     if xref:
         tables.append(("图号对照", _XREF_COLUMNS, xref))
+    figures = _feature_rows(readable, marks)
+    if figures:
+        cols = ((_BUBBLE_COLUMN,) + _FEATURE_COLUMNS if marks
+                else tuple(c for c in _FEATURE_COLUMNS if c[0] not in _FEATURE_MARK_KEYS))
+        tables.append(("孔与门夹", cols, figures))
     others = _other_rows(readable)
     if others:
         tables.append(("其他构件", _OTHER_COLUMNS, others))
     tables.append(("没归到小图的文字", _LOOSE_COLUMNS, _loose_rows(readable)))
-    tables.append(("这份清单读了什么", _ABOUT_COLUMNS, _about_rows(ones)))
+    tables.append(("这份清单读了什么", _ABOUT_COLUMNS,
+                   _about_rows(ones, bubbles.companion_path(out).name if marks else "")))
 
-    stem = paths[0].stem if len(paths) == 1 else f"{paths[0].stem}等{len(paths)}份"
-    out = (Path(out_path) if out_path
-           else export_root() / f"图纸清单_{stem}_{clock.stamp()}.xlsx")
     try:
         written = _write_tables(tables, out)
     except OSError as exc:
+        if tmp:
+            try:
+                Path(tmp).unlink()
+            except OSError:
+                pass
         return "", f"清单写不出去（{errtext.said(exc)}）。"
 
     if conn is not None:
@@ -223,7 +281,8 @@ def export_sheet_index_xlsx(drawing_path, *,
         except Exception:                    # noqa: BLE001 - 登记失败不动摇导出本身
             pass
 
-    return str(written), _said(written, ones, readable, xref)
+    said = _said(written, ones, readable, xref)
+    return str(written), said + bubbles.attach(tmp, why_not, written, conn=conn, order_id=order_id)
 
 
 # ---------------------------------------------------------------- 排表
@@ -245,7 +304,8 @@ def _fmt_num(v) -> object:
     return int(f) if abs(f - round(f)) < 1e-9 else round(f, 2)
 
 
-def _glass_rows(ones: list[_One]) -> list[dict]:
+def _glass_rows(ones: list[_One], marks=None) -> list[dict]:
+    """`marks` 是画成了的编号对照图那份 `bubbles.Plan`（没画成是 None，「图上编号」那一列不写）。"""
     rows: list[dict] = []
     for o in ones:
         px = o.read.pieces
@@ -253,6 +313,7 @@ def _glass_rows(ones: list[_One]) -> list[dict]:
             continue
         for p in list(px.pieces) + list(px.labels_only):
             rows.append({
+                "bubble": marks.label_of(p) if marks is not None else "",
                 "glass_no": p.glass_no,
                 "qty": p.qty,
                 "width": _fmt_num(p.width),
@@ -266,6 +327,34 @@ def _glass_rows(ones: list[_One]) -> list[dict]:
                 "method": _METHOD_ZH.get(p.method, p.method),
                 "file": o.name,
                 "flags": "\n".join(p.flags),
+            })
+    return rows
+
+
+def _feature_rows(ones: list[_One], marks=None) -> list[dict]:
+    """孔与门夹（`bll/dwg/features.py` 按轮廓数的）：一片轮廓一行；孔、门夹的图上编号在编号对照图画成了才写。
+    没编号也没孔没夹的轮廓不列（多半是画出来的图框，`bubbles.worth_marking`）。"""
+    from bll.dwg.bubbles import worth_marking
+
+    rows: list[dict] = []
+    for o in ones:
+        fx = getattr(o.read, "features", None)
+        for f in [f for f in (getattr(fx, "figures", None) or []) if worth_marking(f)]:
+            rows.append({
+                "bubble": marks.label_of(f) if marks is not None else "",
+                "glass_no": f.glass_no,
+                "drawing_no": f"图{f.drawing_no}" if f.drawing_no else "",
+                "qty": f.qty,
+                "width": _fmt_num(f.width),
+                "height": _fmt_num(f.height),
+                "holes": f.holes,
+                "hole_marks": "、".join(marks.hole_labels.get(id(f), [])) if marks is not None else "",
+                "dias": "、".join(f"Ø{_fmt_num(d)}" for d in f.hole_dias),
+                "clamps": f.clamps,
+                "clamp_marks": "、".join(marks.clamp_labels.get(id(f), [])) if marks is not None else "",
+                "texts": "\n".join(f.texts),
+                "file": o.name,
+                "flags": "\n".join(f.flags),
             })
     return rows
 
@@ -433,8 +522,10 @@ def _loose_rows(ones: list[_One]) -> list[dict]:
     return rows
 
 
-def _about_rows(ones: list[_One]) -> list[dict]:
+def _about_rows(ones: list[_One], bubbles_name: str = "") -> list[dict]:
     rows: list[dict] = [{"item": "图纸份数", "value": f"{len(ones)} 份"}]
+    if bubbles_name:
+        rows.append({"item": "图上编号", "value": f"对应《{bubbles_name}》上的编号圈"})
     for o in ones:
         r = o.read
         rows.append({"item": f"【{o.name}】", "value": "读不了：" + r.why if r.doc is None else
@@ -446,6 +537,10 @@ def _about_rows(ones: list[_One]) -> list[dict]:
             rows += [{"item": "小图 · 读不出来的", "value": u} for u in r.sheets.unreadable]
             rows += [{"item": "小图 · 要注意的", "value": c} for c in r.sheets.caveats]
             rows += [{"item": "小图 · 图上说不清的", "value": c} for c in r.sheets.conflicts]
+        fx = getattr(r, "features", None)
+        if fx is not None and any(f.holes or f.clamps for f in (getattr(fx, "figures", None) or [])):
+            rows.append({"item": "孔与门夹", "value": fx.note})
+            rows += [{"item": "孔与门夹 · 要注意的", "value": f} for f in fx.flags]
         if r.pieces is not None:
             rows.append({"item": "玻璃", "value": r.pieces.note})
             rows += [{"item": "玻璃 · 读不出来的", "value": u} for u in r.pieces.unreadable
@@ -489,6 +584,11 @@ def _said(written: Path, ones: list[_One], readable: list[_One], xref: list[dict
         parts.append(f"{len(ones)} 份图纸一起：")
     parts.append(f"切出 {n_sheets} 张小图，读出 {kinds} 种玻璃编号共 {qty} 片"
                  + (f"（另有 {labels} 种只有编号没有轮廓）" if labels else "") + "。")
+    counted = [o.read.features.note for o in readable
+               if getattr(o.read, "features", None) is not None
+               and any(f.holes or f.clamps for f in o.read.features.figures)]
+    if counted:
+        parts.append("；".join(counted) + "。")
     if xref:
         found = sum(1 for r in xref if r["glass"] and r["where"])
         missing = sum(1 for r in xref if r["glass"] and not r["where"])

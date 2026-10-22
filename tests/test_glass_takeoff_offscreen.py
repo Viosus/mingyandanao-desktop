@@ -65,10 +65,15 @@ def test_confirm_runs_the_takeoff_in_a_thread_and_lists_the_product(monkeypatch,
         assert page._sheet_worker is None                                       # noqa: SLF001
         said = page._hint.text()                                                # noqa: SLF001
         assert said.startswith("共 ") and "㎡" in said, said
-        assert page._products.rowCount() == 1                                   # noqa: SLF001
+        # 表 + 旁边那份编号对照图（2026-10-21，bll/dwg/bubbles）
+        assert page._products.rowCount() == 2                                   # noqa: SLF001
         assert page._products.item(0, 1).text() == "Excel（玻璃尺寸统计）"      # noqa: SLF001
+        assert page._products.item(1, 1).text() == "PDF（编号对照图）"          # noqa: SLF001
         path = page._product_rows[0]["src_path"]                                # noqa: SLF001
         assert Path(path).is_file() and Path(path).name.startswith("玻璃尺寸统计_")
         assert page._product_rows[0]["doc_kind"] == "converted"                 # noqa: SLF001
+        pdf = page._product_rows[1]["src_path"]                                 # noqa: SLF001
+        assert Path(pdf).is_file() and Path(pdf).name == Path(path).stem + "_编号对照.pdf"
+        assert page._product_rows[1]["doc_kind"] == "converted"                 # noqa: SLF001
     finally:
         page.close()
