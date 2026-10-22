@@ -335,11 +335,13 @@ class _ExportWorker(QThread):
     done = Signal(str, str)         # (产物路径，空串=没转成; 中文说明)
     progress = Signal(str)          # 转换途中的一句进度
 
-    def __init__(self, fn, src: str, parent=None, **kwargs) -> None:
+    def __init__(self, fn, src: str, parent=None, *, sheets: dict | None = None, **kwargs) -> None:
         super().__init__(parent)
         self._fn = fn
         self._src = src
         self._kwargs = kwargs           # 例如「导出 Excel 的格式」选的那种版式
+        #: 框里每份 Excel 勾了哪几张表（2026-10-21，`bll/formats/sheet_pick`）：线程里读之前套上
+        self._sheets = dict(sheets or {})
         self._stop = False
 
     def request_stop(self) -> None:
@@ -353,11 +355,13 @@ class _ExportWorker(QThread):
 
     def run(self) -> None:  # noqa: D102
         path, said = _export_job(self._fn, self._src, self._kwargs,
-                                 progress=self.progress.emit, should_stop=lambda: self._stop)
+                                 progress=self.progress.emit, should_stop=lambda: self._stop,
+                                 sheets=self._sheets)
         self.done.emit(path, said)
 
 
-def _export_job(fn, src, kwargs: dict, *, progress, should_stop) -> tuple[str, str]:
+def _export_job(fn, src, kwargs: dict, *, progress, should_stop,
+                sheets: dict | None = None) -> tuple[str, str]:
     """`_ExportWorker` 的活本身：连库（连不上照样转，只是不登记档案）→ 调出口 → 拼一句结果。
 
     抽出来是给 `upload_tasks.SYNC` 那条测试缝用（DXF 出口在测试里当场跑完，见 `_start_export`）：
@@ -372,7 +376,11 @@ def _export_job(fn, src, kwargs: dict, *, progress, should_stop) -> tuple[str, s
         except OSError as exc:
             conn, no_db = None, errtext.said(exc)      # 没登录也能转，只是登记不进档案
         try:
-            path, said = fn(src, conn=conn, progress=progress, should_stop=should_stop, **kwargs)
+            from bll.formats import sheet_pick
+
+            # 框里的 Excel 只读勾上的那几张（2026-10-21）：读工作簿的那几处在这条线程上问 `sheet_pick.keep`
+            with sheet_pick.only(sheets):
+                path, said = fn(src, conn=conn, progress=progress, should_stop=should_stop, **kwargs)
         finally:
             if conn is not None:
                 conn.close()
@@ -578,10 +586,11 @@ class _DocPlanWorker(QThread):
     done = Signal(object, str)      # (DocPlan 或 None, 出岔子时的中文说明)
     progress = Signal(str)
 
-    def __init__(self, src, parent=None, **kwargs) -> None:
+    def __init__(self, src, parent=None, *, sheets: dict | None = None, **kwargs) -> None:
         super().__init__(parent)
         self._src = src
         self._kwargs = kwargs
+        self._sheets = dict(sheets or {})      # 框里每份 Excel 勾了哪几张表（2026-10-21）
         self._stop = False
 
     def request_stop(self) -> None:
@@ -589,11 +598,13 @@ class _DocPlanWorker(QThread):
 
     def run(self) -> None:          # pragma: no cover - 线程体，离屏用例直接调 bll
         try:
+            from bll.formats import sheet_pick
             from bll.formats.any_export import plan_docs_with_layout
 
             # 几份委外单一起转时一份委外单一份单据（2026-10-16 用户拍板），回的是一串；只有一份时一串里就一个
-            plans = plan_docs_with_layout(self._src, progress=self.progress.emit,
-                                          should_stop=lambda: self._stop, **self._kwargs)
+            with sheet_pick.only(self._sheets):
+                plans = plan_docs_with_layout(self._src, progress=self.progress.emit,
+                                              should_stop=lambda: self._stop, **self._kwargs)
             self.done.emit(plans[0] if len(plans) == 1 else plans, "")
         except Exception as e:  # noqa: BLE001 - 细节进日志，界面给人话
             import sys
@@ -704,6 +715,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
         #: 自动预览弹窗，让用户确定旋转就行」）。只在 `_run_export` 那一处顶掉原件；
         #: 判档、计数、界面上显示的名字一律仍看原件。
         self._rotated: dict[str, str] = {}
+        #: 原件路径 → 只抽了选中那几页的副本（2026-10-21 用户「pdf文档放进文件框的时候可以选择转换的页码」）。
+        #: 「确认转换」那一下才抽（`_prepare_pages`），方向确认窗问的是这份副本；转正的副本再盖在它上面（`_effective`）
+        self._paged: dict[str, str] = {}
+        #: 选页的代次：框里一份文件的选页一变就加一，识别那条线程记着起跑时的代次，回来时对不上就不用（2026-10-21 复核）
+        self._pick_gen = 0
         #: 源文件给人看的名字。云端取回的文件本机叫 <sha256>.xlsx，提示条与核对窗要用库里的原名
         self._source_name = ""
         #: 源文件在 files 表里的 id（从「这一单的文件里选（含云端）」打开的才有；拖进来的本机文件没有）。
@@ -1075,6 +1091,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         """框里还剩这几份：转正副本与 files.id 里不再在框里的那几条一起去掉。"""
         keep = {self._pkey(p) for p in paths}
         self._rotated = {k: v for k, v in self._rotated.items() if self._pkey(k) in keep}
+        self._paged = {k: v for k, v in self._paged.items() if self._pkey(k) in keep}
         self._file_ids = {k: v for k, v in self._file_ids.items() if k in keep}
 
     def _accept_source(self, path: str, name: str = "", file_id: int | None = None) -> str:
@@ -1350,7 +1367,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # 与挂在悬停里的那段用途说明（`_PURPOSE_TEXT`）一起删了，不传 `empty_hint`。
         # `notes=`：框底下那个「临时信息」小文本框（2026-10-05，见 `_notes_text`）——长在框里，
         # 眼睛的整理小窗借这个框时它跟着走
-        self._src_box = CheckDropBox("要转的文件", notes=_NOTES_NAME)
+        # PDF 能选页（2026-10-21）；Excel 选工作表是每个文件框都有的
+        self._src_box = CheckDropBox("要转的文件", notes=_NOTES_NAME, pick_pages=True)
         # 框的通用下限 260（核对页那几个并排的框靠它）在这一页放到 210（2026-10-15 发 1.0 前在 PySide2 上量的）：
         # Qt5 上三栏最小宽 260 + 146 + 188 加间距是 632，比外壳给工作区的下限 600 宽，Win7 上 1280 宽一开对话栏
         # 第 1 栏就压住第 2 栏（0.6.13 起每次发版都记成已知、一直没治；放到 220 还差 4 像素，页面外面还有一圈边距）。
@@ -1364,6 +1382,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._src_box.library_handler = self.take_library_files
         self._src_box.clicked.connect(self._show_source_menu)
         self._src_box.notes_changed.connect(self._on_notes_changed)
+        self._src_box.picks_changed.connect(self._on_source_picks_changed)
         return self._src_box
 
     # ---- 「临时信息」：框底下那个小文本框（2026-10-05） ----
@@ -1559,6 +1578,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._source_name = ""
             self._source_file_id = None
             self._rotated = {}
+            self._paged = {}
             self._file_ids = {}
             self._table_data = None
             self._reviewed_for = ""
@@ -1787,6 +1807,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return uses(option)
         if option == _CUSTOM_LAYOUT:
             return uses("", drawing=False)
+        if target == "xlsx" and option == "detail" and one and self._final_sheet_plan() is not None:
+            return uses("detail")              # 原始表 → 最终表（同 `_on_confirm` 那一支）
         if has_table:
             return none(_NO_MODEL_SAID)
         if not option and kind in ("sheet", "csv") and one and not notes:
@@ -2250,6 +2272,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         got = self._sniff_of(self._source_path)
         kind = got.kind if got is not None else ""
         one = len(self._all_sources()) <= 1
+        # 选了页的 PDF 先抽成只有那几页的副本（2026-10-21），方向确认窗只问这几页
+        self._prepare_pages()
         # **方向先确认，再转**（2026-09-18 用户拍板）：躺着的页转出来的表是转置的、
         # 数字可能是倒的，而防幻觉那道闸门拦不住——所以这一步在所有出口之前
         if not self._confirm_pdf_rotation(target):
@@ -2327,6 +2351,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
             # 合同 / 订单 / 对账单是**整份文书**：一律回原文件让 qwen 填表单再套真模板。
             # 别拿料单表去摆——ScanTable 天生没有单价与金额，摆出来是一份没有钱的「合同」
             # （2026-09-16 审出来的）。「其他」（人自己放的那张版式）同理，也走这条。
+            self._export_content(target, option)
+            return
+        if target == "xlsx" and option == "detail" and one and self._final_sheet_plan() is not None:
+            # 订货明细 + 带「原始表」的工作簿（2026-10-21）：整理好的明细写进「最终表」、出这个工作簿
+            # （`bll/formats/final_sheet`，`export_content_as` 里认）。别走下面的料单表摆表——那出的是一份新表
             self._export_content(target, option)
             return
         if has_table:
@@ -2461,7 +2490,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
         said: list[str] = []
         for i, path in enumerate(pdfs, start=1):
-            dlg = PdfRotateDialog(path, index=i, total=len(pdfs),
+            # 选了页的问的是只有那几页的副本（2026-10-21）；转正写进的也是它
+            dlg = PdfRotateDialog(self._copy_of(self._paged, path) or path, index=i, total=len(pdfs),
                                   display_name=self._src_box.display_name(path),
                                   parent=self.dialog_parent())
             accepted = dlg.exec() == QDialog.DialogCode.Accepted
@@ -2475,14 +2505,109 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 return False
             if not turns:
                 continue
-            out, why = pdf_rotate.apply_turns(path, turns)
-            if str(out) != str(path):
+            base = self._copy_of(self._paged, path) or path
+            out, why = pdf_rotate.apply_turns(base, turns)
+            if str(out) != str(base):
                 self._rotated[str(path)] = str(out)
             if why:
                 said.append(f"{Path(path).name}：{why}")
         if said:
             self._hint.setText("　".join(said))
         return True
+
+    # ---- 选页 / 选工作表（2026-10-21）----
+
+    def _final_sheet_plan(self):
+        """框里这一份是不是带「原始表」的工作簿（`final_sheet.detect`，只看表名）。不是 → None。"""
+        if not self._source_path:
+            return None
+        try:
+            from bll.formats import final_sheet
+
+            return final_sheet.detect(self._source_path)
+        except Exception:  # noqa: BLE001 - 判不出就当不是，照常走
+            return None
+
+    def _sheet_picks(self) -> dict:
+        """框里每份 Excel 勾了哪几张表（要转的文件 + 当版式的空白表），交给后台线程套 `sheet_pick.only`。"""
+        picks = dict(self._src_box.sheet_picks())
+        tpl = getattr(self, "_tpl_box", None)
+        if tpl is not None:
+            picks.update(tpl.sheet_picks())
+        return picks
+
+    def _copy_of(self, table: dict, path: str) -> str:
+        """`_paged` / `_rotated` 里这一份的副本。**按 `_pkey` 认**（2026-10-21 复核）：框里存的是规整过的反斜杠路径，
+        「从电脑上选」与拖到页面上给的是正斜杠，主文件那几个出口拿 `_source_path` 去查——逐字查就查不中，选的页、
+        转的正对转图片、照原样排版、转 DXF 全不生效，而且一句话都不说。"""
+        if not path:
+            return ""
+        got = table.get(path)
+        if got:
+            return got
+        key = self._pkey(path)
+        return next((v for k, v in table.items() if self._pkey(k) == key), "")
+
+    def _effective(self, path: str) -> str:
+        """真拿去转的那一份：转正的副本 > 只有选中那几页的副本 > 原件。判档、计数、显示的名字一律仍看原件。"""
+        return self._copy_of(self._rotated, path) or self._copy_of(self._paged, path) or path
+
+    def _paged_now(self, path: str) -> str:
+        """这一份选了页就当场抽成副本（按料单识别用：认的是选中的第一页）；没选页、抽不成都回原件。"""
+        picks = self._src_box.page_picks()
+        pages = next((v for k, v in picks.items() if self._pkey(k) == self._pkey(path)), None)
+        if not pages:
+            return path
+        from bll.formats import pdf_rotate
+
+        out, _said = pdf_rotate.pages_copy(path, pages, name=self._src_box.display_name(path))
+        if str(out) != str(path):
+            self._paged[str(path)] = str(out)
+        return str(out)
+
+    def _prepare_pages(self) -> None:
+        """「确认转换」那一下：框里选了页的 PDF 各抽成一份只有那几页的副本（`pdf_rotate.pages_copy`）。
+        抽不成的照整份转，并把那一句写上提示条（只转几页还是整份，人得知道）。"""
+        self._paged = {}
+        from bll.formats import pdf_rotate
+
+        said: list[str] = []
+        for path, pages in self._src_box.page_picks().items():
+            out, why = pdf_rotate.pages_copy(path, pages, name=self._src_box.display_name(path))
+            if str(out) != str(path):
+                self._paged[str(path)] = str(out)
+            elif why:
+                said.append(f"{self._src_box.display_name(path)}：{why}")
+        if said:
+            self._hint.setText("　".join(said))
+
+    def _on_source_picks_changed(self, path: str) -> None:
+        """框里一份文件选的工作表 / 页变了。抽好的副本、转正的副本、找好的比例都是照原来那几页做的，作废；
+        主文件是 Excel 就照新勾的那几张重读料单表（`_accept_source`，同重新放一次）。"""
+        key = self._pkey(path)
+        self._paged = {k: v for k, v in self._paged.items() if self._pkey(k) != key}
+        self._rotated = {k: v for k, v in self._rotated.items() if self._pkey(k) != key}
+        pend = self._pending_scale
+        if pend and self._pkey(pend[0]) == key:
+            self._pending_scale = None
+            self._confirm_btn.setText("确认转换")
+        self._pick_gen += 1               # 在跑的识别是照原来那几页认的：回来了也不用（`_on_recognized`）
+        if self._source_path and self._pkey(self._source_path) == key:
+            got = self._sniff_of(self._source_path)
+            if got is not None and got.kind in ("sheet", "csv") and self._worker is None:
+                self._accept_source(self._source_path, self._source_name, self._source_file_id)
+                return
+            if self._table_data is not None and self._table_data is not getattr(self, "_sheet_table", None):
+                # 扫描件 / 图片照原来那几页识别出的料单表（2026-10-21 复核）：不清的话 `has_table` 那条路照旧拿它转、
+                # 存为本单料单也存它，而人眼里选的是另外几页
+                self._table_data = None
+                self._reviewed_for = ""
+                self._grid.setRowCount(0)
+                self._photo.clear()
+                self._photo_for = ""
+            if self._worker is not None:
+                self._worker.request_stop()
+        self._sync_convert_choices()
 
     def _ask_rotation_on(self) -> bool:
         """要不要弹方向确认窗。**代码层缺省是弹**——升级上来的机器读不到新增的配置段
@@ -2663,7 +2788,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # 只说开始了（2026-10-15 起识别途中不报模型的进度，有转圈与「停止」）
         self._hint.setText("正在识别……")
         self._busy.set_busy(True)
-        self._worker = _RecognizeWorker(path, self)
+        # 选了页的 PDF 认的是选中的第一页（2026-10-21）：抽成副本再交给识别
+        self._worker = _RecognizeWorker(self._paged_now(path), self)
+        self._worker.pick_gen = self._pick_gen
         self._worker.image_ready.connect(self._show_photo_bytes)
         # 渲完第 1 页 pdfium 那把锁就放了：挪后的判档不必等模型那几十秒
         self._worker.image_ready.connect(lambda _data: self._resniff_deferred())
@@ -2697,7 +2824,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._reviewed_for = ""
         self._photo.clear()
         self._show_source(path)
-        table = read_sheet_table(path)
+        from bll.formats import sheet_pick
+
+        with sheet_pick.only(self._sheet_picks()):      # 只读框里勾上的那几张表（2026-10-21）
+            table = read_sheet_table(path)
         self._sheet_table = table
         self._table_data = table
         self._fill_grid()
@@ -2737,6 +2867,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
     def _on_recognized(self, table, err: str) -> None:
         if getattr(self, "_closing", False):
             return                   # 正在退出：排队送到的结果不再弹窗、不再登记产物（2026-10-04 复核）
+        worker = self.sender()
+        if getattr(worker, "pick_gen", self._pick_gen) != self._pick_gen:
+            return                   # 识别途中改了选页：这一份是照原来那几页认的，不用（2026-10-21 复核）
         # 识别的结果**不许盖掉还在跑的那条转换**（2026-09-16 审出来的：识别先回来
         # 就把提示条改成失败句，而「整理成 Excel」还在后台跑一分多钟）
         busy = self._export_worker is not None
@@ -3081,6 +3214,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         src = self._source_path
         if need_src and not src:
             return False
+        src = self._copy_of(self._paged, src) or src   # 选了页的 PDF 只转那几页（2026-10-21）；转正的副本照旧不给它
         # 转 DXF 只认文件：框底下写着临时信息时，结果那句后面说一次没用上（2026-10-05）
         unused = bool(self._own_notes())
         return self._start_export(fn, src, lambda path, said, f=label, u=unused: self._on_dxf_done(
@@ -3140,11 +3274,12 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return
         from activity import upload_tasks
 
+        look = self._copy_of(self._paged, src) or src    # 选了页的只看那几页（2026-10-21）
         if getattr(upload_tasks, "SYNC", False):         # 测试缝：当场找完（同 _start_export）
-            self._on_scale_found(src, stamp, _find_scale(src))
+            self._on_scale_found(src, stamp, _find_scale(look))
             return
         self._hint.setText("正在找图上的比例……")
-        worker = _ScaleWorker(src, self)
+        worker = _ScaleWorker(look, self)
         self._export_worker = worker
         worker.done.connect(lambda found, s=src, st=stamp: self._on_scale_found(s, st, found))
         worker.finished.connect(self._clear_export_worker)
@@ -3544,8 +3679,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         unused = bool(self._own_notes()) and not text
         # **转正的副本在这里顶掉原件**（2026-09-18）。替换只放这一处：所有后台转换都
         # 从这个漏斗走，放在这儿改一次就够，判档 / 计数那些仍然看原件（不然文件名都变了）。
-        src = ([self._rotated.get(p, p) for p in src] if isinstance(src, list)
-               else self._rotated.get(src, src))
+        src = ([self._effective(p) for p in src] if isinstance(src, list)
+               else self._effective(src))
         self._start_export(fn, src, lambda path, said, f=label, u=unused: self._on_export_done(
                                path, self._notes_unused_said(path, said, u), f),
                            busy_text="正在读文件内容……", **kwargs)
@@ -3568,11 +3703,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
             if getattr(upload_tasks, "SYNC", False):
                 path, said = _export_job(fn, src, kwargs, progress=None,
-                                         should_stop=lambda: False)
+                                         should_stop=lambda: False, sheets=self._sheet_picks())
                 on_done(path, said)
                 return True
         self._hint.setText(busy_text)
-        self._export_worker = _ExportWorker(fn, src, self, **kwargs)
+        self._export_worker = _ExportWorker(fn, src, self, sheets=self._sheet_picks(), **kwargs)
         if dxf:
             self._export_worker.stoppable = False
         self._sync_busy()
@@ -3647,7 +3782,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if not src and not text:
             return
         unused = bool(self._own_notes()) and not text
-        src = [self._rotated.get(p, p) for p in src]
+        src = [self._effective(p) for p in src]
         if self._export_worker is not None:
             self._hint.setText("上一份还在转。")
             return
@@ -3663,7 +3798,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 and self._reviewed_for == self._source_path):
             reviewed = self._table_data
         self._hint.setText("正在读文件内容……")
-        self._export_worker = _DocPlanWorker(src, self, layout_key=layout_key,
+        self._export_worker = _DocPlanWorker(src, self, sheets=self._sheet_picks(), layout_key=layout_key,
                                              template=template, notes=text or None,
                                              reviewed=reviewed)
         self._sync_busy()

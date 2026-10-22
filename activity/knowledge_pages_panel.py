@@ -236,6 +236,9 @@ def _combo_of(words: dict) -> QComboBox:
 
 
 def _pick(combo: QComboBox, key) -> None:
+    if hasattr(combo, "set_value"):
+        combo.set_value(key)            # 规则的「版式」是一排勾选框（2026-10-21，`ui/widgets/layout_checks.py`）
+        return
     for i in range(combo.count()):
         if combo.itemData(i) == key:
             combo.setCurrentIndex(i)
@@ -453,7 +456,7 @@ class PagesPanel(QWidget):
     # ---------------------------------------------------------------- 搭界面
 
     def _build(self) -> None:
-        from bll.knowledge.model import (FEATURE_ZH, INBOX_FEATURE, KIND_ZH, KNOWLEDGE_KINDS, LAYOUT_ZH,
+        from bll.knowledge.model import (FEATURE_ZH, INBOX_FEATURE, KIND_ZH, KNOWLEDGE_KINDS,
                                          PRIORITY_ZH, RULE_PRIORITY_ZH, STAGE_ZH, STATUS_ZH)
 
         v = QVBoxLayout(self)
@@ -622,7 +625,12 @@ class PagesPanel(QWidget):
         # 键分两排、下拉按内容取最小宽（同格式页那两个下拉的做法），不然这一排就要 700 多。
         # 「收件核对」不在这里放：只在「AI 规矩」页签、收件规则开关打开时由 `_sync_inbox_option` 补上（2026-10-04）
         self.feature = _combo_of({k: v for k, v in FEATURE_ZH.items() if k != INBOX_FEATURE})
-        self.layout_combo = _combo_of(LAYOUT_ZH)
+        # 「版式」可以勾几种（2026-10-21 用户：「把规则适用的范围改成可勾选制，而非武断的适用于全部或者适用于其一」）。
+        # 公司知识页同样是勾选框（2026-10-21 复核）：AI 与导入写进来的几种接成一串的版式，下拉摆不出来，人一存就悄悄变成都适用。
+        # 名字照旧叫 layout_combo：取值、摆值、清空、收件规则锁住都按下拉的写法调它（`LayoutChecks` 认那几个名字）
+        from ui.widgets.layout_checks import LayoutChecks
+
+        self.layout_combo = LayoutChecks()
         self.stage = _combo_of(STAGE_ZH)
         self.kind = _combo_of({k: KIND_ZH[k] for k in KNOWLEDGE_KINDS})
         self.priority = _narrow_combo()
@@ -634,9 +642,10 @@ class PagesPanel(QWidget):
         # 规则（2026-10-08）：阶段与级别 AI 定（`rule_keys`），客户与命中词弃用——这四格不摆，控件留着装着值
         # （改已有的一条时没让 AI 重判就照原值存）
         if self.rules:
-            groups = ((("适用", self.feature), ("版式", self.layout_combo), ("归属", self.owner)),)
+            # 「版式」那一排勾选框单独一行（`layout_row`，下面）：格式页小窗里不摆「适用」「归属」，版式照样要勾
+            groups = ((("适用", self.feature), ("归属", self.owner)),)
         else:
-            groups = ((("适用", self.feature), ("版式", self.layout_combo), ("阶段", self.stage)),
+            groups = ((("适用", self.feature), ("阶段", self.stage)),
                       (("类型", self.kind), ("级别", self.priority), ("归属", self.owner)))
         self.keys_box = QWidget()
         keys = QVBoxLayout(self.keys_box)
@@ -650,9 +659,16 @@ class PagesPanel(QWidget):
             row2.addStretch()
             keys.addLayout(row2)
         e.addWidget(self.keys_box)
-        # 小窗（2026-10-12）：适用、版式、归属不摆——给自己新加的一条就是这一条转换的、归我自己（`_scope_defaults` /
+        # 小窗（2026-10-12）：适用、归属不摆——给自己新加的一条就是转格式的、归我自己（`_scope_defaults` /
         # `_default_owner`）；控件留着装着值，改自己已有的一条时照原值存
         self.keys_box.setVisible(self.scope is None)
+        #: 「版式」那一排勾选框（2026-10-21）单独一行：知识库两个页签与格式页小窗都摆（小窗里缺省勾的是这一条转换的那一种）
+        self.layout_row = QWidget()
+        lr = QHBoxLayout(self.layout_row)
+        lr.setContentsMargins(0, 0, 0, 0)
+        lr.addWidget(QLabel("版式"))
+        lr.addWidget(self.layout_combo, 1)
+        e.addWidget(self.layout_row)
         self.customer = QLineEdit()
         self.terms = QLineEdit()
         if not self.rules:
@@ -917,8 +933,8 @@ class PagesPanel(QWidget):
     def refresh(self) -> None:
         self.sync_caps()
         store = self._store
-        from bll.knowledge.model import (FEATURE_ZH, KIND_ZH, LAYOUT_ZH, SOURCE_ZH, STAGE_ZH, STATUS_ZH,
-                                         is_hard_rule, is_inbox_rule, priority_zh)
+        from bll.knowledge.model import (FEATURE_ZH, KIND_ZH, SOURCE_ZH, STAGE_ZH, STATUS_ZH,
+                                         is_hard_rule, is_inbox_rule, layout_zh, priority_zh)
         from bll.knowledge.sources import load_shipped
 
         keyword = self.keyword.text().strip()
@@ -993,7 +1009,7 @@ class PagesPanel(QWidget):
             # 收件规则（2026-10-04）：「客户」是正文里写的（「客户」那一格恒空，老版装配按它命中）；没有「级别」这回事
             inbox = is_inbox_rule(p)
             values = [p.db_id if p.db_id is not None else "",
-                      FEATURE_ZH.get(p.feature, p.feature), LAYOUT_ZH.get(p.layout, p.layout),
+                      FEATURE_ZH.get(p.feature, p.feature), layout_zh(p.layout),
                       STAGE_ZH.get(p.stage, p.stage)]
             if not self.rules:
                 values += [p.customer, KIND_ZH.get(p.kind, p.kind)]
@@ -1086,6 +1102,7 @@ class PagesPanel(QWidget):
         self.title.setReadOnly(not editable)
         self.body.setReadOnly(not editable)
         self.save_btn.setVisible(editable)
+        self.layout_combo.setEnabled(editable)         # 只能看的那几条，版式也只能看
 
     #: 小窗一眼至少看得到几条规则、正文至少摆得下几行（2026-10-12 用户「起码要一次能浏览六行规则和六行规则标题」）
     SCOPE_ROWS = 6
@@ -1185,7 +1202,7 @@ class PagesPanel(QWidget):
         已确认、这一次却不带的（被同名的「个人关掉」那一条盖住，2026-10-05 复核）后面照实接一句——
         「状态」那一格写着已确认，不说这一句就像会带。"""
         from bll.knowledge.assemble import RULE_GROUP_ZH
-        from bll.knowledge.model import LAYOUT_ZH
+        from bll.knowledge.model import layout_zh
 
         page = line.page
         if line.group == "program":
@@ -1195,7 +1212,7 @@ class PagesPanel(QWidget):
                 said += "（被你关掉了，这一次不做）"
             return said
         if line.group == "layout":
-            said = LAYOUT_ZH.get(page.layout, page.layout)
+            said = layout_zh(page.layout)
         elif line.group == "customer":
             terms = [t for t in (page.customer, *page.match_terms) if str(t).strip()]
             return f"客户专用（原文提到「{'、'.join(terms)}」时才带）"
@@ -1338,6 +1355,11 @@ class PagesPanel(QWidget):
                     self._before_inbox = None
                 if self.body.toPlainText().strip() == policy.skeleton().strip():
                     self.body.clear()
+        # 版式只在转格式里看（`assemble._layout_ok`）：「适用」是对话、核对、识图这些的，版式定在都适用、灰着
+        # （2026-10-21 复核）——不然勾了合同的对话规则哪儿都带不上，一句话都不说。正在摆已有的一条时只灰不改值。
+        # 排在上面那一段之后：换进收件核对之前要先记下原来勾的几种，换回来才摆得回去
+        feature = self.feature.currentData()
+        self.layout_combo.lock_any(feature not in ("any", "format"), keep_value=self._filling)
         self._sync_readout()
 
     def _locked_values(self) -> tuple:

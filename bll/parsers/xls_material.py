@@ -177,10 +177,13 @@ def parse_material_list(path: str) -> MaterialList:
     # 带格式信息打开（2026-10-16）：新华强委外单把单价写在「小计」行、名字只在显示格式里（`[$单价:-0804]0.00`），
     # `piece_table._read_subtotal_row` 靠它认；个别老文件读不了格式信息就退回不带的（照旧读，只是认不出那几格）
     from bll.check.table_read import _xls_open
+    from bll.formats.sheet_pick import keep
 
     book = _xls_open(path)
     result = MaterialList(source_file=str(path))
     for sheet in book.sheets():
+        if not keep(path, sheet.name):
+            continue            # 文件框里没勾这一张（2026-10-21，`bll/formats/sheet_pick`）
         parsed = _parse_sheet(sheet)
         if parsed is None:
             parsed = _parse_piece_sheet(sheet)      # 厂里自己开的订单版式，见下
@@ -299,9 +302,13 @@ def _uncached_formula_warning(path: str, ml: MaterialList) -> str:
     try:
         from openpyxl import load_workbook
 
+        from bll.formats.sheet_pick import keep
+
         wb = load_workbook(str(p), read_only=True, data_only=False)
         n_formula = 0
         for ws in wb.worksheets:
+            if not keep(p, ws.title):
+                continue
             for row in ws.iter_rows():
                 n_formula += sum(1 for cell in row if cell.data_type == "f")
         wb.close()

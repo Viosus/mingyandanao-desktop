@@ -79,3 +79,20 @@
 QPlainTextEdit#checkDropNotes {
     font-size: 14px;
 }
+
+/* 文件名下面那一格（2026-10-21）：Excel 选工作表、PDF 选页。一枚小胶囊——字是选中的那几张 / 那几页（数据），
+   不占一整颗按钮那么高；悬停描主色边，人才知道点得开。 */
+QPushButton#checkDropSheets, QPushButton#checkDropPages {
+    min-height: 0px;
+    padding: 2px 10px;
+    font-size: 14px;
+    color: @{text.secondary};
+    background-color: @{bg.card};
+    border: 1px solid @{border.ctrl};
+    border-radius: 6px;
+}
+
+QPushButton#checkDropSheets:hover, QPushButton#checkDropPages:hover {
+    color: @{accent.primary};
+    border-color: @{accent.primary};
+}

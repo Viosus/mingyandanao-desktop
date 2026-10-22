@@ -51,8 +51,12 @@ def _after_colon(text: str) -> str:
 
 def parse_contract(path: str) -> Contract:
     """解析加工承揽合同 XLS 为 Contract。行号浮动，全部按内容判别。"""
+    from bll.formats.sheet_pick import first_kept
+
     book = xlrd.open_workbook(str(path))
-    sheet = book.sheet_by_index(0)
+    # 文件框里只勾了几张表时（2026-10-21，`bll/formats/sheet_pick`）看勾的里面排最前的那一张，不然照旧看第一张
+    picked = first_kept(path, book.sheet_names())
+    sheet = book.sheet_by_name(picked) if picked else book.sheet_by_index(0)
     contract = Contract(source_file=str(path))
 
     # 价表表头行与列位（编号/面积/单价/金额），按文字定位

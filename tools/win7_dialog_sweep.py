@@ -243,6 +243,83 @@ def rotate_dialog_case(fmt, workdir):
     return label, run
 
 
+def pdf_pages_case(fmt, workdir):
+    """整理页文件框里 PDF 的「页：…」那一格点开的平铺选页窗（2026-10-21 加，QDialog 不是 QMessageBox）。
+
+    样本现造（一份 25 页的空白 PDF，pypdfium2 现建，不读 samples、不联网），走**真入口**：放进「要转的文件」框、
+    点那一行文件名下面那一格（`CheckDropBox._open_pages` 里真 exec 那扇窗）；自己排的计时器认出那扇窗、在平铺的
+    缩略图里选第 2、3、7 页（照资源管理器的选法：单击 + Ctrl），点确定。框里要记成这三页；没 exec 到就抛（不许空跑报绿）。
+    跑完把框清空。返回 (说明, 可调对象)。
+    """
+    label = "整理页 PDF 选页（平铺缩略图，资源管理器选法）"
+
+    def run() -> None:
+        from pathlib import Path
+
+        import pypdfium2 as pdfium
+        from PySide6.QtCore import QItemSelectionModel, QTimer
+        from PySide6.QtWidgets import QApplication
+
+        from ui.widgets.pdf_pages_dialog import PdfPagesDialog
+
+        pdf = Path(str(workdir)) / "win7_sweep_pages.pdf"
+        doc = pdfium.PdfDocument.new()
+        for i in range(25):
+            doc.new_page(400 + i, 600)
+        doc.save(str(pdf))
+        doc.close()
+        box = fmt._src_box                                                # noqa: SLF001
+        box.clear_files()
+        box.add_paths([str(pdf)])
+        row = box.row_for(str(pdf))
+        if row is None or row.picker is None:
+            raise RuntimeError("PDF 那一行文件名下面没有「页：…」那一格")
+        seen: list = []
+        mine: list = []
+        real_exec = PdfPagesDialog.exec
+
+        def spy(self, *a, **k):
+            # exec 真被调到那一下记一笔（外面每条入口都排着「关掉弹着的窗」，上一条留下的可能抢在自己的计时器前头
+            # 把它关掉——那也算弹出来了，只是选页不归它核；同方向确认窗那一条）
+            seen.append(True)
+            return real_exec(self, *a, **k)
+
+        def closer(tries=[0]) -> None:                                   # noqa: B006 - 一次 run 里共用的计数
+            m = QApplication.activeModalWidget()
+            if isinstance(m, PdfPagesDialog):
+                mine.append(True)
+                grid = m._list                                            # noqa: SLF001
+                grid.clearSelection()
+                model = grid.selectionModel()
+                for i in (1, 2, 6):
+                    model.select(grid.model().index(i, 0), QItemSelectionModel.SelectionFlag.Select)
+                m.accept()
+                return
+            tries[0] += 1
+            if tries[0] < 200:
+                QTimer.singleShot(30, closer)
+
+        PdfPagesDialog.exec = spy
+        try:
+            QTimer.singleShot(30, closer)
+            row.picker.click()
+            if not seen:
+                raise RuntimeError("选页窗没有真弹出来")
+            if not mine:
+                return                                                    # 别人的计时器先关掉了：弹出来了就算数
+            got = box.page_picks()
+            if got != {str(pdf): [1, 2, 6]}:
+                raise RuntimeError(f"选的页没记上：{got}")
+            text = box.row_for(str(pdf)).picker.text()
+            if text != "页：2-3、7（共 25 页）":
+                raise RuntimeError(f"那一格上写的不对：{text}")
+        finally:
+            PdfPagesDialog.exec = real_exec
+            box.clear_files()
+
+    return label, run
+
+
 def drawings_pdf_choice_case(fmt):
     """整理页「几份图纸转 PDF：分开转还是并成一份」那扇小窗（2026-10-14 加，QDialog 不是 QMessageBox）。
 
@@ -714,6 +791,8 @@ def main() -> int:
         cases.append(rotate_dialog_case(fmt, sandbox))
         # 几份图纸转 PDF 先问「分开转 / 并成一份」（2026-10-14 加，QDialog）。见 `drawings_pdf_choice_case`
         cases.append(drawings_pdf_choice_case(fmt))
+        # 文件框里 PDF 选页的平铺窗（2026-10-21 加，QDialog）。见 `pdf_pages_case`
+        cases.append(pdf_pages_case(fmt, sandbox))
 
     # 「转换规则」编辑窗（2026-09-18 加）2026-09-30 撤掉了：转换规则并进 AI 规则库，那颗键改成跳到
     # 知识库「AI 规矩」页签，不再弹窗，这一关少一个模态入口。

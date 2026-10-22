@@ -25,7 +25,7 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 
-from bll.knowledge.model import INBOX_FEATURE, RULE_KIND, Page
+from bll.knowledge.model import INBOX_FEATURE, RULE_KIND, Page, norm_layout
 
 #: 一版怎么执行：发给模型 / 程序执行（第 2 版做）/ 收件核对（程序照它判收件箱里哪一项算不算缺，也不发给模型）
 ENFORCES = ("prompt", "program", "inbox")
@@ -149,7 +149,7 @@ def to_page(rule: Rule, version: Version | None, *, entry: str) -> Page:
     page.kind = RULE_KIND
     page.owner = rule.owner
     page.feature = v.feature or "any"
-    page.layout = v.layout or "any"
+    page.layout = norm_layout(v.layout or "any")     # 几种版式接成一串（2026-10-21，`knowledge.model.norm_layout`）
     page.stage = v.stage or "global"
     page.doc_kind = v.doc_kind or ""
     try:

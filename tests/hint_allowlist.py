@@ -154,6 +154,10 @@ DATA_LABELS.update(_names(
     "pdfRotateQuestion pdfRotateNote pdfRotatePreview",
     "PDF 方向确认窗：问题本身、第几页 / 渲不出来的原因（数据与结果）"))
 DATA_LABELS.update(_names(
+    "checkDropSheets checkDropPages pdfPagesFile pdfPagesCount",
+    "文件框里 Excel 勾了哪几张工作表、PDF 选了哪几页（2026-10-21，键上写的是选中的那几张 / 那几页，数据）；"
+    "选页窗上的文件名与「选了 N 页 / 共 M 页」（数据）"))
+DATA_LABELS.update(_names(
     "missingInfoQuestion missingInfoMore missingInfoField",
     "缺漏确认窗：问题本身、模板上那一格的原话（取自模板）"))
 DATA_LABELS.update(_names(

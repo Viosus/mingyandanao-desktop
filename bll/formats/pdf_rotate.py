@@ -27,6 +27,14 @@
 副本名里算进了每一页转了多少，同一份文件换一种转法不会命中旧副本。缩略图多大、最多给几页渲缩略图在
 `config/formats.yaml` 的 `pdf.rotate_thumb_px` / `pdf.rotate_thumb_max_pages`（`thumb_settings`，代码层同缺省）。
 
+**只转其中几页（2026-10-21）**：用户「任何的pdf文档放进文件框的时候可以选择转换的页码……因为有时候会超过20页」。
+文件框里给一份 PDF 选了页（`ui/widgets/pdf_pages_dialog.py`），转换之前 `pages_copy` 把那几页抽成一份副本
+（pdfium `import_pages`，矢量、文字层、`/Rotate` 原样带过去），下游与转正同一个办法：拿副本顶掉原件，四条路看到的是
+同一份。方向确认窗也只问这几页。
+
+**副本叫原来的名字**（2026-10-21）：副本落 `<缓存>/<指纹>/<原名>.pdf`——原先直接叫一串指纹，产物（「X_整理_….xlsx」）
+与「来源：」那一句就成了一串哈希，人认不出转的是哪一份。
+
 **这一页本来写着的 `/Rotate` 是起点**：人在预览里看到的本来就是转过之后的样子，人选的那一下叠在它上面
 （`preview_png` 渲染时、`rotated_copy` 写副本时都是就地读这一页的 `/Rotate` 再加）。原先另有一个只读它的
 `current_rotation`，生产代码一处都没调，2026-10-04 卡顿与瘦身第五波删了；用例改成自己问 pdfium。
@@ -181,6 +189,33 @@ def _cache_dir() -> Path:
     return data_root() / "cache" / "rotated"
 
 
+def _copy_path(folder: Path, p: Path, sig: str, name: str = "") -> Path:
+    """副本落在哪儿：`<folder>/<指纹>/<原名>.pdf`（名字照原件，见文件头「副本叫原来的名字」）。"""
+    shown = Path(str(name or p.name)).name or "文件"
+    if not shown.lower().endswith(".pdf"):
+        shown += ".pdf"
+    return folder / _cache_name(p, sig)[:-4] / shown
+
+
+def _save_whole(doc, out: Path) -> None:
+    """先存成同目录下的临时名、存完整了再换成正式的名字（2026-10-21 复核）。
+
+    副本按名字认（`out.is_file()` 且不是空的就直接用）：直接往正式名字上写，写到一半程序被关掉、磁盘满了，
+    留下的半截文件下一次就被当成好的副本拿去转，而且一个字都不会说。调用方在 pdfium 锁里调它。"""
+    import os
+    import threading
+
+    tmp = out.with_name(f"{out.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        doc.save(str(tmp))
+        os.replace(tmp, out)
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
 def _cache_name(p: Path, turn: int) -> str:
     """副本文件名：认「哪份文件 + 转了多少」。
 
@@ -211,8 +246,8 @@ def rotated_pages_copy(path: str | Path, turns: dict, *, out_dir: Path | None = 
     folder = out_dir or _cache_dir()
     sig = ",".join(f"{i}:{t}" for i, t in sorted(want.items()))
     try:
-        folder.mkdir(parents=True, exist_ok=True)
-        out = folder / _cache_name(p, sig)
+        out = _copy_path(folder, p, sig)
+        out.parent.mkdir(parents=True, exist_ok=True)
         if out.is_file() and out.stat().st_size > 0:
             return out, ""
         from bll import pdfium_guard
@@ -229,7 +264,7 @@ def rotated_pages_copy(path: str | Path, turns: dict, *, out_dir: Path | None = 
                     finally:
                         page.close()
                     pdfium_guard.breathe()
-                doc.save(str(out))
+                _save_whole(doc, out)
             finally:
                 pdfium_guard.close_quietly(doc)
         if not out.is_file() or not out.stat().st_size:
@@ -305,8 +340,8 @@ def rotated_copy(path: str | Path, turn: int, *, out_dir: Path | None = None) ->
         return p, "这台机器缺少 pypdfium2，没能把这份 PDF 转正，按原方向转的。"
     folder = out_dir or _cache_dir()
     try:
-        folder.mkdir(parents=True, exist_ok=True)
-        out = folder / _cache_name(p, turn)
+        out = _copy_path(folder, p, str(turn))
+        out.parent.mkdir(parents=True, exist_ok=True)
         if out.is_file() and out.stat().st_size > 0:
             return out, f"已按你选的方向（顺时针 {turn} 度）转正。"
         from bll import pdfium_guard
@@ -322,7 +357,7 @@ def rotated_copy(path: str | Path, turn: int, *, out_dir: Path | None = None) ->
                     finally:
                         page.close()
                     pdfium_guard.breathe()
-                doc.save(str(out))
+                _save_whole(doc, out)
             finally:
                 pdfium_guard.close_quietly(doc)
         if not out.is_file() or not out.stat().st_size:
@@ -331,3 +366,64 @@ def rotated_copy(path: str | Path, turn: int, *, out_dir: Path | None = None) ->
     except Exception as exc:      # noqa: BLE001 - 细节进日志，界面给人话
         print(f"[pdf_rotate] 转不动 {p}: {exc!r}", file=sys.stderr, flush=True)
         return p, "没能把这份 PDF 转正（文件可能有写保护或已损坏），按原方向转的。"
+
+
+# ---------------------------------------------------------------- 只转其中几页（2026-10-21）
+
+def _pages_dir() -> Path:
+    from bll.config import data_root
+
+    return data_root() / "cache" / "pages"
+
+
+def pages_copy(path: str | Path, pages, *, name: str = "", out_dir: Path | None = None) -> tuple[Path, str]:
+    """把这几页（从 0 数；去重后**照原件里的先后**排，不照点选的先后）抽成一份副本，返回 (要拿去转的那份, 中文说明)。
+
+    一页都没给、或者给的正好是整份 → 原样返回原文件、一个字都不说；页码超出范围的不要；抽不出来退回原文件并说清
+    ——**只转了几页却当整份转、或者整份当几页转，人都得知道**（铁律 6），所以抽不成时说的是「没能只取第 N 页，按整份转的」。
+    `name`：副本叫什么（框里显示的那个名字；云端取回的文件本机叫一串指纹）。副本落 `<数据盘>/cache/pages/`。"""
+    p = Path(str(path))
+    want: list[int] = []
+    for i in pages or ():
+        try:
+            n = int(i)
+        except (TypeError, ValueError):
+            continue
+        if n >= 0 and n not in want:
+            want.append(n)
+    total = page_count(p)
+    want = sorted(i for i in want if not total or i < total)
+    if not want or (total and sorted(want) == list(range(total))):
+        return p, ""
+    from bll.formats.sheet_pick import pages_text
+
+    said_pages = pages_text(want, total)
+    try:
+        import pypdfium2 as pdfium
+    except ImportError:
+        return p, f"这台机器缺少 pypdfium2，没能只取第 {said_pages} 页，按整份转的。"
+    folder = out_dir or _pages_dir()
+    try:
+        out = _copy_path(folder, p, "pages:" + ",".join(str(i) for i in want), name)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        if out.is_file() and out.stat().st_size > 0:
+            return out, f"只转第 {said_pages} 页（共 {total} 页）。"
+        from bll import pdfium_guard
+
+        with pdfium_guard.held():       # 开、抽、存、关一段（bll/pdfium_guard）
+            src = pdfium.PdfDocument(str(p))
+            try:
+                dst = pdfium.PdfDocument.new()
+                try:
+                    dst.import_pages(src, pages=list(want))
+                    _save_whole(dst, out)
+                finally:
+                    pdfium_guard.close_quietly(dst)
+            finally:
+                pdfium_guard.close_quietly(src)
+        if not out.is_file() or not out.stat().st_size:
+            return p, f"没能只取第 {said_pages} 页（写副本失败），按整份转的。"
+        return out, f"只转第 {said_pages} 页（共 {total} 页）。"
+    except Exception as exc:      # noqa: BLE001 - 细节进日志，界面给人话
+        print(f"[pdf_rotate] 抽不出这几页 {p}: {exc!r}", file=sys.stderr, flush=True)
+        return p, f"没能只取第 {said_pages} 页（文件可能有写保护或已损坏），按整份转的。"

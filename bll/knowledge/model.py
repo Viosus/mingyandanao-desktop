@@ -9,6 +9,17 @@
 
 2026-10-05：`DOC_LAYOUTS`（「各种单据」管得着哪几种）去掉了订货明细（用户拍板：那几条讲的需方 / 项目名称 /
 加工要求 / 提货方式明细表上没有）。装配、格式页「转换规则」小窗、版本组都读这一份，改这里三处一起变。
+
+**「版式」可以勾几种（2026-10-21 用户：「把合同制作的话术标准和这两个功能共享，把规则适用的范围改成可勾选制，
+而非武断的适用于全部或者适用于其一」）**。`page.layout` 从此是一串：`any`（都适用）、`forms`（合同 / 订单 / 对账单，
+老值照认）、一种（`contract`），或者几种用逗号接起来（`contract,order,detail`，次序按 `PICK_LAYOUTS`）。
+「都适用」单独算，**五种全勾不是都适用**（都适用还管对话、核对、整理成文；2026-10-21 复核改）。
+判据只此几个函数：`layout_set`（这一条管得着哪几种，None = 都适用）、`norm_layout`（归一成上面那几种写法）、
+`legacy_layout`（老版本认得的那一个值）、`layout_zh`（给人看的叫法）。**别再拿 `page.layout == "某一种"` 判**——
+勾了几种的规则那样比一种都对不上。
+**老版本（1.2.1 及以前）只认一个值**：规则存进公司库时 `layout` 那一列写 `legacy_layout`（勾的那几种里老版本认得的
+最大一份——都勾了写 any、合同订单对账单都在写 forms、否则写排在最前的那一种），整串另存在那一版的 `params_json`
+的 `layouts` 里（`bll/rules/store.py`）。老版本照那一列挑，带得比新版少、绝不会多带，升级就齐了。
 """
 
 from __future__ import annotations
@@ -50,6 +61,99 @@ LAYOUT_ALIAS = {"statement_plain": "statement", "contract_flat": "contract"}
 #: `forms` 管得着的版式（归一之后的词）。判据只此一处：装配（`assemble._layout_ok`）、格式页「转换规则」小窗
 #: （`assemble.rules_for`）、版本组（`versions.scopes_meet`）都读它。2026-10-05 起不含 `detail`（见上）
 DOC_LAYOUTS = ("contract", "order", "statement")
+#: 编辑器里能勾的几种（2026-10-21，见文件头），也是几种接成一串时的次序。
+#: **五种全勾不等于都适用**（2026-10-21 复核改）：都适用（any）还管对话、核对、整理成文、「其他」版式；五种全勾只管这五种单据
+PICK_LAYOUTS = ("contract", "order", "statement", "detail", "drawing")
+#: 认中文叫法（知识文件里写「版式：合同、订单」、对话里模型交「订货明细」都认）
+_LAYOUT_WORDS = {**{zh: k for k, zh in LAYOUT_ZH.items()}, "合同": "contract", "明细": "detail",
+                 "全部": "any", "所有": "any", "加工承揽合同（附明细表）": "contract",
+                 "加工承揽合同（不附，全写在第一页）": "contract"}
+_LAYOUT_SPLIT = re.compile(r"[、,，;；/／+＋\s]+")
+#: 自己带着分隔符的叫法：拆之前先整个换成键（不然「（不附，全写在第一页）」被逗号切开，认不出）
+_LAYOUT_PHRASES = tuple(sorted(((zh, k) for zh, k in _LAYOUT_WORDS.items() if _LAYOUT_SPLIT.search(zh)),
+                               key=lambda kv: -len(kv[0])))
+
+
+def _layout_items(value) -> list[str]:
+    """一串版式（字符串或几个词）拆成词表里的键，同族归一、认中文叫法；认不得的原样留着（交给 `validate_keys` 说）。"""
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple, set, frozenset)):
+        pieces = [str(v) for v in value]
+    else:
+        text = str(value)
+        for zh, key in _LAYOUT_PHRASES:
+            text = text.replace(zh, f",{key},")
+        pieces = _LAYOUT_SPLIT.split(text)
+    out: list[str] = []
+    for piece in pieces:
+        piece = piece.strip()
+        if not piece:
+            continue
+        key = _LAYOUT_WORDS.get(piece, piece)
+        key = LAYOUT_ALIAS.get(key, key)
+        if key not in out:
+            out.append(key)
+    return out
+
+
+def layout_set(value) -> frozenset | None:
+    """这一条管得着哪几种版式。None = 都适用（`any`、空）；`forms` 展开成合同 / 订单 / 对账单。
+    `value` 可以是 `page.layout` 那一串，也可以直接给一页（取它的 `layout`）。"""
+    if hasattr(value, "layout") and not isinstance(value, str):
+        value = getattr(value, "layout", "")
+    items = _layout_items(value)
+    if not items or "any" in items:
+        return None
+    got: set[str] = set()
+    for key in items:
+        if key == "forms":
+            got.update(DOC_LAYOUTS)
+        else:
+            got.add(key)
+    return frozenset(got)
+
+
+def norm_layout(value) -> str:
+    """归一成存的那种写法：`any` / `forms` / 一种 / 几种用逗号接（按 `PICK_LAYOUTS` 的次序，认不得的接在后面）。
+    五种全勾照样是五种接成一串，不是 `any`（见 `PICK_LAYOUTS`）。"""
+    items = _layout_items(value)
+    if not items or "any" in items:
+        return "any"
+    if items == ["forms"]:
+        return "forms"
+    got = layout_set(items)
+    if got is None:
+        return "any"
+    if got == frozenset(DOC_LAYOUTS):
+        return "forms"
+    order = [k for k in PICK_LAYOUTS if k in got] + sorted(k for k in got if k not in PICK_LAYOUTS)
+    return ",".join(order)
+
+
+def is_multi_layout(value) -> bool:
+    """这一串老版本认不全（几种接在一起，又不正好是 forms）。"""
+    return "," in norm_layout(value)
+
+
+def legacy_layout(value) -> str:
+    """老版本（只认一个值）该看到的那一个：都适用 → any；合同 / 订单 / 对账单都在 → forms（五种全勾也是它）；否则排在最前的那一种。
+    **只会比勾的少、不会多**——老版本照它带得少一些，升级就齐了（见文件头）。"""
+    norm = norm_layout(value)
+    if "," not in norm:
+        return norm
+    got = layout_set(norm) or frozenset()
+    if got >= frozenset(DOC_LAYOUTS):
+        return "forms"
+    return norm.split(",", 1)[0]
+
+
+def layout_zh(value) -> str:
+    """给人看的叫法：都适用 / 各种单据 / 加工承揽合同、订单、订货明细。"""
+    norm = norm_layout(value)
+    if "," not in norm:
+        return LAYOUT_ZH.get(norm, norm)
+    return "、".join(LAYOUT_ZH.get(k, k) for k in norm.split(","))
 
 #: 阶段。`global` = 每个阶段都带（与 skill_entries 同一词）。
 STAGES = ("global", *STAGE_ORDER)
@@ -232,9 +336,9 @@ def validate_keys(page: Page) -> list[str]:
         bad.append("正文是空的")
     if page.feature not in FEATURES:
         bad.append(f"「适用」只能是 {'/'.join(FEATURES)}，收到的是「{page.feature}」")
-    layout = LAYOUT_ALIAS.get(page.layout, page.layout)
-    if layout not in LAYOUTS:
-        bad.append(f"「版式」只能是 {'/'.join(LAYOUTS)}，收到的是「{page.layout}」")
+    odd = [k for k in _layout_items(page.layout) if k not in LAYOUTS]
+    if odd:
+        bad.append(f"「版式」只能是 {'/'.join(LAYOUTS)}（几种用逗号接），收到的是「{page.layout}」")
     if page.stage not in STAGES:
         bad.append(f"「阶段」只能是 {'/'.join(STAGES)}，收到的是「{page.stage}」")
     if page.kind not in KINDS:
@@ -255,8 +359,8 @@ def normalize(page: Page) -> Page:
     page.title = str(page.title or "").strip()
     page.body = str(page.body or "").strip()
     page.feature = (str(page.feature or "any").strip() or "any")
-    layout = (str(page.layout or "any").strip() or "any")
-    page.layout = LAYOUT_ALIAS.get(layout, layout)
+    if not [k for k in _layout_items(page.layout) if k not in LAYOUTS]:
+        page.layout = norm_layout(page.layout)      # 认不得的不归一：留给 `validate_keys` 原样说出来
     page.stage = (str(page.stage or "global").strip() or "global")
     page.doc_kind = str(page.doc_kind or "").strip()
     page.customer = str(page.customer or "").strip()

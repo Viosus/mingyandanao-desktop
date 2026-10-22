@@ -160,6 +160,37 @@ def _xls_text(book, sheet, r: int, c: int) -> str:
     return text
 
 
+def _blank_merged_repeats(sheet, grid: list[list[str]]) -> list[list[str]]:
+    """合并格里**藏着的那几格**照表上的样子空着（2026-10-21 订货明细组1 查出来的）。
+
+    Excel 里一块合并格只显示左上那一格；可有的 ERP 导出的 xls 把同一个值写进了合并区的每一格——客户那份
+    「生产加工单」里，一段七百字的订单说明在合并区里写了 9 列 × 5 行，一张表读下来三十多万字，交给模型的正文
+    在上限处被截掉了大半，后面那几张加工单一行都没进来。这里只把**和左上那一格逐字相同**的藏着的格子清掉
+    （那就是导出时的重复填写）；藏着的格子写着别的字的，照旧留着（不替表决定哪个值作数）。
+    **只清横跨两列以上的合并区**（2026-10-21 复核）：只占一列、往下合并了几行的（料单上「产品名称」一格管下面九行），
+    每一行重复写着那个值正是这一行属于哪一组的依据，清了模型与解析都对不上组。
+    `formatting_info` 没打开时 xlrd 不给合并区，原样返回。"""
+    try:
+        merged = list(getattr(sheet, "merged_cells", None) or ())
+    except Exception:  # noqa: BLE001
+        return grid
+    for r0, r1, c0, c1 in merged:
+        if c1 - c0 <= 1 or r0 >= len(grid):
+            continue
+        row0 = grid[r0]
+        if c0 >= len(row0):
+            continue
+        top = row0[c0]
+        if not top:
+            continue
+        for r in range(r0, min(r1, len(grid))):
+            row = grid[r]
+            for c in range(c0, min(c1, len(row))):
+                if (r, c) != (r0, c0) and row[c] == top:
+                    row[c] = ""
+    return grid
+
+
 def _looks_numeric(text: str) -> bool:
     try:
         float(str(text).replace(",", ""))
@@ -339,11 +370,13 @@ def read_grids(path: str | Path, *, max_rows: int = MAX_ROWS,
             n_rows, n_cols = len(grid), max((len(r) for r in grid), default=0)
             return [("", grid[:max_rows], n_rows, n_cols)]
         if suffix == ".xls":
+            from bll.formats.sheet_pick import keep
+
             book = _xls_open(p)
-            return [(s.name,
+            return [(s.name, _blank_merged_repeats(s,
                      [[_xls_text(book, s, r, c) for c in range(min(s.ncols, max_cols))]
-                      for r in range(min(s.nrows, max_rows))],
-                     s.nrows, s.ncols) for s in book.sheets()]
+                      for r in range(min(s.nrows, max_rows))]),
+                     s.nrows, s.ncols) for s in book.sheets() if keep(p, s.name)]
         if suffix in (".xlsx", ".xlsm"):
             import io as _io
 
@@ -354,9 +387,13 @@ def read_grids(path: str | Path, *, max_rows: int = MAX_ROWS,
             src = str(p)
             if p.suffix.lower() not in (".xlsx", ".xlsm"):
                 src = _io.BytesIO(p.read_bytes())
+            from bll.formats.sheet_pick import keep
+
             book = load_workbook(src, read_only=True, data_only=True)
             out = []
             for s in book.worksheets:
+                if not keep(p, s.title):
+                    continue                    # 文件框里没勾这一张（2026-10-21，`bll/formats/sheet_pick`）
                 n_rows, n_cols = int(s.max_row or 0), int(s.max_column or 0)
                 grid = [[_text(v) for v in line]
                         for line in s.iter_rows(max_row=min(max_rows, n_rows or max_rows),
@@ -401,9 +438,13 @@ def _read_csv(p: Path, max_rows: int, max_cols: int) -> GenericTable:
 
 
 def _read_xls(p: Path, max_rows: int, max_cols: int) -> list[GenericTable]:
+    from bll.formats.sheet_pick import keep
+
     book = _xls_open(p)
     out = []
     for sheet in book.sheets():
+        if not keep(p, sheet.name):
+            continue                            # 文件框里没勾这一张（2026-10-21）
         grid = [[_xls_text(book, sheet, r, c) for c in range(min(sheet.ncols, max_cols))]
                 for r in range(min(sheet.nrows, max_rows))]
         note = _truncated_note(sheet.nrows, sheet.ncols, max_rows, max_cols)
@@ -422,9 +463,13 @@ def _read_xlsx(p: Path, max_rows: int, max_cols: int) -> list[GenericTable]:
     src = str(p)
     if p.suffix.lower() not in (".xlsx", ".xlsm"):
         src = _io.BytesIO(p.read_bytes())
+    from bll.formats.sheet_pick import keep
+
     book = load_workbook(src, read_only=True, data_only=True)
     out = []
     for sheet in book.worksheets:
+        if not keep(p, sheet.title):
+            continue                            # 文件框里没勾这一张（2026-10-21）
         grid = [[_text(v) for v in line]
                 for line in sheet.iter_rows(max_row=max_rows, max_col=max_cols,
                                             values_only=True)]

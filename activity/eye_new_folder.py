@@ -227,8 +227,10 @@ class NewFolderPanel(QWidget):
         order_date = self._order_date.text().strip()
         delivery = self._delivery.text().strip()
         paths = self._box.paths()
+        sheets = self._box.sheet_picks()          # 框里每份 Excel 勾了哪几张表（2026-10-21）
 
         def job(conn, report):
+            from bll.formats import sheet_pick
             from bll.sources import importer
             from bll.store.order_ops import create_order
 
@@ -242,8 +244,9 @@ class NewFolderPanel(QWidget):
             if not paths:
                 return (oid, no), said, True
             fn = importer.import_paths      # 调用那一刻才取，用例 monkeypatch 得进来
-            _results, summary, _parsed = fn(conn, list(paths), customer=customer, order_id=oid,
-                                            order_no=no, progress=report)
+            with sheet_pick.only(sheets):    # 解析料单 / 合同时只读勾上的那几张表
+                _results, summary, _parsed = fn(conn, list(paths), customer=customer, order_id=oid,
+                                                order_no=no, progress=report)
             return (oid, no), (f"{said}{summary}" if summary else said), True
 
         self._busy = True

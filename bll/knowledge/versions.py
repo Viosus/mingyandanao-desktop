@@ -129,18 +129,18 @@ def scopes_meet(a, b) -> bool:
     「版式」两边都写了具体的、哪一种单据都碰不到一起，就不会。判据照装配挑页的口径（`assemble._layout_ok`）：
     都适用（any）碰得到一切；各种单据（forms）碰得到合同 / 订单 / 对账单（2026-10-05 起不含明细）；图纸（drawing）在转图纸时跟着
     任何一种单据一起带。"""
-    from bll.knowledge.model import DOC_LAYOUTS
+    from bll.knowledge.model import layout_set
 
     fa, fb = str(getattr(a, "feature", "") or "any"), str(getattr(b, "feature", "") or "any")
     if "any" not in (fa, fb) and fa != fb:
         return False
-    la, lb = str(getattr(a, "layout", "") or "any"), str(getattr(b, "layout", "") or "any")
-    if "any" in (la, lb) or la == lb or "drawing" in (la, lb):
+    # 一条规则可以勾几种版式（2026-10-21，`model.layout_set`）：勾的那几种有一种碰得上就算碰得到
+    sa, sb = layout_set(getattr(a, "layout", "")), layout_set(getattr(b, "layout", ""))
+    if sa is None or sb is None:
         return True
-    if "forms" in (la, lb):
-        other = lb if la == "forms" else la
-        return other in DOC_LAYOUTS
-    return False
+    if "drawing" in sa or "drawing" in sb:
+        return True
+    return bool(sa & sb)
 
 
 # ---------------------------------------------------------------- 随程序发的那几条

@@ -109,11 +109,18 @@ def _code_of(value, table: dict) -> str:
 def with_base_scope(args: dict, base=None) -> dict:
     """改已有的那一条时，模型没给的「用在哪」「阶段」照那一条原来的（见文件头）；三格写成中文叫法的换回代码。
     不改调用方那一份。"""
+    from bll.knowledge.model import norm_layout
+
     out = dict(args or {})
+    if isinstance(out.get("layout"), (list, tuple)):
+        out["layout"] = ",".join(str(x) for x in out["layout"])
     for key, table in _SCOPE_ZH.items():
         if not str(out.get(key) or "").strip():
             if base is not None:
                 out[key] = getattr(base, key, "") or ""
+        elif key == "layout":
+            # 一条规则可以勾几种版式（2026-10-21）：「合同、订单」「contract,order」都认，归一成存的那种写法
+            out[key] = norm_layout(out.get(key))
         else:
             out[key] = _code_of(out.get(key), table)
     return out
@@ -187,11 +194,13 @@ def looks_like_default(body: str) -> bool:
 
 def scope_zh(feature, layout) -> str:
     """「用在哪」写成人话（体检交回的草稿与确认卡上那一行同一份）。"""
+    from bll.knowledge.model import layout_zh, norm_layout
+
     feature = str(feature or "").strip() or DEFAULT_FEATURE
-    layout = str(layout or "").strip()
+    layout = norm_layout(layout)
     bits = [FEATURE_ZH.get(feature, feature)]
-    if layout not in ("", "any"):
-        bits.append(LAYOUT_ZH.get(layout, layout))
+    if layout != "any":
+        bits.append(layout_zh(layout))
     return " · ".join(bits)
 
 

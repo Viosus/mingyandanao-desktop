@@ -54,7 +54,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from bll.knowledge.config import budget_for, settings
-from bll.knowledge.model import DOC_LAYOUTS, LAYOUT_ALIAS, Page, is_hard_rule, is_inbox_page, is_memory, is_rule
+from bll.knowledge.model import (DOC_LAYOUTS, LAYOUT_ALIAS, Page, is_hard_rule, is_inbox_page, is_memory, is_rule,
+                                  layout_set)
 
 #: 知识段的抬头：说清这是什么、序号与上面的规则无关
 HEAD = "〔公司知识 · 本厂资料，由人工确认；与上面各节的序号无关〕"
@@ -134,17 +135,33 @@ def _fold(text) -> str:
 
 
 def _layout_ok(page: Page, ctx: Context) -> bool:
-    if page.layout in ("", "any"):
+    """版式对不对得上。一条规则可以勾几种（2026-10-21，`model.layout_set`）：这一次的版式在勾的那几种里就带；
+    勾了「图纸」的，原文来自 CAD 时哪一种单据都带。「各种单据」（forms）= 合同 / 订单 / 对账单，订货明细不在里面
+    （2026-10-05 用户拍板，词表在 `model.DOC_LAYOUTS`）。"""
+    picked = layout_set(page.layout)
+    if picked is None:
         return True
     if ctx.feature != "format":
         return False
     want = LAYOUT_ALIAS.get(ctx.layout, ctx.layout)
-    if page.layout == "forms":
-        # 「各种单据」只管合同 / 订单 / 对账单；订货明细不带（2026-10-05 用户拍板，词表在 `model.DOC_LAYOUTS`）
-        return want in DOC_LAYOUTS
-    if page.layout == want:
+    if want in picked:
         return True
-    return bool(ctx.drawing and page.layout == "drawing")
+    return bool(ctx.drawing and "drawing" in picked)
+
+
+def _is_forms(page: Page) -> bool:
+    """这一条的版式正好是「各种单据」那三种（老值 forms，或者勾的正是合同、订单、对账单）。"""
+    return layout_set(page.layout) == frozenset(DOC_LAYOUTS)
+
+
+def _is_drawing_only(page: Page) -> bool:
+    return layout_set(page.layout) == frozenset({"drawing"})
+
+
+def _has_layout(page: Page) -> bool:
+    """写了具体版式（不是都适用、也不正好是各种单据那三种）。"""
+    picked = layout_set(page.layout)
+    return picked is not None and picked != frozenset(DOC_LAYOUTS)
 
 
 def _stage_ok(page: Page, ctx: Context) -> bool:
@@ -181,7 +198,7 @@ def _specificity(page: Page, customer_hit: bool) -> int:
     score = 0
     if customer_hit and (page.customer or page.match_terms):
         score += 4
-    if page.layout not in ("", "any", "forms"):
+    if _has_layout(page):
         score += 2
     if page.doc_kind:
         score += 2
@@ -195,9 +212,9 @@ def _specificity(page: Page, customer_hit: bool) -> int:
 def _rule_rank(page: Page) -> int:
     """规则的摆放顺序：通用 → 按版式 / 阶段 / 单据 → 图纸。同一档里照文件 / 库里的顺序。
     （「点名客户」那一档 2026-10-08 随规则弃用客户一起没了。）"""
-    if page.layout == "drawing":
+    if _is_drawing_only(page):
         return 2
-    if page.layout not in ("", "any", "forms") or page.stage not in ("", "global") or page.doc_kind:
+    if _has_layout(page) or page.stage not in ("", "global") or page.doc_kind:
         return 1
     return 0
 
@@ -214,13 +231,13 @@ def rule_group(page) -> str:
     """一条规则归哪一组。与 `_rule_rank` 同一套判据：客户专用 > 图纸 > 写了具体版式 / 阶段 / 单据 > 通用；
     排在最前那一档（`_rule_rank` 为 0）再按「版式」分成都适用（any）与各种单据（forms）两组。
     「客户专用」那一组 2026-10-08 起规则不再进（规则弃用客户），名字留在 `RULE_GROUPS` 里只为老调用方认得。"""
-    if page.layout == "drawing":
+    if _is_drawing_only(page):
         return "drawing"
-    if page.layout not in ("", "any", "forms"):
+    if _has_layout(page):
         return "layout"
     if page.stage not in ("", "global") or page.doc_kind:
         return "scoped"
-    return "forms" if page.layout == "forms" else "any"
+    return "forms" if _is_forms(page) else "any"
 
 
 @dataclass(frozen=True)

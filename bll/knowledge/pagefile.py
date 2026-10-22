@@ -41,7 +41,6 @@ import re
 from bll.knowledge.model import (
     FEATURE_ZH,
     KIND_ZH,
-    LAYOUT_ZH,
     PRIORITY_WORD,
     PRIORITY_ZH,
     STAGE_ZH,
@@ -49,6 +48,8 @@ from bll.knowledge.model import (
     Page,
     is_inbox_page,
     join_terms,
+    layout_zh,
+    norm_layout,
     normalize,
     priority_zh,
     split_terms,
@@ -104,8 +105,6 @@ def is_old_rules_file(name: str, text: str) -> bool:
 
 #: 中文值 → 键（英文键原样也认）
 _FEATURE_WORDS = {**{zh: k for k, zh in FEATURE_ZH.items()}, "全部": "any", "所有": "any"}
-_LAYOUT_WORDS = {**{zh: k for k, zh in LAYOUT_ZH.items()}, "合同": "contract", "明细": "detail",
-                 "全部": "any"}
 _STAGE_WORDS = {zh: k for k, zh in STAGE_ZH.items()}
 _KIND_WORDS = {zh: k for k, zh in KIND_ZH.items()}
 _STATUS_WORDS = {zh: k for k, zh in STATUS_ZH.items()}
@@ -122,7 +121,8 @@ def _apply_meta(page: Page, label: str, value: str) -> None:
     if field == "feature":
         page.feature = _word(value, _FEATURE_WORDS)
     elif field == "layout":
-        page.layout = _word(value, _LAYOUT_WORDS)
+        # 一条可以写几种：「版式：合同、订单、订货明细」（2026-10-21，词表与归一在 `model.norm_layout`）
+        page.layout = norm_layout(value) if value else "any"
     elif field == "stage":
         page.stage = _word(value, _STAGE_WORDS)
     elif field == "kind":
@@ -183,8 +183,8 @@ def parse(text: str, *, source: str = "shipped", file_label: str = "",
 
 def _meta_lines(page: Page) -> list[str]:
     out = [f"- 适用：{FEATURE_ZH.get(page.feature, page.feature)}"]
-    if page.layout and page.layout != "any":
-        out.append(f"- 版式：{LAYOUT_ZH.get(page.layout, page.layout)}")
+    if page.layout and norm_layout(page.layout) != "any":
+        out.append(f"- 版式：{layout_zh(page.layout)}")
     if page.stage and page.stage != "global":
         out.append(f"- 阶段：{STAGE_ZH.get(page.stage, page.stage)}")
     if page.doc_kind:

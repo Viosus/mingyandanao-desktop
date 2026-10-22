@@ -31,6 +31,10 @@ from bll.knowledge.model import (
     Page,
     is_hard_rule,
     is_inbox_page,
+    is_multi_layout,
+    layout_set,
+    legacy_layout,
+    norm_layout,
     normalize,
     slugify,
     validate_keys,
@@ -150,6 +154,12 @@ def _version_from_row(row) -> Version:
     v.params = params_from(get("params_json"))
     v.feature = str(get("feature") or "any")
     v.layout = str(get("layout") or "any")
+    # 勾了几种版式的那一版（2026-10-21）：整串在 params_json 的 layouts 里，那一列只是老版本认得的那一个
+    # （`_layouts_param`）。拿出来就从 params 里去掉——程序规则的参数只剩它自己那几格
+    if isinstance(v.params, dict) and LAYOUTS_PARAM in v.params:
+        many = v.params.pop(LAYOUTS_PARAM)
+        if isinstance(many, list) and many:
+            v.layout = norm_layout(many)
     v.stage = str(get("stage") or "global")
     v.doc_kind = str(get("doc_kind") or "")
     try:
@@ -276,6 +286,14 @@ def entries_of(rule: Rule) -> list[Page]:
     return out
 
 
+def _layout_hit(have: str, want: str) -> bool:
+    """按版式筛：一样，或者这一条勾的那几种里包着筛的那几种（2026-10-21 起一条可以勾几种）。"""
+    if norm_layout(have) == norm_layout(want):
+        return True
+    got, need = layout_set(have), layout_set(want)
+    return got is not None and need is not None and need <= got
+
+
 def list_entries(conn, *, owner: str | None = None, status: str = "", feature: str = "", layout: str = "",
                  keyword: str = "", limit: int = 500) -> tuple[list[Page], str]:
     """界面列表用：(行, 读不出的原因)。`owner=None` = 公司共享的 + 所有人的（管理视角）；传字串 = 公司的 + 这个人的。
@@ -295,7 +313,7 @@ def list_entries(conn, *, owner: str | None = None, status: str = "", feature: s
                 continue
             if feature and p.feature != feature:
                 continue
-            if layout and p.layout != layout:
+            if layout and not _layout_hit(p.layout, layout):
                 continue
             if key and key not in p.title and key not in p.body:
                 continue
@@ -405,18 +423,37 @@ def unique_slug(conn, owner: str, slug: str, *, avoid=()) -> str:
     return got
 
 
+#: 勾了几种版式时，整串存在这一版 `params_json` 的这一格里（2026-10-21，见 `_layouts_param`）
+LAYOUTS_PARAM = "layouts"
+
+
+def _layouts_param(page: Page, params: dict) -> tuple[str, dict]:
+    """(那一列写什么, params 里要不要多一格 layouts)。
+
+    **老版本（1.2.1 及以前）只认一个值**：一条勾了合同、订单、订货明细的规则，`layout` 那一列要是存成
+    `contract,order,detail`，老版本哪一种单据都对不上、整条不带了。所以那一列写 `model.legacy_layout`（老版本认得的、
+    只会比勾的少不会多的那一个），整串另存进 params 的 `layouts`。老版本读 params 只给程序规则用、不认这一格；
+    老版本的编辑器改一下这条规则，存回去的就只剩那一个值了（只会少带、不会错带）。"""
+    params = dict(params or {})
+    if is_multi_layout(page.layout):
+        params[LAYOUTS_PARAM] = norm_layout(page.layout).split(",")
+        return legacy_layout(page.layout), params
+    return norm_layout(page.layout), params
+
+
 def _insert_version(conn, rule_id: int, page: Page, *, created_by: str, source_text: str = "") -> int:
     row = conn.execute(f"SELECT MAX(version_no) AS n FROM {VERSIONS} WHERE rule_id = ?", (rule_id,)).fetchone()
     no = int((row["n"] if row is not None else 0) or 0) + 1
     extra = page.extra or {}
     enforce = enforce_of(page.feature, str(extra.get("enforce") or ""))
+    column, params = _layouts_param(page, extra.get("params") if enforce == "program" else {})
     cur = conn.execute(
         f"INSERT INTO {VERSIONS}(rule_id, version_no, enforce, type_code, params_json, title, body, feature, layout, stage,"
         " doc_kind, priority, source_text, source_ref, fingerprint, created_by, created_at)"
         " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (rule_id, no, enforce, str(extra.get("type_code") or "") if enforce == "program" else "",
-         params_text(extra.get("params") if enforce == "program" else {}), page.title, page.body, page.feature,
-         page.layout, page.stage, page.doc_kind, int(page.priority), str(source_text or ""), page.source_ref,
+         params_text(params), page.title, page.body, page.feature,
+         column, page.stage, page.doc_kind, int(page.priority), str(source_text or ""), page.source_ref,
          fingerprint(page.title, page.body), created_by, clock.now_str()))
     return int(cur.lastrowid)
 

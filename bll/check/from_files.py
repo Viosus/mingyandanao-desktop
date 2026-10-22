@@ -298,7 +298,10 @@ def _read_one(box: Box, path: Path, sig: tuple = ()) -> bool:
 
     返回这一次是不是真解析了（False = 用的备忘）——收垃圾只为真解析过的大图纸收。
     """
-    key = _memo_key(path, sig)
+    from bll.formats.sheet_pick import picked
+
+    # 勾了哪几张表也算进备忘的键（2026-10-21）：同一份文件换一种勾法要重读
+    key = _memo_key(path, tuple(sig) + (picked(path) or (),))
     cached = _memo_get(key)
     if cached is not None:
         for name in _PARTS:
@@ -322,9 +325,11 @@ def _read_one(box: Box, path: Path, sig: tuple = ()) -> bool:
 _GC_AFTER_DXF_MB = 20.0
 
 
-def read_box(paths, *, label: str = "", should_stop=None) -> Box:
+def read_box(paths, *, label: str = "", should_stop=None, sheets: dict | None = None) -> Box:
     """把一批路径读成一个框。**只读不写**，任何一份文件读崩都不拖垮整框。
 
+    `sheets`：{路径: [表名]}，框里每份 Excel 只读勾上的那几张（2026-10-21，`bll/formats/sheet_pick`）；
+    读取备忘按勾的那几张分开记（同一份文件换一种勾法要重读）。
     `should_stop`：按下之后没读的文件不再读（各登一句「已停下」），正在转的 DWG 当场杀掉转换器。
     不给就问**当前 QThread** 有没有被请停（核对页的工作线程、关窗时 `stop_child_threads` 都是
     `requestInterruption()`）——复核 2026-10-04：核对框里的 DWG 转换原先停不下来，关窗要干等几分钟。
@@ -336,17 +341,20 @@ def read_box(paths, *, label: str = "", should_stop=None) -> Box:
     sig = _memo_config_sig()             # 一个框读一次配置，不逐份读
     prev = getattr(_STOP_TLS, "fn", None)
     _STOP_TLS.fn = stop
+    from bll.formats import sheet_pick
+
     try:
-        for raw in paths or []:
-            path = Path(str(raw))
-            key = str(path).lower()
-            if key in seen:
-                continue                 # 同一份文件拖两次只算一次
-            seen.add(key)
-            if stop is not None and _asked_to_stop(stop):
-                box.files.append(BoxFile(path=str(path), note="已停下，这一次没有读。"))
-                continue
-            _read_guarded(box, path, parsed, sig)
+        with sheet_pick.only(sheets):           # 框里每份 Excel 只读勾上的那几张（2026-10-21）
+            for raw in paths or []:
+                path = Path(str(raw))
+                key = str(path).lower()
+                if key in seen:
+                    continue                 # 同一份文件拖两次只算一次
+                seen.add(key)
+                if stop is not None and _asked_to_stop(stop):
+                    box.files.append(BoxFile(path=str(path), note="已停下，这一次没有读。"))
+                    continue
+                _read_guarded(box, path, parsed, sig)
     finally:
         _STOP_TLS.fn = prev
 

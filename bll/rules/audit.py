@@ -39,7 +39,8 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from bll.knowledge.model import FEATURE_ZH, LAYOUT_ZH, STAGE_ZH, Page, is_inbox_rule, priority_zh
+from bll.knowledge.model import (FEATURE_ZH, STAGE_ZH, Page, is_inbox_rule, layout_set, layout_zh,
+                                  priority_zh)
 
 KINDS = ("矛盾", "重复", "与护栏相反")
 #: 体检的问法版本：问法 / 回的格式变了就加一（进缓存指纹，老结果作废重查）。2 = 2026-10-12 加摘句；
@@ -158,8 +159,8 @@ def _scope(p: Page) -> str:
     """规则的适用范围，写成人话摆给模型看（只当说明，不拿来筛）。2026-10-09 从 `bll/knowledge/conflicts.py` 搬来
     （那个模块随「只拿待确认对已生效比」的旧查法删了）。规则不再有客户与命中词（2026-10-08），不写。"""
     bits = [f"用在：{FEATURE_ZH.get(p.feature, p.feature)}"]
-    if p.layout not in ("", "any"):
-        bits.append(f"单据：{LAYOUT_ZH.get(p.layout, p.layout)}")
+    if layout_set(p.layout) is not None:
+        bits.append(f"单据：{layout_zh(p.layout)}")
     if p.stage not in ("", "global"):
         bits.append(f"阶段：{STAGE_ZH.get(p.stage, p.stage)}")
     lvl = priority_zh(p)

@@ -150,7 +150,11 @@ def read_blank_form(path: str | Path) -> BlankForm:
         out.why = f"「{p.name}」打不开（文件可能被改过或损坏）。"
         return out
     try:
-        ws = wb.active
+        from bll.formats.sheet_pick import first_kept
+
+        # 「当版式的空白表」框里勾了哪一张就用哪一张（2026-10-21），没勾照旧用打开时那一张
+        picked = first_kept(p, wb.sheetnames)
+        ws = wb[picked] if picked else wb.active
         out.sheet = str(ws.title)
         nrows = min(int(ws.max_row or 0), MAX_ROWS)
         ncols = min(int(ws.max_column or 0), MAX_COLS)
@@ -417,7 +421,7 @@ def render_blank_form(form: BlankForm, cells, out_path: str | Path) -> tuple[str
     said: list[str] = []
     wb = load_workbook(form.path)
     try:
-        ws = wb.active
+        ws = wb[form.sheet] if form.sheet and form.sheet in wb.sheetnames else wb.active
         wrote = on_printed = outside = in_merged = 0
         last_row = form.nrows + MAX_WRITE_ROWS_BELOW
         taken: set = set()

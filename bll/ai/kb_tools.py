@@ -384,7 +384,7 @@ def skill_propose(conn, args: dict, ctx=None) -> str:
     2026-10-09 规则中心第 ⑧ 件：`enforce=program` + `type` + `params` = 程序执行的规则（参数由程序校验、正文由程序按参数写，
     不发给模型，`bll/rules/program.py`）；`source_text` = 用户自己的原话，**逐字在这段对话的用户发言里找得到才存**
     （`assistant.said_by_user`），只留档、不发给模型。"""
-    from bll.knowledge.model import RULE_KIND, Page, is_inbox_page, slugify
+    from bll.knowledge.model import RULE_KIND, Page, is_inbox_page, norm_layout, slugify
     from bll.rules import assistant
     from bll.rules import store as rules_store
 
@@ -411,7 +411,7 @@ def skill_propose(conn, args: dict, ctx=None) -> str:
     args = assistant.with_base_scope(args, base)
     page = Page(slug=slugify(title), title=title or "程序执行的规则", body=body or "（由程序按参数写）",
                 feature=str(args.get("feature") or assistant.DEFAULT_FEATURE).strip() or assistant.DEFAULT_FEATURE,
-                layout=str(args.get("layout") or "any").strip() or "any",
+                layout=norm_layout(args.get("layout") or "any"),
                 stage=str(args.get("stage") or "global").strip() or "global",
                 kind=RULE_KIND, priority=_rule_priority(args), owner=owner, status="pending",
                 source="db", source_ref=str(getattr(ctx, "source_ref", "") or "对话里提议"))
@@ -460,7 +460,8 @@ def _feature_hit(page, feature: str) -> bool:
 def skill_list(conn, args: dict) -> str:
     """规则库的全册（按适用 / 阶段 / 状态 / 关键词筛）。只读。收件规则标明「程序判缺用」（文件头最后一条）。
     等审的改法单列一行（id 是 `ver:N`）并写明它改的是哪一条。"""
-    from bll.knowledge.model import FEATURE_ZH, LAYOUT_ZH, SOURCE_ZH, STAGE_ZH, STATUS_ZH, is_inbox_rule, priority_zh
+    from bll.knowledge.model import (FEATURE_ZH, SOURCE_ZH, STAGE_ZH, STATUS_ZH, is_inbox_rule, layout_zh,
+                                      priority_zh)
 
     rules, why = _all_rules(conn)
     feature = str(args.get("feature") or "").strip()
@@ -487,7 +488,7 @@ def skill_list(conn, args: dict) -> str:
                "status": STATUS_ZH.get(p.status, p.status), "level": priority_zh(p),
                "owner": "我自己" if p.owner else "公司共享",
                "feature": _INBOX_FEATURE_SHOWN if is_inbox_rule(p) else FEATURE_ZH.get(p.feature, p.feature),
-               "layout": LAYOUT_ZH.get(p.layout, p.layout),
+               "layout": layout_zh(p.layout),
                "stage": STAGE_ZH.get(p.stage, p.stage),
                "source": SOURCE_ZH.get(p.source, p.source),
                "body": p.body[:300] + ("…" if len(p.body) > 300 else "")}
@@ -506,7 +507,7 @@ def skill_list(conn, args: dict) -> str:
 def skill_get(conn, args: dict) -> str:
     """读一条规则的全文（2026-10-14 用户「可否查询所有 AI 规矩」：skill_list 只给前 300 字）。只读。
     等审的改法与生效的那一版都在时两份都给；程序执行的规则给参数。程序规则（`shipped:…`）不在规则库里。"""
-    from bll.knowledge.model import FEATURE_ZH, LAYOUT_ZH, SOURCE_ZH, STAGE_ZH, STATUS_ZH, priority_zh
+    from bll.knowledge.model import FEATURE_ZH, SOURCE_ZH, STAGE_ZH, STATUS_ZH, layout_zh, priority_zh
 
     ref = _ref_of(args.get("id"))
     if not ref:
@@ -522,7 +523,7 @@ def skill_get(conn, args: dict) -> str:
         extra = p.extra or {}
         row = {"id": p.id, "title": p.title, "status": STATUS_ZH.get(p.status, p.status),
                "level": priority_zh(p), "owner": "我自己" if p.owner else "公司共享",
-               "feature": FEATURE_ZH.get(p.feature, p.feature), "layout": LAYOUT_ZH.get(p.layout, p.layout),
+               "feature": FEATURE_ZH.get(p.feature, p.feature), "layout": layout_zh(p.layout),
                "stage": STAGE_ZH.get(p.stage, p.stage), "source": SOURCE_ZH.get(p.source, p.source),
                "body": p.body}
         if getattr(p, "updated_by", ""):
@@ -686,7 +687,7 @@ def skill_update(conn, args: dict) -> str:
     `id`：skill_list 里 id 那一格——`rule:N` / `ver:N`（老的整数当 `rule:N`）= 规则中心里的那一条；
     `local:…` = 本机文件里的那一条，交一份它在这家公司的改法，确认之后盖住它。
     `shipped:…`（程序规则，2026-10-12）改不了。收件规则不改，也不许把一条规则改成收件规则（文件头最后一条）。"""
-    from bll.knowledge.model import RULE_KIND, is_inbox_page
+    from bll.knowledge.model import RULE_KIND, is_inbox_page, norm_layout
     from bll.rules import store as rules_store
 
     ref = _ref_of(args.get("id"))
@@ -711,9 +712,12 @@ def skill_update(conn, args: dict) -> str:
     if is_inbox_page(page):
         return _inbox_refused("改")
     for key in ("title", "body", "feature", "layout", "stage"):
-        value = str(args.get(key) or "").strip()
+        raw = args.get(key)
+        if key == "layout" and isinstance(raw, (list, tuple)):
+            raw = ",".join(str(x) for x in raw)       # 几种版式交成一串（2026-10-21）
+        value = str(raw or "").strip()
         if value:
-            setattr(page, key, value)
+            setattr(page, key, norm_layout(value) if key == "layout" else value)
     if args.get("severity") or args.get("priority"):
         page.priority = _rule_priority(args, int(page.priority or 2))
     if is_inbox_page(page):

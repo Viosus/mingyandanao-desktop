@@ -108,7 +108,7 @@ def test_all_zero_makes_no_copy(tmp_path) -> None:
     for turns in ({}, {0: 0, 1: 0, 2: 360}):
         out, said = pdf_rotate.apply_turns(src, turns, out_dir=tmp_path / "cache")
         assert out == src and said == ""
-    assert not (tmp_path / "cache").exists() or not list((tmp_path / "cache").glob("*.pdf"))
+    assert not (tmp_path / "cache").exists() or not list((tmp_path / "cache").rglob("*.pdf"))
 
 
 def test_the_copy_name_counts_every_page_turn(tmp_path) -> None:

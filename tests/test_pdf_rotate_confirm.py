@@ -125,7 +125,7 @@ def test_the_same_file_and_turn_hits_the_cache(tmp_path) -> None:
     first, _ = pdf_rotate.rotated_copy(src, 90, out_dir=tmp_path / "cache")
     again, _ = pdf_rotate.rotated_copy(src, 90, out_dir=tmp_path / "cache")
     assert first == again
-    assert len(list((tmp_path / "cache").glob("*.pdf"))) == 1
+    assert len(list((tmp_path / "cache").rglob("*.pdf"))) == 1
 
 
 def test_a_changed_file_does_not_hit_the_old_copy(tmp_path) -> None:

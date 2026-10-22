@@ -1226,8 +1226,9 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                              "description": "用在哪：chat 对话 / format 转格式 / check 核对 / scan 识图 / any 都用；"
                                             "缺省 chat；给了 rule_id 时不填就照那一条原来的。inbox（收件核对）不在这里提"},
                  "layout": {"type": "string",
-                            "description": "转格式时用在哪种单据：forms 各种单据 / contract 合同 / order 订单 / "
-                                           "statement 对账单 / detail 明细 / drawing 图纸 / any；缺省 any；"
+                            "description": "转格式时用在哪种单据：contract 合同 / order 订单 / statement 对账单 / "
+                                           "detail 订货明细 / drawing 图纸，几种用逗号接（如 contract,order,detail）；"
+                                           "forms = 合同、订单、对账单；any = 都适用，缺省 any；"
                                            "给了 rule_id 时不填就照那一条原来的"},
                  # 规则不再按客户挑（2026-10-08 用户「客户这一栏，直接在规则里全局弃用」）：没有 customer / match_terms
                  "stage": {"type": "string",
@@ -1743,7 +1744,8 @@ _DRAFT_RULE = {"type": "object", "properties": {
     "close": {"type": "boolean", "description": "true = 这一次试转不带 rule_id 那一条（看它关掉之后怎样）"},
     "title": {"type": "string"}, "body": {"type": "string"},
     "feature": {"type": "string", "description": "同 skill_propose；转格式的规则填 format"},
-    "layout": {"type": "string", "description": "同 skill_propose：contract / order / statement / forms / any"},
+    "layout": {"type": "string", "description": "同 skill_propose：contract / order / statement / detail / drawing，"
+                                                "几种用逗号接；forms / any"},
     "stage": {"type": "string"},
     "enforce": {"type": "string", "description": "program = 程序执行的规则"},
     "type": {"type": "string"}, "params": {"type": "object"},

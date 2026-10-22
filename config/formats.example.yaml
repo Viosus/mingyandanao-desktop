@@ -232,6 +232,15 @@ excel_layouts:
     template: 对账单（不带序号）.xlsx
     block: false
 
+# 订货明细的「原始表 → 最终表」（2026-10-21 用户：「明细功能里面如果在输入的excel文件里面检测到名为“原始表”的
+# sheet，则将明细整理完后放进名为“最终表”的sheet（新开或用现成的sheet），然后将此文件作为输出」）。
+# 转 Excel 选「订货明细」、框里只有一份工作簿、里面有一张叫 raw_sheet 的表时：只读这张（与文件框里勾上的别的表），
+# final_sheet 那一张永远不当原文读；整理好的明细写进 final_sheet（有表头就照它的列，没有就新开、用订货明细的列），
+# 出这一整个工作簿的副本（bll/formats/final_sheet.py）。代码层同缺省。
+detail_workbook:
+  raw_sheet: 原始表
+  final_sheet: 最终表
+
 # 加工承揽合同「加工要求」栏尾部的固定话术与中空玻璃的缺省交期，**2026-09-28 起在本厂资料里**
 # （config/company.example.yaml 的 contract_wording，按公司下发）：各家厂的话术不一样，写在这份
 # 随程序发给每一家的模板里，别的厂装上就照一家厂的规矩出合同（2026-09-28 用户拍板：软件不只给

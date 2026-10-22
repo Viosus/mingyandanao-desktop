@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from bll.knowledge.model import FEATURE_ZH, LAYOUT_ZH, STAGE_ZH, STAGES
+from bll.knowledge.model import FEATURE_ZH, STAGE_ZH, STAGES, layout_zh
 
 #: 级别：模型回的词 → 数
 LEVELS = {"必守": 3, "应当": 2, "提示": 1}
@@ -122,7 +122,7 @@ def judge(title: str, body: str, *, feature: str, layout: str,
     prompt = _PROMPT.format(
         stages="、".join(f"{k}（{STAGE_ZH.get(k, k)}）" for k in STAGES),
         title=str(title or "").strip(), body=str(body or "").strip()[:4000],
-        feature=FEATURE_ZH.get(feature, feature), layout=LAYOUT_ZH.get(layout, layout))
+        feature=FEATURE_ZH.get(feature, feature), layout=layout_zh(layout))
     try:
         result = llm_client.chat([{"role": "user", "content": prompt}], cfg=cfg,
                                  temperature=0.0, thinking=False, should_stop=should_stop)

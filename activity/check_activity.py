@@ -208,6 +208,12 @@ class _RunCheckWorker(QThread):
             self.done.emit(None, "跑核对时出错了。")
 
 
+def _job_sheets(rest) -> dict | None:
+    """一个框的那一份活里第三格：这一框里每份 Excel 勾了哪几张表（2026-10-21，`CheckDropBox.sheet_picks`）。
+    老写法只有 (框名, 路径) 两格的照全读。"""
+    return rest[0] if rest and isinstance(rest[0], dict) else None
+
+
 class _BoxCheckWorker(QThread):
     """按框核对：读文件 + 跑规则。读一份 380 页的任务单要几秒，绝不能卡界面。
 
@@ -233,7 +239,8 @@ class _BoxCheckWorker(QThread):
         try:
             from bll.check.from_files import read_box, run_box_check
 
-            boxes = [read_box(paths, label=label) for label, paths in self._jobs]
+            boxes = [read_box(paths, label=label, sheets=_job_sheets(rest))
+                     for label, paths, *rest in self._jobs]
             vocab, self.vocab_note = self._vocabulary()
             report = run_box_check(boxes, vocab=vocab, key_column=self._key_column)
             self._add_row_hints(report)
@@ -318,13 +325,21 @@ class _AiCheckWorker(QThread):
             from bll.check.ai_review import run_ai_check
             from bll.check.from_files import read_box
 
-            boxes = [read_box(paths, label=label) for label, paths in self._jobs]
+            from bll.formats import sheet_pick
+
+            boxes = [read_box(paths, label=label, sheets=_job_sheets(rest))
+                     for label, paths, *rest in self._jobs]
             vocab, self.vocab_note = _BoxCheckWorker._vocabulary()   # noqa: SLF001 - 同页共用
             # `should_stop` 接的是 QThread 自己的中断旗：框里的文件在 AI 看的时候又变了，
             # 页面 `requestInterruption()`，模型那一头流式收到下一片就停（`ai_review.understand`
             # 一路透传到 `llm_client.chat`）。停下来的那一趟页面不摆，等重跑。
-            result = run_ai_check(boxes, vocab=vocab, key_column=self._key_column,
-                                  should_stop=self.isInterruptionRequested)
+            # AI 看文件时还要再读一遍表（摊成文字给模型），照样只读框里勾上的那几张（2026-10-21）
+            picks: dict = {}
+            for _label, _paths, *rest in self._jobs:
+                picks.update(_job_sheets(rest) or {})
+            with sheet_pick.only(picks):
+                result = run_ai_check(boxes, vocab=vocab, key_column=self._key_column,
+                                      should_stop=self.isInterruptionRequested)
             self.done.emit(boxes, result, "")
         except Exception as e:  # noqa: BLE001 - 细节进日志，界面给人话
             import sys
@@ -619,6 +634,8 @@ class CheckActivity(PageActivity):
         if len(self._boxes) < 2:
             mark_anchor(box, f"box{len(self._boxes) + 1}")
         box.changed.connect(self._schedule_check)
+        # 框里一份 Excel 勾的工作表变了（2026-10-21）：读出来的东西不一样了，照放了文件一样重核
+        box.picks_changed.connect(lambda _p: self._schedule_check())
         box.clicked.connect(lambda b=box: self.show_box_menu(b))
         # 资源页文件列表拖来的库里的文件（2026-10-07）：按编号取回再放进这个框，同「从这一单的文件里选」
         box.library_handler = lambda rows, b=box: self.take_library_files(b, rows)
@@ -803,7 +820,8 @@ class CheckActivity(PageActivity):
 
     def run_box_check(self) -> str:
         """按框核对一次。返回中文人话（AI 走这条路时这句会回灌给模型）。"""
-        jobs = [(b.title(), b.paths()) for b in self._boxes if b.paths()]
+        # 第三格：这一框里每份 Excel 勾了哪几张表（2026-10-21）
+        jobs = [(b.title(), b.paths(), b.sheet_picks()) for b in self._boxes if b.paths()]
         if not jobs:
             self._showing_boxes = False
             self._clear_report_state()

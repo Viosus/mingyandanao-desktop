@@ -517,6 +517,16 @@ def export_content_as(src: str | Path, *, fmt: str = "xlsx",
     `notes`：整理页那段「临时信息」（2026-10-05），并进原文当最后一份；`src` 可以是空的
     （只有临时信息），产物就叫「临时信息_整理_…」。不给 = 老行为，文件名与来源一个字不变。
     """
+    if fmt == "xlsx" and layout_key == "detail":
+        # 订货明细 + 一份带「原始表」的工作簿：整理好的明细写进同一个工作簿的「最终表」（2026-10-21，
+        # `bll/formats/final_sheet`）。判据只在 `final_sheet.detect`，整理页与对话里的 convert_file 都走到这里
+        from bll.formats import final_sheet
+
+        plan = final_sheet.detect_single(src)
+        if plan is not None:
+            return final_sheet.export_detail_workbook(src, conn=conn, cfg=cfg, out_path=out_path,
+                                                      progress=progress, should_stop=should_stop,
+                                                      notes=notes, plan=plan)
     label = _src_label(src, notes)
     # 文件名那一截只在有临时信息时另给（老行为是从「来源」那句里取，不动它）
     stem = _src_stem(src, notes) if _has_notes(notes) else ""
