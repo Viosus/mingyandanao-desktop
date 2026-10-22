@@ -41,7 +41,7 @@ from pathlib import Path
 LOGIC_VERSION = 1
 
 #: 代码层缺省（formats.yaml 的 contract_draft 段读不到时照这份）
-DEFAULTS = {"enabled": True, "layout": "contract", "recent_days": 14}
+DEFAULTS = {"enabled": True, "layout": "contract", "recent_days": 14, "retry_hours": 6}
 
 #: 测试与自检关掉（同 `activity/inbox_board.AUTO`）：关着时界面那一层不排、不起线程
 AUTO = True
@@ -78,6 +78,11 @@ def settings(cfg: dict | None = None) -> dict:
     except (TypeError, ValueError):
         days = DEFAULTS["recent_days"]
     out["recent_days"] = max(0, min(days, 3650))
+    try:
+        hours = float(got.get("retry_hours", DEFAULTS["retry_hours"]))
+    except (TypeError, ValueError):
+        hours = DEFAULTS["retry_hours"]
+    out["retry_hours"] = hours if 0 <= hours <= 24 * 30 else DEFAULTS["retry_hours"]
     return out
 
 
@@ -225,12 +230,18 @@ def make(conn, order_id: int, *, cfg: dict | None = None, should_stop=None, forc
     layout = conf["layout"]
     fp = fingerprint(rows, layout)
     old = read_meta(order_id)
+    when = now or _now()
     if not force:
-        if old is not None and old.get("fp") == fp:
-            out.status = str(old.get("status") or "ready")
-            out.why = str(old.get("why") or "")
-            out.meta = old
-            return out
+        if (old is not None and old.get("fp") == fp
+                and not (old.get("status") == "failed" and _retry_due(old, when))):
+            return _reuse(out, old)
+        if old is not None and old.get("fail_fp") == fp and not _retry_due(old, when):
+            # 上一回照这份原件重转没成：冷却期内不再花钱，摆着的还是之前那份（2026-10-21 复核）
+            return _reuse(out, old)
+        if old is not None and any(edited_since_made(f) for f in old.get("files") or []):
+            # 人在 Excel 页改过这份草稿：后台不覆盖（复核实跑过：原先补一份原件就把人改的整份盖掉）。
+            # 原件变了，界面上标「原件变了」（`is_stale`）；要按新原件再转由人点「重新转」
+            return _reuse(out, old)
         if not recent_enough(rows, conf["recent_days"], now):
             return out
         try:
@@ -264,19 +275,19 @@ def make(conn, order_id: int, *, cfg: dict | None = None, should_stop=None, forc
     got, why = _fetch(conn, [int(r["id"]) for r in rows], what="原件")
     if got is None:
         out.status, out.why = "failed", why or "取不回原件。"
-        return _remember_failed(out, fp, layout)
+        return _remember_failed(out, fp, layout, old, when, conf, transient=True)
     try:
         plans = any_export.plan_docs_with_layout(got.paths, layout_key=layout, should_stop=should_stop)
     except Exception as exc:  # noqa: BLE001 - 一单转不出不该拖垮别的单
         _log(f"转合同出错 {order_id}: {exc!r}")
         out.status, out.why = "failed", "转这份合同的时候出错了。"
-        return _remember_failed(out, fp, layout)
+        return _remember_failed(out, fp, layout, old, when, conf, transient=True)
     if callable(should_stop) and should_stop():
         return Made(order_id=int(order_id))
     d = draft_dir(order_id)
     d.mkdir(parents=True, exist_ok=True)
     no = _contract_no(conn, order_id)
-    files, notes = [], []
+    files, notes, landed = [], [], []
     good = [p for p in plans if getattr(p, "ok", False)]
     for i, plan in enumerate(good, 1):
         tag = f"_{getattr(plan, 'order_no', '') or i}" if len(good) > 1 else ""
@@ -299,10 +310,11 @@ def make(conn, order_id: int, *, cfg: dict | None = None, should_stop=None, forc
                 if not str(filled.get(key) or value or "").strip()]
         files.append({"name": name, "path": str(final), "asks": asks, "mtime": _mtime(final),
                       "bubbles": bubbles})
+        landed.append(plan)         # 与 files 一一对应（复核：原先交的是全部 ok 的 plan，有一份没落成就配错）
     if not files:
         reason = next((str(getattr(p, "note", "") or "") for p in plans if str(getattr(p, "note", "") or "")), "")
         out.status, out.why = "failed", reason or (notes[0] if notes else "没填出这份合同。")
-        return _remember_failed(out, fp, layout)
+        return _remember_failed(out, fp, layout, old, when, conf)
     # 旧草稿里这一轮没再出的那几份删掉（委外单少了一张之类）
     keep = {f["name"] for f in files} | {Path(f["bubbles"]).name for f in files if f.get("bubbles")}
     for p in list(d.glob("合同草稿_*.xlsx")) + list(d.glob("合同草稿_*.pdf")):
@@ -317,8 +329,39 @@ def make(conn, order_id: int, *, cfg: dict | None = None, should_stop=None, forc
         _write_meta(order_id, meta)
     except OSError as exc:
         _log(f"写不下说明 {order_id}: {exc!r}")
-    out.status, out.meta, out.plans = "ready", meta, good
+    out.status, out.meta, out.plans = "ready", meta, landed
     return out
+
+
+def _now() -> datetime:
+    from bll import clock
+
+    return clock.now().replace(tzinfo=None)
+
+
+def _reuse(out: Made, old: dict) -> Made:
+    out.status = str(old.get("status") or "ready")
+    out.why = str(old.get("why") or old.get("fail_why") or "")
+    out.meta = old
+    return out
+
+
+def _retry_due(meta: dict, now: datetime) -> bool:
+    """没转成记下的那一笔过了冷却期没有（`retry_at` 认不出当是到了）。"""
+    at = _parse(meta.get("retry_at"))
+    return at is None or now >= at
+
+
+def is_stale(meta: dict | None, current_ids) -> bool:
+    """这份草稿是不是照之前那几份原件转的（这一单文件夹里的原件变了）。`current_ids` 给不出（None）就不判。"""
+    if not meta or current_ids is None or not meta.get("files"):
+        return False
+    try:
+        then = {int(x) for x in meta.get("sources") or []}
+        now_ids = {int(x) for x in current_ids}
+    except (TypeError, ValueError):
+        return False
+    return bool(then) and then != now_ids
 
 
 def companion_of(path) -> str:
@@ -372,13 +415,34 @@ def edited_since_made(f: dict) -> bool:
         return True
 
 
-def _remember_failed(out: Made, fp: str, layout: str) -> Made:
-    """没转成也记一笔（原件没变就别每一轮都再花一次钱）；人点「重新转」照转。"""
+def _remember_failed(out: Made, fp: str, layout: str, old: dict | None, now: datetime, conf: dict, *,
+                     transient: bool = False) -> Made:
+    """没转成也记一笔，`retry_hours` 小时之内同样的原件不再花钱（填不出、写不出这种，重来多半一样；人点「重新转」照转）。
+
+    `transient`（原件一时取不回、模型调用中途出错）：**不记**——下一次触发就再试（同收件箱「一时没读成不记」，
+    2026-10-21 复核实跑过：原先网断一下就被记死、网好了也不再转）。
+
+    **上一份转好的草稿不删**（2026-10-21 复核实跑过：原先先把整个目录删光，网断一下好草稿就没了，而且记死不再重试）：
+    有上一份时只在它的说明里记一句这一回没成，草稿照旧摆着（界面上「没转成：原因」后面照样列那几份）。"""
     from bll import clock
 
-    meta = {"fp": fp, "layout": layout, "status": "failed", "why": out.why, "made_at": clock.now_str(), "files": []}
+    if transient:
+        if old is not None and old.get("files"):
+            out.meta = dict(old, status="failed", why=out.why)    # 只在内存里：上一份草稿照旧列着
+        else:
+            out.meta = {"fp": fp, "layout": layout, "status": "failed", "why": out.why,
+                        "made_at": clock.now_str(), "files": []}
+        return out
+    retry_at = (now + timedelta(hours=float(conf.get("retry_hours", DEFAULTS["retry_hours"])))).strftime(
+        "%Y-%m-%d %H:%M:%S")
+    if old is not None and old.get("files"):
+        meta = dict(old)
+        meta.update({"status": "failed", "why": out.why, "fail_fp": fp, "fail_why": out.why,
+                     "retry_at": retry_at})
+    else:
+        meta = {"fp": fp, "layout": layout, "status": "failed", "why": out.why, "made_at": clock.now_str(),
+                "files": [], "retry_at": retry_at}
     try:
-        forget(out.order_id)
         _write_meta(out.order_id, meta)
     except OSError as exc:
         _log(f"写不下说明 {out.order_id}: {exc!r}")

@@ -85,7 +85,7 @@ def _files_rows(conn) -> int:
 def test_settings_and_ready_levels() -> None:
     assert cd.settings({}) == cd.DEFAULTS
     assert cd.settings({"contract_draft": {"enabled": False, "recent_days": "3", "layout": "order"}}) == \
-        {"enabled": False, "layout": "order", "recent_days": 3}
+        {"enabled": False, "layout": "order", "recent_days": 3, "retry_hours": cd.DEFAULTS["retry_hours"]}
     assert cd.settings({"contract_draft": {"recent_days": "乱写"}})["recent_days"] == cd.DEFAULTS["recent_days"]
     assert cd.ready("ok") and cd.ready("minor")
     for level in ("alarm", "error", "warn", "wait", "out", "busy", "done", ""):

@@ -3708,7 +3708,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             panel.show_result(res, ai_said=self._inbox.ai_said(oid))
         panel.set_busy(self._inbox.is_busy())
         panel.set_rules_enabled(self._inbox_rules_on())
-        panel.show_draft(self._drafts.state(oid))
+        panel.show_draft(self._draft_state(oid))
 
     @staticmethod
     def _inbox_rules_on() -> bool:
@@ -3745,7 +3745,16 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     def _on_draft_changed(self, oid: int) -> None:
         if oid == self._current_inbox_oid():
-            self._inbox_panel.show_draft(self._drafts.state(oid))
+            self._inbox_panel.show_draft(self._draft_state(oid))
+
+    def _draft_state(self, oid: int):
+        """草稿那一行要摆的（`DraftBoard.state`），带上这一单文件夹里此刻的原件编号判「原件变了」。
+        原件编号取页面手上那份文件列表（不连库）；那份不是这一单的（还没读回来 / 没读成）就不判。"""
+        ids = None
+        if self._files_scope == oid and not self._files_why:
+            ids = [_as_id(f.get("id")) for f in self._files if str(f.get("doc_kind") or "") != "customer_list"]
+            ids = [i for i in ids if i is not None]
+        return self._drafts.state(oid, current_ids=ids)
 
     def _draft_open(self, path: str) -> str:
         """打开一份草稿：去 Excel 编辑页（没登记、没有 file_id——改了存在草稿那一份上，存进本单时带过去）。"""
@@ -3763,7 +3772,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if oid is None:
             return ""
         self._drafts.redo(oid)
-        self._inbox_panel.show_draft(self._drafts.state(oid))
+        self._inbox_panel.show_draft(self._draft_state(oid))
         return ""
 
     def _draft_save(self, path: str) -> str:
@@ -3785,8 +3794,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         from bll.formats.contract_draft import edited_since_made
 
         plan = self._drafts.plan_for(oid, path)
-        info = next((f for f in (self._drafts.state(oid) or {}).get("files") or []
-                     if str(f.get("path") or "") == str(path)), {})
+        st = self._draft_state(oid) or {}
+        if st.get("stale"):
+            said = "这一单的原件变了，这份草稿没存。"
+            self._hint.setText(said)
+            return said
+        info = next((f for f in st.get("files") or [] if str(f.get("path") or "") == str(path)), {})
         if edited_since_made(info):
             plan = None              # 人在 Excel 页改过：照人改的那份原样存，不按模型那一份重新渲染
         asks = list(getattr(plan, "asks", []) or []) if plan is not None else []
@@ -3851,7 +3864,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             fid = fn(conn, dest, **kwargs)
             if fid is None:
                 return False, "没存进本单：登记这份合同时出错了。", False
-            said = f"已存进合同号「{no}」名下并上云：{Path(dest).name}。"
+            from activity.file_fetch import export_in_cloud
+
+            # 上云失败 register_export 只进日志、不抛：照库里那一行有没有 oss_key 说（2026-10-21 复核：原先恒说「并上云」）
+            where = "并上云" if export_in_cloud(conn, dest) else "（还没上云）"
+            said = f"已存进合同号「{no}」名下{where}：{Path(dest).name}。"
             if extra:
                 if fn(conn, extra, order_id=int(oid), doc_kind="converted") is None:
                     said += "编号对照图没存进去：登记时出错了。"
@@ -4354,8 +4371,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         row = next((f for f in self._files if _as_id(f.get("id")) == int(file_id)), None)
         row = dict(row or {"id": int(file_id)})
         wanted = str(text or "")
+        # 同一份文件的两项连着双击：按（文件, 那一句）认是不是同一趟，不然第二项被当成「正在取」吞掉（2026-10-21 复核）
         return fetch_then(self, row, lambda path, note, spot: self._show_source_spot(row, path, note, spot),
-                          say=self._hint.setText, prepare=lambda path: locate(path, wanted))
+                          say=self._hint.setText, prepare=lambda path: locate(path, wanted),
+                          key=("inbox-locate", int(file_id), wanted))
 
     def _show_source_spot(self, row: dict, path: str, note: str, spot) -> str:
         """取回来、找好位置之后（界面线程）：按 `Spot` 打开。返回中文结果。"""

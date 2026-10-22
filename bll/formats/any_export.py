@@ -326,6 +326,13 @@ def _attach_bubbles(plan: DocPlan, out, conn) -> str:
     return bubbles.attach(tmp, why, out, conn=conn)
 
 
+def discard_plan(plan) -> None:
+    """一份填好的单据不落文件了（人点「先不出」、队里拿掉、退出时还待补）：它挂着的临时文件（编号对照图）删掉。
+    不抛。（2026-10-21 复核：原先只有渲染出错那两条路删，别的路留在系统临时目录里）"""
+    if isinstance(plan, DocPlan):
+        _drop_bubbles(plan)
+
+
 def _drop_bubbles(plan: DocPlan) -> None:
     """单据没落成：临时的编号对照图删掉。"""
     if plan.bubbles_pdf:

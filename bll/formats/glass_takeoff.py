@@ -711,7 +711,10 @@ def export_takeoff_xlsx(path, *, conn=None, out_path: str | Path | None = None,
     if whys:
         said += "；没读成的：" + "；".join(whys)
     tail = bubbles.attach(tmp, why_not, written, conn=conn, order_id=order_id)
-    return str(written), (said + "。" + tail) if tail else said
+    if not tail:
+        return str(written), said
+    # 没读成的那一截可能自己就以句号收尾：别接出「。。」（2026-10-21 复核）
+    return str(written), said.rstrip("。") + "。" + tail
 
 
 def result_sentence(read: ElevationRead, prefix: str = "") -> str:

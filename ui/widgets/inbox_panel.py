@@ -163,7 +163,8 @@ def _draft_state_text(state: dict) -> str:
     # 「2026-10-21 14:30:05」只摆月日时分
     short = made[5:16] if len(made) >= 16 and made[4] == "-" else made
     n = len(state.get("files") or [])
-    return (f"{short} 转好" if short else "转好了") + (f"，{n} 份" if n > 1 else "")
+    said = (f"{short} 转好" if short else "转好了") + (f"，{n} 份" if n > 1 else "")
+    return said + ("，原件变了" if state.get("stale") else "")
 
 
 def _rule_ref(res) -> int | None:
@@ -676,12 +677,13 @@ class InboxPanel(QWidget):
             redo.clicked.connect(self.draft_redo_requested)
             h.addWidget(redo)
         self._draft_rows.addWidget(head)
-        if status == "ready":
+        if status in ("ready", "failed"):
+            # 没转成时上一份转好的草稿照旧在（没删），照样列出来；原件变了的不给「存进本单」（2026-10-21 复核）
             for f in state.get("files") or []:
-                self._draft_rows.addWidget(self._draft_file_row(f))
+                self._draft_rows.addWidget(self._draft_file_row(f, can_save=not state.get("stale")))
         self._draft_box.show()
 
-    def _draft_file_row(self, f: dict) -> QWidget:
+    def _draft_file_row(self, f: dict, *, can_save: bool = True) -> QWidget:
         row = QWidget()
         h = QHBoxLayout(row)
         h.setContentsMargins(0, 0, 0, 0)
@@ -697,11 +699,12 @@ class InboxPanel(QWidget):
         set_btn_role(opened, "ghost")
         opened.clicked.connect(lambda _=False, p=path: self.draft_open_requested.emit(p))
         h.addWidget(opened)
-        save = QPushButton("存进本单")
-        save.setObjectName("inboxDraftSave")
-        set_btn_role(save, "primary")
-        save.clicked.connect(lambda _=False, p=path: self.draft_save_requested.emit(p))
-        h.addWidget(save)
+        if can_save:
+            save = QPushButton("存进本单")
+            save.setObjectName("inboxDraftSave")
+            set_btn_role(save, "primary")
+            save.clicked.connect(lambda _=False, p=path: self.draft_save_requested.emit(p))
+            h.addWidget(save)
         return row
 
     # ------------------------------------------------------------ 一句话写规则（2026-10-18）

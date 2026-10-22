@@ -635,11 +635,19 @@ class _SheetIndexWorker(QThread):
     2026-09-21 起接受几份一起（加工图 + 编号图放一起，图号对照才对得上）。
     """
 
+    progress = Signal(str)
     done = Signal(str, str)        # (产物路径或空串, 中文说明)
+    #: 「停止」只停画编号对照图那一段（2026-10-21 复核：大图那一段要几分钟、原先停不下来）——清单照出，
+    #: 所以停的时候不说「这一次不会出文件」（`_on_stop_clicked`）
+    keeps_file_on_stop = True
 
     def __init__(self, path, parent=None) -> None:
         super().__init__(parent)
         self._path = list(path) if isinstance(path, (list, tuple)) else path
+        self._stop = False
+
+    def request_stop(self) -> None:
+        self._stop = True
 
     def run(self) -> None:          # pragma: no cover - 线程体，离屏用例直接调 bll
         from bll.formats.drawing_sheets import export_sheet_index_xlsx
@@ -653,7 +661,8 @@ class _SheetIndexWorker(QThread):
             except Exception as exc:  # noqa: BLE001 - 连不上库照样能导，只是不登记档案
                 conn = None
                 no_db = errtext.said(exc)
-            path, said = export_sheet_index_xlsx(self._path, conn=conn)
+            path, said = export_sheet_index_xlsx(self._path, conn=conn, progress=self.progress.emit,
+                                                 should_stop=lambda: self._stop)
             if path and no_db:
                 # 导是导出来了，但没登记进档案——不说的话人以为它已经在这一单名下了（2026-09-15）
                 said += f"　没登记进档案（打不开数据库：{no_db}）。"
@@ -2106,6 +2115,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
         **等到停**（不设时限——等 3 秒就放手照样崩），之后这一页不再起新的活。
         """
         self._closing = True
+        for job in list(getattr(self, "_jobs", []) or []):
+            if job.state == fq.AWAITING:
+                self._discard_job_plans(job)      # 待补的不会再落文件了
         for w in self._workers():
             try:
                 if not w.isRunning():
@@ -2128,7 +2140,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
             if hasattr(w, "request_stop") and getattr(w, "stoppable", True):
                 w.request_stop()
                 stopped += 1
-                if job is not None and job.worker is w:
+                if getattr(w, "keeps_file_on_stop", False):
+                    unstoppable = True           # 图纸清单停的只是编号对照图那一段，清单照出：不说「不会出文件」
+                elif job is not None and job.worker is w:
                     job.stop_requested = True    # 只停在转的那一条：排着的照常往下转（2026-10-21）
             elif not getattr(w, "stoppable", True):
                 unstoppable = True
@@ -3599,11 +3613,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
         job.got(bool(path))
         said = self._notes_unused_said(path, said, bool(p.get("unused")))
         self._hint.setText(said)
-        self._landing_job = job
+        prev_landing, self._landing_job = self._landing_job, job
         try:
             self._add_product(path, job.label)
         finally:
-            self._landing_job = None
+            self._landing_job = prev_landing   # 还原：模态窗里另一条落地过也不串（2026-10-21 复核）
         self.notify_stage_changed()
         self._end_job(job, [path], said)
 
@@ -3962,7 +3976,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
                                     rememberable=getattr(plan, "rememberable", []) or [],
                                     factory=getattr(plan, "factory", {}) or {})
             if dlg.exec() != QDialog.DialogCode.Accepted:
-                # **「先不出」就真的不出**：半份单据比没有单据糟
+                # **「先不出」就真的不出**：半份单据比没有单据糟；编号对照图那份临时文件跟着删（2026-10-21 复核）
+                from bll.formats.any_export import discard_plan
+
+                discard_plan(plan)
                 return "", f"这一次没有出文件：有 {len(plan.asks)} 格没读出来。", False
             filled = dlg.filled()
             remember = dlg.to_remember()
@@ -4141,14 +4158,14 @@ class FormatActivity(PageDragFeedback, PageActivity):
         job.got(bool(path))
         self._render_job(job)
         said = self._notes_unused_said(path, said, bool(job.params.get("unused")))
-        self._landing_job = job
+        prev_landing, self._landing_job = self._landing_job, job
         try:
             if job.kind == "dxf":
                 self._on_dxf_done(path, said, job.label)
             else:
                 self._on_export_done(path, said, job.label)
         finally:
-            self._landing_job = None
+            self._landing_job = prev_landing   # 还原：模态窗里另一条落地过也不串（2026-10-21 复核）
         self._end_job(job, str(path or "").split("\n"), said)
 
     def _start_sheet(self, job) -> None:
@@ -4157,6 +4174,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if job.kind == "sheet":
             self._hint.setText("正在读图纸、整理玻璃清单……")
             worker = _SheetIndexWorker(p["src"], self)
+            worker.progress.connect(lambda text, j=job: self._on_job_progress(j, text))
         else:
             self._hint.setText("正在读立面图")
             worker = _TakeoffWorker(p["src"], self)
@@ -4175,14 +4193,14 @@ class FormatActivity(PageDragFeedback, PageActivity):
         job.got(bool(path))
         unused = bool(job.params.get("unused"))
         self._sheet_notes_unused = unused
-        self._landing_job = job
+        prev_landing, self._landing_job = self._landing_job, job
         try:
             if job.kind == "sheet":
                 self._on_sheet_index_done(path, said)
             else:
                 self._on_takeoff_done(path, said)
         finally:
-            self._landing_job = None
+            self._landing_job = prev_landing   # 还原：模态窗里另一条落地过也不串（2026-10-21 复核）
         self._end_job(job, [path], self._notes_unused_said(path, said, unused))
 
     def _on_job_planned(self, job, plan, why: str) -> None:
@@ -4220,11 +4238,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
     def _finish_plan_job(self, job) -> None:
         """问缺漏（要问的话）、落文件、摆进右栏，这一条记成完了。人点「先不出」= 这一条作废（没转成）。"""
-        self._landing_job = job
+        prev_landing, self._landing_job = self._landing_job, job
         try:
             paths, said = self._land_plan(job.plan, job.why, job.label, bool(job.params.get("unused")))
         finally:
-            self._landing_job = None
+            self._landing_job = prev_landing   # 还原：模态窗里另一条落地过也不串（2026-10-21 复核）
         self._end_job(job, paths, said)
         self._pump()
 
@@ -4343,6 +4361,17 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return
         self._jobs.remove(job)
         self._queue.drop_job(job.seq)
+        self._discard_job_plans(job)
+
+    @staticmethod
+    def _discard_job_plans(job) -> None:
+        """这一条不落文件了（拿掉 / 退出时还待补）：填好的单据挂着的临时文件（编号对照图）删掉。"""
+        from bll.formats.any_export import discard_plan
+
+        plan = getattr(job, "plan", None)
+        for one in (plan if isinstance(plan, list) else [plan]):
+            if one is not None:
+                discard_plan(one)
 
     def unsaved_reason(self) -> str:
         """有排着 / 待补的转换时说一句（壳层的退出确认接它；在转的那一条由「整理页还在转换。」那句说）。"""

@@ -250,6 +250,9 @@ def _translate(key: str, value):
         return SOURCE_ZH.get(value, value)
     if key == "severity":
         return _SEVERITY_ZH.get(value, value)
+    if key == "在哪儿":
+        # order_files 那一格写给模型的括号话（「云端（读的时候自动取回）」）不进表：人要的是在哪儿（2026-10-21 复核，铁律 12）
+        return _PAREN_TAIL.sub("", value).strip() or value
     return value
 
 

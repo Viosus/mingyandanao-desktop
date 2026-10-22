@@ -166,7 +166,8 @@ class DraftBoard(QObject):
             meta = getattr(made, "meta", None) or {}
             self._states[oid] = {"status": status, "files": list(meta.get("files") or []),
                                  "why": str(getattr(made, "why", "") or meta.get("why") or ""),
-                                 "made_at": str(meta.get("made_at") or "")}
+                                 "made_at": str(meta.get("made_at") or ""),
+                                 "sources": list(meta.get("sources") or [])}
             plans = list(getattr(made, "plans", None) or [])
             if plans:
                 self._plans[oid] = plans
@@ -182,9 +183,12 @@ class DraftBoard(QObject):
 
     # ------------------------------------------------------------ 给页签
 
-    def state(self, order_id) -> dict | None:
-        """页签要摆的：{"status": queued / running / ready / failed, "files": [{name, path, asks}], "why", "made_at"}；
-        这一单没有草稿回 None。只读内存与本机那份说明，不连库。"""
+    def state(self, order_id, current_ids=None) -> dict | None:
+        """页签要摆的：{"status": queued / running / ready / failed, "files": [{name, path, asks}], "why", "made_at",
+        "stale"}；这一单没有草稿回 None。只读内存与本机那份说明，不连库。
+
+        `current_ids` = 这一单文件夹里此刻的原件编号（页面手上那份文件列表，不连库）：和转草稿时的不一样就是
+        `stale`（原件变了，2026-10-21 复核：原先照样摆「转好」、照样能存进本单）。给不出就不判。"""
         from bll.formats import contract_draft as cd
 
         try:
@@ -192,15 +196,18 @@ class DraftBoard(QObject):
         except (TypeError, ValueError):
             return None
         if self._running == oid:
-            return {"status": "running", "files": [], "why": "", "made_at": ""}
+            return {"status": "running", "files": [], "why": "", "made_at": "", "stale": False}
         got = self._states.get(oid)
-        if got is not None:
-            return dict(got)
-        meta = cd.read_meta(oid)
-        if meta is None:
-            return None
-        return {"status": str(meta.get("status") or "ready"), "files": list(meta.get("files") or []),
-                "why": str(meta.get("why") or ""), "made_at": str(meta.get("made_at") or "")}
+        if got is None:
+            meta = cd.read_meta(oid)
+            if meta is None:
+                return None
+            got = {"status": str(meta.get("status") or "ready"), "files": list(meta.get("files") or []),
+                   "why": str(meta.get("why") or ""), "made_at": str(meta.get("made_at") or ""),
+                   "sources": list(meta.get("sources") or [])}
+        out = dict(got)
+        out["stale"] = cd.is_stale(out, current_ids)
+        return out
 
     def plan_for(self, order_id, path: str):
         """这一份草稿是哪一份 DocPlan 落出来的（这一进程里转的才有；重启之后回 None）。"""

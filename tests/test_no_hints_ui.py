@@ -484,6 +484,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/parsers/scan_material.py", "bll/parsers/scan_selfcheck.py", "bll/parsers/xls_material.py",
     # 2026-10-21 编号对照图：「编号对照图：X.pdf。」「编号对照图没出：原因」接在整理页结果句后面、印在产物说明页上
     "bll/dwg/bubbles.py",
+    # 2026-10-21 合同草稿「没转成：原因」摆在收件箱页签上；依据表的「说明」页给人看；收件箱跳原件那一层（复核：原先没登记）
+    "bll/formats/contract_draft.py", "bll/ai/evidence_table.py", "bll/inbox/source_locate.py",
 )
 
 
