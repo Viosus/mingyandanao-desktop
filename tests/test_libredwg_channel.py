@@ -402,6 +402,7 @@ def test_committed_files_are_in_the_repo() -> None:
 def test_win7_build_fetches_and_bundles_it_and_win10_does_not() -> None:
     spec7 = (ROOT / "ERPF_win7.spec").read_text(encoding="utf-8")
     assert "fetch_libredwg" in spec7 and "toolchain/libredwg" in spec7
+    assert "_LRD_ROOT_DUPES" in spec7            # PyInstaller 往包根多收的那两个 DLL 要删掉（第一次打包实见 31MB）
     assert "fetch_libredwg" not in (ROOT / "ERPF.spec").read_text(encoding="utf-8")
     ps1 = (ROOT / "tools" / "build_win7.ps1").read_text(encoding="utf-8-sig")
     assert "fetch_libredwg.py" in ps1 and ps1.index("fetch_libredwg.py") < ps1.index("-m PyInstaller")

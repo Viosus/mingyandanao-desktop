@@ -108,7 +108,8 @@ _EXCLUDES = [
 # Win7 上装不了官网的 ODA 转换器（只发 Qt6 版），旧版又下不到——随包带 GNU LibreDWG 的 dwg2dxf 当只读通道
 # （为什么、实测对照见 bll/dwg/libredwg.py 文件头）。二进制与源码包不进 git，构建前由 tools/fetch_libredwg.py
 # 按钉死的 sha256 取回（tools/build_win7.ps1 自动跑）；这里再核一遍，缺一样、哪一份哈希不对都不许打包。
-# 放进 datas（原样拷贝），不放 binaries：放 binaries 的话 PyInstaller 会把它们依赖的两个 DLL 再收一份到包根上。
+# 写在 datas 里，但 PyInstaller 认出是 PE 会自己挪进 binaries、再做依赖分析，把 dwg2dxf.exe 要的两个 DLL
+# 又往包根收一份（2026-10-22 第一次打包实见 _internal/libredwg-0.dll 31MB）——Analysis 之后删掉，见 `_LRD_ROOT_DUPES`。
 import importlib.util as _ilu
 
 _spec_fl = _ilu.spec_from_file_location("_fetch_libredwg", str(_ROOT / "tools" / "fetch_libredwg.py"))
@@ -268,6 +269,18 @@ def _slim(entries, groups, label):
                          f"先查清再改模式，别删掉这道检查。")
     return kept
 
+
+# LibreDWG 那两个 DLL 在包根上多出来的一份（见文件前面「LibreDWG 读图通道」那段）：dwg2dxf.exe 按自己所在的目录
+# 找 DLL，包根那份没人用。删掉；toolchain/libredwg/ 下那三个程序文件一个都不许少
+_LRD_ROOT_DUPES = {"libredwg-0.dll", "libiconv-2.dll"}
+_n_lrd = len(a.binaries)
+a.binaries = [_b for _b in a.binaries if _slim_norm(_b[0]) not in _LRD_ROOT_DUPES]
+print(f"[ERPF_win7.spec] 删掉包根上多收的 LibreDWG DLL：{_n_lrd - len(a.binaries)} 个")
+_lrd_kept = {_slim_norm(_e[0]) for _e in list(a.binaries) + list(a.datas)}
+_lrd_gone = [f"toolchain/libredwg/{_m}" for _m in _fetch_libredwg.MEMBERS
+             if f"toolchain/libredwg/{_m}".lower() not in _lrd_kept]
+if _lrd_gone:
+    raise SystemExit(f"[ERPF_win7.spec] LibreDWG 读图通道没进包：{_lrd_gone}")
 
 _n_bin, _n_dat = len(a.binaries), len(a.datas)
 a.binaries = _slim(a.binaries, _SLIM_BINARIES, "binaries")

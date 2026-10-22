@@ -92,8 +92,9 @@ DXF→DWG 往返 0.3 秒全通。文件头那句「真实转换路径未经端�
 原因还是 ODA 那一句；⑤ `libredwg.AUTO_FIND`：conftest 会话级关，开发机取回过 LibreDWG 时「ODA 不在」的用例才不会悄悄走到它上面。
 **打包**：二进制与源码包不进 git，`tools/fetch_libredwg.py` 按钉死的 sha256 取回到 `packaging/win7/libredwg/`（`build_win7.ps1` 在
 PyInstaller 之前自动跑，缓存 `C:\erpf7\cache\libredwg`——夜间版的发布页可能被删）；README、`COPYING`（GPLv3）、`COPYING.LIB`
-（libiconv 的 LGPL-2.1）、`probe.dwg` 进 git。`ERPF_win7.spec` 打包前用同一个 `check()` 核一遍、作为数据文件放进
-`_internal/toolchain/libredwg/`（放 binaries 的话依赖的两个 DLL 会被再收一份到包根）；`verify_dist --variant win7` 第 6 项再查一遍。
+（libiconv 的 LGPL-2.1）、`probe.dwg` 进 git。`ERPF_win7.spec` 打包前用同一个 `check()` 核一遍、放进
+`_internal/toolchain/libredwg/`；PyInstaller 认出是 PE 会自己挪进 binaries 再做依赖分析，把那两个 DLL 往包根又收一份
+（第一次打包实见多出 31MB），spec 在 Analysis 之后删掉（`_LRD_ROOT_DUPES`）；`verify_dist --variant win7` 第 6 项再查一遍。
 **源码包一起随安装包发**（`source/libredwg-0.14.8612.tar.xz`、`source/libiconv-1.18.tar.gz`）：GPL / LGPL 要求拿到二进制的人也拿得到源码，
 放进同一个包最省心。**没验的**：没在 Win7 真机上跑过（导入表只有 kernel32 / msvcrt / 包里两个 DLL，子系统 5.2）；R14 及更早一份样本都没有。
 换 LibreDWG 版本要重做那一轮 21 份对照（脚本在当天会话 scratchpad，没进仓库）。测试 `tests/test_libredwg_channel.py`。
