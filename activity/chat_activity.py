@@ -757,7 +757,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
 
     def _init_service(self) -> None:
         try:
-            self._service = ChatService()
+            # 工具的中文名交给对话服务：「依据」表的「说明」页照工具条那一份写（bll 不许 import ui，铁律 9）
+            self._service = ChatService(tool_names=ToolStrip._NAME_ZH)   # noqa: SLF001
             self._reload_sessions()
         except OSError as exc:
             self._hint.setText(f"打不开数据库：{errtext.said(exc)}")
