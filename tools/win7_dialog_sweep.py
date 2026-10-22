@@ -375,6 +375,83 @@ def drawings_pdf_choice_case(fmt):
     return label, run
 
 
+def compare_window_case(fmt, workdir):
+    """整理页「对照」窗（2026-10-21 加，QDialog 不是 QMessageBox）：左边原件、右边产物，读文件在线程里。
+
+    样本现造（一份一页的 PDF 当原件，reportlab 现画；一份带合并格的 xlsx 当产物，openpyxl 现写；不读 samples、不联网），
+    走**真入口** `_open_compare`（队里转好了的一条、「转出来的文件」右键「对照」都走它）；自己排的计时器认出那扇窗、
+    等两边都读完摆上、核对左边是 PDF（一页）、右边是表（合并格并起来了），再关掉。没 exec 到就抛（不许空跑报绿）。
+    返回 (说明, 可调对象)。
+    """
+    label = "整理页 对照（左原件 / 右产物）"
+
+    def run() -> None:
+        from pathlib import Path
+
+        from openpyxl import Workbook
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication
+        from reportlab.pdfgen import canvas
+
+        from ui.widgets.compare_dialog import CompareDialog
+
+        pdf = Path(str(workdir)) / "win7_sweep_compare.pdf"
+        page = canvas.Canvas(str(pdf))
+        page.drawString(72, 720, "BL-503 1654 x 2200")
+        page.save()
+        xlsx = Path(str(workdir)) / "win7_sweep_compare.xlsx"
+        book = Workbook()
+        ws = book.active
+        ws["A1"] = "加工承揽合同"
+        ws.merge_cells("A1:C1")
+        ws["A2"], ws["B2"], ws["C2"] = "编号", "宽", "高"
+        ws["A3"], ws["B3"], ws["C3"] = "BL-503", 1654, 2200
+        book.save(str(xlsx))
+        seen: list = []
+        checked: list = []
+        problems: list = []
+        real_exec = CompareDialog.exec
+
+        def spy(self, *a, **k):
+            seen.append(True)
+            return real_exec(self, *a, **k)
+
+        def closer(tries=[0]) -> None:                                   # noqa: B006 - 一次 run 里共用的计数
+            m = QApplication.activeModalWidget()
+            if isinstance(m, CompareDialog):
+                if m.left.kind == "loading" or m.right.kind == "loading":
+                    tries[0] += 1
+                    if tries[0] < 400:
+                        QTimer.singleShot(30, closer)
+                        return
+                checked.append(True)
+                if m.left.kind != "pdf" or m.left.viewer.page_count() != 1:
+                    problems.append(f"左边没摆出 PDF：{m.left.kind}")
+                if m.right.kind != "table" or m.right.table.columnSpan(0, 0) != 3:
+                    problems.append(f"右边没摆出表或合并格没并：{m.right.kind}")
+                m.reject()
+                return
+            tries[0] += 1
+            if tries[0] < 400:
+                QTimer.singleShot(30, closer)
+
+        saved = fmt._exec_dialogs                                         # noqa: SLF001
+        CompareDialog.exec = spy
+        try:
+            fmt._exec_dialogs = True                                      # noqa: SLF001
+            QTimer.singleShot(30, closer)
+            fmt._open_compare([(str(pdf), pdf.name)], [(str(xlsx), xlsx.name)], "", "排查")   # noqa: SLF001
+        finally:
+            CompareDialog.exec = real_exec
+            fmt._exec_dialogs = saved                                     # noqa: SLF001
+        if not seen:
+            raise RuntimeError("对照窗没有真弹出来")
+        if problems:
+            raise RuntimeError("；".join(problems))
+
+    return label, run
+
+
 def caption_close_case(window):
     """壳层「标题栏关闭（有草稿）」：自绘标题栏右上角那颗关闭键（2026-09-28 真无边框）。
 
@@ -793,6 +870,8 @@ def main() -> int:
         cases.append(drawings_pdf_choice_case(fmt))
         # 文件框里 PDF 选页的平铺窗（2026-10-21 加，QDialog）。见 `pdf_pages_case`
         cases.append(pdf_pages_case(fmt, sandbox))
+        # 原件与产物「对照」窗（2026-10-21 加，QDialog，读文件在线程里）。见 `compare_window_case`
+        cases.append(compare_window_case(fmt, sandbox))
 
     # 「转换规则」编辑窗（2026-09-18 加）2026-09-30 撤掉了：转换规则并进 AI 规则库，那颗键改成跳到
     # 知识库「AI 规矩」页签，不再弹窗，这一关少一个模态入口。

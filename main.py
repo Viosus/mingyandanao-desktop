@@ -240,6 +240,8 @@ def selftest_menu_targets(window) -> list:
         # 整理页点左边那个「要转的文件」框弹的菜单（2026-09-15 转格式界面重做时新加）
         ("整理页『点要转的文件框』", getattr(window, "_pages", {}).get("format"),
          "_show_source_menu"),
+        # 整理页转换队列一条的右键（2026-10-21）：对照 / 停止 / 拿掉；自检时队是空的，几项全灰也要真 exec 过
+        ("整理页『队列右键』", getattr(window, "_pages", {}).get("format"), "show_queue_menu"),
         # 眼睛的右键菜单（2026-09-23 补进闸门）：它从 2026-08-28 建起来那天起就没被
         # 任何一关真正 exec 过——`contextMenuEvent` 要一个事件对象，喂不进这份名单，
         # 所以另拆了 `show_menu()`。Win7 那次事故栽的正是「菜单从没被真正 exec 过」。

@@ -255,6 +255,11 @@ DATA_LABELS.update(_names(
     "dictRuleKeepA dictRuleKeepB",
     "知识库「AI 规矩」二选一那两颗键（2026-10-04 复核）：留哪一条——规则标题 + 编号或来源（数据；收件规则的标题恒带「：」）"))
 DATA_LABELS.update(_names(
+    "formatQueueName formatQueueState compareFileName compareNote compareEmpty",
+    "整理页转换队列（2026-10-21，ui/widgets/convert_queue.py）：一条任务的名字（来源文件名 + 目标 / 版式，数据）"
+    "与状态（排队中 / 在转 / 待补 N 格 / 转好了 / 没转成 / 停下了，结果）；对照窗（ui/widgets/compare_dialog.py）"
+    "上那一边的文件名、表太长时「前 N 行 / 共 M 行」（数据）与摆不出来的原因（结果）"))
+DATA_LABELS.update(_names(
     "formatRulesTitle formatRulesCount formatRulesNone",
     "格式页「转换规则」小窗（2026-10-05）：这一条转换叫什么、下一次会带几条规则（数据）、"
     "不带规则的那几条转换各自那一句事实（数据）"))
