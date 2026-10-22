@@ -72,16 +72,22 @@ def legacy_checklist(monkeypatch) -> None:
     新缺省（可不填不催、重要的标红）另在 `tests/test_inbox_levels_products.py` 里测。只换模板，数据盘那一层照旧。"""
     import copy
 
+    import yaml
+
     from bll import config as _cfg
     from bll.inbox.config import LEGACY_ITEMS
 
     real = _cfg.load_template_yaml
+    # 2026-10-21 清单照《下单信息表（新）》改了：这几份测试量的是规则机器，照旧在改之前那一份模板上跑
+    # （`tests/fixtures/inbox_template_20261020.yaml` = 那一天 `config/inbox.example.yaml` 的原样）
+    frozen = yaml.safe_load((Path(__file__).parent / "fixtures" / "inbox_template_20261020.yaml")
+                            .read_text(encoding="utf-8"))
 
     def old_template(stem):
         got = real(stem)
         if stem != "inbox" or not isinstance(got, dict):
             return got
-        got = copy.deepcopy(got)
+        got = copy.deepcopy(frozen)
         items = got.get("items") or {}
         for key, raw in LEGACY_ITEMS.items():
             if key in items:

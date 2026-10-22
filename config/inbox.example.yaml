@@ -1,204 +1,342 @@
 # AI 收件箱（2026-09-28 用户拍板）：订单文件夹里的资料齐不齐、哪些能推出来、工厂能不能做。
 #
-# 缺省清单照一份《业务员对接信息清单》问卷逐题搬：题号、名字、选项、必答、出现条件都照问卷的原样。
-# 这份随程序发给每一家厂；自己厂要加项、停项，在资源页文件夹「AI收件箱」页签的「检查项」里做（存在公司库、
-# 全公司一样，2026-10-14）——不分行业，这份问卷清单可以整份停掉、换成自己的。
+# 缺省清单（2026-10-21 起）照两份表：《下单信息表（新）》定有哪几项、先后与选项；《必查-从客户那来的信息》定级别
+# ——表上大字的是必查的（这里标「重要」：要向客户要，缺了卡片红字），小字的是选了「是」之后才问的选项（这里是「可不填」：
+# 读到了照摆、没写不催）；下单信息表上有、必查表上没有的（下单日期、返利）是销售 / 营运自己填的（「必答」，缺了黄字）。
+# 「否 / 是」的项在页签上直接勾：点「否」就记下，点「是」再选是哪一种、写具体的、把跟着的几项一起填（`no_option` / `detail`）。
+# 2026-09-28 那份《业务员对接信息清单》问卷里有、这两份表上没有的几项（业务员、开票信息、加工、膜系、均质、封胶、胶深）
+# 照旧读、照旧摆，只是可不填。
+# 这份随程序发给每一家厂；自己厂要加项、停项、改级别，在资源页文件夹「AI收件箱」页签的「检查项」里做（存在公司库、
+# 全公司一样，2026-10-14）——不分行业，这份清单可以整份停掉、换成自己的。
 # 数据盘的 inbox.yaml 也能按键改（改哪项写哪项），但只对那一台电脑生效。
 #
 # 读取：`bll/inbox/config.py`——随程序发的这份模板垫底，数据盘上那份（<data_root>/config/inbox.yaml）
-# 逐键盖在上面；items 按键合并，所以新版本加的项在老机器上也在。
+# 逐键盖在上面；items 按键合并，所以新版本加的项在老机器上也在。装机那天整份抄出去的老模板（逐字和随程序发过的
+# 某一版一样的格）当没写，照这份（`bll/inbox/legacy_template.py`，改了清单那几段要跑 `tools/make_inbox_legacy.py`）。
 #
 # 每一项：
-#   qno       问卷题号（显示用；别写成 no——YAML 会把它读成布尔值「否」）
+#   qno       题号（显示用，也是判定的先后：控制项排在它管的那几项前面；别写成 no——YAML 会把它读成布尔值「否」）
 #   label     名字（界面与追问清单上的说法）
 #   kind      text 填空 / choice 单选 / file 要附的资料
-#   options   单选的选项（逐字照问卷）
+#   options   单选的选项
+#   no_option 「否」那一个选项：有它的单选题在页签上摆「是 / 否」两颗键（选项里有「否」时不写也认）
+#   detail    选了这几个选项要再写一句具体的（「其他」写是什么、「特殊包装」写怎么包）；不写 = 以「其他」开头的那几个
 #   required  必答；false 的没收到不算「缺」（可不填：文件里读到了才写进收件箱，没提到不催）
 #   important true = 重要：这一项没收到时，资源页卡片上那枚状态片标红（2026-10-14）
 #   when      出现条件 {另一项的键: [那一项取哪几个值时才问]}；不写 = 恒问。控制项是可不填的、文件里又没提到时，
 #             下游跟着不问（没提飞边，就不问飞边图纸）
+#   hint      交给读文件的模型的那一句「怎么认」
 #   multi     true = 一单里可以按玻璃配置分几种值（中空 60 行、钢化单片 15 行），不算冲突
 #
 # 级别（重要 / 必答 / 可不填）在资源页「AI收件箱」页签的「检查项」窗里按公司改，全公司一样；这里是随程序发的缺省。
-# 加工选项（磨边、异形、钻铣、马克、均质、飞边、充气、封胶、胶深）缺省可不填（2026-10-14 用户：「很多时候都不是
-# 必查项目，这些默认是不会提醒没收到的，只有 ai 查看了图纸和文件后发现有相关加工要求才会读了然后写进收件箱里」）。
 
 spec_version: 1
 
 items:
-  salesman:       {qno: 1, label: 业务员姓名, kind: text, required: true}
-  order_date:     {qno: 2, label: 下单日期, kind: text, required: true}
-  customer:       {qno: 3, label: 客户名称, kind: text, required: true}
-  project_name:   {qno: 3, label: 项目名称, kind: text, required: true}
-  contact_phone:  {qno: 3, label: 联系人电话, kind: text, required: true}
-  invoice_info:   {qno: 4, label: 客户开票信息, kind: text, required: false}
-  product_detail: {qno: 5, label: 产品明细, kind: file, required: true, important: true}
-  sizes:          {qno: 6, label: 尺寸, kind: file, required: true, important: true}
+  order_date:     {qno: 1, label: 下单日期, kind: text, required: true}
+  delivery_date:
+    qno: 2
+    label: 交货日期
+    kind: text
+    required: true
+    important: true
+    hint: 原文写的交货日期、交期、到货时间、要货时间（写「N 天」也算）
+  customer:       {qno: 3, label: 客户名称, kind: text, required: true, important: true}
+  project_name:   {qno: 3, label: 项目名称, kind: text, required: true, important: true}
+  contact_phone:  {qno: 3, label: 联系人电话, kind: text, required: true, important: true}
+  salesman:       {qno: 4, label: 业务员姓名, kind: text, required: false}
   rebate:
-    qno: 7
+    qno: 5
     label: 是否有返利
     kind: choice
     options: [是（提供价格）, 否]
+    no_option: 否
+    detail: []
     required: true
+  product_detail: {qno: 6, label: 产品明细, kind: file, required: true, important: true}
+  sizes:          {qno: 6, label: 尺寸, kind: file, required: true, important: true}
   process:
-    qno: 8
+    qno: 6
     label: 加工
     kind: choice
     options: [普通单片, 钢化单片, 夹层, 中空, 夹层中空]
+    required: false
+    multi: true
+  raw_glass:
+    qno: 7
+    label: 原片要求
+    kind: choice
+    options: [是, 否]
+    no_option: 否
+    detail: [是]
     required: true
     important: true
-    multi: true
-  coating:        {qno: 9, label: 膜系、膜面, kind: text, required: true, multi: true}
-  edge:
-    qno: 10
-    label: 磨边
+    hint: 原文指定了原片（哪家的、什么牌子、客户自己提供原片）就是「是」，value 写原文那几个字；写明原片无要求就是「否」
+  price:
+    qno: 8
+    label: 价格
     kind: choice
-    options: [精磨四边, 粗磨四边, 其他]
-    required: false
+    options: [有, 无]
+    no_option: 无
+    required: true
+    important: true
+    hint: 只看给没给价格：原文写了单价、金额或报价，value 写「有」，别抄数
+  coating:        {qno: 9, label: 膜系、膜面, kind: text, required: false, multi: true}
   shape:
-    qno: 11
+    qno: 10
     label: 是否异形
     kind: choice
     options: [是（附图纸）, 否]
-    required: false
+    no_option: 否
+    required: true
+    important: true
   shape_drawing:
-    qno: 12
+    qno: 11
     label: 异形图纸
     kind: file
     required: true
+    important: true
     when: {shape: [是（附图纸）]}
+  edge:
+    qno: 12
+    label: 磨边
+    kind: choice
+    options: [精磨四边, 粗磨四边, 其他]
+    detail: [其他]
+    required: true
+    important: true
   cnc:
     qno: 13
     label: 钻铣 / 加工中心
     kind: choice
     options: [是（附图纸）, 否]
-    required: false
+    no_option: 否
+    required: true
+    important: true
+    hint: 打孔、去豁、挖缺、切边、开夹、异形磨边都算
   cnc_drawing:
     qno: 14
     label: 钻铣 / 加工中心图纸
     kind: file
     required: true
+    important: true
     when: {cnc: [是（附图纸）]}
-  temper:
+  frit:
     qno: 15
+    label: 彩釉
+    kind: choice
+    options: [是, 否]
+    no_option: 否
+    required: true
+    important: true
+  frit_pattern:
+    qno: 16
+    label: 彩釉图案
+    kind: choice
+    options: [满版彩釉, 其他（附图纸）]
+    detail: []
+    required: false
+    when: {frit: [是]}
+  frit_drawing:
+    qno: 17
+    label: 彩釉图纸
+    kind: file
+    required: true
+    important: true
+    when: {frit_pattern: [其他（附图纸）]}
+  frit_color:
+    qno: 18
+    label: 彩釉油墨颜色
+    kind: text
+    required: false
+    when: {frit: [是]}
+  temper:
+    qno: 19
     label: 钢化
     kind: choice
-    options: [全钢, 半钢, 不钢化]
+    options: [全钢, 半钢, 弯钢, 不钢化]
+    no_option: 不钢化
     required: true
+    important: true
     multi: true
-    when: {process: [夹层, 中空, 夹层中空]}
   mark:
-    qno: 16
+    qno: 20
     label: 马克
     kind: choice
     options: [打CCC, 打CCC+代码, 打客户自带标, 不打任何钢化标]
     required: false
-    when: {process: [钢化单片, 夹层, 中空, 夹层中空]}
+    when: {temper: [全钢, 半钢, 弯钢]}
   mark_drawing:
-    qno: 17
+    qno: 21
     label: 马克图纸
     kind: file
     required: true
+    important: true
     when: {mark: [打客户自带标]}
   mark_position:
-    qno: 18
+    qno: 22
     label: 马克位置
     kind: text
     required: false
     when: {mark: [打CCC, 打CCC+代码, 打客户自带标]}
   heat_soak:
-    qno: 19
+    qno: 23
     label: 是否均质
     kind: choice
     options: [是, 否]
     required: false
     multi: true
-    when: {process: [钢化单片, 夹层, 中空, 夹层中空]}
-  fly_edge:
-    qno: 20
-    label: 飞边
+    when: {temper: [全钢, 半钢, 弯钢]}
+  laminated:
+    qno: 24
+    label: 夹层
     kind: choice
-    options: [是（附图纸）, 否]
-    required: false
-    when: {process: [夹层, 中空, 夹层中空]}
-  fly_edge_drawing:
-    qno: 21
-    label: 飞边图纸
-    kind: file
+    options: [是, 否]
+    no_option: 否
     required: true
-    when: {fly_edge: [是（附图纸）]}
-  spacer:
-    qno: 22
-    label: 中空铝条规格
-    kind: text
-    required: true
+    important: true
     multi: true
-    when: {process: [中空, 夹层中空]}
+  film_type:
+    qno: 25
+    label: 胶片类型
+    kind: choice
+    options: [国产PVB, 进口PVB, 国产SGP, 进口SGP, 其他]
+    required: false
+    multi: true
+    when: {laminated: [是]}
+  film_color:
+    qno: 26
+    label: 胶片颜色
+    kind: text
+    required: false
+    multi: true
+    when: {laminated: [是]}
+  film_thickness:
+    qno: 27
+    label: 胶片厚度
+    kind: text
+    required: false
+    multi: true
+    when: {laminated: [是]}
+  insulated:
+    qno: 28
+    label: 中空
+    kind: choice
+    options: [是, 否]
+    no_option: 否
+    required: true
+    important: true
+    multi: true
+  spacer_color:
+    qno: 29
+    label: 中空铝条颜色
+    kind: choice
+    options: [本色铝条, 黑色铝条, 国产暖边条, 进口暖边条, 其他]
+    required: false
+    multi: true
+    when: {insulated: [是]}
+  spacer:
+    qno: 30
+    label: 中空铝条厚度
+    kind: text
+    required: false
+    multi: true
+    when: {insulated: [是]}
+  spacer_method:
+    qno: 31
+    label: 中空铝条做法
+    kind: choice
+    options: [折弯, 插脚, 其他]
+    required: false
+    when: {insulated: [是]}
   gas:
-    qno: 23
+    qno: 32
     label: 充气
     kind: choice
     options: [氩气, 否, 其他]
     required: false
     multi: true
-    when: {process: [中空, 夹层中空]}
+    when: {insulated: [是]}
   sealant:
-    qno: 24
+    qno: 33
     label: 封胶
     kind: choice
     options: [黑色结构胶, 其他]
     required: false
-    when: {process: [中空, 夹层中空]}
+    when: {insulated: [是]}
   seal_depth:
-    qno: 25
+    qno: 34
     label: 胶深（结构胶+铝隔条）
     kind: text
     required: false
-    when: {process: [中空, 夹层中空]}
-  film_thickness:
-    qno: 26
-    label: 胶片厚度
-    kind: text
-    required: true
-    multi: true
-    when: {process: [夹层, 夹层中空]}
-  film_color:
-    qno: 27
-    label: 胶膜颜色
-    kind: text
-    required: true
-    multi: true
-    when: {process: [夹层, 夹层中空]}
-  film_type:
-    qno: 28
-    label: 胶膜类别
+    when: {insulated: [是]}
+  fly_edge:
+    qno: 35
+    label: 飞边
     kind: choice
-    options: [国产PVB, 进口PVB, 国产SGP, 进口SGP, 其他]
+    options: [是（附图纸）, 否]
+    required: false
+  fly_edge_drawing:
+    qno: 36
+    label: 飞边图纸
+    kind: file
     required: true
-    multi: true
-    when: {process: [夹层, 夹层中空]}
+    important: true
+    when: {fly_edge: [是（附图纸）]}
+  adhesive_frame:
+    qno: 37
+    label: 粘附框
+    kind: choice
+    options: [是（附图纸）, 否]
+    required: false
+  adhesive_frame_drawing:
+    qno: 38
+    label: 粘附框图纸
+    kind: file
+    required: true
+    important: true
+    when: {adhesive_frame: [是（附图纸）]}
+  u_channel:
+    qno: 39
+    label: 装U槽
+    kind: choice
+    options: [是（附图纸）, 否]
+    required: false
+  u_channel_drawing:
+    qno: 40
+    label: 装U槽图纸
+    kind: file
+    required: true
+    important: true
+    when: {u_channel: [是（附图纸）]}
   packaging:
-    qno: 29
+    qno: 41
     label: 包装
     kind: choice
     options: [铁架裸片, 标准木箱, 防雨膜+标准木箱, 防雨膜+全封闭木箱, 斜架, 斜架+标准木箱,
               双面贴膜, 双面贴膜+标准木箱, 垫珍珠棉, 垫瓦楞纸, 室内面贴膜, 室内面贴膜+标准木箱,
               室外面贴膜, 室外面贴膜+标准木箱, 特殊包装]
+    no_option: 铁架裸片
+    detail: [特殊包装]
     required: true
+    important: true
   transport:
-    qno: 30
+    qno: 42
     label: 运输
     kind: choice
     options: [客户自提, 我司送货（附位置）, 工厂装柜]
     required: true
+    important: true
   delivery_address:
-    qno: 31
+    qno: 43
     label: 送货地址
     kind: text
     required: true
+    important: true
     when: {transport: [我司送货（附位置）]}
+  invoice_info:   {qno: 44, label: 客户开票信息, kind: text, required: false}
 
-# 单选题的同义词：原文里的写法 → 问卷选项。归不上的照原文收，标「对不上问卷选项」。
+# 单选题的同义词：原文里的写法 → 选项。归不上的照原文收，标「对不上问卷选项」。
 # 匹配先比整格，再找原文里包含的最长那个词。
 synonyms:
   # 加工：原文与模型常说「夹胶」（2026-09-28 复核：原先一个同义词都没有，「夹胶」对不上选项，下游全被判成不用问）
@@ -211,6 +349,12 @@ synonyms:
   rebate:
     是（提供价格）: [是, 有, 有返利, 返利]
     否: [否, 无返利, 没有返利, 不返利]
+  raw_glass:
+    是: [是, 有, 有要求, 指定原片, 客户提供原片, 客供原片]
+    否: [否, 无, 无要求, 原片无要求, 原片不限]
+  price:
+    有: [有, 是, 有价格, 已报价, 有单价]
+    无: [无, 否, 没有价格, 未报价]
   edge:
     精磨四边: [精磨四边, 四边精磨, 周边全部精磨, 周边精磨, 精磨]
     粗磨四边: [粗磨四边, 四边粗磨, 粗磨周边, 粗磨]
@@ -220,10 +364,18 @@ synonyms:
   cnc:
     是（附图纸）: [是, 钻孔, 打孔, 挖缺, 开夹, 门夹, 拉手孔, 加工中心, CNC]
     否: [否, 不钻孔, 无孔]
+  frit:
+    是: [是, 有, 彩釉, 满版彩釉, 满釉, 局部彩釉]
+    否: [否, 无, 无彩釉, 不彩釉, 不做彩釉]
+  frit_pattern:
+    满版彩釉: [满版彩釉, 满釉, 满版]
+    其他（附图纸）: [其他, 局部彩釉, 局部满釉, 渐变, 图案]
   temper:
     全钢: [全钢, 全钢化, 钢化, 钢]
     半钢: [半钢, 半钢化]
     不钢化: [不钢化, 不钢, 非钢化]
+    # 正弯 / 反弯只说弯的方向（「钢化：正弯」），不当成钢化说法：配置里写了弯的那一片已由程序认成「弯钢」
+    弯钢: [弯钢, 弯钢化, 弯半钢化, 热弯钢化]
   mark:
     打CCC: [打CCC, 只打CCC, 只打"CCC"标, 打CCC标, CCC, 打3C, 打3C标, 3C标, 只打3C]
     打CCC+代码: [打CCC+代码, 打"CCC"标+代码, 打"CCC"+代码, CCC+代码, 我司3C+代码, 打3C+代码,
@@ -233,6 +385,25 @@ synonyms:
   heat_soak:
     是: [是, 均质, 均质处理, 按均质标准加工]
     否: [否, 不做均质, 不均质]
+  laminated:
+    是: [是, 有, 夹层, 夹胶, 夹层玻璃, 夹胶玻璃]
+    否: [否, 无, 不夹胶, 非夹层, 不是夹层]
+  film_type:
+    国产PVB: [国产PVB]
+    进口PVB: [进口PVB]
+    国产SGP: [国产SGP]
+    进口SGP: [进口SGP]
+  insulated:
+    是: [是, 有, 中空, 中空玻璃]
+    否: [否, 无, 非中空, 不是中空, 不做中空]
+  spacer_color:
+    本色铝条: [本色铝条, 普通铝条, 银色铝条, 本色]
+    黑色铝条: [黑色铝条, 黑铝条, 黑铝]
+    国产暖边条: [国产暖边条, 国产暖边]
+    进口暖边条: [进口暖边条, 进口暖边, 泰诺风暖边, 泰诺风, 锐格]
+  spacer_method:
+    折弯: [折弯, 折弯铝条, 折弯暖边条, 折弯黑色暖边条]
+    插脚: [插脚, 插角, 插接]
   fly_edge:
     是（附图纸）: [是, 飞边]
     否: [否, 不飞边, 无飞边]
@@ -241,11 +412,12 @@ synonyms:
     否: [否, 不充气, 不充]
   sealant:
     黑色结构胶: [黑色结构胶, 黑结构胶]
-  film_type:
-    国产PVB: [国产PVB]
-    进口PVB: [进口PVB]
-    国产SGP: [国产SGP]
-    进口SGP: [进口SGP]
+  adhesive_frame:
+    是（附图纸）: [是, 有, 粘附框, 粘副框, 附框, 副框]
+    否: [否, 无, 无附框, 不粘附框, 不粘副框]
+  u_channel:
+    是（附图纸）: [是, 有, 装U槽, U槽]
+    否: [否, 无, 不装U槽]
   transport:
     客户自提: [客户自提, 自提, 甲方自提]
     我司送货（附位置）: [我司送货, 送货, 乙方送货, 代办运输, 送货上门, 运至, 送至, 物流, 托运, 快递, 发物流]
@@ -262,6 +434,14 @@ negations:
   cnc: 否
   fly_edge: 否
   temper: 不钢化
+  raw_glass: 否
+  price: 无
+  frit: 否
+  laminated: 否
+  insulated: 否
+  adhesive_frame: 否
+  u_channel: 否
+  packaging: 铁架裸片
 
 # 包装：原文往往是「防雨膜 + 标准木箱」拆成两个词写，按选项里 + 号两边的词都出现来认；
 # 这几个词的同义写法在这里。
@@ -281,6 +461,7 @@ packaging_words:
 #   item   认的是哪一项（不写 = 就是这条的键）
 #   regex  取第一个捕获组当值，再过一遍上面的同义词
 #   value  命中就写这个值（不写 = 用捕获到的原文）
+#   detail true = 捕获到的原文记成「具体」（选项后面那一句：「是：信义原片」）
 #   hint   true = 只是「提到了」，不算回答了这一题 → 判「可推断·请确认」，并把原文片段摆给人看。
 #          2026-09-28 真文件上踩到：「客户提供已切磨打孔好的原片」里的「打孔」是客户那边做完的，
 #          照「提到打孔 = 要钻铣」判就是错的；关键词命中本来就不等于回答。
@@ -291,9 +472,15 @@ text_patterns:
   mark: {regex: "(不打任何钢化标|不打钢化标|客户自带钢?化?标|打\\s*(?:3C|CCC|\"CCC\")\\s*标?\\s*\\+\\s*代码|打\\s*(?:3C|CCC|\"CCC\")\\s*标?)"}
   transport: {regex: "(客户自提|甲方自提|自提|送货上门|乙方送货|代办运输|工厂装柜|装柜)"}
   transport_hint: {item: transport, regex: "(运至|送至)", value: 我司送货（附位置）, hint: true}
+  # 2026-10-21 下单信息表（新）加的几项：品牌后面紧跟「原片」才算指定了原片（「同厂家原片」「客户提供原片」交给模型认）
+  raw_glass: {regex: "((?:南玻|信义|金晶|安彩|旗滨|台玻|皓晶|奥华|耀皮)\\s*(?:超白|白玻)?\\s*原片)", value: 是, detail: true}
+  frit: {regex: "(彩釉)", value: 是, hint: true}
+  adhesive_frame: {regex: "(粘附框|粘副框|附框|副框)", value: 是（附图纸）, hint: true}
+  u_channel: {regex: "(装\\s*U\\s*槽|U\\s*槽)", value: 是（附图纸）, hint: true}
+  spacer_method: {regex: "(折弯|插脚|插角)", hint: true}
 
 # 合同 / 订单表单里答过的下单信息那一组：表单键 → 收件箱的项（人在表单里答过的就算收到了）。
-# 表单那边的选项与问卷不完全一样，值再过一遍上面的同义词。
+# 表单那边的选项与问卷不完全一样，值再过一遍上面的同义词。表单的「中空铝条」问的是本色 / 黑色 / 暖边条，归「中空铝条颜色」。
 form_draft_keys:
   rebate: rebate
   shape: shape
@@ -303,7 +490,7 @@ form_draft_keys:
   mark: mark
   mark_position: mark_position
   pvb: film_type
-  spacer: spacer
+  spacer: spacer_color
   gas: gas
   fly_edge: fly_edge
   packaging: packaging

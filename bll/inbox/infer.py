@@ -17,7 +17,9 @@ from bll.inbox import glass_spec
 from bll.inbox.checklist import INFERRED, Evidence
 from bll.inbox.evidence import OrderData, config_groups, drawing_files
 
-_DRAWING_ITEMS = ("shape_drawing", "cnc_drawing", "fly_edge_drawing", "mark_drawing")
+_DRAWING_ITEMS = ("shape_drawing", "cnc_drawing", "fly_edge_drawing", "mark_drawing",
+                  # 2026-10-21 下单信息表（新）：彩釉图案「其他」、粘附框、装U槽也要附图纸
+                  "frit_drawing", "adhesive_frame_drawing", "u_channel_drawing")
 
 
 def _required(settings: dict, key: str) -> bool:

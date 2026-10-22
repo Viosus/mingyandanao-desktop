@@ -1,0 +1,384 @@
+# AI 收件箱（2026-09-28 用户拍板）：订单文件夹里的资料齐不齐、哪些能推出来、工厂能不能做。
+#
+# 缺省清单照一份《业务员对接信息清单》问卷逐题搬：题号、名字、选项、必答、出现条件都照问卷的原样。
+# 这份随程序发给每一家厂；自己厂要加项、停项，在资源页文件夹「AI收件箱」页签的「检查项」里做（存在公司库、
+# 全公司一样，2026-10-14）——不分行业，这份问卷清单可以整份停掉、换成自己的。
+# 数据盘的 inbox.yaml 也能按键改（改哪项写哪项），但只对那一台电脑生效。
+#
+# 读取：`bll/inbox/config.py`——随程序发的这份模板垫底，数据盘上那份（<data_root>/config/inbox.yaml）
+# 逐键盖在上面；items 按键合并，所以新版本加的项在老机器上也在。
+#
+# 每一项：
+#   qno       问卷题号（显示用；别写成 no——YAML 会把它读成布尔值「否」）
+#   label     名字（界面与追问清单上的说法）
+#   kind      text 填空 / choice 单选 / file 要附的资料
+#   options   单选的选项（逐字照问卷）
+#   required  必答；false 的没收到不算「缺」（可不填：文件里读到了才写进收件箱，没提到不催）
+#   important true = 重要：这一项没收到时，资源页卡片上那枚状态片标红（2026-10-14）
+#   when      出现条件 {另一项的键: [那一项取哪几个值时才问]}；不写 = 恒问。控制项是可不填的、文件里又没提到时，
+#             下游跟着不问（没提飞边，就不问飞边图纸）
+#   multi     true = 一单里可以按玻璃配置分几种值（中空 60 行、钢化单片 15 行），不算冲突
+#
+# 级别（重要 / 必答 / 可不填）在资源页「AI收件箱」页签的「检查项」窗里按公司改，全公司一样；这里是随程序发的缺省。
+# 加工选项（磨边、异形、钻铣、马克、均质、飞边、充气、封胶、胶深）缺省可不填（2026-10-14 用户：「很多时候都不是
+# 必查项目，这些默认是不会提醒没收到的，只有 ai 查看了图纸和文件后发现有相关加工要求才会读了然后写进收件箱里」）。
+
+spec_version: 1
+
+items:
+  salesman:       {qno: 1, label: 业务员姓名, kind: text, required: true}
+  order_date:     {qno: 2, label: 下单日期, kind: text, required: true}
+  customer:       {qno: 3, label: 客户名称, kind: text, required: true}
+  project_name:   {qno: 3, label: 项目名称, kind: text, required: true}
+  contact_phone:  {qno: 3, label: 联系人电话, kind: text, required: true}
+  invoice_info:   {qno: 4, label: 客户开票信息, kind: text, required: false}
+  product_detail: {qno: 5, label: 产品明细, kind: file, required: true, important: true}
+  sizes:          {qno: 6, label: 尺寸, kind: file, required: true, important: true}
+  rebate:
+    qno: 7
+    label: 是否有返利
+    kind: choice
+    options: [是（提供价格）, 否]
+    required: true
+  process:
+    qno: 8
+    label: 加工
+    kind: choice
+    options: [普通单片, 钢化单片, 夹层, 中空, 夹层中空]
+    required: true
+    important: true
+    multi: true
+  coating:        {qno: 9, label: 膜系、膜面, kind: text, required: true, multi: true}
+  edge:
+    qno: 10
+    label: 磨边
+    kind: choice
+    options: [精磨四边, 粗磨四边, 其他]
+    required: false
+  shape:
+    qno: 11
+    label: 是否异形
+    kind: choice
+    options: [是（附图纸）, 否]
+    required: false
+  shape_drawing:
+    qno: 12
+    label: 异形图纸
+    kind: file
+    required: true
+    when: {shape: [是（附图纸）]}
+  cnc:
+    qno: 13
+    label: 钻铣 / 加工中心
+    kind: choice
+    options: [是（附图纸）, 否]
+    required: false
+  cnc_drawing:
+    qno: 14
+    label: 钻铣 / 加工中心图纸
+    kind: file
+    required: true
+    when: {cnc: [是（附图纸）]}
+  temper:
+    qno: 15
+    label: 钢化
+    kind: choice
+    options: [全钢, 半钢, 不钢化]
+    required: true
+    multi: true
+    when: {process: [夹层, 中空, 夹层中空]}
+  mark:
+    qno: 16
+    label: 马克
+    kind: choice
+    options: [打CCC, 打CCC+代码, 打客户自带标, 不打任何钢化标]
+    required: false
+    when: {process: [钢化单片, 夹层, 中空, 夹层中空]}
+  mark_drawing:
+    qno: 17
+    label: 马克图纸
+    kind: file
+    required: true
+    when: {mark: [打客户自带标]}
+  mark_position:
+    qno: 18
+    label: 马克位置
+    kind: text
+    required: false
+    when: {mark: [打CCC, 打CCC+代码, 打客户自带标]}
+  heat_soak:
+    qno: 19
+    label: 是否均质
+    kind: choice
+    options: [是, 否]
+    required: false
+    multi: true
+    when: {process: [钢化单片, 夹层, 中空, 夹层中空]}
+  fly_edge:
+    qno: 20
+    label: 飞边
+    kind: choice
+    options: [是（附图纸）, 否]
+    required: false
+    when: {process: [夹层, 中空, 夹层中空]}
+  fly_edge_drawing:
+    qno: 21
+    label: 飞边图纸
+    kind: file
+    required: true
+    when: {fly_edge: [是（附图纸）]}
+  spacer:
+    qno: 22
+    label: 中空铝条规格
+    kind: text
+    required: true
+    multi: true
+    when: {process: [中空, 夹层中空]}
+  gas:
+    qno: 23
+    label: 充气
+    kind: choice
+    options: [氩气, 否, 其他]
+    required: false
+    multi: true
+    when: {process: [中空, 夹层中空]}
+  sealant:
+    qno: 24
+    label: 封胶
+    kind: choice
+    options: [黑色结构胶, 其他]
+    required: false
+    when: {process: [中空, 夹层中空]}
+  seal_depth:
+    qno: 25
+    label: 胶深（结构胶+铝隔条）
+    kind: text
+    required: false
+    when: {process: [中空, 夹层中空]}
+  film_thickness:
+    qno: 26
+    label: 胶片厚度
+    kind: text
+    required: true
+    multi: true
+    when: {process: [夹层, 夹层中空]}
+  film_color:
+    qno: 27
+    label: 胶膜颜色
+    kind: text
+    required: true
+    multi: true
+    when: {process: [夹层, 夹层中空]}
+  film_type:
+    qno: 28
+    label: 胶膜类别
+    kind: choice
+    options: [国产PVB, 进口PVB, 国产SGP, 进口SGP, 其他]
+    required: true
+    multi: true
+    when: {process: [夹层, 夹层中空]}
+  packaging:
+    qno: 29
+    label: 包装
+    kind: choice
+    options: [铁架裸片, 标准木箱, 防雨膜+标准木箱, 防雨膜+全封闭木箱, 斜架, 斜架+标准木箱,
+              双面贴膜, 双面贴膜+标准木箱, 垫珍珠棉, 垫瓦楞纸, 室内面贴膜, 室内面贴膜+标准木箱,
+              室外面贴膜, 室外面贴膜+标准木箱, 特殊包装]
+    required: true
+  transport:
+    qno: 30
+    label: 运输
+    kind: choice
+    options: [客户自提, 我司送货（附位置）, 工厂装柜]
+    required: true
+  delivery_address:
+    qno: 31
+    label: 送货地址
+    kind: text
+    required: true
+    when: {transport: [我司送货（附位置）]}
+
+# 单选题的同义词：原文里的写法 → 问卷选项。归不上的照原文收，标「对不上问卷选项」。
+# 匹配先比整格，再找原文里包含的最长那个词。
+synonyms:
+  # 加工：原文与模型常说「夹胶」（2026-09-28 复核：原先一个同义词都没有，「夹胶」对不上选项，下游全被判成不用问）
+  process:
+    普通单片: [普通单片, 普通玻璃, 白片, 单片]
+    钢化单片: [钢化单片, 单片钢化, 钢化玻璃]
+    夹层: [夹层, 夹胶, 夹层玻璃, 夹胶玻璃]
+    中空: [中空, 中空玻璃]
+    夹层中空: [夹层中空, 夹胶中空, 中空夹胶, 中空夹层, 夹层中空玻璃, 夹胶中空玻璃]
+  rebate:
+    是（提供价格）: [是, 有, 有返利, 返利]
+    否: [否, 无返利, 没有返利, 不返利]
+  edge:
+    精磨四边: [精磨四边, 四边精磨, 周边全部精磨, 周边精磨, 精磨]
+    粗磨四边: [粗磨四边, 四边粗磨, 粗磨周边, 粗磨]
+  shape:
+    是（附图纸）: [是, 异形, 是异形]
+    否: [否, 矩形, 非异形, 不是异形]
+  cnc:
+    是（附图纸）: [是, 钻孔, 打孔, 挖缺, 开夹, 门夹, 拉手孔, 加工中心, CNC]
+    否: [否, 不钻孔, 无孔]
+  temper:
+    全钢: [全钢, 全钢化, 钢化, 钢]
+    半钢: [半钢, 半钢化]
+    不钢化: [不钢化, 不钢, 非钢化]
+  mark:
+    打CCC: [打CCC, 只打CCC, 只打"CCC"标, 打CCC标, CCC, 打3C, 打3C标, 3C标, 只打3C]
+    打CCC+代码: [打CCC+代码, 打"CCC"标+代码, 打"CCC"+代码, CCC+代码, 我司3C+代码, 打3C+代码,
+               打3C标+代码, 3C标+代码, 3C+代码]
+    打客户自带标: [打客户自带标, 客户自带标, 客户自带钢化标, 客户钢化标, 其他（需提供图片）]
+    不打任何钢化标: [不打任何钢化标, 不打钢化标, 不打标]
+  heat_soak:
+    是: [是, 均质, 均质处理, 按均质标准加工]
+    否: [否, 不做均质, 不均质]
+  fly_edge:
+    是（附图纸）: [是, 飞边]
+    否: [否, 不飞边, 无飞边]
+  gas:
+    氩气: [氩气, 充氩气, 冲氩气, 充氩, Ar]
+    否: [否, 不充气, 不充]
+  sealant:
+    黑色结构胶: [黑色结构胶, 黑结构胶]
+  film_type:
+    国产PVB: [国产PVB]
+    进口PVB: [进口PVB]
+    国产SGP: [国产SGP]
+    进口SGP: [进口SGP]
+  transport:
+    客户自提: [客户自提, 自提, 甲方自提]
+    我司送货（附位置）: [我司送货, 送货, 乙方送货, 代办运输, 送货上门, 运至, 送至, 物流, 托运, 快递, 发物流]
+    工厂装柜: [工厂装柜, 装柜]
+
+# 文字里命中处紧挨着否定词（「不打3C标」「不充氩气」「无需均质处理」「不含返利」「非异形」「不钻孔」）时，
+# 翻成问卷上的这个否定选项；这里没有的项，否定的命中就不收（2026-09-28 复核抓到的一整串误读）。
+negations:
+  mark: 不打任何钢化标
+  gas: 否
+  heat_soak: 否
+  rebate: 否
+  shape: 否
+  cnc: 否
+  fly_edge: 否
+  temper: 不钢化
+
+# 包装：原文往往是「防雨膜 + 标准木箱」拆成两个词写，按选项里 + 号两边的词都出现来认；
+# 这几个词的同义写法在这里。
+packaging_words:
+  标准木箱: [标准木箱, 木箱, 标准出口胶合板木箱]
+  全封闭木箱: [全封闭木箱, 封闭木箱]
+  铁架裸片: [铁架裸片, 铁架, 裸片]
+  防雨膜: [防雨膜]
+  斜架: [斜架, A字架, A架]
+  双面贴膜: [双面贴膜]
+  垫珍珠棉: [珍珠棉]
+  垫瓦楞纸: [瓦楞纸]
+  室内面贴膜: [室内面贴膜]
+  室外面贴膜: [室外面贴膜]
+
+# 文字里认这几项的正则（零模型那一遍用；模型那一遍另外读）。每条：
+#   item   认的是哪一项（不写 = 就是这条的键）
+#   regex  取第一个捕获组当值，再过一遍上面的同义词
+#   value  命中就写这个值（不写 = 用捕获到的原文）
+#   hint   true = 只是「提到了」，不算回答了这一题 → 判「可推断·请确认」，并把原文片段摆给人看。
+#          2026-09-28 真文件上踩到：「客户提供已切磨打孔好的原片」里的「打孔」是客户那边做完的，
+#          照「提到打孔 = 要钻铣」判就是错的；关键词命中本来就不等于回答。
+text_patterns:
+  shape: {regex: "(异形)", value: 是（附图纸）, hint: true}
+  cnc: {regex: "(钻孔|打孔|挖缺|开夹|拉手孔|门夹孔|加工中心)", value: 是（附图纸）, hint: true}
+  rebate: {regex: "((?:无|没有|不)?返利)"}
+  mark: {regex: "(不打任何钢化标|不打钢化标|客户自带钢?化?标|打\\s*(?:3C|CCC|\"CCC\")\\s*标?\\s*\\+\\s*代码|打\\s*(?:3C|CCC|\"CCC\")\\s*标?)"}
+  transport: {regex: "(客户自提|甲方自提|自提|送货上门|乙方送货|代办运输|工厂装柜|装柜)"}
+  transport_hint: {item: transport, regex: "(运至|送至)", value: 我司送货（附位置）, hint: true}
+
+# 合同 / 订单表单里答过的下单信息那一组：表单键 → 收件箱的项（人在表单里答过的就算收到了）。
+# 表单那边的选项与问卷不完全一样，值再过一遍上面的同义词。
+form_draft_keys:
+  rebate: rebate
+  shape: shape
+  edge: edge
+  cnc: cnc
+  temper: temper
+  mark: mark
+  mark_position: mark_position
+  pvb: film_type
+  spacer: spacer
+  gas: gas
+  fly_edge: fly_edge
+  packaging: packaging
+  delivery_mode: transport
+  delivery_address: delivery_address
+
+# 可推断的规则开关（规则本身写在 bll/inbox/infer.py，依据取自工艺文档与问卷条件）
+infer:
+  # 配置与加工要求里都没提「均质」→ 可推断「否」（请确认）。「是否均质」可不填时（缺省）不推：没提就是没提，不催
+  absent_heat_soak_means_no: true
+  # 配置里没有 Low-E / 镀膜 → 膜系膜面可推断「无镀膜」
+  absent_coating_means_none: true
+
+# qwen 读文件
+ai:
+  enabled: true
+  # 留空 = llm.yaml 的 text 段
+  model: qwen3.8-flash
+  thinking: false
+  # 只自动读登记时间在这么多天之内的文件；更老的要人点「让 AI 读一遍」
+  auto_read_days: 14
+  # 一次给模型看多少字；长文件切成几段、每段问一次（2026-10-07）
+  max_chars_per_file: 12000
+  # 一份文件最多切几段（每段一次模型调用）；超过 段数 × 上面那个字数的部分不读，页签上说「只读了前 N 字」
+  max_chunks_per_file: 4
+  # 每一单、每一轮最多送几份文件给模型（按单算：一轮最多核对 scan.max_orders 单，每单各有这么多份）
+  max_files_per_pass: 20
+  # 图纸也读（2026-10-11 用户「多几分钟都可以」）：DWG / DXF 先转成 DXF、由程序整理成玻璃清单与图上文字再交给模型
+  # （只交文字，不交图；上限照 check_rules.yaml 的 auto_read.max_dxf_mb），矢量图纸 PDF 读文字层。
+  # 读到的项一律只算「可推断」，要人对着图纸核。关掉 = 回到以前：DWG / DXF 不读，矢量图纸 PDF 记成「没读成」
+  read_drawings: true
+  # 一份文件超过这么多 MB 就不交给模型（没有文字层的 PDF 是整份发过去的）；0 = 不设
+  max_file_mb: 20
+  # 读之前自动摆正（2026-10-14）：横着、倒着的 PDF 页与图片转正了再读。有文字层的页按字的方向判（不花钱），
+  # 扫描页与图片四个方向各一张问视觉模型（每页 / 每张多一次视觉调用）。关掉 = 照原样读
+  auto_orient: true
+  # 一份 PDF 里最多几页扫描页逐页问方向；后面的扫描页照前面问过的那几页（说法一样才转）
+  orient_scan_pages: 5
+
+# 工厂能不能做（2026-10-15 用户「工厂能不能做是要看知识库中的内容的」）：AI 读知识库「公司知识」里人工确认过的页
+# （设备与加工能力、作业指导书……），对照这一单的产品与尺寸逐种判能做 / 外协 / 要确认，每条依据都要是知识库原文
+# （程序逐字核对）。一单判一次、只在后台跑、判过的存下来，之后只在文件夹里加了新文件时再判。比较耗 token，
+# 费用高了再改判法（见代码地图 docs/claude/平台/24）。判法在 bll/inbox/capability_ai.py；plant.yaml 收件箱不再用来判
+capability:
+  enabled: true
+  # 留空 = 上面 ai.model
+  model: ""
+  # 每种产品交给模型的逐行尺寸最多几行（最长边 / 最短边照全部行算）
+  max_rows_per_product: 30
+  # 一次最多交给模型多少字的公司知识（对话那一档只有 3000 字，按命中词挑上的作业指导书会把「设备与加工能力」挤掉）
+  knowledge_chars: 8000
+  # 工艺审核（2026-10-19，bll/inbox/process_review.py）：程序把知识库「设备与加工能力」那一页按格式读成设备参数表，
+  # 模型只逐组复核（一台设备一组、只看它那几句资料）、同一组问 review_runs 遍、两遍都认的格才留（知识库每变一次读一次、公司共享），
+  # 程序照它逐片判这一单的玻璃能做 / 外协 / 要确认 / 判断不了，页签上「工艺审核」那一组一片一行。关了只按产品判
+  review_rows: true
+  # 复核用哪个模型：留空 = 强模型（ai_routing.yaml 的 heavy_model，再空 = llm.yaml text 段）。用户拍板准确性第一、不考虑成本
+  review_model: ""
+  # 同一组问几遍（1～5）；两遍都认才收，宁可少填不填错
+  review_runs: 2
+
+# 资源页刷新后一轮最多重算几单
+scan:
+  max_orders: 30
+  # 一轮没轮到的变动单，这一轮跑完停这么多秒后台自己接着排、直到排完（不用再点刷新）
+  continue_after_s: 5
+  # 一时没读成（连不上模型、原件一时取不回）的单，这么多分钟内不自动重读（资料变了照算；点「重新核对」不受限）；0 = 不设
+  retry_after_min: 10
+
+# 收件规则（2026-10-04）：知识库「AI 规矩」里「适用：收件核对」的那一类规则，由程序照着判「这一项算不算缺」
+# ——只有三种处理：不算缺 / 没收齐不算缺 / 算缺，不写任何值（判定在 bll/inbox/policy.py）。
+# 用不用由本厂资料 company.yaml 的 inbox.rules_enabled 按公司定（缺省开，写 false 才关）；这一段只管放宽时的几道闸。
+relax:
+  # 「以后都不算缺」那扇窗里「条件」一格摆哪几项（只摆这一单已经着落的值）
+  class_keys: [process, transport]
+  # 下面两样写在代码里（bll/inbox/policy.py 的 NEVER / MAX_DEPENDENTS），这里**只许加严**：
+  #   never: [...]          除了代码里那几项（客户名称、项目名称、产品明细、尺寸、加工）再多几项不许标「不算缺」，
+  #                         与代码那份取并集（「没收齐不算缺」不受它管：只放宽没收齐，不级联）
+  #   max_dependents: 2     决定着这么多项以上（只数必答、算传递）问不问的项不许标「不算缺」；比代码里的 3 小才算数

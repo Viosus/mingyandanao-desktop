@@ -38,8 +38,9 @@ from bll.inbox.checklist import CONFIRMED, MANUAL, RECEIVED, SETTLED
 
 #: 临时信息里这一段的第一行（名字）
 HEAD = "AI收件箱："
-#: 不带过去的项：产品明细 / 尺寸（计数，逐片由整理页自己读）、返利（商务价格条款）
-NOT_CARRIED = ("product_detail", "sizes", "rebate")
+#: 不带过去的项：产品明细 / 尺寸（计数，逐片由整理页自己读）、返利（商务价格条款）、价格（只记了「有」）、
+#: 夹层 / 中空（就是玻璃配置的另一种说法，转换照旧读文件里的配置，2026-10-21）
+NOT_CARRIED = ("product_detail", "sizes", "rebate", "price", "laminated", "insulated")
 #: 出处以这几个开头的证据不带（订单信息那几格是人建合同号时敲的，不是从资料里读到的）
 _OWN_SOURCES = ("订单信息",)
 #: 出处以这几个结尾的证据不带：按玻璃配置推出来的（见文件头）
@@ -48,6 +49,18 @@ _CONFIG_SOURCES = ("玻璃配置", "产品配置")
 _OPTION_NOTE_RE = re.compile(r"（(?:附|提供)[^）]*）$")
 #: 单选题里说不出是什么的选项（「其他」）：带过去只是一句空话
 _VAGUE_OPTIONS = ("其他",)
+#: 选了这几个、又写了具体的（2026-10-21「其他：倒棱」「是：信义原片」「特殊包装：铁箱」）：只带具体那一句
+_SAY_DETAIL_ONLY = ("其他", "是", "特殊包装")
+
+
+def _with_detail(option_text: str, detail: str) -> str:
+    """选项后面接着具体的那一句：「其他 / 是 / 特殊包装」只写具体的，别的写「选项：具体」。"""
+    detail = _clean(detail)
+    if not detail:
+        return option_text
+    if option_text in _SAY_DETAIL_ONLY:
+        return detail
+    return f"{option_text}：{detail}"
 _COUNT_RE = re.compile(r"（\d+\s*行）")
 _SPACE_RE = re.compile(r"[ \t　]+")
 
@@ -70,11 +83,21 @@ def item_value(res, settings: dict | None = None) -> str:
     spec = res.spec
     if res.status not in SETTLED or spec.kind == "file" or spec.key in NOT_CARRIED:
         return ""
+    if getattr(spec, "no_option", "") in ("否", "无") and tuple(res.values or ()) == (spec.no_option,):
+        # 「否 / 是」题答的是「否」（彩釉：否、粘附框：否……）：不带过去——合同的加工要求只写底单真有的，
+        # 临时信息里写着「彩釉：否」，模型就会照着印一行「彩釉：无」（2026-10-21）
+        return ""
     if res.status in (MANUAL, CONFIRMED):
         # 人填的、人确认的：照页签上摆的那一句（`_resolve_one` 已经只拿人工那几条拼过）
         value = _clean(res.value)
         if spec.kind == "choice" and value in spec.options:
             value = _OPTION_NOTE_RE.sub("", value).strip() or value
+        elif spec.kind == "choice":
+            # 「其他：倒棱」这种：人选了选项又写了具体的（2026-10-21），照 `_with_detail` 写
+            manual = next((e for e in res.evidences if e.kind == MANUAL and str(e.detail or "").strip()), None)
+            if manual is not None:
+                option = _OPTION_NOTE_RE.sub("", str(manual.value)).strip() or str(manual.value)
+                value = _with_detail(option, manual.detail)
         return "" if value in _VAGUE_OPTIONS else value
     kept = [e for e in res.evidences if _carried(e)]
     if not kept:
@@ -90,9 +113,12 @@ def item_value(res, settings: dict | None = None) -> str:
             text = _OPTION_NOTE_RE.sub("", norm).strip() or norm
         else:
             text = _clean(e.value)
+        detail = str(getattr(e, "detail", "") or "").strip()
+        if detail:
+            text = _with_detail(text, detail)          # 「原片要求：是：信义原片」→「信义原片」（2026-10-21）
         if not text or (spec.kind == "choice" and text in _VAGUE_OPTIONS):
             continue
-        key = f"{e.aspect}|{norm}"
+        key = f"{e.aspect}|{norm}|{detail}"
         if key not in shown:
             order.append(key)
             shown[key] = [text, norm, e.aspect, []]

@@ -68,8 +68,10 @@ _PARSED_KINDS = ("contract", "material_list", "task_sheet")
 _SKIP_KINDS = ("dwg", "dxf")
 #: 读不读图纸（`config/inbox.yaml` 的 `ai.read_drawings`，铁律 4；数据盘那份没有这一格时照这个）。2026-10-11 起缺省读
 READ_DRAWINGS = True
-#: 这一单有料单逐行配置时，模型读到的这几项不用（见文件头）
-CONFIG_OWNED = ("process", "temper", "film_thickness")
+#: 这一单有料单逐行配置时，模型读到的这几项不用（见文件头）。夹层 / 中空（2026-10-21）同理：配置里有没有胶片、间隔层是定论
+CONFIG_OWNED = ("process", "temper", "film_thickness", "laminated", "insulated")
+#: 模型读到的这几项只记「有没有」、不留原文片段（2026-10-21「价格」：收件箱页签谁都看得见，单价金额是敏感字段）
+MASKED_KEYS = {"price": ("有", "无")}
 
 _TAIL = "再说一遍：只交原文里真写了的项，quote 逐字、数字照抄，只输出那一个 JSON。"
 
@@ -90,10 +92,13 @@ NOT_READ_TOO_BIG = "文件有 {size}，超过读文件的上限 {cap}"
 #: 天内会再读一遍——倒着的 PDF 原先抽出来的字是逐字倒读的（「93395.15」读成「51.59339」），过得了闸门、却是错的。
 #: 3 = 2026-10-14 产品明细全部读出来：提示词要模型把每一种产品、每一行尺寸都交出来（原先交一条就算答过），图纸上程序整理的
 #: 玻璃清单改由程序读。照老读法读过、交过「产品明细」「尺寸」的近几天的文件，与图纸，再读一遍（`stale`）
-READER_REV = 3
-#: 2 那一版的改动只涉及 PDF 与图片（摆正）；3 那一版只涉及交过产品明细 / 尺寸的、与图纸
+#: 4 = 2026-10-21 清单照《下单信息表（新）》改了：交货日期、原片要求、价格、彩釉、夹层、中空、铝条颜色 / 做法、粘附框、装U槽
+#: 是新问的——老记录里没有它们，近几天读成了的文件都再读一遍
+READER_REV = 4
+#: 2 那一版的改动只涉及 PDF 与图片（摆正）；3 那一版只涉及交过产品明细 / 尺寸的、与图纸；4 那一版涉及每一份读成了的
 _REV_ORIENT = 2
 _REV_PRODUCTS = 3
+_REV_CHECKLIST = 4
 #: 摆不摆正（`config/inbox.yaml` 的 `ai.auto_orient`，铁律 4）；数据盘那份没有这一格时照这个
 AUTO_ORIENT = True
 #: 一份 PDF 里最多几页扫描页逐页问视觉模型方向（`ai.orient_scan_pages`）；有文字层的页按字的方向判，不花钱
@@ -104,7 +109,7 @@ _ORIENTABLE = (".pdf", ".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"
 STALE_ITEMS = "items"
 STALE_REV = "rev"
 #: 清单里有这几项才把提示词里玻璃那一段交给模型（`config/prompt_inbox.md` 里 `GLASS_MARK` 之后那一段）
-GLASS_KEYS = ("process", "film_type", "coating", "spacer", "gas")
+GLASS_KEYS = ("process", "film_type", "coating", "spacer", "gas", "laminated", "insulated", "temper")
 GLASS_MARK = "<!-- glass -->"
 
 
@@ -527,6 +532,8 @@ def stale(got: dict | None, f: dict, settings: dict | None, *, parsed: bool = Fa
         if rev < _REV_PRODUCTS and not parsed and (str(got.get("origin") or "") == ORIGIN_DRAWING
                                                     or _has_product_items(got)):
             return STALE_REV                # 原先模型只交了第一种产品 / 第一行尺寸；图纸的清单原先由模型逐行抄
+        if rev < _REV_CHECKLIST:
+            return STALE_REV                # 2026-10-21 清单新问了几项（交货日期、原片要求、彩釉……），老记录里没有
         return ""
     if (rev < _REV_ORIENT and str(got.get("note") or "") == NOT_READ_DRAWING_NO_TEXT
             and read_drawings_on(settings)):
@@ -1389,6 +1396,12 @@ def model_evidence(conn: sqlite3.Connection, data: evidence.OrderData, settings:
             if key in owned or (old_items and key in mine) or key in PRODUCT_KEYS:
                 continue
             value = str(it.get("value") or "")
+            if key in MASKED_KEYS:
+                # 只记有没有：值换成「有」、原文片段不留（片段就是那一行单价）
+                yes, no = MASKED_KEYS[key]
+                shown = no if (value == no or value in _NO_WORDS) else yes
+                out.append(Evidence(key, shown, file_id=f.get("id"), by_model=True, norm=shown, **how))
+                continue
             both = coating_aspects(value) if key == "coating" else []
             # 一格里膜系号、膜面都说了：两个侧面各记一条（配置里「Low-E 没写膜系号、膜面」那两样才都算补上）
             for aspect in (both if len(both) > 1 else [aspect_of(key, value)]):

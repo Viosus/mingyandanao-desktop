@@ -79,7 +79,7 @@ def _seven(tmp_path):
     ver = int(inbox_settings().get("spec_version") or 1)
     for fid in (fc, fm, ft):
         sha = conn.execute("SELECT sha256 FROM files WHERE id = ?", (fid,)).fetchone()[0]
-        facts_store.put(conn, sha, {"items": [], "ok": True}, model="m", spec_version=ver)
+        facts_store.put(conn, sha, {"items": [], "ok": True, "rev": ai_read.READER_REV}, model="m", spec_version=ver)
     return conn, oid, loose
 
 
@@ -143,7 +143,7 @@ def test_missing_facts_table_falls_back_to_this_machine(tmp_path):
     conn.execute("DROP TABLE inbox_facts")
     conn.commit()
     assert facts_store.put(conn, sha, {"items": [{"key": "salesman", "value": "张三", "quote": "业务员：张三"}],
-                                       "ok": True}, model="m", spec_version=ver) == "本机"
+                                       "ok": True, "rev": ai_read.READER_REV}, model="m", spec_version=ver) == "本机"
     facts_store.reset_probe()
     res = service.evaluate(conn, oid)
     # 本机那份照用；「只存在这台机器上」「还有 N 份文件没交给 AI 读」两句 2026-10-15 删了（铁律 12 延伸）
@@ -211,7 +211,7 @@ def test_nothing_pending_says_nothing(tmp_path, model):
     ver = int(inbox_settings().get("spec_version") or 1)
     for fid in loose:
         sha = conn.execute("SELECT sha256 FROM files WHERE id = ?", (fid,)).fetchone()[0]
-        facts_store.put(conn, sha, {"items": [], "ok": True}, model="m", spec_version=ver)
+        facts_store.put(conn, sha, {"items": [], "ok": True, "rev": ai_read.READER_REV}, model="m", spec_version=ver)
     got = _round(conn, oid)
     assert [k for k, _v in got] == ["ev", "said"] and got[1][1] == ""
     assert not model

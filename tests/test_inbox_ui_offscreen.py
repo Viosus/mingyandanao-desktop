@@ -66,8 +66,10 @@ def test_groups_rows_and_tooltips(shown):
     assert groups[2].startswith("没收到（") and any(g.startswith("有冲突（") for g in groups)
     # 2026-10-15 起工厂能不能做由 AI 照知识库判：这份临时库里一页公司知识都没有，那一组照实说判断不了
     assert any(g.startswith("工厂能不能做：") and "判断不了" in g for g in groups)
-    sm = panel.row_for("salesman")
+    # 2026-10-21 起业务员可不填：没收到的那一组里是必查的几项（联系人电话、交货日期……）
+    sm = panel.row_for("contact_phone")
     assert sm.text(1) == "未提供" and sm.parent().text(0).startswith("没收到")
+    assert panel.row_for("salesman").parent().text(0).startswith("不用问 / 待定 / 可不填")
     gas = panel.row_for("gas")
     assert gas.parent().text(0).startswith("有冲突") and "R 代表充氩气" in gas.toolTip(1)
     edge = panel.row_for("edge")
@@ -95,7 +97,7 @@ def test_copy_followup_puts_the_list_on_the_clipboard(shown):
     panel.said.connect(said.append)
     assert panel.copy_followup() == "追问清单已复制"
     text = QApplication.clipboard().text()
-    assert "还缺下面这几项" in text and "业务员姓名" in text
+    assert "还缺下面这几项" in text and "交货日期" in text
     assert said == ["追问清单已复制"]
 
 
@@ -159,7 +161,7 @@ def test_scan_evaluates_and_only_recomputes_what_changed(conn, board):
     board.changed.connect(changed.append)
     board.scan([oid])
     text, level, tip = board.chip(oid)
-    assert text.startswith("缺 ") and level == service.LEVEL_MISSING and tip.startswith("收件：")
+    assert text.startswith("缺 ") and level == service.LEVEL_IMPORTANT and tip.startswith("收件：")
     assert board.result(oid) is not None and not board.is_busy()
     n = len(changed)
     board.scan([oid])                                  # 指纹没变：不重算

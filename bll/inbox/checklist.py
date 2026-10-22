@@ -33,6 +33,18 @@
 - **可不填**（`required: false`）：没收到不算缺（原先就是）；**可推断的也不催**（`Tally.to_confirm` 只数有效必答的，
   「待确认 N 项」不数它们，它们照旧摆在「可推断」那一组）；**控制项可不填又没提到时，下游跟着不问**（`_condition`：
   没提飞边就不问飞边图纸，原先挂在待定里）。加工选项缺省可不填，见 `config/inbox.example.yaml` 文件头。
+
+「否 / 是」与「具体」（2026-10-21 用户照《下单信息表（新）》与《必查-从客户那来的信息》：「更改为可直接勾选的是/否，
+是则跳出填空框或其它选项的选择」）：
+- `ItemSpec.no_option`：单选题里「否」那一个选项（`no_option` 没写、选项里有「否」就是它）。有它的项在页签上摆「是 / 否」两颗键；
+  `yes_options` = 其余几个。
+- `ItemSpec.detail`：选了这几个选项要再写一句具体的（「其他」写是什么、「特殊包装」写怎么包、「原片要求：是」写哪家的）。
+  人工答案那一格多一个 `detail`，证据也带（`Evidence.detail`），**值照旧是那个选项**——归一、比冲突、判下游问不问都只看选项，
+  显示的时候接上「：具体」（`_display`）。具体那一句不进 `match_option`：「其他：不打标」里的「不」会被当成否定。
+- `Evidence.blank`：「没写钢不钢」「配置读不出」这种占位的证据（没收齐）不和别的说法比冲突——原先人在页签上答一句「全钢」，
+  就和「没写」那条比成了「有冲突」。
+- `follow_ups(specs, key, option)`：选了这一项的这一个选项之后跟着问的那几项（`when` 里写着它、并且这一个选项落在条件里），
+  再往下一层（马克 → 马克位置）也算；附件类不算（图要人放进文件夹）。页签上点「是」弹的那扇小窗照它摆。
 """
 
 from __future__ import annotations
@@ -81,6 +93,16 @@ class ItemSpec:
     custom: bool = False
     #: 2026-10-14 重要：这一项算缺时卡片状态片标红（`service.LEVEL_IMPORTANT`）。级别在「检查项」窗里按公司改
     important: bool = False
+    #: 2026-10-21 「否」那一个选项（空 = 这一项不是「否 / 是」题）；选了要再写一句具体的那几个选项
+    no_option: str = ""
+    detail: tuple = ()
+
+    @property
+    def yes_options(self) -> tuple:
+        """「是」那一边的几个选项（不是「否 / 是」题时回空）。"""
+        if not self.no_option:
+            return ()
+        return tuple(o for o in self.options if o != self.no_option)
 
 
 @dataclass
@@ -103,6 +125,8 @@ class Evidence:
     norm: str = ""                     # 归一值（比冲突用；空 = 用 value 归一）
     aspect: str = ""                   # 同一项的哪个侧面（铝条：宽度 / 类型）；不同侧面之间不比冲突
     needs: tuple = ()                  # 只收到一半时缺哪几个侧面：((侧面, 名字)…)；都补上了才算收齐
+    detail: str = ""                   # 选项后面那一句具体的（「其他：手工打标」里的「手工打标」，2026-10-21）
+    blank: bool = False                # 占位（「没写钢不钢」「配置读不出」）：只说缺，不和别的说法比冲突
 
 
 @dataclass
@@ -156,17 +180,51 @@ def load_specs(settings: dict) -> list[ItemSpec]:
         except (TypeError, ValueError):
             no = 0
         when = raw.get("when") or {}
+        options = tuple(str(o) for o in (raw.get("options") or []))
+        no_option = str(raw.get("no_option") or ("否" if "否" in options else "")).strip()
+        if no_option not in options:
+            no_option = ""
+        if "detail" in raw:
+            detail = tuple(str(o) for o in (raw.get("detail") or []) if str(o) in options)
+        else:
+            detail = tuple(o for o in options if o.startswith("其他"))
         out.append(ItemSpec(
             key=str(key), no=no, label=str(raw.get("label") or key),
             kind=str(raw.get("kind") or "text"),
-            options=tuple(str(o) for o in (raw.get("options") or [])),
+            options=options,
             required=bool(raw.get("required", True)),
             when={str(k): [str(v) for v in (vs or [])] for k, vs in when.items()} if isinstance(when, dict) else {},
             multi=bool(raw.get("multi", False)),
             hint=str(raw.get("hint") or "").strip(), custom=bool(raw.get("custom", False)),
-            important=raw.get("important") is True))
+            important=raw.get("important") is True, no_option=no_option, detail=detail))
     out.sort(key=lambda s: s.no)          # 稳定排序：同题号（第 3 题三格）保持配置里的先后
     return out
+
+
+def follow_ups(specs, key: str, option: str, *, depth: int = 2) -> list:
+    """选了 `key` 这一项的 `option` 之后跟着问的那几项（`when` 里写着 `key`、`option` 落在条件里），再往下 `depth - 1` 层
+    （下一层不看选的是哪个：那一层还没答）。附件类不算（图要放进文件夹，填不了）。按清单的先后。"""
+    out: list = []
+    level = [(key, option)]
+    seen = {key}
+    for _ in range(max(1, depth)):
+        nxt: list = []
+        for ctrl, picked in level:
+            for s in specs or []:
+                if s.key in seen or ctrl not in (s.when or {}):
+                    continue
+                wanted = s.when.get(ctrl) or []
+                if picked is not None and picked not in wanted:
+                    continue
+                seen.add(s.key)
+                if s.kind != "file":
+                    out.append(s)
+                nxt.append((s.key, None))
+        level = nxt
+        if not level:
+            break
+    order = {s.key: i for i, s in enumerate(specs or [])}
+    return sorted(out, key=lambda s: order.get(s.key, 0))
 
 
 # ---------------------------------------------------------------- 归一
@@ -243,6 +301,7 @@ def _overlap(a: Evidence, b: Evidence) -> bool:
 def _conflicts(spec: ItemSpec, evs: list[Evidence], norms: dict[int, str]) -> bool:
     if spec.kind == "file":
         return False            # 附件类只看有没有：「合同价表 2 档」与「料单 3 行」是两份来源，不是两种说法
+    evs = [e for e in evs if not e.blank]
     for i, a in enumerate(evs):
         for b in evs[i + 1:]:
             if spec.multi and not _overlap(a, b):
@@ -269,7 +328,10 @@ def _display(spec: ItemSpec, evs: list[Evidence], synonyms: dict | None = None,
         norm = evidence_norm(spec, ev, synonyms or {}, negations)
         if spec.kind == "choice" and norm in spec.options:
             text = norm                     # 单选题写问卷上的选项名，原文碎词进出处与原文片段
-        key = f"{ev.aspect}|{norm}"
+        detail = str(ev.detail or "").strip()
+        if detail:
+            text = f"{text}：{detail}"      # 「其他：手工打标」（2026-10-21）；归一、比冲突只看选项
+        key = f"{ev.aspect}|{norm}|{detail}"
         if key not in shown:
             order.append(key)
             shown[key] = text
@@ -280,9 +342,9 @@ def _display(spec: ItemSpec, evs: list[Evidence], synonyms: dict | None = None,
             whole.add(key)
     if spec.kind != "choice":
         # 文字项一边包含另一边算同一个意思（见文件头），只留长的那个
-        norms = {k: k.split("|", 1)[1] for k in order}
+        norms = {k: k.split("|")[1] for k in order}
         order = [k for k in order if not any(
-            o != k and o.split("|", 1)[0] == k.split("|", 1)[0] and norms[k] and norms[k] in norms[o]
+            o != k and o.split("|")[0] == k.split("|")[0] and norms[k] and norms[k] in norms[o]
             and len(norms[o]) > len(norms[k]) for o in order)]
     out = []
     for key in order:
@@ -356,8 +418,10 @@ def _resolve_one(spec: ItemSpec, evs: list[Evidence], answer: dict, synonyms: di
 
     evs = list(evs)
     if mode == "fill" and answered:
-        evs.append(Evidence(key=spec.key, value=answered, kind=MANUAL,
-                            source=_answer_source(answer)))
+        detail = str(answer.get("detail") or "").strip()
+        evs.append(Evidence(key=spec.key, value=answered, kind=MANUAL, source=_answer_source(answer),
+                            detail=detail if spec.kind == "choice" else "",
+                            norm=answered if (detail and spec.kind == "choice" and answered in spec.options) else ""))
 
     strong = [e for e in evs if e.kind in (RECEIVED, MANUAL)]
     rules = [e for e in evs if e.kind == INFERRED and not e.fallback]

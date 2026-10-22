@@ -257,7 +257,8 @@ def test_old_failures_are_read_again_once_and_new_ones_are_final(tmp_path, monke
                     spec_version=ver)
     facts_store.put(conn, ai_read.fact_key(final), {"items": [], "note": "模型这次没有按格式回答", "ok": False,
                                                      "final": True}, model="m", spec_version=ver)
-    facts_store.put(conn, ai_read.fact_key(good), {"items": [], "note": "", "ok": True}, model="m",
+    facts_store.put(conn, ai_read.fact_key(good), {"items": [], "note": "", "ok": True, "rev": ai_read.READER_REV},
+                    model="m",
                     spec_version=ver)
     data = evidence.load(conn, oid)
     # `_seven` 里那张 DWG 2026-10-11 起也排进待读（图纸也交给 AI 读），这条看的是「没读成」那几份，把它滤掉

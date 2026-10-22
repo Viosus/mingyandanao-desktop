@@ -182,6 +182,9 @@ DATA_LABELS["parseTargetCurrent"] = (
     "解析入库「挂到哪一单」窗：「当前锁定的这一单：」+ 那一单的合同号与项目（数据）")
 DATA_LABELS["inboxInferred"] = (
     "AI收件箱补答小窗：「推断的值：」+ 模型从文件里读出来的那个值（数据；erpf-a1 的窗）")
+DATA_LABELS["inboxChoiceValue"] = (
+    "AI收件箱页签「值」那一格直接勾的键后面（2026-10-21）：这一行原来的值——推断的、几份资料各写的、人填的「其他：…」"
+    "（数据）；没收到的那一行不写")
 DATA_LABELS.update(_names(
     "footerStats footerClock footerRingText alarmText navBadge switcherNote eyeDockNote eyeDockTitle eyeNewFolderNote",
     "壳层：底栏统计与时钟、上传进度、状态 / 报警 / 结果那一格、侧栏阶段角标的计数、"

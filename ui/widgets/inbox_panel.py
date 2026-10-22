@@ -23,26 +23,50 @@
 - 「从哪来」那一格：被放过的写「按规则「…」」或「人工（谁）」；悬停接上 `rule_notes`（按哪条规则、谁几号确认、
   理由、这一单人工判的、待审核的、要等哪一项定下来——都是数据）。`_signature` 带上这几格，判完之后状态与值都没变，
   不带的话页签不重摆，人看到的就是点了没反应。
+
+直接勾（2026-10-21 用户在截图上批的：「更改为可直接勾选的是/否，是则跳出填空框或其它选项的选择」）：
+- 单选题没着落（没收到 / 没收齐 / 有冲突 / 可推断 / 人工填的 / 已确认）那一行，「值」那一格摆键（`_ChoiceCell`）：
+  「否 / 是」题（`ItemSpec.no_option`）摆「是」「否」两颗；别的选项不多于 `_CHIPS_MAX` 个的一个选项一颗；再多是一个下拉。
+  人填过 / 确认过的那一个亮着（toggle 键的 `toggleActive`）。文件里读到的（已收到）照旧只摆字。
+- 点「否」/ 点一个不用再写什么的选项：当场记下（可推断的、点的正好是推断的那一个 = 确认推断）。
+- 点「是」/ 点一个要写具体的、或后面跟着要问几项的选项：弹 `InboxPickDialog`——几个「是」的选项挑一个、
+  选了「其他」写是什么、跟着的那几项（`checklist.follow_ups`：选了这一个之后才问的，比如钢化之后的马克、夹层之后的胶片）
+  一起填，点「保存」一次记下（`answers_requested`）。窗里**一格都不预填**（铁律 3），空着的就是没填。
+- 键与下拉都在 `_ROLE` 那份数据之外另记在 `_cells`（测试从 `tests/probes_inbox.py` 取）；那一行原来的字（「未提供」、可推断的值）照旧在
+  `text(1)` 里、字色透明——复制、读屏、测试看的仍是它。
 """
 
 from __future__ import annotations
 
+import re
+
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QBrush, QColor, QFont
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QMenu,
-                               QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                               QPushButton, QSizePolicy, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from bll.widgets.theme import T
-from ui.styles.loader import set_btn_role, wire_button_cursors
+from ui.styles.loader import refresh_style, set_btn_role, wire_button_cursors
 from ui.widgets.busy_spinner import BusySpinner
 from ui.widgets.line_icons import IconButton
-from ui.widgets.tips import bare_placeholder, item_data_tip
+from ui.widgets.tips import bare_placeholder, data_tip, item_data_tip
 
 _ROLE = Qt.ItemDataRole.UserRole
 _COLUMNS = ("项", "值", "从哪来")
 
 #: 能补答的状态
 _ASKABLE = ("missing", "partial", "conflict", "inferred", "manual", "confirmed")
+#: 「值」那一格摆键直接勾的状态（2026-10-21）：同能补答的
+_INLINE = _ASKABLE
+#: 选项不多于这么多个一个选项一颗键；再多是一个下拉（「否 / 是」题恒是两颗）
+_CHIPS_MAX = 3
+#: 键上的名字去掉问卷上那半句（「是（附图纸）」→「是」，「我司送货（附位置）」→「我司送货」）
+_OPTION_NOTE_RE = re.compile(r"（(?:附|提供|需提供)[^）]*）$")
+
+
+def option_name(option: str) -> str:
+    """一个选项在键上叫什么。"""
+    return _OPTION_NOTE_RE.sub("", str(option or "")).strip() or str(option or "")
 
 
 def _group_key(text: str) -> str:
@@ -77,6 +101,12 @@ def _signature(result, ai_said: str) -> tuple:
     rv_sig = (rv.summary, rv.note, tuple(rv.missing),
               tuple((r.no, r.size, r.name, r.status, tuple(r.reasons)) for r in rv.rows)) if rv is not None else None
     return (result.order_id, result.summary(), items, cap_sig, tuple(result.notes), ai_said, products, rv_sig)
+
+
+def _inline(res) -> bool:
+    """这一行在「值」那一格摆键直接勾吗：单选题、有选项、状态没着落或是人答的。"""
+    spec = res.spec
+    return spec.kind == "choice" and bool(spec.options) and res.status in _INLINE
 
 
 def _sources(evidences) -> str:
@@ -115,6 +145,190 @@ def _rule_ref(res) -> int | None:
             if rid is not None and int(rid) > 0:
                 return int(rid)
     return None
+
+
+class _ChoiceCell(QWidget):
+    """「值」那一格的键（2026-10-21）：「否 / 是」两颗、几个选项各一颗、或一个下拉；后面跟着这一行原来的值（数据）。
+    点了什么发 `picked`（选项原文；点「是」发 `YES`），记不记、弹不弹窗由页签定。"""
+
+    YES = "\x00yes"
+    picked = Signal(str)
+
+    def __init__(self, spec, values: tuple, shown: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("inboxChoiceCell")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, T.px(2), 0, T.px(2))
+        row.setSpacing(T.px(4))
+        self.buttons: dict = {}
+        self.combo: QComboBox | None = None
+        values = tuple(values or ())
+        if spec.no_option:
+            yes_on = bool(values) and all(v in spec.yes_options for v in values)
+            for label, sent, on in (("是", self.YES, yes_on), ("否", spec.no_option, values == (spec.no_option,))):
+                row.addWidget(self._button(label, sent, on))
+        elif len(spec.options) <= _CHIPS_MAX:
+            for opt in spec.options:
+                row.addWidget(self._button(option_name(opt), opt, values == (opt,)))
+        else:
+            combo = QComboBox()
+            combo.setObjectName("inboxChoiceCombo")
+            combo.addItem("", "")
+            for opt in spec.options:
+                combo.addItem(option_name(opt), opt)
+            if len(values) == 1 and values[0] in spec.options:
+                combo.setCurrentIndex(list(spec.options).index(values[0]) + 1)
+            combo.activated.connect(lambda i: self._on_combo(i))
+            self.combo = combo
+            row.addWidget(combo)
+        lit = [name for name, btn in self.buttons.items() if btn.property("toggleActive")]
+        if shown and shown not in lit and (self.combo is None or shown != self.combo.currentText()):
+            # 后面跟着这一行原来的值（推断的、几份资料各写的、人填的「其他：…」）；和亮着的那一颗一样就不重复写。
+            # 放不下就截掉、不挤键（全文在悬停里）
+            value = QLabel(shown)
+            value.setObjectName("inboxChoiceValue")
+            value.setTextFormat(Qt.TextFormat.PlainText)
+            value.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            value.setMinimumWidth(0)
+            data_tip(value, shown)
+            row.addWidget(value, stretch=1)
+        else:
+            row.addStretch(1)
+        wire_button_cursors(self)
+
+    def _button(self, label: str, sent: str, on: bool) -> QPushButton:
+        btn = QPushButton(label)
+        btn.setObjectName("inboxChoiceButton")
+        set_btn_role(btn, "toggle")
+        btn.setProperty("toggleActive", bool(on))
+        refresh_style(btn)
+        btn.clicked.connect(lambda _c=False, v=sent: self.picked.emit(v))
+        self.buttons[label] = btn
+        return btn
+
+    def _on_combo(self, index: int) -> None:
+        opt = self.combo.itemData(index) if self.combo is not None else ""
+        if opt:
+            self.picked.emit(str(opt))
+
+
+class InboxPickDialog(QDialog):
+    """点了「是」、或点了一个要写具体的 / 后面跟着要问几项的选项（2026-10-21）：几个选项挑一个、写具体的、跟着的几项一起填。
+    **一格都不预填**（铁律 3）。`exec()` 之后看 `action`（save / 空串）与 `picks()`。
+
+    `choices`：能选的那几个选项（「是」那一边的、或人点的那一个）；`follow`：{选项: [跟着问的项 ItemSpec…]}。"""
+
+    def __init__(self, parent: QWidget | None, *, spec, choices, follow: dict, preset: str = "") -> None:
+        super().__init__(parent)
+        self.setObjectName("inboxPickDialog")
+        self.setWindowTitle(f"填写：{spec.label}")
+        self.setModal(True)
+        self.setMinimumWidth(T.px(420))
+        self.action = ""
+        self._spec = spec
+        self._choices = tuple(choices)
+        self._follow = {k: list(v) for k, v in (follow or {}).items()}
+        v = QVBoxLayout(self)
+        v.setContentsMargins(T.px(20), T.px(18), T.px(20), T.px(16))
+        v.setSpacing(T.px(10))
+        self._option = None
+        if len(self._choices) > 1:
+            self._option = QComboBox()
+            self._option.setObjectName("inboxPickOption")
+            for opt in self._choices:
+                self._option.addItem(option_name(opt), opt)
+            if preset in self._choices:
+                self._option.setCurrentIndex(self._choices.index(preset))
+            self._option.currentIndexChanged.connect(self._sync)
+            v.addWidget(self._row(spec.label, self._option))
+        self._detail = QLineEdit()
+        self._detail.setObjectName("inboxPickDetail")
+        self._detail_row = self._row("内容", self._detail)
+        v.addWidget(self._detail_row)
+        #: 跟着问的那几项：键 → (那一行, 输入框)；同一项在几个选项下面都有时只摆一份
+        self._fields: dict = {}
+        for opt in self._choices:
+            for child in self._follow.get(opt, []):
+                if child.key in self._fields:
+                    continue
+                if child.kind == "choice" and child.options:
+                    field = QComboBox()
+                    field.addItem("", "")
+                    for o in child.options:
+                        field.addItem(option_name(o), o)
+                else:
+                    field = QLineEdit()
+                field.setObjectName(f"inboxPick_{child.key}")
+                row = self._row(child.label, field)
+                self._fields[child.key] = (row, field)
+                v.addWidget(row)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        cancel = QPushButton("取消")
+        set_btn_role(cancel, "muted")
+        cancel.clicked.connect(self.reject)
+        buttons.addWidget(cancel)
+        save = QPushButton("保存")
+        set_btn_role(save, "primary")
+        save.setObjectName("inboxPickSave")
+        save.clicked.connect(self._save)
+        save.setDefault(True)
+        buttons.addWidget(save)
+        v.addLayout(buttons)
+        self._save_btn = save
+        self._detail.textChanged.connect(self._sync)
+        self._sync()
+        wire_button_cursors(self)
+
+    @staticmethod
+    def _row(label: str, field: QWidget) -> QWidget:
+        box = QWidget()
+        h = QHBoxLayout(box)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(T.px(8))
+        name = QLabel(label)
+        name.setTextFormat(Qt.TextFormat.PlainText)
+        name.setMinimumWidth(T.px(110))
+        h.addWidget(name)
+        h.addWidget(field, stretch=1)
+        return box
+
+    def option(self) -> str:
+        if self._option is not None:
+            return str(self._option.currentData() or "")
+        return self._choices[0] if self._choices else ""
+
+    def _sync(self, *_a) -> None:
+        opt = self.option()
+        wants_detail = opt in self._spec.detail
+        self._detail_row.setVisible(wants_detail)
+        shown = {c.key for c in self._follow.get(opt, [])}
+        for key, (row, _field) in self._fields.items():
+            row.setVisible(key in shown)
+        # 「其他」没写是什么：保存灰着（一个「其他」记下去等于没答）
+        self._save_btn.setEnabled(bool(opt) and (not wants_detail or bool(self._detail.text().strip())))
+
+    def field_keys(self) -> list:
+        """现在摆着的跟着问的那几项（键）。"""
+        return [k for k, (row, _f) in self._fields.items() if not row.isHidden()]
+
+    def picks(self) -> dict:
+        """{项的键: (值, 具体)}：这一项选的那个选项（选了要写具体的带上那一句）+ 摆着的、填了的跟着问的几项。"""
+        opt = self.option()
+        out = {self._spec.key: (opt, self._detail.text().strip() if opt in self._spec.detail else "")}
+        for key in self.field_keys():
+            _row, field = self._fields[key]
+            value = str(field.currentData() or "") if isinstance(field, QComboBox) else field.text().strip()
+            if value:
+                out[key] = (value, "")
+        return out
+
+    def _save(self) -> None:
+        if not self._save_btn.isEnabled():
+            return
+        self.action = "save"
+        self.accept()
 
 
 class InboxAnswerDialog(QDialog):
@@ -233,6 +447,8 @@ class InboxPanel(QWidget):
     # 一句话写规则（2026-10-18，`bll/inbox/plain`）：那一句交给资源页去翻译；人看过程序读到的那一句、点「存」才存
     say_requested = Signal(str)              # 一句话原文
     say_confirmed = Signal(object)           # 人点了「存」：`plain.Draft`
+    # 直接勾（2026-10-21）：「是」那扇小窗点了保存 / 选了一个要带具体的选项——{项的键: (值, 具体)} 一次记下
+    answers_requested = Signal(object)
 
     #: 测试缝：False = 补答小窗不 exec，改由 `answer_hook(dialog)` 决定（离屏用例用）
     exec_dialogs = True
@@ -246,6 +462,10 @@ class InboxPanel(QWidget):
         self.excuse_hook = None
         #: 资源页给的：项的键 → 「不算缺」小窗要的数据（`InboxExcuseDialog` 的关键字参数）。不给就只有「只这一单」
         self.excuse_context = None
+        #: 测试缝（同 `answer_hook`）：`exec_dialogs=False` 时「是」那扇小窗交给它替人填、点保存
+        self.pick_hook = None
+        #: 「值」那一格摆的键：项的键 → `_ChoiceCell`（重摆时整份换掉）
+        self._cells: dict = {}
         col = QVBoxLayout(self)
         col.setContentsMargins(0, T.px(8), 0, 0)
         col.setSpacing(T.px(8))
@@ -338,7 +558,8 @@ class InboxPanel(QWidget):
         header = self._tree.header()
         header.setStretchLastSection(True)
         self._tree.setColumnWidth(0, T.px(170))
-        self._tree.setColumnWidth(1, T.px(260))
+        # 「值」那一格要摆下三颗选项键（2026-10-21：260 时「工厂装柜」被截掉一半）
+        self._tree.setColumnWidth(1, T.px(300))
         col.addWidget(self._tree, stretch=1)
         self.show_empty("")
 
@@ -432,6 +653,7 @@ class InboxPanel(QWidget):
                 if sub.childCount():
                     expanded[_group_key(sub.text(0))] = sub.isExpanded()
         self._tree.clear()
+        self._cells = {}
         pieces = list(getattr(result, "products", None) or ())
         # 工艺审核与工厂能不能做摆在最上面（2026-10-20 用户：「工艺审查的结果并没有显示」——原先排在几组清单之后，
         # 三四十行以下，页签露出来的那一截里根本看不到）
@@ -489,6 +711,8 @@ class InboxPanel(QWidget):
             it.setForeground(0, red)
             it.setForeground(1, red)
         self._product_rows(it, res.spec.key, pieces, expanded or {})
+        if _inline(res):
+            self._choice_cell(it, res, tip)
         file_id = next((e.file_id for e in res.evidences if e.file_id), None)
         it.setData(0, _ROLE, {"key": res.spec.key, "status": res.status, "file_id": file_id,
                               "shown": res.value, "label": res.spec.label, "kind": res.spec.kind,
@@ -498,6 +722,18 @@ class InboxPanel(QWidget):
                               "waived": bool(getattr(res, "waived_by", "")),
                               "asked": bool(getattr(res, "asked_by", "")),
                               "rule_ref": _rule_ref(res)})
+
+    def _choice_cell(self, it: QTreeWidgetItem, res, tip: str) -> None:
+        """「值」那一格摆键（2026-10-21）。那一行原来的字留在 `text(1)` 里、字色透明（复制、读屏、测试照旧看它）；
+        没收到的不在键后面再写「未提供」（键都没亮就是没答）。"""
+        shown = "" if res.status == "missing" else str(res.value or "")
+        values = tuple(res.values or ()) if res.status in ("manual", "confirmed") else ()
+        cell = _ChoiceCell(res.spec, values, shown)
+        data_tip(cell, tip)
+        cell.picked.connect(lambda opt, key=res.spec.key: self.choose(key, opt))
+        it.setForeground(1, QBrush(QColor(0, 0, 0, 0)))
+        self._tree.setItemWidget(it, 1, cell)
+        self._cells[res.spec.key] = cell
 
     def _product_rows(self, it: QTreeWidgetItem, key: str, pieces, expanded: dict) -> None:
         """「产品明细」下面一种产品一行、「尺寸」下面一行尺寸一行（2026-10-14 用户：「全部产品都读出来，然后在 ai 收件箱里
@@ -677,6 +913,45 @@ class InboxPanel(QWidget):
         if action == "excuse":
             self.excuse(key)
         return action
+
+    def choose(self, key: str, option: str) -> str:
+        """「值」那一格点了一下（2026-10-21）：`option` 是选项原文，点「是」是 `_ChoiceCell.YES`。
+        不用再写什么、后面也不跟着问的：当场记下（可推断、点的正好是推断的那一个 = 确认推断）；否则弹「是」那扇小窗。
+        返回做了什么：fill / confirm / save（小窗里保存了）/ 空串（取消了、或这一项不在页签上）。"""
+        from bll.inbox import checklist
+
+        res = self._result
+        row = next((r for r in (res.items if res is not None else []) if r.spec.key == key), None)
+        if row is None:
+            return ""
+        spec = row.spec
+        choices = spec.yes_options if option == _ChoiceCell.YES else (option,)
+        choices = tuple(c for c in choices if c in spec.options)
+        if not choices:
+            return ""
+        settled = {r.spec.key for r in res.items if r.status in checklist.SETTLED}
+        specs = [r.spec for r in res.items]
+        follow = {c: [f for f in checklist.follow_ups(specs, key, c) if f.key not in settled] for c in choices}
+        if len(choices) == 1 and choices[0] not in spec.detail and not follow[choices[0]]:
+            value = choices[0]
+            if row.status == "inferred" and tuple(row.values or ()) == (value,):
+                self.confirm_requested.emit(key, row.value)
+                return "confirm"
+            self.fill_requested.emit(key, value)
+            return "fill"
+        current = tuple(row.values or ())
+        preset = current[0] if len(current) == 1 and current[0] in choices else ""
+        dlg = InboxPickDialog(self, spec=spec, choices=choices, follow=follow, preset=preset)
+        if self.exec_dialogs:
+            dlg.exec()
+        elif self.pick_hook is not None:
+            self.pick_hook(dlg)
+        picks = dlg.picks() if dlg.action == "save" else None
+        dlg.deleteLater()
+        if not picks:
+            return ""
+        self.answers_requested.emit(picks)
+        return "save"
 
     def excuse(self, key: str) -> str:
         """「不算缺…」：弹「不算缺」小窗（`InboxExcuseDialog`），人点了「确定」就把选择发出去（`excuse_requested`）。

@@ -45,6 +45,11 @@ def _order(tmp_path, rows):
     return conn, oid
 
 
+def _important_missing(res) -> set:
+    """算缺的「重要」项（2026-10-21 起交货日期、原片要求、价格……也是重要的，这几份只看尺寸在不在里面）。"""
+    return {r.spec.key for r in res.items if r.counts_as_missing and r.spec.important}
+
+
 def _ai_file(conn, oid, name, items, *, transcribed=False):
     """一份读后记录已经存好的文件（不调模型）。"""
     fid = add_file(conn, oid, name, kind="pdf")
@@ -67,7 +72,7 @@ def test_one_row_without_height_makes_sizes_partial_and_red(tmp_path) -> None:
     res = service.evaluate(conn, oid, plant={})
     sizes = item(res, "sizes")
     assert sizes.status == PARTIAL and sizes.value == "4 / 5 行有宽高" and sizes.note == "1 行没写宽高"
-    assert res.tally.important_missing == 1 and res.chip()[1] == service.LEVEL_IMPORTANT
+    assert "sizes" in _important_missing(res) and res.chip()[1] == service.LEVEL_IMPORTANT
 
 
 def test_one_row_without_quantity_is_caught_too(tmp_path) -> None:
@@ -75,7 +80,7 @@ def test_one_row_without_quantity_is_caught_too(tmp_path) -> None:
     res = service.evaluate(conn, oid, plant={})
     sizes = item(res, "sizes")
     assert sizes.status == PARTIAL and sizes.value == "5 行都有宽高" and sizes.note == "1 行没写数量"
-    assert res.tally.important_missing == 1
+    assert "sizes" in _important_missing(res)
     # 两样都缺的行、各缺一样的行：两句都说
     conn, oid = _order(tmp_path / "b", [OK_ROW] * 3 + [(FULL, None, 800, 1), (FULL, 1200, 800, None)])
     sizes = item(service.evaluate(conn, oid, plant={}), "sizes")
@@ -131,7 +136,7 @@ def test_model_read_sizes_with_one_bare_row_are_partial(tmp_path) -> None:
     res = service.evaluate(conn, oid, plant={})
     sizes = item(res, "sizes")
     assert sizes.status == PARTIAL and sizes.note == "1 行没写宽高" and sizes.value == "5 行尺寸（1 行没写宽高）"
-    assert res.tally.important_missing == 1 and res.chip()[1] == service.LEVEL_IMPORTANT
+    assert "sizes" in _important_missing(res) and res.chip()[1] == service.LEVEL_IMPORTANT
     # 扫描件（模型抄的字）照旧只算可推断，没写的那一行写在值里
     conn = new_db(tmp_path / "scan")
     oid = add_order(conn)

@@ -66,7 +66,8 @@ def test_refresh_puts_a_chip_on_every_listed_card(page):
     page.refresh()
     a = _card(page, page.ids["A"])
     b = _card(page, page.ids["B"])
-    assert a.status.startswith("缺 ") and a.status_level == "warn"
+    # 2026-10-21 起交货日期、原片要求、价格……是大字必查的（重要）：这一单缺着，红字
+    assert a.status.startswith("缺 ") and a.status_level == "alarm"
     assert "收件：" in a.tooltip
     assert b.status == "未上传文件" and b.status_level == "warn"   # 什么都没放的那一单不数缺几项（2026-10-05）
     assert len(a.copy_values) == 8                     # 「复制全部信息」那 8 格不带状态片
@@ -94,20 +95,33 @@ def test_answering_updates_the_card_in_place_and_keeps_the_selection(page):
     grid.selectionModel().select(page._folder_model.index(b_row, 0),   # noqa: SLF001
                                  grid.selectionModel().SelectionFlag.Select)
     page.enter_folder(page.ids["A"])
-    page._inbox_panel.fill_requested.emit("salesman", "张三")         # noqa: SLF001
-    assert page._hint.text() == "已记下「业务员姓名」：张三"           # noqa: SLF001
+    # 2026-10-21 起业务员可不填（不算缺），拿必查的「联系人电话」来答
+    page._inbox_panel.fill_requested.emit("contact_phone", "王总 13800000000")         # noqa: SLF001
+    assert page._hint.text() == "已记下「联系人电话」：王总 13800000000"           # noqa: SLF001
     after = _card(page, page.ids["A"]).status
     n_before, n_after = int(before.split()[1]), int(after.split()[1])
     assert n_after == n_before - 1
     # 只换了那一张（replace_item），网格没重置：人选着的 B 还选着
     assert any(it.key == page.ids["B"] for it in grid.selected_items())
-    assert page._inbox_panel.row_for("salesman").text(1) == "张三"    # noqa: SLF001
+    assert page._inbox_panel.row_for("contact_phone").text(1) == "王总 13800000000"    # noqa: SLF001
     from bll.store import db
 
     conn = db.connect()
     row = conn.execute("SELECT action, new_value FROM change_log ORDER BY id DESC").fetchone()
     conn.close()
-    assert (row["action"], row["new_value"]) == ("inbox_answer", "张三")
+    assert (row["action"], row["new_value"]) == ("inbox_answer", "王总 13800000000")
+
+
+def test_the_yes_window_saves_several_items_at_once(page):
+    """页签上点「是」那扇小窗保存（2026-10-21）：几项一次记下、当场重算，提示条一句说全。"""
+    page.refresh()
+    page.enter_folder(page.ids["A"])
+    panel = page._inbox_panel        # noqa: SLF001
+    panel.answers_requested.emit({"frit": ("是", ""), "frit_color": ("白色", "")})
+    assert page._hint.text() == "已记下「彩釉：是」；「彩釉油墨颜色：白色」"           # noqa: SLF001
+    res = panel.result()
+    assert {r.spec.key: r.status for r in res.items if r.spec.key in ("frit", "frit_color")} == {
+        "frit": "manual", "frit_color": "manual"}
 
 
 def test_scope_view_hides_the_inbox_tab(page):

@@ -30,13 +30,15 @@ from bll.ai.llm_client import ChatResult  # noqa: E402
 from bll.auth import caps  # noqa: E402
 from bll.auth.service import Identity  # noqa: E402
 from bll.inbox import ai_read, checklist, custom_items, policy, products, service  # noqa: E402
-from bll.inbox.checklist import INFERRED, MISSING, NOT_NEEDED, RECEIVED  # noqa: E402
+from bll.inbox.checklist import INFERRED, MISSING, NOT_NEEDED, PENDING, RECEIVED  # noqa: E402
 from bll.inbox.config import LEGACY_ITEMS, inbox_settings  # noqa: E402
 from bll.knowledge.model import Page  # noqa: E402
 from tests.inbox_builders import add_contract, add_file, add_material, add_order, item, new_db  # noqa: E402
 
-#: 2026-10-14 起缺省可不填的加工选项
-_OPTIONAL = ("edge", "shape", "cnc", "mark", "heat_soak", "fly_edge", "gas", "sealant", "seal_depth")
+#: 缺省可不填的（2026-10-14 起加工选项可不填；2026-10-21 起照《必查-从客户那来的信息》：小字的选项与两份表上都没有的几项。
+#: 形状、磨边、钻铣是大字必查的，回到必答而且重要）
+_OPTIONAL = ("mark", "heat_soak", "fly_edge", "gas", "sealant", "seal_depth", "spacer_color", "spacer_method",
+             "adhesive_frame", "u_channel", "salesman", "invoice_info", "coating", "process")
 
 
 @pytest.fixture(autouse=True)
@@ -71,7 +73,7 @@ def test_template_levels():
     specs = {s.key: s for s in checklist.load_specs(inbox_settings())}
     for key in _OPTIONAL:
         assert specs[key].required is False, key
-    for key in ("product_detail", "sizes", "process"):
+    for key in ("product_detail", "sizes", "temper", "laminated", "insulated", "shape", "edge", "cnc"):
         assert specs[key].important and specs[key].required, key
     # 跟着的图纸项照旧必答（父项答了「是（附图纸）」才问，那时图没来是真缺）
     for key in ("shape_drawing", "cnc_drawing", "fly_edge_drawing", "mark_drawing"):
@@ -79,7 +81,11 @@ def test_template_levels():
 
 
 def test_legacy_snapshot_differs_from_the_template_only_in_the_level():
-    tmpl = inbox_settings()["items"]
+    """`LEGACY_ITEMS` 是 2026-10-14 之前那几项的原样：和 2026-10-20 那份模板（`tests/fixtures/`）只差级别。"""
+    import yaml
+
+    frozen = Path(__file__).parent / "fixtures" / "inbox_template_20261020.yaml"
+    tmpl = yaml.safe_load(frozen.read_text(encoding="utf-8"))["items"]
     for key, old in LEGACY_ITEMS.items():
         now = {k: v for k, v in tmpl[key].items() if k not in ("required", "important")}
         assert now == {k: v for k, v in old.items() if k != "required"}, key
@@ -104,12 +110,15 @@ def test_a_frozen_copy_of_the_old_template_does_not_override_the_new_defaults():
 def test_processing_options_are_not_missing_and_followers_are_not_asked(tmp_path):
     conn, oid = _hollow(tmp_path)
     res = _evaluate(conn, oid)
-    for key in ("fly_edge", "sealant", "seal_depth", "heat_soak", "shape", "cnc"):
+    for key in ("fly_edge", "sealant", "seal_depth", "heat_soak"):
         r = item(res, key)
         assert r.status in (MISSING, NOT_NEEDED) and not r.counts_as_missing, key
     fly = item(res, "fly_edge_drawing")
     assert fly.status == NOT_NEEDED and "没提到" in fly.note
-    assert item(res, "shape_drawing").status == NOT_NEEDED
+    # 2026-10-21 起形状、钻铣是大字必查的：没提到就算缺（重要），它们的图等它们定下来
+    for key in ("shape", "cnc"):
+        assert item(res, key).counts_as_missing and item(res, key).spec.important, key
+    assert item(res, "shape_drawing").status == PENDING
     # 没提均质就不推「否」（可不填的不催）
     assert not [e for e in item(res, "heat_soak").evidences if e.kind == INFERRED]
     # 12A → 不充气照旧推（那是读到了配置），摆在可推断里，但「待确认」不数它
@@ -143,13 +152,23 @@ def test_an_important_item_missing_turns_the_chip_red(tmp_path):
     assert text == f"缺 {res.tally.missing} 项" and level == service.LEVEL_IMPORTANT
     assert f"（重要 {res.tally.important_missing}）" in res.summary()
     follow = res.followup_text().splitlines()
-    assert follow[1].startswith("1. 尺寸") and follow[1].endswith("（重要）")
+    sizes = [ln for ln in follow if ". 尺寸" in ln]
+    assert sizes and sizes[0].endswith("（重要）")
+    # 重要的排在前面（编号接着往下数），必答的「是否有返利」在它们后面
+    assert follow.index(sizes[0]) < follow.index(next(ln for ln in follow if "是否有返利" in ln))
 
 
-def test_only_unimportant_items_missing_stays_orange(tmp_path):
+def test_only_unimportant_items_missing_stays_yellow(tmp_path):
+    """重要的都有了、只缺必答的（返利）：黄字。"""
+    from bll.inbox.checklist import Evidence
+
     conn, oid = _hollow(tmp_path)
-    res = _evaluate(conn, oid)
-    assert res.tally.missing and not res.tally.important_missing
+    given = [Evidence(k, v, source="下单资料") for k, v in (
+        ("delivery_date", "2026-10-30"), ("contact_phone", "王总 13800000000"), ("raw_glass", "否"),
+        ("price", "有"), ("shape", "否"), ("cnc", "否"), ("frit", "否"))]
+    res = _evaluate(conn, oid, model_evidence=given)
+    assert res.tally.missing and not res.tally.important_missing, [r.spec.key for r in res.items
+                                                                   if r.counts_as_missing]
     assert res.chip() == (f"缺 {res.tally.missing} 项", service.LEVEL_MISSING)
 
 
@@ -209,19 +228,19 @@ def test_levels_are_applied_on_the_checklist_and_listed_in_the_window():
     base = _base()
     pages = [_page(_level_body("充气（gas）", "重要"), 3), _page(_level_body("封胶（sealant）", "必答"), 4),
              _page(_level_body("业务员姓名（salesman）", "可不填"), 5),
-             _page(_level_body("磨边（edge）", "重要"), 6, status="pending")]
+             _page(_level_body("飞边（fly_edge）", "重要"), 6, status="pending")]
     layer = custom_items.build_layer(pages, base)
     assert {lv.key: lv.level for lv in layer.levels} == {"gas": "重要", "sealant": "必答", "salesman": "可不填"}
-    assert [lv.key for lv in layer.pending_levels] == ["edge"]
+    assert [lv.key for lv in layer.pending_levels] == ["fly_edge"]
     eff = custom_items.apply(base, layer)
     specs = {s.key: s for s in checklist.load_specs(eff)}
     assert specs["gas"].required and specs["gas"].important
     assert specs["sealant"].required and not specs["sealant"].important
     assert not specs["salesman"].required
-    assert not specs["edge"].required                # 待确认的不生效
+    assert not specs["fly_edge"].required            # 待确认的不生效
     rows = {r.key: r for r in custom_items.rows_of(base, layer)}
     assert (rows["gas"].level, rows["gas"].status, rows["gas"].level_ref) == ("重要", custom_items.ST_LEVELED, "rule:3")
-    assert rows["edge"].status == custom_items.ST_LEVEL_PENDING and rows["edge"].level == "可不填"
+    assert rows["fly_edge"].status == custom_items.ST_LEVEL_PENDING and rows["fly_edge"].level == "可不填"
     assert rows["sizes"].level == "重要" and rows["sizes"].level_ref == ""
 
 
@@ -554,9 +573,10 @@ def test_names_that_are_not_glass_configs_add_nothing(tmp_path):
 def test_old_records_with_product_rows_are_read_again():
     got = {"ok": True, "rev": 2, "items": [{"key": "sizes", "value": "1200×800", "quote": "1200×800"}]}
     assert ai_read.stale(got, {"src_path": "下单资料.docx"}, inbox_settings()) == ai_read.STALE_REV
-    assert ai_read.stale(got, {"src_path": "x.xls"}, inbox_settings(), parsed=True) == ""
+    assert ai_read.stale(dict(got, rev=ai_read.READER_REV), {"src_path": "x.xls"}, inbox_settings(), parsed=True) == ""
     plain = {"ok": True, "rev": 2, "items": [{"key": "rebate", "value": "否", "quote": "无返利"}]}
-    assert ai_read.stale(plain, {"src_path": "下单资料.docx"}, inbox_settings()) == ""
+    # 2026-10-21 起（READER_REV 4）读成了的老记录不分有没有产品行都再读一遍：清单新问了几项
+    assert ai_read.stale(plain, {"src_path": "下单资料.docx"}, inbox_settings()) == ai_read.STALE_REV
     drawing = {"ok": True, "rev": 2, "origin": ai_read.ORIGIN_DRAWING, "items": []}
     assert ai_read.stale(drawing, {"src_path": "图.dxf"}, inbox_settings()) == ai_read.STALE_REV
     fresh = dict(got, rev=ai_read.READER_REV)

@@ -24,7 +24,10 @@ INBOX_DEFAULTS: dict = {
     "form_draft_keys": {},
     # 否定的命中翻成哪个选项（与模板同值；老机器数据盘上那份没有这一段时照这份）
     "negations": {"mark": "不打任何钢化标", "gas": "否", "heat_soak": "否", "rebate": "否",
-                  "shape": "否", "cnc": "否", "fly_edge": "否", "temper": "不钢化"},
+                  "shape": "否", "cnc": "否", "fly_edge": "否", "temper": "不钢化",
+                  # 2026-10-21 下单信息表（新）加的「否 / 是」那几项
+                  "raw_glass": "否", "price": "无", "frit": "否", "laminated": "否", "insulated": "否",
+                  "adhesive_frame": "否", "u_channel": "否", "packaging": "铁架裸片"},
     "infer": {"absent_heat_soak_means_no": True, "absent_coating_means_none": True},
     "ai": {"enabled": True, "model": "qwen3.8-flash", "thinking": False,
            "auto_read_days": 14, "max_chars_per_file": 12000, "max_chunks_per_file": 4,
@@ -84,17 +87,64 @@ LEGACY_ITEMS: dict = {
 }
 
 
+#: 照随程序发过的某一版模板原样抄来的、要认出来当没写的那几段（2026-10-21；同 `tools/make_inbox_legacy.SECTIONS`）
+LEGACY_SECTIONS = ("items", "synonyms", "negations", "packaging_words", "text_patterns", "form_draft_keys")
+
+
+def legacy_fingerprint(value) -> str:
+    """一格的指纹（键排好序的 JSON 的 sha1 前 16 位）；与 `tools/make_inbox_legacy.fingerprint` 同一个算法。"""
+    import hashlib
+    import json
+
+    text = json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
+
+
+def _shipped() -> dict:
+    try:
+        from bll.inbox.legacy_template import SHIPPED
+
+        return SHIPPED if isinstance(SHIPPED, dict) else {}
+    except Exception:  # noqa: BLE001 - 生成的那份坏了：退回只认手写的 `LEGACY_ITEMS`
+        return {}
+
+
+def _drop_legacy(cfg: dict) -> dict:
+    """数据盘 / 安装目录那份清单里，逐字是随程序发过的某一版的那几格拿掉（当没写、照新模板）。不改 `cfg`。
+
+    2026-10-14 起只认手写的 `LEGACY_ITEMS`（那 12 项的 09-28 原样）；2026-10-21 照下单信息表（新）改清单时，
+    改的不止那 12 项（钢化不再挂在「加工」下面、胶片挂到「夹层」下面、表单的「中空铝条」归到「中空铝条颜色」……），
+    同义词、表单键映射也改了——抄来的老模板逐键盖上去，新清单在升级上来的机器上就一行都不生效。现在按
+    `bll/inbox/legacy_template.SHIPPED`（`tools/make_inbox_legacy.py` 从 git 里每一版模板生成的指纹）认：
+    清单那几段（`LEGACY_SECTIONS`）里，哪一格和随程序发过的某一版逐字一样，就当是装机那天抄来的。
+    人改过一个字的照人的来（同 `is_legacy_eye_offset` 的路子）。"""
+    if not isinstance(cfg, dict):
+        return cfg
+    shipped = _shipped()
+    out = None
+    for section in LEGACY_SECTIONS:
+        part = cfg.get(section)
+        if not isinstance(part, dict):
+            continue
+        known = shipped.get(section) or {}
+        kept = {}
+        for key, value in part.items():
+            prints = known.get(str(key)) or ()
+            if prints and legacy_fingerprint(value) in prints:
+                continue
+            if section == "items" and key in LEGACY_ITEMS and value == LEGACY_ITEMS[key]:
+                continue
+            kept[key] = value
+        if len(kept) != len(part):
+            if out is None:
+                out = dict(cfg)
+            out[section] = kept
+    return cfg if out is None else out
+
+
 def _drop_legacy_items(cfg: dict) -> dict:
-    """数据盘 / 安装目录那份清单里，和老模板逐字一样的那几项拿掉（见 `LEGACY_ITEMS`）。不改 `cfg`。"""
-    items = cfg.get("items") if isinstance(cfg, dict) else None
-    if not isinstance(items, dict):
-        return cfg
-    kept = {k: v for k, v in items.items() if not (k in LEGACY_ITEMS and v == LEGACY_ITEMS[k])}
-    if len(kept) == len(items):
-        return cfg
-    out = dict(cfg)
-    out["items"] = kept
-    return out
+    """老名字（2026-10-14 只认 `items`）：现在转给 `_drop_legacy`，几段一起认。"""
+    return _drop_legacy(cfg)
 
 
 def _merge(base: dict, over: dict) -> dict:
@@ -123,7 +173,7 @@ def _layered(stem: str, defaults: dict, cfg: dict | None) -> dict:
             cfg = {}
     merged = _merge(defaults, template if isinstance(template, dict) else {})
     if stem == "inbox" and isinstance(cfg, dict):
-        cfg = _drop_legacy_items(cfg)
+        cfg = _drop_legacy(cfg)
     return _merge(merged, cfg if isinstance(cfg, dict) else {})
 
 

@@ -68,7 +68,9 @@ DEFAULTS = {"enabled": True, "model": "", "max_rows_per_product": 30, "knowledge
             "review_model": "", "review_runs": 2}
 #: 这几项是订单本身的信息，不交给模型判工厂能不能做
 _NOT_PROCESS = ("salesman", "order_date", "customer", "project_name", "contact_phone", "invoice_info",
-                "product_detail", "sizes", "rebate", "transport", "delivery_address", "packaging")
+                "product_detail", "sizes", "rebate", "transport", "delivery_address", "packaging",
+                # 2026-10-21 下单信息表（新）加的：交期、价格不是加工要求
+                "delivery_date", "price")
 #: 理由配的原文最长多少字（提示词里说 80；真跑模型常抄一整句一百来字，逐字对得上就收，
 #: 再长就是把一整段资料抄过来当依据，说明不了哪一句是理由）
 _QUOTE_MAX = 150

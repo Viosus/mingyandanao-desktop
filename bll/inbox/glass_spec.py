@@ -158,6 +158,17 @@ def read(config: str) -> GlassSpec:
     return out
 
 
+TEMPER_BENT = "弯钢"
+
+
+def temper_label(pane: PaneSpec) -> str:
+    """收件箱「钢化」那一项的说法（2026-10-21 下单信息表（新）：全钢 / 半钢 / 弯钢 / 不钢）：钢化（全钢、半钢）的一片又写了
+    正弯 / 反弯 / 弯钢就是「弯钢」；其余照 `temper`（没写是空串）。"""
+    if pane.bend and pane.temper in (TEMPER_FULL, TEMPER_HALF):
+        return TEMPER_BENT
+    return pane.temper
+
+
 def fmt_mm(value: float) -> str:
     """厚度 / 宽度的显示：整数不带小数点，其余去掉尾零。"""
     return str(int(value)) if float(value).is_integer() else f"{value:g}"

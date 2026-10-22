@@ -28,6 +28,11 @@ waive / ask 那一格在老判定里照旧是没收到、照旧算缺，不崩�
 审计那一条）；撤回或被别的写法盖掉时，改前照这一格原来的样子写（`said`：「不算缺：理由」「这一单要问」）、备注「撤回」。
 （2026-10-04 复核：原先 waive / ask 各记一个新动作码，0.10～0.12 的「更改记录」把它原样摆成英文。）
 填空题不预填任何猜的值（铁律 3），清空 = 撤回。
+
+2026-10-21（页签上直接勾「是 / 否」，选了「是」弹一扇小窗把跟着的几项一起填）：
+- fill 那一格可以多一个 `detail`：选了「其他」「特殊包装」「原片要求：是」再写的那一句具体的；`value` 照旧是那个选项。
+  更改记录里写成「其他：手工打标」。老客户端只认 `value`，照旧摆那个选项。
+- `fill_many`：一次填几项（「是」那扇小窗里的父项 + 跟着的几项）——**读一次、合几格、写一次**，每一格各记一笔更改记录。
 """
 
 from __future__ import annotations
@@ -73,7 +78,9 @@ def said(cell: dict | None) -> str:
         return f"不算缺：{why}" if why else "不算缺"
     if mode == ASK:
         return "这一单要问"
-    return str(cell.get("value") or "")
+    value = str(cell.get("value") or "")
+    detail = str(cell.get("detail") or "").strip()
+    return f"{value}：{detail}" if (value and detail) else value
 
 
 def _write(conn: sqlite3.Connection, order_id: int, key: str, cell: dict | None, *,
@@ -102,13 +109,62 @@ def _write(conn: sqlite3.Connection, order_id: int, key: str, cell: dict | None,
     return current
 
 
-def fill(conn: sqlite3.Connection, order_id: int, key: str, value: str, *,
-         label: str = "", actor: str = "") -> dict:
-    """人工填一格。值为空 = 撤回这一格。"""
+def _fill_cell(value: str, detail: str = "") -> dict | None:
+    """填写那一格；值为空回 None（= 撤回）。"""
     text = str(value or "").strip()
     if not text:
+        return None
+    cell = {"mode": FILL, "value": text}
+    extra = str(detail or "").strip()
+    if extra:
+        cell["detail"] = extra
+    return cell
+
+
+def fill(conn: sqlite3.Connection, order_id: int, key: str, value: str, *,
+         label: str = "", actor: str = "", detail: str = "") -> dict:
+    """人工填一格。值为空 = 撤回这一格。`detail`：选项后面那一句具体的（2026-10-21）。"""
+    cell = _fill_cell(value, detail)
+    if cell is None:
         return clear(conn, order_id, key, label=label, actor=actor)
-    return _write(conn, order_id, key, {"mode": FILL, "value": text}, label=label, actor=actor)
+    return _write(conn, order_id, key, cell, label=label, actor=actor)
+
+
+def fill_many(conn: sqlite3.Connection, order_id: int, picks: dict, *, labels: dict | None = None,
+              actor: str = "") -> dict:
+    """一次填几项（2026-10-21：页签上点「是」那扇小窗）。`picks` = {项的键: (值, 具体)}，值为空的那一格不动
+    （小窗里空着的就是没填，不是撤回）。读一次、合这几格、写一次；每一格各记一笔更改记录（同 `_write`）。"""
+    from bll import clock
+    from bll.forms import save_draft
+    from bll.store import changelog
+
+    cells = {}
+    for key, pick in (picks or {}).items():
+        if isinstance(pick, (tuple, list)):
+            value = pick[0] if pick else ""
+            detail = pick[1] if len(pick) > 1 else ""
+        else:
+            value, detail = pick, ""
+        cell = _fill_cell(value, detail)
+        if cell is not None:
+            cells[str(key)] = cell
+    if not cells:
+        return load(conn, order_id)
+    labels = labels or {}
+    current = load(conn, order_id, strict=True)
+    old = {key: current.get(key) or {} for key in cells}
+    who = actor or changelog.actor_name()
+    at = clock.now_str()
+    for key, cell in cells.items():
+        cell["by"] = who
+        cell["at"] = at
+        current[key] = cell
+    save_draft(conn, FORM_KEY, current, order_id=int(order_id), title="AI收件箱")
+    action, note = _LOGGED[FILL]
+    for key, cell in cells.items():
+        changelog.record(conn, action=action, entity_kind="order", entity_id=int(order_id), order_id=int(order_id),
+                         field=labels.get(key) or key, old=said(old[key]), new=said(cell), note=note, actor=actor)
+    return current
 
 
 def confirm(conn: sqlite3.Connection, order_id: int, key: str, shown_value: str, *,

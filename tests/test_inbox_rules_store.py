@@ -168,7 +168,7 @@ def test_the_switch_off_refuses_inbox_rules_with_one_fact_and_nothing_else(conn,
     assert said == f"「收件：飞边不算缺」（编号 {live}）没确认：这家公司还没开收件规则。"
     assert _status(conn, live) == "hidden"
     assert store.delete_pages(conn, [rid]).startswith("已删掉 1 条")
-    other = _insert(conn, _body("胶膜颜色"), title="收件：胶膜颜色不算缺", slug="inbox-b")
+    other = _insert(conn, _body("胶片颜色"), title="收件：胶片颜色不算缺", slug="inbox-b")
     assert store.reject_pending(conn, [other]).startswith("驳回了 1 条提议")
 
 
@@ -335,8 +335,8 @@ def test_opposite_rules_in_one_tier_are_not_confirmed(conn, as_user, switch):
     assert "说法相反，这一条没确认" in store.set_status(conn, [g], "confirmed")
     assert _status(conn, g) == "hidden"
     # 被老版强转成「都适用」的已确认那条不生效，不拿它拦人
-    _insert(conn, _body("胶膜颜色", "算缺"), status="confirmed", feature="any", title="强转过的", slug="inbox-h")
-    h2 = _insert(conn, _body("胶膜颜色"), title="收件：胶膜颜色不算缺", slug="inbox-i")
+    _insert(conn, _body("胶片颜色", "算缺"), status="confirmed", feature="any", title="强转过的", slug="inbox-h")
+    h2 = _insert(conn, _body("胶片颜色"), title="收件：胶片颜色不算缺", slug="inbox-i")
     assert store.set_status(conn, [h2], "confirmed").startswith("已确认 1 条")
 
 
@@ -421,7 +421,7 @@ def _never_prompted_pages() -> list[Page]:
 
     return [
         p(1, title="收件：封胶不算缺", body=_body("封胶"), feature="inbox", match_terms=(INBOX_SENTINEL,)),
-        p(2, title="被老版存过一下", body=_body("胶膜颜色"), feature="any"),               # 命中词也被清掉了
+        p(2, title="被老版存过一下", body=_body("胶片颜色"), feature="any"),               # 命中词也被清掉了
         p(3, title="只剩那个记号", feature="any", match_terms=(INBOX_SENTINEL,)),
         p(4, title="适用写着收件核对的知识页", body="说明", feature="inbox", kind="doc", id="db:4"),
         p(5, title="合同号别编", body="没有就空着", feature="any"),
@@ -434,7 +434,7 @@ def _never_prompted_pages() -> list[Page]:
     A.Context(feature="scan", owner=""), A.Context(feature="inbox", owner=""),
 ])
 def test_assemble_never_carries_an_inbox_rule(ctx):
-    probe = f"{INBOX_SENTINEL} 收件规则 封胶 胶膜颜色 说明"
+    probe = f"{INBOX_SENTINEL} 收件规则 封胶 胶片颜色 说明"
     got = A.assemble(replace(ctx, text_probe=probe), pages=_never_prompted_pages())
     assert got.rules + got.included == ["rule:5"], (got.rules, got.included)
     assert policy.HEADER not in got.text and "收件：" not in got.text
@@ -443,7 +443,7 @@ def test_assemble_never_carries_an_inbox_rule(ctx):
 def test_assemble_through_the_database_leaves_inbox_rules_out(conn, as_user):
     as_user(_who())
     rid = _insert(conn, _body("封胶"), status="confirmed", title="收件：封胶不算缺", slug="inbox-a")
-    forced = _insert(conn, _body("胶膜颜色"), status="confirmed", feature="any", title="被老版存过", slug="inbox-b")
+    forced = _insert(conn, _body("胶片颜色"), status="confirmed", feature="any", title="被老版存过", slug="inbox-b")
     plain = _insert(conn, "没有就空着", status="confirmed", feature="any", title="合同号别编", slug="plain")
     for ctx in (A.Context(feature="chat", mode="maintenance", owner=""),
                 A.Context(feature="format", layout="contract", owner="")):
@@ -455,7 +455,7 @@ def test_assemble_through_the_database_leaves_inbox_rules_out(conn, as_user):
 def test_knowledge_files_do_not_take_inbox_rules():
     text = ("文件头\n\n"
             "## inbox-a 收件：封胶不算缺\n- 适用：收件核对\n- 类型：规矩\n" + _body("封胶") + "\n\n"
-            "## inbox-b 被改成都适用的\n- 适用：都适用\n- 类型：规矩\n" + _body("胶膜颜色") + "\n\n"
+            "## inbox-b 被改成都适用的\n- 适用：都适用\n- 类型：规矩\n" + _body("胶片颜色") + "\n\n"
             "## inbox-c 适用写着收件核对的知识页\n- 适用：收件核对\n- 类型：制度文档\n说明\n\n"
             "## note-a 正文碰巧以这四个字开头的知识页\n- 适用：对话\n- 类型：制度文档\n收件规则这件事由营运部定。\n\n"
             "## plain 合同号别编\n- 适用：转格式\n- 类型：规矩\n没有就空着\n")
@@ -509,7 +509,7 @@ def test_every_move_of_an_inbox_rule_leaves_a_change_log_row(conn, as_user, swit
     store.reject_pending(conn, [other.db_id], updated_by=_WHO)
     assert _log(conn)[-1][0] == store.REJECT_ACTION and _log(conn)[-1][5] == other.body
     # 删掉一条还没生效过的收件规则：同样记驳回（收件箱按它说「交上去的规则被驳回了」）
-    third = _inbox_page("胶膜颜色")
+    third = _inbox_page("胶片颜色")
     store.add_page(conn, third, updated_by=_WHO)
     store.delete_pages(conn, [third.db_id], updated_by=_WHO)
     assert _log(conn)[-1][0] == store.REJECT_ACTION and _log(conn)[-1][5] == third.body
@@ -592,7 +592,7 @@ def test_chat_neither_proposes_nor_rewrites_inbox_rules(conn, as_user, switch):
 def test_skill_list_marks_inbox_rules_and_filters_them_strictly(conn, as_user):
     as_user(_who())
     _insert(conn, _body("封胶"), title="收件：封胶不算缺", slug="inbox-a")
-    _insert(conn, _body("胶膜颜色"), feature="any", title="被老版存过", slug="inbox-b")
+    _insert(conn, _body("胶片颜色"), feature="any", title="被老版存过", slug="inbox-b")
     store.add_page(conn, Page(slug="", title="合同号别编", body="没有就空着", feature="any", kind="rule",
                               status="pending"))
     inbox = json.loads(kb_tools.skill_list(conn, {"feature": "inbox"}))

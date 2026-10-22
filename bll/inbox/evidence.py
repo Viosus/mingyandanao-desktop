@@ -14,6 +14,17 @@
 没前缀的全局文字（合同加工要求多半是「1、精磨四边 2、钢化打3C标…」）只跑 `_FREE_TEXT_SAFE` 那几条——
 `膜系号` 的正则 `[A-Z]{2,}[0-9]…` 在全文里会把 JX 合同号认成膜系号，`标位尺寸` 的 `\\d+*\\d+` 会把玻璃尺寸
 认成标位，`孔径` 会把随便一个 Φ 数认成钻孔。合同条款（`terms_text`）是格式条文，整段不扫。
+
+2026-10-21 照《下单信息表（新）》加的几项从哪来（零模型这一遍；模型那一遍另外读）：
+- **交货日期**：合同 / 任务单上的交货时间；订单行上那一格只当兜底（同下单日期：它是从合同回填的，也可能是人敲的）。
+- **价格**：合同价表有档、料单有单价就是「有」。**值只写「有」、不带数**：收件箱页签谁都看得见，单价金额是敏感字段。
+- **夹层 / 中空**：玻璃配置读得出就定了——有胶片就是夹层、有间隔层就是中空，没有就是「否」（每种配置一条，多种配置不算冲突）。
+- **钢化**：每一种配置都问（原先只在夹层 / 中空下面问，单片的钢不钢算在「加工」里）；正弯 / 反弯 / 弯钢的是「弯钢」。
+  一片都没写钢不钢、配置读不出：一条占位的没收齐（`blank`，不和人答的比冲突）。
+- **彩釉 / 粘附框 / 装U槽**：带那道工序前缀的备注条目（「彩釉：满版彩釉」「粘副框：…」「U槽：…」）就是「是」；
+  没前缀的全文里只算「提到了」（`text_patterns` 的 hint）。配置里写着「彩釉」的那一种是「是」，没写不推「否」。
+- **原片要求**：带「切割」前缀的条目里写了原片厂家，或全文里「信义原片」这种品牌紧跟「原片」——「是」，品牌记进具体。
+- **中空铝条颜色 / 做法**：中空那一条的「间隔条」拆成两项（「黑色铝条」归颜色、「折弯」归做法）；表单的「中空铝条」归颜色。
 """
 
 from __future__ import annotations
@@ -31,6 +42,7 @@ _FREE_TEXT_SAFE = {
     ("磨边", "磨法"), ("钢化", "打标"), ("钢化", "钢化态"), ("均质", "均质要求"),
     ("夹层", "胶片厚度"), ("夹层", "颜色"), ("中空", "间隔条"), ("中空", "结构胶"),
     ("中空", "充氩"), ("中空", "胶深"), ("中空", "飞边"), ("膜系", "膜面"),
+    ("彩釉", "满釉"),
 }
 
 #: (工序, 槽位) → (收件箱的项, 侧面)
@@ -43,19 +55,33 @@ _SLOT_ITEMS = {
     ("均质", "均质要求"): ("heat_soak", ""),
     ("夹层", "胶片厚度"): ("film_thickness", ""),
     ("夹层", "颜色"): ("film_color", ""),
-    ("中空", "间隔条"): ("spacer", "type"),
+    ("中空", "间隔条"): ("spacer_color", ""),
     ("中空", "结构胶"): ("sealant", ""),
     ("中空", "充氩"): ("gas", ""),
     ("中空", "胶深"): ("seal_depth", ""),
     ("中空", "飞边"): ("fly_edge", ""),
+    ("中空", "U槽"): ("u_channel", ""),
     ("膜系", "膜系号"): ("coating", "series"),
     ("膜系", "膜面"): ("coating", "surface"),
+    ("彩釉", "满釉"): ("frit_pattern", ""),
+    ("彩釉", "色号"): ("frit_color", ""),
+    ("粘副框", "副框来源"): ("adhesive_frame", ""),
+    ("切割", "原片厂家"): ("raw_glass", ""),
 }
+
+#: 带这道工序前缀的备注条目本身就是「这一单要做这道工序」（2026-10-21）：前缀 → (项, 「是」那一个选项)
+_PREFIX_ITEMS = {"彩釉": ("frit", "是"), "粘副框": ("adhesive_frame", "是（附图纸）"), "U槽": ("u_channel", "是（附图纸）")}
+#: 一条带前缀的条目整条就是否定（「彩釉：无」「U槽：不需要」）
+_PREFIX_NEGATED_RE = re.compile(r"^\s*[：:]?\s*(?:无|否|没有|不需要|不要|不做|不用)\s*[。；;，,]?\s*$")
+#: 读到了这一项，那一项就是「是」（2026-10-21）：彩釉图案、彩釉色号 → 彩釉
+_IMPLIES = {"frit_pattern": ("frit", "是"), "frit_color": ("frit", "是")}
+#: 「间隔条」那一格拆成两项：做法（折弯 / 插脚）与颜色（其余的照同义词归）
+_SPACER_METHOD_RE = re.compile(r"(折弯|插脚|插角)")
 
 _SLOT_PROCESSES = sorted({p for p, _ in _SLOT_ITEMS} | {"打孔", "包装"})
 
-#: 表单里答的这几项是这一项的哪个侧面（表单的铝条答的是本色 / 黑色 / 暖边条这种「类型」，宽度在配置里）
-_FORM_ASPECTS = {"spacer": "type", "film_type": "type"}
+#: 表单里答的这几项是这一项的哪个侧面（2026-10-21 起表单的「中空铝条」归「中空铝条颜色」，不再是铝条的一个侧面）
+_FORM_ASPECTS = {"film_type": "type"}
 
 #: 命中处**紧挨着**的否定词（「不打3C标」「不充氩气」「无需均质处理」「不含返利」「非异形」）。只认紧挨着的：
 #: 「不锈钢，打CCC」里的「不」隔着「锈钢，」，不算否定
@@ -333,6 +359,15 @@ def _ev(key: str, value, **kw) -> Evidence | None:
     return Evidence(key=key, value=text, **kw)
 
 
+#: 「价格」那一项只写有没有（单价金额是敏感字段，收件箱页签谁都看得见）
+PRICE_KEY = "price"
+PRICE_YES = "有"
+
+
+def _price(source: str, file_id) -> Evidence:
+    return Evidence(PRICE_KEY, PRICE_YES, source=source, file_id=file_id, norm=PRICE_YES)
+
+
 def collect(data: OrderData, settings: dict) -> list[Evidence]:
     """这一单的全部零模型证据（推断另在 `infer` 里做）。"""
     out: list[Evidence] = []
@@ -355,6 +390,8 @@ def collect(data: OrderData, settings: dict) -> list[Evidence]:
     add(_ev("order_date", o.get("order_date"), kind=INFERRED, fallback=True, source="订单信息 · 下单日期",
             rule="订单上登记的日期",          # 2026-10-15：「未必是客户下单那天」这半句提醒删了（铁律 12 延伸）
             norm=norm_date(o.get("order_date") or "")))
+    add(_ev("delivery_date", o.get("delivery_date"), kind=INFERRED, fallback=True, source="订单信息 · 交货日期",
+            rule="订单上登记的日期", norm=norm_date(o.get("delivery_date") or "")))
 
     # ---- 合同
     for c in data.contracts:
@@ -370,6 +407,9 @@ def collect(data: OrderData, settings: dict) -> list[Evidence]:
         add(_ev("project_name", fields.get("project_name"), source=f"{src} · 项目名称", file_id=c.get("file_id")))
         date = c.get("order_date") or fields.get("order_date")
         add(_ev("order_date", date, source=f"{src} · 订货时间", file_id=c.get("file_id"), norm=norm_date(date or "")))
+        due = c.get("delivery_date") or fields.get("delivery_date")
+        add(_ev("delivery_date", due, source=f"{src} · 交货时间", file_id=c.get("file_id"),
+                norm=norm_date(due or "")))
         pick = fields.get("pickup_method")
         add(_ev("transport", pick, source=f"{src} · 提货方式", quote=str(pick or ""), file_id=c.get("file_id")))
         if (c.get("price_rows_json") or "[]") not in ("[]", ""):
@@ -379,6 +419,7 @@ def collect(data: OrderData, settings: dict) -> list[Evidence]:
                 n = 0
             if n:
                 add(_ev("product_detail", f"合同价表 {n} 档", source=src, file_id=c.get("file_id")))
+                add(_price(f"{src} · 价表", c.get("file_id")))
         req = str(c.get("requirements_text") or fields.get("requirements_text") or "")
         out.extend(scan_text(req, source=f"{src} · 加工要求", file_id=c.get("file_id"), settings=settings))
 
@@ -404,6 +445,8 @@ def collect(data: OrderData, settings: dict) -> list[Evidence]:
         add(_ev("project_name", s.get("project_name"), source=f"{src} · 项目", file_id=s.get("file_id")))
         add(_ev("order_date", s.get("order_date"), source=f"{src} · 下单日期", file_id=s.get("file_id"),
                 norm=norm_date(s.get("order_date") or "")))
+        add(_ev("delivery_date", s.get("delivery_date"), source=f"{src} · 交货日期", file_id=s.get("file_id"),
+                norm=norm_date(s.get("delivery_date") or "")))
         pack = str(s.get("packaging") or "").strip()
         if pack:
             out.extend(scan_packaging(pack, source=f"{src} · 包装", file_id=s.get("file_id"),
@@ -486,6 +529,8 @@ def _from_lines(data: OrderData) -> list[Evidence]:
     if rows:
         out.append(Evidence("product_detail", f"料单 {len(rows)} 行（{len(data.lists)} 份）",
                             source="料单"))
+        if any(r.get("unit_price") not in (None, "") for r in rows):
+            out.append(_price("料单 · 单价", None))
     elif data.task_lines:
         out.append(Evidence("product_detail", f"任务单明细 {len(data.task_lines)} 行", source="任务单"))
     # 纯说明行不进加工与尺寸的判定（`note_row`）；产品明细那一行的「N 行」照旧按原样数
@@ -528,24 +573,31 @@ def config_evidence(config: str, n: int, base: dict, *, unreadable_partial: bool
     spec = glass_spec.read(config)
     if spec.unreadable:
         if unreadable_partial:
-            out.append(Evidence("process", f"读不出：{config or '空'}", partial=f"{n} 行{spec.unreadable}", **base))
+            # 读不出的那几行：加工、夹层、中空、钢化都没着落（占位：不和人答的比冲突，2026-10-21）
+            why = f"{n} 行{spec.unreadable}"
+            out.append(Evidence("process", f"读不出：{config or '空'}", partial=why, blank=True, **base))
+            for key in ("laminated", "insulated", "temper"):
+                out.append(Evidence(key, "读不出", partial=why, blank=True, **base))
         return out
     proc = spec.process
     if proc:
         out.append(Evidence("process", proc, **base))
-    # 钢化：只有夹层 / 中空才问（问卷第 15 题的条件），单片的钢不钢已经在加工里
-    if proc in ("夹层", "中空", "夹层中空"):
-        tempers = [p.temper for p in spec.panes]
-        known = sorted(set(t for t in tempers if t))
-        if known:
-            partial = "有几片没写钢不钢" if "" in tempers else ""
-            out.append(Evidence("temper", "+".join(known), partial=partial, **base))
-        else:
-            # 这一组一片都没写钢不钢（「6+12A+6」）：是没写，不是「不钢化」——「不钢 / 非钢化 / 白玻」`glass_spec` 另有读法。
-            # 原先这一组一条证据都不出，别的组写了全钢就整单「全钢（4 行）」已收到（2026-10-19 探针实见）。
-            # 别的组的完整值盖不住它（`_covered` 按配置分组），合同加工要求整单写了「钢化」才盖得住。
-            # 值不许带「钢」字：单选题的值会按选项归一，「没写钢不钢」里的「不钢」会被认成选项「不钢化」（探针实见）
-            out.append(Evidence("temper", "没写", partial=f"{n} 行没写钢不钢", **base))
+    # 夹层 / 中空：读得出的配置里有没有胶片、有没有间隔层就是定论（2026-10-21 下单信息表（新）的两道「否 / 是」）
+    out.append(Evidence("laminated", "是" if spec.films else "否", **base))
+    out.append(Evidence("insulated", "是" if spec.spacers else "否", **base))
+    # 钢化：每一种玻璃都问（2026-10-21 起「钢化」是必查的一项，不再只在夹层 / 中空下面问）
+    tempers = [glass_spec.temper_label(p) for p in spec.panes]
+    known = sorted(set(t for t in tempers if t))
+    if known:
+        partial = "有几片没写钢不钢" if "" in tempers else ""
+        out.append(Evidence("temper", "+".join(known), partial=partial, **base))
+    else:
+        # 这一组一片都没写钢不钢（「6+12A+6」「6mm白玻」）：是没写，不是「不钢化」——「不钢 / 非钢化」`glass_spec` 另有读法。
+        # 别的组的完整值盖不住它（`_covered` 按配置分组），合同加工要求整单写了「钢化」才盖得住。
+        # 值不许带「钢」字：单选题的值会按选项归一，「没写钢不钢」里的「不钢」会被认成选项「不钢化」（探针实见）
+        out.append(Evidence("temper", "没写", partial=f"{n} 行没写钢不钢", blank=True, **base))
+    if "彩釉" in spec.config:
+        out.append(Evidence("frit", "是", **base))
     if any(p.homogenized for p in spec.panes):
         out.append(Evidence("heat_soak", "是", **base))
     coats = [p.coat for p in spec.panes if p.coat]
@@ -627,6 +679,14 @@ def scan_text(text: str, *, source: str, file_id, settings: dict, by_model: bool
 
     for entry in entries:
         body = str(entry.text or "")
+        prefixed = _PREFIX_ITEMS.get(str(entry.process or ""))
+        if prefixed is not None and prefixed[0] in specs:
+            # 「彩釉：满版彩釉」这一条本身就说了要做彩釉；整条是「无 / 不需要」就是否
+            key, yes = prefixed
+            neg = negations.get(key) if _PREFIX_NEGATED_RE.match(body) else ""
+            value = str(neg) if neg else yes
+            out.append(Evidence(key, value, source=source, quote=body[:80], file_id=file_id, norm=value,
+                                by_model=by_model))
         processes = [entry.process] if entry.process else _SLOT_PROCESSES
         for proc in processes:
             try:
@@ -647,6 +707,19 @@ def scan_text(text: str, *, source: str, file_id, settings: dict, by_model: bool
                 if item is None:
                     continue
                 key, aspect = item
+                if (proc, slot) == ("切割", "原片厂家"):
+                    # 「切割：信义原片…」：指定了原片，品牌记进具体（只认带「切割」前缀的条目，见 `_FREE_TEXT_SAFE`）
+                    if key in specs and keep(key, "是", body, pos, fixed=True, end=pos + len(str(val))) == ("是", False):
+                        out.append(Evidence(key, "是", source=source, quote=_around(body, str(val)), file_id=file_id,
+                                            norm="是", detail=str(val), by_model=by_model))
+                    continue
+                if (proc, slot) == ("中空", "间隔条"):
+                    m = _SPACER_METHOD_RE.search(str(val))
+                    if m and "spacer_method" in specs:
+                        got = keep("spacer_method", m.group(1), body, pos, end=pos + len(str(val)))
+                        if got is not None:
+                            out.append(Evidence("spacer_method", got[0], source=source, quote=_around(body, str(val)),
+                                                file_id=file_id, by_model=by_model))
                 if (proc, slot) == ("膜系", "膜面") and not entry.process \
                         and not _COATING_NEAR_RE.search(body[max(0, pos - 12): pos + len(str(val)) + 4]):
                     continue                  # 没前缀的全文里「室内第2面」可能是彩釉面、标签面，不是膜面
@@ -656,6 +729,11 @@ def scan_text(text: str, *, source: str, file_id, settings: dict, by_model: bool
                 shown = f"第{val}面" if (proc, slot) == ("膜系", "膜面") and not got[1] else got[0]
                 out.append(Evidence(key, shown, source=source, quote=_around(body, str(val)),
                                     file_id=file_id, aspect=aspect, by_model=by_model))
+                implied = _IMPLIES.get(key)
+                if implied is not None and not got[1] and implied[0] in specs:
+                    # 写明了彩釉图案 / 色号，就是要做彩釉（「1、彩釉：满版彩釉 2、…」整段没前缀时，光凭「彩釉」两个字只算提到了）
+                    out.append(Evidence(implied[0], implied[1], source=source, quote=_around(body, str(val)),
+                                        file_id=file_id, norm=implied[1], by_model=by_model))
         for m in _FILM_TYPE_RE.finditer(body):
             origin, kind = m.group(1) or "", m.group(2).upper()
             out.append(Evidence("film_type", f"{origin}{kind}", source=source, quote=_around(body, m.group(0)),
@@ -677,6 +755,7 @@ def scan_text(text: str, *, source: str, file_id, settings: dict, by_model: bool
             if got is None:
                 continue
             value, negated = got
+            detail = str(hit).strip() if (rule.get("detail") and not negated) else ""
             if rule.get("hint") and not negated:
                 # 只是「提到了」：可推断、请确认，原文片段摆给人看。**兜底**——人一答、别处一写就让位，
                 # 不与人填的答案打成冲突（「客户提供已切磨打孔好的原片」里的打孔，人答了「否」就是否）
@@ -684,7 +763,7 @@ def scan_text(text: str, *, source: str, file_id, settings: dict, by_model: bool
                                     file_id=file_id, rule=f"原文提到「{hit}」：{snippet}", by_model=by_model))
             else:
                 out.append(Evidence(key, value, source=source, quote=snippet, file_id=file_id,
-                                    by_model=by_model))
+                                    by_model=by_model, detail=detail, norm=value if detail else ""))
         out.extend(scan_packaging(body, source=source, file_id=file_id, settings=settings, by_model=by_model))
     return out
 

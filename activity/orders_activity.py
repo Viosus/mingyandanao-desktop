@@ -1303,6 +1303,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         # 一句话写规则（2026-10-18，`bll/inbox/plain`）：翻译在后台，人点「存」才写
         panel.say_requested.connect(self._inbox_say)
         panel.say_confirmed.connect(self._inbox_say_commit)
+        # 直接勾（2026-10-21）：「是」那扇小窗里填的几项一次记下
+        panel.answers_requested.connect(self._inbox_fill_many)
         self._inbox_panel = panel
         self._inbox.changed.connect(self._on_inbox_changed)
         self._inbox.all_changed.connect(self._on_inbox_all_changed)
@@ -3806,6 +3808,44 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     def _inbox_fill(self, key: str, value: str) -> None:
         self._inbox_write(key, "fill", value)
+
+    def _inbox_fill_many(self, picks) -> None:
+        """页签上点「是」那扇小窗里保存的几项（2026-10-21）：{项的键: (值, 具体)}，读一次、写一次（`answers.fill_many`），
+        当场零模型重算这一单。页签摆的不是这一单就不写（同 `_inbox_write`）。"""
+        oid = self._current_inbox_oid()
+        picks = {str(k): v for k, v in dict(picks or {}).items()}
+        if oid is None or not picks:
+            return
+        from bll.inbox import answers
+        from bll.store import db
+
+        labels = {key: self._inbox_label(key) for key in picks}
+        first = labels[next(iter(picks))]
+        shown = self._inbox_panel.result()
+        if shown is None or int(getattr(shown, "order_id", -1)) != int(oid):
+            self._hint.setText(f"「{first}」没记下：页签上摆的不是这一单")
+            self._show_inbox()
+            return
+        try:
+            conn = db.connect()
+        except OSError as exc:
+            self._hint.setText(f"「{first}」没记下：{errtext.said(exc)}")
+            return
+        try:
+            answers.fill_many(conn, oid, picks, labels=labels)
+            self._inbox_evaluate_now(oid, conn)
+        except Exception:  # noqa: BLE001 - 堆栈只进日志，界面给人话（铁律 6）
+            _log.exception("收件箱补答写库出错")
+            self._hint.setText(f"「{first}」没记下：写库出错了")
+            return
+        finally:
+            conn.close()
+
+        def said(key) -> str:
+            value, detail = (tuple(picks[key]) + ("", ""))[:2]
+            return f"{labels[key]}：{value}" + (f"：{detail}" if detail else "")
+
+        self._hint.setText("已记下" + "；".join(f"「{said(k)}」" for k in picks))
 
     def _inbox_confirm(self, key: str, shown: str) -> None:
         self._inbox_write(key, "confirm", shown)

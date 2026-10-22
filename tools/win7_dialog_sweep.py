@@ -912,6 +912,18 @@ def main() -> int:
                           inferred="否", can_clear=True, can_excuse=True).exec()
     cases.append(("资源页 AI收件箱 补答小窗", _inbox_answer))
 
+    def _inbox_pick() -> None:
+        # 页签上点「是」弹的那扇（2026-10-21）：几个选项挑一个、写具体的、跟着的几项一起填
+        from bll.inbox import checklist
+        from bll.inbox.config import inbox_settings
+        from ui.widgets.inbox_panel import InboxPickDialog
+
+        specs = checklist.load_specs(inbox_settings())
+        spec = next(s for s in specs if s.key == "temper")
+        follow = {o: checklist.follow_ups(specs, "temper", o) for o in spec.yes_options}
+        InboxPickDialog(None, spec=spec, choices=spec.yes_options, follow=follow).exec()
+    cases.append(("资源页 AI收件箱 点「是」小窗", _inbox_pick))
+
     def _inbox_excuse() -> None:
         # 资源页「AI收件箱」页签的「不算缺」小窗（2026-10-04，QDialog 不是 QMessageBox，这一关真 exec 得到）：
         # 示例数据（不连库、不调模型），关掉 = 什么都不判

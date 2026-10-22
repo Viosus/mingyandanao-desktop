@@ -54,7 +54,7 @@ def test_partial_and_conflict_are_reported(tmp_path):
     assert gas.status == CONFLICT
     assert any(e.kind == INFERRED and "R 代表充氩气" in e.rule for e in gas.evidences)
     # 尺寸是「重要」的（2026-10-14 缺省）：1 行没写宽高 = 没收齐、算缺，状态片标红
-    assert res.tally.important_missing == 1
+    assert "sizes" in {r.spec.key for r in res.items if r.counts_as_missing and r.spec.important}
     assert res.chip() == (f"缺 {res.tally.missing} 项", service.LEVEL_IMPORTANT)
 
 
@@ -62,7 +62,8 @@ def test_followup_text_lists_missing_and_conflicts(tmp_path):
     conn, oid = _guanlu(tmp_path)
     text = service.evaluate(conn, oid).followup_text()
     assert text.startswith("JX260814051 · 冠鲁（A地块）：还缺下面这几项")
-    assert "业务员姓名" in text and "尺寸（1 行没写宽高）" in text
+    assert "交货日期" in text and "尺寸（1 行没写宽高）" in text
+    assert "业务员姓名" not in text                          # 2026-10-21 起可不填：不追
     assert "充气：" in text and "充氩气" in text
     assert "未提供" not in text
 

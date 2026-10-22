@@ -65,7 +65,7 @@ def test_not_argon_agrees_with_12a_instead_of_conflicting(tmp_path):
 
 
 @pytest.mark.parametrize("text, key", [
-    ("1、反弯 R=3000", "temper"),                         # 反弯不是钢化选项
+    ("1、反弯 R=3000", "temper"),                         # 反弯只说弯的方向，不当钢化说法（2026-10-21）
     ("1、防火玻璃 2、钢化打3C标", "mark"),                   # 防火玻璃不是马克选项
     ("如需代办运输运费另计", "transport"),                  # 条件句是固定话术
 ])
@@ -155,7 +155,11 @@ def test_plain_coating_is_not_inferred_as_single_silver(tmp_path):
 def test_partially_known_process_keeps_dependents_pending(tmp_path):
     res = _res(tmp_path, configs=(("", 1000, 2000), ("8白玻", 1000, 2000)))
     assert item(res, "process").status == PARTIAL
-    assert item(res, "spacer").status == PENDING and item(res, "temper").status == PENDING
+    # 2026-10-21 起钢化每一种都问：读不出那一行与「8白玻」都没写钢不钢，钢化是没收齐（算缺）；
+    # 中空那一项也有一行读不出，铝条跟着待定
+    assert item(res, "temper").status == PARTIAL and item(res, "temper").counts_as_missing
+    assert item(res, "insulated").status == PARTIAL
+    assert item(res, "spacer").status == PENDING and item(res, "mark").status == PENDING
 
 
 def test_either_machine_unknown_means_unknown_not_outsource():

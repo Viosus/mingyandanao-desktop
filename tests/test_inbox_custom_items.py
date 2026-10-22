@@ -191,16 +191,19 @@ def test_a_confirmed_item_joins_the_checklist_after_the_shipped_ones():
 def test_stopping_a_control_item_takes_its_dependents_along():
     base = _base()
     layer = custom_items.build_layer([_page(_stop_body("加工（process）"), 3),
+                                      _page(_stop_body("中空（insulated）"), 5),
                                       _page(_item_body(name="中空胶条颜色", kind="填空", options=None,
                                                        when="加工是中空"), 4)], base)
     eff = custom_items.apply(base, layer)
     keys = {s.key for s in checklist.load_specs(eff)}
-    assert "process" not in keys
-    for gone in ("sealant", "seal_depth", "spacer", "gas", "film_type", "c4"):
+    assert "process" not in keys and "insulated" not in keys
+    assert "c4" not in keys and layer.followed["c4"] == "加工"
+    # 2026-10-21 起铝条那几项挂在「中空」下面
+    for gone in ("sealant", "seal_depth", "spacer", "spacer_color", "spacer_method", "gas"):
         assert gone not in keys, gone
-        assert layer.followed[gone] == "加工", gone
-    assert "customer" in keys and "rebate" in keys
-    assert custom_items.company_part(eff)["stopped"] == ["process"]
+        assert layer.followed[gone] == "中空", gone
+    assert "customer" in keys and "rebate" in keys and "film_type" in keys
+    assert custom_items.company_part(eff)["stopped"] == ["insulated", "process"]
 
 
 def test_two_items_with_the_same_name_keep_the_first():
@@ -245,7 +248,7 @@ def test_stopping_the_glass_checklist_leaves_no_capability_verdict(tmp_path):
     insert_rule(conn, _stop_body("加工（process）"), title="停用检查项：加工", who=_WHO)
     res = _evaluate(conn, oid)
     keys = {r.spec.key for r in res.items}
-    assert "process" not in keys and "sealant" not in keys
+    assert "process" not in keys
     assert res.capability is None
     assert not any("工厂能不能做" in n for n in res.notes)
     assert service.judges_capability(checklist.load_specs(_base()))
@@ -400,8 +403,10 @@ def test_old_reads_of_pdfs_and_images_are_stale_once():
     rec = {"ok": True}
     assert ai_read.stale(rec, {"src_path": "合同.pdf"}, {}) == ai_read.STALE_REV
     assert ai_read.stale(rec, {"src_path": "照片.JPG"}, {}) == ai_read.STALE_REV
-    assert ai_read.stale(rec, {"src_path": "聊天记录.txt"}, {}) == ""
-    assert ai_read.stale(rec, {"src_path": "合同.pdf"}, {}, parsed=True) == ""     # 交的是库里那几段正文
+    # 2026-10-21 清单新问了几项（READER_REV 4）：读成了的老记录不分文件都再读一遍，库里那几段正文也算
+    assert ai_read.stale(rec, {"src_path": "聊天记录.txt"}, {}) == ai_read.STALE_REV
+    assert ai_read.stale(rec, {"src_path": "合同.pdf"}, {}, parsed=True) == ai_read.STALE_REV
+    assert ai_read.stale({"ok": True, "rev": 3}, {"src_path": "聊天记录.txt"}, {}) == ai_read.STALE_REV
     assert ai_read.stale({"ok": True, "rev": ai_read.READER_REV}, {"src_path": "合同.pdf"}, {}) == ""
     no_text = {"ok": False, "final": True, "note": ai_read.NOT_READ_DRAWING_NO_TEXT}
     assert ai_read.stale(no_text, {"src_path": "图.pdf"}, {}) == ai_read.STALE_REV
