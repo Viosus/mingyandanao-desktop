@@ -34,9 +34,19 @@ from bll.workflow.stages import STAGE_ORDER, STAGE_TITLES
 #: 算不算缺」的结构化句式（`bll/inbox/policy.py`），不是给模型看的话；`assemble` 按功能等值挑，
 #: feature=inbox 的页本来就挑不进 chat / format / check / scan。被老版编辑器强转成「都适用」的那种
 #: 由 `is_inbox_rule` 认正文首行。
-FEATURES = ("any", "chat", "format", "check", "scan", "inbox")
+#: `quote` = 报价（2026-10-22 用户：「当报价功能出现的时候，公司知识需要有配套的改进，有些文档会标记成适用于报价功能，
+#: 然后被调用」）：**只给公司知识页用**（`validate_keys` 不许规则标它）。报价页「相关知识」摆出来、明言AI 的报价工具
+#: 把它交给模型（`bll/quote/knowledge.py`）；**它不进算钱那一步**，报价照旧全由程序算。
+FEATURES = ("any", "chat", "format", "check", "scan", "inbox", "quote")
 FEATURE_ZH = {"any": "都适用", "chat": "对话", "format": "转格式", "check": "核对", "scan": "识图",
-              "inbox": "收件核对"}
+              "inbox": "收件核对", "quote": "报价"}
+
+#: 报价那一档（见上）。**标了报价的页阶段一律钉成报价**（`normalize`）：1.3.0 及以前的编辑器不认「报价」这一档，
+#: 打开这一页会悄悄把「适用」退回都适用（下拉退回第一项）、存了再被人确认就哪儿都带；阶段那一格老编辑器认得、原样留着，
+#: 所以被强转之后最多是「都适用 + 报价阶段」——只在对话里、全库正好卡在报价阶段时才带，转格式、核对、识图、收件都带不上
+#: （`assemble._stage_ok`：那几处的阶段是全阶段）。报价那边照样认这种页（`bll/quote/knowledge.pick`）
+QUOTE_FEATURE = "quote"
+QUOTE_STAGE = "quote"
 
 #: 收件规则（2026-10-04 用户拍板「收件箱的检查规则写进规则库」）的三样身份记号，判据只此一处：
 #: - `INBOX_FEATURE`：「适用」那一格的值；
@@ -235,6 +245,18 @@ def is_inbox_page(page) -> bool:
     只是正文开头恰好写着「收件规则」几个字的知识页不算，它是知识，照常能用（静默丢掉一页公司知识比多带一页糟）。"""
     return is_inbox_rule(page) or str(getattr(page, "feature", "") or "") == INBOX_FEATURE
 
+
+def is_quote_page(page) -> bool:
+    """标了用在报价上的公司知识页（2026-10-22）：「适用」是报价的，或「都适用 + 报价阶段」的——后一种是老版编辑器
+    强转过的样子（见 `QUOTE_STAGE` 上面那段），也可能是人本来就这么标的，两种都算。规则、记忆、样本不算。
+    判据只此一处：报价页「相关知识」、明言AI 报价工具都调它（`bll/quote/knowledge.pick`）。"""
+    if str(getattr(page, "kind", "") or "") not in KNOWLEDGE_KINDS:
+        return False
+    feature = str(getattr(page, "feature", "") or "")
+    if feature == QUOTE_FEATURE:
+        return True
+    return feature == "any" and str(getattr(page, "stage", "") or "") == QUOTE_STAGE
+
 #: 状态三态（同话术库 / skill 的口径）：pending 不进提示词；hidden 只用来关掉一页随包的内容
 #: ——随包文件在应用里删不了，这是「删除就是删除」唯一的例外。
 STATUSES = ("pending", "confirmed", "hidden")
@@ -350,6 +372,10 @@ def validate_keys(page: Page) -> list[str]:
     if page.kind == MEMORY_KIND and not str(page.owner or "").strip():
         # owner 空 = 公司共享：一个人的记忆一旦存成公司共享，就跟着发给全公司每一个人的模型
         bad.append("「用户记忆」只能是某一个人的（没登录时记不了）")
+    if page.feature == QUOTE_FEATURE and page.kind not in KNOWLEDGE_KINDS:
+        # 规则标了报价，老版规则页签会把阶段改成全阶段、「适用」退回都适用，那就哪儿都带了（见 `QUOTE_STAGE` 上面那段）
+        bad.append("「适用」是报价的只能是公司知识（"
+                   + "、".join(KIND_ZH[k] for k in KNOWLEDGE_KINDS) + "）")
     return bad
 
 
@@ -362,6 +388,10 @@ def normalize(page: Page) -> Page:
     if not [k for k in _layout_items(page.layout) if k not in LAYOUTS]:
         page.layout = norm_layout(page.layout)      # 认不得的不归一：留给 `validate_keys` 原样说出来
     page.stage = (str(page.stage or "global").strip() or "global")
+    if page.feature == QUOTE_FEATURE:
+        # 报价那一档：阶段钉成报价、版式定在都适用（版式只在转格式里看）。为什么钉阶段见 `QUOTE_STAGE` 上面那段
+        page.stage = QUOTE_STAGE
+        page.layout = "any"
     page.doc_kind = str(page.doc_kind or "").strip()
     page.customer = str(page.customer or "").strip()
     page.kind = (str(page.kind or "doc").strip() or "doc")

@@ -555,7 +555,25 @@ def quote_preview(conn, args: dict) -> str:
         return why
     out = _quote_dict(conn, order, quote)
     out["存没存"] = "没有存，只是算了一遍"
+    kb = _quote_knowledge(conn, order, quote)
+    if kb:
+        out["本厂报价知识"] = kb
     return _dump(out)
+
+
+def _quote_knowledge(conn, order: dict, quote) -> str:
+    """这一单用得上的报价知识页（公司知识里标了「报价」的，`bll/quote/knowledge.py`，2026-10-22），接在试算结果后面交给模型：
+    说起步价、运费、付款这些口径时照着说，钱照试算出来的说。只给模型看（这是只读工具，结果不上屏）；读不出就不接。"""
+    try:
+        from bll.quote import knowledge
+
+        customer = _s(order.get("customer"))
+        probe = " ".join([_s(order.get("project_name"))] + [_s(ln.product_config) for ln in quote.lines])
+        got = knowledge.load(conn, customer=customer, probe=probe)
+        return knowledge.for_model(got, customer=customer, probe=probe)
+    except Exception as exc:  # noqa: BLE001 - 知识读不出不拦试算
+        _log(f"读报价知识失败：{exc!r}")
+        return ""
 
 
 def quote_save(conn, args: dict) -> str:

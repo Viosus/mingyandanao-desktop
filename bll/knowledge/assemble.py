@@ -194,6 +194,16 @@ def _customer_hit(page: Page, ctx: Context, probe: str,
     return bool(hits), hits
 
 
+def customer_hit(page: Page, *, customers=(), probe: str = "", cfg: dict | None = None) -> bool:
+    """写了客户 / 命中词的页，这一次对不对得上（没写的恒对得上）。判据同装配（`_customer_hit`），
+    原文按 `probe_chars` 截、客户名与原文都归一（与 `_probe_of` 同一份算法）。给装配以外按客户挑页的地方用
+    （报价页「相关知识」，`bll/quote/knowledge.py`，2026-10-22）。"""
+    ctx = Context(feature="any", customers=tuple(str(c) for c in customers if str(c or "").strip()),
+                  text_probe=str(probe or ""))
+    _owner, folded_probe, folded = _probe_of(ctx, settings(cfg))
+    return _customer_hit(page, ctx, folded_probe, folded)[0]
+
+
 def _specificity(page: Page, customer_hit: bool) -> int:
     score = 0
     if customer_hit and (page.customer or page.match_terms):

@@ -230,6 +230,10 @@ DATA_LABELS.update(_names(
     "这家客户上一次报这种玻璃的原值（数据），"
     "原件那一格转不出 / 不在这台电脑上的原因、状态行与提示条（结果）"))
 DATA_LABELS.update(_names(
+    "quoteKnowledgeEmpty",
+    "报价页「相关知识」（2026-10-22）：一页都没有时那一句空状态事实「没有用在报价上的公司知识。」，"
+    "或者公司知识读不出来的原因（结果）；有页时藏着"))
+DATA_LABELS.update(_names(
     "deliverDir deliverHint excelHint",
     "交付页的导出落点（路径是数据）、交付 / Excel 页做完一下的结果"))
 DATA_LABELS.update(_names(

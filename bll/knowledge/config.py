@@ -11,7 +11,8 @@ import copy
 
 DEFAULTS: dict = {
     # 每个功能一次最多接多少字的知识页（只管随包页 + 库里的页；既有的规矩 / skill 不裁）
-    "budget_chars": {"chat": 3000, "format": 3000, "check": 1500, "scan": 800},
+    # quote = 报价（2026-10-22）：报价页「相关知识」不裁（全摆），这一档只管明言AI 报价工具交给模型的那一段
+    "budget_chars": {"chat": 3000, "format": 3000, "check": 1500, "scan": 800, "quote": 2000},
     # 级别 >= 这个数的页预算装不下也带（3 = 必带）
     "never_omit_priority": 3,
     # 在原文 / 用户那句话的前多少字里找「命中词」

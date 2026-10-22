@@ -36,20 +36,23 @@
     font-size: 14px;
 }
 
-#pageRoot[pageKey="pricing"] #quoteSourceNote {
+#pageRoot[pageKey="pricing"] #quoteSourceNote,
+#pageRoot[pageKey="pricing"] #quoteKnowledgeEmpty {
     color: @{text.secondary};
     font-size: 15px;
     qproperty-alignment: AlignCenter;
 }
 
 #pageRoot[pageKey="pricing"] #quoteDocList::item,
-#pageRoot[pageKey="pricing"] #quoteItemList::item {
+#pageRoot[pageKey="pricing"] #quoteItemList::item,
+#pageRoot[pageKey="pricing"] #quoteKnowledgeList::item {
     padding: 6px 4px;
     border-bottom: 1px solid @{border.main};
 }
 
 #pageRoot[pageKey="pricing"] #quoteDocList::item:selected,
-#pageRoot[pageKey="pricing"] #quoteItemList::item:selected {
+#pageRoot[pageKey="pricing"] #quoteItemList::item:selected,
+#pageRoot[pageKey="pricing"] #quoteKnowledgeList::item:selected {
     background-color: @{bg.active};
     color: @{text.primary};
 }

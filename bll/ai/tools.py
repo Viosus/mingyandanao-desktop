@@ -1407,7 +1407,8 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "kind": {"type": "string",
                           "description": "profile 客户档案 / case 案例 / doc 制度文档（缺省）；规则请用 skill_propose"},
                  "feature": {"type": "string",
-                             "description": "适用哪个功能：any 都适用 / chat 对话 / format 转格式 / check 核对 / scan 识图"},
+                             "description": "适用哪个功能：any 都适用 / chat 对话 / format 转格式 / check 核对 / scan 识图 / "
+                                            "quote 报价（报价页「相关知识」摆它、报价试算时交给你；只说口径，不改算出来的钱）"},
                  "match_terms": {"type": "string", "description": "命中词，顿号或逗号分开；原文里出现才带上这一页"}},
                 ["title", "body"]),
              _kb_tools.kb_page_propose, False),
