@@ -149,13 +149,58 @@ def test_a_file_written_behind_our_back_is_noticed_on_refresh(page):
     assert _card(page, oid).status != before
 
 
-def test_open_source_file_goes_through_the_normal_file_open(page, monkeypatch):
+def _stub_fetch(monkeypatch, path):
+    from bll.store import blobs
+
+    monkeypatch.setattr(blobs, "materialize", lambda conn, row, **kw: (str(path), ""))
+
+
+def test_open_source_file_without_a_quote_goes_to_the_system_program(page, monkeypatch, tmp_path):
+    """没有可停的字、或认不出的档：照旧交给系统程序，打开过的记下来好回传（不在这一单文件里的也照样交出去）。"""
+    from bll import files_open
+
     page.refresh()
     page.enter_folder(page.ids["A"])
+    doc = tmp_path / "说明.bin"
+    doc.write_bytes(bytes([0, 1]) + b" unknown")
+    _stub_fetch(monkeypatch, doc)
     opened = []
-    monkeypatch.setattr(page, "_open_file_row", lambda row: opened.append(row))
-    page._inbox_panel.open_file_requested.emit(123456)    # noqa: SLF001 - 不在这一单文件里的也照样交出去
-    assert opened == [{"id": 123456}]
+    monkeypatch.setattr(files_open, "open_file", lambda path: (opened.append(path) or True, "已用系统程序打开。"))
+    page._inbox_panel.open_file_requested.emit(123456, "")    # noqa: SLF001
+    assert opened == [str(doc)]
+    assert page._opened_file_ids[123456] == str(doc)         # noqa: SLF001
+
+
+def test_open_source_file_lands_on_the_quoted_pdf_page(page, monkeypatch, tmp_path):
+    """收件箱双击一项：PDF 进应用内预览、停到有那一句的那一页、点亮那一句（2026-10-21）。"""
+    from tests.test_inbox_source_locate import _pdf
+
+    page.refresh()
+    page.enter_folder(page.ids["A"])
+    pdf = _pdf(tmp_path / "合同.pdf", [["ORDER JX-A"], ["GLASS 6+12A+6 TEMPERED"]])
+    _stub_fetch(monkeypatch, pdf)
+    said = page._inbox_open_file(777, "6+12A+6 TEMPERED")      # noqa: SLF001
+    hint = page._hint.text()                                  # noqa: SLF001
+    assert "第 2 页" in hint and "已在页上点亮「6+12A+6 TEMPERED」" in hint, (said, hint)
+
+
+def test_open_source_file_lands_on_the_quoted_sheet_row(page, monkeypatch, tmp_path):
+    from openpyxl import Workbook
+
+    page.refresh()
+    page.enter_folder(page.ids["A"])
+    wb = Workbook()
+    wb.active.title = "料单"
+    wb.active["C4"] = "6钢+12A+6钢"
+    xlsx = tmp_path / "料单.xlsx"
+    wb.save(xlsx)
+    _stub_fetch(monkeypatch, xlsx)
+    went = []
+    monkeypatch.setattr(page, "go", lambda key, params=None: went.append((key, dict(params or {}))) or "")
+    page._inbox_open_file(888, "6钢+12A+6钢")                  # noqa: SLF001
+    assert went and went[0][0] == "excel"
+    assert went[0][1]["sheet"] == "料单" and went[0][1]["row"] == 4 and went[0][1]["file_id"] == 888
+    assert "第 4 行" in page._hint.text()                      # noqa: SLF001
 
 
 def test_the_row_menu_for_selftest_works_on_an_empty_tab(page):

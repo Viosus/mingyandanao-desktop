@@ -208,7 +208,8 @@ _FINAL_FILTER = "合同 (*.xls *.xlsx *.pdf *.docx *.png *.jpg *.jpeg);;所有�
 #: 排序方式与说法（缺省按下单日期，同 card_text.DEFAULT_SORT）
 _SORT_CHOICES = (("order_date", "按下单日期（新的在前）"),
                  ("updated", "按最近改动（新的在前）"),
-                 ("contract_no", "按合同号"))
+                 ("contract_no", "按合同号"),
+                 ("inbox", "按收件状态"))
 _VIEW_LABELS = {"cards": "大图标", "rows": "详细信息"}
 #: 读库读到一半出错（连上了、查询时断了）时给人看的原因；驱动的英文原文只进日志（铁律 6）。
 #: 只说原因、不接下一步（铁律 12，2026-09-28）
@@ -579,6 +580,16 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._f_grade.addItem("全部等级", "*")
         self._f_grade.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self._f_grade.currentIndexChanged.connect(self.refresh)
+        # 收件状态（2026-10-21，借鉴黑湖科技调研那一批）：AI 收件箱状态片按「谁来补」归的那几组
+        # （`card_text.INBOX_GROUPS`）。只在页面上筛已经列出来的单，不重查库（见 `_order_rows_all`）
+        self._f_inbox = QComboBox()
+        self._f_inbox.setObjectName("filterInbox")
+        self._f_inbox.setAccessibleName("收件状态")
+        self._f_inbox.addItem("全部收件状态", "")
+        for key, name, _levels in card_text.INBOX_GROUPS:
+            self._f_inbox.addItem(name, key)
+        self._f_inbox.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self._f_inbox.currentIndexChanged.connect(self._on_inbox_filter_changed)
 
         def date_field(name: str) -> DateField:
             # 日期点选（2026-10-12 用户「日期都变成日历选择格式」）：只读、点开月历，选了一天就重列
@@ -600,6 +611,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             bar.addWidget(w, 0, col)
         bar.addWidget(self._f_date_from, 1, 0)
         bar.addWidget(self._f_date_to, 1, 1)
+        bar.addWidget(self._f_inbox, 1, 2)
         # 折叠开关（2026-09-08 用户：「检索栏做成可折叠，折叠到只剩已填写的筛选项」）。
         # 折叠时空着的字段整个藏起来，填了字的留在原位、照样能改；缺省折叠——多数时候
         # 这一栏是空的，八个空输入框只是噪音。
@@ -609,7 +621,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         #: 折叠时空着就藏起来的筛选控件
         self._filter_widgets: list[QWidget] = [
             self._f_customer, self._f_order_no, self._f_task_no, self._f_project,
-            self._f_salesman, self._f_grade, self._f_date_from, self._f_date_to,
+            self._f_salesman, self._f_grade, self._f_date_from, self._f_date_to, self._f_inbox,
         ]
         self._filters_collapsed = True
 
@@ -654,6 +666,14 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._last_export: Path | None = None
         self._overview: dict = {}
         self._order_rows: list[dict] = []
+        #: 收件状态那一格筛之前的整份（2026-10-21）：收件状态不进 SQL（是后台一单一单算的、缓存在本机），
+        #: 筛它只在页面上从这一份里挑；换排序、换收件状态、状态变了都从这一份重摆，不重查库
+        self._order_rows_all: list[dict] = []
+        #: 收件状态变了要不要重摆（按收件状态排 / 筛着的时候）：攒一攒再摆，别一单一跳
+        self._inbox_refill_timer = QTimer(self)
+        self._inbox_refill_timer.setSingleShot(True)
+        self._inbox_refill_timer.setInterval(800)
+        self._inbox_refill_timer.timeout.connect(self._refill_for_inbox)
 
         # ---- 两层：订单文件夹列表 / 某一单的文件夹 ----
         #: 「大图标 / 详细信息」切换键：列表头那一对管订单文件夹（`_view_btn_pairs`），
@@ -876,7 +896,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         """这个筛选控件填了东西没有。"""
         if w is self._f_grade:
             return str(w.currentData() or "*") != "*"
-        if w is self._f_salesman:
+        if w is self._f_salesman or w is self._f_inbox:
             return bool(w.currentData())
         return bool(w.text().strip())
 
@@ -1022,6 +1042,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._final_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._final_table.horizontalHeader().setStretchLastSection(True)
         self._final_table.set_key_columns(0)
+        self._final_table.set_number_columns("大小")      # 同资源管理器：大小那一列右对齐（2026-10-21）
         self._final_menu = install_row_menu(
             self._final_table, kind="file", label="已制合同",
             row_getter=lambda i: self._final_files[i] if 0 <= i < len(self._final_files) else None,
@@ -1384,6 +1405,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._files_table.horizontalHeader().setStretchLastSection(True)
         # 关键列 = 文件名 / 所属合同号（DetailsTable；mark_table 它自己做了）
         self._files_table.set_key_columns(0, 4)
+        self._files_table.set_number_columns("大小")      # 同资源管理器：大小那一列右对齐（2026-10-21）
         self._files: list[dict] = []
         self._files_menu = install_row_menu(
             self._files_table, kind="file", label="文件",
@@ -1860,6 +1882,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         row = load.row or {}
         # 这一行换成刚取的（别处改了号 / 项目名，页眉、面包屑、「已打开合同号 X」要说新的）
         self._order_rows = [dict(row) if _as_id(o.get("id")) == oid else o for o in self._order_rows]
+        self._order_rows_all = [dict(row) if _as_id(o.get("id")) == oid else o for o in self._order_rows_all]
         self._order_contract[oid] = str(row.get("contract_no") or "")
         self._order_customer[oid] = str(row.get("customer") or "")
         self._overview = load.overview
@@ -2316,7 +2339,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         cur_card = _as_id(cur_item.key) if cur_item is not None else None
         cur_r = self._orders_table.currentRow()
         cur_row = _as_id(self._order_rows[cur_r].get("id")) if 0 <= cur_r < len(self._order_rows) else None
-        self._order_rows = [dict(o) for o in card_text.sort_orders(orders, self._sort_key)]
+        self._order_rows_all = [dict(o) for o in orders]
+        group = self._inbox_filter()
+        shown = [o for o in self._order_rows_all
+                 if not group or card_text.inbox_group(self._inbox_level(_as_id(o.get("id")))) == group]
+        self._order_rows = [dict(o) for o in card_text.sort_orders(shown, self._sort_key,
+                                                                   level_of=self._inbox_level)]
         table = self._orders_table
         table.blockSignals(True)
         try:
@@ -2340,6 +2368,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         # 2026-09-08 用户第 2 条：不再每次刷新念「共 N 个订单」。**但筛选状态必须留**——
         # 筛过的表看着和「订单丢了」一模一样，不说一声是要出事的；没筛就一个字不说。
         active = filters.describe() if filters is not None else ""
+        group = self._inbox_filter()
+        if group:
+            # 收件状态那一格也是筛选，照样说出来（2026-09-08：筛过的表和「订单丢了」长得一样）
+            bit = f"收件状态「{card_text.inbox_group_name(group)}」"
+            active = f"{active}、{bit}" if active else bit
         self._set_note(self._orders_note, f"按 {active} 筛选" if active else "")
         self._count_badge.setText(str(len(self._order_rows)))
         self._count_badge.setVisible(True)
@@ -3588,6 +3621,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     def _inbox_scan(self, order_rows) -> None:
         ids = [_as_id(o.get("id")) for o in order_rows or []]
+        # 按收件状态筛着时（2026-10-21），筛掉的那些单也要接着核对（排在屏幕上那几张后面）：
+        # 不然还没算出来的单永远停在「还没核对」，换到别的组也看不见它
+        seen = set(ids)
+        ids += [i for i in (_as_id(o.get("id")) for o in self._order_rows_all) if i not in seen]
         self._inbox.scan([i for i in ids if i is not None])
 
     def _current_inbox_oid(self):
@@ -3668,7 +3705,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             return False
 
     def _on_inbox_changed(self, oid: int) -> None:
-        """某一单的收件状态变了：只换那一张卡片（`replace_item`，不重置网格、选中不丢）与表格那一行的悬停。"""
+        """某一单的收件状态变了：只换那一张卡片（`replace_item`，不重置网格、选中不丢）与表格那一行的悬停。
+
+        按收件状态排、或按收件状态筛着的时候，这一单可能要挪组、进出列表：攒 0.8 秒再整份重摆一次
+        （`_refill_for_inbox`，不重查库），后台一轮核对几十单时不至于一单一跳。"""
+        if self._sort_key == "inbox" or self._inbox_filter():
+            self._inbox_refill_timer.start()
         for r, o in enumerate(self._order_rows):
             if _as_id(o.get("id")) == oid:
                 n = self._folder_model.row_of_key(oid)
@@ -3680,10 +3722,34 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if oid == self._current_inbox_oid():
             self._show_inbox()
 
+    def _refill_for_inbox(self) -> None:
+        if self._orders_listed and self._order_rows_all and self._folder_key is None:
+            self._fill_orders(self._order_rows_all, self._filters)
+
+    def _inbox_filter(self) -> str:
+        """检索栏「收件状态」那一格选的组（`card_text.INBOX_GROUPS` 的组键）；空串 = 不筛。"""
+        combo = getattr(self, "_f_inbox", None)
+        return str(combo.currentData() or "") if combo is not None else ""
+
+    def _inbox_level(self, oid) -> str:
+        """这一单状态片的级别（AI 收件箱算好、缓存着的那一份；还没算出来是空串）。"""
+        try:
+            return str(self._inbox.chip(oid)[1] or "")
+        except (TypeError, ValueError, IndexError):
+            return ""
+
+    def _on_inbox_filter_changed(self, *_args) -> None:
+        """换了收件状态那一格：从筛之前那一份重摆（不重查库），折叠时这一格露不露跟着变。"""
+        self._apply_filter_collapse()
+        if self._orders_listed:
+            self._fill_orders(self._order_rows_all, self._filters)
+        else:
+            self._emit_changed()
+
     def _on_inbox_all_changed(self) -> None:
         """换了库：已经摆好的卡片全部重摆（旧库的状态片不许挂在新库同号的单上）。"""
-        if self._order_rows:
-            self._fill_orders(self._order_rows, getattr(self, "_filters", None))
+        if self._order_rows_all:
+            self._fill_orders(self._order_rows_all, getattr(self, "_filters", None))
 
     def _inbox_row_tip(self, r: int, o: dict) -> None:
         """「详细信息」表格那一行的悬停放收件那一句（数据）。表格不加列：`order_values` 那 8 格测试钉着。"""
@@ -4110,9 +4176,70 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._show_inbox()
             self._inbox.recheck(oid)
 
-    def _inbox_open_file(self, file_id: int) -> None:
+    def _inbox_open_file(self, file_id: int, text: str = "") -> str:
+        """收件箱双击一项 / 「打开出处文件」：取回出处文件，**停在那一句原文上**（2026-10-21，借鉴黑湖科技
+        「图上哪一处，表里哪一项」；找字在 `bll/inbox/source_locate`，后台取件线程里找）。
+
+        PDF 进应用内预览、停到那一页并点亮那一句；扫描件、图片进预览窗；xls / xlsx 去 Excel 编辑页停在那一行；
+        别的（Word、CAD、csv）照旧交给系统程序（同 `_open_file_row`），打开过的记进 `_opened_file_ids` 好回传本机改动。
+        返回中文结果（提示条由 `fetch_then` 写）。"""
+        from activity.file_fetch import fetch_then
+        from bll.inbox.source_locate import locate
+
         row = next((f for f in self._files if _as_id(f.get("id")) == int(file_id)), None)
-        self._open_file_row(row or {"id": int(file_id)})
+        row = dict(row or {"id": int(file_id)})
+        wanted = str(text or "")
+        return fetch_then(self, row, lambda path, note, spot: self._show_source_spot(row, path, note, spot),
+                          say=self._hint.setText, prepare=lambda path: locate(path, wanted))
+
+    def _show_source_spot(self, row: dict, path: str, note: str, spot) -> str:
+        """取回来、找好位置之后（界面线程）：按 `Spot` 打开。返回中文结果。"""
+        from activity.file_fetch import dispose
+        from bll.files_open import open_file
+        from bll.inbox.source_locate import Spot
+
+        spot = spot if isinstance(spot, Spot) else Spot()
+        name = Path(path).name
+        said = ""
+        if spot.kind in ("pdf", "scan"):
+            from ui.widgets.pdf_viewer import PdfPreviewDialog, available
+
+            ok, why = available()
+            if ok:
+                # `highlight` 只是看的时候亮着（画在视图上），这份 PDF 一个字节都不动（2026-09-20 那条）
+                dlg = PdfPreviewDialog(path, self.dialog_parent(), page=spot.page, highlight=spot.needle)
+                try:
+                    if dlg.ok:
+                        # 先 exec 再问点亮了几处：找字在线程里跑，模态循环转起来结果才回得来（同核对页 `_open_plan`）
+                        if self._exec_dialogs:
+                            dlg.exec()
+                        elif spot.needle:
+                            dlg.wait_for_highlight()
+                        at = f" 第 {spot.page} 页" if spot.page else ""
+                        said = f"已预览 {name}{at}。{dlg.highlight_note()}"
+                    else:
+                        said = dlg.why_not
+                finally:
+                    dlg.shutdown()
+                    dispose(dlg)
+                return f"{note} {said}".strip() if note else said
+            _ok, opened = open_file(path)
+            said = f"{why} {opened}"
+        elif spot.kind == "image":
+            from ui.widgets.image_viewer import show_image_dialog
+
+            _ok, said = show_image_dialog(self.dialog_parent(), path, exec_=self._exec_dialogs)
+        elif spot.kind == "sheet":
+            params = {"path": path, "file_id": row.get("id")}
+            if spot.row:
+                params.update(sheet=spot.sheet, row=spot.row)
+            self.go("excel", params)
+            said = f"已在 Excel 编辑页打开 {name}" + (f"，第 {spot.row} 行" if spot.row else "") + "。"
+        else:
+            _ok, said = open_file(path)
+            if row.get("id") is not None:
+                self._opened_file_ids[int(row["id"])] = path
+        return f"{note} {said}".strip() if note else said
 
     def _inbox_recheck(self, include_old: bool = False) -> None:
         oid = self._current_inbox_oid()
@@ -4186,6 +4313,14 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         """
         if self._row_listed(self._order_rows, oid):
             return True, ""
+        if self._inbox_filter() and self._row_listed(self._order_rows_all, oid):
+            # 列出来了、只是被「收件状态」那一格挡着（2026-10-21）：清掉这一格，清了要说（同下面检索栏那一句）
+            self._f_inbox.blockSignals(True)
+            self._f_inbox.setCurrentIndex(0)
+            self._f_inbox.blockSignals(False)
+            self._apply_filter_collapse()
+            self._fill_orders(self._order_rows_all, self._filters)
+            return True, "检索栏里「收件状态」那一格把这一单筛掉了，为了看到它，已清掉这一格"
         # 不在列表里：原先整页重列（最多三遍）再看它在不在；现在在**一条连接**上只问这一单
         # （2026-10-04 卡顿与瘦身）——按现在的条件列不列得出它、清掉定位条件后列不列得出它。
         # 判据与整页刷新同一份（`resolve_filters` + `_list_filter`），列表本身留给进文件夹 / 回列表那一遍
@@ -4473,7 +4608,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if remember:
             self._remember_cards(sort=key)
         if self._orders_listed:
-            self._fill_orders(self._order_rows, self._filters)
+            self._fill_orders(self._order_rows_all, self._filters)
         else:
             # 还一回都没列出来过（连不上库）：没有可重排的，也别借重排摆出一个「0」——那是在说
             # 「没有」（P6 复核）。排法记下了，下回列出来就按它排
@@ -4651,7 +4786,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     def _reset_combos(self) -> None:
         """等级、业务员两个下拉放回「全部」（不发信号：调用方自己决定刷不刷）。"""
-        for combo in (self._f_grade, self._f_salesman):
+        for combo in (self._f_grade, self._f_salesman, self._f_inbox):
             combo.blockSignals(True)
             combo.setCurrentIndex(0)
             combo.blockSignals(False)

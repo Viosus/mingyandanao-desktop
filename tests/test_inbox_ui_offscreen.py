@@ -140,9 +140,11 @@ def test_row_menus_and_double_click(shown):
     menu = panel.build_menu(received)
     assert "打开出处文件" in [a.text() for a in menu.actions()]
     opened = []
-    panel.open_file_requested.connect(opened.append)
+    panel.open_file_requested.connect(lambda fid, quote: opened.append((fid, quote)))
     panel._on_double(received)
     assert len(opened) == 1
+    # 带着那一项要停到的原文（证据的原文片段，没有就是读到的值；2026-10-21）
+    assert opened[0][1]
 
 
 # ---------------------------------------------------------------- 调度

@@ -218,6 +218,50 @@ def test_the_resources_and_home_tables_are_details_tables(monkeypatch, tmp_path)
         _settle()
 
 
+def test_number_columns_are_drawn_right_aligned_with_their_header() -> None:
+    """装数量的列（「大小」）照资源管理器右对齐：格子按委托画、表头跟着（2026-10-21）。"""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QStyleOptionViewItem
+
+    t = DetailsTable(0, 3)
+    t.setHorizontalHeaderLabels(["文件名", "大小", "登记时间"])
+    t.set_number_columns("大小")
+    t.setRowCount(2)
+    for r, (name, size) in enumerate((("合同.xls", "12.3 KB"), ("料单.xlsx", "1.2 MB"))):
+        t.setItem(r, 0, QTableWidgetItem(name))
+        t.setItem(r, 1, QTableWidgetItem(size))
+        t.setItem(r, 2, QTableWidgetItem("10月21日"))
+    try:
+        assert t.number_column_indexes() == {1}
+        right = Qt.AlignmentFlag.AlignRight
+        for c, want in ((0, False), (1, True), (2, False)):
+            opt = QStyleOptionViewItem()
+            t.itemDelegate().initStyleOption(opt, t.model().index(0, c))
+            assert bool(opt.displayAlignment & right) is want, c
+        head = Qt.AlignmentFlag(t.horizontalHeaderItem(1).textAlignment())
+        assert head & right
+        assert not (Qt.AlignmentFlag(t.horizontalHeaderItem(0).textAlignment()) & right)
+        # 页面重换表头（setHorizontalHeaderLabels）之后量一次列宽，表头对齐跟着回来
+        t.setHorizontalHeaderLabels(["文件名", "大小", "登记时间"])
+        t.fit_columns()
+        assert Qt.AlignmentFlag(t.horizontalHeaderItem(1).textAlignment()) & right
+    finally:
+        t.deleteLater()
+        _settle()
+
+
+def test_the_resource_file_tables_right_align_their_size_column(monkeypatch, tmp_path) -> None:
+    from tests.test_resources_page_offscreen import _page
+
+    orders, _ids, _db = _page(monkeypatch, tmp_path)
+    try:
+        assert orders._files_table.number_column_indexes() == {3}    # noqa: SLF001 - 「大小」
+        assert orders._final_table.number_column_indexes() == {1}    # noqa: SLF001 - 已制合同的「大小」
+    finally:
+        orders.close()
+        _settle()
+
+
 # ---------------------------------------------------------------- 样式登记
 
 def test_the_stylesheet_is_registered_and_base_uses_the_alt_row_token() -> None:

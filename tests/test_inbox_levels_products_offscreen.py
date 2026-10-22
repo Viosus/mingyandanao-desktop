@@ -60,9 +60,10 @@ def test_product_and_size_rows_expand(shown):
     assert sizes.childCount() == 3
     assert sizes.child(1).text(1).startswith("宽高未提供")
     opened = []
-    panel.open_file_requested.connect(opened.append)
+    panel.open_file_requested.connect(lambda fid, quote: opened.append((fid, quote)))
     panel._on_double(sizes.child(0))                       # noqa: SLF001
-    assert opened == [mf]
+    # 交出去的是出处文件 + 那一行要停到的字（2026-10-21：打开时停在那一行原文上）
+    assert [fid for fid, _q in opened] == [mf] and opened[0][1]
     menu = panel.build_menu(sizes.child(0))
     assert [a.text() for a in menu.actions()] == ["打开出处文件"]
     menu.deleteLater()

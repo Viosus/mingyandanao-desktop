@@ -384,3 +384,43 @@ def test_a_raw_code_in_the_translated_slot_is_still_translated(row, said) -> Non
     if code.isascii():
         for text in (*card.lines, card.tooltip, *card.copy_values):
             assert code not in text, text
+
+
+# ---------------------------------------------------------------- 按收件状态排 / 筛（2026-10-21）
+
+def test_inbox_groups_cover_every_inbox_level_exactly_once() -> None:
+    """组只认 `bll/inbox/service` 的 LEVEL_*：一个级别都不许漏（漏了那张卡片就落到「还没核对」里藏着），也不许归两组。"""
+    from bll.inbox import service
+
+    levels = {v for k, v in vars(service).items() if k.startswith("LEVEL_") and isinstance(v, str)}
+    grouped = [lv for _k, _n, lvs in ct.INBOX_GROUPS for lv in lvs if lv]
+    assert sorted(grouped) == sorted(set(grouped)), "同一个级别归了两组"
+    assert set(grouped) == levels
+    assert ct.inbox_group("") == "pending" and ct.inbox_group("新的级别") == "pending"
+    assert [k for k, _n, _l in ct.INBOX_GROUPS][0] == "ask" and ct.inbox_group_name("ask") == "要向客户要的"
+
+
+def test_sort_by_inbox_puts_what_to_ask_the_customer_first_and_keeps_dates_within_a_group() -> None:
+    orders = [
+        {"id": 1, "contract_no": "A", "order_date": "2026-09-01"},
+        {"id": 2, "contract_no": "B", "order_date": "2026-09-05"},
+        {"id": 3, "contract_no": "C", "order_date": "2026-09-03"},
+        {"id": 4, "contract_no": "D", "order_date": "2026-09-04"},
+        {"id": 5, "contract_no": "E", "order_date": "2026-09-02"},
+    ]
+    levels = {1: "done", 2: "warn", 3: "alarm", 4: "alarm", 5: ""}
+    got = ct.sort_orders(orders, "inbox", level_of=levels.get)
+    assert [o["id"] for o in got] == [4, 3, 2, 5, 1]       # 红（新的在前）→ 黄 → 还没核对 → 完单
+    # 不给级别：全当「还没核对」，照下单日期排
+    assert [o["id"] for o in ct.sort_orders(orders, "inbox")] == [2, 4, 3, 5, 1]
+
+
+def test_folder_cards_by_inbox_head_each_group_with_its_name() -> None:
+    orders = [{"id": 1, "contract_no": "A", "order_date": "2026-09-01", "project_name": "甲"},
+              {"id": 2, "contract_no": "B", "order_date": "2026-09-05", "project_name": "乙"}]
+    chips = {1: ("缺 2 项", "alarm", ""), 2: ("齐了", "ok", "")}
+    cards = ct.folder_cards(orders, sort_key="inbox", inbox=lambda oid: chips.get(oid, ("", "", "")))
+    assert [(c.kind, c.title) for c in cards] == [("header", "要向客户要的"), ("folder", "甲"),
+                                                ("header", "齐了"), ("folder", "乙")]
+    # 页脚的时间照下单日期那一条认（组内就是这么排的）
+    assert "下单" in cards[1].footer

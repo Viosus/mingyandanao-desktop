@@ -24,6 +24,12 @@
 6. **单据类型的中文只有一个出处**（2026-09-24）：`bll/store/customer_overview.doc_kind_zh`。表格那一格、
    卡片上那行、复制出来的字都走 `doc_kind_text`，翻不出的码三处都写「未知类型」——以前这里另写了
    一道「英文码改写成其他」的判断，表格与复制出来的却原样是英文码，同一份文件说两样话。
+7. **按收件状态排 / 筛**（2026-10-21，借鉴黑湖科技调研那一批：它的工人一进首页就是自己当天的任务、管理者先看临期超期）：
+   AI 收件箱那枚状态片的级别按「谁来补」归成几组（`INBOX_GROUPS`，判据只此一处——颜色那一层 `card_grid._STATUS_COLORS`
+   与这里分的是同一套级别，`tests/test_card_text.py` 拿 `bll/inbox/service` 的 LEVEL_* 逐个比着钉住）：要向客户要的（红）
+   → 要自己补的（黄）→ 只缺可不填的（绿）→ 还没核对（还没算出来 / 正在读）→ 齐了 → 完单。按收件状态排时组头写组名、
+   同一组里照下单日期新的在前；筛只认组，不认单个级别。**状态是后台一单一单算出来的**，排序与筛选都只用调用方交来的
+   `level_of(订单 id)`，这里不连库、不算。
 """
 
 from __future__ import annotations
@@ -48,9 +54,38 @@ STATUS_ZH = {"draft": "草稿", "confirmed": "已确认", "quoted": "已报价",
 #: 2026-10-14 若依整套删了之后新单只会从任务单采用，叫法跟着改；`pdteam` 是若依班组订单表镜像来的老单，库里还有，照旧显示
 SOURCE_ZH = {"erpf": "本系统", "lkd": "ERP 单号", "pdteam": "班组订单"}
 
-#: 排序方式。`order_date` 是缺省（2026-09-24 改版：原先按最近改动，改成按下单日期、按月分组）
-SORT_KEYS = ("order_date", "updated", "contract_no")
+#: 排序方式。`order_date` 是缺省（2026-09-24 改版：原先按最近改动，改成按下单日期、按月分组）；
+#: `inbox` = 按 AI 收件箱状态分组（2026-10-21，见文件头第 7 条）
+SORT_KEYS = ("order_date", "updated", "contract_no", "inbox")
 DEFAULT_SORT = "order_date"
+
+#: AI 收件箱状态片的级别按「谁来补」归组（文件头第 7 条）：(组键, 组名, 归进来的级别)。先后就是排出来的先后。
+#: 级别就是 `bll/inbox/service` 的 LEVEL_*（这里写字面量：本模块不 import 收件箱那一层，用例逐个比着钉住）；
+#: 空串 = 这一单还没算出来。
+INBOX_GROUPS = (
+    ("ask", "要向客户要的", ("alarm", "error")),
+    ("fill", "要自己补的", ("warn", "wait", "out")),
+    ("minor", "只缺可不填的", ("minor",)),
+    ("pending", "还没核对", ("", "busy")),
+    ("ok", "齐了", ("ok",)),
+    ("done", "完单", ("done",)),
+)
+_INBOX_RANK = {key: i for i, (key, _name, _levels) in enumerate(INBOX_GROUPS)}
+_INBOX_NAME = {key: name for key, name, _levels in INBOX_GROUPS}
+
+
+def inbox_group(level) -> str:
+    """一枚状态片的级别归哪一组（认不得的级别归「还没核对」，不让一张卡片因为一个新级别消失）。"""
+    level = str(level or "")
+    for key, _name, levels in INBOX_GROUPS:
+        if level in levels:
+            return key
+    return "pending"
+
+
+def inbox_group_name(key: str) -> str:
+    """组名（检索栏下拉、组头、「按…筛选」那一句共用）；认不得的组回空串。"""
+    return _INBOX_NAME.get(str(key or ""), "")
 
 #: 文件类型角标：扩展名 → 几个 ASCII 字母。认不得的扩展名取前四个字母；没有扩展名写 FILE
 _BADGES = {
@@ -280,15 +315,25 @@ def _order_id(o: dict) -> int:
         return -1
 
 
-def sort_orders(orders, sort_key: str = DEFAULT_SORT) -> list:
+def sort_orders(orders, sort_key: str = DEFAULT_SORT, level_of=None) -> list:
     """资源页表格、资源页卡片、首页卡片共用的那一个顺序（见文件头第 4 条）。
 
     - `order_date`（缺省）/ `updated`：按 `effective_date` 新的在前，同一天再按录入时间、id 新的在前；
       一个日期都认不出的排最后；
-    - `contract_no`：按合同号，没有合同号的排最后。
+    - `contract_no`：按合同号，没有合同号的排最后；
+    - `inbox`：按 AI 收件箱状态那几组（`INBOX_GROUPS` 的先后），同一组里照 `order_date` 那样排；
+      `level_of(订单 id)` 给这一单状态片的级别，不给就全当「还没核对」。
     """
     rows = list(orders or [])
     key = _norm_sort(sort_key)
+    if key == "inbox":
+        by_date = sort_orders(rows, "order_date")
+        place = {id(o): i for i, o in enumerate(by_date)}
+
+        def rank(o):
+            level = level_of(_order_id(o)) if callable(level_of) else ""
+            return (_INBOX_RANK[inbox_group(level)], place[id(o)])
+        return sorted(rows, key=rank)
     if key == "contract_no":
         def by_no(o):
             no = str(o.get("contract_no") or "").strip()
@@ -390,6 +435,11 @@ def header_card(key: str, today=None) -> CardItem:
     return CardItem(kind="header", key=f"header:{key or '-'}", title=month_header(key, today))
 
 
+def inbox_header_card(group: str) -> CardItem:
+    """按收件状态排时的组头：写组名（「要向客户要的」）。键与月份组头分开，不会撞。"""
+    return CardItem(kind="header", key=f"header:inbox:{group}", title=inbox_group_name(group))
+
+
 def folder_cards(orders, *, sort_key: str = DEFAULT_SORT, today=None, inbox=None) -> list:
     """资源页 / 首页那一网格的全部卡片：按 `sort_orders` 的顺序，每换一个月插一行组头；
     按合同号排时**不分组**（合同号的先后与月份无关，插组头会把同一个月拆成好几段）。
@@ -400,14 +450,27 @@ def folder_cards(orders, *, sort_key: str = DEFAULT_SORT, today=None, inbox=None
     key = _norm_sort(sort_key)
     out: list = []
     last = None
-    for o in sort_orders(orders, key):
-        if key != "contract_no":
+
+    def level_of(oid):
+        if inbox is None or oid < 0:
+            return ""
+        got = tuple(inbox(oid) or ()) + ("", "")
+        return str(got[1] or "")
+
+    for o in sort_orders(orders, key, level_of=level_of):
+        if key == "inbox":
+            group = inbox_group(level_of(_order_id(o)))
+            if group != last:
+                out.append(inbox_header_card(group))
+                last = group
+        elif key != "contract_no":
             month = month_key(effective_date(o, key))
             if month != last:
                 out.append(header_card(month, today))
                 last = month
         chip = inbox(_order_id(o)) if inbox is not None and _order_id(o) >= 0 else None
-        out.append(folder_card(o, sort_key=key, today=today, inbox=chip))
+        # 按收件状态排时，页脚的时间照下单日期那一条认（组内就是这么排的）
+        out.append(folder_card(o, sort_key="order_date" if key == "inbox" else key, today=today, inbox=chip))
     return out
 
 

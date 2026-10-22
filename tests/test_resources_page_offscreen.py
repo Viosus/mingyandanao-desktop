@@ -745,8 +745,8 @@ def test_sort_regroups_both_views_and_is_remembered(monkeypatch, tmp_path) -> No
     assert [it.title for it in page._folder_model.items() if not it.is_card] == ["9月", "8月"]  # noqa: SLF001
     menu = page._show_sort_menu()                                  # noqa: SLF001
     acts = menu.actions()
-    assert [a.text() for a in acts] == ["按下单日期（新的在前）", "按最近改动（新的在前）", "按合同号"]
-    assert all(a.isCheckable() for a in acts) and [a.isChecked() for a in acts] == [True, False, False]
+    assert [a.text() for a in acts] == ["按下单日期（新的在前）", "按最近改动（新的在前）", "按合同号", "按收件状态"]
+    assert all(a.isCheckable() for a in acts) and [a.isChecked() for a in acts] == [True, False, False, False]
     acts[2].trigger()
     assert page.current_sort() == "contract_no"
     assert _table_nos(page) == ["JX-A", "JX-B", "JX-C"]
@@ -919,7 +919,7 @@ def test_folder_feed_contract(monkeypatch, tmp_path) -> None:
     page.leave_folder()
     assert feed.state()["current_label"] == ""
 
-    assert [k for k, _l in feed.sort_choices()] == ["order_date", "updated", "contract_no"]
+    assert [k for k, _l in feed.sort_choices()] == ["order_date", "updated", "contract_no", "inbox"]
     feed.set_sort("contract_no")
     assert feed.current_sort() == "contract_no"
 

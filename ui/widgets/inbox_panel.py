@@ -136,6 +136,18 @@ def _tooltip(res) -> str:
     return "\n".join(lines)
 
 
+def _quote_of(e) -> str:
+    """打开出处文件时要停到的那一句：证据的原文片段，没有就用读到的值（2026-10-21，见 `bll/inbox/source_locate`）。"""
+    if e is None:
+        return ""
+    return str(getattr(e, "quote", "") or getattr(e, "value", "") or "").strip()
+
+
+def _piece_quote(p) -> str:
+    """产品明细 / 尺寸展开的那一行停到哪一句：原文片段，没有就用产品名（同上）。"""
+    return str(getattr(p, "quote", "") or getattr(p, "name", "") or "").strip()
+
+
 def _rule_ref(res) -> int | None:
     """「看规则」跳到哪一条：定了这一项的规则 > 待审核的 > 在等控制项定下来的。没有回 None。"""
     for got in ((getattr(res, "rule_ids", ()) or ()),
@@ -432,7 +444,7 @@ class InboxPanel(QWidget):
     fill_requested = Signal(str, str)        # (项的键, 值)
     confirm_requested = Signal(str, str)     # (项的键, 确认时看到的值)
     clear_requested = Signal(str)            # 项的键
-    open_file_requested = Signal(int)        # file_id
+    open_file_requested = Signal(int, str)   # (file_id, 那一项的原文片段：跳到它；空串 = 只打开，2026-10-21)
     read_requested = Signal()                # 让 AI 读一遍（含老文件）
     recheck_requested = Signal()
     stop_requested = Signal()
@@ -713,8 +725,10 @@ class InboxPanel(QWidget):
         self._product_rows(it, res.spec.key, pieces, expanded or {})
         if _inline(res):
             self._choice_cell(it, res, tip)
-        file_id = next((e.file_id for e in res.evidences if e.file_id), None)
+        first = next((e for e in res.evidences if e.file_id), None)
+        file_id = first.file_id if first is not None else None
         it.setData(0, _ROLE, {"key": res.spec.key, "status": res.status, "file_id": file_id,
+                              "quote": _quote_of(first),
                               "shown": res.value, "label": res.spec.label, "kind": res.spec.kind,
                               "options": list(res.spec.options),
                               "excusable": bool(getattr(res, "excusable", False)),
@@ -741,20 +755,21 @@ class InboxPanel(QWidget):
         from bll.inbox import products as pm
 
         if key == pm.PRODUCT_KEY:
-            rows = [(pm.product_cells(p), p.file_id) for p in pm.products(pieces)]
+            rows = [(pm.product_cells(p), p.file_id, _piece_quote(p)) for p in pm.products(pieces)]
         elif key == pm.SIZES_KEY:
             sized = pm.sized(pieces)
-            rows = [(pm.size_cells(i, p), p.file_id) for i, p in enumerate(sized[:pm.MAX_SIZE_ROWS], 1)]
+            rows = [(pm.size_cells(i, p), p.file_id, _piece_quote(p))
+                    for i, p in enumerate(sized[:pm.MAX_SIZE_ROWS], 1)]
             if len(sized) > pm.MAX_SIZE_ROWS:
-                rows.append(((f"还有 {len(sized) - pm.MAX_SIZE_ROWS} 行", "", ""), None))
+                rows.append(((f"还有 {len(sized) - pm.MAX_SIZE_ROWS} 行", "", ""), None, ""))
         else:
             return
-        for cells, file_id in rows:
+        for cells, file_id, quote in rows:
             sub = QTreeWidgetItem(it, list(cells))
             for c, text in enumerate(cells):
                 if text:
                     item_data_tip(sub, text, c)
-            sub.setData(0, _ROLE, {"piece": True, "file_id": file_id})
+            sub.setData(0, _ROLE, {"piece": True, "file_id": file_id, "quote": quote})
         if rows:
             it.setExpanded(expanded.get(_group_key(it.text(0)), False))
 
@@ -875,12 +890,12 @@ class InboxPanel(QWidget):
         if not isinstance(d, dict):
             return
         if d.get("piece"):
-            # 产品明细 / 尺寸展开的那一行：打开它出自的那份文件
+            # 产品明细 / 尺寸展开的那一行：打开它出自的那份文件，停在那一行原文上（2026-10-21）
             if d.get("file_id"):
-                self.open_file_requested.emit(int(d["file_id"]))
+                self.open_file_requested.emit(int(d["file_id"]), str(d.get("quote") or ""))
             return
         if d["status"] in ("received",) and d.get("file_id"):
-            self.open_file_requested.emit(int(d["file_id"]))
+            self.open_file_requested.emit(int(d["file_id"]), str(d.get("quote") or ""))
             return
         if d["status"] in _ASKABLE:
             self.answer(d["key"])
@@ -1006,7 +1021,8 @@ class InboxPanel(QWidget):
         menu = QMenu(self)
         if d.get("piece"):
             if d.get("file_id"):
-                menu.addAction("打开出处文件", lambda: self.open_file_requested.emit(int(d["file_id"])))
+                menu.addAction("打开出处文件", lambda: self.open_file_requested.emit(int(d["file_id"]),
+                                                                           str(d.get("quote") or "")))
             return menu if menu.actions() else None
         key = d["key"]
         if d["status"] in _ASKABLE:
@@ -1026,5 +1042,6 @@ class InboxPanel(QWidget):
         if d.get("rule_ref"):
             menu.addAction("看规则", lambda: self.rules_requested.emit(str(d["rule_ref"])))
         if d.get("file_id"):
-            menu.addAction("打开出处文件", lambda: self.open_file_requested.emit(int(d["file_id"])))
+            menu.addAction("打开出处文件", lambda: self.open_file_requested.emit(int(d["file_id"]),
+                                                                           str(d.get("quote") or "")))
         return menu if menu.actions() else None
