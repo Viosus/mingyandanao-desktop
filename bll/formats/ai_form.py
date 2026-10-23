@@ -1344,7 +1344,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     if facts.has_rows and isinstance(obj, dict):
         # **跑在落地前核对之后**：那道闸门只查模型交回的东西；程序读的是原件原样，
         # 不该被当成模型的数去回查（误清一格比漏拦更糟）
-        _use_program_rows(out, obj, facts, context=content.text)
+        _use_program_rows(out, obj, facts, context=content.text, program_rules=knowledge.program_rules)
     # 原文只报了一个价而模型一行都没填：程序填（2026-10-20 电动门第二次真跑）；跑在程序读的行换进来之后
     _fill_flat_unit_price(out, obj, content, facts=facts)
     # 图纸上数出来的孔、门夹、外形并进逐片行（2026-10-20 电动门）：跑在程序读的行换进来之后、_build 之前
@@ -1486,12 +1486,13 @@ def _program_ignores_notes(content: Content, facts) -> str:
             "没按临时信息改。")
 
 
-def _use_program_rows(out: FormResult, obj: dict, facts, *, context: str = "") -> None:
+def _use_program_rows(out: FormResult, obj: dict, facts, *, context: str = "", program_rules=None) -> None:
     """把程序从 Excel 料单读出的逐片行换进模型那份 JSON，玻璃配置按模型给的全称改写（有护栏）。"""
-    from bll.formats.sheet_facts import apply_config_names
+    from bll.formats.sheet_facts import _defaults, apply_config_names
 
     rows = [dict(r) for r in facts.rows]
-    renamed, rejected = apply_config_names(rows, obj.get("configs"), context=context)
+    renamed, rejected = apply_config_names(rows, obj.get("configs"), context=context,
+                                           defaults=_defaults(program_rules))
     obj["items"] = rows
     out.rows_from = "program"
     said = (f"逐片明细 {len(rows)} 行是程序直接从 Excel 料单读的（{'、'.join(facts.row_files)}），"
@@ -1770,10 +1771,10 @@ def _build(out: FormResult, obj: dict, layout_key: str,
             obj["deposit"] = _fmt(got)
             out.flags.append(said)
     if layout_key in _CONFIG_NAME_LAYOUTS:
-        # 产品名称里程序写得准的那几样（补「mm」、「（全超白）」写进每一片、本厂资料配了的钢化程度与胶片颜色）由程序写，
+        # 产品名称里程序写得准的那几样（补「mm」、「（全超白）」写进每一片、本厂规则里配了的钢化程度与胶片颜色）由程序写，
         # 写法整理那一步没跑、没成、模型的改写被拒了都一样（2026-10-23 比对组组7，`sheet_facts.canonical_config`）。
         # 跑在 `_drop_product_lines` 之后（那一步拿原文的产品名称去认加工要求里照抄的那一行）
-        _canonical_items(out, items, source_text)
+        _canonical_items(out, items, source_text, program_rules)
     if program_rules or extra_asks:
         # 程序执行的规则（2026-10-09 规则中心，用户拍板「缺省值这类由程序执行」）：原件没写的那几项按本厂写法补并点名，
         # 或者留给缺漏确认窗问人。**跑在固定话术之前**——补的行要落在编号条目末尾，不能排到「此单价含税」后面。
@@ -1876,11 +1877,12 @@ def _contract_min_area(layout_key: str) -> float:
 _CONFIG_NAME_LAYOUTS = ("contract", "contract_flat", "order", "statement", "statement_plain")
 
 
-def _canonical_items(out: FormResult, items: list[dict], source_text: str) -> None:
-    """逐片行的产品名称过一遍 `sheet_facts.canonical_config`（就地改）；按本厂缺省补了的说一句。"""
+def _canonical_items(out: FormResult, items: list[dict], source_text: str, program_rules=None) -> None:
+    """逐片行的产品名称过一遍 `sheet_facts.canonical_config`（就地改）；按本厂缺省补了的说一句。
+    本厂缺省 = 这一次挑上的「产品名称没写时」那几条程序规则（`program.config_defaults`）。"""
     from bll.formats.sheet_facts import _defaults, canonical_config, source_marks
 
-    defaults = _defaults()
+    defaults = _defaults(program_rules)
     cache: dict[str, str] = {}
     for it in items:
         cur = str(it.get("product_config") or "")

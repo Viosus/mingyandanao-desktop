@@ -655,8 +655,9 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
       厚度后面紧跟字母的（「5G」「6C」）是各家自己的记法，不动、交给规则；
     - 结尾的单字「钢」写成「钢化」（同一条随包规则；一片里有两个「钢」的「半钢弯钢」这类交给规则）；
     - 整个配置末尾的「（全超白）」= 每一片都是超白，写进每一片（没写颜色的那几片）；
-    - 本厂资料 `product_names` 配了的两样（`bll/company.product_name_defaults`）：夹胶 / 中空玻璃**一片都没写**钢化程度、
-      原件也没说不钢化的，每一片写 `temper`；胶片没写颜色、原件也没说是什么颜色的，括号里写 `film_color`。
+    - 本厂「AI 规矩」里「产品名称没写时」那两条程序规则（`program.config_defaults`，每家厂自己能看、能改、能关）：
+      夹胶 / 中空玻璃**一片都没写**钢化程度、原件也没说不钢化的，每一片写 `temper`；胶片没写颜色、原件也没说是什么颜色的，
+      括号里写 `film_color`。2026-10-23 用户：放在本厂资料里「换了一个厂规则换了但这个没法换了」，所以放进规则库。
     数字、层数、先后、分隔符、括号里原有的字一个不动。认不出是哪一片的（不以数字开头）原样留着。
     """
     text = str(config or "").strip()
@@ -723,14 +724,11 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
     return joined, notes
 
 
-def _defaults() -> dict:
-    """本厂资料里产品名称的那两样缺省（读不出就是都不补）。"""
-    try:
-        from bll.company import product_name_defaults
+def _defaults(program_rules=None) -> dict:
+    """这一次挑上的程序规则里产品名称的那两样缺省（没有就是都不补）。"""
+    from bll.rules.program import config_defaults
 
-        return product_name_defaults()
-    except Exception:  # noqa: BLE001 - 读不出本厂资料只少两样缺省，不该让转换崩
-        return {"temper": "", "film_color": ""}
+    return config_defaults(program_rules)
 
 
 def _drop_unsupported_parens(dst: str, src: str, context: str) -> tuple[str, list[str]]:
@@ -759,10 +757,10 @@ def apply_config_names(rows: list[dict], answer, *, cfg: dict | None = None,
     或者 `_config_safe`——数字、层数、每一片的钢化程度 / 颜色 / 弯 / 均质 / 镀膜 / 间隔条、字母都没动
     （2026-10-16，见 `_config_safe`）。`context`：原件的全文，新加的括号说明（「（透明）」）要在里面找得到。
 
-    **比的是程序写好的那一份**（`canonical_config`，2026-10-23）：补「mm」、「（全超白）」写进每一片、本厂资料
-    配了的钢化程度与胶片颜色由程序先写好，模型的改写拿去和它比；过不了闸、没交回、交回的不是列表，**印的也是
+    **比的是程序写好的那一份**（`canonical_config`，2026-10-23）：补「mm」、「（全超白）」写进每一片、本厂规则
+    里配了的钢化程度与胶片颜色由程序先写好，模型的改写拿去和它比；过不了闸、没交回、交回的不是列表，**印的也是
     程序写好的那一份**，不再是一个字没动的原文——原先过不了闸就照原文印，「mm」跟着整条改写一起丢了。
-    `defaults`：本厂资料那两样缺省（不给就现读 `bll/company.product_name_defaults`）。
+    `defaults`：本厂那两样缺省（`program.config_defaults` 给的；不给就是不补）。
     """
     inserts = allowed_inserts(cfg)
     defaults = _defaults() if defaults is None else defaults
@@ -773,6 +771,18 @@ def apply_config_names(rows: list[dict], answer, *, cfg: dict | None = None,
         got, notes = canonical_config(text, context, temper=temper, film_color=film)
         said_defaults.extend(n for n in notes if n not in said_defaults)
         return got
+
+    # 本厂缺省补的那一截括号（「(透明)」）算原文说过的：模型照本厂规则自己写了，括号那道闸不该拦
+    said_by_default = f"\n({film})" if film else ""
+
+    def vet(src: str, dst: str, base: str, curved: bool) -> str:
+        """模型没写本厂缺省（由程序补）：跟不带缺省的那一份比；写了：跟带缺省的那一份比。"""
+        bare = canonical_config(src, context)[0]
+        why = _config_safe(bare, dst, context, curved=curved, original=src)
+        if why and bare != base and not _config_safe(base, dst, context + said_by_default,
+                                                     curved=curved, original=src):
+            return ""
+        return why
 
     mapping: dict[tuple[str, bool], str] = {}
     rejected: list[str] = []
@@ -788,10 +798,10 @@ def apply_config_names(rows: list[dict], answer, *, cfg: dict | None = None,
             continue
         base = canon(src)
         if _skeleton(src, inserts) != _skeleton(dst, inserts) and dst != base:
-            why = _config_safe(base, dst, context, curved=curved, original=src)
+            why = vet(src, dst, base, curved)
             if why.startswith("括号里添了"):
-                dst2, dropped = _drop_unsupported_parens(dst, src, context)
-                if dropped and not _config_safe(base, dst2, context, curved=curved, original=src):
+                dst2, dropped = _drop_unsupported_parens(dst, src, context + said_by_default)
+                if dropped and not vet(src, dst2, base, curved):
                     rejected.append(f"玻璃配置「{dst2}」：括号里原件没有的「{'、'.join(dropped)}」去掉了")
                     dst, why = dst2, ""
             if why:

@@ -5,9 +5,9 @@
 
 - **产品名称每次都补不上 mm**：补 mm 原先全靠模型改写，而模型顺手多写了原件没有的「钢化」，整条改写被
   `_config_safe` 拒了、**照原文印**，mm 跟着一起丢（9 遍 9 遍）。现在程序写得准的那几样由程序写
-  （`sheet_facts.canonical_config`）：补 mm、「（全超白）」写进每一片、本厂资料配了的钢化程度与胶片颜色
-  （`company.product_name_defaults`，用户拍板：没写钢化程度的本厂缺省写钢化、胶片没写颜色的写透明）；
-  模型的改写拿去和它比，过不了闸印的也是它；
+  （`sheet_facts.canonical_config`）：补 mm、「（全超白）」写进每一片、本厂「AI 规矩」里「产品名称没写时」那两条
+  程序规则配的钢化程度与胶片颜色（`program.config_defaults`，用户拍板：没写钢化程度的本厂缺省写钢化、胶片没写颜色的
+  写透明；放规则库不放本厂资料——「换了一个厂规则换了但这个没法换了」）；模型的改写拿去和它比，过不了闸印的也是它；
 - 飞边「涂黑」被写成「彩釉：低温边部彩釉见图纸；」：原件没写彩釉 / 烤漆 / 烤黑油的彩釉那一行程序拿掉；
 - 「双面贴膜结构胶」整串写进中空那一行：贴膜是包装（别的包装都没提时代替「裸片」），结构胶留在中空；
 - 中空那一行只写了名字的「铝条」、照抄的「16Ar」：程序按本厂缺省换成「折弯铝条」、写「充氩气」；原件没写铝条时
@@ -78,6 +78,21 @@ def test_a_rejected_rewrite_still_gets_the_mm():
     assert any("按本厂缺省" in s for s in said)
 
 
+@pytest.mark.parametrize("model", [
+    "15mm超白+2.28PVB+15mm超白+16Ar(结)+15mm超白+2.28PVB+15mm超白",                       # 缺省交给程序补
+    "15mm超白钢化+2.28PVB(透明)+15mm超白钢化+16Ar(结)+15mm超白钢化+2.28PVB(透明)+15mm超白钢化",  # 模型自己写了缺省
+])
+def test_the_factory_defaults_are_added_whether_or_not_the_model_wrote_them(model):
+    """缺省是程序规则管的：规则 8 不再叫模型写，模型写不写都一样印，也不冒「改了钢化程度」这种假话。"""
+    from bll.formats.sheet_facts import apply_config_names
+
+    rows = [{"product_config": SRC}]
+    n, said = apply_config_names(rows, [{"原文": SRC, "写成": model}], context=HAND,
+                                 defaults={"temper": "钢化", "film_color": "透明"})
+    assert n == 1 and rows[0]["product_config"] == STAFF
+    assert not any("没采用" in s or "去掉了" in s for s in said), said
+
+
 def test_parens_are_checked_against_the_original_not_the_program_defaults():
     """程序写好的那一份里的「钢化」是程序补的，模型往括号里添「钢化」照旧不收（那一截去掉）。"""
     from bll.formats.sheet_facts import apply_config_names
@@ -87,41 +102,78 @@ def test_parens_are_checked_against_the_original_not_the_program_defaults():
     assert rows[0]["product_config"] == "6mm超白钢化"
 
 
-def test_the_build_step_writes_mm_even_when_the_wording_step_never_ran(monkeypatch):
+#: 锦绣前程那两条「产品名称没写时」程序规则（公司库里的 (编号, 类型, 参数)）
+JX_CONFIG_RULES = [("rule:901", "config_default", {"part": "钢化程度", "value": "钢化"}),
+                   ("rule:902", "config_default", {"part": "胶片颜色", "value": "透明"})]
+
+
+def test_the_build_step_writes_mm_even_when_the_wording_step_never_ran():
     from bll.formats import ai_form
 
-    monkeypatch.setattr("bll.formats.sheet_facts._defaults", lambda: {"temper": "钢化", "film_color": "透明"})
+    out = ai_form.FormResult()
+    obj = {"items": [{"product_config": SRC, "glass_no": "DBL-01", "height_mm": "3230", "width_mm": "10402",
+                      "qty": "1", "unit_price": "1450"}], "requirements": ""}
+    ai_form._build(out, obj, "contract_flat", source_text=HAND, program_rules=JX_CONFIG_RULES)
+    assert out.data["items"][0]["product_config"] == STAFF
+    # 没有这两条程序规则的厂：mm 照补，钢化与胶片颜色照原件不补（一家厂的规矩不随程序发给别家）
     out = ai_form.FormResult()
     obj = {"items": [{"product_config": SRC, "glass_no": "DBL-01", "height_mm": "3230", "width_mm": "10402",
                       "qty": "1", "unit_price": "1450"}], "requirements": ""}
     ai_form._build(out, obj, "contract_flat", source_text=HAND)
-    assert out.data["items"][0]["product_config"] == STAFF
+    assert out.data["items"][0]["product_config"] ==         "15mm超白+2.28PVB+15mm超白+16Ar(结)+15mm超白+2.28PVB+15mm超白"
 
 
-def test_product_name_defaults_come_only_from_a_real_profile():
-    from bll import company
+def test_config_defaults_come_from_the_factory_rules_not_the_program():
+    """两样缺省是「AI 规矩」里的程序规则（每家厂自己看得见、改得了、关得掉），不是本厂资料、也不是代码缺省。"""
+    from bll.rules import program
 
-    real = {"name": "某厂", "product_names": {"default_temper": "钢化", "film_color": "透明"}}
-    assert company.product_name_defaults(real) == {"temper": "钢化", "film_color": "透明"}
-    assert company.product_name_defaults({"product_names": real["product_names"]}) == {"temper": "", "film_color": ""}
-    odd = {"name": "某厂", "product_names": {"default_temper": "淬火", "film_color": "very clear"}}
-    assert company.product_name_defaults(odd) == {"temper": "", "film_color": ""}
+    assert program.config_defaults([]) == {"temper": "", "film_color": ""}
+    assert program.config_defaults(JX_CONFIG_RULES) == {"temper": "钢化", "film_color": "透明"}
+    odd = [("rule:1", "config_default", {"part": "钢化程度", "value": "淬火"}),
+           ("rule:2", "config_default", {"part": "胶片颜色", "value": "very clear"}),
+           ("rule:3", "config_default", {"part": "原片", "value": "信义"}),
+           ("rule:4", "when_missing", {"part": "钢化程度", "value": "钢化"})]
+    assert program.config_defaults(odd) == {"temper": "", "film_color": ""}
 
 
-@pytest.mark.parametrize("names, ok", [
-    ({"default_temper": "钢化", "film_color": "透明"}, True),
-    ({"default_temper": "", "film_color": ""}, True),
-    ({"default_temper": "淬火"}, False),
-    ({"film_color": "clear"}, False),
-    ("钢化", False),
+@pytest.mark.parametrize("params, ok", [
+    ({"part": "钢化程度", "value": "钢化"}, True),
+    ({"part": "钢化程度", "value": "半钢化"}, True),
+    ({"part": "胶片颜色", "value": "透明"}, True),
+    ({"part": "钢化程度", "value": "淬火"}, False),
+    ({"part": "胶片颜色", "value": "clear"}, False),
+    ({"part": "胶片颜色", "value": "透明的那种"}, False),
+    ({"part": "原片", "value": "信义"}, False),
+    ({"part": "钢化程度"}, False),
 ])
-def test_provisioned_product_names_are_checked(names, ok):
-    import yaml
+def test_config_default_params_are_checked(params, ok):
+    from bll.rules import program
 
-    from bll.auth.company_provision import validate_company_yaml
+    assert (not program.validate("config_default", params)) is ok
 
-    data, why = validate_company_yaml(yaml.safe_dump({"name": "某厂", "product_names": names}, allow_unicode=True))
-    assert (data is not None) is ok, why
+
+def test_config_default_rules_read_like_rules_and_leave_the_requirements_alone():
+    from bll.rules import program
+
+    title, body = program.render("config_default", {"part": "钢化程度", "value": "钢化"})
+    assert "钢化" in title and "产品名称" in title and "钢化" in body
+    title, body = program.render("config_default", {"part": "胶片颜色", "value": "透明"})
+    assert "透明" in title and "(透明)" in body
+    assert "原件没写时写「钢化」" in program.summary("config_default", {"part": "钢化程度", "value": "钢化"})
+    # 加工要求那一栏它一个字不碰：`apply` 只执行 when_missing（1.5.0 的老程序也是一见别的类型就跳过）
+    req = "磨边：精磨四边；"
+    applied = program.apply(JX_CONFIG_RULES, req, HAND, [{"product_config": SRC}], "contract")
+    assert applied.requirements == req and not applied.flags and not applied.asks
+
+
+def test_the_rule_assistant_can_draft_a_config_default_rule():
+    from bll.rules import assistant
+
+    page, bad = assistant.draft_page({"title": "x", "enforce": "program", "type": "config_default",
+                                      "params": {"part": "胶片颜色", "value": "透明"},
+                                      "feature": "format", "layout": "forms"})
+    assert not bad and "透明" in page.title
+    assert "config_default" in assistant.catalog()["type"]
 
 
 # ---------------------------------------------------------------- 加工要求
@@ -139,6 +191,8 @@ def test_film_wrap_is_packaging_only_when_nothing_else_is():
     ("中空：充氩气，双面贴膜结构胶；", "中空：充氩气，结构胶；"),
     ("中空：折弯铝条，黑色结构胶，16Ar；飞边见图纸，飞边涂黑；", "中空：折弯铝条，黑色结构胶，充氩气；飞边见图纸，飞边涂黑；"),
     ("中空：12A，黑色结构胶；", "中空：黑色结构胶；"),
+    # 真跑三遍里一遍：模型自己写了「充氩气」又照抄了「16Ar」，换完只留一个
+    ("中空：16Ar，黑色结构胶，充氩气；飞边见图纸，飞边涂黑；", "中空：充氩气，黑色结构胶；飞边见图纸，飞边涂黑；"),
 ])
 def test_the_insulating_line_keeps_only_what_belongs_to_it(line, want):
     from bll.formats import wording_pass as w

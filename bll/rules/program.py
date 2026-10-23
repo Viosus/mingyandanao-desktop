@@ -27,7 +27,16 @@ import re
 from dataclasses import dataclass, field
 
 #: 类型目录（只此一份）。加一种类型 = 在这里写参数、校验、执行，三样一起。
-TYPES = {"when_missing": "原件没写时"}
+#: `config_default`（2026-10-23 比对组组7）：产品名称里原件没写的钢化程度、胶片颜色按本厂的写法补。执行在
+#: `sheet_facts.canonical_config`（`config_defaults` 把参数交过去）；`apply` 只执行 `when_missing`，
+#: **老版本的程序遇到这一类型直接跳过**（1.5.0 及以前的 `apply` 第一句就是「不是 when_missing 就跳过」），
+#: 只是「AI 规矩」页签上那一条显示成认不出
+TYPES = {"when_missing": "原件没写时", "config_default": "产品名称没写时"}
+
+#: 「产品名称没写时」管哪两样、各自能写什么（`None` = 一到四个汉字）
+CONFIG_PARTS = {"钢化程度": ("钢化", "半钢化"), "胶片颜色": None}
+_CONFIG_PART_KEYS = {"钢化程度": "temper", "胶片颜色": "film_color"}
+_SHORT_WORD = re.compile(r"^[一-鿿]{1,4}$")
 
 #: 条件（固定词表）。`small_piece` 另要一个 n（毫米）。
 WHENS = {
@@ -93,6 +102,8 @@ def validate(type_code: str, params: dict) -> list[str]:
     if type_code not in TYPES:
         return [f"认不出这一种程序规则（{type_code}）"]
     p = params if isinstance(params, dict) else {}
+    if type_code == "config_default":
+        return _validate_config_default(p)
     bad: list[str] = []
     name = str(p.get("name") or "").strip()
     if not name or len(name) > 12:
@@ -138,6 +149,20 @@ def validate(type_code: str, params: dict) -> list[str]:
     return bad
 
 
+def _validate_config_default(p: dict) -> list[str]:
+    """「产品名称没写时」的参数：`part` 是钢化程度或胶片颜色，`value` 是本厂的写法。"""
+    part = str(p.get("part") or "").strip()
+    value = str(p.get("value") or "").strip()
+    if part not in CONFIG_PARTS:
+        return ["产品名称里只管「" + "」「".join(CONFIG_PARTS) + "」这两样"]
+    allowed = CONFIG_PARTS[part]
+    if allowed is not None and value not in allowed:
+        return [f"{part}只能写「" + "」或「".join(allowed) + "」"]
+    if allowed is None and not _SHORT_WORD.match(value):
+        return [f"{part}要写一到四个汉字（如 透明）"]
+    return []
+
+
 def _when_zh(p: dict) -> str:
     when = str(p.get("when") or "always")
     if when == "mentions":
@@ -151,6 +176,13 @@ def _when_zh(p: dict) -> str:
 def render(type_code: str, params: dict) -> tuple[str, str]:
     """按参数写出（标题, 正文）——人看到的就是这一句，存进那一版的正文。"""
     p = params or {}
+    if type_code == "config_default":
+        part, value = str(p.get("part") or "").strip(), str(p.get("value") or "").strip()
+        if part == "钢化程度":
+            return (f"产品名称没写钢化程度，每片写「{value}」",
+                    f"夹胶或中空玻璃原件一片都没写钢化程度、也没说不钢化时，程序在产品名称的每一片写「{value}」。")
+        return (f"产品名称没写胶片颜色，写「{value}」",
+                f"胶片（PVB、SGP、EVA）原件和说明里都没写颜色时，程序在产品名称里那一层胶片后面写「({value})」。")
     name = str(p.get("name") or "").strip()
     words = "、".join(f"「{str(w).strip()}」" for w in p.get("detect") or [] if str(w).strip())
     value = str(p.get("value") or "").strip()
@@ -183,6 +215,8 @@ def summary(type_code: str, params: dict) -> str:
     p = params if isinstance(params, dict) else {}
     if type_code not in TYPES:
         return f"认不出这一种程序规则（{type_code}）"
+    if type_code == "config_default":
+        return f"产品名称 {str(p.get('part') or '').strip()}｜原件没写时写「{str(p.get('value') or '').strip()}」"
     words = "、".join(str(w).strip() for w in p.get("detect") or [] if str(w).strip())
     value = str(p.get("value") or "").strip()
     mode = str(p.get("mode") or "")
@@ -196,6 +230,17 @@ def summary(type_code: str, params: dict) -> str:
 
 
 # ---------------------------------------------------------------- 执行
+
+def config_defaults(rules) -> dict:
+    """这一次挑上的「产品名称没写时」那几条 → `sheet_facts.canonical_config` 要的 {"temper", "film_color"}（没有就是空串）。
+    参数不对的那一条不用（同 `apply` 的口径）。"""
+    out = {"temper": "", "film_color": ""}
+    for _ref, type_code, params in rules or []:
+        if type_code != "config_default" or not isinstance(params, dict) or validate(type_code, params):
+            continue
+        out[_CONFIG_PART_KEYS[str(params["part"]).strip()]] = str(params["value"]).strip()
+    return out
+
 
 def _configs(items) -> str:
     return " ".join(str(it.get("product_config") or "") for it in items or [] if isinstance(it, dict)).upper()

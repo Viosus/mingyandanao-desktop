@@ -19,8 +19,6 @@
 
 from __future__ import annotations
 
-import re
-
 import yaml
 
 TARGET_NAME = "company.yaml"
@@ -75,28 +73,7 @@ def validate_company_yaml(text: str) -> tuple[dict | None, str]:
         if m is not None and (isinstance(m, bool) or not isinstance(m, (int, float)) or not 0 <= m <= 10):
             return None, ("本厂资料的最低计费面积（statement.min_area_m2）应当是 0 到 10 之间的数"
                           "（0 = 按实际面积算），整份拒收。")
-    names = data.get("product_names")
-    if names is not None:
-        why = _product_names_problem(names)
-        if why:
-            return None, f"本厂资料的产品名称那一段（product_names）{why}，整份拒收。"
     return data, ""
-
-
-def _product_names_problem(names) -> str:
-    """产品名称里的本厂缺省（2026-10-23，`bll/company.product_name_defaults`）：空着 = 不补。"""
-    from bll.company import TEMPER_DEFAULTS
-
-    if not isinstance(names, dict):
-        return "不是「字段: 值」的清单"
-    temper = names.get("default_temper")
-    if temper is not None and (not isinstance(temper, str) or temper.strip() not in ("",) + TEMPER_DEFAULTS):
-        return "里的 default_temper 只能是空着、「钢化」或「半钢化」"
-    color = names.get("film_color")
-    if color is not None and (not isinstance(color, str)
-                              or (color.strip() and not re.fullmatch(r"[一-鿿]{1,4}", color.strip()))):
-        return "里的 film_color 应当是一到四个汉字（例：透明），空着 = 不补"
-    return ""
 
 
 def _wording_problem(wording) -> str:

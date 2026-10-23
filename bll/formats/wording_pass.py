@@ -399,20 +399,21 @@ def _config_prompt(keys: list[str], rules_text: str, excerpt: str, *, blind: boo
     )
 
 
-def _apply_configs(obj: dict, facts, answer, context: str, res: Result) -> None:
-    from bll.formats.sheet_facts import apply_config_names
+def _apply_configs(obj: dict, facts, answer, context: str, res: Result, program_rules=None) -> None:
+    from bll.formats.sheet_facts import _defaults, apply_config_names
 
+    defaults = _defaults(program_rules)
     if facts is not None and getattr(facts, "has_rows", False):
         # 程序读的逐片：改写交给 `_use_program_rows` 那一处用（同一道闸），这里只记一句
         obj["configs"] = answer
         rows = [dict(r) for r in facts.rows]
-        changed, rejected = apply_config_names(rows, answer, context=context)
+        changed, rejected = apply_config_names(rows, answer, context=context, defaults=defaults)
     else:
         items = [r for r in obj.get("items") or [] if isinstance(r, dict)]
         for row in items:
             if _row_curved(row):
                 row["curved"] = True
-        changed, rejected = apply_config_names(items, answer, context=context)
+        changed, rejected = apply_config_names(items, answer, context=context, defaults=defaults)
     res.config_changed = changed
     res.config_notes = list(rejected)
 
@@ -584,6 +585,18 @@ def _raw_glass_brand(line: str, source: str) -> str:
     return brand
 
 
+def _dedupe_items(line: str) -> str:
+    """「中空：充氩气，黑色结构胶，充氩气；…」→ 同一项只留一个（只看冒号之后、第一个分号之前那一截）。"""
+    m = re.match(r"^([^：:；;。]*[：:])([^；;。]*)(.*)$", line, re.S)
+    if not m:
+        return line
+    items = [x.strip() for x in re.split(r"[，,、]", m.group(2)) if x.strip()]
+    kept = list(dict.fromkeys(items))
+    if len(kept) == len(items):
+        return line
+    return m.group(1) + "，".join(kept) + m.group(3)
+
+
 def _vet_line(line: str, source: str, faces: set[str]) -> tuple[str, str]:
     """一行里没依据的那几截拿掉。回 (改完的行, 说给人听的那句；空 = 没动)。"""
     notes: list[str] = []
@@ -632,6 +645,8 @@ def _vet_line(line: str, source: str, faces: set[str]) -> tuple[str, str]:
         fixed = _SPACER_AR_RE.sub("充氩气", text)
         fixed = _SPACER_AIR_RE.sub("", fixed)
         if fixed != text:
+            # 模型写成「中空：16Ar，黑色结构胶，充氩气；」时换完会有两个「充氩气」（真跑三遍里一遍）：同一项只留一个
+            fixed = _dedupe_items(fixed)
             notes.append("中空层的厚度写在产品名称里，这一行只写充不充氩气")
             text = fixed
     if text.startswith("彩釉") and not _GLAZE_SAID_RE.search(source):
@@ -689,16 +704,16 @@ def run(obj: dict, *, source_text: str, pdf=None, rule_pages, facts, program_rul
             res.error = f"配置那一步没成：{err}"
         else:
             res.ran = True
-            _apply_configs(obj, facts, answer.get("configs"), basis, res)
+            _apply_configs(obj, facts, answer.get("configs"), basis, res, program_rules)
     current = str(obj.get("requirements") or "")
     if req_rules and (current.strip() or basis.strip()):
         configs = []
         if facts is not None and getattr(facts, "has_rows", False):
             rows = [dict(r) for r in facts.rows]
             if isinstance(obj.get("configs"), list):
-                from bll.formats.sheet_facts import apply_config_names
+                from bll.formats.sheet_facts import _defaults, apply_config_names
 
-                apply_config_names(rows, obj.get("configs"), context=basis)
+                apply_config_names(rows, obj.get("configs"), context=basis, defaults=_defaults(program_rules))
             configs = list(dict.fromkeys(str(r.get("product_config") or "") for r in rows if r.get("product_config")))
         else:
             configs = list(dict.fromkeys(str(r.get("product_config") or "").replace(CURVED_MARK, "")

@@ -84,15 +84,6 @@ contract_wording:
   deposit_percent: 0
   deposit_round_to: 1
 
-# 产品名称（玻璃配置）里原件没写、本厂有缺省写法的两样。程序照着补、在结果里点名，不交给模型猜。
-# 空着 = 不补，照原件写。读法在 bll/company.py 的 product_name_defaults。
-product_names:
-  # 夹胶 / 中空玻璃原件一片都没写钢化程度时，每一片写这个（只认「钢化」「半钢化」）。
-  # 原件写了「不钢化」「浮法」「退火」的不补。例：default_temper: 钢化 → 「15mm超白钢化+…」
-  default_temper: ""
-  # 胶片（PVB / SGP / EVA）原件没写颜色时，括号里写这个（一到四个汉字）。例：film_color: 透明 → 「2.28PVB(透明)」
-  film_color: ""
-
 # 对账单
 statement:
   # 最低计费面积（㎡）：一片不足这么多的，按这么多算（例：0.5 = 「不足 0.5 ㎡ 按 0.5 ㎡ 计」）。
