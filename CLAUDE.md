@@ -950,8 +950,8 @@
   有一条就**整份不交**（ODA 的结果这个数全是 0）；② 2007 起的 DXF 长文字被它切在半个汉字上，转完把半个字挪回去（只动这一种）；
   ③ 天正实体它不输出，读图四处的「图里有 N 个天正对象读不出来」由 `geom.dropped_tch` 从类表补数；④ **只读**，设置页「测试转换」
   读随包 `probe.dwg`；⑤ 配置写 `oda` 而 ODA 找不到才退到它，Win10 包不带它、行为不变；测试会话 `libredwg.AUTO_FIND = False`；
-  ⑥ 二进制与源码包不进 git，`tools/fetch_libredwg.py` 按钉死的 sha256 取回（`build_win7.ps1` 自动跑，缓存 `C:\erpf7\cache\libredwg`
-  别清——夜间版发布页可能被删），spec 与 `verify_dist --variant win7` 各核一遍；**源码包随安装包发**（GPL / LGPL 的要求）。
+  ⑥ 二进制与源码包不进 git，`tools/fetch_libredwg.py` 按钉死的 sha256 取回（`build_win7.ps1` 自动跑，缓存在构建根的 `cache\libredwg`
+  ——开发机 `D:\erpf7\cache\libredwg`，别清，夜间版发布页可能被删；10-23 `C:\erpf7` 被清掉后按哈希重新下回来过一次），spec 与 `verify_dist --variant win7` 各核一遍；**源码包随安装包发**（GPL / LGPL 的要求）。
   **没验的**：Win7 真机（导入表只有 kernel32 / msvcrt / 包里两个 DLL）；R14 及更早格式。测试 `tests/test_libredwg_channel.py`。
 
 - **图纸放进转换框也要能选「合同」版式（2026-09-22 用户「CAD 文件一旦放进转化框，就没有了转化成
@@ -5638,6 +5638,9 @@
   Qt6 没这毛病，所以 Win10 版一直没暴露。发版构建在 `C:\erpf7\wt`（`tools/build_win7.ps1` 从提交建的 git 工作树，
   缺省 HEAD）+ `C:\erpf7\venv`（3.8 环境）；`C:\erpf7\src` 只是 `-SyncOnly` 的目标（给三关排查用，含没提交的改动、
   不带 .git、不带 git 忽略的真实单据与真配置；要 git 的测试不在那里跑）。
+  **2026-10-23 起开发机的构建根在 `D:\erpf7`**（venv / wt / src / cache 同上，Python 3.8 本体 `D:\Py38ERPF`）：开发机上的
+  `C:\erpf7` 与 `C:\Py38ERPF` 10-22 夜里被整个清掉，用户拍板重建到 D 盘；出差笔记本那台还在 `C:\erpf7`。
+  `build_win7.ps1` 不给 `-AsciiRoot` 时先认 `D:\erpf7`、再认 `C:\erpf7`；重建步骤与钉住的版本见《发版与运维》2.1。
 - **安装目录用 ASCII 是保险，不是必需**：中文路径崩的是**开发环境**（site-packages 里的
   PySide2）；**打包后的产物实测不受影响**——2026-09-09 在中文路径下离屏自检连过 3 次、
   真实窗口模式（qwindows.dll）也正常启动。但没有 Win7 真机可验，而这条限制代价为零
