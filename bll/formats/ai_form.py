@@ -1769,6 +1769,11 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         if got is not None:
             obj["deposit"] = _fmt(got)
             out.flags.append(said)
+    if layout_key in _CONFIG_NAME_LAYOUTS:
+        # 产品名称里程序写得准的那几样（补「mm」、「（全超白）」写进每一片、本厂资料配了的钢化程度与胶片颜色）由程序写，
+        # 写法整理那一步没跑、没成、模型的改写被拒了都一样（2026-10-23 比对组组7，`sheet_facts.canonical_config`）。
+        # 跑在 `_drop_product_lines` 之后（那一步拿原文的产品名称去认加工要求里照抄的那一行）
+        _canonical_items(out, items, source_text)
     if program_rules or extra_asks:
         # 程序执行的规则（2026-10-09 规则中心，用户拍板「缺省值这类由程序执行」）：原件没写的那几项按本厂写法补并点名，
         # 或者留给缺漏确认窗问人。**跑在固定话术之前**——补的行要落在编号条目末尾，不能排到「此单价含税」后面。
@@ -1795,7 +1800,8 @@ def _build(out: FormResult, obj: dict, layout_key: str,
     from bll.formats import price_fill
 
     by_program = facts is not None and getattr(facts, "has_rows", False)
-    priced = (price_fill.fill_items(items, extras, fix_rounded_area=not by_program)
+    priced = (price_fill.fill_items(items, extras, fix_rounded_area=not by_program,
+                                    min_area=_contract_min_area(layout_key))
               if layout_key not in _PRICED_BY_SHEET else price_fill.Priced())
     at = len(out.flags)
     if facts is not None and facts.has_rows and facts.money:
@@ -1849,6 +1855,45 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         bits.append(f"另有 {len(texts)} 段文字（付款方式 / 备注这类）随产物附出")
         out.flags.extend(f"{_s(t.get('title')) or '一段文字'}：{_s(t.get('body'))[:60]}" for t in texts[:5])
     out.note = "。".join(bits)
+
+
+def _contract_min_area(layout_key: str) -> float:
+    """加工承揽合同的最低计费面积（2026-10-23 用户拍板「写公式，照员工的不足 0.5 按 0.5」）：员工合同的面积公式是
+    `=MAX(高*宽/1000000,0.5)*数量`，程序算的面积、金额、合计、定金跟它同一个口径（合同上写的就是这条公式，
+    `exports_contract_xls`）。数在本厂资料 `statement.min_area_m2`（对账单本来就这么算）；没配就是 0 = 实际面积。
+    订单不在射程里（2026-10-12 拍板的「面积按实际面积」照旧）。"""
+    if layout_key not in ("contract", "contract_flat"):
+        return 0.0
+    try:
+        from bll.company import statement_min_area
+
+        return statement_min_area()
+    except Exception:  # noqa: BLE001 - 读不出本厂资料就按实际面积
+        return 0.0
+
+
+#: 产品名称照「玻璃配置写全称」那条规则写的版式（规则的版式是「各种单据」：合同、订单、对账单）
+_CONFIG_NAME_LAYOUTS = ("contract", "contract_flat", "order", "statement", "statement_plain")
+
+
+def _canonical_items(out: FormResult, items: list[dict], source_text: str) -> None:
+    """逐片行的产品名称过一遍 `sheet_facts.canonical_config`（就地改）；按本厂缺省补了的说一句。"""
+    from bll.formats.sheet_facts import _defaults, canonical_config, source_marks
+
+    defaults = _defaults()
+    cache: dict[str, str] = {}
+    for it in items:
+        cur = str(it.get("product_config") or "")
+        if not cur:
+            continue
+        if cur not in cache:
+            got, notes = canonical_config(cur, source_text, temper=defaults.get("temper", ""),
+                                          film_color=defaults.get("film_color", ""))
+            # 原件写了结构胶 / 透明胶片的 (结) / (透明)（同 `apply_config_names` 那一处；写法整理没跑时这里补上）
+            got, _added = source_marks(got, source_text)
+            cache[cur] = got
+            out.flags.extend(n for n in notes if n not in out.flags)
+        it["product_config"] = cache[cur]
 
 
 #: 逐片面积加起来与合同上的合计面积之间允许的差（㎡）。合同是按价档先把面积留两位再加的，

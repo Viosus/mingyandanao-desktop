@@ -73,6 +73,18 @@ def exact_area(height, width, qty) -> Decimal | None:
     return h * w * q / Decimal(1_000_000)
 
 
+def billing_area(height, width, qty, min_area: float = 0.0) -> Decimal | None:
+    """计费面积：一片不足 `min_area` ㎡ 的按 `min_area` ㎡ 计，乘数量，**不取整**（同员工合同上的
+    `=MAX(高*宽/1000000,0.5)*数量`，2026-10-23）。`min_area` 是 0 就是实际面积。三样缺一样回 None。"""
+    got = exact_area(height, width, qty)
+    if got is None or not min_area or min_area <= 0:
+        return got
+    q = _dec(qty)
+    one = got / q
+    floor = Decimal(str(min_area))
+    return (one if one >= floor else floor) * q
+
+
 def piece_area(height, width, qty) -> float | None:
     """宽 × 高 × 数量 ÷ 1,000,000（实际面积，留 4 位）。三样缺一样、或不是正数，回 None。"""
     got = exact_area(height, width, qty)
@@ -131,6 +143,9 @@ class Priced:
     extra_rows: list[int] = field(default_factory=list)
     #: 原件印的是取整后的面积、程序改写成 4 位实际面积的那几行（只在金额也由程序算时）
     area_fixed_rows: list[int] = field(default_factory=list)
+    #: 不足最低计费面积、按最低计费面积计的那几行（加工承揽合同，2026-10-23）与那个面积
+    min_rows: list[int] = field(default_factory=list)
+    min_area: float = 0.0
 
     def said(self) -> list[str]:
         bits = []
@@ -138,6 +153,8 @@ class Priced:
             bits.append(f"{len(self.area_rows)} 行面积按宽 × 高 × 数量算的")
         if self.area_fixed_rows:
             bits.append(f"{len(self.area_fixed_rows)} 行面积原件印的是取整后的数、按宽 × 高 × 数量写成 4 位")
+        if self.min_rows:
+            bits.append(f"{len(self.min_rows)} 行不足 {fmt_num(self.min_area)} ㎡、按 {fmt_num(self.min_area)} ㎡ 计")
         if self.amount_rows:
             bits.append(f"{len(self.amount_rows)} 行金额按面积 × 单价算的")
         if self.extra_rows:
@@ -145,15 +162,32 @@ class Priced:
         return ["、".join(bits) + "（原件没写，程序算的）"] if bits else []
 
 
-def fill_items(items: list[dict], extras: list[dict] | None = None, *, fix_rounded_area: bool = True) -> Priced:
+def fill_items(items: list[dict], extras: list[dict] | None = None, *, fix_rounded_area: bool = True,
+               min_area: float = 0.0) -> Priced:
     """逐片行（`height_mm` / `width_mm` / `qty` / `area_m2` / `unit_price` / `amount`）与附加计费行
     （`qty` / `unit_price` / `amount`）里空着的面积、金额由程序算上（就地改）。返回算了哪几格。
     `fix_rounded_area`：原件印的面积只是取整后的样子、金额又由程序算时，面积也写成 4 位的实际面积——
-    只对模型从扫描件、PDF 上抄的行开（印出来的是显示值）；程序从 Excel 读的格子里是什么就是什么，调用方传 False。"""
-    out = Priced()
+    只对模型从扫描件、PDF 上抄的行开（印出来的是显示值）；程序从 Excel 读的格子里是什么就是什么，调用方传 False。
+    `min_area`（2026-10-23，只给加工承揽合同）：本厂的最低计费面积，一片不足它的按它计（同合同上写的面积公式
+    `=MAX(高*宽/1000000,最低)*数量`）。原件印的是那一片的实际面积（或没印）时改成计费面积、金额跟着按它算；
+    原件自己按别的口径写了金额的那一行两格都不动。"""
+    out = Priced(min_area=float(min_area or 0.0))
     for i, it in enumerate(items):
         dims = (it.get("height_mm"), it.get("width_mm"), it.get("qty"))
         exact = exact_area(*dims)
+        billing = billing_area(*dims, min_area) if min_area else exact
+        if billing is not None and exact is not None and billing != exact:
+            # 不足最低计费面积的那一片：原件印的是实际面积（或没印）就改成计费面积，金额按计费面积重算
+            shown, price, amount = _dec(it.get("area_m2")), _dec(it.get("unit_price")), _dec(it.get("amount"))
+            if shown is None or is_rounded_of(shown, exact):
+                on_actual = (amount is not None and price is not None
+                             and abs(amount - (exact * price)) <= Decimal("0.005"))
+                if amount is None or on_actual:
+                    it["area_m2"] = _half_up(billing, AREA_PLACES)
+                    if on_actual:
+                        it["amount"] = None
+                    out.min_rows.append(i)
+            exact = billing
         if it.get("area_m2") is None and exact is not None:
             it["area_m2"] = _half_up(exact, AREA_PLACES)
             out.area_rows.append(i)

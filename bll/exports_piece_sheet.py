@@ -36,6 +36,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from bll.numfmt import fmt_num
+
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*([\w.]+)\s*\}\}")
 
 GROUP_PREFIX = "产品名称："
@@ -794,6 +796,130 @@ def row_of(ws, anchor: str, *, start: int = 1) -> int:
         if squash(ws.cell(row=r, column=1).value).startswith(anchor):
             return r
     return 0
+
+
+def cell_after_label(ws, row: int, label: str):
+    """这一行里 `label` 那一格**右边第一个自己的格**（跳过标签所在的合并区）；找不到回 None。"""
+    label_key = squash(label)
+    for c in range(1, ws.max_column + 1):
+        if label_key not in squash(ws.cell(row=row, column=c).value):
+            continue
+        after = c + 1
+        for rng in ws.merged_cells.ranges:
+            if rng.min_row <= row <= rng.max_row and rng.min_col <= c <= rng.max_col:
+                after = max(after, rng.max_col + 1)
+        if after > ws.max_column:
+            return None
+        return ws.cell(row=row, column=after)
+    return None
+
+
+# ---------------------------------------------------------------- 面积、金额写成公式（2026-10-23）
+
+@dataclass
+class Formulas:
+    """`write_piece_formulas` 写了什么：公式格 → 算好的值（落盘后由 `bll/xlsx_cache` 写进文件），
+    以及每一片都写成了公式没有（`complete`：合计行才能跟着写 SUM）。"""
+
+    cached: dict = field(default_factory=dict)
+    pieces: int = 0
+    complete: bool = False
+    area_sum: float = 0.0
+    amount_sum: float = 0.0
+
+
+def _cell_num(cell):
+    from bll.numfmt import parse_num
+
+    value = cell.value
+    if isinstance(value, str) and value.startswith("="):
+        return None
+    return parse_num(value)
+
+
+def write_piece_formulas(ws, layout: Layout, first_row: int, last_row: int, *,
+                         min_area: float = 0.0) -> Formulas:
+    """把表体里逐片那几行的面积、金额换成 Excel 公式（2026-10-23 比对组组7，用户拍板「写公式，照员工的不足 0.5 按 0.5」）：
+    面积 `=MAX(高*宽/1000000,最低计费面积)*数量`（本厂资料没配最低计费面积就是 `=高*宽*数量/1000000`），
+    金额 `=面积*单价`——员工开的合同就是这么写的。
+
+    **公式算出来的数必须就是程序已经写在格子里的那个数**才换（程序按同一个口径算过，`price_fill`）：原件自己写了
+    面积 / 金额而和公式对不上的那一格（原件按别的口径算的）照原样留着数，不拿公式改掉原件的数。
+    高、宽、数量缺一样的行（分组行、附加计费行、价档行）不写公式；附加计费行的金额照旧是数，SUM 照样加得到。
+    返回写了什么；`complete` = 每一片的面积与金额都成了公式（合计行的 SUM 只在这时写）。"""
+    from openpyxl.utils import get_column_letter
+
+    out = Formulas()
+    cols = layout.cols
+    need = ("height", "width", "qty", "area", "unit_price", "amount")
+    if any(role not in cols for role in need) or last_row < first_row:
+        return out
+    h, w, q = (get_column_letter(cols[r]) for r in ("height", "width", "qty"))
+    a, p = get_column_letter(cols["area"]), get_column_letter(cols["unit_price"])
+    m = fmt_num(min_area) if min_area and min_area > 0 else ""
+    all_done = True
+    extras = 0.0
+    for r in range(first_row, last_row + 1):
+        hv, wv, qv = (_cell_num(ws.cell(row=r, column=cols[role])) for role in ("height", "width", "qty"))
+        amount_cell = ws.cell(row=r, column=cols["amount"])
+        if hv is None or wv is None or qv is None:
+            got = _cell_num(amount_cell)
+            if got is not None:
+                extras += got                     # 附加计费行：金额是数，SUM 照样加
+            continue
+        out.pieces += 1
+        one = hv * wv / 1_000_000.0
+        area = (max(one, min_area) if m else one) * qv
+        area_cell = ws.cell(row=r, column=cols["area"])
+        shown = _cell_num(area_cell)
+        if shown is not None and abs(shown - round(area, 4)) > 0.00005:
+            all_done = False                      # 原件按别的口径写的面积：照原样留着
+            continue
+        area_cell.value = (f"=MAX({h}{r}*{w}{r}/1000000,{m})*{q}{r}" if m
+                           else f"={h}{r}*{w}{r}*{q}{r}/1000000")
+        area_cell.number_format = NUMBER_FORMATS["area"]
+        out.cached[f"{a}{r}"] = area
+        out.area_sum += area
+        price = _cell_num(ws.cell(row=r, column=cols["unit_price"]))
+        shown_amount = _cell_num(amount_cell)
+        if price is None:
+            all_done = False                      # 没单价：面积照算，金额空着（绝不写 0）
+            continue
+        amount = area * price
+        if shown_amount is not None and abs(shown_amount - round(amount, 2)) > 0.005:
+            all_done = False
+            continue
+        amount_cell.value = f"={a}{r}*{p}{r}"
+        amount_cell.number_format = NUMBER_FORMATS["amount"]
+        out.cached[f"{get_column_letter(cols['amount'])}{r}"] = amount
+        out.amount_sum += amount
+    out.amount_sum += extras
+    out.complete = all_done and out.pieces > 0
+    return out
+
+
+def write_total_formulas(ws, layout: Layout, first_row: int, last_row: int, total_row: int,
+                         done: Formulas) -> dict:
+    """合计行的面积、金额写 `=SUM(...)`（整段框住表体，同员工的合同）。**只在每一片都成了公式、而且程序已经写在合计行
+    的那个数就是这样加出来的**时才写；回 {公式格: 算好的值}。数量照旧写数（员工的合同也是）。"""
+    from openpyxl.utils import get_column_letter
+
+    cached: dict = {}
+    if not done.complete:
+        return cached
+    for role, value, places in (("area", done.area_sum, 4), ("amount", done.amount_sum, 2)):
+        col = layout.cols.get(role)
+        if not col:
+            continue
+        cell = ws.cell(row=total_row, column=col)
+        shown = _cell_num(cell)
+        if shown is None or abs(shown - round(value, places)) > 0.5 * 10 ** -places + 1e-9:
+            continue
+        letter = get_column_letter(col)
+        cell.value = f"=SUM({letter}{first_row}:{letter}{last_row})"
+        cell.number_format = NUMBER_FORMATS[role]
+        cached[f"{letter}{total_row}"] = value
+    return cached
 
 
 def write_after_label(ws, row: int, label: str, value) -> bool:

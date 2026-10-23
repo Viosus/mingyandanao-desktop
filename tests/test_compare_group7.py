@@ -318,7 +318,8 @@ def test_the_contract_sheet_prints_the_default_deposit_and_says_so(monkeypatch, 
 
     _wording(monkeypatch, deposit_percent=30, deposit_round_to=100)         # 768.17 × 30% = 230.45 → 200
     path, missing, note = cx.render_contract_flat_sheet(dict(_ORDER_DATA), {}, out_path=tmp_path / "合同.xlsx")
-    ws = load_workbook(path)[load_workbook(path).sheetnames[0]]
+    # 应结算货款 2026-10-23 起是公式（=合计−定金，照员工的合同），算好的值存在文件里：按值读（data_only）
+    ws = load_workbook(path, data_only=True)[load_workbook(path).sheetnames[0]]
     row = _label_row(ws, "预付定金")
     cells = [c.value for c in ws[row] if isinstance(c.value, (int, float)) and not isinstance(c.value, bool)]
     assert 200 in cells and any(round(float(x), 2) == 568.17 for x in cells)

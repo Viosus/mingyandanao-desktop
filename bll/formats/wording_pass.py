@@ -52,7 +52,10 @@ _REQ_WORDS = ("磨", "钢化", "均质", "中空", "夹胶", "夹层", "胶", "�
               "珍珠棉", "自提", "送", "运", "标", "质量", "含税", "定金", "余款", "工期", "交期", "附框", "U槽", "切割",
               "原片", "打孔", "验货", "试验", "要求", "注",
               # 「白色的3C加代码就行」这种钢化标的说法（2026-10-21 比对组订单组1：没摘进去，钢化那一行只写成「打CCC标」）
-              "3C", "3c", "CCC", "代码")
+              "3C", "3c", "CCC", "代码",
+              # 飞边、涂黑（2026-10-23 比对组组7：下料单备注「右侧竖向单边飞 / 边加涂黑（精磨 / 边）」抄出来折成三行，
+              # 「单边飞」那一行原先一个关键词都没有、没摘进去）
+              "飞", "涂黑")
 _REQ_LINE_RE = re.compile(r"^\s*(?:\d{1,2}\s*[、.．,，]|[（(]?\d{1,2}[)）])")
 
 #: 原件提到异形的说法（用户拍板 10：出现异形才提示磨边）
@@ -69,6 +72,11 @@ _CCC_RE = re.compile(r"CCC|3C|3c|ccc")
 _NUM_FULL_RE = re.compile(r"(?<![\d.])\d+(?:\.\d+)?(?![\d.])")
 #: 包装 / 提货那一行里要有原件撑着的几个说法（2026-10-19 组5 真跑：底单写「含运费到货价格」，模型写成「裸片，自提。」）
 _PICKUP_SELF_RE = re.compile(r"自提|出厂价|自行提货|客户提货|自己来拉|来厂提")
+#: 中空那一行里照抄的中空层（「16Ar」「12A」）：Ar 写「充氩气」，A（空气）不写
+_SPACER_AR_RE = re.compile(r"(?<=[：:，,、])\s*\d+(?:\.\d+)?\s*(?:Ar|AR|ar)(?:\s*[(（]结[)）])?(?=\s*(?:[，,、；;。]|$))")
+_SPACER_AIR_RE = re.compile(r"(?<=[：:，,、])\s*\d+(?:\.\d+)?\s*A(?:\s*[(（]结[)）])?\s*(?:[，,、]|(?=[；;。]|$))")
+#: 原件说了彩釉没有（规则 38：彩釉、烤漆、烤黑油都写成「彩釉：」那一行）
+_GLAZE_SAID_RE = re.compile(r"釉|烤漆|烤黑|丝印|丝网")
 
 
 def _self_pickup_in(src: str) -> bool:
@@ -83,7 +91,7 @@ _SHIP_TO_RE = re.compile(r"送至([^，,。；;]+)")
 #: 包装只认原件里提到的那几样（规则 38：木箱、铁架、裸片、珍珠棉，几样用「+」连，都没提写「裸片」），
 #: 提货只认核得上的几种说法（送至〈地点〉要地点在原件里、自提要原件写了自提或出厂价、工厂装柜要原件写了装柜）
 _PACK_WORDS = ("珍珠棉", "木箱", "铁架", "裸片")
-_PACK_LINE_RE = re.compile(r"珍珠棉|木箱|铁架|裸片|包装|装柜|自提|送至|送货")
+_PACK_LINE_RE = re.compile(r"珍珠棉|木箱|铁架|裸片|包装|装柜|自提|送至|送货|^(?:双面|单面)?贴膜")
 _NOT_PACK_PREFIXES = ("膜", "镀", "钢化", "中空", "均质", "彩釉", "夹层", "夹胶", "原片", "项目名称", "彩")
 _NEGATE_BEFORE = "不无免非没"
 #: 原件里像地址、像送货说法的行也要摘给模型（2026-10-19 组5：聊天里那一行「山东省烟台市福山区长江路244号」
@@ -126,8 +134,28 @@ def _ships_in(src: str) -> bool:
     return "送" in text or "运" in text
 
 
+#: 贴膜（2026-10-23 比对组组7：手写「双面贴膜 结构胶」，员工合同写「双面贴膜，送至…」，用户：「包装方式双面贴膜」）。
+#: 只在别的包装（珍珠棉、木箱、铁架）一样都没提时写进包装、代替「裸片」——比对组组2 委外单写「双面整版贴客供保护膜」
+#: 「珍珠棉全密封箱」，员工写的是「珍珠棉+标准木箱」，贴膜没写
+_FILM_WRAP_RE = re.compile(r"(双面|单面)?[^，,。；;\n]{0,6}?(?:贴膜|保护膜)")
+_FILM_WRAP_SIDE_RE = re.compile(r"(双面|单面)[^，,。；;\n]{0,6}?(?:贴膜|保护膜)")
+_FILM_WRAP_NEG_RE = re.compile(r"(?:不|免|无需|不用|不要)\s*(?:贴膜|贴保护膜)")
+
+
+def film_wrap_of(source: str) -> str:
+    """原件里说的贴膜（「双面贴膜」「单面贴膜」「贴膜」）；没提、或说了不贴的回空串。"""
+    src = re.sub(r"\s+", "", str(source or ""))
+    if _FILM_WRAP_NEG_RE.search(src):
+        return ""
+    side = _FILM_WRAP_SIDE_RE.search(src)       # 先认写了双面 / 单面的（只认后一个，「含运费双面贴膜」会从「含」配起）
+    if side:
+        return f"{side.group(1)}贴膜"
+    return "贴膜" if _FILM_WRAP_RE.search(src) else ""
+
+
 def packaging_of(source: str) -> str:
-    """原件里提到的包装（规则 38 的那几样，按珍珠棉、木箱、铁架、裸片的先后用「+」连）；一样都没提写「裸片」。
+    """原件里提到的包装（规则 38 的那几样，按珍珠棉、木箱、铁架、裸片的先后用「+」连）；一样都没提时
+    写原件说的贴膜（「双面贴膜」，见 `film_wrap_of`），贴膜也没提写「裸片」。
     「不用木箱」「免木箱」这种前面带否定的不算。"""
     src = re.sub(r"\s+", "", str(source or ""))
     found: list[str] = []
@@ -135,7 +163,9 @@ def packaging_of(source: str) -> str:
         hits = list(re.finditer(re.escape(word), src))
         if hits and any(not set(src[max(0, m.start() - 2):m.start()]) & set(_NEGATE_BEFORE) for m in hits):
             found.append(word)
-    return "+".join(found) if found else "裸片"
+    if found:
+        return "+".join(found)
+    return film_wrap_of(source) or "裸片"
 
 
 _PLACE_LEAD_RE = re.compile(r"^(?:送货至|送货到|送至|送到|运至|运到|送货|发往|送)")
@@ -591,6 +621,23 @@ def _vet_line(line: str, source: str, faces: set[str]) -> tuple[str, str]:
         if _CCC_RE.search(text) and not _CCC_RE.search(source):
             text = re.sub(r"[，,、]?\s*打?\s*(?:CCC|3C)\s*标?(?:\+代码)?", "", text, flags=re.I)
             notes.append("「CCC 标」原件里没写")
+    if text.startswith("中空") and _FILM_WRAP_RE.search(text):
+        # 贴膜是包装，不是中空的一样（2026-10-23 比对组组7：手写「双面贴膜结构胶」抄成一串，模型写成
+        # 「中空：充氩气，双面贴膜结构胶；」）。包装那一行由 `pack_line` 按原件写
+        text = re.sub(r"(?:双面|单面)?(?:整版)?贴(?:保护)?膜[，,、]?", "", text)
+        notes.append("贴膜是包装，不写在中空那一行")
+    if text.startswith("中空"):
+        # 中空层的厚度不写在这一行（产品名称里有）：「16Ar」写「充氩气」、「12A」不写（规则「加工要求规则按此顺序」
+        # 中空那一项；2026-10-23 比对组组7 真跑一遍写成了「中空：折弯铝条，黑色结构胶，16Ar；」）
+        fixed = _SPACER_AR_RE.sub("充氩气", text)
+        fixed = _SPACER_AIR_RE.sub("", fixed)
+        if fixed != text:
+            notes.append("中空层的厚度写在产品名称里，这一行只写充不充氩气")
+            text = fixed
+    if text.startswith("彩釉") and not _GLAZE_SAID_RE.search(source):
+        # 规则 38：只有底单写了彩釉、烤漆、烤黑油才写彩釉那一行（2026-10-23 比对组组7：飞边「涂黑」被写成
+        # 「彩釉：低温边部彩釉见图纸；」，员工写的是中空那一行末尾「飞边见图纸，飞边涂黑」）
+        return "", f"「{line}」原件没写彩釉、烤漆、烤黑油（「涂黑」不是彩釉），这一行拿掉了"
     if "自提" in text and not _self_pickup_in(source):
         text = re.sub(r"[，,、]?\s*自提", "", text)
         notes.append("「自提」原件里没有依据")

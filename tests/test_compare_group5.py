@@ -99,7 +99,8 @@ def test_the_config_guard_allows_bend_only_for_curved_rows() -> None:
     assert n == 1 and rows[0]["product_config"] == dst and not rejected
     flat = [{"product_config": src}]
     n, rejected = sheet_facts.apply_config_names(flat, [{"原文": src, "写成": dst}], cfg={})
-    assert n == 0 and flat[0]["product_config"] == src and rejected and "弯" in rejected[0]
+    # 不采用模型那一份；印的是程序写好的那一份（补 mm、单字「钢」写「钢化」，2026-10-23）
+    assert n == 0 and flat[0]["product_config"] == "8mm超白半钢化+1.52PVB+8mm超白半钢化" and rejected and "弯" in rejected[0]
 
 
 def test_the_film_code_may_leave_the_config_when_the_original_has_it() -> None:

@@ -349,6 +349,64 @@ def sort_by_process(lines: list[str]) -> list[str]:
     return [ln for _r, _i, ln in sorted(ranked, key=lambda x: (x[0], x[1]))]
 
 
+#: 中空那一行里各样的先后（规则「加工要求规则按此顺序」：〈铝条〉，〈结构胶〉，〈胶深〉，〈充氩气〉，〈粘附框〉，〈U槽〉），
+#: 程序往这一行里补东西时照它排；认不出的照原来的先后接在后面
+_INSULATING_ORDER = (r"铝条|暖边|间隔条|铝框|黑铝", r"结构胶|硅酮|密封胶", r"胶深", r"氩|充气|Ar", r"粘附框|附框", r"U槽|U型槽")
+_INSULATING_LINE = re.compile(r"^(\s*(?:\d+\s*[、.．]\s*)?中空\s*[：:])(.*)$")
+
+
+def _insulating_at(lines: list[str]) -> int:
+    for i, line in enumerate(lines):
+        if _INSULATING_LINE.match(line):
+            return i
+    return -1
+
+
+def _split_insulating(line: str) -> tuple[str, list[str], str]:
+    """「中空：甲，乙，丙；飞边见图纸，飞边涂黑；」→ (「中空：」, [甲, 乙, 丙], 「飞边见图纸，飞边涂黑；」)。"""
+    m = _INSULATING_LINE.match(line)
+    head, body = m.group(1), m.group(2).strip()
+    cut = re.search(r"[；;]", body)
+    first, rest = (body[:cut.start()], body[cut.end():]) if cut else (body, "")
+    items = [x.strip() for x in re.split(r"[，,、]", first.rstrip("。. ")) if x.strip()]
+    return head, items, rest.strip()
+
+
+def _join_insulating(head: str, items: list[str], rest: str) -> str:
+    def key(item: str) -> int:
+        for i, pat in enumerate(_INSULATING_ORDER):
+            if re.search(pat, item):
+                return i
+        return len(_INSULATING_ORDER)
+
+    ordered = [x for _k, _i, x in sorted((key(x), i, x) for i, x in enumerate(items))]
+    return f"{head}{'，'.join(ordered)}；{rest}"
+
+
+def _merge_insulating(requirements: str, name: str, value: str) -> str | None:
+    """中空玻璃的缺省（铝条、结构胶）补进已有的「中空：」那一行，不另起一行（2026-10-23 比对组组7：员工写
+    「中空：折弯铝条，黑色结构胶，充氩气；」，程序原先另补一行「铝条：折弯铝条；」）。没有「中空：」那一行回 None
+    （照旧另起一行）。那一行里只写了名字本身的一格（「中空：铝条，…」——规则里〈铝条〉那个空没换成字）换成本厂的写法。"""
+    lines = str(requirements or "").splitlines()
+    at = _insulating_at(lines)
+    if at < 0:
+        return None
+    head, items, rest = _split_insulating(lines[at])
+    value = str(value or "").strip().rstrip("。；;，, ")
+    if not value:
+        return None
+    items = [x for x in items if x != name] + [value]
+    lines[at] = _join_insulating(head, items, rest)
+    return "\n".join(lines)
+
+
+def _bare_placeholder(requirements: str, name: str) -> bool:
+    """「中空：」那一行里有一格只写了工序名本身（「铝条」「结构胶」）：规则里那个空没换成字，等于没写写法。"""
+    lines = str(requirements or "").splitlines()
+    at = _insulating_at(lines)
+    return at >= 0 and name in _split_insulating(lines[at])[1]
+
+
 def apply(rules, requirements: str, source_text: str, items, layout_key: str) -> Applied:
     """把程序执行的规则用到这一份单据上。`rules`：[(规则编号, type_code, params)]。
     不是有加工要求那一栏的版式、条件不成立、原件写了的，都不动。永不抛（参数坏了的那一条跳过并说一句）。"""
@@ -368,6 +426,16 @@ def apply(rules, requirements: str, source_text: str, items, layout_key: str) ->
             continue
         if not condition_met(params, items, out.requirements, source_text):
             continue
+        name = str(params["name"]).strip()
+        insulating = (params.get("mode") == "fill" and str(params.get("when") or "") == "insulated"
+                      and name != "中空" and name not in asked)
+        if insulating and _bare_placeholder(out.requirements, name):
+            # 「中空：铝条，…」「中空：…，结构胶」：只写了名字、没写是哪一种——照本厂的写法换上（同原件没写时补的那一句）
+            merged = _merge_insulating(out.requirements, name, str(params.get("value") or ""))
+            if merged is not None:
+                out.requirements = merged
+                out.added.append(f"{name}（{str(params.get('value') or '').strip()}）")
+                continue
         # `even_if_present`（2026-10-19 比对组组5，用户拍板「出现异形才提示」）：问人的那一种原件写了磨边也照问——
         # 条件（提到「异形」）成立时这一道工序的写法要人定，原件那一句只当预填的参考。1.0.0 不认这个参数，照旧只在没写时问
         if _present(params, out.requirements, source_text) and params.get("even_if_present") is not True:
@@ -379,7 +447,11 @@ def apply(rules, requirements: str, source_text: str, items, layout_key: str) ->
             continue                    # 这一道工序已经在确认窗里问了
         bare = params.get("bare") is True
         if mode == "fill":
-            out.requirements = insert_line(out.requirements, name, value, bare=bare)
+            merged = _merge_insulating(out.requirements, name, value) if insulating else None
+            if merged is None and insulating:
+                # 还没有「中空：」那一行：起一行「中空：折弯铝条；」，下一条（结构胶）接着补进这一行
+                merged = insert_line(out.requirements, "中空", value)
+            out.requirements = merged if merged is not None else insert_line(out.requirements, name, value, bare=bare)
             out.added.append(f"{name}（{value}）")
         else:
             asked.add(name)

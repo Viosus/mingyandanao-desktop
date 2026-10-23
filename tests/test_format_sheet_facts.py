@@ -142,10 +142,11 @@ def test_config_renames_may_only_add_the_allowed_characters() -> None:
     ]
     n, rejected = sheet_facts.apply_config_names(rows, answer, cfg={})
     assert n == 2 and rows[0]["product_config"] == "15mm超白钢化+18Ar暖边(结)+15mm超白钢化"
-    assert rows[1]["product_config"] == "8超白+1.9PVB+8", "数字被改：照原文"
+    # 数字被改：模型那一份不采用；2026-10-23 起印的是程序写好的那一份（补了 mm），不再是一个字没动的原文
+    assert rows[1]["product_config"] == "8mm超白+1.9PVB+8mm", "数字被改：照原件，程序补 mm"
     # 2026-10-19 起括号里原件没有的那一截去掉、别的照收（原先整条不采用）
     assert rows[2]["product_config"] == "6mm超白钢化"
-    assert len(rejected) == 2 and any("没采用、照原文印" in r for r in rejected) and any("去掉了" in r for r in rejected)
+    assert len(rejected) == 2 and any("没采用，照原件写成「8mm超白+1.9PVB+8mm」" in r for r in rejected) and any("去掉了" in r for r in rejected)
     assert sheet_facts.apply_config_names(rows, "不是列表") == (0, [])
     # 规矩里加了新的改写方式、配置里也加了：照配置认
     n, _ = sheet_facts.apply_config_names([{"product_config": "6钢"}], [{"原文": "6钢", "写成": "6mm超白钢化"}],

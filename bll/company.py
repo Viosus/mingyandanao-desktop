@@ -280,6 +280,39 @@ def statement_min_area(prof: dict | None = None) -> float:
     return m if 0 < m <= _MAX_MIN_AREA else 0.0
 
 
+# ---------------------------------------------------------------- 产品名称里的本厂缺省
+
+#: 钢化程度只认这两种写法（写错了当没配：认不出的字不往要签章的产品名称里印）
+TEMPER_DEFAULTS = ("钢化", "半钢化")
+_FILM_COLOR_RE = re.compile(r"^[一-鿿]{1,4}$")
+
+
+def product_name_defaults(prof: dict | None = None) -> dict:
+    """产品名称（玻璃配置）里原件没写、本厂有缺省写法的两样（2026-10-23 比对组组7，用户拍板）：
+
+    - `temper`：夹胶 / 中空玻璃原件一片都没写钢化程度时，每一片写它（「钢化」）；
+    - `film_color`：胶片（PVB / SGP / EVA）原件没写颜色时，括号里写它（「透明」→「2.28PVB(透明)」）。
+
+    本厂资料 `product_names` 段（`default_temper` / `film_color`）。没配、配错一律空串 = 照原件写、不补。
+    **只有真填过的本厂资料才算数**（同 `contract_wording`）：那是一家厂自己的规矩，不随程序发给别的厂。
+    程序照着补（`sheet_facts.canonical_config`），不交给模型猜（铁律 1）。
+    """
+    prof = ensure_profile() if prof is None else prof
+    out = {"temper": "", "film_color": ""}
+    if not value_of("name", prof):
+        return out
+    got = prof.get("product_names")
+    if not isinstance(got, dict):
+        return out
+    temper = got.get("default_temper")
+    if isinstance(temper, str) and temper.strip() in TEMPER_DEFAULTS:
+        out["temper"] = temper.strip()
+    color = got.get("film_color")
+    if isinstance(color, str) and _FILM_COLOR_RE.match(color.strip()):
+        out["film_color"] = color.strip()
+    return out
+
+
 # ---------------------------------------------------------------- 报价口径
 
 #: 报价那一段的数字项（本厂资料 `quote.*`）：键 → (下限, 上限)；超出范围、写错、写成布尔一律当没配

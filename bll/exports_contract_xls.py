@@ -303,6 +303,37 @@ def render_contract_with_detail_sheet(data: dict, values: dict, **kw):
     return render_contract_sheet(data, {**(values or {}), "detail_sheet": DETAIL_YES}, **kw)
 
 
+def _write_formulas(ws, layout, pay_row: int, deposit, balance) -> dict:
+    """合同那一张逐片列着的时候，面积、金额、合计、应结算货款写成 Excel 公式（2026-10-23 比对组组7，用户拍板
+    「写公式，照员工的不足 0.5 按 0.5」）。员工开的合同：面积 `=MAX(B8*C8/1000000,0.5)*D8`、金额 `=E8*F8`、
+    合计 `=SUM(E8:E18)` / `=SUM(G8:G18)`、应结算货款 `=G19-C20`。最低计费面积是本厂资料 `statement.min_area_m2`
+    （程序算价用的是同一个数，`ai_form._contract_min_area`）。
+
+    **公式算出来的必须就是程序已经写好的那个数**（`exports_piece_sheet.write_piece_formulas` 一格一格比），对不上的
+    那一格照旧写数；合计只在每一片都成了公式时写 SUM，应结算货款只在合计成了公式、定金写着数时写减法。
+    回 {公式格: 算好的值}，落盘之后写进文件（`bll/xlsx_cache`）。"""
+    from openpyxl.utils import get_column_letter
+
+    first, last = layout.group_row, layout.total_row - 1
+    done = sheet.write_piece_formulas(ws, layout, first, last, min_area=company.statement_min_area())
+    cached = dict(done.cached)
+    totals = sheet.write_total_formulas(ws, layout, first, last, layout.total_row, done)
+    cached.update(totals)
+    amount_col = layout.cols.get("amount")
+    total_ref = f"{get_column_letter(amount_col)}{layout.total_row}" if amount_col else ""
+    if total_ref in totals and pay_row and deposit is not None and balance is not None:
+        dep_cell = sheet.cell_after_label(ws, pay_row, "预付定金")
+        bal_cell = sheet.cell_after_label(ws, pay_row, "应结算货款")
+        if dep_cell is not None and bal_cell is not None and sheet.num_cell(dep_cell.value) is not None \
+                and abs(float(dep_cell.value) - float(deposit)) < 0.005:
+            value = totals[total_ref] - float(deposit)
+            if abs(round(value, 2) - float(balance)) <= 0.01:
+                bal_cell.value = f"={total_ref}-{dep_cell.coordinate}"
+                bal_cell.number_format = sheet.NUMBER_FORMATS["amount"]
+                cached[bal_cell.coordinate] = value
+    return cached
+
+
 def render_contract_flat_sheet(data: dict, values: dict, **kw):
     """加工承揽合同，**不附明细**——逐片尺寸直接列在合同这一张上（用户：「不带就等于
     所有信息写第一页上」）。真实单据两种都有，这一种是一两片玻璃时更常见的那种。"""
@@ -389,6 +420,8 @@ def render_contract_sheet(data: dict, values: dict, *,
         elif not sheet.write_after_label(ws, pay_row, "应结算货款", balance):
             missing.append("提(送)货前应结算货款（模板上找不到写数的格子）")
 
+    formula_values = _write_formulas(ws, out_layout, pay_row, deposit, balance) if not with_detail else {}
+
     blank = sheet.fill_placeholders(ws, filled)
     labels = {
         "contract_no": "合同号", "customer": "需方", "order_date": "订货时间",
@@ -418,6 +451,11 @@ def render_contract_sheet(data: dict, values: dict, *,
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     wb.save(str(out))
+    if formula_values:
+        # 公式格补上算好的值：手机 / 微信预览不算公式，不补那几格是空的（`bll/xlsx_cache` 文件头）
+        from bll.xlsx_cache import fill_cached_values
+
+        fill_cached_values(out, {title: formula_values})
 
     n_pieces = sum(1 for r in pieces if r["kind"] == "piece")
     groups = sum(1 for r in body if r["kind"] == "group")

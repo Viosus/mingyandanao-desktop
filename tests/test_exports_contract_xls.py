@@ -245,13 +245,16 @@ def test_render_fills_the_contract_in_place(out_dir):
     assert text.count("产品名称：") == 3
     total = _row_of(ws, "合计")
     assert ws.cell(row=total, column=4).value == _TOTAL_QTY
-    assert round(ws.cell(row=total, column=5).value, 4) == _TOTAL_AREA
-    assert round(ws.cell(row=total, column=7).value, 2) == _TOTAL_AMOUNT
+    # 合计与应结算货款 2026-10-23 起是公式（照员工的合同，比对组组7），算好的值存在文件里：数按值读
+    values = openpyxl.load_workbook(str(path), data_only=True).active
+    assert str(ws.cell(row=total, column=7).value).startswith("=SUM(")
+    assert round(values.cell(row=total, column=5).value, 4) == _TOTAL_AREA
+    assert round(values.cell(row=total, column=7).value, 2) == _TOTAL_AMOUNT
     # 预付定金 / 应结算货款：**数字在标签右边那一格**，不塞进标签文字里
     pay = _row_of(ws, "付款方式")
     assert str(ws.cell(row=pay, column=2).value).rstrip("：:") == "预付定金"
     assert ws.cell(row=pay, column=3).value == 5000.0
-    assert round(ws.cell(row=pay, column=6).value, 2) == round(_TOTAL_AMOUNT - 5000, 2)
+    assert round(values.cell(row=pay, column=6).value, 2) == round(_TOTAL_AMOUNT - 5000, 2)
     # 需方落款
     assert "需方：   单  位：山东冠鲁建设有限公司" in text
     assert "代表人：王总" in text

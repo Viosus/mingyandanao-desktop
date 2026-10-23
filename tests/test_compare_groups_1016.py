@@ -299,7 +299,10 @@ def test_config_rewrites_are_kept_only_when_the_glass_stays_the_same(src, dst, o
     assert (rows[0]["product_config"] == dst) is ok, rejected
     assert (n == 1) is ok
     if not ok:
-        assert rejected and "照原文印" in rejected[0]
+        # 2026-10-23 起不采用模型那一份时印的是程序写好的那一份（补 mm 这些），不再照原文一个字不动
+        assert rejected and "没采用，照原件写成" in rejected[0]
+        want, _added = sheet_facts.source_marks(sheet_facts.canonical_config(src, CTX)[0], CTX)
+        assert rows[0]["product_config"] == want
 
 
 @pytest.mark.parametrize("src,dst,kept", [
