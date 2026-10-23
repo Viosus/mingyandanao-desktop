@@ -32,12 +32,23 @@
 #     构建树里的真配置一个不碰、仓库里的真配置（llm.yaml 带 key）一个不带过去。
 
 param(
-    [string]$AsciiRoot = "C:\erpf7",
-    [string]$Venv      = "C:\erpf7\venv",
+    [string]$AsciiRoot = "",
+    [string]$Venv      = "",
     [string]$Commit    = "HEAD",
     [string]$OutDist   = "",
     [switch]$SyncOnly
 )
+
+# 构建根缺省先认 D:\erpf7、再认 C:\erpf7（2026-10-23）：开发机上 C:\erpf7 与 Python 3.8 本体 C:\Py38ERPF
+# 被整个清掉，用户拍板重建到 D 盘；出差笔记本那台还在 C:\erpf7。哪儿有 venv 就用哪儿，两处都没有按 D 盘报错。
+# 两个参数照旧能显式给。
+if (-not $AsciiRoot) {
+    $AsciiRoot = "D:\erpf7"
+    if (-not (Test-Path "D:\erpf7\venv\Scripts\python.exe") -and (Test-Path "C:\erpf7\venv\Scripts\python.exe")) {
+        $AsciiRoot = "C:\erpf7"
+    }
+}
+if (-not $Venv) { $Venv = Join-Path $AsciiRoot "venv" }
 
 # 【不要设 ErrorActionPreference = "Stop"】PowerShell 5.1 会把原生程序写到 stderr 的
 # 每一行都包成 ErrorRecord，PyInstaller 的 INFO 全走 stderr，于是构建刚开头就被

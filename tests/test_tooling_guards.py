@@ -115,7 +115,11 @@ def test_build_win7_release_builds_a_commit_in_a_worktree() -> None:
     打的是**提交**不是共用工作树，别的会话没写完的改动进不了包；工作树在 ASCII 路径下
     （PySide2 装在中文路径下 QApplication 一构造就 0xC0000409）。"""
     src = _src("tools/build_win7.ps1")
-    assert '[string]$AsciiRoot = "C:\\erpf7"' in src
+    # 构建根缺省先认 D:\erpf7、没有 venv 再退到 C:\erpf7（2026-10-23 开发机的 C:\erpf7 被清掉、重建到 D 盘）
+    assert '[string]$AsciiRoot = ""' in src
+    assert '$AsciiRoot = "D:\\erpf7"' in src and '$AsciiRoot = "C:\\erpf7"' in src
+    assert src.index('$AsciiRoot = "D:\\erpf7"') < src.index('$AsciiRoot = "C:\\erpf7"')
+    assert 'if (-not $Venv) { $Venv = Join-Path $AsciiRoot "venv" }' in src
     assert '$wt   = Join-Path $AsciiRoot "wt"' in src
     assert '[string]$Commit    = "HEAD"' in src
     release = src[_step(src, "if ($SyncOnly)") + len(_sync_block(src)):]
