@@ -311,9 +311,12 @@ def test_price_gate_fails_closed_when_the_auth_module_cannot_import(monkeypatch)
     _app = QApplication.instance() or QApplication([])
     from activity.pricing_activity import PricingActivity
 
+    from activity import price_books_panel        # 2026-10-22 价目表搬进设置页：改价盘那道门在这里
+
     page = PricingActivity()
     monkeypatch.setitem(sys.modules, "bll.auth.service", None)     # import 时抛 ImportError
-    assert page._can_see_price() is False and page._can_admin() is False   # noqa: SLF001
+    assert page._can_see_price() is False and price_books_panel.can_admin() is False   # noqa: SLF001
+    assert price_books_panel.can_see_price() is False
     page.deleteLater()
     _app.processEvents()
 

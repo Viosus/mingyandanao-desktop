@@ -225,13 +225,12 @@ DATA_LABELS.update(_names(
     "settingsHint accountHint provisionHint capsHint cacheState cadState settingsValue aboutValue",
     "设置与关于：每一格的值（路径、版本、身份、CAD 通道状态、库里的计数），各 *Hint 是结果"))
 DATA_LABELS.update(_names(
-    "pricingHint hintBarText quoteTitle quoteTotal quoteConfirmCount quoteWarnings quoteSourceNote quoteLastPrice",
-    "报价页（2026-10-21 三栏工作台）：报价单名字、总报价、「N/M 已确认」、算不出几行与低于底价、"
-    "这家客户上一次报这种玻璃的原值（数据），"
-    "原件那一格转不出 / 不在这台电脑上的原因、状态行与提示条（结果）"))
+    "pricingHint hintBarText quoteTitle quoteTotal quoteConfirmCount quoteWarnings quoteLastPrice quoteFilesNote",
+    "报价页（2026-10-22 起两段：报价 / 报价文件）：报价单名字、总报价、「N/M 已确认」、算不出几行与低于底价、"
+    "这家客户上一次报这种玻璃的原值（数据），报价文件那两张表没建 / 没权限的原因、状态行与提示条（结果）"))
 DATA_LABELS.update(_names(
     "quoteKnowledgeEmpty",
-    "报价页「相关知识」（2026-10-22）：一页都没有时那一句空状态事实「没有用在报价上的公司知识。」，"
+    "报价页「相关知识」小窗（2026-10-22）：一页都没有时那一句空状态事实「没有用在报价上的公司知识。」，"
     "或者公司知识读不出来的原因（结果）；有页时藏着"))
 DATA_LABELS.update(_names(
     "deliverDir deliverHint excelHint",

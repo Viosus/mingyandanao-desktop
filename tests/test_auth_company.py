@@ -167,9 +167,9 @@ def pricing_page():
     from PySide6.QtWidgets import QApplication
 
     _app = QApplication.instance() or QApplication([])
-    from activity.pricing_activity import PricingActivity
+    from activity.settings_activity import SettingsActivity
 
-    page = PricingActivity()
+    page = SettingsActivity()      # 2026-10-22 价目表搬进设置页「价目表」那一组
     yield page
     page.deleteLater()
     _app.processEvents()
@@ -185,12 +185,12 @@ def test_cost_model_import_needs_admin_but_standalone_still_passes(pricing_page,
 
     monkeypatch.setattr(service, "current_identity",
                         lambda cfg=None: Identity("李四", "pro", "cloud", server_id="jxqc"))
-    pricing_page._seed_cost_model()                              # noqa: SLF001
+    pricing_page._prices._seed_cost_model()                      # noqa: SLF001
     assert calls == [] and "管理员" in pricing_page._hint.text()  # noqa: SLF001
 
     monkeypatch.setattr(service, "current_identity",
                         lambda cfg=None: Identity("本机", "admin", "standalone"))
-    pricing_page._seed_cost_model()                              # noqa: SLF001
+    pricing_page._prices._seed_cost_model()                      # noqa: SLF001
     assert calls == ["seeded"]
 
 

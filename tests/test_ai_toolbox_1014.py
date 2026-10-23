@@ -573,23 +573,24 @@ def test_file_parse_leaves_scans_and_images_alone(conn, tmp_path, monkeypatch):
 
 
 def test_the_pricing_page_greys_its_delete_buttons_for_non_admins(monkeypatch):
-    """报价页那两颗「删除选中」只给管理员（灰着不说为什么，铁律 12）。"""
+    """价目表那两颗「删除选中」只给管理员（灰着不说为什么，铁律 12）。2026-10-22 起在设置页「价目表」那一组。"""
     from PySide6.QtWidgets import QApplication
 
     QApplication.instance() or QApplication([])
-    from activity.pricing_activity import PricingActivity
+    import activity.price_books_panel as panel_mod
+    from activity.price_books_panel import PriceBooksPanel
 
-    page = PricingActivity()
+    panel = PriceBooksPanel(None)
     try:
-        monkeypatch.setattr(page, "_can_see_price", lambda: False)
+        monkeypatch.setattr(panel_mod, "can_see_price", lambda: False)
         _admin(monkeypatch, False)
-        page.refresh()
-        assert not page._remove_item_btn.isEnabled() and not page._remove_rule_btn.isEnabled()  # noqa: SLF001
+        panel.refresh()
+        assert not panel._remove_item_btn.isEnabled() and not panel._remove_rule_btn.isEnabled()  # noqa: SLF001
         _admin(monkeypatch, True)
-        page.refresh()
-        assert page._remove_item_btn.isEnabled() and page._remove_rule_btn.isEnabled()          # noqa: SLF001
+        panel.refresh()
+        assert panel._remove_item_btn.isEnabled() and panel._remove_rule_btn.isEnabled()          # noqa: SLF001
     finally:
-        page.deleteLater()
+        panel.deleteLater()
 
 
 def _dxf(path, label):

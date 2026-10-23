@@ -20,7 +20,8 @@ from dataclasses import dataclass, field
 from bll.quote_core import Ledger, QuoteItem
 
 TABLES = ("quote_docs", "quote_versions")
-SOURCE_ZH = {"paste": "粘贴的规格", "order": "订单料单", "drawing": "图纸", "chat": "明言AI", "mobile": "手机"}
+SOURCE_ZH = {"paste": "粘贴的规格", "order": "订单料单", "drawing": "图纸", "chat": "明言AI", "mobile": "手机",
+             "file": "放进来的文件"}
 STATUS_ZH = {"draft": "草稿", "confirmed": "已确认", "sent": "已发客户", "ordered": "已转订单"}
 
 
@@ -66,15 +67,18 @@ class QuoteDoc:
     discount: str | None = None
     confirmed: list[str] = field(default_factory=list)
     note: str = ""
-    #: 原件：图纸 / 图片那份文件在本机哪儿（中间那一栏摆它），粘贴进来的规格原文
+    #: 原件：图纸 / 图片那份文件在本机哪儿，粘贴进来的规格原文
     source_path: str = ""
     source_text: str = ""
+    #: 报价页「要报价的文件」框里那几份（2026-10-22）：[{"path", "name"}]。再打开这份时放回框里（这台电脑上有的那几份）
+    source_files: list = field(default_factory=list)
     created_at: str = ""
     updated_at: str = ""
 
     def extras(self) -> dict:
         return {"whole_items": list(self.whole_items), "discount": self.discount,
-                "source_path": self.source_path, "source_text": self.source_text}
+                "source_path": self.source_path, "source_text": self.source_text,
+                "source_files": [dict(f) for f in self.source_files if isinstance(f, dict)]}
 
 
 def _loads(text, default):
@@ -98,7 +102,9 @@ def _row_to_doc(r) -> QuoteDoc:
         discount=None if extras.get("discount") in (None, "") else str(extras.get("discount")),
         confirmed=[str(k) for k in _loads(r.get("confirmed_json"), [])],
         note=str(r.get("note") or ""), source_path=str(extras.get("source_path") or ""),
-        source_text=str(extras.get("source_text") or ""), created_at=str(r.get("created_at") or ""),
+        source_text=str(extras.get("source_text") or ""),
+        source_files=[f for f in (extras.get("source_files") or []) if isinstance(f, dict) and f.get("path")],
+        created_at=str(r.get("created_at") or ""),
         updated_at=str(r.get("updated_at") or ""))
 
 

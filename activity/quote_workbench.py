@@ -1,18 +1,24 @@
-"""报价页「报价」那一段：三栏工作台（2026-10-21 独立报价功能 P1）。
+"""报价页「报价」那一段：放图纸和规格进去，直接出价格和价格明细（2026-10-22 报价页收成两块，照整理页的样子）。
 
-样子照用户画的 `docs/明言大脑电脑版ui设计/报价界面.png`：
-- **左**：报价单一览；点进一份是它的「批次详情」——每一条（一片 / 一种玻璃）前面一个勾，勾上就是人看过、确认了，
-  头上写「M/N 已确认」。图纸、扫描件读出来的数恒要人看（铁律 1），没全确认之前转不了订单。
-- **中**：原件——图纸 / PDF / 图片用 `DocViewer` 摆（DWG / DXF 先在后台转成 PDF），粘贴的规格摆原文；
-  另一页是「明细」：每一条读成了什么（编号、配置、宽高、数量、孔、缺口、门夹、哪一格是从哪来的）。
-- **右**：报价单名字与总报价，下面是「计算明细」树（`ui/widgets/formula_tree.FormulaTree`）：每一个金额点开到底，
-  能改的格子直接改，改过的标原值。看法（客户版 / 销售版 / 内部核算）按账号等级给（`quote_core.views`）。
+用户 2026-10-22：「现在的报价界面太复杂，用户用起来只有两个板块，一个是把图纸和规格放进去然后直出价格和价格明细，
+一个是报价文件管理界面」「报价界面的设计参考整理界面」；要留的：在明细上直接改数、存成报价文件、逐条「已确认」才能存。
 
-零算价逻辑：算、改、存、转订单全在 `bll/quote/service.py`；这里只摆、只把人点的交过去。
-界面上只有名字、数据、结果（铁律 12）：按钮不灰着解释为什么，点了做不成就在提示行说原因。
+三个框并排（4:3:4，同整理页 `format_activity._build_convert_tab`）：
+- **要报价的文件**：`CheckDropBox`（与整理页同一个控件）收图纸（DWG / DXF）、Excel 料单、文本文件，也收资源页拖来的
+  库里的文件（按编号在后台取回）；框底下「规格」小框写几行规格。**没有「确认」键**：框里的东西一变就读一遍、算一遍
+  （文件当场，规格停笔 0.8 秒）。读法只在 `bll/quote/inputs.items_from_sources`（零模型，铁律 1）。
+- **条目**：客户一格（改了重算：价目表按客户挑），每一条一个勾、头上「N/M 已确认」、底下「全部确认」。
+  每一格都写在原件上的条目一建就勾上（`service.auto_confirm`），要人勾的只剩图纸上程序数出来的。
+- **价格**：名称一格 + 总报价；计算明细树（`FormulaTree`，双击改数、改过标原值、右键恢复）；选中一条时那一行「上次报价」
+  （只摆不套用）；「让价」「整单项」「相关知识（N）」「存成报价文件」。看法固定销售版（公式 + 来源）。
 
-库连在界面线程上（与报价页其余几段一样，一次几条语句）；改一格只重算、不重读价目表（`_tables` 留着），
-换价目表 / 重新算 / 开另一份报价单才重读。读图纸在后台（`upload_tasks.run_task`），DWG 转 PDF 也在后台。
+存：没全部确认存不下（`service.save` 一处拦）。存过的再改，存下来是新的一版（版本只增不改）。
+
+零算价逻辑：算、改、存全在 `bll/quote/service.py`；这里只摆、只把人点的交过去。
+界面上只有名字、数据、结果（铁律 12）：按钮不灰着解释为什么，点了做不成在页面底下那一行说原因。
+
+2026-10-21 那一版（左边报价单一览 / 批次详情、中间原件 / 明细 / 相关知识三个页签、右边看法切换与版本下拉）收掉了：
+原件预览、明细表、版本下拉、看法切换都不摆；代码层的版本与三种看法（`quote_core.views`）照留，等导出时用。
 """
 
 from __future__ import annotations
@@ -20,23 +26,18 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (
-    QComboBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMenu,
-    QPlainTextEdit,
     QPushButton,
-    QSplitter,
-    QStackedWidget,
-    QTableWidget,
-    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -44,21 +45,19 @@ from PySide6.QtWidgets import (
 from bll import errtext
 from bll.quote import service, store
 from bll.quote.store import QuoteDoc, QuoteStoreUnavailable
-from bll.quote_core import VIEW_ZH, VIEWS, max_view, view_of
+from bll.quote_core import view_of
 from bll.quote_core.num import text as num_text
 from bll.widgets.theme import T
-from ui.styles.loader import mark_panel, refresh_style, set_btn_role
+from ui.styles.loader import refresh_style, set_btn_role
 from ui.widgets.coach_mark import mark_anchor
-from ui.widgets.details_table import DetailsTable
 from ui.widgets.formula_tree import FormulaTree
-from ui.widgets.segmented_tabs import SegmentedTabs
-from ui.widgets.table_menu import install_row_menu
-from ui.widgets.tips import name_tip
+from ui.widgets.tips import bare_placeholder
 
-_ROLE_DOC = Qt.ItemDataRole.UserRole + 1
 _ROLE_ITEM = Qt.ItemDataRole.UserRole + 2
-_DRAWING_SUFFIXES = (".dwg", ".dxf")
-_PREVIEW_SUFFIXES = (".pdf", ".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tif", ".tiff")
+#: 规格停笔多久才读（毫秒）；文件变了当场读
+NOTES_DEBOUNCE_MS = 800
+#: 看法固定销售版：公式 + 来源（客户版 / 内部核算的判据照留在 `quote_core.views`，界面上不摆切换）
+VIEW = "sales"
 
 
 def _log(msg: str) -> None:
@@ -66,14 +65,14 @@ def _log(msg: str) -> None:
 
 
 class QuoteWorkbench(QFrame):
-    """报价那一段。`host` 是报价页（借它的 dialog_parent / go / 提示行 / 当前订单）。"""
+    """「报价」那一段。`host` 是报价页（借它的 dialog_parent / `_exec_dialogs` / 当前订单）。"""
 
     #: 一句结果（报价页写到页面底下那一行）
     said = Signal(str)
-    #: 存过一版、转过订单——阶段角标要重算
+    #: 存过一版——报价文件那张表重读、阶段角标重算
     changed = Signal()
-    #: 明细表右键「问 AI」那一句（报价页转给对话输入框）
-    ask_ai = Signal(str)
+    #: 读文件时转圈（报价页那一行的圈）
+    busy = Signal(bool)
 
     def __init__(self, host) -> None:
         super().__init__()
@@ -82,236 +81,102 @@ class QuoteWorkbench(QFrame):
         self.computed = None
         self._tables = None
         self._role = "basic"
-        self._view = "sales"
         self._dirty = False                 # 这一份自上次存版以来改过
-        self._showing_version = None        # 看的是存过的哪一版（只读）；None = 当前
-        self._preview_task = None
-        self._preview_for = ""
+        #: 框里的东西是不是这一份报价单的来源（订单料单开的那份不是：再往框里放东西就另起一份）
+        self._from_box = False
+        #: 程序自己往框里放东西 / 清空框（开一份存过的、开一单）时不当成「人放了文件」
+        self._restoring = False
+        self._read_gen = 0
         #: 配置 → 这家客户上一次报这种玻璃的那一行（`bll/quote/history.py`；只摆、不套用）
         self._last: dict = {}
-        #: 挂着订单的报价单：料单登记的那份能预览的文件 {"id", "name"}（`service.order_source_file`）
-        self._order_file: dict | None = None
+        self._kb_pages: list = []
+        self._kb_why = ""
+        self._read_timer = QTimer(self)
+        self._read_timer.setSingleShot(True)
+        self._read_timer.timeout.connect(self._start_read)
 
-        mark_panel(self)
-        outer = QHBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        split.setChildrenCollapsible(False)
-        split.addWidget(self._build_left())
-        split.addWidget(self._build_center())
-        split.addWidget(self._build_right())
-        split.setStretchFactor(0, 0)
-        split.setStretchFactor(1, 1)
-        split.setStretchFactor(2, 1)
-        split.setSizes([T.px(240), T.px(420), T.px(460)])
-        outer.addWidget(split)
-        self._split = split
+        self.setObjectName("quoteWorkbench")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(12)
+        row.addWidget(self._build_source_box(), 4)
+        row.addWidget(self._build_items_box(), 3)
+        row.addWidget(self._build_price_box(), 4)
 
     # ================================================================ 搭
 
-    def _build_left(self) -> QWidget:
-        box = QFrame()
-        box.setObjectName("quoteLeft")
-        box.setMinimumWidth(T.px(200))
+    def _build_source_box(self) -> QWidget:
+        from ui.widgets.check_drop_box import CheckDropBox
+
+        self._box = CheckDropBox("要报价的文件", notes="规格")
+        self._box.setMinimumWidth(T.px(210))
+        mark_anchor(self._box, "source")            # 新手引导的锚（config/prompt_tour.md `page:pricing`）
+        self._box.changed.connect(lambda: self._schedule_read(0))
+        self._box.notes_changed.connect(lambda: self._schedule_read(NOTES_DEBOUNCE_MS))
+        self._box.library_handler = self.take_library_files
+        self._box.clicked.connect(self._show_box_menu)
+        self._box.paste_failed.connect(self.said.emit)
+        return self._box
+
+    def _build_items_box(self) -> QWidget:
+        box = QWidget()
+        box.setObjectName("quoteItemsBox")
         v = QVBoxLayout(box)
-        v.setContentsMargins(10, 10, 10, 10)
+        v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(6)
-        self._left = QStackedWidget()
-
-        # --- 一览 ---
-        listing = QWidget()
-        lv = QVBoxLayout(listing)
-        lv.setContentsMargins(0, 0, 0, 0)
-        lv.setSpacing(6)
+        cap = QLabel("客户")
+        cap.setProperty("class", "infoText")
+        v.addWidget(cap)
+        self._customer = QLineEdit()
+        self._customer.setObjectName("quoteCustomer")
+        bare_placeholder(self._customer, "客户")
+        self._customer.editingFinished.connect(self._on_customer_edited)
+        v.addWidget(self._customer)
         head = QHBoxLayout()
-        cap = QLabel("报价单")
-        cap.setProperty("class", "formSectionTitle")
-        head.addWidget(cap)
+        cap2 = QLabel("条目")
+        cap2.setProperty("class", "infoText")
+        head.addWidget(cap2)
         head.addStretch()
-        self._new_btn = QPushButton("新建")
-        set_btn_role(self._new_btn, "primary")
-        self._new_menu = QMenu(self._new_btn)
-        self._act_this_order = self._new_menu.addAction("这一单的料单")
-        self._act_this_order.triggered.connect(self._new_from_current_order)
-        self._new_menu.addAction("选一单…").triggered.connect(self._new_from_picked_order)
-        self._new_menu.addAction("粘贴规格…").triggered.connect(self._new_from_paste)
-        self._new_menu.addAction("从图纸…").triggered.connect(self._new_from_drawing_dialog)
-        self._new_btn.clicked.connect(self._show_new_menu)
-        mark_anchor(self._new_btn, "new")          # 新手引导的锚（config/prompt_tour.md `page:pricing`）
-        head.addWidget(self._new_btn)
-        lv.addLayout(head)
-        self._doc_list = QListWidget()
-        self._doc_list.setObjectName("quoteDocList")
-        _wrap_list(self._doc_list)
-        self._doc_list.itemActivated.connect(self._on_doc_activated)
-        self._doc_list.itemClicked.connect(self._on_doc_activated)
-        lv.addWidget(self._doc_list, 1)
-        self._left.addWidget(listing)
-
-        # --- 批次详情 ---
-        detail = QWidget()
-        dv = QVBoxLayout(detail)
-        dv.setContentsMargins(0, 0, 0, 0)
-        dv.setSpacing(6)
-        dh = QHBoxLayout()
-        from ui.widgets.arrow_marks import arrow_icon
-        back = QPushButton()
-        back.setObjectName("quoteBack")
-        back.setIcon(arrow_icon("left"))
-        set_btn_role(back, "ghost")
-        name_tip(back, "返回")
-        back.clicked.connect(self.show_listing)
-        dh.addWidget(back)
-        cap2 = QLabel("批次详情")
-        cap2.setProperty("class", "formSectionTitle")
-        dh.addWidget(cap2)
-        dh.addStretch()
         self._confirm_count = QLabel("")
         self._confirm_count.setObjectName("quoteConfirmCount")
-        dh.addWidget(self._confirm_count)
-        dv.addLayout(dh)
+        head.addWidget(self._confirm_count)
+        v.addLayout(head)
         self._item_list = QListWidget()
         self._item_list.setObjectName("quoteItemList")
         _wrap_list(self._item_list)
         self._item_list.itemChanged.connect(self._on_item_checked)
         self._item_list.currentRowChanged.connect(self._on_item_row)
-        dv.addWidget(self._item_list, 1)
-        all_ok = QPushButton("全部确认")
-        set_btn_role(all_ok, "ghost")
-        all_ok.clicked.connect(self._confirm_all)
-        dv.addWidget(all_ok)
-        self._left.addWidget(detail)
-        v.addWidget(self._left, 1)
-        mark_anchor(self._left, "items")
+        mark_anchor(self._item_list, "items")
+        v.addWidget(self._item_list, 1)
+        self._all_ok = QPushButton("全部确认")
+        set_btn_role(self._all_ok, "ghost")
+        self._all_ok.clicked.connect(self._confirm_all)
+        v.addWidget(self._all_ok)
+        # 有公司知识（或读不出要说原因）时才露出来；名字带页数（数据）
+        self._kb_btn = QPushButton("相关知识")
+        self._kb_btn.setObjectName("quoteKnowledgeButton")
+        set_btn_role(self._kb_btn, "ghost")
+        self._kb_btn.clicked.connect(self._show_knowledge)
+        self._kb_btn.hide()
+        v.addWidget(self._kb_btn)
         return box
 
-    def _build_center(self) -> QWidget:
-        box = QFrame()
-        box.setObjectName("quoteCenter")
-        v = QVBoxLayout(box)
-        v.setContentsMargins(10, 10, 10, 10)
-        v.setSpacing(6)
-        self._center_tabs = SegmentedTabs([("source", "原件"), ("rows", "明细"), ("knowledge", "相关知识")])
-        self._center_tabs.picked.connect(self._show_center)
-        v.addWidget(self._center_tabs, 0, Qt.AlignmentFlag.AlignLeft)
-        self._center = QStackedWidget()
-
-        self._rows = DetailsTable(0, 9)
-        self._rows.setObjectName("quoteRows")
-        self._rows.setHorizontalHeaderLabels(("编号", "配置", "宽", "高", "数量", "孔", "缺口", "门夹", "来源"))
-        self._rows.set_key_columns(0, 1)
-        self._rows.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self._rows.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self._rows.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
-        # 每张表都有右键菜单（复制、全选、问 AI）；这几行的来历在「原件」里看，所以不摆「打开所属文件」
-        _menu = install_row_menu(self._rows, kind="quote_row", label="报价明细", row_getter=self._row_of)
-        _menu.ask_ai.connect(self.ask_ai)
-        self._center.addWidget(self._rows)
-
-        from ui.widgets.doc_viewer import DocViewer
-        self._viewer = DocViewer(tools=("pages", "zoom"))
-        self._viewer.setObjectName("quoteSourceViewer")
-        self._center.addWidget(self._viewer)
-
-        self._source_text = QPlainTextEdit()
-        self._source_text.setObjectName("quoteSourceText")
-        self._source_text.setReadOnly(True)
-        self._center.addWidget(self._source_text)
-
-        self._source_note = QLabel("")
-        self._source_note.setObjectName("quoteSourceNote")
-        self._source_note.setWordWrap(True)
-        self._center.addWidget(self._source_note)
-
-        self._knowledge = self._build_knowledge()
-        self._center.addWidget(self._knowledge)
-        v.addWidget(self._center, 1)
-        return box
-
-    def _build_knowledge(self) -> QWidget:
-        """「相关知识」（2026-10-22）：公司知识里标了用在报价上的页（`bll/quote/knowledge.py`）。
-        上面列标题，下面摆选中那一页的正文；只读，不动任何一块钱。"""
+    def _build_price_box(self) -> QWidget:
         box = QWidget()
-        box.setObjectName("quoteKnowledge")
+        box.setObjectName("quotePriceBox")
         v = QVBoxLayout(box)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(6)
-        self._kb_pages: list = []
-        self._kb_empty = QLabel("")
-        self._kb_empty.setObjectName("quoteKnowledgeEmpty")
-        self._kb_empty.setWordWrap(True)
-        v.addWidget(self._kb_empty)
-        self._kb_split = QSplitter(Qt.Orientation.Vertical)
-        self._kb_list = QListWidget()
-        self._kb_list.setObjectName("quoteKnowledgeList")
-        _wrap_list(self._kb_list)
-        self._kb_list.currentRowChanged.connect(self._show_kb_page)
-        self._kb_body = QPlainTextEdit()
-        self._kb_body.setObjectName("quoteKnowledgeBody")
-        self._kb_body.setReadOnly(True)
-        self._kb_split.addWidget(self._kb_list)
-        self._kb_split.addWidget(self._kb_body)
-        self._kb_split.setStretchFactor(0, 1)
-        self._kb_split.setStretchFactor(1, 3)
-        v.addWidget(self._kb_split, 1)
-        self._fill_knowledge("")
-        return box
-
-    def _build_right(self) -> QWidget:
-        box = QFrame()
-        box.setObjectName("quoteRight")
-        box.setMinimumWidth(T.px(340))
-        v = QVBoxLayout(box)
-        v.setContentsMargins(10, 10, 10, 10)
-        v.setSpacing(6)
         head = QHBoxLayout()
-        self._title = QLabel("")
+        self._title = QLineEdit()
         self._title.setObjectName("quoteTitle")
-        self._title.setProperty("class", "formSectionTitle")
-        self._title.setWordWrap(True)
+        bare_placeholder(self._title, "名称")
+        self._title.editingFinished.connect(self._on_title_edited)
         head.addWidget(self._title, 1)
         self._total = QLabel("")
         self._total.setObjectName("quoteTotal")
         head.addWidget(self._total, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         v.addLayout(head)
-
-        bar = QHBoxLayout()
-        bar.setSpacing(6)
-        self._views = SegmentedTabs([(k, VIEW_ZH[k]) for k in VIEWS])
-        self._views.picked.connect(self._on_view_picked)
-        bar.addWidget(self._views)
-        bar.addStretch()
-        self._version_box = QComboBox()
-        self._version_box.setObjectName("quoteVersions")
-        name_tip(self._version_box, "版本")
-        self._version_box.currentIndexChanged.connect(self._on_version_picked)
-        bar.addWidget(self._version_box)
-        v.addLayout(bar)
-
-        acts = QHBoxLayout()
-        acts.setSpacing(6)
-        self._whole_btn = QPushButton("整单项")
-        set_btn_role(self._whole_btn, "ghost")
-        self._whole_btn.clicked.connect(self._add_whole_item)
-        acts.addWidget(self._whole_btn)
-        self._discount_btn = QPushButton("让价")
-        set_btn_role(self._discount_btn, "ghost")
-        self._discount_btn.clicked.connect(self._set_discount)
-        acts.addWidget(self._discount_btn)
-        self._recalc_btn = QPushButton("重新算")
-        set_btn_role(self._recalc_btn, "ghost")
-        self._recalc_btn.clicked.connect(lambda: self.recompute(reload_tables=True, said="已重新算。"))
-        acts.addWidget(self._recalc_btn)
-        acts.addStretch()
-        self._to_order_btn = QPushButton("转成订单")
-        set_btn_role(self._to_order_btn, "outline")
-        self._to_order_btn.clicked.connect(self._to_order)
-        acts.addWidget(self._to_order_btn)
-        self._save_btn = QPushButton("存一版")
-        set_btn_role(self._save_btn, "primary")
-        self._save_btn.clicked.connect(self.save)
-        acts.addWidget(self._save_btn)
-        v.addLayout(acts)
 
         self._tree = FormulaTree()
         self._tree.setObjectName("quoteTree")
@@ -333,20 +198,32 @@ class QuoteWorkbench(QFrame):
         self._warnings.setProperty("tone", "warn")
         self._warnings.setWordWrap(True)
         v.addWidget(self._warnings)
+
+        acts = QHBoxLayout()
+        acts.setSpacing(6)
+        self._discount_btn = QPushButton("让价")
+        set_btn_role(self._discount_btn, "ghost")
+        self._discount_btn.clicked.connect(self._set_discount)
+        acts.addWidget(self._discount_btn)
+        self._whole_btn = QPushButton("整单项")
+        set_btn_role(self._whole_btn, "ghost")
+        self._whole_btn.clicked.connect(self._add_whole_item)
+        acts.addWidget(self._whole_btn)
+        acts.addStretch()
+        v.addLayout(acts)
+        # 整行一颗，同整理页「存进本单（云文件夹）」那一颗的摆法
+        self._save_btn = QPushButton("存成报价文件")
+        set_btn_role(self._save_btn, "primary")
+        self._save_btn.clicked.connect(self.save)
+        v.addWidget(self._save_btn)
         return box
 
     # ================================================================ 对外
 
     def set_role(self, role: str) -> None:
-        """账号等级变了（或进页）：看法只给到这个等级能看的那一种。"""
+        """账号等级变了（或进页）：树上哪几格能改跟着它（底价、管理员才能改的那几格）。"""
         self._role = role or "basic"
-        top = max_view(self._role)
-        allowed = VIEWS[: VIEWS.index(top) + 1]
-        for k, btn in self._views.buttons.items():
-            btn.setVisible(k in allowed)
-        if self._view not in allowed:
-            self._view = top
-        self._views.set_current(self._view)
+        self._render()
 
     def has_quote(self) -> bool:
         return self.doc is not None and self.computed is not None
@@ -355,64 +232,31 @@ class QuoteWorkbench(QFrame):
         return len(self.computed.ledger.missing_items()) if self.computed is not None else 0
 
     def is_saved(self) -> bool:
-        """眼前这一份自上次「存一版」之后没改过（表没建时只存进了订单的报价记录也算存过）。"""
+        """眼前这一份自上次存之后没改过（表没建时只存进了订单的报价记录也算存过）。"""
         return self.doc is not None and not self._dirty
 
     def clear(self) -> None:
-        """没看价权限：一份都不摆、一个数都不留。"""
+        """没看价权限：一份都不摆、一个数都不留，框也清空。"""
+        self._read_gen += 1
+        self._read_timer.stop()
         self.doc = None
         self.computed = None
         self._tables = None
-        self._preview_for = ""
-        self._doc_list.clear()
-        self._item_list.clear()
-        self._rows.setRowCount(0)
-        self._confirm_count.setText("")
-        self._source_text.clear()
-        self._viewer.clear()
+        self._from_box = False
         self._last = {}
-        self._last_label.hide()
-        self._kb_pages = []
-        self._fill_knowledge("")
-        self._left.setCurrentIndex(0)
+        self._kb_pages, self._kb_why = [], ""
+        self._restoring = True
+        try:
+            self._box.clear_files()
+            self._box.set_notes_text("")
+        finally:
+            self._restoring = False
+        self._customer.clear()
+        self._title.clear()
         self._render()
 
-    def reload_list(self, conn) -> None:
-        """左边一览重读（表没建时只摆当前这一份）。"""
-        self._doc_list.blockSignals(True)
-        self._doc_list.clear()
-        rows: list[dict] = []
-        try:
-            rows = store.list_docs(conn)
-        except QuoteStoreUnavailable as exc:
-            self.said.emit(errtext.said(exc))
-        current = self.doc
-        if current is not None and current.id is None:
-            self._add_doc_row({"id": None, "title": current.title, "customer": current.customer}, unsaved=True)
-        for r in rows:
-            self._add_doc_row(r)
-        self._doc_list.blockSignals(False)
-
-    def _add_doc_row(self, r: dict, *, unsaved: bool = False) -> None:
-        bits = [str(r.get("customer") or "")]
-        if unsaved:
-            bits.append("没存")
-        else:
-            if r.get("version"):
-                bits.append(f"第 {r['version']} 版")
-            if r.get("total_amount") is not None:
-                bits.append(num_text(_dec(r["total_amount"]), 2, group=True))
-            elif r.get("version"):
-                bits.append("算不出")
-            if r.get("items"):
-                bits.append(f"{r.get('confirmed') or 0}/{r['items']} 已确认")
-        item = QListWidgetItem(f"{r.get('title') or '报价单'}\n" + "  ".join(b for b in bits if b))
-        item.setData(_ROLE_DOC, r.get("id"))
-        self._doc_list.addItem(item)
-        _fit_rows(self._doc_list)
-
     def open_order(self, conn, order_id: int) -> None:
-        """进页时带着一单：这一单有报价单就开最近那一份，没有就照它的料单建一份（先不存）。"""
+        """带着一单进门：这一单有报价文件就开最近那一份，没有就照它的料单建一份（先不存）。"""
         doc_id = store.find_doc_for_order(conn, int(order_id))
         if doc_id is not None:
             self.open_doc(conn, doc_id)
@@ -422,49 +266,74 @@ class QuoteWorkbench(QFrame):
         except ValueError as exc:
             self.said.emit(errtext.said(exc))
             return
-        self._set_doc(conn, doc)
+        self._set_doc(conn, doc, from_box=False)
 
     def open_doc(self, conn, doc_id: int) -> None:
+        """打开一份存过的报价文件。规格放回「规格」小框，文件在这台电脑上的放回框里（不重读，条目照存下来的摆）。"""
         try:
             doc = store.get_doc(conn, int(doc_id))
         except QuoteStoreUnavailable as exc:
             self.said.emit(errtext.said(exc))
             return
         if doc is None:
-            self.said.emit("这份报价单已经不在了。")
+            self.said.emit("这份报价文件已经不在了。")
             return
-        self._set_doc(conn, doc)
+        self._set_doc(conn, doc, from_box=doc.order_id is None or bool(doc.source_files or doc.source_text))
+        gone = [str(f.get("name") or Path(str(f.get("path"))).name) for f in doc.source_files
+                if not Path(str(f.get("path") or "")).is_file()]
+        if gone:
+            self.said.emit("原件不在这台电脑上：" + "、".join(gone[:5]) + ("……" if len(gone) > 5 else "") + "。")
 
-    def _set_doc(self, conn, doc: QuoteDoc) -> None:
-        self.doc = doc
-        self._dirty = doc.id is None
-        self._showing_version = None
-        self._tables = None
-        self._compute(conn, reload_tables=True)
-        self._load_last(conn)
-        self._load_knowledge(conn)
-        self._order_file = None
-        if doc.order_id is not None and not doc.source_path and not doc.source_text.strip():
+    def new_from_paths(self, paths, *, names: dict | None = None) -> str:
+        """往框里放这几份文件（拖进来、从电脑上选、资源页交过来、AI 点名都走它）。返回一句结果。"""
+        _added, said = self._box.add_paths(list(paths), names=names)
+        return said
+
+    def take_library_files(self, rows) -> str:
+        """资源页拖来 / 复制来的库里的文件：逐份按编号在后台取回（云端为真）再放进框里。返回一句话。"""
+        from activity.file_fetch import fetch_then
+
+        picked = []
+        for r in rows or ():
             try:
-                self._order_file = service.order_source_file(conn, int(doc.order_id))
-            except Exception as exc:  # noqa: BLE001 - 摆不出原件不拦开单，「明细」照摆
-                _log(f"找这一单的原件失败：{type(exc).__name__}: {exc}")
-        self._fill_versions(conn)
-        self._left.setCurrentIndex(1)
-        self._show_source()
-        self.reload_list(conn)
-        self._render()
+                picked.append({"id": int(r["id"]), "name": str(r.get("name") or "")})
+            except (KeyError, TypeError, ValueError, AttributeError):
+                continue
+        if not picked:
+            said = "交过来的文件没有库里的编号，没有放进框里。"
+            self.said.emit(said)
+            return said
 
-    def show_listing(self) -> None:
-        self._left.setCurrentIndex(0)
+        def ready_for(name: str):
+            def ready(path, _note, _extra):
+                self._box.add_paths([str(path)], names={str(path): name} if name else None)
+                return ""
+            return ready
 
-    def set_book(self, book_id) -> None:
-        """报价页头上换了价目表：这一份按它算（None = 按客户 / 订单自己挑）。"""
-        if self.doc is None:
-            return
-        self.doc.price_book_id = book_id
-        self._dirty = True
-        self.recompute(reload_tables=True)
+        for row in picked:
+            fetch_then(self._host, row["id"], ready_for(row["name"]), say=self.said.emit, name=row["name"])
+        return f"正在取回 {len(picked)} 份文件。" if len(picked) > 1 else ""
+
+    def save(self) -> str:
+        """存成报价文件（存过的就是新的一版）。返回一句结果（也写到提示行）。"""
+        if self.doc is None or self.computed is None:
+            said = "还没有报价。"
+            self.said.emit(said)
+            return said
+        self._take_fields()
+        conn = self._connect()
+        if conn is None:
+            return "打不开数据库。"
+        try:
+            version, said = service.save(conn, self.doc, self.computed, role=self._role)
+        finally:
+            conn.close()
+        if version is not None:
+            self._dirty = False
+        self.said.emit(said)
+        if version is not None:
+            self.changed.emit()
+        return said
 
     def recompute(self, *, reload_tables: bool = False, said: str = "") -> None:
         if self.doc is None:
@@ -480,32 +349,177 @@ class QuoteWorkbench(QFrame):
         if said:
             self.said.emit(said)
 
-    def save(self) -> str:
-        """存一版。返回一句结果（也写到提示行）。"""
-        if self.doc is None or self.computed is None:
-            said = "还没有报价单。"
-            self.said.emit(said)
-            return said
+    def recompute_with(self, conn) -> None:
+        """用调用方手上那一条连接按现在的价目表重算一遍（进页时：价目表可能刚在设置页改过）。"""
+        if self.doc is None:
+            return
+        self._compute(conn, reload_tables=True)
+        self._render()
+
+    def shutdown(self) -> None:
+        """关窗前：停读文件那一趟（它的结果回来也不用了）。"""
+        self._read_gen += 1
+        self._read_timer.stop()
+
+    # ================================================================ 读框里的东西
+
+    def _schedule_read(self, delay_ms: int) -> None:
+        if self._restoring:
+            return
+        self._read_timer.start(max(0, int(delay_ms)))
+
+    def _start_read(self) -> None:
+        """框里的文件 + 规格读成条目（后台，读图纸要几秒），读完算价。"""
+        from activity import upload_tasks
+
+        box = self._box
+        paths = box.paths()
+        text = box.notes_text()
+        names = {p: box.display_name(p) for p in paths}
+        picks = box.sheet_picks()
+        self._read_gen += 1
+        gen = self._read_gen
+        if not paths and not text.strip():
+            self._apply_read([], [], paths, names, text, {})
+            return
+        if paths:
+            box.show_reading()
+        self.busy.emit(True)
+
+        def job(_conn, _report):
+            from bll.formats import sheet_pick
+            from bll.pricing import engine
+            from bll.quote.inputs import items_from_sources
+
+            prefer = engine.load_quote_params().rounding == "area_first"
+            counts: dict = {}
+            with sheet_pick.only(picks):
+                items, problems = items_from_sources(paths, text, names=names, prefer_given_area=prefer,
+                                                     counts=counts)
+            return (items, problems, counts), "", True
+
+        def done(result, why, ok):
+            if gen != self._read_gen:
+                return                          # 框里又变了 / 换了一份：这一趟作废
+            self.busy.emit(False)
+            items, problems, counts = result if ok and isinstance(result, tuple) else ([], [why or "读不出来。"], {})
+            self._apply_read(items, problems, paths, names, text, counts)
+
+        upload_tasks.run_task(self._host, job, label="正在读文件", on_done=done, transfer=False, ask_on_quit=False)
+
+    def _apply_read(self, items, problems, paths, names, text, counts) -> None:
+        from bll.quote.inputs import UNSUPPORTED
+
+        # 框里每一份旁边写读出了几行（数据；并进料单的图纸条目也算），读不了的写原因
+        entries = []
+        for p in paths:
+            shown = str(names.get(p) or Path(p).name)
+            n = int(counts.get(p) or 0)
+            bad = next((s for s in problems if s.startswith(f"「{shown}」{UNSUPPORTED}")), "")
+            entries.append((p, "报不了价" if bad else (f"{n} 行" if n else "没读出")))
+        if paths:
+            self._box.set_result(f"{len(paths)} 份文件", entries)
+
+        if not items and (self.doc is None or self.doc.id is None):
+            self.doc = None
+            self.computed = None
+            self._tables = None
+            self._from_box = False
+            self._render()
+            self.said.emit("；".join(problems[:3]) if problems else "")
+            return
+        if self.doc is None or not self._from_box:
+            self.doc = service.new_from_items(items, source=self._source_kind(items), owner="",
+                                              title=self._title.text().strip() or self._default_title(paths, names),
+                                              customer=self._customer.text().strip())
+            self._dirty = True
+        else:
+            service.replace_items(self.doc, items)
+            self._dirty = True
+        self._from_box = True
+        self.doc.source_text = text
+        self.doc.source_files = [{"path": p, "name": str(names.get(p) or Path(p).name)} for p in paths]
+        self.doc.source_path = paths[0] if paths else ""
+        if not self._title.text().strip():
+            self._title.setText(self.doc.title)
         conn = self._connect()
         if conn is None:
-            return "打不开数据库。"
+            return
         try:
-            version, said = service.save(conn, self.doc, self.computed, role=self._role)
-            if version is not None:
-                self._dirty = False
-                self._fill_versions(conn)
-                self.reload_list(conn)
+            self._compute(conn, reload_tables=True)
+            self._load_last(conn)
+            self._load_knowledge(conn)
         finally:
             conn.close()
-        self.said.emit(said)
-        if version is not None:
-            self.changed.emit()
-        return said
+        self._persist_draft()
+        self._render()
+        tail = ("；".join(problems[:3]) + ("……" if len(problems) > 3 else "")) if problems else ""
+        self.said.emit(f"读出 {len(items)} 行。" + tail)
+
+    @staticmethod
+    def _source_kind(items) -> str:
+        kinds = {getattr(i.source, "kind", "") for i in items}
+        if "drawing" in kinds:
+            return "drawing"
+        return "paste" if kinds <= {"paste"} else "file"
+
+    @staticmethod
+    def _default_title(paths, names) -> str:
+        if paths:
+            return Path(str(names.get(paths[0]) or Path(paths[0]).name)).stem
+        return "报价单"
+
+    def _show_box_menu(self) -> None:
+        menu = QMenu(self)
+        menu.addAction("从电脑上选…", self._pick_files)
+        act = menu.addAction("清空", self._clear_box)
+        act.setEnabled(bool(self._box.paths() or self._box.notes_text().strip()))
+        if getattr(self._host, "_exec_dialogs", True):
+            menu.exec(self._box.mapToGlobal(self._box.rect().center()))
+
+    def _pick_files(self) -> None:
+        if not getattr(self._host, "_exec_dialogs", True):
+            return
+        paths, _ = QFileDialog.getOpenFileNames(self._host.dialog_parent(), "从电脑上选", "",
+                                                "图纸与料单 (*.dwg *.dxf *.xls *.xlsx *.txt);;所有文件 (*)")
+        if paths:
+            self.said.emit(self.new_from_paths(paths))
+
+    def _clear_box(self) -> None:
+        self._box.clear_files()
+        self._box.set_notes_text("")
 
     # ================================================================ 算与摆
 
+    def _set_doc(self, conn, doc: QuoteDoc, *, from_box: bool) -> None:
+        self._read_gen += 1                     # 在读的那一趟作废
+        self._read_timer.stop()
+        self.busy.emit(False)
+        self.doc = doc
+        self._dirty = doc.id is None
+        self._from_box = from_box
+        self._tables = None
+        self._restoring = True
+        try:
+            self._box.clear_files()
+            files = [f for f in doc.source_files if Path(str(f.get("path") or "")).is_file()]
+            if files:
+                self._box.add_paths([str(f["path"]) for f in files],
+                                    names={str(f["path"]): str(f.get("name") or "") for f in files})
+                self._box.set_result(f"{len(files)} 份文件", [(str(f["path"]), "") for f in files])
+            self._box.set_notes_text(doc.source_text if from_box else "")
+        finally:
+            self._restoring = False
+        self._customer.setText(doc.customer)
+        self._title.setText(doc.title)
+        self._compute(conn, reload_tables=True)
+        self._load_last(conn)
+        self._load_knowledge(conn)
+        self._render()
+
     def _connect(self):
         from bll.store import db
+
         try:
             return db.connect()
         except OSError as exc:
@@ -522,19 +536,17 @@ class QuoteWorkbench(QFrame):
     def _render(self) -> None:
         doc, c = self.doc, self.computed
         if doc is None or c is None:
-            self._title.setText("")
             self._total.setText("")
             self._tree.set_view({})
             self._warnings.setText("")
+            self._item_list.clear()
+            self._confirm_count.setText("")
+            self._last_label.hide()
+            self._fill_knowledge()
             return
         ledger = c.ledger
-        role = self._role
-        if self._showing_version is not None:
-            ledger = self._showing_version
-            role = ""                        # 存过的版本只看不改
-        view = view_of(ledger, self._view, role=role)
+        view = view_of(ledger, VIEW, role=self._role)
         self._tree.set_view(view)
-        self._title.setText(doc.title or "报价单")
         total = ledger.total
         self._total.setText(f"{num_text(total, 2, group=True)} 元" if total is not None else "算不出")
         self._total.setProperty("tone", "" if total is not None else "warn")
@@ -545,10 +557,7 @@ class QuoteWorkbench(QFrame):
             warn.insert(0, f"{n_missing} 行算不出价")
         self._warnings.setText("；".join(warn))
         self._fill_items()
-        self._fill_rows()
-        editable = self._showing_version is None
-        for btn in (self._whole_btn, self._discount_btn, self._recalc_btn, self._save_btn, self._to_order_btn):
-            btn.setEnabled(editable)
+        self._fill_knowledge()
 
     def _fill_items(self) -> None:
         doc = self.doc
@@ -565,8 +574,8 @@ class QuoteWorkbench(QFrame):
             qty = f"×{item.qty}" if item.qty else ""
             amount = (num_text(node.display(), 2, group=True) if node is not None and node.value is not None
                       else "算不出")
-            label = f"{item.label(i)}  {item.config}\n{size}{qty}  {amount}"
-            row = QListWidgetItem(label)
+            where = "  图纸" if service.needs_look(item) else ""
+            row = QListWidgetItem(f"{item.label(i)}  {item.config}\n{size}{qty}  {amount}{where}")
             row.setData(_ROLE_ITEM, item.key)
             row.setFlags(row.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             row.setCheckState(Qt.CheckState.Checked if item.key in confirmed else Qt.CheckState.Unchecked)
@@ -575,327 +584,46 @@ class QuoteWorkbench(QFrame):
             self._item_list.setCurrentRow(current)
         self._item_list.blockSignals(False)
         _fit_rows(self._item_list)
-        # 选中的那一行是静默放回去的（信号屏蔽着），「上次报价」那一行照它重摆一次
         row = self._item_list.currentRow()
         self._show_last(doc.items[row].config if 0 <= row < len(doc.items) else "")
         done, total = service.confirmed_count(doc)
         self._confirm_count.setText(f"{done}/{total} 已确认")
 
-    def _fill_rows(self) -> None:
-        items = self.doc.items
-        self._rows.setRowCount(len(items))
-        for r, it in enumerate(items):
-            src = it.source.label if it.source else ""
-            cells = (it.glass_no, it.config, _n(it.width_mm), _n(it.height_mm), _n(it.qty), _n(it.holes),
-                     _n(it.notches), _n(it.clamps), src)
-            for c, value in enumerate(cells):
-                self._rows.setItem(r, c, QTableWidgetItem(str(value)))
-        self._rows.fit_columns()
-
-    def _row_of(self, row: int) -> dict | None:
-        """明细表第 `row` 行给右键菜单的那份行缓存（复制、问 AI 用；没有这一行回 None）。"""
-        doc = getattr(self, "doc", None)
-        items = doc.items if doc is not None else []
-        if not 0 <= row < len(items):
-            return None
-        it = items[row]
-        return {"glass_no": it.glass_no, "product_config": it.config}
-
-    def _fill_versions(self, conn) -> None:
-        self._version_box.blockSignals(True)
-        self._version_box.clear()
-        self._version_box.addItem("当前", None)
-        if self.doc is not None and self.doc.id is not None:
-            try:
-                for v in store.list_versions(conn, int(self.doc.id)):
-                    amount = "算不出" if v.get("total_amount") is None else num_text(_dec(v["total_amount"]), 2, group=True)
-                    self._version_box.addItem(f"第 {v['version']} 版  {amount}", int(v["id"]))
-            except QuoteStoreUnavailable:
-                pass
-        self._version_box.setCurrentIndex(0)
-        self._version_box.blockSignals(False)
-        self._showing_version = None
-
-    # ================================================================ 原件
-
-    def _show_source(self) -> None:
-        doc = self.doc
-        path = Path(doc.source_path) if doc is not None and doc.source_path else None
-        has_text = doc is not None and bool(doc.source_text.strip())
-        has_file = path is not None and path.is_file()
-        stored = self._order_file if path is None and not has_text else None
-        self._center_tabs.buttons["source"].setVisible(has_text or path is not None or stored is not None)
-        if stored is not None:
-            self._center_tabs.set_current("source")
-            self._fetch_order_file(stored)
-            return
-        if has_text:
-            self._source_text.setPlainText(doc.source_text)
-            self._center.setCurrentWidget(self._source_text)
-            self._center_tabs.set_current("source")
-            return
-        if path is None:
-            self._center.setCurrentWidget(self._rows)
-            self._center_tabs.set_current("rows")
-            return
-        self._center_tabs.set_current("source")
-        if not has_file:
-            self._source_note.setText(f"原件不在这台电脑上：{path.name}")
-            self._center.setCurrentWidget(self._source_note)
-            return
-        suffix = path.suffix.lower()
-        if suffix in _DRAWING_SUFFIXES:
-            self._preview_drawing(path)
-            return
-        self._load_preview(path)
-
-    def _fetch_order_file(self, stored: dict) -> None:
-        """料单那份文件按库里的编号取回来（后台，云端为真；同资源页预览那一条 `file_fetch.fetch_then`）。"""
-        from activity.file_fetch import fetch_then
-
-        want = f"file:{stored['id']}"
-        self._preview_for = want
-
-        def show(text: str) -> None:
-            if self._preview_for == want:
-                self._source_note.setText(text)
-                self._center.setCurrentWidget(self._source_note)
-
-        def ready(path, _note, _extra):
-            if self._preview_for != want:
-                return ""                  # 已经换了一份报价单
-            p = Path(path)
-            if p.suffix.lower() in _DRAWING_SUFFIXES:
-                self._preview_drawing(p)       # 它自己把 _preview_for 换成本机这份的路径，转完按它认
-            else:
-                self._load_preview(p)
-            return ""
-
-        fetch_then(self._host, int(stored["id"]), ready, say=show, name=str(stored.get("name") or ""))
-
-    def _load_preview(self, path: Path) -> None:
-        suffix = path.suffix.lower()
-        if suffix == ".pdf":
-            ok, why = self._viewer.set_pdf(str(path))
-        else:
-            ok, why = self._viewer.set_image_path(str(path))
-        if ok:
-            self._center.setCurrentWidget(self._viewer)
-        else:
-            self._source_note.setText(why or f"预览不了：{path.name}")
-            self._center.setCurrentWidget(self._source_note)
-
-    def _preview_drawing(self, path: Path) -> None:
-        """DWG / DXF 先在后台转成 PDF 再摆（转一份大图要几秒到几十秒）。"""
-        from activity import upload_tasks
-        from bll.config import data_path
-
-        self._preview_for = str(path)
-        self._source_note.setText(f"正在转换：{path.name}")
-        self._center.setCurrentWidget(self._source_note)
-        stat = path.stat()
-        out = Path(data_path("cache", "quote_preview")) / f"{path.stem}_{int(stat.st_mtime)}_{stat.st_size}.pdf"
-
-        def job(_conn, _report):
-            if out.is_file():
-                return str(out), "", True
-            from bll.dwg.to_pdf import render_pdf
-            out.parent.mkdir(parents=True, exist_ok=True)
-            res = render_pdf(path, out)
-            return (res.path if res.ok else ""), (res.note or ""), bool(res.ok)
-
-        def done(result, why, ok):
-            if self._preview_for != str(path):
-                return                      # 已经换了一份报价单
-            if ok and result:
-                self._load_preview(Path(result))
-            else:
-                self._source_note.setText(why or f"图纸转不成 PDF：{path.name}")
-                self._center.setCurrentWidget(self._source_note)
-
-        self._preview_task = upload_tasks.run_task(self._host, job, label="正在转换图纸", on_done=done,
-                                                   transfer=False, ask_on_quit=False)
-
-    def _show_center(self, key: str) -> None:
-        if key == "rows":
-            self._center.setCurrentWidget(self._rows)
-        elif key == "knowledge":
-            self._center.setCurrentWidget(self._knowledge)
-        else:
-            self._show_source()
-
     # ================================================================ 人点的
 
-    def _show_new_menu(self) -> None:
-        self._act_this_order.setEnabled(getattr(self._host, "_order_id", None) is not None)
-        self._new_menu.exec(self._new_btn.mapToGlobal(self._new_btn.rect().bottomLeft()))
-
-    def _new_from_current_order(self) -> None:
-        oid = getattr(self._host, "_order_id", None)
-        if oid is None:
-            self.said.emit("没有当前订单。")
+    def _take_fields(self) -> None:
+        """名称、客户两格写回报价单（存之前、改完一格时）。"""
+        if self.doc is None:
             return
+        self.doc.title = self._title.text().strip() or self.doc.title
+        self.doc.customer = self._customer.text().strip()
+
+    def _on_title_edited(self) -> None:
+        if self.doc is None or self._title.text().strip() == self.doc.title:
+            return
+        self._take_fields()
+        self._dirty = True
+        self._persist_draft()
+
+    def _on_customer_edited(self) -> None:
+        if self.doc is None or self._customer.text().strip() == self.doc.customer:
+            return
+        self._take_fields()
+        self._dirty = True
         conn = self._connect()
         if conn is None:
             return
         try:
-            try:
-                doc = service.new_from_order(conn, int(oid))
-            except ValueError as exc:
-                self.said.emit(errtext.said(exc))
-                return
-            self._set_doc(conn, doc)
+            self._compute(conn, reload_tables=True)     # 价目表按客户挑
+            self._load_last(conn)
+            self._load_knowledge(conn)
         finally:
             conn.close()
-        self.said.emit(f"已照这一单的料单建了报价单，{len(self.doc.items)} 行。")
-
-    def _new_from_picked_order(self) -> None:
-        if not getattr(self._host, "_exec_dialogs", True):
-            return
-        conn = self._connect()
-        if conn is None:
-            return
-        try:
-            from bll.store import order_ops
-            from ui.widgets.order_picker_dialog import OrderPickerDialog
-
-            orders = order_ops.orders_for_selector(conn, [])
-            dlg = OrderPickerDialog(orders, self._host.dialog_parent(), title="报价 · 选一单", confirm_text="照这一单报价")
-            if not dlg.exec():
-                return
-            chosen = dlg.chosen() or {}
-            try:
-                oid = int(chosen["id"])
-            except (KeyError, TypeError, ValueError):
-                self.said.emit("挑中的这一单没有带出编号。")
-                return
-            try:
-                doc = service.new_from_order(conn, oid)
-            except ValueError as exc:
-                self.said.emit(errtext.said(exc))
-                return
-            self._set_doc(conn, doc)
-        finally:
-            conn.close()
-        self.said.emit(f"已照这一单的料单建了报价单，{len(self.doc.items)} 行。")
-
-    def _new_from_paste(self) -> None:
-        if not getattr(self._host, "_exec_dialogs", True):
-            return
-        from ui.widgets.quote_dialogs import PasteSpecDialog
-
-        dlg = PasteSpecDialog(self._host.dialog_parent())
-        if not dlg.exec():
-            return
-        customer, title, text = dlg.values()
-        self.new_from_text(text, customer=customer, title=title)
-
-    def new_from_text(self, text: str, *, customer: str = "", title: str = "") -> str:
-        """粘贴的规格建一份报价单（先不存）。返回一句结果。"""
-        from bll.quote.inputs import parse_pasted
-
-        items, problems = parse_pasted(text)
-        if not items:
-            said = "没读出一行规格。" + ("；".join(problems[:3]) if problems else "")
-            self.said.emit(said)
-            return said
-        doc = service.new_from_items(items, source="paste", title=title or "粘贴的规格", customer=customer)
-        doc.source_text = text
-        conn = self._connect()
-        if conn is None:
-            return "打不开数据库。"
-        try:
-            self._set_doc(conn, doc)
-        finally:
-            conn.close()
-        said = f"读出 {len(items)} 行。" + (("；".join(problems[:3]) + ("……" if len(problems) > 3 else "")) if problems else "")
-        self.said.emit(said)
-        return said
-
-    def _new_from_drawing_dialog(self) -> None:
-        if not getattr(self._host, "_exec_dialogs", True):
-            return
-        path, _ = QFileDialog.getOpenFileName(self._host.dialog_parent(), "从图纸", "", "图纸 (*.dwg *.dxf)")
-        if path:
-            self.new_from_drawing(path)
-
-    def new_from_drawing(self, path: str) -> None:
-        """读一份图纸建报价单（后台读，读完开出来）。"""
-        from activity import upload_tasks
-
-        p = Path(path)
-
-        def job(_conn, _report):
-            from bll.quote.inputs import items_from_drawing
-            items, problems = items_from_drawing(str(p))
-            return (items, problems), "", bool(items)
-
-        def done(result, why, ok):
-            if not ok:
-                items, problems = (result if isinstance(result, tuple) else ([], [why]))
-                self.said.emit("；".join(problems[:3]) or why or f"图纸「{p.name}」上没读出玻璃。")
-                return
-            items, problems = result
-            doc = service.new_from_items(items, source="drawing", title=p.stem)
-            doc.source_path = str(p)
-            conn = self._connect()
-            if conn is None:
-                return
-            try:
-                self._set_doc(conn, doc)
-            finally:
-                conn.close()
-            tail = ("；" + "；".join(problems[:3]) + ("……" if len(problems) > 3 else "")) if problems else ""
-            self.said.emit(f"图纸上读出 {len(items)} 行{tail}")
-
-        self.said.emit(f"正在读图纸：{p.name}")
-        upload_tasks.run_task(self._host, job, label="正在读图纸", on_done=done, transfer=False, ask_on_quit=False)
-
-    def _on_doc_activated(self, item: QListWidgetItem) -> None:
-        doc_id = item.data(_ROLE_DOC)
-        if doc_id is None:
-            if self.doc is not None:
-                self._left.setCurrentIndex(1)
-            return
-        if self.doc is not None and self.doc.id == doc_id:
-            self._left.setCurrentIndex(1)
-            return
-        conn = self._connect()
-        if conn is None:
-            return
-        try:
-            self.open_doc(conn, int(doc_id))
-        finally:
-            conn.close()
-
-    def _on_view_picked(self, key: str) -> None:
-        self._view = key
-        self._render()
-
-    def _on_version_picked(self, index: int) -> None:
-        vid = self._version_box.itemData(index)
-        if vid is None:
-            self._showing_version = None
-            self._render()
-            return
-        conn = self._connect()
-        if conn is None:
-            return
-        try:
-            got = store.load_version(conn, int(vid))
-        except QuoteStoreUnavailable as exc:
-            self.said.emit(errtext.said(exc))
-            return
-        finally:
-            conn.close()
-        if got is None:
-            self.said.emit("这一版已经不在了。")
-            return
-        self._showing_version = got[0]
+        self._persist_draft()
         self._render()
 
     def _persist_draft(self) -> None:
-        """改了本单改动 / 确认：这份报价单存过就顺手把草稿写回去（下次一开照样在）；没存过的等「存一版」。"""
+        """改了本单改动 / 确认 / 条目：这份报价文件存过就顺手把草稿写回去（下次一开照样在）；没存过的等「存成报价文件」。"""
         if self.doc is None or self.doc.id is None:
             return
         conn = self._connect()
@@ -935,8 +663,7 @@ class QuoteWorkbench(QFrame):
     def _on_item_checked(self, row: QListWidgetItem) -> None:
         if self.doc is None:
             return
-        key = row.data(_ROLE_ITEM)
-        service.confirm_item(self.doc, str(key), row.checkState() == Qt.CheckState.Checked)
+        service.confirm_item(self.doc, str(row.data(_ROLE_ITEM)), row.checkState() == Qt.CheckState.Checked)
         done, total = service.confirmed_count(self.doc)
         self._confirm_count.setText(f"{done}/{total} 已确认")
         self._persist_draft()
@@ -950,8 +677,6 @@ class QuoteWorkbench(QFrame):
         self._persist_draft()
 
     def _on_item_row(self, row: int) -> None:
-        if 0 <= row < self._rows.rowCount():
-            self._rows.selectRow(row)
         items = self.doc.items if self.doc is not None else []
         self._show_last(items[row].config if 0 <= row < len(items) else "")
 
@@ -966,7 +691,7 @@ class QuoteWorkbench(QFrame):
                 return
 
     def _load_last(self, conn) -> None:
-        """开一份报价单时读一次「上次报价」（一两条查询）；读不出就当没有，不拦开单。"""
+        """读一次「上次报价」（一两条查询）；读不出就当没有，不拦算价。"""
         from bll.quote import history
 
         self._last = {}
@@ -987,50 +712,41 @@ class QuoteWorkbench(QFrame):
         self._last_label.setVisible(lp is not None)
 
     def _load_knowledge(self, conn) -> None:
-        """开一份报价单时读一次「相关知识」（与「上次报价」同一条连接）；读不出就说为什么，不拦开单。"""
+        """读一次「相关知识」（与「上次报价」同一条连接）；读不出记下原因，不拦算价。"""
         from bll.quote import knowledge
 
         doc = self.doc
         if doc is None:
-            self._kb_pages = []
-            self._fill_knowledge("")
+            self._kb_pages, self._kb_why = [], ""
             return
         probe = " ".join([doc.title] + [i.config for i in doc.items])
         got = knowledge.load(conn, customer=doc.customer, probe=probe)
-        self._kb_pages = got.pages
-        self._fill_knowledge(got.why)
+        self._kb_pages, self._kb_why = list(got.pages), str(got.why or "")
 
-    def _fill_knowledge(self, why: str) -> None:
+    def _fill_knowledge(self) -> None:
+        """有页（或读不出要说原因）时才摆那颗键；名字带页数（数据）。"""
+        n = len(self._kb_pages) if self.doc is not None else 0
+        self._kb_btn.setText(f"相关知识（{n}）" if n else "相关知识")
+        self._kb_btn.setVisible(self.doc is not None and bool(n or self._kb_why))
+
+    def _knowledge_rows(self) -> list[tuple[str, str]]:
         from bll.knowledge.model import KIND_ZH
         from bll.quote.knowledge import is_customer_page
 
-        pages = self._kb_pages
-        n = len(pages)
-        self._center_tabs.buttons["knowledge"].setText(f"相关知识（{n}）" if n else "相关知识")
-        self._kb_list.blockSignals(True)
-        self._kb_list.clear()
-        for page in pages:
-            bits = [page.title]
-            if is_customer_page(page):
-                bits.append("（这家客户）")
+        out = []
+        for page in self._kb_pages:
+            title = page.title + ("（这家客户）" if is_customer_page(page) else "")
             if page.kind == "reference":
-                bits.append(f"（{KIND_ZH['reference']}）")
-            self._kb_list.addItem(QListWidgetItem("".join(bits)))
-        self._kb_list.blockSignals(False)
-        _fit_rows(self._kb_list)
-        # 空 ≠ 没读成：读不出来时说原因，读成了而没有才说「没有」
-        self._kb_empty.setText("" if n else (why or "没有用在报价上的公司知识。"))
-        self._kb_empty.setVisible(not n)
-        self._kb_split.setVisible(bool(n))
-        if n:
-            self._kb_list.setCurrentRow(0)
-            self._show_kb_page(0)
-        else:
-            self._kb_body.clear()
+                title += f"（{KIND_ZH['reference']}）"
+            out.append((title, page.body))
+        return out
 
-    def _show_kb_page(self, row: int) -> None:
-        pages = self._kb_pages
-        self._kb_body.setPlainText(pages[row].body if 0 <= row < len(pages) else "")
+    def _show_knowledge(self) -> None:
+        if not getattr(self._host, "_exec_dialogs", True):
+            return
+        from ui.widgets.quote_dialogs import QuoteKnowledgeDialog
+
+        QuoteKnowledgeDialog(self._knowledge_rows(), self._kb_why, self._host.dialog_parent()).exec()
 
     def _add_whole_item(self) -> None:
         if self.doc is None or not getattr(self._host, "_exec_dialogs", True):
@@ -1044,6 +760,8 @@ class QuoteWorkbench(QFrame):
         self.set_whole_item(name, amount)
 
     def set_whole_item(self, name: str, amount: str) -> str:
+        if self.doc is None:
+            return "还没有报价。"
         why = service.set_whole_item(self.doc, name, amount)
         if why:
             self.said.emit(why)
@@ -1060,43 +778,13 @@ class QuoteWorkbench(QFrame):
         if self.doc is None:
             return
         if self.doc.discount is None and "discount" not in self.doc.overrides:
-            if self.set_discount("0"):
+            why = service.set_discount(self.doc, "0")
+            if why:
+                self.said.emit(why)
                 return
+            self._dirty = True
+            self.recompute()
         self._tree.edit_key("discount")
-
-    def set_discount(self, amount) -> str:
-        """让价：本单的一格，加进计算明细之后直接在树上改。"""
-        why = service.set_discount(self.doc, amount)
-        if why:
-            self.said.emit(why)
-            return why
-        self._dirty = True
-        self.recompute()
-        self._persist_draft()
-        return ""
-
-    def _to_order(self) -> None:
-        if self.doc is None or self.computed is None:
-            return
-        conn = self._connect()
-        if conn is None:
-            return
-        try:
-            oid, said = service.to_order(conn, self.doc, self.computed, role=self._role)
-            if oid is not None:
-                self.reload_list(conn)
-        finally:
-            conn.close()
-        self.said.emit(said)
-        if oid is not None:
-            self.changed.emit()
-
-    def shutdown(self) -> None:
-        """关窗前把预览的渲染线程停下（`DocViewer.shutdown`，同核对页那几处）。"""
-        try:
-            self._viewer.shutdown()
-        except Exception as exc:  # noqa: BLE001 - 收尾绝不抛
-            _log(f"停预览失败：{exc!r}")
 
 
 class _RowFitter(QObject):
@@ -1114,7 +802,7 @@ class _RowFitter(QObject):
 
 
 def _wrap_list(lst: QListWidget) -> None:
-    """左边两张清单：长配置折行，不横着滚（一行一种玻璃，横着滚就看不见小计）。"""
+    """条目清单：长配置折行，不横着滚（一行一种玻璃，横着滚就看不见小计）。"""
     lst.setWordWrap(True)
     lst.setTextElideMode(Qt.TextElideMode.ElideNone)
     lst.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -1129,16 +817,3 @@ def _fit_rows(lst: QListWidget) -> None:
         item = lst.item(i)
         rect = fm.boundingRect(QRect(0, 0, width, 100000), int(Qt.TextFlag.TextWordWrap), item.text())
         item.setSizeHint(QSize(width, rect.height() + 2 * 6 + 2))
-
-
-def _dec(value):
-    from bll.quote_core.num import D
-    return D(value)
-
-
-def _n(value) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, int):
-        return str(value)
-    return num_text(_dec(value))

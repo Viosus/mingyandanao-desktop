@@ -87,10 +87,13 @@ def test_below_floor_needs_admin_to_save(conn):
 
 def test_to_order_needs_all_confirmed_and_writes_a_priced_material_list(conn):
     doc = service.new_from_items(_items(), source="paste", title="示例项目", customer="示例客户")
+    assert service.confirmed_count(doc) == (2, 2), "每一格都是原件的条目一建就勾上（2026-10-22）"
     c = service.compute(conn, doc)
     service.save(conn, doc, c, role="pro")
+    doc.confirmed = []                              # 人把勾去掉了：转订单与存都拦
     oid, said = service.to_order(conn, doc, c, role="pro")
     assert oid is None and "还有 2 条没确认" in said
+    assert service.save(conn, doc, c, role="pro") == (None, "还有 2 条没确认，没存。")
     service.confirm_item(doc, "item:P1")
     service.confirm_item(doc, "P2")
     assert service.confirmed_count(doc) == (2, 2)

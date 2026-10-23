@@ -1,9 +1,13 @@
 """报价的输入从哪来：粘贴的规格、图纸、订单料单 → `QuoteItem`（2026-10-21 独立报价功能）。
 
-三条路，**全部零模型**（铁律 1：读数是程序的事）：
+四条路，**全部零模型**（铁律 1：读数是程序的事）：
 - `parse_pasted(text)`        销售粘进来的几行规格（微信、Excel、手打的都算）→ (items, problems)
 - `items_from_drawing(path)`  DWG / DXF 图纸 → (items, problems)，读图走 `bll.dwg.service.open_drawing_full`
+- `items_from_sheet(path)`    一份 Excel 料单 → (items, problems)，读法同导入（`xls_material.parse_material_list`）
 - `items_from_order(conn, id)` 订单的料单 → items（`bll.pricing.engine` 那两个函数的薄包装）
+
+报价页「要报价的文件」框里放的几份 + 「规格」那几行一起交给 `items_from_sources`（2026-10-22 报价页收成两块，
+用户：「把图纸和规格放进去然后直出价格和价格明细」），判法见那个函数的文档串。
 
 不猜（铁律 3，这一条压过一切）
 ------------------------------
@@ -672,3 +676,195 @@ def items_from_order(conn, order_id: int, *, prefer_given_area: bool = False) ->
                 status.setdefault(field, FROM_TEXT)
         it.status = status
     return items
+
+
+# ---------------------------------------------------------------- Excel 料单（2026-10-22）
+
+def items_from_sheet(path, *, prefer_given_area: bool = False) -> tuple[list[QuoteItem], list[str]]:
+    """一份 Excel 料单 → (每一行一条 QuoteItem, 要人看的那几句)。零模型、不抛。
+
+    读法与导入、核对同一个（`bll/parsers/xls_material.parse_material_list`），文件框里勾了哪几张工作表照
+    `bll/formats/sheet_pick` 读（调用方在 `sheet_pick.only` 里调）。每一格都写在原件上，出处「原件」。
+    `prefer_given_area` 同 `items_from_order`（area_first 口径时原件写了单片面积就用原件的）。
+    原件写着的单价与金额不用——价由价目表 / 成本模型算（这里只取规格）。
+    """
+    from bll import errtext
+    from bll.parsers.xls_material import parse_material_list
+
+    src = Path(str(path))
+    name = src.name
+    try:
+        ml = parse_material_list(str(src))
+    except Exception as exc:  # noqa: BLE001 - 损坏 / 加密 / 不是 Excel：说人话，不抛
+        log.exception("报价读料单失败：%s", src)
+        return [], [f"「{name}」读不出来：{errtext.said(exc)}"]
+    problems = [f"「{name}」：{w}" for w in (ml.warnings or [])]
+    items: list[QuoteItem] = []
+    for sheet in ml.sheets:
+        for ln in sheet.lines:
+            n = len(items) + 1
+            w, h = D(ln.width_mm), D(ln.height_mm)
+            given = D(ln.piece_area_m2)
+            use_given = given is not None and (prefer_given_area or w is None or h is None)
+            qty = ln.qty if isinstance(ln.qty, int) and ln.qty > 0 else None
+            status = {}
+            for field_name, present in (("glass_no", bool(ln.glass_no)), ("config", bool(ln.product_config)),
+                                         ("width", w is not None), ("height", h is not None),
+                                         ("qty", qty is not None), ("area", use_given)):
+                if present:
+                    status[field_name] = FROM_TEXT
+            where = f"「{name}」{sheet.sheet_name} 第 {ln.seq} 行" if ln.seq else f"「{name}」第 {n} 行"
+            items.append(QuoteItem(
+                key=f"S{n}", glass_no=str(ln.glass_no or "").strip(), config=str(ln.product_config or "").strip(),
+                width_mm=w, height_mm=h, qty=qty, piece_area_m2=given if use_given else None,
+                remark=str(ln.remark or "").strip(),
+                source=Source("sheet", f"{name}#{n}", where), status=status))
+    if not items:
+        problems.insert(0, f"「{name}」里没读出逐片明细。")
+    return items, problems
+
+
+# ---------------------------------------------------------------- 几份来源并成一份（2026-10-22）
+
+#: 报价页认得的几种（按内容判，不看后缀：`bll/formats/sniff`）
+QUOTE_KINDS = ("drawing", "sheet", "text")
+#: 认不得时那一句（只说原因，铁律 12）
+UNSUPPORTED = "报不了价：只认图纸（DWG / DXF）、Excel 料单和规格文字"
+
+
+def _read_text_file(p: Path) -> str:
+    raw = p.read_bytes()
+    for enc in ("utf-8-sig", "gb18030"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def source_prefix(name: str) -> str:
+    """一份文件的键前缀：按文件名算，同一份文件每次读出来的键一样（本单改过的数按键认，拿掉别的文件也不串）。"""
+    import hashlib
+
+    return "F" + hashlib.sha1(name.encode("utf-8")).hexdigest()[:6] + "-"
+
+
+def _rows_signature(items: list[QuoteItem]) -> tuple:
+    return tuple(sorted((i.glass_no, str(i.width_mm), str(i.height_mm), str(i.qty), i.config) for i in items))
+
+
+def items_from_sources(paths, text: str = "", *, names: dict | None = None, prefer_given_area: bool = False,
+                       counts: dict | None = None) -> tuple[list[QuoteItem], list[str]]:
+    """「要报价的文件」框里那几份 + 「规格」那几行 → (条目, 要人看的那几句)。零模型、不抛。
+
+    - 每份按**内容**判是什么（`sniff`）：图纸走 `items_from_drawing`，Excel 走 `items_from_sheet`，文本文件当规格读；
+      别的（PDF、图片、Word）不读，说一句 `UNSUPPORTED`（要模型认字的不在这里，铁律 1）。
+    - 键：规格那几行是 `P<行号>`；每份文件的键前面接一个按文件名算的前缀，几份之间不撞。
+    - 两份 Excel 逐行一样（同一批货的两种写法，带价版与分单版）只算一份，说一句。
+    - **图纸和料单 / 规格写着同一个编号的并成一行**（`dwg.features.norm_no` 归一后相等）：宽高数量配置取料单 / 规格，
+      孔、缺口、门夹料单那一行没写才取图纸的（出处「图纸」）；不并的话同一片玻璃算两遍钱。
+      图纸上编号在料单里找不到的，单列一行并说一句（可能就是料单漏了，也可能是两边编号写法不一样，人来看）。
+    `names`：路径 → 给人看的名字（云端取回的文件本机叫哈希名）。
+    `counts`：给一个 dict 就往里填「路径 → 这一份读出了几条」（并进料单的图纸条目也算它读出的；框里那一份旁边摆这个数）。
+    并进料单的那几片，图纸那一句里「没读出尺寸 / 数量 / 配置」那半截删掉（料单上写着），别的原因照留。
+    """
+    from bll.dwg.features import norm_no
+    from bll.formats.sniff import sniff
+
+    names = dict(names or {})
+    primary: list[QuoteItem] = []
+    drawings: list[QuoteItem] = []
+    problems: list[str] = []
+    seen_sheets: list[tuple[tuple, str]] = []
+
+    for raw in paths or ():
+        p = Path(str(raw))
+        shown = str(names.get(str(raw)) or p.name)
+        got = sniff(p)
+        kind = "drawing" if got.kind == "drawing" else ("sheet" if got.kind == "sheet" else
+                                                         ("text" if got.kind == "text" else ""))
+        if not kind:
+            problems.append(f"「{shown}」{UNSUPPORTED}。")
+            continue
+        pre = source_prefix(shown)
+        if kind == "text":
+            try:
+                got_items, said = parse_pasted(_read_text_file(p))
+            except OSError as exc:
+                problems.append(f"「{shown}」读不出来：{exc.strerror or exc}")
+                continue
+            said = [f"「{shown}」{s}" for s in said]
+        elif kind == "sheet":
+            got_items, said = items_from_sheet(p, prefer_given_area=prefer_given_area)
+            sig = _rows_signature(got_items)
+            twin = next((n for s, n in seen_sheets if s == sig), "") if got_items else ""
+            if twin:
+                problems.append(f"「{shown}」与「{twin}」逐行一样，只算一份。")
+                continue
+            seen_sheets.append((sig, shown))
+        else:
+            got_items, said = items_from_drawing(p)
+        for it in got_items:
+            it.key = pre + it.key
+            if it.source is not None and shown != p.name:
+                it.source = Source(it.source.kind, it.source.ref, it.source.label.replace(p.name, shown))
+        problems.extend(s.replace(p.name, shown) for s in said)
+        (drawings if kind == "drawing" else primary).extend(got_items)
+        if counts is not None:
+            counts[str(raw)] = len(got_items)
+
+    if str(text or "").strip():
+        got_items, said = parse_pasted(text)
+        primary.extend(got_items)
+        problems.extend(f"规格：{s}" for s in said)
+
+    if not drawings or not primary:
+        return primary + drawings, problems
+
+    by_no: dict[str, list[QuoteItem]] = {}
+    for it in primary:
+        k = norm_no(it.glass_no)
+        if k:
+            by_no.setdefault(k, []).append(it)
+    merged = 0
+    alone: list[QuoteItem] = []
+    for d in drawings:
+        hits = by_no.get(norm_no(d.glass_no)) if d.glass_no else None
+        if not hits:
+            alone.append(d)
+            continue
+        merged += 1
+        _drop_missing_said(problems, d)
+        for it in hits:
+            status = dict(it.status or {})
+            for attr in ("holes", "notches", "clamps"):
+                if getattr(it, attr) is None and getattr(d, attr) is not None:
+                    setattr(it, attr, getattr(d, attr))
+                    status[attr] = FROM_DRAWING
+            extra = [b for b in str(d.remark or "").split("；") if b and b not in str(it.remark or "")]
+            if extra:
+                it.remark = "；".join([b for b in [str(it.remark or "").strip()] if b] + extra)
+            it.status = status
+    if merged:
+        problems.append(f"图纸上 {merged} 个编号和料单对上了，孔、门夹并进料单那几行。")
+    if alone:
+        problems.append(f"图纸上 {len(alone)} 个编号在料单里找不到，单列了：" + "、".join(
+            d.glass_no or "没写编号" for d in alone[:5]) + ("……" if len(alone) > 5 else "") + "。")
+    return primary + alone, problems
+
+
+def _drop_missing_said(problems: list[str], d: QuoteItem) -> None:
+    """图纸上这一片并进了料单那一行：它那一句里「没读出…」那半截删掉（料单上写着），别的原因照留，删光了整句拿掉。"""
+    label = getattr(d.source, "label", "") if d.source is not None else ""
+    if not label:
+        return
+    head = f"{label}："
+    for i, said in enumerate(list(problems)):
+        if not said.startswith(head):
+            continue
+        rest = [part for part in said[len(head):].split("；") if part and not part.startswith("没读出")]
+        if rest:
+            problems[i] = head + "；".join(rest)
+        else:
+            problems.pop(i)
+        return

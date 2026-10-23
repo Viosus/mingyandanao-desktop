@@ -172,24 +172,23 @@ def test_the_quote_page_shows_the_related_pages(tmp_path, monkeypatch):
     page = PricingActivity()
     page.apply_params({"order_id": oid, "focus": "quote"})
     wb = page._workbench                                                   # noqa: SLF001
-    tab = wb._center_tabs.buttons["knowledge"]                             # noqa: SLF001
-    assert tab.text() == "相关知识" and wb._kb_split.isHidden()           # noqa: SLF001
-    assert wb._kb_empty.text() == "没有用在报价上的公司知识。"             # noqa: SLF001
+    assert wb._kb_btn.isHidden(), "一页都没有：那颗键不露"                 # noqa: SLF001
 
     c = real(path)
     _add(c, Page(slug="yf", title="运费口径", body="运费另计，按车次报。", feature="quote"))
     _add(c, Page(slug="kh", title="这家的付款", body="款到发货。", feature="quote", customer="示例幕墙工程"))
     c.close()
     page.apply_params({"order_id": oid, "focus": "quote"})
-    assert tab.text() == "相关知识（2）"
-    assert wb._kb_list.item(0).text() == "这家的付款（这家客户）"            # noqa: SLF001
-    assert wb._kb_body.toPlainText() == "款到发货。"                       # noqa: SLF001
-    wb._kb_list.setCurrentRow(1)                                           # noqa: SLF001
-    assert wb._kb_body.toPlainText() == "运费另计，按车次报。"             # noqa: SLF001
-    wb._center_tabs.set_current("knowledge")                               # noqa: SLF001
-    wb._show_center("knowledge")                                           # noqa: SLF001
-    assert wb._center.currentWidget() is wb._knowledge                     # noqa: SLF001
+    assert not wb._kb_btn.isHidden() and wb._kb_btn.text() == "相关知识（2）"   # noqa: SLF001
+    from ui.widgets.quote_dialogs import QuoteKnowledgeDialog
+
+    dlg = QuoteKnowledgeDialog(wb._knowledge_rows(), wb._kb_why)           # noqa: SLF001
+    assert dlg._list.item(0).text() == "这家的付款（这家客户）"            # noqa: SLF001
+    assert dlg._body.toPlainText() == "款到发货。"                         # noqa: SLF001
+    dlg._list.setCurrentRow(1)                                             # noqa: SLF001
+    assert dlg._body.toPlainText() == "运费另计，按车次报。"               # noqa: SLF001
     assert wb.doc.overrides == {} and wb._total.text() == "512.00 元", "相关知识不动任何一块钱"  # noqa: SLF001
+    dlg.deleteLater()
     wb.shutdown()
 
 

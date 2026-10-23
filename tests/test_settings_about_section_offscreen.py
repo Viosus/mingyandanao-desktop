@@ -60,13 +60,15 @@ def win():
 # ---------------------------------------------------------------- 设置页本身
 
 def test_sections_keep_the_five_and_add_about_last() -> None:
-    from activity.settings_activity import _INFO_SECTIONS, _SECTIONS, SettingsActivity
+    """五组可调的一格没动；2026-10-22 价目表那一组（从报价页搬来）摆在五组后面、「关于」前面。"""
+    from activity.settings_activity import _INFO_SECTIONS, _PRICE_SECTIONS, _SECTIONS, SettingsActivity
 
     assert [k for k, _ in _SECTIONS] == ["appearance", "account", "model", "cad", "advanced"]
+    assert _PRICE_SECTIONS == (("prices", "价目表"),)
     assert _INFO_SECTIONS == (("about", "关于"),)
     page = SettingsActivity()
     assert list(page._nav_buttons) == [                        # noqa: SLF001
-        "appearance", "account", "model", "cad", "advanced", "about"]
+        "appearance", "account", "model", "cad", "advanced", "prices", "about"]
     assert page._nav_buttons["about"].text() == "关于"           # noqa: SLF001
 
 

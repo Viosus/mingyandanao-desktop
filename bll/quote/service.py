@@ -9,6 +9,8 @@
 - **底价**：单价低于底价的那一行标红；存版要管理员（销售存不下，说清是哪几行）。不自动改价。
 - **确认**：每一条（一片 / 一种玻璃）要人点「已确认」；图纸、扫描件读出来的数恒要人看（铁律 1）。
   没全部确认、有算不出的行、有低于底价的行 → 不能转订单（`release_problems`）。
+  2026-10-22 起**没全部确认也存不下**（用户：「逐条已确认才能存」）；每一格都写在原件上的条目
+  （Excel 料单、规格文字、订单料单）一建就勾上（`auto_confirm`），要人勾的只剩图纸上程序数出来的。
 - **存版**：报价单挂着订单时，`quotes` / `quote_lines` 那边也存一版（出合同、出订单、阶段角标还读那边）。
   报价单那两张表没建时，挂订单的照旧存进老表并说清，不挂订单的存不了、说清是哪两张表。
 - **更改记录不记价钱**（谁都看得到）：只记谁、哪一版、哪一格。
@@ -19,7 +21,6 @@
 from __future__ import annotations
 
 import sqlite3
-from pathlib import Path
 import sys
 from dataclasses import dataclass, field
 
@@ -70,32 +71,32 @@ def new_from_order(conn: sqlite3.Connection, order_id: int, *, owner: str = "") 
         it.status = {k: "原件" for k in ("qty", "width", "height", "area")}
     no = str(row["contract_no"] or "")
     title = " ".join(p for p in (str(row["project_name"] or ""), no) if p) or f"订单 {order_id}"
-    return QuoteDoc(title=title, customer=str(row["customer"] or ""), order_id=int(order_id), source="order",
-                    owner=owner or actor(), items=items)
+    doc = QuoteDoc(title=title, customer=str(row["customer"] or ""), order_id=int(order_id), source="order",
+                   owner=owner or actor(), items=items)
+    auto_confirm(doc)
+    return doc
 
 
 def new_from_items(items: list[QuoteItem], *, source: str, title: str = "", customer: str = "",
                    owner: str = "", order_id: int | None = None) -> QuoteDoc:
-    """从粘贴的规格 / 图纸 / 对话交来的输入建一份报价单。不落库。"""
-    return QuoteDoc(title=title or "新报价单", customer=customer, source=source, owner=owner or actor(),
-                    items=list(items), order_id=order_id)
+    """从粘贴的规格 / 图纸 / 对话交来的输入建一份报价单。不落库。每一格都写在原件上的条目直接勾上（`auto_confirm`）。"""
+    doc = QuoteDoc(title=title or "新报价单", customer=customer, source=source, owner=owner or actor(),
+                   items=list(items), order_id=order_id)
+    auto_confirm(doc)
+    return doc
 
 
-#: 原件那一格摆得出来的几种（图纸先转成 PDF 再摆）；Excel 料单就是「明细」那一页，不另摆
-PREVIEW_SUFFIXES = (".pdf", ".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tif", ".tiff", ".dwg", ".dxf")
-
-
-def order_source_file(conn: sqlite3.Connection, order_id: int) -> dict | None:
-    """挂着订单的报价单在「原件」那一格摆哪一份：这一单料单登记的那份文件里，第一份能预览的
-    （PDF、图片、图纸）。回 `{"id", "name"}`；没有（都是 Excel，或料单没登记文件）回 None。"""
-    rows = conn.execute(
-        "SELECT f.id, f.src_path FROM material_lists m JOIN files f ON f.id = m.file_id"
-        " WHERE m.order_id = ? ORDER BY m.id", (int(order_id),)).fetchall()
-    for r in rows:
-        name = Path(str(r["src_path"] or "")).name
-        if name.lower().endswith(PREVIEW_SUFFIXES):
-            return {"id": int(r["id"]), "name": name}
-    return None
+def replace_items(doc: QuoteDoc, items: list[QuoteItem]) -> None:
+    """换条目（报价页框里的文件、规格变了，2026-10-22）：客户、名称、整单项、让价照留；
+    本单改过的数、已确认的勾**只留内容没变的那几条**（`QuoteItem.to_dict` 逐条比）——一条的尺寸变了，
+    原先在它上面改的单价、点的「已确认」都不该还算数。每一格都写在原件上的新条目照样直接勾上。"""
+    old = {i.key: i.to_dict() for i in doc.items}
+    keep = {i.key for i in items if old.get(i.key) == i.to_dict()}
+    doc.items = list(items)
+    doc.confirmed = [k for k in doc.confirmed if k in keep]
+    doc.overrides = {k: v for k, v in doc.overrides.items()
+                     if not k.startswith("item:") or k.split(":")[1] in keep}
+    auto_confirm(doc)
 
 
 def refresh_items(conn: sqlite3.Connection, doc: QuoteDoc) -> str:
@@ -234,6 +235,26 @@ def confirm_item(doc: QuoteDoc, key: str, yes: bool = True) -> None:
     doc.confirmed = [i.key for i in doc.items if i.key in have]
 
 
+#: 要人看过才算数的出处：图纸上程序数的、程序推的（`QuoteItem.status` 里的值）
+NEEDS_LOOK = ("图纸", "程序推")
+
+
+def needs_look(item: QuoteItem) -> bool:
+    """这一条有没有哪一格不是原件上写着的（图纸上程序数的 / 程序推的），要人勾过才算数。"""
+    return any(str(v) in NEEDS_LOOK for v in (item.status or {}).values())
+
+
+def auto_confirm(doc: QuoteDoc) -> int:
+    """每一格都写在原件上的条目直接勾上（2026-10-22 用户：要人点过的是「图纸、扫描件读出来的」）。
+    已经勾着的不动；返回这一次勾上了几条。"""
+    have = set(doc.confirmed)
+    add = [i.key for i in doc.items if i.key not in have and not needs_look(i)]
+    if add:
+        have.update(add)
+        doc.confirmed = [i.key for i in doc.items if i.key in have]
+    return len(add)
+
+
 def confirmed_count(doc: QuoteDoc) -> tuple[int, int]:
     keys = {i.key for i in doc.items}
     return len(keys & set(doc.confirmed)), len(keys)
@@ -284,6 +305,9 @@ def save(conn: sqlite3.Connection, doc: QuoteDoc, c: Computed, *, role: str, not
     """存一版。返回 (版本号, 一句结果)。版本号 None = 没存成（结果里是原因）。"""
     from bll.store import changelog
 
+    done, total = confirmed_count(doc)
+    if done < total:
+        return None, f"还有 {total - done} 条没确认，没存。"
     low = below_floor(c.ledger)
     if low and role != "admin":
         return None, f"{'、'.join(low[:5])} 单价低于底价，要管理员才存得下。"

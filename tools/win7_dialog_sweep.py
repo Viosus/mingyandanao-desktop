@@ -1044,18 +1044,29 @@ def main() -> int:
 
     cases.append(("首页 导出合同 · 选云文件夹", _order_picker))
 
-    # 报价页的两扇小窗（2026-10-21 独立报价功能，QDialog）：粘贴规格建报价单、加一项整单项。关掉 = 什么都不建
-    def _quote_paste():
-        from ui.widgets.quote_dialogs import PasteSpecDialog
-
-        return PasteSpecDialog(window, customer="示例客户").exec()
-
+    # 报价页的两扇小窗（QDialog）：加一项整单项（2026-10-21）、相关知识（2026-10-22，「粘贴规格」那扇随报价页收成两块删了）。
+    # 关掉 = 什么都不改
     def _quote_whole_item():
         from ui.widgets.quote_dialogs import WholeItemDialog
 
         return WholeItemDialog(window, name="铁架", amount="400").exec()
 
-    cases += [("报价页 粘贴规格", _quote_paste), ("报价页 整单项", _quote_whole_item)]
+    def _quote_knowledge():
+        from ui.widgets.quote_dialogs import QuoteKnowledgeDialog
+
+        return QuoteKnowledgeDialog([("起步价与运费", "整单不足 2000 元按 2000 元收。")], "", window).exec()
+
+    # 设置页「价目表」那一组从合同 / 料单建表先挑一单（2026-10-22 从报价页搬来）：与资源页那扇是同一个类
+    def _price_book_pick_order():
+        from ui.widgets.order_picker_dialog import OrderPickerDialog
+
+        dlg = OrderPickerDialog([{"id": 1, "contract_no": "HT001", "order_no": "HT001",
+                                  "project_name": "歇甲庄村 A 地块", "customer": "山东冠鲁"}],
+                                window, title="价目表 · 选一单", confirm_text="照这一单建表")
+        return dlg.exec()
+
+    cases += [("报价页 整单项", _quote_whole_item), ("报价页 相关知识", _quote_knowledge),
+              ("设置页 价目表 挑一单建表", _price_book_pick_order)]
 
     # 客户 / 会话记录两页（2026-09-25 P8a）：八个入口——会话记录三扇（挑一项、关联客户、本场信息）、
     # 会话记录两扇确认（删除这一场、生成复盘，第二轮复核 D5 补进来的），客户页三扇确认。全是 QDialog，

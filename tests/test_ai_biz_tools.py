@@ -331,7 +331,8 @@ def test_delete_price_rows_only_takes_the_two_price_tables(conn):
 
 
 def test_pricing_page_delete_row_goes_through_the_engine(tmp_path, monkeypatch):
-    """报价页「删除选中」改走 `engine.delete_price_rows`；提示条说那一句（删了几条、编号，2026-10-14 起）。"""
+    """价目表「删除选中」改走 `engine.delete_price_rows`；提示条说那一句（删了几条、编号，2026-10-14 起）。
+    2026-10-22 价目表从报价页搬进设置页「价目表」那一组（`activity/price_books_panel.py`），判据一处没改。"""
     from PySide6.QtWidgets import QApplication
 
     QApplication.instance() or QApplication([])
@@ -347,17 +348,18 @@ def test_pricing_page_delete_row_goes_through_the_engine(tmp_path, monkeypatch):
     real_delete = engine.delete_price_rows
     monkeypatch.setattr(engine, "delete_price_rows", lambda *a, **k: calls.append(a[1:]) or real_delete(*a, **k))
 
-    from activity.pricing_activity import PricingActivity
+    import activity.price_books_panel as panel_mod
+    from activity.settings_activity import SettingsActivity
 
-    page = PricingActivity()
-    monkeypatch.setattr(page, "_can_see_price", lambda: True)
-    page.refresh()
-    page.show_section("items")
-    assert page._items_table.rowCount() == 2                     # noqa: SLF001
-    page._items_table.selectRow(0)                               # noqa: SLF001
-    page._delete_row("price_items", page._items_table)           # noqa: SLF001
+    monkeypatch.setattr(panel_mod, "can_see_price", lambda: True)
+    page = SettingsActivity()
+    page.apply_params({"focus": "prices"})
+    panel = page._prices                                         # noqa: SLF001
+    assert panel._items_table.rowCount() == 2                    # noqa: SLF001
+    panel._items_table.selectRow(0)                              # noqa: SLF001
+    panel._delete_row("price_items", panel._items_table)         # noqa: SLF001
     assert page._hint.text().startswith("已删除 1 条价目行")       # noqa: SLF001 - 说 bll 那一句（2026-10-14）
-    assert page._items_table.rowCount() == 1                     # noqa: SLF001
+    assert panel._items_table.rowCount() == 1                    # noqa: SLF001
     assert calls == [("price_items", [1])]
     page.deleteLater()
 

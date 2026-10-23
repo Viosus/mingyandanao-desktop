@@ -4840,10 +4840,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         """「更多」的选项（None = 分隔线）。报价与交付 2026-09-24 收进资源页，入口在这里。
         菜单项只有名字、不挂悬停说明（2026-09-28 铁律 12）。"""
         return [
-            ("价目表与报价", self.open_pricing),
-            # 计划 P6 的「更多」清单点名了这两条；Ctrl+K 也说 Excel 编辑「在资源里」——
+            ("报价", self.open_pricing),
+            # 价目表与加价规则 2026-10-22 搬进设置页「价目表」那一组（报价页收成两块）；Ctrl+K 也说 Excel 编辑「在资源里」——
             # 说在这儿就得真在这儿（措辞不同，指路必须一致）
-            ("加价规则", lambda: self._go_page("pricing", {"focus": "rules"})),
+            ("价目表与加价规则", lambda: self._go_page("settings", {"focus": "prices"})),
             ("Excel 编辑", lambda: self._go_page("excel")),
             None,
             ("交付导出", lambda: self._go_page("deliver")),
@@ -4881,7 +4881,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         return ""
 
     def open_pricing(self) -> str:
-        """「更多」里的「价目表与报价」：到报价页，有当前单就带过去。"""
+        """「更多」里的「报价」：到报价页，有当前单就带过去。"""
         oid = self.current_order_id()
         if oid is None:
             self.go("pricing")

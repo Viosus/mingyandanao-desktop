@@ -376,11 +376,12 @@ def test_model_answers_like_nan_are_not_numbers() -> None:
 
 
 def test_pricing_page_cells_only_format_real_numbers() -> None:
-    """报价页那张表里也摆配置名、编号这些字：读成数会把「001」摆成「1」，所以只把真正的数交出去。"""
+    """价目表那张表里也摆配置名、编号这些字：读成数会把「001」摆成「1」，所以只把真正的数交出去。
+    2026-10-22 价目表从报价页搬进设置页「价目表」那一组（`activity/price_books_panel.py`）。"""
     pytest.importorskip("PySide6")
-    from activity import pricing_activity
+    from activity import price_books_panel
 
-    fmt = pricing_activity._fmt                                                        # noqa: SLF001
+    fmt = price_books_panel._fmt                                                       # noqa: SLF001
     assert fmt("001") == "001" and fmt("") == "未提供" and fmt(None) == "未提供"
     assert fmt(22.9914) == "22.9914" and fmt(622384.45) == "622384.45" and fmt(19000.0) == "19000"
     assert fmt(float("nan")) == "未提供"

@@ -16,6 +16,9 @@ CAD 通道状态、数据口径声明、库统计、版本、文档入口这些*
 
 2026-09-24 并页（明言大脑电脑版改版 P5）：侧栏上不再有「关于」，它成了本页左边**最后一组**
 （`_INFO_SECTIONS`），内容就是 `activity/about_activity.AboutPanel`——与独立的关于页同一个类。
+2026-10-22 报价页收成两块：价目表与加价规则从报价页搬进本页「价目表」那一组（`_PRICE_SECTIONS`，
+`activity/price_books_panel.PriceBooksPanel`，用户「挪到知识库或设置里」）。它是能调的，摆在五组与「关于」之间；
+不并进 `_SECTIONS`（那一份有测试锁着五组）。切到这一组那一刻才读库。
 上面那五组**一格没动**（`_SECTIONS` 有测试锁着「设置只放能调的东西」）：关于只是住进来，
 不是可调项，所以单放一份名单。它要扫 ODA 目录、读库统计，建页时不读，切到这一组才读。
 **2026-09-25 起每一组都这么办**（切页卡顿那一轮）：进门只读账号、外观与当前露着的那一组，
@@ -91,6 +94,9 @@ _SECTIONS = (
     ("cad", "CAD 通道"),
     ("advanced", "高级"),
 )
+
+#: 价目表与加价规则（2026-10-22 从报价页搬来，`activity/price_books_panel.py`）：能调，摆在五组后面、「关于」前面
+_PRICE_SECTIONS = (("prices", "价目表"),)
 
 #: 只能看、不能调的那几组，摆在可调的五组后面（2026-09-24 并页：关于页并进设置）。
 #: 不并进 `_SECTIONS`：那一份说的是「设置只放能调的东西」，关于那一组只是住在这里。
@@ -230,7 +236,7 @@ class SettingsActivity(PageActivity):
         # 2026-09-25 按用户「设置里面的收起展开功能完全没用，删掉」拿掉了。
         from ui.widgets.nav_rail import NavRail
 
-        self._nav = NavRail(list(_SECTIONS) + list(_INFO_SECTIONS), min_width=120)
+        self._nav = NavRail(list(_SECTIONS) + list(_PRICE_SECTIONS) + list(_INFO_SECTIONS), min_width=120)
         # 新手引导的锚（2026-10-11）：进设置页那两步指着这条二级导航
         from ui.widgets.coach_mark import mark_anchor
 
@@ -241,7 +247,7 @@ class SettingsActivity(PageActivity):
 
         self._stack = QStackedWidget()
         self._pages_by_key: dict[str, QWidget] = {}
-        for key, _label in _SECTIONS + _INFO_SECTIONS:
+        for key, _label in _SECTIONS + _PRICE_SECTIONS + _INFO_SECTIONS:
             page = getattr(self, f"_build_{key}")()
             self._pages_by_key[key] = page
             self._stack.addWidget(page)
@@ -282,6 +288,7 @@ class SettingsActivity(PageActivity):
             "model": self._refresh_model,
             "cad": self._refresh_cad,
             "advanced": self._refresh_advanced,
+            "prices": self._prices.refresh,
             "about": self._read_about,
         }
         fn = readers.get(key)
@@ -305,10 +312,12 @@ class SettingsActivity(PageActivity):
         focus = str(params.get("focus") or "").strip()
         if not focus:
             return "已打开设置页。"
-        groups = _SECTIONS + _INFO_SECTIONS
+        groups = _SECTIONS + _PRICE_SECTIONS + _INFO_SECTIONS
         if focus not in self._pages_by_key:
             names = "、".join(label for _k, label in groups)
             return f"设置页没有「{focus}」这一组，只有：{names}。"
+        if focus == "prices" and str(params.get("tab") or "") in ("items", "rules"):
+            self._prices.show_tab(str(params["tab"]))     # 报价页 / AI 点名「价目表」「加价规则」（2026-10-22）
         self.show_section(focus)
         label = dict(groups)[focus]
         if focus == "cad" and params.get("install_oda"):
@@ -1673,6 +1682,17 @@ class SettingsActivity(PageActivity):
             ("导出落点", str(export_root())),
             ("界面配置", str(user_config_dir() / "ui.yaml")),
         ], skip_after=79)
+
+    # ------------------------------------------------------------ 价目表（2026-10-22 从报价页搬来）
+
+    def _build_prices(self) -> QWidget:
+        """「价目表」一组（2026-10-22 从报价页搬来）：结果写进本页底下那一行，右键「问 AI」照旧接对话。"""
+        from activity.price_books_panel import PriceBooksPanel
+
+        self._prices = PriceBooksPanel(self)
+        self._prices.said.connect(lambda t: self._hint.setText(t) if hasattr(self, "_hint") else None)
+        self._prices.ask_ai.connect(self.ask_ai)
+        return self._prices
 
     # ------------------------------------------------------------ 关于（只能看）
 
