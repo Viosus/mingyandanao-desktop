@@ -769,6 +769,21 @@ def test_installer_never_deletes_config_or_what_is_still_shipped(iss) -> None:
     assert not hit, f"{iss.name} 会删掉还要用的文件：{hit}"
 
 
+@pytest.mark.parametrize("iss", [ISS, ISS_WIN7], ids=["win10", "win7"])
+def test_installer_replaces_every_program_file_regardless_of_version(iss) -> None:
+    """程序文件那一行必须带 ignoreversion（2026-10-23 1.4.0 自动更新后起不来）。
+
+    不带的话 Inno Setup 按版本号决定换不换：装机目录里版本更高的 Qt6Core.dll 留着不换，而 QtCore.pyd 这类
+    没有版本号的照换——出差笔记本打的 1.2.x 升到开发机打的 1.4.0，就成了新旧混装，
+    `DLL load failed while importing QtCore: 找不到指定的程序`。"""
+    lines = [ln.strip() for ln in iss.read_text(encoding="utf-8-sig").splitlines()
+             if re.match(r'\s*Source:\s*"\.\.\\dist\\', ln)]
+    assert lines, f"{iss.name} 里找不到程序文件那一行"
+    for ln in lines:
+        flags = re.search(r"Flags:\s*([^;]+)", ln)
+        assert flags and "ignoreversion" in flags.group(1).split(), f"{iss.name} 这一行没写 ignoreversion：{ln}"
+
+
 def test_production_code_never_imports_qttest() -> None:
     """生产代码不许 import PySide6.QtTest（2026-10-12 打 0.16.0 撞到）：一 import，PyInstaller 的 QtTest hook 就把
     Win7 垫片 `packaging/win7/PySide6/QtTest.py` 当 DLL 读（`PEFormatError: DOS Header magic not found`），

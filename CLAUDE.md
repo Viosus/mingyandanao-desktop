@@ -3787,6 +3787,12 @@
   ④ **回执记规则版本与复查结果**（`转格式记录.log` 的 `规则版本` / `复查`），`bll/knowledge/rule_stats.py` 按规则按版本数账，
   「AI 规矩」页签选中一条时摆出来——**只是本机的账、不自动改规则状态**。测试 `tests/test_context_gaps_1007.py`。
   **没用真 qwen 量过**字段挂规则与谁为准那句有没有让守规矩变好。
+- **安装脚本的程序文件一律覆盖、不比版本号（2026-10-23，1.4.0 在一台装过 1.2.x 的电脑上自动更新后起不来：
+  `ImportError: DLL load failed while importing QtCore: 找不到指定的程序`）**。两份 `.iss` 里 `Source: "..\dist\…"` 那一行原先没写
+  `ignoreversion`，Inno Setup 就按版本号决定换不换：装机目录里版本更高的就留着。包里 `Qt6Core.dll` 带版本号（6.11.2.0），`QtCore.pyd` /
+  `pyside6.abi3.dll` / `shiboken6.abi3.dll` 没有（88 个里 39 个没有）；1.2.0 / 1.2.1 是在出差笔记本上打的、那台的依赖更新，升到开发机打的版本
+  就成了新 `.pyd` + 旧机器留下的更高版本 Qt DLL。1.4.1 起两份都带 `ignoreversion`（`tests/test_packaging.py::test_installer_replaces_every_program_file_regardless_of_version`）。
+  **教训：换一台机器打包等于换了一套依赖**，覆盖安装时新旧会混；已经坏了的机器打不开程序、自动更新也就没法用，要手动下 1.4.1 装上（或卸载再装）。
 - **随包的文字与编译进包的字符串不写员工姓名、登录账号、某一家的桶名（2026-10-04 发 0.13.0 前的放行审）**。
   ERPF.exe 没开 optimize，文档串原样编进 PYZ，免登录下载页上谁都能几行 Python 解出来——文档串里写「张某（czxx）」
   就等于把账号服务的登录名公之于众。0.13.0 把我那批文档串里的姓名、账号、真实单号换成「姓名（账号）」「某某」，

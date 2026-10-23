@@ -70,7 +70,7 @@
 
 #define AppPublisher   "明之言"
 
-#define AppVersion     "1.4.0"
+#define AppVersion     "1.4.1"
 
 #define AppExe         "ERPF.exe"
 
@@ -192,7 +192,11 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 
 ; PyInstaller COLLECT（onedir）产物：ERPF.exe + _internal\ 全部子目录一起搬。
 
-Source: "..\dist\ERPF-win7\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs
+; 一律覆盖、不比版本号（ignoreversion，2026-10-23，理由见 erpf.iss 同一行）：不写的话装机目录里版本号更高的 DLL
+
+; 留着不换，而没有版本号的 .pyd 照换，新旧混在一起就起不来。
+
+Source: "..\dist\ERPF-win7\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 
 

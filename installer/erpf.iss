@@ -38,7 +38,7 @@
 
 #define AppPublisher   "明之言"
 
-#define AppVersion     "1.4.0"
+#define AppVersion     "1.4.1"
 
 #define AppExe         "ERPF.exe"
 
@@ -160,7 +160,25 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 
 ; PyInstaller COLLECT（onedir）产物：ERPF.exe + _internal\ 全部子目录一起搬。
 
-Source: "..\dist\ERPF\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs
+;
+
+; ── 一律覆盖，不比版本号（ignoreversion，2026-10-23）──────────────────────────
+
+; 1.4.0 在一台装过 1.2.x 的电脑上自动更新之后起不来：
+
+;   ImportError: DLL load failed while importing QtCore: 找不到指定的程序。
+
+; 这一行原先没写 ignoreversion，Inno Setup 就按文件里的版本号决定换不换：装机目录里那份版本更高就留着不换。
+
+; 而包里 Qt6Core.dll 这类带版本号（6.11.2.0），QtCore.pyd / pyside6.abi3.dll / shiboken6.abi3.dll 一个版本号都没有
+
+; （88 个 DLL / PYD 里 39 个没有）。1.2.x 是在出差笔记本上打的，那台的依赖比开发机新，升上来以后就成了
+
+; 「新的 QtCore.pyd + 旧机器留下的版本更高的 Qt6Core.dll」，一导入就对不上。
+
+; 包里每一份都是一起打、一起验过的（verify_dist 的冻结自检），只能整份替换。tests/test_packaging.py 盯着这一格。
+
+Source: "..\dist\ERPF\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 
 
