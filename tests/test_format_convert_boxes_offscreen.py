@@ -348,7 +348,7 @@ def test_save_to_order_without_a_locked_order_says_so(page, tmp_path) -> None:
     page._products.selectRow(0)                              # noqa: SLF001
     said = page._save_selected_to_order()                    # noqa: SLF001
     # 没锁定就不存（文件不会替人归到一个编出来的单上），并如实说为什么没存
-    assert "还没有锁定合同号" in said and "没有存" in said, said
+    assert "没有当前单" in said and "没有存" in said and "合同号" not in said, said
     assert page._hint.text() == said                         # noqa: SLF001
 
 
@@ -408,7 +408,7 @@ def test_menu_hint_goes_to_the_page_hint_bar(page, monkeypatch) -> None:
     人盯着转格式页，话却出现在另一个页签里（那个页签 2026-09-28 整个删了）。"""
     monkeypatch.setattr(page, "order_context", lambda: {"order_id": None})
     page._choose_order_file("any")                                # noqa: SLF001
-    assert "合同号" in page._hint.text()                           # noqa: SLF001
+    assert page._hint.text() == "没有当前单。"                      # noqa: SLF001
 
 
 # ---------------------------------------------------------------- 云端文件显示原名

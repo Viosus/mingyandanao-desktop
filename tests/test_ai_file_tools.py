@@ -36,9 +36,9 @@ def conn(tmp_path):
     c.close()
 
 
-def _order(conn, no="LS260915001"):
+def _order(conn, no="JX260915001"):
     oid, _ = order_ops.create_order(conn, customer="山东冠鲁建设有限公司", project_name="A地块",
-                                    contract_no=no)
+                                    order_no=no)
     return oid
 
 
@@ -74,7 +74,8 @@ def test_order_files_gives_the_model_ids_and_where_each_file_is(conn):
         "INSERT INTO files(sha256, src_path, doc_kind, order_id) VALUES(?,?,?,?)",
         ("x", r"D:\只在导入机上\图.dwg", "drawing", oid)).lastrowid
 
-    out = json.loads(tools._order_files(conn, {"order_no": "LS260915001"}))
+    out = json.loads(tools._order_files(conn, {"order_no": "JX260915001"}))
+    assert out["订单号"] == "JX260915001"
     by_id = {f["file_id"]: f for f in out["文件"]}
     assert by_id[fid]["单据类型"] == "料单" and by_id[fid]["文件名"] == "T6-01 玻璃提料单.xls"
     assert "云端" in by_id[fid]["在哪儿"]
@@ -88,7 +89,7 @@ def test_order_files_translates_unknown_doc_kind_codes(conn):
     """插件往 erpf_files 写我们没有的码（共库那条）：翻不出说人话，不显示原码、不 KeyError。"""
     oid = _order(conn)
     _cloud_file(conn, oid, kind="customer_source_from_plugin")
-    out = json.loads(tools._order_files(conn, {"order_no": "LS260915001"}))
+    out = json.loads(tools._order_files(conn, {"order_no": "JX260915001"}))
     assert out["文件"][0]["单据类型"] == "未知类型"
     assert "customer_source_from_plugin" not in json.dumps(out, ensure_ascii=False)
 
@@ -223,7 +224,7 @@ def test_get_order_no_longer_points_the_model_at_a_local_folder(conn):
     """原先「客户资料文件 1 份」下一行接「归档文件夹…还没建，没有文件归到它名下」——自相矛盾。"""
     oid = _order(conn)
     _cloud_file(conn, oid)
-    said = tools._get_order(conn, {"order_no": "LS260915001"})
+    said = tools._get_order(conn, {"order_no": "JX260915001"})
     assert "归档文件夹" not in said and "没有文件归到它名下" not in said
     assert "order_files" in said and "云端" in said
 

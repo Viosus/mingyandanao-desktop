@@ -208,7 +208,8 @@ def parse_material_list_pdf(path: str | Path) -> MaterialList:
 
 def _read_header_fields(lines: list[list[dict]], contract: Contract, *,
                         fill_only: bool = False) -> None:
-    """整行文本里按标签取表头字段与条款（合同号在右侧，但属表头，故按整行读）。
+    """整行文本里按标签取表头字段与条款。合同上印的合同号 2026-10-23 起不读（用户「只用订单号」），
+    只拿它把同一行左边的供方 / 需方切出来。
 
     `fill_only=True`（多页合同的第 2 页起）时**只补空着的字段，不覆盖**——
     续页重印的抬头常常是截断的，覆盖会把第 1 页读对的值冲掉（口径同
@@ -226,8 +227,6 @@ def _read_header_fields(lines: list[list[dict]], contract: Contract, *,
             contract.supplier = _after_colon(re.split(r"合同号", text)[0])
         elif compact.startswith("需方") and "单位" not in compact and not contract.customer:
             contract.customer = _after_colon(re.split(r"合同号", text)[0])
-        if "合同号" in compact and not contract.contract_no:
-            contract.contract_no = _after_colon(compact.split("合同号", 1)[1])
         if compact.startswith("订货时间"):
             # 订货时间只在「交货时间」之前那一截里找（2026-10-04 第五波 W21）：原先整行找第一个日子，
             # 订货时间那格空着或写坏了时，后面的交货时间就被当成订货时间

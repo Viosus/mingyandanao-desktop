@@ -24,8 +24,8 @@ def test_marks_follow_the_five_way_union_and_skip_exports(tmp_path):
 
 def test_a_directly_written_file_row_changes_only_that_order(tmp_path):
     conn = new_db(tmp_path)
-    a = add_order(conn, contract_no="A")
-    b = add_order(conn, contract_no="B")
+    a = add_order(conn, order_no="A")
+    b = add_order(conn, order_no="B")
     add_file(conn, a, "a.xls")
     before, _ = service.fingerprints(conn, [a, b])
     # 插件那种写法：直接往 files 里插一行，不经过导入
@@ -49,7 +49,7 @@ def test_manual_answer_changes_the_fingerprint(tmp_path):
 
 def test_many_orders_are_chunked_under_the_sqlite_parameter_limit(tmp_path):
     conn = new_db(tmp_path)
-    ids = [add_order(conn, contract_no=f"N{i}") for i in range(420)]
+    ids = [add_order(conn, order_no=f"N{i}") for i in range(420)]
     add_file(conn, ids[-1], "last.xls")
     fps, files = service.fingerprints(conn, ids)
     assert len(fps) == 420 and len(files[ids[-1]]) == 1

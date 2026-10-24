@@ -36,7 +36,7 @@ def _fresh():
 @pytest.fixture
 def shown(tmp_path):
     conn = new_db(tmp_path)
-    oid = add_order(conn, contract_no="JX261014011", customer="某某门窗", project="某小区")
+    oid = add_order(conn, order_no="JX261014011", customer="某某门窗", project="某小区")
     cf = add_file(conn, oid, "合同.xls", doc_kind="contract")
     add_contract(conn, oid, cf, requirements="1、精磨四边\n2、客户自提")
     mf = add_file(conn, oid, "料单.xls", doc_kind="material_list")

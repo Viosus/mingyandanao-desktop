@@ -59,7 +59,7 @@ def test_switcher_list_is_plain_text(tmp_path) -> None:
 
     conn = db.connect(str(tmp_path / "erpf.db"))
     try:
-        conn.execute("INSERT INTO orders(contract_no, customer) VALUES('HT-1','山东冠鲁')")
+        conn.execute("INSERT INTO orders(order_no, customer) VALUES('HT-1','山东冠鲁')")
         for i, cust in enumerate(("山东冠鲁", "山东冠鲁", "北京孙建峰")):
             conn.execute("INSERT INTO task_sheets(task_no, customer) VALUES(?,?)",
                          (f"JX{i}", cust))

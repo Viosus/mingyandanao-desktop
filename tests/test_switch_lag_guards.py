@@ -45,7 +45,7 @@ def _seed_orders(db_path: str) -> None:
     from bll.store import db as db_mod
 
     conn = db_mod.connect(db_path)
-    conn.execute("INSERT INTO orders(contract_no, customer, project_name, source) "
+    conn.execute("INSERT INTO orders(order_no, customer, project_name, source) "
                  "VALUES('JX260801001', '山东冠鲁玻璃', '歇甲庄', 'lkd')")
     oid = conn.execute("SELECT id FROM orders").fetchone()["id"]
     for task_no in ("JX260801001.1", "JX260801001.2"):
@@ -264,10 +264,11 @@ def test_keyword_locating_counts_instead_of_listing(monkeypatch, tmp_path) -> No
     page.refresh()
     said = page.apply_params({"keyword": "JX260801001.2"})
     assert listed == [] and located == ["JX260801001.2"]
-    assert "已定位到「JX260801001.2」" in said and page.folder_key() is not None, said
+    # 2026-10-23 只用订单号：任务单号不当名字摆出来，说找到几张、进了哪一单（订单号）
+    assert "含「JX260801001.2」的生产任务单有 1 张" in said and page.folder_key() is not None, said
     page.leave_folder()
     said = page.apply_params({"keyword": "JX260801001"})
-    assert "含「JX260801001」的有 2 张，已定位到第一张「JX260801001.1」" in said, said
+    assert "含「JX260801001」的生产任务单有 2 张，按第一张定位" in said, said
 
 
 # ---------------------------------------------------------------- 4. 首页回来不重列
@@ -344,8 +345,8 @@ def test_a_finished_write_tool_in_the_chat_marks_the_home_folders_dirty(monkeypa
 
         done: list = []
         chat._last_confirm_card = SimpleNamespace(mark_done=lambda r: done.append(r))   # noqa: SLF001
-        chat._on_tool_result({"name": "create_order", "result": "已新建合同号 LS260925001"})  # noqa: SLF001
-        assert done == ["已新建合同号 LS260925001"] and chat._last_confirm_card is None  # noqa: SLF001
+        chat._on_tool_result({"name": "create_order", "result": "已新建一单（订单号「JX260925001」）"})  # noqa: SLF001
+        assert done == ["已新建一单（订单号「JX260925001」）"] and chat._last_confirm_card is None  # noqa: SLF001
         assert orders._folders_dirty and orders.folders_stale()             # noqa: SLF001
         win._go("check")                                                    # noqa: SLF001
         win._go("home")                                                     # noqa: SLF001
@@ -353,12 +354,13 @@ def test_a_finished_write_tool_in_the_chat_marks_the_home_folders_dirty(monkeypa
 
         # 只读工具的结果落在工具条上：库里没变，不报
         chat._live_tools["get_order"] = SimpleNamespace(set_result=lambda r: None)   # noqa: SLF001
-        chat._on_tool_result({"name": "get_order", "result": "合同号 LS260925001，山东冠鲁玻璃"})  # noqa: SLF001
+        chat._on_tool_result({"name": "get_order", "result": "订单号 JX260925001，山东冠鲁玻璃"})  # noqa: SLF001
         assert not orders.folders_stale()
 
         # 会改数据的工具结果落在工具条上（界面动作过了确认卡之后那条路）：同样要报
-        chat._live_tools["set_doc_no"] = SimpleNamespace(set_result=lambda r: None)  # noqa: SLF001
-        chat._on_tool_result({"name": "set_doc_no", "result": "已换号"})     # noqa: SLF001
+        # （2026-10-23 原先拿「填单据号」set_doc_no 测，单据号弃用之后那个工具没了，换成改订单号）
+        chat._live_tools["order_rename"] = SimpleNamespace(set_result=lambda r: None)  # noqa: SLF001
+        chat._on_tool_result({"name": "order_rename", "result": "已换号"})   # noqa: SLF001
         assert orders.folders_stale()
         win._go("check")                                                    # noqa: SLF001
         win._go("home")                                                     # noqa: SLF001

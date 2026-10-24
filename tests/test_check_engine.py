@@ -100,7 +100,6 @@ def full_pass_context() -> CheckContext:
     )
     contract = Contract(
         source_file="加工承揽合同.xls",
-        contract_no="20260814051-1",
         price_rows=[ContractPriceRow(product_config="6钢化白玻", size_tier="6米以内",
                                      area_m2=5.5, unit_price=100.0, amount=550.0)],
         extra_rows=[ContractExtraRow(name="粘附框共计 10 米", qty=10.0, unit="米",
@@ -169,7 +168,9 @@ def test_area_formula_task_two_decimal_tolerance():
                                     area_m2=2.95, perimeter_m=7.16)])
     findings = _run_rule("area-formula", CheckContext(task_sheets=[bad]))
     assert len(findings) == 1
-    assert "任务单 JX260801004.1" in findings[0].where
+    # 2026-10-23：任务单号不再当号上屏，出处写订单号（去掉分单序）
+    assert findings[0].where.startswith("生产任务单 JX260801004/"), findings[0].where
+    assert "JX260801004.1" not in findings[0].where
 
 
 def test_area_formula_missing_both_is_info():
@@ -240,7 +241,8 @@ def test_contract_price_tier_area_mismatch():
     assert len(findings) == 1
     assert findings[0].severity == "error"
     assert "面积对不上" in findings[0].message
-    assert "合同 20260814051-1" in findings[0].where
+    # 2026-10-23：纸面合同号不再读，合同按文件认
+    assert findings[0].where == "合同 加工承揽合同.xls"
 
 
 def test_two_contract_tiers_at_the_same_price_are_compared_together():

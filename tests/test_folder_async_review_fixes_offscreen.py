@@ -5,6 +5,8 @@
 1. 补号：列文件夹那一趟里 `assign_missing_order_nos` 已经把临时号写进库，顶掉它的那一遍再补时已经没有可补的，
    不在这儿说就没人说了（「补号要如实报，号不许自己悄悄冒出来」，2026-09-11）。整页刷新顶掉、
    列着的那一单被筛掉转去整页刷新，两条路都要说；
+   **2026-10-23 只用订单号：补号整个删了**——这一节改成锁「列文件夹那一趟只读：没有号的单空着、
+   被顶掉也好、交给整页刷新也好、检索栏写错也好，都不往库里写号、也没有那句话」；
 2. 回传：进文件夹那一趟里本地改过的文件已经传上云端，读回来作废了也要说「已回传…」；
    正常摆上时那句也不许被「已打开…」盖掉；
 3. 检索栏写错的整页刷新顶掉首页那一趟列：要通知首页，不然首页那个圈一直转；
@@ -40,7 +42,7 @@ def _seed(db_path: str) -> dict:
     ids: dict = {}
     for key, no, customer in (("A", "JX-A", "山东冠鲁玻璃"), ("B", "JX-B", "别家")):
         ids[key] = conn.execute(
-            "INSERT INTO orders(contract_no, customer, project_name, order_date) VALUES(?,?,?,?)",
+            "INSERT INTO orders(order_no, customer, project_name, order_date) VALUES(?,?,?,?)",
             (no, customer, "项目", "2026-09-10")).lastrowid
     for key, name, order_key in (("a1", "A的合同.pdf", "A"), ("b1", "B的图.dxf", "B")):
         ids[key] = conn.execute(
@@ -110,25 +112,25 @@ def _add_blank_order(db_path: str, customer: str = "新客户") -> int:
     from bll.store import db as db_mod
 
     conn = db_mod.connect(db_path)
-    oid = conn.execute("INSERT INTO orders(contract_no, customer, project_name) VALUES('', ?, '新项目')",
+    oid = conn.execute("INSERT INTO orders(order_no, customer, project_name) VALUES('', ?, '新项目')",
                        (customer,)).lastrowid
     conn.commit()
     conn.close()
     return int(oid)
 
 
-def _contract_no(db_path: str, oid: int) -> str:
+def _order_no(db_path: str, oid: int) -> str:
     from bll.store import db as db_mod
 
     conn = db_mod.connect(db_path)
     try:
-        return str(conn.execute("SELECT contract_no FROM orders WHERE id=?", (oid,)).fetchone()[0] or "")
+        return str(conn.execute("SELECT order_no FROM orders WHERE id=?", (oid,)).fetchone()[0] or "")
     finally:
         conn.close()
 
 
 def _gate_worker_listing_after_numbering(monkeypatch) -> _Gate:
-    """列文件夹那一趟补完号之后、列订单之前停住（后台线程上；界面线程上的整页刷新照常）。"""
+    """列文件夹那一趟列订单之前停住（后台线程上；界面线程上的整页刷新照常）。原先停在补完号之后（2026-10-23 起没有补号）。"""
     from bll.store import customer_overview
 
     gate = _Gate()
@@ -142,31 +144,31 @@ def _gate_worker_listing_after_numbering(monkeypatch) -> _Gate:
     return gate
 
 
-# ---------------------------------------------------------------- 1. 补号那句话
+# ---------------------------------------------------------------- 1. 列文件夹那一趟只读（2026-10-23 起不补号）
 
-def test_numbers_assigned_by_a_superseded_listing_are_still_reported(monkeypatch, tmp_path) -> None:
+def test_a_superseded_listing_writes_no_number(monkeypatch, tmp_path) -> None:
     page, _ids, db_path = _page(monkeypatch, tmp_path)
     try:
         blank = _add_blank_order(db_path)
         gate = _gate_worker_listing_after_numbering(monkeypatch)
         page.refresh_folders()
         assert gate.entered.wait(5)
-        no = _contract_no(db_path, blank)
-        assert no.startswith("LS"), "后台那一趟已经补了号"
-        page.refresh()                 # 整页刷新顶掉它；这一遍已经没有可补的
-        assert no not in page._hint.text()                               # noqa: SLF001
+        assert _order_no(db_path, blank) == "", "后台那一趟不写号"
+        page.refresh()                 # 整页刷新顶掉它
         gate.event.set()
         _settle()
-        assert "自动补上临时号" in page._hint.text() and no in page._hint.text(), page._hint.text()  # noqa: SLF001
-        assert no in page.take_notice(), "攒给首页的那句也要有"
+        assert _order_no(db_path, blank) == ""
+        assert "临时号" not in page._hint.text(), page._hint.text()      # noqa: SLF001
+        assert page.take_notice() == ""
     finally:
         _settle()
         page.close()
         page.deleteLater()
 
 
-def test_numbers_are_reported_when_the_listing_hands_over_to_a_full_refresh(monkeypatch, tmp_path) -> None:
-    """列着的那一单（开着它的文件夹）被检索栏筛掉：`_apply_listing` 转去整页刷新，那一遍已经补不到号了。"""
+def test_a_listing_that_hands_over_to_a_full_refresh_writes_no_number(monkeypatch, tmp_path) -> None:
+    """列着的那一单（开着它的文件夹）被检索栏筛掉：`_apply_listing` 转去整页刷新、回到列表并说一声；
+    没有号的那一单照旧空着。"""
     page, ids, db_path = _page(monkeypatch, tmp_path)
     try:
         from activity import upload_tasks
@@ -182,10 +184,9 @@ def test_numbers_are_reported_when_the_listing_hands_over_to_a_full_refresh(monk
         page.refresh_folders()
         assert _wait(lambda: not page.feed_state()["listing"])
         _settle()
-        no = _contract_no(db_path, blank)
-        assert no.startswith("LS")
+        assert _order_no(db_path, blank) == ""
         assert page.folder_key() is None, "A 被筛掉了，回到列表"
-        assert no in page._hint.text(), page._hint.text()               # noqa: SLF001
+        assert "临时号" not in page._hint.text(), page._hint.text()      # noqa: SLF001
         assert "回到了资源列表" in page._hint.text()                     # noqa: SLF001
     finally:
         _settle()
@@ -193,8 +194,8 @@ def test_numbers_are_reported_when_the_listing_hands_over_to_a_full_refresh(monk
         page.deleteLater()
 
 
-def test_numbers_are_reported_even_when_the_search_box_is_wrong(monkeypatch, tmp_path) -> None:
-    """补号在解析检索栏之前就落了库：检索栏写错（日期格式）那一路也照说，检索栏的错仍单独记。"""
+def test_a_wrong_search_box_listing_writes_no_number_and_says_only_the_error(monkeypatch, tmp_path) -> None:
+    """检索栏写错（日期格式）：那一趟只说检索栏的错（原先还接着「补了号」那一句，2026-10-23 起没有补号）。"""
     page, _ids, db_path = _page(monkeypatch, tmp_path)
     try:
         blank = _add_blank_order(db_path)
@@ -204,12 +205,10 @@ def test_numbers_are_reported_even_when_the_search_box_is_wrong(monkeypatch, tmp
         page.refresh_folders()
         assert _wait(lambda: not page.feed_state()["listing"])
         _settle()
-        no = _contract_no(db_path, blank)
-        assert no.startswith("LS")
-        assert no in page._hint.text(), page._hint.text()               # noqa: SLF001
-        assert no not in page._filter_error, "检索栏的错只记检索栏的错"  # noqa: SLF001
+        assert _order_no(db_path, blank) == ""
         assert page._filter_error                                        # noqa: SLF001
-        assert no in page.take_notice()
+        assert page._hint.text() == page._filter_error, page._hint.text()   # noqa: SLF001
+        assert "临时号" not in page.take_notice()
     finally:
         _settle()
         page.close()
@@ -238,7 +237,7 @@ def test_resync_note_is_not_overwritten_by_the_opened_sentence(monkeypatch, tmp_
         page.enter_folder(ids["A"])
         assert _wait(lambda: not folder_loading(page))
         _settle()
-        assert page._hint.text() == "已打开合同号「JX-A」的文件夹，1 份文件；已回传第1份。"  # noqa: SLF001
+        assert page._hint.text() == "已打开订单号「JX-A」的文件夹，1 份文件；已回传第1份。"  # noqa: SLF001
     finally:
         _settle()
         page.close()
@@ -267,7 +266,7 @@ def test_resync_note_of_a_superseded_open_is_said_with_the_next_folder(monkeypat
         gate.event.set()
         _settle()
         hint = page._hint.text()                                         # noqa: SLF001
-        assert hint.startswith("已打开合同号「JX-B」的文件夹，1 份文件"), hint
+        assert hint.startswith("已打开订单号「JX-B」的文件夹，1 份文件"), hint
         assert "已回传第1份" in hint and "已回传第2份" in hint, "A 那一趟作废了，回传那句照说"
     finally:
         _settle()

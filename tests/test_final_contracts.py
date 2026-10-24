@@ -32,6 +32,7 @@ from bll.rules import contract_learn, samples  # noqa: E402
 from bll.rules import store as rules_store  # noqa: E402
 from bll.store import customer_overview  # noqa: E402
 from tests.inbox_builders import add_contract, add_file, add_material, add_order, new_db  # noqa: E402
+from tests.test_contract_draft import _order  # noqa: E402 - 订单号写在 orders.order_no（2026-10-23）
 
 _REQ = "1、精磨四边\n2、钢化打3C标+代码\n3、铁架裸片运至工地\n4、充氩气"
 REAL_LLM = {"mock": False, "text": {"base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
@@ -49,6 +50,7 @@ def _items() -> list[dict]:
 def _guanlu(tmp_path):
     conn = new_db(tmp_path)
     oid = add_order(conn)
+    conn.execute("UPDATE orders SET order_no = 'JX260814051' WHERE id = ?", (oid,))   # 2026-10-23 订单号
     cf = add_file(conn, oid, "冠鲁合同.xls", doc_kind="contract")
     mf = add_file(conn, oid, "冠鲁料单.xls", doc_kind="material_list")
     add_contract(conn, oid, cf, requirements=_REQ)
@@ -106,8 +108,8 @@ def test_a_final_contract_flips_the_chip_to_done_and_back(tmp_path) -> None:
 
 def test_fingerprint_moves_only_for_the_order_that_got_a_final_contract(tmp_path) -> None:
     conn = new_db(tmp_path)
-    a = add_order(conn, contract_no="A")
-    b = add_order(conn, contract_no="B")
+    a = _order(conn, "A")
+    b = _order(conn, "B")
     add_file(conn, a, "a.xls", doc_kind="contract")
     add_file(conn, b, "b.xls", doc_kind="contract")
     before, files = service.fingerprints(conn, [a, b])
@@ -165,8 +167,8 @@ def test_quick_due_honours_last_run_and_retry(monkeypatch) -> None:
 def test_candidates_take_the_latest_per_order_and_skip_analysed_ones(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(contract_learn, "_db_key", lambda: "testdb")
     conn = new_db(tmp_path)
-    a = add_order(conn, contract_no="A")
-    b = add_order(conn, contract_no="B")
+    a = _order(conn, "A")
+    b = _order(conn, "B")
     orig = add_file(conn, a, "A原件.txt", doc_kind="other", kind="txt")
     old = add_file(conn, a, "A旧合同.xlsx", doc_kind="contract_final", kind="xlsx")
     new = add_file(conn, a, "A新合同.xlsx", doc_kind="contract_final", kind="xlsx")
@@ -176,7 +178,7 @@ def test_candidates_take_the_latest_per_order_and_skip_analysed_ones(tmp_path, m
     assert ok, said
     got = contract_learn.candidates(conn, now=NOW)
     assert [(c.order_id, c.human_id) for c in got] == [(a, new)], "一单只看最新那一份；样本库里有的算分析过；没挂单的不算"
-    assert got[0].contract_no == "A" and got[0].human_name == "A新合同.xlsx" and old != new
+    assert got[0].order_no == "A" and got[0].human_name == "A新合同.xlsx" and old != new
     # 本机记过「不是一时的」没分析成的，也不再拿出来
     contract_learn._write_state("testdb", done=[new])   # noqa: SLF001
     assert contract_learn.candidates(conn, now=NOW) == []
@@ -266,7 +268,7 @@ def _fake_chat(monkeypatch, make_reply):
 def test_analyse_drafts_only_evidenced_rules_and_leaves_them_pending(tmp_path, monkeypatch, served, fake_fill) -> None:
     monkeypatch.setattr(contract_learn, "_db_key", lambda: "testdb")
     conn = new_db(tmp_path)
-    oid = add_order(conn, contract_no="JX-ALA")
+    oid = _order(conn, "JX-ALA")
     source = tmp_path / "下单资料.txt"
     source.write_text(SOURCE, encoding="utf-8")
     orig = _register(conn, oid, source, "contract")
@@ -280,7 +282,7 @@ def test_analyse_drafts_only_evidenced_rules_and_leaves_them_pending(tmp_path, m
             {"rule_id": "rule:999", "title": "改一条不存在的", "body": "随便", "lines": [lines[0]]},
             {"rule_id": "", "title": "没有依据的", "body": "随便", "lines": ["模型自己编的一行"]},
             {"rule_id": "", "title": "", "body": "没标题", "lines": [lines[0]]},
-        ], "skipped": [{"line": "x", "kind": "员工自己知道的", "why": "合同号"}]}
+        ], "skipped": [{"line": "x", "kind": "员工自己知道的", "why": "定金"}]}
 
     prompts = _fake_chat(monkeypatch, reply)
     cand = contract_learn.candidates(conn, now=NOW)
@@ -298,7 +300,7 @@ def test_analyse_drafts_only_evidenced_rules_and_leaves_them_pending(tmp_path, m
         assert p.status == "pending" and p.feature == "format" and p.layout == "contract"
         assert str(p.updated_by).startswith("每日合同分析（张三（zhang））")
         ver = rules_store.get_version(conn, int(p.id.split(":")[1]))
-        assert ver is not None and "每日合同分析：合同号 JX-ALA" in ver.source_text and "依据：" in ver.source_text
+        assert ver is not None and "每日合同分析：订单号 JX-ALA" in ver.source_text and "依据：" in ver.source_text
         if p.title == "改一条不存在的":
             assert "库里没有编号为 999 的规则，当新提一条" in ver.source_text
     # 样本存下了 = 这一份分析过了：下一轮不再拿出来
@@ -319,7 +321,7 @@ def test_no_difference_means_a_sample_and_no_model_call(tmp_path, monkeypatch, s
 
     monkeypatch.setattr(contract_learn, "_db_key", lambda: "testdb")
     conn = new_db(tmp_path)
-    oid = add_order(conn, contract_no="JX-SAME")
+    oid = _order(conn, "JX-SAME")
     source = tmp_path / "下单资料.txt"
     source.write_text(SOURCE, encoding="utf-8")
     _register(conn, oid, source, "contract")
@@ -356,7 +358,7 @@ def test_run_remembers_unreadable_contracts_locally_but_retries_transient_failur
     monkeypatch.setattr(contract_learn, "AUTO", True)
     monkeypatch.setattr(contract_learn, "_db_key", lambda: "testdb")
     conn = new_db(tmp_path)
-    oid = add_order(conn, contract_no="JX-BAD")
+    oid = _order(conn, "JX-BAD")
     source = tmp_path / "下单资料.txt"
     source.write_text(SOURCE, encoding="utf-8")
     _register(conn, oid, source, "contract")

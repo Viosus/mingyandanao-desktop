@@ -5,7 +5,7 @@
 
 锁五条：
 - 「跑核对」按钮没了，但**发起核对的入口没少**：框里文件一变自动跑；
-- 点框给的是「从哪儿选文件」的菜单，没锁定合同号时第一项置灰并如实指路（铁律 3）；
+- 点框给的是「从哪儿选文件」的菜单，没有当前单时第一项置灰（铁律 3）；
 - 右上角能加框，框不能少于两个（少于两个就没有「框对框」这回事）；
 - 按框比对的结果**不落库**，界面要把这句说在明处，且不给「忽略」这个选项
   （按框发现没有库里的主键，点了只会弹一句内部话，违反铁律 6）；
@@ -28,7 +28,7 @@ from PySide6.QtWidgets import QApplication, QMenu  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
-_CTX = {"order_id": 1, "order_no": "JX-1", "doc_no": "",
+_CTX = {"order_id": 1, "order_no": "JX260801001", "doc_no": "",
         "customer": "河北金昌达玻璃制品有限公司", "project": "一期"}
 
 
@@ -37,8 +37,8 @@ def _page(monkeypatch, tmp_path, *, ctx: dict | None = None):
 
     db_path = str(tmp_path / "check_boxes.db")
     conn = db_mod.connect(db_path)
-    conn.execute("INSERT INTO orders(contract_no, customer, project_name)"
-                 " VALUES('JX-1','河北金昌达玻璃制品有限公司','一期')")
+    conn.execute("INSERT INTO orders(order_no, customer, project_name)"
+                 " VALUES('JX260801001','河北金昌达玻璃制品有限公司','一期')")
     conn.commit()
     conn.close()
     real = db_mod.connect
@@ -183,7 +183,7 @@ def test_clicking_a_box_offers_where_to_pick_files_from(monkeypatch, tmp_path) -
 
 def test_without_a_locked_order_the_cloud_item_is_disabled(
         monkeypatch, tmp_path) -> None:
-    """没锁定合同号时**不猜**是哪一单：置灰（铁律 3）。
+    """没有当前单时**不猜**是哪一单：置灰（铁律 3）。
 
     2026-09-28 铁律 12：灰着就是灰着，悬停里不再说为什么（原先写「先到资源页点中那一单」）。
     """
@@ -195,7 +195,7 @@ def test_without_a_locked_order_the_cloud_item_is_disabled(
     assert "资源页" not in act.toolTip()
     # 走到这条路上（AI、Win7 扫描直调）也照样不猜：如实说没锁定，不弹对话框
     said = page._pick_from_order_files(page._boxes[0])        # noqa: SLF001
-    assert said == "还没锁定合同号。"
+    assert said == "没有当前单。"
 
 
 def test_the_page_no_longer_has_any_local_folder_route(monkeypatch, tmp_path) -> None:
@@ -489,7 +489,7 @@ def test_not_logged_in_is_not_reported_as_no_files(monkeypatch, tmp_path) -> Non
     from bll.store.dbapi import DbUnavailable
 
     page = _page(monkeypatch, tmp_path,
-                 ctx={"order_id": 7, "order_no": "JX-1", "customer": "甲", "project": "乙"})
+                 ctx={"order_id": 7, "order_no": "JX260801001", "customer": "甲", "project": "乙"})
 
     def refuse():
         raise DbUnavailable("这台机器还没登录过公司账号。公司数据库要登录之后才能连。")

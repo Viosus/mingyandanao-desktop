@@ -60,7 +60,7 @@ def actor() -> str:
 
 def new_from_order(conn: sqlite3.Connection, order_id: int, *, owner: str = "") -> QuoteDoc:
     """从一单的料单建一份报价单（全部料单，同一批的两种写法只留一份）。不落库。"""
-    row = conn.execute("SELECT contract_no, customer, project_name FROM orders WHERE id = ?",
+    row = conn.execute("SELECT order_no, customer, project_name FROM orders WHERE id = ?",
                        (int(order_id),)).fetchone()
     if row is None:
         raise ValueError("没有这个订单。")
@@ -69,8 +69,9 @@ def new_from_order(conn: sqlite3.Connection, order_id: int, *, owner: str = "") 
     items = engine.items_from_lines(lines, prefer_given_area=params.rounding == "area_first")
     for it in items:
         it.status = {k: "原件" for k in ("qty", "width", "height", "area")}
-    no = str(row["contract_no"] or "")
-    title = " ".join(p for p in (str(row["project_name"] or ""), no) if p) or f"订单 {order_id}"
+    no = str(row["order_no"] or "")
+    title = (" ".join(p for p in (str(row["project_name"] or ""), no) if p)
+             or str(row["customer"] or "").strip() or "订单（订单号未提供）")
     doc = QuoteDoc(title=title, customer=str(row["customer"] or ""), order_id=int(order_id), source="order",
                    owner=owner or actor(), items=items)
     auto_confirm(doc)
@@ -360,7 +361,8 @@ def delete(conn: sqlite3.Connection, doc: QuoteDoc) -> str:
 # ---------------------------------------------------------------- 转订单
 
 def to_order(conn: sqlite3.Connection, doc: QuoteDoc, c: Computed, *, role: str) -> tuple[int | None, str]:
-    """报价单转成订单：建一个合同号、把每一行写成一份料单（单价与金额取计算明细）。返回 (订单 id, 一句结果)。"""
+    """报价单转成订单：新建一单（2026-10-23 起不出临时号，订单号空着，界面写「未提供」）、把每一行写成一份料单
+    （单价与金额取计算明细）。返回 (订单 id, 一句结果)。"""
     from bll.store import changelog, order_ops
 
     problems = release_problems(doc, c.ledger, role=role)
@@ -401,7 +403,7 @@ def to_order(conn: sqlite3.Connection, doc: QuoteDoc, c: Computed, *, role: str)
         _log(f"转订单后回写报价单失败：{exc}")
     changelog.record(conn, action="quote_to_order", entity_kind="quote_doc", entity_id=doc.id, order_id=order_id,
                      field=doc.title, new=no)
-    return int(order_id), f"已转成订单，合同号「{no}」，{len(rows)} 行料单。"
+    return int(order_id), f"已转成订单（订单号 {no or '未提供'}），{len(rows)} 行料单。"
 
 
 def _f(value):

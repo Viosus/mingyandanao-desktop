@@ -47,15 +47,15 @@ def main() -> None:
     t0 = time.time()
 
     contract = parse_contract(CONTRACT)
-    order_id = stores.upsert_order(
+    # 2026-10-23 只用订单号：合同上的合同号不读，样例单另立一单（订单号空着）
+    order_id = stores.insert_order(
         conn,
-        contract_no=contract.contract_no,
         customer=contract.customer,
         project_name=contract.project_name,
     )
     fid = stores.register_file(conn, src_path=CONTRACT, kind="contract_xls", order_id=order_id)
     stores.save_contract(conn, contract, order_id=order_id, file_id=fid)
-    print(f"合同已入库：{contract.contract_no}（价档 {len(contract.price_rows)} 行）")
+    print(f"合同已入库：客户 {contract.customer or '未提供'}（价档 {len(contract.price_rows)} 行）")
 
     priced = parse_material_list(PRICED_LIST)
     fid = stores.register_file(conn, src_path=PRICED_LIST, kind="material_xls", order_id=order_id)

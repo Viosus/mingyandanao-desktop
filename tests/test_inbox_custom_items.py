@@ -103,7 +103,7 @@ def _page(body, pid, status="confirmed") -> Page:
 
 
 def _seed(conn) -> int:
-    oid = add_order(conn, contract_no="JX261014001", customer="某某门窗", project="某小区一期")
+    oid = add_order(conn, order_no="JX261014001", customer="某某门窗", project="某小区一期")
     cf = add_file(conn, oid, "JX261014001合同.xls", doc_kind="contract")
     mf = add_file(conn, oid, "JX261014001料单.xls", doc_kind="material_list")
     add_contract(conn, oid, cf, customer="某某门窗有限公司", order_date="2026.10.1",

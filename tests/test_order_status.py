@@ -38,7 +38,7 @@ def conn(tmp_path):
 
 
 def _order(conn, no: str) -> int:
-    oid, _ = order_ops.create_order(conn, customer="甲客户", project_name="项目", contract_no=no)
+    oid, _ = order_ops.create_order(conn, customer="甲客户", project_name="项目", order_no=no)
     return oid
 
 
@@ -53,9 +53,12 @@ def test_status_code_takes_codes_and_chinese_names() -> None:
 
 
 def test_set_status_writes_logs_and_says_so(conn) -> None:
-    oid = _order(conn, "LS261012001")
+    oid = _order(conn, "JX261012001")
     said = order_ops.set_status(conn, [oid], "已报价")
-    assert said == "合同号「LS261012001」的状态已改成「已报价」（原为「草稿」）。"
+    assert said == "订单号「JX261012001」的状态已改成「已报价」（原为「草稿」）。"
+    blank = _order(conn, "")
+    assert order_ops.set_status(conn, [blank], "已报价") == (
+        "「甲客户 · 项目」这一单（订单号未提供）的状态已改成「已报价」（原为「草稿」）。")
     assert conn.execute("SELECT status FROM orders WHERE id = ?", (oid,)).fetchone()[0] == "quoted"
     rows = changelog.list_changes(conn, order_id=oid)
     hit = [r for r in rows if r["action"] == "update_order_field"]
@@ -68,7 +71,7 @@ def test_set_status_writes_logs_and_says_so(conn) -> None:
 
 
 def test_set_status_refuses_an_unknown_status_and_writes_nothing(conn) -> None:
-    oid = _order(conn, "LS261012002")
+    oid = _order(conn, "JX261012002")
     with pytest.raises(ValueError, match="认不出"):
         order_ops.set_status(conn, [oid], "报废")
     assert conn.execute("SELECT status FROM orders WHERE id = ?", (oid,)).fetchone()[0] == "draft"
@@ -77,7 +80,7 @@ def test_set_status_refuses_an_unknown_status_and_writes_nothing(conn) -> None:
 
 
 def test_set_status_in_bulk_counts_each_kind(conn) -> None:
-    a, b, c = (_order(conn, f"LS26101200{i}") for i in (3, 4, 5))
+    a, b, c = (_order(conn, f"JX26101200{i}") for i in (3, 4, 5))
     order_ops.set_status(conn, [c], "delivered")
     said = order_ops.set_status(conn, [a, b, c, 99999], "delivered")
     assert said == "2 单的状态改成了「已交付」，1 单本来就是「已交付」，1 单已经不在库里了。"
@@ -94,10 +97,10 @@ def test_validate_order_field_checks_the_status() -> None:
 def test_the_ai_tool_goes_through_the_same_gate(conn) -> None:
     from bll.ai.tools import _update_order_field
 
-    oid = _order(conn, "LS261012006")
-    assert "认不出" in _update_order_field(conn, {"contract_no": "LS261012006", "field": "status",
+    oid = _order(conn, "JX261012006")
+    assert "认不出" in _update_order_field(conn, {"order_no": "JX261012006", "field": "status",
                                                   "value": "nonsense"})
-    said = _update_order_field(conn, {"contract_no": "LS261012006", "field": "status", "value": "confirmed"})
+    said = _update_order_field(conn, {"order_no": "JX261012006", "field": "status", "value": "confirmed"})
     assert "已改成「已确认」" in said
     assert any(r["field"] == "状态" for r in changelog.list_changes(conn, order_id=oid))
 
@@ -112,8 +115,8 @@ def _page(monkeypatch, tmp_path):
     monkeypatch.setattr(db_mod, "connect", lambda p=None: real(db_path))
     c = real(db_path)
     ids = {}
-    for key, no in (("A", "JX-A"), ("B", "JX-B")):
-        ids[key] = c.execute("INSERT INTO orders(contract_no, customer, project_name, order_date)"
+    for key, no in (("A", "JX261001001"), ("B", "JX261001002")):
+        ids[key] = c.execute("INSERT INTO orders(order_no, customer, project_name, order_date)"
                              " VALUES(?,?,?,?)", (no, "甲客户", "项目", "2026-10-01")).lastrowid
     c.commit()
     c.close()

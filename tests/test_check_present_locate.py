@@ -53,11 +53,23 @@ def test_where_tooltip_is_data_only() -> None:
 
 
 def test_task_sheet_where_takes_the_file_name_from_source_file() -> None:
-    """任务单的 where 里只有单号没有路径，文件名只能靠 source_file 补。"""
+    """任务单的 where 里没有路径，文件名只能靠 source_file 补。
+
+    2026-10-23 起出处写「生产任务单 <订单号>（第 N 页）」；库里老的「任务单 <任务单号>」显示时也换成订单号
+    （任务单号不再当号上屏），原串照旧在悬停的「出处」里。"""
+    at_file, at = split_where("生产任务单 JX260802009（第 12 页）/楼层编号 BL-101",
+                              source_file=r"D:\x\ReportServer.pdf")
+    assert at_file == "ReportServer.pdf"
+    assert at == "生产任务单 JX260802009（第 12 页） · 楼层编号 BL-101"
     at_file, at = split_where("任务单 JX260802009.1/楼层编号 BL-101",
                               source_file=r"D:\x\ReportServer.pdf")
     assert at_file == "ReportServer.pdf"
-    assert at == "任务单 JX260802009.1 · 楼层编号 BL-101"
+    assert at == "生产任务单 JX260802009 · 楼层编号 BL-101"
+    # 老出处里认不出订单号的不把那串号摆出来
+    assert split_where("任务单 ABC-1/订序 3") == ("", "生产任务单 · 订序 3")
+    # 合同：纸面合同号不再读，老出处里的合同号也不上屏
+    assert split_where("合同 20260814051-1") == ("", "合同")
+    assert split_where(r"合同 D:\x\加工承揽合同.xls") == ("加工承揽合同.xls", "合同")
 
 
 def test_unknown_shapes_are_handed_over_whole() -> None:
@@ -218,7 +230,7 @@ def test_pdf_plan_says_it_cannot_find_the_page_rather_than_guessing(tmp_path) ->
                          "where": "任务单 JX260802009.1/楼层编号 BL-101"}, conn)
         assert plan.ok and plan.kind == "pdf"
         assert plan.page is None and plan.depth == "file"
-        assert "定位不到" in plan.said and "没记下这张任务单的页码" in plan.said
+        assert "定位不到" in plan.said and "没记下这张生产任务单的页码" in plan.said
         assert "请" not in plan.said and "自己翻" not in plan.said
 
         conn.execute("INSERT INTO task_sheets(task_no, page_no) VALUES('JX260802009.1', 12)")
@@ -226,5 +238,36 @@ def test_pdf_plan_says_it_cannot_find_the_page_rather_than_guessing(tmp_path) ->
         plan = plan_for({"source_file": str(pdf),
                          "where": "任务单 JX260802009.1/楼层编号 BL-101"}, conn)
         assert plan.page == 12 and plan.depth == "page" and "第 12 页" in plan.said
+        assert "JX260802009.1" not in plan.said and "生产任务单 JX260802009" in plan.said
+    finally:
+        conn.close()
+
+
+def test_new_task_sheet_where_carries_its_page(tmp_path) -> None:
+    """2026-10-23 起出处里写着页码（`rules.task_sheet_label`）：不连库也停得到那一页，点亮订单号。"""
+    from bll.check.locate import first_page_of_order, plan_for, task_sheet_of
+    from bll.store import db as db_mod
+
+    assert task_sheet_of("生产任务单 JX260802009（第 12 页）/楼层编号 BL-101") == ("JX260802009", 12)
+    assert task_sheet_of("任务单 JX260802009.1/楼层编号 BL-101") == ("JX260802009", None)
+    assert task_sheet_of("生产任务单「ReportServer.pdf」（第 3 页）") == ("", 3)
+    assert task_sheet_of("料单「a.xls」/1-玻璃单/玻璃编号 A-1") == ("", None)
+
+    pdf = tmp_path / "ReportServer.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    plan = plan_for({"source_file": str(pdf), "where": "生产任务单 JX260802009（第 12 页）"})
+    assert plan.page == 12 and plan.depth == "page"
+    assert plan.highlight == "JX260802009"
+    assert "生产任务单 JX260802009 在这一页" in plan.said
+
+    conn = db_mod.connect(str(tmp_path / "p.db"))
+    try:
+        for no, page in (("JX260802009.2", 14), ("JX260802009.1", 12), ("JX260802010.1", 3)):
+            conn.execute("INSERT INTO task_sheets(task_no, page_no, file_id) VALUES(?, ?, 7)", (no, page))
+        conn.commit()
+        assert first_page_of_order(conn, "JX260802009", 7) == 12      # 几张分单取最前那一页
+        assert first_page_of_order(conn, "JX260802009", 8) is None
+        assert first_page_of_order(conn, "JX999999999", 7) is None
+        assert first_page_of_order(None, "JX260802009", 7) is None
     finally:
         conn.close()

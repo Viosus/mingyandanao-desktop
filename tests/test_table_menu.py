@@ -150,7 +150,7 @@ def test_task_sheet_resolves_to_its_file(conn) -> None:
 
 def test_check_finding_without_file_id_degrades_honestly(conn) -> None:
     """老的核对发现没记具体是哪一份文件——要**说清楚**，不假装打开了对的那份。"""
-    conn.execute("INSERT INTO orders(contract_no, customer) VALUES('HT-1','冠鲁')")
+    conn.execute("INSERT INTO orders(order_no, customer) VALUES('HT-1','冠鲁')")
     oid = conn.execute("SELECT id FROM orders").fetchone()[0]
     for i in range(3):
         conn.execute("INSERT INTO files(order_id, src_path, sha256, kind)"
@@ -171,7 +171,7 @@ def test_check_finding_counts_the_files_the_order_folder_lists(conn) -> None:
     """「这一单共有 N 份文件」照资源页这一单的文件夹数（`customer_overview.order_file_rows`，
     2026-10-04 第五波合并）：几单共用的任务单 PDF 自己没挂单号（只经任务单挂到这一单），原先只数
     files.order_id 数不进来；本系统导出的文书原先反倒数进去了。"""
-    conn.execute("INSERT INTO orders(contract_no, customer) VALUES('HT-1','冠鲁')")
+    conn.execute("INSERT INTO orders(order_no, customer) VALUES('HT-1','冠鲁')")
     oid = conn.execute("SELECT id FROM orders").fetchone()[0]
     pdf = conn.execute("INSERT INTO files(src_path, sha256, kind, doc_kind) VALUES(?,?,?,?)",
                        ("D:/单据/ReportServer.pdf", "t" * 8, "task_sheet_pdf", "task_sheet")).lastrowid
@@ -193,7 +193,7 @@ def test_check_finding_counts_the_files_the_order_folder_lists(conn) -> None:
 
 def test_move_task_sheets_to_an_order(conn) -> None:
     """365 张任务单要人工归属，所以「移动」是批量的。"""
-    conn.execute("INSERT INTO orders(contract_no, customer) VALUES('HT-1','冠鲁')")
+    conn.execute("INSERT INTO orders(order_no, customer) VALUES('HT-1','冠鲁')")
     oid = conn.execute("SELECT id FROM orders").fetchone()[0]
     for i in range(3):
         stores.save_task_sheet(conn, TaskSheet(task_no=f"JX{i}"))
@@ -243,11 +243,11 @@ def test_copy_cell_and_rows() -> None:
 
     _app = QApplication.instance() or QApplication([])
     table = QTableWidget(2, 3)
-    for r, values in enumerate((("JX-1", "S26001", "2026-09-01"), ("JX-2", "", "2026-09-02"))):
+    for r, values in enumerate((("JX-1", "甲客户", "2026-09-01"), ("JX-2", "", "2026-09-02"))):
         for c, v in enumerate(values):
             table.setItem(r, c, QTableWidgetItem(v))
     said = []
-    rows = [{"contract_no": "JX-1"}, {"contract_no": "JX-2"}]
+    rows = [{"order_no": "JX-1"}, {"order_no": "JX-2"}]
     menu = install_row_menu(table, kind="order", label="订单",
                             row_getter=lambda i: rows[i] if 0 <= i < 2 else None,
                             on_result=said.append)
@@ -258,7 +258,7 @@ def test_copy_cell_and_rows() -> None:
 
     table.selectAll()
     menu.copy_selection()
-    assert QApplication.clipboard().text() == "JX-1\tS26001\t2026-09-01\nJX-2\t\t2026-09-02"
+    assert QApplication.clipboard().text() == "JX-1\t甲客户\t2026-09-01\nJX-2\t\t2026-09-02"
 
     menu.copy_text("")
     assert "空的" in said[-1]
@@ -402,9 +402,9 @@ _COPY_ROW = ("复制整行", "复制全部信息")
 
 def _orders_for_menu() -> list:
     return [
-        {"id": 1, "contract_no": "LS260900001", "doc_no": "S26001", "customer": "山东冠鲁玻璃",
+        {"id": 1, "order_no": "JX260900001", "customer": "山东冠鲁玻璃",
          "project_name": "歇甲庄", "status": "draft", "source": "erpf", "order_date": "2026-09-16"},
-        {"id": 2, "contract_no": "LS260900002", "doc_no": "", "customer": "金昌达",
+        {"id": 2, "order_no": "", "customer": "金昌达",
          "project_name": "", "status": "quoted", "source": "lkd", "order_date": "2026-09-10"},
     ]
 
@@ -582,7 +582,7 @@ def test_card_copy_cell_is_the_item_under_the_pointer() -> None:
     menu = cmenu.build_menu(geo.titles[0][0].center())
     assert menu.actions()[2].text() == "复制「歇甲庄」"
     menu = cmenu.build_menu(rect.center() + QPoint(0, rect.height() // 2 - 4))
-    assert menu.actions()[2].text() == "复制「LS260900001」", "别处缺省复制合同号"
+    assert menu.actions()[2].text() == "复制「JX260900001」", "别处缺省复制订单号"
 
 
 def test_open_item_greys_out_when_it_cannot_open() -> None:

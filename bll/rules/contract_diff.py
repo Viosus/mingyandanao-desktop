@@ -33,8 +33,9 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
-#: 抬头比哪几格（`Contract` 的属性 → 叫法）
-HEAD_FIELDS = (("customer", "需方"), ("contract_no", "合同号"), ("order_date", "订货时间"),
+#: 抬头比哪几格（`Contract` 的属性 → 叫法）。合同号不比（2026-10-23 只用订单号：纸面合同上的合同号不读，
+#: 程序出的合同上那一格印的是订单号，两边本来就不是同一个东西）
+HEAD_FIELDS = (("customer", "需方"), ("order_date", "订货时间"),
                ("delivery_date", "交货时间"), ("pickup_method", "提货方式"), ("project_name", "项目名称"))
 #: 加工要求栏里模板印好的本厂那一段（不比）
 _COMPANY_LINE = re.compile(r"^(公司名称|开户行|账\s*号|行\s*号)\s*[：:]")

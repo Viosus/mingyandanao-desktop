@@ -41,7 +41,7 @@ class LastPrice:
     """上一次报这种玻璃时存下来的原值（缺的格子就是 None，不填 0）。"""
 
     when: str                     # 存的那一天（北京时间，YYYY-MM-DD）
-    where: str                    # 「报价单「X」第 N 版」/「合同号 X 第 N 版」
+    where: str                    # 「报价单「X」第 N 版」/「订单号 X 第 N 版」
     config: str
     width_mm: Decimal | None = None
     height_mm: Decimal | None = None
@@ -112,7 +112,7 @@ def _from_order_quotes(conn: sqlite3.Connection, customer: str, exclude_order_id
     """挂在订单上的老报价里算得出价的行（新的在前）。"""
     try:
         quotes = conn.execute(
-            "SELECT q.id, q.version, q.created_at, o.contract_no FROM quotes q JOIN orders o ON o.id = q.order_id"
+            "SELECT q.id, q.version, q.created_at, o.order_no FROM quotes q JOIN orders o ON o.id = q.order_id"
             " WHERE TRIM(o.customer) = ? AND q.order_id <> ? ORDER BY q.id DESC LIMIT ?",
             (customer, int(exclude_order_id or 0), LOOK_BACK)).fetchall()
     except Exception as exc:  # noqa: BLE001
@@ -129,7 +129,7 @@ def _from_order_quotes(conn: sqlite3.Connection, customer: str, exclude_order_id
     out: list[tuple[str, LastPrice]] = []
     for ln in lines:
         q = head[int(ln["quote_id"])]
-        where = f"合同号 {q['contract_no'] or '（没有号）'} 第 {q['version']} 版"
+        where = f"订单号 {q['order_no'] or '未提供'} 第 {q['version']} 版"
         qty = ln["qty"]
         out.append((str(q["created_at"] or ""), LastPrice(
             when=_day(q["created_at"]), where=where, config=str(ln["product_config"] or ""),

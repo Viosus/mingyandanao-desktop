@@ -97,7 +97,7 @@ def resolve(action: str, args: dict) -> tuple[str, dict, str]:
     if action == "open_order":
         keyword = str(args.get("keyword") or "").strip()
         if not keyword:
-            return ("", {}, "没给要找的合同号或客户名，无法定位")
+            return ("", {}, "没给要找的订单号或客户名，无法定位")
         return ("orders", {"focus": "row", "keyword": keyword}, "")
 
     if action == "open_form":

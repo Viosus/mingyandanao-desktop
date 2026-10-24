@@ -1,7 +1,8 @@
 """资源卡片上写什么：一张卡片的数据与文字，一处算好，界面只管画（2026-09-24 明言大脑电脑版改版）。
 
 用户原话：文件夹要摆成「大的圆角卡片，一行最多五六个（右半边开着明言AI 时两三个）」，
-**每张卡片三样最要紧的是项目名称（最大、加粗）、客户、合同号**；像 Windows 资源管理器那样
+**每张卡片三样最要紧的是项目名称（最大、加粗）、客户、订单号**（2026-10-23 起一单只有订单号——ERP 的 JX 号，
+没有就写「订单号：未提供」；合同号、单据号不再摆）；像 Windows 资源管理器那样
 能在「卡片」与「一行一条」之间切换；点进文件夹，文件也是卡片（加粗的文件名、文件类型、最后修改日期）。
 
 为什么单拎一个纯 Python 模块（不 import Qt、不 import ui）：
@@ -10,8 +11,8 @@
 - 文字要能不开窗口就测（月份标题、页脚、缺值的写法），`bll` 层也不许 import `ui`（铁律 9）。
 
 **几条口径，别退回去：**
-1. **缺值如实说**（铁律 3）：项目名空着写「项目名：未提供」，**绝不拿合同号顶上**——卡片上
-   最大的那行字写着一个合同号，人会以为那就是项目名；缺日期写「日期未提供」，不编一个今天。
+1. **缺值如实说**（铁律 3）：项目名空着写「项目名：未提供」，**绝不拿订单号顶上**——卡片上
+   最大的那行字写着一个订单号，人会以为那就是项目名；缺日期写「日期未提供」，不编一个今天。
 2. **时间一律按厂里的北京时间**（`bll.clock`）：库里的时间戳本来就是北京时间的文本，照原样认；
    文件的 `mtime` 是 epoch 秒，换墙上时间时用 `clock.FACTORY_TZ`，**不跟机器时区走**
    （开发机在美东，按本机时区换会差 12 小时，2026-09-11 那条）。0、负数、乱值一律当没量到。
@@ -56,7 +57,9 @@ SOURCE_ZH = {"erpf": "本系统", "lkd": "ERP 单号", "pdteam": "班组订单"}
 
 #: 排序方式。`order_date` 是缺省（2026-09-24 改版：原先按最近改动，改成按下单日期、按月分组）；
 #: `inbox` = 按 AI 收件箱状态分组（2026-10-21，见文件头第 7 条）
-SORT_KEYS = ("order_date", "updated", "contract_no", "inbox")
+SORT_KEYS = ("order_date", "updated", "order_no", "inbox")
+#: 老的排序键（ui.yaml 里可能存着）→ 现在的：2026-10-23 起「按合同号」改成「按订单号」
+_OLD_SORT_KEYS = {"contract_no": "order_no"}
 DEFAULT_SORT = "order_date"
 
 #: AI 收件箱状态片的级别按「谁来补」归组（文件头第 7 条）：(组键, 组名, 归进来的级别)。先后就是排出来的先后。
@@ -105,7 +108,7 @@ class CardItem:
     - `kind`：`"folder"` 一单的文件夹 / `"file"` 一份文件 / `"header"` 月份组头；
     - `key`：文件夹是订单 id（int），文件是文件 id（int），组头是 `"header:<月份>"`；
     - `title` / `title_missing`：最大那行字；缺了为真，界面用浅灰、不加粗画，免得像真名字；
-    - `lines`：标题下面那一两行（客户；合同号 · 单据号 / 文件类型）；
+    - `lines`：标题下面那一两行（客户；订单号 / 文件类型）；
     - `footer`：左下角那行时间（「9月23日 下单」）；
     - `badge`：文件类型角标的字母（只有文件卡片有）；
     - `tooltip`：悬停时的全文；
@@ -139,19 +142,19 @@ class CardItem:
 # ---------------------------------------------------------------- 表格格子（与卡片共用）
 
 def order_values(o: dict) -> tuple:
-    """订单表一行的八格（合同号 / 单据号 / 客户名称 / 项目名称 / 状态 / 来源 / 下单日期 /
-    交货日期）。**与资源页 `_fill_orders` 今天写进表格的逐格相同**，测试钉着。
+    """订单表一行的七格（订单号 / 客户名称 / 项目名称 / 状态 / 来源 / 下单日期 / 交货日期）。
+    **与资源页 `_fill_orders` 写进表格的逐格相同**，测试钉着。
 
-    缺值写法照表格原样（合同号、客户、下单日期缺了写「未提供」，其余留空），不在这里改口径——
-    改了表格与卡片复制出来的就不是一回事了。
+    缺值写法照表格原样（订单号、客户、下单日期缺了写「未提供」，其余留空），不在这里改口径——
+    改了表格与卡片复制出来的就不是一回事了。2026-10-23 起一单只有订单号：原先的「合同号」「单据号」两格
+    换成「订单号」一格（用户「只用订单号」）。
     原来的第九格「任务单数」2026-09-25 去掉了（改版）：有没有任务单看「订单概况」页签，
     表格、卡片 tooltip、复制出来的字都不再带这个数。
     """
     status = str(o.get("status") or "")
     source = str(o.get("source") or "")
     values = (
-        o.get("contract_no") or "未提供",
-        o.get("doc_no") or "",
+        o.get("order_no") or "未提供",
         o.get("customer") or "未提供",
         o.get("project_name") or "",
         STATUS_ZH.get(status, status),
@@ -163,7 +166,7 @@ def order_values(o: dict) -> tuple:
 
 
 def file_values(f: dict) -> tuple:
-    """文件表一行的七格。前六格（文件名 / 单据类型 / 查看方式 / 大小 / 所属合同号 / 登记时间）
+    """文件表一行的七格。前六格（文件名 / 单据类型 / 查看方式 / 大小 / 所属订单 / 登记时间）
     **与资源页 `_fill_files` 今天写进表格的逐格相同**；第七格是改版新加的「最后修改」
     （`mtime` 按北京时间写成 `YYYY-MM-DD HH:MM:SS`，没量到写「未提供」）。
     """
@@ -288,6 +291,7 @@ def short_datetime(value, today=None) -> str:
 
 
 def _norm_sort(sort_key: str) -> str:
+    sort_key = _OLD_SORT_KEYS.get(sort_key, sort_key)
     return sort_key if sort_key in SORT_KEYS else DEFAULT_SORT
 
 
@@ -320,7 +324,7 @@ def sort_orders(orders, sort_key: str = DEFAULT_SORT, level_of=None) -> list:
 
     - `order_date`（缺省）/ `updated`：按 `effective_date` 新的在前，同一天再按录入时间、id 新的在前；
       一个日期都认不出的排最后；
-    - `contract_no`：按合同号，没有合同号的排最后；
+    - `order_no`：按订单号，没有订单号的排最后（老设置里的 `contract_no` 当它认）；
     - `inbox`：按 AI 收件箱状态那几组（`INBOX_GROUPS` 的先后），同一组里照 `order_date` 那样排；
       `level_of(订单 id)` 给这一单状态片的级别，不给就全当「还没核对」。
     """
@@ -334,9 +338,9 @@ def sort_orders(orders, sort_key: str = DEFAULT_SORT, level_of=None) -> list:
             level = level_of(_order_id(o)) if callable(level_of) else ""
             return (_INBOX_RANK[inbox_group(level)], place[id(o)])
         return sorted(rows, key=rank)
-    if key == "contract_no":
+    if key == "order_no":
         def by_no(o):
-            no = str(o.get("contract_no") or "").strip()
+            no = str(o.get("order_no") or "").strip()
             return (no == "", no.casefold(), -_order_id(o))
         return sorted(rows, key=by_no)
 
@@ -359,7 +363,7 @@ def sort_orders(orders, sort_key: str = DEFAULT_SORT, level_of=None) -> list:
 # ---------------------------------------------------------------- 文件夹卡片
 
 def folder_title(o: dict) -> tuple:
-    """`(项目名称, False)`；项目名空着返回 `("项目名：未提供", True)`。**不拿合同号顶上**（见文件头）。"""
+    """`(项目名称, False)`；项目名空着返回 `("项目名：未提供", True)`。**不拿订单号顶上**（见文件头）。"""
     name = str(o.get("project_name") or "").strip()
     if name:
         return name, False
@@ -381,12 +385,9 @@ def folder_footer(o: dict, sort_key: str = DEFAULT_SORT, today=None) -> str:
 
 def _folder_lines(o: dict) -> tuple:
     customer = str(o.get("customer") or "").strip()
-    contract = str(o.get("contract_no") or "").strip()
-    doc_no = str(o.get("doc_no") or "").strip()
+    order_no = str(o.get("order_no") or "").strip()
     second = customer or "客户：未提供"
-    third = contract or "合同号：未提供"
-    if doc_no:
-        third = f"{third} · {doc_no}"
+    third = order_no or "订单号：未提供"
     return (second, third)
 
 
@@ -398,8 +399,7 @@ def _folder_tooltip(o: dict) -> str:
     parts = [
         f"项目名称：{str(o.get('project_name') or '').strip() or '未提供'}",
         f"客户：{str(o.get('customer') or '').strip() or '未提供'}",
-        f"合同号：{str(o.get('contract_no') or '').strip() or '未提供'}",
-        f"单据号：{str(o.get('doc_no') or '').strip() or '未提供'}",
+        f"订单号：{str(o.get('order_no') or '').strip() or '未提供'}",
         f"状态：{status_zh or '未提供'}",
         f"下单日期：{str(o.get('order_date') or '').strip() or '未提供'}",
         f"交货日期：{str(o.get('delivery_date') or '').strip() or '未提供'}",
@@ -442,7 +442,7 @@ def inbox_header_card(group: str) -> CardItem:
 
 def folder_cards(orders, *, sort_key: str = DEFAULT_SORT, today=None, inbox=None) -> list:
     """资源页 / 首页那一网格的全部卡片：按 `sort_orders` 的顺序，每换一个月插一行组头；
-    按合同号排时**不分组**（合同号的先后与月份无关，插组头会把同一个月拆成好几段）。
+    按订单号排时**不分组**（订单号的先后与月份无关，插组头会把同一个月拆成好几段）。
 
     没有「未归属的文件」那张伪卡片（2026-09-24 计划的「不做」清单：「当前范围的全部文件」
     视图已经覆盖它）。`inbox(订单 id)` 给这一单的 AI 收件箱状态（见 `folder_card`）；不给就不画。
@@ -463,7 +463,7 @@ def folder_cards(orders, *, sort_key: str = DEFAULT_SORT, today=None, inbox=None
             if group != last:
                 out.append(inbox_header_card(group))
                 last = group
-        elif key != "contract_no":
+        elif key != "order_no":
             month = month_key(effective_date(o, key))
             if month != last:
                 out.append(header_card(month, today))
@@ -546,7 +546,7 @@ def _file_tooltip(f: dict) -> str:
     parts = [
         f"文件名：{cells[0]}",
         f"单据类型：{cells[1]}",
-        f"所属合同号：{cells[4]}",
+        f"所属订单：{cells[4]}",
         f"大小：{cells[3]}",
         f"最后修改：{cells[6]}",
         f"登记时间：{cells[5] or '未提供'}",

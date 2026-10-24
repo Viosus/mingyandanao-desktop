@@ -336,6 +336,9 @@ def test_link_drawing_nos(tmp_path) -> None:
     by_no = {x.drawing_no: x for x in links}
     assert len(by_no["BLJG-101"].material_lines) == 1
     assert len(by_no["BLJG-101"].task_lines) == 1
+    # 2026-10-23：任务单那一侧交出去的是订单号（任务单还没挂单时用任务单号去掉分单序），任务单号本身不交
+    task = by_no["BLJG-101"].task_lines[0]
+    assert task["order_no"] == "JX260801004" and "task_no" not in task
     assert len(by_no["FKJG-101"].material_lines) == 1   # 副框图号也能对上
     assert not by_no["BLJG-999"].matched
 

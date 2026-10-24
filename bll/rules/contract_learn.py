@@ -14,7 +14,7 @@
    程序或本厂资料管的；要人拍板的），只对第一类起草规则——**模型起草、程序把关、人确认**：
    起草的每一条要点名依据哪几行差异（逐字是程序对出来的那几行）、改的是哪一条要是库里真有的规则（随程序发的程序规则
    改不了，照 `store.propose` 的闸）；交上去一律**待确认**（铁律 2：数字与规矩不由模型静默落地），
-   提议人写「每日合同分析（谁登录着）」，依据（`source_text`）写明合同号、对照的两份、差异几处，审核的人在
+   提议人写「每日合同分析（谁登录着）」，依据（`source_text`）写明订单号、对照的两份、差异几处，审核的人在
    「AI 规矩」页签里看得见；草稿里带着这一单原话的（`bll/rules/leak_check`）也写进依据；
 4. 把这一单存成规则样本（`bll/rules/samples`：原件 + 员工那份）——之后试任何规则都拿它回归，
    **它同时就是「这一份已制合同分析过了」的记号**（公司共享：另一台机器不再重分析）。
@@ -186,7 +186,8 @@ def quick_due(*, now: datetime | None = None, cfg: dict | None = None) -> bool:
 @dataclass
 class Candidate:
     order_id: int
-    contract_no: str
+    #: 这一单的订单号（2026-10-23 只用订单号；原先这里是合同号）；没有就空串
+    order_no: str
     human_id: int
     human_name: str
 
@@ -194,7 +195,7 @@ class Candidate:
 @dataclass
 class Outcome:
     order_id: int
-    contract_no: str = ""
+    order_no: str = ""
     human_id: int = 0
     diff_lines: list = field(default_factory=list)
     proposed: list = field(default_factory=list)      # 交上去的那几版的编号（ver:N）
@@ -202,6 +203,11 @@ class Outcome:
     note: str = ""                                     # 给日志看的一句
     skipped: str = ""                                  # 没分析的原因（空 = 分析了）
     retry: bool = False                                # 一时没成（取不到件、模型没回）：不记、下次再来
+
+
+def _case(cand: Candidate) -> str:
+    """日志里说这一单：订单号；没有订单号时用已制合同的编号认。"""
+    return f"订单号 {cand.order_no}" if cand.order_no else f"已制合同 #{cand.human_id}"
 
 
 def analyzed_human_ids(conn) -> set[int]:
@@ -227,10 +233,10 @@ def candidates(conn, *, cfg: dict | None = None, now: datetime | None = None) ->
     since = (now - timedelta(days=conf["lookback_days"])).strftime("%Y-%m-%d")
     rows = conn.execute(
         "SELECT f.id AS fid, f.order_id AS oid, f.src_path, f.archive_path, f.oss_key, f.created_at,"
-        " o.contract_no FROM files f JOIN orders o ON o.id = f.order_id"
+        " o.order_no FROM files f JOIN orders o ON o.id = f.order_id"
         " WHERE f.doc_kind = ? AND f.order_id IS NOT NULL AND (f.created_at IS NULL OR f.created_at >= ?)"
         # 只看已确认文件夹的账号登录着的机器（2026-10-20，bll/auth/limits.py）：只分析他看得见的单——
-        # 交上去的规则提议里写着合同号
+        # 交上去的规则提议里写着订单号
         + limits.order_clause("o")
         + " ORDER BY f.id DESC", (FINAL_CONTRACT_KIND, since)).fetchall()
     done = analyzed_human_ids(conn)
@@ -246,7 +252,7 @@ def candidates(conn, *, cfg: dict | None = None, now: datetime | None = None) ->
         fid = int(r["fid"])
         if fid in done or fid in local_done:
             continue
-        out.append(Candidate(order_id=oid, contract_no=str(r["contract_no"] or ""), human_id=fid,
+        out.append(Candidate(order_id=oid, order_no=str(r["order_no"] or "").strip(), human_id=fid,
                              human_name=name_of(dict(r)) or f"#{fid}"))
         if len(out) >= conf["max_orders"]:
             break
@@ -399,7 +405,7 @@ def _user_prompt(cand: Candidate, diff_lines: list[str], evidence: dict, rules_t
     from bll.ai.rule_learn_tools import factory_facts
     from bll.rules.assistant import PROGRAM_FACTS
 
-    parts = [f"【这一单】合同号 {cand.contract_no or '（没有）'}；员工开的合同《{cand.human_name}》；"
+    parts = [f"【这一单】订单号 {cand.order_no or '未提供'}；员工开的合同《{cand.human_name}》；"
              f"对照的另一份是程序按现在生效的规则从这一单的原件转出来的。",
              "【程序对出来的差异（每行一处，原文照抄进 lines）】"]
     parts += [f"- {x}" for x in diff_lines]
@@ -415,11 +421,11 @@ def _user_prompt(cand: Candidate, diff_lines: list[str], evidence: dict, rules_t
 def analyze(conn, cand: Candidate, *, cfg: dict | None = None, llm_cfg: dict | None = None,
             should_stop=None, who: str = "") -> Outcome:
     """分析一单（后台线程上调；永不抛，抛了算一时没成）。见文件头四步。"""
-    out = Outcome(order_id=cand.order_id, contract_no=cand.contract_no, human_id=cand.human_id)
+    out = Outcome(order_id=cand.order_id, order_no=cand.order_no, human_id=cand.human_id)
     try:
         return _analyze(conn, cand, out, cfg=cfg, llm_cfg=llm_cfg, should_stop=should_stop, who=who)
     except Exception as exc:  # noqa: BLE001
-        print(f"[contract_learn] 合同号 {cand.contract_no} 分析出错：{exc!r}", file=sys.stderr, flush=True)
+        print(f"[contract_learn] {_case(cand)} 分析出错：{exc!r}", file=sys.stderr, flush=True)
         out.skipped, out.retry = "出错了", True
         return out
 
@@ -469,11 +475,11 @@ def _analyze(conn, cand: Candidate, out: Outcome, *, cfg, llm_cfg, should_stop, 
         out.skipped = "这一份别的机器刚分析过"
         return out
     by = f"{WRITER}（{who}）" if who else WRITER
-    head = (f"每日合同分析：合同号 {cand.contract_no or '（没有）'}，已制合同《{cand.human_name}》对照按现有规则转出的那一份，"
+    head = (f"每日合同分析：订单号 {cand.order_no or '未提供'}，已制合同《{cand.human_name}》对照按现有规则转出的那一份，"
             f"差异 {len(lines)} 处")
     if not lines:
         ok, said, sid = samples.add(conn, originals=[int(r["id"]) for r in originals], human=cand.human_id,
-                                    layout=LAYOUT, title=f"{cand.contract_no or cand.human_name}（每日分析）",
+                                    layout=LAYOUT, title=f"{cand.order_no or cand.human_name}（每日分析）",
                                     note=f"{head}：与按现有规则转出的一致。", updated_by=by)
         out.sample_id, out.note = (sid if ok else None), ("没有差异；" + ("已存样本" if ok else f"样本没存成：{said}"))
         return out
@@ -515,7 +521,7 @@ def _analyze(conn, cand: Candidate, out: Outcome, *, cfg, llm_cfg, should_stop, 
     if dropped:
         note += "；没采用：" + "；".join(dropped)
     ok, said, sid = samples.add(conn, originals=[int(r["id"]) for r in originals], human=cand.human_id,
-                                layout=LAYOUT, title=f"{cand.contract_no or cand.human_name}（每日分析）",
+                                layout=LAYOUT, title=f"{cand.order_no or cand.human_name}（每日分析）",
                                 note=note[:2000], updated_by=by)
     out.sample_id = sid if ok else None
     out.note = note if ok else f"{note}；样本没存成：{said}"
@@ -580,11 +586,11 @@ def _run(*, conn, should_stop, cfg, llm_cfg, now) -> tuple[bool, str]:
                 break
             got = analyze(conn, cand, cfg=cfg, llm_cfg=llm_cfg, should_stop=should_stop, who=who)
             if got.skipped:
-                said.append(f"合同号 {cand.contract_no or cand.human_id}：{got.skipped}")
+                said.append(f"{_case(cand)}：{got.skipped}")
                 if not got.retry:
                     local_done.append(cand.human_id)
             else:
-                said.append(f"合同号 {cand.contract_no or cand.human_id}：{got.note}")
+                said.append(f"{_case(cand)}：{got.note}")
             print(f"[contract_learn] {said[-1]}", file=sys.stderr, flush=True)
         values = {"last_try": now.strftime(_TS), "done": local_done[-200:]}
         if not stopped:

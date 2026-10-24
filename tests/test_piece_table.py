@@ -168,7 +168,7 @@ def test_piece_body_contract_gets_price_rows(tmp_path):
     """表体是逐片明细的合同：并成配置行，不再是 0 行价档的空壳。"""
     c = parse_contract(str(_piece_contract(tmp_path / "合同.xlsx")))
 
-    assert c.contract_no == "20260819051-1"
+    assert not hasattr(c, "contract_no")  # 2026-10-23：纸面合同号不读（用户「只用订单号」）
     assert c.customer == "北京米兰之窗节能建材有限公司"
     assert len(c.price_rows) == 1
     row = c.price_rows[0]
@@ -196,10 +196,10 @@ def test_tier_contract_behaviour_unchanged(tmp_path):
 
 
 def test_factory_order_sheet_is_not_taken_for_a_contract(tmp_path):
-    """厂里自己开的订单没有合同号/供方，不许被并档抢去当合同（否则会走错分流）。"""
+    """厂里自己开的订单没有供方，不许被并档抢去当合同（否则会走错分流）。"""
     c = parse_contract(str(_order_sheet(tmp_path / "订单.xlsx")))
 
-    assert c.contract_no == "" and c.supplier == ""
+    assert c.supplier == ""
     assert c.price_rows == []
 
 

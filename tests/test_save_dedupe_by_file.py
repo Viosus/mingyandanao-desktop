@@ -19,7 +19,7 @@
 一份文件只有一行、只能挂一个单——去重键只认 `file_id` 就够，改挂＝搬过去不是复制一份。
 `tools/reparse_files.py:115` 早就是这个写法，这次把两处对齐。
 
-有号合同那一支（按 `contract_no` + order_id）**故意不动**：那是按合同号认身份，同号必同单。
+2026-10-23 起合同上的合同号不读（用户「只用订单号」），合同一律按文件去重，原先「有号合同按合同号 + order_id」那一支没了。
 """
 
 from __future__ import annotations
@@ -66,8 +66,8 @@ def _counts(conn) -> tuple[int, int, int]:
 def test_reimport_under_another_order_moves_the_lines(conn, tmp_path):
     """真库那次事故的最小复现：同一份文件先挂 A 单、再挂 B 单导一次。"""
     src = _file(tmp_path)
-    a = stores.upsert_order(conn, contract_no="LS-A", customer="沧州吴红胜")
-    b = stores.upsert_order(conn, contract_no="LS-B", customer="北京周红波")
+    a = stores.insert_order(conn, customer="沧州吴红胜")
+    b = stores.insert_order(conn, customer="北京周红波")
 
     fid1 = stores.register_file(conn, src_path=src, kind="material_xls", order_id=a)
     stores.save_material_list(conn, _ml(), order_id=a, file_id=fid1)
@@ -84,7 +84,7 @@ def test_reimport_under_another_order_moves_the_lines(conn, tmp_path):
 def test_reimport_without_order_also_replaces(conn, tmp_path):
     """先挂单、后不挂单（真库里 delete_order 解绑后的形态）同样只留一份。"""
     src = _file(tmp_path)
-    a = stores.upsert_order(conn, contract_no="LS-A", customer="甲")
+    a = stores.insert_order(conn, customer="甲")
     fid = stores.register_file(conn, src_path=src, kind="material_xls", order_id=a)
     stores.save_material_list(conn, _ml(), order_id=a, file_id=fid)
     stores.save_material_list(conn, _ml(), order_id=None, file_id=fid)
@@ -96,8 +96,8 @@ def test_reimport_without_order_also_replaces(conn, tmp_path):
 def test_unnumbered_contract_reimport_under_another_order_moves(conn, tmp_path):
     """无号合同同理（save_contract 的 file_id 分支）。"""
     src = _file(tmp_path, "无号合同.xls")
-    a = stores.upsert_order(conn, contract_no="LS-A", customer="甲")
-    b = stores.upsert_order(conn, contract_no="LS-B", customer="乙")
+    a = stores.insert_order(conn, customer="甲")
+    b = stores.insert_order(conn, customer="乙")
     fid = stores.register_file(conn, src_path=src, kind="contract_xls", order_id=a)
 
     stores.save_contract(conn, Contract(customer="甲"), order_id=a, file_id=fid)
@@ -108,14 +108,15 @@ def test_unnumbered_contract_reimport_under_another_order_moves(conn, tmp_path):
     assert rows[0]["order_id"] == b
 
 
-def test_numbered_contract_still_scoped_by_order(conn, tmp_path):
-    """有号合同那一支**故意不动**：按合同号认身份，两个号各留各的。"""
+def test_contract_dedupes_by_file_even_if_a_number_was_printed(conn, tmp_path):
+    """合同号不读了：同一份文件存两次，只留一行（原先「有号按号各留各的」那一支没了）。"""
     src = _file(tmp_path, "有号合同.xls")
-    a = stores.upsert_order(conn, contract_no="X-1", customer="甲")
-    b = stores.upsert_order(conn, contract_no="X-2", customer="乙")
+    a = stores.insert_order(conn, customer="甲")
+    b = stores.insert_order(conn, customer="乙")
     fid = stores.register_file(conn, src_path=src, kind="contract_xls", order_id=a)
 
-    stores.save_contract(conn, Contract(contract_no="X-1", customer="甲"), order_id=a, file_id=fid)
-    stores.save_contract(conn, Contract(contract_no="X-2", customer="乙"), order_id=b, file_id=fid)
+    stores.save_contract(conn, Contract(customer="甲"), order_id=a, file_id=fid)
+    stores.save_contract(conn, Contract(customer="乙"), order_id=b, file_id=fid)
 
-    assert conn.execute("SELECT COUNT(*) FROM contracts").fetchone()[0] == 2
+    assert conn.execute("SELECT COUNT(*) FROM contracts").fetchone()[0] == 1
+    assert conn.execute("SELECT contract_no FROM contracts").fetchone()[0] == ""

@@ -452,7 +452,7 @@ def conn(tmp_path):
 
 
 def test_items_from_order_marks_every_read_cell_as_original(conn):
-    oid = int(conn.execute("INSERT INTO orders(contract_no, customer) VALUES('HT001', '冠鲁')").lastrowid)
+    oid = int(conn.execute("INSERT INTO orders(order_no, customer) VALUES('JX260801001', '冠鲁')").lastrowid)
     ids = []
     for has_price in (1, 0):        # 同一批的带价版与分单：只留一份
         ml = int(conn.execute("INSERT INTO material_lists(order_id, has_price) VALUES(?, ?)",

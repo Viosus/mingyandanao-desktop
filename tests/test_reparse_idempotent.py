@@ -9,8 +9,9 @@
 CLAUDE.md 记的「补片表按 DISTINCT sodjno 采用凭空多出 340 个空壳单」是同类事故，
 当天已经实际发生并清理过一次，不该再来第二次。
 
-修法：合同挂单改走 `importer.contract_order_id`（与导入链路同一份口径）——有号按号，
-无号「认文件 → 认传进来的 order_id」，对本工具而言 `files.order_id` 就是那个当前单。
+修法：合同挂单改走 `importer.contract_order_id`（与导入链路同一份口径）——「认文件 → 认传进来的
+order_id」，对本工具而言 `files.order_id` 就是那个当前单。2026-10-23 起合同上的合同号不读，
+原先「有号按号改挂」那一支没了：印着合同号的合同也原地不动。
 """
 
 from __future__ import annotations
@@ -40,16 +41,16 @@ def _counts(conn) -> dict:
             for t in ("orders", "contracts", "files")}
 
 
-def _seed_file(conn, tmp_path, *, contract_no: str):
+def _seed_file(conn, tmp_path, *, name: str = "合同.xls"):
     """登记一份合同文件（归档副本就在 tmp_path 里），返回 (files 行, 解析结果)。"""
-    src = tmp_path / f"合同{contract_no or '无号'}.xls"
+    src = tmp_path / name
     src.write_bytes(b"pretend-a-contract" * 8)
-    oid = stores.upsert_order(conn, contract_no="LS260908001", customer="河北金昌达玻璃制品有限公司")
+    oid = stores.insert_order(conn, customer="河北金昌达玻璃制品有限公司")
     fid = stores.register_file(conn, src_path=src, kind="contract_xls", order_id=oid)
     conn.execute("UPDATE files SET doc_kind = 'contract', archive_path = ? WHERE id = ?",
                  (str(src), fid))
     conn.commit()
-    parsed = Contract(contract_no=contract_no, customer="河北金昌达玻璃制品有限公司",
+    parsed = Contract(customer="河北金昌达玻璃制品有限公司",
                       order_date="2026-08-17", delivery_date="2026-08-25",
                       price_rows=[ContractPriceRow(product_config="10mm钢化", area_m2=12.7,
                                                    unit_price=610.0, amount=7737.97)])
@@ -73,12 +74,12 @@ def _run(conn, monkeypatch, tmp_path, row, parsed, src, times: int) -> list[str]
     return said
 
 
-def test_numbered_contract_reparse_is_idempotent(conn, monkeypatch, tmp_path):
-    """有合同号：第一遍按号改挂到新单，之后两遍原地不动（这条本来就成立，锁住别退化）。"""
-    row, parsed, src = _seed_file(conn, tmp_path, contract_no="20260818051-1")
+def test_a_printed_contract_number_does_not_move_the_file(conn, monkeypatch, tmp_path):
+    """2026-10-23 起合同号不读：印着合同号的合同重解析三遍，照样原地不动、不另立一单。"""
+    row, parsed, src = _seed_file(conn, tmp_path, name="合同20260818051-1.xls")
     _run(conn, monkeypatch, tmp_path, row, parsed, src, 3)
     after = _counts(conn)
-    assert after["orders"] == 2, after      # 原来那张 LS 单 + 按合同号定的那张
+    assert after["orders"] == 1, after
     assert after["contracts"] == 1, after
     assert after["files"] == 1
 
@@ -89,7 +90,7 @@ def test_unnumbered_contract_reparse_does_not_breed_shell_orders(conn, monkeypat
     修之前：每跑一遍新建一张单（orders 1→4），contracts 只剩最新那行挂在最新那张单上，
     前面几张全成了空壳；每遍还打一句「从单 N 改挂到按合同号定的单 N+1」。
     """
-    row, parsed, src = _seed_file(conn, tmp_path, contract_no="")
+    row, parsed, src = _seed_file(conn, tmp_path)
     before = _counts(conn)
     said = _run(conn, monkeypatch, tmp_path, row, parsed, src, 3)
     after = _counts(conn)
@@ -105,7 +106,7 @@ def test_unnumbered_contract_reparse_does_not_breed_shell_orders(conn, monkeypat
 
 def test_reparse_backfills_dates_onto_the_file_s_own_order(conn, monkeypatch, tmp_path):
     """无号合同重解析时，合同上的日期要补到**这份文件本来挂的那一单**上。"""
-    row, parsed, src = _seed_file(conn, tmp_path, contract_no="")
+    row, parsed, src = _seed_file(conn, tmp_path)
     oid = int(row["order_id"])
     _run(conn, monkeypatch, tmp_path, row, parsed, src, 1)
     got = conn.execute("SELECT order_date, delivery_date FROM orders WHERE id = ?",

@@ -11,6 +11,8 @@
 2026-09-11 用户第 1 条把这一类单从源头去掉了（刷新时自动补 LS 临时号）。2026-09-08 为它加的
 「点中的行即当前单」2026-09-28 拿掉了（用户：单击不许有任何后台动作）——补号万一失败，那一单靠
 **点进它的文件夹**成为当前单，照样换得了号，不会被锁在系统外面。
+2026-10-23 用户「只用订单号」：LS 临时号整个不要了——没有 JX 号的单就空着、写「未提供」，刷新一个字不写；
+号到了点进文件夹填上（「填订单号」），这一条的第 3 条从此就是常态。
 """
 
 from __future__ import annotations
@@ -42,9 +44,9 @@ def _page(monkeypatch, tmp_path, *, unnumbered: bool = False):
     monkeypatch.setattr(db_mod, "connect", lambda p=None: real(db_path))
 
     conn = real(db_path)
-    conn.execute("INSERT INTO orders(contract_no, customer, project_name) VALUES('JX-1','冠鲁','歇甲庄')")
-    # 第二单：unnumbered=True 时模拟「插件/老数据直接写库、没有合同号」那一类（刷新时会被补号）
-    conn.execute("INSERT INTO orders(contract_no, customer, project_name) VALUES(?,'别家','项目二')",
+    conn.execute("INSERT INTO orders(order_no, customer, project_name) VALUES('JX-1','冠鲁','歇甲庄')")
+    # 第二单：unnumbered=True 时是「还没有 JX 号」的那一类（2026-10-23 起刷新不再补号，空着）
+    conn.execute("INSERT INTO orders(order_no, customer, project_name) VALUES(?,'别家','项目二')",
                  ("" if unnumbered else "JX-2",))
     conn.commit()
     conn.close()
@@ -78,28 +80,31 @@ def test_double_click_jumps_to_files_tab(monkeypatch, tmp_path) -> None:
     assert page.current_order_no() == "JX-1"                 # 跳过去的同时锁定了这一单
 
 
-def test_order_without_a_number_gets_an_ls_one_on_refresh(monkeypatch, tmp_path) -> None:
-    """2026-09-11 用户第 1 条：没有合同号的单一刷新就自动补一个 LS 临时号，一号一单。"""
+def test_order_without_a_number_stays_blank_on_refresh(monkeypatch, tmp_path) -> None:
+    """2026-10-23 用户「只用订单号」：没有 JX 号的单**空着、写「未提供」**，刷新一个字都不往库里写
+    （原先 2026-09-11 起一刷新就补一个 LS 临时号）。"""
+    from bll.store import db as db_mod
+
     page = _page(monkeypatch, tmp_path, unnumbered=True)
     nos = [page._orders_table.item(r, _NO_COL).text()           # noqa: SLF001
            for r in range(page._orders_table.rowCount())]       # noqa: SLF001
-    assert "未提供" not in nos
-    ls = [n for n in nos if n.startswith("LS")]
-    assert len(ls) == 1 and len(set(nos)) == len(nos)           # 补了号，且没有两单同号
-    assert "自动补上临时号" in page._hint.text()                 # noqa: SLF001 - 号不许自己悄悄冒出来
+    assert sorted(nos) == ["JX-1", "未提供"]
+    assert not any(n.startswith("LS") for n in nos)
+    assert page._hint.text() == ""                              # noqa: SLF001 - 没有「补了临时号」那句话
 
-    # 幂等：再刷一次不会再补、也不会换号
     page.refresh()
-    again = [page._orders_table.item(r, _NO_COL).text()         # noqa: SLF001
-             for r in range(page._orders_table.rowCount())]     # noqa: SLF001
-    assert sorted(again) == sorted(nos)
-    assert page._hint.text() == ""                              # noqa: SLF001
+    conn = db_mod.connect()
+    try:
+        assert conn.execute("SELECT order_no FROM orders WHERE customer = '别家'").fetchone()[0] == ""
+        assert conn.execute("SELECT COUNT(*) FROM change_log").fetchone()[0] == 0, "刷新不许写库"
+    finally:
+        conn.close()
 
-    # 补出来的号就是个正常合同号：双击进得去，也认得出当前单
-    page._on_order_row_activated(_row_of(page, ls[0]), 0)       # noqa: SLF001
-    assert page.current_section() == "files"
-    assert page.folder_key() == page._order_index[ls[0]]        # noqa: SLF001
-    assert page.current_order_no() == ls[0]
+    # 没有号照样进得去文件夹、照样是当前单（号空着）
+    page._on_order_row_activated(_row_of(page, "未提供"), 0)     # noqa: SLF001
+    assert page.current_section() == "files" and page.folder_key() is not None
+    assert page.current_order_no() == ""
+    assert "订单号未提供" in page._stats.text()                   # noqa: SLF001
 
 
 # ---------------------------------------------------------------- 第 2 条：提示删光 + 检索栏折叠
@@ -157,38 +162,49 @@ def test_filtered_view_still_says_it_is_filtered(monkeypatch, tmp_path) -> None:
 def test_an_order_you_opened_can_be_renamed(monkeypatch, tmp_path) -> None:
     page = _page(monkeypatch, tmp_path)
     # 没有当前单：如实拒绝，并说清为什么没有
-    said = page.rename_current_order("LS-NEW")
-    assert "没有当前单，合同号没换" in said and "文件夹" in said
+    said = page.rename_current_order("JX260908009")
+    assert "没有当前单，订单号没填" in said and "文件夹" in said
     assert "点中" not in said and "再点" not in said and "先选一单" not in said
 
     page._on_order_row_activated(_row_of(page, "JX-2"), 0)   # noqa: SLF001 - 双击那一行
     assert page.current_order_id() is not None, "点进去的那一单就是当前单"
 
-    said = page.rename_current_order("LS260908001")
-    assert "LS260908001" in said
-    assert page.current_order_no() == "LS260908001"
-    assert _row_of(page, "LS260908001") >= 0                # 表里那一行已经换成新号
+    said = page.rename_current_order("JX260908001")
+    assert "JX260908001" in said
+    assert page.current_order_no() == "JX260908001"
+    assert _row_of(page, "JX260908001") >= 0                # 表里那一行已经换成新号
 
 
 def test_an_unnumbered_order_you_opened_can_be_given_a_number(monkeypatch, tmp_path) -> None:
-    """没有合同号的单（补号失败那种）填不进合同号框，点进它的文件夹照样能换号。"""
+    """没有订单号的单填不进订单号框，点进它的文件夹照样能填上号（2026-10-23 起这是常态）。"""
     page = _page(monkeypatch, tmp_path, unnumbered=True)
     oid = next(int(o["id"]) for o in page._order_rows if o["customer"] == "别家")  # noqa: SLF001
     page.enter_folder(oid)
     assert page.current_order_id() == oid
-    said = page.rename_current_order("LS260908003")
-    assert "LS260908003" in said and page.current_order_no() == "LS260908003"
+    said = page.rename_current_order("JX260908003")
+    assert "已填上「JX260908003」" in said and page.current_order_no() == "JX260908003"
 
 
 def test_renaming_from_the_right_click_menu_leaves_the_current_order_alone(monkeypatch, tmp_path) -> None:
-    """订单右键「换合同号」按那一行的 id 换（2026-09-28）：不进文件夹、不定当前单、不往检索栏里写字。"""
+    """订单右键「改订单号」按那一行的 id 改（2026-09-28）：不进文件夹、不定当前单、不往检索栏里写字。"""
     page = _page(monkeypatch, tmp_path)
     oid = page._order_index["JX-1"]                          # noqa: SLF001
-    said = page.rename_order(oid, "LS260908002")
-    assert "LS260908002" in said
+    said = page.rename_order(oid, "JX260908002")
+    assert "JX260908002" in said
     assert page.current_order_id() is None and page.folder_key() is None
     assert page._f_order_no.text() == ""                     # noqa: SLF001
-    assert _row_of(page, "LS260908002") >= 0
+    assert _row_of(page, "JX260908002") >= 0
+
+
+def test_renaming_the_order_the_search_box_locks_follows_in_the_box(monkeypatch, tmp_path) -> None:
+    """检索栏正锁着这一单时改它的号：框里跟着写新号（不然那把锁断了）；清掉号就清掉那一格。"""
+    page = _page(monkeypatch, tmp_path)
+    assert select_order(page, "JX-1")
+    oid = page.current_order_id()
+    page.rename_current_order("JX260908005")
+    assert page._f_order_no.text() == "JX260908005" and page.current_order_id() == oid   # noqa: SLF001
+    assert "已清掉" in page.rename_current_order("")
+    assert page._f_order_no.text() == "" and page.current_order_id() is None              # noqa: SLF001
 
 
 def test_an_open_order_filtered_away_is_left_and_no_longer_current(monkeypatch, tmp_path) -> None:
@@ -200,7 +216,7 @@ def test_an_open_order_filtered_away_is_left_and_no_longer_current(monkeypatch, 
     page._f_customer.setText("冠鲁")                          # noqa: SLF001 - 把它筛出视野
     page.refresh()
     assert page.folder_key() is None and page.current_order_id() is None
-    assert "没有当前单，合同号没删" in page.delete_current_order()
+    assert "没有当前单，订单没删" in page.delete_current_order()
 
 
 def test_clear_filters_releases_the_search_box_lock_but_not_the_open_folder(monkeypatch, tmp_path) -> None:

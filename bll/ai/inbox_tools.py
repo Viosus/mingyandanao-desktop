@@ -2,7 +2,8 @@
 
 两个工具，登记在 `bll/ai/tools.TOOLS`、「知识库与规则」那一组：
 - `inbox_rule_draft`（只读）：把用户那一句交给同一套翻译与核对，交回程序读到的那一句大白话、试跑、存不进去的原因，
-  以及一份结构化的草稿；给了 `order_no` 就带着那一单的数据（「只这一单不算缺」要它）。要花一次模型调用。
+  以及一份结构化的草稿；给了 `order_no`（订单号；还没有订单号的单给 `order_id`）就带着那一单的数据
+  （「只这一单不算缺」要它）。要花一次模型调用。
 - `inbox_rule_save`（写操作，过确认卡片）：把草稿原样交回来，程序**重新认一遍**（零模型）再存；卡片上摆的就是那一句
   大白话（`preview`）；认不出、存不进去的拦在卡片之前（`precheck`），原因回给模型。
 页签那一侧（资源页 AI收件箱）走的是同一个模块，两边同一句话得出同一个结果。
@@ -27,13 +28,13 @@ def _who() -> str:
 
 
 def _order_of(conn, args: dict) -> tuple:
-    """(这一单的数据, 订单 id, 找不到时那一句)。没给 order_no 就 (None, None, "")。"""
-    from bll.ai.biz_tools import _find_order
+    """(这一单的数据, 订单 id, 找不到时那一句)。order_no / order_id 都没给就 (None, None, "")。"""
+    from bll.ai.tools import find_order_arg
     from bll.inbox import plain, policy, service
 
-    if not str(args.get("order_no") or "").strip():
+    if not str(args.get("order_no") or "").strip() and args.get("order_id") in (None, ""):
         return None, None, ""
-    order, why = _find_order(conn, args)
+    order, why = find_order_arg(conn, args)
     if order is None:
         return None, None, why
     res = service.evaluate(conn, int(order["id"]), rules=policy.load(conn))
@@ -76,6 +77,8 @@ def inbox_rule_draft(conn, args: dict, ctx=None) -> str:
         draft = d.to_args()
         if args.get("order_no"):
             draft["order_no"] = str(args.get("order_no"))
+        elif args.get("order_id") not in (None, ""):
+            draft["order_id"] = args.get("order_id")
         out["草稿"] = draft
         out["怎么存"] = "把「读到的」那一句念给用户听，他点头了再把「草稿」原样交给 inbox_rule_save（一字不改）"
     return _dump(out)

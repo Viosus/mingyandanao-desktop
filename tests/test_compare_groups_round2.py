@@ -163,16 +163,19 @@ def test_plan_docs_makes_one_plan_per_order_and_tells_each_which_one(tmp_path, m
     calls = []
 
     def fake_plan(src, *, layout_key, scope="", **kw):
-        calls.append(([Path(p).name for p in src], scope, kw.get("notes")))
+        calls.append(([Path(p).name for p in src], scope, kw.get("notes"), kw.get("order_no")))
         return any_export.DocPlan(layout_key=layout_key, ok=True)
 
     monkeypatch.setattr(any_export, "plan_doc_with_layout", fake_plan)
-    plans = any_export.plan_docs_with_layout([a, b], layout_key="contract_flat", notes="临时")
-    assert [p.order_no for p in plans] == ["W2610-0001", "W2610-0002"]
-    assert calls == [(["a.xlsx"], "W2610-0001", "临时"), (["b.xlsx"], "W2610-0002", "临时")]
+    plans = any_export.plan_docs_with_layout([a, b], layout_key="contract_flat", notes="临时",
+                                             order_no="JX261016001")
+    assert [p.outsource_no for p in plans] == ["W2610-0001", "W2610-0002"]
+    # 几张委外单各出一份时「合同号」那一格一份都不印订单号（2026-10-23：程序不知道哪一份是哪一单）
+    assert calls == [(["a.xlsx"], "W2610-0001", "临时", None), (["b.xlsx"], "W2610-0002", "临时", None)]
     calls.clear()
-    one = any_export.plan_docs_with_layout([a], layout_key="contract_flat")
+    one = any_export.plan_docs_with_layout([a], layout_key="contract_flat", order_no="JX261016001")
     assert len(one) == 1 and calls[0][1] == ""                          # 一份照旧，不带 scope
+    assert calls[0][3] == "JX261016001", "一份时订单号照交过去"
 
 
 def test_the_scope_rule_is_in_the_prompt_only_when_given() -> None:
@@ -190,10 +193,10 @@ def test_the_format_page_renders_each_plan_and_lists_all_products(app, monkeypat
 
     page = FormatActivity()
     page._exec_dialogs = False                                       # noqa: SLF001
-    plans = [any_export.DocPlan(layout_key="contract_flat", title="加工承揽合同", ok=True, order_no="W1"),
-             any_export.DocPlan(layout_key="contract_flat", title="加工承揽合同", ok=True, order_no="W2")]
+    plans = [any_export.DocPlan(layout_key="contract_flat", title="加工承揽合同", ok=True, outsource_no="W1"),
+             any_export.DocPlan(layout_key="contract_flat", title="加工承揽合同", ok=True, outsource_no="W2")]
     monkeypatch.setattr(any_export, "render_plan",
-                        lambda plan, conn=None, filled=None, **k: (f"/x/{plan.order_no}.xlsx", "已出。"))
+                        lambda plan, conn=None, filled=None, **k: (f"/x/{plan.outsource_no}.xlsx", "已出。"))
     monkeypatch.setattr(page, "_db_or_why", lambda: (None, ""))
     done = []
     monkeypatch.setattr(page, "_on_export_done", lambda path, said, label: done.append((path, said)))
@@ -378,17 +381,15 @@ def test_thickness_and_colour_are_not_a_sheet_brand(text, want) -> None:
     assert ai_form._drop_spec_sheet(text) == want
 
 
-@pytest.mark.parametrize("source, scope, kept", [
-    ("委外单号:\tW2610-0001", "", False),
-    ("委外单号: | W2610-0001", "", False),
-    ("", "W2610-0001", False),
-    ("委外单号:\tW2610-0002", "", True),
-])
-def test_an_outsourcing_number_is_not_the_contract_number(source, scope, kept) -> None:
+@pytest.mark.parametrize("order_no", ["", "JX261016001"])
+def test_an_outsourcing_number_is_not_the_contract_number(order_no) -> None:
+    """2026-10-23 只用订单号：合同号整个不问模型，模型交回的委外单号进不了那一格；那一格是程序给的订单号（或空着）。"""
     from bll.formats import ai_form
 
-    got = ai_form._drop_outsourcing_no({"contract_no": "W2610-0001"}, source, scope)
-    assert (got["contract_no"] == "W2610-0001") is kept
+    out = ai_form.FormResult()
+    ai_form._build(out, {"contract_no": "W2610-0001", "items": []}, "contract_flat", [],  # noqa: SLF001
+                   order_no=order_no)
+    assert out.data["contract_no"] == out.values["contract_no"] == order_no
 
 
 def test_a_rewritten_number_is_copied_as_the_new_one() -> None:

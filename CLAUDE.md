@@ -2606,6 +2606,41 @@
   新增的 `scoped_order_id()` 回答「现在列的是哪一单的东西」（只认检索栏）；页签里那几句
   「XX 名下还没有文件」一律照后者说，照前者说就是对着一张列着全库的表报假位置。
 
+- **只用订单号：合同号、任务单号、单据号都弃用（2026-10-23 用户：「把现有结构里的合同号和任务单号都弃用，只用订单号，
+  也就是JX开头的erp系统里的唯一号。你可以动数据库结构。」）**。取代上一条（2026-09-11「界面上一律叫合同号、无号单自动补 LS 临时号」）、
+  「数据口径」里「无合同号的合同：认文件 → 认当前单 → 才新建」「合同不认调用方传的 order_id」那两条的口径 5，以及 09-07 单据号那一套。
+  问过用户、拍的四条（别再问）：**没有 JX 号的单空着、界面写「未提供」，不再出 LS 临时号**；**纸面合同上印的合同号彻底不读**，
+  导出合同上「合同号」那一格填这一单的订单号（没有就空着）；**订单表新加一列 `orders.order_no`**；**单据号一起弃用**。
+  代码地图 `docs/claude/阶段/01-接单.md` 第三节，名册 `CONVENTIONS.md`。**别退回去的**：
+  ① 订单号 = `orders.order_no`，读写只走 `bll/store/order_ops`（`normalize_order_no`：去空白、全角折半角、大写、`JX…​.1` 去掉分单序；
+  `find_order` 查重不看查看限制 / `find_visible_order` 给界面与 AI；`create_order(order_no=)` 可空；`set_order_no` 填 / 改 / 清；
+  `fill_order_no` 只在空着时填；`order_no_text` / `order_said` 给人看）。形态在 config/app.yaml `order_no.external_pattern`；
+  **JX 号只核形态与一号一单**（库层 `idx_orders_orderno_uniq`），不再要求本库里先有带这个号的任务单。
+  ② 老列 `orders.contract_no` / `doc_no` / `external_order_no`、`contracts.contract_no` 留在库里给还没升级的客户端，**新代码不读不写**；
+  `schemas.order.Contract.contract_no` 删了；`task_sheets.task_no` 照存原文（定位页码、关键词检索），不当号用、不摆。
+  ③ 号从哪来：人填（新建时可空、文件夹里「填订单号 / 改订单号」）；导入生产任务单——没指定哪一单时按任务单号去掉 `.n` 挂单 / 建单，
+  导进一张还没号的单、这批任务单只认出一个号且没在别的单上时顺手填上（`importer._fill_order_no_from_sheets`）。
+  ④ 合同挂哪一单：这份文件原来挂的单 → 眼前打开的单 → 才另立一单（订单号空着）；`stores.upsert_order` 换成只插入的 `insert_order`。
+  ⑤ 合同上「合同号」那一格（模板占位 `{{contract_no}}`，键名没改）由程序填订单号：`excel_layouts._MODULE_FILLS`，不问模型、
+  不进缺漏确认窗；表单那一格叫「订单号」、只读（老机器的 forms.yaml 照样）；几份委外单拆开出时一格都不填（同一个 JX 号印到几份合同上是错的）。
+  ⑥ **资源页 refresh 不再为补号写库**（原先每次列订单文件夹都补 LS 号；回传改过的文件、收件箱后台核对照旧会写）；检索栏「任务单号」那一格删了，订单号框只认 `order_no`；
+  卡片与表格一格「订单号」（`card_text.order_values` 七格）；排序「按订单号」（老设置的 `contract_no` 照认）。
+  ⑦ 核对报告里任务单写成「生产任务单 JX…（第 N 页）」，双击照页码跳；老的「任务单 JX….1」那几条忽略记录照认（`check/dismiss.task_where_key`）；
+  合同那一类出处改写文件名，老的忽略会再冒一次。
+  ⑧ 明言AI：工具一律收 `order_no`（JX）或 `order_id`（没号的单靠它，`get_order keyword=` 列出编号）；`set_doc_no` 工具删了（中文名留着回放老对话）；
+  `get_task_sheet` / `get_contract` / `update_order_field` / `create_order` 的老参数不再认。
+  **公司库切换（还没做，要管理员口令）**：客户端 `verify_schema` 逐列核对，**缺 `order_no` 这一列整台连不上公司库**——所以先由管理员在
+  锦绣前程（jxqchrm2026）与明之言测试版（mzy_erpf）上执行 `tools/db_migrate_to_mysql.py --check` 印出的 ALTER（`order_no VARCHAR(100)
+  NOT NULL DEFAULT ''`）与两条索引，再用应用账号跑 `--migrate-order-no`（缺省只印计划，`--yes` 才写；老数据里 JX 形态的合同号、记过的 ERP 号、
+  挂着的任务单号认出来填进去，LS、纸面合同号、S 单据号不算，几个号对不上的列给人看），**然后才发新版、所有电脑同一天升级**
+  （老版本照旧会往 `contract_no` 里补 LS 号、按合同号建单，与新版的口径打架）。单机库在补上这一列的那一刻自动填一次（`bll/store/order_no_move.py`）。
+  插件 erp-assistant 往 `erpf_orders` 里写的单只有 `contract_no`（S 号），新版里这些单的订单号是「未提供」。
+  测试 `tests/test_order_no_only.py`、`tests/test_order_ops.py`、`tests/test_changelog_and_order_no.py`（原 test_changelog_and_doc_no）；
+  `tests/test_order_no_concurrency.py`（LS 发号锁）删了，删掉的名字钉在 `tests/test_wave5_dead_code_gone.py`。
+  做法：核心（库、order_ops、stores、importer、检索、卡片、readout、迁移工具）我自己改，其余按目录分给四个子代理并行（AI 层 / 整理与导出 /
+  核对·收件箱·报价 / 资源页与外壳），各自只改自己那几份文件与测试。同时 claude-04 在 bll/formats 与 exports 里有自己没提交的改动，
+  两边约好互不碰对方的段落、它先按段提交。
+
 - **去本地化：云端为真，本机只是缓存与备份（2026-09-12 用户「绝对不能把读取本地文件变成
   主要读取方法」）**。在此之前读取侧是彻底的本地优先，而**真库 85 份文件里 78 份本机没有实体**
   ——那 8 份插件 erp-assistant 直写的行只有一条指向若依公共读桶的 URL，「RDS 里只有个链接」

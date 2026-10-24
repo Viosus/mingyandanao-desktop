@@ -164,7 +164,8 @@ def _assert_every_icon_button_says_what_it_does(page, where: str, converted=()) 
 def test_every_converted_icon_button_on_the_pages_has_a_name_and_a_tooltip(tmp_path) -> None:
     """资源 / 对话两页上每一枚 IconButton 都叫得出名字（读屏名 + 悬停，两处同一个名字，铁律 12）。
 
-    换掉的文字键（导入资料、新建合同号、更多、检索、清除、客户资料、文件那一排、功能栏、停止……）
+    换掉的文字键（导入资料、新建订单、更多、检索、清除、客户资料、文件那一排、功能栏、停止……）
+    （2026-10-23 只用订单号：「新建合同号」「归到合同号」两枚改叫「新建订单」「归到订单」）
     键上没有字，全靠这两样；漏一样就是一枚没人看得懂的灰图标。conftest 已把库隔离到临时目录。
     """
     from activity.chat_activity import ChatActivity
@@ -175,8 +176,9 @@ def test_every_converted_icon_button_on_the_pages_has_a_name_and_a_tooltip(tmp_p
     orders._confirm_dialogs = False                  # noqa: SLF001
     _assert_every_icon_button_says_what_it_does(
         orders, "资源页",
-        converted=("导入资料", "新建合同号", "更多", "检索", "清除", "客户资料",
-                   "用电脑程序打开", "归到合同号", "改单据类型", "同步到云端", "删除文件"))
+        converted=("导入资料", "新建订单", "更多", "检索", "清除", "客户资料",
+                   "用电脑程序打开", "归到订单", "改单据类型", "同步到云端", "删除文件"))
+    assert not any("合同号" in b.accessibleName() for b in _icon_buttons(orders)), "订单号是唯一的号（2026-10-23）"
 
     chat = ChatActivity()
     _assert_every_icon_button_says_what_it_does(

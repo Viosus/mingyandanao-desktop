@@ -52,7 +52,7 @@ def test_header_fields():
 
     c = parse_contract_pdf(CONTRACT_PDF)
 
-    assert c.contract_no == "20260818051-1"
+    assert not hasattr(c, "contract_no")  # 2026-10-23：纸面合同号不读（用户「只用订单号」）
     assert c.supplier == "锦绣前程玻璃有限责任公司"
     assert c.customer == "河北金昌达玻璃制品有限公司"
     assert c.order_date == "2026-08-17"

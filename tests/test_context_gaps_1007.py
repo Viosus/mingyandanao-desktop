@@ -192,7 +192,8 @@ def test_no_rules_means_byte_identical_prompt():
 
 
 def test_shipped_rules_point_at_the_fields_they_govern():
-    """随包规则里讲日期、合同号、业务经理制单人的那几条，正文里点了键名，挂得上去。"""
+    """随包规则里讲日期、业务经理制单人的那几条，正文里点了键名，挂得上去。
+    合同号不在里面：2026-10-23 起那一格程序填订单号，不问模型、规则也不管它。"""
     from pathlib import Path
 
     from bll.formats import ai_form
@@ -201,7 +202,7 @@ def test_shipped_rules_point_at_the_fields_they_govern():
     from bll.knowledge.pagefile import parse
 
     pages, _ = parse(Path("config/prompt_knowledge_rules.md").read_text(encoding="utf-8"))
-    for layout, keys in (("contract", ("customer", "contract_no", "order_date", "requirements")),
+    for layout, keys in (("contract", ("customer", "order_date", "requirements")),
                          ("order", ("salesman", "preparer", "delivery_date"))):
         k = assemble(Context(feature="format", layout=layout, owner=""), pages=pages)
         head, _ = ai_form._prompt("X", load_layout(layout), rule_pages=k.rule_pages)  # noqa: SLF001

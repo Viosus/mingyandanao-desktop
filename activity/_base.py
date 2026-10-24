@@ -80,7 +80,7 @@ class PageActivity(QWidget):
         self._build()
 
     def order_context(self) -> dict:
-        """当前单：{order_id, order_no, doc_no, customer, project}。没锁定单号时各键为空。"""
+        """当前单：{order_id, order_no, customer, project}（order_no = 订单号，没有是空串）。没有当前单时各键为空。"""
         provider = getattr(self, "context_provider", None)
         if provider is None:
             return {}

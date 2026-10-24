@@ -93,7 +93,7 @@ def test_only_real_task_sheet_pages_are_saved_and_the_rest_are_counted(conn, tmp
     monkeypatch.setattr(pts, "parse_task_sheets", lambda _p: [full, TaskSheet()])
     res = importer.import_file(conn, pdf, parse=True)
     assert res.parsed
-    assert "1 张" in res.message and "另有 1 页没有任务单号也没有明细" in res.message
+    assert "1 张" in res.message and "另有 1 页没有订单号也没有明细" in res.message
     assert _count(conn, "task_sheets") == 1
 
 

@@ -66,7 +66,7 @@ def _release_stale_input():
 
 
 def _order(i: int, date: str = "2026-09-16", **kw) -> dict:
-    row = {"id": i, "contract_no": f"LS2609{i:05d}", "doc_no": "", "customer": "山东冠鲁玻璃",
+    row = {"id": i, "order_no": f"JX2609{i:05d}", "customer": "山东冠鲁玻璃",
            "project_name": f"歇甲庄{i}号楼", "status": "draft", "source": "erpf",
            "order_date": date, "created_at": "2026-09-01 08:00:00"}
     row.update(kw)
@@ -469,7 +469,7 @@ def test_model_roles_and_flags() -> None:
     item = idx.data(ROLE_ITEM)
     assert item.key == 1
     assert idx.data(Qt.ItemDataRole.DisplayRole) == "歇甲庄1号楼"
-    assert "合同号：LS260900001" in idx.data(Qt.ItemDataRole.ToolTipRole)
+    assert "订单号：JX260900001" in idx.data(Qt.ItemDataRole.ToolTipRole)
     assert model.flags(idx) & Qt.ItemFlag.ItemIsSelectable
     assert ps.card_keys(view)[:2] == [1, 2]
     assert model.row_of_key("header:2026-09") == -1, "组头不算卡片"
@@ -487,8 +487,9 @@ def test_file_grid_uses_the_file_card_height() -> None:
 
 
 def test_field_under_the_pointer() -> None:
-    """右键「复制「…」」复制的是指针下面那一项：标题上是项目名，客户那行是客户，别处是合同号。"""
-    view = _grid(640, items=ct.folder_cards([_order(1, contract_no="A1", doc_no="S2")], today=TODAY))
+    """右键「复制「…」」复制的是指针下面那一项：标题上是项目名，客户那行是客户，别处是订单号
+    （2026-10-23 只用订单号：那一行原先是「合同号 · 单据号」，指在「·」右边是单据号）。"""
+    view = _grid(640, items=ct.folder_cards([_order(1, order_no="A1")], today=TODAY))
     delegate = view.itemDelegate()
     item = view.card_model().item(_row_of(view, 1))
     rect = view.card_rect(1)
@@ -497,8 +498,15 @@ def test_field_under_the_pointer() -> None:
     assert delegate.field_at(item, rect, geo.lines[0][0].center()) == "山东冠鲁玻璃"
     line = geo.lines[1][0]
     assert delegate.field_at(item, rect, QPoint(line.left() + 2, line.center().y())) == "A1"
-    assert delegate.field_at(item, rect, QPoint(line.right() - 2, line.center().y())) == "S2"
+    assert delegate.field_at(item, rect, QPoint(line.right() - 2, line.center().y())) == "A1"
     assert delegate.field_at(item, rect, delegate.more_rect(rect).center()) == "A1"
+    # 没有订单号的单：那一行写「订单号：未提供」，复制不出一个号来（不拿那几个字当号）
+    view = _grid(640, items=ct.folder_cards([_order(1, order_no="")], today=TODAY))
+    item = view.card_model().item(_row_of(view, 1))
+    rect = view.card_rect(1)
+    geo = view.itemDelegate()._geometry(item, rect)          # noqa: SLF001
+    assert geo.lines[1][1] == "订单号：未提供"
+    assert view.itemDelegate().field_at(item, rect, geo.lines[1][0].center()) == ""
 
 
 # ---------------------------------------------------------------- 换了一批卡片之后滚到那一张（2026-09-24）
@@ -629,7 +637,7 @@ def test_a_font_scale_change_relays_out_the_cards() -> None:
 # ---------------------------------------------------------------- P6 复核补的三条
 
 def test_typing_never_lands_on_a_month_header() -> None:
-    """打一个数字（比如开始打合同号）：Qt 的逐字查找不许跳到「9月」「8月」组头上、把选中清掉。"""
+    """打一个数字（比如开始打订单号）：Qt 的逐字查找不许跳到「9月」「8月」组头上、把选中清掉。"""
     view = _grid(640, items=_items(september=5, august=3))
     _set_current(view, 2)
     view.setFocus()

@@ -27,6 +27,12 @@
         规则表里已经有东西就不搬）。`--dry-run` 只印哪几行并成一条、哪几组有残局。**切换那一天、发新版之前跑。**
     python tools/db_migrate_to_mysql.py --drop-old-rules [--yes]
         所有电脑都升级之后、备份之后，删掉 knowledge_pages 里的旧规则行。
+    python tools/db_migrate_to_mysql.py --migrate-order-no [--yes]
+        （2026-10-23 只用订单号）把老数据里认得出的 JX 订单号填进 `erpf_orders.order_no`
+        （`bll/store/order_no_move.py`：老的合同号是 JX 形态的、记过的 ERP 号、挂在这一单上的任务单号去掉 `.n`；
+        LS 临时号、纸面合同号、S 单据号不算，认不出的单空着）。**缺省只印计划、一个字都不写**，`--yes` 才写；
+        只填还空着的单，反复跑不改已有的号。前提是管理员已经补上 `order_no` 这一列（`--check` 会印那条 ALTER）。
+        用的是 db.yaml 里的应用账号（只要 UPDATE）。**切换那一天、发新版之前跑**。
 
 退出码：0 成功 / 1 参数或校验没通过 / 2 连不上数据库
 
@@ -322,6 +328,38 @@ def drop_old_rules(cfg: dict, assume_yes: bool) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- --migrate-order-no（2026-10-23 只用订单号）
+
+def migrate_order_no(cfg: dict, apply: bool) -> int:
+    """把老数据里认得出的 JX 订单号填进 `orders.order_no`（`bll/store/order_no_move`）。缺省只印计划。"""
+    from bll.store import order_no_move
+
+    conn = _connect(cfg)
+    try:
+        have = {str(r[0]) for r in conn.execute(
+            "SELECT column_name FROM information_schema.columns"
+            " WHERE table_schema = DATABASE() AND table_name = ?", (conn.prefix + "orders",))}
+        if "order_no" not in have:
+            _say(f"{conn.prefix}orders 还没有 order_no 这一列：先用管理员账号执行 `--check` 印出来的那条 ALTER。")
+            return 1
+        plan = order_no_move.plan(conn)
+        for line in plan.lines():
+            _say(line)
+        for oid, no, how in plan.assign:
+            _say(f"  第 {oid} 单 ← {no}（{how}）")
+        if not apply:
+            _say("这一次只印了计划，一个字都没写；要写加 --yes。")
+            return 0
+        n = order_no_move.apply(conn, plan)
+    except Exception as exc:  # noqa: BLE001 - 管理员工具：原因照实印给管理员
+        _say(f"没填成：{exc}")
+        return 1
+    finally:
+        conn.close()
+    _say(f"已填上 {n} 单的订单号。")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--print-ddl", action="store_true")
@@ -330,6 +368,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--migrate", action="store_true")
     p.add_argument("--migrate-rules", action="store_true")
     p.add_argument("--drop-old-rules", action="store_true")
+    p.add_argument("--migrate-order-no", action="store_true")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--prefix", default="erpf_")
     p.add_argument("--user", default="erpf_app")
@@ -355,6 +394,8 @@ def main(argv: list[str] | None = None) -> int:
         return migrate_rules(_load_db_cfg(), args.dry_run)
     if args.drop_old_rules:
         return drop_old_rules(_load_db_cfg(), args.yes)
+    if args.migrate_order_no:
+        return migrate_order_no(_load_db_cfg(), args.yes)
     p.print_help()
     return 1
 

@@ -83,7 +83,7 @@ def test_db_status_tool_reports_engine_and_cloud_tables(tmp_path) -> None:
 def test_db_status_counts_erpf_tables(tmp_path) -> None:
     path = str(tmp_path / "z.db")
     conn = db.connect(path)
-    conn.execute("INSERT INTO orders(contract_no, customer) VALUES('LS001','测试客户')")
+    conn.execute("INSERT INTO orders(order_no, customer) VALUES('JX260001001','测试客户')")
     conn.commit()
     try:
         said = TOOLS["db_status"].handler(conn, {})

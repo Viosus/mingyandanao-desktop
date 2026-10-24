@@ -64,7 +64,7 @@ def _order(no: str = "JX-9", customer: str = "冠鲁", project: str = "歇甲庄
 
     conn = db.connect()
     try:
-        cur = conn.execute("INSERT INTO orders(contract_no, doc_no, customer, project_name)"
+        cur = conn.execute("INSERT INTO orders(order_no, doc_no, customer, project_name)"
                            " VALUES(?, ?, ?, ?)", (no, doc, customer, project))
         conn.commit()
         return int(cur.lastrowid)

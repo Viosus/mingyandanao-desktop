@@ -73,6 +73,12 @@ GONE = (
     ("knowledge", "search", "chunk_chars"),
     ("knowledge", "import", "max_chunk_chars"),
     ("knowledge", "embedding", "enable_over_pages"),
+    # 2026-10-23 只用订单号：不再出 LS 临时号，出号那几格没人读了
+    ("app", "order_no", "prefix"),
+    ("app", "order_no", "date_format"),
+    ("app", "order_no", "seq_digits"),
+    ("app", "order_no", "separator"),
+    ("app", "order_no", "lock_timeout_s"),
 )
 
 

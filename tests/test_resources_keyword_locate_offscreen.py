@@ -6,8 +6,9 @@
 
 1. 按关键词定位只走一次连库两句（COUNT + LIMIT 1，`order_filter.locate_task_sheet`），一行任务单明细
    都不整行取、一条沟通记录都不取；没命中只一句；
-2. 回的那句话照旧：「含「X」的有 N 张，已定位到第一张「…」」/「已定位到「…」」，归了单就进那一单的
-   文件夹，没归单如实说；任务单没命中而订单命中时照旧打开那一单；
+2. 回的那句话：「含「X」的生产任务单有 N 张（，按第一张定位）」，归了单就进那一单的文件夹（那一句点名
+   订单号），没归单如实说；任务单没命中而订单命中时照旧打开那一单。2026-10-23 只用订单号：任务单号不再当
+   名字摆出来（原先「已定位到第一张「T010」」）；
 3. 叠着检索栏现在的条件找；
 4. 那两张表与它们的处理函数不再回来（源码扫描）。
 """
@@ -52,9 +53,9 @@ def _page(monkeypatch, tmp_path):
     db_path = str(tmp_path / "locate.db")
     real = db_mod.connect
     conn = real(db_path)
-    oid = conn.execute("INSERT INTO orders(contract_no, customer, project_name)"
+    oid = conn.execute("INSERT INTO orders(order_no, customer, project_name)"
                        " VALUES('JX-A', '山东冠鲁玻璃', '歇甲庄')").lastrowid
-    conn.execute("INSERT INTO orders(contract_no, customer, project_name)"
+    conn.execute("INSERT INTO orders(order_no, customer, project_name)"
                  " VALUES('JX-B', '别家', '只有订单的项目')")
     for i in range(30):
         conn.execute("INSERT INTO task_sheets(order_id, task_no, customer, project_name, order_date)"
@@ -89,7 +90,7 @@ def test_keyword_locating_is_one_connection_and_two_statements(monkeypatch, tmp_
     page, _oid, count = _page(monkeypatch, tmp_path)
     count.reset()
     said = page.apply_params({"keyword": "T01"})          # T010..T019，T010 没归单：留在列表层
-    assert said == "已打开资源页，含「T01」的有 10 张，已定位到第一张「T010」，这张任务单还没归到任何一单。", said
+    assert said == "已打开资源页，含「T01」的生产任务单有 10 张，按第一张定位，第一张还没归到任何一单。", said
     assert count.connects == 1, count.connects
     assert len(count.statements) == 2, count.statements
     locate = [s for s in count.statements if "task_sheets" in s and "LIKE" in s]
@@ -111,20 +112,21 @@ def test_no_hit_is_one_statement_and_says_not_found(monkeypatch, tmp_path) -> No
 def test_reply_sentences_and_folder_jump(monkeypatch, tmp_path) -> None:
     page, oid, _count = _page(monkeypatch, tmp_path)
     said = page.apply_params({"keyword": "T003"})            # 归在 JX-A 名下
-    assert "已定位到「T003」" in said and page.folder_key() == oid, said
+    assert "含「T003」的生产任务单有 1 张，已打开订单号「JX-A」的文件夹" in said and page.folder_key() == oid, said
+    assert "「T003」" not in said.replace("含「T003」", ""), "任务单号不当名字摆出来"
     said = page.apply_params({"keyword": "T002"})            # 没归单：留在列表层
-    assert "已定位到「T002」，这张任务单还没归到任何一单" in said and page.folder_key() is None, said
+    assert "含「T002」的生产任务单有 1 张，这张任务单还没归到任何一单" in said and page.folder_key() is None, said
     said = page.apply_params({"keyword": "只有订单"})         # 任务单没命中、订单命中：打开那一单
     assert "JX-B" in said and page.folder_key() is not None, said
 
 
 def test_keyword_search_respects_the_search_box(monkeypatch, tmp_path) -> None:
     page, _oid, _count = _page(monkeypatch, tmp_path)
-    assert "含「歇甲庄」的有 30 张" in page.apply_params({"keyword": "歇甲庄"})
+    assert "含「歇甲庄」的生产任务单有 30 张" in page.apply_params({"keyword": "歇甲庄"})
     page._f_customer.setText("别家")                          # noqa: SLF001 - T020..T029
     page.refresh()
     said = page.apply_params({"keyword": "歇甲庄"})
-    assert "含「歇甲庄」的有 10 张，已定位到第一张「T020」" in said, said
+    assert "含「歇甲庄」的生产任务单有 10 张，按第一张定位" in said, said
 
 
 def test_hidden_sub_uis_stay_deleted() -> None:

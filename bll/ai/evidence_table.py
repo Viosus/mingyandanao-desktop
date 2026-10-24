@@ -67,7 +67,8 @@ NOT_RECORDS = frozenset({
 #: 字段名 → 中文（CONVENTIONS.md 的叫法）。翻不了照原名
 FIELD_ZH = {
     "id": "编号", "file_id": "文件编号", "session_id": "对话编号", "key": "编号",
-    "task_no": "任务单号", "contract_no": "合同号", "doc_no": "单据号", "order_no": "合同号或单据号",
+    # 2026-10-23 只用订单号：老结果里的 task_no / contract_no / doc_no（回放老对话）也一律叫订单号
+    "task_no": "订单号", "contract_no": "订单号", "doc_no": "订单号", "order_no": "订单号", "order_id": "订单 id",
     "quality_grade": "质量等级", "customer": "客户名称", "project_name": "项目名称", "salesman": "业务员",
     "supplier": "供方", "order_date": "制单日期", "delivery_date": "交货日期", "packaging": "包装方式",
     "product_name": "产品名称", "total_qty": "总数量", "total_area_m2": "总面积", "total_perimeter_m": "总周长",

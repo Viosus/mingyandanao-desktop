@@ -46,7 +46,7 @@
 - **文件名的取法只此一份**：`bll/ai/tools.name_of`（归档名 → 原始路径名 → 云端对象键最后一截），
   取不出写「未提供」（2026-10-04 第五波 W21：原先这里自己按「原始路径名 → 归档名」再写一份）。
 - 预览分类按后缀名查 config/app.yaml 的 `workbench.preview`（铁律 4）。
-- `order` = 单号框**精确**等于某 contract_no 的那一单；没有就是 None，**不编**（铁律 3）。
+- `order` = 订单号框**精确**等于某一单 order_no 的那一单（2026-10-23 起只认订单号）；没有就是 None，**不编**（铁律 3）。
 - 旧签名 `build_overview(conn, customer_name, order_id=...)` 保留为兼容入口（内部转成条件对象）。
 - **少往返共库（2026-10-04 卡顿与瘦身）**：资源页每次刷新都在界面线程上调这里，共库一次往返
   40～60 毫秒。文件只取用得着的那几列（`_FILE_COLS`，不再拉 parsed_json）；订单概况那几个数一句取齐
@@ -414,9 +414,10 @@ def _orders(conn: sqlite3.Connection, f: LedgerFilter) -> list[dict]:
             params += list(f.order_ids)
         else:
             conds.append("0 = 1")
-    # 任务单号 / 业务员 / 等级 / 项目名称也筛订单（2026-10-12：业务员换成下拉之后才发现，这几格原先只筛文件与
-    # 任务单计数，选了业务员订单文件夹一单都不少）：留下名下有对得上的任务单的单；项目名称另认订单自己那一格
-    sheet = {k: getattr(f, k) for k in ("task_no", "salesman", "quality_grade") if str(getattr(f, k) or "").strip()}
+    # 业务员 / 等级 / 项目名称也筛订单（2026-10-12：业务员换成下拉之后才发现，这几格原先只筛文件与
+    # 任务单计数，选了业务员订单文件夹一单都不少）：留下名下有对得上的任务单的单；项目名称另认订单自己那一格。
+    # 「任务单号」那一格 2026-10-23 随只用订单号删了
+    sheet = {k: getattr(f, k) for k in ("salesman", "quality_grade") if str(getattr(f, k) or "").strip()}
     if sheet:
         swhere, sparams = build_task_sheet_where(**sheet)
         conds.append(f"id IN (SELECT order_id FROM task_sheets {swhere} AND order_id IS NOT NULL)")
@@ -434,8 +435,8 @@ def _orders(conn: sqlite3.Connection, f: LedgerFilter) -> list[dict]:
             params.append(v)
     where = f" WHERE {' AND '.join(conds)}" if conds else ""
     rows = conn.execute(
-        "SELECT id, contract_no, doc_no, customer, project_name, status, order_date,"
-        f" delivery_date, created_at, updated_at, external_order_no, source FROM orders{where}"
+        "SELECT id, order_no, customer, project_name, status, order_date,"
+        f" delivery_date, created_at, updated_at, source FROM orders{where}"
         " ORDER BY updated_at DESC, id DESC", params)
     return [dict(r) for r in rows]
 
@@ -573,11 +574,11 @@ def _files_where(f: LedgerFilter, *, include_outputs: bool = False,
     return conds, params
 
 
-def _order_label_text(contract_no, project_name) -> str:
-    """文件所属那一单的显示名：「合同号 · 项目名」，缺哪样就不写哪样；两样都缺写「合同号：未提供」
+def _order_label_text(order_no, project_name) -> str:
+    """文件所属那一单的显示名：「订单号 · 项目名」，缺哪样就不写哪样；两样都缺写「订单号：未提供」
     ——那一单是在的，空着的话界面会写成「未归属」，说它哪一单都不属于（2026-09-24）。"""
-    text = " · ".join(str(x) for x in (contract_no, project_name) if x)
-    return text or "合同号：未提供"
+    text = " · ".join(str(x) for x in (order_no, project_name) if x)
+    return text or "订单号：未提供"
 
 
 #: 补查所属订单名时一次最多带几个 id（老 SQLite 一句 SQL 最多 999 个参数，Win7 那套 Python 3.8
@@ -690,7 +691,7 @@ def _files(conn: sqlite3.Connection, f: LedgerFilter, orders: list[dict],
     table = preview_table()
 
     order_label = {
-        int(o["id"]): _order_label_text(o.get("contract_no"), o.get("project_name"))
+        int(o["id"]): _order_label_text(o.get("order_no"), o.get("project_name"))
         for o in orders}
     rows = [dict(r) for r in conn.execute(sql, params)]
     # 自己没挂单号的文件：经五路并集的另外四路够得着哪一单（见文件头「所属订单那一格」）。
@@ -725,8 +726,8 @@ def _files(conn: sqlite3.Connection, f: LedgerFilter, orders: list[dict],
         chunk = missing[start:start + _LABEL_CHUNK]
         holes = ",".join("?" * len(chunk))
         for hit in conn.execute(
-                f"SELECT id, contract_no, project_name FROM orders WHERE id IN ({holes})", chunk):
-            order_label[int(hit["id"])] = _order_label_text(hit["contract_no"], hit["project_name"])
+                f"SELECT id, order_no, project_name FROM orders WHERE id IN ({holes})", chunk):
+            order_label[int(hit["id"])] = _order_label_text(hit["order_no"], hit["project_name"])
     out: list[dict] = []
     for row in rows:
         oid = own(row)
@@ -782,8 +783,8 @@ def final_contract_rows(conn: sqlite3.Connection, order_id: int) -> list[dict]:
         (int(order_id), FINAL_CONTRACT_KIND))]
     if not rows:
         return []
-    hit = conn.execute("SELECT contract_no, project_name FROM orders WHERE id = ?", (int(order_id),)).fetchone()
-    label = _order_label_text(hit["contract_no"], hit["project_name"]) if hit is not None else ""
+    hit = conn.execute("SELECT order_no, project_name FROM orders WHERE id = ?", (int(order_id),)).fetchone()
+    label = _order_label_text(hit["order_no"], hit["project_name"]) if hit is not None else ""
     table = preview_table()
     return [_shape_file(r, label, table) for r in rows]
 
@@ -821,12 +822,12 @@ def build_overview(conn: sqlite3.Connection, customer_name: str = "", *,
         order_ids = None
         order_no = ""
         if order_id is not None:
-            row = conn.execute("SELECT contract_no, customer FROM orders WHERE id = ?",
+            row = conn.execute("SELECT order_no, customer FROM orders WHERE id = ?",
                                (int(order_id),)).fetchone()
             belongs = row is not None and (not names or str(row["customer"] or "") in names)
             if belongs:
                 order_ids = (int(order_id),)
-                order_no = str(row["contract_no"] or "")
+                order_no = str(row["order_no"] or "")
         filters = LedgerFilter(customer_names=names, order_ids=order_ids, order_no=order_no)
     f = filters
 
@@ -835,13 +836,11 @@ def build_overview(conn: sqlite3.Connection, customer_name: str = "", *,
     orders = _orders(conn, f) if orders is None else [dict(o) for o in orders]
     order = None
     if f.order_no:
-        # 「当前单」精确命中：单号，或单据号（S 打头，小写 s 也认；2026-09-07 单据号与单号一一对应）
-        from bll.store.order_ops import normalize_doc_no
+        # 「当前单」精确命中：订单号（折过再比；2026-10-23 起不再认单据号）
+        from bll.store.order_ops import normalize_order_no
 
-        wanted_doc = normalize_doc_no(f.order_no)
-        order = next((o for o in orders
-                      if str(o.get("contract_no") or "") == f.order_no
-                      or (str(o.get("doc_no") or "") and str(o.get("doc_no") or "") == wanted_doc)), None)
+        wanted = normalize_order_no(f.order_no)
+        order = next((o for o in orders if wanted and str(o.get("order_no") or "") == wanted), None)
     files = _files(conn, f, orders, file_limit())
     sheet_count, last_order_date = _sheet_stats(conn, f)
 

@@ -12,13 +12,83 @@
    `check_dismissals`；`save_check_report` 落库时对着签名表把新行自动标掉。
 3. 被忽略的发现**不算进**阶段角标、流水线的错误闸门与 AI 的核对报告主列表
    ——但三处都要如实带一句「另有 N 条已忽略」，不许当它们不存在。
+4. **任务单出处换过一次写法**（2026-10-23，用户「合同号和任务单号都弃用，只用订单号」）：
+   原先是「任务单 JX260801004.1/楼层编号 A-1」，现在是「生产任务单 JX260801004（第 12 页）/楼层编号 A-1」
+   （`rules.task_sheet_label`）。老签名照逐字比对不上，所以 `apply_dismissals` 另按
+   `task_where_key`（订单号 + 后半截）把老签名认回来，并补登一条新写法的签名（取消忽略时两条一起撤）。
+   代价说在明处：同一单几张分单上同一条规则、同一个楼层编号的发现，老签名忽略了其中一张，就都算忽略了。
 """
 
 from __future__ import annotations
 
+import re
 import sqlite3
 
 _SEVERITY_ZH = {"error": "错误", "warning": "提醒", "info": "说明"}
+
+#: 2026-10-23 之前的任务单出处：「任务单 <任务单号>」+ 可选的「/后半截」
+_OLD_TASK_WHERE = re.compile(r"^任务单 (?P<no>[^/]+)(?P<tail>/.*)?$")
+#: 2026-10-23 起：「生产任务单 <订单号>（第 N 页）」+ 可选的「/后半截」
+_NEW_TASK_WHERE = re.compile(r"^生产任务单 (?P<no>[A-Za-z0-9]+)(?:（第 \d+ 页）)?(?P<tail>/.*)?$")
+
+
+def task_where_key(where: str) -> tuple[str, str] | None:
+    """一条任务单出处 → (订单号, 后半截)：新老两种写法认成同一把钥匙。认不出订单号回 None。"""
+    from bll.store.order_ops import is_order_no, normalize_order_no
+
+    text = str(where or "").strip()
+    m = _NEW_TASK_WHERE.match(text) or _OLD_TASK_WHERE.match(text)
+    if m is None:
+        return None
+    no = m.group("no").strip()
+    if not is_order_no(no):
+        return None
+    return normalize_order_no(no), (m.group("tail") or "")
+
+
+def _legacy_task_signatures(conn: sqlite3.Connection) -> list:
+    """库里老写法（「任务单 …」）的忽略签名。"""
+    return conn.execute(
+        "SELECT rule_id, where_text FROM check_dismissals WHERE where_text LIKE '任务单 %'").fetchall()
+
+
+def _apply_legacy_task_dismissals(conn: sqlite3.Connection, run_id: int) -> int:
+    """按老签名把这一次新写法的任务单发现标成已忽略，并补登新写法的签名。返回标了几条。"""
+    keys = set()
+    for r in _legacy_task_signatures(conn):
+        key = task_where_key(r["where_text"])
+        if key is not None:
+            keys.add((str(r["rule_id"]), key))
+    if not keys:
+        return 0
+    rows = conn.execute(
+        "SELECT id, rule_id, where_text FROM check_findings"
+        " WHERE check_run_id = ? AND dismissed = 0 AND where_text LIKE '生产任务单 %'",
+        (run_id,)).fetchall()
+    hit = [r for r in rows if (str(r["rule_id"]), task_where_key(r["where_text"])) in keys]
+    for r in hit:
+        conn.execute("UPDATE check_findings SET dismissed = 1 WHERE id = ?", (r["id"],))
+        conn.execute(
+            "INSERT INTO check_dismissals(rule_id, where_text)"
+            " SELECT ?, ? WHERE NOT EXISTS("
+            "   SELECT 1 FROM check_dismissals WHERE rule_id = ? AND where_text = ?)",
+            (r["rule_id"], r["where_text"], r["rule_id"], r["where_text"]))
+    return len(hit)
+
+
+def _drop_legacy_task_signatures(conn: sqlite3.Connection, rows) -> None:
+    """取消忽略时，把同一把钥匙的老写法签名一起撤掉（不撤的话下次重跑又被它标回已忽略）。"""
+    keys = set()
+    for r in rows:
+        key = task_where_key(r["where_text"])
+        if key is not None:
+            keys.add((str(r["rule_id"]), key))
+    if not keys:
+        return
+    for old in _legacy_task_signatures(conn):
+        if (str(old["rule_id"]), task_where_key(old["where_text"])) in keys:
+            conn.execute("DELETE FROM check_dismissals WHERE rule_id = ? AND where_text = ?",
+                         (old["rule_id"], old["where_text"]))
 
 
 def dismiss_findings(conn: sqlite3.Connection, ids: list[int]) -> str:
@@ -54,6 +124,7 @@ def restore_findings(conn: sqlite3.Connection, ids: list[int]) -> str:
         conn.execute("UPDATE check_findings SET dismissed = 0 WHERE id = ?", (r["id"],))
         conn.execute("DELETE FROM check_dismissals WHERE rule_id = ? AND where_text = ?",
                      (r["rule_id"], r["where_text"]))
+    _drop_legacy_task_signatures(conn, rows)
     conn.commit()
     return f"已恢复 {len(rows)} 条发现的显示。"
 
@@ -69,7 +140,7 @@ def apply_dismissals(conn: sqlite3.Connection, run_id: int) -> int:
         "   SELECT 1 FROM check_dismissals d"
         "   WHERE d.rule_id = check_findings.rule_id"
         "     AND d.where_text = check_findings.where_text)", (run_id,))
-    return int(cur.rowcount or 0)
+    return int(cur.rowcount or 0) + _apply_legacy_task_dismissals(conn, run_id)
 
 
 def dismissed_count(conn: sqlite3.Connection, run_id: int) -> int:

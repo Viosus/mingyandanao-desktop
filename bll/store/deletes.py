@@ -185,11 +185,15 @@ def delete_files(conn: sqlite3.Connection, file_ids: list[int], *,
 
 
 def delete_order(conn: sqlite3.Connection, order_id: int) -> str:
-    """删一个单号：只删 orders 行，名下的东西全部解绑、不删。"""
-    row = conn.execute("SELECT contract_no FROM orders WHERE id = ?", (int(order_id),)).fetchone()
+    """删一单：只删 orders 行，名下的东西全部解绑、不删。"""
+    from bll.store.order_ops import order_said
+
+    row = conn.execute("SELECT order_no, customer, project_name FROM orders WHERE id = ?",
+                       (int(order_id),)).fetchone()
     if row is None:
-        return "这个合同号已经不在了。"
-    no = str(row["contract_no"] or "")
+        return "这一单已经不在了。"
+    no = str(row["order_no"] or "")
+    said = order_said(dict(row))
     counts = {}
     with conn:
         for table, zh in (("files", "文件"), ("task_sheets", "任务单"),
@@ -202,10 +206,10 @@ def delete_order(conn: sqlite3.Connection, order_id: int) -> str:
                 counts[zh] = int(cur.rowcount)
         from bll.store import changelog
 
-        # 单号删了之后 order_id 就指向空了，日志仍挂这个 id：按单号看历史时能看到「它被删了」
+        # 单删了之后 order_id 就指向空了，日志仍挂这个 id：按这一单看历史时能看到「它被删了」
         changelog.record(conn, action="delete_order", entity_kind="order", entity_id=int(order_id),
-                         order_id=int(order_id), field="合同号", old=no, commit=False)
+                         order_id=int(order_id), field="订单号", old=no or "未提供", commit=False)
         conn.execute("DELETE FROM orders WHERE id = ?", (int(order_id),))
     tail = ("，名下的 " + "、".join(f"{n} 条{zh}" for zh, n in counts.items()) +
             " 已解绑、内容都还在") if counts else ""
-    return f"已删除合同号「{no}」{tail}。"
+    return f"已删除{said}{tail}。"

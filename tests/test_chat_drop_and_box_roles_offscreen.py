@@ -10,7 +10,8 @@
    「只登记档案」那件事（登记、上云、拿 file_id），不解析、不写业务数据。
 2. **解析入库先问挂哪一单**，取消就真的什么都不做（不能悄悄按「不挂单」导进去）。
 3. **结果要说去向**——`result.message` 本来就说了「解析成什么、几行」，缺的一直是
-   「落到哪一单」；合同按自己的合同号另落一单时要点名，不许照「我让它挂哪」说。
+   「落到哪一单」；落到了另外一单（这份文件先前挂过别的单）时要点名，不许照「我让它挂哪」说。
+   2026-10-23 起合同上的合同号不读，合同也挂到选的那一单；这一单的叫法写订单号，没号写「订单号未提供」。
 4. **核对框 1 = 范本、框 2 = 被查**，写在框里；第三个框起不许说成「只跟框 1 比」。
 """
 
@@ -91,10 +92,10 @@ def test_a_scan_still_cannot_be_parsed_but_ai_can_still_read_it(tmp_path):
 def test_the_dialog_defaults_to_the_locked_order_and_never_guesses(tmp_path):
     from ui.widgets.parse_target_dialog import ParseTargetDialog
 
-    orders = [{"id": 7, "contract_no": "LS260920002", "doc_no": "", "project_name": "别家的单"}]
+    orders = [{"id": 7, "order_no": "JX260920002", "project_name": "别家的单"}]
     with_lock = ParseTargetDialog(
         "料单.xls", "老版 Excel", orders=orders,
-        current={"order_id": 3, "order_no": "LS260920001", "project": "歇甲庄村"})
+        current={"order_id": 3, "order_no": "JX260920001", "project": "歇甲庄村"})
     assert with_lock.chosen()[0] == 3
 
     # 没锁定单时**默认先不挂单**，绝不替人从列表里挑一个
@@ -124,12 +125,12 @@ def test_picking_from_the_list_returns_that_order(tmp_path):
 
     dlg = ParseTargetDialog(
         "料单.xls", "老版 Excel",
-        orders=[{"id": 7, "contract_no": "LS260920002", "doc_no": "", "project_name": "歇甲庄村"}],
+        orders=[{"id": 7, "order_no": "JX260920002", "project_name": "歇甲庄村"}],
         current={})
     dlg._pick_btn.setChecked(True)                                   # noqa: SLF001
 
     oid, said = dlg.chosen()
-    assert oid == 7 and "LS260920002" in said
+    assert oid == 7 and "JX260920002" in said
 
 
 def test_cancelling_the_dialog_imports_nothing(tmp_path, monkeypatch):
@@ -168,10 +169,12 @@ def test_the_card_says_where_the_data_landed(tmp_path):
 
     conn = db.connect(str(tmp_path / "c.db"))
     try:
-        conn.execute("INSERT INTO orders(contract_no, customer) VALUES(?,?)",
-                     ("LS260920001", "山东冠鲁"))
+        conn.execute("INSERT INTO orders(order_no, customer) VALUES(?,?)",
+                     ("JX260920001", "山东冠鲁"))
+        conn.execute("INSERT INTO orders(order_no, customer, project_name) VALUES(?,?,?)",
+                     ("", "米兰之窗", "一期"))
         conn.commit()
-        oid = int(conn.execute("SELECT id FROM orders").fetchone()["id"])
+        oid, bare = (int(r["id"]) for r in conn.execute("SELECT id FROM orders ORDER BY id"))
         page = ChatActivity()
         said = page._import_said(                                    # noqa: SLF001
             conn, ImportResult(True, 5, "料单.xls：已入库料单，3 张分表共 75 行。",
@@ -179,34 +182,43 @@ def test_the_card_says_where_the_data_landed(tmp_path):
             "parse", oid, "挂到当前这一单")
 
         assert "75 行" in said                    # 解析成了什么
-        assert "LS260920001" in said              # 到了哪里
+        assert "已归到订单号「JX260920001」名下" in said     # 到了哪里
+        assert "合同号" not in said
+        # 没有订单号的单（2026-10-23 不再出 LS 临时号）：用客户与项目认，写「订单号未提供」，不摆内部编号
+        said = page._import_said(                                    # noqa: SLF001
+            conn, ImportResult(True, 5, "料单.xls：已入库料单，1 张分表共 2 行。",
+                               order_id=bare, parsed=True),
+            "parse", bare, "挂到当前这一单")
+        assert "已归到「米兰之窗 · 一期」这一单（订单号未提供）名下" in said, said
+        assert "内部编号" not in said
     finally:
         conn.close()
 
 
-def test_a_contract_landing_elsewhere_is_named_not_glossed_over(tmp_path):
-    """合同按它自己的合同号另落一单——照「我让它挂哪」说就是报了个假位置。"""
+def test_a_file_landing_elsewhere_is_named_not_glossed_over(tmp_path):
+    """落到了另外一单（这份文件先前挂过别的单，照旧挂在那一单）——照「我让它挂哪」说就是报了个假位置。
+    2026-10-23 起合同上的合同号不读，「合同按自己的合同号另落一单」那种情形没了，点名的口径照旧。"""
     from activity.chat_activity import ChatActivity
     from bll.sources.importer import ImportResult
     from bll.store import db
 
     conn = db.connect(str(tmp_path / "c.db"))
     try:
-        conn.execute("INSERT INTO orders(contract_no, customer) VALUES(?,?)",
-                     ("LS260920001", "山东冠鲁"))
-        conn.execute("INSERT INTO orders(contract_no, customer) VALUES(?,?)",
-                     ("20260814051-1", "山东冠鲁"))
+        conn.execute("INSERT INTO orders(order_no, customer) VALUES(?,?)",
+                     ("JX260920001", "山东冠鲁"))
+        conn.execute("INSERT INTO orders(order_no, customer) VALUES(?,?)",
+                     ("JX260920002", "山东冠鲁"))
         conn.commit()
-        rows = [dict(r) for r in conn.execute("SELECT id, contract_no FROM orders ORDER BY id")]
+        rows = [dict(r) for r in conn.execute("SELECT id, order_no FROM orders ORDER BY id")]
         asked, landed = int(rows[0]["id"]), int(rows[1]["id"])
         page = ChatActivity()
         said = page._import_said(                                    # noqa: SLF001
-            conn, ImportResult(True, 5, "合同.xls：已入库合同「20260814051-1」。",
+            conn, ImportResult(True, 5, "合同.xls：已入库合同，价档 3 行。",
                                order_id=landed, parsed=True),
             "parse", asked, "挂到当前这一单")
 
-        assert "20260814051-1" in said
-        assert "另外的合同号" in said
+        assert "JX260920002" in said
+        assert "另外的单" in said
     finally:
         conn.close()
 

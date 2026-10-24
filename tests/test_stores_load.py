@@ -60,7 +60,7 @@ def _material(has_price=True) -> MaterialList:
 
 def _contract() -> Contract:
     return Contract(
-        contract_no="20260814051-1", supplier="锦绣前程玻璃有限责任公司",
+        supplier="锦绣前程玻璃有限责任公司",
         customer="山东冠鲁百川幕墙有限公司", order_date="2026-08-14",
         delivery_date="2026-09-04",
         price_rows=[ContractPriceRow(product_config="8超白", size_tier="6米以内",
@@ -94,7 +94,7 @@ def _task(task_no="JX260801004.1", page_no=4) -> TaskSheet:
 
 def test_material_list_roundtrip(tmp_path) -> None:
     conn = _conn(tmp_path)
-    oid = stores.upsert_order(conn, contract_no="C-1", customer="某客户")
+    oid = stores.insert_order(conn, customer="某客户")
     stores.save_material_list(conn, _material(), order_id=oid)
     conn.commit()
 
@@ -129,22 +129,19 @@ def test_material_amount_computed(tmp_path) -> None:
 
 def test_contract_roundtrip(tmp_path) -> None:
     conn = _conn(tmp_path)
-    oid = stores.upsert_order(conn, contract_no="20260814051-1")
+    oid = stores.insert_order(conn)
     stores.save_contract(conn, _contract(), order_id=oid)
     conn.commit()
 
     got = stores.load_contract(conn, order_id=oid)
     assert got is not None
-    assert got.contract_no == "20260814051-1"
+    assert not hasattr(got, "contract_no")          # 合同上的合同号 2026-10-23 起不读、不存
     assert got.total_amount == 622384.45
     assert got.deposit == 19000.0
     assert len(got.price_rows) == 1 and got.price_rows[0].unit_price == 370.0
     assert len(got.extra_rows) == 1 and got.extra_rows[0].unit == "米"
     assert "精磨四边" in got.requirements_text
 
-    # 也能按合同号取
-    assert stores.load_contract(conn, contract_no="20260814051-1") is not None
-    assert stores.load_contract(conn, contract_no="不存在") is None
     conn.close()
 
 
@@ -171,7 +168,7 @@ def test_task_sheet_roundtrip(tmp_path) -> None:
 
 def test_check_run_roundtrip(tmp_path) -> None:
     conn = _conn(tmp_path)
-    oid = stores.upsert_order(conn, contract_no="C-9")
+    oid = stores.insert_order(conn)
     report = CheckReport(
         passed=False, summary="核对 10 条规则，发现 2 处错误、1 处提醒。",
         checked_rules=["area-formula", "perimeter-formula"],
@@ -211,7 +208,7 @@ def test_check_run_roundtrip(tmp_path) -> None:
 def test_material_list_import_is_idempotent(tmp_path) -> None:
     """同一份文件重导不长行——原先会成倍增长。"""
     conn = _conn(tmp_path)
-    oid = stores.upsert_order(conn, contract_no="C-1")
+    oid = stores.insert_order(conn)
     for _ in range(3):
         stores.save_material_list(conn, _material(), order_id=oid, file_id=42)
     conn.commit()
@@ -255,9 +252,9 @@ def test_task_sheet_same_no_different_pages_kept(tmp_path) -> None:
 
 def test_contract_import_is_idempotent(tmp_path) -> None:
     conn = _conn(tmp_path)
-    oid = stores.upsert_order(conn, contract_no="20260814051-1")
+    oid = stores.insert_order(conn)
     for _ in range(3):
-        stores.save_contract(conn, _contract(), order_id=oid)
+        stores.save_contract(conn, _contract(), order_id=oid, file_id=42)    # 按文件认身份
     conn.commit()
     assert conn.execute("SELECT COUNT(1) n FROM contracts").fetchone()["n"] == 1
     conn.close()
@@ -268,7 +265,7 @@ def test_contract_import_is_idempotent(tmp_path) -> None:
 def test_backfill_links_task_sheets(tmp_path) -> None:
     """历史任务单按玻璃编号归到订单（原先 order_id 恒 NULL）。"""
     conn = _conn(tmp_path)
-    oid = stores.upsert_order(conn, contract_no="C-1", customer="山东冠鲁")
+    oid = stores.insert_order(conn, customer="山东冠鲁")
     stores.save_material_list(conn, _material(), order_id=oid, file_id=1)
 
     # 这张任务单的楼层编号能对上料单（带「·1孔」修饰，回填时要剥掉）

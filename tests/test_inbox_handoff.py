@@ -5,8 +5,8 @@
 
 锁的：
 - `bll/inbox/handoff`：只带有着落的项（已收到 / 人工填写 / 已确认）；可推断、有冲突、没收到不带；产品明细、尺寸、
-  附件类、返利不带；订单信息那几格（人建合同号时敲的客户简称）不带；按玻璃配置推出来的不带；问卷选项后面那半句
-  「（附位置）」去掉、「其他」不带；人填的照带；第一行是名字、不带合同号；
+  附件类、返利不带；订单信息那几格（人建单时敲的客户简称）不带；按玻璃配置推出来的不带；问卷选项后面那半句
+  「（附位置）」去掉、「其他」不带；人填的照带；第一行是名字、不带订单号（任何号都不带）；
 - 工艺审核：顶上那一句与卡片悬停写着它；有产品、没有一行带尺寸时照实说「没有逐片尺寸」；页签里那一组排在最上面，
   按结论分几组，外协 / 要确认展开、能做收着；
 - 整理页：当前单一换就把那一段放进临时信息（框空着整段放、人写过字摆在前面）；换一单换掉、人动过就不碰、
@@ -41,7 +41,7 @@ def _no_model(monkeypatch):
 
 def _seed(conn, *, customer_short="冠鲁", full="山东冠鲁玻璃有限公司", no="JX260814051") -> int:
     """一单：订单上是客户简称；合同上是需方全称与加工要求；料单两种配置（钢化、中空都只写在配置里）。"""
-    oid = add_order(conn, contract_no=no, customer=customer_short, project="")
+    oid = add_order(conn, order_no=no, customer=customer_short, project="")
     cf = add_file(conn, oid, f"{no}合同.xls", doc_kind="contract")
     add_contract(conn, oid, cf, customer=full, requirements="1、精磨四边\n2、包装：铁架裸片")
     mf = add_file(conn, oid, f"{no}料单.xls", doc_kind="material_list")
@@ -65,7 +65,7 @@ def test_block_carries_what_was_read_from_files_and_typed_by_people(tmp_path) ->
     assert "磨边：精磨四边" in lines and "包装：铁架裸片" in lines
     assert "运输：我司送货" in lines, "人填的照带，问卷选项后面「（附位置）」去掉"
     assert "送货地址：淄博市张店区" in lines
-    assert "JX260814051" not in block, "不带合同号（会被当成原文里写着的合同号印到合同上）"
+    assert "JX260814051" not in block, "不带订单号（会被当成原文里写着的号印到合同上）"
     # 按玻璃配置推出来的不带（「6钢+12A+6钢」→ 加工中空、钢化全钢）；产品明细 / 尺寸（计数）不带
     labels = {ln.split("：", 1)[0] for ln in lines[1:]}
     assert not labels & {"加工", "钢化", "产品明细", "尺寸", "是否有返利"}
@@ -125,7 +125,7 @@ def test_products_without_sizes_say_so_instead_of_vanishing(tmp_path) -> None:
     assert "工艺审核：没有逐片尺寸" in res.summary()
     assert pr.review_said(res.review)["结论"] == "没有逐片尺寸"
     # 没有产品就没有这一组（照旧）
-    bare = add_order(conn, contract_no="JX260814052")
+    bare = add_order(conn, order_no="JX260814052")
     assert service.evaluate(conn, bare, model_evidence=[], plant={}).review is None
 
 

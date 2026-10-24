@@ -204,7 +204,7 @@ def test_stop_clears_the_queue(board):
 # ---------------------------------------------------------------- 卡片
 
 def test_folder_card_carries_the_chip_but_copy_values_do_not():
-    o = {"id": 7, "contract_no": "JX1", "customer": "甲", "project_name": "乙", "order_date": "2026-09-28"}
+    o = {"id": 7, "order_no": "JX260928001", "customer": "甲", "project_name": "乙", "order_date": "2026-09-28"}
     plain = ct.folder_card(o)
     card = ct.folder_card(o, inbox=("缺 3 项", "warn", "收件：收到 10、没收到 3"))
     assert (card.status, card.status_level) == ("缺 3 项", "warn")
@@ -219,7 +219,7 @@ def test_the_chip_is_painted_beside_the_more_button_and_the_date_gives_way():
     """状态片画在页脚右侧、「···」左边；日期那一格让出这一截；画得出来、换成别的状态只重画那一张。"""
     from ui.widgets.card_grid import CardGridView
 
-    o = {"id": 7, "contract_no": "JX1", "customer": "甲", "project_name": "乙", "order_date": "2026-09-28"}
+    o = {"id": 7, "order_no": "JX260928001", "customer": "甲", "project_name": "乙", "order_date": "2026-09-28"}
     view = CardGridView(kind="folder")
     view.resize(640, 400)
     view.show()

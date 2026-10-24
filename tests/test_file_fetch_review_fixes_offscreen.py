@@ -216,7 +216,7 @@ def test_a_dirty_list_layer_takes_the_full_refresh(monkeypatch, tmp_path):
     page.mark_folders_dirty()                                       # 别的页报了「阶段变了」
     refreshes = _spy_refresh(monkeypatch, page)
     said = page.enter_folder(ids["A"])
-    assert "已打开合同号「JX-A」的文件夹" in said
+    assert "已打开订单号「JX-A」的文件夹" in said
     assert refreshes == [1], "标了「变了」：照旧整页刷新"
     assert not page._folders_dirty                                  # noqa: SLF001
 

@@ -151,51 +151,98 @@ def material_notes(conn: sqlite3.Connection,
     return out
 
 
-#: 任务单单头列（导出任务单与导出台账共用）
+#: 任务单单头列（导出任务单与导出台账共用）。
+#: **2026-10-23 只用订单号**（用户「把合同号和任务单号都弃用，只用订单号」）：不再有「任务单号」一列，
+#: 第一列是**订单号**（挂着的那一单的订单号；没挂单时取任务单号去掉分单序，`order_ops.normalize_order_no`），
+#: 一单分几张任务单时靠「分单序」（任务单号末尾 `.n` 的那个数，这一张单据上印着的数据）分得开。
+#: `order_no` / `split` 两列不在库里，由 `_task_sheet_tables` 算出来；SELECT 只取库里有的列（`_TS_DB_COLUMNS`）
 _TS_HEAD_COLUMNS = (
-    ("task_no", "任务单号"), ("quality_grade", "质量等级"), ("customer", "客户名称"),
+    ("order_no", "订单号"), ("split", "分单序"), ("quality_grade", "质量等级"), ("customer", "客户名称"),
     ("project_name", "项目名称"), ("salesman", "业务员"), ("order_date", "制单日期"),
     ("delivery_date", "交货日期"), ("packaging", "包装方式"),
     ("product_name", "产品名称"), ("total_qty", "数量"), ("total_area_m2", "面积㎡"),
     ("process_flow", "工艺流程"), ("remark_raw", "备注/加工要求"),
 )
-#: 任务单明细列：逐片的加工要求（`process_req`）以前完全不导
+#: 单头列里不是库里的列（算出来的）
+_TS_DERIVED = frozenset({"order_no", "split", "process_flow"})
+#: 任务单明细列：逐片的加工要求（`process_req`）以前完全不导。头两列同单头（订单号 + 分单序），连得回是哪一张
 _TS_LINE_COLUMNS = (
-    ("task_no", "任务单号"), ("seq", "订序"), ("glass_no", "楼层编号"),
+    ("order_no", "订单号"), ("split", "分单序"), ("seq", "订序"), ("glass_no", "楼层编号"),
     ("width_mm", "宽(mm)"), ("height_mm", "高(mm)"), ("qty", "数量"),
     ("area_m2", "面积㎡"), ("perimeter_m", "周长m"),
     ("process_req", "加工要求"), ("flow_card", "流程卡"),
 )
-#: 订单头列（台账导出用；**没有金额列**——台账走接单页，不分权限）
+#: 订单头列（台账导出用；**没有金额列**——台账走接单页，不分权限）。2026-10-23 起第一列是订单号
 _ORDER_COLUMNS = (
-    ("contract_no", "合同号"), ("customer", "客户名称"), ("project_name", "项目名称"),
+    ("order_no", "订单号"), ("customer", "客户名称"), ("project_name", "项目名称"),
     ("status", "状态"), ("order_date", "下单日期"), ("delivery_date", "交货日期"),
     ("created_at", "入库时间"),
 )
 
 
+def _split_of(task_no) -> str:
+    """任务单号末尾的分单序（`JX260801004.2` → `2`）；没有就空串。是单据上印着的数据，不是号。"""
+    import re
+
+    got = re.search(r"\.(\d+)\s*$", str(task_no or ""))
+    return got.group(1) if got else ""
+
+
+def _sheet_order_no(task_no, linked: str) -> str:
+    """一张任务单的订单号：挂着的那一单的订单号优先；没挂单时任务单号去掉分单序后是订单号的形态就用它；
+    都没有写「未提供」（铁律 3）。"""
+    from bll.store import order_ops
+
+    if str(linked or "").strip():
+        return str(linked).strip()
+    no = order_ops.normalize_order_no(task_no)
+    return no if order_ops.is_order_no(no) else order_ops.NO_ORDER_NO
+
+
 def _task_sheet_tables(conn: sqlite3.Connection, where: str,
                        params: list) -> tuple[list[dict], list[dict]]:
     """任务单单头 + 明细行。`where` 形如 " WHERE ..."（可空）。"""
-    select = ", ".join(c[0] for c in _TS_HEAD_COLUMNS if c[0] != "process_flow")
+    select = ", ".join(c[0] for c in _TS_HEAD_COLUMNS if c[0] not in _TS_DERIVED)
     rows = [dict(r) for r in conn.execute(
-        f"SELECT id, order_id, process_flow_json, {select}"
+        f"SELECT id, order_id, task_no, process_flow_json, {select}"
         f" FROM task_sheets{where} ORDER BY task_no",
         params)]
+    linked = _linked_order_nos(conn, {r.get("order_id") for r in rows})
+    by_id: dict[int, dict] = {}
     for row in rows:
         row["sheet_name"] = "任务单"
         row["process_flow"] = _flow_text(row.pop("process_flow_json", ""))
+        row["order_no"] = _sheet_order_no(row.get("task_no"), linked.get(row.get("order_id"), ""))
+        row["split"] = _split_of(row.get("task_no"))
+        by_id[int(row["id"])] = row
 
     ids = [r["id"] for r in rows]
     lines: list[dict] = []
     for chunk in _chunks(ids, 400):        # SQLite 变量数有上限，分批取
         holes = ",".join("?" * len(chunk))
         lines += [dict(r) for r in conn.execute(
-            "SELECT t.task_no, l.seq, l.glass_no, l.width_mm, l.height_mm, l.qty,"
+            "SELECT l.task_sheet_id, t.task_no, l.seq, l.glass_no, l.width_mm, l.height_mm, l.qty,"
             " l.area_m2, l.perimeter_m, l.process_req, l.flow_card"
             " FROM task_lines l JOIN task_sheets t ON t.id = l.task_sheet_id"
             f" WHERE l.task_sheet_id IN ({holes}) ORDER BY t.task_no, l.seq", chunk)]
+    for line in lines:
+        head = by_id.get(int(line.get("task_sheet_id") or 0)) or {}
+        line["order_no"] = head.get("order_no") or _sheet_order_no(line.get("task_no"), "")
+        line["split"] = head.get("split") if head else _split_of(line.get("task_no"))
     return rows, lines
+
+
+def _linked_order_nos(conn: sqlite3.Connection, order_ids) -> dict:
+    """{order_id: 那一单的订单号}（没号的不在里面）。"""
+    ids = sorted(int(i) for i in order_ids if i is not None)
+    out: dict = {}
+    for chunk in _chunks(ids, 400):
+        holes = ",".join("?" * len(chunk))
+        for r in conn.execute(f"SELECT id, order_no FROM orders WHERE id IN ({holes})", chunk):
+            no = str(r["order_no"] or "").strip()
+            if no:
+                out[int(r["id"])] = no
+    return out
 
 
 def _sole_order_of_rows(rows: list[dict]) -> int | None:
@@ -224,6 +271,7 @@ def export_task_sheets(
     where = " WHERE 1 = 1" + limits.order_id_clause("order_id")   # 只看已确认文件夹的账号（2026-10-20）
     params: list = []
     if keyword:
+        # 关键词照旧也比任务单号那一列：那是单据上印着的字（2026-10-23 起它不再是一个号，不当检索字段摆出来）
         where += " AND (task_no LIKE ? OR customer LIKE ? OR project_name LIKE ?)"
         params = [f"%{keyword}%"] * 3
 
@@ -289,6 +337,10 @@ def export_ledger(
     orders = [dict(r) for r in conn.execute(
         "SELECT " + ", ".join(c[0] for c in _ORDER_COLUMNS) +
         f" FROM orders{where} ORDER BY order_date DESC, id DESC", params)]
+    from bll.store.order_ops import order_no_text
+
+    for o in orders:
+        o["order_no"] = order_no_text(o)          # 没号写「未提供」（铁律 3）
 
     if not rows and not orders:
         raise ValueError("台账上没有可导出的单据")

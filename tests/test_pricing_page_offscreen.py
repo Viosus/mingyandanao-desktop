@@ -49,7 +49,7 @@ def db(monkeypatch, tmp_path):
 
 def _seed(db_path, *, with_price=True, bad_line=False):
     conn = db_mod.connect(db_path)
-    conn.execute("INSERT INTO orders(contract_no, customer) VALUES('HT001','山东冠鲁')")
+    conn.execute("INSERT INTO orders(order_no, customer) VALUES('JX260801001','山东冠鲁')")
     conn.execute("INSERT INTO material_lists(order_id, project_name) VALUES(1,'歇甲庄')")
     conn.execute(
         "INSERT INTO material_lines(material_list_id, glass_no, product_config,"
@@ -170,7 +170,7 @@ def test_an_order_opens_as_a_quote_with_the_total_in_the_corner(db):
     assert said == "已打开报价页的「报价」。"
     assert wb._total.text() == "512.00 元"                 # noqa: SLF001
     assert wb._confirm_count.text() == "1/1 已确认", "订单料单每一格都是原件"   # noqa: SLF001
-    assert wb._customer.text() == "山东冠鲁" and wb._title.text() == "HT001"   # noqa: SLF001
+    assert wb._customer.text() == "山东冠鲁" and wb._title.text() == "JX260801001"   # noqa: SLF001
     assert "1-1" in wb._item_list.item(0).text() and "512.00" in wb._item_list.item(0).text()   # noqa: SLF001
 
 
@@ -384,8 +384,9 @@ def test_return_to_orders_export_flow(db):
     assert page._bar._alt_signal == "finish_return"           # noqa: SLF001
     assert page._bar._text.text() == ""                       # noqa: SLF001 - 键上的字就是说明
     said = page.finish_and_return()
-    assert "回资源页" in said and jumps == [("orders", {"order_no": "HT001", "focus": "export",
-                                                        "doc": "order"})]
+    # 2026-10-23：回资源页按这一单的 id 交接（订单号可能是空的），话里说订单号
+    assert "回资源页" in said and "订单号「JX260801001」" in said
+    assert jumps == [("orders", {"order_id": 1, "focus": "export", "doc": "order"})]
     conn = db_mod.connect(db)
     assert conn.execute("SELECT COUNT(*) FROM quotes").fetchone()[0] == 1   # 自动存了一版
     conn.close()
@@ -401,7 +402,7 @@ def test_return_remembers_whether_it_was_the_order_or_the_contract(db):
     page.navigate.connect(lambda p, q: jumps.append((p, q)))
     said = page.finish_and_return()
     assert "的合同" in said
-    assert jumps == [("orders", {"order_no": "HT001", "focus": "export", "doc": "contract"})]
+    assert jumps == [("orders", {"order_id": 1, "focus": "export", "doc": "contract"})]
 
 
 # ---------------------------------------------------------------- 权限与老调用

@@ -115,7 +115,7 @@ def lib(tmp_path):
     for key, no, status in (("ok", "JX-OK", "confirmed"), ("draft", "JX-DRAFT", "draft"),
                             ("quoted", "JX-QUOTED", "quoted")):
         ids[key] = conn.execute(
-            "INSERT INTO orders(contract_no, customer, project_name, status, order_date) VALUES(?,?,?,?,?)",
+            "INSERT INTO orders(order_no, customer, project_name, status, order_date) VALUES(?,?,?,?,?)",
             (no, "甲客户", f"项目{key}", status, "2026-10-01")).lastrowid
     files = {}
     for key, oid in (("ok", ids["ok"]), ("draft", ids["draft"]), ("loose", None)):
@@ -179,16 +179,16 @@ def test_pickers_task_sheets_and_counts(lib, as_user):
 
 
 def test_finding_an_order_by_number_says_why(lib, as_user):
-    from bll.store.order_ops import find_order_by_any_no, find_order, missing_order_said
+    from bll.store.order_ops import find_order, find_visible_order, missing_order_said
 
     conn, ids, _files = lib
     as_user(LIMITED)
-    assert find_order_by_any_no(conn, "JX-OK")["id"] == ids["ok"]
-    assert find_order_by_any_no(conn, "JX-DRAFT") is None
+    assert find_visible_order(conn, "JX-OK")["id"] == ids["ok"]
+    assert find_visible_order(conn, "JX-DRAFT") is None
     assert find_order(conn, "JX-DRAFT") is not None, "查重那一个不筛"
     assert missing_order_said(conn, "JX-DRAFT") == \
-        "合同号或单据号「JX-DRAFT」那一单不在你能看的范围里（只看已确认的订单文件夹）"
-    assert missing_order_said(conn, "JX-NONE", "。") == "没有找到合同号或单据号「JX-NONE」。"
+        "订单号「JX-DRAFT」那一单不在你能看的范围里（只看已确认的订单文件夹）"
+    assert missing_order_said(conn, "JX-NONE", "。") == "没有找到订单号「JX-NONE」。"
 
 
 def test_ai_tools_follow_the_limit(lib, as_user):
@@ -205,9 +205,9 @@ def test_ai_tools_follow_the_limit(lib, as_user):
     listed = json.dumps(recent, ensure_ascii=False)
     assert "draft料单" not in listed and "loose料单" not in listed and "ok料单" in listed
     assert "不在你能看的范围里" in tools._update_order_field(
-        conn, {"contract_no": "JX-DRAFT", "field": "project_name", "value": "改"})
+        conn, {"order_no": "JX-DRAFT", "field": "project_name", "value": "改"})
     assert "T-DRAFT" not in tools._query_task_sheets(conn, {"keyword": "T-"})
-    assert tools._get_task_sheet(conn, {"task_no": "T-DRAFT"}).startswith("没有找到任务单")
+    assert "T-DRAFT" not in tools._get_task_sheet(conn, {"order_no": "JX-DRAFT"})
 
 
 def test_quick_search_follows_the_limit(lib, as_user):
@@ -229,10 +229,10 @@ def test_creating_a_folder_is_refused(lib, as_user):
     conn, _ids, _files = lib
     as_user(LIMITED)
     with pytest.raises(ValueError, match="只看已确认的订单文件夹，不能新建"):
-        order_ops.create_order(conn, customer="甲客户", contract_no="LS-NEW")
-    assert conn.execute("SELECT COUNT(*) FROM orders WHERE contract_no = 'LS-NEW'").fetchone()[0] == 0
+        order_ops.create_order(conn, customer="甲客户", order_no="JX261001001")
+    assert conn.execute("SELECT COUNT(*) FROM orders WHERE order_no = 'JX261001001'").fetchone()[0] == 0
     as_user(FREE)
-    order_ops.create_order(conn, customer="甲客户", contract_no="LS-NEW")
+    order_ops.create_order(conn, customer="甲客户", order_no="JX261001001")
 
 
 # ---------------------------------------------------------------- 界面

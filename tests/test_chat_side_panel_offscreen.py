@@ -101,7 +101,7 @@ def test_empty_db_is_a_bare_fact(db):
 def test_context_shows_current_order_and_stage(db):
     conn = db_mod.connect(db)
     conn.execute(
-        "INSERT INTO orders(contract_no, customer) VALUES('HT001','山东冠鲁')")
+        "INSERT INTO orders(order_no, customer) VALUES('JX260001001','山东冠鲁')")
     conn.commit()
     conn.close()
 
@@ -111,7 +111,7 @@ def test_context_shows_current_order_and_stage(db):
     from ui.widgets.flow_label import FlowLabel
 
     texts = " ".join(w.text() for w in panel.findChildren(FlowLabel) if w.text())
-    assert "山东冠鲁" in texts and "HT001" in texts
+    assert "山东冠鲁" in texts and "JX260001001" in texts
     assert "当前：" in texts               # 阶段摘要
 
     # 只剩打开这一单的那颗；阶段摘要下面那颗「下一步」（next_hint，同阶段底栏）删了（铁律 12）
@@ -120,17 +120,23 @@ def test_context_shows_current_order_and_stage(db):
 
 
 def test_context_jump_carries_the_order(db):
+    """跳过去按订单 id 进那一单的文件夹（2026-10-23：没有订单号的单按号当关键词就找不着）。"""
     conn = db_mod.connect(db)
-    conn.execute("INSERT INTO orders(contract_no, customer) VALUES('HT001','冠鲁')")
+    oid = int(conn.execute("INSERT INTO orders(order_no, customer) VALUES('','冠鲁')").lastrowid)
     conn.commit()
     conn.close()
 
     panel = ChatSidePanel()
     panel.set_pinned(True)      # v0.4.1：手动展开（不再有自动展开）
+
+    from ui.widgets.flow_label import FlowLabel
+
+    texts = " ".join(w.text() for w in panel.findChildren(FlowLabel) if w.text())
+    assert "订单号：未提供" in texts and "合同号" not in texts
     got: list[tuple] = []
     panel.navigate.connect(lambda p, q: got.append((p, q)))
     next(b for b in _buttons(panel) if b.text() == "看这一单的台账").click()
-    assert got == [("orders", {"keyword": "HT001"})]
+    assert got == [("orders", {"order_id": oid, "focus": "folder"})]
 
 
 # ---------------------------------------------------------------- 快捷动作（2026-10-08 删了）

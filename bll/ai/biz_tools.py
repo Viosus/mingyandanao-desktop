@@ -138,20 +138,18 @@ def _price_ok() -> bool:
 
 
 def _find_order(conn, args: dict) -> tuple[dict | None, str]:
-    """按合同号或单据号找一单：(订单, 找不到时那一句)。"""
-    from bll.store.order_ops import find_order_by_any_no, missing_order_said
+    """按订单号（还没有订单号的单按 order_id）找一单：(订单, 找不到时那一句)。判据在 `tools.find_order_arg`
+    （2026-10-23 只用订单号）。"""
+    from bll.ai.tools import find_order_arg
 
-    text = str(args.get("order_no") or "").strip()
-    if not text:
-        return None, "参数缺失：order_no（合同号或单据号）"
-    order = find_order_by_any_no(conn, text)
-    if order is None:
-        return None, missing_order_said(conn, text, "")
-    return order, ""
+    return find_order_arg(conn, args)
 
 
 def _order_label(order: dict) -> str:
-    return str(order.get("contract_no") or order.get("doc_no") or f"订单 {order.get('id')}")
+    """说到这一单时的叫法：「订单号「JX…」」，没号的用客户与项目认（`order_ops.order_said`）。"""
+    from bll.store.order_ops import order_said
+
+    return order_said(order)
 
 
 # ================================================================ 待办（手写的那一源）
@@ -419,7 +417,7 @@ _INBOX_SIZE_ROWS = 60
 
 
 def inbox_status(conn, args: dict) -> str:
-    """一单的收件核对结论（只读、零模型）。args：order_no（合同号或单据号）。"""
+    """一单的收件核对结论（只读、零模型）。args：order_no（订单号；还没有订单号的单给 order_id）。"""
     from bll.inbox import policy, service
     from bll.inbox.checklist import INFERRED, STATUS_ZH
 
@@ -429,9 +427,9 @@ def inbox_status(conn, args: dict) -> str:
     oid = int(order["id"])
     res = service.evaluate(conn, oid, rules=policy.load(conn))
     if res is None:
-        return f"没有找到合同号或单据号「{args.get('order_no')}」"
+        return f"没有找到{_order_label(order)}"
     chip, _level = res.chip()
-    out: dict = {"合同号": _s(order.get("contract_no")), "单据号": _s(order.get("doc_no")),
+    out: dict = {"订单号": _s(order.get("order_no")), "订单 id": oid,
                  "客户": _s(order.get("customer")), "项目": _s(order.get("project_name")),
                  "文件夹里的文件": len(res.files or []),
                  "结论": res.summary(), "卡片上写的": chip or "未提供"}
@@ -502,7 +500,7 @@ def _quote_for(conn, args: dict):
             return order, None, f"没有编号为 {book_id} 的价目表"
     quote = engine.quote_for_order(conn, int(order["id"]), price_book_id=book_id)
     if quote.material_list_id is None or not quote.lines:
-        return order, None, f"合同号「{_order_label(order)}」还没有料单明细，没法报价"
+        return order, None, f"{_order_label(order)}还没有料单明细，没法报价"
     return order, quote, ""
 
 
@@ -528,7 +526,7 @@ def _quote_dict(conn, order: dict, quote) -> dict:
                         "加价元": _n(ln.extra_amount), "金额元": _n(ln.amount)})
         rows.append(row)
     bad = len(quote.needs_input_lines)
-    out: dict = {"合同号": _s(order.get("contract_no")), "价目表": _book_name(conn, quote),
+    out: dict = {"订单号": _s(order.get("order_no")), "价目表": _book_name(conn, quote),
                  "行数": len(quote.lines), "算不出的行": bad, "明细": rows}
     if len(quote.lines) > _MAX_ROWS:
         out["没列出的"] = f"还有 {len(quote.lines) - _MAX_ROWS} 行没列出来（合计照全部行算）"
@@ -546,7 +544,8 @@ def _quote_dict(conn, order: dict, quote) -> dict:
 
 
 def quote_preview(conn, args: dict) -> str:
-    """按报价页的算法算一遍这一单的报价，不存（只读）。args：order_no（必填）、book_id（可空，不给按报价页的挑法）。"""
+    """按报价页的算法算一遍这一单的报价，不存（只读）。args：order_no（订单号；没号的单给 order_id）、
+    book_id（可空，不给按报价页的挑法）。"""
     deny = _price_allowed()
     if deny:
         return deny
@@ -577,7 +576,7 @@ def _quote_knowledge(conn, order: dict, quote) -> str:
 
 
 def quote_save(conn, args: dict) -> str:
-    """算出这一单的报价并存一版（写）。args：order_no（必填）、book_id（可空）。"""
+    """算出这一单的报价并存一版（写）。args：order_no（订单号；没号的单给 order_id）、book_id（可空）。"""
     from bll.pricing.engine import save_quote_versioned
 
     deny = _price_allowed()
@@ -590,9 +589,9 @@ def quote_save(conn, args: dict) -> str:
     bad = len(quote.needs_input_lines)
     label = _order_label(order)
     if bad:
-        return (f"合同号「{label}」已存为第 {version} 版报价：共 {len(quote.lines)} 行，"
+        return (f"{label}已存为第 {version} 版报价：共 {len(quote.lines)} 行，"
                 f"其中 {bad} 行算不出价，合计未给出。")
-    return (f"合同号「{label}」已存为第 {version} 版报价：共 {len(quote.lines)} 行，"
+    return (f"{label}已存为第 {version} 版报价：共 {len(quote.lines)} 行，"
             f"合计面积 {_n(quote.total_area_m2)} ㎡，合计金额 {_n(quote.total_amount)} 元。")
 
 
@@ -604,7 +603,7 @@ def preview_quote_save(conn, args: dict) -> list[str]:
         row = conn.execute("SELECT COALESCE(MAX(version), 0) AS v FROM quotes WHERE order_id = ?",
                            (int(order["id"]),)).fetchone()
         version = int(row[0]) + 1
-        line = (f"动的是：给合同号「{_order_label(order)}」存一版报价（第 {version} 版，"
+        line = (f"动的是：给{_order_label(order)}存一版报价（第 {version} 版，"
                 f"按「{_book_name(conn, quote)}」算，共 {len(quote.lines)} 行")
         bad = len(quote.needs_input_lines)
         if bad:

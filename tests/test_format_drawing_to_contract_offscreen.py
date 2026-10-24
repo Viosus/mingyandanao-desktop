@@ -130,7 +130,8 @@ def test_the_model_is_told_which_lines_are_the_piece_list(tmp_path, monkeypatch)
     ai_form.fill_doc_form(c, "contract")
     assert "来自 **CAD 图纸**" in seen["prompt"]
     assert "glass_no / qty / width_mm / height_mm / product_config" in seen["prompt"]
-    assert "合同号、单价、金额、定金、提货方式一律 null" in seen["prompt"]
+    assert "单价、金额、定金、提货方式一律 null" in seen["prompt"]
+    assert '"contract_no"' not in seen["prompt"], "合同号不问模型（2026-10-23：那一格程序填订单号）"
     # 不是图纸的原文不许带这几条
     head, _keys = ai_form._prompt("加工承揽合同", None, drawing=False)   # noqa: SLF001
     assert "CAD 图纸" not in head

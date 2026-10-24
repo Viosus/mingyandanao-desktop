@@ -125,10 +125,10 @@ def _seed_order(no: str, customer: str = "米兰之窗", project: str = "返回�
 
     conn = db.connect()
     try:
-        conn.execute("INSERT INTO orders(contract_no, customer, project_name, order_date) "
+        conn.execute("INSERT INTO orders(order_no, customer, project_name, order_date) "
                      "VALUES(?,?,?,?)", (no, customer, project, "2026-09-25"))
         conn.commit()
-        row = conn.execute("SELECT id FROM orders WHERE contract_no = ?", (no,)).fetchone()
+        row = conn.execute("SELECT id FROM orders WHERE order_no = ?", (no,)).fetchone()
         return int(row["id"])
     finally:
         conn.close()

@@ -147,15 +147,16 @@ def _seed_shot_demo() -> bool:
     try:
         if conn.execute("SELECT COUNT(*) AS n FROM orders").fetchone()["n"]:
             return False
-        demo = (("JX-DEMO-01", "演示客户甲", "演示项目一期（A地块）", "2026-09-20", "quoted"),
-                ("JX-DEMO-02", "演示客户乙", "演示幕墙工程", "2026-09-18", "confirmed"),
-                ("LS-DEMO-03", "演示客户丙", "", "2026-09-15", "draft"),
-                ("JX-DEMO-04", "演示客户丁", "演示广场玻璃改造工程", "2026-08-28", "delivered"),
-                ("JX-DEMO-05", "演示客户戊", "演示大厦", "2026-08-10", "closed"))
+        # 2026-10-23 只用订单号：演示单写在 order_no（ERP 的 JX 号形态），丙那一单还没有号（界面写「未提供」）
+        demo = (("JX260920001", "演示客户甲", "演示项目一期（A地块）", "2026-09-20", "quoted"),
+                ("JX260918002", "演示客户乙", "演示幕墙工程", "2026-09-18", "confirmed"),
+                ("", "演示客户丙", "", "2026-09-15", "draft"),
+                ("JX260828004", "演示客户丁", "演示广场玻璃改造工程", "2026-08-28", "delivered"),
+                ("JX260810005", "演示客户戊", "演示大厦", "2026-08-10", "closed"))
         for no, customer, project, order_date, status in demo:
-            conn.execute("INSERT INTO orders(contract_no, customer, project_name, order_date, status)"
+            conn.execute("INSERT INTO orders(order_no, customer, project_name, order_date, status)"
                          " VALUES(?,?,?,?,?)", (no, customer, project, order_date, status))
-        oid = conn.execute("SELECT id FROM orders WHERE contract_no = 'JX-DEMO-01'").fetchone()["id"]
+        oid = conn.execute("SELECT id FROM orders WHERE order_no = 'JX260920001'").fetchone()["id"]
         for name, kind, mtime in (("演示合同.pdf", "contract", 1790000000.0),
                                   ("演示料单.xls", "material_list", 1789000000.0),
                                   ("演示编号图.dwg", "drawing", None)):
@@ -389,6 +390,7 @@ def _isolate_db_for_selftest() -> str:
     口径照 `tests/conftest.py::_isolate_real_database`（那条注释记的是同类事故：测试把
     24 条记录写进了开发机真库）。自检要验的是「每一页建得起来、QSS 加载得上、菜单弹得出来」，
     这些在空库上一样验得到，不需要真数据。
+    （2026-10-23 只用订单号之后资源页刷新那条补号的写操作删了；隔离照旧——别的页面与将来的改动照样可能写库。）
     """
     import shutil
     import tempfile

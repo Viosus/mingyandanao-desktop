@@ -446,11 +446,11 @@ def test_run_import_mirrors_the_page_context_and_feeds_the_sink(app, monkeypatch
 
     seen: dict = {}
 
-    def fake_import(conn, paths, *, customer="", order_id=None, order_no="", progress=None):
-        seen.update(paths=list(paths), customer=customer, order_id=order_id, order_no=order_no)
+    def fake_import(conn, paths, *, customer="", order_id=None, progress=None):
+        seen.update(paths=list(paths), customer=customer, order_id=order_id)
         progress(5, 10, "料单.xls")
         progress(10, 10, "料单.xls")
-        return [], f"已处理 {len(paths)} 份文件，已归到合同号「{order_no}」名下。", True
+        return [], f"已处理 {len(paths)} 份文件，已归到第 {order_id} 单名下。", True
 
     monkeypatch.setattr(importer, "import_paths", fake_import)
     page = _Page()
@@ -459,17 +459,18 @@ def test_run_import_mirrors_the_page_context_and_feeds_the_sink(app, monkeypatch
                             ctx={"customer": "河北金昌达", "order_id": 7, "order_no": "JX-7"},
                             label="正在上传",
                             on_done=lambda results, said, parsed: outcome.append((results, said, parsed)))
-    assert seen == {"paths": ["D:/x/料单.xls"], "customer": "河北金昌达", "order_id": 7, "order_no": "JX-7"}
+    # 订单号不再交给导入（2026-10-23：那句话按 order_id 说是哪一单，订单号可能是空的）
+    assert seen == {"paths": ["D:/x/料单.xls"], "customer": "河北金昌达", "order_id": 7}
     assert page.sink == [(5, 10, "料单.xls"), (10, 10, "料单.xls")]
     assert page.cleared == 1
-    assert outcome == [([], "已处理 1 份文件，已归到合同号「JX-7」名下。", True)]
+    assert outcome == [([], "已处理 1 份文件，已归到第 7 单名下。", True)]
 
 
 def test_run_import_does_not_force_progress_on_a_stub_that_does_not_take_it(app, monkeypatch):
     """既有用例的 fake_import 不认 progress（test_check_cloud_folder_offscreen）：不硬塞，导入照跑。"""
     from activity import upload_tasks
 
-    def fake_import(conn, paths, *, customer="", order_id=None, order_no=""):
+    def fake_import(conn, paths, *, customer="", order_id=None):
         return [], "老式假件也跑完了", False
 
     monkeypatch.setattr(importer, "import_paths", fake_import)
@@ -580,7 +581,7 @@ def test_orders_page_import_runs_off_the_gui_thread_and_reports_in_the_footer(
     monkeypatch.setattr(upload_tasks, "SYNC", False)
     _temp_db(monkeypatch, tmp_path, "orders.db")
 
-    def fake_import(conn, paths, *, customer="", order_id=None, order_no="", progress=None):
+    def fake_import(conn, paths, *, customer="", order_id=None, progress=None):
         time.sleep(0.05)
         progress(4, 8, "料单.xls")
         time.sleep(0.05)
@@ -699,7 +700,7 @@ def test_format_page_fetches_a_cloud_file_off_the_gui_thread_then_opens_it(
 def test_format_page_saves_products_into_the_order_off_the_gui_thread(
         app, monkeypatch, tmp_path, no_slot_errors):
     """格式页「存进本单（云文件夹）」：登记 + 上云（`stores.register_export`）跑在线程上，
-    立刻回「已开始…」，跑完提示条写「N 份已存进合同号「…」名下并上云」。"""
+    立刻回「已开始…」，跑完提示条写「N 份已存进订单号「…」名下并上云」。"""
     import time
 
     from bll.store import stores
@@ -733,7 +734,7 @@ def test_format_page_saves_products_into_the_order_off_the_gui_thread(
     assert page._hint.text() == said                             # noqa: SLF001
     assert upload_tasks.live_tasks(), "任务没起来（还是在界面线程上同步跑的）"
     _pump_until_idle(app)
-    assert "1 份已存进合同号「JX-7」名下并上云" in page._hint.text()   # noqa: SLF001
+    assert "1 份已存进订单号「JX-7」名下并上云" in page._hint.text()   # noqa: SLF001
     assert seen and seen[-1][:3] == (100, 100, out.name) and all(on for *_x, on in seen), seen
     assert ps.progress_showing(footer) is False
 
@@ -756,12 +757,12 @@ def test_check_page_import_runs_off_the_gui_thread_then_reruns_the_check(
         def __init__(self, oid):
             self.order_id = oid
 
-    def fake_import(conn, paths, *, customer="", order_id=None, order_no="", progress=None):
+    def fake_import(conn, paths, *, customer="", order_id=None, progress=None):
         time.sleep(0.05)
         progress(4, 8, "料单.xls")
         time.sleep(0.05)
         progress(8, 8, "料单.xls")
-        return [_Res(order_id)], f"已处理 {len(paths)} 份文件，已归到合同号「{order_no}」名下。", True
+        return [_Res(order_id)], f"已处理 {len(paths)} 份文件，已归到第 {order_id} 单名下。", True
 
     monkeypatch.setattr(importer, "import_paths", fake_import)
     page = CheckActivity()

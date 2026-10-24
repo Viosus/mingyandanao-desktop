@@ -329,8 +329,10 @@ def proposed_said(conn: sqlite3.Connection, pages) -> str:
         if not every:
             return ""
         marks = ",".join("?" * len(every))
-        numbers = {int(r["id"]): str(r["contract_no"] or "").strip() or f"编号 {int(r['id'])}"
-                   for r in conn.execute(f"SELECT id, contract_no FROM orders WHERE id IN ({marks})", every)}
+        # 2026-10-23：一单只认订单号（用户「合同号和任务单号都弃用，只用订单号」）；没号的用客户与项目认
+        numbers = {int(r["id"]): _order_name(r)
+                   for r in conn.execute(f"SELECT id, order_no, customer, project_name FROM orders"
+                                         f" WHERE id IN ({marks})", every)}
     except Exception:  # noqa: BLE001
         import logging
 
@@ -351,6 +353,18 @@ def proposed_said(conn: sqlite3.Connection, pages) -> str:
             line += "；" + "；".join(f"{numbers[o]} 的「{labels.get(k, k)}」还标着这一单不算缺" for o, k in held)
         out.append(line + "。")
     return "".join(out)
+
+
+def _order_name(row) -> str:
+    """说「从哪一单交的」时那一单的叫法：订单号；没号用「客户 · 项目」接「（订单号未提供）」。"""
+    from bll.store.order_ops import NO_ORDER_NO
+
+    no = str(row["order_no"] or "").strip()
+    if no:
+        return no
+    who = " · ".join(x for x in (str(row["customer"] or "").strip(),
+                                 str(row["project_name"] or "").strip()) if x)
+    return f"「{who}」（订单号{NO_ORDER_NO}）" if who else f"订单号{NO_ORDER_NO}的一单"
 
 
 def _labels() -> dict:

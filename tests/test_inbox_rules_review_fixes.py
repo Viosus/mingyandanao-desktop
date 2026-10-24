@@ -74,7 +74,7 @@ def test_a_glass_row_with_its_number_but_nothing_else_is_not_a_note(tmp_path):
     """复核真实导入实跑：xls 料单只收「序号是数字、玻璃编号不空」的行，那条路上产不出编号也空的说明行——
     「3 | BL-3 | … | 尺寸待复测」是一片还没定尺寸的真玻璃。"""
     conn = new_db(tmp_path)
-    oid = add_order(conn, contract_no="JX261004001", customer="某某门窗")
+    oid = add_order(conn, order_no="JX261004001", customer="某某门窗")
     ml = add_material(conn, oid, add_file(conn, oid, "料单.xls", doc_kind="material_list"),
                       [("6钢+12A+6钢", 1200, 2400), ("6钢+12A+6钢", 1000, 1500)])
     conn.execute("INSERT INTO material_lines(material_list_id, seq, glass_no, product_config, remark)"
@@ -147,7 +147,7 @@ def test_waive_and_ask_are_logged_with_the_action_old_clients_can_read(tmp_path,
     from bll.store import changelog
 
     conn = new_db(tmp_path)
-    oid = add_order(conn, contract_no="JX261004002", customer="某某门窗")
+    oid = add_order(conn, order_no="JX261004002", customer="某某门窗")
     answers.waive(conn, oid, "rebate", "这家从来不谈返利", label="是否有返利", actor="czlq@PC")
     answers.ask(conn, oid, "sealant", label="封胶", actor="czlq@PC")
     answers.clear(conn, oid, "rebate", label="是否有返利", actor="czlq@PC")
@@ -205,8 +205,8 @@ def test_a_rule_proposed_from_two_orders_names_both(tmp_path, monkeypatch):
 
     monkeypatch.setattr(company, "load_company_config", lambda: {"inbox": {"rules_enabled": True}})
     conn = new_db(tmp_path)
-    a = add_order(conn, contract_no="JX261004011", customer="某某门窗")
-    b = add_order(conn, contract_no="JX261004012", customer="某某门窗")
+    a = add_order(conn, order_no="JX261004011", customer="某某门窗")
+    b = add_order(conn, order_no="JX261004012", customer="某某门窗")
     rule, _bad = policy.parse_body(_body("封胶", cond="加工是中空", why="本厂中空一律黑色结构胶"),
                                    settings=_settings())
     page = policy.make_page(rule, updated_by=_WHO, order="JX261004011")

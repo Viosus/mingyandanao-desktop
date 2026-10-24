@@ -117,8 +117,34 @@ def test_task_sheet_export(tmp_path) -> None:
     out = export_task_sheets(conn, out_path=tmp_path / "任务单.xlsx")
     conn.close()
     wb = _read_sheet(out)
-    header = [c.value for c in wb[wb.sheetnames[0]][1]]
-    assert "任务单号" in header and "单价" not in header
+    ws = wb[wb.sheetnames[0]]
+    header = [c.value for c in ws[1]]
+    assert "单价" not in header
+    # 2026-10-23 只用订单号：没有「任务单号」那一列，第一列是订单号（没挂单就取任务单号去掉分单序），
+    # 一单几张任务单靠「分单序」分开
+    assert header[:2] == ["订单号", "分单序"] and "任务单号" not in header
+    assert [c.value for c in ws[2]][:2] == ["JX260801004", "1"]
+
+
+def test_ledger_names_the_order_number_and_says_missing(tmp_path) -> None:
+    """台账：订单那张第一列叫「订单号」，没号写「未提供」；挂着单的任务单取那一单的订单号。"""
+    from bll.exports import export_ledger
+
+    conn = _seed(tmp_path)
+    conn.execute("INSERT INTO orders(order_no, customer) VALUES('JX260801009', '某客户')")
+    oid = conn.execute("SELECT id FROM orders WHERE order_no = 'JX260801009'").fetchone()[0]
+    conn.execute("INSERT INTO orders(order_no, customer) VALUES('', '某客户')")
+    conn.execute("UPDATE task_sheets SET order_id = ?", (oid,))
+    conn.commit()
+    ids = [r[0] for r in conn.execute("SELECT id FROM task_sheets")]
+    out = export_ledger(conn, task_sheet_ids=ids, customer="", out_path=tmp_path / "台账.xlsx")
+    conn.close()
+    wb = _read_sheet(out)
+    orders = wb["订单"]
+    assert [c.value for c in orders[1]][0] == "订单号"
+    assert sorted(str(r[0].value) for r in orders.iter_rows(min_row=2)) == ["JX260801009", "未提供"]
+    sheets = wb["任务单"]
+    assert [c.value for c in sheets[2]][:2] == ["JX260801009", "1"], "挂着单的任务单取那一单的订单号"
 
 
 def test_ai_tool_price_gate(tmp_path, monkeypatch) -> None:

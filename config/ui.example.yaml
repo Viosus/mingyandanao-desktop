@@ -106,7 +106,7 @@ cards:
   # 老的 view 一格不再读：原先文件夹里切一次就连列表、连首页一起变，现在各管各的，写坏了按 cards
   folder_view: cards        # 订单文件夹列表
   file_view: cards          # 文件夹里的文件
-  sort: order_date          # order_date 按下单日期 | updated 按最近改动 | contract_no 按合同号（程序写）
+  sort: order_date          # order_date 按下单日期 | updated 按最近改动 | order_no 按订单号 | inbox 按收件状态（程序写）
 
 # 快速跳转（侧栏「搜索」/ Ctrl+K）。代码里有同一份缺省（ui/widgets/quick_switcher.py 的 SEARCH_DEFAULT）
 search:

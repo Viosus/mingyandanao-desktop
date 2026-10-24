@@ -62,7 +62,7 @@ class ImportResult:
 
 def _archive_root() -> Path:
     """老备份目录 `<data_root>/archive/` 的位置。**2026-09-15 起不再往里写**（用户「本机备份目录去掉」），
-    只给两处老数据维护用：换号时搬旧目录（`order_ops.rename_order_no`）、删文件时清旧副本（`deletes`）。
+    只给两处老数据维护用：改订单号时搬旧目录（`order_ops.set_order_no`）、删文件时清旧副本（`deletes`）。
 
     **这是唯一的一份**（2026-10-04 起 `deletes._archive_root` 转调这里），数据盘只认
     `bll.config.data_root()`；名字留着是因为十几条用例按名字换它。"""
@@ -96,7 +96,6 @@ def import_paths(
     *,
     customer: str = "",
     order_id: int | None = None,
-    order_no: str = "",
     progress=None,
 ) -> tuple[list[ImportResult], str, bool]:
     """导入若干文件到某一单名下。返回 (逐份结果, 中文汇总, 有没有真解析出东西)。
@@ -112,12 +111,10 @@ def import_paths(
     落库、上云都该一模一样，界面只管拿路径和显示结果。
     单份文件的异常在这里兜住并如实转述，不让一份坏文件把整批拖黄。
 
-    **汇总话术按文件真正落到哪一单来说**（2026-09-08 审出来的）：合同**不认调用方传的
-    order_id**——`_import_contract` 按合同上的合同号自己找单（口径 5：合同里写谁就归谁，
-    这条是为了挡住「甲客户的单上挂着乙客户的合同」，2026-09-07 真踩过）。而 ERPF 自建单的
-    `orders.contract_no` 存的是 JX 采用号 / LS 临时号，与纸面合同号天然不是一个号段，
-    所以「先建单 → 再导合同」几乎每次都会另落一单。原先这里不看结果、一律说「已归到单号
-    X 名下」，等于报了个假位置：用户在 X 上核对、导出，什么都没有。现在如实点名说清楚。
+    **汇总话术按文件真正落到哪一单来说**（2026-09-08 审出来的）：一份文件之前挂过别的单时照旧挂在那一单
+    （`contract_order_id` 先认文件）；没给 order_id 时生产任务单按任务单号里的订单号挂单 / 建单。
+    原先这里不看结果、一律说「已归到 X 名下」，等于报了个假位置。现在如实点名说清楚。
+    （2026-10-23 起合同上的合同号彻底不读，合同不再按它另落一单。）
     """
     lines: list[str] = []
     results: list[ImportResult] = []
@@ -163,14 +160,16 @@ def import_paths(
             failed += 1
         parsed_any = parsed_any or bool(getattr(res, "parsed", False))
 
-    if order_no:
-        who = f"，已归到合同号「{order_no}」名下"
+    if order_id is not None:
+        from bll.store.order_ops import order_said_of
+
+        who = f"，已归到{order_said_of(conn, order_id)}名下"
     elif customer:
         who = f"，已归到「{customer}」名下"
     else:
         # 2026-09-28 铁律 12：只说原因。**不说「只登记了档案」**——上面恒按 parse=True 导入，
-        # 料单照样解析入库（只是没挂单）、合同按自己的合同号另落一单；那半句在这里是假话
-        who = "（还没锁定客户或合同号）"
+        # 料单照样解析入库（只是没挂单）；那半句在这里是假话
+        who = "（还没打开哪一单）"
     head = f"已处理 {len(paths)} 份文件{who}"
     if failed:
         head += f"，其中 {failed} 份没成功"
@@ -201,7 +200,7 @@ def _size_of(path) -> int:
 
 
 def landed_orders(results: list[ImportResult]) -> list[int]:
-    """这批文件真正落到了哪几个单号（去重、保序）。合同会自己另落一单，见 import_paths。"""
+    """这批文件真正落到了哪几单（去重、保序）。见 import_paths。"""
     out: list[int] = []
     for r in results:
         oid = getattr(r, "order_id", None)
@@ -217,14 +216,11 @@ def elsewhere_note(conn, results: list[ImportResult], order_id: int | None) -> s
     others = [oid for oid in landed_orders(results) if oid != int(order_id)]
     if not others:
         return ""
-    bits = []
-    for oid in others:
-        no = _order_no_of(conn, oid) or f"内部编号 {oid}"
-        bits.append(f"「{no}」")
-    # 2026-10-15 用户：界面上不留提醒（铁律 12 延伸）——落到了哪一单是结果，照说；开头的「注意：」
-    # 与后面那半句解释（「合同挂哪一单由合同上的号决定，不跟当前锁定的合同号走」）删了
-    return ("　其中有单据按它自己写的合同号落到了另外的合同号上（"
-            + "、".join(bits) + "）。")
+    from bll.store.order_ops import order_said_of
+
+    bits = [order_said_of(conn, oid) for oid in others]
+    # 2026-10-15 用户：界面上不留提醒（铁律 12 延伸）——落到了哪一单是结果，照说
+    return "　其中有单据落到了另外的单上：" + "、".join(bits) + "。"
 
 
 def import_file(
@@ -273,7 +269,6 @@ def import_file(
         if fmt in ("xls", "xlsx"):
             sniffed, parsed = _sniff_xls(src, doc_kind)
             if sniffed == "contract":
-                # order_id 只在合同上没有合同号时才用得上（contract_order_id）
                 return _import_contract(conn, src, fmt, source_id, contract=parsed,
                                         order_id=order_id, progress=progress)
             if sniffed == "material_list":
@@ -353,7 +348,8 @@ def _sniff_xls(src: Path, name_hint: str) -> tuple[str, object]:
         try:
             if kind == "contract":
                 c = parse_contract(src)
-                if c.price_rows or (c.contract_no or "").strip():
+                # 合同号 2026-10-23 起不读：认合同靠价档或「供方」那一格
+                if c.price_rows or (c.supplier or "").strip():
                     return "contract", c
             else:
                 ml = parse_material_list(src)
@@ -408,51 +404,37 @@ def _import_customers(conn, src: Path, fmt: str, source_id, *, progress=None) ->
 def contract_order_id(conn, src: Path, contract, order_id: int | None) -> tuple[int, str]:
     """这份合同该挂哪一单。返回 (order_id, 给用户的中文说明；没什么可说的就是空串)。
 
-    **有合同号：号说了算**（口径 5，2026-09-07 踩过「甲客户的单上挂着乙客户的合同」）。
+    **认文件 → 认眼前那一单 → 才另立一单**（2026-09-08 用户拍板，2026-10-23 起是唯一的路）：
+    这份文件（按内容 sha256）之前挂过哪一单就还挂那一单（重导幂等）；没挂过就用调用方给的那一单
+    （资源页打开的文件夹、对话里选的那一单）；都没有才另立一单——**订单号空着**（没有 JX 号就是没有，
+    不再补 LS 临时号），并如实说已另立一单。
 
-    **没有合同号：认文件 → 认当前单 → 才新建**（2026-09-08 用户拍板）。原先无号合同
-    直接落到 `upsert_order` 的无条件 INSERT，同一份文件导 3 次就是 3 张单、3 行合同，
-    而 `files` 只有 1 行且卡在第 1 张单上——**最新那份合同数据落在一张没有任何文件的
-    空壳单上**，带着文件的那张单挂的却是第一次导入的旧数据。CLAUDE.md 记的 340 张
-    空壳单是同类事故。三步都不猜语义：文件按内容 sha256 认，当前单由界面锁定。
+    2026-10-23 之前**有合同号时按合同号找单 / 建单**（口径 5，挡「甲客户的单上挂着乙客户的合同」）；
+    用户「只用订单号」之后合同上的号彻底不读，那一支删了。
     """
-    if contract.contract_no:
-        return stores.upsert_order(
-            conn, contract_no=contract.contract_no, customer=contract.customer,
-            project_name=contract.project_name, order_date=contract.order_date,
-            delivery_date=contract.delivery_date), ""
-
-    # 复用已有单时也要把合同上的日期补进去（只补空格，同 upsert_order 的规矩）——
-    # 少了这一步，改动 #1「把合同上的订货/交货时间送到表单里」在这条路上就白做了
     reuse = stores.order_of_file(conn, src)      # 这份文件之前就挂在这一单：重导幂等
     if reuse is None and order_id is not None:
         reuse = int(order_id)                    # 用界面锁定的那一单
     if reuse is not None:
+        # 复用已有单时也要把合同上的日期补进去（只补空格）——合同表单的「签订日期 / 交期」取的是 order.*
         stores.backfill_order(conn, reuse, customer=contract.customer,
                               project_name=contract.project_name,
                               order_date=contract.order_date,
                               delivery_date=contract.delivery_date)
         return reuse, ""
-    oid = stores.upsert_order(
-        conn, contract_no="", customer=contract.customer,
+    oid = stores.insert_order(
+        conn, customer=contract.customer,
         project_name=contract.project_name, order_date=contract.order_date,
         delivery_date=contract.delivery_date)
-    # 新单不会再是「没有号」的了：upsert_order 当场补一个 LS 临时号（2026-09-11 用户第 1 条）。
-    # 号要如实报出来——单是程序自己另立的，不说清楚人就找不到它落在哪。
-    return oid, (f"　这份合同上没有合同号，也没有锁定合同号，已另立一单"
-                 f"「{_order_no_of(conn, oid) or '未提供'}」（自动补的临时号）。")
+    # 单是程序自己另立的，不说清楚人就找不到它落在哪
+    return oid, "　这份合同没有挂到哪一单，已另立一单（订单号未提供）。"
 
 
 def _import_contract(conn, src: Path, fmt: str, source_id, *, contract,
                      order_id: int | None = None, progress=None) -> ImportResult:
-    """入库一份合同。`contract` 是分流时已经解析好的对象（不重复解析）。
-
-    `order_id` 只在**合同上没有合同号**时才用得上（见 `contract_order_id`）——
-    有号的合同一律按号挂单，不跟调用方走。
-    """
+    """入库一份合同。`contract` 是分流时已经解析好的对象（不重复解析）。挂哪一单见 `contract_order_id`。"""
     # 订货/交货时间也要回填到 orders：合同表单的「签订日期 / 交期」取的是 order.*，
-    # 只存进 contracts 那两格就永远是「未提供」（2026-09-08 用户报的第一个根因，
-    # 见 stores.upsert_order 的注释）。已有值不覆盖。
+    # 只存进 contracts 那两格就永远是「未提供」（2026-09-08 用户报的第一个根因）。已有值不覆盖。
     order_id, no_no_note = contract_order_id(conn, src, contract, order_id)
     kind = "contract_pdf" if fmt.startswith("pdf") else "contract_xls"
     fid = stores.register_file(conn, src_path=src, kind=kind, order_id=order_id)
@@ -471,7 +453,7 @@ def _import_contract(conn, src: Path, fmt: str, source_id, *, contract,
     piece_note = f"，另存逐片明细 {lines} 行" if lines else ""
     return ImportResult(
         True, fid,
-        f"{src.name}：已入库合同「{contract.contract_no or '未提供合同号'}」，"
+        f"{src.name}：已入库合同，"
         f"客户 {contract.customer or '未提供'}，价档 {len(contract.price_rows)} 行"
         f"{piece_note}。{no_no_note}",
         fmt=fmt, doc_kind="contract", order_id=order_id, parsed=True, cloud_note=cloud_note)
@@ -553,8 +535,8 @@ def _import_task_sheets(conn, src: Path, fmt: str, doc_kind: str,
     fid = stores.register_file(conn, src_path=src, kind="task_sheet_pdf", order_id=order_id)
     _tag_file(conn, fid, doc_kind="task_sheet", source_id=source_id, src=src,
               customer=customer)
-    # 采用 ERP 单号（2026-09-05 拍板：JX 号只采用不生成）：没指定单号时，每张任务单按
-    # 「任务单号去掉 .n 后缀」认出订单号，库里有就挂上、没有就按 LKD 来源建单。
+    # 按订单号挂单（2026-09-05 拍板：JX 号只采用不生成；2026-10-23 起它是唯一的号）：没指定哪一单时，
+    # 每张任务单按「任务单号去掉 .n 后缀」认出订单号，库里有就挂上、没有就按 LKD 来源建单。
     adopted: set[int] = set()
     created = 0
     adopt = _adopt_enabled() and order_id is None
@@ -566,6 +548,7 @@ def _import_task_sheets(conn, src: Path, fmt: str, doc_kind: str,
             if oid is not None:
                 adopted.add(oid)
         stores.save_task_sheet(conn, ts, order_id=oid, file_id=fid)
+    fill_note = _fill_order_no_from_sheets(conn, order_id, sheets) if order_id is not None else ""
     readout.save_readout(conn, fid, readout.task_sheet_snapshot(sheets))
     file_order = order_id if order_id is not None else (next(iter(adopted)) if len(adopted) == 1 else None)
     if file_order is not None and order_id is None:
@@ -580,11 +563,11 @@ def _import_task_sheets(conn, src: Path, fmt: str, doc_kind: str,
 
     adopt_note = ""
     if adopted:
-        adopt_note = f"按 ERP 合同号归到 {len(adopted)} 个订单（新建 {created} 单）。"
-    empty_note = f"另有 {dropped} 页没有任务单号也没有明细，没有存。" if dropped else ""
+        adopt_note = f"按订单号归到 {len(adopted)} 单（新建 {created} 单）。"
+    empty_note = f"另有 {dropped} 页没有订单号也没有明细，没有存。" if dropped else ""
     return ImportResult(
         True, fid,
-        f"{src.name}：已入库生产任务单 {len(sheets)} 张。{empty_note}{adopt_note}{remarks_note}",
+        f"{src.name}：已入库生产任务单 {len(sheets)} 张。{empty_note}{adopt_note}{fill_note}{remarks_note}",
         fmt=fmt, doc_kind="task_sheet", order_id=file_order, parsed=True, cloud_note=cloud_note)
 
 
@@ -597,13 +580,44 @@ def _adopt_enabled() -> bool:
         return True
 
 
+def sheet_order_no(ts) -> str:
+    """一张生产任务单的订单号：任务单号 JX260801001.1 去掉 `.n` → JX260801001；不是订单号形态回空串。"""
+    from bll.store.order_ops import is_order_no, normalize_order_no
+
+    base = normalize_order_no(getattr(ts, "task_no", "") or "")
+    return base if is_order_no(base) else ""
+
+
+def _fill_order_no_from_sheets(conn, order_id, sheets) -> str:
+    """任务单导进了**指定的那一单**：那一单还没有订单号、这批任务单又只认出一个订单号，就填上（2026-10-23）。
+    返回给人看的一句；什么都没做回空串。已经有号而和任务单上的不一样时照实说一句。"""
+    from bll.store.order_ops import fill_order_no, find_order, order_no_of
+
+    nos = list(dict.fromkeys(n for n in (sheet_order_no(ts) for ts in sheets) if n))
+    if not nos:
+        return ""
+    have = order_no_of(conn, order_id)
+    if have:
+        others = [n for n in nos if n != have]
+        return f"任务单上的订单号是 {'、'.join(others)}，与这一单的 {have} 不一样。" if others else ""
+    if len(nos) > 1:
+        return f"任务单上有几个订单号（{'、'.join(nos)}），这一单的订单号没有填。"
+    got = fill_order_no(conn, int(order_id), nos[0], note="导入生产任务单时照任务单上印的号填的")
+    if got:
+        conn.commit()
+        return f"这一单的订单号已填上 {got}。"
+    if find_order(conn, nos[0]) is not None:
+        return f"任务单上的订单号 {nos[0]} 已经在另一单上了，这一单的订单号没有填。"
+    return ""
+
+
 def adopt_order_for_sheet(conn, ts) -> tuple[int | None, bool]:
     """任务单 JX260801001.1 → 订单号 JX260801001：库里有就挂上，没有就按 LKD 来源建单。
-    不是 ERP 形态的任务单号不采用。返回 (order_id | None, 是否新建)。"""
-    from bll.store.order_ops import adopt_order, is_external_order_no
+    不是订单号形态的任务单号不采用。返回 (order_id | None, 是否新建)。"""
+    from bll.store.order_ops import adopt_order
 
-    base = str(getattr(ts, "task_no", "") or "").split(".")[0].strip()
-    if not is_external_order_no(base):
+    base = sheet_order_no(ts)
+    if not base:
         return None, False
     oid, created = adopt_order(conn, base, customer=getattr(ts, "customer", ""),
                                project_name=getattr(ts, "project_name", ""),
@@ -737,18 +751,8 @@ def _customer_of(conn, order_id) -> str:
     return (row["customer"] if row else "") or ""
 
 
-def _order_no_of(conn, order_id) -> str:
-    if not order_id:
-        return ""
-    row = conn.execute("SELECT contract_no FROM orders WHERE id = ?",
-                       (order_id,)).fetchone()
-    return (row["contract_no"] if row else "") or ""
-
-
 def order_no_of(conn, order_id) -> str:
-    """这一单的合同号（查不到返回空串）。
+    """这一单的订单号（没有返回空串，调用方显示「未提供」）。判据只有一处：`order_ops.order_no_of`。"""
+    from bll.store.order_ops import order_no_of as _of
 
-    给界面说「这份文件落到了哪一单」用（2026-09-20 对话页「解析入库」要如实报去向）。
-    公开的只是这个名字——**判据仍然只有一处**，`elsewhere_note` 与它读的是同一行。
-    """
-    return _order_no_of(conn, order_id)
+    return _of(conn, order_id)

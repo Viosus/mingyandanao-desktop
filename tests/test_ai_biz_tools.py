@@ -174,12 +174,14 @@ def test_inbox_status_reports_the_zero_model_verdict(tmp_path, monkeypatch):
     monkeypatch.setattr(llm_client, "chat", no_model)
     c = new_db(tmp_path)
     oid = add_order(c)
+    c.execute("UPDATE orders SET order_no = 'JX260814051' WHERE id = ?", (oid,))   # 只认订单号（2026-10-23）
     cf = add_file(c, oid, "冠鲁合同.xls", doc_kind="contract")
     mf = add_file(c, oid, "冠鲁料单.xls", doc_kind="material_list")
     add_contract(c, oid, cf, requirements="1、精磨四边\n2、钢化打3C标+代码\n3、铁架裸片运至工地")
     add_material(c, oid, mf, [("6超白钢+12A+6超白钢", 1200, 2400), ("6超白钢+12A+6超白钢", 1000, None)])
     out = json.loads(bt.inbox_status(c, {"order_no": "JX260814051"}))
-    assert out["合同号"] == "JX260814051" and out["文件夹里的文件"] == 2
+    assert out["订单号"] == "JX260814051" and out["订单 id"] == oid and out["文件夹里的文件"] == 2
+    assert "合同号" not in out and "单据号" not in out
     assert out["结论"].startswith("收到")
     received = {r["项"]: r for r in out["已收到"]}
     assert any("磨边" in k or "边" in k for k in received), received
@@ -191,14 +193,15 @@ def test_inbox_status_reports_the_zero_model_verdict(tmp_path, monkeypatch):
 
 
 def test_inbox_status_not_found(conn):
-    assert "没有找到合同号或单据号「JX999」" in bt.inbox_status(conn, {"order_no": "JX999"})
+    assert "没有找到订单号「JX999」" in bt.inbox_status(conn, {"order_no": "JX999"})
     assert "参数缺失" in bt.inbox_status(conn, {})
+    assert "没有订单 id 为 99 的订单" in bt.inbox_status(conn, {"order_id": 99})
 
 
 # ================================================================ 报价与价目表
 
 def _seed_pricing(conn, *, bad_line=False) -> int:
-    oid = int(conn.execute("INSERT INTO orders(contract_no, customer) VALUES('HT001','山东冠鲁')").lastrowid)
+    oid = int(conn.execute("INSERT INTO orders(order_no, customer) VALUES('JX260001001','山东冠鲁')").lastrowid)
     ml = int(conn.execute("INSERT INTO material_lists(order_id, project_name) VALUES(?, '歇甲庄')",
                           (oid,)).lastrowid)
     conn.execute("INSERT INTO material_lines(material_list_id, glass_no, product_config, width_mm, height_mm,"
@@ -217,9 +220,10 @@ def _seed_pricing(conn, *, bad_line=False) -> int:
 
 
 def test_quote_preview_computes_without_saving(conn, price_ok):
-    _seed_pricing(conn)
-    out = json.loads(bt.quote_preview(conn, {"order_no": "HT001"}))
-    assert out["价目表"] == "标准价目表" and out["行数"] == 1
+    oid = _seed_pricing(conn)
+    out = json.loads(bt.quote_preview(conn, {"order_no": "JX260001001"}))
+    assert out["价目表"] == "标准价目表" and out["行数"] == 1 and out["订单号"] == "JX260001001"
+    assert json.loads(bt.quote_preview(conn, {"order_id": oid}))["合计金额元"] == "512"
     row = out["明细"][0]
     assert row["玻璃编号"] == "1-1" and row["单价元每㎡"] == "128" and row["金额元"] == "512"
     assert out["合计金额元"] == "512" and out["合计面积㎡"] == "4"
@@ -228,7 +232,7 @@ def test_quote_preview_computes_without_saving(conn, price_ok):
 
 def test_quote_preview_unpriceable_line_gives_reason_and_no_total(conn, price_ok):
     _seed_pricing(conn, bad_line=True)
-    out = json.loads(bt.quote_preview(conn, {"order_no": "HT001"}))
+    out = json.loads(bt.quote_preview(conn, {"order_no": "JX260001001"}))
     bad = [r for r in out["明细"] if "算不出" in r]
     assert len(bad) == 1 and "金额元" not in bad[0]
     assert out["合计金额元"].startswith("不给出")
@@ -236,10 +240,10 @@ def test_quote_preview_unpriceable_line_gives_reason_and_no_total(conn, price_ok
 
 def test_quote_tools_refuse_without_price_permission(conn, price_denied):
     _seed_pricing(conn)
-    for said in (bt.quote_preview(conn, {"order_no": "HT001"}), bt.price_books(conn, {}),
+    for said in (bt.quote_preview(conn, {"order_no": "JX260001001"}), bt.price_books(conn, {}),
                  bt.price_books(conn, {"book_id": 1})):
         assert "没有查看价格的权限" in said and "128" not in said
-    assert "没有存报价" in bt.quote_save(conn, {"order_no": "HT001"})
+    assert "没有存报价" in bt.quote_save(conn, {"order_no": "JX260001001"})
     assert conn.execute("SELECT COUNT(*) FROM quotes").fetchone()[0] == 0
     assert "没有删" in bt.price_rows_delete(conn, {"table": "price_items", "ids": [1]})
     assert conn.execute("SELECT COUNT(*) FROM price_items").fetchone()[0] == 2
@@ -247,39 +251,39 @@ def test_quote_tools_refuse_without_price_permission(conn, price_denied):
 
 def test_price_gate_unknown_refuses(conn, price_unknown):
     _seed_pricing(conn)
-    said = bt.quote_preview(conn, {"order_no": "HT001"})
+    said = bt.quote_preview(conn, {"order_no": "JX260001001"})
     assert "判不出" in said and "128" not in said and "RuntimeError" not in said
 
 
 def test_quote_preview_not_found_and_no_material(conn, price_ok):
-    assert "没有找到合同号或单据号「HT404」" in bt.quote_preview(conn, {"order_no": "HT404"})
-    conn.execute("INSERT INTO orders(contract_no, customer) VALUES('HT002','甲')")
+    assert "没有找到订单号「JX260404404」" in bt.quote_preview(conn, {"order_no": "JX260404404"})
+    conn.execute("INSERT INTO orders(order_no, customer) VALUES('JX260001002','甲')")
     conn.commit()
-    assert "还没有料单明细" in bt.quote_preview(conn, {"order_no": "HT002"})
+    assert "还没有料单明细" in bt.quote_preview(conn, {"order_no": "JX260001002"})
     _seed_pricing(conn)
-    assert "没有编号为 99 的价目表" in bt.quote_preview(conn, {"order_no": "HT001", "book_id": 99})
+    assert "没有编号为 99 的价目表" in bt.quote_preview(conn, {"order_no": "JX260001001", "book_id": 99})
 
 
 def test_quote_save_stores_a_new_version_each_time(conn, price_ok):
     _seed_pricing(conn)
-    said = bt.quote_save(conn, {"order_no": "HT001"})
-    assert said == "合同号「HT001」已存为第 1 版报价：共 1 行，合计面积 4 ㎡，合计金额 512 元。"
-    assert "第 2 版" in bt.quote_save(conn, {"order_no": "HT001"})
+    said = bt.quote_save(conn, {"order_no": "JX260001001"})
+    assert said == "订单号「JX260001001」已存为第 1 版报价：共 1 行，合计面积 4 ㎡，合计金额 512 元。"
+    assert "第 2 版" in bt.quote_save(conn, {"order_no": "JX260001001"})
     rows = conn.execute("SELECT version, total_amount FROM quotes ORDER BY version").fetchall()
     assert [(r[0], r[1]) for r in rows] == [(1, 512.0), (2, 512.0)]
-    assert "没有存" in bt.quote_save(conn, {"order_no": "HT404"})
+    assert "没有存" in bt.quote_save(conn, {"order_no": "JX260404404"})
 
 
 def test_preview_quote_save(conn, price_ok):
     _seed_pricing(conn)
-    lines = bt.preview_quote_save(conn, {"order_no": "HT001"})
-    assert lines == ["动的是：给合同号「HT001」存一版报价（第 1 版，按「标准价目表」算，共 1 行，合计金额 512 元）"]
-    assert bt.preview_quote_save(conn, {"order_no": "HT404"}) == []
+    lines = bt.preview_quote_save(conn, {"order_no": "JX260001001"})
+    assert lines == ["动的是：给订单号「JX260001001」存一版报价（第 1 版，按「标准价目表」算，共 1 行，合计金额 512 元）"]
+    assert bt.preview_quote_save(conn, {"order_no": "JX260404404"}) == []
 
 
 def test_preview_quote_save_hides_money_without_permission(conn, price_denied):
     _seed_pricing(conn)
-    lines = bt.preview_quote_save(conn, {"order_no": "HT001"})
+    lines = bt.preview_quote_save(conn, {"order_no": "JX260001001"})
     assert lines and "512" not in lines[0]
 
 

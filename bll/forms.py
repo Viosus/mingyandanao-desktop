@@ -20,6 +20,10 @@
 这里却还照读、照存、没人看；送给模型的也从来不是它。模板里那几行留着不碍事，代码不再读。
 同一波（合并那一笔）：`_num` 改成转调 `bll/numfmt.fmt_num(值, 4)`（与报价 `engine._num` 同一份写法、同样 4 位）；
 `apply_draft` 删了——载草稿走的是 `ui/widgets/chat_form.FormCard.set_values`（`activity/form_flow`），它只剩用例在调。
+
+2026-10-23 只用订单号（用户「把合同号和任务单号都弃用，只用订单号」）：合同上「合同号 / 合同编号」那一格印的是
+这一单的订单号（`orders.order_no`），由程序填，表单上那一格只读、叫「订单号」（`_ORDER_NO_FIELD`，装机时抄出去的老
+forms.yaml 写着「合同编号」「order.contract_no」也照这里改），草稿里存过的那一格不再载回来。
 """
 
 from __future__ import annotations
@@ -32,6 +36,12 @@ from bll.config import load_company_config, load_forms_config
 
 #: 字段类型（choice：从 options 里选，也可以自己敲——2026-09-05 下单信息表的选项题）
 FIELD_KINDS = ("text", "multiline", "number", "date", "readonly", "choice")
+
+#: 模板上「合同号 / 合同编号」那一格的键（`{{contract_no}}`）。2026-10-23 起印这一单的订单号、程序填：
+#: 不管 forms.yaml 怎么写，这一格一律叫「订单号」、只读、取 `order.order_no`（老机器的 forms.yaml 不随升级更新）
+_ORDER_NO_FIELD = "contract_no"
+#: 草稿里不载回来的格（程序填的，存过的旧值会盖住这一单现在的订单号）；只对这两种表单
+_NOT_FROM_DRAFT = {"contract": (_ORDER_NO_FIELD,), "order": (_ORDER_NO_FIELD,)}
 
 
 @dataclass
@@ -89,7 +99,7 @@ class FormSpec:
         2026-09-08 用户拍板：「导出订单的时候硬约束只有产品本身的参数，交期之类的无所谓的」。
         产品参数（有没有明细、面积/数量齐不齐、价格算不算得出来）的闸门在
         `bll/exports_order.price_status` 与接单页「导出订单」那一层，缺了照旧拦；
-        表单这一层的合同项（客户、项目、合同编号、签订日期、交期…）一律是**建议填**：
+        表单这一层的合同项（客户、项目、签订日期、交期…）一律是**建议填**：
         缺了在提交前的确认卡上如实列出来（`activity/form_flow._confirm_form`），但不拦住生成
         ——它们不是产品参数，客户还没定交期照样要先把订单文书发出去。文书本身空着，
         绝不编数（铁律 3）。缺必填时那句话只在 `ui/widgets/chat_form._on_submit` 一处
@@ -126,6 +136,10 @@ def load_form_spec(form_key: str, *, conn: sqlite3.Connection | None = None,
                 options=[str(o) for o in (f.get("options") or []) if str(o).strip()])
             if fld.kind not in FIELD_KINDS:
                 fld.kind = "text"
+            if fld.key == _ORDER_NO_FIELD:
+                fld.label, fld.kind, fld.source = "订单号", "readonly", "order.order_no"
+                fld.required = fld.advise = False
+                fld.default = ""
             _apply_source(fld, context)
             if not fld.value and fld.default:
                 # 缺省值不算「预填来的」：界面上它跟手敲的一样是可改的普通值，
@@ -151,14 +165,17 @@ def _prefill_context(conn: sqlite3.Connection, order_id: int | None) -> dict:
         return ctx
 
     row = conn.execute(
-        "SELECT contract_no, customer, project_name, order_date, delivery_date"
+        "SELECT order_no, customer, project_name, order_date, delivery_date"
         " FROM orders WHERE id = ?", (order_id,)).fetchone()
     if row is not None:
-        for key in ("contract_no", "customer", "project_name",
+        for key in ("order_no", "customer", "project_name",
                     "order_date", "delivery_date"):
             text = str(row[key] or "").strip()
             if text:
                 ctx[f"order.{key}"] = text
+        if "order.order_no" in ctx:
+            # 老 forms.yaml 里写的来源名（2026-10-23 之前是合同号那一列）：同样取订单号
+            ctx["order.contract_no"] = ctx["order.order_no"]
         # 加工要求：合同 → 料单表尾 → 任务单备注（与导出订单同一份口径）
         try:
             from bll.exports_order import requirements_text
@@ -220,7 +237,8 @@ def _apply_source(fld: FormField, ctx: dict) -> None:
     elif fld.source.startswith("order."):
         # 2026-09-28 铁律 12：只说原因；原先接的「展开上面的「从文件读出来的信息」可以核对…」
         # 是指路，删（那个面板本来就摆在表单上）
-        fld.missing_reason = "库里这个订单没有这项信息"
+        fld.missing_reason = ("这一单还没有订单号" if fld.source == "order.order_no"
+                              else "库里这个订单没有这项信息")
     elif fld.source.startswith("contract."):
         # 提货方式读到了、但不是表单认得的写法：**把合同上的原词说出来**，别只说「没读到」
         # ——合同上明明写着，用户会以为系统瞎了（2026-09-08）。翻译表在 config/forms.yaml。
@@ -287,4 +305,7 @@ def load_draft(conn: sqlite3.Connection, form_key: str, *,
         values = json.loads(row["values_json"] or "{}")
     except ValueError:
         return {}, ""
-    return (values if isinstance(values, dict) else {}), str(row["updated_at"] or "")
+    values = values if isinstance(values, dict) else {}
+    for key in _NOT_FROM_DRAFT.get(form_key, ()):
+        values.pop(key, None)
+    return values, str(row["updated_at"] or "")

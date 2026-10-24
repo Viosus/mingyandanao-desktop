@@ -209,7 +209,7 @@ def test_seed_refuses_placeholder_file():
 
 
 def _order_with_line(conn, config, w=1000, h=2000):
-    oid, _ = order_ops.create_order(conn, customer="甲", contract_no="CM-1", order_date="2026-09-08")
+    oid, _ = order_ops.create_order(conn, customer="甲", order_no="JX260908001", order_date="2026-09-08")
     fid = conn.execute("INSERT INTO files(sha256, src_path) VALUES('s','a.xls')").lastrowid
     ml = conn.execute("INSERT INTO material_lists(order_id, file_id, has_price) VALUES(?,?,0)",
                       (oid, fid)).lastrowid

@@ -19,7 +19,7 @@ def _seed(conn, *, priced=True):
                  " VALUES('JX260811001.1','三河市兴耀飞科技有限公司','王五')")
     oid, no = order_ops.create_order(conn, customer="三河市兴耀飞科技有限公司", project_name="厂房",
                                      order_date="2026-08-11", delivery_date="2026-08-20",
-                                     contract_no="JX260811001")
+                                     order_no="JX260811001")
     conn.execute("UPDATE task_sheets SET order_id = ? WHERE task_no = 'JX260811001.1'", (oid,))
     fid = conn.execute("INSERT INTO files(sha256, src_path) VALUES('x','a.xls')").lastrowid
     ml = conn.execute("INSERT INTO material_lists(order_id, file_id, has_price) VALUES(?,?,?)",
@@ -32,8 +32,8 @@ def _seed(conn, *, priced=True):
             " height_mm, qty, total_area_m2, unit_price, amount) VALUES(?,?,?,?,?,?,?,?,?,?)",
             (ml, seq, no_, "12mm白玻钢化", w, h, qty, area,
              price if priced else None, round(area * price, 2) if priced else None))
-    conn.execute("INSERT INTO contracts(order_id, contract_no, deposit, requirements_text)"
-                 " VALUES(?, 'JX260811001', 300.0, '精磨四边\n钢化，不打任何钢化标\n此单价含税')", (oid,))
+    conn.execute("INSERT INTO contracts(order_id, deposit, requirements_text)"
+                 " VALUES(?, 300.0, '精磨四边\n钢化，不打任何钢化标\n此单价含税')", (oid,))
     conn.commit()
     return oid
 
@@ -74,17 +74,19 @@ def test_collect_reads_material_prices_and_requirements(monkeypatch):
 
 def test_collect_reports_missing_and_never_fills_zero():
     conn = db.connect(":memory:")
-    oid, _ = order_ops.create_order(conn, customer="甲", contract_no="N1", order_date="2026-09-04")
+    oid, _ = order_ops.create_order(conn, customer="甲", order_date="2026-09-04")
     data, missing = exports_order.collect_order_sheet(conn, oid)
     joined = "、".join(missing)
     assert "明细行" in joined and "加工要求" in joined and "交货日期" in joined
     assert data["total_amount"] is None and data["items"] == []
+    # 2026-10-23 只用订单号：合同上「合同号」那一格印这一单的订单号，这一单没有就空着（不编、不拿别的号顶）
+    assert data["contract_no"] == ""
     conn.close()
 
 
 def test_collect_flags_bad_dates_missing_qty_and_line_remarks():
     conn = db.connect(":memory:")
-    oid, _ = order_ops.create_order(conn, customer="甲", contract_no="N1", order_date="2026-09-04")
+    oid, _ = order_ops.create_order(conn, customer="甲", order_date="2026-09-04")
     conn.execute("UPDATE orders SET delivery_date = '9月20日' WHERE id = ?", (oid,))   # 脏日期
     for k in (1, 2):
         fid = conn.execute("INSERT INTO files(sha256, src_path) VALUES(?, ?)", (f"s{k}", f"a{k}.xls")).lastrowid
@@ -140,7 +142,7 @@ def test_quote_never_overrides_material_prices():
 
 def test_unknown_order():
     conn = db.connect(":memory:")
-    with pytest.raises(ValueError, match="没有 id"):
+    with pytest.raises(ValueError, match="没有编号为 999"):
         exports_order.collect_order_sheet(conn, 999)
     conn.close()
 
@@ -163,8 +165,7 @@ def _seed_contract_only(conn):
     import json
 
     oid, _ = order_ops.create_order(conn, customer="山东冠鲁百川幕墙有限公司",
-                                    contract_no="20260814051-1", order_date="2026-08-14",
-                                    delivery_date="2026-09-04")
+                                    order_date="2026-08-14", delivery_date="2026-09-04")
     price_rows = [
         {"product_config": "10mm超白双银Low-E钢化", "size_tier": "6米以内具体尺寸见料单",
          "area_m2": 189.3, "unit_price": 370.0, "amount": 70041.0},
@@ -174,10 +175,10 @@ def _seed_contract_only(conn):
     extra_rows = [{"name": "粘附框共计156.55米", "qty": 156.55, "unit": "米",
                    "unit_price": 15.0, "amount": 2348.25}]
     conn.execute(
-        "INSERT INTO contracts(order_id, contract_no, price_rows_json, extra_rows_json,"
+        "INSERT INTO contracts(order_id, price_rows_json, extra_rows_json,"
         " total_area_m2, total_amount, deposit, requirements_text)"
-        " VALUES(?,?,?,?,?,?,?,?)",
-        (oid, "20260814051-1", json.dumps(price_rows, ensure_ascii=False),
+        " VALUES(?,?,?,?,?,?,?)",
+        (oid, json.dumps(price_rows, ensure_ascii=False),
          json.dumps(extra_rows, ensure_ascii=False), 233.0, 84406.75, 19000.0, "精磨四边"))
     conn.commit()
     return oid
@@ -229,7 +230,7 @@ def test_price_status_reports_contract_rows_so_the_page_can_let_it_through():
 
 def test_no_material_list_and_no_contract_still_says_so():
     conn = db.connect(":memory:")
-    oid, _ = order_ops.create_order(conn, customer="甲", contract_no="N9", order_date="2026-09-06")
+    oid, _ = order_ops.create_order(conn, customer="甲", order_date="2026-09-06")
     _data, missing = exports_order.collect_order_sheet(conn, oid)
-    assert "明细行（这个合同号名下既没有料单明细，也没有合同价档）" in missing
+    assert "明细行（这一单名下既没有料单明细，也没有合同价档）" in missing
     conn.close()

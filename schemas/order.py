@@ -82,7 +82,7 @@ class Contract(BaseModel):
     """加工承揽合同（供方开出，客户签章回传）。"""
 
     source_file: str = ""
-    contract_no: str = ""
+    # 合同上印的合同号 2026-10-23 起不读、不存（用户「只用订单号」）：这一格删了
     supplier: str = ""
     customer: str = ""
     project_name: str = ""

@@ -35,6 +35,10 @@
 2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——flags 与拒填那几句里讲模型的说法改成
 不提模型（「模型回了 N 个认不出的格子号」→「有 N 个认不出的格子号」），「先抄了一道」「表里每一格都要人逐个核对」
 「这一条不让模型算数」这几句删了；闸门（拒填、数字回查丢格、占位话当没填）一道没松。
+
+2026-10-23 只用订单号（用户：纸面合同上的合同号彻底不读，导出的合同上「合同号」那一格印这一单的订单号）：
+表上印着「合同号：」「合同编号：」的那一格，模型填的不用（`_drop_contract_no`）；调用方知道这份表是给哪一单填的
+（`fill_blank_form(order_no=)`）就由程序填那一单的订单号，不知道就空着。
 """
 
 from __future__ import annotations
@@ -214,6 +218,40 @@ def _label_slots(form: BlankForm) -> list[str]:
     return out[:40]
 
 
+#: 「合同号 / 合同编号」那一格的标签（去掉空白与冒号之后整串比，2026-10-23）
+_CONTRACT_NO_LABEL = re.compile(r"^(?:合同号|合同编号|合同编码|合同号码)$")
+
+
+def _contract_no_slots(form: BlankForm) -> list[str]:
+    """印着「合同号：」这类标签的格子右边、空着的那一格（认法同 `_label_slots`）。"""
+    out: list[str] = []
+    for (r, c), text in sorted(form.texts.items()):
+        label = "".join(str(text).split())
+        if not label.endswith(_LABEL_END) or not _CONTRACT_NO_LABEL.match(label.rstrip("：:")):
+            continue
+        nc = c + 1
+        while form.merged.get((r, nc)) == (r, c):
+            nc += 1
+        target = form.merged.get((r, nc), (r, nc))
+        if nc <= form.ncols and target not in form.printed:
+            ref = f"{col_letter(target[1])}{target[0]}"
+            if ref not in out:
+                out.append(ref)
+    return out
+
+
+def _drop_contract_no(form: BlankForm, cells: list, order_no: str = "") -> list:
+    """模型填进「合同号」那一格的不用（纸面合同上的合同号不读，2026-10-23）；给了订单号就由程序填进那一格。"""
+    slots = _contract_no_slots(form)
+    kept = [(ref, value) for ref, value in cells
+            if ref not in slots and not _CONTRACT_NO_LABEL.match(label_of(form, ref))]
+    no = str(order_no or "").strip()
+    if no:
+        have = {ref for ref, _value in kept}
+        kept.extend((ref, no) for ref in slots if ref not in have)
+    return kept
+
+
 #: 一格写成数而不是字：只认不带前导零、整数部分不超过 9 位的十进制数（金额、面积、数量、单价）。
 #: 手机号（11 位）、合同号、编号「007」照字写——写成数 Excel 会显示成 1.38E+10 或把前导零吃掉
 _PLAIN_NUMBER_RE = re.compile(r"^-?(?:0|[1-9]\d{0,8})(?:\.\d+)?$")
@@ -283,8 +321,10 @@ def build_prompt(form: BlankForm, knowledge: str = "", *, notes: bool = False) -
 
 
 def fill_blank_form(content, form: BlankForm, *, cfg: dict | None = None,
-                    progress=None, should_stop=None) -> CustomFill:
-    """让 qwen 把 `content` 填进 `form` 那张空白表。返回逐格的值（已过数字回查）。"""
+                    progress=None, should_stop=None, order_no: str = "") -> CustomFill:
+    """让 qwen 把 `content` 填进 `form` 那张空白表。返回逐格的值（已过数字回查）。
+
+    `order_no`（2026-10-23）：这份表是给哪一单填的那一单的订单号，填进表上「合同号」那一格（`_drop_contract_no`）。"""
     from bll.formats.ai_convert import (check_numbers, is_placeholder, needs_transcribe,
                                         transcribe_first)
     from bll.formats.ai_form import _ask  # noqa: PLC2701 - 同一套模型调用，别写第二份
@@ -375,6 +415,8 @@ def fill_blank_form(content, form: BlankForm, *, cfg: dict | None = None,
         if len(kept) != len(cells):
             out.flags.append(f"有 {len(cells) - len(kept)} 格里的数字在原文里查不到，已整格丢掉。")
         cells = kept
+    # 数字回查之后：订单号是程序填的，不在原文里
+    cells = _drop_contract_no(form, cells, order_no)
 
     out.cells = cells
     out.ok = True

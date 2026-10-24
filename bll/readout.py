@@ -32,7 +32,6 @@ import sqlite3
 
 # 字段中文名册（面板上的行标签）。键与 schemas/order.py 的字段名一致。
 _LABELS: dict[str, str] = {
-    "contract_no": "合同号",
     "supplier": "供方",
     "customer": "需方（客户）",
     "project_name": "项目名称",
@@ -52,12 +51,15 @@ _LABELS: dict[str, str] = {
     "extra_row_count": "附加计费行数",
     "notes": "表尾备注",
     "warnings": "解析器的提醒",
-    "task_nos": "任务单号",
+    "order_nos": "订单号",
     "page_count": "页数",
 }
 
+#: 2026-10-23 起不再摆的老快照字段：合同上的合同号（用户「只用订单号」，合同号彻底不读）
+_RETIRED_KEYS = frozenset({"contract_no"})
+
 #: 合同快照里要留的字段（顺序即面板上的顺序）
-_CONTRACT_KEYS = ("contract_no", "supplier", "customer", "project_name",
+_CONTRACT_KEYS = ("supplier", "customer", "project_name",
                   "order_date", "delivery_date", "pickup_method",
                   "total_area_m2", "total_amount", "deposit", "balance_due",
                   "price_row_count", "extra_row_count",
@@ -95,17 +97,24 @@ def material_snapshot(ml) -> dict:
     return {"kind": "material_list", "fields": _clean(fields)}
 
 
+def _order_nos(task_nos) -> list[str]:
+    """一串任务单号 → 去重的订单号（`JX…​.1` 去掉分单序；2026-10-23 只用订单号）。认不出订单号形态的原样留。"""
+    from bll.store.order_ops import normalize_order_no
+
+    out: list[str] = []
+    for t in task_nos or ():
+        no = normalize_order_no(t)
+        if no and no not in out:
+            out.append(no)
+    return out
+
+
 def task_sheet_snapshot(sheets) -> dict:
-    """把一叠解析好的 TaskSheet 收成快照。"""
+    """把一叠解析好的 TaskSheet 收成快照。任务单号只留订单号（去掉分单序）。"""
     sheets = list(sheets or [])
-    nos: list[str] = []
-    for s in sheets:
-        no = str(getattr(s, "task_no", "") or "").strip()
-        if no and no not in nos:
-            nos.append(no)
     fields = {
         "page_count": len(sheets),
-        "task_nos": nos or None,
+        "order_nos": _order_nos(getattr(s, "task_no", "") for s in sheets) or None,
         "customer": next((str(getattr(s, "customer", "") or "").strip()
                           for s in sheets if getattr(s, "customer", "")), None),
         "line_count": sum(len(getattr(s, "lines", []) or []) for s in sheets),
@@ -239,11 +248,23 @@ def order_readout(conn: sqlite3.Connection, order_id: int) -> list[dict]:
         snap = _load_snapshot(r["parsed_json"])
         if snap:
             entry["rows"] = [(_LABELS.get(k, k), _text(v))
-                             for k, v in (snap.get("fields") or {}).items()]
+                             for k, v in _shown_fields(snap.get("fields") or {}).items()]
         elif parsed:
             # 快照是 2026-09-08 才开始存的，之前导进来的文件没有。如实说，别装作读不出。
             entry["reason"] = "这份文件是本次改动之前导入的，没有留下逐项读数。"
         out.append(entry)
+    return out
+
+
+def _shown_fields(fields: dict) -> dict:
+    """快照里要摆的那几格：老快照里的合同号不摆、老的「任务单号」摆成订单号（2026-10-23 只用订单号）。"""
+    out: dict = {}
+    for k, v in fields.items():
+        if k in _RETIRED_KEYS:
+            continue
+        if k == "task_nos":
+            k, v = "order_nos", (_order_nos(v if isinstance(v, list) else [v]) or None)
+        out[k] = v
     return out
 
 

@@ -10,8 +10,8 @@
 - 包装与提货那一行模型三遍写了三个样（「木箱，直发。」「珍珠棉+木箱，送货。」「珍珠棉全密封箱，我司验货合格后装箱。」）：
   由程序定型——包装只认原件提到的那几样、提货只认核得上的几种说法；模型漏了这一行就按原件补。
 - 聊天里的地址行（「山东省烟台市福山区长江路244号」）一个关键词都没有、原先没摘给模型：像地址、像送货说法的行也摘。
-- 委外单号被填进了合同号（扫描件没有原文，原先那道「原文里『委外单号』后面写的」够不着）：问模型一格「客户自己的单号」，
-  合同号等于它就清掉。
+- 委外单号被填进了合同号（扫描件没有原文，原先那道「原文里『委外单号』后面写的」够不着）：当时问模型一格「客户自己的单号」，
+  合同号等于它就清掉。2026-10-23 起合同号整个不问模型（那一格程序填订单号），那一格与 `_drop_outsourcing_no` 一起删了。
 - 规则 8 里「原件写了结构胶就加 (结)」「说明写了透明 PVB 就加 (透明)」两条模型常漏，改由程序按原件补。
 - 附加计费整笔收的那一项（运费 7500 元、1 项）只写名字与金额，不写「共计1项」「7500元/项」。
 模型全是假的。
@@ -66,21 +66,21 @@ def test_the_detail_table_rewrites_a_rounded_area_too() -> None:
 
 # ---------------------------------------------------------------- 委外单号不是合同号
 
-def test_the_customers_own_number_is_not_the_contract_number() -> None:
+def test_the_customers_own_number_never_reaches_the_contract_number_box() -> None:
+    """2026-10-23 只用订单号：模型交回的合同号（这一单是委外单号 W2610-0109）一律不用，那一格程序填订单号。"""
     from bll.formats import ai_form
 
-    got = ai_form._drop_outsourcing_no({"contract_no": "W2610-0109", "customer_order_no": "W2610-0109"}, "", "")
-    assert got["contract_no"] is None
-    got = ai_form._drop_outsourcing_no({"contract_no": "20261020051-1", "customer_order_no": "W2610-0109"}, "", "")
-    assert got["contract_no"] == "20261020051-1"
-    got = ai_form._drop_outsourcing_no({"contract_no": "W2610-0109", "customer_order_no": None}, "", "")
-    assert got["contract_no"] == "W2610-0109", "原文空着、程序也不知道客户单号时拦不住，照旧"
+    out = ai_form.FormResult()
+    ai_form._build(out, {"contract_no": "W2610-0109", "items": []}, "contract_flat", [])  # noqa: SLF001
+    assert out.data["contract_no"] == out.values["contract_no"] == ""
 
 
-def test_the_prompt_asks_for_the_customers_own_number() -> None:
+def test_the_prompt_no_longer_asks_for_any_order_number() -> None:
     from bll.formats import ai_form
 
-    assert "customer_order_no" in ai_form._BODY_REST and "委外单号" not in ai_form._BODY_REST
+    assert "customer_order_no" not in ai_form._BODY_REST and "委外单号" not in ai_form._BODY_REST
+    assert "contract_no" not in ai_form._BODY_REST and "contract_no" not in ai_form._FALLBACK_FIELDS
+    assert not hasattr(ai_form, "_drop_outsourcing_no")
 
 
 # ---------------------------------------------------------------- 包装与提货那一行

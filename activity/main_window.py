@@ -1273,7 +1273,7 @@ class MainWindow(QMainWindow):
         return sorted(self._windows)
 
     def order_context(self) -> dict:
-        """资源页当前锁定的单：{order_id, order_no, doc_no, customer, project}。
+        """资源页当前锁定的单：{order_id, order_no, customer, project}（order_no = 订单号，没有是空串；2026-10-23 起不带 doc_no）。
         整理页「存为本单料单」、「从本单文件里选」靠它——页面之间不互相引用，经壳层转一手。"""
         orders = self._pages.get("orders")
         getter = getattr(orders, "current_order_context", None)

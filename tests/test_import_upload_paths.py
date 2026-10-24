@@ -107,7 +107,7 @@ def test_the_summary_names_what_did_not_reach_the_cloud(conn, tmp_path, monkeypa
     f = tmp_path / "客户来的图.png"
     f.write_bytes(b"\x89PNG fake")
 
-    results, said, _parsed = importer.import_paths(conn, [str(f)], order_no="LS260912001")
+    results, said, _parsed = importer.import_paths(conn, [str(f)])
     assert results[0].ok
     assert results[0].cloud_note
     assert "还没上云" in said and "1 份" in said
@@ -134,7 +134,7 @@ def test_an_unlocked_import_does_not_claim_it_only_registered(conn, cloud, tmp_p
     f.write_bytes(b"x")
     _results, said, parsed = importer.import_paths(conn, [str(f)])
     assert parsed is True
-    assert "还没锁定客户或合同号" in said
+    assert "还没打开哪一单" in said
     assert "只登记" not in said, said
 
 

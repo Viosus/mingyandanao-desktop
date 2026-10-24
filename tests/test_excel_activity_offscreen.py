@@ -269,7 +269,7 @@ def test_convert_to_xlsx_registers_the_copy_under_the_original_order(tmp_path, m
     monkeypatch.setattr(db, "connect", lambda *a, **k: real_connect(str(tmp_path / "e.db")))
     conn = real_connect(str(tmp_path / "e.db"))
     try:
-        conn.execute("INSERT INTO orders(contract_no, customer) VALUES('HT-9','冠鲁')")
+        conn.execute("INSERT INTO orders(order_no, customer) VALUES('HT-9','冠鲁')")
         oid = conn.execute("SELECT id FROM orders").fetchone()[0]
         fid = conn.execute("INSERT INTO files(sha256, src_path, doc_kind, order_id, customer) VALUES(?,?,?,?,?)",
                            ("x", str(tmp_path / "ERP导出.xls"), "material_list", oid, "冠鲁")).lastrowid

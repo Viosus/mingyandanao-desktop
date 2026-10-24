@@ -323,9 +323,9 @@ def test_excel_xlsm_is_refused(tmp_path) -> None:
 def _seed_order(conn, *, with_error: bool = False):
     from schemas.order import Contract, MaterialLine, MaterialList, MaterialSheet
 
-    conn.execute("INSERT INTO orders(contract_no, customer) VALUES('HT-1','冠鲁')")
+    conn.execute("INSERT INTO orders(order_no, customer) VALUES('HT-1','冠鲁')")
     oid = conn.execute("SELECT id FROM orders").fetchone()[0]
-    stores.save_contract(conn, Contract(contract_no="HT-1"), order_id=oid)
+    stores.save_contract(conn, Contract(customer="冠鲁"), order_id=oid)     # 合同号 2026-10-23 起不读
     line = MaterialLine(seq=1, glass_no="A-1", product_config="8超白",
                         width_mm=1200, height_mm=2400, qty=1,
                         piece_area_m2=(9.99 if with_error else 2.88),

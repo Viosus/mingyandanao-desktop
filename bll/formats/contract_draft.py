@@ -204,10 +204,16 @@ class Made:
     plans: list = field(default_factory=list)        # DocPlan（只在这一进程里留着，存进本单时问缺的那几格）
 
 
-def _contract_no(conn, order_id: int) -> str:
-    row = conn.execute("SELECT contract_no FROM orders WHERE id = ?", (int(order_id),)).fetchone()
-    no = str((row[0] if row is not None else "") or "").strip()
-    return re.sub(r'[\\/:*?"<>|\s]+', "_", no)[:60] or f"单{int(order_id)}"
+def _order_no(conn, order_id: int) -> str:
+    """这一单的订单号（2026-10-23 只用订单号）；没有回空串。印进草稿上「合同号」那一格、也拿来起文件名。"""
+    from bll.store.order_ops import order_no_of
+
+    return order_no_of(conn, order_id)
+
+
+def _file_tag(no: str) -> str:
+    """草稿文件名里那一截：订单号；没有写「无订单号」。"""
+    return re.sub(r'[\\/:*?"<>|\s]+', "_", str(no or "").strip())[:60] or "无订单号"
 
 
 def make(conn, order_id: int, *, cfg: dict | None = None, should_stop=None, force: bool = False,
@@ -276,8 +282,10 @@ def make(conn, order_id: int, *, cfg: dict | None = None, should_stop=None, forc
     if got is None:
         out.status, out.why = "failed", why or "取不回原件。"
         return _remember_failed(out, fp, layout, old, when, conf, transient=True)
+    order_no = _order_no(conn, order_id)
     try:
-        plans = any_export.plan_docs_with_layout(got.paths, layout_key=layout, should_stop=should_stop)
+        plans = any_export.plan_docs_with_layout(got.paths, layout_key=layout, should_stop=should_stop,
+                                                 order_no=order_no)
     except Exception as exc:  # noqa: BLE001 - 一单转不出不该拖垮别的单
         _log(f"转合同出错 {order_id}: {exc!r}")
         out.status, out.why = "failed", "转这份合同的时候出错了。"
@@ -286,11 +294,11 @@ def make(conn, order_id: int, *, cfg: dict | None = None, should_stop=None, forc
         return Made(order_id=int(order_id))
     d = draft_dir(order_id)
     d.mkdir(parents=True, exist_ok=True)
-    no = _contract_no(conn, order_id)
+    no = _file_tag(order_no)
     files, notes, landed = [], [], []
     good = [p for p in plans if getattr(p, "ok", False)]
     for i, plan in enumerate(good, 1):
-        tag = f"_{getattr(plan, 'order_no', '') or i}" if len(good) > 1 else ""
+        tag = f"_{getattr(plan, 'outsource_no', '') or i}" if len(good) > 1 else ""
         name = f"合同草稿_{no}{tag}.xlsx"
         filled = {**dict(getattr(plan, "factory", {}) or {}), **dict(getattr(plan, "remembered", {}) or {})}
         tmp = d / (name + ".part.xlsx")

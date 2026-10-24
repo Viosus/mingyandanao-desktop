@@ -31,7 +31,7 @@ def conn(tmp_path):
 
 
 def _order(conn, no, customer, config="6厚钢化", w=1000, h=2000, qty=2):
-    oid = int(conn.execute("INSERT INTO orders(contract_no, customer) VALUES(?, ?)", (no, customer)).lastrowid)
+    oid = int(conn.execute("INSERT INTO orders(order_no, customer) VALUES(?, ?)", (no, customer)).lastrowid)
     ml = int(conn.execute("INSERT INTO material_lists(order_id) VALUES(?)", (oid,)).lastrowid)
     conn.execute("INSERT INTO material_lines(material_list_id, glass_no, product_config, width_mm, height_mm, qty)"
                  " VALUES(?, 'A1', ?, ?, ?, ?)", (ml, config, w, h, qty))
@@ -46,15 +46,15 @@ def _save_order_quote(conn, oid):
 
 
 def test_an_earlier_order_of_the_same_customer_is_found_by_glass_not_by_spelling(conn):
-    old = _order(conn, "HT-A", "山东冠鲁")
+    old = _order(conn, "JX260801001", "山东冠鲁")
     _save_order_quote(conn, old)
-    new = _order(conn, "HT-B", "山东冠鲁", config="6钢", w=500, h=500, qty=1)
+    new = _order(conn, "JX260801002", "山东冠鲁", config="6钢", w=500, h=500, qty=1)
     got = history.last_prices(conn, "山东冠鲁", ["6钢"], exclude_order_id=new)
     lp = got["6钢"]
     assert lp.config == "6厚钢化" and lp.unit_price == Decimal("128.00") and lp.qty == 2
     line = lp.line()
     assert line.startswith("上次（") and "128.00 元/㎡" in line and "1000×2000×2" in line and "4.0000 ㎡" in line
-    assert "报价单" in lp.where or "合同号 HT-A" in lp.where
+    assert "报价单" in lp.where or "订单号 JX260801001" in lp.where
 
 
 def test_other_customers_other_glass_and_this_order_itself_do_not_count(conn):
@@ -86,13 +86,13 @@ def test_a_standalone_quote_version_counts_and_the_newest_wins(conn):
 
 
 def test_missing_new_tables_still_reads_the_old_quotes(conn):
-    oid = _order(conn, "HT-A", "山东冠鲁")
+    oid = _order(conn, "JX260801001", "山东冠鲁")
     _save_order_quote(conn, oid)
     conn.execute("DROP TABLE quote_versions")
     conn.execute("DROP TABLE quote_docs")
     conn.commit()
     got = history.last_prices(conn, "山东冠鲁", ["6钢"])
-    assert got["6钢"].where == "合同号 HT-A 第 1 版"
+    assert got["6钢"].where == "订单号 JX260801001 第 1 版"
 
 
 def test_the_page_shows_it_for_the_selected_line_and_never_applies_it(tmp_path, monkeypatch):

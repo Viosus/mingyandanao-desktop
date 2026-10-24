@@ -24,12 +24,12 @@ from bll.store import db  # noqa: E402
 @pytest.fixture
 def conn(tmp_path):
     c = db.connect(str(tmp_path / "erpf.db"))
-    c.execute("INSERT INTO orders(contract_no, customer, project_name, doc_no)"
-              " VALUES('HT-1','山东冠鲁','歇甲庄村 A 地块','S2601')")
-    c.execute("INSERT INTO orders(contract_no, customer, project_name) VALUES('LS-2','北京孙建峰','')")
+    c.execute("INSERT INTO orders(order_no, customer, project_name)"
+              " VALUES('JX260813001','山东冠鲁','歇甲庄村 A 地块')")
+    c.execute("INSERT INTO orders(order_no, customer, project_name) VALUES('JX260813002','北京孙建峰','')")
     for i, cust in enumerate(("山东冠鲁", "山东冠鲁", "北京孙建峰")):
         c.execute("INSERT INTO task_sheets(task_no, customer) VALUES(?,?)", (f"JX{i}", cust))
-    oid = c.execute("SELECT id FROM orders WHERE contract_no='HT-1'").fetchone()[0]
+    oid = c.execute("SELECT id FROM orders WHERE order_no='JX260813001'").fetchone()[0]
     c.execute("INSERT INTO files(src_path, order_id, doc_kind) VALUES(?,?,?)",
               (r"D:\客户\冠鲁\26.8.13山东冠鲁料单.xls", oid, "material_list"))
     c.execute("INSERT INTO files(src_path, doc_kind) VALUES(?,?)",
@@ -50,30 +50,45 @@ def test_orders_and_customers_come_from_the_database(conn) -> None:
     hits, problems = search_local(conn, "冠鲁")
     assert not problems
     order = next(h for h in hits if h.group == "资源" and h.title == "歇甲庄村 A 地块")
-    assert order.page == "orders" and order.params == {"order_no": "HT-1"}
+    assert order.page == "orders" and order.params == {"order_no": "JX260813001"}
     customer = next(h for h in hits if h.group == "资源" and h.title == "山东冠鲁")
     assert customer.params == {"customer": "山东冠鲁"}, "客户那一条按客户名筛，不锁第一单"
     assert "任务单 2 张" in customer.subtitle
 
 
 def test_an_order_without_a_project_name_says_so(conn) -> None:
-    hits, _ = search_local(conn, "LS-2")
+    hits, _ = search_local(conn, "jx260813002")          # 订单号折过再找（大小写不论）
     hit = next(h for h in hits if h.group == "资源")
-    assert hit.title == "合同号 LS-2", "项目名空着时拿合同号当标题，不编一个项目名"
+    assert hit.title == "订单号 JX260813002", "项目名空着时拿订单号当标题，不编一个项目名"
+
+
+def test_old_numbers_find_nothing(conn) -> None:
+    """2026-10-23 只用订单号：老的合同号 / 单据号那两列不再认。"""
+    conn.execute("INSERT INTO orders(contract_no, doc_no, customer) VALUES('HT-OLD', 'S2699', '某客户')")
+    conn.commit()
+    assert not [h for h in search_local(conn, "HT-OLD")[0] if h.group == "资源"]
+    assert not [h for h in search_local(conn, "S2699")[0] if h.group == "资源"]
+
+
+def test_an_order_without_a_number_is_opened_by_id(conn) -> None:
+    oid = conn.execute("INSERT INTO orders(order_no, customer, project_name) VALUES('', '无号客户', '无号项目')").lastrowid
+    conn.commit()
+    hit = next(h for h in search_local(conn, "无号项目")[0] if h.group == "资源")
+    assert hit.params == {"order_id": oid}
 
 
 def test_files_match_by_file_name_and_skip_products(conn) -> None:
     hits, _ = search_local(conn, "冠鲁")
     files = [h for h in hits if h.group == "文件"]
     assert [h.title for h in files] == ["26.8.13山东冠鲁料单.xls"], "导出件不是资料，不列"
-    assert files[0].params == {"order_no": "HT-1", "focus": "files"}
+    assert files[0].params == {"order_no": "JX260813001", "focus": "files"}
 
 
 def test_a_file_hit_lands_where_that_file_is_listed(conn) -> None:
     """跳过去之后要看得见这份文件（2026-09-24 P6 复核）：资源页改版后 focus=files 是「进当前单的
     文件夹」，没挂单的文件原先也带它，于是进了人上回点中的那一单、列的是别家的文件。
-    没挂单的走「当前范围的全部文件」；挂在一张还没有合同号的单上的按订单编号锁（空号锁不上）。"""
-    oid = conn.execute("INSERT INTO orders(contract_no, customer) VALUES('', '无号客户')").lastrowid
+    没挂单的走「当前范围的全部文件」；挂在一张还没有订单号的单上的按订单编号锁（空号锁不上）。"""
+    oid = conn.execute("INSERT INTO orders(order_no, customer) VALUES('', '无号客户')").lastrowid
     conn.execute("INSERT INTO files(src_path, order_id, doc_kind) VALUES(?,?,?)",
                   (r"D:\客户\无号\无号单的图纸.dxf", oid, "drawing"))
     conn.execute("INSERT INTO files(src_path, doc_kind) VALUES(?,?)",

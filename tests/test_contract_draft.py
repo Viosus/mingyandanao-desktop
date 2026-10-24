@@ -28,7 +28,15 @@ from tests.inbox_builders import add_file, add_order  # noqa: E402
 class _Plan:
     def __init__(self, ok=True, note="", asks=()):
         self.ok, self.note, self.asks = ok, note, list(asks)
-        self.factory, self.remembered, self.title, self.order_no = {}, {}, "加工承揽合同", ""
+        self.factory, self.remembered, self.title, self.outsource_no = {}, {}, "加工承揽合同", ""
+
+
+def _order(conn, no: str = "", *, customer="山东冠鲁玻璃", project="冠鲁（A地块）", order_date="2026-08-14") -> int:
+    """一单，订单号是 `no`（2026-10-23 只用订单号：`orders.order_no`；空串 = 还没有订单号）。"""
+    cur = conn.execute("INSERT INTO orders(order_no, customer, project_name, order_date) VALUES(?,?,?,?)",
+                       (no, customer, project, order_date))
+    conn.commit()
+    return int(cur.lastrowid)
 
 
 @pytest.fixture
@@ -49,7 +57,7 @@ def model(monkeypatch, tmp_path):
     from bll.ai import availability, file_tools
     from bll.formats import any_export
 
-    calls = {"plan": 0, "render": 0, "plans": [_Plan(asks=[("contract_no", "合同号", "")])], "render_ok": True}
+    calls = {"plan": 0, "render": 0, "plans": [_Plan(asks=[("customer_tel", "需方电话", "")])], "render_ok": True}
     src = tmp_path / "下单资料.xlsx"
     src.write_bytes(b"x")
     monkeypatch.setattr(availability, "llm_available", lambda *a, **k: (True, ""))
@@ -59,6 +67,7 @@ def model(monkeypatch, tmp_path):
     def plan(paths, *, layout_key, should_stop=None, **_k):
         calls["plan"] += 1
         calls["layout"] = layout_key
+        calls["order_no"] = _k.get("order_no")
         return list(calls["plans"])
 
     def render(p, *, conn=None, out_path=None, filled=None):
@@ -93,16 +102,18 @@ def test_settings_and_ready_levels() -> None:
 
 
 def test_a_draft_lands_in_the_cache_and_writes_nothing_to_the_library(db, model) -> None:
-    oid = add_order(db, contract_no="JX-A")
+    oid = _order(db, "JX-A")
     add_file(db, oid, "下单资料.xlsx", doc_kind="material_list", created_at="2026-10-20 09:00:00")
     before = _files_rows(db)
     made = cd.make(db, oid, now=_now())
     assert made.status == "ready" and model["plan"] == 1 and model["conn"] is None
     assert model["layout"] == "contract"
+    # 草稿上「合同号」那一格印这一单的订单号（2026-10-23 只用订单号）
+    assert model["order_no"] == "JX-A"
     f = made.meta["files"][0]
     assert f["name"] == "合同草稿_JX-A.xlsx" and Path(f["path"]).is_file()
     assert Path(f["path"]).parent == cd.draft_dir(oid)
-    assert f["asks"] == ["合同号"]
+    assert f["asks"] == ["需方电话"]
     assert _files_rows(db) == before                      # 不登记、不上云
     assert cd.read_meta(oid)["fp"] == made.meta["fp"]
     assert made.plans and made.plans[0].ok
@@ -120,10 +131,10 @@ def test_the_same_originals_are_not_converted_twice(db, model) -> None:
 
 
 def test_old_orders_and_orders_converted_by_hand_are_left_alone(db, model) -> None:
-    old = add_order(db, contract_no="JX-OLD")
+    old = _order(db, "JX-OLD")
     add_file(db, old, "老资料.xlsx", created_at="2026-08-01 09:00:00")
     assert cd.make(db, old, now=_now()).status == "skipped" and model["plan"] == 0
-    hand = add_order(db, contract_no="JX-HAND")
+    hand = _order(db, "JX-HAND")
     add_file(db, hand, "资料.xlsx", created_at="2026-10-20 09:00:00")
     add_file(db, hand, "人转的合同.xlsx", doc_kind="converted", created_at="2026-10-20 10:00:00")
     assert cd.make(db, hand, now=_now()).status == "skipped" and model["plan"] == 0
@@ -173,7 +184,7 @@ def test_a_failed_draft_is_remembered_and_not_retried_until_the_originals_change
 
 
 def test_nothing_to_convert_and_switched_off(db, model) -> None:
-    empty = add_order(db, contract_no="JX-EMPTY")
+    empty = _order(db, "JX-EMPTY")
     assert cd.make(db, empty, now=_now()).status == "skipped"
     oid = add_order(db)
     add_file(db, oid, "资料.xlsx", created_at="2026-10-20 09:00:00")
@@ -192,12 +203,21 @@ def test_the_bubbles_pdf_follows_the_draft_name(db, model, monkeypatch) -> None:
         return str(out_path), "已出好"
 
     monkeypatch.setattr(any_export, "render_plan", render)
-    oid = add_order(db, contract_no="JX-B")
+    oid = _order(db, "JX-B")
     add_file(db, oid, "图纸.dwg", kind="dwg", created_at="2026-10-20 09:00:00")
     f = cd.make(db, oid, now=_now()).meta["files"][0]
     assert Path(f["bubbles"]) == companion_path(f["path"]) and Path(f["bubbles"]).is_file()
     assert cd.companion_of(f["path"]) == f["bubbles"]
     assert not list(cd.draft_dir(oid).glob("*.part*"))              # 临时名一个都没留
+
+
+def test_an_order_without_a_number_gets_a_draft_named_so(db, model) -> None:
+    """这一单还没有订单号：草稿照转，「合同号」那一格空着（不交订单号），文件名写「无订单号」。"""
+    oid = _order(db, "")
+    add_file(db, oid, "下单资料.xlsx", created_at="2026-10-20 09:00:00")
+    made = cd.make(db, oid, now=_now())
+    assert made.status == "ready" and model["order_no"] == ""
+    assert made.meta["files"][0]["name"] == "合同草稿_无订单号.xlsx"
 
 
 def test_forget_removes_the_draft(db, model) -> None:

@@ -141,8 +141,8 @@ def parse_contract(path: str) -> Contract:
                 continue
 
             # 非首列的标签单元格
-            if "合同号" in compact and not contract.contract_no:
-                contract.contract_no = _after_colon(text)
+            if "合同号" in compact:
+                pass        # 合同上印的合同号 2026-10-23 起不读（用户「只用订单号」）；这一格照旧不当别的字段认
             elif compact.startswith("交货时间"):
                 contract.delivery_date = _iso_date(text)
             elif compact.startswith("提货方式"):
@@ -171,7 +171,7 @@ def parse_contract(path: str) -> Contract:
                         elif balance_seen and contract.balance_due is None:
                             contract.balance_due = float(cell2.value)
 
-    if not contract.price_rows and (contract.contract_no or contract.supplier):
+    if not contract.price_rows and contract.supplier:
         _fill_price_rows_from_pieces(sheet, contract)
     return contract
 

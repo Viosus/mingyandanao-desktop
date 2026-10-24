@@ -51,7 +51,7 @@ _app = QApplication.instance() or QApplication([])
 
 def _fill(conn, *, errors: int = 0) -> None:
     """一单：订单 + 合同 + 料单齐了（接单做完），外加一次核对留档（有 `errors` 个错误就卡住）。"""
-    conn.execute("INSERT INTO orders(contract_no, customer) VALUES('HT1','冠鲁')")
+    conn.execute("INSERT INTO orders(order_no, customer) VALUES('HT1','冠鲁')")
     conn.execute("INSERT INTO contracts(order_id, contract_no) VALUES(1,'HT1')")
     conn.execute("INSERT INTO material_lists(order_id, project_name) VALUES(1,'歇甲庄')")
     cur = conn.execute(
@@ -143,7 +143,7 @@ def test_a_shared_item_speaks_for_the_step_that_needs_doing(tmp_path) -> None:
     """
     # 甲：接单还缺料单——资源那一项说「缺料单」（正在做的那一步的角标，不染红）
     conn = db_mod.connect(str(tmp_path / "a.db"))
-    conn.execute("INSERT INTO orders(contract_no, customer) VALUES('HT1','冠鲁')")
+    conn.execute("INSERT INTO orders(order_no, customer) VALUES('HT1','冠鲁')")
     conn.execute("INSERT INTO contracts(order_id, contract_no) VALUES(1,'HT1')")
     conn.commit()
     states = stage_states(conn)
@@ -279,7 +279,7 @@ def test_stage_page_identity_is_never_overwritten(tmp_path) -> None:
     from bll.workflow.stages import STAGE_PAGES
 
     conn = db_mod.connect(str(tmp_path / "t.db"))
-    conn.execute("INSERT INTO orders(contract_no, customer) VALUES('HT1','冠鲁')")
+    conn.execute("INSERT INTO orders(order_no, customer) VALUES('HT1','冠鲁')")
     conn.execute("INSERT INTO contracts(order_id, contract_no) VALUES(1,'HT1')")
     conn.execute("INSERT INTO material_lists(order_id, project_name) VALUES(1,'歇甲庄')")
     conn.execute(

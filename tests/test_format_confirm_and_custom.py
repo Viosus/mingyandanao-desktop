@@ -198,11 +198,13 @@ def test_the_plan_lists_the_blanks_the_model_left_empty(tmp_path, monkeypatch) -
     plan = plan_doc_with_layout([str(_source(tmp_path))], layout_key="contract")
     assert plan.ok
     keys = [k for k, _label, _v in plan.asks]
-    assert "contract_no" in keys, "合同号没填出来，该问"
+    assert "customer_tel" in keys, "需方电话没填出来，该问"
     assert "customer" not in keys, "需方模型填出来了，不该再问"
+    # 合同号那一格程序填这一单的订单号，不问人也不问模型（2026-10-23 只用订单号）
+    assert "contract_no" not in keys
     # 标签是**表上那句话**，不是我们另起的叫法
     labels = {k: label for k, label, _v in plan.asks}
-    assert "合同号" in labels["contract_no"]
+    assert "电 话" in labels["customer_tel"]
 
 
 def test_what_the_person_types_wins_over_the_model(tmp_path, monkeypatch) -> None:
@@ -213,12 +215,14 @@ def test_what_the_person_types_wins_over_the_model(tmp_path, monkeypatch) -> Non
         "customer": "河北金昌达玻璃制品有限公司",
         "items": [{"glass_no": "BL-01", "height_mm": 4653, "width_mm": 1736, "qty": 2}],
     })
-    plan = plan_doc_with_layout([str(_source(tmp_path))], layout_key="contract")
+    plan = plan_doc_with_layout([str(_source(tmp_path))], layout_key="contract", order_no="JX261020001")
     out, said = render_plan(plan, out_path=tmp_path / "补了.xlsx",
-                            filled={"contract_no": "JX-TEST-001"})
+                            filled={"customer_tel": "0311-12345678", "contract_no": "20261020051-1"})
     body = "".join(str(c.value) for r in load_workbook(out).active.iter_rows()
                    for c in r if c.value)
-    assert "JX-TEST-001" in body
+    assert "0311-12345678" in body
+    # 合同号那一格是程序给的订单号：人在窗里补的值（窗本来也不问它）不顶掉它（2026-10-23）
+    assert "合同号：JX261020001" in body and "20261020051-1" not in body
     # 2026-10-15：「其中 N 格是你在确认窗里手填的」不再接在结果后面（结果只说一句）
     assert "手填" not in said and "要注意的" not in said, said
 

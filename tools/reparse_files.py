@@ -21,9 +21,10 @@ file_id 与单号（2026-09-07）。
 一并清掉**误判留下的空壳**：合同 PDF 从前被当成生产任务单，会留下一张 0 明细行的
 任务单；这份文件重判成合同后，那张空壳任务单跟着删（只删由这份文件产生的）。
 
-料单沿用文件原有的挂单；**合同挂哪一单由合同号决定**，与 `_import_contract` 同一条规矩
-（它根本不理传进来的 order_id）。否则会留下「甲客户的单上挂着乙客户的合同」——真实踩到：
-金昌达的合同 PDF 当初被当成任务单导进了廊坊顺捷那一单。改挂会在结果里逐条说明。
+料单沿用文件原有的挂单；合同挂哪一单走 `importer.contract_order_id`，与 `_import_contract` 同一条规矩：
+这份文件原先挂哪一单就还挂那一单，没挂过才另立一单（订单号空着）。2026-10-23 之前**合同挂哪一单由合同号决定**
+（为挡「甲客户的单上挂着乙客户的合同」——金昌达的合同 PDF 当初被当成任务单导进了廊坊顺捷那一单）；
+用户「只用订单号」之后合同上的合同号彻底不读，那一支没了。改挂会在结果里逐条说明。
 
 边界（照 CLAUDE.md 数据口径）
 - 只读写 ERPF 自己的 `erpf_*` 表，**综合管理系统的表一张不碰**；
@@ -159,22 +160,22 @@ def _reparse_one(conn, row, *, apply: bool) -> tuple[str, str]:
     order_id = row["order_id"]
     if doc_kind == "contract":
         n = len(parsed.price_rows)
-        note = f"合同「{parsed.contract_no or '未提供合同号'}」，价档 {n} 行"
+        note = f"合同，价档 {n} 行"          # 合同号 2026-10-23 起不读
     else:
         n = sum(len(s.lines) for s in parsed.sheets)
         note = f"料单 {n} 行"
     if not apply:
         tail = f"　[{why}]" if why else ""      # 取件说了什么也印出来（从云端取回 / 读的是本机那份）
-        return "ok", f"#{fid} {path.name}：会重判为{note}（合同号 {order_id or '未挂单'}）{tail}"
+        return "ok", f"#{fid} {path.name}：会重判为{note}（{_where(conn, order_id)}）{tail}"
 
     kind = ("contract_pdf" if fmt.startswith("pdf") else "contract_xls") \
         if doc_kind == "contract" else "material_xls"
     dropped = 0
     moved = ""
     if doc_kind == "contract":
-        # 合同挂哪一单由**合同号**决定，与 `_import_contract` 同一条规矩。沿用文件原有的
-        # 挂单会留下「甲客户的单上挂着乙客户的合同」：真实踩到——金昌达的合同 PDF 当初被
-        # 当成任务单导进了廊坊顺捷那一单。
+        # 合同挂哪一单走 `importer.contract_order_id`，与 `_import_contract` 同一条规矩（2026-10-23 起
+        # 合同号不读：这份文件挂在哪一单就还挂那一单）。原先按**合同号**定，为的是挡「甲客户的单上挂着
+        # 乙客户的合同」——真实踩到：金昌达的合同 PDF 当初被当成任务单导进了廊坊顺捷那一单。
         #
         # 2026-09-08 改走 `importer.contract_order_id`（与导入链路同一份口径）：**无号合同
         # 不再每跑一次 --apply 就新建一张单**。原先它落到 upsert_order 的无条件 INSERT，
@@ -186,7 +187,7 @@ def _reparse_one(conn, row, *, apply: bool) -> tuple[str, str]:
         order_id, _no_no = contract_order_id(conn, path, parsed, order_id)
         if was != order_id:
             conn.execute("UPDATE files SET order_id = ? WHERE id = ?", (order_id, fid))
-            moved = f"；从单 {was or '未挂单'} 改挂到按合同号定的单 {order_id}"
+            moved = f"；从单 {was or '未挂单'} 改挂到单 {order_id}"
         stale = _drop_stale_bindings(conn, fid, order_id)
         if stale:
             moved += f"，清掉旧单下的陈行 {stale} 条"
@@ -206,7 +207,17 @@ def _reparse_one(conn, row, *, apply: bool) -> tuple[str, str]:
     conn.commit()
     tail = f"；顺带删掉误判留下的空壳任务单 {dropped} 张" if dropped else ""
     return "ok", (f"#{fid} {path.name}：已重判为{note}"
-                  f"（合同号 {order_id or '未挂单'}）{moved}{tail}")
+                  f"（{_where(conn, order_id)}）{moved}{tail}")
+
+
+def _where(conn, order_id) -> str:
+    """结果那句里「挂在哪一单」：订单号（没有写「订单号未提供」），没挂单写「未挂单」。
+    原先印的是「合同号 <订单 id>」——那个数是库里的编号，不是号（2026-10-23 顺手改）。"""
+    if not order_id:
+        return "未挂单"
+    from bll.store.order_ops import order_said_of
+
+    return f"{order_said_of(conn, order_id)}，编号 {order_id}"
 
 
 def _rows(conn, ids: list[int]):
@@ -235,7 +246,7 @@ def list_files(conn) -> int:
             here = f"**取不到**（{why}）"
         _say(f"#{int(row['id']):>3} 判类={str(row['doc_kind'] or '—'):<14}"
              f" 存法={str(row['kind'] or '—'):<14} 状态={str(row['parse_status'] or '—'):<11}"
-             f" 合同号={row['order_id'] or '—'} 文件{here}")
+             f" 订单编号={row['order_id'] or '—'} 文件{here}")
         _say(f"      {row['src_path']}")
     return 0
 

@@ -2,7 +2,7 @@
 「更多」「排序」、视图切换、拖到卡片上导入、交给首页的 FolderFeed。
 
 用户原话：文件夹要摆成「大的圆角卡片，一行最多五六个（右半边开着明言AI 时两三个）」，每张卡片上
-最要紧的是项目名称（最大、加粗）、客户、合同号；像 Windows 资源管理器那样能在「大图标」与
+最要紧的是项目名称（最大、加粗）、客户、合同号（2026-10-23 起是订单号）；像 Windows 资源管理器那样能在「大图标」与
 「详细信息」之间切换；点进文件夹，文件也是卡片（加粗的文件名、文件类型、最后修改日期）。
 
 计划「不做」清单：「未归属」伪文件夹不做（当前范围的全部文件已经覆盖它），这里也不测它。
@@ -47,7 +47,7 @@ def _seed(db_path: str) -> dict:
             ("B", "JX-B", "别家", "项目二", "2026-08-05"),
             ("C", "JX-C", "山东冠鲁玻璃", "", "2026-09-20")):
         ids[key] = conn.execute(
-            "INSERT INTO orders(contract_no, customer, project_name, order_date) VALUES(?,?,?,?)",
+            "INSERT INTO orders(order_no, customer, project_name, order_date) VALUES(?,?,?,?)",
             (no, customer, project, od)).lastrowid
     for key, name, order_key, kind in (("f_own", "A自己的合同.pdf", "A", "contract"),
                                        ("f_sheet", "只经任务单挂的.pdf", None, "task_sheet"),
@@ -305,7 +305,7 @@ def test_enter_and_leave_the_folder_three_ways(monkeypatch, tmp_path) -> None:
     try:
         said = page.enter_folder(ids["A"])
         _settle()
-        assert "已打开合同号「JX-A」的文件夹" in said and "2 份文件" in said
+        assert "已打开订单号「JX-A」的文件夹" in said and "2 份文件" in said
         assert page.folder_key() == ids["A"] and page.current_section() == "files"
         assert not page._crumb_title.isHidden() and page._crumb_title.full_text() == "歇甲庄"  # noqa: SLF001
         assert not page._crumb_sep.isHidden() and not page._crumb_more.isHidden()   # noqa: SLF001
@@ -352,14 +352,21 @@ def test_missing_project_name_is_said_not_replaced_by_the_contract_number(monkey
 
 def test_folder_lists_the_five_route_union_and_ignores_the_list_filters(monkeypatch, tmp_path) -> None:
     """文件夹里是这一单的**全部**文件：自己挂的 + 只经它的任务单挂上来的（五路并集）；
-    检索栏里的任务单号这类条件管的是列表摆哪几个文件夹，进了文件夹就不再叠上去。"""
-    page, ids, _ = _page(monkeypatch, tmp_path)
-    page._f_task_no.setText("T1")                                  # noqa: SLF001
-    page.refresh()
+    检索栏里的业务员这类条件管的是列表摆哪几个文件夹，进了文件夹就不再叠上去。
+    （2026-10-23 之前拿「任务单号」那一格测，那一格随只用订单号删了，换成同样只筛任务单的业务员。）"""
+    page, ids, db_path = _page(monkeypatch, tmp_path)
+    from bll.store import db as db_mod
+
+    conn = db_mod.connect(db_path)
+    conn.execute("UPDATE task_sheets SET salesman = '张三'")
+    conn.commit()
+    conn.close()
+    page.refresh()                                                 # 业务员下拉的选项现取
+    page._f_salesman.setCurrentIndex(page._f_salesman.findData("张三"))   # noqa: SLF001 - 选了就重列
     assert _file_ids(page) == {ids["f_sheet"]}, "列表层照检索栏筛文件（与改版前一致）"
     page.enter_folder(ids["A"])
     assert _file_ids(page) == {ids["f_own"], ids["f_sheet"]}
-    # 只经任务单挂上来的那份，「所属合同号」不许当着这一单的面写「未归属」
+    # 只经任务单挂上来的那份，「所属订单」不许当着这一单的面写「未归属」
     row = next(r for r in range(page._files_table.rowCount())    # noqa: SLF001
                if int(page._files[r]["id"]) == ids["f_sheet"])    # noqa: SLF001
     cell = page._files_table.item(row, 4).text()                   # noqa: SLF001
@@ -517,9 +524,10 @@ def test_one_sentence_says_why_there_is_no_current_order(monkeypatch, tmp_path) 
     它不许再叫人去「点中那一行」（那是假话），也只说原因、不说去哪儿点哪儿。"""
     page, _ids, _ = _page(monkeypatch, tmp_path)
     how = page._how_to_pick()                                      # noqa: SLF001
-    assert "文件夹" in how and "完整合同号" in how
+    assert "文件夹" in how and "完整订单号" in how
     assert "点中" not in how and "双击" not in how and "右键" not in how
-    for fn in (page.rename_current_order, page.delete_current_order, page.doc_no_dialog,
+    assert not hasattr(page, "doc_no_dialog"), "填单据号 2026-10-23 随只用订单号删了"
+    for fn in (page.rename_current_order, page.delete_current_order,
                page.export_doc_via_format, page.enter_folder, page.quote_current_order):
         said = fn()
         assert how in said and said.startswith("没有当前单，"), (fn.__name__, said)
@@ -622,8 +630,8 @@ def test_order_id_of_a_filtered_away_order_clears_the_filter_and_enters_it(monke
     assert "筛掉了" in said and "为了看到它" in said and "JX-A" in said
     assert page._f_customer.text() == "" and page.current_order_id() == ids["A"]  # noqa: SLF001
     assert page.folder_key() == ids["A"] and page.current_section() == "files", "点名 = 进文件夹"
-    assert "已打开合同号「JX-A」的文件夹" in said
-    assert page._f_order_no.text() == "", "按 id 点名不往合同号框里写字"   # noqa: SLF001
+    assert "已打开订单号「JX-A」的文件夹" in said
+    assert page._f_order_no.text() == "", "按 id 点名不往订单号框里写字"   # noqa: SLF001
 
 
 def test_order_id_with_focus_folder_opens_that_folder(monkeypatch, tmp_path) -> None:
@@ -638,10 +646,12 @@ def test_order_id_with_focus_folder_opens_that_folder(monkeypatch, tmp_path) -> 
 def test_keyword_hit_on_a_task_sheet_with_an_order_enters_that_folder(monkeypatch, tmp_path) -> None:
     page, ids, _ = _page(monkeypatch, tmp_path)
     said = page.apply_params({"keyword": "T1"})
-    assert "已定位到「T1」" in said and page.folder_key() == ids["A"]
+    # 2026-10-23 只用订单号：任务单号不当名字摆出来，说的是它落在哪一单（订单号）
+    assert "含「T1」的生产任务单有 1 张" in said and "已打开订单号「JX-A」的文件夹" in said
+    assert "已定位到「T1」" not in said and page.folder_key() == ids["A"]
     # 命中订单 = 打开那一单的文件夹（2026-09-28：AI 的 open_order 走的就是这条；原先悄悄锁定、留在列表层）
     said = page.apply_params({"keyword": "JX-B"})
-    assert "已打开合同号「JX-B」的文件夹" in said and page.folder_key() == ids["B"]
+    assert "已打开订单号「JX-B」的文件夹" in said and page.folder_key() == ids["B"]
     assert page.current_order_id() == ids["B"] and page._f_order_no.text() == ""  # noqa: SLF001
 
 
@@ -732,9 +742,9 @@ def test_a_stored_legacy_rows_view_is_ignored_and_dropped(monkeypatch, tmp_path)
     save_ui_config({"cards": {"view": "rows", "sort": "order_date"}})
     page, _ids, _ = _page(monkeypatch, tmp_path)
     assert page.view_mode() == "cards" and file_view_mode(page) == "cards"
-    page.set_sort("contract_no")
+    page.set_sort("contract_no")              # 老的「按合同号」照收，换成按订单号（2026-10-23）
     cards = load_ui_config()["cards"]
-    assert "view" not in cards and cards["sort"] == "contract_no"
+    assert "view" not in cards and cards["sort"] == "order_no"
 
 
 def test_sort_regroups_both_views_and_is_remembered(monkeypatch, tmp_path) -> None:
@@ -745,14 +755,14 @@ def test_sort_regroups_both_views_and_is_remembered(monkeypatch, tmp_path) -> No
     assert [it.title for it in page._folder_model.items() if not it.is_card] == ["9月", "8月"]  # noqa: SLF001
     menu = page._show_sort_menu()                                  # noqa: SLF001
     acts = menu.actions()
-    assert [a.text() for a in acts] == ["按下单日期（新的在前）", "按最近改动（新的在前）", "按合同号", "按收件状态"]
+    assert [a.text() for a in acts] == ["按下单日期（新的在前）", "按最近改动（新的在前）", "按订单号", "按收件状态"]
     assert all(a.isCheckable() for a in acts) and [a.isChecked() for a in acts] == [True, False, False, False]
     acts[2].trigger()
-    assert page.current_sort() == "contract_no"
+    assert page.current_sort() == "order_no"
     assert _table_nos(page) == ["JX-A", "JX-B", "JX-C"]
     assert ps.card_keys(page._order_grid) == [ids["A"], ids["B"], ids["C"]]  # noqa: SLF001
-    assert all(it.is_card for it in page._folder_model.items()), "按合同号排不分月份组"  # noqa: SLF001
-    assert load_ui_config()["cards"]["sort"] == "contract_no"
+    assert all(it.is_card for it in page._folder_model.items()), "按订单号排不分月份组"  # noqa: SLF001
+    assert load_ui_config()["cards"]["sort"] == "order_no"
     assert "不认识" in page.set_sort("乱写的")
 
 
@@ -786,8 +796,9 @@ def test_card_row_and_crumb_menus_offer_the_same_items(monkeypatch, tmp_path) ->
         card_t, row_t = _texts(card_menu), _texts(row_menu)
         assert card_t[0] == row_t[0] == "打开"
         assert card_t == row_t
-        for want in ("看这一单的文件", "填单据号…", "换合同号…", "客户资料…", "按库里这一单出合同…"):
+        for want in ("看这一单的文件", "改订单号…", "客户资料…", "按库里这一单出合同…"):
             assert want in card_t
+        assert not any("单据号" in t or "合同号" in t for t in card_t), card_t
         page.enter_folder(ids["A"])
         crumb = page._show_crumb_menu()                            # noqa: SLF001
         assert [t for t in _texts(crumb) if not t.startswith("复制")] == \
@@ -898,17 +909,19 @@ def test_folder_feed_contract(monkeypatch, tmp_path) -> None:
     assert st["count"] == 3 and st["db_why"] == "" and st["current_label"] == "" and st["filter_note"] == ""
     assert st["listing"] is False and st["listed"] is True
 
-    # 刷新：补号那句话攒着，取一次就清
+    # 刷新：2026-10-23 起不再给没有号的单补 LS 临时号——列一遍什么都不写，也没有那句话
     conn = db_mod.connect(db_path)
-    conn.execute("INSERT INTO orders(contract_no, customer, project_name) VALUES('', '新客户', '新项目')")
+    conn.execute("INSERT INTO orders(order_no, customer, project_name) VALUES('', '新客户', '新项目')")
     conn.commit()
     conn.close()
     # 刚在库里直接加了一单，页面不知道（2026-09-25 起不带 force 的 refresh 只在过期 / 标了「变了」时才列）
     feed.refresh(force=True)
     assert fired, "列完要告诉首页"
     assert feed.state()["count"] == 4
-    notice = feed.take_notice()
-    assert "自动补上临时号" in notice and feed.take_notice() == ""
+    assert feed.take_notice() == ""
+    conn = db_mod.connect(db_path)
+    assert conn.execute("SELECT order_no FROM orders WHERE customer = '新客户'").fetchone()[0] == ""
+    conn.close()
 
     # 2026-09-28 起首页不再能「挑单」：当前单 = 资源页里点进去的那个文件夹，进去了首页那句跟着变
     for gone in ("pick_now", "selection", "current_view", "set_view", "current_key"):
@@ -919,9 +932,9 @@ def test_folder_feed_contract(monkeypatch, tmp_path) -> None:
     page.leave_folder()
     assert feed.state()["current_label"] == ""
 
-    assert [k for k, _l in feed.sort_choices()] == ["order_date", "updated", "contract_no", "inbox"]
-    feed.set_sort("contract_no")
-    assert feed.current_sort() == "contract_no"
+    assert [k for k, _l in feed.sort_choices()] == ["order_date", "updated", "order_no", "inbox"]
+    feed.set_sort("order_no")
+    assert feed.current_sort() == "order_no"
 
     page._f_customer.setText("别家")                                # noqa: SLF001
     page.refresh()

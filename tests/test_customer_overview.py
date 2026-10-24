@@ -39,10 +39,10 @@ def _seed(conn):
     from bll.sources.store import upsert_customer
 
     cid = upsert_customer(conn, "山东冠鲁玻璃", short_name="冠鲁", aliases=["冠鲁玻璃"])
-    conn.execute("INSERT INTO orders(contract_no, customer, project_name) VALUES('JX-1','山东冠鲁玻璃','歇甲庄')")
-    o1 = conn.execute("SELECT id FROM orders WHERE contract_no='JX-1'").fetchone()[0]
-    conn.execute("INSERT INTO orders(contract_no, customer, project_name) VALUES('JX-2','别家','别的项目')")
-    o2 = conn.execute("SELECT id FROM orders WHERE contract_no='JX-2'").fetchone()[0]
+    conn.execute("INSERT INTO orders(order_no, customer, project_name) VALUES('JX-1','山东冠鲁玻璃','歇甲庄')")
+    o1 = conn.execute("SELECT id FROM orders WHERE order_no='JX-1'").fetchone()[0]
+    conn.execute("INSERT INTO orders(order_no, customer, project_name) VALUES('JX-2','别家','别的项目')")
+    o2 = conn.execute("SELECT id FROM orders WHERE order_no='JX-2'").fetchone()[0]
 
     def file(src, *, order_id=None, doc_kind="", customer="", source_id=None, size=None):
         cur = conn.execute(
@@ -91,7 +91,7 @@ def test_overview_files_union_and_excludes_exports():
     assert ov["stats"]["last_order_date"] == "2026-08-05"
     assert ov["customer"]["found"] is True and ov["customer"]["id"] == ids["cid"]
     assert "冠鲁玻璃" in ov["customer"]["aliases"]
-    assert [o["contract_no"] for o in ov["orders"]] == ["JX-1"]
+    assert [o["order_no"] for o in ov["orders"]] == ["JX-1"]
     by_id = {f["id"]: f for f in ov["files"]}
     assert by_id[ids["f_order"]]["order_label"].startswith("JX-1")
     assert by_id[ids["f_order"]]["size_text"] == "2 KB"
@@ -180,10 +180,10 @@ def test_overview_with_order_id_filters_but_keeps_customer_orders():
     ids = _seed(conn)
     from bll.store.order_ops import create_order
 
-    conn.execute("INSERT INTO orders(contract_no, customer) VALUES('JX-1b','山东冠鲁玻璃')")
+    conn.execute("INSERT INTO orders(order_no, customer) VALUES('JX-1b','山东冠鲁玻璃')")
     conn.commit()
     ov = customer_overview.build_overview(conn, "山东冠鲁玻璃", order_id=ids["o1"])
-    assert ov["order"] is not None and ov["order"]["contract_no"] == "JX-1"
+    assert ov["order"] is not None and ov["order"]["order_no"] == "JX-1"
     assert ov["stats"]["order_count"] == 1                      # 全局检索：订单也按单号收窄
     assert {f["id"] for f in ov["files"]} == {ids["f_order"]}   # 文件只看这一单
     # 传了别家的单号：按没选处理，不编
@@ -204,7 +204,7 @@ def test_global_filter_reaches_files():
     conn.execute("UPDATE task_sheets SET order_id = ?, salesman = '张三' WHERE task_no = 'T1'", (ids["o1"],))
     conn.commit()
 
-    f = resolve_filters(conn, task_no="T1")
+    f = resolve_filters(conn, salesman="张三")        # 「任务单号」那一格 2026-10-23 删了，任务单条件用业务员
     ov = customer_overview.build_overview(conn, filters=f)
     assert {x["id"] for x in ov["files"]} == {ids["f_sheet"]}          # 经任务单反查到来源文件
     assert ov["stats"]["sheet_count"] == 1
@@ -278,8 +278,8 @@ class _Recorder:
 def _one_order_db():
     """一单 + 造文件的小工具：五路并集逐路单测用，别的东西一概没有。"""
     conn = db.connect(":memory:")
-    conn.execute("INSERT INTO orders(contract_no, customer, project_name) VALUES('JX-9','甲','项目甲')")
-    oid = int(conn.execute("SELECT id FROM orders WHERE contract_no='JX-9'").fetchone()[0])
+    conn.execute("INSERT INTO orders(order_no, customer, project_name) VALUES('JX-9','甲','项目甲')")
+    oid = int(conn.execute("SELECT id FROM orders WHERE order_no='JX-9'").fetchone()[0])
 
     def file(src, *, order_id=None, doc_kind="material_list"):
         cur = conn.execute("INSERT INTO files(order_id, sha256, src_path, kind, doc_kind)"
@@ -322,13 +322,13 @@ def test_list_files_passes_mtime_and_matches_build_overview():
     conn = db.connect(":memory:")
     ids = _seed(conn)
     conn.execute("UPDATE files SET mtime = 1758690000.25 WHERE id = ?", (ids["f_order"],))
-    conn.execute("UPDATE task_sheets SET order_id = ? WHERE task_no = 'T1'", (ids["o1"],))
+    conn.execute("UPDATE task_sheets SET order_id = ?, salesman = '张三' WHERE task_no = 'T1'", (ids["o1"],))
     conn.commit()
 
     for f in (LedgerFilter(),
               resolve_filters(conn, customer="山东冠鲁玻璃"),
               LedgerFilter(order_ids=(ids["o1"],), order_no="JX-1"),
-              resolve_filters(conn, task_no="T1")):
+              resolve_filters(conn, salesman="张三")):
         overview = customer_overview.build_overview(conn, filters=f)["files"]
         listed = _list_files(conn, f)
         assert [x["id"] for x in listed] == [x["id"] for x in overview], f
@@ -378,8 +378,8 @@ def test_a_folder_names_only_its_own_order_and_the_scope_view_names_all():
     写成 JX-8 会让人以为串了单）；不按单号收窄时两单都写上（只写一单是说了一半）。
     自己挂着单号的文件照旧写自己那一单，不被并集改掉。"""
     conn, oid, file = _one_order_db()
-    conn.execute("INSERT INTO orders(contract_no, customer) VALUES('JX-8','乙')")
-    other = int(conn.execute("SELECT id FROM orders WHERE contract_no='JX-8'").fetchone()[0])
+    conn.execute("INSERT INTO orders(order_no, customer) VALUES('JX-8','乙')")
+    other = int(conn.execute("SELECT id FROM orders WHERE order_no='JX-8'").fetchone()[0])
     both = file("D:/客户/两单都用.pdf")
     _UNION_BRANCHES["contracts.file_id"](conn, oid, both)
     _UNION_BRANCHES["task_sheets.file_id"](conn, other, both)
@@ -397,10 +397,10 @@ def test_a_folder_names_only_its_own_order_and_the_scope_view_names_all():
 
 
 def test_an_order_with_no_number_and_no_name_is_not_called_unassigned():
-    """那一单是在的，只是合同号与项目名都空着：写「合同号：未提供」，不写空串——空串到了界面
+    """那一单是在的，只是订单号与项目名都空着：写「订单号：未提供」，不写空串——空串到了界面
     就是「未归属」，说它哪一单都不属于（铁律 3：缺值如实说）。"""
     conn = db.connect(":memory:")
-    conn.execute("INSERT INTO orders(contract_no, project_name) VALUES('', '')")
+    conn.execute("INSERT INTO orders(order_no, project_name) VALUES('', '')")
     oid = int(conn.execute("SELECT id FROM orders").fetchone()[0])
     own = int(conn.execute("INSERT INTO files(order_id, sha256, src_path, doc_kind)"
                            " VALUES(?, 'x', 'D:/a.pdf', 'contract')", (oid,)).lastrowid)
@@ -409,8 +409,8 @@ def test_an_order_with_no_number_and_no_name_is_not_called_unassigned():
     conn.execute("INSERT INTO contracts(order_id, file_id) VALUES(?, ?)", (oid, via))
     conn.commit()
     for f in (LedgerFilter(), LedgerFilter(order_ids=(oid,))):
-        assert _labels(_list_files(conn, f)) == {own: "合同号：未提供",
-                                                                  via: "合同号：未提供"}
+        assert _labels(_list_files(conn, f)) == {own: "订单号：未提供",
+                                                                  via: "订单号：未提供"}
     conn.close()
 
 
@@ -432,8 +432,8 @@ def test_list_files_respects_the_limit(monkeypatch):
 def test_a_filter_scoped_to_one_order_returns_exactly_its_union_files():
     """进一个文件夹 = 按这一单收窄：五条路各一份都在，别家的、没挂的、导出产物一份都不混进来。"""
     conn, oid, file = _one_order_db()
-    conn.execute("INSERT INTO orders(contract_no, customer) VALUES('JX-8','乙')")
-    other = int(conn.execute("SELECT id FROM orders WHERE contract_no='JX-8'").fetchone()[0])
+    conn.execute("INSERT INTO orders(order_no, customer) VALUES('JX-8','乙')")
+    other = int(conn.execute("SELECT id FROM orders WHERE order_no='JX-8'").fetchone()[0])
     mine = set()
     for branch in sorted(_UNION_BRANCHES):
         fid = file(f"D:/客户/{branch}.xls")
@@ -456,12 +456,12 @@ def test_a_filter_scoped_to_one_order_returns_exactly_its_union_files():
 
 def test_unscoped_list_files_looks_up_order_names_in_a_fixed_number_of_queries():
     """没按单号收窄时不去取全部订单，所属订单名由 _files 一次补查齐——
-    逐行各查一次的话，共库上就是几百次往返；而且写法要与按单号收窄时一样（合同号 · 项目名）。
+    逐行各查一次的话，共库上就是几百次往返；而且写法要与按单号收窄时一样（订单号 · 项目名）。
     自己没挂单号的文件经哪一单够得着，也是一个分块一句查询，不是一份一句。"""
     conn = db.connect(":memory:")
     for n in (1, 2, 3):
-        conn.execute("INSERT INTO orders(contract_no, project_name) VALUES(?, ?)", (f"JX-{n}", f"项目{n}"))
-        oid = int(conn.execute("SELECT id FROM orders WHERE contract_no = ?", (f"JX-{n}",)).fetchone()[0])
+        conn.execute("INSERT INTO orders(order_no, project_name) VALUES(?, ?)", (f"JX-{n}", f"项目{n}"))
+        oid = int(conn.execute("SELECT id FROM orders WHERE order_no = ?", (f"JX-{n}",)).fetchone()[0])
         for k in (1, 2):
             conn.execute("INSERT INTO files(order_id, sha256, src_path, doc_kind) VALUES(?, 'x', ?, 'drawing')",
                          (oid, f"D:/客户/{n}-{k}.dwg"))
@@ -477,7 +477,7 @@ def test_unscoped_list_files_looks_up_order_names_in_a_fixed_number_of_queries()
     assert labels["散件.pdf"] == ""
 
     # 几百份只经任务单挂单的文件：查询次数只随分块数涨，不随份数涨
-    oid = int(conn.execute("SELECT id FROM orders WHERE contract_no = 'JX-2'").fetchone()[0])
+    oid = int(conn.execute("SELECT id FROM orders WHERE order_no = 'JX-2'").fetchone()[0])
     n_files = 2 * customer_overview._REACH_CHUNK + 5          # noqa: SLF001 - 跨三个分块
     for k in range(n_files):
         fid = int(conn.execute("INSERT INTO files(sha256, src_path, doc_kind) VALUES('x', ?, 'task_sheet')",

@@ -33,14 +33,14 @@ def conn(tmp_path):
 
 
 def _order(conn, **kw) -> int:
-    fields = {"contract_no": "HT20260814051-1", "customer": "山东冠鲁百川幕墙有限公司",
+    fields = {"order_no": "JX260814051", "customer": "山东冠鲁百川幕墙有限公司",
               "project_name": "昌平区北七家镇歇甲庄村(A地块)",
               "order_date": "2026-08-13", "delivery_date": "2026-09-20"}
     fields.update(kw)
     cur = conn.execute(
-        "INSERT INTO orders(contract_no, customer, project_name, order_date,"
+        "INSERT INTO orders(order_no, customer, project_name, order_date,"
         " delivery_date) VALUES(?,?,?,?,?)",
-        tuple(fields[k] for k in ("contract_no", "customer", "project_name",
+        tuple(fields[k] for k in ("order_no", "customer", "project_name",
                                   "order_date", "delivery_date")))
     conn.commit()
     return int(cur.lastrowid)
@@ -62,7 +62,10 @@ def test_spec_comes_from_config():
     # 合同上有的项改成「建议填」：缺了如实列出来给人看，但不拦生成。
     assert not [f.key for f in spec.all_fields() if f.required]
     advised = {f.key for f in spec.all_fields() if f.advise}
-    assert advised == {"customer", "project_name", "contract_no", "sign_date", "delivery_date"}
+    assert advised == {"customer", "project_name", "sign_date", "delivery_date"}
+    # 合同上「合同编号」那一格印这一单的订单号（2026-10-23 只用订单号）：叫「订单号」、只读、程序带出来
+    no = next(f for f in spec.all_fields() if f.key == "contract_no")
+    assert (no.label, no.kind, no.source) == ("订单号", "readonly", "order.order_no")
     # 下单信息（合同上没有的）连「建议填」都不是，一律选填（2026-09-05 第 3 条）
     assert not next(f for f in spec.all_fields() if f.key == "packaging").advise
     choice = next(f for f in spec.all_fields() if f.key == "temper")
@@ -97,7 +100,7 @@ def test_prefills_from_order(conn):
 
     assert by_key["customer"].value == "山东冠鲁百川幕墙有限公司"
     assert by_key["customer"].prefilled is True
-    assert by_key["contract_no"].value == "HT20260814051-1"
+    assert by_key["contract_no"].value == "JX260814051" and by_key["contract_no"].label == "订单号"
     assert by_key["delivery_date"].value == "2026-09-20"
 
 
@@ -162,12 +165,16 @@ def test_company_placeholder_is_not_prefilled(conn):
 
 def test_missing_advised_fields_are_listed_by_name(conn):
     """**逐项列出缺哪些**，不许模糊地说「信息不全」（2026-09-08 起走「建议填」这条）。"""
-    order_id = _order(conn, contract_no="", project_name="")
+    order_id = _order(conn, order_no="", project_name="")
     spec = load_form_spec("contract", conn=conn, order_id=order_id)
 
     missing = spec.missing_advised()
     labels = {f.label for f in missing}
-    assert "合同编号" in labels and "项目名称" in labels
+    assert "项目名称" in labels
+    # 订单号是程序带出来的只读格，不算「建议填」；没有就如实说（铁律 3）
+    assert "订单号" not in labels and "合同编号" not in labels
+    no = next(f for f in spec.all_fields() if f.key == "contract_no")
+    assert no.value == "" and no.missing_reason == "这一单还没有订单号"
     # 原先确认卡上那一行「空着的：…」（activity/form_flow._confirm_form）2026-10-15 删了（界面上不留提醒）；
     # 原先这里还锁着 `FormSpec.advice_text` 那份没人上屏的措辞，2026-10-04 随函数一起删
 
@@ -178,7 +185,7 @@ def test_advised_fields_do_not_block_generating(conn):
     产品参数的闸门在接单页「导出订单」那一层（bll/exports_order.price_status：
     没有明细、有片算不出价 → 拦），不在这张表单上。
     """
-    order_id = _order(conn, contract_no="", project_name="", delivery_date="")
+    order_id = _order(conn, order_no="", project_name="", delivery_date="")
     spec = load_form_spec("contract", conn=conn, order_id=order_id)
     assert spec.missing_advised()          # 确实缺了几项
     assert not spec.missing_required()     # 但**不拦**：拦不拦只看必填（chat_form._on_submit）
@@ -210,12 +217,34 @@ def test_draft_roundtrip_and_overwrite(conn):
 
 
 def test_drafts_are_per_order(conn):
-    a = _order(conn, contract_no="A")
-    b = _order(conn, contract_no="B")
+    a = _order(conn, order_no="JX260814001")
+    b = _order(conn, order_no="JX260814002")
     save_draft(conn, "contract", {"customer": "甲"}, order_id=a)
     save_draft(conn, "contract", {"customer": "乙"}, order_id=b)
     assert load_draft(conn, "contract", order_id=a)[0]["customer"] == "甲"
     assert load_draft(conn, "contract", order_id=b)[0]["customer"] == "乙"
+
+
+def test_an_old_forms_yaml_still_shows_the_order_number(conn, monkeypatch):
+    """装机那天抄出去的老 forms.yaml 写着「合同编号 / order.contract_no / text」：照样摆成只读的「订单号」、
+    带出这一单的订单号（2026-10-23）。"""
+    from bll import forms
+
+    old = {"contract": {"title": "合同", "groups": [{"name": "合同双方与项目", "fields": [
+        {"key": "contract_no", "label": "合同编号", "kind": "text", "advise": True,
+         "source": "order.contract_no"}]}]}}
+    monkeypatch.setattr(forms, "load_forms_config", lambda: old)
+    spec = load_form_spec("contract", conn=conn, order_id=_order(conn))
+    fld = spec.all_fields()[0]
+    assert (fld.label, fld.kind, fld.value, fld.advise) == ("订单号", "readonly", "JX260814051", False)
+
+
+def test_a_draft_does_not_bring_back_an_old_contract_number(conn):
+    """草稿里存过的「合同编号」（老版本手敲的纸面合同号）不再载回来：那一格是程序带出来的订单号（2026-10-23）。"""
+    order_id = _order(conn)
+    save_draft(conn, "contract", {"customer": "甲", "contract_no": "20260814051-1"}, order_id=order_id)
+    values, _ = load_draft(conn, "contract", order_id=order_id)
+    assert values == {"customer": "甲"}
 
 
 def test_no_draft_returns_empty(conn):

@@ -56,7 +56,7 @@ def _seed(conn, lines=_LINES):
     conn.execute("INSERT INTO task_sheets(task_no, customer) VALUES('JX260811001.1','山东冠鲁建设有限公司')")
     oid, _ = order_ops.create_order(conn, customer="山东冠鲁建设有限公司", project_name="一期幕墙",
                                     order_date="2026-09-05", delivery_date="2026-09-30",
-                                    contract_no="JX260811001")
+                                    order_no="JX260811001")
     fid = conn.execute("INSERT INTO files(sha256, src_path) VALUES('x','a.xls')").lastrowid
     if lines:
         ml = conn.execute("INSERT INTO material_lists(order_id, file_id, has_price) VALUES(?,?,1)",
@@ -67,8 +67,8 @@ def _seed(conn, lines=_LINES):
                 " width_mm, height_mm, qty, total_area_m2, unit_price, amount)"
                 " VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (ml, i, "", config, w, h, qty, area, price, round(area * price, 2)))
-    conn.execute("INSERT INTO contracts(order_id, contract_no, requirements_text)"
-                 " VALUES(?, 'JX260811001', '此单价含税。')", (oid,))
+    conn.execute("INSERT INTO contracts(order_id, requirements_text)"
+                 " VALUES(?, '此单价含税。')", (oid,))
     conn.commit()
     return oid
 

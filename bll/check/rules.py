@@ -198,13 +198,40 @@ def _ml_where(ml: MaterialList, sheet_name: str, glass_no: str, seq: int | None)
     return f"料单「{src}」/{sheet_name}/{row}"
 
 
+#: 生产任务单在出处里的开头（2026-10-23 起；之前是「任务单 <任务单号>」）
+TASK_SHEET_PREFIX = "生产任务单"
+
+
+def task_sheet_label(ts: TaskSheet) -> str:
+    """一张生产任务单给人看的叫法：订单号 + 页码（2026-10-23 用户「合同号和任务单号都弃用，只用订单号」）。
+
+    任务单号 `JX260801004.1` 去掉分单序就是订单号；同一单的几张分单靠页码分开。
+    认不出订单号（不是 JX 号的形态）时用文件名，都没有就只写「生产任务单」——任务单号本身不再上屏。
+    """
+    from bll.store.order_ops import is_order_no, normalize_order_no
+
+    raw = str(ts.task_no or "").strip()
+    no = normalize_order_no(raw) if raw and is_order_no(raw) else ""
+    page = f"（第 {int(ts.page_no)} 页）" if ts.page_no else ""
+    if no:
+        return f"{TASK_SHEET_PREFIX} {no}{page}"
+    name = Path(str(ts.source_file or "").replace("\\", "/")).name
+    if name:
+        return f"{TASK_SHEET_PREFIX}「{name}」{page}"
+    return f"{TASK_SHEET_PREFIX}{page}"
+
+
 def _ts_where(ts: TaskSheet, glass_no: str = "", seq: int | None = None) -> str:
-    src = ts.task_no or ts.source_file or "任务单"
+    # 2026-10-23：上面那块框里说的事照旧成立——这一改让「任务单 <任务单号>」那一族的老签名对不上了。
+    # 用户拍板任务单号不再当号用，所以换成订单号 + 页码（页码进出处，双击直接停到那一页）；
+    # 老签名由 `dismiss.apply_dismissals` 按「订单号 + 后半截」认回来（`dismiss.task_where_key`），
+    # 已忽略的发现不会因为这一改复活。
+    src = task_sheet_label(ts)
     if glass_no:
-        return f"任务单 {src}/楼层编号 {glass_no}"
+        return f"{src}/楼层编号 {glass_no}"
     if seq is not None:
-        return f"任务单 {src}/订序 {seq}"
-    return f"任务单 {src}"
+        return f"{src}/订序 {seq}"
+    return src
 
 
 # 楼层编号的修饰后缀分隔（·直梯 / ，直梯 / 、飞边 等），关联匹配前剥掉
@@ -458,7 +485,8 @@ def check_contract_vs_material(ctx: CheckContext, params: dict) -> list[CheckFin
         return [_missing_param(rule_id, k) for k in missing]
 
     findings: list[CheckFinding] = []
-    where_c = f"合同 {c.contract_no or c.source_file or '（无合同号）'}"
+    # 2026-10-23：纸面合同号不再读（Contract 没有这一格了），合同按文件认
+    where_c = f"合同 {c.source_file}" if c.source_file else "合同"
 
     # 一、价档面积 vs 带价料单按单价分组
     priced = [ml for ml in ctx.material_lists if ml.has_price]

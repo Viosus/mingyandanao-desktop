@@ -65,7 +65,7 @@ def switch(monkeypatch):
 def _seed(conn) -> dict:
     """A：某某门窗的中空单（没收到业务员、返利、异形、钻铣、飞边、封胶、胶深）；B：别家门窗的混单（中空 + 钢化单片）；
     C：没有客户、一份文件都没有的单。"""
-    a = add_order(conn, contract_no="JX261001001", customer="某某门窗", project="某小区一期")
+    a = add_order(conn, order_no="JX261001001", customer="某某门窗", project="某小区一期")
     cf = add_file(conn, a, "A合同.xls", doc_kind="contract")
     mf = add_file(conn, a, "A料单.xls", doc_kind="material_list")
     add_contract(conn, a, cf, customer="某某门窗有限公司", order_date="2026.10.1",
@@ -74,10 +74,10 @@ def _seed(conn) -> dict:
     conn.execute("INSERT INTO customers(name, phone, contact, address) VALUES(?,?,?,?)",
                  ("某某门窗", "0531-1234567", "赵六", "济南市某路 1 号"))
     conn.commit()
-    b = add_order(conn, contract_no="JX261001002", customer="别家门窗", project="某小区二期")
+    b = add_order(conn, order_no="JX261001002", customer="别家门窗", project="某小区二期")
     mf2 = add_file(conn, b, "B料单.xls", doc_kind="material_list")
     add_material(conn, b, mf2, [("6钢+12A+6钢", 1200, 2400), ("8钢", 1000, 1500)], project="某小区二期")
-    c = add_order(conn, contract_no="JX261001003", customer="", project="某小区三期")
+    c = add_order(conn, order_no="JX261001003", customer="", project="某小区三期")
     return {"A": a, "B": b, "C": c}
 
 

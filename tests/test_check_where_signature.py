@@ -63,14 +63,23 @@ def test_material_where_format_is_frozen() -> None:
 
 
 def test_task_sheet_where_format_is_frozen() -> None:
-    """任务单出处的基线。**只写单号不写路径**，页码也不许塞进来。"""
+    """任务单出处的基线。**不写路径**。
+
+    2026-10-23 换过一次（用户「合同号和任务单号都弃用，只用订单号」）：原先是「任务单 <任务单号>」，
+    现在是「生产任务单 <订单号>（第 N 页）」——任务单号去掉分单序就是订单号，同一单几张分单靠页码分开，
+    页码进出处之后双击直接停到那一页。老签名由 `dismiss.apply_dismissals` 认回来，
+    见下面 `test_dismissals_made_on_the_old_task_where_survive_the_new_wording`。"""
     ts = TaskSheet(task_no="JX260802009.1", page_no=12,
                    source_file=r"D:\x\ReportServer.pdf")
-    assert _ts_where(ts) == "任务单 JX260802009.1"
-    assert _ts_where(ts, "BL-101") == "任务单 JX260802009.1/楼层编号 BL-101"
-    assert _ts_where(ts, "", 3) == "任务单 JX260802009.1/订序 3"
-    # 页码是 2026-09-14 定位改造要用的，但它走 locate 现算，**不进 where**
-    assert "12" not in _ts_where(ts, "BL-101")
+    assert _ts_where(ts) == "生产任务单 JX260802009（第 12 页）"
+    assert _ts_where(ts, "BL-101") == "生产任务单 JX260802009（第 12 页）/楼层编号 BL-101"
+    assert _ts_where(ts, "", 3) == "生产任务单 JX260802009（第 12 页）/订序 3"
+    # 没页码不编页码；认不出订单号的用文件名，任务单号本身不上屏
+    assert _ts_where(TaskSheet(task_no="JX260802009.1")) == "生产任务单 JX260802009"
+    assert _ts_where(TaskSheet(task_no="ABC-1", page_no=3, source_file=r"D:\x\R.pdf"), "A-1") == \
+        "生产任务单「R.pdf」（第 3 页）/楼层编号 A-1"
+    assert _ts_where(TaskSheet()) == "生产任务单"
+    assert "D:" not in _ts_where(ts, "BL-101")
 
 
 def test_dismiss_survives_a_rerun(conn) -> None:
@@ -96,6 +105,37 @@ def test_dismiss_survives_a_rerun(conn) -> None:
         "SELECT rule_id, dismissed FROM check_findings WHERE check_run_id = ?", (run2,))}
     assert got["flow-remark-consistency"] == 1, "忽略过的那条重跑后应当仍是已忽略"
     assert got["area-formula"] == 0, "没忽略过的那条不该被连累"
+
+
+def test_dismissals_made_on_the_old_task_where_survive_the_new_wording(conn) -> None:
+    """2026-10-23 任务单出处改了写法：老签名「任务单 JX….1/楼层编号 X」按订单号 + 后半截认回来，
+    新的一次核对里同一处照旧是已忽略；取消忽略时新老两条签名一起撤，下一次不再被标回去。"""
+    conn.execute("INSERT INTO check_dismissals(rule_id, where_text) VALUES(?, ?)",
+                 ("area-formula", "任务单 JX260802009.1/楼层编号 BL-101"))
+    conn.commit()
+
+    def _report():
+        return CheckReport(findings=[
+            CheckFinding(rule_id="area-formula", severity="error", message="单件面积与宽×高不符",
+                         where="生产任务单 JX260802009（第 12 页）/楼层编号 BL-101"),
+            CheckFinding(rule_id="area-formula", severity="error", message="单件面积与宽×高不符",
+                         where="生产任务单 JX260802009（第 12 页）/楼层编号 BL-102"),
+            CheckFinding(rule_id="perimeter-formula", severity="error", message="周长不符",
+                         where="生产任务单 JX260802009（第 12 页）/楼层编号 BL-101"),
+        ], summary="", passed=False, checked_rules=["area-formula", "perimeter-formula"])
+
+    run = stores.save_check_report(conn, _report(), order_id=None)
+    assert dismiss.apply_dismissals(conn, run) == 1
+    got = [(r["rule_id"], r["where_text"], r["dismissed"]) for r in conn.execute(
+        "SELECT rule_id, where_text, dismissed FROM check_findings WHERE check_run_id = ? ORDER BY id", (run,))]
+    assert [d for _r, _w, d in got] == [1, 0, 0], got
+
+    hit = conn.execute("SELECT id FROM check_findings WHERE check_run_id = ? AND dismissed = 1",
+                       (run,)).fetchone()["id"]
+    dismiss.restore_findings(conn, [int(hit)])
+    assert conn.execute("SELECT COUNT(*) FROM check_dismissals").fetchone()[0] == 0
+    run2 = stores.save_check_report(conn, _report(), order_id=None)
+    assert dismiss.apply_dismissals(conn, run2) == 0
 
 
 def test_display_layer_never_feeds_back_into_where(conn) -> None:

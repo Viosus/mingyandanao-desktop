@@ -37,8 +37,7 @@ EXTRA = {"name": "切边共计4个", "qty": 4.0, "unit": "个", "unit_price": 30
 
 def _seed(conn, *, tier=TIER, total=11871.2, extras=(EXTRA,), deposit=1000.0):
     oid, _ = order_ops.create_order(conn, customer="山东冠鲁百川幕墙有限公司", project_name="昌平区北七家镇",
-                                    order_date="2026-08-13", delivery_date="2026-08-25",
-                                    contract_no="20260814051-1")
+                                    order_date="2026-08-13", delivery_date="2026-08-25")
     fid = conn.execute("INSERT INTO files(sha256, src_path) VALUES('x','料单.xls')").lastrowid
     ml = conn.execute("INSERT INTO material_lists(order_id, file_id, has_price) VALUES(?,?,1)",
                       (oid, fid)).lastrowid
@@ -49,9 +48,9 @@ def _seed(conn, *, tier=TIER, total=11871.2, extras=(EXTRA,), deposit=1000.0):
             (ml, seq, no, "10超白（双银Low-E）+16Ar+10钢化", w, h, qty, area, price,
              round(area * price, 2)))
     conn.execute(
-        "INSERT INTO contracts(order_id, contract_no, price_rows_json, extra_rows_json,"
-        " total_area_m2, total_amount, deposit, requirements_text) VALUES(?,?,?,?,?,?,?,?)",
-        (oid, "20260814051-1", json.dumps([tier], ensure_ascii=False),
+        "INSERT INTO contracts(order_id, price_rows_json, extra_rows_json,"
+        " total_area_m2, total_amount, deposit, requirements_text) VALUES(?,?,?,?,?,?,?)",
+        (oid, json.dumps([tier], ensure_ascii=False),
          json.dumps(list(extras), ensure_ascii=False), 31.76, total, deposit, "精磨四边"))
     conn.commit()
     return oid

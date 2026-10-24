@@ -44,7 +44,7 @@ def _fresh():
 def _hollow(tmp_path):
     """一张中空单：合同 + 料单，加工要求里没提飞边、充气、封胶、胶深、均质——缺省可不填的那几项于是都没收到。"""
     conn = new_db(tmp_path)
-    oid = add_order(conn, contract_no="JX261019001", customer="某某门窗", project="某小区一期")
+    oid = add_order(conn, order_no="JX261019001", customer="某某门窗", project="某小区一期")
     cf = add_file(conn, oid, "合同.xls", doc_kind="contract")
     add_contract(conn, oid, cf, customer="某某门窗有限公司", order_date="2026.10.1",
                  requirements="1、精磨四边\n2、铁架裸片\n3、客户自提")

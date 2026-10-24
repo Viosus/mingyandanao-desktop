@@ -240,7 +240,7 @@ def _proto_policy():
 
 def _order_a(tmp_path):
     conn = new_db(tmp_path / "a")
-    oid = add_order(conn, contract_no="JX261001001", customer="某某门窗", project="某小区一期")
+    oid = add_order(conn, order_no="JX261001001", customer="某某门窗", project="某小区一期")
     cf = add_file(conn, oid, "合同.xls", doc_kind="contract")
     mf = add_file(conn, oid, "料单.xls", doc_kind="material_list")
     add_contract(conn, oid, cf, customer="某某门窗有限公司", order_date="2026.10.1",
@@ -254,7 +254,7 @@ def _order_a(tmp_path):
 
 def _order_b(tmp_path):
     conn = new_db(tmp_path / "b")
-    oid = add_order(conn, contract_no="JX261001002", customer="某某装饰", project="店面")
+    oid = add_order(conn, order_no="JX261001002", customer="某某装饰", project="店面")
     cf = add_file(conn, oid, "合同.xls", doc_kind="contract")
     mf = add_file(conn, oid, "料单.xls", doc_kind="material_list")
     add_contract(conn, oid, cf, customer="某某装饰", order_date="2026.10.2",
@@ -265,7 +265,7 @@ def _order_b(tmp_path):
 
 def _order_c(tmp_path):
     conn = new_db(tmp_path / "c")
-    oid = add_order(conn, contract_no="JX261001003", customer="某某幕墙", project="大厦")
+    oid = add_order(conn, order_no="JX261001003", customer="某某幕墙", project="大厦")
     cf = add_file(conn, oid, "合同.xls", doc_kind="contract")
     mf = add_file(conn, oid, "料单.xls", doc_kind="material_list")
     add_contract(conn, oid, cf, customer="某某幕墙", order_date="2026.10.3",

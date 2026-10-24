@@ -159,7 +159,7 @@ def test_three_drafts_come_back_in_one_query_with_the_old_meaning(tmp_path):
     from bll.forms import load_draft, save_draft
 
     conn, oid, _loose = _seven(tmp_path)
-    other = add_order(conn, contract_no="JX2")
+    other = add_order(conn, order_no="JX2")
     save_draft(conn, "order", {"packing": "木箱"}, order_id=oid)
     save_draft(conn, "contract", {"edge": "精磨"}, order_id=oid)
     save_draft(conn, answers.FORM_KEY, {"salesman": {"mode": "fill", "value": "王五"}, "junk": "不是一格"},

@@ -43,7 +43,7 @@ def db(monkeypatch, tmp_path):
 
 def _seed(db_path, *, with_price=True):
     conn = db_mod.connect(db_path)
-    conn.execute("INSERT INTO orders(contract_no, customer) VALUES('HT001','山东冠鲁')")
+    conn.execute("INSERT INTO orders(order_no, customer) VALUES('JX260801001','山东冠鲁')")
     if with_price:
         conn.execute("INSERT INTO price_books(name, enabled) VALUES('标准价目表', 1)")
         conn.execute("INSERT INTO price_items(price_book_id, product_config, unit_price) VALUES(1, '6厚钢化', 128)")

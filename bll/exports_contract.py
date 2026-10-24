@@ -6,8 +6,9 @@
 - 版式 = templates/工程玻璃定作加工合同.docx（由 tools/make_contract_template.py 从
   docs/大合同模版.docx 生成，只把画线空白换成 `{{键}}`，其余一字不动）。现场要改条款就把改好的
   模板放到 `<data_root>/templates/` 同名文件，优先用现场的。
-- 合同上有的项（定作方、项目、合同编号、交货方式、交期、定金、付款方式、签字人、验收人、
-  甲方地址 / 开户行 / 账号 / 电话）由表单（config/forms.yaml 的 contract）问；**合同上没有的**
+- 合同上有的项（定作方、项目、交货方式、交期、定金、付款方式、签字人、验收人、
+  甲方地址 / 开户行 / 账号 / 电话）由表单（config/forms.yaml 的 contract）问；**「合同编号」那一格印这一单的
+  订单号**（2026-10-23 只用订单号，用户拍板：取 `orders.order_no`，没有就空着；表单上那一格只读，填的不采信）；**合同上没有的**
   下单信息（磨边、钢化、马克、胶片、中空铝条、充气、飞边、包装、返利……取自 docs/下单信息表.docx）
   也问，但**不是必填**；答了的附成合同后面一页「下单信息表」（合同第五条：订单是合同不可分割
   的组成部分），没答的一律不出现，不写「未提供」进正式文书。
@@ -290,7 +291,8 @@ def build_values(data: dict, values: dict) -> dict[str, str]:
         "sign_yy": m.group(1)[2:] if m else "",
         "sign_month": f"{int(m.group(2)):02d}" if m else "",
         "sign_day": f"{int(m.group(3)):02d}" if m else "",
-        "contract_no": v.get("contract_no") or data.get("contract_no") or "",
+        # 「合同编号」那一格 = 这一单的订单号（取数时已放进 data，2026-10-23）；表单上填的不采信
+        "contract_no": str(data.get("contract_no") or "").strip(),
         "customer": v.get("customer") or data.get("customer") or "",
         "project_name": v.get("project_name") or data.get("project_name") or "",
         "delivery_address": v.get("delivery_address", ""),
@@ -493,7 +495,7 @@ def _append_order_sheet(doc, data: dict, values: dict) -> int:
     head = [("下单日期", zh_date(values.get("sign_date") or data.get("order_date"), blank="")),
             ("客户信息", "　".join(x for x in (data.get("customer"), data.get("project_name"),
                                               values.get("customer_tel")) if x)),
-            ("合同编号", values.get("contract_no") or data.get("contract_no") or "")]
+            ("订单号", str(data.get("contract_no") or "").strip())]
     for label, text in [*head, *lines]:
         if not text:
             continue
@@ -628,7 +630,7 @@ def render_contract_docx(conn: sqlite3.Connection, order_id: int, values: dict, 
     n_optional = _append_order_sheet(doc, data, values)
 
     labels = {
-        "contract_no": "合同编号", "customer": "定作方", "project_name": "项目名称",
+        "contract_no": "订单号", "customer": "定作方", "project_name": "项目名称",
         "delivery_date": "交期", "deposit_days": "定金天数", "deposit_wan": "定金金额",
         "payment_terms": "付款方式", "order_signer": "订单签字人", "acceptor": "验收人员",
         "customer_rep": "甲方代表人", "customer_address": "甲方地址", "customer_bank": "甲方开户银行",
@@ -655,7 +657,7 @@ def render_contract_docx(conn: sqlite3.Connection, order_id: int, values: dict, 
 
     if out_path is None:
         tag = safe_part(data.get("customer") or "") or "未提供客户"
-        no = safe_part(data.get("contract_no") or "") or "无合同号"
+        no = safe_part(data.get("contract_no") or "") or "无订单号"
         stamp = clock.stamp()
         out_path = _exports.export_root() / f"工程玻璃定作加工合同_{tag}_{no}_{stamp}.docx"
     out = Path(out_path)

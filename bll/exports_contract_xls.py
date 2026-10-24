@@ -130,7 +130,9 @@ def build_values(data: dict, values: dict, requirements: str) -> tuple[dict[str,
             missing.append("提货方式（「代办运输 / 自提」两个框都空着）")
 
     out = {
-        "contract_no": v.get("contract_no") or sheet.text_of(data.get("contract_no")),
+        # 「合同号」那一格印这一单的订单号（2026-10-23 只用订单号，用户拍板）：取数那一步放进 data 的，
+        # 表单 / 模型给的同名键不采信；没有就空着
+        "contract_no": sheet.text_of(data.get("contract_no")),
         "customer": v.get("customer") or sheet.text_of(data.get("customer")),
         "order_date": zh_date(v.get("sign_date") or data.get("order_date"),
                               blank="    年    月    日"),
@@ -372,7 +374,7 @@ def render_contract_sheet(data: dict, values: dict, *,
         # 也需要能出一张填了一点但是没填完的表」）。缺省 False——接单页那条路没有明细
         # 就该当场拦住，那是「这一单还不能出单据」，不是「这份文件没读全」。
         if not allow_empty:
-            raise ValueError("这个合同号名下既没有料单明细、也没有合同价档，"
+            raise ValueError("这一单名下既没有料单明细、也没有合同价档，"
                              "出不了逐片明细的加工承揽合同。")
         missing.append("没有逐片明细，表体整个是空的——这一份只填了抬头那几格，"
                        "空着的格子一个都没有补。")
@@ -424,7 +426,7 @@ def render_contract_sheet(data: dict, values: dict, *,
 
     blank = sheet.fill_placeholders(ws, filled)
     labels = {
-        "contract_no": "合同号", "customer": "需方", "order_date": "订货时间",
+        "contract_no": "订单号", "customer": "需方", "order_date": "订货时间",
         "delivery_date": "交货时间", "customer_address": "需方地址", "customer_rep": "需方代表人",
         "customer_bank": "需方开户行", "customer_bank_account": "需方账号",
         "customer_tax_no": "需方税号", "customer_tel": "需方电话",
@@ -446,7 +448,7 @@ def render_contract_sheet(data: dict, values: dict, *,
 
     if out_path is None:
         tag = safe_part(sheet.text_of(data.get("customer"))) or "未提供客户"
-        no = safe_part(sheet.text_of(data.get("contract_no"))) or "无合同号"
+        no = safe_part(sheet.text_of(data.get("contract_no"))) or "无订单号"
         out_path = _exports.export_root() / f"加工承揽合同_{tag}_{no}_{clock.stamp()}.xlsx"
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)

@@ -36,7 +36,7 @@
 - **认不出就原样端出来**，绝不丢信息（铁律 3）。`where` 的形态有十来种（见 `_split_one`），
   规则各自手拼，没有统一语法；这里只认已知的几种，其余整串塞进「在哪处」。
 - `source_file` 优先：它是结构化字段，比从 `where` 里抠路径可靠。任务单那一路
-  `_ts_where` 压根不把路径写进 `where`（只写单号），这时「在哪份」只能靠 `source_file`。
+  `_ts_where` 压根不把路径写进 `where`（只写单号；2026-10-23 起写订单号与页码），这时「在哪份」只能靠 `source_file`。
 - 跨框发现的出处是「A　对　B」（`cross_box.py:265` 用全角空格拼的），两边各自再拆一次。
 """
 
@@ -115,20 +115,38 @@ def _split_plain(where: str) -> tuple[str, str]:
             parts = [p for p in tail.split(_PART_SEP) if p]
             return _basename(head), _SHOW_SEP.join(parts)
 
-    # 任务单 <单号>/<楼层编号 X | 订序 N>
+    # 生产任务单 <订单号>（第 N 页）/<楼层编号 X | 订序 N>（2026-10-23 起，`rules.task_sheet_label`）
+    if where.startswith("生产任务单"):
+        parts = [p for p in where.split(_PART_SEP) if p]
+        # 叫法本身当「在哪处」的第一段；路径要靠 source_file 补（_ts_where 不写路径）
+        return "", _SHOW_SEP.join(parts)
+
+    # 2026-10-23 之前的老出处：任务单 <任务单号>/<楼层编号 X | 订序 N>（库里老的核对结果）。
+    # 任务单号不再当号上屏（用户「合同号和任务单号都弃用，只用订单号」）：显示成「生产任务单 <订单号>」，
+    # 认不出订单号的只写「生产任务单」；原串照旧在悬停的「出处」里（`where_tooltip`），一个字不丢。
     if where.startswith("任务单 "):
         parts = [p for p in where[len("任务单 "):].split(_PART_SEP) if p]
         if not parts:
             return "", where
-        # 单号本身当「在哪处」的第一段；路径要靠 source_file 补（_ts_where 不写路径）
-        return "", _SHOW_SEP.join(["任务单 " + parts[0], *parts[1:]])
+        head = parts[0].strip()
+        if "\\" in head:                       # 老规则在没有单号时写的是路径
+            return _basename(head), _SHOW_SEP.join(["生产任务单", *parts[1:]])
+        from bll.store.order_ops import is_order_no, normalize_order_no
 
-    # 合同 <合同号 或 路径 或 （无合同号）>
+        label = f"生产任务单 {normalize_order_no(head)}" if is_order_no(head) else "生产任务单"
+        return "", _SHOW_SEP.join([label, *parts[1:]])
+
+    # 合同 <路径>（2026-10-23 之前还有「合同 <纸面合同号>」「合同 （无合同号）」：合同号不再读，
+    # 库里老的核对结果显示成「合同」，原串照旧在悬停的「出处」里）
+    if where == "合同":
+        return "", "合同"
     if where.startswith("合同 "):
         rest = where[len("合同 "):].strip()
         if "\\" in rest or "/" in rest:
             return _basename(rest), "合同"
-        return "", where
+        if rest.lower().endswith(_FILE_SUFFIXES):
+            return rest, "合同"
+        return "", "合同"
 
     # 图纸 <文件名>
     if where.startswith("图纸 "):

@@ -16,7 +16,7 @@
 - **偏好**（自由文字，「这家客户合同需方写全称」「回答先说结论」）：进提示词，标明「这是这个人的习惯，不是数据」；
 - **常用值**（正文 `格：salesman` / `值：张三`）：**从不发给模型**，只用来在缺漏确认窗里预填空格（标明按记忆）、
   或者对话那条没有确认窗时由程序补空格并点名。记的只能是 `remember_keys` 里那几格——
-  订单自己的事实（需方、合同号、日期、加工要求）不许记成常用值：记了就会把上一单的数印到这一单上。
+  订单自己的事实（需方、订单号、日期、加工要求）不许记成常用值：记了就会把上一单的数印到这一单上。
 
 单机 / 没登录（`sources.current_owner_name()` 为空）一律不记：owner 空就是公司共享，一个人的记忆会发给全公司的模型。
 纯 bll、零 Qt；写库只经 `store`（权限与表没建的话术都在那一处）。
@@ -41,7 +41,8 @@ DEFAULTS: dict = {
                       "customer_bank_account", "customer_tel"],
 }
 
-#: 谁也不许记成常用值的格（订单自己的事实；配置里写了也不收——记了就会把上一单的数印到这一单上）
+#: 谁也不许记成常用值的格（订单自己的事实；配置里写了也不收——记了就会把上一单的数印到这一单上）。
+#: `contract_no` 是模板上「合同号」那一格，2026-10-23 起印这一单的订单号、程序填，更不许记
 NEVER_KEYS = frozenset({"customer", "contract_no", "order_date", "delivery_date", "requirements",
                         "statement_date", "supplier", "total_amount", "deposit", "balance"})
 
@@ -53,7 +54,7 @@ KEY_ZH = {
     "salesman": "业务经理", "preparer": "制单人",
     "customer_address": "需方地址", "customer_rep": "需方代表人", "customer_bank": "需方开户行",
     "customer_bank_account": "需方账号", "customer_tel": "需方电话",
-    "customer": "需方", "contract_no": "合同号", "order_date": "订货时间", "delivery_date": "交货时间",
+    "customer": "需方", "contract_no": "订单号", "order_date": "订货时间", "delivery_date": "交货时间",
     "requirements": "加工要求", "statement_date": "对账日期", "supplier": "供方",
     "total_amount": "合计金额", "deposit": "预付定金", "balance": "应结算货款",
 }

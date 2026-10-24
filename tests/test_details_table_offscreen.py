@@ -195,18 +195,18 @@ def test_the_resources_and_home_tables_are_details_tables(monkeypatch, tmp_path)
         assert isinstance(orders._orders_table, DetailsTable)        # noqa: SLF001
         assert isinstance(orders._files_table, DetailsTable)         # noqa: SLF001
         assert isinstance(orders._log_table, DetailsTable)           # noqa: SLF001
-        assert orders._orders_table.key_column_indexes() == {0, 1, 2}  # noqa: SLF001 - 合同号 / 单据号 / 客户名称
-        assert orders._files_table.key_column_indexes() == {0, 4}      # noqa: SLF001 - 文件名 / 所属合同号
-        heads = [orders._orders_table.horizontalHeaderItem(c).text() for c in (0, 1, 2)]   # noqa: SLF001
-        assert heads == ["合同号", "单据号", "客户名称"]
+        assert orders._orders_table.key_column_indexes() == {0, 1}     # noqa: SLF001 - 订单号 / 客户名称
+        assert orders._files_table.key_column_indexes() == {0, 4}      # noqa: SLF001 - 文件名 / 所属订单
+        heads = [orders._orders_table.horizontalHeaderItem(c).text() for c in (0, 1)]      # noqa: SLF001
+        assert heads == ["订单号", "客户名称"]
         heads = [orders._files_table.horizontalHeaderItem(c).text() for c in (0, 4)]       # noqa: SLF001
-        assert heads == ["文件名", "所属合同号"]
+        assert heads == ["文件名", "所属订单"]
         home.bind_folder_feed(orders.folder_feed())
         home.refresh()
         table = rows_table(home)
         assert isinstance(table, DetailsTable)
-        assert table.key_column_indexes() == {0, 1, 2}
-        # 真数据：合同号那一列的宽 ≥ 最长那一格的字宽 + pad（原先 defaultSectionSize=100 在 100px 处被截）
+        assert table.key_column_indexes() == {0, 1}                  # 订单号 / 客户名称
+        # 真数据：订单号那一列的宽 ≥ 最长那一格的字宽 + pad（原先 defaultSectionSize=100 在 100px 处被截）
         if table.rowCount():
             longest = max(QFontMetrics(table.font()).horizontalAdvance(table.item(r, 0).text())
                           for r in range(table.rowCount()))

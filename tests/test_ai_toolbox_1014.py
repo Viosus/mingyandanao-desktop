@@ -7,7 +7,7 @@
 
 锁：
 - 全库找文件（search_files）按文件名 / 客户 / 单据类型 / 日期筛、能翻页、不交本机路径；
-- 换合同号、改单据类型、删对话（不删眼前这个）走与界面同一个函数；确认卡预览说清动的是什么；
+- 填改订单号（2026-10-23 起原先的「换合同号」）、改单据类型、删对话（不删眼前这个）走与界面同一个函数；确认卡预览说清动的是什么；
 - 规则：普通对话里看得见确认 / 驳回 / 关掉 / 重新打开 / 改 / 删（按权限），「我自己」的规则交了就生效，
   有审核权限的人带 confirm_now 一张卡交完就生效、没有的照旧待确认；
 - 公司知识：kb_page_search 连知识文件里的页一起找、能翻页，kb_page_get 读全文（长的分段），kb_page_delete 删库里的页；
@@ -59,7 +59,7 @@ def _file(conn, name, *, kind="material_list", order_id=None, created="2026-10-0
 
 
 def _order(conn, no, customer="冠鲁"):
-    cur = conn.execute("INSERT INTO orders(contract_no, customer) VALUES(?,?)", (no, customer))
+    cur = conn.execute("INSERT INTO orders(order_no, customer) VALUES(?,?)", (no, customer))
     conn.commit()
     return int(cur.lastrowid)
 
@@ -93,6 +93,22 @@ def test_search_files_finds_by_name_customer_kind_and_date(conn):
     assert [f["file_id"] for f in got["文件"]] == [b]
     assert "认不得" in library_tools.search_files(conn, {"doc_kind": "不存在的类型"})
     assert library_tools.search_files(conn, {"keyword": "没有这个"}) == "库里没有对得上的文件。"
+    # 按订单号找（只认 orders.order_no，2026-10-23）；挂在哪一单写订单号，没挂单的写「还没挂单」
+    got = json.loads(library_tools.search_files(conn, {"order_no": "jx260101001"}))
+    assert [f["file_id"] for f in got["文件"]] == [a] and got["文件"][0]["挂在哪一单"] == "订单号 JX260101001"
+    got = json.loads(library_tools.search_files(conn, {"doc_kind": "料单"}))
+    assert got["文件"][0]["挂在哪一单"] == "还没挂单"
+
+
+def test_search_files_names_a_numberless_order_by_its_id(conn):
+    """没有订单号的单（2026-10-23 不再出 LS 临时号）：「挂在哪一单」写订单 id，下一步模型只能按它点名；
+    老列 contract_no 里的号不认。"""
+    oid = int(conn.execute("INSERT INTO orders(contract_no, customer) VALUES('LS261014001','冠鲁')").lastrowid)
+    fid = _file(conn, "冠鲁合同.pdf", kind="contract", order_id=oid)
+    got = json.loads(library_tools.search_files(conn, {"customer": "冠鲁"}))
+    assert got["文件"][0]["file_id"] == fid
+    assert got["文件"][0]["挂在哪一单"] == f"订单号未提供（订单 id {oid}）"
+    assert library_tools.search_files(conn, {"order_no": "LS261014001"}) == "库里没有对得上的文件。"
 
 
 def test_search_files_pages_through(conn):
@@ -110,16 +126,27 @@ def test_search_files_is_a_core_tool():
 
 # ---------------------------------------------------------------- 换号 / 改单据类型 / 删对话
 
-def test_order_rename_and_set_kind_use_the_button_functions(conn):
-    _order(conn, "LS261014001")
-    assert tools.TOOLS["order_rename"].preview(conn, {"order_no": "LS261014001", "new_no": "LS261014009"})
-    said = library_tools.order_rename(conn, {"order_no": "LS261014001", "new_no": "LS261014009"})
-    assert "LS261014009" in said
-    assert conn.execute("SELECT contract_no FROM orders").fetchone()[0] == "LS261014009"
-    # 号的判据在 order_ops 那一份：ERP 号形态而库里查不到的照样拒，原因原样交回
-    said = library_tools.order_rename(conn, {"order_no": "LS261014009", "new_no": "JX261014001"})
-    assert said.startswith("没有换：") and "查不到" in said
-    assert "没有找到" in library_tools.order_rename(conn, {"order_no": "LS999", "new_no": "JX1"})
+def test_order_rename_fills_changes_and_clears_the_order_number(conn):
+    """填改订单号（2026-10-23 只用订单号）：走资源页同一个函数 `order_ops.set_order_no`；没号的单按 order_id 指；
+    号的形态与一号一单由它判，原因原样交回；new_no 空串 = 清掉。"""
+    oid = _order(conn, "")
+    preview = tools.TOOLS["order_rename"].preview(conn, {"order_id": oid, "new_no": "jx261014001"})
+    assert preview == ["动的是：「冠鲁」这一单（订单号未提供）的订单号填成「JX261014001」"], preview
+    said = library_tools.order_rename(conn, {"order_id": oid, "new_no": "JX261014001"})
+    assert "已填上「JX261014001」" in said, said
+    assert conn.execute("SELECT order_no FROM orders").fetchone()[0] == "JX261014001"
+    said = library_tools.order_rename(conn, {"order_no": "JX261014001", "new_no": "JX261014009.1"})
+    assert "改成「JX261014009」" in said, said
+    _order(conn, "JX261014002", "米兰")
+    said = library_tools.order_rename(conn, {"order_no": "JX261014009", "new_no": "JX261014002"})
+    assert said.startswith("订单号没有改：") and "另一单" in said, said
+    said = library_tools.order_rename(conn, {"order_no": "JX261014009", "new_no": "LS261014001"})
+    assert said.startswith("订单号没有改：") and "形态" in said, said
+    assert tools.TOOLS["order_rename"].preview(conn, {"order_no": "JX261014009", "new_no": ""}) == [
+        "动的是：订单号「JX261014009」（客户 冠鲁，项目 未提供）的订单号清掉"]
+    assert "已清掉" in library_tools.order_rename(conn, {"order_no": "JX261014009", "new_no": ""})
+    assert "没有找到" in library_tools.order_rename(conn, {"order_no": "JX999999999", "new_no": "JX261014003"})
+    assert "参数缺失：new_no" in library_tools.order_rename(conn, {"order_id": oid})
     fid = _file(conn, "底单.xls", kind="unknown")
     said = library_tools.file_set_kind(conn, {"file_id": fid, "doc_kind": "底单"})
     assert conn.execute("SELECT doc_kind FROM files WHERE id=?", (fid,)).fetchone()[0] == "base_sheet", said
@@ -541,13 +568,14 @@ def test_file_parse_parses_a_library_file_in_place_into_the_named_order(conn, tm
 
     p = _material_xlsx(tmp_path / "料单.xlsx")
     fid = _file(conn, "料单.xlsx", kind="unknown")
-    oid = _order(conn, "LS261014005")
+    oid = _order(conn, "JX261014005")
     monkeypatch.setattr(blobs, "materialize", lambda c, row, **kw: (str(p), ""))
-    preview = tools.TOOLS["file_parse"].preview(conn, {"file_id": fid, "order_no": "LS261014005"})
-    assert "解析入库" in preview[0] and "LS261014005" in preview[0]
+    preview = tools.TOOLS["file_parse"].preview(conn, {"file_id": fid, "order_no": "JX261014005"})
+    assert "解析入库" in preview[0] and "JX261014005" in preview[0]
+    assert "合同号" not in preview[0], "合同上的合同号 2026-10-23 起不读，合同也挂到指定的那一单"
     for _ in range(2):
-        said = library_tools.file_parse(conn, {"file_id": fid, "order_no": "LS261014005"})
-        assert "已解析入库：料单" in said and "共 2 行" in said and "LS261014005" in said, said
+        said = library_tools.file_parse(conn, {"file_id": fid, "order_no": "JX261014005"})
+        assert "已解析入库：料单" in said and "共 2 行" in said and "JX261014005" in said, said
     assert conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 1, "不许多登记一份"
     assert conn.execute("SELECT COUNT(*) FROM material_lists WHERE file_id=? AND order_id=?",
                         (fid, oid)).fetchone()[0] == 1
@@ -555,7 +583,7 @@ def test_file_parse_parses_a_library_file_in_place_into_the_named_order(conn, tm
     row = conn.execute("SELECT order_id, doc_kind, parse_status FROM files WHERE id=?", (fid,)).fetchone()
     assert tuple(row) == (oid, "material_list", "parsed")
     assert conn.execute("SELECT COUNT(*) FROM change_log WHERE action='parse_file'").fetchone()[0] == 2
-    assert "没有找到" in library_tools.file_parse(conn, {"file_id": fid, "order_no": "LS999"})
+    assert "没有找到" in library_tools.file_parse(conn, {"file_id": fid, "order_no": "JX999999999"})
 
 
 def test_file_parse_leaves_scans_and_images_alone(conn, tmp_path, monkeypatch):
@@ -630,3 +658,95 @@ def test_several_drawings_to_pdf_ask_first_then_split_or_merge(conn, tmp_path, m
     assert "并成一份" in said and len(ctx2.outputs) == 1, said
     assert file_tools.precheck_convert_file(conn, {**args, "merge": True}) == ""
     assert file_tools.precheck_convert_file(conn, {"file_ids": [fa], "target": "pdf"}) == ""
+
+
+# ---------------------------------------------------------------- 只用订单号（2026-10-23）
+# 用户「把现有结构里的合同号和任务单号都弃用，只用订单号，也就是JX开头的erp系统里的唯一号」：工具里指一单只认订单号，
+# 还没有订单号的单按订单 id 指；单据号（set_doc_no）随之弃用；任务单上印的号不当一列摆出来；合同上的合同号不读。
+
+def test_set_doc_no_is_gone_but_old_conversations_still_show_a_name():
+    assert "set_doc_no" not in tools.TOOLS
+    assert all("set_doc_no" not in names for _zh, _what, names in tools.TOOL_GROUPS.values())
+    pytest.importorskip("PySide6")
+    from ui.widgets.chat_bubbles import ToolStrip
+
+    assert ToolStrip._NAME_ZH.get("set_doc_no"), "重开老对话时工具条照旧摆中文"      # noqa: SLF001
+
+
+def test_tool_descriptions_name_the_order_number_only():
+    for name, spec in tools.TOOLS.items():
+        text = spec.description + json.dumps(spec.parameters, ensure_ascii=False)
+        assert "单据号" not in text and "任务单号" not in text, name
+        assert "contract_no" not in text and "doc_no" not in text and "task_no" not in text, name
+        assert "临时号" not in text, name
+    assert "order_id" in tools.TOOLS["get_order"].parameters["properties"]
+    assert "order_no" in tools.TOOLS["create_order"].parameters["properties"]
+    assert "order_no" in tools.TOOLS["get_contract"].parameters["properties"]
+
+
+def test_get_order_finds_a_numberless_order_by_keyword_then_by_id(conn):
+    oid = int(conn.execute("INSERT INTO orders(order_no, contract_no, customer, project_name)"
+                           " VALUES('', 'LS261023001', '冠鲁', '歇甲庄')").lastrowid)
+    conn.commit()
+    got = json.loads(tools._get_order(conn, {"keyword": "歇甲"}))          # noqa: SLF001
+    assert got["订单"] == [{"订单 id": oid, "订单号": "未提供", "客户": "冠鲁", "项目": "歇甲庄", "状态": "draft",
+                         "下单日期": "未提供", "交货日期": "未提供"}]
+    said = tools._get_order(conn, {"order_id": oid})                       # noqa: SLF001
+    assert said.startswith("订单号：未提供\n订单 id：") and "单据号" not in said and "合同号" not in said
+    assert "没有找到订单号「LS261023001」" in tools._get_order(conn, {"order_no": "LS261023001"}), \
+        "老列 contract_no 里的号不认"                                         # noqa: SLF001
+    # 把客户名当订单号传进来：说没找到，再按这几个字列几单（拿到订单 id 接着问）
+    said = tools._get_order(conn, {"order_no": "冠鲁"})                      # noqa: SLF001
+    assert said.startswith("没有找到订单号「冠鲁」") and f'"订单 id": {oid}' in said, said
+    assert "参数缺失：order_no" in tools._get_order(conn, {})              # noqa: SLF001
+    assert "没有订单 id 为 999 的订单" in tools._get_order(conn, {"order_id": 999})   # noqa: SLF001
+
+
+def test_task_sheets_are_shown_under_their_order_number(conn):
+    oid = int(conn.execute("INSERT INTO orders(order_no, customer) VALUES('JX260801004', '冠鲁')").lastrowid)
+    for i, no in enumerate(("JX260801004.1", "JX260801004.2", "JX260801004.3"), 1):
+        tid = conn.execute("INSERT INTO task_sheets(order_id, task_no, customer, total_qty) VALUES(?,?,?,?)",
+                           (oid, no, "冠鲁", i)).lastrowid
+        conn.execute("INSERT INTO task_lines(task_sheet_id, glass_no, qty) VALUES(?, ?, 1)", (tid, f"G{i}"))
+    conn.execute("INSERT INTO task_sheets(task_no, customer) VALUES('JX260801009.1', '米兰')")   # 还没挂单
+    conn.commit()
+
+    got = json.loads(tools._query_task_sheets(conn, {"keyword": "冠鲁"}))   # noqa: SLF001
+    assert [s["订单号"] for s in got["task_sheets"]] == ["JX260801004"] * 3
+    assert all("task_no" not in s for s in got["task_sheets"])
+    got = json.loads(tools._query_task_sheets(conn, {"keyword": "JX260801009"}))   # 单上印的号照旧找得到
+    assert got["task_sheets"][0]["订单号"] == "JX260801009" and "订单 id" not in got["task_sheets"][0]
+
+    monkey = tools._TASK_SHEET_CAP                                         # noqa: SLF001
+    try:
+        tools._TASK_SHEET_CAP = 2                                          # noqa: SLF001
+        first = json.loads(tools._get_task_sheet(conn, {"order_no": "jx260801004"}))   # noqa: SLF001
+        assert first["一共几张"] == 3 and [s["第几张"] for s in first["生产任务单"]] == ["1/3", "2/3"]
+        assert "offset=2" in first["后面还有"]
+        assert all("task_no" not in s for s in first["生产任务单"])
+        assert first["生产任务单"][0]["lines"][0]["glass_no"] == "G1"
+        rest = json.loads(tools._get_task_sheet(conn, {"order_id": oid, "offset": 2}))   # noqa: SLF001
+        assert [s["第几张"] for s in rest["生产任务单"]] == ["3/3"] and "后面还有" not in rest
+    finally:
+        tools._TASK_SHEET_CAP = monkey                                     # noqa: SLF001
+    # 还没挂单的任务单：按单上印的号去掉分单序认
+    loose = json.loads(tools._get_task_sheet(conn, {"order_no": "JX260801009"}))   # noqa: SLF001
+    assert loose["一共几张"] == 1 and loose["生产任务单"][0]["订单号"] == "JX260801009"
+    assert "没有找到订单号「JX260801099」" in tools._get_task_sheet(conn, {"order_no": "JX260801099"})   # noqa: SLF001
+    bare = int(conn.execute("INSERT INTO orders(order_no, customer) VALUES('', '甲')").lastrowid)
+    assert "名下没有生产任务单" in tools._get_task_sheet(conn, {"order_id": bare})   # noqa: SLF001
+
+
+def test_get_contract_by_order_and_without_a_contract_number(conn):
+    oid = int(conn.execute("INSERT INTO orders(order_no, customer) VALUES('JX260801004', '冠鲁')").lastrowid)
+    conn.execute("INSERT INTO contracts(order_id, contract_no, customer, supplier) VALUES(?, '20260814051-1', '冠鲁', '本厂')",
+                 (oid,))
+    conn.execute("INSERT INTO contracts(contract_no, customer) VALUES('X-2', '米兰')")       # 最近一份、没挂单
+    conn.commit()
+    got = json.loads(tools._get_contract(conn, {"order_no": "JX260801004"}))   # noqa: SLF001
+    assert got["订单号"] == "JX260801004" and got["customer"] == "冠鲁"
+    assert "contract_no" not in got and "20260814051-1" not in json.dumps(got, ensure_ascii=False), "合同上的合同号不读"
+    latest = json.loads(tools._get_contract(conn, {}))                     # noqa: SLF001
+    assert latest["订单号"] == "还没挂单" and latest["customer"] == "米兰"
+    bare = int(conn.execute("INSERT INTO orders(order_no, customer) VALUES('', '甲')").lastrowid)
+    assert tools._get_contract(conn, {"order_id": bare}) == "「甲」这一单（订单号未提供，订单 id %d）名下没有合同记录" % bare   # noqa: SLF001

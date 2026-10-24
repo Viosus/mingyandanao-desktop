@@ -37,7 +37,7 @@ def conn(tmp_path):
 
 def _seed(conn) -> None:
     for cust in ("山东冠鲁玻璃有限公司", "山东冠鲁玻璃有限公司", "山东 冠鲁玻璃有限公司", "冠鲁玻璃", "米兰之窗"):
-        conn.execute("INSERT INTO orders(contract_no, customer) VALUES('', ?)", (cust,))
+        conn.execute("INSERT INTO orders(order_no, customer) VALUES('', ?)", (cust,))
     conn.execute("INSERT INTO customers(name, short_name) VALUES('米兰之窗门窗有限公司', '米兰之窗')")
     ml = conn.execute("INSERT INTO material_lists(file_id) VALUES(NULL)").lastrowid
     for cfg in ("6+12A+6", "6mm+12A+6mm", "6+12a+6", "8钢"):
@@ -172,7 +172,7 @@ def test_groups_judged_not_the_same_are_not_asked_again(conn, monkeypatch) -> No
     assert len(asked) == 1, "判过不是同一个的组不再问"
     # 2026-10-15 界面上不说 AI 怎么干的活：结果那句不再接「其中 N 组以前判过不是同一个，这次没再问」
     assert "以前判过不是同一个" not in said and said.startswith("找出 ")
-    conn.execute("INSERT INTO orders(contract_no, customer) VALUES('', '冠鲁玻璃厂')")   # 组里多了一种写法：再问
+    conn.execute("INSERT INTO orders(order_no, customer) VALUES('', '冠鲁玻璃厂')")   # 组里多了一种写法：再问
     conn.commit()
     ns.tidy(conn)
     assert len(asked) == 2

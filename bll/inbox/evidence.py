@@ -135,6 +135,21 @@ def _name_of(row: dict) -> str:
     return name_of(row) or f"文件 #{row.get('id')}"
 
 
+def sheet_source(sheet: dict) -> str:
+    """一张生产任务单（`task_sheets` 那一行）当出处时的叫法：「生产任务单 <订单号>（第 N 页）」。
+
+    2026-10-23 用户「合同号和任务单号都弃用，只用订单号」：任务单号不再当号上屏，去掉分单序就是订单号；
+    认不出订单号的只写「生产任务单」（加页码）。与核对那边 `bll/check/rules.task_sheet_label` 同一个说法。
+    """
+    from bll.store.order_ops import is_order_no, normalize_order_no
+
+    raw = str(sheet.get("task_no") or "").strip()
+    no = normalize_order_no(raw) if raw and is_order_no(raw) else ""
+    page = sheet.get("page_no")
+    tail = f"（第 {int(page)} 页）" if isinstance(page, (int, float)) and page else ""
+    return f"生产任务单 {no}{tail}" if no else f"生产任务单{tail}"
+
+
 def _rows(conn: sqlite3.Connection, sql: str, params) -> list[dict]:
     return [dict(r) for r in conn.execute(sql, params)]
 
@@ -438,7 +453,7 @@ def collect(data: OrderData, settings: dict) -> list[Evidence]:
 
     # ---- 任务单
     for s in data.sheets:
-        src = f"任务单 {s.get('task_no') or ''}".strip()
+        src = sheet_source(s)
         add(_ev("salesman", s.get("salesman"), source=f"{src} · 业务员", file_id=s.get("file_id")))
         cust_name = str(s.get("customer") or "")
         add(_ev("customer", cust_name, source=f"{src} · 客户", file_id=s.get("file_id"), norm=_cnorm(cust(cust_name))))

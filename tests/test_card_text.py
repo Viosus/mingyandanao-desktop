@@ -5,8 +5,8 @@
    表格的逐格相同（拿真页面的 `_fill_orders` / `_fill_files` 比着）；状态 / 来源的中文与资源页一字不差；
 2. 月份组头与页脚：今年「9月」、别的年「2025年12月」、缺了「日期未提供」；下单 / 录入 / 改动 /
    修改 / 登记五种说法；文件的 mtime 按**厂里的北京时间**换（不跟机器时区走）；0、负数、乱值当没量到；
-3. 项目名缺了写「项目名：未提供」，**绝不拿合同号顶上**；
-4. 按合同号排不分组；表格与卡片同一个顺序；
+3. 项目名缺了写「项目名：未提供」，**绝不拿订单号顶上**（2026-10-23 起一单只有订单号，没有就写「订单号：未提供」）；
+4. 按订单号排不分组；表格与卡片同一个顺序；
 5. 卡片上的字没有图形记号、没有 Markdown（铁律 5）；
 6. 单据类型翻不出的码，表格那一格、卡片那行、复制出来的字说同一句「未知类型」，不露英文码。
 """
@@ -45,7 +45,7 @@ TODAY = datetime(2026, 9, 24, 9, 0)
 
 
 def _order(i: int, **kw) -> dict:
-    row = {"id": i, "contract_no": f"LS2609{i:05d}", "doc_no": f"S26{i:04d}",
+    row = {"id": i, "order_no": f"JX260916{i:03d}",
            "customer": "山东冠鲁玻璃", "project_name": f"歇甲庄{i}号楼", "status": "draft",
            "source": "erpf", "order_date": "2026-09-16", "delivery_date": "",
            "created_at": "2026-09-16 10:36:02", "updated_at": "2026-09-20 08:00:00"}
@@ -55,7 +55,7 @@ def _order(i: int, **kw) -> dict:
 
 def _file(i: int, **kw) -> dict:
     row = {"id": i, "file_name": f"合同{i}.pdf", "doc_kind": "contract", "doc_kind_zh": "合同",
-           "preview_zh": "应用内预览", "size_text": "120 KB", "order_label": "LS260900001 · 歇甲庄",
+           "preview_zh": "应用内预览", "size_text": "120 KB", "order_label": "JX260916001 · 歇甲庄",
            "created_at": "2026-09-16 10:36:02", "mtime": None, "oss_key": f"erpf/{i}.pdf"}
     row.update(kw)
     return row
@@ -91,7 +91,7 @@ def test_order_values_are_exactly_the_order_table_row() -> None:
     """卡片「复制全部信息」与表格「复制整行」必须是同一段字：拿资源页真的 `_fill_orders` 比。"""
     rows = [
         _order(1),
-        _order(2, contract_no="", doc_no="", customer="", project_name="", status="quoted",
+        _order(2, order_no="", customer="", project_name="", status="quoted",
                source="lkd", order_date="", delivery_date="2026-10-01"),
         _order(3, status="odd_code", source="", order_date=None, customer=None),
     ]
@@ -99,7 +99,8 @@ def test_order_values_are_exactly_the_order_table_row() -> None:
     page._fill_orders(rows, None)                  # noqa: SLF001
     table = page._orders_table                     # noqa: SLF001
     assert table.rowCount() == len(rows)
-    assert table.columnCount() == 8                # 2026-09-25：「任务单数」那一列去掉了
+    # 2026-09-25「任务单数」那一列去掉了；2026-10-23「合同号」「单据号」两列并成「订单号」一列
+    assert table.columnCount() == 7
     for r in range(table.rowCount()):
         o = page._order_rows[r]                    # noqa: SLF001 - 表格若按排序换了行序，也按行缓存对
         assert _cells(table, r) == ct.order_values(o)
@@ -170,7 +171,7 @@ def test_folder_footer_words() -> None:
     assert ct.folder_footer(_order(1, order_date="待定"), "order_date", TODAY) == "9月16日 10:36 录入"
     assert ct.folder_footer(o, "updated", TODAY) == "9月20日 08:00 改动"
     assert ct.folder_footer(_order(1, updated_at=""), "updated", TODAY) == "9月16日 10:36 录入"
-    assert ct.folder_footer(o, "contract_no", TODAY) == "9月16日 下单"
+    assert ct.folder_footer(o, "order_no", TODAY) == "9月16日 下单"
     none = _order(1, order_date="", created_at="", updated_at="")
     for key in ct.SORT_KEYS:
         assert ct.folder_footer(none, key, TODAY) == "日期未提供"
@@ -207,16 +208,19 @@ def test_missing_project_name_never_borrows_the_contract_number() -> None:
     assert (title, missing) == ("项目名：未提供", True)
     card = ct.folder_card(o, today=TODAY)
     assert card.title == "项目名：未提供" and card.title_missing
-    assert o["contract_no"] not in card.title
-    assert card.lines[1].startswith(o["contract_no"]), "合同号仍在它自己那一行"
+    assert o["order_no"] not in card.title
+    assert card.lines[1] == o["order_no"], "订单号仍在它自己那一行"
     assert ct.folder_title(_order(7)) == ("歇甲庄7号楼", False)
 
 
 def test_folder_lines_say_missing_customer_and_contract() -> None:
-    card = ct.folder_card(_order(1, customer="", contract_no="", doc_no=""), today=TODAY)
-    assert card.lines == ("客户：未提供", "合同号：未提供")
+    card = ct.folder_card(_order(1, customer="", order_no=""), today=TODAY)
+    assert card.lines == ("客户：未提供", "订单号：未提供")
     card = ct.folder_card(_order(1), today=TODAY)
-    assert card.lines == ("山东冠鲁玻璃", "LS260900001 · S260001")
+    assert card.lines == ("山东冠鲁玻璃", "JX260916001")
+    # 老行里还躺着合同号 / 单据号：卡片一个字都不摆
+    old = ct.folder_card(_order(1, order_no="", contract_no="LS260900001", doc_no="S260001"), today=TODAY)
+    assert old.lines[1] == "订单号：未提供" and "LS260900001" not in old.tooltip
 
 
 # ---------------------------------------------------------------- 一整网格
@@ -235,7 +239,9 @@ def test_month_groups_follow_the_sort_and_contract_sort_has_none() -> None:
     headers = [c for c in cards if c.kind == "header"]
     assert len({h.key for h in headers}) == len(headers), "一个月只有一个组头"
 
-    by_no = ct.folder_cards(orders, sort_key="contract_no", today=TODAY)
+    by_no = ct.folder_cards(orders, sort_key="order_no", today=TODAY)
+    assert [c.key for c in ct.folder_cards(orders, sort_key="contract_no", today=TODAY)] == \
+        [c.key for c in by_no], "老设置里存着的「按合同号」当「按订单号」认"
     assert all(c.kind != "header" for c in by_no)
     assert [c.key for c in by_no] == [1, 2, 3, 4, 5]
 
@@ -260,12 +266,12 @@ def test_table_and_cards_share_one_order() -> None:
 
 
 def test_task_sheet_count_is_gone_from_copy_values_and_tooltip() -> None:
-    """2026-09-25 改版去掉「任务单数」列：复制出来的字是八格、tooltip 不再有「任务单：N 张」，
+    """2026-09-25 改版去掉「任务单数」列：复制出来的字是七格（2026-10-23 合同号、单据号并成订单号）、tooltip 不再有「任务单：N 张」，
     而且 `folder_cards` 不再收 `sheet_counts`——收下却不用等于一个转了没反应的旋钮。"""
     cards = ct.folder_cards([_order(1)], today=TODAY)
     card = next(c for c in cards if c.kind == "folder")
     assert card.copy_values == ct.order_values(_order(1))
-    assert len(card.copy_values) == 8
+    assert len(card.copy_values) == 7
     assert "任务单" not in card.tooltip
     with pytest.raises(TypeError):
         ct.folder_cards([_order(1)], sheet_counts={1: 4}, today=TODAY)
@@ -402,11 +408,11 @@ def test_inbox_groups_cover_every_inbox_level_exactly_once() -> None:
 
 def test_sort_by_inbox_puts_what_to_ask_the_customer_first_and_keeps_dates_within_a_group() -> None:
     orders = [
-        {"id": 1, "contract_no": "A", "order_date": "2026-09-01"},
-        {"id": 2, "contract_no": "B", "order_date": "2026-09-05"},
-        {"id": 3, "contract_no": "C", "order_date": "2026-09-03"},
-        {"id": 4, "contract_no": "D", "order_date": "2026-09-04"},
-        {"id": 5, "contract_no": "E", "order_date": "2026-09-02"},
+        {"id": 1, "order_no": "A", "order_date": "2026-09-01"},
+        {"id": 2, "order_no": "B", "order_date": "2026-09-05"},
+        {"id": 3, "order_no": "C", "order_date": "2026-09-03"},
+        {"id": 4, "order_no": "D", "order_date": "2026-09-04"},
+        {"id": 5, "order_no": "E", "order_date": "2026-09-02"},
     ]
     levels = {1: "done", 2: "warn", 3: "alarm", 4: "alarm", 5: ""}
     got = ct.sort_orders(orders, "inbox", level_of=levels.get)
@@ -416,8 +422,8 @@ def test_sort_by_inbox_puts_what_to_ask_the_customer_first_and_keeps_dates_withi
 
 
 def test_folder_cards_by_inbox_head_each_group_with_its_name() -> None:
-    orders = [{"id": 1, "contract_no": "A", "order_date": "2026-09-01", "project_name": "甲"},
-              {"id": 2, "contract_no": "B", "order_date": "2026-09-05", "project_name": "乙"}]
+    orders = [{"id": 1, "order_no": "A", "order_date": "2026-09-01", "project_name": "甲"},
+              {"id": 2, "order_no": "B", "order_date": "2026-09-05", "project_name": "乙"}]
     chips = {1: ("缺 2 项", "alarm", ""), 2: ("齐了", "ok", "")}
     cards = ct.folder_cards(orders, sort_key="inbox", inbox=lambda oid: chips.get(oid, ("", "", "")))
     assert [(c.kind, c.title) for c in cards] == [("header", "要向客户要的"), ("folder", "甲"),

@@ -218,12 +218,12 @@ def test_priced_button_is_live_when_allowed(monkeypatch, deliver_page) -> None:
 def test_contract_button_carries_the_current_order_id(deliver_page) -> None:
     got: list = []
     deliver_page.navigate.connect(lambda key, params: got.append((key, params)))
-    deliver_page.context_provider = lambda: {"order_id": 7, "order_no": "LS260924001"}
+    deliver_page.context_provider = lambda: {"order_id": 7, "order_no": "JX260924001"}
     assert deliver_page._contract_btn.toolTip() == ""                 # noqa: SLF001 - 按哪一单预填是点了之后的结果
 
     deliver_page._contract_btn.click()                                # noqa: SLF001
     assert got == [("form", {"form": "contract", "order_id": 7})]
-    assert "LS260924001" in deliver_page._hint.text()                 # noqa: SLF001
+    assert "JX260924001" in deliver_page._hint.text()                 # noqa: SLF001
 
 
 def test_contract_button_without_a_current_order_says_what_it_will_prefill(deliver_page) -> None:

@@ -14,7 +14,7 @@
 #   source    自动预填的来源，见下方说明；填不出就留空并显示「未提供」，**绝不编数**
 #
 # source 取值（都是从库里已有数据取，取不到就空着）：
-#   order.contract_no / order.customer / order.project_name /
+#   order.order_no / order.customer / order.project_name /
 #   order.order_date / order.delivery_date / order.requirements（合同→料单表尾→任务单备注）
 #   contract.supplier / contract.pickup_method / contract.deposit / contract.balance_due /
 #   contract.total_area_m2 / contract.total_amount / contract.terms_text
@@ -108,12 +108,12 @@ contract:
           advise: true
           source: order.project_name
           hint: 合同第一段「现就____的玻璃产品」里的那个名字，写全称。
+        # 合同上「合同编号」那一格印这一单的订单号（2026-10-23 只用订单号）：程序填、只读，没有订单号就空着。
+        # 这三行写成什么程序都照「订单号 / 只读 / order.order_no」摆（bll/forms.py 的 _ORDER_NO_FIELD）
         - key: contract_no
-          label: 合同编号
-          kind: text
-          advise: true
-          source: order.contract_no
-          hint: 就是资源页里那一单的合同号。ERP 出的 JX 号直接用；临时号（LS 开头）也可以，客户确认后再换。
+          label: 订单号
+          kind: readonly
+          source: order.order_no
         - key: sign_date
           label: 签订日期
           kind: date

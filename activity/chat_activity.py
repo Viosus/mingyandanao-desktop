@@ -2021,16 +2021,17 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         """卡片上那句话：干了什么 **＋ 东西到了哪儿**（2026-09-20 用户「完全不知道解析成
         什么样、到了哪里」）。
 
-        `result.message` 本来就说清了「解析成什么、几行」，缺的一直是去向：
-        料单 / 任务单挂在调用方给的那一单上，而**合同按它自己写的合同号另落一单**
-        （`contract_order_id`，2026-09-08 留档）。所以这里一律照 `result.order_id`
-        ——**真正落到的那一单**——说话，选的和落的不是同一单时再由 `elsewhere_note`
-        点名。照「我让它挂哪」说话就是报了个假位置。
+        `result.message` 本来就说清了「解析成什么、几行」，缺的一直是去向。所以这里一律照 `result.order_id`
+        ——**真正落到的那一单**——说话，选的和落的不是同一单时再由 `elsewhere_note` 点名（一份任务单写着
+        几个订单号会分到几单；先前挂过别的单的那份文件照旧挂在那一单），照「我让它挂哪」说话就是报了个假位置。
+        2026-10-23 起合同上的合同号不读：合同也挂到选的那一单（原先「合同按它自己写的合同号另落一单」作废）；
+        没号的单照 `order_said` 用客户与项目认（「订单号未提供」）。
 
         2026-09-28 铁律 12：只说结果与去向，不接下一步（原先的「现在直接问我这份文件的内容就行」
         「要挂就到资源页…点「归到合同号」图标」「原件先别删别搬…」都删了）。
         """
-        from bll.sources.importer import elsewhere_note, order_no_of
+        from bll.sources.importer import elsewhere_note
+        from bll.store.order_ops import order_said_of
 
         bits = [str(result.message or "").strip()]
         if not result.ok:
@@ -2039,8 +2040,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             bits.append(f"文件编号 #{int(result.file_id)}。")
         if action == "parse":
             if result.order_id:
-                no = order_no_of(conn, result.order_id) or f"内部编号 {int(result.order_id)}"
-                bits.append(f"已归到合同号「{no}」名下。")
+                bits.append(f"已归到{order_said_of(conn, result.order_id)}名下。")
             else:
                 bits.append("还没挂到任何一单。"
                             + (f"（这次选的是：{where_said}）" if where_said else ""))

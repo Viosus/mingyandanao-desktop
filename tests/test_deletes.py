@@ -28,7 +28,7 @@ def _seed(conn, tmp_path):
     ts = conn.execute("INSERT INTO task_sheets(task_no, customer, file_id) VALUES('T1','甲',?)",
                       (fid,)).lastrowid
     conn.execute("INSERT INTO task_lines(task_sheet_id, glass_no) VALUES(?, 'G1')", (ts,))
-    conn.execute("INSERT INTO contracts(file_id, contract_no) VALUES(?, 'C1')", (fid,))
+    conn.execute("INSERT INTO contracts(file_id) VALUES(?)", (fid,))
     conn.commit()
     return fid, src, archive
 
@@ -102,7 +102,7 @@ def test_delete_files_keeps_shared_copy_and_source_inside_archive(monkeypatch, t
 
 def test_delete_order_only_unbinds():
     conn = db.connect(":memory:")
-    oid, no = order_ops.create_order(conn, customer="甲", contract_no="N1")
+    oid, no = order_ops.create_order(conn, customer="甲", order_no="JX260901001")
     fid = conn.execute("INSERT INTO files(sha256, src_path, order_id) VALUES('x','a',?)", (oid,)).lastrowid
     conn.execute("INSERT INTO task_sheets(task_no, customer, order_id) VALUES('T1','甲',?)", (oid,))
     conn.execute("INSERT INTO form_drafts(form_key, order_id, title) VALUES('contract',?, 'x')", (oid,))
@@ -111,7 +111,7 @@ def test_delete_order_only_unbinds():
     conn.commit()
 
     said = deletes.delete_order(conn, oid)
-    assert "已删除合同号「N1」" in said and "1 条文件" in said and "1 条任务单" in said and "1 条沟通记录" in said
+    assert "已删除订单号「JX260901001」" in said and "1 条文件" in said and "1 条任务单" in said and "1 条沟通记录" in said
     assert "1 条表单草稿" in said
     assert conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 0
     assert conn.execute("SELECT order_id FROM files WHERE id=?", (fid,)).fetchone()[0] is None

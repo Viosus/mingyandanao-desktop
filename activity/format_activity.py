@@ -245,6 +245,19 @@ _NOTES_UNUSED = "临时信息这一次没用上。"
 #: （这一页在用例里成百次进门、点名一单，每次都在后台算一遍收件结论），要它的用例自己打开
 INBOX_CARRY = True
 
+#: 没有当前单时提示条上那一句（2026-10-23 只用订单号：原先写「还没有锁定合同号」，而当前单不一定有号）
+_NO_CURRENT = "没有当前单。"
+
+
+def _ctx_said(ctx: dict) -> str:
+    """说到当前单时的叫法（`order_ops.order_said`）：有号「订单号「JX…」」，没号「「客户 · 项目」这一单（订单号未提供）」。"""
+    from bll.store.order_ops import order_said
+
+    ctx = ctx or {}
+    return order_said({"order_no": ctx.get("order_no"), "customer": ctx.get("customer"),
+                       "project_name": ctx.get("project")})
+
+
 #: 图纸转 Excel 的「玻璃尺寸统计（立面图）」（2026-09-29 用户：「要让 qwen 也能实现一样的功能」，
 #: 照 Claude 给 S1 配套楼平立面图出的那份统计）。程序读数、qwen 看语义，见 `bll/formats/glass_takeoff.py`
 _TAKEOFF = "glass_takeoff"
@@ -808,7 +821,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         head.addWidget(title)
         head.addStretch()
         # 当前单常显（2026-09-08）：识别出的料单归哪一单、从哪个文件夹挑文件，都看它。
-        # 这一行是**数据**（库里那一单的客户 / 项目 / 合同号），objectName 给提示护栏认
+        # 这一行是**数据**（库里那一单的客户 / 项目 / 订单号），objectName 给提示护栏认
         self._ctx_label = QLabel("")
         self._ctx_label.setObjectName("formatOrderContext")
         self._ctx_label.setProperty("class", "infoText")
@@ -858,7 +871,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         except OSError as exc:
             return f"打不开数据库：{errtext.said(exc)}"
         try:
-            row = conn.execute("SELECT id, contract_no, doc_no, customer, project_name, status FROM orders"
+            row = conn.execute("SELECT id, order_no, customer, project_name, status FROM orders"
                                " WHERE id = ?", (oid,)).fetchone()
         finally:
             conn.close()
@@ -872,8 +885,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         base = PageActivity.order_context(self).get("order_id")
         self._pinned_order = (base, {
             "order_id": oid,
-            "order_no": str(row.get("contract_no") or ""),
-            "doc_no": str(row.get("doc_no") or ""),
+            "order_no": str(row.get("order_no") or ""),
             "customer": str(row.get("customer") or ""),
             "project": str(row.get("project_name") or ""),
         })
@@ -886,10 +898,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._ctx_label.setText("当前单：没有锁定")
             return
         bits = [ctx.get("customer") or "客户未提供", ctx.get("project") or "未命名项目",
-                ctx.get("order_no") or "未提供"]
+                ctx.get("order_no") or "订单号未提供"]
         text = "当前单：" + " / ".join(bits)
-        if ctx.get("doc_no"):
-            text += f"（单据号 {ctx['doc_no']}）"
         review_oid, review = getattr(self, "_carry_review", (None, ""))
         if review and review_oid == ctx.get("order_id"):
             text += f"　{review}"           # 收件箱工艺审核逐片的结论（数据，2026-10-20）
@@ -929,7 +939,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         ctx = self.order_context()
         hint = self._hint
         if ctx.get("order_id") is None:
-            hint.setText("还没有锁定合同号。")
+            hint.setText(_NO_CURRENT)
             return
         rows, why = self._order_files(which)
         if why:
@@ -938,13 +948,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return
         if not rows:
             what = {"scan": "图片或扫描件 PDF 料单"}.get(which, "文件")
-            hint.setText(f"合同号「{ctx.get('order_no') or ''}」的文件夹里没有{what}。")
+            hint.setText(f"{_ctx_said(ctx)}的文件夹里没有{what}。")
             return
         dlg = QDialog(self.dialog_parent())
         dlg.setWindowTitle("从云库/本单里选文件" if which == "any" else "从本单文件里选")
         v = QVBoxLayout(dlg)
         # 只摆对象名（是哪一单的文件），不写「认的是库里的记录…」这类说明（2026-09-28 铁律 12）
-        head = QLabel(f"合同号「{ctx.get('order_no') or ''}」")
+        head = QLabel(_ctx_said(ctx))
         head.setObjectName("formatPickOrderNo")
         v.addWidget(head)
         lst = QListWidget()
@@ -2768,7 +2778,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         oid = ctx.get("order_id")
         if oid is None:
             # 文件不会替人归到一个编出来的单上——没锁定就不存
-            said = "还没有锁定合同号，没有存。"
+            said = f"{_NO_CURRENT.rstrip('。')}，没有存。"
             self._hint.setText(said)
             return said
         from activity import upload_tasks
@@ -2780,7 +2790,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
                  for r in self._product_rows}
         todo = [(str(p), kinds.get(str(p), "export")) for p in paths]
         order_id = int(oid)
-        order_no = str(ctx.get("order_no") or "")
+        where = _ctx_said(ctx)
 
         # 2026-09-27 #13b：登记 + 上云跑在后台线程上，几份的字节进度合成一枚圈（按文件大小平移）
         def job(conn, report):
@@ -2812,7 +2822,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 done_before += size
                 if total:
                     report(done_before, total, name)   # 这份算完了（传没传都一样，圈别卡在半路）
-            said = f"{ok} 份已存进合同号「{order_no}」名下并上云。"
+            said = f"{ok} 份已存进{where}名下并上云。"
             if failed:
                 said += "没存进去的：" + "、".join(failed) + "。"
             return ok, said, bool(ok)
@@ -2828,7 +2838,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         upload_tasks.run_task(self, job, label="正在存进本单", on_done=on_done)
         if outcome:                                # 当场跑完了（SYNC）
             return outcome[0]
-        said = f"已开始把 {len(todo)} 份文件存进合同号「{order_no}」名下。"
+        said = f"已开始把 {len(todo)} 份文件存进{where}名下。"
         self._hint.setText(said)
         return said
 
@@ -3547,7 +3557,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         和别的料单出口一起走 `_SCAN_KEYS` → `_ensure_reviewed`；搬成按钮时那道闸门没跟着搬，
         于是识别完直接点它，没问题的行（默认勾着）就不经人看一眼入了库，识别件还被回标成
         「核对过了」——文件头写着「永远没有」的那条「识别直接入库」。
-        先查合同号再弹核对窗：没锁定单就让人核对一遍、最后才说存不进去，是白让人干活。
+        先查当前单再弹核对窗：没锁定单就让人核对一遍、最后才说存不进去，是白让人干活。
         """
         from bll.formats.to_order import save_scan_as_order_material
         from bll.store import db
@@ -3557,8 +3567,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         ctx = self.order_context()
         oid = ctx.get("order_id")
         if oid is None:
-            # 料单必须有归属，这里不会替人编一个合同号——没锁定就不存
-            said = "还没有锁定合同号，没有存。"
+            # 料单必须有归属，这里不会替人编一个归属——没锁定就不存
+            said = f"{_NO_CURRENT.rstrip('。')}，没有存。"
             self._hint.setText(said)
             return said
         if not self._ensure_reviewed("存"):
@@ -3892,10 +3902,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 and self._table_data.rows and self._reviewed_for
                 and self._reviewed_for == self._source_path):
             reviewed = self._copy_table(self._table_data)
+        # 合同上「合同号」那一格印当前单的订单号（2026-10-23 只用订单号）：排队这一刻的当前单，没有就空着
+        order_no = str(self.order_context().get("order_no") or "").strip()
         # 排进队（2026-10-21）：开跑在 `_start_plan`，填好了在 `_on_job_planned`（缺格子时排着轮到的那一条停在待补）
         job = self._new_job("plan", label, multi=True, notes=text, params={
             "src": src, "layout_key": layout_key, "template": template, "notes": text or None,
-            "reviewed": reviewed, "sheets": self._sheet_picks(), "unused": unused})
+            "reviewed": reviewed, "sheets": self._sheet_picks(), "unused": unused,
+            "order_no": order_no})
         self._submit(job)
 
     def _start_plan(self, job) -> None:
@@ -3904,7 +3917,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._hint.setText("正在读文件内容……")
         worker = _DocPlanWorker(p["src"], self, sheets=dict(p.get("sheets") or {}),
                                 layout_key=p["layout_key"], template=p.get("template"),
-                                notes=p.get("notes"), reviewed=p.get("reviewed"))
+                                notes=p.get("notes"), reviewed=p.get("reviewed"),
+                                order_no=str(p.get("order_no") or ""))
         self._export_worker = worker
         job.worker = worker
         self._sync_busy()
@@ -3944,8 +3958,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         for plan in plans:
             if getattr(self, "_closing", False):
                 return paths, ""
-            no = str(getattr(plan, "order_no", "") or "")
-            path, said, _ok = self._render_planned(plan, why, order_no=no)
+            no = str(getattr(plan, "outsource_no", "") or "")
+            path, said, _ok = self._render_planned(plan, why, outsource_no=no)
             if path:
                 paths.append(path)
             saids.append(f"委外单 {no}：{said}" if no else said)
@@ -3958,7 +3972,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._on_export_done("\n".join(paths), said, label)
         return paths, said
 
-    def _render_planned(self, plan, why: str, order_no: str = "") -> tuple[str, str, bool]:
+    def _render_planned(self, plan, why: str, outsource_no: str = "") -> tuple[str, str, bool]:
         """一份填好的单据：缺了格子先弹窗问，确认了才渲染。回 (产物路径, 一句话, 出没出成)；
         没出成时那句话就是原因（没填出来 / 人点了先不出 / 写的时候出错）。"""
         if plan is None or not getattr(plan, "ok", False):
@@ -3970,7 +3984,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if plan.asks and self._confirm_missing() and self._exec_dialogs:
             from ui.widgets.missing_info_dialog import MissingInfoDialog
 
-            title = f"{plan.title}（委外单 {order_no}）" if order_no else plan.title
+            title = f"{plan.title}（委外单 {outsource_no}）" if outsource_no else plan.title
             dlg = MissingInfoDialog(title, plan.asks, self.dialog_parent(),
                                     remembered=getattr(plan, "remembered", {}) or {},
                                     rememberable=getattr(plan, "rememberable", []) or [],
@@ -4627,9 +4641,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if ctx.get("order_id") is None:
             # 回给 AI 的这句带指路（模型要据此告诉人怎么锁定）；提示条上只写结果
             said = ("还不知道是哪一单："
-                    "回资源页双击进那一单的文件夹（或在检索栏「合同号」里填完整合同号），"
+                    "回资源页双击进那一单的文件夹（或在检索栏「订单号」里填完整订单号），"
                     "再点「导出订单/合同」。")
-            self._hint.setText("还没有锁定合同号。")
+            self._hint.setText(_NO_CURRENT)
             return said
         if self._exec_dialogs:
             # **要等这一页真的显示出来再弹**：apply_params 还在壳层切页那一串调用里，
@@ -4638,6 +4652,6 @@ class FormatActivity(PageDragFeedback, PageActivity):
             QTimer.singleShot(0, lambda: self._choose_order_file("any"))
         # 回给 AI 的；提示条上不写——挑文件的窗紧接着就弹出来，窗关了之后「正在列…」
         # 还挂着就是假话
-        return (f"正在列合同号「{ctx.get('order_no') or ''}」名下的文件"
+        return (f"正在列{_ctx_said(ctx)}名下的文件"
                 "（认的是库里的记录，不是某个目录；只在云上的会先取回本机）："
                 "选一份，再在「导出 Excel 的格式」里选出订单 / 合同 / 明细 / 对账单哪一种。")

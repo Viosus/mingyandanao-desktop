@@ -6,8 +6,9 @@
 
 | 代码名 | 叫法 | 说明 |
 |---|---|---|
-| contract_no | 合同号 | 如 `20260814051-1`。**2026-09-11 起界面一律叫「合同号」**（此前叫「单号」，与本表不一致；代码注释与旧留档里的「单号」= 本行）。没有号的单会自动补一个 `LS` 临时号，一号一单（`bll/store/order_ops.assign_order_no`） |
-| task_no | 任务单号 | `JX + yyMMdd + nnn + .分单序`，如 `JX260801004.1` |
+| order_no | 订单号 | **2026-10-23 起一单唯一的号**：ERP（LKD）出的 JX 号，如 `JX260801004`（形态在 config/app.yaml 的 `order_no.external_pattern`）。没有就空着、界面写「未提供」，不再出 LS 临时号。库层唯一（`idx_orders_orderno_uniq`）。读写只走 `bll/store/order_ops`（`normalize_order_no` / `find_order` / `set_order_no` / `adopt_order`） |
+| contract_no | （弃用） | 2026-10-23 用户「把现有结构里的合同号和任务单号都弃用，只用订单号」：`orders.contract_no`、`contracts.contract_no`、`orders.doc_no`（单据号）、`orders.external_order_no` 留在库里给还没升级的客户端，新代码不读不写；纸面合同上印的合同号不读。导出合同上「合同号」那一格（模板占位 `{{contract_no}}`）填这一单的订单号 |
+| task_no | （任务单上印的号） | `JX + yyMMdd + nnn + .分单序`，如 `JX260801004.1`。2026-10-23 起**不当号用**：只存原文，去掉 `.分单序` 就是订单号（`importer.sheet_order_no`），界面与检索不摆它 |
 | customer | 客户名称 | 归一后标准名；原文另存 customer_raw |
 | project_name | 项目名称 | 全称；project_aliases 存别名/截断变体 |
 | salesman | 业务员 | |

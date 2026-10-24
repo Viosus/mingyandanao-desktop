@@ -35,8 +35,8 @@ def _page(monkeypatch, tmp_path, *, ctx: dict | None = None):
 
     db_path = str(tmp_path / "check_folder.db")
     conn = db_mod.connect(db_path)
-    conn.execute("INSERT INTO orders(contract_no, customer, project_name)"
-                 " VALUES('JX-1','河北金昌达玻璃制品有限公司','一期')")
+    conn.execute("INSERT INTO orders(order_no, customer, project_name)"
+                 " VALUES('JX260801001','河北金昌达玻璃制品有限公司','一期')")
     conn.commit()
     conn.close()
     real = db_mod.connect
@@ -50,7 +50,7 @@ def _page(monkeypatch, tmp_path, *, ctx: dict | None = None):
     return page
 
 
-_CTX = {"order_id": 1, "order_no": "JX-1", "doc_no": "",
+_CTX = {"order_id": 1, "order_no": "JX260801001", "doc_no": "",
         "customer": "河北金昌达玻璃制品有限公司", "project": "一期"}
 
 
@@ -98,7 +98,7 @@ def test_no_order_locked_greys_the_import_without_a_why(monkeypatch, tmp_path):
     others = [a for a in menu.actions() if a is not act]
     assert others and all(a.isEnabled() for a in others)
     said = page.import_paths(["D:/x/料单.xls"])
-    assert said == "还没锁定合同号，没有导入。", said
+    assert said == "没有当前单，没有导入。", said
 
 
 def test_menu_offers_only_the_import_route(monkeypatch, tmp_path):
@@ -119,17 +119,17 @@ def test_import_goes_to_the_current_order_and_reruns_check(monkeypatch, tmp_path
     page = _page(monkeypatch, tmp_path, ctx=_CTX)
     seen: dict = {}
 
-    def fake_import(conn, paths, *, customer="", order_id=None, order_no=""):
-        seen.update(paths=list(paths), customer=customer, order_id=order_id,
-                    order_no=order_no)
-        return [], f"已处理 {len(paths)} 份文件，已归到合同号「{order_no}」名下。", True
+    def fake_import(conn, paths, *, customer="", order_id=None, **kw):
+        seen.update(paths=list(paths), customer=customer, order_id=order_id, more=dict(kw))
+        return [], f"已处理 {len(paths)} 份文件，已归到这一单名下。", True
 
     monkeypatch.setattr(importer, "import_paths", fake_import)
     reran: list = []
     monkeypatch.setattr(page, "run_check", lambda oid=None: reran.append(oid) or "已开始重新核对。")
 
     said = page.import_paths(["D:/x/料单.xls"])
-    assert seen["order_id"] == 1 and seen["order_no"] == "JX-1"
+    assert seen["order_id"] == 1
+    assert "order_no" not in seen["more"]       # 2026-10-23：导入只认 order_id，订单号可能是空的
     assert seen["customer"] == "河北金昌达玻璃制品有限公司"
     assert reran == [1]                     # 只重跑这一单，不是全库
     assert "已开始重新核对" in said
@@ -138,7 +138,7 @@ def test_import_goes_to_the_current_order_and_reruns_check(monkeypatch, tmp_path
 def test_import_without_a_locked_order_is_refused(monkeypatch, tmp_path):
     page = _page(monkeypatch, tmp_path, ctx={"order_id": None})
     said = page.import_paths(["D:/x/料单.xls"])
-    assert "还没锁定合同号" in said
+    assert "没有当前单" in said
 
 
 def test_nothing_parsed_says_so_instead_of_rerunning(monkeypatch, tmp_path):
@@ -160,7 +160,7 @@ def test_orders_page_and_check_page_share_one_import_path(monkeypatch, tmp_path)
     ——别在界面层各写一份导入循环。
 
     2026-09-27 #13b 之后两页都不再自己调 importer，所以这里改成打桩 `run_import`：
-    两页给它的关键字形状一样（ctx 三个键 / label / on_done），源码里也不许再出现
+    两页给它的关键字形状一样（ctx 里都有客户与 order_id / label / on_done），源码里也不许再出现
     `import_paths as do_import` 或 `import_file(`（那就是又写了一份）。
     """
     import inspect
@@ -187,8 +187,8 @@ def test_orders_page_and_check_page_share_one_import_path(monkeypatch, tmp_path)
 
     assert [c["page"] for c in calls] == ["CheckActivity", "OrdersActivity"], calls
     assert all(c["paths"] == ["D:/x/料单.xls"] for c in calls), calls
-    assert all(set(c["ctx"]) == {"customer", "order_id", "order_no"} for c in calls), calls
-    assert calls[0]["ctx"]["order_id"] == 1 and calls[0]["ctx"]["order_no"] == "JX-1"
+    assert all({"customer", "order_id"} <= set(c["ctx"]) for c in calls), calls
+    assert calls[0]["ctx"]["order_id"] == 1
     assert all(c["label"] == "正在导入" for c in calls), calls
     for cls in (CheckActivity, OrdersActivity):
         src = inspect.getsource(cls.import_paths)
@@ -208,7 +208,7 @@ def test_open_folder_route_is_gone(monkeypatch, tmp_path):
 
 
 def test_rerun_targets_the_order_the_files_actually_landed_on(monkeypatch, tmp_path):
-    """合同按合同号另落一单时，重跑核对要跑**它落到的那一单**。
+    """文件另落一单时（之前挂过别的单的那份照旧回那一单），重跑核对要跑**它落到的那一单**。
 
     照着当前单号盲目重跑，等于对一张什么都没收到的单跑核对，还报「补件成功」
     （2026-09-08 审出来的）。

@@ -110,6 +110,21 @@ def test_task_sheet_and_customer_profile(tmp_path):
     assert "未必是这一单的" in phone.evidences[0].rule
 
 
+def test_task_sheet_evidence_is_named_by_order_number(tmp_path):
+    """2026-10-23 用户「合同号和任务单号都弃用，只用订单号」：生产任务单当出处时写「生产任务单 <订单号>（第 N 页）」，
+    任务单号本身（带分单序）不再当号上屏；认不出订单号的只写「生产任务单」。"""
+    from bll.inbox import evidence
+
+    conn, oid = _guanlu(tmp_path)
+    tid = add_task_sheet(conn, oid, salesman="王五", task_no="JX260814051.2")
+    conn.execute("UPDATE task_sheets SET page_no = 7 WHERE id = ?", (tid,))
+    conn.commit()
+    sal = item(service.evaluate(conn, oid), "salesman")
+    assert [e.source for e in sal.evidences] == ["生产任务单 JX260814051（第 7 页） · 业务员"]
+    assert evidence.sheet_source({"task_no": "T-1", "page_no": None}) == "生产任务单"
+    assert evidence.sheet_source({"task_no": "jx260814051.1", "page_no": 3}) == "生产任务单 JX260814051（第 3 页）"
+
+
 def test_manual_answer_round_trip_and_changelog(tmp_path):
     conn, oid = _guanlu(tmp_path)
     answers.fill(conn, oid, "salesman", "张三", label="业务员姓名", actor="tester@pc")
@@ -150,7 +165,7 @@ def test_drawings_count_toward_drawing_items_only_as_inferred(tmp_path):
 
 def test_order_without_anything_says_so_plainly(tmp_path):
     conn = new_db(tmp_path)
-    oid = add_order(conn, contract_no="LS260928001", customer="", project="")
+    oid = add_order(conn, order_no="", customer="", project="")
     res = service.evaluate(conn, oid)
     assert item(res, "customer").status == MISSING
     assert item(res, "process").status == MISSING

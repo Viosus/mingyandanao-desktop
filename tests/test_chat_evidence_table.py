@@ -196,7 +196,8 @@ def test_two_read_only_tools_make_one_table_with_exactly_the_records_given(tmp_p
     table = _rows(wb["查任务单"])
     keys = list(given[0])
     assert table[0] == [ev.FIELD_ZH.get(k, k) for k in keys]
-    assert "任务单号" in table[0] and "总面积" in table[0]
+    assert "订单号" in table[0] and "总面积" in table[0]
+    assert "任务单号" not in table[0], "2026-10-23 只用订单号：任务单上印的号不当一列摆出来"
     assert len(table) - 1 == len(given) == 2                       # 一行不多一行不少
     for rec, row in zip(given, table[1:]):
         assert [("" if rec[k] in ("", None) else rec[k]) for k in keys] == [("" if v is None else v) for v in row]

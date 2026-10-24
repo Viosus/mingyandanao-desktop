@@ -93,8 +93,8 @@ def _order(db_path: str) -> int:
     from bll.store import db as db_mod
 
     conn = db_mod.connect(db_path)
-    cur = conn.execute("INSERT INTO orders(contract_no, doc_no, customer, project_name)"
-                       " VALUES('JX-9','S2609001','冠鲁','歇甲庄')")
+    cur = conn.execute("INSERT INTO orders(order_no, customer, project_name)"
+                       " VALUES('JX-9','冠鲁','歇甲庄')")
     oid = int(cur.lastrowid)
     conn.commit()
     conn.close()
@@ -102,8 +102,7 @@ def _order(db_path: str) -> int:
 
 
 def _ctx(oid: int) -> dict:
-    return {"order_id": oid, "order_no": "JX-9", "doc_no": "S2609001",
-            "customer": "冠鲁", "project": "歇甲庄"}
+    return {"order_id": oid, "order_no": "JX-9", "customer": "冠鲁", "project": "歇甲庄"}
 
 
 # ---------------------------------------------------------------- 结构与当前单
@@ -123,7 +122,11 @@ def test_single_page_and_context_line(monkeypatch, tmp_path) -> None:
     page.context_provider = lambda: _ctx(oid)
     page.refresh()
     text = page._ctx_label.text()  # noqa: SLF001
-    assert "冠鲁" in text and "JX-9" in text and "S2609001" in text
+    assert "冠鲁" in text and "JX-9" in text and "单据号" not in text   # 单据号弃用（2026-10-23）
+    # 这一单还没有订单号：写「订单号未提供」（铁律 3）
+    page.context_provider = lambda: dict(_ctx(oid), order_no="")
+    page.refresh()
+    assert "订单号未提供" in page._ctx_label.text()  # noqa: SLF001
 
 
 def test_pick_from_order_lists_only_this_orders_fitting_files(monkeypatch, tmp_path) -> None:
@@ -159,7 +162,7 @@ def _order_other(db_path: str) -> int:
     from bll.store import db as db_mod
 
     conn = db_mod.connect(db_path)
-    cur = conn.execute("INSERT INTO orders(contract_no, customer) VALUES('JX-8','别家')")
+    cur = conn.execute("INSERT INTO orders(order_no, customer) VALUES('JX-8','别家')")
     oid = int(cur.lastrowid)
     conn.commit()
     conn.close()
@@ -204,8 +207,8 @@ def test_save_to_order_refuses_without_current_order(monkeypatch, tmp_path) -> N
     page, _db = _page(monkeypatch, tmp_path)
     page._table_data = _scan_table("x.jpg")  # noqa: SLF001
     said = page._save_to_order()             # noqa: SLF001
-    # 没锁定就不存（这里不会替人编一个合同号），只说原因与结果（2026-09-28 铁律 12）
-    assert "还没有锁定合同号" in said and "没有存" in said, said
+    # 没锁定就不存（这里不会替人编一个归属），只说原因与结果（2026-09-28 铁律 12）
+    assert "没有当前单" in said and "没有存" in said and "合同号" not in said, said
     assert page._hint.text() == said         # noqa: SLF001
 
 
@@ -229,7 +232,7 @@ def test_save_to_order_lands_in_order_folder_and_db(monkeypatch, tmp_path) -> No
     # 所以替人把这一份记成核对过（不记的话这里会真 exec 核对窗、离屏测试卡死）
     page._reviewed_for = str(photo)             # noqa: SLF001
     said = page._save_to_order()                # noqa: SLF001
-    assert "已存为合同号「JX-9」的料单" in said and "1 行" in said and "1 行没勾选" in said
+    assert "已存为订单号「JX-9」的料单" in said and "1 行" in said and "1 行没勾选" in said
 
     # 2026-09-15 起产物写进导出目录、登记上云，不再落 archive/<客户>/<项目>/<单号>/（本机备份目录去掉）
     written = list((tmp_path / "exports").glob("料单_*_核对后_*.xlsx"))
@@ -306,5 +309,5 @@ def test_arriving_without_a_locked_order_says_how_to_lock_one(monkeypatch, tmp_p
     said = page.apply_params({"focus": "pick_order_file"})
     _app.processEvents()
     assert called == []
-    assert "合同号" in said and "资源页" in said
+    assert "订单号" in said and "资源页" in said and "合同号" not in said
     assert "正在列" not in said

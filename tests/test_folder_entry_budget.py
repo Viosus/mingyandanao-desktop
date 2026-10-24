@@ -62,7 +62,7 @@ def _seed(db_path: str) -> dict:
             ("B", "JX-B", "别家", "项目二", "2026-08-05"),
             ("C", "JX-C", "山东冠鲁玻璃", "", "")):
         ids[key] = conn.execute(
-            "INSERT INTO orders(contract_no, customer, project_name, order_date) VALUES(?,?,?,?)",
+            "INSERT INTO orders(order_no, customer, project_name, order_date) VALUES(?,?,?,?)",
             (no, customer, project, od)).lastrowid
     for key, name, order_key, kind in (("f_own", "A自己的合同.pdf", "A", "contract"),
                                        ("f_sheet", "只经任务单挂的.pdf", None, "task_sheet"),
@@ -132,7 +132,7 @@ def test_named_order_entry_lists_only_the_folder(monkeypatch, tmp_path) -> None:
     count.reset()
     said = page.on_enter({"order_id": ids["A"], "focus": "folder"})
     assert page.folder_key() == ids["A"] and page.current_section() == "files"
-    assert "已打开合同号「JX-A」的文件夹，2 份文件" in said, said
+    assert "已打开订单号「JX-A」的文件夹，2 份文件" in said, said
     assert refreshes == [], "列表那一层刚列好：进文件夹不再整页重列"
     # 文件夹那一层 + 收件箱当场核对（erpf-24 那边）：2026-10-04 W13 起同一趟、同一条连接
     assert count.connects == 1, count.connects
@@ -149,7 +149,7 @@ def test_first_visit_with_nothing_listed_stays_within_budget(monkeypatch, tmp_pa
     count.reset()
     said = page.on_enter({"order_id": ids["A"], "focus": "folder"})
     assert page.folder_key() == ids["A"]
-    assert "已打开合同号「JX-A」的文件夹，2 份文件" in said, said
+    assert "已打开订单号「JX-A」的文件夹，2 份文件" in said, said
     assert ids["A"] in [int(o["id"]) for o in page._order_rows]                   # noqa: SLF001
     # 定位那一单一次、整页列一次（列表那一层还没列过）、收件箱一次；原先四次、九十来条
     assert count.connects <= 3, count.connects
@@ -171,7 +171,7 @@ def test_resources_double_click_then_back_is_one_lean_load_each(monkeypatch, tmp
     assert {int(o["id"]) for o in page._order_rows} == {ids["A"], ids["B"], ids["C"]}  # noqa: SLF001
     assert {int(f["id"]) for f in page._files} == {                                    # noqa: SLF001
         ids["f_own"], ids["f_sheet"], ids["f_loose"], ids["f_b"]}
-    listed = [s for s in count.statements if s.startswith("SELECT id, contract_no, doc_no")]
+    listed = [s for s in count.statements if s.startswith("SELECT id, order_no, customer")]
     assert len(listed) == 1, "列表那一层只列一遍订单（名册与文件列表都用这一份）"
     assert sum("UNION SELECT DISTINCT customer" in s for s in count.statements) == 1
     assert not any("chat_messages" in s and "UNION" not in s for s in count.statements), \
@@ -199,7 +199,7 @@ def test_keyword_navigation_keeps_its_first_refresh(monkeypatch, tmp_path) -> No
     refreshes = _spy_refresh(monkeypatch, page)
     said = page.on_enter({"keyword": "T1"})
     assert refreshes, "按关键词定位先刷一遍：不刷就不知道库打不打得开，会把列不出说成没找到"
-    assert "已定位到「T1」" in said and page.folder_key() == ids["A"]
+    assert "含「T1」的生产任务单有 1 张" in said and page.folder_key() == ids["A"]
 
 
 # ---------------------------------------------------------------- 3. 列表那一层不是新的就照旧
@@ -231,11 +231,11 @@ def test_lean_entry_follows_a_rename_made_elsewhere(monkeypatch, tmp_path) -> No
 
     page, ids, _count, _ = _page(monkeypatch, tmp_path)
     conn = db_mod.connect()
-    conn.execute("UPDATE orders SET contract_no = 'JX-A2' WHERE id = ?", (ids["A"],))
+    conn.execute("UPDATE orders SET order_no = 'JX-A2' WHERE id = ?", (ids["A"],))
     conn.commit()
     conn.close()
     said = page.enter_folder(ids["A"])
-    assert "已打开合同号「JX-A2」的文件夹" in said, said
+    assert "已打开订单号「JX-A2」的文件夹" in said, said
     assert page.current_order_no() == "JX-A2"
     assert "当前单：JX-A2" in page._stats.text()                                   # noqa: SLF001
 
@@ -310,7 +310,8 @@ def test_readers_after_a_lean_entry_and_back(monkeypatch, tmp_path) -> None:
         from openpyxl import load_workbook
 
         rows = list(load_workbook(out)["任务单"].iter_rows(values_only=True))
-        assert any("T1" in [str(v) for v in r] for r in rows[1:]), rows
+        # 2026-10-23 任务单号不当号用：那一行写的是挂着的那一单的订单号（T1 挂在 JX-A 上）
+        assert any("JX-A" in [str(v) for v in r] for r in rows[1:]), rows
     assert "共 1 张任务单" in page.apply_params({}), "台账那句话的数照旧按筛选条件数"
 
 

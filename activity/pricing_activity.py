@@ -216,17 +216,20 @@ class PricingActivity(PageActivity):
             self._hint.setText(said)
             return said
         try:
-            row = conn.execute("SELECT contract_no FROM orders WHERE id = ?", (self._order_id,)).fetchone()
+            row = conn.execute("SELECT order_no, customer, project_name FROM orders WHERE id = ?",
+                               (self._order_id,)).fetchone()
         finally:
             conn.close()
-        no = str(row["contract_no"] if row else "")
+        from bll.store.order_ops import order_said
+
         doc = self._return_doc
         self._return_to = ""
         self._return_doc = "order"
         self._bar.clear()
-        said = f"报价已就绪，回资源页出合同号「{no}」的{what}。"
+        # 2026-10-23：回资源页按这一单的 id 交接（订单号可能是空的，按号交接找不到它）
+        said = f"报价已就绪，回资源页出{order_said(dict(row) if row else None)}的{what}。"
         self._hint.setText(said)
-        self.go("orders", {"order_no": no, "focus": "export", "doc": doc})
+        self.go("orders", {"order_id": self._order_id, "focus": "export", "doc": doc})
         return said
 
     # ------------------------------------------------------------ 权限门控与刷新

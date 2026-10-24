@@ -843,14 +843,15 @@ def main() -> int:
     cases = []
     if orders is not None:
         cases += [
-            ("接单页 新建合同号", lambda: orders._new_order_dialog()),          # noqa: SLF001
-            ("接单页 换合同号", lambda: orders.rename_current_order()),
-            ("接单页 填单据号", lambda: orders.doc_no_dialog()),
+            # 2026-10-23 只用订单号：「新建合同号」改叫「新建订单」、「换合同号」改叫「填 / 改订单号」，
+            # 「填单据号」那一扇删了（单据号弃用）
+            ("接单页 新建订单", lambda: orders._new_order_dialog()),            # noqa: SLF001
+            ("接单页 填订单号", lambda: orders.rename_current_order()),
             ("接单页 客户资料", lambda: orders.customer_profile_dialog()),
             ("接单页 改单据类型", lambda: orders._change_doc_kind(               # noqa: SLF001
                 [{"id": 1, "doc_kind_zh": "未分类"}])),
-            ("接单页 归到哪个合同号", lambda: orders._pick_target_order()),      # noqa: SLF001
-            ("接单页 删除合同号（确认框）", lambda: orders.delete_current_order()),
+            ("接单页 归到哪一单", lambda: orders._pick_target_order()),          # noqa: SLF001
+            ("接单页 删除订单（确认框）", lambda: orders.delete_current_order()),
         ]
     if check is not None:
         cases += [
@@ -902,7 +903,7 @@ def main() -> int:
             from ui.widgets.missing_info_dialog import MissingInfoDialog
 
             dlg = MissingInfoDialog("加工承揽合同（附明细表）",
-                                    [("contract_no", "合同号：＿＿", ""),
+                                    [("contract_no", "合同号：＿＿", ""),       # 模板上那一格的标签（合同单据上照旧叫合同号）
                                      ("order_date", "订货时间：＿＿", "")], fmt)
             return dlg.exec()
 
@@ -915,9 +916,8 @@ def main() -> int:
 
         dlg = ParseTargetDialog(
             "26.8.13山东冠鲁料单.xls", "老版 Excel　·　看文件名像料单",
-            orders=[{"id": 1, "contract_no": "LS260920001", "doc_no": "",
-                     "project_name": "歇甲庄村 A 地块"}],
-            current={"order_id": 1, "order_no": "LS260920001", "project": "歇甲庄村 A 地块"})
+            orders=[{"id": 1, "order_no": "JX260920001", "project_name": "歇甲庄村 A 地块"}],
+            current={"order_id": 1, "order_no": "JX260920001", "project": "歇甲庄村 A 地块"})
         return dlg.exec()
 
     cases.append(("对话页 解析入库挂哪一单", _parse_target_dialog))
@@ -1036,7 +1036,7 @@ def main() -> int:
     def _order_picker():
         from ui.widgets.order_picker_dialog import OrderPickerDialog
 
-        dlg = OrderPickerDialog([{"id": 1, "contract_no": "LS260920001", "doc_no": "",
+        dlg = OrderPickerDialog([{"id": 1, "order_no": "JX260920001",
                                   "project_name": "歇甲庄村 A 地块", "customer": "山东冠鲁"}],
                                 window, title="导出合同 · 选云文件夹", confirm_text="打开这个文件夹",
                                 skip_text="不选文件夹", current_id=1)
@@ -1060,7 +1060,7 @@ def main() -> int:
     def _price_book_pick_order():
         from ui.widgets.order_picker_dialog import OrderPickerDialog
 
-        dlg = OrderPickerDialog([{"id": 1, "contract_no": "HT001", "order_no": "HT001",
+        dlg = OrderPickerDialog([{"id": 1, "order_no": "JX260901001",
                                   "project_name": "歇甲庄村 A 地块", "customer": "山东冠鲁"}],
                                 window, title="价目表 · 选一单", confirm_text="照这一单建表")
         return dlg.exec()

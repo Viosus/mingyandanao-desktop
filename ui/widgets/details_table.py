@@ -39,7 +39,7 @@ from bll.widgets.theme import T
 from ui.styles import loader
 from ui.styles.loader import mark_table, refresh_style
 
-#: 关键列（合同号 / 单据号 / 客户名称 / 文件名这类）最宽多宽（缩放前）；其余列封顶 `loader._MAX_COLUMN_W`
+#: 关键列（订单号 / 客户名称 / 文件名这类）最宽多宽（缩放前）；其余列封顶 `loader._MAX_COLUMN_W`
 KEY_MAX_W = 480
 #: 行高（缩放前）：固定行高撑节奏，格子不再靠内边距撑高
 ROW_H = 30

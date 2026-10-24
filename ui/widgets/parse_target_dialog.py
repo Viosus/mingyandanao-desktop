@@ -16,6 +16,9 @@
    挂着乙客户的合同」）；选了 A 而它落到 B，事后由 `elsewhere_note` 在卡片上如实点名（那是结果）。
    窗里原先那两段说明（「解析入库 = …」「合同类单据按合同上写的那个合同号自己归属…」）删了，
    只留问题（挂到哪一单）、文件名与判读（数据）、三个选项的名字。
+   **2026-10-23 起合同上的合同号彻底不读**（用户「只用订单号」）：合同也跟这里选的走——这份文件原先挂过
+   哪一单就还挂那一单，否则挂这里选的那一单，都没有才另立一单（`importer.contract_order_id`）。
+   这一单的叫法写订单号，没有号写「订单号未提供」。
 3. **QDialog 不是 QMessageBox**：`QMessageBox.exec()` 在 PySide2 + offscreen 上必段错误
    （2026-09-14 实测留档），本仓新弹窗一律 QDialog，并进 `tools/win7_dialog_sweep.py`。
 """
@@ -72,11 +75,11 @@ class ParseTargetDialog(QDialog):
         self._group = QButtonGroup(self)
         self._cur_btn: QRadioButton | None = None
         if self._current.get("order_id") is not None:
-            label = self._current.get("order_no") or "未提供合同号"
+            label = self._current.get("order_no") or "订单号未提供"
             project = str(self._current.get("project") or "").strip()
             text = f"当前锁定的这一单：{label}" + (f" · {project}" if project else "")
             self._cur_btn = QRadioButton(text)
-            # 名字 + 这一单的合同号与项目（数据），铁律 12 护栏按这个名字认
+            # 名字 + 这一单的订单号与项目（数据），铁律 12 护栏按这个名字认
             self._cur_btn.setObjectName("parseTargetCurrent")
             self._group.addButton(self._cur_btn)
             col.addWidget(self._cur_btn)
@@ -121,7 +124,7 @@ class ParseTargetDialog(QDialog):
     def chosen(self) -> tuple[int | None, str]:
         """(挂到哪一单的 id，一句中文说明)。选了「先不挂单」时 id 是 None。"""
         if self._cur_btn is not None and self._cur_btn.isChecked():
-            no = self._current.get("order_no") or "未提供合同号"
+            no = self._current.get("order_no") or "订单号未提供"
             return int(self._current["order_id"]), f"挂到当前这一单「{no}」名下"
         if self._pick_btn.isChecked():
             oid = self._combo.currentData()

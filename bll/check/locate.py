@@ -21,6 +21,8 @@
 素材都是早就有的，只是从来没人用：
 - **页码**：`task_sheets.page_no` 解析时就存了（`bll/parsers/pdf_task_sheet.py:228`），
   而 `rules._ts_where` 手里拿着 `ts` 却只写单号不写页码——一步之遥。
+  （2026-10-23 起出处写「生产任务单 <订单号>（第 N 页）」，页码直接从出处读，见 `task_sheet_of`；
+  老出处照旧按任务单号查 `task_sheets.page_no`。）
 - **行号**：`material_lines.sheet_name` 已入库，`where_text` 里有玻璃编号，
   两者够重扫那张 xls 把行号找回来。
   ⚠️ **别拿 `material_lines.seq` 当行号**——它是单据上印的「序号」列，
@@ -50,7 +52,11 @@ _SHEET_RE = re.compile(r"[料表]单?「[^」]*」/([^/（(]+)")
 #: 通用读取器读表时行号就在手里，比玻璃那条路拿编号去找更准。
 _ROW_RE = re.compile(r"第\s*(\d+)\s*行")
 _GLASS_RE = re.compile(r"玻璃编号\s*(\S+)")
-_TASK_RE = re.compile(r"任务单\s+(\S+?)(?:/|$)")
+#: 2026-10-23 之前的任务单出处「任务单 <任务单号>/…」（库里老的核对结果还是这个样子）
+_OLD_TASK_RE = re.compile(r"(?<!生产)任务单\s+(\S+?)(?:/|$)")
+#: 2026-10-23 起的任务单出处「生产任务单 <订单号>（第 N 页）/…」或「生产任务单「文件名」（第 N 页）/…」
+#: （`rules.task_sheet_label`）：页码就写在出处里，双击直接停到那一页，按框核对不连库也停得到
+_TASK_RE = re.compile(r"生产任务单\s*(?:(?P<no>[A-Za-z0-9]+)|「[^」]*」)?\s*(?:（第\s*(?P<page>\d+)\s*页）)?")
 _DRAWING_RE = re.compile(r"图号[「\s]*([A-Za-z0-9\-]+)")
 
 #: 按载体分类用的后缀
@@ -92,15 +98,52 @@ def glass_no_of(where: str) -> str:
 
 
 def task_no_of(where: str) -> str:
-    """出处里的任务单号。取不到返回空串。"""
-    m = _TASK_RE.search(where or "")
+    """**老出处**（2026-10-23 之前「任务单 <任务单号>/…」）里的任务单号——只拿来查页码与认老签名，不上屏。
+    取不到返回空串。"""
+    m = _OLD_TASK_RE.search(where or "")
     return m.group(1).strip() if m else ""
+
+
+def task_sheet_of(where: str) -> tuple[str, int | None]:
+    """出处里那张生产任务单的 (订单号, 页码)。新出处直接读；老出处的任务单号去掉分单序当订单号
+    （认不出订单号形态的回空串），页码那时不在出处里（None）。都没有回 ("", None)。"""
+    from bll.store.order_ops import is_order_no, normalize_order_no
+
+    text = where or ""
+    m = _TASK_RE.search(text)
+    if m:
+        no = (m.group("no") or "").strip()
+        no = normalize_order_no(no) if no and is_order_no(no) else ""
+        page = int(m.group("page")) if m.group("page") else None
+        return no, page
+    old = task_no_of(text)
+    if old and is_order_no(old):
+        return normalize_order_no(old), None
+    return "", None
 
 
 def drawing_no_of(text: str) -> str:
     """出处或说明里点名的图号。取不到返回空串。"""
     m = _DRAWING_RE.search(text or "")
     return m.group(1).strip() if m else ""
+
+
+def first_page_of_order(conn, order_no: str, file_id=None) -> int | None:
+    """这份 PDF 里订单号是 `order_no` 的那几张生产任务单从第几页开始（几张分单取最前那一页）。
+    新出处没写页码时用（`TaskSheet.page_no` 为空的老数据）。查不到返回 None（**不编**）。"""
+    order_no = (order_no or "").strip()
+    if not conn or not order_no or file_id is None:
+        return None
+    from bll.store.order_ops import normalize_order_no
+
+    try:
+        rows = conn.execute(
+            "SELECT task_no, page_no FROM task_sheets WHERE file_id = ? AND page_no IS NOT NULL",
+            (int(file_id),)).fetchall()
+    except Exception:       # noqa: BLE001 - 查不到就查不到，不许把点击变成崩溃
+        return None
+    pages = [int(r["page_no"]) for r in rows if normalize_order_no(r["task_no"]) == order_no]
+    return min(pages) if pages else None
 
 
 def page_of_task_sheet(conn, task_no: str, file_id=None) -> int | None:
@@ -284,20 +327,28 @@ def plan_for(row: dict, conn=None, *, cfg: dict | None = None, progress=None) ->
                       said=f"已打开 {name}。")
 
     if kind == "pdf":
-        task_no = task_no_of(where)
-        page = page_of_task_sheet(conn, task_no, file_id) if task_no else None
+        # 2026-10-23：新出处里写着订单号与页码（`rules.task_sheet_label`），有页码直接用；
+        # 老出处（「任务单 <任务单号>」）照旧拿任务单号查 `task_sheets.page_no`；
+        # 新出处没写页码时按订单号在这份文件里找这一单最前那一页。
+        order_no, page = task_sheet_of(where)
+        old_no = task_no_of(where)
+        if page is None and old_no:
+            page = page_of_task_sheet(conn, old_no, file_id)
+        if page is None and order_no and not old_no:
+            page = first_page_of_order(conn, order_no, file_id)
+        named = bool(order_no or old_no or _TASK_RE.search(where))
         # 页上点亮哪一串：优先玻璃编号（它在页面上是逐片印着的、最好找），
-        # 没有就退回单号。**两样都取自出处原文，不拼不猜**（铁律 3）——
+        # 没有就退回订单号（页上印的任务单号以它开头，找得到）。**两样都取自出处原文，不拼不猜**（铁律 3）——
         # 找不到时预览会如实说「只停到了页」，所以这里宁可给空。
-        plan.highlight = glass_no_of(where) or task_no
+        plan.highlight = glass_no_of(where) or order_no
         if page:
             plan.page, plan.depth = page, "page"
-            plan.said = (f"已打开 {name} 并停在第 {page} 页（任务单 {task_no} 在这一页）。"
-                         "页内是哪一行还标不出来。")
+            which = f"（生产任务单 {order_no} 在这一页）" if order_no else ""
+            plan.said = f"已打开 {name} 并停在第 {page} 页{which}。页内是哪一行还标不出来。"
         else:
             # 2026-09-28 铁律 12：只说定位到哪一步、为什么停在这儿；「请自己翻一下」删
             plan.said = (f"已打开 {name}。这份 PDF 里具体在第几页定位不到"
-                         f"{'（库里没记下这张任务单的页码）' if task_no else ''}。")
+                         f"{'（库里没记下这张生产任务单的页码）' if named else ''}。")
         return plan
 
     if kind == "excel":

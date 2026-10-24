@@ -101,44 +101,167 @@ def _db_status(conn: sqlite3.Connection, args: dict) -> str:  # noqa: ARG001
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------- 指一单（2026-10-23 只用订单号）
+#
+# 用户「把现有结构里的合同号和任务单号都弃用，只用订单号，也就是 JX 开头的 erp 系统里的唯一号」：
+# 工具里指一单只认订单号（`orders.order_no`）。还没有订单号的单（ERP 里还没开单）由 `order_id` 指——
+# 不再有 LS 临时号，没号的单只能这样点名；get_order / search_files / create_order 交回的都带「订单 id」。
+
+#: 指一单的两个参数（各工具的 parameters 里照抄这两格）
+ORDER_NO_PROP = {"type": "string", "description": "订单号（JX 开头）"}
+ORDER_ID_PROP = {"type": "integer",
+                 "description": "订单 id：还没有订单号的单用它（get_order、search_files 交回的「订单 id」）"}
+
+#: 参数都没给时那一句
+_ORDER_ARG_MISSING = "参数缺失：order_no（订单号，JX 开头；还没有订单号的单传 order_id）"
+
+
+def find_order_arg(conn: sqlite3.Connection, args: dict, *, tail: str = "") -> tuple[dict | None, str]:
+    """按工具参数找一单：`order_no`（订单号）优先，没有就看 `order_id`。返回 (订单, 找不到时那一句)。
+
+    这个账号看不见的那一单当找不到（`order_ops.find_visible_order` 与 `bll/auth/limits`，2026-10-20）。
+    `order_no` 写成「未提供」（照着显示抄回来的）当没给。**判据只此一份**：tools / library_tools /
+    biz_tools / inbox_tools 里凡是按参数找一单的都调它。"""
+    from bll.store.order_ops import NO_ORDER_NO, find_visible_order, missing_order_said
+
+    text = str(args.get("order_no") or "").strip()
+    if text == NO_ORDER_NO:
+        text = ""
+    if text:
+        order = find_visible_order(conn, text)
+        return (order, "") if order is not None else (None, missing_order_said(conn, text, tail))
+    raw = args.get("order_id")
+    if raw in (None, ""):
+        return None, _ORDER_ARG_MISSING
+    try:
+        oid = int(raw)
+    except (TypeError, ValueError):
+        return None, f"order_id 要是整数，收到的是「{raw}」"
+    row = conn.execute("SELECT * FROM orders WHERE id = ?", (oid,)).fetchone()
+    if row is None:
+        return None, f"没有订单 id 为 {oid} 的订单{tail}"
+    from bll.auth import limits
+
+    if not limits.order_visible(row["status"]):
+        return None, f"订单 id {oid} 那一单{limits.HIDDEN_TAIL}{tail}"
+    return dict(row), ""
+
+
+def order_ref(order: dict) -> str:
+    """交给模型的一单的叫法：有号「订单号「JX…」」；没号「「客户 · 项目」这一单（订单号未提供，订单 id N）」
+    ——没号的单下一步只能按 id 点名，叫法里得带着它。"""
+    from bll.store.order_ops import order_said
+
+    said = order_said(order)
+    if str(order.get("order_no") or "").strip() or order.get("id") is None:
+        return said
+    if said.endswith("）"):
+        return f"{said[:-1]}，订单 id {int(order['id'])}）"
+    return f"{said}（订单 id {int(order['id'])}）"
+
+
+def _order_nos_of(conn: sqlite3.Connection, order_ids) -> dict[int, str]:
+    """几单的订单号（id → 号，没号的是空串）。"""
+    ids = sorted({int(i) for i in order_ids if i is not None})
+    out: dict[int, str] = {}
+    for k in range(0, len(ids), 900):
+        part = ids[k:k + 900]
+        for r in conn.execute(f"SELECT id, order_no FROM orders WHERE id IN ({','.join('?' * len(part))})", part):
+            out[int(r["id"])] = str(r["order_no"] or "")
+    return out
+
+
+def _sheet_order_no(row: dict, nos: dict[int, str]) -> str:
+    """一张任务单属于哪个订单号：挂着单的照那一单的订单号；没挂单的照单上印的号去掉分单序（`JX260801004.1` 就是
+    `JX260801004`）；都没有写「未提供」。任务单上印的那个号本身不当号用（2026-10-23）。"""
+    from bll.store.order_ops import NO_ORDER_NO, is_order_no, normalize_order_no
+
+    oid = row.get("order_id")
+    if oid is not None and nos.get(int(oid)):
+        return nos[int(oid)]
+    printed = str(row.get("task_no") or "")
+    return normalize_order_no(printed) if is_order_no(printed) else NO_ORDER_NO
+
+
 def _query_task_sheets(conn: sqlite3.Connection, args: dict) -> str:
     keyword = str(args.get("keyword") or "").strip()
     limit = min(int(args.get("limit") or 20), 50)
     # WHERE 逻辑与订单页筛选栏共用 bll/store/order_filter.py 的构建器：
     # 同一概念只有一套叫法与一条入口，改口径不用满仓库找（2026-08-31）。
+    # 关键词照旧也找单上印的那个号（那是单据上的字）；交回的只有订单号，不摆任务单号（2026-10-23）
     from bll.store.order_filter import build_task_sheet_where
 
     where, params = build_task_sheet_where(keyword=keyword)
-    sql = ("SELECT task_no, quality_grade, customer, project_name, salesman,"
+    sql = ("SELECT task_no, order_id, quality_grade, customer, project_name, salesman,"
            " order_date, delivery_date, packaging, product_name, total_qty, total_area_m2"
            " FROM task_sheets " + where + " ORDER BY task_no LIMIT ?")
     params.append(limit)
     rows = _rows(conn.execute(sql, params))
-    return _dump({"count": len(rows), "task_sheets": rows}) if rows else "没有找到匹配的任务单"
+    if not rows:
+        return "没有找到匹配的任务单"
+    nos = _order_nos_of(conn, [r.get("order_id") for r in rows])
+    out = []
+    for r in rows:
+        item = {"订单号": _sheet_order_no(r, nos)}
+        if r.get("order_id") is not None:
+            item["订单 id"] = int(r["order_id"])
+        item.update({k: v for k, v in r.items() if k not in ("task_no", "order_id")})
+        out.append(item)
+    return _dump({"count": len(out), "task_sheets": out})
+
+
+#: get_task_sheet 一次最多给几张（一单的生产任务单常常几十张、上百张分单）
+_TASK_SHEET_CAP = 10
 
 
 def _get_task_sheet(conn: sqlite3.Connection, args: dict) -> str:
+    """一单的生产任务单全文（单头 + 明细行 + 备注），按订单号取（2026-10-23：任务单号不再当号用）。
+    一单几十张分单时分批给，`offset` 接着取。还没挂单的任务单按单上印的号去掉分单序认（同导入时认订单号的口径）。"""
     from bll.auth import limits   # 只看已确认文件夹的账号（2026-10-20）：只认挂在已确认的单上的任务单
+    from bll.store.order_ops import normalize_order_no
 
-    task_no = str(args.get("task_no") or "").strip()
-    if not task_no:
-        return "参数缺失：task_no（任务单号）"
-    sheet = conn.execute(
-        "SELECT id, task_no, quality_grade, customer, project_name, salesman, order_date,"
-        " delivery_date, packaging, product_name, process_flow_json, remark_raw,"
-        " total_qty, total_area_m2, total_perimeter_m, page_no"
-        " FROM task_sheets WHERE task_no = ?" + limits.order_id_clause("order_id"), (task_no,)
-    ).fetchone()
-    if sheet is None:
-        return f"没有找到任务单 {task_no}"
-    lines = _rows(conn.execute(
-        "SELECT seq, glass_no, width_mm, height_mm, qty, area_m2, perimeter_m,"
-        " process_req, flow_card FROM task_lines WHERE task_sheet_id = ? ORDER BY id",
-        (sheet["id"],),
-    ))
-    out = dict(sheet)
-    out.pop("id", None)
-    out["lines"] = lines
+    order, why = find_order_arg(conn, args)
+    if order is None and not str(args.get("order_no") or "").strip():
+        return why
+    try:
+        offset = max(0, int(args.get("offset") or 0))
+    except (TypeError, ValueError):
+        offset = 0
+    cols = ("SELECT id, order_id, task_no, quality_grade, customer, project_name, salesman, order_date,"
+            " delivery_date, packaging, product_name, process_flow_json, remark_raw,"
+            " total_qty, total_area_m2, total_perimeter_m FROM task_sheets")
+    if order is not None:
+        where, params = " WHERE order_id = ?", [int(order["id"])]
+        said = order_ref(order)
+    else:
+        # 那个号库里没有这一单：还没挂单的任务单上印着它的也算（单上印的是「订单号.分单序」）
+        no = normalize_order_no(args.get("order_no"))
+        where = " WHERE order_id IS NULL AND (task_no = ? OR task_no LIKE ?)"
+        params = [no, no + ".%"]
+        said = f"订单号「{no}」"
+    where += limits.order_id_clause("order_id")
+    total = int(conn.execute("SELECT COUNT(*) AS n FROM task_sheets" + where, params).fetchone()[0])
+    if not total:
+        return why if order is None else f"{said}名下没有生产任务单"
+    sheets = _rows(conn.execute(cols + where + " ORDER BY task_no, id LIMIT ? OFFSET ?",
+                                [*params, _TASK_SHEET_CAP, offset]))
+    if not sheets:
+        return f"{said}一共 {total} 张生产任务单，第 {offset + 1} 张往后没有了"
+    nos = _order_nos_of(conn, [s.get("order_id") for s in sheets])
+    out_sheets = []
+    for i, sheet in enumerate(sheets, offset + 1):
+        lines = _rows(conn.execute(
+            "SELECT seq, glass_no, width_mm, height_mm, qty, area_m2, perimeter_m,"
+            " process_req, flow_card FROM task_lines WHERE task_sheet_id = ? ORDER BY id",
+            (sheet["id"],),
+        ))
+        item = {"第几张": f"{i}/{total}", "订单号": _sheet_order_no(sheet, nos)}
+        item.update({k: v for k, v in sheet.items() if k not in ("id", "order_id", "task_no")})
+        item["lines"] = lines
+        out_sheets.append(item)
+    out: dict = {"订单": said, "一共几张": total, "生产任务单": out_sheets}
+    if offset + len(out_sheets) < total:
+        out["后面还有"] = f"{total - offset - len(out_sheets)} 张，接着取传 offset={offset + len(out_sheets)}"
     return _dump(out)
 
 
@@ -166,26 +289,36 @@ def _search_material_lines(conn: sqlite3.Connection, args: dict) -> str:
 
 
 def _get_contract(conn: sqlite3.Connection, args: dict) -> str:
+    """一单的合同基本信息（按订单号或订单 id；都不给取最近一份）。2026-10-23 起合同上的合同号不读不存
+    （用户「只用订单号」），交回的是这份合同挂在哪个订单号上。"""
     from bll.auth import limits   # 只看已确认文件夹的账号（2026-10-20）：只认挂在已确认的单上的合同
+    from bll.store.order_ops import order_no_text
 
     seen = limits.order_id_clause("order_id")
-    contract_no = str(args.get("contract_no") or "").strip()
-    if contract_no:
-        row = conn.execute(
-            "SELECT contract_no, supplier, customer, order_date, delivery_date,"
-            " total_area_m2, requirements_text FROM contracts WHERE contract_no = ?" + seen,
-            (contract_no,),
-        ).fetchone()
+    cols = ("SELECT order_id, supplier, customer, order_date, delivery_date,"
+            " total_area_m2, requirements_text FROM contracts")
+    pointed = bool(str(args.get("order_no") or "").strip() or args.get("order_id") not in (None, ""))
+    if pointed:
+        order, why = find_order_arg(conn, args)
+        if order is None:
+            return why
+        row = conn.execute(cols + " WHERE order_id = ?" + seen + " ORDER BY id DESC LIMIT 1",
+                           (int(order["id"]),)).fetchone()
+        if row is None:
+            return f"{order_ref(order)}名下没有合同记录"
     else:
-        row = conn.execute(
-            "SELECT contract_no, supplier, customer, order_date, delivery_date,"
-            " total_area_m2, requirements_text FROM contracts WHERE 1 = 1" + seen
-            + " ORDER BY id DESC LIMIT 1",
-        ).fetchone()
-    if row is None:
-        return "库里没有合同记录" if not contract_no else f"没有找到合同 {contract_no}"
+        row = conn.execute(cols + " WHERE 1 = 1" + seen + " ORDER BY id DESC LIMIT 1").fetchone()
+        if row is None:
+            return "库里没有合同记录"
+    out = dict(row)
+    oid = out.pop("order_id", None)
+    if oid is None:
+        out = {"订单号": "还没挂单", **out}
+    else:
+        hit = conn.execute("SELECT id, order_no FROM orders WHERE id = ?", (int(oid),)).fetchone()
+        out = {"订单号": order_no_text(dict(hit)) if hit is not None else "未提供", "订单 id": int(oid), **out}
     # 金额/单价/定金是敏感字段：本工具不返回（M4 接权限后放开）
-    return _dump(dict(row))
+    return _dump(out)
 
 
 def _run_check(conn: sqlite3.Connection, args: dict) -> str:
@@ -315,17 +448,14 @@ def _order_files(conn: sqlite3.Connection, args: dict) -> str:
     """
     from bll.store import blobs
     from bll.store.customer_overview import doc_kind_zh, order_file_rows
-    from bll.store.order_ops import find_order_by_any_no, missing_order_said
+    from bll.store.order_ops import order_no_text
 
-    text = str(args.get("order_no") or "").strip()
-    if not text:
-        return "参数缺失：order_no（合同号或单据号）"
-    order = find_order_by_any_no(conn, text)
+    order, why = find_order_arg(conn, args)
     if order is None:
-        return missing_order_said(conn, text, "")
+        return why
     rows = order_file_rows(conn, int(order["id"]), include_outputs=True)
     if not rows:
-        return f"合同号 {order.get('contract_no') or '未提供'} 名下库里没有登记任何文件。"
+        return f"{order_ref(order)}名下库里没有登记任何文件。"
     out = []
     for r in rows:
         name = name_of(r)
@@ -336,7 +466,7 @@ def _order_files(conn: sqlite3.Connection, args: dict) -> str:
             where = "还没上云（只在导入它的那台机器上）"
         out.append({"file_id": int(r["id"]), "单据类型": kind_zh,
                     "文件名": name or "（无文件名）", "在哪儿": where})
-    return _dump({"合同号": order.get("contract_no") or "未提供",
+    return _dump({"订单号": order_no_text(order), "订单 id": int(order["id"]),
                   "文件": out,
                   "说明": "读内容用 read_file（Excel 细看或要改用 excel_read）并传 file_id；"
                           "转格式用 convert_file，核对用 check_files。文件本体在云端，会自动取回本机。"})
@@ -626,25 +756,21 @@ _ORDER_FIELDS = ("status", "order_date", "delivery_date", "project_name", "custo
 
 
 def _update_order_field(conn: sqlite3.Connection, args: dict) -> str:
-    from bll.store.order_ops import validate_order_field
+    from bll.store.order_ops import order_said, validate_order_field
 
-    contract_no = str(args.get("contract_no") or "").strip()
     fld = str(args.get("field") or "").strip()
     value = str(args.get("value") or "").strip()
-    if not contract_no or not fld:
-        return "参数缺失：contract_no 与 field 都必填"
+    if not fld:
+        return "参数缺失：field（要改哪个字段）"
     if fld not in _ORDER_FIELDS:
         return f"字段「{fld}」不允许改（可改：{'、'.join(_ORDER_FIELDS)}）"
     why = validate_order_field(fld, value)      # 日期格式 / 客户名不许抹空（2026-09-04）
     if why:
         return why
-    row = conn.execute("SELECT id, status FROM orders WHERE contract_no = ?", (contract_no,)).fetchone()
+    # 指一单走 find_order_arg（2026-10-23 只用订单号；看不见的那一单当找不到，2026-10-20）
+    row, why = find_order_arg(conn, args, tail="，没有改")
     if row is None:
-        return f"没有找到合同号为 {contract_no} 的订单"
-    from bll.auth import limits
-
-    if not limits.order_visible(row["status"]):    # 只看已确认文件夹的账号（2026-10-20）
-        return f"合同号「{contract_no}」那一单{limits.HIDDEN_TAIL}，没有改"
+        return why
     if fld == "status":
         # 状态走界面同一个口子（2026-10-12）：只收那五个、记变更日志
         from bll.store.order_ops import set_status
@@ -658,7 +784,7 @@ def _update_order_field(conn: sqlite3.Connection, args: dict) -> str:
         (value, row["id"]),
     )
     conn.commit()
-    return f"订单 {contract_no} 的 {fld} 已改为「{value}」"
+    return f"{order_said(row)}的 {fld} 已改为「{value}」"
 
 
 def _export_task_sheets_csv(conn: sqlite3.Connection, args: dict) -> str:
@@ -708,6 +834,8 @@ def _export_material_list(conn: sqlite3.Connection, args: dict) -> str:
 # bll/store/deletes.py**（tests/test_ai_no_delete.py 锁着）。都是写操作，走确认卡片。
 
 def _create_order(conn: sqlite3.Connection, args: dict) -> str:
+    """新建一单（写操作，过确认卡片）。订单号（JX 开头，ERP 出的）可以不给——ERP 里还没开单就空着，
+    界面写「未提供」；2026-10-23 起不再出 LS 临时号（用户「只用订单号」）。"""
     from bll.store.order_ops import create_order
 
     customer = str(args.get("customer") or "").strip()
@@ -717,40 +845,67 @@ def _create_order(conn: sqlite3.Connection, args: dict) -> str:
             project_name=str(args.get("project_name") or ""),
             order_date=str(args.get("order_date") or ""),
             delivery_date=str(args.get("delivery_date") or ""),
-            contract_no=str(args.get("contract_no") or ""))
+            order_no=str(args.get("order_no") or ""))
     except ValueError as exc:
         return str(exc)
-    # 结果印在确认卡上：只说结果（2026-10-15 删了后面那句「文件、任务单、沟通记录可以归到它名下。」——那是下一步）
-    said = f"已新建合同号「{no}」（客户 {customer}，订单 id={oid}）。"
-    # 接单时一口气报了 S 打头的单据号：同一张确认卡片里一并落地（2026-09-07 审计）
-    doc_no = str(args.get("doc_no") or "").strip()
-    if doc_no:
-        from bll.store.order_ops import set_doc_no
+    # 结果印在确认卡上：只说结果（2026-10-15 删了后面那句「文件、任务单、沟通记录可以归到它名下。」——那是下一步）。
+    # 订单 id 照写：没有订单号的单，下一步只能按它点名
+    no_said = f"订单号「{no}」" if no else "订单号未提供"
+    return f"已新建订单（客户 {customer}，{no_said}，订单 id={oid}）。"
 
-        try:
-            said += " " + set_doc_no(conn, oid, doc_no)
-        except ValueError as exc:
-            said += f" 单据号没有记上：{exc}"
-    return said
+
+#: get_order 按关键词一次最多列几单
+_ORDER_LIST_CAP = 20
+
+
+def _list_orders(conn: sqlite3.Connection, keyword: str) -> str:
+    """按客户名 / 项目名 / 订单号里的字列几单（只读）：不知道订单号、或那一单还没有订单号时先用它拿订单 id。"""
+    from bll.auth import limits
+    from bll.store.order_ops import order_no_text
+
+    like = f"%{keyword}%"
+    rows = _rows(conn.execute(
+        "SELECT id, order_no, customer, project_name, status, order_date, delivery_date FROM orders"
+        " WHERE (customer LIKE ? OR customer_raw LIKE ? OR project_name LIKE ? OR order_no LIKE ?)"
+        + limits.order_clause() + " ORDER BY order_date DESC, id DESC LIMIT ?",
+        (like, like, like, like, _ORDER_LIST_CAP + 1)))
+    if not rows:
+        return f"没有客户、项目或订单号里带「{keyword}」的订单"
+    out = [{"订单 id": int(r["id"]), "订单号": order_no_text(r), "客户": r.get("customer") or "未提供",
+            "项目": r.get("project_name") or "未提供", "状态": r.get("status") or "未提供",
+            "下单日期": r.get("order_date") or "未提供", "交货日期": r.get("delivery_date") or "未提供"}
+           for r in rows[:_ORDER_LIST_CAP]]
+    payload: dict = {"订单": out}
+    if len(rows) > _ORDER_LIST_CAP:
+        payload["说明"] = f"只列了最近的 {_ORDER_LIST_CAP} 单，关键词再具体一点能缩小"
+    return _dump(payload)
 
 
 def _get_order(conn: sqlite3.Connection, args: dict) -> str:
-    """按单号或单据号查一单（只读）：基本信息、名下单据数量、归档文件夹在哪（2026-09-07：
-    「拿着单据号能到那一单的整个文件夹」——AI 要答得出路径）。"""
+    """按订单号（或订单 id）查一单（只读）：基本信息、名下单据数量。只给 keyword 时按客户 / 项目列几单
+    （2026-10-23 只用订单号之后，没号的单只能这样先拿到订单 id）。"""
     from bll.store.customer_overview import order_summary
-    from bll.store.order_ops import find_order_by_any_no, missing_order_said
+    from bll.store.order_ops import order_no_text
 
-    text = str(args.get("order_no") or "").strip()
-    if not text:
-        return "参数缺失：order_no（合同号或单据号）"
-    order = find_order_by_any_no(conn, text)
+    keyword = str(args.get("keyword") or "").strip()
+    pointed = bool(str(args.get("order_no") or "").strip() or args.get("order_id") not in (None, ""))
+    if keyword and not pointed:
+        return _list_orders(conn, keyword)
+    order, why = find_order_arg(conn, args)
     if order is None:
-        return missing_order_said(conn, text, "")
+        from bll.store.order_ops import is_order_no
+
+        text = str(args.get("order_no") or "").strip()
+        # 模型把客户名、项目名当订单号传进来（「冠鲁那单」）：说一句没找到，再按这几个字列几单
+        probe = keyword or (text if text and not is_order_no(text) else "")
+        if probe:
+            return why + "\n" + _list_orders(conn, probe)
+        return why
     oid = int(order["id"])
     counts = order_summary(conn, oid)
     lines = [
-        f"合同号：{order.get('contract_no') or '未提供'}",
-        f"单据号：{order.get('doc_no') or '未提供'}",
+        f"订单号：{order_no_text(order)}",
+        f"订单 id：{oid}",
         f"客户：{order.get('customer') or '未提供'}",
         f"项目：{order.get('project_name') or '未提供'}",
         f"状态：{order.get('status') or '未提供'}　来源：{order.get('source') or '未提供'}",
@@ -769,37 +924,15 @@ def _get_order(conn: sqlite3.Connection, args: dict) -> str:
     return "\n".join(lines)
 
 
-def _set_doc_no(conn: sqlite3.Connection, args: dict) -> str:
-    """给某单填 / 改 / 清「单据号」（ERP 给的 S 打头号，与单号一一对应；2026-09-07）。写操作，走确认卡片。"""
-    from bll.store.order_ops import find_order_by_any_no, missing_order_said, set_doc_no
-
-    order_no = str(args.get("order_no") or "").strip()
-    if not order_no:
-        return "参数缺失：order_no（合同号）"
-    if "doc_no" not in args:
-        return "参数缺失：doc_no（S 打头的单据号；要清掉请显式传空串）"
-    order = find_order_by_any_no(conn, order_no)
-    if order is None:
-        return missing_order_said(conn, order_no, "")
-    try:
-        return set_doc_no(conn, int(order["id"]), str(args.get("doc_no") or ""))
-    except ValueError as exc:
-        return str(exc)
-
+# 「填单据号」`set_doc_no` 2026-10-23 删了：单据号（S 打头）随「只用订单号」一起弃用（用户拍板），
+# 工具名只在 `ui/widgets/chat_bubbles.ToolStrip._NAME_ZH` 里留个中文名，回放老对话时不摆英文码。
 
 _ASSIGN_KINDS = ("file", "task_sheet", "chat_message")
 
 
 def _assign_to_order(conn: sqlite3.Connection, args: dict) -> str:
-    from bll.store.order_ops import (
-        bind_chat_messages,
-        bind_files,
-        bind_task_sheets,
-        find_order_by_any_no,
-        missing_order_said,
-    )
+    from bll.store.order_ops import bind_chat_messages, bind_files, bind_task_sheets
 
-    order_no = str(args.get("order_no") or "").strip()
     kind = str(args.get("kind") or "").strip()
     ids = args.get("ids")
     unbind = bool(args.get("unbind", False))
@@ -807,16 +940,16 @@ def _assign_to_order(conn: sqlite3.Connection, args: dict) -> str:
         return f"kind 只能是 {' / '.join(_ASSIGN_KINDS)}"
     if not isinstance(ids, list) or not all(isinstance(i, int) for i in ids) or not ids:
         return "参数缺失：ids（整数 id 列表）"
-    if order_no:
-        order = find_order_by_any_no(conn, order_no)     # 单号或单据号都认（2026-09-07）
+    if str(args.get("order_no") or "").strip() or args.get("order_id") not in (None, ""):
+        order, why = find_order_arg(conn, args)
         if order is None:
-            return missing_order_said(conn, order_no, "")
+            return why
         order_id = int(order["id"])
     elif unbind:
         order_id = None          # 显式要求取消归属
     else:
-        # 漏传单号不能静默变成「取消归属」（2026-09-04 复核意见）
-        return "参数缺失：order_no（合同号）。要取消归属请显式传 unbind=true"
+        # 漏传订单号不能静默变成「取消归属」（2026-09-04 复核意见）
+        return _ORDER_ARG_MISSING + "。要取消归属请显式传 unbind=true"
     try:
         if kind == "file":
             return bind_files(conn, order_id, ids)
@@ -829,18 +962,18 @@ def _assign_to_order(conn: sqlite3.Connection, args: dict) -> str:
 
 def _add_chat_note(conn: sqlite3.Connection, args: dict) -> str:
     from bll.store.chat_records import add_message
-    from bll.store.order_ops import find_order_by_any_no, missing_order_said
+    from bll.store.order_ops import order_said
 
     customer = str(args.get("customer") or "").strip()
     content = str(args.get("content") or "").strip()
     if not customer or not content:
         return "参数缺失：customer（客户名）与 content（内容）都必填"
     order_id = None
-    order_no = str(args.get("order_no") or "").strip()
-    if order_no:
-        order = find_order_by_any_no(conn, order_no)
+    order = None
+    if str(args.get("order_no") or "").strip() or args.get("order_id") not in (None, ""):
+        order, why = find_order_arg(conn, args)
         if order is None:
-            return missing_order_said(conn, order_no, "")
+            return why
         order_id = int(order["id"])
     sent_at = str(args.get("sent_at") or "").strip()
     if sent_at:
@@ -856,7 +989,7 @@ def _add_chat_note(conn: sqlite3.Connection, args: dict) -> str:
                           content=content, sent_at=sent_at, order_id=order_id, source="ai")
     except ValueError as exc:
         return str(exc)
-    where = f"，已归到合同号「{order_no}」" if order_no else ""
+    where = f"，已归到{order_said(order)}" if order is not None else ""
     return f"已记入「{customer}」的沟通记录（id={mid}{where}）。"
 
 
@@ -869,19 +1002,14 @@ def _order_export_readiness(conn: sqlite3.Connection, args: dict) -> str:
     单据本身由界面出（接单页那两个按钮 → 报价页 / 表单），AI 只能带路：open_page / open_form。"""
     from bll.exports_order import collect_order_sheet, price_status
     from bll.store.customers import get_customer
-    from bll.store.order_ops import find_order_by_any_no, missing_order_said
 
-    order_no = str(args.get("order_no") or "").strip()
-    if not order_no:
-        return "参数缺失：order_no（合同号或单据号）"
-    order = find_order_by_any_no(conn, order_no)
+    order, why = find_order_arg(conn, args)
     if order is None:
-        return missing_order_said(conn, order_no, "")
+        return why
     oid = int(order["id"])
-    order_no = str(order.get("contract_no") or order_no)
     status = price_status(conn, oid)
     _data, missing = collect_order_sheet(conn, oid)
-    lines = [f"合同号「{order_no}」出订单文书的准备情况："]
+    lines = [f"{order_ref(order)}出订单文书的准备情况："]
     if status["lines"] == 0:
         lines.append("还没有料单明细，先在资源页导入料单。")
     elif status["missing"]:
@@ -1118,26 +1246,28 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "question": {"type": "string",
                               "description": "用户问的那件事（如「怎么设提醒时间」「报价在哪」），按它从使用手册里找"}}),
              _app_guide, True),
-    ToolSpec("query_task_sheets", "按关键词查生产任务单（合同号/客户/项目/产品/业务员），返回单头列表",
+    ToolSpec("query_task_sheets", "按关键词查生产任务单（订单号/客户/项目/产品/业务员），返回单头列表（每张带它属于的订单号）",
              _p({"keyword": {"type": "string", "description": "检索关键词，空=全部"},
                  "limit": {"type": "integer", "description": "最多返回条数，默认 20"}}),
              _query_task_sheets, True),
-    ToolSpec("get_task_sheet", "按任务单号取一张生产任务单的完整内容（单头+明细行+备注）",
-             _p({"task_no": {"type": "string", "description": "任务单号，如 JX260801004.1"}},
-                ["task_no"]),
+    ToolSpec("get_task_sheet",
+             "取一单的生产任务单完整内容（单头+明细行+备注）。一单的任务单常分成好几张，一次最多给 10 张，"
+             "其余用 offset 接着取",
+             _p({"order_no": ORDER_NO_PROP, "order_id": ORDER_ID_PROP,
+                 "offset": {"type": "integer", "description": "从第几张接着取（0 起数）"}}),
              _get_task_sheet, True),
     ToolSpec("search_material_lines", "按玻璃编号/配置/图号关键词查料单明细行（不含价格）",
              _p({"keyword": {"type": "string"}, "limit": {"type": "integer"}}, ["keyword"]),
              _search_material_lines, True),
-    ToolSpec("get_contract", "取合同基本信息（不含金额价格；不给合同号则取最近一份）",
-             _p({"contract_no": {"type": "string"}}), _get_contract, True),
+    ToolSpec("get_contract", "取一单的合同基本信息（不含金额价格；不指哪一单就取最近一份）",
+             _p({"order_no": ORDER_NO_PROP, "order_id": ORDER_ID_PROP}), _get_contract, True),
     ToolSpec("get_check_report", "取最近一次信息核对的结果（规则/发现/级别）",
              _p({"limit": {"type": "integer", "description": "最多返回发现条数，默认 30"}}),
              _get_check_report, True),
     ToolSpec("order_files",
              "列出某一单名下库里登记的全部文件：file_id、单据类型、文件名、在哪儿（云端/本机缓存）。"
              "要读任何一份文件之前先调这个拿 file_id",
-             _p({"order_no": {"type": "string", "description": "合同号或单据号"}}, ["order_no"]),
+             _p({"order_no": ORDER_NO_PROP, "order_id": ORDER_ID_PROP}),
              _order_files, True),
     ToolSpec("recent_files",
              "列出文件编号：先列本会话里用户刚放进对话的那几份（标着「本会话刚放进来的」），"
@@ -1276,9 +1406,11 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     ToolSpec("inbox_rule_draft",
              "把用户关于 AI收件箱的一句话翻成程序认得的改动（某一项没收到算不算缺、只这一单不算缺、清单上加一项 / 停一项 / 改级别、"
              "撤掉某一条），交回程序读到的那一句、试跑结果、存不进去的原因和一份草稿。只读，要花一次模型调用。"
-             "用户在说某一单时把合同号填进 order_no",
+             "用户在说某一单时把订单号填进 order_no（还没有订单号的单填 order_id）",
              _p({"text": {"type": "string", "description": "用户那一句原话"},
-                 "order_no": {"type": "string", "description": "他在说的那一单的合同号或单据号；没点名就不填"}}, ["text"]),
+                 "order_no": {"type": "string", "description": "他在说的那一单的订单号（JX 开头）；没点名就不填"},
+                 "order_id": {"type": "integer", "description": "那一单还没有订单号时填它的订单 id；没点名就不填"}},
+                ["text"]),
              _inbox_tools.inbox_rule_draft, True, needs_ctx=True),
     ToolSpec("inbox_rule_save",
              "把 inbox_rule_draft 交回的「草稿」原样存进去（一字不改，加上 order_no）。程序会重新认一遍再存。写操作，需用户确认",
@@ -1290,7 +1422,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "options": {"type": "array", "items": {"type": "string"}}, "required": {"type": "boolean"},
                  "when": {"type": "object"}, "hint": {"type": "string"}, "level": {"type": "string"},
                  "ref": {"type": "string"}, "also_waive": {"type": "boolean"},
-                 "order_no": {"type": "string"}}, ["kind"]),
+                 "order_no": {"type": "string"}, "order_id": {"type": "integer"}}, ["kind"]),
              _inbox_tools.inbox_rule_save, False, needs_ctx=True,
              preview=_inbox_tools.preview_inbox_rule_save, precheck=_inbox_tools.precheck_inbox_rule_save),
     ToolSpec("skill_list", "查看规则库里的规则（随程序发的与公司库里的都在；按适用 / 阶段 / 状态 / 关键词筛）",
@@ -1434,8 +1566,8 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     ToolSpec("update_order_field",
              "改订单主档的一个字段（仅限 status/order_date/delivery_date/project_name/customer；"
              "status 只能是 draft 草稿 / confirmed 已确认 / quoted 已报价 / delivered 已交付 / closed 已关闭）。写操作，需用户确认",
-             _p({"contract_no": {"type": "string"}, "field": {"type": "string"},
-                 "value": {"type": "string"}}, ["contract_no", "field", "value"]),
+             _p({"order_no": ORDER_NO_PROP, "order_id": ORDER_ID_PROP, "field": {"type": "string"},
+                 "value": {"type": "string"}}, ["field", "value"]),
              _update_order_field, False),
     ToolSpec("export_task_sheets_csv", "把任务单导出成 Excel 文件（存到数据盘 exports 目录）。写操作，需用户确认",
              _p({"keyword": {"type": "string", "description": "只导匹配关键词的任务单，空=全部"}}),
@@ -1447,54 +1579,48 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                                 "description": "是否含单价列；下车间用一律 false"}}),
              _export_material_list, False),
 
-    # ---- 单号与归属（2026-09-04；只存、只改、不删）----
+    # ---- 订单与归属（2026-09-04 起；2026-10-23 只用订单号）----
     ToolSpec("create_order",
-             "新建一个合同号（订单）。contract_no 留空就按厂里的规则出临时号（前缀见配置，如 LS）；"
-             "JX 开头的是 ERP 出的号，只能在库里（已有的订单或导进来的生产任务单）查得到时采用、不能编。"
-             "已存在会拒绝。写操作，需用户确认",
+             "新建一单。order_no 是 ERP 里给这一单的订单号（JX 开头）：用户给了或单据上写着才填，不能编；"
+             "ERP 里还没开单就不填，订单号空着（显示「未提供」），号到了再用 order_rename 填上。"
+             "同一个订单号已经有一单会拒绝。写操作，需用户确认",
              _p({"customer": {"type": "string", "description": "客户名（必填）"},
                  "project_name": {"type": "string"},
                  "order_date": {"type": "string", "description": "下单日期 YYYY-MM-DD，空=今天"},
                  "delivery_date": {"type": "string", "description": "交货日期 YYYY-MM-DD"},
-                 "contract_no": {"type": "string", "description": "指定合同号；空=自动出号"},
-                 "doc_no": {"type": "string", "description": "ERP 给的 S 打头单据号（有就一并记上；与合同号是两套号）"}},
+                 "order_no": {"type": "string", "description": "订单号（JX 开头）；还没有就不填"}},
                 ["customer"]),
              _create_order, False),
     ToolSpec("get_order",
-             "按合同号或单据号（S 打头）查一单：客户 / 项目 / 状态 / 日期、名下任务单 / 料单 / 合同 / 报价 / 文件数量、"
-             "以及这一单的归档文件夹路径（客户/项目/合同号）。只读",
-             _p({"order_no": {"type": "string", "description": "合同号或单据号"}}, ["order_no"]),
+             "按订单号（JX 开头；还没有订单号的单用 order_id）查一单：客户 / 项目 / 状态 / 日期、"
+             "名下任务单 / 料单 / 合同 / 报价 / 文件数量。不知道订单号、或那一单还没有订单号时，"
+             "只给 keyword（客户名或项目名里的字）列出几单和它们的订单 id。只读",
+             _p({"order_no": ORDER_NO_PROP, "order_id": ORDER_ID_PROP,
+                 "keyword": {"type": "string", "description": "客户名 / 项目名 / 订单号里的字（按它列几单）"}}),
              _get_order, True),
-    ToolSpec("set_doc_no",
-             "给某单填 / 改 / 清「单据号」——ERP 给的、S 打头的号，与合同号一一对应，一个单据号只能对一单；"
-             "单据号对应的是这一单整个归档文件夹。order_no 可填合同号或该单已有的单据号；doc_no 传空串 = 清掉。"
-             "只改这一格，名下资料不动。写操作，需用户确认",
-             _p({"order_no": {"type": "string", "description": "合同号（或该单已有的单据号）"},
-                 "doc_no": {"type": "string", "description": "S 打头的单据号；空串 = 清掉"}},
-                ["order_no", "doc_no"]),
-             _set_doc_no, False),
     ToolSpec("assign_to_order",
-             "把文件 / 任务单 / 沟通记录归到某个合同号名下（文件会连带它解析出的料单/合同/任务单）。"
+             "把文件 / 任务单 / 沟通记录归到某一单名下（文件会连带它解析出的料单/合同/任务单）。"
              "只改归属，不动内容。取消归属要显式传 unbind=true。写操作，需用户确认",
-             _p({"order_no": {"type": "string", "description": "合同号（取消归属时可空，但须 unbind=true）"},
+             _p({"order_no": {"type": "string", "description": "订单号（JX 开头；取消归属时可空，但须 unbind=true）"},
+                 "order_id": ORDER_ID_PROP,
                  "kind": {"type": "string", "description": "file 文件 / task_sheet 任务单 / chat_message 沟通记录"},
                  "ids": {"type": "array", "items": {"type": "integer"},
                          "description": "要归属的记录 id 列表"},
-                 "unbind": {"type": "boolean", "description": "true = 取消这些记录的合同号归属"}},
+                 "unbind": {"type": "boolean", "description": "true = 取消这些记录的订单归属"}},
                 ["kind", "ids"]),
              _assign_to_order, False),
     ToolSpec("add_chat_note",
-             "给某客户记一条沟通记录（如电话/口头沟通的要点），可归到某合同号。写操作，需用户确认",
+             "给某客户记一条沟通记录（如电话/口头沟通的要点），可归到某一单。写操作，需用户确认",
              _p({"customer": {"type": "string"}, "content": {"type": "string"},
                  "sender": {"type": "string", "description": "发送人，空=运营"},
                  "sent_at": {"type": "string", "description": "YYYY-MM-DD HH:MM:SS，空=现在"},
-                 "order_no": {"type": "string"}},
+                 "order_no": ORDER_NO_PROP, "order_id": ORDER_ID_PROP},
                 ["customer", "content"]),
              _add_chat_note, False),
     ToolSpec("order_export_readiness",
              "出订单文书（客户的大合同版式）前的体检：明细有没有、价格齐不齐、甲方资料缺什么，"
              "并告诉你下一步该用 open_page 去报价页还是 open_form 开合同表单。只读",
-             _p({"order_no": {"type": "string"}}, ["order_no"]),
+             _p({"order_no": ORDER_NO_PROP, "order_id": ORDER_ID_PROP}),
              _order_export_readiness, True),
     ToolSpec("get_customer_info",
              "查一个客户的资料：联系人、电话、地址、税号、开户行、账号、分类等。只读",
@@ -1543,7 +1669,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                               "description": "只看哪一级：error 错误 / warning 提醒，空=全部"}}),
              _ui_only, True, surface="ui", ui_action="show_check_errors"),
     ToolSpec("open_order", "打开资源页并定位到某张单据（关键词命中订单时打开那一单的文件夹，它就成为当前单）",
-             _p({"keyword": {"type": "string", "description": "任务单号/合同号/单据号（S 打头）/客户名"}},
+             _p({"keyword": {"type": "string", "description": "订单号（JX 开头）/客户名/项目名"}},
                 ["keyword"]),
              _ui_only, True, surface="ui", ui_action="open_order"),
     ToolSpec("open_form",
@@ -1559,7 +1685,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _p({}), _memory_tools.memory_list, True),
     ToolSpec("memory_save",
              "把这个人的一条习惯或说法记进「用户记忆」，以后的对话 / 整理都会带上（换电脑登录同一个账号也在）。"
-             "只记他自己的习惯与说法（「称呼我张工」「回答先说结论」「我出的单制单人写我的名字」），**不记库里的事实**（订单、金额、单号——"
+             "只记他自己的习惯与说法（「称呼我张工」「回答先说结论」「我出的单制单人写我的名字」），**不记库里的事实**（订单、金额、订单号——"
              "那些一律查库）。**单据怎么写、原件没写时补什么不记在这里**，哪怕只对他自己——那是 AI 规则"
              "（skill_check / skill_propose，只对他自己的带 mine=true）；他说「记一条规则」就是规则。"
              "用户明说「记住 / 以后都这样」才发起，别自己替他决定记什么。写操作，需用户确认",
@@ -1585,11 +1711,11 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     # 用户拍板「删除要放开到所有，可以推翻 9.04 的那一条，用户确定就行」：每个删除都是写操作、过确认卡片，
     # 卡片上由 `preview` 摆出删的是什么、删了能不能找回
     ToolSpec("search_files",
-             "在全库里找文件：按文件名（关键词）、客户、合同号、单据类型、登记日期筛，新的在前，能翻页。"
+             "在全库里找文件：按文件名（关键词）、客户、订单号、单据类型、登记日期筛，新的在前，能翻页。"
              "用户说「找一下某某客户那份合同」「上个月的料单」时用它拿 file_id（只认一单名下的用 order_files）。只读",
              _p({"keyword": {"type": "string", "description": "文件名里的字"},
                  "customer": {"type": "string", "description": "客户名（按文件挂着的那一单找）"},
-                 "order_no": {"type": "string", "description": "合同号或单据号"},
+                 "order_no": {"type": "string", "description": "订单号（JX 开头）里的字"},
                  "doc_kind": {"type": "string", "description": "单据类型：合同 / 料单 / 任务单 / 底单 / 图纸 / 报价 / 转格式产物…（中文或码都行）"},
                  "date_from": {"type": "string", "description": "登记日期起 YYYY-MM-DD"},
                  "date_to": {"type": "string", "description": "登记日期止 YYYY-MM-DD（含这一天）"},
@@ -1604,10 +1730,11 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _library_tools.file_delete, False, preview=_library_tools.preview_file_delete),
     ToolSpec("file_parse",
              "把库里已经登记的一份文件解析入库：读成料单 / 合同 / 生产任务单的明细写进业务库（与对话里拖进文件点「解析入库」"
-             "同一套解析，写回原来那条档案、不重复登记）。order_no 填挂到哪一单（合同例外，按合同上的合同号自己落单）；"
+             "同一套解析，写回原来那条档案、不重复登记）。order_no / order_id 指挂到哪一单（合同也挂到这一单）；"
              "不填就照这份文件原来挂的。扫描件、图片、Word 不解析。写操作，需用户确认",
              _p({"file_id": {"type": "integer"},
-                 "order_no": {"type": "string", "description": "挂到哪一单（合同号或单据号）；不填就照原来挂的"}},
+                 "order_no": {"type": "string", "description": "挂到哪一单（订单号，JX 开头）；不填就照原来挂的"},
+                 "order_id": ORDER_ID_PROP},
                 ["file_id"]),
              _library_tools.file_parse, False, preview=_library_tools.preview_file_parse),
     ToolSpec("file_set_kind",
@@ -1616,16 +1743,19 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "doc_kind": {"type": "string", "description": "改成哪一种（中文或码都行）"}}, ["file_id", "doc_kind"]),
              _library_tools.file_set_kind, False, preview=_library_tools.preview_file_set_kind),
     ToolSpec("order_delete",
-             "删除几个合同号（订单）：只删这一行，名下的文件、任务单、料单、合同、报价、核对记录都解绑、内容都还在"
-             "（与资源页「删除合同号」同一条路）。写操作，需用户确认",
-             _p({"order_nos": {"type": "array", "items": {"type": "string"}, "description": "合同号或单据号"}},
-                ["order_nos"]),
+             "删除几单（订单）：只删订单那一行，名下的文件、任务单、料单、合同、报价、核对记录都解绑、内容都还在"
+             "（与资源页删订单同一条路）。写操作，需用户确认",
+             _p({"order_nos": {"type": "array", "items": {"type": "string"}, "description": "订单号（JX 开头）"},
+                 "order_ids": {"type": "array", "items": {"type": "integer"},
+                               "description": "还没有订单号的单用订单 id"}}),
              _library_tools.order_delete, False, preview=_library_tools.preview_order_delete),
     ToolSpec("order_rename",
-             "把一单的合同号换成另一个（比如临时号 LS 换成 ERP 出的 JX 号；与资源页「换合同号」同一条路，号的格式与查重由它判）。"
-             "写操作，需用户确认",
-             _p({"order_no": {"type": "string", "description": "现在的合同号或单据号"},
-                 "new_no": {"type": "string", "description": "换成哪个号"}}, ["order_no", "new_no"]),
+             "填 / 改 / 清一单的订单号（ERP 里开了单、号到了就填上；填错了改成对的；new_no 传空串 = 清掉）。"
+             "订单号只能照用户给的或单据上写的填，不能编；号的形态与一号一单由程序判（与资源页同一条路）。"
+             "还没有订单号的单用 order_id 指。写操作，需用户确认",
+             _p({"order_no": {"type": "string", "description": "这一单现在的订单号（JX 开头）"},
+                 "order_id": ORDER_ID_PROP,
+                 "new_no": {"type": "string", "description": "填成哪个订单号（JX 开头）；空串 = 清掉"}}, ["new_no"]),
              _library_tools.order_rename, False, preview=_library_tools.preview_order_rename),
     ToolSpec("sessions_list", "列明言AI 的对话（编号、名字、最后更新、几条记录），删对话之前拿编号用。只读",
              _p({"keyword": {"type": "string", "description": "对话名字里的字"},
@@ -1660,17 +1790,16 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     ToolSpec("inbox_status",
              "看一单的 AI 收件箱核对结论：收到了哪些项、没收到的、可推断的（还没人确认）、有冲突的、工厂能不能做 / 要外协。"
              "零模型、只读，与资源页文件夹里「AI收件箱」页签同一份判法",
-             _p({"order_no": {"type": "string", "description": "合同号或单据号"}}, ["order_no"]),
+             _p({"order_no": ORDER_NO_PROP, "order_id": ORDER_ID_PROP}),
              _biz_tools.inbox_status, True),
     ToolSpec("quote_preview",
              "按报价页的算法算一单的报价（逐行配置、面积、单价、金额，算不出的写原因，再给合计），不存。要看价权限。只读",
-             _p({"order_no": {"type": "string"},
-                 "book_id": {"type": "integer", "description": "按哪一张价目表算（price_books 里拿）；不给照报价页的挑法"}},
-                ["order_no"]),
+             _p({"order_no": ORDER_NO_PROP, "order_id": ORDER_ID_PROP,
+                 "book_id": {"type": "integer", "description": "按哪一张价目表算（price_books 里拿）；不给照报价页的挑法"}}),
              _biz_tools.quote_preview, True),
     ToolSpec("quote_save",
              "算一单的报价并存成新的一版（与报价页「报价」同一条路）。要看价权限。写操作，需用户确认",
-             _p({"order_no": {"type": "string"}, "book_id": {"type": "integer"}}, ["order_no"]),
+             _p({"order_no": ORDER_NO_PROP, "order_id": ORDER_ID_PROP, "book_id": {"type": "integer"}}),
              _biz_tools.quote_save, False, preview=_biz_tools.preview_quote_save),
     ToolSpec("price_books",
              "看价目表：不给 book_id 列全部价目表；给了列那一张的价目行与加价规则（带 id，删的时候用）。要看价权限。只读",
@@ -1850,9 +1979,9 @@ TOOL_GROUPS: dict[str, tuple[str, str, tuple[str, ...]]] = {
               ("convert_file", "excel_read", "excel_set_cells", "read_drawing_text", "link_drawing_no",
                "file_parse", "file_delete", "file_set_kind")),
     "orders": ("订单与出单",
-               "新建订单、换合同号、删合同号、填单据号、把文件挂到某一单、改订单字段、看能不能出单、打开某一单或合同表单、"
+               "新建订单、填 / 改订单号、删订单、把文件挂到某一单、改订单字段、看能不能出单、打开某一单或合同表单、"
                "导出任务单与料单、记一条客户沟通、看一单的 AI 收件箱结论",
-               ("create_order", "order_rename", "order_delete", "set_doc_no", "assign_to_order", "update_order_field",
+               ("create_order", "order_rename", "order_delete", "assign_to_order", "update_order_field",
                 "order_export_readiness", "open_order", "open_form",
                 "export_task_sheets_csv", "export_material_list", "add_chat_note", "inbox_status")),
     "pricing": ("报价与价目表",

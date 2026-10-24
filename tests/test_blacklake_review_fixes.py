@@ -29,7 +29,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication, QDialog, QPushButton  # noqa: E402
 
 from bll.formats import contract_draft as cd  # noqa: E402
-from tests.inbox_builders import add_file, add_order  # noqa: E402
+from tests.inbox_builders import add_file  # noqa: E402
+from tests.test_contract_draft import _order  # noqa: E402 - 订单号写在 orders.order_no（2026-10-23）
 from tests.test_contract_draft_offscreen import page  # noqa: E402,F401 - 草稿那几条用资源页 + 一单齐了的单
 
 _app = QApplication.instance() or QApplication([])
@@ -38,9 +39,9 @@ _app = QApplication.instance() or QApplication([])
 # ---------------------------------------------------------------- 合同草稿（业务层）
 
 class _Plan:
-    def __init__(self, tag="A", order_no="", asks=()):
+    def __init__(self, tag="A", outsource_no="", asks=()):
         self.ok, self.note, self.asks, self.tag = True, "", list(asks), tag
-        self.factory, self.remembered, self.title, self.order_no = {}, {}, "加工承揽合同", order_no
+        self.factory, self.remembered, self.title, self.outsource_no = {}, {}, "加工承揽合同", outsource_no
 
 
 @pytest.fixture
@@ -99,7 +100,7 @@ def _edit(path: Path) -> None:
 
 
 def test_an_edited_draft_is_not_overwritten_when_the_originals_change(db, model) -> None:
-    oid = add_order(db, contract_no="JX-E")
+    oid = _order(db, "JX-E")
     add_file(db, oid, "资料.xlsx", created_at="2026-10-20 09:00:00")
     p = Path(cd.make(db, oid, now=_now()).meta["files"][0]["path"])
     _edit(p)
@@ -111,7 +112,7 @@ def test_an_edited_draft_is_not_overwritten_when_the_originals_change(db, model)
 
 
 def test_a_transient_failure_keeps_the_good_draft_and_retries_next_time(db, model) -> None:
-    oid = add_order(db, contract_no="JX-F")
+    oid = _order(db, "JX-F")
     add_file(db, oid, "资料.xlsx", created_at="2026-10-20 09:00:00")
     good = Path(cd.make(db, oid, now=_now()).meta["files"][0]["path"])
     add_file(db, oid, "补的截图.png", kind="png", created_at="2026-10-21 08:00:00")
@@ -124,7 +125,7 @@ def test_a_transient_failure_keeps_the_good_draft_and_retries_next_time(db, mode
 
 
 def test_a_model_error_midway_is_not_remembered(db, model) -> None:
-    oid = add_order(db, contract_no="JX-M")
+    oid = _order(db, "JX-M")
     add_file(db, oid, "资料.xlsx", created_at="2026-10-20 09:00:00")
     model["plan_raise"] = True
     assert cd.make(db, oid, now=_now()).status == "failed"
@@ -134,7 +135,7 @@ def test_a_model_error_midway_is_not_remembered(db, model) -> None:
 
 def test_a_real_failure_cools_down_then_retries(db, model) -> None:
     model["render_fail"] = {"A"}
-    oid = add_order(db, contract_no="JX-C")
+    oid = _order(db, "JX-C")
     add_file(db, oid, "资料.xlsx", created_at="2026-10-20 09:00:00")
     assert cd.make(db, oid, now=_now()).status == "failed" and model["plan"] == 1
     assert cd.make(db, oid, now=_now() + timedelta(hours=1)).status == "failed" and model["plan"] == 1
@@ -147,9 +148,9 @@ def test_a_real_failure_cools_down_then_retries(db, model) -> None:
 def test_plans_line_up_with_the_drafts_that_landed(db, model) -> None:
     from activity.contract_drafts import DraftBoard
 
-    oid = add_order(db, contract_no="JX-W")
+    oid = _order(db, "JX-W")
     add_file(db, oid, "委外单.xlsx", created_at="2026-10-20 09:00:00")
-    model["plans"] = [_Plan(tag="A", order_no="W1"), _Plan(tag="B", order_no="W2")]
+    model["plans"] = [_Plan(tag="A", outsource_no="W1"), _Plan(tag="B", outsource_no="W2")]
     model["render_fail"] = {"A"}
     made = cd.make(db, oid, now=_now())
     files = made.meta["files"]
@@ -157,7 +158,7 @@ def test_plans_line_up_with_the_drafts_that_landed(db, model) -> None:
     board = DraftBoard()
     try:
         board._on_one(oid, made)                                           # noqa: SLF001
-        assert board.plan_for(oid, files[0]["path"]).order_no == "W2"
+        assert board.plan_for(oid, files[0]["path"]).outsource_no == "W2"
     finally:
         board.deleteLater()
 
@@ -307,7 +308,7 @@ def test_the_evidence_sheet_drops_model_facing_location_words() -> None:
 
     from bll.ai import evidence_table as et
 
-    result = json.dumps({"合同号": "JX1", "文件": [
+    result = json.dumps({"订单号": "JX260801001", "文件": [
         {"file_id": 1, "单据类型": "料单", "文件名": "a.xls", "在哪儿": "云端（读的时候自动取回）"},
         {"file_id": 2, "单据类型": "合同", "文件名": "b.pdf", "在哪儿": "本机缓存（马上能读）"}]}, ensure_ascii=False)
     msgs = [{"role": "user", "content": "这一单有哪些文件"},

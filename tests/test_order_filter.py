@@ -65,8 +65,12 @@ def test_customer_filter_is_contains(conn) -> None:
         "JX260802003.1", "JX260802004.1"]
 
 
-def test_task_no_filter_is_contains(conn) -> None:
-    assert _nos(_filter(conn, task_no="JX260802")) == [
+def test_task_no_is_not_a_filter_any_more(conn) -> None:
+    """2026-10-23 用户「只用订单号」：检索栏的「任务单号」那一格删了，筛选条件里没有它。
+    任务单上印的号仍是任务单的文字：按关键词照样找得到。"""
+    with pytest.raises(TypeError):
+        _filter(conn, task_no="JX260802")
+    assert _nos(_filter(conn, keyword="JX260802")) == [
         "JX260802003.1", "JX260802004.1"]
 
 
@@ -197,7 +201,9 @@ def test_orders_page_filter_bar_offscreen(tmp_path, monkeypatch) -> None:
     assert page._sheets_listed == 1           # noqa: SLF001
     assert _listed_sheets(page) == ["JX260801001.1"]
     # 按关键词定位叠着检索栏的条件找（「明言」的那两张被客户 + 等级筛掉了）
-    assert "已定位到「JX260801001.1」" in page.apply_params({"keyword": "歇甲庄"})
+    # 2026-10-23 起不报任务单号：说命中几张、落在哪一单（这几张还没挂单）
+    said = page.apply_params({"keyword": "歇甲庄"})
+    assert "含「歇甲庄」的生产任务单有 1 张" in said and "JX260801001.1" not in said
 
     page._clear_filters()                     # 清除恢复全量
     assert page._sheets_listed == 4           # noqa: SLF001

@@ -1,17 +1,18 @@
-"""对话里「在全库找文件、删文件 / 合同号 / 对话、换合同号、改单据类型」这几件事（2026-10-14）。
+"""对话里「在全库找文件、删文件 / 订单 / 对话、填改订单号、改单据类型」这几件事（2026-10-14）。
 
 由来：用户 2026-10-14 核对明言AI 的六条能力，其中两条——
 - 「可否正确读取 RDS 和 OSS，并直接查找和读取其中的文件并进行操作？（删除和修改等操作需要人工确认）」：
-  在此之前对话里找文件只有两条路，`order_files`（先得有合同号）与 `recent_files`（全库最近登记的最多 50 份），
+  在此之前对话里找文件只有两条路，`order_files`（先得指一单）与 `recent_files`（全库最近登记的最多 50 份），
   没有按文件名、客户、单据类型、日期在全库里搜的工具——「某某客户那份老合同在哪」找不到。
 - 拍板「删除要放开到所有，可以推翻 9.04 的那一条，用户确定就行」：2026-09-04 起 AI 一样都不能删
   （`tests/test_ai_no_delete.py` 锁着），这一天推翻。
 
 口径：
-1. **删与改都不另写一份逻辑**：删文件走 `bll/store/deletes.delete_files`、删合同号走 `deletes.delete_order`、
-   删对话走 `chat_service.delete_session_rows`、换合同号走 `order_ops.rename_order_no`、改单据类型走
+1. **删与改都不另写一份逻辑**：删文件走 `bll/store/deletes.delete_files`、删订单走 `deletes.delete_order`、
+   删对话走 `chat_service.delete_session_rows`、填 / 改 / 清订单号走 `order_ops.set_order_no`（2026-10-23 只用订单号，
+   原先的「换合同号」`rename_order_no` 换成它）、改单据类型走
    `stores.set_doc_kind`——与资源页、对话页按钮走的是同一个函数，口径一个字不差（删文件只删档案与解析内容、
-   原件与云端对象不动；删合同号只删这一行、名下的东西解绑）。
+   原件与云端对象不动；删订单只删这一行、名下的东西解绑）。
 2. **写操作一律 readonly=False，过确认卡片**；每个写函数配一个 `preview_*`，返回摆在确认卡上的几行
    （「动的是：…」，开头在 `activity/chat_activity._CARD_FACT_PREFIXES` 里），人看得懂自己在确认什么
    （铁律 2 的「参数原值回显」）。预览查不到就返回空列表，绝不抛、不拦确认。
@@ -19,7 +20,7 @@
    确认卡只留问题 + 对象（连带删掉的东西算对象，并进「动的是」）。
 3. **删对话不许删眼前这一个**（handler 拿得到 ctx.session_id）：删掉正在说话的这个对话，这一轮的回答就没处存了。
 4. 写操作的返回句会印在确认卡上，按铁律 12 只说结果与原因。
-5. 找文件只读、只交 file_id / 文件名 / 单据类型 / 所属合同号 / 客户 / 登记时间，**不交本机路径**
+5. 找文件只读、只交 file_id / 文件名 / 单据类型 / 挂在哪一单（订单号，没号的写订单 id）/ 客户 / 登记时间，**不交本机路径**
    （同 `order_files` 的口径：交了模型就拿去当路径用）。
 """
 
@@ -87,10 +88,10 @@ def _kind_code(text: str) -> str:
 # ---------------------------------------------------------------- 在全库找文件（只读）
 
 def search_files(conn: sqlite3.Connection, args: dict) -> str:
-    """按文件名 / 客户 / 合同号 / 单据类型 / 登记日期在全库里找文件（只读）。新的在前，能翻页。
+    """按文件名 / 客户 / 订单号 / 单据类型 / 登记日期在全库里找文件（只读）。新的在前，能翻页。
 
-    文件名按库里记的原始路径、归档名、云端对象键逐字找（`name_of` 的三个来源）；客户与合同号按这份文件挂着的那一单找
-    ——还没挂单的文件按客户 / 合同号找不到（照实在说明里写）。"""
+    文件名按库里记的原始路径、归档名、云端对象键逐字找（`name_of` 的三个来源）；客户与订单号按这份文件挂着的那一单找
+    ——还没挂单的文件按客户 / 订单号找不到（照实在说明里写）。订单号只认 `orders.order_no`（2026-10-23 只用订单号）。"""
     from bll.ai.tools import name_of
     from bll.store.customer_overview import DOC_KIND_ZH, doc_kind_zh
 
@@ -114,8 +115,10 @@ def search_files(conn: sqlite3.Connection, args: dict) -> str:
         where.append("(o.customer LIKE ?)")
         params.append(f"%{customer}%")
     if order_no:
-        where.append("(o.contract_no LIKE ? OR o.doc_no LIKE ?)")
-        params += [f"%{order_no}%"] * 2
+        from bll.store.order_ops import normalize_order_no
+
+        where.append("o.order_no LIKE ?")
+        params.append(f"%{normalize_order_no(order_no)}%")
     if kind:
         where.append("f.doc_kind = ?")
         params.append(kind)
@@ -138,7 +141,7 @@ def search_files(conn: sqlite3.Connection, args: dict) -> str:
     total_n = int(total["n"] if hasattr(total, "keys") else total[0])
     rows = [dict(r) for r in conn.execute(
         "SELECT f.id, f.src_path, f.archive_path, f.oss_key, f.doc_kind, f.created_at,"
-        " o.contract_no, o.customer" + base + " ORDER BY f.id DESC LIMIT ? OFFSET ?",
+        " o.id AS oid, o.order_no, o.customer" + base + " ORDER BY f.id DESC LIMIT ? OFFSET ?",
         (*params, limit, offset))]
     if not rows:
         if total_n:
@@ -146,13 +149,13 @@ def search_files(conn: sqlite3.Connection, args: dict) -> str:
         return "库里没有对得上的文件。"
     out = [{"file_id": int(r["id"]), "文件名": name_of(r) or "（无文件名）",
             "单据类型": doc_kind_zh(r.get("doc_kind")),
-            "挂在哪一单": r.get("contract_no") or "还没挂单",
+            "挂在哪一单": _where_of(r),
             "客户": r.get("customer") or "未提供",
             "登记时间": r.get("created_at") or "未提供"} for r in rows]
     payload: dict = {"一共": total_n, "这次列的是": f"第 {offset + 1}～{offset + len(out)} 份", "文件": out,
                      "说明": "读内容用 read_file，转格式用 convert_file，核对用 check_files，都传 file_id。"}
     if customer or order_no:
-        payload["说明"] += "按客户 / 合同号找只找得到已经挂了单的文件。"
+        payload["说明"] += "按客户 / 订单号找只找得到已经挂了单的文件。"
     if offset + len(out) < total_n:
         payload["后面还有"] = f"{total_n - offset - len(out)} 份，接着列传 offset={offset + len(out)}"
     return _dump(payload)
@@ -167,7 +170,8 @@ def _file_rows(conn, ids: list[int]) -> dict[int, dict]:
 
     marks = ",".join("?" * len(ids))
     rows = {int(r["id"]): dict(r) for r in conn.execute(
-        "SELECT f.id, f.src_path, f.archive_path, f.oss_key, f.doc_kind, o.contract_no"
+        "SELECT f.id, f.src_path, f.archive_path, f.oss_key, f.doc_kind, o.id AS oid, o.order_no,"
+        " o.customer, o.project_name"
         f" FROM files f LEFT JOIN orders o ON o.id = f.order_id WHERE f.id IN ({marks})", tuple(ids))}
     # 只看已确认文件夹的账号（2026-10-20）：他看不见的那几份当库里没有（删、改单据类型都不碰）
     for fid in hidden_file_ids(conn, list(rows)):
@@ -199,7 +203,7 @@ def preview_file_delete(conn: sqlite3.Connection, args: dict) -> list[str]:
         return []
     names = "；".join(
         f"#{i}《{name_of(rows[i]) or '无文件名'}》（{doc_kind_zh(rows[i].get('doc_kind'))}，"
-        f"{('合同号 ' + rows[i]['contract_no']) if rows[i].get('contract_no') else '还没挂单'}）"
+        f"{_card_where_of(rows[i])}）"
         for i in ids if i in rows)
     # 2026-10-15：确认卡只留问题 + 对象（铁律 12 延伸）——连带删掉的解析内容并进「动的是」，「找不回来」删了
     lines = [f"动的是：删除 {len(rows)} 份文件（连同由它解析出的任务单、料单、合同）：{names}"]
@@ -209,17 +213,50 @@ def preview_file_delete(conn: sqlite3.Connection, args: dict) -> list[str]:
     return lines
 
 
-# ---------------------------------------------------------------- 删合同号 / 换合同号
+# ---------------------------------------------------------------- 删订单 / 填改订单号
 
-def _orders_of(conn, nos: list[str]) -> tuple[list[dict], list[str]]:
-    from bll.store.order_ops import find_order_by_any_no
+def _where_of(row: dict) -> str:
+    """一份文件挂在哪一单（交给模型的）：订单号；没号的单写订单 id，下一步只能按它点名。"""
+    if row.get("oid") is None:
+        return "还没挂单"
+    no = str(row.get("order_no") or "").strip()
+    return f"订单号 {no}" if no else f"订单号未提供（订单 id {int(row['oid'])}）"
 
-    found, missing = [], []
+
+def _card_where_of(row: dict) -> str:
+    """确认卡上一份文件挂在哪一单：给人看的叫法（`order_ops.order_said`），不摆内部编号。"""
+    if row.get("oid") is None:
+        return "还没挂单"
+    from bll.store.order_ops import order_said
+
+    return "挂在" + order_said(row)
+
+
+def _card_order(order: dict) -> str:
+    """确认卡上一单的叫法：有号「订单号「JX…」（客户 X，项目 Y）」；没号的 `order_said` 本来就是「「客户 · 项目」这一单（订单号未提供）」。"""
+    from bll.store.order_ops import order_said
+
+    said = order_said(order)
+    if not str(order.get("order_no") or "").strip():
+        return said
+    return f"{said}（客户 {order.get('customer') or '未提供'}，项目 {order.get('project_name') or '未提供'}）"
+
+
+def _orders_of(conn, args: dict) -> tuple[list[dict], list[str]]:
+    """order_nos（订单号）与 order_ids（还没有订单号的单）指的那几单：(找到的, 找不到的那几句)。
+    这个账号看不见的那一单当找不到（`tools.find_order_arg`）。"""
+    from bll.ai.tools import find_order_arg
+
+    nos = _strs(args.get("order_nos") if args.get("order_nos") is not None else args.get("order_no"))
+    ids = _ints(args.get("order_ids") if args.get("order_ids") is not None else args.get("order_id"))
+    found: list[dict] = []
+    missing: list[str] = []
     seen: set[int] = set()
-    for no in nos:
-        row = find_order_by_any_no(conn, no)
+    asks = [{"order_no": n} for n in nos] + [{"order_id": i} for i in ids]
+    for ask in asks:
+        row, why = find_order_arg(conn, ask)
         if row is None:
-            missing.append(no)
+            missing.append(why)
             continue
         if int(row["id"]) not in seen:
             seen.add(int(row["id"]))
@@ -228,68 +265,68 @@ def _orders_of(conn, nos: list[str]) -> tuple[list[dict], list[str]]:
 
 
 def order_delete(conn: sqlite3.Connection, args: dict) -> str:
-    """删几个合同号（订单）。写操作，过确认卡片。与资源页「删除合同号」同一个函数（`deletes.delete_order`）：
+    """删几单（订单）。写操作，过确认卡片。与资源页删订单同一个函数（`deletes.delete_order`）：
     只删这一行，名下的文件、任务单、料单、合同、核对记录、报价、沟通记录一律解绑、内容都还在。"""
     from bll.store.deletes import delete_order
 
-    nos = _strs(args.get("order_nos") if args.get("order_nos") is not None else args.get("order_no"))
-    if not nos:
-        return "参数缺失：order_nos（要删的合同号或单据号）"
-    found, missing = _orders_of(conn, nos)
+    found, missing = _orders_of(conn, args)
+    if not found and not missing:
+        return "参数缺失：order_nos（要删的订单号；还没有订单号的单传 order_ids）"
     said = [delete_order(conn, int(o["id"])) for o in found]
-    if missing:
-        said.append("没有找到：" + "、".join(f"「{n}」" for n in missing) + "。")
+    said += [m.rstrip("。") + "。" for m in missing]
     return " ".join(said)
 
 
 def preview_order_delete(conn: sqlite3.Connection, args: dict) -> list[str]:
-    nos = _strs(args.get("order_nos") if args.get("order_nos") is not None else args.get("order_no"))
     try:
-        found, missing = _orders_of(conn, nos)
+        found, missing = _orders_of(conn, args)
     except Exception:  # noqa: BLE001
         return []
     if not found:
         return []
-    names = "；".join(f"「{o.get('contract_no') or '未提供'}」（客户 {o.get('customer') or '未提供'}，"
-                     f"项目 {o.get('project_name') or '未提供'}）" for o in found)
+    names = "；".join(_card_order(o) for o in found)
     # 2026-10-15：「删掉之后：这一行找不回来；名下的…只是解绑」那一行后果说明删了（确认卡只留问题 + 对象）
-    lines = [f"动的是：删除 {len(found)} 个合同号：{names}"]
+    lines = [f"动的是：删除 {len(found)} 单：{names}"]
     if missing:
-        lines.append("动的是：没找到的（不会动）：" + "、".join(f"「{n}」" for n in missing))
+        lines.append("动的是：没找到的（不会动）：" + "；".join(m.rstrip("。") for m in missing))
     return lines
 
 
 def order_rename(conn: sqlite3.Connection, args: dict) -> str:
-    """把一单的合同号换成另一个（临时号 LS 换成 ERP 出的 JX 号这类）。写操作，过确认卡片。
-    与资源页「换合同号」同一个函数（`order_ops.rename_order_no`，号的格式与查重都在那里判）。"""
-    from bll.store.order_ops import find_order_by_any_no, missing_order_said, rename_order_no
+    """填 / 改 / 清一单的订单号（2026-10-23 只用订单号：ERP 里开了单、号到了就填上；`new_no` 空串 = 清掉）。
+    写操作，过确认卡片。与资源页同一个函数（`order_ops.set_order_no`，号的形态与一号一单都在那里判）。
+    还没有订单号的单由 `order_id` 指。"""
+    from bll.ai.tools import find_order_arg
+    from bll.store.order_ops import set_order_no
 
-    old = str(args.get("order_no") or "").strip()
-    new = str(args.get("new_no") or "").strip()
-    if not old or not new:
-        return "参数缺失：order_no（现在的合同号或单据号）与 new_no（换成哪个号）都要给"
-    row = find_order_by_any_no(conn, old)
+    if "new_no" not in args:
+        return "参数缺失：new_no（填成哪个订单号；要清掉请显式传空串）"
+    row, why = find_order_arg(conn, args, tail="。")
     if row is None:
-        return missing_order_said(conn, old, "。")
+        return why
     try:
-        return rename_order_no(conn, int(row["id"]), new)
+        return set_order_no(conn, int(row["id"]), str(args.get("new_no") or ""))
     except ValueError as exc:
-        return f"没有换：{exc}"
+        return f"订单号没有改：{exc}"
 
 
 def preview_order_rename(conn: sqlite3.Connection, args: dict) -> list[str]:
-    from bll.store.order_ops import find_order_by_any_no
+    from bll.ai.tools import find_order_arg
+    from bll.store.order_ops import normalize_order_no
 
-    old = str(args.get("order_no") or "").strip()
-    new = str(args.get("new_no") or "").strip()
+    if "new_no" not in args:
+        return []
+    raw = str(args.get("new_no") or "").strip()
     try:
-        row = find_order_by_any_no(conn, old) if old else None
+        row, _why = find_order_arg(conn, args)
     except Exception:  # noqa: BLE001
         return []
-    if row is None or not new:
+    if row is None:
         return []
-    return [f"动的是：合同号「{row.get('contract_no') or '未提供'}」（客户 {row.get('customer') or '未提供'}）"
-            f"换成「{new}」"]
+    who = _card_order(row)
+    if not raw:
+        return [f"动的是：{who}的订单号清掉"]
+    return [f"动的是：{who}的订单号填成「{normalize_order_no(raw)}」"]
 
 
 # ---------------------------------------------------------------- 改单据类型
@@ -328,38 +365,36 @@ def preview_file_set_kind(conn: sqlite3.Connection, args: dict) -> list[str]:
 def file_parse(conn: sqlite3.Connection, args: dict) -> str:
     """把库里已登记的一份文件解析入库（读成料单 / 合同 / 任务单明细写进业务库），写回原来那条档案、不新登记
     （2026-10-14 用户「解析入库还是需要的」；`bll/sources/reparse.parse_registered`）。写操作，过确认卡片。
-    `order_no` = 挂到哪一单（合同例外：按合同上的合同号自己落单）；不给就照这份文件原来挂的。"""
+    `order_no` / `order_id` = 挂到哪一单（合同也挂到这一单，2026-10-23 起合同上的合同号不读）；不给就照这份文件原来挂的。"""
+    from bll.ai.tools import find_order_arg
     from bll.sources.reparse import parse_registered
-    from bll.store.order_ops import find_order_by_any_no, missing_order_said
 
     ids = _ints(args.get("file_id"))
     if not ids:
         return "参数缺失：file_id"
-    order_no = str(args.get("order_no") or "").strip()
     order_id = None
-    if order_no:
-        row = find_order_by_any_no(conn, order_no)
+    if str(args.get("order_no") or "").strip() or args.get("order_id") not in (None, ""):
+        row, why = find_order_arg(conn, args, tail="，没有解析。")
         if row is None:
-            return missing_order_said(conn, order_no, "，没有解析。")
+            return why
         order_id = int(row["id"])
     return parse_registered(conn, ids[0], order_id=order_id).said
 
 
 def preview_file_parse(conn: sqlite3.Connection, args: dict) -> list[str]:
-    from bll.ai.tools import file_label
-    from bll.store.order_ops import find_order_by_any_no
+    from bll.ai.tools import file_label, find_order_arg
+    from bll.store.order_ops import order_said
 
     ids = _ints(args.get("file_id"))
     try:
         label = file_label(conn, ids[0]) if ids else ""
-        order_no = str(args.get("order_no") or "").strip()
-        row = find_order_by_any_no(conn, order_no) if order_no else None
+        pointed = str(args.get("order_no") or "").strip() or args.get("order_id") not in (None, "")
+        row = find_order_arg(conn, args)[0] if pointed else None
     except Exception:  # noqa: BLE001
         return []
     if not label:
         return []
-    where = (f"挂到合同号「{row.get('contract_no') or order_no}」（合同例外：按合同上的合同号自己落单）"
-             if row is not None else "照这份文件原来挂的那一单（任务单按任务单号归单，合同按合同号落单）")
+    where = f"挂到{order_said(row)}" if row is not None else "照这份文件原来挂的那一单"
     return [f"动的是：把{label}解析入库，读成明细写进业务库，{where}"]
 
 

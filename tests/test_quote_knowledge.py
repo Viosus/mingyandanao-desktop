@@ -116,7 +116,7 @@ def _add(conn, page: Page) -> None:
 
 
 def _seed_order(conn, customer="示例幕墙工程") -> int:
-    oid = int(conn.execute("INSERT INTO orders(contract_no, customer) VALUES('HT001', ?)", (customer,)).lastrowid)
+    oid = int(conn.execute("INSERT INTO orders(order_no, customer) VALUES('JX260801001', ?)", (customer,)).lastrowid)
     ml = int(conn.execute("INSERT INTO material_lists(order_id) VALUES(?)", (oid,)).lastrowid)
     conn.execute("INSERT INTO material_lines(material_list_id, glass_no, product_config, width_mm, height_mm, qty)"
                  " VALUES(?, '1-1', '6厚钢化', 1000, 2000, 2)", (ml,))
@@ -132,12 +132,12 @@ def test_quote_preview_hands_the_quote_pages_to_the_model(conn, monkeypatch):
 
     monkeypatch.setattr(svc, "can_see_price", lambda *a, **k: True)
     _seed_order(conn)
-    out = json.loads(bt.quote_preview(conn, {"order_no": "HT001"}))
+    out = json.loads(bt.quote_preview(conn, {"order_no": "JX260801001"}))
     assert "本厂报价知识" not in out, "没有标报价的页就不接"
     _add(conn, Page(slug="yf", title="运费口径", body="运费另计，按车次报。", feature="quote"))
     _add(conn, Page(slug="bj", title="别家的起步价", body="按 3 ㎡ 起。", feature="quote", customer="别的客户"))
     _add(conn, Page(slug="pt", title="都适用的普通页", body="与报价无关。"))
-    out = json.loads(bt.quote_preview(conn, {"order_no": "HT001"}))
+    out = json.loads(bt.quote_preview(conn, {"order_no": "JX260801001"}))
     kb = out["本厂报价知识"]
     assert kb.startswith(knowledge.MODEL_HEAD) and "运费另计，按车次报。" in kb
     assert "别家的起步价" not in kb and "都适用的普通页" not in kb

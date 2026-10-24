@@ -52,7 +52,7 @@ def now() -> datetime:
 
 
 def today_str() -> str:
-    """厂里的今天，`YYYY-MM-DD`。下单日期、出临时合同号都用它。"""
+    """厂里的今天，`YYYY-MM-DD`。下单日期用它（2026-10-23 之前出 LS 临时号也用它）。"""
     return now().strftime("%Y-%m-%d")
 
 

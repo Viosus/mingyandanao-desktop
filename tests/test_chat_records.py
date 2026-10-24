@@ -4,7 +4,7 @@
 2026-09-08 起就没有入口，只剩这里的四条用例在调，用例一起删了。
 2026-10-05 第五波收尾：读的那两样 `list_messages` / `count_messages`（原先给 `customer_overview.chat_part` 读）
 随 `build_overview` 的 `include_chat` 形参一起删了。留下的是明言AI 还在用的那几样：记沟通要点
-（`add_message`，时间先过 `normalize_stamp`）与「归到合同号」（`order_ops.bind_chat_messages` 直接改这张表）。
+（`add_message`，时间先过 `normalize_stamp`）与「归到某一单」（`order_ops.bind_chat_messages` 直接改这张表）。
 用例按 AI 那两条路的写法走，写进去的东西直接查表看。
 """
 
@@ -22,11 +22,11 @@ from bll.store import chat_records, db  # noqa: E402
 
 def test_add_message_writes_one_row_and_the_ai_can_bind_it_to_an_order():
     """明言AI「记沟通要点」那条路：时间先过 `normalize_stamp`，再 `add_message` 写一行（source 照传）；
-    「归到合同号」那条路（`order_ops.bind_chat_messages`）改的正是这一行的 order_id。"""
+    「归到某一单」那条路（`order_ops.bind_chat_messages`）改的正是这一行的 order_id。"""
     from bll.store.order_ops import bind_chat_messages, create_order
 
     conn = db.connect(":memory:")
-    oid, no = create_order(conn, customer="山东冠鲁玻璃", contract_no="N1")
+    oid, no = create_order(conn, customer="山东冠鲁玻璃", order_no="JX260901001")
     stamp = chat_records.normalize_stamp("2026/9/1 10:23")
     first = chat_records.add_message(conn, customer="  冠鲁 ", sender=" 张三 ", content="料单发你了",
                                      sent_at=stamp, source="ai")
@@ -44,7 +44,7 @@ def test_add_message_writes_one_row_and_the_ai_can_bind_it_to_an_order():
     assert rows[second]["order_id"] == oid and rows[second]["source"] == "manual"   # 缺省 source
 
     said = bind_chat_messages(conn, oid, [first])
-    assert f"归到合同号「{no}」" in said
+    assert f"归到订单号「{no}」" in said
     got = conn.execute("SELECT order_id FROM chat_messages WHERE id = ?", (first,)).fetchone()[0]
     assert got == oid
     assert "取消" in bind_chat_messages(conn, None, [first])

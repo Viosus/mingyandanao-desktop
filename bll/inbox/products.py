@@ -199,11 +199,11 @@ def from_order(data) -> list[Piece]:
             if evidence.note_row(t):
                 continue
             s = sheets.get(int(t.get("task_sheet_id") or 0)) or {}
-            no = str(s.get("task_no") or "").strip()
+            # 2026-10-23：出处写「生产任务单 <订单号>（第 N 页）」，任务单号不再当号上屏
             out.append(Piece(name=str(s.get("product_name") or "").strip(), no=str(t.get("glass_no") or "").strip(),
                              width=_num_text(t.get("width_mm")), height=_num_text(t.get("height_mm")),
                              qty=_num_text(t.get("qty")), area="",
-                             source=f"任务单 {no}".strip(), file_id=s.get("file_id"), row=True))
+                             source=evidence.sheet_source(s), file_id=s.get("file_id"), row=True))
     for c in data.contracts or []:
         try:
             rows = json.loads(c.get("price_rows_json") or "[]")

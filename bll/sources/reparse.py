@@ -12,10 +12,11 @@
 1. **取件只走 `blobs.materialize`**（云端为真；还没上云而本机有本体的会先补传，同 `--apply`）。取不到照原话说。
 2. **扫描件与图片永远不自动解析入库**（CLAUDE.md「真实模型实测结论」：qwen-vl 会把供需方认反、编造公司名；
    `scanner.can_auto_parse` 守着）——如实说只留档案。Word 只登记全文，不解析成明细（同导入）。
-3. **合同挂哪一单由合同上的合同号说了算**（`importer.contract_order_id`，口径 5：挡住「甲客户的单上挂着乙客户的合同」）；
-   指定的那一单只在合同上没有合同号时用得上。结果里照「真正落到哪一单」说。
-4. 料单挂指定的那一单（没指定就照这份文件原来挂的）；任务单没指定时按任务单号采用 ERP 合同号
-   （`importer.adopt_order_for_sheet`，同导入）。改挂之后旧单下的陈行清掉（`drop_stale_bindings`），一份文件不在两张单上各算一次钱。
+3. **合同挂指定的那一单**（没指定就照这份文件原来挂的，都没有才另立一单——`importer.contract_order_id`）。
+   2026-10-23 起合同上的合同号彻底不读（用户「只用订单号」），原先「合同按合同上的合同号自己落单」那条口径作废。
+4. 料单挂指定的那一单（没指定就照这份文件原来挂的）；任务单没指定时按任务单号里的订单号挂单
+   （`importer.adopt_order_for_sheet`，同导入），指定了而那一单还没有订单号时按任务单上的号填上。
+   改挂之后旧单下的陈行清掉（`drop_stale_bindings`），一份文件不在两张单上各算一次钱。
 5. 存的那几步按 file_id 去重（`save_*` 的 replace），反复解析结果一样。
 6. 返回中文人话（铁律 6），写操作的结果会印在对话的确认卡上，按铁律 12 只说结果与原因。
 """
@@ -86,19 +87,19 @@ def drop_stale_bindings(conn, file_id: int, order_id) -> int:
 
 
 def _where(conn, order_id) -> str:
-    from bll.sources.importer import order_no_of
-
     if order_id is None:
         return "没挂到哪一单"
-    return f"挂在合同号「{order_no_of(conn, order_id) or '未提供'}」名下"
+    from bll.store.order_ops import order_said_of
+
+    return f"挂在{order_said_of(conn, order_id)}名下"
 
 
 def parse_registered(conn, file_id: int, *, order_id: int | None = None) -> ParseOutcome:
     """把库里第 `file_id` 份文件取回来解析入库。`order_id` = 指定挂哪一单（None = 照这份文件原来挂的）。"""
     from bll import readout
     from bll.ai.tools import name_of
-    from bll.sources.importer import (_adopt_enabled, adopt_order_for_sheet,  # noqa: PLC2701
-                                      contract_order_id, save_contract_pieces)
+    from bll.sources.importer import (_adopt_enabled, _fill_order_no_from_sheets,  # noqa: PLC2701
+                                      adopt_order_for_sheet, contract_order_id, save_contract_pieces)
     from bll.store import blobs, changelog, stores
 
     row = conn.execute("SELECT * FROM files WHERE id = ?", (int(file_id),)).fetchone()
@@ -125,7 +126,12 @@ def parse_registered(conn, file_id: int, *, order_id: int | None = None) -> Pars
     note = ""
     if doc_kind == "contract":
         was = row.get("order_id")
-        target, _said = contract_order_id(conn, path, parsed, target)
+        if target is None:
+            target, _said = contract_order_id(conn, path, parsed, None)
+        else:
+            stores.backfill_order(conn, int(target), customer=parsed.customer,
+                                  project_name=parsed.project_name, order_date=parsed.order_date,
+                                  delivery_date=parsed.delivery_date)
         if was != target:
             conn.execute("UPDATE files SET order_id = ? WHERE id = ?", (target, fid))
         drop_stale_bindings(conn, fid, target)
@@ -133,11 +139,9 @@ def parse_registered(conn, file_id: int, *, order_id: int | None = None) -> Pars
         pieces = save_contract_pieces(conn, path, fmt, target, fid)
         readout.save_readout(conn, fid, readout.contract_snapshot(parsed, piece_lines=pieces))
         drop_phantom_task_sheets(conn, fid)
-        what = f"合同「{parsed.contract_no or '未提供合同号'}」，价档 {len(parsed.price_rows)} 行"
+        what = f"合同，价档 {len(parsed.price_rows)} 行"
         if pieces:
             what += f"，逐片明细 {pieces} 行"
-        if order_id is not None and target != order_id:
-            note = "（合同按合同上的合同号落单，没有跟着指定的那一单走）"
         kind = "contract_pdf" if fmt.startswith("pdf") else "contract_xls"
     elif doc_kind == "material_list":
         if target != row.get("order_id"):
@@ -167,13 +171,17 @@ def parse_registered(conn, file_id: int, *, order_id: int | None = None) -> Pars
                     adopted.add(oid)
             stores.save_task_sheet(conn, ts, order_id=oid, file_id=fid)
         readout.save_readout(conn, fid, readout.task_sheet_snapshot(sheets))
+        if target is not None and not adopt:
+            filled = _fill_order_no_from_sheets(conn, target, sheets)
+            if filled:
+                note = f"（{filled.rstrip('。')}）"
         if target is None and len(adopted) == 1:
             target = next(iter(adopted))
         if target != row.get("order_id"):
             conn.execute("UPDATE files SET order_id = ? WHERE id = ?", (target, fid))
         what = f"生产任务单 {len(sheets)} 张"
         if len(adopted) > 1:
-            what += f"（按任务单号分到 {len(adopted)} 单）"
+            what += f"（按订单号分到 {len(adopted)} 单）"
         kind = "task_sheet_pdf"
     conn.execute("UPDATE files SET kind = ?, doc_kind = ?, parse_status = 'parsed' WHERE id = ?",
                  (kind, doc_kind, fid))

@@ -45,7 +45,7 @@
 用 ai 而非模块，模块只是辅助 ai。」
 
 - **右上角**：「刷新 / 订单云文件夹 / 看已忽略 / AI 核对」四颗键撤了，前三样收进一枚「···」
-  （`show_page_menu`：导入文件到这一单 / 刷新库里的核对结果 / 看已忽略的发现；没锁定合同号时
+  （`show_page_menu`：导入文件到这一单 / 刷新库里的核对结果 / 看已忽略的发现；没有当前单时
   导入那条置灰，2026-09-28 铁律 12 起灰着不说为什么）；「AI 核对」不再是一颗键，因为它成了缺省。
   原先留作别名的 `show_folder_menu()` 2026-10-04 第五波合并删了：没有 AI 工具、自检名单或 Win7 排查脚本
   按这个名字调，只剩两条用例（改调 `show_page_menu()`）。
@@ -1061,7 +1061,7 @@ class CheckActivity(PageActivity):
         # 一行走云端，三条挑文件的路全是在本机目录里翻，而真库 79 份文件里 78 份
         # 本机根本没有实体（都在 OSS 上）。别的路照旧留着，它们各有各的用处。
         act = menu.addAction("从这一单的文件里选（含云端）")
-        act.setEnabled(has_order)          # 没锁定合同号时灰着，不说为什么（铁律 12）
+        act.setEnabled(has_order)          # 没有当前单时灰着，不说为什么（铁律 12）
         act.triggered.connect(lambda _=False: self._pick_from_order_files(box))
         # 2026-09-15 删掉三条走本机归档目录的路（用户「所有链接本地盘的接口全都弃用」）：
         # 「从本机备份文件夹里选」「从已链接的客户文件夹里选」「在文件管理器里打开当前单文件夹」。
@@ -1130,11 +1130,15 @@ class CheckActivity(PageActivity):
                                        QListWidget, QVBoxLayout)
 
         ctx = self.order_context()
-        no = str(ctx.get("order_no") or "")
         if ctx.get("order_id") is None:
-            said = "还没锁定合同号。"
+            said = "没有当前单。"
             self._hint.setText(said)
             return said
+        from bll.store.order_ops import order_said
+
+        # 2026-10-23：这一单的叫法是订单号；没号用客户与项目认（订单号未提供）
+        who = order_said({"order_no": ctx.get("order_no"), "customer": ctx.get("customer"),
+                          "project_name": ctx.get("project")})
         rows, why = self.order_file_rows_or_why()
         if why:
             # 库没打开（多半是没登录）——这不是「没有文件」，是「看不到」，两句话不能混。
@@ -1142,7 +1146,7 @@ class CheckActivity(PageActivity):
             self._hint.setText(why)
             return why
         if not rows:
-            said = f"合同号「{no}」名下没有单据文件。"
+            said = f"{who}名下没有单据文件。"
             self._hint.setText(said)
             return said
         if not self._exec_dialogs:
@@ -1153,7 +1157,7 @@ class CheckActivity(PageActivity):
         v = QVBoxLayout(dlg)
         # 只摆数据：哪一单、几份（原先还有「可多选：」与「要从云端拉回来」的说明，铁律 12 删了；
         # 每一份在哪儿写在它自己那一行上）
-        v.addWidget(QLabel(f"合同号「{no}」名下 {len(rows)} 份"))
+        v.addWidget(QLabel(f"{who}名下 {len(rows)} 份"))
         lst = QListWidget()
         lst.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
         from activity.order_file_choices import choice_label
@@ -1412,7 +1416,7 @@ class CheckActivity(PageActivity):
     def show_page_menu(self):
         """右上角「···」：这一页不常点的三件事。返回菜单（自检闸门与用例查项目用）。
 
-        「导入文件到这一单…」没锁定合同号时置灰。导入走的仍是接单页那条路
+        「导入文件到这一单…」没有当前单时置灰。导入走的仍是接单页那条路
         （`import_paths`，导完自动重跑落到的那一单）。
         「看已忽略的发现」是可勾选的，勾的状态就是此刻显不显示已忽略（`_toggle_dismissed`）。
         2026-09-15 起没有别的条目：「从已链接的客户文件夹里选」「打开这一单的文件夹」都是
@@ -1463,10 +1467,9 @@ class CheckActivity(PageActivity):
 
         重跑是要紧的一步：补了件不重跑，界面上还是补件之前的发现，人会以为没修好。
 
-        **重跑的是文件真正落到的那一单**（2026-09-08 审出来的）：合同不认传进去的 order_id，
-        它按合同上的合同号自己找单（`importer._import_contract`，口径 5），而 ERPF 自建单的
-        单号是 JX / LS 号，与纸面合同号不是一个号段——所以导合同十有八九落在另一张单上。
-        照着当前单号盲目重跑，等于对一张什么都没收到的单跑核对，还报「补件成功」。
+        **重跑的是文件真正落到的那一单**（2026-09-08 审出来的）：原先合同不认传进去的 order_id，
+        按合同上的合同号自己找单，导合同十有八九落在另一张单上。2026-10-23 起纸面合同号不再读，合同落在
+        传进去的那一单（之前挂过别的单的照旧回那一单，`importer.contract_order_id`）；按落到的那一单重跑这条照留。
 
         2026-09-27 #13b：导入跑在 `activity/upload_tasks.UploadTask`（后台线程）上，字节进度交给
         底栏那枚环形进度（壳层注进来的 `progress_sink`），跑完 `_after_import` 收尾（汇总写进提示条 /
@@ -1478,13 +1481,12 @@ class CheckActivity(PageActivity):
         ctx = self.order_context()
         oid = ctx.get("order_id")
         if oid is None:
-            said = "还没锁定合同号，没有导入。"
+            said = "没有当前单，没有导入。"
             self._hint.setText(said)
             return said
         paths = [str(p) for p in (paths or [])]
         order_id = int(oid)
-        target = {"customer": str(ctx.get("customer") or ""), "order_id": order_id,
-                  "order_no": str(ctx.get("order_no") or "")}
+        target = {"customer": str(ctx.get("customer") or ""), "order_id": order_id}
         outcome: list = []
 
         def on_done(results, said, parsed_any):

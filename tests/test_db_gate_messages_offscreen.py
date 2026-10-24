@@ -304,7 +304,7 @@ def _orders_page_under_gate():
     page._confirm_dialogs = False                                  # noqa: SLF001
     page.refresh()
     assert page._db_why == REASON                                  # noqa: SLF001 - refresh 记原因
-    page._order_rows = [{"id": 1, "contract_no": "LS260915001"}]   # noqa: SLF001
+    page._order_rows = [{"id": 1, "order_no": "JX260915001"}]      # noqa: SLF001
     # 锁定一单：2026-09-28 起当前单 = 点进去的那个文件夹（`_folder_key`），单击选中不再算数
     page._folder_key = 1                                           # noqa: SLF001
     return page
@@ -320,7 +320,7 @@ def test_orders_page_lists_nothing_but_never_says_there_is_nothing(gate) -> None
 
     page._folder_key = None                                        # noqa: SLF001 - 没锁单才会去挑
     assert page._pick_target_order() == (None, False)              # noqa: SLF001
-    assert REASON in page._hint.text() and "新建合同号" not in page._hint.text()   # noqa: SLF001
+    assert REASON in page._hint.text() and "新建" not in page._hint.text()   # noqa: SLF001
 
     said = page.apply_params({})
     assert REASON in said and "库里没有单据" not in said
@@ -340,7 +340,7 @@ def test_orders_page_lists_nothing_but_never_says_there_is_nothing(gate) -> None
     ("sync_files_to_cloud", lambda p: (setattr(p, "_files", [{"id": 1, "file_name": "a.xls"}]),
                                        p.sync_files_to_cloud())[1]),
     ("_change_doc_kind", lambda p: p._change_doc_kind([{"id": 1}], "contract")),           # noqa: SLF001
-    ("set_doc_no", lambda p: p.set_doc_no("S001")),
+    ("rename_current_order", lambda p: p.rename_current_order("JX260915002")),   # 2026-10-23 原「填单据号」
     ("delete_current_order", lambda p: p.delete_current_order()),
     ("_delete_order_rows", lambda p: p._delete_order_rows([{"id": 1}])),                  # noqa: SLF001
     ("bind_files_to", lambda p: p.bind_files_to(1, [1])),
@@ -349,7 +349,7 @@ def test_orders_page_lists_nothing_but_never_says_there_is_nothing(gate) -> None
 ])
 def test_orders_page_slots_do_not_raise_and_say_why(gate, name, call) -> None:
     """A 类：这些槽原先 `db.connect()` 裸着，没登录时异常只进 stderr、按钮无声。现在不抛、原因上提示条，
-    也进返回值（`_change_doc_kind` / `set_doc_no` 是 AI 也走的路，模型要拿到原因）。"""
+    也进返回值（`_change_doc_kind` / 填订单号是 AI 也走的路，模型要拿到原因）。"""
     page = _orders_page_under_gate()
     said = call(page)
     assert isinstance(said, str) and REASON in said, (name, said)
@@ -357,13 +357,13 @@ def test_orders_page_slots_do_not_raise_and_say_why(gate, name, call) -> None:
 
 
 def test_orders_page_catches_before_opening_a_dialog(gate) -> None:
-    """「填单据号」是先查库再弹框：原先在弹出之前就抛，点了什么都不出现。
+    """「客户资料」是先查库再弹框：在弹出之前就连不上时说原因，不弹框、不抛。
     要在 `_exec_dialogs=True` 下验——接在弹框之前，所以弹框根本到不了。
-    （任务单表右键「移动」原先也在这里验，那张表 2026-10-04 D2 删了。）"""
+    （原先验的是「填单据号」那一扇，2026-10-23 随单据号弃用删了；任务单表右键「移动」那张表 2026-10-04 D2 删了。）"""
     page = _orders_page_under_gate()
     page._exec_dialogs = True                                      # noqa: SLF001
-    said = page.doc_no_dialog()
-    assert REASON in said and "没有指定单据号" not in said
+    said = page.customer_profile_dialog("甲公司")
+    assert REASON in said and "资料已打开" not in said
     assert REASON in page._hint.text()                             # noqa: SLF001
 
 

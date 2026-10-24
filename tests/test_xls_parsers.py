@@ -104,7 +104,7 @@ def test_noprice_matches_priced(priced, noprice):
 # ---------- 合同 ----------
 
 def test_contract_head(contract):
-    assert contract.contract_no == "20260814051-1"
+    assert not hasattr(contract, "contract_no")  # 2026-10-23：纸面合同号不读（用户「只用订单号」）
     assert contract.supplier == "锦绣前程玻璃有限责任公司"
     assert contract.customer == "山东冠鲁百川幕墙有限公司"
     assert contract.order_date == "2026-08-14"

@@ -60,18 +60,18 @@ def test_no_other_tool_deletes_business_data():
 
 
 def test_business_deletes_go_through_the_same_functions_as_the_buttons(tmp_path):
-    """删文件 / 删合同号走的是资源页按钮那两个函数；删合同号只删这一行、名下的东西解绑。"""
+    """删文件 / 删订单走的是资源页按钮那两个函数；删订单只删这一行、名下的东西解绑。"""
     conn = db.connect(str(tmp_path / "d.db"))
-    tools.TOOLS["create_order"].handler(conn, {"customer": "甲", "contract_no": "LS260101001"})
+    tools.TOOLS["create_order"].handler(conn, {"customer": "甲", "order_no": "JX260101001"})
     oid = conn.execute("SELECT id FROM orders").fetchone()[0]
     fid = conn.execute("INSERT INTO files(sha256, src_path, order_id) VALUES('x','a.xls',?)", (oid,)).lastrowid
     ml = conn.execute("INSERT INTO material_lists(file_id, order_id) VALUES(?, ?)", (fid, oid)).lastrowid
     conn.execute("INSERT INTO material_lines(material_list_id, glass_no) VALUES(?, 'G')", (ml,))
     conn.commit()
-    preview = tools.TOOLS["order_delete"].preview(conn, {"order_nos": ["LS260101001"]})
-    assert preview and preview[0].startswith("动的是：") and "LS260101001" in preview[0]
-    said = tools.TOOLS["order_delete"].handler(conn, {"order_nos": ["LS260101001"]})
-    assert said.startswith("已删除合同号「LS260101001」")
+    preview = tools.TOOLS["order_delete"].preview(conn, {"order_nos": ["JX260101001"]})
+    assert preview and preview[0].startswith("动的是：") and "JX260101001" in preview[0]
+    said = tools.TOOLS["order_delete"].handler(conn, {"order_nos": ["JX260101001"]})
+    assert said.startswith("已删除订单号「JX260101001」")
     assert conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 0
     assert conn.execute("SELECT order_id FROM files WHERE id=?", (fid,)).fetchone()[0] is None
     preview = tools.TOOLS["file_delete"].preview(conn, {"file_ids": [fid]})
@@ -107,24 +107,25 @@ def test_write_tools_never_shrink_business_tables(monkeypatch, tmp_path):
     monkeypatch.setattr(exports, "export_root", lambda: tmp_path / "exports")
     conn = db.connect(":memory:")
     tools.TOOLS["create_order"].handler(conn, {"customer": "甲"})
-    no = conn.execute("SELECT contract_no FROM orders").fetchone()[0]
+    oid = conn.execute("SELECT id FROM orders").fetchone()[0]      # 没有订单号的单（2026-10-23）：按 order_id 指
     fid = conn.execute("INSERT INTO files(sha256, src_path) VALUES('x','a.xls')").lastrowid
     ml = conn.execute("INSERT INTO material_lists(file_id) VALUES(?)", (fid,)).lastrowid
     conn.execute("INSERT INTO material_lines(material_list_id, glass_no) VALUES(?, 'G')", (ml,))
     tid = conn.execute("INSERT INTO task_sheets(task_no, customer, file_id) VALUES('T','甲',?)", (fid,)).lastrowid
     conn.execute("INSERT INTO task_lines(task_sheet_id, glass_no) VALUES(?, 'G')", (tid,))
-    conn.execute("INSERT INTO contracts(file_id, contract_no) VALUES(?, 'C')", (fid,))
+    conn.execute("INSERT INTO contracts(file_id) VALUES(?)", (fid,))
     conn.commit()
     before = _counts(conn)
 
     calls = [
-        ("assign_to_order", {"order_no": no, "kind": "file", "ids": [fid]}),
-        ("assign_to_order", {"order_no": no, "kind": "task_sheet", "ids": [tid]}),
+        ("assign_to_order", {"order_id": oid, "kind": "file", "ids": [fid]}),
+        ("assign_to_order", {"order_id": oid, "kind": "task_sheet", "ids": [tid]}),
         ("assign_to_order", {"kind": "file", "ids": [fid], "unbind": True}),
         ("add_chat_note", {"customer": "甲", "content": "要点", "sent_at": "2026-09-04 10:00"}),
-        ("assign_to_order", {"order_no": no, "kind": "chat_message", "ids": [1]}),
-        ("update_order_field", {"contract_no": no, "field": "project_name", "value": "P"}),
-        ("update_order_field", {"contract_no": no, "field": "order_date", "value": "2026-09-04"}),
+        ("assign_to_order", {"order_id": oid, "kind": "chat_message", "ids": [1]}),
+        ("update_order_field", {"order_id": oid, "field": "project_name", "value": "P"}),
+        ("update_order_field", {"order_id": oid, "field": "order_date", "value": "2026-09-04"}),
+        ("order_rename", {"order_id": oid, "new_no": "JX260904001"}),
         ("kb_page_propose", {"kind": "case", "title": "t", "body": "b"}),   # 原 kb_add（常用功能，2026-10-08 删了）
         ("update_customer_info", {"customer": "甲", "fields": {"contact": "张三", "mobile": "13800000000"}}),
     ]
@@ -139,8 +140,8 @@ def test_write_tools_never_shrink_business_tables(monkeypatch, tmp_path):
 
 def test_assign_requires_order_no_unless_unbind_and_validates():
     conn = db.connect(":memory:")
-    tools.TOOLS["create_order"].handler(conn, {"customer": "甲"})
-    no = conn.execute("SELECT contract_no FROM orders").fetchone()[0]
+    tools.TOOLS["create_order"].handler(conn, {"customer": "甲", "order_no": "JX260904001"})
+    no = conn.execute("SELECT order_no FROM orders").fetchone()[0]
     fid = conn.execute("INSERT INTO files(sha256, src_path) VALUES('x','a')").lastrowid
     conn.commit()
     said = tools.TOOLS["assign_to_order"].handler(conn, {"kind": "file", "ids": [fid]})
@@ -157,9 +158,13 @@ def test_assign_requires_order_no_unless_unbind_and_validates():
     assert conn.execute("SELECT sent_at FROM chat_messages").fetchone()[0] == "2026-09-04 08:05:00"
 
     assert "YYYY-MM-DD" in tools.TOOLS["update_order_field"].handler(
-        conn, {"contract_no": no, "field": "delivery_date", "value": "下周三"})
+        conn, {"order_no": no, "field": "delivery_date", "value": "下周三"})
     assert "不能改成空" in tools.TOOLS["update_order_field"].handler(
-        conn, {"contract_no": no, "field": "customer", "value": " "})
+        conn, {"order_no": no, "field": "customer", "value": " "})
+    said = tools.TOOLS["update_order_field"].handler(conn, {"order_no": no, "field": "project_name", "value": "一期"})
+    assert said == "订单号「JX260904001」的 project_name 已改为「一期」", said
+    assert "没有找到订单号「JX999999999」" in tools.TOOLS["update_order_field"].handler(
+        conn, {"order_no": "JX999999999", "field": "project_name", "value": "x"})
     conn.close()
 
 
@@ -169,19 +174,23 @@ def test_new_store_tools_are_write_tools_and_work(monkeypatch, tmp_path):
     assert "export_order_sheet" not in tools.TOOLS, "2026-09-05：文书由界面按大合同出，AI 只做体检与带路"
 
     conn = db.connect(":memory:")
+    # 没给订单号：空着、写「订单号未提供」，不出 LS 临时号（2026-10-23）；订单 id 照写，下一步按它点名
     said = tools.TOOLS["create_order"].handler(conn, {"customer": "甲", "project_name": "P"})
-    assert "已新建合同号" in said
-    no = conn.execute("SELECT contract_no FROM orders").fetchone()[0]
-    assert no in said
+    assert said.startswith("已新建订单") and "订单号未提供" in said and "订单 id=" in said, said
+    assert conn.execute("SELECT order_no FROM orders").fetchone()[0] == ""
+    said = tools.TOOLS["create_order"].handler(conn, {"customer": "甲", "project_name": "P", "order_no": "jx260904001"})
+    assert "订单号「JX260904001」" in said, said
+    no = "JX260904001"
     assert "客户名" in tools.TOOLS["create_order"].handler(conn, {"customer": ""})
-    assert "已存在" in tools.TOOLS["create_order"].handler(conn, {"customer": "甲", "contract_no": no})
+    assert "已经有一单" in tools.TOOLS["create_order"].handler(conn, {"customer": "甲", "order_no": no})
+    assert "不是订单号的形态" in tools.TOOLS["create_order"].handler(conn, {"customer": "甲", "order_no": "LS260904001"})
 
     fid = conn.execute("INSERT INTO files(sha256, src_path) VALUES('x','a.dwg')").lastrowid
     conn.commit()
     said = tools.TOOLS["assign_to_order"].handler(conn, {"order_no": no, "kind": "file", "ids": [fid]})
-    assert f"归到合同号「{no}」" in said
+    assert f"归到订单号「{no}」" in said
     assert conn.execute("SELECT order_id FROM files WHERE id=?", (fid,)).fetchone()[0] is not None
-    assert "没有找到合同号" in tools.TOOLS["assign_to_order"].handler(
+    assert "没有找到订单号" in tools.TOOLS["assign_to_order"].handler(
         conn, {"order_no": "没有", "kind": "file", "ids": [fid]})
     assert "kind" in tools.TOOLS["assign_to_order"].handler(conn, {"order_no": no, "kind": "x", "ids": [1]})
     assert "ids" in tools.TOOLS["assign_to_order"].handler(conn, {"order_no": no, "kind": "file", "ids": "1"})
@@ -195,7 +204,7 @@ def test_new_store_tools_are_write_tools_and_work(monkeypatch, tmp_path):
     monkeypatch.setattr(exports, "export_root", lambda: tmp_path / "exports")
     said = tools.TOOLS["order_export_readiness"].handler(conn, {"order_no": no})
     assert "还没有料单明细" in said            # 没明细 → 如实说
-    assert "没有找到合同号" in tools.TOOLS["order_export_readiness"].handler(conn, {"order_no": "zzz"})
+    assert "没有找到订单号" in tools.TOOLS["order_export_readiness"].handler(conn, {"order_no": "zzz"})
     assert not list((tmp_path / "exports").glob("*")) if (tmp_path / "exports").exists() else True
     conn.close()
 

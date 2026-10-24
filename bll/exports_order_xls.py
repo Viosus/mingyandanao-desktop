@@ -168,7 +168,7 @@ def render_order_sheet(data: dict, values: dict, *,
     body = sheet.build_body_rows(data)
     if not body:
         if not allow_empty:
-            raise ValueError("这个合同号名下既没有料单明细、也没有合同价档，"
+            raise ValueError("这一单名下既没有料单明细、也没有合同价档，"
                              "出不了逐片明细的订单。")
         missing.append("没有逐片明细，表体整个是空的——这一份只填了抬头那几格，"
                        "空着的格子一个都没有补。")
@@ -219,7 +219,7 @@ def render_order_sheet(data: dict, values: dict, *,
 
     if out_path is None:
         tag = safe_part(sheet.text_of(data.get("customer"))) or "未提供客户"
-        no = safe_part(sheet.text_of(data.get("contract_no"))) or "无合同号"
+        no = safe_part(sheet.text_of(data.get("contract_no"))) or "无订单号"
         out_path = _exports.export_root() / f"订单_{tag}_{no}_{clock.stamp()}.xlsx"
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)

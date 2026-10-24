@@ -218,7 +218,7 @@ class InboxResult:
     def followup_text(self) -> str:
         """复制追问清单：没收到 + 有冲突，一段能直接发出去的话。什么都不缺返回空串。"""
         o = self.order
-        head = " · ".join(x for x in (str(o.get("contract_no") or ""), str(o.get("project_name") or "")) if x)
+        head = " · ".join(x for x in (str(o.get("order_no") or ""), str(o.get("project_name") or "")) if x)
         missing = [r for r in self.items if r.counts_as_missing]
         # 重要的排前面、标出来（2026-10-14）：发给业务员的这一段，最要紧的那几项先补
         missing = [r for r in missing if r.spec.important] + [r for r in missing if not r.spec.important]

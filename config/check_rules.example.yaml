@@ -183,7 +183,7 @@ rules:
     severity: warning
     max_report: 60
 
-  # 客户 / 项目 / 合同号 / 供方 —— 先确认这两份单子是不是同一单
+  # 客户 / 项目 / 供方 —— 先确认这两份单子是不是同一单（合同号 2026-10-23 起不读、不比）
   box-head-diff:
     enabled: true
     severity: warning     # 客户名与项目名允许一边是另一边的开头（ERP 项目名字段会截断）

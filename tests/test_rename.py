@@ -118,7 +118,7 @@ def test_stable_identifiers_are_untouched() -> None:
     from bll.auth import company_provision, plant_provision, provision
     from bll.dwg import numbering_plan
     from bll.formats import pdf_cn
-    from bll.store import dbapi, order_ops
+    from bll.store import dbapi
     from bll.store.oss import OssConfig
 
     assert cfg._DEFAULT_DATA_ROOT == "D:/明之言ERPF系统_data"          # noqa: SLF001
@@ -126,7 +126,6 @@ def test_stable_identifiers_are_untouched() -> None:
     # ——缺省值只剩上面那一份，不许再长出第二份
     assert not hasattr(auth_service, "_DEFAULT_DATA_ROOT")
     assert dbapi.DEFAULT_PREFIX == "erpf_"
-    assert order_ops._NUMBER_LOCK == "erpf_assign_order_no", "新旧版本并存时要抢同一把锁"  # noqa: SLF001
     assert OssConfig.key_prefix == "erpf/blobs/"
     # 服务器私有目录的路径：登录那条路真正在取的是 `provision._BUNDLE`（2026-10-04 起各模块的
     # `_FETCH_PATH` 常量随单份取配置的老路删了，原先这里盯的是那几个没人用的常量）

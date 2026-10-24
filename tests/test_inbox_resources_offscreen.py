@@ -31,8 +31,8 @@ def page(monkeypatch, tmp_path):
     real = db_mod.connect
     monkeypatch.setattr(db_mod, "connect", lambda p=None: real(db_path))
     conn = real(db_path)
-    ids = {"A": add_order(conn, contract_no="JX-A", project="歇甲庄"),
-           "B": add_order(conn, contract_no="JX-B", project="项目二", customer="别家")}
+    ids = {"A": add_order(conn, order_no="JX-A", project="歇甲庄"),
+           "B": add_order(conn, order_no="JX-B", project="项目二", customer="别家")}
     cf = add_file(conn, ids["A"], "A合同.xls", doc_kind="contract")
     add_contract(conn, ids["A"], cf, requirements="1、精磨四边\n2、钢化打3C标+代码\n3、铁架裸片，自提")
     mf = add_file(conn, ids["A"], "A料单.xls", doc_kind="material_list")
@@ -70,7 +70,8 @@ def test_refresh_puts_a_chip_on_every_listed_card(page):
     assert a.status.startswith("缺 ") and a.status_level == "alarm"
     assert "收件：" in a.tooltip
     assert b.status == "未上传文件" and b.status_level == "warn"   # 什么都没放的那一单不数缺几项（2026-10-05）
-    assert len(a.copy_values) == 8                     # 「复制全部信息」那 8 格不带状态片
+    # 「复制全部信息」那几格不带状态片（2026-10-23 起 7 格：合同号 / 单据号并成一格订单号）
+    assert len(a.copy_values) == 7 and a.status not in a.copy_values
 
 
 def test_entering_the_folder_shows_the_inbox_tab(page):

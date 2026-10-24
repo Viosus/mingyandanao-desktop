@@ -47,20 +47,20 @@ def conn(tmp_path):
 
 # ---------------------------------------------------------------- 日期回填
 
-def test_upsert_order_fills_dates_on_create(conn):
-    oid = stores.upsert_order(conn, contract_no="HT001", customer="金昌达",
+def test_insert_order_fills_dates_on_create(conn):
+    oid = stores.insert_order(conn, customer="金昌达",
                               order_date="2026-08-17", delivery_date="2026-08-25")
     row = conn.execute("SELECT * FROM orders WHERE id = ?", (oid,)).fetchone()
     assert row["order_date"] == "2026-08-17" and row["delivery_date"] == "2026-08-25"
+    assert row["order_no"] == ""                  # 没有订单号就空着（2026-10-23 不再补 LS 临时号）
 
 
-def test_upsert_order_only_fills_blanks(conn):
+def test_backfill_order_only_fills_blanks(conn):
     """**只补空着的格**：人改过的、先导的单据填过的，不许被后导的一份覆盖。"""
-    oid = stores.upsert_order(conn, contract_no="HT001", customer="金昌达",
-                              order_date="2026-08-17", project_name="")
-    again = stores.upsert_order(conn, contract_no="HT001", customer="改成别的客户",
-                                order_date="2026-01-01", project_name="一期")
-    assert again == oid
+    oid = stores.insert_order(conn, customer="金昌达", order_date="2026-08-17", project_name="")
+    got = stores.backfill_order(conn, oid, customer="改成别的客户", order_date="2026-01-01",
+                                project_name="一期")
+    assert got == ["project_name"]
     row = conn.execute("SELECT * FROM orders WHERE id = ?", (oid,)).fetchone()
     assert row["order_date"] == "2026-08-17"      # 已有的没被覆盖
     assert row["customer"] == "金昌达"             # 同上
@@ -72,10 +72,11 @@ def test_upsert_order_only_fills_blanks(conn):
 def test_snapshot_keeps_raw_values_and_marks_blanks(conn):
     from schemas.order import Contract
 
-    c = Contract(contract_no="20260818051-1", customer="河北金昌达玻璃制品有限公司",
+    c = Contract(customer="河北金昌达玻璃制品有限公司",
                  pickup_method="自提", total_amount=93395.15, project_name="")
     snap = readout.contract_snapshot(c, piece_lines=3)
     fields = snap["fields"]
+    assert "contract_no" not in fields             # 合同上的合同号 2026-10-23 起不读
     # 原值一个字符不动；没读出来的是 None（**不是** 0、不是空串占位）
     assert fields["pickup_method"] == "自提"
     assert fields["total_amount"] == 93395.15
@@ -85,7 +86,7 @@ def test_snapshot_keeps_raw_values_and_marks_blanks(conn):
 
 def test_readout_lists_unparsed_files_with_the_reason(conn):
     """没解析的文件也要列出来，并说清**为什么**——这正是用户问的那句「为什么 AI 没有读」。"""
-    oid = stores.upsert_order(conn, contract_no="HT001", customer="金昌达")
+    oid = stores.insert_order(conn, customer="金昌达")
     conn.execute("INSERT INTO files(order_id, sha256, src_path, kind, doc_kind,"
                  " parse_status) VALUES(?,'a','D:/x/回传合同.pdf','pdf_scan','contract','registered')",
                  (oid,))
@@ -106,6 +107,23 @@ def test_importer_and_panel_say_the_same_thing_about_skipping():
 
     src = inspect_source(importer._register_only)     # noqa: SLF001
     assert "readout.skip_reason" in src
+
+
+def test_old_snapshots_hide_the_contract_number_and_show_order_numbers(conn):
+    """老快照里存着的合同号不再摆；老的「任务单号」摆成订单号（去掉分单序、去重）。"""
+    oid = stores.insert_order(conn, customer="金昌达")
+    for name, snap in (("合同.pdf", {"kind": "contract", "fields": {"contract_no": "HT001", "supplier": "锦绣前程"}}),
+                       ("任务单.pdf", {"kind": "task_sheet",
+                                     "fields": {"task_nos": ["JX260801004.1", "JX260801004.2"]}})):
+        conn.execute("INSERT INTO files(order_id, sha256, src_path, kind, doc_kind, parse_status, parsed_json)"
+                     " VALUES(?,?,?,'pdf_text','contract','parsed',?)",
+                     (oid, name, f"D:/x/{name}", json.dumps(snap, ensure_ascii=False)))
+    conn.commit()
+    rows = [dict(e["rows"]) for e in readout.order_readout(conn, oid)]
+    assert any(r.get("供方") == "锦绣前程" for r in rows)
+    assert not any("合同号" in r for r in rows)
+    assert any(r.get("订单号") == "JX260801004" for r in rows)
+    assert not any("任务单号" in r for r in rows)
 
 
 def inspect_source(fn) -> str:
@@ -143,7 +161,8 @@ def test_contract_pdf_reaches_the_form(conn, monkeypatch, tmp_path):
     # 合同上原词是「自提」，翻成表单选项「甲方自提」再预填（翻译表在 config/forms.yaml）——
     # 原词直接填会让 exports_contract 二选一时判错运输责任，见 test_exports_contract 那两条
     assert values["delivery_mode"] == "甲方自提"
-    assert values["contract_no"] == "20260818051-1"
+    # 合同上印的合同号 2026-10-23 起不读：哪一格都不许出现它
+    assert "20260818051-1" not in {str(v) for v in values.values()}
     # 合同上写 0 的定金按「不收定金」处理：留空，不填 0
     assert values["deposit_wan"] == ""
     # 合同上确实没有项目名称 → 如实空着，绝不编
@@ -161,8 +180,8 @@ def test_panel_shows_every_field_the_parser_read(conn, monkeypatch, tmp_path):
     entries = readout.order_readout(conn, res.order_id)
     assert len(entries) == 1 and entries[0]["parsed"]
     rows = dict(entries[0]["rows"])
-    # 合同号一个概念多种写法：这份读出来的 20260818051-1 就是合同号的一种
-    assert rows["合同号"] == "20260818051-1"
+    # 合同上印的合同号 2026-10-23 起不读、不摆
+    assert "合同号" not in rows
     assert rows["提货方式"] == "自提"
     assert rows["合计金额（元）"] == "93395.15"
     assert rows["项目名称"] == "未读出"        # 没读出来的照样列，不藏起来
@@ -193,7 +212,7 @@ def test_panel_is_collapsed_by_default_and_uses_words_not_icons():
     _app = QApplication.instance() or QApplication([])
     panel = ReadoutPanel([{"file_id": 1, "name": "合同.pdf", "kind": "加工承揽合同",
                            "fmt": "PDF（文字版）", "parsed": True, "reason": "",
-                           "rows": [("合同号", "HT001"), ("项目名称", "未读出")]}])
+                           "rows": [("供方", "锦绣前程"), ("项目名称", "未读出")]}])
     assert panel._body.isHidden()                  # noqa: SLF001
     assert panel._toggle.text() == "展开"           # noqa: SLF001
     panel._on_toggle()                             # noqa: SLF001
@@ -203,22 +222,21 @@ def test_panel_is_collapsed_by_default_and_uses_words_not_icons():
     from PySide6.QtWidgets import QLabel
 
     text = " ".join(w.text() for w in panel.findChildren(QLabel) if w.text())
-    assert "合同号：HT001" in text and "项目名称：未读出" in text
+    assert "供方：锦绣前程" in text and "项目名称：未读出" in text
 
 
 # ---------------------------------------------------------------- 提货方式的翻译（2026-09-08）
 
 def _contract_with_pickup(conn, word: str) -> int:
     """造一单：合同表一行 + 快照里写着某个提货方式。"""
-    oid = stores.upsert_order(conn, contract_no="HT-P", customer="金昌达")
+    oid = stores.insert_order(conn, customer="金昌达")
     fid = conn.execute("INSERT INTO files(order_id, sha256, src_path, kind, doc_kind,"
                        " parse_status, parsed_json) VALUES(?,?,?,'pdf_text','contract',"
                        "'parsed',?)",
                        (oid, f"p{word}", "D:/x/合同.pdf",
                         json.dumps({"kind": "contract", "fields": {"pickup_method": word}},
                                    ensure_ascii=False))).lastrowid
-    conn.execute("INSERT INTO contracts(order_id, file_id, contract_no) VALUES(?,?,'HT-P')",
-                 (oid, fid))
+    conn.execute("INSERT INTO contracts(order_id, file_id) VALUES(?,?)", (oid, fid))
     conn.commit()
     return oid
 
@@ -266,38 +284,27 @@ def test_delivery_mode_table_lives_in_config_not_in_code():
     assert set(table.values()) <= set(options), (set(table.values()), options)
 
 
-# ------------------------------------------------- 合同另落一单要如实说（2026-09-08 审出）
+# ------------------------------------------------- 合同落在哪一单要如实说（2026-09-08 审出）
 
 @pytest.mark.skipif(not CONTRACT_PDF.exists(), reason="samples 是真实客户数据，不进 git")
-def test_contract_landing_on_another_order_is_reported(conn, monkeypatch, tmp_path):
-    """合同按**合同上的合同号**挂单，不跟当前锁定的单号走——这一点必须如实说出来。
-
-    ERPF 自建单的 orders.contract_no 是 JX 采用号 / LS 临时号，与纸面合同号天然不是一个
-    号段，所以「先建单 → 再导合同」几乎每次都会另落一单（口径 5 有意为之：挡住
-    「甲客户的单上挂着乙客户的合同」）。原先汇总一律说「已归到单号 X 名下」，
-    等于报了个假位置：用户在 X 上核对、导出，什么都没有。
-    """
+def test_contract_goes_to_the_open_order_and_a_file_already_elsewhere_is_reported(conn, monkeypatch, tmp_path):
+    """2026-10-23 起合同上的合同号不读：导进眼前打开的那一单。这份文件之前挂过别的单时照旧挂在那一单
+    （重导幂等），这一点要如实说出来——原先汇总一律说「已归到 X 名下」，等于报了个假位置。"""
     from bll.sources import importer
 
     monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
-    oid = stores.upsert_order(conn, contract_no="LS260908001",
-                              customer="河北金昌达玻璃制品有限公司")
+    oid = stores.insert_order(conn, customer="河北金昌达玻璃制品有限公司")
     conn.commit()
     res, said, parsed_any = importer.import_paths(
-        conn, [str(CONTRACT_PDF)], customer="河北金昌达玻璃制品有限公司",
-        order_id=oid, order_no="LS260908001")
+        conn, [str(CONTRACT_PDF)], customer="河北金昌达玻璃制品有限公司", order_id=oid)
+    assert parsed_any and importer.landed_orders(res) == [oid]
+    assert "落到了另外的单上" not in said, said
 
-    landed = importer.landed_orders(res)
-    assert landed and landed != [oid], "合同确实另落了一单（口径 5），前提没变"
-    assert parsed_any
-    assert "落到了另外的合同号上" in said and "20260818051-1" in said, said
-    assert "归到合同号" in said            # 原来那句还在，只是后面补了实情
-
-    # 落对了的情况不加这句噪音
-    _res2, said2, _ = importer.import_paths(
-        conn, [str(CONTRACT_PDF)], customer="河北金昌达玻璃制品有限公司",
-        order_id=landed[0], order_no="20260818051-1")
-    assert "落到了另外的合同号上" not in said2, said2
+    other = stores.insert_order(conn, customer="别家")
+    conn.commit()
+    res2, said2, _ = importer.import_paths(conn, [str(CONTRACT_PDF)], order_id=other)
+    assert importer.landed_orders(res2) == [oid]
+    assert "落到了另外的单上" in said2, said2
 
 
 # ------------------------------------- 无合同号的合同怎么挂单（2026-09-08 用户拍板）
@@ -308,7 +315,7 @@ def _no_number_contract(tmp_path, name="无号合同.xls"):
 
     src = tmp_path / name
     src.write_bytes(b"pretend-a-contract" * 8)
-    c = Contract(contract_no="", customer="河北金昌达玻璃制品有限公司",
+    c = Contract(customer="河北金昌达玻璃制品有限公司",
                  order_date="2026-08-17", delivery_date="2026-08-25",
                  price_rows=[ContractPriceRow(product_config="10mm钢化", area_m2=12.7,
                                               unit_price=610.0, amount=7737.97)])
@@ -327,6 +334,7 @@ def test_no_number_contract_reimport_is_idempotent(conn, monkeypatch, tmp_path):
     落在一张没有任何文件的空壳单上**，带着文件的那张单挂的却是第一次导入的旧数据。
     根因两处：upsert_order 的「找已有单」被 `if contract_no:` 整段包住，无号直接 INSERT；
     save_contract 的去重也是 `if replace and c.contract_no:`，无号一行都不判重。
+    （2026-10-23 起合同号一律不读，这条路就是唯一的路。）
     """
     from bll.sources import importer
 
@@ -339,11 +347,11 @@ def test_no_number_contract_reimport_is_idempotent(conn, monkeypatch, tmp_path):
 
 
 def test_no_number_contract_uses_the_locked_order(conn, monkeypatch, tmp_path):
-    """没有合同号时用界面锁定的那一单，不另立门户（用户拍板「认文件 + 认当前单」）。"""
+    """用界面锁定的那一单，不另立门户（用户拍板「认文件 + 认当前单」）。"""
     from bll.sources import importer
 
     monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
-    oid = stores.upsert_order(conn, contract_no="LS260908001", customer="河北金昌达玻璃制品有限公司")
+    oid = stores.insert_order(conn, customer="河北金昌达玻璃制品有限公司")
     conn.commit()
     src, c = _no_number_contract(tmp_path)
     res = importer._import_contract(conn, src, "xls", None, contract=c, order_id=oid)  # noqa: SLF001
@@ -355,31 +363,32 @@ def test_no_number_contract_uses_the_locked_order(conn, monkeypatch, tmp_path):
 
 
 def test_no_number_and_no_locked_order_says_it_made_a_new_one(conn, monkeypatch, tmp_path):
-    """既没号又没锁单时才新建，并**如实说**已另立一单（铁律 3，别让人以为归到某处了）。"""
+    """没挂过、又没锁单时才新建，并**如实说**已另立一单（铁律 3，别让人以为归到某处了）。"""
     from bll.sources import importer
 
     monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
     src, c = _no_number_contract(tmp_path)
     res = importer._import_contract(conn, src, "xls", None, contract=c)   # noqa: SLF001
-    assert "没有合同号" in res.message and "另立一单" in res.message
+    assert "另立一单" in res.message and "订单号未提供" in res.message
+    assert conn.execute("SELECT order_no FROM orders WHERE id = ?", (res.order_id,)).fetchone()[0] == ""
 
 
-def test_numbered_contract_still_ignores_the_locked_order(conn, monkeypatch, tmp_path):
-    """**有号的合同行为一个字不变**：号说了算，不跟锁定的单号走（口径 5 不动）。"""
+def test_a_printed_contract_number_no_longer_moves_the_contract(conn, monkeypatch, tmp_path):
+    """2026-10-23 用户「只用订单号」：合同上印着合同号也不读，跟着锁定的那一单走（原先的口径 5 作废）。"""
     from schemas.order import Contract, ContractPriceRow
     from bll.sources import importer
 
     monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
-    oid = stores.upsert_order(conn, contract_no="LS260908001", customer="金昌达")
+    oid = stores.insert_order(conn, customer="金昌达")
     conn.commit()
     src = tmp_path / "有号合同.xls"
     src.write_bytes(b"y" * 64)
-    c = Contract(contract_no="20260818051-1", customer="河北金昌达玻璃制品有限公司",
+    c = Contract(customer="河北金昌达玻璃制品有限公司",
                  price_rows=[ContractPriceRow(product_config="10mm钢化")])
     res = importer._import_contract(conn, src, "xls", None, contract=c, order_id=oid)  # noqa: SLF001
-    assert res.order_id != oid
-    assert conn.execute("SELECT contract_no FROM orders WHERE id = ?",
-                        (res.order_id,)).fetchone()["contract_no"] == "20260818051-1"
+    assert res.order_id == oid
+    assert _counts(conn)["orders"] == 1
+    assert conn.execute("SELECT contract_no FROM contracts").fetchone()[0] == ""
 
 
 def test_backfill_never_overwrites_what_a_person_changed(conn, monkeypatch, tmp_path):
@@ -387,8 +396,7 @@ def test_backfill_never_overwrites_what_a_person_changed(conn, monkeypatch, tmp_
     from bll.sources import importer
 
     monkeypatch.setattr(importer, "_archive_root", lambda: tmp_path / "archive")
-    oid = stores.upsert_order(conn, contract_no="LS260908001", customer="人改过的客户名",
-                              delivery_date="2026-12-31")
+    oid = stores.insert_order(conn, customer="人改过的客户名", delivery_date="2026-12-31")
     conn.commit()
     src, c = _no_number_contract(tmp_path)
     importer._import_contract(conn, src, "xls", None, contract=c, order_id=oid)  # noqa: SLF001

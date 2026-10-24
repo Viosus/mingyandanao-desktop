@@ -33,7 +33,7 @@ def conn(tmp_path):
 
 def _order(conn, customer: str = "山东冠鲁") -> int:
     cur = conn.execute(
-        "INSERT INTO orders(contract_no, customer) VALUES('HT001', ?)", (customer,))
+        "INSERT INTO orders(order_no, customer) VALUES('JX260801001', ?)", (customer,))
     oid = int(cur.lastrowid)
     conn.execute("INSERT INTO material_lists(order_id, project_name) VALUES(?, '歇甲庄')",
                  (oid,))

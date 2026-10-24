@@ -2,7 +2,7 @@
 
 口径（贴着数据的现实长，2026-08-29）：订单页表格里列的是**生产任务单**
 （task_sheets，380 张来自 77 个客户），「筛选订单」= 在任务单清单上按
-客户 / 任务单号 / 项目 / 业务员 / 质量等级 / 制单日期过滤。筛选永远走
+客户 / 项目 / 业务员 / 质量等级 / 制单日期过滤。筛选永远走
 参数化 SQL，绝不把用户输入拼进 SQL 字符串（规则 > AI，铁律 1）。
 
 库侧索引在 `bll/store/db.py` 的 `_INDEXES`（task_sheets 的 customer / salesman /
@@ -15,8 +15,12 @@ order_date / project_name / quality_grade，连 task_no 共六列），每次 co
 --------------------------------
 接单页的检索栏升级为**三个页签共用**的全局条件：`LedgerFilter` 是解析后的条件对象，
 `resolve_filters()` 把检索栏的原始文本解析一次（客户全名精确命中 → 展开成标准名 + 简称 +
-别名；单号文本 → LIKE 命中的 order_id 集；日期格式校验），台账、文件、沟通记录三路
-都吃它。「当前单」= 单号框**精确**等于某个 contract_no（接单页自己判，本模块只给集合）。
+别名；订单号文本 → LIKE 命中的 order_id 集；日期格式校验），台账、文件、沟通记录三路
+都吃它。「当前单」= 订单号框**精确**等于某一单的 order_no（资源页自己判，本模块只给集合）。
+
+2026-10-23 只用订单号（用户「把现有结构里的合同号和任务单号都弃用，只用订单号」）：检索栏的「任务单号」
+那一格删了（`task_no` 条件随之拿掉），订单号框只认 `orders.order_no`（原先还认单据号）。关键词检索任务单时
+任务单号那一列照旧在检索面里——那是任务单上印的字，里面带着订单号。
 """
 
 from __future__ import annotations
@@ -36,7 +40,6 @@ _KEYWORD_COLUMNS = ("task_no", "customer", "project_name", "product_name", "sale
 #: 各筛选条件的界面叫法（describe_filters 的人话翻译用；顺序即展示顺序）。
 _FILTER_ZH = (
     ("customer", "客户"),
-    ("task_no", "任务单号"),
     ("project_name", "项目"),
     ("salesman", "业务员"),
     ("quality_grade", "质量等级"),
@@ -53,7 +56,6 @@ def _clean(value) -> str:
 def build_task_sheet_where(
     *,
     customer: str = "",
-    task_no: str = "",
     project_name: str = "",
     salesman: str = "",
     quality_grade: str = "",
@@ -69,14 +71,14 @@ def build_task_sheet_where(
 
     `customer` 是筛选栏手填的**包含**匹配；`customer_names` 是客户全名精确命中后展开的
     **精确**名单（标准名 + 简称 + 别名，2026-09-04），两者可叠加。
-    `order_id` 只看某一单；`order_ids` 是单号框 LIKE 命中的 id 集（2026-09-05），
+    `order_id` 只看某一单；`order_ids` 是订单号框 LIKE 命中的 id 集（2026-09-05），
     **空集 = 一个都不中 → 恒假**（不是「不筛」，不能把没命中偷换成全量）。
     """
     conds: list[str] = []
     params: list = []
 
     # 只看已确认文件夹的账号（2026-10-20，bll/auth/limits.py）：只看挂在已确认的单上的任务单。
-    # 资源页按任务单号 / 业务员筛文件夹、关键词定位、导出台账、AI 查任务单都走这一份 WHERE
+    # 资源页按业务员筛文件夹、关键词定位、导出台账、AI 查任务单都走这一份 WHERE
     from bll.auth import limits
 
     if limits.confirmed_only():
@@ -102,7 +104,6 @@ def build_task_sheet_where(
 
     for column, value in (
         ("customer", customer),
-        ("task_no", task_no),
         ("project_name", project_name),
         ("salesman", salesman),
     ):
@@ -196,7 +197,7 @@ def describe_filters(**filters) -> str:
         bits.append(f"客户「{_clean(names[0])}」")       # 第一个是用户选中的那个名字
     order_no = _clean(filters.get("order_no", ""))
     if order_no:
-        bits.append(f"合同号「{order_no}」")
+        bits.append(f"订单号「{order_no}」")
     for key, zh in _FILTER_ZH:
         v = _clean(filters.get(key, ""))
         if v:
@@ -206,7 +207,7 @@ def describe_filters(**filters) -> str:
 
 # ---------------------------------------------------------------- 全局检索条件（2026-09-05）
 
-_SHEET_ONLY_KEYS = ("task_no", "project_name", "salesman", "quality_grade")
+_SHEET_ONLY_KEYS = ("project_name", "salesman", "quality_grade")
 
 
 @dataclass(frozen=True)
@@ -215,9 +216,8 @@ class LedgerFilter:
 
     customer: str = ""                           # 手填客户文本（包含匹配）；精确命中时为空
     customer_names: tuple[str, ...] = ()         # 精确命中：标准名 + 简称 + 别名（第一个是用户填的）
-    order_no: str = ""                           # 单号框原文（描述与「当前单」判定用）
-    order_ids: tuple[int, ...] | None = None     # 单号框 LIKE 命中的 order_id；None = 没填单号
-    task_no: str = ""
+    order_no: str = ""                           # 订单号框原文（描述与「当前单」判定用）
+    order_ids: tuple[int, ...] | None = None     # 订单号框 LIKE 命中的 order_id；None = 没填订单号
     project_name: str = ""
     salesman: str = ""
     quality_grade: str = ""
@@ -228,14 +228,14 @@ class LedgerFilter:
         """给 build_task_sheet_where / filter_task_sheets 的关键字参数（台账口径：日期 = 制单日期）。"""
         return {
             "customer": self.customer, "customer_names": self.customer_names,
-            "order_ids": self.order_ids, "task_no": self.task_no,
+            "order_ids": self.order_ids,
             "project_name": self.project_name, "salesman": self.salesman,
             "quality_grade": self.quality_grade, "date_from": self.date_from,
             "date_to": self.date_to,
         }
 
     def sheet_only_where(self) -> tuple[str, list]:
-        """只含任务单专有条件（任务单号 / 项目 / 业务员 / 等级）的 WHERE——文件与沟通记录
+        """只含任务单专有条件（项目 / 业务员 / 等级）的 WHERE——文件与沟通记录
         经 task_sheets 反查时用；日期不在其中（那两路按各自的时间列筛）。"""
         return build_task_sheet_where(**{k: getattr(self, k) for k in _SHEET_ONLY_KEYS})
 
@@ -248,7 +248,7 @@ class LedgerFilter:
 
     def describe(self) -> str:
         return describe_filters(customer=self.customer, customer_names=self.customer_names,
-                                order_no=self.order_no, task_no=self.task_no,
+                                order_no=self.order_no,
                                 project_name=self.project_name, salesman=self.salesman,
                                 quality_grade=self.quality_grade, date_from=self.date_from,
                                 date_to=self.date_to)
@@ -259,7 +259,8 @@ def resolve_filters(conn: sqlite3.Connection, **raw) -> LedgerFilter:
 
     - 客户文本**精确**等于某客户的标准名 / 简称 / 别名，或等于单据里出现过的客户名
       → 展开成精确名单；否则按包含匹配（LIKE）。
-    - 单号文本 → `contract_no LIKE %文本%` 命中的 order_id 集合（可能是空集 = 一个不中）。
+    - 订单号文本 → `order_no LIKE %文本%` 命中的 order_id 集合（可能是空集 = 一个不中）。
+      文本先折过（`order_ops.normalize_order_no`：去空白、大写、带分单序的 `JX…​.1` 只留订单号）。
     """
     for key, zh in (("date_from", "制单日期从"), ("date_to", "制单日期到")):
         v = _clean(raw.get(key, ""))
@@ -278,17 +279,17 @@ def resolve_filters(conn: sqlite3.Connection, **raw) -> LedgerFilter:
     order_no = _clean(raw.get("order_no", ""))
     order_ids: tuple[int, ...] | None = None
     if order_no:
-        # 单号框同时认「单号」与「单据号」（2026-09-07：单据号与单号一一对应、对应整个文件夹，
-        # 拿着 S 打头的单据号也要能找到那一单）
         from bll.auth import limits   # 只看已确认文件夹的账号（2026-10-20）：别的状态的单不进这一组
+        from bll.store.order_ops import normalize_order_no
 
+        wanted = normalize_order_no(order_no)
         order_ids = tuple(int(r[0]) for r in conn.execute(
-            "SELECT id FROM orders WHERE (contract_no LIKE ? OR doc_no LIKE ?)" + limits.order_clause()
-            + " ORDER BY id", (f"%{order_no}%", f"%{order_no}%")))
+            "SELECT id FROM orders WHERE order_no LIKE ?" + limits.order_clause()
+            + " ORDER BY id", (f"%{wanted}%",)))
 
     return LedgerFilter(
         customer=customer, customer_names=names, order_no=order_no, order_ids=order_ids,
-        task_no=_clean(raw.get("task_no", "")), project_name=_clean(raw.get("project_name", "")),
+        project_name=_clean(raw.get("project_name", "")),
         salesman=_clean(raw.get("salesman", "")), quality_grade=_clean(raw.get("quality_grade", "")),
         date_from=_clean(raw.get("date_from", "")), date_to=_clean(raw.get("date_to", "")),
     )

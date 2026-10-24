@@ -34,7 +34,7 @@ def _use_temp_db(monkeypatch, tmp_path):
     db_path = str(tmp_path / "w04.db")
     db_mod.connect(db_path).close()
     conn = db_mod.connect(db_path)
-    conn.execute("INSERT INTO orders(contract_no, customer, project_name, source) "
+    conn.execute("INSERT INTO orders(order_no, customer, project_name, source) "
                  "VALUES('JX260801001', '演示客户', '演示项目', 'lkd')")
     conn.commit()
     conn.close()
@@ -185,7 +185,7 @@ def test_rerun_requested_while_running_runs_once_more_with_fresh_data(monkeypatc
     try:
         win._request_stage_refresh()                                    # noqa: SLF001
         conn = db.connect()
-        conn.execute("INSERT INTO orders(contract_no, customer, project_name, source) "
+        conn.execute("INSERT INTO orders(order_no, customer, project_name, source) "
                      "VALUES('JX260801002', '演示客户', '演示项目', 'lkd')")
         conn.commit()
         conn.close()

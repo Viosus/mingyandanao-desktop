@@ -17,7 +17,7 @@
 「订单文件夹」那一块（2026-09-24 改版第六步，照得到1 的「笔记列表 3 刷新 …… 筛选 排序」那一行）：
 - **数据不是首页的**：壳层把资源页的 `FolderFeed`（`activity/orders_feed.py`）交过来
   （`bind_folder_feed`），网格直接用它的**模型**——首页与资源页列的是同一份（同一个筛选、
-  同一个排序）。当前单只有资源页一个主人（资源页里点进去的那个文件夹，或检索栏里填了完整合同号
+  同一个排序）。当前单只有资源页一个主人（资源页里点进去的那个文件夹，或检索栏里填了完整订单号
   的那一单），首页只照 `feed.state()` 把它说出来。
 - **单击只改选中的样子**（2026-09-28 用户「单击一个文件夹后台不应该有任何的计算和操作……正如你
   单击 windows 资源管理器里的任意一个文件夹一样」）：原先首页单击一张卡片 / 一行要请资源页换当前单
@@ -372,8 +372,8 @@ class HomeActivity(PageDragFeedback, PageActivity):
         table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         table.horizontalHeader().setStretchLastSection(True)
-        # 关键列按表头名认（它的列来自 feed.row_columns()）：合同号 / 单据号 / 客户名称封 480、其余 320
-        table.set_key_columns("合同号", "单据号", "客户名称")
+        # 关键列按表头名认（它的列来自 feed.row_columns()）：订单号 / 客户名称封 480、其余 320
+        table.set_key_columns("订单号", "客户名称")
         table.setAcceptDrops(False)
         table.viewport().setAcceptDrops(False)
         table.setMinimumHeight(self._grid.minimumHeight())
@@ -521,7 +521,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
         self._listed = True
         self._sync_from_feed()
         if self._notice_pending and not self._feed_state().get("listing"):
-            # 首页发起的那一趟列完了（W13）：资源页攒下的那句话（补了临时号、检索栏写错）由首页说出来
+            # 首页发起的那一趟列完了（W13）：资源页攒下的那句话（检索栏写错、开着的文件夹被筛掉了）由首页说出来
             self._notice_pending = False
             notice = self._take_notice()
             if notice:
@@ -599,8 +599,8 @@ class HomeActivity(PageDragFeedback, PageActivity):
             self._say("清除筛选时出了错。")
             return
         self._sync_from_feed()
-        # 清筛选会让资源页整页重列，重列时可能自动补了临时号：补号要如实报（2026-09-11），
-        # 那句话由发起的这一页说出来（同 refresh）——不取走的话下一次列就被冲掉了
+        # 清筛选会让资源页整页重列，重列时攒下的那句话（开着的文件夹被筛掉了……）由发起的这一页说出来
+        # （同 refresh）——不取走的话下一次列就被冲掉了。2026-10-23 之前这里还有「自动补了临时号」那一句
         notice = self._take_notice()
         if notice:
             self._say(notice)
@@ -894,8 +894,8 @@ class HomeActivity(PageDragFeedback, PageActivity):
         `("picked", id)` 挑了一单；`("skip", None)` 点了「不选文件夹」；`("cancel", None)` 取消或挑不了
         （原因见 `last_pick_note`）。2026-10-07 首页「导出合同」「图纸信息提取」两张卡共用。
 
-        返回 id 不返回合同号（2026-09-24 对抗式复核 #2 / #7）：合同号可能是空的、可能重、可能刚换过，
-        按号交接会认错单；挑中一张没有合同号的单也不许说成「没有选订单」。
+        返回 id 不返回号（2026-09-24 对抗式复核 #2 / #7）：订单号可能是空的、可能刚换过，
+        按号交接会认错单；挑中一张没有订单号的单也不许说成「没有选订单」。
         资源页里正开着的那一单（壳层给的当前单）先高亮着。离屏 / 测试不弹窗：有当前单就当挑了它，没有就当不选。
         """
         self._pick_note = ""

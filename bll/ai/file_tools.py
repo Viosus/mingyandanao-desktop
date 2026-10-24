@@ -264,6 +264,24 @@ def _clamp0(value) -> int:
 
 # ---------------------------------------------------------------- 转格式
 
+def _order_no_of_files(conn: sqlite3.Connection, ids) -> str:
+    """这几份文件挂着的那一单的订单号：都挂在同一单、那一单有订单号才给，别的情况空串。"""
+    from bll.store.order_ops import order_no_of
+
+    if conn is None:
+        return ""
+    oids = set()
+    for fid in ids or ():
+        try:
+            row = conn.execute("SELECT order_id FROM files WHERE id = ?", (int(fid),)).fetchone()
+        except (TypeError, ValueError):
+            return ""
+        oids.add(row["order_id"] if row is not None else None)
+    if len(oids) != 1 or None in oids:
+        return ""
+    return order_no_of(conn, next(iter(oids)))
+
+
 def convert_file(conn: sqlite3.Connection, args: dict, ctx) -> str:
     """把一份 / 几份文件转成另一种格式（**写操作**：落文件、登记档案、上云）。
 
@@ -322,10 +340,12 @@ def convert_file(conn: sqlite3.Connection, args: dict, ctx) -> str:
         if target != "excel":
             return (f"《{_layout_title(layout)}》是照厂里那份真模板填出来的，模板本身就是 Excel，"
                     f"出不了{TARGETS[target]}。要这一种版式就把 target 改成 excel。")
-        # 几份委外单一起转时一份委外单出一份（2026-10-16 用户拍板，`any_export.export_docs_with_layout`）
+        # 几份委外单一起转时一份委外单出一份（2026-10-16 用户拍板，`any_export.export_docs_with_layout`）。
+        # 合同上「合同号」那一格由程序填这几份文件所在那一单的订单号（2026-10-23 只用订单号；几份不在同一单、
+        # 没挂单、那一单还没有订单号都空着）
         docs = any_export.export_docs_with_layout(
             paths, layout_key=layout, conn=conn, out_path=out_path, should_stop=stop,
-            notes=notes)
+            notes=notes, order_no=_order_no_of_files(conn, ids))
         if len(docs) > 1:
             return _offer_many(conn, ctx, got, docs)
         path, said = docs[0]
@@ -625,9 +645,10 @@ def recent_files(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
     """最近登记进库的文件（只读）：给模型 file_id。
 
     为什么要有这一条：用户把一份合同**拖进对话**、点了「解析入库 / 只登记档案」之后，
-    那份文件就有了 file_id，但模型无从得知——`order_files` 要先有合同号，而刚拖进来的
+    那份文件就有了 file_id，但模型无从得知——`order_files` 要先指一单，而刚拖进来的
     文件多半还没挂到任何一单上。没有这条，用户说「把刚才那份转成订单」时模型只能猜。
     """
+    from bll.ai.library_tools import _where_of  # noqa: PLC2701 - 「挂在哪一单」的写法只此一份
     from bll.ai.tools import name_of
     from bll.store.customer_overview import doc_kind_zh
 
@@ -641,7 +662,7 @@ def recent_files(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
     seen, seen_params = visible_files_cond("f")
     rows = [dict(r) for r in conn.execute(
         "SELECT f.id, f.src_path, f.archive_path, f.oss_key, f.doc_kind, f.created_at,"
-        " o.contract_no FROM files f LEFT JOIN orders o ON o.id = f.order_id"
+        " o.id AS oid, o.order_no FROM files f LEFT JOIN orders o ON o.id = f.order_id"
         + (f" WHERE {seen}" if seen else "")
         + " ORDER BY f.id DESC LIMIT ?", (*seen_params, limit))]
     if not rows and not session_ids:
@@ -653,7 +674,7 @@ def recent_files(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
         return {"file_id": int(r["id"]), "文件名": name or "（无文件名）",
                 "单据类型": doc_kind_zh(r.get("doc_kind")),
                 "登记时间": r.get("created_at") or "未提供",
-                "挂在哪一单": r.get("contract_no") or "还没挂单"}
+                "挂在哪一单": _where_of(r)}
 
     out = [_row(r) for r in rows if int(r["id"]) not in session_ids]
     payload: dict = {"说明": f"库里最近登记的 {len(out)} 份文件，新的排在前面。"
@@ -665,7 +686,7 @@ def recent_files(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
         marks = ",".join("?" for _ in session_ids)
         got = {int(r["id"]): dict(r) for r in conn.execute(
             "SELECT f.id, f.src_path, f.archive_path, f.oss_key, f.doc_kind, f.created_at,"
-            f" o.contract_no FROM files f LEFT JOIN orders o ON o.id = f.order_id"
+            f" o.id AS oid, o.order_no FROM files f LEFT JOIN orders o ON o.id = f.order_id"
             f" WHERE f.id IN ({marks})", tuple(session_ids))}
 
         def _listed(ids):

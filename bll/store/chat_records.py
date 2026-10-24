@@ -7,7 +7,7 @@
 
 现在谁在用（2026-10-04 卡顿与瘦身第五波核过，2026-10-05 收尾再核一遍）：
 - 明言AI 的「记沟通要点」（`bll/ai/tools._add_chat_note` → `add_message`，时间先过 `normalize_stamp`）；
-- 明言AI 的「归到合同号」（`bll/store/order_ops.bind_chat_messages`，直接改表）；
+- 明言AI 的「归到哪一单」（`bll/store/order_ops.bind_chat_messages`，直接改表）；
 - （原先还有若依 CRM 跟进记录的只读镜像 `bll/erp_link/follow_ups.py`，自己写表，`source='crm_follow_up'`；
   2026-10-14 随若依弃用删了，已经镜像进来的老行照常显示。）
 

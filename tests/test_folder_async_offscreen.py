@@ -41,7 +41,7 @@ def _seed(db_path: str) -> dict:
     for key, no, customer, project in (("A", "JX-A", "山东冠鲁玻璃", "歇甲庄"),
                                        ("B", "JX-B", "别家", "项目二")):
         ids[key] = conn.execute(
-            "INSERT INTO orders(contract_no, customer, project_name, order_date) VALUES(?,?,?,?)",
+            "INSERT INTO orders(order_no, customer, project_name, order_date) VALUES(?,?,?,?)",
             (no, customer, project, "2026-09-10")).lastrowid
     for key, name, order_key, kind in (("a1", "A的合同.pdf", "A", "contract"),
                                        ("a2", "A的料单.xls", "A", "material_list"),
@@ -147,7 +147,7 @@ def test_double_click_returns_at_once_with_spinner_and_files_greyed(monkeypatch,
         took = time.perf_counter() - t0
         assert took < 0.05, f"双击在界面线程上花了 {took * 1000:.1f} 毫秒"
         assert gui_connects == [], "双击那一下界面线程上不连库"
-        assert said == "正在打开合同号「JX-A」的文件夹", said
+        assert said == "正在打开订单号「JX-A」的文件夹", said
         assert "份文件" not in said, "文件还没到，不许报份数"
         assert page.folder_key() == ids["A"] and page.current_section() == "files"
         assert folder_loading(page)
@@ -161,7 +161,7 @@ def test_double_click_returns_at_once_with_spinner_and_files_greyed(monkeypatch,
         _settle()
         assert page.folder_key() == ids["A"]
         assert _file_ids(page) == {ids["a1"], ids["a2"]}
-        assert page._hint.text() == "已打开合同号「JX-A」的文件夹，2 份文件。"  # noqa: SLF001
+        assert page._hint.text() == "已打开订单号「JX-A」的文件夹，2 份文件。"  # noqa: SLF001
         assert page._folder_spinner.isHidden()                              # noqa: SLF001
         assert all(b.isEnabled() for b in page._files_buttons)              # noqa: SLF001
         assert "当前单「JX-A」" in page._summary_title.text()               # noqa: SLF001
@@ -201,7 +201,7 @@ def test_a_superseded_open_is_dropped(monkeypatch, tmp_path) -> None:
         _settle()
         assert applied == [ids["B"]], applied
         assert _file_ids(page) == {ids["b1"]}, "A 那一趟晚到了，A 的文件不许摆在 B 名下"
-        assert page._hint.text() == "已打开合同号「JX-B」的文件夹，1 份文件。"  # noqa: SLF001
+        assert page._hint.text() == "已打开订单号「JX-B」的文件夹，1 份文件。"  # noqa: SLF001
         assert rechecks == [ids["B"]]
     finally:
         _settle()
@@ -388,7 +388,9 @@ def test_a_stale_listing_is_dropped(monkeypatch, tmp_path) -> None:
         orders.deleteLater()
 
 
-def test_home_listing_says_the_numbering_notice_when_it_lands(monkeypatch, tmp_path) -> None:
+def test_home_listing_leaves_a_numberless_order_blank_and_says_nothing(monkeypatch, tmp_path) -> None:
+    """2026-10-23 只用订单号：首页列文件夹那一趟只读——没有号的单空着、不补 LS 临时号，也没有「补了号」那句话
+    （原先这里锁的是「补号那句话由首页说出来」）。"""
     from activity.home_activity import HomeActivity
     from bll.store import db as db_mod
 
@@ -396,15 +398,20 @@ def test_home_listing_says_the_numbering_notice_when_it_lands(monkeypatch, tmp_p
     home = HomeActivity()
     try:
         conn = db_mod.connect(db_path)
-        conn.execute("INSERT INTO orders(contract_no, customer, project_name) VALUES('', '新客户', '新项目')")
+        conn.execute("INSERT INTO orders(order_no, customer, project_name) VALUES('', '新客户', '新项目')")
         conn.commit()
         conn.close()
         home.bind_folder_feed(orders.folder_feed())
         home.refresh()
         assert _wait(lambda: not orders.feed_state()["listing"])
         _settle()
-        assert "自动补上临时号" in home._note.text(), home._note.text()   # noqa: SLF001
-        assert orders.take_notice() == "", "那句话首页取走了"
+        assert "临时号" not in home._note.text(), home._note.text()       # noqa: SLF001
+        assert orders.take_notice() == ""
+        conn = db_mod.connect(db_path)
+        try:
+            assert conn.execute("SELECT order_no FROM orders WHERE customer = '新客户'").fetchone()[0] == ""
+        finally:
+            conn.close()
     finally:
         _settle()
         home.close()

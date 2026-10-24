@@ -241,7 +241,7 @@ class DeliverActivity(PageActivity):
         oid = ctx.get("order_id")
         if isinstance(oid, int) and not isinstance(oid, bool):
             no = str(ctx.get("order_no") or "").strip() or "未提供"
-            return oid, f"合同表单按资源里当前那一单（合同号 {no}）预填。"
+            return oid, f"合同表单按资源里当前那一单（订单号 {no}）预填。"
         # 「当前单」2026-09-28 起是资源里**点进去**的那个文件夹（单击只是选中），措辞跟着说「打开」
         return None, "资源里没有打开哪一单，合同表单按库里最新建的那一单预填。"
 

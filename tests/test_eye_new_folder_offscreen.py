@@ -3,7 +3,8 @@
 用户原话：「在眼睛悬浮气泡的功能列表里面加一个新建订单文件夹的功能，也是小窗口，有放文件的框和几个可填项的文本框。」
 
 盯的几件：
-- 第五颗泡点了开的是眼睛头上的小窗，里面是放文件的框 + 客户 / 合同号 / 项目 / 下单日期 / 交货日期五格；
+- 第五颗泡点了开的是眼睛头上的小窗，里面是放文件的框 + 客户 / 订单号 / 项目 / 下单日期 / 交货日期五格
+  （2026-10-23 只用订单号：原先那一格叫合同号、预填 LS 临时号；现在叫订单号、可以空着、不预填）；
 - 建单走 `order_ops.create_order`、放进来的文件走 `importer.import_paths(order_id=新单)`——落库的是真的一单，
   文件挂到的是这一单；
 - 客户空着照 `create_order` 的原因说、一单都不建；
@@ -72,7 +73,7 @@ def _orders_of(customer: str) -> list[dict]:
     conn = db.connect()
     try:
         return [dict(r) for r in conn.execute(
-            "SELECT id, contract_no, customer, project_name, order_date, delivery_date"
+            "SELECT id, order_no, customer, project_name, order_date, delivery_date"
             " FROM orders WHERE customer = ?", (customer,))]
     finally:
         conn.close()
@@ -89,10 +90,11 @@ def test_the_fifth_bubble_opens_a_small_window_with_a_box_and_five_fields() -> N
     assert not dock._full_btn.isVisible(), "没有对应的那一页，「在工作台打开」不露"   # noqa: SLF001
     assert panel.findChild(CheckDropBox) is not None
     names = [e.accessibleName() for e in panel.findChildren(QLineEdit) if e.accessibleName()]
-    assert names == ["客户", "合同号", "项目", "下单日期", "交货日期"]
-    # 预填：下单日期是今天，合同号是按规则出的号（同资源页「新建合同号」那扇对话框）
+    assert names == ["客户", "订单号", "项目", "下单日期", "交货日期"]
+    # 预填：下单日期是今天；订单号空着（2026-10-23 只用订单号：没有 JX 号就空着，不再预填 LS 临时号）
     assert panel._order_date.text() == clock.today_str()          # noqa: SLF001
-    assert panel._contract.text().strip(), "合同号预填按规则出的号"  # noqa: SLF001
+    assert panel._order_no.text() == "", "订单号不预填"            # noqa: SLF001
+    assert not hasattr(panel, "_contract")
 
 
 def test_creating_makes_a_real_order_and_imports_the_files_into_it(tmp_path, monkeypatch) -> None:
@@ -115,7 +117,8 @@ def test_creating_makes_a_real_order_and_imports_the_files_into_it(tmp_path, mon
     panel._customer.setText("新建文件夹测试客户")                 # noqa: SLF001
     panel._project.setText("一号楼")                               # noqa: SLF001
     panel._delivery.setText("2026-11-01")                         # noqa: SLF001
-    wanted_no = panel._contract.text().strip()                    # noqa: SLF001
+    panel._order_no.setText("jx261101001")                        # noqa: SLF001 - 给了号就用它（折过）
+    wanted_no = "JX261101001"
     said: list = []
     monkeypatch.setattr(win, "show_status", lambda text: said.append(text))
     panel._create_btn.click()                                     # noqa: SLF001
@@ -124,16 +127,34 @@ def test_creating_makes_a_real_order_and_imports_the_files_into_it(tmp_path, mon
     rows = _orders_of("新建文件夹测试客户")
     assert len(rows) == 1
     row = rows[0]
-    assert row["contract_no"] == wanted_no and row["project_name"] == "一号楼"
+    assert row["order_no"] == wanted_no and row["project_name"] == "一号楼"
     assert row["delivery_date"] == "2026-11-01"
     assert seen["order_id"] == row["id"] and seen["paths"] == [str(src)]
+    assert "order_no" not in seen, "import_paths 2026-10-23 起没有 order_no 这个参数"
     note = panel._note.text()                                     # noqa: SLF001
-    assert f"已新建合同号「{wanted_no}」" in note and "导入 1 份" in note
-    # 接着建下一单：框与各格清空、合同号重新预填成下一个号
+    assert f"已新建一单（订单号「{wanted_no}」）" in note and "导入 1 份" in note
+    # 接着建下一单：框与各格清空（订单号也清空，不预填）
     assert panel._box.paths() == [] and panel._customer.text() == ""   # noqa: SLF001
-    assert panel._contract.text().strip() and panel._contract.text().strip() != wanted_no  # noqa: SLF001
+    assert panel._order_no.text() == ""                           # noqa: SLF001
     assert not panel._open_btn.isHidden()                         # noqa: SLF001
-    assert any(f"已新建合同号「{wanted_no}」" in t for t in said), "结果写进底栏（小窗关了也看得到）"
+    assert any(f"已新建一单（订单号「{wanted_no}」）" in t for t in said), "结果写进底栏（小窗关了也看得到）"
+
+
+def test_creating_without_an_order_no_leaves_it_blank() -> None:
+    """订单号可以空着（ERP 里还没开单）：建出来的单 order_no 是空串，结果那句说「订单号未提供」。"""
+    win = _win()
+    _dock, panel = _open_panel(win)
+    panel._customer.setText("没号的客户")                          # noqa: SLF001
+    panel._create_btn.click()                                     # noqa: SLF001
+    _app.processEvents()
+    rows = _orders_of("没号的客户")
+    assert len(rows) == 1 and rows[0]["order_no"] == ""
+    assert "已新建一单（订单号未提供）" in panel._note.text()      # noqa: SLF001
+    panel._customer.setText("没号的客户")                          # noqa: SLF001
+    panel._order_no.setText("LS260904001")                        # noqa: SLF001 - 不是订单号的形态：拒收
+    panel._create_btn.click()                                     # noqa: SLF001
+    _app.processEvents()
+    assert len(_orders_of("没号的客户")) == 1 and "形态" in panel._note.text()   # noqa: SLF001
 
 
 def test_an_empty_customer_creates_nothing_and_says_why() -> None:

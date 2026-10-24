@@ -143,7 +143,7 @@ def test_contract_pdf_is_not_stored_as_an_empty_task_sheet(conn):
 
     assert res.ok and res.doc_kind == "contract"
     assert conn.execute("SELECT COUNT(*) FROM task_sheets").fetchone()[0] == 0
-    assert conn.execute("SELECT contract_no FROM contracts").fetchone()[0] == "20260818051-1"
+    assert conn.execute("SELECT contract_no FROM contracts").fetchone()[0] == ""   # 合同号 2026-10-23 起不读
     assert conn.execute("SELECT COUNT(*) FROM material_lines").fetchone()[0] == 3
 
 

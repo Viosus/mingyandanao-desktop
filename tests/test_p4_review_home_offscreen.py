@@ -45,18 +45,18 @@ _PAGES = ("chat", "home", "orders", "format", "check", "kb", "settings")
 # ---------------------------------------------------------------- 公共
 
 def _seed_orders() -> dict:
-    """临时库里两单：米兰之窗 JX-A-001、冠鲁 JX-B-002。返回 {合同号: id}。"""
+    """临时库里两单：米兰之窗 JX-A-001、冠鲁 JX-B-002。返回 {订单号: id}。"""
     from bll.store import db
 
     conn = db.connect()
     try:
         for no, customer, project in (("JX-A-001", "米兰之窗", "甲项目"),
                                       ("JX-B-002", "山东冠鲁玻璃", "乙项目")):
-            conn.execute("INSERT INTO orders(contract_no, customer, project_name) VALUES(?,?,?)",
+            conn.execute("INSERT INTO orders(order_no, customer, project_name) VALUES(?,?,?)",
                          (no, customer, project))
         conn.commit()
-        return {str(r["contract_no"]): int(r["id"])
-                for r in conn.execute("SELECT id, contract_no FROM orders")}
+        return {str(r["order_no"]): int(r["id"])
+                for r in conn.execute("SELECT id, order_no FROM orders")}
     finally:
         conn.close()
 
@@ -179,7 +179,7 @@ def test_an_unnumbered_order_picked_in_the_dialog_is_not_called_unpicked(home, m
 
     conn = db.connect()
     try:
-        conn.execute("INSERT INTO orders(contract_no, customer, project_name)"
+        conn.execute("INSERT INTO orders(order_no, customer, project_name)"
                      " VALUES('', '甲', '无号项目')")
         conn.commit()
         oid = int(conn.execute("SELECT id FROM orders").fetchone()["id"])
@@ -230,15 +230,15 @@ def test_the_named_order_beats_the_row_the_user_highlighted(monkeypatch) -> None
 def test_a_vanished_order_id_is_said_and_nothing_is_exported(monkeypatch) -> None:
     ids = _seed_orders()
     page, exported = _orders_page(monkeypatch)
-    # 合同号框里正锁着 A：id 找不到时绝不能退回去出 A（原先整条 order_id 被忽略，出的就是 A）
+    # 订单号框里正锁着 A：id 找不到时绝不能退回去出 A（原先整条 order_id 被忽略，出的就是 A）
     page._f_order_no.setText("JX-A-001")                               # noqa: SLF001
-    page._f_task_no.setText("人留着的条件")                              # noqa: SLF001
+    page._f_project.setText("人留着的条件")                              # noqa: SLF001 - 任务单号那一格 2026-10-23 删了
     page.refresh()
     said = page.apply_params({"order_id": 99999, "focus": "export", "doc": "contract"})
     assert exported == [], "点名的那一单不在了，不许出到别的单上，也不许弹建号框"
     assert "找不到这一单" in said and "合同没有导出" in said
     assert page._f_order_no.text() == "JX-A-001", "一单不存在，不为它把人的检索条件换掉"  # noqa: SLF001
-    assert page._f_task_no.text() == "人留着的条件"                      # noqa: SLF001
+    assert page._f_project.text() == "人留着的条件"                      # noqa: SLF001
     assert page.folder_key() is None, "不存在的那一单没有文件夹可进"
 
 
@@ -255,7 +255,7 @@ def test_order_id_when_the_database_is_down_says_why(monkeypatch) -> None:
     assert exported == []
 
 
-# ---------------------------------------------------------------- #21 点名客户 / 合同号时清掉别的定位条件
+# ---------------------------------------------------------------- #21 点名客户 / 订单号时清掉别的定位条件
 
 def test_naming_an_order_clears_the_customer_left_by_an_earlier_jump(monkeypatch) -> None:
     ids = _seed_orders()
@@ -263,18 +263,17 @@ def test_naming_an_order_clears_the_customer_left_by_an_earlier_jump(monkeypatch
     page.apply_params({"customer": "米兰之窗"})
     assert ids["JX-B-002"] not in _listed_ids(page)
     said = page.apply_params({"order_no": "JX-B-002"})
-    assert page._f_customer.text() == "", "点名了合同号就不再按上一回的客户筛"  # noqa: SLF001
+    assert page._f_customer.text() == "", "点名了订单号就不再按上一回的客户筛"  # noqa: SLF001
     assert ids["JX-B-002"] in _listed_ids(page)
     assert page.current_order_id() == ids["JX-B-002"]
-    assert "已锁定合同号「JX-B-002」" in said
+    assert "已锁定订单号「JX-B-002」" in said
 
 
 def test_naming_a_customer_clears_the_other_locating_boxes(monkeypatch) -> None:
     ids = _seed_orders()
     page, _ = _orders_page(monkeypatch)
     page._f_order_no.setText("JX-B")                                   # noqa: SLF001 - 半截号，按包含筛
-    for w in (page._f_task_no, page._f_project):                      # noqa: SLF001
-        w.setText("旧条件")
+    page._f_project.setText("旧条件")                                    # noqa: SLF001
     # 业务员 2026-10-12 起是下拉（库里任务单上的业务员）：塞一个旧条件进去选着
     page._f_salesman.addItem("旧条件", "旧条件")                         # noqa: SLF001
     page._f_salesman.blockSignals(True)                                # noqa: SLF001
@@ -284,7 +283,7 @@ def test_naming_a_customer_clears_the_other_locating_boxes(monkeypatch) -> None:
     page._f_date_to.setText("2020-01-02")                              # noqa: SLF001
     page.refresh()
     said = page.apply_params({"customer": "米兰之窗"})
-    for w in (page._f_order_no, page._f_task_no, page._f_project,     # noqa: SLF001
+    for w in (page._f_order_no, page._f_project,                      # noqa: SLF001
               page._f_date_from, page._f_date_to):                     # noqa: SLF001
         assert w.text() == "", "上一回留下的框会把要看的那一行筛没"
     assert page._f_salesman.currentData() == "", "业务员下拉也放回「全部业务员」"   # noqa: SLF001
@@ -327,8 +326,8 @@ def test_refused_send_with_attachments_keeps_both(home) -> None:
 def _picker():
     from ui.widgets.order_picker_dialog import OrderPickerDialog
 
-    orders = [{"id": 1, "contract_no": "JX-A1", "project_name": "甲", "customer": "米兰之窗"},
-              {"id": 2, "contract_no": "JX-B2", "project_name": "乙", "customer": "冠鲁"}]
+    orders = [{"id": 1, "order_no": "JX-A1", "project_name": "甲", "customer": "米兰之窗"},
+              {"id": 2, "order_no": "JX-B2", "project_name": "乙", "customer": "冠鲁"}]
     dlg = OrderPickerDialog(orders, None, confirm_text="导出合同")
     dlg.show()
     _app.processEvents()

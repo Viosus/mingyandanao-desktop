@@ -677,7 +677,7 @@ def seed_book_from_contract(conn: sqlite3.Connection, order_id: int, *,
     规则）一律留空，由人去补——不替合同猜它没说的事（铁律 3）。
     """
     row = conn.execute(
-        "SELECT c.price_rows_json, c.contract_no, o.customer FROM contracts c"
+        "SELECT c.price_rows_json, o.order_no, o.customer, o.project_name FROM contracts c"
         " JOIN orders o ON o.id = c.order_id WHERE c.order_id = ?"
         " ORDER BY c.id DESC LIMIT 1", (order_id,)).fetchone()
     if row is None:
@@ -697,11 +697,14 @@ def seed_book_from_contract(conn: sqlite3.Connection, order_id: int, *,
                              (customer,)).fetchone()
         customer_id = int(found["id"]) if found else None
 
-    book_name = name or f"{customer or '通用'}·合同 {row['contract_no'] or ''}".strip("· ")
+    # 2026-10-23：一单只认订单号（纸面合同号不再读）；没号的价目表名只写客户
+    from bll.store.order_ops import order_said
+
+    no = str(row["order_no"] or "").strip()
+    book_name = name or f"{customer or '通用'}·合同 {no}".strip("· ")
     cur = conn.execute(
         "INSERT INTO price_books(name, customer_id, enabled, note) VALUES(?,?,1,?)",
-        (book_name, customer_id,
-         f"从合同 {row['contract_no'] or '（无合同号）'} 的价档导入"))
+        (book_name, customer_id, f"从{order_said(dict(row))}的合同价档导入"))
     book_id = int(cur.lastrowid)
 
     added = 0
@@ -715,7 +718,7 @@ def seed_book_from_contract(conn: sqlite3.Connection, order_id: int, *,
         conn.execute(
             "INSERT INTO price_items(price_book_id, product_config, unit_price, note)"
             " VALUES(?,?,?,?)",
-            (book_id, config, float(price), f"来自合同 {row['contract_no'] or ''}"))
+            (book_id, config, float(price), f"来自合同（订单号 {no}）" if no else "来自合同"))
         added += 1
     conn.commit()
 
@@ -737,7 +740,7 @@ def seed_book_from_material_list(conn: sqlite3.Connection, order_id: int, *,
     **只搬有单价的行**（料单 unit_price 非空）；下车间分单不含价，一行价都读不出就如实说，
     绝不猜（铁律 3）。厚度档 / 尺寸档 / 加价规则料单上没有，一律留空由人补。
     """
-    order = conn.execute("SELECT customer, contract_no FROM orders WHERE id = ?",
+    order = conn.execute("SELECT customer, project_name, order_no FROM orders WHERE id = ?",
                          (int(order_id),)).fetchone()
     if order is None:
         return None, "没有这个订单，没有料单可搬。"
@@ -768,10 +771,12 @@ def seed_book_from_material_list(conn: sqlite3.Connection, order_id: int, *,
         found = conn.execute("SELECT id FROM customers WHERE name = ?", (customer,)).fetchone()
         customer_id = int(found["id"]) if found else None
 
-    book_name = name or f"{customer or '通用'}·料单价 {order['contract_no'] or ''}".strip("· ")
+    from bll.store.order_ops import order_said
+
+    book_name = name or f"{customer or '通用'}·料单价 {str(order['order_no'] or '').strip()}".strip("· ")
     cur = conn.execute(
         "INSERT INTO price_books(name, customer_id, enabled, note) VALUES(?,?,1,?)",
-        (book_name, customer_id, f"从订单 {order['contract_no'] or '（无合同号）'} 的带价料单导入"))
+        (book_name, customer_id, f"从{order_said(dict(order))}的带价料单导入"))
     book_id = int(cur.lastrowid)
     for config, price in seen:
         conn.execute(

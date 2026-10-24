@@ -145,8 +145,11 @@ def test_locate_picks_what_to_light_up_without_guessing(tmp_path) -> None:
     assert plan.kind == "pdf"
     assert plan.highlight == "BL-503"
 
+    # 2026-10-23 只用订单号：任务单那一类点亮订单号（老行里写的 JX….1 也照订单号点亮）
     row2 = {"where_text": "任务单 JX260801001.1", "source_file": str(pdf)}
-    assert plan_for(row2).highlight == "JX260801001.1"
+    assert plan_for(row2).highlight == "JX260801001"
+    row2b = {"where_text": "生产任务单 JX260801001（第 1 页）", "source_file": str(pdf)}
+    assert plan_for(row2b).highlight == "JX260801001"
 
     # 出处里两样都没有：宁可空着，绝不拼一个出来
     row3 = {"where_text": "说不清在哪儿", "source_file": str(pdf)}

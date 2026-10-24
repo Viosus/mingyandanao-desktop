@@ -179,12 +179,35 @@ def test_totals_are_compared() -> None:
 
 def test_different_customers_are_flagged_before_anything_else() -> None:
     """拿错单子是最贵的错——客户名对不上必须说出来。"""
-    a = _box("核对框 1", contracts=[Contract(contract_no="A-1", customer="山东冠鲁",
-                                             project_name="歇甲城")])
+    a = _box("核对框 1", contracts=[Contract(customer="山东冠鲁", project_name="歇甲城")])
     b = _box("核对框 2", tss=[_ts([("BL-101", 1000.0, 2000.0, 1)],
                                   customer="河北金昌达", project="歇甲城")])
     said = "".join(_msgs(compare_boxes([a, b], CFG)[0], "box-head-diff"))
     assert "客户对不上" in said and "山东冠鲁" in said and "河北金昌达" in said, said
+
+
+def test_head_check_no_longer_compares_contract_numbers() -> None:
+    """2026-10-23 用户「合同号和任务单号都弃用，只用订单号」：纸面合同号不读，抬头那一条也就不比它——
+    两份合同只要客户、项目、供方一致就不报抬头对不上，报告里「核过 / 只有一边写了」也不再出现「合同号」。"""
+    a = _box("核对框 1", contracts=[Contract(customer="山东冠鲁", project_name="歇甲城", supplier="锦绣")])
+    b = _box("核对框 2", contracts=[Contract(customer="山东冠鲁", project_name="歇甲城", supplier="锦绣",
+                                             source_file="新版.xls")])
+    findings, _checked = compare_boxes([a, b], CFG)
+    assert not _msgs(findings, "box-head-diff")
+    assert not any("合同号" in f.message for f in findings), [f.message for f in findings]
+
+
+def test_task_sheets_are_named_by_order_number_and_page() -> None:
+    """任务单号不再当号上屏：跨框发现里写的是「生产任务单 <订单号>（第 N 页）」，页码让双击直接停到那一页。"""
+    ts = _ts([("BL-101", 1000.0, 2000.0, 1)], task_no="JX260814016.2")
+    ts.page_no = 12
+    a = _box("核对框 1", mls=[_ml([("BL-101", 1000.0, 2100.0, 1, "", "")])])
+    b = _box("核对框 2", tss=[ts])
+    findings, _checked = compare_boxes([a, b], CFG)
+    hit = [f for f in findings if f.rule_id == "box-piece-diff" and f.severity != "info"]
+    assert hit, [f.message for f in findings]
+    assert "生产任务单 JX260814016（第 12 页）/楼层编号 BL-101" in hit[0].at_where, hit[0].at_where
+    assert "JX260814016.2" not in hit[0].where and "JX260814016.2" not in hit[0].message
 
 
 def test_truncated_project_name_is_not_a_difference() -> None:

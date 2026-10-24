@@ -14,10 +14,13 @@ def new_db(tmp_path: Path):
     return db.connect(tmp_path / "inbox.db")
 
 
-def add_order(conn, *, contract_no="JX260814051", customer="山东冠鲁玻璃", project="冠鲁（A地块）",
+def add_order(conn, *, order_no=None, contract_no=None, customer="山东冠鲁玻璃", project="冠鲁（A地块）",
               order_date="2026-08-14") -> int:
-    cur = conn.execute("INSERT INTO orders(contract_no, customer, project_name, order_date) VALUES(?,?,?,?)",
-                       (contract_no, customer, project, order_date))
+    """建一单。2026-10-23 起一单只认订单号（`orders.order_no`）；老用例写的 `contract_no=` 照收，当订单号写进去。"""
+    no = order_no if order_no is not None else contract_no
+    no = "JX260814051" if no is None else no
+    cur = conn.execute("INSERT INTO orders(order_no, customer, project_name, order_date) VALUES(?,?,?,?)",
+                       (no, customer, project, order_date))
     conn.commit()
     return int(cur.lastrowid)
 

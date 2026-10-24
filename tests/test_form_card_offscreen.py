@@ -35,8 +35,8 @@ def db(monkeypatch, tmp_path):
     path = str(tmp_path / "form_ui.db")
     conn = db_mod.connect(path)
     conn.execute(
-        "INSERT INTO orders(contract_no, customer, project_name, order_date,"
-        " delivery_date) VALUES('HT001','山东冠鲁','歇甲庄村','2026-08-13','2026-09-20')")
+        "INSERT INTO orders(order_no, customer, project_name, order_date,"
+        " delivery_date) VALUES('JX260813001','山东冠鲁','歇甲庄村','2026-08-13','2026-09-20')")
     conn.commit()
     conn.close()
     real = db_mod.connect
@@ -185,7 +185,8 @@ def test_advised_fields_do_not_block_submit(db):
     for fld in spec.all_fields():
         fld.value = submitted[0].get(fld.key, "")
     labels = [f.label for f in spec.missing_advised()]
-    assert labels == ["项目名称", "合同编号"], labels
+    # 订单号那一格是程序带出来的只读格（2026-10-23），不算建议填
+    assert labels == ["项目名称"], labels
 
 
 def test_confirm_card_does_not_list_missing_advised(db):
@@ -344,8 +345,8 @@ def test_form_page_opens_a_second_card_for_another_order(db):
 
     conn = db_mod.connect(db)
     conn.execute(
-        "INSERT INTO orders(contract_no, customer, project_name, order_date,"
-        " delivery_date) VALUES('HT002','米兰之窗','乙工程','2026-08-19','2026-09-30')")
+        "INSERT INTO orders(order_no, customer, project_name, order_date,"
+        " delivery_date) VALUES('JX260819001','米兰之窗','乙工程','2026-08-19','2026-09-30')")
     conn.commit()
     conn.close()
 

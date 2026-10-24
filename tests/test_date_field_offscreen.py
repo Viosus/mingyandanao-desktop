@@ -3,7 +3,7 @@
 锁：① `DateField` 只读、点开月历、点一天写成 YYYY-MM-DD 并发 `date_chosen`、清除发空串、程序 setText 不发；
 月历按中文写、周末不标红（红是出错的颜色）；文字里没有图形字符。② 资源页检索栏：业务员是下拉（库里任务单上出现过的
 业务员）、选了就筛**订单文件夹**（原先只筛文件，选了一单都不少）；两个日期是 DateField，点了一天就重列；
-清除 / 点名一单时下拉放回「全部业务员」。③ 新建合同号那扇与眼睛新建文件夹小窗的日期也是 DateField。
+清除 / 点名一单时下拉放回「全部业务员」。③ 新建订单那扇（原「新建合同号」）与眼睛新建文件夹小窗的日期也是 DateField。
 """
 
 from __future__ import annotations
@@ -125,7 +125,7 @@ def _page(monkeypatch, tmp_path):
     c = real(db_path)
     ids = {}
     for key, no, project in (("A", "JX-A", "歇甲庄"), ("B", "JX-B", "项目二"), ("C", "JX-C", "")):
-        ids[key] = c.execute("INSERT INTO orders(contract_no, customer, project_name, order_date)"
+        ids[key] = c.execute("INSERT INTO orders(order_no, customer, project_name, order_date)"
                              " VALUES(?,?,?,?)", (no, "甲客户", project, "2026-10-01")).lastrowid
     for oid, task_no, salesman, project in ((ids["A"], "T1", "张三", "歇甲庄"), (ids["B"], "T2", "李四", "另一个项目"),
                                             (ids["B"], "T3", " 张三 ", "")):
@@ -144,7 +144,7 @@ def _page(monkeypatch, tmp_path):
 
 
 def _listed(page) -> set:
-    return {r["contract_no"] for r in page._order_rows}       # noqa: SLF001
+    return {r["order_no"] for r in page._order_rows}          # noqa: SLF001
 
 
 def test_salesman_is_a_dropdown_of_the_salesmen_in_the_database(monkeypatch, tmp_path) -> None:
@@ -166,13 +166,13 @@ def test_salesman_is_a_dropdown_of_the_salesmen_in_the_database(monkeypatch, tmp
         page.close()
 
 
-def test_project_and_task_number_also_narrow_the_folders(monkeypatch, tmp_path) -> None:
+def test_project_also_narrows_the_folders_and_there_is_no_task_number_box(monkeypatch, tmp_path) -> None:
+    """项目名称筛订单文件夹（订单自己那一格或任务单上的都算）。「任务单号」那一格 2026-10-23 随只用订单号删了
+    ——任务单号是单据上印的字，不再是检索的一格。"""
     page, _ids = _page(monkeypatch, tmp_path)
     try:
-        page._f_task_no.setText("T1")                              # noqa: SLF001
-        page.refresh()
-        assert _listed(page) == {"JX-A"}
-        page._f_task_no.clear()                                    # noqa: SLF001
+        assert not hasattr(page, "_f_task_no")
+        assert "task_no" not in page._current_filters()           # noqa: SLF001
         page._f_project.setText("项目")                             # noqa: SLF001 - 订单自己那一格或任务单上的都算
         page.refresh()
         assert _listed(page) == {"JX-B"}

@@ -71,7 +71,7 @@ def _seed(conn, lines=_LINES, *, with_contract=True):
     conn.execute("INSERT INTO task_sheets(task_no, customer) VALUES('JX260811001.1','山东冠鲁建设有限公司')")
     oid, _ = order_ops.create_order(conn, customer="山东冠鲁建设有限公司", project_name="一期幕墙",
                                     order_date="2026-09-05", delivery_date="2026-09-30",
-                                    contract_no="JX260811001")
+                                    order_no="JX260811001")
     fid = conn.execute("INSERT INTO files(sha256, src_path) VALUES('x','a.xls')").lastrowid
     if lines:
         ml = conn.execute("INSERT INTO material_lists(order_id, file_id, has_price) VALUES(?,?,1)",
@@ -83,8 +83,8 @@ def _seed(conn, lines=_LINES, *, with_contract=True):
                 " VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (ml, i, "", config, w, h, qty, area, price, round(area * price, 2)))
     if with_contract:
-        conn.execute("INSERT INTO contracts(order_id, contract_no, requirements_text)"
-                     " VALUES(?, 'JX260811001', '此单价含税。')", (oid,))
+        conn.execute("INSERT INTO contracts(order_id, requirements_text)"
+                     " VALUES(?, '此单价含税。')", (oid,))
     conn.commit()
     return oid
 
@@ -292,6 +292,25 @@ def test_render_leaves_blanks_instead_of_zeros_and_reports_them(out_dir):
     assert "合同上空着的" in joined and "需方地址" in joined
     # 没选交货方式：两个框都空着，不替人猜运输责任（口径同 Word 版）
     assert "代办运输 （ ）" in text and "自提 （ ）" in text
+    conn.close()
+
+
+def test_the_contract_number_box_prints_the_order_number_not_a_typed_one(out_dir):
+    """2026-10-23 只用订单号：「合同号」那一格印这一单的订单号；表单里带进来的纸面合同号不采信。
+    这一单没有订单号就空着、如实说（叫「订单号」），文件名写「无订单号」。"""
+    conn = db.connect(":memory:")
+    oid = _seed(conn)
+    path, _missing, _note = exports_contract_xls.render_contract_xlsx(
+        conn, oid, dict(_VALUES, contract_no="20260814051-1"))
+    text = _texts(_sheet(path))
+    assert "合同号：JX260811001" in text and "20260814051-1" not in text
+    conn.execute("UPDATE orders SET order_no = '' WHERE id = ?", (oid,))
+    conn.commit()
+    path, missing, _note = exports_contract_xls.render_contract_xlsx(conn, oid, _VALUES)
+    assert "无订单号" in path.name and "无合同号" not in path.name
+    text = _texts(_sheet(path))
+    assert "JX260811001" not in text.replace("JX260811001.1", "") and "{{" not in text
+    assert any("合同上空着的" in m and "订单号" in m for m in missing), missing
     conn.close()
 
 

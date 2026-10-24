@@ -2,18 +2,19 @@
 功能，也是小窗口，有放文件的框和几个可填项的文本框。」）。
 
 和整理 / 核对那两个小窗不一样：那两件是**借**页面控件（`eye_dock` 文件头），这一件没有页面可借——资源页的
-「新建合同号」是一扇模态对话框，借不出来，而且模态框里放不了文件。所以这里自己摆一块面板，但**业务一行不另写**：
+「新建订单」（原「新建合同号」）是一扇模态对话框，借不出来，而且模态框里放不了文件。所以这里自己摆一块面板，
+但**业务一行不另写**：
 
-- 建单走 `bll.store.order_ops.create_order`（与资源页「新建合同号」、AI 的 `create_order` 同一个函数，
-  合同号查重、JX 号只能采用不能编、日期格式、撞号翻成人话都在它里面）；
+- 建单走 `bll.store.order_ops.create_order`（与资源页「新建订单」、AI 的 `create_order` 同一个函数，
+  订单号的形态、查重、日期格式、撞号翻成人话都在它里面）；
 - 放进来的文件走 `bll.sources.importer.import_paths(order_id=新单)`（与资源页拖文件进文件夹同一条路，
-  合同按合同上的号自己归属那条照旧，汇总那句由它说）；
-- 字段与资源页那扇对话框一样：客户、合同号、项目、下单日期、交货日期；合同号预填按规则出的号、下单日期预填今天
-  （同那扇对话框），客户有补全。
+  汇总那句由它说）；
+- 字段与资源页那扇对话框一样：客户、订单号、项目、下单日期、交货日期；**订单号可以空着**（2026-10-23 只用订单号：
+  ERP 里还没开单就没有 JX 号，不再预填 LS 临时号），下单日期预填今天（同那扇对话框），客户有补全。
 
 几条口径：
 1. **建单与导入在后台跑**（`upload_tasks.run_task`）：连云库、上传都不许卡界面（卡顿与瘦身那一族）。
-   预填（客户名册 + 建议的合同号）也在后台读，读回来只填**还空着、人没动过**的格。
+   预填（客户名册）也在后台读，读回来摆进补全。
 2. **没登录 / 连不上库**：照 `create_order` / `db.connect` 的原因说，不另编。
 3. **建成了**：小窗上说一句结果（建了哪个号、放进几份、落到哪儿——导入汇总原样接上），框与各格清空、
    重新预填，好接着建下一单；多一颗「打开文件夹」（真动作：回到主窗口、进这一单的文件夹）。
@@ -95,13 +96,13 @@ class NewFolderPanel(QWidget):
         completer.setFilterMode(Qt.MatchFlag.MatchContains)
         completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         self._customer.setCompleter(completer)
-        self._contract = QLineEdit()
+        self._order_no = QLineEdit()
         self._project = QLineEdit()
         # 两个日期点选（2026-10-12「日期都变成日历选择格式」）：只读、点开月历
         self._order_date = DateField()
         self._delivery = DateField()
         for label, edit, name in (("客户", self._customer, "newFolderCustomer"),
-                                  ("合同号", self._contract, "newFolderContract"),
+                                  ("订单号", self._order_no, "newFolderOrderNo"),
                                   ("项目", self._project, "newFolderProject"),
                                   ("下单日期", self._order_date, "newFolderOrderDate"),
                                   ("交货日期", self._delivery, "newFolderDelivery")):
@@ -142,7 +143,7 @@ class NewFolderPanel(QWidget):
     # ---------------------------------------------------------------- 对外（壳层调）
 
     def prepare(self) -> None:
-        """小窗一打开：后台读客户名册与建议的合同号，回来只填还空着的格。正在建的时候不动。"""
+        """小窗一打开：后台读客户名册，回来摆进补全。正在建的时候不动。"""
         if self._busy:
             return
         self._start_prefill()
@@ -154,7 +155,7 @@ class NewFolderPanel(QWidget):
         self._note.setVisible(bool(text))
 
     def _reset_fields(self) -> None:
-        for edit in (self._customer, self._contract, self._project, self._delivery):
+        for edit in (self._customer, self._order_no, self._project, self._delivery):
             edit.clear()
         self._order_date.setText(clock.today_str())
 
@@ -204,23 +205,14 @@ class NewFolderPanel(QWidget):
 
         def job(conn, _report):
             from bll.store import customer_overview
-            from bll.store.order_ops import generate_order_no
 
-            choices = customer_overview.customer_choices(conn)
-            try:
-                suggested = generate_order_no(conn)
-            except ValueError:
-                suggested = ""           # 规则出的号撞 ERP 形态：不预填，建的时候 create_order 照实说
-            return (choices, suggested), "", True
+            return list(customer_overview.customer_choices(conn)), "", True
 
         def done(payload, _said, ok, _gen=gen):
-            if _gen != self._prefill_gen or not ok or not payload:
+            if _gen != self._prefill_gen or not ok or payload is None:
                 return                   # 读不出就不预填（建的时候连库的原因由建单那一趟说）
-            choices, suggested = payload
             try:
-                self._customer_model.setStringList([str(c) for c in choices])
-                if suggested and not self._contract.text().strip():
-                    self._contract.setText(str(suggested))
+                self._customer_model.setStringList([str(c) for c in payload])
             except RuntimeError:
                 pass                     # 面板已经没了（关主窗口时）
 
@@ -244,7 +236,7 @@ class NewFolderPanel(QWidget):
         from activity import upload_tasks
 
         customer = self._customer.text().strip()
-        contract_no = self._contract.text().strip()
+        order_no = self._order_no.text().strip()
         project = self._project.text().strip()
         order_date = self._order_date.text().strip()
         delivery = self._delivery.text().strip()
@@ -257,18 +249,18 @@ class NewFolderPanel(QWidget):
             from bll.store.order_ops import create_order
 
             try:
-                oid, no = create_order(conn, customer=customer, contract_no=contract_no,
+                oid, no = create_order(conn, customer=customer, order_no=order_no,
                                        project_name=project, order_date=order_date,
                                        delivery_date=delivery)
             except ValueError as exc:
                 return None, errtext.said(exc), False
-            said = f"已新建合同号「{no}」。"
+            said = f"已新建一单（订单号「{no}」）。" if no else "已新建一单（订单号未提供）。"
             if not paths:
                 return (oid, no), said, True
             fn = importer.import_paths      # 调用那一刻才取，用例 monkeypatch 得进来
             with sheet_pick.only(sheets):    # 解析料单 / 合同时只读勾上的那几张表
                 _results, summary, _parsed = fn(conn, list(paths), customer=customer, order_id=oid,
-                                                order_no=no, progress=report)
+                                                progress=report)
             return (oid, no), (f"{said}{summary}" if summary else said), True
 
         self._busy = True
@@ -291,7 +283,7 @@ class NewFolderPanel(QWidget):
         self._last_oid = int(oid)
         self._say(said)
         self._open_btn.show()
-        # 接着建下一单：框与各格清空、重新预填（建议的合同号已经被这一单用掉了）
+        # 接着建下一单：框与各格清空、重新读一遍客户名册（这一单的客户可能是新的）
         self._box.clear_files()
         self._reset_fields()
         self._start_prefill()

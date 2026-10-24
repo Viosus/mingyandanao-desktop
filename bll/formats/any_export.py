@@ -223,8 +223,9 @@ class DocPlan:
     #: 程序规则预填的本厂写法（2026-10-09）：格 → 值。确认窗里那一行名字后面标「（本厂缺省）」——
     #: 那是厂里定下的写法，不是猜的；人改了照人填的，清空了就不补
     factory: dict = field(default_factory=dict)
-    #: 几份委外单分开出单据时这一份是哪一张（2026-10-16，`plan_docs_with_layout`）；一份时空着
-    order_no: str = ""
+    #: 几份委外单分开出单据时这一份是哪一张的委外单号（2026-10-16，`plan_docs_with_layout`）；一份时空着。
+    #: 2026-10-23 起「订单号」专指本厂 ERP 的 JX 号，这一格原先也叫 order_no、容易混，改名 outsource_no
+    outsource_no: str = ""
     #: 编号对照图（2026-10-21，`bll/dwg/bubbles`）：原文里有图纸、程序在图上数出了孔或门夹时，填表那一半（线程里）
     #: 顺手把图纸画成一份带编号圈的 PDF，先放临时文件；落单据（`render_plan`）时挪到单据旁边、登记。
     #: 画不出来时 `bubbles_note` 是原因（接在落单据那一句结果后面）
@@ -254,16 +255,19 @@ def plan_doc_with_layout(src: str | Path, *, layout_key: str,
                          cfg: dict | None = None,
                          progress: Callable[[str], None] | None = None,
                          should_stop=None, notes: str | None = None, reviewed=None,
-                         scope: str = "", bubbles: bool = True, **_ignored) -> DocPlan:
+                         scope: str = "", bubbles: bool = True, order_no: str = "",
+                         **_ignored) -> DocPlan:
     """读文件 + 让 qwen 填表单，**到此为止不落文件**。慢的那一半都在这里，放线程里跑。
 
+    `order_no`（2026-10-23 只用订单号）：这份单据是给哪一单开的，那一单的订单号（JX 号）——印进合同上「合同号」
+    那一格，程序填、不问模型、不进缺漏确认窗；不给就空着（`ai_form.fill_doc_form`）。
     `notes`：整理页那段「临时信息」（2026-10-05），并进原文当最后一份；不给 = 老行为。
     `reviewed`：人在逐格核对窗里核过的料单表（2026-10-06），逐片明细用它，见 `fill_doc_form`。
     `bubbles`：原文里的图纸上程序数出了孔或门夹时，另画一份编号对照图（2026-10-21，见 `DocPlan.bubbles_pdf`）；
     试规则那条（`bll/rules/trial`）不要它。"""
     if layout_key == CUSTOM_LAYOUT:
         return _plan_custom(src, template, cfg=cfg, progress=progress, should_stop=should_stop,
-                            notes=notes)
+                            notes=notes, order_no=order_no)
 
     from bll.formats.ai_form import fill_doc_form
 
@@ -272,7 +276,7 @@ def plan_doc_with_layout(src: str | Path, *, layout_key: str,
     if progress is not None:
         progress(f"已读出文件内容：{content.note or ''}")
     form = fill_doc_form(content, layout_key, cfg=cfg, should_stop=should_stop,
-                         reviewed=reviewed, scope=scope)
+                         reviewed=reviewed, scope=scope, order_no=order_no)
     plan.form = form
     if not form.ok:
         plan.note = form.note or "没填出这份单据。"
@@ -356,18 +360,21 @@ def plan_docs_with_layout(src, *, layout_key: str, progress: Callable[[str], Non
         return [plan_doc_with_layout(src, layout_key=layout_key, progress=progress,
                                      should_stop=should_stop, **kwargs)]
     kwargs.pop("reviewed", None)            # 核过的料单表只对单独一份文件
+    # 几张委外单各出一份合同：每一份该是 ERP 里哪一单、印哪个订单号，程序不知道——「合同号」那一格一律空着
+    # （印同一个号就是几份合同号相同，2026-10-23）
+    kwargs.pop("order_no", None)
     plans: list[DocPlan] = []
-    for i, (order_no, files) in enumerate(groups, 1):
+    for i, (outsource_no, files) in enumerate(groups, 1):
         if should_stop is not None and should_stop():
             break
 
-        def _said(text: str, i=i, order_no=order_no) -> None:
+        def _said(text: str, i=i, outsource_no=outsource_no) -> None:
             if progress is not None:
-                progress(f"第 {i} 份 / 共 {len(groups)} 份（委外单 {order_no}）：{text}")
+                progress(f"第 {i} 份 / 共 {len(groups)} 份（委外单 {outsource_no}）：{text}")
 
         plan = plan_doc_with_layout([str(p) for p in files], layout_key=layout_key, progress=_said,
-                                    should_stop=should_stop, scope=order_no, **kwargs)
-        plan.order_no = order_no
+                                    should_stop=should_stop, scope=outsource_no, **kwargs)
+        plan.outsource_no = outsource_no
         plans.append(plan)
     return plans
 
@@ -400,7 +407,7 @@ def _apply_memory(plan: DocPlan, form, layout_key: str) -> None:
 
 def _plan_custom(src: str | Path, template: str | Path | None, *, cfg: dict | None,
                  progress: Callable[[str], None] | None, should_stop,
-                 notes: str | None = None) -> DocPlan:
+                 notes: str | None = None, order_no: str = "") -> DocPlan:
     """「其他」：人放进来的那张空白表当版式，让 qwen 逐格填。"""
     from bll.formats.custom_form import fill_blank_form, read_blank_form
 
@@ -417,7 +424,7 @@ def _plan_custom(src: str | Path, template: str | Path | None, *, cfg: dict | No
     content = read_contents(_paths_of(src), notes=notes)
     if progress is not None:
         progress(f"已读出文件内容：{content.note or ''}")
-    got = fill_blank_form(content, blank, cfg=cfg, should_stop=should_stop)
+    got = fill_blank_form(content, blank, cfg=cfg, should_stop=should_stop, order_no=order_no)
     plan.form = got
     plan.flags = list(got.flags)
     if blank.truncated:
@@ -505,9 +512,11 @@ def export_doc_with_layout(src: str | Path, *, layout_key: str,
                            conn: sqlite3.Connection | None = None,
                            cfg: dict | None = None, out_path: str | Path | None = None,
                            progress: Callable[[str], None] | None = None,
-                           should_stop=None, notes: str | None = None,
+                           should_stop=None, notes: str | None = None, order_no: str = "",
                            **_ignored) -> tuple[str, str]:
     """一份文件 → 厂里那种单据（**真模板，不是一张光秃秃的表**）。
+
+    `order_no`（2026-10-23）：这份单据是给哪一单开的那一单的订单号，印进「合同号」那一格（见 `plan_doc_with_layout`）。
 
     2026-09-16 用户：「转化出的 excel 的合同格式完全不对，导出这一步的填表你必须让 ai 来，
     模块理解不了内容。」在此之前选了版式也只是把模板的 7 个表头文字塞进提示词，
@@ -533,7 +542,7 @@ def export_doc_with_layout(src: str | Path, *, layout_key: str,
                                  layout_key=layout_key, progress=progress,
                                  should_stop=should_stop, notes=notes)
     plan = plan_doc_with_layout(src, layout_key=layout_key, cfg=cfg, progress=progress,
-                                should_stop=should_stop, notes=notes, **_ignored)
+                                should_stop=should_stop, notes=notes, order_no=order_no, **_ignored)
     # 不弹确认窗的这条（对话、用例）：空着的格按「我的记忆」里的常用值补，结果里点名（2026-10-06）
     return render_plan(plan, conn=conn, out_path=out_path,
                        filled=dict(plan.remembered) or None)
@@ -542,15 +551,17 @@ def export_doc_with_layout(src: str | Path, *, layout_key: str,
 def export_docs_with_layout(src, *, layout_key: str, conn: sqlite3.Connection | None = None,
                             cfg: dict | None = None, out_path: str | Path | None = None,
                             progress: Callable[[str], None] | None = None,
-                            should_stop=None, notes: str | None = None,
+                            should_stop=None, notes: str | None = None, order_no: str = "",
                             **_ignored) -> list[tuple[str, str]]:
     """同 `export_doc_with_layout`，几份委外单一起放进来时一份委外单出一份（2026-10-16，`plan_docs_with_layout`）。
-    回 [(产物路径, 一句话)]；只有一份时与 `export_doc_with_layout` 一样（`out_path` 只对那一份有用）。"""
+    回 [(产物路径, 一句话)]；只有一份时与 `export_doc_with_layout` 一样（`out_path` 只对那一份有用）。
+    `order_no`：同 `export_doc_with_layout`（几份委外单分开出时一份都不印，见 `plan_docs_with_layout`）。"""
     if _SHEET_RENDERERS.get(layout_key) is None:
         return [export_doc_with_layout(src, layout_key=layout_key, conn=conn, cfg=cfg, out_path=out_path,
-                                       progress=progress, should_stop=should_stop, notes=notes, **_ignored)]
+                                       progress=progress, should_stop=should_stop, notes=notes,
+                                       order_no=order_no, **_ignored)]
     plans = plan_docs_with_layout(src, layout_key=layout_key, cfg=cfg, progress=progress,
-                                  should_stop=should_stop, notes=notes, **_ignored)
+                                  should_stop=should_stop, notes=notes, order_no=order_no, **_ignored)
     if len(plans) == 1:
         return [render_plan(plans[0], conn=conn, out_path=out_path,
                             filled=dict(plans[0].remembered) or None)]

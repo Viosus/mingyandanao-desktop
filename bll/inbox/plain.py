@@ -249,7 +249,7 @@ def _items_block(settings: dict, clex) -> str:
 def _order_block(order: dict | None) -> str:
     if not order:
         return ""
-    lines = [f"这一句是在合同号 {order.get('order_no') or '（没有）'} 的文件夹里说的"
+    lines = [f"这一句是在订单号 {order.get('order_no') or '未提供'} 的文件夹里说的"
              + (f"（客户：{order.get('customer')}）" if order.get("customer") else "") + "。"]
     classes = order.get("class_values") or {}
     if classes:
@@ -649,11 +649,11 @@ def commit_once(conn, d: Draft, *, order_id, who: str = "") -> tuple:
 # ---------------------------------------------------------------- 这一单的数据（页签与对话两侧共用）
 
 def order_ctx(res, others=()) -> dict | None:
-    """`service.evaluate` 的结果 → `draft` / `build` 要的 `order`：合同号、客户、已定下的那几项、每一项的状态、
+    """`service.evaluate` 的结果 → `draft` / `build` 要的 `order`：订单号、客户、已定下的那几项、每一项的状态、
     试跑要的另外几单。`others` = 这次核对过的另外几单的结果。"""
     if res is None:
         return None
-    return dict(order_id=int(res.order_id), order_no=str((res.order or {}).get("contract_no") or ""),
+    return dict(order_id=int(res.order_id), order_no=str((res.order or {}).get("order_no") or ""),
                 customer=str(getattr(res, "customer_label", "") or ""), items=list(res.items),
                 names=policy.customer_names(res, res.items),
                 class_values={_label_for(res, k): tuple(v) for k, v in (res.class_values or {}).items() if v},

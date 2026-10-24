@@ -641,6 +641,8 @@ def link_drawing_nos(conn: sqlite3.Connection, drawing_nos: list[str]) -> list[D
     料单侧比对 drawing_no / frame_drawing_no 精确相等；
     任务单侧用「加工要求列包含该图号」（那列写法是「图号：BLJG-201」，可能还带前缀）。
     """
+    from bll.store.order_ops import is_order_no, normalize_order_no
+
     links: list[DrawingLink] = []
     for no in drawing_nos:
         mat = [dict(r) for r in conn.execute(
@@ -653,15 +655,25 @@ def link_drawing_nos(conn: sqlite3.Connection, drawing_nos: list[str]) -> list[D
             " ORDER BY ml.id LIMIT 200",
             (no, no),
         )]
-        task = [dict(r) for r in conn.execute(
-            "SELECT tl.id, ts.id AS task_sheet_id, ts.task_no, ts.customer,"
+        # 2026-10-23（用户「合同号和任务单号都弃用，只用订单号」）：任务单这一侧交出去的是订单号
+        # （这一单登记的订单号；任务单还没挂单时用任务单号去掉分单序），任务单号本身不再当号交出去
+        task = []
+        for r in conn.execute(
+            "SELECT tl.id, ts.id AS task_sheet_id, ts.task_no AS raw_task_no, o.order_no AS order_order_no,"
+            " ts.page_no, ts.customer,"
             " ts.project_name, tl.glass_no, tl.width_mm,"
             " tl.height_mm, tl.qty, tl.process_req"
             " FROM task_lines tl JOIN task_sheets ts ON ts.id = tl.task_sheet_id"
+            " LEFT JOIN orders o ON o.id = ts.order_id"
             " WHERE tl.process_req LIKE ?"
             " ORDER BY tl.id LIMIT 200",
             (f"%{no}%",),
-        )]
+        ):
+            row = dict(r)
+            raw = str(row.pop("raw_task_no", "") or "").strip()
+            mine = str(row.pop("order_order_no", "") or "").strip()
+            row["order_no"] = mine or (normalize_order_no(raw) if raw and is_order_no(raw) else "")
+            task.append(row)
         links.append(DrawingLink(drawing_no=no, material_lines=mat, task_lines=task))
     return links
 

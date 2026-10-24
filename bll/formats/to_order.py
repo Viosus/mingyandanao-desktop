@@ -90,23 +90,26 @@ def save_scan_as_order_material(table: ScanTable, conn: sqlite3.Connection, *,
 
     # 2026-09-28 铁律 12：这几句只说结果与原因。原先接的「先到资源页点中那一单…再回来」「请回资源页
     # 重新选一单」「先逐格核对并勾选」「下一步到核对页跑一遍核对」都是下一步，删了；
-    # 「点中那一单」也早就不是锁定单的办法（当前单 = 双击进去的那个文件夹，或检索栏里的完整合同号）
+    # 「点中那一单」也早就不是锁定单的办法（当前单 = 双击进去的那个文件夹，或检索栏里的完整订单号）。
+    # 2026-10-23 只用订单号：这一单叫什么走 `order_ops.order_said`（没号的单用客户与项目认）
+    from bll.store.order_ops import order_said
+
     if not order_id:
-        return "", "还没有锁定合同号，没有存。"
-    row = conn.execute("SELECT contract_no, customer, project_name FROM orders WHERE id = ?",
+        return "", "没有当前单，没有存。"
+    row = conn.execute("SELECT order_no, customer, project_name FROM orders WHERE id = ?",
                        (int(order_id),)).fetchone()
     if row is None:
-        return "", "这个合同号在库里找不到了，没有存。"
+        return "", "这一单在库里找不到了，没有存。"
     customer = str(row["customer"] or "")
     project = str(row["project_name"] or "")
-    order_no = str(row["contract_no"] or "")
+    which = order_said(dict(row))
 
     ml, skipped = scan_to_material_list(table, source_file=source_path)
     if not ml.sheets:
         return "", "没有勾选任何行，没什么可存的。"
     lines = ml.sheets[0].lines
 
-    # 2026-09-15 起不落合同号的本机备份目录（用户「本机备份目录去掉」）：产物写进导出目录，
+    # 2026-09-15 起不落按单号分的本机备份目录（用户「本机备份目录去掉」）：产物写进导出目录，
     # 登记进 files 并上云，别的机器按 file_id 从云端取
     from bll.exports import export_root
 
@@ -165,7 +168,7 @@ def save_scan_as_order_material(table: ScanTable, conn: sqlite3.Connection, *,
 
         print(f"[to_order] 料单 {fid} 上云失败（已入库）: {exc!r}", file=sys.stderr, flush=True)
 
-    said = (f"已存为合同号「{order_no or '未提供'}」的料单：{written.name}，共 {len(lines)} 行，"
+    said = (f"已存为{which}的料单：{written.name}，共 {len(lines)} 行，"
             f"已入库并上云")
     if skipped:
         said += f"（另有 {skipped} 行没勾选、没入库）"

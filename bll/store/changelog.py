@@ -22,20 +22,24 @@ import sys
 
 #: 动作 → 中文（描述与页签显示用）。新增动作记得补这里，否则显示英文原码。
 ACTION_ZH = {
-    "create_order": "新建合同号",
+    # 2026-10-23 起一单只有订单号（JX 号）：新建一单、填 / 改订单号、从老数据里认出订单号。
+    # 老动作（rename_order / assign_order_no / set_doc_no）新代码不再记，老行照常翻得出中文
+    "create_order": "新建订单",
+    "set_order_no": "填订单号",
+    "migrate_order_no": "认出订单号",
     "rename_order": "换合同号",
     "assign_order_no": "自动补合同号",
     "set_doc_no": "填单据号",
-    "delete_order": "删除合同号",
+    "delete_order": "删除订单",
     "import_file": "导入文件",
     # 2026-10-14：库里已登记的文件重新解析入库（明言AI 的 file_parse，`bll/sources/reparse.parse_registered`）
     "parse_file": "解析入库",
     "delete_file": "删除文件",
-    "move_file": "文件归到合同号",
+    "move_file": "文件归到订单",
     "set_doc_kind": "改单据类型",
     "sync_cloud": "回传云端",
     "export_order": "导出订单",
-    "move_task_sheet": "任务单归到合同号",
+    "move_task_sheet": "任务单归到订单",
     "delete_task_sheet": "删除任务单",
     "update_order_field": "改订单字段",
     # 2026-10-14 报价页「删除选中」与明言AI 的 price_rows_delete（`bll/pricing/engine.delete_price_rows`，只给管理员）：

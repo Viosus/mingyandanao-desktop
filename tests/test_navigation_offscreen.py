@@ -421,10 +421,11 @@ def test_orders_page_locates_row(tmp_path, monkeypatch) -> None:
 
     page = OrdersActivity()
     said = page.on_enter({"keyword": "JX260801004.1"})
-    # 2026-10-04 D2 起不再选中一张看不见的表里的行：命中几张、第一张是谁、归没归单如实说
-    assert "已定位到「JX260801004.1」" in said and "还没归到任何一单" in said, said
+    # 2026-10-04 D2 起不再选中一张看不见的表里的行：命中几张、归没归单如实说
+    # （2026-10-23 只用订单号：任务单号不再当名字摆出来，归了单就进那一单的文件夹、那一句点名订单号）
+    assert "含「JX260801004.1」的生产任务单有 1 张" in said and "还没归到任何一单" in said, said
     said = page.on_enter({"keyword": "歇甲庄"})
-    assert "含「歇甲庄」的有 2 张，已定位到第一张「JX260801004.1」" in said, said
+    assert "含「歇甲庄」的生产任务单有 2 张，按第一张定位" in said, said
 
     said = page.on_enter({"keyword": "查无此单"})
     assert "没找到" in said and "查无此单" in said

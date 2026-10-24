@@ -63,9 +63,8 @@ def seeded(tmp_path_factory):
 
     conn = db_mod.connect(str(tmp / "gold.db"))
     contract = parse_contract(CONTRACT)
-    order_id = stores.upsert_order(
-        conn, contract_no=contract.contract_no, customer=contract.customer,
-        project_name=contract.project_name)
+    order_id = stores.insert_order(conn, customer=contract.customer,
+                                   project_name=contract.project_name)
     fid = stores.register_file(conn, src_path=CONTRACT, kind="contract_xls",
                                order_id=order_id)
     stores.save_contract(conn, contract, order_id=order_id, file_id=fid)
@@ -282,13 +281,38 @@ def test_seed_book_from_priced_material_list(seeded):
     assert book["customer_id"] is None
 
 
+def test_seeded_books_are_named_by_order_number_not_contract_number():
+    """2026-10-23 用户「合同号和任务单号都弃用，只用订单号」：价目表名与说明按这一单的订单号写，
+    没号的只写客户、说明里写「订单号未提供」——纸面合同号哪儿都不出现。用独立内存库。"""
+    from bll.store import stores
+    from schemas.order import Contract, ContractPriceRow
+
+    conn = db_mod.connect(":memory:")
+    try:
+        oid = stores.insert_order(conn, customer="甲", project_name="一期")
+        stores.save_contract(conn, Contract(customer="甲", price_rows=[
+            ContractPriceRow(product_config="6钢化", unit_price=100.0)]), order_id=oid)
+        conn.commit()
+        book_id, said = seed_book_from_contract(conn, oid)
+        row = conn.execute("SELECT name, note FROM price_books WHERE id = ?", (book_id,)).fetchone()
+        assert row["name"] == "甲·合同" and "订单号未提供" in row["note"], dict(row)
+        conn.execute("UPDATE orders SET order_no = 'JX260801001' WHERE id = ?", (oid,))
+        book_id, said = seed_book_from_contract(conn, oid)
+        row = conn.execute("SELECT name, note FROM price_books WHERE id = ?", (book_id,)).fetchone()
+        assert row["name"] == "甲·合同 JX260801001" and "订单号「JX260801001」" in row["note"], dict(row)
+        item = conn.execute("SELECT note FROM price_items WHERE price_book_id = ?", (book_id,)).fetchone()
+        assert item["note"] == "来自合同（订单号 JX260801001）"
+    finally:
+        conn.close()
+
+
 def test_seed_from_material_list_refuses_when_no_priced_lines():
     """没有带价料单就如实说,绝不建空表（铁律 3）。用独立内存库,不碰共享 fixture。"""
     from bll.store import stores
 
     conn = db_mod.connect(":memory:")
     try:
-        oid = stores.upsert_order(conn, contract_no="EMPTY-1", customer="无价客户")
+        oid = stores.insert_order(conn, customer="无价客户")
         book_id, said = seed_book_from_material_list(conn, oid)
         assert book_id is None and "没有带单价" in said
         assert conn.execute("SELECT COUNT(*) FROM price_books").fetchone()[0] == 0

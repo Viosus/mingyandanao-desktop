@@ -67,7 +67,8 @@ def test_guardrails_come_from_what_the_model_really_receives():
                                       audit.GUARD_PREFIX + "format-fmt-contract-header"]
     assert fmt[2:] == [g.text for g in hard]
     assert hard[0].text.startswith("提货方式只在原文明确说了才回答：") and "**" not in hard[0].text
-    assert "合同号" in hard[1].text
+    # 2026-10-23 只用订单号：合同号那一格由程序填，这条必守只剩「表上印好的不抄」
+    assert "表上印好的" in hard[1].text and "合同号" not in hard[1].text
     chat = [g.text for g in got if g.feature == "chat"]
     assert len(chat) == 3 and all(t in chat_service._HARD_RULES for t in chat)
     assert all(g.code.startswith(audit.GUARD_PREFIX) for g in got)

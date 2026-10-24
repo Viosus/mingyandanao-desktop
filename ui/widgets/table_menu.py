@@ -368,7 +368,7 @@ class RowMenu(QObject):
         menu.anchor_row = self._row_getter(anchor_n) if anchor_n is not None else None
         if self._on_open is not None:
             self._add_open_action(menu, index, sel_rows)
-        # 复制两项放最前：单号 / 单据号 / 客户名 / 日期……随手复制到微信、ERP 里去
+        # 复制两项放最前：订单号 / 客户名 / 日期……随手复制到微信、ERP 里去
         if self._copy_mime is not None:
             # 文件列表多一项「复制文件」：粘进整理 / 核对 / 明言AI 的是这几份文件（2026-10-13）
             act_files = menu.addAction(f"复制文件（{len(rows)} 份）" if len(rows) > 1 else "复制文件",
@@ -600,7 +600,8 @@ def _default_question(label: str, rows: list[dict]) -> str:
 
     **不编内容**——只用行里真有的字段，一个字都不猜（铁律 3）。
     """
-    keys = ("task_no", "glass_no", "drawing_no", "contract_no", "rule_id",
+    # 2026-10-23 只用订单号：订单行认 order_no（原先 contract_no）；任务单号排在后面——它是单据上的字，不是号
+    keys = ("order_no", "glass_no", "drawing_no", "task_no", "rule_id",
             "title", "name", "text")
     marks = []
     for row in rows[:5]:

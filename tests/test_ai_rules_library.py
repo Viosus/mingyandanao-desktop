@@ -147,7 +147,9 @@ def test_the_form_prompt_names_the_must_rules_after_the_source(monkeypatch) -> N
     ai_form.fill_doc_form(Content(path="a.txt", kind="text", fmt="text", text="需方：甲公司", ok=True), "contract")
     tail = seen[0].split("【原文结束】", 1)[1]
     assert "【提货方式只在原文明确说了才回答】" in tail, "必守的那条在原文之后再点一次名"
-    assert "【合同抬头：表上印好的不抄，合同号原件没有就填 null】" in tail, "合同号不许编也是推不翻的（2026-10-12）"
+    # 2026-10-23 只用订单号：合同号那一格由程序填这一单的订单号、不问模型，这条必守规则只剩「表上印好的不抄」
+    assert "【合同抬头：表上印好的不抄】" in tail, "合同抬头那条必守规则在原文之后再点一次名"
+    assert "合同号原件没有就填 null" not in tail
     head = seen[0].split("【原文开始】", 1)[0]
     # 随程序发的是程序规则（2026-10-12）：列表上不摆，照旧发给模型，标「通用写法」、本厂的规则压过它
     assert "【需方和项目名称是两样东西，别混】（通用写法）" in head and "（必守）" in head

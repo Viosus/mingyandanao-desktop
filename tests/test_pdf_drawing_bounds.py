@@ -318,7 +318,7 @@ def test_from_db_returns_early_for_an_empty_order_without_touching_drawings(tmp_
 
     conn = db.connect(str(tmp_path / "erpf.db"))
     try:
-        conn.execute("INSERT INTO orders(contract_no) VALUES('空单')")
+        conn.execute("INSERT INTO orders(customer) VALUES('空单')")
         oid = conn.execute("SELECT id FROM orders").fetchone()[0]
         conn.commit()
         monkeypatch.setattr(from_db, "load_drawings",
@@ -336,7 +336,7 @@ def test_load_drawings_reads_with_the_automatic_caps(tmp_path, monkeypatch):
     pdf = _vector_pdf(tmp_path, pages=3)
     conn = db.connect(str(tmp_path / "erpf.db"))
     try:
-        conn.execute("INSERT INTO orders(contract_no) VALUES('X')")
+        conn.execute("INSERT INTO orders(customer) VALUES('X')")
         oid = conn.execute("SELECT id FROM orders").fetchone()[0]
         conn.execute("INSERT INTO files(order_id, src_path, kind, doc_kind) VALUES(?,?,?,?)",
                      (oid, str(pdf), "pdf", "drawing"))

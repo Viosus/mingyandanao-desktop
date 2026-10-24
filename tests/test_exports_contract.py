@@ -31,7 +31,7 @@ def _seed(conn, n_lines=2):
     conn.execute("INSERT INTO task_sheets(task_no, customer) VALUES('JX260811001.1','甲公司')")
     oid, _ = order_ops.create_order(conn, customer="甲公司", project_name="一期幕墙",
                                     order_date="2026-09-05", delivery_date="2026-09-30",
-                                    contract_no="JX260811001")
+                                    order_no="JX260811001")
     fid = conn.execute("INSERT INTO files(sha256, src_path) VALUES('x','a.xls')").lastrowid
     ml = conn.execute("INSERT INTO material_lists(order_id, file_id, has_price) VALUES(?,?,1)",
                       (oid, fid)).lastrowid
@@ -42,7 +42,7 @@ def _seed(conn, n_lines=2):
             " height_mm, qty, total_area_m2, unit_price, amount, remark) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             (ml, i + 1, f"G{i + 1}", config, 800 + i * 100, 1500, 2, 2.4 + i * 0.3, 150.0 if i % 2 == 0 else 100.0,
              round((2.4 + i * 0.3) * (150.0 if i % 2 == 0 else 100.0), 2), "异形" if i == 1 else ""))
-    conn.execute("INSERT INTO contracts(order_id, contract_no, requirements_text) VALUES(?, 'JX260811001', '精磨四边')", (oid,))
+    conn.execute("INSERT INTO contracts(order_id, requirements_text) VALUES(?, '精磨四边')", (oid,))
     conn.commit()
     return oid
 
@@ -332,6 +332,26 @@ def test_the_contract_carries_no_strangers_name_in_its_properties(out_dir):
     assert not (cp.author or "").strip(), f"合同属性里还留着作者：{cp.author!r}"
     assert not (cp.last_modified_by or "").strip(), f"合同属性里还留着上次保存者：{cp.last_modified_by!r}"
     assert cp.last_printed is None, f"合同属性里还留着打印时间：{cp.last_printed!r}"
+    conn.close()
+
+
+def test_the_contract_number_box_prints_the_order_number(out_dir):
+    """2026-10-23 只用订单号：大合同「合同编号」那一格印这一单的订单号，表单里带进来的纸面合同号不采信；
+    这一单没有订单号就空着，文件名写「无订单号」，附件页那一行叫「订单号」。"""
+    conn = db.connect(":memory:")
+    oid = _seed(conn)
+    values = {"customer": "甲公司", "contract_no": "20260814051-1", "edge": "精磨"}
+    path, _missing, _note = exports_contract.render_contract_docx(conn, oid, values)
+    text = _text(path)
+    assert "JX260811001" in text and "20260814051-1" not in text
+    assert "订单号：JX260811001" in text, "附件页（下单信息表）那一行叫「订单号」"
+    conn.execute("UPDATE orders SET order_no = '' WHERE id = ?", (oid,))
+    conn.commit()
+    path, missing, _note = exports_contract.render_contract_docx(conn, oid, values)
+    assert "无订单号" in path.name and "无合同号" not in path.name
+    text = _text(path)
+    assert "JX260811001" not in text and "20260814051-1" not in text and "{{" not in text
+    assert any("订单号" in m for m in missing), missing
     conn.close()
 
 

@@ -43,7 +43,7 @@ def _seed() -> dict:
         ids: dict = {}
         for key, no in (("A", "JX260801001"), ("B", "JX260801002")):
             ids[key] = int(conn.execute(
-                "INSERT INTO orders(contract_no, customer, project_name) VALUES(?, '山东冠鲁玻璃', '歇甲庄')",
+                "INSERT INTO orders(order_no, customer, project_name) VALUES(?, '山东冠鲁玻璃', '歇甲庄')",
                 (no,)).lastrowid)
 
         def file(name, *, order_id=None, doc_kind="", oss_key=""):
@@ -58,8 +58,7 @@ def _seed() -> dict:
                          (ids[key], task_no, "山东冠鲁玻璃", ids["pdf"]))
         ids["contract"] = file("合同.xls", order_id=ids["A"], doc_kind="contract",
                                oss_key="erpf/blobs/ab/abc.xls")
-        conn.execute("INSERT INTO contracts(order_id, file_id, contract_no) VALUES(?,?,?)",
-                     (ids["A"], ids["contract"], "20260814051-1"))
+        conn.execute("INSERT INTO contracts(order_id, file_id) VALUES(?,?)", (ids["A"], ids["contract"]))
         for kind in _OUTPUT_KINDS:
             ids[kind] = file(f"产物_{kind}.xlsx", order_id=ids["A"], doc_kind=kind)
         ids["b_list"] = file("B的料单.xls", order_id=ids["B"], doc_kind="material_list")
@@ -199,7 +198,7 @@ def test_ai_no_longer_says_an_order_with_only_a_shared_pdf_has_no_files() -> Non
 
     conn = db.connect()
     try:
-        oid = int(conn.execute("INSERT INTO orders(contract_no, customer) VALUES('JX260802001', '甲')").lastrowid)
+        oid = int(conn.execute("INSERT INTO orders(order_no, customer) VALUES('JX260802001', '甲')").lastrowid)
         fid = int(conn.execute("INSERT INTO files(sha256, src_path, doc_kind) VALUES('p', 'D:/x/任务单.pdf',"
                                " 'task_sheet')").lastrowid)
         conn.execute("INSERT INTO task_sheets(order_id, task_no, file_id) VALUES(?, 'JX260802001.1', ?)",
@@ -276,7 +275,7 @@ def test_format_picker_rows_say_the_kind_in_chinese(seeded, monkeypatch) -> None
 def test_a_product_saved_into_the_order_can_be_picked_again_on_the_format_page(monkeypatch, tmp_path) -> None:
     """整理页「存进本单（云文件夹）」存进来的转格式产物：资源页文件夹、Ctrl+K、交付页都不列，
     换一台机器只有整理页那扇窗挑得回它。第一版照核对页不列产物，存完点开就说
-    「合同号「X」的文件夹里没有文件。」——而存的那一刻提示条刚说过「已存进合同号 X 名下并上云」。
+    「这一单的文件夹里没有文件。」——而存的那一刻提示条刚说过「已存进 X 名下并上云」。
     核对页那扇照 2026-09-11 的口径只不列导出文书与台账，人存进本单的转格式产物照列（原先就挑得到）。"""
     from PySide6.QtWidgets import QApplication, QDialog, QListWidget
 
@@ -289,7 +288,7 @@ def test_a_product_saved_into_the_order_can_be_picked_again_on_the_format_page(m
     product.write_bytes(b"PK\x03\x04")
     conn = db.connect()
     try:
-        oid = int(conn.execute("INSERT INTO orders(contract_no, customer) VALUES('JX260803001', '甲')").lastrowid)
+        oid = int(conn.execute("INSERT INTO orders(order_no, customer) VALUES('JX260803001', '甲')").lastrowid)
         conn.commit()
         fid = stores.register_export(conn, product, order_id=oid, doc_kind="converted")   # 「存进本单」走的就是它
     finally:

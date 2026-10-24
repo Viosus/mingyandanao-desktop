@@ -32,7 +32,7 @@ def conn(tmp_path):
 
 
 def _order(conn) -> int:
-    cur = conn.execute("INSERT INTO orders(contract_no, customer) VALUES('HT1', '示例客户')")
+    cur = conn.execute("INSERT INTO orders(order_no, customer) VALUES('JX260801001', '示例客户')")
     conn.commit()
     return int(cur.lastrowid)
 

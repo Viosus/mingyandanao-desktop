@@ -172,6 +172,25 @@ GONE = (
     # 给若依表印只读 GRANT / 试读用的两份表名单（`--no-ruoyi` 留作照收、什么都不改的兼容参数）
     ("tools.db_migrate_to_mysql", "", "RUOYI_READ_TABLES"),
     ("tools.db_migrate_to_mysql", "", "RUOYI_FINANCE_TABLES"),
+    # ---- 2026-10-23 只用订单号（用户「把现有结构里的合同号和任务单号都弃用，只用订单号」）----
+    # 不再出 LS 临时号：出号、补号、发号锁整套删了（没有 JX 号的单空着、界面写「未提供」）
+    ("bll.store.order_ops", "", "generate_order_no"),
+    ("bll.store.order_ops", "", "assign_order_no"),
+    ("bll.store.order_ops", "", "assign_missing_order_nos"),
+    ("bll.store.order_ops", "", "_number_lock"),
+    ("bll.store.order_ops", "", "_NUMBER_LOCK"),
+    ("bll.store.order_ops", "", "order_no_rule"),
+    # JX 号只核形态，不再要求本库里先有
+    ("bll.store.order_ops", "", "is_external_order_no"),
+    ("bll.store.order_ops", "", "external_order_exists"),
+    # 换号与按号找单改名：set_order_no / find_visible_order
+    ("bll.store.order_ops", "", "rename_order_no"),
+    ("bll.store.order_ops", "", "find_order_by_any_no"),
+    # 单据号一起弃用
+    ("bll.store.order_ops", "", "set_doc_no"),
+    ("bll.store.order_ops", "", "normalize_doc_no"),
+    # 按合同号找已有单的 upsert 换成只插入的 insert_order（合同上的合同号不读了）
+    ("bll.store.stores", "", "upsert_order"),
 )
 
 #: 整个模块 / 脚本删掉的（2026-10-05 D14）。`bll.formats.rules_doc` 原先在 `GONE` 里钉着四个编辑件，模块删了改钉这里

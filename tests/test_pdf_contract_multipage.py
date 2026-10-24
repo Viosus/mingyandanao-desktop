@@ -121,7 +121,8 @@ def test_totals_come_from_the_last_page(two_pages) -> None:
 
 def test_header_fields_still_come_from_page_one(two_pages) -> None:
     contract, _rows = _parse_page(two_pages)
-    assert contract.contract_no == "20260818051-9"
+    # 纸面合同上的合同号彻底不读（2026-10-23 只用订单号）：`Contract` 上没有这一格
+    assert not hasattr(contract, "contract_no")
     assert contract.supplier == "锦绣前程玻璃有限责任公司"
     assert contract.customer == "河北金昌达玻璃制品有限公司"
     assert contract.order_date == "2026-08-17" and contract.delivery_date == "2026-08-25"
@@ -152,7 +153,7 @@ def test_is_contract_pdf_still_only_needs_the_first_page(two_pages) -> None:
 def test_the_real_single_page_contract_is_byte_for_byte_unchanged() -> None:
     """单页合同的行为必须逐字不变——多页支持不许把已经对的那条路改坏。"""
     contract, rows = _parse_page(SAMPLE)
-    assert contract.contract_no == "20260818051-1"
+    assert not hasattr(contract, "contract_no")              # 合同号不读（2026-10-23）
     assert contract.supplier == "锦绣前程玻璃有限责任公司"
     assert contract.customer == "河北金昌达玻璃制品有限公司"
     assert contract.order_date == "2026-08-17" and contract.delivery_date == "2026-08-25"

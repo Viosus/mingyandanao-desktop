@@ -20,7 +20,7 @@
         run_import(self, paths, ctx=self.order_context(), label="正在上传",
                    on_done=lambda results, said, parsed_any: self._after_import(results, said, parsed_any))
 
-`run_import` 把 `importer.import_paths` 装进一个 `UploadTask`：客户 / 合同号 / 单号从 `ctx` 里取
+`run_import` 把 `importer.import_paths` 装进一个 `UploadTask`：客户与哪一单从 `ctx` 里取
 （与资源页、核对页原先自己调 `import_paths` 时给的那几个关键字一模一样），进度接到页面上壳层注进来的
 `progress_sink`（底栏那枚环形进度），跑完清掉（`progress_done`），结果交给 `on_done(results, said, parsed_any)`
 ——没跑成也交（`results=[]`、`said` 是中文原因），**结果从不静默丢掉**。
@@ -258,8 +258,8 @@ def run_import(page, paths, *, ctx: Optional[dict], label: str = "正在上传",
                on_done: Callable[[Any, str, bool], Any]) -> UploadTask:
     """把一批文件导进 `ctx` 说的那一单，跑在 `UploadTask` 里；进度交给页面上壳层注入的 `progress_sink`。
 
-    `ctx` 是 `order_context()` 那种字典（`customer` / `order_id` / `order_no`），
-    关键字与资源页、核对页原先直接调 `importer.import_paths` 时给的一模一样。
+    `ctx` 是 `order_context()` 那种字典（`customer` / `order_id` / `order_no`；导入只用前两样——
+    结果那句话按 order_id 说是哪一单，2026-10-23 起订单号可能是空的）。
     `on_done(results, said, parsed_any)` 成没成都会被调一次（没成时 `results=[]`、`said` 是原因）。
     返回那个任务（用例要等它、页面一般不用留）。
     """
@@ -274,11 +274,10 @@ def run_import(page, paths, *, ctx: Optional[dict], label: str = "正在上传",
     customer = str(ctx.get("customer") or "")
     oid = ctx.get("order_id")
     order_id = int(oid) if oid is not None else None
-    order_no = str(ctx.get("order_no") or "")
 
     def job(conn, report):
         fn = importer.import_paths          # 调用那一刻才取，用例 monkeypatch 得进来
-        kwargs: dict = {"customer": customer, "order_id": order_id, "order_no": order_no}
+        kwargs: dict = {"customer": customer, "order_id": order_id}
         if _accepts_progress(fn):
             kwargs["progress"] = report
         return fn(conn, path_list, **kwargs)

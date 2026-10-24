@@ -124,14 +124,14 @@ def select_customer(page, name: str) -> bool:
     return (not name.strip()) or (page.current_customer() != "")
 
 
-def select_order(page, contract_no: str) -> bool:
-    """把单号填进检索栏并刷新，返回是否精确命中（空串 = 清掉，返回 True；原 `OrdersActivity.select_order`）。
+def select_order(page, order_no: str) -> bool:
+    """把订单号填进检索栏并刷新，返回是否精确命中（空串 = 清掉，返回 True；原 `OrdersActivity.select_order`）。
 
     在某一单的文件夹里时先退回列表（点名了另一单还停在这一单的文件夹里，就是「看着 A、改的是 B」）；
     退回列表之后当前单只剩检索栏这一个来源（2026-09-28），清掉文本就是真的取消了。
     锁上了就把那张卡片 / 那一行画成选中，看得见锁的是谁。
     """
-    no = (contract_no or "").strip()
+    no = (order_no or "").strip()
     if page._folder_key is not None:                                    # noqa: SLF001
         page._set_list_view()                                           # noqa: SLF001
     page._f_order_no.setText(no)                                        # noqa: SLF001

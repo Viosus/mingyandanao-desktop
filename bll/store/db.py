@@ -49,6 +49,7 @@ from bll.config import load_app_config, load_db_config
 _ORDERS_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS {name} (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_no TEXT NOT NULL DEFAULT '',
     contract_no TEXT NOT NULL DEFAULT '',
     customer TEXT NOT NULL DEFAULT '',
     customer_raw TEXT NOT NULL DEFAULT '',
@@ -760,7 +761,9 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_turns_session ON chat_turns(session_id)",
     # 客户维度：原先 orders.customer 无索引、全库无 GROUP BY customer
     "CREATE INDEX IF NOT EXISTS idx_orders_customer ON orders(customer)",
-    # 单号：find_order / generate_order_no / 外部单号采用都按它查（2026-09-05）
+    # 订单号（2026-10-23 起唯一的单号，ERP 出的 JX 号）：find_order / 采用 / 检索栏都按它查
+    "CREATE INDEX IF NOT EXISTS idx_orders_orderno ON orders(order_no)",
+    # 老的合同号列：2026-10-23 起新代码不读不写，索引留着给还没升级的客户端
     "CREATE INDEX IF NOT EXISTS idx_orders_contract ON orders(contract_no)",
     "CREATE INDEX IF NOT EXISTS idx_mlists_order ON material_lists(order_id)",
     "CREATE INDEX IF NOT EXISTS idx_contracts_order ON contracts(order_id)",
@@ -798,10 +801,13 @@ _INDEXES = (
     # 空串按 NULL 放行多个；函数唯一索引 SQLite 与 MySQL 8.0.13+ 都认（form_drafts 的 COALESCE 已走通这条路）。
     # 不能用部分索引 WHERE（dbapi 翻译时会去掉 UNIQUE），也不能改原名（IF NOT EXISTS 不升级已有索引）。
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_docno_uniq ON orders(NULLIF(doc_no, ''))",
-    # 合同号也**库层唯一**（2026-09-11 用户第 1 条「此号必须 one-to-one」）：没有号的单
-    # 现在一律自动补 LS 临时号（order_ops.assign_order_no），多机同时补号必须撞得出来，
+    # 合同号也**库层唯一**（2026-09-11 用户第 1 条「此号必须 one-to-one」）：当时没有号的单
+    # 一律自动补 LS 临时号，多机同时补号必须撞得出来（2026-10-23 起新代码不再补号、不再写这一列），
     # 应用层的「出号前先查一遍」拦不住并发。空串按 NULL 放行多个（补号失败的单还留着空）。
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_contract_uniq ON orders(NULLIF(contract_no, ''))",
+    # 订单号**库层唯一**（2026-10-23 用户「只用订单号，也就是 JX 开头的 ERP 系统里的唯一号」）：一个 JX 号只对一单。
+    # 没有号的单空着（不再补 LS 临时号），空串按 NULL 放行多个
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_orderno_uniq ON orders(NULLIF(order_no, ''))",
     # 公司知识页（2026-09-26）：同一个人（owner ''=公司）下 slug 唯一，库里的页按它覆盖随包的页；
     # 装配按状态筛
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_kpages_owner_slug ON knowledge_pages(owner, slug)",
@@ -863,9 +869,14 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "external_order_no": "TEXT NOT NULL DEFAULT ''",   # 采用的 ERP（JX）单号
         "source": "TEXT NOT NULL DEFAULT 'erpf'",          # erpf / lkd / pdteam（pdteam 是 2026-10-14 前若依同步来的老行）
         "external_ref": "TEXT NOT NULL DEFAULT ''",        # 来源表的主键，如 pdteam:3
-        # 2026-09-07 用户第 2、8 条：ERP 给的**单据号**（S 打头），与 JX 号是两套号；
-        # 订单主表 A 列单号、B 列单据号。只由人填（order_ops.set_doc_no），改动进 change_log。
+        # 2026-09-07 用户第 2、8 条：ERP 给的**单据号**（S 打头），与 JX 号是两套号。
+        # 2026-10-23 起弃用（用户「只用订单号」）：新代码不读不写，列留着给还没升级的客户端
         "doc_no": "TEXT NOT NULL DEFAULT ''",
+        # 2026-10-23 订单号：ERP（LKD）出的 JX 号，一单一个、库层唯一，没有就空着（界面写「未提供」）。
+        # 合同号（contract_no）、任务单号（task_sheets.task_no）、单据号（doc_no）、采用号（external_order_no）
+        # 从此都不当号用。公司库上要管理员补这一列（`tools/db_migrate_to_mysql.py --print-ddl` 末段「补列」），
+        # 再用 `--migrate-order-no` 把老数据里认得出的 JX 号填进来；单机库第一次连库时自动填（`order_no_move`）
+        "order_no": "TEXT NOT NULL DEFAULT ''",
     },
     "customers": {
         "crm_customer_id": "INTEGER",                      # tb_hrmcrm_customer.customer_id（2026-10-14 起不再写，老行照留）
@@ -946,6 +957,7 @@ _MYSQL_COLUMN_TYPES: dict[str, str] = {
     "chat_messages.source_ref": "VARCHAR(191)",
     # change_log.at 不用列：带 datetime('now') 默认值的时间列由 dbapi 的时间列规则统一给 VARCHAR(32)
     "orders.doc_no": "VARCHAR(100)",
+    "orders.order_no": "VARCHAR(100)",
     "knowledge_pages.owner": "VARCHAR(100)", "knowledge_pages.slug": "VARCHAR(191)",
     "knowledge_pages.status": "VARCHAR(32)",
     # 规则中心（2026-10-09）
@@ -1281,6 +1293,16 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     except Exception as exc:  # noqa: BLE001 - 搬不成不许让库打不开；不盖章，下次连库再搬
         clean = False
         print(f"[db] 规则搬家没成（下次连库再试）：{exc!r}", file=sys.stderr, flush=True)
+    if "orders.order_no" in added:
+        # 订单号这一列刚补上（2026-10-23）：把老数据里认得出的 JX 号填进来，只这一次。
+        # 列已在、人后来清掉的号不会被再填回去——只在补列那一刻跑
+        try:
+            from bll.store.order_no_move import move_sqlite as move_order_nos  # noqa: PLC0415
+
+            for line in move_order_nos(conn):
+                print(f"[db] {line}", file=sys.stderr, flush=True)
+        except Exception as exc:  # noqa: BLE001 - 填不成不许让库打不开；号空着照样能用，人能补
+            print(f"[db] 订单号没能从老数据里填进来：{exc!r}", file=sys.stderr, flush=True)
     if clean:
         # PRAGMA 不能绑参数；SCHEMA_STAMP 是我们自己算出来的整数，不是外来的字符串
         conn.execute(f"PRAGMA user_version = {int(SCHEMA_STAMP)}")

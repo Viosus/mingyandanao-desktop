@@ -60,10 +60,10 @@ def _lines(nos: list[str]) -> list[MaterialLine]:
 
 
 def _seed_order(conn, *, two_views: bool = True) -> int:
-    conn.execute("INSERT INTO orders(contract_no, customer, project_name)"
-                 " VALUES('HT-2026-1','山东冠鲁','歇甲庄村A地块')")
+    conn.execute("INSERT INTO orders(order_no, customer, project_name)"
+                 " VALUES('JX260814001','山东冠鲁','歇甲庄村A地块')")
     oid = conn.execute("SELECT id FROM orders").fetchone()[0]
-    stores.save_contract(conn, Contract(contract_no="HT-2026-1", customer="山东冠鲁"),
+    stores.save_contract(conn, Contract(customer="山东冠鲁"),
                          order_id=oid)
 
     priced = MaterialList(has_price=True, project_name="歇甲庄村A地块", sheets=[
@@ -228,15 +228,17 @@ def test_empty_database_refuses_instead_of_saving_a_blank_run(conn) -> None:
 
 
 def test_order_with_no_documents_is_reported(conn) -> None:
-    conn.execute("INSERT INTO orders(contract_no) VALUES('空单')")
+    conn.execute("INSERT INTO orders(customer) VALUES('空单')")
     conn.commit()
     run_id, said = run_check_from_db(conn)
     assert run_id is None and "一份单据都没有" in said
+    # 2026-10-23：这一单按订单号叫，没号用客户认（不再说「编号 N」那个库里的 id）
+    assert "「空单」这一单（订单号未提供）" in said and "编号" not in said, said
 
 
 def test_pick_order_takes_the_latest(conn) -> None:
-    conn.execute("INSERT INTO orders(contract_no) VALUES('旧')")
-    conn.execute("INSERT INTO orders(contract_no) VALUES('新')")
+    conn.execute("INSERT INTO orders(customer) VALUES('旧')")
+    conn.execute("INSERT INTO orders(customer) VALUES('新')")
     conn.commit()
     newest = conn.execute("SELECT id FROM orders ORDER BY id DESC LIMIT 1").fetchone()[0]
     assert pick_order_id(conn) == newest
@@ -315,7 +317,7 @@ def test_findings_carry_their_source_file(conn) -> None:
     conn.execute("INSERT INTO files(src_path, sha256, kind) VALUES(?,?,?)",
                  ("D:/单据/料单.xls", "m" * 8, "material_list"))
     mfid = conn.execute("SELECT id FROM files").fetchone()[0]
-    conn.execute("INSERT INTO orders(contract_no) VALUES('HT-1')")
+    conn.execute("INSERT INTO orders(customer) VALUES('甲')")
     oid = conn.execute("SELECT id FROM orders").fetchone()[0]
 
     ml = MaterialList(has_price=True, sheets=[
@@ -344,7 +346,7 @@ def test_right_click_opens_the_exact_file(conn) -> None:
     conn.execute("INSERT INTO files(src_path, sha256, kind) VALUES(?,?,?)",
                  ("D:/单据/料单.xls", "m" * 8, "material_list"))
     mfid = conn.execute("SELECT id FROM files").fetchone()[0]
-    conn.execute("INSERT INTO orders(contract_no) VALUES('HT-1')")
+    conn.execute("INSERT INTO orders(customer) VALUES('甲')")
     oid = conn.execute("SELECT id FROM orders").fetchone()[0]
     ml = MaterialList(has_price=True, sheets=[
         MaterialSheet(sheet_name="1-玻璃单", notes=[_GATE], lines=_lines(["A-1"]))])
@@ -364,7 +366,7 @@ def test_right_click_opens_the_exact_file(conn) -> None:
 def test_source_is_not_parsed_out_of_the_where_string() -> None:
     """来源必须由规则直接带上，**不许解析 where 字符串反推**。
 
-    任务单类的 where 只有单号没有路径（「任务单 JX260813001.1/楼层编号 A-1」），
+    任务单类的 where 只有单号没有路径（「生产任务单 JX260813001（第 3 页）/楼层编号 A-1」），
     解析出来的东西根本不是路径——那样只会得到一堆对不上的 file_id。
     """
     src = (ROOT / "bll" / "check" / "rules.py").read_text(encoding="utf-8")
@@ -386,10 +388,10 @@ def test_loaders_restore_source_file(conn) -> None:
     conn.execute("INSERT INTO files(src_path, sha256, kind) VALUES(?,?,?)",
                  ("D:/单据/x.xls", "z" * 8, "x"))
     fid = conn.execute("SELECT id FROM files").fetchone()[0]
-    conn.execute("INSERT INTO orders(contract_no) VALUES('HT-9')")
+    conn.execute("INSERT INTO orders(customer) VALUES('甲')")
     oid = conn.execute("SELECT id FROM orders").fetchone()[0]
 
-    stores.save_contract(conn, Contract(contract_no="HT-9"), order_id=oid, file_id=fid)
+    stores.save_contract(conn, Contract(), order_id=oid, file_id=fid)
     stores.save_material_list(conn, MaterialList(sheets=[
         MaterialSheet(sheet_name="s", lines=_lines(["A-1"]))]), order_id=oid, file_id=fid)
     stores.save_task_sheet(conn, TaskSheet(task_no="JX-1"), order_id=oid, file_id=fid)

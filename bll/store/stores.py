@@ -107,78 +107,45 @@ def file_sha256(path: str | Path) -> str:
     return h.hexdigest()
 
 
-#: upsert_order 允许从单据回填的列。只补空着的格，绝不覆盖已有值（见函数注释）。
+#: backfill_order 允许从单据回填的列。只补空着的格，绝不覆盖已有值（见函数注释）。
 _ORDER_BACKFILL = ("customer", "project_name", "order_date", "delivery_date")
 
 
-def upsert_order(
+def insert_order(
     conn: sqlite3.Connection,
     *,
-    contract_no: str = "",
     customer: str = "",
     customer_raw: str = "",
     project_name: str = "",
     order_date: str = "",
     delivery_date: str = "",
 ) -> int:
-    """按合同号找已有订单，无则新建；已有的**只补空着的格**。返回 order_id。
+    """另立一单（没有订单号——号由人填，或导入带号的生产任务单时填上）。返回 order_id。不提交。
 
-    2026-09-08 用户报「导出订单的时候有很多信息没有读出来，格式是 pdf」，查明的第一个根因：
-    合同 PDF 明明读出了订货时间与交货时间（`26.8.17金昌达…pdf` → 2026-08-17 / 2026-08-25），
-    却只存进 `contracts`，`orders.order_date` / `delivery_date` 一直是空串——而合同表单的
-    「签订日期 / 交期」取的是 `order.*`（见 config/forms.yaml 的 source），于是这两格永远
-    显示「未提供」。不是没读出来，是读出来的数没走到取数的那一张表。
-
-    **只补空格**：人在接单页改过的日期、先导的单据填过的客户名，都不许被后导的一份单据
-    覆盖（同 `bll/sources/customers_xlsx` 的口径——已有档案里人改过的值不覆盖）。
+    2026-10-23 起取代原先的 `upsert_order`（按合同号找已有单、没有再建）：纸面合同上的合同号彻底不读了
+    （用户「只用订单号」），导入合同挂哪一单走 `importer.contract_order_id`（这份文件原来挂的单 →
+    眼前打开的单 → 才另立一单），走到最后一步才来这里。**不再补 LS 临时号**：没有号就空着、界面写「未提供」。
+    订货/交货时间照旧一起写进来（2026-09-08：合同表单的「签订日期 / 交期」取的是 `order.*`）。
     """
     values = {"customer": (customer or "").strip(),
               "project_name": (project_name or "").strip(),
               "order_date": (order_date or "").strip(),
               "delivery_date": (delivery_date or "").strip()}
-    if contract_no:
-        row = conn.execute(
-            "SELECT * FROM orders WHERE contract_no = ?", (contract_no,)
-        ).fetchone()
-        if row is not None:
-            oid = int(row["id"])
-            fill = {k: v for k in _ORDER_BACKFILL
-                    if (v := values[k]) and not str(row[k] or "").strip()}
-            if fill:
-                sets = ", ".join(f"{k} = ?" for k in fill)
-                conn.execute(f"UPDATE orders SET {sets} WHERE id = ?",
-                             (*fill.values(), oid))
-            return oid
     cur = conn.execute(
-        "INSERT INTO orders(contract_no, customer, customer_raw, project_name,"
-        " order_date, delivery_date) VALUES(?,?,?,?,?,?)",
-        (contract_no, values["customer"], customer_raw or values["customer"],
+        "INSERT INTO orders(customer, customer_raw, project_name, order_date, delivery_date)"
+        " VALUES(?,?,?,?,?)",
+        (values["customer"], customer_raw or values["customer"],
          values["project_name"], values["order_date"], values["delivery_date"]),
     )
-    oid = int(cur.lastrowid)
-    if not contract_no:
-        # 没有合同号的单一律当场补一个临时号（2026-09-11 用户第 1 条）。绝不 commit——
-        # 本函数向来把事务边界留给调用方（导入一份合同是一整笔）。
-        # 补不上**不拦建单**：号是占位，单和它名下的数据才是要紧的；这一单留着空号，
-        # 接单页下次刷新会再补一遍（assign_missing_order_nos）。吞异常只吞到这一层，
-        # 细节进 stderr——绝不让「导入一份合同」以「解析不了这份文件」的面目失败。
-        from bll.store.order_ops import assign_order_no
-
-        try:
-            assign_order_no(conn, oid, commit=False)
-        except Exception as exc:  # noqa: BLE001 - 见上
-            import sys
-
-            print(f"[stores] 第 {oid} 单没能自动补合同号：{exc!r}", file=sys.stderr, flush=True)
-    return oid
+    return int(cur.lastrowid)
 
 
 def backfill_order(conn: sqlite3.Connection, order_id: int, **values) -> list[str]:
     """给一张**已经存在**的订单补空着的列。返回真正补上的列名。
 
-    与 `upsert_order` 命中已有单时是同一条规矩（只补空格、绝不覆盖），抽出来给
-    「不按合同号找单」的那几条路用——无号合同复用已有单时也得把订货/交货时间补上，
-    否则改动 #1（把合同上的日期送到表单里）在这条路上白做（2026-09-08 测试抓到）。
+    只补空格、绝不覆盖：人在资源页改过的日期、先导的单据填过的客户名，都不许被后导的一份单据覆盖
+    （同 `bll/sources/customers_xlsx` 的口径）。导入合同复用已有单时把订货/交货时间补上——否则合同表单的
+    「签订日期 / 交期」永远是「未提供」（2026-09-08 用户报「导出订单有很多信息没读出来」查明的第一个根因）。
     """
     clean = {k: str(v or "").strip() for k, v in values.items() if k in _ORDER_BACKFILL}
     clean = {k: v for k, v in clean.items() if v}
@@ -335,7 +302,6 @@ def save_material_list(
     `files.order_id` 是单值列——一份文件只有一行、只能挂一个单，那它解析出来的明细
     就不该有第二份。语义＝**改挂是搬过去，不是复制一份**（2026-09-14 用户拍板）。
     `tools/reparse_files.py:115` 早就是这个写法，这次是把两处对齐。
-    有号合同那一支（`save_contract` 按 contract_no）不动：那是按合同号认身份，同号必同单。
     """
     if replace and file_id is not None:
         old = [int(r["id"]) for r in conn.execute(
@@ -387,30 +353,22 @@ def save_contract(
     file_id: int | None = None,
     replace: bool = True,
 ) -> int:
-    """存一份合同。`replace=True` 按 (order_id, contract_no) 去重，重导不重复。
+    """存一份合同。`replace=True` 按文件去重（同 `save_material_list` 的口径），重导不重复。
 
-    2026-09-08 补：**合同号为空时改按 (order_id, file_id) 去重**（同 `save_material_list`
-    的口径）。原先 `if replace and c.contract_no` 让无号合同一行去重都不做，同一份文件
-    导 3 次就是 3 行 contracts——数字重复三遍，核对与导出取「最新一行」时到底取到哪一行
-    全看运气。没有号就用文件当身份，别放着不判重。
+    2026-10-23 起合同上的合同号彻底不读（用户「只用订单号」），`contracts.contract_no` 恒空——
+    原先有号的合同按 (order_id, contract_no) 去重那一支随之没了，一律按文件认身份。
     """
-    if replace and c.contract_no:
-        scope, scope_params = _order_scope(order_id)
-        conn.execute(
-            f"DELETE FROM contracts WHERE contract_no = ? AND {scope}",
-            (c.contract_no, *scope_params),
-        )
-    elif replace and file_id is not None:
+    if replace and file_id is not None:
         # 无号合同按文件认身份，**不带 order_id**（理由同 save_material_list 的
         # 2026-09-14 那段：一份文件只有一行 files，改挂是搬过去不是复制一份）
         conn.execute("DELETE FROM contracts WHERE file_id = ?", (file_id,))
     cur = conn.execute(
-        "INSERT INTO contracts(order_id, file_id, contract_no, supplier, customer,"
+        "INSERT INTO contracts(order_id, file_id, supplier, customer,"
         " order_date, delivery_date, price_rows_json, extra_rows_json, total_area_m2,"
         " total_amount, deposit, balance_due, requirements_text)"
-        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
-            order_id, file_id, c.contract_no, c.supplier, c.customer,
+            order_id, file_id, c.supplier, c.customer,
             c.order_date, c.delivery_date,
             _dump([r.model_dump() for r in c.price_rows]),
             _dump([r.model_dump() for r in c.extra_rows]),
@@ -599,15 +557,9 @@ def load_contract(
     conn: sqlite3.Connection,
     *,
     order_id: int | None = None,
-    contract_no: str = "",
 ) -> Contract | None:
     """读回一份合同为契约对象（价档/附加行从 JSON 还原）。"""
-    if contract_no:
-        row = conn.execute(
-            "SELECT * FROM contracts WHERE contract_no = ? ORDER BY id DESC LIMIT 1",
-            (contract_no,),
-        ).fetchone()
-    elif order_id is not None:
+    if order_id is not None:
         row = conn.execute(
             "SELECT * FROM contracts WHERE order_id = ? ORDER BY id DESC LIMIT 1",
             (order_id,),
@@ -618,7 +570,6 @@ def load_contract(
         return None
     return Contract(
         source_file=_src_path_of(conn, row["file_id"]),
-        contract_no=row["contract_no"],
         supplier=row["supplier"],
         customer=row["customer"],
         order_date=row["order_date"],

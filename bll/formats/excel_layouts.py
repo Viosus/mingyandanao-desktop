@@ -264,7 +264,12 @@ def available() -> list[ExcelLayout]:
 #: 它们对应的语义问题是「提货方式」，在 `_ASK_EXTRA` 里问。
 #: `summary` 是对账单结语那一句（「共计 X 元。已付定金 Y 元，还需支付货款 Z 元。」）
 #: ——**那句话里全是钱，一个字都不能问模型**（铁律 2），由 `exports_statement_xls` 拼。
-_MODULE_FILLS = ("pickup_ship", "pickup_self", "summary")
+#: `contract_no` 是合同上「合同号」那一格：2026-10-23 起印这一单的订单号（用户「只用订单号」，纸面合同上的合同号
+#: 彻底不读），程序填（`ai_form.fill_doc_form(order_no=)`），不问模型、不进缺漏确认窗。
+_MODULE_FILLS = ("pickup_ship", "pickup_self", "summary", "contract_no")
+
+#: 给模型看的空白原版上，程序填的那几格写成什么（不写成「＿＿」——那是「要你填的空」）
+_PROGRAM_SLOTS = {"contract_no": "（订单号，程序填）"}
 
 #: 模板上没有空格、但渲染那边要用的几项（问法与模板上的空格并列交给模型）
 _ASK_EXTRA = {
@@ -278,7 +283,6 @@ _ASK_EXTRA = {
 #: 这里只补「要填成什么样子」）。没列到的 key 按标签原样问。
 _BLANK_HINT = {
     "customer": "公司全称，照原文抄",
-    "contract_no": "合同号 / 单号，照原文抄",
     "order_date": "订货日期，照原文抄",
     "delivery_date": "交货日期本身，只要日期；后面括号里的固定说明是表上印好的，不要抄进来",
     "requirements": "整段加工要求原文，一行一条、换行分隔；**这一项最容易漏**，"
@@ -311,6 +315,8 @@ def _clean_label(text: str, key: str) -> str:
     from bll import company
 
     said = company.picture_text(str(text or ""))
+    for slot, shown in _PROGRAM_SLOTS.items():
+        said = said.replace("{{" + slot + "}}", shown)
     said = re.sub(r"\{\{[a-zA-Z0-9_]+\}\}", "＿＿", said)
     said = " ".join(said.split())
     return said[:60]

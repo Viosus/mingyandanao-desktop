@@ -28,7 +28,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from bll.check.rules import drawing_refs_in, norm_glass_no
+from bll.check.rules import drawing_refs_in, norm_glass_no, task_sheet_label
 from bll.numfmt import fmt_num
 from schemas.order import CheckFinding
 
@@ -234,11 +234,12 @@ def index_box(box) -> BoxIndex:
 
     for ts in box.task_sheets:
         path = str(ts.source_file or "")
-        src = ts.task_no or Path(path).name or "任务单"
+        # 2026-10-23：任务单号不再当号上屏，叫法是「生产任务单 <订单号>（第 N 页）」（`rules.task_sheet_label`）
+        src = task_sheet_label(ts)
         _add_head(idx, "客户", ts.customer, path=path, kind="task_sheet")
         _add_head(idx, "项目", ts.project_name, path=path, kind="task_sheet")
         if str(ts.remark_raw or "").strip():
-            idx.text_blocks.append((f"任务单 {src} 的加工要求/备注",
+            idx.text_blocks.append((f"{src} 的加工要求/备注",
                                     str(ts.remark_raw).strip(), path, "task_sheet"))
         for ln in ts.lines:
             no = norm_glass_no(ln.glass_no)
@@ -247,19 +248,18 @@ def index_box(box) -> BoxIndex:
             area = None
             if ln.area_m2 is not None and ln.qty is not None:
                 area = ln.area_m2 * ln.qty
-            # 任务单那半截 `where` 里本来就没有路径（`rules._ts_where` 也是这样），
-            # 定位靠 `src_path` + 单号；页码由 `locate.page_of_task_sheet` 查库，
-            # 而按框核对不连库——那一半只能到整份，如实说（见 plan_for）。
+            # 任务单那半截 `where` 里没有路径（`rules._ts_where` 也是这样），定位靠 `src_path`；
+            # 2026-10-23 起页码写在出处里（「（第 N 页）」），按框核对不连库也停得到那一页。
             _add_piece(idx, Piece(
                 glass_no=no, width_mm=ln.width_mm, height_mm=ln.height_mm,
                 qty=ln.qty, area_m2=area, config=ts.product_name,
-                where=f"{idx.label} / 任务单 {src}/楼层编号 {no}",
-                at_where=f"{idx.label} / 任务单 {src}/楼层编号 {no}",
+                where=f"{idx.label} / {src}/楼层编号 {no}",
+                at_where=f"{idx.label} / {src}/楼层编号 {no}",
                 src_path=path, src_kind="task_sheet"))
             for v in drawing_refs_in(ln.process_req):
-                _add_drawing_no(idx, v, f"任务单 {src} 楼层编号 {no}",
+                _add_drawing_no(idx, v, f"{src} 楼层编号 {no}",
                                 path=path, kind="task_sheet",
-                                at_where=f"{idx.label} / 任务单 {src}/楼层编号 {no}")
+                                at_where=f"{idx.label} / {src}/楼层编号 {no}")
 
     for c in box.contracts:
         # 合同的逐片明细在 `from_files._attach_contract_pieces` 里已经收成料单了，
@@ -268,7 +268,6 @@ def index_box(box) -> BoxIndex:
         if str(c.requirements_text or "").strip():
             idx.text_blocks.append(("加工要求", str(c.requirements_text).strip(),
                                     cpath, "contract"))
-        _add_head(idx, "合同号", c.contract_no, path=cpath, kind="contract")
         _add_head(idx, "客户", c.customer, path=cpath, kind="contract")
         _add_head(idx, "项目", c.project_name, path=cpath, kind="contract")
         _add_head(idx, "供方", c.supplier, path=cpath, kind="contract")
@@ -707,11 +706,13 @@ def _drawing_diff(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFi
 
 def _head_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
                pocket: dict | None = None) -> list[CheckFinding]:
-    """客户、项目、合同号、供方对不对得上——拿错单子是最贵的错，先在这里拦一道。
+    """客户、项目、供方对不对得上——拿错单子是最贵的错，先在这里拦一道。
 
     客户名与项目名允许**一边是另一边的开头**（ERP 的项目名字段过短会截断，
     见 schemas/order.py 的 TaskSheet.project_name 注），这种不报差异；
-    合同号与供方按原字比，不做任何宽容。
+    供方按原字比，不做任何宽容。
+    2026-10-23 起不比合同号：用户拍板纸面合同上的合同号不读（`Contract` 没有这一格了），
+    一单只认订单号。
     """
     rule_id = "box-head-diff"
     params = rules_section.get(rule_id) or {}
@@ -728,7 +729,7 @@ def _head_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
     #: 「比过了都对」与「压根没得比」必须分得出来（铁律 3，同 2026-09-15
     #: 「零条发现不等于对上了」那条）。
     lonely: list[str] = []
-    for key in ("合同号", "客户", "项目", "供方"):
+    for key in ("客户", "项目", "供方"):
         va, vb = a.heads.get(key) or [], b.heads.get(key) or []
         if not va and not vb:
             continue                    # 两边都没有：这一格两份单据上都不印，不值得说
@@ -774,7 +775,7 @@ def _values_agree(va: list[str], vb: list[str], *, prefix_ok: bool) -> bool:
     NFKC 是 Unicode 自己的兼容等价（全角↔半角、①→1 之类），不是我们手写的词表
     （铁律 4 说的是限值与词表，这里没有可调的东西——「全角括号和半角括号是同一个
     字符」不是本厂口径，是文字本身的事实）。
-    **合同号与供方仍然逐字比**：那两格是身份，宽容一格就可能把两家的单子对在一起。
+    **供方仍然逐字比**：那一格是身份，宽容一格就可能把两家的单子对在一起（合同号 2026-10-23 起不读、不比）。
     """
     def norm(text: str) -> str:
         import unicodedata

@@ -156,17 +156,19 @@ class ChatSidePanel(QFrame):
         from bll.auth import limits   # 只看已确认文件夹的账号（2026-10-20）：只摆他看得见的单
 
         row = conn.execute(
-            "SELECT contract_no, customer FROM orders WHERE 1 = 1" + limits.order_clause()
+            "SELECT id, order_no, customer FROM orders WHERE 1 = 1" + limits.order_clause()
             + " ORDER BY id DESC LIMIT 1"
         ).fetchone()
         if row is None:
             box.addWidget(_note("没有订单"))
             return
 
+        # 2026-10-23 只用订单号：没号的单写「订单号：未提供」；跳过去按订单 id 进那一单的文件夹
+        # （原先按号当关键词找，没号的单就找不着）
         who = row["customer"] or "未提供客户名"
-        no = row["contract_no"] or "未提供合同号"
-        box.addWidget(_note(f"{who}\n{no}"))
-        box.addWidget(self._link("看这一单的台账", "orders", {"keyword": no}))
+        no = str(row["order_no"] or "").strip()
+        box.addWidget(_note(f"{who}\n{no or '订单号：未提供'}"))
+        box.addWidget(self._link("看这一单的台账", "orders", {"order_id": int(row["id"]), "focus": "folder"}))
 
         states = stage_states(conn)
         cur = current_stage(states)

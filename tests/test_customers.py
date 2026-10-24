@@ -177,8 +177,8 @@ def test_profile_reaches_contract_form():
     conn = db.connect(":memory:")
     customers.create_customer(conn, "甲公司", {"contact": "王总", "mobile": "13800000000",
                                              "address": "河北省廊坊市", "bank": "工行", "bank_account": "6222"})
-    oid = conn.execute("INSERT INTO orders(contract_no, customer, project_name) VALUES('N1','甲公司','一期')").lastrowid
-    conn.execute("INSERT INTO contracts(order_id, contract_no, requirements_text) VALUES(?, 'N1', '精磨四边')", (oid,))
+    oid = conn.execute("INSERT INTO orders(order_no, customer, project_name) VALUES('JX260901001','甲公司','一期')").lastrowid
+    conn.execute("INSERT INTO contracts(order_id, requirements_text) VALUES(?, '精磨四边')", (oid,))
     conn.commit()
     spec = load_form_spec("contract", conn=conn, order_id=oid)
     by_key = {f.key: f for f in spec.all_fields()}
@@ -189,7 +189,7 @@ def test_profile_reaches_contract_form():
     assert by_key["delivery_mode"].kind == "choice" and "乙方送货" in by_key["delivery_mode"].options
     assert by_key["packaging"].options and not by_key["packaging"].required
 
-    oid2 = conn.execute("INSERT INTO orders(contract_no, customer) VALUES('N2','乙公司')").lastrowid
+    oid2 = conn.execute("INSERT INTO orders(order_no, customer) VALUES('JX260901002','乙公司')").lastrowid
     conn.commit()
     spec2 = load_form_spec("contract", conn=conn, order_id=oid2)
     rep = next(f for f in spec2.all_fields() if f.key == "customer_rep")
@@ -216,9 +216,9 @@ def test_ai_customer_tools_store_and_never_delete():
     assert "没有叫" in tools.TOOLS["get_customer_info"].handler(conn, {"customer": "丙"})
     assert conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0] == 1
 
-    oid = conn.execute("INSERT INTO orders(contract_no, customer) VALUES('N1','甲公司')").lastrowid
+    oid = conn.execute("INSERT INTO orders(order_no, customer) VALUES('JX260901001','甲公司')").lastrowid
     conn.commit()
-    said = tools.TOOLS["order_export_readiness"].handler(conn, {"order_no": "N1"})
+    said = tools.TOOLS["order_export_readiness"].handler(conn, {"order_no": "JX260901001"})
     assert "还没有料单明细" in said and "客户资料缺" in said and "open_form" in said
-    assert "没有找到合同号" in tools.TOOLS["order_export_readiness"].handler(conn, {"order_no": "zz"})
+    assert "没有找到订单号" in tools.TOOLS["order_export_readiness"].handler(conn, {"order_no": "zz"})
     conn.close()

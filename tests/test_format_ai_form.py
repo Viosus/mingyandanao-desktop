@@ -123,12 +123,14 @@ def test_the_model_is_asked_for_a_form_not_a_flat_table(monkeypatch) -> None:
     assert form.ok
     prompt = seen["messages"][0]["content"]
     # 一张平表装不下这些，所以提示词里必须**点名要**它们
-    for want in ("requirements", "加工要求", "delivery_mode", "contract_no", "extras", "texts"):
+    for want in ("requirements", "加工要求", "delivery_mode", "extras", "texts"):
         assert want in prompt, want
     assert seen.get("json_mode") is True and callable(seen.get("stream_cb"))
 
     assert form.data["customer"] == "河北金昌达玻璃制品有限公司"
-    assert form.data["contract_no"] == "20260818051-1"
+    # 2026-10-23 只用订单号：合同号不问模型，模型交回的那一个也不用；不知道是哪一单就空着
+    assert "contract_no" not in prompt and "合同号 / 单号" not in prompt
+    assert form.data["contract_no"] == "" and form.values["contract_no"] == ""
     # 加工要求整段都在，不是被切掉的一行；后面跟着模块贴的那段固定话术（2026-09-18）
     assert form.values["requirements"].startswith(_REQ)
     assert len(form.data["items"]) == 3
@@ -236,11 +238,33 @@ def test_rendering_needs_no_database_and_looks_like_a_contract(monkeypatch) -> N
     assert ws.page_setup.orientation == "landscape"
     assert ws.page_setup.fitToWidth == 1 and ws.page_setup.fitToHeight == 1
     text = "\n".join(str(c.value) for row in ws.iter_rows() for c in row if c.value)
-    for want in ("请核对规格、尺寸、数量", "加工承揽合同", "20260818051-1",
+    for want in ("请核对规格、尺寸、数量", "加工承揽合同",
                  "河北金昌达玻璃制品有限公司", "产品名称：19mm超白钢化",
                  "加工要求", "客户提供已切磨打孔好的原片", "合", "付款方式", "备注"):
         assert want in text, want
     assert "{{" not in text, "占位符没替干净"
+    assert "20260818051-1" not in text, "纸面合同上的合同号不读（2026-10-23）"
+
+
+def test_the_contract_number_box_gets_the_order_number(monkeypatch) -> None:
+    """2026-10-23 只用订单号：调用方说了是给哪一单开的（`order_no`），「合同号」那一格就印那一单的订单号；
+    缺漏确认窗不问它，人在窗里补的值也不并进来。"""
+    from bll.exports_contract_xls import render_contract_sheet
+    from bll.formats import any_export
+    from bll.formats.ai_form import apply_answers, fill_doc_form
+
+    _stub(monkeypatch, _payload())
+    form = fill_doc_form(_content(), "contract", order_no="JX260818001")
+    assert form.data["contract_no"] == form.values["contract_no"] == "JX260818001"
+    values, data, _said = apply_answers(form.values, form.data, {"contract_no": "20260818051-1"})
+    assert values["contract_no"] == data["contract_no"] == "JX260818001", "人补的不并进这一格"
+    out = Path(tempfile.mkdtemp()) / "合同.xlsx"
+    path, _missing, _note = render_contract_sheet(form.data, form.values, out_path=out)
+    text = "\n".join(str(c.value) for row in openpyxl.load_workbook(str(path)).active.iter_rows()
+                     for c in row if c.value)
+    assert "合同号：JX260818001" in text
+    layout = any_export.load_layout("contract")
+    assert "contract_no" not in [k for k, _label, _v in any_export._plan_asks(form, layout)]  # noqa: SLF001
 
 
 def test_the_layout_path_goes_through_the_real_template(monkeypatch, tmp_path) -> None:
@@ -312,9 +336,11 @@ def test_every_blank_in_the_template_is_asked_for(monkeypatch) -> None:
     assert keys, "模板里应该有占位符"
     mine = {k for k in keys if k.startswith("company_")}
     assert mine, "本厂那几格（厂名、户头…）应当是 {{company_*}} 占位格"
-    for key in keys - {"pickup_ship", "pickup_self"} - mine:
+    # 合同号那一格程序填订单号（2026-10-23），不问模型
+    for key in keys - {"pickup_ship", "pickup_self", "contract_no"} - mine:
         assert f'"{key}"' in prompt, f"模板上有 {key} 这个空，提示词里却没问"
     assert '"pickup_ship"' not in prompt and '"pickup_self"' not in prompt
+    assert '"contract_no"' not in prompt and "（订单号，程序填）" in prompt
     # 本厂那几格由程序按本厂资料填，**不问模型**（2026-09-28）
     for key in mine:
         assert f'"{key}"' not in prompt, f"{key} 是本厂资料，不该问模型"

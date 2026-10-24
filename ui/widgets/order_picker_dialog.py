@@ -1,7 +1,8 @@
 """挑一单的小窗：首页「导出合同」在没有当前单时用（2026-09-24 明言大脑电脑版改版）。
 
-上面一个搜索框（按合同号 / 项目名 / 单据号 / 客户名过滤），下面一列单子，每行
-「合同号 · 项目（单据号 S…）」（`order_ops.order_label`，与对话页「解析入库挂哪一单」同一种写法）。
+上面一个搜索框（按订单号 / 项目名 / 客户名过滤，字母不分大小写），下面一列单子，每行
+「订单号 · 项目」（`order_ops.order_label`，与对话页「解析入库挂哪一单」同一种写法；没有订单号的单写
+「订单号未提供 · 客户 · 项目」）。2026-10-23 起只用订单号：合同号、单据号不再摆、不再按它们搜。
 QDialog 不是 QMessageBox（后者在 PySide2 + offscreen 上必段错误），Win7 弹窗关真 exec 得到。
 
 零业务逻辑：单子由调用方查好传进来，它只负责让人挑一条。
@@ -101,14 +102,17 @@ class OrderPickerDialog(QDialog):
         from bll.store.order_ops import order_label
 
         key = (text or "").strip()
+        needle = key.casefold()
         self._list.clear()
         for o in self._orders:
             hay = " ".join(str(o.get(k) or "") for k in
-                           ("contract_no", "project_name", "doc_no", "customer"))
-            if key and key not in hay:
+                           ("order_no", "project_name", "customer")).casefold()
+            if needle and needle not in hay:
                 continue
             customer = str(o.get("customer") or "").strip()
-            item = QListWidgetItem(order_label(o) + (f"　{customer}" if customer else ""))
+            # 没有订单号的单 `order_label` 里已经带着客户名，不再接一遍
+            tail = f"　{customer}" if customer and str(o.get("order_no") or "").strip() else ""
+            item = QListWidgetItem(order_label(o) + tail)
             item.setData(_ROLE_ORDER, o)
             self._list.addItem(item)
         if self._list.count():

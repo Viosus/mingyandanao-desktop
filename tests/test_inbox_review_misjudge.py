@@ -194,7 +194,7 @@ def test_the_most_complete_readable_config_is_judged() -> None:
 
 def test_evaluate_end_to_end_on_the_xinhuaqiang_shape(tmp_path) -> None:
     conn = new_db(tmp_path)
-    oid = add_order(conn, contract_no="LS261020006", customer="广东新华强玻璃科技有限公司", project="")
+    oid = add_order(conn, order_no="", customer="广东新华强玻璃科技有限公司", project="")
     rows = [("12mm超白钢化均质+3.04PVB(透明)+12mm超白钢化均质", 6809, 2329),
             ("12mm超白钢化均质+3.04PVB(透明)+12mm超白钢化均质", 6809, 2289)]
     add_material(conn, oid, add_file(conn, oid, "委外单.xls", doc_kind="material_list"), rows)

@@ -81,12 +81,12 @@ def _insert_rule(conn, body, *, status="confirmed", title="收件规则", update
     return insert_rule(conn, body, status=status, feature="inbox", title=title, updated_at=updated_at, who=_WHO)
 
 
-def _seed(conn, contract_no="JX261001001") -> int:
+def _seed(conn, order_no="JX261001001") -> int:
     """某某门窗的中空单（同 test_inbox_rules 的原型 A 单）：没收到 7 项——业务员、返利、异形、钻铣、飞边、封胶、胶深；
     可推断 4 项——联系人电话、膜系膜面、均质、充气。"""
-    oid = add_order(conn, contract_no=contract_no, customer="某某门窗", project="某小区一期")
-    cf = add_file(conn, oid, f"{contract_no}合同.xls", doc_kind="contract")
-    mf = add_file(conn, oid, f"{contract_no}料单.xls", doc_kind="material_list")
+    oid = add_order(conn, order_no=order_no, customer="某某门窗", project="某小区一期")
+    cf = add_file(conn, oid, f"{order_no}合同.xls", doc_kind="contract")
+    mf = add_file(conn, oid, f"{order_no}料单.xls", doc_kind="material_list")
     add_contract(conn, oid, cf, customer="某某门窗有限公司", order_date="2026.10.1",
                  requirements="1、精磨四边\n2、钢化打3C标\n3、铁架裸片\n4、客户自提")
     add_material(conn, oid, mf, [("6钢+12A+6钢", 1200, 2400), ("6钢+12A+6钢", 1000, 1500)], project="某小区一期")
@@ -458,13 +458,13 @@ def test_customer_label_follows_the_standard_name_or_the_settled_customer(tmp_pa
     assert _evaluate(conn, oid).customer_label == "某某门窗"
     conn.execute("INSERT INTO customers(name, aliases_json) VALUES(?, ?)", ("山东冠鲁玻璃有限公司", '["冠鲁"]'))
     conn.commit()
-    guanlu = add_order(conn, contract_no="JX2", customer="冠鲁")
+    guanlu = add_order(conn, order_no="JX2", customer="冠鲁")
     assert _evaluate(conn, guanlu).customer_label == "山东冠鲁玻璃有限公司"
     # 订单上没写客户：用合同需方（已着落的「客户名称」）；什么都没有就空着，不编一个
-    blank = add_order(conn, contract_no="JX3", customer="")
+    blank = add_order(conn, order_no="JX3", customer="")
     add_contract(conn, blank, add_file(conn, blank, "合同3.xls", doc_kind="contract"), customer="某某幕墙有限公司")
     assert _evaluate(conn, blank).customer_label == "某某幕墙有限公司"
-    nobody = add_order(conn, contract_no="JX4", customer="")
+    nobody = add_order(conn, order_no="JX4", customer="")
     assert _evaluate(conn, nobody).customer_label == ""
 
 

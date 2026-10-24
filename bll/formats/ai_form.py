@@ -34,6 +34,11 @@
   值一个字不改。逐片明细与钱是程序照 Excel 原件读的那一种，临时信息改不动它们——临时信息点名了哪一片、
   写了定金合计，就说一句没按它改（`_program_ignores_notes`）。
 
+2026-10-23 只用订单号（用户「把合同号和任务单号都弃用，只用订单号」；纸面合同上的合同号彻底不读）：**不再问模型合同号**。
+模板上「合同号」那一格（`{{contract_no}}`）由程序填这一单的订单号（`fill_doc_form(order_no=)`，调用方知道是哪一单时给；
+不知道就空着），不进提示词、不进缺漏确认窗（`excel_layouts._MODULE_FILLS`）；模型交回的 `contract_no` 一律不用。
+原先只为清掉「合同号写成了客户自己的单号」而问的 `customer_order_no` 与 `_drop_outsourcing_no` 一起删了。
+
 2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——`FormResult.flags` 里讲模型怎么干的活的
 那几句（复查结论、「先让视觉模型抄了一道」、「没经过模型」、「模型说明：…」）在源头删了；`say`（复查那几步的进度）
 随复查的进度一起删了。flags 本身照旧生成，界面上不摆（`any_export.render_plan` 只说一句结果）。
@@ -428,7 +433,10 @@ def apply_answers(values: dict, data: dict, filled: dict) -> tuple[dict, dict, l
             got[key] = norm or got[key]
     values.update(got)
     # `data` 与 `values` 有几格是同一件事（渲染件两边都读），人补了就一起补上
-    for key in ("customer", "contract_no", "order_date", "delivery_date",
+    # 「合同号」那一格（`contract_no`）是程序填的订单号，人补的值不并进来（2026-10-23；缺漏确认窗本来也不问它）
+    if "contract_no" in got:
+        values["contract_no"] = str(data.get("contract_no") or "")
+    for key in ("customer", "order_date", "delivery_date",
                 "requirements", "project_name"):
         if key in got:
             data[key] = got[key]
@@ -584,29 +592,6 @@ _MARK_TAIL = re.compile(r"\s*[（(][^（）()]{0,24}[)）]\s*$")
 _UNIT_TAIL = re.compile(r"(?<=\d)\s*(块|片|件|个|套|樘|张|元|平方米|平方|平米|㎡|m²|mm|毫米)\s*$")
 
 
-def _drop_outsourcing_no(obj, source_text: str, scope: str = ""):
-    """合同号写成了委外单号的清掉（2026-10-16 比对组第二轮：两张委外单分开出时，有一份把它的委外单号填进了合同号）。
-    委外单号是对方的单号，合同号是本厂 ERP 给的，原件上没有就该空着——落地前那道闸只查「在不在原文里」，拦不住它。
-    判据：等于这一份的委外单号（几份委外单分开出时程序知道），或者原文里「委外单号」后面写的就是它，
-    或者等于模型自己交回的「客户自己的单号」（`customer_order_no`，2026-10-19 比对组组6：委外订货单是扫描件、
-    原文是空的，前两条判据都够不着，模型把委外单号 W2610-0109 填进了合同号）。"""
-    if not isinstance(obj, dict):
-        return obj
-    no = _s(obj.get("contract_no"))
-    if not no:
-        return obj
-    key = re.sub(r"\s+", "", no)
-    nos = {re.sub(r"\s+", "", scope)} if scope else set()
-    theirs = _s(obj.get("customer_order_no"))
-    if theirs:
-        nos.add(re.sub(r"\s+", "", theirs))
-    nos |= {m.group(1) for m in re.finditer(r"委外单号\s*[：:]?\s*[|｜]?\s*([A-Za-z0-9][A-Za-z0-9.\-]*)",
-                                            source_text or "")}
-    if key in nos:
-        return {**obj, "contract_no": None}
-    return obj
-
-
 def _strip_cell_marks(obj):
     """逐片明细的数字格后面跟着括号里的记号、单位时去掉那一截（2026-10-16 比对组组4、组1）：抄字时手画的记号照写在
     挨着的那一格后面（「2684（画了三角）」），手写清单写「=7块」，模型连记号、单位一起抄进了数字格，读不成数，
@@ -634,7 +619,6 @@ def _strip_cell_marks(obj):
 #: 模板读不出来时的兜底字段表（老写法，逐字保留）。**只在读不到空白原版时用**
 _FALLBACK_FIELDS = (
     '  "customer": "需方（客户）公司全称",\n'
-    '  "contract_no": "合同号 / 单号",\n'
     '  "order_date": "订货日期，原样照抄",\n'
     '  "delivery_date": "交货日期本身，只要日期；后面括号里的说明不要抄",\n'
     '  "requirements": "加工要求整段原文，一行一条，换行分隔",\n'
@@ -656,7 +640,6 @@ _BODY_REST = (
     '              "unit": "米 或 个", "unit_price": "单价", "amount": "金额"}],\n'
     '  "total_qty": "合计数量", "total_area": "合计面积", "total_amount": "合计金额",\n'
     '  "deposit": "预付定金", "balance": "应结算货款 / 应付余额",\n'
-    '  "customer_order_no": "原件上客户自己的单号（订购单号、PO 号、委外加工单上的单号、生产单号这类，不是合同号），没有填 null",\n'
     '  "delivery_place": "交货地点 / 送货地点，送到哪儿（「送三水」「送货新华强工厂」「山东省烟台市…」这类，照原件抄；'
     '几份文件说法不一致时以聊天记录、临时信息里最后说的为准；只写了自提、看不出送哪儿的填 null）",\n'
     '  "texts": [{"title": "这段文字是什么", "body": "整段原文"}],\n'
@@ -698,7 +681,7 @@ _PROGRAM_RULES = (
         "items 留空数组；configs 里把列出来的每一种玻璃配置都写一条，照格式规矩里写玻璃配置的那一条写成全称；"
         "厚度和别的数字、几层几片、超白还是白玻、钢化还是半钢化、弯、均质、镀膜、间隔条一样都不许改，"
         "不用改就原样写；",
-        "几份文件时，抬头、合同号、日期、定金这类一格一个值的，取合同 / 订单那一份。",
+        "几份文件时，抬头、日期、定金这类一格一个值的，取合同 / 订单那一份。",
     ),
 )
 
@@ -707,7 +690,7 @@ _PROGRAM_RULES_NO_CONFIGS = (
     "这一次**逐片明细由程序直接从 Excel 料单读**，不用你抄（items 留空数组；玻璃配置的写法程序另外处理，你不用管）。"
     "再加一条：",
     (
-        "几份文件时，抬头、合同号、日期、定金这类一格一个值的，取合同 / 订单那一份。",
+        "几份文件时，抬头、日期、定金这类一格一个值的，取合同 / 订单那一份。",
     ),
 )
 
@@ -802,7 +785,7 @@ _MULTI_RULES = (
         "**同一批货不要从两份文件里各列一遍**：合同价表和料单说的是同一批货时，只列料单那一份；"
         "但**同一份料单里自己写了两行的（编号、尺寸都一样），照原样两行都列**，"
         "那是不是写重了由核对去查，不由你删。"
-        "抬头、合同号、日期、定金这类一格一个值的，取合同 / 订单那一份。",
+        "抬头、日期、定金这类一格一个值的，取合同 / 订单那一份。",
     ),
 )
 
@@ -819,7 +802,7 @@ _DRAWING_RULES = (
         "写着「-」的格子就是图上没有，填 null；",
         "「每张小图」里的技术要求、以及「图上的文字」里成段的说明（玻璃配置为…、加工要求、"
         "3C 标识、均质、磨边这类）进 texts，图签里的项目名称 / 图号填对应的格；",
-        "需方只在图签里明确写着单位名称时才填（图签上的单位多半就是需方）；合同号、单价、金额、"
+        "需方只在图签里明确写着单位名称时才填（图签上的单位多半就是需方）；单价、金额、"
         "定金、提货方式一律 null——图纸上本来就没有这些，别从散文字里凑。",
     ),
 )
@@ -834,7 +817,7 @@ _MIXED_RULES = (
         "对照，对不上的写进 texts 说明，**不要**拿图纸上的数顶掉料单上的数；",
         "图纸信息里的加工要求 / 技术要求、玻璃配置、项目名称，料单里没有的就补进 requirements / "
         "product_config / project_name，有的以料单为准；",
-        "合同号、单价、金额、定金、提货方式仍然只取合同 / 订单那几份，图纸信息里不会有。",
+        "单价、金额、定金、提货方式仍然只取合同 / 订单那几份，图纸信息里不会有。",
     ),
 )
 
@@ -1102,13 +1085,16 @@ def _prompt(kind_zh: str, layout=None, *, files: int = 1, rules: str = "",
 
 def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                   progress: Callable[[int], None] | None = None,
-                  should_stop=None, reviewed=None, scope: str = "") -> FormResult:
+                  should_stop=None, reviewed=None, scope: str = "",
+                  order_no: str = "") -> FormResult:
     """让 qwen 把一份文件的内容填成单据表单。返回可直接渲染的 data / values。
 
     `progress` 只报收到了多少字（2026-10-15 起复查那几步不报进度，`say` 删了）。
     `reviewed`（2026-10-06）：人在逐格核对窗里核过的料单表（`ScanTable`）。给了且勾上了行，逐片明细就用它
     （同 Excel 料单由程序直接读那一支），不再让模型重读同一张图。
-    `scope`：几份委外单分开出单据时这一份的委外单号（2026-10-16，见 `bll/formats/order_split.py`）。"""
+    `scope`：几份委外单分开出单据时这一份的委外单号（2026-10-16，见 `bll/formats/order_split.py`）。
+    `order_no`（2026-10-23 只用订单号）：这份单据是给哪一单开的，那一单的订单号——印进模板上「合同号」那一格
+    （`{{contract_no}}`），程序填、不问模型；不知道是哪一单（或那一单还没有订单号）就空着。"""
     out = FormResult()
     if not content.ok:
         out.note = content.note
@@ -1302,7 +1288,6 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         if regrouped.done:
             out.raw = obj
     obj = _strip_cell_marks(obj)
-    obj = _drop_outsourcing_no(obj, content.text, scope)
     # **落地前逐格核对**（2026-09-23 用户「规则太多，qwen3.8 忘记规则」查出来的真问题）：
     # 这条出签章单据的路此前一道确定性校验都没有——`check_numbers` 的调用方在
     # ai_convert / custom_form / drawing_brief 都有，唯独这里零命中，而唯一的算术闸门
@@ -1352,7 +1337,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     needs_pickup = layout.ok and template_has(layout, "pickup_ship")
     _build(out, obj, layout_key, blank_keys, needs_pickup=needs_pickup, facts=facts,
            program_rules=knowledge.program_rules, source_text=content.text,
-           extra_asks=wording.asks if wording is not None else ())
+           extra_asks=wording.asks if wording is not None else (), order_no=order_no)
     if not out.rows_from and out.data.get("items"):
         out.rows_from = "model"
     if beside_notes and out.ok and isinstance(obj, dict):
@@ -1402,7 +1387,7 @@ def _memory_said(content: Content, out: FormResult, layout, blank_keys, memory_t
 #: **先用模板自己的标签**（「需方：＿＿」→「需方」），这张表只是兜底；叫法与渲染件报缺项那张
 #: （`exports_statement_xls` 的「供方名称 / 客户名称 / 对账日期」）一致。
 _KEY_ZH = {
-    "customer": "需方", "contract_no": "合同号", "order_date": "订货时间",
+    "customer": "需方", "contract_no": "订单号", "order_date": "订货时间",
     "delivery_date": "交货时间", "project_name": "项目名称", "delivery_mode": "提货方式",
     "supplier": "供方名称", "statement_date": "对账日期",
     "customer_address": "地址", "customer_rep": "代表人", "customer_tel": "电话",
@@ -1689,9 +1674,11 @@ def _ensure_feature_extras(out: FormResult, obj: dict, holes: int, clamps: int, 
 
 def _build(out: FormResult, obj: dict, layout_key: str,
            blank_keys: list[str] | None = None, *, needs_pickup: bool = True,
-           facts=None, program_rules=None, source_text: str = "", extra_asks=()) -> None:
+           facts=None, program_rules=None, source_text: str = "", extra_asks=(),
+           order_no: str = "") -> None:
     """`extra_asks`（2026-10-19）：写法整理那一步要交给缺漏确认窗问人的那几项（`program.Ask`，眼下只有原件提到异形时的磨边）；
-    同名的程序规则这一次不跑（不然它先补一行、人再答一行，就成两行磨边）。"""
+    同名的程序规则这一次不跑（不然它先补一行、人再答一行，就成两行磨边）。
+    `order_no`（2026-10-23）：「合同号」那一格印的订单号，见 `fill_doc_form`；模型交回的 `contract_no` 不用。"""
     items = []
     for raw in (obj.get("items") or []):
         if not isinstance(raw, dict):
@@ -1733,7 +1720,8 @@ def _build(out: FormResult, obj: dict, layout_key: str,
     mode = _delivery_mode(_s(obj.get("delivery_mode")))
     data: dict = {
         "customer": _s(obj.get("customer")),
-        "contract_no": _s(obj.get("contract_no")),
+        # 「合同号」那一格 = 这一单的订单号，程序填（2026-10-23 只用订单号）；模型交回的同名键不用
+        "contract_no": str(order_no or "").strip(),
         "project_name": _s(obj.get("project_name")),
         "order_date": _date(obj.get("order_date")),
         "delivery_date": _date(obj.get("delivery_date")),

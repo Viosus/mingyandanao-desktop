@@ -40,7 +40,7 @@ def _fresh_policy_cache():
 def _order(tmp_path):
     """某某门窗的中空单：业务员、返利、异形、钻铣、飞边、封胶、胶深没收到（同 test_inbox_rules 的原型 A 单）。"""
     conn = new_db(tmp_path)
-    oid = add_order(conn, contract_no="JX261001001", customer="某某门窗", project="某小区一期")
+    oid = add_order(conn, order_no="JX261001001", customer="某某门窗", project="某小区一期")
     cf = add_file(conn, oid, "合同.xls", doc_kind="contract")
     mf = add_file(conn, oid, "料单.xls", doc_kind="material_list")
     add_contract(conn, oid, cf, customer="某某门窗有限公司", order_date="2026.10.1",

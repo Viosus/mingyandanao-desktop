@@ -53,7 +53,7 @@ def _fresh():
 def _hollow(tmp_path, *, requirements="1、精磨四边\n2、铁架裸片\n3、客户自提", rows=None, notes=None, files=True):
     """一张中空单：合同 + 料单。加工要求里没提飞边、充气、封胶、胶深、均质。"""
     conn = new_db(tmp_path)
-    oid = add_order(conn, contract_no="JX261014009", customer="某某门窗", project="某小区一期")
+    oid = add_order(conn, order_no="JX261014009", customer="某某门窗", project="某小区一期")
     if files:
         cf = add_file(conn, oid, "合同.xls", doc_kind="contract")
         add_contract(conn, oid, cf, customer="某某门窗有限公司", order_date="2026.10.1", requirements=requirements)
@@ -270,7 +270,7 @@ def test_save_levels_through_the_rules_center(tmp_path, as_user):
 
     conn = db.connect(tmp_path / "levels.db")
     try:
-        oid = add_order(conn, contract_no="JX261014010", customer="某某门窗", project="某小区")
+        oid = add_order(conn, order_no="JX261014010", customer="某某门窗", project="某小区")
         mf = add_file(conn, oid, "料单.xls", doc_kind="material_list")
         add_material(conn, oid, mf, [("6钢+12A+6钢", 1200, 2400)])
         cf = add_file(conn, oid, "合同.xls", doc_kind="contract")
@@ -492,7 +492,7 @@ def _order_read_by_ai(tmp_path, items, *, transcribed=False, with_list=False):
     from bll.inbox import facts_store
 
     conn = new_db(tmp_path)
-    oid = add_order(conn, contract_no="JX261015001", customer="某某门窗", project="某小区")
+    oid = add_order(conn, order_no="JX261015001", customer="某某门窗", project="某小区")
     fid = add_file(conn, oid, "下单资料.txt", kind="txt")
     if with_list:
         mf = add_file(conn, oid, "料单.xls", doc_kind="material_list")

@@ -373,6 +373,12 @@ def read_box(paths, *, label: str = "", should_stop=None, sheets: dict | None = 
 _STOP_TLS = threading.local()
 
 
+def _file_name(path) -> str:
+    """路径只取文件名（给人看）；空路径回空串。"""
+    text = str(path or "").replace("\\", "/").strip()
+    return Path(text).name if text else ""
+
+
 def _asked_to_stop(stop) -> bool:
     try:
         return bool(stop())
@@ -638,8 +644,8 @@ def _read_sheet(box: Box, path: Path, fmt: str) -> None:
     kind, parsed = _sniff_xls(path, classify_doc_kind(path.name))
     if kind == "contract":
         box.contracts.append(parsed)
-        note = (f"合同「{parsed.contract_no or '未提供合同号'}」，"
-                f"客户 {parsed.customer or '未提供'}，价档 {len(parsed.price_rows)} 行")
+        # 2026-10-23：纸面合同号不再读，这一行只说读到了什么（文件名就在这一行的开头）
+        note = f"合同，客户 {parsed.customer or '未提供'}，价档 {len(parsed.price_rows)} 行"
         n = _attach_contract_pieces(box, path, fmt)
         if n:
             note += f"，逐片明细 {n} 行"
@@ -691,8 +697,7 @@ def _read_pdf_text(box: Box, path: Path, fmt: str) -> None:
     if is_contract_pdf(path):
         contract = parse_contract_pdf(path)
         box.contracts.append(contract)
-        note = (f"合同「{contract.contract_no or '未提供合同号'}」，"
-                f"客户 {contract.customer or '未提供'}，价档 {len(contract.price_rows)} 行")
+        note = f"合同，客户 {contract.customer or '未提供'}，价档 {len(contract.price_rows)} 行"
         n = _attach_contract_pieces(box, path, fmt)
         if n:
             note += f"，逐片明细 {n} 行"
@@ -1031,7 +1036,7 @@ def run_box_check(boxes: list[Box], rules_cfg: dict | None = None, *,
             rule_id="contract-vs-material", severity="info",
             message=f"这几个框里一共有 {len(contracts)} 份合同，"
                     f"「合同与料单对账」这条规则一次只对一份（本次对的是"
-                    f"「{contracts[0].contract_no or contracts[0].source_file or '第一份'}」），"
+                    f"「{_file_name(contracts[0].source_file) or '第一份'}」），"
                     "其余几份只参与了框与框之间的比对。",
             actual="未提供", where="按框核对"))
 

@@ -114,15 +114,20 @@ def test_a_width_that_is_not_in_the_source_is_cleared_but_the_row_survives() -> 
     assert obj["items"][0]["height_mm"] == "1782"
 
 
-def test_a_contract_number_the_model_invented_is_cleared() -> None:
+def test_the_contract_number_is_not_the_models_business_any_more() -> None:
+    """2026-10-23 只用订单号：合同号不问模型、这道闸也不再查它（原先要它在原文里逐字出现）；
+    模型就算交回一个，`_build` 也不用——「合同号」那一格由程序填这一单的订单号。"""
     obj = {"contract_no": "20260918051-2"}
     rep = form_check.verify(obj, SRC, layout_key="contract")
-    assert obj["contract_no"] is None
-    assert "合同号" in " ".join(rep.flags)
-    # 原文里真有那个号就留着
-    obj2 = {"contract_no": "20260918051-2"}
-    assert form_check.verify(obj2, SRC + "合同号：20260918051-2\n",
-                             layout_key="contract").cleared == 0
+    assert rep.cleared == 0 and obj["contract_no"] == "20260918051-2"
+    assert "合同号" not in " ".join(rep.flags)
+    out = ai_form.FormResult()
+    ai_form._build(out, {"contract_no": "20260918051-2", "items": []}, "contract", [])  # noqa: SLF001
+    assert out.data["contract_no"] == out.values["contract_no"] == ""
+    out = ai_form.FormResult()
+    ai_form._build(out, {"contract_no": "20260918051-2", "items": []}, "contract", [],  # noqa: SLF001
+                   order_no="JX260918001")
+    assert out.data["contract_no"] == out.values["contract_no"] == "JX260918001"
 
 
 def test_a_pickup_tick_with_no_word_in_the_source_is_not_believed() -> None:
@@ -452,3 +457,30 @@ def test_the_custom_form_path_drops_placeholders_too(tmp_path, monkeypatch) -> N
     refs = [ref for ref, _v in got.cells]
     assert refs == [], f"占位话不许写进表里：{got.cells}"
     assert any("占位话" in f and "按没填处理" in f for f in got.flags), got.flags
+
+
+def test_the_custom_form_never_takes_the_paper_contract_number(tmp_path, monkeypatch) -> None:
+    """2026-10-23 只用订单号：人放进来的空白表上印着「合同号：」时，模型填进那一格的（纸面合同上的号）不用；
+    调用方说了是给哪一单填的，就由程序填那一单的订单号。"""
+    from openpyxl import Workbook
+
+    from bll.formats.content import Content
+    from bll.formats.custom_form import fill_blank_form, read_blank_form
+
+    wb = Workbook()
+    ws = wb.active
+    ws["A1"] = "送货单"
+    ws["C1"] = "第 1 页"                # 表有三列宽：B 那一格在表里
+    ws["A2"] = "客户名称："
+    ws["A3"] = "合同号："
+    path = tmp_path / "送货单空白.xlsx"
+    wb.save(path)
+    blank = read_blank_form(path)
+    monkeypatch.setattr(ai_form, "_ask", lambda prompt, **kw: (
+        {"cells": [{"ref": "B2", "value": "青岛沐鑫"}, {"ref": "B3", "value": "20260918051-1"}]}, ""))
+    content = Content(path="x.txt", kind="text", fmt="txt", text="客户名称：青岛沐鑫\n合同号：20260918051-1",
+                      ok=True)
+    got = fill_blank_form(content, blank)
+    assert got.cells == [("B2", "青岛沐鑫")], got.cells
+    got = fill_blank_form(content, blank, order_no="JX260918001")
+    assert dict(got.cells) == {"B2": "青岛沐鑫", "B3": "JX260918001"}, got.cells

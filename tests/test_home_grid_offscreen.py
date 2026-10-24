@@ -53,7 +53,7 @@ _PAGES = ("chat", "home", "orders", "format", "check", "kb", "settings")
 
 
 def _order(i: int, date: str, **kw) -> dict:
-    row = {"id": i, "contract_no": f"JX-{i:03d}", "doc_no": "", "customer": "米兰之窗",
+    row = {"id": i, "order_no": f"JX-{i:03d}", "customer": "米兰之窗",
            "project_name": f"甲项目{i}号楼", "status": "draft", "source": "erpf",
            "order_date": date, "created_at": "2026-09-01 08:00:00"}
     row.update(kw)
@@ -103,7 +103,7 @@ class FakeFeed(QObject):
         return said
 
     def sort_choices(self) -> list:
-        return [("order_date", "下单日期"), ("updated", "最近改动"), ("contract_no", "合同号")]
+        return [("order_date", "下单日期"), ("updated", "最近改动"), ("order_no", "订单号")]
 
     def current_sort(self) -> str:
         return self._sort
@@ -126,7 +126,7 @@ class FakeFeed(QObject):
     # ---- 首页那张「详细信息」表（2026-09-24 P6 补的几样） ----
 
     def row_columns(self) -> tuple:
-        return ("合同号", "单据号", "客户名称", "项目名称", "状态", "来源", "下单日期", "交货日期")
+        return ("订单号", "客户名称", "项目名称", "状态", "来源", "下单日期", "交货日期")
 
     def install_table_menu(self, table, *, row_getter, on_result=None):
         from ui.widgets.table_menu import install_row_menu
@@ -333,11 +333,11 @@ def test_a_feed_that_raises_is_told_in_words(home) -> None:
 
 def test_the_refresh_notice_is_said_only_after_home_listed(home) -> None:
     feed = _bound(home)
-    feed.notice = "补了 1 单的合同号：LS260924001。"
+    feed.notice = "检索栏里起始日期不是 YYYY-MM-DD 格式。"
     feed.changed.emit()                                               # 资源页自己列的：那句归资源页
     assert feed.notice and home._note.isHidden()                       # noqa: SLF001
     home._refresh_btn.click()                                         # noqa: SLF001
-    assert home._note.text() == "补了 1 单的合同号：LS260924001。"       # noqa: SLF001
+    assert home._note.text() == "检索栏里起始日期不是 YYYY-MM-DD 格式。"   # noqa: SLF001
     assert feed.notice == ""
 
 
@@ -403,7 +403,7 @@ def test_the_sort_menu_is_the_feed_choices_with_the_current_one_checked(home) ->
     feed = _bound(home)
     menu = home._show_sort_menu()                                     # noqa: SLF001 - 离屏只建不弹
     acts = menu.actions()
-    assert [a.text() for a in acts] == ["下单日期", "最近改动", "合同号"]
+    assert [a.text() for a in acts] == ["下单日期", "最近改动", "订单号"]
     assert all(a.isCheckable() for a in acts)
     assert [a.isChecked() for a in acts] == [True, False, False]
     acts[1].trigger()
@@ -429,7 +429,7 @@ def test_the_sort_menu_really_pops_up_and_closes(home) -> None:
 
     QTimer.singleShot(50, close_it)
     home._show_sort_menu()                                            # noqa: SLF001
-    assert seen == [["下单日期", "最近改动", "合同号"]]
+    assert seen == [["下单日期", "最近改动", "订单号"]]
 
 
 def test_home_uses_nothing_win7_lacks() -> None:
@@ -451,8 +451,8 @@ def test_the_card_menu_comes_from_the_feed_and_relays_ask_ai(home) -> None:
     home.ask_ai.connect(asked.append)
     menu.ask_ai.emit("关于 JX-001，帮我看看")
     assert asked == ["关于 JX-001，帮我看看"], "菜单上的「问 AI」要接到首页的 ask_ai（壳层再填进对话框）"
-    menu.copy_text("JX-001", "合同号")
-    assert home._note.text().startswith("已复制合同号")                   # noqa: SLF001
+    menu.copy_text("JX-001", "订单号")
+    assert home._note.text().startswith("已复制订单号")                   # noqa: SLF001
     grid.select_key(1)
     built = menu.build_menu(grid.card_rect(1).center())
     assert [a.text() for a in built.actions() if a.text()]
@@ -595,11 +595,11 @@ def test_with_the_real_resources_feed_a_home_click_does_nothing_and_a_double_cli
     try:
         for no, customer, project in (("JX-A-001", "米兰之窗", "甲项目"),
                                       ("JX-B-002", "山东冠鲁玻璃", "乙项目")):
-            conn.execute("INSERT INTO orders(contract_no, customer, project_name, order_date) "
+            conn.execute("INSERT INTO orders(order_no, customer, project_name, order_date) "
                          "VALUES(?,?,?,?)", (no, customer, project, "2026-09-20"))
         conn.commit()
-        ids = {str(r["contract_no"]): int(r["id"])
-               for r in conn.execute("SELECT id, contract_no FROM orders")}
+        ids = {str(r["order_no"]): int(r["id"])
+               for r in conn.execute("SELECT id, order_no FROM orders")}
     finally:
         conn.close()
 
@@ -614,7 +614,7 @@ def test_with_the_real_resources_feed_a_home_click_does_nothing_and_a_double_cli
         grid = _shown(home)
         assert set(ids.values()) <= set(ps.card_keys(grid))
         titles = {i.title for i in grid.card_model().items() if i.is_card}
-        assert {"甲项目", "乙项目"} <= titles, "标题是项目名（不拿合同号顶替）"
+        assert {"甲项目", "乙项目"} <= titles, "标题是项目名（不拿订单号顶替）"
         oid = ids["JX-B-002"]
         QTest.mouseClick(grid.viewport(), Qt.MouseButton.LeftButton,
                          Qt.KeyboardModifier.NoModifier, grid.card_rect(oid).center())

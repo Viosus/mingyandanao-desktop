@@ -202,11 +202,11 @@ def test_a_multi_selection_follows_the_orders_not_the_row_numbers(monkeypatch, t
         QTest.keyRelease(t, Qt.Key.Key_Control, Qt.KeyboardModifier.NoModifier)
         _settle()
         assert _row_nos(page) == ["JX-A", "JX-C"]
-        page.set_sort("contract_no", remember=False)
+        page.set_sort("order_no", remember=False)
         _settle()
         assert _table_nos(page) == ["JX-A", "JX-B", "JX-C"]
         assert _row_nos(page) == ["JX-A", "JX-C"], "选中落到了没点过的单上"
-        assert [r["contract_no"] for r in page._orders_menu.selected_rows()] == ["JX-A", "JX-C"]  # noqa: SLF001
+        assert [r["order_no"] for r in page._orders_menu.selected_rows()] == ["JX-A", "JX-C"]  # noqa: SLF001
         assert page.current_order_id() is None, "点行只是选中，不定当前单（2026-09-28）"
         page.refresh()                                             # 刷新（行也可能挪位）同理
         assert _row_nos(page) == ["JX-A", "JX-C"]
@@ -220,7 +220,7 @@ def test_the_card_multi_selection_survives_a_sort_change(monkeypatch, tmp_path) 
     try:
         _cards_view(page)
         _ctrl_pick_cards(page, ids["C"], ids["B"])
-        page.set_sort("contract_no", remember=False)
+        page.set_sort("order_no", remember=False)
         _settle()
         assert _card_keys(page) == {ids["C"], ids["B"]}
         assert page.current_order_id() is None
@@ -439,8 +439,8 @@ def test_sorting_before_anything_was_listed_shows_no_count(monkeypatch) -> None:
     page._exec_dialogs = False                                     # noqa: SLF001
     page.refresh()
     assert page._count_badge.isHidden()                            # noqa: SLF001
-    assert "已改成" in page.set_sort("contract_no", remember=False)
-    assert page.current_sort() == "contract_no"
+    assert "已改成" in page.set_sort("order_no", remember=False)
+    assert page.current_sort() == "order_no"
     assert page._count_badge.isHidden(), "列都没列出来过，摆一个 0 就是在说「没有」"  # noqa: SLF001
 
 
@@ -448,7 +448,7 @@ def test_sorting_what_was_listed_while_the_db_is_down_keeps_the_count(monkeypatc
     page, _ids, _ = _page(monkeypatch, tmp_path)
     _take_db_down(monkeypatch)
     page.refresh()
-    page.set_sort("contract_no", remember=False)
+    page.set_sort("order_no", remember=False)
     assert _table_nos(page) == ["JX-A", "JX-B", "JX-C"], "列出来过的照样能重排"
     assert not page._count_badge.isHidden() and page._count_badge.text() == "3"  # noqa: SLF001
 

@@ -99,13 +99,16 @@ def test_to_order_needs_all_confirmed_and_writes_a_priced_material_list(conn):
     assert service.confirmed_count(doc) == (2, 2)
     oid, said = service.to_order(conn, doc, c, role="pro")
     assert oid is not None and "2 行料单" in said and doc.status == "ordered"
+    # 2026-10-23：不再出临时号，新建的这一单订单号空着，结果里照实说「未提供」
+    assert "订单号 未提供" in said and "合同号" not in said, said
+    assert conn.execute("SELECT order_no FROM orders WHERE id = ?", (oid,)).fetchone()[0] == ""
     lines = [dict(r) for r in conn.execute("SELECT glass_no, unit_price, amount FROM material_lines ORDER BY seq")]
     assert lines == [{"glass_no": "A1", "unit_price": 100.0, "amount": 200.0},
                      {"glass_no": "A2", "unit_price": 100.0, "amount": 50.0}]
 
 
 def test_order_quote_also_writes_the_legacy_tables(conn):
-    oid = int(conn.execute("INSERT INTO orders(contract_no, customer) VALUES('HT1', '客户')").lastrowid)
+    oid = int(conn.execute("INSERT INTO orders(order_no, customer) VALUES('JX260801001', '客户')").lastrowid)
     ml = int(conn.execute("INSERT INTO material_lists(order_id) VALUES(?)", (oid,)).lastrowid)
     conn.execute("INSERT INTO material_lines(material_list_id, glass_no, product_config, width_mm, height_mm, qty)"
                  " VALUES(?, 'B1', '6钢', 1000, 1000, 3)", (ml,))
@@ -126,7 +129,7 @@ def test_missing_tables_are_said_and_order_quotes_still_save(conn):
     c = service.compute(conn, doc)
     ver, said = service.save(conn, doc, c, role="pro")
     assert ver is None and "erpf_quote_docs" in said
-    oid = int(conn.execute("INSERT INTO orders(contract_no, customer) VALUES('HT2', '客户')").lastrowid)
+    oid = int(conn.execute("INSERT INTO orders(order_no, customer) VALUES('JX260801002', '客户')").lastrowid)
     ml = int(conn.execute("INSERT INTO material_lists(order_id) VALUES(?)", (oid,)).lastrowid)
     conn.execute("INSERT INTO material_lines(material_list_id, glass_no, product_config, width_mm, height_mm, qty)"
                  " VALUES(?, 'B1', '6钢', 1000, 1000, 1)", (ml,))

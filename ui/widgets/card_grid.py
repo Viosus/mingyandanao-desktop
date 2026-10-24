@@ -1,7 +1,7 @@
 """资源卡片网格：文件夹与文件摆成得到那样的圆角卡片（2026-09-24 明言大脑电脑版改版）。
 
 用户原话：文件夹要摆成「大的圆角卡片，一行最多五六个（右半边开着明言AI 时两三个）」，
-每张卡片上最要紧的是**项目名称（最大、加粗）、客户、合同号**；能像 Windows 资源管理器那样在
+每张卡片上最要紧的是**项目名称（最大、加粗）、客户、订单号**（2026-10-23 起一单只有订单号，原话里说的是「合同号」）；能像 Windows 资源管理器那样在
 「大图标」与「详细信息」之间切换；点进文件夹，文件也是卡片（加粗的文件名、文件类型、最后修改日期）。
 样子照 `docs/明言大脑电脑版ui设计/得到1.png`、`得到2.png` 的笔记卡：白底圆角、一圈很淡的描边、
 留白足、标题加粗、次要信息灰字、日期更浅的灰。
@@ -129,6 +129,9 @@ GRID_INT_LIMITS = {
 }
 
 #: 选择项认得的值；认不得退回缺省
+#: ui.yaml 里存着的老排法 → 现在的（2026-10-23「按合同号」改成「按订单号」，同 `card_text` 读老键那一处）
+_OLD_SORT_KEYS = {"contract_no": "order_no"}
+
 GRID_CHOICES = {
     "folder_view": ("cards", "rows"),
     "file_view": ("cards", "rows"),
@@ -172,6 +175,8 @@ def grid_config() -> dict:
         out[key] = int(GRID_DEFAULT[key]) if number is None else number
     for key, choices in GRID_CHOICES.items():
         value = str(section.get(key) or "").strip()
+        if key == "sort":
+            value = _OLD_SORT_KEYS.get(value, value)
         out[key] = value if value in choices else GRID_DEFAULT[key]
     return out
 
@@ -593,8 +598,9 @@ class CardDelegate(QStyledItemDelegate):
         """指针下面那一格的原值（右键菜单「复制「…」」用）。
 
         - 标题上：项目名 / 文件名（缺了就不算，退到下面的缺省）；
-        - 客户那行：客户名；合同号那行：合同号，指在「·」右边的单据号上就是单据号；
-        - 别处：文件夹给合同号，文件给文件名；组头给空串。
+        - 客户那行：客户名；订单号那行：订单号（没有号就不算，退到下面的缺省）；
+        - 别处：文件夹给订单号，文件给文件名；组头给空串。
+        2026-10-23 只用订单号：原先那行是「合同号 · 单据号」、指在「·」右边就是单据号，单据号弃用之后只剩订单号。
         """
         if not isinstance(item, CardItem) or not item.is_card:
             return ""
@@ -612,21 +618,13 @@ class CardDelegate(QStyledItemDelegate):
                 if value:
                     return value
             elif item.kind == "folder" and n == 1:
-                contract = str(row.get("contract_no") or "").strip()
-                doc_no = str(row.get("doc_no") or "").strip()
-                if doc_no and contract:
-                    fm = self._metrics("line")
-                    split = box.left() + fm.horizontalAdvance(f"{contract} ·")
-                    if pos.x() > split:
-                        return doc_no
-                if contract:
-                    return contract
-                if doc_no:
-                    return doc_no
+                value = str(row.get("order_no") or "").strip()
+                if value:
+                    return value
             elif item.kind == "file":
                 return item.lines[n] if n < len(item.lines) else ""
         if item.kind == "folder":
-            return str(row.get("contract_no") or "").strip()
+            return str(row.get("order_no") or "").strip()
         if item.kind == "file":
             return "" if item.title_missing else item.title
         return ""

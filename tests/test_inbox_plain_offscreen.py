@@ -61,7 +61,7 @@ def as_reviewer(monkeypatch):
 
 
 def _seed(conn) -> int:
-    oid = add_order(conn, contract_no="JX261018001", customer="某某门窗", project="某小区一期")
+    oid = add_order(conn, order_no="JX261018001", customer="某某门窗", project="某小区一期")
     cf = add_file(conn, oid, "合同.xls", doc_kind="contract")
     mf = add_file(conn, oid, "料单.xls", doc_kind="material_list")
     add_contract(conn, oid, cf, customer="某某门窗有限公司", order_date="2026.10.1",

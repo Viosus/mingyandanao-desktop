@@ -1,7 +1,7 @@
 """快速跳转（Ctrl+K）的查询：打几个字，列出能直接跳过去的东西（2026-09-24 改版）。
 
 得到大脑侧栏顶上有一个「搜索　Ctrl K」框。我们这边它的意思是「**在哪儿、跳过去**」：
-- 资源：订单（合同号 / 单据号 / 项目名 / 客户名命中）与客户（任务单上出现过的客户名）；
+- 资源：订单（订单号 / 项目名 / 客户名命中；2026-10-23 起只认订单号）与客户（任务单上出现过的客户名）；
 - 文件：文件名命中；
 - （原先还有「知识库」记录库条目与「常用功能」两组，2026-10-08 常用功能〔原记录库〕整个删了）
 - 页面：按页面名与别名找（「价目表」找到报价、「话术」找到知识库……）。
@@ -89,20 +89,23 @@ def _like(text: str) -> str:
 def _orders(conn, text: str, n: int) -> list[Hit]:
     from bll.auth import limits   # 只看已确认文件夹的账号（2026-10-20）：别的状态的单不列
 
+    from bll.store.order_ops import normalize_order_no
+
+    # 订单号先折过（大写、`JX…​.1` 只留订单号，2026-10-23 只用订单号）；项目、客户照原文找
     rows = conn.execute(
-        "SELECT id, contract_no, doc_no, customer, project_name FROM orders"
-        " WHERE (contract_no LIKE ? OR doc_no LIKE ? OR project_name LIKE ? OR customer LIKE ?)"
+        "SELECT id, order_no, customer, project_name FROM orders"
+        " WHERE (order_no LIKE ? OR project_name LIKE ? OR customer LIKE ?)"
         + limits.order_clause() + " ORDER BY updated_at DESC, id DESC LIMIT ?",
-        (_like(text), _like(text), _like(text), _like(text), int(n))).fetchall()
+        (_like(normalize_order_no(text)), _like(text), _like(text), int(n))).fetchall()
     out = []
     for r in rows:
-        no = str(r["contract_no"] or "")
+        no = str(r["order_no"] or "")
         project = str(r["project_name"] or "")
         customer = str(r["customer"] or "")
-        title = project or (f"合同号 {no}" if no else "项目名称未提供")
-        bits = [b for b in (customer, f"合同号 {no}" if no and project else "",
-                            str(r["doc_no"] or "")) if b]
-        params = {"order_no": no} if no else {"customer": customer}
+        title = project or (f"订单号 {no}" if no else "项目名称未提供")
+        bits = [b for b in (customer, f"订单号 {no}" if no and project else "") if b]
+        # 没有订单号的单按编号进它的文件夹（按号锁不上一个空号）
+        params = {"order_no": no} if no else {"order_id": int(r["id"])}
         out.append(Hit("资源", title, "　".join(bits), "orders", params))
     return out
 
@@ -128,7 +131,7 @@ def _files(conn, text: str, n: int) -> list[Hit]:
     marks = ", ".join("?" for _ in _SKIP_DOC_KINDS)
     # 只看已确认文件夹的账号（2026-10-20）：只列挂在已确认的单上的文件（同资源页那一份判据）
     seen, seen_params = visible_files_cond("f")
-    sql = ("SELECT f.id, f.src_path, f.archive_path, f.order_id, o.contract_no, o.customer"
+    sql = ("SELECT f.id, f.src_path, f.archive_path, f.order_id, o.order_no, o.customer"
            " FROM files f LEFT JOIN orders o ON o.id = f.order_id"
            f" WHERE (f.src_path LIKE ? OR f.archive_path LIKE ?)"
            f" AND (f.doc_kind IS NULL OR f.doc_kind NOT IN ({marks}))"
@@ -146,18 +149,18 @@ def _files(conn, text: str, n: int) -> list[Hit]:
             name = name_of(dict(r))
             if not name or folded not in _fold(name):   # 命中的是目录名而不是文件名：不算
                 continue
-            no = str(r["contract_no"] or "")
+            no = str(r["order_no"] or "")
             oid = r["order_id"]
             # 跳过去之后要**看得见这份文件**（2026-09-24 P6 复核）：资源页改版后 focus=files 的意思是
             # 「进当前单的文件夹」，没挂单的文件原先也带它，于是跳进了人上回点中的那一单、
             # 列的是别家的文件，这一份根本不在里面。没挂单的走「当前范围的全部文件」（scope）；
-            # 挂了单但那一单还没有合同号的，按订单编号锁（按号锁不上一个空号）
+            # 挂了单但那一单还没有订单号的，按订单编号锁（按号锁不上一个空号）
             if no:
                 params = {"order_no": no, "focus": "files"}
-                where = f"合同号 {no}"
+                where = f"订单号 {no}"
             elif oid is not None:
                 params = {"order_id": int(oid), "focus": "files"}
-                where = "所属那一单还没有合同号"
+                where = "所属那一单订单号未提供"
             else:
                 params = {"focus": "scope"}
                 where = "还没归到哪一单"

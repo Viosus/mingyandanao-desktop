@@ -231,7 +231,7 @@ def collect_order_sheet(conn: sqlite3.Connection, order_id: int) -> tuple[dict, 
     """把一个单号的数据收成文书要的形状。返回 (数据, 缺项中文列表)。"""
     order = conn.execute("SELECT * FROM orders WHERE id = ?", (int(order_id),)).fetchone()
     if order is None:
-        raise ValueError(f"没有 id 为 {order_id} 的合同号。")
+        raise ValueError(f"库里没有编号为 {order_id} 的这一单。")
     order = dict(order)
     missing: list[str] = []
 
@@ -294,14 +294,14 @@ def collect_order_sheet(conn: sqlite3.Connection, order_id: int) -> tuple[dict, 
     if not items:
         contract_items, contract_extras, contract_totals = contract_price_items(conn, order_id)
         if contract_items:
-            missing.append("提示：这个合同号名下还没有料单，产品表取自合同里的价档"
+            missing.append("提示：这一单名下还没有料单，产品表取自合同里的价档"
                            "（配置 / 尺寸档 / 面积 / 单价 / 金额），逐片尺寸以料单为准")
             qty_missing = area_missing = amount_missing = 0
             n_missing = sum(1 for r in contract_items if r["amount"] is None)
             if n_missing:
                 missing.append(f"合同价档里 {n_missing} 行没有金额")
         else:
-            missing.append("明细行（这个合同号名下既没有料单明细，也没有合同价档）")
+            missing.append("明细行（这一单名下既没有料单明细，也没有合同价档）")
     # 有料单、又有一份签过字的合同（2026-09-28 用户「接单页那个也修」）：钱以合同原件为准。
     # 原先这里只在「没有料单」时才看合同，于是冠鲁那单导出去合计印 619914.57（料单逐行算、
     # 不含合同上按米 / 按个的附加计费），而签过字的是 622384.45。
@@ -337,7 +337,7 @@ def collect_order_sheet(conn: sqlite3.Connection, order_id: int) -> tuple[dict, 
         missing.append(f"{amount_missing} 行的金额（缺单价或面积）")
     if n_lists > 1:
         # 2026-09-28 铁律 12：只说做了什么、会有什么后果，「请先删掉重复的那份再导」删了
-        missing.append(f"提示：这个合同号名下有 {n_lists} 份料单，明细已按导入顺序合并、合计一起算；"
+        missing.append(f"提示：这一单名下有 {n_lists} 份料单，明细已按导入顺序合并、合计一起算；"
                        "若其中有同一份料单的不同格式，明细会重复")
 
     products = []
@@ -400,7 +400,9 @@ def collect_order_sheet(conn: sqlite3.Connection, order_id: int) -> tuple[dict, 
     company = _company_name()
 
     data = {
-        "company": company, "contract_no": str(order.get("contract_no") or ""),
+        # 文书上「合同号」那一格印这一单的订单号（2026-10-23 只用订单号，用户拍板：没有就空着）；
+        # 键名照旧叫 contract_no——那是模板上的 `{{contract_no}}` 那一格
+        "company": company, "contract_no": str(order.get("order_no") or "").strip(),
         "customer": customer, "project_name": str(order.get("project_name") or ""),
         "order_date": order_date, "delivery_date": delivery_date,
         "products": products, "requirements": requirements, "items": items,

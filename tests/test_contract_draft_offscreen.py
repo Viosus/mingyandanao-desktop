@@ -23,7 +23,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QPushButton  # noqa: E402
 
 from activity import contract_drafts  # noqa: E402
 from bll.formats import contract_draft as cd  # noqa: E402
-from tests.test_contract_draft import _Plan  # noqa: E402
+from tests.test_contract_draft import _order, _Plan  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -77,13 +77,13 @@ def page(monkeypatch, tmp_path):
     from bll.ai import availability, file_tools
     from bll.formats import any_export
     from bll.store import db as db_mod
-    from tests.inbox_builders import add_file, add_order
+    from tests.inbox_builders import add_file
 
     db_path = str(tmp_path / "drafts_page.db")
     real = db_mod.connect
     monkeypatch.setattr(db_mod, "connect", lambda p=None: real(db_path))
     conn = real(db_path)
-    oid = add_order(conn, contract_no="JX-A", project="歇甲庄")
+    oid = _order(conn, "JX-A", project="歇甲庄")
     add_file(conn, oid, "A下单资料.xlsx", doc_kind="material_list")
     conn.close()
     monkeypatch.setattr(inbox_board, "AUTO", False)
@@ -98,7 +98,7 @@ def page(monkeypatch, tmp_path):
 
     def plan(paths, *, layout_key, should_stop=None, **_k):
         calls["plan"] += 1
-        return [_Plan(asks=[("contract_no", "合同号", "")])]
+        return [_Plan(asks=[("customer_tel", "需方电话", "")])]
 
     def render(p, *, conn=None, out_path=None, filled=None):
         calls["render"] = calls.get("render", 0) + 1
@@ -158,7 +158,7 @@ def test_save_into_the_order_registers_it_and_drops_the_draft(page, monkeypatch)
     saved = [r for r in rows if r["doc_kind"] == "converted"]
     assert len(saved) == 1 and saved[0]["order_id"] == page.oid, (said, rows)
     assert "加工承揽合同" in Path(saved[0]["src_path"]).name
-    assert "已存进合同号「JX-A」名下" in said
+    assert "JX-A" in said and "名下" in said and "合同号" not in said, said
     assert not Path(path).exists() and page.contract_drafts.state(page.oid) is None
     assert page._inbox_panel._draft_box.isHidden()                                 # noqa: SLF001
 

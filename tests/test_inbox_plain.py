@@ -74,7 +74,7 @@ def conn(tmp_path):
 
 def _seed(conn) -> int:
     """一张中空单：封胶、胶深、充气这类没收到。"""
-    oid = add_order(conn, contract_no="JX261018001", customer="某某门窗", project="某小区一期")
+    oid = add_order(conn, order_no="JX261018001", customer="某某门窗", project="某小区一期")
     cf = add_file(conn, oid, "合同.xls", doc_kind="contract")
     mf = add_file(conn, oid, "料单.xls", doc_kind="material_list")
     add_contract(conn, oid, cf, customer="某某门窗有限公司", order_date="2026.10.1",
@@ -341,7 +341,7 @@ def test_chat_draft_says_what_to_ask_and_what_cannot_be_stored(conn, switch, mon
     got = json.loads(inbox_tools.inbox_rule_draft(conn, {"text": "尺寸不用追"}, _ctx(conn)))
     assert "不许放宽" in got["存不进去"][0] and "草稿" not in got
     assert inbox_tools.inbox_rule_draft(conn, {"text": ""}, _ctx(conn)).startswith("参数缺失")
-    assert inbox_tools.inbox_rule_draft(conn, {"text": "x", "order_no": "JX0"}, _ctx(conn)) == "没有找到合同号或单据号「JX0」"
+    assert inbox_tools.inbox_rule_draft(conn, {"text": "x", "order_no": "JX0"}, _ctx(conn)) == "没有找到订单号「JX0」"
     why = inbox_tools.precheck_inbox_rule_save(conn, {"kind": "rule", "item": "尺寸", "action": "不算缺"})
     assert why.startswith("这一份存不了：") and "不许放宽" in why
     assert inbox_tools.preview_inbox_rule_save(conn, {"kind": "whatever"}) == []

@@ -23,7 +23,7 @@
    ——2026-09-23 第一版在这里整趟早退、一格不查，而 samples 里三份真 PDF 有**两份**走这条路
    （回传合同扫描件、下单资料），其中一份正是本模块开头举的那个例子的出处：**最要命的那条路上
    反而一道闸门都没有**。现在算术那两条照跑（面积 = 高 × 宽 × 数量、金额 = 面积 × 单价，
-   一个字的原文都不需要），① 那段与合同号 / 提货方式 / 行数整条跳过——原文是空的，
+   一个字的原文都不需要），① 那段与提货方式 / 行数整条跳过——原文是空的，
    `num_in_text` 必然返回 False，跑下去是把正确的宽高数量单价全清掉。跳了要**改口**，
    别再说「每一格都没法核对」（那在改完之后是反向的假话）。
    图片走过 `transcribe_first` 之后，原文是模型自己抄的那份字，回查变成拿模型的输出
@@ -353,20 +353,13 @@ def _check_not_self(obj: dict, rep: VerifyReport) -> None:
 def _check_identity(obj: dict, source: str, template: str, rep: VerifyReport) -> None:
     """身份那几格。
 
-    - **合同号必须在原文里逐字出现**：它是身份，编一个出来最凶（本仓成文口径
-      「合同号与供方仍然逐字比，那两格是身份，宽容一格就可能把两家的单子对在一起」）。
+    - 合同号**不再查**（2026-10-23 只用订单号）：模板上「合同号」那一格印这一单的订单号、由程序填，
+      模型不再给这一格（原先这里要它在原文里逐字出现，编一个出来最凶）。
     - **需方 / 项目名称只查「照抄了空白模板上印着的字」**：判据是「在模板里、而且不在原文里」，
       两个条件都要。只查前者会把「需方恰好和表上印的某几个字相同」误清；
       而需方常常只写在红章上、规矩里还有一张章上字样到全称的对照表，
       要求它在原文里逐字出现必然误清（那条留给缺漏确认窗去问人）。
     """
-    no = str(obj.get("contract_no") or "").strip()
-    if no and not is_placeholder(no):
-        rep.compared += 1
-        if not (no in source or num_in_text(no, source)):
-            obj["contract_no"] = None
-            rep.cleared += 1
-            rep.flags.append(f"合同号「{no}」在原文里找不到，这一格空着了")
     if not template:
         return
     for key, zh in (("customer", "需方"), ("project_name", "项目名称")):
@@ -451,7 +444,7 @@ def verify(obj: dict, source_text: str, *, layout_key: str = "", template: str =
         # 面积 = 高 × 宽 × 数量、金额 = 面积 × 单价，这两条不需要原文；别的几条需要，跳过。
         rep.checked = True
         rep.why_not = ("没有可回查的原文：面积与金额按每一行的宽高数量算过一遍，"
-                       "宽 / 高 / 数量 / 单价、合同号、提货方式这几样没法回原文核对。")
+                       "宽 / 高 / 数量 / 单价、提货方式这几样没法回原文核对。")
         rep.flags.append(rep.why_not)
         _check_items(obj, source, float(params["tol"]), rep, has_source=False)
         if rep.cleared:

@@ -3,6 +3,8 @@
 2026-09-05 口径（用户 4 条）：
 - 没有客户 / 单号选择器、没有概览卡片；检索栏是全局的，三页签同筛；
 - 「当前单」= 单号框精确等于某 contract_no；「当前客户」= 客户框精确命中（或当前单的客户）；
+  （2026-10-23 起一单只有订单号：「当前单」= 订单号框精确等于某一单的 order_no；任务单号那一格、
+  单据号、LS 临时号都没了，新建一单时订单号可以空着、建成了就进它的文件夹。）
 - 「导入资料」一个按钮两个选项；
 - 选着客户 / 单号导入的文件挂到它们名下；「导出订单」出订单文书，没当前单退回台账；
 - 删除入口齐全；PDF 在应用内预览。
@@ -44,7 +46,7 @@ def _seed(db_path: str) -> None:
 
     conn = db_mod.connect(db_path)
     upsert_customer(conn, "山东冠鲁玻璃", aliases=["冠鲁玻璃"])
-    conn.execute("INSERT INTO orders(contract_no, customer, project_name)"
+    conn.execute("INSERT INTO orders(order_no, customer, project_name)"
                  " VALUES('JX-1','山东冠鲁玻璃','歇甲庄')")
     for task_no, customer, grade in (("JX260801001.1", "山东冠鲁玻璃", "A"),
                                      ("JX260801002.1", "冠鲁玻璃", "B"),
@@ -139,20 +141,24 @@ def test_import_button_offers_disk_and_customer_list_only(monkeypatch, tmp_path)
 
 def test_delete_buttons_and_filter_layout_exist(monkeypatch, tmp_path):
     page, _ = _page(monkeypatch, tmp_path)
-    # 2026-09-26 文字键换图标键：新建合同号 / 删除文件 / 改单据类型 / 同步到云端 / 归到合同号是
-    # 图标键，字在读屏名里；删除合同号 / 填单据号仍带字
+    # 2026-09-26 文字键换图标键：新建订单 / 删除文件 / 改单据类型 / 同步到云端 / 归到订单是
+    # 图标键，字在读屏名里；删除订单 / 填订单号仍带字（2026-10-23「填单据号」随单据号弃用删了）
     texts = [b.text() or b.accessibleName() for b in page.findChildren(QPushButton)]
-    for want in ("新建合同号", "删除合同号", "删除文件", "填单据号",
+    for want in ("新建订单", "删除订单", "删除文件", "填订单号",
                  "改单据类型", "同步到云端"):
         assert want in texts, want
+    for gone in ("新建合同号", "删除合同号", "填单据号", "换合同号", "归到合同号"):
+        assert gone not in texts, gone
     assert "删除选中任务单" not in texts                  # 2026-09-08：任务单操作栏从订单页签摘掉
     # 2026-09-15 用户「所有链接本地盘的接口全都弃用」：两颗打开本机归档目录的按钮都删了
     for gone in ("打开所在文件夹", "打开所在订单文件夹", "打开订单文件夹"):
         assert gone not in texts, f"本机目录入口「{gone}」又长回来了"
-    assert texts.count("归到合同号") == 1                     # 沟通页签下线后只剩文件页签那颗
-    # 检索栏字段可伸缩（不再固定宽度 → 窄窗口不遮挡）
-    assert page._f_task_no.maximumWidth() > 1000            # noqa: SLF001
-    assert page._f_task_no.minimumWidth() <= 80             # noqa: SLF001
+    assert texts.count("归到订单") == 1                       # 沟通页签下线后只剩文件页签那颗
+    # 检索栏字段可伸缩（不再固定宽度 → 窄窗口不遮挡）；2026-10-23「任务单号」那一格删了
+    assert not hasattr(page, "_f_task_no")
+    assert page._f_order_no.placeholderText() == "订单号"     # noqa: SLF001
+    assert page._f_order_no.maximumWidth() > 1000           # noqa: SLF001
+    assert page._f_order_no.minimumWidth() <= 80            # noqa: SLF001
 
 
 # ---------------------------------------------------------------- 全局检索：客户 / 单号
@@ -183,13 +189,13 @@ def test_order_no_field_exact_match_defines_current_order(monkeypatch, tmp_path)
     assert page.current_order_no() == "JX-1" and page.current_customer() == "山东冠鲁玻璃"
     # 底栏不再每次刷新念数目（2026-09-08 用户第 2 条），锁定状态看 _ledger_note
     assert _listed_sheets(page) == set() and page._hint.text() == ""      # noqa: SLF001
-    assert "当前合同号「JX-1」" in page._ledger_note.text()      # noqa: SLF001
+    assert "当前订单号「JX-1」" in page._ledger_note.text()      # noqa: SLF001
     assert page._del_order_btn.isEnabled()                   # noqa: SLF001
 
     page._f_order_no.setText("JX-")                          # noqa: SLF001 - 半截：包含匹配、不算当前单
     page.refresh()
     assert page.current_order_id() is None and not page._del_order_btn.isEnabled()  # noqa: SLF001
-    assert not select_order(page, "没有的合同号")
+    assert not select_order(page, "没有的订单号")
     # 筛过却没命中：表是空的，但「按…筛选」必须留着，否则和「订单丢了」长得一模一样
     assert _listed_sheets(page) == set() and page._hint.text() == ""      # noqa: SLF001
     assert "筛选" in page._orders_note.text()                 # noqa: SLF001
@@ -199,11 +205,12 @@ def test_order_no_field_exact_match_defines_current_order(monkeypatch, tmp_path)
 
 def test_global_search_filters_files_and_task_sheets(monkeypatch, tmp_path):
     """任务单条件同时筛任务单与文件（文件经任务单反查到来源文件）。沟通记录经任务单反查那一路
-    由 `test_customer_overview` 锁着——资源页 2026-10-04 起不摆沟通记录。"""
+    由 `test_customer_overview` 锁着——资源页 2026-10-04 起不摆沟通记录。
+    （2026-10-23 起「任务单号」那一格删了，这里拿同样只筛任务单的「业务员」测。）"""
     page, db_path = _page(monkeypatch, tmp_path)
     select_customer(page, "山东冠鲁玻璃")
     page.create_order_no(project_name="歇甲庄二期")
-    no = page.current_order_no()
+    oid = page.current_order_id()
     dxf = tmp_path / "立面图.dxf"
     dxf.write_text("0\nEOF\n", encoding="utf-8")
     page.import_paths([str(dxf)])
@@ -211,21 +218,22 @@ def test_global_search_filters_files_and_task_sheets(monkeypatch, tmp_path):
     from bll.store import db as db_mod
 
     conn = db_mod.connect(db_path)
-    conn.execute("UPDATE task_sheets SET order_id = ?, file_id = ? WHERE task_no = 'JX260801001.1'",
-                 (page._order_index[no], fid))               # noqa: SLF001
+    conn.execute("UPDATE task_sheets SET order_id = ?, file_id = ?, salesman = '张三'"
+                 " WHERE task_no = 'JX260801001.1'", (oid, fid))
+    conn.execute("UPDATE task_sheets SET salesman = '李四' WHERE task_no = 'JX260801003.1'")
     conn.commit()
     conn.close()
 
+    page.leave_folder()
     page._clear_filters()
-    page._f_task_no.setText("JX260801001.1")                 # noqa: SLF001 - 任务单条件也筛文件
-    page.refresh()
+    combo = page._f_salesman                                 # noqa: SLF001 - 业务员条件也筛文件
+    combo.setCurrentIndex(combo.findData("张三"))
     assert _listed_sheets(page) == {"JX260801001.1"}
     assert page._files_table.rowCount() == 1                 # noqa: SLF001 - 经任务单反查到来源文件
-    page._f_task_no.setText("JX260801003.1")                 # noqa: SLF001 - 别家、没挂单
-    page.refresh()
+    combo.setCurrentIndex(combo.findData("李四"))            # 别家、没挂单
     assert _listed_sheets(page) == {"JX260801003.1"}
     assert page._files_table.rowCount() == 0                 # noqa: SLF001
-    assert "按 任务单号「JX260801003.1」检索" in page._files_note.text()   # noqa: SLF001
+    assert "按 业务员「李四」检索" in page._files_note.text()   # noqa: SLF001
 
 
 def test_apply_params_customer_order_focus_keyword(monkeypatch, tmp_path):
@@ -238,14 +246,16 @@ def test_apply_params_customer_order_focus_keyword(monkeypatch, tmp_path):
     said = page.apply_params({"focus": "chat"})
     assert "沟通记录页签已下线" in said                      # 2026-09-07 第 6 条
     said = page.apply_params({"order_no": "没有的"})
-    assert "库里没有合同号「没有的」" in said
+    assert "库里没有订单号「没有的」" in said
 
     page._clear_filters()
     said = page.on_enter({"keyword": "JX260801003.1"})
-    assert "已定位到「JX260801003.1」" in said and page.current_section() == "orders"
+    # 2026-10-23 任务单号不当名字摆出来：说找到了几张、落在哪一单
+    assert "含「JX260801003.1」的生产任务单有 1 张" in said and page.current_section() == "orders"
+    assert "已定位到" not in said
     assert "这张任务单还没归到任何一单" in said           # 没挂单：留在列表层，如实说
     said = page.on_enter({"keyword": "歇甲庄"})             # 三张都在这个项目里
-    assert "含「歇甲庄」的有 3 张，已定位到第一张「JX260801001.1」" in said, said
+    assert "含「歇甲庄」的生产任务单有 3 张，按第一张定位" in said and "第一张还没归到任何一单" in said, said
     said = page.on_enter({"keyword": "查无此单"})
     assert "没找到" in said and "查无此单" in said
 
@@ -274,7 +284,7 @@ def test_import_paths_tags_customer_and_shows_in_files_tab(monkeypatch, tmp_path
     assert page._files_table.rowCount() == 0               # noqa: SLF001
     select_customer(page, "")
     said = page.import_paths([str(dwg)])
-    assert "没锁定客户或合同号" in said
+    assert "还没打开哪一单" in said
 
     # 2026-09-08 用户第 2 条：空库不再弹提示条（「导入资料」是常驻按钮，不必每次刷新再劝一遍）
     from bll.store import db as db_mod
@@ -291,25 +301,27 @@ def test_import_paths_tags_customer_and_shows_in_files_tab(monkeypatch, tmp_path
 
 def test_order_no_flow_binds_filters_and_deletes(monkeypatch, tmp_path):
     from bll import exports
-    from bll.store.order_ops import order_no_rule
 
     monkeypatch.setattr(exports, "export_root", lambda: tmp_path / "exports")
     page, db_path = _page(monkeypatch, tmp_path)
     select_customer(page, "山东冠鲁玻璃")
 
-    said = page.create_order_no(project_name="歇甲庄二期", delivery_date="2026-09-30")
-    assert "已新建合同号" in said
+    # 2026-10-23 只用订单号：建的时候给了 JX 号就用它（不再出 LS 临时号），建成了进它的文件夹
+    said = page.create_order_no(project_name="歇甲庄二期", delivery_date="2026-09-30",
+                                order_no="jx260930001")
+    assert said.startswith("已新建一单") and "订单号「JX260930001」" in said
     no = page.current_order_no()
-    assert no.startswith(order_no_rule()["prefix"]) and page.current_order_id() is not None
-    assert page._f_order_no.text() == no                     # noqa: SLF001 - 新建的号填进了单号框
-    page.refresh()
+    assert no == "JX260930001" and page.current_order_id() is not None
+    assert page.folder_key() == page.current_order_id()      # 新建的这一单就是当前单（进了它的文件夹）
+    page.leave_folder()
+    assert select_order(page, no)                            # 订单号框里填完整订单号 = 锁定
     assert _listed_sheets(page) == set() and page._hint.text() == ""     # noqa: SLF001
 
     # 锁着单号导入 → 文件挂在单号下
     dxf = tmp_path / "立面图.dxf"
     dxf.write_text("0\nEOF\n", encoding="utf-8")
     said = page.import_paths([str(dxf)])
-    assert f"合同号「{no}」" in said
+    assert f"订单号「{no}」" in said
     assert page._files_table.rowCount() == 1                     # noqa: SLF001
     assert page._files_table.item(0, 4).text().startswith(no)    # noqa: SLF001 - 所属单号列
 
@@ -322,7 +334,7 @@ def test_order_no_flow_binds_filters_and_deletes(monkeypatch, tmp_path):
     select_order(page, no)
     assert page._files_table.rowCount() == 0                     # noqa: SLF001 - 解绑后单号下没文件
     select_order(page, "")
-    assert f"归到合同号「{no}」" in page.bind_files_to(page._order_index[no], [fid])  # noqa: SLF001
+    assert f"归到订单号「{no}」" in page.bind_files_to(page._order_index[no], [fid])  # noqa: SLF001
     select_order(page, no)
     assert page._files_table.rowCount() == 1                     # noqa: SLF001
 
@@ -338,7 +350,7 @@ def test_order_no_flow_binds_filters_and_deletes(monkeypatch, tmp_path):
 
     # 删单号：只解绑，单号框清空
     said = page.delete_current_order()
-    assert "已删除合同号" in said and page.current_order_id() is None
+    assert f"已删除订单号「{no}」" in said and page.current_order_id() is None
     assert page._f_order_no.text() == ""                         # noqa: SLF001
     assert page._files_table.rowCount() == 1                     # noqa: SLF001 - 文件还在
     assert page._files_table.item(0, 4).text() == "未归属"        # noqa: SLF001
@@ -360,7 +372,7 @@ def test_export_order_without_order_offers_to_make_one(monkeypatch, tmp_path):
     monkeypatch.setattr(exports, "export_root", lambda: tmp_path / "exports")
     page, _ = _page(monkeypatch, tmp_path)
     said = page._export_doc("order")  # noqa: SLF001
-    assert "还没有合同号" in said and "没有导出" in said
+    assert said.startswith("没有当前单，订单没有导出")
     assert page._last_export is None                             # noqa: SLF001 - 没有静默导出别的东西
     assert page._bar.isHidden()                                  # noqa: SLF001
     ledger = [h for text, h in (e for e in page._more_menu_actions() if e)   # noqa: SLF001
@@ -371,22 +383,26 @@ def test_export_order_without_order_offers_to_make_one(monkeypatch, tmp_path):
 
 
 def test_rename_current_order_swaps_in_the_erp_number(monkeypatch, tmp_path):
-    """临时号 → ERP 的 JX 号：单号框跟着变，名下资料还在（2026-09-06）。"""
+    """号到了就填上（2026-10-23 只用订单号：没有号的单空着，ERP 开了单再填）；填错了改得了、清得掉；
+    名下资料还在。键上的名字跟着变：没有号写「填订单号」、有号写「改订单号」。"""
     page, _ = _page(monkeypatch, tmp_path)
-    assert "没有当前单" in page.rename_current_order()        # 没锁定单号时如实说
+    assert "没有当前单" in page.rename_current_order("JX260801001")   # 没有当前单时如实说
     texts = [b.text() for b in page.findChildren(QPushButton)]
-    assert "换合同号" in texts
+    assert "填订单号" in texts and "换合同号" not in texts
 
     select_customer(page, "山东冠鲁玻璃")
     page.create_order_no(project_name="一期")
-    temp = page.current_order_no()
-    fid = None
-    said = page.rename_current_order("JX260801001")          # _seed 的任务单里查得到这个号
-    assert f"换成「JX260801001」" in said and "一条都没动" in said
-    assert page.current_order_no() == "JX260801001"
-    assert page.current_order_id() is not None
-    assert temp not in page._order_index                     # noqa: SLF001 - 旧号已经不在了
-    assert "查不到" in page.rename_current_order("JX260999999")
+    assert page.current_order_no() == ""                     # 没给号：空着，不出临时号
+    assert page._rename_order_btn.text() == "填订单号"        # noqa: SLF001
+    said = page.rename_current_order("JX260801001")
+    assert "已填上「JX260801001」" in said and "一条都没动" in said
+    assert page.current_order_no() == "JX260801001" and page.current_order_id() is not None
+    assert page._rename_order_btn.text() == "改订单号"        # noqa: SLF001
+    said = page.rename_current_order("JX260801009")
+    assert "改成「JX260801009」" in said and "JX260801001" not in page._order_index   # noqa: SLF001
+    assert "形态" in page.rename_current_order("LS260801001")  # 不是订单号的形态：拒收
+    said = page.rename_current_order("")                     # 空串 = 清掉
+    assert "已清掉" in said and page.current_order_no() == ""
 
 
 def test_new_order_dialog_reports_whether_it_made_one(monkeypatch, tmp_path):
@@ -396,6 +412,7 @@ def test_new_order_dialog_reports_whether_it_made_one(monkeypatch, tmp_path):
     select_customer(page, "山东冠鲁玻璃")
     page.create_order_no(project_name="一期")
     assert page.current_order_id() is not None
+    assert page._created_oid == page.current_order_id()          # noqa: SLF001 - 对话框据此回「建成了」
 
 
 def _add_lines(db_path: str, order_id: int, *, priced: bool) -> None:
@@ -476,10 +493,13 @@ def test_new_order_requires_customer(monkeypatch, tmp_path):
     select_customer(page, "")
     said = page.create_order_no(project_name="x")
     assert "客户名" in said
-    assert "完整合同号" in page.delete_current_order()
+    assert "完整订单号" in page.delete_current_order()
     # 对话框里填的新客户名直接可用
     said = page.create_order_no(customer="新客户甲", project_name="x")
-    assert "已新建合同号" in said and page.current_customer() == "新客户甲"
+    assert said.startswith("已新建一单") and "订单号未提供" in said
+    assert page.current_customer() == "新客户甲"
+    # 订单号不是 JX 号的形态：拒收，不建（不再有 LS 临时号）
+    assert "形态" in page.create_order_no(customer="新客户甲", order_no="LS260904001")
 
 
 def test_export_ledger_writes_file_without_touching_deliver_stage(monkeypatch, tmp_path):
@@ -511,7 +531,7 @@ def test_export_ledger_writes_file_without_touching_deliver_stage(monkeypatch, t
         assert "订单" in wb.sheetnames and "任务单" in wb.sheetnames
         head = [c.value for c in wb["任务单"][1]]
         assert "单价" not in head and "金额" not in head
-        assert [c.value for c in wb["订单"][1]][0] == "合同号"
+        assert [c.value for c in wb["订单"][1]][0] == "订单号"
 
 
 def test_export_ledger_queries_the_task_sheets_by_the_search_box(monkeypatch, tmp_path):
@@ -523,7 +543,7 @@ def test_export_ledger_queries_the_task_sheets_by_the_search_box(monkeypatch, tm
     monkeypatch.setattr(exports, "export_root", lambda: tmp_path / "exports")
     db_path = _use_temp_db(monkeypatch, tmp_path, "ledger.db")
     conn = db_mod.connect(db_path)
-    oid = conn.execute("INSERT INTO orders(contract_no, customer, project_name)"
+    oid = conn.execute("INSERT INTO orders(order_no, customer, project_name)"
                        " VALUES('JX-L', '山东冠鲁玻璃', '歇甲庄')").lastrowid
     for task_no in ("JX-L.1", "JX-L.2"):
         conn.execute("INSERT INTO task_sheets(order_id, task_no, customer, project_name, order_date)"
@@ -548,7 +568,8 @@ def test_export_ledger_queries_the_task_sheets_by_the_search_box(monkeypatch, tm
             if any(v not in (None, "") for v in row)]
     assert len(body) == 2, body
     listed = {str(v) for row in body for v in row}
-    assert {"JX-L.1", "JX-L.2"} <= listed, listed
+    # 2026-10-23 任务单号不当号用：两张任务单写成「订单号 + 分单序」
+    assert {"JX-L", "1", "2"} <= listed, listed
 
 
 def test_export_ledger_all_customers_and_empty(monkeypatch, tmp_path):
@@ -680,13 +701,13 @@ def test_export_order_uses_contract_price_tiers_when_there_is_no_material_list(m
 
     page, db_path = _page(monkeypatch, tmp_path, name="contract_only.db")
     select_customer(page, "山东冠鲁玻璃")
-    assert "已新建合同号" in page.create_order_no(project_name="歇甲庄", delivery_date="2026-09-30")
+    assert page.create_order_no(project_name="歇甲庄", delivery_date="2026-09-30").startswith("已新建一单")
     oid = page.current_order_id()
 
     conn = sqlite3.connect(db_path)
-    conn.execute("INSERT INTO contracts(order_id, contract_no, price_rows_json, total_area_m2,"
-                 " total_amount) VALUES(?,?,?,?,?)",
-                 (oid, page.current_order_no(),
+    conn.execute("INSERT INTO contracts(order_id, price_rows_json, total_area_m2,"
+                 " total_amount) VALUES(?,?,?,?)",
+                 (oid,
                   json.dumps([{"product_config": "10mm超白双银Low-E钢化",
                                "size_tier": "6米以内具体尺寸见料单", "area_m2": 189.3,
                                "unit_price": 370.0, "amount": 70041.0}], ensure_ascii=False),
@@ -756,9 +777,10 @@ def test_the_merged_button_jumps_to_the_format_page_with_this_order(monkeypatch,
     『从这一单的文件里选』功能」。"""
     page, _ = _page(monkeypatch, tmp_path)
     select_customer(page, "山东冠鲁玻璃")
-    page.create_order_no(project_name="歇甲庄二期")
+    page.create_order_no(project_name="歇甲庄二期", order_no="JX260920001")
     oid = page.current_order_id()
     no = page.current_order_no()
+    assert no == "JX260920001"
     jumps: list[tuple] = []
     page.navigate.connect(lambda p, q: jumps.append((p, q)))
 
@@ -782,7 +804,7 @@ def test_the_merged_button_does_not_mint_a_number_just_to_list_files(monkeypatch
 
     said = page.export_doc_via_format()
     assert jumps == [], "没锁定单就不该跳走"
-    assert "没有当前单，没有跳到整理页" in said and "合同号" in said and "文件夹" in said
+    assert "没有当前单，没有跳到整理页" in said and "订单号" in said and "文件夹" in said
     assert "再点" not in said, "结果只说没跳、为什么，不接下一步"
 
 

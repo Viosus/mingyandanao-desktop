@@ -221,7 +221,7 @@ def describe_inputs(inputs) -> str:
         # 2026-09-24 改版 P6：原先指的是「在订单页选中它们、右键「移动」」——那张任务单表
         # 2026-09-08 起就建着不挂（资源页上看不见；2026-10-04 卡顿与瘦身 D2 连同右键移动一起删了），
         # 照着找只会以为功能没了。今天真走得通的两条：
-        # 明言AI 的 assign_to_order（kind=task_sheet，按 id 移），或把原件那份文件归到合同号（连带任务单）
+        # 明言AI 的 assign_to_order（kind=task_sheet，按 id 移），或把原件那份文件归到那一单（连带任务单）
         # 2026-09-28 铁律 12：这句话同时上核对页与回给模型，只留事实与后果；
         # 「请明言AI 把它们移动…之后再跑一次」是下一步，删（模型从事实里照样知道该移哪几张）
         said += f"。另有 {rest} 张任务单还没归到任何订单，这一次没参与核对"
@@ -248,7 +248,9 @@ def run_check_from_db(conn: sqlite3.Connection, order_id: int | None = None, *,
     contract, material_lists, _dropped, task_sheets = docs
     if not material_lists and not task_sheets and contract is None:
         # 空单先说、不碰图纸（2026-10-04：原先先把这一单的图纸全取回、全解析，再发现没得核）
-        return None, (f"这一单（编号 {order_id}）名下一份单据都没有，没什么可核对的。"
+        from bll.store.order_ops import order_said_of
+
+        return None, (f"{order_said_of(conn, order_id)}名下一份单据都没有，没什么可核对的。"
                       f"{'　' + backfilled if backfilled else ''}")
     ctx, inputs = _with_drawings(conn, order_id, docs)
 

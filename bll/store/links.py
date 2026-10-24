@@ -230,11 +230,11 @@ def move_task_sheets(conn: sqlite3.Connection, task_sheet_ids: list[int],
     if not task_sheet_ids:
         return "没有选中任何任务单。"
     if order_id is not None:
-        row = conn.execute("SELECT contract_no, customer FROM orders WHERE id = ?",
+        row = conn.execute("SELECT order_no, customer FROM orders WHERE id = ?",
                            (order_id,)).fetchone()
         if row is None:
             return f"没有编号为 {order_id} 的订单。"
-        where = f"「{row['customer'] or '未提供客户'} · {row['contract_no'] or '无合同号'}」"
+        where = f"「{row['customer'] or '未提供客户'} · {row['order_no'] or '订单号未提供'}」"
     else:
         where = "「未归属」"
 
@@ -246,4 +246,4 @@ def move_task_sheets(conn: sqlite3.Connection, task_sheet_ids: list[int],
 
 # 「移动到哪个订单」的候选列表 `orders_for_picker` 2026-10-04 卡顿与瘦身第五波删了：它只给资源页任务单表
 # 右键「移动」那个挑单窗供数，那张表同日随 D2 删了，之后全仓没有一处调它（任务单归单走 AI 的
-# 「归到合同号」→ `order_ops.bind_task_sheets` → 上面的 `move_task_sheets`）。
+# 「归到哪一单」→ `order_ops.bind_task_sheets` → 上面的 `move_task_sheets`）。
