@@ -66,6 +66,9 @@ DEFAULTS = {
     "row_margin": 2,
     #: 行数这一条本身的开关
     "row_count": True,
+    #: 项目名称以这几个字结尾的不是项目名（2026-10-23 比对组组1：手写单上「天津工地」，模型填成了项目名称，员工空着；
+    #: 用户拍板「程序拦两样写错的」）。说的是送到哪个工地，不是工程叫什么
+    "not_project_suffixes": ["工地"],
 }
 
 #: 相对容差之外的绝对下限：小数点后第三位的进位差不该报
@@ -115,6 +118,9 @@ def load_params(cfg: dict | None = None) -> dict:
                 out[key] = section[key]
     out["enabled"] = bool(out["enabled"])
     out["row_count"] = bool(out["row_count"])
+    raw = out["not_project_suffixes"]
+    out["not_project_suffixes"] = ([str(x).strip() for x in raw if str(x).strip()]
+                                   if isinstance(raw, (list, tuple)) else list(DEFAULTS["not_project_suffixes"]))
     try:
         out["tol"] = max(0.0, float(out["tol"]))
     except (TypeError, ValueError):
@@ -350,6 +356,18 @@ def _check_not_self(obj: dict, rep: VerifyReport) -> None:
         rep.flags.append(f"需方地址「{addr}」是本厂的地址，这一格空着了")
 
 
+def _check_project(obj: dict, suffixes: list[str], rep: VerifyReport) -> None:
+    """项目名称以「工地」这类字结尾的不是项目名（`not_project_suffixes`）：清掉。不用原文，整份扫描件直发时也查。"""
+    text = str(obj.get("project_name") or "").strip()
+    if not text or is_placeholder(text) or not suffixes:
+        return
+    rep.compared += 1
+    if any(text.endswith(word) for word in suffixes):
+        obj["project_name"] = None
+        rep.cleared += 1
+        rep.flags.append(f"项目名称「{text}」说的是送到哪儿，不是项目名，这一格空着了")
+
+
 def _check_identity(obj: dict, source: str, template: str, rep: VerifyReport) -> None:
     """身份那几格。
 
@@ -380,7 +398,7 @@ def _check_identity(obj: dict, source: str, template: str, rep: VerifyReport) ->
 #: 模型照规则填了也会被当成没依据清掉——2026-10-16 比对组第一组「含税含运送至天津」、第三组「含税出厂价」就是这么空的，
 #: 而人工合同一份勾了代办运输、一份勾了自提。
 DELIVERY_WORDS = ("提货", "自提", "自取", "送货", "代办", "运输", "配送", "物流",
-                  "运送", "送至", "送到", "运至", "运费", "出厂价", "工厂交货", "装柜")
+                  "运送", "送至", "送到", "运至", "运费", "含运", "出厂价", "工厂交货", "装柜")
 #: 「出厂价」与跟在价钱后面的「出厂」（「350元一平方出厂」，2026-10-19 比对组组7 聊天记录）都是出厂价 = 自提；
 #: 「出厂日期」「出厂检验」「出厂合格证」这类不算
 EXWORKS_RE = re.compile(r"出厂价|(?:元|价|平方|平米|㎡|M2|m2)[^，。；;,\n]{0,6}?出厂(?!日|检|标|合格|证|前|后|时|家|设)")
@@ -391,20 +409,62 @@ def says_exworks(text: str | None) -> bool:
     return bool(EXWORKS_RE.search(re.sub(r"\s+", "", str(text or ""))))
 
 
+#: 不算「说了送货」的两种字面（2026-10-21 比对组订单组1，2026-10-23 挪到这里两道闸共用）：单子上印着一格空的「送货地址：」、
+#: 报价写「不含运费」「不含运输」。「含运」「含运费」是说价钱里包了运费、要送，照旧算。**按原文的行认**，别先去掉空白再认
+#: （去掉换行「送货地址：」就接上了下一行的字，认不出是空着的——2026-10-23 订单组1 真跑两遍都写了「送货」就是这么来的）
+NOT_SHIPPING_RE = re.compile(r"送货地址\s*[:：][ \t　]*(?=$|\n|\|)|不含运[费输]?", re.MULTILINE)
+#: 说了谁拉货的两类词（`DELIVERY_WORDS` 分开）：送货那一类、自提那一类
+_SHIP_WORDS = ("送货", "代办", "运输", "配送", "物流", "运送", "送至", "送到", "运至", "运费", "含运")
+_PICKUP_WORDS = ("提货", "自提", "自取", "出厂价", "工厂交货", "装柜")
+
+
+def ships_said(source: str | None) -> bool:
+    """原文说了送货没有（去掉空着的「送货地址：」与「不含运费」之后，送货那一类词还在）。"""
+    text = NOT_SHIPPING_RE.sub("", str(source or ""))
+    return any(word in text for word in _SHIP_WORDS)
+
+
+def pickup_said(source: str | None) -> bool:
+    """原文说了自提没有（自提那一类词，或出厂价——含「350元一平方出厂」）。"""
+    text = str(source or "")
+    return any(word in text for word in _PICKUP_WORDS) or says_exworks(text)
+
+
+def _mode_side(mode: str) -> str:
+    """模型交回的提货方式是哪一边：pickup / ship / 空（认不出）。"""
+    if re.search(r"自提|自取|提货|出厂|装柜", mode):
+        return "pickup"
+    if re.search(r"送|运|代办|物流|配送", mode):
+        return "ship"
+    return ""
+
+
 def _check_delivery(obj: dict, source: str, rep: VerifyReport) -> None:
     """提货方式：原文里一个提货词都没提过，模型给的那个勾就没有依据。
 
     这是把 2026-09-22「原文来自图纸就不采信」那条**从图纸推广成通则**——当时的理由
     （「正式合同上印错运输责任比空着严重得多」）与原文是不是图纸无关。
+    **勾的是哪一边，原文就得说了那一边**（2026-10-23 用户拍板「空标签与不含运费」）：模型勾送货 / 代办运输而原文只有
+    空着的「送货地址：」「不含运费」、或只说了自提，不采信；勾自提而原文只说了送货，同样不采信。
     """
     mode = str(obj.get("delivery_mode") or "").strip()
     if not mode or is_placeholder(mode):
         return
     rep.compared += 1
-    if any(word in source for word in DELIVERY_WORDS) or says_exworks(source):
+    side = _mode_side(mode)
+    if side == "ship" and ships_said(source):
+        return
+    if side == "pickup" and pickup_said(source):
+        return
+    if not side and (any(word in NOT_SHIPPING_RE.sub("", source) for word in DELIVERY_WORDS)
+                     or says_exworks(source)):
         return
     obj["delivery_mode"] = None
     rep.cleared += 1
+    if side and (ships_said(source) or pickup_said(source)):
+        rep.flags.append(
+            f"提货方式「{mode}」与原文说的对不上，不采信——合同上两个框都空着")
+        return
     rep.flags.append(
         f"提货方式「{mode}」原文里一个字都没提过，不采信——合同上两个框都空着")
 
@@ -436,6 +496,7 @@ def verify(obj: dict, source_text: str, *, layout_key: str = "", template: str =
     source = str(source_text or "")
     has_source = bool(source.strip())
     _check_not_self(obj, rep)
+    _check_project(obj, params["not_project_suffixes"], rep)
     if not has_source:
         # **整份扫描 PDF 直发：没有可回查的原文，但算术那两条照跑**（2026-09-23 复核抓出来的）。
         # 原先这里整趟早退、一格不查，而 samples 里三份真 PDF 有**两份**走这条路

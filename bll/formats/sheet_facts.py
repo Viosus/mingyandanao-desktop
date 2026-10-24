@@ -614,6 +614,24 @@ _FILM_COLOR_SAID_RE = _re.compile(
     r"|(?:PVB|SGP|EVA)\s*(?:瓷白|乳白|彩色|磨砂|灰|茶|蓝|绿|黑|白色|透明)", _re.I)
 
 
+#: 一片玻璃里膜系紧跟在钢化程度后面的（「8mm超白半钢化双银Low-E」）：随包规则「玻璃配置写全称」的格式是
+#: 〈厚〉〈颜色〉〈膜系〉〈钢化程度〉，挪到钢化程度前面（2026-10-23 比对组烟台国晶真跑：模型写成「…半钢化双银Low-E」、
+#: 「…弯半钢化无银Low-e」，用户拍板「程序拦两样写错的」）。只挪紧挨着的那一截，括号里的「钢化(双银…Low-E)」不动
+_TEMPER_TOKEN_RE = _re.compile(r"弯?半?钢化|弯钢|半钢")
+_COATING_TOKEN_RE = _re.compile(r"(?:双银|单银|三银|无银)?\s*[Ll][Oo][Ww]\s*-?\s*[Ee]|双银|单银|三银|无银|镀膜")
+
+
+def _coating_before_temper(layer: str) -> str:
+    """一片玻璃里紧跟在钢化程度后面的膜系挪到它前面；没有这种情形原样回。"""
+    t = _TEMPER_TOKEN_RE.search(layer)
+    if not t:
+        return layer
+    c = _COATING_TOKEN_RE.match(layer, t.end())
+    if not c:
+        return layer
+    return layer[:t.start()] + layer[t.end():c.end()] + layer[t.start():t.end()] + layer[c.end():]
+
+
 def _split_top(text: str) -> list[str]:
     """按括号外的「+」「/」切成一片一片（括号里的「/」不算分隔）。分隔符一律写回「+」由调用方决定，这里只切。"""
     parts, depth, cur = [], 0, []
@@ -655,10 +673,11 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
       厚度后面紧跟字母的（「5G」「6C」）是各家自己的记法，不动、交给规则；
     - 结尾的单字「钢」写成「钢化」（同一条随包规则；一片里有两个「钢」的「半钢弯钢」这类交给规则）；
     - 整个配置末尾的「（全超白）」= 每一片都是超白，写进每一片（没写颜色的那几片）；
+    - 一片里膜系紧跟在钢化程度后面的（「半钢化双银Low-E」）挪到钢化程度前面（`_coating_before_temper`）；
     - 本厂「AI 规矩」里「产品名称没写时」那两条程序规则（`program.config_defaults`，每家厂自己能看、能改、能关）：
       夹胶 / 中空玻璃**一片都没写**钢化程度、原件也没说不钢化的，每一片写 `temper`；胶片没写颜色、原件也没说是什么颜色的，
       括号里写 `film_color`。2026-10-23 用户：放在本厂资料里「换了一个厂规则换了但这个没法换了」，所以放进规则库。
-    数字、层数、先后、分隔符、括号里原有的字一个不动。认不出是哪一片的（不以数字开头）原样留着。
+    数字、层数、片与片的先后、分隔符、括号里原有的字一个不动。认不出是哪一片的（不以数字开头）原样留着。
     """
     text = str(config or "").strip()
     if not text:
@@ -696,7 +715,7 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
         layer = f"{lead}{num}mm{color}{rest}"
         if layer.endswith("钢") and layer.count("钢") == 1:
             layer += "化"
-        out[i] = layer
+        out[i] = _coating_before_temper(layer)
     glass_i = [i for i, k in enumerate(kinds) if k == "glass"]
     panes = [i for i, k in enumerate(kinds) if k in ("glass", "other")]
     built = any(k in ("film", "spacer") for k in kinds)

@@ -53,6 +53,8 @@ def pytest_configure(config):
         "markers", "rule_review: 这个用例要转格式填单据之后那一步 AI 复查（缺省关，见 _rule_review_off）")
     config.addinivalue_line(
         "markers", "wording_pass: 这个用例要转格式填单据之后那一步写法整理（缺省关，见 _wording_pass_off）")
+    config.addinivalue_line(
+        "markers", "twice_pass: 这个用例要转格式填单据时跑两遍比一比（缺省关，见 _twice_pass_off）")
 
     global SESSION_SANDBOX
     sandbox = Path(tempfile.mkdtemp(prefix="erpf_pytest_session_"))
@@ -537,6 +539,18 @@ def _wording_pass_off(request, monkeypatch):
     from bll.formats import wording_pass
 
     monkeypatch.setattr(wording_pass, "enabled_for", lambda *_a, **_k: False)
+
+
+@pytest.fixture(autouse=True)
+def _twice_pass_off(request, monkeypatch):
+    """转格式填单据时的「跑两遍比一比」（`bll/formats/twice.py`，2026-10-23）在测试里缺省关，同 `_rule_review_off`：
+    现有几十条用例的假模型按调用次序交回不同的东西，多一次填表就把后面那几次的回答错位了。
+    自己的行为在 `tests/test_twice_pass.py` 里测，那些用例挂 `@pytest.mark.twice_pass` 打开。"""
+    if request.node.get_closest_marker("twice_pass"):
+        return
+    from bll.formats import twice
+
+    monkeypatch.setattr(twice, "enabled_for", lambda *_a, **_k: False)
 
 
 @pytest.fixture(autouse=True)

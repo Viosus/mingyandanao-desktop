@@ -1,0 +1,494 @@
+"""跑两遍比一比：同一份原件让模型填两遍，两遍不一样的那几格交给缺漏确认窗问人（2026-10-23）。
+
+用户先问「我现在的架构其实不是转合同功能最好的架构，其中克服不了很多 ai 的物理限制，是否要改成新架构」，
+答复是不重写、建议加这一步；用户拍板「现在做」：「同一份原件让模型填两遍，两遍不一样的那几格交给缺漏确认窗问人；
+做完用比对组十组真跑一遍看能拦下几处」。
+
+为什么管用：真跑同一份原件三遍三个样（2026-10-19 组6、10-23 那一轮十组各两遍），错的那几格往往就是两遍不一样的那几格
+（宽高写反、单价漏抄、需方填成聊天里的人、旧单据上的定金）；两遍都一样的错这一步拦不住，那一类照旧靠规则与程序闸门。
+
+分工（铁律 1）：模型只是多填一遍；比哪几格、算不算不一样、问不问，全由这里的确定性判据定，不让模型自评。
+**不一样的那一格清空、不挑一个印上去**（铁律 3：预填一个猜的值，人一路回车就把它印进要签章的单据）；
+两遍各自给的值摆成确认窗那一格的下拉选项（数据），人挑一个、自己写、或者留空（留空就空着）。
+比之前两遍各自先悄悄过一遍落地前核对（`form_check`，`ai_form._gate_quietly`），比的是核对之后还留着的：
+一遍写的被核对清掉、另一遍留下的那个直接用（被清掉的本来就印不上去，问人只是多一问）；两遍都被清掉不算不一样；
+两遍都留下了、不一样的数字格只有一个在原文里找得到就用它。
+
+比的是什么：
+- 抬头那几格 = 空白原版上的空（`template_blanks`，加工要求那一整段除外：两遍措辞必然不同，写法另有整理那一步）
+  + 提货方式、项目名称、预付定金；
+- 逐片明细：宽×高（并成一问，写反了就是这一问）、数量、单价、编号、产品名称（只比数字骨架与几个改了就是另一种玻璃的字，
+  `config_words`，写法上的出入不算）。行按编号配对，两遍行数一样、编号大多对得上时按行号配；
+  只在一遍里有的行（漏了一行或多了一行）不问——确认窗只能问一格一值——只记进回执。
+- 逐片明细由程序直接从 Excel 读的那一支（`sheet_facts`）不比明细（两遍都是空的）。
+
+清空之后程序那几道确定性的补法照常跑（开单当天、工期推交期、原件里唯一的定金、一口价补单价、图纸尺寸）：
+最后单据上这一格有了值的就不问。人答完之后 `ai_form.rebuild` 拿填表那一份重跑一遍 `_build`
+（面积、金额、合计、定金余款跟着重算）。
+
+不上屏、不说 AI 怎么干的活（2026-10-15）：只在确认窗里多几问；做了什么只进回执（`转格式记录.log` 的「跑两遍」）。
+规则学习的试转（`drafts.in_trial`）不跑：那条比的是规则的效果，清掉的格子会被当成规则缺了什么。
+参数在 `formats.yaml` 的 `twice` 段，代码层同缺省（升级机器读不到新增配置段那个坑）。
+"""
+
+from __future__ import annotations
+
+import math
+import re
+import unicodedata
+from dataclasses import dataclass, field
+
+#: 确认窗里「两遍不一样、又不是空白原版上那一格」的键前缀（模板上的键都是英文小写，撞不上；
+#: 同 `ai_form.PROGRAM_ASK`）。后面接 `deposit` / `delivery_mode` / `project_name` / `items.<行>.<格>`
+TWICE_ASK = "twice:"
+
+DEFAULTS = {
+    "enabled": True,
+    "layouts": ["contract", "contract_flat", "order", "statement", "statement_plain"],
+    "compare_items": True,
+    "compare_configs": True,
+    # 产品名称里改了就是另一种玻璃的几个字：每一项里用「/」分开的算同一个（写成哪一个都一样）
+    "config_words": ["超白", "半钢", "均质", "夹胶/夹层/PVB/SGP", "Low-E/LowE/LOW-E/镀膜", "单银", "双银", "三银",
+                     "弯", "Ar/氩"],
+    # 编号按行号配对的门槛：两遍行数一样、而且这么多行编号一样
+    "index_pair_ratio": 0.8,
+}
+
+#: 抬头之外要比的几格（模板上不是空、渲染那边要用的）
+EXTRA_KEYS = {"delivery_mode": "提货方式", "project_name": "项目名称", "deposit": "预付定金"}
+#: 逐片明细比的几格 → 确认窗里的叫法
+ITEM_FIELDS = {"size": "高×宽（mm）", "qty": "数量", "unit_price": "单价", "glass_no": "编号",
+               "product_config": "产品名称"}
+_NUMBER_KEYS = {"deposit"}
+#: 提货方式翻成的词 → 合同上印的那几个字
+_MODE_SHOWN = {"乙方送货": "代办运输", "甲方自提": "自提"}
+
+
+def settings(cfg: dict | None = None) -> dict:
+    """`formats.yaml` 的 `twice` 段逐项覆盖缺省（铁律 4）。"""
+    if cfg is None or "twice" not in (cfg or {}):
+        try:
+            from bll.config import load_formats_config
+
+            cfg = load_formats_config() or {}
+        except Exception:  # noqa: BLE001
+            cfg = {}
+    got = (cfg or {}).get("twice") if isinstance(cfg, dict) else None
+    out = {k: (list(v) if isinstance(v, list) else v) for k, v in DEFAULTS.items()}
+    if isinstance(got, dict):
+        for key, value in got.items():
+            if key in out and value is not None:
+                out[key] = value
+    return out
+
+
+def enabled_for(layout_key: str, cfg: dict | None = None) -> bool:
+    """这一种单据跑不跑两遍。试转不跑（见文件头）。"""
+    try:
+        from bll.rules.drafts import in_trial
+
+        if in_trial():
+            return False
+    except Exception:  # noqa: BLE001
+        pass
+    conf = settings(cfg)
+    return conf.get("enabled") is True and str(layout_key or "") in {str(x) for x in conf.get("layouts") or []}
+
+
+# ---------------------------------------------------------------- 结果
+
+
+@dataclass
+class Cell:
+    """两遍不一样的一格。`path`：顶层键名，或 `items.<行>.<格>`（行 = 第一遍的行号）。"""
+
+    path: str
+    label: str
+    choices: list = field(default_factory=list)
+    #: 两遍里只有这一个值在原文里找得到：直接用它，不问
+    take: object = None
+    row: int = -1
+    no: str = ""        # 这一行的编号（第一遍的，归一过）
+    occ: int = 0        # 同一个编号的第几行
+    item_field: str = ""
+
+    @property
+    def is_item(self) -> bool:
+        return self.row >= 0
+
+
+@dataclass
+class Result:
+    ran: bool = False
+    why: str = ""
+    compared: int = 0
+    cells: list = field(default_factory=list)
+    rows_a: int = 0
+    rows_b: int = 0
+    unmatched: int = 0
+    #: 最后还要问人的几格（键, 表上的叫法）与每一格的选项；`ai_form._build` 之后由 `asks_after_build` 填
+    asks: list = field(default_factory=list)
+    choices: dict = field(default_factory=dict)
+
+    def taken(self) -> int:
+        return sum(1 for c in self.cells if c.take is not None)
+
+    def protected(self) -> set[str]:
+        """清掉的那几格：复查与按记号重分组那两步改不回（同 `ctx.notes_cells` 的写法）。"""
+        out: set[str] = set()
+        for c in self.cells:
+            if c.take is not None:
+                continue
+            if not c.is_item:
+                out.add(c.path)
+            elif c.item_field == "size":
+                out.update({f"items[{c.row}].height_mm", f"items[{c.row}].width_mm"})
+            else:
+                out.add(f"items[{c.row}].{c.item_field}")
+        return out
+
+    def receipt(self) -> dict:
+        """回执那一段（只记格名与个数，不记值——原件是客户的单据）。"""
+        return {
+            "跑了吗": self.ran,
+            "没跑的原因": self.why,
+            "比了几格": self.compared,
+            "不一样的格": [c.path for c in self.cells],
+            "按原文直接用的": self.taken(),
+            "问人的格": [k for k, _label in self.asks],
+            "两遍行数": [self.rows_a, self.rows_b],
+            "没配上的行": self.unmatched,
+        }
+
+
+# ---------------------------------------------------------------- 比
+
+
+def _plain(value) -> str:
+    from bll.formats.ai_form import _s
+
+    return _s(value)
+
+
+#: 比抬头那几格时不算数的字：空白与标点（电话「0532-1234567」与「05321234567」是同一个号）
+_NOISE = re.compile(r"[\s\-—–_.,，。、:：;；()（）【】\[\]「」\"'“”]+")
+
+
+def _key(text: str) -> str:
+    return _NOISE.sub("", unicodedata.normalize("NFKC", str(text or ""))).casefold()
+
+
+def _number(value):
+    from bll.formats.ai_form import _num
+
+    return _num(value)
+
+
+def _fmt(value) -> str:
+    from bll.formats.ai_form import _fmt as fmt
+
+    return fmt(value)
+
+
+def _same_number(a, b) -> bool:
+    if a is None or b is None:
+        return a is None and b is None
+    return math.isclose(float(a), float(b), rel_tol=0.0, abs_tol=0.005)
+
+
+def _in_source(value, source_text: str) -> bool:
+    from bll.formats.ai_convert import num_in_text
+
+    return num_in_text(_fmt(value), source_text)
+
+
+def config_skeleton(text: str, words) -> tuple:
+    """产品名称的骨架：里面的数字（按出现的先后）+ 改了就是另一种玻璃的那几个字（一组只记一个）。"""
+    plain = unicodedata.normalize("NFKC", str(text or "")).casefold()
+    nums = tuple(float(n) for n in re.findall(r"\d+(?:\.\d+)?", plain))
+    marks = set()
+    for entry in words or ():
+        names = [w.strip() for w in str(entry).split("/") if w.strip()]
+        if any(unicodedata.normalize("NFKC", w).casefold() in plain for w in names):
+            marks.add(names[0])
+    return nums, frozenset(marks)
+
+
+def _scalar(key: str, value):
+    """一格抬头的值 → (比的键, 摆给人看的写法)。空的回 ("", "")。"""
+    from bll.formats.ai_form import _date, _delivery_mode
+
+    if key in _NUMBER_KEYS:
+        n = _number(value)
+        return ("", "") if n is None else (f"{float(n):.2f}", _fmt(n))
+    text = _plain(value)
+    if key == "delivery_mode":
+        mode = _delivery_mode(text)
+        # 比的是翻成的那个词；摆给人看的是合同上印的那两个字（人挑了之后 `_delivery_mode` 照样认得）
+        return ("", "") if not mode else (mode, _MODE_SHOWN.get(mode, mode))
+    if key.endswith("_date"):
+        text = _date(value)
+    return ("", "") if not text else (_key(text), text)
+
+
+def _norm_no(no) -> str:
+    from bll.dwg.features import norm_no
+
+    text = _plain(no)
+    return norm_no(text.split("/")[0].split("\n")[0]) if text else ""
+
+
+def _rows(obj) -> list[tuple[int, dict]]:
+    return [(i, r) for i, r in enumerate((obj or {}).get("items") or []) if isinstance(r, dict)]
+
+
+def _pair_rows(rows_a, rows_b, ratio: float) -> tuple[list, int]:
+    """两遍的行怎么配对。回 ([(第一遍的 (行号, 行), 第二遍的 (行号, 行), 同编号的第几行)], 没配上的行数)。"""
+    if rows_a and len(rows_a) == len(rows_b):
+        same = sum(1 for (_i, a), (_j, b) in zip(rows_a, rows_b) if _norm_no(a.get("glass_no")) == _norm_no(b.get("glass_no")))
+        if same >= ratio * len(rows_a):
+            seen: dict = {}
+            pairs = []
+            for ra, rb in zip(rows_a, rows_b):
+                no = _norm_no(ra[1].get("glass_no"))
+                occ = seen.get(no, 0)
+                seen[no] = occ + 1
+                pairs.append((ra, rb, occ))
+            return pairs, 0
+    groups_a: dict = {}
+    groups_b: dict = {}
+    for i, a in rows_a:
+        groups_a.setdefault(_norm_no(a.get("glass_no")), []).append((i, a))
+    for j, b in rows_b:
+        groups_b.setdefault(_norm_no(b.get("glass_no")), []).append((j, b))
+    pairs = []
+    unmatched = 0
+    for no, got in groups_a.items():
+        other = groups_b.get(no, [])
+        if no and len(got) == len(other):
+            pairs.extend((ra, rb, occ) for occ, (ra, rb) in enumerate(zip(got, other)))
+        else:
+            unmatched += len(got)
+    for no, other in groups_b.items():
+        if not no or len(groups_a.get(no, [])) != len(other):
+            unmatched += len(other)
+    return pairs, unmatched
+
+
+def _decide(raw_a, raw_b, kept_a, kept_b, *, same, shown, backed=None):
+    """一格两遍怎么办。`raw_*`：两遍各自交回的值（None = 没写）；`kept_*`：过了落地前核对之后还在的（None = 被清掉或本来没写）；
+    `same(x, y)`：两个值算不算一样；`shown(x)`：摆给人看的写法；`backed(x)`：这个值在原文里找得到吗（数字格才给）。
+
+    回 None = 不算不一样（两遍留下的一样，包括都被核对清掉）；否则回 (下拉选项, 直接用的值或 None)：
+    - 只有一遍留下了值、另一遍写了却被核对清掉 → 直接用留下的（被清掉的那个本来就印不上去）；
+    - 只有一遍留下了值、另一遍本来就没写 → 问人，选项就那一个；
+    - 两遍都留下了、不一样 → 数字格只有一个在原文里找得到就用它，不然两个都摆、问人。"""
+    if kept_a is None and kept_b is None:
+        return None
+    if kept_a is not None and kept_b is not None and same(kept_a, kept_b):
+        return None
+    if kept_a is None or kept_b is None:
+        lone = kept_a if kept_a is not None else kept_b
+        dropped_raw = raw_b if kept_a is not None else raw_a
+        return [shown(lone)], (shown(lone) if dropped_raw is not None else None)
+    choices = [shown(kept_a), shown(kept_b)]
+    if backed is not None:
+        hit = [v for v in (kept_a, kept_b) if backed(v)]
+        if len(hit) == 1:
+            return [shown(hit[0])], shown(hit[0])
+        if hit:
+            choices = [shown(v) for v in hit]
+    return choices, None
+
+
+def compare(a: dict, b: dict, *, header: dict, source_text: str = "", items: bool = True,
+            cfg: dict | None = None, a_kept: dict | None = None, b_kept: dict | None = None) -> Result:
+    """两遍各自交回的 JSON（都已去掉格子里的手写记号）比一遍。`header`：要比的抬头格 → 表上的叫法。
+    `a_kept` / `b_kept`：两遍各自过了落地前核对之后的那一份（行的先后不变）；不给就当没被清掉什么。
+
+    纯函数，不改传进来的任何一份。"""
+    conf = settings(cfg)
+    res = Result(ran=True)
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        res.ran, res.why = False, "有一遍没交回 JSON"
+        return res
+    ga = a_kept if isinstance(a_kept, dict) else a
+    gb = b_kept if isinstance(b_kept, dict) else b
+    src = str(source_text or "")
+    in_src = (lambda v: _in_source(v, src)) if src.strip() else None
+    for key, label in header.items():
+        res.compared += 1
+
+        def val(d, key=key):
+            k, shown_value = _scalar(key, d.get(key))
+            return (k, shown_value) if k else None
+
+        number = key in _NUMBER_KEYS
+        got = _decide(val(a), val(b), val(ga), val(gb), same=lambda x, y: x[0] == y[0], shown=lambda x: x[1],
+                      backed=(lambda x: in_src(x[1])) if number and in_src is not None else None)
+        if got is not None:
+            res.cells.append(Cell(path=key, label=label, choices=_dedupe(got[0]), take=got[1]))
+    if not items or conf.get("compare_items") is False:
+        return res
+    rows_a, rows_b = _rows(a), _rows(b)
+    kept_rows_a = (ga.get("items") or []) if isinstance(ga.get("items"), list) else []
+    kept_rows_b = (gb.get("items") or []) if isinstance(gb.get("items"), list) else []
+    res.rows_a, res.rows_b = len(rows_a), len(rows_b)
+    pairs, res.unmatched = _pair_rows(rows_a, rows_b, float(conf.get("index_pair_ratio") or 0.8))
+    words = conf.get("config_words") or ()
+
+    def kept_row(rows, idx):
+        row = rows[idx] if 0 <= idx < len(rows) else None
+        return row if isinstance(row, dict) else {}
+
+    for (i, ra), (j, rb), occ in pairs:
+        ka, kb = kept_row(kept_rows_a, i), kept_row(kept_rows_b, j)
+        no = _norm_no(ra.get("glass_no"))
+        shown_no = _plain(ra.get("glass_no")) or _plain(rb.get("glass_no"))
+        where = shown_no if shown_no else f"第 {i + 1} 行"
+
+        def put(item_field, got, *, i=i, no=no, occ=occ, where=where):
+            if got is None:
+                return
+            res.cells.append(Cell(path=f"items.{i}.{item_field}", label=f"{where} {ITEM_FIELDS[item_field]}",
+                                  choices=_dedupe(got[0]), take=got[1], row=i, no=no, occ=occ,
+                                  item_field=item_field))
+
+        def size(row):
+            h, w = _number(row.get("height_mm")), _number(row.get("width_mm"))
+            return (h, w) if h is not None and w is not None else None
+
+        # 宽×高并成一问：写反了就是这一问
+        res.compared += 1
+        put("size", _decide(size(ra), size(rb), size(ka), size(kb),
+                            same=lambda x, y: _same_number(x[0], y[0]) and _same_number(x[1], y[1]),
+                            shown=lambda x: f"{_fmt(x[0])}×{_fmt(x[1])}",
+                            backed=(lambda x: in_src(x[0]) and in_src(x[1])) if in_src is not None else None))
+        for item_field in ("qty", "unit_price"):
+            res.compared += 1
+            put(item_field, _decide(_number(ra.get(item_field)), _number(rb.get(item_field)),
+                                    _number(ka.get(item_field)), _number(kb.get(item_field)),
+                                    same=_same_number, shown=_fmt, backed=in_src))
+
+        def text(row, item_field):
+            value = _plain(row.get(item_field))
+            return value or None
+
+        res.compared += 1
+        put("glass_no", _decide(text(ra, "glass_no"), text(rb, "glass_no"), text(ka, "glass_no"), text(kb, "glass_no"),
+                                same=lambda x, y: _norm_no(x) == _norm_no(y), shown=str))
+        if conf.get("compare_configs") is not False:
+            res.compared += 1
+            put("product_config", _decide(text(ra, "product_config"), text(rb, "product_config"),
+                                          text(ka, "product_config"), text(kb, "product_config"),
+                                          same=lambda x, y: config_skeleton(x, words) == config_skeleton(y, words),
+                                          shown=str))
+    return res
+
+
+def _dedupe(values) -> list:
+    out: list = []
+    for v in values:
+        if v and v not in out:
+            out.append(v)
+    return out
+
+
+# ---------------------------------------------------------------- 清空 / 直接用
+
+
+def _parse_size(text: str):
+    nums = re.findall(r"\d+(?:\.\d+)?", unicodedata.normalize("NFKC", str(text or "")))
+    if len(nums) != 2:
+        return None
+    return float(nums[0]), float(nums[1])
+
+
+def set_cell(obj: dict, path: str, value) -> bool:
+    """把一格写进填表那一份 JSON（`value` 为 None = 清空）。行号是那一份里的行号。写成了回 True。"""
+    if not isinstance(obj, dict):
+        return False
+    if not path.startswith("items."):
+        obj[path] = value
+        return True
+    try:
+        _items, row, item_field = path.split(".", 2)
+        r = int(row)
+    except ValueError:
+        return False
+    rows = obj.get("items")
+    if not isinstance(rows, list) or not (0 <= r < len(rows)) or not isinstance(rows[r], dict):
+        return False
+    target = rows[r]
+    if item_field == "size":
+        got = _parse_size(value) if value is not None else None
+        if value is not None and got is None:
+            return False
+        target["height_mm"], target["width_mm"] = got if got else (None, None)
+        target["area_m2"] = target["amount"] = None
+        return True
+    if item_field in ("qty", "unit_price"):
+        target["amount"] = None
+        if item_field == "qty":
+            target["area_m2"] = None
+    target[item_field] = value
+    return True
+
+
+def settle(obj: dict, res: Result) -> None:
+    """不一样的那几格在填表那一份里清空；两遍里只有一个值在原文里的数字格直接用它。"""
+    for cell in res.cells:
+        set_cell(obj, cell.path, cell.take)
+
+
+# ---------------------------------------------------------------- 落到确认窗
+
+
+def _final_row(data_items: list, cell: Cell, rows_a: int) -> int:
+    """这一格在最后那份明细里是第几行：按编号（同编号的第几行）认，编号认不出、行数又没变时按行号。"""
+    if cell.no and cell.item_field != "glass_no":
+        seen = 0
+        for idx, row in enumerate(data_items):
+            if _norm_no(row.get("glass_no")) == cell.no:
+                if seen == cell.occ:
+                    return idx
+                seen += 1
+    if len(data_items) == rows_a and 0 <= cell.row < len(data_items):
+        return cell.row
+    return -1
+
+
+def _empty_item(row: dict, item_field: str) -> bool:
+    if item_field == "size":
+        return row.get("height_mm") is None or row.get("width_mm") is None
+    value = row.get(item_field)
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def asks_after_build(res: Result, data: dict, values: dict, blank_keys) -> None:
+    """`_build` 之后：清掉的格子里最后还空着的，交给确认窗。空白原版上的那几格本来就会出现在确认窗里
+    （`any_export._plan_asks` 问空着的空），这里只给它们配选项；别的几格另起 `TWICE_ASK` 键。"""
+    blanks = set(blank_keys or ())
+    items = [r for r in (data.get("items") or []) if isinstance(r, dict)]
+    res.asks, res.choices = [], {}
+    for cell in res.cells:
+        if cell.take is not None:
+            continue
+        if not cell.is_item:
+            if cell.path in blanks:
+                if not str(values.get(cell.path) or "").strip():
+                    res.choices[cell.path] = list(cell.choices)
+                continue
+            final = data.get(cell.path) if cell.path in data else values.get(cell.path)
+            if cell.path == "delivery_mode":
+                final = values.get("delivery_mode")
+            if final is not None and str(final).strip():
+                continue
+            key = TWICE_ASK + cell.path
+        else:
+            idx = _final_row(items, cell, res.rows_a)
+            if idx < 0 or not _empty_item(items[idx], cell.item_field):
+                continue
+            key = f"{TWICE_ASK}items.{idx}.{cell.item_field}"
+        res.asks.append((key, cell.label))
+        res.choices[key] = list(cell.choices)

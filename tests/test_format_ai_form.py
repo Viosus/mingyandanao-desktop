@@ -482,7 +482,8 @@ def test_the_freight_line_goes_away_when_the_factory_ships(monkeypatch, jx_compa
     from bll.formats.ai_form import fill_doc_form
 
     _stub(monkeypatch, _payload(delivery_mode="代办运输", requirements="1、磨边：精磨四边；"))
-    form = fill_doc_form(_content(), "contract")
+    # 原文得说了送货（2026-10-23 起勾的哪一边原文就得说了那一边；原先这份原文写着「提货方式：自提」也收下了代办运输）
+    form = fill_doc_form(_content(_SOURCE.replace("提货方式：自提", "提货方式：代办运输")), "contract")
     text = form.values["requirements"]
     assert "如需代办运输运费另计" not in text
     assert "发货前付清余款" in text and "此单价含税。" in text

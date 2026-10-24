@@ -73,8 +73,11 @@ def record(*, layout_key: str, model: str, prompt_chars: int, source_chars: int,
            reply_chars: int, obj: dict | None, rules: list[str],
            verify=None, note: str = "", pages: list[str] | None = None,
            omitted: list[str] | None = None, rule_versions: dict | None = None,
-           review: dict | None = None, wording: dict | None = None) -> Path | None:
+           review: dict | None = None, wording: dict | None = None,
+           twice: dict | None = None) -> Path | None:
     """记一条。返回写到哪儿；没记成返回 None（**绝不抛**）。
+
+    `twice`：跑两遍比一比（`bll/formats/twice.py`，2026-10-23）——比了几格、哪几格不一样、最后问了人哪几格。传了才记。
 
     `wording`：写法整理那一步（`bll/formats/wording_pass.py`，2026-10-19）做了什么——改了几种配置、加工要求改没改、
     程序拿掉了哪几截。传了才记。
@@ -122,6 +125,8 @@ def record(*, layout_key: str, model: str, prompt_chars: int, source_chars: int,
             row["复查"] = review
         if wording is not None:
             row["写法整理"] = wording
+        if twice is not None:
+            row["跑两遍"] = twice
         if pages is not None:
             row["带了哪几页知识"] = list(pages)
             row["为省篇幅略去"] = list(omitted or [])

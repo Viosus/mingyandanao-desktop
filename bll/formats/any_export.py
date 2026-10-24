@@ -223,6 +223,9 @@ class DocPlan:
     #: 程序规则预填的本厂写法（2026-10-09）：格 → 值。确认窗里那一行名字后面标「（本厂缺省）」——
     #: 那是厂里定下的写法，不是猜的；人改了照人填的，清空了就不补
     factory: dict = field(default_factory=dict)
+    #: 跑两遍比一比（2026-10-23，`bll/formats/twice.py`）：两遍不一样的那几格 → 两遍各自给的值。确认窗里那一格摆成下拉，
+    #: **一个都不替人选**（铁律 3），人挑一个、自己写、或者留空
+    choices: dict = field(default_factory=dict)
     #: 几份委外单分开出单据时这一份是哪一张的委外单号（2026-10-16，`plan_docs_with_layout`）；一份时空着。
     #: 2026-10-23 起「订单号」专指本厂 ERP 的 JX 号，这一格原先也叫 order_no、容易混，改名 outsource_no
     outsource_no: str = ""
@@ -234,7 +237,8 @@ class DocPlan:
 
 
 def _plan_asks(form, layout: ExcelLayout) -> list[tuple[str, str, str]]:
-    """模板上有、模型没填出来的那几格，加上程序执行的规则要问人的那几项（加工要求里原件没写的工序，2026-10-09）。
+    """模板上有、模型没填出来的那几格，跑两遍时两遍不一样的另外几格（2026-10-23，`twice`），
+    加上程序执行的规则要问人的那几项（加工要求里原件没写的工序，2026-10-09）。
     `_MODULE_FILLS` 已在 `template_blanks` 里剔掉。"""
     from bll.formats.ai_form import PROGRAM_ASK
     from bll.formats.excel_layouts import template_blanks
@@ -245,6 +249,9 @@ def _plan_asks(form, layout: ExcelLayout) -> list[tuple[str, str, str]]:
         if str(values.get(blank.key) or "").strip():
             continue
         out.append((blank.key, blank.label or blank.key, ""))
+    twice = getattr(form, "twice", None)
+    for key, label in (getattr(twice, "asks", None) or []):
+        out.append((key, label, ""))
     for ask in getattr(form, "program_asks", []) or []:
         out.append((PROGRAM_ASK + ask.name, ask.name, ask.prefill))
     return out
@@ -288,6 +295,9 @@ def plan_doc_with_layout(src: str | Path, *, layout_key: str,
     from bll.formats.ai_form import PROGRAM_ASK
 
     plan.factory = {k: v for k, _label, v in plan.asks if k.startswith(PROGRAM_ASK) and v}
+    asked = {k for k, _label, _v in plan.asks}
+    plan.choices = {k: list(v) for k, v in (getattr(getattr(form, "twice", None), "choices", None) or {}).items()
+                    if k in asked and v}
     _apply_memory(plan, form, layout_key)
     if bubbles:
         _plan_bubbles(plan, content, should_stop=should_stop, progress=progress)
@@ -456,6 +466,17 @@ def render_plan(plan: DocPlan, *, conn: sqlite3.Connection | None = None,
     data = dict(getattr(form, "data", {}) or {})
     if filled:
         got = {k: str(v).strip() for k, v in filled.items() if str(v or "").strip()}
+        from bll.formats.twice import TWICE_ASK
+
+        both = {k: v for k, v in got.items() if k.startswith(TWICE_ASK)}
+        if both:
+            # 两遍不一样的那几格人答了（2026-10-23）：写进填表那一份、整个 `_build` 重跑（面积金额合计跟着重算）
+            from bll.formats.ai_form import rebuild
+
+            again = rebuild(form, both)
+            if again is not None:
+                values, data = dict(again[0]), dict(again[1])
+        got = {k: v for k, v in got.items() if not k.startswith(TWICE_ASK)}
         if got:
             # 并进来之后程序那几道确定性的处理再跑一遍（日期写法、中空默认交期，2026-10-06）
             from bll.formats.ai_form import apply_answers

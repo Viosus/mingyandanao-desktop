@@ -4014,7 +4014,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
             dlg = MissingInfoDialog(title, plan.asks, self.dialog_parent(),
                                     remembered=getattr(plan, "remembered", {}) or {},
                                     rememberable=getattr(plan, "rememberable", []) or [],
-                                    factory=getattr(plan, "factory", {}) or {})
+                                    factory=getattr(plan, "factory", {}) or {},
+                                    choices=getattr(plan, "choices", {}) or {})
             if dlg.exec() != QDialog.DialogCode.Accepted:
                 # **「先不出」就真的不出**：半份单据比没有单据糟；编号对照图那份临时文件跟着删（2026-10-21 复核）
                 from bll.formats.any_export import discard_plan

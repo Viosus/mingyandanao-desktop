@@ -156,7 +156,9 @@ def _content_with_features():
     from bll.formats.content import Content
 
     fx = features.read_features(_door_doc())
-    c = Content(path="图纸汇总.dwg", kind="drawing", fmt="drawing", text="165元，孔5元一个，门夹10元一个，税金运费", ok=True)
+    # 料单备注照电动门那一单写着「图4-图7不清楚看cad图纸尺寸」：原文说了看图纸，差得少的几片才照图纸改尺寸
+    c = Content(path="图纸汇总.dwg", kind="drawing", fmt="drawing",
+                text="165元，孔5元一个，门夹10元一个，税金运费\n图4-图7不清楚看cad图纸尺寸", ok=True)
     c.features = fx
     return c
 

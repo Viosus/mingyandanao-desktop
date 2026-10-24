@@ -902,9 +902,12 @@ def main() -> int:
         def _missing_dialog():
             from ui.widgets.missing_info_dialog import MissingInfoDialog
 
+            # 跑两遍比一比那几格是能自己写的下拉（2026-10-23），一起 exec 一次
             dlg = MissingInfoDialog("加工承揽合同（附明细表）",
                                     [("contract_no", "合同号：＿＿", ""),       # 模板上那一格的标签（合同单据上照旧叫合同号）
-                                     ("order_date", "订货时间：＿＿", "")], fmt)
+                                     ("order_date", "订货时间：＿＿", ""),
+                                     ("twice:items.0.size", "B-1 高×宽（mm）", "")], fmt,
+                                    choices={"twice:items.0.size": ["6879×1009", "1009×6879"]})
             return dlg.exec()
 
         cases.append(("格式页 缺漏确认窗", _missing_dialog))

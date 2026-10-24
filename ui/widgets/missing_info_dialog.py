@@ -27,12 +27,17 @@
 （铁律 12 延伸）——「AI 复查还有 N 处说没守住规则」那一块（`review` 参数、计数句、原话标签）与窗底下那串
 「填的时候查出来的问题原文」（`flags` 参数）都删了：窗上只剩问题 + 对象名 + 要填的那几格。
 「（按你记下的）」「（本厂缺省）」照留——说的是预填的那个值从哪儿来的（数据），不是提醒。
+
+跑两遍比一比（2026-10-23，`bll/formats/twice.py`）：同一份原件填了两遍、两遍不一样的那几格也在这扇窗里问，
+那一格是一个能自己写的下拉，**下拉里是两遍各自给的值（数据），编辑框照旧空着开**——第 1 条不松：挑一个、写一个、留空都由人。
+窗上不说这几格是怎么来的（2026-10-15：不说 AI 怎么干的活）。
 """
 
 from __future__ import annotations
 
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
@@ -58,12 +63,13 @@ class MissingInfoDialog(QDialog):
     """「这几格没读出来，要不要就这样出」。`filled()` 给人填进去的那几格；`to_remember()` 给勾了「以后都这样」的。"""
 
     def __init__(self, title: str, asks, parent=None, *,
-                 remembered=None, rememberable=(), factory=None) -> None:
+                 remembered=None, rememberable=(), factory=None, choices=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("有几格没读出来")
         self._asks = list(asks or [])[:MAX_ASKS]
         self._cut = max(0, len(asks or []) - MAX_ASKS)
         self._edits: dict[str, QLineEdit] = {}
+        self._choices = {k: [str(x) for x in v if str(x or "").strip()] for k, v in (choices or {}).items()}
         self._remembered = dict(remembered or {})
         self._rememberable = set(rememberable or ())
         self._factory = dict(factory or {})
@@ -90,11 +96,23 @@ class MissingInfoDialog(QDialog):
             form.setContentsMargins(0, 0, 0, 0)
             form.setSpacing(6)
             for key, label, value in self._asks:
-                edit = QLineEdit()
+                options = self._choices.get(key) or []
+                box = None
+                if options:
+                    # 两遍各自给的值摆进下拉（2026-10-23）；编辑框照旧空着开，下拉里一个都不替人选
+                    box = QComboBox()
+                    box.setObjectName("missingInfoChoices")
+                    box.setEditable(True)
+                    box.addItems(options)
+                    box.setCurrentIndex(-1)
+                    edit = box.lineEdit()
+                else:
+                    edit = QLineEdit()
                 # **空着开**：预填一个猜的值，人一路回车就把它印进要签章的单据（铁律 3）。
                 # 唯一的例外是这个人自己记下的常用值（不是猜的），名字后面标出来（2026-10-06）
                 edit.setText(str(value or ""))
                 self._edits[key] = edit
+                field_widget = box if box is not None else edit
                 remembered = bool(value) and self._remembered.get(key) == value
                 factory = bool(value) and not remembered and self._factory.get(key) == value
                 # 这一格在表上的那句话（取自模板，数据），objectName 给提示护栏认
@@ -104,7 +122,7 @@ class MissingInfoDialog(QDialog):
                     row = QWidget()
                     h = QHBoxLayout(row)
                     h.setContentsMargins(0, 0, 0, 0)
-                    h.addWidget(edit, 1)
+                    h.addWidget(field_widget, 1)
                     keep = QCheckBox(REMEMBER_TEXT)
                     keep.setObjectName("missingInfoRemember")
                     keep.setChecked(remembered)
@@ -112,7 +130,7 @@ class MissingInfoDialog(QDialog):
                     h.addWidget(keep)
                     form.addRow(name, row)
                 else:
-                    form.addRow(name, edit)
+                    form.addRow(name, field_widget)
             area = QScrollArea()
             area.setWidgetResizable(True)
             area.setWidget(inner)

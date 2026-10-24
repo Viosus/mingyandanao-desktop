@@ -43,6 +43,11 @@ DEFAULTS = {
     #: 摘给模型看的原件行数、字数上限
     "source_lines": 60,
     "source_chars": 4000,
+    #: 送货地点里出现这几个词就不是地点（2026-10-23 比对组组2 派雅：委外单写「交货地点 够一车送货」，第一遍把「够一车送货」
+    #: 当成送货地点，合同上印成「送至够一车送货」；员工写的是「送至佛山市」，地点是员工自己知道的）。只拿来认「不是地点」，
+    #: 认中了这一行写「送货」（原件说了送货时），不编一个地点
+    "not_place_words": ["够一车", "一车", "整车", "凑车", "拼车", "待定", "另行通知", "另通知", "电话", "联系",
+                        "送货", "发货", "到货"],
 }
 
 #: 配置、加工要求两步各挑原件里哪些行（按关键词，确定性）
@@ -107,30 +112,36 @@ def _delivery_checks():
 
     own = own_address()
 
-    def place_ok(m, src):
+    def place_ok(m, src, raw=None):
         place = m.group(1).strip()
-        return bool(place) and place in src and not same_place(place, own)
+        return bool(place) and place in src and not same_place(place, own) and not not_a_place(place)
 
+    # 每一条收 (匹配, 去掉空白的原件, 原样的原件)；送货那一条按原样的原件认（「送货地址：」空着没有要看换行）
     return (
-        (re.compile(r"与前面订单一起送至([^，,。；;]+)"), lambda m, src: place_ok(m, src) and "一起" in src),
-        (re.compile(r"送至客户工厂"), lambda m, src: "回厂" in src or "客户工厂" in src),
+        (re.compile(r"与前面订单一起送至([^，,。；;]+)"), lambda m, src, raw=None: place_ok(m, src) and "一起" in src),
+        (re.compile(r"送至客户工厂"), lambda m, src, raw=None: "回厂" in src or "客户工厂" in src),
         (re.compile(r"送至([^，,。；;]+)"), place_ok),
-        (re.compile(r"工厂装柜"), lambda m, src: "装柜" in src),
-        (re.compile(r"自提"), lambda m, src: _self_pickup_in(src)),
-        (re.compile(r"送货"), lambda m, src: _ships_in(src)),
+        (re.compile(r"工厂装柜"), lambda m, src, raw=None: "装柜" in src),
+        (re.compile(r"自提"), lambda m, src, raw=None: _self_pickup_in(src)),
+        (re.compile(r"送货"), lambda m, src, raw=None: _ships_in(src if raw is None else raw)),
     )
 
 
-#: 不算「送货」的两种字面（2026-10-21 比对组订单组1）：空着的「送货地址：」标签、报价说「不含运费」。
-#: 「含运」「含运费」是说价钱里包了运费、要送，照旧算
-_NOT_SHIPPING_RE = re.compile(r"送货地址\s*[:：]\s*(?=$|\n)|不含运费", re.MULTILINE)
+def not_a_place(text: str) -> bool:
+    """送货地点里带着 `not_place_words` 那几个词（「够一车送货」「待定」）就不是地点。"""
+    words = [str(w) for w in (settings().get("not_place_words") or []) if str(w).strip()]
+    return any(w in str(text or "") for w in words)
 
 
 def _ships_in(src: str) -> bool:
     """原件说了送货没有：去掉空标签「送货地址：」与「不含运费」之后，还有「送」或「运」才算。
     原先只要原件里哪儿有「送」「运」就放行——单子上印着一格空的「送货地址：」、报价写「不含运费」，模型写的「送货」都被收下了，
-    而员工那份写的是「自提」（2026-10-21 比对组订单组1，7 遍里 7 遍）。"""
-    text = _NOT_SHIPPING_RE.sub("", str(src or ""))
+    而员工那份写的是「自提」（2026-10-21 比对组订单组1，7 遍里 7 遍）。
+    **要交原样的原件**（2026-10-23 查实：`pack_line` 原先先去掉空白再交过来，「送货地址：」接上了下一行的字、认不出空着，
+    订单组1 真跑两遍照旧写「送货」——那次修补从没生效过）。认法与落地前核对那道闸同一份 `form_check.NOT_SHIPPING_RE`。"""
+    from bll.formats.form_check import NOT_SHIPPING_RE
+
+    text = NOT_SHIPPING_RE.sub("", str(src or ""))
     return "送" in text or "运" in text
 
 
@@ -171,29 +182,39 @@ def packaging_of(source: str) -> str:
 _PLACE_LEAD_RE = re.compile(r"^(?:送货至|送货到|送至|送到|运至|运到|送货|发往|送)")
 
 
-def pack_line(lines, source: str, place: str = "") -> tuple[str, str]:
+def pack_line(lines, source: str, place: str = "", mode: str = "") -> tuple[str, str]:
     """包装与提货那一行按本厂写法定型（模型写了几行的合成一行：包装只认原件提到的那几样，提货取第一条核得上的说法）。
     **送到哪儿以第一遍交回的送货地点（`place`）为准**（要在原件里、不是本厂地址、不是自提）：第一遍看的是整份原件、
     按规则「几份文件说法不一样时以聊天里最后说的为准」挑的；写法整理那一步只看摘出来的几行，会把开票资料上需方的注册地址
     当成送货地点（2026-10-19 组5 第三次真跑）。模型写的「与前面订单一起送至…」留着前半句、地点换成它；「自提」「工厂装柜」
-    核得上的照旧。回 (定型之后的行, 说给人听的那句；空 = 和模型写的一个意思)。"""
+    核得上的照旧。回 (定型之后的行, 说给人听的那句；空 = 和模型写的一个意思)。
+    **模型那几行里一条提货说法都没核上、也没有送货地点时，按第一遍交回的提货方式（`mode`）补**（2026-10-23 用户拍板
+    「送货地点与补『送货』」）：勾的送货、原件说了送货 → 「送货」；勾的自提、原件说了自提 → 「自提」（只说了装柜写「工厂装柜」）。
+    原件认法与落地前核对那道闸同一份（`form_check.ships_said` / `pickup_said`）；没勾、或原件没说那一边就不补。"""
     from bll.formats.ai_form import _wording_core
-    from bll.formats.form_check import own_address, same_place
+    from bll.formats.form_check import _mode_side, own_address, pickup_said, same_place, ships_said
 
     given = [lines] if isinstance(lines, str) else [str(x) for x in lines if str(x).strip()]
     src = re.sub(r"\s+", "", str(source or ""))
     spot = _PLACE_LEAD_RE.sub("", re.sub(r"\s+", "", str(place or ""))).strip("，,。；; ")
-    if not (spot and spot in src and not same_place(spot, own_address()) and not _PICKUP_SELF_RE.search(spot)):
+    if not (spot and spot in src and not same_place(spot, own_address()) and not _PICKUP_SELF_RE.search(spot)
+            and not not_a_place(spot)):
         spot = ""
     delivery = ""
     for line in given:
         for rx, ok in _delivery_checks():
             m = rx.search(line)
-            if m and ok(m, src):
+            if m and ok(m, src, source):
                 delivery = m.group(0)
                 break
         if delivery:
             break
+    if not delivery and not spot:
+        side = _mode_side(str(mode or ""))
+        if side == "ship" and ships_said(source):
+            delivery = "送货"
+        elif side == "pickup" and pickup_said(source):
+            delivery = "工厂装柜" if "装柜" in src and not _self_pickup_in(src) else "自提"
     if spot:
         if delivery.startswith("与前面订单一起送至"):
             delivery = f"与前面订单一起送至{spot}"
@@ -490,9 +511,10 @@ def _fill_default(program_rules, name: str) -> tuple[str, bool] | None:
     return None
 
 
-def _vet_lines(lines: list[str], source: str, program_rules, res: Result, place: str = "") -> list[str]:
+def _vet_lines(lines: list[str], source: str, program_rules, res: Result, place: str = "",
+               mode: str = "") -> list[str]:
     """逐句核（原文为空时只去固定行与项目名称行）。核不过的那一截拿掉、记进 `res.dropped`。
-    `place`：第一遍交回的送货地点，包装那一行的提货半句核不上时用它（`pack_line`）。"""
+    `place` / `mode`：第一遍交回的送货地点与提货方式，包装那一行的提货半句核不上时用它们（`pack_line`）。"""
     from bll.formats.ai_convert import num_in_text
     from bll.formats.ai_form import _wording_core
     from bll.rules import program
@@ -553,7 +575,7 @@ def _vet_lines(lines: list[str], source: str, program_rules, res: Result, place:
         out.append(line)
     if lines:
         # 规则 38：包装与提货那一行每一份都写、排在最后；模型写了几行的合成一行，漏了的按原件里提到的包装补上
-        new, why = pack_line(packs, source, place)
+        new, why = pack_line(packs, source, place, mode)
         if why:
             res.dropped.append(why)
         out.append(new)
@@ -728,7 +750,8 @@ def run(obj: dict, *, source_text: str, pdf=None, rule_pages, facts, program_rul
             res.error = " ".join(s for s in (res.error, f"加工要求那一步没成：{err}") if s)
         else:
             lines = _vet_lines(_lines_of(answer), basis, program_rules, res,
-                               place=str(obj.get("delivery_place") or ""))
+                               place=str(obj.get("delivery_place") or ""),
+                               mode=str(obj.get("delivery_mode") or ""))
             lines = program.sort_by_process(lines)      # 磨边 → 钢化 → … → 夹层 → 中空，认不出的照旧排后面
             if lines or not current.strip():
                 new = "\n".join(lines)

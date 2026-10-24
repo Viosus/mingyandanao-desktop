@@ -96,6 +96,10 @@ class FormResult:
     regroup: object = None
     #: 写法整理那一步做了什么（`bll/formats/wording_pass.Result`，2026-10-19，只进回执）；这一次没跑是 None
     wording: object = None
+    #: 跑两遍比一比（`bll/formats/twice.Result`，2026-10-23）：两遍不一样、最后还空着的那几格交给缺漏确认窗；没跑是 None
+    twice: object = None
+    #: 人在确认窗里答了两遍不一样的那几格之后重算用的：`_build` 之前那一份 JSON 与 `_build` 的参数（`rebuild`）
+    prebuild: dict = field(default_factory=dict)
 
 
 #: 缺漏确认窗里「程序规则要问人」那几格的键前缀（模板上的键都是英文小写，撞不上）
@@ -413,7 +417,11 @@ def apply_answers(values: dict, data: dict, filled: dict) -> tuple[dict, dict, l
     人填的值本来就不在原件里，跑了就会被当成编数清掉。不问模型（铁律 1）。
     返回 (values, data, 要说给人听的几句)；人填的值一个字不改，只改写法。"""
     values, data = dict(values or {}), dict(data or {})
-    got = {k: str(v).strip() for k, v in (filled or {}).items() if str(v or "").strip()}
+    from bll.formats.twice import TWICE_ASK
+
+    # 两遍不一样的那几格（`twice:` 打头）由 `rebuild` 并进来，不在这里（2026-10-23）
+    got = {k: str(v).strip() for k, v in (filled or {}).items()
+           if str(v or "").strip() and not str(k).startswith(TWICE_ASK)}
     said: list[str] = []
     # 程序规则问人的那几项（2026-10-09）：人填的写成加工要求的一行（接在编号条目末尾，原有的行一个字不动）
     asked = {k[len(PROGRAM_ASK):]: v for k, v in got.items() if k.startswith(PROGRAM_ASK)}
@@ -446,6 +454,44 @@ def apply_answers(values: dict, data: dict, filled: dict) -> tuple[dict, dict, l
             values["delivery_date"] = data["delivery_date"] = when
             said.append(why)
     return values, data, said
+
+
+def rebuild(form: FormResult, answers: dict) -> tuple[dict, dict] | None:
+    """人在缺漏确认窗里答了「两遍不一样」的那几格（`twice.TWICE_ASK` 打头，2026-10-23）：写进 `_build` 之前那一份 JSON，
+    **整个 `_build` 再跑一遍**——面积、金额、合计、定金余款、交期、加工要求那几道程序的处理跟着重算，不在渲染那头另算一份。
+    不问模型。逐片那几格的行号是最后那份明细里的行号（`twice.asks_after_build` 给的），这里换回那一份 JSON 里的行号。
+    一格都没写进去回 None（照原来那一份出）。"""
+    import copy
+
+    from bll.formats import twice
+
+    pre = getattr(form, "prebuild", None) or {}
+    obj = pre.get("obj")
+    if not isinstance(obj, dict) or not answers:
+        return None
+    obj = copy.deepcopy(obj)
+    dict_rows = [i for i, r in enumerate(obj.get("items") or []) if isinstance(r, dict)]
+    changed = False
+    for key, value in answers.items():
+        text = str(value or "").strip()
+        path = str(key)[len(twice.TWICE_ASK):] if str(key).startswith(twice.TWICE_ASK) else ""
+        if not path or not text:
+            continue
+        if path.startswith("items."):
+            parts = path.split(".", 2)
+            try:
+                idx = int(parts[1])
+            except (IndexError, ValueError):
+                continue
+            if len(parts) != 3 or not 0 <= idx < len(dict_rows):
+                continue
+            path = f"items.{dict_rows[idx]}.{parts[2]}"
+        changed = twice.set_cell(obj, path, text) or changed
+    if not changed:
+        return None
+    again = FormResult()
+    _build(again, obj, **dict(pre.get("kwargs") or {}))
+    return again.values, again.data
 
 
 def _issue_day() -> str:
@@ -557,16 +603,57 @@ def _money_in_plain(obj: dict) -> None:
                 obj[key] = _fmt(got)
 
 
-def _deposit_in_source(source_text: str) -> tuple[float | None, str]:
-    """原件里写着的定金只有一处（一个数）时拿它。两处写了两个数、一处都没有，都回 None（不替人挑）。"""
+#: 一张单据合计那一行上的合计（「合计金额：38551.40 | 预付定金：15000.00 | 应付余额：23551.40」）
+_SUMMARY_TOTAL_RE = re.compile(r"(?:合计金额|合计|总计|总金额)\s*[:：]?\s*(?:人民币|RMB)?\s*[¥￥]?\s*(\d[\d,]*(?:\.\d+)?)")
+
+
+def _rows_total(items: list[dict] | None, extras: list[dict] | None = None) -> float | None:
+    """逐片（加附加计费）照原件写着的金额、或面积 × 单价加起来；有一行算不出就回 None。"""
+    rows = [it for it in (items or []) if isinstance(it, dict)]
+    if not rows:
+        return None
+    total = 0.0
+    for it in rows + [x for x in (extras or []) if isinstance(x, dict)]:
+        amount = _num(it.get("amount"))
+        if amount is None:
+            area, price = _num(it.get("area_m2")), _num(it.get("unit_price"))
+            w, h, q = _num(it.get("width_mm")), _num(it.get("height_mm")), _num(it.get("qty"))
+            if area is None and None not in (w, h, q):
+                area = w * h * q / 1_000_000
+            if area is None or price is None:
+                return None
+            amount = area * price
+        total += amount
+    return total
+
+
+def _deposit_in_source(source_text: str, items: list[dict] | None = None,
+                       extras: list[dict] | None = None) -> tuple[float | None, str]:
+    """原件里写着的定金只有一处（一个数）时拿它。两处写了两个数、一处都没有，都回 None（不替人挑）。
+
+    **一张单据合计那一行上的定金，那张单据的合计与这一单对不上就不拿**（2026-10-23 比对组组4 星创：底单是改之前开出去的
+    那份订货明细，「合计金额：38551.40 | 预付定金：15000.00」，这一单按改后的明细是 30481.96——规则与护栏都要求旧定金空着，
+    模型也空着，这里原先照样填回了 15000）。这一单的合计算不出时也不拿那一行的定金；不在合计那一行上的（聊天里
+    「定金4万」，2026-10-19 组5）照旧拿。"""
     from bll.formats.ai_convert import cn_money
 
+    text = str(source_text or "")
     found: dict[float, str] = {}
     for rx in _DEPOSIT_RES:
-        for m in rx.finditer(str(source_text or "")):
+        for m in rx.finditer(text):
             got = cn_money(m.group(1).replace(" ", ""))
-            if got is not None and got > 0:
-                found.setdefault(got, m.group(0).strip())
+            if got is None or got <= 0:
+                continue
+            start = text.rfind("\n", 0, m.start()) + 1
+            end = text.find("\n", m.end())
+            line = text[start:(end if end >= 0 else len(text))]
+            summary = _SUMMARY_TOTAL_RE.search(line)
+            if summary:
+                theirs = _num(summary.group(1).replace(",", ""))
+                ours = _rows_total(items, extras)
+                if theirs is None or ours is None or abs(theirs - ours) > max(1.0, ours * 0.01):
+                    continue
+            found.setdefault(got, m.group(0).strip())
     if len(found) != 1:
         return None, ""
     value, raw = next(iter(found.items()))
@@ -1099,6 +1186,12 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     if not content.ok:
         out.note = content.note
         return out
+    # **跑两遍比一比**（2026-10-23 用户拍板「现在做」，`bll/formats/twice.py` 文件头）：同一份原件读两遍、填两遍，
+    # 两遍不一样的那几格清空、交给缺漏确认窗问人。试转不跑
+    from bll.formats import twice
+
+    twice_on = twice.enabled_for(layout_key, cfg)
+    content_b = None              # 另一遍自己抄的那一份（图片、扫描件）；电子文字两遍读到的本来就一样
     # 判据 `needs_transcribe`（2026-10-05）：图，或者「一份整页扫描的 PDF + 临时信息」里挂着的那份 PDF
     # ——正文已经有临时信息那一段，不先抄，下面「有字就只发字」那一支会把 PDF 静默丢掉
     if needs_transcribe(content):
@@ -1109,9 +1202,14 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         # 一份文字版 PDF + 一张照片这种组合里，正文是 PDF 的、照片的内容一个字都没进来，
         # 而下面只看 `content.text` ——照片就此静默消失。
         # 「先抄了一道」那句不进 flags（2026-10-15：不说 AI 怎么干的活）
-        content, _said = transcribe_first(content, cfg=cfg, should_stop=should_stop,
-                                          progress=(lambda n: progress(n))
-                                          if progress is not None else None)
+        if twice_on:
+            # 两遍各自看图抄一遍（并着跑）：真跑量出来，两次转换之间不一样的格子（宽高写反、OCR 认错一个字）
+            # 多半出在抄字这一步，两遍共用一份抄出来的字就比不出来（2026-10-23 比对组十组）
+            content, content_b = _transcribe_both(content, cfg=cfg, progress=progress, should_stop=should_stop)
+        else:
+            content, _said = transcribe_first(content, cfg=cfg, should_stop=should_stop,
+                                              progress=(lambda n: progress(n))
+                                              if progress is not None else None)
     if not content.text.strip() and content.raw_pdf is None:
         # 2026-09-28 铁律 12：只说结果，「换一张更清楚的照片，或者先用「提取文字」…」删了
         out.note = "这份文件里没读出文字。"
@@ -1143,6 +1241,9 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
 
     content = recap(content)
     mixed = brief is not None and brief.ok
+    if content_b is not None:
+        # 图纸那一层只按第一遍抄的字整理过：混着图纸时另一遍照第一遍的原文填（只比填表那一步）
+        content_b = None if (mixed or not content_b.text.strip()) else recap(content_b)
     from_drawing = _from_drawing(content) and not mixed
     # 整理页的临时信息旁边有文件的字（2026-10-05）：提示词说清冲突时以它为准，填完再数哪几格按它填的
     from bll.formats.content import notes_beside_files
@@ -1152,6 +1253,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     row_reference = None if facts.has_rows else sheet_facts.pdf_row_reference(content)
 
     layout = load_layout(layout_key)
+    needs_pickup = layout.ok and template_has(layout, "pickup_ship")
     # 规则与公司知识（2026-09-30 规则并进规则库）：按版式 / 是否图纸 / 原文里出现的客户词挑，
     # 规则一条不裁、接在程序护栏之后；知识页按预算裁、接在规则之后。原文来自 CAD 图纸时图纸那一族
     # 规则也带（2026-09-23「只要是 CAD 格式的都要走图纸规则」）。
@@ -1209,7 +1311,13 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         asked = (head + content.text + "\n【原文结束】"
                  + restate_tail(cfg, must_titles=must_titles, notes=beside_notes)
                  + marks_tail(content.text))
-        obj, err = _ask(asked, cfg=cfg, progress=progress, should_stop=should_stop)
+        asked_b = None
+        if twice_on and content_b is not None:
+            asked_b = (head + content_b.text + "\n【原文结束】"
+                       + restate_tail(cfg, must_titles=must_titles, notes=beside_notes)
+                       + marks_tail(content_b.text))
+        obj, err, second = _ask_both(asked, twice_on, cfg=cfg, progress=progress, should_stop=should_stop,
+                                     prompt_b=asked_b)
         fill_messages = _messages(asked, None)
     else:
         # 扫描件：**整份 PDF 交给模型自己 OCR 再填**（2026-09-16 实测比渲染成图 + 视觉准：
@@ -1218,13 +1326,37 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         # 所以这条路上指令本来就在内容之后，近因已经在指令这一边，再重述一遍是白花 token。
         head = head.replace("下面是从一份单据里读出来的全部内容。", "这是一份单据的扫描件。")
         head = head.replace("\n【原文开始】\n", "")
-        obj, err = _ask(head, cfg=cfg, progress=progress, pdf=content.raw_pdf,
-                        should_stop=should_stop)
+        obj, err, second = _ask_both(head, twice_on, cfg=cfg, progress=progress, pdf=content.raw_pdf,
+                                     should_stop=should_stop)
         fill_messages = _messages(head, content.raw_pdf)
+    if err and second is not None and not second[1] and not (should_stop is not None and should_stop()):
+        # 第一遍没成、另一遍成了：照另一遍往下走（没得比）
+        (obj, err), second = second, None
     if err:
         out.note = err
         return out
     out.raw = obj
+    twice_res = None
+    if second is not None and isinstance(obj, dict):
+        if second[1] or not isinstance(second[0], dict):
+            twice_res = twice.Result(why="第二遍没成：" + str(second[1] or "没交回 JSON"))
+        else:
+            # 两遍各自先过一遍落地前核对（只要结果、话不要）：核对本来就会清掉的值（项目名称「天津工地」、原文里没有的数）
+            # 不算「不一样」、也不摆成选项（2026-10-23 真跑：组1 把「天津工地」摆进了项目名称的下拉）
+            a_cmp = _gate_quietly(obj, content.text, layout=layout, layout_key=layout_key, cfg=cfg,
+                                  rows_by_program=facts.has_rows)
+            b_cmp = _gate_quietly(second[0], content_b.text if content_b is not None else content.text,
+                                  layout=layout, layout_key=layout_key, cfg=cfg, rows_by_program=facts.has_rows)
+            twice_res = twice.compare(_strip_cell_marks(obj), _strip_cell_marks(second[0]),
+                                      a_kept=a_cmp, b_kept=b_cmp,
+                                      header=_twice_header(layout, blank_keys, layout_key,
+                                                           from_drawing=from_drawing, needs_pickup=needs_pickup),
+                                      source_text=content.text + ("\n" + content_b.text if content_b is not None else ""),
+                                      items=not facts.has_rows, cfg=cfg)
+            twice.settle(obj, twice_res)
+        out.raw = obj
+    out.twice = twice_res
+    twice_guard = twice_res.protected() if twice_res is not None else set()
     # **append，不是整份重新赋值**（2026-09-23 修）：原先这里写 `out.flags = list(...)`，
     # 把前面已经 append 的几句静默吞掉
     out.flags.extend(f for f in content.flags if f not in out.flags)
@@ -1270,7 +1402,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                 fill_messages=fill_messages, fill_model=_text_model(), fill_thinking=_thinking(),
                 locked=("delivery_mode",) if from_drawing else (),
                 llm_cfg=cfg, should_stop=should_stop,
-                precedence=ctx.precedence_lines(), protected=ctx.notes_cells(obj))
+                precedence=ctx.precedence_lines(), protected=ctx.notes_cells(obj) | twice_guard)
             out.review = reviewed       # 只进回执（2026-10-15：复查的结论不上屏）
             out.raw = obj
     if isinstance(obj, dict) and not facts.has_rows and content.text.strip():
@@ -1281,7 +1413,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
 
         obj, regrouped = mark_regroup.run(
             obj, source_text=content.text, rules_text=knowledge.rules_text,
-            protected=ctx.notes_cells(obj), model=_text_model(), thinking=_thinking(),
+            protected=ctx.notes_cells(obj) | twice_guard, model=_text_model(), thinking=_thinking(),
             llm_cfg=cfg, should_stop=should_stop)
         out.regroup = regrouped
         out.flags.extend(f for f in regrouped.flags if f not in out.flags)
@@ -1294,6 +1426,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     # `_totals` 比的是「逐行之和 vs 模型给的合计」，两边出自同一次生成，自洽的编造必然放行。
     # 跑在 `_build` 之前、只看模型原样回的 obj：程序自己补的东西（固定话术、归一后的日期、
     # 中空默认交期）天然在射程之外，不用维护白名单。**只清格、不改数**（铁律 2）。
+    receipt = None        # 回执等 `_build` 之后再写（跑两遍那一段要带上最后问人的几格）
     if isinstance(obj, dict):
         from bll.formats.excel_layouts import template_picture
         from bll.formats.form_check import verify
@@ -1311,10 +1444,10 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         from bll.knowledge import rule_stats
 
         said_rows = f"逐片明细 {len(facts.rows)} 行由程序直接从 Excel 读" if facts.has_rows else ""
-        record(layout_key=layout_key, model=_model_name(),
+        receipt = dict(layout_key=layout_key, model=_model_name(),
                prompt_chars=len(head), source_chars=len(content.text),
                reply_chars=len(json.dumps(obj, ensure_ascii=False)) if obj else 0,
-               obj=obj, rules=knowledge.rules, verify=checked,
+               obj=dict(obj, items=list(obj.get("items") or [])), rules=knowledge.rules, verify=checked,
                note="；".join(x for x in (why_no_rules, said_rows) if x),
                pages=knowledge.included, omitted=knowledge.omitted,
                rule_versions=rule_stats.versions(knowledge.rule_pages),
@@ -1334,10 +1467,18 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     _fill_flat_unit_price(out, obj, content, facts=facts)
     # 图纸上数出来的孔、门夹、外形并进逐片行（2026-10-20 电动门）：跑在程序读的行换进来之后、_build 之前
     _apply_drawing_features(out, obj, content, facts=facts)
-    needs_pickup = layout.ok and template_has(layout, "pickup_ship")
-    _build(out, obj, layout_key, blank_keys, needs_pickup=needs_pickup, facts=facts,
-           program_rules=knowledge.program_rules, source_text=content.text,
-           extra_asks=wording.asks if wording is not None else (), order_no=order_no)
+    build_kwargs = dict(layout_key=layout_key, blank_keys=blank_keys, needs_pickup=needs_pickup, facts=facts,
+                        program_rules=knowledge.program_rules, source_text=content.text,
+                        extra_asks=wording.asks if wording is not None else (), order_no=order_no)
+    if twice_res is not None and twice_res.cells and isinstance(obj, dict):
+        import copy
+
+        out.prebuild = {"obj": copy.deepcopy(obj), "kwargs": build_kwargs}
+    _build(out, obj, **build_kwargs)
+    if twice_res is not None and out.ok:
+        twice.asks_after_build(twice_res, out.data, out.values, blank_keys)
+    if receipt is not None:
+        record(**receipt, twice=twice_res.receipt() if twice_res is not None else None)
     if not out.rows_from and out.data.get("items"):
         out.rows_from = "model"
     if beside_notes and out.ok and isinstance(obj, dict):
@@ -1501,8 +1642,10 @@ def _apply_drawing_features(out: FormResult, obj, content, facts=None) -> None:
     """图纸上程序按几何数出来的孔、门夹、外形（`bll/dwg/features.py`）并进逐片行（2026-10-20 电动门那一单：
     员工合同的编号写「py-7A/3孔2夹/图4」、另加「成品打孔共计36个 5元/个」「成品开夹共计8个 10元/个」，
     py-4 / py-8A 的高按图纸标注 4245 / 3553 而不是料单的 4265 / 3590——料单自己写着「图4-图7不清楚看cad图纸尺寸」）。
-    判据全是确定性的：按编号对上（`features.norm_no`）；轮廓的两边与行里的两边对不上就按图纸（长对长、短对短，
-    高宽两列不换位）、面积与金额清掉由 `price_fill` 重算并说出来；编号后面接「N孔M夹」与「图N」（已经写了孔 / 夹的不动）；
+    判据全是确定性的：按编号对上（`features.norm_no`）；轮廓的两边与行里的两边对不上、**原文说了尺寸看图纸**（`dwg.yaml` features 段
+    `size_from_drawing_words`，没说就一律照料单、孔与门夹照用）而且**差得少**才按图纸（长对长、短对短，
+    高宽两列不换位）、面积与金额清掉由 `price_fill` 重算并说出来——差得多（`dwg.yaml` features 段 `size_tolerance_mm` /
+    `size_tolerance_ratio`，2026-10-23 比对组组4 星创把整面幕墙的框认成了一片）就不认这一个轮廓，尺寸照料单、孔与门夹不用；编号后面接「N孔M夹」与「图N」（已经写了孔 / 夹的不动）；
     孔、门夹按每行的数量乘出来做附加计费行，单价只认原文里写着的，没写就空着并说出来。
     合同原件上的钱加得平那条路（`facts.money`）附加计费由程序照原件读，这里不另加。"""
     figs = []
@@ -1512,7 +1655,21 @@ def _apply_drawing_features(out: FormResult, obj, content, facts=None) -> None:
             figs.extend(fx.figures)
     if not figs or not isinstance(obj, dict):
         return
-    from bll.dwg.features import norm_no
+    from bll.dwg.features import load_params, norm_no
+
+    params = load_params()
+    tol_mm = float(params.get("size_tolerance_mm") or 0.0)
+    tol_ratio = float(params.get("size_tolerance_ratio") or 0.0)
+
+    def close(fig: float, row: float) -> bool:
+        """图上量的与料单写的差得少（差得少才照图纸，2026-10-23 用户拍板）。"""
+        return abs(fig - row) <= max(tol_mm, tol_ratio * row)
+
+    # 原文说了尺寸看图纸，差得少的才照图纸改（2026-10-23 用户拍板「原件说了看图纸才照图纸」）
+    words = [re.sub(r"\s+", "", str(w)).casefold() for w in (params.get("size_from_drawing_words") or [])
+             if str(w).strip()]
+    said = re.sub(r"\s+", "", str(getattr(content, "text", "") or "")).casefold()
+    by_drawing = any(w in said for w in words)
 
     by_no: dict = {}
     for f in figs:
@@ -1522,6 +1679,8 @@ def _apply_drawing_features(out: FormResult, obj, content, facts=None) -> None:
     items = [r for r in (obj.get("items") or []) if isinstance(r, dict)]
     seen: set = set()
     resized: list[str] = []
+    far: list[str] = []
+    kept: list[str] = []
     tagged = 0
     holes = clamps = 0
     qty_unknown = False
@@ -1532,17 +1691,26 @@ def _apply_drawing_features(out: FormResult, obj, content, facts=None) -> None:
         if f is None:
             continue
         seen.add(key)
+        h, w = _num(raw.get("height_mm")), _num(raw.get("width_mm"))
+        if f.width and f.height and h is not None and w is not None:
+            fl, fs = max(f.width, f.height), min(f.width, f.height)
+            if not (close(fl, max(h, w)) and close(fs, min(h, w))):
+                # **差得多就不认这一个轮廓**（2026-10-23 比对组组4 星创）：编号文字落进了整面幕墙的框里，量出来的是
+                # 9372×12620 而不是一片玻璃——尺寸照料单，它数出来的孔与门夹也不用、编号后面不接
+                far.append(f"{no} 图纸 {_fmt(fl)}×{_fmt(fs)}、料单 {_fmt(h)}×{_fmt(w)}")
+                continue
         q = _num(raw.get("qty"))
         if q is None:
             q = f.qty if f.qty is not None else 1
             qty_unknown = qty_unknown or (f.qty is None and bool(f.holes or f.clamps))
         holes += f.holes * int(q)
         clamps += f.clamps * int(q)
-        h, w = _num(raw.get("height_mm")), _num(raw.get("width_mm"))
         if f.width and f.height and h is not None and w is not None:
             fl, fs = max(f.width, f.height), min(f.width, f.height)
             rl, rs = max(h, w), min(h, w)
-            if abs(fl - rl) > 1.0 or abs(fs - rs) > 1.0:
+            if (abs(fl - rl) > 1.0 or abs(fs - rs) > 1.0) and not by_drawing:
+                kept.append(f"{no} 图纸 {_fmt(fl)}×{_fmt(fs)}、料单 {_fmt(h)}×{_fmt(w)}")
+            elif abs(fl - rl) > 1.0 or abs(fs - rs) > 1.0:
                 nh, nw = (fl, fs) if h >= w else (fs, fl)
                 raw["height_mm"], raw["width_mm"] = nh, nw
                 raw["area_m2"] = None
@@ -1577,6 +1745,10 @@ def _apply_drawing_features(out: FormResult, obj, content, facts=None) -> None:
             if obj.get(key) not in (None, ""):
                 obj[key] = None
         out.flags.append("合计面积、合计金额按图纸尺寸重算，不用料单上的合计")
+    if far:
+        out.flags.append("这几片图纸上量的与料单差得多，照料单：" + "；".join(far))
+    if kept:
+        out.flags.append("这几片图纸上量的与料单不一样，原文没说尺寸看图纸，照料单：" + "；".join(kept))
     if tagged:
         out.flags.append(f"{tagged} 行编号后面带上了图上数出来的孔、门夹与图号")
     if missing:
@@ -1754,7 +1926,7 @@ def _build(out: FormResult, obj: dict, layout_key: str,
     # 钱写成「4万」这种的读成数（2026-10-19 比对组组5：聊天里「定金4万」）；模型没抄定金、原件只有一处写着定金的，按原件填并说出来
     _money_in_plain(obj)
     if _num(obj.get("deposit")) is None and str(source_text or "").strip():
-        got, said = _deposit_in_source(source_text)
+        got, said = _deposit_in_source(source_text, items, extras)
         if got is not None:
             obj["deposit"] = _fmt(got)
             out.flags.append(said)
@@ -2130,6 +2302,93 @@ def _date(value) -> str:
     # 写法归一（2026-09-18）：原件写「2026.09.16」，厂里三种单据上都写「2026 年 09月 16日」。
     # 提示词里也说了这一条，这里再兜一道——模型偶尔会照抄原件那种写法。
     return _norm_date(text.strip())
+
+
+def _ask_both(prompt: str, both: bool, *, cfg: dict | None, progress,
+              pdf: tuple[str, bytes] | None = None, should_stop=None,
+              prompt_b: str | None = None) -> tuple[dict, str, tuple | None]:
+    """填表那一次。`both`（跑两遍比一比，2026-10-23，`twice`）时另起一遍、两遍并着跑，墙上时间不变；
+    `prompt_b`：另一遍自己抄的字拼成的提示词（图片、扫描件），不给就是同一份。
+    回 (第一遍的 JSON, 第一遍的错, 另一遍的 (JSON, 错))；不跑两遍时第三格是 None。进度只报第一遍的。"""
+    if not both:
+        obj, err = _ask(prompt, cfg=cfg, progress=progress, pdf=pdf, should_stop=should_stop)
+        return obj, err, None
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="twice") as pool:
+        later = pool.submit(_ask, prompt_b or prompt, cfg=cfg, progress=None, pdf=pdf, should_stop=should_stop)
+        obj, err = _ask(prompt, cfg=cfg, progress=progress, pdf=pdf, should_stop=should_stop)
+        try:
+            second = later.result()
+        except Exception as exc:  # noqa: BLE001 - 另一遍出错只是没得比，不该让这一次转换失败
+            print(f"[ai_form] 第二遍出错: {exc!r}", file=sys.stderr, flush=True)
+            second = ({}, "第二遍出错了")
+    return obj, err, second
+
+
+def _transcribe_both(content: Content, *, cfg: dict | None, progress, should_stop=None):
+    """图片、扫描件先抄字（`transcribe_first`），跑两遍时两遍各抄一份、并着跑。回 (第一遍的, 另一遍的或 None)。
+    另一遍没抄出字、出了错都只是没得比，回 None。"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="twice") as pool:
+        later = pool.submit(transcribe_first, content, cfg=cfg, progress=None, should_stop=should_stop)
+        first, _said = transcribe_first(content, cfg=cfg, should_stop=should_stop,
+                                        progress=(lambda n: progress(n)) if progress is not None else None)
+        try:
+            other, _said_b = later.result()
+        except Exception as exc:  # noqa: BLE001 - 另一遍出错只是没得比
+            print(f"[ai_form] 第二遍抄字出错: {exc!r}", file=sys.stderr, flush=True)
+            other = None
+    if other is not None and (other is content or not str(getattr(other, "text", "") or "").strip()):
+        other = None
+    return first, other
+
+
+def _gate_quietly(obj: dict, source_text: str, *, layout, layout_key: str, cfg, rows_by_program: bool) -> dict:
+    """跑两遍比之前：一遍交回的 JSON 去掉格子里的手写记号、过一遍落地前核对（`form_check.verify`），回过完的一份副本。
+    核对说的话不要（真的那一遍后面照常核、照常说），交进来的那一份一个字不动。"""
+    import copy
+
+    from bll.formats.form_check import verify
+
+    got = copy.deepcopy(_strip_cell_marks(obj))
+    try:
+        from bll.formats.excel_layouts import template_picture
+
+        picture = template_picture(layout) if getattr(layout, "ok", False) else ""
+    except Exception:      # noqa: BLE001 - 读不出空白原版只少一条检查
+        picture = ""
+    try:
+        verify(got, source_text, layout_key=layout_key, template=picture, cfg=cfg,
+               rows_by_program=rows_by_program, row_reference=None)
+    except Exception as exc:  # noqa: BLE001 - 核不了就照原样比，不该让转换失败
+        print(f"[ai_form] 跑两遍比之前的核对没成: {exc!r}", file=sys.stderr, flush=True)
+    return got
+
+
+def _twice_header(layout, blank_keys, layout_key: str, *, from_drawing: bool, needs_pickup: bool) -> dict:
+    """跑两遍时要比的抬头那几格 → 表上的叫法：空白原版上的空（加工要求那一整段、程序填开单当天的订货时间除外）
+    + 提货方式（这份单据上有那两个框、原文不是图纸）、项目名称（有加工要求那一栏的）、预付定金。"""
+    from bll.formats.excel_layouts import template_blanks
+    from bll.formats.twice import EXTRA_KEYS
+
+    labels = {}
+    if layout is not None and getattr(layout, "ok", False):
+        labels = {b.key: (b.label or b.key) for b in template_blanks(layout)}
+    skip = {"requirements"}
+    if _has_requirements_block(layout_key) and _wording().get("order_date_today") is True:
+        skip.add("order_date")
+    out = {k: labels.get(k, k) for k in (blank_keys or ()) if k not in skip}
+    for key, label in EXTRA_KEYS.items():
+        if key in out:
+            continue
+        if key == "delivery_mode" and (from_drawing or not needs_pickup):
+            continue
+        if key == "project_name" and not _has_requirements_block(layout_key):
+            continue
+        out[key] = label
+    return out
 
 
 def _messages(prompt: str, pdf: tuple[str, bytes] | None) -> list[dict]:
