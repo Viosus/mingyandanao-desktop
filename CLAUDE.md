@@ -2616,7 +2616,8 @@
   `find_order` 查重不看查看限制 / `find_visible_order` 给界面与 AI；`create_order(order_no=)` 可空；`set_order_no` 填 / 改 / 清；
   `fill_order_no` 只在空着时填；`order_no_text` / `order_said` 给人看）。形态在 config/app.yaml `order_no.external_pattern`；
   **JX 号只核形态与一号一单**（库层 `idx_orders_orderno_uniq`），不再要求本库里先有带这个号的任务单。
-  ② 老列 `orders.contract_no` / `doc_no` / `external_order_no`、`contracts.contract_no` 留在库里给还没升级的客户端，**新代码不读不写**；
+  ② 老列 `orders.contract_no` / `doc_no` / `external_order_no`、`contracts.contract_no` 留在库里给还没升级的客户端，**新代码不拿它当号用**
+  （过渡期两个例外：认领与镜像，见下面「发版前放行审」那一段）；
   `schemas.order.Contract.contract_no` 删了；`task_sheets.task_no` 照存原文（定位页码、关键词检索），不当号用、不摆。
   ③ 号从哪来：人填（新建时可空、文件夹里「填订单号 / 改订单号」）；导入生产任务单——没指定哪一单时按任务单号去掉 `.n` 挂单 / 建单，
   导进一张还没号的单、这批任务单只认出一个号且没在别的单上时顺手填上（`importer._fill_order_no_from_sheets`）。
@@ -2636,6 +2637,21 @@
   挂着的任务单号认出来填进去，LS、纸面合同号、S 单据号不算，几个号对不上的列给人看），**然后才发新版、所有电脑同一天升级**
   （老版本照旧会往 `contract_no` 里补 LS 号、按合同号建单，与新版的口径打架）。单机库在补上这一列的那一刻自动填一次（`bll/store/order_no_move.py`）。
   插件 erp-assistant 往 `erpf_orders` 里写的单只有 `contract_no`（S 号），新版里这些单的订单号是「未提供」。
+  **发 1.6.0 前的放行审（两路：数据层与新老并存 / 界面、明言AI 与导出，各自用探针复现）修掉的，别退回去**：
+  ⓐ **过渡期认领**：还没升级的 1.5.0 电脑导入生产任务单只把 JX 号写进 `contract_no`，新版按 `order_no` 找不到就另立一单
+  （拿 1.5.0 的真代码导 380 页的 ReportServer.pdf，再用新版导一遍：278 单变 556 单），事后补跑迁移也救不回来（号已被新那单占了）。
+  现在 `order_ops.find_order` 按 `order_no` 找不到时再认 `order_no` 空着、`contract_no` / `external_order_no` 正是这个 JX 号的那一单
+  （`_legacy_holder`，只认 JX 形态），`adopt_order` / `fill_order_no` 把号填给它（更改记录 `migrate_order_no`），新建 / 填到别的单上一律拒。
+  ⓑ **过渡期镜像**：新版填 / 改 / 清订单号时，`contract_no` 是空的、是 LS 临时号、或正是旧号的跟着写成同一个号（`_mirror_contract_no`），
+  老电脑按 `contract_no` 认得出新版建的单；那一格写着纸面合同号 / S 单据号、或别的单占着这个号的不动。每台都升上来之后两条只剩历史意义。
+  ⓒ **整理页合同号那一格只认框里文件自己挂的那一单**（`order_ops.order_no_of_files`，与明言AI 的 `convert_file` 同一份）：有一份是从电脑上
+  拖进来的、或几份挂在不同的单上，就空着——原先照资源页开着的那一单印号，别家的下单资料转出来的合同上印着这一家的 JX 号。
+  ⓓ 缺省产物名撞上已有的文件接「_2」（`exports.fresh_path`，四种单据都走）：几份委外单拆开出的合同同名同秒，原先后一份盖掉前一份。
+  ⓔ 明言AI 的 `open_order` 多了 `order_id`（没号的单只能这样点名），打开没号的单那句话说客户与项目；「当前单：X」、概况标题、Ctrl+K、
+  任务单归单的回话同样说客户与项目（Ctrl+K 没号的单多带下单日期）。
+  ⓕ 小件：查重提示括号里说撞上的是哪家哪个项目（不再重复号）；新建一单没给号时更改记录不再写「（空） 改成 未提供」，改号 / 清号叫「改订单号」「清订单号」；
+  `order_rename` 的确认卡先核形态（`precheck_order_rename`）；改号搬老归档目录只搬确实是这一单的（目录按「客户/项目/号」认，原先会搬走别的单的）；
+  几百个号的结果句只列前三个。测试 `tests/test_order_no_release_fixes.py`。
   测试 `tests/test_order_no_only.py`、`tests/test_order_ops.py`、`tests/test_changelog_and_order_no.py`（原 test_changelog_and_doc_no）；
   `tests/test_order_no_concurrency.py`（LS 发号锁）删了，删掉的名字钉在 `tests/test_wave5_dead_code_gone.py`。
   做法：核心（库、order_ops、stores、importer、检索、卡片、readout、迁移工具）我自己改，其余按目录分给四个子代理并行（AI 层 / 整理与导出 /

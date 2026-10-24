@@ -15,7 +15,15 @@ material_lists / contracts / chat_messages 的 order_id。
 - **任务单号不当号用**：任务单号 `JX…​.分单序` 去掉 `.n` 就是订单号，导入时按它挂单 / 建单（`adopt_order`），
   界面与检索只认订单号。
 - **单据号（S 打头）弃用**：不再能填、不再能按它找单（`set_doc_no` / `normalize_doc_no` 删了）。
-- 老列 `contract_no` / `external_order_no` / `doc_no` 留在库里给还没升级的客户端，新代码**不读不写**。
+- 老列 `contract_no` / `external_order_no` / `doc_no` 留在库里给还没升级的客户端，新代码**不拿它当号用**。
+  **过渡期的两个例外**（2026-10-23 发版前放行审：还没升级的 1.5.0 电脑导入生产任务单只把 JX 号写进
+  `contract_no`，新版按 `order_no` 找不到就另立一单，文件夹重复，事后补跑迁移也救不回来——号已经被新的那单占了）：
+  ① **认领**：`find_order` 按 `order_no` 找不到时，再认 `order_no` 还空着、而 `contract_no` / `external_order_no`
+  恰好是这个 JX 号的那一单（`_legacy_holder`）；导入任务单、填号碰到它就把号填给它（`adopt_order` / `fill_order_no`），
+  不另立。只认 JX 形态，LS 号、纸面合同号、S 单据号照旧不认。
+  ② **镜像**：新版填上 / 改 / 清订单号时，`contract_no` 是空的、是 LS 临时号、或正是旧号的，跟着写成同一个号
+  （`_mirror_contract_no`）——还没升级的电脑按 `contract_no` 认单，看得见新版建的单、导同一张任务单不再另立。
+  别的单已经占着这个号、或那一格写着纸面合同号 / S 单据号的不动。等每一台都升上来，这两条就只剩历史意义。
 - **JX 号只核形态、不再要求库里先有**（原先 `external_order_exists` 要求本库里先有带这个号的任务单）：
   若依弃用之后没处可查，而订单号从此要人照 ERP 里看到的填。一号一单由库层唯一索引 `idx_orders_orderno_uniq` 兜住。
 
@@ -116,6 +124,27 @@ def order_no_of(conn: sqlite3.Connection, order_id) -> str:
     return str((row["order_no"] if row is not None else "") or "")
 
 
+def order_no_of_files(conn: sqlite3.Connection, ids) -> str:
+    """这几份文件挂着的那一单的订单号：每一份都是库里的文件、都挂在同一单、那一单有订单号才给，别的情况空串。
+
+    合同上「合同号」那一格印的就是它（整理页、明言AI 的 `convert_file` 两条路同一份判据，2026-10-23 放行审）：
+    框里有一份是从电脑上拖进来的（没有库编号）、或几份挂在不同的单上，就空着——原先整理页照资源页开着的那一单印号，
+    别家客户的下单资料转出来的合同上印的是这一家的 JX 号。"""
+    clean = list(ids or ())
+    if conn is None or not clean or any(i is None for i in clean):
+        return ""
+    oids = set()
+    for fid in clean:
+        try:
+            row = conn.execute("SELECT order_id FROM files WHERE id = ?", (int(fid),)).fetchone()
+        except (TypeError, ValueError):
+            return ""
+        oids.add(row["order_id"] if row is not None else None)
+    if len(oids) != 1 or None in oids:
+        return ""
+    return order_no_of(conn, next(iter(oids)))
+
+
 def order_said_of(conn: sqlite3.Connection, order_id) -> str:
     """按 id 取 `order_said`；这一单不在了说「这一单」。"""
     if order_id is None:
@@ -128,12 +157,64 @@ def order_said_of(conn: sqlite3.Connection, order_id) -> str:
 # ---------------------------------------------------------------- 新建 / 查询
 
 def find_order(conn: sqlite3.Connection, order_no: str) -> dict | None:
-    """按订单号精确找一单（折过再比）。不看账号的查看限制——查重用它。"""
+    """按订单号精确找一单（折过再比）。不看账号的查看限制——查重用它。
+
+    `order_no` 上没有这个号时，再认过渡期老客户端写在老列里的那一单（`_legacy_holder`，见文件头「过渡期的两个例外」）：
+    交回的那一行 `order_no` 还是空的，要不要把号填给它由调用方定（`adopt_order` / `fill_order_no` 会填）。"""
     no = normalize_order_no(order_no)
     if not no:
         return None
     row = conn.execute("SELECT * FROM orders WHERE order_no = ? ORDER BY id LIMIT 1", (no,)).fetchone()
-    return dict(row) if row is not None else None
+    if row is not None:
+        return dict(row)
+    return _legacy_holder(conn, no) if is_order_no(no) else None
+
+
+def _legacy_holder(conn: sqlite3.Connection, no: str) -> dict | None:
+    """`order_no` 还空着、老列里却写着这个 JX 号的那一单：老合同号那一格优先，其次记过的 ERP 号。"""
+    for col in ("contract_no", "external_order_no"):
+        row = conn.execute(f"SELECT * FROM orders WHERE order_no = '' AND {col} = ? ORDER BY id LIMIT 1",
+                           (no,)).fetchone()
+        if row is not None:
+            return dict(row)
+    return None
+
+
+def _holder_note(order: dict | None) -> str:
+    """查重撞上的那一单，括号里用客户与项目认（号就是撞上的那一个，再说一遍没用，2026-10-23 放行审）；认不出就不加。"""
+    order = order or {}
+    who = " · ".join(x for x in (str(order.get("customer") or "").strip(),
+                                 str(order.get("project_name") or "").strip()) if x)
+    return f"（「{who}」那一单）" if who else ""
+
+
+def _mirror_contract_no(conn: sqlite3.Connection, order_id: int, new_no: str, old_no: str = "") -> None:
+    """过渡期把订单号也写进老的 `contract_no`，让还没升级的客户端认得出这一单（见文件头「过渡期的两个例外」②）。
+
+    只在那一格是空的、是 LS 临时号、或正是旧号时写；别的单已经占着这个号的不写（老库那一列有唯一索引）。
+    清号时那一格正是旧号的跟着清。写不成不拦订单号那一下（这一格只是给老客户端看的），不提交。"""
+    try:
+        row = conn.execute("SELECT contract_no FROM orders WHERE id = ?", (int(order_id),)).fetchone()
+        if row is None:
+            return
+        cur = str(row["contract_no"] or "").strip()
+        if not new_no:
+            if old_no and cur == old_no:
+                conn.execute("UPDATE orders SET contract_no = '' WHERE id = ?", (int(order_id),))
+            return
+        if cur == new_no:
+            return
+        if cur and not cur.upper().startswith("LS") and cur != old_no:
+            return                       # 纸面合同号 / S 单据号：老客户端靠它认合同，不动
+        taken = conn.execute("SELECT id FROM orders WHERE contract_no = ? AND id <> ? LIMIT 1",
+                             (new_no, int(order_id))).fetchone()
+        if taken is not None:
+            return
+        conn.execute("UPDATE orders SET contract_no = ? WHERE id = ?", (new_no, int(order_id)))
+    except Exception:  # noqa: BLE001 - 老客户端看的那一格写不成，不拦新版的订单号
+        import logging
+
+        logging.getLogger(__name__).warning("订单号没能同步到老的合同号一格（单 %s）", order_id, exc_info=True)
 
 
 def find_visible_order(conn: sqlite3.Connection, text: str) -> dict | None:
@@ -179,8 +260,9 @@ def create_order(conn: sqlite3.Connection, *, customer: str, project_name: str =
         problem = order_no_problem(raw_no)
         if problem:
             raise ValueError(problem)
-        if find_order(conn, order_no) is not None:
-            raise ValueError(f"订单号「{order_no}」已经有一单了，一个号只能对一单。")
+        dup = find_order(conn, order_no)
+        if dup is not None:
+            raise ValueError(f"订单号「{order_no}」已经有一单了{_holder_note(dup)}，一个号只能对一单。")
     order_date = (order_date or "").strip() or clock.today_str()
     delivery_date = (delivery_date or "").strip()
     for label, value in (("下单日期", order_date), ("交货日期", delivery_date)):
@@ -207,10 +289,13 @@ def create_order(conn: sqlite3.Connection, *, customer: str, project_name: str =
         conn.rollback()
         raise ValueError(f"订单号「{order_no}」刚被别人用掉了，一个号只能对一单。") from exc
     oid = int(cur.lastrowid)
+    if order_no:
+        _mirror_contract_no(conn, oid, order_no)
     from bll.store import changelog
 
+    # 没给号时不写「订单号」那一格：原先把显示用的「未提供」当值记进去，更改记录读成「（空） 改成 未提供」（放行审）
     changelog.record(conn, action="create_order", entity_kind="order", entity_id=oid, order_id=oid,
-                     field="订单号", new=order_no or NO_ORDER_NO, note=f"客户「{customer}」", commit=False)
+                     field="订单号" if order_no else "", new=order_no, note=f"客户「{customer}」", commit=False)
     conn.commit()
     return oid, order_no
 
@@ -232,6 +317,9 @@ def adopt_order(conn: sqlite3.Connection, no: str, *, customer: str = "", projec
     row = find_order(conn, no)
     if row is not None:
         oid = int(row["id"])
+        if not str(row.get("order_no") or "").strip():
+            # 过渡期老客户端建的那一单（号只写在老列里）：把号填给它，不另立（见文件头「过渡期的两个例外」①）
+            _claim(conn, oid, no)
         sets, params = [], []
         if customer and not str(row.get("customer") or "").strip():
             sets += ["customer = ?", "customer_raw = ?"]
@@ -249,6 +337,7 @@ def adopt_order(conn: sqlite3.Connection, no: str, *, customer: str = "", projec
         "INSERT INTO orders(order_no, customer, customer_raw, project_name, status, order_date,"
         " source, external_ref) VALUES(?,?,?,?,'draft',?,?,?)",
         (no, customer, customer, project_name, order_date, source, external_ref))
+    _mirror_contract_no(conn, int(cur.lastrowid), no)
     if customer:
         try:
             from bll.sources.store import upsert_customer
@@ -259,6 +348,22 @@ def adopt_order(conn: sqlite3.Connection, no: str, *, customer: str = "", projec
     return int(cur.lastrowid), True
 
 
+def _claim(conn: sqlite3.Connection, order_id: int, no: str) -> None:
+    """把号填给过渡期老客户端建的那一单（`order_no` 还空着、号只在老列里）。不提交；撞上了照没填（不抛）。"""
+    from bll.store import changelog, dbapi
+
+    try:
+        cur = conn.execute("UPDATE orders SET order_no = ?, updated_at = datetime('now', '+8 hours')"
+                           " WHERE id = ? AND order_no = ''", (no, int(order_id)))
+    except dbapi.IntegrityError:
+        return
+    if int(cur.rowcount or 0):
+        changelog.record(conn, action="migrate_order_no", entity_kind="order", entity_id=int(order_id),
+                         order_id=int(order_id), field="订单号", old="", new=no,
+                         note="照老版本写在合同号一格里的号认出来的", commit=False)
+        _mirror_contract_no(conn, int(order_id), no)
+
+
 def fill_order_no(conn: sqlite3.Connection, order_id: int, no: str, *, note: str = "") -> str:
     """给一张**还没有订单号**的单填上（导入带订单号的生产任务单进了这一单时用）。不提交。
 
@@ -267,8 +372,11 @@ def fill_order_no(conn: sqlite3.Connection, order_id: int, no: str, *, note: str
     from bll.store import changelog, dbapi
 
     no = normalize_order_no(no)
-    if not is_order_no(no) or find_order(conn, no) is not None:
+    if not is_order_no(no):
         return ""
+    hit = find_order(conn, no)
+    if hit is not None and int(hit["id"]) != int(order_id):
+        return ""                    # 号在别的单上（含过渡期老客户端写在老列里的那一单）
     try:
         cur = conn.execute("UPDATE orders SET order_no = ?, updated_at = datetime('now', '+8 hours')"
                            " WHERE id = ? AND order_no = ''", (no, int(order_id)))
@@ -278,6 +386,7 @@ def fill_order_no(conn: sqlite3.Connection, order_id: int, no: str, *, note: str
         return ""
     changelog.record(conn, action="set_order_no", entity_kind="order", entity_id=int(order_id),
                      order_id=int(order_id), field="订单号", old="", new=no, note=note, commit=False)
+    _mirror_contract_no(conn, int(order_id), no)
     return no
 
 
@@ -444,7 +553,7 @@ def set_order_no(conn: sqlite3.Connection, order_id: int, new_no: str) -> str:
     if new_no:
         dup = find_order(conn, new_no)
         if dup is not None and int(dup["id"]) != int(order_id):
-            raise ValueError(f"订单号「{new_no}」已经在另一单上了（{order_said(dup)}），一个号只能对一单。")
+            raise ValueError(f"订单号「{new_no}」已经在另一单上了{_holder_note(dup)}，一个号只能对一单。")
     from bll.store import dbapi
 
     try:
@@ -458,6 +567,7 @@ def set_order_no(conn: sqlite3.Connection, order_id: int, new_no: str) -> str:
 
     changelog.record(conn, action="set_order_no", entity_kind="order", entity_id=int(order_id),
                      order_id=int(order_id), field="订单号", old=old, new=new_no, commit=False)
+    _mirror_contract_no(conn, int(order_id), new_no, old)
     conn.commit()
     # 老的归档目录以号命名（客户/项目/号）：号换了目录跟着改名并回写 files.archive_path（2026-09-07 审计；
     # 2026-09-15 起导入不再往这个目录里放东西，只剩老机器上的旧目录）
@@ -481,6 +591,15 @@ def _move_archive_dir(conn: sqlite3.Connection, order_id: int, customer: str, pr
     old_dir = archive_dir_for(customer, project, old_no)
     new_dir = archive_dir_for(customer, project, new_no)
     if not old_dir.is_dir():
+        return ""
+    # 只搬确实是这一单的目录（2026-10-23 放行审）：目录按「客户/项目/号」认，同客户同项目下别的单清掉过这个号、
+    # 后来又被这一单填上时，那个目录是别的单的——搬了，那一单的 archive_path 全都指空。里面有别的单的文件、
+    # 或这一单一份文件都没登记在里面，一律不动（这个目录只是老机器上的遗留备份）
+    prefix = str(old_dir).lower()
+    owners = {r["order_id"] for r in conn.execute(
+        "SELECT order_id, archive_path FROM files WHERE archive_path <> ''").fetchall()
+        if str(r["archive_path"] or "").lower().startswith(prefix)}
+    if owners != {int(order_id)}:
         return ""
     if new_dir.exists():
         return f"；旧目录 {old_dir} 没有搬，因为 {new_dir} 已存在"

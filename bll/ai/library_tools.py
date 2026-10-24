@@ -310,6 +310,18 @@ def order_rename(conn: sqlite3.Connection, args: dict) -> str:
         return f"订单号没有改：{exc}"
 
 
+def precheck_order_rename(conn: sqlite3.Connection, args: dict) -> str:
+    """弹确认卡之前看一眼（`ToolSpec.precheck`）：新号的形态不对（`LS1` 这类）就当场拦下，别让人确认一张一定执行不成的卡
+    （2026-10-23 放行审）。判据就是 `order_ops.order_no_problem`；一号一单照旧由 handler 里的 `set_order_no` 判。"""
+    from bll.store.order_ops import order_no_problem
+
+    raw = str(args.get("new_no") or "").strip()
+    if not raw:
+        return ""                    # 清掉订单号：没有形态可核
+    problem = order_no_problem(raw)
+    return f"订单号没有改：{problem}" if problem else ""
+
+
 def preview_order_rename(conn: sqlite3.Connection, args: dict) -> list[str]:
     from bll.ai.tools import find_order_arg
     from bll.store.order_ops import normalize_order_no

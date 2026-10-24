@@ -230,11 +230,13 @@ def move_task_sheets(conn: sqlite3.Connection, task_sheet_ids: list[int],
     if not task_sheet_ids:
         return "没有选中任何任务单。"
     if order_id is not None:
-        row = conn.execute("SELECT order_no, customer FROM orders WHERE id = ?",
+        row = conn.execute("SELECT order_no, customer, project_name FROM orders WHERE id = ?",
                            (order_id,)).fetchone()
         if row is None:
             return f"没有编号为 {order_id} 的订单。"
-        where = f"「{row['customer'] or '未提供客户'} · {row['order_no'] or '订单号未提供'}」"
+        from bll.store.order_ops import order_said
+
+        where = order_said(dict(row))     # 没号的单用客户与项目认（原先丢了项目，2026-10-23 放行审）
     else:
         where = "「未归属」"
 

@@ -265,21 +265,10 @@ def _clamp0(value) -> int:
 # ---------------------------------------------------------------- 转格式
 
 def _order_no_of_files(conn: sqlite3.Connection, ids) -> str:
-    """这几份文件挂着的那一单的订单号：都挂在同一单、那一单有订单号才给，别的情况空串。"""
-    from bll.store.order_ops import order_no_of
+    """这几份文件挂着的那一单的订单号（判据只在 `order_ops.order_no_of_files`，整理页同一份）。"""
+    from bll.store.order_ops import order_no_of_files
 
-    if conn is None:
-        return ""
-    oids = set()
-    for fid in ids or ():
-        try:
-            row = conn.execute("SELECT order_id FROM files WHERE id = ?", (int(fid),)).fetchone()
-        except (TypeError, ValueError):
-            return ""
-        oids.add(row["order_id"] if row is not None else None)
-    if len(oids) != 1 or None in oids:
-        return ""
-    return order_no_of(conn, next(iter(oids)))
+    return order_no_of_files(conn, ids)
 
 
 def convert_file(conn: sqlite3.Connection, args: dict, ctx) -> str:

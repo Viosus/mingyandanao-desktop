@@ -95,9 +95,17 @@ def resolve(action: str, args: dict) -> tuple[str, dict, str]:
         return ("check", {"focus": "errors", "severity": severity}, "")
 
     if action == "open_order":
+        # 按编号点名（2026-10-23 放行审）：没号的单只能这样点名——按关键词同一客户名下几张没号的单分不开，
+        # 原先打开的是第一张、回话也不说是哪张。编号给了就只认编号
+        raw_id = args.get("order_id")
+        if raw_id not in (None, "") and not isinstance(raw_id, bool):
+            try:
+                return ("orders", {"order_id": int(raw_id)}, "")
+            except (TypeError, ValueError):
+                return ("", {}, f"订单编号「{raw_id}」不是一个数")
         keyword = str(args.get("keyword") or "").strip()
         if not keyword:
-            return ("", {}, "没给要找的订单号或客户名，无法定位")
+            return ("", {}, "没给要找的订单编号、订单号或客户名，无法定位")
         return ("orders", {"focus": "row", "keyword": keyword}, "")
 
     if action == "open_form":

@@ -588,6 +588,13 @@ def sheet_order_no(ts) -> str:
     return base if is_order_no(base) else ""
 
 
+def _some_nos(nos: list[str], keep: int = 3) -> str:
+    """几个订单号摆进一句话：多了只列前几个、后面写共几个（380 页的任务单一份就有两百多个号）。"""
+    if len(nos) <= keep:
+        return "、".join(nos)
+    return f"{'、'.join(nos[:keep])} 等，共 {len(nos)} 个"
+
+
 def _fill_order_no_from_sheets(conn, order_id, sheets) -> str:
     """任务单导进了**指定的那一单**：那一单还没有订单号、这批任务单又只认出一个订单号，就填上（2026-10-23）。
     返回给人看的一句；什么都没做回空串。已经有号而和任务单上的不一样时照实说一句。"""
@@ -599,9 +606,9 @@ def _fill_order_no_from_sheets(conn, order_id, sheets) -> str:
     have = order_no_of(conn, order_id)
     if have:
         others = [n for n in nos if n != have]
-        return f"任务单上的订单号是 {'、'.join(others)}，与这一单的 {have} 不一样。" if others else ""
+        return f"任务单上的订单号是 {_some_nos(others)}，与这一单的 {have} 不一样。" if others else ""
     if len(nos) > 1:
-        return f"任务单上有几个订单号（{'、'.join(nos)}），这一单的订单号没有填。"
+        return f"任务单上有几个订单号（{_some_nos(nos)}），这一单的订单号没有填。"
     got = fill_order_no(conn, int(order_id), nos[0], note="导入生产任务单时照任务单上印的号填的")
     if got:
         conn.commit()

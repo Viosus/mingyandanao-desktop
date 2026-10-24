@@ -763,7 +763,7 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_orders_customer ON orders(customer)",
     # 订单号（2026-10-23 起唯一的单号，ERP 出的 JX 号）：find_order / 采用 / 检索栏都按它查
     "CREATE INDEX IF NOT EXISTS idx_orders_orderno ON orders(order_no)",
-    # 老的合同号列：2026-10-23 起新代码不读不写，索引留着给还没升级的客户端
+    # 老的合同号列：2026-10-23 起新代码不拿它当号用（过渡期认领 / 镜像见 order_ops 文件头），索引留着给还没升级的客户端
     "CREATE INDEX IF NOT EXISTS idx_orders_contract ON orders(contract_no)",
     "CREATE INDEX IF NOT EXISTS idx_mlists_order ON material_lists(order_id)",
     "CREATE INDEX IF NOT EXISTS idx_contracts_order ON contracts(order_id)",
@@ -870,7 +870,7 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "source": "TEXT NOT NULL DEFAULT 'erpf'",          # erpf / lkd / pdteam（pdteam 是 2026-10-14 前若依同步来的老行）
         "external_ref": "TEXT NOT NULL DEFAULT ''",        # 来源表的主键，如 pdteam:3
         # 2026-09-07 用户第 2、8 条：ERP 给的**单据号**（S 打头），与 JX 号是两套号。
-        # 2026-10-23 起弃用（用户「只用订单号」）：新代码不读不写，列留着给还没升级的客户端
+        # 2026-10-23 起弃用（用户「只用订单号」）：新代码不拿它当号用（过渡期认领 / 镜像见 order_ops 文件头），列留着给还没升级的客户端
         "doc_no": "TEXT NOT NULL DEFAULT ''",
         # 2026-10-23 订单号：ERP（LKD）出的 JX 号，一单一个、库层唯一，没有就空着（界面写「未提供」）。
         # 合同号（contract_no）、任务单号（task_sheets.task_no）、单据号（doc_no）、采用号（external_order_no）

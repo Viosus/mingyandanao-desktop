@@ -39,7 +39,7 @@ class FolderFeed(QObject):
     - `state()`：`{"count", "filter_note", "db_why", "current_label", "listing", "listed"}`——
       `count` 列出来几个文件夹；`filter_note` 「按 … 筛选」那一句（没筛就是空串）；
       `db_why` 列不出时的原因（空串 = 上一次连上了，**列不出不等于没有**）；
-      `current_label` 当前单的叫法（订单号；没号写「订单号未提供的那一单」；没有当前单是空串）；
+      `current_label` 当前单的叫法（订单号；没号写「客户 · 项目（订单号未提供）」；没有当前单是空串）；
       `listing` 列文件夹那一趟还在后台、`listed` 订单文件夹真列出来过没有（W13）——没列过时 `count` 的 0
       不是数过的 0，首页据此转圈、不说「没有」；
     - `take_notice()`：取走资源页攒着的那句提示（如检索栏日期写错、开着的文件夹被筛掉了），取一次就清；

@@ -1744,7 +1744,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         """列表那一层是新的时进 `oid` 的文件夹：当场换层、清页签、转圈，读库交给后台（见上）。
         返回给调用方的那句话：当场读完了（用例 / 自检）就是「已打开…，N 份文件」，否则是「正在打开…」。"""
         no = self._order_contract.get(oid, "")
-        opening = f"正在打开订单号「{no}」的文件夹" if no else "正在打开这一单的文件夹（订单号未提供）"
+        # 没号的单说客户与项目（2026-10-23 放行审：同一家客户名下几张没号的单，原先只说「这一单」，认不出是哪张）
+        opening = f"正在打开订单号「{no}」的文件夹" if no else f"正在打开{self._order_said(oid)}的文件夹"
         if self._folder_loading == oid:
             # 同一个文件夹正在读（连着双击了两下）：不另起一趟，等那一趟回来
             return f"{note}；{opening}" if note else opening
@@ -1914,7 +1915,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         elif no:
             said = f"已打开订单号「{no}」的文件夹，{len(self._files)} 份文件"
         else:
-            said = f"已打开这一单的文件夹（订单号未提供），{len(self._files)} 份文件"
+            said = f"已打开{self._order_said(oid)}的文件夹，{len(self._files)} 份文件"
         if note:
             said = f"{note}；{said}"
         if self._filter_error and not self._db_why:
@@ -2237,8 +2238,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if oid is None:
             self._stats.setText(base)
             return
-        no = self._order_contract.get(oid, "") or "订单号未提供"
-        self._stats.setText(f"{base}　｜　当前单：{no}")
+        self._stats.setText(f"{base}　｜　当前单：{self._current_name(oid)}")
 
     @staticmethod
     def _index_data(conn, all_orders: list[dict] | None = None) -> dict:
@@ -2395,7 +2395,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 f"合同：{counts.get('contracts', 0)} 份　报价：{counts.get('quotes', 0)} 份",
                 f"客户资料文件：{counts.get('files', 0)} 份　导出的订单文书：{counts.get('exports', 0)} 份",
             ]
-            self._summary_title.setText(f"当前单「{order.get('order_no') or '未提供'}」的概况")
+            from bll.store.order_ops import order_said
+
+            # 没号的单用客户与项目认（原先写成「当前单「未提供」的概况」，2026-10-23 放行审）；有号照旧「当前单「JX…」的概况」
+            no = str(order.get("order_no") or "").strip()
+            self._summary_title.setText(f"当前单「{no}」的概况" if no else f"当前单{order_said(order)}的概况")
         else:
             customer = overview.get("customer") if isinstance(overview, dict) else None
             n = len(order_rows)
@@ -4820,7 +4824,18 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         oid = self.current_order_id()
         if oid is None:
             return ""
-        return self._order_contract.get(oid, "") or "订单号未提供的那一单"
+        return self._current_name(oid)
+
+    def _current_name(self, oid) -> str:
+        """「当前单：X」那几处的 X：有号写号；没号写「客户 · 项目（订单号未提供）」——同一家客户名下几张没号的单
+        原先都写「订单号未提供」，认不出是哪一张（2026-10-23 放行审）。照名册与列着的那一行说，不查库。"""
+        no = self._order_no_of(oid)
+        if no:
+            return no
+        row = dict(self._row_of(self._order_rows_all, oid) or self._row_of(self._order_rows, oid) or {})
+        who = " · ".join(x for x in (str(row.get("customer") or self._order_customer.get(oid, "")).strip(),
+                                     str(row.get("project_name") or "").strip()) if x)
+        return f"{who}（订单号未提供）" if who else "订单号未提供的那一单"
 
     def take_notice(self) -> str:
         said, self._pending_notice = self._pending_notice, ""

@@ -604,6 +604,26 @@ def _find_scale(src: str):
         return None
 
 
+def _order_no_for_files(file_ids: list) -> str:
+    """合同上「合同号」那一格印的订单号：框里每一份都是同一单名下的库里文件才有（`order_ops.order_no_of_files`）。
+    在填单据的线程里查库；有一份是本机文件就不查库、空着；库连不上也空着（那一格空着不是错，铁律 3）。"""
+    if not file_ids or any(i is None for i in file_ids):
+        return ""
+    try:
+        from bll.store import db
+        from bll.store.order_ops import order_no_of_files
+
+        conn = db.connect()
+    except Exception:  # noqa: BLE001 - 连不上库：这一格空着
+        return ""
+    try:
+        return order_no_of_files(conn, file_ids)
+    except Exception:  # noqa: BLE001
+        return ""
+    finally:
+        conn.close()
+
+
 class _DocPlanWorker(QThread):
     """「填单据」那一半（读文件 + 调 qwen），**不落文件**。
 
@@ -615,11 +635,13 @@ class _DocPlanWorker(QThread):
     done = Signal(object, str)      # (DocPlan 或 None, 出岔子时的中文说明)
     progress = Signal(str)
 
-    def __init__(self, src, parent=None, *, sheets: dict | None = None, **kwargs) -> None:
+    def __init__(self, src, parent=None, *, sheets: dict | None = None,
+                 order_file_ids: list | None = None, **kwargs) -> None:
         super().__init__(parent)
         self._src = src
         self._kwargs = kwargs
         self._sheets = dict(sheets or {})      # 框里每份 Excel 勾了哪几张表（2026-10-21）
+        self._order_file_ids = list(order_file_ids or ())   # 框里每一份的库编号（本机文件是 None）
         self._stop = False
 
     def request_stop(self) -> None:
@@ -630,10 +652,12 @@ class _DocPlanWorker(QThread):
             from bll.formats import sheet_pick
             from bll.formats.any_export import plan_docs_with_layout
 
+            order_no = _order_no_for_files(self._order_file_ids)
             # 几份委外单一起转时一份委外单一份单据（2026-10-16 用户拍板），回的是一串；只有一份时一串里就一个
             with sheet_pick.only(self._sheets):
                 plans = plan_docs_with_layout(self._src, progress=self.progress.emit,
-                                              should_stop=lambda: self._stop, **self._kwargs)
+                                              should_stop=lambda: self._stop, order_no=order_no,
+                                              **self._kwargs)
             self.done.emit(plans[0] if len(plans) == 1 else plans, "")
         except Exception as e:  # noqa: BLE001 - 细节进日志，界面给人话
             import sys
@@ -3902,13 +3926,15 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 and self._table_data.rows and self._reviewed_for
                 and self._reviewed_for == self._source_path):
             reviewed = self._copy_table(self._table_data)
-        # 合同上「合同号」那一格印当前单的订单号（2026-10-23 只用订单号）：排队这一刻的当前单，没有就空着
-        order_no = str(self.order_context().get("order_no") or "").strip()
+        # 合同上「合同号」那一格印订单号（2026-10-23 只用订单号）：框里每一份都是同一单名下的库里文件、那一单有号
+        # 才印，判据 `order_ops.order_no_of_files`（与明言AI 那条路同一份；查库在线程里）。不看资源页开着哪一单——
+        # 放行审实见：开着冠鲁那一单、拖进别家的下单资料，合同上印的是冠鲁的号
+        file_ids = [self._file_id_of(p) for p in self._all_sources()]
         # 排进队（2026-10-21）：开跑在 `_start_plan`，填好了在 `_on_job_planned`（缺格子时排着轮到的那一条停在待补）
         job = self._new_job("plan", label, multi=True, notes=text, params={
             "src": src, "layout_key": layout_key, "template": template, "notes": text or None,
             "reviewed": reviewed, "sheets": self._sheet_picks(), "unused": unused,
-            "order_no": order_no})
+            "file_ids": file_ids})
         self._submit(job)
 
     def _start_plan(self, job) -> None:
@@ -3918,7 +3944,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         worker = _DocPlanWorker(p["src"], self, sheets=dict(p.get("sheets") or {}),
                                 layout_key=p["layout_key"], template=p.get("template"),
                                 notes=p.get("notes"), reviewed=p.get("reviewed"),
-                                order_no=str(p.get("order_no") or ""))
+                                order_file_ids=list(p.get("file_ids") or ()))
         self._export_worker = worker
         job.worker = worker
         self._sync_busy()

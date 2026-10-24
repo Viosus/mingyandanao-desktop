@@ -93,7 +93,7 @@ def _orders(conn, text: str, n: int) -> list[Hit]:
 
     # 订单号先折过（大写、`JX…​.1` 只留订单号，2026-10-23 只用订单号）；项目、客户照原文找
     rows = conn.execute(
-        "SELECT id, order_no, customer, project_name FROM orders"
+        "SELECT id, order_no, customer, project_name, order_date FROM orders"
         " WHERE (order_no LIKE ? OR project_name LIKE ? OR customer LIKE ?)"
         + limits.order_clause() + " ORDER BY updated_at DESC, id DESC LIMIT ?",
         (_like(normalize_order_no(text)), _like(text), _like(text), int(n))).fetchall()
@@ -104,6 +104,11 @@ def _orders(conn, text: str, n: int) -> list[Hit]:
         customer = str(r["customer"] or "")
         title = project or (f"订单号 {no}" if no else "项目名称未提供")
         bits = [b for b in (customer, f"订单号 {no}" if no and project else "") if b]
+        if not no:
+            # 没号的单：同一家客户几张都是「项目名称未提供 / 客户」，分不开——带上下单日期（2026-10-23 放行审）
+            date = str(r["order_date"] or "").strip()
+            bits += [f"{date} 下单" if date else "", "订单号未提供"]
+            bits = [b for b in bits if b]
         # 没有订单号的单按编号进它的文件夹（按号锁不上一个空号）
         params = {"order_no": no} if no else {"order_id": int(r["id"])}
         out.append(Hit("资源", title, "　".join(bits), "orders", params))

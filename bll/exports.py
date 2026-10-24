@@ -55,6 +55,22 @@ def export_root() -> Path:
     return out
 
 
+def fresh_path(path: Path | str) -> Path:
+    """缺省产物名撞上已有的文件时接「_2」「_3」……，绝不盖掉一份已经出过的产物（2026-10-23 放行审）。
+
+    缺省名是「单据_客户_订单号_秒级时间」：几份委外单拆开出（同一家客户、都没订单号）的几份合同在同一秒里落盘，
+    原先后一份把前一份整份盖掉，档案里两条记录指着同一个文件。只给程序自己起的缺省名用，调用方点名的路径照原样写。"""
+    p = Path(path)
+    if not p.exists():
+        return p
+    n = 2
+    while True:
+        cand = p.with_name(f"{p.stem}_{n}{p.suffix}")
+        if not cand.exists():
+            return cand
+        n += 1
+
+
 def _stamp() -> str:
     return clock.stamp()
 

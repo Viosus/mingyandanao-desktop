@@ -161,6 +161,9 @@ def describe(row: dict) -> str:
     old = str(row.get("old_value") or "")
     new = str(row.get("new_value") or "")
     note = str(row.get("note") or "")
+    if str(row.get("action") or "") == "set_order_no" and old:
+        # 同一个动作有填 / 改 / 清三种（2026-10-23 放行审：原先改号、清号也都叫「填订单号」）
+        action = "改订单号" if new else "清订单号"
     bits = [action]
     if field and (old or new):
         bits.append(f"{field}：{old or '（空）'} 改成 {new or '（空）'}")
