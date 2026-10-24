@@ -2629,7 +2629,8 @@
   合同那一类出处改写文件名，老的忽略会再冒一次。
   ⑧ 明言AI：工具一律收 `order_no`（JX）或 `order_id`（没号的单靠它，`get_order keyword=` 列出编号）；`set_doc_no` 工具删了（中文名留着回放老对话）；
   `get_task_sheet` / `get_contract` / `update_order_field` / `create_order` 的老参数不再认。
-  **公司库切换（还没做，要管理员口令）**：客户端 `verify_schema` 逐列核对，**缺 `order_no` 这一列整台连不上公司库**——所以先由管理员在
+  **锦绣前程公司库 2026-10-23 已切**（用户同意，`jx_admin`，口令从本机 `docs/连接信息_RDS与OSS_20260907.md` 读进内存、不落盘；那份文件当天加进 .gitignore）：补了列与两条索引，切前切后 182 张表（若依 105 张）清单一致、erpf_orders 123 行不变，认出 JX 号 0 单（118 单 LS、4 单纸面合同号、1 单 S 号，切过去之后全部「订单号未提供」，用户拍板「照现在，靠人逐单填」），`--check` 34 张表 / 列 / 索引全齐。**明之言测试版 `mzy_erpf` 同日也切了**（`mzy_admin`，用户在对话里给了口令，只经环境变量传；32 张表、0 单，切前切后表清单一致，`verify_schema` 过）。
+  **公司库切换的顺序**：客户端 `verify_schema` 逐列核对，**缺 `order_no` 这一列整台连不上公司库**——所以先由管理员在
   锦绣前程（jxqchrm2026）与明之言测试版（mzy_erpf）上执行 `tools/db_migrate_to_mysql.py --check` 印出的 ALTER（`order_no VARCHAR(100)
   NOT NULL DEFAULT ''`）与两条索引，再用应用账号跑 `--migrate-order-no`（缺省只印计划，`--yes` 才写；老数据里 JX 形态的合同号、记过的 ERP 号、
   挂着的任务单号认出来填进去，LS、纸面合同号、S 单据号不算，几个号对不上的列给人看），**然后才发新版、所有电脑同一天升级**

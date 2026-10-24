@@ -94,3 +94,6 @@ packaging/win7/libredwg/*
 !packaging/win7/libredwg/COPYING
 !packaging/win7/libredwg/COPYING.LIB
 !packaging/win7/libredwg/probe.dwg
+
+# 2026-10-23：数据库与 OSS 的连接信息（含管理员口令、AccessKey），只放本机、绝不入库
+docs/连接信息_*.md
