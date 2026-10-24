@@ -1285,7 +1285,8 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "offset": {"type": "integer", "description": "正文从第几个字接着读（0 起数）"},
                  "max_rows": {"type": "integer", "description": "每张表这次最多返回多少行，默认 200，最多 2000"},
                  "start_row": {"type": "integer", "description": "表格从第几行接着读（0 起数）"},
-                 "table": {"type": "string", "description": "只读哪一张表（表名或序号 1、2…）；不给就几张表一起给"}}),
+                 "table": {"type": "string", "description": "只读哪一张表（表名或序号 1、2…）；不给就几张表一起给"},
+                 "pages": _file_tools.PAGES_PROP}),
              _file_tools.read_file, True, needs_ctx=True),
     ToolSpec("convert_file",
              "把一份或几份文件转成另一种格式（与整理页同一条路）：target 填 text 提取文字 / "
@@ -1306,7 +1307,8 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                            "description": "用户在对话里对这次转换的更正或补充，逐字转述（与原件冲突时以它为准）；没有就不传"},
                  "merge": {"type": "boolean",
                            "description": "几份 CAD 图纸转 PDF 时用：true = 并成一份，false = 分开转（每份一份）。"
-                                          "先问用户要哪一种，问清了再填；别的情况不传"}},
+                                          "先问用户要哪一种，问清了再填；别的情况不传"},
+                 "pages": _file_tools.PAGES_PROP},
                 ["target"]),
              _file_tools.convert_file, False, needs_ctx=True, precheck=_file_tools.precheck_convert_file),
     ToolSpec("check_files",
@@ -1320,7 +1322,8 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "compare_with": {"type": "array", "items": {"type": "integer"},
                                   "description": "第二个核对框；只核对一批文件时留空"},
                  "use_ai": {"type": "boolean",
-                            "description": "true = 叫 AI 先理解语义（数字仍由模块算）"}}),
+                            "description": "true = 叫 AI 先理解语义（数字仍由模块算）"},
+                 "pages": _file_tools.PAGES_PROP}),
              _file_tools.check_files, True, needs_ctx=True),
     ToolSpec("excel_read",
              "读一份 Excel 表格的内容（xlsx/xls）。用户让你看或改某份表时，"

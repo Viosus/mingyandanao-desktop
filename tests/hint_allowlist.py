@@ -154,8 +154,9 @@ DATA_LABELS.update(_names(
     "pdfRotateQuestion pdfRotateNote pdfRotatePreview",
     "PDF 方向确认窗：问题本身、第几页 / 渲不出来的原因（数据与结果）"))
 DATA_LABELS.update(_names(
-    "checkDropSheets checkDropPages pdfPagesFile pdfPagesCount",
-    "文件框里 Excel 勾了哪几张工作表、PDF 选了哪几页（2026-10-21，键上写的是选中的那几张 / 那几页，数据）；"
+    "checkDropSheets checkDropPages fileDropPages pdfPagesFile pdfPagesCount",
+    "文件框里 Excel 勾了哪几张工作表、PDF 选了哪几页（2026-10-21，键上写的是选中的那几张 / 那几页，数据；"
+    "fileDropPages 是明言AI 对话里文件卡片上那一格，2026-10-24）；"
     "选页窗上的文件名与「选了 N 页 / 共 M 页」（数据）"))
 DATA_LABELS.update(_names(
     "missingInfoQuestion missingInfoMore missingInfoField",

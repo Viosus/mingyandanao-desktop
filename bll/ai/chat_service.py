@@ -260,12 +260,26 @@ def context_files_note(files: list[dict]) -> str:
     """
     batch, earlier = [], []
     has_batch = any(isinstance(f, dict) and "batch" in f for f in files)
+    picked_any = False
     for f in files[:12]:
         try:
             fid = int(f.get("file_id"))
         except (TypeError, ValueError):
             continue
         one = f"#{fid} {str(f.get('name') or '').strip() or '（无文件名）'}"
+        pages = f.get("pages") if isinstance(f.get("pages"), (list, tuple)) else None
+        if pages:
+            # 卡片上选了页（2026-10-24）：说给模型听，不然它以为手上是整份
+            from bll.formats.sheet_pick import pages_text
+
+            try:
+                total = int(f.get("page_total") or 0)
+            except (TypeError, ValueError):
+                total = 0
+            shown = pages_text(pages, total)
+            if shown:
+                one += f"（用户只选了第 {shown} 页" + (f"，共 {total} 页）" if total else "）")
+                picked_any = True
         (batch if (not has_batch or f.get("batch")) else earlier).append(one)
     if not batch and not earlier:
         return ""
@@ -280,6 +294,9 @@ def context_files_note(files: list[dict]) -> str:
     if earlier:
         text += (("\n" if text else "") + "【这个会话早先放进来的文件】" + "、".join(earlier)
                  + "。只有用户点名（说出文件名、编号，或说「之前那份」）才用它们。")
+    if picked_any:
+        text += ("\n带「用户只选了第 N 页」的那几份，read_file / convert_file / check_files 不传 pages 就只用那几页；"
+                 "用户在话里另说了要哪几页，就照他说的填 pages（从 1 数）。")
     return text
 
 

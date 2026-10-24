@@ -8,6 +8,8 @@
 - 文件 `<data_root>/cache/chat_session_files.json`，按 `db_identity.db_key()` 分库存（两个库的对话编号会撞号）。
 - 一个对话一条：`files` = [{file_id, name, seq}]（先放的在前，`seq` = 放的时候这个对话里已经发过几句话），
   `sends` = 发过几句话。「最近那一批」= seq 最大的那几份，由对话页算（`activity/chat_activity.context_files`）。
+- PDF 在卡片上选了页的那一份多两格（2026-10-24 用户「ai对话里需要有这个功能」）：`pages`（从 0 数）、`page_total`；
+  没选的不带这两格，老文件照读。
 - 只存编号与文件名，不存路径、不存内容；每个库最多留 `_KEEP_SESSIONS` 个对话（老的先丢）。
 - 读写失败一律当没有：这只是给模型的一个缺省，坏了最多回到「模型自己去找」，绝不拦住对话。写用临时文件 + 替换。
 """
@@ -39,6 +41,34 @@ def _read() -> dict:
     return raw if isinstance(raw, dict) else {}
 
 
+def clean_pages(raw) -> list[int]:
+    """选了哪几页（从 0 数）：只认非负整数，去重、照先后排；别的一律丢（坏了就当整份）。"""
+    out: set[int] = set()
+    for i in raw or ():
+        if isinstance(i, bool):
+            continue
+        try:
+            n = int(i)
+        except (TypeError, ValueError):
+            continue
+        if n >= 0:
+            out.add(n)
+    return sorted(out)
+
+
+def _row(f: dict) -> dict:
+    """名单里一份文件那一条。编号认不出就抛（调用方跳过这一条）。"""
+    out = {"file_id": int(f["file_id"]), "name": str(f.get("name") or ""), "seq": int(f.get("seq") or 0)}
+    pages = clean_pages(f.get("pages")) if isinstance(f.get("pages"), (list, tuple)) else []
+    if pages:
+        out["pages"] = pages
+        try:
+            out["page_total"] = max(0, int(f.get("page_total") or 0))
+        except (TypeError, ValueError):
+            out["page_total"] = 0
+    return out
+
+
 def _db() -> str:
     from bll.store.db_identity import db_key
 
@@ -54,8 +84,7 @@ def load(session_id) -> tuple[list[dict], int]:
     files = []
     for f in entry.get("files") or []:
         try:
-            files.append({"file_id": int(f["file_id"]), "name": str(f.get("name") or ""),
-                          "seq": int(f.get("seq") or 0)})
+            files.append(_row(f))
         except (TypeError, ValueError, KeyError):
             continue
     try:
@@ -75,8 +104,7 @@ def save(session_id, files: list[dict], sends: int) -> None:
         data = _read()
         mine = data.setdefault(_db(), {})
         mine.pop(sid, None)                 # 挪到最后：最近用过的最后丢
-        mine[sid] = {"files": [{"file_id": int(f["file_id"]), "name": str(f.get("name") or ""),
-                                "seq": int(f.get("seq") or 0)} for f in files[-_KEEP_FILES:]],
+        mine[sid] = {"files": [_row(f) for f in files[-_KEEP_FILES:]],
                      "sends": int(sends)}
         while len(mine) > _KEEP_SESSIONS:
             mine.pop(next(iter(mine)))

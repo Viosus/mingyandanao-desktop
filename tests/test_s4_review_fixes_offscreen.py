@@ -345,7 +345,7 @@ def test_chat_after_import_survives_a_deleted_card(monkeypatch, tmp_path) -> Non
             raise RuntimeError("Internal C++ object already deleted")
 
     remembered: list = []
-    monkeypatch.setattr(page, "_remember_file", lambda result, path: remembered.append(path))
+    monkeypatch.setattr(page, "_remember_file", lambda result, path, **kw: remembered.append(path))
     monkeypatch.setattr(page, "notify_stage_changed", lambda: None)
     monkeypatch.setattr(page, "_scroll_to_bottom", lambda: None)
 

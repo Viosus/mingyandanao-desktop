@@ -34,7 +34,9 @@ qwen3.8 读文件读不了，也不能使用转格式和核对的功能，但这
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
+import unicodedata
 from pathlib import Path
 
 #: read_file 一次最多回给模型多少正文 / 表格行。上下文是钱，缺省给够看清一份单据即可，
@@ -124,12 +126,152 @@ def _default_ids(args: dict, key: str, ctx, *, first_only: bool = False):
                  + "、".join(f"#{i}" for i in ids) + "。")
 
 
-def _fetch(conn: sqlite3.Connection, ids, *, what: str = "file_ids") -> tuple[Got | None, str]:
+# ---------------------------------------------------------------- PDF 只取其中几页（2026-10-24）
+#
+# 用户 2026-10-24：「ai对话里需要有这个功能。」——整理页「要转的文件」那个框 10-21 起能给 PDF 选页，
+# 对话里放进来的 PDF 原先只能整份读。两条来路，都落在 `_fetch` 一处（读、转、核对三个工具同一份）：
+# ① 人在对话页那张文件卡片上点「页：…」选的（`context_files` 里那一份带 `pages`，从 0 数）；
+# ② 人在话里说的（「只看第 3 页」），模型照着填 `pages`（从 1 数）——资源页拖进来的文件没有卡片，只有这一条。
+# ② 压过 ①。抽页走整理页同一个 `pdf_rotate.pages_copy`（副本落 `<数据盘>/cache/pages/`，原件一个字节不动）。
+
+#: `pages` 那一格（read_file / convert_file / check_files 共用）
+PAGES_PROP = {"type": "string",
+              "description": "PDF 只要其中几页时填（从 1 数）：「3」「2-5」「1,3,5-7」；几份页码不一样写「#37:2-5;#38:1」；"
+                             "用户要整份就填「全部」。不传 = 用户在对话里那张文件卡片上选的页（没选就整份）"}
+
+_PAGE_SEP = re.compile(r"[,、;\s]+")
+_PAGE_DASH = re.compile(r"[~～—–至到]")
+#: 一个区间最多跨多少页（「1-99999」这种多半是笔误，别真去抽）
+_PAGE_SPAN_CAP = 5000
+
+
+def parse_pages(spec) -> list[int] | None:
+    """人说的页码（从 1 数）→ 从 0 数的页序号，去重、照先后排。
+
+    认「3」「2-5」「2～5」「第 2 到 5 页」「1、3、5-7」「１，３」，也收整数列表 [2, 3]。空、「全部」「整份」→ None（= 整份）。
+    有认不出的那一截就抛 ValueError（中文原因）——读错了页比读整份还糟，不猜。"""
+    if spec is None or spec == "" or spec == []:
+        return None
+    if isinstance(spec, bool):
+        raise ValueError(f"「{spec}」不是页码")
+    if isinstance(spec, int):
+        tokens = [str(spec)]
+    elif isinstance(spec, (list, tuple)):
+        tokens = [str(x).strip() for x in spec]
+    else:
+        text = unicodedata.normalize("NFKC", str(spec)).strip()
+        if text in ("全部", "整份", "所有", "all"):
+            return None
+        text = _PAGE_DASH.sub("-", text.replace("第", "").replace("页", ""))
+        text = re.sub(r"\s*-\s*", "-", text)          # 「2 到 3」「2 - 3」：区间两边的空白不算分隔
+        tokens = [t for t in _PAGE_SEP.split(text) if t]
+    nums: set[int] = set()
+    for t in tokens:
+        m = re.fullmatch(r"(\d+)\s*(?:-\s*(\d+))?", t)
+        if not m:
+            raise ValueError(f"「{t}」不是页码")
+        a, b = int(m.group(1)), int(m.group(2) or m.group(1))
+        if a < 1 or b < a or b - a > _PAGE_SPAN_CAP:
+            raise ValueError(f"「{t}」不是页码")
+        nums.update(range(a - 1, b))
+    return sorted(nums) or None
+
+
+def _ids_of(ids) -> list[int]:
+    if isinstance(ids, (int, str)):
+        ids = [ids]
+    out: list[int] = []
+    for i in ids if isinstance(ids, (list, tuple)) else ():
+        try:
+            out.append(int(i))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _page_map(args: dict, ctx, *id_groups) -> tuple[dict[int, list[int]], str]:
+    """这一次每份文件取哪几页：{file_id: [从 0 数的页]}，不在表里的整份。返回 (表, 认不出页码时那句话)。
+
+    先放卡片上选的（`ctx.context_files` 里的 `pages`），再拿 `pages` 参数盖：不带「#编号:」的一句管这一次的每一份，
+    带的只管点名的那几份；「全部」= 这一份整份（连卡片上选的也不用）。"""
+    from bll.ai.session_files import clean_pages
+
+    out: dict[int, list[int]] = {}
+    for f in getattr(ctx, "context_files", None) or []:
+        if not isinstance(f, dict) or not isinstance(f.get("pages"), (list, tuple)):
+            continue
+        try:
+            fid = int(f.get("file_id"))
+        except (TypeError, ValueError):
+            continue
+        picked = clean_pages(f.get("pages"))
+        if picked:
+            out[fid] = picked
+    raw = args.get("pages")
+    if raw in (None, "", []):
+        return out, ""
+    try:
+        if isinstance(raw, str) and "#" in raw:
+            for seg in re.split(r"[;；]", unicodedata.normalize("NFKC", raw)):
+                seg = seg.strip()
+                if not seg:
+                    continue
+                m = re.fullmatch(r"#\s*(\d+)\s*:\s*(.*)", seg)
+                if not m:
+                    raise ValueError(f"「{seg}」看不出是哪一份的哪几页")
+                fid, want = int(m.group(1)), parse_pages(m.group(2))
+                if want:
+                    out[fid] = want
+                else:
+                    out.pop(fid, None)
+        else:
+            want = parse_pages(raw)
+            for fid in (i for g in id_groups for i in _ids_of(g)):
+                if want:
+                    out[fid] = want
+                else:
+                    out.pop(fid, None)
+    except ValueError as exc:
+        return {}, (f"pages 没认出来：{exc}。从 1 数，写成「3」「2-5」「1,3,5-7」；几份页码不一样写「#37:2-5;#38:1」。")
+    return out, ""
+
+
+def _only_pages(path: str, want: list[int], name: str) -> tuple[str | None, str]:
+    """一份文件只取这几页（从 0 数）。返回 (拿去读的那份, 说明)；路径为 None = 一页都取不到，说明就是原因。
+
+    不是 PDF 的整份读并说一句（按页取只对 PDF 成立）；要的页超出了这份的页数，有的取、没有的点名，一页都没有就停下
+    ——**说了要第 12 页、却悄悄把整份交出去，模型会把别的页当成第 12 页来答。**"""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(5)
+    except OSError:
+        head = b""
+    if not head.startswith(b"%PDF"):
+        return path, "这份不是 PDF，没有按页取，读的是整份。"
+    from bll.formats import pdf_rotate
+    from bll.formats.sheet_pick import pages_text
+
+    total = pdf_rotate.page_count(path)
+    keep = [p for p in want if not total or p < total]
+    missing = [p for p in want if total and p >= total]
+    if not keep:
+        return None, f"「{name}」只有 {total} 页，没有第 {pages_text(missing, 0)} 页。"
+    out, said = pdf_rotate.pages_copy(path, keep, name=name)
+    if said.startswith("只转第"):
+        said = "只取了第" + said[len("只转第"):]
+    if missing:
+        said = (said + " " if said else "") + f"这份只有 {total} 页，第 {pages_text(missing, 0)} 页没有。"
+    return str(out), said
+
+
+def _fetch(conn: sqlite3.Connection, ids, *, what: str = "file_ids",
+           pages: dict[int, list[int]] | None = None) -> tuple[Got | None, str]:
     """一串 file_id → 本机能读的路径（需要时从云端取回）。
 
     返回 (Got, 出错时那句中文)。**一份取不到就整趟停下并点名**——几份一起转最凶的
     失败是「少了一份而没人发现」（同 `content.read_contents` 那条口径），悄悄按剩下的
     几份转出来的东西，人不会知道少了什么。
+    `pages`（2026-10-24）：{file_id: 从 0 数的页}，PDF 只取那几页（`_page_map` 算的，见上面那一段）。
     """
     from bll.ai.tools import _library_file, file_name
 
@@ -146,10 +288,22 @@ def _fetch(conn: sqlite3.Connection, ids, *, what: str = "file_ids") -> tuple[Go
         if not path:
             # 取件失败原样交给模型（提示词铁律二的那个例外：这不是「库里没有这份文件」）
             return None, note
+        name = file_name(conn, fid) or Path(path).name
+        bits = [note] if note else []
+        try:
+            want = (pages or {}).get(int(fid if fid is not None else one))
+        except (TypeError, ValueError):
+            want = None
+        if want:
+            path, said = _only_pages(path, want, name)
+            if path is None:
+                return None, said
+            if said:
+                bits.append(said)
         paths.append(path)
-        names.append(file_name(conn, fid) or Path(path).name)
-        if note:
-            notes.append(f"{names[-1]}：{note}")
+        names.append(name)
+        if bits:
+            notes.append(f"{name}：" + "；".join(bits))
     return Got(paths, names, notes), ""
 
 
@@ -173,7 +327,10 @@ def read_file(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
     from bll.formats.content import read_content
 
     fid, defaulted = _default_ids(args, "file_id", ctx, first_only=True)
-    got, why = _fetch(conn, fid, what="file_id")
+    page_map, bad = _page_map(args, ctx, fid)
+    if bad:
+        return bad
+    got, why = _fetch(conn, fid, what="file_id", pages=page_map)
     if got is None:
         return why
     if defaulted:
@@ -303,7 +460,10 @@ def convert_file(conn: sqlite3.Connection, args: dict, ctx) -> str:
             return why
 
     ids, defaulted = _default_ids(args, "file_ids", ctx)
-    got, why = _fetch(conn, ids)
+    page_map, bad = _page_map(args, ctx, ids)
+    if bad:
+        return bad
+    got, why = _fetch(conn, ids, pages=page_map)
     if got is None:
         return why
     if defaulted:
@@ -361,7 +521,10 @@ def _convert_more(conn: sqlite3.Connection, args: dict, ctx, layout: str, target
     if target != "excel":
         return f"「{title}」只出 Excel，把 target 改成 excel。"
     ids, defaulted = _default_ids(args, "file_ids", ctx)
-    got, why = _fetch(conn, ids)
+    page_map, bad = _page_map(args, ctx, ids)
+    if bad:
+        return bad
+    got, why = _fetch(conn, ids, pages=page_map)
     if got is None:
         return why
     if defaulted:
@@ -545,13 +708,16 @@ def check_files(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
     from bll.check.from_files import describe_boxes, read_box
 
     ids, defaulted = _default_ids(args, "file_ids", ctx)
-    got, why = _fetch(conn, ids)
+    page_map, bad = _page_map(args, ctx, ids, args.get("compare_with"))
+    if bad:
+        return bad
+    got, why = _fetch(conn, ids, pages=page_map)
     if got is None:
         return why
     notes = ([defaulted] if defaulted else []) + list(got.notes)
     jobs = [("核对框 1", got.paths)]
     if args.get("compare_with"):
-        other, why_b = _fetch(conn, args.get("compare_with"), what="compare_with")
+        other, why_b = _fetch(conn, args.get("compare_with"), what="compare_with", pages=page_map)
         if other is None:
             return why_b
         jobs.append(("核对框 2", other.paths))

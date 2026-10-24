@@ -313,7 +313,7 @@ def test_chat_convert_passes_what_the_user_said_as_notes(monkeypatch) -> None:
     assert "notes" in TOOLS["convert_file"].parameters["properties"]
     seen = {}
     monkeypatch.setattr(file_tools, "_fetch",
-                        lambda conn, ids: (SimpleNamespace(paths=["甲.pdf"], notes=[]), ""))
+                        lambda conn, ids, **kw: (SimpleNamespace(paths=["甲.pdf"], notes=[]), ""))
     monkeypatch.setattr(file_tools, "_product_path", lambda got, target, layout: None)
     monkeypatch.setattr(file_tools, "_registered_id", lambda conn, path: 7)
     monkeypatch.setattr(file_tools, "_offer", lambda ctx, **kw: None)

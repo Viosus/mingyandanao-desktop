@@ -1795,21 +1795,25 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         for path in paths:
             card = FileDropCard(path)
             card.decided.connect(self._on_file_decided)
+            card.pages_changed.connect(lambda c=card: self._on_card_pages(c))
             self._add(card)
             self._drop_cards[path] = card
             self._card_session[path] = self._session_id
         self._scroll_to_bottom()
 
-    def _remember_file(self, result, path: str) -> None:
+    def _remember_file(self, result, path: str, card=None) -> None:
         """这份文件在本会话里拿到了 file_id：记下来，下一轮发给对话服务当缺省（2026-09-23）。
 
         只记**拿到编号的**（登记成了、或解析入库成了）；取消的、导入失败的没有编号，
         模型也读不了它。同一份放两次只记一次，但挪到最后——「刚放进来的」按最近那次算。
         """
-        self._remember_file_in(self._session_id, result, path)
+        self._remember_file_in(self._session_id, result, path, card=card)
 
-    def _remember_file_in(self, session, result, path: str) -> None:
-        """同 `_remember_file`，记在**放文件时**那个会话名下（传的这几秒里人可能换了会话，2026-10-04 复核）。"""
+    def _remember_file_in(self, session, result, path: str, card=None) -> None:
+        """同 `_remember_file`，记在**放文件时**那个会话名下（传的这几秒里人可能换了会话，2026-10-04 复核）。
+
+        `card`：那张文件卡片。PDF 在卡片上选了页（2026-10-24）就连那几页一起记，并在卡片上记下
+        (会话, 文件编号)——之后人在卡片上再改选页，名单里这一条跟着改（`_on_card_pages`）。"""
         if session is None or not getattr(result, "ok", False):
             return
         fid = getattr(result, "file_id", None)
@@ -1817,9 +1821,47 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             return
         rows = self._files_of(session)
         rows[:] = [r for r in rows if r.get("file_id") != int(fid)]
-        rows.append({"file_id": int(fid), "name": Path(path).name,
-                     "seq": self._session_sends.get(session, 0)})
+        row = {"file_id": int(fid), "name": Path(path).name,
+               "seq": self._session_sends.get(session, 0)}
+        row.update(self._card_page_pick(card))
+        rows.append(row)
         self._save_files(session)
+        if card is not None:
+            try:
+                card.registered = (session, int(fid))
+            except (AttributeError, RuntimeError, TypeError):
+                pass
+
+    @staticmethod
+    def _card_page_pick(card) -> dict:
+        """卡片上选了哪几页：{"pages": [从 0 数], "page_total": N}；没选、不是 PDF、卡片没了都是 {}。"""
+        get = getattr(card, "pages", None)
+        if card is None or not callable(get):
+            return {}
+        try:
+            pages = get()
+            total = int(getattr(card, "page_total", 0) or 0)
+        except (RuntimeError, TypeError, ValueError):
+            return {}
+        return {"pages": list(pages), "page_total": total} if pages else {}
+
+    def _on_card_pages(self, card) -> None:
+        """卡片上的选页改了（2026-10-24）。已经「让 AI 读」过的那一份，名单里那一条跟着改，下一句起照新选的读；
+        还没登记的不用管——登记那一下照卡片上此刻选的记。"""
+        reg = getattr(card, "registered", None)
+        if not reg:
+            return
+        session, fid = reg
+        rows = self._files_of(session)
+        hit = False
+        for r in rows:
+            if r.get("file_id") == fid:
+                r.pop("pages", None)
+                r.pop("page_total", None)
+                r.update(self._card_page_pick(card))
+                hit = True
+        if hit:
+            self._save_files(session)
 
     def context_files(self) -> list[dict]:
         """本会话里用户放进对话、已有 file_id 的文件，**新的在前**（每轮随消息发给对话服务）。
@@ -1830,8 +1872,16 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         if not rows:
             return []
         top = max(int(r.get("seq") or 0) for r in rows)
-        return [{"file_id": r["file_id"], "name": r.get("name") or "",
-                 "batch": int(r.get("seq") or 0) == top} for r in reversed(rows)]
+        out = []
+        for r in reversed(rows):
+            one = {"file_id": r["file_id"], "name": r.get("name") or "",
+                   "batch": int(r.get("seq") or 0) == top}
+            if r.get("pages"):
+                # 卡片上选了页的那一份（2026-10-24）：工具只取那几页，给模型的提示里也说一句
+                one["pages"] = list(r["pages"])
+                one["page_total"] = int(r.get("page_total") or 0)
+            out.append(one)
+        return out
 
     def _files_of(self, session) -> list:
         """这个会话的文件名单（内存里没有就先从本机那份读回来）。"""
@@ -1964,9 +2014,9 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             self._scroll_to_bottom()
             return
         if moved:
-            self._remember_file_in(session, result, path)
+            self._remember_file_in(session, result, path, card=card)
         else:
-            self._remember_file(result, path)
+            self._remember_file(result, path, card=card)
         # 入库可能改变阶段完成度（接单那步就是看有没有单据）
         self.notify_stage_changed()
 

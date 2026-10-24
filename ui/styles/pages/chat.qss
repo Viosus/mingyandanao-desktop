@@ -295,6 +295,22 @@ QPushButton#suggestChip:pressed {
     font-size: 13px;
 }
 
+/* PDF 选了哪几页（2026-10-24）：同整理页文件框里那一枚小胶囊（check.qss 的 #checkDropPages） */
+QPushButton#fileDropPages {
+    min-height: 0px;
+    padding: 2px 10px;
+    font-size: 14px;
+    color: @{text.secondary};
+    background-color: @{bg.card};
+    border: 1px solid @{border.ctrl};
+    border-radius: 6px;
+}
+
+QPushButton#fileDropPages:hover {
+    color: @{accent.primary};
+    border-color: @{accent.primary};
+}
+
 /* ── 会话里的可填写表单（用户反馈第 4 条）──
    用对话页的青色，不用确认卡的橙色：这是人在填表，不是 AI 发起的写操作。 */
 

@@ -15,24 +15,31 @@ QFileDialog 当场选，尾巴（登记 + 上云）一个不少。
 2. **只登记档案** 这个选项必须有：扫描件、手绘图、认不出格式的东西，都不该自动
    解析入库（qwen-vl 会编造公司名，见 CLAUDE.md），但档案该留——留了 sha256
    将来能追溯是哪一份文件。
+
+PDF 选页（2026-10-24 用户「ai对话里需要有这个功能」）：PDF 不止一页时文件名下面多一格「页：全部（N 页）」，
+点开是整理页那扇平铺选页的窗（`pdf_pages_dialog.py`，资源管理器那一套选法）。选了之后明言AI 读、转、核对这一份
+都只用那几页（对话页把它记进这个会话的文件名单，`bll/ai/file_tools._page_map` 取件时抽页）。按完「让 AI 读」
+那一格照旧点得开，改了下一句起照新的读。只管 AI 读哪几页；「解析入库」照旧读整份。
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
 from bll.widgets.theme import T
 from ui.styles.loader import mark_card, set_btn_role, wire_button_cursors
+from ui.widgets.tips import data_tip
 
 _FMT_ZH = {
     "xls": "老版 Excel", "xlsx": "Excel", "docx": "Word", "dxf": "DXF 图纸",
@@ -84,6 +91,8 @@ class FileDropCard(QFrame):
 
     #: (动作, 路径)。动作取 parse / register / cancel
     decided = Signal(str, str)
+    #: PDF 选的页变了（2026-10-24）
+    pages_changed = Signal()
 
     def __init__(self, path: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -115,6 +124,25 @@ class FileDropCard(QFrame):
         where.setObjectName("fileDropPath")
         where.setWordWrap(True)
         col.addWidget(where)
+
+        #: 几页（不止一页的 PDF 才有那一格）；选了哪几页（从 0 数，None = 整份）
+        self.page_total = 0
+        self._pages: tuple[int, ...] | None = None
+        self._pages_btn: QPushButton | None = None
+        #: 对话页登记成了之后记 (会话, 文件编号)：卡片上再改选页时对话页按它改名单（`chat_activity._on_card_pages`）
+        self.registered = None
+        if fmt.startswith("pdf"):
+            self.page_total = _pdf_pages(path)
+        if self.page_total > 1:
+            btn = QPushButton(self._pages_text())
+            btn.setObjectName("fileDropPages")
+            set_btn_role(btn, "ghost")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+            data_tip(btn, btn.text())           # 选的页多了按钮写不下，悬停摆全文（数据）
+            btn.clicked.connect(self._open_pages)
+            col.addWidget(btn, 0, Qt.AlignmentFlag.AlignLeft)
+            self._pages_btn = btn
 
         row = QHBoxLayout()
         row.setSpacing(T.px(8))
@@ -161,13 +189,54 @@ class FileDropCard(QFrame):
         self._decide(action)
 
     def set_result(self, text: str) -> None:
-        """把处理结果写回卡片（人话，不是异常）。"""
+        """把处理结果写回卡片（人话，不是异常）。选页那一格不藏：登记了之后照样能改。"""
         for b in self._buttons:
             b.hide()
         done = QLabel(text)
         done.setObjectName("fileDropInfo")
         done.setWordWrap(True)
         self.layout().addWidget(done)
+
+    def pages(self) -> list[int] | None:
+        """选了哪几页（从 0 数、照原件先后）；整份 = None。"""
+        return list(self._pages) if self._pages else None
+
+    def set_pages(self, pages) -> None:
+        """只要这几页（None / 全选 = 整份）。真变了才发 `pages_changed`。"""
+        total = self.page_total
+        if total <= 1 or self._pages_btn is None:
+            return
+        want = tuple(sorted({int(i) for i in (pages or ()) if 0 <= int(i) < total}))
+        new = want if want and len(want) < total else None
+        if new == self._pages:
+            return
+        self._pages = new
+        text = self._pages_text()
+        self._pages_btn.setText(text)
+        data_tip(self._pages_btn, text)
+        self.pages_changed.emit()
+
+    def _pages_text(self) -> str:
+        """那一格上的字（数据：选了哪几页）。同整理页那个框的写法。"""
+        from bll.formats.sheet_pick import pages_text
+
+        if not self._pages:
+            return f"页：全部（{self.page_total} 页）"
+        return f"页：{pages_text(self._pages, self.page_total)}（共 {self.page_total} 页）"
+
+    def _open_pages(self) -> None:
+        """平铺选页的窗。确定了才改；取消什么都不动。"""
+        from PySide6.QtWidgets import QDialog
+
+        from ui.widgets.pdf_pages_dialog import PdfPagesDialog
+
+        dlg = PdfPagesDialog(self._path, selected=self._pages, display_name=Path(self._path).name,
+                             parent=self.window())
+        try:
+            if dlg.exec() == QDialog.DialogCode.Accepted:
+                self.set_pages(dlg.pages())
+        finally:
+            dlg.deleteLater()
 
 
 class FileResultCard(QFrame):
@@ -246,6 +315,16 @@ class FileResultCard(QFrame):
     def _say(self, text: str) -> None:
         self._said.setText(text)
         self._said.show()
+
+
+def _pdf_pages(path: str | Path) -> int:
+    """这份 PDF 几页；数不出来是 0（那就不摆选页那一格）。"""
+    try:
+        from bll.formats.pdf_rotate import page_count
+
+        return int(page_count(path) or 0)
+    except Exception:  # noqa: BLE001 - 数不出页就当没得选，不拦着放文件
+        return 0
 
 
 def _can_parse(fmt: str) -> bool:
