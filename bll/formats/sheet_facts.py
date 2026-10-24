@@ -439,6 +439,90 @@ _LAMINATED_SUFFIX_RE = _re.compile(r"(?:夹胶|夹层)(?:中空)?(?:玻璃)?$")
 _FILM_COLOR_ONLY_RE = _re.compile(r"^\s*(瓷白|乳白|彩色|透明|磨砂|灰色|茶色|蓝色|绿色|白色|黑色)\s*$")
 _FILM_LETTERS = ("PVB", "SGP", "EVA")
 
+#: 层与层之间写成「-」的（「8low*e+8夹胶-12Ar-12钢化夹胶中空」，比对组订单组1 聊天截图；「6-12A-6」）。2026-10-24 用户：
+#: 「所有产品名的格式都是...+...+...，一定是单数个项的相加，所有单数项都要加mm，比如第一项第三项第五项」——层与层之间一律「+」。
+#: 只认「后面紧跟着下一层的厚度」的那一种；「-」前面是膜系号（「QDE11-58」「XETN-0080」）的不归这里（`layer_text`）
+_LAYER_DASH_RE = _re.compile(
+    r"(?<=[^\s.(（+＋/／\-－])\s*[-－]\s*"
+    r"(?=\d+(?:\.\d+)?\s*(?:mm|MM|㎜|毫米|厘)?\s*"
+    r"(?:Ar|AR|ar|PVB|SGP|EVA|[Ll][Oo][Ww]|[A-Za-z](?![A-Za-z])|[一-鿿]|$|[+＋/／]))")
+#: 「-」前面那一截：膜系号这种「几个字母 + 数字」的、或结尾是一串字母而不是一层结尾（Ar、PVB…）的，不当分隔
+_CODE_BEFORE_RE = _re.compile(r"[A-Za-z]{2,}\d+(?:\.\d+)?\s*$")
+_LETTERS_BEFORE_RE = _re.compile(r"([A-Za-z]{2,})\s*$")
+_LAYER_END_LETTERS = {"AR", "PVB", "SGP", "EVA", "LOWE"}
+#: 抄字时「low-e」的横抄成了「*」（订单组1 的单据图片抄回来是「8low*e」）
+_LOW_STAR_RE = _re.compile(r"([Ll][Oo][Ww])\s*[*＊]\s*([Ee])(?![A-Za-z])")
+#: 整个配置末尾的品种字样前面那个钢化程度（「12钢化夹胶中空」「6+12A+6钢化中空」）：说的是整块玻璃、每一片的钢化程度
+#: 「夹中空」是「夹胶中空」的简写（订单组1 那张图有一次抄成「12钢化夹中空」）
+_CATEGORY_TEMPER_RE = _re.compile(r"(弯?半?钢化)(?=(?:(?:夹胶|夹层)(?:中空)?|夹中空|中空)(?:玻璃)?$)")
+#: 原件说明里写着的胶片厚度（「夹胶用2.28胶片」「2.28PVB」「PVB 1.52」）
+_FILM_WORDS = r"(?:胶片|PVB|SGP|EVA)"
+
+
+def layer_text(config: str) -> str:
+    """层与层之间的「-」写成「+」、「low*e」写回「low-e」（括号里的不动）。别的一个字不动。"""
+    text = _LOW_STAR_RE.sub(r"\1-\2", str(config or ""))
+    depth, at = 0, []
+    for ch in text:
+        at.append(depth)
+        if ch in "(（":
+            depth += 1
+        elif ch in ")）":
+            depth = max(0, depth - 1)
+    out, last = [], 0
+    for m in _LAYER_DASH_RE.finditer(text):
+        dash = m.start() + next(k for k, ch in enumerate(m.group()) if ch in "-－")
+        if at[dash]:
+            continue
+        before = text[:m.start()]
+        run = _LETTERS_BEFORE_RE.search(before)
+        if _CODE_BEFORE_RE.search(before) or (run and run.group(1).upper() not in _LAYER_END_LETTERS):
+            continue
+        out.append(text[last:m.start()] + "+")
+        last = m.end()
+    return "".join(out) + text[last:]
+
+
+def _film_said(layer: str, context: str) -> bool:
+    """补上的这一层胶片的厚度，原件说明里写着（数紧挨着「胶片」「PVB」这类字）。"""
+    nums = _NUM_RE.findall(layer)
+    if not nums:
+        return False
+    for n in nums:
+        num = _re.escape(n)
+        said = _re.search(rf"(?<![\d.]){num}(?![\d.])\s*(?:MM|毫米)?\s*厚?\s*的?\s*{_FILM_WORDS}"
+                          rf"|{_FILM_WORDS}\s*(?:厚度?|厚)?\s*[:：]?\s*(?<![\d.]){num}(?![\d.])", context)
+        if not said:
+            return False
+    return True
+
+
+def _is_pane(layer: str) -> bool:
+    return bool(layer.strip()) and not _is_film(layer) and not _SPACER_PART_RE.search(layer)
+
+
+def _added_films(s_layers: list[str], d_layers: list[str], context: str) -> list[int] | None:
+    """改写比原件多出来的那几层：每一层都是原件里两片玻璃挨着、中间没写胶片的地方补上的胶片（「8low-e+8夹胶」两片夹胶），
+    厚度是原件说明里写着的（「夹胶用2.28胶片」）。回改写里这几层的下标；对不上回 None。
+
+    2026-10-24 用户：产品名称「一定是单数个项的相加」——单数项是玻璃、双数项是胶片或中空层，两片玻璃之间缺的那一层
+    只能是胶片。补的那一层要原件写了厚度，程序才收（不编数）。
+    """
+    extra = len(d_layers) - len(s_layers)
+    if extra <= 0:
+        return None
+    out, i, j = [], 0, 0
+    while i < len(s_layers) and j < len(d_layers):
+        if (len(out) < extra and i + 1 < len(s_layers) and _is_pane(s_layers[i]) and _is_pane(s_layers[i + 1])
+                and j + 1 < len(d_layers) and _is_film(d_layers[j + 1]) and _film_said(d_layers[j + 1], context)):
+            out.append(j + 1)
+            i, j = i + 1, j + 2
+            continue
+        i, j = i + 1, j + 1
+    if len(out) != extra or i != len(s_layers) or j != len(d_layers):
+        return None
+    return out
+
 
 def _is_film(layer: str) -> bool:
     """这一层是胶片（写了 PVB / SGP / EVA / 胶片，或只写了胶片的颜色）。"""
@@ -479,9 +563,24 @@ def _config_safe(src: str, dst: str, context: str, *, curved: bool = False, orig
     放开的夹胶简写：末尾「双白玻」「双超白」是两片玻璃的颜色、不算最后一片的工艺；末尾光秃秃的「夹胶」是品种；
     只写了颜色的一层（「瓷白」）是一层胶片，许写成「PVB（瓷白）」（字母 PVB 这时许添）；写成全称时许多出**没有厚度数字**的
     胶片层（瓷白胶片外再配一层「PVB（透明）」，那是厂里的规则写的），玻璃片数与原件写了的那几层胶片一个不变。
+
+    2026-10-24 用户：「所有产品名的格式都是...+...+...，一定是单数个项的相加，所有单数项都要加mm」（比对组订单组1
+    「8low*e+8夹胶-12Ar-12钢化夹胶中空」，员工写「8mm超白Low-e钢化+2.28PVB+8mm超白钢化+12Ar暖边+12mm超白钢化」）放开的：
+    - 层与层之间的「-」当「+」、「low*e」当「low-e」（`layer_text`，两边都先过一遍）；
+    - 原件两片玻璃挨着、中间没写胶片的（夹胶简写），许补一层胶片，**厚度要原件说明里写着**（「夹胶用2.28胶片」，
+      `_added_films` / `_film_said`），补了这一层，那一片上的「夹胶」二字许不写；
+    - 末尾「钢化夹胶中空」「钢化中空」这类品种字样前面的钢化程度说的是每一片：没写的那几片许写成它，一片都不写不收；
+    - 原件说明写了暖边（「暖边条」），中空层许添「暖边」。
     """
-    s, d = _norm_config(src), _norm_config(dst)
+    s, d = _norm_config(layer_text(src)), _norm_config(layer_text(dst))
     ctx = _norm_config(context)
+    # 末尾「钢化夹胶中空」这类品种字样前面的钢化程度说的是每一片（2026-10-24 订单组1「8low*e+8夹胶-12Ar-12钢化夹胶中空」，
+    # 员工三片都写钢化）：没写钢化程度的那几片许写成它
+    cat_temper = ""
+    m = _CATEGORY_TEMPER_RE.search(s)
+    if m:
+        cat_temper = _temper(m.group(1))
+        s = s[:m.start()] + s[m.end():]
     # 括号里新添的字要在原件里找得到：`src` 是程序写好的那一份时（`canonical_config`），它里头的「钢化」是程序按本厂缺省
     # 补的，不算原件上的字——认字看调用方给的原文（`original`）
     s_said = _norm_config(original) if original else s
@@ -498,12 +597,20 @@ def _config_safe(src: str, dst: str, context: str, *, curved: bool = False, orig
         both_color = "超白" if m.group(1) == "超白" else "白玻"
         s = s[:m.start()]
     s, d = _LAMINATED_SUFFIX_RE.sub("", s), _LAMINATED_SUFFIX_RE.sub("", d)
-    if _NUM_RE.findall(s) != _NUM_RE.findall(d):
-        return "改了数字"
     s_layers, d_layers = _SEP_RE.split(s), _SEP_RE.split(d)
+    d_has_film = any(_is_film(x) for x in d_layers)
+    extra_films: list[str] = []
+    # 两片夹胶中间补的那一层胶片（厚度原件写着）不算改了数字、改了层数（2026-10-24，`_added_films`）
+    added = _added_films(s_layers, d_layers, ctx) if lam_words else None
+    if added:
+        extra_films = [d_layers[k] for k in added]
+        d_layers = [x for k, x in enumerate(d_layers) if k not in added]
+    if _NUM_RE.findall(s) != _NUM_RE.findall("+".join(d_layers)):
+        return "改了数字"
     s_film_i = [i for i, x in enumerate(s_layers) if _is_film(x)]
     shorthand = lam_words or any(_FILM_COLOR_ONLY_RE.match(s_layers[i]) for i in s_film_i)
-    extra_films: list[str] = []
+    if cat_temper and not any(_temper(x) for x in d_layers):
+        return "改了钢化程度"
     if len(s_layers) == len(d_layers):
         pairs = [(i, a, b) for i, (a, b) in enumerate(zip(s_layers, d_layers))]
     else:
@@ -523,7 +630,8 @@ def _config_safe(src: str, dst: str, context: str, *, curved: bool = False, orig
     if both_color:
         s_colors.add(both_color)
     for i, a, b in pairs:
-        if _temper(a) != _temper(b) and not (not _temper(a) and _temper(b) == _partner_temper(s_layers, i)):
+        if _temper(a) != _temper(b) and not (not _temper(a) and _temper(b) in (_partner_temper(s_layers, i), cat_temper)
+                                              and _temper(b)):
             return "改了钢化程度"
         ca, cb = _color(a), _color(b)
         if ca and ca != cb:
@@ -539,6 +647,10 @@ def _config_safe(src: str, dst: str, context: str, *, curved: bool = False, orig
                 continue
             if mark == "结" and mark in b and "结构胶" in ctx:
                 continue
+            if mark == "暖边" and mark in b and "暖边" in ctx:
+                continue                # 原件说明里写了暖边条（订单组1「暖边条 Lowe台玻80」），员工写进中空层
+            if mark in ("夹胶", "夹层") and mark in a and mark not in b and (d_has_film or extra_films):
+                continue                # 「8夹胶」写成全称时补了胶片层，「夹胶」二字不再写
             return "改了弯、均质、间隔条这类工艺"
         if any(mark in a for mark in _LOWE_MARKS) != any(mark in b for mark in _LOWE_MARKS):
             return "改了镀膜"
@@ -573,8 +685,14 @@ _STRUCT_NEG_RE = _re.compile(r"(?:不用|不打|没有|无|不加|不要)\s*结�
 _CLEAR_FILM_RE = _re.compile(r"透明\s*(?:PVB|SGP|EVA)|(?:PVB|SGP|EVA)\s*透明|透明胶片", _re.I)
 
 
+#: 中空层开头（「12Ar」「16A」，后面可以已经带着「(结)」）；原件说明写了暖边条的，「暖边」接在它后面、「(结)」前面
+#: （规则「玻璃配置写全称」的格式「24Ar暖边(结)」；2026-10-24 订单组1 原件「暖边条」，员工写「12Ar暖边」）
+_SPACER_HEAD_RE = _re.compile(r"^\s*\d+(?:\.\d+)?\s*(?:Ar|AR|ar|A)(?![A-Za-z])")
+_WARM_NEG_RE = _re.compile(r"(?:不用|不要|不做|没有|无)\s*暖边")
+
+
 def source_marks(config: str, context: str) -> tuple[str, list[str]]:
-    """按原件补「(结)」「(透明)」。回 (补过的配置, 补了什么)。原件没写、或写明了不用的一个字不加。"""
+    """按原件补「(结)」「(透明)」「暖边」。回 (补过的配置, 补了什么)。原件没写、或写明了不用的一个字不加。"""
     text = str(config or "")
     ctx = str(context or "")
     if not text or not ctx:
@@ -583,9 +701,14 @@ def source_marks(config: str, context: str) -> tuple[str, list[str]]:
     layers = _re.split(r"([+/])", text)
     want_struct = "结构胶" in ctx and not _STRUCT_NEG_RE.search(ctx)
     want_clear = bool(_CLEAR_FILM_RE.search(ctx))
+    want_warm = "暖边" in ctx and not _WARM_NEG_RE.search(ctx)
     for i, layer in enumerate(layers):
         if layer in ("+", "/"):
             continue
+        head = _SPACER_HEAD_RE.match(layer)
+        if want_warm and head and not any(w in layer for w in ("暖边", "铝", "间隔条")):
+            layer = layers[i] = layer[:head.end()] + "暖边" + layer[head.end():]
+            notes.append("暖边")
         if want_struct and "结" not in layer and _SPACER_LAYER_RE.match(layer):
             layers[i] = layer.rstrip() + "(结)" + layer[len(layer.rstrip()):]
             notes.append("(结)")
@@ -604,7 +727,7 @@ _ALL_COLOR_RE = _re.compile(r"\s*[(（]?\s*全\s*(超白|白玻|普白|白)\s*[)
 _GLASS_HEAD_RE = _re.compile(r"^(\s*)(\d+(?:\.\d+)?)\s*(mm|MM|㎜|毫米|厘)?(?=$|[^A-Za-z]|[Ll][Oo][Ww])")
 _SPACER_PART_RE = _re.compile(r"^\s*\d+(?:\.\d+)?\s*(?:Ar|AR|ar|A)(?![A-Za-z])|暖边|铝条|间隔条|铝框")
 _GLASS_COLOR_RE = _re.compile(r"超白|白玻|普白|浮法白|茶|灰|蓝|绿|欧|金|黑|C(?![A-Za-z])")
-#: 一片里另用「-」「*」「×」连着写了几层的（比对组订单组1「〈厚〉夹胶-〈厚〉Ar-〈厚〉钢化夹胶中空」）
+#: 一片里另用「-」「*」「×」连着写的、`layer_text` 没换成「+」的（「10*2」这类；2026-10-24 起层与层之间的「-」先换成「+」）
 _OTHER_SEP_RE = _re.compile(r"\d\s*[-－*×xX]\s*\d|[-－]\s*\d+(?:\.\d+)?\s*(?:Ar|AR|A)(?![A-Za-z])")
 #: 原件明说不钢化的（「不钢化」「浮法」「退火」）：本厂缺省的钢化程度不补
 _TEMPER_NEG_RE = _re.compile(r"不\s*钢|非\s*钢|无需\s*钢|免\s*钢|浮法|退火")
@@ -662,7 +785,23 @@ def _seps_top(text: str) -> list[str]:
     return out
 
 
-def canonical_config(config: str, context: str = "", *, temper: str = "", film_color: str = "") -> tuple[str, list[str]]:
+#: 整个配置末尾「〈钢化程度〉〈夹胶 / 中空〉」这种品种字样（「12钢化夹胶中空」）：钢化程度说的是每一片，品种字样不另成一项
+_CATEGORY_TAIL_RE = _re.compile(r"(弯?半?钢化)((?:(?:夹胶|夹层)(?:中空)?|夹中空|中空)(?:玻璃)?)\s*$")
+
+
+def category_temper(config: str) -> str:
+    """配置末尾品种字样前面的钢化程度（「…+12钢化夹胶中空」回「钢化」）；没有回空串。"""
+    m = _CATEGORY_TAIL_RE.search(layer_text(str(config or "")))
+    if not m:
+        return ""
+    parts = _split_top(layer_text(str(config or "")))
+    last = parts[-1] if parts else ""
+    # 只认「最后一项是一片玻璃 + 这串字样」：「6+12A+6钢化中空」「…+12钢化夹胶中空」；整串只有品种字样的不算
+    return m.group(1) if len(parts) > 1 and _GLASS_HEAD_RE.match(last) else ""
+
+
+def canonical_config(config: str, context: str = "", *, temper: str = "", film_color: str = "",
+                     pane_temper: str = "") -> tuple[str, list[str]]:
     """产品名称（玻璃配置）里**程序写得准**的那几样，由程序写（2026-10-23 用户：「为什么过了这么久还是做不到
     每次在产品名字里补上 mm」）。回 (写好的配置, 按本厂缺省补了什么)。
 
@@ -677,9 +816,13 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
     - 本厂「AI 规矩」里「产品名称没写时」那两条程序规则（`program.config_defaults`，每家厂自己能看、能改、能关）：
       夹胶 / 中空玻璃**一片都没写**钢化程度、原件也没说不钢化的，每一片写 `temper`；胶片没写颜色、原件也没说是什么颜色的，
       括号里写 `film_color`。2026-10-23 用户：放在本厂资料里「换了一个厂规则换了但这个没法换了」，所以放进规则库。
-    数字、层数、片与片的先后、分隔符、括号里原有的字一个不动。认不出是哪一片的（不以数字开头）原样留着。
+    - 层与层之间写成「-」的写成「+」、抄成「low*e」的写回「low-e」（`layer_text`）。2026-10-24 用户：「所有产品名的
+      格式都是...+...+...，一定是单数个项的相加，所有单数项都要加mm，比如第一项第三项第五项」——单数项是玻璃、
+      双数项是胶片或中空层；下面补 mm 的正是认成玻璃的那几项。两片玻璃挨着、缺了中间那层胶片的（「8low*e+8夹胶」），
+      程序不补（胶片厚度、种类不由程序猜），交给规则与模型的改写，那道闸收得下原件写了厚度的那一层（`_added_films`）。
+    数字、层数、片与片的先后、括号里原有的字一个不动。认不出是哪一片的（不以数字开头）原样留着。
     """
-    text = str(config or "").strip()
+    text = layer_text(str(config or "").strip())
     if not text:
         return text, []
     notes: list[str] = []
@@ -688,11 +831,16 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
     if m and m.start() > 0:
         all_color = "超白" if m.group(1) == "超白" else "白玻"
         text = text[:m.start()].rstrip()
+    # 末尾「钢化夹胶中空」这种品种字样：钢化程度写进没写的每一片，品种字样拿掉（2026-10-24 订单组1，员工三片都写钢化）
+    cat = category_temper(text)
+    if cat:
+        text = text[:_CATEGORY_TAIL_RE.search(text).start(2)].rstrip()
+        pane_temper = pane_temper or cat
     parts, seps = _split_top(text), _seps_top(text)
     kinds = []
     for p in parts:
         if _OTHER_SEP_RE.search(p):
-            kinds.append("other")         # 「6夹胶-12Ar-6钢化夹胶中空」这种用「-」「*」连着写的一整串：程序认不出哪一片，不动
+            kinds.append("other")         # 「10*2」这种用「*」「×」连着写的一整串：程序认不出哪一片，不动
         elif _is_film(p):
             kinds.append("film")
         elif _SPACER_PART_RE.search(p):
@@ -702,9 +850,9 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
         else:
             kinds.append("other")
     if "other" in kinds:
-        # 有一片是程序认不出的写法（「6C双银Low-E钢」「5G」「6夹胶-12Ar-6钢化」）：整串不动——只改一半，一组里一片写了 mm、
+        # 有一片是程序认不出的写法（「6C双银Low-E钢」「5G」「10*2」）：整串不动——只改一半，一组里一片写了 mm、
         # 一片没写，比不改还难看。这种交给规则与模型的改写（`apply_config_names` 那道闸照旧）
-        return str(config or "").strip(), []
+        return layer_text(str(config or "").strip()), []
     out = list(parts)
     for i, (p, kind) in enumerate(zip(parts, kinds)):
         if kind != "glass":
@@ -715,6 +863,9 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
         layer = f"{lead}{num}mm{color}{rest}"
         if layer.endswith("钢") and layer.count("钢") == 1:
             layer += "化"
+        if pane_temper and "钢" not in layer:
+            at = layer.find("均质")
+            layer = layer[:at] + pane_temper + layer[at:] if at >= 0 else layer + pane_temper
         out[i] = _coating_before_temper(layer)
     glass_i = [i for i, k in enumerate(kinds) if k == "glass"]
     panes = [i for i, k in enumerate(kinds) if k in ("glass", "other")]
@@ -759,6 +910,9 @@ def _drop_unsupported_parens(dst: str, src: str, context: str) -> tuple[str, lis
         inner = m.group(1)
         if _norm_config(inner) in set(_PAREN_RE.findall(s)):
             return m.group(0)
+        if _norm_config(inner).strip() == "结" and "结构胶" not in ctx:
+            dropped.append(inner)       # 中空层的「(结)」是用结构胶合片：原文里有个「结」字（「结算面积」）不算说了
+            return ""
         for run in _CJK_RUN_RE.findall(_norm_config(inner)):
             if run not in ctx and run not in s:
                 dropped.append(inner)
@@ -766,6 +920,24 @@ def _drop_unsupported_parens(dst: str, src: str, context: str) -> tuple[str, lis
         return m.group(0)
 
     return _ANY_PAREN_RE.sub(keep, dst), dropped
+
+
+def _drop_unsupported_colors(dst: str, src: str) -> tuple[str, list[str]]:
+    """去掉改写里原件配置一片都没写过的玻璃颜色（「超白」「白玻」）。回 (去掉之后的写法, 去掉了哪几个)。"""
+    s = _norm_config(src)
+    said = {c for c in (_color(x) for x in _SEP_RE.split(s)) if c}
+    m = _BOTH_COLOR_RE.search(s)
+    if m:
+        said.add("超白" if m.group(1) == "超白" else "白玻")
+    if _ALL_COLOR_RE.search(str(src or "")):
+        said.add("超白" if "超白" in str(src) else "白玻")
+    dropped: list[str] = []
+    out = str(dst or "")
+    for word in ("超白", "白玻"):
+        if word in out and word not in said:
+            out = out.replace(word, "")
+            dropped.append(word)
+    return out, dropped
 
 
 def apply_config_names(rows: list[dict], answer, *, cfg: dict | None = None,
@@ -815,13 +987,27 @@ def apply_config_names(rows: list[dict], answer, *, cfg: dict | None = None,
         dst = dst.replace(CURVED_MARK, "").strip()
         if not src or not dst or src == dst:
             continue
+        # 原件末尾「钢化夹胶中空」这种品种字样的钢化程度说的是每一片：模型的改写里没写的那几片由程序补上再比
+        # （2026-10-24 订单组1：模型写成「…+8mm+12Ar+12mm钢化」，只有最后一片写了钢化）
+        cat = category_temper(src)
+        if cat:
+            dst = canonical_config(dst, context, pane_temper=cat)[0]
         base = canon(src)
         if _skeleton(src, inserts) != _skeleton(dst, inserts) and dst != base:
             why = vet(src, dst, base, curved)
-            if why.startswith("括号里添了"):
+            # 括号里添了原件没有的（「(透明)」「(结)」）：只去掉那一截再比一次（2026-10-24 订单组1：模型照规则补了 mm、
+            # 胶片层、钢化，又在中空层添了原件没提结构胶的「(结)」，原先整条改写跟着那一截一起丢了）
+            if why.startswith("括号里添了") or why == "改了弯、均质、间隔条这类工艺":
                 dst2, dropped = _drop_unsupported_parens(dst, src, context + said_by_default)
                 if dropped and not vet(src, dst2, base, curved):
                     rejected.append(f"玻璃配置「{dst2}」：括号里原件没有的「{'、'.join(dropped)}」去掉了")
+                    dst, why = dst2, ""
+            elif why == "添了原文里没有的玻璃颜色":
+                # 只去掉原件配置里没有的那个颜色再比一次（2026-10-24 订单组1：模型照规则补对了 mm、胶片层、钢化，
+                # 又给原件没写颜色的两片写了「白玻」）
+                dst2, dropped = _drop_unsupported_colors(dst, layer_text(src))
+                if dropped and not vet(src, dst2, base, curved):
+                    rejected.append(f"玻璃配置「{dst2}」：原件没写的颜色「{'、'.join(dropped)}」去掉了")
                     dst, why = dst2, ""
             if why:
                 rejected.append(f"玻璃配置「{src}」写成「{dst}」{why}，没采用，照原件写成「{base}」")
@@ -844,6 +1030,6 @@ def apply_config_names(rows: list[dict], answer, *, cfg: dict | None = None,
             marked[fixed] = "、".join(dict.fromkeys(added))
             row["product_config"] = fixed
     for fixed, what in marked.items():
-        rejected.append(f"玻璃配置「{fixed}」：原件写了结构胶 / 透明胶片，{what} 由程序补的")
+        rejected.append(f"玻璃配置「{fixed}」：原件写了结构胶 / 透明胶片 / 暖边，{what} 由程序补的")
     rejected.extend(said_defaults)
     return len(used), rejected

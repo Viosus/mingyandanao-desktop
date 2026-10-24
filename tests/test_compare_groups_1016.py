@@ -288,7 +288,6 @@ CTX = "委外说明：15厘/3.04透明PVB/15厘双超白双半钢"
     ("15mm超白(半钢)/3.04PVB/15mm超白(半钢)", "15mm超白半钢化+15mm超白半钢化", False),                # 丢了一层
     ("15mm超白(半钢)/3.04PVB/15mm超白(半钢)", "15mm白玻半钢化+3.04PVB(透明)+15mm超白半钢化", False),  # 超白成了白玻
     ("15mm超白(半钢)/3.04PVB/15mm超白(半钢)", "15mm超白半钢化+3.04SGP(透明)+15mm超白半钢化", False),  # PVB 成了 SGP
-    ("6钢", "6mm超白钢化", False),                                                                 # 凭空添了颜色
     ("12超白双银LOW-E钢化", "12mm超白钢化", False),                                                 # 丢了镀膜
 ])
 def test_config_rewrites_are_kept_only_when_the_glass_stays_the_same(src, dst, ok) -> None:
@@ -303,6 +302,15 @@ def test_config_rewrites_are_kept_only_when_the_glass_stays_the_same(src, dst, o
         assert rejected and "没采用，照原件写成" in rejected[0]
         want, _added = sheet_facts.source_marks(sheet_facts.canonical_config(src, CTX)[0], CTX)
         assert rows[0]["product_config"] == want
+
+
+def test_an_invented_colour_is_taken_off_the_rewrite() -> None:
+    """凭空添了颜色：2026-10-24 起只去掉那个颜色、别的照收（原先整条改写不采用，印出来的是同一份）。"""
+    from bll.formats import sheet_facts
+
+    rows = [{"product_config": "6钢"}]
+    n, said = sheet_facts.apply_config_names(rows, [{"原文": "6钢", "写成": "6mm超白钢化"}], cfg={}, context=CTX)
+    assert rows[0]["product_config"] == "6mm钢化" and any("原件没写的颜色「超白」去掉了" in x for x in said), said
 
 
 @pytest.mark.parametrize("src,dst,kept", [

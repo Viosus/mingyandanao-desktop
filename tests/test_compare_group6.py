@@ -235,7 +235,7 @@ def test_apply_config_names_adds_the_marks_even_when_the_model_changed_nothing()
     rows = [dict(r) for r in rows]
     n, notes = apply_config_names(rows, None, context="用结构胶合片")
     assert n == 0 and [r["product_config"] for r in rows] == ["12mm超白双银Low-E钢化+12Ar(结)+12mm超白钢化"] * 2
-    assert notes == ["玻璃配置「12mm超白双银Low-E钢化+12Ar(结)+12mm超白钢化」：原件写了结构胶 / 透明胶片，(结) 由程序补的"]
+    assert notes == ["玻璃配置「12mm超白双银Low-E钢化+12Ar(结)+12mm超白钢化」：原件写了结构胶 / 透明胶片 / 暖边，(结) 由程序补的"]
     rows = [{"product_config": "12钢化(超白双银XDTN0080Low-E)+12Ar+12超白钢化中空玻璃"}]
     n, notes = apply_config_names(rows, [{"原文": "12钢化(超白双银XDTN0080Low-E)+12Ar+12超白钢化中空玻璃",
                                            "写成": "12mm超白双银Low-E钢化+12Ar+12mm超白钢化"}],

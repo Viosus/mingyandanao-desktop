@@ -217,8 +217,14 @@ def _in_source(value, source_text: str) -> bool:
 
 
 def config_skeleton(text: str, words) -> tuple:
-    """产品名称的骨架：里面的数字（按出现的先后）+ 改了就是另一种玻璃的那几个字（一组只记一个）。"""
-    plain = unicodedata.normalize("NFKC", str(text or "")).casefold()
+    """产品名称的骨架：里面的数字（按出现的先后）+ 改了就是另一种玻璃的那几个字（一组只记一个）。
+
+    先过 `sheet_facts.layer_text`：层与层之间写「-」还是「+」、「low-e」抄成「low*e」不算两遍不一样（2026-10-24 订单组1：
+    同一张图两次抄成「8low*e+8夹胶-12Ar-12…」「8low-e-8夹胶-12Ar+12…」，原先因为少认出一个「Low-E」被当成两种玻璃去问人）。
+    """
+    from bll.formats.sheet_facts import layer_text
+
+    plain = unicodedata.normalize("NFKC", layer_text(str(text or ""))).casefold()
     nums = tuple(float(n) for n in re.findall(r"\d+(?:\.\d+)?", plain))
     marks = set()
     for entry in words or ():
