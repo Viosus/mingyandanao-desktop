@@ -80,7 +80,7 @@ def test_order_no_is_the_only_number_and_flows_to_summary_and_log(monkeypatch, t
     page.enter_folder(oid)
     assert "订单号：JX260907009" in page._summary.text()  # noqa: SLF001
     assert page._log_table.rowCount() >= 1  # noqa: SLF001
-    assert "填订单号" in page._log_table.item(0, 2).text()  # noqa: SLF001
+    assert "改订单号" in page._log_table.item(0, 2).text()  # noqa: SLF001 - 原来有号，这一下是改号
     assert "形态" in page.rename_current_order("S2026-001")      # 单据号那种 S 打头的不是订单号
 
 

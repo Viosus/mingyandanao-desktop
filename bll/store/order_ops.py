@@ -136,13 +136,30 @@ def order_no_of_files(conn: sqlite3.Connection, ids) -> str:
     oids = set()
     for fid in clean:
         try:
-            row = conn.execute("SELECT order_id FROM files WHERE id = ?", (int(fid),)).fetchone()
+            owners = _orders_of_file(conn, int(fid))
         except (TypeError, ValueError):
             return ""
-        oids.add(row["order_id"] if row is not None else None)
-    if len(oids) != 1 or None in oids:
+        if len(owners) != 1:
+            return ""                # 哪一单都不挂、或经任务单挂进了几单（ERP 导出的多单任务单）：认不出
+        oids |= owners
+    if len(oids) != 1:
         return ""
     return order_no_of(conn, next(iter(oids)))
+
+
+def _orders_of_file(conn: sqlite3.Connection, fid: int) -> set:
+    """一份文件挂在哪几单名下：`files.order_id`，再加上它解析出的任务单 / 料单 / 合同挂着的那几单
+    （文件夹里按这几路一起列，`customer_overview.order_file_rows`；只经任务单挂进一单的文件也是那一单的，2026-10-23 放行审复核）。"""
+    out = set()
+    row = conn.execute("SELECT order_id FROM files WHERE id = ?", (fid,)).fetchone()
+    if row is not None and row["order_id"] is not None:
+        out.add(int(row["order_id"]))
+    for sql in ("SELECT DISTINCT order_id FROM task_sheets WHERE file_id = ? AND order_id IS NOT NULL",
+                "SELECT DISTINCT order_id FROM material_lists WHERE file_id = ? AND order_id IS NOT NULL",
+                "SELECT DISTINCT order_id FROM contracts WHERE (file_id = ? OR scan_file_id = ?) AND order_id IS NOT NULL"):
+        params = (fid, fid) if sql.count("?") == 2 else (fid,)
+        out |= {int(r["order_id"]) for r in conn.execute(sql, params)}
+    return out
 
 
 def order_said_of(conn: sqlite3.Connection, order_id) -> str:
@@ -171,12 +188,17 @@ def find_order(conn: sqlite3.Connection, order_no: str) -> dict | None:
 
 
 def _legacy_holder(conn: sqlite3.Connection, no: str) -> dict | None:
-    """`order_no` 还空着、老列里却写着这个 JX 号的那一单：老合同号那一格优先，其次记过的 ERP 号。"""
+    """`order_no` 还空着、老列里却写着这个 JX 号的那一单：老合同号那一格优先，其次记过的 ERP 号。
+
+    与迁移（`order_no_move`）同一个认法：折过再比——1.5.0 手填允许小写、带分单序（`jx260801201`、`JX260801202.1`），
+    逐字比认不出就又另立一单（2026-10-23 放行审复核）。"""
     for col in ("contract_no", "external_order_no"):
-        row = conn.execute(f"SELECT * FROM orders WHERE order_no = '' AND {col} = ? ORDER BY id LIMIT 1",
-                           (no,)).fetchone()
-        if row is not None:
-            return dict(row)
+        rows = conn.execute(
+            f"SELECT * FROM orders WHERE order_no = '' AND (UPPER(TRIM({col})) = ? OR UPPER(TRIM({col})) LIKE ?)"
+            " ORDER BY id", (no, no + ".%")).fetchall()
+        for row in rows:
+            if normalize_order_no(row[col]) == no:
+                return dict(row)
     return None
 
 
@@ -198,6 +220,12 @@ def _mirror_contract_no(conn: sqlite3.Connection, order_id: int, new_no: str, ol
         if row is None:
             return
         cur = str(row["contract_no"] or "").strip()
+        if old_no and old_no != new_no:
+            # 旧号从老的 ERP 号一格里也拿掉（2026-10-23 放行审复核）：1.5.0 采用的单两格都写着号，只清合同号那一格的话，
+            # 这一单又成了「号写在老列里、订单号空着」的样子——`_legacy_holder` 认它，人清掉的号挪不到别的单上，
+            # 再导一次任务单还被认领回来
+            conn.execute("UPDATE orders SET external_order_no = '' WHERE id = ? AND external_order_no = ?",
+                         (int(order_id), old_no))
         if not new_no:
             if old_no and cur == old_no:
                 conn.execute("UPDATE orders SET contract_no = '' WHERE id = ?", (int(order_id),))

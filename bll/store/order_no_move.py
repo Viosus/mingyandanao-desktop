@@ -5,7 +5,9 @@
 用户 2026-10-23：「把现有结构里的合同号和任务单号都弃用，只用订单号，也就是 JX 开头的 ERP 系统里的唯一号」。
 订单表从此多一列 `order_no`，老的 `contract_no`（混着 JX 采用号、LS 临时号、纸面合同号）、`external_order_no`
 （采用的 JX 号）、`doc_no`（S 打头的单据号）、`task_sheets.task_no`（`JX…​.分单序`）一律不再当号用。
-老库里这一单的 JX 号原先散在三处，这里**只读**它们认出来，填进新列；**老列一个字都不改**（还没升级的客户端在读）。
+老库里这一单的 JX 号原先散在三处，这里**只读**它们认出来，填进新列。老列只动一处：过渡期还没升级的 1.5.0 按
+`contract_no` 认单，那一格是空的或 LS 临时号时跟着写成认出的号（`order_ops._mirror_contract_no`，与人填号同一份；
+纸面合同号、别的单已经占着这个号的不动，2026-10-23 放行审复核）。
 
 认法（只认 JX 形态，`order_ops.is_order_no`，形态在 config/app.yaml 的 order_no.external_pattern）
 ------------------------------------------------------------------------------------------------
@@ -115,6 +117,7 @@ def plan(conn) -> MovePlan:
 def apply(conn, the_plan: MovePlan, *, commit: bool = True) -> int:
     """照计划填。只填还空着的单（两次之间别处填过的不动）。每填一单记一笔变更日志。返回真填上的单数。"""
     from bll.store import changelog
+    from bll.store.order_ops import _mirror_contract_no  # noqa: PLC2701 - 过渡期镜像只此一份
 
     n = 0
     for oid, no, how in the_plan.assign:
@@ -123,6 +126,8 @@ def apply(conn, the_plan: MovePlan, *, commit: bool = True) -> int:
             n += 1
             changelog.record(conn, action="migrate_order_no", entity_kind="order", entity_id=int(oid),
                              order_id=int(oid), field="订单号", new=no, note=f"从{how}认出来的", commit=False)
+            # 过渡期还没升级的 1.5.0 按 contract_no 认单：那一格是 LS 号、空的，跟着写成这个号（2026-10-23 放行审复核）
+            _mirror_contract_no(conn, int(oid), no)
     if commit:
         conn.commit()
     return n

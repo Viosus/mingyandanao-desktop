@@ -2652,6 +2652,7 @@
   ⓕ 小件：查重提示括号里说撞上的是哪家哪个项目（不再重复号）；新建一单没给号时更改记录不再写「（空） 改成 未提供」，改号 / 清号叫「改订单号」「清订单号」；
   `order_rename` 的确认卡先核形态（`precheck_order_rename`）；改号搬老归档目录只搬确实是这一单的（目录按「客户/项目/号」认，原先会搬走别的单的）；
   几百个号的结果句只列前三个。测试 `tests/test_order_no_release_fixes.py`。
+  复核又修的：认领与迁移同一个认法（折过大小写、空白、`.n` 再比，1.5.0 手填过小写与带分单序的）；清号 / 改号时 `external_order_no` 正是旧号的也清掉（不然人清掉的号又被认领回去）；迁移填号也写进老的合同号一格；`order_no_of_files` 按文件夹那五路认（只经任务单挂进一单的文件也算那一单的）；更改记录「动作」那一列也分填 / 改 / 清。
   测试 `tests/test_order_no_only.py`、`tests/test_order_ops.py`、`tests/test_changelog_and_order_no.py`（原 test_changelog_and_doc_no）；
   `tests/test_order_no_concurrency.py`（LS 发号锁）删了，删掉的名字钉在 `tests/test_wave5_dead_code_gone.py`。
   做法：核心（库、order_ops、stores、importer、检索、卡片、readout、迁移工具）我自己改，其余按目录分给四个子代理并行（AI 层 / 整理与导出 /

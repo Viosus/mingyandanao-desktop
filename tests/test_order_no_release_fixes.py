@@ -291,3 +291,71 @@ def test_a_long_list_of_numbers_is_cut_short():
     said = _some_nos(nos)
     assert said.endswith("共 278 个") and len(said) < 60
     assert _some_nos(nos[:2]) == "、".join(nos[:2])
+
+
+# ---------------------------------------------------------------- 复核（同日第二轮）：修补自己带进来的
+
+def test_a_cleared_number_can_move_to_another_order_and_is_not_claimed_back():
+    """1.5.0 采用的单两格老列都写着号：人清掉之后，号要能挪到别的单上，再导任务单也不认领回来。"""
+    conn = db.connect(":memory:")
+    a = _old_client_order(conn, contract_no="JX260801001", external="JX260801001", customer="客户JX", project="P1")
+    order_ops.adopt_order(conn, "JX260801001", customer="客户JX")       # 认领上
+    conn.commit()
+    assert _row(conn, a)["order_no"] == "JX260801001"
+    order_ops.set_order_no(conn, a, "")                                     # 人发现填错了，清掉
+    assert _row(conn, a)["external_order_no"] == "" and _row(conn, a)["contract_no"] == ""
+    b, _ = order_ops.create_order(conn, customer="客户JX", project_name="P2")
+    assert "已填上" in order_ops.set_order_no(conn, b, "JX260801001")     # 挪到 B 上
+    oid, created = order_ops.adopt_order(conn, "JX260801001.3", customer="客户JX")
+    conn.commit()
+    assert (oid, created) == (b, False)
+    assert _row(conn, a)["order_no"] == "", "清掉的号没被认领回 A"
+
+
+def test_claiming_folds_the_old_number_like_the_migration_does():
+    conn = db.connect(":memory:")
+    low = _old_client_order(conn, contract_no="jx260801201")
+    split = _old_client_order(conn, contract_no="JX260801202.1")
+    assert order_ops.find_order(conn, "JX260801201")["id"] == low
+    assert order_ops.find_order(conn, "JX260801202")["id"] == split
+    _old_client_order(conn, contract_no="JX2608012030")                  # 长一位的不算
+    assert order_ops.find_order(conn, "JX260801203") is None
+
+
+def test_the_migration_also_writes_the_number_where_old_clients_look():
+    from bll.store import order_no_move
+
+    conn = db.connect(":memory:")
+    oid = _old_client_order(conn, contract_no="LS261024002", external="JX260801002")
+    n = order_no_move.apply(conn, order_no_move.plan(conn))
+    assert n == 1
+    assert _row(conn, oid)["order_no"] == "JX260801002"
+    assert _row(conn, oid)["contract_no"] == "JX260801002", "1.5.0 按 contract_no 认得出它"
+
+
+def test_a_file_attached_through_its_task_sheet_belongs_to_that_order():
+    conn = db.connect(":memory:")
+    a, _ = order_ops.create_order(conn, customer="冠鲁", order_no="JX260801090")
+    b, _ = order_ops.create_order(conn, customer="冠鲁", order_no="JX260801091")
+    loose = _file(conn, None, "任务单.pdf")
+    conn.execute("INSERT INTO task_sheets(task_no, file_id, order_id) VALUES(?,?,?)", ("JX260801090.1", loose, a))
+    conn.commit()
+    assert order_ops.order_no_of_files(conn, [loose]) == "JX260801090"
+    conn.execute("INSERT INTO task_sheets(task_no, file_id, order_id) VALUES(?,?,?)", ("JX260801091.1", loose, b))
+    conn.commit()
+    assert order_ops.order_no_of_files(conn, [loose]) == "", "一份任务单挂进了两单：认不出"
+
+
+def test_the_changelog_action_column_says_fill_change_or_clear():
+    conn = db.connect(":memory:")
+    oid, _ = order_ops.create_order(conn, customer="甲")
+    for no in ("JX260801060", "JX260801061", ""):
+        order_ops.set_order_no(conn, oid, no)
+    acts = [r["action_zh"] for r in changelog.list_changes(conn, order_id=oid)]
+    assert {"填订单号", "改订单号", "清订单号"} <= set(acts), acts
+
+
+def test_the_summary_title_of_an_order_without_a_number_reads_once():
+    src = (ROOT / "activity" / "orders_activity.py").read_text(encoding="utf-8")
+    assert '当前单「{who or \'这一单\'}」（订单号未提供）的概况' in src
+    assert "当前单{order_said(order)}的概况" not in src

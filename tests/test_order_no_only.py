@@ -151,8 +151,10 @@ def test_old_single_machine_db_gets_order_numbers_once(tmp_path):
     conn = db.connect(path)              # 补列那一刻搬一次
     got = {int(r["id"]): r["order_no"] for r in conn.execute("SELECT id, order_no FROM orders")}
     assert got == {1: "JX260801001", 2: "JX260801002", 3: "", 4: "JX260801004", 5: "", 6: ""}
-    # 老列一个字都没改（还没升级的客户端在读）
-    assert conn.execute("SELECT contract_no FROM orders WHERE id = 4").fetchone()[0] == "LS260901002"
+    # 过渡期：临时号那一格跟着写成订单号（还没升级的 1.5.0 按 contract_no 认单）；纸面合同号、没认出号的单不动
+    old = {int(r["id"]): r["contract_no"] for r in conn.execute("SELECT id, contract_no FROM orders")}
+    assert old == {1: "JX260801001", 2: "JX260801002", 3: "20260814051-1", 4: "JX260801004",
+                   5: "JX260801005", 6: "LS260901003"}
     # 人后来清掉的号不会被再填回去：列已经在了，就不再搬
     order_ops.set_order_no(conn, 1, "")
     conn.close()

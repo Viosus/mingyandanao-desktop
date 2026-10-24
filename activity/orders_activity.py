@@ -2395,11 +2395,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 f"合同：{counts.get('contracts', 0)} 份　报价：{counts.get('quotes', 0)} 份",
                 f"客户资料文件：{counts.get('files', 0)} 份　导出的订单文书：{counts.get('exports', 0)} 份",
             ]
-            from bll.store.order_ops import order_said
-
             # 没号的单用客户与项目认（原先写成「当前单「未提供」的概况」，2026-10-23 放行审）；有号照旧「当前单「JX…」的概况」
             no = str(order.get("order_no") or "").strip()
-            self._summary_title.setText(f"当前单「{no}」的概况" if no else f"当前单{order_said(order)}的概况")
+            who = " · ".join(x for x in (str(order.get("customer") or "").strip(),
+                                         str(order.get("project_name") or "").strip()) if x)
+            self._summary_title.setText(f"当前单「{no}」的概况" if no
+                                        else f"当前单「{who or '这一单'}」（订单号未提供）的概况")
         else:
             customer = overview.get("customer") if isinstance(overview, dict) else None
             n = len(order_rows)
@@ -3718,7 +3719,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             filled = {**dict(getattr(plan, "factory", {}) or {}), **dict(getattr(plan, "remembered", {}) or {})}
             dlg = MissingInfoDialog(getattr(plan, "title", "") or "加工承揽合同", asks, self.dialog_parent(),
                                     remembered=getattr(plan, "remembered", {}) or {},
-                                    factory=getattr(plan, "factory", {}) or {})
+                                    factory=getattr(plan, "factory", {}) or {},
+                                    choices=getattr(plan, "choices", {}) or {})
             try:
                 if self._exec_dialogs:
                     if dlg.exec() != QDialog.DialogCode.Accepted:

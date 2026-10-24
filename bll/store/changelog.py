@@ -147,23 +147,29 @@ def list_changes(conn: sqlite3.Connection, *, order_id: int | None = None,
     out = []
     for r in conn.execute(sql, params):
         row = dict(r)
-        row["action_zh"] = ACTION_ZH.get(str(row.get("action") or ""), str(row.get("action") or ""))
+        row["action_zh"] = action_zh(row)
         row["entity_zh"] = ENTITY_ZH.get(str(row.get("entity_kind") or ""), str(row.get("entity_kind") or ""))
         row["text"] = describe(row)
         out.append(row)
     return out
 
 
+def action_zh(row: dict) -> str:
+    """一行日志的动作叫法。`set_order_no` 一个动作有填 / 改 / 清三种（2026-10-23 放行审：原先改号、清号也都叫「填订单号」），
+    「动作」那一列与说明那一格同一份。"""
+    action = str(row.get("action") or "")
+    if action == "set_order_no" and str(row.get("old_value") or ""):
+        return "改订单号" if str(row.get("new_value") or "") else "清订单号"
+    return ACTION_ZH.get(action, action)
+
+
 def describe(row: dict) -> str:
     """一行日志 → 中文人话，如「换单号：LS260907001 → JX260907001」。"""
-    action = ACTION_ZH.get(str(row.get("action") or ""), str(row.get("action") or ""))
+    action = action_zh(row)
     field = str(row.get("field") or "")
     old = str(row.get("old_value") or "")
     new = str(row.get("new_value") or "")
     note = str(row.get("note") or "")
-    if str(row.get("action") or "") == "set_order_no" and old:
-        # 同一个动作有填 / 改 / 清三种（2026-10-23 放行审：原先改号、清号也都叫「填订单号」）
-        action = "改订单号" if new else "清订单号"
     bits = [action]
     if field and (old or new):
         bits.append(f"{field}：{old or '（空）'} 改成 {new or '（空）'}")
