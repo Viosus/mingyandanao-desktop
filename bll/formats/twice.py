@@ -134,7 +134,8 @@ class Result:
         return sum(1 for c in self.cells if c.take is not None)
 
     def protected(self) -> set[str]:
-        """清掉的那几格：复查与按记号重分组那两步改不回（同 `ctx.notes_cells` 的写法）。"""
+        """清掉的那几格：复查那一步改不回（同 `ctx.notes_cells` 的写法）。按记号重新分组那一步不受它挡
+        （2026-10-24）：那一步是程序按原文的记号与报价定的，填上了的格就不再问。"""
         out: set[str] = set()
         for c in self.cells:
             if c.take is not None:

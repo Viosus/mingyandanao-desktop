@@ -1408,12 +1408,15 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     if isinstance(obj, dict) and not facts.has_rows and content.text.strip():
         # **底单上的手写记号说明了分组、填出来的却照底单上印的分组**（2026-10-17 比对组组4，1A 之后）：
         # 程序认出来，单拎出来交给模型只改每一行的产品名称与单价，程序核过才收（`mark_regroup` 文件头）。
-        # 排在复查之后：复查看不到这一步改的，也就改不回去
+        # 排在复查之后：复查看不到这一步改的，也就改不回去。
+        # **跑两遍清掉的格不挡这一步**（2026-10-24 第二遍换 kimi-k3 真跑组4 撞到）：两遍正是在带记号的几行上
+        # 分组不一样，清空的产品名称让「带记号的与其余的各是一种」判不成立、整步不做，连两遍都错的那一行也
+        # 没改过来。这一步是程序按原文的记号与报价定的，它填上了的格 `twice.asks_after_build` 就不再问
         from bll.formats import mark_regroup
 
         obj, regrouped = mark_regroup.run(
             obj, source_text=content.text, rules_text=knowledge.rules_text,
-            protected=ctx.notes_cells(obj) | twice_guard, model=_text_model(), thinking=_thinking(),
+            protected=ctx.notes_cells(obj), model=_text_model(), thinking=_thinking(),
             llm_cfg=cfg, should_stop=should_stop)
         out.regroup = regrouped
         out.flags.extend(f for f in regrouped.flags if f not in out.flags)

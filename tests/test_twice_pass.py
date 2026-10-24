@@ -337,6 +337,57 @@ def test_twice_off_asks_the_model_once(monkeypatch):
 
 # ---------------------------------------------------------------- 确认窗
 
+@pytest.mark.twice_pass
+def test_regrouping_by_the_marks_still_runs_over_cells_the_two_runs_disagreed_on(monkeypatch):
+    """两遍在带手写记号的几行上分组不一样（2026-10-24 第二遍换 kimi-k3 真跑组4 撞到的）：清掉的那几格不许把
+    按记号重新分组那一步挡住。原先它们也进了重分组的 `protected`，清空的产品名称让「带记号的与其余的各是一种」
+    判不成立、整步不做，连两遍都填错的那一行也没改过来，最后合同上几行空着、一行印错；第一遍单独跑反倒全对。
+    重分组是程序按原文的记号与报价定的，它填上了的格就不再问。"""
+    from bll.ai.llm_client import ChatResult
+    from bll.formats.ai_form import fill_doc_form
+    from bll.formats.content import Content
+    from tests.test_mark_regroup import GOOD, SOURCE, _reply
+    from tests.test_mark_regroup import _items as regroup_items
+    import bll.ai.llm_client as client
+
+    def fill(rows):
+        return json.dumps({"customer": "某某玻璃制品有限公司", "contract_no": None, "order_date": None,
+                           "delivery_date": None, "requirements": "精磨四边。", "delivery_mode": None,
+                           "items": rows, "extras": [], "total_qty": None, "total_area": None,
+                           "total_amount": None, "deposit": None, "balance": None, "texts": [],
+                           "note": "订货明细"}, ensure_ascii=False)
+
+    first = regroup_items()                            # 照底单上印的分组抄：A-01、A-03 写成了 15mm
+    second = regroup_items()
+    for row in second:
+        if row["glass_no"] == "A-03":                  # 另一遍改对了 A-03，A-01 两遍一样地错
+            row.update(product_config="10mm超白钢化", unit_price="130.00")
+    asked: list = []
+
+    def fake_chat(messages, **kw):
+        text = messages[0]["content"]
+        asked.append(text)
+        if text.startswith("你是填单员。原文是一张"):
+            payload = _reply(GOOD)
+        else:
+            payload = fill(second if threading.current_thread().name.startswith("twice") else first)
+        cb = kw.get("stream_cb")
+        if cb is not None:
+            cb(payload)
+        return ChatResult(content=payload, finish_reason="stop")
+
+    monkeypatch.setattr(client, "chat", fake_chat)
+    content = Content(path="x.pdf", kind="pdf_text", fmt="pdf_text", text=SOURCE, ok=True, note="文字版 PDF，共 1 页")
+    form = fill_doc_form(content, "contract")
+    assert form.ok, form.note
+    assert "items.2.product_config" in form.twice.receipt()["不一样的格"]
+    assert form.regroup is not None and form.regroup.done, "清掉的格不许挡住按记号重新分组"
+    got = [(r["glass_no"], r["product_config"], r["unit_price"]) for r in form.data["items"]]
+    assert got == [("A-01", "10mm超白钢化", 80.0), ("A-03", "10mm超白钢化", 130.0),
+                   ("B-01", "10mm超白钢化", 80.0), ("A-02", "15mm超白钢化", 170.0)]
+    assert not [k for k, _l in form.twice.asks if "items" in k], "重分组填上了的格不再问"
+
+
 def test_the_dialog_offers_the_two_values_but_picks_none():
     import os
 
