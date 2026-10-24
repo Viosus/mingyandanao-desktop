@@ -1335,6 +1335,15 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     if err:
         out.note = err
         return out
+    # **原件表头写明了哪一列是高、哪一列是宽，宽高就照表头摆**（2026-10-24，`size_orient` 文件头）：两遍各自摆正，
+    # 写反了的不再算「两遍不一样」；认准了的那几行复查改不回
+    from bll.formats import size_orient
+
+    oriented: set[int] = set()
+    if isinstance(obj, dict) and not facts.has_rows and content.grids:
+        oriented = size_orient.orient(obj, content.grids, cfg)
+        if second is not None and isinstance(second[0], dict):
+            size_orient.orient(second[0], content.grids, cfg)
     out.raw = obj
     twice_res = None
     if second is not None and isinstance(obj, dict):
@@ -1353,6 +1362,15 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                                                            from_drawing=from_drawing, needs_pickup=needs_pickup),
                                       source_text=content.text + ("\n" + content_b.text if content_b is not None else ""),
                                       items=not facts.has_rows, cfg=cfg)
+            if content.text.strip():
+                # **合议**（2026-10-24，`twice_vote.py`）：不一样又没直接定掉的格，两个模型各看一次对方的答案再挑、
+                # 抄一段原文当依据；两边一致、依据核得上才用，别的照旧问人。整份扫描件直发时没有原文可核，不合议
+                from bll.formats import twice_vote
+
+                twice_vote.run(twice_res, source_a=content.text,
+                               source_b=content_b.text if content_b is not None else "",
+                               rules_text=rules_text, kind_zh=kind_zh, notes=bool(beside_notes), llm_cfg=cfg,
+                               model=_text_model(), thinking=_thinking(), should_stop=should_stop, cfg=cfg)
             twice.settle(obj, twice_res)
         out.raw = obj
     out.twice = twice_res
@@ -1402,7 +1420,8 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                 fill_messages=fill_messages, fill_model=_text_model(), fill_thinking=_thinking(),
                 locked=("delivery_mode",) if from_drawing else (),
                 llm_cfg=cfg, should_stop=should_stop,
-                precedence=ctx.precedence_lines(), protected=ctx.notes_cells(obj) | twice_guard)
+                precedence=ctx.precedence_lines(),
+                protected=ctx.notes_cells(obj) | twice_guard | size_orient.guard(oriented))
             out.review = reviewed       # 只进回执（2026-10-15：复查的结论不上屏）
             out.raw = obj
     if isinstance(obj, dict) and not facts.has_rows and content.text.strip():

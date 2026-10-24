@@ -27,6 +27,10 @@
 （面积、金额、合计、定金余款跟着重算）。
 
 不上屏、不说 AI 怎么干的活（2026-10-15）：只在确认窗里多几问；做了什么只进回执（`转格式记录.log` 的「跑两遍」）。
+**合议**（2026-10-24 用户：「为什么kimi和千问不是合作关系？两次跑完应该两者需要统一意见」，`twice_vote.py`）：
+比完、清空之前，不一样又没直接定掉的那几格交给两个模型各看一次对方的答案再挑一次、逐字抄一段原文当依据；
+两边挑的一样、依据程序核得上才用（或两边都说原文没有、空着），别的照旧问人。
+
 规则学习的试转（`drafts.in_trial`）不跑：那条比的是规则的效果，清掉的格子会被当成规则缺了什么。
 参数在 `formats.yaml` 的 `twice` 段，代码层同缺省（升级机器读不到新增配置段那个坑）。
 """
@@ -52,6 +56,9 @@ DEFAULTS = {
                      "弯", "Ar/氩"],
     # 编号按行号配对的门槛：两遍行数一样、而且这么多行编号一样
     "index_pair_ratio": 0.8,
+    # 合议（`twice_vote`，2026-10-24）：两遍不一样的格，两个模型各看一次对方的答案再定；一次最多合议几格
+    "vote": True,
+    "vote_max_cells": 40,
 }
 
 #: 抬头之外要比的几格（模板上不是空、渲染那边要用的）
@@ -111,6 +118,9 @@ class Cell:
     no: str = ""        # 这一行的编号（第一遍的，归一过）
     occ: int = 0        # 同一个编号的第几行
     item_field: str = ""
+    #: 合议两边都说原文没有（`twice_vote`）：空白原版上的那一格照问、不摆下拉；别的格照旧问、照旧摆
+    #: （不问就是悄悄丢掉一遍写了、核对也留下了的值——电动门的提货方式就这么丢过）
+    agreed_blank: bool = False
 
     @property
     def is_item(self) -> bool:
@@ -129,6 +139,8 @@ class Result:
     #: 最后还要问人的几格（键, 表上的叫法）与每一格的选项；`ai_form._build` 之后由 `asks_after_build` 填
     asks: list = field(default_factory=list)
     choices: dict = field(default_factory=dict)
+    #: 合议的回执（`twice_vote.Report.receipt`）；没合议是 None
+    vote: dict | None = None
 
     def taken(self) -> int:
         return sum(1 for c in self.cells if c.take is not None)
@@ -159,6 +171,7 @@ class Result:
             "问人的格": [k for k, _label in self.asks],
             "两遍行数": [self.rows_a, self.rows_b],
             "没配上的行": self.unmatched,
+            "合议": self.vote,
         }
 
 
@@ -477,7 +490,8 @@ def asks_after_build(res: Result, data: dict, values: dict, blank_keys) -> None:
             continue
         if not cell.is_item:
             if cell.path in blanks:
-                if not str(values.get(cell.path) or "").strip():
+                # 合议两边都说原文没有：本来就会问的这一格照问，只是不摆那个两边都说撑不住的值
+                if not cell.agreed_blank and not str(values.get(cell.path) or "").strip():
                     res.choices[cell.path] = list(cell.choices)
                 continue
             final = data.get(cell.path) if cell.path in data else values.get(cell.path)
