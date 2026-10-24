@@ -1316,8 +1316,8 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
             asked_b = (head + content_b.text + "\n【原文结束】"
                        + restate_tail(cfg, must_titles=must_titles, notes=beside_notes)
                        + marks_tail(content_b.text))
-        obj, err, second = _ask_both(asked, twice_on, cfg=cfg, progress=progress, should_stop=should_stop,
-                                     prompt_b=asked_b)
+        obj, err, second, second_model = _ask_both(asked, twice_on, cfg=cfg, progress=progress,
+                                                   should_stop=should_stop, prompt_b=asked_b)
         fill_messages = _messages(asked, None)
     else:
         # 扫描件：**整份 PDF 交给模型自己 OCR 再填**（2026-09-16 实测比渲染成图 + 视觉准：
@@ -1326,8 +1326,8 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         # 所以这条路上指令本来就在内容之后，近因已经在指令这一边，再重述一遍是白花 token。
         head = head.replace("下面是从一份单据里读出来的全部内容。", "这是一份单据的扫描件。")
         head = head.replace("\n【原文开始】\n", "")
-        obj, err, second = _ask_both(head, twice_on, cfg=cfg, progress=progress, pdf=content.raw_pdf,
-                                     should_stop=should_stop)
+        obj, err, second, second_model = _ask_both(head, twice_on, cfg=cfg, progress=progress,
+                                                   pdf=content.raw_pdf, should_stop=should_stop)
         fill_messages = _messages(head, content.raw_pdf)
     if err and second is not None and not second[1] and not (should_stop is not None and should_stop()):
         # 第一遍没成、另一遍成了：照另一遍往下走（没得比）
@@ -1349,6 +1349,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     if second is not None and isinstance(obj, dict):
         if second[1] or not isinstance(second[0], dict):
             twice_res = twice.Result(why="第二遍没成：" + str(second[1] or "没交回 JSON"))
+            twice_res.model_b, twice_res.model_b_fallback = second_model
         else:
             # 两遍各自先过一遍落地前核对（只要结果、话不要）：核对本来就会清掉的值（项目名称「天津工地」、原文里没有的数）
             # 不算「不一样」、也不摆成选项（2026-10-23 真跑：组1 把「天津工地」摆进了项目名称的下拉）
@@ -1362,6 +1363,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                                                            from_drawing=from_drawing, needs_pickup=needs_pickup),
                                       source_text=content.text + ("\n" + content_b.text if content_b is not None else ""),
                                       items=not facts.has_rows, cfg=cfg)
+            twice_res.model_b, twice_res.model_b_fallback = second_model
             if content.text.strip():
                 # **合议**（2026-10-24，`twice_vote.py`）：不一样又没直接定掉的格，两个模型各看一次对方的答案再挑、
                 # 抄一段原文当依据；两边一致、依据核得上才用，别的照旧问人。整份扫描件直发时没有原文可核，不合议
@@ -1370,7 +1372,8 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                 twice_vote.run(twice_res, source_a=content.text,
                                source_b=content_b.text if content_b is not None else "",
                                rules_text=rules_text, kind_zh=kind_zh, notes=bool(beside_notes), llm_cfg=cfg,
-                               model=_text_model(), thinking=_thinking(), should_stop=should_stop, cfg=cfg)
+                               model=_text_model(), model_b=twice.second_model(cfg), thinking=_thinking(),
+                               should_stop=should_stop, cfg=cfg)
             twice.settle(obj, twice_res)
         out.raw = obj
     out.twice = twice_res
@@ -2328,43 +2331,77 @@ def _date(value) -> str:
 
 def _ask_both(prompt: str, both: bool, *, cfg: dict | None, progress,
               pdf: tuple[str, bytes] | None = None, should_stop=None,
-              prompt_b: str | None = None) -> tuple[dict, str, tuple | None]:
+              prompt_b: str | None = None) -> tuple[dict, str, tuple | None, tuple[str, str]]:
     """填表那一次。`both`（跑两遍比一比，2026-10-23，`twice`）时另起一遍、两遍并着跑，墙上时间不变；
     `prompt_b`：另一遍自己抄的字拼成的提示词（图片、扫描件），不给就是同一份。
-    回 (第一遍的 JSON, 第一遍的错, 另一遍的 (JSON, 错))；不跑两遍时第三格是 None。进度只报第一遍的。"""
+    另一遍用第二个模型（`twice.second_model`，2026-10-24 用户「正式换成kimi吧」）；整份 PDF 直发时照第一遍的模型
+    （kimi-k3 不收 file 段，实测 400）。回 (第一遍的 JSON, 第一遍的错, 另一遍的 (JSON, 错),
+    (另一遍实际用的模型, 第二个模型没成的原因))；不跑两遍时第三格是 None。进度只报第一遍的。"""
     if not both:
         obj, err = _ask(prompt, cfg=cfg, progress=progress, pdf=pdf, should_stop=should_stop)
-        return obj, err, None
+        return obj, err, None, ("", "")
     from concurrent.futures import ThreadPoolExecutor
 
+    from bll.formats import twice
+
+    other = "" if pdf is not None else twice.second_model(cfg)
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="twice") as pool:
-        later = pool.submit(_ask, prompt_b or prompt, cfg=cfg, progress=None, pdf=pdf, should_stop=should_stop)
+        later = pool.submit(_ask_second, prompt_b or prompt, cfg=cfg, pdf=pdf, should_stop=should_stop, model=other)
         obj, err = _ask(prompt, cfg=cfg, progress=progress, pdf=pdf, should_stop=should_stop)
         try:
-            second = later.result()
+            second, used = later.result()
         except Exception as exc:  # noqa: BLE001 - 另一遍出错只是没得比，不该让这一次转换失败
             print(f"[ai_form] 第二遍出错: {exc!r}", file=sys.stderr, flush=True)
-            second = ({}, "第二遍出错了")
-    return obj, err, second
+            second, used = ({}, "第二遍出错了"), (other, "")
+    return obj, err, second, used
+
+
+def _ask_second(prompt: str, *, cfg: dict | None, pdf, should_stop,
+                model: str) -> tuple[tuple[dict, str], tuple[str, str]]:
+    """另一遍。先用第二个模型；它没成（报错、截断、没按格式回答，不算按了停止）就照第一遍的模型重跑这一遍——
+    没得比比慢一点糟。回 ((JSON, 错), (实际用的模型, 第二个模型没成的原因))。"""
+    why = ""
+    if model:
+        got = _ask(prompt, cfg=cfg, progress=None, pdf=pdf, should_stop=should_stop, model=model)
+        if not got[1] or (should_stop is not None and should_stop()):
+            return got, (model, "")
+        why = str(got[1])
+        print(f"[ai_form] 第二遍 {model} 没成，照第一遍的模型重跑：{why}", file=sys.stderr, flush=True)
+    return _ask(prompt, cfg=cfg, progress=None, pdf=pdf, should_stop=should_stop), ("", why)
 
 
 def _transcribe_both(content: Content, *, cfg: dict | None, progress, should_stop=None):
     """图片、扫描件先抄字（`transcribe_first`），跑两遍时两遍各抄一份、并着跑。回 (第一遍的, 另一遍的或 None)。
-    另一遍没抄出字、出了错都只是没得比，回 None。"""
+    另一遍用第二个模型看图（`twice.second_model(vision=True)`），它没抄出字照第一遍的模型再抄一次；
+    还是没抄出字、出了错都只是没得比，回 None。"""
     from concurrent.futures import ThreadPoolExecutor
 
+    from bll.formats import twice
+
+    other_model = twice.second_model(cfg, vision=True)
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="twice") as pool:
-        later = pool.submit(transcribe_first, content, cfg=cfg, progress=None, should_stop=should_stop)
+        later = pool.submit(_transcribe_second, content, cfg=cfg, should_stop=should_stop, model=other_model)
         first, _said = transcribe_first(content, cfg=cfg, should_stop=should_stop,
                                         progress=(lambda n: progress(n)) if progress is not None else None)
         try:
-            other, _said_b = later.result()
+            other = later.result()
         except Exception as exc:  # noqa: BLE001 - 另一遍出错只是没得比
             print(f"[ai_form] 第二遍抄字出错: {exc!r}", file=sys.stderr, flush=True)
             other = None
     if other is not None and (other is content or not str(getattr(other, "text", "") or "").strip()):
         other = None
     return first, other
+
+
+def _transcribe_second(content: Content, *, cfg: dict | None, should_stop, model: str):
+    """另一遍抄字：先用第二个模型，没抄出来（`transcribe_first` 原样交回）照第一遍的模型再抄一次。"""
+    if model:
+        other, _said = transcribe_first(content, cfg=cfg, progress=None, should_stop=should_stop, model=model)
+        if other is not content or (should_stop is not None and should_stop()):
+            return other
+        print(f"[ai_form] 第二遍看图 {model} 没抄出字，照第一遍的模型再抄", file=sys.stderr, flush=True)
+    other, _said = transcribe_first(content, cfg=cfg, progress=None, should_stop=should_stop)
+    return other
 
 
 def _gate_quietly(obj: dict, source_text: str, *, layout, layout_key: str, cfg, rows_by_program: bool) -> dict:
@@ -2424,9 +2461,9 @@ def _messages(prompt: str, pdf: tuple[str, bytes] | None) -> list[dict]:
 
 
 def _ask(prompt: str, *, cfg: dict | None, progress,
-         pdf: tuple[str, bytes] | None = None, should_stop=None) -> tuple[dict, str]:
+         pdf: tuple[str, bytes] | None = None, should_stop=None, model: str = "") -> tuple[dict, str]:
     """问文本模型。`pdf` 非空时把**整份 PDF** 挂上去让平台自己 OCR
-    （走 text 段——vision 段实测拒收 PDF）。"""
+    （走 text 段——vision 段实测拒收 PDF）。`model`：换用的模型名（跑两遍的第二遍），空串 = `_text_model()`。"""
     from bll.ai.llm_client import LlmError, chat, extract_json_object
 
     received: list[str] = []
@@ -2439,7 +2476,7 @@ def _ask(prompt: str, *, cfg: dict | None, progress,
     messages = _messages(prompt, pdf)
     try:
         result = chat(messages, cfg=cfg, json_mode=True,
-                      temperature=0.0, stream_cb=_cb, model=_text_model(),
+                      temperature=0.0, stream_cb=_cb, model=model or _text_model(),
                       thinking=_thinking(), should_stop=should_stop)
     except LlmError as exc:
         return {}, str(exc)

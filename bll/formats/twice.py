@@ -31,6 +31,12 @@
 比完、清空之前，不一样又没直接定掉的那几格交给两个模型各看一次对方的答案再挑一次、逐字抄一段原文当依据；
 两边挑的一样、依据程序核得上才用（或两边都说原文没有、空着），别的照旧问人。
 
+**第二遍换一个模型**（2026-10-24 用户「正式换成kimi吧」，`second_model`，缺省 kimi-k3）：第二遍填表、第二遍看图抄字、
+合议的第二边都用它，只换模型名（百炼上调，数据口径同 `config/llm.example.yaml` 头部那一块）。为什么：千问填两遍常犯一模一样的错
+（组1 宽高全反、组3「肖文」当需方），两遍比不出来；比对组九组各三遍，千问 + kimi 印错 6 → 2、问人 25 → 6。
+三处退回第一遍的模型：那一段不是百炼；整份 PDF 直发（kimi-k3 不收 file 段，实测 400）；kimi 这一次没成（报错、截断、没按格式回答），
+照第一遍的模型重跑那一遍，回执记「第二个模型没成」——没得比比慢一点糟。
+
 规则学习的试转（`drafts.in_trial`）不跑：那条比的是规则的效果，清掉的格子会被当成规则缺了什么。
 参数在 `formats.yaml` 的 `twice` 段，代码层同缺省（升级机器读不到新增配置段那个坑）。
 """
@@ -59,7 +65,13 @@ DEFAULTS = {
     # 合议（`twice_vote`，2026-10-24）：两遍不一样的格，两个模型各看一次对方的答案再定；一次最多合议几格
     "vote": True,
     "vote_max_cells": 40,
+    # 第二遍（填表、看图抄字、合议的第二边）用哪个模型（2026-10-24 用户「正式换成kimi吧」）：百炼上的 kimi-k3，
+    # 只换模型名、base_url 与 key 照 llm.yaml；那一段不是百炼（DeepSeek 直连）就照第一遍的模型。留空 = 两遍同一个模型
+    "second_model": "kimi-k3",
 }
+
+#: 第二个模型只在百炼上有（判主机，同 `bll/ai/web_tools.SEARCH_HOST`）
+SECOND_MODEL_HOST = "dashscope.aliyuncs.com"
 
 #: 抬头之外要比的几格（模板上不是空、渲染那边要用的）
 EXTRA_KEYS = {"delivery_mode": "提货方式", "project_name": "项目名称", "deposit": "预付定金"}
@@ -87,6 +99,31 @@ def settings(cfg: dict | None = None) -> dict:
             if key in out and value is not None:
                 out[key] = value
     return out
+
+
+def second_model(llm_cfg: dict | None = None, *, vision: bool = False, cfg: dict | None = None) -> str:
+    """第二遍用的模型名（`second_model`，缺省 kimi-k3）；空串 = 照第一遍的模型。
+
+    只在要用的那一段（看图抄字是 vision 段、别的是 text 段）的 base_url 是百炼时才给：模型名只能在同一家里换
+    （`llm_client.chat` 的 `model` 只覆盖模型名），DeepSeek 直连没有 kimi-k3。整份 PDF 直发那一支调用方不用它：
+    kimi-k3 不收 file 段（2026-10-24 实测百炼回 400「Supported values are: 'text','image_url','video_url' and 'video'」）。"""
+    name = str(settings(cfg).get("second_model") or "").strip()
+    if not name:
+        return ""
+    try:
+        if llm_cfg is None:
+            from bll.ai.llm_client import load_llm_config
+
+            llm_cfg = load_llm_config()
+        seg = (llm_cfg or {}).get("vision" if vision else "text") or {}   # 同 `llm_client._pick_backend`
+        from urllib.parse import urlparse
+
+        host = (urlparse(str(seg.get("base_url") or "")).hostname or "").lower()
+    except Exception:  # noqa: BLE001 - 读不出配置就照第一遍的模型
+        return ""
+    if host == SECOND_MODEL_HOST or host.endswith("." + SECOND_MODEL_HOST):
+        return name
+    return ""
 
 
 def enabled_for(layout_key: str, cfg: dict | None = None) -> bool:
@@ -141,6 +178,9 @@ class Result:
     choices: dict = field(default_factory=dict)
     #: 合议的回执（`twice_vote.Report.receipt`）；没合议是 None
     vote: dict | None = None
+    #: 第二遍实际用的模型（空串 = 与第一遍同一个）；第二个模型没成、照第一遍的模型重跑了的记 `model_b_fallback`
+    model_b: str = ""
+    model_b_fallback: str = ""
 
     def taken(self) -> int:
         return sum(1 for c in self.cells if c.take is not None)
@@ -172,6 +212,8 @@ class Result:
             "两遍行数": [self.rows_a, self.rows_b],
             "没配上的行": self.unmatched,
             "合议": self.vote,
+            "第二遍的模型": self.model_b,
+            "第二个模型没成": self.model_b_fallback,
         }
 
 

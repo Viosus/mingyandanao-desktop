@@ -538,7 +538,7 @@ def _fake_reading_model(monkeypatch, calls: list) -> None:
             return {"text": _COPIED}, "", False
         return dict(answer), "", False
 
-    def vision_x(prompt, images, *, cfg=None, progress=None, should_stop=None):
+    def vision_x(prompt, images, *, cfg=None, progress=None, should_stop=None, model=""):
         calls.append(("vision", False, len(images), prompt))
         return {"text": _COPIED}, "", False
 

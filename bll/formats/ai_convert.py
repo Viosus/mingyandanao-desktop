@@ -237,8 +237,11 @@ HANDWRITTEN_MARKS = ("手写或画上去的记号也要抄：三角、圆圈、�
 
 def extract_text(content: Content, *, cfg: dict | None = None,
                  progress: Callable[[int], None] | None = None,
-                 should_stop=None) -> AiText:
-    """全文文字。文字版直接给（零 token）；图片 / 没有文字层的页让视觉模型逐字抄录。"""
+                 should_stop=None, model: str = "") -> AiText:
+    """全文文字。文字版直接给（零 token）；图片 / 没有文字层的页让视觉模型逐字抄录。
+
+    `model`：看图抄字那一支换用的模型名（跑两遍的第二遍，`twice.second_model`）；整份 PDF 直发那一支不用它
+    （kimi-k3 不收 file 段）。空串 = 配置里的模型。"""
     out = AiText()
     if not content.ok:
         out.note = content.note
@@ -262,7 +265,7 @@ def extract_text(content: Content, *, cfg: dict | None = None,
         # 两半都要：文件里本来就有的电子文字 + 图上抄下来的字，接起来一并交出去
         # （2026-10-05 起也含「整份扫描 PDF + 临时信息」：PDF 那一半由 qwen 整份读出来）
         got, _said = transcribe_first(content, cfg=cfg, progress=progress,
-                                      should_stop=should_stop)
+                                      should_stop=should_stop, model=model)
         out.text = got.text
         out.method = (got.method or content.method)
         out.needs_review = True
@@ -314,7 +317,7 @@ def extract_text(content: Content, *, cfg: dict | None = None,
             prompt = head + (f"。这是一份多页文件里的第 {start + 1}～{start + len(batch)} 页，按页顺序抄，"
                              f"每页开头写「【第 N 页】」，N 从 {start + 1} 起。")
         obj, err, transient = _ask_vision_x(prompt, batch, cfg=cfg, progress=progress,
-                                            should_stop=should_stop)
+                                            should_stop=should_stop, model=model)
         if err:
             out.note, out.transient = err, transient
             return out
@@ -497,7 +500,7 @@ def _parts_with_transcript(content: Content, text: str) -> list:
 
 def transcribe_first(content: Content, *, cfg: dict | None = None,
                      progress: Callable[[int], None] | None = None,
-                     should_stop=None) -> tuple[Content, str]:
+                     should_stop=None, model: str = "") -> tuple[Content, str]:
     """**只有图的内容，先让视觉模型逐字抄一道**，再把抄出来的文字当正文用。
 
     返回 `(带上文字的 Content, "")`；不是纯图、或抄不出来时原样返回。第二格 2026-10-15 起恒为空串
@@ -533,7 +536,7 @@ def transcribe_first(content: Content, *, cfg: dict | None = None,
 
     shot = copy.copy(content)
     shot.text = ""                       # 让 extract_text 走「看图抄录」/「整份读 PDF」那一支
-    said = extract_text(shot, cfg=cfg, progress=progress, should_stop=should_stop)
+    said = extract_text(shot, cfg=cfg, progress=progress, should_stop=should_stop, model=model)
     if not said.ok or not said.text.strip():
         # 抄不出来就照旧往下走（总比什么都不出强）；为什么没抄出来只进日志（2026-10-15 不再说给人听）
         print(f"[ai_convert] 图上的字没抄出来：{said.note or '没回字'}", file=sys.stderr, flush=True)
@@ -1052,8 +1055,8 @@ def _ask_vision(prompt: str, images: list[bytes], *, cfg: dict | None,
 
 
 def _ask_vision_x(prompt: str, images: list[bytes], *, cfg: dict | None,
-                  progress, should_stop=None) -> tuple[dict | None, str, bool]:
-    """同 `_ask_vision`，多交一格「没成是不是一时的」（见 `AiText.transient`）。"""
+                  progress, should_stop=None, model: str = "") -> tuple[dict | None, str, bool]:
+    """同 `_ask_vision`，多交一格「没成是不是一时的」（见 `AiText.transient`）。`model`：换用的模型名，空串 = vision 段的。"""
     from bll.ai.llm_client import (
         LlmError,
         attach_images,
@@ -1076,7 +1079,7 @@ def _ask_vision_x(prompt: str, images: list[bytes], *, cfg: dict | None,
         uris = [bytes_image_data_uri(b, max_edge=edge, quality=quality) for b in images]
         messages = attach_images([{"role": "user", "content": prompt}], uris)
         result = chat(messages, cfg=cfg, use_vision=True, json_mode=True, temperature=0.0,
-                      stream_cb=_cb, thinking=_thinking(), should_stop=should_stop)
+                      stream_cb=_cb, thinking=_thinking(), should_stop=should_stop, model=model)
     except LlmError as exc:
         return None, str(exc), getattr(exc, "retryable", True)
     if result.stopped:

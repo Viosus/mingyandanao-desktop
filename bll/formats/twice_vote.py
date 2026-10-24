@@ -56,6 +56,8 @@ class Report:
     unsure: int = 0                                  # 有一边定不了
     unverified: int = 0                              # 有一边的依据核不上
     calls_failed: int = 0
+    model_b: str = ""                                # 第二边实际用的模型（空串 = 同第一边）
+    model_b_fallback: bool = False                   # 第二个模型没回来、照第一边的模型再问了
 
     def receipt(self) -> dict:
         return {
@@ -68,6 +70,8 @@ class Report:
             "有一边定不了": self.unsure,
             "依据核不上": self.unverified,
             "没回来的": self.calls_failed,
+            "第二边的模型": self.model_b,
+            "第二个模型没回来": self.model_b_fallback,
         }
 
 
@@ -208,6 +212,18 @@ def _parse(reply) -> dict:
     return out
 
 
+def _ask_b(text: str, *, llm_cfg, model: str, model_b: str, thinking, should_stop, report: Report):
+    """第二边：先问第二个模型，没回来（不算按了停止）照第一边的模型再问一次。"""
+    if model_b and model_b != model:
+        got = _ask(text, llm_cfg=llm_cfg, model=model_b, thinking=thinking, should_stop=should_stop)
+        if got is not None or (should_stop is not None and should_stop()):
+            report.model_b = model_b
+            return got
+        report.model_b_fallback = True
+        print(f"[twice_vote] 第二边 {model_b} 没回来，照第一边的模型再问", file=sys.stderr, flush=True)
+    return _ask(text, llm_cfg=llm_cfg, model=model, thinking=thinking, should_stop=should_stop)
+
+
 def _ask(text: str, *, llm_cfg, model: str, thinking, should_stop):
     from bll.ai.llm_client import LlmError, chat, extract_json_object
 
@@ -224,10 +240,11 @@ def _ask(text: str, *, llm_cfg, model: str, thinking, should_stop):
 
 
 def run(res, *, source_a: str, source_b: str = "", rules_text: str = "", kind_zh: str = "", notes: bool = False,
-        llm_cfg: dict | None = None, model: str = "", thinking=None, should_stop=None,
+        llm_cfg: dict | None = None, model: str = "", model_b: str = "", thinking=None, should_stop=None,
         cfg: dict | None = None) -> Report:
     """合议一次，就地改 `res.cells`（定了的写 `take` / `agreed_blank`），回执记在 `res.vote`。
-    两个模型并着跑：第二个在 `twice` 打头的线程里（同填第二遍那一条线）。"""
+    两个模型并着跑：第二个在 `twice` 打头的线程里（同填第二遍那一条线），用 `model_b`（`twice.second_model`，
+    缺省 kimi-k3；空串 = 同 `model`）；它没回来就照 `model` 再问一次那一边。"""
     from bll.formats.twice import settings
 
     report = Report()
@@ -254,8 +271,8 @@ def run(res, *, source_a: str, source_b: str = "", rules_text: str = "", kind_zh
     from concurrent.futures import ThreadPoolExecutor
 
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="twice_vote") as pool:
-        later = pool.submit(_ask, prompt(qs, reverse=True, **common), llm_cfg=llm_cfg, model=model,
-                            thinking=thinking, should_stop=should_stop)
+        later = pool.submit(_ask_b, prompt(qs, reverse=True, **common), llm_cfg=llm_cfg, model=model,
+                            model_b=model_b, thinking=thinking, should_stop=should_stop, report=report)
         reply_a = _ask(prompt(qs, **common), llm_cfg=llm_cfg, model=model, thinking=thinking,
                        should_stop=should_stop)
         try:
