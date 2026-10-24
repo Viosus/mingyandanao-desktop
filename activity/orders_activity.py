@@ -3719,8 +3719,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             filled = {**dict(getattr(plan, "factory", {}) or {}), **dict(getattr(plan, "remembered", {}) or {})}
             dlg = MissingInfoDialog(getattr(plan, "title", "") or "加工承揽合同", asks, self.dialog_parent(),
                                     remembered=getattr(plan, "remembered", {}) or {},
-                                    factory=getattr(plan, "factory", {}) or {},
-                                    choices=getattr(plan, "choices", {}) or {})
+                                    factory=getattr(plan, "factory", {}) or {})
             try:
                 if self._exec_dialogs:
                     if dlg.exec() != QDialog.DialogCode.Accepted:

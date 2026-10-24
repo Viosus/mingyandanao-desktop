@@ -236,7 +236,11 @@ def move_task_sheets(conn: sqlite3.Connection, task_sheet_ids: list[int],
             return f"没有编号为 {order_id} 的订单。"
         from bll.store.order_ops import order_said
 
-        where = order_said(dict(row))     # 没号的单用客户与项目认（原先丢了项目，2026-10-23 放行审）
+        if str(row["order_no"] or "").strip():
+            # 有号的单照旧「客户 · 订单号」（e12c762 一度只剩号、把客户丢了，全套测试逮到）
+            where = f"「{row['customer'] or '未提供客户'} · {row['order_no']}」"
+        else:
+            where = order_said(dict(row))     # 没号的单用客户与项目认（原先丢了项目，2026-10-23 放行审）
     else:
         where = "「未归属」"
 
