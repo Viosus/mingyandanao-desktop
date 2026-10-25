@@ -14,12 +14,20 @@
 - 读：只读「原始表」（还有人在文件框里勾上的别的表），**「最终表」永远不当原文读**——它里面要是已经有一份整理好的，
   拿给模型就等于把答案递过去；合并格里藏着的重复值由 `table_read.read_grids` 清掉（同一段订单说明在合并区里写了 45 遍，
   不清的话正文三十多万字、在上限处被截掉一大半）。
-- 列：「最终表」里已经有表头 → 就照这一行的列（员工自己定的版式）；没有这张表或它是空的 → 新开一张，列用订货明细版式的列
-  （`templates/明细.xlsx`）。列钉死交给 `ai_convert.to_table`（订货明细那条路：带「订货明细」的规则、数字回查、本厂账号去掉、
-  给了单价就算钱，一样不少）。
+- 列：「最终表」里已经有表头 → 就照这一行的列（员工自己定的版式）；没有这张表或它是空的 → 新开一张，列用随包版式
+  `templates/最终表.xlsx` 的 13 列（2026-10-25，见下一段；没有这份模板才退回订货明细版式 `templates/明细.xlsx` 的列）。
+  列钉死交给 `ai_convert.to_table`（订货明细那条路：带「订货明细」的规则、数字回查、本厂账号去掉、给了单价就算钱，一样不少）。
 - 写：程序写。xlsx 原样打开、xls 先转成 xlsx（`excel.session.convert_xls_to_xlsx`：值、合并格、列宽、字体底色都带，边框不带），
   「最终表」里表头那一行**一个字不动**，表头下面原有的内容整片清掉再从下一行写起；纯数字写成数（前导零的编号照旧是文字）。
   **原件一个字节不动**：产物是一份新文件 `<原名>_最终表_<时间>.xlsx`，落导出目录、登记成转换产物。
+- **版式照 `templates/最终表.xlsx`**（2026-10-25 用户：「读是读出来了，也整理了，但是表的设计完全没有延用。你去看订单明细组1，
+  固定产出文件的设计」）。那份模板由 `tools/make_final_sheet_template.py` 从员工开出来的那张最终表生成：第一行表头、第二行是
+  只带样式的「样式行」（宋体 10、细边框、居中换行、「订单编号：」整列加粗、箱号与片数「0」格式、序号「@」文字、列宽、
+  表头 18 磅 / 数据行 34.55 磅）。`design()` 读它（现场 `<data_root>/templates/` 同名优先，`exports_contract.find_template`），
+  `_fill_final` 照它排：新开 / 空着的最终表整张照它（表头、每列样式、列宽、行高）；留着表头的最终表，表头的字不动，**自己带着
+  边框的格照它自己的**（xlsx 原版有版式），没有边框的（xls 转过来的一律没有）按列名对上模板补字体 / 边框 / 对齐（加粗与字色
+  照它自己的），数据行同样按列名取模板样式、模板里没有的列用通用样式（宋体 10、细边框、居中换行），列宽只补没设过的。
+  为什么能随包发：模板里只有通用列名与样式，没有厂名、单号、客户（`tests/test_packaging.py` 那条护栏扫着）。
 
 2026-10-21 复核修的（`tests/test_final_sheet.py` 末段）：
 - **读哪几张**：文件框里没勾过 = 只读「原始表」（别的表可能是上一次的答案副本「最终表(2)」、辅助表）；勾过 = 勾上的去掉最终表。
@@ -256,11 +264,158 @@ def _write_value(cell, value: str) -> None:
         cell.data_type = "s"            # 模型给的字以等号开头也不当公式
 
 
-def _fill_final(book: Path, out: Path, plan: Plan, headers: list[str], rows: list[list[str]],
-                notes: list[str] | None = None) -> int:
-    """把整理好的行写进「最终表」（没有就新开一张），有提醒就在末尾开一张「整理说明」，另存到 `out`。返回写了几行。"""
+# ---------------------------------------------------------------- 版式（templates/最终表.xlsx，2026-10-25）
+
+#: 随包的「最终表」版式（`tools/make_final_sheet_template.py` 从员工开出来的那张生成）：第一行表头、第二行只带样式的样式行。
+#: 现场要换：把自己那份放进 `<data_root>/templates/`，同名优先（`exports_contract.find_template`）
+FINAL_TEMPLATE = "最终表.xlsx"
+
+
+@dataclass
+class Design:
+    """最终表的版式：表头、每一列的表头样式与数据行样式、列宽、行高。样式元组 = (font, border, fill, alignment, number_format)。"""
+
+    headers: list[str] = field(default_factory=list)
+    head: dict[int, tuple] = field(default_factory=dict)
+    body: dict[int, tuple] = field(default_factory=dict)
+    widths: dict[int, float] = field(default_factory=dict)
+    head_height: float | None = None
+    row_height: float | None = None
+    path: str = ""
+
+    def index_of(self, header: str) -> int:
+        """这个列名在模板里是第几列（从 0 起；全角半角、空白、末尾的冒号不算），没有回 -1。"""
+        key = _norm_head(header)
+        for i, h in enumerate(self.headers):
+            if _norm_head(h) == key:
+                return i
+        return -1
+
+
+def _norm_head(text) -> str:
+    import unicodedata
+
+    return "".join(unicodedata.normalize("NFKC", str(text or "")).split()).rstrip(":")
+
+
+def template_path() -> Path | None:
+    from bll.exports_contract import find_template
+
+    return find_template(FINAL_TEMPLATE)
+
+
+_DESIGN_CACHE: dict[tuple, Design] = {}
+
+
+def design() -> Design | None:
+    """读随包 / 现场的「最终表」版式；没有模板回 None（那时照旧只写加粗表头）。按文件改动时间记着，改了模板不用重启。"""
+    p = template_path()
+    if p is None:
+        return None
+    try:
+        key = (str(p), p.stat().st_mtime_ns)
+    except OSError:
+        return None
+    got = _DESIGN_CACHE.get(key)
+    if got is not None:
+        return got
+    from openpyxl import load_workbook
+    from openpyxl.utils import get_column_letter
+
+    try:
+        wb = load_workbook(str(p))
+    except Exception as exc:  # noqa: BLE001 - 模板坏了就当没有（细节进日志）
+        print(f"[final_sheet] 版式模板读不出来 {p}: {exc!r}", file=sys.stderr, flush=True)
+        return None
+    try:
+        ws = wb.worksheets[0]
+        d = Design(path=str(p))
+        for c in range(1, int(ws.max_column or 0) + 1):
+            head = ws.cell(row=1, column=c)
+            if head.value is None or not str(head.value).strip():
+                break
+            d.headers.append(str(head.value).strip())
+            d.head[c - 1] = _style_of(head)
+            d.body[c - 1] = _style_of(ws.cell(row=2, column=c))
+            dim = ws.column_dimensions.get(get_column_letter(c))
+            if dim is not None and dim.width:
+                d.widths[c - 1] = float(dim.width)
+        d.head_height = ws.row_dimensions[1].height if 1 in ws.row_dimensions else None
+        d.row_height = ws.row_dimensions[2].height if 2 in ws.row_dimensions else None
+    finally:
+        wb.close()
+    if not d.headers:
+        return None
+    _DESIGN_CACHE.clear()
+    _DESIGN_CACHE[key] = d
+    return d
+
+
+def _style_of(cell) -> tuple:
     from copy import copy
 
+    return (copy(cell.font), copy(cell.border), copy(cell.fill), copy(cell.alignment), cell.number_format)
+
+
+def _generic_style(*, bold: bool = False) -> tuple:
+    """模板里没有的列用这一套：宋体 10、细边框、居中换行。"""
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+
+    thin = Side(style="thin")
+    return (Font(name="宋体", size=10, bold=bold), Border(left=thin, right=thin, top=thin, bottom=thin),
+            PatternFill(), Alignment(horizontal="center", vertical="center", wrap_text=True), "General")
+
+
+def _has_border(cell) -> bool:
+    b = cell.border
+    return bool(b is not None and any(getattr(getattr(b, side, None), "style", None)
+                                      for side in ("left", "right", "top", "bottom")))
+
+
+def _width_set(ws, col: int) -> bool:
+    """这一列的宽度原件里设过没有（openpyxl 的 `customWidth` 只要有宽度就恒为真，不能拿来判；看 `<cols>` 里有没有盖住它的那一条）。"""
+    for dim in list(ws.column_dimensions.values()):
+        lo = int(dim.min or 0) or None
+        hi = int(dim.max or 0) or None
+        if lo is None or hi is None:
+            continue
+        if lo <= col <= hi and dim.width:
+            return True
+    return False
+
+
+def _apply(cell, style: tuple) -> None:
+    from copy import copy
+
+    font, border, fill, align, fmt = style
+    cell.font, cell.border, cell.fill, cell.alignment = copy(font), copy(border), copy(fill), copy(align)
+    cell.number_format = fmt
+
+
+def _dress_header(cell, style: tuple) -> None:
+    """留着表头的最终表里没有边框的表头格：字不动，按模板补字体 / 边框 / 对齐；它自己的加粗与字色照留。"""
+    from copy import copy
+
+    font, border, fill, align, _fmt = style
+    font = copy(font)
+    own = cell.font
+    if own is not None and own.bold:
+        font.bold = True
+    try:
+        if own is not None and own.color is not None and own.color.type == "rgb" and isinstance(own.color.rgb, str) \
+                and own.color.rgb[-6:].upper() != "000000":
+            font.color = copy(own.color)
+    except Exception:  # noqa: BLE001 - 字色读不出就按模板的
+        pass
+    _apply(cell, (font, border, fill, align, cell.number_format))
+
+
+def _fill_final(book: Path, out: Path, plan: Plan, headers: list[str], rows: list[list[str]],
+                notes: list[str] | None = None, design: Design | None = None) -> int:
+    """把整理好的行写进「最终表」（没有就新开一张），有提醒就在末尾开一张「整理说明」，另存到 `out`。返回写了几行。
+
+    版式照 `design`（`templates/最终表.xlsx`，见文件头）：新开 / 空着的最终表整张照它排；留着表头的最终表，表头的字不动，
+    自己带着边框的格照它自己的，没有边框的按列名对上模板补；数据行按列名取模板样式，模板里没有的列用通用样式。"""
     from openpyxl import load_workbook
     from openpyxl.cell.cell import MergedCell
     from openpyxl.styles import Font
@@ -269,15 +424,30 @@ def _fill_final(book: Path, out: Path, plan: Plan, headers: list[str], rows: lis
     conf = settings()
     wb = load_workbook(str(book))
     name = plan.final or conf["final_sheet"]
+    styles: dict[int, tuple] = {}
+    row_height: float | None = None
     if plan.final and plan.final in wb.sheetnames and plan.head_row:
         ws = wb[plan.final]
         head_row, cols = plan.head_row, list(plan.head_cols)
         for rng in list(ws.merged_cells.ranges):
             if rng.min_row > head_row:
                 ws.unmerge_cells(str(rng))         # 表头以下的合并格先拆开（见文件头）
-        template = {c: ws.cell(row=head_row + 1, column=c) for c in cols}
-        styles = {c: (copy(t.font), copy(t.border), copy(t.fill), copy(t.alignment), t.number_format)
-                  for c, t in template.items() if t.has_style}
+        for c, head in zip(cols, headers):
+            own = ws.cell(row=head_row + 1, column=c)
+            if own.has_style and (_has_border(own) or design is None):
+                styles[c] = _style_of(own)         # 这张表自己带着版式（xlsx 原版）：照它自己的
+                continue
+            if design is None:
+                continue
+            i = design.index_of(head)
+            styles[c] = design.body.get(i, _generic_style()) if i >= 0 else _generic_style()
+            hc = ws.cell(row=head_row, column=c)
+            if not _has_border(hc):
+                _dress_header(hc, design.head.get(i, _generic_style()) if i >= 0 else _generic_style())
+            if i >= 0 and i in design.widths and not _width_set(ws, c):
+                ws.column_dimensions[get_column_letter(c)].width = design.widths[i]
+        if design is not None:
+            row_height = design.row_height
         for r in range(head_row + 1, (ws.max_row or head_row) + 1):
             for c in range(1, (ws.max_column or 1) + 1):
                 cell = ws.cell(row=r, column=c)
@@ -289,14 +459,24 @@ def _fill_final(book: Path, out: Path, plan: Plan, headers: list[str], rows: lis
         else:
             ws = wb.create_sheet(name[:31])
         head_row, cols = 1, list(range(1, len(headers) + 1))
-        bold = Font(bold=True)
         for c, head in zip(cols, headers):
             cell = ws.cell(row=1, column=c, value=head)
-            cell.font = bold
-        styles = {}
-        for c, head in zip(cols, headers):
-            longest = max([len(str(head))] + [len(str(r[cols.index(c)])) for r in rows if cols.index(c) < len(r)])
-            ws.column_dimensions[get_column_letter(c)].width = max(8, min(60, longest * 1.6 + 2))
+            letter = get_column_letter(c)
+            i = design.index_of(head) if design is not None else -1
+            if design is not None:
+                _apply(cell, design.head.get(i, _generic_style(bold=True)) if i >= 0 else _generic_style(bold=True))
+                styles[c] = design.body.get(i, _generic_style()) if i >= 0 else _generic_style()
+            else:
+                cell.font = Font(bold=True)
+            if i >= 0 and i in design.widths:
+                ws.column_dimensions[letter].width = design.widths[i]
+            else:
+                longest = max([len(str(head))] + [len(str(r[cols.index(c)])) for r in rows if cols.index(c) < len(r)])
+                ws.column_dimensions[letter].width = max(8, min(60, longest * 1.6 + 2))
+        if design is not None:
+            if design.head_height:
+                ws.row_dimensions[1].height = design.head_height
+            row_height = design.row_height
     for i, row in enumerate(rows, start=1):
         for j, c in enumerate(cols):
             value = row[j] if j < len(row) else ""
@@ -308,9 +488,9 @@ def _fill_final(book: Path, out: Path, plan: Plan, headers: list[str], rows: lis
             else:
                 _write_value(cell, str(value))
             if c in styles:
-                font, border, fill, align, fmt = styles[c]
-                cell.font, cell.border, cell.fill, cell.alignment = copy(font), copy(border), copy(fill), copy(align)
-                cell.number_format = fmt
+                _apply(cell, styles[c])
+        if row_height:
+            ws.row_dimensions[head_row + i].height = row_height
     if notes:
         title = _NOTES_SHEET
         n = 2
@@ -359,9 +539,14 @@ def export_detail_workbook(src, *, conn: sqlite3.Connection | None = None, cfg: 
             return "", f"「{shown}」打不开：{why}"
         if plan.final:
             plan.head_row, plan.head_cols, plan.headers = _final_headers(book, plan.final)
+        look = design()
         if plan.headers:
             headers = list(plan.headers)
             title = f"订货明细（{plan.final}）"
+        elif look is not None:
+            # 没有这张表、或它是空的：列照随包版式 `templates/最终表.xlsx`（2026-10-25，见文件头）
+            headers = list(look.headers)
+            title = f"订货明细（{settings()['final_sheet']}）"
         else:
             base = load_layout("detail")
             if not base.ok or not base.columns:
@@ -399,7 +584,7 @@ def export_detail_workbook(src, *, conn: sqlite3.Connection | None = None, cfg: 
             lost = []
         try:
             n = _fill_final(book, out, plan, headers, [list(r) for r in table.rows],
-                            notes=(notes_lines + flags) if flags else None)
+                            notes=(notes_lines + flags) if flags else None, design=look)
         except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
             print(f"[final_sheet] 写不进最终表 {path}: {exc!r}", file=sys.stderr, flush=True)
             return "", f"「{plan.final or settings()['final_sheet']}」写不进去：{errtext.said(exc)}"

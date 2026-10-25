@@ -142,24 +142,88 @@ def test_existing_final_sheet_keeps_its_header_and_gets_new_rows(tmp_path, fake_
     assert ws.cell(row=2, column=7).data_type == "s", "等号开头的字不当公式"
     assert all(ws.cell(row=r, column=c).value is None for r in (3, 4) for c in range(1, 8)), "旧的几行清掉了"
     assert wb["原始表"].cell(row=3, column=1).value == _RAW_ONLY
+    # 版式（2026-10-25）：表头的字与它自己的加粗、红字留着，没有边框的格按模板补上字体 / 边框；数据行按列名取模板样式
+    head = ws.cell(row=1, column=1)
+    assert head.font.bold and head.font.color.rgb.endswith("FF0000") and head.font.name == "宋体" and _thin_all_round(head)
+    for c in range(1, 8):
+        body = ws.cell(row=2, column=c)
+        assert body.font.name == "宋体" and body.font.size == 10 and _thin_all_round(body) and body.alignment.wrap_text
+    assert ws.cell(row=2, column=2).number_format == "0", "箱号那一列照模板「0」"
+    assert ws.column_dimensions["G"].width > 40, "「要求」那一列的宽照模板补（这张表没设过列宽）"
 
 
-def test_without_a_final_sheet_a_new_one_uses_the_detail_columns(tmp_path, fake_model) -> None:
+#: 随包版式 `templates/最终表.xlsx` 的 13 列（员工那张最终表的列，`tools/make_final_sheet_template.py` 生成）
+_DESIGN_HEAD = ["项目名称", "销售订单号", "产品名称", "订单编号：", "箱号", "序号", "标签", "宽度", "高度", "片数",
+                "图号", "分组", "要求"]
+
+
+def _thin_all_round(cell) -> bool:
+    return all(getattr(cell.border, side).style == "thin" for side in ("left", "right", "top", "bottom"))
+
+
+def test_without_a_final_sheet_a_new_one_follows_the_shipped_design(tmp_path, fake_model) -> None:
+    """2026-10-25 用户：「读是读出来了，也整理了，但是表的设计完全没有延用。你去看订单明细组1，固定产出文件的设计」——
+    新开 / 空着的最终表从此照 `templates/最终表.xlsx`：13 列、宋体 10、细边框、居中换行、列宽行高，不再是 9 列加粗表头。"""
     from openpyxl import load_workbook
+    from openpyxl.utils import get_column_letter
 
-    from bll.formats.excel_layouts import load_layout
-    from bll.formats.final_sheet import export_detail_workbook
+    from bll.formats.final_sheet import design, export_detail_workbook
 
-    cols = load_layout("detail").columns
-    fake_model["cols"] = cols
+    fake_model["cols"] = _DESIGN_HEAD
     src = _book(tmp_path / "只有原始表.xlsx", final=False)
     path, said = export_detail_workbook(str(src))
     assert path, said
-    assert "新开的「最终表」" in said
+    assert "新开的「最终表」" in said and "13 列" in said
+    ws = load_workbook(path)["最终表"]
+    assert [c.value for c in ws[1]] == _DESIGN_HEAD
+    look = design()
+    assert look is not None and look.headers == _DESIGN_HEAD
+    for c in range(1, 14):
+        head, body = ws.cell(row=1, column=c), ws.cell(row=2, column=c)
+        assert head.font.name == "宋体" and head.font.size == 10 and _thin_all_round(head) and head.alignment.wrap_text
+        assert body.font.name == "宋体" and body.font.size == 10 and _thin_all_round(body) and body.alignment.wrap_text
+        assert ws.column_dimensions[get_column_letter(c)].width == pytest.approx(look.widths[c - 1])
+    assert ws.cell(row=1, column=4).font.bold and ws.cell(row=2, column=4).font.bold, "「订单编号：」整列加粗"
+    assert not ws.cell(row=1, column=1).font.bold
+    row = {_DESIGN_HEAD[i]: ws.cell(row=2, column=i + 1) for i in range(13)}
+    assert row["序号"].value == "0001" and row["序号"].number_format == "@", "前导零的编号照旧是文字"
+    assert row["箱号"].value == 2608110998 and row["箱号"].number_format == "0"
+    assert row["片数"].value == 16 and row["片数"].number_format == "0"
+    assert ws.row_dimensions[1].height == pytest.approx(look.head_height)
+    assert ws.row_dimensions[2].height == pytest.approx(look.row_height)
+
+
+def test_without_the_template_a_new_sheet_falls_back_to_the_detail_columns(tmp_path, fake_model, monkeypatch) -> None:
+    from openpyxl import load_workbook
+
+    from bll.formats import final_sheet
+    from bll.formats.excel_layouts import load_layout
+
+    monkeypatch.setattr(final_sheet, "template_path", lambda: None)
+    cols = load_layout("detail").columns
+    fake_model["cols"] = cols
+    src = _book(tmp_path / "只有原始表.xlsx", final=False)
+    path, said = final_sheet.export_detail_workbook(str(src))
+    assert path, said
     ws = load_workbook(path)["最终表"]
     assert [c.value for c in ws[1]] == cols and ws.cell(row=1, column=1).font.bold
-    row = {cols[i]: ws.cell(row=2, column=i + 1).value for i in range(len(cols))}
-    assert row["序号"] == "0001", "前导零的编号照旧是文字"
+    assert ws.cell(row=2, column=cols.index("序号") + 1).value == "0001"
+
+
+def test_the_shipped_design_names_only_generic_columns() -> None:
+    """模板里只有列名与样式：没有厂名、单号、客户（随包的东西只写每家厂都适用的）；第二行是空着的样式行。"""
+    from openpyxl import load_workbook
+
+    from bll.formats.final_sheet import FINAL_TEMPLATE, design
+
+    p = ROOT / "templates" / FINAL_TEMPLATE
+    assert p.is_file()
+    ws = load_workbook(p).worksheets[0]
+    assert ws.max_row == 2 and [c.value for c in ws[1]] == _DESIGN_HEAD
+    assert all(c.value is None for c in ws[2])
+    look = design()
+    assert look is not None and len(look.body) == 13 and look.widths[2] > look.widths[0], "产品名称那一列比项目名称宽"
+    assert look.index_of("订单编号") == 3 and look.index_of("订单编号：") == 3 and look.index_of("单价") == -1
 
 
 def test_without_a_final_sheet_every_row_must_carry_what_tells_it_apart(tmp_path, fake_model) -> None:
