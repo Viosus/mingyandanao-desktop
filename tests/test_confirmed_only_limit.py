@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""按人按公司的限制「只看已确认的订单文件夹」（2026-10-20，`bll/auth/limits.py`）。
+"""按人按公司的限制「只看标过信息收集完全的订单文件夹」（2026-10-20，`bll/auth/limits.py`；2026-10-24 订单状态按阶段重做，
+判据改成 `limits.visible_sql`：标过「信息收集完全」的（complete / supplemented:N / 旧码里确认过的那几种）都看得见）。
 
 由来：用户「给王德石建立一个锦绣前程的账号，给到的权限是pro，然后他有一条特殊规则：只能看到被标记已确认的
 云文件夹」；拍板「新建键对他灰掉」。限制随 gls1 令牌下发在 `l`（账号服务 `server/limits.py`）。
@@ -112,8 +113,8 @@ def lib(tmp_path):
 
     conn = db.connect(str(tmp_path / "lim.db"))
     ids = {}
-    for key, no, status in (("ok", "JX-OK", "confirmed"), ("draft", "JX-DRAFT", "draft"),
-                            ("quoted", "JX-QUOTED", "quoted")):
+    for key, no, status in (("ok", "JX-OK", "complete"), ("draft", "JX-DRAFT", "collecting"),
+                            ("quoted", "JX-QUOTED", "quoted"), ("supp", "JX-SUPP", "supplemented:2")):
         ids[key] = conn.execute(
             "INSERT INTO orders(order_no, customer, project_name, status, order_date) VALUES(?,?,?,?,?)",
             (no, "甲客户", f"项目{key}", status, "2026-10-01")).lastrowid
@@ -148,7 +149,8 @@ def test_folders_and_files_follow_the_limit(lib, as_user):
     assert {o["id"] for o in co.list_orders(conn, LedgerFilter())} == set(ids.values())
     assert len(co._files(conn, LedgerFilter(), [], 100)) == 5
     as_user(LIMITED)
-    assert [o["id"] for o in co.list_orders(conn, LedgerFilter())] == [ids["ok"]]
+    # 标过「信息收集完全」的都看得见：旧码已报价也算，信息N次补充完成也算
+    assert {o["id"] for o in co.list_orders(conn, LedgerFilter())} == {ids["ok"], ids["quoted"], ids["supp"]}
     # 「所有文件」：只列挂在已确认那一单上的（自己挂的 / 经任务单挂的 / 两边都挂的），没归档的与草稿单的不列
     shown = {f["id"]: f for f in co._files(conn, LedgerFilter(), [], 100)}
     assert set(shown) == {files["ok"], files["via_sheet"], files["both"]}
@@ -168,14 +170,14 @@ def test_pickers_task_sheets_and_counts(lib, as_user):
 
     conn, ids, _files = lib
     as_user(LIMITED)
-    assert [o["id"] for o in order_ops.orders_for_selector(conn, [])] == [ids["ok"]]
+    assert {o["id"] for o in order_ops.orders_for_selector(conn, [])} == {ids["ok"], ids["quoted"], ids["supp"]}
     assert {r["task_no"] for r in order_filter.filter_task_sheets(conn)} == {"T-OK", "T-OK2"}
     assert order_filter.locate_task_sheet(conn, "T-DRAFT") == (0, None)
     lf = order_filter.resolve_filters(conn, order_no="JX-")
-    assert lf.order_ids == (ids["ok"],)
-    assert stores.order_stats_text(conn) == "订单 1 个，任务单 2 张，文件 3 份"
+    assert lf.order_ids == (ids["ok"], ids["quoted"], ids["supp"])
+    assert stores.order_stats_text(conn) == "订单 3 个，任务单 2 张，文件 3 份"
     as_user(FREE)
-    assert stores.order_stats_text(conn) == "订单 3 个，任务单 3 张，文件 5 份"
+    assert stores.order_stats_text(conn) == "订单 4 个，任务单 3 张，文件 5 份"
 
 
 def test_finding_an_order_by_number_says_why(lib, as_user):
@@ -187,7 +189,7 @@ def test_finding_an_order_by_number_says_why(lib, as_user):
     assert find_visible_order(conn, "JX-DRAFT") is None
     assert find_order(conn, "JX-DRAFT") is not None, "查重那一个不筛"
     assert missing_order_said(conn, "JX-DRAFT") == \
-        "订单号「JX-DRAFT」那一单不在你能看的范围里（只看已确认的订单文件夹）"
+        "订单号「JX-DRAFT」那一单不在你能看的范围里（只看标过信息收集完全的订单文件夹）"
     assert missing_order_said(conn, "JX-NONE", "。") == "没有找到订单号「JX-NONE」。"
 
 
@@ -215,12 +217,12 @@ def test_quick_search_follows_the_limit(lib, as_user):
 
     conn, ids, files = lib
     as_user(LIMITED)
-    assert [h.title for h in quick._orders(conn, "JX", 10)] == ["项目ok"]
+    assert {h.title for h in quick._orders(conn, "JX", 10)} == {"项目ok", "项目quoted", "项目supp"}
     names = {h.title for h in quick._files(conn, "料单", 10)}
     assert names == {"ok料单.xls"}
     assert {h.title for h in quick._customers(conn, "客户", 10)} == {"甲客户"}
     as_user(FREE)
-    assert len(quick._orders(conn, "JX", 10)) == 3
+    assert len(quick._orders(conn, "JX", 10)) == 4
 
 
 def test_creating_a_folder_is_refused(lib, as_user):
@@ -228,7 +230,7 @@ def test_creating_a_folder_is_refused(lib, as_user):
 
     conn, _ids, _files = lib
     as_user(LIMITED)
-    with pytest.raises(ValueError, match="只看已确认的订单文件夹，不能新建"):
+    with pytest.raises(ValueError, match="只看标过信息收集完全的订单文件夹，不能新建"):
         order_ops.create_order(conn, customer="甲客户", order_no="JX261001001")
     assert conn.execute("SELECT COUNT(*) FROM orders WHERE order_no = 'JX261001001'").fetchone()[0] == 0
     as_user(FREE)
@@ -277,6 +279,6 @@ def test_settings_shows_the_limit(monkeypatch):
     monkeypatch.setattr("bll.auth.service.load_auth_config", lambda: {"enabled": True})
     monkeypatch.setattr("bll.auth.service.can_see_price", lambda cfg=None: True)
     rows = dict(settings_activity.SettingsActivity._account_rows())    # noqa: SLF001
-    assert rows["限制"] == "只看已确认的订单文件夹"
+    assert rows["限制"] == "只看标过信息收集完全的订单文件夹"
     monkeypatch.setattr("bll.auth.service.current_identity", lambda cfg=None: FREE)
     assert "限制" not in dict(settings_activity.SettingsActivity._account_rows())    # noqa: SLF001

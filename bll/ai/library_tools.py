@@ -131,7 +131,7 @@ def search_files(conn: sqlite3.Connection, args: dict) -> str:
         params.append(date_to + (" 23:59:59" if len(date_to) <= 10 else ""))
     from bll.store.customer_overview import visible_files_cond
 
-    seen, seen_params = visible_files_cond("f")   # 只看已确认文件夹的账号（2026-10-20）：同资源页「所有文件」
+    seen, seen_params = visible_files_cond("f")   # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）：同资源页「所有文件」
     if seen:
         where.append(seen)
         params += seen_params
@@ -173,7 +173,7 @@ def _file_rows(conn, ids: list[int]) -> dict[int, dict]:
         "SELECT f.id, f.src_path, f.archive_path, f.oss_key, f.doc_kind, o.id AS oid, o.order_no,"
         " o.customer, o.project_name"
         f" FROM files f LEFT JOIN orders o ON o.id = f.order_id WHERE f.id IN ({marks})", tuple(ids))}
-    # 只看已确认文件夹的账号（2026-10-20）：他看不见的那几份当库里没有（删、改单据类型都不碰）
+    # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）：他看不见的那几份当库里没有（删、改单据类型都不碰）
     for fid in hidden_file_ids(conn, list(rows)):
         rows.pop(fid, None)
     return rows

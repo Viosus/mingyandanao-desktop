@@ -402,12 +402,12 @@ _ORDER_DATE_EXPR = "COALESCE(NULLIF(order_date, ''), SUBSTR(created_at, 1, 10))"
 
 def _orders(conn: sqlite3.Connection, f: LedgerFilter) -> list[dict]:
     conds, params = _customer_conds(f, "orders")
-    # 只看已确认文件夹的账号（2026-10-20，bll/auth/limits.py）：别的状态的单一律不列
+    # 只看标过「信息收集完全」的文件夹的账号（2026-10-20，bll/auth/limits.py；判据 2026-10-24 改成 `visible_sql`）：
+    # 别的状态的单一律不列。那一截是常量、不带参数
     from bll.auth import limits
 
     if limits.confirmed_only():
-        conds.append("status = ?")
-        params.append(limits.CONFIRMED)
+        conds.append(limits.visible_sql("status"))
     if f.order_ids is not None:
         if f.order_ids:
             conds.append(f"id IN ({','.join('?' * len(f.order_ids))})")
@@ -456,23 +456,24 @@ _FILE_REFS: tuple[tuple[str, str], ...] = (
 
 
 def visible_files_cond(alias: str = "") -> tuple[str, list]:
-    """只看已确认文件夹的账号（2026-10-20，`bll/auth/limits.py`）：一份文件要经五路并集（`_FILE_REFS` +
-    files.order_id）挂在一个**已确认**的单上才列；没归到任何文件夹的、只挂在别的状态的单上的都不列。
-    没有这条限制时回 `("", [])`。`alias` = 查询里 files 表的别名（空 = 直接写列名，拼进 `FROM files` 的查询）。"""
+    """只看标过「信息收集完全」的文件夹的账号（2026-10-20，`bll/auth/limits.py`）：一份文件要经五路并集（`_FILE_REFS` +
+    files.order_id）挂在一个**他看得见**的单上才列；没归到任何文件夹的、只挂在别的状态的单上的都不列。
+    没有这条限制时回 `("", [])`。`alias` = 查询里 files 表的别名（空 = 直接写列名，拼进 `FROM files` 的查询）。
+    看得见的那一截 2026-10-24 起是 `limits.visible_sql` 的常量（不带参数），参数列表恒为空、留着是为调用方的形状不变。"""
     from bll.auth import limits
 
     if not limits.confirmed_only():
         return "", []
     col_of = (lambda c: f"{alias}.{c}") if alias else (lambda c: c)
-    ok = "SELECT id FROM orders WHERE status = ?"
+    ok = f"SELECT id FROM orders WHERE {limits.visible_sql('status')}"
     parts = [f"{col_of('order_id')} IN ({ok})"] + [
         f"{col_of('id')} IN (SELECT {col} FROM {table} WHERE {col} IS NOT NULL AND order_id IN ({ok}))"
         for table, col in _FILE_REFS]
-    return "(" + " OR ".join(parts) + ")", [limits.CONFIRMED] * (1 + len(_FILE_REFS))
+    return "(" + " OR ".join(parts) + ")", []
 
 
 def hidden_file_ids(conn: sqlite3.Connection, ids) -> set[int]:
-    """这几份文件里，只看已确认文件夹的账号**看不见**的那几份（2026-10-20）：挂在至少一单上（五路并集）、
+    """这几份文件里，只看标过「信息收集完全」的文件夹的账号**看不见**的那几份（2026-10-20）：挂在至少一单上（五路并集）、
     而挂着的单没有一单是已确认的。**没挂任何单的不算看不见**——那是他自己刚放进对话、还没归档的文件，
     按编号读它（AI 的 read_file 这一族）不拦；列表（资源页「所有文件」、Ctrl+K、AI 找文件）照 `visible_files_cond` 只列已确认的。
     没有这条限制时恒为空集。"""
@@ -495,7 +496,7 @@ def hidden_file_ids(conn: sqlite3.Connection, ids) -> set[int]:
 
 
 #: 按编号碰到他看不见的那份文件时说的那句（结果，不指路）
-HIDDEN_FILE_SAID = "这份文件在你看不到的订单文件夹里（只看已确认的订单文件夹）"
+HIDDEN_FILE_SAID = "这份文件在你看不到的订单文件夹里（只看标过信息收集完全的订单文件夹）"
 
 
 def _files_where(f: LedgerFilter, *, include_outputs: bool = False,
@@ -697,7 +698,7 @@ def _files(conn: sqlite3.Connection, f: LedgerFilter, orders: list[dict],
     # 自己没挂单号的文件：经五路并集的另外四路够得着哪一单（见文件头「所属订单那一格」）。
     # 按单号收窄时只认收窄的那几单；列表为空的真没有任何一单够得着它，才写「未归属」。
     scope = set(int(i) for i in f.order_ids) if f.order_ids else None
-    # 只看已确认文件夹的账号（2026-10-20，bll/auth/limits.py）：文件自己挂的那一单他看不见时当它没挂，
+    # 只看标过「信息收集完全」的文件夹的账号（2026-10-20，bll/auth/limits.py）：文件自己挂的那一单他看不见时当它没挂，
     # 照另外四路写；另外四路够着的单也只写他看得见的——「所属订单」那一格不许冒出他看不见的合同号
     from bll.auth import limits
 

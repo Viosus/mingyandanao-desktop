@@ -1561,7 +1561,7 @@ class CheckActivity(PageActivity):
             self._hint.setText(f"打不开数据库：{errtext.said(exc)}")
             return
         try:
-            from bll.auth import limits   # 只看已确认文件夹的账号（2026-10-20）：只看他看得见的单的核对
+            from bll.auth import limits   # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）：只看他看得见的单的核对
 
             run = conn.execute(
                 "SELECT id, started_at, passed, summary, checked_rules_json,"

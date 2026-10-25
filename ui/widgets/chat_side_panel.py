@@ -153,7 +153,7 @@ class ChatSidePanel(QFrame):
         box = self._sections["context"]
         _clear(box)
 
-        from bll.auth import limits   # 只看已确认文件夹的账号（2026-10-20）：只摆他看得见的单
+        from bll.auth import limits   # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）：只摆他看得见的单
 
         row = conn.execute(
             "SELECT id, order_no, customer FROM orders WHERE 1 = 1" + limits.order_clause()

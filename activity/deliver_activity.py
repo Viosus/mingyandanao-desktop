@@ -163,7 +163,7 @@ class DeliverActivity(PageActivity):
         try:
             from bll.store.customer_overview import visible_files_cond
 
-            # 只看已确认文件夹的账号（2026-10-20）：只列挂在已确认的单上的导出文书
+            # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）：只列挂在已确认的单上的导出文书
             seen, seen_params = visible_files_cond()
             rows = [dict(r) for r in conn.execute(
                 "SELECT id, src_path, archive_path, oss_key, kind, created_at FROM files"

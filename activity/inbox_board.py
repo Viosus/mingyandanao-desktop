@@ -24,6 +24,9 @@
   都不排，计时器带代号 `_chain_gen`，作废的到点什么都不做）；一时没读成（指纹只差 `|retry`）的单在
   `scan.retry_after_min` 分钟内不自动重读（`_retry_at`，只记在内存里：重开程序第一次刷新照旧重读一次），
   资料变了照算、人点「重新核对」不受限。
+- **订单状态跟着结论标**（2026-10-24，`bll/inbox/status_sync`）：每交出一份结论之前先 `sync`（`_deliver`）——标完之前按缺项数写
+  「信息收集中 / 信息补充中」，标完之后基线里没有的文件 / 人工答案出现写「信息N次补充完成」；改了码先发 `status_changed(oid, code)`
+  再发 `evaluated`，资源页据此改行里的码、重画卡片。自动改写不碰 `updated_at`（指纹那一截），不会自己触发下一轮。
 - **建窗口时不跑、不碰库**：第一次 `scan` 在资源页第一次 `refresh` 之后。
 - **收尾接 `finished` 不接 `done`**：线程怎么结束都要把「忙」撤掉，转圈必停。
 
@@ -78,6 +81,8 @@ class InboxWorker(QThread):
 
     #: (订单 id, InboxResult)
     evaluated = Signal(int, object)
+    #: 某一单的订单状态按结论改了（`bll/inbox/status_sync`，2026-10-24）：(订单 id, 新的码)。先于同一次的 `evaluated` 发
+    status_changed = Signal(int, str)
     #: (订单 id, 正在读的文件份数；0 = 这一单读完了)
     reading = Signal(int, int)
     #: (订单 id, 后台那一轮这一单的一句结果：没核对成 / 停下来了 / 工厂能不能做判出来了没存下来；空 = 没事)。
@@ -250,7 +255,7 @@ class InboxWorker(QThread):
             return False
         res.fingerprint = fps.get(oid, "")
         res = self._without_knowledge(conn, oid, data, res, settings, ai_ready)
-        self.evaluated.emit(oid, res)
+        self._deliver(conn, oid, data, res, settings)
         if not ai_on:
             return False
         # 读后记录用第一次 evaluate 取好的那一份（`data.facts`），不再查库
@@ -289,7 +294,10 @@ class InboxWorker(QThread):
         if again is not None:
             again.fingerprint = again_fp
             again = self._without_knowledge(conn, oid, data, again, settings, ai_ready)
-            self.evaluated.emit(oid, again)
+            if report.stored_where or drafts_moved:
+                self._deliver(conn, oid, data, again, settings)        # 结论真算过第二遍：状态也跟着再判一次
+            else:
+                self.evaluated.emit(oid, again)                        # 只换了 |retry 记号：结论没变，状态不用再判
         if not report.stopped:
             # 还没读完的那几份（一时没读成、这一轮没轮到）：工厂能不能做先不按它们判，读完了照「新文件」再判
             unsettled = ()
@@ -451,7 +459,17 @@ class InboxWorker(QThread):
                                  data=data, names=names)
         if again is not None:
             again.fingerprint = res.fingerprint
-            self.evaluated.emit(oid, again)
+            self._deliver(conn, oid, data, again, settings)
+
+    def _deliver(self, conn, oid: int, data, res, settings: dict) -> None:
+        """交出一份结论：先按它标订单状态（`status_sync.sync`，改了就发 `status_changed`），再发 `evaluated`
+        ——先发状态，资源页重画那张卡片时行里的码已经是新的。标状态出错只进日志（sync 自己接住），结论照交。"""
+        from bll.inbox import status_sync
+
+        change = status_sync.sync(conn, res, data=data, settings=settings)
+        if change is not None:
+            self.status_changed.emit(int(change.order_id), str(change.new))
+        self.evaluated.emit(oid, res)
 
 
 class InboxBoard(QObject):
@@ -459,6 +477,9 @@ class InboxBoard(QObject):
 
     #: 某一单的状态变了（界面重画那张卡片 / 页签）
     changed = Signal(int)
+    #: 某一单的**订单状态**（`orders.status`）按结论改了：(订单 id, 新的码)。后台那一轮的转发自 `InboxWorker.status_changed`，
+    #: 界面线程上算的那两条路由资源页 `put_status` 交进来；资源页据此改行里的码、重画卡片与文件夹那一行
+    status_changed = Signal(int, str)
     #: 有没有线程在跑
     busy_changed = Signal(bool)
     #: 整轮没跑成（中文原因）
@@ -605,6 +626,7 @@ class InboxBoard(QObject):
         worker = InboxWorker(ids, known=known, force=force, include_old=old, cooling=cooling, parent=self)
         worker.chain_gen = self._chain_gen  # 交回「接着排」那一串时认这个：停止 / 新列一批 / 换库之后就作废
         worker.evaluated.connect(self._on_evaluated)
+        worker.status_changed.connect(self.status_changed)
         worker.retried.connect(self._on_retried)
         worker.reading.connect(self._on_reading)
         worker.ai_said.connect(self._on_ai_said)
@@ -616,6 +638,14 @@ class InboxBoard(QObject):
         worker.start()
 
     # ------------------------------------------------------------ 收
+
+    def put_status(self, order_id, code: str) -> None:
+        """界面线程上算的那一份（进文件夹、补答之后）把订单状态改了：发同一个信号，资源页同一条路接。"""
+        try:
+            oid = int(order_id)
+        except (TypeError, ValueError):
+            return
+        self.status_changed.emit(oid, str(code or ""))
 
     def _on_evaluated(self, oid: int, res) -> None:
         self._results[oid] = res

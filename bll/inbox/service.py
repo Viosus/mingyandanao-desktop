@@ -645,7 +645,9 @@ def fingerprints(conn: sqlite3.Connection, order_ids, *, extra: str = "") -> tup
 #: 钢化每一种玻璃都问、胶片挂在「夹层」下面、铝条挂在「中空」下面；大字的标重要、小字的可不填）——同样的资料判出来不一样。
 #: 10 = 2026-10-22 模型交的「产品明细」是文件名的不算产品、整行带尺寸的只留规格（`products.product_name`）；「工厂能不能做」
 #: 只摆这一单现在的产品，存着的判断里没判出来的那几种由后台补判（`capability_ai.unsettled_names`）——卡片上的结论会变。
-LOGIC_VERSION = 10
+#: 11 = 2026-10-24 订单状态按阶段重做（`bll/inbox/status_sync`）：每次 evaluate 之后按结论标「信息收集中 / 信息补充中」、
+#: 把库里的旧码（draft / confirmed…）改写成新码——资料没变的单指纹不变就永远轮不到，加一让列着的单升级那天整批重算一遍。
+LOGIC_VERSION = 11
 
 
 def knowledge_version(pages) -> str:

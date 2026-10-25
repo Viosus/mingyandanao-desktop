@@ -56,7 +56,7 @@ class QuickActionCard(QAbstractButton):
             r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
             enabled = self.isEnabled()
             if not enabled:
-                painter.setOpacity(0.45)     # 灰着（2026-10-20：只看已确认文件夹的账号，「新建订单文件夹」那张）
+                painter.setOpacity(0.45)     # 灰着（2026-10-20：只看标过「信息收集完全」的文件夹的账号，「新建订单文件夹」那张）
             hover = enabled and (self.underMouse() or self.hasFocus())
             painter.setPen(QPen(token_color("accent.primary" if hover else "border.ctrl"), 1.0))
             painter.setBrush(token_color("bg.hover" if self.isDown() else "bg.card"))

@@ -246,7 +246,7 @@ def _mirror_contract_no(conn: sqlite3.Connection, order_id: int, new_no: str, ol
 
 
 def find_visible_order(conn: sqlite3.Connection, text: str) -> dict | None:
-    """按订单号找一单，这个账号看不见的那一单当找不到（只看已确认文件夹的账号，2026-10-20，bll/auth/limits.py）。
+    """按订单号找一单，这个账号看不见的那一单当找不到（只看标过「信息收集完全」的文件夹的账号，2026-10-20，bll/auth/limits.py）。
     找不到时那句话由 `missing_order_said` 说（说的是「不在你能看的范围里」，不说「库里没有」）。"""
     hit = find_order(conn, text)
     from bll.auth import limits
@@ -262,7 +262,7 @@ def missing_order_said(conn: sqlite3.Connection, text: str, tail: str = "") -> s
     from bll.auth import limits
 
     if limits.confirmed_only() and find_order(conn, text) is not None:
-        return f"订单号「{text}」那一单不在你能看的范围里（只看已确认的订单文件夹）{tail}"
+        return f"订单号「{text}」那一单{limits.HIDDEN_TAIL}{tail}"
     return f"没有找到订单号「{text}」{tail}"
 
 
@@ -272,7 +272,7 @@ def create_order(conn: sqlite3.Connection, *, customer: str, project_name: str =
     """新建一单。`order_no` 可以不给（ERP 里还没开单）：空着，界面写「未提供」。返回 (order_id, 订单号)。
 
     参数不合规抛 ValueError（中文原因）；同号已存在也抛，绝不静默复用。
-    只看已确认文件夹的账号不能新建（2026-10-20，`bll/auth/limits.py`：新单是草稿，他自己看不见）——
+    只看标过「信息收集完全」的文件夹的账号不能新建（2026-10-20，`bll/auth/limits.py`：新单是草稿，他自己看不见）——
     闸门在这一处，资源页、首页、眼睛小窗、AI 的 `create_order` 都走它。
     """
     from bll.auth import limits
@@ -308,7 +308,7 @@ def create_order(conn: sqlite3.Connection, *, customer: str, project_name: str =
     try:
         cur = conn.execute(
             "INSERT INTO orders(order_no, customer, customer_raw, project_name, status,"
-            " order_date, delivery_date) VALUES(?,?,?,?,'draft',?,?)",
+            " order_date, delivery_date) VALUES(?,?,?,?,'collecting',?,?)",
             (order_no, customer, customer, (project_name or "").strip(),
              order_date, delivery_date))
     except dbapi.IntegrityError as exc:
@@ -363,7 +363,7 @@ def adopt_order(conn: sqlite3.Connection, no: str, *, customer: str = "", projec
         return oid, False
     cur = conn.execute(
         "INSERT INTO orders(order_no, customer, customer_raw, project_name, status, order_date,"
-        " source, external_ref) VALUES(?,?,?,?,'draft',?,?,?)",
+        " source, external_ref) VALUES(?,?,?,?,'collecting',?,?,?)",
         (no, customer, customer, project_name, order_date, source, external_ref))
     _mirror_contract_no(conn, int(cur.lastrowid), no)
     if customer:
@@ -425,12 +425,11 @@ def orders_for_selector(conn: sqlite3.Connection, names: list[str]) -> list[dict
     if clean:
         conds.append(f"customer IN ({','.join('?' * len(clean))})")
         params = list(clean)
-    # 只看已确认文件夹的账号（2026-10-20，bll/auth/limits.py）：别的状态的单一律不列
+    # 只看标过「信息收集完全」的文件夹的账号（2026-10-20，bll/auth/limits.py）：别的状态的单一律不列
     from bll.auth import limits
 
     if limits.confirmed_only():
-        conds.append("status = ?")
-        params.append(limits.CONFIRMED)
+        conds.append(limits.visible_sql("status"))
     where = f" WHERE {' AND '.join(conds)}" if conds else ""
     rows = conn.execute(
         "SELECT id, order_no, customer, project_name, status, order_date, delivery_date"
@@ -650,31 +649,46 @@ def _move_archive_dir(conn: sqlite3.Connection, order_id: int, customer: str, pr
     return f"；归档目录已改名为「{new_dir.name}」（{n} 份文件路径同步更新）"
 
 
+#: 「信息N次补充完成」的中文写法（人或 AI 写进来的）
+_SUPPLEMENTED_ZH_RE = re.compile(r"^信息\s*(\d+)\s*次补充完成$")
+
+
 def status_code(value: str) -> str:
-    """订单状态：码（draft…）或中文名（草稿…）→ 码；认不出回空串。状态的名册只在 `bll/widgets/card_text.STATUS_ZH` 一处。"""
-    from bll.widgets.card_text import STATUS_ZH
+    """订单状态：码（collecting…）、中文名（信息收集中…）、旧码（draft / confirmed…）、「信息N次补充完成」→ 规范码；认不出回空串。
+    名册只在 `bll/widgets/card_text`（`STATUS_ZH` / `LEGACY_STATUS` / `status_zh`）一处。能不能手改由 `set_status` 判，这里只认码。"""
+    from bll.widgets.card_text import LEGACY_STATUS, STATUS_ZH, SUPPLEMENTED, canonical_status, supplemented_n
 
     v = str(value or "").strip()
-    if v.lower() in STATUS_ZH:
-        return v.lower()
+    low = v.lower()
+    if low in STATUS_ZH or low in LEGACY_STATUS or supplemented_n(low):
+        return canonical_status(low)
+    m = _SUPPLEMENTED_ZH_RE.match(v)
+    if m and int(m.group(1)) > 0:
+        return f"{SUPPLEMENTED}:{int(m.group(1))}"
     return next((code for code, zh in STATUS_ZH.items() if zh == v), "")
 
 
 def set_status(conn: sqlite3.Connection, order_ids, status: str, *, actor: str = "") -> str:
-    """改一单或几单的状态（2026-10-12 用户「订单文件夹中的状态一栏现在没法调，需要有个地方调」）。
+    """人（或 AI）改一单或几单的状态（2026-10-12 用户「订单文件夹中的状态一栏现在没法调，需要有个地方调」；
+    2026-10-24 状态按阶段重做，名册见 `bll/widgets/card_text`）。
 
-    `orders.status` 原先只在建单时写一次 'draft'，界面上没有任何入口改它，唯一的写法是 AI 的 `update_order_field`
-    （不核值、不记日志）。这里只收 `STATUS_ZH` 里的五个（码或中文名都认），认不出抛中文 ValueError；
-    每一单改动记一笔变更日志——动作沿用 `update_order_field`（0.10～0.12 的「更改记录」认得它、翻得出中文），
-    字段「状态」、改前改后写中文。本来就是这个状态的不写、不记。一次 commit。返回中文结果。
+    **只收能手改的那两种**（`MANUAL_STATUSES`：信息收集中 / 信息收集完全）：「信息补充中」与「信息N次补充完成」由收件箱按
+    结果自动标（`bll/inbox/status_sync`），手改了下一轮就被翻回去，所以这里抛中文 ValueError 说明。码、中文名、旧码都认。
+    标「信息收集完全」的每一单顺手记基线（`status_sync.write_mark`：这一刻的文件与人工答案；之后出现基线里没有的才算补充）。
+    每一单改动记一笔变更日志——动作沿用 `update_order_field`（老客户端的「更改记录」认得它、翻得出中文），字段「状态」、
+    改前改后写中文；库里是旧码、中文一样的（已确认 → 信息收集完全）只改写码、不记。本来就是这个码的不写、不记。
+    照旧碰 `updated_at`（人改的是改动；自动标的那条路不碰，见 status_sync）。返回中文结果。
     """
     from bll.store import changelog
     from bll.store.stores import chunks, holes
-    from bll.widgets.card_text import STATUS_ZH
+    from bll.widgets.card_text import MANUAL_STATUSES, STATUS_ZH, status_zh
 
+    allowed = "、".join(STATUS_ZH[c] for c in MANUAL_STATUSES)
     code = status_code(status)
     if not code:
-        raise ValueError(f"状态「{status}」认不出，只有：{'、'.join(STATUS_ZH.values())}。")
+        raise ValueError(f"状态「{status}」认不出，只有：{allowed}。")
+    if code not in MANUAL_STATUSES:
+        raise ValueError(f"「{status_zh(code)}」由程序按收件箱的结果自动标，不能手改；能手改的只有：{allowed}。")
     ids = list(dict.fromkeys(int(i) for i in (order_ids or [])))
     if not ids:
         raise ValueError("没有指定哪一单。")
@@ -687,25 +701,31 @@ def set_status(conn: sqlite3.Connection, order_ids, status: str, *, actor: str =
     for part in chunks(changed):
         conn.execute(f"UPDATE orders SET status = ?, updated_at = datetime('now', '+8 hours')"
                      f" WHERE id IN ({holes(len(part))})", [code, *part])
-    for i in changed:
+    if code == "complete" and changed:
+        from bll.inbox.status_sync import write_mark
+
+        for i in changed:
+            write_mark(conn, i, before=str(rows[i]["status"] or ""), actor=actor)
+    zh = STATUS_ZH[code]
+    # 中文没变的（旧码改写）不算一次变更：不记、不说「改成」
+    said_changed = [i for i in changed if status_zh(rows[i]["status"]) != zh]
+    for i in said_changed:
         before = str(rows[i]["status"] or "")
         changelog.record(conn, action="update_order_field", entity_kind="order", entity_id=i, order_id=i,
-                         field="状态", old=STATUS_ZH.get(before, before), new=STATUS_ZH[code],
-                         actor=actor, commit=False)
+                         field="状态", old=status_zh(before), new=zh, actor=actor, commit=False)
     conn.commit()
-    zh = STATUS_ZH[code]
     missing = len(ids) - len(rows)
     if len(ids) == 1:
         if missing:
             raise ValueError(f"没有 id 为 {ids[0]} 的订单。")
         row = rows[ids[0]]
         who = order_said(dict(row))
-        if not changed:
+        if not said_changed:
             return f"{who}的状态本来就是「{zh}」，没有改动。"
         before = str(row["status"] or "")
-        return f"{who}的状态已改成「{zh}」（原为「{STATUS_ZH.get(before, before) or '未提供'}」）。"
-    said = f"{len(changed)} 单的状态改成了「{zh}」"
-    same = len(rows) - len(changed)
+        return f"{who}的状态已改成「{zh}」（原为「{status_zh(before) or '未提供'}」）。"
+    said = f"{len(said_changed)} 单的状态改成了「{zh}」"
+    same = len(rows) - len(said_changed)
     if same:
         said += f"，{same} 单本来就是「{zh}」"
     if missing:
@@ -726,9 +746,14 @@ def validate_order_field(field: str, value: str) -> str:
         return f"{field} 必须是 YYYY-MM-DD 格式（给的是「{value}」）"
     if field == "customer" and not value:
         return "客户名不能改成空——它是这一单所有单据的连接键"
-    if field == "status" and not status_code(value):
-        # 2026-10-12：原先写什么都进库，界面上就会摆一个认不出的英文码
-        from bll.widgets.card_text import STATUS_ZH
+    if field == "status":
+        # 2026-10-12：原先写什么都进库，界面上就会摆一个认不出的英文码；2026-10-24 起只有两种能手改（`set_status` 同一道闸）
+        from bll.widgets.card_text import MANUAL_STATUSES, STATUS_ZH, status_zh
 
-        return f"状态「{value}」认不出，只有：{'、'.join(STATUS_ZH.values())}"
+        allowed = "、".join(STATUS_ZH[c] for c in MANUAL_STATUSES)
+        code = status_code(value)
+        if not code:
+            return f"状态「{value}」认不出，只有：{allowed}"
+        if code not in MANUAL_STATUSES:
+            return f"「{status_zh(code)}」由程序按收件箱的结果自动标，不能手改；能手改的只有：{allowed}"
     return ""

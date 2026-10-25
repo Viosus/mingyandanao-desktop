@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
-"""订单状态能改（2026-10-12 用户「订单文件夹中的状态一栏现在没法调，需要有个地方调」）。
+"""订单状态能改（2026-10-12 用户「订单文件夹中的状态一栏现在没法调，需要有个地方调」；2026-10-24 状态按阶段重做：
+信息收集中 / 信息补充中 / 信息收集完全 / 信息N次补充完成，旧的五个删了替换掉）。
 
-`orders.status` 原先只在建单时写一次 'draft'、界面上没有入口，唯一写它的 AI `update_order_field` 不核值、不记日志。
-这里锁：① `order_ops.set_status` 只收那五个（码或中文名）、批量、本来就是的不写、每单记一笔变更日志
+这里锁：① `order_ops.set_status` 只收能手改的两种（码或中文名）、批量、本来就是的不写、每单记一笔变更日志
 （动作沿用老客户端认得的 `update_order_field`）；② AI 工具改 status 走同一个口子；③ 资源页订单右键「改状态」
-子菜单（选中几单改几单、当前状态打勾）与订单概况里的「状态」下拉都能改，改完卡片、表格跟着变。
+子菜单只摆那两种（选中几单改几单、当前状态打勾）；④ 文件夹那一行的「信息收集完全」键跟着这一单亮 / 灰、点了就标；
+⑤ 收件箱自动改了状态，行缓存、卡片、概要那一行、概况、那颗键跟着换。状态机本身在 `tests/test_order_status_flow.py`。
 """
 
 from __future__ import annotations
@@ -45,27 +46,28 @@ def _order(conn, no: str) -> int:
 # ---------------------------------------------------------------- bll
 
 def test_status_code_takes_codes_and_chinese_names() -> None:
-    assert order_ops.status_code("quoted") == "quoted"
-    assert order_ops.status_code("QUOTED") == "quoted"
-    assert order_ops.status_code("已报价") == "quoted"
-    assert order_ops.status_code("报价了") == ""
+    assert order_ops.status_code("complete") == "complete"
+    assert order_ops.status_code("COMPLETE") == "complete"
+    assert order_ops.status_code("信息收集完全") == "complete"
+    assert order_ops.status_code("信息收集中") == "collecting"
+    assert order_ops.status_code("收集完了") == ""
     assert order_ops.status_code("") == ""
 
 
 def test_set_status_writes_logs_and_says_so(conn) -> None:
     oid = _order(conn, "JX261012001")
-    said = order_ops.set_status(conn, [oid], "已报价")
-    assert said == "订单号「JX261012001」的状态已改成「已报价」（原为「草稿」）。"
+    said = order_ops.set_status(conn, [oid], "信息收集完全")
+    assert said == "订单号「JX261012001」的状态已改成「信息收集完全」（原为「信息收集中」）。"
     blank = _order(conn, "")
-    assert order_ops.set_status(conn, [blank], "已报价") == (
-        "「甲客户 · 项目」这一单（订单号未提供）的状态已改成「已报价」（原为「草稿」）。")
-    assert conn.execute("SELECT status FROM orders WHERE id = ?", (oid,)).fetchone()[0] == "quoted"
+    assert order_ops.set_status(conn, [blank], "信息收集完全") == (
+        "「甲客户 · 项目」这一单（订单号未提供）的状态已改成「信息收集完全」（原为「信息收集中」）。")
+    assert conn.execute("SELECT status FROM orders WHERE id = ?", (oid,)).fetchone()[0] == "complete"
     rows = changelog.list_changes(conn, order_id=oid)
     hit = [r for r in rows if r["action"] == "update_order_field"]
     assert len(hit) == 1 and hit[0]["field"] == "状态"
-    assert "草稿 改成 已报价" in hit[0]["text"]
+    assert "信息收集中 改成 信息收集完全" in hit[0]["text"]
     # 本来就是的不写、不记
-    assert "本来就是「已报价」" in order_ops.set_status(conn, [oid], "quoted")
+    assert "本来就是「信息收集完全」" in order_ops.set_status(conn, [oid], "complete")
     assert len([r for r in changelog.list_changes(conn, order_id=oid)
                 if r["action"] == "update_order_field"]) == 1
 
@@ -74,24 +76,27 @@ def test_set_status_refuses_an_unknown_status_and_writes_nothing(conn) -> None:
     oid = _order(conn, "JX261012002")
     with pytest.raises(ValueError, match="认不出"):
         order_ops.set_status(conn, [oid], "报废")
-    assert conn.execute("SELECT status FROM orders WHERE id = ?", (oid,)).fetchone()[0] == "draft"
+    with pytest.raises(ValueError, match="不能手改"):
+        order_ops.set_status(conn, [oid], "信息补充中")
+    assert conn.execute("SELECT status FROM orders WHERE id = ?", (oid,)).fetchone()[0] == "collecting"
     with pytest.raises(ValueError):
-        order_ops.set_status(conn, [], "quoted")
+        order_ops.set_status(conn, [], "complete")
 
 
 def test_set_status_in_bulk_counts_each_kind(conn) -> None:
     a, b, c = (_order(conn, f"JX26101200{i}") for i in (3, 4, 5))
-    order_ops.set_status(conn, [c], "delivered")
-    said = order_ops.set_status(conn, [a, b, c, 99999], "delivered")
-    assert said == "2 单的状态改成了「已交付」，1 单本来就是「已交付」，1 单已经不在库里了。"
+    order_ops.set_status(conn, [c], "complete")
+    said = order_ops.set_status(conn, [a, b, c, 99999], "complete")
+    assert said == "2 单的状态改成了「信息收集完全」，1 单本来就是「信息收集完全」，1 单已经不在库里了。"
     got = {r[0]: r[1] for r in conn.execute("SELECT id, status FROM orders")}
-    assert got[a] == got[b] == got[c] == "delivered"
+    assert got[a] == got[b] == got[c] == "complete"
 
 
 def test_validate_order_field_checks_the_status() -> None:
-    assert order_ops.validate_order_field("status", "closed") == ""
-    assert order_ops.validate_order_field("status", "已关闭") == ""
+    assert order_ops.validate_order_field("status", "complete") == ""
+    assert order_ops.validate_order_field("status", "信息收集中") == ""
     assert "认不出" in order_ops.validate_order_field("status", "whatever")
+    assert "不能手改" in order_ops.validate_order_field("status", "信息补充中")
 
 
 def test_the_ai_tool_goes_through_the_same_gate(conn) -> None:
@@ -100,8 +105,10 @@ def test_the_ai_tool_goes_through_the_same_gate(conn) -> None:
     oid = _order(conn, "JX261012006")
     assert "认不出" in _update_order_field(conn, {"order_no": "JX261012006", "field": "status",
                                                   "value": "nonsense"})
-    said = _update_order_field(conn, {"order_no": "JX261012006", "field": "status", "value": "confirmed"})
-    assert "已改成「已确认」" in said
+    assert "不能手改" in _update_order_field(conn, {"order_no": "JX261012006", "field": "status",
+                                                    "value": "topping_up"})
+    said = _update_order_field(conn, {"order_no": "JX261012006", "field": "status", "value": "complete"})
+    assert "已改成「信息收集完全」" in said
     assert any(r["field"] == "状态" for r in changelog.list_changes(conn, order_id=oid))
 
 
@@ -158,15 +165,15 @@ def test_the_order_menu_has_a_status_submenu_that_changes_the_selected_orders(mo
         menu = page._order_menu.build_menu(page._order_grid.card_rect(ids["A"]).center())  # noqa: SLF001
         sub = _status_menu(menu)
         names = [a.text() for a in sub.actions()]
-        assert names == ["草稿", "已确认", "已报价", "已交付", "已关闭"]
-        assert [a.isChecked() for a in sub.actions()] == [True, False, False, False, False]
-        next(a for a in sub.actions() if a.text() == "已报价").trigger()
-        assert _status_of(db_path, ids["A"]) == "quoted"
-        assert _status_of(db_path, ids["B"]) == "draft"
-        assert "已报价" in page._hint.text()                       # noqa: SLF001
+        assert names == ["信息收集中", "信息收集完全"], "只摆能手改的两种"
+        assert [a.isChecked() for a in sub.actions()] == [True, False]
+        next(a for a in sub.actions() if a.text() == "信息收集完全").trigger()
+        assert _status_of(db_path, ids["A"]) == "complete"
+        assert _status_of(db_path, ids["B"]) == "collecting"
+        assert "信息收集完全" in page._hint.text()                   # noqa: SLF001
         # 卡片与表格跟着变（同一份行缓存）
         row = next(r for r in page._order_rows if r["id"] == ids["A"])  # noqa: SLF001
-        assert row["status"] == "quoted"
+        assert row["status"] == "complete"
     finally:
         page.close()
 
@@ -181,27 +188,42 @@ def test_the_status_submenu_acts_on_every_selected_order(monkeypatch, tmp_path) 
         page._orders_menu_extra(menu, rows)                        # noqa: SLF001
         sub = _status_menu(menu)
         assert "（2 单）" in next(a.text() for a in menu.actions() if a.menu() is sub)
-        next(a for a in sub.actions() if a.text() == "已关闭").trigger()
-        assert _status_of(db_path, ids["A"]) == _status_of(db_path, ids["B"]) == "closed"
+        next(a for a in sub.actions() if a.text() == "信息收集完全").trigger()
+        assert _status_of(db_path, ids["A"]) == _status_of(db_path, ids["B"]) == "complete"
     finally:
         page.close()
 
 
-def test_the_summary_tab_status_box_follows_the_folder_and_writes(monkeypatch, tmp_path) -> None:
+def test_the_folder_row_button_marks_the_order_complete(monkeypatch, tmp_path) -> None:
     page, ids, db_path = _page(monkeypatch, tmp_path)
     try:
-        combo = page._status_combo                                 # noqa: SLF001
+        btn = page._complete_btn                                   # noqa: SLF001
+        assert btn.text() == "信息收集完全" and not btn.isEnabled(), "没有当前单灰着"
         page.enter_folder(ids["B"])
         QApplication.processEvents()
-        assert combo.isEnabled() and combo.currentData() == "draft"
-        i = combo.findData("delivered")
-        combo.setCurrentIndex(i)
-        combo.activated.emit(i)
-        assert _status_of(db_path, ids["B"]) == "delivered"
-        assert _status_of(db_path, ids["A"]) == "draft"
-        assert combo.currentData() == "delivered"
+        assert btn.isEnabled()
+        assert "信息收集中" in page._folder_meta.text()              # noqa: SLF001
+        assert "状态：信息收集中" in page._summary.text()             # noqa: SLF001
+        btn.click()
+        QApplication.processEvents()
+        assert _status_of(db_path, ids["B"]) == "complete"
+        assert _status_of(db_path, ids["A"]) == "collecting"
+        assert not btn.isEnabled(), "已是信息收集完全：灰着（不说为什么）"
+        assert "信息收集完全" in page._folder_meta.text()            # noqa: SLF001
+        assert "状态：信息收集完全" in page._summary.text()           # noqa: SLF001
+        assert "已改成「信息收集完全」" in page._hint.text()          # noqa: SLF001
+        # 收件箱自动标成「信息1次补充完成」：行、卡片、概要、概况、键都跟着换，不连库
+        page._inbox.put_status(ids["B"], "supplemented:1")         # noqa: SLF001
+        QApplication.processEvents()
+        row = next(r for r in page._order_rows if r["id"] == ids["B"])   # noqa: SLF001
+        assert row["status"] == "supplemented:1"
+        assert "信息1次补充完成" in page._folder_meta.text()         # noqa: SLF001
+        assert "状态：信息1次补充完成" in page._summary.text()        # noqa: SLF001
+        assert btn.isEnabled(), "补充过了：要人再标一次"
+        r = next(i for i, o in enumerate(page._order_rows) if o["id"] == ids["B"])   # noqa: SLF001
+        assert page._orders_table.item(r, 3).text() == "信息1次补充完成"              # noqa: SLF001
         page.leave_folder()
         QApplication.processEvents()
-        assert not combo.isEnabled(), "没有当前单就灰着"
+        assert not btn.isEnabled(), "没有当前单就灰着"
     finally:
         page.close()

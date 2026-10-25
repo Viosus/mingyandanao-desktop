@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS {name} (
     customer_raw TEXT NOT NULL DEFAULT '',
     project_name TEXT NOT NULL DEFAULT '',
     project_aliases_json TEXT NOT NULL DEFAULT '[]',
-    status TEXT NOT NULL DEFAULT 'draft',
+    status TEXT NOT NULL DEFAULT 'collecting',
     order_date TEXT NOT NULL DEFAULT '',
     delivery_date TEXT NOT NULL DEFAULT '',
     gate_flags_json TEXT NOT NULL DEFAULT '[]',

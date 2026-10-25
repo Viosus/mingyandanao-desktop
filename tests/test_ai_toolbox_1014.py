@@ -689,7 +689,7 @@ def test_get_order_finds_a_numberless_order_by_keyword_then_by_id(conn):
                            " VALUES('', 'LS261023001', '冠鲁', '歇甲庄')").lastrowid)
     conn.commit()
     got = json.loads(tools._get_order(conn, {"keyword": "歇甲"}))          # noqa: SLF001
-    assert got["订单"] == [{"订单 id": oid, "订单号": "未提供", "客户": "冠鲁", "项目": "歇甲庄", "状态": "draft",
+    assert got["订单"] == [{"订单 id": oid, "订单号": "未提供", "客户": "冠鲁", "项目": "歇甲庄", "状态": "collecting",
                          "下单日期": "未提供", "交货日期": "未提供"}]
     said = tools._get_order(conn, {"order_id": oid})                       # noqa: SLF001
     assert said.startswith("订单号：未提供\n订单 id：") and "单据号" not in said and "合同号" not in said

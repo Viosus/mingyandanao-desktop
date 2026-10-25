@@ -242,9 +242,9 @@ def _translate(key: str, value):
 
         return doc_kind_zh(value)
     if key == "status":
-        from bll.widgets.card_text import STATUS_ZH
+        from bll.widgets.card_text import status_zh
 
-        return STATUS_ZH.get(value, value)
+        return status_zh(value)
     if key == "source":
         from bll.widgets.card_text import SOURCE_ZH
 

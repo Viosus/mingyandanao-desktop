@@ -904,7 +904,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         row = dict(row)
         from bll.auth import limits
 
-        if not limits.order_visible(row.get("status")):   # 只看已确认文件夹的账号（2026-10-20）
+        if not limits.order_visible(row.get("status")):   # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）
             return limits.HIDDEN_SAID + "。"
         base = PageActivity.order_context(self).get("order_id")
         self._pinned_order = (base, {

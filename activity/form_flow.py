@@ -44,7 +44,7 @@ class FormFlowMixin:
         picked_newest = False
         try:
             if order_id is None:
-                from bll.auth import limits   # 只看已确认文件夹的账号（2026-10-20）：只从他看得见的单里挑
+                from bll.auth import limits   # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）：只从他看得见的单里挑
 
                 row = conn.execute(
                     "SELECT id FROM orders WHERE 1 = 1" + limits.order_clause()

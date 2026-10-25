@@ -77,13 +77,12 @@ def build_task_sheet_where(
     conds: list[str] = []
     params: list = []
 
-    # 只看已确认文件夹的账号（2026-10-20，bll/auth/limits.py）：只看挂在已确认的单上的任务单。
+    # 只看标过「信息收集完全」的文件夹的账号（2026-10-20，bll/auth/limits.py）：只看挂在已确认的单上的任务单。
     # 资源页按业务员筛文件夹、关键词定位、导出台账、AI 查任务单都走这一份 WHERE
     from bll.auth import limits
 
     if limits.confirmed_only():
-        conds.append("order_id IN (SELECT id FROM orders WHERE status = ?)")
-        params.append(limits.CONFIRMED)
+        conds.append(f"order_id IN (SELECT id FROM orders WHERE {limits.visible_sql('status')})")
 
     names = [n for n in (customer_names or ()) if _clean(n)]
     if names:
@@ -279,7 +278,7 @@ def resolve_filters(conn: sqlite3.Connection, **raw) -> LedgerFilter:
     order_no = _clean(raw.get("order_no", ""))
     order_ids: tuple[int, ...] | None = None
     if order_no:
-        from bll.auth import limits   # 只看已确认文件夹的账号（2026-10-20）：别的状态的单不进这一组
+        from bll.auth import limits   # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）：别的状态的单不进这一组
         from bll.store.order_ops import normalize_order_no
 
         wanted = normalize_order_no(order_no)

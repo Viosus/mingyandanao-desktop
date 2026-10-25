@@ -121,6 +121,10 @@ class OrderData:
     #: 放进文件夹「已制合同」那一格的成品合同（`files.doc_kind = contract_final`，2026-10-19）：有就是「完单」。
     #: **不在 `files` 里**（它不是客户资料，`_NOT_CUSTOMER_DOC_KINDS` 挡着）——不取证、不交给 AI 读；只管卡片上那一句
     final_files: list = field(default_factory=list)
+    #: 订单状态的基线（`form_drafts` 里 form_key="order-status" 那一行，`bll/inbox/status_sync`，2026-10-24）：标「信息收集完全」
+    #: 那一刻的文件 id 与人工答案键、补充了几次。跟三种草稿同一条查询读进来；None = 没跟着 `load` 读（自己造的 OrderData），
+    #: `status_sync.sync` 就自己查一趟；读了没有是 {}
+    status_base: dict | None = None
 
     def file_name(self, file_id) -> str:
         for f in self.files:
@@ -228,9 +232,11 @@ class CustomerNames:
 
 #: 一单要读的三种表单草稿（下单信息那一组在 order / contract，人工答案在 inbox）
 def _draft_keys() -> tuple:
+    """三种草稿 + 订单状态的基线（第四个，2026-10-24；`_apply_drafts` 按下标取人工答案那一个，所以只许往后加）。"""
     from bll.inbox.answers import FORM_KEY
+    from bll.inbox.status_sync import FORM_KEY as STATUS_FORM_KEY
 
-    return ("order", "contract", FORM_KEY)
+    return ("order", "contract", FORM_KEY, STATUS_FORM_KEY)
 
 
 def _drafts(conn: sqlite3.Connection, oid: int) -> dict:
@@ -310,8 +316,11 @@ def load(conn: sqlite3.Connection, order_id: int, *, files: list | None = None,
 
 def _apply_drafts(data: OrderData, got: dict) -> None:
     """把 `_drafts` 取回来的那一份摆进 `data`（下单信息两种草稿 + 人工答案；口径同 `answers.load`）。"""
+    keys = _draft_keys()
     data.drafts = {key: got[key] for key in ("order", "contract") if got.get(key)}
-    data.answers = {str(k): v for k, v in (got.get(_draft_keys()[2]) or {}).items() if isinstance(v, dict)}
+    data.answers = {str(k): v for k, v in (got.get(keys[2]) or {}).items() if isinstance(v, dict)}
+    base = got.get(keys[3])
+    data.status_base = dict(base) if isinstance(base, dict) else {}
 
 
 def refresh_drafts(conn: sqlite3.Connection, data: OrderData) -> bool:

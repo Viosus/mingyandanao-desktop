@@ -87,7 +87,7 @@ def _like(text: str) -> str:
 
 
 def _orders(conn, text: str, n: int) -> list[Hit]:
-    from bll.auth import limits   # 只看已确认文件夹的账号（2026-10-20）：别的状态的单不列
+    from bll.auth import limits   # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）：别的状态的单不列
 
     from bll.store.order_ops import normalize_order_no
 
@@ -118,9 +118,8 @@ def _orders(conn, text: str, n: int) -> list[Hit]:
 def _customers(conn, text: str, n: int) -> list[Hit]:
     from bll.auth import limits
 
-    # 只看已确认文件夹的账号（2026-10-20）：只数挂在已确认的单上的任务单
-    seen = (" AND order_id IN (SELECT id FROM orders WHERE status = '%s')" % limits.CONFIRMED
-            if limits.confirmed_only() else "")
+    # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）：只数挂在他看得见的单上的任务单（判据只在 limits 一处）
+    seen = limits.order_id_clause("order_id")
     rows = conn.execute(
         "SELECT customer, COUNT(*) AS n FROM task_sheets"
         " WHERE customer LIKE ? AND TRIM(customer) <> ''" + seen
@@ -134,7 +133,7 @@ def _files(conn, text: str, n: int) -> list[Hit]:
     from bll.store.customer_overview import visible_files_cond
 
     marks = ", ".join("?" for _ in _SKIP_DOC_KINDS)
-    # 只看已确认文件夹的账号（2026-10-20）：只列挂在已确认的单上的文件（同资源页那一份判据）
+    # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）：只列挂在已确认的单上的文件（同资源页那一份判据）
     seen, seen_params = visible_files_cond("f")
     sql = ("SELECT f.id, f.src_path, f.archive_path, f.order_id, o.order_no, o.customer"
            " FROM files f LEFT JOIN orders o ON o.id = f.order_id"

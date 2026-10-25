@@ -3561,6 +3561,29 @@
   ④ 看不见不等于没有：说「那一单不在你能看的范围里」，不说「没有找到」；⑤ 新建闸门在 `order_ops.create_order`，三颗键灰着不说为什么；
   ⑥ **字面口径**：已报价 / 已交付 / 已关闭的单也看不见（状态往后走就从他那儿消失），要放宽只改 `limits` 一处。
   这不是安全边界（应用账号对 `erpf_*` 整表可读）。账号：王德石 `czwds`（pro，jxqc）。测试 `tests/test_confirmed_only_limit.py`。
+  （⑥ 的字面口径 2026-10-24 已取代：标过一次「信息收集完全」就一直看得见，见下一条。）
+
+- **订单状态按阶段重做：信息收集中 / 信息补充中 / 信息收集完全 / 信息N次补充完成，文件夹那一行一颗主色大键（2026-10-24 用户：「在资源里的云文件夹的
+  订单详情界面需要有一个更加醒目的按钮调整订单的状态……预想的是状态要根据阶段划分。顺序是销售到营运到制图。销售端负责传输数据，所以状态是『信息收集中』，
+  当信息差不多齐全，比如说只缺5项以下的时候会显示『信息补充中』。在订单详情界面里的按键可以把此状态改成『信息收集完全』，如果后续有信息补充则自动变成
+  『信息1次补充完成』（再有的补充会变成2次补充完成），此时需要重新通过按键将状态调整成『信息收集完全』。当第一次信息收集完全的时候，制图（也就是王德石的岗位）
+  才会看到文件夹」）**。问过拍的四条（别再问）：**这四个就是全部状态**，与销售 / 营运 / 制图无关，旧的草稿 / 已确认 / 已报价 / 已交付 / 已关闭「直接删了替换掉」；
+  **N 按批数、累计不归零**（程序每发现一批新东西加一，再标「收集完全」后下一批接着数）；**标过一次就一直看得见**（之后变成 N 次补充完成、旧码里确认过的都看得见）；
+  **只数算缺的（`Tally.missing`，可不填的不算）、标完不再自动退回**。代码地图 `docs/claude/阶段/01-接单.md`「订单状态与检索栏」、`docs/claude/平台/24-AI收件箱.md`
+  「订单状态跟着结论标」、`docs/claude/平台/11-账号与权限.md` §十四。**别退回去的**：
+  ① 码仍存 `orders.status` 一列字串、零 DDL：`collecting` / `topping_up` / `complete` / `supplemented:N`（名册只在 `bll/widgets/card_text`，`status_zh` 拼「信息N次补充完成」；
+  旧码读时按 `LEGACY_STATUS` 翻、收件箱第一次核对到那一单时改写，没有迁移脚本，`LOGIC_VERSION` 11 让列着的单升级那天整批重算一遍）；
+  ② 状态机只在 `bll/inbox/status_sync.sync`（每次 `service.evaluate` 之后，后台 `InboxWorker._deliver` 与资源页进文件夹 / 补答那两条路都调它）：
+  标完之前按门槛 `inbox.yaml` 的 `status.topping_up_below`（缺省 5，代码同值）来回推；标完之后基线里没有的文件 id / 新的人工答案键（fill / confirm）才加一，
+  基线存 `form_drafts(form_key="order-status")`（`n` 是正本），跟三种草稿同一条查询读进 `OrderData.status_base`、不进指纹 `d` 戳；
+  **自动改写不碰 `updated_at`**（指纹 `o` 戳，碰了自己触发下一轮）；**条件 UPDATE 看 rowcount**（两台机器只有一台写得进）；清单没读到不写；
+  中文一样的改写不记更改记录；③ 手改只走 `order_ops.set_status`、只收 collecting / complete（标 complete 顺手 `write_mark` 记基线），
+  右键「改状态」只摆这两项，AI `update_order_field` 同一道闸；④ 制图可见判据 `limits.visible_sql(col)` = `col IN ('complete', 旧码…) OR SUBSTR(col, 1, 13) = 'supplemented:'`
+  ——**不用 `LIKE '%'`**：`dbapi` 对带参数的语句做 `query % args`，字面量里的 `%` 会被当格式符；限制键名 `orders.confirmed_only` 不改（服务器那边的词），
+  文案改成「只看标过信息收集完全的订单文件夹」；⑤ 那颗键放在文件夹层写着状态的那一行上（五个页签都看得见），收集中 / 补充中 / N 次补充完成能按、已是收集完全灰着不说为什么；
+  订单概况里的「状态」下拉拿掉了。**发版时要记**：1.6.0 客户端照 `status='confirmed'` 筛，新客户端把码改写成 `complete` 之后王德石的 1.6.0 一单都看不到——
+  所有电脑同一天升级；可选把账号服务 `MIN_DESKTOP["orders.confirmed_only"]` 抬到新版本号（服务器改动，要用户点头）。
+  测试 `tests/test_order_status_flow.py`、`tests/test_order_status.py`、`tests/test_confirmed_only_limit.py`。
 
 - **头像能自己换、名字显示实际姓名（2026-10-21 用户：「让用户可以自己更改头像，并把用户名显示成实际名字，而非账号本身」）**。
   明细在 `docs/claude/平台/11-账号与权限.md` 第一节「名字显示姓名、头像能自己换」。名字走 `service.shown_name`：凭证里记下的账号服务姓名

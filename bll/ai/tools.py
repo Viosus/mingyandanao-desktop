@@ -217,7 +217,7 @@ _TASK_SHEET_CAP = 10
 def _get_task_sheet(conn: sqlite3.Connection, args: dict) -> str:
     """一单的生产任务单全文（单头 + 明细行 + 备注），按订单号取（2026-10-23：任务单号不再当号用）。
     一单几十张分单时分批给，`offset` 接着取。还没挂单的任务单按单上印的号去掉分单序认（同导入时认订单号的口径）。"""
-    from bll.auth import limits   # 只看已确认文件夹的账号（2026-10-20）：只认挂在已确认的单上的任务单
+    from bll.auth import limits   # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）：只认挂在已确认的单上的任务单
     from bll.store.order_ops import normalize_order_no
 
     order, why = find_order_arg(conn, args)
@@ -280,7 +280,7 @@ def _search_material_lines(conn: sqlite3.Connection, args: dict) -> str:
         " FROM material_lines"
         " WHERE (glass_no LIKE ? OR product_config LIKE ? OR drawing_no LIKE ?"
         "    OR frame_drawing_no LIKE ?)"
-        # 只看已确认文件夹的账号（2026-10-20）：只认挂在已确认的单上的料单
+        # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）：只认挂在已确认的单上的料单
         + seen + " ORDER BY id LIMIT ?",
         (f"%{keyword}%", f"%{keyword}%", f"%{keyword}%", f"%{keyword}%", limit),
     ))
@@ -291,7 +291,7 @@ def _search_material_lines(conn: sqlite3.Connection, args: dict) -> str:
 def _get_contract(conn: sqlite3.Connection, args: dict) -> str:
     """一单的合同基本信息（按订单号或订单 id；都不给取最近一份）。2026-10-23 起合同上的合同号不读不存
     （用户「只用订单号」），交回的是这份合同挂在哪个订单号上。"""
-    from bll.auth import limits   # 只看已确认文件夹的账号（2026-10-20）：只认挂在已确认的单上的合同
+    from bll.auth import limits   # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）：只认挂在已确认的单上的合同
     from bll.store.order_ops import order_no_text
 
     seen = limits.order_id_clause("order_id")
@@ -334,7 +334,7 @@ def _run_check(conn: sqlite3.Connection, args: dict) -> str:
     if isinstance(order_id, int):
         from bll.auth import limits
 
-        if not limits.visible_order_ids(conn, [order_id]):     # 只看已确认文件夹的账号（2026-10-20）
+        if not limits.visible_order_ids(conn, [order_id]):     # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）
             hit = conn.execute("SELECT 1 FROM orders WHERE id = ?", (order_id,)).fetchone()
             if hit is not None:
                 return f"订单编号 {order_id} 那一单{limits.HIDDEN_TAIL}，没有核对"
@@ -375,7 +375,7 @@ def _library_file(conn: sqlite3.Connection, args: dict) -> tuple[str, str, int |
         return "", f"库里没有编号为 {fid} 的文件。用 order_files 查这一单实际有哪些。", fid
     from bll.store.customer_overview import HIDDEN_FILE_SAID, hidden_file_ids
 
-    if fid in hidden_file_ids(conn, [fid]):     # 只看已确认文件夹的账号（2026-10-20）
+    if fid in hidden_file_ids(conn, [fid]):     # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）
         return "", f"{HIDDEN_FILE_SAID}，没有打开（编号 {fid}）。", fid
     from bll.store import blobs
 
@@ -591,7 +591,7 @@ def _excel_set_cells(conn: sqlite3.Connection, args: dict) -> str:
 
 
 def _get_check_report(conn: sqlite3.Connection, args: dict) -> str:
-    from bll.auth import limits   # 只看已确认文件夹的账号（2026-10-20）
+    from bll.auth import limits   # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）
 
     limit = min(int(args.get("limit") or 30), 100)
     run = conn.execute(
@@ -1568,7 +1568,8 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _kb_tools.kb_page_confirm, False, requires_cap="kb.review"),
     ToolSpec("update_order_field",
              "改订单主档的一个字段（仅限 status/order_date/delivery_date/project_name/customer；"
-             "status 只能是 draft 草稿 / confirmed 已确认 / quoted 已报价 / delivered 已交付 / closed 已关闭）。写操作，需用户确认",
+             "status 只能手改成 collecting 信息收集中 / complete 信息收集完全——信息补充中、信息N次补充完成由收件箱按资料自动标）。"
+             "写操作，需用户确认",
              _p({"order_no": ORDER_NO_PROP, "order_id": ORDER_ID_PROP, "field": {"type": "string"},
                  "value": {"type": "string"}}, ["field", "value"]),
              _update_order_field, False),

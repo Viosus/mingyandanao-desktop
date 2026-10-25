@@ -813,7 +813,7 @@ def recent_files(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
     session_ids = mine + earlier
     from bll.store.customer_overview import visible_files_cond
 
-    # 只看已确认文件夹的账号（2026-10-20）：库里最近登记的只列挂在已确认的单上的；本会话放进来的照列（他自己放的）
+    # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）：库里最近登记的只列挂在已确认的单上的；本会话放进来的照列（他自己放的）
     seen, seen_params = visible_files_cond("f")
     rows = [dict(r) for r in conn.execute(
         "SELECT f.id, f.src_path, f.archive_path, f.oss_key, f.doc_kind, f.created_at,"

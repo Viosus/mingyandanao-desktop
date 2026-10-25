@@ -24,7 +24,7 @@ def test_create_order_validates_and_registers_customer():
     oid, no = order_ops.create_order(conn, customer="甲", project_name="项目一",
                                      delivery_date="2026-09-20", order_no="JX260904001")
     row = dict(conn.execute("SELECT * FROM orders WHERE id = ?", (oid,)).fetchone())
-    assert row["order_no"] == no == "JX260904001" and row["customer"] == "甲" and row["status"] == "draft"
+    assert row["order_no"] == no == "JX260904001" and row["customer"] == "甲" and row["status"] == "collecting"
     # 默认下单日期按**厂里的日期**（北京时间）算，不跟本机时区走（2026-09-11）
     assert row["order_date"] == clock.today_str()
     assert conn.execute("SELECT COUNT(*) FROM customers WHERE name='甲'").fetchone()[0] == 1

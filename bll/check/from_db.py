@@ -33,7 +33,7 @@ from schemas.order import CheckReport
 
 def pick_order_id(conn: sqlite3.Connection) -> int | None:
     """没指定订单时挑一个：最新的那个。库里没有订单就返回 None。
-    只看已确认文件夹的账号（2026-10-20，bll/auth/limits.py）只从他看得见的单里挑。"""
+    只看标过「信息收集完全」的文件夹的账号（2026-10-20，bll/auth/limits.py）只从他看得见的单里挑。"""
     from bll.auth import limits
 
     row = conn.execute("SELECT id FROM orders WHERE 1 = 1" + limits.order_clause()

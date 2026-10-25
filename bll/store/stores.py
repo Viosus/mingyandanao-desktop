@@ -131,9 +131,10 @@ def insert_order(
               "project_name": (project_name or "").strip(),
               "order_date": (order_date or "").strip(),
               "delivery_date": (delivery_date or "").strip()}
+    # 状态显式写「信息收集中」（2026-10-24 订单状态按阶段重做）：公司库那一列的缺省还是老的 'draft'（没有 ALTER），不能靠缺省
     cur = conn.execute(
-        "INSERT INTO orders(customer, customer_raw, project_name, order_date, delivery_date)"
-        " VALUES(?,?,?,?,?)",
+        "INSERT INTO orders(customer, customer_raw, project_name, order_date, delivery_date, status)"
+        " VALUES(?,?,?,?,?,'collecting')",
         (values["customer"], customer_raw or values["customer"],
          values["project_name"], values["order_date"], values["delivery_date"]),
     )
@@ -500,7 +501,7 @@ def order_stats_text(conn: sqlite3.Connection) -> str:
     from bll.store.customer_overview import _NOT_CUSTOMER_DOC_KINDS, visible_files_cond
 
     holes = ",".join("?" * len(_NOT_CUSTOMER_DOC_KINDS))
-    # 只看已确认文件夹的账号（2026-10-20）：三个数都只数他看得见的
+    # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）：三个数都只数他看得见的
     seen, seen_params = visible_files_cond()
     # 三个数一条语句取回（2026-10-04 W10：原先三条，共库上每条 40～60 ms）
     row = conn.execute(

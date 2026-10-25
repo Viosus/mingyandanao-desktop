@@ -280,6 +280,8 @@ class _FolderLoad:
     counts: dict = field(default_factory=dict)
     logs: list = field(default_factory=list)
     inbox: Any = None
+    #: 收件箱当场核对之后订单状态改了（`status_sync.StatusChange`，2026-10-24）：`row["status"]` 已经换成新码，这一格给卡片重画用
+    status_change: Any = None
     #: 「已制合同」页签里的那几份（`customer_overview.final_contract_rows`，2026-10-19）
     final: list = field(default_factory=list)
     gone: bool = False
@@ -870,6 +872,16 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         # 进文件夹时这一单的文件、概况、更改记录在后台读，读着的时候转圈（2026-10-04 W13；不配字，铁律 12）
         self._folder_spinner = BusySpinner(page, size=T.icon_px(16))
         row.addWidget(self._folder_spinner, 0, Qt.AlignmentFlag.AlignVCenter)
+        # 「信息收集完全」（2026-10-24 用户：订单详情界面要一颗更醒目的键改状态）：主色大键（`orders.qss` 另给了高度与字号），
+        # 摆在写着状态的这一行上、五个页签都看得见。收集中 / 补充中 / N 次补充完成时能按；已是收集完全灰着、不说为什么（铁律 12）。
+        # 另两种状态由收件箱自动标（`bll/inbox/status_sync`），人能手改的只有这一颗与右键「改状态」里的「信息收集中」
+        self._complete_btn = QPushButton("信息收集完全")
+        self._complete_btn.setObjectName("orderCompleteBtn")
+        set_btn_role(self._complete_btn, "primary")
+        self._complete_btn.clicked.connect(self._mark_complete)
+        self._complete_btn.setMinimumWidth(self._complete_btn.sizeHint().width())
+        self._complete_btn.setEnabled(False)
+        row.addWidget(self._complete_btn)
         # 2026-09-20 用户：「两个按键并成『导出订单/合同』，点击就会跳转到格式页并且
         # 自动打开『从这一单的文件里选』功能」。出哪一种单据的选择在格式页
         # （订单 / 加工承揽合同（附明细 / 不附）/ 订货明细 / 对账单两种列位），这里不再分一次。
@@ -1240,50 +1252,35 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._del_order_btn = QPushButton("删除订单")
         set_btn_role(self._del_order_btn, "ghost")
         self._del_order_btn.clicked.connect(self.delete_current_order)
-        # 状态（2026-10-12 用户「订单文件夹中的状态一栏现在没法调，需要有个地方调」）：进文件夹时按这一单摆，
-        # 人换了就当场写（`set_order_status`）；程序摆的那一下屏蔽信号，不写库
-        self._status_label = QLabel("状态")
-        self._status_combo = QComboBox()
-        self._status_combo.setObjectName("orderStatusCombo")
-        self._status_combo.setAccessibleName("状态")
-        for code, zh in _STATUS_ZH.items():
-            self._status_combo.addItem(zh, code)
-        self._status_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
-        self._status_combo.activated.connect(self._on_status_picked)
+        # 状态那一格 2026-10-12 加的「状态」下拉 2026-10-24 拿掉了：状态按阶段重做之后人能手改的只有「信息收集完全」
+        # （文件夹那一行的大键）与右键「改状态」里的「信息收集中」，其余由收件箱自动标；概况里只剩「状态：」那一行数据
         actions = QHBoxLayout()
         actions.setSpacing(6)
         # 每颗按自己的 sizeHint 定最小宽，布局再挤也不许裁字（2026-09-15 八颗挤一排被裁成「客户资」那回）
         for b in (self._customer_btn, self._rename_order_btn, self._del_order_btn):
             b.setMinimumWidth(b.sizeHint().width())
             actions.addWidget(b)
-        actions.addSpacing(6)
-        actions.addWidget(self._status_label)
-        self._status_combo.setMinimumWidth(self._status_combo.sizeHint().width())
-        actions.addWidget(self._status_combo)
         actions.addStretch()
         col.addLayout(actions)
         return page
 
-    def _sync_status_combo(self, order: dict | None) -> None:
-        """订单概况那一格摆成这一单的状态；没有当前单时灰着。库里是认不出的码时一个都不选（不替它改）。"""
-        combo = getattr(self, "_status_combo", None)
-        if combo is None:
+    def _sync_status_widgets(self, order: dict | None) -> None:
+        """文件夹那一行的「信息收集完全」键跟着这一单的状态亮 / 灰：有当前单且还没标成「信息收集完全」才能按
+        （信息收集中 / 信息补充中 / 信息N次补充完成都能按——后两种正是要人再标一次的）。没有当前单灰着。"""
+        btn = getattr(self, "_complete_btn", None)
+        if btn is None:
             return
         code = str((order or {}).get("status") or "")
-        #: 状态那一格改的是哪一单（就是概况摆的这一单，不另猜）
+        #: 这颗键改的是哪一单（就是概况摆的这一单，不另猜）
         self._status_subject = _as_id((order or {}).get("id")) if order else None
-        combo.blockSignals(True)
-        combo.setCurrentIndex(combo.findData(code))
-        combo.blockSignals(False)
-        combo.setEnabled(order is not None)
+        btn.setEnabled(self._status_subject is not None and card_text.canonical_status(code) != "complete")
 
-    def _on_status_picked(self, index: int) -> None:
-        """人在订单概况里换了状态：改当前单。"""
+    def _mark_complete(self) -> None:
+        """人按了「信息收集完全」：改当前单（判据在 `order_ops.set_status`，顺手记基线）。"""
         oid = getattr(self, "_status_subject", None)
-        code = self._status_combo.itemData(index)
-        if oid is None or not code:
+        if oid is None:
             return
-        self.set_order_status([oid], str(code))
+        self.set_order_status([oid], "complete")
 
     def _build_log_tab(self) -> QWidget:
         """更改记录（2026-09-07）：change_log 表按这一单 / 当前范围倒序列出；只看不改。"""
@@ -1342,6 +1339,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         panel.draft_redo_requested.connect(self._draft_redo)
         self._inbox_panel = panel
         self._inbox.changed.connect(self._on_inbox_changed)
+        self._inbox.status_changed.connect(self._on_order_status_changed)
         self._inbox.all_changed.connect(self._on_inbox_all_changed)
         self._inbox.busy_changed.connect(panel.set_busy)
         self._inbox.failed.connect(self._on_inbox_failed)
@@ -1458,7 +1456,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         return self.apply_params(params)
 
     def _sync_new_order_btn(self) -> None:
-        """「新建订单」那颗键：只看已确认文件夹的账号灰掉（2026-10-20，`bll/auth/limits.py`；
+        """「新建订单」那颗键：只看标过「信息收集完全」的文件夹的账号灰掉（2026-10-20，`bll/auth/limits.py`；
         建出来是草稿、他自己看不见）。灰着不说为什么（铁律 12）。闸门本身在 `order_ops.create_order`。"""
         from bll.auth import limits
 
@@ -1839,7 +1837,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             _log.exception("资源页列文件夹那一单时读库出错")
             load.failed = _READ_FAILED
             return load
-        load.inbox = self._inbox_evaluate_in(conn, oid)
+        load.inbox, load.status_change = self._inbox_evaluate_in(conn, oid)
+        if load.status_change is not None and load.row is not None:
+            # 这一行是核对之前读的：状态刚被改写，摆上去的得是新码（不然 `_order_rows` 里又是旧的）
+            load.row["status"] = str(load.status_change.new)
         return load
 
     def _on_folder_loaded(self, oid: int, open_gen: int, data_gen: int, note: str,
@@ -1871,6 +1872,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                     return self._hint.text() or "没能打开这一单的文件夹。"
             else:
                 self._apply_folder_load(oid, load)
+                if load.status_change is not None:
+                    # 当场核对把状态改写了：卡片、表格那一行跟着换（行里的码 `_apply_folder_load` 已经是新的）
+                    self._on_order_status_changed(oid, str(load.status_change.new))
             sentence = self._folder_opened_sentence(oid, note)
             # 回传了几份（这一趟的，加上前一趟作废了还没说的）接在后面——原先 `_apply_folder_load` 写上去
             # 紧跟着就被这一句盖掉，传了却一个字不说（2026-10-04 W13 复核）
@@ -2211,7 +2215,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         counts: dict = {}
         from bll.auth import limits
 
-        # 只看已确认文件夹的账号（2026-10-20）：没有检索条件时也只列他看得见的那几单的更改记录
+        # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）：没有检索条件时也只列他看得见的那几单的更改记录
         if (filters is not None and filters.is_empty() is False) or limits.confirmed_only():
             ids = [int(o["id"]) for o in order_rows if o.get("id") is not None]
             logs = changelog.list_changes(conn, order_ids=ids)
@@ -2384,7 +2388,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 f"订单号：{order.get('order_no') or '未提供'}",
                 f"客户：{order.get('customer') or '未提供'}",
                 f"项目：{order.get('project_name') or '未提供'}",
-                f"状态：{_STATUS_ZH.get(status, status) or '未提供'}",
+                f"状态：{card_text.status_zh(status) or '未提供'}",
                 f"来源：{_SOURCE_ZH.get(source, source) or '未提供'}",
                 f"下单日期：{order.get('order_date') or '未提供'}",
                 f"交货日期：{order.get('delivery_date') or '未提供'}",
@@ -2416,7 +2420,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             ]
             self._summary_title.setText(f"「{name}」的概况" if name and name != "全部客户" else "当前范围的概况")
         self._summary.setText("\n".join(lines))
-        self._sync_status_combo(order or None)
+        self._sync_status_widgets(order or None)
 
     def _fill_log(self, rows: list[dict]) -> None:
         self._log_rows = [dict(r) for r in rows]
@@ -2667,12 +2671,13 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                                 run(lambda: self._rename_for_rows(one))))
         only_one(menu.addAction("客户资料…", run(lambda: self._customer_for_rows(one))))
         # 改状态（2026-10-12 用户「订单文件夹中的状态一栏现在没法调」）：作用在选中的那几单（右键点在没选中的
-        # 那一张上会先选中它，`RowMenu.build_menu`），当前那个状态打勾；几单状态不一样时一个都不勾
+        # 那一张上会先选中它，`RowMenu.build_menu`），当前那个状态打勾；几单状态不一样时一个都不勾。
+        # 2026-10-24 起只摆能手改的两种（`card_text.MANUAL_STATUSES`）：信息补充中 / 信息N次补充完成由收件箱自动标
         targets = [r for r in rows if _as_id(r.get("id")) is not None]
         status_menu = menu.addMenu(f"改状态（{len(targets)} 单）" if len(targets) > 1 else "改状态")
-        current = {str(r.get("status") or "") for r in targets}
-        for code, zh in _STATUS_ZH.items():
-            act = status_menu.addAction(zh, run(lambda c=code: self._set_status_for_rows(targets, c)))
+        current = {card_text.canonical_status(r.get("status")) for r in targets}
+        for code in card_text.MANUAL_STATUSES:
+            act = status_menu.addAction(_STATUS_ZH[code], run(lambda c=code: self._set_status_for_rows(targets, c)))
             act.setCheckable(True)
             act.setChecked(current == {code})
         status_menu.setEnabled(bool(targets))
@@ -2776,6 +2781,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             conn.close()
         self.refresh()
         self._hint.setText(said)
+        self.notify_stage_changed()          # 首页那份文件夹列表跟着重列（库里的东西变了）
         return said
 
     def _customer_for_rows(self, rows: list[dict]) -> str:
@@ -3571,20 +3577,27 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     @staticmethod
     def _inbox_evaluate_in(conn, oid):
-        """在调用方给的连接上零模型算这一单（后台线程上也能调：`service.evaluate` 不碰 Qt）。
-        收件规则读一次（`policy.load`）交进去。出错返回 None（堆栈进日志），页签照「还没核对」摆。"""
-        from bll.inbox import policy, service
+        """在调用方给的连接上零模型算这一单（后台线程上也能调：`service.evaluate` 不碰 Qt），再按结论标订单状态
+        （`status_sync.sync`，2026-10-24）。返回 (结论, 状态改动或 None)。收件规则读一次（`policy.load`）交进去；
+        这一单的行自己 `evidence.load` 一次交给 evaluate 与 sync 共用（基线与人工答案都在里面，不多查）。
+        出错返回 (None, None)（堆栈进日志），页签照「还没核对」摆。"""
+        from bll.inbox import evidence, policy, service, status_sync
 
         try:
-            return service.evaluate(conn, oid, rules=policy.load(conn))
+            rules = policy.load(conn)
+            data = evidence.load(conn, oid)
+            if data is None:
+                return None, None
+            res = service.evaluate(conn, oid, rules=rules, data=data)
         except Exception:  # noqa: BLE001 - 读坏了：堆栈进日志，页签说没核对成
             _log.exception("收件箱当场核对出错")
-            return None
+            return None, None
+        change = status_sync.sync(conn, res, data=data, settings=getattr(rules, "settings", None))
+        return res, change
 
     def _inbox_evaluate_now(self, oid, conn=None) -> None:
-        """在界面线程上零模型算这一单（几条查询，人点了一单才算这一次），交给调度记下。连不上库就算了，
-        页签那边照「还没核对」摆、`重新核对` 能点。"""
-        from bll.inbox import service
+        """在界面线程上零模型算这一单（几条查询，人点了一单才算这一次），交给调度记下；算完按结论标订单状态
+        （同 `_inbox_evaluate_in`）。连不上库就算了，页签那边照「还没核对」摆、`重新核对` 能点。"""
         from bll.store import db
 
         own = conn is None
@@ -3592,13 +3605,17 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             if own:
                 conn = db.connect()
             try:
-                res = service.evaluate(conn, oid)
+                res, change = self._inbox_evaluate_in(conn, oid)
             finally:
                 if own:
                     conn.close()
-        except Exception:  # noqa: BLE001 - 连不上 / 读坏了：堆栈进日志，页签说没核对成
+        except Exception:  # noqa: BLE001 - 连不上：堆栈进日志，页签说没核对成
             _log.exception("收件箱当场核对出错")
             return
+        if res is None:
+            return
+        if change is not None:
+            self._inbox.put_status(oid, str(change.new))
         self._inbox.put_result(oid, res)
 
     def _show_inbox(self) -> None:
@@ -3626,6 +3643,39 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             return policy.switch_on()
         except Exception:  # noqa: BLE001
             return False
+
+    def _on_order_status_changed(self, oid: int, code: str) -> None:
+        """收件箱按结论把某一单的**订单状态**改了（`status_sync`，2026-10-24；后台那一轮或界面线程那两条路）：
+        行缓存里的码换成新的，那张卡片、表格那一行跟着重画；文件夹正开着这一单时概要那一行、概况里「状态：」那一行、
+        「信息收集完全」那颗键也跟着换。不连库（码是写库那一方交来的）。"""
+        oid = _as_id(oid)
+        code = str(code or "")
+        if oid is None:
+            return
+        for rows in (self._order_rows, self._order_rows_all):
+            for o in rows:
+                if _as_id(o.get("id")) == oid:
+                    o["status"] = code
+        zh = card_text.status_zh(code)
+        for r, o in enumerate(self._order_rows):
+            if _as_id(o.get("id")) == oid:
+                n = self._folder_model.row_of_key(oid)
+                if n >= 0:
+                    self._folder_model.replace_item(
+                        n, card_text.folder_card(o, sort_key=self._sort_key, inbox=self._inbox.chip(oid)))
+                cell = self._orders_table.item(r, 3) if r < self._orders_table.rowCount() else None
+                if cell is not None:
+                    cell.setText(zh)
+                self._inbox_row_tip(r, o)
+                break
+        if self._folder_key == oid:
+            row = self._row_of(self._order_rows, oid) or {}
+            self._sync_crumbs()
+            self._sync_status_widgets(row or None)
+            lines = self._summary.text().split("\n")
+            if any(line.startswith("状态：") for line in lines):
+                self._summary.setText("\n".join(f"状态：{zh or '未提供'}" if line.startswith("状态：") else line
+                                                for line in lines))
 
     def _on_inbox_changed(self, oid: int) -> None:
         """某一单的收件状态变了：只换那一张卡片（`replace_item`，不重置网格、选中不丢）与表格那一行的悬停。
@@ -4439,7 +4489,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 return True, "检索栏里原先的条件把这一单筛掉了，为了看到它，已清掉检索栏里的筛选条件"
             from bll.auth import limits
 
-            # 只看已确认文件夹的账号（2026-10-20）：库里有、只是他看不见——照实说，别说成「找不到」
+            # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）：库里有、只是他看不见——照实说，别说成「找不到」
             if limits.confirmed_only() and conn.execute(
                     "SELECT 1 FROM orders WHERE id = ?", (int(oid),)).fetchone() is not None:
                 self._restore_boxes(boxes, before)
@@ -4496,7 +4546,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             status = str(row.get("status") or "")
             bits = [str(row.get("customer") or "").strip() or "客户：未提供",
                     str(row.get("order_no") or "").strip() or "订单号：未提供"]
-            status_zh = _STATUS_ZH.get(status, status)
+            status_zh = card_text.status_zh(status)
             if status_zh:
                 bits.append(status_zh)
             self._crumb_title.set_full_text(title)

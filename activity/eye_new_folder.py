@@ -220,7 +220,7 @@ class NewFolderPanel(QWidget):
                               transfer=False, ask_on_quit=False)
 
     def _sync_create_btn(self) -> None:
-        """「新建」那颗：正在建时灰着；只看已确认文件夹的账号也灰着（2026-10-20，`bll/auth/limits.py`——
+        """「新建」那颗：正在建时灰着；只看标过「信息收集完全」的文件夹的账号也灰着（2026-10-20，`bll/auth/limits.py`——
         建出来是草稿、他自己看不见）。灰着不说为什么（铁律 12）；闸门本身在 `order_ops.create_order`。"""
         from bll.auth import limits
 

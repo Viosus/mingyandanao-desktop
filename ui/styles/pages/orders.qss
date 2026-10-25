@@ -44,3 +44,12 @@
     padding: 0px 7px;
     font-size: 14px;
 }
+
+/* 文件夹那一行的「信息收集完全」（2026-10-24）：比旁边两颗 ghost 键高一档、字大一号——用户要的是「更醒目」。
+ * 颜色照 base.qss 的 primary 角色，这里只放大 */
+#pageRoot[pageKey="orders"] QPushButton#orderCompleteBtn {
+    min-height: 36px;
+    padding: 0px 22px;
+    font-size: 15px;
+    font-weight: 600;
+}

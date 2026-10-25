@@ -46,10 +46,57 @@ from bll.store.customer_overview import doc_kind_zh
 
 # ---------------------------------------------------------------- 码到中文
 
-#: 订单状态码 → 中文。**从资源页（activity/orders_activity.py 的 `_STATUS_ZH`）搬来**，
-#: 那边之后改成转引这里；值一个字不许改，`tests/test_card_text.py` 拿两份比着钉住。
-STATUS_ZH = {"draft": "草稿", "confirmed": "已确认", "quoted": "已报价",
-             "delivered": "已交付", "closed": "已关闭"}
+#: 订单状态码 → 中文（2026-10-24 用户：状态按阶段划分，旧的草稿 / 已确认 / 已报价 / 已交付 / 已关闭「直接删了替换掉」）。
+#: 三个固定的码在这里；第四种 `supplemented:N`（信息N次补充完成）带着次数，码不固定，中文由 `status_zh` 拼。
+#: 名册只此一处：资源页 `_STATUS_ZH` 转引它（`tests/test_card_text.py` 拿两份比着钉住），`order_ops.status_code` 按它认码与中文。
+#: 怎么来：`collecting` 新建缺省、`topping_up` 与 `supplemented:N` 由收件箱按结果自动写（`bll/inbox/status_sync`），
+#: `complete` 只由人标（文件夹里那颗「信息收集完全」键、右键「改状态」、AI `update_order_field`）。
+STATUS_ZH = {"collecting": "信息收集中", "topping_up": "信息补充中", "complete": "信息收集完全"}
+#: 「信息N次补充完成」的码前缀：`supplemented:3` = 标过「信息收集完全」之后又补过三批
+SUPPLEMENTED = "supplemented"
+#: 人与 AI 能手改的只有这两种：另两种由程序按收件箱的结果标，手改了下一轮就被翻回去
+MANUAL_STATUSES = ("collecting", "complete")
+#: 旧码（2026-10-24 之前库里写的）→ 新码：草稿是「还在收」，已确认 / 已报价 / 已交付 / 已关闭都是「确认过才走到的」。
+#: 库里的旧码由收件箱第一次核对到那一单时改写成新码（`status_sync.sync`）；改写完之前读到旧码照这张表翻
+LEGACY_STATUS = {"draft": "collecting", "confirmed": "complete", "quoted": "complete",
+                 "delivered": "complete", "closed": "complete"}
+
+
+def supplemented_n(code) -> int:
+    """`supplemented:N` 里的 N；不是这种码回 0。"""
+    text = str(code or "").strip().lower()
+    if not text.startswith(SUPPLEMENTED + ":"):
+        return 0
+    tail = text[len(SUPPLEMENTED) + 1:]
+    return int(tail) if tail.isdigit() and int(tail) > 0 else 0
+
+
+def canonical_status(code) -> str:
+    """状态码的规范写法：旧码翻成新码，`supplemented:N` 原样，其余原样（认不出的也原样回，不替它改）。"""
+    text = str(code or "").strip()
+    low = text.lower()
+    if low in LEGACY_STATUS:
+        return LEGACY_STATUS[low]
+    if low in STATUS_ZH or supplemented_n(low):
+        return low
+    return text
+
+
+def is_marked_complete(code) -> bool:
+    """这一单标过「信息收集完全」没有（含之后变成「信息N次补充完成」的、以及旧码里确认过的那几种）。
+    `bll/auth/limits.order_visible` 按它判制图看不看得见。"""
+    canon = canonical_status(code)
+    return canon == "complete" or supplemented_n(canon) > 0
+
+
+def status_zh(code) -> str:
+    """状态码 → 中文。`supplemented:N` 写「信息N次补充完成」；旧码按 `LEGACY_STATUS` 翻；认不出的原样回
+    （同 `doc_kind_zh` 之前「翻不出就摆原码」的老口径——这里只给表格 / 悬停用，`tests/test_card_text.py` 的 odd_code 钉着）。"""
+    canon = canonical_status(code)
+    n = supplemented_n(canon)
+    if n:
+        return f"信息{n}次补充完成"
+    return STATUS_ZH.get(canon, str(code or ""))
 #: 订单来源码 → 中文（同上，来自 `_SOURCE_ZH`）
 #: `lkd` = 用的是 ERP 出的 JX 号（任务单按号采用、或换成 JX 号的单）。原先写「ERP 补片表」——那是若依那张补片表来的老单的叫法，
 #: 2026-10-14 若依整套删了之后新单只会从任务单采用，叫法跟着改；`pdteam` 是若依班组订单表镜像来的老单，库里还有，照旧显示
@@ -157,7 +204,7 @@ def order_values(o: dict) -> tuple:
         o.get("order_no") or "未提供",
         o.get("customer") or "未提供",
         o.get("project_name") or "",
-        STATUS_ZH.get(status, status),
+        status_zh(status),
         SOURCE_ZH.get(source, source),
         o.get("order_date") or "未提供",
         o.get("delivery_date") or "",
@@ -395,12 +442,11 @@ def _folder_tooltip(o: dict) -> str:
     """卡片 tooltip：与 `order_values` 同一批字段（2026-09-25 起不再带「任务单：N 张」那一行，
     同去掉的「任务单数」列）。"""
     status = str(o.get("status") or "")
-    status_zh = STATUS_ZH.get(status, status)
     parts = [
         f"项目名称：{str(o.get('project_name') or '').strip() or '未提供'}",
         f"客户：{str(o.get('customer') or '').strip() or '未提供'}",
         f"订单号：{str(o.get('order_no') or '').strip() or '未提供'}",
-        f"状态：{status_zh or '未提供'}",
+        f"状态：{status_zh(status) or '未提供'}",
         f"下单日期：{str(o.get('order_date') or '').strip() or '未提供'}",
         f"交货日期：{str(o.get('delivery_date') or '').strip() or '未提供'}",
     ]

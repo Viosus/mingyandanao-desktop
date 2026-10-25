@@ -93,7 +93,7 @@ def export_material_list(
     )
     from bll.auth import limits
 
-    # 只看已确认文件夹的账号（2026-10-20）：只导挂在已确认的单上的料单
+    # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）：只导挂在已确认的单上的料单
     sql += (" WHERE material_list_id IN (SELECT id FROM material_lists WHERE 1 = 1"
             + limits.order_id_clause("order_id") + ")")
     params: list = []
@@ -284,7 +284,7 @@ def export_task_sheets(
     """
     from bll.auth import limits
 
-    where = " WHERE 1 = 1" + limits.order_id_clause("order_id")   # 只看已确认文件夹的账号（2026-10-20）
+    where = " WHERE 1 = 1" + limits.order_id_clause("order_id")   # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）
     params: list = []
     if keyword:
         # 关键词照旧也比任务单号那一列：那是单据上印着的字（2026-10-23 起它不再是一个号，不当检索字段摆出来）
@@ -346,7 +346,7 @@ def export_ledger(
     from bll.auth import limits
 
     names = match_names(conn, customer)
-    where, params = " WHERE 1 = 1" + limits.order_clause(), []   # 只看已确认文件夹的账号（2026-10-20）
+    where, params = " WHERE 1 = 1" + limits.order_clause(), []   # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）
     if names:
         where += f" AND customer IN ({','.join('?' * len(names))})"
         params = list(names)

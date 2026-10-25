@@ -40,6 +40,9 @@ INBOX_DEFAULTS: dict = {
     # continue_after_s / retry_after_min：2026-10-05「全查并补漏」（`activity/inbox_board`）；改了不让列着的单整批重算
     # （只管调度：`service.global_tag` 一律把这两格剔出指纹，填什么值都一样）
     "scan": {"max_orders": 30, "continue_after_s": 5, "retry_after_min": 10},
+    # 订单状态按阶段重做（2026-10-24，`bll/inbox/status_sync.TOPPING_UP_BELOW` 同值）：标「信息收集完全」之前，
+    # 算缺的项少于这个数就自动写「信息补充中」。进指纹（改了门槛列着的单整批重算一遍，这是要的）
+    "status": {"topping_up_below": 5},
     # 工厂能不能做由 AI 照知识库判（2026-10-15，`bll/inbox/capability_ai.DEFAULTS` 同值）
     # review_rows（2026-10-19 工艺审核，`bll/inbox/process_review.DEFAULTS` 同值）：AI 把知识库读成参数表、程序逐片判
     "capability": {"enabled": True, "model": "", "max_rows_per_product": 30, "knowledge_chars": 8000,

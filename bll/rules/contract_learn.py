@@ -235,7 +235,7 @@ def candidates(conn, *, cfg: dict | None = None, now: datetime | None = None) ->
         "SELECT f.id AS fid, f.order_id AS oid, f.src_path, f.archive_path, f.oss_key, f.created_at,"
         " o.order_no FROM files f JOIN orders o ON o.id = f.order_id"
         " WHERE f.doc_kind = ? AND f.order_id IS NOT NULL AND (f.created_at IS NULL OR f.created_at >= ?)"
-        # 只看已确认文件夹的账号登录着的机器（2026-10-20，bll/auth/limits.py）：只分析他看得见的单——
+        # 只看标过「信息收集完全」的文件夹的账号登录着的机器（2026-10-20，bll/auth/limits.py）：只分析他看得见的单——
         # 交上去的规则提议里写着订单号
         + limits.order_clause("o")
         + " ORDER BY f.id DESC", (FINAL_CONTRACT_KIND, since)).fetchall()

@@ -310,7 +310,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
         self._sync_quick_limits()
 
     def _sync_quick_limits(self) -> None:
-        """「新建订单文件夹」那张卡：只看已确认文件夹的账号灰掉（2026-10-20，`bll/auth/limits.py`）。
+        """「新建订单文件夹」那张卡：只看标过「信息收集完全」的文件夹的账号灰掉（2026-10-20，`bll/auth/limits.py`）。
         登录换人之后进首页（`refresh`）再对一遍。"""
         from bll.auth import limits
 
