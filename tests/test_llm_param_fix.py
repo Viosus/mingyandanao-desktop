@@ -86,6 +86,15 @@ def test_an_unrelated_400_is_not_retried(monkeypatch):
     assert len(sent) == 1 and not c._PARAM_MEMO  # noqa: SLF001
 
 
+def test_free_tier_exhausted_is_not_called_a_bad_key():
+    body = ('{"error":{"message":"Free quota exhausted. To continue accessing the model on a paid basis, please add funds or '
+            'disable the \\"use free tier only\\" mode in the management console.","type":"AllocationQuota.FreeTierOnly",'
+            '"code":"AllocationQuota.FreeTierOnly"}}')
+    said = c._http_error_text(403, body, "deepseek-v4-pro")  # noqa: SLF001
+    assert "免费额度" in said and "deepseek-v4-pro" in said and "key" not in said.lower()
+    assert c._http_error_text(403, '{"error":{"message":"Invalid API key"}}') == "模型服务拒绝访问（API key 可能失效）"  # noqa: SLF001
+
+
 def test_a_fix_that_still_fails_is_not_tried_twice(monkeypatch):
     sent = _fake_backend(monkeypatch, rejects=lambda p: True)
     with pytest.raises(c.LlmError):

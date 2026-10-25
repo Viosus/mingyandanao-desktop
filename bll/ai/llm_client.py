@@ -146,8 +146,16 @@ def _model_gone_text(status: int, body: str, model: str) -> str:
     return f"{which}（{model}，{status}）" if model else f"{which}（{status}）"
 
 
+#: 账号在控制台开着「只用免费额度」、这个模型的免费额度又用完了（百炼回 403 `AllocationQuota.FreeTierOnly`，
+#: 2026-10-25 用 jxqc 的 key 探 deepseek-v4-pro 撞到）——不是 key 坏了，原先一律说成「API key 可能失效」
+_FREE_TIER_MARKS = ("freetieronly", "free quota exhausted")
+
+
 def _http_error_text(status: int, body: str = "", model: str = "") -> str:
+    low = str(body or "").lower()
     if status in (401, 403):
+        if any(m in low for m in _FREE_TIER_MARKS):
+            return (f"模型服务上这个模型的免费额度用完了，账号开着「只用免费额度」" + (f"（{model}）" if model else ""))
         return "模型服务拒绝访问（API key 可能失效）"
     if status == 429:
         return "模型服务当前繁忙（调用太频繁）"
