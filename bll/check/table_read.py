@@ -318,7 +318,8 @@ def read_tables(path: str | Path, *, max_rows: int = MAX_ROWS,
                 max_cols: int = MAX_COLS, fmt: str = "") -> list[GenericTable]:
     """读一份表格文件里的所有工作表。**不抛**：读不出就回一张带 note 的空表。
 
-    `fmt`：调用方**按内容**判出来的格式（"csv" / "xls" / "xlsx"），口径与说辞同
+    `fmt`：调用方**按内容**判出来的格式（"csv" / "xls" / "xlsx"，2026-10-25 起还有
+    "html" = 网页表格改名的假 xls、"xmlss" = Excel 2003 XML 表格），口径与说辞同
     `read_grids`——2026-09-17 核对框也改成按内容判档，这一侧不跟着改就又是
     「判得出、读不了」（云端取回的文件按 oss_key 命名，天然可能没有原后缀）。
     留空 = 仍按后缀，老调用方一个字不用改。
@@ -332,6 +333,10 @@ def read_tables(path: str | Path, *, max_rows: int = MAX_ROWS,
             return _read_xls(p, max_rows, max_cols)
         if suffix in (".xlsx", ".xlsm"):
             return _read_xlsx(p, max_rows, max_cols)
+        if suffix in (".html", ".htm"):
+            return _read_html(p, max_rows, max_cols)
+        if suffix in (".xml", ".xmlss"):
+            return _read_xmlss(p, max_rows, max_cols)
     except Exception as exc:        # noqa: BLE001 - 细节进日志，界面给人话（铁律 6）
         import sys
 
@@ -353,7 +358,7 @@ def read_grids(path: str | Path, *, max_rows: int = MAX_ROWS,
     引用的一格原文能在这里逐字找到——AI 意见的数字闸门靠的就是这一点。
     读不出返回 []（原因进日志），**不抛**。
 
-    `fmt`：调用方已经**按内容**判出来的格式（"csv" / "xls" / "xlsx"）。
+    `fmt`：调用方已经**按内容**判出来的格式（"csv" / "xls" / "xlsx"，2026-10-25 起还有 "html" / "xmlss"）。
     给了就按它走，不看后缀——2026-09-16 对抗式复核查出：格式页判档早就改成看内容，
     读的这一侧还在 `p.suffix.lower()`，于是一份去掉后缀或改名的 xls
     「判得出、读不了」，还对着一份完好的 BIFF8 说它是「网页伪装的假 Excel」（假话）。
@@ -400,12 +405,52 @@ def read_grids(path: str | Path, *, max_rows: int = MAX_ROWS,
                                                 max_col=max_cols, values_only=True)]
                 out.append((s.title, grid, n_rows, n_cols))
             return out
+        if suffix in (".html", ".htm", ".xml", ".xmlss"):
+            # 网页表格改名的假 xls / Excel 2003 XML 表格（2026-10-25）：格子本来就是字，照样补齐到同宽
+            out = []
+            for name, grid in _text_sheets(p, suffix):
+                n_rows, n_cols = len(grid), max((len(r) for r in grid), default=0)
+                out.append((name, [r[:max_cols] + [""] * (min(n_cols, max_cols) - len(r[:max_cols]))
+                                   for r in grid[:max_rows]], n_rows, n_cols))
+            return out
     except Exception as exc:        # noqa: BLE001 - 细节进日志，调用方如实说读不出
         import sys
 
         print(f"[table_read] 读 {p.name} 的格子失败: {exc!r}", file=sys.stderr, flush=True)
         return []
     return []
+
+
+def _text_sheets(p: Path, suffix: str) -> list[tuple[str, list[list[str]]]]:
+    """网页里的几张表 / XML 表格里的几张工作表：[(名字, [行][格])]。几张网页表才编号，一张不起名。"""
+    if suffix in (".html", ".htm"):
+        from bll.parsers.html_table import read_html_tables
+
+        tables = read_html_tables(p)
+        if len(tables) == 1:
+            return [("", tables[0])]
+        return [(f"表格{i}", rows) for i, rows in enumerate(tables, start=1)]
+    from bll.parsers.xml_sheet import read_xml_sheets
+
+    return read_xml_sheets(p)
+
+
+def _read_html(p: Path, max_rows: int, max_cols: int) -> list[GenericTable]:
+    out = []
+    for name, grid in _text_sheets(p, ".html"):
+        note = _truncated_note(len(grid), max((len(r) for r in grid), default=0), max_rows, max_cols)
+        out.append(_from_grid([r[:max_cols] for r in grid[:max_rows]], source=str(p),
+                              sheet_name=name, truncated=note))
+    return out or [GenericTable(source=str(p), note="这份网页里没有表格。")]
+
+
+def _read_xmlss(p: Path, max_rows: int, max_cols: int) -> list[GenericTable]:
+    out = []
+    for name, grid in _text_sheets(p, ".xml"):
+        note = _truncated_note(len(grid), max((len(r) for r in grid), default=0), max_rows, max_cols)
+        out.append(_from_grid([r[:max_cols] for r in grid[:max_rows]], source=str(p),
+                              sheet_name=name, truncated=note))
+    return out or [GenericTable(source=str(p), note="这份 XML 表格里一张工作表都没有。")]
 
 
 def _csv_grid(p: Path, max_cols: int) -> list[list[str]] | None:

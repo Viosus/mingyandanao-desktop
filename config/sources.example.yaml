@@ -66,6 +66,7 @@ auto_parse:
   xls: true
   xlsx: true
   docx: true
+  doc: true         # 老版 Word（2026-10-25 起读得了）：同 docx，登记全文供检索，表格结构不入库
   pdf_text: true
   pdf_scan: false
   image: false

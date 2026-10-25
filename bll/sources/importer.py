@@ -298,13 +298,14 @@ def import_file(
                                         order_id=order_id, progress=progress)
             return _import_task_sheets(conn, src, fmt, doc_kind, order_id, source_id,
                                        customer=customer, progress=progress)
-        if fmt == "docx":
+        if fmt in ("docx", "doc"):
             # docx 此前是死胡同：配置说 auto_parse.docx=true、按文件名判成料单，
             # 却没有任何分支处理它，最后吐一句没头没尾的「已登记档案（没有解析内容）」
             # （2026-08-30 实测）。现在如实分两种：读得出文字就登记全文供检索，
             # 但**明说表格结构读不出来**；这不是解析失败，是能力边界。
+            # 老版 .doc 2026-10-25 起同一条路（`auto_parse.doc` 开着才走到这里，老机器那份 yaml 没有这一格）。
             return _import_docx(conn, src, doc_kind, order_id, source_id,
-                                customer=customer, progress=progress)
+                                customer=customer, progress=progress, fmt=fmt)
     except ValueError as exc:
         # 解析器说不认识这份文件：如实转述，仍把档案登记上
         res = _register_only(conn, src, fmt, doc_kind, order_id, source_id,
@@ -651,14 +652,19 @@ def _backfill_remarks(conn) -> str:
 
 
 def _import_docx(conn, src: Path, doc_kind: str, order_id, source_id, *,
-                 customer: str = "", progress=None) -> ImportResult:
-    from bll.parsers.docx_io import docx_full_text
-
+                 customer: str = "", progress=None, fmt: str = "docx") -> ImportResult:
     try:
-        text = docx_full_text(src)
+        if fmt == "doc":
+            from bll.parsers.doc_io import doc_full_text
+
+            text = doc_full_text(src)
+        else:
+            from bll.parsers.docx_io import docx_full_text
+
+            text = docx_full_text(src)
     except Exception:  # noqa: BLE001 - 读不了按普通登记走
         text = ""
-    res = _register_only(conn, src, "docx", doc_kind, order_id, source_id,
+    res = _register_only(conn, src, fmt, doc_kind, order_id, source_id,
                          asked_to_parse=False, customer=customer, progress=progress)
     if text.strip():
         # 2026-09-28 铁律 12：只说登记了什么、明细为什么没入库；「请让对方给 Excel 版」删

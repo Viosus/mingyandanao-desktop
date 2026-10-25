@@ -52,6 +52,13 @@ Excel、DWG/DXF），用代码把文字抽出来，只把文字发给模型；�
 
 2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——note / flags / method 里「交给视觉模型认」
 「整份交给 qwen 自己认」「要人核对」这几半句删了，只留读出了什么、哪几页没有文字层这类事实。
+
+2026-10-25 老格式（用户：「解决 AI 对话界面读不了各种老格式的文件的问题，特别是 doc 和一些老 excel 文件」）：
+`READABLE_KINDS` 多四档——`doc`（老版 Word 二进制，`bll/parsers/doc_io`，段落与表格；WPS 另存的 .wps 多半也是它）、
+`rtf`（`bll/parsers/rtf_io`，纯文字）、`xls_html`（网页表格改名的假 Excel）与 `xml_sheet`（Excel 2003 XML 表格）
+——后两种走 `_read_sheet` 同一条路（`table_read` 认 "html" / "xmlss"），逐格读、不叫模型。
+原先 .doc 一律回「读不了：另存为 .docx」，假 Excel 回「这种文件还不会读」。加了打开密码的 xls 现在说是加了密
+（`_sheet_why`），不再说「可能是空的」。
 """
 
 from __future__ import annotations
@@ -83,6 +90,7 @@ PDF_WATERMARK_CHARS = 40
 READABLE_KINDS = frozenset({
     "image", "pdf_text", "pdf_vector", "pdf_scan", "pdf_scan_marked",
     "sheet", "csv", "docx", "drawing", "text",
+    "doc", "rtf", "xls_html", "xml_sheet",          # 2026-10-25 老格式
 })
 
 #: 整理页「要转的文件」框里那个小文本框的名字（2026-10-05）。并进内容时它就叫这个——标题行、
@@ -188,10 +196,14 @@ def read_content(path: str | Path, *, known: Sniff | None = None,
     try:
         if got.kind == "text":
             _read_text(p, out, cfg)
-        elif got.kind in ("sheet", "csv"):
+        elif got.kind in ("sheet", "csv", "xls_html", "xml_sheet"):
             _read_sheet(p, out, cfg, got)
         elif got.kind == "docx":
             _read_docx(p, out, cfg)
+        elif got.kind == "doc":
+            _read_doc(p, out, cfg)
+        elif got.kind == "rtf":
+            _read_rtf(p, out, cfg)
         elif got.kind.startswith("pdf_"):
             _read_pdf(p, out, cfg, got, allow_direct=allow_direct)
         elif got.kind == "image":
@@ -620,8 +632,9 @@ def _read_sheet(p: Path, out: Content, cfg: dict, got: Sniff | None = None) -> N
     from bll.check.table_read import read_grids
 
     out.fmt = "sheet"
+    fmt = _sheet_fmt(p, got)
     lines: list[str] = []
-    for name, grid, _n_rows, _n_cols in read_grids(p, fmt=_sheet_fmt(p, got)):
+    for name, grid, _n_rows, _n_cols in read_grids(p, fmt=fmt):
         cells = _trim_grid(grid)
         if not cells:
             continue
@@ -631,7 +644,8 @@ def _read_sheet(p: Path, out: Content, cfg: dict, got: Sniff | None = None) -> N
         lines.extend("\t".join(row) for row in cells)
     out.text, out.truncated = _clip_text("\n".join(lines), cfg)
     out.ok = bool(out.grids)
-    out.method = "逐格读取（xlrd / openpyxl / csv）"
+    out.method = {"html": "网页表格逐格读取", "xmlss": "Excel 2003 XML 表格逐格读取"}.get(
+        fmt, "逐格读取（xlrd / openpyxl / csv）")
     out.note = (f"读出 {len(out.grids)} 张表、共 {sum(len(g) for _n, g in out.grids)} 行"
                 if out.ok else _sheet_why(p, got))
 
@@ -648,8 +662,21 @@ def _sheet_why(p: Path, got: "Sniff | None") -> str:
     if got is not None and got.kind == "xls_html":
         return ("这其实是一张网页表格改了名字（不少 ERP 的「导出 Excel」就是这样），"
                 "里面没读出格子。")
+    if sheet_format(p, got) == "xls" and _xls_locked(p):
+        return "这份 Excel 加了打开密码，程序读不了。"      # 2026-10-25：原先说成「可能是空的」
     return ("这份表格里没读出任何有内容的格子——它可能是空的，"
             "也可能整张表都是图片或公式截图。")
+
+
+def _xls_locked(p: Path) -> bool:
+    """这份老 xls 是不是加了打开密码（xlrd 一开就报 encrypted）。别的错一律当不是。"""
+    try:
+        import xlrd
+
+        xlrd.open_workbook(str(p), on_demand=True)
+    except Exception as exc:  # noqa: BLE001 - 只认加密那一句
+        return "encrypted" in str(exc).lower()
+    return False
 
 
 def _sheet_fmt(p: Path, got: "Sniff | None") -> str:
@@ -681,6 +708,52 @@ def _read_docx(p: Path, out: Content, cfg: dict) -> None:
     out.method = "python-docx 读段落与表格"
     out.note = (f"读出 {len(paragraphs)} 段文字、{len(out.grids)} 张表格" if out.ok
                 else "这份 Word 里没读出文字（可能整页是图片）。")     # 铁律 12：不接「请先另存为…」
+
+
+def _read_doc(p: Path, out: Content, cfg: dict) -> None:
+    """老版 Word 二进制（.doc / .wps）：段落与表格按文档顺序摆（2026-10-25，`bll/parsers/doc_io`）。"""
+    from bll.parsers.doc_io import read_doc
+
+    out.fmt = "doc"
+    got = read_doc(p)
+    out.flags.extend(got.flags)
+    if not got.ok:
+        out.note = got.note or "这份 Word 里没读出文字（可能整页是图片）。"
+        return
+    lines: list[str] = []
+    for kind, block in got.blocks:
+        if kind == "table":
+            # 合并格在 Word 里仍各占一个格（空的），去掉全空的行与右边全空的列（同 Excel 那条 `_trim_grid`）
+            rows = _trim_grid([[str(c).replace("\n", " ") for c in row] for row in block])
+            if not rows:
+                continue
+            out.grids.append((f"表格{len(out.grids) + 1}", rows))
+            lines.append(f"【表格{len(out.grids)}】")
+            lines.extend("\t".join(row).rstrip("\t") for row in rows)
+        else:
+            lines.append(str(block))
+    for title, text in got.extra:
+        lines.append(f"【{title}】")
+        lines.extend(ln for ln in str(text).splitlines() if ln.strip())
+    out.text, out.truncated = _clip_text("\n".join(lines), cfg)
+    out.ok = bool(out.text.strip())
+    out.method = "读 Word 97-2003 二进制的文字与表格"
+    out.note = (f"读出 {len(got.paragraphs)} 段文字、{len(out.grids)} 张表格" if out.ok
+                else "这份 Word 里没读出文字（可能整页是图片）。")
+
+
+def _read_rtf(p: Path, out: Content, cfg: dict) -> None:
+    """RTF：解成纯文字（2026-10-25，`bll/parsers/rtf_io`）。表格的格子是制表符、行是换行。"""
+    from bll.parsers.rtf_io import read_rtf
+
+    out.fmt = "rtf"
+    text, flags = read_rtf(p)
+    out.flags.extend(flags)
+    out.text, out.truncated = _clip_text(text, cfg)
+    out.ok = bool(out.text.strip())
+    out.method = "RTF 解码成文字"
+    out.note = (f"读出 {len(text)} 字" + ("（超过上限，只取前面一段）" if out.truncated else "")
+                if out.ok else "这份 RTF 里没读出文字" + (f"（{flags[0]}）" if flags else "") + "。")
 
 
 # ---------------------------------------------------------------- PDF

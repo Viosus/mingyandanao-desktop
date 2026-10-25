@@ -29,6 +29,14 @@
   ——目录落在 1MB 之后的大表格原先会掉进「认不出」。
 
 判不出就返回 `unknown` 并在 `why` 里说人话，**绝不猜**（铁律 3/6）。零 Qt、不联网、不落库。
+
+2026-10-25（用户：「解决 AI 对话界面读不了各种老格式的文件的问题，特别是 doc 和一些老 excel 文件」）：
+- `doc` 从此是读得了的一档（`bll/parsers/doc_io`），`why` 不再带「读不了」那句；WPS 另存的 .wps 多半也是这一种；
+- 新档 `rtf`（开头 `{\\rtf`，`bll/parsers/rtf_io`）与 `xml_sheet`（Excel 2003 XML 表格，`bll/parsers/xml_sheet`），
+  原先一律按「文本」交给模型的是一整篇标记；
+- `xls_html`（网页表格改名的假 Excel）照旧是它自己那一档，读的那一侧（`table_read`）2026-10-25 起认得；
+- 两种**认得出但读不了**的说在明处：ZIP 里是 `xl/workbook.bin` 的 .xlsb、OLE2 里带 `EncryptedPackage` 的加了密的
+  Office 文件，都判 `unknown` 并写明原因（原先前者说「没读出格子」、后者说「认不出是表格还是文档」，都是假话）。
 """
 
 from __future__ import annotations
@@ -65,6 +73,8 @@ KIND_ZH = {
     "drawing": "CAD 图纸",
     "text": "文本",
     "xls_html": "网页表格改名的假 Excel",
+    "rtf": "RTF 文档",
+    "xml_sheet": "Excel 2003 XML 表格",
     "unknown": "认不出",
     "multi": "多份文件",
 }
@@ -134,6 +144,10 @@ def sheet_format(path: str | Path, got: "Sniff | None" = None) -> str:
     p = Path(str(path))
     if got is not None and got.kind == "csv":
         return "csv"
+    if got is not None and got.kind == "xls_html":
+        return "html"                       # 2026-10-25：网页表格也是表，读法在 table_read
+    if got is not None and got.kind == "xml_sheet":
+        return "xmlss"
     try:
         with p.open("rb") as fh:
             head = fh.read(8)
@@ -206,6 +220,9 @@ def _as_zip(p: Path, head: bytes) -> tuple[str, str]:
         # 打不开的压缩包如实判 unknown（格式页、核对框要这句原因）。导入 / 文件夹扫描那套老词表
         # 要按后缀兜底的，兜在 `registry.detect_format` 里，不在这里猜
         return "unknown", "这份文件像个压缩包，但打不开（可能损坏或加了密）。"
+    if "xl/workbook.bin" in names:
+        # 二进制工作簿：openpyxl 不认（原先按 xlsx 读、回「没读出格子」——假话）
+        return "unknown", "这是 Excel 二进制工作簿（.xlsb），程序读不了。"
     if any(n.startswith("xl/") for n in names):
         return "sheet", ""
     if any(n.startswith("word/") for n in names):
@@ -223,8 +240,11 @@ def _as_ole2(p: Path, head: bytes) -> tuple[str, str]:
     if names:
         # 目录读出来了：只看根下面那一层（见文件头）。Word 排在表格前面——嵌了表格的 Word
         # 根下有 WordDocument，嵌进去的 Workbook 在下一层，根本到不了这里
+        if "encryptedpackage" in names:
+            # 加了打开密码的 docx / xlsx 外面套的是 OLE2（原先掉到下面按后缀分、说「认不出是表格还是文档」）
+            return "unknown", _LOCKED_WHY
         if "worddocument" in names:
-            return "doc", _DOC_WHY
+            return "doc", ""
         if names & {"workbook", "book"}:
             return "sheet", ""
         if "powerpoint document" in names:
@@ -235,7 +255,7 @@ def _as_ole2(p: Path, head: bytes) -> tuple[str, str]:
         if any(w in head for w in _OLE_WORKBOOK):
             return "sheet", ""
         if _OLE_WORD in head:
-            return "doc", _DOC_WHY
+            return "doc", ""
         if _OLE_PPT in head:
             return "unknown", _PPT_WHY
     # 内容上认不出是哪一种：最后才看后缀（老 detect_format 就是这么分的）
@@ -243,7 +263,7 @@ def _as_ole2(p: Path, head: bytes) -> tuple[str, str]:
     if ext in _OLE_SHEET_SUFFIXES:
         return "sheet", ""
     if ext in _OLE_DOC_SUFFIXES:
-        return "doc", _DOC_WHY
+        return "doc", ""
     return "unknown", "这是一份老版 Office 文件，但认不出是表格还是文档。"
 
 
@@ -255,8 +275,7 @@ def _read_head(p: Path, n: int) -> bytes:
         return b""
 
 
-_DOC_WHY = ("这是老版 Word（.doc），这一页读不了：用 Word 或 WPS 打开、"
-            "另存为 .docx 再放进来。不猜里面写的是什么。")
+_LOCKED_WHY = "这份 Office 文件加了打开密码，程序读不了。"
 _PPT_WHY = "这是一份老版 PowerPoint，这一页还不会读。"
 #: OLE2 内容认不出时按后缀兜底（.et 是 WPS 表格）
 _OLE_SHEET_SUFFIXES = (".xls", ".xlt", ".et")
@@ -403,6 +422,13 @@ def _as_text(p: Path, head: bytes) -> tuple[str, str]:
     if not text.strip():
         return "", ""
     lowered = text.lstrip()[:512].lower()
+    if lowered.startswith("{\\rtf"):
+        return "rtf", ""                    # 2026-10-25：RTF 是纯文本，但交给模型的得是解出来的字
+    from bll.parsers.xml_sheet import looks_like_xml_sheet
+
+    if looks_like_xml_sheet(text):
+        # Excel 2003 XML 表格：也以 <?xml 开头、里面也有 <Table>，要排在网页那条判据前面
+        return "xml_sheet", ""
     if lowered.startswith(("<html", "<!doctype", "<?xml", "<table")):
         # 不少 ERP 的「导出 Excel」其实是 HTML 表格改了名字（registry 也单列这一档）
         return ("xls_html" if "<table" in lowered or "<tr" in text[:4096].lower() else "text"), ""

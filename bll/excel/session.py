@@ -39,10 +39,10 @@ import re
 import shutil
 import sys
 import zipfile
-from html.parser import HTMLParser
 from pathlib import Path
 
 from bll import clock, errtext
+from bll.parsers.html_table import HtmlTables as _HtmlTables, decode_html as _decode_html
 
 
 #: 一次批量改格的上限（AI 工具用）。原先是 20（「防一句话铺满整张表」），2026-10-14 用户「可否脱离一次 30 行的
@@ -726,24 +726,8 @@ def write_cells(path: str | Path, sheet: str,
 #
 # 不少 ERP 的「导出 Excel」其实是 HTML 表格改名成 .xls（registry.detect_format 判成 xls_html）。
 # 老路子只会拒收、让用户去 Excel 另存;2026-09-07 用户「要有 xls 转 xlsx / 无法识别 xls」——
-# 这里用标准库 html.parser 把表读出来、openpyxl 写成真 .xlsx，零新依赖。真正的 OLE2 老 .xls
-# 仍走下面 xlrd 那条路，两者由 detect_format 分流。
-
-
-def _decode_html(data: bytes) -> str:
-    """按声明的 charset 解码;ERP 导出常是 gb2312/gbk，兜底 gb18030（铁律 7 中文编码坑）。"""
-    m = re.search(rb'charset=["\']?\s*([\w-]+)', data[:4096], re.I)
-    if m:
-        try:
-            return data.decode(m.group(1).decode("ascii", "ignore"), "replace")
-        except (LookupError, UnicodeDecodeError):
-            pass
-    for enc in ("utf-8-sig", "utf-8", "gb18030"):
-        try:
-            return data.decode(enc)
-        except UnicodeDecodeError:
-            continue
-    return data.decode("gb18030", "replace")
+# 表的读法在 `bll/parsers/html_table.py`（2026-10-25 搬过去的：核对框、整理页、明言AI 读文件同一份），
+# 这里只管 openpyxl 写成真 .xlsx，零新依赖。真正的 OLE2 老 .xls 仍走下面 xlrd 那条路，两者由 detect_format 分流。
 
 
 def num_or_text(value):
@@ -768,50 +752,6 @@ def num_or_text(value):
 
 #: 老名字（网页假 xls 那条路一直这么调）
 _num_or_text = num_or_text
-
-
-class _HtmlTables(HTMLParser):
-    """把 HTML 里的 <table> 抽成 [表][行][格文本];colspan 按补空格处理,<br> 记为换行。"""
-
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self.tables: list[list[list[str]]] = []
-        self._rows: list | None = None
-        self._row: list | None = None
-        self._cell: list | None = None
-        self._colspan = 1
-
-    def handle_starttag(self, tag, attrs):
-        t = tag.lower()
-        if t == "table":
-            self._rows = []
-        elif t == "tr" and self._rows is not None:
-            self._row = []
-        elif t in ("td", "th") and self._row is not None:
-            self._cell = []
-            span = dict(attrs).get("colspan")
-            self._colspan = int(span) if span and span.isdigit() else 1
-        elif t == "br" and self._cell is not None:
-            self._cell.append("\n")
-
-    def handle_data(self, data):
-        if self._cell is not None:
-            self._cell.append(data)
-
-    def handle_endtag(self, tag):
-        t = tag.lower()
-        if t in ("td", "th") and self._cell is not None:
-            self._row.append("".join(self._cell).strip())
-            for _ in range(self._colspan - 1):
-                self._row.append("")
-            self._cell = None
-        elif t == "tr" and self._row is not None:
-            self._rows.append(self._row)
-            self._row = None
-        elif t == "table" and self._rows is not None:
-            if any(self._rows):
-                self.tables.append(self._rows)
-            self._rows = None
 
 
 def _html_xls_to_xlsx(p: Path, out_dir) -> tuple[Path | None, str]:

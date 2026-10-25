@@ -237,8 +237,8 @@ def read_full(path: str | Path, name: str = "", *, should_stop=None, cfg: dict |
         return Full(note="读不出这份文件。")
     from bll.knowledge import doc_import
 
-    if got.kind == "docx":
-        imp = doc_import.from_word(p, title=title, cfg=cfg)
+    if got.kind in ("docx", "doc"):
+        imp = doc_import.from_word(p, title=title, cfg=cfg)     # 老版 .doc 2026-10-25 起同一条路
         if imp.ok and imp.page is not None:
             return Full(title=title, body=imp.page.body, ok=True)
         return Full(note=_EXC_RE.sub("", imp.note or "这份 Word 读不出来。"))
@@ -249,8 +249,6 @@ def read_full(path: str | Path, name: str = "", *, should_stop=None, cfg: dict |
             shown = imp.page.title if imp.page.title != p.stem else title
             return Full(title=shown, body=imp.page.body, ok=True)
         # 文字层太少（doc_import 当扫描件不收）：交给整理页那份读法（扫描件整份交给模型认）
-    if got.kind == "doc":
-        return Full(note="老版 Word（.doc）读不了。")
     from bll.formats import ai_convert
     from bll.formats import content as content_mod
 

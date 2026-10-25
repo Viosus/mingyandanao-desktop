@@ -1276,7 +1276,8 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _p({"limit": {"type": "integer", "description": "库里最近登记的最多列几份，默认 10"}}),
              _file_tools.recent_files, True, needs_ctx=True),
     ToolSpec("read_file",
-             "读一份文件的内容：PDF、Word、txt、CSV、Excel、CAD 图纸都认，返回正文与表格。"
+             "读一份文件的内容：PDF、Word（含老版 .doc）、RTF、txt、CSV、Excel（含老版 .xls、网页改名的假 Excel、"
+             "Excel 2003 XML）、CAD 图纸都认，返回正文与表格。"
              "用户让你看某份单据、问它里面写了什么时用这个。file_id 不传 = 用户最近放进来的那一份。"
              "长的读不完时结果里写着怎么接着读（offset / start_row），要处理整份就读完整份再动手。"
              "扫描件与照片没有电子文字，这条会如实说读不出并告诉你走哪条路",

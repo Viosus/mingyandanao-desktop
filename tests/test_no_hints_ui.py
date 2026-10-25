@@ -422,6 +422,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/check/report_text.py", "bll/check/rules.py", "bll/check/table_read.py", "bll/files_open.py",
     "bll/forms.py", "bll/readout.py", "bll/sources/importer.py", "bll/todos/local_store.py",
     "bll/workflow/pipeline.py", "bll/workflow/stages.py",
+    # 2026-10-25 老格式（.doc / RTF / 网页表格 / Excel 2003 XML）：note 进整理页提示条与核对框
+    "bll/parsers/doc_io.py", "bll/parsers/rtf_io.py", "bll/parsers/html_table.py", "bll/parsers/xml_sheet.py",
     # bll-b
     "bll/ai/llm_client.py", "bll/auth/auth_provision.py", "bll/auth/company_provision.py",
     "bll/auth/db_provision.py", "bll/auth/llm_provision.py", "bll/auth/oss_provision.py",

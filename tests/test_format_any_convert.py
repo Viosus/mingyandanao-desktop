@@ -83,7 +83,8 @@ def test_read_content_refuses_unknown_and_old_doc(tmp_path) -> None:
     doc = tmp_path / "老.doc"
     doc.write_bytes(_OLE2_MAGIC + "WordDocument".encode("utf-16-le"))
     c = read_content(doc)
-    assert not c.ok and "另存为 .docx" in c.note
+    # 2026-10-25 起老版 .doc 读得了；这一份只有魔数与流名、没有正文，说清读不出（不教「另存为」，铁律 12）
+    assert not c.ok and "老版 Word" in c.note and "另存" not in c.note
     assert not read_content(tmp_path / "没有.txt").ok
 
 

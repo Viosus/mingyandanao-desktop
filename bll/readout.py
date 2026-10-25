@@ -173,7 +173,12 @@ def skip_reason(fmt: str, *, registered: bool = True) -> str:
     if fmt == "pdf_vector":
         return f"这是矢量图纸 PDF，图纸不在这里解析，{kept}。"
     if fmt == "doc":
-        return f"老版 Word（.doc）读不了，{kept}。"
+        # 2026-10-25 起读得了全文（对话、整理页、核对框、知识库），只是导入这里不解析
+        return f"老版 Word（.doc）不在这里解析，{kept}。"
+    if fmt == "rtf":
+        return f"RTF 文档不在这里解析，{kept}。"
+    if fmt == "xml_sheet":
+        return f"Excel 2003 XML 表格不在这里解析，{kept}。"
     if fmt == "csv":
         return f"CSV 表格不在这里解析，{kept}。"
     if fmt == "text":
@@ -201,7 +206,8 @@ _FMT_ZH = {"pdf_text": "PDF（文字版）", "pdf_scan": "PDF（扫描件）", "
            "contract_xls": "Excel", "material_xls": "Excel", "task_pdf": "PDF（文字版）",
            # 2026-10-04 W09：导入按内容判档之后多出来的几档
            "pdf_vector": "PDF（矢量图纸）", "pdf_scan_marked": "PDF（扫描件，上面描过线）",
-           "doc": "老版 Word（doc）", "csv": "CSV 表格", "text": "文本"}
+           "doc": "老版 Word（doc）", "csv": "CSV 表格", "text": "文本",
+           "rtf": "RTF 文档", "xml_sheet": "Excel 2003 XML 表格"}
 
 
 

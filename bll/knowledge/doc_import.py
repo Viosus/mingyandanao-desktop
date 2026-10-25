@@ -442,16 +442,69 @@ def _doc_title(path: Path) -> str:
     return stem.strip() or path.stem
 
 
+class DocUnreadable(Exception):
+    """老版 .doc 读不出来：`str(exc)` 就是给人看的那一句（`doc_io` 写的）。"""
+
+
+def _is_ole2(p: Path) -> bool:
+    try:
+        with p.open("rb") as fh:
+            return fh.read(4) == b"\xd0\xcf\x11\xe0"       # 同 from_file 那一句，4 字节就够
+    except OSError:
+        return False
+
+
+def _doc_blocks(path: Path) -> list[tuple[str, str]]:
+    """老版 .doc 按文档顺序给出 (样式名, 文字)，形状同 `_docx_blocks`（2026-10-25，`bll/parsers/doc_io`）。
+
+    老 Word 的样式名这一版不读、段落样式空着——标题按「一、」「（一）」「1、」这些写法认（`_heading_level`
+    对空样式名只看字）。表格一行几格用「 | 」连成一块，一格的行按格子里的段落一段一块（同 docx 那边）。"""
+    from bll.parsers.doc_io import read_doc
+
+    got = read_doc(path)
+    if not got.ok:
+        raise DocUnreadable(got.note or "老版 Word（.doc）读不出来。")
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    def put(style: str, text: str) -> None:
+        text = text.strip()
+        if not text or _PAGE_NO_RE.match(re.sub(r"\s+", " ", text)):
+            return
+        key = re.sub(r"\s+", "", text)
+        if style.startswith("__") and key in seen:
+            return
+        seen.add(key)
+        out.append((style, text))
+
+    for kind, block in got.blocks:
+        if kind == "p":
+            for line in str(block).splitlines():
+                put("", line)
+            continue
+        for row in block:
+            cells = [str(c) for c in row if str(c).strip()]
+            if len(cells) == 1:
+                for line in cells[0].splitlines():
+                    put("__cell__", line)
+            elif cells:
+                put("__table__", " | ".join(" ".join(c.split()) for c in cells))
+    for _title, text in got.extra:
+        for line in str(text).splitlines():
+            put("", line)
+    return out
+
+
 def from_word(path: str | Path, *, title: str = "", cfg: dict | None = None) -> Imported:
-    """一份 .docx → 一页参考资料（标题样式或「一、」「（一）」当条目标题）。老版 .doc 读不了，说清。
-    一个标题都没有的文档按 `import.strategy` 切（`group_by_meaning`）。"""
+    """一份 Word（.docx，2026-10-25 起老版 .doc 也收）→ 一页参考资料（标题样式或「一、」「（一）」当条目标题）。
+    一个标题都没有的文档按 `import.strategy` 切（`group_by_meaning`）。读不出说清，不抛。"""
     p = Path(path)
     got = Imported()
-    if p.suffix.lower() == ".doc":
-        got.note = "老版 Word（.doc）程序读不了。"
-        return got
     try:
-        blocks = _docx_blocks(p)
+        blocks = _doc_blocks(p) if _is_ole2(p) else _docx_blocks(p)
+    except DocUnreadable as exc:
+        got.note = str(exc)
+        return got
     except Exception as exc:  # noqa: BLE001
         got.note = f"这份 Word 打不开（{exc.__class__.__name__}）。"
         return got
@@ -496,5 +549,5 @@ def from_file(path: str | Path, *, cfg: dict | None = None) -> Imported:
     if head.startswith(b"PK"):
         return from_word(p, cfg=cfg)
     if head.startswith(b"\xd0\xcf\x11\xe0"):
-        return Imported(note="老版 Word（.doc）程序读不了。")
-    return Imported(note="只收 PDF 与 Word（.docx）两种资料文件。")
+        return from_word(p, cfg=cfg)            # 老版 .doc（2026-10-25 起读得了；读不出 doc_io 会说清）
+    return Imported(note="只收 PDF 与 Word 两种资料文件。")

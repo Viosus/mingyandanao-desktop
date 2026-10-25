@@ -4216,6 +4216,20 @@
   **别退回去的**：要的页全超出这份的页数就停下说清，不许悄悄交整份（模型会把别的页当成那一页来答）；页码认不出整个工具不跑、不猜；
   给模型的那条文件提示只在选了页时才多那几个字。只管 AI 读哪几页，「解析入库」照旧读整份。测试 `tests/test_chat_pdf_pages.py`。
   **没在真显示器上看过，没用真模型跑过「只看第 N 页」**。
+- **明言AI 读得了老格式：老版 Word（.doc / .wps）、RTF、网页表格改名的假 Excel、Excel 2003 XML 表格（2026-10-25 用户：「解决 AI 对话界面
+  读不了各种老格式的文件的问题，特别是 doc 和一些老 excel 文件」）**。查实不是对话那一层的事：判档早认得出（`sniff` 看 OLE2 流名），读的那一侧
+  `content.read_content` 对 `doc` 一律回「读不了：另存为 .docx」、对 `xls_html` 回「这种文件还不会读」，RTF 与 Excel 2003 XML 按「文本」把整篇
+  标记交给模型。现在四档都进 `READABLE_KINDS`，对话 `read_file`、整理页、核对框、知识库导入、收件箱读文件（都走 `read_content`）一起受益。
+  代码地图 `docs/claude/阶段/02-格式.md` 末节。**不加新依赖**：老 Word 用 xlrd 1.2.0 自带的 `xlrd.compdoc.CompDoc` 拆 OLE2 流（Win7 那套同版本），
+  Word 二进制照 [MS-DOC] 自己解（`bll/parsers/doc_io.py`：FIB → 表流里的分片表取字 → 域只留结果、图片只数个数 → **表格按段落属性 PAPX 的
+  fInTable / fTtp 认**，读不出退回按 0x07 认并说一句）；RTF `bll/parsers/rtf_io.py`；网页表格解析从 `bll/excel/session.py` 搬进
+  `bll/parsers/html_table.py`（判据只此一处，Excel 页「转成 xlsx」照用）；`bll/parsers/xml_sheet.py` 读 Excel 2003 XML；
+  `table_read.read_grids / read_tables` 认 `fmt="html" / "xmlss"`。**认得出但读不了的说在明处**：`.xlsb`、加了打开密码的 Office 文件
+  （OLE2 里有 `EncryptedPackage`、xls 的 FILEPASS、doc 的 fEncrypted）各有一句原因，不再说「没读出格子」「认不出是表格还是文档」。
+  六份真实作业指导书（`docs/锦绣前程加工工艺/*.doc`，不进 git）逐份读出文字与表格（每份几十毫秒）；手造 OLE2 + Word 二进制的用例钉住
+  分片表、PAPX、域、cp1252 片、加密、坏文件（`tests/test_old_office_formats.py`）。**限制**：.doc 里图片上的字进不来（只报张数）、页眉页脚不交、
+  Word 6/95 只按 GBK 整段解；RTF 只出纯文字；`.wps` 只认 Word 二进制那一种；导入（解析入库）对 .doc 同 docx：登记全文、表格结构不入库
+  （`auto_parse.doc` 只在新模板里开着，老机器那份 yaml 没有这一格、照旧只登记）。
 - **文件框能粘贴图片（2026-10-21 用户：「给所有文件框加上可以粘贴图片的功能」）**。截图（Win+Shift+S、微信 / QQ 截图）、网页上
   「复制图片」在剪贴板上是图片本身、没有文件，原先 Ctrl+V 与框菜单的「粘贴」都不认。现在剪贴板上只有一张图时存成
   `<data_root>/cache/pasted/粘贴的图片_<北京时间>.png`（`paste_files.save_image`，同一秒两张接 _2），当一份本机文件放进框——之后判档、

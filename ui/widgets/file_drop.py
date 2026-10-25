@@ -48,6 +48,7 @@ _FMT_ZH = {
     # 2026-10-04 换成按内容判档（sniff）之后多出来的几档
     "pdf_vector": "PDF（矢量图纸）", "pdf_scan_marked": "PDF（扫描件，上面描过线）",
     "csv": "CSV 表格", "doc": "老版 Word", "text": "文本", "xls_html": "网页表格改名的假 Excel",
+    "rtf": "RTF 文档", "xml_sheet": "Excel 2003 XML 表格",      # 2026-10-25 老格式
 }
 _KIND_ZH = {
     "contract": "合同", "material_list": "料单", "task_sheet": "任务单", "base_sheet": "底单",

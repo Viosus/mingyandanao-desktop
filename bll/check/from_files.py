@@ -490,8 +490,15 @@ def read_into(box: Box, path: Path) -> None:
         # DWG 与 DXF 分开交：原先一律当 DXF 交，DWG 一份都读不出来（读 DXF 那一侧当场拒）。
         # DWG 现在照常转成 DXF 再读，转出来的超过自动读取的上限就不解析（见 _read_drawing）。
         _read_drawing(box, path, kind)
-    elif kind == "docx":
-        _read_docx(box, path, "docx")
+    elif kind in ("docx", "doc"):
+        # 老版 .doc 2026-10-25 起也读得了（bll/parsers/doc_io），与 docx 同一条路：全文进文字比对
+        _read_docx(box, path, kind)
+    elif kind == "rtf":
+        _read_text(box, path, text=_rtf_text(path), fmt="rtf")
+    elif kind in ("xls_html", "xml_sheet"):
+        # 网页表格改名的假 xls / Excel 2003 XML 表格：本来就是表，按通用表格读（2026-10-25）
+        _read_generic_table(box, path, "html" if kind == "xls_html" else "xmlss", shown=kind,
+                            prefix="这份文件内容其实是网页表格，" if kind == "xls_html" else "")
     elif kind in ("pdf_scan", "pdf_scan_marked", "image"):
         # 扫描件与照片：先让视觉模型把字抄下来再比（2026-09-23，见文件头第 2 条）
         _read_visual(box, path, "image" if kind == "image" else "pdf_scan")
@@ -499,8 +506,8 @@ def read_into(box: Box, path: Path) -> None:
         # 纯文本（含改了名的 txt）：当文字读，参与图号与文字比对
         _read_text(box, path)
     else:
-        # doc（老版 Word）/ xls_html（网页表格改名的假 xls）/ unknown：读不了就如实说。
-        # `skip_reason` 认得 xls_html 与 unknown 这两个词，别的照「这种格式还不能解析」说；
+        # unknown（含说得出原因的那几种：加了密的 Office 文件、.xlsb、PowerPoint）：读不了就如实说。
+        # `skip_reason` 认得 unknown 这个词，别的照「这种格式还不能解析」说；
         # **判出来是什么就说是什么**（`got.zh` 是中文档名），不许把「认得出但读不了」
         # 说成「认不出这是什么格式」。
         if kind in ("xls_html", "unknown"):
@@ -670,22 +677,27 @@ def _read_sheet(box: Box, path: Path, fmt: str) -> None:
                                "改按普通表格比对：")
 
 
-def _read_generic_table(box: Box, path: Path, fmt: str, *, prefix: str = "") -> None:
-    """把一份表读成通用表格（不认业务，只认表头与行）。读不出就如实说。"""
+def _read_generic_table(box: Box, path: Path, fmt: str, *, prefix: str = "",
+                        shown: str = "") -> None:
+    """把一份表读成通用表格（不认业务，只认表头与行）。读不出就如实说。
+
+    `shown`：登在 `BoxFile.fmt` 上的档名（给人看、给 `readout.skip_reason` 认的那套词），不给就用 `fmt`——
+    网页表格改名的假 xls 读的时候是 "html"，登记的仍是 "xls_html"（2026-10-25）。"""
     from bll.check.table_read import read_tables
 
-    # `fmt` 是按内容判出来的（"csv" / "xls" / "xlsx"），交给读表那一侧当判据——
+    # `fmt` 是按内容判出来的（"csv" / "xls" / "xlsx" / "html" / "xmlss"），交给读表那一侧当判据——
     # 不交的话它仍按后缀走，一份改过名或云端取回的没后缀的表就「判得出、读不了」。
+    label = shown or fmt
     tables = [t for t in read_tables(path, fmt=fmt) if t.ok]
     if not tables:
         why = next((t.note for t in read_tables(path, fmt=fmt) if t.note), "没读出表格内容。")
-        box.files.append(BoxFile(path=str(path), fmt=fmt, note=(prefix + why).strip()))
+        box.files.append(BoxFile(path=str(path), fmt=label, note=(prefix + why).strip()))
         return
     box.tables.extend(tables)
     head = tables[0]
     more = f"（共 {len(tables)} 张工作表）" if len(tables) > 1 else ""
     box.files.append(BoxFile(
-        path=str(path), fmt=fmt, doc_kind="table", read=True,
+        path=str(path), fmt=label, doc_kind="table", read=True,
         note=(prefix + f"普通表格{more}：表头在第 {head.header_row} 行，"
                        f"{len(head.headers)} 列 {len(head.rows)} 行。{head.note}").strip()))
 
@@ -796,8 +808,18 @@ def _read_drawing(box: Box, path: Path, fmt: str, *, lead: str = "") -> None:
         note=lead + str(getattr(doc, "note", "") or "")))
 
 
-def _read_text(box: Box, path: Path) -> None:
+def _rtf_text(path: Path) -> str:
+    """RTF 解成纯文字（2026-10-25）；读不出返回空串，`_read_text` 照「没有可读的文字」说。"""
+    from bll.parsers.rtf_io import read_rtf
+
+    text, _flags = read_rtf(path)
+    return text
+
+
+def _read_text(box: Box, path: Path, *, text: str | None = None, fmt: str = "text") -> None:
     """纯文本：整份留下来逐行比，行里的图号照旧参与图号比对。
+
+    `text`（2026-10-25）：已经解好的字（RTF 那条路），不给就按文本文件读；`fmt` 是登在 `BoxFile` 上的档名。
 
     2026-09-17 随「按内容判档」补上这条时，读法照 `_read_docx` 抄的——只把行摊进
     `box.texts`（不冒充明细：一份自由格式的文本里没有可靠的逐片结构，硬解就是编）。
@@ -811,10 +833,10 @@ def _read_text(box: Box, path: Path) -> None:
     而按字段比只报真正变了的那几个键。两条都挂上，逐行那条**对 JSON 自动跳过**
     （`TextDoc.structured`），免得同一份文件报两遍。
     """
-    text = _decode_text_file(path)
+    text = _decode_text_file(path) if text is None else text
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     if not lines:
-        box.files.append(BoxFile(path=str(path), fmt="text",
+        box.files.append(BoxFile(path=str(path), fmt=fmt,
                                  note="这份文本里没有可读的文字，没法参与核对。"))
         return
 
@@ -826,7 +848,7 @@ def _read_text(box: Box, path: Path) -> None:
         box.tables.append(table)
     how = json_note or f"{len(lines)} 行逐行比对（行里的图号也参与图号比对）"
     box.files.append(BoxFile(
-        path=str(path), fmt="text", doc_kind="text", read=True,
+        path=str(path), fmt=fmt, doc_kind="text", read=True,
         note=f"读出 {len(text)} 字文字：{how}。"))
 
 
@@ -926,10 +948,15 @@ def _json_value(node) -> str:
 
 
 def _read_docx(box: Box, path: Path, fmt: str) -> None:
-    from bll.parsers.docx_io import docx_full_text
-
     try:
-        text = docx_full_text(path)
+        if fmt == "doc":
+            from bll.parsers.doc_io import doc_full_text
+
+            text = doc_full_text(path)
+        else:
+            from bll.parsers.docx_io import docx_full_text
+
+            text = docx_full_text(path)
     except Exception:  # noqa: BLE001 - 读不了就按读不出处理，不抛
         text = ""
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
