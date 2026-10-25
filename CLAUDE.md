@@ -4769,10 +4769,14 @@
   `llm_client` 把 400 / 404 里「product is not activated」「model not exist」说成人话（`MODEL_NOT_ACTIVATED` / `MODEL_NOT_FOUND`），
   `twice.mark_unavailable` 认这两句把那个名字记成本次运行里不可用（只记内存，重开程序再试）。**探过（见数据口径）：`kimi/` 那一族
   在这个百炼账号上没开通，开通是控制台的事**，开通前第二遍实际还是 kimi-k3，沙箱真跑验过这条退路（撞一次、记下、同一次运行不再撞）。
-  **对比没做成**：k3.1 调不通；量法已备好——`tools/measure_doc_fill.py --sandbox --form-model kimi/kimi-k3.1-pro-highspeed --no-twice`
-  对 `--form-model qwen3.8-max --no-twice`，三份真值各 3 遍 + 比对组，开通后跑。**「全面替换 qwen3.8」有几道结构性的坎，不只是填表准不准**：
-  整份 PDF 直发只有千问收 file 段（kimi 实测 400）、明言AI 的联网查是百炼千问专有的 `enable_search`、对话的工具调用与看图在 kimi 上没验过、
-  按料单识别与照原样排版走 vision 段——这几条要各验一遍才谈得上替换。测试 `tests/test_twice_second_model.py`。
+  **对比 2026-10-25 用 jxqc 的 key 跑了（细节与表在代码地图 02 末节）**：先探——k3.1 带 `enable_thinking: false` 一律 400，百炼回的
+  「invalid temperature: only 0.6 is allowed」是误导，去掉 enable_thinking 就通、温度 0.0 照收，`llm_client._param_fix` 撞一次就改参数重发并记住
+  （`_PARAM_MEMO`，只记内存；`tests/test_llm_param_fix.py`）；看图 Base64 通（文档说只收公网 URL，实测收）、工具调用通、json_mode 通；
+  整份 PDF 的 file 段不通；`enable_search` 200 但没搜索结果进来；`reasoning_effort=minimal` 省两成输出。**量出来**（三份真值各 3 遍 + 比对组四组
+  各 2 遍，程序逐格对员工合同，两边都关跑两遍）：准确度持平（真值两边 36/36；比对组差异同一量级，qwen 加工要求写法略好、组4 一遍起伏大），
+  k3.1 单次调用中位 97.6 秒对 qwen 3.1 秒、一份合同 3～6 分钟对 15～27 秒，思考链关不掉按输出计费，价格页 k3.1 没列、同族 kimi-k3 是 20 / 100 对
+  qwen3.8-max 12 / 36。**结论：没有必要全面替换 qwen3.8**；第二遍用 k3.1 也会把每份合同的墙上时间拖到一两百秒（`_ask_both` 要等它），
+  要不要退回 kimi-k3 留给用户定。测试 `tests/test_twice_second_model.py`。
 - **填表编排器评估：不做按字段分批；先干两件便宜事——需方不是聊天发言人那道闸、填表提示词「原文在前」的开关（2026-10-24 用户：
   「现在的填表是一次性填完还是有编排器分批次填？」「评估制作填表编排器的必要性」（给了一份 DeepSeek 的建议单）「先把能干的事情干了」）**。
   填表是一次问整份 JSON，后面的合议、写法整理、复查、记号重分组是对结果定点修补，不是分批；原文超上限是截断不是分段。
