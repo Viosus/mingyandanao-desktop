@@ -1,0 +1,188 @@
+"""待录入单（2026-10-24）：整理页转出合同 / 订单之后「录入 ERP…」存成一条、插件那边列出来录进 ERP。
+
+拍板：录入 ERP 从电脑版转出合同后发起；插件先只填、人在 ERP 里点保存；录完 JX 号写回这一单的 `order_no`。
+这里锁电脑版这一半：草稿的形状（一个数不编）、确认窗回显原值、存进 form_drafts 一单一条、整理页右键那条路。
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest  # noqa: E402
+
+from bll import erp_entry  # noqa: E402
+from bll.store import db, order_ops  # noqa: E402
+from bll.store.customers import create_customer  # noqa: E402
+
+DATA = {
+    "customer": "山东冠鲁玻璃", "project_name": "歇甲庄村 A 地块", "order_date": "2026 年 08月 14日",
+    "delivery_date": "", "requirements": "精磨四边。\n钢化：打CCC标+代码。\n\n裸片，自提。",
+    "items": [
+        {"glass_no": "BL-503", "product_config": "6mm超白钢化", "width_mm": "1200", "height_mm": "2400", "qty": 2,
+         "unit_price": "370", "amount": "2131.2"},
+        {"glass_no": "BL-504", "product_config": "6mm超白钢化", "width_mm": "", "height_mm": "", "qty": "", "unit_price": "", "amount": ""},
+        "不是一行", {"glass_no": "", "product_config": "", "width_mm": "", "height_mm": "", "qty": ""},
+    ],
+}
+
+
+# ---------------------------------------------------------------- 草稿的形状
+
+def test_draft_takes_values_as_they_are_and_invents_nothing():
+    draft = erp_entry.draft_from_form(DATA, layout_key="contract", source_file="合同.xlsx", customer_no="C0012")
+    assert draft["status"] == "pending" and draft["layout"] == "contract" and draft["source_file"] == "合同.xlsx"
+    assert draft["customer"] == "山东冠鲁玻璃" and draft["customer_no"] == "C0012"
+    assert draft["delivery_date"] == "" and draft["salesman"] == ""          # 缺的空着，不补
+    assert draft["requirements"] == ["精磨四边。", "钢化：打CCC标+代码。", "裸片，自提。"]
+    # 不是字典的、整行空的不算一行；数字原样、不算面积金额
+    assert [r["glass_no"] for r in draft["items"]] == ["BL-503", "BL-504"]
+    assert draft["items"][0] == {"glass_no": "BL-503", "product_config": "6mm超白钢化", "width_mm": "1200",
+                                 "height_mm": "2400", "qty": "2", "unit_price": "370", "amount": "2131.2"}
+    assert set(draft["items"][1].keys()) == set(erp_entry.ITEM_KEYS)
+    # data 里自带的客户编号压过另查来的
+    assert erp_entry.draft_from_form({**DATA, "customer_no": "C9"}, layout_key="order", customer_no="C0012")["customer_no"] == "C9"
+
+
+def test_summary_lines_echo_the_values_and_say_missing_plainly():
+    draft = erp_entry.draft_from_form(DATA, layout_key="contract")
+    lines = erp_entry.summary_lines(draft)
+    assert lines[0] == "客户：山东冠鲁玻璃" and lines[1] == "客户编号：未提供" and lines[4] == "交货：未提供"
+    assert "明细：2 行" in lines and any("BL-503" in x and "1200×2400" in x and "2 片" in x for x in lines)
+    assert lines[-1] == "加工要求：3 条"
+    many = erp_entry.draft_from_form({**DATA, "items": [dict(DATA["items"][0], glass_no=f"B-{i}") for i in range(7)]},
+                                     layout_key="order")
+    assert any("还有 4 行" in x for x in erp_entry.summary_lines(many))
+
+
+# ---------------------------------------------------------------- 存进 form_drafts
+
+def test_save_lists_and_replaces_one_entry_per_order():
+    conn = db.connect(":memory:")
+    oid, _ = order_ops.create_order(conn, customer="山东冠鲁玻璃", project_name="A 地块")
+    create_customer(conn, "山东冠鲁玻璃")
+    conn.execute("UPDATE customers SET customer_no = ? WHERE name = ?", ("C0012", "山东冠鲁玻璃"))   # ERP 客户编号是来源系统的事实，只有导入 / 同步写
+    conn.commit()
+    assert erp_entry.customer_no_for(conn, "山东冠鲁玻璃") == "C0012"
+    assert erp_entry.customer_no_for(conn, "没这家") == ""
+    draft = erp_entry.draft_from_form(DATA, layout_key="contract", source_file="合同.xlsx",
+                                      customer_no=erp_entry.customer_no_for(conn, "山东冠鲁玻璃"))
+    did, said = erp_entry.save(conn, oid, draft)
+    assert said.startswith("已存为待录入单：山东冠鲁玻璃 歇甲庄村 A 地块，2 行明细。") and "换成" not in said
+    entries = erp_entry.list_entries(conn)
+    assert [e["id"] for e in entries] == [did]
+    e = entries[0]
+    assert e["order_id"] == oid and e["status"] == "pending" and e["status_zh"] == "待录入"
+    assert e["draft"]["customer_no"] == "C0012" and e["draft"]["saved_at"] and e["draft"]["saved_by"]
+    assert erp_entry.status_of(conn, oid) == "pending"
+    # 同一单再存：换掉原来那一份（还是一条），并说出来；录完的那几格不带过去
+    did2, said2 = erp_entry.save(conn, oid, {**draft, "order_no": "JX260907007", "done_by": "x", "status": "done"})
+    assert did2 == did and "换成这一份" in said2
+    only = erp_entry.list_entries(conn)
+    assert len(only) == 1 and only[0]["status"] == "pending" and "order_no" not in only[0]["draft"]
+    # 录完的（插件那边把 status 写成 done）缺省不列、按 statuses 列得到
+    conn.execute("UPDATE form_drafts SET values_json = ? WHERE id = ?",
+                 ('{"status":"done","customer":"甲","order_no":"JX260907007"}', did))
+    conn.commit()
+    assert erp_entry.list_entries(conn) == []
+    assert erp_entry.list_entries(conn, statuses=("done",))[0]["status_zh"] == "已录入"
+    assert erp_entry.status_of(conn, oid) == "done"
+    with pytest.raises(ValueError, match="没有当前单"):
+        erp_entry.save(conn, None, draft)
+
+
+def test_plugin_side_reads_the_same_keys():
+    """插件的 `lib/erp_entries.js` 与这里要逐字同一个 form_key（两边各写一份，钉死）。"""
+    js = Path(r"D:\ERP拓展\erp-assistant-cloud-server\lib\erp_entries.js")
+    if not js.is_file():
+        pytest.skip("插件源码不在这台机器上")
+    text = js.read_text(encoding="utf-8")
+    assert f'FORM_KEY = "{erp_entry.FORM_KEY}"' in text
+
+
+# ---------------------------------------------------------------- 整理页那条路
+
+@pytest.fixture
+def page():
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.instance() or QApplication([])
+    from activity.format_activity import FormatActivity
+
+    p = FormatActivity()
+    yield p
+    p.close()
+    p.deleteLater()
+
+
+def _row(layout="contract"):
+    return {"src_path": r"D:\x\合同.xlsx", "archive_path": "", "kind": "export", "doc_kind": "converted",
+            "erp": {"layout": layout, "data": DATA}}
+
+
+def test_products_menu_offers_erp_entry_only_for_contract_or_order(page):
+    from PySide6.QtWidgets import QMenu
+
+    for layout, enabled in (("contract", True), ("contract_flat", True), ("order", True), ("statement", False)):
+        menu = QMenu()
+        menu.anchor_row = _row(layout)
+        page._product_menu_extra(menu, [menu.anchor_row])                       # noqa: SLF001
+        act = next(a for a in menu.actions() if a.text() == "录入 ERP…")
+        assert act.isEnabled() is enabled, layout
+    menu = QMenu()
+    menu.anchor_row = {"src_path": "x.txt"}                                      # 没经过填表的产物
+    page._product_menu_extra(menu, [menu.anchor_row])                           # noqa: SLF001
+    assert not next(a for a in menu.actions() if a.text() == "录入 ERP…").isEnabled()
+
+
+def test_erp_entry_needs_a_current_order_and_saves_only_after_confirm(page):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+
+    page.context_provider = lambda: {}
+    page._erp_entry_for(_row())                                                   # noqa: SLF001
+    assert page._hint.text() == "没有当前单，没有存待录入单。"                    # noqa: SLF001
+
+    conn = db.connect()
+    oid, _ = order_ops.create_order(conn, customer="山东冠鲁玻璃", project_name="A 地块")
+    create_customer(conn, "山东冠鲁玻璃")
+    conn.execute("UPDATE customers SET customer_no = ? WHERE name = ?", ("C0012", "山东冠鲁玻璃"))   # ERP 客户编号是来源系统的事实，只有导入 / 同步写
+    conn.commit()
+    conn.close()
+    page.context_provider = lambda: {"order_id": oid, "customer": "山东冠鲁玻璃"}
+    page._exec_dialogs = True                                                     # noqa: SLF001
+    seen: list[str] = []
+
+    def _press(accept: bool) -> None:
+        dlg = QApplication.activeModalWidget()
+        if dlg is None:
+            QTimer.singleShot(20, lambda: _press(accept))
+            return
+        from PySide6.QtWidgets import QLabel
+
+        body = dlg.findChild(QLabel, "confirmBody")
+        seen.append(body.text() if body is not None else "")
+        dlg.accept() if accept else dlg.reject()
+
+    QTimer.singleShot(0, lambda: _press(False))
+    page._erp_entry_for(_row())                                                   # noqa: SLF001
+    conn = db.connect()
+    assert erp_entry.list_entries(conn) == []                                     # 取消 = 一个字不写
+    assert page._hint.text() == "没有存待录入单。"                                # noqa: SLF001
+    QTimer.singleShot(0, lambda: _press(True))
+    page._erp_entry_for(_row())                                                   # noqa: SLF001
+    entries = erp_entry.list_entries(conn)
+    assert len(entries) == 1 and entries[0]["order_id"] == oid
+    assert entries[0]["draft"]["customer_no"] == "C0012"                          # 客户编号从本机客户资料带
+    assert entries[0]["draft"]["source_file"] == "合同.xlsx"
+    assert page._hint.text().startswith("已存为待录入单：")                       # noqa: SLF001
+    conn.close()
+    body = seen[-1]
+    assert "客户：山东冠鲁玻璃" in body and "明细：2 行" in body and "客户编号：C0012" in body

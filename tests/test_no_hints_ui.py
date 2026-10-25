@@ -438,6 +438,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/formats/pdf_cn.py", "bll/formats/to_order.py", "bll/knowledge/assemble.py",
     "bll/knowledge/sources.py", "bll/parsers/sheet_scan.py",
     "bll/search/quick.py", "bll/store/links.py", "bll/store/order_filter.py",
+    # 2026-10-24 待录入单（整理页右键「录入 ERP…」的结果句）
+    "bll/erp_entry.py",
     # 2026-09-29 立面图玻璃尺寸统计：进度与结果进整理页状态行
     "bll/dwg/elevation.py", "bll/formats/glass_takeoff.py",
     # 2026-10-20 图上数孔与门夹：「按轮廓数出 N 片…」那一句进整理页的提示条

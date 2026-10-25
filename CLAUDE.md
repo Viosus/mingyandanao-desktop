@@ -4729,6 +4729,33 @@
   ③ kimi 这一次没成（报错、截断、没按格式回答，不算按了停止）就照第一遍的模型重跑那一遍（`ai_form._ask_second` / `_transcribe_second`、
   `twice_vote._ask_b`）——没得比比慢一点糟；回执（`转格式记录.log`「跑两遍」）记「第二遍的模型」「第二个模型没成」，合议那一段记「第二边的模型」「第二个模型没回来」。
   测试 `tests/test_twice_second_model.py`。
+- **ERP 助手插件改成明之言账号登录、资料挂 JX、电脑版出待录入单给它录进 ERP（2026-10-23～24 用户：「我在d盘中放了ERP拓展的源代码。
+  评估一下现在该如何改进此应用，并且把所有的erp连接信息写成md文件放进docs里。最后评估可不可以用ai直接把合同录入erp」；
+  「录进erp的时候其实没有单据，erp自己会出一个jx号。插件的资料挂在JX」）**。源码在 `D:\ERP拓展`（不是 git；与服务器部署的一版逐文件比过，
+  只差 10-19 那版「不建空文件夹」补丁，10-24 已并回源码）。连接信息与密钥位置在 `docs/连接信息_ERP与插件_20261023.md`（gitignore）；
+  代码地图 `docs/claude/平台/28-ERP助手插件.md`。**用户拍板四条（问过，别再问）**：老的按合同（S 号）建的文件夹「能定的自动改，
+  其余等人指定」（只绑一张 JX 的写上订单号，其余原样留着、订单号「未提供」；10-24 对公司库只读试跑：插件建的 115 个文件夹，
+  会改 62 个 = 60 个 S 文件夹 + 2 个 JX 文件夹，不动 53 个 = 32 个没绑 + 21 个绑了几张）；录入 ERP **从电脑版转出合同后发起**；
+  插件**先只填、人在 ERP 里点保存**；插件登录**改用明之言账号**。
+  **AI 直接录 ERP 的评估结论**：能做、分两步——ERP 新建订单窗口的字段名、明细 grid 的列名、保存的 URL 现在都不知道（油猴脚本只建过合同表头），
+  所以第一步是只读探针（扩展新能力 `erp.form.describe` + 服务器 `/api/erp-probe` 落 JSON，侧栏 admin 的「导出 ERP 表单结构」），
+  管理员在 ERP 里手录一张再点它、拿结果定映射；第二步才填明细。**绝不模仿 LKD 客户端的签名、绝不替人点保存**。
+  **做了的**：① 服务器 `server.js` 1.3.0：`POST /extension/mzy-login`（转发同一台 ECS 的 glassauth，gls1 的 `s` 要等于
+  `ERP_ASSISTANT_SERVER_ID`，admin 才有后台权限），**`/extension/erp-login` 删了**（只看三个请求头就发 30 天全权限令牌，能伪造）；
+  `directOrder` 先按 `order_no` 找、只给订单键建单（撞唯一索引就用已有那一单——电脑版建的 JX 文件夹与插件的从此是同一个）、
+  老 JX 文件夹第一次被找到时顺手填号；上传只收订单键（合同页 400「资料只挂在加工销售订单上」）；绑定只记 JX ↔ S 对照、不建合同单不挪文件；
+  `/api/erp-entries`（列）、`PUT …/:id/filled`、`PUT …/:id/done {orderNo}`（写回 `erpf_orders.order_no`：规范化、查重含老列、镜像进空着 / LS 的
+  `contract_no`、记 `set_order_no`——**与 `order_ops.fill_order_no` 同一口径、SQL 另写了一遍，改一边要改两边**）；新 lib：`erp_ref` / `gls1`
+  （只解不验签）/ `mzy_auth` / `erp_entries`，`npm test` 12 条。② 侧栏：登录表单账号 / 密码、`entityRef()` 订单页恒订单键、合同页只列不传、
+  新页签「待录入」（填表头 = 现有 `erp.form.fill` 五格、明细人照着录、「录完了，写回订单号」）、admin「导出 ERP 表单结构」。
+  ③ 扩展 1.1.0：`capability.js` 加 `erp.form.describe`，`adapters/lkderp.js` 的 `describeForm` + `Ext.Ajax.request` 钩子只记 URL 与参数**键名**。
+  ④ 电脑版：`bll/erp_entry.py`（`form_drafts(form_key="erp-entry")` 零 DDL，一单一条，值原样一个数不编，`customer_no` 只从本机客户资料查）；
+  整理页「转出来的文件」右键「录入 ERP…」（只给合同 / 订单版式填出来的那几份；`ConfirmDialog` 回显原值、点了才存——铁律 2）；
+  `tools/erp_assistant_folders_to_jx.py --list / --dry-run / --apply`。测试 `tests/test_erp_entry.py`、Win7 弹窗关 `erp_entry_case`。
+  **别退回去的**：插件不点保存、不审核；口令只经一次请求交 glassauth、不落盘不记日志；`FORM_KEY` 两边逐字相同（测试钉着）。
+  **没做、要用户在场的**：服务器部署（两个实例，新 env `GLASSAUTH_URL` / `ERP_ASSISTANT_SERVER_ID` / `ERP_ASSISTANT_PROBE_DIR`；
+  **插件以后从 `D:\ERP拓展` 部署会把 10-19 服务器补丁覆盖这件事已经没有了**，补丁在源码里）、`--apply` 迁移、真 jxqc 账号登录；
+  填明细（等探针）；8790 / 8791 正式与测试分家。
 - **照黑湖科技调研做的七项（2026-10-21 用户：「对黑湖科技的产品做调研……看看在ui设计方面，工作流方面我们有什么可以借鉴的地方」→「可以全做，冲突的地方告诉我，让我做决策。所有和报价相关的，现在有一个窗口在做相关的，和它交流就行」）**。
   调研结论留在 memory（`blacklake-research`）：值得学的是它把 AI 产出摆给人核对的方式（图上编号表里对应、算式外露、修正带来源），我们已有的（规则先于 AI、报价算式、规则版本与提议人、共享工厂知识）不重做。
   问过用户拍的两条：① 收件齐了后台先转合同草稿——**「做，草稿不登记」**；② 它那几样和我们规矩冲突的（产物上挂「AI 生成，需人工核对」、结果里报「约束校验 12/12 通过」、按节点放权让部分 AI 写操作不弹确认卡）——**「都不做」**，铁律 2 / 12 与 10-15 照旧。

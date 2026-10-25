@@ -3548,7 +3548,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
                                    "kind": "export", "doc_kind": doc_kind,
                                    "job": job.seq if job is not None else None,
                                    "sources": list(job.sources) if job is not None else self._source_pairs(),
-                                   "notes": job.notes if job is not None else self._notes_text()})
+                                   "notes": job.notes if job is not None else self._notes_text(),
+                                   "erp": self._erp_values_of_landing_plan()})
         self._products.insertRow(row)
         for col, text in enumerate((clock.now_str(), fmt, Path(path).name)):
             self._products.setItem(row, col, _Item(text))
@@ -4027,6 +4028,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         from bll.formats.any_export import render_plan
 
         conn, no_db = self._db_or_why()
+        # 落文件那一刻 `_add_product` 要知道这一份是按哪份填好的表出的（2026-10-24 右键「录入 ERP…」要它的值）
+        prev_plan, self._landing_plan = getattr(self, "_landing_plan", None), plan
         try:
             path, said = render_plan(plan, conn=conn, filled=filled)
             if path and remember:
@@ -4037,6 +4040,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             print(f"[format] 落单据异常: {exc!r}", file=sys.stderr, flush=True)
             return "", "写这份单据的时候出错了。", False
         finally:
+            self._landing_plan = prev_plan
             if conn is not None:
                 conn.close()
         if path and no_db:
@@ -4429,11 +4433,66 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._open_compare(job.sources, [(p, Path(p).name) for p in job.products], job.notes, job.name)
 
     def _product_menu_extra(self, menu, rows) -> None:
-        """「转出来的文件」右键多一项「对照」：左边原件（转这一份时框里那几份）、右边这一份。"""
+        """「转出来的文件」右键多两项：「对照」（左边原件、右边这一份）、「录入 ERP…」（2026-10-24，只给按
+        合同 / 订单版式填出来的那几份：把填好的值存成这一单的待录入单，插件那边列出来录进 ERP）。"""
+        from bll import erp_entry
+
         row = getattr(menu, "anchor_row", None) or (rows[0] if len(rows) == 1 else None)
         menu.addSeparator()
         act = menu.addAction("对照", lambda r=row: self._compare_product(r))
         act.setEnabled(bool(row and row.get("src_path")))
+        erp = (row or {}).get("erp") if isinstance(row, dict) else None
+        act = menu.addAction("录入 ERP…", lambda r=row: self._erp_entry_for(r))
+        act.setEnabled(bool(erp and erp.get("layout") in erp_entry.LAYOUTS and isinstance(erp.get("data"), dict)))
+
+    def _erp_values_of_landing_plan(self):
+        """正在落文件的那一份是按哪种版式、填出来什么（给右键「录入 ERP…」）；不是厂里版式填出来的回 None。"""
+        plan = getattr(self, "_landing_plan", None)
+        form = getattr(plan, "form", None)
+        data = getattr(form, "data", None)
+        if plan is None or getattr(plan, "kind", "") != "layout" or not isinstance(data, dict):
+            return None
+        return {"layout": str(getattr(plan, "layout_key", "") or ""), "data": dict(data)}
+
+    def _erp_entry_for(self, row) -> None:
+        """「录入 ERP…」：把这一份填好的值存成当前单的待录入单（`bll/erp_entry`）。写操作：先弹确认窗把那几格
+        原值回显（铁律 2），点了才存；没有当前单不存、说原因。离屏（`_exec_dialogs=False`）只建窗、不存。"""
+        from bll import erp_entry
+        from ui.widgets.confirm_dialog import ConfirmDialog
+
+        erp = (row or {}).get("erp") if isinstance(row, dict) else None
+        if not erp or not isinstance(erp.get("data"), dict):
+            self._hint.setText("这一份不是按合同 / 订单版式填出来的，没有存待录入单。")
+            return
+        oid = self.order_context().get("order_id")
+        if oid is None:
+            self._hint.setText("没有当前单，没有存待录入单。")
+            return
+        conn, why = self._db_or_why()
+        try:
+            customer_no = erp_entry.customer_no_for(conn, erp["data"].get("customer")) if conn is not None else ""
+            draft = erp_entry.draft_from_form(erp["data"], layout_key=str(erp.get("layout") or ""),
+                                              source_file=Path(str(row.get("src_path") or "")).name,
+                                              customer_no=customer_no)
+            dlg = ConfirmDialog(self.dialog_parent(), "录入 ERP",
+                                "\n".join(erp_entry.summary_lines(draft)), confirm_text="存为待录入单")
+            self.last_erp_entry = dlg
+            if not self._exec_dialogs:
+                return
+            if int(dlg.exec()) != 1:
+                self._hint.setText("没有存待录入单。")
+                return
+            if conn is None:
+                self._hint.setText(f"没有存待录入单：{why}")
+                return
+            try:
+                _did, said = erp_entry.save(conn, oid, draft)
+            except (ValueError, OSError) as exc:
+                said = f"没有存待录入单：{errtext.said(exc)}"
+            self._hint.setText(said)
+        finally:
+            if conn is not None:
+                conn.close()
 
     def _compare_product(self, row) -> None:
         if not row or not row.get("src_path"):

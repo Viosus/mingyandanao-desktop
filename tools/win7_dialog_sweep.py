@@ -452,6 +452,34 @@ def compare_window_case(fmt, workdir):
     return label, run
 
 
+def erp_entry_case(fmt):
+    """整理页「转出来的文件」右键「录入 ERP…」弹的确认窗（2026-10-24，ConfirmDialog，真 exec 得到）。
+    喂一行静态假产物（按合同版式填出来的值）、临时给一个当前单；关掉按取消算、库里一个字不写。
+    窗没弹出来就抛（入口早退也算失败）。跑完把整理页复位。返回 (说明, 可调对象)。"""
+    label = "整理页 录入 ERP（确认窗）"
+
+    def run() -> None:
+        row = {"src_path": "win7_sweep_fake_contract.xlsx", "archive_path": "", "kind": "export", "doc_kind": "converted",
+               "erp": {"layout": "contract", "data": {"customer": "示例客户", "project_name": "示例项目",
+                                                      "order_date": "2026 年 10月 24日", "requirements": "精磨四边。",
+                                                      "items": [{"glass_no": "B-1", "product_config": "6mm钢化",
+                                                                 "width_mm": "1200", "height_mm": "2400", "qty": "2"}]}}}
+        saved = (fmt.context_provider, fmt._exec_dialogs, fmt._hint.text())        # noqa: SLF001
+        fmt.context_provider = lambda: {"order_id": 1, "customer": "示例客户"}
+        fmt._exec_dialogs = True                                                    # noqa: SLF001
+        before = getattr(fmt, "last_erp_entry", None)
+        try:
+            fmt._erp_entry_for(row)                                                 # noqa: SLF001
+            dlg = getattr(fmt, "last_erp_entry", None)
+            if dlg is None or dlg is before:
+                raise RuntimeError(f"「录入 ERP」的确认窗没弹出来：提示条写的是「{fmt._hint.text()}」")  # noqa: SLF001
+        finally:
+            fmt.context_provider, fmt._exec_dialogs = saved[0], saved[1]           # noqa: SLF001
+            fmt._hint.setText(saved[2])                                             # noqa: SLF001
+
+    return label, run
+
+
 def caption_close_case(window):
     """壳层「标题栏关闭（有草稿）」：自绘标题栏右上角那颗关闭键（2026-09-28 真无边框）。
 
@@ -873,6 +901,8 @@ def main() -> int:
         cases.append(pdf_pages_case(fmt, sandbox))
         # 原件与产物「对照」窗（2026-10-21 加，QDialog，读文件在线程里）。见 `compare_window_case`
         cases.append(compare_window_case(fmt, sandbox))
+        # 「录入 ERP…」存成待录入单之前的确认窗（2026-10-24 加，ConfirmDialog）。见 `erp_entry_case`
+        cases.append(erp_entry_case(fmt))
 
     # 「转换规则」编辑窗（2026-09-18 加）2026-09-30 撤掉了：转换规则并进 AI 规则库，那颗键改成跳到
     # 知识库「AI 规矩」页签，不再弹窗，这一关少一个模态入口。
