@@ -2107,7 +2107,8 @@ def _canonical_items(out: FormResult, items: list[dict], source_text: str, progr
             continue
         if cur not in cache:
             got, notes = canonical_config(cur, source_text, temper=defaults.get("temper", ""),
-                                          film_color=defaults.get("film_color", ""))
+                                          film_color=defaults.get("film_color", ""),
+                                          glass_color=defaults.get("glass_color", ""))
             # 原件写了结构胶 / 透明胶片的 (结) / (透明)（同 `apply_config_names` 那一处；写法整理没跑时这里补上）
             got, _added = source_marks(got, source_text)
             cache[cur] = got

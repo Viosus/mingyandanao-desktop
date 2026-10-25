@@ -1378,7 +1378,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                              "description": "prompt（缺省，发给 AI 照做）/ program（程序执行：原件的加工要求里没写某一项工序时"
                                             "补本厂写法或问一句，不发给 AI；钱、数量、日期、抬头这些格子管不了；"
                                             "参数先用 skill_check 问清并校验）"},
-                 "type": {"type": "string", "description": "enforce=program 时的类型：when_missing（加工要求里某一项工序原件没写）/ config_default（产品名称里没写钢化程度或胶片颜色）"},
+                 "type": {"type": "string", "description": "enforce=program 时的类型：when_missing（加工要求里某一项工序原件没写）/ config_default（产品名称里没写钢化程度、胶片颜色或玻璃颜色）"},
                  "params": {"type": "object",
                             "description": "enforce=program 时的参数：name / detect / value / mode / when（/ n），"
                                            "格式见 skill_check 交回的类型目录"},

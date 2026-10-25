@@ -169,6 +169,32 @@ def _http_error_text(status: int, body: str = "", model: str = "") -> str:
     return f"模型服务未能处理本次请求（{status}）"
 
 
+#: 百炼在流中途把 JSON 生成中止时那句话里的字样（2026-10-25 整理页「原始表 → 最终表」真跑抓到的原文：
+#: 「<400> InternalError.Algo.InvalidParameter: Model output became abnormal while generating a JSON response for
+#: response_format. The generation was aborted because the partial output may be incomplete or invalid JSON.」——
+#: 模型在一行行一模一样的内容里打转，服务端的 JSON 看门把它停掉）
+_JSON_ABORT_MARKS = ("output became abnormal while generating a json", "generation was aborted")
+#: 那种中止给人看的话（铁律 6）。同一份提示词再发一遍多半一样（温度 0），所以 `retryable=False`
+JSON_ABORTED = "模型答到一半开始一行行重复、输出不成 JSON，模型服务把这一次中止了"
+
+
+def _stream_error(err: dict, model: str, use_vision: bool, waited_s: float) -> LlmError:
+    """流里夹着的 `error` 帖（`data: {"error": {"message": "<400> …", "code": …}}`）→ 中文 `LlmError`。
+
+    状态码取 message 开头的「<NNN>」，没有当 5xx（`chat` 的自动再试照 5xx 走）；JSON 生成被中止的那一种单独一句、
+    不算一时的；别的照 HTTP 那套说法（`_http_error_text` / `_http_retryable`）。"""
+    message = str(err.get("message") or "")
+    m = re.match(r"\s*<(\d{3})>", message)
+    status = int(m.group(1)) if m else 500
+    body = json.dumps({"error": err}, ensure_ascii=False)
+    print(f"[llm] model={model} vision={use_vision} 流式 耗时={waited_s:.1f}s 结果=流中途报错:{message[:300]}",
+          file=sys.stderr, flush=True)
+    if any(k in message.lower() for k in _JSON_ABORT_MARKS):
+        return LlmError(JSON_ABORTED, retryable=False, status=status, upstream=body)
+    return LlmError(_http_error_text(status, body, model), retryable=_http_retryable(status, body),
+                    status=status, upstream=body)
+
+
 # ---------- 配置路由 ----------
 
 def _pick_backend(cfg: dict, use_vision: bool) -> tuple[str, str, str, float]:
@@ -759,6 +785,11 @@ def _read_stream(client: httpx.Client, base_url: str, api_key: str, payload: dic
                 chunk = json.loads(data)
             except ValueError:
                 continue  # 心跳/坏行跳过，不因单行崩流
+            if isinstance(chunk, dict) and isinstance(chunk.get("error"), dict) and not chunk.get("choices"):
+                # 流里夹着的 `error` 帖（2026-10-25）：百炼中途中止生成时发的就是它（`data: {"error": {...}}`，之后流就断了）。
+                # 原先被下面「没有 choices 就跳过」那一句吞掉：流到此结束、记成「完成=stop」、用量那一帖也没有，
+                # 半截正文交回去被调用方说成「模型输出不是 JSON」——中止的真因一个字都没上过屏
+                raise _stream_error(chunk["error"], payload["model"], use_vision, time.monotonic() - t0)
             if isinstance(chunk.get("usage"), dict):
                 usage = dict(chunk["usage"])
             choices = chunk.get("choices") or []

@@ -475,10 +475,22 @@ def prompt_block(layout: ExcelLayout) -> str:
     if not layout.ok or not layout.columns:
         return ""
     cols = "、".join(f"「{c}」" for c in layout.columns)
+    # 「编号」那一列填的是每片玻璃自己的编号：客户料单上叫「玻璃编号」、生产加工单上叫「标签」或「楼层编号」
+    # （`CONVENTIONS.md` 的同物异名表）。2026-10-25 订货明细组1 真跑：原始表只有「标签」一列，flash 两遍把「编号」整列留 null
+    has_no_col = any(_norm_col(c) in ("编号", "玻璃编号") for c in layout.columns)
     return (
         f"这张表要整理成厂里《{layout.title}》的表体版式，表头**必须**恰好是这几列，"
         f"顺序也一样：{cols}。\n"
         "规则：1. 原文里有哪一列就填哪一列，**原文里没有的列一律留 null，绝不算、绝不补、绝不编**；\n"
         "2. 不要增加列、不要改列名、不要合并或拆分列；\n"
-        "3. 原文里多出来的信息，放进最后一列；最后一列也没有的，就丢掉不要硬塞进别的列。"
+        "3. 原文里多出来的信息（箱号、单号这类），放进最后一列——每一行都要带上它自己的箱号或单号这种能区分它的信息，"
+        "**几行不许写成一模一样**；最后一列也没有的，就丢掉不要硬塞进别的列。"
+        + ("\n4. 「编号」那一列填原文里每片玻璃自己的编号——客户料单上叫「玻璃编号」，生产加工单上叫「标签」或「楼层编号」，"
+           "叫法不同是同一样东西，照抄进「编号」。" if has_no_col else "")
     )
+
+
+def _norm_col(text: str) -> str:
+    import unicodedata
+
+    return "".join(unicodedata.normalize("NFKC", str(text or "")).split())

@@ -30,12 +30,15 @@ from dataclasses import dataclass, field
 #: `config_default`（2026-10-23 比对组组7）：产品名称里原件没写的钢化程度、胶片颜色按本厂的写法补。执行在
 #: `sheet_facts.canonical_config`（`config_defaults` 把参数交过去）；`apply` 只执行 `when_missing`，
 #: **老版本的程序遇到这一类型直接跳过**（1.5.0 及以前的 `apply` 第一句就是「不是 when_missing 就跳过」），
-#: 只是「AI 规矩」页签上那一条显示成认不出
+#: 只是「AI 规矩」页签上那一条显示成认不出。
+#: 第三样「玻璃颜色」（2026-10-25 用户：「当产品名称里面没有提到普白和超白的时候，行业默认是超白，“超白”写在mm后面，
+#: 这条规则优先级很高，不算瞎编而是查缺补漏」）：玻璃那一片原件没写颜色时写在「mm」后面；1.6.0 及以前的程序不认这一个
+#: `part`（`validate` 回「只管这几样」、这一条当参数不对跳过），所以要等各台机器升级它才真用上
 TYPES = {"when_missing": "原件没写时", "config_default": "产品名称没写时"}
 
-#: 「产品名称没写时」管哪两样、各自能写什么（`None` = 一到四个汉字）
-CONFIG_PARTS = {"钢化程度": ("钢化", "半钢化"), "胶片颜色": None}
-_CONFIG_PART_KEYS = {"钢化程度": "temper", "胶片颜色": "film_color"}
+#: 「产品名称没写时」管哪几样、各自能写什么（`None` = 一到四个汉字）
+CONFIG_PARTS = {"钢化程度": ("钢化", "半钢化"), "胶片颜色": None, "玻璃颜色": ("超白", "白玻")}
+_CONFIG_PART_KEYS = {"钢化程度": "temper", "胶片颜色": "film_color", "玻璃颜色": "glass_color"}
 _SHORT_WORD = re.compile(r"^[一-鿿]{1,4}$")
 
 #: 条件（固定词表）。`small_piece` 另要一个 n（毫米）。
@@ -150,11 +153,11 @@ def validate(type_code: str, params: dict) -> list[str]:
 
 
 def _validate_config_default(p: dict) -> list[str]:
-    """「产品名称没写时」的参数：`part` 是钢化程度或胶片颜色，`value` 是本厂的写法。"""
+    """「产品名称没写时」的参数：`part` 是钢化程度、胶片颜色或玻璃颜色，`value` 是本厂的写法。"""
     part = str(p.get("part") or "").strip()
     value = str(p.get("value") or "").strip()
     if part not in CONFIG_PARTS:
-        return ["产品名称里只管「" + "」「".join(CONFIG_PARTS) + "」这两样"]
+        return ["产品名称里只管「" + "」「".join(CONFIG_PARTS) + "」这几样"]
     allowed = CONFIG_PARTS[part]
     if allowed is not None and value not in allowed:
         return [f"{part}只能写「" + "」或「".join(allowed) + "」"]
@@ -181,6 +184,10 @@ def render(type_code: str, params: dict) -> tuple[str, str]:
         if part == "钢化程度":
             return (f"产品名称没写钢化程度，每片写「{value}」",
                     f"夹胶或中空玻璃原件一片都没写钢化程度、也没说不钢化时，程序在产品名称的每一片写「{value}」。")
+        if part == "玻璃颜色":
+            return (f"产品名称没写玻璃颜色，每片写「{value}」",
+                    f"玻璃那几片原件一片都没写超白、白玻或别的颜色、原件说明里也没说是普白时，"
+                    f"程序在产品名称里每一片的「mm」后面写「{value}」（行业缺省，查缺补漏）。")
         return (f"产品名称没写胶片颜色，写「{value}」",
                 f"胶片（PVB、SGP、EVA）原件和说明里都没写颜色时，程序在产品名称里那一层胶片后面写「({value})」。")
     name = str(p.get("name") or "").strip()
@@ -232,9 +239,9 @@ def summary(type_code: str, params: dict) -> str:
 # ---------------------------------------------------------------- 执行
 
 def config_defaults(rules) -> dict:
-    """这一次挑上的「产品名称没写时」那几条 → `sheet_facts.canonical_config` 要的 {"temper", "film_color"}（没有就是空串）。
-    参数不对的那一条不用（同 `apply` 的口径）。"""
-    out = {"temper": "", "film_color": ""}
+    """这一次挑上的「产品名称没写时」那几条 → `sheet_facts.canonical_config` 要的 {"temper", "film_color", "glass_color"}
+    （没有就是空串）。参数不对的那一条不用（同 `apply` 的口径）。"""
+    out = {"temper": "", "film_color": "", "glass_color": ""}
     for _ref, type_code, params in rules or []:
         if type_code != "config_default" or not isinstance(params, dict) or validate(type_code, params):
             continue

@@ -108,6 +108,8 @@ def test_parens_are_checked_against_the_original_not_the_program_defaults():
 #: 锦绣前程那两条「产品名称没写时」程序规则（公司库里的 (编号, 类型, 参数)）
 JX_CONFIG_RULES = [("rule:901", "config_default", {"part": "钢化程度", "value": "钢化"}),
                    ("rule:902", "config_default", {"part": "胶片颜色", "value": "透明"})]
+#: 第三条（2026-10-25 用户：「当产品名称里面没有提到普白和超白的时候，行业默认是超白，“超白”写在mm后面」）
+JX_GLASS_COLOR_RULE = [("rule:903", "config_default", {"part": "玻璃颜色", "value": "超白"})]
 
 
 def test_the_build_step_writes_mm_even_when_the_wording_step_never_ran():
@@ -130,13 +132,17 @@ def test_config_defaults_come_from_the_factory_rules_not_the_program():
     """两样缺省是「AI 规矩」里的程序规则（每家厂自己看得见、改得了、关得掉），不是本厂资料、也不是代码缺省。"""
     from bll.rules import program
 
-    assert program.config_defaults([]) == {"temper": "", "film_color": ""}
-    assert program.config_defaults(JX_CONFIG_RULES) == {"temper": "钢化", "film_color": "透明"}
+    none = {"temper": "", "film_color": "", "glass_color": ""}
+    assert program.config_defaults([]) == none
+    assert program.config_defaults(JX_CONFIG_RULES) == {"temper": "钢化", "film_color": "透明", "glass_color": ""}
+    assert program.config_defaults(JX_CONFIG_RULES + JX_GLASS_COLOR_RULE) == {
+        "temper": "钢化", "film_color": "透明", "glass_color": "超白"}
     odd = [("rule:1", "config_default", {"part": "钢化程度", "value": "淬火"}),
            ("rule:2", "config_default", {"part": "胶片颜色", "value": "very clear"}),
            ("rule:3", "config_default", {"part": "原片", "value": "信义"}),
+           ("rule:5", "config_default", {"part": "玻璃颜色", "value": "灰玻"}),
            ("rule:4", "when_missing", {"part": "钢化程度", "value": "钢化"})]
-    assert program.config_defaults(odd) == {"temper": "", "film_color": ""}
+    assert program.config_defaults(odd) == none
 
 
 @pytest.mark.parametrize("params, ok", [
@@ -148,6 +154,10 @@ def test_config_defaults_come_from_the_factory_rules_not_the_program():
     ({"part": "胶片颜色", "value": "透明的那种"}, False),
     ({"part": "原片", "value": "信义"}, False),
     ({"part": "钢化程度"}, False),
+    ({"part": "玻璃颜色", "value": "超白"}, True),
+    ({"part": "玻璃颜色", "value": "白玻"}, True),
+    ({"part": "玻璃颜色", "value": "灰玻"}, False),
+    ({"part": "玻璃颜色"}, False),
 ])
 def test_config_default_params_are_checked(params, ok):
     from bll.rules import program
@@ -167,6 +177,91 @@ def test_config_default_rules_read_like_rules_and_leave_the_requirements_alone()
     req = "磨边：精磨四边；"
     applied = program.apply(JX_CONFIG_RULES, req, HAND, [{"product_config": SRC}], "contract")
     assert applied.requirements == req and not applied.flags and not applied.asks
+
+
+# ---------------------------------------------------------------- 玻璃颜色：没写普白 / 超白时默认超白（2026-10-25）
+# 用户：「当产品名称里面没有提到普白和超白的时候，行业默认是超白，“超白”写在mm后面，这条规则优先级很高，不算瞎编而是查缺补漏」。
+# 落成「产品名称没写时」的第三样 part（锦绣前程公司库里一条程序规则），由 `canonical_config` 写在每一片的「mm」后面。
+
+SRC_PLAIN = "8Low-E+1.52PVB+8"
+STAFF_PLAIN = "8mm超白Low-E钢化+1.52PVB(透明)+8mm超白钢化"
+
+
+@pytest.mark.parametrize("src, ctx, want", [
+    (SRC_PLAIN, "", STAFF_PLAIN),                                                  # 一片都没写颜色：每片 mm 后面写超白
+    ("6+12A+6", "", "6mm超白钢化+12A+6mm超白钢化"),
+    ("19厘", "", "19mm超白"),                                                      # 单片：颜色照补，钢化不补（不是夹胶 / 中空）
+    ("10超白+12A+10", "", "10mm超白钢化+12A+10mm钢化"),                            # 有一片写了：一片都不补（另一片交给规则 8）
+    ("6灰玻+12A+6", "", "6mm灰玻钢化+12A+6mm钢化"),                                # 写了别的颜色也算写了
+    ("6+12A+6", "原片：普白", "6mm钢化+12A+6mm钢化"),                               # 原件说明说了普白：不补
+    ("15+2.28PVB+15（全白玻）", "", "15mm白玻钢化+2.28PVB(透明)+15mm白玻钢化"),     # 末尾一次说了几片的颜色
+    (SRC, HAND, STAFF.replace("+16Ar(结)", "+16Ar")),                              # 原件写了全超白：照它，不是缺省
+])
+def test_the_default_glass_colour_goes_right_after_mm(src, ctx, want):
+    from bll.formats.sheet_facts import canonical_config
+
+    got, notes = canonical_config(src, ctx, temper="钢化", film_color="透明", glass_color="超白")
+    assert got == want
+    assert canonical_config(want, ctx, temper="钢化", film_color="透明", glass_color="超白")[0] == want
+    assert any("玻璃颜色原件没写" in n for n in notes) is ("超白" in want and "超白" not in src and "全" not in src)
+
+
+def test_two_panes_said_at_the_end_count_as_written():
+    """「15+瓷白+15双白玻夹胶」末尾的「双白玻」说的是两片的颜色：一片超白都不许补。"""
+    from bll.formats.sheet_facts import canonical_config
+
+    got, notes = canonical_config("15+瓷白+15双白玻夹胶", "", glass_color="超白")
+    assert "超白" not in got and not notes
+
+
+def test_without_the_rule_nothing_is_added():
+    """别的厂没配这一条：mm 照补，颜色一个字不补（一家厂的缺省不随程序发给别家）。"""
+    from bll.formats.sheet_facts import canonical_config
+
+    assert canonical_config(SRC_PLAIN, "", temper="钢化", film_color="透明")[0] == "8mmLow-E钢化+1.52PVB(透明)+8mm钢化"
+
+
+@pytest.mark.parametrize("model", [
+    "8mmLow-E钢化+1.52PVB(透明)+8mm钢化",                   # 模型没写颜色：程序补
+    STAFF_PLAIN,                                            # 模型照规则写了超白：和程序写好的那一份对得上，收下
+    "8mm白玻Low-E钢化+1.52PVB(透明)+8mm白玻钢化",           # 模型写错成白玻：不采用，印程序写好的那一份
+])
+def test_the_default_glass_colour_is_printed_whatever_the_model_wrote(model):
+    from bll.formats.sheet_facts import apply_config_names
+
+    rows = [{"product_config": SRC_PLAIN}]
+    apply_config_names(rows, [{"原文": SRC_PLAIN, "写成": model}], context="",
+                       defaults={"temper": "钢化", "film_color": "透明", "glass_color": "超白"})
+    assert rows[0]["product_config"] == STAFF_PLAIN
+    # 没配这一条的厂：模型写的超白照旧是「原文里没有的颜色」，印出来没有它
+    rows = [{"product_config": SRC_PLAIN}]
+    apply_config_names(rows, [{"原文": SRC_PLAIN, "写成": model}], context="",
+                       defaults={"temper": "钢化", "film_color": "透明"})
+    assert "超白" not in rows[0]["product_config"]
+
+
+def test_the_build_step_adds_the_default_glass_colour_from_the_factory_rule():
+    from bll.formats import ai_form
+
+    item = {"product_config": SRC_PLAIN, "glass_no": "A1", "height_mm": "2000", "width_mm": "1000", "qty": "2",
+            "unit_price": "300"}
+    out = ai_form.FormResult()
+    ai_form._build(out, {"items": [dict(item)], "requirements": ""}, "contract_flat", source_text="",
+                   program_rules=JX_CONFIG_RULES + JX_GLASS_COLOR_RULE)
+    assert out.data["items"][0]["product_config"] == STAFF_PLAIN
+    assert any("玻璃颜色原件没写" in f for f in out.flags)
+    out = ai_form.FormResult()
+    ai_form._build(out, {"items": [dict(item)], "requirements": ""}, "contract_flat", source_text="",
+                   program_rules=JX_CONFIG_RULES)
+    assert out.data["items"][0]["product_config"] == "8mmLow-E钢化+1.52PVB(透明)+8mm钢化"
+
+
+def test_the_glass_colour_rule_reads_like_a_rule():
+    from bll.rules import program
+
+    title, body = program.render("config_default", {"part": "玻璃颜色", "value": "超白"})
+    assert "超白" in title and "产品名称" in title and "mm" in body and "普白" in body
+    assert "原件没写时写「超白」" in program.summary("config_default", {"part": "玻璃颜色", "value": "超白"})
 
 
 def test_the_rule_assistant_can_draft_a_config_default_rule():

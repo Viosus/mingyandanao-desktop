@@ -162,6 +162,21 @@ def test_without_a_final_sheet_a_new_one_uses_the_detail_columns(tmp_path, fake_
     assert row["序号"] == "0001", "前导零的编号照旧是文字"
 
 
+def test_without_a_final_sheet_every_row_must_carry_what_tells_it_apart(tmp_path, fake_model) -> None:
+    """2026-10-25 用户把订货明细组1 的最终表清空再转：9 列的订货明细版式里没有箱号，一箱一行的原始表在模型眼里成了
+    一行行一模一样的字，qwen3.8-flash（换 max 也一样）在里面打转，百炼把生成中止。版式那段（`excel_layouts.prompt_block`）
+    现在写明：几行只靠箱号 / 单号才分得开的，这些号写进最后一列、几行不许一模一样——真跑改前两次都被中止，改后 79 行整整齐齐。"""
+    from bll.formats.excel_layouts import load_layout
+    from bll.formats.final_sheet import export_detail_workbook
+
+    fake_model["cols"] = load_layout("detail").columns
+    src = _book(tmp_path / "只有原始表.xlsx", final=False)
+    path, said = export_detail_workbook(str(src))
+    assert path, said
+    prompt = fake_model["prompts"][-1]
+    assert "几行不许写成一模一样" in prompt and "箱号" in prompt
+
+
 def test_ticked_sheets_are_read_but_the_final_sheet_never(tmp_path, fake_model) -> None:
     from openpyxl import load_workbook
 

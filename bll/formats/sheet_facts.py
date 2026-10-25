@@ -727,6 +727,8 @@ _ALL_COLOR_RE = _re.compile(r"\s*[(（]?\s*全\s*(超白|白玻|普白|白)\s*[)
 _GLASS_HEAD_RE = _re.compile(r"^(\s*)(\d+(?:\.\d+)?)\s*(mm|MM|㎜|毫米|厘)?(?=$|[^A-Za-z]|[Ll][Oo][Ww])")
 _SPACER_PART_RE = _re.compile(r"^\s*\d+(?:\.\d+)?\s*(?:Ar|AR|ar|A)(?![A-Za-z])|暖边|铝条|间隔条|铝框")
 _GLASS_COLOR_RE = _re.compile(r"超白|白玻|普白|浮法白|茶|灰|蓝|绿|欧|金|黑|C(?![A-Za-z])")
+#: 原件（配置或说明）明说是普白的：本厂缺省的玻璃颜色（「超白」）不补——补了就和原件对着干，不是查缺补漏
+_PLAIN_GLASS_SAID_RE = _re.compile(r"普白|白玻|浮法白|普通白")
 #: 一片里另用「-」「*」「×」连着写的、`layer_text` 没换成「+」的（「10*2」这类；2026-10-24 起层与层之间的「-」先换成「+」）
 _OTHER_SEP_RE = _re.compile(r"\d\s*[-－*×xX]\s*\d|[-－]\s*\d+(?:\.\d+)?\s*(?:Ar|AR|A)(?![A-Za-z])")
 #: 原件明说不钢化的（「不钢化」「浮法」「退火」）：本厂缺省的钢化程度不补
@@ -801,7 +803,7 @@ def category_temper(config: str) -> str:
 
 
 def canonical_config(config: str, context: str = "", *, temper: str = "", film_color: str = "",
-                     pane_temper: str = "") -> tuple[str, list[str]]:
+                     pane_temper: str = "", glass_color: str = "") -> tuple[str, list[str]]:
     """产品名称（玻璃配置）里**程序写得准**的那几样，由程序写（2026-10-23 用户：「为什么过了这么久还是做不到
     每次在产品名字里补上 mm」）。回 (写好的配置, 按本厂缺省补了什么)。
 
@@ -816,6 +818,10 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
     - 本厂「AI 规矩」里「产品名称没写时」那两条程序规则（`program.config_defaults`，每家厂自己能看、能改、能关）：
       夹胶 / 中空玻璃**一片都没写**钢化程度、原件也没说不钢化的，每一片写 `temper`；胶片没写颜色、原件也没说是什么颜色的，
       括号里写 `film_color`。2026-10-23 用户：放在本厂资料里「换了一个厂规则换了但这个没法换了」，所以放进规则库。
+    - 第三样 `glass_color`（2026-10-25 用户：「当产品名称里面没有提到普白和超白的时候，行业默认是超白，“超白”写在mm后面，
+      这条规则优先级很高，不算瞎编而是查缺补漏」）：玻璃那几片**一片都没写**颜色（超白 / 白玻 / 茶 / 灰…这些字一个都没有、
+      末尾也没有「（全超白）」「双白玻」）、原件说明里也没说是普白的，每一片的「mm」后面写它（「8mm超白Low-E钢化」）。
+      有一片写了颜色就一片都不补（另一片照写了的那一片写，那是规则 8 交给模型的事）。
     - 层与层之间写成「-」的写成「+」、抄成「low*e」的写回「low-e」（`layer_text`）。2026-10-24 用户：「所有产品名的
       格式都是...+...+...，一定是单数个项的相加，所有单数项都要加mm，比如第一项第三项第五项」——单数项是玻璃、
       双数项是胶片或中空层；下面补 mm 的正是认成玻璃的那几项。两片玻璃挨着、缺了中间那层胶片的（「8low*e+8夹胶」），
@@ -854,12 +860,19 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
         # 一片没写，比不改还难看。这种交给规则与模型的改写（`apply_config_names` 那道闸照旧）
         return layer_text(str(config or "").strip()), []
     out = list(parts)
+    said = f"{context}\n{config}"
+    # 本厂缺省的玻璃颜色只在「一片都没写颜色」时补：有一片写了（含末尾「（全超白）」「双白玻」这种一次说几片的）就一片都不补，
+    # 原件说明里明说普白的也不补（`_PLAIN_GLASS_SAID_RE`）——那不是缺，是写了
+    color_said = bool(all_color) or bool(_BOTH_COLOR_RE.search(_norm_config(text))) or any(
+        _GLASS_COLOR_RE.search(p[_GLASS_HEAD_RE.match(p).end():])
+        for p, kind in zip(parts, kinds) if kind == "glass")
+    fill_color = glass_color if (glass_color and not color_said and not _PLAIN_GLASS_SAID_RE.search(said)) else ""
     for i, (p, kind) in enumerate(zip(parts, kinds)):
         if kind != "glass":
             continue
         g = _GLASS_HEAD_RE.match(p)
         lead, num, rest = g.group(1), g.group(2), p[g.end():]
-        color = all_color if all_color and not _GLASS_COLOR_RE.search(rest) else ""
+        color = all_color if all_color and not _GLASS_COLOR_RE.search(rest) else fill_color
         layer = f"{lead}{num}mm{color}{rest}"
         if layer.endswith("钢") and layer.count("钢") == 1:
             layer += "化"
@@ -870,7 +883,8 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
     glass_i = [i for i, k in enumerate(kinds) if k == "glass"]
     panes = [i for i, k in enumerate(kinds) if k in ("glass", "other")]
     built = any(k in ("film", "spacer") for k in kinds)
-    said = f"{context}\n{config}"
+    if fill_color and glass_i:
+        notes.append(f"玻璃颜色原件没写，每一片按本厂缺省写「{fill_color}」")
     # 「一片都没写」看的是每一片（「6C双银Low-E钢」这种程序不改写的也算一片），有一片写了就不补
     # 有一片是程序认不出的写法（「6C…」「10*2」）时不补：补不全，一组里一片写了钢化、一片没写，比不补还糟
     if (temper and built and glass_i and len(glass_i) == len(panes) and not any("钢" in out[i] for i in panes)
@@ -895,7 +909,7 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
 
 
 def _defaults(program_rules=None) -> dict:
-    """这一次挑上的程序规则里产品名称的那两样缺省（没有就是都不补）。"""
+    """这一次挑上的程序规则里产品名称的那几样缺省（钢化程度 / 胶片颜色 / 玻璃颜色；没有就是都不补）。"""
     from bll.rules.program import config_defaults
 
     return config_defaults(program_rules)
@@ -951,15 +965,16 @@ def apply_config_names(rows: list[dict], answer, *, cfg: dict | None = None,
     **比的是程序写好的那一份**（`canonical_config`，2026-10-23）：补「mm」、「（全超白）」写进每一片、本厂规则
     里配了的钢化程度与胶片颜色由程序先写好，模型的改写拿去和它比；过不了闸、没交回、交回的不是列表，**印的也是
     程序写好的那一份**，不再是一个字没动的原文——原先过不了闸就照原文印，「mm」跟着整条改写一起丢了。
-    `defaults`：本厂那两样缺省（`program.config_defaults` 给的；不给就是不补）。
+    `defaults`：本厂那几样缺省（`program.config_defaults` 给的；不给就是不补）。
     """
     inserts = allowed_inserts(cfg)
     defaults = _defaults() if defaults is None else defaults
     temper, film = str(defaults.get("temper") or ""), str(defaults.get("film_color") or "")
+    glass = str(defaults.get("glass_color") or "")
     said_defaults: list[str] = []
 
     def canon(text: str) -> str:
-        got, notes = canonical_config(text, context, temper=temper, film_color=film)
+        got, notes = canonical_config(text, context, temper=temper, film_color=film, glass_color=glass)
         said_defaults.extend(n for n in notes if n not in said_defaults)
         return got
 
