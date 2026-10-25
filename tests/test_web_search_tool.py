@@ -108,7 +108,8 @@ def test_extra_never_overrides_what_chat_writes_itself(monkeypatch) -> None:
 def test_no_extra_leaves_the_payload_exactly_as_before(monkeypatch) -> None:
     seen = _capture(monkeypatch)
     llm_client.chat([{"role": "user", "content": "x"}], cfg=BAILIAN)
-    assert set(seen["payload"]) == {"model", "messages", "temperature"}
+    # max_tokens 是 2026-10-24（3629795）起每次都显式发到服务上限的，不算 extra 带进来的字段
+    assert set(seen["payload"]) == {"model", "messages", "temperature", "max_tokens"}
 
 
 # ---------------------------------------------------------------- 策略与时效
