@@ -215,6 +215,11 @@
   **探过：这个 key 调 `kimi/` 那一族（`kimi/kimi-k3`、`kimi/kimi-k3.1-pro`、`…-highspeed`）一律 400「The product is not activated」，
   不带前缀的 `kimi-k3`、`kimi-k2.6` 通**——是百炼控制台里那一族产品没开通，要用户在控制台开通才真用上；开通前程序撞一次就记下来
   （`twice.mark_unavailable`，只记内存）、这次运行里直接用 kimi-k3，行为与换之前一样。
+  **用户在 jxqc 的阿里云账号里开通了 `kimi/` 那一族，而下发的那把 key 是明之言账号的，所以照旧 400。同日拍板「测试全部走 jxqc 的
+  api key，这条要写进配置文件」**：真跑测试（量法、探针、模型对比）一律读 `<data_root>/config/llm.test.yaml`（jxqc 的 key，形状同 llm.yaml、
+  不进 git 与安装包），不碰下发的那把——`tools/measure_doc_fill.py --sandbox` 只认它、没有就停，`--shared-key` 明说才用下发的；
+  留档在 `config/llm.example.yaml` 头部。生产下发的 llm.yaml 没动，锦绣前程各机器照旧用明之言那把；要让生产也走 jxqc 的 key，
+  得把 llm.yaml 改成按公司下发，另拍板。
 - **销售侧财务数据同等对待（2026-09-07 拍板）**：客户回款、应收欠款、发票、CRM 合同额与销售订单
   金额，**逐笔明细**也可随对话发给上述两家（用户原话：与订单数据同等对待）。读取在
   `bll/erp_link/finance.py`——**只读、不落库、不镜像**，实时查若依 CRM 那 6 张表；

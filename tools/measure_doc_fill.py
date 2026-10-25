@@ -23,6 +23,8 @@
 每跑一次把结果追加到 `<data_root>/转格式基准.jsonl`，所以改完 prompt 再跑一遍就能和上一次比。
 `--sandbox`（2026-10-24）：data_root 换成临时目录，规则快照与本厂资料复制进去、模型配置只读进内存，
 回执与这份基准都落在沙箱里（跑完打印目录）——验证动作不许往真数据盘写（memory 与 CLAUDE.md 反复记的那条）。
+**模型配置只认 `<data_root>/config/llm.test.yaml`**（测试那把 key，与下发给所有公司的 `llm.yaml` 分开记账，
+2026-10-24 用户拍板）；没有就停，`--shared-key` 明说才用下发的那把。
 
 真值从哪来（`CASES`）
 --------------------
@@ -203,12 +205,20 @@ def _make_long_filler(folder: Path) -> Path:
 _MAKERS = {"photo_table": _make_photo_table, "long_filler": _make_long_filler}
 
 
+#: 真跑测试用的模型配置（2026-10-24 用户拍板「测试全部走 jxqc 的 api key，这条要写进配置文件」）：与下发给所有公司的
+#: `llm.yaml` 分开记账，形状一样，放在数据盘同一个目录。量法、探针、对比一律只认它；没有这份就停，不悄悄用下发的那把
+TEST_LLM_NAME = "llm.test.yaml"
+
+
 def _sandbox(*, source_first: bool, form_model: str = "", second_model: str | None = None,
-             twice_on: bool = True) -> Path:
+             twice_on: bool = True, shared_key: bool = False) -> Path:
     """**真跑但一个字节不写真数据盘**（2026-10-24 `--sandbox`）：data_root 换成临时目录（库、回执、缓存、这份基准都落那里），
     规则快照与本厂资料从真数据盘**复制**进去（没有快照就一条规则都带不上，量出来的什么都不是），模型配置从真数据盘
     读进内存、不落盘；formats.yaml 用随包模板加 `prompt.source_first`（`--source-first` 做 A/B 用）。后台那几样
-    （合同草稿、画像、向量补算、本厂资料与工厂能力的取回）一律关掉。回那个沙箱目录。"""
+    （合同草稿、画像、向量补算、本厂资料与工厂能力的取回）一律关掉。回那个沙箱目录。
+
+    模型配置读 `<data_root>/config/llm.test.yaml`（测试那把 key，`TEST_LLM_NAME`）；没有这份就停下说清，
+    `shared_key=True`（`--shared-key`）才读下发给所有公司的 `llm.yaml`——那把 key 是生产在用的，测试的花费不该记在它上面。"""
     import io
     import shutil
 
@@ -218,7 +228,16 @@ def _sandbox(*, source_first: bool, form_model: str = "", second_model: str | No
     from bll.store import db
 
     real_root = cfg_mod.data_root()
-    real_llm = yaml.safe_load(io.open(real_root / "config" / "llm.yaml", encoding="utf-8")) or {}
+    test_llm = real_root / "config" / TEST_LLM_NAME
+    if shared_key:
+        picked = real_root / "config" / "llm.yaml"
+    elif test_llm.is_file():
+        picked = test_llm
+    else:
+        raise SystemExit(f"真跑测试一律走测试那把 key（{test_llm}），这台机器上没有这份文件；"
+                         "照 config/llm.example.yaml 的形状放一份进去，或者明说 --shared-key 用下发的那把。")
+    real_llm = yaml.safe_load(io.open(picked, encoding="utf-8")) or {}
+    print(f"模型配置：{picked.name}", flush=True)
     sandbox = Path(tempfile.mkdtemp(prefix="measure-doc-fill-"))
     cfg_box = sandbox / "config"
     cfg_box.mkdir(parents=True)
@@ -650,12 +669,16 @@ def main() -> int:
     ap.add_argument("--second-model", default=None,
                     help="第二遍用哪个模型（空串 = 两遍同一个模型，备选也清掉）；只在 --sandbox 下管用")
     ap.add_argument("--no-twice", action="store_true", help="关掉跑两遍比一比（只量第一遍那个模型）；只在 --sandbox 下管用")
+    ap.add_argument("--shared-key", action="store_true",
+                    help="用下发给所有公司的 llm.yaml 那把 key（缺省只认测试那把 llm.test.yaml）；只在 --sandbox 下管用")
     args = ap.parse_args()
-    if (args.source_first or args.form_model or args.second_model is not None or args.no_twice) and not args.sandbox:
-        print("--source-first / --form-model / --second-model / --no-twice 只在 --sandbox 下管用（它们改的是沙箱里那份 formats.yaml）。")
+    if (args.source_first or args.form_model or args.second_model is not None or args.no_twice
+            or args.shared_key) and not args.sandbox:
+        print("--source-first / --form-model / --second-model / --no-twice / --shared-key 只在 --sandbox 下管用"
+              "（它们改的是沙箱里那份配置）。")
         return 2
     if args.sandbox:
-        print(f"沙箱：{_sandbox(source_first=args.source_first, form_model=args.form_model, second_model=args.second_model, twice_on=not args.no_twice)}", flush=True)
+        print(f"沙箱：{_sandbox(source_first=args.source_first, form_model=args.form_model, second_model=args.second_model, twice_on=not args.no_twice, shared_key=args.shared_key)}", flush=True)
 
     from bll.ai.llm_client import llm_ready, load_llm_config
 
