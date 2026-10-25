@@ -31,8 +31,8 @@
 比完、清空之前，不一样又没直接定掉的那几格交给两个模型各看一次对方的答案再挑一次、逐字抄一段原文当依据；
 两边挑的一样、依据程序核得上才用（或两边都说原文没有、空着），别的照旧问人。
 
-**第二遍换一个模型**（2026-10-24 用户「正式换成kimi吧」，`second_model`，缺省 kimi/kimi-k3.1-pro-highspeed；同日晚用户
-「全换成 kimi/kimi-k3.1-pro-highspeed」，备选 `second_model_fallback` 缺省 kimi-k3）：第二遍填表、第二遍看图抄字、
+**第二遍换一个模型**（2026-10-24 用户「正式换成kimi吧」，`second_model`，缺省 kimi-k3；备选 `second_model_fallback` 缺省空。
+10-24 晚曾改成 kimi/kimi-k3.1-pro-highspeed，10-25 对比之后用户「回退到 k3，先不用 k3.1」）：第二遍填表、第二遍看图抄字、
 合议的第二边都用它，只换模型名（百炼上调，数据口径同 `config/llm.example.yaml` 头部那一块）。为什么：千问填两遍常犯一模一样的错
 （组1 宽高全反、组3「肖文」当需方），两遍比不出来；比对组九组各三遍，千问 + kimi 印错 6 → 2、问人 25 → 6。
 按先后试（`second_models`）：第一个没开通（百炼回 400「product is not activated」——2026-10-24 探过这个 key 调 `kimi/` 那一族
@@ -68,13 +68,14 @@ DEFAULTS = {
     # 合议（`twice_vote`，2026-10-24）：两遍不一样的格，两个模型各看一次对方的答案再定；一次最多合议几格
     "vote": True,
     "vote_max_cells": 40,
-    # 第二遍（填表、看图抄字、合议的第二边）用哪个模型（2026-10-24 用户「正式换成kimi吧」，同日晚「全换成
-    # kimi/kimi-k3.1-pro-highspeed」）：百炼上的，只换模型名、base_url 与 key 照 llm.yaml；那一段不是百炼（DeepSeek 直连）
-    # 就照第一遍的模型。留空 = 两遍同一个模型
-    "second_model": "kimi/kimi-k3.1-pro-highspeed",
+    # 第二遍（填表、看图抄字、合议的第二边）用哪个模型（2026-10-24 用户「正式换成kimi吧」）：百炼上的 kimi-k3，只换模型名、
+    # base_url 与 key 照 llm.yaml；那一段不是百炼（DeepSeek 直连）就照第一遍的模型。留空 = 两遍同一个模型。
+    # 10-24 晚曾按用户「全换成 kimi/kimi-k3.1-pro-highspeed」改成 k3.1，10-25 对比之后用户「回退到 k3，先不用 k3.1」：
+    # k3.1 准确度与 qwen 持平、单次调用中位 97.6 秒对 kimi-k3 的十几秒，第二遍要等它、每份合同拖到一两百秒（代码地图 02 末节）
+    "second_model": "kimi-k3",
     # 上面那个没开通（百炼回「product is not activated」）、没有、或这一次没成时退到它；它再没成照第一遍的模型。
     # 留空 = 不退、直接照第一遍的
-    "second_model_fallback": "kimi-k3",
+    "second_model_fallback": "",
 }
 
 #: 本次运行里探出来「用不了」的模型名（模型服务说没开通、没有这个模型）：`second_models` 跳过它们，别每次转换都白撞一下。
@@ -113,8 +114,8 @@ def settings(cfg: dict | None = None) -> dict:
 
 
 def second_models(llm_cfg: dict | None = None, *, vision: bool = False, cfg: dict | None = None) -> list[str]:
-    """第二遍按先后试的模型名：`second_model`，它没开通 / 没成再 `second_model_fallback`（缺省 kimi/kimi-k3.1-pro-highspeed、
-    kimi-k3）；本次运行里已经探出来用不了的（`mark_unavailable`）不列。空列表 = 照第一遍的模型。
+    """第二遍按先后试的模型名：`second_model`，它没开通 / 没成再 `second_model_fallback`（缺省 kimi-k3、备选空）；
+    本次运行里已经探出来用不了的（`mark_unavailable`）不列。空列表 = 照第一遍的模型。
 
     只在要用的那一段（看图抄字是 vision 段、别的是 text 段）的 base_url 是百炼时才给：模型名只能在同一家里换
     （`llm_client.chat` 的 `model` 只覆盖模型名），DeepSeek 直连没有 kimi。整份 PDF 直发那一支调用方不用它：

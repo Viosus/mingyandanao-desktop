@@ -1,10 +1,10 @@
-"""跑两遍比一比的第二遍换成 kimi（2026-10-24 用户「正式换成kimi吧」，同日晚「全换成 kimi/kimi-k3.1-pro-highspeed」，
-`bll/formats/twice.second_models`）。
+"""跑两遍比一比的第二遍换成 kimi（2026-10-24 用户「正式换成kimi吧」，`bll/formats/twice.second_models`）。
 
-第二遍填表、第二遍看图抄字、合议的第二边按先后试 `second_model`（缺省 kimi/kimi-k3.1-pro-highspeed）与
-`second_model_fallback`（缺省 kimi-k3），只换模型名（百炼上调，base_url 与 key 照 llm.yaml）；那一段不是百炼、整份 PDF 直发
-（kimi 不收 file 段，实测 400）照第一遍的模型；第一个没开通（百炼回「product is not activated」）、没成就试备选，备选也没成照第一遍的
-模型重跑那一遍；模型服务说没开通 / 没有这个模型的记成本次运行里不可用，不再每次白撞。
+缺省 `second_model` = kimi-k3、`second_model_fallback` 空（10-24 晚曾按用户「全换成 kimi/kimi-k3.1-pro-highspeed」改成 k3.1 + 备选 kimi-k3，
+10-25 对比之后用户「回退到 k3，先不用 k3.1」）。链路留着：第二遍填表、第二遍看图抄字、合议的第二边按先后试 `second_model` 与
+`second_model_fallback`，只换模型名（百炼上调，base_url 与 key 照 llm.yaml）；那一段不是百炼、整份 PDF 直发（kimi 不收 file 段，实测 400）
+照第一遍的模型；第一个没开通（百炼回「product is not activated」）、没成就试备选，备选也没成照第一遍的模型重跑那一遍；
+模型服务说没开通 / 没有这个模型的记成本次运行里不可用，不再每次白撞。
 """
 
 from __future__ import annotations
@@ -39,6 +39,23 @@ def _fresh_unavailable():
     twice.reset_unavailable()
 
 
+@pytest.fixture
+def chain(monkeypatch):
+    """把配置摆成「先 k3.1、再 kimi-k3」那一套（10-24 晚那一版），专门测按先后试的链路。
+    改 `settings` 而不是 `DEFAULTS`：随包模板里写着的值会盖过 DEFAULTS。调用方自己给了 twice 段的照它的。"""
+    from bll.formats import twice
+
+    real = twice.settings
+
+    def patched(cfg=None):
+        out = real(cfg)
+        if not (isinstance(cfg, dict) and "twice" in cfg):
+            out["second_model"], out["second_model_fallback"] = NEW, OLD
+        return out
+
+    monkeypatch.setattr(twice, "settings", patched)
+
+
 def _png() -> bytes:
     import io
 
@@ -55,23 +72,22 @@ def _cfg(text_url: str = BAILIAN, vision_url: str = BAILIAN) -> dict:
             "vision": {"base_url": vision_url, "model": "qwen3.8-flash", "api_key": "k"}}
 
 
-def test_the_second_models_are_kimi_only_on_bailian():
+def test_the_default_second_model_is_kimi_k3_only_on_bailian():
     from bll.formats import twice
 
-    assert twice.DEFAULTS["second_model"] == NEW and twice.DEFAULTS["second_model_fallback"] == OLD
-    assert twice.second_models(_cfg()) == [NEW, OLD]
-    assert twice.second_model(_cfg()) == NEW
+    assert twice.DEFAULTS["second_model"] == OLD and twice.DEFAULTS["second_model_fallback"] == ""
+    assert twice.second_models(_cfg()) == [OLD]
+    assert twice.second_model(_cfg()) == OLD
     assert twice.second_models(_cfg(text_url=DEEPSEEK)) == [], "DeepSeek 直连没有 kimi：照第一遍的模型"
     assert twice.second_models(_cfg(vision_url=DEEPSEEK), vision=True) == []
-    assert twice.second_models(_cfg(vision_url=DEEPSEEK)) == [NEW, OLD], "填表看的是 text 段"
-    assert twice.second_models(_cfg(), cfg={"twice": {"second_model": "", "second_model_fallback": ""}}) == [], \
-        "两个都留空 = 两遍同一个模型"
-    assert twice.second_models(_cfg(), cfg={"twice": {"second_model": "qwen3.8-plus"}}) == ["qwen3.8-plus", OLD]
-    assert twice.second_models(_cfg(), cfg={"twice": {"second_model": OLD}}) == [OLD], "一样的名字只列一次"
+    assert twice.second_models(_cfg(vision_url=DEEPSEEK)) == [OLD], "填表看的是 text 段"
+    assert twice.second_models(_cfg(), cfg={"twice": {"second_model": ""}}) == [], "留空 = 两遍同一个模型"
+    assert twice.second_models(_cfg(), cfg={"twice": {"second_model": NEW, "second_model_fallback": OLD}}) == [NEW, OLD]
+    assert twice.second_models(_cfg(), cfg={"twice": {"second_model": OLD, "second_model_fallback": OLD}}) == [OLD], "一样的名字只列一次"
     assert twice.second_models(_cfg(text_url="https://dashscope.aliyuncs.com.evil.example/v1")) == []
 
 
-def test_a_model_the_service_says_is_not_activated_is_skipped_for_the_rest_of_the_run():
+def test_a_model_the_service_says_is_not_activated_is_skipped_for_the_rest_of_the_run(chain):
     from bll.ai.llm_client import MODEL_NOT_ACTIVATED, MODEL_NOT_FOUND
     from bll.formats import twice
 
@@ -128,22 +144,22 @@ def _models(monkeypatch, *, fail_models=(), reply=None, fail_text: str = "模型
 
 
 @pytest.mark.twice_pass
-def test_the_second_fill_uses_the_new_kimi_and_the_first_one_does_not(monkeypatch):
+def test_the_second_fill_uses_kimi_k3_and_the_first_one_does_not(monkeypatch):
     from bll.formats.ai_form import fill_doc_form
 
     calls = _models(monkeypatch)
     form = fill_doc_form(_content(), "contract")
     assert form.ok and form.twice.ran
     fills = [(th, m) for th, m, vision in calls if not vision]
-    assert ("twice", NEW) in fills
+    assert ("twice", OLD) in fills
     assert all(m not in (NEW, OLD) for th, m in fills if th != "twice"), "第一遍照 llm.yaml / formats.yaml 的模型"
-    assert OLD not in [m for _th, m in fills], "第一个成了就不试备选"
-    assert form.twice.receipt()["第二遍的模型"] == NEW
+    assert NEW not in [m for _th, m in fills], "缺省不碰 k3.1"
+    assert form.twice.receipt()["第二遍的模型"] == OLD
     assert form.twice.receipt()["第二个模型没成"] == ""
 
 
 @pytest.mark.twice_pass
-def test_the_new_kimi_not_activated_falls_back_to_kimi_k3_and_is_not_asked_again(monkeypatch):
+def test_the_first_candidate_not_activated_falls_back_to_the_second_and_is_not_asked_again(monkeypatch, chain):
     """百炼上 `kimi/` 那一族没开通：第一遍转换撞一下、退到 kimi-k3；同一次运行里第二遍转换直接用 kimi-k3。"""
     from bll.ai.llm_client import MODEL_NOT_ACTIVATED
     from bll.formats.ai_form import fill_doc_form
@@ -163,7 +179,7 @@ def test_the_new_kimi_not_activated_falls_back_to_kimi_k3_and_is_not_asked_again
 
 
 @pytest.mark.twice_pass
-def test_both_kimis_failing_rerun_the_second_fill_on_the_first_model(monkeypatch):
+def test_both_candidates_failing_rerun_the_second_fill_on_the_first_model(monkeypatch, chain):
     from bll.formats.ai_form import fill_doc_form
 
     calls = _models(monkeypatch, fail_models=(NEW, OLD))
@@ -208,12 +224,11 @@ def test_the_second_transcription_looks_at_the_picture_with_kimi(monkeypatch):
     form = fill_doc_form(pic, "contract")
     assert form.ok, form.note
     looks = [(th, m) for th, m, vision in calls if vision]
-    assert ("twice", NEW) in looks and ("MainThread", "") in looks, looks
-    assert ("twice", OLD) not in looks
+    assert ("twice", OLD) in looks and ("MainThread", "") in looks, looks
 
 
 @pytest.mark.twice_pass
-def test_kimi_failing_to_read_the_picture_tries_the_fallback_then_the_first_model(monkeypatch):
+def test_kimi_failing_to_read_the_picture_tries_the_fallback_then_the_first_model(monkeypatch, chain):
     from bll.formats.ai_form import fill_doc_form
     from bll.formats.content import Content
 
@@ -231,7 +246,7 @@ def test_kimi_failing_to_read_the_picture_tries_the_fallback_then_the_first_mode
 
 
 @pytest.mark.twice_pass
-def test_a_not_activated_kimi_seen_while_reading_the_picture_is_not_asked_again_when_filling(monkeypatch):
+def test_a_not_activated_model_seen_while_reading_the_picture_is_not_asked_again_when_filling(monkeypatch, chain):
     from bll.ai.llm_client import MODEL_NOT_ACTIVATED
     from bll.formats.ai_form import fill_doc_form
     from bll.formats.content import Content
