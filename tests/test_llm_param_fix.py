@@ -86,6 +86,37 @@ def test_an_unrelated_400_is_not_retried(monkeypatch):
     assert len(sent) == 1 and not c._PARAM_MEMO  # noqa: SLF001
 
 
+def test_max_tokens_is_sent_explicitly_at_the_service_cap(monkeypatch):
+    """不发 max_tokens 时平台按各模型自己的缺省截（deepseek-v4.1-flash 缺省 8192，79 行订货明细的 JSON 被切成半截）；
+    现在一律发到服务的上限，调用方在 extra 里明说的照它的。"""
+    from bll import model_limits
+
+    sent = _fake_backend(monkeypatch, rejects=lambda p: False)
+    c.chat([{"role": "user", "content": "x"}], cfg=CFG, model="deepseek-v4.1-flash", thinking=False)
+    assert sent[0]["max_tokens"] == int(model_limits.load()["service"]["max_output_tokens"]) == 131072
+    sent.clear()
+    c.chat([{"role": "user", "content": "x"}], cfg=CFG, model="deepseek-v4.1-flash", thinking=False, extra={"max_tokens": 100})
+    assert sent[0]["max_tokens"] == 100
+
+
+def test_a_model_with_a_smaller_output_cap_teaches_it_once(monkeypatch):
+    sent: list[dict] = []
+
+    def fake(base_url, api_key, payload, timeout_s, use_vision, stream_cb, should_stop):
+        sent.append(dict(payload))
+        if payload.get("max_tokens", 0) > 32768:
+            raise c.LlmError("模型服务未能处理本次请求（400）", status=400,
+                             upstream='{"error":{"message":"Range of max_tokens should be [1, 32768]"}}')
+        return c.ChatResult(content="好", finish_reason="stop")
+
+    monkeypatch.setattr(c, "_call_once", fake)
+    got = c.chat([{"role": "user", "content": "x"}], cfg=CFG, model="some/small", thinking=False)
+    assert got.content == "好" and [p["max_tokens"] for p in sent] == [131072, 32768]
+    sent.clear()
+    c.chat([{"role": "user", "content": "x"}], cfg=CFG, model="some/small", thinking=False)
+    assert [p["max_tokens"] for p in sent] == [32768], "记住了就直接按它的上限发"
+
+
 def test_free_tier_exhausted_is_not_called_a_bad_key():
     body = ('{"error":{"message":"Free quota exhausted. To continue accessing the model on a paid basis, please add funds or '
             'disable the \\"use free tier only\\" mode in the management console.","type":"AllocationQuota.FreeTierOnly",'

@@ -211,7 +211,8 @@ TEST_LLM_NAME = "llm.test.yaml"
 
 
 def _sandbox(*, source_first: bool, form_model: str = "", second_model: str | None = None,
-             twice_on: bool = True, shared_key: bool = False, direct_pdf: bool = True) -> Path:
+             twice_on: bool = True, shared_key: bool = False, direct_pdf: bool = True,
+             text_model: str | None = None, vision_model: str = "") -> Path:
     """**真跑但一个字节不写真数据盘**（2026-10-24 `--sandbox`）：data_root 换成临时目录（库、回执、缓存、这份基准都落那里），
     规则快照与本厂资料从真数据盘**复制**进去（没有快照就一条规则都带不上，量出来的什么都不是），模型配置从真数据盘
     读进内存、不落盘；formats.yaml 用随包模板加 `prompt.source_first`（`--source-first` 做 A/B 用）。后台那几样
@@ -237,7 +238,9 @@ def _sandbox(*, source_first: bool, form_model: str = "", second_model: str | No
         raise SystemExit(f"真跑测试一律走测试那把 key（{test_llm}），这台机器上没有这份文件；"
                          "照 config/llm.example.yaml 的形状放一份进去，或者明说 --shared-key 用下发的那把。")
     real_llm = yaml.safe_load(io.open(picked, encoding="utf-8")) or {}
-    print(f"模型配置：{picked.name}", flush=True)
+    if vision_model and isinstance(real_llm.get("vision"), dict):
+        real_llm["vision"]["model"] = vision_model          # 看图那一段换哪个模型（对比用；base_url 与 key 不动）
+    print(f"模型配置：{picked.name}" + (f"（看图换成 {vision_model}）" if vision_model else ""), flush=True)
     sandbox = Path(tempfile.mkdtemp(prefix="measure-doc-fill-"))
     cfg_box = sandbox / "config"
     cfg_box.mkdir(parents=True)
@@ -252,6 +255,8 @@ def _sandbox(*, source_first: bool, form_model: str = "", second_model: str | No
     tpl.setdefault("prompt", {})["source_first"] = bool(source_first)
     if form_model:
         tpl.setdefault("model", {})["form"] = form_model           # 填表第一遍换哪个模型（对比 kimi / qwen 用）
+    if text_model is not None:
+        tpl.setdefault("model", {})["text"] = text_model           # 整理成文 / 订货明细 / 图纸第一层那一档换哪个模型
     if second_model is not None:
         tpl.setdefault("twice", {})["second_model"] = second_model
         tpl["twice"]["second_model_fallback"] = ""
@@ -675,14 +680,18 @@ def main() -> int:
                     help="用下发给所有公司的 llm.yaml 那把 key（缺省只认测试那把 llm.test.yaml）；只在 --sandbox 下管用")
     ap.add_argument("--no-direct-pdf", action="store_true",
                     help="整份扫描 PDF 不直发、渲成图走看图那条路（给不收 file 段的模型做对比）；只在 --sandbox 下管用")
+    ap.add_argument("--text-model", default=None,
+                    help="整理成文 / 订货明细 / 图纸第一层那一档（formats.yaml 的 model.text）换哪个模型；只在 --sandbox 下管用")
+    ap.add_argument("--vision-model", default="",
+                    help="看图那一段（llm.yaml 的 vision.model）换哪个模型，base_url 与 key 不动；只在 --sandbox 下管用")
     args = ap.parse_args()
     if (args.source_first or args.form_model or args.second_model is not None or args.no_twice
-            or args.shared_key or args.no_direct_pdf) and not args.sandbox:
-        print("--source-first / --form-model / --second-model / --no-twice / --shared-key / --no-direct-pdf 只在 --sandbox 下管用"
-              "（它们改的是沙箱里那份配置）。")
+            or args.shared_key or args.no_direct_pdf or args.text_model is not None or args.vision_model) and not args.sandbox:
+        print("--source-first / --form-model / --second-model / --no-twice / --shared-key / --no-direct-pdf / --text-model / --vision-model"
+              " 只在 --sandbox 下管用（它们改的是沙箱里那份配置）。")
         return 2
     if args.sandbox:
-        print(f"沙箱：{_sandbox(source_first=args.source_first, form_model=args.form_model, second_model=args.second_model, twice_on=not args.no_twice, shared_key=args.shared_key, direct_pdf=not args.no_direct_pdf)}", flush=True)
+        print(f"沙箱：{_sandbox(source_first=args.source_first, form_model=args.form_model, second_model=args.second_model, twice_on=not args.no_twice, shared_key=args.shared_key, direct_pdf=not args.no_direct_pdf, text_model=args.text_model, vision_model=args.vision_model)}", flush=True)
 
     from bll.ai.llm_client import llm_ready, load_llm_config
 

@@ -489,6 +489,12 @@ def chat(
     from bll import model_limits
 
     limits = model_limits.load()
+    # **max_tokens 显式发、发到服务的上限**（2026-10-25）：不发时平台按各模型自己的缺省截——deepseek-v4.1-flash 缺省 8192，
+    # 79 行订货明细的 JSON 就被切成半截（qwen 不发也写得完 2 万 token，所以此前没撞到）。131072 四个模型都收（qwen3.8-max /
+    # flash、deepseek-v4.1-flash、kimi-k3 实测）；哪天来个上限更小的模型，400 原文里带着数就由 `_param_fix` 学下来。
+    # 调用方在 `extra` 里明说的照它的
+    if "max_tokens" not in payload and "max_completion_tokens" not in payload:
+        payload["max_tokens"] = int(limits["service"]["max_output_tokens"])
     est = model_limits.estimate(payload, limits["budget"])
     too_big = model_limits.problem(payload, limits["budget"], est, limits["service"])
     if too_big:
@@ -537,6 +543,8 @@ def chat(
 #: 只记内存——平台哪天认了，重开程序就恢复原样
 _PARAM_MEMO: dict[str, dict] = {}
 _ONLY_ALLOWED_RE = re.compile(r"invalid (\w+): only ([0-9.]+) is allowed", re.I)
+#: 「max_tokens 上限是多少」两种写法：区间 `[1, 32768]`，或 max_tokens 后面跟着的那个数
+_MAX_TOKENS_RE = re.compile(r"max_tokens[^0-9\[]{0,80}?\[\s*\d+\s*,\s*(\d+)\s*\]|max_tokens[^0-9]{0,80}?(\d{3,})", re.I)
 
 
 def _apply_param_memo(payload: dict) -> None:
@@ -547,6 +555,8 @@ def _apply_param_memo(payload: dict) -> None:
         payload.pop("enable_thinking", None)
     if "temperature" in memo and "temperature" in payload:
         payload["temperature"] = memo["temperature"]
+    if "max_tokens" in memo and "max_tokens" in payload:
+        payload["max_tokens"] = min(int(payload["max_tokens"]), int(memo["max_tokens"]))
 
 
 def _param_fix(payload: dict, upstream: str) -> bool:
@@ -571,6 +581,16 @@ def _param_fix(payload: dict, upstream: str) -> bool:
         if payload.get("temperature") != value:
             payload["temperature"] = value
             memo["temperature"] = value
+            return True
+    cap = _MAX_TOKENS_RE.search(low)
+    if cap is not None and "max_tokens" in payload:
+        try:
+            value = int(cap.group(1) or cap.group(2))
+        except (TypeError, ValueError):
+            value = 0
+        if 0 < value < int(payload["max_tokens"]):
+            payload["max_tokens"] = value
+            memo["max_tokens"] = value
             return True
     if not memo:
         _PARAM_MEMO.pop(model, None)
