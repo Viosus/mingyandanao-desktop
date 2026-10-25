@@ -1404,7 +1404,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
                 twice_vote.run(twice_res, source_a=content.text,
                                source_b=content_b.text if content_b is not None else "",
                                rules_text=rules_text, kind_zh=kind_zh, notes=bool(beside_notes), llm_cfg=cfg,
-                               model=_text_model(), model_b=twice.second_model(cfg), thinking=_thinking(),
+                               model=_text_model(), model_b=twice.second_models(cfg), thinking=_thinking(),
                                should_stop=should_stop, cfg=cfg)
             twice.settle(obj, twice_res)
         out.raw = obj
@@ -2376,43 +2376,50 @@ def _ask_both(prompt: str, both: bool, *, cfg: dict | None, progress,
 
     from bll.formats import twice
 
-    other = "" if pdf is not None else twice.second_model(cfg)
+    others = [] if pdf is not None else twice.second_models(cfg)
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="twice") as pool:
-        later = pool.submit(_ask_second, prompt_b or prompt, cfg=cfg, pdf=pdf, should_stop=should_stop, model=other)
+        later = pool.submit(_ask_second, prompt_b or prompt, cfg=cfg, pdf=pdf, should_stop=should_stop, models=others)
         obj, err = _ask(prompt, cfg=cfg, progress=progress, pdf=pdf, should_stop=should_stop)
         try:
             second, used = later.result()
         except Exception as exc:  # noqa: BLE001 - 另一遍出错只是没得比，不该让这一次转换失败
             print(f"[ai_form] 第二遍出错: {exc!r}", file=sys.stderr, flush=True)
-            second, used = ({}, "第二遍出错了"), (other, "")
+            second, used = ({}, "第二遍出错了"), (others[0] if others else "", "")
     return obj, err, second, used
 
 
 def _ask_second(prompt: str, *, cfg: dict | None, pdf, should_stop,
-                model: str) -> tuple[tuple[dict, str], tuple[str, str]]:
-    """另一遍。先用第二个模型；它没成（报错、截断、没按格式回答，不算按了停止）就照第一遍的模型重跑这一遍——
-    没得比比慢一点糟。回 ((JSON, 错), (实际用的模型, 第二个模型没成的原因))。"""
-    why = ""
-    if model:
+                models: list[str]) -> tuple[tuple[dict, str], tuple[str, str]]:
+    """另一遍。按先后试第二个模型（`twice.second_models`：缺省 kimi/kimi-k3.1-pro-highspeed、再 kimi-k3）；都没成
+    （报错、截断、没按格式回答，不算按了停止）就照第一遍的模型重跑这一遍——没得比比慢一点糟。模型服务说没开通 /
+    没有这个模型的记下来（`twice.mark_unavailable`），本次运行里不再撞。
+    回 ((JSON, 错), (实际用的模型, 第二个模型没成的原因——几个都写、分号隔开；都成了是空串))。"""
+    from bll.formats import twice
+
+    whys: list[str] = []
+    for model in models:
         got = _ask(prompt, cfg=cfg, progress=None, pdf=pdf, should_stop=should_stop, model=model)
         if not got[1] or (should_stop is not None and should_stop()):
-            return got, (model, "")
-        why = str(got[1])
-        print(f"[ai_form] 第二遍 {model} 没成，照第一遍的模型重跑：{why}", file=sys.stderr, flush=True)
-    return _ask(prompt, cfg=cfg, progress=None, pdf=pdf, should_stop=should_stop), ("", why)
+            return got, (model, "；".join(whys))
+        whys.append(f"{model}：{got[1]}")
+        twice.mark_unavailable(model, got[1])
+        print(f"[ai_form] 第二遍 {model} 没成：{got[1]}", file=sys.stderr, flush=True)
+    if whys:
+        print("[ai_form] 第二个模型都没成，照第一遍的模型重跑", file=sys.stderr, flush=True)
+    return _ask(prompt, cfg=cfg, progress=None, pdf=pdf, should_stop=should_stop), ("", "；".join(whys))
 
 
 def _transcribe_both(content: Content, *, cfg: dict | None, progress, should_stop=None):
     """图片、扫描件先抄字（`transcribe_first`），跑两遍时两遍各抄一份、并着跑。回 (第一遍的, 另一遍的或 None)。
-    另一遍用第二个模型看图（`twice.second_model(vision=True)`），它没抄出字照第一遍的模型再抄一次；
+    另一遍按先后用第二个模型看图（`twice.second_models(vision=True)`），都没抄出字照第一遍的模型再抄一次；
     还是没抄出字、出了错都只是没得比，回 None。"""
     from concurrent.futures import ThreadPoolExecutor
 
     from bll.formats import twice
 
-    other_model = twice.second_model(cfg, vision=True)
+    other_models = twice.second_models(cfg, vision=True)
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="twice") as pool:
-        later = pool.submit(_transcribe_second, content, cfg=cfg, should_stop=should_stop, model=other_model)
+        later = pool.submit(_transcribe_second, content, cfg=cfg, should_stop=should_stop, models=other_models)
         first, _said = transcribe_first(content, cfg=cfg, should_stop=should_stop,
                                         progress=(lambda n: progress(n)) if progress is not None else None)
         try:
@@ -2425,13 +2432,20 @@ def _transcribe_both(content: Content, *, cfg: dict | None, progress, should_sto
     return first, other
 
 
-def _transcribe_second(content: Content, *, cfg: dict | None, should_stop, model: str):
-    """另一遍抄字：先用第二个模型，没抄出来（`transcribe_first` 原样交回）照第一遍的模型再抄一次。"""
-    if model:
-        other, _said = transcribe_first(content, cfg=cfg, progress=None, should_stop=should_stop, model=model)
+def _transcribe_second(content: Content, *, cfg: dict | None, should_stop, models: list[str]):
+    """另一遍抄字：按先后用第二个模型，都没抄出来（`transcribe_first` 原样交回）照第一遍的模型再抄一次。
+    模型服务说没开通 / 没有这个模型的记下来（`twice.mark_unavailable`）。"""
+    from bll.formats import twice
+
+    for model in models:
+        why: list[str] = []
+        other, _said = transcribe_first(content, cfg=cfg, progress=None, should_stop=should_stop, model=model, why=why)
         if other is not content or (should_stop is not None and should_stop()):
             return other
-        print(f"[ai_form] 第二遍看图 {model} 没抄出字，照第一遍的模型再抄", file=sys.stderr, flush=True)
+        twice.mark_unavailable(model, "；".join(why))
+        print(f"[ai_form] 第二遍看图 {model} 没抄出字", file=sys.stderr, flush=True)
+    if models:
+        print("[ai_form] 第二个模型都没抄出字，照第一遍的模型再抄", file=sys.stderr, flush=True)
     other, _said = transcribe_first(content, cfg=cfg, progress=None, should_stop=should_stop)
     return other
 

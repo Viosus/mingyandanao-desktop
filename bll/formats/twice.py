@@ -31,10 +31,13 @@
 比完、清空之前，不一样又没直接定掉的那几格交给两个模型各看一次对方的答案再挑一次、逐字抄一段原文当依据；
 两边挑的一样、依据程序核得上才用（或两边都说原文没有、空着），别的照旧问人。
 
-**第二遍换一个模型**（2026-10-24 用户「正式换成kimi吧」，`second_model`，缺省 kimi-k3）：第二遍填表、第二遍看图抄字、
+**第二遍换一个模型**（2026-10-24 用户「正式换成kimi吧」，`second_model`，缺省 kimi/kimi-k3.1-pro-highspeed；同日晚用户
+「全换成 kimi/kimi-k3.1-pro-highspeed」，备选 `second_model_fallback` 缺省 kimi-k3）：第二遍填表、第二遍看图抄字、
 合议的第二边都用它，只换模型名（百炼上调，数据口径同 `config/llm.example.yaml` 头部那一块）。为什么：千问填两遍常犯一模一样的错
 （组1 宽高全反、组3「肖文」当需方），两遍比不出来；比对组九组各三遍，千问 + kimi 印错 6 → 2、问人 25 → 6。
-三处退回第一遍的模型：那一段不是百炼；整份 PDF 直发（kimi-k3 不收 file 段，实测 400）；kimi 这一次没成（报错、截断、没按格式回答），
+按先后试（`second_models`）：第一个没开通（百炼回 400「product is not activated」——2026-10-24 探过这个 key 调 `kimi/` 那一族
+一律这样，要在百炼控制台开通；`mark_unavailable` 记下本次运行里不再撞）、没有、或这一次没成就试备选；三处退回第一遍的模型：
+那一段不是百炼；整份 PDF 直发（kimi 不收 file 段，实测 400）；备选也没成（报错、截断、没按格式回答），
 照第一遍的模型重跑那一遍，回执记「第二个模型没成」——没得比比慢一点糟。
 
 规则学习的试转（`drafts.in_trial`）不跑：那条比的是规则的效果，清掉的格子会被当成规则缺了什么。
@@ -65,10 +68,18 @@ DEFAULTS = {
     # 合议（`twice_vote`，2026-10-24）：两遍不一样的格，两个模型各看一次对方的答案再定；一次最多合议几格
     "vote": True,
     "vote_max_cells": 40,
-    # 第二遍（填表、看图抄字、合议的第二边）用哪个模型（2026-10-24 用户「正式换成kimi吧」）：百炼上的 kimi-k3，
-    # 只换模型名、base_url 与 key 照 llm.yaml；那一段不是百炼（DeepSeek 直连）就照第一遍的模型。留空 = 两遍同一个模型
-    "second_model": "kimi-k3",
+    # 第二遍（填表、看图抄字、合议的第二边）用哪个模型（2026-10-24 用户「正式换成kimi吧」，同日晚「全换成
+    # kimi/kimi-k3.1-pro-highspeed」）：百炼上的，只换模型名、base_url 与 key 照 llm.yaml；那一段不是百炼（DeepSeek 直连）
+    # 就照第一遍的模型。留空 = 两遍同一个模型
+    "second_model": "kimi/kimi-k3.1-pro-highspeed",
+    # 上面那个没开通（百炼回「product is not activated」）、没有、或这一次没成时退到它；它再没成照第一遍的模型。
+    # 留空 = 不退、直接照第一遍的
+    "second_model_fallback": "kimi-k3",
 }
+
+#: 本次运行里探出来「用不了」的模型名（模型服务说没开通、没有这个模型）：`second_models` 跳过它们，别每次转换都白撞一下。
+#: 只记在内存里——管理员开通了，重开程序就用上
+_UNAVAILABLE: set[str] = set()
 
 #: 第二个模型只在百炼上有（判主机，同 `bll/ai/web_tools.SEARCH_HOST`）
 SECOND_MODEL_HOST = "dashscope.aliyuncs.com"
@@ -101,15 +112,21 @@ def settings(cfg: dict | None = None) -> dict:
     return out
 
 
-def second_model(llm_cfg: dict | None = None, *, vision: bool = False, cfg: dict | None = None) -> str:
-    """第二遍用的模型名（`second_model`，缺省 kimi-k3）；空串 = 照第一遍的模型。
+def second_models(llm_cfg: dict | None = None, *, vision: bool = False, cfg: dict | None = None) -> list[str]:
+    """第二遍按先后试的模型名：`second_model`，它没开通 / 没成再 `second_model_fallback`（缺省 kimi/kimi-k3.1-pro-highspeed、
+    kimi-k3）；本次运行里已经探出来用不了的（`mark_unavailable`）不列。空列表 = 照第一遍的模型。
 
     只在要用的那一段（看图抄字是 vision 段、别的是 text 段）的 base_url 是百炼时才给：模型名只能在同一家里换
-    （`llm_client.chat` 的 `model` 只覆盖模型名），DeepSeek 直连没有 kimi-k3。整份 PDF 直发那一支调用方不用它：
-    kimi-k3 不收 file 段（2026-10-24 实测百炼回 400「Supported values are: 'text','image_url','video_url' and 'video'」）。"""
-    name = str(settings(cfg).get("second_model") or "").strip()
-    if not name:
-        return ""
+    （`llm_client.chat` 的 `model` 只覆盖模型名），DeepSeek 直连没有 kimi。整份 PDF 直发那一支调用方不用它：
+    kimi 不收 file 段（2026-10-24 实测百炼回 400「Supported values are: 'text','image_url','video_url' and 'video'」）。"""
+    conf = settings(cfg)
+    names: list[str] = []
+    for key in ("second_model", "second_model_fallback"):
+        name = str(conf.get(key) or "").strip()
+        if name and name not in names and name not in _UNAVAILABLE:
+            names.append(name)
+    if not names:
+        return []
     try:
         if llm_cfg is None:
             from bll.ai.llm_client import load_llm_config
@@ -120,10 +137,34 @@ def second_model(llm_cfg: dict | None = None, *, vision: bool = False, cfg: dict
 
         host = (urlparse(str(seg.get("base_url") or "")).hostname or "").lower()
     except Exception:  # noqa: BLE001 - 读不出配置就照第一遍的模型
-        return ""
+        return []
     if host == SECOND_MODEL_HOST or host.endswith("." + SECOND_MODEL_HOST):
-        return name
-    return ""
+        return names
+    return []
+
+
+def second_model(llm_cfg: dict | None = None, *, vision: bool = False, cfg: dict | None = None) -> str:
+    """第二遍先试的那个模型名（`second_models` 的第一个）；空串 = 照第一遍的模型。"""
+    names = second_models(llm_cfg, vision=vision, cfg=cfg)
+    return names[0] if names else ""
+
+
+def mark_unavailable(model: str, why: str) -> bool:
+    """模型服务说这个模型没开通 / 没有（`llm_client.MODEL_NOT_ACTIVATED` / `MODEL_NOT_FOUND` 那两句）就记下来，
+    本次运行里 `second_models` 不再列它；回记没记。别的失败（限流、超时、截断、没按格式回答）不记——那是一时的。"""
+    from bll.ai.llm_client import MODEL_NOT_ACTIVATED, MODEL_NOT_FOUND
+
+    model = str(model or "").strip()
+    text = str(why or "")
+    if model and (MODEL_NOT_ACTIVATED in text or MODEL_NOT_FOUND in text):
+        _UNAVAILABLE.add(model)
+        return True
+    return False
+
+
+def reset_unavailable() -> None:
+    """清掉本次运行里记的「用不了」（测试用；管理员开通了也可以重开程序）。"""
+    _UNAVAILABLE.clear()
 
 
 def enabled_for(layout_key: str, cfg: dict | None = None) -> bool:

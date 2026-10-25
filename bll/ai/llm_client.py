@@ -118,7 +118,32 @@ def _conn_error_text(exc: Exception, use_vision: bool, *, timeout_s: float = 0.0
     return "调用模型时网络出错"
 
 
-def _http_error_text(status: int) -> str:
+#: 模型服务说「这个模型没开通」「没有这个模型」时给人看的话（2026-10-24：百炼上 `kimi/` 那一族产品没开通时
+#: 回 400「The product is not activated」，原先只说「未能处理本次请求（400）」，人看不出是哪一种）。
+#: `bll/formats/twice.mark_unavailable` 认这两句，把那个模型名记成本次运行里不可用、不再每次白撞一下。
+MODEL_NOT_ACTIVATED = "模型服务上还没开通这个模型"
+MODEL_NOT_FOUND = "模型服务上没有这个模型"
+_NOT_ACTIVATED_MARKS = ("not activated",)
+#: 「没有这个模型」：回话里提到 model，又说 not exist / not found / unsupported / invalid（百炼与 OpenAI 兼容格式的几种写法）
+_NOT_FOUND_MARKS = ("not exist", "not found", "unsupported model", "invalid model", "no such model")
+
+
+def _model_gone_text(status: int, body: str, model: str) -> str:
+    """400 / 404 里「模型本身用不了」那两种，回给人看的话；别的回空串。"""
+    if int(status) not in (400, 404):
+        return ""
+    low = str(body or "").lower()
+    which = ""
+    if any(m in low for m in _NOT_ACTIVATED_MARKS):
+        which = MODEL_NOT_ACTIVATED
+    elif "model" in low and any(m in low for m in _NOT_FOUND_MARKS):
+        which = MODEL_NOT_FOUND
+    if not which:
+        return ""
+    return f"{which}（{model}，{status}）" if model else f"{which}（{status}）"
+
+
+def _http_error_text(status: int, body: str = "", model: str = "") -> str:
     if status in (401, 403):
         return "模型服务拒绝访问（API key 可能失效）"
     if status == 429:
@@ -127,6 +152,9 @@ def _http_error_text(status: int) -> str:
         return "模型服务暂不受理本次请求（额度或内容过大）"
     if 500 <= status < 600:
         return "模型服务暂时故障"
+    gone = _model_gone_text(status, body, model)
+    if gone:
+        return gone
     return f"模型服务未能处理本次请求（{status}）"
 
 
@@ -541,7 +569,7 @@ def _post_once(base_url: str, api_key: str, payload: dict, timeout_s: float,
           file=sys.stderr, flush=True)
     if resp.status_code != 200:
         print(f"[llm] 上游非 200 响应体: {resp.text[:500]}", file=sys.stderr, flush=True)
-        raise LlmError(_http_error_text(resp.status_code),
+        raise LlmError(_http_error_text(resp.status_code, resp.text, str(payload.get("model") or "")),
                        retryable=_http_retryable(resp.status_code, resp.text), status=resp.status_code)
     try:
         msg = resp.json()["choices"][0]
@@ -623,8 +651,8 @@ def _read_stream(client: httpx.Client, base_url: str, api_key: str, payload: dic
         if resp.status_code != 200:
             body = resp.read().decode("utf-8", errors="replace")
             print(f"[llm] 流式上游非 200: {body[:500]}", file=sys.stderr, flush=True)
-            raise LlmError(_http_error_text(resp.status_code), retryable=_http_retryable(resp.status_code, body),
-                           status=resp.status_code)
+            raise LlmError(_http_error_text(resp.status_code, body, str(payload.get("model") or "")),
+                           retryable=_http_retryable(resp.status_code, body), status=resp.status_code)
         for line in resp.iter_lines():
             if should_stop is not None and _asked_to_stop(should_stop):
                 stopped = True

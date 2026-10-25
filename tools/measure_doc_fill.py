@@ -203,7 +203,8 @@ def _make_long_filler(folder: Path) -> Path:
 _MAKERS = {"photo_table": _make_photo_table, "long_filler": _make_long_filler}
 
 
-def _sandbox(*, source_first: bool) -> Path:
+def _sandbox(*, source_first: bool, form_model: str = "", second_model: str | None = None,
+             twice_on: bool = True) -> Path:
     """**真跑但一个字节不写真数据盘**（2026-10-24 `--sandbox`）：data_root 换成临时目录（库、回执、缓存、这份基准都落那里），
     规则快照与本厂资料从真数据盘**复制**进去（没有快照就一条规则都带不上，量出来的什么都不是），模型配置从真数据盘
     读进内存、不落盘；formats.yaml 用随包模板加 `prompt.source_first`（`--source-first` 做 A/B 用）。后台那几样
@@ -230,6 +231,13 @@ def _sandbox(*, source_first: bool) -> Path:
             print(f"真数据盘上没有 {src.name}，沙箱里就没有它", flush=True)
     tpl = yaml.safe_load(io.open(ROOT / "config" / "formats.example.yaml", encoding="utf-8")) or {}
     tpl.setdefault("prompt", {})["source_first"] = bool(source_first)
+    if form_model:
+        tpl.setdefault("model", {})["form"] = form_model           # 填表第一遍换哪个模型（对比 kimi / qwen 用）
+    if second_model is not None:
+        tpl.setdefault("twice", {})["second_model"] = second_model
+        tpl["twice"]["second_model_fallback"] = ""
+    if not twice_on:
+        tpl.setdefault("twice", {})["enabled"] = False
     with io.open(cfg_box / "formats.yaml", "w", encoding="utf-8") as f:
         yaml.safe_dump(tpl, f, allow_unicode=True, sort_keys=False)
 
@@ -637,12 +645,17 @@ def main() -> int:
                     help="data_root 换成临时目录、规则快照与本厂资料复制进去、模型配置只读进内存：真数据盘一个字节不写")
     ap.add_argument("--source-first", action="store_true",
                     help="填表提示词原文在前（formats.yaml 的 prompt.source_first，2026-10-24 A/B 用）；只在 --sandbox 下管用")
+    ap.add_argument("--form-model", default="",
+                    help="填表第一遍换哪个模型（formats.yaml 的 model.form；对比 kimi 与 qwen 用）；只在 --sandbox 下管用")
+    ap.add_argument("--second-model", default=None,
+                    help="第二遍用哪个模型（空串 = 两遍同一个模型，备选也清掉）；只在 --sandbox 下管用")
+    ap.add_argument("--no-twice", action="store_true", help="关掉跑两遍比一比（只量第一遍那个模型）；只在 --sandbox 下管用")
     args = ap.parse_args()
-    if args.source_first and not args.sandbox:
-        print("--source-first 只在 --sandbox 下管用（它改的是沙箱里那份 formats.yaml）。")
+    if (args.source_first or args.form_model or args.second_model is not None or args.no_twice) and not args.sandbox:
+        print("--source-first / --form-model / --second-model / --no-twice 只在 --sandbox 下管用（它们改的是沙箱里那份 formats.yaml）。")
         return 2
     if args.sandbox:
-        print(f"沙箱：{_sandbox(source_first=args.source_first)}", flush=True)
+        print(f"沙箱：{_sandbox(source_first=args.source_first, form_model=args.form_model, second_model=args.second_model, twice_on=not args.no_twice)}", flush=True)
 
     from bll.ai.llm_client import llm_ready, load_llm_config
 

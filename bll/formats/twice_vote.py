@@ -212,15 +212,22 @@ def _parse(reply) -> dict:
     return out
 
 
-def _ask_b(text: str, *, llm_cfg, model: str, model_b: str, thinking, should_stop, report: Report):
-    """第二边：先问第二个模型，没回来（不算按了停止）照第一边的模型再问一次。"""
-    if model_b and model_b != model:
-        got = _ask(text, llm_cfg=llm_cfg, model=model_b, thinking=thinking, should_stop=should_stop)
+def _ask_b(text: str, *, llm_cfg, model: str, model_b, thinking, should_stop, report: Report):
+    """第二边：按先后问第二个模型（`model_b` 一个名字或几个名字，同 `twice.second_models`），都没回来
+    （不算按了停止）照第一边的模型再问一次。"""
+    names = [model_b] if isinstance(model_b, str) else list(model_b or [])
+    for name in names:
+        name = str(name or "").strip()
+        if not name or name == model:
+            continue
+        got = _ask(text, llm_cfg=llm_cfg, model=name, thinking=thinking, should_stop=should_stop)
         if got is not None or (should_stop is not None and should_stop()):
-            report.model_b = model_b
+            report.model_b = name
             return got
+        print(f"[twice_vote] 第二边 {name} 没回来", file=sys.stderr, flush=True)
+    if any(str(n or "").strip() and str(n).strip() != model for n in names):
         report.model_b_fallback = True
-        print(f"[twice_vote] 第二边 {model_b} 没回来，照第一边的模型再问", file=sys.stderr, flush=True)
+        print("[twice_vote] 第二个模型都没回来，照第一边的模型再问", file=sys.stderr, flush=True)
     return _ask(text, llm_cfg=llm_cfg, model=model, thinking=thinking, should_stop=should_stop)
 
 
@@ -243,8 +250,8 @@ def run(res, *, source_a: str, source_b: str = "", rules_text: str = "", kind_zh
         llm_cfg: dict | None = None, model: str = "", model_b: str = "", thinking=None, should_stop=None,
         cfg: dict | None = None) -> Report:
     """合议一次，就地改 `res.cells`（定了的写 `take` / `agreed_blank`），回执记在 `res.vote`。
-    两个模型并着跑：第二个在 `twice` 打头的线程里（同填第二遍那一条线），用 `model_b`（`twice.second_model`，
-    缺省 kimi-k3；空串 = 同 `model`）；它没回来就照 `model` 再问一次那一边。"""
+    两个模型并着跑：第二个在 `twice` 打头的线程里（同填第二遍那一条线），用 `model_b`（一个名字，或 `twice.second_models`
+    给的几个按先后试；空 = 同 `model`）；都没回来就照 `model` 再问一次那一边。"""
     from bll.formats.twice import settings
 
     report = Report()

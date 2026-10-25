@@ -500,12 +500,13 @@ def _parts_with_transcript(content: Content, text: str) -> list:
 
 def transcribe_first(content: Content, *, cfg: dict | None = None,
                      progress: Callable[[int], None] | None = None,
-                     should_stop=None, model: str = "") -> tuple[Content, str]:
+                     should_stop=None, model: str = "", why: list | None = None) -> tuple[Content, str]:
     """**只有图的内容，先让视觉模型逐字抄一道**，再把抄出来的文字当正文用。
 
     返回 `(带上文字的 Content, "")`；不是纯图、或抄不出来时原样返回。第二格 2026-10-15 起恒为空串
     （「先让视觉模型把图上的字抄了一道」那句与抄不出来的说明都不再说给人听，用户：不讲 AI 怎么干的活）；
-    形状留着，调用方照旧拆两格。
+    形状留着，调用方照旧拆两格。`why`：给了一个列表，抄不出来时把原因（只给程序看）追加进去——跑两遍的第二遍
+    据此认「模型服务说这个模型没开通」（`twice.mark_unavailable`），不是给人看的。
 
     2026-09-18 用户：「图片直接转化为 excel，中间没有自动提取文字。」
     **这不是省事，是准确度**——本仓 2026-08-27 的实测口径写着：视觉模型**抽结构化业务
@@ -540,6 +541,8 @@ def transcribe_first(content: Content, *, cfg: dict | None = None,
     if not said.ok or not said.text.strip():
         # 抄不出来就照旧往下走（总比什么都不出强）；为什么没抄出来只进日志（2026-10-15 不再说给人听）
         print(f"[ai_convert] 图上的字没抄出来：{said.note or '没回字'}", file=sys.stderr, flush=True)
+        if why is not None:
+            why.append(str(said.note or ""))
         return content, ""
 
     got = copy.copy(content)

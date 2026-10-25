@@ -21,10 +21,11 @@
 #   上面那两家之一，不另接第三方搜索 API、不加新 key；缺省 max 4 元 / 千次（turbo 3 元）另计。DeepSeek 直连没有这个功能。
 #   开关与策略在 config/ai_routing.yaml 的 web_search 段（不在这份里：这份由服务器整份下发覆盖）。
 #
-# ⚠ kimi-k3（2026-10-24 用户「正式换成kimi吧」）：转格式「跑两遍比一比」的第二遍（填表、看图抄字、合议的第二边）
-#   用阿里百炼上的 kimi-k3（月之暗面的模型，经百炼调用）——走下面 text / vision 段同一个 base_url 与 key，只换模型名，
-#   去向仍是阿里百炼这一家，不另接月之暗面的 API、不加新 key。DeepSeek 直连没有它，那时两遍都用 qwen。
-#   模型名在 config/formats.yaml 的 twice.second_model（不在这份里：这份由服务器整份下发覆盖）。
+# ⚠ kimi（2026-10-24 用户「正式换成kimi吧」，同日晚「全换成 kimi/kimi-k3.1-pro-highspeed」）：转格式「跑两遍比一比」的第二遍
+#   （填表、看图抄字、合议的第二边）用阿里百炼上的 kimi/kimi-k3.1-pro-highspeed、备选 kimi-k3（月之暗面的模型，经百炼调用）
+#   ——走下面 text / vision 段同一个 base_url 与 key，只换模型名，去向仍是阿里百炼这一家，不另接月之暗面的 API、不加新 key。
+#   DeepSeek 直连没有它们，那时两遍都用 qwen。`kimi/` 这一族要在百炼控制台单独开通，没开通退备选。
+#   模型名在 config/formats.yaml 的 twice.second_model / second_model_fallback（不在这份里：这份由服务器整份下发覆盖）。
 #
 # ⚠ 密钥下发（2026-08-31 用户拍板「所有人下完了都同一个百炼和 deepseek」）：
 #   正式密钥集中存放在公司云服务器的私有目录（要登录 token 才取得到，具体位置见内部运维文档），

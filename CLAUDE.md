@@ -210,6 +210,11 @@
 - **百炼上的 kimi-k3（2026-10-24 用户「正式换成kimi吧」）**：转格式「跑两遍比一比」的第二遍（填表、看图抄字、合议的第二边）用阿里百炼上的
   kimi-k3（月之暗面的模型，经百炼调用）——同一个 base_url 与 key、只换模型名，去向仍是阿里百炼这一家，**不另接月之暗面的 API、不加新 key**；
   DeepSeek 直连没有它，那时两遍都用 qwen。留档同在 `config/llm.example.yaml` 头部。
+  **2026-10-24 晚用户「把所有调用 kimi-k3 的地方全换成 kimi/kimi-k3.1-pro-highspeed」**：缺省改成它（`twice.second_model`），
+  没开通、没有、没成退 kimi-k3（`twice.second_model_fallback`），再退第一遍的模型；去向照旧只有百炼这一家。
+  **探过：这个 key 调 `kimi/` 那一族（`kimi/kimi-k3`、`kimi/kimi-k3.1-pro`、`…-highspeed`）一律 400「The product is not activated」，
+  不带前缀的 `kimi-k3`、`kimi-k2.6` 通**——是百炼控制台里那一族产品没开通，要用户在控制台开通才真用上；开通前程序撞一次就记下来
+  （`twice.mark_unavailable`，只记内存）、这次运行里直接用 kimi-k3，行为与换之前一样。
 - **销售侧财务数据同等对待（2026-09-07 拍板）**：客户回款、应收欠款、发票、CRM 合同额与销售订单
   金额，**逐笔明细**也可随对话发给上述两家（用户原话：与订单数据同等对待）。读取在
   `bll/erp_link/finance.py`——**只读、不落库、不镜像**，实时查若依 CRM 那 6 张表；
@@ -4752,6 +4757,17 @@
   ③ kimi 这一次没成（报错、截断、没按格式回答，不算按了停止）就照第一遍的模型重跑那一遍（`ai_form._ask_second` / `_transcribe_second`、
   `twice_vote._ask_b`）——没得比比慢一点糟；回执（`转格式记录.log`「跑两遍」）记「第二遍的模型」「第二个模型没成」，合议那一段记「第二边的模型」「第二个模型没回来」。
   测试 `tests/test_twice_second_model.py`。
+- **第二遍换成 kimi/kimi-k3.1-pro-highspeed、退路 kimi-k3；k3.1 对 qwen3.8-max 的对比等开通后再跑（2026-10-24 晚用户：
+  「能否把所有调用kimi-k3的地方全换成kimi/kimi-k3.1-pro-highspeed」「换完以后做一下k3.1 pro和qwen3.8 max的能力对比，看看是否有必要全面替换qwen3.8」）**。
+  做法：`twice.second_models` 按先后给两个名字（`second_model` / `second_model_fallback`，formats.yaml 与代码同缺省），填表第二遍、
+  看图第二遍、合议第二边都按它试（`ai_form._ask_second` / `_transcribe_second`、`twice_vote._ask_b`），都没成照第一遍的模型；
+  `llm_client` 把 400 / 404 里「product is not activated」「model not exist」说成人话（`MODEL_NOT_ACTIVATED` / `MODEL_NOT_FOUND`），
+  `twice.mark_unavailable` 认这两句把那个名字记成本次运行里不可用（只记内存，重开程序再试）。**探过（见数据口径）：`kimi/` 那一族
+  在这个百炼账号上没开通，开通是控制台的事**，开通前第二遍实际还是 kimi-k3，沙箱真跑验过这条退路（撞一次、记下、同一次运行不再撞）。
+  **对比没做成**：k3.1 调不通；量法已备好——`tools/measure_doc_fill.py --sandbox --form-model kimi/kimi-k3.1-pro-highspeed --no-twice`
+  对 `--form-model qwen3.8-max --no-twice`，三份真值各 3 遍 + 比对组，开通后跑。**「全面替换 qwen3.8」有几道结构性的坎，不只是填表准不准**：
+  整份 PDF 直发只有千问收 file 段（kimi 实测 400）、明言AI 的联网查是百炼千问专有的 `enable_search`、对话的工具调用与看图在 kimi 上没验过、
+  按料单识别与照原样排版走 vision 段——这几条要各验一遍才谈得上替换。测试 `tests/test_twice_second_model.py`。
 - **填表编排器评估：不做按字段分批；先干两件便宜事——需方不是聊天发言人那道闸、填表提示词「原文在前」的开关（2026-10-24 用户：
   「现在的填表是一次性填完还是有编排器分批次填？」「评估制作填表编排器的必要性」（给了一份 DeepSeek 的建议单）「先把能干的事情干了」）**。
   填表是一次问整份 JSON，后面的合议、写法整理、复查、记号重分组是对结果定点修补，不是分批；原文超上限是截断不是分段。
