@@ -69,6 +69,15 @@ DEFAULTS = {
     #: 项目名称以这几个字结尾的不是项目名（2026-10-23 比对组组1：手写单上「天津工地」，模型填成了项目名称，员工空着；
     #: 用户拍板「程序拦两样写错的」）。说的是送到哪个工地，不是工程叫什么
     "not_project_suffixes": ["工地"],
+    #: 聊天记录里的发言人不是需方（2026-10-24 比对组组3：微信聊天截图抄成字之后，两遍模型都把发言人「肖文」填成需方，
+    #: 员工那份需方空着；公司库规则 34 写了「发言人不是需方」，10-23 收紧过一次照样填）。判据：需方那几个字在原文里
+    #: **只**在发言人的位置出现过——一行的开头、后面紧跟时间或冒号、或整行就是这个名字、或前面带「@」——别处一次都没有。
+    #: 清掉之后那一格由缺漏确认窗问人（铁律 3：空着比印错好）
+    "speaker_not_customer": True,
+    #: 名字里带这几个字样的像厂名、店名，就算只在发言人位置出现也不清（「邱爽~超大超厚板玻璃」这种带厂名的昵称说不准
+    #: 是不是需方，留给人看）
+    "company_words": ["公司", "有限", "集团", "厂", "玻璃", "门窗", "幕墙", "建材", "装饰", "装修", "工程",
+                      "科技", "商行", "商贸", "贸易", "实业", "制品", "店", "中心", "合作社"],
 }
 
 #: 相对容差之外的绝对下限：小数点后第三位的进位差不该报
@@ -121,6 +130,10 @@ def load_params(cfg: dict | None = None) -> dict:
     raw = out["not_project_suffixes"]
     out["not_project_suffixes"] = ([str(x).strip() for x in raw if str(x).strip()]
                                    if isinstance(raw, (list, tuple)) else list(DEFAULTS["not_project_suffixes"]))
+    out["speaker_not_customer"] = bool(out["speaker_not_customer"])
+    raw = out["company_words"]
+    out["company_words"] = ([str(x).strip() for x in raw if str(x).strip()]
+                            if isinstance(raw, (list, tuple)) else list(DEFAULTS["company_words"]))
     try:
         out["tol"] = max(0.0, float(out["tol"]))
     except (TypeError, ValueError):
@@ -368,6 +381,56 @@ def _check_project(obj: dict, suffixes: list[str], rep: VerifyReport) -> None:
         rep.flags.append(f"项目名称「{text}」说的是送到哪儿，不是项目名，这一格空着了")
 
 
+#: 抄出来的聊天记录里，发言人那一行名字**后面**长什么样：紧跟时间（「2026年10月12日 04:30」「23:25」「昨天」）、
+#: 冒号（「肖文：西安miumiu…pdf」是引用别人发的文件），或者就到行尾（名字独占一行）
+_SPEAKER_AFTER_RE = re.compile(
+    r"^[ \t　]*(?:[：:]|\d{4}[ \t　]*[年./-]|\d{1,2}[ \t　]*月[ \t　]*\d{1,2}[ \t　]*日?|\d{1,2}[:：]\d{2}"
+    r"|上午|下午|凌晨|中午|晚上|昨天|今天|前天|星期|周[一二三四五六日天]|$)")
+#: 名字**前面**只许是空白，或一个时间（有的截图把时间排在名字前头）
+_SPEAKER_BEFORE_RE = re.compile(r"^[ \t　]*(?:\d{1,2}[:：]\d{2}[ \t　]*)?$")
+
+
+def speaker_only(name: str, source: str, company_words=()) -> bool:
+    """`name` 在原文里**只**在发言人的位置出现过（至少出现一次）：一行的开头、后面紧跟时间或冒号或就到行尾，
+    或者前面带「@」（在叫谁）。别处出现过一次就不算——那是这一单的内容，不是谁在说话。
+    名字里带厂名、店名字样（`company_words`）的一律不算：带厂名的昵称说不准是不是需方，留给人看。"""
+    name = str(name or "").strip()
+    if not name or any(w and w in name for w in company_words):
+        return False
+    text = str(source or "")
+    found = False
+    start = 0
+    while True:
+        i = text.find(name, start)
+        if i < 0:
+            break
+        found = True
+        before, after = text[:i], text[i + len(name):]
+        head = before[before.rfind("\n") + 1:]          # 这一行里名字前面的东西
+        tail = after.split("\n", 1)[0]                   # 这一行里名字后面的东西
+        mentioned = head.rstrip().endswith("@")
+        spoken = _SPEAKER_BEFORE_RE.match(head) is not None and _SPEAKER_AFTER_RE.match(tail) is not None
+        if not (mentioned or spoken):
+            return False
+        start = i + len(name)
+    return found
+
+
+def _check_speaker(obj: dict, source: str, params: dict, rep: VerifyReport) -> None:
+    """**需方不会是聊天记录里的发言人**（2026-10-24，见 `DEFAULTS["speaker_not_customer"]`）。只清这一格、不编别的；
+    清了由缺漏确认窗问人。名字原文里一次都没出现（红章上的需方）这里不管，留给别的闸与确认窗。"""
+    if not params.get("speaker_not_customer"):
+        return
+    text = str(obj.get("customer") or "").strip()
+    if not text or is_placeholder(text):
+        return
+    rep.compared += 1
+    if speaker_only(text, source, params.get("company_words") or ()):
+        obj["customer"] = None
+        rep.cleared += 1
+        rep.flags.append(f"需方「{text}」在原文里只是聊天的发言人，这一格空着了")
+
+
 def _check_identity(obj: dict, source: str, template: str, rep: VerifyReport) -> None:
     """身份那几格。
 
@@ -514,6 +577,7 @@ def verify(obj: dict, source_text: str, *, layout_key: str = "", template: str =
 
     rep.checked = True
     _check_identity(obj, source, template, rep)
+    _check_speaker(obj, source, params, rep)
     _check_delivery(obj, source, rep)
     _check_items(obj, source, float(params["tol"]), rep)
 

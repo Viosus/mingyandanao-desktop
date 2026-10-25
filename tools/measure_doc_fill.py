@@ -17,8 +17,12 @@
     .venv\\Scripts\\python.exe tools\\measure_doc_fill.py --case 青岛沐鑫
     .venv\\Scripts\\python.exe tools\\measure_doc_fill.py --repeat 3  # 同一份跑三遍看稳不稳
     .venv\\Scripts\\python.exe tools\\measure_doc_fill.py --no-verify # 关掉落地前逐格核对再跑
+    .venv\\Scripts\\python.exe tools\\measure_doc_fill.py --sandbox --repeat 3                 # 真数据盘一个字节不写
+    .venv\\Scripts\\python.exe tools\\measure_doc_fill.py --sandbox --source-first --repeat 3  # A/B：原文在前
 
 每跑一次把结果追加到 `<data_root>/转格式基准.jsonl`，所以改完 prompt 再跑一遍就能和上一次比。
+`--sandbox`（2026-10-24）：data_root 换成临时目录，规则快照与本厂资料复制进去、模型配置只读进内存，
+回执与这份基准都落在沙箱里（跑完打印目录）——验证动作不许往真数据盘写（memory 与 CLAUDE.md 反复记的那条）。
 
 真值从哪来（`CASES`）
 --------------------
@@ -197,6 +201,56 @@ def _make_long_filler(folder: Path) -> Path:
 
 
 _MAKERS = {"photo_table": _make_photo_table, "long_filler": _make_long_filler}
+
+
+def _sandbox(*, source_first: bool) -> Path:
+    """**真跑但一个字节不写真数据盘**（2026-10-24 `--sandbox`）：data_root 换成临时目录（库、回执、缓存、这份基准都落那里），
+    规则快照与本厂资料从真数据盘**复制**进去（没有快照就一条规则都带不上，量出来的什么都不是），模型配置从真数据盘
+    读进内存、不落盘；formats.yaml 用随包模板加 `prompt.source_first`（`--source-first` 做 A/B 用）。后台那几样
+    （合同草稿、画像、向量补算、本厂资料与工厂能力的取回）一律关掉。回那个沙箱目录。"""
+    import io
+    import shutil
+
+    import yaml
+
+    import bll.config as cfg_mod
+    from bll.store import db
+
+    real_root = cfg_mod.data_root()
+    real_llm = yaml.safe_load(io.open(real_root / "config" / "llm.yaml", encoding="utf-8")) or {}
+    sandbox = Path(tempfile.mkdtemp(prefix="measure-doc-fill-"))
+    cfg_box = sandbox / "config"
+    cfg_box.mkdir(parents=True)
+    (sandbox / "knowledge").mkdir()
+    for src, dst in ((real_root / "knowledge" / "pages.json", sandbox / "knowledge" / "pages.json"),
+                     (real_root / "config" / "company.yaml", cfg_box / "company.yaml")):
+        if src.is_file():
+            shutil.copy2(src, dst)
+        else:
+            print(f"真数据盘上没有 {src.name}，沙箱里就没有它", flush=True)
+    tpl = yaml.safe_load(io.open(ROOT / "config" / "formats.example.yaml", encoding="utf-8")) or {}
+    tpl.setdefault("prompt", {})["source_first"] = bool(source_first)
+    with io.open(cfg_box / "formats.yaml", "w", encoding="utf-8") as f:
+        yaml.safe_dump(tpl, f, allow_unicode=True, sort_keys=False)
+
+    cfg_mod._data_root = lambda: sandbox          # noqa: SLF001 - 同 main._isolate_db_for_selftest
+    cfg_mod.user_config_dir = lambda: cfg_box
+    db.default_db_path = lambda: sandbox / "erpf.db"
+    db.load_db_config = lambda: {"engine": "sqlite"}
+    import bll.ai.llm_client as client
+
+    client.load_llm_config = lambda: real_llm
+    for mod, attr, value in (("bll.formats.contract_draft", "AUTO", False), ("bll.onboarding.seen", "AUTO", False),
+                             ("bll.company", "FETCH_ENABLED", False), ("bll.inbox.config", "PLANT_FETCH_ENABLED", False),
+                             ("bll.knowledge.profile", "AUTO", False), ("bll.knowledge.vectors", "AUTO_FILL", False),
+                             ("bll.knowledge.vectors", "BACKGROUND", False)):
+        try:
+            m = __import__(mod, fromlist=["x"])
+            if hasattr(m, attr):
+                setattr(m, attr, value)
+        except Exception as exc:  # noqa: BLE001 - 关不上就说一声，别让量法起不来
+            print(f"{mod}.{attr} 没关上：{exc!r}", file=sys.stderr, flush=True)
+    return sandbox
 
 
 # ---------------------------------------------------------------- 逐条规矩
@@ -579,7 +633,16 @@ def main() -> int:
     ap.add_argument("--case", default="", help="只跑名字里含这几个字的样本")
     ap.add_argument("--repeat", type=int, default=1, help="同一份跑几遍（看稳不稳）")
     ap.add_argument("--no-verify", action="store_true", help="关掉落地前逐格核对再跑（做对照）")
+    ap.add_argument("--sandbox", action="store_true",
+                    help="data_root 换成临时目录、规则快照与本厂资料复制进去、模型配置只读进内存：真数据盘一个字节不写")
+    ap.add_argument("--source-first", action="store_true",
+                    help="填表提示词原文在前（formats.yaml 的 prompt.source_first，2026-10-24 A/B 用）；只在 --sandbox 下管用")
     args = ap.parse_args()
+    if args.source_first and not args.sandbox:
+        print("--source-first 只在 --sandbox 下管用（它改的是沙箱里那份 formats.yaml）。")
+        return 2
+    if args.sandbox:
+        print(f"沙箱：{_sandbox(source_first=args.source_first)}", flush=True)
 
     from bll.ai.llm_client import llm_ready, load_llm_config
 

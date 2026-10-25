@@ -1068,7 +1068,42 @@ def restate_tail(cfg: dict | None = None, *, must_titles=(), notes: bool = False
     if notes:
         lines.append(_TAIL_NOTES)
     return (_TAIL_HEAD + "\n".join(lines)
-            + "\n只输出那一个 JSON 对象，不要写别的话。\n")
+            + "\n" + _ONLY_JSON + "\n")
+
+
+_SOURCE_OPEN = "【原文开始】"
+_SOURCE_CLOSE = "【原文结束】"
+_ONLY_JSON = "只输出那一个 JSON 对象，不要写别的话。"
+
+
+def source_first(cfg: dict | None = None) -> bool:
+    """填表的提示词要不要把**原文摆在指令前面**（`config/formats.yaml` 的 `prompt.source_first`，2026-10-24）。
+
+    老排法是「空白原版 + JSON 骨架 + 护栏 + 规则 + 知识 + 原文」，原文之后只重述三条（`restate_tail`）：
+    一份真单据指令全在前 28%，模型动笔前读到的最后一行是原件的落款。开了就是「开头那一句 + 原文 + 空白原版 +
+    JSON 骨架 + 护栏 + 规则 + 知识」——指令整段都在原文之后、离动笔最近，`restate_tail` 那一段不再接
+    （它要补的正是这个位置）。扫描件整份直发那一支本来就是内容在前，不受这一格管。
+    **缺省关**（A/B 量过之前照老排法）；老配置没有这一格 = 关。传进来的 `cfg` 不是 formats.yaml（没有 `prompt` 段）
+    就现读 formats.yaml——`fill_doc_form` 手上的 `cfg` 是模型配置，同 `twice.settings` 的口径。"""
+    source = cfg if (isinstance(cfg, dict) and "prompt" in cfg) else _cfg()
+    section = (source or {}).get("prompt")
+    return bool(isinstance(section, dict) and section.get("source_first"))
+
+
+def compose_fill_prompt(head: str, text: str, *, cfg: dict | None = None,
+                        must_titles=(), notes: bool = False) -> str:
+    """把 `_prompt` 给的指令段（末尾是「【原文开始】」）和原文拼成填表那一次的提示词。
+    老排法（缺省）：指令 + 原文 + 「【原文结束】」 + 重述那几条 + 记号那一句，**与以前逐字节相同**；
+    `source_first` 开着：开头那一句 + 原文 + 指令（去掉末尾的「【原文开始】」）+ 记号那一句 + 只输出 JSON。"""
+    if not source_first(cfg):
+        return (head + text + "\n" + _SOURCE_CLOSE
+                + restate_tail(cfg, must_titles=must_titles, notes=notes) + marks_tail(text))
+    intro, _, rest = head.partition("\n")
+    rest = rest.rstrip()
+    if rest.endswith(_SOURCE_OPEN):
+        rest = rest[: -len(_SOURCE_OPEN)].rstrip()
+    return (intro + "\n\n" + _SOURCE_OPEN + "\n" + text + "\n" + _SOURCE_CLOSE + "\n\n"
+            + rest + "\n" + marks_tail(text) + "\n" + _ONLY_JSON + "\n")
 
 
 def _numbered(*blocks) -> str:
@@ -1308,14 +1343,11 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         # **原文之后再说一遍最硬的那几条**（2026-09-23）：指令全在前面、原文一万多字在后面，
         # 模型动笔前读到的最后一行是原件的落款行。扫描件直发那一支不接（见下面那支的说明）。
         # 规则库里标了必守的那几条，这里再点一次名（2026-09-30）。
-        asked = (head + content.text + "\n【原文结束】"
-                 + restate_tail(cfg, must_titles=must_titles, notes=beside_notes)
-                 + marks_tail(content.text))
+        # 排法由 `compose_fill_prompt` 定（2026-10-24 `prompt.source_first`）：缺省与以前逐字节相同
+        asked = compose_fill_prompt(head, content.text, cfg=cfg, must_titles=must_titles, notes=beside_notes)
         asked_b = None
         if twice_on and content_b is not None:
-            asked_b = (head + content_b.text + "\n【原文结束】"
-                       + restate_tail(cfg, must_titles=must_titles, notes=beside_notes)
-                       + marks_tail(content_b.text))
+            asked_b = compose_fill_prompt(head, content_b.text, cfg=cfg, must_titles=must_titles, notes=beside_notes)
         obj, err, second, second_model = _ask_both(asked, twice_on, cfg=cfg, progress=progress,
                                                    should_stop=should_stop, prompt_b=asked_b)
         fill_messages = _messages(asked, None)
