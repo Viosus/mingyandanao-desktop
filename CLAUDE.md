@@ -4753,8 +4753,13 @@
   整理页「转出来的文件」右键「录入 ERP…」（只给合同 / 订单版式填出来的那几份；`ConfirmDialog` 回显原值、点了才存——铁律 2）；
   `tools/erp_assistant_folders_to_jx.py --list / --dry-run / --apply`。测试 `tests/test_erp_entry.py`、Win7 弹窗关 `erp_entry_case`。
   **别退回去的**：插件不点保存、不审核；口令只经一次请求交 glassauth、不落盘不记日志；`FORM_KEY` 两边逐字相同（测试钉着）。
-  **没做、要用户在场的**：服务器部署（两个实例，新 env `GLASSAUTH_URL` / `ERP_ASSISTANT_SERVER_ID` / `ERP_ASSISTANT_PROBE_DIR`；
-  **插件以后从 `D:\ERP拓展` 部署会把 10-19 服务器补丁覆盖这件事已经没有了**，补丁在源码里）、`--apply` 迁移、真 jxqc 账号登录；
+  **部署（2026-10-25 北京时间 10:07，用户「部署你来搞定」）**：8791 开发实例（扩展实际连的那一个）→ `releases/20261025100656`，env 加
+  `GLASSAUTH_URL` / `ERP_ASSISTANT_SERVER_ID=jxqc` / `ERP_ASSISTANT_PROBE_DIR`（备份 `.20261024-before-1.3.0.bak`），`/health` 1.3.0；
+  真账号 czzhy 登录验过（member pro；后台入口与「导出 ERP 表单结构」要 admin = czzyf）。**8790 没动**（1.1.9，env 没有后台口令、没有转格式项，
+  扩展不连它；升它要另配这些）。老 `erp-login` 发的令牌服务端一律作废（`extensionSessionData` 对 source likada-erp 回 null），人重登一次。
+  **验证时列了一次 JX260713009 的文件夹，`directOrder` 顺手给编号 410 那一单补了 `order_no`**（更改记录 #947，设计内行为，不是事故）。
+  **插件以后从 `D:\ERP拓展` 部署不会再冲掉 10-19 补丁**（补丁在源码里）；记录在连接信息 md 3.8。
+  **没做、要用户在场的**：`--apply` 迁移（10-24 试跑会改 62 个）；扩展 1.1.0 要各人在浏览器扩展页重新加载解压目录（只有 admin 的探针键依赖它）；
   填明细（等探针）；8790 / 8791 正式与测试分家。
 - **照黑湖科技调研做的七项（2026-10-21 用户：「对黑湖科技的产品做调研……看看在ui设计方面，工作流方面我们有什么可以借鉴的地方」→「可以全做，冲突的地方告诉我，让我做决策。所有和报价相关的，现在有一个窗口在做相关的，和它交流就行」）**。
   调研结论留在 memory（`blacklake-research`）：值得学的是它把 AI 产出摆给人核对的方式（图上编号表里对应、算式外露、修正带来源），我们已有的（规则先于 AI、报价算式、规则版本与提议人、共享工厂知识）不重做。
