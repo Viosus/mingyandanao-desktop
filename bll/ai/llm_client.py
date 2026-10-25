@@ -26,6 +26,7 @@ import base64
 import contextlib
 import io
 import json
+import re
 import sys
 import threading
 import time
@@ -44,12 +45,14 @@ class LlmError(Exception):
     那一种（`_http_retryable`）与图片本身坏了这类「这份东西本身过不去」的不是（重来多半一样）。收件箱读文件按它分「记不记成没读成」（2026-10-04 发 0.13.0
     前的放行审：原先一律当一时的，一份模型每次都拒收的文件会每一轮、每台机器都整份重传一遍）。"""
 
-    def __init__(self, message: str = "", *, retryable: bool = True, status: int = 0) -> None:
+    def __init__(self, message: str = "", *, retryable: bool = True, status: int = 0, upstream: str = "") -> None:
         super().__init__(message)
         self.retryable = bool(retryable)
         #: 模型服务回的 HTTP 状态码；不是 HTTP 回的错（连不上、超时、配置缺失）是 0。
         #: `chat` 按它判要不要自动再试一次（5xx，见 `_server_retry`）
         self.status = int(status or 0)
+        #: 模型服务回的原文（截短）；只给程序认（`_param_fix`），不给人看
+        self.upstream = str(upstream or "")[:500]
 
 
 #: 模型服务回这几种状态码 = 这份请求本身过不去（太大、格式不认），重来多半一样
@@ -492,14 +495,25 @@ def chat(
               file=sys.stderr, flush=True)
         return ChatResult(finish_reason="stopped")
 
+    # 某个模型不认的参数（2026-10-24 百炼上的 kimi/kimi-k3.1-pro-highspeed：带 `enable_thinking: false` 一律 400，回的那句
+    # 「invalid temperature: only 0.6 is allowed for this model」还把人往温度上引）：本次运行里学过的先照学的改，没学过的
+    # 撞一次 400 就改一次参数重发，成了记住（`_param_fix`）
+    _apply_param_memo(payload)
+
     # 模型服务回 5xx（百炼的 InternalError.Algo 这类，它自己写着「稍后再试」）：隔几秒自动再试，次数见 `_server_retry`。
     # 5xx 是在状态行上回的，这时一个字都还没交给 stream_cb，再试一次不会把半截内容交两遍。
     retries, wait_s = _server_retry(cfg)
     attempt = 0
+    fixed_params = False
     while True:
         try:
             return _call_once(base_url, api_key, payload, timeout_s, use_vision, stream_cb, should_stop)
         except LlmError as e:
+            if e.status == 400 and not fixed_params and _param_fix(payload, e.upstream):
+                # 400 也是在状态行上回的，一个字都没交给 stream_cb，改了参数再发不会交两遍
+                fixed_params = True
+                print(f"[llm] model={model} vision={use_vision} 模型不认的参数已改，再发一次", file=sys.stderr, flush=True)
+                continue
             if attempt >= retries or not 500 <= e.status < 600:
                 raise
             attempt += 1
@@ -509,6 +523,55 @@ def chat(
                 print(f"[llm] model={model} vision={use_vision} 等着再试时已要求停止，没再发请求",
                       file=sys.stderr, flush=True)
                 return ChatResult(finish_reason="stopped")
+
+
+#: 本次运行里学到的「这个模型不认哪个参数」：模型名 → 要改的（`drop_thinking`：去掉 enable_thinking；`temperature`：钉成这个数）。
+#: 只记内存——平台哪天认了，重开程序就恢复原样
+_PARAM_MEMO: dict[str, dict] = {}
+_ONLY_ALLOWED_RE = re.compile(r"invalid (\w+): only ([0-9.]+) is allowed", re.I)
+
+
+def _apply_param_memo(payload: dict) -> None:
+    memo = _PARAM_MEMO.get(str(payload.get("model") or ""))
+    if not memo:
+        return
+    if memo.get("drop_thinking"):
+        payload.pop("enable_thinking", None)
+    if "temperature" in memo and "temperature" in payload:
+        payload["temperature"] = memo["temperature"]
+
+
+def _param_fix(payload: dict, upstream: str) -> bool:
+    """按模型服务回的 400 原文改一次参数，回改没改。只认两种：
+    ① 「invalid temperature: only X is allowed」——带着 `enable_thinking: false` 时先去掉它（2026-10-24 实测 kimi-k3.1：
+       去掉就通、温度 0.0 照收，那句温度是误导；真只认一个温度的模型下一轮再撞上才钉温度）；② 原文点名 enable_thinking / thinking 不支持。
+    改成了就记进 `_PARAM_MEMO`，这次运行里同一个模型直接照改。"""
+    model = str(payload.get("model") or "")
+    low = str(upstream or "").lower()
+    memo = _PARAM_MEMO.setdefault(model, {})
+    got = _ONLY_ALLOWED_RE.search(low)
+    if "enable_thinking" in payload and not memo.get("drop_thinking") and (
+            got is not None or "thinking" in low):
+        payload.pop("enable_thinking", None)
+        memo["drop_thinking"] = True
+        return True
+    if got is not None and got.group(1) == "temperature" and "temperature" in payload:
+        try:
+            value = float(got.group(2))
+        except ValueError:
+            return False
+        if payload.get("temperature") != value:
+            payload["temperature"] = value
+            memo["temperature"] = value
+            return True
+    if not memo:
+        _PARAM_MEMO.pop(model, None)
+    return False
+
+
+def reset_param_memo() -> None:
+    """清掉本次运行里学到的参数改法（测试用）。"""
+    _PARAM_MEMO.clear()
 
 
 def _call_once(base_url: str, api_key: str, payload: dict, timeout_s: float, use_vision: bool,
@@ -570,7 +633,8 @@ def _post_once(base_url: str, api_key: str, payload: dict, timeout_s: float,
     if resp.status_code != 200:
         print(f"[llm] 上游非 200 响应体: {resp.text[:500]}", file=sys.stderr, flush=True)
         raise LlmError(_http_error_text(resp.status_code, resp.text, str(payload.get("model") or "")),
-                       retryable=_http_retryable(resp.status_code, resp.text), status=resp.status_code)
+                       retryable=_http_retryable(resp.status_code, resp.text), status=resp.status_code,
+                       upstream=resp.text)
     try:
         msg = resp.json()["choices"][0]
         content = msg["message"].get("content") or ""
@@ -652,7 +716,8 @@ def _read_stream(client: httpx.Client, base_url: str, api_key: str, payload: dic
             body = resp.read().decode("utf-8", errors="replace")
             print(f"[llm] 流式上游非 200: {body[:500]}", file=sys.stderr, flush=True)
             raise LlmError(_http_error_text(resp.status_code, body, str(payload.get("model") or "")),
-                           retryable=_http_retryable(resp.status_code, body), status=resp.status_code)
+                           retryable=_http_retryable(resp.status_code, body), status=resp.status_code,
+                           upstream=body)
         for line in resp.iter_lines():
             if should_stop is not None and _asked_to_stop(should_stop):
                 stopped = True
