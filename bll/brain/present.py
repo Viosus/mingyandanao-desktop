@@ -455,6 +455,15 @@ def group_children(items: Sequence[Any]) -> List[Tuple[Any, int, Optional[int]]]
     return out
 
 
+def match_text(m: Any, names: Optional[Dict[int, str]] = None) -> str:
+    """关键词筛的那一串：主题 / 标签 / 客户 / 联系人 / 目的 / 时间（`matches` 与网页版会话记录页共用这一份）。"""
+    return " ".join([
+        _text(_get(m, "title")), _pt(_get(m, "title")), *topic_tags(m),
+        customer_name_for(m, names), _text(_get(m, "contact_name")),
+        _text(_get(m, "visit_purpose")), _text(_get(m, "started_at")),
+    ])
+
+
 def matches(m: Any, query: str = "", status: str = "",
             names: Optional[Dict[int, str]] = None) -> bool:
     """客户端过滤：状态（空 = 全部）+ 关键词（主题 / 标签 / 客户 / 联系人 / 目的 / 时间里包含）。"""
@@ -463,12 +472,7 @@ def matches(m: Any, query: str = "", status: str = "",
     q = _text(query)
     if not q:
         return True
-    hay = " ".join([
-        _text(_get(m, "title")), _pt(_get(m, "title")), *topic_tags(m),
-        customer_name_for(m, names), _text(_get(m, "contact_name")),
-        _text(_get(m, "visit_purpose")), _text(_get(m, "started_at")),
-    ])
-    return q in hay
+    return q in match_text(m, names)
 
 
 def timeline_label(m: Any) -> str:

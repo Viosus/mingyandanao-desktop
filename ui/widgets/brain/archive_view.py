@@ -53,12 +53,10 @@ from ui.widgets.brain.visit_detail import _flow, _label
 from ui.widgets.brain.visit_list import ElideLabel, MiniIcon, TagFlow
 from ui.widgets.line_icons import IconButton
 
-#: 唯一的动作键（图标键，悬停与读屏名都是这四个字）
-COPY_SUMMARY_LABEL = "复制总结"
-#: 服务器给的总结是空的：正文框里写这一句（数据），复制键灰着（不说为什么，铁律 12）
-ARCHIVE_SUMMARY_EMPTY = "这场共享记录没有总结正文。"
-#: 卡片右下角那颗「看」的字（整张卡都能点，这只是告诉人点了是什么）
-OPEN_SUMMARY = "查看总结"
+#: 团队共享那几句、编号与客户那一行的认法挪到 `bll/brain/meeting_view.py`（2026-10-26：网页版摆同一套），这里转引
+from bll.brain.meeting_view import ARCHIVE_SUMMARY_EMPTY, COPY_SUMMARY_LABEL, OPEN_SUMMARY  # noqa: E402,F401
+from bll.brain.meeting_view import archive_customer_line as _customer_line  # noqa: E402,F401
+from bll.brain.meeting_view import archive_mid as _mid_of  # noqa: E402,F401
 
 
 def _get(m: Any, key: str, default: Any = None) -> Any:
@@ -67,22 +65,6 @@ def _get(m: Any, key: str, default: Any = None) -> Any:
     if isinstance(m, dict):
         return m.get(key, default)
     return getattr(m, key, default)
-
-
-def _mid_of(item: Any) -> Optional[int]:
-    """一场共享记录的编号：`meeting_id`（服务器的键），没有再看 `id`（别名）；布尔不算。"""
-    for key in ("meeting_id", "id"):
-        v = _get(item, key)
-        if isinstance(v, int) and not isinstance(v, bool):
-            return v
-    return None
-
-
-def _customer_line(item: Any) -> str:
-    """挂在哪家客户名下（已过 `plain()`）。有主题时标题是主题，客户名挪到这里；
-    标题已经是客户名（没主题）就不再重复。"""
-    customer = present.customer_name_for(item)
-    return "" if customer == present.archive_title(item) else customer
 
 
 # ── 一张卡 ────────────────────────────────────────────────────────────────

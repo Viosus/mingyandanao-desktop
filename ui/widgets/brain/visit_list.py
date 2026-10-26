@@ -67,27 +67,28 @@ from ui.widgets.line_icons import IconButton, paint_icon, token_color
 from ui.widgets.press_feedback import press_offset
 from ui.widgets.tips import data_tip, name_tip
 
-#: 播放条右边两颗文字键
-MINUTES_LINK = "纪要"
-TRANSCRIPT_LINK = "转写"
-#: 播放键（只有图标）的名字：悬停与读屏名都是它
-PLAY_LABEL = "播放录音"
-#: 只存手机的场，播放条上那句（数据：录音在哪）
-LOCAL_BAR_TEXT = "录音还在手机上，没传到云端"
-#: 「···」（只有图标）的名字
-MORE_LABEL = "更多操作"
-#: 放不了录音的原因（页面在别的路上点到时当结果说；不接「……之后才能回放」那种下一步，铁律 12）
-PLAY_BLOCKED_STOPPED = "录音可能还在手机上补传，放不了"
-PLAY_BLOCKED_TRANSCRIBING = "还在转写，放不了"
-PLAY_BLOCKED_OTHER = "录音还没整理完，放不了"
-#: 正在从这台电脑上传的那一场：徽章上的字、卡片上那一行（进度；页面拒动作时说的也是这一句，2026-09-27 S7）
-UPLOADING_LABEL = "上传中"
-#: 「录音正在从这台电脑上传」与按了「停止」那一句（复核 #210）只此一份在 `bll/brain/upload_state`（2026-10-14：
-#: 明言AI 说这一场的状态、拦删除时说的是同一句），这里转引
-from bll.brain.upload_state import STOPPING_LINE, UPLOADING_LINE  # noqa: E402
-#: 转写中那一场卡片上那一行（进度）
-TRANSCRIBING_LINE = "语音转写中"
-NOTE_TRANSCRIBING_LINE = "正在整理这条笔记"
+#: 卡片上的字与「放不放得了 / 点不点得了」的判据挪到 `bll/brain/meeting_view.py`（2026-10-26：网页版会话记录页
+#: 摆同一套），这里转引；「录音正在从这台电脑上传」与按了「停止」那一句只此一份在 `bll/brain/upload_state`
+from bll.brain.meeting_view import (  # noqa: E402,F401
+    LOCAL_BAR_TEXT,
+    MINUTES_LINK,
+    MORE_LABEL,
+    NOTE_TRANSCRIBING_LINE,
+    PLAY_BLOCKED_OTHER,
+    PLAY_BLOCKED_STOPPED,
+    PLAY_BLOCKED_TRANSCRIBING,
+    PLAY_LABEL,
+    TRANSCRIBING_LINE,
+    TRANSCRIPT_LINK,
+    UPLOADING_LABEL,
+    duration_bar_text,
+    is_note,
+    minutes_ready,
+    play_block_reason,
+    transcript_ready,
+    when_text,
+)
+from bll.brain.upload_state import STOPPING_LINE, UPLOADING_LINE  # noqa: E402,F401
 
 
 def _get(m: Any, key: str, default: Any = None) -> Any:
@@ -100,60 +101,6 @@ def _get(m: Any, key: str, default: Any = None) -> Any:
 
 def _s(v: Any) -> str:
     return str(v).strip() if isinstance(v, str) else ""
-
-
-def is_note(m: Any) -> bool:
-    return _s(_get(m, "mode")) == "note"
-
-
-def play_block_reason(m: Any) -> str:
-    """这一场为什么放不了录音；放得了返回空串。列表的播放键与详情的「播放录音」共用这一份判据。
-
-    **只有已复盘（analyzed）与复盘失败（failed）的场能放**，与手机端一致（`meeting_detail.dart`
-    只在这两种状态出播放条）。2026-09-25 第二轮复核 C2：录音超时已停（stopped）的场一放，服务器就把
-    当时已有的块拼成整场录音并记下来；手机上之后补传的那一段，在生成复盘时会被当成「已有整场录音」
-    跳过、随后连块一起删掉——回放与留存的录音只剩半截，尾巴永久丢了。这条路手机端从来不走，别放开。
-    """
-    if is_note(m):
-        return "笔记没有录音"
-    if _s(_get(m, "share_state")) == "local":
-        return "这场录音只在录音的手机上，还没上传，电脑上放不了"
-    status = _s(_get(m, "status"))
-    if status == "recording":
-        return "录音还在进行，放不了"
-    if _get(m, "has_audio") is not True:
-        return "云端没有这场的录音"
-    if status == "stopped":
-        return PLAY_BLOCKED_STOPPED
-    if status == "transcribing":
-        return PLAY_BLOCKED_TRANSCRIBING
-    if status not in ("analyzed", "failed"):
-        return PLAY_BLOCKED_OTHER
-    return ""
-
-
-def minutes_ready(m: Any) -> bool:
-    """「纪要」点得了没有（只有已复盘的场有纪要）。灰着不说为什么（铁律 12）。"""
-    return _s(_get(m, "status")) == "analyzed"
-
-
-def transcript_ready(m: Any) -> bool:
-    """「转写」点得了没有（已复盘或复盘失败的场才有转写页签）。"""
-    return _s(_get(m, "status")) in ("analyzed", "failed")
-
-
-def duration_bar_text(m: Any) -> str:
-    """播放条上的字：只存手机的场说清录音在哪；其余「录音时长：…」。
-    时长只有现场实时录音、已结束的场才说得准（「约 N 分 M 秒」），其余「未提供」——判据在
-    `present.recording_length_text`（2026-09-25 复核 R1#1：导入的、超时停的拿起止一减是编出来的数）。"""
-    if _s(_get(m, "share_state")) == "local":
-        return LOCAL_BAR_TEXT
-    return "录音时长：" + present.recording_length_text(m)
-
-
-def when_text(m: Any) -> str:
-    """右下角那行时间：「9月23日 10:36 录音」；笔记写「记下」。"""
-    return f"{present.when_label(_get(m, 'started_at'))} {'记下' if is_note(m) else '录音'}"
 
 
 #: 判据挪到两页共用的 `ui/widgets/brain/plain_text.py`（第二轮复核：客户页漏了这一处）；

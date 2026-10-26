@@ -36,17 +36,20 @@ from bll.brain import present
 from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role, wire_button_cursors
 
-TITLE = "本场信息"
-DELETE_TEXT = "删除这场录音"
-
-#: 动作串（页面据此开对应的挑选窗）
-ACTION_CUSTOMER = "customer"
-ACTION_CONTACT = "contact"
-ACTION_PURPOSE = "purpose"
-ACTION_KIND = "kind"
-ACTION_SHARE = "share"
-ACTION_DELETE = "delete"
-ACTIONS = (ACTION_CUSTOMER, ACTION_CONTACT, ACTION_PURPOSE, ACTION_KIND, ACTION_SHARE, ACTION_DELETE)
+#: 本场信息那几行的字与「点不点得了」挪到 `bll/brain/meeting_view.py`（2026-10-26：网页版摆同一套），这里转引
+from bll.brain.meeting_view import (  # noqa: E402,F401
+    ACTION_CONTACT,
+    ACTION_CUSTOMER,
+    ACTION_DELETE,
+    ACTION_KIND,
+    ACTION_PURPOSE,
+    ACTION_SHARE,
+    ACTIONS,
+    INFO_DELETE_TEXT as DELETE_TEXT,
+    INFO_TITLE as TITLE,
+    info_rows,
+    share_block_reason,
+)
 
 
 def _get(m: Any, key: str, default: Any = None) -> Any:
@@ -59,16 +62,6 @@ def _get(m: Any, key: str, default: Any = None) -> Any:
 
 def _s(v: Any) -> str:
     return str(v).strip() if isinstance(v, str) else ""
-
-
-def share_block_reason(state: Any) -> str:
-    """共享键为什么点不了；点得了返回空串。只当结果的原因说，不接下一步（铁律 12）。"""
-    st = _s(state)
-    if st == "local":
-        return "这场录音只在录音的手机上，还没上传，共享不了"
-    if not present.share_action_label(st):
-        return "服务器没说这场存放在哪，改不了共享"
-    return ""
 
 
 class VisitInfoDialog(QDialog):
@@ -92,27 +85,11 @@ class VisitInfoDialog(QDialog):
         head.setObjectName("visitInfoTitle")
         v.addWidget(head)
 
-        m = meeting
-        has_customer = isinstance(_get(m, "customer_id"), int)
-        customer = present.plain(present.customer_name_for(m)) if has_customer else "未关联"
-        contact_name = present.plain(_get(m, "contact_name"))
-        cid = _get(m, "contact_id")
-        contact = contact_name or (f"#{cid}" if isinstance(cid, int) else "未指定")
-        purpose = present.plain(_get(m, "visit_purpose")) or "未标注"
-        kind = present.kind_label(_get(m, "conversation_kind"))
-        share_state = _get(m, "share_state")
-
         grid = QGridLayout()
         grid.setHorizontalSpacing(T.px(14))
         grid.setVerticalSpacing(T.px(10))
-        # 最后一格：这一行的键灰不灰（灰着不说为什么，铁律 12）
-        rows = [
-            (ACTION_CUSTOMER, "客户", customer, "更换" if has_customer else "关联", False),
-            (ACTION_CONTACT, "联系人", contact, "指定" if contact == "未指定" else "更换",
-             not has_customer),
-            (ACTION_PURPOSE, "目的", purpose, "标注" if purpose == "未标注" else "修改", False),
-            (ACTION_KIND, "对话性质", kind, "修改", False),
-        ]
+        # 每一行 (动作, 名字, 值, 键上的字, 灰不灰)：判据在 `meeting_view.info_rows`（灰着不说为什么，铁律 12）
+        *rows, share_row = info_rows(meeting)
         r = 0
         for action, label, value, btn_text, blocked in rows:
             self._add_row(grid, r, action, label, value, btn_text, blocked)
@@ -123,9 +100,7 @@ class VisitInfoDialog(QDialog):
         line.setFrameShape(QFrame.Shape.HLine)
         line.setFixedHeight(1)
         grid.addWidget(line, r, 0, 1, 3)
-        share_text = present.share_action_label(share_state) or "共享给运营"
-        self._add_row(grid, r + 1, ACTION_SHARE, "存放", present.share_state_label(share_state),
-                      share_text, bool(share_block_reason(share_state)))
+        self._add_row(grid, r + 1, *share_row)
         v.addLayout(grid)
 
         del_row = QHBoxLayout()

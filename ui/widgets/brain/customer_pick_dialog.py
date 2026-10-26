@@ -44,23 +44,12 @@ from ui.widgets.tips import bare_placeholder
 _ROLE_CUSTOMER = Qt.ItemDataRole.UserRole + 1
 
 SEARCH_PLACEHOLDER = "搜索"
-LOADING_TEXT = "正在从明言大脑找客户……"
-#: 一家都没有：只说事实（2026-09-28 铁律 12，原先还接「可以先到「客户」页新建」）
-NO_CUSTOMERS_TEXT = "没有你名下的客户。"
-PREFIX_FAILED = "客户没取回来："
-
-
-def _no_match(q: str) -> str:
-    return f"没有找到和「{q}」匹配的客户。"
-
-
-def _row_text(c: Any) -> str:
-    """一行：客户名 + 卡片上那几行。全部过 `plain()`（客户名是人填的，可能带 emoji / Markdown，R3#5）。"""
-    from bll.brain.present import customer_card_lines, plain
-
-    name = plain(getattr(c, "name", None)) or "未命名客户"
-    lines = customer_card_lines(c)
-    return name + (f"　{'　'.join(lines)}" if lines else "")
+#: 挑客户那几句与一行的写法挪到 `bll/brain/meeting_view.py`（2026-10-26：网页版挑客户的小窗同一套），这里转引
+from bll.brain.meeting_view import PICK_FAILED as PREFIX_FAILED  # noqa: E402,F401
+from bll.brain.meeting_view import PICK_LOADING as LOADING_TEXT  # noqa: E402,F401
+from bll.brain.meeting_view import PICK_NO_CUSTOMERS as NO_CUSTOMERS_TEXT  # noqa: E402,F401
+from bll.brain.meeting_view import pick_no_match as _no_match  # noqa: E402,F401
+from bll.brain.meeting_view import pick_row_text as _row_text  # noqa: E402,F401
 
 
 class CustomerPickDialog(QDialog):

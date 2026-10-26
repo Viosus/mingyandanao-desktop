@@ -125,7 +125,6 @@
 from __future__ import annotations
 
 import dataclasses
-import re
 import sys
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -154,7 +153,7 @@ from activity.brain_tasks import (
 )
 from bll import errtext
 from bll.brain import present
-from bll.brain.drafts import NAME_REQUIRED, CustomerDraft, bank_info_of
+from bll.brain.drafts import NAME_REQUIRED, CustomerDraft
 from bll.brain.errors import BrainError
 from bll.widgets.card_text import CardItem
 from bll.widgets.theme import T
@@ -170,11 +169,6 @@ from ui.widgets.table_menu import install_card_menu
 from ui.widgets.tips import bare_placeholder, data_tip
 
 # ── 页面上的字（测试与排查共用一份） ─────────────────────────────────────────
-#: 搜索框的占位只写名字（2026-09-28 铁律 12：原先列出搜哪几样）
-SEARCH_PLACEHOLDER = "搜索"
-NEW_TEXT = "新建客户"
-#: 两颗只有图标的键：悬停与读屏名都是这几个字（铁律 12：不接「：一句说明」，灰着也不换）
-REFRESH_LABEL = "刷新"
 #: 「双端同步」图标键（2026-09-25 拍板「客户列表从明言大脑同步进本机表」；2026-10-03 改双向）
 SYNC_LABEL = "双端同步"
 SYNC_READING = "正在读两边的客户"
@@ -198,112 +192,96 @@ SYNC_QUIT_TEXT = "正在双端同步客户，还没做完。"
 SYNC_DB_OPEN_FAILED = "本机数据库打不开，这一次没同步。"
 #: 写本机客户表时出错（一批一提交：出错之前那几批已经写进去了，别说成「一个都没存」）
 SYNC_DB_FAILED = "本机客户表写到一半出错了：出错之前那几批已经写进本机，后面的没同步。"
-LIST_LOADING = "正在从明言大脑取客户……"
-LIST_FAILED = "客户列表没取回来："
-MORE_FAILED = "下一页没取回来："
-MORE_BUSY = "正在取下一页……"
-#: 一家都没有：只说事实（铁律 12；原先接「点「新建客户」录入第一家……」）。管理员看得到全部销售的
-NO_CUSTOMERS_SALES = "没有你名下的客户。"
-NO_CUSTOMERS_ADMIN = "没有客户。"
-UNNAMED = "未命名客户"
-
-BACK_TEXT = "返回客户列表"
-FIND_ORDERS_TEXT = "在资源里找这家的合同"
-DELETE_MENU_TEXT = "删除客户…"
-SAVE_TEXT = "保存"
-DELETE_TEXT = "删除客户"
-NEW_TITLE = "新建客户"
-DETAIL_LOADING = "正在从明言大脑取这家客户……"
-DETAIL_FAILED = "这家客户没取回来："
-SAVING = "正在把改动存进明言大脑……"
-SAVE_FAILED = "没存上："
-DELETING = "正在从明言大脑删除……"
-DELETE_FAILED = "没删掉："
-NOTHING_TO_SAVE = "没有改动，不用保存。"
-ALREADY_SAME = "服务器上那一份已经和你改的一样了，不用再存。"
-RELOADED_TEXT = "已换成服务器上最新的一份（在别处改过的那一版），你刚才的改动没有保存。"
-#: 正在写时键都灰着（不说为什么，铁律 12）；编辑区整块置灰时记下的原因（`CustomerEditor.disabled_reason`）
-WRITING_REASON = "正在保存或删除"
-#: 正在写时双击 / 菜单「打开」了一张卡片：结果 + 原因
-BUSY_OPEN = "没打开：正在保存或删除。"
+#: 页面上的字、保存时先重读 / 冲突 / 不确定存上没有那几道判据挪到 `bll/brain/customer_flow.py`
+#: （2026-10-26：网页版客户页说同一套、判同一套），这里转引；改一句两边一起变
+from bll.brain.customer_flow import (  # noqa: E402,F401
+    ALREADY_SAME,
+    BACK_TEXT,
+    BUSY_OPEN,
+    CHECK_FAILED,
+    CONFLICT_BODY,
+    CONFLICT_DECIDE_ACTION,
+    CONFLICT_DEFERRED,
+    CONFLICT_TITLE,
+    CREATED_SLACK_S as _CREATED_SLACK_S,
+    DELETE_FAILED,
+    DELETE_MENU_TEXT,
+    DELETE_TEXT,
+    DELETE_TITLE,
+    DELETING,
+    DETAIL_FAILED,
+    DETAIL_LOADING,
+    DISCARD_TITLE,
+    FIND_ORDERS_TEXT,
+    FOUND_SAVE_TEXT,
+    LANDED_THEN_EDITED,
+    LIST_FAILED,
+    LIST_LOADING,
+    LOCKED_DETAIL,
+    LOCKED_LIST,
+    MORE_BUSY,
+    MORE_FAILED,
+    NEW_TEXT,
+    NEW_TITLE,
+    NO_CUSTOMERS_ADMIN,
+    NO_CUSTOMERS_SALES,
+    NO_ID_OPEN,
+    NOTHING_TO_SAVE,
+    OFFER_ACTION,
+    PHONE_CHECK_FAILED,
+    REFRESH_LABEL,
+    RELOADED_TEXT,
+    REREAD_ACTION,
+    REREAD_FAILED,
+    REREADING,
+    SAVE_FAILED,
+    SAVE_TEXT,
+    SAVING,
+    SEARCH_PLACEHOLDER,
+    UNDECIDED_SAVE_TEXT,
+    UNNAMED,
+    UNSURE_ACTION,
+    UNSURE_SAVE_LEAD,
+    UPDATE_NOT_SAVED,
+    UPDATE_NOT_SAVED_CHANGED,
+    WRITING_REASON,
+    _UNSURE_CAUSE,
+    already_saved_text,
+    as_id,
+    card_parts,
+    checking_text,
+    create_job,
+    create_unsure_text,
+    created_message,
+    created_slack_s,
+    created_verdict,
+    delete_body,
+    delete_failed_text,
+    deleted_text,
+    discard_body,
+    empty_list_text,
+    empty_query_text,
+    find_created,
+    is_unsure,
+    locked_reason,
+    new_request_text,
+    overwrite_patch,
+    phone_notes,
+    recheck_verdict,
+    saved_text,
+    unsure_cause,
+    update_job,
+    update_unsure_text,
+)
 #: 回给 AI 的那句（`apply_params` 的返回，不上屏）
 NEW_OPENED = "已打开新建客户，填好后点「保存」就存进明言大脑（手机端也看得到）。"
-NO_ID_OPEN = "这家客户没有编号（服务器没给），打不开。"
-
-#: 本机身份失效（离线太久、令牌过期……）时编辑区与列表上说的开头，后面接原因。
-#: 「改动还留在这里」是事实（草稿没丢）；原先接的「重新登录同一个账号后接着改」是下一步，删掉
-LOCKED_DETAIL = "暂时存不了（改动还留在这里）："
-LOCKED_LIST = "列表是上一次取的，现在刷新不了："
-
-#: 新建超时 / 断连：不确定存上没有，不给「重试」；「刷新列表」那颗键是动作（按名字把列表查一遍）
-UNSURE_ACTION = "刷新列表"
-_UNSURE_CAUSE = {"timeout": "明言大脑服务器太久没有回应", "offline": "和明言大脑服务器的连接断了"}
-#: 新建那一趟没交代清楚时，人又点了「保存」：先按名字查一次，不直接再发一次新建（C11）。
-#: 这句是查的时候转圈旁边那句的开头（原因）
-UNSURE_SAVE_LEAD = "刚才那次新建不确定存上没有，"
-#: 查过、列表里已经有了，人还点「保存」：这一下不存、说一句，再点才真的再建一家（C11，闸照旧）。
-#: 2026-10-15 起只说结果与原因，「再存就会多建一家」那半句后果删了
-FOUND_SAVE_TEXT = "没存：列表里已经有这家，多半是刚才那次存上的。"
-#: 查过、说不准（看不出是不是刚才那一次 / 匹配太多没查完），人还点「保存」：这一下不存、说一句，再点才真的
-#: 新建（第二轮核验：原先每次点保存都只是再查一遍，永远建不了）
-UNDECIDED_SAVE_TEXT = "没存：刚才查过，还是看不出刚才那次存上没有。"
-#: 「刷新列表」认「刚才建的」时，服务器建档时间最多比点保存那一刻早多少秒还算（两台机器的钟
-#: 对不齐的余量，C10）。宁可把一家早几分钟建的同名客户认成「多半刚才存上了」（最坏是人放弃了
-#: 一份本来就重复的草稿），也不把刚存上的那家认成「没存上」（那样人再存就多出一家）。
-#: 这是代码层缺省；`brain.yaml` 的 `customers.created_slack_s`（设置里有这一格时）说了算（铁律 4）
-_CREATED_SLACK_S = 600
-
-#: 保存（改已有客户）超时 / 断连：不确定存上没有，动作键是「重新读一遍」不是「重试」（C15）
-REREAD_ACTION = "重新读一遍"
-REREADING = "正在重新读一遍这家客户……"
-REREAD_FAILED = "没读回来："
-#: 重读回来的结论（结果；2026-09-28 铁律 12 起不接「可以再点「保存」」，旁边那颗「重试」就是再存一次）
-UPDATE_NOT_SAVED = "重新读了一遍：服务器上还是原来的样子，刚才没存上。"
-UPDATE_NOT_SAVED_CHANGED = "重新读了一遍：你改的那几格服务器上还不是你改的样子，刚才没存上。"
-#: 上一趟其实存上了、人之后又改了几格（第二轮核验对 C15 的延伸）：不许当成「别处改过」
-LANDED_THEN_EDITED = "重新读了一遍：刚才那次已经存上了；你之后又改的那几格还没存。"
-
-#: 草稿处理完之后，提醒接着办刚才被挡下的新建（这颗键是动作：接着办那一次新建）
-OFFER_ACTION = "去新建"
-
-CONFLICT_TITLE = "这家客户在别处改过"
-#: 确认框只留问题（2026-10-15 起不可逆那半句也删了）：两颗键是「仍然保存 / 重新载入」，重新载入就丢掉这次的改动
-CONFLICT_BODY = "用你这份联系人清单覆盖别处的改动？"
-#: 人已经切去别的页时撞上冲突：不当场弹框（C19），在编辑区写明（事实）、回到这一页再问；
-#: 「现在决定」那颗键是动作（当场问）
-CONFLICT_DEFERRED = "还没存：这家客户在别处改过。"
-CONFLICT_DECIDE_ACTION = "现在决定"
-DISCARD_TITLE = "改动还没保存"
-DELETE_TITLE = "删除客户"
 
 #: 编辑区那一列最宽多少（表单太宽反而难填；列表那一层跟首页同宽，见 `_list_max_width`）
 _EDITOR_MAX_W = 820
 
-_DIGITS_RE = re.compile(r"[0-9]+")
-
 
 def _log(msg: str) -> None:
     print(f"[customers] {msg}", file=sys.stderr, flush=True)
-
-
-def empty_query_text(q: str) -> str:
-    """搜不到：只说事实（铁律 12；原先接「换个关键词试试，或点「新建客户」建档」）。"""
-    return f"没有找到和「{present.plain(q)}」匹配的客户。"
-
-
-def delete_body(name: str) -> str:
-    """删除确认框：问题 + 对象名（2026-10-15 起「删了之后怎样」那半句也删了）。"""
-    return f"删除客户「{name}」？"
-
-
-def discard_body(name: str) -> str:
-    """放弃改动确认框：问题 + 对象名（2026-10-15 起不可逆那半句也删了）。"""
-    return f"放弃「{name}」的改动？"
-
-
-def locked_reason(why: str) -> str:
-    """本机登录失效时编辑区整块置灰记下的原因（`CustomerEditor.disabled_reason`，不上悬停）。"""
-    return f"本机的登录状态失效了：{why}"
 
 
 def _open_local_db() -> Any:
@@ -406,73 +384,6 @@ def sync_apply_job(plan: Any, choices: Any) -> Callable[..., Any]:
                 pass
 
     return job
-
-
-def unsure_cause(err: Any) -> str:
-    """超时 / 断连说成人话；认不出的说「请求没拿到回应」。"""
-    return _UNSURE_CAUSE.get(getattr(err, "kind", ""), "请求没拿到回应")
-
-
-def is_unsure(err: Any) -> bool:
-    """请求可能已经到了服务器、只是回应没到（超时 / 断连）：成没成说不准。"""
-    return getattr(err, "kind", "") in _UNSURE_CAUSE
-
-
-def create_unsure_text(cause: str) -> str:
-    """新建超时 / 断连：「不确定存上没有」是事实（防重复建档，铁律 12 下照留）；旁边那颗「刷新列表」是动作。
-    原先接「先点「刷新列表」看看有没有这家，再决定要不要重存」，是下一步，删掉。"""
-    return f"不确定存上没有：{cause}。"
-
-
-def update_unsure_text(cause: str) -> str:
-    """改已有客户超时 / 断连：同上，旁边那颗是「重新读一遍」。"""
-    return f"不确定存上没有：{cause}。"
-
-
-def as_id(value: Any) -> Optional[int]:
-    """外面交来的编号（客户、记录）→ 正整数；认得 `"12"` 这种整数字符串，别的一律 None。"""
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value if value > 0 else None
-    if isinstance(value, str) and _DIGITS_RE.fullmatch(value.strip()):
-        n = int(value.strip())
-        return n if n > 0 else None
-    return None
-
-
-def new_request_text(params: dict) -> str:
-    """一次「新建」请求说成人话：「为记录 #7 建档（「新客户甲」）」/「新建客户「X」」/「新建客户」。"""
-    name = present.plain(params.get("name"))
-    link = as_id(params.get("link_meeting_id"))
-    if link is not None:
-        return f"为记录 #{link} 建档" + (f"（「{name}」）" if name else "")
-    return f"新建客户「{name}」" if name else "新建客户"
-
-
-def overwrite_patch(draft: CustomerDraft, original: Any, fresh: Any) -> Dict[str, Any]:
-    """冲突时点了「仍然保存」要发的 PATCH：拿重读回来的那一份（fresh）重新对齐（P8a 复核 R1#3）。
-
-    - 联系人：草稿里 id 在 fresh 里已经不存在的（手机上删掉了），去掉 id、当新建发——对话框承诺的
-      是「用你这份联系人清单覆盖」，把对方删掉的人加回来正是这句话的意思；照发旧 id 服务器回 400。
-    - 标量字段：只发**人这次改过的**（对打开时那一份 `original` 的差），而且和 fresh 还不一样的；
-      人没碰过的字段，手机上改了就是改了，不拿打开时的旧值盖回去（对话框只说覆盖联系人清单）。
-    - 开户行与账号（服务器上是同一格 `bank_info`，整格替换）：按子格算，人改过的那一格用草稿的，
-      没改过的用 fresh 的（P8a 第二轮复核 C4）——只改了开户行，账号不许被打开时的旧值盖回去。
-    返回空 dict = 服务器上已经是人要的样子了，不用再发。
-    """
-    mine = draft.diff_patch(original)
-    alive = {c.id for c in (getattr(fresh, "contacts", None) or []) if c.id is not None}
-    aligned = dataclasses.replace(draft, contacts=[
-        dataclasses.replace(c, id=c.id if c.id in alive else None) for c in draft.contacts])
-    again = aligned.diff_patch(fresh)
-    out = {k: v for k, v in again.items() if k in mine and k != "bank_info"}
-    if "bank_info" in mine:
-        # 开户行与账号是同一格（C4）：人只改了其中一格，另一格用 fresh 的，不拿打开时的旧值盖回去
-        merged = draft.merged_bank_info(original, fresh)
-        if merged != bank_info_of(fresh):
-            out["bank_info"] = merged
-    return out
 
 
 def _list_max_width() -> int:
@@ -1013,11 +924,7 @@ class CustomersActivity(PageActivity):
 
     def _card_for(self, c: Any, index: int) -> CardItem:
         # 服务器来的字一律过 plain()（卡片是 QPainter 画的，emoji 与 Markdown 记号会原样画出来）
-        name = present.plain(c.name)
-        lines = tuple(x for x in (present.plain(line) for line in present.customer_card_lines(c)) if x)
-        footer = present.plain(present.last_contact_label(c.last_contact_at))
-        if self._admin:
-            footer += f" · 归属 {present.plain(c.owner_username) or present.UNKNOWN}"
+        name, lines, footer = card_parts(c, self._admin)
         # 悬停提示按字面显示（C28）：Qt 会猜提示是不是富文本，客户名里一个 `<b>` 就整条按 HTML 画
         # （管理员看得到全部销售起的名字——跨账号的界面注入），换行也塌成一行。
         # 悬停里只放这家客户的字段（数据）；原先末尾还接一句「双击打开」，2026-09-28 铁律 12 删掉
@@ -1030,12 +937,7 @@ class CustomersActivity(PageActivity):
     def _render_list(self) -> None:
         self._grid.set_items([self._card_for(c, i) for i, c in enumerate(self._items)])
         notice, offer, tone = self._take_list_notice()
-        empty = ""
-        if not self._items:
-            if self._query:
-                empty = empty_query_text(self._query)
-            else:
-                empty = NO_CUSTOMERS_ADMIN if self._admin else NO_CUSTOMERS_SALES
+        empty = empty_list_text(self._query, self._admin) if not self._items else ""
         if offer is not None or notice or empty or self._sync_waiting():
             self._say_on_list(notice + empty, offer, tone=tone)
         else:
@@ -1533,16 +1435,9 @@ class CustomersActivity(PageActivity):
                     r.recheck_phone()
                 return
             if err is not None:
-                r.set_phone_note(f"没查成这个号码登记过没有：{err.message}")
+                r.set_phone_note(f"{PHONE_CHECK_FAILED}{err.message}")
                 return
-            hits = [h for h in (result or []) if own is None or h.customer_id != own]
-            notes = []
-            for h in hits[:3]:
-                who = present.plain(h.customer_name) or (
-                    f"客户 #{h.customer_id}" if h.customer_id else "别的客户")
-                contact = present.plain(h.contact_name) or present.UNKNOWN
-                notes.append(f"这个号码已是「{who}」的联系人 {contact}")
-            r.set_phone_note("；".join(notes))
+            r.set_phone_note(phone_notes(result or [], own))
 
         self._start(job, "按电话查重", done)
 
@@ -1615,16 +1510,8 @@ class CustomersActivity(PageActivity):
         sent_name = str(payload.get("name") or "")
 
         def job(c, _cancel, _progress):
-            created = c.create_customer(payload)
-            link_err = None
-            cid = created.id
-            # 服务器没给回新客户的编号就不去关联（R2#12）：拿 None 去 PATCH 等于解除关联
-            if link is not None and isinstance(cid, int) and not isinstance(cid, bool):
-                try:
-                    c.patch_meeting(link, customer_id=cid)
-                except BrainError as exc:
-                    link_err = exc
-            return ("created", created, link_err)
+            # 服务器没给回新客户的编号就不去关联（R2#12）：判据在 `customer_flow.create_job`
+            return create_job(c, payload, link)
 
         self._run_write(job, "正在新建客户", SAVING,
                         lambda result, err, n=sent_name, t=sent_at:
@@ -1642,7 +1529,6 @@ class CustomersActivity(PageActivity):
         """
         cid = self._cid
         original = self._original
-        expected = original.updated_at if original is not None else None
         snap = draft
         # 发出去的是哪一份、对着哪一份发的：超时 / 断连时记下来，人再点保存时认得出上一趟落没落地（C15）
         self._unsure_update = None
@@ -1650,16 +1536,7 @@ class CustomersActivity(PageActivity):
                 "original": original, "note": ""}
 
         def job(c, _cancel, _progress):
-            send = dict(patch)
-            if reread and snap is not None and original is not None:
-                fresh = c.get_customer(cid)
-                if (fresh.updated_at or "") != (expected or ""):
-                    if snap.settled_on(original, fresh):
-                        return ("already", fresh, None)
-                    if "contacts" in send:
-                        return ("conflict", fresh, send)
-                send = snap.diff_patch(original, fresh=fresh)
-            return ("saved", c.update_customer(cid, send), None)
+            return update_job(c, cid, patch, draft=snap, original=original, reread=reread)
 
         self._run_write(job, "正在保存客户", SAVING,
                         lambda result, err, s=sent: self._on_saved(result, err, update=s))
@@ -1683,7 +1560,7 @@ class CustomersActivity(PageActivity):
         elif kind == "saved":
             saved = result[1]
             name = present.plain(getattr(saved, "name", "")) or self._draft_name()
-            self._finish_detail(f"已保存「{name}」。")
+            self._finish_detail(saved_text(name))
         elif kind == "already":
             self._say_already_saved(result[1])
         elif kind == "created":
@@ -1692,7 +1569,7 @@ class CustomersActivity(PageActivity):
     def _say_already_saved(self, fresh: Any) -> None:
         """重读回来的那份已经是人要改成的样子（C15）：说「已经存上了」，回列表（同一次正常的保存）。"""
         name = present.plain(getattr(fresh, "name", "")) or self._draft_name()
-        self._finish_detail(f"已经存上了「{name}」：重新读了一遍，服务器上已经是你改的样子。")
+        self._finish_detail(already_saved_text(name))
 
     def _say_update_unsure(self, err: Any, sent: Optional[dict] = None) -> None:
         """保存（改已有客户）超时 / 断连（C15）：请求可能已经到了服务器，**不说「没存上」、不给「重试」**
@@ -1755,32 +1632,27 @@ class CustomersActivity(PageActivity):
         cur = self._editor.draft()
         sent = self._unsure_update
         self._unsure_update = None                   # 读回来了：上一趟怎么样，这里都交代清楚
-        if sent is not None and sent.get("cid") == self._cid and sent.get("original") is o:
-            rebased = cur.rebase_after(sent["draft"], o, fresh)
-            if rebased is not None:
-                if not rebased.diff_patch(fresh):
-                    self._say_already_saved(fresh)
-                    return
-                self._rebase_on(fresh, rebased)
-                if then_save:
-                    self.save()
-                    return
-                self._detail_state.show_message(LANDED_THEN_EDITED, action_text=SAVE_TEXT,
-                                                on_action=self.save, tone="warn")
-                return
-        if cur.settled_on(o, fresh):
+        mine = sent is not None and sent.get("cid") == self._cid and sent.get("original") is o
+        kind, extra = recheck_verdict(cur, sent["draft"] if mine else None, o, fresh)
+        if kind == "already":
             self._say_already_saved(fresh)
             return
-        patch = cur.diff_patch(o)
-        untouched = (getattr(fresh, "updated_at", None) or "") == (o.updated_at or "")
-        if not untouched and "contacts" in patch:
-            self._on_conflict(fresh, patch)
+        if kind == "rebased":
+            self._rebase_on(fresh, extra)
+            if then_save:
+                self.save()
+                return
+            self._detail_state.show_message(LANDED_THEN_EDITED, action_text=SAVE_TEXT,
+                                            on_action=self.save, tone="warn")
+            return
+        if kind == "conflict":
+            self._on_conflict(fresh, extra)
             return
         if then_save:
             self.save()
             return
         self._detail_state.show_message(
-            UPDATE_NOT_SAVED if untouched else UPDATE_NOT_SAVED_CHANGED,
+            UPDATE_NOT_SAVED if kind == "not_saved" else UPDATE_NOT_SAVED_CHANGED,
             action_text="重试", on_action=self.save, tone="warn")
 
     def _rebase_on(self, fresh: Any, draft: CustomerDraft) -> None:
@@ -1795,15 +1667,12 @@ class CustomersActivity(PageActivity):
         name = present.plain(getattr(created, "name", "")) or self._draft_name()
         link = self._link_meeting_id
         new_id = getattr(created, "id", None)
-        # 结果 + 原因，不接「请到「会话记录」那一场……」这类下一步（2026-09-28 铁律 12）
-        if link is None:
-            self._finish_detail(f"已新建客户「{name}」。")
-        elif not isinstance(new_id, int) or isinstance(new_id, bool):
-            # 服务器没给回编号：没去关联，也不说「已关联」（R2#12）
-            self._finish_detail(f"已新建客户「{name}」，但服务器没给回这家客户的编号，没能把记录 #{link} "
-                                "关联过去。")
-        elif link_err is None:
-            notice = f"已新建客户「{name}」并把记录 #{link} 关联到这家"
+        # 结果 + 原因，不接「请到「会话记录」那一场……」这类下一步（2026-09-28 铁律 12）；
+        # 服务器没给回编号就没去关联、也不说「已关联」（R2#12）——几句都在 `customer_flow.created_message`
+        notice, linked = created_message(name, link, new_id, link_err)
+        if not linked:
+            self._finish_detail(notice)
+        else:
             if self._active:
                 # 本页还露着：跳过去，确认那句话带到「会话记录」那边说（R2#8）；这边不留一份。
                 # 跳之前不许取走被挡下的那一次新建（speak=False）：壳层切页会当场 on_leave，
@@ -1814,13 +1683,6 @@ class CustomersActivity(PageActivity):
             else:
                 # 人点完保存就切走了：不拽他过去，那句话留在客户页
                 self._finish_detail(notice + "。")
-        elif is_unsure(link_err):
-            # 关联那一趟超时 / 断连（C15）：服务器可能已经改上了，不说「没能关联过去」
-            self._finish_detail(f"已新建客户「{name}」；不确定记录 #{link} 关联上没有"
-                                f"（{unsure_cause(link_err)}）。")
-        else:
-            self._finish_detail(f"已新建客户「{name}」，但没能把记录 #{link} 关联过去："
-                                f"{link_err.message}")
 
     def _say_create_unsure(self, err: Any, sent: Optional[tuple] = None) -> None:
         """新建时超时 / 断连（R2#11）：请求可能已经到了服务器，**不给「重试」**（再发一次就多一家）；
@@ -1859,39 +1721,19 @@ class CustomersActivity(PageActivity):
             return
         name, since = u.get("name") or "", u.get("since")
         gen = self._reads_unsure.next()
-        shown = present.plain(name) or NEW_TITLE
         limit = int(self._settings.customer_page_size)
-        self._detail_state.show_loading(f"{lead}正在按「{shown}」查客户列表……")
+        self._detail_state.show_loading(checking_text(name, lead))
 
         def job(c, cancel, _progress):
-            items: List[Any] = []
-            offset = 0
-            complete = False
-            while True:
-                page = c.list_customers(q=name, limit=limit, offset=offset)
-                got = list(getattr(page, "items", None) or [])
-                total = getattr(page, "total", None)
-                items += got
-                offset += len(got)
-                if isinstance(total, int) and not isinstance(total, bool):
-                    if offset >= total:
-                        complete = True
-                        break
-                    if not got:
-                        break                       # 服务器说还有、却一行都不给：没查完
-                elif len(got) < limit:
-                    complete = True
-                    break
-                if cancel():
-                    break
-            return items, complete, str(getattr(c, "username", "") or "")
+            # 翻页查完（服务器按最近联系倒序，刚建的那家必然排在最后）：`customer_flow.find_created`
+            return find_created(c, name, limit, cancel)
 
         def done(result, err, g=gen, nm=name, t=since):
             if not self._reads_unsure.is_current(g) or self._unsure_create is None:
                 return
             if err is not None:
                 self._detail_state.show_error(err, retry=lambda: self._check_created(),
-                                              prefix="列表没查成：")
+                                              prefix=CHECK_FAILED)
                 return
             items, complete, user = result
             self._on_created_checked(nm, t, items, complete, user)
@@ -1900,76 +1742,26 @@ class CustomersActivity(PageActivity):
 
     def _on_created_checked(self, name: str, since: Any, items: list, complete: bool,
                             user: str) -> None:
-        """「刷新列表」查回来之后下结论（C10）。说法与结论一致：查清了才清掉 `_unsure_create`。"""
-        from datetime import timedelta
-
-        shown = present.plain(name) or NEW_TITLE
+        """「刷新列表」查回来之后下结论（C10，判据在 `customer_flow.created_verdict`）。说法与结论一致：
+        查清了才清掉 `_unsure_create`。几句结论只说查到了什么、存上没有，不接下一步（2026-09-28 铁律 12）；
+        查过再点「保存」先停一次、再点才新建那道闸照旧（`save`）。"""
         me = user or (self._account[1] if self._account else "")
-        same = [c for c in items if str(c.name or "").strip() == name]
-        # 自己名下的（服务器没给归属的也算——判不出来就别排除）
-        mine = [c for c in same if not me or not c.owner_username or c.owner_username == me]
-        floor = since - timedelta(seconds=self._created_slack_s()) if since is not None else None
-        recent, unknown, older = [], [], []
-        for c in mine:
-            ts = present.parse_ts(c.created_at)
-            if ts is None or floor is None:
-                unknown.append(c)
-            elif ts >= floor:
-                recent.append(c)
-            else:
-                older.append(c)
+        verdict = created_verdict(name, since, items, complete, me, slack_s=self._created_slack_s(),
+                                  link_meeting_id=self._link_meeting_id)
         u = self._unsure_create
-        if recent:
-            when = present.when_label(max(recent, key=lambda c: present.parse_ts(c.created_at)).created_at)
-        # 几句结论只说查到了什么、存上没有；原先接的「确认是这家就点「返回客户列表」……」「先在列表里
-        # 看一眼……」「可以再点「保存」」是下一步，2026-09-28 铁律 12 删掉；「再存会多建一家」那半句后果
-        # 2026-10-15 删掉（闸——查过再点先停一次、再点才新建——照旧）
-        if recent:
-            when = present.when_label(max(recent, key=lambda c: present.parse_ts(c.created_at)).created_at)
-            msg = (f"列表里已经有 {len(recent)} 家叫「{shown}」、{when} 刚建的客户，"
-                   "多半就是刚才那一次，已经存上了。")
-            if self._link_meeting_id is not None:
-                msg += f"记录 #{self._link_meeting_id} 还没关联。"
-            u.update(state="found", note=msg, act=False)
-            self._say_unsure_note()
-            return
-        # 说不准的两种：记成「查过、说不准」——再点保存先提醒一次、再点才新建，不再每次都去查
-        # （第二轮核验：原先停在「不确定」，每次点保存都只是再查一遍，永远建不了）
-        if unknown:
-            u.update(state="undecided",
-                     note=(f"列表里有 {len(unknown)} 家叫「{shown}」的客户，但服务器没给建档时间，"
-                           "看不出是不是刚才那一次。"), act=True)
-            self._say_unsure_note()
-            return
-        if not complete:
-            u.update(state="undecided",
-                     note=(f"和「{shown}」匹配的客户太多，只查了 {len(items)} 家，没能确认刚才存上没有。"),
-                     act=True)
+        if verdict.state:
+            # 已经有了 / 说不准：记下来——再点保存先提醒一次、再点才新建，不再每次都去查
+            u.update(state=verdict.state, note=verdict.note, act=verdict.act)
             self._say_unsure_note()
             return
         # 查完了、没有刚才那一次：确定没存上，标志清掉（再点保存就照常新建）
         self._unsure_create = None
-        if same:
-            parts = []
-            if older:
-                last = max(older, key=lambda c: present.parse_ts(c.created_at))
-                parts.append(f"最近的一家是 {present.when_label(last.created_at)} 建的")
-            if len(same) > len(mine):
-                parts.append(f"{len(same) - len(mine)} 家不在你名下")
-            self._detail_state.show_message(
-                f"列表里叫「{shown}」的 {len(same)} 家都不是刚才建的（{'，'.join(parts)}），"
-                "刚才没存上。", tone="warn")
-        else:
-            self._detail_state.show_message(
-                f"列表里没有叫「{shown}」的客户，刚才没存上。")
+        self._detail_state.show_message(verdict.note, tone=verdict.tone)
 
     def _created_slack_s(self) -> int:
         """认「刚才建的」的余量（秒）：设置里有 `created_slack_s` 这一格就用它（铁律 4），没有（这一格
         还没加进 `bll/brain/settings.py` / 升级上来的机器读不到新增的配置段）用代码层缺省。"""
-        raw = getattr(self._settings, "created_slack_s", None)
-        if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
-            return raw
-        return _CREATED_SLACK_S
+        return created_slack_s(self._settings)
 
     def _on_conflict(self, fresh: Any, patch: dict) -> None:
         """重读发现服务器上那份在别处改过：问人「仍然保存 / 重新载入」。
@@ -2061,10 +1853,9 @@ class CustomersActivity(PageActivity):
                 else:
                     # 从列表上删、人已经切走了（C16）：说给藏着的列表听，回来一重取就被清空了；
                     # 攒着，下次本页露着、列表摆出来时说。没带原因就只说没删掉（不接「请稍后再试」）
-                    msg = str(getattr(err, "message", "") or "").strip()
-                    self._hold_notice(f"没删掉「{nm}」：{msg}" if msg else f"没删掉「{nm}」。", warn=True)
+                    self._hold_notice(delete_failed_text(nm, getattr(err, "message", "")), warn=True)
                 return
-            notice = f"已删除「{nm}」。"
+            notice = deleted_text(nm)
             if fd and self._editing and self._cid == cid:
                 self._finish_detail(notice)
             else:

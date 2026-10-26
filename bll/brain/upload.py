@@ -212,16 +212,26 @@ def precheck_reason(path: Any, *, max_bytes: Optional[int]) -> str:
         size = p.stat().st_size
     except OSError:
         return FILE_READ_MSG
-    if size <= 0:
-        return FILE_EMPTY_MSG
-    if isinstance(max_bytes, int) and not isinstance(max_bytes, bool) and 0 < max_bytes < size:
-        return too_large_msg(size, max_bytes)
+    early = precheck_head(size, None, max_bytes=max_bytes)
+    if early:
+        return early
     try:
         with open(p, "rb") as fh:
             head = fh.read(SNIFF_BYTES)
     except OSError:
         return FILE_READ_MSG
-    if sniff_container(head) is None:
+    return precheck_head(size, head, max_bytes=max_bytes)
+
+
+def precheck_head(size: int, head: Optional[bytes], *, max_bytes: Optional[int]) -> str:
+    """预检的后半截（大小与文件头），`precheck_reason` 与网页版共用：网页版在浏览器把文件交上来之前先拿
+    大小与开头 16 字节问一次，超限、认不出格式的不必先传一遍。顺序同 `precheck_reason`：0 字节 → 超限 → 文件头。
+    `head` 为 None = 还没读文件头（只看大小）。"""
+    if size <= 0:
+        return FILE_EMPTY_MSG
+    if isinstance(max_bytes, int) and not isinstance(max_bytes, bool) and 0 < max_bytes < size:
+        return too_large_msg(size, max_bytes)
+    if head is not None and sniff_container(head) is None:
         return UNKNOWN_FORMAT_MSG
     return ""
 

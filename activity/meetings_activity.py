@@ -299,94 +299,124 @@ from ui.widgets.tips import bare_placeholder, data_tip
 
 # ── 页面上的字 ────────────────────────────────────────────────────────────
 
+#: 结果句、上传 / 重新生成的几道闸挪到 `bll/brain/meeting_flow.py`（2026-10-26：网页版会话记录页说同一套、判同一套），
+#: 这里转引；改一句两边一起变。下面留着的是只有电脑版才有的那几样（身份失效、换账号、轮询、状态条的记号）
+from bll.brain.meeting_flow import (  # noqa: E402,F401
+    ATTACHMENT_BUSY,
+    AUDIO_BUSY,
+    BACK_TEXT,
+    BACK_TO_TEAM,
+    CONTACTS_BUSY,
+    CONTACT_PROMPT,
+    DELETED_TEXT,
+    DELETE_CONFIRM_BODY,
+    DELETE_CONFIRM_OK,
+    DELETE_CONFIRM_TITLE,
+    DETAIL_GONE_TEXT,
+    FINISH_BLOCKED,
+    FINISH_CONFIRM_BODY,
+    FINISH_CONFIRM_OK,
+    FINISH_CONFIRM_TITLE,
+    FINISH_DONE,
+    FINISH_NO_AUDIO_TEXT,
+    KIND_CLEAR_LABEL,
+    KIND_PROMPT,
+    LIST_FAILED,
+    LIST_LOADING,
+    MENU_COPY,
+    MENU_DELETE,
+    MENU_LINK,
+    MENU_VIEW,
+    MINUTES_COPIED_TEXT,
+    MINUTES_NOT_READY_TEXT,
+    MORE_FAILED,
+    NO_CONTACTS_TEXT,
+    NO_MATCH_TEXT,
+    NO_MEETINGS_TEXT,
+    PURPOSE_PROMPT,
+    RERUN_BLOCKED,
+    RERUN_BUSY,
+    RERUN_CHECKING,
+    RERUN_CHECK_FAILED,
+    RERUN_CONFIRM_BODY,
+    RERUN_CONFIRM_OK,
+    RERUN_CONFIRM_TITLE,
+    RERUN_DONE,
+    RERUN_FAILED_PREFIX,
+    RERUN_HOLD_MIN_S,
+    RERUN_LEFT,
+    RERUN_MAYBE_RUNNING,
+    RERUN_NOTE_NOT_READY,
+    RERUN_NO_TRANSCRIPT,
+    RERUN_OTHER_UNSURE,
+    RERUN_UNSURE,
+    RERUN_WAIT_SAVE,
+    SCOPE_MINE,
+    SCOPE_TEAM,
+    SHARED_TEXT,
+    STALE_FAILED,
+    TEAM_COPIED,
+    TEAM_COPY_EMPTY,
+    TEAM_DETAIL_FAILED,
+    TEAM_EMPTY,
+    TEAM_FAILED,
+    TEAM_LOADING,
+    TEAM_MORE_FAILED,
+    TEAM_NOT_ADMIN,
+    TEAM_NO_MATCH,
+    UPLOAD_BUSY,
+    UPLOAD_CANT_PREFIX,
+    UPLOAD_DONE,
+    UPLOAD_FAILED_PREFIX,
+    UPLOAD_KEPT_PREFIX,
+    UPLOAD_KEPT_UNSURE_PREFIX,
+    UPLOAD_KIND_OPTIONS,
+    UPLOAD_KIND_PROMPT,
+    UPLOAD_KIND_TITLE,
+    UPLOAD_LABEL,
+    UPLOAD_NO_FILE,
+    UPLOAD_NO_KIND,
+    UPLOAD_ONE_AT_A_TIME,
+    UPLOAD_PICK_TITLE,
+    UPLOAD_QUIT_TEXT,
+    UPLOAD_STARTED,
+    UPLOAD_STOPPED_PREFIX,
+    UPLOAD_STOPPING,
+    UPLOAD_STOPPING_QUIT_TEXT,
+    UPLOAD_STOP_ACTION,
+    UPLOAD_UNSURE_PREFIX,
+    rerun_hold_s as _flow_rerun_hold_s,
+    rerun_maybe_ran as _rerun_maybe_ran,
+    contact_options,
+    filter_empty,
+    filter_note,
+    finish_block_reason,
+    finish_needs_confirm,
+    rerun_block_reason,
+    rerun_quit_note,
+    rerun_result,
+    upload_failed_lead as _upload_failed_lead,
+    upload_kind_note as _upload_kind_note,
+)
+
 #: 搜索框的占位只写名字（「我的」「团队共享」两边同一个；原先列出搜哪几样，2026-09-28 铁律 12 删）
 SEARCH_PLACEHOLDER = "搜索"
 #: 人在搜索框里连着敲字时，停这么久没再敲才重摆列表（毫秒；2026-10-04）。是手感上的节拍，不是业务限值
 SEARCH_PAUSE_MS = 250
-LIST_LOADING = "正在从明言大脑取会话记录……"
-LIST_FAILED = "会话记录没取回来："
-STALE_FAILED = "刷新没成功（下面是上一次取回来的）："
-#: 一场都没有：只说事实（原先接「在手机上录音……整理好就会出现在这里」）
-NO_MEETINGS_TEXT = "没有你录的记录。"
-NO_MATCH_TEXT = "没有符合筛选条件的记录。"
-BACK_TEXT = "返回会话记录"
-#: 确认框只留问题（铁律 12；2026-10-15 不可逆那半句也删了）
-DELETE_CONFIRM_TITLE = "删掉这场录音？"
-DELETE_CONFIRM_BODY = "删掉这场录音？"
-DELETED_TEXT = "已删除这场录音。"
-PURPOSE_PROMPT = "这次是去做什么的？"
-KIND_PROMPT = "这场对话是什么性质？"
-#: 性质窗「清除」那颗键：只是名字（铁律 12）。`present.KIND_CLEAR_TEXT` 带着括号说明，不再上屏；
-#: 点了之后那句结果只说「对话性质已清除。」（2026-10-15：不说 AI 怎么干的活）
-KIND_CLEAR_LABEL = "清除"
-CONTACT_PROMPT = "这场在和谁说？"
-NO_CONTACTS_TEXT = "这个客户没有联系人。"
-FINISH_DONE = "已提交生成复盘。"
-#: 「生成复盘」前那一问（C3）：录音超时已停的场，块可能还在手机上没传完；一生成，服务器就不再收这一场的
-#: 录音了，手机上剩下的块永远传不上来。电脑版看不见手机上还有没有块，只能问一句（2026-10-15 只留问题，
-#: 不可逆那半句删了；闸——录音超时已停的场先问——一道没动）
-FINISH_CONFIRM_TITLE = "现在就生成复盘？"
-FINISH_CONFIRM_BODY = "现在就生成复盘？"
-FINISH_CONFIRM_OK = "仍然生成"
-#: 能在这里生成复盘的两种（`finish` 的闸）：导入的场（从这台电脑传的、手机上导入的文件与通话录音都算）
-#: 录音传上云端之后还停在「录音中」也能点——那是传完了没提交，不是「中途断了」（复核 #119，同 #8 的口径）。
-#: 别的场点到（AI 那条路）只说结果，不再把能生成的几种条件念一遍（铁律 12）
-FINISH_BLOCKED = "这一场现在生成不了复盘。"
-#: 云端没有录音、生成不了（原因；原先接「在手机上补传」「删掉重传」那几种下一步）
-FINISH_NO_AUDIO_TEXT = "云端还没有这场的录音，生成不了复盘。"
-DELETE_CONFIRM_OK = "删除"
-#: 开着的那一场读回来「记录不存在」（C25）
-DETAIL_GONE_TEXT = "这一场已经不在了。"
-AUDIO_BUSY = "正在下载录音……"
-ATTACHMENT_BUSY = "正在下载资料……"
-#: 「加载更多」没取回来那句的开头（再点一次时按它摘掉，复核 #208）
-MORE_FAILED = "更早的记录没取回来："
-#: 共享成功 / 撤回那句（结果）。原先那句后半句「运营与管理员在「团队共享」里看得到这一场」
-#: 是说明，不上屏（铁律 12）
-SHARED_TEXT = "已共享给运营。"
-#: 纪要：还没有 / 复制成了（手机端原文「复盘生成后才能导出纪要」「纪要已复制，粘贴到微信即可发出」
-#: 带着说明，不上屏）
-MINUTES_NOT_READY_TEXT = "复盘还没生成，没有纪要。"
-MINUTES_COPIED_TEXT = "纪要已复制。"
 #: 本机身份失效时状态条的开头（后面接 `current_session` 给的原因）
 #: 「下面仍是之前取回来的，没有清掉」是事实（数据还在）；原先接的「重新登录后接着刷新」是下一步，删掉
 IDENTITY_LOST_PREFIX = "本机的登录状态失效了（下面仍是之前取回来的，没有清掉）："
 #: 同上，但手上本来就什么都没取到（不说「下面仍是之前取回来的」——下面什么都没有）
 IDENTITY_LOST_BARE = "本机的登录状态失效了："
 _IDENTITY_PREFIXES = (IDENTITY_LOST_PREFIX, IDENTITY_LOST_BARE)
-CONTACTS_BUSY = "正在取这家客户的联系人……"
 
 # ── 上传录音（2026-09-27 第二轮 S7）──
-#: 标题行那颗图标键的名字：悬停与读屏名都是这四个字（铁律 12：不接「：一句说明」，传着也不换）
-UPLOAD_LABEL = "上传录音"
-UPLOAD_CANT_PREFIX = "上传不了录音："
-UPLOAD_NO_FILE = "没有选录音文件，没上传。"
-UPLOAD_NO_KIND = "没选录音类型，没上传。"
-UPLOAD_ONE_AT_A_TIME = "已有一段录音在上传。"
-UPLOAD_BUSY = "正在上传录音……"
-UPLOAD_STOPPING = "正在停止上传……"
-UPLOAD_STOP_ACTION = "停止"
-UPLOAD_PICK_TITLE = "选一段录音文件"
-UPLOAD_KIND_TITLE = "录音类型"
-UPLOAD_KIND_PROMPT = "这段录音是："
-UPLOAD_KIND_OPTIONS = (("in_person", "当面谈话"), ("phone", "电话录音"))
-UPLOAD_DONE = "录音已上传并提交生成复盘。"
 #: 传完的时候本机登录已经失效（复核 #126）：这句接在身份失效那句前面。原先两句差在「本页会自动刷新」
 #: （轮询停着时那是假话）；那半句是说明，2026-09-28 铁律 12 删掉之后两句一样
 UPLOAD_DONE_LOGGED_OUT = UPLOAD_DONE
-UPLOAD_FAILED_PREFIX = "录音没传成："
-#: 上传没成那句的开头按服务器上那场的下落挑（`_upload_failed_lead`，2026-09-27 四次复核 fresh-eyes）：录音已经在服务器上、
-#: 只是提交生成复盘那一下没成（`cleanup == "kept"`）时说「没传成」是假话——人照着把文件再传一遍，服务器上就是两场同样的
-#: 录音、转写与复盘各跑两遍。提交那一下可能已经到了（`maybe_sent`）时连「没成」也说不准
-UPLOAD_KEPT_PREFIX = "录音提交生成复盘没成："
-UPLOAD_KEPT_UNSURE_PREFIX = "录音提交生成复盘成没成说不准："
-#: 上传失败、重读那一场也没成（`unsure`）：录音到没到服务器说不准，同样不说「没传成」
-UPLOAD_UNSURE_PREFIX = "录音传没传上去说不准："
 #: 登录失效时点「上传录音」回的那句「上传不了」的记号（状态条 message 的 tag 格）：同一个人登录回来就摘掉——
 #: 那时它已经是假话了（四次复核 F3 / #204 (b)：原先只有列表空着、那次取数不安静时才摘）
 _CANT_UPLOAD_TAG = "cant_upload"
-UPLOAD_STOPPED_PREFIX = "已停止上传。"
-UPLOAD_STARTED = "已开始上传录音"
 #: `apply_params({"focus": "upload"})`：选文件窗排到事件循环下一轮再弹（复核 #215），当场回这一句
 UPLOAD_PICKER_QUEUED = "正在打开选录音文件的窗口，选好文件和录音类型就开始上传"
 #: 筛着的时候开始上传（复核 #214）：新传的那一场没挂客户、还在录音中，筛着就看不见它（「上传中」那张卡、
@@ -396,16 +426,6 @@ UPLOAD_CLEARED_FILTER = "列表先不筛了（原来是{what}）"
 #: 传着的时候那颗键不灰：再点一下把那句「正在上传」（连「停止」键）挂回眼前——别的动作结果盖掉那一句之后，
 #: 这是找回「停止」的路。按了「停止」、那一趟还在收尾（删那场记录）时再点回这一句（复核 #129）
 UPLOAD_WAIT_STOPPING = "上一段录音正在停止上传。"
-#: 上传在跑时退出，确认框说的那句（`BrainTask.quit_note`）：它是「写请求不打断」的有意例外——
-#: 中断请求一秒上下就能让正在发的那一块停下（网络卡住时也是，客户端那边有看门狗），同一个 job 里再把空记录
-#: 删掉（`upload.CLEANUP_TIMEOUT_S` 秒）。两段加起来是「十几秒」，不写死成那一段的秒数。
-#: 「十几秒」说的是退出落在发录音那一步（最常见）；落在建场 / 提交上照普通请求等，缺省配置下可到四十秒上下，
-#: 已经发出去的提交不作废（复核 #104，见 `brain_tasks.wait_all`）——别把它当上限引用
-#: 只说正在做什么（2026-10-15：退出会怎样、要等多久那半句也删了，确认框只留问题 + 对象名）
-UPLOAD_QUIT_TEXT = "正在上传录音，还没传完。"
-#: 按了「停止」之后换上的那一句（`cancel_upload` 换进 `task.quit_note`，复核 #107 / #129）：这时它已经在停、
-#: 在删那场记录，再说「还没传完」就是假话
-UPLOAD_STOPPING_QUIT_TEXT = "正在停止上传录音。"
 #: 进页参数带着 `focus: "upload"`：上传的是自己的记录，不先切到团队共享 / 不先打开那一场（切过去马上又被切回来）
 UPLOAD_SKIPS_TEAM = "上传录音要回「我的」，没切到团队共享"
 UPLOAD_SKIPS_OPEN = "上传录音要回「我的」列表，没打开记录 #{mid}"
@@ -421,79 +441,23 @@ TEAM_SKIPS_FOR_OPEN = "记录 #{mid} 在「我的」那边打开，没切到团�
 # ── 重新生成复盘（2026-09-27 第二轮 S7）──
 
 
-def rerun_quit_note() -> str:
-    """重新生成复盘在跑时退出，确认框说的那句。它不看中断标志（一次同步请求，最多等 `timeout.rerun_s` 秒），
-    退出会等它做完。2026-10-15 用户：界面上不留提醒——只说正在做什么，退出会怎样、要等多久那半句删了。"""
-    return "正在重新生成复盘，还没做完。"
-
-
-#: 「不确定成没成」之后按住的下限（秒，**从发出去那一刻算**，2026-09-27 复核 #128）。服务器同步跑九次上下的
-#: 模型调用，一般一两分钟；nginx 300 秒切断之后服务器照样跑完、提交。360 = 缺省 `timeout.rerun_s` 180 秒等满、
-#: 再按住同样长的一段（与原先的缺省行为一样）；`rerun_s` 被调短（比如 60）时按住不跟着缩到几十秒
-RERUN_HOLD_MIN_S = 360.0
-
-
 def _rerun_hold_s() -> float:
-    """重新生成「不确定成没成」之后，这一场的那颗键按住多少秒，**从发出去那一刻算**：
-    `max(RERUN_HOLD_MIN_S, 2 × timeout.rerun_s)`——客户端等满 `rerun_s`、服务器那边再给同样长的一段，
-    又不短于下限（现读配置；读不出按下限）。"""
+    """重新生成「不确定成没成」之后按住多少秒（从发出去那一刻算）：判据在 `meeting_flow.rerun_hold_s`，
+    配置照本页的 `_settings()` 现读（读不出按下限——读不出也要按住，不能因此放开盲重试）。"""
     try:
-        return max(RERUN_HOLD_MIN_S, 2.0 * float(_settings().rerun_s))
-    except Exception as exc:  # noqa: BLE001 - 读不出配置也要按住，不能因此放开盲重试
+        settings = _settings()
+    except Exception as exc:  # noqa: BLE001 - 见上
         _log(f"读重新生成的超时设置出错：{type(exc).__name__}")
         return RERUN_HOLD_MIN_S
+    return _flow_rerun_hold_s(settings)
 
 
-def _rerun_maybe_ran(err: Any) -> bool:
-    """重新生成回来的这个错说明不了「没跑」：超时、断连——**只算请求可能已经到了服务器的那种**
-    （`BrainError.maybe_sent`：读超时、连接被重置这类；连接失败、连接超时是服务器肯定什么都没收到，复核 #122）——
-    外加网关超时 504：nginx 先切断，服务器照样跑完提交（2026-09-27 复核 25 / 26 的 (b)：`timeout.rerun_s`
-    上限压到 280、低于 nginx 的 300 秒之后，只在 nginx 那一格被调低时才会撞上）。这几种一律说「不确定」、按住，
-    不说失败、不给重试；请求根本没出去的照失败说（什么都没跑，再点一次是安全的）。"""
-    if getattr(err, "status", 0) == 504:
-        return True
-    return getattr(err, "kind", "") in ("timeout", "offline") and bool(getattr(err, "maybe_sent", True))
 
 
-#: 确认框只留问题（2026-10-15：会重写 / 会重建那半句也删了）
-RERUN_CONFIRM_TITLE = "重新生成复盘？"
-RERUN_CONFIRM_BODY = "重新生成复盘？"
-RERUN_CONFIRM_OK = "重新生成"
-RERUN_BUSY = "正在重新生成复盘……"
-RERUN_DONE = "复盘已重新生成。"
-RERUN_FAILED_PREFIX = "复盘没生成成："
-#: 超时 / 断连：服务器可能还在跑（nginx 切断之后照样提交），不说失败、不给重试键。这一场的那颗键先按住几分钟
-#: （`_rerun_unsure`，闸在代码里）；这句只说事实，不再叫人「别急着再点、过几分钟刷新」（铁律 12）
-RERUN_UNSURE = "服务器太久没回应，不确定重新生成成没成，它可能还在跑。"
-#: 上一个账号那一场「不确定成没成」（换了账号之后才回来，复核 #111）：按住照样记在那个账号头上（`_hold_rerun`）
-RERUN_OTHER_UNSURE = "重新生成时服务器太久没回应，不确定成没成，它可能还在跑。"
-#: 按住的那几分钟里又点了「重新生成复盘」（不发：再发就是两轮一起跑同一场）——结果 + 原因
-RERUN_MAYBE_RUNNING = "没有重新生成：上一次重新生成服务器没回话，可能还在跑。"
-#: 失败的场点了重新生成、还在看有没有转写时人走开了：不替他接着弹确认框，也不一声不吭地丢掉
-RERUN_LEFT = "没有接着重新生成复盘：查转写的时候你离开了这一场。"
-RERUN_BLOCKED = "这一场现在重新生成不了复盘。"
-RERUN_NOTE_NOT_READY = "电脑版重新整理不了笔记。"
-#: 转写那一步就失败的场（复核 #213）：重新生成只重跑分析、不重新转写，服务器上一段转写都没有就不发。
-#: 原先还教人「先把录音下下来复制走、再删掉重传」，那是下一步，2026-09-28 铁律 12 删掉
-RERUN_NO_TRANSCRIPT = "没有重新生成：转写那一步就失败了，服务器上没有这场的转写。"
-RERUN_CHECKING = "正在看这场有没有转写……"
-RERUN_WAIT_SAVE = "没有重新生成：这场有改动还在保存。"
-RERUN_CHECK_FAILED = "没法判断能不能重新生成："
+
 
 # ── 团队共享（2026-09-27 第二轮 S7；只有运营管理账号摆出来）──
-SCOPE_MINE = "我的"
-SCOPE_TEAM = "团队共享"
-TEAM_NOT_ADMIN = "团队共享只有运营管理账号能看；这个账号不是管理员，这里只列你自己录的记录。"
-TEAM_LOADING = "正在从明言大脑取团队共享的记录……"
-TEAM_FAILED = "团队共享没取回来："
 TEAM_STALE_FAILED = STALE_FAILED
-TEAM_EMPTY = "还没有销售共享出来的记录。"
-TEAM_NO_MATCH = "没有符合关键词的共享记录。"
-TEAM_MORE_FAILED = "更早的共享记录没取回来："
-TEAM_DETAIL_FAILED = "这场共享记录没取回来："
-TEAM_COPIED = "总结已复制。"
-TEAM_COPY_EMPTY = "服务器返回的总结是空的，没有可复制的。"
-BACK_TO_TEAM = "返回团队共享"
 
 #: 这几类错重试也没用（要登录 / 没权限 / 没配地址 / 本进程断网 / 地址不在授权名单）：
 #: 轮询当场停下，写失败后也不再重取
@@ -540,21 +504,6 @@ def _result_failure(err: Any, prefix: str, mid: Optional[int]) -> tuple:
     why = str(getattr(err, "message", "") or "").strip()
     return ("error", err, prefix, None, prefix + why, "warn", mid)
 
-
-def _upload_failed_lead(err: Any) -> str:
-    """上传没成那句的开头（见 `UPLOAD_KEPT_PREFIX` 那一段）：录音已经在服务器上的（kept）说提交没成 / 说不准，
-    到没到说不准的（unsure）说说不准，其余才说「录音没传成」。换了账号那一句是「上一个账号（名字）的」接它。"""
-    if getattr(err, "cleanup", "") == "kept":
-        return UPLOAD_KEPT_UNSURE_PREFIX if getattr(err, "maybe_sent", False) else UPLOAD_KEPT_PREFIX
-    if getattr(err, "unsure", False):
-        return UPLOAD_UNSURE_PREFIX
-    return UPLOAD_FAILED_PREFIX
-
-#: 「···」菜单上的字
-MENU_VIEW = "查看"
-MENU_LINK = "关联客户…"
-MENU_COPY = "复制纪要"
-MENU_DELETE = "删除这场录音"
 
 #: 列宽上限（与首页那一列同一个量级；得到的正文区也是居中一列）
 _COLUMN_MAX = 1040
@@ -656,63 +605,9 @@ def _archive_limit_max() -> int:
     return max(1, int(ARCHIVE_LIMIT_MAX))
 
 
-def _archive_in_segments(c: Any, cid: Optional[int], want: int, cap: int) -> ArchivePage:
-    """团队共享那一边要从头整段重取、要的又比服务器一次给的多（加载更多撞上顺序变了、手上已经超过 200 场）：
-    分几段取完再拼，同「我的」那边的 `_list_in_segments`。在线程里跑、不碰控件。共享列表的键是
-    `meeting_id`（不是 `id`），按它去重；某一段没取满就停；总数取最后一段回的那个。"""
-    items: List[Any] = []
-    seen: Set[Any] = set()
-    total: Optional[int] = None
-    offset = 0
-    while offset < want:
-        n = min(cap, want - offset)
-        page = c.list_archive(customer_id=cid, limit=n, offset=offset)
-        got = list(getattr(page, "items", None) or [])
-        total = getattr(page, "total", None)
-        for m in got:
-            key = _get(m, "meeting_id")
-            if key in seen:
-                continue
-            seen.add(key)
-            items.append(m)
-        if len(got) < n:
-            break
-        offset += n
-        if total is not None and offset >= int(total):
-            break
-    return ArchivePage(items=items, total=total)
-
-
-def _list_in_segments(c: Any, cid: Optional[int], want: int, cap: int,
-                      first: Any = None) -> MeetingPage:
-    """整段重取要的比服务器一次给的多：分几段取完再拼（offset 0、cap、2cap……，C20）。
-    在线程里跑、不碰控件。两段之间服务器上可能又多了一场，下一段开头就和上一段重了——按编号去重；
-    某一段没取满（后面没有了）就停。总数取最后一段回的那个。`first`：头那一段已经取过了（安静重取
-    先取的那一次，见 `_list_head_checked`），拿来当第一段，不再取一遍。"""
-    items: List[Any] = []
-    seen: Set[Any] = set()
-    total: Optional[int] = None
-    offset = 0
-    while offset < want:
-        n = min(cap, want - offset)
-        if first is not None and offset == 0:
-            page = first
-        else:
-            page = c.list_meetings(customer_id=cid, limit=n, offset=offset)
-        got = list(getattr(page, "items", None) or [])
-        total = getattr(page, "total", None)
-        for m in got:
-            key = _get(m, "id")
-            if key in seen:
-                continue
-            seen.add(key)
-            items.append(m)
-        if len(got) < n:
-            break
-        offset += n
-        if total is not None and offset >= int(total):
-            break
-    return MeetingPage(items=items, total=total)
+#: 分段取的两个挪到 `bll/brain/meeting_flow.py`（2026-10-26：网页版加载更多也这么取），这里转引
+from bll.brain.meeting_flow import archive_in_segments as _archive_in_segments  # noqa: E402,F401
+from bll.brain.meeting_flow import list_in_segments as _list_in_segments  # noqa: E402,F401
 
 
 def _head_explains(head_ids: List[Any], total: Any, base_total: Any, known: Tuple[Any, ...],
@@ -784,12 +679,6 @@ def confirm_dialog(parent: Optional[QWidget], which: str):
     给 `tools/win7_dialog_sweep.py` 真 exec 用。"""
     title, body, ok = _CONFIRMS[which]
     return _make_confirm(parent, title, body, ok)
-
-
-def _upload_kind_note(filename: Any) -> str:
-    """选录音类型那扇窗上的一行：传的是哪个文件（对象名，不是说明；文件名过 `plain()`，路径不摆）。"""
-    name = present.plain(Path(str(filename or "")).name)
-    return f"文件：{name}" if name else ""
 
 
 def upload_kind_dialog(parent: Optional[QWidget], filename: Any = "示例录音.mp3") -> ChoiceDialog:
@@ -2005,7 +1894,7 @@ class MeetingsActivity(PageActivity):
             self._count_badge.hide()
         if self._customer_filter:
             cid, name = self._customer_filter
-            self._filter_note.setText(f"只看「{name or f'客户 #{cid}'}」")
+            self._filter_note.setText(filter_note(cid, name))
             self._filter_note.show()
             self._clear_filter.show()
         else:
@@ -2074,7 +1963,7 @@ class MeetingsActivity(PageActivity):
         if not self._items:
             if self._customer_filter:
                 cid, name = self._customer_filter
-                p.show_message(_with_notice(notice, f"「{name or f'客户 #{cid}'}」名下还没有你录的记录。"))
+                p.show_message(_with_notice(notice, filter_empty(cid, name)))
             else:
                 p.show_message(_with_notice(notice, NO_MEETINGS_TEXT))
             return
@@ -2969,21 +2858,17 @@ class MeetingsActivity(PageActivity):
         m = self._meeting_for(mid)
         if m is None:
             return
-        status = _s(_get(m, "status"))
-        imported = is_imported(m)
-        if not (status == "stopped" or (status == "recording" and imported)) or is_note(m) \
-                or _s(_get(m, "share_state")) == "local":
-            self._panel_say(mid, FINISH_BLOCKED, "warn")
-            return
-        if _get(m, "has_audio") is not True:
-            # 云端没收到录音：只说原因（导入的场分不出是还在传、还是传断了，复核 #8；怎么办不再念，铁律 12）
-            self._panel_say(mid, FINISH_NO_AUDIO_TEXT, "warn")
+        # 闸：只有录音超时已停的场、导入后停在「录音中」的场；云端没收到录音只说原因（导入的场分不出是还在传、
+        # 还是传断了，复核 #8；怎么办不再念，铁律 12）——判据在 `meeting_flow.finish_block_reason`
+        why = finish_block_reason(m)
+        if why:
+            self._panel_say(mid, why, "warn")
             return
         # C3：一生成，服务器就不再收这一场的录音（transcribing 之后 upload_audio 回 409），手机上没传完的块
         # 永远传不上来、补传入口也跟着消失。电脑版看不见手机上还有没有块，只能先照实问一句。
         # 导入的场整份一次传上来（只有 seq 0），没有手机上的块，这一问对它是假话，不问
-        if not imported and not self._confirm(FINISH_CONFIRM_TITLE, FINISH_CONFIRM_BODY,
-                                              FINISH_CONFIRM_OK):
+        if finish_needs_confirm(m) and not self._confirm(FINISH_CONFIRM_TITLE, FINISH_CONFIRM_BODY,
+                                                         FINISH_CONFIRM_OK):
             return
         tag = object()
         self._panel_busy(mid, "正在提交生成复盘……", tag)
@@ -3111,7 +2996,7 @@ class MeetingsActivity(PageActivity):
         what: List[str] = []
         if self._customer_filter is not None:
             cid, name = self._customer_filter
-            what.append(f"只看「{name or f'客户 #{cid}'}」")
+            what.append(filter_note(cid, name))
         status = self._chips.value() or ""
         hides = status not in ("", "recording")
         if hides:
@@ -3412,13 +3297,11 @@ class MeetingsActivity(PageActivity):
         m = self._meeting_for(mid)
         if m is None:
             return
-        if is_note(m):
-            self._panel_say(mid, RERUN_NOTE_NOT_READY, "warn")
+        why = rerun_block_reason(m)               # 笔记 / 只存手机 / 状态不对（`meeting_flow.rerun_block_reason`）
+        if why:
+            self._panel_say(mid, why, "warn")
             return
         status = _s(_get(m, "status"))
-        if _s(_get(m, "share_state")) == "local" or status not in ("analyzed", "failed"):
-            self._panel_say(mid, RERUN_BLOCKED, "warn")
-            return
         if self._rerun_held(mid):
             # 服务器可能还在跑上一次（跑完之前读回来的是旧状态）：再发就是两轮一起跑同一场
             self._panel_say(mid, RERUN_MAYBE_RUNNING, "warn")
@@ -3532,11 +3415,8 @@ class MeetingsActivity(PageActivity):
             return
         if result is not None and latest:
             self._apply_meeting(result)
-        if _s(_get(result, "status")) == "failed":
-            reason = present.plain(_get(result, "fail_reason")) or FAILED_NO_REASON_TEXT
-            self._rerun_say(mid, RERUN_FAILED_PREFIX + reason, "warn")
-        else:
-            self._rerun_say(mid, RERUN_DONE)
+        said, tone = rerun_result(result)          # status=failed 也是 200：那是失败（`meeting_flow.rerun_result`）
+        self._rerun_say(mid, said, tone)
         if result is not None and latest:
             # 回来的就是这一场的全量、已经原地换上了：只重取列表（主题、状态变了），省一次详情请求。
             # 起初这么做是因为两次重摆挨着来，滚动条会被夹回顶上；那个毛病已在 `VisitDetail._show_built` 里
@@ -3767,17 +3647,7 @@ class MeetingsActivity(PageActivity):
         if not contacts:
             self._panel_say(mid, NO_CONTACTS_TEXT, "warn")
             return
-        labels = {}
-        options = []
-        for c in contacts:
-            cname = present.plain(_get(c, "name"))
-            parts = [cname or f"联系人 #{_get(c, 'id')}"]
-            for extra in (present.plain(_get(c, "role")), present.plain(_get(c, "phone"))):
-                if extra:
-                    parts.append(extra)
-            label = " · ".join(parts)
-            labels[_get(c, "id")] = cname or label
-            options.append((_get(c, "id"), label))
+        options, labels = contact_options(customer)   # 「姓名 · 职务 · 电话」：`meeting_flow.contact_options`
         current = _get(m, "contact_id")
         name = present.plain(_get(customer, "name"))
         picked = ChoiceDialog.choose(
