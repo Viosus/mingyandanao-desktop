@@ -5,6 +5,7 @@
 import type { Component } from 'vue'
 
 export const BUILT_PAGES: Record<string, () => Promise<{ default: Component }>> = {
+  home: () => import('./HomePage.vue'),
   todos: () => import('./TodosPage.vue'),
   orders: () => import('./OrdersPage.vue'),
   settings: () => import('./SettingsPage.vue'),

@@ -39,6 +39,7 @@ export interface Shell {
   links: NavLink[]
   pages: Record<string, string>
   open_targets: Record<string, [string, Record<string, unknown>]>
+  quick_actions: { key: string; title: string; icon: string; page: string }[]
 }
 
 export interface Choice<T> {

@@ -19,12 +19,14 @@ import DetailsTable from '../components/DetailsTable.vue'
 import FilePreview from '../components/FilePreview.vue'
 import IconButton from '../components/IconButton.vue'
 import LineIcon from '../components/LineIcon.vue'
+import { copyLabels, copyText } from '../composables/copy'
+import { orderMenu, type OrderMenuHost } from '../composables/orderMenu'
 import { useSelection } from '../composables/selection'
 import { downloadFile } from '../files'
 import { zh } from '../locale/zh-CN'
 import { session } from '../session'
 import type {
-  CardJson, FileRowJson, FolderPayload, MenuEntry, NarrowPlan, OrdersPayload, ResourceChoices, ScopePayload,
+  CardJson, FileRowJson, FolderPayload, MenuEntry, OrdersPayload, ResourceChoices, ScopePayload,
 } from '../types'
 import { emptyFilters, rememberViews, resourcesState as state, type FilterFields } from './resourcesState'
 
@@ -211,6 +213,10 @@ watch(() => route.query, (q) => {
     void refresh()
   }
   if (['files', 'summary', 'log', 'final'].includes(focus)) tab.value = focus
+  if (focus === 'filter') {
+    state.collapsed = false     // 首页「筛选」：检索栏只在资源页这一处（同电脑版）
+    void router.replace({ name: 'orders' })
+  }
 }, { immediate: true })
 
 // ---- 看法与排法 ----
@@ -231,29 +237,31 @@ function onSort({ key }: { key: string | number }) {
   void loadList()
 }
 
-// ---- 复制 ----
+// ---- 右键菜单（订单那一份与首页共用：composables/orderMenu.ts） ----
 
-async function copy(text: string, what: string) {
-  try {
-    await navigator.clipboard.writeText(text)
-  } catch {
-    const area = document.createElement('textarea')
-    area.value = text
-    document.body.appendChild(area)
-    area.select()
-    document.execCommand('copy')
-    area.remove()
-  }
-  say(zh.result.copied(what, text.length <= 40 ? text : `${text.slice(0, 40)}…`))
+function openMenu(ev: MouseEvent, items: MenuEntry[], on: (key: string) => void) {
+  menu.value = { open: true, x: ev.clientX, y: ev.clientY, items, on }
 }
 
-function orderCopyText(ids: number[]): string {
-  if (state.folderView === 'cards') {
-    const cards = new Map((list.value?.cards ?? []).filter((c) => c.kind === 'folder').map((c) => [c.key, c.copy]))
-    return ids.map((id) => cards.get(id) ?? '').join('\n')
-  }
-  const rows = new Map((list.value?.rows ?? []).map((r) => [r.id, r.values.join('\t')]))
-  return ids.map((id) => rows.get(id) ?? '').join('\n')
+const orderHost: OrderMenuHost = {
+  rows: () => list.value?.rows ?? [],
+  cards: () => list.value?.cards ?? [],
+  cardView: () => state.folderView === 'cards',
+  selected: () => orderSel.selected.value,
+  selectAll: () => orderSel.selectAll(),
+  open: (id) => enterFolder(id),
+  refilter: async () => {
+    if (inside.value) void router.push({ name: 'orders' })
+    await refresh()
+  },
+  say,
+}
+
+function onOrderMenu(ev: MouseEvent, id: number | null) {
+  if (id !== null) orderSel.ensure(id)
+  else orderSel.clear()
+  const { items, on } = orderMenu(orderHost, id)
+  openMenu(ev, items, on)
 }
 
 function fileCopyText(ids: number[]): string {
@@ -263,61 +271,6 @@ function fileCopyText(ids: number[]): string {
   }
   const rows = new Map((part.value?.files ?? []).map((r) => [r.id, r.values.join('\t')]))
   return ids.map((id) => rows.get(id) ?? '').join('\n')
-}
-
-function copyLabels(n: number, cards: boolean): [string, string] {
-  if (cards) return [n > 1 ? zh.data.copyAllN(n) : zh.name.copyAll, n > 1 ? zh.data.copyCardsWhat(n) : zh.data.copyAllWhat]
-  return [n > 1 ? zh.data.copyRowN(n) : zh.name.copyRow, n > 1 ? zh.data.copyRowsWhat(n) : zh.data.copyRowWhat]
-}
-
-// ---- 右键菜单 ----
-
-function openMenu(ev: MouseEvent, items: MenuEntry[], on: (key: string) => void) {
-  menu.value = { open: true, x: ev.clientX, y: ev.clientY, items, on }
-}
-
-function orderMenu(ev: MouseEvent, id: number | null) {
-  if (id !== null) orderSel.ensure(id)
-  else orderSel.clear()
-  const ids = [...orderSel.selected.value]
-  const anchor = id !== null ? (list.value?.rows ?? []).find((r) => r.id === id) ?? null : null
-  const [copyLabel, copyWhat] = copyLabels(ids.length, state.folderView === 'cards')
-  openMenu(ev, [
-    { key: 'open', label: zh.name.open, disabled: !anchor },
-    { key: 'sep1', label: '', divider: true },
-    { key: 'copy', label: copyLabel, disabled: !ids.length },
-    { key: 'sep2', label: '', divider: true },
-    { key: 'all', label: zh.name.selectAll, disabled: !(list.value?.rows.length) },
-    { key: 'sep3', label: '', divider: true },
-    { key: 'one', label: zh.name.onlyThisOrder, disabled: !anchor },
-    { key: 'customer', label: anchor?.customer ? zh.name.onlyCustomerNamed(anchor.customer) : zh.name.onlyCustomer,
-      disabled: !anchor?.customer },
-    { key: 'files', label: zh.name.filesOfOrder, disabled: !anchor },
-  ], (key) => {
-    if (key === 'open' || key === 'files') {
-      if (anchor) enterFolder(anchor.id)
-      else say(zh.result.noOrderSelected, true)
-    } else if (key === 'copy') void copy(orderCopyText(ids), copyWhat)
-    else if (key === 'all') orderSel.selectAll()
-    else if ((key === 'one' || key === 'customer') && anchor) void narrow(anchor.id, key === 'customer')
-  })
-}
-
-async function narrow(id: number, byCustomer: boolean) {
-  try {
-    const plan = await api<NarrowPlan>(`resources/narrow/${id}${byCustomer ? '?by_customer=1' : ''}`)
-    if (plan.customer === null && plan.order_no === null) {
-      say(plan.result)
-      return
-    }
-    if (plan.order_no !== null) state.filters.order_no = plan.order_no
-    if (plan.customer !== null) state.filters.customer = plan.customer
-    if (inside.value) void router.push({ name: 'orders' })
-    await refresh()
-    say(plan.result)
-  } catch (err) {
-    say(errorText(err), true)
-  }
 }
 
 function fileById(id: number | null): FileRowJson | null {
@@ -341,7 +294,7 @@ function fileMenu(ev: MouseEvent, id: number | null) {
   ], (key) => {
     if (key === 'preview' && anchor) openFile(anchor)
     else if (key === 'download' && anchor) void download(anchor)
-    else if (key === 'copy') void copy(fileCopyText(ids), copyWhat)
+    else if (key === 'copy') void copyText(fileCopyText(ids), copyWhat).then((s) => say(s))
     else if (key === 'all') fileSel.selectAll()
   })
 }
@@ -449,10 +402,10 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
       <div class="body">
         <CardGrid v-if="state.folderView === 'cards'" :items="list?.cards ?? []" :selected="orderSel.selected.value"
                   kind="folder" @pick="(k, ev) => orderSel.click(k as number, ev)" @clear="orderSel.clear()"
-                  @open="(c: CardJson) => enterFolder(Number(c.key))" @menu="(ev, c) => orderMenu(ev, c ? Number(c.key) : null)" />
+                  @open="(c: CardJson) => enterFolder(Number(c.key))" @menu="(ev, c) => onOrderMenu(ev, c ? Number(c.key) : null)" />
         <DetailsTable v-else :columns="list?.columns ?? []" :rows="list?.rows ?? []" :selected="orderSel.selected.value"
                       @pick="(k, ev) => orderSel.click(k, ev)" @clear="orderSel.clear()" @open="enterFolder"
-                      @menu="(ev, id) => orderMenu(ev, id)" />
+                      @menu="(ev, id) => onOrderMenu(ev, id)" />
       </div>
     </template>
 

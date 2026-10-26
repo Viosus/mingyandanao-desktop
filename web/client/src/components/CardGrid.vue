@@ -14,7 +14,10 @@ const props = withDefaults(defineProps<{
   selected: (number | string)[]
   kind?: 'folder' | 'file'
   emptyText?: string
-}>(), { kind: 'folder', emptyText: '' })
+  /** 一行最多几张（资源页 6；首页 4，首页的卡大一号，同电脑版 home.folder_max_columns） */
+  maxColumns?: number
+  minWidth?: number
+}>(), { kind: 'folder', emptyText: '', maxColumns: 6, minWidth: 168 })
 
 const emit = defineEmits<{
   (e: 'pick', key: number | string, ev: MouseEvent | KeyboardEvent): void
@@ -47,7 +50,8 @@ function onKey(ev: KeyboardEvent) {
 </script>
 
 <template>
-  <div class="card-grid" :class="kind" tabindex="0" @keydown="onKey" @click.self="emit('clear')"
+  <div class="card-grid" :class="kind" :style="{ '--cols': maxColumns, '--min': `${minWidth}px` }" tabindex="0"
+       @keydown="onKey" @click.self="emit('clear')"
        @contextmenu.self.prevent="emit('menu', $event, null)">
     <template v-for="item in items" :key="`${item.kind}:${item.key}`">
       <div v-if="item.kind === 'header'" class="group-head" data-kind="data" @click="emit('clear')">{{ item.title }}</div>
@@ -77,7 +81,7 @@ function onKey(ev: KeyboardEvent) {
 .card-grid {
   --gap: 12px;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(max(168px, calc((100% - 5 * var(--gap)) / 6)), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(max(var(--min, 168px), calc((100% - (var(--cols, 6) - 1) * var(--gap)) / var(--cols, 6))), 1fr));
   gap: var(--gap);
   align-content: start;
   outline: none;

@@ -94,8 +94,9 @@ _BANNED_IMPORTS = ("PySide6", "PySide2", "shiboken6", "shiboken2", "win32com", "
                    "bll.files_open", "bll.ai.stream", "bll.widgets.cjk_font", "ui")
 #: 只有这里能碰电脑版那几个后台开关（为了关掉它们）
 _BOOT_ONLY = ("bll.update", "bll.dwg.oda_install")
-#: activity 里只许读这两份纯数据
-_ACTIVITY_OK = {"activity.nav_map", "activity.ui_actions"}
+#: activity 里只许读这几份纯数据
+#: （home_actions 2026-10-26 加：首页「你还可以」的名册，只有 dataclass 与读 ui.yaml，零 Qt）
+_ACTIVITY_OK = {"activity.nav_map", "activity.ui_actions", "activity.home_actions"}
 
 
 def test_server_avoids_desktop_only_paths():

@@ -75,6 +75,15 @@ export const zh = {
     filesOfOrder: '看这一单的文件',
     preview: '预览',
     download: '下载',
+    todoItems: '待办事项',
+    addTodoItem: '记一条待办',
+    collapseTodos: '收起待办',
+    expandTodos: '展开待办',
+    removeTodo: '删掉这条待办',
+    done: '完成',
+    youCanAlso: '你还可以',
+    refreshFolders: '刷新订单文件夹',
+    filter: '筛选',
   },
   ph: {
     username: '账号',
@@ -100,6 +109,8 @@ export const zh = {
     copyRowsWhat: (n: number) => `${n} 行`,
     copyAllN: (n: number) => `复制全部信息（${n} 张）`,
     copyRowN: (n: number) => `复制整行（${n} 行）`,
+    noFolders: '没有订单文件夹',
+    currentOrder: (x: string) => `当前单：${x}`,
   },
   result: {
     unreachable: '连不上网页版服务器。',
@@ -111,6 +122,7 @@ export const zh = {
     noTarget: '这条待办没有能去的页面。',
     copied: (what: string, shown: string) => `已复制${what}：${shown}`,
     noOrderSelected: '没有选中订单。',
+    listGate: (why: string) => `列不出订单：打不开数据库——${why}`,
   },
 }
 

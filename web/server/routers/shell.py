@@ -38,6 +38,7 @@ def health(request: Request) -> dict:
 def shell(request: Request, user: WebUser = Depends(current_user)) -> dict:
     from activity.nav_map import NAV_BOTTOM, NAV_LINKS, NAV_SECTIONS
     from activity.ui_actions import KNOWN_PAGES, PAGE_TITLES, open_page_target
+    from activity.home_actions import registry
     from bll import company
     from bll.erp_web import check_url, configured_url
     from bll.version import AI_NAME, APP_NAME, DISPLAY_VERSION, VENDOR_NAME, VERSION
@@ -62,6 +63,10 @@ def shell(request: Request, user: WebUser = Depends(current_user)) -> dict:
         "bottom": _items(NAV_BOTTOM),
         "links": links,
         "pages": dict(PAGE_TITLES),
+        # 首页「你还可以」那几张卡（电脑版 activity/home_actions.registry，按本厂 ui.yaml 的顺序）；
+        # 网页版做得了哪几张由前端认（目标页做好了、那件事网页上也做得了才摆）
+        "quick_actions": [{"key": a.key, "title": a.title, "icon": a.icon, "page": a.page}
+                          for a in registry(KNOWN_PAGES)],
         # 「打开某页」实际落到哪一页（关于 → 设置的「关于」一组、知识库 → dict），同电脑版 `ui_actions.open_page_target`
         "open_targets": {k: list(open_page_target(k)) for k in KNOWN_PAGES},
     }

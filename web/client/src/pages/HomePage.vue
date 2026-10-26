@@ -1,0 +1,377 @@
+<!-- 首页（2026-10-26 网页版第 1 期），照电脑版 activity/home_activity.py，自上而下：
+     - 会话框「有什么可以帮到你的吗？」随明言AI 那一期（第 4 期）做，这一期不摆（没做好的东西不摆出来）；
+     - 「你还可以」：卡片名册与先后是服务端照电脑版 home_actions.registry 交的；这里只摆网页版做得了的那几张
+       （目标页做好了、那件事网页上也做得了：`ACTIONS`）；一张都没有时整截不摆；
+     - 「待办事项」：只摆到点了、没做完的（服务端 todos 交的 home）；记一条、勾、删、点一条去那一页；
+     - 「订单文件夹」：资源页那一份（同一个检索栏、同一个排法），首页自己的「大图标 / 详细信息」一格，一行最多 4 张；
+       单击只选中，双击去资源页进那个文件夹，右键是资源页那一份菜单；「筛选」去资源页展开检索栏。
+     说话只在一处：「你还可以」下面那一行（结果、拒绝原因都写这儿）。 -->
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ApiError, api, errorText } from '../api'
+import CardGrid from '../components/CardGrid.vue'
+import ContextMenu from '../components/ContextMenu.vue'
+import DetailsTable from '../components/DetailsTable.vue'
+import IconButton from '../components/IconButton.vue'
+import LineIcon from '../components/LineIcon.vue'
+import TodoBar from '../components/TodoBar.vue'
+import { orderMenu, type OrderMenuHost } from '../composables/orderMenu'
+import { useSelection } from '../composables/selection'
+import { followJob, type JobHandle } from '../jobs'
+import { zh } from '../locale/zh-CN'
+import { go, openTarget } from '../router'
+import { session } from '../session'
+import { setTodoBadge, todoPulse } from '../shell/badges'
+import type { CardJson, MenuEntry, OrdersPayload, TodoItem, TodosPayload } from '../types'
+import { isBuilt } from './registry'
+import { rememberViews, resourcesState as state } from './resourcesState'
+
+const HOME_KEY = 'brain-web.home'
+
+/** 网页版做得了的「你还可以」：key → 点了做什么。目标页没做好的卡本来就不摆（isBuilt），
+ *  这里再收一道：那件事网页上还做不了的（导出合同 / 图纸信息提取要整理页、新建订单文件夹是写）不摆。 */
+const ACTIONS: Record<string, () => boolean> = {
+  add_customer: () => go('customers', { focus: 'new' }),
+}
+
+function restoreHome(): { view: 'cards' | 'rows'; todosCollapsed: boolean } {
+  try {
+    const raw = JSON.parse(localStorage.getItem(HOME_KEY) || '{}')
+    return { view: raw.view === 'rows' ? 'rows' : 'cards', todosCollapsed: raw.todosCollapsed === true }
+  } catch {
+    return { view: 'cards', todosCollapsed: false }
+  }
+}
+
+const saved = restoreHome()
+const view = ref<'cards' | 'rows'>(saved.view)
+const todosCollapsed = ref(saved.todosCollapsed)
+const note = ref('')
+const bad = ref(false)
+const list = ref<OrdersPayload | null>(null)
+const listWhy = ref('')
+const todos = ref<TodosPayload | null>(null)
+const todoNote = ref('')
+const menu = ref({ open: false, x: 0, y: 0, items: [] as MenuEntry[], on: (_k: string) => {} })
+let job: JobHandle | null = null
+let listSeq = 0
+
+function rememberHome() {
+  try {
+    localStorage.setItem(HOME_KEY, JSON.stringify({ view: view.value, todosCollapsed: todosCollapsed.value }))
+  } catch {
+    // 存不了就算了
+  }
+}
+
+function say(text: string, isBad = false) {
+  note.value = text
+  bad.value = isBad
+}
+
+const actions = computed(() => (session.shell?.quick_actions ?? [])
+  .filter((a) => isBuilt(openTarget(a.page)[0]) && Object.prototype.hasOwnProperty.call(ACTIONS, a.key)))
+
+function runAction(key: string) {
+  const fn = ACTIONS[key]
+  if (fn && !fn()) say(zh.result.noTarget, true)
+}
+
+// ---- 待办 ----
+
+const homeItems = computed<TodoItem[]>(() => {
+  const keys = new Set(todos.value?.home ?? [])
+  return (todos.value?.items ?? []).filter((t) => keys.has(t.key))
+})
+
+function applyTodos(p: TodosPayload) {
+  todos.value = p
+  todoNote.value = p.note
+  setTodoBadge(p.home.length)
+  if (p.meeting_job && job?.id !== p.meeting_job) {
+    job?.close()
+    job = followJob(p.meeting_job, {
+      progress: (d) => { if (typeof d.text === 'string' && d.text) todoNote.value = d.text },
+      done: () => { job = null; void loadTodos() },
+      error: () => { job = null; void loadTodos() },
+    })
+  }
+}
+
+async function loadTodos() {
+  try {
+    applyTodos(await api<TodosPayload>('todos'))
+  } catch (err) {
+    todoNote.value = errorText(err)
+  }
+}
+
+async function todoCall(path: string, opts: Parameters<typeof api>[1]) {
+  try {
+    const p = await api<TodosPayload>(path, opts)
+    applyTodos(p)
+    if (p.result) say(p.result)
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+function onTodoActivate(item: TodoItem) {
+  if (item.target) {
+    if (!go(item.target.page, item.target.params)) say(zh.result.noTarget, true)
+    return
+  }
+  void onTodoDone(item, !item.done)
+}
+
+function onTodoDone(item: TodoItem, done: boolean) {
+  return todoCall(`todos/${encodeURIComponent(item.key)}`, { method: 'PUT', body: { done } })
+}
+
+function onTodoAdd(title: string) {
+  void todoCall('todos', { method: 'POST', body: { title, remind_at: '' } })
+}
+
+function onTodoRemove(item: TodoItem) {
+  void todoCall(`todos/${encodeURIComponent(item.key)}`, { method: 'DELETE' })
+}
+
+function toggleTodos() {
+  todosCollapsed.value = !todosCollapsed.value
+  rememberHome()
+}
+
+// ---- 订单文件夹（资源页那一份） ----
+
+const orderSel = useSelection<number>(() => (list.value?.rows ?? []).map((r) => r.id))
+const count = computed(() => (list.value && !listWhy.value ? list.value.rows.length : null))
+const currentNote = computed(() => (list.value?.current ? zh.data.currentOrder(list.value.current.name) : ''))
+const emptyText = computed(() => {
+  if (listWhy.value) return listWhy.value
+  if (!list.value) return ''
+  return list.value.rows.length ? '' : zh.data.noFolders
+})
+
+function query(): string {
+  const q = new URLSearchParams()
+  for (const [k, v] of Object.entries(state.filters)) {
+    if (String(v || '').trim()) q.set(k, String(v).trim())
+  }
+  if (state.sort) q.set('sort', state.sort)
+  return q.toString()
+}
+
+async function loadFolders() {
+  const mine = ++listSeq
+  try {
+    const got = await api<OrdersPayload>(`resources/orders?${query()}`)
+    if (mine !== listSeq) return
+    list.value = got
+    listWhy.value = ''
+    state.sort = got.sort
+    orderSel.keep()
+  } catch (err) {
+    if (mine !== listSeq) return
+    listWhy.value = err instanceof ApiError && err.status === 503 ? zh.result.listGate(err.message) : errorText(err)
+  }
+}
+
+function openFolder(id: number) {
+  go('orders', { order_id: id })
+}
+
+function setView(v: 'cards' | 'rows') {
+  view.value = v
+  rememberHome()
+}
+
+function onSort({ key }: { key: string | number }) {
+  state.sort = String(key)
+  rememberViews()
+  void loadFolders()
+}
+
+const orderHost: OrderMenuHost = {
+  rows: () => list.value?.rows ?? [],
+  cards: () => list.value?.cards ?? [],
+  cardView: () => view.value === 'cards',
+  selected: () => orderSel.selected.value,
+  selectAll: () => orderSel.selectAll(),
+  open: openFolder,
+  refilter: loadFolders,
+  say,
+}
+
+function onOrderMenu(ev: MouseEvent, id: number | null) {
+  if (id !== null) orderSel.ensure(id)
+  else orderSel.clear()
+  const { items, on } = orderMenu(orderHost, id)
+  menu.value = { open: true, x: ev.clientX, y: ev.clientY, items, on }
+}
+
+watch(todoPulse, () => void loadTodos())
+onMounted(() => {
+  void loadTodos()
+  void loadFolders()
+})
+onBeforeUnmount(() => job?.close())
+</script>
+
+<template>
+  <div class="page-root home">
+    <div class="column">
+      <template v-if="actions.length">
+        <div class="section-title">{{ zh.name.youCanAlso }}</div>
+        <div class="actions">
+          <button v-for="a in actions" :key="a.key" type="button" class="action" @click="runAction(a.key)">
+            <span class="disc"><LineIcon :name="a.icon" :size="20" /></span>
+            <span class="action-title">{{ a.title }}</span>
+          </button>
+        </div>
+      </template>
+      <div v-if="note" class="result-line" :class="{ bad }" role="status">{{ note }}</div>
+
+      <TodoBar :items="homeItems" :note="todoNote" :collapsed="todosCollapsed" @toggle="toggleTodos"
+               @activate="onTodoActivate" @done="onTodoDone" @add="onTodoAdd" @remove="onTodoRemove" />
+
+      <div class="folders-head">
+        <span class="section-title">{{ zh.name.orderFolders }}</span>
+        <span v-if="count !== null" class="count" data-kind="data">{{ count }}</span>
+        <IconButton icon="refresh" :name="zh.name.refreshFolders" @click="loadFolders" />
+        <span v-if="currentNote" class="current" :title="currentNote" data-kind="data">{{ currentNote }}</span>
+        <span class="gap" />
+        <IconButton icon="filter" :name="zh.name.filter" @click="go('orders', { focus: 'filter' })" />
+        <a-dropdown :trigger="['click']">
+          <IconButton icon="sort" :name="zh.name.sort" />
+          <template #overlay>
+            <a-menu :selected-keys="[list?.sort || state.sort]" @click="onSort">
+              <a-menu-item v-for="s in list?.sorts ?? []" :key="s.key">{{ s.label }}</a-menu-item>
+            </a-menu>
+          </template>
+        </a-dropdown>
+        <IconButton icon="grid" :name="zh.name.viewCards" :class="{ on: view === 'cards' }" @click="setView('cards')" />
+        <IconButton icon="list" :name="zh.name.viewRows" :class="{ on: view === 'rows' }" @click="setView('rows')" />
+      </div>
+      <div class="grid-box">
+        <CardGrid v-if="view === 'cards'" :items="list?.cards ?? []" :selected="orderSel.selected.value" kind="folder"
+                  :max-columns="4" :min-width="200" :empty-text="emptyText"
+                  @pick="(k, ev) => orderSel.click(k as number, ev)" @clear="orderSel.clear()"
+                  @open="(c: CardJson) => openFolder(Number(c.key))"
+                  @menu="(ev, c) => onOrderMenu(ev, c ? Number(c.key) : null)" />
+        <DetailsTable v-else :columns="list?.columns ?? []" :rows="list?.rows ?? []" :selected="orderSel.selected.value"
+                      :empty-text="emptyText" @pick="(k, ev) => orderSel.click(k, ev)" @clear="orderSel.clear()"
+                      @open="openFolder" @menu="(ev, id) => onOrderMenu(ev, id)" />
+      </div>
+    </div>
+    <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" :items="menu.items" @pick="menu.on" @close="menu.open = false" />
+  </div>
+</template>
+
+<style scoped>
+.home {
+  height: 100%;
+  box-sizing: border-box;
+  padding: 16px 24px;
+  display: flex;
+  justify-content: center;
+}
+
+.column {
+  width: 100%;
+  max-width: 1120px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+
+.section-title {
+  font-weight: 600;
+  font-size: 1.0625rem;
+  margin: 0;
+}
+
+.actions {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.action {
+  width: 124px;
+  height: 120px;
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-card);
+  background: var(--bg-card);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  cursor: pointer;
+  font: inherit;
+  color: var(--text-primary);
+}
+
+.action:hover {
+  border-color: var(--accent-primary);
+}
+
+.action:active {
+  transform: translateY(1px);
+}
+
+.disc {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--accent-soft);
+  color: var(--accent-icon);
+}
+
+.action-title {
+  font-size: 1rem;
+}
+
+.folders-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.count {
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: var(--bg-badge);
+  color: var(--text-hint);
+  font-size: 0.8125rem;
+  text-align: center;
+}
+
+.current {
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 320px;
+}
+
+.gap {
+  flex: 1;
+}
+
+.icon-button.on {
+  background: var(--bg-active);
+  color: var(--accent-primary);
+}
+
+.grid-box {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+</style>
