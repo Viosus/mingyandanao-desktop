@@ -27,6 +27,13 @@ router.afterEach((to, _from, failure) => {
     popping = false
     return
   }
+  // router.replace 来的（改道：order_id → 文件夹、清掉用过的 focus……）换掉最后一格、不另记一格——不然「返回」会退到那个改道的地址、
+  // 又被改道回来，原地打转。vue-router 4 在 history.state.replaced 里记着这一次是不是 replace
+  const replaced = !!(window.history.state && (window.history.state as { replaced?: boolean }).replaced)
+  if (replaced && trail.value.length) {
+    trail.value = [...trail.value.slice(0, -1), to.fullPath]
+    return
+  }
   trail.value = [...trail.value, to.fullPath].slice(-50)
 })
 
