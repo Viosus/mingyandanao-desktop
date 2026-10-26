@@ -220,14 +220,19 @@ def customers_meta(user: WebUser = Depends(current_user)) -> dict:
                   "conflict_reload": cf.OVERWRITE_RELOAD, "conflict_title": cf.CONFLICT_TITLE,
                   "conflict_body": cf.CONFLICT_BODY, "conflict_decide": cf.CONFLICT_DECIDE_ACTION,
                   "delete_title": cf.DELETE_TITLE, "discard_title": cf.DISCARD_TITLE,
-                  "offer": cf.OFFER_ACTION},
+                  "offer": cf.OFFER_ACTION, "delete_menu": cf.DELETE_MENU_TEXT, "delete_ok": cf.DELETE_OK,
+                  "delete_cancel": cf.DELETE_CANCEL, "discard_ok": cf.DISCARD_OK,
+                  "discard_cancel": cf.DISCARD_CANCEL},
         "said": {"list_loading": cf.LIST_LOADING, "detail_loading": cf.DETAIL_LOADING, "saving": cf.SAVING,
                  "deleting": cf.DELETING, "rereading": cf.REREADING, "history_loading": HISTORY_LOADING,
                  "recap_loading": RECAP_LOADING, "more_busy": cf.MORE_BUSY,
                  "found_save": cf.FOUND_SAVE_TEXT, "undecided_save": cf.UNDECIDED_SAVE_TEXT,
                  "unsure_lead": cf.UNSURE_SAVE_LEAD, "conflict_deferred": cf.CONFLICT_DEFERRED,
                  "reloaded": cf.RELOADED_TEXT, "landed_then_edited": cf.LANDED_THEN_EDITED,
-                 "busy_open": cf.BUSY_OPEN, "no_id_open": cf.NO_ID_OPEN},
+                 "busy_open": cf.BUSY_OPEN, "no_id_open": cf.NO_ID_OPEN,
+                 # 样子：`{name}` / `{lead}` 是空位，浏览器填（同一句由 customer_flow 的函数给电脑版）
+                 "delete_body": cf.DELETE_BODY, "discard_body": cf.DISCARD_BODY, "checking": cf.CHECKING,
+                 "more_busy_text": cf.MORE_BUSY, "more": cf.more_text(None)},
         "choices": {"company_types": list(s.company_types), "enterprise_natures": list(s.enterprise_natures),
                     "contact_roles": list(s.contact_roles)},
         "debounce_ms": int(s.search_debounce_ms), "page_size": int(s.customer_page_size),
@@ -250,6 +255,7 @@ def list_customers(request: Request, q: str = "", offset: int = 0, limit: int = 
     total = page.total if isinstance(page.total, int) and not isinstance(page.total, bool) else None
     return {"cards": [_customer_card(x, admin, i + max(0, int(offset))) for i, x in enumerate(items)],
             "total": total, "admin": admin, "page_full": len(items) >= lim, "query": text,
+            "more_text": cf.more_text(total), "count_tip": cf.count_tip(total, text) if total is not None else "",
             "empty": cf.empty_list_text(text, admin) if not items and offset <= 0 else ""}
 
 
@@ -520,6 +526,7 @@ def meetings_meta(user: WebUser = Depends(current_user)) -> dict:
             "scope_mine": mf.SCOPE_MINE, "scope_team": mf.SCOPE_TEAM, "back": mf.BACK_TEXT,
             "back_team": mf.BACK_TO_TEAM, "upload": mf.UPLOAD_LABEL, "stop": mf.UPLOAD_STOP_ACTION,
             "upload_kind_title": mf.UPLOAD_KIND_TITLE, "upload_kind_prompt": mf.UPLOAD_KIND_PROMPT,
+            "upload_pick": mf.UPLOAD_PICK_TITLE,
             "menu_view": mf.MENU_VIEW, "menu_link": mf.MENU_LINK, "menu_copy": mf.MENU_COPY,
             "menu_delete": mf.MENU_DELETE, "play": mv.PLAY_LABEL, "copy": mv.COPY_LABEL, "finish": mv.FINISH_LABEL,
             "delete": mv.DELETE_LABEL, "info": mv.INFO_LABEL, "rerun": mv.RERUN_LABEL,
@@ -549,7 +556,14 @@ def meetings_meta(user: WebUser = Depends(current_user)) -> dict:
             "team_copied": mf.TEAM_COPIED, "team_copy_empty": mf.TEAM_COPY_EMPTY,
             "contacts_busy": mf.CONTACTS_BUSY, "no_contacts": mf.NO_CONTACTS_TEXT,
             "no_customer_contact": mf.NO_CUSTOMER_FOR_CONTACT,
+            "more_busy": mf.MORE_BUSY, "pick_loading": mv.PICK_LOADING, "sharing": mf.SHARING,
+            "unsharing": mf.UNSHARING, "team_not_admin": mf.TEAM_NOT_ADMIN,
+            # 样子：`{mid}` / `{name}` 是空位，浏览器填（电脑版走同一份常量 / meeting_flow 的函数）
+            "detail_loading": mf.DETAIL_LOADING, "team_detail_loading": mf.TEAM_DETAIL_LOADING,
+            "upload_kind_note": mf.UPLOAD_KIND_NOTE,
         },
+        # 本场信息里改一样、正在存的那一句（键 = 改的是哪一样，同 `meeting_flow.patch_busy`）
+        "patch_busy": {field: mf.patch_busy(field) for field in mf.PATCH_WHAT},
     }
 
 
@@ -579,7 +593,7 @@ def list_meetings(request: Request, customer_id: Optional[int] = None, customer_
         "cards": [mv.card(m, uploading=m.id in up, stopping=m.id in stop) for m in items],
         "total": total, "loaded": len(items), "has_more": has_more, "empty": empty,
         "filter_note": mf.filter_note(customer_id, customer_name) if customer_id is not None else "",
-        "more_text": (f"加载更多（共 {total} 场）" if total is not None else "加载更多") if has_more else "",
+        "more_text": mf.more_text(total) if has_more else "",
         "transcribing": any(getattr(m, "status", "") == "transcribing" for m in items),
         "upload": _upload_json(user),
     }
@@ -1129,7 +1143,7 @@ def list_archive(request: Request, limit: int = 0, user: WebUser = Depends(curre
     has_more = (total > len(items)) if total is not None else len(items) >= want
     return {"cards": [mv.archive_card(x) for x in items], "total": total, "loaded": len(items),
             "has_more": has_more, "empty": "" if items else mf.TEAM_EMPTY,
-            "more_text": (f"加载更多（共 {total} 场）" if total is not None else "加载更多") if has_more else ""}
+            "more_text": mf.more_text(total) if has_more else ""}
 
 
 @router.get("/archive/{mid}")

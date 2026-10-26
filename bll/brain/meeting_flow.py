@@ -61,12 +61,16 @@ FINISH_NO_AUDIO_TEXT = "云端还没有这场的录音，生成不了复盘。"
 #: 开着的那一场读回来「记录不存在」（C25）
 DETAIL_GONE_TEXT = "这一场已经不在了。"
 DETAIL_FAILED = "这一场没取回来："
+#: 打开一场、还没取回来时那一句的样子（`{mid}` 是空位；网页版拿样子在浏览器上填）
+DETAIL_LOADING = "正在取记录 #{mid}……"
 AUDIO_BUSY = "正在下载录音……"
 AUDIO_FAILED = "录音没下载下来："
 ATTACHMENT_BUSY = "正在下载资料……"
 ATTACHMENT_FAILED = "资料没下载下来："
 #: 「加载更多」没取回来那句的开头
 MORE_FAILED = "更早的记录没取回来："
+#: 「加载更多」正在取的时候那颗键上的字（「我的」与团队共享两边同一句）
+MORE_BUSY = "正在加载……"
 #: 共享成功 / 撤回那句（结果）
 SHARED_TEXT = "已共享给运营。"
 SHARING = "正在共享给运营……"
@@ -142,6 +146,8 @@ TEAM_EMPTY = "还没有销售共享出来的记录。"
 TEAM_NO_MATCH = "没有符合关键词的共享记录。"
 TEAM_MORE_FAILED = "更早的共享记录没取回来："
 TEAM_DETAIL_FAILED = "这场共享记录没取回来："
+#: 打开一场共享记录、还没取回来时那一句的样子（`{mid}` 是空位）
+TEAM_DETAIL_LOADING = "正在取共享记录 #{mid}……"
 TEAM_COPIED = "总结已复制。"
 TEAM_COPY_EMPTY = "服务器返回的总结是空的，没有可复制的。"
 BACK_TO_TEAM = "返回团队共享"
@@ -201,10 +207,19 @@ def upload_failed_lead(err: Any) -> str:
     return UPLOAD_FAILED_PREFIX
 
 
+#: 选录音类型那扇窗上那一行的样子（`{name}` 是空位；网页版拿样子在浏览器上填）
+UPLOAD_KIND_NOTE = "文件：{name}"
+
+
+def more_text(total: Optional[int]) -> str:
+    """「加载更多」那颗键上的字（知道一共几场就带上；「我的」与团队共享两边同一句）。"""
+    return f"加载更多（共 {total} 场）" if total is not None else "加载更多"
+
+
 def upload_kind_note(filename: Any) -> str:
     """选录音类型那扇窗上的一行：传的是哪个文件（对象名；文件名过 `plain()`，路径不摆）。"""
     name = present.plain(Path(str(filename or "")).name)
-    return f"文件：{name}" if name else ""
+    return UPLOAD_KIND_NOTE.format(name=name) if name else ""
 
 
 def finish_block_reason(m: Any) -> str:

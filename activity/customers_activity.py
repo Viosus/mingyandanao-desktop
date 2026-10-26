@@ -204,7 +204,13 @@ from bll.brain.customer_flow import (  # noqa: E402,F401
     CONFLICT_DEFERRED,
     CONFLICT_TITLE,
     CREATED_SLACK_S as _CREATED_SLACK_S,
+    DELETE_CANCEL,
     DELETE_FAILED,
+    DELETE_OK,
+    DISCARD_CANCEL,
+    DISCARD_OK,
+    OVERWRITE_OK,
+    OVERWRITE_RELOAD,
     DELETE_MENU_TEXT,
     DELETE_TEXT,
     DELETE_TITLE,
@@ -250,6 +256,7 @@ from bll.brain.customer_flow import (  # noqa: E402,F401
     as_id,
     card_parts,
     checking_text,
+    count_tip,
     create_job,
     create_unsure_text,
     created_message,
@@ -264,6 +271,7 @@ from bll.brain.customer_flow import (  # noqa: E402,F401
     find_created,
     is_unsure,
     locked_reason,
+    more_text,
     new_request_text,
     overwrite_patch,
     phone_notes,
@@ -1018,8 +1026,7 @@ class CustomersActivity(PageActivity):
             return
         self._count.setText(str(n))
         # 悬停是数据（数目）。搜索词是人输的：按字面显示，搜「<b>冠鲁</b>」时不许画成加粗（C28）
-        data_tip(self._count, plain_tooltip(f"和「{present.plain(self._query)}」匹配的一共 {n} 家"
-                                            if self._query else f"一共 {n} 家"))
+        data_tip(self._count, plain_tooltip(count_tip(n, self._query)))
         self._count.show()
 
     def _has_more(self) -> bool:
@@ -1039,8 +1046,7 @@ class CustomersActivity(PageActivity):
             self._more_btn.setText(MORE_BUSY)
             self._more_btn.setEnabled(False)
         else:
-            total = self._total
-            self._more_btn.setText(f"加载更多（共 {total} 家）" if total is not None else "加载更多")
+            self._more_btn.setText(more_text(self._total))
             self._more_btn.setEnabled(True)
         self._more_btn.show()
 
@@ -1934,17 +1940,17 @@ class CustomersActivity(PageActivity):
     def confirm_delete(self, name: str = "") -> bool:
         """「删除客户」确认框：删除 / 取消。"""
         return self._ask("delete", DELETE_TITLE, delete_body(present.plain(name) or UNNAMED),
-                         confirm_text="删除", cancel_text="取消")
+                         confirm_text=DELETE_OK, cancel_text=DELETE_CANCEL)
 
     def confirm_discard(self, name: str = "") -> bool:
         """「改动还没保存」确认框：放弃改动（True）/ 继续编辑（False）。"""
         return self._ask("discard", DISCARD_TITLE, discard_body(present.plain(name) or NEW_TITLE),
-                         confirm_text="放弃改动", cancel_text="继续编辑")
+                         confirm_text=DISCARD_OK, cancel_text=DISCARD_CANCEL)
 
     def confirm_overwrite(self) -> bool:
         """「这家客户在别处改过」确认框：仍然保存（True）/ 重新载入（False，Esc 同此）。"""
         return self._ask("conflict", CONFLICT_TITLE, CONFLICT_BODY,
-                         confirm_text="仍然保存", cancel_text="重新载入")
+                         confirm_text=OVERWRITE_OK, cancel_text=OVERWRITE_RELOAD)
 
     # ================================================================ 账号与会话
 

@@ -313,6 +313,7 @@ from bll.brain.meeting_flow import (  # noqa: E402,F401
     DELETE_CONFIRM_OK,
     DELETE_CONFIRM_TITLE,
     DETAIL_GONE_TEXT,
+    DETAIL_LOADING,
     FINISH_BLOCKED,
     FINISH_CONFIRM_BODY,
     FINISH_CONFIRM_OK,
@@ -329,6 +330,7 @@ from bll.brain.meeting_flow import (  # noqa: E402,F401
     MENU_VIEW,
     MINUTES_COPIED_TEXT,
     MINUTES_NOT_READY_TEXT,
+    MORE_BUSY,
     MORE_FAILED,
     NO_CONTACTS_TEXT,
     NO_MATCH_TEXT,
@@ -358,6 +360,7 @@ from bll.brain.meeting_flow import (  # noqa: E402,F401
     TEAM_COPIED,
     TEAM_COPY_EMPTY,
     TEAM_DETAIL_FAILED,
+    TEAM_DETAIL_LOADING,
     TEAM_EMPTY,
     TEAM_FAILED,
     TEAM_LOADING,
@@ -395,6 +398,7 @@ from bll.brain.meeting_flow import (  # noqa: E402,F401
     filter_note,
     finish_block_reason,
     finish_needs_confirm,
+    more_text,
     rerun_block_reason,
     rerun_quit_note,
     rerun_result,
@@ -1914,9 +1918,9 @@ class MeetingsActivity(PageActivity):
         if not self._loaded_once or not self._has_more():
             self._list.set_more(visible=False)
             return
-        text = f"加载更多（共 {self._total} 场）" if self._total is not None else "加载更多"
+        text = more_text(self._total)
         if self._more_queued or self._more_inflight or self._resyncing:
-            self._list.set_more("正在加载……", visible=True, enabled=False)
+            self._list.set_more(MORE_BUSY, visible=True, enabled=False)
         else:
             self._list.set_more(text, visible=True)
 
@@ -2189,11 +2193,9 @@ class MeetingsActivity(PageActivity):
             self._team_list.set_more(visible=False)
             return
         if self._team_more_inflight or self._team_inflight:
-            self._team_list.set_more("正在加载……", visible=True, enabled=False)
+            self._team_list.set_more(MORE_BUSY, visible=True, enabled=False)
             return
-        total = self._team_total
-        self._team_list.set_more(f"加载更多（共 {total} 场）" if total is not None else "加载更多",
-                                 visible=True)
+        self._team_list.set_more(more_text(self._team_total), visible=True)
 
     def _render_team_state(self) -> None:
         """团队共享列表那一条状态。403（不是管理员）原话照说、不给「重试」——重试也是 403。"""
@@ -2322,7 +2324,7 @@ class MeetingsActivity(PageActivity):
             p.show_error(err, prefix=STALE_FAILED if has else TEAM_DETAIL_FAILED, retry=retry)
             return
         if self._team_detail_inflight and self._team_detail.detail() is None:
-            p.show_loading(f"正在取共享记录 #{mid}……")
+            p.show_loading(TEAM_DETAIL_LOADING.format(mid=mid))
             return
         p.clear()
 
@@ -2515,7 +2517,7 @@ class MeetingsActivity(PageActivity):
                          retry=self._on_detail_refresh)
             return
         if self._detail_inflight and self._detail.meeting() is None:
-            p.show_loading(f"正在取记录 #{mid}……")
+            p.show_loading(DETAIL_LOADING.format(mid=mid))
             return
         if notice:
             p.show_message(_sentence(notice))

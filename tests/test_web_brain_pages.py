@@ -241,6 +241,27 @@ def test_meeting_cards_and_detail_use_the_shared_wording():
         assert gone.status_code == 404 and gone.json()["detail"] == mf.DETAIL_GONE_TEXT
 
 
+def test_meetings_meta_hands_the_page_the_desktop_sentences():
+    """浏览器上那几句（打开一场时、加载更多时、挑客户时、本场信息改一样时、选录音类型那一行）与电脑版同一份：
+    样子里的空位由浏览器填，填出来要和电脑版那句逐字一样。"""
+    brain = testing.FakeBrain(meetings={5: _meeting(5)})
+    app = _app(brain)
+    client, _h = _logged_in(app)
+    with client:
+        meta = client.get("/api/meetings/meta").json()
+        listed = client.get("/api/meetings", params={"limit": 1}).json()
+    said = meta["said"]
+    assert said["detail_loading"].format(mid=5) == "正在取记录 #5……"
+    assert said["team_detail_loading"].format(mid=7) == "正在取共享记录 #7……"
+    assert said["more_busy"] == mf.MORE_BUSY == "正在加载……"
+    assert said["pick_loading"] == mv.PICK_LOADING and said["team_not_admin"] == mf.TEAM_NOT_ADMIN
+    assert said["upload_kind_note"].format(name="a.m4a") == mf.upload_kind_note("C:/录音/a.m4a") == "文件：a.m4a"
+    assert meta["patch_busy"] == {f: mf.patch_busy(f) for f in ("customer", "contact", "purpose", "kind")}
+    assert meta["patch_busy"]["purpose"] == "正在保存目的……"
+    assert listed["more_text"] == (mf.more_text(listed["total"]) if listed["has_more"] else "")
+    assert mf.more_text(6) == "加载更多（共 6 场）" and mf.more_text(None) == "加载更多"
+
+
 def test_a_stopped_meeting_cannot_be_played_and_an_analyzed_one_streams_with_range():
     brain = testing.FakeBrain(meetings={5: _meeting(5), 6: _meeting(6, status="stopped")})
     app = _app(brain)

@@ -99,6 +99,11 @@ DELETE_TITLE = "删除客户"
 #: 冲突框的两颗键（电脑版 `confirm_overwrite` 那一问）
 OVERWRITE_OK = "仍然保存"
 OVERWRITE_RELOAD = "重新载入"
+#: 删除 / 放弃改动两个确认框的键
+DELETE_OK = "删除"
+DELETE_CANCEL = "取消"
+DISCARD_OK = "放弃改动"
+DISCARD_CANCEL = "继续编辑"
 #: 「刷新列表」查列表没成那句的开头
 CHECK_FAILED = "列表没查成："
 #: 电话查重没查成那句的开头
@@ -146,14 +151,30 @@ def empty_query_text(q: str) -> str:
     return f"没有找到和「{present.plain(q)}」匹配的客户。"
 
 
+#: 两个确认框与「刷新列表」那句的样子（`{name}` / `{lead}` 是空位；网页版拿样子在浏览器上填，电脑版走下面的函数）
+DELETE_BODY = "删除客户「{name}」？"
+DISCARD_BODY = "放弃「{name}」的改动？"
+CHECKING = "{lead}正在按「{name}」查客户列表……"
+
+
 def delete_body(name: str) -> str:
     """删除确认框：问题 + 对象名（2026-10-15 起「删了之后怎样」那半句也删了）。"""
-    return f"删除客户「{name}」？"
+    return DELETE_BODY.format(name=name)
 
 
 def discard_body(name: str) -> str:
     """放弃改动确认框：问题 + 对象名（2026-10-15 起不可逆那半句也删了）。"""
-    return f"放弃「{name}」的改动？"
+    return DISCARD_BODY.format(name=name)
+
+
+def more_text(total: Optional[int]) -> str:
+    """「加载更多」那颗键上的字（知道一共几家就带上）。"""
+    return f"加载更多（共 {total} 家）" if total is not None else "加载更多"
+
+
+def count_tip(n: int, query: str) -> str:
+    """数目角标的悬停（数据）：搜着的说「和「X」匹配的一共 N 家」。"""
+    return f"和「{present.plain(query)}」匹配的一共 {n} 家" if query else f"一共 {n} 家"
 
 
 def locked_reason(why: str) -> str:
@@ -223,7 +244,7 @@ def delete_failed_text(name: str, message: str) -> str:
 
 def checking_text(name: str, lead: str = "") -> str:
     """「刷新列表」查的时候转圈旁边那句。"""
-    return f"{lead}正在按「{present.plain(name) or NEW_TITLE}」查客户列表……"
+    return CHECKING.format(lead=lead, name=present.plain(name) or NEW_TITLE)
 
 
 def overwrite_patch(draft: CustomerDraft, original: Any, fresh: Any) -> Dict[str, Any]:

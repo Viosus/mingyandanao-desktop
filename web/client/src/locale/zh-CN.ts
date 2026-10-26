@@ -84,6 +84,8 @@ export const zh = {
     youCanAlso: '你还可以',
     refreshFolders: '刷新订单文件夹',
     filter: '筛选',
+    retry: '重试',
+    refetchMeeting: '重新取这一场',
   },
   ph: {
     username: '账号',

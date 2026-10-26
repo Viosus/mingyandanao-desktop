@@ -140,6 +140,7 @@ from bll.brain.meeting_view import (  # noqa: E402,F401
     TRANSCRIPT_FAILED,
     TRANSCRIPT_LOADING,
     TRANSCRIPT_TITLE,
+    UNLINKED_TEXT,
     UPLOADING_BAR,
     call_breaks_text,
     can_rerun,
@@ -529,7 +530,7 @@ class VisitDetail(QWidget):
         uploading = self.is_uploading()
         if _get(m, "customer_id") is None:
             row = QHBoxLayout()
-            row.addWidget(_flow("未关联客户", "visitWarnText"), 1)
+            row.addWidget(_flow(UNLINKED_TEXT, "visitWarnText"), 1)
             link = _link(LINK_CUSTOMER)
             link.clicked.connect(self.link_customer)
             if uploading:

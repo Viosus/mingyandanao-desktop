@@ -36,11 +36,18 @@ export function canGoBack(): boolean {
 
 export function goBack(): void {
   if (trail.value.length < 2) return
+  const before = trail.value
   const next = trail.value.slice(0, -1)
   const target = next[next.length - 1]
   trail.value = next
   popping = true
-  void router.push(target)
+  void router.push(target).then((failure) => {
+    // 没走成（页面离开前那一问点了「继续编辑」、或本来就在那儿）：历史放回原样
+    if (failure) {
+      popping = false
+      trail.value = before
+    }
+  })
 }
 
 export function firstBuiltPage(): string {

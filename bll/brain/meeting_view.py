@@ -155,6 +155,8 @@ SUMMARY_EMPTY = "本场未生成要点"
 CHILD_CALL_LINK = "查看这通电话的复盘"
 BACK_TO_PARENT = "回到现场那场"
 LINK_CUSTOMER = "关联客户"
+#: 这一场还没挂客户时抬头上那一行（事实），旁边那颗「关联客户」是动作
+UNLINKED_TEXT = "未关联客户"
 BUILD_CUSTOMER = "建档并关联"
 EXPAND, COLLAPSE = "展开", "收起"
 OPEN_ATTACHMENT = "打开"
@@ -694,6 +696,7 @@ def detail(m: Any, *, rerun_state: str = "", uploading: bool = False,
         "topics": [present.plain(t) for t in present.topic_tags(m)],
         "lead": lead, "lead_tone": tone, "parent_id": parent_id,
         "unlinked": _get(m, "customer_id") is None,
+        "unlinked_text": UNLINKED_TEXT if _get(m, "customer_id") is None else "",
         "customer_id": _id(_get(m, "customer_id")),
         "summary": present.plain(summary),
         "build": build,
