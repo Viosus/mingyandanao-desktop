@@ -14,6 +14,8 @@ import FooterBar from './shell/FooterBar.vue'
 import QuickSwitcher from './shell/QuickSwitcher.vue'
 import TodoReminder from './shell/TodoReminder.vue'
 import { refreshBadges } from './shell/badges'
+import { notice } from './shell/notice'
+import { api, errorText } from './api'
 import { canGoBack, firstBuiltPage, go, goBack, router, trail } from './router'
 import { logout, session } from './session'
 import { antTheme } from './theme/antTheme'
@@ -61,6 +63,41 @@ onBeforeUnmount(() => {
   window.clearInterval(badgeTimer)
 })
 
+// ---- 头像（同电脑版 MainWindow._change_avatar / _reset_avatar：结果一句写底栏） ----
+
+const avatarInput = ref<HTMLInputElement | null>(null)
+const avatarVersion = ref(0)
+
+function pickAvatar() {
+  avatarInput.value?.click()
+}
+
+async function onAvatarFile(ev: Event) {
+  const input = ev.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  try {
+    const got = await api<{ result: string }>('avatar', { method: 'PUT', body: file })
+    if (session.me) session.me.avatar = true
+    avatarVersion.value += 1
+    notice(got.result)
+  } catch (err) {
+    notice(errorText(err))
+  }
+}
+
+async function resetAvatar() {
+  try {
+    const got = await api<{ result: string }>('avatar', { method: 'DELETE' })
+    if (session.me) session.me.avatar = false
+    avatarVersion.value += 1
+    notice(got.result)
+  } catch (err) {
+    notice(errorText(err))
+  }
+}
+
 function onPick(hit: SearchHit) {
   switcherOpen.value = false
   go(hit.page, hit.params)
@@ -74,11 +111,16 @@ function onPick(hit: SearchHit) {
     <div v-else class="app">
       <AppSidebar
         :current="currentKey"
+        :avatar-version="avatarVersion"
         @navigate="(key: string) => go(key)"
         @search="switcherOpen = true"
         @about="go('about')"
+        @account="go('settings', { focus: 'account' })"
+        @avatar="pickAvatar"
+        @avatar-reset="resetAvatar"
         @logout="logout"
       />
+      <input ref="avatarInput" class="hidden-file" type="file" accept="image/*" @change="onAvatarFile" />
       <div class="column">
         <main class="work">
           <router-view />
@@ -93,6 +135,10 @@ function onPick(hit: SearchHit) {
 </template>
 
 <style scoped>
+.hidden-file {
+  display: none;
+}
+
 .blank {
   height: 100%;
   background: var(--bg-app);

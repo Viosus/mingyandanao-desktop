@@ -4,6 +4,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
+import { footerNotice } from './notice'
 import type { Footer } from '../types'
 
 const props = defineProps<{ tick: number }>()
@@ -52,6 +53,7 @@ watch(() => props.tick, () => { void load() })
 <template>
   <footer class="footer">
     <button v-if="alarm" class="alarm" type="button" :title="alarmFull" @click="emit('alarm')">{{ alarm }}</button>
+    <span v-else-if="footerNotice" class="notice" role="status" :title="footerNotice">{{ footerNotice }}</span>
     <span v-else class="spacer" />
     <span class="stats">{{ stats }}</span>
     <span class="clock">{{ clock }}</span>
@@ -73,6 +75,14 @@ watch(() => props.tick, () => { void load() })
 
 .spacer {
   flex: 1;
+}
+
+.notice {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .alarm {

@@ -76,6 +76,22 @@ class FakeGlassAuth:
         if path == "/api/auth/logout":
             self.sessions.pop(request.headers.get("x-token") or "", None)
             return httpx.Response(200, json={"ok": True})
+        if path in ("/api/auth/caps/members", "/api/auth/caps"):
+            name = self.sessions.get(request.headers.get("x-token") or "")
+            if name is None:
+                return httpx.Response(401, json={"detail": "登录已失效"})
+            if self.users[name].membership != "admin":
+                return httpx.Response(403, json={"detail": "该功能仅运营管理账号可用"})
+            if path.endswith("/members"):
+                return httpx.Response(200, json={"members": [
+                    {"username": u, "name": v.name, "membership_label": v.membership, "caps": list(v.caps or ()),
+                     "fixed": v.membership == "admin"} for u, v in self.users.items() if v.company == COMPANY]})
+            body = json.loads(request.content or b"{}")
+            target = self.users.get(body.get("username"))
+            if target is None:
+                return httpx.Response(404, json={"detail": "没有这个账号"})
+            target.caps = tuple(body.get("caps") or ())
+            return httpx.Response(200, json={"ok": True})
         return httpx.Response(404, json={"detail": "not found"})
 
     def transport(self) -> httpx.MockTransport:

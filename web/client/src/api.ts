@@ -35,7 +35,9 @@ export interface ApiOptions {
 export async function api<T>(path: string, opts: ApiOptions = {}): Promise<T> {
   const method = (opts.method || 'GET').toUpperCase()
   const headers: Record<string, string> = { Accept: 'application/json' }
-  if (opts.body !== undefined) headers['Content-Type'] = 'application/json'
+  // 交一个文件（换头像）时请求体就是它本身；别的一律 JSON
+  const raw = typeof Blob !== 'undefined' && opts.body instanceof Blob
+  if (opts.body !== undefined) headers['Content-Type'] = raw ? ((opts.body as Blob).type || 'application/octet-stream') : 'application/json'
   if (method !== 'GET' && method !== 'HEAD') {
     headers['X-Requested-With'] = 'brain-web'
     if (csrfToken) headers['X-CSRF-Token'] = csrfToken
@@ -45,7 +47,7 @@ export async function api<T>(path: string, opts: ApiOptions = {}): Promise<T> {
     resp = await fetch('api/' + path.replace(/^\/+/, ''), {
       method,
       headers,
-      body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+      body: opts.body === undefined ? undefined : raw ? (opts.body as Blob) : JSON.stringify(opts.body),
       credentials: 'same-origin',
       signal: opts.signal,
     })

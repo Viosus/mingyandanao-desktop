@@ -18,13 +18,13 @@ _MEMBERS_PATH = "/api/auth/caps/members"
 _ASSIGN_PATH = "/api/auth/caps"
 
 
-def _session() -> tuple[str, str, str]:
-    """(账号服务地址, 会话令牌, 拿不到时那一句)。"""
+def _session(base_url: str | None = None) -> tuple[str, str, str]:
+    """(账号服务地址, 会话令牌, 拿不到时那一句)。`base_url` 给了就用它（网页版服务端走本机那个口），照样过白名单。"""
     from bll.auth import service
     from bll.auth.auth_provision import base_url_allowed
 
     cfg = service.load_auth_config()
-    base = str(cfg.get("base_url") or "").strip().rstrip("/")
+    base = str(base_url or cfg.get("base_url") or "").strip().rstrip("/")
     if not base or base.startswith("TODO") or not base_url_allowed(base):
         return "", "", "本机配置的账号服务地址不能用。"
     session = str(service.read_credential(cfg).get("session_token") or "")
@@ -47,10 +47,10 @@ def _failed(resp) -> str:
     return _detail(resp) or f"账号服务返回 {resp.status_code}。"
 
 
-def list_members(*, transport: httpx.BaseTransport | None = None,
-                 timeout_s: float = 8.0) -> tuple[list[dict] | None, str]:
+def list_members(*, transport: httpx.BaseTransport | None = None, timeout_s: float = 8.0,
+                 base_url: str | None = None) -> tuple[list[dict] | None, str]:
     """本公司的人与他们的权限：[{username, name, membership_label, caps, fixed}]。失败返回 (None, 那一句)。"""
-    base, session, why = _session()
+    base, session, why = _session(base_url)
     if why:
         return None, why
     try:
@@ -79,9 +79,9 @@ def list_members(*, transport: httpx.BaseTransport | None = None,
 
 
 def assign(username: str, caps, *, transport: httpx.BaseTransport | None = None,
-           timeout_s: float = 8.0) -> tuple[bool, str]:
+           timeout_s: float = 8.0, base_url: str | None = None) -> tuple[bool, str]:
     """把一个人的权限整份换成 `caps`（给空 = 收回）。返回 (成了没有, 一句话)。"""
-    base, session, why = _session()
+    base, session, why = _session(base_url)
     if why:
         return False, why
     wanted = [c for c in CAPS if c in set(caps or ())]
@@ -94,3 +94,33 @@ def assign(username: str, caps, *, transport: httpx.BaseTransport | None = None,
     if resp.status_code != 200:
         return False, f"{username}：{_failed(resp)}"
     return True, ""
+
+
+# ---------------------------------------------------------------- 设置页那一块的字（2026-10-26 从设置页挪来，网页版同一份）
+
+def member_columns() -> tuple[str, ...]:
+    """那张表的表头：账号、姓名、等级，再加三项权限（与 `bll/auth/caps.CAPS` 同序）。"""
+    from bll.auth.caps import CAP_LABELS
+
+    return ("账号", "姓名", "等级", *(CAP_LABELS[c] for c in CAPS))
+
+
+def members_note(n: int) -> str:
+    return f"共 {n} 人。"
+
+
+NO_CHANGE = "没有改动。"
+
+
+def assign_many(changes, *, transport: httpx.BaseTransport | None = None, base_url: str | None = None) -> str:
+    """只发改过的那几个人（[(账号, 权限)]）：一个人没保存成不拦其余的人，逐个说出来。返回一句结果。"""
+    changes = list(changes or ())
+    if not changes:
+        return NO_CHANGE
+    fails = []
+    for username, caps in changes:
+        ok, why = assign(username, caps, transport=transport, base_url=base_url)
+        if not ok:
+            fails.append(why)
+    saved = len(changes) - len(fails)
+    return f"已保存 {saved} 人的权限。" + "".join(f"\n{w}" for w in fails)

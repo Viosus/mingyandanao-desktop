@@ -95,6 +95,11 @@ export const zh = {
     usedIn: '用在哪',
     owner: '归属',
     content: '内容',
+    changeAvatar: '更换头像',
+    resetAvatar: '恢复默认头像',
+    caps: '维护权限',
+    listMembers: '列出本公司的人',
+    saveCaps: '保存权限',
   },
   ph: {
     username: '账号',

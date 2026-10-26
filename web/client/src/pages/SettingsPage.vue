@@ -10,7 +10,7 @@ import { useRoute } from 'vue-router'
 import { api, errorText } from '../api'
 import { zh } from '../locale/zh-CN'
 import { logout, refreshAccount, savePrefs, session } from '../session'
-import type { AboutSection } from '../types'
+import type { AboutSection, CapsMember, CapsPayload } from '../types'
 
 const route = useRoute()
 const SECTIONS = [
@@ -76,6 +76,61 @@ async function onScale(value: number) {
 
 const rows = computed(() => session.me?.rows ?? [])
 
+// ---- 维护权限（只给管理员，同电脑版设置页那一块：列出本公司的人、勾三项、只发改过的人） ----
+
+const capsCols = ref<string[]>([])
+const capKeys = ref<string[]>([])
+const members = ref<CapsMember[]>([])
+const edits = ref<Record<string, string[]>>({})
+const capsHint = ref('')
+const capsBusy = ref(false)
+
+function applyCaps(p: CapsPayload) {
+  capsCols.value = p.columns
+  capKeys.value = p.caps
+  if (p.members) {
+    members.value = p.members
+    edits.value = Object.fromEntries(p.members.map((m) => [m.username, [...m.caps]]))
+  }
+  capsHint.value = p.result
+}
+
+async function listMembers() {
+  capsBusy.value = true
+  try {
+    applyCaps(await api<CapsPayload>('caps/members'))
+  } catch (err) {
+    capsHint.value = errorText(err)
+  } finally {
+    capsBusy.value = false
+  }
+}
+
+function toggleCap(username: string, cap: string, on: boolean) {
+  const now = new Set(edits.value[username] ?? [])
+  if (on) now.add(cap)
+  else now.delete(cap)
+  edits.value = { ...edits.value, [username]: capKeys.value.filter((c) => now.has(c)) }
+}
+
+async function saveCaps() {
+  const changes = members.value
+    .filter((m) => !m.fixed)
+    .map((m) => ({ username: m.username, caps: edits.value[m.username] ?? [] }))
+    .filter((c) => {
+      const before = members.value.find((m) => m.username === c.username)?.caps ?? []
+      return before.length !== c.caps.length || before.some((x) => !c.caps.includes(x))
+    })
+  capsBusy.value = true
+  try {
+    applyCaps(await api<CapsPayload>('caps', { method: 'POST', body: { changes } }))
+  } catch (err) {
+    capsHint.value = errorText(err)
+  } finally {
+    capsBusy.value = false
+  }
+}
+
 onMounted(() => {
   if (current.value === 'about' && about.value.length === 0) void loadAbout()
 })
@@ -107,6 +162,31 @@ onMounted(() => {
           <a-button :loading="busy" @click="onRefresh">{{ zh.name.refreshAccount }}</a-button>
           <a-button @click="logout">{{ zh.name.signOut }}</a-button>
         </div>
+        <section v-if="session.me?.can_admin" class="caps-box">
+          <div class="caps-bar">
+            <span class="box-title">{{ zh.name.caps }}</span>
+            <a-button :disabled="capsBusy" @click="listMembers">{{ zh.name.listMembers }}</a-button>
+            <a-button type="primary" :disabled="capsBusy || !members.length" @click="saveCaps">{{ zh.name.saveCaps }}</a-button>
+          </div>
+          <table v-if="members.length" class="caps-table">
+            <thead>
+              <tr><th v-for="c in capsCols" :key="c">{{ c }}</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="m in members" :key="m.username">
+                <td data-kind="data">{{ m.username }}</td>
+                <td data-kind="data">{{ m.name }}</td>
+                <td data-kind="data">{{ m.membership_label }}</td>
+                <td v-for="(cap, i) in capKeys" :key="cap">
+                  <a-checkbox :checked="(edits[m.username] ?? []).includes(cap)" :disabled="m.fixed"
+                              :aria-label="capsCols[3 + i]"
+                              @change="(e: any) => toggleCap(m.username, cap, e.target.checked)" />
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="result-line" role="status">{{ capsHint }}</div>
+        </section>
       </template>
 
       <template v-else-if="current === 'appearance'">
@@ -208,5 +288,34 @@ onMounted(() => {
 
 .result-line {
   margin-top: 16px;
+}
+
+.caps-box {
+  margin-top: 24px;
+}
+
+.caps-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.caps-table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+.caps-table th {
+  text-align: left;
+  color: var(--text-secondary);
+  font-weight: 600;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.caps-table td {
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border-subtle);
 }
 </style>

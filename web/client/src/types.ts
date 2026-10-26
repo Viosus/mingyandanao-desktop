@@ -13,6 +13,7 @@ export interface Me {
   limit_labels: string[]
   can_see_price: boolean
   can_admin: boolean
+  avatar: boolean
   csrf: string
 }
 
@@ -254,4 +255,19 @@ export interface PagesPayload {
   owners: KeyLabel[]
   all_status: string
   all_features: string
+}
+
+export interface CapsMember {
+  username: string
+  name: string
+  membership_label: string
+  caps: string[]
+  fixed: boolean
+}
+
+export interface CapsPayload {
+  columns: string[]
+  caps: string[]
+  members: CapsMember[] | null
+  result: string
 }

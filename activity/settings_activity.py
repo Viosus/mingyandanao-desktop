@@ -607,7 +607,7 @@ class SettingsActivity(PageActivity):
         只有 admin 用公司账号登录时摆出来（`_refresh_account` 里判）。权限存在明之言的账号服务里，
         按人按公司、随登录令牌下发；这里改完，被改的人重启或点「刷新配置」就生效。
         文字只写名字、数据、结果（铁律 12）。"""
-        from bll.auth.caps import CAP_LABELS, CAPS
+        from bll.auth.caps_admin import member_columns
 
         box = QWidget()
         v = QVBoxLayout(box)
@@ -627,7 +627,7 @@ class SettingsActivity(PageActivity):
         bar.addWidget(self._caps_save_btn)
         bar.addStretch()
         v.addLayout(bar)
-        headers = ("账号", "姓名", "等级", *(CAP_LABELS[c] for c in CAPS))
+        headers = member_columns()           # 表头与那几句数在 bll/auth/caps_admin（网页版同一份，2026-10-26）
         self._caps_table = QTableWidget(0, len(headers))
         self._caps_table.setHorizontalHeaderLabels(headers)
         self._caps_table.verticalHeader().setVisible(False)
@@ -762,8 +762,10 @@ class SettingsActivity(PageActivity):
         if members is None:
             self._caps_hint.setText(said or why)
             return
+        from bll.auth.caps_admin import members_note
+
         self._fill_caps_table(members)
-        self._caps_hint.setText(said or f"共 {len(members)} 人。")
+        self._caps_hint.setText(said or members_note(len(members)))
 
     def _fill_caps_table(self, members: list) -> None:
         from bll.auth.caps import CAPS
@@ -805,19 +807,13 @@ class SettingsActivity(PageActivity):
         changed = [(m["username"], self._checked_caps(i)) for i, m in enumerate(self._caps_members)
                    if not m["fixed"] and set(self._checked_caps(i)) != set(m["caps"])]
         if not changed:
-            self._caps_hint.setText("没有改动。")
-            return "没有改动。"
+            self._caps_hint.setText(caps_admin.NO_CHANGE)
+            return caps_admin.NO_CHANGE
         self._caps_hint.setText("正在保存…")
 
         def job():
-            fails = []
-            for username, caps in changed:
-                ok, why = caps_admin.assign(username, caps)
-                if not ok:
-                    fails.append(why)
-            saved = len(changed) - len(fails)
-            said = f"已保存 {saved} 人的权限。" + ("".join(f"\n{w}" for w in fails))
-            return said, caps_admin.list_members()
+            # 逐个发、一个没成不拦其余的人，那一句在 `caps_admin.assign_many`（网页版同一份）
+            return caps_admin.assign_many(changed), caps_admin.list_members()
 
         def done(result, failed: bool) -> None:
             if failed or not isinstance(result, tuple):

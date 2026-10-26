@@ -81,8 +81,18 @@ def me_payload(user: WebUser) -> dict:
         "limit_labels": [limits.LIMIT_LABELS.get(x, x) for x in ident.limits],
         "can_see_price": service.can_see_price(),
         "can_admin": service.can_admin(),
+        "avatar": _has_avatar(),
         "csrf": user.csrf,
     }
+
+
+def _has_avatar() -> bool:
+    from bll import avatar
+
+    try:
+        return avatar.has(avatar.current_key())
+    except Exception:  # noqa: BLE001 - 读不出就当没换过
+        return False
 
 
 @router.post("/login", dependencies=[Depends(no_user)])
@@ -201,3 +211,113 @@ def put_prefs(body: PrefsBody, user: WebUser = Depends(current_user)) -> dict:
     tmp.write_text(json.dumps(prefs, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, path)
     return _prefs_payload(prefs)
+
+
+# ---------------------------------------------------------------- 维护权限（管理员分配，电脑版设置页同一块）
+
+class CapsChange(BaseModel):
+    username: str = ""
+    caps: list[str] = []
+
+
+class CapsBody(BaseModel):
+    changes: list[CapsChange] = []
+
+
+def _glass_args(request: Request) -> dict:
+    """caps_admin 用这个进程连账号服务的那个口（本机 8630）；测试里是假账号服务。"""
+    glass = request.app.state.brain.glass
+    return {"transport": getattr(glass, "_transport", None), "base_url": glass.base_url}
+
+
+def _caps_payload(members, result: str) -> dict:
+    from bll.auth import caps_admin
+    from bll.auth.caps import CAPS
+
+    return {
+        "columns": list(caps_admin.member_columns()),
+        "caps": list(CAPS),
+        "members": None if members is None else [
+            {"username": m["username"], "name": m["name"], "membership_label": m["membership_label"],
+             "caps": list(m["caps"]), "fixed": bool(m["fixed"])} for m in members],
+        "result": result,
+    }
+
+
+@router.get("/caps/members")
+def caps_members(request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """本公司的人与他们的权限（只给管理员用；账号服务那一头只认 admin，不是管理员它会照实说）。"""
+    from bll.auth import caps_admin
+
+    members, why = caps_admin.list_members(**_glass_args(request))
+    return _caps_payload(members, why if members is None else caps_admin.members_note(len(members)))
+
+
+@router.post("/caps")
+def caps_save(body: CapsBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """只发改过的那几个人（前端算出来的），一个没成不拦其余的人；发完再取一遍名单（同电脑版）。"""
+    from bll.auth import caps_admin
+
+    args = _glass_args(request)
+    said = caps_admin.assign_many([(c.username, tuple(c.caps)) for c in body.changes], **args)
+    members, why = caps_admin.list_members(**args)
+    return _caps_payload(members, said or why)
+
+
+# ---------------------------------------------------------------- 头像（按公司 + 账号存在服务器的数据盘上，同电脑版 bll/avatar）
+
+AVATAR_MAX_BYTES = 30 * 1024 * 1024
+
+
+@router.get("/avatar")
+def avatar_get(user: WebUser = Depends(current_user)):
+    from fastapi.responses import FileResponse
+
+    from bll import avatar
+
+    key = avatar.current_key()
+    path = avatar.path_of(key) if key else None
+    if path is None or not path.is_file():
+        raise HTTPException(status_code=404, detail="没有换过头像。")
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "private, no-store"})
+
+
+@router.put("/avatar")
+async def avatar_put(request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """换头像：浏览器交来一张图（请求体就是图本身），照电脑版摆正、裁方、缩到 256 存。"""
+    import tempfile
+
+    from bll import avatar
+
+    data = await request.body()
+    if not data:
+        raise HTTPException(status_code=400, detail="没换成头像：这张图是空的。")
+    if len(data) > AVATAR_MAX_BYTES:
+        raise HTTPException(status_code=400, detail="没换成头像：这张图太大了。")
+
+    def work() -> tuple[bool, str]:
+        fd, tmp = tempfile.mkstemp(prefix="brain-web-avatar-")
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+            return avatar.save(tmp, avatar.current_key())
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+    ok, said = await run_in_threadpool(work)
+    if not ok:
+        raise HTTPException(status_code=400, detail=said)
+    return {"ok": True, "result": said}
+
+
+@router.delete("/avatar")
+def avatar_clear(user: WebUser = Depends(current_user)) -> dict:
+    from bll import avatar
+
+    ok, said = avatar.clear(avatar.current_key())
+    if not ok:
+        raise HTTPException(status_code=400, detail=said)
+    return {"ok": True, "result": said}

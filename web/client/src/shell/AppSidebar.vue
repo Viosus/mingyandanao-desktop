@@ -15,12 +15,15 @@ import { badges } from './badges'
 import logoLight from '../../../../ui/assets/logo_light.png'
 import logoDark from '../../../../ui/assets/logo_dark.png'
 
-const props = defineProps<{ current: string }>()
+const props = defineProps<{ current: string; avatarVersion?: number }>()
 const emit = defineEmits<{
   (e: 'navigate', key: string): void
   (e: 'search'): void
   (e: 'about'): void
   (e: 'logout'): void
+  (e: 'account'): void
+  (e: 'avatar'): void
+  (e: 'avatarReset'): void
 }>()
 
 const EXPAND_DELAY_MS = 120
@@ -76,8 +79,13 @@ function activeKey(key: string): boolean {
 
 const initial = computed(() => (session.me?.name || session.me?.username || '').slice(0, 1))
 
+// 头像菜单（同电脑版 sidebar 头像菜单）：账号与权限 / 更换头像 /（换过才有）恢复默认头像 / 关于 / 退出。
+// 「检查更新」网页版没有（网页天然是最新的）
 function onMenu({ key }: { key: string | number }) {
   menuOpen.value = false
+  if (key === 'account') emit('account')
+  if (key === 'avatar') emit('avatar')
+  if (key === 'avatar_reset') emit('avatarReset')
   if (key === 'about') emit('about')
   if (key === 'logout') emit('logout')
 }
@@ -158,7 +166,8 @@ function onMenu({ key }: { key: string | number }) {
 
         <a-dropdown :trigger="['click']" placement="topLeft" @open-change="onMenuOpen">
           <button class="avatar" type="button" :aria-label="zh.name.avatar" data-tour="account">
-            <span class="disc">{{ initial }}</span>
+            <img v-if="session.me?.avatar" class="disc photo" :src="`api/avatar?v=${avatarVersion || 0}`" alt="" />
+            <span v-else class="disc">{{ initial }}</span>
             <span class="who">
               <span class="name">{{ session.me?.name }}</span>
               <span class="level">{{ session.me?.membership_label }}</span>
@@ -166,6 +175,9 @@ function onMenu({ key }: { key: string | number }) {
           </button>
           <template #overlay>
             <a-menu @click="onMenu">
+              <a-menu-item key="account">{{ zh.name.account }}</a-menu-item>
+              <a-menu-item key="avatar">{{ zh.name.changeAvatar }}</a-menu-item>
+              <a-menu-item v-if="session.me?.avatar" key="avatar_reset">{{ zh.name.resetAvatar }}</a-menu-item>
               <a-menu-item key="about">{{ zh.name.about }}</a-menu-item>
               <a-menu-item key="logout">{{ zh.name.logout }}</a-menu-item>
             </a-menu>
@@ -397,6 +409,11 @@ kbd {
   color: var(--accent-primary);
   font-weight: 600;
   font-size: 1.0625rem;
+}
+
+.disc.photo {
+  object-fit: cover;
+  background: transparent;
 }
 
 .who {
