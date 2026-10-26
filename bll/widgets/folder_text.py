@@ -1,0 +1,134 @@
+"""资源页上那几张表的列名与那几句字：订单概况、更改记录、文件那一句、「XX 名下」（2026-10-26 网页版第 1 期从
+`activity/orders_activity.py` 挪来）。
+
+为什么挪：网页版的资源页要说**同一句话**——订单概况那九行、范围那四行、更改记录那五格与底下那一句、「共 N 份」
+「XX 名下没有文件」——而网页版服务端在 Linux 上没有 Qt，import 不了那个页面。两边各抄一份，迟早一边改了另一边没改
+（本仓反复吃过的亏），所以收进这里，电脑版资源页转调，字一个没改。
+
+纯 Python、零 Qt、零 IO：要用的数（订单行、各类单据的数、统计）由调用方交进来，这里只拼字。
+缺值一律写「未提供」（铁律 3）；纯文字（铁律 5）；只有名字、数据与结果（铁律 12）。
+"""
+
+from __future__ import annotations
+
+from bll.widgets import card_text
+
+#: 订单表的列（= `card_text.order_values` 的七格；2026-10-23 只用订单号：原先合同号、单据号两格换成「订单号」一格）
+ORDER_COLUMNS = ("订单号", "客户名称", "项目名称", "状态", "来源", "下单日期", "交货日期")
+#: 更改记录的列
+LOG_COLUMNS = ("时间", "谁", "动作", "对象", "内容")
+#: 文件表的列（= `card_text.file_values` 的七格；最后一列「最后修改」是文件卡片页脚写的那个时间）
+FILE_COLUMNS = ("文件名", "单据类型", "查看方式", "大小", "所属订单", "登记时间", "最后修改")
+#: 「已制合同」页签那张表的列（文件名 / 大小 / 登记时间 / 最后修改 = `card_text.file_values` 的第 0 / 3 / 5 / 6 格）
+FINAL_COLUMNS = ("文件名", "大小", "登记时间", "最后修改")
+FINAL_VALUE_INDEXES = (0, 3, 5, 6)
+#: 排序方式与说法（缺省按下单日期，同 `card_text.DEFAULT_SORT`）
+SORT_CHOICES = (("order_date", "按下单日期（新的在前）"),
+                ("updated", "按最近改动（新的在前）"),
+                ("order_no", "按订单号"),
+                ("inbox", "按收件状态"))
+#: 两种看法
+VIEW_LABELS = {"cards": "大图标", "rows": "详细信息"}
+#: 文件夹里五个页签的 key，顺序 = 页签顺序（inbox = AI 收件箱；final = 已制合同；这两个只按一单看）
+FOLDER_TABS = ("files", "summary", "log", "inbox", "final")
+#: 六个区块的名字（列表层叫「订单文件夹」）
+SECTION_TITLES = {"orders": "订单文件夹", "files": "文件", "summary": "订单概况", "log": "更改记录",
+                  "inbox": "AI收件箱", "final": "已制合同"}
+
+
+def where_text(*, order_no: str = "", in_folder: bool = False, customer: str = "", describe: str = "") -> str:
+    """**列出来的这些东西**是谁名下的：锁着的那一单有订单号就点名、在文件夹里没号写「这一单名下」，
+    检索栏认出了客户就点名客户，否则说筛选条件，再否则说「库里」。"""
+    if order_no:
+        return f"订单号「{order_no}」名下"
+    if in_folder:
+        return "这一单名下"
+    if customer:
+        return f"「{customer}」名下"
+    return f"按 {describe}检索的范围里" if describe else "库里"
+
+
+def order_summary_title(order: dict) -> str:
+    """某一单的概况那一行标题：有号写号；没号用客户与项目认（2026-10-23 放行审）。"""
+    no = str(order.get("order_no") or "").strip()
+    who = " · ".join(x for x in (str(order.get("customer") or "").strip(),
+                                 str(order.get("project_name") or "").strip()) if x)
+    return f"当前单「{no}」的概况" if no else f"当前单「{who or '这一单'}」（订单号未提供）的概况"
+
+
+def order_summary_lines(order: dict, counts: dict) -> list[str]:
+    """某一单的概况：九行订单本身 + 空一行 + 两行各类单据的数（`customer_overview.order_summary`）。"""
+    status = str(order.get("status") or "")
+    source = str(order.get("source") or "")
+    return [
+        f"订单号：{order.get('order_no') or '未提供'}",
+        f"客户：{order.get('customer') or '未提供'}",
+        f"项目：{order.get('project_name') or '未提供'}",
+        f"状态：{card_text.status_zh(status) or '未提供'}",
+        f"来源：{card_text.SOURCE_ZH.get(source, source) or '未提供'}",
+        f"下单日期：{order.get('order_date') or '未提供'}",
+        f"交货日期：{order.get('delivery_date') or '未提供'}",
+        f"进入本系统：{order.get('created_at') or '未提供'}",
+        f"最近改动：{order.get('updated_at') or '未提供'}",
+        "",
+        f"任务单：{counts.get('task_sheets', 0)} 张　料单：{counts.get('material_lists', 0)} 份　"
+        f"合同：{counts.get('contracts', 0)} 份　报价：{counts.get('quotes', 0)} 份",
+        f"客户资料文件：{counts.get('files', 0)} 份　导出的订单文书：{counts.get('exports', 0)} 份",
+    ]
+
+
+def scope_summary_title(customer_name: str) -> str:
+    """范围的概况那一行标题：认出了一个客户就点名，否则「当前范围的概况」。"""
+    name = str(customer_name or "")
+    return f"「{name}」的概况" if name and name != "全部客户" else "当前范围的概况"
+
+
+def scope_summary_lines(where: str, order_rows, sheet_counts: dict, stats: dict) -> list[str]:
+    """范围的概况：范围、订单数（其中几个已有任务单）、任务单与文件数、最近制单日期。"""
+    rows = list(order_rows or ())
+    counts = dict(sheet_counts or {})
+    with_sheets = sum(1 for o in rows if o.get("id") is not None and counts.get(int(o["id"]), 0))
+    stats = stats or {}
+    return [
+        f"范围：{where}",
+        f"订单：{len(rows)} 个（其中 {with_sheets} 个已有任务单）",
+        f"任务单：{stats.get('sheet_count', 0)} 张　文件：{stats.get('file_count', 0)} 份",
+        f"最近制单日期：{stats.get('last_order_date') or '未提供'}",
+    ]
+
+
+def log_values(row: dict) -> tuple:
+    """更改记录一行的五格（时间 / 谁 / 动作 / 对象 / 内容）；对象带上编号「订单 #12」。"""
+    target = row.get("entity_zh") or ""
+    if row.get("entity_id") is not None:
+        target = f"{target} #{row.get('entity_id')}"
+    return tuple(str(v) for v in (row.get("at") or "", row.get("actor") or "", row.get("action_zh") or "",
+                                  target, row.get("text") or ""))
+
+
+def log_note(where: str, n: int) -> str:
+    return f"{where}最近 {n} 条变动" if n else f"{where}没有变动记录"
+
+
+def files_note(where: str, n: int) -> str:
+    return f"共 {n} 份" if n else f"{where}没有文件"
+
+
+def shown_file(f: dict, folder_row: dict | None = None) -> dict:
+    """摆出来之前的两处口径（只改显示用的那一份，不动库）：
+
+    - 在某一单的文件夹里（`folder_row` 是那一单的订单行），文件是经五路并集之一挂到这一单的：有的只是「由它解析出的
+      任务单 / 料单 / 合同」挂在这一单，`files.order_id` 自己是空的——「所属订单」那格写「未归属」就是当着这一单的面
+      说它不属于这一单。写这一单的名字；
+    - 单据类型码翻不出中文（插件直写进共库的码）：数据层已写成「未知类型」；这里只兜一道底——万一交来的还是英文码，
+      照同一个说法写，**不把英文码摆给人看**（铁律 6）。
+    """
+    row = dict(f)
+    if folder_row is not None and not str(row.get("order_label") or "").strip():
+        row["order_label"] = " · ".join(
+            str(x) for x in (folder_row.get("order_no"), folder_row.get("project_name")) if x) or "这一单"
+    code = str(row.get("doc_kind") or "").strip()
+    zh = str(row.get("doc_kind_zh") or "").strip()
+    if zh and zh == code and zh.isascii():
+        row["doc_kind_zh"] = "未知类型"
+    return row

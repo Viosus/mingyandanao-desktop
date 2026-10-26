@@ -177,15 +177,17 @@ _log = logging.getLogger(__name__)
 #: 2026-09-25 去掉「任务单数」那一列（改版）：有没有任务单看「订单概况」页签
 #: （范围那一句「其中 N 个已有任务单」、当前单那一行「任务单：N 张」），表格与卡片不再各带一个数。
 #: 2026-10-23 只用订单号：原先 A 列合同号、B 列单据号两格换成「订单号」一格（= `card_text.order_values` 的七格）
-_ORDER_COLUMNS = ("订单号", "客户名称", "项目名称", "状态", "来源", "下单日期", "交货日期")
-_LOG_COLUMNS = ("时间", "谁", "动作", "对象", "内容")
+#: 列名、排序与看法的说法、页签与区块的名字 2026-10-26 挪进 `bll/widgets/folder_text.py`（网页版资源页同一份），这里转引
+from bll.widgets import folder_text  # noqa: E402
+_ORDER_COLUMNS = folder_text.ORDER_COLUMNS
+_LOG_COLUMNS = folder_text.LOG_COLUMNS
 #: 「改单据类型」可选的类型码：只此一份在 bll（AI 的 file_set_kind 也用它，2026-10-14）
 from bll.store.customer_overview import EDITABLE_DOC_KINDS as _EDITABLE_DOC_KINDS  # noqa: E402
 #: 状态 / 来源的中文：2026-09-24 起只有 `bll/widgets/card_text` 一份，这里转引（卡片与表格说同一句话）
 _STATUS_ZH = card_text.STATUS_ZH
 _SOURCE_ZH = card_text.SOURCE_ZH
 #: 文件表的列：改版加了最后一列「最后修改」（文件卡片页脚写的就是它）
-_FILE_COLUMNS = ("文件名", "单据类型", "查看方式", "大小", "所属订单", "登记时间", "最后修改")
+_FILE_COLUMNS = folder_text.FILE_COLUMNS
 
 _IMPORT_FILTER = ("单据与图纸 (*.xls *.xlsx *.pdf *.docx *.dwg *.dxf *.png *.jpg *.jpeg *.bmp)"
                   ";;所有文件 (*.*)")
@@ -194,10 +196,9 @@ _IMPORT_FILTER = ("单据与图纸 (*.xls *.xlsx *.pdf *.docx *.dwg *.dxf *.png 
 _SCOPE = "scope"
 #: 文件夹里五个页签的 key，顺序 = 页签顺序（inbox = AI 收件箱，2026-09-28；final = 已制合同，2026-10-19；
 #: 这两个按一单看，「当前范围」视图里藏着）
-_FOLDER_TABS = ("files", "summary", "log", "inbox", "final")
+_FOLDER_TABS = folder_text.FOLDER_TABS
 #: 六个区块的名字（AI 与测试问「现在在哪」用；列表层叫「订单文件夹」，同列表头那行字）
-_SECTION_TITLES = {"orders": "订单文件夹", "files": "文件", "summary": "订单概况", "log": "更改记录",
-                   "inbox": "AI收件箱", "final": "已制合同"}
+_SECTION_TITLES = folder_text.SECTION_TITLES
 #: 只按一单看的那两个页签（范围视图里藏起来、进文件夹时亮出来）
 _ORDER_ONLY_TABS = ("inbox", "final")
 #: AI / 别的页带来的 focus 词 → 区块。旧的几个词（drawings / overview / changes）一个都不许丢（AI 契约）
@@ -206,19 +207,16 @@ _SECTION_ALIASES = {"orders": "orders", "files": "files", "drawings": "files", "
                     "inbox": "inbox", "AI收件箱": "inbox", "收件箱": "inbox",
                     "final": "final", "已制合同": "final", "完单": "final"}
 #: 「已制合同」页签那张表的列（文件名 / 大小 / 登记时间 / 最后修改 = `card_text.file_values` 的第 0 / 3 / 5 / 6 格）
-_FINAL_COLUMNS = ("文件名", "大小", "登记时间", "最后修改")
-_FINAL_VALUE_INDEXES = (0, 3, 5, 6)
+_FINAL_COLUMNS = folder_text.FINAL_COLUMNS
+_FINAL_VALUE_INDEXES = folder_text.FINAL_VALUE_INDEXES
 _FINAL_IMPORT_LABEL = "放入已制合同"
 #: 订单号那颗键（订单概况页签、订单右键）：这一单还没有号写「填订单号」，有号写「改订单号」（2026-10-23）
 _FILL_NO_LABEL = "填订单号"
 _CHANGE_NO_LABEL = "改订单号"
 _FINAL_FILTER = "合同 (*.xls *.xlsx *.pdf *.docx *.png *.jpg *.jpeg);;所有文件 (*.*)"
 #: 排序方式与说法（缺省按下单日期，同 card_text.DEFAULT_SORT）
-_SORT_CHOICES = (("order_date", "按下单日期（新的在前）"),
-                 ("updated", "按最近改动（新的在前）"),
-                 ("order_no", "按订单号"),
-                 ("inbox", "按收件状态"))
-_VIEW_LABELS = {"cards": "大图标", "rows": "详细信息"}
+_SORT_CHOICES = folder_text.SORT_CHOICES
+_VIEW_LABELS = folder_text.VIEW_LABELS
 #: 读库读到一半出错（连上了、查询时断了）时给人看的原因；驱动的英文原文只进日志（铁律 6）。
 #: 只说原因、不接下一步（铁律 12，2026-09-28）
 _READ_FAILED = "读库时出了错"
@@ -2381,44 +2379,16 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if order is None and self._folder_key is None:
             # 订单号框锁着一单、它却被别的条件筛出了列表：`overview["order"]` 是按检索栏算的，还认得它
             order = overview.get("order") if isinstance(overview, dict) else None
+        # 那几行字只在 `bll/widgets/folder_text.py` 拼（2026-10-26，网页版资源页同一份）
         if order:
-            status = str(order.get("status") or "")
-            source = str(order.get("source") or "")
-            lines = [
-                f"订单号：{order.get('order_no') or '未提供'}",
-                f"客户：{order.get('customer') or '未提供'}",
-                f"项目：{order.get('project_name') or '未提供'}",
-                f"状态：{card_text.status_zh(status) or '未提供'}",
-                f"来源：{_SOURCE_ZH.get(source, source) or '未提供'}",
-                f"下单日期：{order.get('order_date') or '未提供'}",
-                f"交货日期：{order.get('delivery_date') or '未提供'}",
-                f"进入本系统：{order.get('created_at') or '未提供'}",
-                f"最近改动：{order.get('updated_at') or '未提供'}",
-                "",
-                f"任务单：{counts.get('task_sheets', 0)} 张　料单：{counts.get('material_lists', 0)} 份　"
-                f"合同：{counts.get('contracts', 0)} 份　报价：{counts.get('quotes', 0)} 份",
-                f"客户资料文件：{counts.get('files', 0)} 份　导出的订单文书：{counts.get('exports', 0)} 份",
-            ]
-            # 没号的单用客户与项目认（原先写成「当前单「未提供」的概况」，2026-10-23 放行审）；有号照旧「当前单「JX…」的概况」
-            no = str(order.get("order_no") or "").strip()
-            who = " · ".join(x for x in (str(order.get("customer") or "").strip(),
-                                         str(order.get("project_name") or "").strip()) if x)
-            self._summary_title.setText(f"当前单「{no}」的概况" if no
-                                        else f"当前单「{who or '这一单'}」（订单号未提供）的概况")
+            lines = folder_text.order_summary_lines(order, counts)
+            self._summary_title.setText(folder_text.order_summary_title(order))
         else:
             customer = overview.get("customer") if isinstance(overview, dict) else None
-            n = len(order_rows)
-            with_sheets = sum(1 for o in order_rows
-                              if o.get("id") is not None and sheet_counts.get(int(o["id"]), 0))
             stats = overview.get("stats") if isinstance(overview, dict) else {}
             name = (customer or {}).get("name") if customer else ""
-            lines = [
-                f"范围：{self._where_text()}",
-                f"订单：{n} 个（其中 {with_sheets} 个已有任务单）",
-                f"任务单：{(stats or {}).get('sheet_count', 0)} 张　文件：{(stats or {}).get('file_count', 0)} 份",
-                f"最近制单日期：{(stats or {}).get('last_order_date') or '未提供'}",
-            ]
-            self._summary_title.setText(f"「{name}」的概况" if name and name != "全部客户" else "当前范围的概况")
+            lines = folder_text.scope_summary_lines(self._where_text(), order_rows, sheet_counts, stats or {})
+            self._summary_title.setText(folder_text.scope_summary_title(name))
         self._summary.setText("\n".join(lines))
         self._sync_status_widgets(order or None)
 
@@ -2426,17 +2396,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._log_rows = [dict(r) for r in rows]
         self._log_table.setRowCount(len(self._log_rows))
         for r, row in enumerate(self._log_rows):
-            target = row.get("entity_zh") or ""
-            if row.get("entity_id") is not None:
-                target = f"{target} #{row.get('entity_id')}"
-            values = (row.get("at") or "", row.get("actor") or "", row.get("action_zh") or "",
-                      target, row.get("text") or "")
-            for c, value in enumerate(values):
+            for c, value in enumerate(folder_text.log_values(row)):
                 self._log_table.setItem(r, c, QTableWidgetItem(str(value)))
         self._log_table.fit_columns()
-        n = len(self._log_rows)
-        scope = self._where_text()
-        self._log_note.setText(f"{scope}最近 {n} 条变动" if n else f"{scope}没有变动记录")
+        self._log_note.setText(folder_text.log_note(self._where_text(), len(self._log_rows)))
 
     def _resync_opened(self, conn) -> list[str]:
         """本会话用外部程序打开过的文件：本地改了就回传云端。返回中文说明列表（只列真回传了的）。"""
@@ -2883,18 +2846,13 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         """
         oid = self.scoped_order_id()
         no = self._order_contract.get(oid, "") if oid is not None else ""
-        if no:
-            return f"订单号「{no}」名下"
-        if isinstance(self._folder_key, int):
-            return "这一单名下"
         text = self._f_customer.text().strip()
         customer = self._customer_index.get(text, "") if text else ""
         if not customer and oid is not None:
             customer = self._order_customer.get(oid, "")
-        if customer:
-            return f"「{customer}」名下"
         active = self._filters.describe() if self._filters is not None else ""
-        return f"按 {active}检索的范围里" if active else "库里"
+        return folder_text.where_text(order_no=no, in_folder=isinstance(self._folder_key, int),
+                                      customer=customer, describe=active)
 
     def _fill_files(self, overview: dict) -> None:
         """文件：表格（详细信息，七列）与卡片（大图标）同一批、选中互相跟着走。"""
@@ -2921,10 +2879,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._select_files(keep)
         finally:
             self._syncing_files = False
-        if not files:
-            note = f"{self._where_text()}没有文件"
-        else:
-            note = f"共 {len(files)} 份"
+        note = folder_text.files_note(self._where_text(), len(files))
         self._files_note.setText(note)
         self._file_grid.set_empty_text("" if files else note)
 
@@ -2938,17 +2893,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
           已写成「未知类型」；这里只兜一道底——万一交来的还是英文码，照同一个说法写，
           **不把英文码摆给人看**（铁律 6），表格、卡片、复制出来的是同一句话。
         """
-        row = dict(f)
-        if isinstance(self._folder_key, int) and not str(row.get("order_label") or "").strip():
-            folder = self._row_of(self._order_rows, self._folder_key) or {}
-            row["order_label"] = " · ".join(
-                str(x) for x in (folder.get("order_no"), folder.get("project_name")) if x) \
-                or "这一单"
-        code = str(row.get("doc_kind") or "").strip()
-        zh = str(row.get("doc_kind_zh") or "").strip()
-        if zh and zh == code and zh.isascii():
-            row["doc_kind_zh"] = "未知类型"
-        return row
+        folder = ((self._row_of(self._order_rows, self._folder_key) or {})
+                  if isinstance(self._folder_key, int) else None)
+        return folder_text.shown_file(f, folder)
 
     # ================================================================ 当前客户 / 当前单（从检索栏推）
 
