@@ -387,6 +387,9 @@ from bll.brain.meeting_flow import (  # noqa: E402,F401
     UPLOAD_UNSURE_PREFIX,
     rerun_hold_s as _flow_rerun_hold_s,
     rerun_maybe_ran as _rerun_maybe_ran,
+    CLEAR_CONTACT_TEXT,
+    CLEAR_CUSTOMER_TEXT,
+    CLEAR_PURPOSE_TEXT,
     contact_options,
     filter_empty,
     filter_note,
@@ -3600,7 +3603,7 @@ class MeetingsActivity(PageActivity):
         picked = CustomerPickDialog.choose(
             self.dialog_parent(), exec_dialog=self._exec_dialogs,
             title="关联客户", current_id=current if isinstance(current, int) else None,
-            allow_clear=isinstance(current, int), clear_text="解除关联",
+            allow_clear=isinstance(current, int), clear_text=CLEAR_CUSTOMER_TEXT,
             client_factory=self.client_factory)
         if picked is None:
             return
@@ -3653,7 +3656,7 @@ class MeetingsActivity(PageActivity):
         picked = ChoiceDialog.choose(
             self.dialog_parent(), "联系人", options, current=current, prompt=CONTACT_PROMPT,
             note=f"客户：{name}" if name else "",
-            clear_text="不指定联系人" if isinstance(current, int) else "",
+            clear_text=CLEAR_CONTACT_TEXT if isinstance(current, int) else "",
             exec_dialog=self._exec_dialogs)
         if picked is None:
             return
@@ -3673,7 +3676,7 @@ class MeetingsActivity(PageActivity):
         picked = ChoiceDialog.choose(
             self.dialog_parent(), "目的", list(_settings().visit_purposes), current=current,
             prompt=PURPOSE_PROMPT,
-            clear_text="清除标注" if current else "", exec_dialog=self._exec_dialogs)
+            clear_text=CLEAR_PURPOSE_TEXT if current else "", exec_dialog=self._exec_dialogs)
         if picked is None:
             return
         if picked is ChoiceDialog.CLEAR:

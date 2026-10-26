@@ -12,6 +12,7 @@ import json
 import secrets
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from typing import Any
 
 import httpx
 
@@ -84,39 +85,200 @@ class FakeGlassAuth:
 
 @dataclass
 class FakeBrain:
-    """假的明言大脑服务器（销售端）：客户列表、客户回看里的未完成待办、勾待办。按 X-Token 认人，记下每一次请求。"""
+    """假的明言大脑服务器（销售端）。按 X-Token 认人，记下每一次请求（方法、路径、令牌）。
+
+    第 0 / 1 期待办那一份：客户列表、客户回看里的未完成待办、勾待办。第 1 期客户与会话记录两页又加了：
+    - 客户：按 q 筛名字、取一家、新建（`create_timeout` = 存下了却超时，`create_fail` = 回 500）、改（联系人整份替换、
+      `bank_info` 整格替换、改动时间往后走）、删、按电话查（`lookup`）；
+    - 会话记录：列表（按 customer_id 筛、limit / offset、`total`）、一场全量、转写、纪要、改关联 / 目的 / 性质、共享、删、
+      生成复盘、勾待办、建场 + 传录音（multipart，`upload_fail` = 回 500）、重新生成复盘（`rerun` = ok / failed / timeout /
+      connect）、录音下载（`audio`）、补充资料列表与下载（`attachments` / `files`）、团队共享（`archive`）。
+    """
 
     customers: list = field(default_factory=list)          # [{"id":1,"name":"冠鲁"}]
     todos: dict = field(default_factory=dict)              # {cid: [{"id":11,"meeting_id":5,"title":"..","resolved":False}]}
     calls: list = field(default_factory=list)
     down: bool = False
     fail_cards: bool = False
+    meetings: dict = field(default_factory=dict)           # {mid: {...全量...}}
+    segments: dict = field(default_factory=dict)           # {mid: [{"seq":0,"text":"..."}]}
+    minutes: dict = field(default_factory=dict)            # {mid: "纪要原文"}
+    attachments: dict = field(default_factory=dict)        # {mid: [{"id":7,"filename":"a.pdf","kind":"pdf"}]}
+    files: dict = field(default_factory=dict)              # {aid: (bytes, content_type)}
+    archive: list = field(default_factory=list)            # [{"meeting_id":5,"title":"..."}]
+    lookup: list = field(default_factory=list)            # [{"customer_id":2,"customer_name":"..","contact_name":".."}]
+    audio: bytes = b"ID3" + b"\0" * 2000
+    rerun: str = "ok"
+    create_timeout: bool = False
+    create_fail: bool = False
+    update_timeout: bool = False
+    upload_fail: bool = False
+    #: 收到录音那一刻调一下（测试拿它在传的途中按「停止」）
+    on_audio: Any = None
+    clock: list = field(default_factory=lambda: [0])
+
+    def _now(self) -> str:
+        from bll.clock import now
+
+        self.clock[0] += 1
+        return (now() + timedelta(seconds=self.clock[0])).strftime("%Y-%m-%d %H:%M:%S")
+
+    def _customer(self, cid: int):
+        return next((c for c in self.customers if c.get("id") == cid), None)
+
+    @staticmethod
+    def _summary(m: dict) -> dict:
+        return {k: v for k, v in m.items() if k not in ("minutes", "debrief", "cards", "facts", "summary")}
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.calls.append((request.method, request.url.path, request.headers.get("x-token") or ""))
         if self.down:
             raise httpx.ConnectError("down", request=request)
-        path = request.url.path.rstrip("/")
-        if path.endswith("/api/customers") and request.method == "GET":
-            limit = int(request.url.params.get("limit", 50))
-            offset = int(request.url.params.get("offset", 0))
-            return httpx.Response(200, json={"items": self.customers[offset:offset + limit],
-                                             "total": len(self.customers)})
-        if "/api/customers/" in path and path.endswith("/recap"):
-            cid = int(path.split("/api/customers/", 1)[1].split("/", 1)[0])
+        raw = request.url.path.rstrip("/")
+        path = raw[raw.find("/api/"):] if "/api/" in raw else raw
+        method = request.method
+        parts = path.split("/")[2:]                       # ["customers", "3", "recap"]
+        body = {}
+        if method in ("POST", "PATCH", "PUT") and "multipart" not in (request.headers.get("content-type") or ""):
+            body = json.loads(request.read() or b"{}")
+        q = request.url.params
+        if parts[:1] == ["customers"]:
+            return self._customers(request, method, parts[1:], body, q)
+        if parts[:1] == ["meetings"]:
+            return self._meetings(request, method, parts[1:], body, q)
+        if parts[:2] == ["archive", "meetings"]:
+            if len(parts) == 2:
+                return httpx.Response(200, json={"items": list(self.archive), "total": len(self.archive)})
+            mid = int(parts[2])
+            item = next((a for a in self.archive if a.get("meeting_id") == mid), None)
+            if item is None:
+                return httpx.Response(404, json={"detail": "记录不存在"})
+            return httpx.Response(200, json={"item": item, "summary_text": item.get("summary_text", ""),
+                                             "audio_url": ""})
+        if parts[:1] == ["attachments"]:
+            if len(parts) == 1:
+                mid = int(q.get("owner_id", 0))
+                return httpx.Response(200, json={"items": list(self.attachments.get(mid, []))})
+            aid = int(parts[1])
+            data, ctype = self.files.get(aid, (b"", "application/octet-stream"))
+            return httpx.Response(200, content=data, headers={"content-type": ctype})
+        return httpx.Response(404, json={"detail": "not found"})
+
+    # ---- 客户
+    def _customers(self, request, method, rest, body, q):
+        if not rest and method == "GET":
+            limit = int(q.get("limit", 50))
+            offset = int(q.get("offset", 0))
+            name = q.get("q", "")
+            pool = [c for c in self.customers if name in str(c.get("name") or "")] if name else self.customers
+            return httpx.Response(200, json={"items": pool[offset:offset + limit], "total": len(pool)})
+        if not rest and method == "POST":
+            if self.create_fail:
+                return httpx.Response(500, json={"detail": "服务器出错了"})
+            cid = max([c.get("id", 0) for c in self.customers] + [0]) + 1
+            contacts = [dict(c, id=cid * 100 + i) for i, c in enumerate(body.get("contacts") or [])]
+            row = dict(body, id=cid, contacts=contacts, owner_username="czzs", created_at=self._now(),
+                       updated_at=self._now())
+            self.customers.append(row)
+            if self.create_timeout:
+                raise httpx.ReadTimeout("read timed out", request=request)
+            return httpx.Response(200, json=row)
+        if rest == ["lookup"]:
+            return httpx.Response(200, json={"items": list(self.lookup)})
+        cid = int(rest[0])
+        row = self._customer(cid)
+        if len(rest) == 2 and rest[1] == "recap":
             cards = [dict(c) for c in self.todos.get(cid, []) if not c.get("resolved")]
             return httpx.Response(200, json={"meetings_scanned": 1, "todos_open": cards, "recent_topics": []})
-        if "/api/meetings/" in path and "/cards/" in path and request.method == "PATCH":
+        if row is None:
+            return httpx.Response(404, json={"detail": "客户不存在"})
+        if method == "GET":
+            return httpx.Response(200, json=row)
+        if method == "PATCH":
+            for key, val in body.items():
+                if key == "contacts":
+                    row["contacts"] = [dict(c, id=c.get("id") or cid * 100 + 50 + i) for i, c in enumerate(val)]
+                else:
+                    row[key] = val
+            row["updated_at"] = self._now()
+            if self.update_timeout:
+                raise httpx.ReadTimeout("read timed out", request=request)
+            return httpx.Response(200, json=row)
+        if method == "DELETE":
+            self.customers.remove(row)
+            return httpx.Response(200, json={"ok": True})
+        return httpx.Response(405, json={"detail": "不支持"})
+
+    # ---- 会话记录
+    def _meetings(self, request, method, rest, body, q):
+        if not rest and method == "GET":
+            limit = int(q.get("limit", 30))
+            offset = int(q.get("offset", 0))
+            cid = q.get("customer_id")
+            pool = [m for m in self.meetings.values() if cid is None or str(m.get("customer_id")) == cid]
+            pool.sort(key=lambda m: str(m.get("started_at") or ""), reverse=True)
+            return httpx.Response(200, json={"items": [self._summary(m) for m in pool[offset:offset + limit]],
+                                             "total": len(pool)})
+        if not rest and method == "POST":
+            mid = max(list(self.meetings) + [100]) + 1
+            self.meetings[mid] = {"id": mid, "mode": body.get("mode"), "segment_kind": body.get("segment_kind"),
+                                  "status": "recording", "share_state": "private", "has_audio": False,
+                                  "started_at": self._now()}
+            return httpx.Response(200, json=self.meetings[mid])
+        mid = int(rest[0])
+        m = self.meetings.get(mid)
+        tail = rest[1:]
+        if len(tail) == 2 and tail[0] == "cards" and method == "PATCH":
+            card_id = int(tail[1])
             if self.fail_cards:
                 return httpx.Response(500, json={"detail": "服务器出错了"})
-            card_id = int(path.rsplit("/", 1)[1])
-            body = json.loads(request.content or b"{}")
-            for cards in self.todos.values():
+            pools = [(m or {}).get("cards") or []] + list(self.todos.values())
+            for cards in pools:
                 for card in cards:
                     if card["id"] == card_id:
                         card["resolved"] = bool(body.get("resolved"))
                         return httpx.Response(200, json=card)
             return httpx.Response(404, json={"detail": "没有这条"})
+        if m is None:
+            return httpx.Response(404, json={"detail": "记录不存在"})
+        if not tail:
+            if method == "GET":
+                return httpx.Response(200, json=m)
+            if method == "PATCH":
+                m.update(body)
+                return httpx.Response(200, json=m)
+            if method == "DELETE":
+                del self.meetings[mid]
+                return httpx.Response(200, json={"ok": True})
+        if tail == ["transcript"]:
+            return httpx.Response(200, json={"segments": list(self.segments.get(mid, []))})
+        if tail == ["minutes.md"]:
+            return httpx.Response(200, text=self.minutes.get(mid, ""), headers={"content-type": "text/markdown"})
+        if tail == ["share"]:
+            m["share_state"] = "shared" if body.get("shared") else "private"
+            return httpx.Response(200, json=m)
+        if tail == ["finish"]:
+            m["status"] = "transcribing"
+            return httpx.Response(200, json={"status": "transcribing"})
+        if tail == ["audio"] and method == "GET":
+            return httpx.Response(200, content=self.audio, headers={"content-type": "audio/mpeg"})
+        if tail == ["audio"]:
+            request.read()
+            if self.on_audio is not None:
+                self.on_audio(mid)
+            if self.upload_fail:
+                return httpx.Response(500, json={"detail": "录音存盘失败"})
+            m["has_audio"] = True
+            return httpx.Response(200, json={"ok": True, "received_chunks": 1, "share_state": "private"})
+        if tail == ["debrief"]:
+            if self.rerun == "timeout":
+                raise httpx.ReadTimeout("read timed out", request=request)
+            if self.rerun == "connect":
+                raise httpx.ConnectError("down", request=request)
+            m["status"] = "failed" if self.rerun == "failed" else "analyzed"
+            if self.rerun == "failed":
+                m["fail_reason"] = "模型没回话"
+            return httpx.Response(200, json=m)
         return httpx.Response(404, json={"detail": "not found"})
 
     def transport(self) -> httpx.MockTransport:
