@@ -44,7 +44,10 @@ def test_the_panel_and_the_ai_tool_go_through_the_labels() -> None:
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[1]
-    for rel in ("activity/memory_panel.py", "bll/ai/memory_tools.py"):
+    # 知识库那一页的格子 2026-10-26 起由 bll/widgets/knowledge_text.memory_values 排（网页版同一份），页面转调它
+    for rel in ("bll/widgets/knowledge_text.py", "bll/ai/memory_tools.py"):
         src = (root / rel).read_text(encoding="utf-8")
         assert "{key} 常用值" not in src, rel
         assert "shown_text" in src and "layout_label" in src, rel
+    panel = (root / "activity/memory_panel.py").read_text(encoding="utf-8")
+    assert "{key} 常用值" not in panel and "memory_values" in panel

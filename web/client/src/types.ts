@@ -40,6 +40,7 @@ export interface Shell {
   pages: Record<string, string>
   open_targets: Record<string, [string, Record<string, unknown>]>
   quick_actions: { key: string; title: string; icon: string; page: string }[]
+  knowledge_segments: { key: string; label: string }[]
 }
 
 export interface Choice<T> {
@@ -212,4 +213,45 @@ export interface NarrowPlan {
   customer: string | null
   order_no: string | null
   result: string
+}
+
+export interface KeyLabel {
+  key: string
+  label: string
+}
+
+export interface NormalizePayload {
+  columns: string[]
+  types: string[]
+  rows: { id: number; values: string[]; pending: boolean }[]
+  note: string
+  result: string
+  ok?: boolean
+  caps: { review: boolean; rules_edit: boolean; kb_edit: boolean }
+}
+
+export interface MemoryPayload {
+  columns: string[]
+  rows: { id: number; values: string[]; text: string }[]
+  note: string
+  result: string
+}
+
+export interface KnowledgeRow {
+  id: string
+  values: string[]
+  title: string
+  body: string
+  facts: [string, string][]
+}
+
+export interface PagesPayload {
+  columns: string[]
+  rows: KnowledgeRow[]
+  note: string
+  statuses: KeyLabel[]
+  features: KeyLabel[]
+  owners: KeyLabel[]
+  all_status: string
+  all_features: string
 }

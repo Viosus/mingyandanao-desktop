@@ -21,7 +21,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-COLUMNS = ("编号", "用在", "单据", "客户", "内容")
+#: 列名与每一行摆什么在 `bll/widgets/knowledge_text.py`（网页版同一份，2026-10-26）
+from bll.widgets.knowledge_text import MEMORY_COLUMNS as COLUMNS  # noqa: E402
 
 
 class MemoryPanel(QWidget):
@@ -96,20 +97,20 @@ class MemoryPanel(QWidget):
             if conn is not None:
                 conn.close()
         self._pages = sorted(pages, key=lambda p: -int(p.db_id or 0))
+        from bll.widgets.knowledge_text import memory_note, memory_values
+
         for page in self._pages:
             r = self.table.rowCount()
             self.table.insertRow(r)
             # 码一律翻成中文、翻不出说「某一格 / 某一种单据」，不摆原码（2026-10-07 放行审，铁律 6）
-            cells = (str(page.db_id or ""), memory.FEATURE_ZH.get(page.feature, "都用"),
-                     memory.layout_label(page.layout), page.customer, memory.shown_text(page))
-            for c, text in enumerate(cells):
+            for c, text in enumerate(memory_values(page)):
                 self.table.setItem(r, c, QTableWidgetItem(text))
         if why and not self._pages:
             self.hint.setText(why)
         elif conn is None and self.hint.text():
             pass                                                 # 开库失败那句 `_open_db` 已经写上了
         else:
-            self.hint.setText(f"共 {len(self._pages)} 条。")
+            self.hint.setText(memory_note(len(self._pages)))
         self._sync_buttons()
 
     def _row_dict(self, row: int) -> dict | None:
@@ -136,16 +137,11 @@ class MemoryPanel(QWidget):
         return [self._pages[r] for r in rows if 0 <= r < len(self._pages)]
 
     def _on_select(self) -> None:
-        from bll.knowledge import memory
+        from bll.widgets.knowledge_text import memory_editable
 
         picked = self._selected()
-        # 常用值那种只摆「值」：存的正文是 `格：salesman` / `值：张三`，格是英文模板键而且改不得，
-        # 摆出来人看不懂、改了还存不进去（2026-10-07 放行审）。格的中文叫法在列表那一列里。
-        text = ""
-        if len(picked) == 1:
-            key, value = memory.value_of(picked[0])
-            text = value if key else picked[0].body
-        self.body.setPlainText(text)
+        # 常用值那种只摆「值」（`knowledge_text.memory_editable`）。格的中文叫法在列表那一列里。
+        self.body.setPlainText(memory_editable(picked[0]) if len(picked) == 1 else "")
         self._sync_buttons()
 
     def _sync_buttons(self) -> None:
@@ -166,14 +162,8 @@ class MemoryPanel(QWidget):
         if conn is None:
             return
         try:
-            key, _old = memory.value_of(page)
-            text = self.body.toPlainText().strip()
-            if key:
-                # 编辑框里只有值（见 `_on_select`）；格不变
-                ok, said = memory.save(conn, key=key, value=text, feature=page.feature,
-                                       layout=page.layout, customer=page.customer, source_ref="知识库")
-            else:
-                said = memory.edit(conn, page.db_id, text)
+            # 编辑框里常用值那种只有值、格不变（`memory.save_text`，网页版同一份）
+            said = memory.save_text(conn, page, self.body.toPlainText())
         finally:
             conn.close()
         self.refresh()

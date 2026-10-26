@@ -351,3 +351,15 @@ def forget(conn, ids) -> str:
     refresh_snapshot(conn, owner)
     other = len(want) - len(mine)
     return said + (f"另有 {other} 条不是你的记忆，没删。" if other else "")
+
+
+def save_text(conn, page: Page, text: str) -> str:
+    """知识库「用户记忆」里改一条（2026-10-26 从知识库页挪来，网页版同一份）：常用值那种编辑框里只有值，格不变、
+    走 `save`；别的整条正文走 `edit`。返回一句结果。"""
+    key, _old = value_of(page)
+    text = str(text or "").strip()
+    if key:
+        _ok, said = save(conn, key=key, value=text, feature=page.feature, layout=page.layout,
+                         customer=page.customer, source_ref="知识库")
+        return said
+    return edit(conn, page.db_id, text)

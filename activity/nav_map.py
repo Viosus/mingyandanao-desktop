@@ -118,3 +118,13 @@ SWITCHER_PAGES = (
 #: `ui/widgets/sidebar.py` 挪到这里（那边照旧同名引用）：网页版服务端算侧栏角标也要它，那边 import 不了 Qt。
 STAGE_TO_NAV = {"intake": "orders", "format": "format", "check": "check",
                 "quote": "pricing", "deliver": "orders"}
+
+
+#: 知识库的四段，自左而右：(key, 显示名)，都是 dict 页的页签（key 就是 dict 页 `_TAB_INDEX` 的 key，AI 契约）。
+#: 2026-10-26 从 `activity/knowledge_header.py` 挪到这里（那边照旧同名引用）：网页版的知识库摆同一份。
+KNOWLEDGE_SEGMENTS = (
+    ("normalize", "归一词典"),
+    ("skills", "AI 规矩"),
+    ("pages", "公司知识"),
+    ("memory", "用户记忆"),
+)

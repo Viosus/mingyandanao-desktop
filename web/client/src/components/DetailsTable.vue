@@ -4,16 +4,16 @@
 <script setup lang="ts">
 withDefaults(defineProps<{
   columns: string[]
-  rows: { id: number; values: string[] }[]
+  rows: { id: number | string; values: string[] }[]
   selected: (number | string)[]
   numberColumns?: number[]
   emptyText?: string
 }>(), { numberColumns: () => [], emptyText: '' })
 
 const emit = defineEmits<{
-  (e: 'pick', key: number, ev: MouseEvent): void
-  (e: 'open', id: number): void
-  (e: 'menu', ev: MouseEvent, id: number | null): void
+  (e: 'pick', key: any, ev: MouseEvent): void
+  (e: 'open', id: any): void
+  (e: 'menu', ev: MouseEvent, id: any): void
   (e: 'clear'): void
 }>()
 </script>

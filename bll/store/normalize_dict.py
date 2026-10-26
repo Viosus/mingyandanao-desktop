@@ -56,3 +56,10 @@ def confirm(conn, ids: list[int]) -> str:
                      [(int(i),) for i in ids])
     conn.commit()
     return f"已确认 {len(ids)} 条。"
+
+
+def list_entries(conn) -> list[dict]:
+    """归一词典全表（按类型、编号排）：知识库那一页与网页版同一条查询（2026-10-26 从知识库页挪来）。"""
+    rows = conn.execute(
+        "SELECT id, dict_type, variant, standard, status FROM normalize_dict ORDER BY dict_type, id").fetchall()
+    return [dict(r) for r in rows]

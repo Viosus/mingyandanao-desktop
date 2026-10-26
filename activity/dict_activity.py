@@ -432,7 +432,9 @@ class DictActivity(PageDragFeedback, PageActivity):
 
         bar = QHBoxLayout()
         self._d_type = QComboBox()
-        for t in ("客户名", "品名", "工序名", "膜系", "胶片", "单位", "其他"):
+        from bll.widgets.knowledge_text import DICT_TYPES, NORMALIZE_COLUMNS   # 网页版同一份（2026-10-26）
+
+        for t in DICT_TYPES:
             self._d_type.addItem(t)
         self._d_variant = QLineEdit()
         bare_placeholder(self._d_variant, "变体写法")
@@ -469,7 +471,7 @@ class DictActivity(PageDragFeedback, PageActivity):
         v.addLayout(acts)
 
         self._d_table = QTableWidget(0, 5)
-        self._d_table.setHorizontalHeaderLabels(("编号", "类型", "变体", "标准名", "状态"))
+        self._d_table.setHorizontalHeaderLabels(NORMALIZE_COLUMNS)
         self._d_table.verticalHeader().setVisible(False)
         self._d_table.setAlternatingRowColors(True)
         self._d_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -496,22 +498,20 @@ class DictActivity(PageDragFeedback, PageActivity):
         conn = self._open_db(self._d_hint)
         if conn is None:
             return
+        from bll.store.normalize_dict import list_entries
+        from bll.widgets.knowledge_text import normalize_note, normalize_values
+
         try:
-            rows = conn.execute(
-                "SELECT id, dict_type, variant, standard, status FROM normalize_dict ORDER BY dict_type, id"
-            ).fetchall()
+            rows = list_entries(conn)
         finally:
             conn.close()
-        from bll.store.normalize_dict import STATUS_ZH as _NORM_STATUS
-
-        self._d_rows = [dict(r) for r in rows]
+        self._d_rows = rows
         self._d_table.setRowCount(len(rows))
         for i, r in enumerate(self._d_rows):
-            status = _NORM_STATUS.get(str(r.get("status") or "confirmed"), "生效")
-            for c, value in enumerate((str(r["id"]), r["dict_type"], r["variant"], r["standard"], status)):
+            for c, value in enumerate(normalize_values(r)):
                 self._d_table.setItem(i, c, QTableWidgetItem(str(value)))
         self._d_table.resizeColumnsToContents()
-        self._d_hint.setText(f"共 {len(rows)} 条映射。")
+        self._d_hint.setText(normalize_note(len(rows)))
 
     def auto_tidy(self) -> str:
         """「自动整理」：后台找候选、问 AI、记成待确认（`normalize_suggest.tidy`），回来重列。返回中文一句话。"""

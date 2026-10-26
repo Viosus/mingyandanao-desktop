@@ -134,6 +134,11 @@ class JobRunner:
             return None
         return job
 
+    def list(self, owner: str) -> list:
+        """这个人名下还记着的任务（在跑的与刚跑完、还没清掉的）。"""
+        with self._lock:
+            return [j for j in self._jobs.values() if j.owner == owner]
+
     def stop(self, job_id: str, owner: str) -> bool:
         job = self.get(job_id, owner)
         if job is None:

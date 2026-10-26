@@ -159,8 +159,9 @@ from ui.widgets.table_menu import install_row_menu
 from ui.widgets.tips import bare_placeholder
 
 #: 列表一条都没有、也没带任何筛选条件时底下那一行写的事实（空着只说事实，2026-09-28 铁律 12）。
-_NO_PAGES = "没有公司知识页。"
-_NO_RULES = "没有 AI 规则。"
+#: 列表怎么列（哪几条归哪个页签、怎么筛、怎么合、每一格摆什么、空着时那一句）2026-10-26 挪进 `bll/knowledge/listing.py`
+#: （网页版知识库同一份），这里转调；两个老名字照旧（`dict_activity` 与用例按它们取）
+from bll.knowledge.listing import NO_PAGES as _NO_PAGES, NO_RULES as _NO_RULES  # noqa: E402
 
 #: 格式页「转换规则」小窗只摆这三列（2026-10-12 用户「转换规则的小窗口里面内容太多」）；别的列在知识库「AI 规矩」页签看
 _SCOPE_COLUMNS = ("哪一组", "状态", "标题")
@@ -170,15 +171,10 @@ _FILE_SOURCE_SAID = {"shipped": "随程序发的", "local": "本机文件里的"
 
 
 def _pages_empty_fact(keyword: str, status_zh: str, *, rules: bool = False) -> str:
-    """列表空着时那一句事实：没带筛选才说「没有…」，带了就照筛选条件说。"""
-    unit = "条" if rules else "页"
-    if keyword and status_zh:
-        return f"没有匹配「{keyword}」、{status_zh}的{unit}。"
-    if keyword:
-        return f"没有匹配「{keyword}」的{unit}。"
-    if status_zh:
-        return f"没有{status_zh}的{unit}。"
-    return _NO_RULES if rules else _NO_PAGES
+    """列表空着时那一句事实（`bll/knowledge/listing.empty_fact`）。"""
+    from bll.knowledge.listing import empty_fact
+
+    return empty_fact(keyword, status_zh, rules=rules)
 
 
 def _say_state(hint, text: str, last: str) -> str:
@@ -479,9 +475,10 @@ class PagesPanel(QWidget):
         # 「收件核对」（2026-10-04）只在「AI 规矩」页签：收件规则只能是规矩；选它只列收件规则（严格相等，`_feature_hit`）
         self.feature_filter = _narrow_combo()
         self.feature_filter.addItem("全部功能", "")
-        for key, zh in FEATURE_ZH.items():
-            if key != "any" and (self.rules or key != INBOX_FEATURE) and not (self.rules and key == QUOTE_FEATURE):
-                self.feature_filter.addItem(zh, key)
+        from bll.knowledge.listing import feature_choices      # 哪几项摆出来：网页版同一份（2026-10-26）
+
+        for key, zh in feature_choices(self.rules):
+            self.feature_filter.addItem(zh, key)
         self.feature_filter.currentIndexChanged.connect(lambda _i: self.refresh())
         # 按归属筛（2026-10-08 用户「用户需要能单门看到属于『我自己』的规则」）：只在「AI 规矩」页签与小窗
         self.owner_filter = _narrow_combo()
@@ -575,9 +572,9 @@ class PagesPanel(QWidget):
 
         # 「提议人」= 谁交的 / 谁最后改的（2026-09-30：审核的人要分得清哪条是谁写的）；
         # 「冲突」= AI 按意思查出来的（只在「AI 规矩」页签）
-        heads = (["哪一组"] if self.scope is not None else []) + \
-            ["编号", "适用", "版式", "阶段"] + ([] if self.rules else ["客户", "类型"]) + \
-            ["级别", "状态"] + (["冲突"] if self.rules else []) + ["来源", "提议人", "标题"]
+        from bll.knowledge.listing import columns
+
+        heads = (["哪一组"] if self.scope is not None else []) + columns(self.rules)
         self.table = QTableWidget(0, len(heads))
         self.table.setHorizontalHeaderLabels(heads)
         self.table.verticalHeader().setVisible(False)
@@ -915,22 +912,17 @@ class PagesPanel(QWidget):
         act.setEnabled(can)
 
     def _mine(self, page) -> bool:
-        """这一条属于这个页签吗（规矩归「AI 规矩」，另外三类归「公司知识」）。"""
-        from bll.knowledge.model import is_rule
+        """这一条属于这个页签吗（`bll/knowledge/listing.belongs`）。"""
+        from bll.knowledge.listing import belongs
 
-        return is_rule(page) == self.rules
+        return belongs(page, self.rules)
 
     @staticmethod
     def _feature_hit(page, feature: str) -> bool:
-        """按「用在哪」筛（2026-10-04）：「全部功能」都列；「收件核对」**只列收件规则**（严格相等：被老版编辑器
-        强转成「都适用」的也认正文首行，列在这里）；选别的功能时**不列收件规则**，其余照旧「等于所选或都适用」。"""
-        from bll.knowledge.model import INBOX_FEATURE, is_inbox_page
+        """按「用在哪」筛（`bll/knowledge/listing.feature_hit`）。"""
+        from bll.knowledge.listing import feature_hit
 
-        if not feature:
-            return True
-        if feature == INBOX_FEATURE:
-            return is_inbox_page(page)
-        return not is_inbox_page(page) and page.feature in (feature, "any")
+        return feature_hit(page, feature)
 
     def refresh(self) -> None:
         self.sync_caps()
@@ -958,11 +950,9 @@ class PagesPanel(QWidget):
         # 程序规则（随程序发的那几条 AI 规则，2026-10-12 用户「全部都变成硬规则，不予显示」）不摆：改不了、关不掉，
         # 照旧发给模型（`model.is_hard_rule`）。公司库里对它交过的改法是库里的一行，照旧摆
         shipped = [p for p in shipped if not is_hard_rule(p)]
-        rows = [p for p in shipped
-                if self._mine(p)
-                and (not status or p.status == status)
-                and self._feature_hit(p, feature)
-                and (not keyword or keyword in (p.title + p.body + p.customer + "、".join(p.match_terms)))]
+        from bll.knowledge import listing
+
+        rows = listing.filter_file_rows(shipped, rules=self.rules, status=status, feature=feature, keyword=keyword)
         why = ""
         conflict_input = None
         scope = self.scope is not None
@@ -996,8 +986,7 @@ class PagesPanel(QWidget):
             # 库里已确认 / 已关掉的条目按 (owner, slug) 盖掉同名的文件里的——显示上也一样（装配时就是这样合的）。
             # **待确认的不盖**（2026-10-04）：它还没生效，文件里那一条一直在生效；藏掉它，审核的人就看不到
             # 自己要确认的这一条会顶掉谁
-            keys = {(p.owner, p.slug) for p in got if p.status in ("confirmed", "hidden")}
-            rows = [p for p in rows if (p.owner, p.slug) not in keys] + got
+            rows = listing.merge(rows, got)
         elif scope:
             db_rows, scope_said = self._offline_rows(owner)
         if scope:
@@ -1008,18 +997,11 @@ class PagesPanel(QWidget):
         self.rows = rows
         self.table.setRowCount(len(rows))
         for i, p in enumerate(rows):
-            # 收件规则（2026-10-04）：「客户」是正文里写的（「客户」那一格恒空，老版装配按它命中）；没有「级别」这回事
+            # 收件规则（2026-10-04）：「客户」是正文里写的（「客户」那一格恒空，老版装配按它命中）；没有「级别」这回事。
+            # 每一格摆什么在 `bll/knowledge/listing.row_values`（网页版同一份）
             inbox = is_inbox_rule(p)
-            values = [p.db_id if p.db_id is not None else "",
-                      FEATURE_ZH.get(p.feature, p.feature), layout_zh(p.layout),
-                      STAGE_ZH.get(p.stage, p.stage)]
-            if not self.rules:
-                values += [p.customer, KIND_ZH.get(p.kind, p.kind)]
-            values += ["" if inbox else (priority_zh(p) or str(p.priority)), STATUS_ZH.get(p.status, p.status)]
-            if self.rules:
-                values.append(self._conflict_cell(p))
-            values += [SOURCE_ZH.get(p.source, p.source),
-                       p.updated_by if p.db_id is not None else "", self._inbox_sentence(p) if inbox else p.title]
+            values = listing.row_values(p, self.rules, conflict=self._conflict_cell(p) if self.rules else "",
+                                        sentence=self._inbox_sentence(p) if inbox else None)
             if self.scope is not None:
                 values.insert(0, self._group_said(self.lines[i]) if i < len(self.lines) else "")
             for c, value in enumerate(values):
@@ -1312,13 +1294,14 @@ class PagesPanel(QWidget):
         return self._lex
 
     def _inbox_sentence(self, page) -> str:
-        """表格最后一格：收件那一类的行摆大白话（2026-10-18，`bll/inbox/plain.explain`），读不出照旧摆标题。"""
-        try:
-            from bll.inbox import plain
+        """表格最后一格：收件那一类的行摆大白话（`bll/knowledge/listing.inbox_sentence`），读不出照旧摆标题。"""
+        from bll.knowledge.listing import inbox_sentence
 
-            return plain.explain(page, plex=self._inbox_lexicon()) or page.title
-        except Exception:  # noqa: BLE001 - 解释不出只是这一格退回标题
-            return page.title
+        try:
+            plex = self._inbox_lexicon()
+        except Exception:  # noqa: BLE001 - 清单读不出就让它自己读
+            plex = None
+        return inbox_sentence(page, plex=plex)
 
     def _editor_inbox(self) -> bool:
         """编辑区现在的「适用」是不是收件核对。"""

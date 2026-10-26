@@ -23,12 +23,8 @@ from ui.widgets.segmented_tabs import SegmentedTabs
 #: 知识库的四段，自左而右：(key, 显示名)，都是 dict 页的页签。
 #: 2026-10-08：「话术库」撤了（与 AI 规矩重合）；「常用功能」（原记录库）删了（操作习惯改由 AI 在后台总结进用户记忆，
 #: `bll/knowledge/profile.py`）；「记忆」改叫「用户记忆」（用户：「记忆的功能要写清是用户记忆」）。key 一个没动（AI 契约）。
-KNOWLEDGE_SEGMENTS = (
-    ("normalize", "归一词典"),
-    ("skills", "AI 规矩"),
-    ("pages", "公司知识"),
-    ("memory", "用户记忆"),
-)
+#: 2026-10-26 挪进 `activity/nav_map.py`（网页版服务端同一份，那边 import 不了 Qt），这里照旧同名引用
+from activity.nav_map import KNOWLEDGE_SEGMENTS  # noqa: E402,F401
 
 #: 页头上那一行大字（= 侧栏上那一项的名字）
 KNOWLEDGE_TITLE = "知识库"
