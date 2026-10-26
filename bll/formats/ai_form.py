@@ -98,6 +98,9 @@ class FormResult:
     wording: object = None
     #: 跑两遍比一比（`bll/formats/twice.Result`，2026-10-23）：两遍不一样、最后还空着的那几格交给缺漏确认窗；没跑是 None
     twice: object = None
+    #: 落地前核对要**多问**的几格（2026-10-25，`form_check.VerifyReport.asks`）：[(键, 中文名, [可选的值…])]——值照样填着，
+    #: 缺漏确认窗里那一格摆出来、值在下拉里让人认一下（需方像「地区 + 姓名」的散户写法）
+    soft_asks: list = field(default_factory=list)
     #: 人在确认窗里答了两遍不一样的那几格之后重算用的：`_build` 之前那一份 JSON 与 `_build` 的参数（`rebuild`）
     prebuild: dict = field(default_factory=dict)
 
@@ -551,10 +554,17 @@ _LEAD_BARE_RE = re.compile(
 #: 第一遍把「7天」抄进 texts 时起的标题（「工期」「交期」）与那一段的样子（「7天」「约 10 天」）
 _LEAD_TITLE_RE = re.compile(r"工期|交期|交货|货期|周期|交付")
 _LEAD_BODY_RE = re.compile(r"^\s*(?:约|大约|大概)?(\d{1,3})\s*(?:个)?\s*天")
+#: 原件里**任何地方**提到的「N 天」（2026-10-25 用户：「现在假如提到天数，一定是交货日期的相关信息。直接累加到订货日期就是
+#: 交货日期了」）：不再只认「工期 / 交期」后面的、行末的。数字前面紧挨着数字或小数点的不算（「2026.10.7天」），「N天前」不算，
+#: 「工作日」不算（没有「天」字）。几处写的天数不一样时照旧不填（`_delivery_from_lead` 只认恰好一个数）
+_ANY_DAYS_RE = re.compile(r"(?<![0-9.～~至到\-—])(?:约|大约|大概)?(\d{1,3})\s*(?:个)?\s*天(?!前)")
 
 
 def _lead_days_in(source_text: str, texts=None) -> set[int]:
-    """原件（与第一遍交回的说明段）里写着的工期天数，几种写法都认。"""
+    """原件（与第一遍交回的说明段）里写着的工期天数，几种写法都认。
+
+    先认写明了「工期 / 交期」的与行末光写「，7天。」的（2026-10-19）；一个都没有才认原件里任何地方提到的「N 天」
+    （2026-10-25 用户「提到天数一定是交货日期」）——写明了的那一处比散落的更算数。"""
     text = str(source_text or "")
     found = {int(m.group(1)) for m in _LEAD_DAYS_RE.finditer(text)}
     found.update(int(m.group(1)) for m in _LEAD_BARE_RE.finditer(text))
@@ -566,7 +576,12 @@ def _lead_days_in(source_text: str, texts=None) -> set[int]:
         if m:
             found.add(int(m.group(1)))
         found.update(int(x.group(1)) for x in _LEAD_BARE_RE.finditer(body))
-    return found
+    if not found:
+        found = {int(m.group(1)) for m in _ANY_DAYS_RE.finditer(text)}
+        for t in texts or []:
+            if isinstance(t, dict):
+                found.update(int(m.group(1)) for m in _ANY_DAYS_RE.finditer(str(t.get("body") or "")))
+    return {n for n in found if n > 0}
 
 
 def _delivery_from_lead(order_date: str, source_text: str, texts=None) -> tuple[str, str]:
@@ -1495,6 +1510,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         checked = verify(obj, content.text, layout_key=layout_key, template=picture,
                          cfg=cfg, rows_by_program=facts.has_rows, row_reference=row_reference)
         out.flags.extend(checked.flags)
+        out.soft_asks = list(getattr(checked, "asks", None) or [])      # 需方像散户写法：确认窗里问一句（2026-10-25）
         # 留一条回执（**只记长度与字段名，不记原文与值**）：「这一次忘了哪条」在此之前
         # 是量不出来的——`out.raw` 全仓没有一处读它，改动的收益只能凭感觉。
         from bll.formats.convert_log import record

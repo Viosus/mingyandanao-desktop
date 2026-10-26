@@ -47,6 +47,9 @@ INBOX_DEFAULTS: dict = {
     # review_rows（2026-10-19 工艺审核，`bll/inbox/process_review.DEFAULTS` 同值）：AI 把知识库读成参数表、程序逐片判
     "capability": {"enabled": True, "model": "", "max_rows_per_product": 30, "knowledge_chars": 8000,
                    "review_rows": True, "review_model": "", "review_runs": 2},
+    # 客户加工标准对国标（2026-10-25，`bll/inbox/standards.DEFAULTS` 同值）
+    "standards": {"enabled": True, "model": "", "max_chars": 20000, "max_clauses": 30, "top_k": 2,
+                  "excerpt_chars": 500, "batch": 8},
     # 收件规则（2026-10-04，`bll/inbox/policy.py`）：「以后都不算缺」窗里「条件」那一格摆哪几项（这一单已着落的值）。
     # 判不得的项（never）与依赖数上限（max_dependents）**不在这份缺省里**：写在 `policy.NEVER` /
     # `policy.MAX_DEPENDENTS`（代码常量）。数据盘那份只许往里加——never 取并集、max_dependents 只认更严的——

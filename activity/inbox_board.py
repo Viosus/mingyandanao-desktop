@@ -261,8 +261,9 @@ class InboxWorker(QThread):
         # 读后记录用第一次 evaluate 取好的那一份（`data.facts`），不再查库
         pending, _old = ai_read.pending_files(conn, data, settings, include_old=oid in self._old)
         if not pending:
+            std_said = self._standards(conn, oid, data, res, settings, plant, rules, names, files, ai_ready)
             said = self._capability(conn, oid, data, res, settings, plant, rules, names, files, ai_ready)
-            self.ai_said.emit(oid, said)
+            self.ai_said.emit(oid, "；".join(x for x in (std_said, said) if x))
             return False
         if not ai_ready:
             # 模型用不上：不读（不存、不打记号：模型回来时全局那一截变了，整批重算）。上一回挂着的那句清掉
@@ -275,6 +276,12 @@ class InboxWorker(QThread):
         said: list = []
         if report.stopped and self._stop:
             said.append("已停下来了")
+        if not report.stopped:
+            # 客户加工标准对国标（2026-10-25，`bll/inbox/standards`）：文件读完之后比；存了记录就当「存下了东西」再算一遍
+            std = self._standards_scan(conn, data, settings, ai_ready)
+            report.stored_where |= set(std.stored_where)
+            report.retry = report.retry or std.retry
+            said.extend(std.said)
         # 有一时没成的、没轮到的：指纹打个记号，下一次扫到时照样重来（别让它就此「算过了」）
         again_fp = fps.get(oid, "")
         if report.retry or report.left or report.stopped:
@@ -312,6 +319,27 @@ class InboxWorker(QThread):
                                          rules, names, files, ai_ready, unsettled=unsettled))
         self.ai_said.emit(oid, "；".join(x for x in said if x))
         return bool(report.stopped and self._yield and not self._stop)
+
+    def _standards_scan(self, conn, data, settings: dict, ai_ready: bool):
+        """这一单里还没比过的客户加工标准逐份比（`standards.scan_order`）。模型用不上时不比。永不抛。"""
+        from bll.inbox import standards
+
+        if not ai_ready:
+            return standards.ScanReport()
+        try:
+            return standards.scan_order(conn, data, settings, self._pages, should_stop=self.stopping)
+        except Exception:  # noqa: BLE001 - 旁路：堆栈进日志，这一单别的结论照交
+            _log.exception("收件箱比客户加工标准出错")
+            return standards.ScanReport()
+
+    def _standards(self, conn, oid: int, data, res, settings: dict, plant: dict, rules, names, files,
+                   ai_ready: bool) -> str:
+        """文件都读过了的那条路：比客户加工标准，存了就再算一遍交出去。返回要说的那一句。"""
+        std = self._standards_scan(conn, data, settings, ai_ready)
+        if std.stored_where:
+            data.facts = {}
+            self._emit_again(conn, oid, data, res, settings, plant, rules, names, files)
+        return "；".join(x for x in std.said if x)
 
     def _knowledge_pages(self, conn):
         """这一轮的公司知识（顺手按刷新间隔刷本机快照）。读不成回 None：evaluate 照本机快照判，这一轮的指纹不带知识那一截。"""
@@ -464,11 +492,13 @@ class InboxWorker(QThread):
     def _deliver(self, conn, oid: int, data, res, settings: dict) -> None:
         """交出一份结论：先按它标订单状态（`status_sync.sync`，改了就发 `status_changed`），再发 `evaluated`
         ——先发状态，资源页重画那张卡片时行里的码已经是新的。标状态出错只进日志（sync 自己接住），结论照交。"""
-        from bll.inbox import status_sync
+        from bll.inbox import customer_link, status_sync
 
         change = status_sync.sync(conn, res, data=data, settings=settings)
         if change is not None:
             self.status_changed.emit(int(change.order_id), str(change.new))
+        # 认出的客户名对不上档案就建档、是简写就记别名（2026-10-25，`bll/inbox/customer_link`）：与标状态一样只在交结论这一刻写
+        customer_link.sync(conn, res)
         self.evaluated.emit(oid, res)
 
 

@@ -110,6 +110,8 @@ DOC_KIND_ZH = {
     "converted": "转格式产物",
     # 已制合同（2026-10-19）：员工开好的成品合同，放在订单文件夹「已制合同」页签里；见 FINAL_CONTRACT_KIND
     "contract_final": "已制合同",
+    # 客户加工标准（2026-10-25）：客户自带的技术要求 / 验收标准，收件箱逐条对国标（`bll/inbox/standards`）
+    "customer_standard": "客户加工标准",
     "customer_list": "客户资料表",
     # 下面两个不是 ERPF 写的：插件 erp-assistant 直接往共库 erpf_files 里写的 doc_kind
     # （2026-09-11 实查共库，12 行；全仓搜 customer_source 零命中）。没有这两行的话
@@ -127,7 +129,7 @@ UNKNOWN_DOC_KIND_ZH = "未知类型"
 #: 资源页那扇选单与 AI 的 file_set_kind 共用这一份（2026-10-14 从 activity/orders_activity 挪来）。
 #: 「已制合同」也在里面（2026-10-19）：员工先把成品合同当「合同」导进了文件夹的，右键改成它就挪进专门那一格。
 EDITABLE_DOC_KINDS = ("contract", "material_list", "task_sheet", "base_sheet",
-                      "drawing", "quote", "contract_final", "unknown")
+                      "drawing", "quote", "contract_final", "customer_standard", "unknown")
 
 
 def doc_kind_zh(code) -> str:

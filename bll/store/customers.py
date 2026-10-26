@@ -52,7 +52,9 @@ _PHONE_RE = re.compile(r"^[0-9+\-() 　转/、,，;；]+$")
 _HAN_RE = re.compile(r"[一-鿿]")
 
 SOURCE_ZH = {"manual": "手工录入", "lkd_xlsx": "ERP 客户资料表", "crm": "综合管理系统",
-             "brain": "明言大脑", "": "未标明"}
+             "brain": "明言大脑",
+             # 2026-10-25 收件箱按资料里的客户名自动建的档（`bll/inbox/customer_link`）
+             "inbox": "AI收件箱", "": "未标明"}
 
 
 def _now() -> str:

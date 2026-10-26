@@ -473,6 +473,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/update/service.py", "bll/update/client.py",
     # 侧栏「ERP」（2026-10-15）：打开成没成那一句进底栏
     "bll/erp_web.py",
+    # 2026-10-25 收件箱认客户名（建档 / 记别名那一句进「说明」）、客户标准对国标（页签那一组、说明）、「N 天」当交期（说明）
+    "bll/inbox/customer_link.py", "bll/store/customer_match.py", "bll/inbox/standards.py", "bll/inbox/delivery_days.py",
     # 2026-10-14 明言AI 接上应用里其余功能、删除放开：写操作的结果与预览那几行印在对话的确认卡上
     "bll/ai/library_tools.py", "bll/ai/biz_tools.py", "bll/ai/brain_tools.py", "bll/ai/convert_more.py",
     "bll/ai/kb_tools.py", "bll/ai/memory_tools.py", "bll/ai/file_tools.py",

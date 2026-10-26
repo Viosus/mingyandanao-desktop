@@ -113,6 +113,7 @@ SHIPPED: dict = {
     'text_patterns': {
         'adhesive_frame': frozenset({'3efa685356b8a542'}),
         'cnc': frozenset({'68ff980e22efa4be', 'd285a8132f323b16'}),
+        'delivery_days': frozenset({'922cfd9800715f8a'}),
         'frit': frozenset({'5b4a41e0fadc63bc'}),
         'mark': frozenset({'dca7da4be3ed9f9c', 'e1fd1987b1ea8ee4'}),
         'raw_glass': frozenset({'bdf59682c1aa98be'}),

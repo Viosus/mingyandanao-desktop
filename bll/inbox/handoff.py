@@ -151,6 +151,13 @@ def notes_block(result, settings: dict | None = None) -> str:
         value = item_value(res, settings)
         if value:
             lines.append(f"{res.spec.label}：{value}")
+    # 客户加工标准与国标不同的那几条（2026-10-25，`standards.handoff_lines`）：转合同时模型看得见，能写进加工要求
+    from bll.inbox import standards
+
+    std = standards.handoff_lines(getattr(result, "standards", None) or [])
+    if std:
+        lines.append("客户标准与国标不同：")
+        lines.extend(std)
     return "\n".join([HEAD] + lines) if lines else ""
 
 

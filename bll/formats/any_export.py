@@ -252,6 +252,13 @@ def _plan_asks(form, layout: ExcelLayout) -> list[tuple[str, str, str]]:
     twice = getattr(form, "twice", None)
     for key, label in (getattr(twice, "asks", None) or []):
         out.append((key, label, ""))
+    # 落地前核对要多问的几格（2026-10-25，需方像散户写法）：模板上那一格的名字照模板叫，值在 `plan.choices` 里
+    asked = {k for k, _label, _v in out}
+    labels = {b.key: (b.label or b.key) for b in template_blanks(layout)}
+    for key, label, _choices in getattr(form, "soft_asks", None) or []:
+        if key not in asked:
+            out.append((key, labels.get(key) or label or key, ""))
+            asked.add(key)
     for ask in getattr(form, "program_asks", []) or []:
         out.append((PROGRAM_ASK + ask.name, ask.name, ask.prefill))
     return out
@@ -298,6 +305,9 @@ def plan_doc_with_layout(src: str | Path, *, layout_key: str,
     asked = {k for k, _label, _v in plan.asks}
     plan.choices = {k: list(v) for k, v in (getattr(getattr(form, "twice", None), "choices", None) or {}).items()
                     if k in asked and v}
+    for key, _label, choices in getattr(form, "soft_asks", None) or []:
+        if key in asked and choices and key not in plan.choices:
+            plan.choices[key] = list(choices)
     _apply_memory(plan, form, layout_key)
     if bubbles:
         _plan_bubbles(plan, content, should_stop=should_stop, progress=progress)

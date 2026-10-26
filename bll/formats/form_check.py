@@ -78,6 +78,9 @@ DEFAULTS = {
     #: 是不是需方，留给人看）
     "company_words": ["公司", "有限", "集团", "厂", "玻璃", "门窗", "幕墙", "建材", "装饰", "装修", "工程",
                       "科技", "商行", "商贸", "贸易", "实业", "制品", "店", "中心", "合作社"],
+    #: 需方像「地区 + 姓名」的散户写法（2026-10-25 用户「遇到这个格式的输入时自动问用户这是不是客户名称」）：值照旧，
+    #: 缺漏确认窗里多问一格（`VerifyReport.asks`，名字摆在下拉里）。判据 `bll/store/customer_match.walkin_pattern`
+    "walkin_customer_ask": True,
 }
 
 #: 相对容差之外的绝对下限：小数点后第三位的进位差不该报
@@ -106,6 +109,9 @@ class VerifyReport:
     flags: list[str] = field(default_factory=list)
     #: 真比过的格子数（`CheckTally` 那条教训：零条发现不等于对上了）
     compared: int = 0
+    #: 要在缺漏确认窗里**多问**的几格（2026-10-25）：[(键, 中文名, [可选的值…])]——值没清、照样填着，只是问人一句。
+    #: 第一种：需方像「地区 + 姓名」的散户写法，那个名字摆在下拉里（`_check_walkin`）
+    asks: list = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -131,6 +137,7 @@ def load_params(cfg: dict | None = None) -> dict:
     out["not_project_suffixes"] = ([str(x).strip() for x in raw if str(x).strip()]
                                    if isinstance(raw, (list, tuple)) else list(DEFAULTS["not_project_suffixes"]))
     out["speaker_not_customer"] = bool(out["speaker_not_customer"])
+    out["walkin_customer_ask"] = bool(out["walkin_customer_ask"])
     raw = out["company_words"]
     out["company_words"] = ([str(x).strip() for x in raw if str(x).strip()]
                             if isinstance(raw, (list, tuple)) else list(DEFAULTS["company_words"]))
@@ -431,6 +438,32 @@ def _check_speaker(obj: dict, source: str, params: dict, rep: VerifyReport) -> N
         rep.flags.append(f"需方「{text}」在原文里只是聊天的发言人，这一格空着了")
 
 
+#: 临时信息那一份在原文里的标题（`content.read_contents` 并进来时写的「【第 N 份 / 共 M 份：临时信息】」）
+_NOTES_TITLE = "：临时信息】"
+
+
+def _check_walkin(obj: dict, source: str, params: dict, rep: VerifyReport) -> None:
+    """**需方像「地区 + 姓名」的散户写法就问一句**（2026-10-25，见 `DEFAULTS["walkin_customer_ask"]`）。值不清、不改
+    （「保定代丽」在聊天单上常常就是需方），只在 `rep.asks` 里登记一格：缺漏确认窗里「需方」那一格摆出来、那个名字在下拉里，
+    人点一下认了、或者改成别的；人在临时信息里自己写过的名字不问（那是人定的）。判据在 `customer_match.walkin_pattern`。"""
+    if not params.get("walkin_customer_ask"):
+        return
+    text = str(obj.get("customer") or "").strip()
+    if not text or is_placeholder(text):
+        return
+    from bll.store import customer_match
+
+    place, person = customer_match.walkin_pattern(text, customer_match.load_params())
+    if not place:
+        return
+    i = source.rfind(_NOTES_TITLE)
+    if i >= 0 and text in source[i:]:
+        return
+    rep.compared += 1
+    rep.asks.append(("customer", "需方", [text]))
+    rep.flags.append(f"需方「{text}」像是「地区 + 姓名」的散户写法（{place} + {person}），在确认窗里问一句")
+
+
 def _check_identity(obj: dict, source: str, template: str, rep: VerifyReport) -> None:
     """身份那几格。
 
@@ -578,6 +611,7 @@ def verify(obj: dict, source_text: str, *, layout_key: str = "", template: str =
     rep.checked = True
     _check_identity(obj, source, template, rep)
     _check_speaker(obj, source, params, rep)
+    _check_walkin(obj, source, params, rep)
     _check_delivery(obj, source, rep)
     _check_items(obj, source, float(params["tol"]), rep)
 

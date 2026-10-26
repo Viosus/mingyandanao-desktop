@@ -3581,7 +3581,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         （`status_sync.sync`，2026-10-24）。返回 (结论, 状态改动或 None)。收件规则读一次（`policy.load`）交进去；
         这一单的行自己 `evidence.load` 一次交给 evaluate 与 sync 共用（基线与人工答案都在里面，不多查）。
         出错返回 (None, None)（堆栈进日志），页签照「还没核对」摆。"""
-        from bll.inbox import evidence, policy, service, status_sync
+        from bll.inbox import customer_link, evidence, policy, service, status_sync
 
         try:
             rules = policy.load(conn)
@@ -3593,6 +3593,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             _log.exception("收件箱当场核对出错")
             return None, None
         change = status_sync.sync(conn, res, data=data, settings=getattr(rules, "settings", None))
+        customer_link.sync(conn, res)          # 认出的客户名建档 / 记别名（2026-10-25，同后台那条 `_deliver`）
         return res, change
 
     def _inbox_evaluate_now(self, oid, conn=None) -> None:

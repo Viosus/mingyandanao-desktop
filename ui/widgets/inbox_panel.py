@@ -826,6 +826,7 @@ class InboxPanel(QWidget):
         # 三四十行以下，页签露出来的那一截里根本看不到）
         self._review(result, expanded)
         self._capability(result, expanded)
+        self._standards(result, expanded)
         for name, rows in result.groups():
             group = self._group(f"{name}（{len(rows)}）")
             for r in rows:
@@ -975,6 +976,41 @@ class InboxPanel(QWidget):
                 item_data_tip(pi, title, 0)
             sub.setExpanded(expanded.get("知识库里没写的参数", False))
         group.setExpanded(expanded.get("工艺审核", True))
+
+    def _standards(self, result, expanded: dict) -> None:
+        """客户加工标准与国标的逐条比对（2026-10-25，`bll/inbox/standards`）：不同的一组排在工厂判断下面、一条一行
+        （哪一项与结论、客户原句、国标出处与原句；差在哪在悬停里），「国标里没找到对应条文」「与国标一致」两小组收着。
+        双击一行打开那份文件、停在客户那一句上。"""
+        found = list(getattr(result, "standards", None) or ())
+        if not found:
+            return
+        diff = [d for d in found if d.different]
+        unmatched = [d for d in found if d.unmatched]
+        same = [d for d in found if not d.different and not d.unmatched]
+        group = self._group(f"客户标准与国标不同（{len(diff)}）")
+        for d in diff:
+            self._standard_row(group, d)
+        for title, rows in ((f"国标里没找到对应条文（{len(unmatched)}）", unmatched), (f"与国标一致（{len(same)}）", same)):
+            if not rows:
+                continue
+            sub = QTreeWidgetItem(group, [title, "", ""])
+            sub.setFirstColumnSpanned(True)
+            sub.setData(0, _ROLE, None)
+            for d in rows:
+                self._standard_row(sub, d)
+            sub.setExpanded(expanded.get(_group_key(title), False))
+        group.setExpanded(expanded.get("客户标准与国标不同", True))
+
+    @staticmethod
+    def _standard_row(parent: QTreeWidgetItem, d) -> None:
+        gb = f"{d.cite}：{d.gb_quote}" if d.gb_quote else (d.cite or "")
+        it = QTreeWidgetItem(parent, [f"{d.topic}（{d.verdict}）" if d.topic else d.verdict, d.quote, gb])
+        tip = "\n".join(x for x in (d.why, f"《{d.file_name}》" if d.file_name else "") if x)
+        item_data_tip(it, tip or d.quote, 0)
+        item_data_tip(it, d.quote, 1)
+        if gb:
+            item_data_tip(it, gb, 2)
+        it.setData(0, _ROLE, {"piece": True, "file_id": d.file_id, "quote": d.quote})
 
     @staticmethod
     def _review_status(group: QTreeWidgetItem, rows: list, zh: str, opened: bool) -> None:

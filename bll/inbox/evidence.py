@@ -198,6 +198,10 @@ class CustomerNames:
             self._variants, self._gen, self._rows = got, gen, {}
         return self._variants
 
+    def variants(self) -> list:
+        """整份客户名册 `[(标准名, {标准名, 简称, 别名…})]`（给 `customer_link` 推简写用；同一轮读一次）。"""
+        return list(self._all())
+
     def match(self, name: str) -> list[str]:
         """同 `customer_overview.match_names`：用户给的那个写法排第一，其余按字排。传空返回空表。"""
         name = (name or "").strip()

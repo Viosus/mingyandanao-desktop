@@ -123,6 +123,12 @@ class InboxResult:
     #: 工艺审核（2026-10-19，`bll/inbox/process_review.Review`）：按知识库读出的参数表逐片判的结论；有产品而没有一行带尺寸时
     #: 是一份只写「没有逐片尺寸」的（2026-10-20），没有产品 / 开关关着是 None
     review: object | None = None
+    #: 客户加工标准与国标的逐条比对（`bll/inbox/standards.Diff`，2026-10-25）：这一单文件夹里标成 / 认成客户加工标准的
+    #: 那几份存着的比对记录摊开（一条要求一行）；没有是空表。页签「客户标准与国标不同」、临时信息、AI 工具摆的就是它
+    standards: list = field(default_factory=list)
+    #: 这一单认出的客户名对客户档案的结果（`bll/inbox/customer_link.Link`，2026-10-25）：逐字对上 / 简写 / 可能是哪几家 /
+    #: 散户写法要人确认 / 还没有档案；交结论那一刻按它记别名、建档（`customer_link.sync`）。没有客户名是 None
+    customer_link: object | None = None
 
     # ---- 给界面的字
     def excused(self) -> int:
@@ -204,6 +210,11 @@ class InboxResult:
         cap = self.capability
         if cap is not None and getattr(cap, "summary", ""):
             text += f"；工厂判断：{cap.summary}"
+        from bll.inbox import standards as _std
+
+        std = _std.summary_text(self.standards)
+        if std:
+            text += f"；{std}"
         # 工艺审核逐片的结论（2026-10-20 用户：「工艺审查的结果并没有显示」——原先只在页签整棵树的最底下，
         # 顶上这一句与卡片悬停里一个字都没有）
         rv = self.review
@@ -307,10 +318,14 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
     fact_rows: list = []
     # 这一单存着的工厂能力判断跟读后记录同一趟取（`capability_ai.order_key`），不多跑一趟库；没跟着取到的（调用方自己给了
     # model_evidence）由 `_judge_by_knowledge` 自己取。`cap_looked` 是一格元组 = 取过了（里面的 None = 没有）
-    from bll.inbox import capability_ai, process_review
+    from bll.inbox import capability_ai, process_review, standards
 
     cap_key = capability_ai.order_key(order_id) if (capability_ai.enabled(settings)
                                                     and judges_capability(specs)) else ""
+    # 客户加工标准的比对记录（2026-10-25）也跟这一趟取：一份文件一条，键 `std-<指纹>`
+    std_keys = ({standards.record_key(f): standards.SPEC_VERSION for f in data.files}
+                if standards.enabled(settings) else {})
+    std_recs: list = []
     # 工艺审核（2026-10-19）用的参数表（知识库读出来的，一库一份）也跟这一趟取，不多跑一趟库
     plant_key = process_review.plant_key() if (cap_key and process_review.enabled(settings)) else ""
     cap_looked: tuple | None = None
@@ -324,8 +339,11 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
                 extra[cap_key] = capability_ai.SPEC_VERSION
             if plant_key:
                 extra[plant_key] = process_review.SPEC_VERSION
+            extra.update(std_keys)
             known = ai_read.known_facts(conn, data, settings, fresh=True,     # 一次 evaluate 取一次，下面三处共用
                                         extra=extra or None)
+            if std_keys:
+                std_recs = standards.records_in(known, data)
             if cap_key:
                 cap_looked = (known.get(cap_key),)
             if plant_key:
@@ -338,6 +356,9 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
             logging.getLogger(__name__).exception("收件箱取读后记录出错")
             model_evidence = []
     result.products = _products(data, fact_rows)
+    if std_recs:
+        result.standards = standards.diffs(std_recs, data)
+        result.notes.extend(standards.notes_of(std_recs, data))
     if fact_rows:
         from bll.inbox import ai_read
 
@@ -354,13 +375,24 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
             import logging
 
             logging.getLogger(__name__).exception("收件箱取读到的产品配置出错")
+    # 「交货日期」写成「N 天」的：按下单日期往后 N 天换成日子（2026-10-25 用户「提到天数一定是交货日期，直接累加到订货日期」）
+    from bll.inbox import delivery_days
+
+    found, day_notes = delivery_days.apply(found, data)
+    result.notes.extend(day_notes)
     found += infer.infer(data, found, settings, plant, configs=configs)
     # 人工答案随 `evidence.load` 的那一条草稿查询一起读过了；调用方自己造的 OrderData 没带就照旧另读
     ans = data.answers if data.answers is not None else answers_mod.load(conn, order_id)
 
     def resolve() -> list:
-        return checklist.resolve(specs, found, ans, settings.get("synonyms") or {},
-                                 settings.get("negations") or {})
+        items = checklist.resolve(specs, found, ans, settings.get("synonyms") or {},
+                                  settings.get("negations") or {})
+        # 认出的客户名对客户档案（2026-10-25）：简写 / 还没有档案记在 `customer_link`，散户写法那一行改成「可推断」要人确认
+        from bll.inbox import customer_link
+
+        result.customer_link = customer_link.decide(items, names.variants() if names is not None else [],
+                                                    answer=ans.get(customer_link.CUSTOMER_KEY) or {})
+        return items
 
     result.items = resolve()
     try:
@@ -372,6 +404,8 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
         result.items = resolve()            # 套到一半的那几格不留：重新判一遍，照清单原样
         result.notes.append("收件规则与这一单标的「不算缺」这一次没套上，按清单原样判")
     result.tally = checklist.tally(result.items)
+    if result.customer_link is not None and getattr(result.customer_link, "said", ""):
+        result.notes.append(result.customer_link.said)
     result.customer_label = _customer_label(data, result.items)
     result.class_values = _class_values(result.items, settings)
     result.canonical_customer = dict(data.canonical_customer or {})     # 已经查好的，原样留着（不多查一趟）
@@ -647,7 +681,7 @@ def fingerprints(conn: sqlite3.Connection, order_ids, *, extra: str = "") -> tup
 #: 只摆这一单现在的产品，存着的判断里没判出来的那几种由后台补判（`capability_ai.unsettled_names`）——卡片上的结论会变。
 #: 11 = 2026-10-24 订单状态按阶段重做（`bll/inbox/status_sync`）：每次 evaluate 之后按结论标「信息收集中 / 信息补充中」、
 #: 把库里的旧码（draft / confirmed…）改写成新码——资料没变的单指纹不变就永远轮不到，加一让列着的单升级那天整批重算一遍。
-LOGIC_VERSION = 11
+LOGIC_VERSION = 12
 
 
 def knowledge_version(pages) -> str:
@@ -704,6 +738,10 @@ def global_tag(settings: dict, plant: dict, ai_ready: bool, rules_version: str =
     if isinstance(scan, dict) and ("continue_after_s" in scan or "retry_after_min" in scan):
         settings = dict(settings, scan={k: v for k, v in scan.items()
                                         if k not in ("continue_after_s", "retry_after_min")})
+    # `standards` 段（2026-10-25 客户标准对国标）只管往后怎么比、存着的记录按文件指纹认：一律不进指纹
+    # （升级上来不整批重算——判法版本那一截另算一次；改了它也不整批重算）
+    if isinstance(settings, dict) and "standards" in settings:
+        settings = {k: v for k, v in settings.items() if k != "standards"}
     try:
         text = json.dumps([settings, plant], ensure_ascii=False, sort_keys=True, default=str)
     except (TypeError, ValueError):
