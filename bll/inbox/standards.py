@@ -30,7 +30,6 @@
 
 from __future__ import annotations
 
-import datetime as _dt
 import hashlib
 import json
 import logging
@@ -165,7 +164,10 @@ def candidates(data, settings: dict | None, *, now=None) -> list[dict]:
         days = int(ai.get("auto_read_days") or 14)
     except (TypeError, ValueError):
         days = 14
-    now = now or _dt.datetime.now()
+    if now is None:
+        from bll import clock
+
+        now = clock.now()                # 北京时间（登记时间是库里的北京时间，别拿本机时钟比）
     out: list[dict] = []
     for f in getattr(data, "files", None) or []:
         if forced(f):
