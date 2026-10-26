@@ -30,7 +30,6 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QDateEdit,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -44,6 +43,7 @@ from PySide6.QtWidgets import (
 from bll.forms import FormSpec
 from bll.widgets.theme import T
 from ui.styles.loader import mark_card, refresh_style, set_btn_role, wire_button_cursors
+from ui.widgets.date_field import DateField, looks_like_date
 from ui.widgets.flow_label import FlowLabel
 from ui.widgets.tips import bare_placeholder
 
@@ -294,17 +294,15 @@ class FormCard(QFrame):
             bare_placeholder(editor, "未提供" if not fld.value else "")
             return editor
         if fld.kind == "date":
-            editor = QDateEdit()
-            editor.setCalendarPopup(True)
-            editor.setDisplayFormat("yyyy-MM-dd")
-            from PySide6.QtCore import QDate
-
-            parsed = QDate.fromString(fld.value, "yyyy-MM-dd")
-            editor.setDate(parsed if parsed.isValid() else QDate.currentDate())
-            editor.setProperty("wasEmpty", "true" if not fld.value else "false")
-            return editor
-        editor = QLineEdit(fld.value)
-        editor.setReadOnly(fld.kind == "readonly")
+            # 点选月历（2026-10-25 日期一律能点选）：空着就是空着，不会被「今天」顶替（铁律 3）
+            editor = DateField(text=fld.value)
+        elif fld.kind != "readonly" and looks_like_date(fld.key, fld.label):
+            # 写的是日期、却也可能写一句约定的格（合同「交期」：「定金到账后 15 个工作日」）：能手敲，框尾有月历
+            editor = DateField(text=fld.value, editable=True)
+        else:
+            editor = QLineEdit(fld.value)
+            editor.setReadOnly(fld.kind == "readonly")
+        editor.setAccessibleName(fld.label)
         bare_placeholder(editor, "未提供")
         return editor
 
@@ -317,18 +315,11 @@ class FormCard(QFrame):
                 out[key] = editor.currentText().strip()
             elif isinstance(editor, QPlainTextEdit):
                 out[key] = editor.toPlainText().strip()
-            elif isinstance(editor, QDateEdit):
-                # 原本就是空的日期不许被「今天」顶替（铁律 3：不编数）
-                if editor.property("wasEmpty") == "true" and not editor.hasFocus():
-                    out[key] = ""
-                else:
-                    out[key] = editor.date().toString("yyyy-MM-dd")
             else:
-                out[key] = editor.text().strip()
+                out[key] = editor.text().strip()       # DateField 也是 QLineEdit：空着就是空串
         return out
 
     def set_values(self, values: dict) -> None:
-        from PySide6.QtCore import QDate
         from PySide6.QtWidgets import QComboBox
 
         for key, value in (values or {}).items():
@@ -340,11 +331,6 @@ class FormCard(QFrame):
                 editor.setCurrentText(text)
             elif isinstance(editor, QPlainTextEdit):
                 editor.setPlainText(text)
-            elif isinstance(editor, QDateEdit):
-                parsed = QDate.fromString(text, "yyyy-MM-dd")
-                if parsed.isValid():
-                    editor.setDate(parsed)
-                    editor.setProperty("wasEmpty", "false")
             else:
                 editor.setText(text)
 

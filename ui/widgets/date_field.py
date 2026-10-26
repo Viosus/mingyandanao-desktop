@@ -5,8 +5,9 @@
 
 为什么不用 `QDateEdit`
 --------------------
-`QDateEdit` 没有「空」这一档——它恒有一个日期，筛选里的「起始日期」空着才是常态，表单那边（`chat_form.py`）为此
-另记一个 `wasEmpty` 属性兜着，不点就当空；它也没有占位字（铁律 12 的占位只许走 `tips.bare_placeholder`）。
+`QDateEdit` 没有「空」这一档——它恒有一个日期，筛选里的「起始日期」空着才是常态，表单那边（`chat_form.py`）原先为此
+另记一个 `wasEmpty` 属性兜着、不点就当空（2026-10-25 起那边也换成了这个框）；它也没有占位字（铁律 12 的占位只许走
+`tips.bare_placeholder`）。
 这里照旧是一个 `QLineEdit`，**`text()` / `setText()` / `clear()` 与原来那几个框一模一样**——资源页检索栏读值、清空、
 挪走再放回的那几处代码一行不用改，测试拿坏格式（「2026/1/1」）去走「日期写错」那条路的用例也照样走得通（只读挡的是人敲，
 不挡程序写）。
@@ -20,6 +21,16 @@
 - 月份名、星期名按中文写（`QLocale(Chinese, China)`），与开发机的系统语言无关。
 - 图标颜色每次换主题现画（`changeEvent` 里 StyleChange 重建），同 `line_icons.bind_icon` 那条口径。
 - 纯界面，零 IO。
+
+能手敲的那一种（2026-10-25 用户「在所有的有日期填写 / 筛选的界面都加上日历表点选填写」）
+--------------------------------------------------------------------------
+有些格子写的是日期、却也许写一句约定——合同「交期」可以是「2026-09-30」也可以是「定金到账后 15 个工作日」，
+收件箱的「交货日期」原文写「N 天」也算。这种格子只读就把约定挡在外面了，所以 `DateField(editable=True)`：
+照旧是一个能打字的 `QLineEdit`，只是框尾多了那枚日历图标（点它、或按 F4 / 下箭头弹月历），点一天照样写成
+`YYYY-MM-DD`、发 `date_chosen`；点框本身是把光标放进去，不弹月历；空格 / 回车 / 退格是打字，不被劫走。
+哪些格子算日期由 `looks_like_date(key, label)` 判（键里带 date，或名字里带「日期 / 交期 / 时间」）——判错一格的代价
+只是多一枚图标，所以宁可宽一点。下拉里要点选日期的（缺漏确认窗两遍不一样的格），`put_in_combo(box)` 把下拉的输入框
+换成这一种。
 """
 
 from __future__ import annotations
@@ -29,6 +40,7 @@ from PySide6.QtGui import QAction, QTextCharFormat
 from PySide6.QtWidgets import (
     QApplication,
     QCalendarWidget,
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLineEdit,
@@ -50,6 +62,16 @@ DATE_FORMAT = "yyyy-MM-dd"
 CALENDAR_NAME = "日历"
 CLEAR_NAME = "清除"
 TODAY_TEXT = "今天"
+#: 名字里带这几个词的格子算日期（「签订日期」「交期」「订货时间」）；键里带 date 的也算（order_date / sign_date）
+DATE_WORDS = ("日期", "交期", "时间")
+
+
+def looks_like_date(key: str = "", label: str = "") -> bool:
+    """这一格像不像一个日期：键里带 date，或名字里带 `DATE_WORDS` 里的词。只用来决定挂不挂月历图标。"""
+    if "date" in str(key or "").lower():
+        return True
+    name = str(label or "")
+    return any(word in name for word in DATE_WORDS)
 
 
 class _CalendarPopup(QFrame):
@@ -106,15 +128,18 @@ class _CalendarPopup(QFrame):
 
 
 class DateField(QLineEdit):
-    """点选日期的输入框。`text()` 是 `YYYY-MM-DD` 或空串。"""
+    """点选日期的输入框。`text()` 是 `YYYY-MM-DD` 或空串；`editable=True` 时也可能是人敲的一句约定。"""
 
-    #: 人点了一天或点了清除之后发（值是新的那一串，清除时是空串）。程序 `setText` 不发
+    #: 人点了一天或点了清除之后发（值是新的那一串，清除时是空串）。程序 `setText`、人打字都不发
     date_chosen = Signal(str)
 
-    def __init__(self, name: str = "", parent: QWidget | None = None, *, text: str = "") -> None:
+    def __init__(self, name: str = "", parent: QWidget | None = None, *, text: str = "",
+                 editable: bool = False) -> None:
         super().__init__(parent)
-        self.setReadOnly(True)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._editable = bool(editable)
+        self.setReadOnly(not self._editable)
+        if not self._editable:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
         if name:
             bare_placeholder(self, name)
             self.setAccessibleName(name)
@@ -192,11 +217,18 @@ class DateField(QLineEdit):
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         super().mousePressEvent(event)
-        if event.button() == Qt.MouseButton.LeftButton:
+        # 能手敲的那一种点框是放光标，月历只由框尾那枚图标（或 F4 / 下箭头）弹
+        if event.button() == Qt.MouseButton.LeftButton and not self._editable:
             self.open_popup()
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
         key = event.key()
+        if self._editable:
+            if key in (Qt.Key.Key_Down, Qt.Key.Key_F4):
+                self.open_popup()
+                return
+            super().keyPressEvent(event)                 # 空格 / 回车 / 退格都是打字
+            return
         if key in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Down, Qt.Key.Key_F4):
             self.open_popup()
             return
@@ -216,3 +248,11 @@ class DateField(QLineEdit):
         if event.type() in (QEvent.Type.StyleChange, QEvent.Type.EnabledChange):
             self._repaint_icons()
         super().changeEvent(event)
+
+
+def put_in_combo(box: QComboBox, name: str = "") -> DateField:
+    """把一个能自己敲的下拉的输入框换成能手敲的 `DateField`（框尾有月历图标，下拉里的选项照旧能选）。返回那个框。"""
+    box.setEditable(True)
+    field = DateField(name, editable=True)
+    box.setLineEdit(field)
+    return field

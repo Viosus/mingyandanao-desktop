@@ -1248,6 +1248,32 @@ def main() -> int:
 
     cases.append(("资源页 检索栏 日期月历小窗", _date_field_popup))
 
+    def _editable_date_in_combo():
+        # 2026-10-25 能手敲的那一种（合同「交期」、缺漏确认窗两遍不一样的日期格）：下拉的输入框换成 DateField、
+        # 框尾那枚图标弹月历、点一天写进下拉的输入框——看 QComboBox.setLineEdit 接一个带 QAction 的子类在 Qt5 上不炸
+        from PySide6.QtWidgets import QComboBox
+
+        from ui.widgets.date_field import put_in_combo
+
+        box = QComboBox()
+        field = put_in_combo(box)
+        box.addItems(["2026-10-01", "2026-10-02"])
+        box.setCurrentIndex(-1)
+        box.show()
+        field.open_popup()
+        shown = field._popup is not None and field._popup.isVisible()   # noqa: SLF001
+        app.processEvents()
+        if not shown:
+            raise RuntimeError("下拉里那个日期框的月历小窗没有弹出来")
+        field._popup.calendar.clicked.emit(field._popup.calendar.selectedDate())  # noqa: SLF001
+        ok = bool(field.text()) and box.currentText() == field.text()
+        box.close()
+        box.deleteLater()
+        if not ok:
+            raise RuntimeError("点了月历里的一天，下拉的输入框里没有写上日期")
+
+    cases.append(("缺漏确认窗 下拉里的日期月历小窗", _editable_date_in_combo))
+
     failures, ran = [], 0
     for label, fn in cases:
         try:

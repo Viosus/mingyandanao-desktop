@@ -5535,6 +5535,16 @@
   测试：`test_back_button_offscreen`、`test_order_status`、`test_date_field_offscreen`、`test_todos_page_offscreen`、`test_todo_reminder_offscreen`、
   `test_dict_first_entry_offscreen`、`test_rule_conflict_window_offscreen`、`test_rules_audit` 摘句两条。自检 `menus ok: 16`；Win7 三关
   （137 导入名 / 261 枚举、点 47 处、模态 40 个）过。**没用真模型跑过摘句；提醒小窗、返回圆钮没在真显示器上看过**（离屏合成）。
+- **所有日期格都能点月历（2026-10-25 用户：「在所有的有日期填写 / 筛选的界面都加上日历表点选填写」）**。10-12 只接了检索栏、新建订单、
+  眼睛新建文件夹、待办页；剩下的四处这次接上，分两种（代码地图 `docs/claude/平台/17` 日期点选那节）：**只能是日期的格**照旧只读点选
+  （合同 / 订单表单 `kind: date` 的签订日期、订货日期从 `QDateEdit` 换成 `DateField`，`wasEmpty` 那套删了——空着就是空串）；
+  **写日期也可能写一句约定的格**用 `DateField(editable=True)`：能打字（「定金到账后 15 个工作日」「N 天」照旧写得进去），框尾多一枚月历图标
+  （点它、F4 / 下箭头弹，**点框是放光标、不弹**，空格 / 回车 / 退格是打字）——表单里名字像日期的 `kind: text` 格（合同「交期」、订单「交货日期」）、
+  缺漏确认窗的日期格（两遍不一样时的那个下拉用 `put_in_combo` 换输入框）、收件箱补答窗与跟着问的日期项。**别退回去的**：哪一格算日期只在
+  `date_field.looks_like_date(key, label)` 一处（键带 `date`，或名字带「日期 / 交期 / 时间」），判错的代价只是多一枚图标、所以宁可宽；
+  `kind: text` 的日期格**不许改成只读**——forms.yaml 的 hint 写明了可填约定；`FormCard.values()` 对日期不再有特殊分支，一律 `text()`。
+  查过没日期格的页：核对、知识库、设置、客户、会话记录、报价、Excel；对账日期只在导出时由程序填。Win7 弹窗关多一条（下拉里的月历）。
+  测试 `tests/test_date_field_offscreen.py` 末五条、`test_form_card_offscreen` 一条。**没在真显示器上看过**（离屏合成）。
 
 - **文件拖进「公司知识」：全文存参考资料、AI 写一页要点（2026-10-13 用户：「加一个功能：让用户可以直接把文件拖进知识库里的公司知识，
   拖进之后默认全阶段和版式和应带级别。只要弹窗出一个确认导入就行。ai就可以开始整理进入的文档了。」）**。代码地图 `docs/claude/平台/18-知识资产.md` 六之十二。

@@ -227,6 +227,29 @@ def test_filled_date_survives_roundtrip(db):
     assert card.values()["delivery_date"] == "2026-09-20"
 
 
+def test_date_cells_are_calendars_and_the_agreement_cell_can_still_be_typed(db):
+    """2026-10-25 日期一律能点选：`kind: date` 的格（签订日期）是只读的点选框；写日期也写约定的格（「交期」是
+    `kind: text`）能手敲、框尾带月历；别的格照旧是普通输入框。值一律从 `text()` 读。"""
+    from PySide6.QtCore import QDate
+    from PySide6.QtWidgets import QLineEdit
+
+    from ui.widgets.date_field import DateField
+
+    card = FormCard(_spec(db))
+    editors = card._editors                                                 # noqa: SLF001
+    sign, due, customer = editors["sign_date"], editors["delivery_date"], editors["customer"]
+    assert isinstance(sign, DateField) and sign.isReadOnly() and sign.text() == "2026-08-13"
+    assert isinstance(due, DateField) and not due.isReadOnly() and due.text() == "2026-09-20"
+    assert type(customer) is QLineEdit
+    assert sign.accessibleName() == "签订日期" and sign.placeholderText() == "未提供"
+    due.setText("定金到账后 15 个工作日")
+    sign.pick(QDate(2026, 10, 25))
+    got = card.values()
+    assert got["delivery_date"] == "定金到账后 15 个工作日" and got["sign_date"] == "2026-10-25"
+    card.set_values({"sign_date": "2026-10-01", "delivery_date": ""})
+    assert card.values()["sign_date"] == "2026-10-01" and card.values()["delivery_date"] == ""
+
+
 # ---------------------------------------------------------------- 草稿
 
 def test_save_and_load_draft_through_the_card(db):

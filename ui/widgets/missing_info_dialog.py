@@ -49,6 +49,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ui.widgets.date_field import DateField, looks_like_date, put_in_combo
+
 #: 一次最多摆多少格。再多就不是「确认缺漏」而是让人重录一遍单据了，
 #: 超出的部分如实说一句，不静默截断。
 MAX_ASKS = 20
@@ -97,20 +99,25 @@ class MissingInfoDialog(QDialog):
             form.setSpacing(6)
             for key, label, value in self._asks:
                 options = self._choices.get(key) or []
+                # 日期那几格（订货时间、交货时间、签订日期…）框尾带月历图标，照旧能手敲一句约定（2026-10-25）
+                dated = looks_like_date(key, label)
                 box = None
                 if options:
                     # 两遍各自给的值摆进下拉（2026-10-23）；编辑框照旧空着开，下拉里一个都不替人选
                     box = QComboBox()
                     box.setObjectName("missingInfoChoices")
                     box.setEditable(True)
+                    if dated:
+                        put_in_combo(box)
                     box.addItems(options)
                     box.setCurrentIndex(-1)
                     edit = box.lineEdit()
                 else:
-                    edit = QLineEdit()
+                    edit = DateField(editable=True) if dated else QLineEdit()
                 # **空着开**：预填一个猜的值，人一路回车就把它印进要签章的单据（铁律 3）。
                 # 唯一的例外是这个人自己记下的常用值（不是猜的），名字后面标出来（2026-10-06）
                 edit.setText(str(value or ""))
+                edit.setAccessibleName(str(label or key))
                 self._edits[key] = edit
                 field_widget = box if box is not None else edit
                 remembered = bool(value) and self._remembered.get(key) == value

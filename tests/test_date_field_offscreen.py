@@ -4,6 +4,9 @@
 月历按中文写、周末不标红（红是出错的颜色）；文字里没有图形字符。② 资源页检索栏：业务员是下拉（库里任务单上出现过的
 业务员）、选了就筛**订单文件夹**（原先只筛文件，选了一单都不少）；两个日期是 DateField，点了一天就重列；
 清除 / 点名一单时下拉放回「全部业务员」。③ 新建订单那扇（原「新建合同号」）与眼睛新建文件夹小窗的日期也是 DateField。
+④ 2026-10-25 用户「在所有的有日期填写 / 筛选的界面都加上日历表点选填写」：能手敲的那一种（`editable=True`，点框是放光标、
+F4 / 框尾图标弹月历、空格回车退格是打字）、`looks_like_date` 按键或名字认日期格、`put_in_combo` 把下拉的输入框换成它；
+缺漏确认窗、收件箱补答窗与跟着问的日期项、合同 / 订单表单里写约定也行的日期格都挂上月历（表单那边的用例在 `test_form_card_offscreen`）。
 """
 
 from __future__ import annotations
@@ -231,3 +234,129 @@ def test_the_new_folder_panel_uses_calendar_dates() -> None:
         assert isinstance(panel._delivery, DateField)             # noqa: SLF001
     finally:
         panel.deleteLater()
+
+
+# ---------------------------------------------------------------- 能手敲的那一种（2026-10-25）
+
+def _editable(**kw):
+    from ui.widgets.date_field import DateField
+
+    w = DateField("交期", editable=True, **kw)
+    w.resize(220, 32)
+    w.show()
+    QApplication.processEvents()
+    return w
+
+
+def _calendar_action(w):
+    return next(a for a in w.actions() if a.text() == "日历")
+
+
+def test_the_editable_field_takes_typing_and_only_the_icon_or_f4_opens_the_calendar() -> None:
+    w = _editable()
+    got: list = []
+    w.date_chosen.connect(got.append)
+    try:
+        assert not w.isReadOnly() and w.placeholderText() == "交期"
+        QTest.mouseClick(w, Qt.MouseButton.LeftButton)
+        assert date_popup(w) is None                              # 点框是放光标，不弹月历
+        QTest.keyClicks(w, "15 days")                             # 空格是打字（离屏上 keyClicks 打中文会让进程退出，用 ASCII）
+        assert w.text() == "15 days"
+        QTest.keyClick(w, Qt.Key.Key_Backspace)                   # 退格也是打字，不是整格清空
+        assert w.text() == "15 day" and got == []
+        QTest.keyClick(w, Qt.Key.Key_F4)
+        pop = date_popup(w)
+        assert pop is not None and pop.isVisible()
+        pop.calendar.clicked.emit(QDate(2026, 10, 1))
+        assert w.text() == "2026-10-01" and got == ["2026-10-01"] and not pop.isVisible()
+        _calendar_action(w).trigger()                             # 框尾那枚图标也开
+        assert pop.isVisible() and pop.calendar.selectedDate() == QDate(2026, 10, 1)
+        w.clear_date()
+        assert w.text() == "" and got == ["2026-10-01", ""]
+    finally:
+        w.close()
+
+
+def test_looks_like_date_by_key_or_by_name() -> None:
+    from ui.widgets.date_field import looks_like_date
+
+    assert looks_like_date("order_date") and looks_like_date("sign_date", "签订日期")
+    assert looks_like_date("", "交期") and looks_like_date("x", "订货时间") and looks_like_date("c3", "交货日期")
+    assert not looks_like_date("customer", "需方") and not looks_like_date("", "提醒时刻")
+    assert not looks_like_date("", "") and not looks_like_date("project_name", "项目名称")
+
+
+def test_put_in_combo_lets_a_dropdown_pick_dates_and_still_pick_its_items() -> None:
+    from PySide6.QtWidgets import QComboBox
+
+    from ui.widgets.date_field import DateField, put_in_combo
+
+    box = QComboBox()
+    field = put_in_combo(box)
+    box.addItems(["2026-10-01", "2026-10-08"])
+    box.setCurrentIndex(-1)
+    box.resize(220, 32)
+    box.show()
+    QApplication.processEvents()
+    try:
+        assert isinstance(field, DateField) and box.lineEdit() is field and not field.isReadOnly()
+        assert box.currentText() == ""                            # 下拉里一个都不替人选
+        field.open_popup()
+        date_popup(field).calendar.clicked.emit(QDate(2026, 10, 3))
+        assert box.currentText() == "2026-10-03" == field.text()
+        box.setCurrentIndex(1)
+        assert field.text() == "2026-10-08"
+        field.clear_date()
+        assert box.currentText() == ""
+    finally:
+        box.close()
+
+
+def test_the_missing_info_window_gives_date_cells_a_calendar_and_keeps_free_text() -> None:
+    from PySide6.QtWidgets import QComboBox, QLineEdit
+
+    from ui.widgets.date_field import DateField
+    from ui.widgets.missing_info_dialog import MissingInfoDialog
+
+    dlg = MissingInfoDialog("加工承揽合同",
+                            [("order_date", "订货时间", ""), ("customer", "需方", ""), ("delivery_date", "交货时间", "")],
+                            choices={"delivery_date": ["2026-10-01", "2026-10-08"]})
+    try:
+        edits = dlg._edits                                        # noqa: SLF001
+        assert isinstance(edits["order_date"], DateField) and not edits["order_date"].isReadOnly()
+        assert type(edits["customer"]) is QLineEdit               # 不是日期的格照旧
+        boxes = dlg.findChildren(QComboBox)
+        assert len(boxes) == 1 and boxes[0].lineEdit() is edits["delivery_date"]
+        assert isinstance(edits["delivery_date"], DateField) and boxes[0].currentText() == ""
+        assert edits["order_date"].accessibleName() == "订货时间"
+        edits["order_date"].setText("定金到账后 15 个工作日")        # 约定照样写得进去
+        edits["delivery_date"].pick(QDate(2026, 10, 1))
+        assert dlg.filled() == {"order_date": "定金到账后 15 个工作日", "delivery_date": "2026-10-01"}
+    finally:
+        dlg.deleteLater()
+
+
+def test_the_inbox_answer_and_pick_windows_give_date_items_a_calendar() -> None:
+    from PySide6.QtWidgets import QLineEdit
+
+    from bll.inbox.checklist import ItemSpec
+    from ui.widgets.date_field import DateField
+    from ui.widgets.inbox_panel import InboxAnswerDialog, InboxPickDialog
+
+    dated = InboxAnswerDialog(None, label="交货日期", kind="text", key="delivery_date")
+    plain = InboxAnswerDialog(None, label="客户名称", kind="text", key="customer")
+    spec = ItemSpec(key="glaze", no=1, label="是否彩釉", kind="choice", options=("是", "否"), no_option="否")
+    follow = [ItemSpec(key="c7", no=2, label="交货日期", kind="text"), ItemSpec(key="c8", no=3, label="图案", kind="text")]
+    pick = InboxPickDialog(None, spec=spec, choices=("是",), follow={"是": follow})
+    try:
+        assert isinstance(dated._edit, DateField) and not dated._edit.isReadOnly()   # noqa: SLF001
+        dated._edit.setText("15 天")                                                  # noqa: SLF001
+        assert dated.value() == "15 天"                           # 「N 天」照旧算答了
+        dated._edit.pick(QDate(2026, 10, 9))                                          # noqa: SLF001
+        assert dated.value() == "2026-10-09"
+        assert type(plain._edit) is QLineEdit                                         # noqa: SLF001
+        assert isinstance(pick._fields["c7"][1], DateField)                           # noqa: SLF001
+        assert type(pick._fields["c8"][1]) is QLineEdit                               # noqa: SLF001
+    finally:
+        for d in (dated, plain, pick):
+            d.deleteLater()

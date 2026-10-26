@@ -52,6 +52,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QHBoxLayout, QL
 from bll.widgets.theme import T
 from ui.styles.loader import refresh_style, set_btn_role, wire_button_cursors
 from ui.widgets.busy_spinner import BusySpinner
+from ui.widgets.date_field import DateField, looks_like_date
 from ui.widgets.line_icons import IconButton
 from ui.widgets.tips import bare_placeholder, data_tip, item_data_tip
 
@@ -323,6 +324,9 @@ class InboxPickDialog(QDialog):
                     field.addItem("", "")
                     for o in child.options:
                         field.addItem(option_name(o), o)
+                elif looks_like_date(child.key, child.label):
+                    # 跟着问的是日期（交货日期这类）：框尾带月历，照旧能手敲「N 天」（2026-10-25）
+                    field = DateField(editable=True)
                 else:
                     field = QLineEdit()
                 field.setObjectName(f"inboxPick_{child.key}")
@@ -405,7 +409,8 @@ class InboxAnswerDialog(QDialog):
     """
 
     def __init__(self, parent: QWidget | None, *, label: str, kind: str, options=(),
-                 inferred: str = "", can_clear: bool = False, can_excuse: bool = False) -> None:
+                 inferred: str = "", can_clear: bool = False, can_excuse: bool = False,
+                 key: str = "") -> None:
         super().__init__(parent)
         self.setObjectName("inboxAnswerDialog")
         self.setWindowTitle(f"填写：{label}")
@@ -429,6 +434,9 @@ class InboxAnswerDialog(QDialog):
             self._edit.addItems([str(o) for o in options])
             self._edit.setCurrentIndex(-1)
             self._edit.setEditText("")
+        elif looks_like_date(key, label):
+            # 填的是日期（下单日期、交货日期）：框尾带月历，照旧能手敲「N 天」（2026-10-25）
+            self._edit = DateField(editable=True)
         else:
             self._edit = QLineEdit()
         self._edit.setObjectName("inboxAnswerEdit")
@@ -1067,7 +1075,7 @@ class InboxPanel(QWidget):
         if not isinstance(d, dict):
             return ""
         # 撤回也认这一单的「不算缺」「还是要问」那两种格（2026-10-04）
-        dlg = InboxAnswerDialog(self, label=d["label"], kind=d["kind"], options=d["options"],
+        dlg = InboxAnswerDialog(self, label=d["label"], kind=d["kind"], options=d["options"], key=key,
                                 inferred=d["shown"] if d["status"] == "inferred" else "",
                                 can_clear=d["status"] in ("manual", "confirmed") or bool(d.get("waived"))
                                 or bool(d.get("asked")),
