@@ -83,10 +83,12 @@ def test_lead_days_from_a_bare_tail_and_from_a_titled_text():
 
     assert ai_form._lead_days_in(CHAT) == {7}                                  # noqa: SLF001
     assert ai_form._lead_days_in("", [{"title": "工期", "body": "7天"}]) == {7}  # noqa: SLF001
-    assert ai_form._lead_days_in("", [{"title": "联系人", "body": "7天"}]) == set()   # noqa: SLF001
+    # 2026-10-25 用户「提到天数一定是交货日期」：说明段标题不是工期的、「交货时间：15天内」这种没写「工期」的也认
+    # （原先只认标题带工期的与行末光写的）；「天气」不是天数
+    assert ai_form._lead_days_in("", [{"title": "联系人", "body": "7天"}]) == {7}    # noqa: SLF001
     assert ai_form._lead_days_in("", [{"title": "联系方式与工期", "body": "保定代丽\n13800000000,7天。"}]) == {7}  # noqa: SLF001
     assert ai_form._lead_days_in("高 2558 宽 858 数量 7 天气晴") == set()         # noqa: SLF001
-    assert ai_form._lead_days_in("交货时间：15天内安排发货") == set()           # noqa: SLF001
+    assert ai_form._lead_days_in("交货时间：15天内安排发货") == {15}            # noqa: SLF001
     assert ai_form._lead_days_in("工期 7 天；另一批 10天。") == {7, 10}           # noqa: SLF001
 
 
