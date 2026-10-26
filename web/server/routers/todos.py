@@ -122,7 +122,7 @@ def _maybe_fetch(request: Request, user: WebUser, cache: MeetingCache, *, force:
 
         def progress(done, total):
             cache.progress = f"{FETCHING_TEXT}（{done}/{total} 个客户）"
-            job.progress(done=done, total=total)
+            job.progress(done=done, total=total, text=cache.progress)
 
         try:
             items, note = collect_open_todos(client, max_customers=settings.todo_max_customers,
@@ -164,6 +164,18 @@ def _payload(request: Request, user: WebUser, *, result: str = "", force: bool =
         "result": result,
         "now": now.strftime("%Y-%m-%d %H:%M"),
     }
+
+
+def home_count(request: Request, user: WebUser) -> int:
+    """侧栏「待办」角标：到点了、没做完的条数（首页那一条同一份 `due_open`）；顺带按节流取一次会后待办。"""
+    from bll import clock
+    from bll.todos import local_store
+    from bll.todos.model import aggregate, due_open
+
+    cache = _cache(user)
+    _maybe_fetch(request, user, cache, force=False)
+    manual, _note = _store(local_store.load)
+    return len(due_open(aggregate(manual, list(cache.items)), clock.now()))
 
 
 @router.get("/todos")
@@ -280,7 +292,8 @@ def due(user: WebUser = Depends(current_user)) -> dict:
     now = clock.now()
     upcoming = next_remind(manual, now)
     return {"items": [_item_json(t, now) for t in due_unnotified(manual, now)],
-            "next": upcoming.strftime("%Y-%m-%d %H:%M") if upcoming else ""}
+            "next": upcoming.strftime("%Y-%m-%d %H:%M") if upcoming else "",
+            "now": now.strftime("%Y-%m-%d %H:%M:%S")}
 
 
 @router.post("/todos/notified")

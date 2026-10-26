@@ -79,3 +79,54 @@ export interface AboutSection {
   title: string
   rows: [string, string][]
 }
+
+export interface TodoTarget {
+  page: string
+  params: Record<string, unknown>
+}
+
+export interface TodoItem {
+  key: string
+  kind: 'manual' | 'meeting' | string
+  kind_zh: string
+  title: string
+  detail: string
+  done: boolean
+  remind_at: string
+  when: string
+  created_at: string
+  notified: boolean
+  target: TodoTarget | null
+  group: string
+  due: boolean
+}
+
+export interface TodosPayload {
+  groups: { key: string; name: string }[]
+  items: TodoItem[]
+  home: string[]
+  open_count: number
+  note: string
+  meeting_job: string
+  result: string
+  now: string
+}
+
+export interface DueTodos {
+  items: TodoItem[]
+  next: string
+  now: string
+}
+
+export interface Badge {
+  text: string
+  tone: 'blocked' | 'normal' | 'due' | string
+}
+
+export interface MenuEntry {
+  key: string
+  label: string
+  disabled?: boolean
+  danger?: boolean
+  divider?: boolean
+}

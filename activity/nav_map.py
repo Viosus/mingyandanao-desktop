@@ -113,3 +113,8 @@ SWITCHER_PAGES = (
     ("settings", "设置", ("账号", "登录", "外观", "主题", "价目表", "加价规则"), ""),
     ("about", "关于", ("版本", "数据口径"), ""),
 )
+
+#: 阶段 → 它挂在哪一项上（交付在「资源」里；报价 2026-10-21 起是侧栏上自己的一项）。2026-10-26 从
+#: `ui/widgets/sidebar.py` 挪到这里（那边照旧同名引用）：网页版服务端算侧栏角标也要它，那边 import 不了 Qt。
+STAGE_TO_NAV = {"intake": "orders", "format": "format", "check": "check",
+                "quote": "pricing", "deliver": "orders"}

@@ -166,3 +166,31 @@ def test_without_brain_the_note_says_why_and_handwritten_still_work(per_person_t
         got = client.get("/api/todos").json()
     assert got["meeting_job"] == "" and got["note"].startswith("会后待办没取：")
     assert [i["title"] for i in got["items"]] == ["照样能记"]
+
+
+def test_stage_badges_follow_the_desktop_rules():
+    """卡住的那一步压过正在做的；正在做的要带角标才挂；交付与接单都挂在「资源」上（同电脑版 set_states）。"""
+    from bll.workflow.stages import StageState
+    from web.server.routers.badges import stage_badges
+
+    got = stage_badges([
+        StageState(key="intake", title="接单", state="active", badge="3 单"),
+        StageState(key="deliver", title="交付", state="blocked", badge=""),
+        StageState(key="check", title="核对", state="active", badge=""),
+        StageState(key="quote", title="报价", state="active", badge="2 单"),
+    ])
+    assert got["orders"] == {"text": "卡住了", "tone": "blocked"}
+    assert got["pricing"] == {"text": "2 单", "tone": "normal"}
+    assert "check" not in got and "format" not in got
+
+
+def test_badges_carry_my_due_count(per_person_todos):
+    app, _fake = testing.make_app()
+    client, csrf = _logged_in(app)
+    h = {"X-CSRF-Token": csrf}
+    with client:
+        assert "todos" not in client.get("/api/badges").json()["items"]
+        client.post("/api/todos", json={"title": "现在就该做"}, headers=h)
+        client.post("/api/todos", json={"title": "以后再说", "remind_at": "2099-01-01 09:00"}, headers=h)
+        got = client.get("/api/badges").json()["items"]
+    assert got["todos"] == {"text": "1", "tone": "due"}

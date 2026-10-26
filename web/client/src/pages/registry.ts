@@ -5,6 +5,7 @@
 import type { Component } from 'vue'
 
 export const BUILT_PAGES: Record<string, () => Promise<{ default: Component }>> = {
+  todos: () => import('./TodosPage.vue'),
   settings: () => import('./SettingsPage.vue'),
 }
 

@@ -12,6 +12,8 @@ import AppSidebar from './shell/AppSidebar.vue'
 import BackFab from './shell/BackFab.vue'
 import FooterBar from './shell/FooterBar.vue'
 import QuickSwitcher from './shell/QuickSwitcher.vue'
+import TodoReminder from './shell/TodoReminder.vue'
+import { refreshBadges } from './shell/badges'
 import { canGoBack, firstBuiltPage, go, goBack, router, trail } from './router'
 import { logout, session } from './session'
 import { antTheme } from './theme/antTheme'
@@ -34,7 +36,14 @@ function landOnFirstPage() {
 }
 
 watch(() => [session.me, session.shell, route.name], landOnFirstPage, { immediate: true })
-watch(() => route.fullPath, () => { tick.value += 1 })
+watch(() => route.fullPath, () => {
+  tick.value += 1
+  if (session.me) void refreshBadges()
+})
+watch(() => session.me, (me) => { if (me) void refreshBadges() })
+
+const BADGE_EVERY_MS = 60 * 1000
+let badgeTimer: number | undefined
 
 function onKey(event: KeyboardEvent) {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && session.me) {
@@ -43,8 +52,14 @@ function onKey(event: KeyboardEvent) {
   }
 }
 
-onMounted(() => window.addEventListener('keydown', onKey))
-onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
+onMounted(() => {
+  window.addEventListener('keydown', onKey)
+  badgeTimer = window.setInterval(() => { if (session.me && !document.hidden) void refreshBadges() }, BADGE_EVERY_MS)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKey)
+  window.clearInterval(badgeTimer)
+})
 
 function onPick(hit: SearchHit) {
   switcherOpen.value = false
@@ -68,6 +83,7 @@ function onPick(hit: SearchHit) {
         <main class="work">
           <router-view />
           <BackFab :visible="showBack" @back="goBack" />
+          <TodoReminder />
         </main>
         <FooterBar :tick="tick" @alarm="go('settings', { focus: 'account' })" />
       </div>

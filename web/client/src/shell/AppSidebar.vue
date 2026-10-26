@@ -11,6 +11,7 @@ import { zh } from '../locale/zh-CN'
 import { isBuilt } from '../pages/registry'
 import { openTarget } from '../router'
 import { session } from '../session'
+import { badges } from './badges'
 import logoLight from '../../../../ui/assets/logo_light.png'
 import logoDark from '../../../../ui/assets/logo_dark.png'
 
@@ -61,6 +62,14 @@ const groups = computed(() => (session.shell?.nav ?? [])
 const bottom = computed(() => (session.shell?.bottom ?? []).filter((i) => isBuilt(openTarget(i.key)[0])))
 const links = computed(() => session.shell?.links ?? [])
 
+/** 这一项挂的角标；图标轨上只摆卡住的（红点）与待办到点的（主色点），同电脑版 NavButton._render_badge */
+function badgeOf(key: string) {
+  const b = badges.items[key]
+  if (!b || !b.text) return null
+  if (!expanded.value && b.tone !== 'blocked' && b.tone !== 'due') return null
+  return b
+}
+
 function activeKey(key: string): boolean {
   return openTarget(key)[0] === props.current
 }
@@ -110,6 +119,8 @@ function onMenu({ key }: { key: string | number }) {
           >
             <LineIcon :name="item.icon" :size="18" />
             <span class="label">{{ item.label }}</span>
+            <span v-if="badgeOf(item.key)" class="badge" :class="[badgeOf(item.key)!.tone, { dot: !expanded }]"
+                  data-kind="data">{{ expanded ? badgeOf(item.key)!.text : '' }}</span>
           </button>
         </section>
       </div>
@@ -141,6 +152,8 @@ function onMenu({ key }: { key: string | number }) {
         >
           <LineIcon :name="item.icon" :size="18" />
           <span class="label">{{ item.label }}</span>
+          <span v-if="badgeOf(item.key)" class="badge" :class="[badgeOf(item.key)!.tone, { dot: !expanded }]"
+                data-kind="data">{{ expanded ? badgeOf(item.key)!.text : '' }}</span>
         </button>
 
         <a-dropdown :trigger="['click']" placement="topLeft" @open-change="onMenuOpen">
@@ -310,8 +323,45 @@ kbd {
 }
 
 .item {
+  position: relative;
   height: 48px;
   padding: 0 10px;
+}
+
+/* 角标（同电脑版 QLabel#navBadge）：展开时是一枚小签，图标轨上是图标右上角一个点 */
+.badge {
+  margin-left: auto;
+  flex: none;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--bg-badge);
+  color: var(--text-hint);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.badge.blocked {
+  color: var(--state-error);
+}
+
+.badge.due {
+  color: var(--accent-primary);
+}
+
+.badge.dot {
+  position: absolute;
+  top: 10px;
+  left: 30px;
+  width: 8px;
+  height: 8px;
+  padding: 0;
+  border-radius: 4px;
+  background: var(--state-error);
+}
+
+.badge.dot.due {
+  background: var(--accent-primary);
 }
 
 .item:hover,

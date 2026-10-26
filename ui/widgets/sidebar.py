@@ -102,6 +102,7 @@ from activity.nav_map import (
     NAV_LINKS,
     NAV_SECTIONS,
     NOT_A_TRANSIENT_OWNER,
+    STAGE_TO_NAV,
     owner_of,
 )
 from bll.widgets.theme import T
@@ -110,9 +111,7 @@ from ui.widgets.brand_logo import BrandLogo
 from ui.widgets.line_icons import paint_icon, token_color
 from ui.widgets.tips import data_tip, name_tip
 
-#: 阶段 → 它挂在哪一项上（交付在「资源」里；报价 2026-10-21 起是侧栏上自己的一项）
-STAGE_TO_NAV = {"intake": "orders", "format": "format", "check": "check",
-                "quote": "pricing", "deliver": "orders"}
+#: 阶段 → 它挂在哪一项上（`STAGE_TO_NAV`）2026-10-26 挪进 `activity/nav_map.py`（网页版服务端同一份），上面照旧同名引用。
 #: 挂阶段角标的那几项（`set_states` 只重置它们；「待办」那一项的角标是待办数）
 _STAGE_NAVS = frozenset(STAGE_TO_NAV.values())
 
