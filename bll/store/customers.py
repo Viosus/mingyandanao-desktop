@@ -51,7 +51,9 @@ READONLY_FIELDS: tuple[tuple[str, str], ...] = (
 _PHONE_RE = re.compile(r"^[0-9+\-() 　转/、,，;；]+$")
 _HAN_RE = re.compile(r"[一-鿿]")
 
-SOURCE_ZH = {"manual": "手工录入", "lkd_xlsx": "ERP 客户资料表", "crm": "综合管理系统",
+# `lkd_xlsx`：ERP（LKD）的客户资料——资源页「导入客户资料表」与 ERP 助手插件「客户」页签同步进来的都记这个码
+# （2026-10-26 插件同步上线后叫法从「ERP 客户资料表」改成「ERP 客户资料」：码不换，老客户端照样翻得出中文）
+SOURCE_ZH = {"manual": "手工录入", "lkd_xlsx": "ERP 客户资料", "crm": "综合管理系统",
              "brain": "明言大脑",
              # 2026-10-25 收件箱按资料里的客户名自动建的档（`bll/inbox/customer_link`）
              "inbox": "AI收件箱", "": "未标明"}

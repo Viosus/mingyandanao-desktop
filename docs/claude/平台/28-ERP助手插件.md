@@ -2,7 +2,8 @@
 
 > 代码地图，给下一个会话读。源码在 **`D:\ERP拓展`**（不是 git 仓库；2026-10-23 逐文件与服务器那一版比过，
 > 10-24 起同步）。连接信息与密钥位置在 `docs/连接信息_ERP与插件_20261023.md`（gitignore）。
-> 电脑版这边只有三样：`bll/erp_entry.py`、整理页右键「录入 ERP…」、`tools/erp_assistant_folders_to_jx.py`。
+> 电脑版这边只有三样：`bll/erp_entry.py`、整理页右键「录入 ERP…」、`tools/erp_assistant_folders_to_jx.py`
+> （10-26 客户同步只多改了 `bll/store/customers.SOURCE_ZH` 一格叫法，见三之二）。
 
 ## 一、它是什么
 
@@ -17,8 +18,9 @@
 | 服务器 · 认证 | `server.js` `/extension/mzy-login`（10-24）→ `lib/mzy_auth.js` → 同一台 ECS 的 glassauth `127.0.0.1:8630` | **侧栏用明之言账号登录**；gls1 令牌里的 `s` 要等于 `ERP_ASSISTANT_SERVER_ID`（jxqc），admin 才有后台权限（`permissions ["*"]`）。原先的 `/extension/erp-login`（只看三个请求头就发 30 天全权限令牌）**删了** |
 | 服务器 · 文件夹 | `directOrder` / `visibleOrderIds` / `lib/erp_ref.js` | **资料挂 JX 订单**（10-24）：订单键 `主机|公司|order|JX…` 先按 `order_no` 找、找不到再按老键；只给订单键建单；合同键（S）只认老文件夹、不建 |
 | 服务器 · 待录入单 | `lib/erp_entries.js` + `/api/erp-entries*` | 列电脑版存的待录入单、标「已填」、录完**写回 JX 到 `erpf_orders.order_no`**（查重、镜像 `contract_no`、记更改记录——与 `order_ops.fill_order_no` 同一口径，SQL 另写了一遍） |
+| 服务器 · 客户（10-26） | `lib/erp_customers.js` + `/api/erp-customers/preview` / `apply`、`PUT /api/entities/<订单键>/customer` | ERP 客户资料同步进 `erpf_customers`（先算清单、人点才写、只补空格）；打开 JX 订单时给电脑版那一单关联客户（见三之二） |
 | 服务器 · 探针 | `/api/erp-probe` → `ERP_ASSISTANT_PROBE_DIR` | `erp.form.describe` 的结果落成 JSON 文件，管理员拿去定「录入 ERP」的字段映射 |
-| 侧栏 | `iframe-web/app.js` / `index.html` | 登录表单（账号 / 密码）；`entityRef()` **订单页恒订单键**；合同页只列不传；新页签「待录入」；admin 的「导出 ERP 表单结构」 |
+| 侧栏 | `iframe-web/app.js` / `index.html` | 登录表单（账号 / 密码）；`entityRef()` **订单页恒订单键**；合同页只列不传；新页签「待录入」；admin 的「导出 ERP 表单结构」；10-26 新页签「客户」、单据卡「电脑版客户」一行 |
 
 ## 二、数据怎么流（2026-10-24 起）
 
@@ -62,6 +64,52 @@ Win7 弹窗关：`tools/win7_dialog_sweep.erp_entry_case`。
 **2026-10-25 用户「可以迁移」后已 `--apply`**：改 61（前一天验证列文件夹时 410 那单已被服务补号）、不动 54、没改成 0，之后 `--dry-run` 回 0。
 以后插件新建的文件夹本来就带 `order_no`，这个工具只剩「谁又按合同键写了单」时再用；跑之前再 `--dry-run` 一遍。
 
+## 三之二、ERP 客户资料同步进电脑版、订单自动关联客户（2026-10-26，服务 1.4.0 / 扩展 1.2.0）
+
+用户 10-26：「那么在拓展上加上这个功能吧，这样员工就可以不手工录入客户信息或者关联订单和客户了。」两件事，都在 `lib/erp_customers.js`：
+
+**同步客户资料**（侧栏新页签「客户」，`iframe-web/app.js` 的 `readErpCustomers` / `previewCustomers` / `applyCustomers`）：
+
+```
+侧栏「客户」 ──erp.data.query customer.list──▶ ERP /Customer/List（员工自己的登录会话，只读）
+   │  先 page=-1 / limit=-1 一次取全，不认就 500 一页、最多 60 页；按 Id / FID / CTNo 去重
+   ├ POST /api/erp-customers/preview {records} ──▶ 算清单，一个字不写（会新建 / 会补格子 / 两边不一样 / 跳过，各带例子）
+   └ 人点「同步到电脑版」──▶ POST /api/erp-customers/apply 每批 200 家、一批一个事务；一批没成就停，前面的已提交
+```
+
+- **口径照电脑版「导入客户资料表」**（`bll/sources/customers_xlsx.import_customer_workbook`）：按客户编号认、编号对不上再按名称认；
+  **只补空格、不覆盖人改过的**；占位电话 0 / 1 / - / 无 不写；简称与名称不一样的进别名（别的档案正用着这个名字的不进）；
+  `profile_json` 存中文表头那一份、`brain_*` / `sync_*` 两族键留着；来源码 `lkd_xlsx`（电脑版 `SOURCE_ZH` 翻成「ERP 客户资料」，
+  10-26 起不再叫「…表」，码没换）。字段对照 `FIELDS`（55 个原始键，照 `build_customer_excel.mjs`）、`COLUMN_MAP`（落到 17 列）。
+- **名称比较照共库的排序规则**（utf8mb4_0900_ai_ci 不分大小写与全半角）：JS 里一律 `nameKey` = NFKC + 小写 + 空白收一个，
+  判「同名」「名字被别家用着」都用它；名称唯一索引照样兜底——撞了（别的机器同时建了同一家）重读那一行补空格。
+- **只改了 `profile_json` 的不碰 `updated_at`**：明言大脑双端同步靠 `updated_at` 认「人改过没有」，同步一次就整库刷新会让那边全判成人改过。
+  看得见的列变了才刷新。
+- **跳过、说为什么**：同名档案记着另一个客户编号的（「电脑版同名的档案记着另一个客户编号 X」）、同一个编号在 ERP 里出现两次的、
+  ERP 里这一家没有客户名称的、名称超过 200 字的、编号超过 32 字的不记编号。
+- 写之前按编号、按名称**两条走索引的查询**各 `FOR UPDATE` 锁行、按 id 合起来——**别写成一条 OR**（会扫整表、锁整表）。
+- 每建一家记 `create_customer`、加一个别名记 `customer_alias`（note「插件从 ERP 客户资料同步」，actor 是侧栏登录的那个人）。不删客户。
+
+**订单关联客户**（打开一张 JX 订单时，`linkOrderCustomer` → `PUT /api/entities/<订单键>/customer {customerNo, customerName, record}`，
+编号与名称取 ERP 订单表头的 `CTNo` / `CTName`）：
+
+- 没有这一单的文件夹**不建**（10-19「插件不建空文件夹」），回 `no_folder`；侧栏在这一单第一次上传资料之后再关联一次。
+- 按编号找电脑版的客户档案，找不到按名称；都没有回 `need_record`，侧栏（扩展 ≥ 1.2.0）去 ERP 取这一家的客户资料、带着 `record` 再交一次
+  ——先照上面的口径建档再关联。交来的资料对不上编号回 `not_found`。
+- **电脑版这一单客户空着才写** `erpf_orders.customer`（条件 UPDATE `WHERE customer=''`，记 `update_order_field`、字段「客户」、
+  note「插件按 ERP 订单上的客户编号 X 关联」）；写着别的客户回 `mismatch`、侧栏摆出来，不改；同名档案记着另一个编号回 `name_taken`，不动。
+- 顺带：按名称对上而档案没记编号的补上编号；按编号对上而 ERP 订单上的写法不是它任何一个名字的，记成这一家的别名（别的档案正叫这个名字的不记）。
+- 侧栏单据卡上多一行「电脑版客户：X」（`linkText`）。
+- 同一笔把 `updateOrderMetadata`（`PUT …/metadata` 补元数据）改成**只补空格**：原先会拿 ERP 上的客户名 / 项目名冲掉电脑版人改过的。
+
+**扩展 1.2.0**：适配器多一条只读端点 `customer.list`（`/Customer/List`，参数白名单 CTNo / CTName / page / start / limit，超时 90 秒；
+`content.js` 那一侧对它等 100 秒），`query` 多交 `total`。扩展不到 1.2.0 时「客户」页签说「这台浏览器的 ERP 助手扩展是 X，读不了 ERP 的客户资料（要 1.2.0）」，
+订单关联只做档案里已经对得上的那一半。
+
+**2026-10-26 只读试跑**（锦绣前程公司库 132 家客户 × 09-04 从 ERP 导出的 1836 家，都在会话 scratchpad，没写库）：会新建 1722、补格子 114、
+两边不一样 0、跳过 0；算清单 24 毫秒，交给服务的 JSON 3.27 MB（nginx 那一侧放 100 MB）。62 个有 JX 号的文件夹里 52 个的客户名对得上 ERP、
+9 个对不上（多半是 09-04 之后才加的客户）、1 个空着。
+
 ## 四、别退回去的
 
 1. **插件不点 ERP 的保存、不审核**（用户 10-24「先只填、人在 ERP 里点保存」）；`fillFields` 的白名单在扩展代码里，服务器下发不了。
@@ -71,17 +119,24 @@ Win7 弹窗关：`tools/win7_dialog_sweep.erp_entry_case`。
    纸面合同号那一格不动、记 `set_order_no`——改 `order_ops.fill_order_no` 要同一笔改 `lib/erp_entries.fillOrderNo`。
 5. **录入 ERP 的字段映射现在只有五格**（ProjectName / QltyMem / CTNo / TransNo / BizOpName）；明细 grid 的列名、保存的 URL **不知道**——
    先让管理员在 ERP 里开一次「新建加工销售订单」、手录一张、点「导出 ERP 表单结构」，拿 `erp-probe-*.json` 再定映射。
+6. **客户同步先算清单、人点才写、只补空格**（同电脑版「导入客户资料表」）；不删客户；只改 `profile_json` 不刷 `updated_at`（明言大脑双端同步靠它）；
+   锁行按编号、按名称两条走索引的查询，不写 OR。
+7. **订单关联客户只在电脑版那一单客户空着时写**，写着别的不改；没有文件夹不建。
 
 ## 五、还没做、没验的
 
 - 服务器部署（两个实例 `/opt/erp-assistant[-dev]`，部署要带新 env `GLASSAUTH_URL` / `ERP_ASSISTANT_SERVER_ID` / `ERP_ASSISTANT_PROBE_DIR`）、
   `--apply` 迁移、真 jxqc 账号登录——三件都要用户在场。
 - 填明细（等探针结果）；保存后自动认出新 JX（现在是人填 JX 号写回）。
+- 客户同步（10-26）：服务 1.4.0 没部署、扩展 1.2.0 要各人重新加载；真 ERP 上 `/Customer/List` 认不认 `page=-1`、认不认 `CTNo` 过滤没验过（两种都兜着）；
+  真浏览器里一次都没跑过（全是假连接与 scratchpad 里的 09-04 导出数据）。只改了 `profile_json` 的那几家，电脑版「客户资料」窗里那几格
+  照原样显示，没有「哪一格是插件补的」的标记。
 - 把 8790 升到新版当正式、8791 改连 `mzy_erpf` 当测试；备案域名上 https；worker 换成本仓 `bll`。
 
 ## 六、测试
 
-- Node：`cd D:\ERP拓展\erp-assistant-cloud-server && npm test`（`test/erp_ref` / `mzy_auth` / `erp_entries`，node:test，假 fetch 与假连接）；
+- Node：`cd D:\ERP拓展\erp-assistant-cloud-server && npm test`（`test/erp_ref` / `mzy_auth` / `erp_entries` / `erp_customers`，node:test，假 fetch 与假连接；
+  `erp_customers` 的假库按 `nameKey` 模拟共库的排序规则）；
   `node --check server.js iframe-web/app.js ../erp-assistant-extension/adapters/lkderp.js`。
 - 电脑版：`tests/test_erp_entry.py`（草稿形状、回显、form_drafts 往返、整理页右键那条路）；
   `tools/erp_assistant_folders_to_jx.py --dry-run` 对公司库只读跑一遍。
