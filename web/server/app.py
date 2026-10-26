@@ -41,6 +41,8 @@ class AppState:
     sessions: SessionStore
     jobs: JobRunner
     limiter: LoginLimiter
+    #: 去明言大脑服务器用的 transport（测试注入假服务器；生产是 None = 真连）
+    brain_transport: httpx.BaseTransport | None = None
 
     @property
     def cookie_name(self) -> str:
@@ -87,6 +89,7 @@ def check_startup(company: str | None) -> tuple[str, dict]:
 
 
 def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTransport | None = None,
+               brain_transport: httpx.BaseTransport | None = None,
                settings: dict | None = None, serve_frontend: bool = True) -> FastAPI:
     sid, auth_cfg = check_startup(company)
     conf = web_settings.normalize(settings) if settings is not None else web_settings.load()
@@ -102,7 +105,8 @@ def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTra
                        keep_finished_s=float(conf["jobs"]["keep_finished_minutes"]) * 60)
     state = AppState(company=sid, auth_cfg=auth_cfg, settings=conf, glass=glass, sessions=store,
                      jobs=runner, limiter=LoginLimiter(window_s=float(conf["auth"]["login_window_s"]),
-                                                       max_attempts=int(conf["auth"]["login_max_attempts"])))
+                                                       max_attempts=int(conf["auth"]["login_max_attempts"])),
+                     brain_transport=brain_transport)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -123,11 +127,10 @@ def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTra
         _LOG.exception("网页版接口出错")
         return JSONResponse(status_code=500, content={"detail": said(exc)})
 
-    from web.server.routers import account, jobs as jobs_router, shell
+    from web.server.routers import account, jobs as jobs_router, shell, todos
 
-    app.include_router(account.router, prefix="/api")
-    app.include_router(shell.router, prefix="/api")
-    app.include_router(jobs_router.router, prefix="/api")
+    for module in (account, shell, jobs_router, todos):
+        app.include_router(module.router, prefix="/api")
 
     if serve_frontend:
         dist = Path(conf["frontend"]["dist"]) if conf["frontend"]["dist"] else DIST_DEFAULT

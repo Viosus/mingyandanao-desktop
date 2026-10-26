@@ -143,3 +143,17 @@ def aggregate(manual: List[TodoItem], meeting: List[TodoItem]) -> List[TodoItem]
 def open_count(items: List[TodoItem]) -> int:
     """还没做完的条数（角标用）。"""
     return sum(1 for t in items if not t.done)
+
+
+#: 「待办」页的四组（树上那一行写「名字（几条）」）。2026-10-26 从 `activity/todos_activity.py` 挪来：网页版的待办页
+#: 也照这一份分组（服务端在 Linux 上没有 Qt，import 不了那个页面），电脑版那边照旧以同名引用。
+GROUPS = (("due", "到点了"), ("later", "以后"), ("meeting", "会后"), ("done", "做完的"))
+
+
+def group_of(item: TodoItem, now: datetime) -> str:
+    """这一条落在哪一组（判据在 `is_due`，这里只分组）。"""
+    if item.done:
+        return "done"
+    if item.kind == KIND_MEETING:
+        return "meeting"
+    return "due" if is_due(item, now) else "later"

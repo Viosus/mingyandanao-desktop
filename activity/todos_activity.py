@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
 
 from activity._base import PageActivity
 from bll import errtext
-from bll.todos.model import KIND_MANUAL, KIND_MEETING, is_due, remind_dt, tag_of
+from bll.todos.model import GROUPS, KIND_MANUAL, KIND_MEETING, group_of, remind_dt, tag_of  # noqa: F401 - GROUPS / group_of 别处照旧从本页引用
 from bll.widgets.theme import T
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
 from ui.widgets.date_field import DateField
@@ -43,8 +43,7 @@ from ui.widgets.tips import bare_placeholder, item_data_tip
 
 _log = logging.getLogger(__name__)
 
-#: 四组的名字（树上那一行写「名字（几条）」）
-GROUPS = (("due", "到点了"), ("later", "以后"), ("meeting", "会后"), ("done", "做完的"))
+#: 四组的名字与分组判据（GROUPS / group_of）2026-10-26 挪进 `bll/todos/model.py`（网页版同一份），上面照旧 import 进来
 #: 列名
 COLUMNS = ("待办", "提醒时间", "来源")
 #: 提醒时刻缺省（选了日期没动时刻时用它）
@@ -58,15 +57,6 @@ def remind_from(date_text: str, time: QTime) -> str:
     if not day:
         return ""
     return f"{day} {time.toString('HH:mm')}"
-
-
-def group_of(item, now) -> str:
-    """这一条落在哪一组（判据在 `bll.todos.model.is_due`，这里只分组）。"""
-    if item.done:
-        return "done"
-    if item.kind == KIND_MEETING:
-        return "meeting"
-    return "due" if is_due(item, now) else "later"
 
 
 class TodoEditDialog(QDialog):

@@ -82,6 +82,47 @@ class FakeGlassAuth:
         return httpx.MockTransport(self.handle)
 
 
+@dataclass
+class FakeBrain:
+    """假的明言大脑服务器（销售端）：客户列表、客户回看里的未完成待办、勾待办。按 X-Token 认人，记下每一次请求。"""
+
+    customers: list = field(default_factory=list)          # [{"id":1,"name":"冠鲁"}]
+    todos: dict = field(default_factory=dict)              # {cid: [{"id":11,"meeting_id":5,"title":"..","resolved":False}]}
+    calls: list = field(default_factory=list)
+    down: bool = False
+    fail_cards: bool = False
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        self.calls.append((request.method, request.url.path, request.headers.get("x-token") or ""))
+        if self.down:
+            raise httpx.ConnectError("down", request=request)
+        path = request.url.path.rstrip("/")
+        if path.endswith("/api/customers") and request.method == "GET":
+            limit = int(request.url.params.get("limit", 50))
+            offset = int(request.url.params.get("offset", 0))
+            return httpx.Response(200, json={"items": self.customers[offset:offset + limit],
+                                             "total": len(self.customers)})
+        if "/api/customers/" in path and path.endswith("/recap"):
+            cid = int(path.split("/api/customers/", 1)[1].split("/", 1)[0])
+            cards = [dict(c) for c in self.todos.get(cid, []) if not c.get("resolved")]
+            return httpx.Response(200, json={"meetings_scanned": 1, "todos_open": cards, "recent_topics": []})
+        if "/api/meetings/" in path and "/cards/" in path and request.method == "PATCH":
+            if self.fail_cards:
+                return httpx.Response(500, json={"detail": "服务器出错了"})
+            card_id = int(path.rsplit("/", 1)[1])
+            body = json.loads(request.content or b"{}")
+            for cards in self.todos.values():
+                for card in cards:
+                    if card["id"] == card_id:
+                        card["resolved"] = bool(body.get("resolved"))
+                        return httpx.Response(200, json=card)
+            return httpx.Response(404, json={"detail": "没有这条"})
+        return httpx.Response(404, json={"detail": "not found"})
+
+    def transport(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self.handle)
+
+
 def write_auth_yaml(*, company: str = COMPANY, enabled: bool = True, secret: str = SECRET) -> None:
     """往沙箱的数据盘配置目录写一份本厂 auth.yaml（服务器上这一份是链到私有配置的）。"""
     from bll.config import user_config_dir
@@ -95,8 +136,9 @@ def write_auth_yaml(*, company: str = COMPANY, enabled: bool = True, secret: str
         f"server_id: {company}\n", encoding="utf-8")
 
 
-def make_app(fake: FakeGlassAuth | None = None, *, settings: dict | None = None, company: str | None = None):
-    """建一个绑着沙箱的应用。回 (app, fake)。"""
+def make_app(fake: FakeGlassAuth | None = None, *, settings: dict | None = None, company: str | None = None,
+             brain: FakeBrain | None = None):
+    """建一个绑着沙箱的应用。回 (app, fake)。给了 `brain` 就连这个假的明言大脑（不给 = 测试断网那一份，连不上）。"""
     from bll.config import data_root
     from web.server.app import create_app
 
@@ -106,7 +148,8 @@ def make_app(fake: FakeGlassAuth | None = None, *, settings: dict | None = None,
     conf = {"session": {"secure_cookie": True}}
     for section, values in (settings or {}).items():
         conf.setdefault(section, {}).update(values)
-    app = create_app(company=company, glassauth_transport=fake.transport(), settings=conf, serve_frontend=False)
+    app = create_app(company=company, glassauth_transport=fake.transport(), settings=conf, serve_frontend=False,
+                     brain_transport=brain.transport() if brain is not None else None)
     return app, fake
 
 
