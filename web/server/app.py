@@ -1,0 +1,138 @@
+"""网页版服务端的 FastAPI 应用（2026-10-26 网页版第 0 期）。
+
+`create_app()` 只组装、不碰进程级的东西（数据盘根换不换由 `web/server/boot.py` 管，测试用 conftest 那一份沙箱）。
+启动就验的三件（不满足就拒绝启动、不降级成单机——网页版没有单机模式）：
+1. 数据盘根在（同 2026-09-11 那条：指错了不许静默开空库）；
+2. 本厂 `auth.yaml` 启用了账号、`cloud_secret` 与 `server_id` 都是真值；
+3. 给了 `company`（生产由环境变量 `ERPF_WEB_COMPANY` 给）就必须等于 `auth.yaml` 的 `server_id`。
+
+路由前缀一律 `/api`；前端打包产物（`web/client/dist`）在就挂在根上。错误一律回 `{"detail": 中文}`，异常原文只进日志。
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+import httpx
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from web.server import settings as web_settings
+from web.server.glassauth import GlassAuth
+from web.server.jobs import JobRunner
+from web.server.ratelimit import LoginLimiter
+from web.server.sessions import SessionStore
+
+_LOG = logging.getLogger(__name__)
+
+DIST_DEFAULT = Path(__file__).resolve().parents[1] / "client" / "dist"
+
+
+@dataclass
+class AppState:
+    company: str
+    auth_cfg: dict
+    settings: dict
+    glass: GlassAuth
+    sessions: SessionStore
+    jobs: JobRunner
+    limiter: LoginLimiter
+
+    @property
+    def cookie_name(self) -> str:
+        return f"{self.settings['session']['cookie_name']}_{self.company}"
+
+    @property
+    def refresh_s(self) -> float:
+        return float(self.settings["auth"]["refresh_minutes"]) * 60
+
+    @property
+    def secure_cookie(self) -> bool:
+        return bool(self.settings["session"]["secure_cookie"])
+
+    @property
+    def max_age_s(self) -> int:
+        return int(self.settings["session"]["absolute_days"]) * 86400
+
+
+def _is_real(value) -> bool:
+    text = str(value or "").strip()
+    return bool(text) and not text.upper().startswith("TODO")
+
+
+def check_startup(company: str | None) -> tuple[str, dict]:
+    """启动前的三道检查；不过就抛 RuntimeError（中文原因）。回 (公司, auth 配置)。"""
+    from bll.auth.service import load_auth_config
+    from bll.config import data_root
+
+    root = data_root()
+    if not root.is_dir():
+        raise RuntimeError(f"数据根目录 {root} 不存在")
+    auth_cfg = load_auth_config()
+    if not bool(auth_cfg.get("enabled")):
+        raise RuntimeError("本厂 auth.yaml 没有启用账号，网页版不跑单机模式")
+    if not _is_real(auth_cfg.get("cloud_secret")):
+        raise RuntimeError("本厂 auth.yaml 的 cloud_secret 没配")
+    sid = str(auth_cfg.get("server_id") or "").strip()
+    if not _is_real(sid):
+        raise RuntimeError("本厂 auth.yaml 的 server_id 没配")
+    want = str(company or os.environ.get("ERPF_WEB_COMPANY") or "").strip()
+    if want and want != sid:
+        raise RuntimeError(f"这个进程是给「{want}」开的，可本厂 auth.yaml 写的是「{sid}」")
+    return sid, auth_cfg
+
+
+def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTransport | None = None,
+               settings: dict | None = None, serve_frontend: bool = True) -> FastAPI:
+    sid, auth_cfg = check_startup(company)
+    conf = web_settings.normalize(settings) if settings is not None else web_settings.load()
+    from bll.config import data_path
+
+    glass = GlassAuth(auth_cfg, sid, base_url=conf["auth"]["base_url"],
+                      timeout_s=float(conf["auth"]["timeout_s"]), transport=glassauth_transport)
+    store = SessionStore(Path(data_path("web", "sessions.sqlite")),
+                         idle_s=float(conf["session"]["idle_hours"]) * 3600,
+                         absolute_s=float(conf["session"]["absolute_days"]) * 86400)
+    runner = JobRunner(heavy_workers=int(conf["jobs"]["heavy_workers"]),
+                       light_workers=int(conf["jobs"]["light_workers"]),
+                       keep_finished_s=float(conf["jobs"]["keep_finished_minutes"]) * 60)
+    state = AppState(company=sid, auth_cfg=auth_cfg, settings=conf, glass=glass, sessions=store,
+                     jobs=runner, limiter=LoginLimiter(window_s=float(conf["auth"]["login_window_s"]),
+                                                       max_attempts=int(conf["auth"]["login_max_attempts"])))
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        store.purge()
+        yield
+        runner.shutdown()
+
+    from bll.version import VERSION
+
+    app = FastAPI(title="明言大脑网页版", version=VERSION, lifespan=lifespan,
+                  docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.brain = state
+
+    @app.exception_handler(Exception)
+    async def _unhandled(_request: Request, exc: Exception):   # noqa: ANN202
+        from bll.errtext import said
+
+        _LOG.exception("网页版接口出错")
+        return JSONResponse(status_code=500, content={"detail": said(exc)})
+
+    from web.server.routers import account, jobs as jobs_router, shell
+
+    app.include_router(account.router, prefix="/api")
+    app.include_router(shell.router, prefix="/api")
+    app.include_router(jobs_router.router, prefix="/api")
+
+    if serve_frontend:
+        dist = Path(conf["frontend"]["dist"]) if conf["frontend"]["dist"] else DIST_DEFAULT
+        if (dist / "index.html").is_file():
+            from fastapi.staticfiles import StaticFiles
+
+            app.mount("/", StaticFiles(directory=str(dist), html=True), name="frontend")
+    return app

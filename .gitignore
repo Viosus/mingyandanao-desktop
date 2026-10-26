@@ -97,3 +97,7 @@ packaging/win7/libredwg/*
 
 # 2026-10-23：数据库与 OSS 的连接信息（含管理员口令、AccessKey），只放本机、绝不入库
 docs/连接信息_*.md
+
+# 网页版（2026-10-26）：前端依赖与打包产物不进 git（dist/ 上面已经忽略）
+web/client/node_modules/
+node_modules/
