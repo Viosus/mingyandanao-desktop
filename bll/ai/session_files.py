@@ -29,7 +29,11 @@ _KEEP_FILES = 40
 
 def _path() -> Path:
     from bll.config import data_path
+    from bll.context import current, user_dir
 
+    if current() is not None:
+        # 网页版（2026-10-26）：一个进程好几个人，名单按人存（`<data_root>/web/users/<人>/…`）
+        return user_dir("chat_session_files.json")
     return Path(data_path("cache", "chat_session_files.json"))
 
 

@@ -85,7 +85,17 @@ ENTITY_ZH = {"order": "订单", "file": "文件", "task_sheet": "任务单", "kn
 
 
 def actor_name() -> str:
-    """登录账号@机器名；没登录（单机模式）用 本机@机器名。不抛。"""
+    """登录账号@机器名；没登录（单机模式）用 本机@机器名。不抛。
+
+    网页版（2026-10-26，`bll/context.py`）绑了请求上下文时是「账号@网页」：服务器的机器名对看记录的人没有意思。"""
+    try:
+        from bll.context import current
+
+        ctx = current()
+    except Exception:  # noqa: BLE001 - 取不到上下文就当没有，照旧
+        ctx = None
+    if ctx is not None:
+        return ctx.actor_text()
     host = ""
     try:
         host = socket.gethostname()

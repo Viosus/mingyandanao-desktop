@@ -54,9 +54,14 @@ def _log(msg: str) -> None:
 
 
 def path() -> Path:
-    """文件在哪。**判据只此一处**（测试夹具打这里）。"""
-    from bll.config import data_root
+    """文件在哪。**判据只此一处**（测试夹具打这里）。
 
+    网页版（2026-10-26，`bll/context.py`）绑了请求上下文时按人存：`<data_root>/web/users/<人>/todos.json`。"""
+    from bll.config import data_root
+    from bll.context import current, user_dir
+
+    if current() is not None:
+        return user_dir(FILE_NAME)
     return data_root() / FILE_NAME
 
 

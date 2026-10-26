@@ -55,6 +55,7 @@ from pathlib import Path
 import httpx
 
 from bll.auth.tokens import membership_label, peek_gls1_expires, rank_at_least, verify_gls1
+from bll.context import current as _request_context
 
 _LOG = logging.getLogger(__name__)
 
@@ -301,7 +302,12 @@ def read_credential(cfg: dict | None = None) -> dict:
 
     给 `provision.refresh_provision` 用：「刷新配置」要拿 `session_token` 重拉，
     不必再让人输一遍密码。**这里不做任何鉴权判定**——那是 `current_identity` 的事。
+    网页版（2026-10-26）绑了请求上下文时交的是那一份（不碰磁盘），`display_name` / `shown_name` /
+    `bll/brain/session.py` 都经这里拿，所以一并按人生效。
     """
+    ctx = _request_context()
+    if ctx is not None:
+        return ctx.credential()
     return _read_credential(credential_path(_cfg(cfg)))
 
 
@@ -372,6 +378,11 @@ def _cache_still_valid(saved_at: str, cache_ttl_s: object, now: datetime) -> boo
 
 def current_identity(cfg: dict | None = None) -> Identity:
     """判定当前身份。完整口径见文件头「权限判定口径」。"""
+    ctx = _request_context()
+    if ctx is not None:
+        # 网页版（2026-10-26，`bll/context.py`）：这一次请求的人，由网页服务端用本厂 cloud_secret 验过签的
+        # gls1 拼出来。电脑版从不绑上下文，恒走不到这里
+        return ctx.identity
     conf = _cfg(cfg)
     broken = str(conf.get(BROKEN_KEY) or "").strip()
     if broken:
