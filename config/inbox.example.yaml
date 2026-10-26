@@ -41,7 +41,15 @@ items:
     required: true
     important: true
     hint: 原文写的交货日期、交期、到货时间、要货时间（写「N 天」也算）
-  customer:       {qno: 3, label: 客户名称, kind: text, required: true, important: true}
+  customer:
+    qno: 3
+    label: 客户名称
+    kind: text
+    required: true
+    important: true
+    # 2026-10-26 真跑一句聊天「…150元/平方，8天，沧州多智军15226729688，做个订单」：模型两遍里一遍没交客户名称——
+    # 规矩第 6 条说联系人、电话只认标明了的，它把人名也当成没标明的。聊天里尺寸价钱后面紧跟的人名（后面常跟手机号）就是客户
+    hint: 单据上的需方、客户、甲方；聊天里尺寸、价钱后面紧跟的人名或公司名（后面常跟着手机号）也是客户名称，没有「客户：」这种标签也要交
   project_name:   {qno: 3, label: 项目名称, kind: text, required: true, important: true}
   contact_phone:  {qno: 3, label: 联系人电话, kind: text, required: true, important: true}
   salesman:       {qno: 4, label: 业务员姓名, kind: text, required: false}
@@ -378,8 +386,9 @@ synonyms:
     弯钢: [弯钢, 弯钢化, 弯半钢化, 热弯钢化]
   mark:
     打CCC: [打CCC, 只打CCC, 只打"CCC"标, 打CCC标, CCC, 打3C, 打3C标, 3C标, 只打3C]
+    # 「正常打标」= 本厂 CCC 标 + 代码（2026-10-26，同整理页写法整理那边的认法；真跑一句聊天「精磨四边正常打标」原先归到了「打CCC」）
     打CCC+代码: [打CCC+代码, 打"CCC"标+代码, 打"CCC"+代码, CCC+代码, 我司3C+代码, 打3C+代码,
-               打3C标+代码, 3C标+代码, 3C+代码]
+               打3C标+代码, 3C标+代码, 3C+代码, 正常打标, 正常打钢化标]
     打客户自带标: [打客户自带标, 客户自带标, 客户自带钢化标, 客户钢化标, 其他（需提供图片）]
     不打任何钢化标: [不打任何钢化标, 不打钢化标, 不打标]
   heat_soak:

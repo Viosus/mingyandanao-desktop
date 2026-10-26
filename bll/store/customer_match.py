@@ -180,8 +180,12 @@ def is_junk(name: str, params: dict | None = None, *, own=()) -> str:
 
 def walkin_pattern(name: str, params: dict | None = None) -> tuple[str, str]:
     """「地区 + 姓名」的散户写法：回 (地区, 姓名)；不是回 ("", "")。
-    姓名两到四个字、全是汉字、第一个字是常见的姓（复姓按两个字认）、不带公司字样、本身不是地名。"""
-    from bll.store.cn_places import COMPOUND_SURNAMES, SURNAMES
+    地名后面两到三个字（复姓打头的许四个字）、全是汉字、不带公司字样、本身不是地名。
+
+    **只看格式，不看第一个字是不是常见的姓**（2026-10-26 真跑「沧州多智军」：「多」不在常见姓里，第一版因此没问、直接建了档——
+    用户的口径是「格式是地区+姓名」）。代价是「廊坊顺捷」这种地名加两个字的公司简称也会被问一句是不是客户名称；问一句比
+    悄悄建一户档案轻。"""
+    from bll.store.cn_places import COMPOUND_SURNAMES
 
     params = params or DEFAULTS
     raw = norm(name)
@@ -189,13 +193,15 @@ def walkin_pattern(name: str, params: dict | None = None) -> tuple[str, str]:
     if not place:
         return "", ""
     rest = raw[len(place):]
-    if not (2 <= len(rest) <= 4) or not all(_HAN.match(ch) for ch in rest):
+    if not all(_HAN.match(ch) for ch in rest):
+        return "", ""
+    if len(rest) == 4 and not any(rest.startswith(c) for c in COMPOUND_SURNAMES):
+        return "", ""
+    if not (2 <= len(rest) <= 4):
         return "", ""
     if any(norm(w) and norm(w) in rest for w in params.get("generic_words") or ()):
         return "", ""
     if place_prefix(rest, params) or rest.casefold() in {p.casefold() for p in places(params)}:
-        return "", ""
-    if not (rest[0] in SURNAMES or any(rest.startswith(c) for c in COMPOUND_SURNAMES)):
         return "", ""
     return place, rest
 

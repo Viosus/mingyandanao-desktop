@@ -61,22 +61,26 @@ def test_several_candidates_are_listed_not_picked() -> None:
     assert not got.customer
 
 
-def test_walkin_pattern_is_place_plus_a_surname_led_name() -> None:
+def test_walkin_pattern_is_place_plus_a_short_name_whatever_the_surname() -> None:
     assert cm.walkin_pattern("保定代丽", P) == ("保定", "代丽")
+    assert cm.walkin_pattern("沧州多智军", P) == ("沧州", "多智军")        # 2026-10-26 真跑：「多」不是常见姓也要问
     assert cm.walkin_pattern("沧州市李强", P) == ("沧州市", "李强")      # 地名后面的「市」连着算地名
     assert cm.walkin_pattern("青县王明", P) == ("青县", "王明")          # 不在地名表里、带「县」也认
-    assert cm.walkin_pattern("石家庄欧阳明", P) == ("石家庄", "欧阳明")  # 复姓
-    for name in ("廊坊顺捷", "北京江河幕墙", "保定玻璃", "代丽", "保定", "保定代丽丽丽丽"):
+    assert cm.walkin_pattern("石家庄欧阳明", P) == ("石家庄", "欧阳明")  # 复姓打头的四个字
+    # 地名加两个字的公司简称也会被问一句（代价说在 `walkin_pattern` 文件头）
+    assert cm.walkin_pattern("廊坊顺捷", P) == ("廊坊", "顺捷")
+    for name in ("北京江河幕墙", "保定玻璃", "代丽", "保定", "保定代丽丽丽丽", "沧州恒远建材", "保定多智军明"):
         assert cm.walkin_pattern(name, P) == ("", ""), name
     got = cm.resolve("保定代丽", VARIANTS, P)
     assert got.kind == cm.WALKIN and "保定" in got.why and "代丽" in got.why
-    # 档案里已经有的散户逐字对上，不再问
+    # 档案里已经有的散户逐字对上，不再问；对得上某一家简写的也先算简写
     assert cm.resolve("保定代丽", VARIANTS + [("保定代丽", {"保定代丽"})], P).kind == cm.EXACT
+    assert cm.resolve("北京江河", VARIANTS, P).kind == cm.ABBREV
 
 
 def test_new_customer_and_junk() -> None:
     assert cm.resolve("廊坊顺捷门窗有限公司", VARIANTS, P).kind == cm.NEW
-    assert cm.resolve("廊坊顺捷", VARIANTS, P).kind == cm.NEW
+    assert cm.resolve("廊坊顺捷", VARIANTS, P).kind == cm.WALKIN
     for name, why in (("测试客户", "测试"), ("ABC", "汉字"), ("玻璃公司A", "不到两个字"), ("", "空")):
         got = cm.resolve(name, VARIANTS, P)
         assert got.kind == cm.JUNK and why in got.why, (name, got.why)

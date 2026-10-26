@@ -5307,7 +5307,9 @@
   ② **客户名判据只在 `bll/store/customer_match.py`**（纯函数，地名表 `bll/store/cn_places.py`，词表与开关在 `app.yaml` 的 `customer_match` 段）：
   exact（逐字等于标准名 / 简称 / 别名）**先于** junk（档案里登记过的就是客户，哪怕看着像地名、像测试名——「金昌达」开头两个字是甘肃的金昌，
   实测踩到，去地名之后核心字不到两个就不去）→ abbrev（去掉地名与公司字样的核心字是某一家名字里的一截，反过来也认，只对上一家）→
-  ambiguous → walkin（地名或「X 市 / X 县」+ 两到四个字、第一个字是常见的姓、不带公司字样）→ new；junk = 测试词、没汉字、核心字不到两个、本厂自己。
+  ambiguous → walkin（地名或「X 市 / X 县」+ 两到三个字、不带公司字样；**只看格式不看姓**——2026-10-26 真跑用户给的「沧州多智军」，
+  「多」不在常见姓表里、第一版没问直接建了档，常见姓表随即删了，代价是「廊坊顺捷」这种地名加两字的简称也会被问一句）→ new；
+  junk = 测试词、没汉字、核心字不到两个、本厂自己。
   ③ **收件箱写库只在交结论那一刻**（`bll/inbox/customer_link.sync`，与 `status_sync.sync` 并排：后台 `_deliver`、资源页 `_inbox_evaluate_in`）：
   简写 → 记别名；对不上 / 人确认了的散户 → `create_customer(source="inbox")` + 别名；每笔 `change_log`（`customer_alias` / `create_customer`，
   中文在 `changelog.ACTION_ZH`）；幂等。`decide` 零写库、每次 evaluate 都算，散户写法把「客户名称」那一行改成「可推断」（卡片多一项待确认），
@@ -5319,7 +5321,10 @@
   ⑤ **整理页转合同需方像散户写法**：`form_check._check_walkin` 值照旧、只在 `VerifyReport.asks` 登记 → `FormResult.soft_asks` → 缺漏确认窗
   多问一格「需方」、名字在下拉里（`any_export._plan_asks` / `plan.choices`）；人在临时信息里写过的不问；开关 `formats.yaml` `verify.walkin_customer_ask`。
   对话里 `convert_file` 没有窗，值照旧交出去。
-  **没验的**：全程假模型、离屏；真客户标准文件、真国标页、真散户单据上都没跑过；地名表只收省、地级市与几十个县级市（县、镇在
+  **真跑过的（2026-10-26，沙箱 + 测试 key，用户给的一句聊天）**：转订单 8 秒客户 / 尺寸 / 单价 / 金额 / 开单当天 / 往后 8 天 / 精磨四边全进《订单》、
+  确认窗多问客户名称并把「沧州多智军」摆在下拉里；收件箱 flash 读三遍三遍一样、客户名称以可推断问人、确认后建档。顺手给收件箱「客户名称」
+  加了读法 `hint`（聊天里尺寸价钱后面紧跟的人名也是客户，三遍里原先一遍没交）、马克同义词加「正常打标」= 打CCC+代码（同日 deb631b 的认法）。
+  **没验的**：客户标准比对那一半全程假模型、离屏，真客户标准文件、真国标页上没跑过；地名表只收省、地级市与几十个县级市（县、镇在
   `customer_match.extra_places` 补）；对话（明言AI）里没加「散户写法先问」的规矩。测试 `tests/test_inbox_standards.py`、`test_customer_match.py`、
   `test_inbox_customer_link.py`、`test_inbox_delivery_days.py`、`test_form_check_walkin.py`。
 

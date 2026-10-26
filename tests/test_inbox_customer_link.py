@@ -138,7 +138,7 @@ def test_junk_and_switch_off(tmp_path, monkeypatch) -> None:
     res = _evaluate(conn, oid)
     assert res.customer_link.kind == cm.JUNK and not res.customer_link.said
     assert customer_link.sync(conn, res) == "" and not _customers(conn)
-    oid2 = add_order(conn, order_no="JX260814052", customer="廊坊顺捷", project="")
+    oid2 = add_order(conn, order_no="JX260814052", customer="廊坊顺捷门窗有限公司", project="")
     res2 = _evaluate(conn, oid2)
     assert res2.customer_link.kind == cm.NEW
     monkeypatch.setattr(cm, "load_params", lambda cfg=None: dict(cm.DEFAULTS, auto_create=False))
