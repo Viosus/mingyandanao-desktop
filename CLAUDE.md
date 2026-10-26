@@ -6063,6 +6063,12 @@ Ant Design Vue；先挂插件方那个 443 站、同步办域名备案；桌面 
   不跑 `tests/test_web_theme.py` 就红。
 第 0 期 2026-10-26 做完（本机无头 Edge 走过登录、设置、Ctrl+K、外观按人存、登出）；**装到服务器、改插件方 443 站的 nginx、账号服务认 `client=web`
 （10-20 限制补丁对不认得限制的客户端一律 403）都要用户点头**，步骤在 `web/deploy/DEPLOY.md`。
+第 1 期 2026-10-26 做完（七页：首页、待办、资源只读、知识库、客户、会话记录、设置；挪到后面几期的写在 29 号文档五之一末尾）。
+**这一期立的做法，后面几期照着来**：网页要用的电脑版拼字与判据先挪进 bll，电脑版转调同一份，网页再用——`bll/widgets/folder_text.py`
+（资源页）、`bll/widgets/knowledge_text.py` 与 `bll/knowledge/listing.py`（知识库）、`bll/brain/customer_flow.py` / `meeting_flow.py` /
+`meeting_view.py`（客户、会话记录）、`bll/todos/model.GROUPS`、`bll/auth/caps_admin` 的列名与那几句、`activity/nav_map.STAGE_TO_NAV` /
+`KNOWLEDGE_SEGMENTS`。**改这几页上的字，改 bll 那一份**，两边一起变；浏览器上要填空的句子由服务端交「样子」（`{name}` 空位）。
+页内那一层记在地址上（`?customer_id=N`、`?meeting_id=N` 这类），返回圆钮先回它，同电脑版 `handle_back`。
 
 ## Win7 版（2026-09-09 用户：「做一个 win7 能用的版本发布网上，win10 版本不变」）
 
