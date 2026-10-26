@@ -37,7 +37,7 @@ def health(request: Request) -> dict:
 @router.get("/shell")
 def shell(request: Request, user: WebUser = Depends(current_user)) -> dict:
     from activity.nav_map import NAV_BOTTOM, NAV_LINKS, NAV_SECTIONS
-    from activity.ui_actions import PAGE_TITLES
+    from activity.ui_actions import KNOWN_PAGES, PAGE_TITLES, open_page_target
     from bll import company
     from bll.erp_web import check_url, configured_url
     from bll.version import AI_NAME, APP_NAME, DISPLAY_VERSION, VENDOR_NAME, VERSION
@@ -54,7 +54,7 @@ def shell(request: Request, user: WebUser = Depends(current_user)) -> dict:
         return [{"key": k, "label": label, "icon": icon} for k, label, icon in items]
 
     return {
-        "app_name": APP_NAME, "vendor": VENDOR_NAME, "ai_name": AI_NAME,
+        "app_name": WEB_APP_NAME, "desktop_name": APP_NAME, "vendor": VENDOR_NAME, "ai_name": AI_NAME,
         "version": VERSION, "display_version": DISPLAY_VERSION,
         "company": {"id": request.app.state.brain.company,
                     "name": company.value_of("name", prof) or company.value_of("short_name", prof)},
@@ -62,6 +62,8 @@ def shell(request: Request, user: WebUser = Depends(current_user)) -> dict:
         "bottom": _items(NAV_BOTTOM),
         "links": links,
         "pages": dict(PAGE_TITLES),
+        # 「打开某页」实际落到哪一页（关于 → 设置的「关于」一组、知识库 → dict），同电脑版 `ui_actions.open_page_target`
+        "open_targets": {k: list(open_page_target(k)) for k in KNOWN_PAGES},
     }
 
 
@@ -107,12 +109,17 @@ def search(q: str = "", user: WebUser = Depends(current_user)) -> dict:
                       "params": dict(h.params), "ask": h.ask} for h in hits]}
 
 
+#: 网页版自己的名字（用户 2026-10-26 的说法「明言大脑的网页版」）：电脑版的 APP_NAME 是「明言大脑电脑版」，网页上不该自称电脑版
+WEB_APP_NAME = "明言大脑网页版"
+
+
 @router.get("/about")
 def about(user: WebUser = Depends(current_user)) -> dict:
-    from bll.version import APP_TITLE, VENDOR_NAME, VERSION
+    from bll.version import DISPLAY_VERSION, VENDOR_NAME, VERSION
 
     return {"sections": [
-        {"key": "app", "title": "软件", "rows": [["名称", APP_TITLE], ["版本", VERSION], ["出品", f"{VENDOR_NAME}公司"]]},
+        {"key": "app", "title": "软件",
+         "rows": [["名称", f"{WEB_APP_NAME} {DISPLAY_VERSION}"], ["版本", VERSION], ["出品", f"{VENDOR_NAME}公司"]]},
         {"key": "db", "title": "数据库", "rows": _db_rows()},
         {"key": "cad", "title": "CAD 通道", "rows": _cad_rows()},
     ]}

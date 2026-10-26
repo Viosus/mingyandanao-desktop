@@ -1,0 +1,13 @@
+// 网页版已经做好的页面（2026-10-26 网页版第 0 期）。
+// 页面名册、侧栏分组、「打开某页落到哪」都由服务端从电脑版同一份判据交过来（/api/shell）；
+// 这里只登记「这一页网页版做好了没有」——侧栏、Ctrl+K、返回只摆做好了的页。每一期做好一页就加一行，
+// 对齐账本 docs/claude/平台/29-网页版.md 同一笔里改。小眼睛、页签 / 分屏 / 拖出窗口不做（用户 2026-10-26 排除）。
+import type { Component } from 'vue'
+
+export const BUILT_PAGES: Record<string, () => Promise<{ default: Component }>> = {
+  settings: () => import('./SettingsPage.vue'),
+}
+
+export function isBuilt(key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(BUILT_PAGES, key)
+}

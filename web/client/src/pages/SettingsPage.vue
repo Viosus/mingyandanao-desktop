@@ -1,0 +1,212 @@
+<!-- 设置（2026-10-26 网页版第 0 期）：电脑版设置页里网页版用得上的三组——账号与权限、外观、关于。
+     - 账号与权限：那几行由服务端照电脑版 _account_rows 的措辞拼好（数据）；「刷新配置」马上向账号服务换一张令牌、「登出」；
+     - 外观：主题两种、字号四档（与电脑版一样），按人存在服务端，改完当场生效；
+     - 关于：软件、数据库、CAD 通道三框（服务端给）。电脑版的「模型」「CAD 通道」「高级」「价目表」几组到对应那一期再做，
+       「维护权限」第 1 期做；眼睛那一格网页版没有。
+     地址里 ?focus=about / account / appearance 直接落到那一组（同电脑版 apply_params 的 focus）。 -->
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { api, errorText } from '../api'
+import { zh } from '../locale/zh-CN'
+import { logout, refreshAccount, savePrefs, session } from '../session'
+import type { AboutSection } from '../types'
+
+const route = useRoute()
+const SECTIONS = [
+  { key: 'account', label: zh.name.account },
+  { key: 'appearance', label: zh.name.appearance },
+  { key: 'about', label: zh.name.about },
+]
+const current = ref('account')
+const result = ref('')
+const bad = ref(false)
+const busy = ref(false)
+const about = ref<AboutSection[]>([])
+
+function pick(key: string) {
+  current.value = SECTIONS.some((s) => s.key === key) ? key : 'account'
+  result.value = ''
+  if (current.value === 'about') void loadAbout()
+}
+
+watch(() => route.query.focus, (focus) => pick(String(focus || 'account')), { immediate: true })
+
+async function loadAbout() {
+  try {
+    about.value = (await api<{ sections: AboutSection[] }>('about')).sections
+  } catch (err) {
+    about.value = []
+    say(errorText(err), true)
+  }
+}
+
+function say(text: string, isBad = false) {
+  result.value = text
+  bad.value = isBad
+}
+
+async function onRefresh() {
+  busy.value = true
+  try {
+    await refreshAccount()
+    say(zh.result.refreshed)
+  } catch (err) {
+    say(errorText(err), true)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function onTheme(value: string) {
+  try {
+    await savePrefs({ theme: value === 'dark' ? 'dark' : 'light' })
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+async function onScale(value: number) {
+  try {
+    await savePrefs({ font_scale: value })
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+const rows = computed(() => session.me?.rows ?? [])
+
+onMounted(() => {
+  if (current.value === 'about' && about.value.length === 0) void loadAbout()
+})
+</script>
+
+<template>
+  <div class="page-root settings">
+    <nav class="rail panel">
+      <button
+        v-for="s in SECTIONS"
+        :key="s.key"
+        type="button"
+        class="rail-item"
+        :class="{ on: s.key === current }"
+        @click="pick(s.key)"
+      >{{ s.label }}</button>
+    </nav>
+
+    <section class="body panel">
+      <template v-if="current === 'account'">
+        <h2 class="section-title">{{ zh.name.account }}</h2>
+        <dl class="data-rows">
+          <template v-for="[label, value] in rows" :key="label">
+            <dt>{{ label }}</dt>
+            <dd>{{ value || zh.data.notProvided }}</dd>
+          </template>
+        </dl>
+        <div class="actions">
+          <a-button :loading="busy" @click="onRefresh">{{ zh.name.refreshAccount }}</a-button>
+          <a-button @click="logout">{{ zh.name.signOut }}</a-button>
+        </div>
+      </template>
+
+      <template v-else-if="current === 'appearance'">
+        <h2 class="section-title">{{ zh.name.appearance }}</h2>
+        <dl class="data-rows">
+          <dt>{{ zh.name.theme }}</dt>
+          <dd>
+            <a-radio-group :value="session.prefs.theme" @change="(e: any) => onTheme(e.target.value)">
+              <a-radio-button v-for="t in session.prefs.themes" :key="t.value" :value="t.value">{{ t.label }}</a-radio-button>
+            </a-radio-group>
+          </dd>
+          <dt>{{ zh.name.fontScale }}</dt>
+          <dd>
+            <a-radio-group :value="session.prefs.font_scale" @change="(e: any) => onScale(e.target.value)">
+              <a-radio-button v-for="f in session.prefs.font_scales" :key="f.value" :value="f.value">{{ f.label }}</a-radio-button>
+            </a-radio-group>
+          </dd>
+        </dl>
+      </template>
+
+      <template v-else>
+        <h2 class="section-title">{{ zh.name.about }}</h2>
+        <div v-for="s in about" :key="s.key" class="about-box">
+          <h3 class="box-title">{{ s.title }}</h3>
+          <dl class="data-rows">
+            <template v-for="[label, value] in s.rows" :key="label">
+              <dt>{{ label }}</dt>
+              <dd>{{ value || zh.data.notProvided }}</dd>
+            </template>
+          </dl>
+        </div>
+      </template>
+
+      <div class="result-line" :class="{ bad }" role="status">{{ result }}</div>
+    </section>
+  </div>
+</template>
+
+<style scoped>
+.settings {
+  height: 100%;
+  box-sizing: border-box;
+  padding: 24px;
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+}
+
+.rail {
+  width: 200px;
+  flex: none;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rail-item {
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: var(--radius-button);
+  cursor: pointer;
+}
+
+.rail-item:hover {
+  background: var(--bg-hover);
+}
+
+.rail-item.on {
+  background: var(--bg-active);
+  color: var(--accent-primary);
+}
+
+.body {
+  flex: 1;
+  min-width: 0;
+  padding: 20px 24px;
+}
+
+.actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+.about-box + .about-box {
+  margin-top: 20px;
+}
+
+.box-title {
+  margin: 0 0 8px;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.result-line {
+  margin-top: 16px;
+}
+</style>

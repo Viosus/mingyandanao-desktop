@@ -1,0 +1,370 @@
+<!-- 左侧边栏（2026-10-26 网页版第 0 期），照电脑版 ui/widgets/sidebar.py：
+     - 常态 72px 图标轨；鼠标挪进来 120ms 后展开到 220px、盖在内容上（不挤工作区），挪开 350ms 后收起；头像菜单开着不收；
+     - 顶上公司 logo（按主题取深字 / 白字版，只此一份：电脑版 ui/assets），展开时接一行应用名；
+     - 搜索框就是 Ctrl+K 的入口，右边两个小键帽；
+     - 分组与项全由服务端交（电脑版 activity/nav_map 同一份），只摆网页版做好了的页；
+     - 最下面：本厂资料写了 ERP 地址才有的「ERP」（新标签页打开）、设置、头像块（名字 + 等级；点开是「关于」「退出」）。 -->
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref } from 'vue'
+import LineIcon from '../components/LineIcon.vue'
+import { zh } from '../locale/zh-CN'
+import { isBuilt } from '../pages/registry'
+import { openTarget } from '../router'
+import { session } from '../session'
+import logoLight from '../../../../ui/assets/logo_light.png'
+import logoDark from '../../../../ui/assets/logo_dark.png'
+
+const props = defineProps<{ current: string }>()
+const emit = defineEmits<{
+  (e: 'navigate', key: string): void
+  (e: 'search'): void
+  (e: 'about'): void
+  (e: 'logout'): void
+}>()
+
+const EXPAND_DELAY_MS = 120
+const COLLAPSE_DELAY_MS = 350
+
+const expanded = ref(false)
+const menuOpen = ref(false)
+let timer: number | undefined
+
+function clearTimer() {
+  if (timer !== undefined) window.clearTimeout(timer)
+  timer = undefined
+}
+
+function onEnter() {
+  clearTimer()
+  timer = window.setTimeout(() => { expanded.value = true }, EXPAND_DELAY_MS)
+}
+
+function onLeave() {
+  clearTimer()
+  if (menuOpen.value) return
+  timer = window.setTimeout(() => { expanded.value = false }, COLLAPSE_DELAY_MS)
+}
+
+function onMenuOpen(open: boolean) {
+  menuOpen.value = open
+  if (!open) onLeave()
+}
+
+onBeforeUnmount(clearTimer)
+
+const logo = computed(() => (session.prefs.theme === 'dark' ? logoDark : logoLight))
+
+const groups = computed(() => (session.shell?.nav ?? [])
+  .map((g) => ({ title: g.title, items: g.items.filter((i) => isBuilt(openTarget(i.key)[0])) }))
+  .filter((g) => g.items.length > 0))
+
+const bottom = computed(() => (session.shell?.bottom ?? []).filter((i) => isBuilt(openTarget(i.key)[0])))
+const links = computed(() => session.shell?.links ?? [])
+
+function activeKey(key: string): boolean {
+  return openTarget(key)[0] === props.current
+}
+
+const initial = computed(() => (session.me?.name || session.me?.username || '').slice(0, 1))
+
+function onMenu({ key }: { key: string | number }) {
+  menuOpen.value = false
+  if (key === 'about') emit('about')
+  if (key === 'logout') emit('logout')
+}
+</script>
+
+<template>
+  <div class="seat">
+    <nav
+      class="sidebar"
+      :class="{ expanded }"
+      @mouseenter="onEnter"
+      @mouseleave="onLeave"
+    >
+      <div class="head">
+        <img class="logo" :src="logo" :alt="session.shell?.vendor || ''" />
+        <span class="wordmark">{{ zh.name.app }}</span>
+      </div>
+
+      <button class="search" type="button" :aria-label="zh.name.search" :title="expanded ? undefined : zh.name.search"
+              @click="emit('search')">
+        <LineIcon name="search" :size="16" />
+        <span class="label">{{ zh.name.search }}</span>
+        <span class="caps"><kbd>Ctrl</kbd><kbd>K</kbd></span>
+      </button>
+
+      <div class="groups">
+        <section v-for="g in groups" :key="g.title" class="group">
+          <div v-if="g.title" class="caption"><span>{{ g.title }}</span></div>
+          <button
+            v-for="item in g.items"
+            :key="item.key"
+            type="button"
+            class="item"
+            :class="{ active: activeKey(item.key) }"
+            :aria-label="item.label"
+            :title="expanded ? undefined : item.label"
+            :data-tour="`sidebar:${item.key}`"
+            @click="emit('navigate', item.key)"
+          >
+            <LineIcon :name="item.icon" :size="18" />
+            <span class="label">{{ item.label }}</span>
+          </button>
+        </section>
+      </div>
+
+      <div class="foot">
+        <a
+          v-for="link in links"
+          :key="link.key"
+          class="item"
+          :href="link.url"
+          target="_blank"
+          rel="noopener noreferrer"
+          :aria-label="link.label"
+          :title="expanded ? undefined : link.label"
+        >
+          <LineIcon :name="link.icon" :size="18" />
+          <span class="label">{{ link.label }}</span>
+        </a>
+        <button
+          v-for="item in bottom"
+          :key="item.key"
+          type="button"
+          class="item"
+          :class="{ active: activeKey(item.key) }"
+          :aria-label="item.label"
+          :title="expanded ? undefined : item.label"
+          :data-tour="`sidebar:${item.key}`"
+          @click="emit('navigate', item.key)"
+        >
+          <LineIcon :name="item.icon" :size="18" />
+          <span class="label">{{ item.label }}</span>
+        </button>
+
+        <a-dropdown :trigger="['click']" placement="topLeft" @open-change="onMenuOpen">
+          <button class="avatar" type="button" :aria-label="zh.name.avatar" data-tour="account">
+            <span class="disc">{{ initial }}</span>
+            <span class="who">
+              <span class="name">{{ session.me?.name }}</span>
+              <span class="level">{{ session.me?.membership_label }}</span>
+            </span>
+          </button>
+          <template #overlay>
+            <a-menu @click="onMenu">
+              <a-menu-item key="about">{{ zh.name.about }}</a-menu-item>
+              <a-menu-item key="logout">{{ zh.name.logout }}</a-menu-item>
+            </a-menu>
+          </template>
+        </a-dropdown>
+      </div>
+    </nav>
+  </div>
+</template>
+
+<style scoped>
+.seat {
+  position: relative;
+  width: 72px;
+  flex: none;
+  z-index: 20;
+}
+
+.sidebar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 72px;
+  box-sizing: border-box;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--bg-sidebar);
+  overflow: hidden;
+  transition: width 160ms ease;
+}
+
+.sidebar.expanded {
+  width: 220px;
+  border-right: 1px solid var(--border-subtle);
+}
+
+.head {
+  height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.logo {
+  max-width: 48px;
+  max-height: 32px;
+  object-fit: contain;
+  transition: max-width 160ms ease;
+}
+
+.expanded .logo {
+  max-width: 68px;
+}
+
+.wordmark {
+  font-size: 1.125rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.label,
+.wordmark,
+.caps,
+.who,
+.caption span {
+  opacity: 0;
+  transition: opacity 120ms ease;
+  white-space: nowrap;
+}
+
+.expanded .label,
+.expanded .wordmark,
+.expanded .caps,
+.expanded .who,
+.expanded .caption span {
+  opacity: 1;
+  transition-delay: 100ms;
+}
+
+.search,
+.item,
+.avatar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  text-decoration: none;
+  border-radius: var(--radius-pill);
+  box-sizing: border-box;
+}
+
+.search {
+  height: 44px;
+  padding: 0 12px;
+  background: var(--bg-search);
+  border: 1px solid var(--border-search);
+}
+
+.caps {
+  margin-left: auto;
+  display: flex;
+  gap: 4px;
+}
+
+kbd {
+  font: inherit;
+  font-size: 0.8125rem;
+  padding: 0 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  color: var(--text-hint);
+}
+
+.groups {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 8px;
+}
+
+.caption {
+  height: 24px;
+  display: flex;
+  align-items: center;
+  font-size: 0.875rem;
+  color: var(--text-hint);
+  position: relative;
+}
+
+.caption::before {
+  content: "";
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  top: 50%;
+  border-top: 1px solid var(--border-subtle);
+  transition: opacity 120ms ease;
+}
+
+.expanded .caption::before {
+  opacity: 0;
+}
+
+.item {
+  height: 48px;
+  padding: 0 10px;
+}
+
+.item:hover,
+.search:hover,
+.avatar:hover {
+  background: var(--bg-navHover);
+}
+
+.item.active {
+  background: var(--bg-navActive);
+  color: var(--accent-primary);
+}
+
+.foot {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.avatar {
+  height: 56px;
+  padding: 0 4px;
+}
+
+.disc {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--accent-soft);
+  color: var(--accent-primary);
+  font-weight: 600;
+  font-size: 1.0625rem;
+}
+
+.who {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.3;
+  overflow: hidden;
+}
+
+.name {
+  color: var(--text-primary);
+  font-size: 0.9375rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.level {
+  color: var(--text-hint);
+  font-size: 0.8125rem;
+}
+</style>

@@ -1,0 +1,39 @@
+# 明言大脑网页版：一家厂一个进程（2026-10-26 网页版第 0 期）。%i = 公司标识（jxqc / mzy，= glassauth 的 server_id）。
+#   systemctl enable --now brain-web@jxqc brain-web@mzy
+# 端口写在 /opt/brain-web/data/%i/web/port.env（BRAIN_WEB_PORT=8660 / 8661），nginx 那边对上（nginx_brain_web.conf）。
+#
+# 读本厂私有配置：/opt/erpf/private/<公司>/*.yaml 是 640 root:www-data、目录 750——本服务的用户在 www-data 组里才读得到；
+# <data_root>/config/ 下的 auth/db/oss/company/plant.yaml 是指过去的符号链接（DEPLOY.md 第 3 步），llm.yaml 指共用那份。
+#
+# 【不得加 --workers】会话里的长任务（转格式、核对）、对话挂起等确认卡的状态都在进程内存里，多 worker 会静默串掉
+# （同销售端 sales.service 那条理由）。要扩容另说。
+[Unit]
+Description=Mingyan brain web (%i)
+After=network.target glassauth.service
+Wants=glassauth.service
+
+[Service]
+Type=simple
+User=brain-web
+Group=brain-web
+SupplementaryGroups=www-data
+WorkingDirectory=/opt/brain-web/app
+Environment=ERPF_WEB_COMPANY=%i
+Environment=ERPF_WEB_DATA_ROOT=/opt/brain-web/data/%i
+Environment=PYTHONUNBUFFERED=1
+Environment=TZ=Asia/Shanghai
+EnvironmentFile=/opt/brain-web/data/%i/web/port.env
+# --proxy-headers：nginx 反代过来的请求都来自 127.0.0.1，登录限速要按真实来源地址算（X-Forwarded-For）
+# --timeout-graceful-shutdown：停的时候先让在跑的任务收尾（缺省无限等，systemd 到点 SIGKILL 会把任务砍在半路）
+ExecStart=/opt/brain-web/app/.venv/bin/python -m uvicorn web.server.main:app --host 127.0.0.1 --port ${BRAIN_WEB_PORT} --root-path /brain/%i --proxy-headers --forwarded-allow-ips 127.0.0.1 --timeout-graceful-shutdown 120
+TimeoutStopSec=180
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/brain-web/data/%i
+
+[Install]
+WantedBy=multi-user.target

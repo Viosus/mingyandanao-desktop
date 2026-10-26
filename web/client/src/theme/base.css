@@ -1,0 +1,82 @@
+/* 网页版的底层样式（2026-10-26 网页版第 0 期）。颜色一律 var(--…)（tokens.css 由 theme.py 生成），不写裸色值。
+ * 字号：基准 16px（电脑版 2026-10-12 起）乘设置页的四档字号；图标另乘 --icon-scale（1.5，同电脑版 ICON_SCALE）。 */
+
+html {
+  font-size: calc(16px * var(--font-scale, 1));
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  background: var(--bg-chrome);
+  color: var(--text-primary);
+  font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 页根：24px 一格的网格底（同电脑版 grid_backdrop：卡片、表格这些实底不透，格子只从留白透出来） */
+.page-root {
+  background-color: var(--bg-work);
+  background-image:
+    linear-gradient(to right, var(--grid-lineSoft) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-lineSoft) 1px, transparent 1px);
+  background-size: calc(24px * var(--font-scale, 1)) calc(24px * var(--font-scale, 1));
+}
+
+.page-root.plain {
+  background-image: none;
+}
+
+.panel {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-panel);
+}
+
+.section-title {
+  font-size: 1.0625rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin: 0 0 0.75rem;
+}
+
+.data-rows {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.5rem 1.25rem;
+  margin: 0;
+}
+
+.data-rows dt {
+  color: var(--text-hint);
+}
+
+.data-rows dd {
+  margin: 0;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+
+.result-line {
+  min-height: 1.5em;
+  color: var(--text-secondary);
+}
+
+.result-line.bad {
+  color: var(--state-error);
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scroll-handle);
+  border-radius: 5px;
+}

@@ -43,6 +43,25 @@ def _cookie_path(request: Request) -> str:
     return (request.scope.get("root_path") or "").rstrip("/") or "/"
 
 
+def account_rows(ident) -> list[list[str]]:
+    """设置页「账号与权限」那几行，措辞照电脑版 `settings_activity._account_rows`（网页版没有单机模式、不摆账号服务地址）。"""
+    from bll.auth import caps, limits, service
+    from bll.auth.tokens import membership_label
+
+    name = service.shown_name(ident) or ident.username
+    rows = [["运行模式", "已登录（云端账号）"],
+            ["当前身份", f"{name}（{membership_label(ident.membership)}）"]]
+    if ident.username and name != ident.username:
+        rows.append(["登录账号", ident.username])
+    rows.append(["单价与金额", "可查看" if service.can_see_price() else "不可查看（需专业及以上权限）"])
+    rows.append(["维护权限", "、".join(caps.CAP_LABELS[c] for c in caps.granted(ident)) or "只能提议"])
+    held = limits.held(ident)
+    if held:
+        rows.append(["限制", "、".join(limits.LIMIT_LABELS.get(k, k) for k in held)])
+    rows.append(["所属公司", ident.server_id])
+    return rows
+
+
 def me_payload(user: WebUser) -> dict:
     """「我是谁」：身份、看价、管理员、能力、限制。在绑了上下文的线程里调（看价等判据走 bll）。"""
     from bll.auth import caps, limits, service
@@ -50,6 +69,7 @@ def me_payload(user: WebUser) -> dict:
 
     ident = user.ctx.identity
     return {
+        "rows": account_rows(ident),
         "username": ident.username,
         "name": service.shown_name(ident) or ident.username,
         "membership": ident.membership,

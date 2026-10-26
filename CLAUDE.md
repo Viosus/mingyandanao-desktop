@@ -6028,6 +6028,27 @@
   里有数据）。文件头另有一条别漏：没升完之前别照新版 `--print-grants` 新建或重建应用账号。
 - **`knowledge_vectors` 留着**：至今没人读写，等用户定要不要做向量检索。
 
+## 网页版（2026-10-26 起，代码地图 `docs/claude/平台/29-网页版.md`）
+
+用户：「做一个明言大脑的网页版，除了小眼睛悬浮和分页管理之外需要和客户端版功能完全一致。现在做一个计划，把此计划分期进行。
+注意要先避开现在正在施工的区域，先做固定的部分。」拍板（问过，别再问）：部署在现有那台 Linux ECS；前端 Vue 3 + TypeScript + Vite +
+Ant Design Vue；先挂插件方那个 443 站、同步办域名备案；桌面 Chrome / Edge（≥ 109）、宽 ≥ 1200px。分九期（0 地基 → 1 稳定页面 → 2 文件链路与导出
+→ 3 核对 → 4 明言AI → 5 整理 → 6 报价 → 7 收件箱 + 规则中心 → 8 收尾），整理、收件箱、规则中心等**施工停下来**（29 号文档第四节的冻结判据）再搬。
+**每个会话都要知道的四条**：
+- **改共享 bll 只许「没绑上下文就走原路」**：网页版服务端直接 import 本仓库 HEAD 的 bll，「这一次是谁」绑在 `bll/context.py` 的 ContextVar 上，
+  `auth/service.current_identity` / `read_credential`、`changelog.actor_name`、`ai/session_files._path`、`todos/local_store.path` 开头各一个 if；
+  电脑版从不 bind，行为逐字不变（`tests/test_web_context.py`）。`bll/context.py` 只用标准库（销售端服务器拷 bll 快照）。
+- **手册加了一节（电脑版加了功能），同一笔里在 29 号文档第七节「对齐账本」加一行**：做了写已做、没做写哪一期、不做写理由；
+  `tests/test_web_parity_ledger.py` 盯着手册每个标题都在表里，漏了当场红。
+- **电脑版不许 import `web`**（会被 PyInstaller 收进安装包）；`web/server` 不碰 Qt / win32com / startfile / 起 Edge（`tests/test_web_guards.py`，
+  另套用电脑版北京时间、箭头、私有目录、下一步与 AI 状况字样四道扫描）。Ctrl+K 的页面名册挪进了 `activity/nav_map.SWITCHER_PAGES`
+  （`main_window._SWITCHER_PAGES` 照旧是它）：服务端在 Linux 上没有 Qt，同一份名册不能抄两份。
+- **网页版的字与配色同一套规矩**：界面上的字只在 `web/client/src/locale/zh-CN.ts`、过电脑版铁律 5 / 12 / 2026-10-15 的常量（`tests/test_web_text.py`）；
+  颜色只认 `bll/widgets/theme.py`，图标只认 `ui/widgets/line_icons.py`——**改了这两份要跑 `tools/make_web_theme.py` / `make_web_icons.py`**，
+  不跑 `tests/test_web_theme.py` 就红。
+第 0 期 2026-10-26 做完（本机无头 Edge 走过登录、设置、Ctrl+K、外观按人存、登出）；**装到服务器、改插件方 443 站的 nginx、账号服务认 `client=web`
+（10-20 限制补丁对不认得限制的客户端一律 403）都要用户点头**，步骤在 `web/deploy/DEPLOY.md`。
+
 ## Win7 版（2026-09-09 用户：「做一个 win7 能用的版本发布网上，win10 版本不变」）
 
 - **Win7 上不去有两道坎**（实测，别重复排查）：① `python314.dll` 要
