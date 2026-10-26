@@ -69,43 +69,22 @@ from ui.widgets.brain.status_chip import StatusChip
 from ui.widgets.line_icons import bind_icon
 
 # ── 标签文字（名字；页面与测试共用一份） ──────────────────────────────────────
-GROUP_BASIC = "基本信息"
-GROUP_BILLING = "开票与账期"
-GROUP_CONTACTS = "联系人"
-GROUP_HISTORY = "历史记录"
+#: 字段的名字挪到 `bll/brain/customer_flow.py`（2026-10-26：网页版客户页的表单摆同一套名字），这里转引
+from bll.brain.customer_flow import (  # noqa: E402,F401
+    ADD_CONTACT_TEXT,
+    CONTACT_LABELS,
+    DELETE_CONTACT_TEXT,
+    GROUP_BASIC,
+    GROUP_BILLING,
+    GROUP_CONTACTS,
+    GROUP_HISTORY,
+    LABELS,
+    NO_CONTACTS_TEXT,
+    PRIMARY_TEXT,
+)
 
-LABELS = {
-    "name": "客户名称",
-    "short_name": "简称",
-    "company_type": "客户类型",
-    "enterprise_nature": "企业性质",
-    "industry": "行业",
-    "staff_size_text": "人员规模",
-    "source_channel": "来源渠道",
-    "address": "地址",
-    "tax_no": "税号",
-    "bank_name": "开户银行",
-    "bank_account": "银行账号",
-    "credit_note": "账期/信用备注",
-}
-CONTACT_LABELS = {
-    "name": "姓名",
-    "role": "职务",
-    "phone": "电话",
-    "wechat": "微信",
-    "decision_role": "决策角色",
-    "note": "备注",
-}
-PRIMARY_TEXT = "主联系人"
-DELETE_CONTACT_TEXT = "删除"
-ADD_CONTACT_TEXT = "添加联系人"
-#: 一位联系人都没有：只说事实（铁律 12）
-NO_CONTACTS_TEXT = "没有联系人"
-
-#: 历史记录的空态：只说事实（服务器只给看自己录的，销售与管理员都一样，所以一句就够）
-HISTORY_NONE_TEXT = "你录的记录里没有挂在这家名下的"
-HISTORY_LOADING = "正在从明言大脑取这家的历史记录……"
-HISTORY_FAILED = "历史记录没取回来："
+#: 历史记录的三句挪到 `bll/brain/meeting_view.py`（2026-10-26：网页版客户页摆同一套），这里转引
+from bll.brain.meeting_view import HISTORY_FAILED, HISTORY_LOADING, HISTORY_NONE_TEXT  # noqa: E402,F401
 
 #: 自由文本字段：草稿属性名（= 服务器键名）的摆放顺序，(组, 键)
 _TEXT_KEYS = ("name", "short_name", "industry", "staff_size_text", "source_channel", "address",
@@ -673,6 +652,7 @@ class HistoryView(QFrame):
 
     def set_meetings(self, items: Sequence[Any], *, total: Optional[int] = None) -> None:
         """摆出来。空的时候只说一句事实（`HISTORY_NONE_TEXT`，不摆键）。"""
+        from bll.brain.meeting_view import history_more_text
         from bll.brain.present import (
             plain,
             status_tone,
@@ -718,8 +698,9 @@ class HistoryView(QFrame):
             self._rows_box.addWidget(row)
             self._rows.append(row)
             self._row_texts.append(" ".join(texts))
-        if isinstance(total, int) and total > len(items):
-            self._more.setText(f"最近 {len(items)} 场，共 {total} 场")
+        more = history_more_text(len(items), total)
+        if more:
+            self._more.setText(more)
             self._more.show()
 
     # ------------------------------------------------------------------ 查（测试用）

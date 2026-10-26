@@ -72,8 +72,7 @@ SITES: tuple[Site, ...] = (
          "超过 8 个字，tips.bare_placeholder 会拒收，所以这里直接设"),
 
     # ------------------------------------------------------------ 名字像说明、其实不是
-    Site("hint-name", "ui/widgets/brain/visit_info_dialog.py", "ACTION_PURPOSE",
-         "动作串 'purpose'（本场信息窗「目的」那一格点了开哪一个挑选窗），不是一句说明"),
+    # （本场信息窗那几个动作串 2026-10-26 挪进 bll/brain/meeting_view.py，不在这条扫描的射程里了，放行随之删掉）
 
     # ------------------------------------------------------------ 开发者看的异常
     Site("tail-marker", "ui/styles/loader.py", "_sub_tokens.repl",

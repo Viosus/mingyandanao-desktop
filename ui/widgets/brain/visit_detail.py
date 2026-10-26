@@ -90,76 +90,66 @@ from ui.widgets.segmented_tabs import SegmentedTabs
 
 # ── 这一版电脑端的说法（与手机端不同的几处，理由见文件头） ─────────────────────
 
-#: 动作行上的字（播放、复制是图标键：这两个字就是它们的悬停与读屏名）
-PLAY_LABEL = "播放录音"
-COPY_LABEL = "复制纪要"
-FINISH_LABEL = "生成复盘"
-DELETE_LABEL = "删除这场录音"
-INFO_LABEL = "本场信息"
-#: 「重新生成复盘」那颗键（2026-09-27 S7）
-RERUN_LABEL = "重新生成复盘"
-#: 页面按住那几分钟（`set_rerun_held`，复核 #2）与正在跑的那一两分钟（`set_rerun_busy`，复核 #211）：
-#: 失败那一块 / 纪要没生成那句 / 复盘内容缺失那条的最后一行（事实，不接「过几分钟点刷新」这种下一步，铁律 12）
-RERUN_HELD_LINE = "上一次重新生成服务器没回话，可能还在跑。"
-RERUN_BUSY_LINE = "正在重新生成复盘。"
-#: 纪要没生成（已复盘、服务器没给纪要）
-MINUTES_MISSING_TEXT = "这场还没生成纪要。"
-#: 「复盘内容缺失」那条（手机端原文末尾还接「可以重新生成一次。」那句下一步，不照抄，铁律 12）
-DEBRIEF_MISSING_HEAD = "这条记录标记为已复盘，但服务器没有返回复盘内容，纪要与复盘点评都展示不了。"
-#: 复盘失败、服务器没给原因（手机端原文接「请稍后重试」，这里只说事实；页面也用这一句）
-FAILED_NO_REASON_TEXT = "服务器没有说明原因。"
-#: 状态说明条（事实；2026-09-28 铁律 12 起不接下一步——原先那几句都带「点上面的…」「在手机上…」）
-UPLOADING_BAR = UPLOADING_LINE + "。"
-LOCAL_ONLY_TEXT = "这场录音只存在手机上，还没上传。"
-TRANSCRIBING_TEXT = "正在转写并生成复盘。"
-NOTE_TRANSCRIBING_TEXT = "正在整理这条笔记。"
-NOTE_DRAFT_TEXT = "这条笔记还没整理。"
-RECORDING_STUCK_TEXT = "这条记录还停在录音中，没有提交生成复盘。"
-IMPORTED_STUCK_TEXT = "这条导入的录音还停在「录音中」，没有提交生成复盘。"
-#: 云端收没收到录音（接在「停在录音中」「超时已停」后面）
-HAS_AUDIO_TEXT = "云端有这场的录音。"
-NO_AUDIO_TEXT = "云端还没有这场的录音。"
-#: 纪要里「定下的事」那一小节的名字（手机端原文带着括号里的用法「原话，可回听」，
-#: 铁律 12：名字不带括号里的用法）
-DECISIONS_TITLE = "定下的事"
-#: 服务器跳过订单核对（本场没谈明细）时那一节的名字：只留事实（手机端原文括号里还接「仅供参考」）
-ORDER_CHECK_SKIPPED_TEXT = present.ORDER_CHECK_TITLE + "（本场未谈明细）"
-#: 复盘一节缺料、服务器没说缺什么时那一行（`present.DEBRIEF_MISSING_UNSPECIFIED` 后半句「内容仅供参考」不上屏）
-DEBRIEF_SECTION_INCOMPLETE = "这一节资料不全。"
-
-
-def section_missing_line(text: str) -> str:
-    """复盘一节缺料那一行：「资料不全：…」原样；服务器没说缺什么时换成 `DEBRIEF_SECTION_INCOMPLETE`。"""
-    return DEBRIEF_SECTION_INCOMPLETE if text == present.DEBRIEF_MISSING_UNSPECIFIED else text
-NOTE_TODOS_TITLE = "待办"
-ALERTS_TITLE = "过程提醒"
-PRECHECK_TITLE = "录单前检查"
-ITEMS_TITLE = "玻璃明细"
-CHAPTERS_TITLE = "本场章节"
-TRANSCRIPT_TITLE = "转写全文"
-NOTE_TEXT_TITLE = "笔记原文"
-ATTACHMENTS_TITLE = "补充资料"
-ATTACHMENTS_EMPTY = "这场没有补充资料。"
-SUMMARY_EMPTY = "本场未生成要点"
-CHILD_CALL_LINK = "查看这通电话的复盘"
-BACK_TO_PARENT = "回到现场那场"
-LINK_CUSTOMER = "关联客户"
-BUILD_CUSTOMER = "建档并关联"
-EXPAND, COLLAPSE = "展开", "收起"
-OPEN_ATTACHMENT = "打开"
-
-#: 页签（键 → 字）
-TAB_LABELS = {"review": "复盘", "outline": "纲要与转写", "attachments": "补充资料", "note": "笔记"}
-_MEETING_TABS = ("review", "outline", "attachments")
-_NOTE_TABS = ("note", "attachments")
-#: apply_params 里 tab 的各种写法 → 页签键
-TAB_ALIASES = {
-    "review": "review", "复盘": "review", "minutes": "review", "纪要": "review",
-    "outline": "outline", "纲要与转写": "outline", "transcript": "outline", "转写": "outline",
-    "纲要": "outline",
-    "attachments": "attachments", "补充资料": "attachments", "files": "attachments",
-    "note": "note", "笔记": "note",
-}
+#: 详情上的字、页签、「摆不摆 / 点不点得了」的判据挪到 `bll/brain/meeting_view.py`（2026-10-26：网页版会话记录页
+#: 摆同一套），这里转引；改一句两边一起变
+from bll.brain.meeting_view import (  # noqa: E402,F401
+    _MEETING_TABS,
+    _NOTE_TABS,
+    ALERTS_TITLE,
+    ATTACHMENTS_EMPTY,
+    ATTACHMENTS_FAILED,
+    ATTACHMENTS_LOADING,
+    ATTACHMENTS_TITLE,
+    BACK_TO_PARENT,
+    BUILD_CUSTOMER,
+    CHAPTERS_TITLE,
+    CHILD_CALL_LINK,
+    COLLAPSE,
+    COPY_LABEL,
+    DEBRIEF_MISSING_HEAD,
+    DEBRIEF_SECTION_INCOMPLETE,
+    DECISIONS_TITLE,
+    DELETE_LABEL,
+    EXPAND,
+    FAILED_NO_REASON_TEXT,
+    FINISH_LABEL,
+    HAS_AUDIO_TEXT,
+    IMPORTED_STUCK_TEXT,
+    INFO_LABEL,
+    ITEMS_TITLE,
+    LINK_CUSTOMER,
+    LOCAL_ONLY_TEXT,
+    MINUTES_MISSING_TEXT,
+    NO_AUDIO_TEXT,
+    NOTE_DRAFT_TEXT,
+    NOTE_TEXT_TITLE,
+    NOTE_TODOS_TITLE,
+    NOTE_TRANSCRIBING_TEXT,
+    OPEN_ATTACHMENT,
+    ORDER_CHECK_SKIPPED_TEXT,
+    PLAY_LABEL,
+    PRECHECK_TITLE,
+    RECORDING_STUCK_TEXT,
+    RERUN_BUSY_LINE,
+    RERUN_HELD_LINE,
+    RERUN_LABEL,
+    SUMMARY_EMPTY,
+    TAB_ALIASES,
+    TAB_LABELS,
+    TRANSCRIBING_TEXT,
+    TRANSCRIPT_FAILED,
+    TRANSCRIPT_LOADING,
+    TRANSCRIPT_TITLE,
+    UNLINKED_TEXT,
+    UPLOADING_BAR,
+    call_breaks_text,
+    can_rerun,
+    is_imported,
+    kind_code as _kind_code,
+    normalize_tab,
+    section_missing_line,
+    tab_keys_for,
+)
 
 
 def _get(m: Any, key: str, default: Any = None) -> Any:
@@ -172,49 +162,6 @@ def _get(m: Any, key: str, default: Any = None) -> Any:
 
 def _s(v: Any) -> str:
     return str(v).strip() if isinstance(v, str) else ""
-
-
-def _kind_code(v: Any) -> str:
-    """对话性质的码（business / social / mixed）；概要里是字符串、全量里是对象，两种都认。"""
-    if isinstance(v, str):
-        return v.strip()
-    return _s(_get(v, "kind"))
-
-
-def is_imported(m: Any) -> bool:
-    """从电脑 / 手机文件导入的录音（整份一次传上来，没有「手机上还没传完的块」）。"""
-    return _s(_get(m, "mode")) == "imported"
-
-
-def can_rerun(m: Any) -> bool:
-    """这一场摆不摆「重新生成复盘」：已复盘或复盘失败、不是笔记、录音已在云端（不是只存手机）。
-    凡是指向那颗键的话都先问这一句（见文件头）。"""
-    if m is None or is_note(m) or _s(_get(m, "share_state")) == "local":
-        return False
-    return _s(_get(m, "status")) in ("analyzed", "failed")
-
-
-def tab_keys_for(m: Any) -> Tuple[str, ...]:
-    """这一场有哪几个页签：已复盘 / 复盘失败才分页签；笔记是「笔记 / 补充资料」。"""
-    if m is None or _s(_get(m, "status")) not in ("analyzed", "failed"):
-        return ()
-    return _NOTE_TABS if is_note(m) else _MEETING_TABS
-
-
-def normalize_tab(tab: Any, m: Any = None) -> str:
-    """把 apply_params 里给的 tab 认成页签键；笔记上的「复盘」当「笔记」。认不出返回空串。"""
-    key = TAB_ALIASES.get(_s(tab) if isinstance(tab, str) else "", "")
-    if m is not None and is_note(m):
-        if key in ("review", "outline"):
-            key = "note"
-    elif key == "note":
-        key = "review"
-    return key
-
-
-def call_breaks_text(n: int) -> str:
-    """详情页头上那句（有来电打断时）：只说事实（手机端原文还接着「位置见转写全文」）。"""
-    return f"录音中有 {n} 通来电或语音通话，通话内容没有录下。"
 
 
 def _flow(text: str, name: str = "visitBody", *, selectable: bool = True) -> FlowLabel:
@@ -583,7 +530,7 @@ class VisitDetail(QWidget):
         uploading = self.is_uploading()
         if _get(m, "customer_id") is None:
             row = QHBoxLayout()
-            row.addWidget(_flow("未关联客户", "visitWarnText"), 1)
+            row.addWidget(_flow(UNLINKED_TEXT, "visitWarnText"), 1)
             link = _link(LINK_CUSTOMER)
             link.clicked.connect(self.link_customer)
             if uploading:
@@ -1135,9 +1082,9 @@ class VisitDetail(QWidget):
             self._tr_state = "loading"
             QTimer.singleShot(0, lambda m_=mid: self._want_transcript(m_))
         if self._tr_state == "loading":
-            v.addWidget(_flow("正在取转写……", "visitMuted"))
+            v.addWidget(_flow(TRANSCRIPT_LOADING, "visitMuted"))
         elif self._tr_state == "error":
-            v.addWidget(_flow(f"转写没取回来：{self._tr_error}", "visitErrorText"))
+            v.addWidget(_flow(f"{TRANSCRIPT_FAILED}{self._tr_error}", "visitErrorText"))
             retry = QPushButton("重试")
             set_btn_role(retry, "muted")
             retry.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1202,9 +1149,9 @@ class VisitDetail(QWidget):
             self._att_state = "loading"
             QTimer.singleShot(0, lambda m_=mid: self._want_attachments(m_))
         if self._att_state == "loading":
-            v.addWidget(_flow("正在取补充资料……", "visitMuted"))
+            v.addWidget(_flow(ATTACHMENTS_LOADING, "visitMuted"))
         elif self._att_state == "error":
-            v.addWidget(_flow(f"补充资料没取回来：{self._att_error}", "visitErrorText"))
+            v.addWidget(_flow(f"{ATTACHMENTS_FAILED}{self._att_error}", "visitErrorText"))
             retry = QPushButton("重试")
             set_btn_role(retry, "muted")
             retry.setCursor(Qt.CursorShape.PointingHandCursor)

@@ -450,6 +450,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/model_limits.py",
     # 2026-10-03 客户双端同步：写完的那句话进客户页的状态条
     "bll/brain/sync_customers.py",
+    # 2026-10-26 网页版第 1 期：客户页、会话记录页的结果句与控件上的字挪进 bll（电脑版与网页版共用）
+    "bll/brain/customer_flow.py", "bll/brain/meeting_flow.py", "bll/brain/meeting_view.py",
     # 2026-10-04 规则的几个版本 / 收件规则与「这一单不算缺」：二选一框与确认结果、收件箱说明组与悬停、
     # 驳回结果里「是从哪一单交的」都上屏（旧转换规则迁移与导入预检 2026-10-05 删了，它那一份随之出了名单）
     "bll/knowledge/versions.py", "bll/knowledge/pagefile.py",

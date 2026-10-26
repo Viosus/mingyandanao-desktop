@@ -100,6 +100,8 @@ export const zh = {
     caps: '维护权限',
     listMembers: '列出本公司的人',
     saveCaps: '保存权限',
+    retry: '重试',
+    refetchMeeting: '重新取这一场',
   },
   ph: {
     username: '账号',

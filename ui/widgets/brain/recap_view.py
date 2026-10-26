@@ -40,19 +40,9 @@ from bll.widgets.theme import T
 from ui.widgets.brain.customer_editor import ClickRow, row_label
 from ui.widgets.brain.state_panel import StatePanel
 
-RECAP_LOADING = "正在从明言大脑整理「上次这家」……"
-RECAP_FAILED = "上次这家没取回来："
-
-
-def header_for(recap: Any) -> str:
-    """开头那一句（数据）：扫到几场就说「按最近 N 场已复盘的记录整理」；扫到 0 场是那句实话；
-    服务器没说扫了几场时「按最近几场已复盘的记录整理」。"""
-    n = present.recap_scanned(recap)
-    if n == 0:
-        return present.RECAP_NONE_SCANNED
-    if n is not None and n > 0:
-        return f"按最近 {n} 场已复盘的记录整理"
-    return "按最近几场已复盘的记录整理"
+#: 开头那一句与两句状态挪到 `bll/brain/meeting_view.py`（2026-10-26：网页版客户页摆同一套），这里转引
+from bll.brain.meeting_view import RECAP_FAILED, RECAP_LOADING  # noqa: E402,F401
+from bll.brain.meeting_view import recap_header as header_for  # noqa: E402,F401
 
 
 def _plain_label(text: str, object_name: str) -> QLabel:

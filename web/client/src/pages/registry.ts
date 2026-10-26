@@ -9,6 +9,8 @@ export const BUILT_PAGES: Record<string, () => Promise<{ default: Component }>> 
   todos: () => import('./TodosPage.vue'),
   orders: () => import('./OrdersPage.vue'),
   dict: () => import('./KnowledgePage.vue'),
+  customers: () => import('./CustomersPage.vue'),
+  meetings: () => import('./MeetingsPage.vue'),
   settings: () => import('./SettingsPage.vue'),
 }
 
