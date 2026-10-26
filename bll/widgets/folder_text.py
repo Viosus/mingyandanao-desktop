@@ -132,3 +132,52 @@ def shown_file(f: dict, folder_row: dict | None = None) -> dict:
     if zh and zh == code and zh.isascii():
         row["doc_kind_zh"] = "未知类型"
     return row
+
+
+#: 「所有文件」视图（当前范围的全部文件、概况与更改记录）面包屑上那几个字
+SCOPE_TITLE = "当前范围的全部文件"
+
+
+def scope_meta(where: str) -> str:
+    return f"当前范围：{where}"
+
+
+def folder_meta(row: dict) -> str:
+    """文件夹那一行：客户 · 订单号 · 状态（缺了写「客户：未提供」「订单号：未提供」）。"""
+    bits = [str(row.get("customer") or "").strip() or "客户：未提供",
+            str(row.get("order_no") or "").strip() or "订单号：未提供"]
+    status = card_text.status_zh(str(row.get("status") or ""))
+    if status:
+        bits.append(status)
+    return " · ".join(bits)
+
+
+def current_name(row: dict) -> str:
+    """「当前单：X」那几处的 X：有号写号；没号写「客户 · 项目（订单号未提供）」（2026-10-23 放行审）。"""
+    no = str(row.get("order_no") or "").strip()
+    if no:
+        return no
+    who = " · ".join(x for x in (str(row.get("customer") or "").strip(),
+                                 str(row.get("project_name") or "").strip()) if x)
+    return f"{who}（订单号未提供）" if who else "订单号未提供的那一单"
+
+
+def stats_line(base: str, current: str = "") -> str:
+    """页眉那行：库里统计 + 当前单是谁（点进去的文件夹，或检索栏锁着的那一单）。"""
+    return f"{base}　｜　当前单：{current}" if current else base
+
+
+def narrow_plan(row: dict, *, by_customer: bool) -> tuple:
+    """右键「只看这一单 / 只看这个客户」：(客户框填什么, 订单号框填什么, 那一句结果)。
+    None = 那一格不动；空串 = 清掉。两格都是 None = 没法收窄、什么都不动。"""
+    customer = str(row.get("customer") or "").strip()
+    no = str(row.get("order_no") or "").strip()
+    if by_customer:
+        if not customer:
+            return None, None, "这一单没有客户名，没法按客户筛选。"
+        return customer, "", f"已只看客户「{customer}」的内容。"
+    if no:
+        return None, no, f"已只看订单号「{no}」的内容。"
+    if customer:
+        return customer, "", f"这一单的订单号未提供，填不进订单号框，已改为只看客户「{customer}」的内容。"
+    return None, "", "这一单既没有订单号也没有客户名，没法收窄视野。"

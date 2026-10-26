@@ -2237,10 +2237,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         """
         base = getattr(self, "_stats_base", "")
         oid = self.current_order_id()
-        if oid is None:
-            self._stats.setText(base)
-            return
-        self._stats.setText(f"{base}　｜　当前单：{self._current_name(oid)}")
+        self._stats.setText(folder_text.stats_line(base, self._current_name(oid) if oid is not None else ""))
 
     @staticmethod
     def _index_data(conn, all_orders: list[dict] | None = None) -> dict:
@@ -2773,33 +2770,21 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._hint.setText(said)
             return said
         picked = self._order_rows[row]
-        # 不另记「点中的那一单」（2026-09-28 起没有这回事）：填进订单号框的完整订单号本来就是锁定
-        customer = str(picked.get("customer") or "").strip()
-        no = str(picked.get("order_no") or "").strip()
-        if by_customer:
-            if not customer:
-                said = "这一单没有客户名，没法按客户筛选。"
-                self._hint.setText(said)
-                return said
-            self._f_order_no.clear()      # 说了只按客户看，就不能还叠着上一个订单号的筛选
-            self._f_customer.setText(customer)
-            self.refresh()
-            said = f"已只看客户「{customer}」的内容。"
-        else:
+        # 不另记「点中的那一单」（2026-09-28 起没有这回事）：填进订单号框的完整订单号本来就是锁定。
+        # 填哪一格、说哪一句只在 `folder_text.narrow_plan`（网页版同一份）：只按客户看就清掉订单号框
+        # （不能还叠着上一个订单号的筛选）；没有订单号的单填不进订单号框，退而求其次按客户收窄并如实说
+        customer, no, said = folder_text.narrow_plan(picked, by_customer=by_customer)
+        if customer is None and no is None:
+            self._hint.setText(said)
+            return said
+        if no is not None:
             if no:
                 self._f_order_no.setText(no)
             else:
-                # 没有订单号的单填不进订单号框：退而求其次按客户收窄，并如实说
                 self._f_order_no.clear()
-                if customer:
-                    self._f_customer.setText(customer)
-            self.refresh()
-            if no:
-                said = f"已只看订单号「{no}」的内容。"
-            elif customer:
-                said = f"这一单的订单号未提供，填不进订单号框，已改为只看客户「{customer}」的内容。"
-            else:
-                said = "这一单既没有订单号也没有客户名，没法收窄视野。"
+        if customer is not None:
+            self._f_customer.setText(customer)
+        self.refresh()
         self._hint.setText(said)
         return said
 
@@ -4491,17 +4476,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if isinstance(key, int):
             row = self._row_of(self._order_rows, key) or {}
             title, _missing = card_text.folder_title(row)
-            status = str(row.get("status") or "")
-            bits = [str(row.get("customer") or "").strip() or "客户：未提供",
-                    str(row.get("order_no") or "").strip() or "订单号：未提供"]
-            status_zh = card_text.status_zh(status)
-            if status_zh:
-                bits.append(status_zh)
             self._crumb_title.set_full_text(title)
-            self._folder_meta.setText(" · ".join(bits))
+            self._folder_meta.setText(folder_text.folder_meta(row))
         elif key == _SCOPE:
-            self._crumb_title.set_full_text("当前范围的全部文件")
-            self._folder_meta.setText(f"当前范围：{self._where_text()}")
+            self._crumb_title.set_full_text(folder_text.SCOPE_TITLE)
+            self._folder_meta.setText(folder_text.scope_meta(self._where_text()))
         else:
             self._crumb_title.set_full_text("")
             self._folder_meta.setText("")
@@ -4833,9 +4812,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if no:
             return no
         row = dict(self._row_of(self._order_rows_all, oid) or self._row_of(self._order_rows, oid) or {})
-        who = " · ".join(x for x in (str(row.get("customer") or self._order_customer.get(oid, "")).strip(),
-                                     str(row.get("project_name") or "").strip()) if x)
-        return f"{who}（订单号未提供）" if who else "订单号未提供的那一单"
+        row["order_no"] = ""
+        row["customer"] = row.get("customer") or self._order_customer.get(oid, "")
+        return folder_text.current_name(row)
 
     def take_notice(self) -> str:
         said, self._pending_notice = self._pending_notice, ""
@@ -4863,10 +4842,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     @staticmethod
     def _grade_choices(conn) -> list:
-        """等级下拉的选项 = 库里 DISTINCT quality_grade（现场会扩，不写死）。不碰控件。"""
-        return [r[0] for r in conn.execute(
-            "SELECT DISTINCT quality_grade FROM task_sheets"
-            " WHERE TRIM(quality_grade) <> '' ORDER BY quality_grade")]
+        """等级下拉的选项（判据在 `bll/store/order_filter.grade_choices`，网页版同一份）。不碰控件。"""
+        from bll.store.order_filter import grade_choices
+
+        return grade_choices(conn)
 
     def _apply_grade_choices(self, grades: list) -> None:
         """等级下拉摆上。选项没变就不动下拉，避免打断用户正在看的选择。"""
@@ -4892,10 +4871,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     @staticmethod
     def _salesman_choices(conn) -> list:
-        """业务员下拉的选项 = 库里任务单上出现过的业务员（DISTINCT，去首尾空白）。不碰控件。"""
-        names = {str(r[0] or "").strip() for r in conn.execute(
-            "SELECT DISTINCT salesman FROM task_sheets WHERE TRIM(salesman) <> ''")}
-        return sorted(n for n in names if n)
+        """业务员下拉的选项（判据在 `bll/store/order_filter.salesman_choices`，网页版同一份）。不碰控件。"""
+        from bll.store.order_filter import salesman_choices
+
+        return salesman_choices(conn)
 
     def _apply_salesman_choices(self, names: list) -> None:
         """业务员下拉摆上。选项没变就不动；人选着的那一个不在新名单里了也留着（不悄悄换掉人的筛选）。"""

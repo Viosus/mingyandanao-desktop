@@ -1,0 +1,305 @@
+"""资源页只读浏览（2026-10-26 网页版第 1 期），照电脑版 `activity/orders_activity.py` 的读那一半。
+
+数与字一律从电脑版同一份判据取，路由只组装：
+- 列订单文件夹：`order_filter.resolve_filters`（检索栏）→ `customer_overview.list_orders`（只看已确认的账号自动只列他看得见的）
+  → `card_text.sort_orders` / `folder_cards` / `order_values`（卡片与表格同一份行、同一个顺序）；检索栏订单号框**精确**锁定一单时
+  列表不按号缩成一行（同电脑版 `_list_filter_for`），页眉写「当前单」；
+- 进一单的文件夹：那一行 + 文件（五路并集，`build_overview` 只认这一单）+ 订单概况（`order_summary` → `folder_text`）
+  + 更改记录（`changelog.list_changes`）+ 已制合同（`final_contract_rows`）；
+- 当前范围：照检索栏列文件、范围概况、更改记录（同电脑版「所有文件」视图）；
+- 取一份文件：`blobs.materialize`（缓存 / 下载、核哈希）。
+
+**只读**：电脑版进文件夹那一趟还会回传本会话打开过的文件、收件箱当场核对并改写订单状态——那两样是写，网页第 1 期都不做；
+**没上云的文件网页上取不到**（`materialize` 对没有 `oss_key` 的行会先补传，那是写，而且本体在那台电脑的盘上、服务器上没有），
+照实说。收件箱那一枚状态片、按收件状态筛 / 排是第 7 期的事，这里不交。
+"""
+
+from __future__ import annotations
+
+import mimetypes
+from dataclasses import replace
+from urllib.parse import quote
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import FileResponse
+
+from web.server.db import bad_request, not_found, open_conn
+from web.server.deps import WebUser, current_user
+
+router = APIRouter()
+
+#: 网页上能在浏览器里直接看的（其余一律下载）：PDF 交给浏览器自己的阅读器、图片直接摆。网页、脚本、SVG 一律不内联
+INLINE_TYPES = {
+    "pdf": "application/pdf", "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
+    "gif": "image/gif", "bmp": "image/bmp", "webp": "image/webp",
+}
+#: 「文字预览」能直接摆的纯文本（`preview_kind` 不管它们，电脑版交给系统程序）
+TEXT_TYPES = {"txt", "csv", "md", "log", "json"}
+NOT_UPLOADED = "这份文件还没上云，网页上取不到。"
+
+
+def _raw_filters(customer: str = "", order_no: str = "", project_name: str = "", salesman: str = "",
+                 quality_grade: str = "", date_from: str = "", date_to: str = "") -> dict:
+    return {"customer": customer, "order_no": order_no, "project_name": project_name, "salesman": salesman,
+            "quality_grade": quality_grade, "date_from": date_from, "date_to": date_to}
+
+
+def _resolve(conn, raw: dict):
+    from bll.store.order_filter import resolve_filters
+
+    try:
+        return resolve_filters(conn, **raw)
+    except ValueError as exc:
+        from bll.errtext import said
+
+        raise bad_request(said(exc)) from exc
+
+
+def _locked_order(conn, text: str) -> dict | None:
+    """检索栏订单号框**精确**等于某一单的订单号时那一单（他看得见的）；同电脑版 `_lookup_order_no`。"""
+    from bll.store.order_ops import find_visible_order
+
+    raw = str(text or "").strip()
+    hit = find_visible_order(conn, raw) if raw else None
+    # 只认订单号那一格真写着这个号的（电脑版的名册只收有号的单；过渡期老列里那一单不算锁定）
+    return hit if hit is not None and str(hit.get("order_no") or "").strip() else None
+
+
+def _customer_name(conn, filters) -> str:
+    """检索栏认出的客户（标准名）——「XX 名下」那句话用。"""
+    return filters.customer_names[0] if filters.customer_names else ""
+
+
+def _cards_json(items) -> list[dict]:
+    out = []
+    for c in items:
+        out.append({"kind": c.kind, "key": c.key if isinstance(c.key, int) else str(c.key), "title": c.title,
+                    "title_missing": bool(c.title_missing), "lines": list(c.lines), "footer": c.footer,
+                    "badge": c.badge, "tooltip": c.tooltip, "copy": "\t".join(str(v).strip() for v in c.copy_values)})
+    return out
+
+
+def _files_json(files, folder_row=None) -> tuple[list[dict], list[dict]]:
+    """(文件行, 文件卡片)。行带七格（`card_text.file_values`）+ 编号与看法。"""
+    from bll.widgets import card_text, folder_text
+
+    shown = [folder_text.shown_file(f, folder_row) for f in files or []]
+    rows = []
+    for f in shown:
+        rows.append({"id": int(f["id"]), "values": list(card_text.file_values(f)), "file_name": f.get("file_name") or "",
+                     "preview": _preview_of(f), "on_cloud": bool(str(f.get("oss_key") or "").strip())})
+    return rows, _cards_json(card_text.file_cards(shown))
+
+
+def _preview_of(f: dict) -> str:
+    """网页上怎么看这一份：pdf / image / text / download。"""
+    name = str(f.get("file_name") or "")
+    ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    if ext in ("pdf",):
+        return "pdf"
+    if ext in INLINE_TYPES:
+        return "image"
+    if ext in TEXT_TYPES:
+        return "text"
+    return "download"
+
+
+def _logs_json(rows) -> list[list[str]]:
+    from bll.widgets import folder_text
+
+    return [list(folder_text.log_values(r)) for r in rows or []]
+
+
+@router.get("/resources/choices")
+def choices(user: WebUser = Depends(current_user)) -> dict:
+    """检索栏两个下拉的选项 + 客户与订单号补全的名册（同电脑版，每次列文件夹时现取）。"""
+    from bll.store import customer_overview
+    from bll.store.order_filter import grade_choices, salesman_choices
+    from bll.store.order_ops import orders_for_selector
+
+    with open_conn() as conn:
+        orders = orders_for_selector(conn, [])
+        numbers = []
+        for o in orders:
+            no = str(o.get("order_no") or "").strip()
+            if no and no not in numbers:
+                numbers.append(no)
+        return {"grades": grade_choices(conn), "salesmen": salesman_choices(conn),
+                "customers": customer_overview.customer_choices(conn), "order_numbers": numbers}
+
+
+@router.get("/resources/orders")
+def orders(customer: str = "", order_no: str = "", project_name: str = "", salesman: str = "",
+           quality_grade: str = "", date_from: str = "", date_to: str = "", sort: str = "",
+           user: WebUser = Depends(current_user)) -> dict:
+    from bll.store import customer_overview, stores
+    from bll.widgets import card_text, folder_text
+
+    raw = _raw_filters(customer, order_no, project_name, salesman, quality_grade, date_from, date_to)
+    sort_key = sort if sort in card_text.SORT_KEYS and sort != "inbox" else card_text.DEFAULT_SORT
+    with open_conn() as conn:
+        filters = _resolve(conn, raw)
+        locked = _locked_order(conn, order_no)
+        listing = filters
+        if filters.order_ids is not None and locked is not None:
+            listing = replace(filters, order_ids=None)      # 精确锁定了一单：列表不缩成一行（同电脑版）
+        rows = card_text.sort_orders(customer_overview.list_orders(conn, listing), sort_key)
+        stats = stores.order_stats_text(conn)
+        customer_name = _customer_name(conn, filters)
+    current = None
+    if locked is not None:
+        current = {"id": int(locked["id"]), "name": folder_text.current_name(locked)}
+    return {
+        "columns": list(folder_text.ORDER_COLUMNS),
+        "rows": [{"id": int(o["id"]), "values": list(card_text.order_values(o)), "customer": str(o.get("customer") or ""),
+                  "order_no": str(o.get("order_no") or "")} for o in rows],
+        "cards": _cards_json(card_text.folder_cards(rows, sort_key=sort_key)),
+        "sort": sort_key,
+        "sorts": [{"key": k, "label": label} for k, label in folder_text.SORT_CHOICES if k != "inbox"],
+        "stats": folder_text.stats_line(stats, current["name"] if current else ""),
+        "current": current,
+        "where": folder_text.where_text(order_no=str((locked or {}).get("order_no") or ""), customer=customer_name,
+                                        describe=filters.describe()),
+        "describe": filters.describe(),
+    }
+
+
+def _visible_order(conn, oid: int) -> dict:
+    from bll.store import customer_overview
+    from bll.store.order_filter import LedgerFilter
+
+    rows = customer_overview.list_orders(conn, LedgerFilter(order_ids=(int(oid),)))
+    if not rows:
+        raise not_found("这一单已不在当前范围里（被筛掉或删了）。")
+    return dict(rows[0])
+
+
+@router.get("/resources/folder/{oid}")
+def folder(oid: int, user: WebUser = Depends(current_user)) -> dict:
+    from bll.store import changelog, customer_overview
+    from bll.store.order_filter import LedgerFilter
+    from bll.widgets import card_text, folder_text
+
+    with open_conn() as conn:
+        row = _visible_order(conn, oid)
+        overview = customer_overview.build_overview(
+            conn, filters=LedgerFilter(order_ids=(int(oid),), order_no=str(row.get("order_no") or "")), orders=[row])
+        counts = customer_overview.order_summary(conn, int(oid))
+        logs = changelog.list_changes(conn, order_id=int(oid))
+        final = customer_overview.final_contract_rows(conn, int(oid))
+    where = folder_text.where_text(order_no=str(row.get("order_no") or ""), in_folder=True)
+    files, cards = _files_json(overview.get("files"), row)
+    final_rows, _ = _files_json(final, row)
+    title, missing = card_text.folder_title(row)
+    return {
+        "id": int(oid),
+        "title": title,
+        "title_missing": bool(missing),
+        "meta": folder_text.folder_meta(row),
+        "current_name": folder_text.current_name(row),
+        "order": {"values": list(card_text.order_values(row)), "customer": str(row.get("customer") or "")},
+        "file_columns": list(folder_text.FILE_COLUMNS),
+        "files": files,
+        "file_cards": cards,
+        "files_note": folder_text.files_note(where, len(files)),
+        "summary_title": folder_text.order_summary_title(row),
+        "summary": folder_text.order_summary_lines(row, counts),
+        "log_columns": list(folder_text.LOG_COLUMNS),
+        "logs": _logs_json(logs),
+        "log_note": folder_text.log_note(where, len(logs)),
+        "final_columns": list(folder_text.FINAL_COLUMNS),
+        "final": [{**r, "values": [r["values"][i] for i in folder_text.FINAL_VALUE_INDEXES]} for r in final_rows],
+        "tabs": [{"key": k, "label": folder_text.SECTION_TITLES[k]} for k in folder_text.FOLDER_TABS if k != "inbox"],
+    }
+
+
+@router.get("/resources/scope")
+def scope(customer: str = "", order_no: str = "", project_name: str = "", salesman: str = "",
+          quality_grade: str = "", date_from: str = "", date_to: str = "",
+          user: WebUser = Depends(current_user)) -> dict:
+    """「当前范围的全部文件、概况与更改记录」（电脑版的「所有文件」视图）：照检索栏。"""
+    from bll.auth import limits
+    from bll.store import changelog, customer_overview, order_filter
+    from bll.widgets import folder_text
+
+    raw = _raw_filters(customer, order_no, project_name, salesman, quality_grade, date_from, date_to)
+    with open_conn() as conn:
+        filters = _resolve(conn, raw)
+        order_rows = customer_overview.list_orders(conn, filters)
+        overview = customer_overview.build_overview(conn, filters=filters, orders=order_rows)
+        sheet_counts = order_filter.task_sheet_counts(conn)
+        if not filters.is_empty() or limits.confirmed_only():
+            logs = changelog.list_changes(conn, order_ids=[int(o["id"]) for o in order_rows if o.get("id") is not None])
+        else:
+            logs = changelog.list_changes(conn)
+        customer_name = _customer_name(conn, filters)
+    where = folder_text.where_text(customer=customer_name, describe=filters.describe())
+    files, cards = _files_json(overview.get("files"))
+    head = (overview.get("customer") or {}).get("name") or ""
+    return {
+        "title": folder_text.SCOPE_TITLE,
+        "meta": folder_text.scope_meta(where),
+        "file_columns": list(folder_text.FILE_COLUMNS),
+        "files": files,
+        "file_cards": cards,
+        "files_note": folder_text.files_note(where, len(files)),
+        "summary_title": folder_text.scope_summary_title(head),
+        "summary": folder_text.scope_summary_lines(where, order_rows, sheet_counts, overview.get("stats") or {}),
+        "log_columns": list(folder_text.LOG_COLUMNS),
+        "logs": _logs_json(logs),
+        "log_note": folder_text.log_note(where, len(logs)),
+    }
+
+
+@router.get("/resources/narrow/{oid}")
+def narrow(oid: int, by_customer: bool = False, user: WebUser = Depends(current_user)) -> dict:
+    """右键「只看这一单 / 只看这个客户」：检索栏两格填什么、那一句结果（`folder_text.narrow_plan`，电脑版同一份）。
+    `customer` / `order_no` 为 null = 那一格不动；两格都是 null = 没法收窄、什么都不动。"""
+    from bll.widgets import folder_text
+
+    with open_conn() as conn:
+        row = _visible_order(conn, oid)
+    customer, order_no, said = folder_text.narrow_plan(row, by_customer=by_customer)
+    return {"customer": customer, "order_no": order_no, "result": said}
+
+
+def _file_row(conn, fid: int) -> dict:
+    from bll.store.customer_overview import HIDDEN_FILE_SAID, hidden_file_ids
+
+    row = conn.execute("SELECT * FROM files WHERE id = ?", (int(fid),)).fetchone()
+    if row is None:
+        raise not_found("要找的文件不存在，可能已经被删掉了。")
+    if int(fid) in hidden_file_ids(conn, [int(fid)]):
+        raise not_found(HIDDEN_FILE_SAID + "。")
+    return dict(row)
+
+
+@router.get("/files/{fid}/content")
+def file_content(fid: int, inline: bool = Query(False), user: WebUser = Depends(current_user)):
+    """取一份文件：PDF 与图片在 `inline=1` 时交给浏览器直接看，其余一律下载（附件）。只读：没上云的照实说取不到。"""
+    from bll.ai.tools import name_of
+    from bll.store import blobs
+
+    with open_conn() as conn:
+        row = _file_row(conn, fid)
+        if not str(row.get("oss_key") or "").strip():
+            raise not_found(NOT_UPLOADED)
+        path, said = blobs.materialize(conn, {"id": int(fid)})
+    if not path:
+        raise HTTPException(status_code=502, detail=said or NOT_UPLOADED)
+    name = name_of(row) or f"文件{fid}"
+    ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    show_inline = bool(inline) and ext in INLINE_TYPES
+    media = INLINE_TYPES[ext] if show_inline else (
+        "text/plain; charset=utf-8" if (inline and ext in TEXT_TYPES)
+        else (mimetypes.guess_type(name)[0] or "application/octet-stream"))
+    if inline and ext in TEXT_TYPES:
+        show_inline = True
+    disposition = "inline" if show_inline else "attachment"
+    ascii_name = name.encode("ascii", "replace").decode("ascii").replace('"', "_")
+    headers = {
+        "Content-Disposition": f"{disposition}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, no-store",
+    }
+    return FileResponse(path, media_type=media, headers=headers)

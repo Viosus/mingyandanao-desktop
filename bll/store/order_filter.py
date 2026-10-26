@@ -292,3 +292,19 @@ def resolve_filters(conn: sqlite3.Connection, **raw) -> LedgerFilter:
         salesman=_clean(raw.get("salesman", "")), quality_grade=_clean(raw.get("quality_grade", "")),
         date_from=_clean(raw.get("date_from", "")), date_to=_clean(raw.get("date_to", "")),
     )
+
+
+# ---------------------------------------------------------------- 检索栏两个下拉的选项（2026-10-26 从资源页挪来，网页版同一份）
+
+def grade_choices(conn: sqlite3.Connection) -> list:
+    """等级下拉的选项 = 库里 DISTINCT quality_grade（现场会扩，不写死）。"""
+    return [r[0] for r in conn.execute(
+        "SELECT DISTINCT quality_grade FROM task_sheets"
+        " WHERE TRIM(quality_grade) <> '' ORDER BY quality_grade")]
+
+
+def salesman_choices(conn: sqlite3.Connection) -> list:
+    """业务员下拉的选项 = 库里任务单上出现过的业务员（DISTINCT，去首尾空白）。"""
+    names = {str(r[0] or "").strip() for r in conn.execute(
+        "SELECT DISTINCT salesman FROM task_sheets WHERE TRIM(salesman) <> ''")}
+    return sorted(n for n in names if n)

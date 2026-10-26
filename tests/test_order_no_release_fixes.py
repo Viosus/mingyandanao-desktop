@@ -356,6 +356,8 @@ def test_the_changelog_action_column_says_fill_change_or_clear():
 
 
 def test_the_summary_title_of_an_order_without_a_number_reads_once():
-    src = (ROOT / "activity" / "orders_activity.py").read_text(encoding="utf-8")
+    # 那一句 2026-10-26 挪进 bll/widgets/folder_text.py（网页版资源页同一份），资源页转调
+    src = (ROOT / "bll" / "widgets" / "folder_text.py").read_text(encoding="utf-8")
     assert '当前单「{who or \'这一单\'}」（订单号未提供）的概况' in src
-    assert "当前单{order_said(order)}的概况" not in src
+    page = (ROOT / "activity" / "orders_activity.py").read_text(encoding="utf-8")
+    assert "当前单{order_said(order)}的概况" not in src + page
