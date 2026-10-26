@@ -181,3 +181,14 @@ def narrow_plan(row: dict, *, by_customer: bool) -> tuple:
     if customer:
         return customer, "", f"这一单的订单号未提供，填不进订单号框，已改为只看客户「{customer}」的内容。"
     return None, "", "这一单既没有订单号也没有客户名，没法收窄视野。"
+
+
+def selection_text(customer: str = "", order_no: str | None = None) -> str:
+    """列表头的小字：检索栏锁定了谁（认出的客户、锁定的那一单的订单号）；没有就什么都不说（2026-09-08）。
+    `order_no` 为 None = 没锁定一单；锁定了而那一单没号传空串（写「未提供」）。"""
+    bits = []
+    if customer:
+        bits.append(f"当前客户「{customer}」")
+    if order_no is not None:
+        bits.append(f"当前订单号「{order_no or '未提供'}」")
+    return "，".join(bits)

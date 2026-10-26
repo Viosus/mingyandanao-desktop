@@ -130,3 +130,85 @@ export interface MenuEntry {
   danger?: boolean
   divider?: boolean
 }
+
+export interface CardJson {
+  kind: 'folder' | 'file' | 'header' | string
+  key: number | string
+  title: string
+  title_missing: boolean
+  lines: string[]
+  footer: string
+  badge: string
+  tooltip: string
+  copy: string
+}
+
+export interface OrderRowJson {
+  id: number
+  values: string[]
+  customer: string
+  order_no: string
+}
+
+export interface OrdersPayload {
+  columns: string[]
+  rows: OrderRowJson[]
+  cards: CardJson[]
+  sort: string
+  sorts: { key: string; label: string }[]
+  stats: string
+  current: { id: number; name: string } | null
+  where: string
+  describe: string
+  selection: string
+}
+
+export interface FileRowJson {
+  id: number
+  values: string[]
+  file_name: string
+  preview: 'pdf' | 'image' | 'text' | 'download' | string
+  on_cloud: boolean
+}
+
+export interface FilesPart {
+  tabs: { key: string; label: string }[]
+  file_columns: string[]
+  files: FileRowJson[]
+  file_cards: CardJson[]
+  files_note: string
+  summary_title: string
+  summary: string[]
+  log_columns: string[]
+  logs: string[][]
+  log_note: string
+}
+
+export interface FolderPayload extends FilesPart {
+  id: number
+  title: string
+  title_missing: boolean
+  meta: string
+  current_name: string
+  stats: string
+  final_columns: string[]
+  final: FileRowJson[]
+}
+
+export interface ScopePayload extends FilesPart {
+  title: string
+  meta: string
+}
+
+export interface ResourceChoices {
+  grades: string[]
+  salesmen: string[]
+  customers: string[]
+  order_numbers: string[]
+}
+
+export interface NarrowPlan {
+  customer: string | null
+  order_no: string | null
+  result: string
+}

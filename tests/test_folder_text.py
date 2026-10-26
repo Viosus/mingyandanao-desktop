@@ -54,3 +54,14 @@ def test_columns_match_the_card_values():
     assert len(folder_text.ORDER_COLUMNS) == len(card_text.order_values({}))
     assert len(folder_text.FILE_COLUMNS) == len(card_text.file_values({}))
     assert [k for k, _ in folder_text.SORT_CHOICES] == list(card_text.SORT_KEYS)
+
+
+def test_header_lines_and_narrow_plan():
+    assert folder_text.selection_text() == ""
+    assert folder_text.selection_text("冠鲁", "") == "当前客户「冠鲁」，当前订单号「未提供」"
+    assert folder_text.stats_line("订单 3 个", "") == "订单 3 个"
+    assert folder_text.stats_line("订单 3 个", "JX1") == "订单 3 个　｜　当前单：JX1"
+    assert folder_text.folder_meta({"status": "topping_up"}) == "客户：未提供 · 订单号：未提供 · 信息补充中"
+    assert folder_text.current_name({}) == "订单号未提供的那一单"
+    assert folder_text.narrow_plan({}, by_customer=True)[:2] == (None, None)
+    assert folder_text.narrow_plan({}, by_customer=False)[:2] == (None, "")

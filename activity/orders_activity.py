@@ -2811,15 +2811,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         2026-09-28 起单击只改选中的样子，原先那半句「资源列表里选中了 X（只是选中，没有按它筛选…）」
         跟着没了——选中了哪一张，高亮本身就说了，不另写一句。
         """
-        bits = []
         text = self._f_customer.text().strip()
         customer = self._customer_index.get(text, "") if text else ""
-        if customer:
-            bits.append(f"当前客户「{customer}」")
         scoped = self.scoped_order_id()
-        if scoped is not None:
-            bits.append(f"当前订单号「{self._order_contract.get(scoped, '') or '未提供'}」")
-        return "，".join(bits)
+        return folder_text.selection_text(
+            customer, self._order_contract.get(scoped, "") if scoped is not None else None)
 
     def _where_text(self) -> str:
         """**列出来的这些东西**是谁名下的：文件夹里是那一单；检索栏锁了单号 / 客户就点名，

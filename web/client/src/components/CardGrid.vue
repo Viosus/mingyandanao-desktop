@@ -1,0 +1,178 @@
+<!-- 卡片网格（2026-10-26 网页版第 1 期），照电脑版 ui/widgets/card_grid.py：
+     - 一行最多 6 张、每张不窄于 168px、空隙 12px、文件夹卡片高 136、文件卡片高 116（同电脑版 ui.yaml cards 段的缺省）；
+     - 月份组头占满一行，选不中；
+     - 文件夹卡片：最大那行是项目名称（缺了用浅灰、不加粗，免得像真名字），下面客户 / 订单号，左下角时间；
+       文件卡片：左上一枚类型角标（几个 ASCII 字母），加粗的文件名、单据类型，左下角时间；
+     - 单击只选中；Ctrl / Shift 多选；点空白处清掉选中；双击或回车打开；右键先选中再弹菜单（composables/selection.ts）。
+     卡片上的字全是服务端照电脑版 card_text 算好的数据；悬停是这张卡片的全文（数据）。 -->
+<script setup lang="ts">
+import { computed } from 'vue'
+import type { CardJson } from '../types'
+
+const props = withDefaults(defineProps<{
+  items: CardJson[]
+  selected: (number | string)[]
+  kind?: 'folder' | 'file'
+  emptyText?: string
+}>(), { kind: 'folder', emptyText: '' })
+
+const emit = defineEmits<{
+  (e: 'pick', key: number | string, ev: MouseEvent | KeyboardEvent): void
+  (e: 'open', item: CardJson): void
+  (e: 'menu', ev: MouseEvent, item: CardJson | null): void
+  (e: 'clear'): void
+}>()
+
+const cards = computed(() => props.items.filter((c) => c.kind !== 'header'))
+
+function isOn(item: CardJson) {
+  return props.selected.includes(item.key)
+}
+
+function onKey(ev: KeyboardEvent) {
+  const list = cards.value
+  if (!list.length) return
+  const cur = list.findIndex((c) => props.selected.includes(c.key))
+  if (ev.key === 'Enter' && cur >= 0) {
+    ev.preventDefault()
+    emit('open', list[cur])
+    return
+  }
+  const step = ev.key === 'ArrowRight' || ev.key === 'ArrowDown' ? 1 : ev.key === 'ArrowLeft' || ev.key === 'ArrowUp' ? -1 : 0
+  if (!step) return
+  ev.preventDefault()
+  const next = list[Math.max(0, Math.min(list.length - 1, (cur < 0 ? 0 : cur + step)))]
+  emit('pick', next.key, ev)
+}
+</script>
+
+<template>
+  <div class="card-grid" :class="kind" tabindex="0" @keydown="onKey" @click.self="emit('clear')"
+       @contextmenu.self.prevent="emit('menu', $event, null)">
+    <template v-for="item in items" :key="`${item.kind}:${item.key}`">
+      <div v-if="item.kind === 'header'" class="group-head" data-kind="data" @click="emit('clear')">{{ item.title }}</div>
+      <div
+        v-else
+        class="card"
+        :class="{ on: isOn(item) }"
+        :title="item.tooltip"
+        data-kind="data"
+        @click="(ev: MouseEvent) => emit('pick', item.key, ev)"
+        @dblclick="emit('open', item)"
+        @contextmenu.prevent="(ev: MouseEvent) => emit('menu', ev, item)"
+      >
+        <div class="top">
+          <span v-if="item.badge" class="badge">{{ item.badge }}</span>
+          <span class="title" :class="{ missing: item.title_missing }">{{ item.title }}</span>
+        </div>
+        <div v-for="(line, i) in item.lines" :key="i" class="line">{{ line }}</div>
+        <div class="footer">{{ item.footer }}</div>
+      </div>
+    </template>
+    <div v-if="!cards.length && emptyText" class="empty" data-kind="data">{{ emptyText }}</div>
+  </div>
+</template>
+
+<style scoped>
+.card-grid {
+  --gap: 12px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(max(168px, calc((100% - 5 * var(--gap)) / 6)), 1fr));
+  gap: var(--gap);
+  align-content: start;
+  outline: none;
+  min-height: 100%;
+}
+
+.group-head {
+  grid-column: 1 / -1;
+  color: var(--text-secondary);
+  font-weight: 600;
+  padding: 6px 2px 0;
+}
+
+.card {
+  box-sizing: border-box;
+  height: 136px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-card);
+  cursor: default;
+  user-select: none;
+  overflow: hidden;
+}
+
+.file .card {
+  height: 116px;
+}
+
+.card:hover {
+  border-color: var(--border-ctrl);
+  background: var(--bg-hover);
+}
+
+.card.on {
+  border-color: var(--accent-primary);
+  background: var(--table-sel);
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.badge {
+  flex: none;
+  font-size: 0.75rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent-primary);
+}
+
+.title {
+  font-size: 1.0625rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file .title {
+  font-size: 0.9375rem;
+}
+
+.title.missing {
+  font-weight: 400;
+  color: var(--text-hint);
+}
+
+.line {
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.footer {
+  margin-top: auto;
+  color: var(--text-hint);
+  font-size: 0.8125rem;
+}
+
+.empty {
+  grid-column: 1 / -1;
+  padding: 40px 0;
+  text-align: center;
+  color: var(--text-hint);
+}
+</style>

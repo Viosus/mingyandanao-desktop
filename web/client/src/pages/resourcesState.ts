@@ -1,0 +1,53 @@
+// 资源页留在页面之外的那一点状态（2026-10-26 网页版第 1 期）：检索栏写了什么、两种看法、排法。
+// 电脑版的资源页是个单例、开着就一直在；网页上换页会把组件卸掉，所以检索栏的字放在这里，回来还是原样。
+// 看法与排法是这台浏览器上的一个方便（电脑版记在 ui.yaml），读不出就用缺省。
+import { reactive } from 'vue'
+
+const KEY = 'brain-web.resources'
+
+export interface FilterFields {
+  customer: string
+  order_no: string
+  project_name: string
+  salesman: string
+  quality_grade: string
+  date_from: string
+  date_to: string
+}
+
+export function emptyFilters(): FilterFields {
+  return { customer: '', order_no: '', project_name: '', salesman: '', quality_grade: '', date_from: '', date_to: '' }
+}
+
+function restore(): { folderView: string; fileView: string; sort: string } {
+  try {
+    const raw = JSON.parse(localStorage.getItem(KEY) || '{}')
+    return {
+      folderView: raw.folderView === 'rows' ? 'rows' : 'cards',
+      fileView: raw.fileView === 'rows' ? 'rows' : 'cards',
+      sort: typeof raw.sort === 'string' ? raw.sort : '',
+    }
+  } catch {
+    return { folderView: 'cards', fileView: 'cards', sort: '' }
+  }
+}
+
+const saved = restore()
+
+export const resourcesState = reactive({
+  filters: emptyFilters(),
+  collapsed: true,
+  folderView: saved.folderView as 'cards' | 'rows',
+  fileView: saved.fileView as 'cards' | 'rows',
+  sort: saved.sort,
+})
+
+export function rememberViews(): void {
+  try {
+    localStorage.setItem(KEY, JSON.stringify({
+      folderView: resourcesState.folderView, fileView: resourcesState.fileView, sort: resourcesState.sort,
+    }))
+  } catch {
+    // 存不了就算了
+  }
+}

@@ -161,6 +161,8 @@ def orders(customer: str = "", order_no: str = "", project_name: str = "", sales
         "where": folder_text.where_text(order_no=str((locked or {}).get("order_no") or ""), customer=customer_name,
                                         describe=filters.describe()),
         "describe": filters.describe(),
+        "selection": folder_text.selection_text(
+            customer_name, str(locked.get("order_no") or "") if locked is not None else None),
     }
 
 
@@ -176,12 +178,13 @@ def _visible_order(conn, oid: int) -> dict:
 
 @router.get("/resources/folder/{oid}")
 def folder(oid: int, user: WebUser = Depends(current_user)) -> dict:
-    from bll.store import changelog, customer_overview
+    from bll.store import changelog, customer_overview, stores
     from bll.store.order_filter import LedgerFilter
     from bll.widgets import card_text, folder_text
 
     with open_conn() as conn:
         row = _visible_order(conn, oid)
+        stats = stores.order_stats_text(conn)
         overview = customer_overview.build_overview(
             conn, filters=LedgerFilter(order_ids=(int(oid),), order_no=str(row.get("order_no") or "")), orders=[row])
         counts = customer_overview.order_summary(conn, int(oid))
@@ -197,6 +200,8 @@ def folder(oid: int, user: WebUser = Depends(current_user)) -> dict:
         "title_missing": bool(missing),
         "meta": folder_text.folder_meta(row),
         "current_name": folder_text.current_name(row),
+        # 页眉那行：文件夹里当前单就是这一单（同电脑版 `_update_stats_text`）
+        "stats": folder_text.stats_line(stats, folder_text.current_name(row)),
         "order": {"values": list(card_text.order_values(row)), "customer": str(row.get("customer") or "")},
         "file_columns": list(folder_text.FILE_COLUMNS),
         "files": files,
@@ -239,6 +244,8 @@ def scope(customer: str = "", order_no: str = "", project_name: str = "", salesm
     return {
         "title": folder_text.SCOPE_TITLE,
         "meta": folder_text.scope_meta(where),
+        # 「所有文件」视图只有前三个页签（AI收件箱与已制合同只按一单看）
+        "tabs": [{"key": k, "label": folder_text.SECTION_TITLES[k]} for k in ("files", "summary", "log")],
         "file_columns": list(folder_text.FILE_COLUMNS),
         "files": files,
         "file_cards": cards,
