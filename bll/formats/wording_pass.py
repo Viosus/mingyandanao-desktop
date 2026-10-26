@@ -73,6 +73,22 @@ _DEPTH_RE = re.compile(r"胶深\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(?:mm|MM|毫米)?"
 _BEND_WORDS = ("正弯", "反弯")
 _OWN_MARK_RE = re.compile(r"自带标|客户标|商标|LOGO|logo|Logo|印.{0,4}标|油印|正标|反标|标的样子|EN\s*标|客户的标")
 _CCC_RE = re.compile(r"CCC|3C|3c|ccc")
+#: 没说打谁的标、就是打本厂的 CCC 标（2026-10-25 用户：「正常打标就是钢化打CCC标+代码」）：「正常打标」「打标」「打钢化标」
+#: 「钢化标」「钢标」。原件说的是客户的标（`_OWN_SPAN_RE`）、或带否定词（「不打标」「不打任何钢化标」）的不算；「打标签」「3C 标识」不是打标
+_PLAIN_MARK_RE = re.compile(r"(?:正常)?打(?:钢化)?标(?!签|识)|钢化标|钢标")
+#: 模型照抄进钢化那一行的「正常打标」「打钢化标」（只认带「打」的写法；光一个「钢化标」可能是「不打任何钢化标」「钢化标见图纸」的一截）
+_PLAIN_MARK_WRITTEN_RE = re.compile(r"(?:正常)?打(?:钢化)?标(?!签|识)")
+_NEG_MARK_RE = re.compile(r"(?:不|非|无需|无须|不用|不做|不要|不需要|不必|免)\s*打?[^，,。；;\n]{0,6}?标(?!签|识)")
+_OWN_SPAN_RE = re.compile(r"客户[^，,。；;\n]{0,4}标|自带标|(?:蒙砂)?(?:油)?印[^，,。；;\n]{0,4}标|商标|正标|反标|LOGO|logo|Logo")
+CCC_MARK = "打CCC标+代码"
+
+
+def plain_mark_said(source: str) -> bool:
+    """原件只说了「打标」（正常打标、打钢化标、钢化标）、没说打谁的标：按本厂的 CCC 标写「打CCC标+代码」。
+    带否定词的（「不打任何钢化标」）、说的是客户的标的（「印客户商标」「打客户自带标」）不算。"""
+    src = _NEG_MARK_RE.sub("", str(source or ""))
+    src = _OWN_SPAN_RE.sub("", src)
+    return bool(_PLAIN_MARK_RE.search(src))
 #: 行里的数按**整个数**认（「1.52PVB」里的 52 不是一个数、「XDTN0080」里的 0080 是一截字母后面的号），一位数不查（第几面另有判据）
 _NUM_FULL_RE = re.compile(r"(?<![\d.])\d+(?:\.\d+)?(?![\d.])")
 #: 包装 / 提货那一行里要有原件撑着的几个说法（2026-10-19 组5 真跑：底单写「含运费到货价格」，模型写成「裸片，自提。」）
@@ -579,6 +595,12 @@ def _vet_lines(lines: list[str], source: str, program_rules, res: Result, place:
                 res.dropped.append(f"「{line}」里的数 {'、'.join(bad)} 原件里没有，这一行拿掉了")
                 continue
         out.append(line)
+    if lines and has_source and plain_mark_said(source):
+        # 原件写「正常打标」= 钢化：打CCC标+代码（2026-10-25）。程序规则 29 见到「打标」就当原件写了、不问；模型漏写时这一行就没了——
+        # 由程序补上（钢化那一行有就接在后面，没有就补一行；原件说了客户的标或不打标的不补）
+        out, why = _ensure_ccc_mark(out)
+        if why:
+            res.dropped.append(why)
     if lines:
         # 规则 38：包装与提货那一行每一份都写、排在最后；模型写了几行的合成一行，漏了的按原件里提到的包装补上
         new, why = pack_line(packs, source, place, mode)
@@ -586,6 +608,25 @@ def _vet_lines(lines: list[str], source: str, program_rules, res: Result, place:
             res.dropped.append(why)
         out.append(new)
     return out
+
+
+_TEMPER_LINE_RE = re.compile(r"^钢化\s*[：:]\s*(.*?)\s*[。；;，,.]*$")
+
+
+def _ensure_ccc_mark(lines: list[str]) -> tuple[list[str], str]:
+    """钢化那一行里补「打CCC标+代码」（原件写了「正常打标」）。回 (行, 说给人听的那句；空 = 本来就有、不用补)。"""
+    for i, line in enumerate(lines):
+        if not line.startswith("钢化"):
+            continue
+        if _CCC_RE.search(line) or _OWN_SPAN_RE.search(line) or _NEG_MARK_RE.search(line):
+            return lines, ""
+        m = _TEMPER_LINE_RE.match(line)
+        rest = m.group(1).strip("，, ") if m else ""
+        new = f"钢化：{rest}，{CCC_MARK}；" if rest else f"钢化：{CCC_MARK}；"
+        lines = list(lines)
+        lines[i] = new
+        return lines, f"原件写「正常打标」，钢化那一行补上「{CCC_MARK}」"
+    return [*lines, f"钢化：{CCC_MARK}；"], f"原件写「正常打标」，补了一行「钢化：{CCC_MARK}；」"
 
 
 _BRAND_RE = re.compile(r"([A-Za-z一-鿿]{2,8}?)原片")
@@ -659,9 +700,17 @@ def _vet_line(line: str, source: str, faces: set[str]) -> tuple[str, str]:
         if ("自带标" in text or "客户标" in text) and not _OWN_MARK_RE.search(source):
             text = re.sub(r"[，,、]?\s*打?客户?自带标|[，,、]?\s*打?客户标", "", text)
             notes.append("「打客户自带标」原件里没有依据")
-        if _CCC_RE.search(text) and not _CCC_RE.search(source):
+        # 原件只写「正常打标」「打钢化标」= 打本厂的 CCC 标（2026-10-25）：模型写的「打CCC标+代码」有依据、不拿掉；
+        # 模型照抄成「正常打标」的改写成本厂的说法
+        plain = plain_mark_said(source)
+        if _CCC_RE.search(text) and not _CCC_RE.search(source) and not plain:
             text = re.sub(r"[，,、]?\s*打?\s*(?:CCC|3C)\s*标?(?:\+代码)?", "", text, flags=re.I)
             notes.append("「CCC 标」原件里没写")
+        elif plain and _PLAIN_MARK_WRITTEN_RE.search(text) and not _CCC_RE.search(text) \
+                and not _OWN_SPAN_RE.search(text) and not _NEG_MARK_RE.search(text):
+            text = _PLAIN_MARK_WRITTEN_RE.sub(CCC_MARK, text)
+            text = _dedupe_items(text)
+            notes.append(f"「正常打标」是打本厂的 CCC 标，写成「{CCC_MARK}」")
     if text.startswith("中空") and _FILM_WRAP_RE.search(text):
         # 贴膜是包装，不是中空的一样（2026-10-23 比对组组7：手写「双面贴膜结构胶」抄成一串，模型写成
         # 「中空：充氩气，双面贴膜结构胶；」）。包装那一行由 `pack_line` 按原件写
