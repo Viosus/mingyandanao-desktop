@@ -250,7 +250,18 @@ def test_a_broken_stop_callback_does_not_kill_the_call(server_factory):
     assert result.content == "第一段第二段" and not result.stopped
 
 
-def test_a_real_timeout_still_says_how_long_it_waited(server_factory):
+@pytest.fixture
+def configured_timeout_only(monkeypatch):
+    """等多久就照配置里那个 `timeout_s`，不按输入大小放宽（2026-10-26）。
+
+    `model_limits.read_timeout` 对任何输入都在估算上再加 30 秒（2026-10-22），这里配的 0.5 秒于是成了约 30 秒，
+    下面两条用例各干等半分钟。它们验的是超时那句话怎么说，放宽本身由 `test_model_limits` 管。"""
+    from bll import model_limits
+
+    monkeypatch.setattr(model_limits, "read_timeout", lambda _est, timeout_s, _b=None: float(timeout_s))
+
+
+def test_a_real_timeout_still_says_how_long_it_waited(server_factory, configured_timeout_only):
     """没人按停止时，超时那句话不变（带秒数、不出英文类名）。"""
     srv = server_factory("stall")
     cfg = srv.cfg
@@ -286,7 +297,7 @@ def test_stop_while_the_tls_handshake_hangs(server_factory, streaming):
     assert result.content == "" and result.tool_calls == []
 
 
-def test_a_hanging_handshake_without_stop_still_times_out_in_chinese(server_factory):
+def test_a_hanging_handshake_without_stop_still_times_out_in_chinese(server_factory, configured_timeout_only):
     """没人按停止时握手卡住照旧按超时说人话（发请求挪到别的线程上之后，异常照样交回调用线程）。"""
     srv = server_factory("silent")
     cfg = _https_cfg(srv, 0.5)

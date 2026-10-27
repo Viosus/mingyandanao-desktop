@@ -136,7 +136,8 @@ def test_refresh_token_swaps_in_the_new_caps(home):
     (sign_gls1("别家的密钥", "sales", "basic", "jxqc", _exp(), caps=["kb.edit"]), 200, "验证不通过"),
     (sign_gls1(_SECRET, "sales", "basic", "另一家", _exp(), caps=["kb.edit"]), 200, "另一家公司"),
     ("", 200, "验证不通过"),
-])
+], ids=["expired", "foreign-secret", "other-company", "empty"])   # 令牌里带着收集那一刻的时间，不写 ids 的话
+# 用例名跟着秒数变，并行跑时各个 worker 收集到的名单对不上、整轮作废（2026-10-26）
 def test_a_failed_refresh_changes_nothing(home, token, status, word):
     from bll.auth.service import refresh_token
 

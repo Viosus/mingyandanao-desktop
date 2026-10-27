@@ -6218,8 +6218,19 @@ Ant Design Vue；先挂插件方那个 443 站、同步办域名备案；桌面 
 ```
 .venv\Scripts\python.exe main.py              # 启动
 .venv\Scripts\python.exe main.py --selftest   # 离屏自检
-.venv\Scripts\python.exe -m pytest tests -q   # 测试（零联网：llm mock 模式）
+.venv\Scripts\python.exe -m pytest tests -q -n 8 --dist loadfile   # 全套测试，并行约 4～6 分钟（零联网：llm mock 模式）
+.venv\Scripts\python.exe -m pytest tests\test_xxx.py -q            # 只跑改到的那几份，不用 -n
 ```
+
+**全套测试并行跑（2026-10-26 用户「全套测试跑一遍有点太久了」）**：一个进程顺着跑 8891 条要四十多分钟，`pytest-xdist`
+（requirements.txt）8 个 worker 约 5 分半、12 个约 4 分钟（当时另有三个会话在顺着跑全套）。**缺省写 8**：12 个 worker
+加起来吃到 6.6 GB、空闲内存掉到 0.3 GB，几个会话同时跑会把机器压满。`--dist loadfile` 让一份文件整个落在同一个 worker 上，
+文件里的先后与模块级夹具照旧。三条要知道的：
+- **用例名不许跟着时间、随机数变**：每个 worker 各自收集一遍，名单对不上整轮作废（「Different tests were collected
+  between gw3 and gw11」）。`test_caps` 那条曾把带收集那一刻秒数的令牌当参数、没写 `ids`，8 个 worker 碰巧同一秒收集完才没撞上。
+  parametrize 的值里有现算的东西就写 `ids=`。
+- 在 Claude 的 Bash 工具里跑全套要放后台或给够超时（缺省 2 分钟）。
+- Win7 那套环境（`D:\erpf7\venv`）没装 xdist，在那儿跑去掉 `-n 8 --dist loadfile`。
 
 ## 术语（同物异名，代码统一用左列）
 
