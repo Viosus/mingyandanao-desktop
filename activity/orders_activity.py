@@ -5102,7 +5102,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             oid = self.current_order_id()
             if oid is None:
                 return self._hint.text() or f"订单没有建成，{what}没有导出。"
-        from bll.exports_order import price_status
+        from bll.exports_flow import precheck
         from bll.store import db
 
         try:
@@ -5112,35 +5112,15 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._hint.setText(said)
             return said
         try:
-            status = price_status(conn, oid)
+            # 2～5 步的判据与那几句只此一处：`bll/exports_flow.precheck`（2026-10-26 网页版第 2 期挪过去，网页版同一份）。
+            # 2026-09-06：有合同就能出（表体取合同价档）；有片没价转报价页（`return_to="orders_export"`，报完价回来）
+            plan = precheck(conn, oid, form_key, who=self._order_said(oid))
         finally:
             conn.close()
-        who = self._order_said(oid)
-        if status["lines"] == 0 and not status["contract_rows"]:
-            said = f"{who}名下既没有料单明细，也没有合同价档，{what}没有导出。"
-            self._hint.setText(said)
-            return said
-        if status["lines"] == 0:
-            # 2026-09-06 用户点出：明细在合同模板与大合同模板里本来就有——有合同就能出，
-            # 不必非等料单。产品表取合同价档，逐片尺寸仍以料单为准（合同上写的就是「见料单」）。
-            # 2026-10-15：原先接「其中 N 行没有金额，单据里会空着……」，是提醒，删了（表单上照样列缺项）
-            said = (f"{who}名下还没有料单，表体取自合同里的价档"
-                    f"（{status['contract_rows']} 行）；已打开{what}表单。")
-            self._hint.setText(said)
-            self.go("form", {"form": form_key, "order_id": oid})
-            return said
-        if status["missing"]:
-            said = (f"{who}有 {status['missing']} 片玻璃还没有价格（料单不带价，报价也没算出来），"
-                    "已转到报价页。")
-            self._hint.setText(said)
-            self.go("pricing", {"order_id": oid, "focus": "quote",
-                                "return_to": "orders_export", "doc": form_key})
-            return said
-        # 2026-10-15：原先接「其中 N 片的价格取自最新一版报价」，是附带说明，删了
-        said = f"{who}的价格齐了，已打开{what}表单。"
-        self._hint.setText(said)
-        self.go("form", {"form": form_key, "order_id": oid})
-        return said
+        self._hint.setText(plan.said)
+        if plan.page:
+            self.go(plan.page, plan.params)
+        return plan.said
 
     def export_ledger(self) -> str:
         """把当前台账导出为 Excel（订单头 + 筛出的任务单及明细，不含价格）。返回中文结果。

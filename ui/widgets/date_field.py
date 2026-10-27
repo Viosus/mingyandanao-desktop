@@ -62,16 +62,9 @@ DATE_FORMAT = "yyyy-MM-dd"
 CALENDAR_NAME = "日历"
 CLEAR_NAME = "清除"
 TODAY_TEXT = "今天"
-#: 名字里带这几个词的格子算日期（「签订日期」「交期」「订货时间」）；键里带 date 的也算（order_date / sign_date）
-DATE_WORDS = ("日期", "交期", "时间")
-
-
-def looks_like_date(key: str = "", label: str = "") -> bool:
-    """这一格像不像一个日期：键里带 date，或名字里带 `DATE_WORDS` 里的词。只用来决定挂不挂月历图标。"""
-    if "date" in str(key or "").lower():
-        return True
-    name = str(label or "")
-    return any(word in name for word in DATE_WORDS)
+#: 哪一格算日期只此一处：`bll/widgets/date_kind.py`（2026-10-26 网页版第 2 期挪过去，网页版表单同一份判据）；
+#: 这里转引，`from ui.widgets.date_field import looks_like_date` 的老写法照旧能用
+from bll.widgets.date_kind import DATE_WORDS, looks_like_date  # noqa: E402,F401
 
 
 class _CalendarPopup(QFrame):

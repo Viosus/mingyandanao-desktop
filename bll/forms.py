@@ -43,6 +43,16 @@ _ORDER_NO_FIELD = "contract_no"
 #: 草稿里不载回来的格（程序填的，存过的旧值会盖住这一单现在的订单号）；只对这两种表单
 _NOT_FROM_DRAFT = {"contract": (_ORDER_NO_FIELD,), "order": (_ORDER_NO_FIELD,)}
 
+#: 合同表单「合同版式」的选项 → 出哪几种版式（2026-09-14 用户「必须按照那两个格式来」）。
+#: 认不得的写法（选项改过、老草稿载回来）一律**两份都出**——少出一份比多出一份糟：
+#: 人拿不到那份就得回来重出，而多出来的那份不用就是了。
+#: 2026-10-26 网页版第 2 期从 `activity/form_flow.FormFlowMixin._FORMATS` 挪来（那边转引），网页版同一份
+CONTRACT_FORMATS = {"加工承揽合同（Excel，逐片明细）": ("xlsx",),
+                    "大合同（Word，按配置汇总）": ("docx",),
+                    "两份都出": ("xlsx", "docx")}
+#: 认不得的版式写法出哪几种
+CONTRACT_FORMATS_DEFAULT = ("xlsx", "docx")
+
 
 @dataclass
 class FormField:
@@ -309,3 +319,204 @@ def load_draft(conn: sqlite3.Connection, form_key: str, *,
     for key in _NOT_FROM_DRAFT.get(form_key, ()):
         values.pop(key, None)
     return values, str(row["updated_at"] or "")
+
+
+# ---------------------------------------------------------------- 表单上摆什么、说什么（2026-10-26 网页版第 2 期挪来）
+#
+# 为什么挪：网页版的表单页要**同一套**分组标题、同一个「这一格挂不挂月历」、同一句「这一项带不出来」「还有 N 项必填没写」
+# 与确认卡上同样的那几行（铁律 2 的原值回显）。原先它们在 `ui/widgets/chat_form.py`（FormCard）与
+# `activity/form_flow.py`（打开表单那句、确认卡那几行）里，网页版服务端 import 不了 Qt；两边各抄一份迟早对不上，
+# 所以收进这里，电脑版两处转调，字一个没改。
+
+#: 括号里有这些，就是一句用法说明而不是名字的一部分（「（选填；答了的印进…）」）
+_CLAUSE_MARKS = "，；。,;"
+#: 括号里超过这么多字也当说明——名字里的括号是单位这一类（「（天）」「（万元）」）
+_NAME_PAREN_MAX = 6
+
+
+def group_caption(name: str) -> str:
+    """分组标题只写名字（2026-09-28 铁律 12）：去掉末尾那段带说明的括号。
+
+    forms.yaml 里分组名写的是「下单信息（合同上没有的项，选填；答了的印进「加工要求」栏
+    与「下单信息表」附件页）」这一类——括号里那半句是用法说明。**在代码里剥**，不靠改模板：
+    升级上来的机器留着自己那份 forms.yaml（同字段 `hint:` 不再渲染那条）。
+
+    只剥**末尾**那一段、只剥带句读或偏长的：短括号多半是单位（「（天）」），留着。
+    只用在分组标题上——字段名的括号是单位，选项的括号是存进单据的值（`CONTRACT_FORMATS` /
+    `wants_detail` 按原文认），两样都不许动。
+    """
+    text = (name or "").strip()
+    if not text or text[-1] not in "）)":
+        return text
+    depth = 0
+    for i in range(len(text) - 1, -1, -1):
+        ch = text[i]
+        if ch in "）)":
+            depth += 1
+        elif ch in "（(":
+            depth -= 1
+            if depth == 0:
+                inner = text[i + 1:-1]
+                head = text[:i].rstrip()
+                if head and (any(m in inner for m in _CLAUSE_MARKS)
+                             or len(inner) > _NAME_PAREN_MAX):
+                    return head
+                return text
+    return text
+
+
+#: 一格用什么编辑器：choice 能选也能自己敲 / multiline 多行 / date 只能点月历 /
+#: date_text 能手敲、框尾有月历（合同「交期」：可以是日子也可以是一句约定）/ readonly 只读 / text 单行
+EDITOR_KINDS = ("choice", "multiline", "date", "date_text", "readonly", "text")
+
+
+def editor_kind(fld: FormField) -> str:
+    """这一格用什么编辑器（电脑版 `FormCard._make_editor` 与网页版表单页同一份判据）。
+
+    哪一格算日期只认 `bll/widgets/date_kind.looks_like_date`（2026-10-25 日期一律能点选）：
+    `kind: date` 的只能点月历（空着就是空着，不会被「今天」顶替，铁律 3）；名字像日期、又可能写一句约定的
+    （`kind: text` 的「交期」「交货日期」）能手敲、框尾有月历；只读的不挂月历。
+    """
+    from bll.widgets.date_kind import looks_like_date
+
+    if fld.kind == "choice":
+        return "choice"
+    if fld.kind == "multiline":
+        return "multiline"
+    if fld.kind == "date":
+        return "date"
+    if fld.kind != "readonly" and looks_like_date(fld.key, fld.label):
+        return "date_text"
+    if fld.kind == "readonly":
+        return "readonly"
+    return "text"
+
+
+def missing_line(fld: FormField) -> str:
+    """格子底下那一行：**这一项为什么带不出来**（铁律 3：缺值如实说，那是这一格的状态）。带出来了就是空串。
+
+    原先还渲染 forms.yaml 里每一格的 `hint:` 与「（已按库里的数据带出来，可以改）」——2026-09-28 铁律 12 删，
+    在代码里删（升级上来的机器留着自己那份 forms.yaml）。"""
+    if fld.missing_reason and not fld.prefilled:
+        return f"（这一项带不出来：{fld.missing_reason}）"
+    return ""
+
+
+def draft_said(when: str) -> str:
+    """有上次存的草稿时那一行（数据：什么时候存的）；没有草稿是空串。
+    原先接的「点「载入上次」接着填」2026-09-28 铁律 12 删。"""
+    return f"上次保存于 {when}" if when else ""
+
+
+def no_form_said(form_key: str) -> str:
+    """forms.yaml 里没有这张表单（如实说没有）。"""
+    return f"没有叫「{form_key}」的表单。"
+
+
+#: 「保存草稿」之后那一行（电脑版写「刚刚」，不再回库里读一遍时间）
+DRAFT_JUST_NOW = "刚刚"
+
+
+def draft_failed(reason: str) -> str:
+    """草稿没存下来那一句（原因是 `errtext.said` 给的中文）。"""
+    return f"草稿存不下来：{reason}"
+
+
+def required_problem(spec: FormSpec, values: dict) -> str:
+    """按「生成」时的自检：缺了哪几项必填就**逐项列出**，不含糊地说「信息不全」；都写了是空串。
+
+    判「缺了哪几项」只在 `FormSpec.missing_required` 一处；这里只管措辞：结果一句话说完就停
+    （2026-09-28 铁律 12，原先末尾那句「补齐之后才能生成。」是下一步，不接）。会把 `values` 写进 spec 的各格。
+    """
+    for fld in spec.all_fields():
+        fld.value = (values or {}).get(fld.key, "")
+    missing = spec.missing_required()
+    if not missing:
+        return ""
+    names = "、".join(f.label for f in missing)
+    return f"还有 {len(missing)} 项必填没写：{names}，没生成。"
+
+
+def values_from(spec: FormSpec, raw: dict | None) -> dict:
+    """一张填好的表单交出来的值：按表单上的先后、每一格都在、去首尾空白；只读的格照程序填的那个值
+    （同电脑版只读框：人改不了它）。电脑版 `FormCard.values()` 是从控件上读的同一份东西。"""
+    raw = raw if isinstance(raw, dict) else {}
+    out: dict = {}
+    for fld in spec.all_fields():
+        if fld.kind == "readonly":
+            out[fld.key] = str(fld.value or "").strip()
+        else:
+            value = raw.get(fld.key)
+            out[fld.key] = "" if value is None else str(value).strip()
+    return out
+
+
+def contract_kinds(values: dict) -> tuple:
+    """合同表单这一次出哪几种版式（`CONTRACT_FORMATS`，认不得的一律两份都出）。"""
+    return CONTRACT_FORMATS.get(str((values or {}).get("doc_format") or "").strip(),
+                                CONTRACT_FORMATS_DEFAULT)
+
+
+def confirm_name(spec: FormSpec) -> str:
+    """确认卡那一问里的动作名：「生成工程玻璃定作加工合同」。电脑版交给 ConfirmCard 拼成「确认…？」。"""
+    return f"生成{spec.title}"
+
+
+def confirm_title(spec: FormSpec) -> str:
+    """确认卡那一问（网页版直接摆这一句；电脑版 ConfirmCard 照同一个动作名拼出来的就是它）。"""
+    return f"确认{confirm_name(spec)}？"
+
+
+def confirm_lines(spec: FormSpec, values: dict) -> list[str]:
+    """**提交仍过确认闸门**（铁律 2）：确认卡上原样回显的那几行。
+
+    选填项没答的不回显「未提供」刷屏，只列答了的与必填项（2026-09-05 合同表单）；合同 / 订单另接一行
+    「会生成：…」。「建议填」的缺项原先在这里列一行「空着的：…」（2026-09-08），2026-10-15 用户「检查所有页面上的
+    提醒文字，全删」之后不摆了；产品表、合计「按料单明细与最新报价自动填入」那句说明同样删了。
+    """
+    fields = {f.key: f for f in spec.all_fields()}
+    lines = []
+    for k, v in (values or {}).items():
+        fld = fields.get(k)
+        label = fld.label if fld is not None else k
+        if not str(v or "").strip() and fld is not None and not fld.required:
+            continue
+        lines.append(f"{label}：{v or '未提供'}")
+    if spec.key == "contract" and spec.order_id is not None:
+        from bll.exports_contract_xls import wants_detail
+
+        names = {"xlsx": "加工承揽合同（Excel）" + ("+明细" if wants_detail(values) else ""),
+                 "docx": "大合同（Word）"}
+        lines.append("会生成：" + "、".join(names[k] for k in contract_kinds(values)))
+    elif spec.key == "order" and spec.order_id is not None:
+        lines.append("会生成：订单（Excel）")
+    return lines
+
+
+def newest_order_id(conn: sqlite3.Connection) -> int | None:
+    """没点名哪一单时表单按哪一单预填：库里最新录入的那一单（只从这个账号看得见的单里挑，2026-10-20）。"""
+    from bll.auth import limits
+
+    row = conn.execute(
+        "SELECT id FROM orders WHERE 1 = 1" + limits.order_clause()
+        + " ORDER BY id DESC LIMIT 1").fetchone()
+    return int(row["id"]) if row else None
+
+
+def open_said(spec: FormSpec, *, where: str = "", picked_newest: bool = False) -> str:
+    """打开一张表单那一句（2026-10-15：只说开了哪张、按哪一单、哪几项带不出来）。
+    `where` 是电脑版「在哪里打开」的说法（工作区 / 会话）；网页版不给，说「已打开」。"""
+    said = (f"已在{where}里打开「{spec.title}」表单。" if where
+            else f"已打开「{spec.title}」表单。")
+    if picked_newest:
+        said += " 没有指定哪一单，按最新录入的那一单预填。"
+    blank = spec.missing_required()
+    if blank:
+        return (said + f" 其中 {len(blank)} 项必填还带不出来"
+                f"（{'、'.join(f.label for f in blank)}）。")
+    advised = spec.missing_advised()
+    if advised:
+        # 建议填的缺项**不拦**生成（2026-09-08 用户：硬约束只有产品参数）
+        return (said + f" 有 {len(advised)} 项合同上的信息还带不出来"
+                f"（{'、'.join(f.label for f in advised)}）。")
+    return said
