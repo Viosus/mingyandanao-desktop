@@ -253,3 +253,31 @@ def test_bind_files_moves_them_and_the_picker_lists_orders(seeded):
     assert {o["id"] for o in picker["orders"]} == {ids["A"], ids["B"]}
     assert moved["result"] and _row(ids["f1"])["order_id"] == ids["B"]
     assert unbound["result"] and _row(ids["f2"])["order_id"] is None
+
+
+def test_folder_file_tab_serves_a_server_export_that_never_reached_the_cloud(seeded):
+    """这台服务器自己导出的产物上云没成：本体在导出目录里，文件页签照样取得到；别的没上云的照旧说取不到。"""
+    from bll.exports import export_root
+    from bll.store import db
+
+    app, _fake, ids = seeded
+    out = Path(export_root()) / "台账_测试.xlsx"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(b"PK\x03\x04 ledger")
+    outside = Path(export_root()).parent / "别处.xlsx"
+    outside.write_bytes(b"PK\x03\x04 elsewhere")
+    conn = db.connect()
+    try:
+        fid = conn.execute("INSERT INTO files(order_id, sha256, src_path, doc_kind) VALUES(?,?,?,?)",
+                           (ids["A"], "ledger1", str(out), "export")).lastrowid
+        stray = conn.execute("INSERT INTO files(order_id, sha256, src_path, doc_kind) VALUES(?,?,?,?)",
+                             (ids["A"], "ledger2", str(outside), "export")).lastrowid
+        conn.commit()
+    finally:
+        conn.close()
+    client, _h = _logged_in(app)
+    with client:
+        got = client.get(f"/api/files/{fid}/content")
+        refused = client.get(f"/api/files/{stray}/content")
+    assert got.status_code == 200 and got.content == b"PK\x03\x04 ledger"
+    assert refused.status_code == 404, "导出目录外的不给"

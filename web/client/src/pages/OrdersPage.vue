@@ -36,6 +36,8 @@ import {
 import { useSelection } from '../composables/selection'
 import CustomerProfileDialog from '../components/CustomerProfileDialog.vue'
 import { importCustomerWorkbook, profileMeta } from '../customerProfiles'
+import { downloadExport } from '../exportFiles'
+import { exportDocOf, exportLedger } from '../exportsFlow'
 import { askChoice, askConfirm, askForm } from '../dialogs'
 import { downloadFile } from '../files'
 import { zh } from '../locale/zh-CN'
@@ -273,6 +275,8 @@ const writes = makeOrderWrites(say, async () => { await refresh() })
 const profile = ref({ open: false, name: '' })
 const menuExtra: OrderMenuExtra = {
   profile: (customer) => { profile.value = { open: true, name: customer } },
+  // 按库里这一单出订单 / 合同（exportsFlow.exportDocOf → bll/exports_flow.precheck，同电脑版 _export_doc 的前置）
+  exportDoc: (id, kind) => void exportDocOf(id, kind, say),
 }
 
 /** 当前客户（同电脑版 current_customer：开着的那一单的客户，否则检索栏里的客户） */
@@ -335,6 +339,13 @@ function crumbMenu(ev: MouseEvent) {
 const MORE_PAGES: Record<string, string> = { excel: 'excel', deliver: 'deliver' }
 const moreHandlers: Record<string, () => void> = {
   scope: () => enterScope(),
+  // 交付导出：带着开着的那一单去（交付页「生成合同文书」按它预填）
+  deliver: () => void router.push({ name: 'deliver', query: folderId.value !== null ? { order_id: String(folderId.value) } : {} }),
+  // 导出台账：照检索栏当场查任务单（bll/exports_flow.run_ledger，电脑版同一份），导成了就下载那一份
+  ledger: () => void exportLedger(state.filters, folderId.value, say, (file) => {
+    // 登记没成（id 是 null）的取不回来：那一句结果已经说过了
+    if (file.id !== null) void downloadExport(file.id, file.name).catch((err) => say(errorText(err), true))
+  }),
   customer_profile: () => { profile.value = { open: true, name: currentCustomer() } },
 }
 const importHandlers: Record<string, () => void> = {

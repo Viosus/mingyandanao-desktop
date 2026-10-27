@@ -25,6 +25,7 @@ import { session } from '../session'
 import { setTodoBadge, todoPulse } from '../shell/badges'
 import type { CardJson, MenuEntry, OrdersPayload, TodoItem, TodosPayload } from '../types'
 import { makeOrderWrites } from '../composables/orderWrites'
+import { exportDocOf } from '../exportsFlow'
 import { isBuilt } from './registry'
 import { rememberViews, resourcesState as state } from './resourcesState'
 
@@ -207,7 +208,10 @@ const orderHost: OrderMenuHost = {
   // 写的那几项与资源页同一份（同电脑版首页卡片右键：install_folder_menu(from_elsewhere=True)）
   writes: makeOrderWrites(say, async () => { await loadFolders() }),
   statuses: () => list.value?.statuses ?? [],
-  extra: { profile: (customer: string) => { profile.value = { open: true, name: customer } } },
+  extra: {
+    profile: (customer: string) => { profile.value = { open: true, name: customer } },
+    exportDoc: (id: number, kind: 'order' | 'contract') => void exportDocOf(id, kind, say),
+  },
 }
 
 const profile = ref({ open: false, name: '' })

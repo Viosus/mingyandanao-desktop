@@ -297,15 +297,23 @@ def _file_row(conn, fid: int) -> dict:
 
 @router.get("/files/{fid}/content")
 def file_content(fid: int, inline: bool = Query(False), user: WebUser = Depends(current_user)):
-    """取一份文件：PDF 与图片在 `inline=1` 时交给浏览器直接看，其余一律下载（附件）。只读：没上云的照实说取不到。"""
+    """取一份文件：PDF 与图片在 `inline=1` 时交给浏览器直接看，其余一律下载（附件）。只读：没上云的照实说取不到——
+    例外是这台服务器自己导出的产物（交付页、台账、表单出的单据）上云没成的：本体就在这个进程的导出目录里，照给
+    （`exports._local_product`：只认导出那几种、只认导出目录里的，第 2 期）。"""
     from bll.ai.tools import name_of
     from bll.store import blobs
 
     with open_conn() as conn:
         row = _file_row(conn, fid)
         if not str(row.get("oss_key") or "").strip():
-            raise not_found(NOT_UPLOADED)
-        path, said = blobs.materialize(conn, {"id": int(fid)})
+            from web.server.routers.exports import _local_product
+
+            local = _local_product(row)
+            if local is None:
+                raise not_found(NOT_UPLOADED)
+            path, said = str(local), ""
+        else:
+            path, said = blobs.materialize(conn, {"id": int(fid)})
     if not path:
         raise HTTPException(status_code=502, detail=said or NOT_UPLOADED)
     name = name_of(row) or f"文件{fid}"

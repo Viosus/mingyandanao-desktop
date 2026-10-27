@@ -5137,6 +5137,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         """
         from activity import upload_tasks
         from activity.file_fetch import export_in_cloud, plain_failure, quitting
+        from bll.exports_flow import ledger_db_failure, ledger_said
 
         if getattr(self, "_ledger_running", False):
             return ""
@@ -5145,28 +5146,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         label = "正在导出台账"
 
         def job(conn, _report):
-            from bll.exports import export_ledger
-            from bll.store import order_filter
+            # 查任务单、导台账、没导成的那几句在 bll/exports_flow.run_ledger（网页版「导出台账」同一份，2026-10-26）
+            from bll.exports_flow import run_ledger
 
-            try:
-                filters = order_filter.resolve_filters(conn, **filter_kwargs)
-                sheets = order_filter.filter_task_sheets(conn, **filters.sheet_kwargs())
-            except ValueError as exc:
-                # 日期格式不对这类人为错误：说人话，不导（铁律 6）
-                return None, f"检索栏的条件有误，台账没有导出：{errtext.said(exc)}", False
-            except OSError as exc:
-                # 含 DbUnavailable：中文原因原样交出去
-                return None, f"查不了任务单，台账没有导出：{errtext.said(exc)}", False
-            except Exception:  # noqa: BLE001 - 驱动的英文报错：原文进日志，界面说人话
-                _log.exception("导出台账前按检索条件查任务单时读库出错")
-                return None, "读库时出了错，台账没有导出", False
-            ids = [int(r["id"]) for r in sheets if r.get("id") is not None]
-            try:
-                path = export_ledger(conn, task_sheet_ids=ids, customer=customer)
-            except ValueError as exc:
-                return None, errtext.said(exc), False
-            except OSError as exc:
-                return None, f"导出文件写不出去：{errtext.said(exc)}", False
+            path, why = run_ledger(conn, filter_kwargs, customer=customer)
+            if path is None:
+                return None, why, False
             return (str(path), export_in_cloud(conn, path)), "", True
 
         outcome: list = []
@@ -5180,9 +5165,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                     said = plain_failure(note, label, "导出台账")
                     head = "导出台账没做成："
                     if said.startswith(head):
-                        why = said[len(head):]
                         # 原因本身就是「打不开数据库」（UploadTask 连库抛了非 OSError）时不再叠一遍
-                        said = why if why.startswith("打不开数据库") else f"打不开数据库：{why}"
+                        said = ledger_db_failure(said[len(head):])
                 else:
                     said = note
                 said = said or "台账没有导出。"
@@ -5191,8 +5175,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 return
             path, in_cloud = payload
             self._last_export = Path(path)
-            who = f"「{customer}」的" if customer else "全部客户的"
-            said = f"已导出{who}订单台账：{path}"
+            said = ledger_said(customer, path)
             self._hint.setText(said)
             # 原先这里给「打开所在文件夹」（explorer /select 定位本机导出目录）——2026-09-15 删，
             # 导出产物已登记进 files 并上云，到交付页 / 文件页签打开即可
