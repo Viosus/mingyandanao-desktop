@@ -132,8 +132,9 @@ def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTra
 
     from web.server.routers import (account, badges, brain_pages, jobs as jobs_router, knowledge, resources, shell,
                                     todos, uploads)
+    from web.server.routers import exports, forms   # 第 2 期：交付页、台账、出订单 / 合同的前置、表单页
 
-    for module in (account, shell, jobs_router, todos, badges, resources, knowledge, brain_pages, uploads):
+    for module in (account, shell, jobs_router, todos, badges, resources, knowledge, brain_pages, uploads, exports, forms):
         app.include_router(module.router, prefix="/api")
     from web.server.routers import preview, resources_write
 

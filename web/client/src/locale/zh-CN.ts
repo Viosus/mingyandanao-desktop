@@ -142,6 +142,22 @@ export const zh = {
     pen: '画笔',
     penWidth: '粗细',
     clearMarks: '清除',
+    // 交付页、表单页（第 2 期）
+    deliver: '交付',
+    form: '表单',
+    exportPlain: '导出提料分单',
+    exportPriced: '导出带价料单',
+    exportSheets: '导出生产任务单',
+    contractForm: '生成合同文书',
+    exportHistory: '导出历史',
+    loadDraft: '载入上次',
+    saveDraft: '保存草稿',
+    generate: '生成',
+    expand: '展开',
+    collapse: '收起',
+    confirmRun: '确认执行',
+    writeContent: '将写入的内容',
+    calendar: '日历',
   },
   ph: {
     username: '账号',
@@ -173,6 +189,10 @@ export const zh = {
     currentOrder: (x: string) => `当前单：${x}`,
     /** 「从列表中删除（3 条）」后面那半截（名字本身在 name.deleteFromList） */
     rowsCount: (n: number) => `（${n} 条）`,
+    // 交付页、表单页（第 2 期）：底栏进度环旁边的动词
+    verbExport: '正在导出',
+    verbLedger: '正在导出台账',
+    verbGenerate: '正在生成',
   },
   result: {
     unreachable: '连不上网页版服务器。',
@@ -193,6 +213,10 @@ export const zh = {
     importStarted: (n: number) => `已开始导入 ${n} 份文件。`,
     finalStarted: (n: number) => `正在放入已制合同 ${n} 份。`,
     listGate: (why: string) => `列不出订单：打不开数据库——${why}`,
+    // 交付页、表单页（第 2 期）
+    exporting: '正在导出……',
+    exportingLedger: '正在导出台账……',
+    generating: '正在生成……',
   },
 }
 
