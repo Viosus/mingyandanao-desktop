@@ -241,7 +241,7 @@ onBeforeUnmount(() => job?.close())
 <template>
   <div class="page-root home">
     <div class="column">
-      <HomePrompt v-if="isBuilt('chat')" @said="(text: string, isBad: boolean) => say(text, isBad)" />
+      <HomePrompt v-if="isBuilt('chat')" data-tour="prompt" @said="(text: string, isBad: boolean) => say(text, isBad)" />
       <template v-if="actions.length">
         <div class="section-title">{{ zh.name.youCanAlso }}</div>
         <div class="actions">
@@ -274,7 +274,7 @@ onBeforeUnmount(() => job?.close())
         <IconButton icon="grid" :name="zh.name.viewCards" :class="{ on: view === 'cards' }" @click="setView('cards')" />
         <IconButton icon="list" :name="zh.name.viewRows" :class="{ on: view === 'rows' }" @click="setView('rows')" />
       </div>
-      <div class="grid-box">
+      <div class="grid-box" data-tour="folders">
         <CardGrid v-if="view === 'cards'" :items="list?.cards ?? []" :selected="orderSel.selected.value" kind="folder"
                   :max-columns="4" :min-width="200" :empty-text="emptyText"
                   @pick="(k, ev) => orderSel.click(k as number, ev)" @clear="orderSel.clear()"

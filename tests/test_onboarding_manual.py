@@ -20,9 +20,9 @@ MANUAL = ROOT / "docs" / "使用手册.md"
 
 @pytest.fixture(autouse=True)
 def _fresh_cache():
-    manual._CACHE.update(key=None, sections=[], index=None)
+    manual._CACHE.clear()
     yield
-    manual._CACHE.update(key=None, sections=[], index=None)
+    manual._CACHE.clear()
 
 
 # ---------------------------------------------------------------- 切节

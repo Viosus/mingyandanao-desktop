@@ -3,18 +3,23 @@
      - 外观：主题两种、字号四档（与电脑版一样），按人存在服务端，改完当场生效；
      - 关于：软件、数据库、CAD 通道三框（服务端给）。电脑版的「模型」「CAD 通道」「高级」「价目表」几组到对应那一期再做，
        「维护权限」第 1 期做；眼睛那一格网页版没有。
-     地址里 ?focus=about / account / appearance 直接落到那一组（同电脑版 apply_params 的 focus）。 -->
+     地址里 ?focus=about / account / appearance / model 直接落到那一组（同电脑版 apply_params 的 focus）。
+     第 8 期：「模型」那一组（运行模式、两段模型、key 配没配、公司数据库、云存储与待上云、文件缓存；字由服务端照
+     bll/widgets/model_text 给，网页上不摆主机、库名、桶名与 key 的字）；「清理缓存」只给管理员（服务器上一家公司共用那一份）；
+     外观里「新手引导：重新看一遍」（同电脑版）。左边那条二级导航是新手引导「nav」那两步的锚。 -->
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, errorText } from '../api'
 import { zh } from '../locale/zh-CN'
 import { logout, refreshAccount, savePrefs, session } from '../session'
+import { restartTour } from '../shell/tour'
 import type { AboutSection, CapsMember, CapsPayload } from '../types'
 
 const route = useRoute()
 const SECTIONS = [
   { key: 'account', label: zh.name.account },
+  { key: 'model', label: zh.name.model },
   { key: 'appearance', label: zh.name.appearance },
   { key: 'about', label: zh.name.about },
 ]
@@ -24,10 +29,21 @@ const bad = ref(false)
 const busy = ref(false)
 const about = ref<AboutSection[]>([])
 
+// 「模型」那一组（第 8 期）：放在 focus 那个 immediate 的 watch 之前——带着 ?focus=model 进门时它第一下就要读
+interface ModelPayload {
+  rows: [string, string][]
+  cache: string
+  can_clear: boolean
+}
+
+const model = ref<ModelPayload | null>(null)
+const cacheSaid = ref('')
+
 function pick(key: string) {
   current.value = SECTIONS.some((s) => s.key === key) ? key : 'account'
   result.value = ''
   if (current.value === 'about') void loadAbout()
+  if (current.value === 'model') void loadModel()
 }
 
 watch(() => route.query.focus, (focus) => pick(String(focus || 'account')), { immediate: true })
@@ -37,6 +53,38 @@ async function loadAbout() {
     about.value = (await api<{ sections: AboutSection[] }>('about')).sections
   } catch (err) {
     about.value = []
+    say(errorText(err), true)
+  }
+}
+
+// ---- 模型（第 8 期） ----
+
+async function loadModel() {
+  try {
+    model.value = await api<ModelPayload>('settings/model')
+  } catch (err) {
+    model.value = null
+    say(errorText(err), true)
+  }
+}
+
+async function onClearCache() {
+  busy.value = true
+  try {
+    const got = await api<{ said: string; cache: string }>('settings/cache/clear', { method: 'POST' })
+    if (model.value) model.value.cache = got.cache
+    cacheSaid.value = got.said
+  } catch (err) {
+    say(errorText(err), true)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function onRestartTour() {
+  try {
+    await restartTour()
+  } catch (err) {
     say(errorText(err), true)
   }
 }
@@ -134,11 +182,13 @@ async function saveCaps() {
 onMounted(() => {
   if (current.value === 'about' && about.value.length === 0) void loadAbout()
 })
+
+watch(current, () => { cacheSaid.value = '' })
 </script>
 
 <template>
   <div class="page-root settings">
-    <nav class="rail panel">
+    <nav class="rail panel" data-tour="nav">
       <button
         v-for="s in SECTIONS"
         :key="s.key"
@@ -189,6 +239,24 @@ onMounted(() => {
         </section>
       </template>
 
+      <template v-else-if="current === 'model'">
+        <h2 class="section-title">{{ zh.name.model }}</h2>
+        <dl v-if="model" class="data-rows">
+          <template v-for="[label, value] in model.rows" :key="label">
+            <dt>{{ label }}</dt>
+            <dd data-kind="data">{{ value || zh.data.notProvided }}</dd>
+          </template>
+          <dt>{{ zh.name.fileCache }}</dt>
+          <dd>
+            <span data-kind="data">{{ model.cache }}{{ cacheSaid ? `　${cacheSaid}` : '' }}</span>
+            <a-button v-if="model.can_clear" class="inline-btn" :loading="busy" @click="onClearCache">{{ zh.name.clearCache }}</a-button>
+          </dd>
+        </dl>
+        <div class="actions">
+          <a-button :loading="busy" @click="onRefresh">{{ zh.name.refreshAccount }}</a-button>
+        </div>
+      </template>
+
       <template v-else-if="current === 'appearance'">
         <h2 class="section-title">{{ zh.name.appearance }}</h2>
         <dl class="data-rows">
@@ -204,6 +272,8 @@ onMounted(() => {
               <a-radio-button v-for="f in session.prefs.font_scales" :key="f.value" :value="f.value">{{ f.label }}</a-radio-button>
             </a-radio-group>
           </dd>
+          <dt>{{ zh.name.tour }}</dt>
+          <dd><a-button @click="onRestartTour">{{ zh.name.tourAgain }}</a-button></dd>
         </dl>
       </template>
 
@@ -274,6 +344,10 @@ onMounted(() => {
   display: flex;
   gap: 10px;
   margin-top: 20px;
+}
+
+.inline-btn {
+  margin-left: 12px;
 }
 
 .about-box + .about-box {

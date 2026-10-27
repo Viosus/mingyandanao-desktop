@@ -36,7 +36,7 @@ def health(request: Request) -> dict:
 
 @router.get("/shell")
 def shell(request: Request, user: WebUser = Depends(current_user)) -> dict:
-    from activity.nav_map import KNOWLEDGE_SEGMENTS, NAV_BOTTOM, NAV_LINKS, NAV_SECTIONS
+    from activity.nav_map import FOLDED_OWNER, KNOWLEDGE_SEGMENTS, NAV_BOTTOM, NAV_LINKS, NAV_SECTIONS
     from activity.ui_actions import KNOWN_PAGES, PAGE_TITLES, open_page_target
     from activity.home_actions import registry
     from bll import company
@@ -72,6 +72,8 @@ def shell(request: Request, user: WebUser = Depends(current_user)) -> dict:
                           for a in registry(KNOWN_PAGES)],
         # 「打开某页」实际落到哪一页（关于 → 设置的「关于」一组、知识库 → dict），同电脑版 `ui_actions.open_page_target`
         "open_targets": {k: list(open_page_target(k)) for k in KNOWN_PAGES},
+        # 收进别处的页 → 归哪一项（右键那一项时摆「打开『X』」，同电脑版 Sidebar._build_nav_menu）
+        "folded": dict(FOLDED_OWNER),
         # 底栏那枚环旁边那一句的样子（电脑版 bll/widgets/progress_text 同一份，浏览器照它填空）
         "progress": dict(progress_text.TEMPLATES),
     }

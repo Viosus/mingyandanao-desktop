@@ -21,6 +21,12 @@
 
 同义说法（「闹钟」→「提醒」）的小词表写在代码里（`SYNONYMS`）：这是检索调参，不是业务限值，不进 config。
 
+**网页版**（2026-10-27 网页版第 8 期）：绑了网页请求上下文（`bll.context.current()` 不是 None）时，同名的节换成
+`docs/使用手册_网页版.md` 里那一节的说法——网页上没有的东西（页签、分屏、小眼睛、还没做到网页上的整理页…）
+不能照电脑版的原文教人。那一份只写和电脑版不一样的节，标题与《使用手册》一字不差；正文里带 `WHOLE_MARK`
+（「整节替换」那个记号）的连它下面的小节一起换掉（`merge`）。电脑版（没绑上下文）一个字不变。
+`missing_on_web` 给新手引导的 `guide_text` 认「这一页网页上还没有」。`tests/test_web_manual.py` 盯着两份对得上。
+
 纯 bll、零 Qt。
 """
 
@@ -28,12 +34,17 @@ from __future__ import annotations
 
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from bll.knowledge import retrieve
 
 MANUAL_NAME = "使用手册.md"
+#: 网页版那一份（只写和电脑版不一样的节）
+WEB_MANUAL_NAME = "使用手册_网页版.md"
+#: 网页版那一份里一节带着它 = 连同下面的小节一起换掉
+WHOLE_MARK = "<!-- 整节替换 -->"
+_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
 #: 标题路径里各级之间的分隔（显示用）
 PATH_SEP = " › "
 #: 交给模型那一段里每一节的抬头
@@ -120,16 +131,25 @@ def _frozen() -> bool:
 
 def manual_path() -> Path | None:
     """《使用手册》在哪；都找不到交 None（见文件头）。"""
+    return _find(MANUAL_NAME)
+
+
+def web_manual_path() -> Path | None:
+    """网页版那一份在哪（同《使用手册》放在一起）；找不到交 None。"""
+    return _find(WEB_MANUAL_NAME)
+
+
+def _find(name: str) -> Path | None:
     candidates: list[Path] = []
     if _frozen():
-        candidates.append(Path(sys.executable).resolve().parent / "docs" / MANUAL_NAME)
+        candidates.append(Path(sys.executable).resolve().parent / "docs" / name)
     try:
         from bll.config import _ROOT
 
         root = Path(_ROOT)
-        candidates += [root / "docs" / MANUAL_NAME, root.parent / "docs" / MANUAL_NAME]
+        candidates += [root / "docs" / name, root.parent / "docs" / name]
     except Exception:  # noqa: BLE001 - 配置模块出错也不该让找手册把对话拖垮
-        candidates.append(Path(__file__).resolve().parents[2] / "docs" / MANUAL_NAME)
+        candidates.append(Path(__file__).resolve().parents[2] / "docs" / name)
     for p in candidates:
         try:
             if p.is_file():
@@ -190,31 +210,124 @@ def parse(text: str) -> list[Section]:
     return out
 
 
-_CACHE: dict = {"key": None, "sections": [], "index": None}
+def overlay(text: str) -> list[tuple[Section, bool]]:
+    """网页版那一份切好的节：(节, 是否连下面的小节一起换)。正文里的 HTML 注释（含那个记号）去掉。"""
+    out = []
+    for sec in parse(text):
+        whole = WHOLE_MARK in sec.body
+        body = re.sub(r"\n{3,}", "\n\n", _COMMENT_RE.sub("", sec.body)).strip()
+        if body:
+            out.append((replace(sec, body=body), whole))
+    return out
+
+
+def merge(desk: list[Section], over: list[tuple[Section, bool]]) -> list[Section]:
+    """电脑版那一份按网页版那一份换：同名的节换正文；带记号的连下面的小节一起换（换下来的那一节摆在原来的位置）；
+    电脑版没有的节（标题对不上）不收——`tests/test_web_manual.py` 盯着不许有。"""
+    by_path = {sec.path: (sec, whole) for sec, whole in over}
+    out: list[Section] = []
+    used: set = set()
+
+    def put(sec: Section, body: str) -> None:
+        out.append(replace(sec, body=body, order=len(out)))
+
+    for sec in desk:
+        owner = next((sec.path[:n] for n in range(1, len(sec.path))
+                      if sec.path[:n] in by_path and by_path[sec.path[:n]][1]), None)
+        if owner is not None:
+            if owner not in used:          # 电脑版那一节本身没有正文（只有小节）：网页版那一节摆在第一个小节的位置
+                o = by_path[owner][0]
+                put(replace(o, level=len(owner) + 1), o.body)
+                used.add(owner)
+            continue
+        if sec.path in by_path:
+            put(sec, by_path[sec.path][0].body)
+            used.add(sec.path)
+            continue
+        put(sec, sec.body)
+    return out
+
+
+def _web() -> bool:
+    """这一次是不是网页版的请求（绑了网页请求上下文）。"""
+    try:
+        from bll import context
+
+        return context.current() is not None
+    except Exception:  # noqa: BLE001 - 判不出就按电脑版
+        return False
+
+
+def _stamp(path: Path | None) -> tuple:
+    if path is None:
+        return ()
+    try:
+        st = path.stat()
+        return (str(path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return ()
+
+
+def _read(path: Path | None) -> str:
+    if path is None:
+        return ""
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+_CACHE: dict = {}
+
+
+def _overlay_now() -> list[tuple[Section, bool]]:
+    """网页版那一份（按文件改动时间缓存）；找不到交空列表。"""
+    path = web_manual_path()
+    key = ("overlay", _stamp(path))
+    got = _CACHE.get("overlay")
+    if got is not None and got[0] == key:
+        return got[1]
+    over = overlay(_read(path))
+    _CACHE["overlay"] = (key, over)
+    return over
 
 
 def _load() -> tuple[list[Section], object]:
-    """读手册并建索引（按文件路径 + 改动时间 + 大小缓存）。读不到交 ([], None)，永不抛。"""
+    """读手册并建索引（按文件路径 + 改动时间 + 大小缓存；网页版另缓存一份）。读不到交 ([], None)，永不抛。"""
     path = manual_path()
     if path is None:
         return [], None
-    try:
-        st = path.stat()
-        key = (str(path), st.st_mtime_ns, st.st_size)
-    except OSError:
+    stamp = _stamp(path)
+    if not stamp:
         return [], None
-    if _CACHE["key"] == key:
-        return _CACHE["sections"], _CACHE["index"]
-    try:
-        text = path.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeDecodeError):
+    web = _web()
+    key = (stamp, _stamp(web_manual_path()) if web else None)
+    slot = "web" if web else "desk"
+    got = _CACHE.get(slot)
+    if got is not None and got[0] == key:
+        return got[1], got[2]
+    text = _read(path)
+    if not text:
         return [], None
     secs = parse(text)
+    if web:
+        secs = merge(secs, _overlay_now())
     chunks = [retrieve.Chunk(page_id="manual", page_title="", heading=" > ".join(s.path), text=s.body,
                              order=s.order) for s in secs]
     index = retrieve.Index(chunks, title_weight=TITLE_WEIGHT) if chunks else None
-    _CACHE.update(key=key, sections=secs, index=index)
+    _CACHE[slot] = (key, secs, index)
     return secs, index
+
+
+def missing_on_web(path: tuple) -> str:
+    """网页版请求里，这一节（连同下面的小节）在网页版那一份里整节换掉了 → 交网页版那一节的正文；别的情况交空串。
+    新手引导的 `guide_text` 拿它认「这一页网页上还没有」。"""
+    if not _web():
+        return ""
+    for sec, whole in _overlay_now():
+        if whole and sec.path == tuple(path):
+            return sec.body
+    return ""
 
 
 def sections() -> list[Section]:

@@ -20,6 +20,8 @@ DEFAULTS: dict = {
     "jobs": {"heavy_workers": 2, "light_workers": 4, "keep_finished_minutes": 120, "heartbeat_s": 15},
     "uploads": {"max_mb": 200, "keep_hours": 24},
     "frontend": {"dist": ""},
+    # 每天把服务器上按人存的那几样备份到本厂私有桶（web/server/backup.py，第 8 期）
+    "backup": {"enabled": True, "keep_days": 14, "max_mb": 200},
 }
 
 #: 数字项的范围（下限, 上限）：越界夹回来，读不成数用缺省
@@ -36,6 +38,8 @@ _RANGES = {
     ("jobs", "heartbeat_s"): (5, 60),
     ("uploads", "max_mb"): (1, 1024),
     ("uploads", "keep_hours"): (1, 24 * 30),
+    ("backup", "keep_days"): (1, 365),
+    ("backup", "max_mb"): (1, 2048),
 }
 
 #: 外观：字号四档（与电脑版设置页 `activity/settings_activity._FONT_SCALES` 一样，`tests/test_web_server.py` 钉着）
@@ -77,6 +81,7 @@ def normalize(raw: dict) -> dict:
     for (section, key), (lo, hi) in _RANGES.items():
         out[section][key] = _num(out[section][key], DEFAULTS[section][key], lo, hi)
     out["session"]["secure_cookie"] = bool(out["session"]["secure_cookie"])
+    out["backup"]["enabled"] = out["backup"]["enabled"] is not False
     for section, key in (("session", "cookie_name"), ("auth", "base_url"), ("frontend", "dist")):
         out[section][key] = str(out[section][key] or "").strip()
     if not out["session"]["cookie_name"]:

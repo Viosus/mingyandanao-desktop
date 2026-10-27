@@ -774,13 +774,13 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
         <IconButton v-if="folderId !== null" icon="more" :name="zh.name.orderActions" @click="crumbMenu" />
       </template>
       <span class="gap" />
-      <IconButton icon="upload" :name="zh.name.importFiles" @click="importMenu" />
+      <IconButton icon="upload" :name="zh.name.importFiles" data-tour="import" @click="importMenu" />
       <IconButton icon="plus" :name="zh.name.newOrder" @click="newOrder" />
       <IconButton icon="more" :name="zh.name.more" @click="moreMenu" />
     </header>
     <div class="stats" data-kind="data">{{ stats }}</div>
 
-    <div class="filters">
+    <div class="filters" data-tour="search">
       <a-auto-complete v-show="shows('customer')" v-model:value="state.filters.customer" class="f" :options="customerOptions"
                        :placeholder="zh.ph.customerField" :aria-label="zh.name.customerField" @select="search"
                        @keydown.enter="search" />
@@ -825,7 +825,7 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
           </template>
         </a-dropdown>
       </div>
-      <div class="body">
+      <div class="body" data-tour="grid">
         <CardGrid v-if="state.folderView === 'cards'" :items="list?.cards ?? []" :selected="orderSel.selected.value"
                   kind="folder" :drop-key="dropKey" @pick="(k, ev) => orderSel.click(k as number, ev)" @clear="orderSel.clear()"
                   @open="(c: CardJson) => enterFolder(Number(c.key))" @menu="(ev, c) => onOrderMenu(ev, c ? Number(c.key) : null)" />

@@ -3,6 +3,8 @@
      明言AI（第 4 期）：右半边 AI 栏（同电脑版五五分；开关在底栏最右边那颗「明言AI」），侧栏点「明言AI」是整页那一种；
      明言AI 要跳页时对话留在右边（chat/chatState.ts 的 navigate）；人从整页明言AI 点侧栏去别处，AI 栏跟着收（同电脑版）。
      Ctrl+K（Mac 上 Cmd+K）开快速跳转；返回圆钮只在应用内有得回时露出来。
+     新手引导（第 8 期，shell/tour.ts）：登录之后首页摆好 400ms 再判要不要认门（同电脑版 main._first_enter）；
+     每换一页、右半边明言AI 打开都告诉它一声；认门那一圈期间侧栏按住展开。
      按钮上两个汉字不让 antd 自己插空格（「登 录」）：电脑版的键上没有，字也不该变。 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -17,6 +19,8 @@ import FooterBar from './shell/FooterBar.vue'
 import GlobalDialogs from './components/GlobalDialogs.vue'
 import QuickSwitcher from './shell/QuickSwitcher.vue'
 import TodoReminder from './shell/TodoReminder.vue'
+import TourGuide from './shell/TourGuide.vue'
+import { loadTour, onPageShown, resetTour, startIfFirstRun, tour } from './shell/tour'
 import { refreshBadges } from './shell/badges'
 import { notice } from './shell/notice'
 import { api, errorText } from './api'
@@ -71,6 +75,24 @@ watch(() => route.fullPath, () => {
   if (session.me) void refreshBadges()
 })
 watch(() => session.me, (me) => { if (me) void refreshBadges() })
+
+// ---- 新手引导 ----
+
+/** 登录之后首页摆好多久再判要不要认门（同电脑版 main._first_enter 的 400 毫秒） */
+const TOUR_START_MS = 400
+
+watch(() => session.me?.username, (name) => {
+  resetTour()
+  if (name) void loadTour()
+}, { immediate: true })
+
+watch(() => [tour.data, currentKey.value] as const, ([data, key]) => {
+  if (!data || !key || key === 'root' || !isBuilt(key)) return
+  onPageShown(key)
+  if (!tour.checked) window.setTimeout(startIfFirstRun, TOUR_START_MS)
+})
+
+watch(aiShown, (shown) => { if (shown && tour.data) onPageShown('chat') })
 
 const BADGE_EVERY_MS = 60 * 1000
 let badgeTimer: number | undefined
@@ -140,6 +162,7 @@ function onPick(hit: SearchHit) {
       <AppSidebar
         :current="currentKey"
         :avatar-version="avatarVersion"
+        :hold="tour.holdSidebar"
         @navigate="onNavigate"
         @search="switcherOpen = true"
         @about="go('about')"
@@ -165,6 +188,7 @@ function onPick(hit: SearchHit) {
       </div>
       <QuickSwitcher :open="switcherOpen" @close="switcherOpen = false" @pick="onPick" />
       <GlobalDialogs />
+      <TourGuide />
     </div>
   </a-config-provider>
 </template>

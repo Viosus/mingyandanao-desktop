@@ -41,3 +41,12 @@ uploads:
 frontend:
   # 前端打包产物目录；留空 = 仓库里的 web/client/dist
   dist: ""
+
+backup:
+  # 每天把服务器上按人存的那几样（外观、手写待办、对话名单、新手引导看过没有）备份到本厂私有桶
+  # （systemd 定时器 brain-web-backup@<公司>.timer 跑 python -m web.server.backup）；会话表不备份
+  enabled: true
+  # 桶里留几天的
+  keep_days: 14
+  # 打出来的包超过这么大（MB）就不传、在 backup.log 里说原因（不截断）
+  max_mb: 200

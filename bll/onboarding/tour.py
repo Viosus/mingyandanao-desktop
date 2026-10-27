@@ -44,6 +44,14 @@ SIDEBAR_GROUP = {
     "customers": "客户与拜访", "meetings": "客户与拜访",
     "settings": "最下面",
 }
+#: 页 key → 它在《使用手册》里是哪一节（标题路径，编号去掉；用例钉着这几节在手册里都有）。网页版请求里
+#: `guide_text` 拿它问 `manual.missing_on_web`：网页版那一份把这一节整节换掉了，就是网页上还没有这一页
+#: （2026-10-27 网页版第 8 期）
+PAGE_MANUAL_PATH = {
+    "home": ("首页",), "todos": ("待办",), "orders": ("资源",), "pricing": ("资源", "报价页"),
+    "chat": ("明言AI",), "format": ("整理",), "check": ("核对",), "dict": ("知识库",),
+    "customers": ("客户",), "meetings": ("会话记录",), "settings": ("设置",),
+}
 #: 气泡上那两颗键的名字（写在这里，界面与自检共用）
 BTN_NEXT, BTN_SKIP, BTN_DONE = "下一步", "跳过", "知道了"
 
@@ -194,19 +202,33 @@ def _resolve_name(page: str) -> str:
     return ""
 
 
+def _web_missing(key: str) -> str:
+    """网页版请求里这一页网页上还没有 → 手册网页版那一份的说法；电脑版、或网页上有，交空串。"""
+    path = PAGE_MANUAL_PATH.get(key)
+    if not path:
+        return ""
+    from bll.onboarding import manual
+
+    return manual.missing_on_web(path)
+
+
 def guide_text(page: str = "") -> str:
     """给明言AI 的 `app_guide` 工具：某一页在哪、怎么用，逐条纯文字。
-    不给页就每页一行「在哪」；认不得的页说认不得并列出能答的；文案读不到说原因。"""
+    不给页就每页一行「在哪」；认不得的页说认不得并列出能答的；文案读不到说原因。
+    网页版请求里网页上还没有的页（`_web_missing`）不列「在哪」，问到它就交手册网页版那一份的原话。"""
     tour = load_tour()
     if tour.note and not tour.app and not tour.pages:
         return tour.note
     if not str(page or "").strip():
-        lines = [where_line(k) for k in PAGE_ZH if where_line(k)]
+        lines = [where_line(k) for k in PAGE_ZH if where_line(k) and not _web_missing(k)]
         return "\n".join(lines)
     key = _resolve_name(page)
     if not key:
         names = "、".join(PAGE_ZH.values())
         return f"没有「{page}」这一页的引导。能答的页：{names}。"
+    missing = _web_missing(key)
+    if missing:
+        return missing
     lines = [where_line(key)]
     steps = tour.steps_for(key)
     if steps:

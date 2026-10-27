@@ -40,6 +40,8 @@ export interface Shell {
   links: NavLink[]
   pages: Record<string, string>
   open_targets: Record<string, [string, Record<string, unknown>]>
+  /** 收进别处的页 → 它归哪一项（电脑版 nav_map.FOLDED_OWNER） */
+  folded: Record<string, string>
   quick_actions: { key: string; title: string; icon: string; page: string }[]
   knowledge_segments: { key: string; label: string }[]
   progress: ProgressTemplates

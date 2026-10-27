@@ -140,16 +140,13 @@ class _WheelOnlyWhenFocused(QObject):
 
 
 def _mask_key(key: str) -> str:
-    """key 只显示可辨识度：前 4 后 2，中间打码；未配置如实说。
+    """key 只显示可辨识度：前 4 后 2，中间打码；未配置如实说（`bll/widgets/model_text.mask_key`，网页版同一份）。
 
     **界面里永远不给编辑 key**——含密钥的配置只能手工改 config/llm.yaml。
     """
-    key = (key or "").strip()
-    if not key or key.startswith("TODO"):
-        return "未配置"
-    if len(key) <= 8:
-        return "已配置（••••）"
-    return f"已配置（{key[:4]}••••{key[-2:]}）"
+    from bll.widgets.model_text import mask_key
+
+    return mask_key(key)
 
 
 def _forget_db_failures() -> None:
@@ -1173,25 +1170,12 @@ class SettingsActivity(PageActivity):
     def _pending_note(self) -> str:
         """「库里还有 N 份没上云」。这是「去本地化」做完没做完的唯一一个可核对的数字。
 
-        读不了库就返回空串——设置页不能因为库连不上就画不出来（同 db_status 的口径）。
+        读不了库要说没读出来（2026-09-15：原先回空串，人不知道是数完了还是没数）。
+        说法在 `bll/widgets/model_text.pending_note`，网页版同一份。
         """
-        from bll.store import blobs, db
+        from bll.widgets.model_text import pending_note
 
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            # 原先回空串——「云存储」那一行就少掉整句，人不知道是数完了还是没数。
-            # 没登录是现在最常见的失败，原因要写出来（2026-09-15）
-            return f"　待上云数量读不出来：打不开数据库——{errtext.said(exc)}"
-        try:
-            n = blobs.pending_count(conn)
-        except Exception:  # noqa: BLE001 - 数不出来就不说数字，但要说没数出来
-            return "　待上云数量数不出来。"
-        finally:
-            conn.close()
-        if not n:
-            return "　库里的文件全都在云端了。"
-        return f"　库里还有 {n} 份没上云。"
+        return pending_note()
 
     def _count_model_numbers(self) -> None:
         """「待上云」与本机缓存这两个数在后台数（2026-10-04 卡顿与瘦身第五波，W12 剩下的那一半）。
@@ -1245,106 +1229,45 @@ class SettingsActivity(PageActivity):
             self._show_cache_state(usage)
 
     def _cache_usage(self) -> tuple[str, int, int]:
-        """本机缓存 (目录, 份数, 占用字节)。目录不在就是 0 份。"""
-        from bll.store import blobs
+        """本机缓存 (目录, 份数, 占用字节)。目录不在就是 0 份（`model_text.cache_usage`）。"""
+        from bll.widgets.model_text import cache_usage
 
-        try:
-            root = blobs.cache_root()
-        except Exception:  # noqa: BLE001 - 配置坏了就当没有缓存
-            return "", 0, 0
-        n = total = 0
-        if root.is_dir():
-            for f in root.rglob("*"):
-                try:
-                    if f.is_file():
-                        n += 1
-                        total += f.stat().st_size
-                except OSError:
-                    continue
-        return str(root), n, total
+        return cache_usage()
 
     def _refresh_cache_state(self) -> None:
         """当场量一遍缓存再摆（「清理缓存」之后用——那是人点的动作，本来就在界面线程上删文件）。"""
         self._show_cache_state(self._cache_usage())
 
     def _show_cache_state(self, usage) -> None:
-        root, n, total = usage
-        if not root:
-            self._cache_state.setText("云存储还没配好，本机还没有缓存目录。")
-            return
-        if not n:
-            self._cache_state.setText(f"还没有缓存文件。目录：{root}")
-            return
-        self._cache_state.setText(f"{n} 份、共 {total / 1024 / 1024:.1f} MB。目录：{root}")
+        from bll.widgets.model_text import cache_line
+
+        self._cache_state.setText(cache_line(usage))
 
     def _do_clear_cache(self) -> str:
-        """清掉 `cache/blobs` 下的全部文件。**绝不碰 `archive/`**（那是本机备份，清了就真没了）。"""
-        import shutil
+        """清掉 `cache/blobs` 下的全部文件。**绝不碰 `archive/`**（那是本机备份，清了就真没了）。
+
+        删与那一句结果在 `model_text.clear_cache`（网页版同一份）。"""
+        from bll.widgets.model_text import CACHE_EMPTY_SAID, clear_cache
 
         self._cache_cleared += 1
-        root, n, _total = self._cache_usage()
-        if not root or not n:
-            said = "本机没有缓存文件。"
+        usage = self._cache_usage()
+        said = clear_cache(usage)
+        if said == CACHE_EMPTY_SAID:
             self._cache_state.setText(said)
             return said
-        from pathlib import Path as _P
-
-        failed = 0
-        for child in _P(root).iterdir():
-            try:
-                if child.is_dir():
-                    shutil.rmtree(child)
-                else:
-                    child.unlink()
-            except OSError:
-                failed += 1
         self._refresh_cache_state()
-        if failed:
-            said = f"清了缓存，有 {failed} 项没删掉（多半正被别的程序占着）。"
-        else:
-            said = f"已清掉 {n} 份缓存。"
         self._cache_state.setText(self._cache_state.text() + "　" + said)
         return said
 
     def _refresh_model(self) -> None:
-        from bll.config import load_llm_config
+        # 几行字在 `bll/widgets/model_text`（网页版同一份）。db_line 在 status_text 后面接 connection_status
+        # 那半句：status_text 只读 db.yaml，不过登录闸门——没登录时它照样印「MySQL：主机 X」，看着像库好好的。
+        # 原先这里还有一行「视觉识别口径」——口径说明不是状态，2026-09-28 铁律 12 删了
+        from bll.widgets.model_text import db_line, llm_rows, oss_line
 
-        cfg = load_llm_config()
-        text_cfg = cfg.get("text") or {}
-        vision_cfg = cfg.get("vision") or {}
-        try:
-            from bll.auth.db_provision import status_text
-
-            db_status = status_text()
-        except Exception:  # noqa: BLE001 - 配置坏了也要把页面画出来
-            db_status = "数据库配置读取失败"
-        # status_text 只读 db.yaml，不过登录闸门——没登录时它照样印「MySQL：主机 X」，看着像库好好的。
-        # 「账号」分组 09-15 已经补了 connection_status 那一行，「模型」分组这里一并补上
-        try:
-            from bll.store import db as _db
-
-            st = _db.connection_status()
-            if st.get("engine") == "mysql" and not st.get("cloud") and st.get("reason"):
-                db_status += f"　但现在连不上：{st['reason']}"
-        except Exception:  # noqa: BLE001 - 状态算不出来时至少还有上面那行
-            pass
-        try:
-            from bll.auth.oss_provision import status_text as oss_status_text
-
-            oss_status = oss_status_text()
-        except Exception:  # noqa: BLE001
-            oss_status = "云存储配置读取失败"
+        oss_status = oss_line()
         # 「待上云」那半句与本机缓存那一行要连库、要翻目录：2026-10-04 起在后台数，回来再接上
-        rows = [
-            ("运行模式", "演示模式（不联网）" if cfg.get("mock") else "联网调用真实模型"),
-            ("文本模型", f"{text_cfg.get('model') or '未配置'}　@　{text_cfg.get('base_url') or '—'}"),
-            ("文本 key", _mask_key(str(text_cfg.get("api_key") or ""))),
-            ("视觉模型", f"{vision_cfg.get('model') or '未配置'}　@　{vision_cfg.get('base_url') or '—'}"),
-            ("视觉 key", _mask_key(str(vision_cfg.get("api_key") or ""))),
-            # 原先这里还有一行「视觉识别口径」——口径说明不是状态，2026-09-28 铁律 12 删了
-            ("公司数据库", db_status),
-            ("云存储", oss_status),
-        ]
+        rows = llm_rows() + [("公司数据库", db_line()), ("云存储", oss_status)]
         values = _fill_grid(self._model_grid, rows, skip_after=89)
         self._oss_status = oss_status
         self._oss_value = values[[k for k, _v in rows].index("云存储")]

@@ -87,6 +87,11 @@ const busy = ref(false)
 const ctx = ref<Ctx>({ order_id: null, who: '', customer: '' })
 const hover = ref<number | null>(null)
 const dragOn = ref<number | null>(null)
+/** 框里那一行正被拖着（第 8 期，同电脑版 check_drop_box 的 _FileRow 拖出去）：从哪个框、哪一份 */
+const moving = ref<{ from: number; src: string } | null>(null)
+/** 屏顶屏底那两条「丢掉」，哪一条正被拖着压住 */
+const discardOn = ref<'top' | 'bottom' | null>(null)
+const BOXFILE_MIME = 'application/x-brain-boxfile'
 const selected = ref<number[]>([])
 const menu = ref({ open: false, x: 0, y: 0, items: [] as MenuEntry[], on: (_k: string) => {} })
 const picker = ref({ open: false, box: 0, head: '', title: '', rows: [] as { id: number; name: string; label: string }[],
@@ -159,6 +164,58 @@ async function dropStagedOf(sources: BoxSource[]) {
   const staged = sources.filter((s) => s.src.startsWith('staged-'))
     .map((s) => ({ token: s.src.slice('staged-'.length), name: s.name, size: 0 }))
   if (staged.length) await dropStaged(staged)
+}
+
+/** 把一份从第 from 个框挪到第 to 个框（勾了哪几张表、读出了什么那一句跟着走；交上来的暂存不删——它还在用） */
+function moveSource(from: number, to: number, src: string) {
+  const a = state.boxes[from]
+  const b = state.boxes[to]
+  if (!a || !b || from === to) return
+  const one = a.sources.find((s) => s.src === src)
+  if (!one) return
+  a.sources = a.sources.filter((s) => s.src !== src)
+  const note = a.notes[src]
+  delete a.notes[src]
+  if (!a.sources.length) a.summary = ''
+  if (!b.sources.some((s) => s.src === src)) {
+    b.sources = [...b.sources, one]
+    if (note) b.notes[src] = note
+    b.summary = fill(said.value.box_reading, { n: b.sources.length })
+  }
+  schedule()
+}
+
+function onFileDragStart(ev: DragEvent, i: number, s: BoxSource) {
+  if (!ev.dataTransfer) return
+  ev.dataTransfer.setData(BOXFILE_MIME, JSON.stringify({ from: i, src: s.src }))
+  ev.dataTransfer.effectAllowed = 'move'
+  moving.value = { from: i, src: s.src }
+}
+
+function onFileDragEnd() {
+  moving.value = null
+  discardOn.value = null
+  dragOn.value = null
+}
+
+function isBoxFileDrag(ev: DragEvent): boolean {
+  return !!moving.value && !!ev.dataTransfer?.types.includes(BOXFILE_MIME)
+}
+
+function onDiscardOver(ev: DragEvent, where: 'top' | 'bottom') {
+  if (!isBoxFileDrag(ev)) return
+  ev.preventDefault()
+  if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move'
+  discardOn.value = where
+}
+
+function onDiscardDrop(ev: DragEvent) {
+  const m = moving.value
+  discardOn.value = null
+  if (!m || !isBoxFileDrag(ev)) return
+  ev.preventDefault()
+  removeSource(m.from, m.src)
+  moving.value = null
 }
 
 function removeSource(i: number, src: string) {
@@ -356,6 +413,14 @@ function pickerCancel() {
 // ---- 拖进来、粘贴 ----
 
 function onDragOver(ev: DragEvent, i: number) {
+  if (isBoxFileDrag(ev)) {
+    // 框里那一行拖进另一个框是移（同电脑版）；拖回它自己那个框什么都不做
+    if (moving.value?.from === i) return
+    ev.preventDefault()
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move'
+    dragOn.value = i
+    return
+  }
   if (!ev.dataTransfer?.types.includes('Files')) return
   ev.preventDefault()
   dragOn.value = i
@@ -363,6 +428,13 @@ function onDragOver(ev: DragEvent, i: number) {
 
 function onDrop(ev: DragEvent, i: number) {
   dragOn.value = null
+  if (isBoxFileDrag(ev)) {
+    const m = moving.value
+    ev.preventDefault()
+    if (m && m.from !== i) moveSource(m.from, i, m.src)
+    moving.value = null
+    return
+  }
   const { files } = filesIn(ev.dataTransfer)
   if (!files.length) return
   ev.preventDefault()
@@ -847,13 +919,21 @@ onBeforeUnmount(() => {
       <a-button v-if="state.filter" size="small" @click="clearFilter">{{ zh.name.seeAll }}</a-button>
       <span class="summary" :title="state.tip" data-kind="data">{{ state.summary }}</span>
       <IconButton icon="more" :name="zh.name.more" @click="pageMenu" />
-      <a-button type="primary" :disabled="!meta || state.boxes.length >= (meta?.max_boxes ?? 0)" @click="addBox">
+      <a-button type="primary" data-tour="add" :disabled="!meta || state.boxes.length >= (meta?.max_boxes ?? 0)" @click="addBox">
         {{ zh.name.addBox }}
       </a-button>
     </header>
 
+    <template v-if="moving">
+      <div class="discard top" :class="{ on: discardOn === 'top' }" @dragover="(ev: DragEvent) => onDiscardOver(ev, 'top')"
+           @dragleave="discardOn = null" @drop="onDiscardDrop">{{ zh.name.discard }}</div>
+      <div class="discard bottom" :class="{ on: discardOn === 'bottom' }"
+           @dragover="(ev: DragEvent) => onDiscardOver(ev, 'bottom')" @dragleave="discardOn = null"
+           @drop="onDiscardDrop">{{ zh.name.discard }}</div>
+    </template>
     <div class="boxes">
       <section v-for="(box, i) in state.boxes" :key="box.uid" class="box" :class="{ drag: dragOn === i }"
+               :data-tour="i < 2 ? `box${i + 1}` : undefined"
                @mouseenter="hover = i" @mouseleave="hover = hover === i ? null : hover"
                @dragover="(ev: DragEvent) => onDragOver(ev, i)" @dragleave="dragOn = null"
                @drop="(ev: DragEvent) => onDrop(ev, i)" @click.self="(ev: MouseEvent) => boxMenu(ev, i)">
@@ -862,7 +942,9 @@ onBeforeUnmount(() => {
           <span class="role" data-kind="data">{{ boxRole(i) }}</span>
         </div>
         <ul v-if="box.sources.length" class="files">
-          <li v-for="s in box.sources" :key="s.src" class="file">
+          <li v-for="s in box.sources" :key="s.src" class="file" draggable="true"
+              :class="{ moving: moving?.from === i && moving?.src === s.src }"
+              @dragstart="(ev: DragEvent) => onFileDragStart(ev, i, s)" @dragend="onFileDragEnd">
             <div class="file-main">
               <span class="file-name" :title="s.name" data-kind="data">{{ s.name }}</span>
               <IconButton icon="close" :size="12" :name="zh.name.removeFromBox(s.name)" class="remove"
@@ -890,7 +972,7 @@ onBeforeUnmount(() => {
       </template>
     </div>
 
-    <div class="report" role="table">
+    <div class="report" role="table" data-tour="summary">
       <div class="report-head" role="row">{{ meta?.column }}</div>
       <div v-for="ln in lines" :key="ln.i" class="line" role="row"
            :class="{ on: selected.includes(ln.i), finding: ln.finding >= 0, sev: ln.finding >= 0 ? findings[ln.finding]?.severity : '' }"
@@ -968,6 +1050,39 @@ onBeforeUnmount(() => {
   background: var(--bg-card);
   overflow: hidden;
   cursor: pointer;
+}
+
+/* 屏顶屏底两条「丢掉」（同电脑版 ui/widgets/discard_zones.py）：只在拖着框里那一行时露出来 */
+.discard {
+  position: fixed;
+  left: 0;
+  right: 0;
+  height: 56px;
+  z-index: 1500;
+  display: grid;
+  place-items: center;
+  background: var(--state-errorSoft);
+  color: var(--text-primary);
+  border: 2px dashed var(--state-error);
+  box-sizing: border-box;
+  font-weight: 600;
+}
+
+.discard.top {
+  top: 0;
+}
+
+.discard.bottom {
+  bottom: 0;
+}
+
+.discard.on {
+  background: var(--state-errorBg);
+  color: var(--text-onDanger);
+}
+
+.file.moving {
+  opacity: 0.5;
 }
 
 .box.drag {

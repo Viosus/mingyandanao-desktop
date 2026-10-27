@@ -186,7 +186,7 @@ onBeforeUnmount(() => tidyJob?.close())
   <div class="page-root knowledge">
     <header class="head">
       <h1 class="page-title">{{ session.shell?.pages?.dict }}</h1>
-      <div class="segments" role="tablist">
+      <div class="segments" role="tablist" data-tour="tabs">
         <button v-for="s in segments" :key="s.key" type="button" role="tab" class="segment"
                 :class="{ on: s.key === current }" :aria-selected="s.key === current" @click="pick(s.key)">{{ s.label }}</button>
       </div>

@@ -1,0 +1,11 @@
+# 每天北京时间凌晨 3 点左右跑一次 brain-web-backup@%i.service（错过了开机补跑）。
+[Unit]
+Description=Mingyan brain web backup timer (%i)
+
+[Timer]
+OnCalendar=*-*-* 03:10:00
+RandomizedDelaySec=900
+Persistent=true
+
+[Install]
+WantedBy=timers.target

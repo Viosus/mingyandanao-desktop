@@ -65,6 +65,18 @@ nginx -t && systemctl reload nginx
 
 改插件方那个站之前先备份那份配置、给插件方留话（证书续期归他们）。域名备案下来之后挪到域名的 server{}。
 
+每天的备份（第 8 期，`web/server/backup.py`）：服务器上按人存的那几样（外观、手写待办、对话名单、新手引导看过没有）
+打成一个包传到本厂私有桶 `erpf/web-backup/<公司>/<日期>.tgz`，留 `backup.keep_days`（缺省 14）天；会话表（登录令牌）不备份。
+
+```bash
+cp /opt/brain-web/app/web/deploy/brain-web-backup@.service /opt/brain-web/app/web/deploy/brain-web-backup@.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now brain-web-backup@jxqc.timer brain-web-backup@mzy.timer
+systemctl start brain-web-backup@jxqc.service && tail -1 /opt/brain-web/data/jxqc/web/backup.log   # 先手跑一次看结果
+```
+
+本厂 `oss.yaml` 那把 RAM 子账号要有往 `erpf/web-backup/` 写、删的权限（与 `erpf/blobs/` 同一个桶）。
+
 ## 6. 冒烟
 
 ```bash

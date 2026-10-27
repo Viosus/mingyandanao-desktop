@@ -100,6 +100,14 @@ export const zh = {
     caps: '维护权限',
     listMembers: '列出本公司的人',
     saveCaps: '保存权限',
+    // 第 8 期：设置「模型」那一组、新手引导、侧栏右键
+    model: '模型',
+    fileCache: '文件缓存',
+    clearCache: '清理缓存',
+    tour: '新手引导',
+    tourAgain: '重新看一遍',
+    openPage: (x: string) => `打开「${x}」`,
+    discard: '丢掉',
     retry: '重试',
     refetchMeeting: '重新取这一场',
     // 资源页写那一半（第 2 期，电脑版 orders_activity 那几颗键与右键菜单的名字；电脑版菜单项后面的「…」不带）

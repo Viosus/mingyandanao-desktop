@@ -891,13 +891,13 @@ const TEXT_CONTACT: (keyof ContactDraft)[] = ['name', 'role', 'phone', 'wechat']
         <a-input v-model:value="search" class="search" allow-clear :placeholder="zh.ph.search" :aria-label="zh.name.search"
                  @input="onSearchInput" @press-enter="searchNow" />
         <IconButton icon="refresh" :name="zh.name.refresh" @click="load()" />
-        <IconButton v-if="syncMeta" icon="sync" :name="syncMeta.label" :disabled="syncBusy" @click="syncBoth" />
+        <IconButton v-if="syncMeta" icon="sync" :name="syncMeta.label" data-tour="sync" :disabled="syncBusy" @click="syncBoth" />
         <span class="gap" />
         <a-button type="primary" :disabled="writing || !meta" @click="openNew">{{ names.new }}</a-button>
       </header>
       <StateLine :text="listState.text" :tone="listState.tone" :busy="listState.busy" :action="listState.action"
                  @action="listState.fn?.()" />
-      <div class="body">
+      <div class="body" data-tour="grid">
         <CardGrid :items="cards" :selected="sel.selected.value" kind="folder"
                   @pick="(k, ev) => sel.click(k, ev)" @clear="sel.clear()"
                   @open="(c) => openCard(c as CustomerCard)" @menu="(ev, c) => onCardMenu(ev, c as CustomerCard | null)" />

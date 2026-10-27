@@ -25,13 +25,15 @@ git archive HEAD web/client ui/assets | tar xf - -C "$LOCAL"
 [ -f "$LOCAL/web/client/dist/index.html" ] || { echo "   前端没打出来，停止"; exit 1; }
 
 echo "== 2) 打包服务端（git archive HEAD）=="
-# 服务端要的：bll、schemas、config 模板与提示词、activity 里两份纯数据、web/server、web/config、依赖清单
+# 服务端要的：bll、schemas、config 模板与提示词、activity 里两份纯数据、web/server、web/config、依赖清单，
+# 外加两份手册（明言AI 答「怎么用」照它们：电脑版那一份 + 网页版只写不一样的那一份，第 8 期）
 git archive --format=tar HEAD bll schemas config activity/__init__.py activity/nav_map.py activity/ui_actions.py \
-  web/__init__.py web/server web/config requirements-web.txt | tar xf - -C "$LOCAL"
+  activity/home_actions.py web/__init__.py web/server web/config web/deploy requirements-web.txt \
+  "docs/使用手册.md" "docs/使用手册_网页版.md" | tar xf - -C "$LOCAL"
 # config 下的真配置不进 git，这里只会有模板与提示词；再保险一道
 find "$LOCAL/config" -type f ! -name '*.example.yaml' ! -name 'prompt_*.md' -delete
-mkdir -p "$LOCAL/pkg" && cp -a "$LOCAL/bll" "$LOCAL/schemas" "$LOCAL/config" "$LOCAL/activity" "$LOCAL/requirements-web.txt" "$LOCAL/pkg/"
-mkdir -p "$LOCAL/pkg/web/client" && cp -a "$LOCAL/web/__init__.py" "$LOCAL/web/server" "$LOCAL/web/config" "$LOCAL/pkg/web/"
+mkdir -p "$LOCAL/pkg" && cp -a "$LOCAL/bll" "$LOCAL/schemas" "$LOCAL/config" "$LOCAL/activity" "$LOCAL/requirements-web.txt" "$LOCAL/docs" "$LOCAL/pkg/"
+mkdir -p "$LOCAL/pkg/web/client" && cp -a "$LOCAL/web/__init__.py" "$LOCAL/web/server" "$LOCAL/web/config" "$LOCAL/web/deploy" "$LOCAL/pkg/web/"
 cp -a "$LOCAL/web/client/dist" "$LOCAL/pkg/web/client/dist"
 
 echo "== 3) 传到线上临时目录 =="

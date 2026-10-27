@@ -920,7 +920,7 @@ onBeforeUnmount(() => {
         <a-input v-model:value="search" class="search" allow-clear :placeholder="zh.ph.search" :aria-label="zh.name.search"
                  @input="onSearch" @press-enter="searchNow = search" />
         <IconButton icon="refresh" :name="zh.name.refresh" @click="scope === 'team' ? loadTeam() : load()" />
-        <IconButton v-if="scope === 'mine'" icon="upload" :name="names.upload || ''" @click="chooseFile" />
+        <IconButton v-if="scope === 'mine'" icon="upload" :name="names.upload || ''" data-tour="upload" @click="chooseFile" />
       </header>
       <template v-if="scope === 'mine'">
         <ChoiceChips v-model:value="status" :options="meta?.filters ?? []" :clearable="false" />
@@ -930,7 +930,7 @@ onBeforeUnmount(() => {
         </div>
         <StateLine :text="listState.text || listEmpty" :tone="listState.text ? listState.tone : 'info'"
                    :busy="listState.busy" :action="listState.action" @action="listState.fn?.()" />
-        <div class="body">
+        <div class="body" data-tour="list">
           <template v-for="(r, i) in rows" :key="i">
             <div v-if="r.head" class="month" data-kind="data">{{ r.head }}</div>
             <VisitCard v-else-if="r.card" :card="r.card" :depth="r.depth" :orphan="r.orphan" :names="names"

@@ -367,7 +367,7 @@ const currentFolder = computed(() => resourcesState.openFolder ?? null)
       <span class="grow" />
       <IconButton v-if="host === 'panel'" icon="window" :name="zh.name.openFull" @click="go('chat')" />
       <IconButton icon="new-chat" :name="zh.name.newChat" @click="onNew" />
-      <IconButton icon="history" :name="zh.name.chatHistory" :class="{ on: chat.historyOpen }"
+      <IconButton icon="history" :name="zh.name.chatHistory" data-tour="history" :class="{ on: chat.historyOpen }"
                   @click="chat.historyOpen = !chat.historyOpen" />
       <IconButton v-if="host === 'panel'" icon="collapse" :name="zh.name.collapseAi(aiName)"
                   @click="chat.panelOpen = false" />
@@ -448,14 +448,14 @@ const currentFolder = computed(() => resourcesState.openFolder ?? null)
           </div>
         </div>
         <div class="composer-wrap">
-          <div class="composer" :class="{ focused }">
+          <div class="composer" :class="{ focused }" data-tour="input">
             <textarea ref="inputEl" v-model="chat.input" class="input" rows="1" :readonly="chat.busy"
                       :aria-label="zh.name.send" @keydown="onKey" @paste="onPaste" @focus="focused = true"
                       @blur="focused = false" />
             <div class="actions">
-              <IconButton icon="plus" :name="zh.name.file" @click="pickFromDisk" />
+              <IconButton icon="plus" :name="zh.name.file" data-tour="file" @click="pickFromDisk" />
               <IconButton icon="panel-right" :name="zh.name.sidePanel" :class="{ on: chat.sideOpen }" @click="toggleSide" />
-              <button v-if="!chat.busy" type="button" class="mode-btn" @click="openModeMenu">{{ zh.name.modeSwitch }}</button>
+              <button v-if="!chat.busy" type="button" class="mode-btn" data-tour="mode" @click="openModeMenu">{{ zh.name.modeSwitch }}</button>
               <span v-else class="spinner" />
               <span class="busy-hint" data-kind="data">{{ chat.busyHint }}</span>
               <span class="grow" />
