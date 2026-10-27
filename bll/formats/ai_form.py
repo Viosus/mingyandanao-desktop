@@ -103,6 +103,8 @@ class FormResult:
     soft_asks: list = field(default_factory=list)
     #: 人在确认窗里答了两遍不一样的那几格之后重算用的：`_build` 之前那一份 JSON 与 `_build` 的参数（`rebuild`）
     prebuild: dict = field(default_factory=dict)
+    #: 副框米数要问人（2026-10-27，`_ensure_frame_extras`）：(键 `FRAME_ASK`, 中文名, [下拉里的几个数…])；不问是 None
+    frame_ask: object = None
 
 
 #: 缺漏确认窗里「程序规则要问人」那几格的键前缀（模板上的键都是英文小写，撞不上）
@@ -425,7 +427,7 @@ def apply_answers(values: dict, data: dict, filled: dict) -> tuple[dict, dict, l
 
     # 两遍不一样的那几格（`twice:` 打头）由 `rebuild` 并进来，不在这里（2026-10-23）
     got = {k: str(v).strip() for k, v in (filled or {}).items()
-           if str(v or "").strip() and not str(k).startswith(TWICE_ASK)}
+           if str(v or "").strip() and not str(k).startswith(TWICE_ASK) and str(k) != FRAME_ASK}
     said: list[str] = []
     # 程序规则问人的那几项（2026-10-09）：人填的写成加工要求的一行（接在编号条目末尾，原有的行一个字不动）
     asked = {k[len(PROGRAM_ASK):]: v for k, v in got.items() if k.startswith(PROGRAM_ASK)}
@@ -461,7 +463,8 @@ def apply_answers(values: dict, data: dict, filled: dict) -> tuple[dict, dict, l
 
 
 def rebuild(form: FormResult, answers: dict) -> tuple[dict, dict] | None:
-    """人在缺漏确认窗里答了「两遍不一样」的那几格（`twice.TWICE_ASK` 打头，2026-10-23）：写进 `_build` 之前那一份 JSON，
+    """人在缺漏确认窗里答了「两遍不一样」的那几格（`twice.TWICE_ASK` 打头，2026-10-23）或副框米数（`FRAME_ASK`，2026-10-27）：
+    写进 `_build` 之前那一份 JSON，
     **整个 `_build` 再跑一遍**——面积、金额、合计、定金余款、交期、加工要求那几道程序的处理跟着重算，不在渲染那头另算一份。
     不问模型。逐片那几格的行号是最后那份明细里的行号（`twice.asks_after_build` 给的），这里换回那一份 JSON 里的行号。
     一格都没写进去回 None（照原来那一份出）。"""
@@ -478,6 +481,12 @@ def rebuild(form: FormResult, answers: dict) -> tuple[dict, dict] | None:
     changed = False
     for key, value in answers.items():
         text = str(value or "").strip()
+        if str(key) == FRAME_ASK:
+            # 副框米数（2026-10-27）：写进填表那一份，`_build` 里 `_ensure_frame_extras` 照它填米数
+            if _frame_answer(text) is not None:
+                obj[_FRAME_ANSWER] = text
+                changed = True
+            continue
         path = str(key)[len(twice.TWICE_ASK):] if str(key).startswith(twice.TWICE_ASK) else ""
         if not path or not text:
             continue
@@ -1541,14 +1550,21 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     _fill_flat_unit_price(out, obj, content, facts=facts)
     # 图纸上数出来的孔、门夹、外形并进逐片行（2026-10-20 电动门）：跑在程序读的行换进来之后、_build 之前
     _apply_drawing_features(out, obj, content, facts=facts)
+    if _has_requirements_block(layout_key):
+        # 料单表格里这一片那一行写着副框粘接 / 飞边的，编号照规则 26 接上（2026-10-27 比对组组8）
+        _mark_rows_from_grids(obj, content)
     build_kwargs = dict(layout_key=layout_key, blank_keys=blank_keys, needs_pickup=needs_pickup, facts=facts,
                         program_rules=knowledge.program_rules, source_text=content.text,
-                        extra_asks=wording.asks if wording is not None else (), order_no=order_no)
-    if twice_res is not None and twice_res.cells and isinstance(obj, dict):
+                        extra_asks=wording.asks if wording is not None else (), order_no=order_no,
+                        frame_edges=frame_edges_of(content))
+    if isinstance(obj, dict):
+        # 人在确认窗里答了两遍不一样的格、或副框米数（2026-10-27）之后整个 `_build` 重跑要用的那一份
         import copy
 
         out.prebuild = {"obj": copy.deepcopy(obj), "kwargs": build_kwargs}
     _build(out, obj, **build_kwargs)
+    if not (twice_res is not None and twice_res.cells) and out.frame_ask is None:
+        out.prebuild = {}               # 确认窗里没有要整个重算的那几问：不留这一份
     if twice_res is not None and out.ok:
         twice.asks_after_build(twice_res, out.data, out.values, blank_keys)
     if receipt is not None:
@@ -1923,12 +1939,82 @@ def _ensure_feature_extras(out: FormResult, obj: dict, holes: int, clamps: int, 
     take(("夹",), "成品开夹", clamps, _CLAMP_PRICE_RE, "开夹")
 
 
-def _ensure_frame_extras(out: FormResult, items: list[dict], extras: list[dict], text: str) -> None:
-    """副框 / 附框 / 粘附框按米收、原文没写多少米：米数由程序按带副框那几片的周长算（`price_fill.frame_meters`），
+#: 缺漏确认窗里问副框米数的那一格（2026-10-27）：人答了由 `rebuild` 写进填表那一份、整个 `_build` 重跑（金额、合计、定金跟着算）
+FRAME_ASK = "frame:meters"
+#: 人在确认窗里答的副框米数，`rebuild` 写进填表那一份 JSON 的这个键（模型交回的 JSON 里不会有下划线打头的键）
+_FRAME_ANSWER = "_frame_meters"
+#: 原文里说副框粘哪几条边（2026-10-27 比对组组8）。一行里得同时说到副框 / 附框
+_FRAME_EDGE_WORDS = (("perimeter", re.compile(r"四周|四边|一圈|整圈|周圈|周长|满框")),
+                     ("w2", re.compile(r"双宽|两条宽|两宽|上下两边|上下边")),
+                     ("w1", re.compile(r"单宽|一条宽|一边宽")),
+                     ("h2", re.compile(r"双高|两条高|两高|左右两边|左右边")),
+                     ("h1", re.compile(r"单高|一条高|一边高")))
+
+
+#: 几份并起来的原文里每一份的抬头（`content.read_contents` / `drawing_brief.prepare_mixed`）：「【第 2 份 / 共 5 份：图.dwg】」
+_PART_HEAD_RE = re.compile(r"^【第\s*\d+\s*份\s*/\s*共\s*\d+\s*份：(.+)】$")
+
+
+def frame_edges_of(content: Content) -> str:
+    """原文说副框粘在哪几条边：回 `price_fill.FRAME_EDGES` 的键；没说回空串，说了几种不一样的回 "mixed"。
+
+    **图纸上的字不算**（2026-10-27 比对组组8）：客户的图纸汇总里图十一到十三写着「双宽粘副框」，这一单料单只用到图三、图七
+    （图上副框只粘一条宽边、一个字没写）——按整份图纸的字认就成了「双宽」。哪一张图归哪几片程序对不上，所以只认料单、
+    聊天、临时信息这些不是图纸的字；图纸上画的照样交给人在确认窗里定。"""
+    from pathlib import Path
+
+    from bll.formats.drawing_brief import BRIEF_TITLE, split_parts
+
+    drawings, _others = split_parts(content)
+    drawing_lines = {ln.strip() for d in drawings for ln in str(getattr(d, "text", "") or "").splitlines() if ln.strip()}
+    names = {Path(str(getattr(d, "path", "") or "")).name for d in drawings if getattr(d, "path", "")}
+    found: set[str] = set()
+    in_drawing = False
+    for line in str(getattr(content, "text", "") or "").splitlines():
+        s = line.strip()
+        # 几份并起来的原文按段认：图纸那一份、程序整理的图纸清单、图纸那一层整理出的「图纸信息」整段都不算
+        # （2026-10-27 真跑：「双宽粘副框」从「图纸信息」那一段漏进来，副框按两条宽算了）
+        head = _PART_HEAD_RE.match(s)
+        if head:
+            name = head.group(1).strip()
+            in_drawing = name in names or name.lower().endswith((".dwg", ".dxf"))
+            continue
+        if s.startswith("【图纸上由程序整理的清单") or s.startswith(BRIEF_TITLE):
+            in_drawing = True
+            continue
+        if s.startswith("【图纸信息到此为止】"):
+            in_drawing = False
+            continue
+        if in_drawing or not s or s in drawing_lines or not _FRAME_WORD_RE.search(s):
+            continue
+        for key, pat in _FRAME_EDGE_WORDS:
+            if pat.search(s):
+                found.add(key)
+                break
+    if not found:
+        return ""
+    return found.pop() if len(found) == 1 else "mixed"
+
+
+def _frame_answer(value) -> float | None:
+    """人在确认窗里填的 / 挑的那一格（「38.17（一条宽）」「36.313」）里的米数。"""
+    m = re.search(r"\d+(?:\.\d+)?", str(value or ""))
+    if not m:
+        return None
+    got = float(m.group(0))
+    return got if got > 0 else None
+
+
+def _ensure_frame_extras(out: FormResult, items: list[dict], extras: list[dict], text: str, *,
+                         edges: str = "", answered=None) -> None:
+    """副框 / 附框 / 粘附框按米收、原文没写多少米：米数由程序按带副框那几片粘副框的那几条边算（`price_fill.frame_meters`），
     金额照旧由 `price_fill.fill_items` 按米数 × 单价算。2026-10-26 用户：「虽然有了副框的明细，但是依旧算不出来有多少米」
     ——那一单转出来的合同只有「副框 | 45元/米」一行，米数、金额、合计全空着。
     - 哪几片：编号里写着副框 / 附框 / 粘附框的、料单「副框加工图编号」那一列有图号的（`_frame`）；一片都没标就按全部玻璃算
       （用户拍板「按全部玻璃算」）；
+    - **粘哪几条边要原文写明**（`edges`，`frame_edges_of`；2026-10-27 用户拍板「写明了才算，没写问人」）：比对组组8 图纸上
+      副框只粘顶上一条宽边，10-26 那版一律按周长算多出 9 倍。没写（或说了几种）就不算，在缺漏确认窗里问米数
+      （`out.frame_ask`），下拉摆一条宽 / 两条宽 / 周长三个数、不预填；人答了（`answered`）照人填的；
     - 模型没交这一行、原文里却按米报了副框的价（「副框45元/米」）：补一行，名字用原文的叫法；
     - 原文写了多少米（模型交回了数量）的照原文，不重算；按个、按项收的不算；有一片缺尺寸就不算、说一句。"""
     from bll.formats import price_fill
@@ -1944,27 +2030,47 @@ def _ensure_frame_extras(out: FormResult, items: list[dict], extras: list[dict],
     rows = [ex for ex in rows if _num(ex.get("qty")) is None and _num(ex.get("amount")) is None]
     if not rows:
         return
+    name = _s(rows[0].get("name")) or "副框"
+    told = _frame_answer(answered)
+    if told is not None:
+        for ex in rows:
+            ex["qty"] = told
+            ex["unit"] = str(ex.get("unit") or "").strip() or "米"
+        out.flags.append(f"{name}共 {_fmt(told)} 米，确认窗里填的。")
+        return
     marked = [it for it in items if _FRAME_WORD_RE.search(str(it.get("glass_no") or "")) or it.get("_frame")]
     pieces = marked or items
-    meters, missing = price_fill.frame_meters(pieces)
     who = f"标了副框的 {len(pieces)} 种玻璃" if marked else f"全部 {len(pieces)} 种玻璃"
+    if edges not in price_fill.FRAME_EDGES:
+        # 原文没写粘哪几条边：不替人挑，确认窗里问；下拉摆三种粘法各算出来的数（算不出就空着问）
+        choices = []
+        for key in ("w1", "w2", "perimeter"):
+            got, _missing = price_fill.frame_meters(pieces, key)
+            if got is not None:
+                choices.append(f"{_fmt(got)}（{price_fill.FRAME_EDGES_ZH[key]}）")
+        out.frame_ask = (FRAME_ASK, f"{name}米数", choices)
+        why = "原文说了几种粘法" if edges == "mixed" else "原文没写粘哪几条边"
+        out.flags.append(f"{name}的米数没算：{why}。")
+        return
+    meters, missing = price_fill.frame_meters(pieces, edges)
     if meters is None:
         if missing:
-            out.flags.append(f"{_s(rows[0].get('name')) or '副框'}的米数没算：{who}里有 {missing} 种缺高、宽或片数。")
+            out.flags.append(f"{name}的米数没算：{who}里有 {missing} 种缺高、宽或片数。")
         return
     for ex in rows:
         ex["qty"] = meters
         ex["unit"] = str(ex.get("unit") or "").strip() or "米"
-    out.flags.append(f"{_s(rows[0].get('name')) or '副框'}共 {_fmt(meters)} 米，按{who}的周长 2×(高+宽)×片数算的。")
+    out.flags.append(f"{name}共 {_fmt(meters)} 米，按{who}的{price_fill.FRAME_EDGES_ZH[edges]}算的。")
 
 
 def _build(out: FormResult, obj: dict, layout_key: str,
            blank_keys: list[str] | None = None, *, needs_pickup: bool = True,
            facts=None, program_rules=None, source_text: str = "", extra_asks=(),
-           order_no: str = "") -> None:
+           order_no: str = "", frame_edges: str = "") -> None:
     """`extra_asks`（2026-10-19）：写法整理那一步要交给缺漏确认窗问人的那几项（`program.Ask`，眼下只有原件提到异形时的磨边）；
     同名的程序规则这一次不跑（不然它先补一行、人再答一行，就成两行磨边）。
-    `order_no`（2026-10-23）：「合同号」那一格印的订单号，见 `fill_doc_form`；模型交回的 `contract_no` 不用。"""
+    `order_no`（2026-10-23）：「合同号」那一格印的订单号，见 `fill_doc_form`；模型交回的 `contract_no` 不用。
+    `frame_edges`（2026-10-27）：原文说副框粘在哪几条边（`frame_edges_of`），见 `_ensure_frame_extras`。"""
     items = []
     for raw in (obj.get("items") or []):
         if not isinstance(raw, dict):
@@ -1986,6 +2092,10 @@ def _build(out: FormResult, obj: dict, layout_key: str,
     from bll.formats.sheet_facts import unify_autofill
 
     out.flags.extend(s for s in unify_autofill(items) if s not in out.flags)
+    if _has_requirements_block(layout_key):
+        # 编号后面的「；飞边」「；粘附框」照规则 26 的先后，带副框的那几片（料单副框那一列有图号）接上「；粘附框」（2026-10-27）
+        for it in items:
+            it["glass_no"] = tidy_glass_no(it["glass_no"], frame=bool(it.get("_frame")))
     extras = []
     for raw in (obj.get("extras") or []):
         if not isinstance(raw, dict):
@@ -2051,6 +2161,9 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         # 写法整理那一步没跑、没成、模型的改写被拒了都一样（2026-10-23 比对组组7，`sheet_facts.canonical_config`）。
         # 跑在 `_drop_product_lines` 之后（那一步拿原文的产品名称去认加工要求里照抄的那一行）
         _canonical_items(out, items, source_text, program_rules)
+        # 产品名称从室外往室内写：膜面写明了从室外数第几面、原件把镀膜片排反了的整串倒过来（2026-10-27 比对组组8，
+        # 用户拍板「程序按膜面倒」，`sheet_facts.orient_by_faces`）
+        _orient_items(out, items, data["requirements"])
     if program_rules or extra_asks:
         # 程序执行的规则（2026-10-09 规则中心，用户拍板「缺省值这类由程序执行」）：原件没写的那几项按本厂写法补并点名，
         # 或者留给缺漏确认窗问人。**跑在固定话术之前**——补的行要落在编号条目末尾，不能排到「此单价含税」后面。
@@ -2071,6 +2184,8 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         # 问人的那几项里「整行照写」的（参数 `bare`）：人答了之后 `apply_answers` 照它写那一行（它手上只有 data）
         data["program_bare"] = [a.name for a in asks if getattr(a, "bare", False)]
     if _has_requirements_block(layout_key):
+        # 中空那一行里程序写得准的两样（2026-10-27 比对组组8）：暖边写「暖边条」、配置里有 Ar 的写「充氩气」
+        data["requirements"] = _tidy_insulating(data["requirements"], items)
         data["requirements"] = _apply_wording(data["requirements"], mode, source=source_text)
     # 原件给了价格就由程序算价（2026-10-12，程序规则）：面积、金额只补原件没写的那几格，原件写着的一个不动。
     # 对账单不走这里：它在表里按本厂的最低计费面积写面积与金额的公式，自己就会算（`exports_statement_xls`）
@@ -2078,7 +2193,7 @@ def _build(out: FormResult, obj: dict, layout_key: str,
 
     by_program = facts is not None and getattr(facts, "has_rows", False)
     # 副框按米收、原文没写多少米：米数按周长算（2026-10-26），金额接着由 `fill_items` 按米数 × 单价算
-    _ensure_frame_extras(out, items, extras, source_text)
+    _ensure_frame_extras(out, items, extras, source_text, edges=frame_edges, answered=obj.get(_FRAME_ANSWER))
     priced = (price_fill.fill_items(items, extras, fix_rounded_area=not by_program,
                                     min_area=_contract_min_area(layout_key))
               if layout_key not in _PRICED_BY_SHEET else price_fill.Priced())
@@ -2175,6 +2290,130 @@ def _canonical_items(out: FormResult, items: list[dict], source_text: str, progr
             cache[cur] = got
             out.flags.extend(n for n in notes if n not in out.flags)
         it["product_config"] = cache[cur]
+
+
+#: 编号后面接的两样记号（规则 26）：「飞边」在前、「粘附框」在后（2026-10-27 比对组组8 员工写「B-BL-19；飞边；粘附框」，
+#: 用户拍板「接在后面」，取代哈尔滨华腾那单员工「粘附框；BL-02」写在前面的样子）。写成「副框」「附框」「粘副框」的同一样
+_NO_MARKS = {"飞边": "飞边", "粘附框": "粘附框", "粘副框": "粘附框", "副框": "粘附框", "附框": "粘附框"}
+_NO_SPLIT_RE = re.compile(r"\s*[；;]\s*")
+
+
+def tidy_glass_no(no: str, frame: bool = False) -> str:
+    """编号一格里的「飞边」「粘附框」照规则 26 的先后接在编号后面（`frame`：这一片带副框——料单副框那一列有图号——
+    原件没在编号里写也接上「；粘附框」）。编号下一行的半径（「R1500」）留在最后。没有这两样的原样回。"""
+    text = str(no or "")
+    first, nl, tail = text.partition("\n")
+    tokens = [t for t in _NO_SPLIT_RE.split(first) if t]
+    marks = {_NO_MARKS[t] for t in tokens if t in _NO_MARKS}
+    base = [t for t in tokens if t not in _NO_MARKS]
+    if frame:
+        marks.add("粘附框")
+    if not marks or not base:
+        return text
+    ordered = base + [m for m in ("飞边", "粘附框") if m in marks]
+    return "；".join(ordered) + nl + tail
+
+
+#: 料单那一行里说这一片带副框 / 带飞边（「副框粘接加工图三」「玻璃带飞边」）；前面带否定的（「无副框」「不带飞边」）不算
+_ROW_FRAME_RE = re.compile(r"(?<![无不没免])(?:粘)?[副附]框")
+_ROW_FLY_RE = re.compile(r"(?<![无不没免])(?:带)?飞边")
+
+
+def _mark_rows_from_grids(obj, content) -> None:
+    """逐片行（模型交回的）对着原件里的表格认（就地改 `obj`）：同一行里有一格正是这一片的编号、另一格写着副框粘接的，
+    这一片记成带副框（`_frame`，编号接「；粘附框」、算副框米数用）；写着飞边的，编号接「；飞边」（规则 26）。
+    2026-10-27 比对组组8：料单「加工图」那一列每一片都写「副框粘接加工图三 / 七」、三片备注「玻璃带飞边」，模型接上了飞边、
+    没接粘附框。表格里一格一格是原件原样，不靠模型抄；编号对不上的行不管。"""
+    if not isinstance(obj, dict):
+        return
+    items = [r for r in (obj.get("items") or []) if isinstance(r, dict)]
+    by_no: dict[str, list[dict]] = {}
+    for it in items:
+        base = _NO_SPLIT_RE.split(str(it.get("glass_no") or "").partition("\n")[0])[0]
+        key = re.sub(r"\s+", "", base).upper()
+        if key:
+            by_no.setdefault(key, []).append(it)
+    if not by_no:
+        return
+    for grid in getattr(content, "grids", None) or []:
+        rows = grid[1] if isinstance(grid, tuple) and len(grid) == 2 else grid
+        for row in rows if isinstance(rows, list) else []:
+            cells = [str(c or "") for c in row] if isinstance(row, (list, tuple)) else []
+            hit = next((by_no[k] for k in (re.sub(r"\s+", "", c).upper() for c in cells) if k in by_no), None)
+            if not hit:
+                continue
+            frame = any(_ROW_FRAME_RE.search(c) for c in cells)
+            fly = any(_ROW_FLY_RE.search(c) for c in cells)
+            for it in hit:
+                if frame:
+                    it["_frame"] = True
+                no = str(it.get("glass_no") or "")
+                if fly and "飞边" not in no:
+                    first, nl, tail = no.partition("\n")
+                    it["glass_no"] = f"{first}；飞边{nl}{tail}"
+
+
+def _orient_items(out: FormResult, items: list[dict], requirements: str) -> None:
+    """逐片行的产品名称照膜面从室外往室内排（`sheet_facts.orient_by_faces`，就地改）；倒过来的说一句。"""
+    from bll.formats.sheet_facts import faces_from_outside, orient_by_faces
+
+    faces = faces_from_outside(requirements)
+    if not faces:
+        return
+    turned: dict[str, str] = {}
+    for it in items:
+        cur = str(it.get("product_config") or "")
+        if not cur:
+            continue
+        if cur not in turned:
+            got, flipped = orient_by_faces(cur, faces)
+            turned[cur] = got if flipped else cur
+        it["product_config"] = turned[cur]
+    said = [new for old, new in turned.items() if new != old]
+    if said:
+        where = "、".join(f"第{f}面" for f in faces)
+        out.flags.append(f"产品名称照膜面（在室外看{where}）从室外往室内排，原件写的先后倒过来了：" + "；".join(said))
+
+
+#: 中空那一行的「暖边」「暖边铝条」「暖边间隔条」：暖边条不是铝条，写「暖边条」（2026-10-27 比对组组8 员工合同）
+_WARM_ITEM_RE = re.compile(r"^(.*?)暖边(?:铝条|间隔条|隔条|条)?$")
+#: 配置里的充氩中空层（「12Ar」「16AR」）
+_AR_LAYER_RE = re.compile(r"\d+(?:\.\d+)?\s*A[Rr](?![A-Za-z])")
+
+
+def _tidy_insulating(requirements: str, items: list[dict]) -> str:
+    """中空那一行里程序写得准的两样（2026-10-27 比对组组8：员工写「中空：暖边条，黑色结构胶，充氩气；…」，转出来的是
+    「中空：暖边，飞边见图纸；」或「中空：暖边铝条，…」）。
+    - 暖边写「暖边条」：「暖边」「暖边铝条」「暖边间隔条」一律换成「暖边条」（前面的颜色留着），规则 38 里那一句同改；
+    - 配置里有 Ar 中空层、这一行却没提氩气 / 充气的，补「充氩气」——随包规则 38「Ar 写充氩气」，从配置读得出来，不是猜。
+    没有「中空：」那一行的一个字不动（程序规则会另补）。"""
+    from bll.rules.program import _INSULATING_LINE, _join_insulating, _split_insulating
+
+    lines = str(requirements or "").splitlines()
+    at = next((i for i, ln in enumerate(lines) if _INSULATING_LINE.match(ln)), -1)
+    if at < 0:
+        return str(requirements or "")
+    head, parts, rest = _split_insulating(lines[at])
+    changed = False
+    # 「飞边见图纸」用逗号接在铝条、结构胶后面的，挪到分号后面那半句（规则 38：〈铝条〉，〈结构胶〉…；〈飞边见图纸，飞边涂黑〉；）
+    fly = [p for p in parts if p.startswith("飞边")]
+    if fly and len(fly) < len(parts):
+        parts = [p for p in parts if not p.startswith("飞边")]
+        rest = "，".join(fly) + "；" + rest if rest else "，".join(fly) + "；"
+        changed = True
+    for i, part in enumerate(parts):
+        m = _WARM_ITEM_RE.match(part)
+        if m and part != f"{m.group(1)}暖边条":
+            parts[i] = f"{m.group(1)}暖边条"
+            changed = True
+    ar = any(_AR_LAYER_RE.search(str(it.get("product_config") or "")) for it in items)
+    if ar and not any(re.search(r"氩|充气|Ar|AR", p) for p in parts):
+        parts.append("充氩气")
+        changed = True
+    if not changed:
+        return str(requirements or "")
+    lines[at] = _join_insulating(head, parts, rest)
+    return "\n".join(lines)
 
 
 #: 逐片面积加起来与合同上的合计面积之间允许的差（㎡）。合同是按价档先把面积留两位再加的，

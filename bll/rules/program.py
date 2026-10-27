@@ -452,6 +452,23 @@ def _merge_insulating(requirements: str, name: str, value: str) -> str | None:
     return "\n".join(lines)
 
 
+#: 中空那一行的缺省里，原件「提到了却没说写法」也照没写补的那几样：名字 → 原件说了写法的样子（2026-10-27 比对组组8）。
+#: 结构胶：图纸技术要求「附框与玻璃间…外侧注双组分硅酮结构胶」是粘附框用的、没说颜色，中空那一行模型没写；程序原先看见
+#: 原件里有「结构胶」三个字就当写了、不补，员工写的是「黑色结构胶」——规则 38 本来就说「结构胶只写了牌号、没写颜色的写
+#: 「黑色结构胶」」。原件写了颜色的（「灰色结构胶」）照旧算写了、不补（模型漏抄了也不拿本厂缺省顶上）。
+#: 铝条不在这里：原件提到的「暖边」本身就是写法
+_SAID_HOW = {"结构胶": re.compile(r"(?:(?:黑|灰|白|银灰)色|透明)[^，,。；;\n]{0,6}?(?:结构胶|硅酮|密封胶)"
+                                 r"|(?:结构胶|硅酮|密封胶)[^，,。；;\n]{0,3}?(?:(?:黑|灰|白)色|透明)")}
+
+
+def _bare_in_source(name: str, params: dict, requirements: str, source_text: str) -> bool:
+    """这一样加工要求里没写、原件提到了却没说写法（`_SAID_HOW`）：照没写处理、按本厂写法补。"""
+    how = _SAID_HOW.get(str(name or "").strip())
+    if how is None or _present(params, requirements):
+        return False
+    return not how.search(str(source_text or ""))
+
+
 def _bare_placeholder(requirements: str, name: str) -> bool:
     """「中空：」那一行里有一格只写了工序名本身（「铝条」「结构胶」）：规则里那个空没换成字，等于没写写法。"""
     lines = str(requirements or "").splitlines()
@@ -490,7 +507,8 @@ def apply(rules, requirements: str, source_text: str, items, layout_key: str) ->
                 continue
         # `even_if_present`（2026-10-19 比对组组5，用户拍板「出现异形才提示」）：问人的那一种原件写了磨边也照问——
         # 条件（提到「异形」）成立时这一道工序的写法要人定，原件那一句只当预填的参考。1.0.0 不认这个参数，照旧只在没写时问
-        if _present(params, out.requirements, source_text) and params.get("even_if_present") is not True:
+        if (_present(params, out.requirements, source_text) and params.get("even_if_present") is not True
+                and not (insulating and _bare_in_source(name, params, out.requirements, source_text))):
             continue
         if _negated(params.get("name"), out.requirements, source_text):
             continue                    # 原件明说不做这一道，等于写了

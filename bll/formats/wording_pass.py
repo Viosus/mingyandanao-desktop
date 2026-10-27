@@ -68,7 +68,10 @@ _REQ_WORDS = ("磨", "钢化", "均质", "中空", "夹胶", "夹层", "胶", "�
               "3C", "3c", "CCC", "代码",
               # 飞边、涂黑（2026-10-23 比对组组7：下料单备注「右侧竖向单边飞 / 边加涂黑（精磨 / 边）」抄出来折成三行，
               # 「单边飞」那一行原先一个关键词都没有、没摘进去）
-              "飞", "涂黑")
+              "飞", "涂黑",
+              # 膜系与副框（2026-10-27 比对组组8：料单表尾「双层超白LOWE，用南玻SUOWE-1,高透80」、聊天里「这副框到时候
+              # 我给你快递过去」「超白片是室内片」一个关键词都没有，膜系那一行写成光秃秃的号、粘附框由客户提供那半句没写）
+              "LOWE", "LOW-E", "Low-E", "low-e", "LowE", "L0W", "单银", "双银", "副框", "室内", "室外")
 _REQ_LINE_RE = re.compile(r"^\s*(?:\d{1,2}\s*[、.．,，]|[（(]?\d{1,2}[)）])")
 
 #: 原件提到异形的说法（用户拍板 10：出现异形才提示磨边）
@@ -128,6 +131,10 @@ _NEGATE_BEFORE = "不无免非没"
 #: 原件里像地址、像送货说法的行也要摘给模型（2026-10-19 组5：聊天里那一行「山东省烟台市福山区长江路244号」
 #: 一个关键词都没有，没摘进去，送货地点就没写）
 _ADDRESS_RE = re.compile(r"[省市区县镇乡].{0,14}(?:路|街|道|巷|号|园|开发区|工厂|厂)|送(?:货|到|至)|运(?:至|到|送)|交货地点|收货")
+#: 加工要求那一步摘句时先收的几种行（`_excerpt` 的 `extra_re`）：地址与送货说法、膜面在第几面、副框 / 附框、哪一片在室内。
+#: 它们常在原文末尾（聊天截图抄出来的字接在图纸几百行文字后面），按关键词挑的行一多就在封顶之前被挤掉；
+#: 聊天里一句话还常被折成两行（「肯定是第2面 / 和第4面从外边查」），后一行只有面号——2026-10-27 比对组组8
+_REQ_EXTRA_RE = re.compile(rf"(?:{_ADDRESS_RE.pattern})|第\s*[一二三四五六七八九十\d]+\s*面|副框|附框|室内片|室外片")
 
 
 def _delivery_checks():
@@ -737,6 +744,11 @@ def _dedupe_items(line: str) -> str:
     return m.group(1) + "，".join(kept) + m.group(3)
 
 
+#: 膜系那一行的「膜玻客户提供」这一截，与原件里说了膜玻（镀膜玻璃）谁提供的样子
+_SUPPLIED_FILM_GLASS_RE = re.compile(r"膜玻[^；;，,。\n]{0,6}?提供[；;。]?")
+_FILM_GLASS_SAID_RE = re.compile(r"膜玻|镀膜(?:玻璃|片|原片)[^，,。；;\n]{0,8}?提供|(?:提供|自带)[^，,。；;\n]{0,6}?镀膜(?:玻璃|片)")
+
+
 def _vet_line(line: str, source: str, faces: set[str]) -> tuple[str, str]:
     """一行里没依据的那几截拿掉。回 (改完的行, 说给人听的那句；空 = 没动)。"""
     notes: list[str] = []
@@ -759,6 +771,11 @@ def _vet_line(line: str, source: str, faces: set[str]) -> tuple[str, str]:
             if n not in faces:
                 text = text.replace(m.group(0), "")
                 notes.append(f"「{m.group(0)}」原件写的不是这一面")
+    if _SUPPLIED_FILM_GLASS_RE.search(text) and not _FILM_GLASS_SAID_RE.search(source):
+        # 规则 38「底单写了「膜玻我司提供」这类的写「膜玻客户提供」」：原件一个字没提膜玻谁提供的不写（2026-10-27 比对组组8：
+        # 聊天里客户说「这副框到时候我给你快递过去」，模型写成了「膜玻客户提供」）
+        text = _SUPPLIED_FILM_GLASS_RE.sub("", text)
+        notes.append("「膜玻谁提供」原件里没写")
     for m in list(_DEPTH_RE.finditer(text)):
         if not re.search(r"胶深\s*[:：]?\s*" + re.escape(m.group(1)), source):
             text = text.replace(m.group(0), "")
@@ -868,7 +885,7 @@ def run(obj: dict, *, source_text: str, pdf=None, rule_pages, facts, program_rul
                                          for r in obj.get("items") or [] if isinstance(r, dict) and r.get("product_config")))
         # 扫描件：摘给模型的是第一遍抄回的说明段（加工要求原句本来就整段摆在上面，不再摘一遍）
         beside = first_pass_text(obj, requirements=False) if blind else source
-        prompt = _req_prompt(current, _render(req_rules), _excerpt(beside, _REQ_WORDS, conf, _ADDRESS_RE),
+        prompt = _req_prompt(current, _render(req_rules), _excerpt(beside, _REQ_WORDS, conf, _REQ_EXTRA_RE),
                              configs, [c for c in _fixed_cores() if c], blind=blind)
         answer, err = _ask(prompt, cfg=llm_cfg, progress=progress, should_stop=should_stop)
         res.calls += 1

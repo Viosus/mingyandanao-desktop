@@ -412,7 +412,8 @@ _CJK_RUN_RE = _re.compile(r"[一-鿿]+")
 _C_SUPER_RE = _re.compile(r"\d(?:MM|厘)?C(?![A-Z])")
 #: 一片玻璃上改了就是另一种玻璃的那几样（有没有要两边一样）
 _KEEP_MARKS = ("弯", "均质", "暖边", "铝", "结", "夹层", "夹胶")
-_LOWE_MARKS = ("LOW-E", "LOWE", "LOW E", "双银", "单银", "三银", "镀膜")
+#: 「L0W-E」：客户把字母 O 敲成了数字 0（2026-10-27 比对组组8 料单，员工合同照原样写「L0W-E」），一样是 Low-E
+_LOWE_MARKS = ("LOW-E", "LOWE", "LOW E", "L0W-E", "L0WE", "双银", "单银", "三银", "镀膜")
 
 
 def _norm_config(text: str) -> str:
@@ -733,8 +734,10 @@ def source_marks(config: str, context: str) -> tuple[str, list[str]]:
 #: 整个配置末尾说每一片颜色的「（全超白）」「全白玻」：每一片都是这个颜色（2026-10-23 比对组组7 下料单
 #: 「15+2.28PVB+15+16Ar+15+2.28PVB+15（全超白）」，员工每一片写「15mm超白钢化」）
 _ALL_COLOR_RE = _re.compile(r"\s*[(（]?\s*全\s*(超白|白玻|普白|白)\s*[)）]?\s*$")
-#: 玻璃那一片开头的厚度：数字 + 可有可无的单位。后面紧跟字母的（「5G」「6C」这类各家自己的记法）不归程序改
-_GLASS_HEAD_RE = _re.compile(r"^(\s*)(\d+(?:\.\d+)?)\s*(mm|MM|㎜|毫米|厘)?(?=$|[^A-Za-z]|[Ll][Oo][Ww])")
+#: 玻璃那一片开头的厚度：数字 + 可有可无的单位。后面紧跟字母的（「5G」「6C」这类各家自己的记法）不归程序改。
+#: 数字后面不许还是数字（`(?![\d.])`）：原先「12L0W-E」（字母 O 敲成了 0）认不出 Low-E，正则退一位、把「1」当厚度、
+#: 「2L0W-E」当剩下的，印成「1mm2L0W-E」（2026-10-27 比对组组8）
+_GLASS_HEAD_RE = _re.compile(r"^(\s*)(\d+(?:\.\d+)?)(?![\d.])\s*(mm|MM|㎜|毫米|厘)?(?=$|[^A-Za-z]|[Ll][Oo0][Ww])")
 _SPACER_PART_RE = _re.compile(r"^\s*\d+(?:\.\d+)?\s*(?:Ar|AR|ar|A)(?![A-Za-z])|暖边|铝条|间隔条|铝框")
 _GLASS_COLOR_RE = _re.compile(r"超白|白玻|普白|浮法白|茶|灰|蓝|绿|欧|金|黑|C(?![A-Za-z])")
 #: 原件（配置或说明）明说是普白的：本厂缺省的玻璃颜色（「超白」）不补——补了就和原件对着干，不是查缺补漏
@@ -753,7 +756,7 @@ _FILM_COLOR_SAID_RE = _re.compile(
 #: 〈厚〉〈颜色〉〈膜系〉〈钢化程度〉，挪到钢化程度前面（2026-10-23 比对组烟台国晶真跑：模型写成「…半钢化双银Low-E」、
 #: 「…弯半钢化无银Low-e」，用户拍板「程序拦两样写错的」）。只挪紧挨着的那一截，括号里的「钢化(双银…Low-E)」不动
 _TEMPER_TOKEN_RE = _re.compile(r"弯?半?钢化|弯钢|半钢")
-_COATING_TOKEN_RE = _re.compile(r"(?:双银|单银|三银|无银)?\s*[Ll][Oo][Ww]\s*-?\s*[Ee]|双银|单银|三银|无银|镀膜")
+_COATING_TOKEN_RE = _re.compile(r"(?:双银|单银|三银|无银)?\s*[Ll][Oo0][Ww]\s*-?\s*[Ee]|双银|单银|三银|无银|镀膜")
 
 
 def _coating_before_temper(layer: str) -> str:
@@ -799,6 +802,89 @@ def _seps_top(text: str) -> list[str]:
 
 #: 整个配置末尾「〈钢化程度〉〈夹胶 / 中空〉」这种品种字样（「12钢化夹胶中空」）：钢化程度说的是每一片，品种字样不另成一项
 _CATEGORY_TAIL_RE = _re.compile(r"(弯?半?钢化)((?:(?:夹胶|夹层)(?:中空)?|夹中空|中空)(?:玻璃)?)\s*$")
+
+
+#: 配置后面另起一截说整块玻璃的品种（2026-10-27 比对组组8 料单「规格型号」那一格：
+#: 「12+12Ar+12L0W-E+12Ar+12L0W-E(暖边)\n三玻两腔中空钢化超白玻璃」，员工写「12mm超白L0W-E钢化+12Ar暖边(结)+…+12mm超白钢化」）：
+#: 里面的钢化程度与颜色说的是每一片，写进每一片；品种字样本身不进产品名称。**只认这几个字拼成的一截**——里面有别的字
+#: （均质、Low-E、弯…）就整截不动、交给规则与模型的改写；还得是另起一截（前面有空白 / 换行）或「三玻两腔」这种开头，
+#: 紧贴在最后一片后面的「12钢化中空」归 `_CATEGORY_TAIL_RE` 那一份
+_DESC_TAIL_RE = _re.compile(r"(\s*)((?:[单双三四]玻)?(?:[单一双两二三]腔)?(?:中空|夹胶|夹层|半?钢化|超白|白玻|普白)+玻璃)\s*$")
+#: 最后一片后面括着的「(暖边)」（同一份料单）：说的是中空层用暖边，不是最后那一片的工艺——写进每一个中空层
+_WARM_TAIL_RE = _re.compile(r"\s*[(（]\s*暖边\s*[)）]\s*$")
+
+
+def _desc_tail(text: str) -> tuple[str, str, str]:
+    """拆出配置后面那截品种字样（`_DESC_TAIL_RE`）：回 (去掉之后的配置, 钢化程度, 颜色)；没有回 (原样, "", "")。"""
+    m = _DESC_TAIL_RE.search(text)
+    if not m or m.start(2) == 0:
+        return text, "", ""
+    tail = m.group(2)
+    if not (m.group(1) or _re.match(r"[单双三四]玻", tail)):
+        return text, "", ""
+    head = text[:m.start()]
+    if len(_split_top(head)) < 2:
+        return text, "", ""            # 只有一片的「15mm超白钢化玻璃」不归这里
+    temper = "半钢化" if "半钢" in tail else ("钢化" if "钢化" in tail else "")
+    color = "超白" if "超白" in tail else ("白玻" if ("白玻" in tail or "普白" in tail) else "")
+    return head.rstrip(), temper, color
+
+
+def _warm_tail(text: str) -> tuple[str, bool]:
+    """最后一片后面括着「(暖边)」、而配置里有中空层：拿掉它，回 (去掉之后的配置, True)；不是这样回 (原样, False)。"""
+    m = _WARM_TAIL_RE.search(text)
+    if not m:
+        return text, False
+    head = text[:m.start()]
+    parts = _split_top(head)
+    if len(parts) < 3 or not _GLASS_HEAD_RE.match(parts[-1]) or not any(_SPACER_HEAD_RE.match(p) for p in parts):
+        return text, False
+    return head, True
+
+
+#: 膜面那一句里的面号（「膜面在室外看第二面和第四面」）
+_FACE_NO = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8}
+_FACE_IN_LINE_RE = _re.compile(r"第\s*([一二三四五六七八]|\d)\s*面")
+
+
+def faces_from_outside(requirements: str) -> list[int]:
+    """加工要求「膜面」那一行写明了从室外数第几面（「膜面在室外看第二面和第四面」）：回那几个面号；没写、或写的是
+    「每个单片的外视第2面」（多层 Low-E 的缺省写法，说的是每一片自己的面、不是整块从外往里数）回空列表。"""
+    for line in str(requirements or "").splitlines():
+        if "膜面" not in line or "室外" not in line:
+            continue
+        if "单片" in line or "每片" in line or "每一片" in line:
+            return []
+        got = sorted({_FACE_NO.get(x) or int(x) for x in _FACE_IN_LINE_RE.findall(line.split("膜面", 1)[1])})
+        return [f for f in got if f > 0]
+    return []
+
+
+def orient_by_faces(config: str, faces) -> tuple[str, bool]:
+    """产品名称从室外往室内写（2026-10-27 用户拍板「程序按膜面倒」，比对组组8：料单写「12+12Ar+12L0W-E+12Ar+12L0W-E」，
+    聊天说膜面在室外看第 2、4 面、超白片是室内片，员工写成镀膜片在前）。
+
+    **只在一种情形动**：膜面写明了从室外数的面号（`faces_from_outside`）、镀膜片照原件的先后对不上这几个面、整串倒过来
+    正好对上——第 N 面在从外往里数的第 (N+1)//2 片上。对得上、倒过来也对不上、认不出哪几片是玻璃、一片镀膜都没有的，一律照原样。
+    数字、每一片写了什么一个字不动，只换先后。回 (配置, 倒没倒)。"""
+    text = str(config or "")
+    want = {(int(f) + 1) // 2 for f in faces or [] if int(f) > 0}
+    if not want or not text:
+        return text, False
+    parts, seps = _split_top(text), _seps_top(text)
+    panes = [i for i, p in enumerate(parts) if _GLASS_HEAD_RE.match(p) and not _is_film(p)]
+    n = len(panes)
+    coated = {k + 1 for k, i in enumerate(panes) if _COATING_TOKEN_RE.search(parts[i])}
+    if n < 2 or not coated or max(want) > n or len(coated) != len(want) or coated == want:
+        return text, False
+    if {n + 1 - c for c in coated} != want:
+        return text, False
+    parts = [p.strip() for p in reversed(parts)]
+    seps = list(reversed(seps))
+    joined = parts[0]
+    for sep, part in zip(seps, parts[1:]):
+        joined += sep + part
+    return joined, True
 
 
 def category_temper(config: str) -> str:
@@ -847,6 +933,12 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
     if m and m.start() > 0:
         all_color = "超白" if m.group(1) == "超白" else "白玻"
         text = text[:m.start()].rstrip()
+    # 另起一截的品种字样（「…(暖边)\n三玻两腔中空钢化超白玻璃」，2026-10-27 比对组组8）：钢化程度、颜色写进每一片，字样拿掉
+    text, desc_temper, desc_color = _desc_tail(text)
+    pane_temper = pane_temper or desc_temper
+    all_color = all_color or desc_color
+    # 最后一片后面的「(暖边)」写进每一个中空层（同一份料单，员工写「12Ar暖边(结)」两层都有）
+    text, warm_all = _warm_tail(text)
     # 末尾「钢化夹胶中空」这种品种字样：钢化程度写进没写的每一片，品种字样拿掉（2026-10-24 订单组1，员工三片都写钢化）
     cat = category_temper(text)
     if cat:
@@ -870,6 +962,11 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
         # 一片没写，比不改还难看。这种交给规则与模型的改写（`apply_config_names` 那道闸照旧）
         return layer_text(str(config or "").strip()), []
     out = list(parts)
+    if warm_all:
+        for i, (p, kind) in enumerate(zip(parts, kinds)):
+            head = _SPACER_HEAD_RE.match(p) if kind == "spacer" else None
+            if head and not any(w in p for w in ("暖边", "铝", "间隔条")):
+                out[i] = p[:head.end()] + "暖边" + p[head.end():]
     said = f"{context}\n{config}"
     # 本厂缺省的玻璃颜色只在「一片都没写颜色」时补：有一片写了（含末尾「（全超白）」「双白玻」这种一次说几片的）就一片都不补，
     # 原件说明里明说普白的也不补（`_PLAIN_GLASS_SAID_RE`）——那不是缺，是写了

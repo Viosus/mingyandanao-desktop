@@ -7,6 +7,9 @@
 
 算法照哈尔滨华腾那一单（订单 549）员工的合同对过：编号写「粘附框；BL-xx」的 8 种片 Σ 2×(高+宽)×片数 = 330.936 米，
 员工写 330.928 米；另外两种没标的产品员工没算。
+
+**2026-10-27 起粘哪几条边要原文写明才算**（比对组组8：图纸上副框只粘一条宽边，按周长算多出 9 倍；用户拍板「写明了才算，
+没写问人」，`tests/test_compare_group8.py`）。这里按周长算的几条都给了 `edges="perimeter"`（= 原文写了「四周」）。
 """
 from __future__ import annotations
 
@@ -39,7 +42,7 @@ def test_only_the_marked_pieces_count_when_some_are_marked() -> None:
     items = _items(HARBIN)
     extras = [_frame_row(name="粘附框", unit="延米", unit_price=30)]
     out = FormResult()
-    ai_form._ensure_frame_extras(out, items, extras, "")                # noqa: SLF001
+    ai_form._ensure_frame_extras(out, items, extras, "", edges="perimeter")      # noqa: SLF001
     assert extras[0]["qty"] == 330.936, "员工那份写 330.928 米"
     assert any("标了副框的 8 种玻璃" in f for f in out.flags)
     price_fill.fill_items(items, extras)
@@ -50,7 +53,7 @@ def test_all_pieces_count_when_none_is_marked() -> None:
     items = _items([("N-BL-06", 5719, 1784, 1), ("B-BL-20", 5719, 1897, 7)])
     extras = [_frame_row()]
     out = FormResult()
-    ai_form._ensure_frame_extras(out, items, extras, "")                # noqa: SLF001
+    ai_form._ensure_frame_extras(out, items, extras, "", edges="perimeter")      # noqa: SLF001
     assert extras[0]["qty"] == round((2 * (5719 + 1784) * 1 + 2 * (5719 + 1897) * 7) / 1000, 3)
     assert any("全部 2 种玻璃" in f for f in out.flags), "用户拍板：没标就按全部玻璃算"
 
@@ -58,8 +61,13 @@ def test_all_pieces_count_when_none_is_marked() -> None:
 def test_a_frame_price_in_the_source_adds_the_row_the_model_missed() -> None:
     items = _items([("a", 1000, 500, 2)])
     extras: list = []
-    ai_form._ensure_frame_extras(FormResult(), items, extras, "单价490元/㎡，副框45元/米，含税含运")   # noqa: SLF001
+    ai_form._ensure_frame_extras(FormResult(), items, extras, "单价490元/㎡，副框45元/米，含税含运",   # noqa: SLF001
+                                 edges="perimeter")
     assert extras == [{"name": "副框", "qty": 6.0, "unit": "米", "unit_price": 45.0, "amount": None}]
+    extras = []
+    out = FormResult()
+    ai_form._ensure_frame_extras(out, items, extras, "单价490元/㎡，副框45元/米")     # noqa: SLF001
+    assert extras[0]["qty"] is None and out.frame_ask is not None, "没写粘哪几条边：补这一行、米数问人"
     extras = []
     ai_form._ensure_frame_extras(FormResult(), items, extras, "单价490元/㎡")                          # noqa: SLF001
     assert extras == [], "原文没按米报副框的价：不补"
@@ -79,7 +87,8 @@ def test_what_the_source_already_says_is_left_alone(row) -> None:
 def test_a_piece_without_size_leaves_the_meters_empty_and_says_so() -> None:
     extras = [_frame_row()]
     out = FormResult()
-    ai_form._ensure_frame_extras(out, _items([("a", 1000, None, 2), ("b", 1000, 500, 1)]), extras, "")   # noqa: SLF001
+    ai_form._ensure_frame_extras(out, _items([("a", 1000, None, 2), ("b", 1000, 500, 1)]), extras, "",   # noqa: SLF001
+                                 edges="perimeter")
     assert extras[0]["qty"] is None
     assert any("米数没算" in f and "1 种缺高、宽或片数" in f for f in out.flags)
 
@@ -90,7 +99,7 @@ def test_build_fills_meters_amount_and_total() -> None:
                       "qty": 2, "unit_price": 100}],
            "extras": [{"name": "副框", "unit": "米", "unit_price": 45}]}
     out = FormResult()
-    ai_form._build(out, obj, "contract", [], needs_pickup=False)         # noqa: SLF001
+    ai_form._build(out, obj, "contract", [], needs_pickup=False, frame_edges="perimeter")   # noqa: SLF001
     extra = out.data["contract_extras"][0]
     assert extra["qty"] == 6.0 and extra["amount"] == 270.0
     assert out.data["total_amount"] == 370.0, "玻璃 100 + 副框 270"

@@ -21,10 +21,12 @@
   加起来多或少一分——员工的合同就是这样（比对组西安那一单：逐行加 12369.39、合计 12369.40）。
 - 附加计费行（粘附框按米、切边按个）：给了数量和单价、没写金额 → 数量 × 单价。
 - 副框 / 附框 / 粘附框按米收、原件没写多少米（2026-10-26 用户：「虽然有了副框的明细，但是依旧算不出来有多少米」）：
-  米数 = 带副框的那几片 2 ×（高 + 宽）× 片数 ÷ 1000，留 3 位（`frame_meters`）。哪几片带副框：编号里写着副框 / 附框 /
+  米数 = 带副框的那几片粘副框的那几条边 × 片数 ÷ 1000，留 3 位（`frame_meters`）。哪几片带副框：编号里写着副框 / 附框 /
   粘附框的、料单「副框加工图编号」那一列有图号的；**一片都没标就按全部玻璃算**（用户拍板「按全部玻璃算」）。
-  照哈尔滨华腾那一单员工的合同对过：编号写「粘附框；BL-xx」的 8 种片算出 330.936 米，员工写 330.928 米（差 8 毫米）。
-  有一片缺高、宽或片数就不算（算出来的会少一截，比空着糟）。调用方是 `ai_form._ensure_frame_extras`。
+  **粘哪几条边要原件写明**（「四周」「双宽」「单宽」…，2026-10-27 用户拍板「写明了才算，没写问人」）：华腾那一单员工按周长
+  （编号写「粘附框；BL-xx」的 8 种片算出 330.936 米，员工写 330.928 米），比对组组8 图纸上副框只粘顶上一条宽边、员工按
+  Σ宽 × 片数——两单两种粘法，没写就不替人挑。有一片缺高、宽或片数就不算（算出来的会少一截，比空着糟）。
+  调用方是 `ai_form._ensure_frame_extras`。
 - 四舍五入是「五入」（同 Excel 的 ROUND），不是 Python 的银行家舍入；算的时候走 Decimal（不带二进制尾差）。
 - 只有单价、没有尺寸也没有面积的行算不出，照旧空着；价档表（「4 米以内 370 元」）对不上是哪一片，不拿它算。
 
@@ -168,9 +170,16 @@ class Priced:
         return ["、".join(bits) + "（原件没写，程序算的）"] if bits else []
 
 
-def frame_meters(pieces: list[dict]) -> tuple[float | None, int]:
-    """这几片的周长合计（米）：Σ 2 ×（高 + 宽）× 片数 ÷ 1000，留 3 位。回 (米数, 缺尺寸或片数的片数)；
-    有一片缺就回 (None, 缺了几片)，一片都没有回 (None, 0)。"""
+#: 副框粘在哪几条边（2026-10-27 比对组组8：图三、图七上副框只粘顶上一条宽边，按周长算多出 9 倍）→ (几条宽, 几条高)
+FRAME_EDGES = {"perimeter": (2, 2), "w1": (1, 0), "w2": (2, 0), "h1": (0, 1), "h2": (0, 2)}
+#: 每一种边怎么说（给人看的那一截）
+FRAME_EDGES_ZH = {"perimeter": "周长", "w1": "一条宽", "w2": "两条宽", "h1": "一条高", "h2": "两条高"}
+
+
+def frame_meters(pieces: list[dict], edges: str = "perimeter") -> tuple[float | None, int]:
+    """这几片粘副框的那几条边加起来多少米：Σ（几条宽 × 宽 + 几条高 × 高）× 片数 ÷ 1000，留 3 位；`edges` 见
+    `FRAME_EDGES`，缺省周长。回 (米数, 缺尺寸或片数的片数)；有一片缺就回 (None, 缺了几片)，一片都没有回 (None, 0)。"""
+    n_w, n_h = FRAME_EDGES.get(edges, FRAME_EDGES["perimeter"])
     total = Decimal(0)
     missing = 0
     for it in pieces:
@@ -178,7 +187,7 @@ def frame_meters(pieces: list[dict]) -> tuple[float | None, int]:
         if h is None or w is None or q is None or h <= 0 or w <= 0 or q <= 0:
             missing += 1
             continue
-        total += 2 * (h + w) * q
+        total += (n_w * w + n_h * h) * q
     if missing or not pieces:
         return None, missing
     return _half_up(total / Decimal(1000), METER_PLACES), 0
