@@ -271,8 +271,11 @@ def test_ai_tool_and_page_share_one_code_path() -> None:
     """界面按钮与 AI 工具走同一个函数——两处各写一遍迟早口径分叉。"""
     tools_src = (ROOT / "bll" / "ai" / "tools.py").read_text(encoding="utf-8")
     page_src = (ROOT / "activity" / "check_activity.py").read_text(encoding="utf-8")
+    orc_src = (ROOT / "bll" / "check" / "orchestrate.py").read_text(encoding="utf-8")
     assert "from bll.check.from_db import run_check_from_db" in tools_src
-    assert "from bll.check.from_db import run_check_from_db" in page_src
+    # 2026-10-26 起页面经 orchestrate.run_check_now（网页版核对同一份）走到同一个函数
+    assert "orchestrate.run_check_now" in page_src
+    assert "from bll.check.from_db import run_check_from_db" in orc_src
 
 
 def test_check_page_still_has_a_way_to_start_a_check() -> None:

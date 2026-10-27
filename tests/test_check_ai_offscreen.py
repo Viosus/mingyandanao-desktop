@@ -279,13 +279,20 @@ def test_no_result_at_all_tells_the_dock_it_did_not_show(monkeypatch, tmp_path) 
 
 
 def test_worker_failure_sentences_carry_no_next_step() -> None:
-    """三种线程出错时交回来的那句只说结果（2026-09-28 铁律 12：不接「请重试 / 联系管理员」）。"""
+    """三种线程出错时交回来的那句只说结果（2026-09-28 铁律 12：不接「请重试 / 联系管理员」）。
+
+    2026-10-26 起那几句与活一起挪进 `bll/check/orchestrate`（网页版核对同一份），线程的 run 只转调它。"""
     import inspect
 
     from activity import check_activity as ca
+    from bll.check import orchestrate as orc
 
-    for cls in (ca._RunCheckWorker, ca._BoxCheckWorker, ca._AiCheckWorker):   # noqa: SLF001
-        src = inspect.getsource(cls.run)
-        assert "出错了" in src, cls
+    for cls, fn in ((ca._RunCheckWorker, orc.run_check_now),               # noqa: SLF001
+                    (ca._BoxCheckWorker, orc.run_boxes), (ca._AiCheckWorker, orc.run_boxes)):  # noqa: SLF001
+        assert fn.__name__ in inspect.getsource(cls.run), cls
+    for said in (orc.READ_FAILED, orc.CHECK_FAILED, orc.RUN_FAILED):
+        assert "出错了" in said, said
+    for src in (inspect.getsource(orc.run_boxes), inspect.getsource(orc.run_check_now),
+                orc.READ_FAILED, orc.CHECK_FAILED, orc.RUN_FAILED):
         for tail in ("请重试", "联系管理员", "稍后"):
-            assert tail not in src, (cls, tail)
+            assert tail not in src, tail

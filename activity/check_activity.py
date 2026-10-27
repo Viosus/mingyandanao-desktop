@@ -101,6 +101,7 @@ from PySide6.QtWidgets import (
 
 from activity._base import PageActivity
 from bll import errtext
+from bll.check import orchestrate
 from bll.widgets.theme import T
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
 from ui.widgets.busy_spinner import BusyHintRow
@@ -130,46 +131,28 @@ from ui.widgets.tips import data_tip, item_data_tip
 #: **仍然是 QTableWidget 不是 QListWidget**：右键菜单（忽略 / 恢复 / 问 AI / 打开文件）、
 #: 多选、双击跳转这一整套都挂在 `install_row_menu(table…)` 上，换控件等于把它们全重写一遍，
 #: 而那几样都是真在用的功能。一列的表在外观上就是一段报告。
-_COLUMNS = ("核对报告",)
+_COLUMNS = (orchestrate.REPORT_COLUMN,)
 #: info 改叫「没核成」——它表示这一项**根本没查**（缺任务单、缺图纸、没得比），
 #: 原先叫「说明」，和真问题摆在同一张表里，运营分不出哪些是结论、哪些是没查成。
-_SEVERITY_ZH = {"error": "错误", "warning": "提醒", "info": "没核成"}
+_SEVERITY_ZH = orchestrate.SEVERITY_ZH
 #: 与接单页「导入资料」同一份（`activity/orders_activity._IMPORT_FILTER`）
 _IMPORT_FILTER = ("单据与图纸 (*.xls *.xlsx *.pdf *.docx *.dwg *.dxf *.png *.jpg *.jpeg *.bmp)"
                   ";;所有文件 (*.*)")
 #: 开页时摆几个框，也是最少留几个（用户说的「核对框1、核对框2」；
 #: 少于两个就没有「框对框」这回事了）
-_MIN_BOXES = 2
+_MIN_BOXES = orchestrate.MIN_BOXES
 #: 连续拖入合并成一次核对的等待毫秒数。不是业务限值，是「别跑三遍」的手感参数。
 #: 这一档给纯模块那趟（模型用不上时）；模块一趟只要一两秒，多等没意义。
-_DEBOUNCE_MS = 250
+_DEBOUNCE_MS = orchestrate.DEBOUNCE_MS
 #: 模型用得上时的那一档（2026-09-27 起拖进框缺省走 AI）。AI 一趟十几秒到一分钟，
 #: 人拖第二份文件慢半拍就白跑一趟；1.5 秒是「一批拖完了」的手感，同样不是业务限值。
-_AI_DEBOUNCE_MS = 1500
+_AI_DEBOUNCE_MS = orchestrate.AI_DEBOUNCE_MS
 
 
 def box_role_text(index: int) -> str:
-    """第 index 个核对框在比对里是什么角色（1 起数）。
-
-    2026-09-20 用户：「核对框 1 应该是正确的文件，核对框 2 才是需要核对的文件，
-    这个逻辑要和用户理清楚，可以在框里的描述里简短说一下。」
-
-    **说的是代码本来就在做的事**，不是新规矩：`cross_box._piece_diff` 里 `expected`
-    取前一个框、`actual` 与 `spot`（双击跳过去打开的那一份）取后一个框，
-    「框 1 当范本、错误记在框 2 上」2026-09-16 就落了代码——界面上却一个字没写。
-
-    第三个框起**不能只说「和范本比」**：`compare_boxes` 是**两两都比**的
-    （(1,2)、(1,3)、(2,3)…），通则是「编号小的那一框当范本」。说成只跟框 1 比，
-    是一句好听的假话。
-
-    2026-09-28 铁律 12：只回角色的**名字**（标题上「核对框 1 · 范本」那个词）。原先的整句
-    （「范本：放你确认没问题的那一份」等）挂在标题的悬停里，是说明，删了。
-    """
-    if index <= 1:
-        return "范本"
-    if index == 2:
-        return "被查"
-    return "也参与"
+    """第 index 个核对框在比对里是什么角色（1 起数）：范本 / 被查 / 也参与。
+    判据与留档在 `bll/check/orchestrate.box_role_text`（2026-10-26 挪过去，网页版核对框同一份）。"""
+    return orchestrate.box_role_text(index)
 
 #: 拖窗口时重排列宽的防抖毫秒数。手感参数，不是业务限值。
 #: （原先这里还有五列发现表的列宽口径 `_TABLE_W` / `_table_w()` 与 check_rules.yaml 的
@@ -189,29 +172,13 @@ class _RunCheckWorker(QThread):
         self._order_id = order_id
 
     def run(self) -> None:  # noqa: D102
-        try:
-            from bll.check.from_db import run_check_from_db
-            from bll.store import db
-
-            conn = db.connect()
-            try:
-                run_id, said = run_check_from_db(conn, self._order_id)
-            finally:
-                conn.close()
-            self.done.emit(run_id, said)
-        except OSError as e:
-            self.done.emit(None, f"打不开数据库：{errtext.said(e)}")
-        except Exception as e:  # noqa: BLE001 - 细节进日志，界面给人话
-            import sys
-
-            print(f"[check] 跑核对异常: {e!r}", file=sys.stderr, flush=True)
-            self.done.emit(None, "跑核对时出错了。")
+        # 连库、跑、出错时那一句（打不开数据库 / 跑核对时出错了）都在 orchestrate.run_check_now
+        run_id, said = orchestrate.run_check_now(self._order_id)
+        self.done.emit(run_id, said)
 
 
-def _job_sheets(rest) -> dict | None:
-    """一个框的那一份活里第三格：这一框里每份 Excel 勾了哪几张表（2026-10-21，`CheckDropBox.sheet_picks`）。
-    老写法只有 (框名, 路径) 两格的照全读。"""
-    return rest[0] if rest and isinstance(rest[0], dict) else None
+#: 一个框的那一份活里第三格：这一框里每份 Excel 勾了哪几张表（判据在 orchestrate.job_sheets）
+_job_sheets = orchestrate.job_sheets
 
 
 class _BoxCheckWorker(QThread):
@@ -236,72 +203,15 @@ class _BoxCheckWorker(QThread):
         # 2026-10-15 用户：界面上不说 AI 怎么干的活（铁律 12 延伸），那句与这一格一起删了。
 
     def run(self) -> None:  # noqa: D102
-        try:
-            from bll.check.from_files import read_box, run_box_check
-
-            boxes = [read_box(paths, label=label, sheets=_job_sheets(rest))
-                     for label, paths, *rest in self._jobs]
-            vocab, self.vocab_note = self._vocabulary()
-            report = run_box_check(boxes, vocab=vocab, key_column=self._key_column)
-            self._add_row_hints(report)
-            self.done.emit(boxes, report, "")
-        except Exception as e:  # noqa: BLE001 - 细节进日志，界面给人话
-            import sys
-
-            print(f"[check] 按框核对异常: {e!r}", file=sys.stderr, flush=True)
-            self.done.emit(None, None, "读这些文件时出错了。")
-
-    def _add_row_hints(self, report) -> None:
-        """把位置精确到行号（2026-09-16 用户「位置确实要精确到行号」）。
-
-        **在这里做而不是在 `bll/check/from_files.run_box_check` 里做**：跟装词表
-        同一个理由——那个模块有「按框核对一个字节都不写」的源码扫描测试，
-        而 `rowhint` 调的 `locate.py` 那一头是会连库的。行号算不出来不该让
-        整次核对崩掉，所以整段用 try 包住，细节只进日志（铁律 6）。
-        """
-        try:
-            from bll.check.rowhint import annotate, say
-            from bll.config import load_check_rules
-
-            self.row_note = say(annotate(getattr(report, "findings", None) or [],
-                                         cfg=load_check_rules() or {}))
-        except Exception as e:      # noqa: BLE001 - 补不上行号就不补，核对结果照出
-            import sys
-
-            print(f"[check] 补行号失败: {e!r}", file=sys.stderr, flush=True)
+        # 读框、装词表、跑、补行号、出错时那一句都在 orchestrate.run_boxes（网页版核对同一份）
+        got = orchestrate.run_boxes(self._jobs, use_ai=False, key_column=self._key_column)
+        self.vocab_note, self.row_note = got.vocab_note, got.row_note
+        self.done.emit(got.boxes if got.report is not None else None, got.report, got.error)
 
     @staticmethod
     def _vocabulary():
-        """语义词表（同义 + 上下位），从词典页那张 `normalize_dict` 装。
-
-        **在这里装而不是在 `bll/check/from_files.py` 里装**：那个模块有
-        「按框核对一个字节都不写」的源码扫描测试，连 `db.connect` 这个字样都不许出现。
-        装不上就退回纯字面比对——词表读不到不该让整次核对崩掉（铁律 6）。
-        """
-        from bll.check.semantics import Vocabulary
-
-        conn = None
-        try:
-            from bll.store import db
-
-            conn = db.connect()
-            return Vocabulary.from_db(conn), ""
-        except Exception as exc:    # noqa: BLE001 - 词表是锦上添花，读不到就比字面
-            import sys
-
-            print(f"[check] 语义词表读不到，本次按字面比: {exc!r}",
-                  file=sys.stderr, flush=True)
-            # **要说出来**（2026-09-15，erpf-21 离屏复现）：没登录时 db.connect() 抛 DbUnavailable，
-            # 原先这里静默退回空词表按字面比，而空词表下 semantics._plain 会对每个不相等的格说
-            # 「词典里也查不到这两个词的关系」——词典根本没打开却宣称查过。
-            # 2026-10-15：只说没用上与原因（子步骤没做成的事实），「文字只按字面比」那半句解释删了
-            return Vocabulary(), f"这一次没用上知识库「归一词典」：{errtext.said(exc)}"
-        finally:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:   # noqa: BLE001 - 关不掉也不该让核对崩
-                    pass
+        """语义词表（同义 + 上下位）与没装上时的那一句。判据与留档在 `orchestrate.vocabulary`。"""
+        return orchestrate.vocabulary()
 
 
 class _AiCheckWorker(QThread):
@@ -321,31 +231,16 @@ class _AiCheckWorker(QThread):
         self.vocab_note = ""
 
     def run(self) -> None:  # noqa: D102
-        try:
-            from bll.check.ai_review import run_ai_check
-            from bll.check.from_files import read_box
+        # `should_stop` 接的是 QThread 自己的中断旗：框里的文件在 AI 看的时候又变了，
+        # 页面 `requestInterruption()`，模型那一头流式收到下一片就停。停下来的那一趟页面不摆，等重跑。
+        # 读框、装词表、只读勾上的工作表、出错时那一句都在 orchestrate.run_boxes（网页版核对同一份）
+        from types import SimpleNamespace
 
-            from bll.formats import sheet_pick
-
-            boxes = [read_box(paths, label=label, sheets=_job_sheets(rest))
-                     for label, paths, *rest in self._jobs]
-            vocab, self.vocab_note = _BoxCheckWorker._vocabulary()   # noqa: SLF001 - 同页共用
-            # `should_stop` 接的是 QThread 自己的中断旗：框里的文件在 AI 看的时候又变了，
-            # 页面 `requestInterruption()`，模型那一头流式收到下一片就停（`ai_review.understand`
-            # 一路透传到 `llm_client.chat`）。停下来的那一趟页面不摆，等重跑。
-            # AI 看文件时还要再读一遍表（摊成文字给模型），照样只读框里勾上的那几张（2026-10-21）
-            picks: dict = {}
-            for _label, _paths, *rest in self._jobs:
-                picks.update(_job_sheets(rest) or {})
-            with sheet_pick.only(picks):
-                result = run_ai_check(boxes, vocab=vocab, key_column=self._key_column,
-                                      should_stop=self.isInterruptionRequested)
-            self.done.emit(boxes, result, "")
-        except Exception as e:  # noqa: BLE001 - 细节进日志，界面给人话
-            import sys
-
-            print(f"[check] AI 核对异常: {e!r}", file=sys.stderr, flush=True)
-            self.done.emit(None, None, "核对时出错了。")
+        got = orchestrate.run_boxes(self._jobs, use_ai=True, key_column=self._key_column,
+                                    should_stop=self.isInterruptionRequested)
+        self.vocab_note = got.vocab_note
+        result = SimpleNamespace(report=got.report) if got.report is not None else None
+        self.done.emit(got.boxes if result is not None else None, result, got.error)
 
 
 def _file_size(conn, row: dict) -> int:
@@ -827,13 +722,13 @@ class CheckActivity(PageActivity):
         if not jobs:
             self._showing_boxes = False
             self._clear_report_state()
-            self._hint.setText("核对框都是空的。")
+            self._hint.setText(orchestrate.EMPTY_BOXES)
             self.refresh()
             # 返回的这句浮层也会原样摆出来（`eye_dock._on_run_check`），所以同提示条一个口径
-            return "核对框都是空的。"
+            return orchestrate.EMPTY_BOXES
         if self._box_worker is not None:
             self._box_rerun_pending = True     # 上一次还在跑，跑完再补一次，不丢这次改动
-            return "上一次按框核对还在跑，等它跑完会自动再对一遍。"
+            return orchestrate.STILL_RUNNING
         # **模型用得上就走 AI，用不上才是纯模块**（2026-09-27 用户拍板「只要能有 ai 参与就默认
         # 用 ai 而非模块，模块只是辅助 ai」）。判据只此一处：`bll/ai/availability.llm_available`。
         from bll.ai import availability     # 调用时取，conftest 钉的是模块属性
@@ -843,7 +738,7 @@ class CheckActivity(PageActivity):
         # 2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——原先两句是
         # 「已开始核对：AI 先看这几份文件，数字由模块算，比完会在下面列出结果。」与
         # 「已开始按核对框比对（这一次没用 AI：…），比完…」，走不走 AI、「比完会在下面」都删了
-        return "已开始核对。"
+        return orchestrate.STARTED
 
     def _start_box_worker(self, jobs: list, *, use_ai: bool) -> None:
         """起那唯一一条按框核对线程。`use_ai` 定起哪一种；两种都落在 `_box_worker` 这一个槽位，
@@ -857,7 +752,7 @@ class CheckActivity(PageActivity):
         self._box_worker_stale = False
         # 进度两种线程说同一句中性的话（2026-10-15：原先 AI 那种写「AI 正在看这些文件……」，
         # 界面上不说 AI 怎么干的活；两句不一样也等于在说走没走 AI）
-        self._hint.setText("正在读这些文件并逐项比对……")
+        self._hint.setText(orchestrate.PROGRESS)
         if use_ai:
             worker = _AiCheckWorker(jobs, self, key_column=self._key_column)
             worker.done.connect(self._on_ai_checked)
@@ -943,9 +838,7 @@ class CheckActivity(PageActivity):
         自动模式会补跑（`_clear_box_worker` 兑现），手动模式（框被浮层借走）不补；
         说「马上再对一遍」而不对，就是本仓最不想再有的假话。
         手动模式原先还接一句「改好之后再点一次「核对」」，是下一步，2026-09-28 删了（铁律 12）。"""
-        if getattr(self, "_auto_box_check", True):
-            return "框里的文件在核对的时候变了，这一趟作废，马上按现在框里的文件再对一遍。"
-        return "框里的文件在核对的时候变了，这一趟作废。"
+        return orchestrate.stale_note(getattr(self, "_auto_box_check", True))
 
     def _boxes_stop_reading(self, why: str) -> None:
         """一趟没出结果（出错 / 作废）时把框从「正在读…」放下来（2026-09-27 复核实跑逮到：
@@ -953,23 +846,22 @@ class CheckActivity(PageActivity):
         for widget in self._boxes:
             paths = widget.paths()
             if paths:
-                widget.set_result(f"{len(paths)} 份文件，{why}", [(p, "") for p in paths])
+                widget.set_result(orchestrate.box_files_said(len(paths), why), [(p, "") for p in paths])
 
     def _on_box_checked(self, boxes, report, error: str) -> None:
         if self._box_worker_stale:
             # 手动模式下模块那种也会被标作废（`_schedule_check`）；AI 那种在 `_on_ai_checked` 里先拦
-            self._boxes_stop_reading("还没核")
+            self._boxes_stop_reading(orchestrate.BOX_STALE)
             self._say_run_result(self._stale_note())
             self.box_check_shown.emit(False)
             return
         if report is None:
-            self._boxes_stop_reading("这一次没核成")
-            self._say_run_result(error or "按框核对没有出结果。")
+            self._boxes_stop_reading(orchestrate.BOX_NOT_DONE)
+            self._say_run_result(error or orchestrate.NO_RESULT)
             self.box_check_shown.emit(False)
             return
         from bll.check.from_files import describe_boxes
 
-        filled = [b for b in boxes if b.files]
         for widget in self._boxes:
             box = next((b for b in boxes if b.label == widget.title()), None)
             if box is None:
@@ -989,12 +881,12 @@ class CheckActivity(PageActivity):
         self._report_rules = list(report.checked_rules)
         self._report_tallies = list(getattr(report, "tallies", []) or [])
         self._report_scope = describe_boxes(boxes)
-        self._report_heading = "核对报告 · 按框核对"
+        self._report_heading = orchestrate.BOX_HEADING
         self._show_findings([f.model_dump() for f in report.findings])
         # 右上角只说「这是谁跑的」，**结论归结论区一处说**（2026-09-14）：
         # 原先这里写「通过」、正下方写「6 处提醒」，同屏打架，而「通过」只表示没有 error
-        self._summary.setText(f"按框核对 · {len(filled)} 个框")
-        data_tip(self._summary, "这一次用的是：" + describe_boxes(boxes))
+        self._summary.setText(orchestrate.summary_line(boxes))
+        data_tip(self._summary, orchestrate.SCOPE_PREFIX + describe_boxes(boxes))
         # 2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——原先开头两句
         # 「这一次没用 AI（…），按模块核对。」「结果不写进数据库。」删了（后者是 09-28 留下的那个事实，
         # 这一轮按「提醒」一并删）。下面只说这一次读了哪几份（数据）与两个子步骤的结果：
@@ -1002,10 +894,7 @@ class CheckActivity(PageActivity):
         # 行号补得怎么样（有几条查不到行号是常态，但人得看得出「这一次到底有没有查」，铁律 3）
         vocab_note = str(getattr(self._box_worker, "vocab_note", "") or "")
         row_note = str(getattr(self._box_worker, "row_note", "") or "")
-        self._say_run_result(
-            f"这一次用的是：{describe_boxes(boxes)}"
-            + (f"　{row_note}" if row_note else "")
-            + (f"　{vocab_note}" if vocab_note else ""))
+        self._say_run_result(orchestrate.result_sentence(boxes, row_note, vocab_note))
         # 报告摆好了才说「跑完了」——放在最后一句，中途 return 的那几条路不会误报成功
         self.box_check_shown.emit(True)
 
@@ -1026,13 +915,13 @@ class CheckActivity(PageActivity):
             # 框里的文件在 AI 看的时候变了（`_schedule_check` 请它停的），这一趟看的已经不是
             # 现在这几份。作废、说一句（自动模式等 `_clear_box_worker` 按新的再对一遍，
             # 手动模式请人再点）——不摆过期的结果，也不静默丢掉。
-            self._boxes_stop_reading("还没核")
+            self._boxes_stop_reading(orchestrate.BOX_STALE)
             self._say_run_result(self._stale_note())
             self.box_check_shown.emit(False)
             return
         if result is None or getattr(result, "report", None) is None:
-            self._boxes_stop_reading("这一次没核成")
-            self._say_run_result(error or "按框核对没有出结果。")
+            self._boxes_stop_reading(orchestrate.BOX_NOT_DONE)
+            self._say_run_result(error or orchestrate.NO_RESULT)
             # 没出结果也要告诉浮层「这一次没成」，不然它一直等在「正在核对」上
             self.box_check_shown.emit(False)
             return
@@ -1396,10 +1285,10 @@ class CheckActivity(PageActivity):
         跑在工作线程里，所以这里只返回「已开始」，**不假装同步完成**（铁律 3）。
         """
         if getattr(self, "_closing", False):
-            return "程序正在退出，这一次没有重新核对。"
+            return orchestrate.RERUN_EXITING
         if self._run_worker is not None:
-            return "上一次核对还在跑。"
-        self._hint.setText("正在重新核对这一单……")
+            return orchestrate.RERUN_BUSY
+        self._hint.setText(orchestrate.RERUN_PROGRESS)
         self._busy.set_busy(True)
         self._run_worker = _RunCheckWorker(order_id, self)
         self._run_worker.done.connect(self._on_checked)
@@ -1407,7 +1296,7 @@ class CheckActivity(PageActivity):
         self._run_worker.finished.connect(self._run_worker.deleteLater)   # 同 _start_box_worker
         self._run_worker.start()
         # 这句会被 `_after_import` 接在导入汇总后面写上提示条，所以只说结果、不带下一步
-        return "已开始重新核对。"
+        return orchestrate.RERUN_STARTED
 
     def _clear_run_worker(self) -> None:
         self._run_worker = None
@@ -1483,7 +1372,7 @@ class CheckActivity(PageActivity):
         ctx = self.order_context()
         oid = ctx.get("order_id")
         if oid is None:
-            said = "没有当前单，没有导入。"
+            said = orchestrate.NO_ORDER_IMPORT
             self._hint.setText(said)
             return said
         paths = [str(p) for p in (paths or [])]
@@ -1507,19 +1396,15 @@ class CheckActivity(PageActivity):
         没跑成也走这里（`results=[]`、`said` 是中文原因）——结果从不静默丢掉；那时不重跑，
         也不说「只登记了档案」（什么都没登记上，那句就是假话）。返回最终那句话。
         """
-        from bll.sources.importer import landed_orders
-
         self._hint.setText(said)
         self.notify_stage_changed()
         if parsed_any:
-            # 只跑收到了单据的那一单，别把全库再跑一次；合同另落一单时跑的是它落到的那一单
-            landed = landed_orders(results or [])
-            target = order_id if order_id in landed else (landed[0] if landed else order_id)
-            said += " " + self.run_check(target)
+            # 只跑收到了单据的那一单，别把全库再跑一次；合同另落一单时跑的是它落到的那一单（orchestrate.rerun_target）
+            said += " " + self.run_check(orchestrate.rerun_target(order_id, results))
             self._hint.setText(said)
         elif results:
             # 结果的一部分，接在汇总后面说（原先另弹一条提示条，2026-09-28 起本页不再用它）
-            said = f"{said}　这批文件没有解析出可核对的内容，只登记了档案。".strip()
+            said = f"{said}{orchestrate.ONLY_REGISTERED}".strip()
             self._hint.setText(said)
         return said
 
@@ -1563,67 +1448,26 @@ class CheckActivity(PageActivity):
             self._hint.setText(f"打不开数据库：{errtext.said(exc)}")
             return
         try:
-            from bll.auth import limits   # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）：只看他看得见的单的核对
-
-            run = conn.execute(
-                "SELECT id, started_at, passed, summary, checked_rules_json,"
-                " inputs_json FROM check_runs WHERE 1 = 1" + limits.order_id_clause("order_id")
-                + " ORDER BY id DESC LIMIT 1"
-            ).fetchone()
-            if run is None:
-                # 库里一次核对记录都没有：清成空白（`_show_nothing`，与闲着进本页同一份）
-                self._show_nothing()
-                return
-            wanted = 1 if self._show_dismissed else 0
-            findings = conn.execute(
-                "SELECT id, file_id, severity, rule_id, where_text, message,"
-                " expected, actual"
-                " FROM check_findings WHERE check_run_id = ? AND dismissed = ?"
-                " ORDER BY CASE severity WHEN 'error' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END, id",
-                (run["id"], wanted),
-            ).fetchall()
-            n_dismissed = conn.execute(
-                "SELECT COUNT(*) FROM check_findings WHERE check_run_id = ?"
-                " AND dismissed = 1", (run["id"],)).fetchone()[0]
+            # 读最近一次、翻规则名与输入清单、那一句结果都在 orchestrate.latest_run（网页版同一份）；
+            # 只看标过「信息收集完全」的文件夹的账号只看他看得见的单的核对（2026-10-20）
+            got = orchestrate.latest_run(conn, show_dismissed=self._show_dismissed)
         finally:
             conn.close()
-
-        from bll.check.rules import rule_title
-
-        rules = json.loads(run["checked_rules_json"] or "[]")
-        # 汇总行也把规则名翻成中文列出来（第 9 条：不知道触发了什么规则）
-        names = "、".join(rule_title(r) for r in rules[:6])
-        more = f" 等 {len(rules)} 条" if len(rules) > 6 else ""
+        if not got.found:
+            # 库里一次核对记录都没有：清成空白（`_show_nothing`，与闲着进本页同一份）
+            self._show_nothing()
+            return
         # 右上角只说「什么时候、按什么跑的」；**结论归结论区一处说**（2026-09-14）
-        self._report_rules = list(rules)
-        # **按库里那一单核对没有计数**：`CheckTally` 不落库（共库上 erpf_app 没有
-        # ALTER 权限，给 check_runs 加列会让所有客户端连不上库）。报告第一节因此
-        # 只会说「跑完没报问题」——这是如实的，不许反推成「都对」。
+        self._report_rules = list(got.rules)
+        # **按库里那一单核对没有计数**：`CheckTally` 不落库，报告第一节只会说「跑完没报问题」——如实，不许反推成「都对」
         self._report_tallies = []
-        # 报告那一行自己接「比的是：」，这里不带「这一次用的是：」（2026-10-11 之前两边都带，
-        # 印出来是「比的是：这一次用的是：…」）
-        self._report_scope = self._describe_run_inputs(run) or ""
-        self._report_heading = f"核对报告 · 按库里这一单核对 · {run['started_at']}"
-        self._summary.setText(
-            f"{run['started_at']} · 按库里这一单核对 · 查了 {len(rules)} 条规则")
-        # tooltip 两段：查了什么规则（第 9 条那层）+ 拿什么单据跑的（输入清单）。
-        # **追加不替换**——规则名那半是先交付的功能。两段都是数据（铁律 12 的数据一类）。
-        tip = f"这一次查了：{names}{more}" if names else ""
-        tip_inputs = self._describe_run_inputs(run, prefix=True)
-        if tip_inputs:
-            tip = f"{tip}{chr(10)}{tip_inputs}" if tip else tip_inputs
-        data_tip(self._summary, tip)
-
-        self._show_findings([dict(f) for f in findings])
-        if self._show_dismissed:
-            self._say_run_result(f"已忽略的发现 {len(findings)} 条。" if findings
-                                 else "没有被忽略的发现。")
-        else:
-            base = run["summary"] or (f"共 {len(findings)} 条发现。" if findings
-                                      else "查过的规则都没挑出毛病。")
-            if n_dismissed:
-                base += f"　另有 {n_dismissed} 条已忽略。"
-            self._say_run_result(base)
+        self._report_scope = got.scope
+        self._report_heading = got.heading
+        self._summary.setText(got.summary)
+        # tooltip 两段：查了什么规则 + 拿什么单据跑的（输入清单）。两段都是数据（铁律 12 的数据一类）
+        data_tip(self._summary, got.tip)
+        self._show_findings(got.rows)
+        self._say_run_result(got.said)
 
     def _show_findings(self, rows: list[dict]) -> None:
         """把一批发现摆进表格，并在表上方出一段总结。
@@ -1639,8 +1483,7 @@ class CheckActivity(PageActivity):
         # 人会以为核对本身没问题，其实只是没人忽略过任何东西。
         # 2026-09-28 铁律 12：只留事实，后面那半句「点上面的「复制核对报告」图标」删了。
         if not rows:
-            self._say_run_result("没有被忽略的发现。" if self._show_dismissed
-                                 else "这一次没有发现问题。")
+            self._say_run_result(orchestrate.empty_said(self._show_dismissed))
         self._rows = rows
         self._severities = [str(row.get("severity") or "") for row in rows]
         self._rule_ids = [str(row.get("rule_id") or "") for row in rows]
@@ -1683,55 +1526,22 @@ class CheckActivity(PageActivity):
 
     def _fill_report_rows(self, rows: list[dict], lines: list) -> None:
         """把报告逐行塞进表格（`_show_findings` 在 `_rows_batch` 里调）。可见性不在这里定。"""
-        from bll.check.present import location_cells, where_tooltip
-        from bll.check.rules import rule_title
-
         self._table.setRowCount(len(lines))
         for r, ln in enumerate(lines):
             item = QTableWidgetItem(ln.text)
             idx = int(getattr(ln, "finding", -1))
             if 0 <= idx < len(rows):
                 row = rows[idx]
-                rid = str(row.get("rule_id") or "")
-                where = str(row.get("where_text", row.get("where", "")) or "")
-                src = str(row.get("source_ref", row.get("source_file", "")) or "")
-                item.setData(Qt.ItemDataRole.UserRole, rid)
-                # 缩写过的东西必须有地方看到全貌，否则就是把信息藏了（铁律 3）。
-                # 2026-09-25 详情条删掉之后，「应该是 / 实际是 / 在哪儿」三行也搬到这里
-                # ——与表里那两格同一份口径（`location_cells`）。这是**报告内容本身**
-                # （铁律 12 的数据一类）。打头那一行 2026-09-28 起只写规则的名字：原先写的是
-                # `rule_desc`（「这条规则查的是什么」的说明，2026-10-04 连同说明表一起删了），
-                # 那是说明，不是数据。
-                at_file, at = location_cells(
-                    where, source_file=src, severity=str(row.get("severity") or ""),
-                    at_hint=str(row.get("at_hint") or ""),
-                    at_where=str(row.get("at_where") or ""))
-                at_line = "　".join(x for x in (at_file, at) if x)
-                actual = str(row.get("actual") or "")
-                item_data_tip(item, "\n".join(x for x in (
-                    rule_title(rid),
-                    str(row.get("message") or ""),
-                    f"应该是：{row['expected']}" if row.get("expected") else "",
-                    f"实际是：{actual}" if actual and actual != "未提供" else "",
-                    f"在哪儿：{at_line}" if at_line else "",
-                    # 出处原文与完整路径是数据（两样都空时回空串，2026-10-04）
-                    where_tooltip(where, source_file=src),
-                ) if x))
+                item.setData(Qt.ItemDataRole.UserRole, str(row.get("rule_id") or ""))
+                # 缩写过的东西必须有地方看到全貌（铁律 3）：规则名、说明、应该是 / 实际是 / 在哪儿、出处原文与完整路径
+                # ——报告内容本身（铁律 12 的数据一类），拼法在 orchestrate.finding_tip（网页版同一份）
+                item_data_tip(item, orchestrate.finding_tip(row))
             self._table.setItem(r, 0, item)
 
     def _build_report_lines(self) -> list:
-        """这一次的报告有哪几行。排版归 `bll/check/report_text`，本页一个数都不算。"""
-        from bll.check.report_text import build_lines
-
-        try:
-            from bll.config import load_check_rules
-
-            cfg = load_check_rules() or {}
-        except Exception:       # noqa: BLE001 - 配置坏了不该让报告整个出不来
-            cfg = {}
-        return build_lines(self._rows, checked_rules=self._report_rules,
-                           tallies=self._report_tallies, scope=self._report_scope,
-                           heading=self._report_heading or "核对报告", cfg=cfg)
+        """这一次的报告有哪几行。排版归 `bll/check/report_text`（经 orchestrate.report_lines），本页一个数都不算。"""
+        return orchestrate.report_lines(self._rows, rules=self._report_rules, tallies=self._report_tallies,
+                                        scope=self._report_scope, heading=self._report_heading)
 
     def _finding_at(self, idx: int) -> int:
         """报告第 idx 行对应 `self._rows` 里第几条。-1 = 抬头 / 小标题这类，点了没意义。
@@ -1757,14 +1567,10 @@ class CheckActivity(PageActivity):
         """
         if getattr(self, "_bucket_touched", False):
             return
-        if not self._severities:
-            # 一条发现都没有时**不动分区**。空结果不该把人挪到别的分区去——
-            # 而且这里一动，下一次真有发现时看到的就是上一次空跑留下的那个分区。
-            return
-        from bll.check.present import count_buckets
-
-        n = count_buckets(self._bucket_rows(), cfg=self._cfg())
-        self._bucket = "todo" if n["todo"] else "all"
+        # 一条发现都没有时**不动分区**（orchestrate.default_bucket 回空串）。空结果不该把人挪到别的分区去
+        got = orchestrate.default_bucket(self._bucket_rows(), cfg=self._cfg())
+        if got:
+            self._bucket = got
 
     @staticmethod
     def _cfg() -> dict:
@@ -1774,12 +1580,7 @@ class CheckActivity(PageActivity):
         现场改过 `presentation.triage` 之后
         按钮上的条数、实际过滤、总结区三者会各说各话。配置坏了用缺省，不让页面白屏。
         """
-        try:
-            from bll.config import load_check_rules
-
-            return load_check_rules() or {}
-        except Exception:       # noqa: BLE001 - 铁律 6：细节进日志，界面不炸
-            return {}
+        return orchestrate.report_cfg()
 
     # 选中一行：什么都不做（2026-09-28 铁律 12）。原先的 `_on_row_selected` 在提示条后面接一句
     # 「双击这一行，我把这份表打开……」、`_locate_hint` 按后缀挑那句话——都是用法说明，一并删了。
@@ -1796,7 +1597,7 @@ class CheckActivity(PageActivity):
             # 抬头、小标题、「对上了」那几行本来就没有出处——**说一句**，
             # 别让人双击了以为坏了（铁律 6：点了没反应是最糟的表现）。
             # 只说结果，后面那句「双击带编号的那几条」是下一步，2026-09-28 铁律 12 删了
-            said = "这一行是报告的抬头或小结，没有对应的出处。"
+            said = orchestrate.HEADER_LINE
             self._hint.setText(said)
             return said
         row = dict(self._rows[idx])
@@ -1844,7 +1645,7 @@ class CheckActivity(PageActivity):
         def ready(_path, _note, extra):
             plan = extra if extra is not None else holder.get("plan")
             if plan is None:
-                return "这一条没法定位到文件。"
+                return orchestrate.NO_FILE_TO_OPEN
             return plan.said + self._open_plan(plan)
 
         return fetch_then(self, resolve, ready, say=self._hint.setText,
@@ -1918,16 +1719,7 @@ class CheckActivity(PageActivity):
         `prefix=True` 在清单前面接「这一次用的是：」（右上角那一句的悬停）；报告的 `scope` 不接——
         `report_text` 那一行自己写「比的是：」，两个都接就是「比的是：这一次用的是：…」（2026-10-11 修）。
         没留下清单的那一句两边一样。"""
-        from bll.check.from_db import describe_inputs
-
-        try:
-            inputs = json.loads(run["inputs_json"] or "[]")
-        except (ValueError, TypeError, KeyError, IndexError):
-            return ""
-        if not isinstance(inputs, dict) or not inputs:
-            return "这条记录没有留下输入清单（v0.3 之前跑的）。"
-        text = describe_inputs(inputs)
-        return f"这一次用的是：{text}" if prefix else text
+        return orchestrate.describe_run_inputs(run, prefix=prefix)
 
     def _toggle_dismissed(self) -> None:
         """「···」里「看已忽略的发现」那条勾上 / 取消（勾的状态每次重建菜单时从这里读）。"""
@@ -1945,20 +1737,12 @@ class CheckActivity(PageActivity):
         按框比对的发现没有库里的主键，忽略无从谈起——那种情况**不加这两项**，
         免得点了之后弹一句「没有带出主键」（铁律 6：别把内部术语甩给用户）。
         """
-        if not rows or not any(r.get("id") is not None for r in rows):
+        label = orchestrate.dismiss_label(rows, show_dismissed=self._show_dismissed)
+        if not label:
             return
         menu.addSeparator()
-        zh = {"error": "错误", "warning": "提醒", "info": "说明"}
-        kinds = "、".join(sorted({zh.get(str(r.get("severity")), "发现")
-                                  for r in rows}))
-        if self._show_dismissed:
-            menu.addAction(f"恢复这 {len(rows)} 条的显示" if len(rows) > 1
-                           else "恢复显示",
-                           lambda: self._dismiss_rows(rows, restore=True))
-        else:
-            menu.addAction(f"忽略这 {len(rows)} 条{kinds}" if len(rows) > 1
-                           else f"忽略这条{kinds}",
-                           lambda: self._dismiss_rows(rows, restore=False))
+        restore = bool(self._show_dismissed)
+        menu.addAction(label, lambda: self._dismiss_rows(rows, restore=restore))
 
     def _dismiss_rows(self, rows: list[dict], *, restore: bool) -> None:
         from bll.check.dismiss import dismiss_findings, restore_findings
@@ -1966,7 +1750,7 @@ class CheckActivity(PageActivity):
 
         ids = [int(r["id"]) for r in rows if r.get("id") is not None]
         if not ids:
-            self._hint.setText("这些行没有带出主键，忽略不了。")
+            self._hint.setText(orchestrate.NO_IDS)
             return
         try:
             conn = db.connect()
@@ -1989,28 +1773,19 @@ class CheckActivity(PageActivity):
         """
         from PySide6.QtWidgets import QApplication
 
-        from bll.check.report_text import build
-
         if not self._rows and not self._report_rules:
-            said = "还没有核对结果，出不了报告。"
+            said = orchestrate.NO_REPORT
             self._hint.setText(said)
             return said
-        try:
-            from bll.config import load_check_rules
-
-            cfg = load_check_rules() or {}
-        except Exception:       # noqa: BLE001 - 配置坏了不该让按钮变成死键
-            cfg = {}
-        text = build(self._rows, checked_rules=self._report_rules,
-                     tallies=self._report_tallies, scope=self._report_scope,
-                     heading=self._report_heading or "核对报告", cfg=cfg)
+        text = orchestrate.report_text(self._rows, rules=self._report_rules, tallies=self._report_tallies,
+                                       scope=self._report_scope, heading=self._report_heading)
         clip_board = QApplication.clipboard()
         if clip_board is None:      # 离屏/无剪贴板的环境（自检、测试）
-            said = "这台机器上取不到剪贴板，报告没能复制。"
+            said = orchestrate.NO_CLIPBOARD
             self._hint.setText(said)
             return said
         clip_board.setText(text)
-        said = f"核对报告已复制（{len(text.splitlines())} 行）。"
+        said = orchestrate.copied_said(text)
         self._hint.setText(said)
         return said
 

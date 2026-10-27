@@ -510,6 +510,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/formats/contract_draft.py", "bll/ai/evidence_table.py", "bll/inbox/source_locate.py",
     # 2026-10-26 网页版第 2 期：Excel 编辑页的结果句与确认框的字挪进 bll（电脑版与网页版共用）
     "bll/excel/page_text.py", "bll/excel/library.py",
+    # 2026-10-26 网页版第 3 期：核对页那几句（框角色、结果句、报告悬停、库里那一次）挪进 bll（两边共用）
+    "bll/check/orchestrate.py",
 )
 
 
