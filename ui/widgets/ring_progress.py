@@ -108,10 +108,6 @@ class RingProgress(QWidget):
         total = -1 if self._indeterminate else self._total
         return progress_text.ring_tip(self._done, total, self._label, getattr(self, "_verb", ""))
 
-    @property
-    def fraction(self) -> float:
-        return (self._done / self._total) if self._total > 0 else 0.0
-
     # ------------------------------------------------------------ 内部
 
     def _tick(self) -> None:

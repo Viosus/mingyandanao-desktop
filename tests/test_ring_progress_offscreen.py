@@ -47,10 +47,10 @@ def ring():
 
 
 def test_starts_hidden_and_shows_on_progress(ring):
-    assert ring.isHidden() and ring.fraction == 0.0 and ring.toolTip() == ""
+    assert ring.isHidden() and ps.ring_fraction(ring) == 0.0 and ring.toolTip() == ""
     ring.set_progress(3 * _MIB, 8 * _MIB, "料单.xls")
     assert not ring.isHidden()
-    assert abs(ring.fraction - 0.375) < 1e-9
+    assert abs(ps.ring_fraction(ring) - 0.375) < 1e-9
     assert ring.toolTip() == "正在上传 料单.xls（3.0 / 8.0 MB）"
     assert not ring._timer.isActive(), "定进度不该开表"        # noqa: SLF001
 
@@ -71,7 +71,7 @@ def test_paints_without_error_at_several_fractions(ring):
 def test_clear_hides_and_resets(ring):
     ring.set_progress(1, 2, "a")
     ring.clear()
-    assert ring.isHidden() and ring.fraction == 0.0 and ring.toolTip() == ""
+    assert ring.isHidden() and ps.ring_fraction(ring) == 0.0 and ring.toolTip() == ""
 
 
 def test_zero_total_means_nothing_to_show(ring):
@@ -83,9 +83,9 @@ def test_zero_total_means_nothing_to_show(ring):
 
 def test_done_is_clamped_to_total(ring):
     ring.set_progress(99, 10, "a")
-    assert ring.fraction == 1.0
+    assert ps.ring_fraction(ring) == 1.0
     ring.set_progress(-5, 10, "a")
-    assert ring.fraction == 0.0
+    assert ps.ring_fraction(ring) == 0.0
 
 
 def test_indeterminate_spins_only_while_shown(ring):
