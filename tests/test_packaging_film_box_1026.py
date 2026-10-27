@@ -5,6 +5,8 @@
    「双面整版贴客供保护膜」只印成「珍珠棉」），从此跟木箱这些一起写、排在最前；别的行（中空、钢化、膜系）里的贴膜拿掉；
 2.「如果提到了用箱体包装，要在加工要求里面写到，如是木箱，就是“木箱包装”」——箱子写成「〈箱〉包装」、排在最后；
    「珍珠棉全密封箱」原先认不出是箱子（字面上没有「木箱」），整行只剩「珍珠棉」，现在算木箱。
+3. 2026-10-27 用户：「防雨膜可以不写，箱子默认木箱，除非另说材质」——只说了箱子（「箱子」「装箱」「箱卡」）的写「木箱包装」，
+   邮箱、集装箱、装箱单不算；防雨膜不写。
 
 包装那一行由程序定型（`wording_pass.pack_line`），模型照规则写成什么样都按这一份改。
 """
@@ -29,10 +31,24 @@ from bll.formats import wording_pass as w
     ("不需要贴膜 木箱", "木箱包装"),
     ("不用木箱，裸片发货", "裸片"),
     ("注意保护膜面朝上，木箱", "木箱包装"),                 # 护着镀膜那一面，不是贴膜
-    ("箱卡：中性箱卡，分 3 箱，我司验货合格后装箱", "裸片"),   # 箱卡、分几箱、装箱都不是说用什么包
+    ("箱卡：中性箱卡，分 3 箱，我司验货合格后装箱", "木箱包装"),   # 只说了箱子、没说材质：木箱（2026-10-27）
+    ("用箱子包装，自提", "木箱包装"),
+    ("双面贴膜 装箱", "双面贴膜+木箱包装"),
+    ("纸箱包装，装箱发货", "纸箱包装"),                        # 说了材质照材质
+    ("防雨膜+标准木箱", "木箱包装"),                          # 防雨膜不写
+    ("不用箱子，铁架", "铁架"),
+    ("联系邮箱 abc@x.com", "裸片"),
+    ("集装箱运输", "裸片"),
+    ("附装箱单", "裸片"),
 ])
 def test_packaging_puts_film_first_and_writes_box_packaging(source, want) -> None:
     assert w.packaging_of(source) == want
+
+
+def test_no_default_box_when_the_factory_leaves_it_empty(monkeypatch) -> None:
+    monkeypatch.setattr(w, "settings", lambda cfg=None: {**w.DEFAULTS, "box_default": ""})
+    assert w.packaging_of("用箱子包装") == "裸片"
+    assert w.packaging_of("木箱") == "木箱包装"
 
 
 def test_the_box_words_come_from_the_config() -> None:
@@ -73,6 +89,7 @@ def test_the_fixed_phrases_go_before_a_packaging_line_without_delivery() -> None
     ("纸箱包装。", "木箱", False),
     ("双面贴膜。", "木箱", False),
     ("裸片，自提。", "出厂价", True),
+    ("木箱包装，自提。", "用箱子装 自提", True),            # 只说箱子：木箱
 ])
 def test_the_review_accepts_the_written_forms_only_with_support(line, source, ok) -> None:
     assert rule_review._pack_line_ok(line, source) is ok          # noqa: SLF001

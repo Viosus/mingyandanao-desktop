@@ -52,6 +52,10 @@ DEFAULTS = {
     #: 键是写进包装那一行的叫法（后面接「包装」），值是原件里认它的几种写法。「珍珠棉全密封箱」员工写的是木箱（规则 38），
     #: 所以「密封箱」算木箱。「装箱」「箱卡」「分几箱」不是说用什么包，不认
     "box_words": {"木箱": ["木箱", "密封箱"], "纸箱": ["纸箱"], "铁箱": ["铁箱"]},
+    #: 只说了用箱子（「箱子」「装箱」「箱卡」「分 3 箱」）、没说什么材质的按这一种写（2026-10-27 用户：「箱子默认木箱，除非另说材质」）。
+    #: 「箱」字出现在下面这几个词里不算说了箱子：邮箱、集装箱（装柜）、装箱单（单据）这类
+    "box_default": "木箱",
+    "not_box_words": ["邮箱", "信箱", "集装箱", "装箱单", "冰箱", "水箱", "电箱", "配电箱", "试验箱", "烘箱", "恒温箱"],
 }
 
 #: 配置、加工要求两步各挑原件里哪些行（按关键词，确定性）
@@ -210,10 +214,36 @@ def _mentioned(src: str, word: str) -> bool:
                for m in re.finditer(re.escape(word), src))
 
 
+_NEGATE_STOP = "，,。；;、+：:（）()"
+
+
+def _negated_near(src: str, start: int) -> bool:
+    """`start` 前面三个字以内（不跨标点）带否定：「不用木箱」「不装箱」「免箱子」。"""
+    before = src[max(0, start - 3):start]
+    for stop in _NEGATE_STOP:
+        before = before.rsplit(stop, 1)[-1]
+    return bool(set(before) & set(_NEGATE_BEFORE))
+
+
 def box_kinds_of(source: str) -> list[str]:
-    """原件里说了用哪几种箱子包（按 `box_words` 的先后）；一样都没说回空。"""
+    """原件里说了用哪几种箱子包（按 `box_words` 的先后）。一种材质都没说、只说了用箱子的（「箱子」「装箱」「箱卡」），
+    按 `box_default`（缺省木箱，2026-10-27 用户：「箱子默认木箱，除非另说材质」）；箱子也没提回空。"""
     src = re.sub(r"\s+", "", str(source or ""))
-    return [kind for kind, words in box_words().items() if any(_mentioned(src, w) for w in words)]
+    found = [kind for kind, words in box_words().items() if any(_mentioned(src, w) for w in words)]
+    if found:
+        return found
+    conf = settings()
+    default = str(conf.get("box_default") or "").strip()
+    if not default:
+        return []
+    skip = [str(w) for w in (conf.get("not_box_words") or []) if str(w).strip()]
+    for m in re.finditer("箱", src):
+        i = m.start()
+        if any(src.find(w, max(0, i - len(w) + 1), i + len(w)) != -1 for w in skip):
+            continue
+        if not _negated_near(src, i):
+            return [default]
+    return []
 
 
 def packaging_of(source: str) -> str:
