@@ -109,6 +109,7 @@ class FakeBrain:
     - 会话记录：列表（按 customer_id 筛、limit / offset、`total`）、一场全量、转写、纪要、改关联 / 目的 / 性质、共享、删、
       生成复盘、勾待办、建场 + 传录音（multipart，`upload_fail` = 回 500）、重新生成复盘（`rerun` = ok / failed / timeout /
       connect）、录音下载（`audio`）、补充资料列表与下载（`attachments` / `files`）、团队共享（`archive`）。
+    第 2 期双端同步：`GET /api/me`（`me`，空着 = 404，同老服务器）。
     """
 
     customers: list = field(default_factory=list)          # [{"id":1,"name":"冠鲁"}]
@@ -132,6 +133,8 @@ class FakeBrain:
     #: 收到录音那一刻调一下（测试拿它在传的途中按「停止」）
     on_audio: Any = None
     clock: list = field(default_factory=lambda: [0])
+    #: `GET /api/me` 回的那一份（第 2 期双端同步问「跑同步的是谁、是不是管理员」）；空着 = 404（老服务器，当不是管理员）
+    me: dict = field(default_factory=dict)
 
     def _now(self) -> str:
         from bll.clock import now
@@ -158,6 +161,10 @@ class FakeBrain:
         if method in ("POST", "PATCH", "PUT") and "multipart" not in (request.headers.get("content-type") or ""):
             body = json.loads(request.read() or b"{}")
         q = request.url.params
+        if parts == ["me"]:
+            if not self.me:
+                return httpx.Response(404, json={"detail": "not found"})
+            return httpx.Response(200, json=dict(self.me))
         if parts[:1] == ["customers"]:
             return self._customers(request, method, parts[1:], body, q)
         if parts[:1] == ["meetings"]:

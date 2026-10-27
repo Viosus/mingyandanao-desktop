@@ -51,11 +51,6 @@ from PySide6.QtWidgets import (
 
 from bll.brain.present import plain
 from bll.brain.sync_customers import (
-    COL_ZH,
-    KIND_LOCAL_DUP,
-    KIND_SERVER_DUP,
-    PICK_LOCAL,
-    PICK_SERVER,
     Candidate,
     Choices,
     MatchParams,
@@ -65,46 +60,43 @@ from bll.brain.sync_customers import (
     column_limits,
     load_params,
 )
+# 窗上的字、每一格摆什么、最上面与最下面那两行挪到 `bll/brain/sync_view.py`（2026-10-26 网页版第 2 期：
+# 网页版的清单窗摆同一份），这里转引——`m.TAB_*`、`m.brief`、`m.DECISIONS` 照旧取得到；改一句两边一起变
+from bll.brain.sync_view import (  # noqa: F401
+    BRIEF_COLS as _BRIEF_COLS,
+    CANCEL_TEXT,
+    DECISIONS,
+    HEAD_CANDIDATES as _HEAD_CANDIDATES,
+    HEAD_CHANGES as _HEAD_CHANGES,
+    HEAD_CONFLICTS as _HEAD_CONFLICTS,
+    HEAD_LOCAL_ONLY as _HEAD_LOCAL_ONLY,
+    HEAD_SERVER_ONLY as _HEAD_SERVER_ONLY,
+    PICKS,
+    SIDE_ZH,
+    SYNC_TEXT,
+    TAB_CANDIDATES,
+    TAB_CHANGES,
+    TAB_CONFLICTS,
+    TAB_LOCAL_ONLY,
+    TAB_SERVER_ONLY,
+    TITLE,
+    brief,
+    candidate_cells,
+    candidate_enabled,
+    change_cells,
+    conflict_cells,
+    head_text,
+    linked_note,
+    one_side_cells,
+    tab_counts,
+    tab_title,
+    totals_text,
+)
 from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role, wire_button_cursors
 from ui.widgets.tips import item_data_tip
 
-TITLE = "双端同步"
-SYNC_TEXT = "同步"
-CANCEL_TEXT = "取消"
-
-TAB_CANDIDATES = "可能是同一家"
-TAB_SERVER_ONLY = "只在手机端"
-TAB_LOCAL_ONLY = "只在电脑端"
-TAB_CHANGES = "补格子"
-TAB_CONFLICTS = "两边不一样"
-
-#: 「是不是同一家」那一格的三项（值 → 字）
-DECISIONS = (("", "未定"), ("same", "是同一家"), ("not_same", "不是"))
-#: 「用哪边」那一格的三项
-PICKS = (("", "不动"), (PICK_LOCAL, "用电脑端的"), (PICK_SERVER, "用手机端的"))
-SIDE_ZH = {"local": "电脑端", "server": "手机端"}
-
-_HEAD_CANDIDATES = ("电脑端", "手机端", "依据", "是不是同一家")
-_HEAD_SERVER_ONLY = ("建到电脑端", "客户", "归属", "资料")
-_HEAD_LOCAL_ONLY = ("建到手机端", "客户", "资料", "建在谁名下")
-_HEAD_CHANGES = ("写", "电脑端客户", "手机端客户", "对上的依据", "哪一格", "写到", "原来", "改成")
-_HEAD_CONFLICTS = ("电脑端客户", "手机端客户", "对上的依据", "哪一格", "电脑端", "手机端", "上次同步时", "用哪边")
-
 _ROLE_KEY = Qt.ItemDataRole.UserRole + 7
-
-#: 资料那一格摆哪几样、按什么顺序
-_BRIEF_COLS = ("short_name", "contact", "mobile", "tax_no", "address", "bank", "bank_account", "customer_no")
-
-
-def brief(fields: Dict[str, str]) -> str:
-    """一家客户的资料摆成一行（数据）：有值的那几格「名 值」用全角空格隔开。"""
-    parts = []
-    for col in _BRIEF_COLS:
-        value = plain(fields.get(col) or "").strip()
-        if value:
-            parts.append(f"{COL_ZH.get(col, col)} {value}")
-    return "　".join(parts)
 
 
 def _item(text: str, *, tip: str = "") -> QTableWidgetItem:
@@ -223,58 +215,20 @@ class CustomerSyncDialog(QDialog):
     # ------------------------------------------------------------------ 字
 
     def _head_text(self) -> str:
-        plan = self._plan
-        server = f"手机端 {plan.server_total} 家" + ("" if plan.admin else "（这个账号名下的）")
-        return f"读到：{server}，电脑端 {plan.local_total} 家。"
+        return head_text(self._plan)
 
     def _totals_text(self) -> str:
-        plan, ch = self._plan, self.choices()
-        local_new = sum(1 for o in plan.server_only if ch.on(o.key, o.default_on))
-        server_new = sum(1 for o in plan.local_only if plan.admin and ch.on(o.key, o.default_on))
-        local_cells = server_cells = 0
-        for c in plan.changes():
-            if ch.on(c.key, True):
-                if c.side == "local":
-                    local_cells += 1
-                else:
-                    server_cells += 1
-        left = 0
-        for cf in plan.conflicts():
-            pick = ch.picks.get(cf.key, "")
-            if pick == PICK_SERVER:
-                local_cells += len(cf.server_cells)
-            elif pick == PICK_LOCAL:
-                server_cells += len(cf.local_cells)
-            else:
-                left += 1
-        text = (f"要写：电脑端新建 {local_new} 家、补改 {local_cells} 格；"
-                f"手机端新建 {server_new} 家、补改 {server_cells} 格。")
-        if left:
-            text += f"两边不一样不动的 {left} 处。"
-        undecided = len(plan.candidates)
-        if undecided:
-            text += f"还没认定的 {undecided} 对两边都不动。"
-        return text
+        return totals_text(self._plan, self.choices())
 
     def _linked_note(self, cand: Candidate) -> Tuple[str, str]:
-        """这一对里已经对上了别的那一家：(电脑端那一格后面接的, 手机端那一格后面接的)。数据，不是说明。"""
-        if cand.kind == KIND_LOCAL_DUP:
-            pair = next((p for p in self._plan.pairs if p.sid == cand.sid), None)
-            if pair is not None:
-                return "", f"已对上电脑端「{pair.name}」"
-        if cand.kind == KIND_SERVER_DUP:
-            pair = next((p for p in self._plan.pairs if p.lid == cand.lid), None)
-            if pair is not None:
-                return f"已对上手机端「{pair.server_name}」", ""
-            return "已对上手机端这个账号看不到的一家", ""
-        return "", ""
+        """这一对里已经对上了别的那一家（`sync_view.linked_note`）。"""
+        return linked_note(self._plan, cand)
 
     # ------------------------------------------------------------------ 填
 
     def _refresh_candidates(self) -> None:
         """「可能是同一家」那一页：接上新冒出来的几对；每一对按现在的清单写清楚、该灰的灰掉。"""
         t = self._t_cand
-        current = {c.key: c for c in self._plan.candidates}
         for cand in self._plan.candidates:
             if cand.key in self._decide_boxes:
                 continue
@@ -289,15 +243,12 @@ class CustomerSyncDialog(QDialog):
             self._cand_rows.append(cand)
             self._decide_boxes[cand.key] = box
         for r, cand in enumerate(self._cand_rows):
-            shown = current.get(cand.key, cand)
-            l_note, s_note = self._linked_note(shown)
-            lt = "\n".join(x for x in (shown.lf["name"], brief(shown.lf), l_note) if x)
-            st = "\n".join(x for x in (shown.sf["name"], brief(shown.sf), s_note) if x)
+            lt, st, why, in_plan = candidate_cells(self._plan, cand)
             t.setItem(r, 0, _item(lt, tip=lt))
             t.setItem(r, 1, _item(st, tip=st))
-            t.setItem(r, 2, _item("、".join(shown.why)))
-            decided = cand.key in self._same or cand.key in self._not_same
-            self._decide_boxes[cand.key].setEnabled(decided or cand.key in current)
+            t.setItem(r, 2, _item(why))
+            self._decide_boxes[cand.key].setEnabled(
+                candidate_enabled(cand.key, in_plan, self._same, self._not_same))
         t.resizeRowsToContents()
 
     def _refill(self) -> None:
@@ -311,26 +262,21 @@ class CustomerSyncDialog(QDialog):
             self._fill_conflicts()
         finally:
             self._filling = False
-        counts = (len(self._cand_rows), len(self._plan.server_only),
-                  len(self._plan.local_only) if self._plan.admin else 0,
-                  len(self._plan.changes()), len(self._plan.conflicts()))
+        counts = tab_counts(self._plan, len(self._cand_rows))
         for i, ((_table, name), n) in enumerate(zip(self._pages, counts)):
-            self._tabs.setTabText(i, f"{name}（{n}）")
+            self._tabs.setTabText(i, tab_title(name, n))
             self._tabs.setTabVisible(i, n > 0)
         self._totals.setText(self._totals_text())
 
     def _fill_one_side(self, t: QTableWidget, items: List[Any], *, local: bool) -> None:
         t.setRowCount(len(items))
         for r, o in enumerate(items):
-            info = brief(o.fields)
             t.setItem(r, 0, _check_item(o.key, self._ticks.get(o.key, o.default_on)))
-            t.setItem(r, 1, _item(o.name))
-            if local:
-                t.setItem(r, 2, _item(info, tip=info))
-                t.setItem(r, 3, _item(o.owner))
-            else:
-                t.setItem(r, 2, _item(o.owner))
-                t.setItem(r, 3, _item(info, tip=info))
+            name, second, third = one_side_cells(o, local=local)
+            # 资料那一格（电脑端：第 2 列；手机端：第 3 列）全文进悬停（数据）
+            info_col = 2 if local else 3
+            for col, text in ((1, name), (2, second), (3, third)):
+                t.setItem(r, col, _item(text, tip=text) if col == info_col else _item(text))
 
     def _fill_changes(self) -> None:
         t = self._t_changes
@@ -338,26 +284,16 @@ class CustomerSyncDialog(QDialog):
         t.setRowCount(len(rows))
         for r, (pair, c) in enumerate(rows):
             t.setItem(r, 0, _check_item(c.key, self._ticks.get(c.key, True)))
-            t.setItem(r, 1, _item(pair.name))
-            t.setItem(r, 2, _item(pair.server_name))
-            t.setItem(r, 3, _item(pair.how))
-            t.setItem(r, 4, _item(COL_ZH.get(c.col, c.col)))
-            t.setItem(r, 5, _item(SIDE_ZH[c.side]))
-            t.setItem(r, 6, _item(c.old, tip=c.old))
-            t.setItem(r, 7, _item(c.new, tip=c.new))
+            for col, text in enumerate(change_cells(pair, c), start=1):
+                t.setItem(r, col, _item(text, tip=text) if col >= 6 else _item(text))
 
     def _fill_conflicts(self) -> None:
         t = self._t_conflicts
         rows = [(p, c) for p in self._plan.pairs for c in p.conflicts]
         t.setRowCount(len(rows))
         for r, (pair, cf) in enumerate(rows):
-            t.setItem(r, 0, _item(pair.name))
-            t.setItem(r, 1, _item(pair.server_name))
-            t.setItem(r, 2, _item(pair.how))
-            t.setItem(r, 3, _item(COL_ZH.get(cf.col, cf.col)))
-            t.setItem(r, 4, _item(cf.local, tip=cf.local))
-            t.setItem(r, 5, _item(cf.server, tip=cf.server))
-            t.setItem(r, 6, _item(cf.base or ""))
+            for col, text in enumerate(conflict_cells(pair, cf)):
+                t.setItem(r, col, _item(text, tip=text) if col in (4, 5) else _item(text))
             box = QComboBox()
             box.setObjectName("customerSyncPick")
             for value, text in PICKS:

@@ -1,13 +1,14 @@
 <!-- 侧栏「客户」页（2026-10-26 网页版第 1 期），照电脑版 activity/customers_activity.py：明言大脑服务器上的客户档案，
      手机端与电脑版同一份，网页版不另存一份。两层：
-     - 列表：客户 · 数目 · 搜索（打字停手才问、回车立刻问）· 刷新 · 新建客户；卡片（双击 / 回车打开，右键：打开、复制全部信息、
+     - 列表：客户 · 数目 · 搜索（打字停手才问、回车立刻问）· 刷新 · 双端同步 · 新建客户；卡片（双击 / 回车打开，右键：打开、复制全部信息、
        全选、在资源里找这家的合同、删除客户…）；「加载更多」——两次请求之间顺序变了（多了一家、少了一家）就从头整段重取；
      - 编辑区：返回客户列表 · 客户名 · 在资源里找这家的合同 → 一条状态 → 基本信息 / 开票与账期 / 联系人 → 历史记录 → 上次这家 →
        删除客户 / 保存。
      保存的几道闸全在服务端（bll/brain/customer_flow）：只发改了的；带联系人或开户行先重读，撞上别处改过回来问「仍然保存 / 重新载入」；
      新建超时说「不确定存上没有」、不给重试，给「刷新列表」按名字认刚才那一家（认过还要存，先停一下、再点才真的新建）；
      改已有的超时给「重新读一遍」，读回来认得出上一趟已经存上了。电话离开那一格去查是不是挂在别家名下，只提醒不拦。
-     双端同步（写本厂公司库）第 2 期再做，这一页没有那颗键。
+     双端同步（2026-10-26 第 2 期）：手机端 ⇄ 本厂公司库的客户表，读两边、清单窗（components/CustomerSyncDialog.vue）里认 / 勾 / 选、
+     点了「同步」才写；判据与字在 bll/brain/sync_customers.py、sync_view.py，服务端在 web/server/routers/customer_sync.py。
      参数：{focus:'new', name?, phone?, link_meeting_id?}、{customer_id}、{keyword}（同电脑版 apply_params）。
      编辑区是这一页里的一层，记在地址上（#/customers?customer_id=N、?focus=new）：返回圆钮先回客户列表（同电脑版 handle_back）；
      编辑区里有没保存的改动时，换到列表、另一家、别的页之前都先问一句「放弃改动 / 继续编辑」（草稿不悄悄丢）。 -->
@@ -23,10 +24,13 @@ import CardGrid from '../components/CardGrid.vue'
 import ChoiceChips from '../components/ChoiceChips.vue'
 import ConfirmBox from '../components/ConfirmBox.vue'
 import ContextMenu from '../components/ContextMenu.vue'
+import CustomerSyncDialog from '../components/CustomerSyncDialog.vue'
 import IconButton from '../components/IconButton.vue'
 import StateLine from '../components/StateLine.vue'
 import { copyLabels, copyText } from '../composables/copy'
 import { useSelection } from '../composables/selection'
+import type { SyncMeta, SyncStart, SyncState } from '../customerProfileTypes'
+import { followJob, type JobHandle } from '../jobs'
 import { zh } from '../locale/zh-CN'
 import { go, goBack, router, trail } from '../router'
 import { session } from '../session'
@@ -168,6 +172,7 @@ async function load(opts: { more?: boolean; resync?: number } = {}) {
       ? { ...pendingList.value, text: pendingList.value.text + empty }
       : { text: empty, tone: 'info' }
     pendingList.value = null
+    sayLiveSync()
     sel.keep()
   } catch (err) {
     if (seq !== listSeq) return
@@ -639,6 +644,168 @@ function cancelAsk() {
   a?.no?.()
 }
 
+// ================================================================ 双端同步（手机端 ⇄ 本厂公司库的客户表）
+// 照电脑版客户页那一段：先读两边、算清单（一个字不写）；读好了人在这一页就当场开清单窗，不在的回来时说「读好了，还没同步。」
+// 并摆「看清单」；点「同步」才起写的那一段；读与写的时候状态条上有「停止」。这一份同步记在服务端（按这一次登录），
+// 换页、刷新页面回来接着跟；两段活收尾那一句服务端记着，回到这一页说、说过就清（写的结果永远不丢）。
+
+const syncMeta = ref<SyncMeta | null>(null)
+const syncPhase = ref<SyncState['phase']>('')
+const syncWaiting = ref(false)
+const syncOpen = ref(false)
+const syncProgress = ref('')
+const syncBusy = computed(() => syncPhase.value === 'reading' || syncPhase.value === 'writing')
+let syncHandle: JobHandle | null = null
+
+async function loadSyncMeta() {
+  if (syncMeta.value) return
+  try {
+    syncMeta.value = await api<SyncMeta>('customer_sync/meta')
+  } catch {
+    // 取不到名字就不摆这颗键（不摆一颗没有名字的键）；列表那一句由列表自己说
+  }
+}
+
+/** 一句话说在列表的状态条上；列表还在取、或人在编辑区里，就攒着等列表摆出来时说（同电脑版 `_hold_notice`） */
+function sayOnList(msg: StateMsg) {
+  if (view.value === 'list' && listed.value && !listState.value.busy) {
+    listState.value = msg
+    return
+  }
+  const prev = pendingList.value
+  pendingList.value = prev ? { ...msg, text: prev.text + msg.text } : msg
+}
+
+/** 正在读 / 写：状态条上摆进度与「停止」；读好了等人看：在这一句后面接「读好了，还没同步。」与「看清单」。
+ *  列表摆出来那一刻也调（不然列表那一句会把它盖掉）。 */
+function sayLiveSync() {
+  const m = syncMeta.value
+  if (!m) return
+  if (syncBusy.value) {
+    const text = syncProgress.value || (syncPhase.value === 'writing' ? m.said.syncing : m.said.reading)
+    listState.value = { text, tone: 'info', busy: true, action: m.stop, fn: stopSync }
+    return
+  }
+  if (syncWaiting.value && !syncOpen.value) {
+    const cur = listState.value
+    if (cur.busy || (cur.action && cur.fn !== openSyncReview)) return
+    const base = cur.fn === openSyncReview ? '' : cur.text
+    listState.value = { text: base + m.said.ready, tone: cur.tone || 'info', action: m.review_action, fn: openSyncReview }
+  }
+}
+
+function followSync(job: string) {
+  syncHandle?.close()
+  syncHandle = followJob(job, {
+    progress: (d) => {
+      syncProgress.value = String(d.text || '')
+      if (syncBusy.value) sayLiveSync()
+    },
+    done: () => void afterSyncJob(),
+    error: () => void afterSyncJob(),
+  })
+}
+
+async function afterSyncJob() {
+  syncHandle = null
+  syncProgress.value = ''
+  await checkSync(true)
+}
+
+/** 问服务端这一份同步在哪一步（进页时、一段活收尾时）。`fromJob` = 刚跟完一段：读好了就当场开清单（人就在这一页）。 */
+async function checkSync(fromJob = false) {
+  let st: SyncState
+  try {
+    st = await api<SyncState>('customer_sync/state')
+  } catch (err) {
+    if (fromJob) {
+      syncPhase.value = ''
+      sayOnList({ text: errorText(err), tone: 'error' })
+    }
+    return
+  }
+  syncPhase.value = st.phase
+  syncWaiting.value = st.waiting
+  if (syncBusy.value && st.job) {
+    if (!syncHandle || syncHandle.id !== st.job) followSync(st.job)
+    sayLiveSync()
+    return
+  }
+  if (!syncBusy.value && listState.value.fn === stopSync) listState.value = { text: '', tone: 'info' }
+  if (st.notice) {
+    sayOnList({ text: st.notice.text, tone: st.notice.tone })
+    void api('customer_sync/ack', { method: 'POST' }).catch(() => undefined)
+  }
+  if (st.waiting) {
+    if (fromJob) openSyncReview()
+    else sayLiveSync()
+  }
+}
+
+/** 「双端同步」：起读两边那一段。连不上明言大脑就把原因当结果说（同电脑版硬调时那一句）；读好了还没看的那一份丢掉、重读。 */
+async function syncBoth() {
+  const m = syncMeta.value
+  if (!m || syncBusy.value) return
+  try {
+    const r = await api<SyncStart>('customer_sync/read', { method: 'POST' })
+    if (!r.started) {
+      if (r.job) {
+        syncPhase.value = 'reading'
+        followSync(r.job)
+        sayLiveSync()
+      } else {
+        sayOnList({ text: r.text, tone: r.tone })
+      }
+      return
+    }
+    syncWaiting.value = false
+    syncPhase.value = 'reading'
+    syncProgress.value = r.text
+    sayLiveSync()
+    if (r.job) followSync(r.job)
+  } catch (err) {
+    sayOnList({ text: errorText(err), tone: 'error' })
+  }
+}
+
+function stopSync() {
+  void syncHandle?.stop().catch(() => undefined)
+}
+
+function openSyncReview() {
+  if (!syncWaiting.value || syncOpen.value) return
+  if (listState.value.fn === openSyncReview) listState.value = { text: '', tone: 'info' }
+  syncOpen.value = true
+}
+
+async function closeSync(sync: boolean, choices?: { ticks: Record<string, boolean>; picks: Record<string, string> }) {
+  syncOpen.value = false
+  try {
+    const r = await api<SyncStart>('customer_sync/close', { method: 'POST', body: { sync, ...(choices || {}) } })
+    syncWaiting.value = false
+    if (r.started && r.job) {
+      syncPhase.value = 'writing'
+      syncProgress.value = r.text
+      sayLiveSync()
+      followSync(r.job)
+      return
+    }
+    syncPhase.value = ''
+    sayOnList({ text: r.text, tone: r.tone })
+  } catch (err) {
+    sayOnList({ text: errorText(err), tone: 'error' })
+    void checkSync()
+  }
+}
+
+/** 清单窗没取回来（那一份已经不在了 / 连不上）：照实说，回到「没在同步」 */
+function syncDialogFailed(text: string) {
+  syncOpen.value = false
+  syncWaiting.value = false
+  syncPhase.value = ''
+  sayOnList({ text, tone: 'warn' })
+}
+
 // ================================================================ 进页
 
 /** 地址说的是哪一层：编辑区（某一家 / 新建）还是列表 */
@@ -689,12 +856,18 @@ watch(() => route.fullPath, () => { if (route.name === 'customers') void applyRo
 onMounted(() => {
   window.addEventListener('beforeunload', beforeUnload)
   void applyRoute()
+  void (async () => {
+    await loadSyncMeta()
+    await checkSync()
+  })()
 })
 onBeforeUnmount(() => {
   window.removeEventListener('beforeunload', beforeUnload)
   window.clearTimeout(debounce)
   listSeq++
   detailSeq++
+  syncHandle?.close()
+  syncHandle = null
 })
 
 const TEXT_BASIC: (keyof CustomerDraft)[] = ['industry', 'staff_size_text', 'source_channel', 'address']
@@ -711,6 +884,7 @@ const TEXT_CONTACT: (keyof ContactDraft)[] = ['name', 'role', 'phone', 'wechat']
         <a-input v-model:value="search" class="search" allow-clear :placeholder="zh.ph.search" :aria-label="zh.name.search"
                  @input="onSearchInput" @press-enter="searchNow" />
         <IconButton icon="refresh" :name="zh.name.refresh" @click="load()" />
+        <IconButton v-if="syncMeta" icon="sync" :name="syncMeta.label" :disabled="syncBusy" @click="syncBoth" />
         <span class="gap" />
         <a-button type="primary" :disabled="writing || !meta" @click="openNew">{{ names.new }}</a-button>
       </header>
@@ -839,6 +1013,8 @@ const TEXT_CONTACT: (keyof ContactDraft)[] = ['name', 'role', 'phone', 'wechat']
     <ConfirmBox :open="!!conflict" :title="names.conflict_title || ''" :body="names.conflict_body || ''"
                 :ok="names.conflict_ok || ''" :cancel="names.conflict_reload || ''"
                 @ok="resolveConflict(true)" @cancel="resolveConflict(false)" />
+    <CustomerSyncDialog :open="syncOpen" :meta="syncMeta" @sync="(c) => closeSync(true, c)"
+                        @cancel="closeSync(false)" @failed="syncDialogFailed" />
   </div>
 </template>
 
