@@ -135,6 +135,9 @@ def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTra
 
     for module in (account, shell, jobs_router, todos, badges, resources, knowledge, brain_pages, uploads):
         app.include_router(module.router, prefix="/api")
+    from web.server.routers import resources_write
+
+    app.include_router(resources_write.router, prefix="/api")
 
     if serve_frontend:
         dist = Path(conf["frontend"]["dist"]) if conf["frontend"]["dist"] else DIST_DEFAULT

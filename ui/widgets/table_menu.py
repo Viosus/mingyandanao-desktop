@@ -559,8 +559,10 @@ class RowMenu(QObject):
         # Win7 弹窗关一次都没真 exec 过它；改版后「···」按钮与卡片右键也会走到这里，入口更多了
         from ui.widgets.confirm_dialog import ask
 
-        # 只留问题与对象（铁律 12；2026-10-15 起「删除后不可恢复」那半句也删了）
-        body = f"从列表中删除选中的 {len(rows)} 条{self._label}？"
+        # 只留问题与对象（铁律 12；2026-10-15 起「删除后不可恢复」那半句也删了）。那一句在 folder_actions（网页同一份）
+        from bll.store.folder_actions import delete_rows_question
+
+        body = delete_rows_question(len(rows), self._label)
         if not ask(self._table, "确认删除", body, confirm_text="删除", danger=True):
             return
         self._run(self._on_delete, rows)

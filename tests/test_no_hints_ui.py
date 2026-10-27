@@ -477,6 +477,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/erp_web.py",
     # 资源页订单概况、更改记录、文件那一句（2026-10-26 从资源页挪进 bll，网页版资源页同一份）
     "bll/widgets/folder_text.py",
+    # 资源页改单据类型、删除前问的那一句、放入已制合同、底栏上传那一句（2026-10-26 网页版第 2 期从资源页 / 底栏挪进 bll）
+    "bll/store/folder_actions.py", "bll/widgets/progress_text.py",
     # 知识库归一词典 / 用户记忆那一句数、「AI 规矩」「公司知识」列表空着那一句（2026-10-26 从知识库页挪进 bll）
     "bll/widgets/knowledge_text.py", "bll/knowledge/listing.py",
     # 2026-10-25 收件箱认客户名（建档 / 记别名那一句进「说明」）、客户标准对国标（页签那一组、说明）、「N 天」当交期（说明）

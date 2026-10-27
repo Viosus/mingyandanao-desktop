@@ -182,6 +182,7 @@ from bll.widgets import folder_text  # noqa: E402
 _ORDER_COLUMNS = folder_text.ORDER_COLUMNS
 _LOG_COLUMNS = folder_text.LOG_COLUMNS
 #: 「改单据类型」可选的类型码：只此一份在 bll（AI 的 file_set_kind 也用它，2026-10-14）
+from bll.store import folder_actions  # noqa: E402
 from bll.store.customer_overview import EDITABLE_DOC_KINDS as _EDITABLE_DOC_KINDS  # noqa: E402
 #: 状态 / 来源的中文：2026-09-24 起只有 `bll/widgets/card_text` 一份，这里转引（卡片与表格说同一句话）
 _STATUS_ZH = card_text.STATUS_ZH
@@ -209,10 +210,10 @@ _SECTION_ALIASES = {"orders": "orders", "files": "files", "drawings": "files", "
 #: 「已制合同」页签那张表的列（文件名 / 大小 / 登记时间 / 最后修改 = `card_text.file_values` 的第 0 / 3 / 5 / 6 格）
 _FINAL_COLUMNS = folder_text.FINAL_COLUMNS
 _FINAL_VALUE_INDEXES = folder_text.FINAL_VALUE_INDEXES
-_FINAL_IMPORT_LABEL = "放入已制合同"
+_FINAL_IMPORT_LABEL = folder_actions.FINAL_IMPORT_LABEL
 #: 订单号那颗键（订单概况页签、订单右键）：这一单还没有号写「填订单号」，有号写「改订单号」（2026-10-23）
-_FILL_NO_LABEL = "填订单号"
-_CHANGE_NO_LABEL = "改订单号"
+_FILL_NO_LABEL = folder_actions.FILL_NO_LABEL
+_CHANGE_NO_LABEL = folder_actions.CHANGE_NO_LABEL
 _FINAL_FILTER = "合同 (*.xls *.xlsx *.pdf *.docx *.png *.jpg *.jpeg);;所有文件 (*.*)"
 #: 排序方式与说法（缺省按下单日期，同 card_text.DEFAULT_SORT）
 _SORT_CHOICES = folder_text.SORT_CHOICES
@@ -294,38 +295,6 @@ def _as_id(value):
         return int(value)
     except (TypeError, ValueError):
         return None
-
-
-def _put_final_contracts(conn, paths: list[str], oid: int, customer: str, report) -> tuple[list, str, bool]:
-    """「放入已制合同」那一趟在工作线程上做的事（不碰控件，2026-10-19）：逐份登记档案（不解析）+ 上云 +
-    单据类型记成已制合同（`stores.set_doc_kind`，更改记录里有一笔）。回 `(放成的几份, 一句汇总, 放成了没有)`。
-    同一份文件早先当「合同」导进过这一单的（sha 与路径都相同），登记那一步拿回的是原来那一行，只改它的单据类型。"""
-    from activity.upload_tasks import progress_kwargs
-    from bll.sources.importer import import_file
-    from bll.store import stores
-    from bll.store.customer_overview import FINAL_CONTRACT_KIND
-
-    done, bad, cloud = [], [], []
-    for p in paths:
-        name = Path(p).name
-        res = import_file(conn, p, parse=False, order_id=int(oid), customer=customer,
-                          **progress_kwargs(import_file, report, name))
-        if not res.ok or res.file_id is None:
-            bad.append(f"{name}：{res.message}")
-            continue
-        stores.set_doc_kind(conn, int(res.file_id), FINAL_CONTRACT_KIND)
-        done.append(res)
-        if getattr(res, "cloud_note", ""):
-            cloud.append(f"{name}：{res.cloud_note}")
-    bits = []
-    if done:
-        bits.append(f"已放入已制合同 {len(done)} 份")
-    if bad:
-        bits.append(f"没放进去 {len(bad)} 份（" + "；".join(bad) + "）")
-    said = "，".join(bits) + "。"
-    if cloud:
-        said += " " + "；".join(cloud)
-    return done, said, bool(done)
 
 
 def _docx_text_or_empty(path) -> str:
@@ -1174,7 +1143,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         outcome: list = []
 
         def job(conn, report):
-            return _put_final_contracts(conn, paths, oid, customer, report)
+            return folder_actions.put_final_contracts(conn, paths, oid, customer, report)
 
         def on_done(_payload, said, _ok):
             outcome.append(said)
@@ -1914,10 +1883,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         elif self._files_why or self._files_scope != self._folder_key:
             # 屏幕上的文件不是这一单的（这一回没列成）：不许报「N 份文件」（P6 复核）
             said = f"打开了这一单的文件夹，但{self._files_why or '列不出文件'}"
-        elif no:
-            said = f"已打开订单号「{no}」的文件夹，{len(self._files)} 份文件"
         else:
-            said = f"已打开{self._order_said(oid)}的文件夹，{len(self._files)} 份文件"
+            said = folder_text.folder_opened(no, "" if no else self._order_said(oid), len(self._files))
         if note:
             said = f"{note}；{said}"
         if self._filter_error and not self._db_why:
@@ -2527,7 +2494,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
     def _change_doc_kind(self, rows: list[dict], kind: str = "") -> str:
         """改选中文件的单据类型（用户第 1 条）。`kind` 空则弹选择框（离屏测试直接传码）。"""
         if not rows:
-            said = "没有选中文件，单据类型没改。"
+            said = folder_actions.NO_FILES_PICKED
             self._hint.setText(said)
             return said
         from bll.store.customer_overview import DOC_KIND_ZH
@@ -2545,7 +2512,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             if not ok or not choice:
                 return ""
             kind = _EDITABLE_DOC_KINDS[labels.index(choice)]
-        from bll.store import db, stores
+        from bll.store import db
 
         try:
             conn = db.connect()
@@ -2554,14 +2521,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             said = f"打不开数据库，单据类型没改成：{errtext.said(exc)}"
             self._hint.setText(said)
             return said
-        saids: list[str] = []
         try:
-            for r in rows:
-                saids.append(stores.set_doc_kind(conn, int(r["id"]), kind))
+            said = folder_actions.set_doc_kinds(conn, [int(r["id"]) for r in rows], kind)
         finally:
             conn.close()
         self.refresh()
-        said = saids[0] if len(saids) == 1 else f"已把 {len(rows)} 份文件的单据类型改成「{DOC_KIND_ZH.get(kind, kind)}」。"
         self._hint.setText(said)
         return said
 
@@ -3211,7 +3175,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         who = self._order_said(oid)
         no = self._order_no_of(oid)
         # 问题 + 对象名（铁律 12）：有号说「订单号「X」这一单」（光说「删除订单号「X」」像是只删那个号）
-        if not self._confirm("删除订单", f"删除{f'订单号「{no}」这一单' if no else who}？", "删除订单"):
+        if not self._confirm("删除订单", folder_actions.delete_order_question(no, who), "删除订单"):
             return ""
         from bll.store import db
         from bll.store.deletes import delete_order
@@ -3237,12 +3201,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         右键菜单自带确认，这里不再弹。删掉的若是当前单，顺手清掉订单号框。"""
         ids = [int(r["id"]) for r in rows if r.get("id") is not None]
         if not ids:
-            return "没有选中订单。"
+            return folder_actions.NO_ORDER_PICKED
         from bll.store import db
-        from bll.store.deletes import delete_order
 
         current = self.current_order_id()
-        saids: list[str] = []
         try:
             conn = db.connect()
         except OSError as exc:
@@ -3250,15 +3212,14 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._hint.setText(said)
             return said
         try:
-            for oid in ids:
-                saids.append(delete_order(conn, oid))
+            said = folder_actions.delete_orders(conn, ids)
         finally:
             conn.close()
         if current in ids:
             self._f_order_no.clear()
         self.refresh()
         self.notify_stage_changed()
-        return "；".join(s for s in saids if s) or f"已删除 {len(ids)} 单。"
+        return said
 
     def _sync_order_buttons(self) -> None:
         """「删除订单」跟着有没有当前单亮 / 灰；订单号那颗键这一单有号写「改订单号」、没有写「填订单号」。
@@ -5598,11 +5559,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     def _delete_files(self, ids: list[int]) -> str:
         if not ids:
-            return "没有选中要删除的文件。"
+            return folder_actions.NO_DELETE_PICKED
         names = [f["file_name"] for f in self._files + self._final_files if f.get("id") in ids][:5]
-        more = f" 等 {len(ids)} 份" if len(ids) > 5 else ""
-        # 确认框只留问题与对象名（铁律 12；2026-10-15 起「解析出的…会一起删掉」那半句也删了）
-        if not self._confirm("删除文件", f"要删除 {'、'.join(names)}{more} 吗？", "删除"):
+        # 确认框只留问题与对象名（铁律 12；那一句在 folder_actions，网页同一份）
+        if not self._confirm("删除文件", folder_actions.delete_files_question(names, len(ids)), "删除"):
             return ""
         from bll.store import db
         from bll.store.deletes import delete_files

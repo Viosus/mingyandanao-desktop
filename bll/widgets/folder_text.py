@@ -162,6 +162,14 @@ def current_name(row: dict) -> str:
     return f"{who}（订单号未提供）" if who else "订单号未提供的那一单"
 
 
+def folder_opened(order_no: str, who: str, n: int) -> str:
+    """「已打开订单号「X」的文件夹，N 份文件」；没号时说是哪一单（`order_said_of`）。只在这一单的文件真摆上了才这么说。"""
+    no = str(order_no or "").strip()
+    if no:
+        return f"已打开订单号「{no}」的文件夹，{int(n)} 份文件"
+    return f"已打开{who}的文件夹，{int(n)} 份文件"
+
+
 def stats_line(base: str, current: str = "") -> str:
     """页眉那行：库里统计 + 当前单是谁（点进去的文件夹，或检索栏锁着的那一单）。"""
     return f"{base}　｜　当前单：{current}" if current else base
