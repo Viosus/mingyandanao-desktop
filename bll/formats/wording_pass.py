@@ -48,13 +48,17 @@ DEFAULTS = {
     #: 认中了这一行写「送货」（原件说了送货时），不编一个地点
     "not_place_words": ["够一车", "一车", "整车", "凑车", "拼车", "待定", "另行通知", "另通知", "电话", "联系",
                         "送货", "发货", "到货"],
+    #: 用箱子包的那几种（2026-10-26 用户：「如果提到了用箱体包装，要在加工要求里面写到，如是木箱，就是“木箱包装”」）：
+    #: 键是写进包装那一行的叫法（后面接「包装」），值是原件里认它的几种写法。「珍珠棉全密封箱」员工写的是木箱（规则 38），
+    #: 所以「密封箱」算木箱。「装箱」「箱卡」「分几箱」不是说用什么包，不认
+    "box_words": {"木箱": ["木箱", "密封箱"], "纸箱": ["纸箱"], "铁箱": ["铁箱"]},
 }
 
 #: 配置、加工要求两步各挑原件里哪些行（按关键词，确定性）
 _CONFIG_WORDS = ("膜", "LOW-E", "LOWE", "Low-E", "low-e", "节能", "镀", "铝条", "暖边", "间隔条", "胶片", "PVB", "SGP",
                  "配置", "规格", "透明", "颜色", "弯", "半径", "超白", "白玻", "钢化", "中空", "夹胶", "夹层")
 _REQ_WORDS = ("磨", "钢化", "均质", "中空", "夹胶", "夹层", "胶", "铝", "膜", "釉", "烤", "包装", "木箱", "铁架", "裸片",
-              "珍珠棉", "自提", "送", "运", "标", "质量", "含税", "定金", "余款", "工期", "交期", "附框", "U槽", "切割",
+              "珍珠棉", "箱", "自提", "送", "运", "标", "质量", "含税", "定金", "余款", "工期", "交期", "附框", "U槽", "切割",
               "原片", "打孔", "验货", "试验", "要求", "注",
               # 「白色的3C加代码就行」这种钢化标的说法（2026-10-21 比对组订单组1：没摘进去，钢化那一行只写成「打CCC标」）
               "3C", "3c", "CCC", "代码",
@@ -109,10 +113,12 @@ def _self_pickup_in(src: str) -> bool:
 _SHIP_TO_RE = re.compile(r"送至([^，,。；;]+)")
 #: 包装与提货那一行（2026-10-19 比对组组6：模型三遍写了三个样——「木箱，直发。」「珍珠棉+木箱，送货。」
 #: 「珍珠棉全密封箱，我司验货合格后装箱。」，规则 38 写得清清楚楚却守不住）：**由程序定型**——
-#: 包装只认原件里提到的那几样（规则 38：木箱、铁架、裸片、珍珠棉，几样用「+」连，都没提写「裸片」），
-#: 提货只认核得上的几种说法（送至〈地点〉要地点在原件里、自提要原件写了自提或出厂价、工厂装柜要原件写了装柜）
-_PACK_WORDS = ("珍珠棉", "木箱", "铁架", "裸片")
-_PACK_LINE_RE = re.compile(r"珍珠棉|木箱|铁架|裸片|包装|装柜|自提|送至|送货|^(?:双面|单面)?贴膜")
+#: 包装只认原件里提到的那几样（规则 38：贴膜、珍珠棉、铁架、裸片、箱子，几样用「+」连，都没提写「裸片」），
+#: 提货只认核得上的几种说法（送至〈地点〉要地点在原件里、自提要原件写了自提或出厂价、工厂装柜要原件写了装柜）。
+#: 箱子另认（`box_kinds_of`，写成「木箱包装」），不在这一组里
+_PACK_WORDS = ("珍珠棉", "铁架", "裸片")
+_PACK_LINE_RE = re.compile(r"珍珠棉|木箱|纸箱|铁箱|密封箱|铁架|裸片|包装|装柜|自提|送至|送货"
+                           r"|^(?:双面|单面|室内面|室外面)?(?:整版)?(?:贴|覆)?(?:贴膜|保护膜)")
 _NOT_PACK_PREFIXES = ("膜", "镀", "钢化", "中空", "均质", "彩釉", "夹层", "夹胶", "原片", "项目名称", "彩")
 _NEGATE_BEFORE = "不无免非没"
 #: 原件里像地址、像送货说法的行也要摘给模型（2026-10-19 组5：聊天里那一行「山东省烟台市福山区长江路244号」
@@ -162,37 +168,72 @@ def _ships_in(src: str) -> bool:
 
 
 #: 贴膜（2026-10-23 比对组组7：手写「双面贴膜 结构胶」，员工合同写「双面贴膜，送至…」，用户：「包装方式双面贴膜」）。
-#: 只在别的包装（珍珠棉、木箱、铁架）一样都没提时写进包装、代替「裸片」——比对组组2 委外单写「双面整版贴客供保护膜」
-#: 「珍珠棉全密封箱」，员工写的是「珍珠棉+标准木箱」，贴膜没写
-_FILM_WRAP_RE = re.compile(r"(双面|单面)?[^，,。；;\n]{0,6}?(?:贴膜|保护膜)")
-_FILM_WRAP_SIDE_RE = re.compile(r"(双面|单面)[^，,。；;\n]{0,6}?(?:贴膜|保护膜)")
-_FILM_WRAP_NEG_RE = re.compile(r"(?:不|免|无需|不用|不要)\s*(?:贴膜|贴保护膜)")
+#: **2026-10-26 用户：「所有贴膜的信息归到包装的加工要求」**——原先只在别的包装一样都没提时才写（比对组组2 委外单
+#: 「珍珠棉全密封箱」「双面整版贴客供保护膜」，员工写「珍珠棉+标准木箱」、贴膜没写），从此跟木箱这些一起写、排在最前，
+#: 别的行（中空、钢化、膜系…）里的贴膜拿掉（`_FILM_SPAN_RE`）。「保护膜面」「保护膜层」说的是护着镀膜那一面，不是贴膜
+_FILM_SIDES = r"双面|单面|室内面|室外面"
+_FILM_WORD = r"(?:贴膜|保护膜(?![面层]))"
+_FILM_WRAP_RE = re.compile(rf"({_FILM_SIDES})?[^，,。；;\n]{{0,6}}?{_FILM_WORD}")
+_FILM_WRAP_SIDE_RE = re.compile(rf"({_FILM_SIDES})[^，,。；;\n]{{0,6}}?{_FILM_WORD}")
+_FILM_WRAP_NEG_RE = re.compile(r"(?:不|免|无需|不用|不要|不需要)\s*(?:贴|覆)(?:保护)?膜")
+#: 一行里说贴膜的那一截（拿掉用）：「双面整版贴客供保护膜」「室外面贴保护膜」「双面贴膜」
+_FILM_SPAN_RE = re.compile(rf"(?:{_FILM_SIDES})?(?:整版)?(?:贴|覆)?(?:客供|客户提供的?)?{_FILM_WORD}[，,、]?")
 
 
 def film_wrap_of(source: str) -> str:
-    """原件里说的贴膜（「双面贴膜」「单面贴膜」「贴膜」）；没提、或说了不贴的回空串。"""
+    """原件里说的贴膜（「双面贴膜」「单面贴膜」「室内面贴膜」「贴膜」）；没提、或说了不贴的回空串。"""
     src = re.sub(r"\s+", "", str(source or ""))
     if _FILM_WRAP_NEG_RE.search(src):
         return ""
-    side = _FILM_WRAP_SIDE_RE.search(src)       # 先认写了双面 / 单面的（只认后一个，「含运费双面贴膜」会从「含」配起）
+    side = _FILM_WRAP_SIDE_RE.search(src)       # 先认写了哪一面的（只认后一个，「含运费双面贴膜」会从「含」配起）
     if side:
         return f"{side.group(1)}贴膜"
     return "贴膜" if _FILM_WRAP_RE.search(src) else ""
 
 
-def packaging_of(source: str) -> str:
-    """原件里提到的包装（规则 38 的那几样，按珍珠棉、木箱、铁架、裸片的先后用「+」连）；一样都没提时
-    写原件说的贴膜（「双面贴膜」，见 `film_wrap_of`），贴膜也没提写「裸片」。
-    「不用木箱」「免木箱」这种前面带否定的不算。"""
+def box_words(cfg: dict | None = None) -> dict[str, list[str]]:
+    """`wording.box_words`：{写进包装那一行的叫法: [原件里认它的几种写法]}；配坏了的那一项不用。"""
+    got = settings(cfg).get("box_words")
+    out: dict[str, list[str]] = {}
+    if isinstance(got, dict):
+        for kind, words in got.items():
+            kind = str(kind or "").strip()
+            said = [str(w).strip() for w in (words if isinstance(words, list) else [words]) if str(w or "").strip()]
+            if kind and said:
+                out[kind] = said
+    return out
+
+
+def _mentioned(src: str, word: str) -> bool:
+    """去掉空白的原件里提到了 `word`、而且至少有一处前面不带否定（「不用木箱」「免木箱」不算）。"""
+    return any(not set(src[max(0, m.start() - 2):m.start()]) & set(_NEGATE_BEFORE)
+               for m in re.finditer(re.escape(word), src))
+
+
+def box_kinds_of(source: str) -> list[str]:
+    """原件里说了用哪几种箱子包（按 `box_words` 的先后）；一样都没说回空。"""
     src = re.sub(r"\s+", "", str(source or ""))
-    found: list[str] = []
-    for word in _PACK_WORDS:
-        hits = list(re.finditer(re.escape(word), src))
-        if hits and any(not set(src[max(0, m.start() - 2):m.start()]) & set(_NEGATE_BEFORE) for m in hits):
-            found.append(word)
-    if found:
-        return "+".join(found)
-    return film_wrap_of(source) or "裸片"
+    return [kind for kind, words in box_words().items() if any(_mentioned(src, w) for w in words)]
+
+
+def packaging_of(source: str) -> str:
+    """原件里提到的包装，几样用「+」连：贴膜在前（`film_wrap_of`），再珍珠棉、铁架、裸片，箱子在最后、
+    写成「〈几种箱子〉包装」（「双面贴膜+珍珠棉+木箱包装」，2026-10-26 用户：「如是木箱，就是“木箱包装”」）；
+    一样都没提写「裸片」。「不用木箱」「免木箱」这种前面带否定的不算。"""
+    src = re.sub(r"\s+", "", str(source or ""))
+    parts = [film_wrap_of(source)] + [w for w in _PACK_WORDS if _mentioned(src, w)]
+    boxes = box_kinds_of(source)
+    if boxes:
+        parts.append("+".join(boxes) + "包装")
+    return "+".join(p for p in parts if p) or "裸片"
+
+
+def _is_pack_line(line: str) -> bool:
+    """模型写的这一行是不是包装与提货那一行（收着交给 `pack_line` 合成）：带包装、提货的说法，或者整行就是说贴膜的；
+    膜系、钢化、中空这些行里顺带提到的不算（那一截在 `_vet_line` 里拿掉）。"""
+    if line.startswith(_NOT_PACK_PREFIXES):
+        return False
+    return bool(_PACK_LINE_RE.search(line)) or any(w in line for words in box_words().values() for w in words)
 
 
 _PLACE_LEAD_RE = re.compile(r"^(?:送货至|送货到|送至|送到|运至|运到|送货|发往|送)")
@@ -579,7 +620,7 @@ def _vet_lines(lines: list[str], source: str, program_rules, res: Result, place:
             grind_done = True
             out.append(line)
             continue
-        if _PACK_LINE_RE.search(line) and not line.startswith(_NOT_PACK_PREFIXES):
+        if _is_pack_line(line):
             # 包装与提货那一行由程序定型（见 `pack_line`）：先收着，循环完合成一行接在末尾（规则 38 的先后）
             packs.append(line)
             continue
@@ -711,11 +752,11 @@ def _vet_line(line: str, source: str, faces: set[str]) -> tuple[str, str]:
             text = _PLAIN_MARK_WRITTEN_RE.sub(CCC_MARK, text)
             text = _dedupe_items(text)
             notes.append(f"「正常打标」是打本厂的 CCC 标，写成「{CCC_MARK}」")
-    if text.startswith("中空") and _FILM_WRAP_RE.search(text):
-        # 贴膜是包装，不是中空的一样（2026-10-23 比对组组7：手写「双面贴膜结构胶」抄成一串，模型写成
-        # 「中空：充氩气，双面贴膜结构胶；」）。包装那一行由 `pack_line` 按原件写
-        text = re.sub(r"(?:双面|单面)?(?:整版)?贴(?:保护)?膜[，,、]?", "", text)
-        notes.append("贴膜是包装，不写在中空那一行")
+    if _FILM_SPAN_RE.search(text):
+        # 贴膜是包装（2026-10-23 比对组组7：手写「双面贴膜结构胶」抄成一串，模型写成「中空：充氩气，双面贴膜结构胶；」；
+        # 2026-10-26 用户：「所有贴膜的信息归到包装的加工要求」）。哪一行里都拿掉，包装那一行由 `pack_line` 按原件写
+        text = _FILM_SPAN_RE.sub("", text)
+        notes.append("贴膜写在包装那一行，不写在这一行")
     if text.startswith("中空"):
         # 中空层的厚度不写在这一行（产品名称里有）：「16Ar」写「充氩气」、「12A」不写（规则「加工要求规则按此顺序」
         # 中空那一项；2026-10-23 比对组组7 真跑一遍写成了「中空：折弯铝条，黑色结构胶，16Ar；」）

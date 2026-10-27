@@ -86,7 +86,7 @@ def test_the_prompt_no_longer_asks_for_any_order_number() -> None:
 # ---------------------------------------------------------------- 包装与提货那一行
 
 @pytest.mark.parametrize("source, want", [
-    ("珍珠棉全密封箱，一件一个木箱，与已下单2套玻璃一起送货新华强工厂", "珍珠棉+木箱"),
+    ("珍珠棉全密封箱，一件一个木箱，与已下单2套玻璃一起送货新华强工厂", "珍珠棉+木箱包装"),
     ("铁架、裸片", "铁架+裸片"),
     ("以上报价为含税含运费到货价格", "裸片"),
     ("不用木箱，裸片发货", "裸片"),
@@ -97,14 +97,14 @@ def test_packaging_only_names_what_the_original_mentions(source, want) -> None:
 
 
 @pytest.mark.parametrize("line, source, want", [
-    ("珍珠棉全密封箱，我司验货合格后装箱。", "珍珠棉全密封箱 一件一个木箱 送货新华强工厂", "珍珠棉+木箱。"),
-    ("木箱，直发。", "直发木箱 珍珠棉全密封箱", "珍珠棉+木箱。"),
-    ("珍珠棉+木箱，与前面订单一起送至新华强工厂。", "珍珠棉全密封箱 一件一个木箱 与已下单2套玻璃一起送货新华强工厂", "珍珠棉+木箱，与前面订单一起送至新华强工厂。"),
-    ("珍珠棉+木箱，送至杭州。", "珍珠棉 木箱 送货新华强工厂", "珍珠棉+木箱。"),
+    ("珍珠棉全密封箱，我司验货合格后装箱。", "珍珠棉全密封箱 一件一个木箱 送货新华强工厂", "珍珠棉+木箱包装。"),
+    ("木箱，直发。", "直发木箱 珍珠棉全密封箱", "珍珠棉+木箱包装。"),
+    ("珍珠棉+木箱，与前面订单一起送至新华强工厂。", "珍珠棉全密封箱 一件一个木箱 与已下单2套玻璃一起送货新华强工厂", "珍珠棉+木箱包装，与前面订单一起送至新华强工厂。"),
+    ("珍珠棉+木箱，送至杭州。", "珍珠棉 木箱 送货新华强工厂", "珍珠棉+木箱包装。"),
     ("裸片，自提。", "出厂价，裸片自提。", "裸片，自提。"),
     ("铁架+裸片，自提。", "铁架、裸片 含税含运费", "铁架+裸片。"),
     ("裸片，送至山东省烟台市福山区长江路244号。", "聊天：山东省烟台市福山区长江路244号 Location", "裸片，送至山东省烟台市福山区长江路244号。"),
-    ("木箱包装，工厂装柜。", "木箱 工厂装柜", "木箱，工厂装柜。"),
+    ("木箱包装，工厂装柜。", "木箱 工厂装柜", "木箱包装，工厂装柜。"),
     ("裸片，送货。", "送货上门", "裸片，送货。"),
 ])
 def test_the_packaging_line_is_shaped_by_the_program(line, source, want) -> None:
@@ -116,8 +116,8 @@ def test_vet_lines_shapes_the_packaging_line_and_adds_it_when_missing() -> None:
     res = wording_pass.Result()
     lines = wording_pass._vet_lines(["钢化：打客户自带标。", "珍珠棉全密封箱，我司验货合格后装箱。", "木箱，送货。"],
                                      "蒙砂油印商标 珍珠棉全密封箱 一件一个木箱 送货新华强工厂", [], res)
-    assert lines == ["钢化：打客户自带标。", "珍珠棉+木箱，送货。"], "几行包装合成一行：包装认原件、提货取第一条核得上的"
-    assert any("合成「珍珠棉+木箱，送货。」" in d for d in res.dropped)
+    assert lines == ["钢化：打客户自带标。", "珍珠棉+木箱包装，送货。"], "几行包装合成一行：包装认原件、提货取第一条核得上的"
+    assert any("合成「珍珠棉+木箱包装，送货。」" in d for d in res.dropped)
     res = wording_pass.Result()
     lines = wording_pass._vet_lines(["钢化：打客户自带标。"], "蒙砂油印商标", [], res)
     assert lines == ["钢化：打客户自带标。", "裸片。"] and any("按原件补了「裸片。」" in d for d in res.dropped)
@@ -180,7 +180,7 @@ def test_a_scan_is_vetted_against_the_first_pass(monkeypatch) -> None:
     assert "3.04透明PVB" in asks.prompts[0] and "第一遍抄回的说明里和配置有关的几行" in asks.prompts[0]
     assert "看不到原件" in asks.prompts[1] and "一起送货新华强工厂" in asks.prompts[1]
     assert "第一遍抄回的说明与备注里有关的几行" in asks.prompts[1]
-    assert obj["requirements"].splitlines() == ["钢化：打客户自带标。", "珍珠棉+木箱，送货。"],         "两行包装合成一行：包装认第一遍抄回的（珍珠棉、木箱），提货取核得上的「送货」；「送至杭州」原件没有这个地点"
+    assert obj["requirements"].splitlines() == ["钢化：打客户自带标。", "珍珠棉+木箱包装，送货。"],         "两行包装合成一行：包装认第一遍抄回的（珍珠棉、木箱），提货取核得上的「送货」；「送至杭州」原件没有这个地点"
 
 
 def test_a_scan_keeps_a_delivery_place_the_first_pass_mentions(monkeypatch) -> None:
@@ -193,7 +193,7 @@ def test_a_scan_keeps_a_delivery_place_the_first_pass_mentions(monkeypatch) -> N
     obj["items"] = [dict(_FIRST_PASS["items"][0])]
     wording_pass.run(obj, source_text="", rule_pages=[_page("玻璃配置写全称"), _page("加工要求规则按此顺序")],
                      facts=None, program_rules=[], layout_key="contract_flat", cfg={})
-    assert obj["requirements"].splitlines() == ["钢化：打客户自带标。", "珍珠棉+木箱，与前面订单一起送至新华强工厂。"]
+    assert obj["requirements"].splitlines() == ["钢化：打客户自带标。", "珍珠棉+木箱包装，与前面订单一起送至新华强工厂。"]
 
 
 def test_first_pass_text_gathers_what_the_model_copied() -> None:
@@ -280,28 +280,28 @@ def test_the_own_address_is_neither_the_customers_nor_a_delivery_place(jx_compan
     assert any("需方地址「河北省沧州市青县开发区」是本厂的地址" in f for f in rep.flags)
     new, why = wording_pass.pack_line(["木箱，送至河北省沧州市青县开发区。"],
                                       "直发木箱 珍珠棉全密封箱 河北省沧州市青县开发区 送货新华强工厂")
-    assert new == "珍珠棉+木箱。" and "本厂" not in new and why
+    assert new == "珍珠棉+木箱包装。" and "本厂" not in new and why
 
 
 def test_the_delivery_place_the_first_pass_copied_fills_the_line_when_the_model_did_not(jx_company) -> None:
     src = "直发木箱 珍珠棉全密封箱 交货地点 送三水 与已下单2套玻璃一起送货新华强工厂"
     new, _ = wording_pass.pack_line(["珍珠棉全密封箱，我司验货合格后装箱。"], src, place="送三水")
-    assert new == "珍珠棉+木箱，送至三水。"
+    assert new == "珍珠棉+木箱包装，送至三水。"
     new, _ = wording_pass.pack_line(["木箱。"], src, place="送货新华强工厂")
-    assert new == "珍珠棉+木箱，送至新华强工厂。"
+    assert new == "珍珠棉+木箱包装，送至新华强工厂。"
     new, _ = wording_pass.pack_line(["木箱，送至新华强工厂。"], src, place="送三水")
-    assert new == "珍珠棉+木箱，送至三水。", "送到哪儿以第一遍交回的为准（它看的是整份原件、按「聊天里最后说的为准」挑的）"
+    assert new == "珍珠棉+木箱包装，送至三水。", "送到哪儿以第一遍交回的为准（它看的是整份原件、按「聊天里最后说的为准」挑的）"
     new, _ = wording_pass.pack_line(["珍珠棉+木箱，与前面订单一起送至新华强工厂。"], src, place="送三水")
-    assert new == "珍珠棉+木箱，与前面订单一起送至三水。", "「与前面订单一起」留着、地点换成第一遍交回的"
+    assert new == "珍珠棉+木箱包装，与前面订单一起送至三水。", "「与前面订单一起」留着、地点换成第一遍交回的"
     chat = "开票信息 烟台国晶玻璃有限公司 山东省烟台市福山区杏园路2号 聊天：山东省烟台市福山区长江路244号 含税含运费"
     new, _ = wording_pass.pack_line(["裸片，送至山东省烟台市福山区杏园路2号。"], chat, place="山东省烟台市福山区长江路244号")
     assert new == "裸片，送至山东省烟台市福山区长江路244号。", "组5 第三次真跑：开票资料上的注册地址不是送货地点"
     new, _ = wording_pass.pack_line(["裸片，自提。"], "出厂价，裸片自提。送三水", place="送三水")
     assert new == "裸片，自提。", "模型写的自提核得上就照旧"
     new, _ = wording_pass.pack_line(["木箱。"], src, place="河北省沧州市青县开发区")
-    assert new == "珍珠棉+木箱。", "本厂地址不算"
+    assert new == "珍珠棉+木箱包装。", "本厂地址不算"
     new, _ = wording_pass.pack_line(["木箱。"], src, place="杭州")
-    assert new == "珍珠棉+木箱。", "原件里没有的地点不算"
+    assert new == "珍珠棉+木箱包装。", "原件里没有的地点不算"
 
 
 def test_numbers_inside_a_decimal_are_not_counted_as_missing() -> None:

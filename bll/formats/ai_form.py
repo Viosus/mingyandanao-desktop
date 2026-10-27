@@ -299,8 +299,9 @@ def _said_in(extra: str, source: str | None) -> bool:
 
 
 _CORE_NO_RE = re.compile(r"^\s*\d{1,2}\s*[、.．]\s*")
-#: 加工要求末尾那一行「〈包装〉，〈提货〉。」长什么样（同 `wording_pass._PACK_LINE_RE`）：固定话术要贴在它前面
-_PACK_LINE_RE = re.compile(r"珍珠棉|木箱|铁架|裸片|装柜|自提|送至|送货")
+#: 加工要求末尾那一行「〈包装〉，〈提货〉。」长什么样（同 `wording_pass._PACK_LINE_RE`）：固定话术要贴在它前面。
+#: 「双面贴膜。」「木箱包装。」这种没写提货的也认（2026-10-26 贴膜一律写进包装、箱子写「〈箱〉包装」）
+_PACK_LINE_RE = re.compile(r"珍珠棉|木箱|纸箱|铁箱|铁架|裸片|包装|贴膜|保护膜|装柜|自提|送至|送货")
 _CORE_LABEL_RE = re.compile(r"^[^：:，。；]{1,6}[：:]")
 
 

@@ -273,6 +273,21 @@ _PACK_WORDS = {"裸片": (), "木箱": ("木箱",), "标准木箱": ("木箱",),
                "纸箱": ("纸箱",), "自提": ("自提", "出厂", "自取"), "送货": ("送", "运"), "工厂装柜": ("装柜",),
                "回厂": ("回厂",), "送至客户工厂": ("回厂",)}
 _SHIP_TO = re.compile(r"^(?:与前面订单一起)?送至(.+)$")
+_FILM_PIECE = re.compile(r"^(?:双面|单面|室内面|室外面)?贴膜$")
+
+
+def _pack_piece_need(piece: str):
+    """写法整理定型的那两种（2026-10-26）：「〈箱〉包装」要原件提到那种箱子，「双面贴膜」这类要原件提到贴膜或保护膜。
+    不是这两种回 None。"""
+    if _FILM_PIECE.match(piece):
+        return ("贴膜", "保护膜")
+    if piece.endswith("包装") and len(piece) > 2:
+        from bll.formats.wording_pass import box_words
+
+        words = box_words().get(piece[:-2])
+        if words:
+            return tuple(words)
+    return None
 
 
 def _pack_line_ok(line: str, src: str) -> bool:
@@ -283,7 +298,7 @@ def _pack_line_ok(line: str, src: str) -> bool:
     for piece in pieces:
         if piece in src:
             continue
-        need = _PACK_WORDS.get(piece)
+        need = _PACK_WORDS[piece] if piece in _PACK_WORDS else _pack_piece_need(piece)
         if need is not None and (not need or any(w in src for w in need)):
             continue
         got = _SHIP_TO.match(piece)

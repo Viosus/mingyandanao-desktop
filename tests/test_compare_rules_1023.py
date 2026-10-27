@@ -200,18 +200,18 @@ def test_a_not_a_place_delivery_spot_is_not_printed():
 
     src = "交货地点 够一车送货\n珍珠棉木箱包装"
     new, _ = wording_pass.pack_line(["珍珠棉+木箱，送货。"], src, place="够一车送货")
-    assert new == "珍珠棉+木箱，送货。"
+    assert new == "珍珠棉+木箱包装，送货。"
     new, _ = wording_pass.pack_line(["珍珠棉+木箱，送至够一车送货。"], src)
     assert "够一车" not in new
     assert wording_pass.not_a_place("够一车送货") and not wording_pass.not_a_place("佛山市")
 
 
 @pytest.mark.parametrize("source, mode, want", [
-    ("含税含运费，木箱包装", "代办运输", "木箱，送货。"),
-    ("含税含运费，木箱包装", "", "木箱。"),                  # 没勾就不补
-    ("出厂价，木箱", "甲方自提", "木箱，自提。"),
-    ("工厂装柜，木箱", "甲方自提", "木箱，工厂装柜。"),
-    ("木箱，530不含运费", "乙方送货", "木箱。"),             # 原文没说那一边：不补
+    ("含税含运费，木箱包装", "代办运输", "木箱包装，送货。"),
+    ("含税含运费，木箱包装", "", "木箱包装。"),                  # 没勾就不补
+    ("出厂价，木箱", "甲方自提", "木箱包装，自提。"),
+    ("工厂装柜，木箱", "甲方自提", "木箱包装，工厂装柜。"),
+    ("木箱，530不含运费", "乙方送货", "木箱包装。"),             # 原文没说那一边：不补
 ])
 def test_pack_line_fills_the_delivery_from_the_first_pass_mode(source, mode, want):
     from bll.formats import wording_pass
