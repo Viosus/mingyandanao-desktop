@@ -103,6 +103,40 @@ def box_files_said(n: int, why: str) -> str:
     return f"{int(n)} 份文件，{why}"
 
 
+#: 框上「正在读」那一截（放进来还没读完、读着的时候）
+BOX_READING = "正在读…"
+#: 放进来的几份框里都已经有了
+BOX_ALREADY = "这些文件框里已经有了。"
+#: 放进来的东西里一份能核对的文件都没有
+BOX_NOTHING = "没有可以核对的文件。"
+
+
+def box_reading(n: int) -> str:
+    """框上那一行：「N 份文件，正在读…」（文件框 `CheckDropBox` 与网页版核对框同一句）。"""
+    return box_files_said(n, BOX_READING)
+
+
+def box_added(title: str, n: int) -> str:
+    """放进框之后那一句：「「核对框 1」收进 N 份文件。」"""
+    return f"「{title}」收进 {int(n)} 份文件。"
+
+
+#: 文件名下面那一格（工作簿多于一张表才有，2026-10-21）：勾了哪几张（数据）
+SHEETS_ALL = "工作表：全部（{n} 张）"
+SHEETS_SOME = "工作表：{names}（共 {n} 张）"
+
+
+def sheets_text(want, names) -> str:
+    """那一格上写的字：没勾过 / 勾全了写「全部（N 张）」，否则写勾了的那几张（用「、」接）。少于两张表回空串。"""
+    names = list(names or [])
+    if len(names) <= 1:
+        return ""
+    want = [n for n in names if n in set(want or [])]
+    if not want:
+        return SHEETS_ALL.format(n=len(names))
+    return SHEETS_SOME.format(names="、".join(want), n=len(names))
+
+
 def order_files_title(box_label: str) -> str:
     return f"从这一单的文件里选（放进「{box_label}」）"
 
@@ -368,15 +402,25 @@ def filter_label(severity: str) -> str:
     return f"只看{SEVERITY_ZH.get(severity, severity)}" if severity else ""
 
 
+#: 右键「忽略 / 恢复」那一项里的级别叫法（这里 info 叫「说明」，与报告里「没核成」不是一回事）
+DISMISS_KINDS = {"error": "错误", "warning": "提醒", "info": "说明"}
+DISMISS_KIND_OTHER = "发现"
+#: 那一项的几种写法（{n} 几条、{kinds} 级别叫法用「、」接）；网页版照这几句填空
+DISMISS_ONE = "忽略这条{kinds}"
+DISMISS_MANY = "忽略这 {n} 条{kinds}"
+RESTORE_ONE = "恢复显示"
+RESTORE_MANY = "恢复这 {n} 条的显示"
+
+
 def dismiss_label(rows, *, show_dismissed: bool) -> str:
     """右键「忽略 / 恢复」那一项的名字；按框比对的发现（没有库里的主键）回空串（不摆这一项）。"""
     if not rows or not any(r.get("id") is not None for r in rows):
         return ""
+    n = len(rows)
     if show_dismissed:
-        return f"恢复这 {len(rows)} 条的显示" if len(rows) > 1 else "恢复显示"
-    zh = {"error": "错误", "warning": "提醒", "info": "说明"}
-    kinds = "、".join(sorted({zh.get(str(r.get("severity")), "发现") for r in rows}))
-    return f"忽略这 {len(rows)} 条{kinds}" if len(rows) > 1 else f"忽略这条{kinds}"
+        return RESTORE_MANY.format(n=n) if n > 1 else RESTORE_ONE
+    kinds = "、".join(sorted({DISMISS_KINDS.get(str(r.get("severity")), DISMISS_KIND_OTHER) for r in rows}))
+    return DISMISS_MANY.format(n=n, kinds=kinds) if n > 1 else DISMISS_ONE.format(kinds=kinds)
 
 
 def view_payload(rows, *, rules=(), tallies=(), scope: str = "", heading: str = "", cfg: dict | None = None) -> dict:

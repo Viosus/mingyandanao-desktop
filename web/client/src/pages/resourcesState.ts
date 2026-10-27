@@ -36,6 +36,8 @@ const saved = restore()
 
 export const resourcesState = reactive({
   filters: emptyFilters(),
+  /** 开着的那个订单文件夹（核对页「当前单」看它，同电脑版 order_context：开着的那一单的文件夹，否则检索栏里写全的订单号） */
+  openFolder: null as number | null,
   collapsed: true,
   folderView: saved.folderView as 'cards' | 'rows',
   fileView: saved.fileView as 'cards' | 'rows',

@@ -14,6 +14,7 @@ export const BUILT_PAGES: Record<string, () => Promise<{ default: Component }>> 
   settings: () => import('./SettingsPage.vue'),
   excel: () => import('./ExcelPage.vue'),
   deliver: () => import('./DeliverPage.vue'), form: () => import('./FormPage.vue'),
+  check: () => import('./CheckPage.vue'),
 }
 
 export function isBuilt(key: string): boolean {

@@ -192,6 +192,11 @@ class Box:
 
 # ---------------------------------------------------------------- 拖进来的是什么
 
+def folder_note(name: str, n: int, truncated: str = "") -> str:
+    """整个文件夹放进框时那一句（网页版「整个文件夹都放进来…」同一句）。"""
+    return f"文件夹「{name}」里收进 {int(n)} 份单据" + (f"（{truncated.strip()}）" if truncated else "")
+
+
 def expand_paths(paths) -> tuple[list[str], str]:
     """把拖进框里的东西摊平成文件清单。返回 (文件路径, 一句中文说明)。
 
@@ -209,8 +214,7 @@ def expand_paths(paths) -> tuple[list[str], str]:
             result = scan_folder(p)
             found = [item.path for item in result.items]
             out.extend(found)
-            notes.append(f"文件夹「{p.name}」里收进 {len(found)} 份单据"
-                         + (f"（{result.truncated.strip()}）" if result.truncated else ""))
+            notes.append(folder_note(p.name, len(found), result.truncated))
         else:
             out.append(str(p))
     return out, "；".join(notes)

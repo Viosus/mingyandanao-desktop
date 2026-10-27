@@ -5,25 +5,34 @@
   的 `preview` 段，`pdf_render.preview_settings`）+ 画笔六种颜色（`bll/widgets/viewer_text`，电脑版同一份）；
 - `GET files/{id}/page/{n}?px=`：渲第 n 页（0 起），最长边 px 像素，PNG。渲出来的存进 `<data_root>/cache/web_preview/`
   （按文件编号、云端那一份的键与哈希、页、像素算名字：同一份文件换了内容就是另一个名字），下一次直接给。
+- **按来源**那一路（第 3 期，核对页双击跳原件用）：`preview/src/{来源}/pages|page/{n}|content|find`，来源是
+  `lib-<文件编号>`（库里那一份，同上）或 `staged-<号>`（这个人自己交上来、还在暂存目录里的那一份，`web/server/staging.py`）。
+  `find?q=&page=` 在那一页（没给页就每一页）找那串字，回矩形（点，原点左上、`/Rotate` 已算进去，与 `pages` 的尺寸同一个坐标）
+  ——**点亮只画在浏览器的视图上**，文件一个字节都不动（同电脑版 `pdf_render.find`）；接在结果后面那半句照电脑版
+  `viewer_text.highlight_said`。
 
 取件同「取一份文件」那一条（`blobs.materialize`）：没上云的照实说取不到（网页上的服务器手里没有那份本机文件）。
-pdfium 不是线程安全的：渲染走 `pdf_render.PageRenderer`，每一句都在 `pdfium_guard.held()` 里。
+pdfium 不是线程安全的：渲染与找字走 `pdf_render.PageRenderer`，每一句都在 `pdfium_guard.held()` 里。
 """
 
 from __future__ import annotations
 
 import hashlib
 import io
+import mimetypes
 import os
+import re
 import threading
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 
-from web.server.db import not_found, open_conn
+from web.server import staging
+from web.server.db import bad_request, not_found, open_conn
 from web.server.deps import WebUser, current_user
-from web.server.routers.resources import NOT_UPLOADED, _file_row
+from web.server.routers.resources import INLINE_TYPES, NOT_UPLOADED, TEXT_TYPES, _file_row
 
 router = APIRouter()
 
@@ -32,6 +41,10 @@ CACHE_DIR = ("cache", "web_preview")
 #: 浏览器要的像素数落到这几档里（同一页不为每一次缩放都渲一张）
 PX_STEP = 200
 PX_MIN = 200
+#: 来源的样子：lib-<编号> / staged-<号>
+SRC_RE = re.compile(r"^(lib)-(\d{1,12})$|^(staged)-([0-9a-f]{24})$")
+#: 来源认不出时那一句
+BAD_SOURCE = "要预览的文件认不出来。"
 
 #: 取过的件：(数据盘, 编号) → (云端键 + 哈希, 本机路径)。同一份文件翻页时不每一页都去核一次哈希
 _PATHS: dict = {}
@@ -64,6 +77,27 @@ def _local(fid: int) -> tuple[Path, dict]:
     return Path(path), row
 
 
+def parse_source(src: str) -> tuple[str, str]:
+    """「lib-12」→ ("lib", "12")；「staged-<号>」→ ("staged", 号)。认不出抛 400。"""
+    m = SRC_RE.match(str(src or ""))
+    if not m:
+        raise bad_request(BAD_SOURCE)
+    return (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
+
+
+def source_path(user: WebUser, src: str) -> tuple[Path, str, str]:
+    """一个来源 → (服务器上的路径, 缓存用的身份, 显示名)。库里那一份走 `_local`（看得见才给）；暂存的只认这个人自己的号。"""
+    kind, value = parse_source(src)
+    if kind == "lib":
+        from bll.ai.tools import name_of
+
+        path, row = _local(int(value))
+        return path, f"lib|{int(value)}|{_identity(row)}", name_of(row) or f"文件{value}"
+    path = staging.take(user, [value])[0]
+    st = path.stat()
+    return path, f"staged|{value}|{st.st_size}|{st.st_mtime_ns}", path.name
+
+
 def _settings_json() -> dict:
     from bll.formats import pdf_render
     from bll.widgets import viewer_text
@@ -86,16 +120,20 @@ def settings(user: WebUser = Depends(current_user)) -> dict:
     return _settings_json()
 
 
-@router.get("/files/{fid}/pages")
-def pages(fid: int, user: WebUser = Depends(current_user)) -> dict:
-    """一份 PDF 的逐页尺寸（点），外加预览窗的那几个限值与画笔颜色。"""
+def _pages_json(path: Path) -> dict:
     from bll.formats import pdf_render
 
-    path, _row = _local(fid)
     sizes, said = pdf_render.open_info(path)
     if not sizes:
         raise HTTPException(status_code=422, detail=said)
     return {"pages": [[round(w, 2), round(h, 2)] for w, h in sizes], **_settings_json()}
+
+
+@router.get("/files/{fid}/pages")
+def pages(fid: int, user: WebUser = Depends(current_user)) -> dict:
+    """一份 PDF 的逐页尺寸（点），外加预览窗的那几个限值与画笔颜色。"""
+    path, _row = _local(fid)
+    return _pages_json(path)
 
 
 def _bucket(px: int, max_px: int) -> int:
@@ -103,17 +141,15 @@ def _bucket(px: int, max_px: int) -> int:
     return min(int(max_px), ((px + PX_STEP - 1) // PX_STEP) * PX_STEP)
 
 
-@router.get("/files/{fid}/page/{n}")
-def page(fid: int, n: int, px: int = Query(1600), user: WebUser = Depends(current_user)):
+def _render_page(path: Path, ident: str, n: int, px: int):
     from PIL import Image
 
     from bll.config import data_path
     from bll.formats import pdf_render
 
-    path, row = _local(fid)
     s = pdf_render.preview_settings()
     px = _bucket(px, int(s["max_render_px"]))
-    key = hashlib.sha1(f"{int(fid)}|{_identity(row)}|{int(n)}|{px}".encode("utf-8")).hexdigest()
+    key = hashlib.sha1(f"{ident}|{int(n)}|{px}".encode("utf-8")).hexdigest()
     folder = Path(data_path(*CACHE_DIR))
     target = folder / f"{key}.png"
     if not target.is_file():
@@ -144,3 +180,77 @@ def page(fid: int, n: int, px: int = Query(1600), user: WebUser = Depends(curren
         os.replace(tmp, target)
     return FileResponse(target, media_type="image/png",
                         headers={"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff"})
+
+
+@router.get("/files/{fid}/page/{n}")
+def page(fid: int, n: int, px: int = Query(1600), user: WebUser = Depends(current_user)):
+    path, row = _local(fid)
+    # 缓存名的身份照第 2 期（编号 + 云端键与哈希）：已经渲好的那些不作废
+    return _render_page(path, f"{int(fid)}|{_identity(row)}", n, px)
+
+
+# ── 按来源（第 3 期） ────────────────────────────────────────────────────
+
+
+@router.get("/preview/src/{src}/pages")
+def src_pages(src: str, user: WebUser = Depends(current_user)) -> dict:
+    path, _ident, _name = source_path(user, src)
+    return _pages_json(path)
+
+
+@router.get("/preview/src/{src}/page/{n}")
+def src_page(src: str, n: int, px: int = Query(1600), user: WebUser = Depends(current_user)):
+    path, ident, _name = source_path(user, src)
+    return _render_page(path, ident, n, px)
+
+
+@router.get("/preview/src/{src}/content")
+def src_content(src: str, inline: bool = Query(False), user: WebUser = Depends(current_user)):
+    """一个来源的整份文件：库里那一份同 `files/{id}/content`；暂存的那一份照原名交出去（PDF 与图片 inline 时直接看）。"""
+    kind, value = parse_source(src)
+    if kind == "lib":
+        from web.server.routers.resources import file_content
+
+        return file_content(int(value), inline=inline, user=user)
+    path, _ident, name = source_path(user, src)
+    ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    show_inline = bool(inline) and (ext in INLINE_TYPES or ext in TEXT_TYPES)
+    media = INLINE_TYPES.get(ext) if (show_inline and ext in INLINE_TYPES) else (
+        "text/plain; charset=utf-8" if show_inline else (mimetypes.guess_type(name)[0] or "application/octet-stream"))
+    ascii_name = name.encode("ascii", "replace").decode("ascii").replace('"', "_")
+    headers = {
+        "Content-Disposition": f"{'inline' if show_inline else 'attachment'}; filename=\"{ascii_name}\"; "
+                               f"filename*=UTF-8''{quote(name)}",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, no-store",
+    }
+    return FileResponse(path, media_type=media, headers=headers)
+
+
+@router.get("/preview/src/{src}/find")
+def src_find(src: str, q: str = Query(""), page: int = Query(0), user: WebUser = Depends(current_user)) -> dict:
+    """在第 `page` 页（1 起；0 = 每一页）找 `q`：回 {hits, pages: {页序号(0 起): [[x, y, 宽, 高]…]}, said}。
+    找不到是正常结果（hits 0，said 照实说只停到了页）。"""
+    from bll.formats import pdf_render
+    from bll.widgets.viewer_text import highlight_said
+
+    needle = str(q or "").strip()
+    if not needle:
+        return {"hits": 0, "pages": {}, "said": ""}
+    path, _ident, _name = source_path(user, src)
+    sizes, said = pdf_render.open_info(path)
+    if not sizes:
+        raise HTTPException(status_code=422, detail=said)
+    wanted = [int(page) - 1] if 0 < int(page) <= len(sizes) else list(range(len(sizes)))
+    renderer = pdf_render.PageRenderer(path)
+    hits = 0
+    found: dict = {}
+    try:
+        for i in wanted:
+            n, rects = renderer.find(i, needle)
+            if n:
+                hits += int(n)
+                found[str(i)] = [[round(x, 2), round(y, 2), round(w, 2), round(h, 2)] for x, y, w, h in rects]
+    finally:
+        renderer.close()
+    return {"hits": hits, "pages": found, "said": highlight_said(needle, hits, True)}

@@ -160,6 +160,14 @@ export const zh = {
     confirmRun: '确认执行',
     writeContent: '将写入的内容',
     calendar: '日历',
+    // 核对页（第 3 期；框的名字与角色、菜单、分区、那几句话由服务端照电脑版 bll/check/orchestrate 给）
+    addBox: '增加核对框',
+    seeAll: '看全部',
+    copyReport: '复制核对报告',
+    keyColumn: '按哪一列对',
+    openOwnFile: '打开所属文件',
+    sendToCheck: (n: number) => `放进核对框 ${n}`,
+    removeFromBox: (x: string) => `拿掉「${x}」`,
   },
   ph: {
     username: '账号',

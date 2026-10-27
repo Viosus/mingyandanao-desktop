@@ -47,6 +47,7 @@ import { filesIn, pickFiles } from '../uploads'
 import type {
   CardJson, FileRowJson, FolderPayload, KeyLabel, MenuEntry, OrderRowJson, OrdersPayload, ResourceChoices, ScopePayload,
 } from '../types'
+import { handToCheck } from './checkState'
 import { isBuilt } from './registry'
 import { emptyFilters, rememberViews, resourcesState as state, type FilterFields } from './resourcesState'
 
@@ -208,6 +209,7 @@ function toList() {
 }
 
 watch(() => [folderId.value, inScope.value] as const, ([id, scoped], old) => {
+  state.openFolder = id
   if (id !== null) void loadFolder(id)
   else if (scoped) void loadScope()
   // 刚出来的那张卡片画成选中（同电脑版）
@@ -670,6 +672,11 @@ function fileMenu(ev: MouseEvent, id: number | null) {
     items.push({ key: 'kind', label: zh.name.changeDocKind, disabled: !ids.length })
     if (folderId.value !== null) items.push({ key: 'final', label: zh.name.markFinal, disabled: !ids.length })
   }
+  // 放进核对框 1 / 2（同电脑版两张表的右键；「放进整理」随整理那一期）
+  if (isBuilt('check')) {
+    items.push({ key: 'sep4', label: '', divider: true })
+    for (const n of [1, 2]) items.push({ key: `check${n}`, label: zh.name.sendToCheck(n), disabled: !ids.length })
+  }
   openMenu(ev, items, (key) => {
     if (key === 'preview' && anchor) openFile(anchor)
     else if (key === 'download' && anchor) void download(anchor)
@@ -679,7 +686,17 @@ function fileMenu(ev: MouseEvent, id: number | null) {
     else if (key === 'kind') void changeKind(ids)
     else if (key === 'final') void markFinal(ids, true)
     else if (key === 'unfinal') void markFinal(ids, false)
+    else if (key === 'check1' || key === 'check2') sendToCheck(ids, key === 'check1' ? 1 : 2)
   })
+}
+
+/** 把这几份交给核对页的第 n 个框（同电脑版 send_files_to）：跳过去，由那一页放进框、跑核对 */
+function sendToCheck(ids: number[], n: number) {
+  const files = ids.map((id) => fileById(id)).filter((f): f is FileRowJson => !!f)
+    .map((f) => ({ id: f.id, name: f.file_name }))
+  if (!files.length) return
+  handToCheck(n, files)
+  void router.push({ name: 'check' })
 }
 
 function openFile(f: FileRowJson | null) {

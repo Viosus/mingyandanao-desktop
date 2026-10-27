@@ -92,8 +92,7 @@ class PdfPreviewDialog(DocPreviewDialog):
             return ""
         # 只说这一下做成了什么（2026-09-28 铁律 12：不接「位置要你自己看一眼」这类下一步）；
         # 2026-10-15 用户：界面上不留提醒——「没有改这份 PDF」那半句也删了（高亮照旧只画在视图上）
-        if self.hits:
-            return f"　已在页上点亮「{self._highlight}」（{self.hits} 处）。"
-        if not self.viewer.highlight_done():
-            return f"　还没找完「{self._highlight}」，只停到了页。"
-        return f"　没在这份 PDF 里找到「{self._highlight}」，只停到了页。"
+        # 那几句在 bll/widgets/viewer_text.highlight_said（网页版预览窗同一份）
+        from bll.widgets.viewer_text import highlight_said
+
+        return highlight_said(self._highlight, self.hits, self.viewer.highlight_done())

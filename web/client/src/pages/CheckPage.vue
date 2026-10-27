@@ -1,0 +1,1131 @@
+<!-- 核对页（2026-10-26 网页版第 3 期），照电脑版 activity/check_activity.py：
+     - 一排核对框（核对框 1 · 范本 / 核对框 2 · 被查 / 第三个起「也参与」），放进文件就按框核对（去抖：模型用得上 1500 毫秒、用不上 250，
+       服务端照 availability.llm_available 给）；跑着的那一趟看的已经不是框里现在这几份时作废、按现在框里的再对一遍；
+     - 框：点它是框的菜单（从这一单的文件里选（含云端）/ 从电脑上选文件… / 整个文件夹都放进来… / 清空这个框 / 去掉这个框）；
+       拖进来、Ctrl+V 收文件（指针停在哪个框上就是哪个，否则第一个空着的框，都有文件了放进最后一个）；
+       每一份一行：名字、读出了什么 / 为什么没读（数据）、工作簿多于一张表时勾哪几张、拿掉它的叉；
+     - 右上角：此刻按哪一级筛着 + 看全部、这一次是谁跑的（悬停：用的是哪几份）、「更多」（导入文件到这一单… / 刷新库里的核对结果 /
+       看已忽略的发现）、增加核对框；
+     - 分区三颗（要处理的 / 没核成的 / 全部，带真实条数）、复制核对报告、按哪一列对（只有通用表格比对才摆）；
+     - 报告一列：每一行是 report_text 排好的那一行，带编号的那几行双击跳原件（PDF 停到页、点亮那串字，Excel 去 Excel 编辑页停到那一行），
+       右键 复制整行 / 打开所属文件 / 忽略 / 恢复（只有库里那一单的发现能忽略）；
+     - 底下一行：这一下的结果（跑着时转圈）。
+     报告、那几句话、框的名字与角色全是服务端照电脑版 bll/check/orchestrate 同一份给的；这里不算一个数。 -->
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { api, errorText } from '../api'
+import ContextMenu from '../components/ContextMenu.vue'
+import FilePreview from '../components/FilePreview.vue'
+import IconButton from '../components/IconButton.vue'
+import StateLine from '../components/StateLine.vue'
+import { copyText } from '../composables/copy'
+import { downloadSource } from '../files'
+import { followJob, type JobHandle } from '../jobs'
+import { zh } from '../locale/zh-CN'
+import { router } from '../router'
+import { session } from '../session'
+import { endTransfer, reportTransfer, startTransfer } from '../shell/progress'
+import type { MenuEntry, PreviewTarget } from '../types'
+import { dropStaged, filesIn, pickFiles, uploadFiles } from '../uploads'
+import { checkHandoff, checkState as state, newBox, type BoxSource, type BoxState, type KeyChoices,
+  type ReportView } from './checkState'
+import { isBuilt } from './registry'
+import { resourcesState } from './resourcesState'
+
+interface Meta {
+  column: string
+  min_boxes: number
+  max_boxes: number
+  debounce_ms: number
+  page_menu: { key: string; label: string }[]
+  box_menu: { key: string; label: string }[]
+  buckets: { key: string; label: string }[]
+  pick_ok: string
+  box_title: string
+  roles: string[]
+  said: Record<string, string>
+  dismiss: { one: string; many: string; restore_one: string; restore_many: string; kinds: Record<string, string>; other: string }
+  /** 分区键上的字：「{label}（{n}）」，当前那一个后面接 bucket_current（电脑版 orchestrate.bucket_label） */
+  bucket_tpl: string
+  bucket_current: string
+  /** 此刻按哪一级筛着（「只看错误」，电脑版 orchestrate.filter_label） */
+  filters: Record<string, string>
+}
+
+interface BoxRunResult {
+  ok?: boolean
+  stopped?: boolean
+  result?: string
+  run?: string
+  view?: ReportView
+  boxes?: { label: string; summary: string; files: { src: string; name: string; note: string }[] }[]
+  summary?: string
+  scope_tip?: string
+  key?: KeyChoices
+}
+
+interface Plan {
+  ok: boolean
+  said: string
+  kind?: string
+  src?: string
+  name?: string
+  file_id?: number | null
+  page?: number | null
+  sheet?: string
+  row?: number | null
+  highlight?: string
+}
+
+interface Ctx { order_id: number | null; who: string; customer: string }
+
+const route = useRoute()
+const meta = ref<Meta | null>(null)
+const busy = ref(false)
+const ctx = ref<Ctx>({ order_id: null, who: '', customer: '' })
+const hover = ref<number | null>(null)
+const dragOn = ref<number | null>(null)
+const selected = ref<number[]>([])
+const menu = ref({ open: false, x: 0, y: 0, items: [] as MenuEntry[], on: (_k: string) => {} })
+const picker = ref({ open: false, box: 0, head: '', title: '', rows: [] as { id: number; name: string; label: string }[],
+  chosen: [] as number[] })
+const sheets = ref<Record<string, string[]>>({})
+const preview = ref<{ file: PreviewTarget; src: string; page?: number; highlight?: string; said: string } | null>(null)
+let debounce = 0
+let debouncing = false
+let boxJob: JobHandle | null = null
+let stale = false
+let rerunPending = false
+let otherJob: JobHandle | null = null
+let transfer = ''
+
+const pageTitle = computed(() => session.shell?.pages?.check || '')
+const view = computed(() => state.view)
+const findings = computed(() => view.value?.findings ?? [])
+const said = computed(() => meta.value?.said ?? {})
+
+function fill(t: string, vals: Record<string, string | number>): string {
+  let out = t || ''
+  for (const [k, v] of Object.entries(vals)) out = out.split(`{${k}}`).join(String(v))
+  return out
+}
+
+function say(text: string, bad = false) {
+  state.result = text
+  state.bad = bad
+}
+
+// ================================================================ 框
+
+function boxTitle(i: number): string {
+  return fill(meta.value?.box_title || '', { n: i + 1 })
+}
+
+function boxRole(i: number): string {
+  const roles = meta.value?.roles ?? []
+  return roles[Math.min(i, roles.length - 1)] || ''
+}
+
+function ensureBoxes() {
+  const n = meta.value?.min_boxes ?? 2
+  while (state.boxes.length < n) state.boxes.push(newBox())
+}
+
+function addBox() {
+  if (!meta.value || state.boxes.length >= meta.value.max_boxes) return
+  state.boxes.push(newBox())
+}
+
+function removeBox(i: number) {
+  if (state.boxes.length <= (meta.value?.min_boxes ?? 2)) return
+  const [box] = state.boxes.splice(i, 1)
+  void dropStagedOf(box.sources)
+  schedule()
+}
+
+function clearBox(i: number) {
+  const box = state.boxes[i]
+  if (!box?.sources.length) return
+  void dropStagedOf(box.sources)
+  box.sources = []
+  box.summary = ''
+  box.notes = {}
+  schedule()
+}
+
+async function dropStagedOf(sources: BoxSource[]) {
+  const staged = sources.filter((s) => s.src.startsWith('staged-'))
+    .map((s) => ({ token: s.src.slice('staged-'.length), name: s.name, size: 0 }))
+  if (staged.length) await dropStaged(staged)
+}
+
+function removeSource(i: number, src: string) {
+  const box = state.boxes[i]
+  if (!box) return
+  const gone = box.sources.filter((s) => s.src === src)
+  box.sources = box.sources.filter((s) => s.src !== src)
+  delete box.notes[src]
+  if (!box.sources.length) box.summary = ''
+  void dropStagedOf(gone)
+  schedule()
+}
+
+/** 放进第 i 个框；同一份（库里的同一个编号、交上来的同名同大小）只算一次。回那一句 */
+function addSources(i: number, sources: BoxSource[], note = ''): string {
+  while (state.boxes.length <= i) state.boxes.push(newBox())
+  const box = state.boxes[i]
+  const known = new Set(box.sources.map((s) => s.src))
+  const added = sources.filter((s) => !known.has(s.src))
+  if (!added.length) {
+    const text = sources.length ? said.value.already : (note || said.value.nothing)
+    say(text)
+    return text
+  }
+  box.sources = [...box.sources, ...added]
+  box.summary = fill(said.value.box_reading, { n: box.sources.length })
+  for (const s of added) void probeSheets(s)
+  const text = fill(said.value.box_added, { title: boxTitle(i), n: added.length }) + note
+  say(text)
+  schedule()
+  return text
+}
+
+async function uploadInto(i: number, files: File[], pasted = false) {
+  if (!files.length) return
+  const box = state.boxes[i]
+  const have = new Set((box?.sources ?? []).map((s) => s.name))
+  const fresh = files.filter((f) => !have.has(f.name))
+  if (!fresh.length) {
+    say(said.value.already)
+    return
+  }
+  try {
+    const staged = await uploadFiles(fresh, { pasted })
+    addSources(i, staged.map((s) => ({ src: `staged-${s.token}`, name: s.name })))
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+async function uploadFolder(i: number, files: File[]) {
+  if (!files.length) return
+  const folder = (files[0] as File & { webkitRelativePath?: string }).webkitRelativePath?.split('/')[0] || ''
+  try {
+    const staged = await uploadFiles(files)
+    const entries = staged.map((s, k) => ({ token: s.token,
+      rel: ((files[k] as File & { webkitRelativePath?: string }).webkitRelativePath || s.name).split('/').slice(1).join('/') }))
+    const got = await api<{ keep: { token: string; name: string }[]; note: string }>('check/folder',
+      { method: 'POST', body: { folder, entries } })
+    addSources(i, got.keep.map((k) => ({ src: `staged-${k.token}`, name: k.name })), got.note)
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+function pickFolderFiles(): Promise<File[]> {
+  return new Promise((resolve) => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    ;(input as HTMLInputElement & { webkitdirectory: boolean }).webkitdirectory = true
+    input.style.display = 'none'
+    let settled = false
+    const finish = (files: File[]) => {
+      if (settled) return
+      settled = true
+      input.remove()
+      resolve(files)
+    }
+    input.addEventListener('change', () => finish(Array.from(input.files || [])))
+    input.addEventListener('cancel', () => finish([]))
+    document.body.appendChild(input)
+    input.click()
+  })
+}
+
+// ---- 勾哪几张工作表（工作簿多于一张表才有那一格） ----
+
+async function probeSheets(s: BoxSource) {
+  if (!/\.(xls|xlsx|xlsm)$/i.test(s.name)) return
+  try {
+    const got = await api<{ names: string[]; all?: string; some?: string }>(`check/sheets?src=${encodeURIComponent(s.src)}`)
+    if (got.names.length > 1) {
+      sheets.value = { ...sheets.value, [s.src]: got.names }
+      if (got.all) sheetTpl.value = { all: got.all, some: got.some || '' }
+    }
+  } catch {
+    // 看不出有几张表就当没得选（同电脑版 _probe_picks）
+  }
+}
+
+const sheetTpl = ref({ all: '', some: '' })
+
+function sheetText(s: BoxSource): string {
+  const names = sheets.value[s.src] || []
+  if (names.length <= 1) return ''
+  const want = names.filter((n) => (s.sheets || []).includes(n))
+  if (!want.length) return fill(sheetTpl.value.all, { n: names.length })
+  return fill(sheetTpl.value.some, { names: want.join('、'), n: names.length })
+}
+
+function sheetMenu(ev: MouseEvent, i: number, s: BoxSource) {
+  const names = sheets.value[s.src] || []
+  const want = new Set(s.sheets && s.sheets.length ? s.sheets : names)
+  openMenu(ev, names.map((n) => ({ key: n, label: n, checked: want.has(n) })), (key) => {
+    const next = new Set(want)
+    if (next.has(key)) next.delete(key)
+    else next.add(key)
+    if (!next.size) return                 // 最后一张取不掉（一张都不读等于没放这份文件）
+    const box = state.boxes[i]
+    const one = box?.sources.find((x) => x.src === s.src)
+    if (!one) return
+    one.sheets = next.size === names.length ? null : names.filter((n) => next.has(n))
+    schedule()
+  })
+}
+
+// ---- 框的菜单 ----
+
+function boxMenu(ev: MouseEvent, i: number) {
+  const box = state.boxes[i]
+  const items: MenuEntry[] = []
+  for (const m of meta.value?.box_menu ?? []) {
+    if (m.key === 'paste') continue           // 浏览器不许从菜单里读剪贴板上的文件：Ctrl+V 收（同电脑版「粘贴」那一项）
+    if (m.key === 'clear') items.push({ key: 'sep', label: '', divider: true })
+    const disabled = (m.key === 'order_files' && ctx.value.order_id === null)
+      || (m.key === 'clear' && !box?.sources.length)
+      || (m.key === 'remove' && state.boxes.length <= (meta.value?.min_boxes ?? 2))
+    items.push({ key: m.key, label: m.label, disabled })
+  }
+  openMenu(ev, items, (key) => {
+    if (key === 'order_files') void openPicker(i)
+    else if (key === 'disk') void pickFiles().then((files) => (files.length ? uploadInto(i, files) : say(said.value.no_file_picked)))
+    else if (key === 'folder') void pickFolderFiles().then((files) => (files.length ? uploadFolder(i, files) : undefined))
+    else if (key === 'clear') clearBox(i)
+    else if (key === 'remove') removeBox(i)
+  })
+}
+
+async function openPicker(i: number) {
+  if (ctx.value.order_id === null) {
+    say(said.value.no_order)
+    return
+  }
+  try {
+    const got = await api<{ rows: { id: number; name: string; label: string }[]; head?: string; result?: string }>(
+      `check/order_files?order_id=${ctx.value.order_id}`)
+    if (!got.rows.length) {
+      say(got.result || '')
+      return
+    }
+    picker.value = { open: true, box: i, head: got.head || '', title: fill(said.value.order_files_title, { title: boxTitle(i) }),
+      rows: got.rows, chosen: [got.rows[0].id] }
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+function pickerToggle(id: number, ev: MouseEvent) {
+  const now = picker.value.chosen
+  if (ev.ctrlKey || ev.metaKey) picker.value.chosen = now.includes(id) ? now.filter((x) => x !== id) : [...now, id]
+  else if (ev.shiftKey && now.length) {
+    const ids = picker.value.rows.map((r) => r.id)
+    const a = ids.indexOf(now[now.length - 1])
+    const b = ids.indexOf(id)
+    picker.value.chosen = ids.slice(Math.min(a, b), Math.max(a, b) + 1)
+  } else picker.value.chosen = [id]
+}
+
+function pickerOk() {
+  const { box, rows, chosen } = picker.value
+  picker.value.open = false
+  const picked = rows.filter((r) => chosen.includes(r.id))
+  if (!picked.length) {
+    say(said.value.no_file_picked)
+    return
+  }
+  addSources(box, picked.map((r) => ({ src: `lib-${r.id}`, name: r.name })))
+}
+
+function pickerCancel() {
+  picker.value.open = false
+  say(said.value.no_file_picked)
+}
+
+// ---- 拖进来、粘贴 ----
+
+function onDragOver(ev: DragEvent, i: number) {
+  if (!ev.dataTransfer?.types.includes('Files')) return
+  ev.preventDefault()
+  dragOn.value = i
+}
+
+function onDrop(ev: DragEvent, i: number) {
+  dragOn.value = null
+  const { files } = filesIn(ev.dataTransfer)
+  if (!files.length) return
+  ev.preventDefault()
+  void uploadInto(i, files)
+}
+
+function pasteTarget(): number {
+  if (hover.value !== null && hover.value < state.boxes.length) return hover.value
+  const empty = state.boxes.findIndex((b) => !b.sources.length)
+  return empty >= 0 ? empty : state.boxes.length - 1
+}
+
+function onPaste(ev: ClipboardEvent) {
+  const t = ev.target as HTMLElement | null
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+  const { files, pastedImage } = filesIn(ev.clipboardData, { paste: true })
+  if (!files.length) return
+  ev.preventDefault()
+  void uploadInto(pasteTarget(), files, pastedImage)
+}
+
+// ================================================================ 按框核对
+
+function schedule() {
+  window.clearTimeout(debounce)
+  if (boxJob) {
+    // 跑着的那一趟看的已经不是框里现在这几份：请它停、作废，跑完按现在框里的再对一遍（同电脑版 _schedule_check）
+    stale = true
+    rerunPending = true
+    void boxJob.stop().catch(() => {})
+    return
+  }
+  debouncing = true
+  debounce = window.setTimeout(() => {
+    debouncing = false
+    void runBoxes()
+  }, meta.value?.debounce_ms ?? 250)
+}
+
+function clearReport() {
+  state.mode = ''
+  state.view = null
+  state.run = ''
+  state.summary = ''
+  state.tip = ''
+  state.key = { visible: false, items: [], selected: '', why: '' }
+}
+
+async function runBoxes() {
+  const filled = state.boxes.map((b) => b.sources.length).some(Boolean)
+  if (!filled) {
+    clearReport()
+    say(said.value.empty)
+    await loadLatest()
+    return
+  }
+  const body = {
+    boxes: state.boxes.map((b) => ({ sources: b.sources.map((s) => ({ src: s.src, sheets: s.sheets ?? null })) })),
+    key_column: state.keyColumn,
+  }
+  for (const b of state.boxes) if (b.sources.length) b.summary = fill(said.value.box_reading, { n: b.sources.length })
+  busy.value = true
+  stale = false
+  say(said.value.progress)
+  transfer = ''
+  try {
+    const started = await api<{ job_id: string | null; result?: string }>('check/run', { method: 'POST', body })
+    if (!started.job_id) {
+      busy.value = false
+      say(started.result || '')
+      return
+    }
+    boxJob = followJob<BoxRunResult>(started.job_id, {
+      progress: (d) => {
+        if (d.verb) {
+          if (!transfer) transfer = startTransfer()
+          reportTransfer(transfer, Number(d.done) || 0, Number(d.total) || 0, String(d.label || ''), String(d.verb || ''))
+        }
+      },
+      done: (r) => finishBoxes(r || {}),
+      error: (message, kind) => finishBoxes(kind === 'stopped' ? { stopped: true } : { ok: false, result: message }),
+    })
+  } catch (err) {
+    busy.value = false
+    stopReading(said.value.not_done)
+    say(errorText(err), true)
+  }
+}
+
+function stopReading(why: string) {
+  for (const b of state.boxes) if (b.sources.length) b.summary = fill(said.value.box_files, { n: b.sources.length, why })
+}
+
+function finishBoxes(r: BoxRunResult) {
+  boxJob = null
+  busy.value = false
+  if (transfer) endTransfer(transfer)
+  transfer = ''
+  if (stale || r.stopped) {
+    stale = false
+    stopReading(said.value.stale)
+    say(said.value.stale_auto)
+    if (rerunPending) {
+      rerunPending = false
+      schedule()
+    }
+    return
+  }
+  if (!r.ok || !r.view) {
+    stopReading(said.value.not_done)
+    say(r.result || said.value.no_result)
+    return
+  }
+  // 只摆框里此刻还在的那几份（跑的这几秒里人可能已经拿掉一份）
+  r.boxes?.forEach((out) => {
+    const i = state.boxes.findIndex((_b, k) => boxTitle(k) === out.label)
+    const box = state.boxes[i]
+    if (!box) return
+    box.summary = out.summary
+    const now = new Set(box.sources.map((s) => s.src))
+    box.notes = Object.fromEntries(out.files.filter((f) => now.has(f.src)).map((f) => [f.src, f.note]))
+  })
+  state.mode = 'boxes'
+  state.run = r.run || ''
+  state.summary = r.summary || ''
+  state.tip = r.scope_tip || ''
+  state.key = r.key || { visible: false, items: [], selected: '', why: '' }
+  if (!state.key.selected) state.keyColumn = ''
+  showView(r.view)
+  say(r.result || '')
+}
+
+function showView(v: ReportView) {
+  state.view = v
+  selected.value = []
+  if (!state.bucketTouched && v.default_bucket) state.bucket = v.default_bucket
+}
+
+// ================================================================ 库里那一次
+
+async function loadLatest() {
+  try {
+    const got = await api<{ found: boolean; summary?: string; tip?: string; result?: string; view?: ReportView }>(
+      `check/latest${state.showDismissed ? '?dismissed=1' : ''}`)
+    if (!got.found || !got.view) {
+      clearReport()
+      return
+    }
+    state.mode = 'db'
+    state.run = ''
+    state.summary = got.summary || ''
+    state.tip = got.tip || ''
+    state.key = { visible: false, items: [], selected: '', why: '' }
+    showView(got.view)
+    say(got.result || '')
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+// ================================================================ 分区、筛选、选中
+
+const buckets = computed(() => (meta.value?.buckets ?? []).map((b) => {
+  const total = view.value?.counts?.[b.key] ?? 0
+  const current = state.bucket === b.key
+  return { key: b.key, label: fill(meta.value?.bucket_tpl || '', { label: b.label, n: total }) + (current ? meta.value?.bucket_current || '' : ''),
+    current, disabled: total === 0 && b.key !== 'all' }
+}))
+
+function setBucket(key: string) {
+  state.bucket = key
+  state.bucketTouched = true
+}
+
+const filterText = computed(() => (state.filter ? meta.value?.filters?.[state.filter] || '' : ''))
+
+function lineVisible(finding: number): boolean {
+  if (finding < 0) return true
+  const f = findings.value[finding]
+  if (!f) return true
+  if (state.filter && f.severity !== state.filter) return false
+  return state.bucket === 'all' || f.bucket === state.bucket
+}
+
+const lines = computed(() => (view.value?.lines ?? []).map((ln, i) => ({ ...ln, i })).filter((ln) => lineVisible(ln.finding)))
+
+function clearFilter() {
+  state.filter = ''
+  state.bucket = 'all'
+  state.bucketTouched = true
+}
+
+function clickLine(i: number, ev: MouseEvent) {
+  if (ev.ctrlKey || ev.metaKey) selected.value = selected.value.includes(i) ? selected.value.filter((x) => x !== i) : [...selected.value, i]
+  else selected.value = [i]
+}
+
+function findingsOf(lineIdx: number[]): number[] {
+  const out: number[] = []
+  for (const i of lineIdx) {
+    const f = view.value?.lines[i]?.finding ?? -1
+    if (f >= 0 && !out.includes(f)) out.push(f)
+  }
+  return out
+}
+
+function dismissLabel(idx: number[]): string {
+  const rows = idx.map((k) => findings.value[k]).filter(Boolean)
+  const d = meta.value?.dismiss
+  if (!d || !rows.length || !rows.some((r) => r.id !== null)) return ''
+  if (state.showDismissed) return rows.length > 1 ? fill(d.restore_many, { n: rows.length }) : d.restore_one
+  const kinds = Array.from(new Set(rows.map((r) => d.kinds[r.severity] || d.other))).sort().join('、')
+  return rows.length > 1 ? fill(d.many, { n: rows.length, kinds }) : fill(d.one, { kinds })
+}
+
+function lineMenu(ev: MouseEvent, i: number) {
+  if (!selected.value.includes(i)) selected.value = [i]
+  const idx = findingsOf(selected.value)
+  const text = selected.value.map((k) => view.value?.lines[k]?.text ?? '').join('\n')
+  const items: MenuEntry[] = [
+    { key: 'copy', label: zh.name.copyRow, disabled: !text },
+    { key: 'sep', label: '', divider: true },
+    { key: 'open', label: zh.name.openOwnFile, disabled: idx.length !== 1 },
+  ]
+  const label = dismissLabel(idx)
+  if (label) items.push({ key: 'sep2', label: '', divider: true }, { key: 'dismiss', label })
+  openMenu(ev, items, (key) => {
+    if (key === 'copy') void copyText(text, zh.data.copyRowWhat).then((s) => say(s))
+    else if (key === 'open') void locate(idx[0])
+    else if (key === 'dismiss') void dismiss(idx)
+  })
+}
+
+async function dismiss(idx: number[]) {
+  const ids = idx.map((k) => findings.value[k]?.id).filter((x): x is number => x !== null && x !== undefined)
+  if (!ids.length) {
+    say(said.value.no_ids)
+    return
+  }
+  try {
+    const got = await api<{ result: string }>('check/dismiss', { method: 'POST', body: { ids, restore: state.showDismissed } })
+    await loadLatest()
+    say(got.result)
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+// ================================================================ 双击跳原件
+
+function openLine(i: number) {
+  const f = view.value?.lines[i]?.finding ?? -1
+  if (f < 0) {
+    say(said.value.header_line)
+    return
+  }
+  void locate(f)
+}
+
+async function locate(f: number) {
+  const row = findings.value[f]
+  try {
+    if (state.mode === 'db' && row?.id != null) {
+      const started = await api<{ job_id: string }>('check/locate', { method: 'POST', body: { finding_id: row.id } })
+      otherJob?.close()
+      otherJob = followJob<Plan>(started.job_id, {
+        done: (plan) => openPlan(plan),
+        error: (message) => say(message, true),
+      })
+    } else {
+      openPlan(await api<Plan>('check/locate', { method: 'POST', body: { run: state.run, index: f } }))
+    }
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+function openPlan(plan: Plan) {
+  if (!plan?.ok || !plan.src) {
+    say(plan?.said || '')
+    return
+  }
+  const name = plan.name || ''
+  if (plan.kind === 'pdf' || plan.kind === 'image') {
+    preview.value = { file: { id: plan.file_id ?? 0, file_name: name, preview: plan.kind }, src: plan.src,
+      page: plan.page ?? undefined, highlight: plan.kind === 'pdf' ? plan.highlight || '' : '', said: plan.said }
+    say(plan.said)
+    return
+  }
+  if (plan.kind === 'excel' && isBuilt('excel')) {
+    const q: Record<string, string> = plan.src.startsWith('lib-')
+      ? { file_id: plan.src.slice(4) } : { staged: plan.src.slice('staged-'.length) }
+    if (plan.sheet) q.sheet = plan.sheet
+    if (plan.row) q.row = String(plan.row)
+    void router.push({ name: 'excel', query: q })
+    return
+  }
+  // 图纸与别的：电脑版交给 CAD / 系统程序，网页上是下载
+  say(plan.said)
+  void downloadSource(plan.src, name).catch((err) => say(errorText(err), true))
+}
+
+function onHighlighted(text: string) {
+  if (preview.value) say(preview.value.said + text)
+}
+
+// ================================================================ 「更多」、复制报告、按哪一列对
+
+function pageMenu(ev: MouseEvent) {
+  const items: MenuEntry[] = (meta.value?.page_menu ?? []).map((m) => ({
+    key: m.key, label: m.label,
+    disabled: m.key === 'import' && ctx.value.order_id === null,
+    checked: m.key === 'dismissed' ? state.showDismissed : undefined,
+  }))
+  openMenu(ev, items, (key) => {
+    if (key === 'import') void importToOrder()
+    else if (key === 'refresh') void loadLatest()
+    else if (key === 'dismissed') {
+      state.showDismissed = !state.showDismissed
+      void loadLatest()
+    }
+  })
+}
+
+async function importToOrder() {
+  const oid = ctx.value.order_id
+  if (oid === null) {
+    say(said.value.no_order_import)
+    return
+  }
+  const files = await pickFiles()
+  if (!files.length) {
+    say(said.value.no_file_picked)
+    return
+  }
+  try {
+    const staged = await uploadFiles(files)
+    say(zh.result.importStarted(staged.length))
+    const started = await api<{ job_id: string }>('check/import',
+      { method: 'POST', body: { tokens: staged.map((s) => s.token), order_id: oid } })
+    const t = startTransfer()
+    otherJob?.close()
+    otherJob = followJob<{ result: string; rerun: number | null }>(started.job_id, {
+      progress: (d) => reportTransfer(t, Number(d.done) || 0, Number(d.total) || 0, String(d.label || ''), String(d.verb || '')),
+      done: (r) => {
+        endTransfer(t)
+        say(r.result)
+        if (r.rerun !== null && r.rerun !== undefined) void rerun(r.rerun, r.result)
+      },
+      error: (message) => {
+        endTransfer(t)
+        say(message, true)
+      },
+    })
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+async function rerun(orderId: number, head: string) {
+  busy.value = true
+  say(`${head} ${said.value.rerun_started}`)
+  try {
+    const started = await api<{ job_id: string }>('check/rerun', { method: 'POST', body: { order_id: orderId } })
+    otherJob = followJob<{ result: string }>(started.job_id, {
+      done: (r) => {
+        busy.value = false
+        void loadLatest().then(() => say(r.result))
+      },
+      error: (message) => {
+        busy.value = false
+        say(message, true)
+      },
+    })
+  } catch (err) {
+    busy.value = false
+    say(errorText(err), true)
+  }
+}
+
+async function copyReport() {
+  const text = view.value?.copy || ''
+  if (!text) {
+    say(said.value.no_report)
+    return
+  }
+  try {
+    await navigator.clipboard.writeText(text)
+  } catch {
+    await copyText(text, '')
+  }
+  say(fill(said.value.copied, { n: text.split('\n').length }))
+}
+
+function onKeyChanged(value: string) {
+  if (value === state.keyColumn) return
+  state.keyColumn = value
+  say(value ? fill(said.value.key_changed, { key: value }) : said.value.key_auto)
+  schedule()
+}
+
+function openMenu(ev: MouseEvent, items: MenuEntry[], on: (k: string) => void) {
+  ev.preventDefault()
+  menu.value = { open: true, x: ev.clientX, y: ev.clientY, items, on }
+}
+
+// ================================================================ 进门
+
+async function loadContext() {
+  try {
+    const q = new URLSearchParams()
+    if (resourcesState.openFolder) q.set('folder', String(resourcesState.openFolder))
+    if (resourcesState.filters.order_no) q.set('order_no', resourcesState.filters.order_no)
+    ctx.value = await api<Ctx>(`check/context?${q.toString()}`)
+  } catch {
+    ctx.value = { order_id: null, who: '', customer: '' }
+  }
+}
+
+function takeHandoff() {
+  if (!checkHandoff.files.length) return
+  const box = Math.max(1, Math.min(checkHandoff.box || 1, meta.value?.max_boxes ?? 8)) - 1
+  const files = checkHandoff.files.slice()
+  checkHandoff.files = []
+  addSources(box, files.map((f) => ({ src: `lib-${f.id}`, name: f.name })))
+}
+
+async function applyRoute() {
+  const sev = String(route.query.severity || (route.query.focus === 'errors' ? 'error' : ''))
+  if (sev) {
+    await loadLatest()
+    state.filter = ['error', 'warning', 'info'].includes(sev) ? sev : ''
+  }
+}
+
+watch(() => route.fullPath, () => { if (route.name === 'check') void applyRoute() })
+watch(() => checkHandoff.files.length, (n) => { if (n && meta.value) takeHandoff() })
+
+onMounted(async () => {
+  window.addEventListener('paste', onPaste)
+  try {
+    meta.value = await api<Meta>('check/meta')
+  } catch (err) {
+    say(errorText(err), true)
+    return
+  }
+  ensureBoxes()
+  void loadContext()
+  takeHandoff()
+  if (state.resume) {
+    state.resume = false
+    schedule()
+  }
+  await applyRoute()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('paste', onPaste)
+  window.clearTimeout(debounce)
+  otherJob?.close()
+  // 按框核对那一趟在后台照跑完（服务端），页面卸掉就不收它的结果了；回来时按框里现在的文件再对一遍
+  if (boxJob || debouncing) state.resume = true
+  boxJob?.close()
+  boxJob = null
+  debouncing = false
+  if (transfer) endTransfer(transfer)
+})
+
+</script>
+
+<template>
+  <div class="page-root check">
+    <header class="head">
+      <h1 class="page-title">{{ pageTitle }}</h1>
+      <span v-if="state.filter" class="filter" data-kind="data">{{ filterText }}</span>
+      <a-button v-if="state.filter" size="small" @click="clearFilter">{{ zh.name.seeAll }}</a-button>
+      <span class="summary" :title="state.tip" data-kind="data">{{ state.summary }}</span>
+      <IconButton icon="more" :name="zh.name.more" @click="pageMenu" />
+      <a-button type="primary" :disabled="!meta || state.boxes.length >= (meta?.max_boxes ?? 0)" @click="addBox">
+        {{ zh.name.addBox }}
+      </a-button>
+    </header>
+
+    <div class="boxes">
+      <section v-for="(box, i) in state.boxes" :key="box.uid" class="box" :class="{ drag: dragOn === i }"
+               @mouseenter="hover = i" @mouseleave="hover = hover === i ? null : hover"
+               @dragover="(ev: DragEvent) => onDragOver(ev, i)" @dragleave="dragOn = null"
+               @drop="(ev: DragEvent) => onDrop(ev, i)" @click.self="(ev: MouseEvent) => boxMenu(ev, i)">
+        <div class="box-title" @click="(ev: MouseEvent) => boxMenu(ev, i)">
+          <span class="name">{{ boxTitle(i) }}</span>
+          <span class="role" data-kind="data">{{ boxRole(i) }}</span>
+        </div>
+        <ul v-if="box.sources.length" class="files">
+          <li v-for="s in box.sources" :key="s.src" class="file">
+            <div class="file-main">
+              <span class="file-name" :title="s.name" data-kind="data">{{ s.name }}</span>
+              <IconButton icon="close" :size="12" :name="zh.name.removeFromBox(s.name)" class="remove"
+                          @click="removeSource(i, s.src)" />
+            </div>
+            <button v-if="sheetText(s)" type="button" class="sheets" :title="sheetText(s)"
+                    @click="(ev: MouseEvent) => sheetMenu(ev, i, s)">{{ sheetText(s) }}</button>
+            <div v-if="box.notes[s.src]" class="note" :title="box.notes[s.src]" data-kind="data">{{ box.notes[s.src] }}</div>
+          </li>
+        </ul>
+        <div v-else class="empty" @click="(ev: MouseEvent) => boxMenu(ev, i)" />
+        <div v-if="box.sources.length && box.summary" class="box-state" data-kind="data">{{ box.summary }}</div>
+      </section>
+    </div>
+
+    <div class="bar">
+      <a-button v-for="b in buckets" :key="b.key" size="small" :type="b.current ? 'primary' : 'default'"
+                :disabled="b.disabled" @click="setBucket(b.key)">{{ b.label }}</a-button>
+      <IconButton icon="copy" :name="zh.name.copyReport" @click="copyReport" />
+      <template v-if="state.key.visible">
+        <span class="key-label">{{ zh.name.keyColumn }}</span>
+        <a-select class="key-box" size="small" :value="state.keyColumn" :title="state.key.why"
+                  :options="state.key.items.map((k) => ({ label: k.label, value: k.value }))"
+                  @change="(v: string) => onKeyChanged(String(v || ''))" />
+      </template>
+    </div>
+
+    <div class="report" role="table">
+      <div class="report-head" role="row">{{ meta?.column }}</div>
+      <div v-for="ln in lines" :key="ln.i" class="line" role="row"
+           :class="{ on: selected.includes(ln.i), finding: ln.finding >= 0, sev: ln.finding >= 0 ? findings[ln.finding]?.severity : '' }"
+           :title="ln.finding >= 0 ? findings[ln.finding]?.tip : ''" data-kind="data"
+           @click="(ev: MouseEvent) => clickLine(ln.i, ev)" @dblclick="openLine(ln.i)"
+           @contextmenu.prevent="(ev: MouseEvent) => lineMenu(ev, ln.i)">{{ ln.text }}</div>
+    </div>
+
+    <StateLine :text="state.result" :tone="state.bad ? 'error' : 'info'" :busy="busy" />
+
+    <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" :items="menu.items"
+                 @pick="(k: string) => { menu.open = false; menu.on(k) }" @close="menu.open = false" />
+
+    <a-modal :open="picker.open" :title="picker.title" :footer="null" centered destroy-on-close @cancel="pickerCancel">
+      <div class="picker-head" data-kind="data">{{ picker.head }}</div>
+      <ul class="picker">
+        <li v-for="r in picker.rows" :key="r.id" :class="{ on: picker.chosen.includes(r.id) }" data-kind="data"
+            @click="(ev: MouseEvent) => pickerToggle(r.id, ev)" @dblclick="pickerOk">{{ r.label }}</li>
+      </ul>
+      <div class="keys">
+        <a-button type="primary" @click="pickerOk">{{ meta?.pick_ok }}</a-button>
+        <a-button @click="pickerCancel">{{ zh.name.cancel }}</a-button>
+      </div>
+    </a-modal>
+
+    <FilePreview :file="preview?.file ?? null" :src="preview?.src" :page="preview?.page" :highlight="preview?.highlight"
+                 @close="preview = null" @highlighted="onHighlighted" />
+  </div>
+</template>
+
+<style scoped>
+.check {
+  height: 100%;
+  box-sizing: border-box;
+  padding: 20px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.page-title {
+  margin: 0;
+  font-size: 1.375rem;
+  font-weight: 600;
+  flex: 1;
+}
+
+.summary,
+.filter {
+  color: var(--text-secondary);
+}
+
+.boxes {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  flex: none;
+  height: calc(196px * var(--font-scale, 1));
+}
+
+.box {
+  flex: 0 0 calc(280px * var(--font-scale, 1));
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px dashed var(--border-ctrl);
+  border-radius: var(--radius-card);
+  background: var(--bg-card);
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.box.drag {
+  border: 2px solid var(--accent-primary);
+  background: var(--bg-active);
+}
+
+.box-title {
+  display: flex;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.box.drag .box-title {
+  color: var(--accent-primary);
+}
+
+.role {
+  color: var(--text-secondary);
+  font-weight: normal;
+}
+
+.files {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  flex: 1;
+  cursor: default;
+}
+
+.file {
+  padding: 2px 0;
+}
+
+.file-main {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.file-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file .remove {
+  visibility: hidden;
+  width: 24px;
+  height: 24px;
+}
+
+.file:hover .remove {
+  visibility: visible;
+}
+
+.note,
+.box-state {
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sheets {
+  border: 0;
+  background: transparent;
+  color: var(--accent-primary);
+  padding: 0;
+  cursor: pointer;
+  font-size: 0.875rem;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.empty {
+  flex: 1;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.key-label {
+  color: var(--text-secondary);
+}
+
+.key-box {
+  min-width: 160px;
+}
+
+.report {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-panel);
+}
+
+.report-head {
+  position: sticky;
+  top: 0;
+  padding: 6px 12px;
+  background: var(--table-header);
+  border-bottom: 1px solid var(--border-subtle);
+  font-weight: 600;
+}
+
+.line {
+  padding: 4px 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  user-select: text;
+}
+
+.line:nth-child(even) {
+  background: var(--table-rowAlt);
+}
+
+.line.finding {
+  cursor: pointer;
+}
+
+.line.on {
+  background: var(--table-sel);
+}
+
+.picker-head {
+  color: var(--text-secondary);
+  margin-bottom: 6px;
+}
+
+.picker {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 50vh;
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+}
+
+.picker li {
+  padding: 4px 10px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.picker li.on {
+  background: var(--table-sel);
+}
+
+.keys {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+</style>

@@ -515,15 +515,17 @@ class CheckDropBox(QFrame):
             dropped = len(added) - 1
             added = added[-1:]
             note = ((note + " ") if note else "") + f"这个框一次只转一份，用最后那份；另外 {dropped} 份没收。"
+        from bll.check import orchestrate
+
         if not added:
-            said = "这些文件框里已经有了。" if files else (note or "没有可以核对的文件。")
+            said = orchestrate.BOX_ALREADY if files else (note or orchestrate.BOX_NOTHING)
             return 0, said
         self._paths.extend(added)
         for p in added:
             self._probe_picks(p)
         self._show_pending()
         self.changed.emit()
-        said = f"「{self._title_text}」收进 {len(added)} 份文件。"
+        said = orchestrate.box_added(self._title_text, len(added))
         return len(added), (f"{said}{note}" if note else said)
 
     def remove_path(self, path: str) -> tuple[bool, str]:
@@ -590,7 +592,9 @@ class CheckDropBox(QFrame):
     def show_reading(self) -> None:
         """正在读这一框的文件（读一份 380 页的任务单要几秒，别让框看着像没反应）。"""
         if self._paths:
-            self._set_state(f"{len(self._paths)} 份文件，正在读…")
+            from bll.check import orchestrate
+
+            self._set_state(orchestrate.box_reading(len(self._paths)))
 
     def set_result(self, state_text: str, entries: list[tuple[str, str]]) -> None:
         """读完之后的样子。`entries` 是 (路径, 读出了什么/为什么没读)——名字由 `display_name` 翻。"""
@@ -713,10 +717,10 @@ class CheckDropBox(QFrame):
         k = _key_of(path)
         names = self._sheet_names(k)
         if len(names) > 1:
-            want = self._sheet_sel.get(k)
-            if not want:
-                return f"工作表：全部（{len(names)} 张）"
-            return f"工作表：{'、'.join(want)}（共 {len(names)} 张）"
+            # 那两句在 bll/check/orchestrate.sheets_text（网页版文件框同一份）
+            from bll.check import orchestrate
+
+            return orchestrate.sheets_text(self._sheet_sel.get(k), names)
         total = self._page_total(k)
         if total > 1:
             want = self._page_sel.get(k)
@@ -1034,7 +1038,9 @@ class CheckDropBox(QFrame):
 
     def _show_pending(self) -> None:
         """还没读之前先把文件名摆出来——拖完一片空白，人会以为没收到。"""
-        self.set_result(f"{len(self._paths)} 份文件，正在读…",
+        from bll.check import orchestrate
+
+        self.set_result(orchestrate.box_reading(len(self._paths)),
                         [(p, "") for p in self._paths])
 
     def _relayout_rows(self) -> None:

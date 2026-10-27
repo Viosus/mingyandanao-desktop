@@ -1,17 +1,19 @@
 <!-- 预览一份文件（2026-10-26 网页版第 1 期；第 2 期 PDF 与图片换成预览窗）：电脑版「应用内预览」那扇窗的网页版本。
      - PDF 与图片：预览窗（DocViewer：翻页、转、缩放、画笔都只在视图上，同电脑版 doc_viewer），窗开得几乎满屏（电脑版是最大化）；
      - 纯文字照原样摆；别的类型不预览（「下载」）。
-     文件一个字节都不动；取不到时那一句原因（没上云、看不到）照服务端说的摆。点亮（找字）随核对那一期。 -->
+     文件一个字节都不动；取不到时那一句原因（没上云、看不到）照服务端说的摆。
+     第 3 期（核对页双击跳原件）：`src` / `page` / `highlight` 交给预览窗（按来源打开、停到页、点亮那串字），
+     点亮那半句经 `highlighted` 交回调用方。 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { errorText } from '../api'
-import { downloadFile, fetchFile } from '../files'
+import { downloadFile, downloadSource, fetchFile, fetchSource } from '../files'
 import { zh } from '../locale/zh-CN'
-import type { FileRowJson } from '../types'
+import type { PreviewTarget } from '../types'
 import DocViewer from './DocViewer.vue'
 
-const props = defineProps<{ file: FileRowJson | null }>()
-const emit = defineEmits<{ (e: 'close'): void }>()
+const props = defineProps<{ file: PreviewTarget | null; src?: string; page?: number; highlight?: string }>()
+const emit = defineEmits<{ (e: 'close'): void; (e: 'highlighted', said: string): void }>()
 
 const text = ref('')
 const why = ref('')
@@ -31,7 +33,7 @@ watch(() => props.file, async (file) => {
   if (!file || file.preview !== 'text') return
   loading.value = true
   try {
-    const blob = await fetchFile(file.id, true)
+    const blob = props.src ? await fetchSource(props.src, true) : await fetchFile(file.id, true)
     if (mine === seq) text.value = await blob.text()
   } catch (err) {
     if (mine === seq) why.value = errorText(err)
@@ -45,7 +47,8 @@ onBeforeUnmount(release)
 async function onDownload() {
   if (!props.file) return
   try {
-    await downloadFile(props.file.id, props.file.file_name)
+    if (props.src) await downloadSource(props.src, props.file.file_name)
+    else await downloadFile(props.file.id, props.file.file_name)
   } catch (err) {
     why.value = errorText(err)
   }
@@ -56,7 +59,8 @@ async function onDownload() {
   <a-modal :open="!!file && viewer" :title="file?.file_name" width="96vw" :footer="null" centered destroy-on-close
            :closable="false" wrap-class-name="file-preview-wrap" @cancel="emit('close')">
     <div class="viewer-body">
-      <DocViewer v-if="file && viewer" :file="file" @download="onDownload" @close="emit('close')" />
+      <DocViewer v-if="file && viewer" :file="file" :src="src" :start-page="page" :highlight="highlight"
+                 @download="onDownload" @close="emit('close')" @highlighted="(s: string) => emit('highlighted', s)" />
     </div>
     <div v-if="why" class="result-line bad" role="status">{{ why }}</div>
   </a-modal>

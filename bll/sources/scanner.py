@@ -186,6 +186,41 @@ def scan_folder(
     return result
 
 
+def scan_uploaded(entries, *, root_name: str = "") -> ScanResult:
+    """浏览器交上来的一个文件夹（网页版核对框「整个文件夹都放进来…」，2026-10-26）：照 `scan_folder` 同一套口径挑。
+
+    `entries` = [(文件夹里的相对路径, 服务器上那一份的路径)…]。浏览器给的是一份份文件（目录结构只在相对路径里），
+    所以深度、跳过的目录、跳过的文件名、单次上限都按相对路径判，收不收按内容判（`_describe`，同 `scan_folder`）。"""
+    cfg = _cfg()
+    scan = cfg.get("scan") or {}
+    max_depth = int(scan.get("max_depth", _FALLBACK["max_depth"]))
+    max_files = int(scan.get("max_files", _FALLBACK["max_files"]))
+    skip_dirs = scan.get("skip_dirs") or _FALLBACK["skip_dirs"]
+    skip_patterns = scan.get("skip_patterns") or _FALLBACK["skip_patterns"]
+    result = ScanResult(root=str(root_name or ""))
+    seen = 0
+    stopped = False
+    for rel, path in sorted(((str(r).replace("\\", "/"), Path(p)) for r, p in entries or []), key=lambda e: e[0]):
+        parts = [s for s in rel.split("/") if s]
+        dirs, name = parts[:-1], (parts[-1] if parts else Path(path).name)
+        if len(dirs) > max_depth or any(_should_skip_dir(d, skip_dirs) for d in dirs):
+            continue
+        if _should_skip_file(name, skip_patterns):
+            continue
+        if seen >= max_files:
+            stopped = True
+            break
+        item = _describe(Path(path), Path(path).parent, cfg)
+        if item is not None:
+            item.rel_path = rel
+            result.items.append(item)
+            seen += 1
+    if stopped:
+        result.truncated = (f" 达到单次上限 {max_files} 个文件（config/sources.yaml 的 scan.max_files）"
+                            "就停下了。")
+    return result
+
+
 #: 文件夹扫描不收的几档（见 `_describe`）
 _NOT_DOCUMENTS = ("unknown", "text", "csv")
 #: 文件夹扫描收的图片只有这两种（老判据只认 JPEG / PNG）

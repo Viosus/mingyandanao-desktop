@@ -19,6 +19,21 @@ PEN_COLORS = (
 )
 
 
+def highlight_said(needle: str, hits: int, done: bool = True) -> str:
+    """跳到原件、要点亮一串字之后接在结果后面的那半句（没要点亮回空串）。
+
+    只说这一下做成了什么（2026-09-28 铁律 12：不接「位置要你自己看一眼」）；2026-10-15 起「没有改这份 PDF」那半句也删了。
+    **没找完不说找不到**：找字在线程里跑，当场读那个 0 会说出一句「没在这份 PDF 里找到」的假话。"""
+    needle = str(needle or "")
+    if not needle:
+        return ""
+    if int(hits or 0) > 0:
+        return f"　已在页上点亮「{needle}」（{int(hits)} 处）。"
+    if not done:
+        return f"　还没找完「{needle}」，只停到了页。"
+    return f"　没在这份 PDF 里找到「{needle}」，只停到了页。"
+
+
 def page_label(current: int, total: int) -> str:
     """「第 N / M 页」；没有页时空串。"""
     if int(total) <= 0:

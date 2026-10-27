@@ -1010,7 +1010,7 @@ class CheckActivity(PageActivity):
         oid = ctx.get("order_id")
         if oid is None:
             return [], ""
-        from activity.order_file_choices import list_order_files
+        from bll.store.order_file_choices import list_order_files
         from bll.store.customer_overview import CHECK_PICKER_SKIPS
 
         return list_order_files(oid, skip_kinds=CHECK_PICKER_SKIPS)
@@ -1051,7 +1051,7 @@ class CheckActivity(PageActivity):
         v.addWidget(QLabel(f"{who}名下 {len(rows)} 份"))
         lst = QListWidget()
         lst.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
-        from activity.order_file_choices import choice_label
+        from bll.store.order_file_choices import choice_label
 
         for r in rows:
             lst.addItem(choice_label(r))       # 与整理页那扇窗同一句（2026-10-04 第五波 W21）

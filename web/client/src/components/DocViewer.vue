@@ -6,17 +6,20 @@
      - 转、缩放、画笔**只在视图上**，文件一个字节都不动；关掉窗画的就没了（同电脑版）。
        画笔的线宽 = 屏幕上几像素 ÷ 当下的缩放，任何缩放下都写得了字；
      - 「适应窗口」是粘着的：窗大小变了照样适应，直到人自己缩放。
-     名字在 locale；墨色、限值、「第 N / M 页」那一句由服务端照电脑版 bll/widgets/viewer_text 与 formats.yaml 的 preview 段给。 -->
+     名字在 locale；墨色、限值、「第 N / M 页」那一句由服务端照电脑版 bll/widgets/viewer_text 与 formats.yaml 的 preview 段给。
+     第 3 期（核对页双击跳原件）：`src` 按来源打开（暂存的那一份也看得了）、`startPage` 停到那一页（1 起）、`highlight` 在那一页
+     （没给页就每一页）找那串字、点亮成半透明黄块——**只画在视图上**，文件一个字节都不动；找完把那半句（「已在页上点亮…」，
+     电脑版 viewer_text.highlight_said）交给调用方接在结果后面。 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { api, errorText } from '../api'
-import { fetchFile } from '../files'
+import { fetchFile, fetchSource } from '../files'
 import { zh } from '../locale/zh-CN'
-import type { FileRowJson } from '../types'
+import type { PreviewTarget } from '../types'
 import IconButton from './IconButton.vue'
 
-const props = defineProps<{ file: FileRowJson }>()
-const emit = defineEmits<{ (e: 'download'): void; (e: 'close'): void }>()
+const props = defineProps<{ file: PreviewTarget; src?: string; startPage?: number; highlight?: string }>()
+const emit = defineEmits<{ (e: 'download'): void; (e: 'close'): void; (e: 'highlighted', said: string): void }>()
 
 interface Settings {
   max_px: number
@@ -46,12 +49,16 @@ const penPx = ref(3)
 const current = ref(1)
 const visible = reactive(new Set<number>())
 const strokes = reactive(new Map<number, Stroke[]>())
+/** 点亮的那几块：页序号（0 起）→ [[x, y, 宽, 高]…]（点，原点左上，与页的尺寸同一个坐标） */
+const marks = ref<Record<string, number[][]>>({})
 const scroller = ref<HTMLElement | null>(null)
 let drawing: { page: number; stroke: Stroke; svg: SVGSVGElement } | null = null
 let observer: IntersectionObserver | null = null
 let resizeObs: ResizeObserver | null = null
 
 const isPdf = computed(() => props.file.preview === 'pdf')
+/** 页与渲图从哪儿要：按来源（第 3 期）或按文件编号（第 2 期那条路，渲好的缓存照用） */
+const base = computed(() => (props.src ? `preview/src/${encodeURIComponent(props.src)}` : `files/${props.file.id}`))
 /** 原始大小：PDF 一点 = 96/72 像素（同浏览器 100%）；图片一像素一像素 */
 const ACTUAL = computed(() => (isPdf.value ? 96 / 72 : 1))
 const label = computed(() => (settings.value && pages.value.length
@@ -71,7 +78,7 @@ function srcFor(i: number): string {
   const dpr = window.devicePixelRatio || 1
   const want = Math.ceil(Math.max(w, h) * zoom.value * dpr * settings.value.boost)
   const px = Math.min(settings.value.max_px, Math.max(200, Math.ceil(want / 200) * 200))
-  return `api/files/${props.file.id}/page/${i}?px=${px}`
+  return `api/${base.value}/page/${i}?px=${px}`
 }
 
 function fit() {
@@ -181,16 +188,17 @@ async function load() {
   pages.value = []
   visible.clear()
   strokes.clear()
+  marks.value = {}
   rotation.value = 0
   fitting.value = true
   try {
     if (isPdf.value) {
-      const got = await api<{ pages: [number, number][] } & Settings>(`files/${props.file.id}/pages`)
+      const got = await api<{ pages: [number, number][] } & Settings>(`${base.value}/pages`)
       settings.value = got
       pages.value = got.pages
     } else {
       settings.value = await api<Settings>('preview/settings')
-      const blob = await fetchFile(props.file.id, true)
+      const blob = props.src ? await fetchSource(props.src, true) : await fetchFile(props.file.id, true)
       imageUrl.value = URL.createObjectURL(blob)
       const img = new Image()
       img.src = imageUrl.value
@@ -207,10 +215,29 @@ async function load() {
   fit()
   await nextTick()
   watchSheets()
+  if (props.startPage && props.startPage > 1) goPage(props.startPage)
   onScroll()
+  void findMarks()
 }
 
-watch(() => props.file.id, () => void load())
+/** 在那一页（没给页就每一页）找那串字、点亮；找完把那半句交出去（找不到也说：只停到了页） */
+async function findMarks() {
+  const needle = (props.highlight || '').trim()
+  if (!needle || !isPdf.value) return
+  const src = props.src || `lib-${props.file.id}`
+  const q = `q=${encodeURIComponent(needle)}&page=${props.startPage || 0}`
+  try {
+    const got = await api<{ hits: number; pages: Record<string, number[][]>; said: string }>(
+      `preview/src/${encodeURIComponent(src)}/find?${q}`)
+    marks.value = got.pages || {}
+    emit('highlighted', got.said || '')
+  } catch (err) {
+    emit('highlighted', '')
+    why.value = errorText(err)
+  }
+}
+
+watch(() => [props.file.id, props.src] as const, () => void load())
 
 onMounted(() => {
   void load()
@@ -263,6 +290,8 @@ onBeforeUnmount(() => {
           <img v-if="srcFor(i)" :src="srcFor(i)" alt="" draggable="false" />
           <svg :viewBox="`0 0 ${p[0]} ${p[1]}`" preserveAspectRatio="none" @pointerdown="(ev) => penDown(ev, i)"
                @pointermove="penMove" @pointerup="penUp" @pointercancel="penUp">
+            <rect v-for="(m, k) in marks[String(i)] || []" :key="`m${k}`" class="mark" :x="m[0]" :y="m[1]"
+                  :width="m[2]" :height="m[3]" />
             <polyline v-for="(s, k) in strokes.get(i) || []" :key="k" :points="pointsOf(s)" :stroke="s.color"
                       :stroke-width="s.width" fill="none" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
@@ -356,6 +385,12 @@ onBeforeUnmount(() => {
 
 .inner svg {
   touch-action: none;
+}
+
+/* 点亮的那一块：半透明黄（同电脑版 doc_viewer 的 state.warn） */
+.inner svg .mark {
+  fill: var(--state-warn);
+  fill-opacity: 0.35;
 }
 
 .scroller.pen .inner svg {

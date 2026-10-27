@@ -205,6 +205,13 @@ export interface FileRowJson {
   doc_kind: string
 }
 
+/** 预览窗要的那三样（库里的一份文件行就够；核对页跳原件时拼一个，第 3 期） */
+export interface PreviewTarget {
+  id: number
+  file_name: string
+  preview: 'pdf' | 'image' | 'text' | 'excel' | 'download' | string
+}
+
 export interface FilesPart {
   tabs: { key: string; label: string }[]
   file_columns: string[]
