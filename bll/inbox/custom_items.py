@@ -1103,6 +1103,86 @@ def _ref_num(ref: str) -> tuple[str, int | None]:
     return ref_kind(str(ref or ""))
 
 
+# ---------------------------------------------------------------- 检查项窗上的判据（2026-10-27 网页版第 7 期从
+# `ui/widgets/inbox_items_dialog.py` 与 `activity/inbox_items_flow.py` 挪来，电脑版那扇窗与网页版同一份）
+
+#: 那张表的列
+ITEM_COLUMNS = ("名字", "类型", "级别", "什么时候问", "来源", "状态")
+#: 类型下拉的几项（值, 名字）
+KIND_CHOICES = (("text", "填空"), ("choice", "单选"), ("file", "附件"))
+#: 「什么时候问」那一格不设条件时写什么
+NO_CONDITION = "无"
+#: 在用的几种（改过级别、级别待确认也是在用）：能停用、能定级别
+LIVE_STATUSES = (ST_ON, ST_LEVELED, ST_LEVEL_PENDING)
+#: 「什么时候问」挑了一道题、一个选项都没勾时那一句（存不进去的原因之一）
+NO_OPTION_PICKED = "「什么时候问」一个选项都没勾"
+
+
+def row_cells(r) -> tuple:
+    """表上一行的六格：名字 / 类型 / 级别 / 什么时候问 / 来源 / 状态（级别没定过的按「必答 / 可不填」写）。"""
+    level = str(getattr(r, "level", "") or "") or ("必答" if r.required else "可不填")
+    return (r.label, KIND_ZH.get(r.kind, r.kind), level, r.when or NO_CONDITION, r.source, r.status)
+
+
+def restore_ref(r) -> str:
+    """「恢复」撤哪一条：随程序发的停用了的撤停用；别的撤定过的级别（2026-10-14）。没有可撤的回空串。"""
+    if r.source != SOURCE_OWN and r.status in (ST_OFF, ST_OFF_PENDING) and r.ref:
+        return r.ref
+    return str(getattr(r, "level_ref", "") or "")
+
+
+def delete_refs(rows) -> list:
+    """「删除」交给规则中心删哪几条：本厂加的项那一条，定过级别的连那一条一起删（项都没了，留着那一条只会在说明里报「没用上」）。"""
+    own = [r for r in rows or () if r.source == SOURCE_OWN and r.ref]
+    return [r.ref for r in own] + [str(r.level_ref) for r in own if getattr(r, "level_ref", "")]
+
+
+def stop_keys(rows) -> list:
+    """「停用」停哪几项：随程序发的、在用的。"""
+    return [r.key for r in rows or () if r.source != SOURCE_OWN and r.status in LIVE_STATUSES]
+
+
+def buttons_for(rows) -> dict:
+    """选中这几行时那几颗键亮不亮：{edit, level, stop, restore, delete}（灰着不说为什么，铁律 12）。"""
+    rows = list(rows or ())
+    own = [r for r in rows if r.source == SOURCE_OWN]
+    shipped = [r for r in rows if r.source != SOURCE_OWN]
+    return {
+        "edit": len(rows) == 1 and bool(own),
+        # 定级别：在用的（含改过级别的），本厂加的有改法在等也行；停用了的、还没生效的新项不行
+        "level": bool(rows) and all(r.status in LIVE_STATUSES or (r.source == SOURCE_OWN and r.status == ST_EDIT_PENDING)
+                                    for r in rows),
+        "stop": bool(rows) and not own and all(r.status in LIVE_STATUSES for r in shipped),
+        "restore": bool(rows) and all(restore_ref(r) for r in rows),
+        "delete": bool(rows) and not shipped and all(r.ref for r in own),
+    }
+
+
+def common_level(rows) -> str:
+    """定级别那扇小窗缺省停在哪一个：这几项现在一样的那个级别，不一样就空着（不替人挑）。"""
+    now = {str(getattr(r, "level", "") or "") for r in rows or ()}
+    return now.pop() if len(now) == 1 else ""
+
+
+def item_from_draft(draft: dict) -> CustomItem:
+    """新加 / 改一项那扇窗里人填的那一份（{label, kind, options, required, conds, hint, reason}）→ 一项。"""
+    return CustomItem(label=str(draft.get("label") or "").strip(), kind=str(draft.get("kind") or "text"),
+                      options=tuple(str(o) for o in draft.get("options") or ()),
+                      required=bool(draft.get("required", True)),
+                      conds=tuple((str(k), tuple(str(v) for v in vs)) for k, vs in draft.get("conds") or ()),
+                      hint=str(draft.get("hint") or "").strip(), reason=str(draft.get("reason") or "").strip())
+
+
+def draft_problems(draft: dict, ref: str = "") -> list:
+    """这一份存不存得进去（同 store 写入口那一道 `check_page`）：名字空着不查（「保存」本来就灰着）。"""
+    item = item_from_draft(draft)
+    if not item.label:
+        return []
+    one = make_page(item)
+    one.db_id = _ref_num(ref)[1] if ref else None
+    return check_page(one)
+
+
 __all__ = ["ITEM_HEAD", "HEADER", "KIND_ZH", "CustomItem", "StopItem", "LevelItem", "Layer", "is_item_body",
            "is_item_page", "item_key", "parse_body", "format_item_body", "format_stop_body", "format_level_body",
            "title_for", "slug_for", "readout", "make_page", "check_page", "build_layer", "apply", "remember", "current",

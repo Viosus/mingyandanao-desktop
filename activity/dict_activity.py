@@ -415,7 +415,9 @@ class DictActivity(PageDragFeedback, PageActivity):
         if not items:
             return ""
         if panel.importing():
-            said = "上一批文件还在整理。"           # 先说，不先问「确认导入」再拒
+            from bll.knowledge.maintain import IMPORT_BUSY
+
+            said = IMPORT_BUSY           # 先说，不先问「确认导入」再拒
             panel.hint.setText(said)
             return said
         if not self._confirm_import([i.name or "文件" for i in items], where=panel._noun):  # noqa: SLF001
@@ -427,11 +429,11 @@ class DictActivity(PageDragFeedback, PageActivity):
         `_confirm_dialogs=False` 直接放行（测试用）；`_exec_dialogs=False` 只建不弹、按没确认算（同 `_confirm_delete`）。"""
         if not self._confirm_dialogs:
             return True
+        from bll.knowledge.maintain import IMPORT_OK, import_question
         from ui.widgets.confirm_dialog import ConfirmDialog
 
-        shown = names[:8] + ([f"还有 {len(names) - 8} 份"] if len(names) > 8 else [])
-        body = f"把这 {len(names)} 份文件导入{where}？\n" + "\n".join(shown)
-        dlg = ConfirmDialog(self, f"导入{where}", body, confirm_text="确认导入", cancel_text="取消")
+        title, body = import_question(names, where)      # 那一扇的字在 `maintain.import_question`（网页版同一份）
+        dlg = ConfirmDialog(self, title, body, confirm_text=IMPORT_OK, cancel_text="取消")
         if not self._exec_dialogs:
             if self._last_confirm is not None:
                 self._last_confirm.deleteLater()

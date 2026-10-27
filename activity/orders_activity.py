@@ -568,8 +568,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._f_inbox = QComboBox()
         self._f_inbox.setObjectName("filterInbox")
         self._f_inbox.setAccessibleName("收件状态")
-        self._f_inbox.addItem("全部收件状态", "")
-        for key, name, _levels in card_text.INBOX_GROUPS:
+        for key, name in folder_text.inbox_group_choices():      # 「全部收件状态」+ 那几组（网页版同一份）
             self._f_inbox.addItem(name, key)
         self._f_inbox.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self._f_inbox.currentIndexChanged.connect(self._on_inbox_filter_changed)
@@ -2308,13 +2307,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._sync_order_selection()
         # 2026-09-08 用户第 2 条：不再每次刷新念「共 N 个订单」。**但筛选状态必须留**——
         # 筛过的表看着和「订单丢了」一模一样，不说一声是要出事的；没筛就一个字不说。
-        active = filters.describe() if filters is not None else ""
-        group = self._inbox_filter()
-        if group:
-            # 收件状态那一格也是筛选，照样说出来（2026-09-08：筛过的表和「订单丢了」长得一样）
-            bit = f"收件状态「{card_text.inbox_group_name(group)}」"
-            active = f"{active}、{bit}" if active else bit
-        self._set_note(self._orders_note, f"按 {active} 筛选" if active else "")
+        # 收件状态那一格也是筛选，照样说出来（那一句在 `folder_text.filter_note`，网页版同一份）
+        self._set_note(self._orders_note, folder_text.filter_note(filters.describe() if filters is not None else "",
+                                                                  self._inbox_filter()))
         self._count_badge.setText(str(len(self._order_rows)))
         self._count_badge.setVisible(True)
         self._order_grid.set_empty_text(self._grid_empty_text())
@@ -3471,42 +3466,21 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     @staticmethod
     def _inbox_evaluate_in(conn, oid):
-        """在调用方给的连接上零模型算这一单（后台线程上也能调：`service.evaluate` 不碰 Qt），再按结论标订单状态
-        （`status_sync.sync`，2026-10-24）。返回 (结论, 状态改动或 None)。收件规则读一次（`policy.load`）交进去；
-        这一单的行自己 `evidence.load` 一次交给 evaluate 与 sync 共用（基线与人工答案都在里面，不多查）。
-        出错返回 (None, None)（堆栈进日志），页签照「还没核对」摆。"""
-        from bll.inbox import customer_link, evidence, policy, service, status_sync
+        """在调用方给的连接上零模型算这一单，再按结论标订单状态。返回 (结论, 状态改动或 None)；出错 (None, None)。
+        判据 2026-10-27 挪进 `bll/inbox/actions.evaluate`（网页版同一份），这里转调。"""
+        from bll.inbox import actions
 
-        try:
-            rules = policy.load(conn)
-            data = evidence.load(conn, oid)
-            if data is None:
-                return None, None
-            res = service.evaluate(conn, oid, rules=rules, data=data)
-        except Exception:  # noqa: BLE001 - 读坏了：堆栈进日志，页签说没核对成
-            _log.exception("收件箱当场核对出错")
-            return None, None
-        change = status_sync.sync(conn, res, data=data, settings=getattr(rules, "settings", None))
-        customer_link.sync(conn, res)          # 认出的客户名建档 / 记别名（2026-10-25，同后台那条 `_deliver`）
-        return res, change
+        return actions.evaluate(conn, oid)
 
     def _inbox_evaluate_now(self, oid, conn=None) -> None:
         """在界面线程上零模型算这一单（几条查询，人点了一单才算这一次），交给调度记下；算完按结论标订单状态
-        （同 `_inbox_evaluate_in`）。连不上库就算了，页签那边照「还没核对」摆、`重新核对` 能点。"""
-        from bll.store import db
+        （`actions.evaluate_now`）。连不上库就算了，页签那边照「还没核对」摆、`重新核对` 能点。"""
+        from bll.inbox import actions
 
-        own = conn is None
-        try:
-            if own:
-                conn = db.connect()
-            try:
-                res, change = self._inbox_evaluate_in(conn, oid)
-            finally:
-                if own:
-                    conn.close()
-        except Exception:  # noqa: BLE001 - 连不上：堆栈进日志，页签说没核对成
-            _log.exception("收件箱当场核对出错")
-            return
+        self._inbox_put(oid, *actions.evaluate_now(oid, conn))
+
+    def _inbox_put(self, oid, res, change) -> None:
+        """当场算好的那一份交给调度（订单状态改了先交状态，同后台那条 `_deliver`）。没算成什么都不动。"""
         if res is None:
             return
         if change is not None:
@@ -3530,14 +3504,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     @staticmethod
     def _inbox_rules_on() -> bool:
-        """按公司下发的收件规则开关（2026-10-04 拍板第 4 条，`policy.switch_on`：只读本机那份本厂资料，不去服务器取）。
-        判不出就当关着。"""
-        try:
-            from bll.inbox import policy
+        """按公司下发的收件规则开关（`bll/inbox/actions.rules_on`：只读本机那份本厂资料，不去服务器取）。判不出就当关着。"""
+        from bll.inbox import actions
 
-            return policy.switch_on()
-        except Exception:  # noqa: BLE001
-            return False
+        return actions.rules_on()
 
     def _on_order_status_changed(self, oid: int, code: str) -> None:
         """收件箱按结论把某一单的**订单状态**改了（`status_sync`，2026-10-24；后台那一轮或界面线程那两条路）：
@@ -3798,156 +3768,58 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 item_data_tip(cell, line)
 
     def _inbox_label(self, key: str) -> str:
-        res = self._inbox.result(self._current_inbox_oid())
-        for r in (res.items if res is not None else []):
-            if r.spec.key == key:
-                return r.spec.label
-        return key
+        return self._actions().label_of(self._inbox.result(self._current_inbox_oid()), key)
+
+    @staticmethod
+    def _actions():
+        """收件箱页签上人点的那几下（写、重算、拼那一句）在 `bll/inbox/actions.py`（2026-10-27 挪过去，网页版同一份）。"""
+        from bll.inbox import actions
+
+        return actions
 
     @staticmethod
     def _inbox_item(res, key: str):
         """一份结论里这一项的那一行（`ItemResult`）；没有回 None。"""
-        return next((r for r in (res.items if res is not None else []) if r.spec.key == key), None)
+        from bll.inbox import actions
 
-    def _inbox_waivable(self, res, key: str) -> tuple:
-        """这一单能不能标这一项「不算缺」：(能不能, 只放过没收齐那一半, 不能时的原因)。判据在 `policy.waivable`
-        （判不得的项、依赖数超限的项只在它正没收齐时能标）；写之前先问一遍，过不了只说原因、不写库。"""
-        from bll.inbox import policy
-        from bll.inbox.config import inbox_settings
+        return actions.item_of(res, key)
 
-        row = self._inbox_item(res, key)
-        if row is None:
-            return False, False, "页签上没有这一项"
-        return policy.waivable(row, [r.spec for r in res.items], inbox_settings())
+    def _inbox_others(self) -> list:
+        """这次核对过的、资源页列着的另外几单的结论（「不算缺」小窗试跑、一句话写规则要用）。"""
+        return [self._inbox.result(_as_id(o.get("id"))) for o in self._order_rows]
 
-    def _inbox_waive_missed(self, oid, key: str, stale=None) -> str | None:
-        """刚标了「这一单不算缺」、重算之后这一项**还算不算缺**：不算了回 None；还算缺回原因（悬停里「没用上：」后面那一截，
-        找不到就空串）。提示条照它说，不照「写进去了」说（2026-10-04 复核：模板上可不填、被「算缺」规则收紧成必答的项上
-        原先一个字不变地说「已标…不算缺」，这一项却照旧在「没收到」里）。
-        `stale`：写之前那一份结论——当场重算没成（连库失败，`_inbox_evaluate_now` 吞掉了）时结论还是它，不拿它下结论。"""
-        res = self._inbox.result(oid)
-        if res is None or res is stale:
-            return None
-        row = self._inbox_item(res, key)
-        if row is None or not row.counts_as_missing:
-            return None
-        return next((n.split("没用上：", 1)[1] for n in row.rule_notes if "没用上：" in n), "")
-
-    def _inbox_followers(self, oid, key: str) -> list:
-        """这一项（控制项）这一单整项不算缺之后，跟着不问的下游那几项的名字（`service._follow_excused` 改过说明的那几行）。"""
-        res = self._inbox.result(oid)
-        me = self._inbox_item(res, key)
-        if me is None or not me.excused_kind or me.required is not False:
-            return []
-        return [r.spec.label for r in res.items
-                if r.status == "pending" and key in (r.spec.when or {})
-                and r.note.startswith(f"「{me.spec.label}」") and r.note.endswith("跟着不问")]
+    def _inbox_apply(self, out) -> None:
+        """`actions.Outcome` 摆上：当场算好的那一份交给调度，那一句写进提示条；页签上摆的不是这一单就重摆页签。"""
+        oid = self._current_inbox_oid()
+        if oid is not None:
+            self._inbox_put(oid, out.result, out.change)
+        if out.stale_view:
+            self._hint.setText(out.said)
+            self._show_inbox()
+            return
+        self._hint.setText(out.said)
 
     def _inbox_write(self, key: str, action: str, value: str = "") -> None:
-        """把一格补答写进 `form_drafts`（`bll/inbox/answers`），再叫调度重算这一单。
-
-        2026-10-04 多四种：waive（这一单不算缺，`value` 是理由；写之前先过 `policy.waivable`，过不了只说原因、不写库）、
-        ask（这一单还是要问）、unwaive / unask（撤回那两种格，都走 `answers.clear`）。页签摆的不是这一单就不写，同前。"""
+        """把一格补答写进 `form_drafts`，再当场零模型重算这一单（`actions.write`：fill / confirm / waive / ask /
+        clear / unwaive / unask，写之前的闸门与那一句都在那边）。页签摆的不是这一单就不写。"""
         oid = self._current_inbox_oid()
         if oid is None:
             return
-        from bll.inbox import answers
-        from bll.store import db
-
-        label = self._inbox_label(key)
-        shown = self._inbox_panel.result()
-        if shown is None or int(getattr(shown, "order_id", -1)) != int(oid):
-            # 页签上摆的不是这一单（连库失败、换单的一瞬间）：不写，免得把别的单的答案记到这一单上
-            self._hint.setText(f"「{label}」没记下：页签上摆的不是这一单")
-            self._show_inbox()
-            return
-        half = False
-        if action == "waive":
-            ok, half, why = self._inbox_waivable(shown, key)
-            if not ok:
-                self._hint.setText(f"「{label}」没标不算缺：{why}")
-                return
-        stale = self._inbox.result(oid)                    # 写之前那一份结论（`_inbox_waive_missed`）
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            self._hint.setText(f"「{label}」没记下：{errtext.said(exc)}")
-            return
-        try:
-            if action == "fill":
-                answers.fill(conn, oid, key, value, label=label)
-            elif action == "confirm":
-                answers.confirm(conn, oid, key, value, label=label)
-            elif action == "waive":
-                answers.waive(conn, oid, key, value, label=label)
-            elif action == "ask":
-                answers.ask(conn, oid, key, label=label)
-            else:                                            # clear / unwaive / unask：撤回这一格
-                answers.clear(conn, oid, key, label=label)
-            # 写完当场零模型算一遍（不排队：后台正跑一整轮时，人刚填的那一格要立刻看得见）
-            self._inbox_evaluate_now(oid, conn)
-        except Exception:  # noqa: BLE001 - 堆栈只进日志，界面给人话（铁律 6）
-            _log.exception("收件箱补答写库出错")
-            self._hint.setText(f"「{label}」没记下：写库出错了")
-            return
-        finally:
-            conn.close()
-        if action == "waive":
-            missed = self._inbox_waive_missed(oid, key, stale)
-            if missed is not None:
-                # 照重算之后的结论说（2026-10-04 复核：原先无条件写「已标…不算缺」，这一项却照旧算缺）
-                said = f"已记下「{label}」这一单不算缺，这一项照旧算缺" + (f"：{missed}" if missed else "")
-            else:
-                said = f"已标「{label}」这一单{'没收齐' if half else ''}不算缺"
-                follow = self._inbox_followers(oid, key)
-                if follow:
-                    said += f"（{'、'.join(f'「{x}」' for x in follow)}跟着不问）"
-        else:
-            said = {"fill": f"已记下「{label}」：{value}", "confirm": f"已确认「{label}」：{value}",
-                    "ask": f"已标「{label}」这一单还是要问", "unwaive": f"已撤回「{label}」的不算缺",
-                    "unask": f"已撤回「{label}」的还是要问"}.get(action, f"已撤回「{label}」")
-        self._hint.setText(said)
+        self._inbox_apply(self._actions().write(oid, self._inbox_panel.result(), key, action, value,
+                                                label=self._inbox_label(key)))
 
     def _inbox_fill(self, key: str, value: str) -> None:
         self._inbox_write(key, "fill", value)
 
     def _inbox_fill_many(self, picks) -> None:
-        """页签上点「是」那扇小窗里保存的几项（2026-10-21）：{项的键: (值, 具体)}，读一次、写一次（`answers.fill_many`），
-        当场零模型重算这一单。页签摆的不是这一单就不写（同 `_inbox_write`）。"""
+        """页签上点「是」那扇小窗里保存的几项（2026-10-21）：{项的键: (值, 具体)}，一次写下（`actions.fill_many`），
+        当场零模型重算这一单。页签摆的不是这一单就不写。"""
         oid = self._current_inbox_oid()
         picks = {str(k): v for k, v in dict(picks or {}).items()}
         if oid is None or not picks:
             return
-        from bll.inbox import answers
-        from bll.store import db
-
         labels = {key: self._inbox_label(key) for key in picks}
-        first = labels[next(iter(picks))]
-        shown = self._inbox_panel.result()
-        if shown is None or int(getattr(shown, "order_id", -1)) != int(oid):
-            self._hint.setText(f"「{first}」没记下：页签上摆的不是这一单")
-            self._show_inbox()
-            return
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            self._hint.setText(f"「{first}」没记下：{errtext.said(exc)}")
-            return
-        try:
-            answers.fill_many(conn, oid, picks, labels=labels)
-            self._inbox_evaluate_now(oid, conn)
-        except Exception:  # noqa: BLE001 - 堆栈只进日志，界面给人话（铁律 6）
-            _log.exception("收件箱补答写库出错")
-            self._hint.setText(f"「{first}」没记下：写库出错了")
-            return
-        finally:
-            conn.close()
-
-        def said(key) -> str:
-            value, detail = (tuple(picks[key]) + ("", ""))[:2]
-            return f"{labels[key]}：{value}" + (f"：{detail}" if detail else "")
-
-        self._hint.setText("已记下" + "；".join(f"「{said(k)}」" for k in picks))
+        self._inbox_apply(self._actions().fill_many(oid, self._inbox_panel.result(), picks, labels=labels))
 
     def _inbox_confirm(self, key: str, shown: str) -> None:
         self._inbox_write(key, "confirm", shown)
@@ -3968,59 +3840,15 @@ class OrdersActivity(PageDragFeedback, PageActivity):
     #
     # 用户拍板：「是否无关紧要用户也需要判断」——一项没收到要不要紧由人当场判。只这一单：存进这一单那一格（waive）；
     # 以后都不算缺：交一条待确认的收件规则（按公司下发的开关打开时才有这一档），这一单也先标上。
-    # 判法全在 bll/inbox/policy.py，这里只备小窗要的数据、把人的选择写下去。
+    # 判法在 bll/inbox/policy.py，备数据与写下去在 bll/inbox/actions.py，这里只转调。
 
     def _inbox_excuse_context(self, key: str) -> dict | None:
-        """「不算缺」小窗要的数据（`InboxExcuseDialog` 的关键字参数）：开关、范围里的客户、条件能摆的值（这一单已着落的）、
-        能交哪几种处理、这一单还有几份文件 AI 没读到内容、试跑（这一单与这次核对过的另外几单）、规则全文与存不进去的原因。
-        页签上摆的不是这一单时回 None（小窗只有「只这一单」，写的时候那道闸照样拦）。"""
-        from bll.inbox import policy
-        from bll.inbox.checklist import PARTIAL
-        from bll.inbox.config import inbox_settings
+        """「不算缺」小窗要的数据（`actions.excuse_context`）。页签上摆的不是这一单时回 None。"""
         from bll.knowledge.sources import current_proposer_label
 
-        oid = self._current_inbox_oid()
-        res = self._inbox_panel.result()
-        if oid is None or res is None or int(getattr(res, "order_id", -1)) != int(oid):
-            return None
-        row = self._inbox_item(res, key)
-        if row is None:
-            return None
-        settings = inbox_settings()
-        specs = [r.spec for r in res.items]
-        labels = {s.key: s.label for s in specs}
-        actions = []
-        if policy.can_relax(key, specs, settings)[0]:
-            actions.append((policy.EXCUSE, policy.ACTION_ZH[policy.EXCUSE]))
-        if row.status == PARTIAL:
-            actions.append((policy.PARTIAL_OK, policy.ACTION_ZH[policy.PARTIAL_OK]))
-        classes = [(k, labels.get(k, k), tuple(v)) for k, v in (res.class_values or {}).items() if k != key and v]
-        # 客户名：结论本身带着订单与客户名的几种写法（`InboxResult.canonical_customer`），不带库连接、不逐单查库
-        mine = (list(res.items), policy.customer_names(res, res.items))
-        others = []
-        for o in self._order_rows:
-            other = self._inbox.result(_as_id(o.get("id")))
-            if other is not None and other.items and int(other.order_id) != int(oid):
-                others.append((list(other.items), policy.customer_names(other, other.items)))
-        who = current_proposer_label()
-        order_no = str((res.order or {}).get("order_no") or "")
-        at = clock.now_str()[:16]
-        lex = policy.lexicon(None, settings)        # 这扇窗开着时清单读一次共用（每敲一个字都要拼一遍全文）
-
-        def preview(rule) -> list:
-            return policy.trial_lines(rule, mine, others, settings)
-
-        def compose(rule) -> tuple:
-            from bll.inbox import plain
-
-            page = policy.make_page(rule, updated_by=who, order=order_no, at=at, lex=lex)
-            # 第一行是大白话（2026-10-18），下面照旧是程序将来照着执行的那六行
-            return "\n".join(s for s in (plain.explain(rule, plex=lex), page.body) if s), policy.check_page(page, lex=lex)
-
-        return dict(label=row.spec.label, key=key,
-                    allow_rule=self._inbox_rules_on() and bool(actions), customer=res.customer_label,
-                    classes=classes, actions=actions,
-                    preview=preview, compose=compose)
+        return self._actions().excuse_context(self._inbox_panel.result(), self._current_inbox_oid(), key,
+                                              self._inbox_others(), who=current_proposer_label(),
+                                              at=clock.now_str()[:16])
 
     def _inbox_excuse(self, key: str, opts) -> None:
         """「不算缺」小窗点了「确定」：只这一单 → 标这一格；以后都不算缺 → 交规则（`_inbox_propose`）。"""
@@ -4031,106 +3859,20 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._inbox_write(key, "waive", str(opts.get("why") or ""))
 
     def _inbox_propose(self, key: str, opts: dict) -> None:
-        """「以后都不算缺」：交一条待确认的收件规则，勾了「这一单也先不算缺」的再标这一单（`answers.waive` 记着那条规则的编号，
-        审核的人驳回之后这一单的悬停照它说一句）。
-        - 同一项、同一个范围、同样处理的已经有了：不再交，说出那一条的编号与状态；
-        - 同一项同一个范围说法相反的已经有了：照交（2026-10-15 起结果里不再接一句那一条：界面上不留提醒）；
-        - 同一项还有范围不同的待确认提议：同上，不再接（评审第 12 条那一句 2026-10-15 删了）；
-        - 交成了：原先接「老版机器上这一项照旧算缺」，2026-10-15 删了（提醒）；
-        - 表没建：转述那一句，这一单的不算缺照样记下；
-        - 规则交进去了、后面标这一单那一步出错：照实说规则交了、这一单没标成（2026-10-04 复核：原先一律说「没交」）；
-        - 这一单那一格标上之后照重算的结论说（`_inbox_waive_missed`），不照「写进去了」说。"""
+        """「以后都不算缺」：交一条待确认的收件规则，勾了「这一单也先不算缺」的再标这一单（`actions.propose`）。"""
         oid = self._current_inbox_oid()
         if oid is None:
             return
-        from bll.inbox import answers, policy
-        from bll.knowledge.model import STATUS_ZH
-        from bll.rules import store                       # 2026-10-09 起收件规则在规则中心
         from bll.knowledge.sources import current_proposer_label
-        from bll.store import db
 
-        label = self._inbox_label(key)
-        shown = self._inbox_panel.result()
-        if shown is None or int(getattr(shown, "order_id", -1)) != int(oid):
-            self._hint.setText(f"「{label}」没交：页签上摆的不是这一单")
-            self._show_inbox()
-            return
-        rule = opts["rule"]
-        also = bool(opts.get("also_waive"))
-        waive_ok, half, waive_why = self._inbox_waivable(shown, key) if also else (False, False, "")
-        who = current_proposer_label()
-        order_no = str((shown.order or {}).get("order_no") or "")
-        said: list = []
-        submitted = False
-        stale = self._inbox.result(oid)
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            self._hint.setText(f"「{label}」没交：{errtext.said(exc)}")
-            return
-        try:
-            pol = policy.load(conn)
-            same, _opposite = policy.find_same(pol, rule)
-            rule_id = None
-            if same:
-                hit = same[0]
-                said.append(f"没再交：同一项、同一个范围、同样处理的「{hit.name}」（编号 {hit.page_id}，"
-                            f"{STATUS_ZH.get(hit.status, hit.status)}）已经有了")
-                rule_id = hit.page_id if hit.status == "pending" else None
-            else:
-                page = policy.make_page(rule, updated_by=who, order=order_no)
-                ok, msg = store.add_page(conn, page, updated_by=who, order_id=int(oid))
-                if ok:
-                    submitted = True
-                    rule_id = page.db_id
-                    said.append(f"已交待确认的收件规则「{page.title}」（编号 {page.db_id}）")
-                else:
-                    msg = str(msg or "").rstrip("。")
-                    if msg.startswith("没存："):                 # store 写入口那一道的说法自带「没存：」
-                        msg = msg[len("没存："):]
-                    said.append(f"规则没交：{msg}")
-            if also and waive_ok:
-                answers.waive(conn, oid, key, rule.reason, label=label, rule_id=rule_id)
-            self._inbox_evaluate_now(oid, conn)
-        except Exception:  # noqa: BLE001 - 堆栈只进日志，界面给人话（铁律 6）
-            _log.exception("收件箱交收件规则出错")
-            if submitted:
-                # 规则已经交进库里了（`add_page` 自己提交），出错的是后面标这一单那一步：照实说规则交了、这一单没标成
-                # （2026-10-04 复核：原先一律说「没交」，人再交一次才看到「已经有了」）
-                tail = ["这一单没标成不算缺：写库出错了"] if also and waive_ok else []
-                self._hint.setText("；".join(said + tail))
-            else:
-                self._hint.setText(f"「{label}」没交：写库出错了")
-            return
-        finally:
-            conn.close()
-        if also and waive_ok:
-            missed = self._inbox_waive_missed(oid, key, stale)
-            if missed is not None:
-                bit = "这一单记下了不算缺，这一项照旧算缺" + (f"：{missed}" if missed else "")
-            else:
-                bit = f"这一单已标{'没收齐' if half else ''}不算缺"
-                follow = self._inbox_followers(oid, key)
-                if follow:
-                    bit += f"（{'、'.join(f'「{x}」' for x in follow)}跟着不问）"
-            said.append(bit)
-        elif also:
-            said.append(f"这一单没标不算缺：{waive_why}")
-        self._hint.setText("；".join(said))
+        self._inbox_apply(self._actions().propose(oid, self._inbox_panel.result(), key, opts,
+                                                  who=current_proposer_label(), label=self._inbox_label(key)))
 
     # ---------------------------------------------------------------- 一句话写规则（2026-10-18，`bll/inbox/plain`）
 
     def _inbox_say_order(self) -> dict | None:
-        """这一句是在哪一单上说的：那一单的结论（`plain.order_ctx`）；页签上摆的不是这一单回 None。"""
-        from bll.inbox import plain
-
-        oid = self._current_inbox_oid()
-        res = self._inbox_panel.result()
-        if oid is None or res is None or int(getattr(res, "order_id", -1)) != int(oid):
-            return None
-        others = [o for o in (self._inbox.result(_as_id(r.get("id"))) for r in self._order_rows)
-                  if o is not None and o.items and int(o.order_id) != int(oid)]
-        return plain.order_ctx(res, others)
+        """这一句是在哪一单上说的：那一单的结论（`actions.say_order`）；页签上摆的不是这一单回 None。"""
+        return self._actions().say_order(self._inbox_panel.result(), self._current_inbox_oid(), self._inbox_others())
 
     def _inbox_say(self, text: str) -> None:
         """页签上那一句交给后台翻译（一次模型调用），回来摆成程序读到的那一句；人点「存」才走 `_inbox_say_commit`。"""
@@ -4141,10 +3883,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         who = current_proposer_label()
 
         def job(conn, _report):
-            from bll.inbox import plain, policy
+            from bll.inbox import actions
 
-            pol = policy.load(conn)
-            return plain.draft(text, pol=pol, settings=pol.settings, order=order, who=who)
+            return actions.say_draft(conn, text, order=order, who=who)
 
         def on_done(payload, said, _ok):
             from bll.inbox.plain import Draft
@@ -4158,30 +3899,22 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self._run_page_task(job, label="正在整理这一句", on_done=on_done)
 
     def _inbox_say_commit(self, draft) -> None:
-        """人点了「存」：只这一单的走补答那条路（当场重算）；别的交给 `plain.commit`，存成了让收件箱按新规矩重算。"""
-        from bll.inbox import plain
+        """人点了「存」：只这一单的走补答那条路（当场重算）；别的交给 `plain.commit`，存成了让收件箱按新规矩重算
+        （`actions.say_commit`）。"""
         from bll.knowledge.sources import current_proposer_label
-        from bll.store import db
 
         panel = self._inbox_panel
         oid = self._current_inbox_oid()
-        if draft.kind == plain.ONCE:
+        out = self._actions().say_commit(oid, panel.result(), draft, who=current_proposer_label())
+        if out.extra.get("once"):
             panel.clear_say()
-            self._inbox_write(draft.item, "waive", draft.reason)
+            if oid is not None:
+                self._inbox_apply(out)
             return
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            self._hint.setText(f"没存：{errtext.said(exc)}")
-            return
-        try:
-            ok, said = plain.commit(conn, draft, who=current_proposer_label(), order_id=oid)
-            if ok and oid is not None:
-                self._inbox_evaluate_now(oid, conn)
-        finally:
-            conn.close()
-        self._hint.setText(said if ok else f"没存：{said}")
-        if not ok:
+        if oid is not None:
+            self._inbox_put(oid, out.result, out.change)
+        self._hint.setText(out.said)
+        if not out.ok:
             return
         panel.clear_say()
         self._inbox_scan(self._order_rows)

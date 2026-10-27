@@ -22,6 +22,8 @@ DEFAULTS: dict = {
     "frontend": {"dist": ""},
     # 每天把服务器上按人存的那几样备份到本厂私有桶（web/server/backup.py，第 8 期）
     "backup": {"enabled": True, "keep_days": 14, "max_mb": 200},
+    # AI 收件箱的后台核对（web/server/inbox.py，第 7 期）：关掉就一条线程都不起（测试缺省关，`testing.make_app`）
+    "inbox": {"auto": True},
 }
 
 #: 数字项的范围（下限, 上限）：越界夹回来，读不成数用缺省
@@ -82,6 +84,7 @@ def normalize(raw: dict) -> dict:
         out[section][key] = _num(out[section][key], DEFAULTS[section][key], lo, hi)
     out["session"]["secure_cookie"] = bool(out["session"]["secure_cookie"])
     out["backup"]["enabled"] = out["backup"]["enabled"] is not False
+    out["inbox"]["auto"] = out["inbox"]["auto"] is not False
     for section, key in (("session", "cookie_name"), ("auth", "base_url"), ("frontend", "dist")):
         out[section][key] = str(out[section][key] or "").strip()
     if not out["session"]["cookie_name"]:

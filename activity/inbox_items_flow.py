@@ -21,20 +21,10 @@ window_hook = None
 
 
 def _item_of(draft: dict):
-    from bll.inbox.custom_items import CustomItem
+    """人填的那一份 → 一项（`custom_items.item_from_draft`，网页版同一份）。"""
+    from bll.inbox.custom_items import item_from_draft
 
-    return CustomItem(label=str(draft.get("label") or "").strip(), kind=str(draft.get("kind") or "text"),
-                      options=tuple(str(o) for o in draft.get("options") or ()),
-                      required=bool(draft.get("required", True)),
-                      conds=tuple((str(k), tuple(str(v) for v in vs)) for k, vs in draft.get("conds") or ()),
-                      hint=str(draft.get("hint") or "").strip(), reason=str(draft.get("reason") or "").strip())
-
-
-def _ref_id(ref: str):
-    from bll.rules.model import ref_kind
-
-    _kind, num = ref_kind(str(ref or ""))
-    return num
+    return item_from_draft(draft)
 
 
 def open_window(page) -> bool:
@@ -75,12 +65,7 @@ def open_window(page) -> bool:
         return ok, said
 
     def check(draft: dict, ref: str) -> list:
-        item = _item_of(draft)
-        if not item.label:
-            return []
-        one = ci.make_page(item)
-        one.db_id = _ref_id(ref) if ref else None
-        return ci.check_page(one)
+        return ci.draft_problems(draft, ref)
 
     def stop(keys) -> str:
         got, why = run(lambda conn: ci.stop_items(conn, keys))

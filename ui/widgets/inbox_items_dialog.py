@@ -44,17 +44,12 @@ from bll import errtext
 from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role, wire_button_cursors
 
-_COLUMNS = ("名字", "类型", "级别", "什么时候问", "来源", "状态")
-_KIND_ZH = {"text": "填空", "choice": "单选", "file": "附件"}
-_KINDS = (("text", "填空"), ("choice", "单选"), ("file", "附件"))
-#: 来源 / 状态那两格的字（同 `bll/inbox/custom_items` 的 SOURCE_* / ST_*，这里只认不判）
-SOURCE_OWN = "本厂加的"
-_ON, _OFF, _OFF_PENDING = "在用", "停用", "停用待确认"
-#: 在用的几种（改过级别、级别待确认也是在用）：能停用、能定级别
-_LIVE = (_ON, "改过级别", "级别待确认")
-NO_CONDITION = "无"
-#: 级别（同 `bll/inbox/custom_items.LEVELS`，这里只认不判）
-LEVELS = ("重要", "必答", "可不填")
+# 列名、类型、来源 / 状态那两格的字、级别、哪几颗键亮（`buttons_for`）2026-10-27 挪进 `bll/inbox/custom_items.py`
+# （网页版同一份），这里转引；老名字照旧
+from bll.inbox.custom_items import (  # noqa: E402
+    ITEM_COLUMNS as _COLUMNS, KIND_CHOICES as _KINDS, KIND_ZH as _KIND_ZH, LEVELS, LIVE_STATUSES as _LIVE, NO_CONDITION,
+    SOURCE_OWN, ST_OFF as _OFF, ST_OFF_PENDING as _OFF_PENDING, ST_ON as _ON,
+)
 
 
 def _data_label(object_name: str) -> QLabel:
@@ -382,10 +377,10 @@ class InboxItemsDialog(QDialog):
         keep = {r.key for r in self.selected()}
         self._rows = list(rows or [])
         self._table.setRowCount(len(self._rows))
+        from bll.inbox.custom_items import row_cells
+
         for i, r in enumerate(self._rows):
-            level = str(getattr(r, "level", "") or "") or ("必答" if r.required else "可不填")
-            cells = (r.label, _KIND_ZH.get(r.kind, r.kind), level, r.when or NO_CONDITION, r.source, r.status)
-            for j, text in enumerate(cells):
+            for j, text in enumerate(row_cells(r)):          # 六格的字（网页版同一份）
                 item = QTableWidgetItem(str(text or ""))
                 self._table.setItem(i, j, item)
         self._table.resizeColumnsToContents()
@@ -403,23 +398,22 @@ class InboxItemsDialog(QDialog):
         return [self._rows[i] for i in idx if 0 <= i < len(self._rows)]
 
     def _sync_buttons(self) -> None:
-        rows = self.selected()
-        own = [r for r in rows if r.source == SOURCE_OWN]
-        shipped = [r for r in rows if r.source != SOURCE_OWN]
-        self._edit.setEnabled(len(rows) == 1 and bool(own))
-        # 定级别：在用的（含改过级别的），本厂加的有改法在等也行；停用了的、还没生效的新项不行
-        self._level.setEnabled(bool(rows) and all(r.status in _LIVE or (r.source == SOURCE_OWN and r.status == "改法待确认")
-                                                  for r in rows))
-        self._stop.setEnabled(bool(rows) and not own and all(r.status in _LIVE for r in shipped))
-        self._restore.setEnabled(bool(rows) and all(self._restore_ref(r) for r in rows))
-        self._delete.setEnabled(bool(rows) and not shipped and all(r.ref for r in own))
+        # 哪几颗亮在 `bll/inbox/custom_items.buttons_for`（网页版同一份）
+        from bll.inbox.custom_items import buttons_for
+
+        got = buttons_for(self.selected())
+        self._edit.setEnabled(got["edit"])
+        self._level.setEnabled(got["level"])
+        self._stop.setEnabled(got["stop"])
+        self._restore.setEnabled(got["restore"])
+        self._delete.setEnabled(got["delete"])
 
     @staticmethod
     def _restore_ref(r) -> str:
-        """「恢复」撤哪一条：随程序发的停用了的撤停用；别的撤定过的级别（2026-10-14）。没有可撤的回空串。"""
-        if r.source != SOURCE_OWN and r.status in (_OFF, _OFF_PENDING) and r.ref:
-            return r.ref
-        return str(getattr(r, "level_ref", "") or "")
+        """「恢复」撤哪一条（`custom_items.restore_ref`）。没有可撤的回空串。"""
+        from bll.inbox.custom_items import restore_ref
+
+        return restore_ref(r)
 
     def _say(self, text: str) -> None:
         self._said.setText(str(text or ""))
@@ -471,8 +465,9 @@ class InboxItemsDialog(QDialog):
         rows = self.selected()
         if not rows or self._levels_cb is None or not self._level.isEnabled():
             return ""
-        now = {str(getattr(r, "level", "") or "") for r in rows}
-        dlg = InboxLevelDialog(self, names=[r.label for r in rows], current=now.pop() if len(now) == 1 else "")
+        from bll.inbox.custom_items import common_level
+
+        dlg = InboxLevelDialog(self, names=[r.label for r in rows], current=common_level(rows))
         try:
             if self.exec_dialogs:
                 ok = dlg.exec() == QDialog.DialogCode.Accepted
@@ -489,10 +484,12 @@ class InboxItemsDialog(QDialog):
         return said
 
     def stop_selected(self) -> str:
-        rows = [r for r in self.selected() if r.source != SOURCE_OWN and r.status in _LIVE]
-        if not rows or self._stop_cb is None:
+        from bll.inbox.custom_items import stop_keys
+
+        keys = stop_keys(self.selected())
+        if not keys or self._stop_cb is None:
             return ""
-        said = self._stop_cb([r.key for r in rows])
+        said = self._stop_cb(keys)
         self._say(said)
         self._reload()
         return said
@@ -507,11 +504,12 @@ class InboxItemsDialog(QDialog):
         return said
 
     def delete_selected(self) -> str:
-        rows = [r for r in self.selected() if r.source == SOURCE_OWN and r.ref]
-        if not rows or self._withdraw_cb is None:
+        from bll.inbox.custom_items import delete_refs
+
+        # 定过级别的连那一条一起删（`custom_items.delete_refs`）
+        refs = delete_refs(self.selected())
+        if not refs or self._withdraw_cb is None:
             return ""
-        # 定过级别的连那一条一起删：项都没了，留着那一条只会在说明里报「没用上」
-        refs = [r.ref for r in rows] + [str(r.level_ref) for r in rows if getattr(r, "level_ref", "")]
         said = self._withdraw_cb(refs)
         self._say(said)
         self._reload()

@@ -168,8 +168,11 @@ from bll.knowledge.listing import NO_PAGES as _NO_PAGES, NO_RULES as _NO_RULES  
 #: 格式页「转换规则」小窗只摆这三列（2026-10-12 用户「转换规则的小窗口里面内容太多」）；别的列在知识库「AI 规矩」页签看
 _SCOPE_COLUMNS = ("哪一组", "状态", "标题")
 
-#: 文件里的条目按来源怎么称呼（与表里「来源」那一列同一份叫法：随程序发 / 本机文件）
-_FILE_SOURCE_SAID = {"shipped": "随程序发的", "local": "本机文件里的"}
+#: 交给写入口之前怎么拼那一页、写完那一句怎么说、冲突那一列与那个框的拼字 2026-10-27 挪进 `bll/knowledge/maintain.py`
+#: （网页版知识库同一份），这里转引；老名字照旧（用例与别处按它们取）
+from bll.knowledge import maintain as _maintain  # noqa: E402
+
+_FILE_SOURCE_SAID = _maintain.FILE_SOURCE_SAID
 
 
 def _pages_empty_fact(keyword: str, status_zh: str, *, rules: bool = False, industry: bool = False) -> str:
@@ -194,28 +197,7 @@ def _say_state(hint, text: str, last: str) -> str:
     return ""
 
 
-def _file_pages_said(pages, *, unit: str = "页") -> str:
-    """几条**文件里的条目**按来源数一数：「随程序发的 2 页、本机文件里的 1 页」。
-
-    文件里的条目有两种（2026-09-28 起分两档）：随程序发的（安装目录里）与本机文件（数据盘 config 下，
-    只在这一台机器上）。两种都**在应用里删不了、只能关掉**，所以「删不了 / 本来就在生效」这类结果
-    要对两种都成立，并照实说是哪一种（表里「来源」那一列写什么，这里就说什么）。
-    认 `Page`，也认右键菜单交来的行 dict（带 "source"）。
-    """
-    from bll.knowledge.model import SOURCE_ZH
-
-    counts: dict[str, int] = {}
-    for p in pages:
-        src = p.get("source") if isinstance(p, dict) else getattr(p, "source", "")
-        src = str(src or "")
-        counts[src] = counts.get(src, 0) + 1
-    order = [s for s in _FILE_SOURCE_SAID if s in counts] + \
-            [s for s in counts if s not in _FILE_SOURCE_SAID]
-    parts = []
-    for src in order:
-        head = _FILE_SOURCE_SAID.get(src) or (f"{SOURCE_ZH.get(src, src)}的" if src else "文件里的")
-        parts.append(f"{head} {counts[src]} {unit}")
-    return "、".join(parts)
+_file_pages_said = _maintain.file_pages_said
 
 
 def _narrow_combo() -> QComboBox:
@@ -244,37 +226,10 @@ def _pick(combo: QComboBox, key) -> None:
     combo.setCurrentIndex(0)
 
 
-def owner_name() -> str:
-    from bll.knowledge.sources import current_owner_name
-
-    return current_owner_name()
-
-
-def who_label() -> str:
-    """记在「谁交的 / 谁改的」那一格里的名字（「姓名（账号）」，单机 = 本机）。"""
-    from bll.knowledge.sources import current_proposer_label
-
-    return current_proposer_label()
-
-
-class _Hit:
-    """冲突列与下面那个框认的一处冲突：另一边是谁、什么种类、为什么、谁查出来的（ai / program）、体检那一条发现。"""
-
-    __slots__ = ("other", "kind", "why", "by", "finding")
-
-    def __init__(self, other, kind, why, by, finding) -> None:
-        self.other, self.kind, self.why, self.by, self.finding = other, kind, why, by, finding
-
-
-def _guard_page(guard):
-    """一条程序护栏摆成冲突那一边的样子（只给冲突列与下面那个框认「另一边是谁」，不进列表、不进装配）。"""
-    from bll.knowledge.model import RULE_KIND, Page
-
-    text = guard.text if len(guard.text) <= 20 else guard.text[:20] + "…"
-    page = Page(slug=guard.code, title=f"程序护栏：{text}", body=guard.text, kind=RULE_KIND, source="guard",
-                status="confirmed")
-    page.id = guard.code
-    return page
+owner_name = _maintain.owner_name
+who_label = _maintain.who_label
+_Hit = _maintain.Hit
+_guard_page = _maintain.guard_page
 
 
 class _AuditWorker(QThread):
@@ -310,15 +265,7 @@ class _MergeWorker(QThread):
         self._a, self._b = a, b
 
     def run(self) -> None:  # noqa: D102
-        from bll.rules import merge
-
-        try:
-            got = merge.draft(self._a, self._b, should_stop=self.isInterruptionRequested)
-        except Exception as exc:  # noqa: BLE001
-            import sys
-
-            print(f"[rule-merge] 写合并稿出错: {exc!r}", file=sys.stderr, flush=True)
-            got = merge.Merged(note="合并稿没写成。")
+        got = _maintain.draft_merge(self._a, self._b, should_stop=self.isInterruptionRequested)
         self.done.emit(self._a, self._b, got)
 
 
@@ -883,17 +830,11 @@ class PagesPanel(QWidget):
     @property
     def _store(self):
         """「AI 规矩」读写规则中心（`bll/rules/store`），「公司知识」照旧读写 `knowledge_pages`。同名函数，用法一样。"""
-        if self.rules:
-            from bll.rules import store
-        else:
-            from bll.knowledge import store
-        return store
+        return _maintain.store_of(self.rules)
 
     def _key(self, page):
         """交给写入口的编号：规则认每一行自己的编号（`rule:N` / `ver:N`），公司知识认数字编号。文件里的条目是 None。"""
-        if page.db_id is None:
-            return None
-        return page.id if self.rules else page.db_id
+        return _maintain.key_of(page, self.rules)
 
     # ---------------------------------------------------------------- 列表
 
@@ -937,10 +878,8 @@ class PagesPanel(QWidget):
     def _section_menu(self, menu, rows: list) -> None:
         """右键：公司知识里的参考资料「放进行业通识」，行业通识里的「放回公司知识」（2026-10-26）。只给库里的、公司共享的
         参考资料（别的类型挪过去就成了只按问题检索、再也不整页带，那是另一件事）。"""
-        from bll.knowledge.model import REFERENCE
-
         ids = {r.get("id") for r in rows if r.get("id") is not None}
-        pick = [p.db_id for p in self.rows if p.db_id in ids and p.kind == REFERENCE and not p.owner]
+        pick = _maintain.section_ids([p for p in self.rows if p.db_id in ids])
         if not pick:
             return
         menu.addSeparator()
@@ -950,18 +889,14 @@ class PagesPanel(QWidget):
 
     def move_section(self, ids: list[int]) -> str:
         """把这几页挪到另一拨（`store.set_industry`）。返回中文一句话，也写在这一页下面。"""
-        from bll.knowledge import store
-
         conn = self._host._open_db(self.hint)                     # noqa: SLF001
         if conn is None:
             return self.hint.text()
         try:
-            said = [store.set_industry(conn, list(ids), not self.industry, updated_by=who_label()),
-                    self._snapshot_said(conn)]
+            text = _maintain.move_section(conn, list(ids), to_industry=not self.industry, who=who_label())
         finally:
             conn.close()
         self.refresh()
-        text = " ".join(x for x in said if x)
         self.hint.setText(text)
         return text
 
@@ -1274,26 +1209,8 @@ class PagesPanel(QWidget):
         **除了冲突对照窗**（`force`，2026-10-12 用户拍板「有审核权限就存即生效」）。"""
         if (self.scope is None and not force) or not self._can_review() or page.status == "confirmed":
             return said
-        edit_id = edit_id or self.edit_id
-        store = self._store
-        if self.rules:
-            # 规则中心：存成了的那一版的编号（`ver:N`；自己的个人规则直接生效时是 `rule:N`，那就不用再确认）
-            target = page.id if str(page.id or "").startswith("ver:") else None
-        else:
-            target = page.db_id
-            if target is None and edit_id.startswith("db:"):
-                target = int(edit_id[3:])
-        if target is None:
-            return said
-        done, told = store.confirm_now(conn, target, updated_by=who_label())
-        if done:
-            # 替下了别人交的那一份等审的改法：当场确认之后照样说出来（`rules_store.REPLACED_HEAD`）
-            head = getattr(store, "REPLACED_HEAD", "")
-            at = said.find(head) if head else -1
-            replaced = said[at:] if at >= 0 else ""             # 那半句总在 `propose` 那一句的最后
-            return " ".join(s for s in (f"已存好「{page.title}」（编号 {page.db_id if self.rules else target}）。{told}",
-                                        replaced) if s)
-        return f"{said} {told}".strip()
+        # 存成了的那一版交给 `store.confirm_now`，那一句怎么拼在 `maintain.confirm_now`（网页版同一份）
+        return _maintain.confirm_now(conn, page, said, rules=self.rules, edit_id=edit_id or self.edit_id, who=who_label())
 
     def set_feature_filter(self, feature: str) -> None:
         """按「用在哪」筛（不重复刷新：换选项本身就会触发 refresh）。"""
@@ -1431,43 +1348,12 @@ class PagesPanel(QWidget):
         self.terms.setText(terms)
 
     def inbox_readout(self, page) -> str:
-        """「程序读到的：项 封胶｜不算缺｜所有客户｜加工是中空」；读不出就「程序读不出：第 3 行…」；
-        读得出但存不进去的另起一行「存不进去：…」（同 store 写入口那一道 `policy.check_page`，不管开关）。"""
-        from bll.inbox import custom_items, policy
-
-        if custom_items.is_item_body(page.body):
-            # 收件检查项（2026-10-14）：「程序读到的：新加 付款方式｜单选｜…」/「程序读不出：…」
-            try:
-                own = custom_items.item_key(page.db_id) if getattr(page, "db_id", None) is not None else ""
-                obj, bad = custom_items.parse_body(page.body, custom_items.lexicon(), own_key=own)
-            except Exception:  # noqa: BLE001 - 解析出错只是这一行不摆
-                import logging
-
-                logging.getLogger(__name__).exception("收件检查项那一行没读成")
-                return ""
-            if obj is None:
-                return "程序读不出：" + "；".join(str(b).rstrip("。") for b in bad)
-            # 2026-10-18 起摆大白话（`bll/inbox/plain.explain`），六行句式照旧在编辑区里
-            from bll.inbox import plain
-
-            return "程序读到的：" + (plain.explain(obj) or custom_items.readout(obj))
+        """「程序读到的：…」/「程序读不出：…」/「存不进去：…」（`maintain.inbox_readout`，网页版同一份）。"""
         try:
-            from bll.inbox import plain
-
             lex = self._inbox_lexicon()
-            rule, bad = policy.parse_body(page.body, lex=lex)
-            if rule is None:
-                return "程序读不出：" + "；".join(str(b).rstrip("。") for b in bad)
-            lines = ["程序读到的：" + (plain.explain(rule, plex=lex) or policy.readout(rule, lex=lex))]
-            more = [p for p in policy.check_page(page, lex=lex) if p not in bad]
-        except Exception:  # noqa: BLE001 - 解析出错只是这一行不摆
-            import logging
-
-            logging.getLogger(__name__).exception("收件规则那一行没读成")
-            return ""
-        if more:
-            lines.append("存不进去：" + "；".join(str(p).rstrip("。") for p in more))
-        return "\n".join(lines)
+        except Exception:  # noqa: BLE001 - 清单读不出就让它自己读（读不成那一行不摆）
+            lex = None
+        return _maintain.inbox_readout(page, lex)
 
     def _sync_readout(self) -> None:
         """正文下面那一行：编辑区里这一条是收件规则才摆（`model.is_inbox_rule`：适用是收件核对、或正文首行是标记）。"""
@@ -1477,14 +1363,11 @@ class PagesPanel(QWidget):
         from bll.knowledge.model import is_inbox_rule
 
         page = self.page_from_editor()
-        extra = page.extra or {}
-        if extra.get("enforce") == "program":
-            # 程序执行的规则（2026-10-09）：参数写成一行（数据）。标题与正文由程序按参数写，编辑区里改不了
-            from bll.rules import program
-
-            text = "程序执行：" + program.summary(str(extra.get("type_code") or ""), extra.get("params") or {})
+        # 程序执行的规则写「程序执行：参数」，收件规则写程序读到的那一句（`maintain.readout`）
+        if (page.extra or {}).get("enforce") == "program" or not is_inbox_rule(page):
+            text = _maintain.readout(page, rules=self.rules)
         else:
-            text = self.inbox_readout(page) if is_inbox_rule(page) else ""
+            text = self.inbox_readout(page)
         self.readout.setText(text)
         self.readout.setVisible(bool(text))
 
@@ -1501,30 +1384,17 @@ class PagesPanel(QWidget):
         读公司库里判过「不算冲突」的那几对，取一遍程序护栏。收件规则不进 AI 那一批，但在 `_conflict_pages` 里——
         冲突列认「另一条是谁」要用。"""
         try:
-            from bll.knowledge.model import is_inbox_rule
-            from bll.rules import audit
-            from bll.rules import store as rules_store
-
-            live, pending, _why = audit.gather(conn, owner)
-            rows, _rwhy = rules_store.list_entries(conn, owner=owner, limit=5000)
-            inbox = [p for p in rows if is_inbox_rule(p)]
-            self._guards = audit.guardrails()
-            self._dismissed, _dwhy = rules_store.dismissed_keys(conn)
+            got = _maintain.gather(conn, owner)            # 读法与程序查的那一种在 `maintain.gather`（网页版同一份）
         except Exception as exc:  # noqa: BLE001 - 体检出错不该让列表刷不出来
             import sys
 
             print(f"[rule-audit] 取体检要看的规则出错: {exc!r}", file=sys.stderr, flush=True)
             return None
-        guard_pages = [_guard_page(g) for g in self._guards]
-        self._conflict_pages = {p.id: p for p in live + pending + inbox + guard_pages}
-        try:
-            from bll.inbox import policy
-
-            self._program_conflicts = policy.review_conflicts(
-                [p for p in inbox if p.status == "pending"], [p for p in inbox if p.status == "confirmed"])
-        except Exception:  # noqa: BLE001 - 程序查不出来就当没有
-            self._program_conflicts = []
-        return live, pending
+        self._guards = got.guards
+        self._dismissed = got.dismissed
+        self._conflict_pages = got.pages
+        self._program_conflicts = got.program
+        return got.live, got.pending
 
     @staticmethod
     def _can_review() -> bool:
@@ -1541,8 +1411,7 @@ class PagesPanel(QWidget):
         「正在让 AI 体检…」「AI 体检了 N 条规则」「AI 看出来的，需人工核实」「没能让 AI 体检」「程序查出」这些都不摆了，
         只摆查出几处。"""
         self._ai_note = text
-        inbox = len(self._program_conflicts)
-        head = f"{inbox} 处收件规则重复或说法相反。" if inbox else ""
+        head = _maintain.conflict_note(len(self._program_conflicts), 0)
         said = " ".join(s for s in (head, text) if s)
         self.conflict_note.setText(said)
         self.conflict_note.setVisible(bool(said) and self.scope is None)
@@ -1609,25 +1478,11 @@ class PagesPanel(QWidget):
 
     def _open_findings(self) -> list:
         """体检结果里还没判过「不算冲突」的那几条。"""
-        report = self.conflicts
-        if report is None or not getattr(report, "ok", False):
-            return []
-        from bll.rules import audit
-
-        return audit.open_findings(report, list(self._conflict_pages.values()), self._guards, self._dismissed)
+        return _maintain.open_findings(self.conflicts, self._conflict_pages, self._guards, self._dismissed)
 
     def _related(self, page_id: str) -> list:
         """跟这一条有关的冲突：程序查出来的在前（收件规则之间），AI 体检的跟在后面；同一对只摆一条（程序的优先）。"""
-        out = [_Hit(c.old_id if c.new_id == page_id else c.new_id, c.kind, c.why, "program", None)
-               for c in self._program_conflicts if page_id in (c.new_id, c.old_id)]
-        seen = {h.other for h in out}
-        for f in self._open_findings():
-            if page_id in (f.a, f.b):
-                other = f.b if f.a == page_id else f.a
-                if other not in seen:
-                    seen.add(other)
-                    out.append(_Hit(other, f.kind, f.why, "ai", f))
-        return out
+        return _maintain.related_hits(page_id, self._program_conflicts, self._open_findings())
 
     def _other(self, hit):
         return self._conflict_pages.get(hit.other)
@@ -1635,24 +1490,11 @@ class PagesPanel(QWidget):
     @staticmethod
     def _tag(page) -> str:
         """按钮与冲突列上区分同名两条用的：库里的写编号，文件里的写来源。"""
-        from bll.knowledge.model import SOURCE_ZH
-
-        if page.db_id is not None:
-            return f"#{page.db_id}"
-        return f"（{SOURCE_ZH.get(page.source, page.source)}）"
+        return _maintain.tag(page)
 
     def _conflict_cell(self, page) -> str:
-        related = self._related(page.id)
-        if not related:
-            return ""
-        h = related[0]
-        other = self._other(h)
-        name = other.title if other is not None else "另一条"
-        num = f"#{other.db_id}" if other is not None and other.db_id is not None else ""
-        pending = "（待确认）" if other is not None and other.status == "pending" else ""
-        more = f" 等 {len(related)} 处" if len(related) > 1 else ""
-        # 2026-10-15：不再标「（程序查出）」（同 AI 那一种不再标「AI 看出来的」，铁律 12 延伸）
-        return f"{h.kind}：「{name}」{num}{pending}{more}"
+        # 2026-10-15：不再标「（程序查出）」（同 AI 那一种不再标「AI 看出来的」，铁律 12 延伸；`maintain.conflict_cell`）
+        return _maintain.conflict_cell(self._related(page.id), self._conflict_pages)
 
     def _refresh_conflict_view(self) -> None:
         """「冲突」那一列与下面那个框跟着结果重摆（不重新读库）。"""
@@ -1744,34 +1586,17 @@ class PagesPanel(QWidget):
             self.conflict_box.setVisible(False)
             return
         self._pair = (page, other, h)
-        # 只摆冲突本身（2026-10-15：「程序查出来的：」「AI 看出来的，需人工核实：」两种署名都摘了，铁律 12 延伸）
-        if h.by == "program":
-            text = h.why
-        else:
-            text = f"「{page.title}」和「{other.title}」{h.kind}——{h.why}"
-        if len(related) > 1:
-            text += f"（这一条还和另外 {len(related) - 1} 条有冲突）"
-        draft = self._draft
-        if draft is not None and {draft[0].id, draft[1].id} != {page.id, other.id}:
-            draft = None
-        if draft is not None:
-            merged = draft[2]
-            text += (f"\n合并稿：【{merged.title}】\n{merged.body}" if merged.ok else f"\n{merged.note}")
-        self.conflict_text.setText(text)
-
-        def short(p) -> str:
-            return p.title if len(p.title) <= 14 else p.title[:14] + "…"
-
-        guard = str(other.id).startswith("guard:")
-        # 带编号（2026-10-04）：两台电脑交上来的两个版本标题常常一字不差，光写标题两颗键分不清
-        self.keep_a_btn.setText(f"留「{short(page)}」{self._tag(page)}")
-        self.keep_b_btn.setText(f"留「{short(other)}」{self._tag(other)}")
+        # 只摆冲突本身（2026-10-15：两种署名都摘了，铁律 12 延伸）；字与哪几颗键摆出来在 `maintain.pair_view`（网页版同一份）
+        view = _maintain.pair_view(page, other, h, len(related), self._draft)
+        self.conflict_text.setText(view["text"])
+        self.keep_a_btn.setText(view["keep_a"])
+        self.keep_b_btn.setText(view["keep_b"])
         # 与护栏相反的那一种不给二选一（护栏不归规则库管，只能改这一条或关掉它）
         for w in (self.keep_a_btn, self.keep_b_btn):
-            w.setVisible(not guard)
-        self.dismiss_btn.setVisible(h.by == "ai")
-        self.merge_btn.setVisible(h.by == "ai" and h.kind == "重复" and draft is None)
-        self.use_merge_btn.setVisible(draft is not None and draft[2].ok)
+            w.setVisible(view["can_keep"])
+        self.dismiss_btn.setVisible(view["can_dismiss"])
+        self.merge_btn.setVisible(view["can_merge"])
+        self.use_merge_btn.setVisible(view["can_use_merge"])
         self.conflict_box.setVisible(True)
 
     def _resolve(self, *, first: bool) -> None:
@@ -1784,22 +1609,14 @@ class PagesPanel(QWidget):
         a, b, _h = self._pair
         keep, drop = (a, b) if first else (b, a)
         others = [x for x in self._related(keep.id) if x.other != drop.id]
-        confirm_keep = not others
         conn = self._host._open_db(self.hint)                     # noqa: SLF001
         if conn is None:
             return
         try:
-            ok, said = self._store.resolve_conflict(conn, keep, drop, updated_by=who_label(),
-                                                    confirm_keep=confirm_keep)
-            if ok:
-                note = self._snapshot_said(conn)
-                said = (said + " " + note).strip()
+            ok, said = _maintain.resolve(conn, keep, drop, rules=self.rules, who=who_label(),
+                                         others=[self._other(x) for x in others])
         finally:
             conn.close()
-        if not confirm_keep and keep.db_id is not None and keep.status == "pending":
-            names = "、".join(f"「{o.title}」" for o in
-                              (self._other(x) for x in others) if o is not None) or "别的规则"
-            said += f" 「{keep.title}」还和{names}有冲突，这一次没确认。"
         self.refresh()
         self.hint.setText(said.strip())
         if ok:
@@ -1807,31 +1624,23 @@ class PagesPanel(QWidget):
 
     def _fp_of(self, ref: str) -> str:
         """一边的指纹：规则按标题 + 正文，护栏按编号 + 原文（同 `audit.open_findings` 认的那两种）。"""
-        from bll.rules import audit
-
-        if str(ref).startswith("guard:"):
-            guard = next((g for g in self._guards if g.code == ref), None)
-            return audit.guard_fp(guard) if guard is not None else ""
-        page = self._conflict_pages.get(ref)
-        return audit.page_fp(page) if page is not None else ""
+        return _maintain.fp_of(ref, self._conflict_pages, self._guards)
 
     def _dismiss(self) -> None:
         """「不算冲突」：记进公司库（要「审核确认」），按两边各自那一版的指纹认——任一边改过，这一对会重新冒出来。"""
         if self._pair is None or self._pair[2].finding is None:
             return
-        from bll.rules import store as rules_store
-
         f = self._pair[2].finding
         a_fp, b_fp = self._fp_of(f.a), self._fp_of(f.b)
         conn = self._host._open_db(self.hint)                     # noqa: SLF001
         if conn is None:
             return
         try:
-            ok, said = rules_store.dismiss_pair(conn, f.a, a_fp, f.b, b_fp, f.kind, f.why, updated_by=who_label())
+            ok, said, key = _maintain.dismiss(conn, f, a_fp, b_fp, who=who_label())
         finally:
             conn.close()
         if ok:
-            self._dismissed.add(rules_store.pair_key(f.a, a_fp, f.b, b_fp, f.kind))
+            self._dismissed.add(key)
             if self.conflicts is not None and getattr(self.conflicts, "ok", False):
                 self.apply_conflicts(self.conflicts, self._conflict_key)
             else:
@@ -1844,9 +1653,7 @@ class PagesPanel(QWidget):
             return
         a, b, _h = self._pair
         if not self._conflict_threads:
-            from bll.rules import merge
-
-            self._apply_draft(a, b, merge.draft(a, b))
+            self._apply_draft(a, b, _maintain.draft_merge(a, b))
             return
         self.merge_btn.setEnabled(False)
         self.hint.setText("正在写合并稿……")
@@ -1867,30 +1674,18 @@ class PagesPanel(QWidget):
     @staticmethod
     def _merge_keep(a, b) -> tuple:
         """合并稿换到哪一条上：生效的那一条优先，其次随程序发的（交它的改法），最后才是等审的。"""
-        def rank(p) -> int:
-            if str(p.id).startswith("rule:"):
-                return 0
-            if getattr(p, "source", "") in ("shipped", "local"):
-                return 1
-            return 2
-
-        return (a, b) if rank(a) <= rank(b) else (b, a)
+        return _maintain.merge_keep(a, b)
 
     def _use_merge(self) -> None:
         """「用合并稿」：合并稿作为留下那一条的新一版直接生效（审核的人读过、点了才换），另一条退场。"""
         if self._draft is None or not self._draft[2].ok:
             return
-        from bll.rules import store as rules_store
-
         a, b, got = self._draft
-        keep, drop = self._merge_keep(a, b)
         conn = self._host._open_db(self.hint)                     # noqa: SLF001
         if conn is None:
             return
         try:
-            ok, said = rules_store.merge_pair(conn, keep, drop, got.title, got.body, updated_by=who_label())
-            if ok:
-                said = (said + " " + self._snapshot_said(conn)).strip()
+            ok, said = _maintain.use_merge(conn, a, b, got, who=who_label())
         finally:
             conn.close()
         self._draft = None
@@ -1907,11 +1702,7 @@ class PagesPanel(QWidget):
     def _history_rule(self, p):
         """这一行的历史挂在哪一条规则上：库里的那一行就是它自己；随程序发的那一行，公司库里同一个位置上的改法退回过
         （「照随程序发的」，列表上不摆它自己的行）就是那一条——它的历史还在，能回滚回来。没有回 None。"""
-        if p is None:
-            return None
-        if p.db_id is not None:
-            return int(p.db_id)
-        return getattr(self, "_follow", {}).get((p.owner or "", p.slug))
+        return _maintain.history_rule(p, getattr(self, "_follow", {}))
 
     def show_history(self) -> None:
         """「历史版本」：列出这一条的每一版；生效过、又不是现在生效的那一版能回滚（要「审核确认」）。"""
@@ -1919,30 +1710,16 @@ class PagesPanel(QWidget):
         rid = self._history_rule(p) if self.rules else None
         if rid is None:
             return
-        from bll.rules import store as rules_store
-        from bll.rules.model import DECISION_ZH
-
         conn = self._host._open_db(self.hint)                     # noqa: SLF001
         if conn is None:
             return
         try:
-            versions = rules_store.versions_of(conn, rid)
-            rule = rules_store.get_rule(conn, rid)
-        except Exception as exc:  # noqa: BLE001
-            self.hint.setText(rules_store._trouble(exc, "读不出历史版本"))  # noqa: SLF001
-            return
+            items, said = _maintain.history_items(conn, rid, review=self._can_review())
         finally:
             conn.close()
-        if not versions:
-            self.hint.setText("这一条还没有历史版本。")
+        if said:
+            self.hint.setText(said)
             return
-        review = self._can_review()
-        items = []
-        for v in versions:
-            live = rule is not None and rule.live_version_id == v.id
-            state = "现在生效" if live else DECISION_ZH.get(v.decision, v.decision)
-            can = review and not live and v.decision in ("confirmed", "superseded")
-            items.append((v.id, f"第 {v.no} 版（{state}）：{v.title}", can))
         self.last_history = items
         if not self._host._exec_dialogs:                          # noqa: SLF001
             return
@@ -1960,15 +1737,11 @@ class PagesPanel(QWidget):
         rid = self._history_rule(self._edit_row)
         if rid is None:
             return
-        from bll.rules import store as rules_store
-
         conn = self._host._open_db(self.hint)                     # noqa: SLF001
         if conn is None:
             return
         try:
-            ok, said = rules_store.rollback(conn, f"rule:{rid}", int(version_id), updated_by=who_label())
-            if ok:
-                said = (said + " " + self._snapshot_said(conn)).strip()
+            ok, said = _maintain.rollback(conn, rid, int(version_id), who=who_label())
         finally:
             conn.close()
         self.refresh()
@@ -2011,7 +1784,7 @@ class PagesPanel(QWidget):
         if self.rules or self.scope is not None or self._closing or not items:
             return ""
         if self.importing():
-            said = "上一批文件还在整理。"
+            said = _maintain.IMPORT_BUSY
             self.hint.setText(said)
             return said
         if not self._import_threads:
@@ -2033,18 +1806,17 @@ class PagesPanel(QWidget):
         worker.finished.connect(lambda w=worker: self._forget_worker(w))
         self._conflict_workers.append(worker)
         worker.start()
-        said = f"正在整理 {len(items)} 份文件……"
+        said = _maintain.import_started(len(items))
         self.hint.setText(said)
         return said
 
     def _import_progress(self, index: int, total: int, name: str) -> None:
         if self._closing:
             return
-        shown = f"「{name}」" if name else "文件"
-        self.hint.setText(f"正在整理{shown}（第 {index} / {total} 份）……" if total > 1 else f"正在整理{shown}……")
+        self.hint.setText(_maintain.import_progress(index, total, name))
 
     def _import_done(self, outs) -> str:
-        said = " ".join(str(getattr(o, "said", "") or "") for o in outs or ()).strip() or "没有导入。"
+        said = _maintain.import_done(outs)
         if self._closing:
             return said
         self.refresh()
@@ -2120,7 +1892,7 @@ class PagesPanel(QWidget):
         sel = model.selectedRows() if model else []
         if not sel or not (0 <= sel[0].row() < len(self.rows)):
             return
-        from bll.knowledge.model import INBOX_SENTINEL, SOURCE_ZH, STATUS_ZH, is_inbox_rule
+        from bll.knowledge.model import INBOX_SENTINEL, is_inbox_rule
 
         p = self.rows[sel[0].row()]
         self.edit_id = p.id
@@ -2152,12 +1924,7 @@ class PagesPanel(QWidget):
         finally:
             self._filling = False
         self._readout_timer.stop()
-        facts = [SOURCE_ZH.get(p.source, p.source), STATUS_ZH.get(p.status, p.status)]
-        if p.db_id is not None and p.updated_by:
-            facts.append(f"提议人 {p.updated_by}")
-        text = f"正在改：{p.title}（{'，'.join(facts)}）"
-        if p.source_ref:
-            text += f"　来历：{p.source_ref}"
+        text = _maintain.editing_line(p)
         # 原先这里接一句效果账（「这一版带了 N 次，复查 N 次里查出没守住 N 次」，2026-10-07）；2026-10-15 用户：界面上不说
         # AI 怎么干的活（铁律 12 延伸）——那一句删了，回执与公司库 `rule_usage` 照记
         self.editing.setText(text)
@@ -2186,32 +1953,8 @@ class PagesPanel(QWidget):
         self._customer_names.setStringList(names)
 
     def _workbench_text(self, p) -> str:
-        """选中一条等审的改法时摆的数据（2026-10-09 规则中心）：它和生效那一版的逐行对比。
-
-        写规则的人的原话（`source_text`）**不摆**（2026-10-26 用户：「点开ai规则的某一条之后，ai的原话会把整个小窗口占满，
-        其实完全不需要显示原话」——每日合同分析交的那几条，原话里带着整段依据与样本原句）。库里照存、只留档。"""
-        extra = getattr(p, "extra", None) or {}
-        if not self.rules or extra.get("entry") != "pending":
-            return ""
-        lines: list[str] = []
-        if extra.get("live_version_id"):
-            live = next((r for r in self.rows if r.id == f"rule:{p.db_id}"), None)
-            if live is not None:
-                import difflib
-
-                diff = [d for d in difflib.ndiff(live.body.splitlines(), p.body.splitlines())
-                        if d[:2] in ("- ", "+ ")]
-                if live.title != p.title:
-                    diff = [f"- 标题 {live.title}", f"+ 标题 {p.title}"] + diff
-                if diff:
-                    shown = [("删：" if d.startswith("- ") else "加：") + d[2:] for d in diff[:12]]
-                    if len(diff) > 12:
-                        shown.append(f"另有 {len(diff) - 12} 处")
-                    lines.append("和生效那一版比：")
-                    lines.extend(shown)
-                else:
-                    lines.append("和生效那一版比：正文一样，改的是用在哪或级别。")
-        return "\n".join(lines)
+        """选中一条等审的改法时摆的数据：它和生效那一版的逐行对比（`maintain.workbench_text`）。原话不摆（2026-10-26）。"""
+        return _maintain.workbench_text(p, self.rows, rules=self.rules)
 
     def _editor_key(self) -> tuple:
         """编辑区现在各格的值（判「有没有改过」用，小窗 2026-10-05 复核）。"""
@@ -2247,94 +1990,31 @@ class PagesPanel(QWidget):
         self.title.setFocus()
 
     def page_from_editor(self):
-        """编辑区 → 一页。**带上原行的单据、来历、标题路径**（2026-10-04）：原先这三格一律清空——参考资料页改一次，
-        「参考资料」那个记号就没了（0.11.0 老版靠它跳过整页）；迁移来的规则改一次标题，来历就没了。
-        「适用」是收件核对时，版式 / 阶段 / 客户 / 归属 / 级别固定成缺省，命中词就是程序补的那个记号。"""
-        from bll.knowledge.model import INBOX_FEATURE, INBOX_SENTINEL, RULE_KIND, Page, slugify, split_terms
-
-        title = self.title.text().strip()
-        slug = ""
+        """编辑区 → 一页（拼法在 `maintain.page_from_fields`，网页版同一份）：带上原行的单据、来历、标题路径；
+        「适用」是收件核对时那几格固定成缺省、命中词是程序补的那个记号。"""
         row = next((p for p in self.rows if p.id == self.edit_id), None) if self.edit_id else None
         if row is None and self._edit_row is not None and self._edit_row.id == self.edit_id:
-            # 编辑区摆着的那一条已经被眼前的筛选筛掉了（「已确认」筛着、存一次它退回待确认就不在列表里了）：
-            # 照摆进来时的那一份带 slug 与来历——原先找不到就按标题另起 slug、来历清空，随包改法离开 S 那个位置，
-            # 版本那道闸也认不出它了（2026-10-04 复核）
+            # 编辑区摆着的那一条已经被眼前的筛选筛掉了：照摆进来时的那一份带 slug 与来历（2026-10-04 复核）
             row = self._edit_row
-        if self.edit_id.startswith(("shipped:", "local:")):
-            slug = self.edit_id.split("/", 1)[-1]       # 同 slug 才盖得住文件里的那一条
-        elif self.edit_id.startswith(("db:", "rule:", "ver:")):
-            slug = row.slug if row is not None else ""
-        feature = str(self.feature.currentData() or "any")
-        inbox = self.rules and feature == INBOX_FEATURE
-        page = Page(slug=slug or slugify(title), title=title, body=self.body.toPlainText(),
-                    feature=feature,
-                    layout=str(self.layout_combo.currentData() or "any"),
-                    stage=str(self.stage.currentData() or "global"),
-                    kind=RULE_KIND if self.rules else str(self.kind.currentData() or "doc"),
-                    priority=int(self.priority.currentData() or 2),
-                    owner=str(self.owner.currentData() or ""),
-                    customer="" if self.rules else self.customer.text().strip(),
-                    match_terms=() if self.rules else split_terms(self.terms.text()),
-                    status="pending", source="db",
-                    doc_kind=row.doc_kind if row is not None else "",
-                    source_ref=row.source_ref if row is not None else "",
-                    heading_path=row.heading_path if row is not None else "")
-        if self.industry:
-            # 行业通识（2026-10-26）：参考资料、单据写行业通识、公司共享（编辑区里那几格不摆）
-            from bll.knowledge.model import tag_industry
+        fields = {"title": self.title.text(), "body": self.body.toPlainText(),
+                  "feature": self.feature.currentData(), "layout": self.layout_combo.currentData(),
+                  "stage": self.stage.currentData(), "kind": self.kind.currentData(),
+                  "priority": self.priority.currentData(), "owner": self.owner.currentData(),
+                  "customer": self.customer.text(), "terms": self.terms.text()}
+        lex = None
+        try:
+            from bll.knowledge.model import INBOX_FEATURE
 
-            tag_industry(page)
-        if self.rules and row is not None and (row.extra or {}).get("enforce") == "program":
-            # 程序执行的规则（2026-10-09）：存的时候带上怎么执行与参数——不带就成了一条发给模型的规则，
-            # 正文是程序写的那一句「这一条由程序执行，不发给 AI」，模型照它什么都做不了
-            page.extra = {k: row.extra[k] for k in ("enforce", "type_code", "params") if k in row.extra}
-        if inbox:
-            page.layout, page.stage, page.customer, page.owner, page.priority = "any", "global", "", "", 2
-            page.match_terms = (INBOX_SENTINEL,)
-            if not title or not slug:
-                # 手写的收件规则：标题空着就照句式拼（「收件：封胶不算缺（加工是中空）」），新的一条 slug 用 inbox-<项键>
-                # （同收件箱小窗交上来的那种，`policy.make_page`）。正文读不出就照人写的存，store 那一道会点名
-                from bll.inbox import custom_items, policy
-
-                if custom_items.is_item_body(page.body):
-                    # 手写的收件检查项（2026-10-14）：标题照句式拼（「检查项：付款方式」「停用检查项：封胶」）
-                    try:
-                        obj, _bad = custom_items.parse_body(page.body, custom_items.lexicon())
-                    except Exception:  # noqa: BLE001
-                        obj = None
-                    if obj is not None:
-                        page.title = title or custom_items.title_for(obj)
-                        page.slug = slug or custom_items.slug_for(obj)
-                    return page
-                try:
-                    lex = self._inbox_lexicon()
-                    rule, _bad = policy.parse_body(page.body, lex=lex)
-                except Exception:  # noqa: BLE001
-                    rule, lex = None, None
-                if rule is not None:
-                    page.title = title or policy.title_for(rule, lex=lex)
-                    page.slug = slug or f"inbox-{rule.item}"
-        return page
+            if self.rules and fields["feature"] == INBOX_FEATURE:
+                lex = self._inbox_lexicon()
+        except Exception:  # noqa: BLE001 - 清单读不出就让它自己读
+            lex = None
+        return _maintain.page_from_fields(fields, edit_id=self.edit_id, row=row, rules=self.rules,
+                                          industry=self.industry, lex=lex)
 
     def page_from_row(self, row, title: str, body: str):
-        """列表上那一行 + 改过的标题与正文 → 要交给写入口的一页（同 `page_from_editor` 的口径，只是不从编辑区读）：
-        slug、适用、版式、阶段、级别、归属、来历照那一行；程序执行的规则带上怎么执行与参数；收件规则锁那几格。"""
-        from bll.knowledge.model import INBOX_SENTINEL, RULE_KIND, Page, is_inbox_rule
-
-        slug = row.slug
-        if str(row.id).startswith(("shipped:", "local:")):
-            slug = str(row.id).split("/", 1)[-1]       # 同 slug 才盖得住文件里的那一条
-        page = Page(slug=slug, title=str(title or "").strip(), body=str(body or ""),
-                    feature=row.feature, layout=row.layout, stage=row.stage, kind=RULE_KIND,
-                    priority=int(row.priority or 2), owner=row.owner or "", status="pending", source="db",
-                    doc_kind=row.doc_kind, source_ref=row.source_ref, heading_path=row.heading_path)
-        extra = row.extra or {}
-        if extra.get("enforce") == "program":
-            page.extra = {k: extra[k] for k in ("enforce", "type_code", "params") if k in extra}
-        if is_inbox_rule(row):
-            page.layout, page.stage, page.owner, page.priority = "any", "global", "", 2
-            page.match_terms = (INBOX_SENTINEL,)
-        return page
+        """列表上那一行 + 改过的标题与正文 → 要交给写入口的一页（`maintain.page_from_row`）。"""
+        return _maintain.page_from_row(row, title, body)
 
     def save_rule_text(self, row, title: str, body: str) -> None:
         """冲突对照窗里改了一条、点了保存（2026-10-12 用户：「可以有一个小窗口，左边放原文，右边放和其起冲突的规则，
@@ -2424,19 +2104,11 @@ class PagesPanel(QWidget):
     def _judge_plan(self, page, row=None, *, editor: bool = True) -> tuple[tuple[str, int], bool]:
         """((退回用的阶段, 级别), 要不要问 AI)。只有规则问；收件规则不问（它的阶段级别固定）；
         改已有的一条只在标题、正文、适用、版式变了时问——没变照原值（`show_selected` 摆进隐藏那两格的就是原值）。
-        `editor=False`：改的是 `row` 那一条（冲突对照窗），不看编辑区。"""
-        from bll.knowledge.model import is_inbox_rule
+        `editor=False`：改的是 `row` 那一条（冲突对照窗），不看编辑区。判据在 `maintain.judge_plan`。"""
 
-        fallback = (str(page.stage or "global"), int(page.priority or 2))
-        if not self.rules or is_inbox_rule(page):
-            return fallback, False
         if editor:
             row = self._edit_row if self.edit_id else None
-        if row is None:
-            return ("global", 2), True
-        changed = (row.title.strip(), row.body.strip(), row.feature, row.layout) != \
-            (page.title.strip(), page.body.strip(), page.feature, page.layout)
-        return fallback, changed
+        return _maintain.judge_plan(page, row, rules=self.rules)
 
     def _apply_judged(self, page, got, target=None) -> None:
         """AI 定下来的阶段与级别写进这一页，接着存。线程里回来的也走这里。`target` 见 `_store_page`。
@@ -2456,7 +2128,6 @@ class PagesPanel(QWidget):
         当场确认（`_confirm_after_save(force=True)`）；编辑区摆着的不是它就不动编辑区；存完交给 `rule_saved`。
         2026-10-15 用户「检查所有页面上的提醒文字，全删」：结果后面原先接的三样——保存时的提醒（`bll/knowledge/lint`，
         「要注意的：有 N 处可能不生效…」）、「AI 定的阶段级别」、「规则里的客户在客户资料和订单里都找不到」——都不接了。"""
-        store = self._store
         conn = self._host._open_db(self.hint)                     # noqa: SLF001
         if conn is None:
             if target is not None:
@@ -2467,16 +2138,8 @@ class PagesPanel(QWidget):
         #: 小窗里存的这一条还归不归这一条转换用（「适用」「版式」改走了就不归）：不归的不当场确认（2026-10-05 复核）
         belongs = True
         try:
-            if edit_id.startswith(("rule:", "ver:")) and self.rules:
-                # 规则中心：交一份这一条的改法（确认之前生效的那一版不动；自己的个人规则改了直接生效）
-                ok, said = store.update_page(conn, edit_id, page, updated_by=who)
-            elif edit_id.startswith("db:"):
-                ok, said = store.update_page(conn, int(edit_id[3:]), page, updated_by=who)
-            elif edit_id.startswith(("shipped:", "local:")):
-                # 改文件里的那一条：同一个位置上已经有一行库里的就不另存 -2（`store.add_file_edit`，2026-10-04 复核）
-                ok, said = store.add_file_edit(conn, page, updated_by=who)
-            else:
-                ok, said = store.add_page(conn, page, updated_by=who)
+            # 交给哪一个写入口按编号分（`maintain.store_page`，网页版同一份）
+            ok, said = _maintain.store_page(conn, page, edit_id, rules=self.rules, who=who)
             if ok:
                 if self.scope is not None:
                     from bll.knowledge.assemble import rules_for
@@ -2522,13 +2185,11 @@ class PagesPanel(QWidget):
         """确认选中的（2026-10-04 用户拍板）：**多选时**跳过冲突列里有字的（程序查出的、AI 查出的都算）、
         这一批 AI 还在查时一条都不确认；**只选一条照确认**——那是 AI 误报的出口，程序查出来的
         「同一条规则的两个版本」由 store 那道闸拦（界面与对话同一道）。"""
-        store = self._store
         pages = self.selected()
         if not pages:
             self.hint.setText(f"没有选中{self._unit_word()}。")
             return
         in_db = [p for p in pages if p.db_id is not None]
-        in_files = [p for p in pages if p.db_id is None]      # 随程序发的 + 本机文件
         held: list = []
         if self.rules and len(in_db) > 1:
             if self._checking():
@@ -2536,58 +2197,46 @@ class PagesPanel(QWidget):
                 return
             # 已确认的选进来只是不动（重确认一遍什么都不变），不算「有冲突没确认」
             held = [p for p in in_db if p.status != "confirmed" and self._related(p.id)]
-            in_db = [p for p in in_db if p not in held]
-        ids = [self._key(p) for p in in_db]
-        said = []
-        if ids:
+        in_db = [p for p in in_db if p not in held]
+        if in_db:
             conn = self._host._open_db(self.hint)                 # noqa: SLF001
             if conn is None:
                 return
             try:
-                said.append(store.set_status(conn, ids, "confirmed", updated_by=who_label()))
-                said.append(self._snapshot_said(conn))
+                said = _maintain.confirm_pages(conn, pages, rules=self.rules, who=who_label(), held=held)
             finally:
                 conn.close()
-        if held:
-            said.append(f"{len(held)} 条有冲突没确认：" + "、".join(f"「{p.title}」" for p in held) + "。")
-        if in_files:
-            said.append(f"{_file_pages_said(in_files, unit=self._unit)}本来就在生效。")
+        else:
+            said = _maintain.confirm_pages(None, pages, rules=self.rules, who=who_label(), held=held)
         self.refresh()
-        self.hint.setText(" ".join(s for s in said if s))
-        if ids:
+        self.hint.setText(said)
+        if in_db:
             self._close_editor_for([p.id for p in in_db])
 
     def reject_selected(self) -> None:
         """驳回选中的待确认提议（2026-10-04 用户拍板：有「审核确认」就能驳回，只限待确认的）。
         驳回 = 删掉这条提议（正文记进更改记录），所以先问一句，同删除那一扇。"""
-        store = self._store
         pages = self.selected()
         if not pages:
             self.hint.setText(f"没有选中{self._unit_word()}。")
             return
-        ids = [self._key(p) for p in pages if p.db_id is not None]
-        in_files = [p for p in pages if p.db_id is None]
-        if not ids:
-            self.hint.setText(f"{_file_pages_said(in_files, unit=self._unit)}不是提议。")
+        if not any(p.db_id is not None for p in pages):
+            self.hint.setText(_maintain.reject_pages(None, pages, rules=self.rules, who=who_label()))
             return
-        n = sum(1 for p in pages if p.db_id is not None and p.status == "pending")
+        ask = _maintain.reject_question(pages)
         # 窗题与确认键照这个动作写（2026-10-04 复核：原先借删除那一扇，写的是「确认删除」「删除」——
         # 只有审核权限的人点的是「驳回选中」，「删除选中」那颗键对他是灰的）
-        if n and not self._host._confirm_delete(                      # noqa: SLF001
-                f"驳回选中的 {n} 条提议？", title="确认驳回", confirm_text="驳回"):
+        if ask and not self._host._confirm_delete(ask, title="确认驳回", confirm_text="驳回"):  # noqa: SLF001
             return
         conn = self._host._open_db(self.hint)                     # noqa: SLF001
         if conn is None:
             return
         try:
-            said = store.reject_pending(conn, ids, updated_by=who_label())
-            note = self._snapshot_said(conn)
+            said = _maintain.reject_pages(conn, pages, rules=self.rules, who=who_label())
         finally:
             conn.close()
-        if in_files:
-            said += f" 另外{_file_pages_said(in_files, unit=self._unit)}不是提议。"
         self.refresh()
-        self.hint.setText((said + " " + note).strip())
+        self.hint.setText(said)
         self._close_editor_for([p.id for p in pages if p.db_id is not None])
 
     def _unit_word(self) -> str:
@@ -2597,9 +2246,6 @@ class PagesPanel(QWidget):
         """关掉选中的。库里那几条的说法由 store 定（`set_status` 的关掉那道闸）。公司知识：已确认的随包改法缺省
         「退回随程序发的」，`with_shipped=True`（右键「连随程序发的一起关」）才连随包那一页一起关。
         AI 规矩没有 `with_shipped`（2026-10-12：程序规则关不掉，关掉一条改法就是改用程序里那一条）。"""
-        from bll.knowledge.model import Page
-
-        store = self._store
         pages = self.selected()
         if not pages:
             self.hint.setText(f"没有选中{self._unit_word()}。")
@@ -2607,30 +2253,13 @@ class PagesPanel(QWidget):
         conn = self._host._open_db(self.hint)                     # noqa: SLF001
         if conn is None:
             return
-        who = who_label()
-        said = []
         try:
-            ids = [self._key(p) for p in pages if p.db_id is not None]
-            if ids:
-                more = {} if self.rules else {"with_shipped": with_shipped}
-                said.append(store.set_status(conn, ids, "hidden", updated_by=who, **more))
-            for p in pages:
-                if p.db_id is not None:
-                    continue
-                # 文件里的条目（随程序发的 / 本机文件）：另存一行同 slug 的「已关掉」公司条目盖住它
-                # （原件在安装目录或数据盘上，应用里不改它）
-                src_said = _FILE_SOURCE_SAID.get(p.source, "文件里的")
-                mask = Page(slug=p.slug, title=p.title, body=p.body, feature=p.feature,
-                            layout=p.layout, stage=p.stage, kind=p.kind, priority=p.priority,
-                            customer=p.customer, match_terms=p.match_terms, owner="",
-                            status="hidden", source="db", source_ref=f"关掉{src_said} {p.id}")
-                ok, s = store.add_page(conn, mask, updated_by=who)
-                said.append(f"已关掉「{p.title}」。" if ok else s)
-            said.append(self._snapshot_said(conn))
+            # 文件里的条目另存一行同 slug 的「已关掉」盖住它（原件不改；`maintain.hide_pages`）
+            said = _maintain.hide_pages(conn, pages, rules=self.rules, who=who_label(), with_shipped=with_shipped)
         finally:
             conn.close()
         self.refresh()
-        self.hint.setText(" ".join(s for s in said if s))
+        self.hint.setText(said)
         self._close_editor_for([p.id for p in pages])
 
     def delete_selected(self) -> None:
@@ -2642,9 +2271,9 @@ class PagesPanel(QWidget):
         if not ids:
             self.hint.setText(f"{_file_pages_said(in_files, unit=self._unit)}删不了。")
             return
-        noun = f" {self._noun}" if self.rules else self._noun      # 「1 条 AI 规则」「1 页公司知识」
-        if not self._host._confirm_delete(                         # noqa: SLF001
-                f"删除选中的 {len(ids)} {self._unit}{noun}？"):
+        # 「1 条 AI 规则」「1 页公司知识」（`maintain.delete_question`）
+        if not self._host._confirm_delete(_maintain.delete_question(len(ids), rules=self.rules,  # noqa: SLF001
+                                                                    industry=self.industry)):
             return
         said = self.menu_delete([{"id": i} for i in ids])
         if in_files:
@@ -2652,28 +2281,22 @@ class PagesPanel(QWidget):
         self.hint.setText(said)
 
     def menu_delete(self, rows: list[dict]) -> str:
-        store = self._store
-        # 规则认每一行自己的编号（`rule:N` 整条删 / `ver:N` 撤回等审的改法），公司知识认数字编号
+        # 规则认每一行自己的编号（`rule:N` 整条删 / `ver:N` 撤回等审的改法），公司知识认数字编号（`maintain.delete_rows`）
         ids = [r["id"] if self.rules else int(r["id"]) for r in rows if r.get("id") is not None]
         if not ids:
             # 右键点在文件里的条目上（随程序发的 / 本机文件）：行 dict 带着 "source"，照实说是哪一种
-            said = f"{_file_pages_said(rows, unit=self._unit) or '文件里的条目'}删不了。"
+            said = _maintain.delete_rows(None, rows, rules=self.rules, who=who_label())
             self.hint.setText(said)
             return said
         conn = self._host._open_db(self.hint)                     # noqa: SLF001
         if conn is None:
             return self.hint.text()
         try:
-            said = store.delete_pages(conn, ids, updated_by=who_label())
-            note = self._snapshot_said(conn)
+            said = _maintain.delete_rows(conn, rows, rules=self.rules, who=who_label())
         finally:
             conn.close()
-        # 右键一次选了库里的和文件里的：文件里那几条没删，照实说（不许让人以为全删了）
-        in_files = [r for r in rows if r.get("id") is None]
-        if in_files:
-            said += f" 另外{_file_pages_said(in_files, unit=self._unit)}删不了。"
         self.refresh()
-        self.hint.setText((said + " " + note).strip())
+        self.hint.setText(said)
         # 右键交来的行带 page_id；「删除选中」那颗键交来的只有 id（规则是 rule:N / ver:N，公司知识是数字，编辑区记的是 db:N）
         gone = [r.get("page_id") or r.get("id") for r in rows if r.get("id") is not None]
         self._close_editor_for(gone + [f"db:{i}" for i in ids if isinstance(i, int)])
@@ -2727,94 +2350,34 @@ class PagesPanel(QWidget):
         公司知识页签还收 PDF / Word：整份读成一页「参考资料」（按条款切好，只按问题检索，`doc_import`）。
         旧的转换规则那一支（2026-10-04 加，先摆预检窗再交）2026-10-05 随迁移整条链删了（D14）；同日起旧规则文件
         在两个页签都只认出来、说一句、一条都不存（`pagefile.is_old_rules_file`，文件头「旧的转换规则」那段）。"""
-        from bll.knowledge.pagefile import OLD_RULES_SAID, is_old_rules_file, parse_export
-
-        store = self._store
-
-        try:
-            raw = Path(path).read_bytes()
-        except OSError as exc:
-            said = f"读不出这份文件：{errtext.said(exc)}"
+        # 读、认、收哪一类、那一句怎么说都在 `maintain.import_file`（网页版同一份）；这里只开库、刷新、摆那一句。
+        # 读不出、是旧的转换规则文件，不开库就说（`maintain.import_precheck`）
+        said = _maintain.import_precheck(path)
+        if said:
             self.hint.setText(said)
             return said
-        if not self.rules and raw[:4] in (b"%PDF", b"PK\x03\x04", b"\xd0\xcf\x11\xe0"):
-            return self._import_document(path)
-        text = raw.decode("utf-8-sig", errors="replace")
-        if is_old_rules_file(Path(path).name, text):
-            # 2026-10-05：不认的话它按知识文件读，「AI 规矩」页签还说「到『公司知识』页签导入」（那边同样不该收）
-            self.hint.setText(OLD_RULES_SAID)
-            return OLD_RULES_SAID
-        pages, problems, origin = parse_export(text)
-        owner = "" if self.industry else str(self.owner.currentData() or "")
-        moved = 0
-        if self.industry:
-            # 导进「行业通识」页签的参考资料一律算行业通识（2026-10-26）；别的类型不收
-            from bll.knowledge.model import REFERENCE, tag_industry
-
-            for page in pages:
-                if page.kind == REFERENCE:
-                    tag_industry(page)
-            mine = [p for p in pages if self._mine(p)]
-        elif not self.rules:
-            # 导进「公司知识」的：标题开头像标准编号的参考资料顺手放进行业通识，照收、说一句（同「从文件导入」认出国标封面）
-            from bll.knowledge.model import auto_industry, is_industry, is_rule
-
-            if not owner:
-                for page in pages:
-                    auto_industry(page)
-            mine = [p for p in pages if not is_rule(p)]
-            moved = sum(1 for p in mine if is_industry(p))
-        else:
-            mine = [p for p in pages if self._mine(p)]
-        other = len(pages) - len(mine)
         conn = self._host._open_db(self.hint)                     # noqa: SLF001
         if conn is None:
             return self.hint.text()
         try:
-            _kept, _skipped, said = store.import_pages(
-                conn, mine, owner=owner, status="pending", updated_by=who_label())
+            said = _maintain.import_file(conn, path, rules=self.rules, industry=self.industry,
+                                         owner=str(self.owner.currentData() or ""), who=who_label())
         finally:
             conn.close()
-        if origin:
-            said = f"来历：{origin}。" + said
-        if moved:
-            said += f" 其中 {moved} 页是标准，放进了行业通识。"
-        if other:
-            # 2026-10-15：后面原先接「（到「…」页签导入）」——指路，删了（铁律 12）
-            said += f" 文件里另有 {other} 条不是{self._noun}，这里没收。"
-        if problems:
-            said += " 有几条没进来：" + "；".join(problems)
         self.refresh()
         self.hint.setText(said)
         return said
 
     def _import_document(self, path: str) -> str:
-        """一份 PDF / Word 资料 → 一页「参考资料」，放进公司库（待确认，同「从文件导入」的口径）。"""
-        from bll.knowledge import store
-        from bll.knowledge.doc_import import from_file
-
-        from bll.knowledge.model import is_industry, tag_industry
-
-        got = from_file(path)
-        if not got.ok or got.page is None:
-            self.hint.setText(got.note)
-            return got.note
-        if self.industry:
-            tag_industry(got.page)                # 导进「行业通识」页签的一律算行业通识（2026-10-26）
-        industry = is_industry(got.page)          # 公司知识页签里认出国标封面的，`doc_import` 已经打上了标签
+        """一份 PDF / Word 资料 → 一页「参考资料」，放进公司库（待确认，`maintain.import_document`）。"""
         conn = self._host._open_db(self.hint)                     # noqa: SLF001
         if conn is None:
             return self.hint.text()
         try:
-            _kept, _skipped, said = store.import_pages(
-                conn, [got.page], owner="" if industry else str(self.owner.currentData() or ""), status="pending",
-                updated_by=who_label())
+            said = _maintain.import_document(conn, path, industry=self.industry,
+                                             owner=str(self.owner.currentData() or ""), who=who_label())
         finally:
             conn.close()
-        # `got.warnings`（没按意思并段、没按条款切这类）2026-10-15 起不接在结果后面（铁律 12 延伸：结果一句话说完就停）
-        said = got.note + said
-        if industry and not self.industry:
-            said += " 这一份是标准，放进了行业通识。"
         self.refresh()
         self.hint.setText(said)
         return said

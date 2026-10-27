@@ -120,7 +120,8 @@ def test_pages_and_rules_list_like_the_desktop_panel():
     assert mine["values"][-1] == "中空玻璃常识" and mine["body"] == "12A 是空气层"
     assert dict(mine["facts"])["状态"] == "待确认"
     assert none["rows"] == [] and none["note"] == "没有匹配「不存在的词」的页。"
-    assert "冲突" not in rules["columns"] and rules["columns"][-1] == "标题"
+    # 第 7 期起「冲突」那一列摆上（程序查的那一种谁打开都有；AI 体检的只读缓存，没体检过的由页面另起一件任务去查）
+    assert rules["columns"] == listing.columns(True) and rules["columns"][-1] == "标题"
     assert [o["key"] for o in rules["owners"]] == ["", "shared", "mine"] and pages["owners"] == []
     assert "inbox" in [f["key"] for f in rules["features"]] and "inbox" not in [f["key"] for f in pages["features"]]
     assert all(r["values"][-1] for r in rules["rows"]), "程序规则不摆、每一行都有标题"

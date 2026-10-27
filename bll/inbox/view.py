@@ -1,0 +1,461 @@
+"""AI 收件箱页签上摆的字与判据（2026-10-27 网页版第 7 期从 `ui/widgets/inbox_panel.py` 挪过来，电脑版与网页版同一份）。
+
+页签只摆一份 `bll/inbox/service.InboxResult`，业务一件不做；这里是「摆成什么样」的那一半：每一行的名字、值、从哪来、
+悬停全文、哪几行能补答、「值」那一格摆不摆下拉、下拉里摆着哪一个、右键菜单有哪几项、产品明细与尺寸展开的那几行、
+工艺审核 / 工厂能不能做 / 客户标准对国标那几组怎么分、合同草稿那一行的字、复制追问清单那一句。
+电脑版 `InboxPanel`（Qt 树）与网页版 `web/server/routers/inbox.py`（交给浏览器的 JSON，`payload`）都只调这里——
+**改页签上的字或判据改这一份**，两边一起变。界面上的字只许是名字、数据、结果（铁律 12）；纯文字（铁律 5）。
+
+下拉那一格（2026-10-21 / 10-22 用户：「更改为可直接勾选的是/否」「做成下拉式列表，如果核查出来了是选项中的某一项，
+直接显示此选项」）：单选题没着落（没收到 / 没收齐 / 有冲突 / 可推断 / 人工填的 / 已确认）那一行摆下拉，列这一项的全部选项；
+推断出来的、人定的正好是一个选项时下拉直接摆着它；没收到的摆灰色「未提供」；没收齐、有冲突的不摆选项。
+选一个不用再写什么、后面也不跟着问的选项当场记下（可推断的、选的正好是推断的那一个 = 确认推断）；要写具体的、
+后面跟着要问几项的弹小窗（`choose_plan`）。
+"""
+
+from __future__ import annotations
+
+import re
+
+#: 能补答的状态
+ASKABLE = ("missing", "partial", "conflict", "inferred", "manual", "confirmed")
+#: 「值」那一格摆下拉的状态（2026-10-21）：同能补答的
+INLINE = ASKABLE
+#: 下拉直接摆着核查出来的那个选项的状态（2026-10-22）：推断出来的、人定的。没收齐、有冲突的不摆
+SHOWS_PICK = ("inferred", "manual", "confirmed")
+#: 页签上那棵树的三列
+COLUMNS = ("项", "值", "从哪来")
+#: 下拉上的名字去掉问卷上那半句（「是（附图纸）」→「是」，「我司送货（附位置）」→「我司送货」）
+_OPTION_NOTE_RE = re.compile(r"（(?:附|提供|需提供)[^）]*）$")
+#: 没收到时值那一格（铁律 3）
+NOT_PROVIDED = "未提供"
+#: 说明那一组的名字
+NOTES_GROUP = "说明"
+
+
+def option_name(option: str) -> str:
+    """一个选项在键上叫什么。"""
+    return _OPTION_NOTE_RE.sub("", str(option or "")).strip() or str(option or "")
+
+
+def group_key(text: str) -> str:
+    """分组的名字（去掉后面的条数与结论），重摆时按它记住哪几组展开着。"""
+    return re.split("[（：]", str(text or ""), maxsplit=1)[0]
+
+
+def inline(res) -> bool:
+    """这一行在「值」那一格摆下拉直接选吗：单选题、有选项、状态没着落或是人答的。"""
+    spec = res.spec
+    return spec.kind == "choice" and bool(spec.options) and res.status in INLINE
+
+
+def sources(evidences) -> str:
+    """「从哪来」那一格：几份资料的名字。"""
+    return "；".join(dict.fromkeys(str(e.source) for e in evidences if str(e.source or "")))
+
+
+def tooltip(res) -> str:
+    """一行的悬停全文（数据）：状态、说明、每一份证据、依据或原文、收件规则与人工判断那几句。"""
+    from bll.inbox.checklist import STATUS_ZH
+
+    level = "（重要）" if getattr(res.spec, "important", False) else ""
+    lines = [f"{res.spec.label}{level}：{STATUS_ZH.get(res.status, res.status)}"]
+    if res.note:
+        lines.append(res.note)
+    for e in res.evidences:
+        bit = f"{e.source}：{e.value}" if e.source else str(e.value)
+        if e.lines and e.scope:
+            bit += f"（{e.scope}，{e.lines} 行）"
+        if e.partial:
+            bit += f"；{e.partial}"
+        lines.append(bit)
+        if e.rule:
+            lines.append(f"  依据：{e.rule}")
+        elif e.quote and e.quote != e.value:
+            lines.append(f"  原文：{e.quote}")
+    # 收件规则与这一单的人工判断（按哪条规则、谁几号确认、理由、待审核、要等哪一项……都是数据，`policy.apply` 拼好的）
+    lines += [str(x) for x in (getattr(res, "rule_notes", ()) or ()) if str(x)]
+    return "\n".join(lines)
+
+
+def quote_of(e) -> str:
+    """打开出处文件时要停到的那一句：证据的原文片段，没有就用读到的值（2026-10-21，见 `bll/inbox/source_locate`）。"""
+    if e is None:
+        return ""
+    return str(getattr(e, "quote", "") or getattr(e, "value", "") or "").strip()
+
+
+def piece_quote(p) -> str:
+    """产品明细 / 尺寸展开的那一行停到哪一句：原文片段，没有就用产品名（同上）。"""
+    return str(getattr(p, "quote", "") or getattr(p, "name", "") or "").strip()
+
+
+def draft_state_text(state: dict) -> str:
+    """草稿那一行的字：排着 / 正在转 / 几点转好的 / 没转成的原因（数据与结果）。"""
+    status = str(state.get("status") or "")
+    if status == "queued":
+        return "排队中"
+    if status == "running":
+        return "正在转"
+    if status == "failed":
+        why = str(state.get("why") or "").strip()
+        return f"没转成：{why}" if why else "没转成"
+    made = str(state.get("made_at") or "").strip()
+    # 「2026-10-21 14:30:05」只摆月日时分
+    short = made[5:16] if len(made) >= 16 and made[4] == "-" else made
+    n = len(state.get("files") or [])
+    said = (f"{short} 转好" if short else "转好了") + (f"，{n} 份" if n > 1 else "")
+    return said + ("，原件变了" if state.get("stale") else "")
+
+
+def rule_ref(res) -> int | None:
+    """「看规则」跳到哪一条：定了这一项的规则 > 待审核的 > 在等控制项定下来的。没有回 None。"""
+    for got in ((getattr(res, "rule_ids", ()) or ()),
+                tuple(x[0] for x in (getattr(res, "pending_rules", ()) or ()) if x),
+                tuple(x[0] for x in (getattr(res, "waiting_rules", ()) or ()) if x)):
+        for rid in got:
+            if rid is not None and int(rid) > 0:
+                return int(rid)
+    return None
+
+
+def row_label(res) -> str:
+    """「项」那一格：「3. 钢化」（问卷上有题号的带题号）。"""
+    return f"{res.spec.no}. {res.spec.label}" if res.spec.no else res.spec.label
+
+
+def row_value(res) -> str:
+    """「值」那一格的字：读到的值；待定 / 不用问的写那一句说明；没值的写「未提供」（铁律 3）。"""
+    value = res.value
+    if not value:
+        value = res.note if res.status in ("pending", "not_needed") else NOT_PROVIDED
+    return value
+
+
+def row_where(res) -> str:
+    """「从哪来」那一格：被放过的写按哪条规则 / 哪个人（2026-10-04）；别的写出处那几份资料（原文在悬停里）。"""
+    excused_kind = str(getattr(res, "excused_kind", "") or "")
+    where = str(getattr(res, "excused_by", "") or "") if excused_kind else ""
+    return where or sources(res.evidences)
+
+
+def important_missing(res) -> bool:
+    """重要的项没收到（2026-10-14）：这一行的名字与值标红，同卡片上那枚状态片。"""
+    return bool(getattr(res.spec, "important", False) and res.counts_as_missing)
+
+
+def first_source(res):
+    """出处里第一份带文件编号的证据（双击 / 右键「打开出处文件」打开它、停在它那一句上）；没有回 None。"""
+    return next((e for e in res.evidences if e.file_id), None)
+
+
+def row_data(res) -> dict:
+    """一行背后记着的那几样（双击、右键、补答小窗按它办）。"""
+    first = first_source(res)
+    return {"key": res.spec.key, "status": res.status, "file_id": first.file_id if first is not None else None,
+            "quote": quote_of(first),
+            "shown": res.value, "label": res.spec.label, "kind": res.spec.kind,
+            "options": list(res.spec.options),
+            "excusable": bool(getattr(res, "excusable", False)),
+            "excused_kind": str(getattr(res, "excused_kind", "") or ""),
+            "waived": bool(getattr(res, "waived_by", "")),
+            "asked": bool(getattr(res, "asked_by", "")),
+            "rule_ref": rule_ref(res)}
+
+
+# ---------------------------------------------------------------- 「值」那一格的下拉
+
+def choice_values(res) -> tuple:
+    """下拉一开始摆着哪一个（选项原文）：推断出来的、人定的正好是一个选项时就是它；别的空着。"""
+    values = tuple(res.values or ()) if res.status in SHOWS_PICK else ()
+    options = list(res.spec.options)
+    return (values[0],) if len(values) == 1 and values[0] in options else ()
+
+
+def choice_shown(res) -> str:
+    """下拉后面原来那句值（没收到的不写，下拉里已经是灰色「未提供」）。"""
+    return "" if res.status == "missing" else str(res.value or "")
+
+
+def cell_rest(shown: str, picked_name: str) -> str:
+    """这一行原来的值里，下拉上摆着的那个选项之外还要写的那一截（「全钢（4 行）」的「（4 行）」、「其他：倒棱」的「倒棱」）。
+    没摆选项就是整句。"""
+    shown = str(shown or "").strip()
+    name = str(picked_name or "")
+    if not shown or shown == name:
+        return ""
+    if name and shown.startswith(name):
+        return shown[len(name):].lstrip("：:").strip()
+    return shown
+
+
+def choose_plan(result, key: str, option: str) -> dict | None:
+    """「值」那一格的下拉里选了 `option`（选项原文）之后怎么办。不在页签上 / 不是这一项的选项回 None。
+
+    - {"do": "confirm", "value": 这一行原来的值}：可推断、选的正好是推断的那一个 = 确认推断；
+    - {"do": "fill", "value": 选项}：不用再写什么、后面也不跟着问——当场记下；
+    - {"do": "dialog", "spec", "choices", "follow", "preset"}：要写具体的、或后面跟着要问几项（小窗里一格都不预填，铁律 3）。
+    """
+    from bll.inbox import checklist
+
+    row = next((r for r in (result.items if result is not None else []) if r.spec.key == key), None)
+    if row is None:
+        return None
+    spec = row.spec
+    choices = tuple(c for c in (option,) if c in spec.options)
+    if not choices:
+        return None
+    settled = {r.spec.key for r in result.items if r.status in checklist.SETTLED}
+    specs = [r.spec for r in result.items]
+    follow = {c: [f for f in checklist.follow_ups(specs, key, c) if f.key not in settled] for c in choices}
+    if len(choices) == 1 and choices[0] not in spec.detail and not follow[choices[0]]:
+        value = choices[0]
+        if row.status == "inferred" and tuple(row.values or ()) == (value,):
+            return {"do": "confirm", "value": row.value}
+        return {"do": "fill", "value": value}
+    current = tuple(row.values or ())
+    preset = current[0] if len(current) == 1 and current[0] in choices else ""
+    return {"do": "dialog", "spec": spec, "choices": choices, "follow": follow, "preset": preset}
+
+
+# ---------------------------------------------------------------- 右键菜单
+
+#: 菜单项的键 → 名字（只摆名字，铁律 12）
+MENU_ZH = {"fill": "填写…", "confirm": "确认", "clear": "撤回", "excuse": "不算缺…", "unexcuse": "撤回不算缺",
+           "ask": "这一单还是要问", "unask": "撤回要问", "rules": "看规则", "open": "打开出处文件"}
+
+
+def menu_keys(d: dict) -> list:
+    """这一行（`row_data` / 产品明细那一行）的右键菜单有哪几项，按这个先后摆。
+
+    2026-10-04 按行多几项：不算缺…（现在算缺、判得）/ 撤回不算缺（这一单那一格还在，含被证据盖过去的）/
+    这一单还是要问（按收件规则放过的）/ 撤回要问 / 看规则（有规则编号或待审核规则）。可推断行不变。"""
+    if not isinstance(d, dict):
+        return []
+    if d.get("piece"):
+        return ["open"] if d.get("file_id") else []
+    keys = []
+    if d["status"] in ASKABLE:
+        keys.append("fill")
+    if d["status"] == "inferred":
+        keys.append("confirm")
+    if d["status"] in ("manual", "confirmed"):
+        keys.append("clear")
+    if d.get("excusable"):
+        keys.append("excuse")
+    if d.get("waived"):
+        keys.append("unexcuse")
+    if d.get("excused_kind") == "rule" and not d.get("asked"):
+        keys.append("ask")
+    if d.get("asked"):
+        keys.append("unask")
+    if d.get("rule_ref"):
+        keys.append("rules")
+    if d.get("file_id"):
+        keys.append("open")
+    return keys
+
+
+def can_clear(d: dict) -> bool:
+    """补答小窗里摆不摆「撤回」：人填过 / 确认过的，这一单「不算缺」「还是要问」那两种格也认（2026-10-04）。"""
+    return d.get("status") in ("manual", "confirmed") or bool(d.get("waived")) or bool(d.get("asked"))
+
+
+def double_click(d: dict) -> str:
+    """双击这一行做什么：open（打开出处那份文件）/ answer（补答小窗）/ 空串。"""
+    if not isinstance(d, dict):
+        return ""
+    if d.get("piece"):
+        return "open" if d.get("file_id") else ""
+    if d["status"] in ("received",) and d.get("file_id"):
+        return "open"
+    if d["status"] in ASKABLE:
+        return "answer"
+    return ""
+
+
+def followup(result) -> tuple[str, str]:
+    """复制追问清单：(要复制的那一段, 说给人听的那一句)。没东西可复制时第一格是空串。"""
+    text = result.followup_text() if result is not None else ""
+    if result is None or not result.items:
+        return "", "没有核对结果，没有追问清单"     # 清单没读到时别说「不缺什么」——那是一句假的「齐了」
+    if not text:
+        return "", "这一单不缺什么，没有要追问的"
+    return text, "追问清单已复制"
+
+
+# ---------------------------------------------------------------- 产品明细 / 尺寸展开的那几行
+
+def piece_rows(key: str, pieces) -> list:
+    """「产品明细」下面一种产品一行、「尺寸」下面一行尺寸一行（2026-10-14）。回 [(三格, 文件编号, 停到哪一句)]；
+    别的项回空列表。字与排法全在 `bll/inbox/products`。"""
+    from bll.inbox import products as pm
+
+    if key == pm.PRODUCT_KEY:
+        return [(pm.product_cells(p), p.file_id, piece_quote(p)) for p in pm.products(pieces)]
+    if key == pm.SIZES_KEY:
+        sized = pm.sized(pieces)
+        rows = [(pm.size_cells(i, p), p.file_id, piece_quote(p)) for i, p in enumerate(sized[:pm.MAX_SIZE_ROWS], 1)]
+        if len(sized) > pm.MAX_SIZE_ROWS:
+            rows.append(((f"还有 {len(sized) - pm.MAX_SIZE_ROWS} 行", "", ""), None, ""))
+        return rows
+    return []
+
+
+# ---------------------------------------------------------------- 工艺审核 / 工厂能不能做 / 客户标准对国标
+
+def review_title(rv) -> str:
+    return f"工艺审核：{rv.summary or '没得判'}"
+
+
+def review_groups(rv) -> list:
+    """工艺审核按结论分组（2026-10-20）：[(组名「外协（2 片）」, 组名本身, 那几片, 缺省展开不展开)]。
+    外协与要确认缺省展开，判断不了与能做缺省收着；认不得的结论码照原样另摆一组，不丢。"""
+    from bll.inbox.capability import CONFIRM, OK, OUTSOURCE, UNKNOWN
+
+    by_status: dict = {}
+    for r in rv.rows:
+        by_status.setdefault(r.status, []).append(r)
+    out = []
+    for status in (OUTSOURCE, CONFIRM, UNKNOWN, OK):
+        rows = by_status.pop(status, [])
+        if rows:
+            zh = rows[0].status_zh
+            out.append((f"{zh}（{len(rows)} 片）", zh, rows, status in (OUTSOURCE, CONFIRM)))
+    for rows in by_status.values():
+        zh = rows[0].status_zh
+        out.append((f"{zh}（{len(rows)} 片）", zh, rows, True))
+    return out
+
+
+def review_cells(r) -> tuple[tuple, str]:
+    """工艺审核下面一片一行：((编号, 尺寸 × 数量与配置, 理由), 悬停全文)。"""
+    size = r.size + (f" × {r.qty}" if r.qty else "")
+    what = "　".join(x for x in (size, r.name or "") if x)
+    reasons = "；".join(r.reasons)
+    tip = "\n".join([f"{r.no} · {size}", r.name or "", r.status_zh] + list(r.reasons))
+    return (r.no, what, reasons), tip
+
+
+def review_missing_title(rv) -> str:
+    return f"知识库里没写的参数（{len(rv.missing)}）"
+
+
+def capability_title(cap) -> str:
+    return f"工厂能不能做：{cap.summary}"
+
+
+def capability_cells(g) -> tuple[tuple, str]:
+    """工厂能不能做下面一种产品一行：((配置, 结论（N 行）, 理由), 悬停全文)。
+    2026-10-15 起 AI 照知识库按产品判：只有产品名、没有逐行尺寸的那种不写「0 行」。"""
+    from bll.inbox.capability import STATUS_ZH
+
+    shown = STATUS_ZH.get(g.status, g.status) + (f"（{g.lines} 行）" if g.lines else "")
+    return (g.config, shown, "；".join(g.reasons)), "\n".join([g.config] + list(g.reasons))
+
+
+def capability_missing_title(cap) -> str:
+    return f"还没填的设备参数（{len(cap.missing)}）"
+
+
+def standards_parts(found) -> tuple[str, list, list]:
+    """客户加工标准与国标的逐条比对（2026-10-25）：(顶上那一组的名字, 不同的那几条, [(小组名, 那几条)])。
+    「国标里没找到对应条文」「与国标一致」两小组缺省收着。"""
+    found = list(found or ())
+    diff = [d for d in found if d.different]
+    unmatched = [d for d in found if d.unmatched]
+    same = [d for d in found if not d.different and not d.unmatched]
+    subs = [(f"国标里没找到对应条文（{len(unmatched)}）", unmatched), (f"与国标一致（{len(same)}）", same)]
+    return f"客户标准与国标不同（{len(diff)}）", diff, [(t, rows) for t, rows in subs if rows]
+
+
+def standard_cells(d) -> tuple[tuple, str]:
+    """一条比对：((哪一项（结论）, 客户原句, 国标出处：国标原句), 悬停全文)。"""
+    gb = f"{d.cite}：{d.gb_quote}" if d.gb_quote else (d.cite or "")
+    first = f"{d.topic}（{d.verdict}）" if d.topic else d.verdict
+    tip = "\n".join(x for x in (d.why, f"《{d.file_name}》" if d.file_name else "") if x)
+    return (first, d.quote, gb), tip or d.quote
+
+
+# ---------------------------------------------------------------- 网页版：一份结论整份交给浏览器
+
+def _row_json(res, pieces) -> dict:
+    d = row_data(res)
+    item = {
+        "key": res.spec.key, "label": row_label(res), "name": res.spec.label, "value": row_value(res),
+        "where": row_where(res), "tooltip": tooltip(res), "status": res.status,
+        "important_missing": important_missing(res), "file_id": d["file_id"], "quote": d["quote"],
+        "menu": [{"key": k, "label": MENU_ZH[k]} for k in menu_keys(d)],
+        "double": double_click(d), "kind": res.spec.kind, "shown": res.value or "",
+        "can_clear": can_clear(d), "excusable": d["excusable"],
+        "inferred": res.value if res.status == "inferred" else "",
+        "options": [{"value": o, "label": option_name(o)} for o in res.spec.options],
+        "rule_ref": d["rule_ref"],
+    }
+    if inline(res):
+        picked = choice_values(res)
+        name = option_name(picked[0]) if picked else ""
+        item["choice"] = {"picked": picked[0] if picked else "", "missing": res.status == "missing",
+                          "rest": cell_rest(choice_shown(res), name)}
+    subs = piece_rows(res.spec.key, pieces)
+    if subs:
+        item["pieces"] = [{"cells": list(cells), "file_id": fid, "quote": quote} for cells, fid, quote in subs]
+    return item
+
+
+def payload(result, *, ai_said: str = "") -> dict:
+    """一份结论 → 交给浏览器的那一份（网页版「AI收件箱」页签）。字与先后与电脑版那棵树一样：工艺审核、工厂能不能做、
+    客户标准对国标摆在最上面（2026-10-20），再是几组清单、说明。每一组带「缺省展开不展开」。"""
+    if result is None:
+        return {"summary": "", "groups": [], "columns": list(COLUMNS)}
+    groups: list = []
+    rv = getattr(result, "review", None)
+    if rv is not None:
+        subs = [{"title": title, "key": zh, "open": opened,
+                 "rows": [dict(zip(("cells", "tooltip"), (list(c), tip))) for c, tip in (review_cells(r) for r in rows)]}
+                for title, zh, rows, opened in review_groups(rv)]
+        if rv.missing:
+            subs.append({"title": review_missing_title(rv), "key": group_key(review_missing_title(rv)), "open": False,
+                         "rows": [{"cells": [t, "", ""], "tooltip": t} for t in rv.missing]})
+        groups.append({"title": review_title(rv), "key": "工艺审核", "open": True, "kind": "review",
+                       "lead": rv.note or "", "subs": subs, "rows": []})
+    cap = getattr(result, "capability", None)
+    if cap is not None:
+        rows = [{"cells": list(c), "tooltip": tip} for c, tip in (capability_cells(g) for g in cap.groups)]
+        subs = []
+        if cap.missing:
+            subs.append({"title": capability_missing_title(cap), "key": group_key(capability_missing_title(cap)),
+                         "open": False, "rows": [{"cells": [p.title, p.unit, ""], "tooltip": p.ask} for p in cap.missing]})
+        groups.append({"title": capability_title(cap), "key": "工厂能不能做", "open": True, "kind": "capability",
+                       "lead": "", "subs": subs, "rows": rows})
+    found = list(getattr(result, "standards", None) or ())
+    if found:
+        title, diff, parts = standards_parts(found)
+
+        def std(d) -> dict:
+            cells, tip = standard_cells(d)
+            return {"cells": list(cells), "tooltip": tip, "file_id": d.file_id, "quote": d.quote}
+
+        groups.append({"title": title, "key": group_key(title), "open": True, "kind": "standards", "lead": "",
+                       "rows": [std(d) for d in diff],
+                       "subs": [{"title": t, "key": group_key(t), "open": False, "rows": [std(d) for d in rows]}
+                                for t, rows in parts]})
+    pieces = list(getattr(result, "products", None) or ())
+    for name, rows in result.groups():
+        groups.append({"title": f"{name}（{len(rows)}）", "key": name, "open": not result.folded(name), "kind": "items",
+                       "lead": "", "subs": [], "items": [_row_json(r, pieces) for r in rows], "rows": []})
+    notes = list(result.notes) + ([ai_said] if ai_said else [])
+    if notes:
+        groups.append({"title": NOTES_GROUP, "key": NOTES_GROUP, "open": True, "kind": "notes", "lead": "", "subs": [],
+                       "rows": [{"cells": [t, "", ""], "tooltip": t} for t in notes]})
+    return {"summary": result.summary(), "columns": list(COLUMNS), "groups": groups,
+            "has_items": bool(result.items), "order_id": int(result.order_id)}
+
+
+__all__ = [
+    "ASKABLE", "COLUMNS", "INLINE", "MENU_ZH", "SHOWS_PICK", "can_clear", "capability_cells", "cell_rest",
+    "choice_shown", "choice_values", "choose_plan", "double_click", "draft_state_text", "followup", "group_key",
+    "important_missing", "inline", "menu_keys", "option_name", "payload", "piece_quote", "piece_rows", "quote_of",
+    "review_cells", "review_groups", "row_data", "row_label", "row_value", "row_where", "rule_ref", "sources",
+    "standard_cells", "standards_parts", "tooltip",
+]

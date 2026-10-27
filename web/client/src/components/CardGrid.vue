@@ -22,7 +22,20 @@ const props = withDefaults(defineProps<{
   dropKey?: number | string | null
   /** 卡片能不能按住拖出去（文件卡片：拖到桌面 = 下载） */
   dragOut?: boolean
-}>(), { kind: 'folder', emptyText: '', maxColumns: 6, minWidth: 168, dropKey: null, dragOut: false })
+  /** AI 收件箱状态片的颜色（第 7 期）：级别 → [字色变量, 底色变量, 底色透明度 0～255]，服务端照电脑版
+   *  card_text.INBOX_COLORS 交过来；颜色一律 var(--…) */
+  chipColors?: Record<string, [string, string, number]>
+}>(), { kind: 'folder', emptyText: '', maxColumns: 6, minWidth: 168, dropKey: null, dragOut: false,
+  chipColors: () => ({}) })
+
+/** 状态片的样子：字色、底色；透明度小于 255 的底由 ::before 那一层按这个透明度铺（同电脑版 _paint_status）。
+ *  认不得的级别按 ok 画 */
+function chipStyle(level: string): Record<string, string> {
+  const got = props.chipColors[level] || props.chipColors.ok
+  if (!got) return {}
+  const [fg, bg, alpha] = got
+  return { '--chip-fg': `var(${fg})`, '--chip-bg': `var(${bg})`, '--chip-alpha': String(Math.max(0, Math.min(255, alpha)) / 255) }
+}
 
 const emit = defineEmits<{
   (e: 'pick', key: number | string, ev: MouseEvent | KeyboardEvent): void
@@ -79,7 +92,10 @@ function onKey(ev: KeyboardEvent) {
           <span class="title" :class="{ missing: item.title_missing }">{{ item.title }}</span>
         </div>
         <div v-for="(line, i) in item.lines" :key="i" class="line">{{ line }}</div>
-        <div class="footer">{{ item.footer }}</div>
+        <div class="footer">
+          <span class="footer-text">{{ item.footer }}</span>
+          <span v-if="item.status" class="chip" :style="chipStyle(item.status_level)" data-kind="data">{{ item.status }}</span>
+        </div>
       </div>
     </template>
     <div v-if="!cards.length && emptyText" class="empty" data-kind="data">{{ emptyText }}</div>
@@ -185,6 +201,43 @@ function onKey(ev: KeyboardEvent) {
   margin-top: auto;
   color: var(--text-hint);
   font-size: 0.8125rem;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.footer-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* AI 收件箱状态片（第 7 期，同电脑版 card_grid._paint_status）：一块圆角淡底 + 状态词 */
+.chip {
+  position: relative;
+  flex: none;
+  max-width: 60%;
+  padding: 1px 8px;
+  border-radius: 4px;
+  color: var(--chip-fg);
+  font-size: 0.75rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  isolation: isolate;
+}
+
+.chip::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: 4px;
+  background: var(--chip-bg);
+  opacity: var(--chip-alpha);
 }
 
 .empty {

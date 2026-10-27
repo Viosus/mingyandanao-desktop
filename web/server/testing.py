@@ -330,7 +330,8 @@ def make_app(fake: FakeGlassAuth | None = None, *, settings: dict | None = None,
     data_root().mkdir(parents=True, exist_ok=True)
     write_auth_yaml()
     fake = fake or FakeGlassAuth(users={"czzs": FakeUser("pw", name="张三")})
-    conf = {"session": {"secure_cookie": True}}
+    # 收件箱后台核对缺省关（同电脑版 conftest 关 `inbox_board.AUTO`）：几十条既有的网页用例不平白多起一条线程
+    conf = {"session": {"secure_cookie": True}, "inbox": {"auto": False}}
     for section, values in (settings or {}).items():
         conf.setdefault(section, {}).update(values)
     app = create_app(company=company, glassauth_transport=fake.transport(), settings=conf, serve_frontend=False,

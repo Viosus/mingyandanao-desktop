@@ -19,8 +19,6 @@
 
 from __future__ import annotations
 
-import re
-
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
@@ -41,32 +39,16 @@ from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role, wire_button_cursors
 from ui.widgets.line_icons import token_color
 
-TITLE = "规则冲突对照"
+# 窗题与那两句、认一条规则、打架的那一句在哪儿、那一栏能不能改与那一行数据 2026-10-27 挪进 `bll/knowledge/maintain.py`
+# （网页版对照窗同一份），这里转引；老名字照旧
+from bll.knowledge import maintain as _maintain  # noqa: E402
+
+TITLE = _maintain.CONFLICT_TITLE
 #: 这一对在新的体检结果里不见了（改过之后不再打架、判过「不算冲突」、二选一了）
-NO_LONGER_TEXT = "这一对没有再查出冲突。"
-GONE_TEXT = "这一条已经不在列表里了。"
-
-
-def identity(page) -> tuple:
-    """认一条规则：库里的按规则编号（改过之后编号从 ver:N 变成 rule:N，规则编号不变），文件里的按归属 + slug，
-    护栏按护栏编号。"""
-    if page is None:
-        return ()
-    if str(page.id or "").startswith("guard:"):
-        return ("guard", page.id)
-    if page.db_id is not None:
-        return ("db", int(page.db_id))
-    return ("slug", page.owner or "", page.slug)
-
-
-def find_span(text: str, quote: str) -> tuple[int, int]:
-    """`quote` 在 `text` 里的位置（中间的空白可多可少，同 `audit.verified_quote` 那个口径）；找不到 (-1, -1)。"""
-    chars = [c for c in str(quote or "") if not c.isspace()]
-    if not chars:
-        return -1, -1
-    pattern = r"\s*".join(re.escape(c) for c in chars)
-    m = re.search(pattern, str(text or ""))
-    return (m.start(), m.end()) if m else (-1, -1)
+NO_LONGER_TEXT = _maintain.NO_LONGER_TEXT
+GONE_TEXT = _maintain.GONE_TEXT
+identity = _maintain.identity
+find_span = _maintain.find_span
 
 
 class RulePane(QWidget):
@@ -295,14 +277,8 @@ class RuleConflictWindow(QDialog):
         right = self._panel.conflict_side(hit.other)
         self._right_ident = identity(right)
         # 只摆冲突本身：「程序查出来的：」「AI 看出来的，需人工核实：」两种署名 2026-10-15 都摘了（铁律 12 延伸）
-        if hit.by == "program":
-            self.why.setText(hit.why)
-        else:
-            self.why.setText(f"{hit.kind}——{hit.why}")
-        f = hit.finding
-        quote_left = quote_right = ""
-        if f is not None:
-            quote_left, quote_right = (f.a_text, f.b_text) if f.a == left.id else (f.b_text, f.a_text)
+        self.why.setText(_maintain.hit_why(hit))
+        quote_left, quote_right = _maintain.hit_quotes(hit, left.id)
         self.left.show_rule(left, quote_left, editable=self._editable(left), meta=self._meta(left))
         self.right.show_rule(right, quote_right, editable=self._editable(right), meta=self._meta(right))
         guard = right is not None and str(right.id).startswith("guard:")
@@ -314,27 +290,12 @@ class RuleConflictWindow(QDialog):
 
     @staticmethod
     def _editable(page) -> bool:
-        """护栏、程序执行的规则（正文由程序按参数写）不在这里改。"""
-        if page is None or str(page.id or "").startswith("guard:"):
-            return False
-        return (page.extra or {}).get("enforce") != "program"
+        """护栏、程序执行的规则（正文由程序按参数写）不在这里改（`maintain.pane_editable`）。"""
+        return _maintain.pane_editable(page)
 
     @staticmethod
     def _meta(page) -> str:
-        if page is None:
-            return ""
-        if str(page.id or "").startswith("guard:"):
-            return "程序护栏"
-        from bll.knowledge.model import FEATURE_ZH, LAYOUT_ZH, SOURCE_ZH, STATUS_ZH
-
-        bits = [f"用在：{FEATURE_ZH.get(page.feature, page.feature)}"]
-        if page.layout not in ("", "any"):
-            bits.append(f"单据：{LAYOUT_ZH.get(page.layout, page.layout)}")
-        bits.append(STATUS_ZH.get(page.status, page.status))
-        bits.append(SOURCE_ZH.get(page.source, page.source))
-        if page.db_id is not None:
-            bits.append(f"编号 {page.db_id}")
-        return "　".join(b for b in bits if b)
+        return _maintain.pane_meta(page)
 
     # ---- 动作 ----
 

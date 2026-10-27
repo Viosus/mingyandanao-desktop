@@ -41,7 +41,6 @@
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
@@ -57,30 +56,18 @@ from ui.widgets.line_icons import IconButton
 from ui.widgets.tips import bare_placeholder, data_tip, item_data_tip
 
 _ROLE = Qt.ItemDataRole.UserRole
-_COLUMNS = ("项", "值", "从哪来")
+#: 页签上摆的字与判据（每一行的名字 / 值 / 从哪来 / 悬停、哪几行能补答、下拉、右键菜单、几组怎么分）2026-10-27 挪进
+#: `bll/inbox/view.py`（网页版同一份），这里转引；老名字照旧（用例与别处按它们取）
+from bll.inbox import view as _view  # noqa: E402
 
-#: 能补答的状态
-_ASKABLE = ("missing", "partial", "conflict", "inferred", "manual", "confirmed")
-#: 「值」那一格摆下拉的状态（2026-10-21）：同能补答的
-_INLINE = _ASKABLE
-#: 下拉直接摆着核查出来的那个选项的状态（2026-10-22）：推断出来的、人定的。没收齐、有冲突的不摆
-_SHOWS_PICK = ("inferred", "manual", "confirmed")
+_COLUMNS = _view.COLUMNS
+_ASKABLE = _view.ASKABLE
+_INLINE = _view.INLINE
+_SHOWS_PICK = _view.SHOWS_PICK
 #: 下拉至少这么宽（逻辑像素，随字号缩放），一列排齐
 _COMBO_MIN_W = 120
-#: 下拉上的名字去掉问卷上那半句（「是（附图纸）」→「是」，「我司送货（附位置）」→「我司送货」）
-_OPTION_NOTE_RE = re.compile(r"（(?:附|提供|需提供)[^）]*）$")
-
-
-def option_name(option: str) -> str:
-    """一个选项在键上叫什么。"""
-    return _OPTION_NOTE_RE.sub("", str(option or "")).strip() or str(option or "")
-
-
-def _group_key(text: str) -> str:
-    """分组的名字（去掉后面的条数与结论），重摆时按它记住哪几组展开着。"""
-    import re
-
-    return re.split("[（：]", str(text or ""), maxsplit=1)[0]
+option_name = _view.option_name
+_group_key = _view.group_key
 
 
 def _relaxed(r) -> tuple:
@@ -110,78 +97,13 @@ def _signature(result, ai_said: str) -> tuple:
     return (result.order_id, result.summary(), items, cap_sig, tuple(result.notes), ai_said, products, rv_sig)
 
 
-def _inline(res) -> bool:
-    """这一行在「值」那一格摆键直接勾吗：单选题、有选项、状态没着落或是人答的。"""
-    spec = res.spec
-    return spec.kind == "choice" and bool(spec.options) and res.status in _INLINE
-
-
-def _sources(evidences) -> str:
-    return "；".join(dict.fromkeys(str(e.source) for e in evidences if str(e.source or "")))
-
-
-def _tooltip(res) -> str:
-    from bll.inbox.checklist import STATUS_ZH
-
-    level = "（重要）" if getattr(res.spec, "important", False) else ""
-    lines = [f"{res.spec.label}{level}：{STATUS_ZH.get(res.status, res.status)}"]
-    if res.note:
-        lines.append(res.note)
-    for e in res.evidences:
-        bit = f"{e.source}：{e.value}" if e.source else str(e.value)
-        if e.lines and e.scope:
-            bit += f"（{e.scope}，{e.lines} 行）"
-        if e.partial:
-            bit += f"；{e.partial}"
-        lines.append(bit)
-        if e.rule:
-            lines.append(f"  依据：{e.rule}")
-        elif e.quote and e.quote != e.value:
-            lines.append(f"  原文：{e.quote}")
-    # 收件规则与这一单的人工判断（按哪条规则、谁几号确认、理由、待审核、要等哪一项……都是数据，`policy.apply` 拼好的）
-    lines += [str(x) for x in (getattr(res, "rule_notes", ()) or ()) if str(x)]
-    return "\n".join(lines)
-
-
-def _quote_of(e) -> str:
-    """打开出处文件时要停到的那一句：证据的原文片段，没有就用读到的值（2026-10-21，见 `bll/inbox/source_locate`）。"""
-    if e is None:
-        return ""
-    return str(getattr(e, "quote", "") or getattr(e, "value", "") or "").strip()
-
-
-def _piece_quote(p) -> str:
-    """产品明细 / 尺寸展开的那一行停到哪一句：原文片段，没有就用产品名（同上）。"""
-    return str(getattr(p, "quote", "") or getattr(p, "name", "") or "").strip()
-
-
-def _draft_state_text(state: dict) -> str:
-    """草稿那一行的字：排着 / 正在转 / 几点转好的 / 没转成的原因（数据与结果）。"""
-    status = str(state.get("status") or "")
-    if status == "queued":
-        return "排队中"
-    if status == "running":
-        return "正在转"
-    if status == "failed":
-        why = str(state.get("why") or "").strip()
-        return f"没转成：{why}" if why else "没转成"
-    made = str(state.get("made_at") or "").strip()
-    # 「2026-10-21 14:30:05」只摆月日时分
-    short = made[5:16] if len(made) >= 16 and made[4] == "-" else made
-    n = len(state.get("files") or [])
-    said = (f"{short} 转好" if short else "转好了") + (f"，{n} 份" if n > 1 else "")
-    return said + ("，原件变了" if state.get("stale") else "")
-
-
-def _rule_ref(res) -> int | None:
-    """「看规则」跳到哪一条：定了这一项的规则 > 待审核的 > 在等控制项定下来的。没有回 None。"""
-    for got in ((getattr(res, "rule_ids", ()) or ()),
-                tuple(x[0] for x in (getattr(res, "pending_rules", ()) or ()) if x),
-                tuple(x[0] for x in (getattr(res, "waiting_rules", ()) or ()) if x)):
-        for rid in got:
-            if rid is not None and int(rid) > 0:
-                return int(rid)
-    return None
+_inline = _view.inline
+_sources = _view.sources
+_tooltip = _view.tooltip
+_quote_of = _view.quote_of
+_piece_quote = _view.piece_quote
+_draft_state_text = _view.draft_state_text
+_rule_ref = _view.rule_ref
 
 
 class _ChoiceCombo(QComboBox):
@@ -254,14 +176,9 @@ class _ChoiceCell(QWidget):
         wire_button_cursors(self)
 
     def _rest(self, shown: str) -> str:
-        """这一行原来的值里，下拉上摆着的那个选项之外还要写的那一截。没摆选项就是整句。"""
-        shown = str(shown or "").strip()
+        """这一行原来的值里，下拉上摆着的那个选项之外还要写的那一截。没摆选项就是整句（`view.cell_rest`）。"""
         name = self.combo.currentText() if self.combo.currentIndex() >= 0 else ""
-        if not shown or shown == name:
-            return ""
-        if name and shown.startswith(name):
-            return shown[len(name):].lstrip("：:").strip()
-        return shown
+        return _view.cell_rest(shown, name)
 
     def _sync_unset(self, *_a) -> None:
         """没收到、下拉上又什么都没摆：挂 `unset`，样式表把「未提供」画成提示灰。"""
@@ -858,18 +775,12 @@ class InboxPanel(QWidget):
         return it
 
     def _row(self, group: QTreeWidgetItem, res, pieces=(), expanded: dict | None = None) -> None:
-        value = res.value
-        if not value:
-            value = res.note if res.status in ("pending", "not_needed") else "未提供"
-        label = f"{res.spec.no}. {res.spec.label}" if res.spec.no else res.spec.label
-        excused_kind = str(getattr(res, "excused_kind", "") or "")
-        # 「从哪来」：被放过的写按哪条规则 / 哪个人（2026-10-04）；出处原文照旧在悬停里
-        where = str(getattr(res, "excused_by", "") or "") if excused_kind else ""
-        it = QTreeWidgetItem(group, [label, value, where or _sources(res.evidences)])
+        # 三格的字、悬停、标不标红、背后记着的那几样都在 `bll/inbox/view.py`（网页版同一份）
+        it = QTreeWidgetItem(group, [_view.row_label(res), _view.row_value(res), _view.row_where(res)])
         tip = _tooltip(res)
         for c in range(len(_COLUMNS)):
             item_data_tip(it, tip, c)
-        if getattr(res.spec, "important", False) and res.counts_as_missing:
+        if _view.important_missing(res):
             # 重要的项没收到（2026-10-14）：这一行的名字与值标红，同卡片上那枚状态片（颜色是界面元素，不是字）
             from PySide6.QtGui import QBrush
 
@@ -881,26 +792,15 @@ class InboxPanel(QWidget):
         self._product_rows(it, res.spec.key, pieces, expanded or {})
         if _inline(res):
             self._choice_cell(it, res, tip)
-        first = next((e for e in res.evidences if e.file_id), None)
-        file_id = first.file_id if first is not None else None
-        it.setData(0, _ROLE, {"key": res.spec.key, "status": res.status, "file_id": file_id,
-                              "quote": _quote_of(first),
-                              "shown": res.value, "label": res.spec.label, "kind": res.spec.kind,
-                              "options": list(res.spec.options),
-                              "excusable": bool(getattr(res, "excusable", False)),
-                              "excused_kind": excused_kind,
-                              "waived": bool(getattr(res, "waived_by", "")),
-                              "asked": bool(getattr(res, "asked_by", "")),
-                              "rule_ref": _rule_ref(res)})
+        it.setData(0, _ROLE, _view.row_data(res))
 
     def _choice_cell(self, it: QTreeWidgetItem, res, tip: str) -> None:
         """「值」那一格摆下拉（2026-10-21 键，2026-10-22 改下拉）。那一行原来的字留在 `text(1)` 里、字色透明
         （复制、读屏、测试照旧看它）；没收到的下拉里摆灰色的「未提供」，不在后面再写一遍。
         核查推断出来的、人定的正好是一个选项时下拉直接摆着它；没收齐、有冲突的不摆（摆一个就像这一单已经定了），
-        原来那句值照旧跟在后面。"""
-        shown = "" if res.status == "missing" else str(res.value or "")
-        values = tuple(res.values or ()) if res.status in _SHOWS_PICK else ()
-        cell = _ChoiceCell(res.spec, values, shown, missing=res.status == "missing")
+        原来那句值照旧跟在后面（`view.choice_values` / `choice_shown`）。"""
+        cell = _ChoiceCell(res.spec, _view.choice_values(res), _view.choice_shown(res),
+                           missing=res.status == "missing")
         data_tip(cell, tip)
         cell.picked.connect(lambda opt, key=res.spec.key, c=cell: self._on_pick(c, key, opt))
         it.setForeground(1, QBrush(QColor(0, 0, 0, 0)))
@@ -919,18 +819,10 @@ class InboxPanel(QWidget):
 
     def _product_rows(self, it: QTreeWidgetItem, key: str, pieces, expanded: dict) -> None:
         """「产品明细」下面一种产品一行、「尺寸」下面一行尺寸一行（2026-10-14 用户：「全部产品都读出来，然后在 ai 收件箱里
-        可以详细展开查看」）。字与排法全在 `bll/inbox/products`（数据，铁律 12）；缺省收着，人展开过的照人的来。"""
-        from bll.inbox import products as pm
-
-        if key == pm.PRODUCT_KEY:
-            rows = [(pm.product_cells(p), p.file_id, _piece_quote(p)) for p in pm.products(pieces)]
-        elif key == pm.SIZES_KEY:
-            sized = pm.sized(pieces)
-            rows = [(pm.size_cells(i, p), p.file_id, _piece_quote(p))
-                    for i, p in enumerate(sized[:pm.MAX_SIZE_ROWS], 1)]
-            if len(sized) > pm.MAX_SIZE_ROWS:
-                rows.append(((f"还有 {len(sized) - pm.MAX_SIZE_ROWS} 行", "", ""), None, ""))
-        else:
+        可以详细展开查看」）。字与排法全在 `bll/inbox/products`（数据，铁律 12，`view.piece_rows`）；缺省收着，
+        人展开过的照人的来。"""
+        rows = _view.piece_rows(key, pieces)
+        if not rows:
             return
         for cells, file_id, quote in rows:
             sub = QTreeWidgetItem(it, list(cells))
@@ -948,28 +840,19 @@ class InboxPanel(QWidget):
 
         2026-10-20 按结论分组：几十上百片平铺下来，外协的那两片埋在能做的中间；外协与要确认缺省展开，
         判断不了与能做缺省收着（人展开过的照人的来）。"""
-        from bll.inbox.capability import CONFIRM, OK, OUTSOURCE, UNKNOWN
-
         rv = getattr(result, "review", None)
         if rv is None:
             return
-        group = self._group(f"工艺审核：{rv.summary or '没得判'}")
+        group = self._group(_view.review_title(rv))
         if rv.note:
             it = QTreeWidgetItem(group, [rv.note, "", ""])
             it.setFirstColumnSpanned(True)
             item_data_tip(it, rv.note, 0)
-        by_status: dict = {}
-        for r in rv.rows:
-            by_status.setdefault(r.status, []).append(r)
-        for status in (OUTSOURCE, CONFIRM, UNKNOWN, OK):
-            rows = by_status.pop(status, [])
-            if rows:
-                self._review_status(group, rows, rows[0].status_zh,
-                                    expanded.get(rows[0].status_zh, status in (OUTSOURCE, CONFIRM)))
-        for rows in by_status.values():            # 认不得的结论码：照原样另摆一组，不丢
-            self._review_status(group, rows, rows[0].status_zh, expanded.get(rows[0].status_zh, True))
+        # 分组与先后在 `view.review_groups`（认不得的结论码照原样另摆一组，不丢）
+        for title, zh, rows, opened in _view.review_groups(rv):
+            self._review_status(group, rows, title, expanded.get(zh, opened))
         if rv.missing:
-            sub = QTreeWidgetItem(group, [f"知识库里没写的参数（{len(rv.missing)}）", "", ""])
+            sub = QTreeWidgetItem(group, [_view.review_missing_title(rv), "", ""])
             sub.setFirstColumnSpanned(True)
             for title in rv.missing:
                 pi = QTreeWidgetItem(sub, [title, "", ""])
@@ -984,15 +867,11 @@ class InboxPanel(QWidget):
         found = list(getattr(result, "standards", None) or ())
         if not found:
             return
-        diff = [d for d in found if d.different]
-        unmatched = [d for d in found if d.unmatched]
-        same = [d for d in found if not d.different and not d.unmatched]
-        group = self._group(f"客户标准与国标不同（{len(diff)}）")
+        head, diff, parts = _view.standards_parts(found)
+        group = self._group(head)
         for d in diff:
             self._standard_row(group, d)
-        for title, rows in ((f"国标里没找到对应条文（{len(unmatched)}）", unmatched), (f"与国标一致（{len(same)}）", same)):
-            if not rows:
-                continue
+        for title, rows in parts:
             sub = QTreeWidgetItem(group, [title, "", ""])
             sub.setFirstColumnSpanned(True)
             sub.setData(0, _ROLE, None)
@@ -1003,28 +882,24 @@ class InboxPanel(QWidget):
 
     @staticmethod
     def _standard_row(parent: QTreeWidgetItem, d) -> None:
-        gb = f"{d.cite}：{d.gb_quote}" if d.gb_quote else (d.cite or "")
-        it = QTreeWidgetItem(parent, [f"{d.topic}（{d.verdict}）" if d.topic else d.verdict, d.quote, gb])
-        tip = "\n".join(x for x in (d.why, f"《{d.file_name}》" if d.file_name else "") if x)
-        item_data_tip(it, tip or d.quote, 0)
+        cells, tip = _view.standard_cells(d)
+        it = QTreeWidgetItem(parent, list(cells))
+        item_data_tip(it, tip, 0)
         item_data_tip(it, d.quote, 1)
-        if gb:
-            item_data_tip(it, gb, 2)
+        if cells[2]:
+            item_data_tip(it, cells[2], 2)
         it.setData(0, _ROLE, {"piece": True, "file_id": d.file_id, "quote": d.quote})
 
     @staticmethod
-    def _review_status(group: QTreeWidgetItem, rows: list, zh: str, opened: bool) -> None:
-        """工艺审核下面结论相同的那几片：「外协（2 片）」一行，下面一片一行。"""
-        sub = QTreeWidgetItem(group, [f"{zh}（{len(rows)} 片）", "", ""])
+    def _review_status(group: QTreeWidgetItem, rows: list, title: str, opened: bool) -> None:
+        """工艺审核下面结论相同的那几片：「外协（2 片）」一行，下面一片一行（三格与悬停在 `view.review_cells`：
+        编号一格、尺寸 × 数量与配置一格——第一列窄、又缩进了两层，编号与尺寸挤在一起时尺寸被截掉）。"""
+        sub = QTreeWidgetItem(group, [title, "", ""])
         sub.setFirstColumnSpanned(True)
         sub.setData(0, _ROLE, None)
         for r in rows:
-            # 编号一格、尺寸 × 数量与配置一格（第一列窄、又缩进了两层，编号与尺寸挤在一起时尺寸被截掉）
-            size = r.size + (f" × {r.qty}" if r.qty else "")
-            what = "　".join(x for x in (size, r.name or "") if x)
-            reasons = "；".join(r.reasons)
-            it = QTreeWidgetItem(sub, [r.no, what, reasons])
-            tip = "\n".join([f"{r.no} · {size}", r.name or "", r.status_zh] + list(r.reasons))
+            cells, tip = _view.review_cells(r)
+            it = QTreeWidgetItem(sub, list(cells))
             for c in range(len(_COLUMNS)):
                 item_data_tip(it, tip, c)
         sub.setExpanded(opened)
@@ -1033,18 +908,15 @@ class InboxPanel(QWidget):
         cap = result.capability
         if cap is None:
             return
-        from bll.inbox.capability import STATUS_ZH
-
-        group = self._group(f"工厂能不能做：{cap.summary}")
+        group = self._group(_view.capability_title(cap))
         for g in cap.groups:
-            # 2026-10-15 起 AI 照知识库按产品判：只有产品名、没有逐行尺寸的那种（合同价档、AI 读到的产品明细）不写「0 行」
-            shown = STATUS_ZH.get(g.status, g.status) + (f"（{g.lines} 行）" if g.lines else "")
-            it = QTreeWidgetItem(group, [g.config, shown, "；".join(g.reasons)])
-            tip = "\n".join([g.config] + list(g.reasons))
+            # 2026-10-15 起 AI 照知识库按产品判：只有产品名、没有逐行尺寸的那种不写「0 行」（`view.capability_cells`）
+            cells, tip = _view.capability_cells(g)
+            it = QTreeWidgetItem(group, list(cells))
             for c in range(len(_COLUMNS)):
                 item_data_tip(it, tip, c)
         if cap.missing:
-            sub = QTreeWidgetItem(group, [f"还没填的设备参数（{len(cap.missing)}）", "", ""])
+            sub = QTreeWidgetItem(group, [_view.capability_missing_title(cap), "", ""])
             sub.setFirstColumnSpanned(True)
             for p in cap.missing:
                 pi = QTreeWidgetItem(sub, [p.title, p.unit, ""])
@@ -1076,31 +948,20 @@ class InboxPanel(QWidget):
 
     def copy_followup(self) -> str:
         """复制追问清单。返回说给人听的那一句。"""
-        res = self._result
-        text = res.followup_text() if res is not None else ""
-        if res is None or not res.items:
-            said = "没有核对结果，没有追问清单"         # 清单没读到时别说「不缺什么」——那是一句假的「齐了」
-        elif not text:
-            said = "这一单不缺什么，没有要追问的"
-        else:
+        text, said = _view.followup(self._result)       # 清单没读到时别说「不缺什么」——那是一句假的「齐了」
+        if text:
             QApplication.clipboard().setText(text)
-            said = "追问清单已复制"
         self.said.emit(said)
         return said
 
     def _on_double(self, item: QTreeWidgetItem, _col: int = 0) -> None:
         d = item.data(0, _ROLE) if item is not None else None
-        if not isinstance(d, dict):
-            return
-        if d.get("piece"):
-            # 产品明细 / 尺寸展开的那一行：打开它出自的那份文件，停在那一行原文上（2026-10-21）
-            if d.get("file_id"):
-                self.open_file_requested.emit(int(d["file_id"]), str(d.get("quote") or ""))
-            return
-        if d["status"] in ("received",) and d.get("file_id"):
+        # 双击做什么在 `view.double_click`：产品明细 / 尺寸展开的那一行与已收到的行打开出处文件、停在那一句原文上
+        # （2026-10-21）；能补答的弹补答小窗
+        do = _view.double_click(d)
+        if do == "open":
             self.open_file_requested.emit(int(d["file_id"]), str(d.get("quote") or ""))
-            return
-        if d["status"] in _ASKABLE:
+        elif do == "answer":
             self.answer(d["key"])
 
     def answer(self, key: str) -> str:
@@ -1113,8 +974,7 @@ class InboxPanel(QWidget):
         # 撤回也认这一单的「不算缺」「还是要问」那两种格（2026-10-04）
         dlg = InboxAnswerDialog(self, label=d["label"], kind=d["kind"], options=d["options"], key=key,
                                 inferred=d["shown"] if d["status"] == "inferred" else "",
-                                can_clear=d["status"] in ("manual", "confirmed") or bool(d.get("waived"))
-                                or bool(d.get("asked")),
+                                can_clear=_view.can_clear(d),
                                 can_excuse=bool(d.get("excusable")))
         if self.exec_dialogs:
             dlg.exec()
@@ -1135,30 +995,19 @@ class InboxPanel(QWidget):
     def choose(self, key: str, option: str) -> str:
         """「值」那一格的下拉里选了一个（2026-10-21 键，2026-10-22 改下拉）：`option` 是选项原文。
         不用再写什么、后面也不跟着问的：当场记下（可推断、选的正好是推断的那一个 = 确认推断）；否则弹小窗写具体的、
-        填跟着问的几项。返回做了什么：fill / confirm / save（小窗里保存了）/ 空串（取消了、或这一项不在页签上）。"""
-        from bll.inbox import checklist
-
-        res = self._result
-        row = next((r for r in (res.items if res is not None else []) if r.spec.key == key), None)
-        if row is None:
+        填跟着问的几项。返回做了什么：fill / confirm / save（小窗里保存了）/ 空串（取消了、或这一项不在页签上）。
+        怎么办由 `view.choose_plan` 定（网页版同一份）。"""
+        plan = _view.choose_plan(self._result, key, option)
+        if plan is None:
             return ""
-        spec = row.spec
-        choices = tuple(c for c in (option,) if c in spec.options)
-        if not choices:
-            return ""
-        settled = {r.spec.key for r in res.items if r.status in checklist.SETTLED}
-        specs = [r.spec for r in res.items]
-        follow = {c: [f for f in checklist.follow_ups(specs, key, c) if f.key not in settled] for c in choices}
-        if len(choices) == 1 and choices[0] not in spec.detail and not follow[choices[0]]:
-            value = choices[0]
-            if row.status == "inferred" and tuple(row.values or ()) == (value,):
-                self.confirm_requested.emit(key, row.value)
-                return "confirm"
-            self.fill_requested.emit(key, value)
+        if plan["do"] == "confirm":
+            self.confirm_requested.emit(key, plan["value"])
+            return "confirm"
+        if plan["do"] == "fill":
+            self.fill_requested.emit(key, plan["value"])
             return "fill"
-        current = tuple(row.values or ())
-        preset = current[0] if len(current) == 1 and current[0] in choices else ""
-        dlg = InboxPickDialog(self, spec=spec, choices=choices, follow=follow, preset=preset)
+        dlg = InboxPickDialog(self, spec=plan["spec"], choices=plan["choices"], follow=plan["follow"],
+                              preset=plan["preset"])
         if self.exec_dialogs:
             dlg.exec()
         elif self.pick_hook is not None:
@@ -1218,32 +1067,22 @@ class InboxPanel(QWidget):
         2026-10-04 按行多几项：不算缺…（现在算缺、判得）/ 撤回不算缺（这一单那一格还在，含被证据盖过去的）/
         这一单还是要问（按收件规则放过的）/ 撤回要问 / 看规则（有规则编号或待审核规则）。可推断行不变。"""
         d = item.data(0, _ROLE) if item is not None else None
-        if not isinstance(d, dict):
+        keys = _view.menu_keys(d)            # 有哪几项、按什么先后在 `view.menu_keys`（网页版同一份）
+        if not keys:
             return None
         menu = QMenu(self)
-        if d.get("piece"):
-            if d.get("file_id"):
-                menu.addAction("打开出处文件", lambda: self.open_file_requested.emit(int(d["file_id"]),
-                                                                           str(d.get("quote") or "")))
-            return menu if menu.actions() else None
-        key = d["key"]
-        if d["status"] in _ASKABLE:
-            menu.addAction("填写…", lambda: self.answer(key))
-        if d["status"] == "inferred":
-            menu.addAction("确认", lambda: self.confirm_requested.emit(key, d["shown"]))
-        if d["status"] in ("manual", "confirmed"):
-            menu.addAction("撤回", lambda: self.clear_requested.emit(key))
-        if d.get("excusable"):
-            menu.addAction("不算缺…", lambda: self.excuse(key))
-        if d.get("waived"):
-            menu.addAction("撤回不算缺", lambda: self.unexcuse_requested.emit(key))
-        if d.get("excused_kind") == "rule" and not d.get("asked"):
-            menu.addAction("这一单还是要问", lambda: self.ask_requested.emit(key))
-        if d.get("asked"):
-            menu.addAction("撤回要问", lambda: self.unask_requested.emit(key))
-        if d.get("rule_ref"):
-            menu.addAction("看规则", lambda: self.rules_requested.emit(str(d["rule_ref"])))
-        if d.get("file_id"):
-            menu.addAction("打开出处文件", lambda: self.open_file_requested.emit(int(d["file_id"]),
-                                                                           str(d.get("quote") or "")))
-        return menu if menu.actions() else None
+        key = d.get("key", "")
+        actions = {
+            "fill": lambda: self.answer(key),
+            "confirm": lambda: self.confirm_requested.emit(key, d["shown"]),
+            "clear": lambda: self.clear_requested.emit(key),
+            "excuse": lambda: self.excuse(key),
+            "unexcuse": lambda: self.unexcuse_requested.emit(key),
+            "ask": lambda: self.ask_requested.emit(key),
+            "unask": lambda: self.unask_requested.emit(key),
+            "rules": lambda: self.rules_requested.emit(str(d["rule_ref"])),
+            "open": lambda: self.open_file_requested.emit(int(d["file_id"]), str(d.get("quote") or "")),
+        }
+        for k in keys:
+            menu.addAction(_view.MENU_ZH[k], actions[k])
+        return menu
