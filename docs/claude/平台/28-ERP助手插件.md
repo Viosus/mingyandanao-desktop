@@ -2,8 +2,9 @@
 
 > 代码地图，给下一个会话读。源码在 **`D:\ERP拓展`**（不是 git 仓库；2026-10-23 逐文件与服务器那一版比过，
 > 10-24 起同步）。连接信息与密钥位置在 `docs/连接信息_ERP与插件_20261023.md`（gitignore）。
-> 电脑版这边只有三样：`bll/erp_entry.py`、整理页右键「录入 ERP…」、`tools/erp_assistant_folders_to_jx.py`
-> （10-26 客户同步只多改了 `bll/store/customers.SOURCE_ZH` 一格叫法，见三之二）。
+> 电脑版这边：`bll/erp_entry.py`、整理页右键「录入 ERP…」、`tools/erp_assistant_folders_to_jx.py`
+> （10-26 客户同步只多改了 `bll/store/customers.SOURCE_ZH` 一格叫法，见三之二）；10-27 起电脑版**代为更新扩展**
+> （`bll/update/erp_extension.py`、`tools/publish_erp_extension.py`、侧栏「ERP」键带 `--load-extension`，见三之三与代码地图 27 第七节）。
 
 ## 一、它是什么
 
@@ -20,7 +21,8 @@
 | 服务器 · 待录入单 | `lib/erp_entries.js` + `/api/erp-entries*` | 列电脑版存的待录入单、标「已填」、录完**写回 JX 到 `erpf_orders.order_no`**（查重、镜像 `contract_no`、记更改记录——与 `order_ops.fill_order_no` 同一口径，SQL 另写了一遍） |
 | 服务器 · 客户（10-26） | `lib/erp_customers.js` + `/api/erp-customers/preview` / `apply`、`PUT /api/entities/<订单键>/customer` | ERP 客户资料同步进 `erpf_customers`（先算清单、人点才写、只补空格）；打开 JX 订单时给电脑版那一单关联客户（见三之二） |
 | 服务器 · 探针 | `/api/erp-probe` → `ERP_ASSISTANT_PROBE_DIR` | `erp.form.describe` 的结果落成 JSON 文件，管理员拿去定「录入 ERP」的字段映射 |
-| 侧栏 | `iframe-web/app.js` / `index.html` | 登录表单（账号 / 密码）；`entityRef()` **订单页恒订单键**；合同页只列不传；新页签「待录入」；admin 的「导出 ERP 表单结构」；10-26 新页签「客户」、单据卡「电脑版客户」一行 |
+| 侧栏 | `iframe-web/app.js` / `index.html` | 登录表单（账号 / 密码）；`entityRef()` **订单页恒订单键**；合同页只列不传；新页签「待录入」；admin 的「导出 ERP 表单结构」；10-26 新页签「客户」、单据卡「电脑版客户」一行；10-27 顶上「Kernel X（Y 已下好）」 |
+| 扩展 · 自动更新（10-27） | `background.js` 顶上那一段 | 磁盘上的 `manifest.json` 比自己跑着的新、没开着 ERP 页面就 `chrome.runtime.reload()`；adapter 按自己所在的版本目录注入（见三之三） |
 
 ## 二、数据怎么流（2026-10-24 起）
 
@@ -146,6 +148,24 @@ Win7 弹窗关：`tools/win7_dialog_sweep.erp_entry_case`。
 再 `systemctl restart erp-assistant-cloud-dev`。8790 没动。服务器上对正式库的只读试跑没跑成（被拦下），上面的数是本机拿只读快照算的。
 真同步（写公司库）**由员工在侧栏点**：「读 ERP 客户资料」→ 看清单、认那 3 条 →「同步到电脑版」。
 
+## 三之三、扩展由电脑版代为更新（2026-10-27，扩展 1.3.0 / 服务 1.4.1）
+
+用户：「现在拓展能不能自动升级？不能就加一个功能」。扩展是解压加载的、浏览器不替它更新；用户在三条路里选了**电脑版代为更新**
+（另两条：上架 Edge 加载项商店——每次更新等审核、要公司名义注册；扩展自己写自己的文件夹——要人授权、浏览器重启后还要再点）。
+
+```
+发版机 tools/publish_erp_extension.py ──签名（电脑版发版那把钥匙）──▶ /opt/erpf/dist/ERP-extension-<版本>.zip + ERP-extension-latest.json
+明言大脑电脑版（启动后 45 秒、之后每 24 小时）──验签、核 zip──▶ <data_root>\erp_extension\  manifest.json + v<版本>\…
+浏览器里的扩展（加载的就是这个文件夹）──每 5 分钟 / 关掉一个标签页──▶ 磁盘上是新版、没开着 ERP 页面 ──▶ chrome.runtime.reload()
+电脑版侧栏「ERP」键 ──msedge --app=… --user-data-dir=<data_root>\erp_web\<账号> --load-extension=<data_root>\erp_extension
+```
+
+- 本厂资料（`company.yaml`）没写 ERP 地址的厂一个请求都不发；清单的 `erp_hosts` 里要有本厂 ERP 的主机（从扩展 manifest 的 content_scripts 取）。
+- **每个员工最后手动换一次**：在浏览器扩展管理页把原来那个（`D:\ERP助手` 之类）移除、加载电脑版那个文件夹（设置页「关于」的「ERP 助手扩展」那一行写着路径）。
+  **两个都留着会挂两条侧栏**。电脑版侧栏「ERP」键开的那份档案不用管（自动带上）。员工说明 `D:\ERP拓展\发布\ERP助手扩展更新说明_1.3.0.md`。
+- 跑着旧版、开着 ERP 页面时侧栏写「Kernel 1.3.0（1.3.1 已下好）」（服务 1.4.1 起），关掉 ERP 页面或重启浏览器就换上。
+- 发版顺序：先 `--dry-run`，再真传（zip 先、清单最后）；电脑版要是还没升到带这一路的版本，传上去也没人取，不碍事。
+
 ## 四、别退回去的
 
 1. **插件不点 ERP 的保存、不审核**（用户 10-24「先只填、人在 ERP 里点保存」）；`fillFields` 的白名单在扩展代码里，服务器下发不了。
@@ -160,12 +180,16 @@ Win7 弹窗关：`tools/win7_dialog_sweep.erp_entry_case`。
 7. **订单关联客户只在电脑版那一单客户空着时写**，写着别的不改；没有文件夹不建。
 8. **侧栏只认这一单的 ERP 数据**（`currentErp()` / `forRef`、`refreshBusiness` 的代次）：切单时还在路上的上一单数据一律不用。
 9. **缩写只摆候选、由人认，绝不自动并**；简称 / 别名逐字对上也要只对上一份才算；记着 ERP 编号的档案不当候选；ERP 自己里面的近似重复不并。
+10. **扩展更新包必须签名、在客户电脑上验**（不然服务器就能往扩展里塞代码，第 1 条的白名单形同虚设）；代码放 `v<版本>/`、manifest 最后换；
+    开着 ERP 页面时扩展不重载。细节见代码地图 27 第七节。
 
 ## 五、还没做、没验的
 
 - 8790 那个实例照旧 1.1.9（扩展不连它；升它要另配 `GLASSAUTH_URL` / `ERP_ASSISTANT_SERVER_ID` / `ERP_ASSISTANT_PROBE_DIR` 与后台口令）。
   8791 的部署、`--apply` 迁移、真 jxqc 账号登录 10-25 都做过了（迁移见三，部署记录在 `docs/连接信息_ERP与插件_20261023.md`）。
 - 填明细（等探针结果）；保存后自动认出新 JX（现在是人填 JX 号写回）。
+- 扩展自动更新（10-27）：电脑版这一路要随下一版电脑版发出去；扩展 1.3.0 包还没传到下载目录；服务 1.4.1（只改了侧栏顶上那一格）没部署。
+  员工最后一次手动换文件夹之前，各人浏览器里跑的照旧是手装的那份。
 - 客户同步（10-26）：服务 1.4.0 已部署到 8791（10-27），真同步还没点过；扩展 1.2.0 要各人重新加载；真 ERP 上 `/Customer/List` 认不认 `page=-1`、认不认 `CTNo` 过滤没验过（两种都兜着）；
   真浏览器里一次都没跑过（全是假连接与 scratchpad 里的 09-04 导出数据）。只改了 `profile_json` 的那几家，电脑版「客户资料」窗里那几格
   照原样显示，没有「哪一格是插件补的」的标记。
