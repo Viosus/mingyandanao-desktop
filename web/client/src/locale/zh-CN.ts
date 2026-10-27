@@ -130,6 +130,18 @@ export const zh = {
     customerProfile: '客户资料',
     exportOrderFromDb: '按库里这一单出订单',
     exportContractFromDb: '按库里这一单出合同',
+    // 预览窗（第 2 期，电脑版 doc_viewer 工具条上的名字；「用系统程序打开」在网页上是「下载」）
+    prevPage: '上一页',
+    nextPage: '下一页',
+    rotateLeft: '向左转 90 度',
+    rotateRight: '向右转 90 度',
+    zoomIn: '放大',
+    zoomOut: '缩小',
+    fitWindow: '适应窗口',
+    actualSize: '原始大小',
+    pen: '画笔',
+    penWidth: '粗细',
+    clearMarks: '清除',
   },
   ph: {
     username: '账号',

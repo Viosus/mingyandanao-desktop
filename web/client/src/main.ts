@@ -1,7 +1,8 @@
 // 网页版前端入口（2026-10-26 网页版第 0 期）。Ant Design Vue 只按用到的组件注册（包小一点）。
 import { createApp } from 'vue'
 import {
-  AutoComplete, Button, Checkbox, ConfigProvider, DatePicker, Dropdown, Input, Menu, Modal, Radio, Select, Tabs, TimePicker,
+  AutoComplete, Button, Checkbox, ConfigProvider, DatePicker, Dropdown, Input, InputNumber, Menu, Modal, Radio, Select, Tabs,
+  TimePicker,
 } from 'ant-design-vue'
 import 'ant-design-vue/dist/reset.css'
 import dayjs from 'dayjs'
@@ -23,6 +24,7 @@ createApp(App)
   .use(Dropdown)
   .use(Menu)
   .use(Input)
+  .use(InputNumber)
   .use(Radio)
   .use(Checkbox)
   .use(DatePicker)

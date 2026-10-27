@@ -71,6 +71,7 @@ from PySide6.QtWidgets import (
 )
 
 from bll import errtext
+from bll.widgets import viewer_text
 from bll.widgets.theme import T
 from ui.styles.loader import wire_button_cursors
 from ui.widgets.line_icons import IconButton, token_color
@@ -88,15 +89,8 @@ _RENDER_DEBOUNCE_MS = 120
 _RERENDER_RATIO = 1.5
 #: 点亮的那一块：半透明黄（`state.warn`，画的时候现取）
 _HL_ALPHA = 110
-#: 画笔的六种颜色（名字 → 墨色）。是墨水不是主题色，不随主题走
-PEN_COLORS = (
-    ("红", "#E0383E"),
-    ("橙", "#F28C28"),
-    ("黄", "#E8B923"),
-    ("绿", "#2FA35B"),
-    ("蓝", "#2F6FE0"),
-    ("黑", "#1F2328"),
-)
+#: 画笔的六种颜色（名字 → 墨色）。是墨水不是主题色，不随主题走（2026-10-26 挪进 bll/widgets/viewer_text，网页版预览窗同一份）
+PEN_COLORS = viewer_text.PEN_COLORS
 #: 工具条上可以摆的几组
 TOOL_GROUPS = ("pages", "rotate", "zoom", "pen", "fullscreen", "external", "close")
 #: 预览窗缺省摆的（窗已经是最大化的，不摆「全屏查看」）
@@ -1184,7 +1178,7 @@ class DocViewer(QWidget):
     def _update_label(self) -> None:
         n = self._view.page_count()
         if n > 1 or (n == 1 and self._page_sizes):
-            self._page_label.setText(f"第 {self._view.current_page()} / {n} 页")
+            self._page_label.setText(viewer_text.page_label(self._view.current_page(), n))
         else:
             self._page_label.setText("")
         if self._prev_btn is not None:
