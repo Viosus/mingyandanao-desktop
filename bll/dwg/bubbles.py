@@ -559,7 +559,9 @@ def _render(sources, marks: list, target: Path, out, font: str, *, docs, names, 
             if why.startswith("NOTE:"):
                 out.flags.append(why[len("NOTE:"):])
         if not T._use_cjk_fonts(doc):  # noqa: SLF001
-            out.flags.append("这台机器上没找到中文字体（simhei / 微软雅黑 / 宋体），图纸上的汉字会印成空心方框")
+            from bll import fonts
+
+            out.flags.append(fonts.no_cjk_font_said())
         T._drop_wipeouts(doc)  # noqa: SLF001
         index = indexes[src] if indexes and src < len(indexes) else None
         used, pages = _page_plan(doc, p, mine, index=index, own=own_pages.get(src))

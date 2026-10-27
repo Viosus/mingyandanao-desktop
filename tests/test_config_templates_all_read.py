@@ -192,6 +192,8 @@ def test_pdf_font_has_no_config_knob_but_keeps_its_fallbacks() -> None:
                if '"pdf_font_path"' in p.read_text(encoding="utf-8")
                or "'pdf_font_path'" in p.read_text(encoding="utf-8")]
     assert not readers, readers
-    names = [Path(p).name for p in pdf_cn._WINDOWS_FONTS]  # noqa: SLF001
-    assert names == ["simhei.ttf", "msyh.ttc", "simsun.ttc"]
+    from bll import fonts
+
+    names = [name for name, _said in fonts.WINDOWS_FONTS]       # 2026-10-26 起候选收在 bll/fonts.py，pdf_cn 转调
+    assert names == ["simhei.ttf", "msyh.ttc", "simsun.ttc"] and "fonts.cjk_font_files()" in src
     assert "STSong-Light" in src

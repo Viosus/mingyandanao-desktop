@@ -448,8 +448,9 @@ def _prepare(p: Path, mode: str, out: RenderResult, should_stop, progress, max_p
         out.flags.append(why[len("NOTE:"):])      # 转换器报告的那几处失败实体，随产物一起说
     if not _use_cjk_fonts(doc):
         # 说在明处：这台机器没有中文字体，图上的汉字会印成空心方框（铁律 3/6）
-        out.flags.append("这台机器上没找到中文字体（simhei / 微软雅黑 / 宋体），"
-                         "图纸上的汉字会印成空心方框")
+        from bll import fonts
+
+        out.flags.append(fonts.no_cjk_font_said())
     masks = _drop_wipeouts(doc)
     if masks:
         out.flags.append(f"图上有 {masks} 处白色遮罩（索引符号那种），打印时去掉了——"
@@ -773,12 +774,14 @@ _CAD_FONTS = (
 def _cjk_font_file() -> str:
     """本机能画中文的字体文件名。找不到返回空串。
 
-    顺序与 `bll/formats/pdf_cn.py` 那边一致：Windows 自带的那三个。原先排在最前的「配置指定的」
-    （paths.yaml 的 `pdf_font_path`）2026-10-04 随 D13 删了——指向本机文件的配置项，用户 09-15 拍板不留。
+    候选与 `bll/formats/pdf_cn.py` 同一份（`bll/fonts.py`）：Windows 自带的那三个，Linux（网页版服务器）上装的那几个。
+    原先排在最前的「配置指定的」（paths.yaml 的 `pdf_font_path`）2026-10-04 随 D13 删了——指向本机文件的配置项，用户 09-15 拍板不留。
     """
     from ezdxf.fonts import fonts
 
-    names = ["simhei.ttf", "msyh.ttc", "simsun.ttc"]
+    from bll import fonts as cjk
+
+    names = [name for name, _said in cjk.WINDOWS_FONTS] + [Path(p).name for p, _said in cjk.LINUX_FONTS]
     fm = fonts.font_manager
     for name in names:
         try:

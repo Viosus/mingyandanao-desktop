@@ -5,7 +5,9 @@
 TTF** 才画得出中文——不注册的话中文全是黑方块，而且不报错。
 
 字体查找顺序：
-1. Windows 自带的 simhei.ttf / msyh.ttc / simsun.ttc（开发机与厂里的机器都有）；
+1. 装在系统里的中文字体（`bll/fonts.py`，2026-10-26 收成一份）：Windows 自带的 simhei.ttf / msyh.ttc / simsun.ttc
+   （开发机与厂里的机器都有，顺序同改之前）；网页版服务器（Linux）上的文泉驿正黑等——Noto CJK 是 CFF 轮廓，reportlab 注册不了，
+   注册不上就换下一个；
 2. reportlab 内置的 STSong-Light CID 字体（不用外部文件，但笔画偏细）。
 （原先第 1 步还有 `config/paths.yaml` 的 `pdf_font_path`「配置指定的字体文件」：哪份模板都没写过它，
 2026-10-04 按 D13 删——那是一个指向本机文件的配置项，而 2026-09-15 用户拍板「指向本地目录的配置全不留」，
@@ -23,12 +25,6 @@ from bll import errtext
 #: 注册进 reportlab 的字体名（注册成功后排版用这个名字引用）
 FONT_NAME = "ERPF-CJK"
 
-#: Windows 常见中文字体的兜底位置
-_WINDOWS_FONTS = (
-    "C:/Windows/Fonts/simhei.ttf",
-    "C:/Windows/Fonts/msyh.ttc",
-    "C:/Windows/Fonts/simsun.ttc",
-)
 
 
 def register_cjk_font() -> tuple[str, str]:
@@ -44,10 +40,9 @@ def register_cjk_font() -> tuple[str, str]:
     if FONT_NAME in pdfmetrics.getRegisteredFontNames():
         return FONT_NAME, ""
 
-    for cand in _WINDOWS_FONTS:
-        p = Path(cand)
-        if not p.is_file():
-            continue
+    from bll import fonts
+
+    for p, _said in fonts.cjk_font_files():
         try:
             # .ttc 是字体集合，取第 0 个面
             if p.suffix.lower() == ".ttc":

@@ -9,9 +9,6 @@
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
-
 from PySide6.QtGui import QFontDatabase
 
 _CJK_FAMILIES = (
@@ -36,16 +33,10 @@ _FONT_FILES = (
 _picked: str | None = None
 
 
-def _windows_fonts_dir() -> Path | None:
-    windir = os.environ.get("WINDIR") or os.environ.get("SystemRoot")
-    if not windir:
-        return None
-    path = Path(windir) / "Fonts"
-    return path if path.is_dir() else None
-
-
 def register_cjk_fonts() -> list[str]:
-    fonts_dir = _windows_fonts_dir()
+    from bll.fonts import windows_fonts_dir
+
+    fonts_dir = windows_fonts_dir()
     if fonts_dir is None:
         return []
     loaded: list[str] = []
