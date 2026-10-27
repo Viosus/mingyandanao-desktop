@@ -20,7 +20,9 @@ done
 ## 2. Python 环境与系统包
 
 ```bash
-apt install -y python3.10-venv fonts-noto-cjk libredwg-tools   # 中文字体（服务器没有宋体）、DWG 只读通道
+apt install -y python3.10-venv fonts-wqy-zenhei fonts-noto-cjk libredwg-tools
+# 中文字体：服务器没有宋体。文泉驿正黑是 TrueType 轮廓，出 PDF 的 reportlab 认得；Noto CJK 是 CFF 轮廓，
+# 只给图纸画成 PDF 那条用（bll/fonts.py 按先后找）。libredwg-tools = DWG 只读通道
 python3.10 -m venv /opt/brain-web/app/.venv
 ```
 
