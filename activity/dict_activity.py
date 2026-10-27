@@ -34,6 +34,10 @@ AI 在对话 / 转格式 / 核对 / 识图里按键取用。前三个页签的 k
   要等这扇窗关了才缓过来；
 - 那一页里几个输入框收文件时交给页面（`_FilesToPage`）：不然 QLineEdit / QPlainTextEdit 把文件路径当一段字插进去，
   人以为导入了；拖一段字照旧交给输入框。
+
+2026-10-26 加「行业通识」页签（key `industry`，排在公司知识后面；用户：「要给国标的文档打标签，要和公司内容分开管理，
+这属于行业通识」）：同一个编辑器的第三个实例（`PagesPanel(industry=True)`），列的是打了行业通识标签的参考资料
+（`model.is_industry`）。拖放与 Ctrl+V 照公司知识那样收，拖进这里的一律存成行业通识、不写要点（`doc_digest`）。
 """
 
 from __future__ import annotations
@@ -120,8 +124,10 @@ class DictActivity(PageDragFeedback, PageActivity):
         # AI 规矩与公司知识是同一张表、同一个编辑器（2026-09-30，AI 规则并进规则库），只差列哪一类
         self._rules = PagesPanel(self, rules=True)
         self._pages = PagesPanel(self, rules=False)
+        self._industry = PagesPanel(self, rules=False, industry=True)
         self._tabs.addTab(self._rules, "AI 规矩")
         self._tabs.addTab(self._pages, "公司知识")
+        self._tabs.addTab(self._industry, "行业通识")
         # 我的记忆（2026-10-06）：一个人自己记下的习惯与常用值，只列自己的（`activity/memory_panel.py`）
         from activity.memory_panel import MemoryPanel
 
@@ -148,15 +154,19 @@ class DictActivity(PageDragFeedback, PageActivity):
         # 拖进「公司知识」（2026-10-13）：页面收拖放；那一页里的输入框收到文件时交给页面（见文件头）
         self.setAcceptDrops(True)
         self._files_to_page = _FilesToPage(self)
-        for edit in self._pages.findChildren(QLineEdit):
-            edit.installEventFilter(self._files_to_page)
-        for edit in [*self._pages.findChildren(QPlainTextEdit), *self._pages.findChildren(QTextEdit)]:
-            edit.viewport().installEventFilter(self._files_to_page)
+        for panel in (self._pages, self._industry):
+            for edit in panel.findChildren(QLineEdit):
+                edit.installEventFilter(self._files_to_page)
+            for edit in [*panel.findChildren(QPlainTextEdit), *panel.findChildren(QTextEdit)]:
+                edit.viewport().installEventFilter(self._files_to_page)
 
     #: 页签 key → 索引（AI 用 focus_dict 定位时按 key 找）
     #: 「remarks」（话术库）2026-10-08 撤了：AI 还按老名字带过来时落到「AI 规矩」（`apply_params`）
-    _TAB_INDEX = {"normalize": 0, "skills": 1, "pages": 2, "memory": 3}
-    _TAB_ZH = {"normalize": "归一词典", "skills": "AI 规矩", "pages": "公司知识", "memory": "用户记忆"}
+    _TAB_INDEX = {"normalize": 0, "skills": 1, "pages": 2, "industry": 3, "memory": 4}
+    _TAB_ZH = {"normalize": "归一词典", "skills": "AI 规矩", "pages": "公司知识", "industry": "行业通识",
+               "memory": "用户记忆"}
+    #: 收拖放、Ctrl+V 的两个页签（拖进来就是导入）
+    _DROP_TABS = ("pages", "industry")
 
     def _tab_key(self, index: int) -> str:
         return next((k for k, i in self._TAB_INDEX.items() if i == index), "")
@@ -175,6 +185,8 @@ class DictActivity(PageDragFeedback, PageActivity):
             self._rules.refresh()
         elif key == "pages":
             self._pages.refresh()
+        elif key == "industry":
+            self._industry.refresh()
         elif key == "memory":
             self._memory.refresh()
         else:
@@ -213,7 +225,7 @@ class DictActivity(PageDragFeedback, PageActivity):
         if tab and tab not in self._TAB_INDEX:
             # 2026-09-24 并页：这一页在界面上叫知识库，「词典页」这个名字人已经找不到了
             # （常用功能 2026-10-08 删了，用户的操作习惯在「用户记忆」里）
-            return f"知识库里只有归一词典、AI 规矩、公司知识、用户记忆四栏，没有「{tab}」。"
+            return f"知识库里只有归一词典、AI 规矩、公司知识、行业通识、用户记忆五栏，没有「{tab}」。"
         keyword = str(params.get("keyword") or "").strip()
         if not tab and keyword:
             # 没说哪个页签、只带了关键词：下面在归一词典里找，就把归一词典摆出来（别让检索跑在看不见的页签上）
@@ -231,13 +243,13 @@ class DictActivity(PageDragFeedback, PageActivity):
             finally:
                 self._quiet_switch = False
 
-        if tab in ("pages", "skills"):
+        if tab in ("pages", "skills", "industry"):
             # AI 规矩 / 公司知识：不带关键词也要刷一遍再说话——连不上公司库这件事得当场说出来（铁律 6）。
             # `feature`：格式页「转换规则」那颗键跳过来时带 format，只列转格式用的规则（2026-09-30）；
             # 收件箱「收件规则」/「看规则」跳过来时带 inbox，只列收件规则（2026-10-04）。
             # `select`：收件箱「看规则」给的规则编号，刷完选中那一条（状态筛选先放回「全部状态」，不然可能筛掉它）
-            panel, zh, unit = ((self._pages, "公司知识", "页") if tab == "pages"
-                               else (self._rules, "AI 规矩", "条"))
+            panel, zh, unit = {"pages": (self._pages, "公司知识", "页"),
+                               "industry": (self._industry, "行业通识", "页")}.get(tab, (self._rules, "AI 规矩", "条"))
             panel.keyword.setText(keyword)
             feature = str(params.get("feature") or "").strip()
             select = params.get("select")
@@ -349,19 +361,25 @@ class DictActivity(PageDragFeedback, PageActivity):
         （同核对页那条：还在跑的 QThread 被析构就是 0xC0000409）。"""
         self._rules.stop_workers()
         self._pages.stop_workers()
+        self._industry.stop_workers()
 
     def workers_running(self) -> bool:
-        return self._rules.workers_running() or self._pages.workers_running()
+        return any(p.workers_running() for p in (self._rules, self._pages, self._industry))
 
     def importing_files(self) -> bool:
-        """「公司知识」页签还在整理拖进来的文件（壳层退出时说一句）。"""
-        return self._pages.importing()
+        """「公司知识」「行业通识」页签还在整理拖进来的文件（壳层退出时说一句）。"""
+        return self._pages.importing() or self._industry.importing()
+
+    def _drop_panel(self):
+        """眼前收拖放的那个页签（公司知识 / 行业通识）；别的页签是 None。"""
+        key = self._tab_key(self._tabs.currentIndex())
+        return {"pages": self._pages, "industry": self._industry}.get(key)
 
     # ---------------- 拖进「公司知识」（2026-10-13，见文件头） ----------------
 
     def _accept_drag(self, event) -> None:
-        """只有「公司知识」页签收文件（拖进来就是导入公司知识）；别的页签不亮、不收。"""
-        if self._tab_key(self._tabs.currentIndex()) != "pages":
+        """只有「公司知识」「行业通识」两个页签收文件（拖进来就是导入到那一栏）；别的页签不亮、不收。"""
+        if self._drop_panel() is None:
             event.ignore()
             return
         super()._accept_drag(event)
@@ -381,7 +399,8 @@ class DictActivity(PageDragFeedback, PageActivity):
     def take_files(self, rows, paths) -> str:
         """拖进 / 粘进「公司知识」的文件：问一句「确认导入」，点了交给那个页签在后台整理。
         返回中文一句话；不在「公司知识」页签上、或者点了取消，是空串。"""
-        if self._tab_key(self._tabs.currentIndex()) != "pages":
+        panel = self._drop_panel()
+        if panel is None:
             return ""
         from bll.knowledge.doc_digest import Item
 
@@ -395,15 +414,15 @@ class DictActivity(PageDragFeedback, PageActivity):
         items += [Item(name=Path(p).name, path=str(p)) for p in paths or () if p]
         if not items:
             return ""
-        if self._pages.importing():
+        if panel.importing():
             said = "上一批文件还在整理。"           # 先说，不先问「确认导入」再拒
-            self._pages.hint.setText(said)
+            panel.hint.setText(said)
             return said
-        if not self._confirm_import([i.name or "文件" for i in items]):
+        if not self._confirm_import([i.name or "文件" for i in items], where=panel._noun):  # noqa: SLF001
             return ""
-        return self._pages.import_dropped(items)
+        return panel.import_dropped(items)
 
-    def _confirm_import(self, names: list[str]) -> bool:
+    def _confirm_import(self, names: list[str], *, where: str = "公司知识") -> bool:
         """导入之前问一句（用户：「只要弹窗出一个确认导入就行」）。正文只有问题与文件名（铁律 12）。
         `_confirm_dialogs=False` 直接放行（测试用）；`_exec_dialogs=False` 只建不弹、按没确认算（同 `_confirm_delete`）。"""
         if not self._confirm_dialogs:
@@ -411,8 +430,8 @@ class DictActivity(PageDragFeedback, PageActivity):
         from ui.widgets.confirm_dialog import ConfirmDialog
 
         shown = names[:8] + ([f"还有 {len(names) - 8} 份"] if len(names) > 8 else [])
-        body = f"把这 {len(names)} 份文件导入公司知识？\n" + "\n".join(shown)
-        dlg = ConfirmDialog(self, "导入公司知识", body, confirm_text="确认导入", cancel_text="取消")
+        body = f"把这 {len(names)} 份文件导入{where}？\n" + "\n".join(shown)
+        dlg = ConfirmDialog(self, f"导入{where}", body, confirm_text="确认导入", cancel_text="取消")
         if not self._exec_dialogs:
             if self._last_confirm is not None:
                 self._last_confirm.deleteLater()

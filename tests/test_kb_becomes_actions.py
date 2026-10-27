@@ -114,4 +114,4 @@ def test_moving_notes_is_a_no_op_without_the_old_table(tmp_path) -> None:
 def test_knowledge_header_names() -> None:
     from activity.knowledge_header import KNOWLEDGE_SEGMENTS
 
-    assert [zh for _k, zh in KNOWLEDGE_SEGMENTS] == ["归一词典", "AI 规矩", "公司知识", "用户记忆"]
+    assert [zh for _k, zh in KNOWLEDGE_SEGMENTS] == ["归一词典", "AI 规矩", "公司知识", "行业通识", "用户记忆"]

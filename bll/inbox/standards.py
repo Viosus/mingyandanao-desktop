@@ -10,9 +10,13 @@
    「允许偏差 / 不得 / 应符合 / ≤」这类条款词）。图纸、图片、扫描件不认（扫描件要先让视觉模型抄字，只在人标成「客户加工标准」时才读）。
 2. **逐条摘要求**（`extract`，一次模型调用，`config/prompt_inbox_standards.md`）：模型只交「这一条说的是哪一项 + 逐字原句」，
    程序核 quote 逐字在原文里（去空白、NFKC）、长度、条数上限。
-3. **找国标**（零模型）：每一条拿「项 + 原句」到知识库「参考资料」里检索（`bll/knowledge/retrieve.search`，只在公司共享、已确认、
-   `kind = reference` 的页里，就是「知识库 · 公司知识」里导进来的国标全文），取前几段带标准号与条号的条文；一段都找不到的
-   这一条记「没找到对应条文」，不问模型。
+3. **找国标**（零模型）：每一条拿「项 + 原句」到知识库「行业通识」里检索（`bll/knowledge/retrieve.search`，只在公司共享、已确认、
+   打了行业通识标签的参考资料里（`model.is_industry`），就是「知识库 · 行业通识」里导进来的国标全文），取前几段带标准号与条号的
+   条文；一段都找不到的这一条记「没找到对应条文」，不问模型。
+   **2026-10-26 起只认行业通识**：原先在全部参考资料里找，厂里自己的作业指导书、性能报告、别家的报价单也在里面，检到哪一段就当
+   「国标条文」交给模型、页签上也写成国标出处（用户：「要给国标的文档打标签，要和公司内容分开管理，这属于行业通识」）。
+   新记录多一格 `refs = "industry"`；**真比过、又没有这一格的老记录当作没比过**（`fresh`），下一轮重比、页签上不摆。
+   不加 `SPEC_VERSION`：那会连带作废「不是标准」的那几十条记录，每一份都要重新取件嗅一遍（锦绣前程库里当天 57 条，真比过的 4 条）。
 4. **逐条比**（`compare`，按组分几次模型调用，`config/prompt_inbox_standards_compare.md`）：模型只在五个词里选一个
    （严于国标 / 松于国标 / 不同 / 一致 / 国标没写）、配一句国标逐字原文、一句话说差在哪；程序核 gb_quote 逐字在给它的那几段里、
    why 里的数在两边的原句里、组号对得上；核不上的那一组丢掉并记下。
@@ -46,6 +50,8 @@ CUSTOMER_STANDARD_KIND = "customer_standard"
 KEY_PREFIX = "std-"
 #: 存进去的版本（提示词 / 格式改了、老的要作废时加一）
 SPEC_VERSION = 1
+#: 比对用的国标只在行业通识里找的记录带这一格（2026-10-26，见文件头第 3 条）
+REFS = "industry"
 #: 设置的代码层缺省（`config/inbox.example.yaml` 的 `standards` 段同值）
 DEFAULTS = {"enabled": True, "model": "", "max_chars": 20000, "max_clauses": 30, "top_k": 2,
             "excerpt_chars": 500, "batch": 8}
@@ -285,10 +291,10 @@ def extract(text: str, settings: dict, *, should_stop=None, cfg=None) -> tuple[l
 # ---------------------------------------------------------------- 找国标（零模型）
 
 def reference_pages(pages) -> list:
-    """知识库里的国标参考资料：公司共享、已确认、`kind = reference`。"""
-    from bll.knowledge.retrieve import is_reference
+    """知识库里的国标：行业通识（`model.is_industry`）、公司共享、已确认。厂里自己的参考资料不算（见文件头第 3 条）。"""
+    from bll.knowledge.model import is_industry
 
-    return [p for p in pages or [] if is_reference(p) and not getattr(p, "owner", "")
+    return [p for p in pages or [] if is_industry(p) and not getattr(p, "owner", "")
             and getattr(p, "status", "") == "confirmed"]
 
 
@@ -414,10 +420,16 @@ def stored_many(conn, files: list) -> dict:
     if not keys:
         return {}
     try:
-        return facts_store.get_many(conn, [], SPEC_VERSION, extra={k: SPEC_VERSION for k in keys})
+        got = facts_store.get_many(conn, [], SPEC_VERSION, extra={k: SPEC_VERSION for k in keys})
     except Exception:  # noqa: BLE001
         _log.exception("收件箱取客户标准比对记录出错")
         return {}
+    return {k: v for k, v in got.items() if fresh(v)}
+
+
+def fresh(record) -> bool:
+    """这一条存着的记录还算数吗：「不是标准」的都算；真比过的要是只在行业通识里找国标的那一种（`refs`，见文件头第 3 条）。"""
+    return isinstance(record, dict) and (not record.get("standard") or record.get("refs") == REFS)
 
 
 def run_file(conn, data, f: dict, settings: dict, pages, *, should_stop=None, cfg=None) -> tuple[dict | None, str, bool]:
@@ -440,13 +452,14 @@ def run_file(conn, data, f: dict, settings: dict, pages, *, should_stop=None, cf
     if clauses is None:
         if transient:
             return None, err, True
-        return {"ok": False, "standard": True, "note": err}, err, False
+        # 带上 refs：不带的话 `fresh` 把它当没比过，每一轮都再花一次
+        return {"ok": False, "standard": True, "note": err, "refs": REFS}, err, False
     record = {"ok": True, "standard": True, "clauses": clauses, "pairs": [], "dropped": dropped,
-              "transcribed": bool(transcribed), "judged_at": clock.now_str(),
+              "transcribed": bool(transcribed), "judged_at": clock.now_str(), "refs": REFS,
               "note": f"只读了前 {params(settings)['max_chars']} 字" if len(text) > params(settings)["max_chars"] else ""}
     refs = reference_pages(pages)
     if not refs:
-        record["note"] = "；".join(x for x in (record["note"], "知识库里没有国标参考资料，没法比") if x)
+        record["note"] = "；".join(x for x in (record["note"], "行业通识里没有国标，没法比") if x)
         return record, "", False
     if not clauses:
         return record, "", False
@@ -532,7 +545,7 @@ def records_in(known: dict, data) -> list[tuple[dict, dict]]:
     out = []
     for f in getattr(data, "files", None) or []:
         got = known.get(record_key(f)) if isinstance(known, dict) else None
-        if isinstance(got, dict) and got.get("standard"):
+        if isinstance(got, dict) and got.get("standard") and fresh(got):
             out.append((f, got))
     return out
 
@@ -553,7 +566,7 @@ def diffs(records: list[tuple[dict, dict]], data) -> list[Diff]:
 
 
 def notes_of(records: list[tuple[dict, dict]], data) -> list[str]:
-    """「说明」里说的几句：没法比（知识库里没有国标）、这一份没比成。"""
+    """「说明」里说的几句：没法比（行业通识里没有国标）、这一份没比成。"""
     out: list[str] = []
     for f, rec in records:
         name = data.file_name(f.get("id")) if hasattr(data, "file_name") else ""
@@ -583,7 +596,7 @@ def handoff_lines(found: list[Diff], *, limit: int = 12) -> list[str]:
     return out
 
 
-__all__ = ["CUSTOMER_STANDARD_KIND", "KEY_PREFIX", "SPEC_VERSION", "DEFAULTS", "VERDICTS", "DIFFERENT", "SAME",
+__all__ = ["CUSTOMER_STANDARD_KIND", "KEY_PREFIX", "SPEC_VERSION", "REFS", "fresh", "DEFAULTS", "VERDICTS", "DIFFERENT", "SAME",
            "GB_SILENT", "NOT_FOUND", "Diff", "ScanReport", "params", "enabled", "model_name", "record_key",
            "candidates", "looks_like_standard", "gate_clauses", "extract", "reference_pages", "lookup",
            "gate_pairs", "compare", "stored_many", "run_file", "store", "scan_order", "records_in", "diffs",

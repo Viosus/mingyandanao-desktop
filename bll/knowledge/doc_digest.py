@@ -37,6 +37,10 @@
 细节以原文为准」（改成「《X》要点：」）；结果那一句不再说「字是视觉模型认的」「确认之前不会发给 AI」，丢了几条、
 去掉几条、只按前 N 字写这几句「报数」也不接了，要点没写成只说「要点没写成」（原因留在 `Digest.note`）。判法一条没动。
 
+**行业通识（2026-10-26）**：认出封面标准号的国标（`doc_import` 打的标签）、Word 标题开头像标准编号的，以及拖进「行业通识」
+页签的（`industry=True`），全文那一页存成行业通识（`model.tag_industry`，公司共享）、**不写要点**——行业通识只按问题检索，
+一份国标的要点按「应带」整页带进每一次提示词，是把行业资料混进了公司知识（用户「要和公司内容分开管理」）。
+
 纯 bll、零 Qt。写库只经 `store`。
 """
 
@@ -50,7 +54,8 @@ from pathlib import Path
 
 from bll.knowledge import store
 from bll.knowledge.doc_import import REFERENCE_DOC_KIND, REFERENCE_KIND
-from bll.knowledge.model import STATUS_ZH, Page, slugify
+from bll.knowledge.model import (INDUSTRY_DOC_KIND, STATUS_ZH, Page, is_industry, looks_like_standard, slugify,
+                                 tag_industry)
 from bll.knowledge.rule_keys import model_ready
 
 #: 代码层缺省（升级上来的机器上 knowledge.yaml 没有 `digest` 这一段；覆盖安装不合并配置）
@@ -156,6 +161,8 @@ class Full:
     #: 全文只读到前面一截（整理页那份读法的上限 `formats.yaml` 的 `text.max_chars`）
     clipped: bool = False
     stopped: bool = False
+    #: 认出是一份标准（国标封面、标题开头像标准编号）：存成行业通识（2026-10-26）
+    industry: bool = False
 
 
 @dataclass
@@ -240,14 +247,15 @@ def read_full(path: str | Path, name: str = "", *, should_stop=None, cfg: dict |
     if got.kind in ("docx", "doc"):
         imp = doc_import.from_word(p, title=title, cfg=cfg)     # 老版 .doc 2026-10-25 起同一条路
         if imp.ok and imp.page is not None:
-            return Full(title=title, body=imp.page.body, ok=True)
+            return Full(title=title, body=imp.page.body, ok=True, industry=looks_like_standard(title))
         return Full(note=_EXC_RE.sub("", imp.note or "这份 Word 读不出来。"))
     if got.kind == "pdf_text":
         imp = doc_import.from_standard_pdf(p, cfg=cfg)
         if imp.ok and imp.page is not None:
             # 认出封面的国标用「标准号 名称」；别的 PDF doc_import 用的是本机文件名（库里取回的那份叫哈希名）
             shown = imp.page.title if imp.page.title != p.stem else title
-            return Full(title=shown, body=imp.page.body, ok=True)
+            return Full(title=shown, body=imp.page.body, ok=True,
+                        industry=is_industry(imp.page) or looks_like_standard(shown))
         # 文字层太少（doc_import 当扫描件不收）：交给整理页那份读法（扫描件整份交给模型认）
     from bll.formats import ai_convert
     from bll.formats import content as content_mod
@@ -271,7 +279,8 @@ def read_full(path: str | Path, name: str = "", *, should_stop=None, cfg: dict |
         return Full(note=text.note or "这份文件里没读出字。")
     # Windows 上的文本文件多是 CRLF：存进库里一律换成 LF（切段、显示都按 LF 走）
     body = text.text.replace("\r\n", "\n").replace("\r", "\n").strip()
-    return Full(title=title, body=body, ok=True, by_model=bool(text.needs_review), clipped=bool(content.truncated))
+    return Full(title=title, body=body, ok=True, by_model=bool(text.needs_review), clipped=bool(content.truncated),
+                industry=looks_like_standard(title))
 
 
 # ---------------------------------------------------------------- 要点
@@ -410,8 +419,10 @@ def _status_said(pages: list[Page], by_model: bool) -> str:
 
 
 def import_item(conn, item: Item, *, owner: str = "", updated_by: str = "", conf: dict | None = None,
-                llm_cfg: dict | None = None, chat_fn=None, should_stop=None, cfg: dict | None = None) -> Outcome:
-    """导一份：取到本机 → 认导没导过 → 读全文 → 写要点 → 存两页（文件头口径 ①～⑥）。永不抛。"""
+                llm_cfg: dict | None = None, chat_fn=None, should_stop=None, cfg: dict | None = None,
+                industry: bool | None = None) -> Outcome:
+    """导一份：取到本机 → 认导没导过 → 读全文 → 写要点 → 存两页（文件头口径 ①～⑥）。永不抛。
+    `industry`：True = 拖进「行业通识」页签的，一律存成行业通识、不写要点；None = 认出是标准的才算（见文件头）。"""
     name = item.name or Path(item.path).name or "文件"
     out = Outcome(name=name)
     stop = should_stop or (lambda: False)
@@ -439,6 +450,11 @@ def import_item(conn, item: Item, *, owner: str = "", updated_by: str = "", conf
         return out
     have_summary = next((p for p in found if p.kind == SUMMARY_KIND), None)
     have_full = next((p for p in found if p.kind == REFERENCE_KIND), None)
+    if have_full is not None and is_industry(have_full):
+        # 早就存成了行业通识（拖进行业通识、或认出是标准）：行业通识不写要点，全文那一页在就算导过
+        out.ok, out.page_ids = True, [have_full.db_id]
+        out.said = f"「{name}」导入过了（编号 {have_full.db_id}，{INDUSTRY_DOC_KIND}），没有再导。"
+        return out
     if have_summary is not None and have_full is not None:
         out.ok, out.page_ids = True, [have_summary.db_id, have_full.db_id]
         out.said = f"「{name}」导入过了（编号 {have_summary.db_id}、{have_full.db_id}），没有再导。"
@@ -451,8 +467,10 @@ def import_item(conn, item: Item, *, owner: str = "", updated_by: str = "", conf
     if not full.ok:
         out.said = f"「{name}」没导入：{full.note}"
         return out
+    # 全文那一页早就在、存的是公司知识：这一回不另存一份行业通识（要放过去，在列表上右键挪）
+    as_industry = have_full is None and (bool(industry) or (industry is None and full.industry))
     digest_got = None
-    if have_summary is None:
+    if have_summary is None and not as_industry:
         digest_got = summarize(full.body, title=full.title, name=name, conf=conf, llm_cfg=llm_cfg,
                                chat_fn=chat_fn, should_stop=stop)
         if digest_got.stopped or stop():
@@ -464,11 +482,13 @@ def import_item(conn, item: Item, *, owner: str = "", updated_by: str = "", conf
         page = Page(slug=slugify(full.title), title=full.title, body=full.body, kind=REFERENCE_KIND,
                     feature="any", layout="any", stage="global", doc_kind=REFERENCE_DOC_KIND, priority=2,
                     owner=owner, status=status, source_ref=ref, file_id=item.file_id)
+        if as_industry:
+            tag_industry(page)
         ok, said = store.add_page(conn, page, updated_by=updated_by)
         if not ok:
             out.said, out.db_failed = f"「{name}」没导入：{said}", True
             return out
-        saved.append(("参考资料", page))
+        saved.append((INDUSTRY_DOC_KIND if as_industry else "参考资料", page))
     summary_said = ""
     if digest_got is not None and digest_got.ok:
         page = Page(slug=slugify(f"{full.title}-要点"), title=f"{full.title}（要点）", body=digest_got.body,
@@ -503,7 +523,7 @@ def import_item(conn, item: Item, *, owner: str = "", updated_by: str = "", conf
 
 def import_all(conn, items: list[Item], *, owner: str = "", updated_by: str = "", viewer: str | None = None,
                progress=None, should_stop=None, llm_cfg: dict | None = None, chat_fn=None,
-               cfg: dict | None = None) -> list[Outcome]:
+               cfg: dict | None = None, industry: bool | None = None) -> list[Outcome]:
     """一批文件挨个导。`progress(第几份, 共几份, 文件名)` 在开始导每一份之前调。停下来（口径 ④）或库那边出错
     （口径 ⑥）就不再往后，剩下几份说一句。存进了页就把本机快照刷成库里现在的样子（转格式与核对只读快照）；
     `viewer` 是快照按谁取（他自己的个人页也在快照里），不给 = 现在登录的人。永不抛。"""
@@ -516,7 +536,7 @@ def import_all(conn, items: list[Item], *, owner: str = "", updated_by: str = ""
         if progress is not None:
             progress(i, len(items), item.name)
         got = import_item(conn, item, owner=owner, updated_by=updated_by, conf=conf, llm_cfg=llm_cfg,
-                          chat_fn=chat_fn, should_stop=stop, cfg=cfg)
+                          chat_fn=chat_fn, should_stop=stop, cfg=cfg, industry=industry)
         outs.append(got)
         if got.stopped or got.db_failed:
             break

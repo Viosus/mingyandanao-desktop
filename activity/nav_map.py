@@ -122,11 +122,13 @@ STAGE_TO_NAV = {"intake": "orders", "format": "format", "check": "check",
                 "quote": "pricing", "deliver": "orders"}
 
 
-#: 知识库的四段，自左而右：(key, 显示名)，都是 dict 页的页签（key 就是 dict 页 `_TAB_INDEX` 的 key，AI 契约）。
+#: 知识库的五段，自左而右：(key, 显示名)，都是 dict 页的页签（key 就是 dict 页 `_TAB_INDEX` 的 key，AI 契约）。
 #: 2026-10-26 从 `activity/knowledge_header.py` 挪到这里（那边照旧同名引用）：网页版的知识库摆同一份。
+#: 同日加「行业通识」（国标这类，用户「要和公司内容分开管理」），排在公司知识后面。
 KNOWLEDGE_SEGMENTS = (
     ("normalize", "归一词典"),
     ("skills", "AI 规矩"),
     ("pages", "公司知识"),
+    ("industry", "行业通识"),
     ("memory", "用户记忆"),
 )

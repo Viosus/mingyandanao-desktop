@@ -214,6 +214,68 @@ def is_sample(page) -> bool:
     return str(getattr(page, "kind", "") or "") == SAMPLE_KIND
 
 
+#: 参考资料页「单据」那一格的两个值（2026-09-30 起恒填前一个，`doc_import` 原先自己定义，挪到这里）。
+#: 老客户端判「单据」是「这一次认出的单据种类里有它才带」，从来没有哪种单据叫这两个名字，于是老机器上都自然跳过整页带。
+REFERENCE_DOC_KIND = "参考资料"
+#: 「行业通识」（2026-10-26 用户：「要给国标的文档打标签，要和公司内容分开管理，这属于行业通识」）：国标这类全行业都认的
+#: 资料。它**仍是参考资料**（只按问题检索、永不按标签整页带），标签打在「单据」那一格。不另起一个类型：1.8.0 及以前的
+#: 客户端照旧把它当参考资料用（对话检索、收件箱对国标都不变），所以给库里已有的国标打标签不用等各机升级；新版本按这一格
+#: 把它摆进「行业通识」页签、收件箱「客户标准对国标」只拿这一类比（`bll/inbox/standards.reference_pages`）。
+#: 各厂自己导原文（用户拍板「各厂库里单独一类」，GB/T 有版权，不随包、不由我们下发）。
+INDUSTRY_DOC_KIND = "行业通识"
+REFERENCE = "reference"
+#: 标题开头像一份标准的编号（国标、行业标准、团体标准、地方标准、常见的国外标准）。**企业标准 Q/ 不算**——那是哪一家自己的。
+#: 文件名里写不了「/」，「GB-T 15763.2」「GBT15763.2」「GB_T 11944」这几种写法也认
+_STANDARD_CODE_RE = re.compile(
+    r"^\s*(?:(?:GB|JC|JGJ|JG|DB\d{0,6})(?:\s*[/_\-]?\s*[TZ])?|CECS|T\s*[/_\-]\s*[A-Z]{2,}"
+    r"|ASTM\s*[A-Z]?|ISO|IEC|EN|ANSI|BS|DIN|JIS|AS\s*[/_\-]\s*NZS)\s*\d", re.I)
+
+
+def is_industry(page) -> bool:
+    """这一页是不是行业通识（参考资料 + 「单据」写着行业通识）。判据只此一处。"""
+    return (str(getattr(page, "kind", "") or "") == REFERENCE
+            and str(getattr(page, "doc_kind", "") or "").strip() == INDUSTRY_DOC_KIND)
+
+
+def looks_like_standard(title) -> bool:
+    """标题开头像不像一份标准的编号（「GB/T 11944-2025 中空玻璃」「JC/T 2071」「ASTM C1048」）。"""
+    import unicodedata
+
+    return bool(_STANDARD_CODE_RE.match(unicodedata.normalize("NFKC", str(title or ""))))
+
+
+def tag_industry(page: Page) -> Page:
+    """把一页摆成行业通识：参考资料、单据写行业通识、公司共享；适用 / 版式 / 阶段 / 客户 / 命中词 / 级别对它没有意义，
+    归成缺省（对老客户端也一样：都适用 + 全阶段，靠「单据」那一格跳过整页带）。**就地改并返回**。"""
+    page.kind = REFERENCE
+    page.doc_kind = INDUSTRY_DOC_KIND
+    page.owner = ""
+    page.feature, page.layout, page.stage = "any", "any", "global"
+    page.customer, page.match_terms, page.priority = "", (), 2
+    return page
+
+
+def untag_industry(page: Page) -> Page:
+    """放回公司知识：照旧是参考资料，「单据」写回参考资料。**就地改并返回**。"""
+    page.doc_kind = REFERENCE_DOC_KIND
+    return page
+
+
+def auto_industry(page: Page) -> Page:
+    """导入时顺手认一份标准：参考资料、标题开头像标准编号的，打上行业通识。别的不动。**就地改并返回**。"""
+    if str(page.kind or "") == REFERENCE and not str(page.owner or "") and looks_like_standard(page.title):
+        tag_industry(page)
+    return page
+
+
+def kind_zh(page) -> str:
+    """「类型」那一格给人看的叫法：行业通识单说，别的照 `KIND_ZH`。"""
+    if is_industry(page):
+        return INDUSTRY_DOC_KIND
+    kind = str(getattr(page, "kind", "") or "")
+    return KIND_ZH.get(kind, kind)
+
+
 def first_line(text) -> str:
     """正文第一个非空行（去首尾空白）。"""
     for line in str(text or "").splitlines():
@@ -372,6 +434,8 @@ def validate_keys(page: Page) -> list[str]:
     if page.kind == MEMORY_KIND and not str(page.owner or "").strip():
         # owner 空 = 公司共享：一个人的记忆一旦存成公司共享，就跟着发给全公司每一个人的模型
         bad.append("「用户记忆」只能是某一个人的（没登录时记不了）")
+    if is_industry(page) and str(page.owner or "").strip():
+        bad.append(f"「{INDUSTRY_DOC_KIND}」只能是公司共享的")
     if page.feature == QUOTE_FEATURE and page.kind not in KNOWLEDGE_KINDS:
         # 规则标了报价，老版规则页签会把阶段改成全阶段、「适用」退回都适用，那就哪儿都带了（见 `QUOTE_STAGE` 上面那段）
         bad.append("「适用」是报价的只能是公司知识（"
@@ -407,4 +471,10 @@ def normalize(page: Page) -> Page:
         # 写库（`store`）、读知识文件（`pagefile`）都过这里；装配那边另有一道（`assemble._customer_hit`）兜着老数据
         page.customer = ""
         page.match_terms = tuple(t for t in page.match_terms if t == INBOX_SENTINEL)
+    if is_industry(page):
+        # 行业通识（2026-10-26）：只按问题检索，适用 / 版式 / 阶段 / 客户 / 命中词 / 级别对它没有意义，归成缺省。
+        # 归属不在这里改（个人页悄悄变成公司共享是越权），由 `validate_keys` 说出来
+        owner = page.owner
+        tag_industry(page)
+        page.owner = owner
     return page

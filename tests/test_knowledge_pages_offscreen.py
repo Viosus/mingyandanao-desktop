@@ -65,7 +65,7 @@ def test_the_tab_exists_and_focus_dict_lands_on_it(page) -> None:
     said = page.apply_params({"focus": "pages", "keyword": "编号"})
     assert "公司知识" in said and "编号" in said
     assert page._tabs.currentIndex() == 2 and page._header.current() == "pages"    # noqa: SLF001
-    assert "四栏" in page.apply_params({"focus": "nope"})
+    assert "五栏" in page.apply_params({"focus": "nope"})       # 2026-10-26 加了行业通识
 
 
 def test_shipped_pages_are_listed_and_can_be_hidden_but_not_deleted(page) -> None:

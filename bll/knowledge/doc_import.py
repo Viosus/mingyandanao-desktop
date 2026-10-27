@@ -30,14 +30,15 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from bll.knowledge.model import Page, slugify
+from bll.knowledge.model import REFERENCE_DOC_KIND, Page, auto_industry, slugify, tag_industry  # noqa: F401
 
 REFERENCE_KIND = "reference"
-#: 参考资料页的「单据」那一格**恒填这个**（2026-09-30）：0.11.0 及以前的客户端不认得 `reference`
-#: 这一类，会把它当普通知识页按标签整页带进每一次提示词（钻孔、钻铣那几份只有几百字，装得进预算）；
+#: 参考资料页的「单据」那一格（`REFERENCE_DOC_KIND`，定义挪进了 `model`）**恒填一个值**（2026-09-30）：0.11.0 及以前的
+#: 客户端不认得 `reference` 这一类，会把它当普通知识页按标签整页带进每一次提示词（钻孔、钻铣那几份只有几百字，装得进预算）；
 #: 而老客户端判「单据」那一格是「这一次认出的单据种类里有它才带」，从来没有哪种单据叫这个名字，
 #: 于是老机器上自然跳过。新版本不看这一格（`assemble` 直接按类型跳过）。
-REFERENCE_DOC_KIND = "参考资料"
+#: 2026-10-26 起这一格有两个值：认出封面标准号的国标写「行业通识」（`model.INDUSTRY_DOC_KIND`，`tag_industry`），
+#: 别的照旧写「参考资料」。
 
 _STD_RE = re.compile(r"^(GB(?:\s*/\s*T)?)\s*(\d{4,5}(?:\.\d{1,2})?)\s*[—\-－–]+\s*(\d{4})$")
 _REPLACE_RE = re.compile(r"^代替\s*(.+)$")
@@ -318,6 +319,7 @@ def from_standard_pdf(path: str | Path, *, cfg: dict | None = None) -> Imported:
         page = Page(slug=slugify(cover.code.replace("/", "-")), title=title, body="\n".join(body),
                     kind=REFERENCE_KIND, feature="any", doc_kind=REFERENCE_DOC_KIND,
                     source_ref=f"从文件导入：{p.name}", match_terms=())
+        tag_industry(page)              # 认出封面标准号、按条款切得开的就是国标：行业通识（2026-10-26）
         got.page, got.ok, got.clauses = page, True, len([u for u in units if u[1]])
         got.chars = len(page.body)
         got.note = f"{title}：按条款切成 {got.clauses} 条，{got.chars} 字。"
@@ -330,6 +332,7 @@ def from_standard_pdf(path: str | Path, *, cfg: dict | None = None) -> Imported:
     got.page, got.ok, got.chars = page, True, len(body)
     got.note = f"{title}：认不出国标那种条款结构，按段落存了 {got.chars} 字。"
     if cover.code:
+        tag_industry(page)
         got.warnings.append(f"封面认出是 {cover.code}，但只认出 {len(units)} 个条款，没有按条款切")
     group_by_meaning(got, cfg=cfg)
     return got
@@ -546,8 +549,10 @@ def from_file(path: str | Path, *, cfg: dict | None = None) -> Imported:
         return Imported(note=f"读不出这份文件（{exc.__class__.__name__}）。")
     if head.startswith(b"%PDF"):
         return from_standard_pdf(p, cfg=cfg)
-    if head.startswith(b"PK"):
-        return from_word(p, cfg=cfg)
-    if head.startswith(b"\xd0\xcf\x11\xe0"):
-        return from_word(p, cfg=cfg)            # 老版 .doc（2026-10-25 起读得了；读不出 doc_io 会说清）
+    if head.startswith(b"PK") or head.startswith(b"\xd0\xcf\x11\xe0"):
+        # 老版 .doc 2026-10-25 起读得了（读不出 doc_io 会说清）。Word 没有封面可认：标题开头像标准编号的算行业通识
+        got = from_word(p, cfg=cfg)
+        if got.page is not None:
+            auto_industry(got.page)
+        return got
     return Imported(note="只收 PDF 与 Word 两种资料文件。")

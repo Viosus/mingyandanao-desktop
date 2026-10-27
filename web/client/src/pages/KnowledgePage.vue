@@ -238,7 +238,8 @@ onBeforeUnmount(() => tidyJob?.close())
         <IconButton icon="search" :name="zh.name.filterSearch" @click="loadPages" />
         <a-select v-model:value="pStatus" class="narrow" :options="statusOptions" :aria-label="zh.name.status"
                   @change="loadPages" />
-        <a-select v-model:value="pFeature" class="narrow" :options="featureOptions" :aria-label="zh.name.usedIn"
+        <a-select v-if="pages?.features?.length" v-model:value="pFeature" class="narrow" :options="featureOptions"
+                  :aria-label="zh.name.usedIn"
                   @change="loadPages" />
         <a-select v-if="ownerOptions.length" v-model:value="pOwner" class="narrow" :options="ownerOptions"
                   :aria-label="zh.name.owner" @change="loadPages" />

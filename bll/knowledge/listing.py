@@ -11,6 +11,7 @@ from __future__ import annotations
 
 NO_PAGES = "没有公司知识页。"
 NO_RULES = "没有 AI 规则。"
+NO_INDUSTRY = "没有行业通识的资料。"
 
 
 #: 三个筛子的「全部」那一项与归属那两项（名字）
@@ -35,17 +36,23 @@ def feature_choices(rules: bool) -> list[tuple[str, str]]:
             if k != "any" and (rules or k != INBOX_FEATURE) and not (rules and k == QUOTE_FEATURE)]
 
 
-def columns(rules: bool) -> list[str]:
-    """表头：「提议人」= 谁交的 / 谁最后改的（2026-09-30）；「冲突」只在「AI 规矩」页签。"""
+def columns(rules: bool, *, industry: bool = False) -> list[str]:
+    """表头：「提议人」= 谁交的 / 谁最后改的（2026-09-30）；「冲突」只在「AI 规矩」页签。
+    「行业通识」（2026-10-26）只按问题检索，适用 / 版式 / 阶段 / 客户 / 类型 / 级别对它都没有意义，不摆。"""
+    if industry and not rules:
+        return ["编号", "状态", "来源", "提议人", "标题"]
     return (["编号", "适用", "版式", "阶段"] + ([] if rules else ["客户", "类型"])
             + ["级别", "状态"] + (["冲突"] if rules else []) + ["来源", "提议人", "标题"])
 
 
-def belongs(page, rules: bool) -> bool:
-    """这一条属于哪个页签：规矩归「AI 规矩」，另外三类归「公司知识」。"""
-    from bll.knowledge.model import is_rule
+def belongs(page, rules: bool, *, industry: bool = False) -> bool:
+    """这一条属于哪个页签：规矩归「AI 规矩」；行业通识（国标这类，`model.is_industry`）归「行业通识」；
+    另外的归「公司知识」（2026-10-26 用户：「要和公司内容分开管理」）。"""
+    from bll.knowledge.model import is_industry, is_rule
 
-    return is_rule(page) == bool(rules)
+    if rules:
+        return is_rule(page)
+    return not is_rule(page) and is_industry(page) == bool(industry)
 
 
 def feature_hit(page, feature: str) -> bool:
@@ -64,10 +71,11 @@ def keyword_hit(page, keyword: str) -> bool:
     return not keyword or keyword in (page.title + page.body + page.customer + "、".join(page.match_terms))
 
 
-def filter_file_rows(pages, *, rules: bool, status: str = "", feature: str = "", keyword: str = "") -> list:
+def filter_file_rows(pages, *, rules: bool, status: str = "", feature: str = "", keyword: str = "",
+                     industry: bool = False) -> list:
     """文件里的条目（随程序发的 / 本机文件）按页签、状态、用在哪、关键词筛。程序规则由调用方先拿掉。"""
     return [p for p in pages
-            if belongs(p, rules) and (not status or p.status == status)
+            if belongs(p, rules, industry=industry) and (not status or p.status == status)
             and feature_hit(p, feature) and keyword_hit(p, keyword)]
 
 
@@ -95,18 +103,23 @@ def inbox_sentence(page, plex=None) -> str:
         return page.title
 
 
-def row_values(page, rules: bool, *, conflict: str = "", sentence: str | None = None) -> list[str]:
-    """一行的格子（与 `columns(rules)` 一一对应）。收件规则：「级别」空着，最后一格是 `sentence`（调用方给大白话）；
+def row_values(page, rules: bool, *, conflict: str = "", sentence: str | None = None,
+               industry: bool = False) -> list[str]:
+    """一行的格子（与 `columns(rules, industry=…)` 一一对应）。收件规则：「级别」空着，最后一格是 `sentence`（调用方给大白话）；
     `conflict` 是「冲突」那一格（只在规则那边，体检的结果由调用方给）。"""
-    from bll.knowledge.model import (FEATURE_ZH, KIND_ZH, SOURCE_ZH, STAGE_ZH, STATUS_ZH, is_inbox_rule,
+    from bll.knowledge.model import (FEATURE_ZH, SOURCE_ZH, STAGE_ZH, STATUS_ZH, is_inbox_rule, kind_zh,
                                      layout_zh, priority_zh)
 
+    if industry and not rules:
+        return [str(v) for v in (page.db_id if page.db_id is not None else "",
+                                 STATUS_ZH.get(page.status, page.status), SOURCE_ZH.get(page.source, page.source),
+                                 page.updated_by if page.db_id is not None else "", page.title)]
     inbox = is_inbox_rule(page)
     values = [page.db_id if page.db_id is not None else "",
               FEATURE_ZH.get(page.feature, page.feature), layout_zh(page.layout),
               STAGE_ZH.get(page.stage, page.stage)]
     if not rules:
-        values += [page.customer, KIND_ZH.get(page.kind, page.kind)]
+        values += [page.customer, kind_zh(page)]
     values += ["" if inbox else (priority_zh(page) or str(page.priority)), STATUS_ZH.get(page.status, page.status)]
     if rules:
         values.append(conflict)
@@ -116,7 +129,7 @@ def row_values(page, rules: bool, *, conflict: str = "", sentence: str | None = 
     return [str(v) for v in values]
 
 
-def empty_fact(keyword: str, status_zh: str, *, rules: bool = False) -> str:
+def empty_fact(keyword: str, status_zh: str, *, rules: bool = False, industry: bool = False) -> str:
     """列表空着时那一句事实：没带筛选才说「没有…」，带了就照筛选条件说。"""
     unit = "条" if rules else "页"
     if keyword and status_zh:
@@ -125,4 +138,4 @@ def empty_fact(keyword: str, status_zh: str, *, rules: bool = False) -> str:
         return f"没有匹配「{keyword}」的{unit}。"
     if status_zh:
         return f"没有{status_zh}的{unit}。"
-    return NO_RULES if rules else NO_PAGES
+    return NO_RULES if rules else (NO_INDUSTRY if industry else NO_PAGES)

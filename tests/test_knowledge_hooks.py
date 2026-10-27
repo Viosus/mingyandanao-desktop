@@ -214,5 +214,5 @@ def test_focus_dict_accepts_the_pages_tab() -> None:
 def test_prompt_chat_glosses_mention_the_pages_tab_and_rule_one_stays() -> None:
     text = (ROOT / "config" / "prompt_chat.md").read_text(encoding="utf-8")
     # 0.14.0 放行审补了「我的记忆」（focus_dict 早就认 memory，提示词没跟上）；2026-10-08 话术库撤了、记忆改叫用户记忆
-    assert "focus_dict（打开知识库里的归一词典、AI 规矩、公司知识、用户记忆并定位）" in text
+    assert "focus_dict（打开知识库里的归一词典、AI 规矩、公司知识、行业通识、用户记忆并定位）" in text
     assert "一、**凡是涉及库里数据的问题，必须先调工具，拿到返回再回答。**" in text

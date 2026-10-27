@@ -495,6 +495,45 @@ def set_status(conn, ids: list[int], status: str, *, updated_by: str = "",
     return " ".join(s for s in [head, *notes] if s) or f"{verb} 0 页。"
 
 
+def set_industry(conn, ids: list[int], industry: bool, *, updated_by: str = "") -> str:
+    """把几页参考资料放进「行业通识」或放回「公司知识」（2026-10-26 用户：「要给国标的文档打标签，要和公司内容分开管理，
+    这属于行业通识」）。只改「单据」那一格的标签（`model.tag_industry` / `untag_industry`），正文没动，**状态照旧**
+    （不退回待确认：内容没人改过）。要「维护知识库」。只认公司共享的参考资料：别的类型、个人页一页不动、点名。"""
+    if not ids:
+        return "没有选中任何页。"
+    from bll.knowledge.model import INDUSTRY_DOC_KIND, REFERENCE, is_industry, tag_industry, untag_industry
+
+    where = INDUSTRY_DOC_KIND if industry else "公司知识"
+    try:
+        found, notes = _split_rules(conn, ids)
+        why = _denied(_edit_cap(), [p.owner for p in found] or [""])
+        if why:
+            return f"{why}，没有改。"
+        plan: list[Page] = []
+        for p in found:
+            if p.kind != REFERENCE:
+                notes.append(f"{_named(p)}不是参考资料，没动。")
+            elif p.owner:
+                notes.append(f"{_named(p)}是个人页，没动。")
+            elif is_industry(p) != industry:
+                plan.append(tag_industry(p) if industry else untag_industry(p))
+        if plan:
+            now = clock.now_str()
+            conn.executemany(
+                f"UPDATE {TABLE} SET doc_kind = ?, feature = ?, layout = ?, stage = ?, customer = ?, match_terms = ?,"
+                " priority = ?, updated_at = ?, updated_by = ? WHERE id = ?",
+                [(p.doc_kind, p.feature, p.layout, p.stage, p.customer, join_terms(p.match_terms), int(p.priority),
+                  now, updated_by, p.db_id) for p in plan])
+        conn.commit()
+    except Exception as exc:  # noqa: BLE001
+        _rollback(conn)
+        if is_missing_table(exc):
+            return MISSING_SAID
+        return _trouble(exc, "没改成")
+    head = f"放进{where} {len(plan)} 页。" if industry else f"放回公司知识 {len(plan)} 页。"
+    return " ".join(s for s in [head, *notes] if s)
+
+
 def confirm_now(conn, page_id: int, *, updated_by: str = "") -> tuple[bool, str]:
     """存完当场确认一页（用户记忆、画像：自己的页存了就生效）。**只走 `set_status` 那一条路**，权限与闸门照拦。
     返回 (这一页现在是不是已确认, 那一句)。确认之后再读一遍状态，不靠解析那句话判成没成。"""

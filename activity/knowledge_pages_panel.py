@@ -172,11 +172,11 @@ _SCOPE_COLUMNS = ("哪一组", "状态", "标题")
 _FILE_SOURCE_SAID = {"shipped": "随程序发的", "local": "本机文件里的"}
 
 
-def _pages_empty_fact(keyword: str, status_zh: str, *, rules: bool = False) -> str:
+def _pages_empty_fact(keyword: str, status_zh: str, *, rules: bool = False, industry: bool = False) -> str:
     """列表空着时那一句事实（`bll/knowledge/listing.empty_fact`）。"""
     from bll.knowledge.listing import empty_fact
 
-    return empty_fact(keyword, status_zh, rules=rules)
+    return empty_fact(keyword, status_zh, rules=rules, industry=industry)
 
 
 def _say_state(hint, text: str, last: str) -> str:
@@ -353,9 +353,10 @@ class _DropImportWorker(QThread):
     progress = Signal(int, int, str)    # (第几份, 共几份, 文件名)
     done = Signal(object)               # list[doc_digest.Outcome]
 
-    def __init__(self, items, *, who: str, viewer: str, parent=None) -> None:
+    def __init__(self, items, *, who: str, viewer: str, industry: bool | None = None, parent=None) -> None:
         super().__init__(parent)
         self._items, self._who, self._viewer = list(items), who, viewer
+        self._industry = industry
 
     def run(self) -> None:  # noqa: D102
         from bll.knowledge import doc_digest
@@ -370,7 +371,7 @@ class _DropImportWorker(QThread):
         try:
             outs = doc_digest.import_all(conn, self._items, updated_by=self._who, viewer=self._viewer,
                                          progress=lambda i, n, name: self.progress.emit(i, n, name),
-                                         should_stop=self.isInterruptionRequested)
+                                         should_stop=self.isInterruptionRequested, industry=self._industry)
         except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
             import sys
 
@@ -396,7 +397,8 @@ class _HintLabel(QLabel):
 
 
 class PagesPanel(QWidget):
-    """一个页签：列表 + 筛选 + 动作 + 编辑区。`rules` 决定列的是 AI 规则还是公司知识。
+    """一个页签：列表 + 筛选 + 动作 + 编辑区。`rules` 决定列的是 AI 规则还是公司知识；`industry`（2026-10-26）列的是
+    行业通识（国标这类参考资料，`model.is_industry`）——只摆编号、状态、来源、提议人、标题，编辑区只有标题与正文。
     知识库那两个页签的编辑区在一扇小窗里（`editor_window`，2026-10-20）；格式页「转换规则」小窗（给了 `scope`）照旧摆在面板里。"""
 
     #: 冲突对照窗存了一条之后（2026-10-12）：(存下的那一页，没存成是 None；那一句结果)
@@ -408,10 +410,12 @@ class PagesPanel(QWidget):
     #: 列表刷新完（格式页「转换规则」小窗跟着重算「下一次会带几条」，2026-10-05）
     refreshed = Signal()
 
-    def __init__(self, host, *, rules: bool, scope=None) -> None:
+    def __init__(self, host, *, rules: bool, scope=None, industry: bool = False) -> None:
         super().__init__()
         self._host = host
         self.rules = rules
+        #: 「行业通识」页签（2026-10-26 用户：「要给国标的文档打标签，要和公司内容分开管理，这属于行业通识」）
+        self.industry = bool(industry) and not rules
         #: 格式页「转换规则」小窗（2026-10-05）：给了 `assemble.Context` 就只列这一条转换会带的规则（见文件头）
         self.scope = scope if rules else None
         #: 小窗里每一行是 `assemble.RuleLine`（与 `rows` 一一对应：归哪一组、这一次带不带）
@@ -419,7 +423,7 @@ class PagesPanel(QWidget):
         #: 小窗连不上公司库：摆本机快照、只能看
         self.offline = False
         self._snapshot_synced = False
-        self._noun = "AI 规则" if rules else "公司知识"
+        self._noun = "AI 规则" if rules else ("行业通识" if self.industry else "公司知识")
         self._unit = "条" if rules else "页"
         #: 这一列表上一回刷新时写在底下那一行的状态（`_say_state`）
         self.state_said = ""
@@ -492,6 +496,8 @@ class PagesPanel(QWidget):
             self.owner_filter.setCurrentIndex(2 if owner_name() else 1)
         self.owner_filter.currentIndexChanged.connect(lambda _i: self._on_owner_filter())
         self.owner_filter.setVisible(self.rules and self.scope is None)
+        # 行业通识只按问题检索，「用在哪」对它没有意义（2026-10-26）
+        self.feature_filter.setVisible(not self.industry)
         new = QPushButton("新增一条" if self.rules else "新增一页")
         set_btn_role(new, "ghost")
         new.clicked.connect(self._on_new_clicked)
@@ -576,7 +582,7 @@ class PagesPanel(QWidget):
         # 「冲突」= AI 按意思查出来的（只在「AI 规矩」页签）
         from bll.knowledge.listing import columns
 
-        heads = (["哪一组"] if self.scope is not None else []) + columns(self.rules)
+        heads = (["哪一组"] if self.scope is not None else []) + columns(self.rules, industry=self.industry)
         self.table = QTableWidget(0, len(heads))
         self.table.setHorizontalHeaderLabels(heads)
         self.table.verticalHeader().setVisible(False)
@@ -662,7 +668,8 @@ class PagesPanel(QWidget):
         e.addWidget(self.keys_box)
         # 小窗（2026-10-12）：适用、归属不摆——给自己新加的一条就是转格式的、归我自己（`_scope_defaults` /
         # `_default_owner`）；控件留着装着值，改自己已有的一条时照原值存
-        self.keys_box.setVisible(self.scope is None)
+        # 行业通识（2026-10-26）：适用 / 阶段 / 类型 / 级别 / 归属都由 `model.tag_industry` 定死，不摆
+        self.keys_box.setVisible(self.scope is None and not self.industry)
         #: 「版式」那一排勾选框（2026-10-21）单独一行：知识库两个页签与格式页小窗都摆（小窗里缺省勾的是这一条转换的那一种）
         self.layout_row = QWidget()
         lr = QHBoxLayout(self.layout_row)
@@ -670,6 +677,7 @@ class PagesPanel(QWidget):
         lr.addWidget(QLabel("版式"))
         lr.addWidget(self.layout_combo, 1)
         e.addWidget(self.layout_row)
+        self.layout_row.setVisible(not self.industry)
         self.customer = QLineEdit()
         # 打几个字下面就列出名字里带着这几个字的客户（2026-10-26 用户：「假如要把文件绑定客户，需要有写入部分名称后
         # 直接下面出现一列相关客户名字可选」）。同眼睛新建订单文件夹那一格：名册是 `customer_overview.customer_choices`，
@@ -680,13 +688,17 @@ class PagesPanel(QWidget):
         completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         self.customer.setCompleter(completer)
         self.terms = QLineEdit()
-        if not self.rules:
+        if not self.rules and not self.industry:
             row3 = QHBoxLayout()
             row3.addWidget(QLabel("客户"))
             row3.addWidget(self.customer, 1)
             row3.addWidget(QLabel("命中词"))
             row3.addWidget(self.terms, 1)
             e.addLayout(row3)
+        elif self.industry:
+            for w in (self.customer, self.terms):
+                w.setParent(edit)
+                w.setVisible(False)
         else:
             for w in (self.stage, self.priority, self.customer, self.terms):
                 w.setParent(edit)
@@ -910,6 +922,7 @@ class PagesPanel(QWidget):
         「关掉选中」做的正是这件事。"""
         if self.rules:
             return
+        self._section_menu(menu, rows)
         mine = [r for r in rows if self._shipped_edit(r)]
         if not mine:
             return
@@ -921,11 +934,42 @@ class PagesPanel(QWidget):
         act = menu.addAction("连随程序发的一起关", lambda: self.hide_selected(with_shipped=True))
         act.setEnabled(can)
 
+    def _section_menu(self, menu, rows: list) -> None:
+        """右键：公司知识里的参考资料「放进行业通识」，行业通识里的「放回公司知识」（2026-10-26）。只给库里的、公司共享的
+        参考资料（别的类型挪过去就成了只按问题检索、再也不整页带，那是另一件事）。"""
+        from bll.knowledge.model import REFERENCE
+
+        ids = {r.get("id") for r in rows if r.get("id") is not None}
+        pick = [p.db_id for p in self.rows if p.db_id in ids and p.kind == REFERENCE and not p.owner]
+        if not pick:
+            return
+        menu.addSeparator()
+        act = menu.addAction("放回公司知识" if self.industry else "放进行业通识",
+                             lambda: self.move_section(pick))
+        act.setEnabled(self._can_edit())
+
+    def move_section(self, ids: list[int]) -> str:
+        """把这几页挪到另一拨（`store.set_industry`）。返回中文一句话，也写在这一页下面。"""
+        from bll.knowledge import store
+
+        conn = self._host._open_db(self.hint)                     # noqa: SLF001
+        if conn is None:
+            return self.hint.text()
+        try:
+            said = [store.set_industry(conn, list(ids), not self.industry, updated_by=who_label()),
+                    self._snapshot_said(conn)]
+        finally:
+            conn.close()
+        self.refresh()
+        text = " ".join(x for x in said if x)
+        self.hint.setText(text)
+        return text
+
     def _mine(self, page) -> bool:
         """这一条属于这个页签吗（`bll/knowledge/listing.belongs`）。"""
         from bll.knowledge.listing import belongs
 
-        return belongs(page, self.rules)
+        return belongs(page, self.rules, industry=self.industry)
 
     @staticmethod
     def _feature_hit(page, feature: str) -> bool:
@@ -962,7 +1006,8 @@ class PagesPanel(QWidget):
         shipped = [p for p in shipped if not is_hard_rule(p)]
         from bll.knowledge import listing
 
-        rows = listing.filter_file_rows(shipped, rules=self.rules, status=status, feature=feature, keyword=keyword)
+        rows = listing.filter_file_rows(shipped, rules=self.rules, status=status, feature=feature, keyword=keyword,
+                                        industry=self.industry)
         why = ""
         conflict_input = None
         scope = self.scope is not None
@@ -988,12 +1033,15 @@ class PagesPanel(QWidget):
                     # 小窗一打开先把本机快照刷成库里现在的样子：转格式只读快照，列出来的「已确认」才是下一次真会带的
                     scope_said = self._snapshot_said(conn)
                     self._snapshot_synced = True
-                if not self.rules:
+                if not self.rules and not self.industry:
                     self._load_customer_names(conn)
             finally:
                 conn.close()
             if feature:
                 got = [p for p in got if self._feature_hit(p, feature)]
+            if not self.rules:
+                # 公司知识与行业通识是同一张表里的两拨（2026-10-26）：各列各的
+                got = [p for p in got if self._mine(p)]
             db_rows = got
             # 库里已确认 / 已关掉的条目按 (owner, slug) 盖掉同名的文件里的——显示上也一样（装配时就是这样合的）。
             # **待确认的不盖**（2026-10-04）：它还没生效，文件里那一条一直在生效；藏掉它，审核的人就看不到
@@ -1013,7 +1061,7 @@ class PagesPanel(QWidget):
             # 每一格摆什么在 `bll/knowledge/listing.row_values`（网页版同一份）
             inbox = is_inbox_rule(p)
             values = listing.row_values(p, self.rules, conflict=self._conflict_cell(p) if self.rules else "",
-                                        sentence=self._inbox_sentence(p) if inbox else None)
+                                        sentence=self._inbox_sentence(p) if inbox else None, industry=self.industry)
             if self.scope is not None:
                 values.insert(0, self._group_said(self.lines[i]) if i < len(self.lines) else "")
             for c, value in enumerate(values):
@@ -1034,7 +1082,8 @@ class PagesPanel(QWidget):
             if scope:
                 said.append("没有我自己的规则。" if self._owner_tab() == "mine" else "没有公司共享的规则。")
             else:
-                said.append(_pages_empty_fact(keyword, STATUS_ZH.get(status, status), rules=self.rules))
+                said.append(_pages_empty_fact(keyword, STATUS_ZH.get(status, status), rules=self.rules,
+                                              industry=self.industry))
         self.state_said = _say_state(self.hint, " ".join(said), self.state_said)
         self.refreshed.emit()
 
@@ -1972,11 +2021,13 @@ class PagesPanel(QWidget):
             if conn is None:
                 return self.hint.text()
             try:
-                outs = doc_digest.import_all(conn, items, updated_by=who_label(), viewer=owner_name())
+                outs = doc_digest.import_all(conn, items, updated_by=who_label(), viewer=owner_name(),
+                                             industry=True if self.industry else None)
             finally:
                 conn.close()
             return self._import_done(outs)
-        worker = _DropImportWorker(items, who=who_label(), viewer=owner_name(), parent=self)
+        worker = _DropImportWorker(items, who=who_label(), viewer=owner_name(),
+                                   industry=True if self.industry else None, parent=self)
         worker.progress.connect(self._import_progress)
         worker.done.connect(self._import_done)
         worker.finished.connect(lambda w=worker: self._forget_worker(w))
@@ -2228,6 +2279,11 @@ class PagesPanel(QWidget):
                     doc_kind=row.doc_kind if row is not None else "",
                     source_ref=row.source_ref if row is not None else "",
                     heading_path=row.heading_path if row is not None else "")
+        if self.industry:
+            # 行业通识（2026-10-26）：参考资料、单据写行业通识、公司共享（编辑区里那几格不摆）
+            from bll.knowledge.model import tag_industry
+
+            tag_industry(page)
         if self.rules and row is not None and (row.extra or {}).get("enforce") == "program":
             # 程序执行的规则（2026-10-09）：存的时候带上怎么执行与参数——不带就成了一条发给模型的规则，
             # 正文是程序写的那一句「这一条由程序执行，不发给 AI」，模型照它什么都做不了
@@ -2689,19 +2745,40 @@ class PagesPanel(QWidget):
             self.hint.setText(OLD_RULES_SAID)
             return OLD_RULES_SAID
         pages, problems, origin = parse_export(text)
-        mine = [p for p in pages if self._mine(p)]
+        owner = "" if self.industry else str(self.owner.currentData() or "")
+        moved = 0
+        if self.industry:
+            # 导进「行业通识」页签的参考资料一律算行业通识（2026-10-26）；别的类型不收
+            from bll.knowledge.model import REFERENCE, tag_industry
+
+            for page in pages:
+                if page.kind == REFERENCE:
+                    tag_industry(page)
+            mine = [p for p in pages if self._mine(p)]
+        elif not self.rules:
+            # 导进「公司知识」的：标题开头像标准编号的参考资料顺手放进行业通识，照收、说一句（同「从文件导入」认出国标封面）
+            from bll.knowledge.model import auto_industry, is_industry, is_rule
+
+            if not owner:
+                for page in pages:
+                    auto_industry(page)
+            mine = [p for p in pages if not is_rule(p)]
+            moved = sum(1 for p in mine if is_industry(p))
+        else:
+            mine = [p for p in pages if self._mine(p)]
         other = len(pages) - len(mine)
         conn = self._host._open_db(self.hint)                     # noqa: SLF001
         if conn is None:
             return self.hint.text()
         try:
             _kept, _skipped, said = store.import_pages(
-                conn, mine, owner=str(self.owner.currentData() or ""), status="pending",
-                updated_by=who_label())
+                conn, mine, owner=owner, status="pending", updated_by=who_label())
         finally:
             conn.close()
         if origin:
             said = f"来历：{origin}。" + said
+        if moved:
+            said += f" 其中 {moved} 页是标准，放进了行业通识。"
         if other:
             # 2026-10-15：后面原先接「（到「…」页签导入）」——指路，删了（铁律 12）
             said += f" 文件里另有 {other} 条不是{self._noun}，这里没收。"
@@ -2716,21 +2793,28 @@ class PagesPanel(QWidget):
         from bll.knowledge import store
         from bll.knowledge.doc_import import from_file
 
+        from bll.knowledge.model import is_industry, tag_industry
+
         got = from_file(path)
         if not got.ok or got.page is None:
             self.hint.setText(got.note)
             return got.note
+        if self.industry:
+            tag_industry(got.page)                # 导进「行业通识」页签的一律算行业通识（2026-10-26）
+        industry = is_industry(got.page)          # 公司知识页签里认出国标封面的，`doc_import` 已经打上了标签
         conn = self._host._open_db(self.hint)                     # noqa: SLF001
         if conn is None:
             return self.hint.text()
         try:
             _kept, _skipped, said = store.import_pages(
-                conn, [got.page], owner=str(self.owner.currentData() or ""), status="pending",
+                conn, [got.page], owner="" if industry else str(self.owner.currentData() or ""), status="pending",
                 updated_by=who_label())
         finally:
             conn.close()
         # `got.warnings`（没按意思并段、没按条款切这类）2026-10-15 起不接在结果后面（铁律 12 延伸：结果一句话说完就停）
         said = got.note + said
+        if industry and not self.industry:
+            said += " 这一份是标准，放进了行业通识。"
         self.refresh()
         self.hint.setText(said)
         return said

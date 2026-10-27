@@ -1707,10 +1707,10 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                 ["ids"]),
              _memory_tools.memory_forget, False, preview=_memory_tools.preview_memory_forget),
     ToolSpec("focus_dict",
-             "打开知识库里的归一词典 / AI 规矩 / 公司知识 / 用户记忆并定位"
+             "打开知识库里的归一词典 / AI 规矩 / 公司知识 / 行业通识 / 用户记忆并定位"
              "（用户问归一词典、AI 规矩、公司知识页怎么用或想改一条时带他过去）",
              _p({"tab": {"type": "string",
-                         "description": "normalize 归一词典 / skills AI 规矩 / pages 公司知识 / memory 用户记忆"},
+                         "description": "normalize 归一词典 / skills AI 规矩 / pages 公司知识 / industry 行业通识（国标这类）/ memory 用户记忆"},
                  "keyword": {"type": "string", "description": "定位关键词，可空"}}),
              _ui_only, True, surface="ui", ui_action="focus_dict"),
 

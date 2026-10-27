@@ -169,12 +169,12 @@ def memory_delete(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
 
 def _page_detail(p) -> dict:
     """选中一行时摆的那几样（只看）：标题、正文与几个键的中文。"""
-    from bll.knowledge.model import FEATURE_ZH, KIND_ZH, SOURCE_ZH, STAGE_ZH, STATUS_ZH, layout_zh, priority_zh
+    from bll.knowledge.model import FEATURE_ZH, SOURCE_ZH, STAGE_ZH, STATUS_ZH, kind_zh, layout_zh, priority_zh
 
     return {
         "title": p.title, "body": p.body,
         "facts": [["适用", FEATURE_ZH.get(p.feature, p.feature)], ["版式", layout_zh(p.layout)],
-                  ["阶段", STAGE_ZH.get(p.stage, p.stage)], ["类型", KIND_ZH.get(p.kind, p.kind)],
+                  ["阶段", STAGE_ZH.get(p.stage, p.stage)], ["类型", kind_zh(p)],
                   ["级别", priority_zh(p) or str(p.priority)], ["状态", STATUS_ZH.get(p.status, p.status)],
                   ["客户", p.customer], ["命中词", "、".join(p.match_terms)], ["来源", SOURCE_ZH.get(p.source, p.source)],
                   ["提议人", p.updated_by if p.db_id is not None else ""]],
@@ -184,7 +184,7 @@ def _page_detail(p) -> dict:
 @router.get("/knowledge/pages")
 def pages_list(tab: str = "pages", status: str = "", keyword: str = "", feature: str = "", owner_filter: str = "",
                user: WebUser = Depends(current_user)) -> dict:
-    """「公司知识」（tab=pages）与「AI 规矩」（tab=skills）的列表：怎么筛、怎么合、每一格摆什么全在
+    """「公司知识」（tab=pages）、「行业通识」（tab=industry，2026-10-26）与「AI 规矩」（tab=skills）的列表：怎么筛、怎么合、每一格摆什么全在
     `bll/knowledge/listing.py`（电脑版面板同一份）。程序规则（随程序发的那几条）不摆，同电脑版。
     「冲突」那一列要 AI 体检（规则中心那一期），网页版这一期不摆这一列——空着的「冲突」会被读成「查过、没有」。"""
     from bll.errtext import said as said_of
@@ -194,6 +194,7 @@ def pages_list(tab: str = "pages", status: str = "", keyword: str = "", feature:
     from bll.store import db
 
     rules = tab == "skills"
+    industry = tab == "industry"
     keyword, status, feature = keyword.strip(), status.strip(), feature.strip()
     if rules:
         from bll.rules import store
@@ -201,7 +202,8 @@ def pages_list(tab: str = "pages", status: str = "", keyword: str = "", feature:
         from bll.knowledge import store
     shipped, problems = load_shipped()
     shipped = [p for p in shipped if not is_hard_rule(p)]
-    rows = listing.filter_file_rows(shipped, rules=rules, status=status, feature=feature, keyword=keyword)
+    rows = listing.filter_file_rows(shipped, rules=rules, status=status, feature=feature, keyword=keyword,
+                                    industry=industry)
     owner = current_owner_name()
     said: list[str] = []
     try:
@@ -215,6 +217,8 @@ def pages_list(tab: str = "pages", status: str = "", keyword: str = "", feature:
             conn.close()
         if feature:
             got = [p for p in got if listing.feature_hit(p, feature)]
+        if not rules:
+            got = [p for p in got if listing.belongs(p, False, industry=industry)]
         rows = listing.merge(rows, got)
         if why:
             said.append(why)
@@ -223,12 +227,13 @@ def pages_list(tab: str = "pages", status: str = "", keyword: str = "", feature:
     if problems:
         said.append("知识文件里有几条没接进去：" + "；".join(problems))
     if not rows and not said:
-        said.append(listing.empty_fact(keyword, STATUS_ZH.get(status, status), rules=rules))
-    cols = listing.columns(rules)
+        said.append(listing.empty_fact(keyword, STATUS_ZH.get(status, status), rules=rules, industry=industry))
+    cols = listing.columns(rules, industry=industry)
     drop = cols.index("冲突") if "冲突" in cols else None
     out_rows = []
     for p in rows:
-        values = listing.row_values(p, rules, sentence=listing.inbox_sentence(p) if is_inbox_rule(p) else None)
+        values = listing.row_values(p, rules, sentence=listing.inbox_sentence(p) if is_inbox_rule(p) else None,
+                                    industry=industry)
         if drop is not None:
             values = values[:drop] + values[drop + 1:]
         out_rows.append({"id": str(p.id), "values": values, **_page_detail(p)})
@@ -237,7 +242,8 @@ def pages_list(tab: str = "pages", status: str = "", keyword: str = "", feature:
         "rows": out_rows,
         "note": " ".join(s for s in said if s),
         "statuses": [{"key": k, "label": zh} for k, zh in listing.status_choices()],
-        "features": [{"key": k, "label": zh} for k, zh in listing.feature_choices(rules)],
+        # 行业通识只按问题检索，「用在哪」对它没有意义：不给这一项，网页那个筛子就不摆（同电脑版）
+        "features": [] if industry else [{"key": k, "label": zh} for k, zh in listing.feature_choices(rules)],
         "owners": [{"key": k, "label": zh} for zh, k in listing.OWNER_CHOICES] if rules else [],
         "all_status": listing.ALL_STATUS,
         "all_features": listing.ALL_FEATURES,

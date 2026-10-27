@@ -93,11 +93,11 @@ def _file_knowledge(keyword: str, status: str) -> list:
 
 
 def _page_row(p, snippet: int = 300) -> dict:
-    from bll.knowledge.model import FEATURE_ZH, KIND_ZH, SOURCE_ZH, STATUS_ZH
+    from bll.knowledge.model import FEATURE_ZH, SOURCE_ZH, STATUS_ZH, kind_zh
 
     body = p.body or ""
     return {"id": p.db_id if p.db_id is not None else p.id, "title": p.title,
-            "status": STATUS_ZH.get(p.status, p.status), "kind": KIND_ZH.get(p.kind, p.kind),
+            "status": STATUS_ZH.get(p.status, p.status), "kind": kind_zh(p),
             "feature": FEATURE_ZH.get(p.feature, p.feature), "owner": _owner_zh(p.owner),
             "source": SOURCE_ZH.get(p.source, p.source), "字数": len(body),
             "body": body[:snippet] + ("…" if len(body) > snippet else "")}

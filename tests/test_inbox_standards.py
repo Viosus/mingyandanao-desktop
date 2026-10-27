@@ -6,7 +6,7 @@
 
 锁的：按字面认哪份是标准（标成「客户加工标准」的一定是）；摘出来的条款原句要逐字在文件里；检索不到条文的记「没找到对应条文」、
 不问模型；比对结论只认五个词、国标原句要逐字在给它的条文里、说法里的数要在两边原句里；一份文件只比一次、存下来；
-页签 / 结论句 / 临时信息 / AI 工具摆的都是存着的那一份；知识库里没有国标说一句；一时没成不存。全程假模型、临时库、临时文件。
+页签 / 结论句 / 临时信息 / AI 工具摆的都是存着的那一份；行业通识里没有国标说一句（2026-10-26 起只认打了行业通识标签的）；一时没成不存。全程假模型、临时库、临时文件。
 """
 
 from __future__ import annotations
@@ -39,10 +39,12 @@ DOC = ("北京江河幕墙 玻璃技术要求\n1 范围\n本技术要求适用�
        "7 包装：木箱包装，防雨膜。\n" + "8 其他说明。" * 40)
 PAGES = [
     Page(slug="gb15763", title="GB 15763.2-2005 钢化玻璃", id="db:1", kind="reference", status="confirmed", owner="",
+         doc_kind="行业通识",
          body="### 5 要求 > 5.5 弯曲度\n钢化玻璃的弯曲度，弓形时应不超过 0.3%，波形时应不超过 0.2%。\n"
               "### 5 要求 > 5.4 尺寸偏差\n边长允许偏差 ±2.0mm（长边不大于 1000mm），对角线差不大于 3.0mm。\n"
               "### 5 要求 > 5.7 表面应力\n钢化玻璃的表面应力不应小于 90MPa。\n"),
     Page(slug="gb11944", title="GB/T 11944-2025 中空玻璃", id="db:2", kind="reference", status="confirmed", owner="",
+         doc_kind="行业通识",
          body="### 6 技术要求 > 6.3 露点\n中空玻璃的露点应不高于 -40℃。\n"),
 ]
 CLAUSES = {"clauses": [
@@ -188,7 +190,7 @@ def test_without_reference_pages_it_says_so(tmp_path, monkeypatch) -> None:
     conn, oid = _order(tmp_path)
     rep, res = _scan(conn, oid, pages=[Page(slug="plant", title="设备", body="x", id="db:9", kind="doc")])
     assert rep.read == 1 and len(fake.prompts) == 1       # 只摘、没比
-    assert not res.standards and any("没有国标参考资料" in n for n in res.notes)
+    assert not res.standards and any("行业通识里没有国标" in n for n in res.notes)
 
 
 def test_transient_failure_is_not_stored(tmp_path, monkeypatch) -> None:
