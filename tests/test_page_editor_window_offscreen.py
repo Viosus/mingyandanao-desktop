@@ -227,6 +227,87 @@ def test_jumping_here_to_look_at_one_rule_opens_the_window(page) -> None:
     assert panel.editor_window.isVisible() and panel.title.text() == "磨边写法"
 
 
+def test_the_window_never_shows_what_the_rule_writer_said(page) -> None:
+    """2026-10-26 用户：「点开ai规则的某一条之后，ai的原话会把整个小窗口占满，其实完全不需要显示原话。」
+    等审的改法只摆它和生效那一版的对比；`source_text` 库里照存、窗里一个字都不摆。"""
+    from bll.rules.model import fingerprint
+    from bll.store import db
+    from tests.rules_fixtures import insert_rule
+
+    said = "每日合同分析：订单号 JX260801001，依据：员工那份写「精磨四边。」，明言大脑转出的写「磨边：精磨。」" * 8
+    conn = db.connect()
+    try:
+        only = insert_rule(conn, "精磨四边。", feature="format", title="磨边写法", slug="edge", status="pending",
+                           source_text=said)
+        live = insert_rule(conn, "钢化：打CCC标+代码。", feature="format", title="钢化写法", slug="temper")
+        cur = conn.execute(
+            "INSERT INTO rule_versions(rule_id, version_no, enforce, type_code, params_json, title, body, feature,"
+            " layout, stage, doc_kind, priority, source_text, source_ref, fingerprint, decision, decided_by,"
+            " decided_at, created_by, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (live, 2, "model", "", "{}", "钢化写法", "钢化：正弯，打CCC标+代码。", "format", "any", "global", "",
+             2, said, "", fingerprint("钢化写法", "钢化：正弯，打CCC标+代码。"), "", "", "", "", "2026-10-26 09:00:00"))
+        conn.execute("UPDATE rules SET pending_version_id = ? WHERE id = ?", (int(cur.lastrowid), live))
+        conn.commit()
+    finally:
+        conn.close()
+    panel = page._rules                             # noqa: SLF001
+    page.apply_params({"focus": "skills", "select": only})
+    _app.processEvents()
+    assert panel.editor_window.isVisible() and panel.title.text() == "磨边写法"
+    assert "原话" not in panel.workbench.text() and "每日合同分析" not in panel.workbench.text()
+    assert panel.workbench.isHidden()
+    # 生效那一版之上的等审改法：对比照摆，原话不摆
+    row = next(i for i, p in enumerate(panel.rows)
+               if p.db_id == live and (p.extra or {}).get("entry") == "pending")
+    _click_row(panel, row)
+    text = panel.workbench.text()
+    assert "和生效那一版比" in text and "正弯" in text
+    assert "原话" not in text and "每日合同分析" not in text
+
+
+def test_the_customer_box_lists_customers_whose_name_has_what_was_typed(page) -> None:
+    """2026-10-26 用户：「假如要把文件绑定客户，需要有写入部分名称后直接下面出现一列相关客户名字可选」。
+    名字里任何一截都算（不只开头），不分大小写；选中一个就填进那一格。"""
+    from bll.store import db
+    from bll.store.customers import create_customer
+
+    conn = db.connect()
+    try:
+        for name in ("山东冠鲁建设有限公司", "冠鲁幕墙", "青岛沐鑫家居", "ALA Glass"):
+            create_customer(conn, name)
+        conn.commit()
+    finally:
+        conn.close()
+    panel = _shown_pages(page)
+    panel.new_btn.click()
+    _app.processEvents()
+    completer = panel.customer.completer()
+    assert completer is not None
+
+    def offered(typed: str) -> list[str]:
+        completer.setCompletionPrefix(typed)
+        model = completer.completionModel()
+        return sorted(model.index(i, 0).data() for i in range(model.rowCount()))
+
+    assert offered("冠鲁") == ["冠鲁幕墙", "山东冠鲁建设有限公司"]
+    assert offered("沐鑫") == ["青岛沐鑫家居"]
+    assert offered("ala") == ["ALA Glass"]
+    assert offered("没有这家") == []
+    # 在框里打字时真的弹出那一列，点中一个就填进去（离屏上 keyClicks 打中文会让进程退出，用西文名打）
+    panel.editor_window.activateWindow()
+    panel.customer.setFocus()
+    QTest.keyClicks(panel.customer, "gla")
+    _app.processEvents()
+    popup = completer.popup()
+    assert popup.isVisible() and popup.model().rowCount() == 1
+    rect = popup.visualRect(popup.model().index(0, 0))
+    QTest.mouseClick(popup.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, rect.center())
+    _app.processEvents()
+    assert panel.customer.text() == "ALA Glass"
+    # 「AI 规矩」那一页没有「客户」那一格（2026-10-08 规则弃用客户），名册也不去读
+    assert page._rules._customer_names.rowCount() == 0             # noqa: SLF001
+
+
 def test_deleting_the_row_being_edited_closes_the_window(page) -> None:
     panel = _shown_pages(page)
     panel.new_btn.click()

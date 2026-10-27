@@ -21,7 +21,8 @@
 - 冲突列换成**规则体检**（`bll/rules/audit`）：已生效对已生效、待确认对已生效、规则对程序护栏，一次问模型、按内容缓存；
   选中一条时那个框给三样——二选一、「不算冲突」（记进公司库、两边任一边改了就重开）、「重复」的那一对多一个
   「写合并稿」（程序核过数字与引号里的字才给「用合并稿」，审核的人读过点了才换）；与护栏相反的那一种不给二选一；
-- 选中一条等审的改法：编辑区下面摆写规则的人的原话、它和生效那一版的逐行对比（`workbench`，数据）；
+- 选中一条等审的改法：编辑区下面摆它和生效那一版的逐行对比（`workbench`，数据）；写规则的人的原话原先也摆在这里，
+  2026-10-26 用户「完全不需要显示原话」——每日合同分析交的那几条原话里带着整段依据，把编辑小窗整个占满，删了，库里照存；
   「历史版本」列出这一条的每一版，能回滚到生效过的那一版（要「审核确认」）；
 - 选中一条时原先还摆一句效果账（`bll/rules/usage.tally`）。
 2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——效果账那一句、「正在让 AI 体检…」「AI 体检了 N 条规则」
@@ -136,9 +137,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QThread, Qt, QTimer, Signal
+from PySide6.QtCore import QStringListModel, QThread, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox,
+    QCompleter,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -669,6 +671,14 @@ class PagesPanel(QWidget):
         lr.addWidget(self.layout_combo, 1)
         e.addWidget(self.layout_row)
         self.customer = QLineEdit()
+        # 打几个字下面就列出名字里带着这几个字的客户（2026-10-26 用户：「假如要把文件绑定客户，需要有写入部分名称后
+        # 直接下面出现一列相关客户名字可选」）。同眼睛新建订单文件夹那一格：名册是 `customer_overview.customer_choices`，
+        # 按包含、不分大小写比；名册在 `refresh` 那一趟已经开着的连接上顺手读（不另开库），只给公司知识那一页
+        self._customer_names = QStringListModel([], self)
+        completer = QCompleter(self._customer_names, self.customer)
+        completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self.customer.setCompleter(completer)
         self.terms = QLineEdit()
         if not self.rules:
             row3 = QHBoxLayout()
@@ -718,7 +728,7 @@ class PagesPanel(QWidget):
         self.history_btn.setVisible(False)
         row4.addWidget(self.history_btn)
         e.addLayout(row4)
-        # 等审的改法：写规则的人的原话、和生效那一版的逐行对比（数据，`_workbench_text`）
+        # 等审的改法：和生效那一版的逐行对比（数据，`_workbench_text`；原话 2026-10-26 起不摆）
         self.workbench = QLabel("")
         self.workbench.setObjectName("dictRuleWorkbench")
         self.workbench.setProperty("class", "infoText")
@@ -978,6 +988,8 @@ class PagesPanel(QWidget):
                     # 小窗一打开先把本机快照刷成库里现在的样子：转格式只读快照，列出来的「已确认」才是下一次真会带的
                     scope_said = self._snapshot_said(conn)
                     self._snapshot_synced = True
+                if not self.rules:
+                    self._load_customer_names(conn)
             finally:
                 conn.close()
             if feature:
@@ -2109,15 +2121,28 @@ class PagesPanel(QWidget):
         self._sync_scope_editor()
         self._retitle_editor()
 
+    def _load_customer_names(self, conn) -> None:
+        """「客户」那一格的下拉名册（数据）。读不出就留着上一次那份——下拉少几个名字不该挡住这一页刷新。"""
+        from bll.store import customer_overview
+
+        try:
+            names = customer_overview.customer_choices(conn)
+        except Exception:  # noqa: BLE001 - 名册只是帮人少打几个字
+            import logging
+
+            logging.getLogger(__name__).exception("客户名册没读成")
+            return
+        self._customer_names.setStringList(names)
+
     def _workbench_text(self, p) -> str:
-        """选中一条等审的改法时摆的数据（2026-10-09 规则中心）：写规则的人的原话、它和生效那一版的逐行对比。"""
+        """选中一条等审的改法时摆的数据（2026-10-09 规则中心）：它和生效那一版的逐行对比。
+
+        写规则的人的原话（`source_text`）**不摆**（2026-10-26 用户：「点开ai规则的某一条之后，ai的原话会把整个小窗口占满，
+        其实完全不需要显示原话」——每日合同分析交的那几条，原话里带着整段依据与样本原句）。库里照存、只留档。"""
         extra = getattr(p, "extra", None) or {}
         if not self.rules or extra.get("entry") != "pending":
             return ""
         lines: list[str] = []
-        said = str(extra.get("source_text") or "").strip()
-        if said:
-            lines.append(f"原话：{said}")
         if extra.get("live_version_id"):
             live = next((r for r in self.rows if r.id == f"rule:{p.db_id}"), None)
             if live is not None:
