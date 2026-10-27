@@ -18,6 +18,10 @@
 4. 头像菜单「检查更新」（`check_now`）不看到没到点、不看「稍后」，结果一律写底栏，那句话由 service 给
    （「已是最新版本 0.15.1。」「连不上下载服务器。」…）。
 5. 源码运行（`service.can_install()` 为假）从不提议安装，只在底栏说一句、关于页摆「最新版本」那一行。
+6. **ERP 助手扩展那一路**（2026-10-27，`bll/update/erp_extension`，`_ExtWorker`）：启动后 `EXT_FIRST_CHECK_MS` 查一次、
+   之后照 `check_hours`（只记在内存里）；本厂资料没写 ERP 地址就不发请求。签过名的新版**不问人**直接下载、核、换进数据盘的
+   `erp_extension/`（浏览器扩展自己挑没开着 ERP 页面的时候换上）；换成了、没装成写底栏，没新版、连不上不说。
+   「检查更新」两路一起查。
 
 两条线程（`_CheckWorker` / `_DownloadWorker`）都以主窗口为父：关窗时 `stop_child_threads` 请停、等停；
 线程里不碰任何控件，只发信号。`service.AUTO` 关着（测试、自检、截图）`start()` 什么都不排。
@@ -33,6 +37,8 @@ from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
 #: 首页摆出来之后多久查第一次（毫秒）
 FIRST_CHECK_MS = 30_000
+#: ERP 助手扩展那一路第一次查（毫秒）：错开电脑版那一次
+EXT_FIRST_CHECK_MS = 45_000
 #: 之后每隔多久看一眼到没到点（毫秒）；到没到点由 `state.due` 按 `check_hours` 判
 RECHECK_MS = 3_600_000
 #: 底栏进度环上的动词
@@ -85,6 +91,34 @@ class _DownloadWorker(QThread):
         self.progress.emit(int(done), int(total), str(name or ""))
 
 
+class _ExtWorker(QThread):
+    """ERP 助手扩展那一路（2026-10-27，`bll/update/erp_extension`）：查 → 有新版就下载、核、装进数据盘的文件夹。
+    不问人：包是签过名的、只换进一个文件夹，扩展自己挑没开着 ERP 页面的时候换上。不碰任何控件。"""
+
+    #: (installed / failed / none, 一句中文结果)
+    done = Signal(str, str)
+
+    def run(self) -> None:  # noqa: D401
+        from bll.update import erp_extension
+
+        try:
+            info, said = erp_extension.check()
+            if info is None:
+                self.done.emit("none", str(said or ""))
+                return
+            version, said = erp_extension.install(info, should_stop=self.isInterruptionRequested)
+        except Exception as exc:  # noqa: BLE001 - 线程里抛出去是静默的，至少留一行、给人一句话
+            print(f"[update] 更新 ERP 助手扩展出错：{exc!r}", file=sys.stderr, flush=True)
+            self.done.emit("failed", "ERP 助手扩展没更新成。")
+            return
+        if version:
+            self.done.emit("installed", str(said or ""))
+        elif said in (erp_extension.said_latest(info.version), erp_extension.client.SAID_STOPPED):
+            self.done.emit("none", str(said or ""))       # 别的电脑版进程先装好了 / 关窗时停下来了
+        else:
+            self.done.emit("failed", str(said or ""))
+
+
 class UpdateController(QObject):
     """自动更新的主人。父对象是主窗口。"""
 
@@ -105,6 +139,12 @@ class UpdateController(QObject):
         self._timer = QTimer(window)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._auto_check)
+        # ERP 助手扩展那一路：每次启动都查一次，之后照 check_hours（只记在内存里，不进 ui.yaml）
+        self._ext_worker = None
+        self._ext_last = None
+        self._ext_timer = QTimer(window)
+        self._ext_timer.setSingleShot(True)
+        self._ext_timer.timeout.connect(self._auto_ext)
 
     # ------------------------------------------------------------ 入口（壳层调）
 
@@ -118,10 +158,13 @@ class UpdateController(QObject):
         if not settings().get("enabled", True):
             return
         self._timer.start(FIRST_CHECK_MS)
+        self._ext_timer.start(EXT_FIRST_CHECK_MS)
 
     def check_now(self) -> None:
-        """头像菜单「检查更新」：不看到没到点、不看「稍后」，结果写底栏。"""
+        """头像菜单「检查更新」：不看到没到点、不看「稍后」，结果写底栏。ERP 助手扩展那一路一起查，
+        只有真换了版本或没装成才说（不然它那句「已是最新」会盖掉电脑版的结果）。"""
         self._begin_check(manual=True)
+        self._begin_ext()
 
     def downloading(self) -> bool:
         """新版本是不是正在下载（退出确认与 × 那道闸门问它）。"""
@@ -131,7 +174,8 @@ class UpdateController(QObject):
         """关窗时调：不再查；在跑的下载请它停、等到停（每一块之间看停止标志）；在跑的检查等它回来。"""
         self._stopped = True
         self._timer.stop()
-        for worker in (self._dl_worker, self._check_worker):
+        self._ext_timer.stop()
+        for worker in (self._dl_worker, self._check_worker, self._ext_worker):
             try:
                 if worker is not None and worker.isRunning():
                     worker.requestInterruption()
@@ -214,6 +258,48 @@ class UpdateController(QObject):
             state.snooze(info.version)
             return
         self._start_download(info)
+
+    # ------------------------------------------------------------ ERP 助手扩展
+
+    def _auto_ext(self) -> None:
+        import time
+
+        from bll.update import service
+        from bll.update.config import settings
+
+        if self._stopped or not service.AUTO:
+            return
+        try:
+            span = settings().get("check_hours", 24) * 3600
+            if self._ext_last is None or time.monotonic() - self._ext_last >= span:
+                self._begin_ext()
+        except Exception as exc:  # noqa: BLE001 - 定时器里抛出去是静默的，至少留一行
+            print(f"[update] 自动检查 ERP 助手扩展出错：{exc!r}", file=sys.stderr, flush=True)
+        finally:
+            if not self._stopped:
+                self._ext_timer.start(RECHECK_MS)
+
+    def _begin_ext(self) -> None:
+        import time
+
+        if self._stopped or _running(self._ext_worker):
+            return
+        self._ext_last = time.monotonic()
+        worker = _ExtWorker(self._win)                      # 以窗口为父：关窗时 stop_child_threads 等它
+        worker.done.connect(self._on_ext_done)
+        worker.finished.connect(worker.deleteLater)
+        worker.finished.connect(self._forget_ext)
+        self._ext_worker = worker
+        worker.start()
+
+    def _forget_ext(self) -> None:
+        self._ext_worker = None
+
+    def _on_ext_done(self, outcome: str, said: str) -> None:
+        if self._stopped:
+            return
+        if outcome in ("installed", "failed"):
+            self._say(said)
 
     # ------------------------------------------------------------ 下载
 
