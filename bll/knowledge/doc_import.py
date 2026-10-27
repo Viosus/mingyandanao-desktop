@@ -201,7 +201,9 @@ def _cover(first_page: str) -> _Cover:
             continue                        # 英文名
         if re.search(r"[一-鿿]", line):
             title.append(_squash_cjk(line))
-    got.title = " ".join(title).replace(":", "：")
+    # 转成 Word 的国标封面上是「第 2 部分 :钢化玻璃」：数字与汉字之间、冒号两边的空格去掉（同 PDF 那几份的「第3部分：夹层玻璃」）
+    got.title = re.sub(r"\s*：\s*", "：", " ".join(title).replace(":", "："))
+    got.title = re.sub(r"(?<=[一-鿿])\s+(?=\d)|(?<=\d)\s+(?=[一-鿿])", "", got.title)
     return got
 
 
@@ -286,6 +288,57 @@ def _clause_body(lines: list[str]) -> tuple[list[tuple[str, list[str]]], list[st
     return units, preface
 
 
+def _standard_page(got: Imported, cover: _Cover, units, preface: list[str], name: str) -> Imported:
+    """认出封面标准号、按条款切得开的一份国标 → 一页（标题「标准号 名称」、开头一句发布实施代替、条款标题行）。
+    国标 PDF 与转成 Word 的国标共用这一份（2026-10-26）。认出来的就是国标：打上行业通识。"""
+    title = f"{cover.code} {cover.title}".strip()
+    meta = [f"{title}"]
+    if cover.issued or cover.effective:
+        meta.append(f"{cover.issued} 发布，{cover.effective} 实施" if cover.issued else f"{cover.effective} 实施")
+    if cover.replaces:
+        meta.append(f"代替 {cover.replaces}")
+    body = ["；".join(meta) + "。"]
+    if preface:
+        body += ["### 前言", *preface]
+    for heading, rows in units:
+        if not rows:
+            continue
+        body += [f"### {heading}", *rows]
+    page = Page(slug=slugify(cover.code.replace("/", "-")), title=title, body="\n".join(body),
+                kind=REFERENCE_KIND, feature="any", doc_kind=REFERENCE_DOC_KIND,
+                source_ref=f"从文件导入：{name}", match_terms=())
+    tag_industry(page)              # 认出封面标准号、按条款切得开的就是国标：行业通识（2026-10-26）
+    got.page, got.ok, got.clauses = page, True, len([u for u in units if u[1]])
+    got.chars = len(page.body)
+    got.note = f"{title}：按条款切成 {got.clauses} 条，{got.chars} 字。"
+    return got
+
+
+#: 国标 PDF 转出来的 Word：条号里夹着空格（「5. 1」「6. 8.2. 1」）、小数也是（「63. 5 mm」）
+_SPACED_DOT_RE = re.compile(r"(?<=\d)\s*\.\s+(?=\d)|(?<=\d)\s+\.\s*(?=\d)")
+#: 封面上标准号后面紧接着「代替 …」写在同一行（「GB/T 15763.2—2025代替 GB 15763.2—2005」）
+_REPLACES_SAME_LINE_RE = re.compile(r"(\d{4})\s*(代替\s*\S)")
+
+
+def _word_standard(blocks, name: str) -> Imported | None:
+    """一份 Word 是不是转成 Word 的国标（2026-10-26，厂里给的 GB/T 15763.2-2025 就是这样）：封面认得出标准号、
+    按条款切得开 10 条以上，就照国标 PDF 那条路存（`_standard_page`）。认不出回 None，照 Word 那条路走。"""
+    lines: list[str] = []
+    for _style, text in blocks:
+        text = _nfkc(text).strip()
+        if not text:
+            continue
+        text = _SPACED_DOT_RE.sub(".", text)
+        lines += [x.strip() for x in _REPLACES_SAME_LINE_RE.sub(r"\1\n\2", text).split("\n") if x.strip()]
+    cover = _cover("\n".join(lines[:40]))
+    if not cover.code:
+        return None
+    units, preface = _clause_body(lines)
+    if len(units) < 10:
+        return None
+    return _standard_page(Imported(), cover, units, preface, name)
+
+
 def from_standard_pdf(path: str | Path, *, cfg: dict | None = None) -> Imported:
     """一份国标 PDF → 一页参考资料。封面认不出标准号就按普通 PDF 资料存（`import.strategy` 管那一支怎么切）。"""
     p = Path(path)
@@ -303,27 +356,7 @@ def from_standard_pdf(path: str | Path, *, cfg: dict | None = None) -> Imported:
     lines = _clean_pages(pages, cover.code)
     units, preface = _clause_body(lines) if cover.code else ([], [])
     if cover.code and len(units) >= 10:
-        title = f"{cover.code} {cover.title}".strip()
-        meta = [f"{title}"]
-        if cover.issued or cover.effective:
-            meta.append(f"{cover.issued} 发布，{cover.effective} 实施" if cover.issued else f"{cover.effective} 实施")
-        if cover.replaces:
-            meta.append(f"代替 {cover.replaces}")
-        body = ["；".join(meta) + "。"]
-        if preface:
-            body += ["### 前言", *preface]
-        for heading, rows in units:
-            if not rows:
-                continue
-            body += [f"### {heading}", *rows]
-        page = Page(slug=slugify(cover.code.replace("/", "-")), title=title, body="\n".join(body),
-                    kind=REFERENCE_KIND, feature="any", doc_kind=REFERENCE_DOC_KIND,
-                    source_ref=f"从文件导入：{p.name}", match_terms=())
-        tag_industry(page)              # 认出封面标准号、按条款切得开的就是国标：行业通识（2026-10-26）
-        got.page, got.ok, got.clauses = page, True, len([u for u in units if u[1]])
-        got.chars = len(page.body)
-        got.note = f"{title}：按条款切成 {got.clauses} 条，{got.chars} 字。"
-        return got
+        return _standard_page(got, cover, units, preface, p.name)
     # 认不出条款结构：按段落存（`retrieve.chunks_of` 没有标题行时按空行分段）
     body = "\n".join(lines)
     title = p.stem
@@ -511,6 +544,9 @@ def from_word(path: str | Path, *, title: str = "", cfg: dict | None = None) -> 
     except Exception as exc:  # noqa: BLE001
         got.note = f"这份 Word 打不开（{exc.__class__.__name__}）。"
         return got
+    std = _word_standard(blocks, p.name)
+    if std is not None:
+        return std
     title = title or _doc_title(p)
     body: list[str] = []
     path_: dict[int, str] = {}

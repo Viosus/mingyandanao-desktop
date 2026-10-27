@@ -150,6 +150,41 @@ def test_listing_splits_company_knowledge_and_industry() -> None:
     assert listing.empty_fact("", "", industry=True) == "没有行业通识的资料。"
 
 
+def test_a_standard_converted_to_word_is_cut_by_clause_and_tagged(tmp_path) -> None:
+    """厂里给的 GB/T 15763.2-2025 是 PDF 转出来的 Word：条号带空格（「5. 1」「6. 8.2. 1」）、封面标准号后面同一行接着
+    「代替 …」、名称是「第 2 部分 :钢化玻璃」。原先走 Word 那条路只按标题样式切，99 条只切出 26 节、标题是文件名。"""
+    import docx
+
+    from bll.knowledge import doc_import
+
+    doc = docx.Document()
+    for line in ("中 华 人 民 共 和 国 国 家 标 准", "GB/T 99999.2—2025代替 GB 99999.2—2005", "建筑用安全玻璃",
+                 "第 2 部分 :钢化玻璃", "Part2: Tempered glass", "2025-10-31发布        2026-08-01实施",
+                 "前    言", "本文件代替 GB 99999. 2—2005。", "1   范围", "本文件规定了钢化玻璃的要求。",
+                 "2   规范性引用文件", "下列文件中的内容构成本文件必不可少的条款。", "3   术语和定义", "本文件没有需要界定的术语。",
+                 "4   分类", "按形状分为平型和弯型。", "5   要求", "5. 1   尺寸及偏差", "边长偏差应符合表 1 的规定 。",
+                 "5.2   边部加工", "边部加工由供需双方商定 。", "5. 3   圆孔", "孔径不应小于玻璃公称厚度 。",
+                 "5.4   外观质量", "不允许有爆边 。", "5.5   平整度", "弓形弯曲度不应超过 0. 3% 。",
+                 "5. 12   表面应力", "表面应力不应小于 80 MPa。", "6   试验方法", "6. 8.2. 1   试验样品支架应符合附录 E 的规定 。"):
+        doc.add_paragraph(line)
+    path = tmp_path / "20260824150703_7710.docx"
+    doc.save(str(path))
+    got = doc_import.from_file(path)
+    page = got.page
+    assert got.ok and is_industry(page), got.note
+    assert page.title == "GB/T 99999.2-2025 建筑用安全玻璃 第2部分：钢化玻璃"
+    assert page.body.splitlines()[0].endswith("2025-10-31 发布，2026-08-01 实施；代替 GB 99999.2-2005。")
+    assert "### 5 要求 > 5.12 表面应力" in page.body and "弓形弯曲度不应超过 0.3% 。" in page.body
+    assert got.clauses >= 10
+    # 不是国标的 Word 照旧按标题样式切、不打标签
+    plain = docx.Document()
+    plain.add_heading("钢化炉操作", level=1)
+    plain.add_paragraph("温度 680℃。")
+    other = tmp_path / "本厂钢化.docx"
+    plain.save(str(other))
+    assert not is_industry(doc_import.from_file(other).page)
+
+
 # ---------------------------------------------------------------- ⑤ 挪来挪去
 
 def test_set_industry_moves_shared_reference_pages_and_keeps_their_status(conn, as_user) -> None:
