@@ -136,7 +136,17 @@ def _row_of(line) -> dict:
         "amount": getattr(line, "amount", None),                # 只取原件写着的
         #: 半径列有数 = 弯玻璃（给模型看配置时挂 `CURVED_MARK`，改写时每片许写「弯」；见 `apply_config_names`）
         "curved": radius is not None,
+        #: 料单「副框加工图编号」那一列有图号 = 这一片带副框（2026-10-26，`ai_form._ensure_frame_extras` 按它算副框米数）
+        "_frame": _frame_marked(getattr(line, "frame_drawing_no", "")),
     }
+
+
+#: 「副框加工图编号」那一列里不算图号的写法
+_NO_FRAME = {"", "-", "—", "－", "/", "／", "无", "没有", "不要", "0"}
+
+
+def _frame_marked(value) -> bool:
+    return str(value or "").strip() not in _NO_FRAME
 
 
 #: 编号下面那一行的半径（「R1500」「R=900」）

@@ -20,6 +20,11 @@
   合计金额照 Excel 的 SUM 加没取整的金额再留 2 位（`EXACT_AMOUNT`，`ai_form._totals` 用），所以合计可能比逐行印出来的
   加起来多或少一分——员工的合同就是这样（比对组西安那一单：逐行加 12369.39、合计 12369.40）。
 - 附加计费行（粘附框按米、切边按个）：给了数量和单价、没写金额 → 数量 × 单价。
+- 副框 / 附框 / 粘附框按米收、原件没写多少米（2026-10-26 用户：「虽然有了副框的明细，但是依旧算不出来有多少米」）：
+  米数 = 带副框的那几片 2 ×（高 + 宽）× 片数 ÷ 1000，留 3 位（`frame_meters`）。哪几片带副框：编号里写着副框 / 附框 /
+  粘附框的、料单「副框加工图编号」那一列有图号的；**一片都没标就按全部玻璃算**（用户拍板「按全部玻璃算」）。
+  照哈尔滨华腾那一单员工的合同对过：编号写「粘附框；BL-xx」的 8 种片算出 330.936 米，员工写 330.928 米（差 8 毫米）。
+  有一片缺高、宽或片数就不算（算出来的会少一截，比空着糟）。调用方是 `ai_form._ensure_frame_extras`。
 - 四舍五入是「五入」（同 Excel 的 ROUND），不是 Python 的银行家舍入；算的时候走 Decimal（不带二进制尾差）。
 - 只有单价、没有尺寸也没有面积的行算不出，照旧空着；价档表（「4 米以内 370 元」）对不上是哪一片，不拿它算。
 
@@ -39,9 +44,10 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from bll.numfmt import fmt_num, parse_num
 from bll.quote_core.num import q as _q
 
-#: 面积、金额各留几位（见文件头）
+#: 面积、金额、副框米数各留几位（见文件头）
 AREA_PLACES = 4
 MONEY_PLACES = 2
+METER_PLACES = 3
 
 
 def _dec(value) -> Decimal | None:
@@ -160,6 +166,22 @@ class Priced:
         if self.extra_rows:
             bits.append(f"{len(self.extra_rows)} 行附加计费的金额按数量 × 单价算的")
         return ["、".join(bits) + "（原件没写，程序算的）"] if bits else []
+
+
+def frame_meters(pieces: list[dict]) -> tuple[float | None, int]:
+    """这几片的周长合计（米）：Σ 2 ×（高 + 宽）× 片数 ÷ 1000，留 3 位。回 (米数, 缺尺寸或片数的片数)；
+    有一片缺就回 (None, 缺了几片)，一片都没有回 (None, 0)。"""
+    total = Decimal(0)
+    missing = 0
+    for it in pieces:
+        h, w, q = _dec(it.get("height_mm")), _dec(it.get("width_mm")), _dec(it.get("qty"))
+        if h is None or w is None or q is None or h <= 0 or w <= 0 or q <= 0:
+            missing += 1
+            continue
+        total += 2 * (h + w) * q
+    if missing or not pieces:
+        return None, missing
+    return _half_up(total / Decimal(1000), METER_PLACES), 0
 
 
 def fill_items(items: list[dict], extras: list[dict] | None = None, *, fix_rounded_area: bool = True,

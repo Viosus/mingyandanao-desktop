@@ -1710,6 +1710,11 @@ def _use_program_rows(out: FormResult, obj: dict, facts, *, context: str = "", p
 #: 原文里「孔 5 元一个」「门夹 10 元一个」这种单价（2026-10-20 电动门那一单的聊天记录）
 _HOLE_PRICE_RE = re.compile(r"(?:开|打|钻)?孔[^，。；,;\n]{0,4}?(\d+(?:\.\d+)?)\s*元")
 _CLAMP_PRICE_RE = re.compile(r"(?:门)?夹[^，。；,;\n]{0,4}?(\d+(?:\.\d+)?)\s*元")
+#: 副框 / 附框 / 粘附框（2026-10-26，`_ensure_frame_extras`）：编号里写着它的那几片带副框；原文里按米报的价
+_FRAME_WORD_RE = re.compile(r"粘附框|附框|副框")
+_FRAME_PRICE_RE = re.compile(r"(粘附框|附框|副框)[^\d，。；,;\n]{0,8}?(\d+(?:\.\d+)?)\s*元?\s*(?:/|每|一)\s*(?:延)?米")
+#: 按米收的单位写法（模型交回的 `unit`）；空着也算——「副框 45元/米」交回来常常只有单价
+_METER_UNITS = {"", "米", "延米", "m", "M", "延长米"}
 
 
 def _apply_drawing_features(out: FormResult, obj, content, facts=None) -> None:
@@ -1918,6 +1923,41 @@ def _ensure_feature_extras(out: FormResult, obj: dict, holes: int, clamps: int, 
     take(("夹",), "成品开夹", clamps, _CLAMP_PRICE_RE, "开夹")
 
 
+def _ensure_frame_extras(out: FormResult, items: list[dict], extras: list[dict], text: str) -> None:
+    """副框 / 附框 / 粘附框按米收、原文没写多少米：米数由程序按带副框那几片的周长算（`price_fill.frame_meters`），
+    金额照旧由 `price_fill.fill_items` 按米数 × 单价算。2026-10-26 用户：「虽然有了副框的明细，但是依旧算不出来有多少米」
+    ——那一单转出来的合同只有「副框 | 45元/米」一行，米数、金额、合计全空着。
+    - 哪几片：编号里写着副框 / 附框 / 粘附框的、料单「副框加工图编号」那一列有图号的（`_frame`）；一片都没标就按全部玻璃算
+      （用户拍板「按全部玻璃算」）；
+    - 模型没交这一行、原文里却按米报了副框的价（「副框45元/米」）：补一行，名字用原文的叫法；
+    - 原文写了多少米（模型交回了数量）的照原文，不重算；按个、按项收的不算；有一片缺尺寸就不算、说一句。"""
+    from bll.formats import price_fill
+
+    rows = [ex for ex in extras if _FRAME_WORD_RE.search(str(ex.get("name") or ""))
+            and str(ex.get("unit") or "").strip() in _METER_UNITS]
+    if not rows and not any(_FRAME_WORD_RE.search(str(ex.get("name") or "")) for ex in extras):
+        m = _FRAME_PRICE_RE.search(str(text or ""))
+        if m and items:
+            row = {"name": m.group(1), "qty": None, "unit": "米", "unit_price": _num(m.group(2)), "amount": None}
+            extras.append(row)
+            rows = [row]
+    rows = [ex for ex in rows if _num(ex.get("qty")) is None and _num(ex.get("amount")) is None]
+    if not rows:
+        return
+    marked = [it for it in items if _FRAME_WORD_RE.search(str(it.get("glass_no") or "")) or it.get("_frame")]
+    pieces = marked or items
+    meters, missing = price_fill.frame_meters(pieces)
+    who = f"标了副框的 {len(pieces)} 种玻璃" if marked else f"全部 {len(pieces)} 种玻璃"
+    if meters is None:
+        if missing:
+            out.flags.append(f"{_s(rows[0].get('name')) or '副框'}的米数没算：{who}里有 {missing} 种缺高、宽或片数。")
+        return
+    for ex in rows:
+        ex["qty"] = meters
+        ex["unit"] = str(ex.get("unit") or "").strip() or "米"
+    out.flags.append(f"{_s(rows[0].get('name')) or '副框'}共 {_fmt(meters)} 米，按{who}的周长 2×(高+宽)×片数算的。")
+
+
 def _build(out: FormResult, obj: dict, layout_key: str,
            blank_keys: list[str] | None = None, *, needs_pickup: bool = True,
            facts=None, program_rules=None, source_text: str = "", extra_asks=(),
@@ -1938,6 +1978,8 @@ def _build(out: FormResult, obj: dict, layout_key: str,
             "area_m2": _num(raw.get("area_m2")),
             "unit_price": _num(raw.get("unit_price")),
             "amount": _num(raw.get("amount")),
+            # 料单「副框加工图编号」那一列有图号 = 这一片带副框（程序从 Excel 读的才有，`sheet_facts._row_of`）；不印
+            "_frame": bool(raw.get("_frame")),
         })
     # 配置里只有一个数字逐行加一的那几行是表格拖出来的（2026-10-19 比对组组5，用户拍板 13A）：按第一行统一并说出来。
     # 程序读的逐片在 `sheet_facts._take_rows` 里已经统一过，再跑一遍什么都不改
@@ -2035,6 +2077,8 @@ def _build(out: FormResult, obj: dict, layout_key: str,
     from bll.formats import price_fill
 
     by_program = facts is not None and getattr(facts, "has_rows", False)
+    # 副框按米收、原文没写多少米：米数按周长算（2026-10-26），金额接着由 `fill_items` 按米数 × 单价算
+    _ensure_frame_extras(out, items, extras, source_text)
     priced = (price_fill.fill_items(items, extras, fix_rounded_area=not by_program,
                                     min_area=_contract_min_area(layout_key))
               if layout_key not in _PRICED_BY_SHEET else price_fill.Priced())
