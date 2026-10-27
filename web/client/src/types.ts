@@ -42,6 +42,20 @@ export interface Shell {
   open_targets: Record<string, [string, Record<string, unknown>]>
   quick_actions: { key: string; title: string; icon: string; page: string }[]
   knowledge_segments: { key: string; label: string }[]
+  progress: ProgressTemplates
+}
+
+/** 底栏那枚环旁边那一句的样子（服务端交，电脑版 bll/widgets/progress_text 同一份） */
+export interface ProgressTemplates {
+  line: string
+  line_no_name: string
+  line_unknown: string
+  line_unknown_no_name: string
+  tip: string
+  tip_unknown: string
+  verb_upload: string
+  verb_work: string
+  label_max: number
 }
 
 export interface Choice<T> {

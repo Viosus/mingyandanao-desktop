@@ -43,14 +43,15 @@ from typing import Callable
 from PySide6.QtCore import QObject, Qt
 from PySide6.QtGui import QGuiApplication, QImage, QKeySequence, QPixmap, QShortcut
 
+from bll.widgets import pasted as _pasted
 from ui.widgets.library_mime import library_rows
 
 __all__ = ["PasteFiles", "clipboard_files", "clipboard_image", "files_in", "has_clipboard_image",
            "image_in", "save_image"]
 
-#: 粘贴的图片落在数据盘的哪一格（`<data_root>/cache/pasted/`）、叫什么
-PASTED_DIR = ("cache", "pasted")
-PASTED_STEM = "粘贴的图片"
+#: 粘贴的图片落在数据盘的哪一格（`<data_root>/cache/pasted/`）、叫什么（bll/widgets/pasted，网页版同一份）
+PASTED_DIR = _pasted.PASTED_DIR
+PASTED_STEM = _pasted.PASTED_STEM
 
 
 def files_in(mime) -> tuple[list[dict], list[str]]:
@@ -123,7 +124,7 @@ def has_clipboard_image() -> bool:
 def save_image(image: QImage) -> tuple[str, str]:
     """把这张图存成 `<data_root>/cache/pasted/粘贴的图片_<北京时间>.png`。返回 (路径, 没存成的原因)：
     存成了原因是空串，没存成路径是空串。同一秒里粘两张的，后一张名字后面接 _2、_3。"""
-    from bll import clock, errtext
+    from bll import errtext
     from bll.config import data_path, data_root
 
     if image is None or image.isNull():
@@ -136,12 +137,7 @@ def save_image(image: QImage) -> tuple[str, str]:
         folder.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         return "", f"粘贴的图片没存下来：{errtext.said(exc).rstrip('。')}。"
-    base = f"{PASTED_STEM}_{clock.stamp()}"
-    target = folder / f"{base}.png"
-    n = 2
-    while target.exists():
-        target = folder / f"{base}_{n}.png"
-        n += 1
+    target = _pasted.free_name(folder, _pasted.pasted_base())
     if not image.save(str(target), "PNG"):
         try:
             target.unlink()

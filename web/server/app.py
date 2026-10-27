@@ -111,6 +111,9 @@ def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTra
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         store.purge()
+        from web.server import staging
+
+        staging.sweep_all(float(conf["uploads"]["keep_hours"]) * 3600)
         yield
         runner.shutdown()
 
@@ -128,9 +131,9 @@ def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTra
         return JSONResponse(status_code=500, content={"detail": said(exc)})
 
     from web.server.routers import (account, badges, brain_pages, jobs as jobs_router, knowledge, resources, shell,
-                                    todos)
+                                    todos, uploads)
 
-    for module in (account, shell, jobs_router, todos, badges, resources, knowledge, brain_pages):
+    for module in (account, shell, jobs_router, todos, badges, resources, knowledge, brain_pages, uploads):
         app.include_router(module.router, prefix="/api")
 
     if serve_frontend:

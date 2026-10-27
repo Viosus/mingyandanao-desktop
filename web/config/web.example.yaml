@@ -35,6 +35,8 @@ jobs:
 uploads:
   # 一次上传最大多少 MB（nginx 那边也要放到这么大）
   max_mb: 200
+  # 交上来却一直没人用的文件放多久（小时）再扫掉；用过、没上成云的那几份不扫（库里那一行指着它，以后补传要用）
+  keep_hours: 24
 
 frontend:
   # 前端打包产物目录；留空 = 仓库里的 web/client/dist

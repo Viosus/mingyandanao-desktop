@@ -1,0 +1,186 @@
+"""浏览器交上来的文件先落在这个人自己的暂存目录里（2026-10-26 网页版第 2 期）。
+
+电脑版是「从电脑上选 / 拖进来 / 粘贴」拿到一条本机路径，再交给 bll（`importer.import_paths`、`import_file`、
+`excel.session` 这几处吃的都是路径）。网页上那条路径不在服务器上，所以分两步：
+
+1. `POST api/uploads?name=…`：请求体就是那份文件，流式落进 `<data_root>/web/users/<人>/staged/<号>/<原名>`，
+   回一个号（`token`）。**名字照原名**（只换掉路径分隔符与几个不安全的字）——导入按文件名认单据类型、
+   登记档案的文件名也是它；粘贴的图片照电脑版起名「粘贴的图片_<北京时间>.png」（`bll/widgets/pasted`）。
+2. 真干活的接口收几个号，`take` 换回服务器上的路径（只认这个人自己的号、号的样子不对一律拒）。
+
+暂存目录里的东西什么时候删：
+- 用完了、而且那一行已经上了云（`files.oss_key` 有值）的，导入接口自己删（`drop_if_on_cloud`）——云端为真；
+- **没上成云的留着**：那一行的 `src_path` 就指着它，`blobs.materialize` 以后会拿它补传（同电脑版「上云失败不拦入库」）；
+  用过的目录里放一个 `.used` 记号，扫的时候不碰；
+- 交上来却一直没人用的，过 `uploads.keep_hours` 小时扫掉（每次收文件时顺手扫这个人的，进程启动扫一遍全部）。
+"""
+
+from __future__ import annotations
+
+import re
+import secrets
+import shutil
+import time
+from pathlib import Path
+from typing import Iterable
+
+from fastapi import HTTPException, Request
+
+#: 号的样子（24 位小写十六进制）
+TOKEN_RE = re.compile(r"^[0-9a-f]{24}$")
+#: 用过的记号
+USED_MARK = ".used"
+#: 文件名里换成 _ 的字（路径分隔符、Windows 不认的几个、控制字符）
+_BAD = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f]')
+#: 文件名最多多长（不算后缀）
+_STEM_MAX = 120
+
+NO_FILE = "那份文件已经不在服务器上了，再放一次。"
+TOO_LARGE = "这份文件超过 {mb} MB，没有收下。"
+EMPTY = "这份文件是空的，没有收下。"
+
+
+def safe_name(name: str) -> str:
+    """原名去掉路径与不安全的字；空了叫「未命名」。后缀照留（导入按内容判档，后缀只是参考）。"""
+    raw = str(name or "").replace("\\", "/").split("/")[-1]
+    raw = _BAD.sub("_", raw).strip().lstrip(".")
+    if not raw:
+        return "未命名"
+    stem, dot, ext = raw.rpartition(".")
+    if not dot:
+        stem, ext = raw, ""
+    stem = stem[:_STEM_MAX] or "未命名"
+    ext = ext[:16]
+    return f"{stem}.{ext}" if ext else stem
+
+
+def root_for(user) -> Path:
+    from bll.context import user_dir
+
+    return user_dir("staged", ctx=user.ctx)
+
+
+def _token_dir(user, token: str) -> Path:
+    if not TOKEN_RE.match(str(token or "")):
+        raise HTTPException(status_code=400, detail=NO_FILE)
+    return root_for(user) / token
+
+
+def sweep(folder: Path, keep_s: float) -> int:
+    """扫掉 `folder` 底下没用过、放了超过 `keep_s` 秒的号目录。回扫掉几个。"""
+    removed = 0
+    cutoff = time.time() - float(keep_s)
+    try:
+        entries = list(Path(folder).iterdir())
+    except OSError:
+        return 0
+    for d in entries:
+        if not d.is_dir() or not TOKEN_RE.match(d.name) or (d / USED_MARK).exists():
+            continue
+        try:
+            if d.stat().st_mtime >= cutoff:
+                continue
+        except OSError:
+            continue
+        shutil.rmtree(d, ignore_errors=True)
+        removed += 1
+    return removed
+
+
+def sweep_all(keep_s: float) -> int:
+    """进程启动时扫一遍所有人的暂存目录。"""
+    from bll.config import data_path
+    from bll.context import USERS_DIR
+
+    total = 0
+    users = Path(data_path(*USERS_DIR))
+    try:
+        people = list(users.iterdir())
+    except OSError:
+        return 0
+    for person in people:
+        if person.is_dir():
+            total += sweep(person / "staged", keep_s)
+    return total
+
+
+async def receive(request: Request, user, *, name: str = "", pasted: bool = False,
+                  max_bytes: int, keep_s: float) -> dict:
+    """把请求体流式落进一个新号目录。回 {token, name, size}。超限 / 空文件不收、目录删掉。"""
+    from starlette.concurrency import run_in_threadpool
+
+    from bll.widgets import pasted as pasted_names
+
+    root = root_for(user)
+    await run_in_threadpool(root.mkdir, parents=True, exist_ok=True)
+    await run_in_threadpool(sweep, root, keep_s)
+    token = secrets.token_hex(12)
+    folder = root / token
+    await run_in_threadpool(folder.mkdir)
+    if pasted:
+        target = pasted_names.free_name(folder, pasted_names.pasted_base(), Path(safe_name(name)).suffix or ".png")
+    else:
+        target = folder / safe_name(name)
+    total = 0
+    try:
+        with open(target, "wb") as fh:
+            async for chunk in request.stream():
+                total += len(chunk)
+                if total > max_bytes:
+                    break
+                fh.write(chunk)
+        if total > max_bytes:
+            raise HTTPException(status_code=400, detail=TOO_LARGE.format(mb=max_bytes // (1024 * 1024)))
+        if total == 0:
+            raise HTTPException(status_code=400, detail=EMPTY)
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    return {"token": token, "name": target.name, "size": total}
+
+
+def take(user, tokens: Iterable[str]) -> list[Path]:
+    """几个号换回服务器上的路径（按给的先后）。哪一个不在了就整批拒（少一份而没人发现是最凶的那种）。"""
+    out: list[Path] = []
+    for token in tokens or []:
+        folder = _token_dir(user, token)
+        files = [p for p in folder.iterdir() if p.is_file() and p.name != USED_MARK] if folder.is_dir() else []
+        if len(files) != 1:
+            raise HTTPException(status_code=400, detail=NO_FILE)
+        out.append(files[0])
+    if not out:
+        raise HTTPException(status_code=400, detail=NO_FILE)
+    return out
+
+
+def mark_used(path: Path) -> None:
+    """这一份进了库：扫的时候别碰它（没上成云时它是唯一的那一份）。"""
+    try:
+        (Path(path).parent / USED_MARK).touch()
+    except OSError:
+        pass
+
+
+def drop(user, token: str) -> None:
+    """人在框里拿掉了一份还没用的：删掉那个号目录（用过的不删）。"""
+    folder = _token_dir(user, token)
+    if folder.is_dir() and not (folder / USED_MARK).exists():
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def drop_if_on_cloud(conn, path: Path, file_id) -> bool:
+    """这份已经登记成 `file_id` 且那一行上了云：删掉暂存的这一份（云端为真）。没上云的留着、打用过的记号。"""
+    try:
+        fid = int(file_id)
+    except (TypeError, ValueError):
+        mark_used(path)
+        return False
+    row = conn.execute("SELECT oss_key FROM files WHERE id = ?", (fid,)).fetchone()
+    key = ""
+    if row is not None:
+        key = str((row["oss_key"] if hasattr(row, "keys") else row[0]) or "").strip()
+    if not key:
+        mark_used(path)
+        return False
+    shutil.rmtree(Path(path).parent, ignore_errors=True)
+    return True

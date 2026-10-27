@@ -20,6 +20,11 @@ export function setCsrf(token: string): void {
   csrfToken = token || ''
 }
 
+/** 会话里那一份校验（自己发请求的地方要带上它：上传文件用的 XMLHttpRequest） */
+export function csrf(): string {
+  return csrfToken
+}
+
 export function setUnauthorizedHandler(fn: () => void): void {
   onUnauthorized = fn
 }

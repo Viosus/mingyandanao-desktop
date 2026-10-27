@@ -41,6 +41,7 @@ def shell(request: Request, user: WebUser = Depends(current_user)) -> dict:
     from activity.home_actions import registry
     from bll import company
     from bll.erp_web import check_url, configured_url
+    from bll.widgets import progress_text
     from bll.version import AI_NAME, APP_NAME, DISPLAY_VERSION, VENDOR_NAME, VERSION
 
     prof = company.profile()
@@ -71,6 +72,8 @@ def shell(request: Request, user: WebUser = Depends(current_user)) -> dict:
                           for a in registry(KNOWN_PAGES)],
         # 「打开某页」实际落到哪一页（关于 → 设置的「关于」一组、知识库 → dict），同电脑版 `ui_actions.open_page_target`
         "open_targets": {k: list(open_page_target(k)) for k in KNOWN_PAGES},
+        # 底栏那枚环旁边那一句的样子（电脑版 bll/widgets/progress_text 同一份，浏览器照它填空）
+        "progress": dict(progress_text.TEMPLATES),
     }
 
 

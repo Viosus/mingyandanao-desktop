@@ -18,7 +18,7 @@ DEFAULTS: dict = {
     "auth": {"base_url": "", "timeout_s": 8, "refresh_minutes": 60,
              "login_window_s": 300, "login_max_attempts": 10},
     "jobs": {"heavy_workers": 2, "light_workers": 4, "keep_finished_minutes": 120, "heartbeat_s": 15},
-    "uploads": {"max_mb": 200},
+    "uploads": {"max_mb": 200, "keep_hours": 24},
     "frontend": {"dist": ""},
 }
 
@@ -35,6 +35,7 @@ _RANGES = {
     ("jobs", "keep_finished_minutes"): (5, 24 * 60),
     ("jobs", "heartbeat_s"): (5, 60),
     ("uploads", "max_mb"): (1, 1024),
+    ("uploads", "keep_hours"): (1, 24 * 30),
 }
 
 #: 外观：字号四档（与电脑版设置页 `activity/settings_activity._FONT_SCALES` 一样，`tests/test_web_server.py` 钉着）

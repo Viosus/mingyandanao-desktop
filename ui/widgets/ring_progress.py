@@ -23,6 +23,7 @@ from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
+from bll.widgets import progress_text
 from bll.widgets.theme import tokens
 from ui.widgets.tips import data_tip
 
@@ -32,11 +33,10 @@ _STEP_DEG = 12
 _PEN_RATIO = 0.14
 #: 不定进度那一档画多长的弧（度）
 _SWEEP_DEG = 270
-_MB = 1024.0 * 1024.0
 
 
 def _mb(n: int) -> str:
-    return f"{max(0, int(n)) / _MB:.1f}"
+    return progress_text.mb(n)
 
 
 class RingProgress(QWidget):
@@ -105,10 +105,8 @@ class RingProgress(QWidget):
     def tooltip_text(self) -> str:
         """「正在上传 料单.xls（3.0 / 8.0 MB）」；不定进度时没有括号那一段。纯文字。
         动词跟任务走（取回云端文件时是「正在取回文件」）。"""
-        head = f"{getattr(self, '_verb', '') or '正在上传'} {self._label}".rstrip()
-        if self._indeterminate or self._total <= 0:
-            return head
-        return f"{head}（{_mb(self._done)} / {_mb(self._total)} MB）"
+        total = -1 if self._indeterminate else self._total
+        return progress_text.ring_tip(self._done, total, self._label, getattr(self, "_verb", ""))
 
     @property
     def fraction(self) -> float:

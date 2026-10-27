@@ -38,13 +38,14 @@ from __future__ import annotations
 from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QWidget
 
+from bll.widgets import progress_text
 from bll.widgets.theme import T
 from ui.styles.loader import refresh_style
 from ui.widgets.ring_progress import RingProgress
 from ui.widgets.tips import data_tip
 
-#: 底栏上文件名最多露几个字，再长从中间省略（全名在 tooltip 里）
-_LABEL_MAX = 18
+#: 底栏上文件名最多露几个字，再长从中间省略（全名在 tooltip 里）；那一句的写法在 bll/widgets/progress_text（网页版同一份）
+_LABEL_MAX = progress_text.LABEL_MAX
 
 #: 「没有可返回的上一页」这类一句话在条上停多久（毫秒）
 _NOTICE_MS = 4000
@@ -141,9 +142,7 @@ class FooterBar(QFrame):
         `verb` 是这一趟在干什么（`UploadTask.progress` 第四格）：取回云端文件时不许写「正在上传」。"""
         if total < 0:
             self._ring.set_indeterminate(label)
-            name = _shorten(str(label or ""))
-            verb = str(verb or "正在处理")
-            self._ring_text.setText(f"{verb} {name}" if name else verb)
+            self._ring_text.setText(progress_text.ring_line(0, -1, str(label or ""), verb))
             data_tip(self._ring_text, self._ring.tooltip_text())
             self._ring_text.show()
             return
@@ -153,10 +152,7 @@ class FooterBar(QFrame):
             data_tip(self._ring_text, "")
             self._ring_text.hide()
             return
-        pct = int(round(self._ring.fraction * 100))
-        name = _shorten(str(label or ""))
-        verb = str(verb or "正在上传")
-        self._ring_text.setText(f"{verb} {name}　{pct}%" if name else f"{verb}　{pct}%")
+        self._ring_text.setText(progress_text.ring_line(done, total, str(label or ""), verb))
         # 全名与字节数（条上的文件名从中间省略了）：数据
         data_tip(self._ring_text, self._ring.tooltip_text())
         self._ring_text.show()
@@ -225,9 +221,5 @@ class FooterBar(QFrame):
 
 
 def _shorten(name: str) -> str:
-    """文件名太长从中间省略；全名在 tooltip 里，条上那句不许把整条底栏撑爆。"""
-    if len(name) <= _LABEL_MAX:
-        return name
-    head = _LABEL_MAX // 2
-    tail = _LABEL_MAX - head - 1
-    return name[:head] + "…" + name[-tail:]
+    """文件名太长从中间省略；全名在 tooltip 里，条上那句不许把整条底栏撑爆（判据在 bll/widgets/progress_text）。"""
+    return progress_text.shorten(name)
