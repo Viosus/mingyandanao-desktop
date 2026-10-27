@@ -142,6 +142,8 @@ export const zh = {
     pen: '画笔',
     penWidth: '粗细',
     clearMarks: '清除',
+    // Excel 编辑页（第 2 期）：别的键名由服务端照电脑版给（bll/excel/page_text）
+    sheet: '工作表',
   },
   ph: {
     username: '账号',
@@ -193,6 +195,12 @@ export const zh = {
     importStarted: (n: number) => `已开始导入 ${n} 份文件。`,
     finalStarted: (n: number) => `正在放入已制合同 ${n} 份。`,
     listGate: (why: string) => `列不出订单：打不开数据库——${why}`,
+    // Excel 编辑页（第 2 期）：后台任务在跑时那一句（中性进度）；做完的那一句由服务端照电脑版给
+    excelOpening: '正在打开表格……',
+    excelImporting: '正在登记……',
+    excelReading: (s: string) => `正在读「${s}」……`,
+    excelSaving: '正在保存……',
+    excelConverting: '正在转成 xlsx……',
   },
 }
 

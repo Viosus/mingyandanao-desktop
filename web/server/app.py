@@ -130,16 +130,13 @@ def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTra
         _LOG.exception("网页版接口出错")
         return JSONResponse(status_code=500, content={"detail": said(exc)})
 
-    from web.server.routers import (account, badges, brain_pages, customer_profiles, jobs as jobs_router, knowledge,
-                                    resources, shell, todos, uploads)
+    from web.server.routers import (account, badges, brain_pages, customer_profiles, excel as excel_router,
+                                    jobs as jobs_router, knowledge, preview, resources, resources_write, shell, todos,
+                                    uploads)
 
     for module in (account, shell, jobs_router, todos, badges, resources, knowledge, brain_pages, uploads,
-                   customer_profiles):
+                   customer_profiles, resources_write, preview, excel_router):
         app.include_router(module.router, prefix="/api")
-    from web.server.routers import preview, resources_write
-
-    app.include_router(resources_write.router, prefix="/api")
-    app.include_router(preview.router, prefix="/api")
 
     if serve_frontend:
         dist = Path(conf["frontend"]["dist"]) if conf["frontend"]["dist"] else DIST_DEFAULT

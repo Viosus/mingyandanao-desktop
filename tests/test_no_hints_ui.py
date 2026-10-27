@@ -506,6 +506,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/dwg/bubbles.py",
     # 2026-10-21 合同草稿「没转成：原因」摆在收件箱页签上；依据表的「说明」页给人看；收件箱跳原件那一层（复核：原先没登记）
     "bll/formats/contract_draft.py", "bll/ai/evidence_table.py", "bll/inbox/source_locate.py",
+    # 2026-10-26 网页版第 2 期：Excel 编辑页的结果句与确认框的字挪进 bll（电脑版与网页版共用）
+    "bll/excel/page_text.py", "bll/excel/library.py",
 )
 
 

@@ -32,6 +32,9 @@ Office/WPS 才验得了，留作后续）。
 两扇确认框只留问题。
 小件：公式格悬停给 Excel 存过的缓存值；Ctrl+V 从当前格粘贴（按制表符 / 换行拆、越界截断）；
 资源页拖来的 Excel 卡片（`on_library_files_dropped`）按编号后台取回再打开。
+2026-10-26 网页版第 2 期：这一页的字（键名、结果句、两扇确认框）、列标与格子地址、列宽行高换算、粘贴怎么拆、
+跳到某一行的判据、「转成 xlsx」登记那一步挪进 `bll/excel/page_text.py` 与 `bll/excel/library.py`，网页版
+（`web/server/excel_work.py`）说同一句话；这里转调，字一个没改。
 """
 
 from __future__ import annotations
@@ -55,6 +58,7 @@ from PySide6.QtWidgets import (
 
 from activity._base import PageActivity
 from bll import errtext
+from bll.excel import page_text as pt
 from ui.styles.loader import (
     mark_table,
     set_btn_role,
@@ -65,17 +69,11 @@ from ui.widgets.tips import item_data_tip
 
 #: 格子数据里放缩略图的角色号（`tips.TIP_KIND_ROLE` 在 0x0100 + 0x0E12，这里离它远一点）
 _IMG_ROLE = Qt.ItemDataRole.UserRole + 41
-#: 有图的行至少撑这么高（像素），不然缩略只剩一道线
-_IMG_ROW_MIN_PX = 72
+#: 有图的行至少撑这么高（像素），不然缩略只剩一道线（2026-10-26 起数在 `bll/excel/page_text`，网页版同一个）
+_IMG_ROW_MIN_PX = pt.IMAGE_ROW_MIN_PX
 
-
-def _col_letter(index: int) -> str:
-    """1 → A, 27 → AA（Excel 习惯的列标）。"""
-    out = ""
-    while index > 0:
-        index, rem = divmod(index - 1, 26)
-        out = chr(ord("A") + rem) + out
-    return out
+#: 1 → A, 27 → AA（2026-10-26 挪进 `bll/excel/page_text.col_letter`：网页版说同样的列标、同样的格子地址）
+_col_letter = pt.col_letter
 
 
 _ALIGN = {"left": Qt.AlignmentFlag.AlignLeft, "center": Qt.AlignmentFlag.AlignHCenter,
@@ -121,7 +119,7 @@ class _ImageDelegate(QStyledItemDelegate):
 
 class ExcelActivity(PageDragFeedback, PageActivity):
     page_key = "excel"
-    page_title = "Excel 编辑"
+    page_title = pt.PAGE_TITLE
 
     #: 测试时置 False：「有未保存的改动」「保存会丢东西」那两问只建不 exec、按「取消」算（不丢改动、不写文件）——
     #: 离屏跑模态会卡住，而没人按下确认就不该把改动丢掉（同知识库页的删除确认）；图片预览窗同样只建不 exec
@@ -154,29 +152,29 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         title.setProperty("class", "pageTitle")
         head.addWidget(title)
         head.addStretch()
-        open_btn = QPushButton("打开表格文件")
+        open_btn = QPushButton(pt.OPEN_NAME)
         set_btn_role(open_btn, "primary")
         open_btn.clicked.connect(self._pick_file)
         head.addWidget(open_btn)
         # 2026-09-07 用户反馈「excel 无法用电脑内程序打开」：此前这一页只有应用内编辑，进来就出不去
-        self._external_btn = QPushButton("用电脑程序打开")
+        self._external_btn = QPushButton(pt.EXTERNAL_NAME)
         set_btn_role(self._external_btn, "ghost")
         self._external_btn.clicked.connect(self.open_external)
         head.addWidget(self._external_btn)
         self._sheet_box = QComboBox()
         self._sheet_box.currentIndexChanged.connect(self._on_sheet_changed)
         head.addWidget(self._sheet_box)
-        self._save_btn = QPushButton("保存")
+        self._save_btn = QPushButton(pt.SAVE_NAME)
         set_btn_role(self._save_btn, "ghost")
         self._save_btn.setEnabled(False)
         self._save_btn.clicked.connect(self._save)
         head.addWidget(self._save_btn)
-        ask_btn = QPushButton("问 AI 改这份表")
+        ask_btn = QPushButton(pt.ASK_AI_NAME)
         set_btn_role(ask_btn, "muted")
         ask_btn.clicked.connect(self._ask_ai_edit)
         head.addWidget(ask_btn)
         # 2026-09-04 用户第 7 条：老 .xls 也要能编辑——转成 xlsx（登记成库里新的一份）再改，原件不动
-        self._convert_btn = QPushButton("转成 xlsx")
+        self._convert_btn = QPushButton(pt.CONVERT_NAME)
         set_btn_role(self._convert_btn, "ghost")
         self._convert_btn.clicked.connect(self._convert_to_xlsx)
         self._convert_btn.hide()
@@ -230,13 +228,13 @@ class ExcelActivity(PageDragFeedback, PageActivity):
 
         picked = [r for r in (rows or ()) if isinstance(r, dict) and r.get("id") is not None]
         if not picked:
-            said = "交过来的文件没有库里的编号，没有打开。"
+            said = pt.NO_LIBRARY_ID
             self._hint.setText(said)
             return said
         row = picked[0]
         fid = int(row["id"])
         name = str(row.get("name") or "")
-        rest = f"　一次只开一份，其余 {len(picked) - 1} 份没有开。" if len(picked) > 1 else ""
+        rest = pt.only_first(len(picked) - 1)
 
         def ready(path: str, note: str, _extra) -> str:
             self.open_path(path, fid)
@@ -246,9 +244,7 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         return fetch_then(self, {"id": fid}, ready, say=self._hint.setText, name=name)
 
     def _pick_file(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self, "打开表格文件", "",
-            "Excel 表格 (*.xlsx *.xls);;所有文件 (*)")
+        path, _ = QFileDialog.getOpenFileName(self, pt.OPEN_NAME, "", pt.PICK_FILTER)
         if path:
             self._import_then_open(path)
 
@@ -267,7 +263,7 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            said = f"打不开数据库，这份表没法登记：{errtext.said(exc)}"
+            said = pt.import_db_failed(errtext.said(exc))
             self._hint.setText(said)
             return said
         try:
@@ -283,7 +279,7 @@ class ExcelActivity(PageDragFeedback, PageActivity):
             return note
         self.open_path(local, int(result.file_id))
         cloud = str(getattr(result, "cloud_note", "") or "")
-        said = f"{result.message}{'　' + cloud if cloud else ''}　{self._hint.text()}".strip()
+        said = pt.imported(result.message, cloud, self._hint.text())
         self._hint.setText(said)
         return said
 
@@ -320,7 +316,7 @@ class ExcelActivity(PageDragFeedback, PageActivity):
                 self._sheet_box.blockSignals(False)
                 self._convert_btn.setVisible(True)
                 # 只说是什么；怎么办由露出来的那颗「转成 xlsx」自己说（2026-09-28 铁律 12）
-                self._hint.setText("这份文件名字叫 .xls，内容其实是网页表格。")
+                self._hint.setText(pt.HTML_XLS)
                 return
             self._hint.setText(said)
             return
@@ -342,8 +338,7 @@ class ExcelActivity(PageDragFeedback, PageActivity):
             self._sheet_box.blockSignals(False)
         self._load_sheet(picked, focus=focus)
         if missing:
-            self._hint.setText(
-                f"这份文件里没有叫「{want}」的分表，打开的是「{picked}」。")
+            self._hint.setText(pt.missing_sheet(want, picked))
         is_xls = Path(self._path).suffix.lower() == ".xls"
         self._convert_btn.setVisible(not self._editable and is_xls)
         if not self._editable:
@@ -354,7 +349,7 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         from bll.files_open import open_file
 
         if not self._path:
-            said = "还没打开任何表格文件。"
+            said = pt.NOTHING_OPEN
             self._hint.setText(said)
             return said
         _ok, said = open_file(self._path)
@@ -371,7 +366,7 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         from bll.excel.session import convert_xls_to_xlsx
 
         if not self._path:
-            said = "还没打开 .xls。"
+            said = pt.NO_XLS_OPEN
             self._hint.setText(said)
             return said
         old_name = Path(self._path).name
@@ -381,47 +376,30 @@ class ExcelActivity(PageDragFeedback, PageActivity):
             return conv_said
         fid, local, note = self._register_copy(out)
         self.open_path(local or str(out), fid)
-        if "网页表格" in conv_said:
-            said = conv_said
-        else:
-            said = f"已把 {old_name} 转成 {out.name}（原件没有动）。"
-        said = f"{said}　{note}".strip() if note else said
+        said = pt.converted(old_name, out.name, conv_said, note)
         self._hint.setText(said)
         return said
 
     def _register_copy(self, out: Path) -> tuple:
         """把转出来的 xlsx 登记进库（原件那一行的 order_id / 客户跟过去）。返回 (file_id, 本机路径, 一句话)。
-        连不上库 / 登记没成时 file_id 为 None、路径为空、那句话说原因。"""
+        连不上库 / 登记没成时 file_id 为 None、路径为空、那句话说原因。
+        登记那一步 2026-10-26 挪进 `bll/excel/library.register_copy`（网页版「转成 xlsx」同一份）。"""
+        from bll.excel.library import register_copy
         from bll.files_open import local_path_for
-        from bll.sources.importer import import_file
         from bll.store import db
 
         try:
             conn = db.connect()
         except OSError as exc:
-            return None, "", f"没有登记进库：{errtext.said(exc)}"
+            return None, "", pt.not_registered(errtext.said(exc))
         try:
-            order_id, customer = None, ""
-            if self._file_id is not None:
-                row = conn.execute("SELECT order_id, customer FROM files WHERE id = ?",
-                                   (int(self._file_id),)).fetchone()
-                if row is not None:
-                    order_id = row[0]
-                    customer = str(row[1] or "")
-            result = import_file(conn, out, parse=False, order_id=order_id, customer=customer)
-        except Exception as exc:  # noqa: BLE001 - 登记是旁路，转出来的文件照样能开
-            import sys
-
-            print(f"[excel] 登记转出来的 xlsx 失败 {out}: {exc!r}", file=sys.stderr, flush=True)
-            return None, "", "没有登记进库。"
+            fid, note = register_copy(conn, out, self._file_id)
         finally:
             conn.close()
-        if not result.ok or result.file_id is None:
-            return None, "", f"没有登记进库：{result.message}"
-        local, lnote = local_path_for(int(result.file_id))
-        cloud = str(getattr(result, "cloud_note", "") or "")
-        note = "登记成库里新的一份。" + (f"　{cloud}" if cloud else "")
-        return int(result.file_id), local or "", note
+        if fid is None:
+            return None, "", note
+        local, _lnote = local_path_for(int(fid))
+        return int(fid), local or "", note
 
     def _on_sheet_changed(self) -> None:
         if not self._path or self._sheet_box.currentIndex() < 0:
@@ -473,7 +451,7 @@ class ExcelActivity(PageDragFeedback, PageActivity):
                     value = row[c] if c < len(row) else ""
                     # 嵌入格的图：格子里写的 =DISPIMG() 不是给人看的，清空、不可编辑（2026-10-12）
                     is_image = (r, c) in cell_images
-                    item = QTableWidgetItem("" if (value is None or is_image) else str(value))
+                    item = QTableWidgetItem(pt.shown_value(value, is_image))
                     if not self._editable or is_image:
                         item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
                     st = styles.get((r, c))
@@ -481,19 +459,19 @@ class ExcelActivity(PageDragFeedback, PageActivity):
                         _apply_style(item, st)
                     cached = formulas.get((r, c))
                     if cached is not None and not is_image:
-                        item_data_tip(item, f"算出来的值：{cached}")
+                        item_data_tip(item, pt.formula_said(cached))
                     self._table.setItem(r, c, item)
             for r0, c0, rs, cs in merges:
                 if (rs > 1 or cs > 1) and r0 < n_rows and c0 < n_cols:
                     self._table.setSpan(r0, c0, min(rs, n_rows - r0), min(cs, n_cols - c0))
             self._table.resizeColumnsToContents()
-            # Excel 的列宽单位是「字符数」，约 7 像素一个；行高是磅，96/72 换成像素
+            # Excel 的列宽单位是「字符数」，约 7 像素一个；行高是磅，96/72 换成像素（换算在 page_text，网页版同一份）
             for c, w in col_widths.items():
                 if 0 <= c < n_cols:
-                    self._table.setColumnWidth(c, max(24, int(w * 7 + 5)))
+                    self._table.setColumnWidth(c, pt.column_px(w))
             for r, h in row_heights.items():
                 if 0 <= r < n_rows:
-                    self._table.setRowHeight(r, max(16, int(h * 96 / 72)))
+                    self._table.setRowHeight(r, pt.row_px(h))
             self._fill_images(data, n_rows, n_cols)
         finally:
             self._table.blockSignals(False)
@@ -502,10 +480,7 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         self._sync_save_btn()
         name = Path(self._path).name
         note = data.get("truncated") or ""
-        said = f"已打开 {name} 的「{sheet}」。{note}".strip()
-        n_img = int(data.get("image_count") or 0)
-        if n_img:
-            said = f"{said}　表里有 {n_img} 张图片。"
+        said = pt.opened(name, sheet, note, int(data.get("image_count") or 0))
         if focus:
             said = f"{said}　{self._focus_cell(focus, n_rows, n_cols)}".strip()
         self._hint.setText(said)
@@ -547,13 +522,13 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         data, said = sheet_image(self._path, self._sheet, ref)
         pix = QPixmap()
         if not data or not pix.loadFromData(data):
-            self._hint.setText(said or "这张图读不出来。")
+            self._hint.setText(said or pt.IMAGE_UNREADABLE)
             return
         from activity.file_fetch import dispose
         from ui.widgets.doc_viewer import DocPreviewDialog
 
-        cell = f"{_col_letter(col + 1)}{row + 1}"
-        dlg = DocPreviewDialog(self.dialog_parent(), title=f"预览：{Path(self._path).name} {self._sheet} {cell}",
+        cell = pt.cell_ref(row + 1, col + 1)
+        dlg = DocPreviewDialog(self.dialog_parent(), title=pt.preview_title(Path(self._path).name, self._sheet, cell),
                                tools=("rotate", "zoom", "pen", "close"))
         dlg.show_pixmap(pix)
         if not self._exec_dialogs:
@@ -567,23 +542,20 @@ class ExcelActivity(PageDragFeedback, PageActivity):
             dispose(dlg)
 
     def _focus_cell(self, focus: tuple, n_rows: int, n_cols: int) -> str:
-        """选中并滚到 (行, 列)（1 起）。返回一句中文说明；跳不过去就说为什么。"""
-        row_no = int(focus[0] or 0)
-        col_no = int(focus[1] or 1) if len(focus) > 1 and focus[1] else 1
-        if row_no <= 0:
-            return ""
-        if row_no > n_rows:
-            # 内置表格有显示上限（bll/excel/session.read_sheet 的 max_rows），
-            # 超了就真的没这一行可选——**不许静默把光标放在别处**（铁律 3）。
-            # 原先后面还接一句叫人去按「用电脑程序打开」的话，2026-09-28 铁律 12（结果不带下一步）删了
-            return f"这一处在第 {row_no} 行，而这里只显示了前 {n_rows} 行，跳不过去。"
-        col_no = max(1, min(col_no, n_cols))
-        self._table.setCurrentCell(row_no - 1, col_no - 1)
-        self._table.selectRow(row_no - 1)
-        item = self._table.item(row_no - 1, col_no - 1)
+        """选中并滚到 (行, 列)（1 起）。返回一句中文说明；跳不过去就说为什么。
+
+        内置表格有显示上限（bll/excel/session.read_sheet 的 max_rows），超了就真的没这一行可选——
+        **不许静默把光标放在别处**（铁律 3）。判据与那两句话在 `bll/excel/page_text.focus_target`（网页版同一份）。
+        """
+        r0, c0, said = pt.focus_target(focus, n_rows, n_cols)
+        if r0 is None:
+            return said
+        self._table.setCurrentCell(r0, c0)
+        self._table.selectRow(r0)
+        item = self._table.item(r0, c0)
         if item is not None:
             self._table.scrollToItem(item, QAbstractItemView.ScrollHint.PositionAtCenter)
-        return f"已停在第 {row_no} 行。"
+        return said
 
     # ------------------------------------------------------------ 编辑与保存
 
@@ -604,18 +576,16 @@ class ExcelActivity(PageDragFeedback, PageActivity):
     def _paste_text(self, text: str) -> str:
         """把一段制表符 / 换行分隔的文字从当前格开始写进表格（越界的截掉）。返回「已粘贴 R 行 C 列。」。"""
         if not self._path:
-            said = "还没打开表格。"
+            said = pt.NOT_OPEN
             self._hint.setText(said)
             return said
         if not self._editable:
-            said = "这份表只能看，没有粘贴。"
+            said = pt.PASTE_READONLY
             self._hint.setText(said)
             return said
-        lines = str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
-        while lines and lines[-1] == "":
-            lines.pop()
+        lines = pt.paste_rows(text)
         if not lines:
-            said = "剪贴板里没有文字，没有粘贴。"
+            said = pt.PASTE_EMPTY
             self._hint.setText(said)
             return said
         r0 = max(0, self._table.currentRow())
@@ -627,7 +597,7 @@ class ExcelActivity(PageDragFeedback, PageActivity):
             if r >= n_rows:
                 break
             wrote = 0
-            for j, value in enumerate(line.split("\t")):
+            for j, value in enumerate(line):
                 c = c0 + j
                 if c >= n_cols:
                     break
@@ -645,7 +615,7 @@ class ExcelActivity(PageDragFeedback, PageActivity):
             rows_done += 1
             cols_done = max(cols_done, wrote)
         self._sync_save_btn()
-        said = f"已粘贴 {rows_done} 行 {cols_done} 列。"
+        said = pt.pasted(rows_done, cols_done)
         self._hint.setText(said)
         return said
 
@@ -658,7 +628,7 @@ class ExcelActivity(PageDragFeedback, PageActivity):
     def _sync_save_btn(self) -> None:
         n = len(self._dirty)
         self._save_btn.setEnabled(self._editable and n > 0)
-        self._save_btn.setText(f"保存（{n} 处改动）" if n else "保存")
+        self._save_btn.setText(pt.save_label(n))
 
     def _save(self) -> None:
         from bll.excel.session import num_or_text, write_cells
@@ -668,7 +638,7 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         if self._lossy and not self._confirm_lossy():
             return
         sheet = self._sheet or self._sheet_box.currentText()
-        cells = [{"cell": f"{_col_letter(col)}{row}", "value": num_or_text(value)}
+        cells = [{"cell": pt.cell_ref(row, col), "value": num_or_text(value)}
                  for (row, col), value in sorted(self._dirty.items())]
         ok, said = write_cells(self._path, sheet, cells)
         if not ok:
@@ -678,7 +648,7 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         self._dirty = {}
         self._sync_save_btn()
         # 2026-10-15：原先接「原件改动前的备份在同目录的 .bak 文件里」，是提醒，删了（备份照做）
-        said = f"已保存 {total} 处改动。" + self._resync_to_cloud()
+        said = pt.saved(total) + self._resync_to_cloud()
         self._hint.setText(said)
 
     def _set_path(self, new_path: str) -> None:
@@ -701,7 +671,7 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         try:
             conn = db.connect()
         except OSError as exc:
-            return f"　没能回传云端：{errtext.said(exc)}"
+            return pt.resync_db_failed(errtext.said(exc))
         try:
             changed, note = blobs.resync_if_changed(conn, self._file_id, local_path=self._path,
                                                     on_moved=self._set_path)
@@ -709,10 +679,10 @@ class ExcelActivity(PageDragFeedback, PageActivity):
             import sys
 
             print(f"[excel] 回传失败 {self._file_id}: {exc!r}", file=sys.stderr, flush=True)
-            return "　没能回传云端。"
+            return pt.RESYNC_FAILED
         finally:
             conn.close()
-        return f"　{note}" if changed else f"　没有回传云端：{note}"
+        return pt.resync_said(changed, note)
 
     def _run_confirm(self, dlg) -> bool:
         """把一扇 `ConfirmDialog` 问出去。`_exec_dialogs=False` 只建不弹、按「取消」算（离屏用例看 `_last_confirm`）。"""
@@ -738,9 +708,8 @@ class ExcelActivity(PageDragFeedback, PageActivity):
             return True
         from ui.widgets.confirm_dialog import ConfirmDialog
 
-        dlg = ConfirmDialog(self.dialog_parent(), "有未保存的改动",
-                            f"不保存这 {len(self._dirty)} 处改动就换走？",
-                            confirm_text="不保存，继续", cancel_text="取消", danger=True)
+        dlg = ConfirmDialog(self.dialog_parent(), pt.DISCARD_TITLE, pt.discard_body(len(self._dirty)),
+                            confirm_text=pt.DISCARD_OK, cancel_text=pt.CANCEL, danger=True)
         return self._run_confirm(dlg)
 
     def _confirm_lossy(self) -> bool:
@@ -749,21 +718,16 @@ class ExcelActivity(PageDragFeedback, PageActivity):
             return True
         from ui.widgets.confirm_dialog import ConfirmDialog
 
-        dlg = ConfirmDialog(self.dialog_parent(), "保存",
-                            f"这份表里的{'、'.join(self._lossy)}存不进去，照样保存？",
-                            confirm_text="照样保存", cancel_text="取消", danger=True)
+        dlg = ConfirmDialog(self.dialog_parent(), pt.LOSSY_TITLE, pt.lossy_body(self._lossy),
+                            confirm_text=pt.LOSSY_OK, cancel_text=pt.CANCEL, danger=True)
         return self._run_confirm(dlg)
 
     def _ask_ai_edit(self) -> None:
         if not self._path:
-            self._hint.setText("还没打开表格。")
+            self._hint.setText(pt.NOT_OPEN)
             return
-        name = Path(self._path).name
-        # AI 工具只认 file_id（2026-09-15「所有链接本地盘的接口全都弃用」）：带编号的话模型才找得到这份表
-        if self._file_id is not None:
-            self.ask_ai.emit(f"帮我改这份表（文件编号 {self._file_id}，{name}）：")
-        else:
-            self.ask_ai.emit(f"帮我改这份表（{name}，还没登记进库）：")
+        # AI 工具只认 file_id：带编号的话模型才找得到这份表（那句话在 page_text.ask_ai_text）
+        self.ask_ai.emit(pt.ask_ai_text(self._file_id, Path(self._path).name))
 
     # ------------------------------------------------------------ 生命周期
 
@@ -787,9 +751,7 @@ class ExcelActivity(PageDragFeedback, PageActivity):
             self.open_path(path, int(fid) if fid is not None else None,
                            sheet=str(params.get("sheet") or ""), focus=focus)
             return self._hint.text() or f"已尝试打开 {path}。"
-        if self._path:
-            return f"已打开 Excel 编辑页，当前文件:{Path(self._path).name}。"
-        return "已打开 Excel 编辑页，还没打开表格。"
+        return pt.page_said(Path(self._path).name if self._path else "")
 
     def refresh(self) -> None:
         """无自动刷新——正在编辑的表被外部改了不该悄悄重载，会冲掉未保存改动。"""
