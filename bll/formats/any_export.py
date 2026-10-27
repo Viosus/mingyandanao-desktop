@@ -261,6 +261,10 @@ def _plan_asks(form, layout: ExcelLayout) -> list[tuple[str, str, str]]:
             asked.add(key)
     for ask in getattr(form, "program_asks", []) or []:
         out.append((PROGRAM_ASK + ask.name, ask.name, ask.prefill))
+    # 副框米数（2026-10-27，`ai_form._ensure_frame_extras`）：原文没写粘哪几条边，空着问、下拉里摆几种粘法各算出来的数
+    frame = getattr(form, "frame_ask", None)
+    if frame:
+        out.append((frame[0], frame[1], ""))
     return out
 
 
@@ -308,6 +312,9 @@ def plan_doc_with_layout(src: str | Path, *, layout_key: str,
     for key, _label, choices in getattr(form, "soft_asks", None) or []:
         if key in asked and choices and key not in plan.choices:
             plan.choices[key] = list(choices)
+    frame = getattr(form, "frame_ask", None)
+    if frame and frame[0] in asked and frame[2]:
+        plan.choices[frame[0]] = list(frame[2])
     _apply_memory(plan, form, layout_key)
     if bubbles:
         _plan_bubbles(plan, content, should_stop=should_stop, progress=progress)
@@ -476,9 +483,11 @@ def render_plan(plan: DocPlan, *, conn: sqlite3.Connection | None = None,
     data = dict(getattr(form, "data", {}) or {})
     if filled:
         got = {k: str(v).strip() for k, v in filled.items() if str(v or "").strip()}
+        from bll.formats.ai_form import FRAME_ASK
         from bll.formats.twice import TWICE_ASK
 
-        both = {k: v for k, v in got.items() if k.startswith(TWICE_ASK)}
+        # 两遍不一样的那几格、副框米数（2026-10-27）：都要整个 `_build` 重跑
+        both = {k: v for k, v in got.items() if k.startswith(TWICE_ASK) or k == FRAME_ASK}
         if both:
             # 两遍不一样的那几格人答了（2026-10-23）：写进填表那一份、整个 `_build` 重跑（面积金额合计跟着重算）
             from bll.formats.ai_form import rebuild
@@ -486,7 +495,7 @@ def render_plan(plan: DocPlan, *, conn: sqlite3.Connection | None = None,
             again = rebuild(form, both)
             if again is not None:
                 values, data = dict(again[0]), dict(again[1])
-        got = {k: v for k, v in got.items() if not k.startswith(TWICE_ASK)}
+        got = {k: v for k, v in got.items() if not k.startswith(TWICE_ASK) and k != FRAME_ASK}
         if got:
             # 并进来之后程序那几道确定性的处理再跑一遍（日期写法、中空默认交期，2026-10-06）
             from bll.formats.ai_form import apply_answers

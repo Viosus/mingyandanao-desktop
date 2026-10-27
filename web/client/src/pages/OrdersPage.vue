@@ -49,6 +49,7 @@ import type {
   CardJson, FileRowJson, FolderPayload, KeyLabel, MenuEntry, OrderRowJson, OrdersPayload, ResourceChoices, ScopePayload,
 } from '../types'
 import { handToCheck } from './checkState'
+import { handToFormat } from './formatState'
 import { askAi } from '../chat/chatState'
 import { isBuilt } from './registry'
 import { emptyFilters, rememberViews, resourcesState as state, type FilterFields } from './resourcesState'
@@ -693,8 +694,9 @@ function fileMenu(ev: MouseEvent, id: number | null) {
   // 问 AI（第 4 期，同电脑版两张表的右键）：问句由服务端照电脑版拼
   if (isBuilt('chat')) items.push({ key: 'sep-ask', label: '', divider: true }, { key: 'ask', label: zh.name.askAi, disabled: !ids.length })
   // 放进核对框 1 / 2（同电脑版两张表的右键；「放进整理」随整理那一期）
+  if (isBuilt('format') || isBuilt('check')) items.push({ key: 'sep4', label: '', divider: true })
+  if (isBuilt('format')) items.push({ key: 'format', label: zh.name.sendToFormat, disabled: !ids.length })
   if (isBuilt('check')) {
-    items.push({ key: 'sep4', label: '', divider: true })
     for (const n of [1, 2]) items.push({ key: `check${n}`, label: zh.name.sendToCheck(n), disabled: !ids.length })
   }
   openMenu(ev, items, (key) => {
@@ -707,8 +709,25 @@ function fileMenu(ev: MouseEvent, id: number | null) {
     else if (key === 'final') void markFinal(ids, true)
     else if (key === 'unfinal') void markFinal(ids, false)
     else if (key === 'check1' || key === 'check2') sendToCheck(ids, key === 'check1' ? 1 : 2)
+    else if (key === 'format') sendToFormat(ids)
     else if (key === 'ask') void askAi({ kind: inFinal ? 'final' : 'files', ids })
   })
+}
+
+/** 把这几份交给整理页「要转的文件」那个框（同电脑版 send_files_to("format")）：跳过去，由那一页取回、放进框 */
+function sendToFormat(ids: number[]) {
+  const files = ids.map((id) => fileById(id)).filter((f): f is FileRowJson => !!f)
+    .map((f) => ({ id: f.id, name: f.file_name }))
+  if (!files.length) return
+  handToFormat(files)
+  void router.push({ name: 'format' })
+}
+
+/** 「导出订单/合同」：跳整理页、把「从这一单的文件里选（含云端）」端出来，缺省「转 Excel · 加工承揽合同」
+ *  （同电脑版 export_doc_via_format；当前单就是开着的这个文件夹，整理页从资源页认它） */
+function exportViaFormat() {
+  if (folderId.value === null) return
+  void router.push({ name: 'format', query: { focus: 'pick_order_file', target: 'xlsx', option: 'contract' } })
 }
 
 /** 把这几份交给核对页的第 n 个框（同电脑版 send_files_to）：跳过去，由那一页放进框、跑核对 */
@@ -849,8 +868,11 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
     <template v-else>
       <div class="folder-row">
         <div class="folder-meta" data-kind="data">{{ meta }}</div>
-        <a-button v-if="folderId !== null" type="primary" class="complete" :disabled="!canComplete" @click="markComplete">
+        <a-button v-if="folderId !== null" class="complete pill" shape="round" :disabled="!canComplete" @click="markComplete">
           {{ zh.name.markComplete }}
+        </a-button>
+        <a-button v-if="folderId !== null && isBuilt('format')" type="primary" class="complete" @click="exportViaFormat">
+          {{ zh.name.exportOrderContract }}
         </a-button>
         <a-button v-if="folderId !== null && isBuilt('pricing')" @click="quoteThis">{{ zh.name.quote }}</a-button>
       </div>
@@ -1004,6 +1026,17 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
 .complete {
   height: 36px;
   font-size: 1rem;
+}
+
+/* 「信息收集完全」：蓝框白底蓝字的胶囊键（同电脑版 2026-10-26 PillButton）；主色那一身给了「导出订单/合同」 */
+.complete.pill {
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+  background: var(--bg-card);
+}
+
+.complete.pill:hover:not(:disabled) {
+  background: var(--accent-soft);
 }
 
 .summary-keys {

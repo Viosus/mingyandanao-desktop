@@ -119,6 +119,8 @@ export const zh = {
     more: '更多',
     orderActions: '这一单的操作',
     markComplete: '信息收集完全',
+    exportOrderContract: '导出订单/合同',
+    sendToFormat: '放进整理',
     quote: '报价',
     prices: '价目表',
     fillOrderNo: '填订单号',

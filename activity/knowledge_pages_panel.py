@@ -1178,29 +1178,10 @@ class PagesPanel(QWidget):
 
     @staticmethod
     def _group_said(line) -> str:
-        """「哪一组」那一格：通用 / 各种单据 / 版式名 / 图纸；客户专用的写上原文提到哪几个词才带。
-        已确认、这一次却不带的（被同名的「个人关掉」那一条盖住，2026-10-05 复核）后面照实接一句——
-        「状态」那一格写着已确认，不说这一句就像会带。"""
-        from bll.knowledge.assemble import RULE_GROUP_ZH
-        from bll.knowledge.model import layout_zh
+        """「哪一组」那一格（`bll/formats/rules_window.group_said`，网页版整理页「转换规则」同一份，2026-10-27）。"""
+        from bll.formats.rules_window import group_said
 
-        page = line.page
-        if line.group == "program":
-            # 程序执行的规则（2026-10-09）：不发给模型，「带不带」说的是这一次程序照不照它做
-            said = RULE_GROUP_ZH["program"]
-            if page.status == "confirmed" and not line.executes:
-                said += "（被你关掉了，这一次不做）"
-            return said
-        if line.group == "layout":
-            said = layout_zh(page.layout)
-        elif line.group == "customer":
-            terms = [t for t in (page.customer, *page.match_terms) if str(t).strip()]
-            return f"客户专用（原文提到「{'、'.join(terms)}」时才带）"
-        else:
-            said = RULE_GROUP_ZH.get(line.group, line.group)
-        if page.status == "confirmed" and not line.carried:
-            said += "（被你关掉了，这一次不带）"
-        return said
+        return group_said(line)
 
     def _confirm_after_save(self, conn, page, said: str, *, force: bool = False, edit_id: str = "") -> str:
         """小窗里有「审核确认」的人存一条就当场确认（2026-10-05 用户拍板）：存还是那一条路（一律待确认），

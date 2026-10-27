@@ -29,6 +29,7 @@ import { makeOrderWrites } from '../composables/orderWrites'
 import { exportDocOf } from '../exportsFlow'
 import { isBuilt } from './registry'
 import { rememberViews, resourcesState as state } from './resourcesState'
+import FolderPickerDialog from '../components/format/FolderPickerDialog.vue'
 
 const HOME_KEY = 'brain-web.home'
 
@@ -38,6 +39,37 @@ const HOME_KEY = 'brain-web.home'
 const ACTIONS: Record<string, () => boolean> = {
   add_customer: () => go('customers', { focus: 'new' }),
   new_order_folder: () => go('orders', { focus: 'new_folder' }),
+  // 第 5 期（整理页）：先挑云文件夹、挑完直接进整理页，缺省「转 Excel · 加工承揽合同 / 玻璃尺寸统计 / 订单」
+  // （同电脑版 home_actions._to_format_via_folder）；「转格式」「核对文件」「新建报价」「记待办」「添加公司知识」直接去那一页
+  export_contract: () => pickFolder('export_contract', 'contract'),
+  drawing_extract: () => pickFolder('drawing_extract', 'glass_takeoff'),
+  export_order: () => pickFolder('export_order', 'order'),
+  convert_file: () => go('format'),
+  check_files: () => go('check'),
+  new_quote: () => go('pricing', { focus: 'quote' }),
+  add_todo: () => go('todos'),
+  add_knowledge: () => go('dict', { focus: 'pages' }),
+}
+
+const folderPick = ref<{ open: boolean; what: string; option: string }>({ open: false, what: '', option: '' })
+
+function pickFolder(key: string, option: string): boolean {
+  if (!isBuilt('format')) return false
+  const card = (session.shell?.quick_actions ?? []).find((a) => a.key === key)
+  folderPick.value = { open: true, what: card?.title || '', option }
+  return true
+}
+
+function onFolderPicked(got: { kind: 'picked'; id: number } | { kind: 'skip' } | null, said: string) {
+  const { option } = folderPick.value
+  folderPick.value = { open: false, what: '', option: '' }
+  if (!got) {
+    if (said) say(said)
+    return
+  }
+  const params: Record<string, unknown> = { target: 'xlsx', option }
+  if (got.kind === 'picked') Object.assign(params, { order_id: got.id, focus: 'pick_order_file' })
+  if (!go('format', params)) say(zh.result.noTarget, true)
 }
 
 function restoreHome(): { view: 'cards' | 'rows'; todosCollapsed: boolean } {
@@ -286,6 +318,8 @@ onBeforeUnmount(() => job?.close())
       </div>
     </div>
     <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" :items="menu.items" @pick="menu.on" @close="menu.open = false" />
+    <FolderPickerDialog :open="folderPick.open" :what="folderPick.what" :current="state.openFolder ?? null"
+                        @done="onFolderPicked" />
     <CustomerProfileDialog :open="profile.open" :name="profile.name" :customer-id="null" @close="onProfileClosed" />
   </div>
 </template>

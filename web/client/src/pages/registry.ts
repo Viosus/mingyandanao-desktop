@@ -17,6 +17,7 @@ export const BUILT_PAGES: Record<string, () => Promise<{ default: Component }>> 
   check: () => import('./CheckPage.vue'),
   chat: () => import('./ChatPage.vue'),
   pricing: () => import('./QuotePage.vue'),
+  format: () => import('./FormatPage.vue'),
 }
 
 export function isBuilt(key: string): boolean {

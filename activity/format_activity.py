@@ -163,6 +163,10 @@ from ui.widgets.coach_mark import mark_anchor
 from ui.widgets.drag_feedback import PageDragFeedback
 from ui.widgets.tips import item_data_tip
 
+from bll.formats import planner as _planner  # noqa: E402 - 只 import 标准库，启动路上不拖 openpyxl
+from bll.widgets import format_text as _ft  # noqa: E402 - 这一页上的字，网页版同一份（2026-10-27）
+from bll.formats import convert_jobs as _convert_jobs  # noqa: E402 - 一次转换的活本身（只 import 标准库）
+
 log = logging.getLogger(__name__)
 
 #: 识别表的列 = ScanTable 的列 + 前置的勾选列
@@ -202,36 +206,15 @@ def _shrinkable(combo) -> None:
 #:
 #: 「具体怎么转」不再让人在这里挑，改由**这份文件是什么**决定（同一天定的按内容判档口径）；
 #: 真正挑不掉的那几种（版式、转 DXF 的做法）摆进第二个框，见 `_options_for`。
-_TARGETS = (
-    ("xlsx", "转 Excel"),
-    ("pdf", "转 PDF"),
-    ("docx", "转 Word"),
-    ("dxf", "转 DXF"),
-    ("image", "转图片"),
-    ("text", "提取文字"),
-)
+_TARGETS = _planner.TARGETS
 
-#: 「提取文字」下面那个框：输出文本的格式（2026-09-22 用户「提取文字这个功能也要过模型，因为需要
-#: 整理成表格……也要有框可以选输出文本的格式」）。值 → (落地格式, 右栏显示的名字)。
-#: 空串 = 原样纯文字（不经过模型，老行为）；其余三条走 `export_content_as`（qwen 的 `to_document`）。
-_TEXT_OPTIONS = {
-    "ai_txt": ("txt", "文字（qwen 整理）"),
-    "ai_xlsx": ("xlsx", "Excel（qwen 整理）"),
-    "ai_docx": ("docx", "Word（qwen 整理）"),
-}
-
-#: 图纸转 PDF / 图片时怎么分页（值对上 `bll/dwg/to_pdf.PAGE_MODES`）。
-#: 各条怎么切写在 `bll/dwg/to_pdf.py` 的文件头；界面上只摆名字（2026-09-28 铁律 12）。
-_PAGE_MODES = (
-    ("auto", "自动分页"),
-    ("tile", "按 A4 平铺切页"),
-    ("layout", "按图纸的布局"),
-    ("whole", "整张图挤成一页"),
-)
+#: 「提取文字」下面那三条 qwen 整理、图纸怎么分页：判据与名字都在 `bll/formats/planner`（2026-10-27 网页版第 5 期挪过去）
+_TEXT_OPTIONS = _planner.TEXT_OPTIONS
+_PAGE_MODES = _planner.PAGE_MODES
 
 #: 三种「整理成一张表」的目标（版式对这三种都管用——2026-09-16 用户
 #: 「excel 转 pdf 的时候也需要可以选择导出的格式」）
-_TABLE_TARGETS = ("xlsx", "pdf", "docx")
+_TABLE_TARGETS = _planner.TABLE_TARGETS
 
 #: 「其他」：人自己放一张空白表当版式（2026-09-20 用户第 2 条）。
 #: **这个字面量与 `bll.formats.any_export.CUSTOM_LAYOUT` 必须一样**，两边不一致时
@@ -240,19 +223,19 @@ _TABLE_TARGETS = ("xlsx", "pdf", "docx")
 #: 函数里现导），而 `any_export` 一进来就拖着 openpyxl / ai_convert / content / excel_layouts
 #: ——页面建得起来是在启动路上的事。所以照本仓已有的办法：各写一份 + 用例钉死两边相等
 #: （同 `sheets.is_scale_pair is pdf_scale.is_scale_pair` 那条）。
-_CUSTOM_LAYOUT = "other"
+_CUSTOM_LAYOUT = _planner.CUSTOM_LAYOUT
 
 #: 「要转的文件」框底下那个小文本框的名字（2026-10-05）。**与 `bll.formats.content.NOTES_NAME`
 #: 必须一样**（同 `_CUSTOM_LAYOUT` 那条：这个文件不在模块级 import bll，各写一份、用例钉死两边相等）。
 _NOTES_NAME = "临时信息"
 #: 框里写着临时信息、而这一条转法用不上它时，接在结果那句后面的一句（只说一次，只在出了文件时说）
-_NOTES_UNUSED = "临时信息这一次没用上。"
+_NOTES_UNUSED = _ft.NOTES_UNUSED
 #: AI 收件箱读到的资料带进「临时信息」（2026-10-20，`_carry_inbox`）。测试缝：conftest 会话级关掉
 #: （这一页在用例里成百次进门、点名一单，每次都在后台算一遍收件结论），要它的用例自己打开
 INBOX_CARRY = True
 
 #: 没有当前单时提示条上那一句（2026-10-23 只用订单号：原先写「还没有锁定合同号」，而当前单不一定有号）
-_NO_CURRENT = "没有当前单。"
+_NO_CURRENT = _ft.NO_CURRENT
 
 
 def _ctx_said(ctx: dict) -> str:
@@ -266,30 +249,23 @@ def _ctx_said(ctx: dict) -> str:
 
 #: 图纸转 Excel 的「玻璃尺寸统计（立面图）」（2026-09-29 用户：「要让 qwen 也能实现一样的功能」，
 #: 照 Claude 给 S1 配套楼平立面图出的那份统计）。程序读数、qwen 看语义，见 `bll/formats/glass_takeoff.py`
-_TAKEOFF = "glass_takeoff"
+_TAKEOFF = _planner.TAKEOFF
 
 #: PDF 转 Excel 的「照原样排版」（2026-10-13 用户：「把pdf转成一模一样的excel，格式字体等等都一样」）。
 #: 有文字层的页不经过模型：字、线、字体、红章照 PDF 上的位置搬进格子，见 `bll/formats/pdf_excel.py`；
 #: 扫描页（同日第二版）程序找线与每一行字的位置、视觉模型只认字，见 `bll/formats/pdf_excel_scan.py`
-_PDF_SAME = "pdf_same"
+_PDF_SAME = _planner.PDF_SAME
 
 #: 「转换规则」小窗里，不带规则的那几条转换各摆的那一句事实（2026-10-05，`_rules_scope`）
 #: 2026-10-15 起这几句不提模型怎么干的活（用户：不讲 AI 的工作状况），只说带不带规则
-_NO_MODEL_SAID = "这一条转换不带规则。"
-_SHEET_SAID = "Excel 与 CSV 逐格照搬，不带规则。"
-_RAW_TEXT_SAID = "原样纯文字不带规则。"
-_TAKEOFF_SAID = "玻璃尺寸统计不带规则。"
-_PDF_SAME_SAID = "照原样排版不带规则。"
+_NO_MODEL_SAID = _planner.NO_MODEL_SAID
+_SHEET_SAID = _planner.SHEET_SAID
+_RAW_TEXT_SAID = _planner.RAW_TEXT_SAID
+_TAKEOFF_SAID = _planner.TAKEOFF_SAID
+_PDF_SAME_SAID = _planner.PDF_SAME_SAID
 
 #: 第二个框的标题，跟着目标变
-_OPTION_LABEL = {
-    "xlsx": "导出 Excel 的格式",
-    "pdf": "导出 PDF 的格式",
-    "docx": "导出 Word 的格式",
-    "dxf": "转 DXF 的做法",
-    "image": "怎么分页",
-    "text": "输出文本的格式",
-}
+_OPTION_LABEL = _planner.OPTION_LABEL
 
 #: 「转 DXF」下面那几种做法 → 各自的出口方法名
 _DXF_HANDLERS = {
@@ -335,38 +311,9 @@ class _ExportWorker(QThread):
         self.done.emit(path, said)
 
 
-def _export_job(fn, src, kwargs: dict, *, progress, should_stop,
-                sheets: dict | None = None) -> tuple[str, str]:
-    """`_ExportWorker` 的活本身：连库（连不上照样转，只是不登记档案）→ 调出口 → 拼一句结果。
-
-    抽出来是给 `upload_tasks.SYNC` 那条测试缝用（DXF 出口在测试里当场跑完，见 `_start_export`）：
-    线程上与当场跑走的是同一段代码，「没登记进档案」那句话只有这一种说法。不抛。
-    """
-    try:
-        from bll.store import db
-
-        no_db = ""
-        try:
-            conn = db.connect()
-        except OSError as exc:
-            conn, no_db = None, errtext.said(exc)      # 没登录也能转，只是登记不进档案
-        try:
-            from bll.formats import sheet_pick
-
-            # 框里的 Excel 只读勾上的那几张（2026-10-21）：读工作簿的那几处在这条线程上问 `sheet_pick.keep`
-            with sheet_pick.only(sheets):
-                path, said = fn(src, conn=conn, progress=progress, should_stop=should_stop, **kwargs)
-        finally:
-            if conn is not None:
-                conn.close()
-        if path and no_db:
-            said += f"（这份产物没登记进档案：{no_db}）"
-        return path or "", said
-    except Exception as e:  # noqa: BLE001 - 细节进日志，界面给人话
-        import sys
-
-        print(f"[format] 转换异常: {e!r}", file=sys.stderr, flush=True)
-        return "", "转换时出错了。"
+#: `_ExportWorker` 的活本身：连库 → 调出口 → 拼一句结果（2026-10-27 挪进 `bll/formats/convert_jobs`，网页版同一段代码）。
+#: 测试缝 `upload_tasks.SYNC` 下 DXF 出口当场跑完时走的也是它（见 `_start_export`）。
+_export_job = _convert_jobs.export_job
 
 
 # ---- 转 DXF 那几条出口的转接（2026-10-04 卡顿排查 F7-6）----
@@ -378,62 +325,17 @@ def _export_job(fn, src, kwargs: dict, *, progress, should_stop,
 # pdfium 那把全进程锁（bll/pdfium_guard）由 bll 里每个调 pdfium 的地方按段自己拿，这几个转接
 # **不在外面整段包**：第一轮那样包，转一次 DXF 就把锁攥上 7～10 秒，别的页面放文件判档全得等。
 
-def _dxf_pdf(src, *, conn=None, progress=None, should_stop=None, mm_per_pt=None):
-    from bll.formats.exporters import export_pdf_dxf
-
-    return export_pdf_dxf(src, conn=conn, mm_per_pt=mm_per_pt)
-
-
-def _dxf_underlay(src, *, conn=None, progress=None, should_stop=None):
-    from bll.formats.any_export import image_for_cad
-    from bll.formats.exporters import export_underlay_dxf
-
-    img, why = image_for_cad(src)
-    return export_underlay_dxf(img, conn=conn) if img else ("", why)
-
-
-def _dxf_sketch(src, *, conn=None, progress=None, should_stop=None):
-    from bll.formats.any_export import image_for_cad
-    from bll.formats.exporters import export_sketch_dxf
-
-    img, why = image_for_cad(src)
-    return export_sketch_dxf(img, conn=conn) if img else ("", why)
-
-
-def _dxf_numbering(_src, *, conn=None, progress=None, should_stop=None, scan_table=None):
-    from bll.formats.exporters import export_scan_dxf
-
-    return export_scan_dxf(scan_table, conn=conn)
-
-
-def _pdf_same(src, **kwargs):
-    """PDF → 照原样排版的 Excel（`bll/formats/pdf_excel`）。pdfium 的锁由它逐页自己拿，进度与停止在两页之间。"""
-    from bll.formats.pdf_excel import export_pdf_same_xlsx
-
-    return export_pdf_same_xlsx(src, **kwargs)
-
-
-def _images_pdf(src, **kwargs):
-    """PDF → 图片（逐页渲）。锁由 `pdf_to_images` 逐页自己拿（bll/pdfium_guard），
-    进度与停止在两页之间，不在锁里。"""
-    from bll.formats.any_export import pdf_to_images
-
-    return pdf_to_images(src, **kwargs)
-
-
-def _drawings_pdf(src, *, merge: bool = False, names=None, page_mode: str = "auto", **kwargs):
-    """几份图纸 → PDF（分开转 / 并成一份，2026-10-14）。`any_export.export_drawings_pdf` 交回一串路径，
-    `_ExportWorker.done` 只认一个字符串：几份路径用换行接起来（Windows 的路径里不会有换行），
-    `_on_export_done` 那边拆开、一份一份摆进「转出来的文件」。"""
-    from bll.formats.any_export import export_drawings_pdf
-
-    paths, said = export_drawings_pdf(list(src) if isinstance(src, (list, tuple)) else [src],
-                                      merge=merge, names=names, page_mode=page_mode, **kwargs)
-    return "\n".join(paths), said
+_dxf_pdf = _convert_jobs.dxf_pdf
+_dxf_underlay = _convert_jobs.dxf_underlay
+_dxf_sketch = _convert_jobs.dxf_sketch
+_dxf_numbering = _convert_jobs.dxf_numbering
+_pdf_same = _convert_jobs.pdf_same
+_images_pdf = _convert_jobs.images_pdf
+_drawings_pdf = _convert_jobs.drawings_pdf
 
 
 #: 「分开转 / 并成一份」那扇小窗回的两个值（取消回空串）
-_SPLIT, _MERGE = "split", "merge"
+_SPLIT, _MERGE = _ft.SPLIT, _ft.MERGE
 
 
 class _DrawingsPdfModeDialog(QDialog):
@@ -451,7 +353,7 @@ class _DrawingsPdfModeDialog(QDialog):
 
         self._choice = ""
         self.setObjectName("confirmDialog")
-        self.setWindowTitle("转成 PDF")
+        self.setWindowTitle(_ft.DRAWINGS_PDF_TITLE)
         self.setModal(True)
         v = QVBoxLayout(self)
         v.setContentsMargins(T.px(20), T.px(18), T.px(20), T.px(16))
@@ -459,7 +361,7 @@ class _DrawingsPdfModeDialog(QDialog):
         body = QLabel()
         body.setObjectName("confirmBody")
         body.setTextFormat(Qt.TextFormat.PlainText)
-        body.setText(f"把这 {int(count)} 份图纸转成 PDF：分开转，还是并成一份？")
+        body.setText(_ft.drawings_pdf_question(count))
         body.setWordWrap(True)
         v.addWidget(body)
         # 一句话摆得下一行就别折（折出半个「份？」不好看），太长再折
@@ -540,34 +442,8 @@ class _ConfirmMouseClock(QObject):
         return False
 
 
-def _find_scale(src: str):
-    try:
-        from bll.dwg import pdf_scale
-
-        return pdf_scale.recover_scale(src)      # 锁由 bll 按段自己拿（bll/pdfium_guard）
-    except Exception:  # noqa: BLE001 - 细节进日志，界面给人话
-        log.exception("找图上的比例出错：%s", src)
-        return None
-
-
-def _order_no_for_files(file_ids: list) -> str:
-    """合同上「合同号」那一格印的订单号：框里每一份都是同一单名下的库里文件才有（`order_ops.order_no_of_files`）。
-    在填单据的线程里查库；有一份是本机文件就不查库、空着；库连不上也空着（那一格空着不是错，铁律 3）。"""
-    if not file_ids or any(i is None for i in file_ids):
-        return ""
-    try:
-        from bll.store import db
-        from bll.store.order_ops import order_no_of_files
-
-        conn = db.connect()
-    except Exception:  # noqa: BLE001 - 连不上库：这一格空着
-        return ""
-    try:
-        return order_no_of_files(conn, file_ids)
-    except Exception:  # noqa: BLE001
-        return ""
-    finally:
-        conn.close()
+_find_scale = _convert_jobs.find_scale
+_order_no_for_files = _convert_jobs.order_no_for_files
 
 
 class _DocPlanWorker(QThread):
@@ -594,22 +470,11 @@ class _DocPlanWorker(QThread):
         self._stop = True
 
     def run(self) -> None:          # pragma: no cover - 线程体，离屏用例直接调 bll
-        try:
-            from bll.formats import sheet_pick
-            from bll.formats.any_export import plan_docs_with_layout
-
-            order_no = _order_no_for_files(self._order_file_ids)
-            # 几份委外单一起转时一份委外单一份单据（2026-10-16 用户拍板），回的是一串；只有一份时一串里就一个
-            with sheet_pick.only(self._sheets):
-                plans = plan_docs_with_layout(self._src, progress=self.progress.emit,
-                                              should_stop=lambda: self._stop, order_no=order_no,
-                                              **self._kwargs)
-            self.done.emit(plans[0] if len(plans) == 1 else plans, "")
-        except Exception as e:  # noqa: BLE001 - 细节进日志，界面给人话
-            import sys
-
-            print(f"[format] 填单据异常: {e!r}", file=sys.stderr, flush=True)
-            self.done.emit(None, "填这份单据的时候出错了。")
+        # 活本身在 `bll/formats/convert_jobs.plan_docs`（网页版同一段）；订单号在这条线程上查
+        plan, why = _convert_jobs.plan_docs(self._src, progress=self.progress.emit,
+                                            should_stop=lambda: self._stop, sheets=self._sheets,
+                                            order_file_ids=self._order_file_ids, **self._kwargs)
+        self.done.emit(plan, why)
 
 
 class _SheetIndexWorker(QThread):
@@ -633,28 +498,8 @@ class _SheetIndexWorker(QThread):
         self._stop = True
 
     def run(self) -> None:          # pragma: no cover - 线程体，离屏用例直接调 bll
-        from bll.formats.drawing_sheets import export_sheet_index_xlsx
-        from bll.store import db
-
-        conn = None
-        no_db = ""
-        try:
-            try:
-                conn = db.connect()
-            except Exception as exc:  # noqa: BLE001 - 连不上库照样能导，只是不登记档案
-                conn = None
-                no_db = errtext.said(exc)
-            path, said = export_sheet_index_xlsx(self._path, conn=conn, progress=self.progress.emit,
-                                                 should_stop=lambda: self._stop)
-            if path and no_db:
-                # 导是导出来了，但没登记进档案——不说的话人以为它已经在这一单名下了（2026-09-15）
-                said += f"　没登记进档案（打不开数据库：{no_db}）。"
-        except Exception as exc:    # noqa: BLE001 - 线程里抛出去没人接（铁律 6）
-            log.exception("整理图纸文字清单失败：%s", self._path)
-            path, said = "", f"整理不出来：{errtext.said(exc)}"
-        finally:
-            if conn is not None:
-                conn.close()
+        path, said = _convert_jobs.sheet_index(self._path, progress=self.progress.emit,
+                                               should_stop=lambda: self._stop)
         self.done.emit(path, said)
 
 
@@ -673,27 +518,8 @@ class _TakeoffWorker(QThread):
         self._stop = True
 
     def run(self) -> None:          # pragma: no cover - 线程体，离屏用例直接调 bll
-        from bll.formats.glass_takeoff import export_takeoff_xlsx
-        from bll.store import db
-
-        conn = None
-        no_db = ""
-        try:
-            try:
-                conn = db.connect()
-            except Exception as exc:  # noqa: BLE001 - 连不上库照样能导，只是不登记档案
-                conn = None
-                no_db = errtext.said(exc)
-            path, said = export_takeoff_xlsx(self._path, conn=conn, progress=self.progress.emit,
-                                             should_stop=lambda: self._stop)
-            if path and no_db:
-                said += f"　没登记进档案（打不开数据库：{no_db}）。"
-        except Exception:           # noqa: BLE001 - 线程里抛出去没人接（铁律 6）
-            log.exception("玻璃尺寸统计失败：%s", self._path)
-            path, said = "", "这份图纸没统计出来。"
-        finally:
-            if conn is not None:
-                conn.close()
+        path, said = _convert_jobs.takeoff(self._path, progress=self.progress.emit,
+                                           should_stop=lambda: self._stop)
         self.done.emit(path, said)
 
 
@@ -861,16 +687,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
     def _sync_context(self) -> None:
         ctx = self.order_context()
-        if ctx.get("order_id") is None:
-            self._ctx_label.setText("当前单：没有锁定")
-            return
-        bits = [ctx.get("customer") or "客户未提供", ctx.get("project") or "未命名项目",
-                ctx.get("order_no") or "订单号未提供"]
-        text = "当前单：" + " / ".join(bits)
         review_oid, review = getattr(self, "_carry_review", (None, ""))
-        if review and review_oid == ctx.get("order_id"):
-            text += f"　{review}"           # 收件箱工艺审核逐片的结论（数据，2026-10-20）
-        self._ctx_label.setText(text)
+        # 收件箱工艺审核逐片的结论（数据，2026-10-20）只跟着它那一单摆；怎么写在 `format_text.context_line`（网页版同一份）
+        self._ctx_label.setText(_ft.context_line(
+            ctx, review if (review and review_oid == ctx.get("order_id")) else ""))
 
     def _order_files(self, which: str) -> tuple[list[dict], str]:
         """当前单名下可转的文件（这一单名下的每一份都列，不按后缀筛）。
@@ -1537,13 +1357,14 @@ class FormatActivity(PageDragFeedback, PageActivity):
         from ui.widgets.paste_files import has_clipboard_files, has_clipboard_image
 
         menu = QMenu(self.dialog_parent())
-        act_order = menu.addAction("从这一单的文件里选（含云端）")
-        act_local = menu.addAction("从电脑上选")
+        menu_zh = dict(_ft.SOURCE_MENU)
+        act_order = menu.addAction(menu_zh["order"])
+        act_local = menu.addAction(menu_zh["local"])
         # 剪贴板上有文件（资源页复制的、资源管理器复制的）或一张截图才点得动（2026-10-13 / 10-21，同 Ctrl+V）
-        act_paste = menu.addAction("粘贴")
+        act_paste = menu.addAction(menu_zh["paste"])
         act_paste.setEnabled(has_clipboard_files() or has_clipboard_image())
         menu.addSeparator()
-        act_clear = menu.addAction("清空这个框")
+        act_clear = menu.addAction(menu_zh["clear"])
         act_clear.setEnabled(bool(self._src_box.paths()))
         # 没锁定单时灰着，不说为什么（2026-09-28 铁律 12）
         act_order.setEnabled(self.order_context().get("order_id") is not None)
@@ -1759,19 +1580,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
     def _rules_scope(self) -> tuple[str, object, str]:
         """「转换规则」小窗摆哪一类（2026-10-05）：(这一条转换叫什么, 装配现场 `assemble.Context` 或 None, 不带规则时那一句)。
 
-        **照 `_on_confirm` 的分路一条一条写**（`tests/test_format_rules_window.py` 拿两边交叉核对，别只改一边）：
-        - 合同 / 订单 / 对账单（`DOC_LAYOUTS`）→ `ai_form.fill_doc_form`，版式就是那一种；
-        - 「其他」→ `custom_form`，只带「都适用」的（它不看图纸那一族）；
-        - 不指定、提取文字的三条 qwen 整理 → `ai_convert.to_document`，不带版式；
-        - 订货明细这类别的版式 → `ai_convert.to_table`，带那一种版式（2026-10-05 接上装配）；
-        - 框里有 CAD 图纸：图纸那一族也带（只有图纸时同一层带；混着别的文件时图纸先单独过一层带）；
-        - 不经过模型的（转 DXF、转图片、图纸清单、料单表摆表、Excel / CSV 逐格照搬——一份 Excel / CSV 选「提取文字」
-          的 qwen 整理也是逐格照搬，`to_document` 第一步就不叫模型；**写了临时信息时不算**，那时并成几份、交给模型）、
-          原样纯文字、玻璃尺寸统计：
-          不带规则，只摆一句事实。
-        - 这一条本身转不了（`_convert_blocked` 给出的是文件那一头的原因，比如图纸出不了 Word）：不带规则，摆那一句原因。
-        框里空着也照这样分：人常常是先想改合同的规矩，手上还没放文件。"""
-        from bll.formats.any_export import DOC_LAYOUTS
+        判据在 `bll/formats/planner.rules_scope`（2026-10-27 挪过去，网页版同一份）：**照 `_on_confirm` 的分路一条一条写**
+        （`tests/test_format_rules_window.py` 拿两边交叉核对，别只改一边）。这一条本身转不了（`_convert_blocked` 给出的
+        文件那一头的原因）就不列规则、摆那一句；上一份还在转时那一类原因是一时的，照常列规则。
+        """
         from bll.knowledge.assemble import Context
 
         target = self._current_target()
@@ -1779,65 +1591,28 @@ class FormatActivity(PageDragFeedback, PageActivity):
         title = self._fmt_combo.currentText()
         if self._layout_combo.count():
             title += " · " + self._layout_combo.currentText()
+        got = _planner.rules_scope(self._plan_box(), target, option,
+                                   busy=self._export_worker is not None,
+                                   blocked=lambda: self._convert_blocked(target))
+        if not got.carries:
+            return title, None, got.said
+        return title, Context(feature="format", layout=got.layout, drawing=got.drawing), ""
+
+    def _plan_box(self):
+        """把框里此刻装着什么装进 `planner.Box`（判据的全部输入）。判档走 `_sniff_of` / `_sniff_one`
+        （主文件那份有缓存；用例拿它们打桩）。"""
         paths = self._all_sources()
         got = self._sniff_of(self._source_path)
-        kind = got.kind if got is not None else ""
-        one = len(paths) <= 1
-        cad = []
+        kinds = []
         for p in paths:
-            each = self._sniff_of(p) if p == self._source_path else self._sniff_one(p)
-            cad.append(each is not None and each.kind == "drawing")
-        has_cad, all_cad = any(cad), bool(cad) and all(cad)
-        has_table = bool(self._table_data and self._table_data.rows) and one
-        notes = bool(self._notes_text())
-
-        def uses(layout: str, drawing: bool = has_cad):
-            return title, Context(feature="format", layout=layout, drawing=drawing), ""
-
-        def none(said: str):
-            return title, None, said
-
-        if self._source_path and target not in ("dxf", "image") \
-                and self._export_worker is None:
-            # 这一条本身就转不了（「X.dwg」是 CAD 图纸，出不了 Word。）：根本不会去问模型，不列规则、摆那一句原因
-            # （2026-10-05 复核：原先照样写「下一次会带 N 条」）。判据就是「确认转换」那一道闸 `_convert_blocked`，
-            # 不另写一份。框里空着、上一份还在转这几种是一时的，照常列规则；转 DXF / 转图片本来就不带规则
-            blocked = self._convert_blocked(target)
-            if blocked:
-                return none(blocked)
-        if target == "text":
-            if option not in _TEXT_OPTIONS:
-                return none(_RAW_TEXT_SAID)
-            # 一份 Excel / CSV 交给「qwen 整理」时，`to_document` 第一步就逐格照搬、一次模型都不叫
-            # （2026-10-05 复核：原先这里照样列规则、说「下一次会带 N 条」，是一句假话）。
-            # **写了临时信息就不是了**（2026-10-14）：`read_contents` 把一份文件 + 临时信息并成 multi，
-            # `to_document` 不再照搬、交给模型并带规则——这时照常列规则
-            if kind in ("sheet", "csv") and one and not notes:
-                return none(_SHEET_SAID)
-            return uses("")
-        if target in ("dxf", "image"):
-            return none(_NO_MODEL_SAID)
-        if kind == "drawing" and target == "pdf":
-            # 一份或几份图纸画成 PDF（几份时问分开转还是并成一份，2026-10-14），都不经过模型；
-            # 混着别的文件时「确认转换」拦着（`_convert_blocked`）、哪儿都不去
-            return none(_NO_MODEL_SAID)
-        if target == "xlsx" and option == _TAKEOFF and (not paths or (kind == "drawing" and (one or all_cad))):
-            return none(_TAKEOFF_SAID)
-        if target == "xlsx" and kind == "drawing" and not option and (one or all_cad):
-            return none(_NO_MODEL_SAID)
-        if target == "xlsx" and option == _PDF_SAME:
-            return none(_PDF_SAME_SAID)       # 照原样排版不带规则（扫描页的字由视觉模型照抄，2026-10-13）
-        if option in DOC_LAYOUTS:
-            return uses(option)
-        if option == _CUSTOM_LAYOUT:
-            return uses("", drawing=False)
-        if target == "xlsx" and option == "detail" and one and self._final_sheet_plan() is not None:
-            return uses("detail")              # 原始表 → 最终表（同 `_on_confirm` 那一支）
-        if has_table:
-            return none(_NO_MODEL_SAID)
-        if not option and kind in ("sheet", "csv") and one and not notes:
-            return none(_SHEET_SAID)
-        return uses(option)
+            each = got if p == self._source_path else self._sniff_one(p)
+            kinds.append(each.kind if each is not None else "")
+        return _planner.Box(
+            primary=self._source_path, name=self._source_name, sniff=got, kinds=tuple(kinds),
+            notes=self._notes_text(), table=bool(self._table_data and self._table_data.rows),
+            scale_busy=self._scale_worker is not None, layouts=self._layouts,
+            final_sheet=lambda: self._final_sheet_plan() is not None,
+            can_convert_pdf=self._can_convert_pdf)
 
     def _on_target_changed(self, _i: int = 0) -> None:
         """换了「转成什么格式」：第二个框整个重建（能选什么由目标 + 这份文件决定）。"""
@@ -1859,97 +1634,15 @@ class FormatActivity(PageDragFeedback, PageActivity):
 
     @staticmethod
     def _text_options(kind: str) -> list[tuple[str, str, bool]]:
-        """「提取文字」下面那个框：输出文本的格式（2026-09-22 用户点名）。
-
-        四条：原样纯文字（不经过模型）、qwen 整理成分段文字 / Excel 表格 / Word。
-        **图纸缺省走整理那条**——图上的文字是散着的标注，哪条说明属于哪片玻璃、哪张小图，
-        得靠语义对应，原样抽出来只是一堆散句；别的文件缺省仍是原样（文字版直接抽是准的、不花 token）。
-        界面上只摆名字，每条怎么整理不写成悬停说明（2026-09-28 铁律 12）。
-        """
-        raw = ("", "原样纯文字 txt", True)
-        ai = [
-            ("ai_txt", "整理成文字 txt（qwen）", True),
-            ("ai_xlsx", "整理成表格 Excel（qwen）", True),
-            ("ai_docx", "整理成 Word（qwen）", True),
-        ]
-        return ai + [raw] if kind == "drawing" else [raw] + ai
+        """「提取文字」下面那个框：输出文本的格式（2026-09-22 用户点名）。判据在 `planner.text_options`。"""
+        return _planner.text_options(kind)
 
     def _options_for(self, target: str) -> list[tuple[str, str, bool]]:
-        """第二个框里该摆哪几条：(值, 显示文字, 能不能选)。
-
-        **由目标 + 这份文件是什么一起决定**，不是固定一张表：
-        - 转 Excel / PDF / Word：厂里那几种单据版式（图纸缺省走「图纸清单」那条）；
-        - 转 DXF：手上有料单表就能出编号图、是图就能铺描图底或自动描线、
-          是矢量图纸 PDF 就能原样转（定不定比例两种）；
-        - 提取文字：输出文本的格式。
-        返回空列表或只有一条时，调用方把这个框连标题一起藏起来（用户第 2 条）。
-        每一条只摆名字：2026-09-28 之前每条都挂着一句悬停说明（这一条怎么转、为什么少了几条、
-        为什么灰着），铁律 12 之后一句不留——灰着的那几条就是灰着。
+        """第二个框里该摆哪几条：(值, 显示文字, 能不能选)。由目标 + 这份文件是什么一起决定，
+        判据在 `bll/formats/planner.options_for`（2026-10-27 挪过去，网页版同一份）。
+        返回空列表或只有一条时，调用方把这个框连标题一起藏起来（用户第 2 条）。每一条只摆名字（铁律 12）。
         """
-        got = self._sniff_of(self._source_path)
-        kind = got.kind if got is not None else ""
-        has_table = bool(self._table_data and self._table_data.rows)
-        if target == "text":
-            opts = self._text_options(kind)
-            if not self._source_path and self._notes_text():
-                # 框里只有临时信息（2026-10-05）：原样纯文字只抽文件里的字，灰着排到最后，
-                # qwen 整理那三条排前面——第二个框缺省就落在能转的那一条上
-                return ([o for o in opts if o[0]]
-                        + [(key, zh, False) for key, zh, _ok in opts if not key])
-            return opts
-        # 图纸转 PDF / 图片：挑的是**怎么分页**（2026-09-17 用户「dwg 没法转 pdf 和图片」）
-        if kind == "drawing" and target in ("pdf", "image"):
-            return [(key, zh, True) for key, zh in _PAGE_MODES]
-        if target == "image":
-            return []               # PDF 逐页渲图，没什么可挑的
-        if target in _TABLE_TARGETS:
-            from bll.formats.any_export import DOC_LAYOUTS
-
-            if not self._source_path and target == "xlsx" and not self._notes_text():
-                # 框里还空着（2026-10-07 首页「图纸信息提取」交过来缺省就选它）：图纸那条「玻璃尺寸统计」
-                # 也摆出来，放进图纸之前就看得见选的是它。放进来的不是图纸，这一条照常不在（换回「不指定」）
-                out = [("", "不指定", True), (_TAKEOFF, "玻璃尺寸统计（立面图）", True)]
-            elif kind == "drawing" and target == "xlsx":
-                # 2026-09-22 用户「CAD 文件一旦放进转化框，就没有了转化成 excel 合同的选项……CAD 里面的
-                # 信息很多是要写进合同的」：此前图纸转 Excel 只有图纸清单那一条、版式框整个藏起来。
-                # 现在缺省仍是图纸清单（不经过模型），厂里那几种版式照样摆出来——选了就让 qwen 拿
-                # 图上的文字加模块读出的玻璃清单去填真模板。
-                out = [("", "图纸清单（玻璃 / 小图 / 图号对照）", True),
-                       (_TAKEOFF, "玻璃尺寸统计（立面图）", True)]
-            else:
-                out = [("", "不指定", True)]
-                if target == "xlsx" and got is not None and got.is_pdf:
-                    out.append((_PDF_SAME, "照原样排版", True))
-            for lay in self._layouts():
-                if not lay.ok:
-                    # 摆出来但点不中——悄悄少一项，人只会以为系统没有这个功能（铁律 3）
-                    out.append(("", lay.title, False))
-                    continue
-                # 合同 / 订单 / 对账单是**整份文书**（模板就是 xlsx），只出得了 Excel。
-                # 在「转 PDF / 转 Word」下面摆出来是骗人——要 PDF 就先出 Excel 再打印。
-                if lay.key in DOC_LAYOUTS and target != "xlsx":
-                    continue
-                out.append((lay.key, lay.title, True))
-            if target == "xlsx":
-                # 2026-09-20 用户：「导出格式加一个『其他』，选择『其他』时会出现文件框，
-                # 可以把其他格式的文件放进去，让 ai 填写放进去的格式」。
-                # **只在转 Excel 下面**：这条是往那张表的副本上逐格写字，产物只能是 xlsx。
-                out.append((_CUSTOM_LAYOUT, "其他", True))
-            return out
-        if target == "dxf":
-            out = []
-            if has_table:
-                out.append(("numbering", "编号图", True))
-            if got is not None and got.is_image_like:
-                # 图片自动转成准确的 CAD 线条做不到（2026-08-28 实测）：描图底是最快的路，
-                # 自动描线只是参考稿（不定比例、圆弧不抽、会有错线）——名字上带着「参考稿」
-                out.append(("underlay", "描图底", True))
-                out.append(("sketch", "自动描线（参考稿）", True))
-            if kind == "pdf_vector":
-                out.append(("pdf_scaled", "按图上的比例换算成毫米", True))
-                out.append(("pdf_raw", "不定比例", True))
-            return out
-        return []
+        return _planner.options_for(self._plan_box(), target)
 
     def _fill_option_combo(self) -> None:
         """重建第二个框。没得选就连标题一起藏起来（用户第 2 条）。
@@ -1980,20 +1673,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
                     item = model.item(combo.count() - 1) if hasattr(model, "item") else None
                     if item is not None:
                         item.setEnabled(False)
-            back = -1
-            if keep:
-                # 换了目标之后这一条可能不在了（合同只在「转 Excel」下面摆），那就不勉强
-                for i, opt in enumerate(opts):
-                    if opt[0] == keep and opt[2]:
-                        back = i
-                        break
+            # 换了目标之后人选过的那一条可能不在了（合同只在「转 Excel」下面摆），那就不勉强；
+            # 第 0 条灰着就挑第一条能选的（`planner.pick_index`，网页版同一份）
+            back = _planner.pick_index(opts, keep)
             if back >= 0:
                 combo.setCurrentIndex(back)
-            elif combo.count() and not opts[0][2]:
-                for i, opt in enumerate(opts):
-                    if opt[2]:
-                        combo.setCurrentIndex(i)
-                        break
         finally:
             combo.blockSignals(False)
         # **别用 isVisible() 当判据**：页面在 QStackedWidget 里不是当前页时，
@@ -2279,9 +1963,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._hint.setText(why)
             return
         option = self._current_option()
-        got = self._sniff_of(self._source_path)
-        kind = got.kind if got is not None else ""
-        one = len(self._all_sources()) <= 1
+        box = self._plan_box()          # 判档、几份、有没有料单表：按点下去这一刻算
         # 选了页的 PDF 先抽成只有那几页的副本（2026-10-21），方向确认窗只问这几页
         self._prepare_pages()
         # **方向先确认，再转**（2026-09-18 用户拍板）：躺着的页转出来的表是转置的、
@@ -2289,25 +1971,20 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if not self._confirm_pdf_rotation(target):
             return
         self._log_convert(option)
-        # **框里不止一份时，这两条只对一份的捷径要让开**（2026-09-18）：
-        # ① 料单表是从**某一份**文件里识别出来的，拿它去摆表就等于把另外几份整份丢掉
-        #    （而产物上一个字都不会说）；② 图纸那两条同理。多份一律走内容那条路，
-        #    它会把每一份都读进去并标明出处。
-        has_table = bool(self._table_data and self._table_data.rows) and one
+        # 走哪条出口由 `bll/formats/planner.route` 定（2026-10-27 挪过去，网页版同一份；先后照原来这里一条一条判的）。
+        # 框里不止一份时，只对一份的那几条捷径让开（料单表、图纸那两条），一律走内容那条路
+        r = _planner.route(box, target, option)
+        if r.kind == "text_ai":
+            # 2026-09-22：让 qwen 按语义整理（分段文字 / Excel / Word），走「不指定版式」那条
+            from bll.formats.any_export import export_content_as
 
-        if target == "text":
-            if option in _TEXT_OPTIONS:
-                # 2026-09-22：让 qwen 按语义整理（分段文字 / Excel / Word），走「不指定版式」那条
-                from bll.formats.any_export import export_content_as
-
-                fmt, label = _TEXT_OPTIONS[option]
-                self._run_export(export_content_as, label, multi=True, notes=True,
-                                 fmt=fmt, layout_key="")
-                return
+            fmt, label = r.args
+            self._run_export(export_content_as, label, multi=True, notes=True,
+                             fmt=fmt, layout_key="")
+        elif r.kind == "text_raw":
             self._export_text()
-            return
-        if target == "dxf":
-            name = _DXF_HANDLERS.get(option)
+        elif r.kind == "dxf":
+            name = _DXF_HANDLERS.get(r.args[0])
             if name == "_export_dxf" and not self._ensure_reviewed():
                 return
             handler = getattr(self, name, None) if name else None
@@ -2316,70 +1993,41 @@ class FormatActivity(PageDragFeedback, PageActivity):
                 self._hint.setText(f"「{self._source_name or '这份文件'}」没有可用的转 DXF 做法。")
                 return
             handler()
-            return
-        if kind == "drawing" and target in ("pdf", "image") and one:
-            # 图纸画成 PDF / 图片（2026-09-17）。大图要一两分钟，走后台线程 + 停止键。
-            self._export_drawing(target, option or "auto")
-            return
-        if kind == "drawing" and target == "pdf":
-            # 框里几份图纸转 PDF（2026-10-14 用户「放几份图纸转pdf的时候就问用户是分开转还是并成一份」）。
-            # 原先这里没拦，几份图纸掉进下面 qwen 整理那条路、分页那一条还被当成版式交了过去。
-            # **混着别的文件不转**（`_convert_blocked` 已经拦着，这里再兜一次：别掉进模型那条路）
-            paths = self._drawing_sources()
-            if not paths:
-                self._hint.setText(f"框里放着 {len(self._all_sources())} 份文件，这一条一次只转一份。")
-                return
-            mode = self._ask_drawings_pdf_mode(len(paths))
+        elif r.kind == "drawing_render":
+            # 图纸画成 PDF / 图片（2026-09-17）。大图要一两分钟，走后台线程 + 停止键
+            self._export_drawing(*r.args)
+        elif r.kind == "drawings_pdf":
+            # 框里几份图纸转 PDF：先问分开转还是并成一份（2026-10-14）
+            mode = self._ask_drawings_pdf_mode(len(self._drawing_sources()))
             if not mode:
                 self._hint.setText("取消了，没有转。")
                 return
-            self._export_drawings_pdf(option or "auto", merge=mode == _MERGE)
-            return
-        if target == "image" and one:
+            self._export_drawings_pdf(r.args[0], merge=mode == _MERGE)
+        elif r.kind == "pdf_images":
             self._export_pdf_images()
-            return
-        if target == "xlsx" and kind == "drawing" and option == _TAKEOFF and (one or self._drawing_sources()):
+        elif r.kind == "takeoff":
             self._export_takeoff()
-            return
-        if target == "xlsx" and option == _TAKEOFF and kind != "drawing":
-            # 这一条框里还空着时也摆着（2026-10-07 首页「图纸信息提取」缺省选它）；
-            # 放进来的不是图纸时它就不在了。走到这里 = 手上没有图纸，别把它当版式交给模型
-            self._hint.setText("框里还没有图纸。")
-            return
-        if target == "xlsx" and kind == "drawing" and not option and (one or self._drawing_sources()):
-            # 一份图纸，或框里**全是**图纸（加工图 + 编号图一起出一份清单，图号对照才对得上）。
-            # 选了合同 / 订单这些版式的不走这条（2026-09-22），往下交给 qwen 填真模板。
+        elif r.kind == "sheet_index":
+            # 一份图纸，或框里**全是**图纸（加工图 + 编号图一起出一份清单，图号对照才对得上）
             self._export_sheet_index()
-            return
-        if target == "xlsx" and option == _PDF_SAME:
-            # 照原样排版（2026-10-13）：不带规则，一次一份（闸门在 _convert_blocked）
+        elif r.kind == "pdf_same":
             self._export_pdf_same()
-            return
-        from bll.formats.any_export import DOC_LAYOUTS
-
-        if option in DOC_LAYOUTS or option == _CUSTOM_LAYOUT:
-            # 合同 / 订单 / 对账单是**整份文书**：一律回原文件让 qwen 填表单再套真模板。
-            # 别拿料单表去摆——ScanTable 天生没有单价与金额，摆出来是一份没有钱的「合同」
-            # （2026-09-16 审出来的）。「其他」（人自己放的那张版式）同理，也走这条。
-            self._export_content(target, option)
-            return
-        if target == "xlsx" and option == "detail" and one and self._final_sheet_plan() is not None:
-            # 订货明细 + 带「原始表」的工作簿（2026-10-21）：整理好的明细写进「最终表」、出这个工作簿
-            # （`bll/formats/final_sheet`，`export_content_as` 里认）。别走下面的料单表摆表——那出的是一份新表
-            self._export_content(target, option)
-            return
-        if has_table:
-            # 手上有核对过的料单表：**一律用它**，别再去问一遍模型——同一份文件问两遍
-            # 得到两个不一样的答案最糟（铁律 1；2026-09-16）
+        elif r.kind == "table":
+            # 手上有核对过的料单表：**一律用它**，别再去问一遍模型（铁律 1；2026-09-16）
             if not self._ensure_reviewed():
                 return
-            if option:
-                self._export_scan_with_layout(target, option)
+            tgt, opt = r.args
+            if opt:
+                self._export_scan_with_layout(tgt, opt)
             else:
                 {"xlsx": self._export_xlsx, "pdf": self._export_pdf,
-                 "docx": self._export_docx}[target]()
-            return
-        self._export_content(target, option)
+                 "docx": self._export_docx}[tgt]()
+        elif r.kind == "content":
+            # 合同 / 订单 / 对账单 / 「其他」回原文件让 qwen 填表单再套真模板；订货明细 + 带「原始表」的工作簿
+            # 写进「最终表」；别的交给 qwen 整理
+            self._export_content(*r.args)
+        else:
+            self._hint.setText(r.said)
 
     # ---- 逐格核对：平时不显示的那个窗口 ----
 
@@ -2899,100 +2547,15 @@ class FormatActivity(PageDragFeedback, PageActivity):
     def _convert_blocked(self, target: str) -> str:
         """这个目标现在能不能转。能转返回空串，不能转返回中文原因（铁律 6）。
 
-        **一律按内容判，不看后缀**（2026-09-16 用户「不要让后缀影响功能」）：
-        判据是 `self._sniff`（放文件那一刻就判好了，PDF 走 pdfium 0.01~0.06 秒）。
-        在此之前这里逐条比后缀，于是一份没有后缀、或后缀写错的文件，明明读得出来也被拦住。
-
-        同日下拉简化成五条之后，这里也从「逐条判十二个 key」改成「判五个目标」——
-        具体走哪条出口由 `_on_confirm` 按文件类型决定，不再是人选出来的。
-
-        原因只说原因（2026-09-28 铁律 12）：原先每句后面接着「拖一份进去，或者点一下它…」
-        「点一下框选「清空这个框」…」「能转的是：…」这类下一步与说明，删了。
-        这句话也回给 AI（`apply_params` 的「没有开始转：…」），同一句，不另写一份。
+        判据在 `bll/formats/planner.convert_blocked`（2026-10-27 挪过去，网页版同一份）：一律按内容判、不看后缀
+        （2026-09-16 用户「不要让后缀影响功能」）；转着的时候不拦（2026-10-21 起再点一次就排进队），只有找比例那一下要等；
+        原因只说原因（2026-09-28 铁律 12）。这句话也回给 AI（`apply_params` 的「没有开始转：…」），同一句，不另写一份。
         """
-        from bll.formats.content import READABLE_KINDS
-
-        src = self._source_path
-        name = (self._source_name or Path(src).name) if src else ""
-        got = self._sniff_of(src)
-        kind = got.kind if got is not None else ""
-        zh = got.zh if got is not None else ""
-        if not src:
-            if self._notes_text():
-                return self._notes_only_blocked(target)
-            return "框里还没有文件。"
-        # 转着的时候**不拦**（2026-10-21 转换队列：再点一次就排进队）。只有找比例那一下要等：
-        # 「按图上的比例」第二下是确认比例，一次双击不能在比例还没摆出来时就点进去
-        if self._scale_worker is not None:
-            return "正在找图上的比例。"
-        n = len(self._all_sources())
-        if n > 1 and target in ("dxf", "image"):
-            # **说清楚，别静默挑一份就转**（2026-09-18）：转 DXF 与转图片都是「一份图对一份
-            # 产物」，几份并不起来。挑一份转出来的东西和框里摆着的不是一回事，
-            # 而人不会知道转的是哪一份。
-            return f"框里放着 {n} 份文件，这一条一次只转一份。"
-
-        if target == "dxf":
-            opts = self._options_for("dxf")
-            if not opts:
-                return f"「{name}」是{zh}，转不了 DXF。"
-            if self._current_option() in ("pdf_raw", "pdf_scaled"):
-                # 这份矢量 PDF 到底转不转得了交给 bll 判（数页面对象，真实 11.5MB 图纸 0.12 秒），
-                # 转不了时它给的就是人话
-                ok, why = self._can_convert_pdf(src)
-                return "" if ok else why
-            return ""
-
-        if kind not in READABLE_KINDS:
-            return f"「{name}」{got.why or '这种文件还不会读'}。"
-        if target == "text":
-            return ""
-        if target == "image":
-            # 2026-09-17 用户「dwg 没法转 pdf 和图片」：图纸画出来，PDF 逐页渲
-            if kind == "drawing" or (got is not None and got.is_pdf):
-                return ""
-            return f"「{name}」是{zh}，出不了图片。"
-        if target in _TABLE_TARGETS:
-            if target == "xlsx" and self._current_option() == _PDF_SAME:
-                if got is None or not got.is_pdf:
-                    return f"「{name}」是{zh}，照原样排版只转 PDF。"
-                if n > 1:
-                    return f"框里放着 {n} 份文件，这一条一次只转一份。"
-                return ""
-            if kind == "drawing":
-                if target == "pdf" and n > 1 and not self._drawing_sources():
-                    # 几份**都是图纸**才能转 PDF（问一句分开转还是并成一份，2026-10-14）；混着别的文件时
-                    # 原先掉进 qwen 整理那条路、分页那一条还被当成版式交过去——照「一次只转一份」那句拦
-                    return f"框里放着 {n} 份文件，这一条一次只转一份。"
-                if target in ("xlsx", "pdf"):
-                    return ""       # Excel = 玻璃清单 + 每张小图 + 图号对照；PDF = 画出来
-                from bll.formats.any_export import TABLE_FORMATS
-
-                return f"「{name}」是 CAD 图纸，出不了 {TABLE_FORMATS.get(target, target)}。"
-            # 料单那条路（有料单表）在 _on_confirm 里走，闸门是逐格核对窗（_ensure_reviewed）：
-            # 2026-09-15 重做之后核对表不再常摆在页面上，在这里拦就成了
-            # 「按钮灰着、而让人去勾的那张表根本不在眼前」。点确认 → 弹核对窗 → 勾完才真转。
-            return ""
-        return f"还不会转成「{target}」。"
+        return _planner.convert_blocked(self._plan_box(), target, self._current_option())
 
     def _notes_only_blocked(self, target: str) -> str:
-        """框里一份文件都没有、只写了临时信息时，这个目标能不能转（2026-10-05）。
-
-        要模型整理的那几条能转（临时信息就是原文）；只认文件的那几条说一句原因，不接下一步（铁律 12）。
-        """
-        if self._scale_worker is not None:
-            return "正在找图上的比例。"
-        if target == "dxf":
-            return "框里只有临时信息，转不了 DXF。"
-        if target == "image":
-            return "框里只有临时信息，出不了图片。"
-        if target == "text":
-            if self._current_option() in _TEXT_OPTIONS:
-                return ""
-            return "框里只有临时信息，原样纯文字只抽文件里的字。"
-        if target in _TABLE_TARGETS:
-            return ""
-        return f"还不会转成「{target}」。"
+        """框里一份文件都没有、只写了临时信息时，这个目标能不能转（2026-10-05，判据在 `planner.notes_only_blocked`）。"""
+        return _planner.notes_only_blocked(self._plan_box(), target, self._current_option())
 
     def _can_convert_pdf(self, src: str) -> tuple[bool, str]:
         """`exporters.can_convert_pdf` 记一次：同一份文件（路径 + 改动时间 + 大小）不再重判。

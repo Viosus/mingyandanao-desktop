@@ -138,7 +138,8 @@ def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTra
 
     from web.server.chat import ChatHub
     from web.server.routers import (account, badges, brain_pages, chat as chat_router, check, customer_profiles,
-                                    excel as excel_router, exports, forms, jobs as jobs_router, knowledge, preview,
+                                    excel as excel_router, exports, format as format_router, forms,
+                                    jobs as jobs_router, knowledge, preview,
                                     prices, quote, resources, resources_write, settings_model, shell, todos, tour,
                                     uploads)
 
@@ -157,7 +158,9 @@ def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTra
                    # 第 8 期：新手引导、设置「模型」那一组
                    tour, settings_model,
                    # 第 6 期：报价页、设置「价目表」
-                   quote, prices):
+                   quote, prices,
+                   # 第 5 期：整理页
+                   format_router):
         app.include_router(module.router, prefix="/api")
     # 第 7 期：资源页「AI收件箱」页签与检查项窗、知识库「AI 规矩」「公司知识」「行业通识」的维护
     from web.server.routers import inbox as inbox_router, knowledge_maintain
