@@ -34,6 +34,8 @@ import {
   type ActionResult, type NewOrderFields,
 } from '../composables/resourceActions'
 import { useSelection } from '../composables/selection'
+import CustomerProfileDialog from '../components/CustomerProfileDialog.vue'
+import { importCustomerWorkbook, profileMeta } from '../customerProfiles'
 import { askChoice, askConfirm, askForm } from '../dialogs'
 import { downloadFile } from '../files'
 import { zh } from '../locale/zh-CN'
@@ -266,8 +268,23 @@ function openMenu(ev: MouseEvent, items: MenuEntry[], on: (key: string) => void)
 
 // 写的那几项（第 2 期，composables/orderWrites.ts）：做完重列（开着的那一单被删了，重列时 loadFolder 读不到就退回列表）
 const writes = makeOrderWrites(say, async () => { await refresh() })
-// 客户资料、按库里这一单出订单 / 合同：由那两件接上（第 2 期另两份）；没接就不摆
-const menuExtra: OrderMenuExtra = {}
+// 客户资料（components/CustomerProfileDialog.vue，电脑版 customer_dialog 同一份字与判据）；
+// 按库里这一单出订单 / 合同由表单页那一份接上
+const profile = ref({ open: false, name: '' })
+const menuExtra: OrderMenuExtra = {
+  profile: (customer) => { profile.value = { open: true, name: customer } },
+}
+
+/** 当前客户（同电脑版 current_customer：开着的那一单的客户，否则检索栏里的客户） */
+function currentCustomer(): string {
+  return (folder.value && folderId.value !== null ? folder.value.order.customer : '') || state.filters.customer || ''
+}
+
+function onProfileClosed(text: string, saved: boolean) {
+  profile.value = { open: false, name: '' }
+  if (saved) void refresh().then(() => say(text))
+  else say(text)
+}
 
 const orderHost: OrderMenuHost = {
   rows: () => list.value?.rows ?? [],
@@ -318,9 +335,21 @@ function crumbMenu(ev: MouseEvent) {
 const MORE_PAGES: Record<string, string> = { excel: 'excel', deliver: 'deliver' }
 const moreHandlers: Record<string, () => void> = {
   scope: () => enterScope(),
+  customer_profile: () => { profile.value = { open: true, name: currentCustomer() } },
 }
 const importHandlers: Record<string, () => void> = {
   disk: () => void importFromDisk(),
+  customer_list: () => void importCustomerList(),
+}
+
+/** 「导入客户资料表」（customerProfiles.importCustomerWorkbook，走电脑版同一条 importer.import_paths） */
+async function importCustomerList() {
+  const r = await importCustomerWorkbook({ customer: currentCustomer(), order_id: folderId.value })
+  if (r.imported) {
+    void refreshBadges()
+    await refresh()
+  }
+  say(r.text)
 }
 
 function tidy(items: MenuEntry[]): MenuEntry[] {
@@ -644,7 +673,11 @@ function fileMenu(ev: MouseEvent, id: number | null) {
 
 function openFile(f: FileRowJson | null) {
   if (!f) return
-  if (f.preview === 'download') void download(f)
+  // Excel 去 Excel 编辑页（同电脑版资源页「预览」一份 Excel）；那一页网页版没做好时照旧下载
+  if (f.preview === 'excel') {
+    if (isBuilt('excel')) void router.push({ name: 'excel', query: { file_id: String(f.id) } })
+    else void download(f)
+  } else if (f.preview === 'download') void download(f)
   else previewing.value = f
 }
 
@@ -672,6 +705,8 @@ function onKey(ev: KeyboardEvent) {
 onMounted(() => {
   window.addEventListener('keydown', onKey)
   window.addEventListener('paste', onPaste)
+  // 先把「客户资料」窗上的名字取来：「导入客户资料表」弹选文件那一下要在人点的那一刻里，中间别再等网络
+  void profileMeta().catch(() => {})
   void loadChoices()
   void loadList()
 })
@@ -846,6 +881,7 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
 
     <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" :items="menu.items" @pick="menu.on" @close="menu.open = false" />
     <FilePreview :file="previewing" @close="previewing = null" />
+    <CustomerProfileDialog :open="profile.open" :name="profile.name" :customer-id="null" @close="onProfileClosed" />
   </div>
 </template>
 

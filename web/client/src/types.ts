@@ -199,7 +199,7 @@ export interface FileRowJson {
   id: number
   values: string[]
   file_name: string
-  preview: 'pdf' | 'image' | 'text' | 'download' | string
+  preview: 'pdf' | 'image' | 'text' | 'excel' | 'download' | string
   on_cloud: boolean
   /** 单据类型码（「改单据类型」那一扇缺省停在它上面） */
   doc_kind: string

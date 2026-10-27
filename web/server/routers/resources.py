@@ -93,7 +93,10 @@ def _files_json(files, folder_row=None) -> tuple[list[dict], list[dict]]:
 
 
 def _preview_of(f: dict) -> str:
-    """网页上怎么看这一份：pdf / image / text / download。"""
+    """网页上怎么看这一份：pdf / image / text / excel / download。
+    excel（第 2 期）= 去 Excel 编辑页（同电脑版资源页「预览」一份 Excel 就是去 Excel 编辑页，按 `preview_kind` 认）。"""
+    from bll.store.customer_overview import preview_kind
+
     name = str(f.get("file_name") or "")
     ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
     if ext in ("pdf",):
@@ -102,6 +105,8 @@ def _preview_of(f: dict) -> str:
         return "image"
     if ext in TEXT_TYPES:
         return "text"
+    if preview_kind(name) == "excel":
+        return "excel"
     return "download"
 
 

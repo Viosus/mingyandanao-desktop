@@ -11,6 +11,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError, api, errorText } from '../api'
 import CardGrid from '../components/CardGrid.vue'
 import ContextMenu from '../components/ContextMenu.vue'
+import CustomerProfileDialog from '../components/CustomerProfileDialog.vue'
 import DetailsTable from '../components/DetailsTable.vue'
 import IconButton from '../components/IconButton.vue'
 import LineIcon from '../components/LineIcon.vue'
@@ -206,6 +207,15 @@ const orderHost: OrderMenuHost = {
   // 写的那几项与资源页同一份（同电脑版首页卡片右键：install_folder_menu(from_elsewhere=True)）
   writes: makeOrderWrites(say, async () => { await loadFolders() }),
   statuses: () => list.value?.statuses ?? [],
+  extra: { profile: (customer: string) => { profile.value = { open: true, name: customer } } },
+}
+
+const profile = ref({ open: false, name: '' })
+
+function onProfileClosed(text: string, saved: boolean) {
+  profile.value = { open: false, name: '' }
+  if (saved) void loadFolders().then(() => say(text))
+  else say(text)
 }
 
 function onOrderMenu(ev: MouseEvent, id: number | null) {
@@ -270,6 +280,7 @@ onBeforeUnmount(() => job?.close())
       </div>
     </div>
     <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" :items="menu.items" @pick="menu.on" @close="menu.open = false" />
+    <CustomerProfileDialog :open="profile.open" :name="profile.name" :customer-id="null" @close="onProfileClosed" />
   </div>
 </template>
 
