@@ -8,13 +8,16 @@ withDefaults(defineProps<{
   selected: (number | string)[]
   numberColumns?: number[]
   emptyText?: string
-}>(), { numberColumns: () => [], emptyText: '' })
+  /** 行能不能按住拖出去（文件那一张：拖到桌面 = 下载） */
+  dragOut?: boolean
+}>(), { numberColumns: () => [], emptyText: '', dragOut: false })
 
 const emit = defineEmits<{
   (e: 'pick', key: any, ev: MouseEvent): void
   (e: 'open', id: any): void
   (e: 'menu', ev: MouseEvent, id: any): void
   (e: 'clear'): void
+  (e: 'dragout', ev: DragEvent, id: any): void
 }>()
 </script>
 
@@ -32,6 +35,8 @@ const emit = defineEmits<{
           :key="row.id"
           :class="{ on: selected.includes(row.id) }"
           :data-card-key="row.id"
+          :draggable="dragOut"
+          @dragstart="(ev: DragEvent) => emit('dragout', ev, row.id)"
           @click="(ev: MouseEvent) => emit('pick', row.id, ev)"
           @dblclick="emit('open', row.id)"
           @contextmenu.prevent="(ev: MouseEvent) => emit('menu', ev, row.id)"

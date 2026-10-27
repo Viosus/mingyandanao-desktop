@@ -20,13 +20,16 @@ const props = withDefaults(defineProps<{
   minWidth?: number
   /** 拖着文件停在哪一张上（画成拖放高亮） */
   dropKey?: number | string | null
-}>(), { kind: 'folder', emptyText: '', maxColumns: 6, minWidth: 168, dropKey: null })
+  /** 卡片能不能按住拖出去（文件卡片：拖到桌面 = 下载） */
+  dragOut?: boolean
+}>(), { kind: 'folder', emptyText: '', maxColumns: 6, minWidth: 168, dropKey: null, dragOut: false })
 
 const emit = defineEmits<{
   (e: 'pick', key: number | string, ev: MouseEvent | KeyboardEvent): void
   (e: 'open', item: CardJson): void
   (e: 'menu', ev: MouseEvent, item: CardJson | null): void
   (e: 'clear'): void
+  (e: 'dragout', ev: DragEvent, item: CardJson): void
 }>()
 
 const cards = computed(() => props.items.filter((c) => c.kind !== 'header'))
@@ -63,11 +66,13 @@ function onKey(ev: KeyboardEvent) {
         class="card"
         :class="{ on: isOn(item), drop: dropKey !== null && dropKey === item.key }"
         :data-card-key="item.key"
+        :draggable="dragOut"
         :title="item.tooltip"
         data-kind="data"
         @click="(ev: MouseEvent) => emit('pick', item.key, ev)"
         @dblclick="emit('open', item)"
         @contextmenu.prevent="(ev: MouseEvent) => emit('menu', ev, item)"
+        @dragstart="(ev: DragEvent) => emit('dragout', ev, item)"
       >
         <div class="top">
           <span v-if="item.badge" class="badge">{{ item.badge }}</span>

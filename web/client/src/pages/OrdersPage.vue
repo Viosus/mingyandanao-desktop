@@ -517,12 +517,24 @@ function deleteFolder() {
   if (folderId.value !== null) void writes.remove([folderId.value], 'button')
 }
 
+// ---- 拖文件出去（拖到桌面 / 资源管理器 = 下载；同电脑版「拖出到资源管理器」那一下，浏览器里就是下载那份文件） ----
+
+function dragOut(ev: DragEvent, id: number | null) {
+  const f = fileById(id)
+  if (!f || !ev.dataTransfer) return
+  const url = new URL(`api/files/${f.id}/content`, window.location.href).href
+  // Chrome / Edge 认这个格式：拖到桌面上就按这个名字下载；只拖了一份（同资源页里拖出去那一张）
+  ev.dataTransfer.setData('DownloadURL', `application/octet-stream:${f.file_name || f.id}:${url}`)
+  ev.dataTransfer.effectAllowed = 'copy'
+}
+
 // ---- 拖文件进来 / 粘贴文件 ----
 
 const dropKey = ref<number | null>(null)
 const dragging = ref(false)
 
 function dragHasFiles(ev: DragEvent): boolean {
+  // 自己页上拖出去的那张不算拖进来（它带的是 DownloadURL，不带 Files）
   return !!ev.dataTransfer && Array.from(ev.dataTransfer.types || []).includes('Files')
 }
 
@@ -779,11 +791,13 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
           </div>
           <div class="file-body">
             <CardGrid v-if="state.fileView === 'cards'" :items="part.file_cards" :selected="fileSel.selected.value" kind="file"
+                      drag-out @dragout="(ev: DragEvent, c: CardJson) => dragOut(ev, Number(c.key))"
                       :empty-text="part.files.length ? '' : part.files_note"
                       @pick="(k, ev) => fileSel.click(k as number, ev)" @clear="fileSel.clear()"
                       @open="(c: CardJson) => openFile(fileById(Number(c.key)))"
                       @menu="(ev, c) => fileMenu(ev, c ? Number(c.key) : null)" />
             <DetailsTable v-else :columns="part.file_columns" :rows="part.files" :selected="fileSel.selected.value"
+                          drag-out @dragout="(ev: DragEvent, id: number) => dragOut(ev, id)"
                           :number-columns="FILE_NUMBER_COLUMNS" :empty-text="part.files.length ? '' : part.files_note"
                           @pick="(k, ev) => fileSel.click(k, ev)" @clear="fileSel.clear()"
                           @open="(id: number) => openFile(fileById(id))" @menu="(ev, id) => fileMenu(ev, id)" />
