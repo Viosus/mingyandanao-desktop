@@ -363,7 +363,8 @@ def test_the_cursor_restore_leaves_someone_elses_override_alone(strip) -> None:
 def test_insert_index_at_counts_gaps_and_follows_the_scroll_offset() -> None:
     from bll.widgets.theme import T
 
-    s = _make_strip(width=T.px(420), count=8, title="很长的页面标题第")
+    # 2026-10-26 页签放大（一签最宽 220）：这排要露得出前三签，又放不下八签
+    s = _make_strip(width=T.px(720), count=8, title="很长的页面标题第")
     try:
         assert s.content_width() > s.width()
         for i, key in enumerate(s.keys()[:3]):
@@ -480,14 +481,22 @@ def test_the_split_state_paints_a_mark_like_the_window_state(strip) -> None:
     from ui.widgets import line_icons
     from ui.widgets import tab_strip as ts
 
+    from PySide6.QtGui import QFontMetrics
+
     assert "split" in line_icons.ICON_NAMES
     btn = strip.tab_button("k1")
     plain_w = btn.sizeHint().width()
     plain = btn.grab().toImage()
+    # 按标题实际的字宽算（2026-10-26 一签最窄 88 之后，「页1」这种短标题的普通签会被最窄值卡住，
+    # 拿卡住之后的宽再加小标就不对了；全套跑时字体比单跑窄，正好卡住，单跑却过——别再按 plain_w 加）
+    raw = (T.px(ts.PAD_L) + QFontMetrics(btn._text_font()).horizontalAdvance(btn.title())   # noqa: SLF001
+           + T.px(ts.GAP) + T.px(ts.CLOSE_SIDE) + T.px(ts.PAD_R))
+    clamp = lambda w: max(T.px(ts.TAB_MIN_W), min(w, T.px(ts.TAB_MAX_W)))      # noqa: E731
+    assert plain_w == clamp(raw)
     strip.set_tab_state("k1", ts.STATE_SPLIT)
     assert btn.state() == "split"
-    want = min(plain_w + T.px(ts.MARK_SIDE) + T.px(ts.GAP), T.px(ts.TAB_MAX_W))
-    assert btn.sizeHint().width() == want, "小标占了标题前面那一截"
+    want = clamp(raw + T.px(ts.MARK_SIDE) + T.px(ts.GAP))
+    assert btn.sizeHint().width() == want and want > plain_w, "小标占了标题前面那一截"
     assert btn.grab().toImage() != plain
     assert btn.text() == "" and btn.accessibleName() == "页1", "签上仍然不写字"
     strip.set_tab_state("k1", "")
