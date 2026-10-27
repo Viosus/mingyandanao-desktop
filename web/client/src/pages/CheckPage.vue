@@ -31,6 +31,7 @@ import { dropStaged, filesIn, pickFiles, uploadFiles } from '../uploads'
 import { checkHandoff, checkState as state, newBox, type BoxSource, type BoxState, type KeyChoices,
   type ReportView } from './checkState'
 import { isBuilt } from './registry'
+import { askAi } from '../chat/chatState'
 import { resourcesState } from './resourcesState'
 
 interface Meta {
@@ -588,10 +589,16 @@ function lineMenu(ev: MouseEvent, i: number) {
   ]
   const label = dismissLabel(idx)
   if (label) items.push({ key: 'sep2', label: '', divider: true }, { key: 'dismiss', label })
+  // 问 AI（第 4 期，同电脑版报告右键）：问句由服务端照 orchestrate.ask_about 拼（中文规则名 + 出处），只填进输入框
+  if (isBuilt('chat')) items.push({ key: 'sep3', label: '', divider: true }, { key: 'ask', label: zh.name.askAi, disabled: !idx.length })
   openMenu(ev, items, (key) => {
     if (key === 'copy') void copyText(text, zh.data.copyRowWhat).then((s) => say(s))
     else if (key === 'open') void locate(idx[0])
     else if (key === 'dismiss') void dismiss(idx)
+    else if (key === 'ask') {
+      void askAi({ kind: 'check', rows: idx.map((k) => findings.value[k]).filter((f) => !!f)
+        .map((f) => ({ rule_id: f.rule_id, where: f.where || '' })) })
+    }
   })
 }
 

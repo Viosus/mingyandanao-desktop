@@ -29,6 +29,8 @@ export interface ReportFinding {
   severity: string
   rule_id: string
   tip: string
+  /** 出处那一句（「问 AI」的问句里带它，同电脑版 orchestrate.ask_about） */
+  where?: string
   bucket: string
 }
 

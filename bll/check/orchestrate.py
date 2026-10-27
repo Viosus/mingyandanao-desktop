@@ -433,6 +433,7 @@ def view_payload(rows, *, rules=(), tallies=(), scope: str = "", heading: str = 
         "lines": [{"text": ln.text, "finding": int(getattr(ln, "finding", -1))} for ln in lines],
         "findings": [{"id": r.get("id"), "severity": str(r.get("severity") or ""),
                       "rule_id": str(r.get("rule_id") or ""), "tip": finding_tip(r),
+                      "where": str(r.get("where_text") or r.get("where") or ""),
                       "bucket": bucket_of_row(r, cfg)} for r in rows],
         "counts": bucket_counts(rows, cfg),
         "default_bucket": default_bucket(rows, cfg),
@@ -534,3 +535,21 @@ def run_check_now(order_id: int | None) -> tuple:
     except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
         print(f"[check] 跑核对异常: {exc!r}", file=sys.stderr, flush=True)
         return None, RUN_FAILED
+
+
+def ask_about(rows: list[dict]) -> str:
+    """核对报告右键「问 AI」的问句：用中文规则名，别把英文 id 甩给用户看（电脑版与网页版同一份）。"""
+    from bll.check.rules import rule_title
+
+    rows = list(rows or [])
+    if not rows:
+        return ""
+    names = []
+    for row in rows[:3]:
+        name = rule_title(str(row.get("rule_id") or ""))
+        if name and name not in names:
+            names.append(name)
+    where = str(rows[0].get("where_text") or rows[0].get("where") or "").strip()
+    head = "、".join(names) or "这几条核对发现"
+    tail = f"（位置：{where}）" if where else ""
+    return f"核对里的「{head}」{tail}是什么意思？我该怎么处理？"

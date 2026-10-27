@@ -26,6 +26,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from bll.ai.tool_names import TOOL_NAME_ZH
+from bll.widgets.chat_text import EXAMPLE_QUESTIONS, GREETING  # noqa: F401  （空对话；网页版同一份）
+from bll.widgets.chat_text import TOOL_ARG_LIMIT as _TOOL_ARG_LIMIT
+from bll.widgets.chat_text import TOOL_RESULT_LIMIT as _TOOL_RESULT_LIMIT
+from bll.widgets.chat_text import clip as _clip
 from ui.styles.loader import set_btn_role, wire_button_cursors
 from ui.widgets.flow_label import FlowLabel
 
@@ -43,8 +48,6 @@ def _fill_width(widget: QWidget) -> None:
     policy.setHeightForWidth(True)
     widget.setSizePolicy(policy)
 
-_TOOL_ARG_LIMIT = 600
-_TOOL_RESULT_LIMIT = 800
 _STREAM_CURSOR = "▌"
 #: 收笔之后助手正文的互动方式：能选、能点网址（`setOpenExternalLinks` 要这一位才生效，2026-10-12 联网查）
 _FINISHED_FLAGS = (Qt.TextInteractionFlag.TextSelectableByMouse
@@ -141,82 +144,8 @@ class ToolStrip(QFrame):
     展开一看便知（这正是我们踩过编造数据的坑之后最需要的透明度）。
     """
 
-    _NAME_ZH = {
-        "excel_read": "读 Excel 表格", "excel_set_cells": "改 Excel 单元格",
-        "read_hint_propose": "记一条读图认知",
-        "skill_propose": "提议一条规矩",
-        "skill_check": "查一条规则的草稿",
-        "skill_list": "查看规矩",
-        "skill_confirm": "确认规矩",
-        "skill_update": "修改规矩",
-        "skill_delete": "删除规矩",
-        "run_check": "重新核对",
-        "open_page": "打开页面",
-        "open_tools": "打开工具组",
-        "memory_list": "查看用户记忆", "memory_save": "记进用户记忆", "memory_forget": "删掉记忆",
-        "show_check_errors": "带你看核对问题",
-        "open_order": "定位订单",
-        "open_form": "打开表单",
-        "focus_dict": "定位词典",
-        "db_stats": "统计库存量", "query_task_sheets": "查任务单",
-        "get_task_sheet": "取任务单详情", "search_material_lines": "查料单明细",
-        "get_contract": "取合同信息", "get_check_report": "取核对结果",
-        "search_remarks": "检索话术库", "compose_remark": "排版备注",
-        # 常用功能那四个工具 2026-10-08 删了，名字留着：回放老对话时工具条不出英文
-        "kb_search": "检索常用功能", "kb_add": "写入常用功能",
-        "kb_update": "改常用功能", "kb_confirm": "确认常用功能",
-        "kb_page_search": "查公司知识", "kb_page_propose": "提议公司知识",
-        "search_reference": "查国标与工艺资料",
-        "kb_page_update": "改公司知识", "kb_page_hide": "关掉公司知识", "kb_page_confirm": "确认公司知识",
-        "add_remark_template": "话术入库", "confirm_remark_template": "确认话术",
-        "update_order_field": "改订单字段", "export_task_sheets_csv": "导出任务单",
-        "export_material_list": "导出料单", "read_drawing_text": "读图纸文字",
-        "link_drawing_no": "查图号关联",
-        "order_files": "列这一单的文件",
-        "recent_files": "找最近放进来的文件",
-        "read_file": "读文件内容",
-        "convert_file": "转格式",
-        "check_files": "拿文件互相核对",
-        # 2026-09-28：确认卡上不再摆工具说明（铁律 12），标题就是这一格——缺了就只剩英文码
-        # （铁律 2 / 6）。`tests/test_chat_ui_offscreen.py` 盯着 TOOLS 里每一个都得有中文名
-        "db_status": "查连的是哪个库",
-        "app_guide": "查功能用法",
-        "web_search": "联网查",
-        "create_order": "新建订单",
-        "get_order": "查一单",
-        # 「填单据号」2026-10-23 随单据号弃用删了，名字留着：重开老对话时工具条照旧摆中文
-        "set_doc_no": "填单据号",
-        "assign_to_order": "归到某一单",
-        "add_chat_note": "记一条沟通记录",
-        "order_export_readiness": "出单前查缺项",
-        "get_customer_info": "查客户资料",
-        # 下面三个若依工具 2026-10-14 删了，名字留着：重开老对话时工具条照旧摆中文
-        "get_customer_finance": "查客户回款与欠款",
-        "get_receivables": "查全厂应收",
-        "update_customer_info": "改客户资料",
-        "sync_crm": "同步综合管理系统",
-        # 2026-10-14：明言AI 接上应用里其余功能、删除放开
-        "skill_get": "看一条规矩全文", "skill_reject": "驳回规矩", "skill_close": "关掉规矩",
-        "skill_reopen": "重新打开规矩",
-        "kb_page_get": "看公司知识全文", "kb_page_delete": "删除公司知识",
-        "search_files": "在全库找文件", "file_delete": "删除文件", "file_set_kind": "改单据类型",
-        "file_parse": "解析入库",
-        "order_delete": "删除订单", "order_rename": "填改订单号",
-        "sessions_list": "列对话", "chat_session_delete": "删除对话",
-        "todo_list": "查看待办", "todo_add": "记一条待办", "todo_update": "改待办", "todo_delete": "删除待办",
-        "inbox_status": "看收件箱结论",
-        "inbox_rule_draft": "读一句收件规矩", "inbox_rule_save": "存一条收件规矩",
-        "quote_preview": "试算报价", "quote_save": "存一版报价",
-        "price_books": "查看价目表", "price_rows_delete": "删除价目行",
-        "normalize_list": "查归一词典", "normalize_add": "加一条归一词", "normalize_delete": "删除归一词",
-        "normalize_confirm": "确认归一词",
-        "brain_customers": "列手机端客户", "brain_customer": "看手机端客户",
-        "brain_meetings": "列会话记录", "brain_meeting": "看一场会话记录",
-        "brain_customer_delete": "删除手机端客户", "brain_meeting_delete": "删除会话记录",
-        # 2026-10-16：规则学习（`bll/ai/rule_learn_tools.py`）
-        "contract_diff": "对照两份合同", "rule_trial": "按草稿试转",
-        "rule_sample_list": "查看规则样本", "rule_sample_add": "存一份规则样本", "rule_sample_delete": "删除规则样本",
-    }
+    #: 中文名只此一份（2026-10-27 挪到 `bll/ai/tool_names.py`，网页版同一份）
+    _NAME_ZH = TOOL_NAME_ZH
 
     def __init__(self, name: str, arguments: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -366,13 +295,6 @@ class NoticeLine(QLabel):
         _fill_width(self)
 
 
-#: 空对话时摆出来的示例问题（点了就发这一句）
-EXAMPLE_QUESTIONS = (
-    "任务单 JX260801004.1 是哪个客户的？有几片玻璃？",
-    "最近一次信息核对发现了什么问题？",
-    "中空玻璃充氩气，AI 规则里是怎么写的",
-    "把「客户带料要去掉切割工序」记进知识库",
-)
 
 
 class SuggestChip(QPushButton):
@@ -469,7 +391,7 @@ class EmptyHint(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(2, 40, 2, 0)
         layout.setSpacing(10)
-        title = QLabel("你好，来和明言AI聊聊")
+        title = QLabel(GREETING)
         title.setObjectName("greeting")
         title.setProperty("class", "emptyTitle")
         title.setWordWrap(True)          # 22px 的问候在最窄的 AI 栏里也要放得下
@@ -484,8 +406,6 @@ class EmptyHint(QWidget):
         wire_button_cursors(self)
 
 
-def _clip(text: str, limit: int) -> str:
-    return text if len(text) <= limit else text[:limit] + "…（已截断）"
 
 
 # 兼容旧名（离屏测试与既有代码按 MessageBubble/ToolCard 引用）

@@ -43,6 +43,8 @@ class AppState:
     limiter: LoginLimiter
     #: 去明言大脑服务器用的 transport（测试注入假服务器；生产是 None = 真连）
     brain_transport: httpx.BaseTransport | None = None
+    #: 明言AI：一人一份对话服务（第 4 期，`web/server/chat.py`）
+    chats: object | None = None
 
     @property
     def cookie_name(self) -> str:
@@ -130,15 +132,20 @@ def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTra
         _LOG.exception("网页版接口出错")
         return JSONResponse(status_code=500, content={"detail": said(exc)})
 
-    from web.server.routers import (account, badges, brain_pages, check, customer_profiles, excel as excel_router,
-                                    exports, forms, jobs as jobs_router, knowledge, preview, resources, resources_write,
-                                    shell, todos, uploads)
+    from web.server.chat import ChatHub
+    from web.server.routers import (account, badges, brain_pages, chat as chat_router, check, customer_profiles,
+                                    excel as excel_router, exports, forms, jobs as jobs_router, knowledge, preview,
+                                    resources, resources_write, shell, todos, uploads)
+
+    state.chats = ChatHub()
 
     # 第 2 期：资源页的写、预览窗、客户资料与双端同步、Excel 编辑页、交付页 / 台账 / 出订单合同的前置、表单页
     for module in (account, shell, jobs_router, todos, badges, resources, knowledge, brain_pages, uploads,
                    customer_profiles, resources_write, preview, excel_router, exports, forms,
                    # 第 3 期：核对页
-                   check):
+                   check,
+                   # 第 4 期：明言AI
+                   chat_router):
         app.include_router(module.router, prefix="/api")
 
     if serve_frontend:

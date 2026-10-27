@@ -48,6 +48,7 @@ import type {
   CardJson, FileRowJson, FolderPayload, KeyLabel, MenuEntry, OrderRowJson, OrdersPayload, ResourceChoices, ScopePayload,
 } from '../types'
 import { handToCheck } from './checkState'
+import { askAi } from '../chat/chatState'
 import { isBuilt } from './registry'
 import { emptyFilters, rememberViews, resourcesState as state, type FilterFields } from './resourcesState'
 
@@ -559,7 +560,8 @@ function deleteFolder() {
   if (folderId.value !== null) void writes.remove([folderId.value], 'button')
 }
 
-// ---- 拖文件出去（拖到桌面 / 资源管理器 = 下载；同电脑版「拖出到资源管理器」那一下，浏览器里就是下载那份文件） ----
+// ---- 拖文件出去（拖到桌面 / 资源管理器 = 下载；同电脑版「拖出到资源管理器」那一下，浏览器里就是下载那份文件；
+//      拖到右半边明言AI 上 = 放进对话） ----
 
 function dragOut(ev: DragEvent, id: number | null) {
   const f = fileById(id)
@@ -567,6 +569,11 @@ function dragOut(ev: DragEvent, id: number | null) {
   const url = new URL(`api/files/${f.id}/content`, window.location.href).href
   // Chrome / Edge 认这个格式：拖到桌面上就按这个名字下载；只拖了一份（同资源页里拖出去那一张）
   ev.dataTransfer.setData('DownloadURL', `application/octet-stream:${f.file_name || f.id}:${url}`)
+  // 拖进明言AI（第 4 期）：本来就在库里的文件，按编号记进对话（同电脑版 library_mime，不再登记一遍）
+  const picked = fileSel.selected.value.includes(f.id) ? fileSel.selected.value : [f.id]
+  const rows = picked.map((id) => fileById(id)).filter((x): x is FileRowJson => !!x)
+    .map((x) => ({ id: x.id, name: x.file_name }))
+  ev.dataTransfer.setData('application/x-brain-files', JSON.stringify(rows))
   ev.dataTransfer.effectAllowed = 'copy'
 }
 
@@ -672,6 +679,8 @@ function fileMenu(ev: MouseEvent, id: number | null) {
     items.push({ key: 'kind', label: zh.name.changeDocKind, disabled: !ids.length })
     if (folderId.value !== null) items.push({ key: 'final', label: zh.name.markFinal, disabled: !ids.length })
   }
+  // 问 AI（第 4 期，同电脑版两张表的右键）：问句由服务端照电脑版拼
+  if (isBuilt('chat')) items.push({ key: 'sep-ask', label: '', divider: true }, { key: 'ask', label: zh.name.askAi, disabled: !ids.length })
   // 放进核对框 1 / 2（同电脑版两张表的右键；「放进整理」随整理那一期）
   if (isBuilt('check')) {
     items.push({ key: 'sep4', label: '', divider: true })
@@ -687,6 +696,7 @@ function fileMenu(ev: MouseEvent, id: number | null) {
     else if (key === 'final') void markFinal(ids, true)
     else if (key === 'unfinal') void markFinal(ids, false)
     else if (key === 'check1' || key === 'check2') sendToCheck(ids, key === 'check1' ? 1 : 2)
+    else if (key === 'ask') void askAi({ kind: inFinal ? 'final' : 'files', ids })
   })
 }
 

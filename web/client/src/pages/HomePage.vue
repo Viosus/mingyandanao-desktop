@@ -1,5 +1,5 @@
 <!-- 首页（2026-10-26 网页版第 1 期），照电脑版 activity/home_activity.py，自上而下：
-     - 会话框「有什么可以帮到你的吗？」随明言AI 那一期（第 4 期）做，这一期不摆（没做好的东西不摆出来）；
+     - 会话框「有什么可以帮到你的吗？」（第 4 期，components/HomePrompt.vue）：交给明言AI，结果与没交出去的原因写在下面那一行；
      - 「你还可以」：卡片名册与先后是服务端照电脑版 home_actions.registry 交的；这里只摆网页版做得了的那几张
        （目标页做好了、那件事网页上也做得了：`ACTIONS`）；一张都没有时整截不摆；
      - 「待办事项」：只摆到点了、没做完的（服务端 todos 交的 home）；记一条、勾、删、点一条去那一页；
@@ -16,6 +16,7 @@ import DetailsTable from '../components/DetailsTable.vue'
 import IconButton from '../components/IconButton.vue'
 import LineIcon from '../components/LineIcon.vue'
 import TodoBar from '../components/TodoBar.vue'
+import HomePrompt from '../components/HomePrompt.vue'
 import { orderMenu, type OrderMenuHost } from '../composables/orderMenu'
 import { useSelection } from '../composables/selection'
 import { followJob, type JobHandle } from '../jobs'
@@ -240,6 +241,7 @@ onBeforeUnmount(() => job?.close())
 <template>
   <div class="page-root home">
     <div class="column">
+      <HomePrompt v-if="isBuilt('chat')" @said="(text: string, isBad: boolean) => say(text, isBad)" />
       <template v-if="actions.length">
         <div class="section-title">{{ zh.name.youCanAlso }}</div>
         <div class="actions">

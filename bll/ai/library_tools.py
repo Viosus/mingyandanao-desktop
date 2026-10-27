@@ -433,6 +433,11 @@ def preview_chat_session_delete(conn: sqlite3.Connection, args: dict) -> list[st
     ids = _ints(args.get("session_ids") if args.get("session_ids") is not None else args.get("session_id"))
     if not ids:
         return []
+    from bll.ai import chat_owner
+
+    ids = [i for i in ids if chat_owner.allows(i)]      # 网页版：别人的对话不摆（电脑版恒真）
+    if not ids:
+        return []
     try:
         marks = ",".join("?" * len(ids))
         rows = conn.execute(f"SELECT id, title FROM chat_sessions WHERE id IN ({marks})", tuple(ids)).fetchall()
@@ -452,11 +457,22 @@ def sessions_list(conn: sqlite3.Connection, args: dict) -> str:
     """列明言AI 的对话（编号、名字、最后更新时间、几条记录），删对话之前拿编号用。只读。"""
     keyword = str(args.get("keyword") or "").strip()
     limit = _int(args.get("limit"), 30, 1, 200)
+    from bll.ai import chat_owner
+
     sql = "SELECT id, title, mode, updated_at FROM chat_sessions"
     params: list = []
+    where: list[str] = []
     if keyword:
-        sql += " WHERE title LIKE ?"
+        where.append("title LIKE ?")
         params.append(f"%{keyword}%")
+    mine = chat_owner.visible_ids()                     # 网页版只列这个人的（电脑版是 None，照旧列全部）
+    if mine is not None:
+        if not mine:
+            return "没有对得上的对话。"
+        where.append(f"id IN ({','.join('?' * len(mine))})")
+        params.extend(sorted(mine))
+    if where:
+        sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY updated_at DESC, id DESC LIMIT ?"
     params.append(limit)
     rows = [dict(r) for r in conn.execute(sql, tuple(params))]

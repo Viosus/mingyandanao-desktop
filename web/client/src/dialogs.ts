@@ -18,6 +18,8 @@ export interface TextAsk {
   label: string
   value?: string
   ok?: string
+  /** 口令那一格（维护模式）：打出来的字不显示；答完就交出去，这里不留 */
+  password?: boolean
 }
 
 export interface ChoiceAsk {

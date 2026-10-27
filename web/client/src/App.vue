@@ -1,6 +1,7 @@
 <!-- 网页版的外壳（2026-10-26 网页版第 0 期），照电脑版 activity/main_window.py 的结构：左侧边栏 + 工作区 + 底部细状态条。
      不做的（用户 2026-10-26 排除）：小眼睛、页签 / 分屏 / 拖出窗口；浏览器自己的地址栏与标签页顶替电脑版的标题栏。
-     明言AI 的右半边开关等明言AI 那一期做好再摆（没做好的东西不摆出来）。
+     明言AI（第 4 期）：右半边 AI 栏（同电脑版五五分；开关在底栏最右边那颗「明言AI」），侧栏点「明言AI」是整页那一种；
+     明言AI 要跳页时对话留在右边（chat/chatState.ts 的 navigate）；人从整页明言AI 点侧栏去别处，AI 栏跟着收（同电脑版）。
      Ctrl+K（Mac 上 Cmd+K）开快速跳转；返回圆钮只在应用内有得回时露出来。
      按钮上两个汉字不让 antd 自己插空格（「登 录」）：电脑版的键上没有，字也不该变。 -->
 <script setup lang="ts">
@@ -9,6 +10,8 @@ import { useRoute } from 'vue-router'
 import zhCN from 'ant-design-vue/es/locale/zh_CN'
 import LoginPage from './pages/LoginPage.vue'
 import AppSidebar from './shell/AppSidebar.vue'
+import ChatPanel from './chat/ChatPanel.vue'
+import { chat } from './chat/chatState'
 import BackFab from './shell/BackFab.vue'
 import FooterBar from './shell/FooterBar.vue'
 import GlobalDialogs from './components/GlobalDialogs.vue'
@@ -18,6 +21,7 @@ import { refreshBadges } from './shell/badges'
 import { notice } from './shell/notice'
 import { api, errorText } from './api'
 import { canGoBack, firstBuiltPage, go, goBack, router, trail } from './router'
+import { isBuilt } from './pages/registry'
 import { logout, session } from './session'
 import { antTheme } from './theme/antTheme'
 import type { SearchHit } from './types'
@@ -28,6 +32,29 @@ const tick = ref(0)
 
 const themeConfig = computed(() => antTheme(session.prefs.theme, session.prefs.font_scale))
 const currentKey = computed(() => String(route.name || ''))
+const aiName = computed(() => (isBuilt('chat') ? session.shell?.ai_name || session.shell?.pages?.chat || '' : ''))
+/** 右半边 AI 栏露着没有（整页明言AI 时不摆这一栏） */
+const aiShown = computed(() => isBuilt('chat') && chat.panelOpen && currentKey.value !== 'chat')
+
+/** 侧栏点一页：从整页明言AI 点去别处，AI 栏跟着收（同电脑版「人从明言AI 页点去别处 AI 栏跟着收」） */
+function onNavigate(key: string) {
+  if (currentKey.value === 'chat') chat.panelOpen = false
+  go(key)
+}
+
+/** 底栏那颗「明言AI」：开 / 收右半边；整页明言AI 时点它回到底下那一页 */
+function toggleAi() {
+  if (currentKey.value === 'chat') {
+    chat.panelOpen = false
+    if (canGoBack()) goBack()
+    else {
+      const first = firstBuiltPage()
+      if (first && first !== 'chat') void router.push({ name: first })
+    }
+    return
+  }
+  chat.panelOpen = !chat.panelOpen
+}
 const showBack = computed(() => trail.value.length > 1 && canGoBack())
 
 function landOnFirstPage() {
@@ -113,7 +140,7 @@ function onPick(hit: SearchHit) {
       <AppSidebar
         :current="currentKey"
         :avatar-version="avatarVersion"
-        @navigate="(key: string) => go(key)"
+        @navigate="onNavigate"
         @search="switcherOpen = true"
         @about="go('about')"
         @account="go('settings', { focus: 'account' })"
@@ -123,12 +150,18 @@ function onPick(hit: SearchHit) {
       />
       <input ref="avatarInput" class="hidden-file" type="file" accept="image/*" @change="onAvatarFile" />
       <div class="column">
-        <main class="work">
-          <router-view />
-          <BackFab :visible="showBack" @back="goBack" />
-          <TodoReminder />
-        </main>
-        <FooterBar :tick="tick" @alarm="go('settings', { focus: 'account' })" />
+        <div class="split">
+          <main class="work" :class="{ half: aiShown }">
+            <router-view />
+            <BackFab :visible="showBack" @back="goBack" />
+            <TodoReminder />
+          </main>
+          <aside v-if="aiShown" class="ai-side">
+            <ChatPanel host="panel" />
+          </aside>
+        </div>
+        <FooterBar :tick="tick" :ai-name="aiName" :ai-open="aiShown || currentKey === 'chat'"
+                   @alarm="go('settings', { focus: 'account' })" @toggle-ai="toggleAi" />
       </div>
       <QuickSwitcher :open="switcherOpen" @close="switcherOpen = false" @pick="onPick" />
       <GlobalDialogs />
@@ -159,12 +192,30 @@ function onPick(hit: SearchHit) {
   flex-direction: column;
 }
 
+.split {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
 .work {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   position: relative;
   overflow: auto;
   background: var(--bg-work);
   border-top-left-radius: var(--radius-panel);
+}
+
+/* 五五分（同电脑版 AI 栏打开时的分法） */
+.work.half {
+  flex: 1 1 50%;
+}
+
+.ai-side {
+  flex: 1 1 50%;
+  min-width: 0;
+  min-height: 0;
 }
 </style>

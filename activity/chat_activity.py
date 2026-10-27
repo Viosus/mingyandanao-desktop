@@ -39,7 +39,6 @@ llm mock=true 时全流程可离线演示。
 
 from __future__ import annotations
 
-import json
 import time
 from pathlib import Path
 
@@ -87,47 +86,21 @@ from ui.widgets.line_icons import IconButton
 from ui.widgets.prompt_box import ChatInput, SendButton
 from ui.widgets.tips import name_tip
 
-def _session_label(title: str, mode: str, names: dict | None = None) -> str:
-    """会话在列表里的显示名。维护模式加纯文字前缀（铁律 5 禁图形记号）；别的工作模式（2026-10-16）
-    前面加模式的名字（`names` = 模式键 → 名字；认不出的——人建的模式删了、是别人的——不加）。
-
-    **只用于显示**：落库、重命名预填走原始标题，绝不能让「维护 · 」回流进库
-    ——那样重命名一次就叠一层前缀。
-    """
-    if mode == "maintenance":
-        return f"维护 · {title}"
-    name = (names or {}).get(mode) if mode and mode != "normal" else ""
-    return f"{name} · {title}" if name else title
+#: 列表上的名字、确认卡只摆数据、打开对话先摆几条、文件名单与「解析入库」那句话：
+#: 2026-10-27 挪进 `bll/widgets/chat_text.py`（网页版第 4 期用同一份），这里转引，原来的名字照旧在
+from bll.widgets.chat_text import (  # noqa: E402
+    HISTORY_RENDER_DEFAULT,
+    HISTORY_RENDER_LIMITS,
+    card_facts as _card_facts,
+    history_render_turns,
+    session_label as _session_label,
+)
+from bll.widgets.chat_text import CARD_FACT_PREFIXES as _CARD_FACT_PREFIXES  # noqa: E402,F401
 
 
 _INPUT_MIN_H = 44
 _INPUT_MAX_H = 168        # 约 8 行，再多就滚动
 _MESSAGE_SPACING = 18     # 消息间距：Claude 的呼吸感靠这个
-
-#: 打开一个对话时先摆最后几条记录（一条 = chat_turns 的一行，连同它的工具条），更早的由消息列
-#: 最上面那颗「更早的对话」一批一批往上补，一条都不丢（2026-10-04 用户拍板 D12「按推荐」）。
-#: 量过的动机：200 条的对话每次打开 AI 栏、换会话、拖分栏都要重排整段，开发机 0.4~0.54 秒、
-#: 普通电脑估 1~2.5 秒，而且随对话变长一直涨。
-#: **ui.yaml 的 `chat.history_render_turns` 可改，这里是同一份缺省**（铁律 4）：装过的机器那份
-#: ui.yaml 是当初写出来的，读不到这一格就照这个数摆。写坏了（不是整数）退回缺省，越界夹进范围。
-HISTORY_RENDER_DEFAULT = 40
-HISTORY_RENDER_LIMITS = (1, 1000)
-
-
-def history_render_turns() -> int:
-    """现读 `ui.yaml` 的 `chat.history_render_turns`：打开对话时先摆几条、每点一次「更早的对话」补几条。"""
-    try:
-        from bll.config import load_ui_config
-
-        value = ((load_ui_config() or {}).get("chat") or {}).get(
-            "history_render_turns", HISTORY_RENDER_DEFAULT)
-        if isinstance(value, bool):        # YAML 里写个 yes，int(True) 是 1——那是写坏了，不是 1 条
-            raise TypeError(value)
-        number = int(value)
-    except Exception:  # noqa: BLE001 - 配置坏了按缺省摆，不拦对话页
-        number = HISTORY_RENDER_DEFAULT
-    lo, hi = HISTORY_RENDER_LIMITS
-    return max(lo, min(number, hi))
 
 #: 流式分片攒多久刷一次（2026-10-04 卡顿排查 F9-1）。每刷一次都要把整条回答按列宽重新排版，
 #: 回答越长一次越贵（实测 6000 字一次 7~16 毫秒，普通电脑再慢两三倍），固定 50 毫秒的话长回答
@@ -171,25 +144,6 @@ def _quitting() -> bool:
         return bool(brain_tasks.quitting())
     except Exception:  # noqa: BLE001 - 问不出就按没在退出算
         return False
-
-#: 写操作确认卡上 `description` 里**是数据的那几行**的开头：`chat_service._file_arg_note`
-#: 补的「动的是：<哪几份文件>」（铁律 2：参数原值回显要让人看得懂自己在确认什么）；
-#: `chat_service._rule_arg_note` 补的改的是哪一条规则、它现在的正文、程序执行的规则写成的那一句（2026-10-09）、
-#: 用在哪（改已有那一条时范围变没变，2026-10-10）。
-#: 2026-10-14 加「改的是：」：批量改表要逐格摆原值与新值（`ToolSpec.preview` 交来的那几行）。
-#: 同日还加过「删掉之后：」（删除放开之后说找不找得回来）——2026-10-15 用户「检查所有页面上的提醒文字，
-#: 全删」，确认卡只留问题 + 对象，各个 `preview_*` 不再交那一行，开头也从这里拿掉了
-_CARD_FACT_PREFIXES = ("动的是：", "现在的正文：", "程序会写成：", "用在哪：", "改的是：")
-
-def _card_facts(description) -> str:
-    """确认卡上只摆数据，不摆工具说明（2026-09-28 铁律 12）。
-
-    `confirm_required` 的 `description` = 工具的 `spec.description`（**写给模型的**那段说明）
-    + 可能补上的「动的是：…」。前者不许再写到页面上（送给模型的字不在铁律 12 的射程里，
-    但同一句不许上屏）；后者是这一次要动的文件名，是数据，留着。
-    """
-    lines = str(description or "").splitlines()
-    return "\n".join(ln for ln in lines if ln.strip().startswith(_CARD_FACT_PREFIXES))
 
 
 class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
@@ -1111,18 +1065,18 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         （2026-10-04 复核 #3）。原先在这里抛异常：打开时只摆最后几条碰不到，点「更早的对话」才撞上，
         槽里抛异常就是「点了没反应」，而且这一批连同更早的记录从此再也摆不出来。
         """
+        from bll.widgets.chat_text import tool_trace
+
         widgets: list[QWidget] = [MessageBlock(turn["role"], turn["content"])]
+        trace = tool_trace(turn)
+        if trace is None:                   # 坏在半截也整条不要，免得摆出半份
+            return widgets + [NoticeLine("这一条的工具记录读不出来。", "warn")]
         strips: list[QWidget] = []
-        try:
-            for t in json.loads(turn.get("tool_calls_json") or "[]"):
-                strip = ToolStrip(str(t.get("name")), str(t.get("arguments") or ""))
-                if t.get("result"):
-                    strip.set_result(str(t["result"]))
-                strips.append(strip)
-        except (ValueError, TypeError, AttributeError):
-            for strip in strips:            # 坏在半截：已经建好的那几条也不要，免得摆出半份
-                strip.deleteLater()
-            strips = [NoticeLine("这一条的工具记录读不出来。", "warn")]
+        for t in trace:
+            strip = ToolStrip(t["name"], t["arguments"])
+            if t["result"]:
+                strip.set_result(t["result"])
+            strips.append(strip)
         return widgets + strips
 
     def _sync_earlier_btn(self) -> None:
@@ -1819,12 +1773,10 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         fid = getattr(result, "file_id", None)
         if not fid:
             return
-        rows = self._files_of(session)
-        rows[:] = [r for r in rows if r.get("file_id") != int(fid)]
-        row = {"file_id": int(fid), "name": Path(path).name,
-               "seq": self._session_sends.get(session, 0)}
-        row.update(self._card_page_pick(card))
-        rows.append(row)
+        from bll.widgets.chat_text import remember_row
+
+        remember_row(self._files_of(session), int(fid), Path(path).name,
+                     self._session_sends.get(session, 0), self._card_page_pick(card))
         self._save_files(session)
         if card is not None:
             try:
@@ -1865,23 +1817,12 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
 
     def context_files(self) -> list[dict]:
         """本会话里用户放进对话、已有 file_id 的文件，**新的在前**（每轮随消息发给对话服务）。
-        每份带 `batch`：最近那一批（seq 最大的那几份，即最近一次放文件那一回放进来的）为真，工具不传编号时只用它们。"""
+        每份带 `batch`：最近那一批为真，工具不传编号时只用它们（判据在 `bll/widgets/chat_text.context_rows`）。"""
+        from bll.widgets.chat_text import context_rows
+
         if self._session_id is None:
             return []
-        rows = self._files_of(self._session_id)
-        if not rows:
-            return []
-        top = max(int(r.get("seq") or 0) for r in rows)
-        out = []
-        for r in reversed(rows):
-            one = {"file_id": r["file_id"], "name": r.get("name") or "",
-                   "batch": int(r.get("seq") or 0) == top}
-            if r.get("pages"):
-                # 卡片上选了页的那一份（2026-10-24）：工具只取那几页，给模型的提示里也说一句
-                one["pages"] = list(r["pages"])
-                one["page_total"] = int(r.get("page_total") or 0)
-            out.append(one)
-        return out
+        return context_rows(self._files_of(self._session_id))
 
     def _files_of(self, session) -> list:
         """这个会话的文件名单（内存里没有就先从本机那份读回来）。"""
@@ -2068,39 +2009,11 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         return dialog.chosen()
 
     def _import_said(self, conn, result, action: str, asked_order_id, where_said: str) -> str:
-        """卡片上那句话：干了什么 **＋ 东西到了哪儿**（2026-09-20 用户「完全不知道解析成
-        什么样、到了哪里」）。
+        """卡片上那句话：干了什么 ＋ 东西到了哪儿（只说结果与去向，铁律 12）。
+        拼法在 `bll/widgets/chat_text.import_said`（2026-10-27 挪过去，网页版同一份）。"""
+        from bll.widgets.chat_text import import_said
 
-        `result.message` 本来就说清了「解析成什么、几行」，缺的一直是去向。所以这里一律照 `result.order_id`
-        ——**真正落到的那一单**——说话，选的和落的不是同一单时再由 `elsewhere_note` 点名（一份任务单写着
-        几个订单号会分到几单；先前挂过别的单的那份文件照旧挂在那一单），照「我让它挂哪」说话就是报了个假位置。
-        2026-10-23 起合同上的合同号不读：合同也挂到选的那一单（原先「合同按它自己写的合同号另落一单」作废）；
-        没号的单照 `order_said` 用客户与项目认（「订单号未提供」）。
-
-        2026-09-28 铁律 12：只说结果与去向，不接下一步（原先的「现在直接问我这份文件的内容就行」
-        「要挂就到资源页…点「归到合同号」图标」「原件先别删别搬…」都删了）。
-        """
-        from bll.sources.importer import elsewhere_note
-        from bll.store.order_ops import order_said_of
-
-        bits = [str(result.message or "").strip()]
-        if not result.ok:
-            return " ".join(b for b in bits if b)
-        if action == "register" and result.file_id:
-            bits.append(f"文件编号 #{int(result.file_id)}。")
-        if action == "parse":
-            if result.order_id:
-                bits.append(f"已归到{order_said_of(conn, result.order_id)}名下。")
-            else:
-                bits.append("还没挂到任何一单。"
-                            + (f"（这次选的是：{where_said}）" if where_said else ""))
-            note = elsewhere_note(conn, [result], asked_order_id)
-            if note:
-                bits.append(note.strip())
-        if getattr(result, "cloud_note", ""):
-            # 入库成功而只存在这台机器上，是「换台机器就看不见」的隐性失败（铁律 3）
-            bits.append(f"还没上云：{result.cloud_note}")
-        return " ".join(b for b in bits if b)
+        return import_said(conn, result, action, asked_order_id, where_said)
 
     def _run_pipeline(self, order_id=None, name: str = "", session=_NOW_SESSION) -> None:
         """导入后的自动接力：核对 → 报价试算。每步一条 NoticeLine，如实报；建议动作给按钮。

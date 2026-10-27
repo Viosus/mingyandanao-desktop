@@ -1790,18 +1790,8 @@ class CheckActivity(PageActivity):
         return said
 
     def _ask_about(self, rows: list[dict]) -> str:
-        """「问 AI」的问句：用中文规则名，别把英文 id 甩给用户看。"""
-        from bll.check.rules import rule_title
-
-        names = []
-        for row in rows[:3]:
-            name = rule_title(str(row.get("rule_id") or ""))
-            if name and name not in names:
-                names.append(name)
-        where = str(rows[0].get("where_text") or rows[0].get("where") or "").strip()
-        head = "、".join(names) or "这几条核对发现"
-        tail = f"（位置：{where}）" if where else ""
-        return f"核对里的「{head}」{tail}是什么意思？我该怎么处理？"
+        """「问 AI」的问句：用中文规则名，别把英文 id 甩给用户看（拼法在 `orchestrate.ask_about`，网页版同一份）。"""
+        return orchestrate.ask_about(rows)
 
     # ---- 定位（AI 跳转与阶段条都走这里） ----
 

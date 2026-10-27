@@ -44,50 +44,13 @@ from bll.widgets.theme import T
 from ui.styles.loader import mark_card, set_btn_role, wire_button_cursors
 from ui.widgets.tips import data_tip
 
-_FMT_ZH = {
-    "xls": "老版 Excel", "xlsx": "Excel", "docx": "Word", "dxf": "DXF 图纸",
-    "pdf_text": "PDF（有文字层）", "pdf_scan": "PDF（扫描件）",
-    "dwg": "DWG 图纸", "image": "图片", "unknown": "认不出的格式",
-    # 2026-10-04 换成按内容判档（sniff）之后多出来的几档
-    "pdf_vector": "PDF（矢量图纸）", "pdf_scan_marked": "PDF（扫描件，上面描过线）",
-    "csv": "CSV 表格", "doc": "老版 Word", "text": "文本", "xls_html": "网页表格改名的假 Excel",
-    "rtf": "RTF 文档", "xml_sheet": "Excel 2003 XML 表格",      # 2026-10-25 老格式
-}
-_KIND_ZH = {
-    "contract": "合同", "material_list": "料单", "task_sheet": "任务单", "base_sheet": "底单",
-    "drawing": "图纸", "quote": "报价", "unknown": "未分类",
-}
-
-
-def describe_file(path: str | Path) -> tuple[str, str, str]:
-    """(格式, 文档类型, 一行数据：格式 · 从文件名看像什么 · 大小)。认不出的如实说，不猜。
-
-    2026-09-28 铁律 12：原先后面还接一句「扫描件与图片不能自动解析入库；点「让 AI 读」……」
-    ——那是「解析入库」为什么灰着的说明 + 下一步，两样都不许再写。灰着就是灰着。
-
-    2026-10-04（卡顿与瘦身 W06）：判档换成 `sniff_fmt`（pdfium），不再走 `registry.detect_format`
-    ——后者拿 pdfplumber 抽第 1 页文字，而这张卡片是在界面线程上建的：2.37 MB 的矢量图纸 PDF
-    实测卡 4.1 秒，还判成了「扫描件」。
-    """
-    from bll.sources.scanner import classify_doc_kind
-
-    p = Path(path)
-    fmt = sniff_fmt(p)
-    kind = classify_doc_kind(p.name)
-
-    fmt_zh = _FMT_ZH.get(fmt, fmt)
-    kind_zh = _KIND_ZH.get(kind, kind)
-    size_mb = 0.0
-    try:
-        size_mb = p.stat().st_size / (1024 * 1024)
-    except OSError:
-        pass
-
-    bits = [fmt_zh]
-    bits.append(f"看文件名像{kind_zh}" if kind != "unknown" else "从文件名看不出是什么单据")
-    if size_mb >= 0.1:
-        bits.append(f"{size_mb:.1f} MB")
-    return fmt, kind, "　·　".join(bits)
+#: 判读那一族（格式名、单据名、判档、一行数据）2026-10-27 挪进 `bll/widgets/chat_text.py`（网页版同一份），
+#: 这里转引。卡片调的是本模块里的 `describe_file` 这个名字（用例 monkeypatch 它）
+from bll.widgets.chat_text import FMT_ZH as _FMT_ZH  # noqa: E402
+from bll.widgets.chat_text import KIND_ZH as _KIND_ZH  # noqa: E402,F401
+from bll.widgets.chat_text import can_parse as _can_parse  # noqa: E402
+from bll.widgets.chat_text import describe_file, sniff_fmt  # noqa: E402,F401
+from bll.widgets.chat_text import pdf_pages as _pdf_pages  # noqa: E402
 
 
 class FileDropCard(QFrame):
@@ -349,33 +312,3 @@ class FileResultCard(QFrame):
               [SaveItem(name=self._name or Path(self._path).name, file_id=self._file_id, path=path)],
               say=self._say)
         event.accept()
-
-
-def _pdf_pages(path: str | Path) -> int:
-    """这份 PDF 几页；数不出来是 0（那就不摆选页那一格）。"""
-    try:
-        from bll.formats.pdf_rotate import page_count
-
-        return int(page_count(path) or 0)
-    except Exception:  # noqa: BLE001 - 数不出页就当没得选，不拦着放文件
-        return 0
-
-
-def _can_parse(fmt: str) -> bool:
-    from bll.sources.scanner import can_auto_parse
-
-    return can_auto_parse(fmt)
-
-
-def sniff_fmt(path: str | Path) -> str:
-    """按内容判档（`bll.formats.sniff`，pdfium，毫秒级），换成导入那一侧认的老格式名
-    （`config/sources.yaml` 的 `auto_parse` 与上面的 `_FMT_ZH` 都按这套词写着）。
-
-    换名只此一处：`bll.parsers.registry.legacy_kind`（2026-10-04 W09 收回去的——这里原先自己抄了
-    一份，核对框 `bll/check/from_files.read_into` 也抄了一份）。`pdf_vector`、`pdf_scan_marked`
-    在 `auto_parse` 里没有，「解析入库」于是灰着——矢量图纸交给任务单解析器只会存出一张空壳任务单。
-    """
-    from bll.formats.sniff import sniff
-    from bll.parsers.registry import legacy_kind
-
-    return legacy_kind(sniff(path), path)

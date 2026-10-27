@@ -148,32 +148,19 @@ class ChatSidePanel(QFrame):
         （`next_hint`，与阶段底栏同一份）也删了——只为指路的跳转键不留。「看这一单的台账」留着：
         它打开的就是上面摆着的这一单（点数据开数据），不是指路。
         """
-        from bll.workflow.stages import current_stage, stage_states
+        from bll.widgets.chat_text import side_context   # 取数在 bll（2026-10-27，网页版同一份）
 
         box = self._sections["context"]
         _clear(box)
-
-        from bll.auth import limits   # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）：只摆他看得见的单
-
-        row = conn.execute(
-            "SELECT id, order_no, customer FROM orders WHERE 1 = 1" + limits.order_clause()
-            + " ORDER BY id DESC LIMIT 1"
-        ).fetchone()
-        if row is None:
+        ctx = side_context(conn)
+        if not ctx:
             box.addWidget(_note("没有订单"))
             return
-
-        # 2026-10-23 只用订单号：没号的单写「订单号：未提供」；跳过去按订单 id 进那一单的文件夹
-        # （原先按号当关键词找，没号的单就找不着）
-        who = row["customer"] or "未提供客户名"
-        no = str(row["order_no"] or "").strip()
-        box.addWidget(_note(f"{who}\n{no or '订单号：未提供'}"))
-        box.addWidget(self._link("看这一单的台账", "orders", {"order_id": int(row["id"]), "focus": "folder"}))
-
-        states = stage_states(conn)
-        cur = current_stage(states)
-        if cur is not None:
-            box.addWidget(_note(f"当前：{cur.title}——{cur.detail}"))
+        # 2026-10-23 只用订单号：跳过去按订单 id 进那一单的文件夹（原先按号当关键词找，没号的单就找不着）
+        box.addWidget(_note(f"{ctx['who']}\n{ctx['no']}"))
+        box.addWidget(self._link("看这一单的台账", "orders", {"order_id": ctx["order_id"], "focus": "folder"}))
+        if ctx["stage"]:
+            box.addWidget(_note(ctx["stage"]))
 
     def set_tools(self, names: list[str]) -> None:
         """本轮 AI 调了哪些工具（「文本查看」的落点）。"""

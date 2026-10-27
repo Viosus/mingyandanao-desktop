@@ -32,14 +32,18 @@ function ok() {
   const c = cur.value
   if (!c) return
   if (c.kind === 'confirm') answer(true)
-  else if (c.kind === 'text') answer(text.value)
-  else if (c.kind === 'choice') answer(choice.value)
+  else if (c.kind === 'text') {
+    const got = text.value
+    if (c.ask.password) text.value = ''        // 口令答完就不留在这一格里
+    answer(got)
+  } else if (c.kind === 'choice') answer(choice.value)
   else answer({ ...form.value })
 }
 
 function cancel() {
   const c = cur.value
   if (!c) return
+  if (c.kind === 'text' && c.ask.password) text.value = ''
   answer(c.kind === 'confirm' ? false : null)
 }
 
@@ -58,7 +62,9 @@ function options(all: string[] | undefined, typed: string) {
     <template v-else-if="cur?.kind === 'text'">
       <label class="field">
         <span class="label">{{ cur.ask.label }}</span>
-        <a-input ref="input" v-model:value="text" :aria-label="cur.ask.label" @press-enter="ok" />
+        <a-input-password v-if="cur.ask.password" ref="input" v-model:value="text" :aria-label="cur.ask.label"
+                          :visibility-toggle="false" autocomplete="off" @press-enter="ok" />
+        <a-input v-else ref="input" v-model:value="text" :aria-label="cur.ask.label" @press-enter="ok" />
       </label>
     </template>
     <template v-else-if="cur?.kind === 'choice'">

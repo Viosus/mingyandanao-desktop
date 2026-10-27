@@ -39,7 +39,6 @@ QLabel 开了 wordWrap 之后，它的 `sizeHint()` / `minimumSizeHint()` 是按
 from __future__ import annotations
 
 import html
-import re
 
 from PySide6.QtCore import QEvent, QSize, Qt
 from PySide6.QtWidgets import QLabel, QSizePolicy, QWidget
@@ -50,8 +49,9 @@ _HFW_KEEP = 8
 #: 正文里的网址（2026-10-12 联网查：回答里的来源网址要点得开）。先按「http(s):// 到下一个空白」抓，
 #: 再把尾巴上黏着的标点还给正文——`sanitize` 把 `[字](网址)` 改成「字（网址）」，模型也常在网址后面直接接句号，
 #: 不还回去点开的就是 `…/c1048）` 这种打不开的地址。
-_URL_RE = re.compile(r"https?://\S+")
-_URL_TRAIL = "。，、；：！？）)]}>」』》\"'.,;:!?"
+#: 网址认法只此一份（2026-10-27 挪进 `bll/widgets/chat_text.py`，网页版同一份）
+from bll.widgets.chat_text import URL_RE as _URL_RE  # noqa: E402
+from bll.widgets.chat_text import URL_TRAIL as _URL_TRAIL  # noqa: E402
 
 #: 这几种变化之后记下的高度作废（字号、QSS、主题、内容边距都可能改排版）
 _RESET_EVENTS = (QEvent.Type.FontChange, QEvent.Type.StyleChange, QEvent.Type.PaletteChange,

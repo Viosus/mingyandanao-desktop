@@ -9,7 +9,7 @@
        状态那一条摆「重新载入」；
      - 图片：格子里摆缩略图，双击那一格看原图；嵌入格的图那一格不能改；
      - 有没保存的改动时换分表、换文件、去别的页、关标签页之前都先问「不保存这 N 处改动就换走？」。
-     「问 AI 改这份表」随明言AI（第 4 期）；「用电脑程序打开」在网页上是「下载」。 -->
+     「问 AI 改这份表」（第 4 期）：带文件编号的那一句只填进明言AI 的输入框，发不发由人（同电脑版）；「用电脑程序打开」在网页上是「下载」。 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, type RouteLocationNormalized } from 'vue-router'
@@ -20,6 +20,8 @@ import type { CellStyle, ExcelBook, ExcelGrid, ExcelMeta, ExcelSaved } from '../
 import { followJob, type JobHandle } from '../jobs'
 import { zh } from '../locale/zh-CN'
 import { router } from '../router'
+import { askAi } from '../chat/chatState'
+import { isBuilt } from './registry'
 import { session } from '../session'
 import { filesIn, pickFiles, uploadFiles } from '../uploads'
 
@@ -809,6 +811,8 @@ onBeforeUnmount(() => {
       <span class="gap" />
       <a-button type="primary" :disabled="busy || !meta" @click="pick">{{ names.open }}</a-button>
       <a-button :disabled="busy || !sid" @click="download">{{ zh.name.download }}</a-button>
+      <a-button v-if="isBuilt('chat') && names.ask_ai" :disabled="!name" @click="askAi({ kind: 'excel', file_id: fileId, name })">
+        {{ names.ask_ai }}</a-button>
       <a-select v-if="sheets.length" v-model:value="sheetPick" class="sheet-pick" :aria-label="zh.name.sheet"
                 :disabled="busy" :options="sheets.map((s) => ({ value: s, label: s }))"
                 @change="(v: unknown) => onSheetChange(String(v))" />

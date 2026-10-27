@@ -1,0 +1,657 @@
+"""明言AI 的接口（2026-10-27 网页版第 4 期）。照电脑版 `activity/chat_activity.py`；内核与判据在 bll（`bll/ai/chat_service`、
+`bll/ai/work_modes`、`bll/widgets/chat_text`、`bll/ai/session_files`），服务端那一层在 `web/server/chat.py`。
+
+- `GET  /api/chat/meta`：问候、示例问题、先摆几条记录、工作模式与「创建工作模式」那扇窗要的几样；
+- `GET  /api/chat/sessions`、`POST /api/chat/sessions`：这个人的对话（网页上建的那些，`bll/ai/chat_owner`）、开新对话；
+- `GET / PATCH / DELETE /api/chat/sessions/{sid}`：记录 + 模式 + 等确认的卡 + 在跑的任务 + 放进来的文件；改名；删；
+- `PUT  /api/chat/sessions/{sid}/mode`：模式切换（维护模式验口令，口令只在这一次请求里走一遭）；
+- `POST /api/chat/sessions/{sid}/turns`：发一句（后台任务，事件 `chat`）；`POST …/confirm`：确认卡点了；
+- 放进对话的文件：`POST /api/chat/describe`（判读）、`GET /api/chat/parse-targets`（挂到哪一单）、
+  `POST …/files`（让 AI 读 / 解析入库，后台任务；解析入库之后接着自动核对 → 报价试算）、`POST …/library`（库里的文件直接记进来）、
+  `PUT …/files/{fid}/pages`（PDF 选页）；
+- `GET  /api/chat/files/{号}`：依据表这类没登记进库的产物；`GET /api/chat/side`：功能栏「当前上下文」；
+- `POST /api/chat/ask-text`：表格右键「问 AI」的问句（电脑版同一份拼法）；工作模式 `GET / POST / DELETE /api/chat/modes…`。
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+from urllib.parse import quote
+
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+from web.server import chat as hub_mod
+from web.server import staging
+from web.server.db import bad_request, forbidden, not_found, open_conn
+from web.server.deps import WebUser, current_user
+
+_LOG = logging.getLogger(__name__)
+router = APIRouter()
+
+NO_PASSPHRASE = "还没有配置维护口令，没切换到维护模式。"
+WRONG_PASSPHRASE = "口令不对。"
+TOO_MANY = "口令试错太多次了。"
+NO_SUCH_FILE = "那份文件已经不在了。"
+NO_SUCH_ACTION = "没有这一种做法。"
+NOT_ATTACHED = "这份文件没挂到任何一单，没有自动核对。"
+#: 底栏进度环上那一句的动词（同电脑版 `upload_tasks.run_task` 的 label）
+IMPORT_VERB = "正在导入"
+AUTO_CHECK_VERB = "自动核对"
+#: 维护口令：每个人每 10 分钟最多试几次
+PASS_WINDOW_S = 600
+PASS_MAX = 5
+
+
+def _hub(request: Request) -> hub_mod.ChatHub:
+    state = request.app.state.brain
+    hub = getattr(state, "chats", None)
+    if hub is None:
+        hub = hub_mod.ChatHub()
+        state.chats = hub
+    return hub
+
+
+def _uc(request: Request, user: WebUser) -> hub_mod.UserChat:
+    return _hub(request).get(user.key)
+
+
+def _owned(sid: int) -> int:
+    from bll.ai import chat_owner
+
+    if not chat_owner.allows(sid):
+        raise not_found(hub_mod.GONE)
+    return int(sid)
+
+
+def _mode_json(mode, me: str) -> dict:
+    from bll.ai import work_modes
+
+    return {"key": mode.key, "name": mode.name, "builtin": mode.builtin, "shared": not mode.owner,
+            "instructions": mode.instructions, "groups": list(mode.groups), "strong": bool(mode.strong),
+            "db_id": mode.db_id, "can_change": work_modes.can_change(mode, me)}
+
+
+def _modes_payload(modes, why: str) -> dict:
+    from bll.ai import work_modes
+
+    me = work_modes.who()
+    return {"modes": [_mode_json(m, me) for m in (modes or work_modes.builtins())], "why": why or "",
+            "can_create": work_modes.can_create(), "can_share": work_modes.can_share(), "can_mine": bool(me)}
+
+
+def _names(modes) -> dict:
+    return {m.key: m.name for m in modes}
+
+
+def _session_row(row: dict, names: dict, uc: hub_mod.UserChat) -> dict:
+    from bll.widgets.chat_text import session_label
+
+    sid = int(row["id"])
+    title = str(row.get("title") or "新对话")
+    mode = str(row.get("mode") or "normal")
+    return {"id": sid, "title": title, "mode": mode, "label": session_label(title, mode, names),
+            "updated_at": str(row.get("updated_at") or ""),
+            "running": bool(uc.running.get(sid)), "waiting": sid in uc.pending}
+
+
+# ---------------------------------------------------------------- 名册与模式
+
+
+@router.get("/chat/meta")
+def meta(user: WebUser = Depends(current_user)) -> dict:
+    from bll.ai import work_modes
+    from bll.ai.tools import TOOL_GROUPS
+    from bll.auth.maintenance import is_configured
+    from bll.widgets import chat_text
+
+    conf = work_modes.settings()
+    return {"greeting": chat_text.GREETING, "examples": list(chat_text.EXAMPLE_QUESTIONS),
+            "history_turns": chat_text.history_render_turns(),
+            "groups": [{"key": k, "label": entry[0]} for k, entry in TOOL_GROUPS.items()],
+            "name_max": conf["name_max"], "instructions_max": conf["instructions_max"],
+            "maintenance_ready": bool(is_configured())}
+
+
+@router.get("/chat/modes")
+def list_modes(user: WebUser = Depends(current_user)) -> dict:
+    from bll.ai import work_modes
+
+    with open_conn() as conn:
+        modes, why = work_modes.available(conn)
+    return _modes_payload(modes, why)
+
+
+class ModeBody(BaseModel):
+    db_id: int | None = None
+    name: str = ""
+    instructions: str = ""
+    groups: list[str] = Field(default_factory=list)
+    strong: bool = False
+    shared: bool = False
+
+
+@router.post("/chat/modes")
+def save_mode(body: ModeBody, user: WebUser = Depends(current_user)) -> dict:
+    from bll.ai import work_modes
+
+    with open_conn() as conn:
+        ok, said, _saved = work_modes.save(conn, name=body.name, instructions=body.instructions, groups=body.groups,
+                                           strong=body.strong, shared=body.shared, db_id=body.db_id)
+        modes, why = work_modes.available(conn)
+    return {"ok": bool(ok), "result": said, **_modes_payload(modes, why)}
+
+
+@router.delete("/chat/modes/{key}")
+def delete_mode(key: str, user: WebUser = Depends(current_user)) -> dict:
+    from bll.ai import work_modes
+
+    with open_conn() as conn:
+        said = work_modes.delete(conn, key)
+        modes, why = work_modes.available(conn)
+    return {"result": said, **_modes_payload(modes, why)}
+
+
+# ---------------------------------------------------------------- 对话
+
+
+@router.get("/chat/sessions")
+def sessions(request: Request, user: WebUser = Depends(current_user)) -> dict:
+    from bll.ai import work_modes
+    from bll.ai.chat_service import _sessions
+
+    uc = _uc(request, user)
+    with open_conn() as conn:
+        rows = _sessions(conn)                 # 网页版只列这个人建的（`chat_owner`）
+        modes, why = work_modes.available(conn)
+    names = _names(modes)
+    for sid in list(uc.running):
+        hub_mod.running_job(request.app.state.brain, uc, sid, user.key)
+    return {"sessions": [_session_row(r, names, uc) for r in rows], **_modes_payload(modes, why)}
+
+
+class NewSessionBody(BaseModel):
+    mode: str = "normal"
+
+
+@router.post("/chat/sessions")
+def new_session(body: NewSessionBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """开新对话：接着用眼前那个对话的模式（维护模式除外——每一次都要验口令，同电脑版 `_new_session`）。"""
+    from bll.ai import work_modes
+
+    mode = work_modes.normalize_key(body.mode)
+    if mode == work_modes.MAINTENANCE:
+        mode = work_modes.NORMAL
+    uc = _uc(request, user)
+    try:
+        sid = uc.service.create_session(mode=mode)
+    except OSError as exc:
+        from bll.errtext import said
+
+        raise bad_request(f"打不开数据库，开不了新对话：{said(exc)}") from exc
+    return {"id": sid, "mode": mode}
+
+
+@router.get("/chat/sessions/{sid}")
+def session_detail(sid: int, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    from bll.ai import session_files, work_modes
+    from bll.ai.chat_service import _history
+
+    _owned(sid)
+    uc = _uc(request, user)
+    with open_conn() as conn:
+        row = conn.execute("SELECT id, title, mode FROM chat_sessions WHERE id = ?", (sid,)).fetchone()
+        if row is None:
+            raise not_found(hub_mod.GONE)
+        history_error = ""
+        try:
+            history = _history(conn, sid)
+        except Exception as exc:  # noqa: BLE001 - 记录读不出单独说，列表照常（同电脑版 sessions_with_history）
+            from bll.errtext import said
+
+            _LOG.exception("读对话记录出错")
+            history, history_error = [], said(exc)
+        modes, _why = work_modes.available(conn)
+    files, sends = session_files.load(sid)
+    mode = str(row["mode"] or "normal")
+    return {"id": sid, "title": str(row["title"] or "新对话"), "mode": mode,
+            "mode_name": "" if mode == "normal" else _names(modes).get(mode, ""),
+            "history": [hub_mod.turn_json(t) for t in history], "history_error": history_error,
+            "card": uc.cards.get(sid) if sid in uc.pending else None,
+            "job_id": hub_mod.running_job(request.app.state.brain, uc, sid, user.key),
+            "files": files, "sends": sends}
+
+
+class RenameBody(BaseModel):
+    title: str = ""
+
+
+@router.patch("/chat/sessions/{sid}")
+def rename(sid: int, body: RenameBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    _owned(sid)
+    title = str(body.title or "").strip()
+    if not title:
+        raise bad_request("名字是空的，没改。")
+    _uc(request, user).service.rename_session(sid, title)
+    return {"ok": True, "title": title.strip()[:40]}
+
+
+@router.delete("/chat/sessions/{sid}")
+def delete(sid: int, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """删一个对话。问句由服务端照电脑版那一句给（不带 confirm 先回 ask）。"""
+    from bll.ai.chat_service import delete_session_rows
+
+    _owned(sid)
+    uc = _uc(request, user)
+    if hub_mod.running_job(request.app.state.brain, uc, sid, user.key):
+        raise bad_request("上一个问题还在回答，没删。")
+    with open_conn() as conn:
+        said = delete_session_rows(conn, sid)
+    with uc.lock:
+        uc.pending.pop(sid, None)
+        uc.cards.pop(sid, None)
+    return {"result": said}
+
+
+@router.get("/chat/sessions/{sid}/ask-delete")
+def ask_delete(sid: int, user: WebUser = Depends(current_user)) -> dict:
+    """删之前那一问：「删除对话「X」和里面的 N 条记录？」（同电脑版 `_delete_confirm`，问题 + 对象名）。"""
+    from bll.ai import work_modes
+    from bll.widgets.chat_text import session_label
+
+    _owned(sid)
+    with open_conn() as conn:
+        row = conn.execute("SELECT title, mode FROM chat_sessions WHERE id = ?", (sid,)).fetchone()
+        if row is None:
+            raise not_found(hub_mod.GONE)
+        n = conn.execute("SELECT COUNT(*) FROM chat_turns WHERE session_id = ?", (sid,)).fetchone()[0]
+        modes, _why = work_modes.available(conn)
+    label = session_label(str(row["title"] or "新对话"), str(row["mode"] or "normal"), _names(modes))
+    return {"ask": f"删除对话「{label}」和里面的 {int(n)} 条记录？"}
+
+
+class ModeSwitchBody(BaseModel):
+    mode: str
+    passphrase: str = ""
+
+
+@router.put("/chat/sessions/{sid}/mode")
+def switch_mode(sid: int, body: ModeSwitchBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    from bll.ai import work_modes
+
+    _owned(sid)
+    uc = _uc(request, user)
+    if hub_mod.running_job(request.app.state.brain, uc, sid, user.key):
+        raise bad_request("上一个问题还在回答，没切换模式。")
+    key = work_modes.normalize_key(body.mode)
+    if key == work_modes.MAINTENANCE:
+        _check_passphrase(request, user, body.passphrase)
+    try:
+        mode = uc.service.set_session_mode(sid, key)
+    except ValueError as exc:
+        from bll.errtext import said
+
+        raise bad_request(said(exc)) from exc
+    with open_conn() as conn:
+        modes, _why = work_modes.available(conn)
+    name = _names(modes).get(mode, "普通对话")
+    return {"mode": mode, "mode_name": "" if mode == "normal" else name, "result": f"已切换到「{name}」。"}
+
+
+def _check_passphrase(request: Request, user: WebUser, passphrase: str) -> None:
+    """维护口令：没配置就说没配置；试错有次数（按人）。口令原文不存、不回显、不进日志。"""
+    from bll.auth.maintenance import is_configured, verify_passphrase
+
+    if not is_configured():
+        raise bad_request(NO_PASSPHRASE)
+    hub = _hub(request)
+    limiter = getattr(hub, "pass_limiter", None)
+    if limiter is None:
+        from web.server.ratelimit import LoginLimiter
+
+        limiter = LoginLimiter(window_s=PASS_WINDOW_S, max_attempts=PASS_MAX)
+        hub.pass_limiter = limiter
+    addr = request.client.host if request.client else ""
+    if not limiter.allow(addr, user.key):
+        raise forbidden(TOO_MANY)
+    passed, why = verify_passphrase(str(passphrase or ""))
+    if not passed:
+        raise forbidden(why or WRONG_PASSPHRASE)
+    limiter.clear(addr, user.key)
+
+
+# ---------------------------------------------------------------- 一轮
+
+
+class TurnBody(BaseModel):
+    text: str = ""
+    #: 浏览器上做好了的页（`pages/registry.ts` 的 BUILT_PAGES）：明言AI 要跳的页网页版还没有时照实回给模型
+    pages: list[str] | None = None
+
+
+@router.post("/chat/sessions/{sid}/turns")
+def send(sid: int, body: TurnBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """发一句：后台任务（事件 `chat`）。正在答、还有一张卡没确认时不发（同电脑版 `_busy_refusal`）。
+    这个对话还没有一条记录、也不是维护模式时，拿这一句的前 20 个字起名（同电脑版 `_dispatch`；起名失败不拦发送）。"""
+    from bll.ai import session_files
+    from bll.widgets.chat_text import context_rows
+
+    _owned(sid)
+    text = str(body.text or "").strip()
+    if not text:
+        raise bad_request(hub_mod.EMPTY_TEXT)
+    state = request.app.state.brain
+    uc = _uc(request, user)
+    with uc.lock:                                      # 判在不在跑与记下这一件是一步（同一个人两个页签同时发）
+        if uc.running.get(sid) and hub_mod.running_job(state, uc, sid, user.key):
+            raise bad_request(hub_mod.BUSY)
+        if sid in uc.pending:
+            raise bad_request(hub_mod.WAITING)
+        _title_from(uc, sid, text)
+        files, sends = session_files.load(sid)
+        context = context_rows(files)
+        session_files.save(sid, files, sends + 1)      # 发过一句：之后再放进来的文件是新的一批
+        job = state.jobs.submit(user.key, "chat", hub_mod.turn_job(uc, sid, text, context, body.pages), heavy=True)
+        uc.running[sid] = job.id
+    return {"job_id": job.id}
+
+
+def _title_from(uc: hub_mod.UserChat, sid: int, text: str) -> None:
+    try:
+        with open_conn() as conn:
+            row = conn.execute("SELECT mode FROM chat_sessions WHERE id = ?", (sid,)).fetchone()
+            n = conn.execute("SELECT COUNT(*) FROM chat_turns WHERE session_id = ?", (sid,)).fetchone()[0]
+        if row is not None and int(n) == 0 and str(row["mode"] or "") != "maintenance":
+            uc.service.rename_session(sid, text[:20])
+    except Exception:  # noqa: BLE001 - 给对话起名不许拦住发送（2026-09-15）
+        _LOG.exception("给对话起名失败（不拦发送）")
+
+
+class ConfirmBody(BaseModel):
+    approved: bool = False
+    pages: list[str] | None = None
+
+
+@router.post("/chat/sessions/{sid}/confirm")
+def confirm(sid: int, body: ConfirmBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    _owned(sid)
+    state = request.app.state.brain
+    uc = _uc(request, user)
+    with uc.lock:
+        turn = uc.pending.pop(sid, None)
+        uc.cards.pop(sid, None)
+        if turn is None:
+            raise bad_request(hub_mod.STALE_CARD)
+        job = state.jobs.submit(user.key, "chat", hub_mod.resume_job(uc, sid, turn, body.approved, body.pages),
+                                heavy=True)
+        uc.running[sid] = job.id
+    return {"job_id": job.id}
+
+
+# ---------------------------------------------------------------- 放进对话的文件
+
+
+class DescribeBody(BaseModel):
+    token: str
+
+
+@router.post("/chat/describe")
+def describe(body: DescribeBody, user: WebUser = Depends(current_user)) -> dict:
+    """浏览器刚交上来的那一份：格式、像什么单据、多大；能不能解析入库；PDF 几页。"""
+    from bll.widgets import chat_text
+
+    path = staging.take(user, [body.token])[0]
+    fmt, _kind, detail = chat_text.describe_file(path, name=path.name)
+    return {"token": body.token, "name": path.name, "fmt": fmt, "detail": detail,
+            "can_parse": chat_text.can_parse(fmt), "pages": chat_text.pdf_pages(path) if fmt.startswith("pdf") else 0}
+
+
+@router.get("/chat/parse-targets")
+def parse_targets(current: int | None = Query(None), user: WebUser = Depends(current_user)) -> dict:
+    """「解析入库 · 挂到哪一单」：订单（最近的在前，最多 200 条）+ 资源页开着的那一单（看得见才算）。"""
+    from bll.store.order_ops import order_label, orders_for_selector
+
+    with open_conn() as conn:
+        try:
+            orders = orders_for_selector(conn, [])[:200]
+        except Exception:  # noqa: BLE001 - 列不出单子不该拦住导入（同电脑版）
+            _LOG.exception("列订单失败")
+            orders = []
+        cur = None
+        if current is not None:
+            cur = next((o for o in orders if int(o["id"]) == int(current)), None)
+            if cur is None:
+                row = conn.execute("SELECT id, order_no, customer, project_name FROM orders WHERE id = ?",
+                                   (int(current),)).fetchone()
+                visible = row is not None and any(int(o["id"]) == int(current) for o in orders_for_selector(conn, []))
+                cur = dict(row) if visible else None
+    return {"orders": [{"id": int(o["id"]), "label": order_label(o)} for o in orders],
+            "current": None if cur is None else {
+                "order_id": int(cur["id"]), "order_no": str(cur.get("order_no") or ""),
+                "project": str(cur.get("project_name") or "")}}
+
+
+class FileBody(BaseModel):
+    token: str
+    action: str = "register"
+    #: 解析入库挂到哪一单：current（资源页开着的那一单）/ pick（挑的那一单）/ none（先不挂单）
+    where: str = "none"
+    order_id: int | None = None
+    pages: list[int] = Field(default_factory=list)
+    page_total: int = 0
+
+
+@router.post("/chat/sessions/{sid}/files")
+def decide_file(sid: int, body: FileBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """卡片上按了「让 AI 读」（登记 + 上云 + 拿编号）或「解析入库」（照选的那一单解析）——后台任务。
+    拿到编号的记进这个对话的文件名单（`seq` = 放的时候已经发过几句）；解析入库成了、落进了哪一单，接着自动核对 → 报价试算
+    （`bll/workflow/pipeline.after_import`，只核这份文件真正落到的那一单）。"""
+    from bll.widgets import chat_text
+
+    _owned(sid)
+    action = str(body.action or "")
+    if action not in ("register", "parse"):
+        raise bad_request(NO_SUCH_ACTION)
+    path = staging.take(user, [body.token])[0]
+    order_id = int(body.order_id) if (action == "parse" and body.where in (chat_text.WHERE_CURRENT, chat_text.WHERE_PICK)
+                                       and body.order_id is not None) else None
+    where_label = ""
+    if order_id is not None:
+        with open_conn() as conn:
+            from bll.store.order_ops import order_label, orders_for_selector
+
+            hit = next((o for o in orders_for_selector(conn, []) if int(o["id"]) == order_id), None)
+        if hit is None:
+            raise not_found("这一单已不在当前范围里（被筛掉或删了）。")
+        where_label = str(hit.get("order_no") or "") if body.where == chat_text.WHERE_CURRENT else order_label(hit)
+    where_said = chat_text.where_said(body.where if order_id is not None else chat_text.WHERE_NONE, where_label) \
+        if action == "parse" else ""
+    pick = ({"pages": sorted({int(p) for p in body.pages if int(p) >= 0}), "page_total": max(0, int(body.page_total))}
+            if body.pages else {})
+
+    def work(job):
+        from bll.ai import session_files
+        from bll.sources import importer
+        from bll.store import db
+
+        conn = db.connect()
+        try:
+            def report(sent, total):
+                try:
+                    job.progress(done=int(sent), total=int(total), label=path.name, verb=IMPORT_VERB)
+                except (TypeError, ValueError):
+                    pass
+
+            result = importer.import_file(conn, str(path), parse=action == "parse", order_id=order_id, progress=report)
+            said = chat_text.import_said(conn, result, action, order_id, where_said)
+            out: dict[str, Any] = {"result": said, "ok": bool(result.ok), "file_id": result.file_id,
+                                   "parsed": bool(getattr(result, "parsed", False)), "order_id": result.order_id,
+                                   "pipeline": None}
+            if result.ok and result.file_id:
+                staging.drop_if_on_cloud(conn, path, result.file_id)
+                files, sends = session_files.load(sid)
+                chat_text.remember_row(files, int(result.file_id), path.name, sends, pick)
+                session_files.save(sid, files, sends)
+                out["files"] = files
+                from web.server.routers.badges import invalidate_stages
+
+                invalidate_stages()
+            if action == "parse" and out["parsed"]:
+                if not result.order_id:
+                    out["pipeline"] = {"steps": [NOT_ATTACHED], "suggestion": ""}
+                else:
+                    from bll.workflow.pipeline import after_import
+
+                    job.progress(done=0, total=-1, label=path.name, verb=AUTO_CHECK_VERB)
+                    outcome = after_import(conn, int(result.order_id))
+                    out["pipeline"] = {"steps": list(outcome.steps), "suggestion": outcome.suggestion}
+            return out
+        finally:
+            conn.close()
+
+    state = request.app.state.brain
+    return {"job_id": state.jobs.submit(user.key, "chat_file", work, heavy=True).id}
+
+
+class LibraryBody(BaseModel):
+    files: list[dict] = Field(default_factory=list)
+
+
+@router.post("/chat/sessions/{sid}/library")
+def add_library(sid: int, body: LibraryBody, user: WebUser = Depends(current_user)) -> dict:
+    """资源页拖过来、粘过来的库里的文件：本来就登记着，直接记进这个对话（同电脑版 `on_library_files_dropped`）。"""
+    from bll.ai import session_files
+    from bll.ai.tools import name_of
+    from bll.widgets import chat_text
+    from web.server.routers.resources import _file_row
+
+    _owned(sid)
+    ids = []
+    for f in body.files or []:
+        try:
+            ids.append(int(f.get("id")))
+        except (TypeError, ValueError, AttributeError):
+            continue
+    if not ids:
+        raise bad_request(NO_SUCH_FILE)
+    with open_conn() as conn:
+        rows = [_file_row(conn, fid) for fid in ids]      # 看不见的那一份在这里就 404
+    files, sends = session_files.load(sid)
+    for row in rows:
+        chat_text.remember_row(files, int(row["id"]), name_of(row) or f"文件{row['id']}", sends)
+    session_files.save(sid, files, sends)
+    names = "、".join(f"{name_of(r) or '文件 #' + str(r['id'])}（文件编号 #{r['id']}）" for r in rows)
+    return {"files": files, "sends": sends, "result": f"已放进对话：{names}。"}
+
+
+class PagesBody(BaseModel):
+    pages: list[int] = Field(default_factory=list)
+    page_total: int = 0
+
+
+@router.put("/chat/sessions/{sid}/files/{fid}/pages")
+def set_pages(sid: int, fid: int, body: PagesBody, user: WebUser = Depends(current_user)) -> dict:
+    """卡片上的选页改了：名单里这一份跟着改，下一句起照新选的读（同电脑版 `_on_card_pages`）。空 = 整份。"""
+    from bll.ai import session_files
+
+    _owned(sid)
+    files, sends = session_files.load(sid)
+    hit = False
+    for r in files:
+        if int(r.get("file_id") or 0) == int(fid):
+            r.pop("pages", None)
+            r.pop("page_total", None)
+            pages = session_files.clean_pages(body.pages)
+            if pages:
+                r["pages"] = pages
+                r["page_total"] = max(0, int(body.page_total))
+            hit = True
+    if not hit:
+        raise not_found(NO_SUCH_FILE)
+    session_files.save(sid, files, sends)
+    return {"files": files}
+
+
+# ---------------------------------------------------------------- 做出来的文件、功能栏、问句
+
+
+@router.get("/chat/files/{token}")
+def product(token: str, request: Request, inline: bool = Query(False), user: WebUser = Depends(current_user)):
+    path = hub_mod.product_path(_uc(request, user), token)
+    if path is None:
+        raise not_found(NO_SUCH_FILE)
+    disposition = "inline" if inline else "attachment"
+    return FileResponse(str(path), headers={"Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(path.name)}"})
+
+
+@router.get("/chat/side")
+def side(user: WebUser = Depends(current_user)) -> dict:
+    """功能栏「当前上下文」（同电脑版 `ChatSidePanel._fill_context`）。读不出来照说原因，不当成「没有订单」。"""
+    from bll.errtext import said
+    from bll.widgets.chat_text import side_context
+
+    try:
+        with open_conn() as conn:
+            return {"context": side_context(conn), "why": ""}
+    except Exception as exc:  # noqa: BLE001
+        if not isinstance(exc, OSError) and getattr(exc, "status_code", 0) != 503:
+            _LOG.exception("读功能栏出错")
+            return {"context": None, "why": "功能栏读不出来。"}
+        detail = getattr(exc, "detail", "") or said(exc)
+        return {"context": None, "why": f"读不到库：{detail}"}
+
+
+#: 表格右键「问 AI」：哪一种表、问句里叫它什么（同电脑版 install_row_menu / install_card_menu 的 label）
+ASK_LABELS = {"orders": "订单", "files": "文件", "final": "已制合同", "customers": "客户"}
+
+
+class AskBody(BaseModel):
+    kind: str = "orders"
+    #: 订单、文件：按编号从库里取那几行（同电脑版菜单拿的是表里那几行）
+    ids: list[int] = Field(default_factory=list)
+    #: 客户（手机端那一份，库里没有）、核对报告：浏览器上那几行的样子
+    rows: list[dict] = Field(default_factory=list)
+    file_id: int | None = None
+    name: str = ""
+
+
+@router.post("/chat/ask-text")
+def ask_text(body: AskBody, user: WebUser = Depends(current_user)) -> dict:
+    """「问 AI」那一句（只填进输入框，发不发由人）：表格右键的兜底、核对报告、Excel 页，电脑版同一份拼法。"""
+    if body.kind == "check":
+        from bll.check import orchestrate
+
+        return {"text": orchestrate.ask_about([r for r in body.rows if isinstance(r, dict)])}
+    if body.kind == "excel":
+        from bll.excel.page_text import ask_ai_text
+
+        return {"text": ask_ai_text(body.file_id, body.name)}
+    label = ASK_LABELS.get(body.kind)
+    if label is None:
+        raise bad_request(NO_SUCH_ACTION)
+    from bll.widgets.chat_text import default_question
+
+    if body.kind == "customers":
+        rows = [{"name": str(r.get("name") or "")} for r in body.rows if isinstance(r, dict)]
+    else:
+        rows = _rows_of(body.kind, body.ids[:200])
+    return {"text": default_question(label, rows) if rows else ""}
+
+
+def _rows_of(kind: str, ids: list[int]) -> list[dict]:
+    """订单 / 文件那几行（看不见的那一行在这里就 404，同资源页）。"""
+    if not ids:
+        return []
+    with open_conn() as conn:
+        if kind == "orders":
+            from bll.store import customer_overview
+            from bll.store.order_filter import LedgerFilter
+
+            got = {int(r["id"]): dict(r) for r in customer_overview.list_orders(
+                conn, LedgerFilter(order_ids=tuple(int(i) for i in ids)))}
+            return [got[int(i)] for i in ids if int(i) in got]
+        from web.server.routers.resources import _file_row
+
+        return [_file_row(conn, int(i)) for i in ids]

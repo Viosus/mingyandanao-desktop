@@ -123,11 +123,13 @@ class ParseTargetDialog(QDialog):
 
     def chosen(self) -> tuple[int | None, str]:
         """(挂到哪一单的 id，一句中文说明)。选了「先不挂单」时 id 是 None。"""
+        from bll.widgets import chat_text   # 那一句在 bll（2026-10-27，网页版同一份）
+
         if self._cur_btn is not None and self._cur_btn.isChecked():
-            no = self._current.get("order_no") or "订单号未提供"
-            return int(self._current["order_id"]), f"挂到当前这一单「{no}」名下"
+            return (int(self._current["order_id"]),
+                    chat_text.where_said(chat_text.WHERE_CURRENT, str(self._current.get("order_no") or "")))
         if self._pick_btn.isChecked():
             oid = self._combo.currentData()
             if oid is not None:
-                return int(oid), f"挂到「{self._combo.currentText()}」名下"
-        return None, "先不挂单"
+                return int(oid), chat_text.where_said(chat_text.WHERE_PICK, self._combo.currentText())
+        return None, chat_text.where_said(chat_text.WHERE_NONE)

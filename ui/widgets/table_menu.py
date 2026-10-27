@@ -654,25 +654,8 @@ class RowMenu(QObject):
             self._on_result(said)
 
 
-def _default_question(label: str, rows: list[dict]) -> str:
-    """没给 `on_ask` 时的兜底问句：把能认出的标识列出来，认不出就说几条。
-
-    **不编内容**——只用行里真有的字段，一个字都不猜（铁律 3）。
-    """
-    # 2026-10-23 只用订单号：订单行认 order_no（原先 contract_no）；任务单号排在后面——它是单据上的字，不是号
-    keys = ("order_no", "glass_no", "drawing_no", "task_no", "rule_id",
-            "title", "name", "text")
-    marks = []
-    for row in rows[:5]:
-        for key in keys:
-            value = str(row.get(key) or "").strip()
-            if value:
-                marks.append(value)
-                break
-    if not marks:
-        return f"选中的这 {len(rows)} 条{label}，帮我看看有没有问题？"
-    tail = "、".join(marks) + ("等" if len(rows) > len(marks) else "")
-    return f"关于{label}{tail}，帮我看看有没有问题？"
+#: 「问 AI」的兜底问句 2026-10-27 挪进 `bll/widgets/chat_text.default_question`（网页版同一份）
+from bll.widgets.chat_text import default_question as _default_question  # noqa: E402
 
 
 def install_row_menu(table: QTableWidget, *, kind: str,

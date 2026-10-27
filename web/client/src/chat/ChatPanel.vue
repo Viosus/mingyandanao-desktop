@@ -1,0 +1,964 @@
+<!-- 明言AI（2026-10-27 网页版第 4 期），照电脑版 activity/chat_activity.py 与 ui/widgets/ai_panel_header.py。
+     两种摆法读同一份（chatState.ts）：`panel` = 右半边 AI 栏（面板头多「在工作台打开」「收起明言AI」），`page` = 整页明言AI。
+     - 面板头：名字 + 眼前这个对话的工作模式、新建对话、对话历史；
+     - 消息流：你 / 助手两种块（助手的回答里网址能点开）、工具条（进行中 / 已完成，展开看参数与结果）、确认卡（铁律 2：
+       只摆数据那几行与参数原值，点「确认执行」才执行）、做出来的文件、放进对话的文件（让 AI 读 / 解析入库 / 取消，PDF 选页）、
+       一行一行的提示（出错、自动核对那几步）、「打开合同表单」；最上面「更早的对话」一批一批往上补；
+     - 输入区：输入框（Enter 发送、Shift+Enter 换行；拖文件 / 粘文件进来出卡片）、文件、功能栏、模式切换（回答的时候换成转圈与那一句）、
+       停止 / 发送；底下一行写动作的结果；
+     - 右边那一列：上半对话历史（开始新对话、列表，右键重命名 / 删除这个对话）、下半功能栏（当前上下文、本轮工具）。
+     字一律在 locale，或服务端照电脑版给的那一句。 -->
+<script setup lang="ts">
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { api, errorText } from '../api'
+import ContextMenu from '../components/ContextMenu.vue'
+import IconButton from '../components/IconButton.vue'
+import LineIcon from '../components/LineIcon.vue'
+import PdfPagesDialog from '../components/PdfPagesDialog.vue'
+import { askConfirm, askText } from '../dialogs'
+import { zh } from '../locale/zh-CN'
+import { resourcesState } from '../pages/resourcesState'
+import { go } from '../router'
+import { session } from '../session'
+import type { MenuEntry } from '../types'
+import { filesIn, pickFiles } from '../uploads'
+import type { ChatItem, DropFile, SideContext, WorkMode } from './chatTypes'
+import {
+  addLibraryFiles, cardTitle, chat, decideCard, decideFile, deleteMode, deleteSession, enterChat, focusTick, newSession,
+  offerFiles, openSession, renameSession, send, setDropPages, showEarlier, stop, switchMode,
+} from './chatState'
+import ParseTargetDialog from './ParseTargetDialog.vue'
+import WorkModeDialog from './WorkModeDialog.vue'
+
+const props = defineProps<{ host: 'panel' | 'page' }>()
+
+/** 资源页拖过来的库里的文件（OrdersPage 拖出去时带上它） */
+const LIBRARY_MIME = 'application/x-brain-files'
+
+const aiName = computed(() => session.shell?.ai_name || session.shell?.pages?.chat || '')
+const scroller = ref<HTMLElement | null>(null)
+const inputEl = ref<HTMLTextAreaElement | null>(null)
+const menu = ref({ open: false, x: 0, y: 0, items: [] as MenuEntry[], on: (_k: string) => {} })
+const dragging = ref(false)
+const focused = ref(false)
+const side = ref<SideContext | null>(null)
+let stick = true
+
+onMounted(async () => {
+  if (chat.sideOpen) void loadSide()          // 另一种摆法里开着功能栏：这一份也要现读（不跟着上一份组件走）
+  await enterChat()
+  scrollToBottom(true)
+  if (props.host === 'page' || chat.panelOpen) inputEl.value?.focus()
+})
+
+watch(() => focusTick.value, () => void nextTick(() => {
+  const el = inputEl.value
+  if (!el) return
+  el.focus()
+  el.setSelectionRange(el.value.length, el.value.length)
+}))
+
+// ---- 粘着底（人往上翻了就不再拽回去；同电脑版 `_stick_bottom`） ----
+
+function onScroll() {
+  const el = scroller.value
+  if (!el) return
+  stick = el.scrollTop + el.clientHeight >= el.scrollHeight - 48
+}
+
+function scrollToBottom(force = false) {
+  void nextTick(() => {
+    const el = scroller.value
+    if (el && (force || stick)) el.scrollTop = el.scrollHeight
+  })
+}
+
+const lastText = computed(() => {
+  const last = chat.items[chat.items.length - 1]
+  return last && last.kind === 'msg' ? last.text.length : -1
+})
+watch(() => [chat.items.length, lastText.value], () => scrollToBottom())
+watch(() => chat.current, () => { stick = true; scrollToBottom(true) })
+
+function earlier() {
+  const el = scroller.value
+  const before = el ? el.scrollHeight - el.scrollTop : 0
+  stick = false
+  showEarlier()
+  void nextTick(() => {
+    if (el) el.scrollTop = el.scrollHeight - before
+  })
+}
+
+// ---- 输入 ----
+
+function onKey(ev: KeyboardEvent) {
+  if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
+    ev.preventDefault()
+    void submit()
+  }
+}
+
+async function submit() {
+  stick = true
+  await send()
+}
+
+function autosize() {
+  const el = inputEl.value
+  if (!el) return
+  el.style.height = 'auto'
+  el.style.height = `${Math.min(el.scrollHeight, 168)}px`
+}
+watch(() => chat.input, () => void nextTick(autosize))
+
+async function pickFromDisk() {
+  const files = await pickFiles({ multiple: true })
+  if (files.length) await offerFiles(files)
+}
+
+function libraryRows(data: DataTransfer | null): { id: number; name: string }[] {
+  if (!data || !Array.from(data.types || []).includes(LIBRARY_MIME)) return []
+  try {
+    const rows = JSON.parse(data.getData(LIBRARY_MIME) || '[]')
+    return Array.isArray(rows) ? rows.filter((r) => Number.isInteger(Number(r?.id))).map((r) => ({
+      id: Number(r.id), name: String(r.name || '') })) : []
+  } catch {
+    return []
+  }
+}
+
+function carries(ev: DragEvent): boolean {
+  const types = Array.from(ev.dataTransfer?.types || [])
+  return types.includes('Files') || types.includes(LIBRARY_MIME)
+}
+
+function onDragOver(ev: DragEvent) {
+  if (!carries(ev)) return
+  ev.preventDefault()
+  if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy'
+  dragging.value = true
+}
+
+function onDragLeave(ev: DragEvent) {
+  const root = ev.currentTarget as HTMLElement
+  if (!ev.relatedTarget || !root.contains(ev.relatedTarget as Node)) dragging.value = false
+}
+
+async function onDrop(ev: DragEvent) {
+  if (!carries(ev)) return
+  ev.preventDefault()
+  dragging.value = false
+  const lib = libraryRows(ev.dataTransfer)
+  if (lib.length) {
+    await addLibraryFiles(lib)
+    return
+  }
+  const { files } = filesIn(ev.dataTransfer)
+  if (files.length) await offerFiles(files)
+}
+
+async function onPaste(ev: ClipboardEvent) {
+  const { files } = filesIn(ev.clipboardData, { paste: true })
+  if (!files.length) return
+  ev.preventDefault()
+  await offerFiles(files)
+}
+
+// ---- 面板头与右边那一列 ----
+
+async function onNew() {
+  await newSession()
+}
+
+function toggleSide() {
+  chat.sideOpen = !chat.sideOpen
+  if (chat.sideOpen) void loadSide()
+}
+
+async function loadSide() {
+  try {
+    side.value = await api<SideContext>('chat/side')
+  } catch (err) {
+    side.value = { context: null, why: errorText(err) }
+  }
+}
+watch(() => chat.sideTick, () => { if (chat.sideOpen) void loadSide() })
+
+const sideTools = computed(() => chat.turnTools.slice(-8).map((name) => {
+  const tool = [...chat.items].reverse().find((i) => i.kind === 'tool' && i.tool.name === name)
+  return tool && tool.kind === 'tool' ? (tool.tool.zh || name) : name
+}))
+
+function sessionMenu(ev: MouseEvent, id: number) {
+  const s = chat.sessions.find((x) => x.id === id)
+  if (!s) return
+  menu.value = { open: true, x: ev.clientX, y: ev.clientY, items: [
+    { key: 'rename', label: zh.name.renameChat },
+    { key: 'delete', label: zh.name.deleteChat, danger: true, disabled: chat.busy && id === chat.current },
+  ], on: (key) => {
+    if (key === 'rename') void doRename(id, s.title)
+    else if (key === 'delete') void doDelete(id)
+  } }
+}
+
+async function doRename(id: number, title: string) {
+  const got = await askText({ title: zh.name.renameChatTitle, label: zh.name.newName, value: title })
+  if (got === null || !got.trim()) return
+  await renameSession(id, got.trim())
+}
+
+async function doDelete(id: number) {
+  let body = ''
+  try {
+    body = (await api<{ ask: string }>(`chat/sessions/${id}/ask-delete`)).ask
+  } catch (err) {
+    chat.hint = errorText(err)
+    return
+  }
+  const yes = await askConfirm({ title: zh.name.confirmDelete, body, ok: zh.name.delete, danger: true })
+  if (yes) await deleteSession(id)
+}
+
+// ---- 模式切换 ----
+
+const modeDialog = ref<{ open: boolean; mode: WorkMode | null }>({ open: false, mode: null })
+
+function openModeMenu(ev: MouseEvent) {
+  const modes = chat.modes?.modes || []
+  if (chat.modes?.why) chat.hint = chat.modes.why
+  const custom = modes.filter((m) => !m.builtin)
+  const mine = custom.filter((m) => m.can_change)
+  const items: MenuEntry[] = []
+  for (const m of modes) {
+    if (custom.length && m === custom[0]) items.push({ key: 'sep-c', label: '', divider: true })
+    items.push({ key: `mode:${m.key}`, label: m.name, checked: m.key === chat.mode })
+  }
+  items.push({ key: 'sep', label: '', divider: true })
+  items.push({ key: 'create', label: zh.name.createMode, disabled: !chat.modes?.can_create })
+  if (mine.length) {
+    items.push({ key: 'edit', label: zh.name.editMode, children: mine.map((m) => ({ key: `edit:${m.key}`, label: m.name })) })
+    items.push({ key: 'del', label: zh.name.deleteMode, children: mine.map((m) => ({ key: `del:${m.key}`, label: m.name })) })
+  }
+  const box = (ev.currentTarget as HTMLElement).getBoundingClientRect()
+  menu.value = { open: true, x: box.left, y: Math.max(8, box.top - 28 * items.length), items, on: (key) => {
+    if (key.startsWith('mode:')) void pickMode(key.slice(5))
+    else if (key === 'create') modeDialog.value = { open: true, mode: null }
+    else if (key.startsWith('edit:')) modeDialog.value = { open: true, mode: mine.find((m) => m.key === key.slice(5)) || null }
+    else if (key.startsWith('del:')) void removeMode(mine.find((m) => m.key === key.slice(4)) || null)
+  } }
+}
+
+async function pickMode(key: string) {
+  if (key === 'maintenance' && chat.meta?.maintenance_ready) {
+    const pass = await askText({ title: zh.name.maintenance, label: zh.name.passphrase, password: true })
+    if (pass === null) return
+    await switchMode(key, pass)
+    return
+  }
+  await switchMode(key)
+}
+
+async function removeMode(mode: WorkMode | null) {
+  if (!mode) return
+  const yes = await askConfirm({ title: zh.name.deleteMode, body: zh.data.deleteModeAsk(mode.name), ok: zh.name.delete,
+    danger: true })
+  if (yes) await deleteMode(mode.key)
+}
+
+// ---- 卡片 ----
+
+function partsOf(item: Extract<ChatItem, { kind: 'msg' }>) {
+  if (item.streaming || !item.parts || !item.parts.length) return [{ t: 'text', v: item.text }]
+  return item.parts
+}
+
+async function downloadProduct(item: Extract<ChatItem, { kind: 'product' }>) {
+  try {
+    if (item.file_id !== null) {
+      await fetchProduct(`api/exports/files/${item.file_id}/content`, item.name)
+    } else if (item.token) {
+      await fetchProduct(`api/chat/files/${encodeURIComponent(item.token)}`, item.name)
+    }
+  } catch (err) {
+    chat.hint = errorText(err)
+  }
+}
+
+async function fetchProduct(url: string, name: string) {
+  const resp = await fetch(url, { credentials: 'same-origin' })
+  if (!resp.ok) {
+    let detail = zh.result.serverError(resp.status)
+    try {
+      const data = await resp.json()
+      if (data && typeof data.detail === 'string') detail = data.detail
+    } catch {
+      // 不是 JSON：用通用那句
+    }
+    throw new Error(detail)
+  }
+  const blob = await resp.blob()
+  const href = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = href
+  a.download = name
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  window.setTimeout(() => URL.revokeObjectURL(href), 60_000)
+}
+
+const parseFor = ref<DropFile | null>(null)
+const pagesFor = ref<DropFile | null>(null)
+
+function pagesLabel(drop: DropFile): string {
+  if (!drop.pages.length) return zh.data.pagesAll(drop.pageTotal)
+  return zh.data.pagesSome(pageRuns(drop.pages), drop.pageTotal)
+}
+
+/** 页码写成人看的样子（从 1 数）：[0,1,2,6] → 「1-3、7」（同电脑版 bll/formats/sheet_pick.pages_text） */
+function pageRuns(pages: number[]): string {
+  const nums = Array.from(new Set(pages.map((i) => i + 1))).sort((a, b) => a - b)
+  const runs: string[] = []
+  let start = nums[0]
+  let prev = nums[0]
+  for (const n of nums.slice(1)) {
+    if (n === prev + 1) {
+      prev = n
+      continue
+    }
+    runs.push(prev > start ? `${start}-${prev}` : String(start))
+    start = prev = n
+  }
+  if (nums.length) runs.push(prev > start ? `${start}-${prev}` : String(start))
+  return runs.join('、')
+}
+
+function pagesSrc(drop: DropFile): string {
+  return drop.fileId !== null ? `lib-${drop.fileId}` : `staged-${drop.token}`
+}
+
+async function onParseChosen(choice: { where: 'current' | 'pick' | 'none'; orderId: number | null }) {
+  const drop = parseFor.value
+  parseFor.value = null
+  if (drop) await decideFile(drop, 'parse', choice)
+}
+
+async function onParseCancelled() {
+  const drop = parseFor.value
+  parseFor.value = null
+  if (drop) await decideFile(drop, 'cancel')
+}
+
+async function onPages(pages: number[]) {
+  const drop = pagesFor.value
+  pagesFor.value = null
+  if (drop) await setDropPages(drop, pages)
+}
+
+const currentFolder = computed(() => resourcesState.openFolder ?? null)
+</script>
+
+<template>
+  <section class="chat" :class="[`host-${host}`, { dragging }]" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop">
+    <header class="head">
+      <span class="title">{{ aiName }}</span>
+      <span v-if="chat.modeName" class="mode-tag" data-kind="data">{{ chat.modeName }}</span>
+      <span class="grow" />
+      <IconButton v-if="host === 'panel'" icon="window" :name="zh.name.openFull" @click="go('chat')" />
+      <IconButton icon="new-chat" :name="zh.name.newChat" @click="onNew" />
+      <IconButton icon="history" :name="zh.name.chatHistory" :class="{ on: chat.historyOpen }"
+                  @click="chat.historyOpen = !chat.historyOpen" />
+      <IconButton v-if="host === 'panel'" icon="collapse" :name="zh.name.collapseAi(aiName)"
+                  @click="chat.panelOpen = false" />
+    </header>
+    <div class="body">
+      <div class="main">
+        <div ref="scroller" class="stream" @scroll="onScroll">
+          <div class="column">
+            <button v-if="chat.older.length" type="button" class="earlier" @click="earlier">{{ zh.name.earlierTurns }}</button>
+            <div v-if="!chat.items.length && !chat.loading && chat.meta" class="empty">
+              <p class="greeting">{{ chat.meta.greeting }}</p>
+              <button v-for="q in chat.meta.examples" :key="q" type="button" class="chip" :disabled="chat.busy"
+                      @click="send(q)">{{ q }}</button>
+            </div>
+            <template v-for="item in chat.items" :key="item.uid">
+              <div v-if="item.kind === 'msg'" class="msg" :class="item.role">
+                <span class="role">{{ item.role === 'user' ? zh.data.roleUser : zh.data.roleAssistant }}</span>
+                <p class="text" data-kind="data"><template v-for="(p, i) in partsOf(item)" :key="i"><a
+                  v-if="p.t === 'url'" :href="p.v" target="_blank" rel="noopener noreferrer">{{ p.v }}</a><template
+                  v-else>{{ p.v }}</template></template><span v-if="item.streaming" class="cursor" /></p>
+              </div>
+              <div v-else-if="item.kind === 'tool'" class="tool">
+                <div class="tool-head">
+                  <span class="tool-title" data-kind="data">{{ item.tool.zh || item.tool.name }}</span>
+                  <span class="tool-state" :class="{ done: item.done }">{{ item.done ? zh.data.toolDone : zh.data.toolRunning }}</span>
+                  <span class="grow" />
+                  <button type="button" class="toggle" @click="item.open = !item.open">
+                    {{ item.open ? zh.name.collapse : zh.name.expand }}</button>
+                </div>
+                <div v-if="item.open" class="tool-detail">
+                  <template v-if="item.tool.arguments">
+                    <span class="cap">{{ zh.name.toolArgs }}</span>
+                    <pre class="body-text" data-kind="data">{{ item.tool.arguments }}</pre>
+                  </template>
+                  <template v-if="item.done">
+                    <span class="cap">{{ zh.name.toolResult }}</span>
+                    <pre class="body-text" data-kind="data">{{ item.tool.result }}</pre>
+                  </template>
+                </div>
+              </div>
+              <p v-else-if="item.kind === 'notice'" class="notice" :class="item.tone" data-kind="data">{{ item.text }}</p>
+              <div v-else-if="item.kind === 'card'" class="card">
+                <p class="card-title" data-kind="data">{{ cardTitle(item.card) }}</p>
+                <p v-if="item.card.facts" class="card-facts" data-kind="data">{{ item.card.facts }}</p>
+                <span class="cap">{{ zh.name.writeContent }}</span>
+                <pre class="card-args" data-kind="data">{{ item.card.arguments }}</pre>
+                <div v-if="item.state === 'waiting'" class="card-buttons">
+                  <a-button type="primary" @click="decideCard(item, true)">{{ zh.name.confirmRun }}</a-button>
+                  <a-button @click="decideCard(item, false)">{{ zh.name.cancel }}</a-button>
+                </div>
+                <p v-else class="card-state" data-kind="data">{{
+                  item.state === 'running' ? zh.result.confirmedRunning
+                  : item.state === 'cancelled' && !item.result ? zh.result.cardCancelled : item.result }}</p>
+              </div>
+              <div v-else-if="item.kind === 'product'" class="file-card">
+                <span class="file-name" data-kind="data">{{ item.name }}</span>
+                <span v-if="item.note" class="file-info" data-kind="data">{{ item.note }}</span>
+                <div class="file-buttons">
+                  <a-button size="small" @click="downloadProduct(item)">{{ zh.name.download }}</a-button>
+                </div>
+              </div>
+              <div v-else-if="item.kind === 'drop'" class="file-card">
+                <span class="file-name" data-kind="data">{{ item.drop.name }}</span>
+                <span class="file-info" data-kind="data">{{ item.drop.detail }}</span>
+                <a-button v-if="item.drop.pageTotal > 1 && item.drop.state !== 'busy'" size="small" class="pages"
+                          @click="pagesFor = item.drop">{{ pagesLabel(item.drop) }}</a-button>
+                <div v-if="item.drop.state === 'undecided'" class="file-buttons">
+                  <a-button type="primary" size="small" @click="decideFile(item.drop, 'register')">{{ zh.name.letAiRead }}</a-button>
+                  <a-button size="small" :disabled="!item.drop.canParse" @click="parseFor = item.drop">{{ zh.name.parseIn }}</a-button>
+                  <a-button size="small" @click="decideFile(item.drop, 'cancel')">{{ zh.name.cancel }}</a-button>
+                </div>
+                <p v-if="item.drop.result" class="file-said" data-kind="data">{{ item.drop.result }}</p>
+              </div>
+              <div v-else-if="item.kind === 'form'" class="form-link">
+                <a-button type="primary" @click="go('form', { form: 'contract' })">{{ zh.name.openContractForm }}</a-button>
+              </div>
+            </template>
+          </div>
+        </div>
+        <div class="composer-wrap">
+          <div class="composer" :class="{ focused }">
+            <textarea ref="inputEl" v-model="chat.input" class="input" rows="1" :readonly="chat.busy"
+                      :aria-label="zh.name.send" @keydown="onKey" @paste="onPaste" @focus="focused = true"
+                      @blur="focused = false" />
+            <div class="actions">
+              <IconButton icon="plus" :name="zh.name.file" @click="pickFromDisk" />
+              <IconButton icon="panel-right" :name="zh.name.sidePanel" :class="{ on: chat.sideOpen }" @click="toggleSide" />
+              <button v-if="!chat.busy" type="button" class="mode-btn" @click="openModeMenu">{{ zh.name.modeSwitch }}</button>
+              <span v-else class="spinner" />
+              <span class="busy-hint" data-kind="data">{{ chat.busyHint }}</span>
+              <span class="grow" />
+              <IconButton v-if="chat.busy" icon="stop" :name="zh.name.stop" @click="stop" />
+              <button v-else type="button" class="send" :aria-label="zh.name.send" :title="zh.name.send" @click="submit">
+                <LineIcon name="send" :size="18" />
+              </button>
+            </div>
+          </div>
+          <p class="hint" data-kind="data">{{ chat.hint }}</p>
+        </div>
+      </div>
+      <aside v-if="chat.historyOpen || chat.sideOpen" class="right">
+        <section v-if="chat.historyOpen" class="sessions">
+          <a-button block @click="onNew">{{ zh.name.startChat }}</a-button>
+          <p class="caption">{{ zh.name.chatHistory }}</p>
+          <ul class="list">
+            <li v-for="s in chat.sessions" :key="s.id" :class="{ on: s.id === chat.current }" data-kind="data"
+                @click="openSession(s.id)" @contextmenu.prevent="(ev: MouseEvent) => sessionMenu(ev, s.id)">{{ s.label }}</li>
+          </ul>
+        </section>
+        <section v-if="chat.sideOpen" class="side">
+          <p class="caption">{{ zh.name.sideContext }}</p>
+          <template v-if="side?.context && 'order_id' in side.context">
+            <p class="side-note" data-kind="data">{{ side.context.who }}<br>{{ side.context.no }}</p>
+            <a-button size="small" @click="go('orders', { order_id: (side.context as { order_id: number }).order_id, focus: 'folder' })">
+              {{ zh.name.viewLedger }}</a-button>
+            <p v-if="side.context.stage" class="side-note" data-kind="data">{{ side.context.stage }}</p>
+          </template>
+          <p v-else-if="side?.why" class="side-note" data-kind="data">{{ side.why }}</p>
+          <p v-else-if="side" class="side-note" data-kind="data">{{ zh.data.noOrders }}</p>
+          <p class="caption">{{ zh.name.sideTools }}</p>
+          <p v-if="!sideTools.length" class="side-note" data-kind="data">{{ zh.data.noTools }}</p>
+          <p v-for="(t, i) in sideTools" :key="i" class="side-note" data-kind="data">{{ zh.data.toolLine(t) }}</p>
+        </section>
+      </aside>
+    </div>
+    <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" :items="menu.items"
+                 @pick="(k: string) => { menu.open = false; menu.on(k) }" @close="menu.open = false" />
+    <WorkModeDialog :open="modeDialog.open" :mode="modeDialog.mode" @close="modeDialog = { open: false, mode: null }" />
+    <ParseTargetDialog :open="!!parseFor" :name="parseFor?.name || ''" :detail="parseFor?.detail || ''" :current="currentFolder"
+                       @pick="onParseChosen" @close="onParseCancelled" />
+    <PdfPagesDialog :open="!!pagesFor" :src="pagesFor ? pagesSrc(pagesFor) : ''" :name="pagesFor?.name || ''"
+                    :total="pagesFor?.pageTotal || 0" :selected="pagesFor?.pages || []" @pick="onPages"
+                    @close="pagesFor = null" />
+  </section>
+</template>
+
+<style scoped>
+.chat {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-chat);
+}
+
+.chat.host-panel {
+  border-left: 1px solid var(--border-subtle);
+}
+
+.chat.dragging {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: -2px;
+}
+
+.head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.title {
+  font-weight: 600;
+}
+
+.mode-tag {
+  margin-left: 6px;
+  padding: 0 8px;
+  border-radius: var(--radius-chip);
+  background: var(--bg-chip);
+  color: var(--text-secondary);
+}
+
+.grow {
+  flex: 1;
+}
+
+.icon-button.on {
+  color: var(--accent-primary);
+  background: var(--accent-soft);
+}
+
+.body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.stream {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.column {
+  max-width: 820px;
+  margin: 0 auto;
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.earlier {
+  align-self: center;
+  border: 0;
+  background: transparent;
+  color: var(--accent-primary);
+  cursor: pointer;
+}
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 10vh;
+}
+
+.greeting {
+  font-size: calc(22px * var(--font-scale, 1));
+  font-weight: 600;
+  margin: 0 0 8px;
+}
+
+.chip {
+  max-width: 100%;
+  text-align: left;
+  white-space: normal;
+  padding: 6px 12px;
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-pill);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.chip:hover:not(:disabled) {
+  border-color: var(--accent-primary);
+}
+
+.msg {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.msg.user {
+  padding: 10px 14px 12px;
+  background: var(--bg-hover);
+  border-left: 2px solid var(--accent-primary);
+  border-radius: var(--radius-button);
+}
+
+.role {
+  color: var(--text-hint);
+  font-size: calc(13px * var(--font-scale, 1));
+}
+
+.msg.assistant .role {
+  color: var(--accent-primary);
+}
+
+.text {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-primary);
+}
+
+.msg.user .text {
+  color: var(--text-secondary);
+}
+
+.cursor {
+  display: inline-block;
+  width: 7px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: var(--accent-primary);
+  animation: blink 1s steps(2, start) infinite;
+}
+
+@keyframes blink {
+  to {
+    visibility: hidden;
+  }
+}
+
+.tool {
+  padding: 7px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-button);
+  background: var(--bg-app);
+}
+
+.tool-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tool-title {
+  color: var(--text-hint);
+}
+
+.tool-state {
+  color: var(--text-faint);
+}
+
+.tool-state.done {
+  color: var(--text-secondary);
+}
+
+.toggle {
+  border: 0;
+  background: transparent;
+  color: var(--accent-primary);
+  cursor: pointer;
+}
+
+.tool-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.cap {
+  color: var(--text-faint);
+  font-size: calc(13px * var(--font-scale, 1));
+}
+
+.body-text,
+.card-args {
+  margin: 0;
+  overflow: visible;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  color: var(--text-hint);
+}
+
+.notice {
+  margin: 0;
+  color: var(--text-hint);
+  white-space: pre-wrap;
+}
+
+.notice.warn {
+  color: var(--state-warn);
+}
+
+.notice.error {
+  color: var(--state-error);
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 11px 14px 12px;
+  border: 1px solid var(--border-card);
+  border-left: 3px solid var(--accent-primary);
+  border-radius: var(--radius-button);
+  background: var(--bg-card);
+}
+
+.card-title {
+  margin: 0;
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+
+.card-facts {
+  margin: 0;
+  white-space: pre-wrap;
+  color: var(--text-secondary);
+}
+
+.card-args {
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-button);
+  background: var(--bg-panel);
+  color: var(--text-secondary);
+}
+
+.card-buttons {
+  display: flex;
+  gap: 8px;
+}
+
+.card-state {
+  margin: 0;
+  color: var(--text-hint);
+  white-space: pre-wrap;
+}
+
+.file-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 10px 14px;
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-button);
+  background: var(--bg-card);
+}
+
+.file-name {
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.file-info,
+.file-said {
+  margin: 0;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+}
+
+.file-buttons {
+  display: flex;
+  gap: 8px;
+}
+
+.composer-wrap {
+  flex: none;
+  max-width: 820px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 0 20px 10px;
+}
+
+.composer {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 6px 6px 4px;
+  border: 1px solid var(--border-ctrl);
+  border-radius: var(--radius-prompt);
+  background: var(--bg-input);
+}
+
+.composer.focused {
+  border-color: var(--accent-primary);
+}
+
+.input {
+  width: 100%;
+  min-height: 44px;
+  max-height: 168px;
+  padding: 8px 10px;
+  resize: none;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 6px;
+}
+
+.mode-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: var(--radius-button);
+}
+
+.mode-btn:hover {
+  background: var(--bg-hover);
+  color: var(--accent-primary);
+}
+
+.spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--border-ctrl);
+  border-top-color: var(--accent-primary);
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.busy-hint {
+  color: var(--text-hint);
+}
+
+.send {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 36px;
+  border: 0;
+  border-radius: var(--radius-button);
+  background: var(--accent-primary);
+  color: var(--text-inverse);
+  cursor: pointer;
+}
+
+.hint {
+  margin: 4px 0 0;
+  min-height: 1.2em;
+  color: var(--text-hint);
+  white-space: pre-wrap;
+}
+
+.right {
+  flex: none;
+  width: 240px;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--border-subtle);
+  background: var(--bg-rail);
+}
+
+.sessions,
+.side {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 10px 12px;
+  overflow: auto;
+}
+
+.side {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.sessions + .side {
+  flex: 1;
+}
+
+.caption {
+  margin: 4px 0 0;
+  color: var(--text-faint);
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+}
+
+.list li {
+  padding: 6px 8px;
+  border-radius: var(--radius-button);
+  cursor: pointer;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+
+.list li:hover {
+  background: var(--bg-card);
+}
+
+.list li.on {
+  background: var(--bg-active);
+  border-left: 2px solid var(--accent-primary);
+}
+
+.side-note {
+  margin: 0;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+}
+</style>

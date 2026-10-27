@@ -72,7 +72,8 @@ def meta(user: WebUser = Depends(current_user)) -> dict:
         "names": {"open": pt.OPEN_NAME, "save": pt.SAVE_NAME, "convert": pt.CONVERT_NAME,
                   "discard_title": pt.DISCARD_TITLE, "discard_ok": pt.DISCARD_OK, "cancel": pt.CANCEL,
                   "lossy_title": pt.LOSSY_TITLE, "lossy_ok": pt.LOSSY_OK,
-                  "conflict_title": pt.CONFLICT_TITLE, "conflict_ok": pt.CONFLICT_OK, "reload": pt.RELOAD_NAME},
+                  "conflict_title": pt.CONFLICT_TITLE, "conflict_ok": pt.CONFLICT_OK, "reload": pt.RELOAD_NAME,
+                  "ask_ai": pt.ASK_AI_NAME},
         # 样子：`{n}` / `{rows}` / `{cols}` / `{name}` / `{sheet}` / `{cell}` 是空位，浏览器填（电脑版走同一个样子）
         "said": {"not_open": pt.NOT_OPEN, "paste_readonly": pt.PASTE_READONLY, "paste_empty": pt.PASTE_EMPTY,
                  "pasted": pt.PASTED_SHAPE, "discard_body": pt.DISCARD_BODY_SHAPE, "save_label": pt.SAVE_LABEL_SHAPE,

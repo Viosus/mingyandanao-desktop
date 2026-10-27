@@ -119,9 +119,10 @@ def resolve(action: str, args: dict) -> tuple[str, dict, str]:
     if action == "focus_dict":
         tab = str(args.get("tab") or "").strip()
         # remarks（话术库）2026-10-08 撤了：老名字照收，知识库那一页落到「AI 规矩」并说一句（AI 契约不破）
-        if tab and tab not in ("remarks", "normalize", "skills", "pages", "memory"):
-            return ("", {}, f"知识库里只有 normalize（归一词典）、skills（AI 规矩）、pages（公司知识）"
-                            f"和 memory（用户记忆）四个页签能用 focus_dict 打开，收到的是「{tab}」")
+        # industry（行业通识）2026-10-26 加的页签，工具描述里早写着，这里原先漏了（2026-10-27 网页版第 4 期补）
+        if tab and tab not in ("remarks", "normalize", "skills", "pages", "industry", "memory"):
+            return ("", {}, f"知识库里只有 normalize（归一词典）、skills（AI 规矩）、pages（公司知识）、"
+                            f"industry（行业通识）和 memory（用户记忆）五个页签能用 focus_dict 打开，收到的是「{tab}」")
         params: dict = {"focus": tab or "skills"}
         keyword = str(args.get("keyword") or "").strip()
         if keyword:

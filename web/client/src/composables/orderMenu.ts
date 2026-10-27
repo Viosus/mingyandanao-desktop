@@ -2,9 +2,11 @@
 // 打开 / 复制全部信息（或复制整行）/ 全选 / 从列表中删除 / 只看这一单 / 只看客户「X」/ 看这一单的文件 /
 // 填（改）订单号 / 客户资料 / 改状态（子菜单，当前那一个打勾）/ 按库里这一单出订单、出合同。
 // 第 2 期加了写的那几项（composables/orderWrites.ts）；客户资料、按库里这一单出单据由页面交来（`host.extra`），没交就不摆。
-// 「问 AI」随明言AI 那一期。
+// 「问 AI」（第 4 期）：问句由服务端照电脑版 table_menu 的兜底拼法给，只填进明言AI 的输入框、不替人发。
 // 「只看这一单 / 这个客户」填检索栏哪一格、说哪一句由服务端照 bll/widgets/folder_text.narrow_plan 给（电脑版同一份）。
 import { api, errorText } from '../api'
+import { askAi } from '../chat/chatState'
+import { isBuilt } from '../pages/registry'
 import { zh } from '../locale/zh-CN'
 import { resourcesState } from '../pages/resourcesState'
 import type { CardJson, KeyLabel, MenuEntry, NarrowPlan, OrderRowJson } from '../types'
@@ -77,6 +79,9 @@ export function orderMenu(host: OrderMenuHost, id: number | null): { items: Menu
     items.push({ key: 'delete', label: ids.length > 1 ? zh.name.deleteFromList + zh.data.rowsCount(ids.length) : zh.name.deleteFromList,
       danger: true, disabled: !ids.length })
   }
+  if (isBuilt('chat')) {
+    items.push({ key: 'sep-ask', label: '', divider: true }, { key: 'ask', label: zh.name.askAi, disabled: !ids.length })
+  }
   items.push(
     { key: 'sep3', label: '', divider: true },
     { key: 'one', label: zh.name.onlyThisOrder, disabled: !anchor },
@@ -114,6 +119,7 @@ export function orderMenu(host: OrderMenuHost, id: number | null): { items: Menu
     } else if (key === 'all') host.selectAll()
     else if ((key === 'one' || key === 'customer') && anchor) void narrowTo(host, anchor.id, key === 'customer')
     else if (key === 'delete' && writes) void writes.remove(ids)
+    else if (key === 'ask') void askAi({ kind: 'orders', ids })
     else if (key === 'rename' && writes && anchor) void writes.rename(anchor.id, anchor.order_no)
     else if (key.startsWith('status:') && writes) void writes.status(ids, key.slice('status:'.length))
     else if (key === 'profile' && extra.profile && anchor) {

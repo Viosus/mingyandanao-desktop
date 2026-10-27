@@ -35,7 +35,8 @@ export function followJob<T>(id: string, handlers: JobHandlers<T>): JobHandle {
     }
   }
   source.addEventListener('progress', (ev) => handlers.progress?.(parse(ev as MessageEvent)))
-  for (const kind of ['queued', 'started', 'stopping', 'waiting', 'notice']) {
+  // chat：明言AI 一轮里的事件（分片、工具条、确认卡、跳页……，web/server/chat.py），不撞任务器自己的 done / error
+  for (const kind of ['queued', 'started', 'stopping', 'waiting', 'notice', 'chat']) {
     source.addEventListener(kind, (ev) => handlers.event?.(kind, parse(ev as MessageEvent)))
   }
   for (const kind of TERMINAL) {

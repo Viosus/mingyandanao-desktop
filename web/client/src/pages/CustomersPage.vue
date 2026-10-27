@@ -35,6 +35,8 @@ import { zh } from '../locale/zh-CN'
 import { go, goBack, router, trail } from '../router'
 import { session } from '../session'
 import type { MenuEntry } from '../types'
+import { askAi } from '../chat/chatState'
+import { isBuilt } from './registry'
 
 interface StateMsg {
   text: string
@@ -248,6 +250,8 @@ function onCardMenu(ev: MouseEvent, card: CustomerCard | null) {
     { key: 'orders', label: names.value.find_orders || '', disabled: !one },
     { key: 'delete', label: names.value.delete_menu || '', disabled: !one || typeof one.key !== 'number', danger: true },
   ]
+  // 问 AI（第 4 期，同电脑版卡片右键）：问句由服务端照电脑版兜底拼法给（卡片上那家客户的名字）
+  if (isBuilt('chat')) items.push({ key: 'd2', label: '', divider: true }, { key: 'ask', label: zh.name.askAi, disabled: !picked.length })
   menu.value = {
     open: true, x: ev.clientX, y: ev.clientY, items,
     on: (key) => {
@@ -258,6 +262,9 @@ function onCardMenu(ev: MouseEvent, card: CustomerCard | null) {
       else if (key === 'all') sel.selectAll()
       else if (key === 'orders' && one) findOrders(one.title_missing ? '' : one.title)
       else if (key === 'delete' && one && typeof one.key === 'number') confirmDelete(one.key, one.title, false)
+      else if (key === 'ask') {
+        void askAi({ kind: 'customers', rows: picked.map((c) => ({ id: c.key, name: c.title_missing ? '' : c.title })) })
+      }
     },
   }
 }

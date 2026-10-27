@@ -1,0 +1,343 @@
+"""明言AI 对话上的字与判据：电脑版对话页与网页版用同一份（2026-10-27 网页版第 4 期从界面层挪来）。
+
+原先都在 `activity/chat_activity.py`、`ui/widgets/chat_bubbles.py`、`ui/widgets/file_drop.py`、`ui/widgets/flow_label.py`
+里；网页版服务端在 Linux 上没有 Qt，同一套说法与判据不能抄两份（2026-10-26 网页版第 1 期立的做法：网页要用的电脑版拼字
+与判据先挪进 bll，电脑版转调同一份）。电脑版那几处原来的名字都还在（转引），行为逐字不变。
+
+这里有的（改对话页上的字改这一份，两边一起变）：
+- 空对话的问候与示例问题（`GREETING` / `EXAMPLE_QUESTIONS`，铁律 12 放行的那两样，`tests/hint_allowlist.py` 登着）；
+- 对话列表上的名字（`session_label`：维护模式、别的工作模式加前缀，只用于显示）；
+- 确认卡上只摆数据（`card_facts`，铁律 12：写给模型的工具说明不上屏）；
+- 打开一个对话先摆几条（`history_render_turns`，ui.yaml `chat.history_render_turns`）；
+- 工具条的参数 / 结果截到多长（`clip`）、一条记录里的工具记录（`tool_trace`）；
+- 回答里的网址（`link_parts`，2026-10-12 联网查：来源网址要点得开）；
+- 放进对话的文件判读（`describe_file` 一族）与「解析入库」之后卡片上那句话（`import_said`）；
+- 这个对话里放进来的文件哪几份算「最近那一批」（`context_rows` / `remember_row`，2026-10-14）。
+零 Qt；只用标准库与 bll。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+#: 空对话的问候（2026-09-24 照抄得到，2026-09-28 删提示那一轮拍板留下）
+GREETING = "你好，来和明言AI聊聊"
+
+#: 空对话时摆出来的示例问题（点了就发这一句）
+EXAMPLE_QUESTIONS = (
+    "任务单 JX260801004.1 是哪个客户的？有几片玻璃？",
+    "最近一次信息核对发现了什么问题？",
+    "中空玻璃充氩气，AI 规则里是怎么写的",
+    "把「客户带料要去掉切割工序」记进知识库",
+)
+
+
+def session_label(title: str, mode: str, names: dict | None = None) -> str:
+    """会话在列表里的显示名。维护模式加纯文字前缀（铁律 5 禁图形记号）；别的工作模式（2026-10-16）
+    前面加模式的名字（`names` = 模式键 → 名字；认不出的——人建的模式删了、是别人的——不加）。
+
+    **只用于显示**：落库、重命名预填走原始标题，绝不能让「维护 · 」回流进库
+    ——那样重命名一次就叠一层前缀。
+    """
+    if mode == "maintenance":
+        return f"维护 · {title}"
+    name = (names or {}).get(mode) if mode and mode != "normal" else ""
+    return f"{name} · {title}" if name else title
+
+
+#: 写操作确认卡上 `description` 里**是数据的那几行**的开头：`chat_service._file_arg_note`
+#: 补的「动的是：<哪几份文件>」（铁律 2：参数原值回显要让人看得懂自己在确认什么）；
+#: `chat_service._rule_arg_note` 补的改的是哪一条规则、它现在的正文、程序执行的规则写成的那一句（2026-10-09）、
+#: 用在哪（改已有那一条时范围变没变，2026-10-10）。
+#: 2026-10-14 加「改的是：」：批量改表要逐格摆原值与新值（`ToolSpec.preview` 交来的那几行）。
+#: 同日还加过「删掉之后：」（删除放开之后说找不找得回来）——2026-10-15 用户「检查所有页面上的提醒文字，
+#: 全删」，确认卡只留问题 + 对象，各个 `preview_*` 不再交那一行，开头也从这里拿掉了
+CARD_FACT_PREFIXES = ("动的是：", "现在的正文：", "程序会写成：", "用在哪：", "改的是：")
+
+
+def card_facts(description) -> str:
+    """确认卡上只摆数据，不摆工具说明（2026-09-28 铁律 12）。
+
+    `confirm_required` 的 `description` = 工具的 `spec.description`（**写给模型的**那段说明）
+    + 可能补上的「动的是：…」。前者不许再写到页面上（送给模型的字不在铁律 12 的射程里，
+    但同一句不许上屏）；后者是这一次要动的文件名，是数据，留着。
+    """
+    lines = str(description or "").splitlines()
+    return "\n".join(ln for ln in lines if ln.strip().startswith(CARD_FACT_PREFIXES))
+
+
+#: 打开一个对话时先摆最后几条记录（一条 = chat_turns 的一行，连同它的工具条），更早的由消息列
+#: 最上面那颗「更早的对话」一批一批往上补，一条都不丢（2026-10-04 用户拍板 D12「按推荐」）。
+#: **ui.yaml 的 `chat.history_render_turns` 可改，这里是同一份缺省**（铁律 4）：装过的机器那份
+#: ui.yaml 是当初写出来的，读不到这一格就照这个数摆。写坏了（不是整数）退回缺省，越界夹进范围。
+HISTORY_RENDER_DEFAULT = 40
+HISTORY_RENDER_LIMITS = (1, 1000)
+
+
+def history_render_turns() -> int:
+    """现读 `ui.yaml` 的 `chat.history_render_turns`：打开对话时先摆几条、每点一次「更早的对话」补几条。"""
+    try:
+        from bll.config import load_ui_config
+
+        value = ((load_ui_config() or {}).get("chat") or {}).get(
+            "history_render_turns", HISTORY_RENDER_DEFAULT)
+        if isinstance(value, bool):        # YAML 里写个 yes，int(True) 是 1——那是写坏了，不是 1 条
+            raise TypeError(value)
+        number = int(value)
+    except Exception:  # noqa: BLE001 - 配置坏了按缺省摆，不拦对话页
+        number = HISTORY_RENDER_DEFAULT
+    lo, hi = HISTORY_RENDER_LIMITS
+    return max(lo, min(number, hi))
+
+
+#: 工具条展开后参数、结果各摆多长（再长截掉，后面写「（已截断）」）
+TOOL_ARG_LIMIT = 600
+TOOL_RESULT_LIMIT = 800
+
+
+def clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit] + "…（已截断）"
+
+
+def tool_trace(turn: dict) -> list[dict] | None:
+    """一条记录里按 tool_calls_json 记下的工具调用：[{name, arguments, result}]。
+
+    记录坏了（不是 JSON、不是一列工具调用）回 None——调用方照样摆这一条，工具条那一格换成一句说明
+    （2026-10-04 复核 #3：原先抛异常，点「更早的对话」撞上就是「点了没反应」）。"""
+    try:
+        out = []
+        for t in json.loads(turn.get("tool_calls_json") or "[]"):
+            out.append({"name": str(t.get("name")), "arguments": str(t.get("arguments") or ""),
+                        "result": str(t.get("result") or "")})
+        return out
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+#: 回答里认作网址的那一段（2026-10-12 联网查）；尾巴上黏着的标点还给正文
+#: （`sanitize` 把 `[字](网址)` 改成「字（网址）」，不还回去点开的是 `…）`）
+URL_RE = re.compile(r"https?://\S+")
+URL_TRAIL = "。，、；：！？）)]}>」』》\"'.,;:!?"
+
+
+def link_parts(text: str) -> list[tuple[str, str]]:
+    """一段纯文字切成 [("text", 字) | ("url", 网址)]；没有网址就是整段一个 ("text", …)。"""
+    text = str(text or "")
+    parts: list[tuple[str, str]] = []
+    last = 0
+    for m in URL_RE.finditer(text):
+        url = m.group(0)
+        trail = ""
+        while url and url[-1] in URL_TRAIL:
+            trail = url[-1] + trail
+            url = url[:-1]
+        before = text[last:m.start()] + ("" if url else trail)
+        if before:
+            parts.append(("text", before))
+        if url:
+            parts.append(("url", url))
+            if trail:
+                parts.append(("text", trail))
+        last = m.end()
+    if text[last:] or not parts:
+        parts.append(("text", text[last:]))
+    return parts
+
+
+# ---------------------------------------------------------------- 放进对话的文件
+
+FMT_ZH = {
+    "xls": "老版 Excel", "xlsx": "Excel", "docx": "Word", "dxf": "DXF 图纸",
+    "pdf_text": "PDF（有文字层）", "pdf_scan": "PDF（扫描件）",
+    "dwg": "DWG 图纸", "image": "图片", "unknown": "认不出的格式",
+    # 2026-10-04 换成按内容判档（sniff）之后多出来的几档
+    "pdf_vector": "PDF（矢量图纸）", "pdf_scan_marked": "PDF（扫描件，上面描过线）",
+    "csv": "CSV 表格", "doc": "老版 Word", "text": "文本", "xls_html": "网页表格改名的假 Excel",
+    "rtf": "RTF 文档", "xml_sheet": "Excel 2003 XML 表格",      # 2026-10-25 老格式
+}
+KIND_ZH = {
+    "contract": "合同", "material_list": "料单", "task_sheet": "任务单", "base_sheet": "底单",
+    "drawing": "图纸", "quote": "报价", "unknown": "未分类",
+}
+
+
+def sniff_fmt(path: str | Path) -> str:
+    """按内容判档（`bll.formats.sniff`，pdfium，毫秒级），换成导入那一侧认的老格式名
+    （`config/sources.yaml` 的 `auto_parse` 与上面的 `FMT_ZH` 都按这套词写着）。
+
+    换名只此一处：`bll.parsers.registry.legacy_kind`（2026-10-04 W09 收回去的）。`pdf_vector`、`pdf_scan_marked`
+    在 `auto_parse` 里没有，「解析入库」于是灰着——矢量图纸交给任务单解析器只会存出一张空壳任务单。
+    """
+    from bll.formats.sniff import sniff
+    from bll.parsers.registry import legacy_kind
+
+    return legacy_kind(sniff(path), path)
+
+
+def describe_file(path: str | Path, *, name: str | None = None) -> tuple[str, str, str]:
+    """(格式, 文档类型, 一行数据：格式 · 从文件名看像什么 · 大小)。认不出的如实说，不猜。
+
+    `name`：文件名（网页版暂存的文件在磁盘上叫随机名，单据类型要照人放进来时的原名认）；不给就用路径的名字。
+    2026-09-28 铁律 12：原先后面还接一句「扫描件与图片不能自动解析入库；点「让 AI 读」……」——灰着就是灰着。
+    2026-10-04（卡顿与瘦身 W06）：判档换成 `sniff_fmt`（pdfium），不再走 pdfplumber。
+    """
+    from bll.sources.scanner import classify_doc_kind
+
+    p = Path(path)
+    fmt = sniff_fmt(p)
+    kind = classify_doc_kind(name or p.name)
+
+    fmt_zh = FMT_ZH.get(fmt, fmt)
+    kind_zh = KIND_ZH.get(kind, kind)
+    size_mb = 0.0
+    try:
+        size_mb = p.stat().st_size / (1024 * 1024)
+    except OSError:
+        pass
+
+    bits = [fmt_zh]
+    bits.append(f"看文件名像{kind_zh}" if kind != "unknown" else "从文件名看不出是什么单据")
+    if size_mb >= 0.1:
+        bits.append(f"{size_mb:.1f} MB")
+    return fmt, kind, "　·　".join(bits)
+
+
+def can_parse(fmt: str) -> bool:
+    """这一档能不能「解析入库」（扫描件、图片、矢量图纸不能：`scanner.can_auto_parse`）。"""
+    from bll.sources.scanner import can_auto_parse
+
+    return can_auto_parse(fmt)
+
+
+def pdf_pages(path: str | Path) -> int:
+    """这份 PDF 几页；数不出来是 0（那就不摆选页那一格）。"""
+    try:
+        from bll.formats.pdf_rotate import page_count
+
+        return int(page_count(path) or 0)
+    except Exception:  # noqa: BLE001 - 数不出页就当没得选，不拦着放文件
+        return 0
+
+
+def import_said(conn, result, action: str, asked_order_id, where_said: str) -> str:
+    """卡片上那句话：干了什么 **＋ 东西到了哪儿**（2026-09-20 用户「完全不知道解析成什么样、到了哪里」）。
+
+    `result.message` 本来就说清了「解析成什么、几行」，缺的一直是去向。所以这里一律照 `result.order_id`
+    ——**真正落到的那一单**——说话，选的和落的不是同一单时再由 `elsewhere_note` 点名（一份任务单写着
+    几个订单号会分到几单；先前挂过别的单的那份文件照旧挂在那一单），照「我让它挂哪」说话就是报了个假位置。
+    2026-10-23 起合同上的合同号不读：合同也挂到选的那一单；没号的单照 `order_said` 用客户与项目认。
+    2026-09-28 铁律 12：只说结果与去向，不接下一步。
+    """
+    from bll.sources.importer import elsewhere_note
+    from bll.store.order_ops import order_said_of
+
+    bits = [str(result.message or "").strip()]
+    if not result.ok:
+        return " ".join(b for b in bits if b)
+    if action == "register" and result.file_id:
+        bits.append(f"文件编号 #{int(result.file_id)}。")
+    if action == "parse":
+        if result.order_id:
+            bits.append(f"已归到{order_said_of(conn, result.order_id)}名下。")
+        else:
+            bits.append("还没挂到任何一单。"
+                        + (f"（这次选的是：{where_said}）" if where_said else ""))
+        note = elsewhere_note(conn, [result], asked_order_id)
+        if note:
+            bits.append(note.strip())
+    if getattr(result, "cloud_note", ""):
+        # 入库成功而只存在这台机器上，是「换台机器就看不见」的隐性失败（铁律 3）
+        bits.append(f"还没上云：{result.cloud_note}")
+    return " ".join(b for b in bits if b)
+
+
+#: 「解析入库 · 挂到哪一单」那扇窗里选的是哪一种（`where_said` 的第一个参数）
+WHERE_CURRENT, WHERE_PICK, WHERE_NONE = "current", "pick", "none"
+
+
+def where_said(choice: str, label: str = "") -> str:
+    """「挂到哪一单」选了什么，说成一句（卡片上「还没挂到任何一单。（这次选的是：…）」的括号里用）。
+    `label`：当前这一单的订单号（没号给空），或挑中的那一单在列表上的那一行字。"""
+    if choice == WHERE_CURRENT:
+        return f"挂到当前这一单「{label or '订单号未提供'}」名下"
+    if choice == WHERE_PICK and label:
+        return f"挂到「{label}」名下"
+    return "先不挂单"
+
+
+def remember_row(rows: list, file_id: int, name: str, seq: int, pick: dict | None = None) -> list:
+    """这个对话的文件名单里记下一份拿到了编号的文件（就地改 `rows` 并交回）。
+
+    同一份放两次只记一次，但挪到最后——「刚放进来的」按最近那次算。`seq` = 放的时候这个对话里已经发过几句话；
+    `pick` = PDF 选了页时的 {"pages": [从 0 数], "page_total": N}（2026-10-24）。"""
+    rows[:] = [r for r in rows if r.get("file_id") != int(file_id)]
+    row = {"file_id": int(file_id), "name": str(name or ""), "seq": int(seq or 0)}
+    row.update(pick or {})
+    rows.append(row)
+    return rows
+
+
+def context_rows(rows: list) -> list[dict]:
+    """名单 → 每轮随消息交给对话服务的那一份，**新的在前**。每份带 `batch`：最近那一批（seq 最大的那几份，
+    即最近一次放文件那一回放进来的）为真，工具不传编号时只用它们（2026-10-14 用户「正确读取用户最近发的文件」）。"""
+    if not rows:
+        return []
+    top = max(int(r.get("seq") or 0) for r in rows)
+    out = []
+    for r in reversed(rows):
+        one = {"file_id": r["file_id"], "name": r.get("name") or "",
+               "batch": int(r.get("seq") or 0) == top}
+        if r.get("pages"):
+            # 卡片上选了页的那一份（2026-10-24）：工具只取那几页，给模型的提示里也说一句
+            one["pages"] = list(r["pages"])
+            one["page_total"] = int(r.get("page_total") or 0)
+        out.append(one)
+    return out
+
+
+# ---------------------------------------------------------------- 功能栏、「问 AI」
+
+
+def side_context(conn) -> dict:
+    """功能栏「当前上下文」：这一单是谁、卡在哪一步——只摆数据（2026-09-28 铁律 12）。
+
+    回 {}（没有订单）或 {order_id, who, no, stage}；`stage` 可能是空串（算不出当前阶段）。
+    只看标过「信息收集完全」的文件夹的账号（2026-10-20）只摆他看得见的单；没号的单写「订单号：未提供」。"""
+    from bll.auth import limits
+    from bll.workflow.stages import current_stage, stage_states
+
+    row = conn.execute(
+        "SELECT id, order_no, customer FROM orders WHERE 1 = 1" + limits.order_clause()
+        + " ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    if row is None:
+        return {}
+    no = str(row["order_no"] or "").strip()
+    out = {"order_id": int(row["id"]), "who": row["customer"] or "未提供客户名",
+           "no": no or "订单号：未提供", "stage": ""}
+    cur = current_stage(stage_states(conn))
+    if cur is not None:
+        out["stage"] = f"当前：{cur.title}——{cur.detail}"
+    return out
+
+
+def default_question(label: str, rows: list[dict]) -> str:
+    """表格右键「问 AI」没给专门问句时的兜底：把能认出的标识列出来，认不出就说几条。
+
+    **不编内容**——只用行里真有的字段，一个字都不猜（铁律 3）。2026-10-23 只用订单号：订单行认 order_no；
+    任务单号排在后面——它是单据上的字，不是号。"""
+    keys = ("order_no", "glass_no", "drawing_no", "task_no", "rule_id",
+            "title", "name", "text")
+    marks = []
+    for row in rows[:5]:
+        for key in keys:
+            value = str(row.get(key) or "").strip()
+            if value:
+                marks.append(value)
+                break
+    if not marks:
+        return f"选中的这 {len(rows)} 条{label}，帮我看看有没有问题？"
+    tail = "、".join(marks) + ("等" if len(rows) > len(marks) else "")
+    return f"关于{label}{tail}，帮我看看有没有问题？"
