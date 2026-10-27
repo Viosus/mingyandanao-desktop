@@ -489,6 +489,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/widgets/knowledge_text.py", "bll/knowledge/listing.py",
     # 设置「模型」那一组（2026-10-27 网页版第 8 期从设置页挪进 bll，网页版设置页同一份）
     "bll/widgets/model_text.py",
+    # 报价页与设置「价目表」的字、眼前这一份报价的判据（2026-10-27 网页版第 6 期从报价页挪进 bll，网页版同一份）
+    "bll/widgets/quote_text.py", "bll/quote/session.py", "bll/pricing/books.py",
     # 2026-10-25 收件箱认客户名（建档 / 记别名那一句进「说明」）、客户标准对国标（页签那一组、说明）、「N 天」当交期（说明）
     "bll/inbox/customer_link.py", "bll/store/customer_match.py", "bll/inbox/standards.py", "bll/inbox/delivery_days.py",
     # 2026-10-14 明言AI 接上应用里其余功能、删除放开：写操作的结果与预览那几行印在对话的确认卡上

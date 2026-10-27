@@ -28,18 +28,17 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QStackedWidget, QVBoxLayout, 
 from activity._base import PageActivity
 from activity.price_books_panel import can_see_price, price_denied_text
 from bll import errtext
+from bll.widgets import quote_text as qt
 from ui.styles.loader import wire_button_cursors
 from ui.widgets.busy_spinner import BusyHintRow
 from ui.widgets.coach_mark import mark_anchor
 from ui.widgets.hint_bar import HintBar
 from ui.widgets.segmented_tabs import SegmentedTabs
 
-_SECTIONS = (
-    ("quote", "报价"),
-    ("files", "报价文件"),
-)
+#: 两段与搬进设置页的那两段：名字在 `bll/widgets/quote_text.py`（网页版报价页同一份）
+_SECTIONS = qt.SECTIONS
 #: 2026-10-22 搬进设置页「价目表」那一组的两段（老调用照认，转过去）
-_MOVED_TO_SETTINGS = ("items", "rules")
+_MOVED_TO_SETTINGS = qt.MOVED_TO_SETTINGS
 
 
 class PricingActivity(PageActivity):
@@ -140,7 +139,7 @@ class PricingActivity(PageActivity):
         if focus in _MOVED_TO_SETTINGS:
             # 价目表 / 加价规则 2026-10-22 搬进设置页：排到下一轮再跳（这会儿还在壳层切页那一串调用里）
             QTimer.singleShot(0, lambda: self.go("settings", {"focus": "prices", "tab": focus}))
-            return "价目表与加价规则在设置页的「价目表」里，已转过去。"
+            return qt.MOVED_SAID
         order_id = params.get("order_id")
         open_order = False
         if order_id:
@@ -156,11 +155,9 @@ class PricingActivity(PageActivity):
         self.refresh(open_order=open_order)
         if focus and focus in self._sections:
             self.show_section(focus)
-            said = f"已打开报价页的「{dict(_SECTIONS)[focus]}」。"
+            said = qt.section_said(focus)
             if self._return_to == "orders_export":
-                what = self._return_what()
-                said += (f"这一单是从「导出{what}」转过来的："
-                         f"报完价点提示条上的「报价完成，回去出{what}」。")
+                said += qt.return_model_said(self._return_doc)
             return said
         if open_order:
             self.show_section("quote")
@@ -170,7 +167,7 @@ class PricingActivity(PageActivity):
 
     def _return_what(self) -> str:
         """回去要出的是「订单」还是「合同」（2026-09-14 起是两种单据，说法不能含糊）。"""
-        return "合同" if self._return_doc == "contract" else "订单"
+        return qt.return_what(self._return_doc)
 
     def _show_return_hint(self) -> None:
         """从资源页出单转过来时，提示条上摆那颗「报价完成，回去出X」（动作键，回程全靠它起头）。
@@ -179,10 +176,9 @@ class PricingActivity(PageActivity):
         if self._return_to != "orders_export":
             self._bar.clear()
             return
-        what = self._return_what()
         bad = self._workbench.missing_count() if self._quote_is_this_order() else 0
-        extra = f"有 {bad} 行算不出价，合计暂不给出。" if bad else ""
-        self._bar.show_hint(extra, alt_action=f"报价完成，回去出{what}", alt_signal="finish_return",
+        extra = qt.return_extra(bad)
+        self._bar.show_hint(extra, alt_action=qt.return_action(self._return_doc), alt_signal="finish_return",
                             kind="warn" if extra else "info")
 
     def _quote_is_this_order(self) -> bool:
@@ -194,12 +190,12 @@ class PricingActivity(PageActivity):
         """报价齐了就（没存的先存一版）跳回资源页接着出单；没齐如实说。返回中文结果。"""
         what = self._return_what()
         if not self._quote_is_this_order():
-            said = f"还没有可用的报价，回不去出{what}。"
+            said = qt.no_quote_to_return(self._return_doc)
             self._hint.setText(said)
             return said
         bad = self._workbench.missing_count()
         if bad:
-            said = f"还有 {bad} 行算不出价，回不去出{what}。"
+            said = qt.missing_to_return(bad, self._return_doc)
             self._hint.setText(said)
             return said
         if not self._workbench.is_saved():
@@ -227,7 +223,7 @@ class PricingActivity(PageActivity):
         self._return_doc = "order"
         self._bar.clear()
         # 2026-10-23：回资源页按这一单的 id 交接（订单号可能是空的，按号交接找不到它）
-        said = f"报价已就绪，回资源页出{order_said(dict(row) if row else None)}的{what}。"
+        said = qt.returning_said(order_said(dict(row) if row else None), doc)
         self._hint.setText(said)
         self.go("orders", {"order_id": self._order_id, "focus": "export", "doc": doc})
         return said

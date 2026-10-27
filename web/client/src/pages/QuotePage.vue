@@ -1,0 +1,1055 @@
+<!-- 报价页（2026-10-27 网页版第 6 期），照电脑版 activity/pricing_activity.py：两段——**报价**（放图纸和规格进去，直接出价格和价格明细）
+     与**报价文件**（存下来的那些）。价目表与加价规则在设置页「价目表」那一组（老的 focus=items|rules 转过去，同电脑版）。
+     - 报价：三个框并排（4:3:4，同电脑版 quote_workbench）
+       · 要报价的文件：拖进来 / Ctrl+V / 点框「从电脑上选…」，也收资源页拖来的库里的文件；工作簿多于一张表时勾哪几张；框底下「规格」小框。
+         没有「确认」键：框里的东西一变就交给服务端读一遍、算一遍（文件当场，规格停笔 0.8 秒），服务端按代次丢掉过时的那一趟；
+       · 条目：客户一格（改了重算）、每一条一个勾、头上「N/M 已确认」、底下「全部确认」、「相关知识（N）」；
+       · 价格：名称一格 + 总报价、计算明细树（双击改数、右键恢复原值 / 复制）、选中一条时那一行「上次报价」（只摆不套用）、警示、
+         「让价」「整单项」「存成报价文件」。
+     - 报价文件：一张表 + 「搜索」，双击打开、右键 打开 / 转成订单 / 从列表中删除。
+     - 从资源页出单发现没价转过来时（return_to=orders_export），顶上一条摆「报价完成，回去出X」那颗键（回程靠它）。
+     眼前这一份报价的状态在服务端（每人一份，bll/quote/session），这里只摆、只把人点的交过去；字与判据全是服务端照电脑版给的。
+     整页受看价权限门控：没权限只摆那一句原因，一个数都不摆。 -->
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { api, ApiError, errorText } from '../api'
+import ContextMenu from '../components/ContextMenu.vue'
+import DetailsTable from '../components/DetailsTable.vue'
+import FormulaTree from '../components/FormulaTree.vue'
+import IconButton from '../components/IconButton.vue'
+import StateLine from '../components/StateLine.vue'
+import { askConfirm, askForm } from '../dialogs'
+import { followJob, type JobHandle } from '../jobs'
+import { zh } from '../locale/zh-CN'
+import type { QuoteFileRow, QuoteMeta, QuoteReply, QuoteSource, QuoteState } from '../quoteTypes'
+import { go, router } from '../router'
+import { session } from '../session'
+import { endTransfer, reportTransfer, startTransfer } from '../shell/progress'
+import type { MenuEntry } from '../types'
+import { dropStaged, filesIn, pickFiles, uploadFiles } from '../uploads'
+
+const LIBRARY_MIME = 'application/x-brain-files'
+
+const route = useRoute()
+const meta = ref<QuoteMeta | null>(null)
+const denied = ref('')
+const section = ref('quote')
+const st = ref<QuoteState | null>(null)
+const result = ref('')
+const bad = ref(false)
+const busy = ref(false)
+const dragOn = ref(false)
+
+/** 框里那几份（本地这一份是人眼前的；交给服务端之后照它回的 note 补上读出了什么） */
+const sources = ref<QuoteSource[]>([])
+const spec = ref('')
+const title = ref('')
+const customer = ref('')
+const titleFocused = ref(false)
+const customerFocused = ref(false)
+const sheets = ref<Record<string, string[]>>({})
+const sheetTpl = ref({ all: '', some: '' })
+/** 选中的条目（条目列表或计算明细里选中的那一行）——「上次报价」那一行按它摆 */
+const pickedConfig = ref('')
+const pickedItem = ref('')
+const editKey = ref('')
+const menu = ref({ open: false, x: 0, y: 0, items: [] as MenuEntry[], on: (_k: string) => {} })
+const kb = ref<{ open: boolean; title: string; pages: { title: string; body: string }[]; why: string; at: number }>(
+  { open: false, title: '', pages: [], why: '', at: 0 })
+
+// 报价文件
+const fileRows = ref<QuoteFileRow[]>([])
+const fileColumns = ref<string[]>([])
+const fileNote = ref('')
+const search = ref('')
+const fileSel = ref<number[]>([])
+let fileAnchor: number | null = null
+
+let readJob: JobHandle | null = null
+let specTimer = 0
+let searchTimer = 0
+let transfer = ''
+
+const names = computed(() => meta.value?.names ?? {})
+const pageTitle = computed(() => session.shell?.pages?.pricing || meta.value?.page_title || '')
+const items = computed(() => st.value?.items ?? [])
+const lastLine = computed(() => (pickedConfig.value ? st.value?.last?.[pickedConfig.value] || '' : ''))
+
+function say(text: string, isBad = false) {
+  result.value = text
+  bad.value = isBad
+}
+
+function fill(t: string, vals: Record<string, string | number>): string {
+  let out = t || ''
+  for (const [k, v] of Object.entries(vals)) out = out.split(`{${k}}`).join(String(v))
+  return out
+}
+
+/** 服务端交回来的状态：照它摆；输入框正在打字的那一格不冲掉（`force` = 开了一份 / 开了一单 / 进门） */
+function take(next: QuoteState, force = false) {
+  st.value = next
+  sources.value = next.sources.map((s) => ({ ...s }))
+  if (force) spec.value = next.text
+  if (force || !titleFocused.value) title.value = next.title
+  if (force || !customerFocused.value) customer.value = next.customer
+  if (pickedItem.value && !next.items.some((i) => i.key === pickedItem.value)) {
+    pickedItem.value = ''
+    pickedConfig.value = ''
+  }
+  for (const s of sources.value) void probeSheets(s)
+}
+
+function reply(r: QuoteReply, force = false) {
+  if (r.state) take(r.state, force)
+  if (r.result !== undefined) say(r.result || '', Boolean(r.bad))
+}
+
+async function post(path: string, body: Record<string, unknown> = {}, force = false): Promise<QuoteReply | null> {
+  try {
+    const r = await api<QuoteReply>(path, { method: 'POST', body })
+    reply(r, force)
+    return r
+  } catch (err) {
+    say(errorText(err), true)
+    return null
+  }
+}
+
+// ================================================================ 框里的东西 → 读一遍、算一遍
+
+function schedule(delay: number) {
+  window.clearTimeout(specTimer)
+  specTimer = 0
+  if (delay <= 0) {
+    void pushSources()
+    return
+  }
+  specTimer = window.setTimeout(() => void pushSources(), delay)
+}
+
+async function pushSources() {
+  // specTimer 只在「规格停笔还没交」那一段不为 0：离开页面时靠它判要不要补交（交过了再交一遍会拿眼前的空框冲掉开着的那一份）
+  window.clearTimeout(specTimer)
+  specTimer = 0
+  const body = {
+    sources: sources.value.map((s) => ({ src: s.src, name: s.name, sheets: s.sheets ?? null })),
+    text: spec.value,
+    title: title.value,
+    customer: customer.value,
+  }
+  readJob?.close()
+  readJob = null
+  busy.value = true
+  try {
+    const started = await api<{ job_id: string }>('quote/sources', { method: 'POST', body })
+    const handle = followJob<QuoteReply & { stale?: boolean; stopped?: boolean }>(started.job_id, {
+      progress: (d) => {
+        if (d.verb) {
+          if (!transfer) transfer = startTransfer()
+          reportTransfer(transfer, Number(d.done) || 0, Number(d.total) || 0, String(d.label || ''), String(d.verb || ''))
+        }
+      },
+      done: (r) => {
+        if (readJob !== handle) return
+        finishRead()
+        if (!r || r.stale || r.stopped) return
+        // 读的这几秒里人又动了框 / 规格：照旧摆服务端算出来的价，但框里与规格那一格以眼前的为准
+        const keepText = spec.value
+        reply(r)
+        spec.value = keepText
+      },
+      error: (message) => {
+        if (readJob !== handle) return
+        finishRead()
+        say(message, true)
+      },
+    })
+    readJob = handle
+  } catch (err) {
+    busy.value = false
+    say(errorText(err), true)
+  }
+}
+
+function finishRead() {
+  readJob = null
+  busy.value = false
+  if (transfer) endTransfer(transfer)
+  transfer = ''
+}
+
+function addSources(added: QuoteSource[]) {
+  const known = new Set(sources.value.map((s) => s.src))
+  const fresh = added.filter((s) => !known.has(s.src))
+  if (!fresh.length) return
+  sources.value = [...sources.value, ...fresh]
+  schedule(0)
+}
+
+async function uploadInto(files: File[], pasted = false) {
+  if (!files.length) return
+  const have = new Set(sources.value.map((s) => s.name))
+  const fresh = files.filter((f) => !have.has(f.name))
+  if (!fresh.length) return
+  try {
+    const staged = await uploadFiles(fresh, { pasted })
+    addSources(staged.map((s) => ({ src: `staged-${s.token}`, name: s.name, note: '', sheets: null })))
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+function libraryRows(data: DataTransfer | null): { id: number; name: string }[] {
+  if (!data || !Array.from(data.types || []).includes(LIBRARY_MIME)) return []
+  try {
+    const rows = JSON.parse(data.getData(LIBRARY_MIME) || '[]')
+    return Array.isArray(rows) ? rows.filter((r) => Number.isInteger(Number(r?.id))).map((r) => ({
+      id: Number(r.id), name: String(r.name || '') })) : []
+  } catch {
+    return []
+  }
+}
+
+function carries(ev: DragEvent): boolean {
+  const types = Array.from(ev.dataTransfer?.types || [])
+  return types.includes('Files') || types.includes(LIBRARY_MIME)
+}
+
+function onDragOver(ev: DragEvent) {
+  if (!carries(ev)) return
+  ev.preventDefault()
+  if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy'
+  dragOn.value = true
+}
+
+function onDrop(ev: DragEvent) {
+  dragOn.value = false
+  const lib = libraryRows(ev.dataTransfer)
+  if (lib.length) {
+    ev.preventDefault()
+    addSources(lib.map((r) => ({ src: `lib-${r.id}`, name: r.name, note: '', sheets: null })))
+    return
+  }
+  const { files } = filesIn(ev.dataTransfer)
+  if (!files.length) return
+  ev.preventDefault()
+  void uploadInto(files)
+}
+
+function onPaste(ev: ClipboardEvent) {
+  if (section.value !== 'quote' || denied.value) return
+  const t = ev.target as HTMLElement | null
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+  const lib = libraryRows(ev.clipboardData)
+  if (lib.length) {
+    ev.preventDefault()
+    addSources(lib.map((r) => ({ src: `lib-${r.id}`, name: r.name, note: '', sheets: null })))
+    return
+  }
+  const { files, pastedImage } = filesIn(ev.clipboardData, { paste: true })
+  if (!files.length) return
+  ev.preventDefault()
+  void uploadInto(files, pastedImage)
+}
+
+async function dropStagedOf(gone: QuoteSource[]) {
+  const staged = gone.filter((s) => s.src.startsWith('staged-'))
+    .map((s) => ({ token: s.src.slice('staged-'.length), name: s.name, size: 0 }))
+  if (staged.length) await dropStaged(staged)
+}
+
+function removeSource(src: string) {
+  const gone = sources.value.filter((s) => s.src === src)
+  sources.value = sources.value.filter((s) => s.src !== src)
+  void dropStagedOf(gone)
+  schedule(0)
+}
+
+function clearBox() {
+  if (!sources.value.length) return
+  const gone = sources.value
+  sources.value = []
+  void dropStagedOf(gone)
+  schedule(0)
+}
+
+function boxMenu(ev: MouseEvent) {
+  openMenu(ev, [
+    { key: 'disk', label: names.value.pick || '' },
+    { key: 'sep', label: '', divider: true },
+    { key: 'clear', label: names.value.clear || '', disabled: !sources.value.length },
+  ], (key) => {
+    if (key === 'disk') void pickFiles().then((files) => (files.length ? uploadInto(files) : undefined))
+    else if (key === 'clear') clearBox()
+  })
+}
+
+function onSpecInput() {
+  schedule(meta.value?.debounce_ms ?? 800)
+}
+
+// ---- 勾哪几张工作表（同核对页：工作簿多于一张表才有那一格） ----
+
+async function probeSheets(s: QuoteSource) {
+  if (!/\.(xls|xlsx|xlsm)$/i.test(s.name) || sheets.value[s.src]) return
+  try {
+    const got = await api<{ names: string[]; all?: string; some?: string }>(`check/sheets?src=${encodeURIComponent(s.src)}`)
+    if (got.names.length > 1) {
+      sheets.value = { ...sheets.value, [s.src]: got.names }
+      if (got.all) sheetTpl.value = { all: got.all, some: got.some || '' }
+    }
+  } catch {
+    // 看不出有几张表就当没得选
+  }
+}
+
+function sheetText(s: QuoteSource): string {
+  const all = sheets.value[s.src] || []
+  if (all.length <= 1) return ''
+  const want = all.filter((n) => (s.sheets || []).includes(n))
+  if (!want.length) return fill(sheetTpl.value.all, { n: all.length })
+  return fill(sheetTpl.value.some, { names: want.join('、'), n: all.length })
+}
+
+function sheetMenu(ev: MouseEvent, s: QuoteSource) {
+  const all = sheets.value[s.src] || []
+  const want = new Set(s.sheets && s.sheets.length ? s.sheets : all)
+  openMenu(ev, all.map((n) => ({ key: n, label: n, checked: want.has(n) })), (key) => {
+    const next = new Set(want)
+    if (next.has(key)) next.delete(key)
+    else next.add(key)
+    if (!next.size) return                       // 最后一张取不掉
+    const one = sources.value.find((x) => x.src === s.src)
+    if (!one) return
+    one.sheets = next.size === all.length ? null : all.filter((n) => next.has(n))
+    schedule(0)
+  })
+}
+
+// ================================================================ 条目
+
+function pickItem(key: string) {
+  pickedItem.value = key
+  pickedConfig.value = items.value.find((i) => i.key === key)?.config || ''
+}
+
+async function onCheck(key: string, yes: boolean) {
+  await post('quote/confirm', { key, yes })
+}
+
+async function confirmAll() {
+  await post('quote/confirm', { all: true })
+}
+
+async function commitCustomer() {
+  customerFocused.value = false
+  if (!st.value?.has_quote || customer.value.trim() === (st.value?.customer || '').trim()) return
+  await post('quote/customer', { text: customer.value })
+}
+
+async function showKnowledge() {
+  try {
+    const got = await api<{ pages: { title: string; body: string }[]; why: string; title: string }>('quote/knowledge')
+    kb.value = { open: true, title: got.title, pages: got.pages, why: got.why, at: 0 }
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+// ================================================================ 价格
+
+async function commitTitle() {
+  titleFocused.value = false
+  if (!st.value?.has_quote || title.value === (st.value?.title || '')) return
+  await post('quote/title', { text: title.value })
+}
+
+function onNodeSelected(key: string) {
+  // 计算明细里选中的是某一行（或它下面的格子 item:<键>:…）：摆那一行的「上次报价」
+  if (!key.startsWith('item:')) return
+  const k = key.split(':')[1] || ''
+  const hit = items.value.find((i) => i.key === k)
+  if (hit) {
+    pickedItem.value = hit.key
+    pickedConfig.value = hit.config
+  }
+}
+
+async function onEdit(key: string, text: string) {
+  await post('quote/value', { key, text })
+}
+
+async function onReset(key: string) {
+  await post('quote/reset', { key })
+}
+
+async function discount() {
+  const r = await post('quote/discount')
+  if (r?.edit_key) {
+    editKey.value = ''
+    await nextTick()
+    editKey.value = r.edit_key
+  }
+}
+
+async function wholeItem() {
+  if (!st.value?.has_quote) {
+    await post('quote/whole', { name: '', amount: '' })
+    return
+  }
+  const got = await askForm({
+    title: names.value.whole || '',
+    fields: [{ key: 'name', label: names.value.whole_name || '' }, { key: 'amount', label: names.value.whole_amount || '' }],
+    values: { name: '', amount: '' },
+    ok: names.value.ok || zh.name.ok,
+  })
+  if (!got || !String(got.name || '').trim()) return
+  await post('quote/whole', { name: String(got.name || '').trim(), amount: String(got.amount || '').trim() })
+}
+
+async function save() {
+  const r = await post('quote/save', { title: title.value, customer: customer.value })
+  if (r && !r.bad && section.value === 'files') await loadFiles()
+}
+
+async function finishReturn() {
+  const r = await post('quote/finish-return')
+  if (r?.go) go(r.go.page, r.go.params)
+}
+
+// ================================================================ 报价文件
+
+async function loadFiles() {
+  try {
+    const got = await api<{ columns: string[]; note: string; rows: QuoteFileRow[] }>(
+      `quote/files${search.value.trim() ? `?q=${encodeURIComponent(search.value.trim())}` : ''}`)
+    fileColumns.value = got.columns
+    fileNote.value = got.note
+    fileRows.value = got.rows
+    fileSel.value = fileSel.value.filter((id) => got.rows.some((r) => r.id === id))
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+const tableRows = computed(() => fileRows.value.map((r) => ({ id: r.id, values: r.cells })))
+
+function onFilePick(id: number, ev: MouseEvent) {
+  const ids = fileRows.value.map((r) => r.id)
+  if (ev.shiftKey && fileAnchor !== null && ids.includes(fileAnchor)) {
+    const a = ids.indexOf(fileAnchor)
+    const b = ids.indexOf(id)
+    fileSel.value = ids.slice(Math.min(a, b), Math.max(a, b) + 1)
+    return
+  }
+  if (ev.ctrlKey || ev.metaKey) {
+    fileSel.value = fileSel.value.includes(id) ? fileSel.value.filter((x) => x !== id) : [...fileSel.value, id]
+  } else fileSel.value = [id]
+  fileAnchor = id
+}
+
+async function openFile(id: number) {
+  const r = await post('quote/open', { doc_id: id }, true)
+  if (r && !r.bad) pick('quote')
+}
+
+function onFileMenu(ev: MouseEvent, id: number | null) {
+  if (id === null) return
+  if (!fileSel.value.includes(id)) fileSel.value = [id]
+  const ids = fileSel.value.slice()
+  openMenu(ev, [
+    { key: 'open', label: names.value.open || '', disabled: ids.length !== 1 },
+    { key: 'to_order', label: names.value.to_order || '', disabled: ids.length !== 1 },
+    { key: 'sep', label: '', divider: true },
+    { key: 'delete', label: names.value.delete || '', danger: true },
+  ], (key) => {
+    if (key === 'open') void openFile(ids[0])
+    else if (key === 'to_order') void toOrder(ids[0])
+    else if (key === 'delete') void removeFiles(ids)
+  })
+}
+
+async function toOrder(id: number) {
+  try {
+    const got = await api<{ result: string; bad: boolean; order_id: number | null }>(
+      `quote/files/${id}/to-order`, { method: 'POST' })
+    say(got.result, got.bad)
+    if (!got.bad) await loadFiles()
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+async function removeFiles(ids: number[]) {
+  try {
+    const q = await api<{ ask?: string; result?: string }>('quote/files/delete', { method: 'POST', body: { ids } })
+    if (!q.ask) {
+      if (q.result) say(q.result)
+      return
+    }
+    const yes = await askConfirm({ title: names.value.delete || '', body: q.ask, ok: zh.name.delete, danger: true })
+    if (!yes) return
+    const done = await api<{ result: string }>('quote/files/delete', { method: 'POST', body: { ids, confirm: true } })
+    say(done.result)
+    fileSel.value = []
+    await loadFiles()
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+watch(search, () => {
+  window.clearTimeout(searchTimer)
+  searchTimer = window.setTimeout(() => void loadFiles(), 250)
+})
+
+// ================================================================ 段、菜单、进门
+
+function pick(key: string) {
+  const keys = (meta.value?.sections ?? []).map((s) => s.key)
+  section.value = keys.includes(key) ? key : 'quote'
+  if (section.value === 'files') void loadFiles()
+}
+
+function openMenu(ev: MouseEvent, entries: MenuEntry[], on: (k: string) => void) {
+  ev.preventDefault()
+  ev.stopPropagation()
+  menu.value = { open: true, x: ev.clientX, y: ev.clientY, items: entries, on }
+}
+
+async function loadState() {
+  try {
+    take((await api<{ state: QuoteState }>('quote/state')).state, true)
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 403) denied.value = errorText(err)
+    else say(errorText(err), true)
+  }
+}
+
+/** 地址上带来的那几样（同电脑版 apply_params）：`focus=items|rules` 转去设置页「价目表」；带着一单进门开这一单的报价 */
+async function applyRoute() {
+  const q = route.query
+  const focus = String(q.focus || '').trim()
+  if ((meta.value?.moved ?? []).includes(focus)) {
+    void router.replace({ name: 'settings', query: { focus: 'prices', tab: focus } })
+    return
+  }
+  const oid = Number(q.order_id)
+  if (q.order_id !== undefined && Number.isInteger(oid)) {
+    await post('quote/open-order', { order_id: oid, return_to: String(q.return_to || ''), doc: String(q.doc || '') }, true)
+    // 用过的那几样从地址上拿掉（返回 / 刷新不再开一遍；router.replace 不另记一格历史）
+    const rest = { ...q }
+    delete rest.order_id
+    delete rest.return_to
+    delete rest.doc
+    void router.replace({ name: 'pricing', query: rest })
+  } else {
+    await loadState()
+  }
+  if (focus) pick(focus)
+}
+
+watch(() => route.fullPath, () => {
+  if (route.name === 'pricing' && meta.value?.can_see && (route.query.order_id !== undefined || route.query.focus)) {
+    void applyRoute()
+  }
+})
+
+onMounted(async () => {
+  window.addEventListener('paste', onPaste)
+  try {
+    meta.value = await api<QuoteMeta>('quote/meta')
+  } catch (err) {
+    say(errorText(err), true)
+    return
+  }
+  if (!meta.value.can_see) {
+    denied.value = meta.value.denied
+    return
+  }
+  await applyRoute()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('paste', onPaste)
+  window.clearTimeout(searchTimer)
+  // 规格停笔还没交的那一下：离开前交出去（服务端照它读、算，回来时摆的就是它）
+  if (specTimer) {
+    window.clearTimeout(specTimer)
+    void pushSources()
+  }
+  readJob?.close()
+  readJob = null
+  if (transfer) endTransfer(transfer)
+})
+</script>
+
+<template>
+  <div class="page-root quote">
+    <header class="head">
+      <h1 class="page-title">{{ pageTitle }}</h1>
+      <!-- 新手引导「files」那一步指着这两段（电脑版指着「报价文件」那一颗） -->
+      <div v-if="meta && !denied" class="segments" role="tablist" data-tour="files">
+        <button v-for="s in meta.sections" :key="s.key" type="button" role="tab" class="segment"
+                :class="{ on: s.key === section }" :aria-selected="s.key === section" @click="pick(s.key)">{{ s.label }}</button>
+      </div>
+    </header>
+
+    <div v-if="denied" class="denied" data-kind="data">{{ denied }}</div>
+
+    <template v-else-if="meta && section === 'quote'">
+      <div v-if="st?.returning" class="return-bar">
+        <span class="return-extra" data-kind="data">{{ st.returning.extra }}</span>
+        <a-button type="primary" @click="finishReturn">{{ st.returning.action }}</a-button>
+      </div>
+
+      <div class="cols">
+        <!-- 要报价的文件 -->
+        <section class="col source" :class="{ drag: dragOn }" data-tour="source"
+                 @dragover="onDragOver" @dragleave="dragOn = false" @drop="onDrop">
+          <div class="col-title" @click="boxMenu">{{ names.source_box }}</div>
+          <ul v-if="sources.length" class="files">
+            <li v-for="s in sources" :key="s.src" class="file">
+              <div class="file-main">
+                <span class="file-name" :title="s.name" data-kind="data">{{ s.name }}</span>
+                <IconButton icon="close" :size="12" :name="zh.name.removeFromBox(s.name)" class="remove"
+                            @click="removeSource(s.src)" />
+              </div>
+              <button v-if="sheetText(s)" type="button" class="sheets" :title="sheetText(s)"
+                      @click="(ev: MouseEvent) => sheetMenu(ev, s)">{{ sheetText(s) }}</button>
+              <div v-if="s.note" class="note" :title="s.note" data-kind="data">{{ s.note }}</div>
+            </li>
+          </ul>
+          <div v-else class="empty" @click="boxMenu" />
+          <label class="spec-name" for="quote-spec">{{ names.spec }}</label>
+          <textarea id="quote-spec" v-model="spec" class="spec" rows="4" :aria-label="names.spec"
+                    @input="onSpecInput" />
+        </section>
+
+        <!-- 条目 -->
+        <section class="col items" data-tour="items">
+          <a-input v-model:value="customer" :placeholder="names.customer" :aria-label="names.customer"
+                   @focus="customerFocused = true" @blur="commitCustomer" @press-enter="commitCustomer" />
+          <div class="items-head">
+            <span class="col-title">{{ names.items }}</span>
+            <span class="count" data-kind="data">{{ st?.count_text }}</span>
+          </div>
+          <ul class="item-list" role="listbox">
+            <li v-for="it in items" :key="it.key" class="item" :class="{ on: pickedItem === it.key, look: it.look }"
+                role="option" :aria-selected="pickedItem === it.key" @click="pickItem(it.key)">
+              <a-checkbox :checked="it.checked" :aria-label="it.head"
+                          @change="(e: { target: { checked: boolean } }) => onCheck(it.key, e.target.checked)" @click.stop />
+              <div class="item-text">
+                <div class="item-head" data-kind="data">{{ it.head }}</div>
+                <div class="item-line" data-kind="data">{{ it.line }}</div>
+              </div>
+            </li>
+          </ul>
+          <a-button :disabled="!items.length" @click="confirmAll">{{ names.confirm_all }}</a-button>
+          <a-button v-if="st?.kb?.show" @click="showKnowledge">{{ st.kb.label }}</a-button>
+        </section>
+
+        <!-- 价格 -->
+        <section class="col price">
+          <div class="price-head">
+            <a-input v-model:value="title" class="title" :placeholder="names.title" :aria-label="names.title"
+                     @focus="titleFocused = true" @blur="commitTitle" @press-enter="commitTitle" />
+            <span class="total" :class="{ warn: st?.total_missing }" data-kind="data">{{ st?.total_text }}</span>
+          </div>
+          <FormulaTree class="tree" data-tour="tree" :tree="st?.view?.tree" :names="names" :edit-key="editKey"
+                       @edit="onEdit" @reset="onReset" @select="onNodeSelected" @copied="(s: string) => say(s)" />
+          <div v-if="lastLine" class="last" data-kind="data">{{ lastLine }}</div>
+          <div v-if="st?.warnings" class="warnings" data-kind="data">{{ st.warnings }}</div>
+          <div class="acts">
+            <a-button @click="discount">{{ names.discount }}</a-button>
+            <a-button @click="wholeItem">{{ names.whole }}</a-button>
+          </div>
+          <a-button type="primary" @click="save">{{ names.save }}</a-button>
+        </section>
+      </div>
+    </template>
+
+    <template v-else-if="meta && section === 'files'">
+      <div class="bar">
+        <a-input v-model:value="search" class="search" :placeholder="names.search" :aria-label="names.search" allow-clear />
+      </div>
+      <div v-if="fileNote" class="note-line" data-kind="data">{{ fileNote }}</div>
+      <div class="table-wrap">
+        <DetailsTable :columns="fileColumns" :rows="tableRows" :selected="fileSel"
+                      @pick="(id: number, ev: MouseEvent) => onFilePick(id, ev)" @open="(id: number) => openFile(id)"
+                      @menu="(ev: MouseEvent, id: number | null) => onFileMenu(ev, id)" @clear="fileSel = []" />
+      </div>
+    </template>
+
+    <StateLine :text="result" :tone="bad ? 'error' : 'info'" :busy="busy" />
+
+    <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" :items="menu.items"
+                 @pick="(k: string) => { menu.open = false; menu.on(k) }" @close="menu.open = false" />
+
+    <a-modal :open="kb.open" :title="kb.title" :footer="null" width="760px" centered destroy-on-close
+             @cancel="kb.open = false">
+      <div v-if="!kb.pages.length" class="kb-why" data-kind="data">{{ kb.why }}</div>
+      <div v-else class="kb">
+        <ul class="kb-list">
+          <li v-for="(p, i) in kb.pages" :key="i" :class="{ on: kb.at === i }" data-kind="data" @click="kb.at = i">
+            {{ p.title }}
+          </li>
+        </ul>
+        <div class="kb-body" data-kind="data">{{ kb.pages[kb.at]?.body }}</div>
+      </div>
+      <div class="keys">
+        <a-button @click="kb.open = false">{{ names.close }}</a-button>
+      </div>
+    </a-modal>
+  </div>
+</template>
+
+<style scoped>
+.quote {
+  height: 100%;
+  box-sizing: border-box;
+  padding: 20px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.page-title {
+  margin: 0;
+  font-size: 1.375rem;
+  font-weight: 600;
+}
+
+.segments {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--radius-button);
+  background: var(--bg-strip);
+}
+
+.segment {
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: var(--text-secondary);
+  padding: 4px 14px;
+  border-radius: var(--radius-button);
+  cursor: pointer;
+}
+
+.segment.on {
+  background: var(--bg-card);
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+
+.denied {
+  color: var(--text-secondary);
+  padding: 12px 0;
+}
+
+.return-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: var(--radius-button);
+  background: var(--accent-soft);
+}
+
+.return-extra {
+  flex: 1;
+  color: var(--state-warn);
+}
+
+.cols {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 10px;
+}
+
+.col {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-card);
+  background: var(--bg-card);
+  border: 1px solid var(--border-card);
+  box-sizing: border-box;
+}
+
+.col.source {
+  flex: 4;
+  border-style: dashed;
+  border-color: var(--border-ctrl);
+}
+
+.col.source.drag {
+  border: 2px solid var(--accent-primary);
+  background: var(--bg-active);
+}
+
+.col.items {
+  flex: 3;
+}
+
+.col.price {
+  flex: 4;
+}
+
+.col-title {
+  font-weight: 600;
+}
+
+.col.source .col-title {
+  cursor: pointer;
+}
+
+.col.source.drag .col-title {
+  color: var(--accent-primary);
+}
+
+.files {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+}
+
+.file {
+  padding: 2px 0;
+}
+
+.file-main {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.file-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file .remove {
+  visibility: hidden;
+  width: 24px;
+  height: 24px;
+}
+
+.file:hover .remove {
+  visibility: visible;
+}
+
+.note {
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sheets {
+  border: 0;
+  background: transparent;
+  color: var(--accent-primary);
+  padding: 0;
+  cursor: pointer;
+  font-size: 0.875rem;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.empty {
+  flex: 1;
+  cursor: pointer;
+}
+
+.spec-name {
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+}
+
+.spec {
+  font: inherit;
+  resize: vertical;
+  min-height: 72px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-ctrl);
+  border-radius: var(--radius-button);
+  background: var(--bg-input);
+  color: var(--text-primary);
+}
+
+.items-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.count {
+  color: var(--text-secondary);
+  margin-left: auto;
+}
+
+.item-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 4px;
+  border-radius: var(--radius-button);
+  cursor: default;
+}
+
+.item.on {
+  background: var(--table-sel);
+}
+
+.item-text {
+  min-width: 0;
+}
+
+.item-head {
+  overflow-wrap: anywhere;
+}
+
+.item-line {
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+}
+
+.item.look .item-line {
+  color: var(--state-warn);
+}
+
+.price-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.title {
+  flex: 1;
+}
+
+.total {
+  font-size: 1.25rem;
+  font-weight: 600;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.total.warn {
+  color: var(--state-warn);
+}
+
+.tree {
+  flex: 1;
+}
+
+.last,
+.warnings {
+  font-size: 0.875rem;
+  color: var(--text-secondary);
+}
+
+.warnings {
+  color: var(--state-warn);
+}
+
+.acts {
+  display: flex;
+  gap: 8px;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.search {
+  width: 280px;
+}
+
+.note-line {
+  color: var(--text-secondary);
+}
+
+.table-wrap {
+  flex: 1;
+  min-height: 0;
+}
+
+.kb {
+  display: flex;
+  gap: 12px;
+  height: 420px;
+}
+
+.kb-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  width: 220px;
+  overflow-y: auto;
+  border-right: 1px solid var(--border-subtle);
+}
+
+.kb-list li {
+  padding: 6px 8px;
+  cursor: pointer;
+  border-radius: var(--radius-button);
+}
+
+.kb-list li.on {
+  background: var(--table-sel);
+}
+
+.kb-body {
+  flex: 1;
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+
+.kb-why {
+  color: var(--text-secondary);
+  padding: 8px 0;
+}
+
+.keys {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+</style>

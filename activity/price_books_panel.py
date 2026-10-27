@@ -11,12 +11,13 @@
 
 只有一处是新的：设置页里没有「当前单」，从合同 / 从料单建表先弹一扇挑单的窗（`OrderPickerDialog`）。
 
+2026-10-27 网页版第 6 期：读写价目表的 SQL、看价与管理员的判据、列名与每一格、添加之前查什么都挪进了
+`bll/pricing/books.py`（网页版设置页「价目表」同一份）；这里只摆、只把人点的交过去。下面三个名字留着转引（报价页还按它们取）。
+
 界面上只有名字、数据、结果（铁律 12）：灰着的键不说为什么，结果一句写进设置页底下那一行（`said`）。
 """
 
 from __future__ import annotations
-
-import sys
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
@@ -35,8 +36,8 @@ from PySide6.QtWidgets import (
 )
 
 from bll import errtext
-from bll.numfmt import fmt_num
-from bll.pricing.engine import RULE_KINDS, rule_kind_zh
+from bll.pricing import books
+from bll.pricing.books import can_admin, can_see_price, price_denied_text  # noqa: F401 - 报价页按这几个名字取
 from bll.widgets.theme import T
 from ui.styles.loader import mark_panel, mark_table, set_btn_role
 from ui.widgets.segmented_tabs import SegmentedTabs
@@ -44,43 +45,7 @@ from ui.widgets.table_menu import install_row_menu
 from ui.widgets.tips import bare_placeholder, name_tip
 
 #: 两张表（`show_tab` 认这两个 key；AI 的 `open_page pricing focus=items|rules` 落到这里）
-TABS = (("items", "基价"), ("rules", "加价规则"))
-
-
-def can_see_price() -> bool:
-    """**导不进账号模块 = 状态不明 = 不放行**（2026-09-13 erpf-49 审出，原先是 fail-open）。
-    单机模式的信号是 `auth.yaml` 的 `enabled: false`，`can_see_price()` 自己就处理了单机。"""
-    try:
-        from bll.auth.service import can_see_price as _can
-
-        return _can()
-    except ImportError as exc:
-        print(f"[pricing] 账号模块导入失败，按无权限处理: {exc!r}", file=sys.stderr, flush=True)
-        return False
-
-
-def can_admin() -> bool:
-    """改价盘要管理员。判据只在 `bll.auth.service.can_admin`（单机模式恒为真）；导入链坏了不放行。"""
-    try:
-        from bll.auth.service import can_admin as _can
-
-        return _can()
-    except ImportError as exc:
-        print(f"[pricing] 账号模块导入失败，按无权限处理: {exc!r}", file=sys.stderr, flush=True)
-        return False
-
-
-def price_denied_text() -> str:
-    """看不到价的原因分「没登录」和「等级不够」（铁律 12：只说原因，不接下一步）。"""
-    try:
-        from bll.auth.service import current_identity
-
-        who = current_identity()
-        if not who.authenticated:
-            return "未登录：单价与金额不可见，报价内容不予显示。" + (f"{who.why_not}" if who.why_not else "")
-    except Exception:  # noqa: BLE001 - 判不出来就按等级不够说
-        pass
-    return "当前账号没有查看价格的权限，报价内容不予显示。"
+TABS = books.TABS
 
 
 class PriceBooksPanel(QFrame):
@@ -186,22 +151,14 @@ class PriceBooksPanel(QFrame):
             return None
 
     def _reload_books(self, conn) -> None:
-        from bll.pricing.cost_model import COST_BOOK_NAME
-
-        rows = [dict(r) for r in conn.execute(
-            "SELECT b.id, b.name, COALESCE(c.name,'') AS customer FROM price_books b"
-            " LEFT JOIN customers c ON c.id = b.customer_id"
-            " WHERE b.enabled = 1 ORDER BY b.id")]
-        if not can_admin():
-            # 成本模型那本是内部成本价（元/吨、各加工费），只给管理员看（2026-10-21 堵外泄）
-            rows = [r for r in rows if r["name"] != COST_BOOK_NAME]
+        # 成本模型那本是内部成本价（元/吨、各加工费），只给管理员看（2026-10-21 堵外泄；判据在 books.list_books）
+        rows = books.list_books(conn, admin=can_admin())
         current = self._book_id
         self._loading_books = True
         try:
             self._book_box.clear()
             for r in rows:
-                label = r["name"] + (f"（{r['customer']}）" if r["customer"] else "（通用）")
-                self._book_box.addItem(label, int(r["id"]))
+                self._book_box.addItem(r["label"], int(r["id"]))
             if current is not None:
                 idx = self._book_box.findData(current)
                 if idx >= 0:
@@ -237,13 +194,14 @@ class PriceBooksPanel(QFrame):
             orders = order_ops.orders_for_selector(conn, [])
         finally:
             conn.close()
-        dlg = OrderPickerDialog(orders, self._host.dialog_parent(), title="价目表 · 选一单", confirm_text="照这一单建表")
+        dlg = OrderPickerDialog(orders, self._host.dialog_parent(), title=books.NAMES["pick_title"],
+                                confirm_text=books.NAMES["pick_ok"])
         if not dlg.exec():
             return None
         try:
             return int((dlg.chosen() or {})["id"])
         except (KeyError, TypeError, ValueError):
-            self.said.emit("挑中的这一单没有带出编号。")
+            self.said.emit(books.PICK_NO_ID)
             return None
 
     def _seed(self, fn, order_id) -> None:
@@ -286,7 +244,7 @@ class PriceBooksPanel(QFrame):
         from bll.pricing.engine import seed_cost_model_book
 
         if not can_admin():
-            self.said.emit("导入成本模型价表需要管理员权限。")
+            self.said.emit(books.COST_ADMIN_ONLY)
             return
         self._seed(seed_cost_model_book, None)
 
@@ -295,22 +253,19 @@ class PriceBooksPanel(QFrame):
         if conn is None:
             return
         try:
-            n = conn.execute("SELECT COUNT(*) FROM price_books").fetchone()[0]
-            cur = conn.execute("INSERT INTO price_books(name, enabled) VALUES(?, 1)", (f"价目表 {n + 1}",))
-            self._book_id = int(cur.lastrowid)
-            conn.commit()
+            self._book_id, said = books.new_book(conn)
             self._reload_books(conn)
             self._reload_items(conn)
             self._reload_rules(conn)
         finally:
             conn.close()
         self.show_tab("items")
-        self.said.emit("已新建一张通用价目表。")
+        self.said.emit(said)
 
     def _delete_row(self, table_name: str, table: QTableWidget) -> None:
         row = table.currentRow()
         if row < 0:
-            self.said.emit("没有选中要删的行。")
+            self.said.emit(books.NO_ROW)
             return
         item = table.item(row, 0)
         if item is None:
@@ -344,15 +299,16 @@ class PriceBooksPanel(QFrame):
         grid = QGridLayout()
         grid.setHorizontalSpacing(6)
         grid.setVerticalSpacing(6)
+        f = dict(books.ITEM_FIELDS)
         self._i_config = QLineEdit()
-        bare_placeholder(self._i_config, "玻璃配置")
+        bare_placeholder(self._i_config, f["product_config"])
         self._i_pattern = QLineEdit()
-        bare_placeholder(self._i_pattern, "配置正则")
-        self._i_thickness = _spin("厚度mm", 0, 100, 1)
-        self._i_price = _spin("单价", 0, 99999, 2)
-        self._i_area_min = _spin("面积下限", 0, 999, 2)
-        self._i_area_max = _spin("面积上限", 0, 999, 2)
-        self._i_min_charge = _spin("最小计费面积", 0, 999, 2)
+        bare_placeholder(self._i_pattern, f["config_pattern"])
+        self._i_thickness = _spin(f["thickness_mm"], 0, 100, 1)
+        self._i_price = _spin(f["unit_price"], 0, 99999, 2)
+        self._i_area_min = _spin(f["area_min_m2"], 0, 999, 2)
+        self._i_area_max = _spin(f["area_max_m2"], 0, 999, 2)
+        self._i_min_charge = _spin(f["min_charge_m2"], 0, 999, 2)
         for i, w in enumerate((self._i_config, self._i_pattern, self._i_thickness, self._i_price,
                                self._i_area_min, self._i_area_max, self._i_min_charge)):
             grid.addWidget(w, i // 2, i % 2)
@@ -371,10 +327,9 @@ class PriceBooksPanel(QFrame):
         grid.addLayout(acts, 3, 1)
         col.addLayout(grid)
 
-        self._items_table = QTableWidget(0, 8)
+        self._items_table = QTableWidget(0, len(books.ITEM_COLUMNS))
         self._items_table.setObjectName("priceItemsTable")
-        self._items_table.setHorizontalHeaderLabels(
-            ("编号", "配置", "配置正则", "厚度", "面积下限", "面积上限", "单价", "最小计费"))
+        self._items_table.setHorizontalHeaderLabels(books.ITEM_COLUMNS)
         self._items_table.verticalHeader().setVisible(False)
         self._items_table.setAlternatingRowColors(True)
         self._items_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -390,53 +345,39 @@ class PriceBooksPanel(QFrame):
         return page
 
     def _reload_items(self, conn) -> None:
-        if self._book_id is None:
-            self._items_table.setRowCount(0)
-            self._item_rows = []
-            return
-        rows = [dict(r) for r in conn.execute(
-            "SELECT id, product_config, config_pattern, thickness_mm, area_min_m2,"
-            " area_max_m2, unit_price, min_charge_m2 FROM price_items"
-            " WHERE price_book_id = ? ORDER BY id", (self._book_id,))]
+        rows = books.list_items(conn, self._book_id)
         self._item_rows = rows
         self._items_table.setRowCount(len(rows))
         for r, row in enumerate(rows):
-            for c, key in enumerate(("id", "product_config", "config_pattern", "thickness_mm", "area_min_m2",
-                                     "area_max_m2", "unit_price", "min_charge_m2")):
-                self._items_table.setItem(r, c, QTableWidgetItem(_fmt(row[key])))
+            for c, value in enumerate(books.item_cells(row)):
+                self._items_table.setItem(r, c, QTableWidgetItem(value))
         self._items_table.resizeColumnsToContents()
 
     def _add_item(self) -> None:
         if self._book_id is None:
-            self.said.emit("还没有价目表。")
+            self.said.emit(books.NO_BOOK)
             return
-        config = self._i_config.text().strip()
-        pattern = self._i_pattern.text().strip()
-        if not config and not pattern:
-            self.said.emit("配置与配置正则至少填一个。")
-            return
-        price = self._i_price.value()
-        if price <= 0:
-            self.said.emit("单价要大于 0。")
+        values = dict(product_config=self._i_config.text(), config_pattern=self._i_pattern.text(),
+                      thickness_mm=self._i_thickness.value(), unit_price=self._i_price.value(),
+                      area_min_m2=self._i_area_min.value(), area_max_m2=self._i_area_max.value(),
+                      min_charge_m2=self._i_min_charge.value())
+        why = books.item_problem(values["product_config"], values["config_pattern"], values["unit_price"])
+        if why:
+            self.said.emit(why)       # 不连库就能说的（与 books.add_item 同一份判据）
             return
         conn = self._connect()
         if conn is None:
             return
         try:
-            conn.execute(
-                "INSERT INTO price_items(price_book_id, product_config, config_pattern,"
-                " thickness_mm, area_min_m2, area_max_m2, unit_price, min_charge_m2)"
-                " VALUES(?,?,?,?,?,?,?,?)",
-                (self._book_id, config, pattern,
-                 _none_if_zero(self._i_thickness.value()), _none_if_zero(self._i_area_min.value()),
-                 _none_if_zero(self._i_area_max.value()), price, _none_if_zero(self._i_min_charge.value())))
-            conn.commit()
-            self._reload_items(conn)
+            ok, said = books.add_item(conn, self._book_id, **values)
+            if ok:
+                self._reload_items(conn)
         finally:
             conn.close()
-        self._i_config.clear()
-        self._i_pattern.clear()
-        self.said.emit("已添加一条基价。")
+        if ok:
+            self._i_config.clear()
+            self._i_pattern.clear()
+        self.said.emit(said)
 
     # ================================================================ 加价规则
 
@@ -450,14 +391,15 @@ class PriceBooksPanel(QFrame):
         grid = QGridLayout()
         grid.setHorizontalSpacing(6)
         grid.setVerticalSpacing(6)
+        f = dict(books.RULE_FIELDS)
         self._r_name = QLineEdit()
-        bare_placeholder(self._r_name, "规则名")
+        bare_placeholder(self._r_name, f["name"])
         self._r_kind = QComboBox()
-        for kind in RULE_KINDS:
-            self._r_kind.addItem(rule_kind_zh(kind), kind)
-        self._r_amount = _spin("金额", 0, 99999, 2)
+        for kind, zh in books.rule_kinds():
+            self._r_kind.addItem(zh, kind)
+        self._r_amount = _spin(f["amount"], 0, 99999, 2)
         self._r_trigger = QLineEdit()
-        bare_placeholder(self._r_trigger, "触发词")
+        bare_placeholder(self._r_trigger, f["trigger"])
         for i, w in enumerate((self._r_name, self._r_kind, self._r_amount, self._r_trigger)):
             grid.addWidget(w, i // 2, i % 2)
         acts = QHBoxLayout()
@@ -475,9 +417,9 @@ class PriceBooksPanel(QFrame):
         grid.addLayout(acts, 2, 0, 1, 2)
         col.addLayout(grid)
 
-        self._rules_table = QTableWidget(0, 5)
+        self._rules_table = QTableWidget(0, len(books.RULE_COLUMNS))
         self._rules_table.setObjectName("priceRulesTable")
-        self._rules_table.setHorizontalHeaderLabels(("编号", "规则名", "计价方式", "金额", "触发条件"))
+        self._rules_table.setHorizontalHeaderLabels(books.RULE_COLUMNS)
         self._rules_table.verticalHeader().setVisible(False)
         self._rules_table.setAlternatingRowColors(True)
         self._rules_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -493,63 +435,38 @@ class PriceBooksPanel(QFrame):
         return page
 
     def _reload_rules(self, conn) -> None:
-        import json
-
-        if self._book_id is None:
-            self._rules_table.setRowCount(0)
-            self._rule_rows = []
-            return
-        rows = [dict(r) for r in conn.execute(
-            "SELECT id, name, kind, amount, condition_json FROM price_rules"
-            " WHERE price_book_id = ? ORDER BY seq, id", (self._book_id,))]
-        if not can_admin():
-            from bll.pricing.cost_model import is_cost_cell
-
-            rows = [r for r in rows if not is_cost_cell(r)]     # 成本模型价表格子只给管理员看
+        # 成本模型价表格子只给管理员看（判据在 books.list_rules）
+        rows = books.list_rules(conn, self._book_id, admin=can_admin())
         self._rule_rows = rows
         self._rules_table.setRowCount(len(rows))
         for r, row in enumerate(rows):
-            try:
-                cond = json.loads(row["condition_json"] or "{}")
-            except ValueError:
-                cond = {}
-            words = "、".join(cond.get("remark_contains", []) or []) or "每一行都加"
-            for c, value in enumerate((str(row["id"]), row["name"], rule_kind_zh(row["kind"]),
-                                       _fmt(row["amount"]), words)):
+            for c, value in enumerate(books.rule_cells(row)):
                 self._rules_table.setItem(r, c, QTableWidgetItem(value))
         self._rules_table.resizeColumnsToContents()
 
     def _add_rule(self) -> None:
-        import json
-
         if self._book_id is None:
-            self.said.emit("还没有价目表。")
+            self.said.emit(books.NO_BOOK)
             return
         name = self._r_name.text().strip()
-        if not name:
-            self.said.emit("规则名没填。")
+        why = books.rule_problem(name, self._r_kind.currentData(), self._r_amount.value())
+        if why:
+            self.said.emit(why)
             return
-        amount = self._r_amount.value()
-        if amount <= 0:
-            self.said.emit("金额要大于 0。")
-            return
-        trigger = self._r_trigger.text().strip()
-        cond = {"remark_contains": [trigger]} if trigger else {}
         conn = self._connect()
         if conn is None:
             return
         try:
-            conn.execute(
-                "INSERT INTO price_rules(price_book_id, name, kind, amount,"
-                " condition_json, enabled, seq) VALUES(?,?,?,?,?,1,0)",
-                (self._book_id, name, self._r_kind.currentData(), amount, json.dumps(cond, ensure_ascii=False)))
-            conn.commit()
-            self._reload_rules(conn)
+            ok, said = books.add_rule(conn, self._book_id, name=name, kind=self._r_kind.currentData(),
+                                      amount=self._r_amount.value(), trigger=self._r_trigger.text())
+            if ok:
+                self._reload_rules(conn)
         finally:
             conn.close()
-        self._r_name.clear()
-        self._r_trigger.clear()
-        self.said.emit(f"已添加规则「{name}」。")
+        if ok:
+            self._r_name.clear()
+            self._r_trigger.clear()
+        self.said.emit(said)
 
 
 def _spin(name: str, lo: float, hi: float, decimals: int) -> QDoubleSpinBox:
@@ -560,17 +477,3 @@ def _spin(name: str, lo: float, hi: float, decimals: int) -> QDoubleSpinBox:
     name_tip(box, name)
     box.setSpecialValueText("—")      # 0 显示成「—」，表示不限
     return box
-
-
-def _none_if_zero(value: float):
-    return None if value == 0 else value
-
-
-def _fmt(value) -> str:
-    """表格里的数字：空值显示「未提供」，整数不带尾零（铁律 3：缺值如实说）。数的写法是 `bll/numfmt.fmt_num`
-    那一份（4 位小数）；**文字格子原样摆**——配置名、编号读成数会把「001」摆成「1」。"""
-    if value is None or value == "":
-        return "未提供"
-    if isinstance(value, (int, float)):
-        return fmt_num(value, 4) or "未提供"
-    return str(value)

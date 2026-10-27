@@ -12,7 +12,8 @@
        「移出已制合同」「删除文件」；右键多了删除、填（改）订单号、改状态、改单据类型、放进已制合同；
        拖文件进来：落在某张卡片上 = 进那个文件夹、导进那一单，落在空白处 = 当前单的文件夹（没有就是「所有文件」），
        停在「已制合同」页签上拖进来的放进那一格（同电脑版 on_files_dropped）；Ctrl+V 粘贴文件同拖进来。
-       「导出订单/合同」（跳整理页，第 5 期）、「报价」（第 6 期）、「放进整理 / 核对框」（第 5 / 3 期）等那几期再摆。
+       文件夹那一行「报价」、「更多」里「报价」「价目表与加价规则」（第 6 期，同电脑版 quote_current_order / open_pricing）；
+       「导出订单/合同」（跳整理页）、「放进整理」等第 5 期再摆。
      地址：#/orders（列表）、?folder=<订单编号>（文件夹）、?scope=1（所有文件）；别处点名一单带 order_id（同电脑版 apply_params）。
      数与字全是服务端照电脑版同一份判据给的（customer_overview / card_text / folder_text）。 -->
 <script setup lang="ts">
@@ -228,6 +229,8 @@ watch(() => route.query, (q) => {
   if (Number.isInteger(oid) && oid > 0) {
     void router.replace({ name: 'orders', query: { folder: String(oid) } })
     if (['files', 'summary', 'log', 'final'].includes(focus)) tab.value = focus
+    // 报价页「报价完成，回去出X」跳回来：接着出当初点的那一种（同电脑版 apply_params 的 focus=export）
+    if (focus === 'export') void exportDocOf(oid, q.doc === 'contract' ? 'contract' : 'order', say)
     return
   }
   if (Object.keys(fields).length) {
@@ -350,6 +353,9 @@ const moreHandlers: Record<string, () => void> = {
     if (file.id !== null) void downloadExport(file.id, file.name).catch((err) => say(errorText(err), true))
   }),
   customer_profile: () => { profile.value = { open: true, name: currentCustomer() } },
+  // 报价（第 6 期）：有开着的那一单就带过去（同电脑版 open_pricing）；价目表与加价规则在设置页「价目表」那一组
+  pricing: () => void router.push({ name: 'pricing', query: folderId.value !== null ? { order_id: String(folderId.value) } : {} }),
+  prices: () => void router.push({ name: 'settings', query: { focus: 'prices' } }),
 }
 const importHandlers: Record<string, () => void> = {
   disk: () => void importFromDisk(),
@@ -549,6 +555,11 @@ const canComplete = computed(() => !!folder.value && folder.value.order.status !
 
 function markComplete() {
   if (folderId.value !== null) void writes.status([folderId.value], 'complete')
+}
+
+/** 文件夹那一行的「报价」：到报价页给这一单报价（同电脑版 quote_current_order） */
+function quoteThis() {
+  if (folderId.value !== null) void router.push({ name: 'pricing', query: { order_id: String(folderId.value), focus: 'quote' } })
 }
 
 function renameFolder() {
@@ -841,6 +852,7 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
         <a-button v-if="folderId !== null" type="primary" class="complete" :disabled="!canComplete" @click="markComplete">
           {{ zh.name.markComplete }}
         </a-button>
+        <a-button v-if="folderId !== null && isBuilt('pricing')" @click="quoteThis">{{ zh.name.quote }}</a-button>
       </div>
       <a-tabs v-model:active-key="tab" class="folder-tabs">
         <a-tab-pane v-for="t in tabs" :key="t.key" :tab="tabLabel(t.key)" />

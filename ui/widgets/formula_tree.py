@@ -49,7 +49,6 @@ Win7：只用 Qt5.15 与 Qt6 都有的 API（PySide2 5.15.2.1 上逐个枚举与
 from __future__ import annotations
 
 from collections import Counter
-from decimal import Decimal, InvalidOperation
 
 from PySide6.QtCore import QEvent, QLineF, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -77,6 +76,8 @@ from PySide6.QtWidgets import (
 )
 
 from bll.widgets import theme as _theme
+from bll.widgets.quote_text import NAMES as _NAMES
+from bll.widgets.quote_text import SLOT_ERROR, SLOT_PLAIN, can_reset, copy_text, formula_slot, meta_line
 from bll.widgets.theme import RADIUS, T
 from ui.widgets.arrow_marks import paint_chevron
 
@@ -105,9 +106,10 @@ VALUE_PX = 15
 UNIT_PX = 12
 META_PX = 12
 
-#: 公式那一格写什么、用什么色
-_SLOT_PLAIN = "plain"
-_SLOT_ERROR = "error"
+#: 公式那一格写什么、用什么色；那一格与下面那行小字的判据在 `bll/widgets/quote_text.py`
+#: （2026-10-27 网页版第 6 期挪过去，网页版计算明细同一份）
+_SLOT_PLAIN = SLOT_PLAIN
+_SLOT_ERROR = SLOT_ERROR
 
 
 def _color(token: str) -> QColor:
@@ -120,80 +122,6 @@ def _color(token: str) -> QColor:
 
 def _join(parent: str, seg: str) -> str:
     return seg if not parent else parent + "\n" + seg
-
-
-def _norm(text: str) -> str:
-    """比「是不是同一个数」用：去掉千分位逗号与空白。"""
-    return "".join(str(text or "").replace(",", "").split())
-
-
-def _places_of(text: str) -> int | None:
-    """「12,312.00」这种排好的数有几位小数；不是数回 None。"""
-    raw = _norm(text)
-    if not raw:
-        return None
-    try:
-        Decimal(raw)
-    except (InvalidOperation, ValueError):
-        return None
-    return len(raw.split(".", 1)[1]) if "." in raw else 0
-
-
-def _number(raw, like: str = "") -> str:
-    """把原值字符串（「285.0」「-0.01」）照 `like`（这一行排好的值）的小数位与千分位写；认不出照原样。"""
-    if raw is None:
-        return ""
-    text = str(raw).strip()
-    try:
-        value = Decimal(text)
-    except (InvalidOperation, ValueError):
-        return text
-    places = _places_of(like)
-    if places is None:
-        exponent = value.as_tuple().exponent
-        places = -exponent if isinstance(exponent, int) and exponent < 0 else 0
-    try:
-        return f"{value:,.{places}f}"
-    except (ValueError, InvalidOperation):
-        return text
-
-
-def formula_slot(node: dict) -> tuple[str, str]:
-    """公式那一格摆什么、用哪种色：(文字, plain / error)。判据只在这一处，画与量高都调它。"""
-    if node.get("value") is None and node.get("missing"):
-        return str(node.get("missing") or ""), _SLOT_ERROR
-    if "formula" not in node and "shown" not in node:
-        return "", _SLOT_PLAIN                     # 客户版：不给公式与来源
-    own = f"{node.get('text') or ''} {node.get('unit') or ''}".strip()
-    shown = str(node.get("shown") or "").strip()
-    if shown and own:
-        head, sep, tail = shown.rpartition(" = ")
-        if sep and _norm(tail) == _norm(own):
-            shown = head.strip()                   # 「… = 12,312.00 元」与右边的值重复
-        elif _norm(shown) == _norm(own):
-            shown = ""                             # 只是把值再说一遍
-    text = shown or str(node.get("formula") or "").strip()
-    if not text and node.get("kind") == "input":
-        text = str(node.get("status") or "").strip()
-    return text, _SLOT_PLAIN
-
-
-def meta_line(node: dict) -> str:
-    """名字与公式下面那一行小字（数据）：备注、原值、底价、尾差。"""
-    unit = str(node.get("unit") or "").strip()
-    like = str(node.get("text") or "")
-    parts = []
-    note = str(node.get("note") or "").strip()
-    if note:
-        parts.append(note)
-    flags = node.get("flags") or []
-    if (node.get("overridden") or "overridden" in flags) and node.get("default") is not None:
-        parts.append(f"原值 {_number(node.get('default'), like)} {unit}".strip())
-    if "below_floor" in flags and node.get("floor") is not None:
-        parts.append(f"底价 {_number(node.get('floor'), like)} {unit}".strip())
-    if node.get("residual") not in (None, ""):
-        parts.append(f"尾差 {_number(node.get('residual'), like)} {unit}".strip())
-    return "  ".join(parts)
 
 
 def _lay(text: str, font: QFont, first_x: float, first_w: float, rest_x: float, rest_w: float,
@@ -726,13 +654,12 @@ class FormulaTree(QTreeView):
             return None
         menu = QMenu(self)
         if node.get("editable"):
-            edit = menu.addAction("改这一格")
+            edit = menu.addAction(_NAMES["edit"])
             edit.triggered.connect(lambda _c=False, p=path: self._edit_path(p))
-        flags = node.get("flags") or []
-        if node.get("editable") and (node.get("overridden") or "overridden" in flags):
-            reset = menu.addAction("恢复原值")
+        if can_reset(node):
+            reset = menu.addAction(_NAMES["reset"])
             reset.triggered.connect(lambda _c=False, k=str(node.get("key") or ""): self.value_reset.emit(k))
-        copy = menu.addAction("复制")
+        copy = menu.addAction(_NAMES["copy"])
         copy.triggered.connect(lambda _c=False, p=path: self._copy_path(p))
         return menu
 
@@ -756,12 +683,7 @@ class FormulaTree(QTreeView):
         node = self._nodes.get(path)
         if node is None:
             return
-        name = str(node.get("name") or "")
-        if node.get("value") is not None:
-            tail = f"{node.get('text') or ''} {node.get('unit') or ''}".strip()
-        else:
-            tail = str(node.get("missing") or "").strip()
-        QApplication.clipboard().setText(f"{name}  {tail}".rstrip())
+        QApplication.clipboard().setText(copy_text(node))
 
     def contextMenuEvent(self, event) -> None:  # noqa: N802
         if event.reason() == QContextMenuEvent.Reason.Keyboard:

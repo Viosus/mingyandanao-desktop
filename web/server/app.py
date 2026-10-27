@@ -135,7 +135,8 @@ def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTra
     from web.server.chat import ChatHub
     from web.server.routers import (account, badges, brain_pages, chat as chat_router, check, customer_profiles,
                                     excel as excel_router, exports, forms, jobs as jobs_router, knowledge, preview,
-                                    resources, resources_write, settings_model, shell, todos, tour, uploads)
+                                    prices, quote, resources, resources_write, settings_model, shell, todos, tour,
+                                    uploads)
 
     state.chats = ChatHub()
 
@@ -147,7 +148,9 @@ def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTra
                    # 第 4 期：明言AI
                    chat_router,
                    # 第 8 期：新手引导、设置「模型」那一组
-                   tour, settings_model):
+                   tour, settings_model,
+                   # 第 6 期：报价页、设置「价目表」
+                   quote, prices):
         app.include_router(module.router, prefix="/api")
 
     if serve_frontend:

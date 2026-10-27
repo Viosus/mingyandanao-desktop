@@ -68,9 +68,9 @@ function options(all: string[] | undefined, typed: string) {
       </label>
     </template>
     <template v-else-if="cur?.kind === 'choice'">
-      <p class="body" data-kind="data">{{ cur.ask.prompt }}</p>
+      <p v-if="cur.ask.prompt" class="body" data-kind="data">{{ cur.ask.prompt }}</p>
       <a-select v-model:value="choice" class="wide" :options="cur.ask.options.map((o) => ({ value: o.key, label: o.label }))"
-                :placeholder="cur.ask.title" :aria-label="cur.ask.prompt" show-search option-filter-prop="label" />
+                :placeholder="cur.ask.title" :aria-label="cur.ask.prompt || cur.ask.title" show-search option-filter-prop="label" />
     </template>
     <template v-else-if="cur?.kind === 'form'">
       <label v-for="(f, i) in cur.ask.fields" :key="f.key" class="field">

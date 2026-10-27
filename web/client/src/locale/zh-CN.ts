@@ -119,6 +119,8 @@ export const zh = {
     more: '更多',
     orderActions: '这一单的操作',
     markComplete: '信息收集完全',
+    quote: '报价',
+    prices: '价目表',
     fillOrderNo: '填订单号',
     changeOrderNo: '改订单号',
     deleteOrder: '删除订单',

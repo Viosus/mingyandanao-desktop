@@ -1,0 +1,183 @@
+"""设置 →「价目表」那一组（2026-10-27 网页版第 6 期），照电脑版 `activity/price_books_panel.py`。
+
+读写与判据都在 `bll/pricing/books.py`（电脑版同一份）：下拉里摆哪几本（成本模型那本只给管理员）、基价与加价规则两张表、
+添加之前查什么、新建一张空表；建表（从合同 / 从料单 / 导入成本模型价表）与删价目行在 `bll/pricing/engine.py`
+（删只给管理员、每条记一笔更改记录；导入成本模型价表要管理员）。**整组受看价权限门控**，没权限每个接口都回那一句原因（403）。
+设置页里没有「当前单」：从合同 / 从料单建表先挑一单（浏览器那扇挑单窗，`resources` 的订单名册）。
+"""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
+
+from web.server.db import bad_request, forbidden, open_conn
+from web.server.deps import WebUser, current_user
+
+router = APIRouter()
+
+
+def _gate() -> None:
+    from bll.pricing import books
+
+    if not books.can_see_price():
+        raise forbidden(books.price_denied_text())
+
+
+@router.get("/prices/meta")
+def meta(user: WebUser = Depends(current_user)) -> dict:
+    from bll.pricing import books
+
+    return {
+        "tabs": [{"key": k, "label": v} for k, v in books.TABS],
+        "item_columns": list(books.ITEM_COLUMNS), "rule_columns": list(books.RULE_COLUMNS),
+        "item_fields": [{"key": k, "label": v} for k, v in books.ITEM_FIELDS],
+        "rule_fields": [{"key": k, "label": v} for k, v in books.RULE_FIELDS],
+        "kinds": [{"value": k, "label": v} for k, v in books.rule_kinds()],
+        "names": dict(books.NAMES),
+        "can_see": books.can_see_price(),
+        "denied": "" if books.can_see_price() else books.price_denied_text(),
+        "can_admin": books.can_admin(),
+    }
+
+
+def _rows(conn, book_id) -> dict:
+    from bll.pricing import books
+
+    admin = books.can_admin()
+    return {
+        "items": [{"id": int(r["id"]), "cells": list(books.item_cells(r))} for r in books.list_items(conn, book_id)],
+        "rules": [{"id": int(r["id"]), "cells": list(books.rule_cells(r))}
+                  for r in books.list_rules(conn, book_id, admin=admin)],
+    }
+
+
+def _payload(conn, book_id) -> dict:
+    from bll.pricing import books
+
+    rows = books.list_books(conn, admin=books.can_admin())
+    ids = [int(r["id"]) for r in rows]
+    if book_id not in ids:
+        book_id = ids[0] if ids else None
+    out = {"books": [{"id": int(r["id"]), "label": r["label"]} for r in rows], "book_id": book_id}
+    out.update(_rows(conn, book_id))
+    return out
+
+
+@router.get("/prices/books")
+def list_books(book_id: int | None = Query(None), user: WebUser = Depends(current_user)) -> dict:
+    _gate()
+    with open_conn() as conn:
+        return _payload(conn, book_id)
+
+
+class ItemBody(BaseModel):
+    book_id: int | None = None
+    product_config: str = ""
+    config_pattern: str = ""
+    thickness_mm: float = 0
+    unit_price: float = 0
+    area_min_m2: float = 0
+    area_max_m2: float = 0
+    min_charge_m2: float = 0
+
+
+@router.post("/prices/items")
+def add_item(body: ItemBody, user: WebUser = Depends(current_user)) -> dict:
+    from bll.pricing import books
+
+    _gate()
+    with open_conn() as conn:
+        ok, said = books.add_item(conn, body.book_id, product_config=body.product_config,
+                                  config_pattern=body.config_pattern, thickness_mm=body.thickness_mm,
+                                  unit_price=body.unit_price, area_min_m2=body.area_min_m2,
+                                  area_max_m2=body.area_max_m2, min_charge_m2=body.min_charge_m2)
+        out = _payload(conn, body.book_id)
+    out.update(result=said, bad=not ok)
+    return out
+
+
+class RuleBody(BaseModel):
+    book_id: int | None = None
+    name: str = ""
+    kind: str = ""
+    amount: float = 0
+    trigger: str = ""
+
+
+@router.post("/prices/rules")
+def add_rule(body: RuleBody, user: WebUser = Depends(current_user)) -> dict:
+    from bll.pricing import books
+
+    _gate()
+    with open_conn() as conn:
+        ok, said = books.add_rule(conn, body.book_id, name=body.name, kind=body.kind, amount=body.amount,
+                                  trigger=body.trigger)
+        out = _payload(conn, body.book_id)
+    out.update(result=said, bad=not ok)
+    return out
+
+
+@router.post("/prices/new-book")
+def new_book(user: WebUser = Depends(current_user)) -> dict:
+    from bll.pricing import books
+
+    _gate()
+    with open_conn() as conn:
+        book_id, said = books.new_book(conn)
+        out = _payload(conn, book_id)
+    out.update(result=said)
+    return out
+
+
+class SeedBody(BaseModel):
+    kind: str
+    order_id: int | None = None
+
+
+@router.post("/prices/seed")
+def seed(body: SeedBody, user: WebUser = Depends(current_user)) -> dict:
+    """从合同建表 / 从料单建表（要挑一单）/ 导入成本模型价表（要管理员）。"""
+    from bll.pricing import books, engine
+
+    _gate()
+    fns = {"contract": engine.seed_book_from_contract, "material": engine.seed_book_from_material_list}
+    with open_conn() as conn:
+        if body.kind == "cost":
+            if not books.can_admin():
+                return {"result": books.COST_ADMIN_ONLY, "bad": True, **_payload(conn, None)}
+            book_id, said = engine.seed_cost_model_book(conn)
+        elif body.kind in fns:
+            if body.order_id is None:
+                raise bad_request(books.PICK_NO_ID)
+            from web.server.routers.resources import _visible_order
+
+            _visible_order(conn, int(body.order_id))
+            book_id, said = fns[body.kind](conn, int(body.order_id))
+        else:
+            raise bad_request("没有这种建表办法。")
+        out = _payload(conn, book_id)
+    out.update(result=said, bad=book_id is None)
+    return out
+
+
+class DeleteBody(BaseModel):
+    table: str
+    ids: list[int] = Field(default_factory=list)
+    book_id: int | None = None
+
+
+@router.post("/prices/delete")
+def delete_rows(body: DeleteBody, user: WebUser = Depends(current_user)) -> dict:
+    """删除选中（只给管理员删、每条记一笔更改记录，都在 `engine.delete_price_rows` 一处）。"""
+    from bll.pricing import books
+    from bll.pricing.engine import delete_price_rows
+
+    _gate()
+    if body.table not in ("price_items", "price_rules"):
+        raise bad_request("没有这张表。")
+    with open_conn() as conn:
+        said = delete_price_rows(conn, body.table, [int(i) for i in body.ids]) if body.ids else books.NO_ROW
+        out = _payload(conn, body.book_id)
+    out.update(result=said)
+    return out

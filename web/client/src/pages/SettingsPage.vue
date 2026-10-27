@@ -1,12 +1,13 @@
 <!-- 设置（2026-10-26 网页版第 0 期）：电脑版设置页里网页版用得上的三组——账号与权限、外观、关于。
      - 账号与权限：那几行由服务端照电脑版 _account_rows 的措辞拼好（数据）；「刷新配置」马上向账号服务换一张令牌、「登出」；
      - 外观：主题两种、字号四档（与电脑版一样），按人存在服务端，改完当场生效；
-     - 关于：软件、数据库、CAD 通道三框（服务端给）。电脑版的「模型」「CAD 通道」「高级」「价目表」几组到对应那一期再做，
+     - 关于：软件、数据库、CAD 通道三框（服务端给）。电脑版的「模型」「CAD 通道」「高级」几组到对应那一期再做，
        「维护权限」第 1 期做；眼睛那一格网页版没有。
      地址里 ?focus=about / account / appearance / model 直接落到那一组（同电脑版 apply_params 的 focus）。
      第 8 期：「模型」那一组（运行模式、两段模型、key 配没配、公司数据库、云存储与待上云、文件缓存；字由服务端照
      bll/widgets/model_text 给，网页上不摆主机、库名、桶名与 key 的字）；「清理缓存」只给管理员（服务器上一家公司共用那一份）；
-     外观里「新手引导：重新看一遍」（同电脑版）。左边那条二级导航是新手引导「nav」那两步的锚。 -->
+     外观里「新手引导：重新看一遍」（同电脑版）。左边那条二级导航是新手引导「nav」那两步的锚。
+     第 6 期：「价目表」那一组（components/PriceBooksSection.vue，同电脑版 price_books_panel）；?focus=prices&tab=items|rules 落到那一段。 -->
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
@@ -15,12 +16,14 @@ import { zh } from '../locale/zh-CN'
 import { logout, refreshAccount, savePrefs, session } from '../session'
 import { restartTour } from '../shell/tour'
 import type { AboutSection, CapsMember, CapsPayload } from '../types'
+import PriceBooksSection from '../components/PriceBooksSection.vue'
 
 const route = useRoute()
 const SECTIONS = [
   { key: 'account', label: zh.name.account },
   { key: 'model', label: zh.name.model },
   { key: 'appearance', label: zh.name.appearance },
+  { key: 'prices', label: zh.name.prices },
   { key: 'about', label: zh.name.about },
 ]
 const current = ref('account')
@@ -275,6 +278,11 @@ watch(current, () => { cacheSaid.value = '' })
           <dt>{{ zh.name.tour }}</dt>
           <dd><a-button @click="onRestartTour">{{ zh.name.tourAgain }}</a-button></dd>
         </dl>
+      </template>
+
+      <template v-else-if="current === 'prices'">
+        <h2 class="section-title">{{ zh.name.prices }}</h2>
+        <PriceBooksSection :tab="String(route.query.tab || '')" @say="say" />
       </template>
 
       <template v-else>
