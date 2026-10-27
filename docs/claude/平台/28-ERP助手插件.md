@@ -93,6 +93,20 @@ Win7 弹窗关：`tools/win7_dialog_sweep.erp_entry_case`。
 - **同一批两条 ERP 记录对上电脑版同一行**（一条按编号、一条按名称）后一条跳过——原先两条都拿原来的样子算，后一条把前一条刚补的格子改掉。
   清单交回「跳过」那几条的序号（`skipIndexes`），侧栏分批写时先去掉：编号 / 名称重复只在整份里看得出，一批 200 家里看不出。
 - 原来的 `aliases_json` 解析不了就一个别名都不加、原文不动；原有的项原样留着，只往后接。
+- **查重：缩写与别称**（2026-10-26 用户：「1700家客户极有可能和现有的客户有重叠，注意查重，注意缩写和别称。」）。`buildPlan` 按先后对：
+  ① ERP 客户编号；② ERP 名称 = 档案名称；③ ERP 名称或 ERP 简称（`CTFName`）= 某份档案的简称 / 别名（`nameKey` 逐字），**只对上一份才算**，
+  几份都对得上、或这个 ERP 简称在整份里不止一家用着，交给人认；④ 都没对上的，按核心字（`lib/name_match.js`：去掉开头的地名与
+  「有限公司 / 玻璃」这类字样，「山东冠鲁建设集团有限公司」→「冠鲁」）对得上电脑版**还没记 ERP 编号**的档案，进清单的「可能是同一家」。
+  侧栏逐条一个下拉：**未定**（这一次一个字不写、下次读还问）/ **就是「X」**（照对上 X 补空格、记编号、ERP 名称记成 X 的别名）/ **新建一份**。
+  决定按 `recordKey`（有编号 `no:编号`、没有 `name:名称`）随每批 `apply` 交上去，服务端 `cleanDecisions` 只认 `"new"` 与正整数 id，
+  认的 id 不在这家的候选里就当未定。**核心字只拿来摆候选、绝不自动并**——电脑版实测过「烟台国晶」的「晶玻」对上「石家庄晶玻」，
+  并错了会把别家的联系人电话补进来，比多建一份糟。候选池里不放：记着任何 ERP 编号的档案（它就是另一家 ERP 客户）、这一批已被别的 ERP 记录
+  逐字对上的、测试名 / 没汉字 / 核心不到两个字的（`junkReason`）。档案名称本来是缩写、ERP 简称就是 ERP 全称时，不拿全称去填简称、记成别名。
+  `name_match.js` 是电脑版 `bll/store/customer_match.py` 那几个函数逐句搬过来的，地名与公司字样在 `lib/cn_names.json`（从电脑版
+  `cn_places.all_places()` 与 `customer_match.DEFAULTS` 生成；改那两份要重新生成），与电脑版逐个名字比过（1905 个名字只差一个，
+  是 Python 那边同样长的公司字样按集合顺序去、每次启动可能不同）；电脑版 `app.yaml` 的 `customer_match` 段这边不读。
+  **ERP 自己里面的近似重复不并**（09-04 那份导出里 56 组，如「北京刘金刚 / 廊坊刘金刚」）：每个 ERP 编号一份档案，编号与档案一一对应。
+  订单关联在都没对上而有「可能是同一家」时回 `maybe`、侧栏写「可能是同一家：X / Y」，一格不写，留给「客户」页签里人认。
 - 每建一家记 `create_customer`、加一个别名记 `customer_alias`（note「插件从 ERP 客户资料同步」，actor 是侧栏登录的那个人）。不删客户。
 
 **订单关联客户**（打开一张 JX 订单时，`linkOrderCustomer` → `PUT /api/entities/<订单键>/customer {customerNo, customerName, record}`，
@@ -121,6 +135,16 @@ Win7 弹窗关：`tools/win7_dialog_sweep.erp_entry_case`。
 **2026-10-26 只读试跑**（锦绣前程公司库 132 家客户 × 09-04 从 ERP 导出的 1836 家，都在会话 scratchpad，没写库）：会新建 1722、补格子 114、
 两边不一样 0、跳过 0；算清单 24 毫秒，交给服务的 JSON 3.27 MB（nginx 那一侧放 100 MB）。62 个有 JX 号的文件夹里 52 个的客户名对得上 ERP、
 9 个对不上（多半是 09-04 之后才加的客户）、1 个空着。
+**加了查重之后再试跑**（同一份导出 × 当时 135 家档案，只读）：会新建 1717、补格子 116、可能是同一家 3、两边不一样 0、跳过 0。
+135 家里对得上 ERP 的 116 家全是名称逐字相同，简称 / 别名那一路一家都没用上；剩下 19 家是测试 / 编出来的名字与收件箱建的 3 家。
+那 3 条「可能是同一家」是河北鑫盛达玻璃技术开发 / 河北羽佳鑫盛玻璃 / 武汉鑫盛钿装饰，都指向「淄博鑫盛玻璃有限公司」（核心字「鑫盛」），
+多半是三家不同的公司，认的时候选「新建一份」。
+
+**部署（2026-10-27 北京时间 09:50，用户 10-26「现在部署」）**：8791 开发实例 → `/opt/erp-assistant-dev/releases/20261027095015`
+（从 `20261025100656` 复制、换上 server.js / package.json / lib / iframe-web），`/health` 1.4.0；不带令牌调 `/api/erp-customers/preview` 与 `apply` 回 401；
+暂存目录（里面有那份 ERP 客户导出）当场删了。env 没改。**回滚**：`ln -sfnT /opt/erp-assistant-dev/releases/20261025100656 /opt/erp-assistant-dev/app`
+再 `systemctl restart erp-assistant-cloud-dev`。8790 没动。服务器上对正式库的只读试跑没跑成（被拦下），上面的数是本机拿只读快照算的。
+真同步（写公司库）**由员工在侧栏点**：「读 ERP 客户资料」→ 看清单、认那 3 条 →「同步到电脑版」。
 
 ## 四、别退回去的
 
@@ -133,23 +157,24 @@ Win7 弹窗关：`tools/win7_dialog_sweep.erp_entry_case`。
    先让管理员在 ERP 里开一次「新建加工销售订单」、手录一张、点「导出 ERP 表单结构」，拿 `erp-probe-*.json` 再定映射。
 6. **客户同步先算清单、人点才写、只补空格**（同电脑版「导入客户资料表」）；不删客户；只改 `profile_json` 不刷 `updated_at`（明言大脑双端同步靠它）；
    写库先读全部档案照清单那样对、再按 id 锁对上的那几行；同一批两条对上同一行后一条跳过、清单的跳过序号侧栏先去掉。
-8. **侧栏只认这一单的 ERP 数据**（`currentErp()` / `forRef`、`refreshBusiness` 的代次）：切单时还在路上的上一单数据一律不用。
 7. **订单关联客户只在电脑版那一单客户空着时写**，写着别的不改；没有文件夹不建。
+8. **侧栏只认这一单的 ERP 数据**（`currentErp()` / `forRef`、`refreshBusiness` 的代次）：切单时还在路上的上一单数据一律不用。
+9. **缩写只摆候选、由人认，绝不自动并**；简称 / 别名逐字对上也要只对上一份才算；记着 ERP 编号的档案不当候选；ERP 自己里面的近似重复不并。
 
 ## 五、还没做、没验的
 
-- 服务器部署（两个实例 `/opt/erp-assistant[-dev]`，部署要带新 env `GLASSAUTH_URL` / `ERP_ASSISTANT_SERVER_ID` / `ERP_ASSISTANT_PROBE_DIR`）、
-  `--apply` 迁移、真 jxqc 账号登录——三件都要用户在场。
+- 8790 那个实例照旧 1.1.9（扩展不连它；升它要另配 `GLASSAUTH_URL` / `ERP_ASSISTANT_SERVER_ID` / `ERP_ASSISTANT_PROBE_DIR` 与后台口令）。
+  8791 的部署、`--apply` 迁移、真 jxqc 账号登录 10-25 都做过了（迁移见三，部署记录在 `docs/连接信息_ERP与插件_20261023.md`）。
 - 填明细（等探针结果）；保存后自动认出新 JX（现在是人填 JX 号写回）。
-- 客户同步（10-26）：服务 1.4.0 没部署、扩展 1.2.0 要各人重新加载；真 ERP 上 `/Customer/List` 认不认 `page=-1`、认不认 `CTNo` 过滤没验过（两种都兜着）；
+- 客户同步（10-26）：服务 1.4.0 已部署到 8791（10-27），真同步还没点过；扩展 1.2.0 要各人重新加载；真 ERP 上 `/Customer/List` 认不认 `page=-1`、认不认 `CTNo` 过滤没验过（两种都兜着）；
   真浏览器里一次都没跑过（全是假连接与 scratchpad 里的 09-04 导出数据）。只改了 `profile_json` 的那几家，电脑版「客户资料」窗里那几格
   照原样显示，没有「哪一格是插件补的」的标记。
 - 把 8790 升到新版当正式、8791 改连 `mzy_erpf` 当测试；备案域名上 https；worker 换成本仓 `bll`。
 
 ## 六、测试
 
-- Node：`cd D:\ERP拓展\erp-assistant-cloud-server && npm test`（`test/erp_ref` / `mzy_auth` / `erp_entries` / `erp_customers`，node:test，假 fetch 与假连接；
-  `erp_customers` 的假库按 `nameKey` 模拟共库的排序规则）；
+- Node：`cd D:\ERP拓展\erp-assistant-cloud-server && npm test`（`test/erp_ref` / `mzy_auth` / `erp_entries` / `erp_customers` / `name_match`，node:test，
+  假 fetch 与假连接，37 条；`erp_customers` 的假库照共库排序规则比名称——不分大小写全半角重音、NO PAD——故意和 `nameKey` 不一样）；
   `node --check server.js iframe-web/app.js ../erp-assistant-extension/adapters/lkderp.js`。
 - 电脑版：`tests/test_erp_entry.py`（草稿形状、回显、form_drafts 往返、整理页右键那条路）；
   `tools/erp_assistant_folders_to_jx.py --dry-run` 对公司库只读跑一遍。
