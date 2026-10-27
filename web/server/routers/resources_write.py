@@ -166,10 +166,13 @@ def put_final(body: FinalBody, request: Request, user: WebUser = Depends(current
 @router.get("/resources/doc_kinds")
 def doc_kinds(user: WebUser = Depends(current_user)) -> dict:
     """「改单据类型」那一扇的选项（电脑版同一份：`EDITABLE_DOC_KINDS` 按 `DOC_KIND_ZH` 起名）。"""
+    from bll.store import folder_actions
     from bll.store.customer_overview import DOC_KIND_ZH, EDITABLE_DOC_KINDS, FINAL_CONTRACT_KIND
 
     return {"kinds": [{"key": k, "label": DOC_KIND_ZH.get(k, k)} for k in EDITABLE_DOC_KINDS],
-            "final": FINAL_CONTRACT_KIND}
+            "final": FINAL_CONTRACT_KIND, "title": folder_actions.DOC_KIND_TITLE,
+            # 问句里的份数在浏览器里填（`{n}`）；拼出来与电脑版 `doc_kind_prompt` 逐字相同
+            "prompt": folder_actions.doc_kind_prompt(0).replace("0", "{n}", 1)}
 
 
 class DocKindBody(BaseModel):
@@ -192,6 +195,47 @@ def set_doc_kind(body: DocKindBody, user: WebUser = Depends(current_user)) -> di
     with open_conn() as conn:
         _visible_files(conn, ids)
         said = folder_actions.set_doc_kinds(conn, ids, kind)
+    return {"result": said}
+
+
+# ── 归到订单 ─────────────────────────────────────────────────────────────
+
+
+@router.get("/resources/order_picker")
+def order_picker(customer: str = "", user: WebUser = Depends(current_user)) -> dict:
+    """「归到哪一单」那一扇的候选（电脑版同一份：`orders_for_selector` + `order_label`，最近的在前；
+    只看已确认的账号只列他看得见的）。第一项是「（取消归属）」。"""
+    from bll.store import folder_actions
+    from bll.store.order_ops import order_label, orders_for_selector
+
+    names = [customer.strip()] if customer.strip() else []
+    with open_conn() as conn:
+        rows = orders_for_selector(conn, names)
+    return {"title": folder_actions.BIND_TITLE, "prompt": folder_actions.BIND_PROMPT,
+            "unbind": folder_actions.UNBIND_LABEL,
+            "orders": [{"id": int(r["id"]), "label": order_label(r)} for r in rows]}
+
+
+class BindBody(BaseModel):
+    ids: list[int] = Field(default_factory=list)
+    #: None = 取消归属
+    order_id: int | None = None
+
+
+@router.post("/resources/files/bind")
+def bind_files(body: BindBody, user: WebUser = Depends(current_user)) -> dict:
+    """把选中那几份归到某一单（连带解析出来的料单 / 合同 / 任务单一起挂，`order_ops.bind_files`）；`order_id` 空 = 取消归属。"""
+    from bll.store.order_ops import bind_files as _bind
+
+    ids = _ids(body.ids)
+    with open_conn() as conn:
+        _visible_files(conn, ids)
+        if body.order_id is not None:
+            _visible_order(conn, int(body.order_id))
+        try:
+            said = _bind(conn, None if body.order_id is None else int(body.order_id), ids)
+        except ValueError as exc:
+            raise _bad(exc) from exc
     return {"result": said}
 
 

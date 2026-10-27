@@ -36,6 +36,24 @@ SECTION_TITLES = {"orders": "订单文件夹", "files": "文件", "summary": "�
                   "inbox": "AI收件箱", "final": "已制合同"}
 
 
+#: 资源页「更多」的项（键, 名字）；None = 分隔线。报价与交付 2026-09-24 收进资源页，入口在这里；
+#: 价目表与加价规则 2026-10-22 搬进设置页「价目表」那一组。电脑版 `_more_menu_actions` 与网页版资源页同一份名字
+MORE_MENU = (
+    ("pricing", "报价"),
+    ("prices", "价目表与加价规则"),
+    ("excel", "Excel 编辑"),
+    None,
+    ("deliver", "交付导出"),
+    ("ledger", "导出台账"),
+    None,
+    ("scope", "当前范围的全部文件、概况与更改记录"),
+    None,
+    ("customer_profile", "客户资料…"),
+)
+#: 「导入资料」的两条来路（键, 名字）
+IMPORT_MENU = (("disk", "从电脑上选文件"), ("customer_list", "导入客户资料表"))
+
+
 def where_text(*, order_no: str = "", in_folder: bool = False, customer: str = "", describe: str = "") -> str:
     """**列出来的这些东西**是谁名下的：锁着的那一单有订单号就点名、在文件夹里没号写「这一单名下」，
     检索栏认出了客户就点名客户，否则说筛选条件，再否则说「库里」。"""
@@ -160,6 +178,11 @@ def current_name(row: dict) -> str:
     who = " · ".join(x for x in (str(row.get("customer") or "").strip(),
                                  str(row.get("project_name") or "").strip()) if x)
     return f"{who}（订单号未提供）" if who else "订单号未提供的那一单"
+
+
+def final_note(n: int) -> str:
+    """「已制合同」页签旁边那句数：「共 N 份」/「没有已制合同」。"""
+    return f"共 {int(n)} 份" if n else "没有已制合同"
 
 
 def folder_opened(order_no: str, who: str, n: int) -> str:

@@ -87,7 +87,8 @@ def _files_json(files, folder_row=None) -> tuple[list[dict], list[dict]]:
     rows = []
     for f in shown:
         rows.append({"id": int(f["id"]), "values": list(card_text.file_values(f)), "file_name": f.get("file_name") or "",
-                     "preview": _preview_of(f), "on_cloud": bool(str(f.get("oss_key") or "").strip())})
+                     "preview": _preview_of(f), "on_cloud": bool(str(f.get("oss_key") or "").strip()),
+                     "doc_kind": str(f.get("doc_kind") or "")})
     return rows, _cards_json(card_text.file_cards(shown))
 
 
@@ -152,10 +153,15 @@ def orders(customer: str = "", order_no: str = "", project_name: str = "", sales
     return {
         "columns": list(folder_text.ORDER_COLUMNS),
         "rows": [{"id": int(o["id"]), "values": list(card_text.order_values(o)), "customer": str(o.get("customer") or ""),
-                  "order_no": str(o.get("order_no") or "")} for o in rows],
+                  "order_no": str(o.get("order_no") or ""),
+                  "status": card_text.canonical_status(str(o.get("status") or ""))} for o in rows],
         "cards": _cards_json(card_text.folder_cards(rows, sort_key=sort_key)),
         "sort": sort_key,
         "sorts": [{"key": k, "label": label} for k, label in folder_text.SORT_CHOICES if k != "inbox"],
+        # 写那一半要的名字（第 2 期）：「更多」「导入资料」两个菜单、右键「改状态」里能手改的那两种（电脑版同一份）
+        "more_menu": [None if e is None else {"key": e[0], "label": e[1]} for e in folder_text.MORE_MENU],
+        "import_menu": [{"key": k, "label": label} for k, label in folder_text.IMPORT_MENU],
+        "statuses": [{"key": c, "label": card_text.STATUS_ZH[c]} for c in card_text.MANUAL_STATUSES],
         "stats": folder_text.stats_line(stats, current["name"] if current else ""),
         "current": current,
         "where": folder_text.where_text(order_no=str((locked or {}).get("order_no") or ""), customer=customer_name,
@@ -202,7 +208,9 @@ def folder(oid: int, user: WebUser = Depends(current_user)) -> dict:
         "current_name": folder_text.current_name(row),
         # 页眉那行：文件夹里当前单就是这一单（同电脑版 `_update_stats_text`）
         "stats": folder_text.stats_line(stats, folder_text.current_name(row)),
-        "order": {"values": list(card_text.order_values(row)), "customer": str(row.get("customer") or "")},
+        "order": {"values": list(card_text.order_values(row)), "customer": str(row.get("customer") or ""),
+                  "order_no": str(row.get("order_no") or "").strip(),
+                  "status": card_text.canonical_status(str(row.get("status") or ""))},
         "file_columns": list(folder_text.FILE_COLUMNS),
         "files": files,
         "file_cards": cards,
@@ -214,6 +222,7 @@ def folder(oid: int, user: WebUser = Depends(current_user)) -> dict:
         "log_note": folder_text.log_note(where, len(logs)),
         "final_columns": list(folder_text.FINAL_COLUMNS),
         "final": [{**r, "values": [r["values"][i] for i in folder_text.FINAL_VALUE_INDEXES]} for r in final_rows],
+        "final_note": folder_text.final_note(len(final_rows)),
         "tabs": [{"key": k, "label": folder_text.SECTION_TITLES[k]} for k in folder_text.FOLDER_TABS if k != "inbox"],
     }
 

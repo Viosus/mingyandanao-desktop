@@ -4,7 +4,8 @@
      - 文件夹卡片：最大那行是项目名称（缺了用浅灰、不加粗，免得像真名字），下面客户 / 订单号，左下角时间；
        文件卡片：左上一枚类型角标（几个 ASCII 字母），加粗的文件名、单据类型，左下角时间；
      - 单击只选中；Ctrl / Shift 多选；点空白处清掉选中；双击或回车打开；右键先选中再弹菜单（composables/selection.ts）。
-     卡片上的字全是服务端照电脑版 card_text 算好的数据；悬停是这张卡片的全文（数据）。 -->
+     卡片上的字全是服务端照电脑版 card_text 算好的数据；悬停是这张卡片的全文（数据）。
+     第 2 期：每张卡片带 `data-card-key`（拖文件进来时页面按它认落在哪一张上），`dropKey` 那一张画成拖放高亮（界面元素）。 -->
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { CardJson } from '../types'
@@ -17,7 +18,9 @@ const props = withDefaults(defineProps<{
   /** 一行最多几张（资源页 6；首页 4，首页的卡大一号，同电脑版 home.folder_max_columns） */
   maxColumns?: number
   minWidth?: number
-}>(), { kind: 'folder', emptyText: '', maxColumns: 6, minWidth: 168 })
+  /** 拖着文件停在哪一张上（画成拖放高亮） */
+  dropKey?: number | string | null
+}>(), { kind: 'folder', emptyText: '', maxColumns: 6, minWidth: 168, dropKey: null })
 
 const emit = defineEmits<{
   (e: 'pick', key: number | string, ev: MouseEvent | KeyboardEvent): void
@@ -58,7 +61,8 @@ function onKey(ev: KeyboardEvent) {
       <div
         v-else
         class="card"
-        :class="{ on: isOn(item) }"
+        :class="{ on: isOn(item), drop: dropKey !== null && dropKey === item.key }"
+        :data-card-key="item.key"
         :title="item.tooltip"
         data-kind="data"
         @click="(ev: MouseEvent) => emit('pick', item.key, ev)"
@@ -122,6 +126,11 @@ function onKey(ev: KeyboardEvent) {
 .card.on {
   border-color: var(--accent-primary);
   background: var(--table-sel);
+}
+
+.card.drop {
+  border: 2px solid var(--accent-primary);
+  background: var(--bg-active);
 }
 
 .top {

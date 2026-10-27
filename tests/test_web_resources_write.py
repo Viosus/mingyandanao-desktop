@@ -236,3 +236,20 @@ def test_put_final_contracts_registers_without_parsing(seeded):
     finally:
         conn.close()
     assert (row["doc_kind"], row["order_id"]) == (FINAL_CONTRACT_KIND, ids["A"])
+
+
+def test_bind_files_moves_them_and_the_picker_lists_orders(seeded):
+    from bll.store import folder_actions
+
+    app, _fake, ids = seeded
+    client, h = _logged_in(app)
+    with client:
+        picker = client.get("/api/resources/order_picker").json()
+        moved = client.post("/api/resources/files/bind", json={"ids": [ids["f1"]], "order_id": ids["B"]},
+                            headers=h).json()
+        unbound = client.post("/api/resources/files/bind", json={"ids": [ids["f2"]], "order_id": None},
+                              headers=h).json()
+    assert picker["unbind"] == folder_actions.UNBIND_LABEL
+    assert {o["id"] for o in picker["orders"]} == {ids["A"], ids["B"]}
+    assert moved["result"] and _row(ids["f1"])["order_id"] == ids["B"]
+    assert unbound["result"] and _row(ids["f2"])["order_id"] is None

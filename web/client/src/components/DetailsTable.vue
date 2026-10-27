@@ -31,6 +31,7 @@ const emit = defineEmits<{
           v-for="row in rows"
           :key="row.id"
           :class="{ on: selected.includes(row.id) }"
+          :data-card-key="row.id"
           @click="(ev: MouseEvent) => emit('pick', row.id, ev)"
           @dblclick="emit('open', row.id)"
           @contextmenu.prevent="(ev: MouseEvent) => emit('menu', ev, row.id)"

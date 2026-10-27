@@ -23,15 +23,18 @@ import { go, openTarget } from '../router'
 import { session } from '../session'
 import { setTodoBadge, todoPulse } from '../shell/badges'
 import type { CardJson, MenuEntry, OrdersPayload, TodoItem, TodosPayload } from '../types'
+import { makeOrderWrites } from '../composables/orderWrites'
 import { isBuilt } from './registry'
 import { rememberViews, resourcesState as state } from './resourcesState'
 
 const HOME_KEY = 'brain-web.home'
 
 /** 网页版做得了的「你还可以」：key → 点了做什么。目标页没做好的卡本来就不摆（isBuilt），
- *  这里再收一道：那件事网页上还做不了的（导出合同 / 图纸信息提取要整理页、新建订单文件夹是写）不摆。 */
+ *  这里再收一道：那件事网页上还做不了的（导出合同 / 图纸信息提取要整理页，第 5 期）不摆。
+ *  「新建订单文件夹」（第 2 期）：去资源页弹「新建订单」那一扇，建好进那个文件夹（同电脑版 home_actions._new_order_folder）。 */
 const ACTIONS: Record<string, () => boolean> = {
   add_customer: () => go('customers', { focus: 'new' }),
+  new_order_folder: () => go('orders', { focus: 'new_folder' }),
 }
 
 function restoreHome(): { view: 'cards' | 'rows'; todosCollapsed: boolean } {
@@ -200,6 +203,9 @@ const orderHost: OrderMenuHost = {
   open: openFolder,
   refilter: loadFolders,
   say,
+  // 写的那几项与资源页同一份（同电脑版首页卡片右键：install_folder_menu(from_elsewhere=True)）
+  writes: makeOrderWrites(say, async () => { await loadFolders() }),
+  statuses: () => list.value?.statuses ?? [],
 }
 
 function onOrderMenu(ev: MouseEvent, id: number | null) {

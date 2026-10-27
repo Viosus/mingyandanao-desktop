@@ -11,6 +11,7 @@ import LoginPage from './pages/LoginPage.vue'
 import AppSidebar from './shell/AppSidebar.vue'
 import BackFab from './shell/BackFab.vue'
 import FooterBar from './shell/FooterBar.vue'
+import GlobalDialogs from './components/GlobalDialogs.vue'
 import QuickSwitcher from './shell/QuickSwitcher.vue'
 import TodoReminder from './shell/TodoReminder.vue'
 import { refreshBadges } from './shell/badges'
@@ -130,6 +131,7 @@ function onPick(hit: SearchHit) {
         <FooterBar :tick="tick" @alarm="go('settings', { focus: 'account' })" />
       </div>
       <QuickSwitcher :open="switcherOpen" @close="switcherOpen = false" @pick="onPick" />
+      <GlobalDialogs />
     </div>
   </a-config-provider>
 </template>

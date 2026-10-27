@@ -1096,7 +1096,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                     item_data_tip(item, f"云端：{key}" if key else "还没上云")
                 table.setItem(r, c, item)
         table.fit_columns()
-        self._final_note.setText(f"共 {len(files)} 份" if files else "没有已制合同")
+        self._final_note.setText(folder_text.final_note(len(files)))
 
     def _clear_final(self) -> None:
         self._final_files = []
@@ -2507,8 +2507,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             labels = [DOC_KIND_ZH[k] for k in _EDITABLE_DOC_KINDS]
             current_zh = str(rows[0].get("doc_kind_zh") or "")
             start = labels.index(current_zh) if current_zh in labels else 0
-            choice, ok = QInputDialog.getItem(self, "改单据类型",
-                                              f"把选中的 {len(rows)} 份文件改成：", labels, start, False)
+            choice, ok = QInputDialog.getItem(self, folder_actions.DOC_KIND_TITLE,
+                                              folder_actions.doc_kind_prompt(len(rows)), labels, start, False)
             if not ok or not choice:
                 return ""
             kind = _EDITABLE_DOC_KINDS[labels.index(choice)]
@@ -2997,11 +2997,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             candidates = narrowed or candidates
         from PySide6.QtWidgets import QInputDialog
 
-        labels = ["（取消归属）"] + [label for _i, label in candidates]
+        labels = [folder_actions.UNBIND_LABEL] + [label for _i, label in candidates]
         start = 0
         if always_ask and oid is not None:
             start = next((n + 1 for n, (i, _l) in enumerate(candidates) if i == oid), 0)
-        choice, ok = QInputDialog.getItem(self, "归到哪一单", "把选中的记录归到",
+        choice, ok = QInputDialog.getItem(self, folder_actions.BIND_TITLE, folder_actions.BIND_PROMPT,
                                           labels, start, False)
         if not ok:
             return None, False
@@ -4680,20 +4680,18 @@ class OrdersActivity(PageDragFeedback, PageActivity):
     def _more_menu_actions(self) -> list:
         """「更多」的选项（None = 分隔线）。报价与交付 2026-09-24 收进资源页，入口在这里。
         菜单项只有名字、不挂悬停说明（2026-09-28 铁律 12）。"""
-        return [
-            ("报价", self.open_pricing),
-            # 价目表与加价规则 2026-10-22 搬进设置页「价目表」那一组（报价页收成两块）；Ctrl+K 也说 Excel 编辑「在资源里」——
-            # 说在这儿就得真在这儿（措辞不同，指路必须一致）
-            ("价目表与加价规则", lambda: self._go_page("settings", {"focus": "prices"})),
-            ("Excel 编辑", lambda: self._go_page("excel")),
-            None,
-            ("交付导出", lambda: self._go_page("deliver")),
-            ("导出台账", self.export_ledger),
-            None,
-            ("当前范围的全部文件、概况与更改记录", self.enter_scope_view),
-            None,
-            ("客户资料…", self.customer_profile_dialog),
-        ]
+        # 名字在 folder_text.MORE_MENU（网页版资源页同一份）。价目表与加价规则 2026-10-22 搬进设置页「价目表」那一组
+        # （报价页收成两块）；Ctrl+K 也说 Excel 编辑「在资源里」——说在这儿就得真在这儿（措辞不同，指路必须一致）
+        handlers = {
+            "pricing": self.open_pricing,
+            "prices": lambda: self._go_page("settings", {"focus": "prices"}),
+            "excel": lambda: self._go_page("excel"),
+            "deliver": lambda: self._go_page("deliver"),
+            "ledger": self.export_ledger,
+            "scope": self.enter_scope_view,
+            "customer_profile": self.customer_profile_dialog,
+        }
+        return [None if e is None else (e[1], handlers[e[0]]) for e in folder_text.MORE_MENU]
 
     def _show_more_menu(self) -> QMenu:
         # 手工 QMenu，不用 setMenu（Qt 会画三角箭头，违反铁律 5）
@@ -4894,10 +4892,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         # 「从已链接的客户文件夹里选」2026-09-15 删（用户「所有链接本地盘的接口全都弃用」）：
         # 那是系统去翻本机 / 共享盘目录树，链条的头就是本地盘。当场选文件那条留着，尾巴一样
         # （登记 + 上云 + 归单）。
-        return [
-            ("从电脑上选文件", self._import_from_disk),
-            ("导入客户资料表", self._import_customer_list),
-        ]
+        handlers = {"disk": self._import_from_disk, "customer_list": self._import_customer_list}
+        return [(label, handlers[key]) for key, label in folder_text.IMPORT_MENU]
 
     def _show_import_menu(self) -> QMenu:
         # 手工 QMenu，不用 setMenu（Qt 会画三角箭头，违反铁律 5）

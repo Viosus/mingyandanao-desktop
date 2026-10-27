@@ -146,6 +146,10 @@ export interface MenuEntry {
   disabled?: boolean
   danger?: boolean
   divider?: boolean
+  /** 打勾的那一项（电脑版 QAction 的 checkable，「改状态」里当前那一个） */
+  checked?: boolean
+  /** 子菜单（电脑版 menu.addMenu）：悬停这一项往右展开 */
+  children?: MenuEntry[]
 }
 
 export interface CardJson {
@@ -165,6 +169,13 @@ export interface OrderRowJson {
   values: string[]
   customer: string
   order_no: string
+  /** 状态码（`card_text.canonical_status`）：右键「改状态」里给当前那一个打勾 */
+  status: string
+}
+
+export interface KeyLabel {
+  key: string
+  label: string
 }
 
 export interface OrdersPayload {
@@ -178,6 +189,10 @@ export interface OrdersPayload {
   where: string
   describe: string
   selection: string
+  /** 「更多」的项（null = 分隔线）、「导入资料」两条来路、右键「改状态」能手改的两种（电脑版同一份名字） */
+  more_menu: (KeyLabel | null)[]
+  import_menu: KeyLabel[]
+  statuses: KeyLabel[]
 }
 
 export interface FileRowJson {
@@ -186,6 +201,8 @@ export interface FileRowJson {
   file_name: string
   preview: 'pdf' | 'image' | 'text' | 'download' | string
   on_cloud: boolean
+  /** 单据类型码（「改单据类型」那一扇缺省停在它上面） */
+  doc_kind: string
 }
 
 export interface FilesPart {
@@ -210,6 +227,8 @@ export interface FolderPayload extends FilesPart {
   stats: string
   final_columns: string[]
   final: FileRowJson[]
+  final_note: string
+  order: { values: string[]; customer: string; order_no: string; status: string }
 }
 
 export interface ScopePayload extends FilesPart {

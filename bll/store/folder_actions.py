@@ -20,10 +20,23 @@ FINAL_IMPORT_LABEL = "放入已制合同"
 FILL_NO_LABEL = "填订单号"
 CHANGE_NO_LABEL = "改订单号"
 
+#: 「归到订单」那一扇：标题、问句、第一项（取消归属）
+BIND_TITLE = "归到哪一单"
+BIND_PROMPT = "把选中的记录归到"
+UNBIND_LABEL = "（取消归属）"
+
 NO_FILES_PICKED = "没有选中文件，单据类型没改。"
 NO_DELETE_PICKED = "没有选中要删除的文件。"
 NO_ORDER_PICKED = "没有选中订单。"
 NO_FINAL_FILES = "没有要放进去的文件。"
+
+
+#: 「改单据类型」那一扇
+DOC_KIND_TITLE = "改单据类型"
+
+
+def doc_kind_prompt(count: int) -> str:
+    return f"把选中的 {int(count)} 份文件改成："
 
 
 def doc_kinds_said(count: int, kind: str) -> str:

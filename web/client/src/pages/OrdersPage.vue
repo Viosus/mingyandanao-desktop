@@ -6,7 +6,13 @@
        单击只选中，双击或回车进那一单的文件夹，右键：打开、复制、全选、只看这一单、只看这个客户、看这一单的文件；
      - 文件夹里四个页签：文件（两种看法；双击预览 PDF / 图片 / 纯文字，别的下载）、订单概况、更改记录、已制合同；
        「所有文件」视图是前三个，照检索栏；
-     - 写的那些（导入、新建、改号、改状态、删除、归到订单、改单据类型、出单据、客户资料）是第 2 期，这一期不摆。
+     - 第 2 期加了写的那一半（composables/resourceActions.ts → web/server/routers/resources_write.py → 电脑版同一份 bll）：
+       页眉三颗键「导入资料」（从电脑上选）「新建订单」「更多」，文件夹里面包屑旁「这一单的操作」；文件夹那一行「信息收集完全」；
+       文件页签「归到订单」「改单据类型」「删除文件」；订单概况「填（改）订单号」「删除订单」；已制合同页签「放入已制合同」
+       「移出已制合同」「删除文件」；右键多了删除、填（改）订单号、改状态、改单据类型、放进已制合同；
+       拖文件进来：落在某张卡片上 = 进那个文件夹、导进那一单，落在空白处 = 当前单的文件夹（没有就是「所有文件」），
+       停在「已制合同」页签上拖进来的放进那一格（同电脑版 on_files_dropped）；Ctrl+V 粘贴文件同拖进来。
+       「导出订单/合同」（跳整理页，第 5 期）、「报价」（第 6 期）、「放进整理 / 核对框」（第 5 / 3 期）等那几期再摆。
      地址：#/orders（列表）、?folder=<订单编号>（文件夹）、?scope=1（所有文件）；别处点名一单带 order_id（同电脑版 apply_params）。
      数与字全是服务端照电脑版同一份判据给的（customer_overview / card_text / folder_text）。 -->
 <script setup lang="ts">
@@ -19,15 +25,25 @@ import DetailsTable from '../components/DetailsTable.vue'
 import FilePreview from '../components/FilePreview.vue'
 import IconButton from '../components/IconButton.vue'
 import LineIcon from '../components/LineIcon.vue'
+import { beijingToday } from '../clock'
 import { copyLabels, copyText } from '../composables/copy'
-import { orderMenu, type OrderMenuHost } from '../composables/orderMenu'
+import { orderMenu, type OrderMenuExtra, type OrderMenuHost } from '../composables/orderMenu'
+import { makeOrderWrites } from '../composables/orderWrites'
+import {
+  bindFiles, createOrder, deleteNow, deleteQuestion, docKinds, importFiles, orderPicker, putFinalContracts, setDocKind,
+  type ActionResult, type NewOrderFields,
+} from '../composables/resourceActions'
 import { useSelection } from '../composables/selection'
+import { askChoice, askConfirm, askForm } from '../dialogs'
 import { downloadFile } from '../files'
 import { zh } from '../locale/zh-CN'
 import { session } from '../session'
+import { refreshBadges } from '../shell/badges'
+import { filesIn, pickFiles } from '../uploads'
 import type {
-  CardJson, FileRowJson, FolderPayload, MenuEntry, OrdersPayload, ResourceChoices, ScopePayload,
+  CardJson, FileRowJson, FolderPayload, KeyLabel, MenuEntry, OrderRowJson, OrdersPayload, ResourceChoices, ScopePayload,
 } from '../types'
+import { isBuilt } from './registry'
 import { emptyFilters, rememberViews, resourcesState as state, type FilterFields } from './resourcesState'
 
 const route = useRoute()
@@ -217,6 +233,11 @@ watch(() => route.query, (q) => {
     state.collapsed = false     // 首页「筛选」：检索栏只在资源页这一处（同电脑版）
     void router.replace({ name: 'orders' })
   }
+  if (focus === 'new_folder') {
+    // 首页「新建订单文件夹」：排到下一轮再弹「新建订单」那一扇（同电脑版 QTimer.singleShot(0)，别在切页那一串调用里当场弹）
+    void router.replace({ name: 'orders' })
+    window.setTimeout(() => { void newOrder() }, 0)
+  }
 }, { immediate: true })
 
 // ---- 看法与排法 ----
@@ -243,6 +264,11 @@ function openMenu(ev: MouseEvent, items: MenuEntry[], on: (key: string) => void)
   menu.value = { open: true, x: ev.clientX, y: ev.clientY, items, on }
 }
 
+// 写的那几项（第 2 期，composables/orderWrites.ts）：做完重列（开着的那一单被删了，重列时 loadFolder 读不到就退回列表）
+const writes = makeOrderWrites(say, async () => { await refresh() })
+// 客户资料、按库里这一单出订单 / 合同：由那两件接上（第 2 期另两份）；没接就不摆
+const menuExtra: OrderMenuExtra = {}
+
 const orderHost: OrderMenuHost = {
   rows: () => list.value?.rows ?? [],
   cards: () => list.value?.cards ?? [],
@@ -255,6 +281,296 @@ const orderHost: OrderMenuHost = {
     await refresh()
   },
   say,
+  writes,
+  statuses: () => list.value?.statuses ?? [],
+  extra: menuExtra,
+}
+
+/** 开着的那一单当成一行（面包屑旁「这一单的操作」只讲它，同电脑版 `_show_crumb_menu`） */
+function folderRow(): OrderRowJson | null {
+  const f = folder.value
+  if (!f || folderId.value === null) return null
+  return { id: f.id, values: f.order.values, customer: f.order.customer, order_no: f.order.order_no, status: f.order.status }
+}
+
+const crumbHost: OrderMenuHost = {
+  ...orderHost,
+  rows: () => {
+    const r = folderRow()
+    return r ? [r] : []
+  },
+  cards: () => [],
+  cardView: () => false,
+  selected: () => (folderId.value !== null ? [folderId.value] : []),
+  selectAll: () => {},
+}
+
+function crumbMenu(ev: MouseEvent) {
+  if (folderId.value === null) return
+  const { items, on } = orderMenu(crumbHost, folderId.value)
+  const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect()
+  menu.value = { open: true, x: rect.left, y: rect.bottom, items: items.filter((i) => i.key !== 'all'), on }
+}
+
+// ---- 页眉：导入资料、新建订单、更多（名字由服务端照电脑版 folder_text.IMPORT_MENU / MORE_MENU 给） ----
+
+/** 「更多」里各项做什么；不在这张表、也不是做好了的页的项不摆（报价、价目表等那几期再摆） */
+const MORE_PAGES: Record<string, string> = { excel: 'excel', deliver: 'deliver' }
+const moreHandlers: Record<string, () => void> = {
+  scope: () => enterScope(),
+}
+const importHandlers: Record<string, () => void> = {
+  disk: () => void importFromDisk(),
+}
+
+function tidy(items: MenuEntry[]): MenuEntry[] {
+  const out: MenuEntry[] = []
+  for (const it of items) {
+    if (it.divider && (!out.length || out[out.length - 1].divider)) continue
+    out.push(it)
+  }
+  while (out.length && out[out.length - 1].divider) out.pop()
+  return out
+}
+
+function moreMenu(ev: MouseEvent) {
+  const entries = list.value?.more_menu ?? []
+  const items = tidy(entries.map((e, i): MenuEntry | null => {
+    if (e === null) return { key: `sep${i}`, label: '', divider: true }
+    const page = MORE_PAGES[e.key]
+    if (moreHandlers[e.key] || (page && isBuilt(page))) return { key: e.key, label: e.label }
+    return null
+  }).filter((x): x is MenuEntry => x !== null))
+  const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect()
+  menu.value = {
+    open: true, x: rect.left, y: rect.bottom, items,
+    on: (key) => {
+      if (moreHandlers[key]) moreHandlers[key]()
+      else if (MORE_PAGES[key]) void router.push({ name: MORE_PAGES[key] })
+    },
+  }
+}
+
+function importMenu(ev: MouseEvent) {
+  const items = (list.value?.import_menu ?? []).filter((e: KeyLabel) => importHandlers[e.key])
+    .map((e: KeyLabel) => ({ key: e.key, label: e.label }))
+  const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect()
+  menu.value = { open: true, x: rect.left, y: rect.bottom, items, on: (key) => importHandlers[key]?.() }
+}
+
+/** 先重列再说那一句（重列会把结果行清掉，同电脑版 refresh 之后才 setText） */
+async function settle(r: ActionResult, again = true) {
+  if (!r.bad) {
+    void refreshBadges()
+    if (again) await refresh()
+  }
+  say(r.text, r.bad)
+}
+
+/** 导进哪一单（同电脑版 on_files_dropped / import_paths 的 ctx）：落在某张卡片上的那一单；开着的文件夹；
+ *  检索栏订单号框锁着的那一单；都没有就停在「所有文件」上、归到检索栏里的客户名下 */
+async function runImport(files: File[], dropped: number | null = null) {
+  let orderId: number | null = dropped ?? folderId.value
+  if (orderId === null && !inScope.value) orderId = list.value?.current?.id ?? null
+  if (orderId !== null && folderId.value !== orderId) enterFolder(orderId)
+  else if (orderId === null && !inScope.value) enterScope()
+  tab.value = 'files'
+  say(zh.result.importStarted(files.length))
+  const r = await importFiles(files, { orderId, customer: orderId === null ? state.filters.customer : '' })
+  await settle(r)
+}
+
+async function importFromDisk() {
+  const files = await pickFiles()
+  if (!files.length) {
+    say(zh.result.noFilesChosen)
+    return
+  }
+  await runImport(files)
+}
+
+async function runFinal(files: File[]) {
+  if (folderId.value === null) return
+  say(zh.result.finalStarted(files.length))
+  const r = await putFinalContracts(files, folderId.value)
+  await settle(r)
+  if (!r.bad) tab.value = 'final'
+}
+
+async function pickFinal() {
+  const files = await pickFiles({ accept: '.xls,.xlsx,.pdf,.docx,.png,.jpg,.jpeg' })
+  if (!files.length) {
+    say(zh.result.noFilesChosen)
+    return
+  }
+  await runFinal(files)
+}
+
+async function newOrder() {
+  const values = await askForm({
+    title: zh.name.newOrder, ok: zh.name.newOrderCreate,
+    fields: [
+      { key: 'customer', label: zh.name.customerField, options: choices.value.customers },
+      { key: 'order_no', label: zh.name.orderNo },
+      { key: 'project_name', label: zh.name.project },
+      { key: 'order_date', label: zh.name.orderDate, date: true },
+      { key: 'delivery_date', label: zh.name.deliveryDate, date: true },
+    ],
+    // 客户预填：开着的那一单的客户，否则检索栏里的客户（同电脑版）；下单日期今天（北京时间）
+    values: {
+      customer: folder.value?.order.customer || state.filters.customer || '', order_no: '', project_name: '',
+      order_date: beijingToday(), delivery_date: '',
+    },
+  })
+  if (!values) {
+    say(zh.result.noNewOrder)
+    return
+  }
+  const r = await createOrder(values as unknown as NewOrderFields)
+  if (r.bad || !r.orderId) {
+    say(r.text, true)
+    return
+  }
+  void refreshBadges()
+  await loadList()
+  enterFolder(r.orderId)
+  say(r.text)
+}
+
+// ---- 文件：归到订单、改单据类型、放进 / 移出已制合同、删除 ----
+
+async function changeKind(ids: number[]) {
+  if (!ids.length) {
+    say(zh.result.noFileSelected, true)
+    return
+  }
+  const kinds = await docKinds()
+  if (!kinds) {
+    say(zh.result.unreachable, true)
+    return
+  }
+  const current = fileById(ids[0])?.doc_kind || ''
+  const v = await askChoice({ title: kinds.title, prompt: kinds.prompt.replace('{n}', String(ids.length)),
+    options: kinds.kinds, value: kinds.kinds.some((k) => k.key === current) ? current : undefined })
+  if (v === null || !v) return
+  await settle(await setDocKind(ids, v))
+}
+
+async function markFinal(ids: number[], on: boolean) {
+  if (!ids.length) {
+    say(zh.result.noFileSelected, true)
+    return
+  }
+  const kinds = await docKinds()
+  if (!kinds) {
+    say(zh.result.unreachable, true)
+    return
+  }
+  await settle(await setDocKind(ids, on ? kinds.final : 'unknown'))
+}
+
+async function bind(ids: number[]) {
+  if (!ids.length) {
+    say(zh.result.noFileSelected, true)
+    return
+  }
+  const p = await orderPicker(state.filters.customer)
+  if ('text' in p) {
+    say(p.text, true)
+    return
+  }
+  const options = [{ key: '', label: p.unbind }, ...p.orders.map((o) => ({ key: String(o.id), label: o.label }))]
+  const v = await askChoice({ title: p.title, prompt: p.prompt, options,
+    value: folderId.value !== null ? String(folderId.value) : '' })
+  if (v === null) return
+  await settle(await bindFiles(ids, v === '' ? null : Number(v)))
+}
+
+async function removeFiles(ids: number[]) {
+  if (!ids.length) {
+    say(zh.result.noFileSelected, true)
+    return
+  }
+  const q = await deleteQuestion('files', ids)
+  if (!q.ask) {
+    if (q.said) say(q.said.text, q.said.bad)
+    return
+  }
+  const yes = await askConfirm({ title: zh.name.deleteFile, body: q.ask, ok: zh.name.delete, danger: true,
+    cancel: zh.name.thinkAgain })
+  if (!yes) return
+  await settle(await deleteNow('files', ids))
+}
+
+const canComplete = computed(() => !!folder.value && folder.value.order.status !== 'complete')
+
+function markComplete() {
+  if (folderId.value !== null) void writes.status([folderId.value], 'complete')
+}
+
+function renameFolder() {
+  const f = folder.value
+  if (f) void writes.rename(f.id, f.order.order_no)
+}
+
+function deleteFolder() {
+  if (folderId.value !== null) void writes.remove([folderId.value], 'button')
+}
+
+// ---- 拖文件进来 / 粘贴文件 ----
+
+const dropKey = ref<number | null>(null)
+const dragging = ref(false)
+
+function dragHasFiles(ev: DragEvent): boolean {
+  return !!ev.dataTransfer && Array.from(ev.dataTransfer.types || []).includes('Files')
+}
+
+/** 落在哪张订单卡片 / 哪一行上（只在列表那一层认；文件夹里落在哪都是这一单） */
+function cardUnder(ev: DragEvent): number | null {
+  if (inside.value) return null
+  const el = (ev.target as HTMLElement | null)?.closest?.('[data-card-key]')
+  const k = el ? Number(el.getAttribute('data-card-key')) : NaN
+  return Number.isInteger(k) && k > 0 ? k : null
+}
+
+function onDragOver(ev: DragEvent) {
+  if (!dragHasFiles(ev)) return
+  ev.preventDefault()
+  if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy'
+  dragging.value = true
+  dropKey.value = cardUnder(ev)
+}
+
+function onDragLeave(ev: DragEvent) {
+  const root = ev.currentTarget as HTMLElement
+  if (!ev.relatedTarget || !root.contains(ev.relatedTarget as Node)) {
+    dragging.value = false
+    dropKey.value = null
+  }
+}
+
+async function onDrop(ev: DragEvent) {
+  if (!dragHasFiles(ev)) return
+  ev.preventDefault()
+  const key = cardUnder(ev)
+  dragging.value = false
+  dropKey.value = null
+  const { files } = filesIn(ev.dataTransfer)
+  if (!files.length) return
+  if (folderId.value !== null && tab.value === 'final') await runFinal(files)
+  else await runImport(files, key)
+}
+
+function onPaste(ev: ClipboardEvent) {
+  const t = ev.target as HTMLElement | null
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+  // 资源页只收文件、不收截图（同电脑版：粘贴图片只接在整理 / 核对 / 新建文件夹那几个文件框上）
+  const { files, pastedImage } = filesIn(ev.clipboardData, { paste: true })
+  if (!files.length || pastedImage) return
+  ev.preventDefault()
+  if (folderId.value !== null && tab.value === 'final') void runFinal(files)
+  else void runImport(files)
 }
 
 function onOrderMenu(ev: MouseEvent, id: number | null) {
@@ -284,18 +600,33 @@ function fileMenu(ev: MouseEvent, id: number | null) {
   const ids = [...fileSel.selected.value]
   const anchor = fileById(id)
   const [copyLabel, copyWhat] = copyLabels(ids.length, state.fileView === 'cards')
-  openMenu(ev, [
+  const inFinal = tab.value === 'final'
+  const items: MenuEntry[] = [
     { key: 'preview', label: zh.name.preview, disabled: !anchor || anchor.preview === 'download' },
     { key: 'download', label: zh.name.download, disabled: !anchor },
     { key: 'sep1', label: '', divider: true },
     { key: 'copy', label: copyLabel, disabled: !ids.length },
     { key: 'sep2', label: '', divider: true },
     { key: 'all', label: zh.name.selectAll, disabled: !(part.value?.files.length) },
-  ], (key) => {
+    { key: 'delete', label: ids.length > 1 ? zh.name.deleteFromList + zh.data.rowsCount(ids.length) : zh.name.deleteFromList,
+      danger: true, disabled: !ids.length },
+    { key: 'sep3', label: '', divider: true },
+  ]
+  // 同电脑版：「文件」页签右键改单据类型、放进已制合同；「已制合同」页签右键移出已制合同
+  if (inFinal) items.push({ key: 'unfinal', label: zh.name.unmarkFinal, disabled: !ids.length })
+  else {
+    items.push({ key: 'kind', label: zh.name.changeDocKind, disabled: !ids.length })
+    if (folderId.value !== null) items.push({ key: 'final', label: zh.name.markFinal, disabled: !ids.length })
+  }
+  openMenu(ev, items, (key) => {
     if (key === 'preview' && anchor) openFile(anchor)
     else if (key === 'download' && anchor) void download(anchor)
     else if (key === 'copy') void copyText(fileCopyText(ids), copyWhat).then((s) => say(s))
     else if (key === 'all') fileSel.selectAll()
+    else if (key === 'delete') void removeFiles(ids)
+    else if (key === 'kind') void changeKind(ids)
+    else if (key === 'final') void markFinal(ids, true)
+    else if (key === 'unfinal') void markFinal(ids, false)
   })
 }
 
@@ -328,10 +659,14 @@ function onKey(ev: KeyboardEvent) {
 
 onMounted(() => {
   window.addEventListener('keydown', onKey)
+  window.addEventListener('paste', onPaste)
   void loadChoices()
   void loadList()
 })
-onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKey)
+  window.removeEventListener('paste', onPaste)
+})
 
 const FILE_NUMBER_COLUMNS = [3]
 const FINAL_NUMBER_COLUMNS = [1]
@@ -344,13 +679,19 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
 </script>
 
 <template>
-  <div class="page-root resources">
+  <div class="page-root resources" :class="{ 'drag-over': dragging && dropKey === null }"
+       @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop">
     <header class="head">
       <button type="button" class="crumb-root" :class="{ link: inside }" @click="toList">{{ pageTitle }}</button>
       <template v-if="inside">
         <LineIcon name="chevron-right" :size="12" class="crumb-sep" />
         <span class="crumb-title" :class="{ missing: crumbMissing }" :title="crumbTitle" data-kind="data">{{ crumbTitle }}</span>
+        <IconButton v-if="folderId !== null" icon="more" :name="zh.name.orderActions" @click="crumbMenu" />
       </template>
+      <span class="gap" />
+      <IconButton icon="upload" :name="zh.name.importFiles" @click="importMenu" />
+      <IconButton icon="plus" :name="zh.name.newOrder" @click="newOrder" />
+      <IconButton icon="more" :name="zh.name.more" @click="moreMenu" />
     </header>
     <div class="stats" data-kind="data">{{ stats }}</div>
 
@@ -401,7 +742,7 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
       </div>
       <div class="body">
         <CardGrid v-if="state.folderView === 'cards'" :items="list?.cards ?? []" :selected="orderSel.selected.value"
-                  kind="folder" @pick="(k, ev) => orderSel.click(k as number, ev)" @clear="orderSel.clear()"
+                  kind="folder" :drop-key="dropKey" @pick="(k, ev) => orderSel.click(k as number, ev)" @clear="orderSel.clear()"
                   @open="(c: CardJson) => enterFolder(Number(c.key))" @menu="(ev, c) => onOrderMenu(ev, c ? Number(c.key) : null)" />
         <DetailsTable v-else :columns="list?.columns ?? []" :rows="list?.rows ?? []" :selected="orderSel.selected.value"
                       @pick="(k, ev) => orderSel.click(k, ev)" @clear="orderSel.clear()" @open="enterFolder"
@@ -410,7 +751,12 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
     </template>
 
     <template v-else>
-      <div class="folder-meta" data-kind="data">{{ meta }}</div>
+      <div class="folder-row">
+        <div class="folder-meta" data-kind="data">{{ meta }}</div>
+        <a-button v-if="folderId !== null" type="primary" class="complete" :disabled="!canComplete" @click="markComplete">
+          {{ zh.name.markComplete }}
+        </a-button>
+      </div>
       <a-tabs v-model:active-key="tab" class="folder-tabs">
         <a-tab-pane v-for="t in tabs" :key="t.key" :tab="tabLabel(t.key)" />
       </a-tabs>
@@ -427,6 +773,9 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
                         @click="openFile(selectedFile)" />
             <IconButton icon="download" :name="zh.name.download" :disabled="!selectedFile"
                         @click="selectedFile && download(selectedFile)" />
+            <IconButton icon="link" :name="zh.name.bindToOrder" @click="bind([...fileSel.selected.value])" />
+            <IconButton icon="edit" :name="zh.name.changeDocKind" @click="changeKind([...fileSel.selected.value])" />
+            <IconButton icon="trash" :name="zh.name.deleteFile" @click="removeFiles([...fileSel.selected.value])" />
           </div>
           <div class="file-body">
             <CardGrid v-if="state.fileView === 'cards'" :items="part.file_cards" :selected="fileSel.selected.value" kind="file"
@@ -445,6 +794,12 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
           <div class="summary panel">
             <h3 class="box-title" data-kind="data">{{ part.summary_title }}</h3>
             <div v-for="(line, i) in part.summary" :key="i" class="summary-line" data-kind="data">{{ line }}</div>
+            <div v-if="folder && folderId !== null" class="summary-keys">
+              <IconButton v-if="menuExtra.profile" icon="user" :name="zh.name.customerProfile"
+                          @click="folder.order.customer ? menuExtra.profile(folder.order.customer) : say(zh.result.noCustomerName, true)" />
+              <a-button @click="renameFolder">{{ folder.order.order_no ? zh.name.changeOrderNo : zh.name.fillOrderNo }}</a-button>
+              <a-button @click="deleteFolder">{{ zh.name.deleteOrder }}</a-button>
+            </div>
           </div>
         </template>
         <template v-else-if="tab === 'log'">
@@ -454,6 +809,15 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
           <div class="note" data-kind="data">{{ part.log_note }}</div>
         </template>
         <template v-else-if="tab === 'final' && folder">
+          <div class="file-keys">
+            <a-button type="primary" @click="pickFinal">{{ zh.name.putFinal }}</a-button>
+            <IconButton icon="eye" :name="zh.name.preview" :disabled="!selectedFile || selectedFile.preview === 'download'"
+                        @click="openFile(selectedFile)" />
+            <IconButton icon="close" :name="zh.name.unmarkFinal" @click="markFinal([...fileSel.selected.value], false)" />
+            <IconButton icon="trash" :name="zh.name.deleteFile" @click="removeFiles([...fileSel.selected.value])" />
+            <span class="gap" />
+            <span class="note" data-kind="data">{{ folder.final_note }}</span>
+          </div>
           <div class="file-body">
             <DetailsTable :columns="folder.final_columns" :rows="folder.final" :selected="fileSel.selected.value"
                           :number-columns="FINAL_NUMBER_COLUMNS" @pick="(k, ev) => fileSel.click(k, ev)"
@@ -519,6 +883,33 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
 .crumb-title.missing {
   font-weight: 400;
   color: var(--text-hint);
+}
+
+.resources.drag-over {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: -2px;
+}
+
+.folder-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.folder-row .folder-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.complete {
+  height: 36px;
+  font-size: 1rem;
+}
+
+.summary-keys {
+  display: flex;
+  gap: 6px;
+  margin-top: 12px;
 }
 
 .stats,
