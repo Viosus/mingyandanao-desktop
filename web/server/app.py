@@ -135,6 +135,9 @@ def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTra
 
     for module in (account, shell, jobs_router, todos, badges, resources, knowledge, brain_pages, uploads):
         app.include_router(module.router, prefix="/api")
+    from web.server.routers import excel as excel_router   # Excel 编辑页（第 2 期）
+
+    app.include_router(excel_router.router, prefix="/api")
 
     if serve_frontend:
         dist = Path(conf["frontend"]["dist"]) if conf["frontend"]["dist"] else DIST_DEFAULT

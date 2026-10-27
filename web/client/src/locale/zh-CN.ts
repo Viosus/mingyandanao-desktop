@@ -102,6 +102,8 @@ export const zh = {
     saveCaps: '保存权限',
     retry: '重试',
     refetchMeeting: '重新取这一场',
+    // Excel 编辑页（第 2 期）：别的键名由服务端照电脑版给（bll/excel/page_text）
+    sheet: '工作表',
   },
   ph: {
     username: '账号',
@@ -143,6 +145,12 @@ export const zh = {
     copied: (what: string, shown: string) => `已复制${what}：${shown}`,
     noOrderSelected: '没有选中订单。',
     listGate: (why: string) => `列不出订单：打不开数据库——${why}`,
+    // Excel 编辑页（第 2 期）：后台任务在跑时那一句（中性进度）；做完的那一句由服务端照电脑版给
+    excelOpening: '正在打开表格……',
+    excelImporting: '正在登记……',
+    excelReading: (s: string) => `正在读「${s}」……`,
+    excelSaving: '正在保存……',
+    excelConverting: '正在转成 xlsx……',
   },
 }
 
