@@ -240,18 +240,7 @@ def test_reviewed_and_ticked_rows_do_convert(page, tmp_path, monkeypatch) -> Non
     assert page._reviewed_for == str(f)                      # noqa: SLF001
 
 
-def test_recognized_hint_says_only_the_outcome(page, tmp_path) -> None:
-    """识别完那句话只说结果：识别出了什么、自检查出几行（2026-09-28 铁律 12）。
-    原先后面接着「在「转成什么格式」里选一种、点「确认转换」，或者点「存为本单料单」…」
-    那段下一步，删了；核对窗照样在转 / 存之前弹（`_ensure_reviewed`，下面几条用例锁着）。"""
-    f = _real_png(tmp_path / "手写料单.png")
-    _put(page, f)
-    page._on_recognized(_fake_table(selected=True), "")      # noqa: SLF001
-    said = page._hint.text()                                 # noqa: SLF001
-    assert "假表" in said and "自检发现 0 行有问题" in said, said
-    for tail in ("点「", "在「转成什么格式」里选", "中间"):
-        assert tail not in said, said
-
+# （「按料单识别」那颗键与它的后台线程 2026-10-26 用户「删掉弃用」，钉它的用例随之删了）
 
 def _refusing_review_window(page, monkeypatch) -> list:
     """把逐格核对窗换成一扇「人点了关掉」的假窗，返回记着它被弹过几次的列表。"""
@@ -441,9 +430,6 @@ def test_cloud_source_file_id_reaches_save_to_order(page, tmp_path, monkeypatch)
 
     cached = tmp_path / ("ab" * 32 + ".png")
     cached.write_bytes(b"x")
-    # 不真识别；_source_path 本来由 _recognize_path 设，这里替它设上
-    monkeypatch.setattr(page, "_recognize_path",
-                        lambda p: setattr(page, "_source_path", p))
     page.open_path(str(cached), name="手写料单.png", file_id=37)
     page._table_data = _fake_table(selected=True)                     # noqa: SLF001
     page._reviewed_for = str(cached)                                  # noqa: SLF001

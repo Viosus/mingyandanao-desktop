@@ -5,7 +5,8 @@
   右半边的 AI 栏展开（得到2 那样）；带附件时只放进对话、不替人按发送（附件那张卡上有
   「让 AI 读 / 解析入库」两条路，要人自己选）；
 - 「你还可以」是**导出合同、图纸信息提取、添加客户信息、添加知识库**，留一个口子到五张
-  （`activity/home_actions.py`）；
+  （`activity/home_actions.py`）；2026-10-26 起一排放不下就用滚轮左右滑（`QuickActionRow`），摆哪几张、什么先后
+  由人自己定：标题右边那颗「管理」（`ui/widgets/quick_actions_dialog.py`）与卡片右键「不显示「X」」，记进 ui.yaml；
 - 下面不是笔记列表，是**原接单页的数据库**——以卡片的样子列项目文件夹（资源页那一份，
   2026-09-24 改版第六步落地，见下面「订单文件夹」那几条）。
 
@@ -76,7 +77,7 @@ from PySide6.QtWidgets import (
 )
 
 from activity._base import PageActivity
-from activity.home_actions import home_choice, home_int, home_setting, registry
+from activity.home_actions import catalog, home_choice, home_int, home_setting, registry, remember_quick_actions
 from bll import errtext
 from bll.todos.model import KIND_MANUAL, KIND_MEETING
 from bll.widgets.theme import T
@@ -205,11 +206,22 @@ class HomeActivity(PageDragFeedback, PageActivity):
         mark_anchor(self._prompt, "prompt")        # 新手引导的锚（config/prompt_tour.md `page:home`）
         self._prompt.submitted.connect(self._on_submitted)
         self._prompt.expand_requested.connect(self._on_expand)
+        self._prompt.notice.connect(lambda said: self._say(said))     # 附件右键「另存为…」的结果（2026-10-26）
         col.addWidget(self._prompt)
 
+        # 「你还可以」那一行：名字 + 右边一颗「管理」（2026-10-26：摆哪几张、什么先后人自己定；全关掉了也还在，
+        # 不然关完就再也找不回来）
+        qa_head = QHBoxLayout()
+        qa_head.setContentsMargins(0, 0, 0, 0)
+        qa_head.setSpacing(T.px(6))
         more = QLabel("你还可以")
         more.setObjectName("homeSectionTitle")
-        col.addWidget(more)
+        qa_head.addWidget(more)
+        qa_head.addStretch()
+        self._qa_manage_btn = IconButton("edit", "管理")
+        self._qa_manage_btn.clicked.connect(self.manage_quick_actions)
+        qa_head.addWidget(self._qa_manage_btn)
+        col.addLayout(qa_head)
         self._qa_row = QuickActionRow()
         col.addWidget(self._qa_row)
         self._note = QLabel("")
@@ -303,6 +315,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
         for action in registry(self.available_pages):
             card = QuickActionCard(action.key, action.title, action.icon)
             card.clicked.connect(lambda _=False, k=action.key: self.run_quick_action(k))
+            card.menu_requested.connect(self.show_quick_menu)
             cards.append(card)
             self._qa_cards[action.key] = card
         self._qa_row.set_cards(cards)
@@ -317,6 +330,68 @@ class HomeActivity(PageDragFeedback, PageActivity):
         card = getattr(self, "_qa_cards", {}).get("new_order_folder")
         if card is not None:
             card.setEnabled(not limits.confirmed_only())
+
+    def manage_quick_actions(self) -> str:
+        """「管理」：弹那扇窗勾选摆哪几张、排先后；点了「确定」才写 ui.yaml、重摆卡片。返回那一句（取消回空串）。
+        离屏（`_exec_dialogs=False`）只建不弹，当取消。"""
+        from PySide6.QtWidgets import QDialog
+
+        from ui.widgets.quick_actions_dialog import QuickActionsDialog
+
+        entries = [(a.key, a.title, shown) for a, shown in catalog(self.available_pages)]
+        dlg = QuickActionsDialog(entries, self.window())
+        try:
+            if not self._exec_dialogs or dlg.exec() != QDialog.DialogCode.Accepted:
+                return ""
+            shown, hidden = dlg.choice()
+        finally:
+            dlg.deleteLater()
+        return self._apply_quick_layout(shown, hidden)
+
+    def build_quick_menu(self, key: str = ""):
+        """卡片右键那一份菜单（不弹）：「不显示「X」」/「管理…」。没给 `key` 时是第一张卡。"""
+        from PySide6.QtWidgets import QMenu
+
+        cards = getattr(self, "_qa_cards", {})
+        key = str(key or next(iter(cards), ""))
+        card = cards.get(key)
+        menu = QMenu(self)
+        menu.setObjectName("quickActionMenu")
+        title = card.text() if card is not None else ""
+        act = menu.addAction(f"不显示「{title}」" if title else "不显示", lambda: self._hide_quick_action(key))
+        act.setEnabled(card is not None)
+        menu.addSeparator()
+        menu.addAction("管理…", self.manage_quick_actions)
+        return menu
+
+    def show_quick_menu(self, key: str = "", pos=None) -> None:
+        """卡片右键：弹 `build_quick_menu` 那一份（自检的菜单闸门从这里真 exec 一遍）。"""
+        menu = self.build_quick_menu(key)
+        if pos is None:
+            card = getattr(self, "_qa_cards", {}).get(str(key or next(iter(getattr(self, "_qa_cards", {})), "")))
+            target = card if card is not None else self._qa_manage_btn
+            pos = target.mapToGlobal(target.rect().center())
+        try:
+            menu.exec(pos)
+        finally:
+            menu.deleteLater()
+
+    def _hide_quick_action(self, key: str) -> str:
+        """卡片右键「不显示」：这一张挪进关掉的那一张单子，别的照原样。"""
+        shown = [k for k in getattr(self, "_qa_cards", {}) if k != key]
+        hidden = [a.key for a, on in catalog(self.available_pages) if not on] + [key]
+        return self._apply_quick_layout(shown, hidden)
+
+    def _apply_quick_layout(self, shown, hidden) -> str:
+        """记进 ui.yaml 并照它重摆卡片。返回那一句（写在卡片下面那一行）。"""
+        shown = [str(k) for k in shown]
+        hidden = [str(k) for k in hidden if str(k) not in shown]
+        remember_quick_actions(shown, hidden)
+        self.rebuild_actions()
+        n = len(self._qa_row.cards)
+        said = f"「你还可以」现在摆 {n} 张。" if n else "「你还可以」一张都不摆了。"
+        self._say(said)
+        return said
 
     def run_quick_action(self, key: str) -> str:
         """点一张卡。返回那一句（给 AI 与用例）；**跳了页就不写到首页上**：那一句是目标页回给

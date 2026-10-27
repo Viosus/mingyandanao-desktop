@@ -402,27 +402,7 @@ def test_picked_pages_apply_when_the_file_came_in_with_forward_slashes(page, tmp
     assert _widths(got["src"]) == [203]
 
 
-def test_changing_the_pages_drops_what_was_recognized_from_the_old_pages(page, tmp_path) -> None:
-    """复核：照原来那几页识别出的料单表在改了选页之后作废；改选页之前起跑的识别回来了也不用。"""
-    from PySide6.QtCore import QObject, Signal
-
-    pdf = _pdf(tmp_path / "扫描.pdf", 6)
-    page.open_path(str(pdf))
-    page._table_data = object()                                       # noqa: SLF001
-    page._src_box.set_page_pick(str(pdf), [1, 2])                     # noqa: SLF001
-    _app.processEvents()
-    assert page._table_data is None                                   # noqa: SLF001
-
-    class _Late(QObject):
-        done = Signal(object, str)
-
-    late = _Late()
-    late.pick_gen = page._pick_gen - 1                                # noqa: SLF001
-    late.done.connect(page._on_recognized)                            # noqa: SLF001
-    late.done.emit(object(), "")
-    _app.processEvents()
-    assert page._table_data is None, "改选页之前起跑的那一份不用"         # noqa: SLF001
-
+# （「按料单识别」那颗键与它的后台线程 2026-10-26 用户「删掉弃用」，钉它的用例随之删了）
 
 def test_ticked_sheets_reach_the_worker_and_only_those_are_read(page, tmp_path, monkeypatch) -> None:
     from bll.formats import any_export

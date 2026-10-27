@@ -305,7 +305,7 @@ def test_the_format_page_spins_on_its_hint_bar(app):
     busy.set_busy(False)
     assert not busy.is_busy(), "转格式那条没停"
     assert not hasattr(page, "_h_busy")
-    page._clear_worker()                                       # noqa: SLF001
+    page._clear_export_worker()                                # noqa: SLF001
     page.deleteLater()
     app.processEvents()
 

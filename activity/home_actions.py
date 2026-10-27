@@ -15,19 +15,31 @@
 每个 handler 收首页页面对象、返回一句中文结果（写在卡片下面那一行）。handler 只做「去哪一页、
 带什么参数」，业务判据全在目标页里（转格式的十道拦截在整理页 `_convert_blocked`），首页不另写一份。
 「导出合同」「图纸信息提取」2026-10-07 起都是先挑云文件夹（可以不选）、再直接进整理页并选好格式。
+
+**2026-10-26 用户：「首页『你还可以』板块做成可以用滚轮左右滑动，且可以自行管理板块显示的功能」**：
+- 一排放不下就左右滑（`ui/widgets/quick_action_card.QuickActionRow`），所以「最多五张」那道上限放开（`MAX_SLOTS`
+  只剩一道护栏）；
+- 显示哪几张、什么先后由人自己定：标题旁那颗「管理」（`ui/widgets/quick_actions_dialog.py`）与卡片右键「不显示」，
+  记在 `ui.yaml` 的 `home.quick_actions`（显示的那几张，按先后）与 `home.quick_actions_hidden`（人关掉的那几张）；
+- 名册多了几张**缺省不显示**的卡（`QuickAction.default_on=False`：导出订单、核对文件、转格式、新建报价、记待办、
+  添加公司知识）——都只是「去哪一页」，一件业务都不另写；不然「管理」里只能关、没得加。原先的四张照旧缺省显示；
+- 配置里两张单子都没提到的卡：`default_on` 的补在后面（冻住的老配置也看得到新卡，同上面那条），缺省不显示的不补。
+  人在「管理」里存过一次，两张单子就写全了，以后加的卡照它自己的缺省。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-#: 最多几张卡
-MAX_SLOTS = 5
+#: 最多几张卡（2026-10-26 起一排放不下就左右滑，这只是护栏：名册上全部的卡都摆得下）
+MAX_SLOTS = 12
 
 #: 首页的缺省配置（`ui.yaml` 的 home 段读不出时用；与 config/ui.example.yaml 同值，
 #: `tests/test_p4_review_home_offscreen.py` 拿两份比着钉住）
 HOME_DEFAULT = {
     "quick_actions": ["export_contract", "drawing_extract", "add_customer", "new_order_folder"],
+    # 人在「管理」里关掉的卡（2026-10-26）；缺省一张都没关
+    "quick_actions_hidden": [],
     "column_max_width": 1120,
     "prompt_max_lines": 6,
     # 首页一行最多几张文件夹卡（2026-09-25）：首页的卡要比资源页大一号，3～4 张一行，
@@ -72,6 +84,8 @@ class QuickAction:
     icon: str
     #: 点了要去的页面。这一页没注册（还没落地）时卡片不显示
     page: str
+    #: 配置里两张单子都没提到时摆不摆（2026-10-26：新加的那几张缺省不摆，人在「管理」里勾上才有）
+    default_on: bool = True
 
     def run(self, home) -> str:
         return _HANDLERS[self.key](home)
@@ -124,6 +138,31 @@ def _add_customer(home) -> str:
     return home.go("customers", {"focus": "new"})
 
 
+def _export_order(home) -> str:
+    """导出订单（2026-10-26，缺省不显示）：同「导出合同」那条路，缺省「转 Excel · 订单」。"""
+    return _to_format_via_folder(home, "导出订单", "order")
+
+
+def _check_files(home) -> str:
+    return home.go("check")
+
+
+def _convert_file(home) -> str:
+    return home.go("format")
+
+
+def _new_quote(home) -> str:
+    return home.go("pricing", {"focus": "quote"})
+
+
+def _add_todo(home) -> str:
+    return home.go("todos")
+
+
+def _add_knowledge(home) -> str:
+    return home.go("dict", {"focus": "pages"})
+
+
 def _new_order_folder(home) -> str:
     """新建订单文件夹（2026-10-08，替掉「添加知识库」）：去资源页弹「新建订单」那一扇，建好就进那个文件夹。
     新建的判据（订单号的形态、客户预填、撞号）全在资源页与 `order_ops.create_order`，首页不另写一份。老机器 ui.yaml 里还写着 `add_kb` 的，
@@ -137,6 +176,13 @@ _BUILTINS = (
     QuickAction("drawing_extract", "图纸信息提取", "drawing", "format"),
     QuickAction("add_customer", "添加客户信息", "user-plus", "customers"),
     QuickAction("new_order_folder", "新建订单文件夹", "folder-plus", "orders"),
+    # 2026-10-26 名册多出来的几张：缺省不显示，人在「管理」里勾上才摆（见文件头）
+    QuickAction("export_order", "导出订单", "contract", "format", default_on=False),
+    QuickAction("check_files", "核对文件", "check", "check", default_on=False),
+    QuickAction("convert_file", "转格式", "convert", "format", default_on=False),
+    QuickAction("new_quote", "新建报价", "tag", "pricing", default_on=False),
+    QuickAction("add_todo", "记待办", "todo", "todos", default_on=False),
+    QuickAction("add_knowledge", "添加公司知识", "book-plus", "dict", default_on=False),
 )
 
 _HANDLERS = {
@@ -144,6 +190,12 @@ _HANDLERS = {
     "drawing_extract": _drawing_extract,
     "add_customer": _add_customer,
     "new_order_folder": _new_order_folder,
+    "export_order": _export_order,
+    "check_files": _check_files,
+    "convert_file": _convert_file,
+    "new_quote": _new_quote,
+    "add_todo": _add_todo,
+    "add_knowledge": _add_knowledge,
 }
 
 
@@ -183,34 +235,70 @@ def home_choice(key: str) -> str:
     return value if value in HOME_CHOICES[key] else str(HOME_DEFAULT[key])
 
 
-def registry(available_pages, *, order=None, extra=()) -> list[QuickAction]:
-    """按配置顺序排好的卡片（最多 `MAX_SLOTS` 张）。
+def _key_list(value, fallback) -> list[str]:
+    """配置里那张单子（`quick_actions` / `quick_actions_hidden`）：认不成列表退回 `fallback`，元素一律当字串。"""
+    if not isinstance(value, (list, tuple)):
+        value = fallback
+    return [str(k) for k in value if str(k or "").strip()]
 
-    - `order`：key 的顺序，缺省读配置；认不得的 key 跳过；
-    - `available_pages`：已注册的页面 key，目标页不在里面的卡不显示；
-    - `extra`：额外的卡，key 与内置重复直接抛（写错了要当场知道）。只有用例在用它造第五、六张卡
-      验截断与「冻住的配置也摆得出新卡」；真要加第五张照文件头，在 `_BUILTINS` 与 `_HANDLERS` 里
-      各加一条（给 extra 卡登记点击的 `register_handler` 一次都没人调过，2026-10-04 删了）。
-    """
+
+def _pool(extra=()) -> dict:
     pool = {a.key: a for a in _BUILTINS}
     for a in extra:
         if a.key in pool:
             raise ValueError(f"「你还可以」里已经有一张叫 {a.key} 的卡")
         pool[a.key] = a
-    keys = order if order is not None else home_setting("quick_actions")
-    if not isinstance(keys, (list, tuple)):
-        keys = HOME_DEFAULT["quick_actions"]
-    # 配置里没提到的卡补在后面（顺序仍听配置的）。用户的 ui.yaml 是他第一次存设置时由模板
-    # 整份抄出来的，之后就冻住了——照「配置列了哪几张就只摆哪几张」写，以后加的第五张卡在
-    # 这些机器上一张都不会出现，而且一句话都不说（同 `excel_layouts._declared` 2026-09-17 那条）。
-    # 代价是没法靠删配置藏掉某一张，少一张能点的比新功能静默消失轻得多。
-    mentioned = {str(k) for k in keys}
-    keys = list(keys) + [k for k in pool if k not in mentioned]
+    return pool
+
+
+def registry(available_pages, *, order=None, hidden=None, extra=()) -> list[QuickAction]:
+    """按配置顺序排好、要摆出来的卡片（最多 `MAX_SLOTS` 张）。
+
+    - `order`：显示的 key 与先后，缺省读配置 `home.quick_actions`；认不得的 key 跳过；
+    - `hidden`：人关掉的 key，缺省读配置 `home.quick_actions_hidden`（2026-10-26）；关掉的一律不摆，
+      哪怕 `order` 里也写着它（两张单子打架时听「关掉」的——人最后一次说的多半是它）；
+    - `available_pages`：已注册的页面 key，目标页不在里面的卡不显示；
+    - `extra`：额外的卡，key 与内置重复直接抛（写错了要当场知道）。只有用例在用它造卡
+      验截断与「冻住的配置也摆得出新卡」；真要加一张照文件头，在 `_BUILTINS` 与 `_HANDLERS` 里各加一条。
+    """
+    pool = _pool(extra)
+    keys = _key_list(order if order is not None else home_setting("quick_actions"),
+                     HOME_DEFAULT["quick_actions"])
+    off = set(_key_list(hidden if hidden is not None else home_setting("quick_actions_hidden"), []))
+    # 配置里两张单子都没提到的卡：缺省显示的补在后面（顺序仍听配置的）。用户的 ui.yaml 是他第一次存设置时
+    # 由模板整份抄出来的，之后就冻住了——照「配置列了哪几张就只摆哪几张」写，以后加的卡在这些机器上一张都不会
+    # 出现，而且一句话都不说（同 `excel_layouts._declared` 2026-09-17 那条）。缺省不显示的（`default_on=False`）不补。
+    # 要藏掉一张：在「管理」里关掉（记进 `quick_actions_hidden`），别靠从 `quick_actions` 里删它。
+    mentioned = set(keys) | off
+    keys = keys + [k for k, a in pool.items() if k not in mentioned and a.default_on]
     available = set(available_pages)
     out = []
     for key in keys:
-        action = pool.get(str(key))
-        if action is None or action.page not in available or action in out:
+        action = pool.get(key)
+        if action is None or key in off or action.page not in available or action in out:
             continue
         out.append(action)
     return out[:MAX_SLOTS]
+
+
+def catalog(available_pages, *, order=None, hidden=None, extra=()) -> list[tuple[QuickAction, bool]]:
+    """「管理」窗里列的全名册：[(卡, 现在摆不摆)]。摆着的按首页上的先后在前，没摆的按名册先后接在后面。
+    目标页没注册的卡不列（摆出来勾上也不会出现）。"""
+    shown = registry(available_pages, order=order, hidden=hidden, extra=extra)
+    available = set(available_pages)
+    rest = [a for a in _pool(extra).values() if a not in shown and a.page in available]
+    return [(a, True) for a in shown] + [(a, False) for a in rest]
+
+
+def remember_quick_actions(shown, hidden) -> None:
+    """把「管理」里定下的写进 `ui.yaml` 的 home 段：`quick_actions` = 摆的那几张（按先后），
+    `quick_actions_hidden` = 关掉的那几张。两张单子都写全（以后加的卡照它自己的缺省）。写不进去只记日志、不拦。"""
+    try:
+        from bll.config import update_ui_config
+
+        update_ui_config(home={"quick_actions": [str(k) for k in shown],
+                               "quick_actions_hidden": [str(k) for k in hidden]})
+    except Exception:  # noqa: BLE001
+        import logging
+
+        logging.getLogger(__name__).exception("首页记不住「你还可以」摆哪几张")

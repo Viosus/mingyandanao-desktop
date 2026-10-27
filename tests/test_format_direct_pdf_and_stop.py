@@ -176,7 +176,7 @@ def test_a_running_conversion_can_be_stopped_and_writes_nothing(monkeypatch, tmp
 
 
 def test_stopping_the_recognizer_says_so(monkeypatch) -> None:
-    """按料单识别那条也要停得下来，且不留半截表。"""
+    """按料单识别那条（bll 的 `recognize_material_photo`，2026-10-26 起只剩核对框那条路在用）也要停得下来，且不留半截表。"""
     from bll.ai.llm_client import ChatResult
     import bll.ai.llm_client as client
     from bll.parsers.scan_material import recognize_material_photo

@@ -116,6 +116,7 @@ class QuoteWorkbench(QFrame):
         self._box.library_handler = self.take_library_files
         self._box.clicked.connect(self._show_box_menu)
         self._box.paste_failed.connect(self.said.emit)
+        self._box.notice.connect(self.said.emit)    # 右键一份文件「另存为…」的结果（2026-10-26）
         return self._box
 
     def _build_items_box(self) -> QWidget:

@@ -4,7 +4,7 @@
 （`classify_pdf`，pdfium）与后台的 pdfium 撞在一起，进程直接 abort（0x80000003），日志一个字不留。
 锁的口径：
 - （2026-10-04 第二轮）锁下沉到 bll 里每个调 pdfium 的地方、按段拿；整理页后台那几条活
-  （矢量 PDF 转 DXF、描图底 / 自动描线渲 PNG、找比例、PDF 逐页出图、按料单识别渲第 1 页）
+  （矢量 PDF 转 DXF、描图底 / 自动描线渲 PNG、找比例、PDF 逐页出图；按料单识别那条 2026-10-26 删了）
   **不在外面整段包**——第一轮那样包，转一次 DXF 就把锁攥上 7～10 秒；
 - 界面线程只等一小会儿（`pdfium_guard.GUI_TRY_S`，复核第二轮：一点不等的话后台逐点读图时
   永远抢不到）：还拿不到时 PDF 先按「还没认」摆进框、不碰 pdfium，过一小会儿再试，
@@ -183,24 +183,7 @@ def test_format_page_jobs_leave_the_lock_to_bll(monkeypatch, tmp_path):
                     "sketch_write": False, "scale": False, "images": False}
 
 
-def test_recognize_leaves_the_lock_to_bll_and_never_holds_it_for_the_model(monkeypatch, tmp_path):
-    import bll.parsers.scan_material as sm
-    from activity.format_activity import _RecognizeWorker
-
-    seen = {}
-
-    def read_image_bytes(path):
-        seen["render"] = _held_elsewhere()
-        return b"x", "读不出来"            # 出错就停在这里，不往模型那边走
-
-    monkeypatch.setattr(sm, "read_image_bytes", read_image_bytes)
-    w = _RecognizeWorker(str(tmp_path / "a.pdf"))
-    got = []
-    w.done.connect(lambda t, e: got.append(e))
-    w.run()                                                          # 当场跑：只验锁的范围
-    assert seen == {"render": False} and got == ["读不出来"]
-    assert not _held_elsewhere(), "渲完就放手"
-
+# （「按料单识别」那颗键与它的后台线程 2026-10-26 用户「删掉弃用」，钉它的用例随之删了）
 
 # ---------------------------------------------------------------- 界面线程只试不等
 
@@ -325,25 +308,25 @@ def test_can_convert_does_not_wait_for_the_lock(monkeypatch, tmp_path):
 def test_stop_does_not_promise_no_file_while_a_dxf_job_keeps_running(monkeypatch):
     page = _page()
     stopped = []
-    page._worker = SimpleNamespace(request_stop=lambda: stopped.append("识别"), stoppable=True)  # noqa: SLF001
+    page._sheet_worker = SimpleNamespace(request_stop=lambda: stopped.append("清单"), stoppable=True)  # noqa: SLF001
     page._export_worker = SimpleNamespace(request_stop=lambda: stopped.append("DXF"),            # noqa: SLF001
                                           stoppable=False)
     try:
         page._on_stop_clicked()                                      # noqa: SLF001
-        assert stopped == ["识别"]
+        assert stopped == ["清单"]
         assert "不会出文件" not in page._hint.text()                  # noqa: SLF001
         assert page._hint.text().startswith("正在停")                 # noqa: SLF001
     finally:
-        page._worker = None                                          # noqa: SLF001
+        page._sheet_worker = None                                    # noqa: SLF001
         page._export_worker = None                                   # noqa: SLF001
 
-    page._worker = SimpleNamespace(request_stop=lambda: stopped.append("识别"), stoppable=True)  # noqa: SLF001
+    page._sheet_worker = SimpleNamespace(request_stop=lambda: stopped.append("清单"), stoppable=True)  # noqa: SLF001
     try:
         page._stop_btn.setEnabled(True)                              # noqa: SLF001
         page._on_stop_clicked()                                      # noqa: SLF001
         assert page._hint.text() == "正在停……这一次不会出文件。"       # noqa: SLF001
     finally:
-        page._worker = None                                          # noqa: SLF001
+        page._sheet_worker = None                                    # noqa: SLF001
 
 
 def test_pdfium_guard_is_reentrant_and_try_hold_does_not_wait():

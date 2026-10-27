@@ -182,22 +182,7 @@ def test_format_dxf_exports_say_they_were_not_registered(gate, monkeypatch, tmp_
     assert "描图底已生成" in text and "没登记进档案" in text and REASON in text
 
 
-def test_format_recognize_worker_reports_db_reason(gate, monkeypatch, tmp_path) -> None:
-    """识别 worker：连不上库不再是「识别时出错了，请重试」。"""
-    from activity import format_activity as fa
-
-    # 按内容判档之后，b"x" 改名叫 .png 不再算图片（2026-09-16）——要一张真 PNG
-    from PIL import Image
-
-    img = tmp_path / "p.png"
-    Image.new("RGB", (8, 8), "white").save(img, format="PNG")
-    got = []
-    w = fa._RecognizeWorker(str(img))                              # noqa: SLF001
-    w.done.connect(lambda table, err: got.append((table, err)))
-    w.run()                                                        # 直接跑线程体，不 start
-    assert got and got[-1][0] is None
-    assert REASON in got[-1][1] and "请重试" not in got[-1][1]
-
+# （「按料单识别」那颗键与它的后台线程 2026-10-26 用户「删掉弃用」，钉它的用例随之删了）
 
 # ---------------------------------------------------------------- 表单流
 

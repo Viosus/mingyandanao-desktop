@@ -637,6 +637,8 @@ class CheckActivity(PageActivity):
         # 框里一份 Excel 勾的工作表变了（2026-10-21）：读出来的东西不一样了，照放了文件一样重核
         box.picks_changed.connect(lambda _p: self._schedule_check())
         box.clicked.connect(lambda b=box: self.show_box_menu(b))
+        # 右键框里一份文件「另存为…」那一句结果（2026-10-26）
+        box.notice.connect(lambda said: self._hint.setText(said))
         # 资源页文件列表拖来的库里的文件（2026-10-07）：按编号取回再放进这个框，同「从这一单的文件里选」
         box.library_handler = lambda rows, b=box: self.take_library_files(b, rows)
         self._boxes.append(box)

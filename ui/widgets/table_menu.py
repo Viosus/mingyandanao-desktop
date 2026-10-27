@@ -20,6 +20,10 @@
 6. **文件列表复制的是文件（2026-10-13）**：给了 `copy_mime`（资源页文件卡片与「详细信息」）时多一项
    「复制文件」，Ctrl+C 也连文件一起复制——剪贴板里是「库里的文件」格式 + 原来那段文字，粘进整理 / 核对 /
    明言AI 是那几份文件、粘进输入框还是那段字（收的一边见 `ui/widgets/paste_files`）。
+7. **「另存为…」（2026-10-26 用户「右键任何文件都可以跳出另存为功能」）**：「打开所属文件」下面一项，
+   亮不亮跟它同一个判据（有所属文件才亮）；文件列表多选了几份时是「另存为…（N 份）」、存进一个文件夹。
+   问存到哪儿、取件、拷贝、说结果全在 `activity/save_as.py`（这里只交「哪几份」）；点下去之前一句库都不查，
+   右键那几种表（任务单、核对发现……）照 `_open` 的办法在后台先查它属于哪份文件。
 
 **卡片也用这一份菜单（2026-09-24 明言大脑电脑版改版）**：资源页与首页的文件夹、文件改成
 得到那样的卡片（`ui/widgets/card_grid.py`），「详细信息」那张表照旧在。卡片的右键、卡片上的「···」、
@@ -473,6 +477,13 @@ class RowMenu(QObject):
         # 2026-09-15 删（用户「所有链接本地盘的接口全都弃用」）——文件本体在云端、本机多半没有
         act = menu.addAction("打开所属文件", lambda: self._open(ref, "file", lazy_row))
         act.setEnabled(ok)
+        # 「另存为…」（文件头第 7 条）：一份时与「打开所属文件」同一个判据；文件列表多选了几份时一起存
+        save_items = self._save_items(rows, ref if ok else None, lazy_row)
+        from activity.save_as import ACTION
+
+        act_save = menu.addAction(ACTION if len(save_items) <= 1 else f"{ACTION}（{len(save_items)} 份）",
+                                  lambda: self._save_as(save_items))
+        act_save.setEnabled(bool(save_items))
 
         # 图纸才有「用 CAD 打开」（用户反馈第 12 条）
         # **只看记录里那个文件名的后缀，不取件**：菜单是点右键那一刻现搭的，
@@ -544,6 +555,52 @@ class RowMenu(QObject):
 
         return fetch_then(owner, resolve, ready, say=self._say,
                           key=("menu", kind, row.get("id"), how))
+
+    def _save_items(self, rows: list[dict], ref, lazy_row: dict | None) -> list:
+        """「另存为…」存哪几份（`activity.save_as.SaveItem`）。一份：所属文件那一份（`ref` / `lazy_row`，同「打开所属文件」）；
+        文件列表（kind="file"）多选了几份：每一份带库里编号的（没编号的按行里那条本机路径）。"""
+        from activity.save_as import SaveItem, row_name
+
+        if self._kind == "file" and len(rows) > 1:
+            out = []
+            for row in rows:
+                fid = row.get("id")
+                try:
+                    fid = int(fid) if fid is not None else None
+                except (TypeError, ValueError):
+                    fid = None
+                item = SaveItem(name=row_name(row), file_id=fid,
+                                path="" if fid is not None else str(row.get("src_path") or ""))
+                if item.usable():
+                    out.append(item)
+            return out
+        if ref is not None:
+            name = row_name(rows[0]) if self._kind == "file" and rows else ""
+            name = name or self._shown_name(ref.archive_path or ref.src_path)
+            item = SaveItem(name=name, file_id=ref.file_id,
+                            path=str(ref.src_path or "") if ref.file_id is None else "")
+            return [item] if item.usable() else []
+        if lazy_row is not None:
+            kind = self._kind
+            row = dict(lazy_row)
+            label = self._label
+
+            def resolve(conn):
+                from bll.store import links
+
+                found = links.resolve_file(conn, kind, row)
+                if not found.ok:
+                    return None, found.why_not or f"这条{links.KINDS.get(kind, label)}没有关联到任何文件"
+                return {"id": found.file_id, "src_path": found.src_path,
+                        "archive_path": found.archive_path}, ""
+
+            return [SaveItem(name=row_name(row), resolve=resolve)]
+        return []
+
+    def _save_as(self, items: list) -> str:
+        from activity.save_as import save_as
+
+        return save_as(self._table, items, say=self._say)
 
     @staticmethod
     def _shown_name(raw: str) -> str:

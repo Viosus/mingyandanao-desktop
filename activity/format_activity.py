@@ -1,5 +1,11 @@
-"""格式页（侧栏上叫「整理」）：手写 / 拍照 / 扫描的料单 → 识别 → 自检 → 逐格人工核对
-→ 存为本单料单（第 11 条），以及各种文件之间转格式。
+"""格式页（侧栏上叫「整理」）：各种文件之间转格式；Excel 料单逐格读成料单表 → 自检 → 逐格人工核对
+→ 存为本单料单（第 11 条）。
+
+**2026-10-26 用户「整理界面的『按料单识别』按键和功能都删掉弃用」**：中栏那颗「按料单识别」（把手写 / 拍照 /
+扫描件交给视觉模型认成玻璃料单表）连同它的后台线程整条删了。下面那几段说「识别」的留档讲的是它，读的时候
+换成「Excel 料单逐格读出来的那张表」——料单表从此只有这一种来源（`_read_sheet_path`，零模型）；扫描件、
+图片转 Excel / PDF / Word / 提取文字照旧走 qwen 整理那条路，转 DXF 的描图底 / 自动描线照旧。核对框里那条
+「抄出来的字像料单再按料单识别一遍」是核对自己的（`bll/check/from_files`），不在这一页，没动。
 
 第二个业务阶段（接单 → **格式** → 核对 → …）的承载页。**只有一页，没有子页签**
 （2026-09-28 用户「把读图纠错的整个功能删掉，现在完全不需要这个功能了」：原先的第二个
@@ -7,7 +13,7 @@
 确认过的拼进料单识别提示词——连同 `bll/readhints/`、`bll/dwg/geometry.py`、
 `ui/widgets/dxf_view.py` 整个删掉；页签容器随之拿掉，转换那一页直接摆在页面上）。
 
-- **料单转换**：把手写 / 拍照 / 扫描（PDF 第一页）的料单交给视觉模型识别成表 → 七类硬约束自检
+- **料单转换**（2026-10-26 起视觉识别那一半删了，见上）：把手写 / 拍照 / 扫描（PDF 第一页）的料单交给视觉模型识别成表 → 七类硬约束自检
   （bll/parsers/scan_selfcheck）→ 原图在左、表格在右逐格核对改错 → 勾选无误的行 → 转格式。
   **识别恒不可信**（CLAUDE.md 实测：6 个字段最好只对 1 个），有 issue 的行默认不勾选，
   永远没有「识别直接入库」的路径——入库的是人核对、勾选、双击之后的值。
@@ -71,7 +77,7 @@ worker 不碰控件）。
   改动时间与大小），比例刚摆上按钮的一个双击间隔里鼠标点进来的不算确认（不走模态，铁律 2）。
 - 第二个框（版式）建页时不摆，第一次露出来 / 眼睛小窗借 / 放文件 / 换目标时才摆（`_ensure_choices`）：
   建页不再用 openpyxl 打开 6 份模板。版式表头的缓存挪进 `bll/formats/excel_layouts`，按模板改动时间认。
-- 「要转的文件」那个菜单 exec 完就 deleteLater；「按料单识别」接着用落框时已解出来的那张图。
+- 「要转的文件」那个菜单 exec 完就 deleteLater。
 
 2026-10-05「转换规则」那颗键改开小窗（用户：「切换到了某一个功能以后打开规则就是一个小窗口，只显示此功能相关的规则……
 可以直接做维护」）：`_open_rules` → `activity/format_rules_window.py`，只列眼前这一条转换会带的规则。带不带、带哪一种
@@ -294,70 +300,10 @@ _DXF_HANDLERS = {
     "pdf_scaled": "_export_pdf_dxf_scaled",
 }
 
-class _RecognizeWorker(QThread):
-    """识别一张照片 / 扫描件：读字节 → vision → selfcheck。全程不碰 Qt 控件。"""
-
-    done = Signal(object, str)      # (ScanTable | None, 中文错误)
-    image_ready = Signal(bytes)     # 读到的图片字节（PDF 是渲染出的第一页），给左侧原图看
-    progress = Signal(str)          # 识别途中的一句进度（中文），给提示条
-
-    def __init__(self, path: str, parent=None) -> None:
-        super().__init__(parent)
-        self._path = path
-        self._stop = False
-
-    def request_stop(self) -> None:
-        """用户按了「停止」。"""
-        self._stop = True
-
-    # 识别途中「模型正在回传识别结果：已到第 N 行……」那句进度 2026-10-15 删了（用户：不讲 AI 的工作状况；
-    # 有转圈与「停止」），`_on_progress` 随之删了
-
-    def run(self) -> None:  # noqa: D102
-        try:
-            from bll.parsers.scan_material import read_image_bytes, recognize_material_photo
-            from bll.parsers.scan_selfcheck import selfcheck
-            from bll.store import db
-
-            from bll.parsers.scan_material import pdf_page_count
-
-            # 渲第 1 页与数页数都走 pdfium：锁由 bll 那几处自己按段拿（bll/pdfium_guard），
-            # 这里不在外面再包一层；发给模型那一段本来就不碰 pdfium
-            data, err = read_image_bytes(self._path)
-            pages = 0 if err else pdf_page_count(self._path)
-            if err:
-                self.done.emit(None, err)
-                return
-            self.image_ready.emit(bytes(data))
-            # 多页扫描件只识别第 1 页。以前这件事**一个字都不说**（函数 docstring 写着
-            # 「其余页如实在说明里提醒」，而那句提醒从来没实现过），2026-09-16 补上。
-            if pages > 1:
-                self.progress.emit(f"这份 PDF 共 {pages} 页，只识别第 1 页。")
-            try:
-                conn = db.connect()
-            except OSError as exc:
-                # 没登录时原先落进下面那句「识别时出错了，请重试」——重试也一样（2026-09-15）
-                self.done.emit(None, f"打不开数据库，没法识别：{errtext.said(exc)}")
-                return
-            try:
-                table = recognize_material_photo(data, source_file=self._path, conn=conn,
-                                                 should_stop=lambda: self._stop)
-                if table.rows:
-                    selfcheck(table, conn=conn)
-            finally:
-                conn.close()
-            self.done.emit(table, "")
-        except Exception as e:  # noqa: BLE001 - 细节进日志，界面给人话
-            import sys
-
-            print(f"[format] 识别异常: {e!r}", file=sys.stderr, flush=True)
-            self.done.emit(None, "识别时出错了。")
-
-
 class _ExportWorker(QThread):
     """任何文件 → 文字 / Excel（bll/formats/any_export）：读内容 + 调 qwen + 落文件都在线程里。
 
-    调 qwen 要几十秒到一两分钟，主线程上跑就是「点了没反应」。与 `_RecognizeWorker` 同一套
+    调 qwen 要几十秒到一两分钟，主线程上跑就是「点了没反应」。与 `_ScaleWorker` 同一套
     约定：只发信号不碰控件；`done` 三条路（成功 / 失败 / 异常）都发，收尾接 `finished`。
     """
 
@@ -765,7 +711,6 @@ class FormatActivity(PageDragFeedback, PageActivity):
         #: 眼睛的整理小窗借着这几件没有（2026-09-27 #16）。2026-09-28 铁律 12 之后两副面孔的字
         #: 一样（整页上也不写说明了），这个标志只剩「借没借」这一层意思，给壳层与用例看。
         self._compact = False
-        self._worker: _RecognizeWorker | None = None
         self._export_worker: _ExportWorker | None = None
         #: 「按图上的比例」第一下找比例的那条线程（2026-10-21 起另占一个位子：转换排着队时照样能找）
         self._scale_worker: _ScaleWorker | None = None
@@ -777,7 +722,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._landing_job = None
         self._source_path = ""
         #: 框里的**全部**文件（2026-09-18 用户「那就改成接受多份转」）。
-        #: `_source_path` 仍然是「主文件」= 最后放进来的那一份，图纸 / 料单识别 /
+        #: `_source_path` 仍然是「主文件」= 最后放进来的那一份，图纸 / Excel 料单 /
         #: 转 DXF 这些一次只对一份的事情照旧只看它；只有「提取文字」与
         #: 「转 Excel / PDF / Word」那条内容路会把这一串全部读进去。
         self._source_paths: list[str] = []
@@ -788,8 +733,6 @@ class FormatActivity(PageDragFeedback, PageActivity):
         #: 原件路径 → 只抽了选中那几页的副本（2026-10-21 用户「pdf文档放进文件框的时候可以选择转换的页码」）。
         #: 「确认转换」那一下才抽（`_prepare_pages`），方向确认窗问的是这份副本；转正的副本再盖在它上面（`_effective`）
         self._paged: dict[str, str] = {}
-        #: 选页的代次：框里一份文件的选页一变就加一，识别那条线程记着起跑时的代次，回来时对不上就不用（2026-10-21 复核）
-        self._pick_gen = 0
         #: 源文件给人看的名字。云端取回的文件本机叫 <sha256>.xlsx，提示条与核对窗要用库里的原名
         self._source_name = ""
         #: 源文件在 files 表里的 id（从「这一单的文件里选（含云端）」打开的才有；拖进来的本机文件没有）。
@@ -1218,12 +1161,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._photo.clear()
         self._grid.setRowCount(0)
         got = self._sniff
-        self._photo_for = ""
         if got.kind == "image":
             pix = QPixmap(str(path))
             if not pix.isNull():
                 self._photo.set_pixmap(pix)
-                self._photo_for = str(path)   # 「按料单识别」时不再解一遍（_recognize_path）
         self._show_source(path)
         from bll.formats.content import READABLE_KINDS
 
@@ -1235,9 +1176,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # 在此之前图片与扫描件一落框就被送去打一次「玻璃料单」视觉识别：实测 196 秒，
         # 对一份扫描合同还注定认不出；这期间「提取文字」被拦着，识别完闸门又没重算，
         # 按钮索性永远灰着——用户报的「pdf 没法提取文字，我怀疑图片也不能」就是它。
-        # 现在：要识别料单，中栏那颗「按料单识别」点一下；别的转换立刻就能用。
-        # 这句只说结果（2026-09-28 铁律 12）：原先后面接着「在「转成什么格式」里选…点确认」
-        # 「点那颗「按料单识别」」一类下一步，删了。
+        # 后来改成中栏一颗「按料单识别」点了才认；2026-10-26 用户「整理界面的『按料单识别』按键和功能都删掉弃用」，
+        # 那颗键与识别那条路整个删了（扫描件、图片转 Excel / PDF / Word 照旧走 qwen 整理那条路）。
+        # 这句只说结果（2026-09-28 铁律 12）：原先后面接着「在「转成什么格式」里选…点确认」一类下一步，删了。
         said = f"{shown} 是{self._sniff.zh}，已收进「要转的文件」那个框。"
         self._say_result(said)
         return said
@@ -1463,6 +1404,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._src_box.picks_changed.connect(self._on_source_picks_changed)
         # 粘到小框上的图片没存下来（2026-10-21）：原因写上提示条
         self._src_box.paste_failed.connect(lambda why: self._hint.setText(why))
+        # 右键框里一份文件「另存为…」那一句结果（2026-10-26）
+        self._src_box.notice.connect(lambda said: self._hint.setText(said))
         return self._src_box
 
     # ---- 「临时信息」：框底下那个小文本框（2026-10-05） ----
@@ -1754,20 +1697,15 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._tpl_box.setMinimumHeight(88)
         self._tpl_box.clicked.connect(self._pick_custom_template)
         self._tpl_box.changed.connect(self._on_custom_template_changed)
+        self._tpl_box.notice.connect(lambda said: self._hint.setText(said))
         self._tpl_box.hide()
         bv.addWidget(self._tpl_box)
         bv.addStretch()
 
         # 「存为本单料单」从格式下拉里搬出来（用户「多余的工作可以在文件转出来以后再说」）：
         # 它不是一种格式，是一个**动作**——把核对过的料单入库成当前单的料单，
-        # 核对页与报价页接着才有数可用。只在手上真有料单表时才露出来。
-        # 「按料单识别」：2026-09-16 起识别不再落框就自动跑（那会白等一两分钟、还挡住别的转换），
-        # 改成显式点一下。只在这份文件是图片 / 扫描件时露出来。
-        self._recognize_btn = QPushButton("按料单识别")
-        set_btn_role(self._recognize_btn, "outline")
-        self._recognize_btn.clicked.connect(self._on_recognize_clicked)
-        self._recognize_btn.hide()
-        bv.addWidget(self._recognize_btn)
+        # 核对页与报价页接着才有数可用。只在手上真有料单表（Excel 逐格读出来的那张）时才露出来。
+        # 旁边原先那颗「按料单识别」（扫描件 / 图片交给视觉模型认成料单表）2026-10-26 用户「删掉弃用」，整条删了。
 
         self._save_order_btn = QPushButton("存为本单料单")
         set_btn_role(self._save_order_btn, "outline")
@@ -1860,10 +1798,10 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return title, None, said
 
         if self._source_path and target not in ("dxf", "image") \
-                and self._export_worker is None and self._worker is None:
+                and self._export_worker is None:
             # 这一条本身就转不了（「X.dwg」是 CAD 图纸，出不了 Word。）：根本不会去问模型，不列规则、摆那一句原因
             # （2026-10-05 复核：原先照样写「下一次会带 N 条」）。判据就是「确认转换」那一道闸 `_convert_blocked`，
-            # 不另写一份。框里空着、上一份还在转、还在识别这几种是一时的，照常列规则；转 DXF / 转图片本来就不带规则
+            # 不另写一份。框里空着、上一份还在转这几种是一时的，照常列规则；转 DXF / 转图片本来就不带规则
             blocked = self._convert_blocked(target)
             if blocked:
                 return none(blocked)
@@ -1900,21 +1838,6 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if not option and kind in ("sheet", "csv") and one and not notes:
             return none(_SHEET_SAID)
         return uses(option)
-
-    def _on_recognize_clicked(self) -> None:
-        """「按料单识别」：显式去打一次视觉模型，认这张图上的玻璃料单。"""
-        src = self._source_path
-        if not src:
-            self._hint.setText("框里还没有文件。")
-            return
-        got = self._sniff_of(src)
-        if got is None or not got.is_image_like:
-            self._hint.setText(f"这是{got.zh if got else '认不出的文件'}，没有图可认。")
-            return
-        if self._worker is not None:
-            self._hint.setText("还在识别。")
-            return
-        self._recognize_path(src)
 
     def _on_target_changed(self, _i: int = 0) -> None:
         """换了「转成什么格式」：第二个框整个重建（能选什么由目标 + 这份文件决定）。"""
@@ -2121,12 +2044,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
             return ""
         return str(combo.currentData() or "")
 
-    # ---- 提示条与转圈：两条后台路（识别 / 转换）共用一条提示条，谁也不许盖掉谁 ----
+    # ---- 提示条与转圈：几条后台路（转换 / 找比例 / 图纸清单）共用一条提示条，谁也不许盖掉谁 ----
 
     def _workers(self) -> list:
         """现在还在跑的后台活。转圈停不停、提示条能不能改，都看它。"""
-        return [w for w in (getattr(self, "_worker", None),
-                            getattr(self, "_export_worker", None),
+        return [w for w in (getattr(self, "_export_worker", None),
                             getattr(self, "_sheet_worker", None),
                             getattr(self, "_scale_worker", None)) if w is not None]
 
@@ -2143,7 +2065,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
     def stop_workers(self) -> None:
         """退出前把这一页的后台活收干净（2026-10-04 卡顿排查实锤的闪退）。
 
-        识别 / 转换 / 填单据 / 图纸清单 / 立面图统计都是这一页的子 QThread（parent=self），
+        转换 / 填单据 / 图纸清单 / 立面图统计都是这一页的子 QThread（parent=self），
         一趟几十秒到几分钟是常态；人在这时关程序，页面随窗口析构、里面还在跑的 QThread 跟着被析构
         就是 qFatal（0xC0000409，两个绑定都复现过）。所以同核对页 `stop_workers` 那条：请它停、
         **等到停**（不设时限——等 3 秒就放手照样崩），之后这一页不再起新的活。
@@ -2256,7 +2178,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         最多等 `pdfium_guard.GUI_TRY_S`（30 毫秒；等着的时候后台攥满 5 毫秒就让，复核第二轮），
         还拿不到就**不再等**：先按「还没认」摆进框，记下来，过一小会儿再试
         （`_arm_resniff_retry`；锁现在由 bll 按段拿、一段零点一秒上下，转 DXF 写文件那几秒根本不拿），
-        那条活跑完（`_clear_export_worker` / `_clear_worker` / 识别渲完第 1 页）也再判一次
+        那条活跑完（`_clear_export_worker` / `_clear_scale_worker` 这几处）也再判一次
         （`_resniff_deferred`）。不是 PDF 的不碰 pdfium，照常当场判。
         """
         from bll import pdfium_guard
@@ -2342,13 +2264,6 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if btn is not None:
             # 「存为本单料单」只在真有料单表时露出来：它是动作不是格式
             btn.setVisible(has_table)
-        rec = getattr(self, "_recognize_btn", None)
-        if rec is not None:
-            got = self._sniff_of(self._source_path)
-            rec.setVisible(bool(got is not None and got.is_image_like))
-            rec.setEnabled(self._worker is None)
-            rec.setText("正在识别……" if self._worker is not None
-                        else ("重新按料单识别" if has_table else "按料单识别"))
         if why and (self._source_path or self._own_notes()):
             # 已经放了文件（或写了临时信息，2026-10-05）却转不了：把原因说出来
             self._note_blocked(why)
@@ -2647,19 +2562,6 @@ class FormatActivity(PageDragFeedback, PageActivity):
         """真拿去转的那一份：转正的副本 > 只有选中那几页的副本 > 原件。判档、计数、显示的名字一律仍看原件。"""
         return self._copy_of(self._rotated, path) or self._copy_of(self._paged, path) or path
 
-    def _paged_now(self, path: str) -> str:
-        """这一份选了页就当场抽成副本（按料单识别用：认的是选中的第一页）；没选页、抽不成都回原件。"""
-        picks = self._src_box.page_picks()
-        pages = next((v for k, v in picks.items() if self._pkey(k) == self._pkey(path)), None)
-        if not pages:
-            return path
-        from bll.formats import pdf_rotate
-
-        out, _said = pdf_rotate.pages_copy(path, pages, name=self._src_box.display_name(path))
-        if str(out) != str(path):
-            self._paged[str(path)] = str(out)
-        return str(out)
-
     def _prepare_pages(self) -> None:
         """「确认转换」那一下：框里选了页的 PDF 各抽成一份只有那几页的副本（`pdf_rotate.pages_copy`）。
         抽不成的照整份转，并把那一句写上提示条（只转几页还是整份，人得知道）。"""
@@ -2686,22 +2588,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if pend and self._pkey(pend[0]) == key:
             self._pending_scale = None
             self._confirm_btn.setText("确认转换")
-        self._pick_gen += 1               # 在跑的识别是照原来那几页认的：回来了也不用（`_on_recognized`）
         if self._source_path and self._pkey(self._source_path) == key:
             got = self._sniff_of(self._source_path)
-            if got is not None and got.kind in ("sheet", "csv") and self._worker is None:
+            if got is not None and got.kind in ("sheet", "csv"):
                 self._accept_source(self._source_path, self._source_name, self._source_file_id)
                 return
-            if self._table_data is not None and self._table_data is not getattr(self, "_sheet_table", None):
-                # 扫描件 / 图片照原来那几页识别出的料单表（2026-10-21 复核）：不清的话 `has_table` 那条路照旧拿它转、
-                # 存为本单料单也存它，而人眼里选的是另外几页
-                self._table_data = None
-                self._reviewed_for = ""
-                self._grid.setRowCount(0)
-                self._photo.clear()
-                self._photo_for = ""
-            if self._worker is not None:
-                self._worker.request_stop()
         self._sync_convert_choices()
 
     def _ask_rotation_on(self) -> bool:
@@ -2725,7 +2616,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         """
         table = self._table_data
         if table is None:
-            self._hint.setText("还没识别出料单表。")
+            self._hint.setText("还没有料单表。")
             return False
         if self._reviewed_for != self._source_path:
             dlg = self._ensure_review_dialog()
@@ -2866,51 +2757,6 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._hint.setText(said)
         return said
 
-    def _recognize_path(self, path: str) -> None:
-        if getattr(self, "_closing", False):
-            return                   # 正在退出：不再起新的后台活（stop_workers 之后）
-        if self._worker is not None:
-            self._hint.setText("上一张还在识别。")
-            return
-        self._source_path = path
-        self._table_data = None
-        self._reviewed_for = ""
-        got = self._sniff_of(path)
-        # 放进框那一下已经把这张图解出来摆着了：同一张就接着用，不在界面线程上再整张解一遍
-        # （2026-10-04 F9-12：十几兆的照片 QPixmapCache 不留，每次重解要一两百毫秒）
-        same = (got is not None and got.kind == "image" and self._photo.has_image()
-                and getattr(self, "_photo_for", "") == str(path))
-        if not same:
-            self._photo.clear()
-            self._photo_for = ""
-        if got is not None and got.kind == "image" and not same:   # PDF 的预览由 worker 渲好了再发过来
-            pix = QPixmap(str(path))
-            if not pix.isNull():
-                self._photo.set_pixmap(pix)
-                self._photo_for = str(path)
-        # 2026-09-16 实测（40 行、2560px）：qwen3.8-max 看图 35 秒、之后每行约 1.5 秒，一张几十行
-        # 的料单要一两分钟；同日拍板视觉换 qwen3.8-flash（首字 4～7 秒、40 行 42～50 秒）。
-        # 只说开始了（2026-10-15 起识别途中不报模型的进度，有转圈与「停止」）
-        self._hint.setText("正在识别……")
-        self._busy.set_busy(True)
-        # 选了页的 PDF 认的是选中的第一页（2026-10-21）：抽成副本再交给识别
-        self._worker = _RecognizeWorker(self._paged_now(path), self)
-        self._worker.pick_gen = self._pick_gen
-        self._worker.image_ready.connect(self._show_photo_bytes)
-        # 渲完第 1 页 pdfium 那把锁就放了：挪后的判档不必等模型那几十秒
-        self._worker.image_ready.connect(lambda _data: self._resniff_deferred())
-        self._worker.progress.connect(self._hint.setText)
-        self._worker.done.connect(self._on_recognized)
-        self._worker.finished.connect(self._clear_worker)
-        self._worker.start()
-        # **起完线程要把界面同步一遍**（2026-09-16 对抗式复核查出）：`_stop_btn` 的可见性
-        # 全仓只有 `_sync_busy` 一处在管，而这两行原先只在 `_clear_worker` 里跑
-        # ——等于只在识别**结束之后**才对。于是识别那一两分钟里没有「停止」可按
-        # （`request_stop` 与 `should_stop` 早就接好了，就是没有按钮去触发），
-        # 「按料单识别」也还是可点的、文案没变。
-        self._sync_busy()
-        self._sync_convert_choices()
-
     def _read_sheet_path(self, path: str, shown: str = "") -> str:
         """Excel 料单 / 合同表体 → 识别表（代码解析，不经模型；bll/parsers/sheet_scan）。
 
@@ -2921,9 +2767,6 @@ class FormatActivity(PageDragFeedback, PageActivity):
         """
         from bll.parsers.sheet_scan import read_sheet_table
 
-        if self._worker is not None:
-            self._hint.setText("上一张还在识别。")
-            return self._hint.text()
         self._source_path = path
         self._table_data = None
         self._reviewed_for = ""
@@ -2948,54 +2791,6 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._reviewed_for = path
         self._say_result(said)
         return said
-
-    def _show_photo_bytes(self, data: bytes) -> None:
-        if self._photo.has_image():
-            return
-        pix = QPixmap()
-        if pix.loadFromData(bytes(data)):
-            self._photo.set_pixmap(pix)
-            self._photo_for = ""
-
-    def _clear_worker(self) -> None:
-        # 接的是 QThread.finished：**成功、失败、异常三条路都会走到这里**，
-        # 只在 _on_recognized 的成功分支里停转圈的话，识别失败时圈会一直转下去。
-        self._worker = None
-        self._sync_busy()          # 别的活还在跑就继续转（2026-09-16）
-        self._resniff_deferred()   # 渲第 1 页时落进框的 PDF，现在判（bll/pdfium_guard）
-        # **识别完了必须把闸门重算一遍**：`_convert_blocked` 在识别期间回的是
-        # 「还在识别，等它出来」，识别结束却没有人再算一次，于是确认按钮**永远灰着**、
-        # tooltip 还挂着那句话——用户报的「pdf 没法提取文字，我怀疑图片也不能」，
-        # 「点不动」那一半就是这一行漏掉造成的（2026-09-16 实测）。
-        self._sync_convert_choices()
-
-    def _on_recognized(self, table, err: str) -> None:
-        if getattr(self, "_closing", False):
-            return                   # 正在退出：排队送到的结果不再弹窗、不再登记产物（2026-10-04 复核）
-        worker = self.sender()
-        if getattr(worker, "pick_gen", self._pick_gen) != self._pick_gen:
-            return                   # 识别途中改了选页：这一份是照原来那几页认的，不用（2026-10-21 复核）
-        # 识别的结果**不许盖掉还在跑的那条转换**（2026-09-16 审出来的：识别先回来
-        # 就把提示条改成失败句，而「整理成 Excel」还在后台跑一分多钟）
-        busy = self._export_worker is not None
-
-        def say(text: str) -> None:
-            if not busy:
-                self._hint.setText(text)
-
-        if table is None:
-            # 失败也要把表清空：上一份文件识别出来的行留在格子里，
-            # 人会以为那是这一份的（2026-09-16 审出来的）
-            self._fill_grid()
-            say(err or "识别失败")
-            return
-        self._table_data = table
-        self._fill_grid()
-        if not table.rows:
-            say(table.note or "没识别出内容。")
-            return
-        n_issues = sum(1 for r in table.detail_rows if r.issues)
-        say(f"{table.note}　自检发现 {n_issues} 行有问题。")
 
     def _fill_grid(self) -> None:
         from bll.parsers.scan_table import COLUMNS
@@ -3130,13 +2925,6 @@ class FormatActivity(PageDragFeedback, PageActivity):
         # 「按图上的比例」第二下是确认比例，一次双击不能在比例还没摆出来时就点进去
         if self._scale_worker is not None:
             return "正在找图上的比例。"
-        # **「还在识别」只拦真正要用料单表的目标**（2026-09-16）：
-        # 原先它拦住所有目标，于是一份扫描件在识别那一两分钟里连「提取文字」都点不动
-        # ——而提取文字根本用不上料单表。
-        needs_table = (target == "dxf" and self._current_option() == "numbering") or (
-            target in _TABLE_TARGETS and bool(self._table_data and self._table_data.rows))
-        if self._worker is not None and needs_table:
-            return "还在按料单识别。"
         n = len(self._all_sources())
         if n > 1 and target in ("dxf", "image"):
             # **说清楚，别静默挑一份就转**（2026-09-18）：转 DXF 与转图片都是「一份图对一份

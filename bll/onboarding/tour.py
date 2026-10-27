@@ -39,8 +39,8 @@ PAGE_ZH = {
 }
 #: 页在侧栏哪一组（空串 = 最上面那几项；与 `activity/nav_map.NAV_SECTIONS` 对齐，用例钉着）
 SIDEBAR_GROUP = {
-    "home": "", "todos": "", "orders": "", "pricing": "", "chat": "",
-    "format": "文件与知识", "check": "文件与知识", "dict": "文件与知识",
+    "home": "", "todos": "", "orders": "", "chat": "",
+    "format": "文件与知识", "check": "文件与知识", "pricing": "文件与知识", "dict": "文件与知识",
     "customers": "客户与拜访", "meetings": "客户与拜访",
     "settings": "最下面",
 }

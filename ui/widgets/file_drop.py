@@ -20,6 +20,9 @@ PDF 选页（2026-10-24 用户「ai对话里需要有这个功能」）：PDF �
 点开是整理页那扇平铺选页的窗（`pdf_pages_dialog.py`，资源管理器那一套选法）。选了之后明言AI 读、转、核对这一份
 都只用那几页（对话页把它记进这个会话的文件名单，`bll/ai/file_tools._page_map` 取件时抽页）。按完「让 AI 读」
 那一格照旧点得开，改了下一句起照新的读。只管 AI 读哪几页；「解析入库」照旧读整份。
+
+右键两种卡片都有「另存为…」（2026-10-26 用户「右键任何文件都可以跳出另存为功能」）：放进来的那份按它的本机路径、
+做好的那份按刚写出来的路径（不在了按 file_id 从库里取回），做法在 `activity/save_as.py`，结果写在卡片下面那一行。
 """
 
 from __future__ import annotations
@@ -176,6 +179,25 @@ class FileDropCard(QFrame):
         self._buttons = (self._read_btn, self._parse_btn, cancel)
         wire_button_cursors(self)
 
+    def contextMenuEvent(self, event) -> None:  # noqa: N802
+        """右键这张卡片：「另存为…」放进来的这一份（见文件头）。"""
+        from activity.save_as import SaveItem, popup
+
+        popup(self, event.globalPos(), [SaveItem(name=Path(self._path).name, path=self._path)],
+              say=self._say_saved)
+        event.accept()
+
+    def _say_saved(self, text: str) -> None:
+        """另存为的结果写在卡片最下面一行（不碰那三颗键：还没点过的照样能点）。"""
+        label = getattr(self, "_saved", None)
+        if label is None:
+            label = QLabel("")
+            label.setObjectName("fileDropInfo")
+            label.setWordWrap(True)
+            self.layout().addWidget(label)
+            self._saved = label
+        label.setText(text)
+
     def _decide(self, action: str) -> None:
         for b in self._buttons:
             b.setEnabled(False)
@@ -261,6 +283,7 @@ class FileResultCard(QFrame):
         mark_card(self)
         self._file_id = file_id
         self._path = path
+        self._name = str(name or "")
 
         col = QVBoxLayout(self)
         col.setContentsMargins(T.px(14), T.px(12), T.px(14), T.px(12))
@@ -316,6 +339,16 @@ class FileResultCard(QFrame):
     def _say(self, text: str) -> None:
         self._said.setText(text)
         self._said.show()
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802
+        """右键这张卡片：「另存为…」做好的这一份（刚写出来的路径还在就拷它，不在了按 file_id 取回）。"""
+        from activity.save_as import SaveItem, popup
+
+        path = self._path if self._path and Path(self._path).exists() else ""
+        popup(self, event.globalPos(),
+              [SaveItem(name=self._name or Path(self._path).name, file_id=self._file_id, path=path)],
+              say=self._say)
+        event.accept()
 
 
 def _pdf_pages(path: str | Path) -> int:

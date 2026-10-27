@@ -124,16 +124,16 @@ def test_new_order_folder_goes_to_resources_and_an_old_config_still_shows_it(hom
     assert [a.key for a in got] == ["export_contract", "drawing_extract", "add_customer", "new_order_folder"]
 
 
-def test_the_registry_leaves_room_for_a_fifth_and_no_more() -> None:
+def test_the_registry_takes_more_than_five_and_still_has_a_cap() -> None:
+    """2026-10-26 起一排放不下就左右滑，「最多五张」那道上限放开；`MAX_SLOTS` 只剩一道护栏。"""
     fifth = QuickAction("daily", "今天的核对小结", "check", "check")
-    got = registry(_PAGES + ("customers",), extra=(fifth,),
-                   order=["export_contract", "drawing_extract", "add_customer", "new_order_folder", "daily"])
-    assert [a.key for a in got][-1] == "daily" and len(got) == MAX_SLOTS == 5
     sixth = QuickAction("more", "多一张", "check", "check")
-    got = registry(_PAGES + ("customers",), extra=(fifth, sixth),
+    got = registry(_PAGES + ("customers",), extra=(fifth, sixth), hidden=[],
                    order=["export_contract", "drawing_extract", "add_customer", "new_order_folder",
                           "daily", "more"])
-    assert len(got) == 5, "最多五张"
+    assert [a.key for a in got][-2:] == ["daily", "more"] and len(got) == 6, "五张以上照摆"
+    many = tuple(QuickAction(f"x{i}", f"第{i}张", "check", "check") for i in range(MAX_SLOTS + 3))
+    assert len(registry(_PAGES + ("customers",), extra=many, hidden=[])) == MAX_SLOTS >= 10
     with pytest.raises(ValueError):
         registry(_PAGES, extra=(QuickAction("new_order_folder", "重复", "book", "orders"),))
 

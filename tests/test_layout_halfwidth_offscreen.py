@@ -84,8 +84,9 @@ def test_header_folder_and_summary_buttons_not_clipped_at_half_width(monkeypatch
         _not_clipped((page._import_btn, page._new_order_btn, page._more_btn))  # noqa: SLF001
         page.enter_folder(page._order_rows[0]["id"])  # noqa: SLF001
         _settle()
+        # 2026-10-26「信息收集完全」换成两头半圆的大描边键、「导出订单/合同」换成主色大键：半屏下也不许被裁
         _not_clipped((page._import_btn, page._new_order_btn, page._more_btn,  # noqa: SLF001
-                      page._export_btn, page._quote_btn))  # noqa: SLF001
+                      page._complete_btn, page._export_btn, page._quote_btn))  # noqa: SLF001
         page.show_section("summary")
         _settle()
         _not_clipped((page._customer_btn, page._rename_order_btn,  # noqa: SLF001

@@ -54,8 +54,8 @@ def inbox_option_shown(panel) -> bool:
 # ---------------------------------------------------------------- 格式页（activity/format_activity.py）
 
 def wait_workers(page, timeout_ms: int = 30000) -> None:
-    """等后台识别 / 转换跑完并把结果送进界面（原 `FormatActivity.wait_workers`）。"""
-    for w in (page._worker, page._export_worker):                       # noqa: SLF001
+    """等后台转换跑完并把结果送进界面（原 `FormatActivity.wait_workers`；「按料单识别」那条线程 2026-10-26 删了）。"""
+    for w in (page._export_worker,):                                    # noqa: SLF001
         if w is not None:
             w.wait(timeout_ms)
     _process_events()

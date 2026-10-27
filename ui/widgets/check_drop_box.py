@@ -58,6 +58,12 @@ dragEnter / dragMove / drop）——交给文字控件收它只回 Copy，从别
 
 **资源页拖来的「库里的文件」（2026-10-07）**：mime 里只有 {id, name}（`library_mime`），框不取件——给了
 `library_handler` 的框才收（整理页源框、核对框），交给它由页面按编号在后台取回；没给的框不亮、不接。
+
+**右键一行「另存为…」（2026-10-26 用户「右键任何文件都可以跳出另存为功能」）**：框里那一份拷一份到人选的地方，
+缺省文件名是 `display_name` 翻出来的原名（云端取回的那份本机叫哈希名）。问哪儿、拷贝都在 `activity/save_as.py`；
+结果那一句经 `notice` 交给页面写上提示条（框自己没有提示条）。右键的按下 / 松开这一行自己收下，不往清单的
+viewport 冒——那边会把松手当成「点了这个框」、先弹出选文件的菜单。`show_file_menu()` 是同一个菜单的入口
+（自检的菜单闸门从这里真 exec 一遍；框是空的时那一项灰着）。
 """
 
 from __future__ import annotations
@@ -154,6 +160,8 @@ class _FileRow(QFrame):
     remove_requested = Signal(str)
     drag_started = Signal(str)
     clicked = Signal()
+    #: 右键这一行：(路径, 全局坐标)
+    menu_requested = Signal(str, QPoint)
 
     def __init__(self, path: str, name: str, note: str, parent: QWidget | None = None,
                  picker: QWidget | None = None) -> None:
@@ -237,7 +245,14 @@ class _FileRow(QFrame):
             self._dragged = False
             event.accept()
             return
+        if event.button() == Qt.MouseButton.RightButton:
+            event.accept()              # 右键是这一行的菜单（contextMenuEvent），不往清单冒
+            return
         super().mousePressEvent(event)
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802
+        self.menu_requested.emit(self.path, event.globalPos())
+        event.accept()
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         if self._press is None:
@@ -260,6 +275,9 @@ class _FileRow(QFrame):
             if pressed_here and not dragged:
                 self.clicked.emit()
             return
+        if event.button() == Qt.MouseButton.RightButton:
+            event.accept()              # 同按下：松开不冒到清单的 viewport（那边会当成点了框）
+            return
         super().mouseReleaseEvent(event)
 
 
@@ -274,6 +292,8 @@ class CheckDropBox(QFrame):
     notes_changed = Signal()
     #: 往「临时信息」小框上粘的图片没存下来：原因（2026-10-21，口径在 `ui/widgets/paste_files`）。页面写上提示条
     paste_failed = Signal(str)
+    #: 右键一行「另存为…」之后那一句结果（2026-10-26）。框没有提示条，页面写上自己的
+    notice = Signal(str)
 
     #: 「临时信息」小文本框几行高：够写几句，又不把框里那张文件清单挤没
     _NOTES_LINES = 3
@@ -585,6 +605,7 @@ class CheckDropBox(QFrame):
             row.remove_requested.connect(self._on_row_remove)
             row.drag_started.connect(self._start_drag)
             row.clicked.connect(self.clicked)
+            row.menu_requested.connect(self.show_file_menu)
             self._list.setItemWidget(item, row)
         # 两份不同目录下的同名文件在清单上长得一模一样（复核实跑）：名字撞了的那几行，悬停带上路径
         rows = self.rows()
@@ -795,6 +816,16 @@ class CheckDropBox(QFrame):
             if _same_path(row.path, path):
                 return row
         return None
+
+    def show_file_menu(self, path: str = "", pos: QPoint | None = None) -> None:
+        """框里一份文件的右键菜单：「另存为…」（见文件头）。没给 `path` 时是框里最后那一份；框空着那一项灰着。"""
+        from activity.save_as import SaveItem, popup
+
+        path = str(path or (self._paths[-1] if self._paths else ""))
+        items = [SaveItem(name=self.display_name(path), path=path)] if path else []
+        if pos is None:
+            pos = self.mapToGlobal(self.rect().center())
+        popup(self, pos, items, say=self.notice.emit)
 
     # ------------------------------------------------------------ 拖出去
 

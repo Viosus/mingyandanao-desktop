@@ -167,6 +167,7 @@ from ui.widgets.drag_feedback import PageDragFeedback
 from ui.widgets.hint_bar import HintBar
 from ui.widgets.inbox_panel import InboxPanel
 from ui.widgets.line_icons import IconButton, token_color
+from ui.widgets.pill_button import PillButton
 from ui.widgets.table_menu import install_card_menu, install_row_menu
 from ui.widgets.tips import bare_placeholder, data_tip, item_data_tip
 
@@ -839,28 +840,30 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         # 进文件夹时这一单的文件、概况、更改记录在后台读，读着的时候转圈（2026-10-04 W13；不配字，铁律 12）
         self._folder_spinner = BusySpinner(page, size=T.icon_px(16))
         row.addWidget(self._folder_spinner, 0, Qt.AlignmentFlag.AlignVCenter)
-        # 「信息收集完全」（2026-10-24 用户：订单详情界面要一颗更醒目的键改状态）：主色大键（`orders.qss` 另给了高度与字号），
-        # 摆在写着状态的这一行上、五个页签都看得见。收集中 / 补充中 / N 次补充完成时能按；已是收集完全灰着、不说为什么（铁律 12）。
-        # 另两种状态由收件箱自动标（`bll/inbox/status_sync`），人能手改的只有这一颗与右键「改状态」里的「信息收集中」
-        self._complete_btn = QPushButton("信息收集完全")
+        # 「信息收集完全」（2026-10-24 用户：订单详情界面要一颗更醒目的键改状态）：摆在写着状态的这一行上、五个页签都看得见。
+        # 收集中 / 补充中 / N 次补充完成时能按；已是收集完全灰着、不说为什么（铁律 12）。
+        # 另两种状态由收件箱自动标（`bll/inbox/status_sync`），人能手改的只有这一颗与右键「改状态」里的「信息收集中」。
+        # 2026-10-26 用户：「做成圆形按键，蓝框白底蓝字，可以大一点」——两头半圆的描边键（`ui/widgets/pill_button.py`，
+        # 画出来的：圆角随字号缩放一直等于高的一半），原先那身主色大键的样子给了旁边的「导出订单/合同」
+        self._complete_btn = PillButton("信息收集完全")
         self._complete_btn.setObjectName("orderCompleteBtn")
-        set_btn_role(self._complete_btn, "primary")
         self._complete_btn.clicked.connect(self._mark_complete)
-        self._complete_btn.setMinimumWidth(self._complete_btn.sizeHint().width())
         self._complete_btn.setEnabled(False)
-        row.addWidget(self._complete_btn)
+        row.addWidget(self._complete_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         # 2026-09-20 用户：「两个按键并成『导出订单/合同』，点击就会跳转到格式页并且
         # 自动打开『从这一单的文件里选』功能」。出哪一种单据的选择在格式页
         # （订单 / 加工承揽合同（附明细 / 不附）/ 订货明细 / 对账单两种列位），这里不再分一次。
+        # 2026-10-26 用户：「导出订单/合同」变成原先「信息收集完全」那身——主色、比旁边的键高一档、字大一号（`orders.qss`）
         self._export_btn = QPushButton("导出订单/合同")
-        set_btn_role(self._export_btn, "ghost")
+        self._export_btn.setObjectName("orderExportBtn")
+        set_btn_role(self._export_btn, "primary")
         self._export_btn.clicked.connect(self.export_doc_via_format)
         self._quote_btn = QPushButton("报价")
         set_btn_role(self._quote_btn, "ghost")
         self._quote_btn.clicked.connect(self.quote_current_order)
         for b in (self._export_btn, self._quote_btn):
             b.setMinimumWidth(b.sizeHint().width())
-            row.addWidget(b)
+            row.addWidget(b, 0, Qt.AlignmentFlag.AlignVCenter)
         self._refresh_btn2 = IconButton("refresh", "刷新")
         self._refresh_btn2.clicked.connect(self.refresh)
         row.addWidget(self._refresh_btn2)

@@ -98,12 +98,12 @@ def test_example_config_vision_is_flash_text_is_max() -> None:
 def test_worker_no_longer_reports_the_models_progress_on_screen() -> None:
     """原先这里锁「模型正在回传识别结果：已到第 N 行……」那句进度（最快 0.7 秒刷一次）。
     2026-10-15 用户：不讲 AI 的工作状况——整理页识别途中有转圈与「停止」，那句进度删了，
-    `_RecognizeWorker._on_progress` 随之删了。bll 那一侧照旧流式、照旧能报进度（上面几条锁着）。"""
+    `_RecognizeWorker._on_progress` 随之删了；2026-10-26 整理页「按料单识别」整条删了，`_RecognizeWorker` 也没了。
+    bll 那一侧照旧流式、照旧能报进度（上面几条锁着，核对框那条路还在用）。"""
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
 
     _app = QApplication.instance() or QApplication([])  # noqa: F841
     import activity.format_activity as fa
 
-    w = fa._RecognizeWorker("x.jpg")
-    assert not hasattr(w, "_on_progress")
+    assert not hasattr(fa, "_RecognizeWorker")

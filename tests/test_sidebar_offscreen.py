@@ -32,7 +32,8 @@ from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
-_ALL = ["home", "orders", "pricing", "chat", "format", "check", "kb", "customers", "meetings", "settings"]
+# 2026-10-26「报价」挪进「文件与知识」那一组，排在核对后面
+_ALL = ["home", "orders", "chat", "format", "check", "pricing", "kb", "customers", "meetings", "settings"]
 
 
 def _states(**overrides):
@@ -54,7 +55,7 @@ def test_only_the_pages_passed_in_get_an_item() -> None:
     full = Sidebar(pages=_ALL)
     assert list(full.buttons) == _ALL
     assert [full.buttons[k].label for k in _ALL] == [
-        "首页", "资源", "报价", "明言AI", "整理", "核对", "知识库", "客户", "会话记录", "设置"]
+        "首页", "资源", "明言AI", "整理", "核对", "报价", "知识库", "客户", "会话记录", "设置"]
 
 
 def test_every_stage_lands_on_a_nav_item() -> None:

@@ -93,7 +93,9 @@ def test_scanned_pdf_waits_for_you_to_ask(monkeypatch, tmp_path) -> None:
 
     在此之前一落框就去打一次玻璃料单视觉识别：实测 196 秒，对一份扫描合同还注定认不出，
     而这期间「提取文字」被拦着、识别完闸门又没重算，按钮索性永远灰着——用户报的
-    「pdf 没法提取文字，我怀疑图片也不能」就是它。现在落框只收下，要识别点那颗按钮。
+    「pdf 没法提取文字，我怀疑图片也不能」就是它。后来改成点中栏那颗「按料单识别」才认；
+    2026-10-26 用户「整理界面的『按料单识别』按键和功能都删掉弃用」：那颗键整个没了，扫描件放进来
+    一次模型都不打，别的转换照常能用。
     """
     from tests.test_format_rework_offscreen import _page
 
@@ -104,18 +106,17 @@ def test_scanned_pdf_waits_for_you_to_ask(monkeypatch, tmp_path) -> None:
     wait_workers(page)
     assert not seen.get("calls"), "落框不该自动去打模型"
     assert "扫描件 PDF" in said and "已收进" in said, said
-    assert "按料单识别" not in said, "那颗按钮自己摆在那儿，结果那句不接「点那颗…」"
-    # 用 isHidden 不用 isVisible：页面没 show 时子控件的 isVisible 一律 False
-    assert not page._recognize_btn.isHidden()              # noqa: SLF001 - 识别改成显式入口
-    # 别的转换立刻可用，不再被识别挡住
+    assert "按料单识别" not in said
+    # 那颗键与它的入口都没了（2026-10-26）
+    from PySide6.QtWidgets import QPushButton
+
+    assert "按料单识别" not in [b.text() for b in page.findChildren(QPushButton)]
+    for gone in ("_recognize_btn", "_on_recognize_clicked", "_recognize_path", "_on_recognized", "_worker"):
+        assert not hasattr(page, gone), gone
+    # 别的转换立刻可用
     for key in ("text", "xlsx", "pdf", "docx"):
         assert page._convert_blocked(key) == "", key       # noqa: SLF001
-
-    # 点了才识别，而且走的是视觉
-    page._on_recognize_clicked()                           # noqa: SLF001
-    wait_workers(page)
-    calls = seen.get("calls") or []
-    assert calls and calls[0].get("use_vision") is True
+    assert not seen.get("calls"), "放进来、算闸门都不该打模型"
 
 
 # ---------------------------------------------------------------- ② 发出去的是第 1 页

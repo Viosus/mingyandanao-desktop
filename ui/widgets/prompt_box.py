@@ -145,9 +145,12 @@ class SendButton(QPushButton):
 
 
 class AttachmentChip(QFrame):
-    """框里挂着的一份附件：文件名 + 一个画出来的叉。"""
+    """框里挂着的一份附件：文件名 + 一个画出来的叉。右键「另存为…」（2026-10-26，`activity/save_as.py`）：
+    本机的拷本机那份，库里的文件（`add_library`）按编号取回；结果经 `notice` 交给框。"""
 
     removed = Signal(str)
+    #: 右键「另存为…」之后那一句结果
+    notice = Signal(str)
 
     def __init__(self, path: str, parent: QWidget | None = None, *, label: str = "") -> None:
         super().__init__(parent)
@@ -159,6 +162,7 @@ class AttachmentChip(QFrame):
         # 库里的文件（`add_library`）没有本机路径：显示登记的名字，悬停写名字
         shown = QLabel(label or Path(path).name)
         data_tip(shown, shown.text() if path.startswith(_LIBRARY_KEY) else path)   # 全路径 / 名字：数据
+        self._shown = shown.text()
         row.addWidget(shown)
         close = IconButton("close", "移除", size=T.px(28), icon_size=T.px(16))
         close.clicked.connect(lambda: self.removed.emit(self.path))
@@ -168,10 +172,26 @@ class AttachmentChip(QFrame):
 
         press_feedback.attach(self)
 
+    def contextMenuEvent(self, event) -> None:  # noqa: N802
+        from activity.save_as import SaveItem, popup
+
+        if self.path.startswith(_LIBRARY_KEY):
+            try:
+                fid = int(self.path[len(_LIBRARY_KEY):])
+            except ValueError:
+                fid = None
+            item = SaveItem(name=self._shown, file_id=fid)
+        else:
+            item = SaveItem(name=self._shown, path=self.path)
+        popup(self, event.globalPos(), [item], say=self.notice.emit)
+        event.accept()
+
 
 class PromptBox(QFrame):
     submitted = Signal(str, list)          # (话, 附件路径)
     expand_requested = Signal(str, list)
+    #: 附件右键「另存为…」之后那一句结果（2026-10-26）；页面写到自己那一行上
+    notice = Signal(str)
 
     def __init__(self, parent: QWidget | None = None, *, max_lines: int = 6) -> None:
         super().__init__(parent)
@@ -277,6 +297,7 @@ class PromptBox(QFrame):
             if p and p not in self._paths:
                 self._paths.append(p)
                 chip = AttachmentChip(p)
+                chip.notice.connect(self.notice)
                 chip.removed.connect(self.remove_path)
                 self._chips.insertWidget(self._chips.count() - 1, chip)
         self._sync()
@@ -294,6 +315,7 @@ class PromptBox(QFrame):
             name = str(r.get("name") or "") or f"文件 #{fid}"
             self._library.append({"id": fid, "name": name})
             chip = AttachmentChip(f"{_LIBRARY_KEY}{fid}", label=name)
+            chip.notice.connect(self.notice)
             chip.removed.connect(self.remove_path)
             self._chips.insertWidget(self._chips.count() - 1, chip)
             added += 1

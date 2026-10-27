@@ -232,6 +232,8 @@ def selftest_menu_targets(window) -> list:
         ("资源页『AI收件箱行右键』", getattr(window, "_pages", {}).get("orders"), "show_inbox_row_menu"),
         # 首页订单文件夹那一行的「排序」（与资源页同一份排法，首页自己弹菜单）
         ("首页『排序』", getattr(window, "_pages", {}).get("home"), "_show_sort_menu"),
+        # 首页「你还可以」一张卡的右键（2026-10-26）：不显示这一张 / 管理…（不点任何一项）
+        ("首页『你还可以』卡片右键", getattr(window, "_pages", {}).get("home"), "show_quick_menu"),
         # 核对页点核对框弹的「从哪儿选文件」（2026-09-11 新加的菜单，同样进闸门）
         ("核对页『点核对框』", getattr(window, "_pages", {}).get("check"),
          "show_box_menu"),
@@ -243,6 +245,11 @@ def selftest_menu_targets(window) -> list:
          "_show_source_menu"),
         # 整理页转换队列一条的右键（2026-10-21）：对照 / 停止 / 拿掉；自检时队是空的，几项全灰也要真 exec 过
         ("整理页『队列右键』", getattr(window, "_pages", {}).get("format"), "show_queue_menu"),
+        # 文件框里一份文件的右键「另存为…」（2026-10-26 用户「右键任何文件都可以跳出另存为功能」）：整理 / 核对 /
+        # 报价页的文件框、眼睛新建文件夹那个框、明言AI 的文件卡片与首页附件弹的都是 `activity/save_as.popup` 这一份；
+        # 自检时框是空的，那一项灰着也要真 exec 过
+        ("整理页『文件框里一份文件的右键』",
+         getattr(getattr(window, "_pages", {}).get("format"), "_src_box", None), "show_file_menu"),
         # 眼睛的右键菜单（2026-09-23 补进闸门）：它从 2026-08-28 建起来那天起就没被
         # 任何一关真正 exec 过——`contextMenuEvent` 要一个事件对象，喂不进这份名单，
         # 所以另拆了 `show_menu()`。Win7 那次事故栽的正是「菜单从没被真正 exec 过」。

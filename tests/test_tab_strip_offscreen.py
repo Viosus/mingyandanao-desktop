@@ -535,7 +535,8 @@ def test_the_strip_stays_in_the_title_bar_left_of_the_caption_buttons_when_it_ov
 def test_the_strip_scrolls_to_keep_the_current_tab_visible() -> None:
     from bll.widgets.theme import T
 
-    strip = _standalone(width=T.px(200))
+    # 2026-10-26 页签放大（最宽 220）：这排要放得下一整签加两头的指路标
+    strip = _standalone(width=T.px(280))
     try:
         strip.set_tabs([(f"k{i}", f"很长的页面标题第{i}张", "") for i in range(8)])
         assert strip.content_width() > strip.width()

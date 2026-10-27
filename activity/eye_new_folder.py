@@ -85,6 +85,7 @@ class NewFolderPanel(QWidget):
         self._box.setMinimumHeight(T.px(_BOX_MIN_PX))
         self._box.changed.connect(self._on_box_changed)
         self._box.clicked.connect(self._choose_files)
+        self._box.notice.connect(self._say)          # 右键一份文件「另存为…」的结果（2026-10-26）
         col.addWidget(self._box, 1)
 
         form = QFormLayout()

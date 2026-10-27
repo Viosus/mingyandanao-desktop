@@ -1077,6 +1077,14 @@ def main() -> int:
 
     cases.append(("首页 导出合同 · 选云文件夹", _order_picker))
 
+    def _quick_actions():
+        # 首页「你还可以」的「管理」窗（2026-10-26，QDialog）：示例单子，关掉 = 什么都不改
+        from ui.widgets.quick_actions_dialog import QuickActionsDialog, demo_entries
+
+        return QuickActionsDialog(demo_entries(), window).exec()
+
+    cases.append(("首页 管理「你还可以」", _quick_actions))
+
     # 报价页的两扇小窗（QDialog）：加一项整单项（2026-10-21）、相关知识（2026-10-22，「粘贴规格」那扇随报价页收成两块删了）。
     # 关掉 = 什么都不改
     def _quote_whole_item():

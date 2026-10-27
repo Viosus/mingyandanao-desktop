@@ -164,24 +164,7 @@ def test_editing_a_cell_of_an_excel_table_rechecks_it_the_excel_way(monkeypatch,
     assert opened == [], "复检 Excel 读进来的表不该在界面线程上开库"
 
 
-def test_a_recognized_table_is_never_rechecked_the_excel_way(monkeypatch, tmp_path) -> None:
-    """反过来：识别出来的表（视觉那条路）改一格，复检照旧按视觉那条路——编号为空照样要标。
-    `_table_verbatim` 按对象认，换成识别出来的表就自然不算 Excel 那一张了。"""
-    from bll.parsers.scan_table import COLUMNS
-
-    page, _db = _page(monkeypatch, tmp_path)
-    page.open_path(str(_order_sheet(tmp_path / "订单.xlsx")))
-    from bll.parsers.sheet_scan import read_sheet_table
-
-    seen = read_sheet_table(_order_sheet(tmp_path / "另一份.xlsx"))                    # 一张「识别」回来的表
-    page._on_recognized(seen, "")                                                   # noqa: SLF001
-    assert not page._table_verbatim                                                 # noqa: SLF001
-    col = 1 + [k for k, _zh in COLUMNS].index("remark")
-    page._grid.item(1, col).setText("改过的备注")                                    # noqa: SLF001
-    first = page._table_data.detail_rows[0]                                         # noqa: SLF001
-    assert any("玻璃编号没读出来" in t for t in first.issues), first.issues
-    assert not first.selected
-
+# （「按料单识别」那颗键与它的后台线程 2026-10-26 用户「删掉弃用」，钉它的用例随之删了）
 
 def test_sheet_hint_says_only_what_was_read(monkeypatch, tmp_path) -> None:
     """放进 Excel 之后那句话只说读出了什么（2026-09-28 铁律 12）：原先后面接着

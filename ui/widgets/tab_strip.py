@@ -16,7 +16,7 @@
   `accessibleName` 与 tooltip 里（读屏与悬停都说得出是哪一页），按钮上不 `setText`；
 - 右边那枚关闭标是 `line_icons.paint_icon(..., "close", ...)` 画的，**绝不打一个「×」字符**
   （象形字符进了文字就是违反铁律 5，`tests/test_tab_strip_offscreen.py` 扫着）；
-- 标题在 `T.px(56)`（最窄）与 `T.px(140)`（最宽）之间按需要的宽度定，放不下的从右边省略；
+- 标题在 `T.px(TAB_MIN_W)`（最窄）与 `T.px(TAB_MAX_W)`（最宽）之间按需要的宽度定，放不下的从右边省略；
 - 悬停 `bg.hover`（摆在外壳灰上时 `bg.navHover`，见 `BACKDROPS`）、按下 `bg.active`、
   当前 `bg.active` + 底边一道 `accent.primary`；
   按下去标题与关闭标往下挪一格（`press_feedback.press_offset`，底不动），
@@ -86,21 +86,24 @@ from ui.widgets import press_feedback
 from ui.widgets.line_icons import paint_icon, token_color
 from ui.widgets.tips import data_tip, name_tip
 
-#: 一签最窄 / 最宽（字号 1.0 时的基准，实际按 `T.px`）
-TAB_MIN_W = 64
-TAB_MAX_W = 160
-#: 一签多高（标题栏 40px 减上边距 4 之后剩 36，留 2px 呼吸；2026-10-12 第 2 条随标题栏 36 改成 40 由 28 长到 32）
-TAB_H = 32
+#: 一签最窄 / 最宽（字号 1.0 时的基准，实际按 `T.px`）。2026-10-26 用户「顶部页面标签栏的每一个标签都改大一些」：
+#: 64～160 改成 88～220，下面高、字号、留白、关闭标一起放大
+TAB_MIN_W = 88
+TAB_MAX_W = 220
+#: 一签多高（标题栏 44px 上下各留 3px；2026-10-12 第 2 条 28 改成 32，2026-10-26 随标题栏 40 改成 44 再长到 38）
+TAB_H = 38
+#: 标题字号（像素，字号 1.0 时的基准；2026-10-26 15 改成 17）
+TITLE_PX = 17
 #: 标题左边留白 / 关闭标右边留白 / 标题与关闭标之间的缝
-PAD_L = 12
-PAD_R = 6
-GAP = 6
+PAD_L = 16
+PAD_R = 8
+GAP = 8
 #: 关闭标命中区的边长（图标画在它中间 50%）
-CLOSE_SIDE = 20
+CLOSE_SIDE = 24
 #: 标题前那枚小标（开在单独窗口里 / 在分屏的另一格里）的边长
-MARK_SIDE = 18
+MARK_SIDE = 20
 #: 两签之间的缝
-SPACING = 3
+SPACING = 4
 #: 页签状态：空串 = 普通；"window" = 这一页开在单独的窗口里；"split" = 这一页在分屏的另一格里
 STATE_WINDOW = "window"
 STATE_SPLIT = "split"
@@ -291,7 +294,7 @@ class _TabButton(QAbstractButton):
 
     def _text_font(self) -> QFont:
         font = QFont(self.font())
-        font.setPixelSize(max(10, int(T.px(15))))
+        font.setPixelSize(max(10, int(T.px(TITLE_PX))))
         return font
 
     def _mark_width(self) -> int:
