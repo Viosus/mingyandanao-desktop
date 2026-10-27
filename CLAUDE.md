@@ -6219,6 +6219,14 @@ Ant Design Vue；先挂插件方那个 443 站、同步办域名备案；桌面 
 报价单里记的原件是来源（`lib-` / `staged-`）不是本机路径，网页与电脑版互相打开对方存的那一份时框里放不回原件（规格与条目照旧）。资源页出单发现没价 →
 报价页 →「报价完成，回去出X」→ 资源页 `focus=export` 接着出，网页上这条回程通了（第 2 期留的 `go()`）。
 
+第 5 期 2026-10-27 做完（用户「都做掉」：第 5、7 期不等冻结；第 7 期另一个分支并着做；29 号文档五之七）。**整理页的判据先收成一份**：
+第二个框能选哪几条 / 为什么转不了 / 走哪条出口 / 「转换规则」带哪一类在 `bll/formats/planner.py`（模块级只 import 标准库，输入一个 `Box`），
+电脑版 `format_activity` 那几个方法名留着、改调它（`test_format_rules_window.py` 的交叉核对照旧）；一次转换的活本身 `bll/formats/convert_jobs.py`、
+队里一条任务 `bll/formats/convert_queue.py`（`activity/format_queue.py` 只剩转引）、对照窗一边怎么读 `compare_view.py`、小窗的组与那一行数
+`rules_window.py`、页上的字 `bll/widgets/format_text.py`——**改整理页的判据或字改这几份**。网页版：眼前这一份一人一个在内存里
+（`web/server/format_work.py`），要人当场定的（方向、逐格核对、分开还是并成一份、按图上的比例）接口先交回 `ask`、浏览器问完带着答案重交，
+服务端从头再判一遍；转出来的文件挂暂存号（`staging.adopt`）。没做：「转换规则」小窗只看、产物拖不出浏览器、首页卡片的「管理」。
+
 ## Win7 版（2026-09-09 用户：「做一个 win7 能用的版本发布网上，win10 版本不变」）
 
 - **Win7 上不去有两道坎**（实测，别重复排查）：① `python314.dll` 要

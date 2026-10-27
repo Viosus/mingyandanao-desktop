@@ -139,31 +139,10 @@ class FormatRulesWindow(QDialog):
         字数超过 `knowledge.yaml` 的 `rules.warn_chars`（代码层同缺省）就标成警示色——只是一个数据事实，规则一条不裁。"""
         if self.panel is None or self.count is None:
             return
-        from bll.knowledge.assemble import program_rules_for, render_rules, rules_for
-        from bll.knowledge.config import settings
-        from bll.knowledge.model import is_hard_rule
-        from bll.knowledge.sources import current_owner_name, load_pages
+        # 怎么数在 `bll/formats/rules_window.count_line`（网页版整理页「转换规则」同一份，2026-10-27）
+        from bll.formats.rules_window import count_line
 
-        try:
-            pages, _status = load_pages(None, owner=self.scope.owner)
-        except Exception:  # noqa: BLE001 - 取不到页就按空的数
-            pages = []
-        lines = rules_for(self.scope, pages)
-        carried = [line.page for line in lines if line.carried and not is_hard_rule(line.page)]
-        chars = len(render_rules(carried))
-        k = sum(1 for line in lines if line.group == "customer" and line.page.status == "confirmed")
-        owner = self.scope.owner if self.scope.owner is not None else current_owner_name()
-        program = program_rules_for(pages, self.scope, owner)
-        said = f"下一次会带 {len(carried)} 条规则（{chars} 字）"
-        if k:
-            said += f"，客户专用 {k} 条"
-        if program:
-            said += f"，程序执行 {len(program)} 条"
-        try:
-            warn = int((settings().get("rules") or {}).get("warn_chars") or 0)
-        except (TypeError, ValueError):
-            warn = 0
-        over = bool(warn) and chars > warn
+        said, over = count_line(self.scope)
         self.count.setText(said)
         self.count.setProperty("class", "warnText" if over else "infoText")
         self.count.style().unpolish(self.count)

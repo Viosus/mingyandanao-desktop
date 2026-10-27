@@ -973,6 +973,8 @@ class HomeActivity(PageDragFeedback, PageActivity):
         按号交接会认错单；挑中一张没有订单号的单也不许说成「没有选订单」。
         资源页里正开着的那一单（壳层给的当前单）先高亮着。离屏 / 测试不弹窗：有当前单就当挑了它，没有就当不选。
         """
+        from bll.widgets import format_text as _ft
+
         self._pick_note = ""
         ctx = self.order_context() or {}
         try:
@@ -989,16 +991,16 @@ class HomeActivity(PageDragFeedback, PageActivity):
                 conn.close()
         except OSError as exc:
             # 列不出来不等于没有单（铁律）：说真原因
-            self._pick_note = f"列不出订单文件夹，{what}没有做：{errtext.said(exc)}"
+            self._pick_note = _ft.folder_list_failed(what, errtext.said(exc))
             return "cancel", None
         if not self._exec_dialogs:
             return ("picked", current) if current is not None else ("skip", None)
         from ui.widgets.order_picker_dialog import OrderPickerDialog
 
-        dlg = OrderPickerDialog(orders, self, title=f"{what} · 选云文件夹", confirm_text="打开这个文件夹",
-                                skip_text="不选文件夹", current_id=current)
+        dlg = OrderPickerDialog(orders, self, title=_ft.folder_pick_title(what), confirm_text=_ft.FOLDER_CONFIRM,
+                                skip_text=_ft.FOLDER_SKIP, current_id=current)
         if not dlg.exec():
-            self._pick_note = f"没有选文件夹，{what}没有做。"
+            self._pick_note = _ft.folder_cancelled(what)
             return "cancel", None
         if dlg.skipped():
             return "skip", None

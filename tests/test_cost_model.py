@@ -260,7 +260,25 @@ def test_cost_cells_are_not_applied_as_line_extras_and_book_is_not_picked(monkey
     assert engine.pick_price_book(conn) is None                        # 只有成本模型表 → 不算通用表
     bid = conn.execute("INSERT INTO price_books(name, enabled) VALUES('真通用', 1)").lastrowid
     conn.commit()
+    assert engine.pick_price_book(conn) is None                        # 一行都没有的空表不挑（2026-10-27）
+    conn.execute("INSERT INTO price_items(price_book_id, product_config, unit_price) VALUES(?, '6厚钢化', 128)", (bid,))
+    conn.commit()
     assert engine.pick_price_book(conn)["id"] == bid                   # 通用表在就挑它，虽然它更早建
+    conn.close()
+
+
+def test_a_new_empty_price_book_does_not_push_out_the_one_with_prices():
+    """在价目表那一组点「新建空表」：这本空表不许顶掉原来那本有价的（原先挑最新那一本，每一条都没价了也不说）。"""
+    conn = db.connect(":memory:")
+    old = conn.execute("INSERT INTO price_books(name, enabled) VALUES('标准价目表', 1)").lastrowid
+    conn.execute("INSERT INTO price_items(price_book_id, product_config, unit_price) VALUES(?, '6厚钢化', 128)", (old,))
+    empty = conn.execute("INSERT INTO price_books(name, enabled) VALUES('新价目表', 1)").lastrowid
+    conn.commit()
+    assert engine.pick_price_book(conn)["id"] == old
+    conn.execute("INSERT INTO price_rules(price_book_id, name, kind, amount, condition_json, enabled, seq)"
+                 " VALUES(?, '异形加价', 'percent_of_base', 15, '{}', 1, 0)", (empty,))
+    conn.commit()
+    assert engine.pick_price_book(conn)["id"] == empty                 # 有了一条规则就不是空表了，照旧挑最新的
     conn.close()
 
 

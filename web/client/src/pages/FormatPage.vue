@@ -1,0 +1,1456 @@
+<!-- 整理页（2026-10-27 网页版第 5 期），照电脑版 activity/format_activity.py：三栏（4 : 3 : 4）。
+     - 左「要转的文件」：拖进来 / Ctrl+V / 点框的菜单（从这一单的文件里选（含云端）/ 从电脑上选 / 清空这个框）、资源页拖来或复制来的库里的文件；
+       每一份一行：名字（悬停是判出来的档）、工作簿多于一张表时勾哪几张、PDF 多于一页时选哪几页（平铺窗）、悬停出来的叉；按住一行拖到
+       上下两条「丢掉」带子上就拿掉。框底下「临时信息」小框（当一份来源，不存库、不上云；AI 收件箱读到的资料带进来的那一段人动过就不再碰）。
+     - 中「确认转换」（按图上的比例回显过一次就写「按 1:5 转换」）、在转的那一条的「停止」、「转成什么格式」六选一、下面那个框（没得选就整个藏起来，
+       名字跟着目标变）、「其他」时多一个「当版式的空白表」框、放进来的是 Excel 料单时「存为本单料单」、常驻的「转换规则」。
+     - 右：转换队列（每一条一行：名字、状态、在转的那一条走到哪一步；待补 N 格的点一下补；右键 对照 / 停止 / 拿掉）、「转出来的文件」
+       （时间 / 格式 / 文件名，双击预览、右键 下载 / 对照 / 录入 ERP…）、「存进本单（云文件夹）」。
+     - 底下一行：这一下的结果。
+     判据全是服务端照电脑版 bll/formats/planner 给的（能选哪几条、为什么转不了、走哪条出口），字全是服务端照 bll/widgets/format_text 给的；
+     这里只摆、只把人点的交过去。 -->
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { api, errorText } from '../api'
+import ContextMenu from '../components/ContextMenu.vue'
+import DetailsTable from '../components/DetailsTable.vue'
+import FilePreview from '../components/FilePreview.vue'
+import IconButton from '../components/IconButton.vue'
+import PdfPagesDialog from '../components/PdfPagesDialog.vue'
+import StateLine from '../components/StateLine.vue'
+import CompareDialog from '../components/format/CompareDialog.vue'
+import MissingInfoDialog, { type MissingPage } from '../components/format/MissingInfoDialog.vue'
+import PdfRotateDialog, { type RotateAsk, type RotateWords } from '../components/format/PdfRotateDialog.vue'
+import ReviewDialog from '../components/format/ReviewDialog.vue'
+import RulesDialog, { type RuleRow } from '../components/format/RulesDialog.vue'
+import { askChoice, askConfirm } from '../dialogs'
+import { downloadSource } from '../files'
+import { followJob } from '../jobs'
+import { zh } from '../locale/zh-CN'
+import { session } from '../session'
+import { endTransfer, reportTransfer, startTransfer } from '../shell/progress'
+import type { MenuEntry, PreviewTarget } from '../types'
+import { dropStaged, filesIn, pickFiles, uploadFiles } from '../uploads'
+import { formatHandoff, formatState as fs, type FmtSource } from './formatState'
+import { resourcesState } from './resourcesState'
+
+const LIBRARY_MIME = 'application/x-brain-files'
+const BOXFILE_MIME = 'application/x-brain-formatfile'
+
+interface Meta {
+  page_title: string
+  targets: { value: string; label: string }[]
+  names: Record<string, string>
+  product_columns: string[]
+  sheets_all: string
+  sheets_some: string
+  source_menu: { key: string; label: string }[]
+  queue_menu: { key: string; label: string }[]
+  product_menu: { key: string; label: string }[]
+  drawings_pdf_choices: { value: string; label: string }[]
+  rules_window: { columns: string[]; tabs: { key: string; label: string }[] }
+  rotate: RotateWords
+  said: Record<string, string>
+}
+
+interface SyncState {
+  options: { value: string; label: string; ok: boolean }[]
+  option: string
+  option_label: string
+  show_option: boolean
+  blocked: string
+  confirm: string
+  table: { count: number; reviewed: boolean; note: string } | null
+  save_material: boolean
+  template: boolean
+  table_said: string
+  known: string[]
+  busy: boolean
+}
+
+interface QueueJob {
+  seq: number
+  name: string
+  state: string
+  state_text: string
+  marks: { name: string; mark: string }[]
+  said: string
+  progress: string
+  open: boolean
+  tone: string
+  products: string[]
+  can_compare: boolean
+  can_stop: boolean
+  can_drop: boolean
+}
+
+interface Product { id: string; src: string; name: string; label: string; time: string; job: number | null; erp: boolean }
+
+interface Ctx { order_id: number | null; line: string; who: string; said?: string }
+
+interface Entry { src: string; name: string; kind: string; zh: string; pages: number; sheets: string[] }
+
+const route = useRoute()
+const meta = ref<Meta | null>(null)
+const ctx = ref<Ctx>({ order_id: null, line: '', who: '' })
+const st = ref<SyncState | null>(null)
+const jobs = ref<QueueJob[]>([])
+const products = ref<Product[]>([])
+const picked = ref<string[]>([])
+const dragOn = ref(false)
+const tplOn = ref(false)
+const moving = ref<string | null>(null)
+const discardOn = ref<'top' | 'bottom' | null>(null)
+const menu = ref({ open: false, x: 0, y: 0, items: [] as MenuEntry[], on: (_k: string) => {} })
+const picker = ref({ open: false, rows: [] as { id: number; name: string; label: string }[], chosen: [] as number[], head: '' })
+const pagesFor = ref<FmtSource | null>(null)
+const rotate = ref<{ open: boolean; asks: RotateAsk[]; i: number; answers: Record<string, Record<string, number>> }>(
+  { open: false, asks: [], i: 0, answers: {} })
+const reviewOpen = ref(false)
+const missing = ref<{ open: boolean; seq: number; pages: MissingPage[]; i: number; answers: Record<string, unknown> }>(
+  { open: false, seq: 0, pages: [], i: 0, answers: {} })
+const compare = ref<{ open: boolean; title: string; originals: { src: string; name: string }[]; products: { src: string; name: string }[]; notes: string }>(
+  { open: false, title: '', originals: [], products: [], notes: '' })
+const rules = ref<{ open: boolean; title: string; said: string; rules: RuleRow[]; countLine: string; over: boolean }>(
+  { open: false, title: '', said: '', rules: [], countLine: '', over: false })
+const preview = ref<{ file: PreviewTarget; src: string } | null>(null)
+const scaleNote = ref('')
+
+let pollTimer = 0
+let syncSeq = 0
+let blockedShown = ''
+let transfer = ''
+let pendingConvert: Record<string, unknown> | null = null
+
+const names = computed(() => meta.value?.names ?? {})
+const pageTitle = computed(() => session.shell?.pages?.format || meta.value?.page_title || '')
+const running = computed(() => jobs.value.find((j) => j.state === 'running') || null)
+const productRows = computed(() => products.value.map((p) => ({ id: p.id, values: [p.time, p.label, p.name] })))
+/** 第二个框里选中那一条在下拉里的值：空串那几条（不指定 / 图纸清单 / 原样纯文字、灰着的版式）各占一个占位值 */
+const optionValue = computed(() => {
+  const opts = st.value?.options ?? []
+  const cur = st.value?.option ?? ''
+  if (cur) return cur
+  const i = opts.findIndex((o) => !o.value && o.ok)
+  return i >= 0 ? `__blank${i}` : undefined
+})
+
+function fill(t: string, vals: Record<string, string | number>): string {
+  let out = t || ''
+  for (const [k, v] of Object.entries(vals)) out = out.split(`{${k}}`).join(String(v))
+  return out
+}
+
+function say(text: string, bad = false) {
+  fs.hint = text
+  fs.bad = bad
+}
+
+function openMenu(ev: MouseEvent, items: MenuEntry[], on: (k: string) => void) {
+  menu.value = { open: true, x: ev.clientX, y: ev.clientY, items, on }
+}
+
+// ================================================================ 当前单与 AI 收件箱带进来的资料
+
+async function loadContext() {
+  const q = new URLSearchParams()
+  const pin = fs.pinned
+  if (pin && pin.base === (resourcesState.openFolder ?? null)) q.set('order_id', String(pin.orderId))
+  else if (pin) fs.pinned = null
+  if (resourcesState.openFolder) q.set('folder', String(resourcesState.openFolder))
+  if (resourcesState.filters.order_no) q.set('order_no', resourcesState.filters.order_no)
+  try {
+    const got = await api<Ctx>(`format/context?${q.toString()}`)
+    if (got.said) {
+      say(got.said, true)
+      fs.pinned = null
+    }
+    const changed = got.order_id !== ctx.value.order_id
+    ctx.value = got
+    if (changed) void carry()
+  } catch {
+    ctx.value = { order_id: null, line: '', who: '' }
+  }
+}
+
+const ctxLine = computed(() => {
+  const base = ctx.value.line
+  return fs.review && fs.reviewOid === ctx.value.order_id ? `${base}　${fs.review}` : base
+})
+
+/** 当前单换了：这一单收件箱读到的资料换进临时信息（同电脑版 _apply_carry：人动过放进去的那一段，这一单不再往里放） */
+async function carry() {
+  const oid = ctx.value.order_id
+  if (oid === null) {
+    applyCarry(null, '')
+    fs.review = ''
+    fs.reviewOid = null
+    return
+  }
+  try {
+    const started = await api<{ job_id: string }>('format/carry', { method: 'POST', body: { order_id: oid } })
+    followJob<{ order_id: number; block: string; review: string }>(started.job_id, {
+      done: (r) => {
+        if (!r || ctx.value.order_id !== r.order_id) return
+        applyCarry(r.order_id, r.block || '')
+        fs.review = r.review || ''
+        fs.reviewOid = r.order_id
+      },
+    })
+  } catch {
+    // 没算成（连不上库）：框里摆着的什么都不换
+  }
+}
+
+function applyCarry(oid: number | null, block: string) {
+  const cur = fs.notes
+  let prev = fs.carried
+  if (prev && !cur.includes(prev)) {
+    if (fs.carriedOid !== null && !fs.carryDropped.includes(fs.carriedOid)) fs.carryDropped.push(fs.carriedOid)
+    prev = ''
+    fs.carried = ''
+    fs.carriedOid = null
+  }
+  if (oid !== null && fs.carryDropped.includes(oid)) block = ''
+  let next = cur
+  if (prev) {
+    const i = cur.indexOf(prev)
+    const before = cur.slice(0, i)
+    let after = cur.slice(i + prev.length)
+    if (!block && after.startsWith('\n')) after = after.slice(1)
+    next = before + block + after
+  } else if (block) {
+    next = block + (cur.trim() ? '\n' + cur : '')
+  }
+  fs.carried = block && next.includes(block) ? block : ''
+  fs.carriedOid = fs.carried ? oid : null
+  if (next !== cur) fs.notes = next
+}
+
+// ================================================================ 框里的东西
+
+function body(extra: Record<string, unknown> = {}) {
+  return {
+    sources: fs.sources.map((s) => ({ src: s.src, name: s.name, sheets: s.pickSheets, pages: s.pickPages })),
+    notes: fs.notes,
+    carried: fs.carried,
+    target: fs.target,
+    option: fs.option,
+    keep: fs.keep,
+    order_id: ctx.value.order_id,
+    template: fs.template?.src || '',
+    ...extra,
+  }
+}
+
+function ownNotes(): string {
+  let text = fs.notes.trim()
+  const carried = fs.carried.trim()
+  if (carried && text.includes(carried)) text = text.replace(carried, '').trim()
+  return text
+}
+
+/** 两个框、闸门、确认键。改了框、换了目标、勾了表都走这一条（服务端毫秒级）。`acted`：人刚动过——转不了就把原因写上 */
+async function sync(acted = true) {
+  const mine = ++syncSeq
+  try {
+    const got = await api<SyncState>('format/sync', { method: 'POST', body: body() })
+    if (mine !== syncSeq) return
+    st.value = got
+    fs.option = got.option
+    // 服务进程重启过：记着的那几份不在了，照原来的样子再放一次（库里的照编号重新取回来）
+    const lost = fs.sources.filter((s) => !got.known.includes(s.src))
+    if (lost.length) {
+      fs.sources = fs.sources.filter((s) => got.known.includes(s.src))
+      const lib = lost.filter((s) => s.src.startsWith('lib-'))
+      if (lib.length) void addSources(lib.map((s) => ({ src: s.src, name: s.name })))
+    }
+    if (got.table_said) say(got.table_said)
+    if (got.blocked && (fs.sources.length || ownNotes()) && acted) {
+      blockedShown = got.blocked
+      say(got.blocked)
+    } else if (!got.blocked && blockedShown && fs.hint === blockedShown) {
+      blockedShown = ''
+      say('')
+    }
+    if (!got.confirm.startsWith(names.value.confirm || '')) scaleNote.value = ''
+  } catch (err) {
+    if (mine === syncSeq) say(errorText(err), true)
+  }
+}
+
+async function addSources(items: { src: string; name: string }[], note = ''): Promise<void> {
+  const known = new Set(fs.sources.map((s) => s.src))
+  const fresh = items.filter((s) => !known.has(s.src))
+  if (!fresh.length) return
+  try {
+    const got = await api<{ entries?: Entry[]; said?: string; job_id?: string }>('format/add',
+      { method: 'POST', body: { sources: fresh } })
+    if (got.job_id) {
+      followJob<{ entries: Entry[]; said: string }>(got.job_id, {
+        progress: (d) => {
+          if (!d.verb) return
+          if (!transfer) transfer = startTransfer()
+          reportTransfer(transfer, Number(d.done) || 0, Number(d.total) || 0, String(d.label || ''), String(d.verb || ''))
+        },
+        done: (r) => {
+          if (transfer) endTransfer(transfer)
+          transfer = ''
+          if (r) take(r.entries || [], r.said || '', note)
+        },
+        error: (message) => {
+          if (transfer) endTransfer(transfer)
+          transfer = ''
+          say(message, true)
+        },
+      })
+    } else take(got.entries || [], got.said || '', note)
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+function take(entries: Entry[], said: string, note = '') {
+  const known = new Set(fs.sources.map((s) => s.src))
+  for (const e of entries) {
+    if (known.has(e.src)) continue
+    fs.sources.push({ src: e.src, name: e.name, kind: e.kind, zh: e.zh, pages: e.pages || 0, sheets: e.sheets || [],
+      pickSheets: null, pickPages: null })
+  }
+  say([note, said].filter(Boolean).join('　'))
+  void sync(false).then(() => {
+    if (st.value?.blocked && fs.sources.length) say([note, said, st.value.blocked].filter(Boolean).join('　'))
+  })
+}
+
+async function uploadInto(files: File[], pasted = false) {
+  if (!files.length) return
+  try {
+    const staged = await uploadFiles(files, { pasted })
+    await addSources(staged.map((s) => ({ src: `staged-${s.token}`, name: s.name })))
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+function libraryRows(data: DataTransfer | null): { id: number; name: string }[] {
+  if (!data || !Array.from(data.types || []).includes(LIBRARY_MIME)) return []
+  try {
+    const rows = JSON.parse(data.getData(LIBRARY_MIME) || '[]')
+    return Array.isArray(rows) ? rows.filter((r) => Number.isInteger(Number(r?.id))).map((r) => ({
+      id: Number(r.id), name: String(r.name || '') })) : []
+  } catch {
+    return []
+  }
+}
+
+function carries(ev: DragEvent): boolean {
+  const types = Array.from(ev.dataTransfer?.types || [])
+  return types.includes('Files') || types.includes(LIBRARY_MIME)
+}
+
+function onDragOver(ev: DragEvent) {
+  if (!carries(ev)) return
+  ev.preventDefault()
+  if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy'
+  dragOn.value = true
+}
+
+function onDrop(ev: DragEvent) {
+  dragOn.value = false
+  const lib = libraryRows(ev.dataTransfer)
+  if (lib.length) {
+    ev.preventDefault()
+    void addSources(lib.map((r) => ({ src: `lib-${r.id}`, name: r.name })))
+    return
+  }
+  const { files } = filesIn(ev.dataTransfer)
+  if (!files.length) return
+  ev.preventDefault()
+  void uploadInto(files)
+}
+
+function onPaste(ev: ClipboardEvent) {
+  const t = ev.target as HTMLElement | null
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+  const lib = libraryRows(ev.clipboardData)
+  if (lib.length) {
+    ev.preventDefault()
+    void addSources(lib.map((r) => ({ src: `lib-${r.id}`, name: r.name })))
+    return
+  }
+  const { files, pastedImage } = filesIn(ev.clipboardData, { paste: true })
+  if (!files.length) return
+  ev.preventDefault()
+  void uploadInto(files, pastedImage)
+}
+
+async function dropStagedOf(gone: FmtSource[]) {
+  const staged = gone.filter((s) => s.src.startsWith('staged-'))
+    .map((s) => ({ token: s.src.slice('staged-'.length), name: s.name, size: 0 }))
+  if (staged.length) await dropStaged(staged)
+}
+
+function removeSource(src: string) {
+  const gone = fs.sources.filter((s) => s.src === src)
+  fs.sources = fs.sources.filter((s) => s.src !== src)
+  void dropStagedOf(gone)
+  void sync()
+}
+
+function clearBox() {
+  if (!fs.sources.length) return
+  const gone = fs.sources
+  fs.sources = []
+  void dropStagedOf(gone)
+  void sync()
+}
+
+function onFileDragStart(ev: DragEvent, s: FmtSource) {
+  if (!ev.dataTransfer) return
+  ev.dataTransfer.setData(BOXFILE_MIME, s.src)
+  ev.dataTransfer.effectAllowed = 'move'
+  moving.value = s.src
+}
+
+function onFileDragEnd() {
+  moving.value = null
+  discardOn.value = null
+}
+
+function onDiscardOver(ev: DragEvent, where: 'top' | 'bottom') {
+  if (!moving.value || !ev.dataTransfer?.types.includes(BOXFILE_MIME)) return
+  ev.preventDefault()
+  ev.dataTransfer.dropEffect = 'move'
+  discardOn.value = where
+}
+
+function onDiscardDrop(ev: DragEvent) {
+  const src = moving.value
+  discardOn.value = null
+  moving.value = null
+  if (!src) return
+  ev.preventDefault()
+  removeSource(src)
+}
+
+function boxMenu(ev: MouseEvent) {
+  const items: MenuEntry[] = []
+  for (const m of meta.value?.source_menu ?? []) {
+    if (m.key === 'paste') continue          // 浏览器不许从菜单里读剪贴板上的文件：Ctrl+V 收
+    if (m.key === 'clear') items.push({ key: 'sep', label: '', divider: true })
+    const disabled = (m.key === 'order' && ctx.value.order_id === null) || (m.key === 'clear' && !fs.sources.length)
+    items.push({ key: m.key, label: m.label, disabled })
+  }
+  openMenu(ev, items, (key) => {
+    if (key === 'order') void openPicker()
+    else if (key === 'local') void pickFiles().then((files) => (files.length ? uploadInto(files) : undefined))
+    else if (key === 'clear') clearBox()
+  })
+}
+
+// ---- 从这一单的文件里选（含云端） ----
+
+async function openPicker() {
+  if (ctx.value.order_id === null) {
+    say(meta.value?.said.no_current || '')
+    return
+  }
+  try {
+    const got = await api<{ rows: { id: number; name: string; label: string }[]; result?: string; who: string }>(
+      `format/order_files?order_id=${ctx.value.order_id}`)
+    if (!got.rows.length) {
+      say(got.result || '')
+      return
+    }
+    picker.value = { open: true, rows: got.rows, chosen: [got.rows[0].id], head: got.who }
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+function pickerToggle(id: number, ev: MouseEvent) {
+  const now = picker.value.chosen
+  if (ev.ctrlKey || ev.metaKey) picker.value.chosen = now.includes(id) ? now.filter((x) => x !== id) : [...now, id]
+  else if (ev.shiftKey && now.length) {
+    const ids = picker.value.rows.map((r) => r.id)
+    const a = ids.indexOf(now[now.length - 1])
+    const b = ids.indexOf(id)
+    picker.value.chosen = ids.slice(Math.min(a, b), Math.max(a, b) + 1)
+  } else picker.value.chosen = [id]
+}
+
+function pickerOk() {
+  const { rows, chosen } = picker.value
+  picker.value.open = false
+  const got = rows.filter((r) => chosen.includes(r.id))
+  if (got.length) void addSources(got.map((r) => ({ src: `lib-${r.id}`, name: r.name })))
+}
+
+// ---- 勾哪几张工作表、选哪几页 ----
+
+function sheetText(s: FmtSource): string {
+  if (s.sheets.length <= 1) return ''
+  const want = s.sheets.filter((n) => (s.pickSheets || []).includes(n))
+  if (!want.length) return fill(meta.value?.sheets_all || '', { n: s.sheets.length })
+  return fill(meta.value?.sheets_some || '', { names: want.join('、'), n: s.sheets.length })
+}
+
+function sheetMenu(ev: MouseEvent, s: FmtSource) {
+  const want = new Set(s.pickSheets && s.pickSheets.length ? s.pickSheets : s.sheets)
+  openMenu(ev, s.sheets.map((n) => ({ key: n, label: n, checked: want.has(n) })), (key) => {
+    const next = new Set(want)
+    if (next.has(key)) next.delete(key)
+    else next.add(key)
+    if (!next.size) return                 // 最后一张取不掉
+    s.pickSheets = next.size === s.sheets.length ? null : s.sheets.filter((n) => next.has(n))
+    void sync()
+  })
+}
+
+function pageRuns(pages: number[]): string {
+  const nums = Array.from(new Set(pages.map((i) => i + 1))).sort((a, b) => a - b)
+  const runs: string[] = []
+  let start = nums[0]
+  let prev = nums[0]
+  for (const n of nums.slice(1)) {
+    if (n === prev + 1) {
+      prev = n
+      continue
+    }
+    runs.push(prev > start ? `${start}-${prev}` : String(start))
+    start = prev = n
+  }
+  if (nums.length) runs.push(prev > start ? `${start}-${prev}` : String(start))
+  return runs.join('、')
+}
+
+function pagesText(s: FmtSource): string {
+  if (s.pages <= 1) return ''
+  if (!s.pickPages || !s.pickPages.length) return zh.data.pagesAll(s.pages)
+  return zh.data.pagesSome(pageRuns(s.pickPages), s.pages)
+}
+
+function onPagesPicked(pages: number[]) {
+  const s = pagesFor.value
+  pagesFor.value = null
+  if (!s) return
+  s.pickPages = pages.length && pages.length < s.pages ? pages : null
+  scaleNote.value = ''
+  void sync()
+}
+
+// ---- 「其他」那张空白表 ----
+
+async function addTemplate(items: { src: string; name: string }[]) {
+  if (!items.length) return
+  try {
+    const got = await api<{ entries?: Entry[]; said?: string; job_id?: string; template_ok?: boolean }>('format/add',
+      { method: 'POST', body: { sources: items.slice(-1), template: true } })
+    const finish = (r: { entries?: Entry[]; said?: string; template_ok?: boolean }) => {
+      const e = (r.entries || [])[0]
+      fs.template = r.template_ok && e ? { src: e.src, name: e.name, kind: e.kind, zh: e.zh, pages: 0, sheets: [],
+        pickSheets: null, pickPages: null } : null
+      say(r.said || '', !r.template_ok)
+      void sync(false)
+    }
+    if (got.job_id) followJob<{ entries: Entry[]; said: string; template_ok: boolean }>(got.job_id, { done: (r) => r && finish(r) })
+    else finish(got)
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+async function onTemplateDrop(ev: DragEvent) {
+  tplOn.value = false
+  const lib = libraryRows(ev.dataTransfer)
+  if (lib.length) {
+    ev.preventDefault()
+    void addTemplate(lib.map((r) => ({ src: `lib-${r.id}`, name: r.name })))
+    return
+  }
+  const { files } = filesIn(ev.dataTransfer)
+  if (!files.length) return
+  ev.preventDefault()
+  ev.stopPropagation()
+  try {
+    const staged = await uploadFiles(files.slice(-1))
+    void addTemplate(staged.map((s) => ({ src: `staged-${s.token}`, name: s.name })))
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+async function pickTemplate() {
+  const files = await pickFiles({ multiple: false, accept: '.xlsx' })
+  if (!files.length) return
+  try {
+    const staged = await uploadFiles(files)
+    void addTemplate(staged.map((s) => ({ src: `staged-${s.token}`, name: s.name })))
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+async function dropTemplate() {
+  const tpl = fs.template
+  fs.template = null
+  try {
+    const got = await api<{ said: string }>('format/template/drop', { method: 'POST', body: { src: tpl?.src || '' } })
+    say(got.said)
+  } catch {
+    // 没拿成就算了
+  }
+  void sync(false)
+}
+
+// ================================================================ 目标与那一条
+
+function onTarget(v: string) {
+  fs.target = v
+  scaleNote.value = ''
+  void sync()
+}
+
+function onOption(v: string) {
+  fs.option = v
+  fs.keep = v
+  scaleNote.value = ''
+  void sync()
+}
+
+// ================================================================ 确认转换
+
+async function convert(extra: Record<string, unknown> = {}) {
+  const sent = { ...(pendingConvert || {}), ...extra }
+  try {
+    const got = await api<{
+      said?: string; ask?: string; queued?: number; state?: SyncState; pdfs?: RotateAsk[]; count?: number; question?: string;
+      scale_job?: string
+    }>('format/convert', { method: 'POST', body: body(sent) })
+    if (got.state) {
+      st.value = got.state
+      fs.option = got.state.option
+    }
+    if (got.ask === 'rotation' && got.pdfs?.length) {
+      pendingConvert = sent
+      rotate.value = { open: true, asks: got.pdfs, i: 0, answers: {} }
+      return
+    }
+    if (got.ask === 'review') {
+      pendingConvert = sent
+      reviewOpen.value = true
+      return
+    }
+    if (got.ask === 'merge') {
+      const pick = await askChoice({ title: names.value.drawings_pdf_title || '', prompt: got.question || '',
+        options: (meta.value?.drawings_pdf_choices ?? []).map((c) => ({ key: c.value, label: c.label })),
+        value: 'split', ok: names.value.confirm })
+      if (!pick) {
+        pendingConvert = null
+        say(meta.value?.said.cancelled || '')
+        return
+      }
+      await convert({ ...sent, merge: pick })
+      return
+    }
+    pendingConvert = null
+    if (got.scale_job) {
+      say(got.said || '')
+      followJob<{ said: string; confirm: string; scale?: string }>(got.scale_job, {
+        done: (r) => {
+          if (!r) return
+          say(r.said)
+          scaleNote.value = r.scale || ''
+          if (st.value) st.value = { ...st.value, confirm: r.confirm }
+        },
+        error: (message) => say(message, true),
+      })
+      return
+    }
+    if (got.queued) {
+      say(got.said || '')
+      scaleNote.value = ''
+      startPolling()
+      return
+    }
+    if (got.said !== undefined && got.said !== '') say(got.said)
+  } catch (err) {
+    pendingConvert = null
+    say(errorText(err), true)
+  }
+}
+
+function confirm() {
+  pendingConvert = null
+  void convert(scaleNote.value ? { scale: scaleNote.value } : {})
+}
+
+function onRotated(turns: Record<string, number> | null) {
+  const r = rotate.value
+  if (turns === null) {
+    rotate.value = { open: false, asks: [], i: 0, answers: {} }
+    pendingConvert = null
+    say(meta.value?.said.rotation_cancelled || '')
+    return
+  }
+  const ask = r.asks[r.i]
+  r.answers[ask.src] = turns
+  if (r.i + 1 < r.asks.length) {
+    rotate.value = { ...r, i: r.i + 1 }
+    return
+  }
+  const answers = { ...r.answers }
+  rotate.value = { open: false, asks: [], i: 0, answers: {} }
+  void convert({ rotations: answers })
+}
+
+async function onReviewed(yes: boolean) {
+  reviewOpen.value = false
+  if (!yes) {
+    const what = pendingConvert && 'save' in pendingConvert ? 'save' : ''
+    pendingConvert = null
+    say((what ? meta.value?.said.review_cancelled_save : meta.value?.said.review_cancelled) || '')
+    return
+  }
+  try {
+    await api('format/table/reviewed', { method: 'POST' })
+  } catch (err) {
+    say(errorText(err), true)
+    return
+  }
+  const again = pendingConvert
+  pendingConvert = null
+  if (again && 'save' in again) void saveMaterial()
+  else void convert(again || {})
+}
+
+// ================================================================ 队
+
+function startPolling() {
+  window.clearInterval(pollTimer)
+  void poll()
+  pollTimer = window.setInterval(() => void poll(), 700)
+}
+
+async function poll() {
+  try {
+    const got = await api<{ jobs: QueueJob[]; products: Product[]; busy: boolean }>('format/queue')
+    const before = new Map(jobs.value.map((j) => [j.seq, j.state]))
+    jobs.value = got.jobs
+    products.value = got.products
+    for (const j of got.jobs) {
+      const was = before.get(j.seq)
+      if (j.state === 'running' && j.progress) say(j.progress)
+      if (was && was !== j.state && !j.open) say(j.said, j.state === 'failed')
+      if (was && was !== j.state && j.state === 'awaiting'
+          && !got.jobs.some((o) => o.seq !== j.seq && o.open && o.state !== 'awaiting')) void openMissing(j.seq)
+    }
+    if (!got.jobs.some((j) => j.open && j.state !== 'awaiting')) window.clearInterval(pollTimer)
+    void sync(false)
+  } catch {
+    // 下一次再取
+  }
+}
+
+function queueClick(j: QueueJob) {
+  if (j.state === 'awaiting') void openMissing(j.seq)
+  else if (j.state === 'done') picked.value = j.products.slice()
+}
+
+function queueMenu(ev: MouseEvent, j: QueueJob) {
+  const items: MenuEntry[] = (meta.value?.queue_menu ?? []).map((m) => ({
+    key: m.key, label: m.label,
+    disabled: (m.key === 'compare' && !j.can_compare) || (m.key === 'stop' && !j.can_stop) || (m.key === 'drop' && !j.can_drop),
+  }))
+  openMenu(ev, items, (key) => {
+    if (key === 'compare') void openCompare({ job: j.seq })
+    else if (key === 'stop') void stopJob(j.seq)
+    else if (key === 'drop') void dropJob(j.seq)
+  })
+}
+
+async function stopJob(seq: number) {
+  try {
+    const got = await api<{ said: string }>(`format/queue/${seq}/stop`, { method: 'POST' })
+    if (got.said) say(got.said)
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+async function dropJob(seq: number) {
+  try {
+    await api(`format/queue/${seq}/drop`, { method: 'POST' })
+    await poll()
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+async function openMissing(seq: number) {
+  if (missing.value.open) return
+  try {
+    const got = await api<{ plans: MissingPage[] }>(`format/queue/${seq}/asks`)
+    if (!got.plans.length) return
+    missing.value = { open: true, seq, pages: got.plans, i: 0, answers: {} }
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+async function onMissing(answer: Record<string, unknown>) {
+  const m = missing.value
+  const page = m.pages[m.i]
+  m.answers[String(page.index)] = answer
+  if (m.i + 1 < m.pages.length) {
+    missing.value = { ...m, i: m.i + 1 }
+    return
+  }
+  missing.value = { open: false, seq: 0, pages: [], i: 0, answers: {} }
+  try {
+    const got = await api<{ said: string; jobs: QueueJob[]; products: Product[] }>(`format/queue/${m.seq}/answers`,
+      { method: 'POST', body: { answers: m.answers } })
+    jobs.value = got.jobs
+    products.value = got.products
+    say(got.said)
+    if (got.jobs.some((j) => j.open && j.state !== 'awaiting')) startPolling()
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+// ================================================================ 转出来的文件
+
+function previewOf(name: string): string {
+  const ext = (name.split('.').pop() || '').toLowerCase()
+  if (ext === 'pdf') return 'pdf'
+  if (['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp'].includes(ext)) return 'image'
+  if (['txt', 'csv', 'md', 'log'].includes(ext)) return 'text'
+  return 'download'
+}
+
+function pickProduct(id: string, ev: MouseEvent) {
+  const now = picked.value
+  if (ev.ctrlKey || ev.metaKey) picked.value = now.includes(id) ? now.filter((x) => x !== id) : [...now, id]
+  else if (ev.shiftKey && now.length) {
+    const ids = products.value.map((p) => p.id)
+    const a = ids.indexOf(now[now.length - 1])
+    const b = ids.indexOf(id)
+    picked.value = ids.slice(Math.min(a, b), Math.max(a, b) + 1)
+  } else picked.value = [id]
+}
+
+function openProduct(id: string) {
+  const p = products.value.find((x) => x.id === id)
+  if (!p) return
+  const kind = previewOf(p.name)
+  if (kind === 'download') void downloadProduct(p)
+  else preview.value = { file: { id: 0, file_name: p.name, preview: kind }, src: p.src }
+}
+
+async function downloadProduct(p: Product) {
+  try {
+    await downloadSource(p.src, p.name)
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+function productMenu(ev: MouseEvent, id: string | null) {
+  const p = id ? products.value.find((x) => x.id === id) || null : null
+  if (p && !picked.value.includes(p.id)) picked.value = [p.id]
+  const items: MenuEntry[] = [
+    { key: 'preview', label: zh.name.preview, disabled: !p },
+    { key: 'download', label: zh.name.download, disabled: !p },
+    { key: 'sep', label: '', divider: true },
+  ]
+  for (const m of meta.value?.product_menu ?? []) {
+    items.push({ key: m.key, label: m.label, disabled: !p || (m.key === 'erp' && !p.erp) })
+  }
+  openMenu(ev, items, (key) => {
+    if (!p) return
+    if (key === 'preview') openProduct(p.id)
+    else if (key === 'download') void downloadProduct(p)
+    else if (key === 'compare') void openCompare({ product: p.id })
+    else if (key === 'erp') void erpEntry(p)
+  })
+}
+
+async function saveToOrder() {
+  try {
+    const got = await api<{ said: string; job_id?: string }>('format/products/save',
+      { method: 'POST', body: { ids: picked.value, order_id: ctx.value.order_id } })
+    say(got.said)
+    if (got.job_id) {
+      followJob<{ said: string }>(got.job_id, {
+        progress: (d) => {
+          if (!d.verb) return
+          if (!transfer) transfer = startTransfer()
+          reportTransfer(transfer, Number(d.done) || 0, Number(d.total) || 0, String(d.label || ''), String(d.verb || ''))
+        },
+        done: (r) => {
+          if (transfer) endTransfer(transfer)
+          transfer = ''
+          if (r) say(r.said)
+        },
+        error: (message) => {
+          if (transfer) endTransfer(transfer)
+          transfer = ''
+          say(message, true)
+        },
+      })
+    }
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+async function erpEntry(p: Product) {
+  try {
+    const got = await api<{ said?: string; ask?: string; title?: string; body?: string; confirm?: string }>(
+      `format/products/${p.id}/erp`, { method: 'POST', body: { order_id: ctx.value.order_id } })
+    if (got.ask !== 'confirm') {
+      say(got.said || '')
+      return
+    }
+    const yes = await askConfirm({ title: got.title || '', body: got.body || '', ok: got.confirm || '' })
+    if (!yes) {
+      say(meta.value?.said.erp_skipped || '')
+      return
+    }
+    const done = await api<{ said: string }>(`format/products/${p.id}/erp`,
+      { method: 'POST', body: { order_id: ctx.value.order_id, confirm: true } })
+    say(done.said)
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+async function openCompare(q: { job?: number; product?: string }) {
+  try {
+    const params = new URLSearchParams()
+    if (q.job !== undefined) params.set('job', String(q.job))
+    if (q.product) params.set('product', q.product)
+    const got = await api<{ title: string; originals: { src: string; name: string }[]; products: { src: string; name: string }[]; notes: string }>(
+      `format/compare?${params.toString()}`)
+    compare.value = { open: true, ...got }
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+// ================================================================ 存为本单料单、转换规则
+
+async function saveMaterial() {
+  try {
+    const got = await api<{ said?: string; ask?: string; products?: Product[] }>('format/save_material',
+      { method: 'POST', body: { order_id: ctx.value.order_id, sources: body().sources } })
+    if (got.ask === 'review') {
+      pendingConvert = { save: true }
+      reviewOpen.value = true
+      return
+    }
+    if (got.products) products.value = got.products
+    say(got.said || '')
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+async function openRules() {
+  try {
+    const got = await api<{ title: string; said: string; rules: RuleRow[]; count_line?: string; over?: boolean }>(
+      'format/rules', { method: 'POST', body: body() })
+    rules.value = { open: true, title: got.title, said: got.said, rules: got.rules, countLine: got.count_line || '',
+      over: !!got.over }
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+// ================================================================ 别处交过来的
+
+async function applyRoute() {
+  const q = route.query
+  const oid = Number(q.order_id)
+  if (q.order_id !== undefined && Number.isInteger(oid)) fs.pinned = { orderId: oid, base: resourcesState.openFolder ?? null }
+  else if (q.focus === 'pick_order_file') fs.pinned = null
+  if (typeof q.target === 'string' && q.target) {
+    fs.target = q.target
+    if (typeof q.option === 'string') {
+      fs.option = q.option
+      fs.keep = q.option
+    }
+  }
+  await loadContext()
+  takeHandoff()
+  if (q.focus === 'pick_order_file') void openPicker()
+}
+
+function takeHandoff() {
+  if (!formatHandoff.files.length) return
+  const files = formatHandoff.files.slice()
+  formatHandoff.files = []
+  void addSources(files.map((f) => ({ src: `lib-${f.id}`, name: f.name })))
+}
+
+watch(() => formatHandoff.files.length, (n) => { if (n && meta.value) takeHandoff() })
+watch(() => route.query, () => { if (meta.value) void applyRoute() })
+
+let notesTimer = 0
+watch(() => fs.notes, () => {
+  window.clearTimeout(notesTimer)
+  notesTimer = window.setTimeout(() => void sync(), 300)
+})
+
+onMounted(async () => {
+  window.addEventListener('paste', onPaste)
+  try {
+    meta.value = await api<Meta>('format/meta')
+  } catch (err) {
+    say(errorText(err), true)
+    return
+  }
+  await applyRoute()
+  await sync(false)
+  void poll()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('paste', onPaste)
+  window.clearInterval(pollTimer)
+  window.clearTimeout(notesTimer)
+  if (transfer) endTransfer(transfer)
+})
+</script>
+
+<template>
+  <div class="page-root format">
+    <header class="head">
+      <h1 class="page-title">{{ pageTitle }}</h1>
+      <span class="ctx" data-kind="data">{{ ctxLine }}</span>
+    </header>
+
+    <template v-if="moving">
+      <div class="discard top" :class="{ on: discardOn === 'top' }" @dragover="(ev: DragEvent) => onDiscardOver(ev, 'top')"
+           @dragleave="discardOn = null" @drop="onDiscardDrop">{{ zh.name.discard }}</div>
+      <div class="discard bottom" :class="{ on: discardOn === 'bottom' }"
+           @dragover="(ev: DragEvent) => onDiscardOver(ev, 'bottom')" @dragleave="discardOn = null"
+           @drop="onDiscardDrop">{{ zh.name.discard }}</div>
+    </template>
+
+    <div class="cols">
+      <section class="box src" :class="{ drag: dragOn }" data-tour="source" @dragover="onDragOver"
+               @dragleave="dragOn = false" @drop="onDrop">
+        <div class="box-title" @click="boxMenu">{{ names.source }}</div>
+        <ul v-if="fs.sources.length" class="files">
+          <li v-for="s in fs.sources" :key="s.src" class="file" draggable="true" :class="{ moving: moving === s.src }"
+              @dragstart="(ev: DragEvent) => onFileDragStart(ev, s)" @dragend="onFileDragEnd">
+            <div class="file-main">
+              <span class="file-name" :title="s.zh ? `${s.name}　${s.zh}` : s.name" data-kind="data">{{ s.name }}</span>
+              <IconButton icon="close" :size="12" :name="zh.name.removeFromBox(s.name)" class="remove"
+                          @click="removeSource(s.src)" />
+            </div>
+            <button v-if="sheetText(s)" type="button" class="pick" :title="sheetText(s)"
+                    @click="(ev: MouseEvent) => sheetMenu(ev, s)">{{ sheetText(s) }}</button>
+            <button v-if="pagesText(s)" type="button" class="pick" :title="pagesText(s)"
+                    @click="pagesFor = s">{{ pagesText(s) }}</button>
+          </li>
+        </ul>
+        <div v-else class="empty" @click="boxMenu" />
+        <label class="notes-name" for="format-notes">{{ names.notes }}</label>
+        <a-textarea id="format-notes" v-model:value="fs.notes" class="notes" :auto-size="{ minRows: 3, maxRows: 8 }"
+                    :aria-label="names.notes" />
+      </section>
+
+      <section class="mid">
+        <a-button type="primary" class="confirm" data-tour="confirm" :disabled="!st || !!st.blocked" @click="confirm">
+          {{ st?.confirm || names.confirm }}
+        </a-button>
+        <a-button v-if="running && running.can_stop" @click="stopJob(running.seq)">{{ names.stop }}</a-button>
+        <label class="caption">{{ names.caption }}</label>
+        <a-select class="sel" data-tour="target" :value="fs.target"
+                  :options="(meta?.targets ?? []).map((t) => ({ value: t.value, label: t.label }))"
+                  :aria-label="names.caption" @change="(v: string) => onTarget(String(v))" />
+        <template v-if="st?.show_option">
+          <label class="caption">{{ st.option_label }}</label>
+          <a-select class="sel" :value="optionValue" :aria-label="st.option_label"
+                    :options="st.options.map((o, i) => ({ value: o.value || `__blank${i}`, label: o.label, disabled: !o.ok }))"
+                    @change="(v: string) => onOption(String(v).startsWith('__blank') ? '' : String(v))" />
+        </template>
+        <section v-if="st?.template" class="box tpl" :class="{ drag: tplOn }"
+                 @dragover.prevent="tplOn = true" @dragleave="tplOn = false" @drop.stop="onTemplateDrop">
+          <div class="box-title" @click="pickTemplate">{{ names.template }}</div>
+          <div v-if="fs.template" class="file-main">
+            <span class="file-name" data-kind="data">{{ fs.template.name }}</span>
+            <IconButton icon="close" :size="12" :name="zh.name.removeFromBox(fs.template.name)" @click="dropTemplate" />
+          </div>
+          <div v-else class="empty small" @click="pickTemplate" />
+        </section>
+        <a-button v-if="st?.save_material" @click="saveMaterial">{{ names.save_material }}</a-button>
+        <a-button @click="openRules">{{ names.rules }}</a-button>
+      </section>
+
+      <section class="right">
+        <ul v-if="jobs.length" class="queue">
+          <li v-for="j in jobs" :key="j.seq" class="job" :class="[j.state, j.tone]" :title="j.said"
+              @click="queueClick(j)" @contextmenu.prevent="(ev: MouseEvent) => queueMenu(ev, j)">
+            <div class="job-main">
+              <span class="job-name" :title="j.name" data-kind="data">{{ j.name }}</span>
+              <span class="job-state" data-kind="data">{{ j.state_text }}</span>
+            </div>
+            <div v-if="j.marks.length" class="steps">
+              <span v-for="m in j.marks" :key="m.name" class="step" :class="m.mark">
+                <span class="dot" aria-hidden="true" /><span data-kind="data">{{ m.name }}</span>
+              </span>
+            </div>
+          </li>
+        </ul>
+        <div class="products-title">{{ names.products }}</div>
+        <div class="products" data-tour="products">
+          <DetailsTable :columns="meta?.product_columns ?? []" :rows="productRows" :selected="picked"
+                        @pick="(id: string, ev: MouseEvent) => pickProduct(id, ev)" @open="openProduct"
+                        @menu="(ev: MouseEvent, id: string | null) => productMenu(ev, id)" @clear="picked = []" />
+        </div>
+        <a-button :disabled="!picked.length" @click="saveToOrder">{{ names.save_to_order }}</a-button>
+      </section>
+    </div>
+
+    <StateLine :text="fs.hint" :tone="fs.bad ? 'error' : 'info'" :busy="!!running" />
+
+    <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" :items="menu.items"
+                 @pick="(k: string) => { menu.open = false; menu.on(k) }" @close="menu.open = false" />
+
+    <a-modal :open="picker.open" :title="names.order_files_title" :footer="null" centered destroy-on-close
+             @cancel="picker.open = false">
+      <div class="picker-head" data-kind="data">{{ picker.head }}</div>
+      <ul class="picker">
+        <li v-for="r in picker.rows" :key="r.id" :class="{ on: picker.chosen.includes(r.id) }" data-kind="data"
+            @click="(ev: MouseEvent) => pickerToggle(r.id, ev)" @dblclick="pickerOk">{{ r.label }}</li>
+      </ul>
+      <div class="keys">
+        <a-button type="primary" @click="pickerOk">{{ names.order_files_ok }}</a-button>
+        <a-button @click="picker.open = false">{{ names.cancel }}</a-button>
+      </div>
+    </a-modal>
+
+    <PdfPagesDialog :open="!!pagesFor" :src="pagesFor?.src || ''" :name="pagesFor?.name || ''" :total="pagesFor?.pages || 0"
+                    :selected="pagesFor?.pickPages || []" @close="pagesFor = null" @pick="onPagesPicked" />
+    <PdfRotateDialog :open="rotate.open" :ask="rotate.asks[rotate.i] || null" :index="rotate.i + 1" :count="rotate.asks.length"
+                     :words="meta?.rotate || null" @done="onRotated" />
+    <ReviewDialog :open="reviewOpen" :title="names.review_title || ''" :ok="names.review_ok || ''" :cancel="names.cancel || ''"
+                  @done="onReviewed" @said="(t: string) => say(t)" />
+    <MissingInfoDialog :open="missing.open" :page="missing.pages[missing.i] || null" @done="onMissing" />
+    <CompareDialog :open="compare.open" :title="compare.title" :originals="compare.originals" :products="compare.products"
+                   :notes="compare.notes"
+                   :names="{ original: names.compare_original || '', product: names.compare_product || '', notes: names.notes || '' }"
+                   @close="compare.open = false" />
+    <RulesDialog :open="rules.open" :title="rules.title" :said="rules.said" :rules="rules.rules" :count-line="rules.countLine"
+                 :over="rules.over" :columns="meta?.rules_window.columns ?? []" :tabs="meta?.rules_window.tabs ?? []"
+                 @close="rules.open = false" />
+    <FilePreview :file="preview?.file ?? null" :src="preview?.src" @close="preview = null" />
+  </div>
+</template>
+
+<style scoped>
+.format {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: 100%;
+  min-height: 0;
+}
+
+.head {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+}
+
+.ctx {
+  margin-left: auto;
+  color: var(--text-secondary);
+}
+
+.cols {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 4fr 3fr 4fr;
+  gap: 12px;
+}
+
+.box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px dashed var(--border-ctrl);
+  border-radius: var(--radius-panel);
+  background: var(--bg-card);
+  min-height: 0;
+}
+
+.box.drag {
+  border: 2px solid var(--accent-primary);
+  background: var(--bg-active);
+}
+
+.box-title {
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.box.drag .box-title {
+  color: var(--accent-primary);
+}
+
+.files {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.file {
+  padding: 2px 0;
+}
+
+.file.moving {
+  opacity: 0.5;
+}
+
+.file-main {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.file-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file .remove {
+  visibility: hidden;
+  width: 24px;
+  height: 24px;
+}
+
+.file:hover .remove {
+  visibility: visible;
+}
+
+.pick {
+  display: block;
+  border: 0;
+  background: transparent;
+  color: var(--accent-primary);
+  padding: 0;
+  cursor: pointer;
+  font-size: 0.875rem;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.empty {
+  flex: 1;
+  cursor: pointer;
+}
+
+.empty.small {
+  min-height: 48px;
+}
+
+.notes-name {
+  color: var(--text-secondary);
+}
+
+.mid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.confirm {
+  height: 44px;
+}
+
+.caption {
+  color: var(--text-secondary);
+}
+
+.sel {
+  width: 100%;
+}
+
+.tpl {
+  flex: none;
+}
+
+.right {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.queue {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 40%;
+  overflow-y: auto;
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-panel);
+  background: var(--bg-card);
+}
+
+.job {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  cursor: default;
+}
+
+.job.awaiting {
+  cursor: pointer;
+}
+
+.job.warn .job-state {
+  color: var(--state-warn);
+}
+
+.job-main {
+  display: flex;
+  gap: 8px;
+}
+
+.job-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.job-state {
+  color: var(--text-secondary);
+}
+
+.steps {
+  display: flex;
+  gap: 12px;
+  margin-top: 2px;
+  font-size: 0.875rem;
+  color: var(--text-secondary);
+}
+
+.step {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1px solid var(--border-ctrl);
+}
+
+.step.done .dot {
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+}
+
+.step.now .dot {
+  border: 2px solid var(--accent-primary);
+  border-right-color: transparent;
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.products-title {
+  font-weight: 600;
+}
+
+.products {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-panel);
+  background: var(--bg-card);
+}
+
+.discard {
+  position: fixed;
+  left: 0;
+  right: 0;
+  height: 56px;
+  z-index: 1500;
+  display: grid;
+  place-items: center;
+  background: var(--state-errorSoft);
+  color: var(--text-primary);
+  border: 2px dashed var(--state-error);
+  box-sizing: border-box;
+  font-weight: 600;
+}
+
+.discard.top {
+  top: 0;
+}
+
+.discard.bottom {
+  bottom: 0;
+}
+
+.discard.on {
+  background: var(--state-errorBg);
+  color: var(--text-onDanger);
+}
+
+.picker-head {
+  color: var(--text-secondary);
+  margin-bottom: 6px;
+}
+
+.picker {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 50vh;
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+}
+
+.picker li {
+  padding: 4px 10px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.picker li.on {
+  background: var(--table-sel);
+}
+
+.keys {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+</style>

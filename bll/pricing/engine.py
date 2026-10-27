@@ -215,6 +215,9 @@ def pick_price_book(conn: sqlite3.Connection, *, customer_id: int | None = None,
     """挑一张适用的价目表：客户专属优先，其次通用；都没有返回 None（如实说没有）。
 
     还没生效 / 已经过期的不挑（`valid_from` / `valid_to` 写成日子的才判；成本模型那本写的是版本号，不当日子）。
+    **一行基价、一条加价规则都没有的空表不挑**（2026-10-27）：原先挑的是最新那一本，于是在价目表那一组点一下「新建空表」，
+    这本空表立刻顶掉原来那本有价的表，每一条都退去成本模型或算不出、一句话都不说（网页版第 6 期在沙箱里撞到，电脑版一样）。
+    空表填上第一行之后照旧按「最新那一本」挑。
     """
     if customer_id is None and order_id is not None:
         row = conn.execute(
@@ -223,10 +226,16 @@ def pick_price_book(conn: sqlite3.Connection, *, customer_id: int | None = None,
         customer_id = int(row["id"]) if row else None
     today = _today()
 
+    def has_anything(book_id) -> bool:
+        return (conn.execute("SELECT 1 FROM price_items WHERE price_book_id = ? LIMIT 1", (book_id,)).fetchone()
+                is not None
+                or conn.execute("SELECT 1 FROM price_rules WHERE price_book_id = ? AND enabled = 1 LIMIT 1",
+                                (book_id,)).fetchone() is not None)
+
     def first_in_force(rows) -> dict | None:
         for r in rows:
             book = dict(r)
-            if today is None or book_in_force(book, today):
+            if (today is None or book_in_force(book, today)) and has_anything(book["id"]):
                 return book
         return None
 

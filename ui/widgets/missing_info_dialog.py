@@ -51,14 +51,13 @@ from PySide6.QtWidgets import (
 
 from ui.widgets.date_field import DateField, looks_like_date, put_in_combo
 
-#: 一次最多摆多少格。再多就不是「确认缺漏」而是让人重录一遍单据了，
-#: 超出的部分如实说一句，不静默截断。
-MAX_ASKS = 20
-#: 按「我的记忆」预填的那一行，名字后面接这几个字（2026-10-06）
-FROM_MEMORY = "（按你记下的）"
-#: 按程序规则预填本厂写法的那一行（2026-10-09 规则中心）：厂里定下的写法，不是猜的
-FROM_FACTORY = "（本厂缺省）"
-REMEMBER_TEXT = "以后都这样"
+from bll.widgets import format_text as _ft  # noqa: E402 - 字与网页版同一份（2026-10-27）
+
+#: 一次最多摆多少格、预填的值从哪儿来那几个字、「以后都这样」：都在 `bll/widgets/format_text.py`（网页版同一份）
+MAX_ASKS = _ft.MISSING_MAX_ASKS
+FROM_MEMORY = _ft.FROM_MEMORY
+FROM_FACTORY = _ft.FROM_FACTORY
+REMEMBER_TEXT = _ft.REMEMBER_TEXT
 
 
 class MissingInfoDialog(QDialog):
@@ -67,7 +66,7 @@ class MissingInfoDialog(QDialog):
     def __init__(self, title: str, asks, parent=None, *,
                  remembered=None, rememberable=(), factory=None, choices=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("有几格没读出来")
+        self.setWindowTitle(_ft.MISSING_TITLE)
         self._asks = list(asks or [])[:MAX_ASKS]
         self._cut = max(0, len(asks or []) - MAX_ASKS)
         self._edits: dict[str, QLineEdit] = {}
@@ -86,8 +85,7 @@ class MissingInfoDialog(QDialog):
         # 只留问题 + 对象名（2026-09-28 铁律 12；原先后面接着「现在填进去，或者留空就这样出
         # （留空的格子在单据上也空着，不会编数）」那句说明——留空就空着是代码的规矩，不靠这句话）
         n = len(self._asks) + self._cut
-        head = QLabel(f"《{title}》有 {n} 格没读出来，就这样出吗？" if n
-                      else f"《{title}》就这样出吗？")
+        head = QLabel(_ft.missing_question(title, n))
         head.setObjectName("missingInfoQuestion")
         head.setWordWrap(True)
         v.addWidget(head)
@@ -146,7 +144,7 @@ class MissingInfoDialog(QDialog):
 
         if self._cut:
             # 事实：还有几格没列出来（不静默截断；问题那一句的格数里已经算上了它们）
-            more = QLabel(f"另有 {self._cut} 格没列出来。")
+            more = QLabel(_ft.missing_more(self._cut))
             more.setObjectName("missingInfoMore")
             more.setWordWrap(True)
             more.setProperty("class", "infoText")
@@ -154,8 +152,8 @@ class MissingInfoDialog(QDialog):
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
                                    | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("就这样出")
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("先不出")
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(_ft.MISSING_OK)
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(_ft.MISSING_CANCEL)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         v.addWidget(buttons)

@@ -153,6 +153,25 @@ def take(user, tokens: Iterable[str]) -> list[Path]:
     return out
 
 
+def adopt(user, path: Path, name: str = "") -> str:
+    """服务器上已经有的一份文件（整理页转出来的产物）挂进这个人的暂存，回一个号：预览、下载、拖进核对框都按这个号走
+    （同浏览器交上来的那些）。挂硬链接，挂不上才复制；名字照原名。和交上来的一样过 `uploads.keep_hours` 没人用就扫掉
+    ——产物本身照旧在导出目录里（下载走整理页自己的接口，不靠这一份）。"""
+    import os
+
+    root = root_for(user)
+    root.mkdir(parents=True, exist_ok=True)
+    token = secrets.token_hex(12)
+    folder = root / token
+    folder.mkdir()
+    target = folder / safe_name(name or Path(path).name)
+    try:
+        os.link(path, target)
+    except OSError:
+        shutil.copy2(path, target)
+    return token
+
+
 def mark_used(path: Path) -> None:
     """这一份进了库：扫的时候别碰它（没上成云时它是唯一的那一份）。"""
     try:

@@ -119,16 +119,18 @@ def test_web_requests_get_the_web_words():
         secs = manual.sections()
         paths = [s.path for s in secs]
         assert ("整理",) in paths
-        assert not any(p[0] == "整理" and len(p) > 1 for p in paths), "整理那一章连小节一起换掉"
+        # 整理第 5 期做了：那一章不再整节换掉，只换网页上不一样的那几节（拖不出去、规则小窗只看、CAD 转换器在服务器上）
+        assert ("整理", "提取文字") in paths and not manual.missing_on_web(("整理",))
+        body = {s.path: s.body for s in secs}
+        assert "拖不出去" in body[("整理", "「转出来的文件」：打开、拖走、存进本单")]
+        assert "只能看" in body[("整理", "转换规则小窗")]
         assert not any(p[0] == "小眼睛" and len(p) > 1 for p in paths)
         got = manual.answer_text("怎么分屏")
         assert "网页版没有分屏" in got and "按住页签" not in got
-        assert "网页版还没有「整理」页" in manual.answer_text("整理怎么用")
-        assert manual.missing_on_web(("整理",))
         assert manual.missing_on_web(("资源", "AI 收件箱：资料齐不齐"))
         assert not manual.missing_on_web(("资源", "报价页")), "报价页第 6 期做了：网页版那一份里删掉那一节"
         assert not manual.missing_on_web(("核对",))
-    assert manual.missing_on_web(("整理",)) == "", "电脑版不认网页版那一份"
+    assert manual.missing_on_web(("资源", "AI 收件箱：资料齐不齐")) == "", "电脑版不认网页版那一份"
 
 
 def test_guide_text_on_the_web_leaves_out_pages_the_web_does_not_have():
@@ -136,9 +138,9 @@ def test_guide_text_on_the_web_leaves_out_pages_the_web_does_not_have():
     assert "「整理」" in desk_list
     with context.bind(_web_ctx()):
         web_list = tour.guide_text()
-        assert "「整理」" not in web_list and "「报价」" in web_list and "「核对」" in web_list
-        assert "网页版还没有「整理」页" in tour.guide_text("整理")
+        assert "「整理」" in web_list and "「报价」" in web_list and "「核对」" in web_list
         assert tour.guide_text("核对") == tour.guide_text("check")
+        assert tour.guide_text("整理") == tour.guide_text("format")
     assert "网页版" not in tour.guide_text("整理")
 
 
