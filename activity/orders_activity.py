@@ -2751,7 +2751,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         name = str(rows[0].get("customer") or "").strip()
         if not name:
             # 不退回「当前客户」：那是别的单的客户，打开它就是打错了人
-            said = "这一单没有客户名。"
+            from bll.widgets.customer_profile_text import ROW_NO_CUSTOMER
+
+            said = ROW_NO_CUSTOMER
             self._hint.setText(said)
             return said
         return self.customer_profile_dialog(name)
@@ -4963,10 +4965,13 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         """ERP 导出的客户资料表（xlsx）：内容按表头认，走同一条 import_file 路。"""
         from PySide6.QtWidgets import QFileDialog
 
+        from bll.widgets import customer_profile_text as cpt
+
         path, _flt = QFileDialog.getOpenFileName(
-            self, "选择 ERP 导出的客户资料表", self._last_import_dir, "客户资料表 (*.xlsx);;所有文件 (*.*)")
+            self, cpt.IMPORT_PICK_TITLE, self._last_import_dir,
+            f"{cpt.IMPORT_FILTER_NAME} (*{cpt.IMPORT_SUFFIX});;所有文件 (*.*)")
         if not path:
-            self._hint.setText("没有选择文件。")
+            self._hint.setText(cpt.NO_FILE_PICKED)
             return
         self._last_import_dir = str(Path(path).parent)
         self.import_paths([path])
@@ -4978,16 +4983,17 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         返回中文结果。"""
         from bll.store import db
         from bll.store.customers import get_customer
+        from bll.widgets import customer_profile_text as cpt
 
         name = (name or "").strip() or self.current_customer() or self._f_customer.text().strip()
         if not name:
-            said = "没有当前客户，客户资料没打开。"
+            said = cpt.NO_CURRENT
             self._hint.setText(said)
             return said
         try:
             conn = db.connect()
         except OSError as exc:
-            said = f"打不开数据库：{errtext.said(exc)}"
+            said = f"{cpt.DB_FAILED}{errtext.said(exc)}"
             self._hint.setText(said)
             return said
         try:
@@ -4995,36 +5001,31 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         finally:
             conn.close()
         if not self._exec_dialogs:
-            said = (f"客户「{row['name']}」的资料已打开。" if row else f"「{name}」还没有档案。")
+            said = cpt.opened_text(row, name)
             self._hint.setText(said)
             return said
         from ui.widgets.customer_dialog import CustomerDialog
 
         dlg = CustomerDialog(row, name=name, parent=self)
         if not dlg.exec():
-            self._hint.setText("没有改动客户资料。")
-            return "没有改动客户资料。"
+            self._hint.setText(cpt.UNCHANGED)
+            return cpt.UNCHANGED
         return self.save_customer_profile(dlg.name(), dlg.changed_values() if row else dlg.values(),
                                           customer_id=int(row["id"]) if row else None)
 
     def save_customer_profile(self, name: str, fields: dict, *, customer_id: int | None = None) -> str:
         """写客户资料（新建或修改）。返回中文结果（也写进底栏）。"""
         from bll.store import db
-        from bll.store.customers import create_customer, update_customer
+        from bll.widgets import customer_profile_text as cpt
 
         try:
             conn = db.connect()
         except OSError as exc:
-            said = f"打不开数据库：{errtext.said(exc)}"
+            said = f"{cpt.DB_FAILED}{errtext.said(exc)}"
             self._hint.setText(said)
             return said
         try:
-            if customer_id is None:
-                _cid, said = create_customer(conn, name, fields)
-            else:
-                said = update_customer(conn, customer_id, fields)
-        except ValueError as exc:
-            said = errtext.said(exc)
+            said = cpt.save_profile(conn, name, fields, customer_id=customer_id)
         finally:
             conn.close()
         self.refresh()

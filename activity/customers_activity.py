@@ -124,7 +124,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import sys
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -169,29 +168,30 @@ from ui.widgets.table_menu import install_card_menu
 from ui.widgets.tips import bare_placeholder, data_tip
 
 # ── 页面上的字（测试与排查共用一份） ─────────────────────────────────────────
-#: 「双端同步」图标键（2026-09-25 拍板「客户列表从明言大脑同步进本机表」；2026-10-03 改双向）
-SYNC_LABEL = "双端同步"
-SYNC_READING = "正在读两边的客户"
-SYNCING = "正在同步客户"
-SYNC_FAILED = "没同步成："
-#: 同步正在跑时又叫了一次（那颗键此刻灰着）：结果
-SYNC_RUNNING = "已经在同步客户了。"
-#: 读好了、清单还没人看（人当时不在这一页）：结果 + 一颗打开清单的键（动作）
-SYNC_READY = "两边的客户读好了，还没同步。"
-SYNC_REVIEW_ACTION = "看清单"
-#: 清单关掉、没点「同步」：结果
-SYNC_DROPPED = "没同步：一个都没写。"
-#: 读完一看两边已经一样（没有要人看的）：结果（与 bll 那一句同一句，`sync_customers.ALL_SAME`）
-SYNC_NOTHING = "两边已经一样了。"
-#: 读 / 写的时候状态条上那颗键（动作：读的时候停 = 一个都没写，写的时候停在手上这一家）
-SYNC_STOP_ACTION = "停止"
-#: 写的时候退出：退出确认框里那一句（只说正在做什么；2026-10-15 起「退出会停在手上这一家……」那半句删了）
-SYNC_QUIT_TEXT = "正在双端同步客户，还没做完。"
-#: 本机库打不开（连不上库之外的错：SQLite 抛的是 sqlite3.OperationalError）：异常名只进日志，这句上界面
-#: （结果 + 原因；2026-09-28 铁律 12 起不接「请检查数据盘后重试 / 联系管理员」）
-SYNC_DB_OPEN_FAILED = "本机数据库打不开，这一次没同步。"
-#: 写本机客户表时出错（一批一提交：出错之前那几批已经写进去了，别说成「一个都没存」）
-SYNC_DB_FAILED = "本机客户表写到一半出错了：出错之前那几批已经写进本机，后面的没同步。"
+#: 「双端同步」那颗键、状态条上那几句、读与写两段后台活挪到 `bll/brain/sync_view.py`
+#: （2026-10-26 网页版第 2 期：网页版客户页的双端同步说同一套、跑同一段），这里转引；改一句两边一起变
+from bll.brain.sync_view import (  # noqa: E402,F401
+    SYNC_DB_FAILED,
+    SYNC_DB_OPEN_FAILED,
+    SYNC_DROPPED,
+    SYNC_FAILED,
+    SYNC_LABEL,
+    SYNC_NOTHING,
+    SYNC_QUIT_TEXT,
+    SYNC_READING,
+    SYNC_READY,
+    SYNC_REVIEW_ACTION,
+    SYNC_RUNNING,
+    SYNC_STOP_ACTION,
+    SYNCING,
+    SyncReview,
+    applied_notice,
+    failed_notice,
+    open_local_db as _open_local_db,
+    read_stopped_notice,
+    sync_apply_job,
+    sync_read_job,
+)
 #: 页面上的字、保存时先重读 / 冲突 / 不确定存上没有那几道判据挪到 `bll/brain/customer_flow.py`
 #: （2026-10-26：网页版客户页说同一套、判同一套），这里转引；改一句两边一起变
 from bll.brain.customer_flow import (  # noqa: E402,F401
@@ -290,108 +290,6 @@ _EDITOR_MAX_W = 820
 
 def _log(msg: str) -> None:
     print(f"[customers] {msg}", file=sys.stderr, flush=True)
-
-
-def _open_local_db() -> Any:
-    """线程里开本机库（界面线程上的连接不许跨线程用）。失败一律变成 `BrainError`（中文一句话）：
-    连不上库 / 没配好（`DbUnavailable`，消息已是人话）原样交出；别的（SQLite 的 OperationalError 这种）
-    → `SYNC_DB_OPEN_FAILED`，异常名只进日志。"""
-    from bll.store import db as _db
-    from bll.store.dbapi import DbUnavailable
-
-    try:
-        return _db.connect()
-    except DbUnavailable as exc:
-        raise BrainError("server", errtext.said(exc)) from None
-    except Exception as exc:  # noqa: BLE001 - SQLite 那条路抛的是 sqlite3.OperationalError，不是 OSError（复核 F9）
-        _log(f"双端同步：开本机库出错：{type(exc).__name__}: {exc}")
-        raise BrainError("server", SYNC_DB_OPEN_FAILED) from None
-
-
-@dataclasses.dataclass
-class SyncReview:
-    """读好的两边与第一份清单（在线程里算好：认「像不像」要两两比，几百家乘几百家放在界面线程上会卡一下）。"""
-
-    snapshot: Any
-    plan: Any
-    params: Any
-    limits: Dict[str, int]
-
-
-def sync_read_job(client: Any, cancel: Callable[[], bool], progress: Callable[[str], None]) -> SyncReview:
-    """「双端同步」第一段（`BrainTask` 线程里）：读两边、算清单，**一个字不写**。
-    服务器那边的 `BrainError` 原样往上抛（停下的是 `cancelled`）；本机库出错变成人话。"""
-    from bll.brain.sync_customers import (
-        CANCELLED_BEFORE_WRITE,
-        build_plan,
-        column_limits,
-        load_params,
-        read_snapshot,
-    )
-    from bll.store.dbapi import DbUnavailable
-
-    conn = _open_local_db()
-    try:
-        def said(n: int, total: int) -> None:
-            progress(f"{SYNC_READING}……手机端已读 {n}" + (f" / {total}" if total else "") + " 家")
-
-        snapshot = read_snapshot(conn, client, cancel=cancel, progress=said)
-        if cancel():
-            raise BrainError("cancelled", CANCELLED_BEFORE_WRITE)
-        progress(f"{SYNC_READING}……正在对两边")
-        params, limits = load_params(), column_limits()
-        plan = build_plan(snapshot, params=params, limits=limits, cancel=cancel)
-        if cancel():
-            raise BrainError("cancelled", CANCELLED_BEFORE_WRITE)
-        return SyncReview(snapshot=snapshot, plan=plan, params=params, limits=limits)
-    except BrainError:
-        raise
-    except DbUnavailable as exc:           # 共库中途断了：原因已是人话
-        raise BrainError("server", errtext.said(exc)) from None
-    except Exception as exc:  # noqa: BLE001 - 库错误：异常名只进日志
-        _log(f"双端同步：读本机客户表出错：{type(exc).__name__}: {exc}")
-        raise BrainError("server", SYNC_DB_OPEN_FAILED) from None
-    finally:
-        try:
-            conn.close()
-        except Exception:  # noqa: BLE001
-            pass
-
-
-def sync_apply_job(plan: Any, choices: Any) -> Callable[..., Any]:
-    """「双端同步」第二段：照人在清单上的决定写两边（`apply_plan`），回 `ApplyResult`。
-    手机端出错不抛（记在结果里）；跑这一段的账号与读清单时不是同一个 → `BrainError`（一个字没写）；
-    本机库写到一半出错 → `SYNC_DB_FAILED`（发请求之前都提交过，出错之前做的已经在库里，那句话得说对），
-    手机端那一半已经做了的接在后面说（复核：原先只怪本机库，手机端真改了的一个字不提）。"""
-
-    def job(client: Any, cancel: Callable[[], bool], progress: Callable[[str], None]) -> Any:
-        from bll.brain.sync_customers import SyncAborted, apply_plan
-        from bll.store.dbapi import DbUnavailable
-
-        conn = _open_local_db()
-        try:
-            return apply_plan(conn, client, plan, choices, cancel=cancel,
-                              progress=lambda done, total: progress(f"{SYNCING}……{done} / {total}"))
-        except BrainError:
-            raise
-        except SyncAborted as ab:
-            done = ab.result.server_done_text()
-            if isinstance(ab.cause, DbUnavailable):     # 共库中途断了：原因已是人话
-                raise BrainError("server", f"{ab.cause}{done}") from None
-            _log(f"双端同步：写本机库出错：{type(ab.cause).__name__}: {ab.cause}")
-            raise BrainError("server", f"{SYNC_DB_FAILED}{done}") from None
-        except DbUnavailable as exc:
-            raise BrainError("server", errtext.said(exc)) from None
-        except Exception as exc:  # noqa: BLE001 - 库错误：异常名只进日志
-            _log(f"双端同步：写本机库出错：{type(exc).__name__}: {exc}")
-            raise BrainError("server", SYNC_DB_FAILED) from None
-        finally:
-            try:
-                conn.close()
-            except Exception:  # noqa: BLE001
-                pass
-
-    return job
 
 
 def _list_max_width() -> int:
@@ -2168,7 +2066,7 @@ class CustomersActivity(PageActivity):
         if err is not None:
             self._sync_phase = ""
             if getattr(err, "kind", "") == "cancelled":
-                self._say_sync(str(getattr(err, "message", "") or SYNC_DROPPED))
+                self._say_sync(read_stopped_notice(err))
             elif self._active:
                 self._list_state.show_error(err, prefix=SYNC_FAILED)
             else:
@@ -2236,10 +2134,9 @@ class CustomersActivity(PageActivity):
         什么都没写时那一句由 bll 定（`ALL_SAME` 只在两边真没留着不一样的时候说，复核）。"""
         self._sync_phase = ""
         if err is not None:
-            self._say_sync(f"{SYNC_FAILED}{getattr(err, 'message', '') or err}", warn=True)
+            self._say_sync(failed_notice(err), warn=True)
             return
-        message = str(getattr(result, "message", "") or "").strip() or SYNC_NOTHING
-        warn = bool(getattr(result, "server_error", "") or getattr(result, "cancelled", False))
+        message, warn = applied_notice(result)
         self._say_sync(message, warn=warn)
         self.notify_stage_changed()
 
