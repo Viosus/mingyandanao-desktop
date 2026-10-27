@@ -364,3 +364,33 @@ def _text(value) -> str:
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
     return str(value)
+
+
+# ---------------------------------------------------------------- 面板上那几行字（2026-10-26 网页版第 2 期挪来）
+#
+# 原先拼在 `ui/widgets/chat_form.ReadoutPanel` 里；网页版表单页摆同一个面板、说同一句，服务端 import 不了 Qt，
+# 所以收进这里，电脑版面板转调，字一个没改。
+
+#: 没读出来的那一格的值（`_text` 给 None 的写法；面板上那一行按它标灰）
+NOT_READ = "未读出"
+
+
+def readout_caption(entries: list[dict]) -> str:
+    """面板头那一句：「从文件读出来的信息（N 份文件，其中 M 份没解析）」；一份文件都没有时照实说。"""
+    if not entries:
+        return "从文件读出来的信息（没有文件）"
+    n_skip = sum(1 for e in entries if not e.get("parsed"))
+    summary = f"从文件读出来的信息（{len(entries)} 份文件"
+    return summary + (f"，其中 {n_skip} 份没解析）" if n_skip else "）")
+
+
+def readout_title(entry: dict) -> str:
+    """一份文件那一行：文件名　单据类型　格式　已解析 / 没有解析。"""
+    state = "已解析" if entry.get("parsed") else "没有解析"
+    return (f"{entry.get('name', '')}　{entry.get('kind', '')}　"
+            f"{entry.get('fmt', '')}　{state}")
+
+
+def readout_row(label: str, value: str) -> str:
+    """一格读数那一行：「标签：值」（没读出来的值就是 `NOT_READ`）。"""
+    return f"{label}：{value}"

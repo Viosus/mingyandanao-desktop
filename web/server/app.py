@@ -130,12 +130,13 @@ def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTra
         _LOG.exception("网页版接口出错")
         return JSONResponse(status_code=500, content={"detail": said(exc)})
 
-    from web.server.routers import (account, badges, brain_pages, customer_profiles, excel as excel_router,
-                                    jobs as jobs_router, knowledge, preview, resources, resources_write, shell, todos,
-                                    uploads)
+    from web.server.routers import (account, badges, brain_pages, customer_profiles, excel as excel_router, exports,
+                                    forms, jobs as jobs_router, knowledge, preview, resources, resources_write, shell,
+                                    todos, uploads)
 
+    # 第 2 期：资源页的写、预览窗、客户资料与双端同步、Excel 编辑页、交付页 / 台账 / 出订单合同的前置、表单页
     for module in (account, shell, jobs_router, todos, badges, resources, knowledge, brain_pages, uploads,
-                   customer_profiles, resources_write, preview, excel_router):
+                   customer_profiles, resources_write, preview, excel_router, exports, forms):
         app.include_router(module.router, prefix="/api")
 
     if serve_frontend:

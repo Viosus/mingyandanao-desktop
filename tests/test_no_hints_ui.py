@@ -454,6 +454,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/brain/customer_flow.py", "bll/brain/meeting_flow.py", "bll/brain/meeting_view.py",
     # 2026-10-26 网页版第 2 期：双端同步的键、状态条与清单窗上的字，本机「客户资料」窗与导入客户资料表那几句挪进 bll
     "bll/brain/sync_view.py", "bll/widgets/customer_profile_text.py",
+    # 2026-10-26 网页版第 2 期：出单据的前置、台账、交付页那几句，表单「生成」的结果与出错说法挪进 bll（电脑版与网页版共用）
+    "bll/exports_flow.py", "bll/forms_render.py",
     # 2026-10-04 规则的几个版本 / 收件规则与「这一单不算缺」：二选一框与确认结果、收件箱说明组与悬停、
     # 驳回结果里「是从哪一单交的」都上屏（旧转换规则迁移与导入预检 2026-10-05 删了，它那一份随之出了名单）
     "bll/knowledge/versions.py", "bll/knowledge/pagefile.py",

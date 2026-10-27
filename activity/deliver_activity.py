@@ -44,14 +44,11 @@ from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
 from ui.widgets.table_menu import install_row_menu
 from ui.widgets.tips import item_data_tip
 
-#: 导出记录 kind → 中文（登记时 register_export 写的 kind）
-_EXPORT_KIND_ZH = {
-    "export_xlsx": "表格", "export_csv": "表格(CSV)", "export_docx": "文书",
-    "export_pdf": "PDF", "export_dxf": "图纸",
-}
-
-#: 导出历史一条都没有时底下那一行写的事实（空着只说事实，2026-09-28 铁律 12）
-_NO_EXPORTS = "没有导出记录。"
+#: 导出记录的类型名、空着那一句、表头、那三条导出与「生成合同文书」的说法只此一处：`bll/exports_flow.py`
+#: （2026-10-26 网页版第 2 期挪过去，网页版交付页同一份），这里转引。「类型」那一格从此按文件后缀说
+#: （登记时 kind 一律是 export，原先照原样把英文码摆在那一列上）
+from bll.exports_flow import HISTORY_COLUMNS as _HISTORY_COLUMNS  # noqa: E402
+from bll.exports_flow import NO_EXPORTS as _NO_EXPORTS  # noqa: E402
 
 
 class DeliverActivity(PageActivity):
@@ -105,8 +102,8 @@ class DeliverActivity(PageActivity):
         cap.setProperty("class", "panelCaption")
         layout.addWidget(cap)
 
-        self._table = QTableWidget(0, 3)
-        self._table.setHorizontalHeaderLabels(("时间", "类型", "文件"))
+        self._table = QTableWidget(0, len(_HISTORY_COLUMNS))
+        self._table.setHorizontalHeaderLabels(_HISTORY_COLUMNS)
         # 这是什么、怎么用：2026-09-25 从常驻备注挪进表的 tooltip，2026-09-28 铁律 12 连 tooltip 也删了；
         # 底下那条提示只写动作的结果
         self._table.verticalHeader().setVisible(False)
@@ -161,14 +158,11 @@ class DeliverActivity(PageActivity):
             return
         self._db_why = ""
         try:
-            from bll.store.customer_overview import visible_files_cond
+            from bll.exports_flow import export_history
 
             # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）：只列挂在已确认的单上的导出文书
-            seen, seen_params = visible_files_cond()
-            rows = [dict(r) for r in conn.execute(
-                "SELECT id, src_path, archive_path, oss_key, kind, created_at FROM files"
-                " WHERE doc_kind = 'export'" + (f" AND {seen}" if seen else "")
-                + " ORDER BY id DESC LIMIT 200", seen_params)]
+            # （`bll/exports_flow.export_history`，网页版交付页同一份）
+            rows = export_history(conn)
         finally:
             conn.close()
         self._rows = rows
@@ -176,19 +170,15 @@ class DeliverActivity(PageActivity):
         # files 行显示成什么名字只此一份：`bll.ai.tools.name_of`（归档名 → 原始路径名 → 云端对象键最后一截；
         # 2026-10-04 第五波合并）。原先这里只看 src_path，与资源页、AI 不是同一个取法——src_path 空着、
         # 只有云端对象键的行，名字那一栏就是空的
-        from bll.ai.tools import name_of
+        from bll.exports_flow import history_cloud, history_values
 
         for i, r in enumerate(rows):
-            values = (str(r.get("created_at") or ""),
-                      _EXPORT_KIND_ZH.get(str(r.get("kind") or ""), r.get("kind") or ""),
-                      name_of(r))
-            for c, value in enumerate(values):
+            for c, value in enumerate(history_values(r)):
                 item = QTableWidgetItem(str(value))
                 if c == 2:
                     # 悬停是这份文件的云端状态（数据：对象键，或还没上云），
                     # 不再显示导出那一刻的本机路径（2026-09-15）
-                    key = str(r.get("oss_key") or "").strip()
-                    item_data_tip(item, f"云端：{key}" if key else "还没上云")
+                    item_data_tip(item, history_cloud(r))
                 self._table.setItem(i, c, item)
         self._table.resizeColumnsToContents()
         if not rows:
@@ -237,13 +227,14 @@ class DeliverActivity(PageActivity):
         没有当前单时表单那边会按库里最新建的那一单预填（`form_flow.open_form`），点了之后把它说出来
         （那是这一下的结果；2026-09-28 起不再写进按钮的悬停，也不接「要换一单先到资源里点中」的下一步）。
         """
+        from bll.exports_flow import contract_target_said
+
         ctx = self.order_context()
         oid = ctx.get("order_id")
         if isinstance(oid, int) and not isinstance(oid, bool):
-            no = str(ctx.get("order_no") or "").strip() or "未提供"
-            return oid, f"合同表单按资源里当前那一单（订单号 {no}）预填。"
+            return oid, contract_target_said(oid, str(ctx.get("order_no") or ""))
         # 「当前单」2026-09-28 起是资源里**点进去**的那个文件夹（单击只是选中），措辞跟着说「打开」
-        return None, "资源里没有打开哪一单，合同表单按库里最新建的那一单预填。"
+        return None, contract_target_said(None)
 
     def _open_contract_form(self) -> None:
         """带上当前单的 id 开合同表单（2026-09-24）。原先只发 {"form": "contract"}，表单那边拿不到
@@ -283,7 +274,7 @@ class DeliverActivity(PageActivity):
         fetch_then(self, row, ready, say=self._hint.setText)
 
     def _export_material(self, *, with_price: bool) -> str:
-        kind = "带单价料单" if with_price else "提料分单（下车间版，不含价格）"
+        from bll.exports_flow import material_said
 
         def write(conn):
             from bll.exports import export_material_list
@@ -291,15 +282,17 @@ class DeliverActivity(PageActivity):
             # export_material_list 内部已 register_export（W4·A5），这里不再重复登记
             return export_material_list(conn, with_price=with_price)
 
-        return self._run_export(write, lambda path: f"已导出{kind}:{path}")
+        return self._run_export(write, lambda path: material_said(with_price, path))
 
     def _export_task_sheets(self) -> str:
+        from bll.exports_flow import sheets_said
+
         def write(conn):
             from bll.exports import export_task_sheets
 
             return export_task_sheets(conn)      # 内部已 register_export
 
-        return self._run_export(write, lambda path: f"已导出生产任务单:{path}")
+        return self._run_export(write, sheets_said)
 
     def _run_export(self, write, said_of) -> str:
         """三条导出共用：取数、写文件、登记上云整趟在 `upload_tasks.run_task` 里（2026-10-04 卡顿与瘦身
@@ -308,6 +301,7 @@ class DeliverActivity(PageActivity):
         `upload_tasks.SYNC` 时当场跑完、返回结果那句话。"""
         from activity import upload_tasks
         from activity.file_fetch import export_in_cloud, plain_failure, quitting
+        from bll.exports_flow import cloud_suffix, export_db_failure, export_failure
 
         if getattr(self, "_export_running", False):
             return ""
@@ -316,10 +310,9 @@ class DeliverActivity(PageActivity):
         def job(conn, _report):
             try:
                 path = write(conn)
-            except ValueError as exc:
-                return None, errtext.said(exc), False
-            except OSError as exc:
-                return None, f"导出文件写不出去:{errtext.said(exc)}", False
+            except (ValueError, OSError) as exc:
+                # 没导成那一句只此一处：`bll/exports_flow.export_failure`（网页版交付页同一份）
+                return None, export_failure(exc), False
             return (str(path), export_in_cloud(conn, path)), "", True
 
         outcome: list = []
@@ -335,7 +328,8 @@ class DeliverActivity(PageActivity):
                     if said.startswith(head):
                         why = said[len(head):]
                         # 原因本身就是「打不开数据库」（UploadTask 连库抛了非 OSError）时不再叠一遍
-                        said = why if why.startswith("打不开数据库") else f"打不开数据库:{why}"
+                        # （`bll/exports_flow.export_db_failure`，网页版交付页同一句）
+                        said = export_db_failure(why)
                 else:
                     said = note
                 said = said or "没有导出。"
@@ -343,7 +337,7 @@ class DeliverActivity(PageActivity):
                 outcome.append(said)
                 return
             path, in_cloud = payload
-            said = said_of(path) + ("（已上云）" if in_cloud else "（没上云）")
+            said = said_of(path) + cloud_suffix(in_cloud)
             self._after_export(said)
             outcome.append(said)
 

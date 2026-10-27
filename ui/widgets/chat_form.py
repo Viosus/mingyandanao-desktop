@@ -40,48 +40,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from bll.forms import FormSpec
+from bll.forms import FormSpec, draft_said, editor_kind, group_caption, missing_line, required_problem  # noqa: F401
+from bll.readout import NOT_READ, readout_caption, readout_row, readout_title
 from bll.widgets.theme import T
 from ui.styles.loader import mark_card, refresh_style, set_btn_role, wire_button_cursors
-from ui.widgets.date_field import DateField, looks_like_date
+from ui.widgets.date_field import DateField
 from ui.widgets.flow_label import FlowLabel
 from ui.widgets.tips import bare_placeholder
 
-#: 括号里有这些，就是一句用法说明而不是名字的一部分（「（选填；答了的印进…）」）
-_CLAUSE_MARKS = "，；。,;"
-#: 括号里超过这么多字也当说明——名字里的括号是单位这一类（「（天）」「（万元）」）
-_NAME_PAREN_MAX = 6
-
-
-def group_caption(name: str) -> str:
-    """分组标题只写名字（2026-09-28 铁律 12）：去掉末尾那段带说明的括号。
-
-    forms.yaml 里分组名写的是「下单信息（合同上没有的项，选填；答了的印进「加工要求」栏
-    与「下单信息表」附件页）」这一类——括号里那半句是用法说明。**在代码里剥**，不靠改模板：
-    升级上来的机器留着自己那份 forms.yaml（同字段 `hint:` 不再渲染那条）。
-
-    只剥**末尾**那一段、只剥带句读或偏长的：短括号多半是单位（「（天）」），留着。
-    只用在分组标题上——字段名的括号是单位，选项的括号是存进单据的值（`_FORMATS` /
-    `wants_detail` 按原文认），两样都不许动。
-    """
-    text = (name or "").strip()
-    if not text or text[-1] not in "）)":
-        return text
-    depth = 0
-    for i in range(len(text) - 1, -1, -1):
-        ch = text[i]
-        if ch in "）)":
-            depth += 1
-        elif ch in "（(":
-            depth -= 1
-            if depth == 0:
-                inner = text[i + 1:-1]
-                head = text[:i].rstrip()
-                if head and (any(m in inner for m in _CLAUSE_MARKS)
-                             or len(inner) > _NAME_PAREN_MAX):
-                    return head
-                return text
-    return text
+#: 分组标题怎么剥说明只此一处：`bll/forms.group_caption`（2026-10-26 网页版第 2 期挪过去，网页版表单页同一份）；
+#: 这里转引，`from ui.widgets.chat_form import group_caption` 的老写法照旧能用（用例在用）
 
 
 class ReadoutPanel(QFrame):
@@ -103,11 +71,8 @@ class ReadoutPanel(QFrame):
 
         head = QHBoxLayout()
         head.setSpacing(T.px(8))
-        n_parsed = sum(1 for e in entries if e.get("parsed"))
-        n_skip = len(entries) - n_parsed
-        summary = f"从文件读出来的信息（{len(entries)} 份文件"
-        summary += f"，其中 {n_skip} 份没解析）" if n_skip else "）"
-        cap = QLabel(summary if entries else "从文件读出来的信息（没有文件）")
+        # 那一句只此一处：`bll/readout.readout_caption`（网页版表单页同一份）
+        cap = QLabel(readout_caption(entries))
         cap.setObjectName("readoutCaption")
         head.addWidget(cap)
         head.addStretch()
@@ -136,9 +101,7 @@ class ReadoutPanel(QFrame):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(T.px(2))
 
-        state = "已解析" if entry.get("parsed") else "没有解析"
-        title = FlowLabel(f"{entry.get('name', '')}　{entry.get('kind', '')}　"
-                          f"{entry.get('fmt', '')}　{state}")
+        title = FlowLabel(readout_title(entry))
         title.setObjectName("readoutFile")
         title.setProperty("parsed", "true" if entry.get("parsed") else "false")
         v.addWidget(title)
@@ -148,9 +111,9 @@ class ReadoutPanel(QFrame):
             why.setObjectName("readoutReason")
             v.addWidget(why)
         for label, value in entry.get("rows") or []:
-            row = FlowLabel(f"{label}：{value}")
+            row = FlowLabel(readout_row(label, value))
             row.setObjectName("readoutRow")
-            row.setProperty("blank", "true" if value == "未读出" else "false")
+            row.setProperty("blank", "true" if value == NOT_READ else "false")
             v.addWidget(row)
         return host
 
@@ -267,15 +230,18 @@ class FormCard(QFrame):
         # 原先还渲染 forms.yaml 里每一格的 `hint:`（「客户公司全称」「从客户资料带出」这类）与
         # 「（已按库里的数据带出来，可以改）」——2026-09-28 铁律 12 删，**在代码里删**：
         # 升级上来的机器留着自己那份 forms.yaml，改模板改不到它们
-        if fld.missing_reason and not fld.prefilled:
-            hint = FlowLabel(f"（这一项带不出来：{fld.missing_reason}）")
+        missing = missing_line(fld)                  # 那一句只此一处：`bll/forms.missing_line`
+        if missing:
+            hint = FlowLabel(missing)
             hint.setObjectName("formFieldHint")
             hint.setProperty("missing", "true")
             v.addWidget(hint)
         return host
 
     def _make_editor(self, fld) -> QWidget:
-        if fld.kind == "choice":
+        # 用哪种编辑器只此一处：`bll/forms.editor_kind`（2026-10-26 网页版第 2 期挪过去，网页版表单页同一份判据）
+        kind = editor_kind(fld)
+        if kind == "choice":
             # 选项题（下单信息表）：能选也能自己敲；首项空 = 没答（选填项不答就不进文书）
             from PySide6.QtWidgets import QComboBox
 
@@ -287,21 +253,21 @@ class FormCard(QFrame):
             editor.setCurrentText(fld.value or "")
             bare_placeholder(editor.lineEdit(), "未提供")      # 缺值如实说（铁律 3），是数据
             return editor
-        if fld.kind == "multiline":
+        if kind == "multiline":
             editor = QPlainTextEdit()
             editor.setPlainText(fld.value)
             editor.setFixedHeight(T.px(72))
             bare_placeholder(editor, "未提供" if not fld.value else "")
             return editor
-        if fld.kind == "date":
+        if kind == "date":
             # 点选月历（2026-10-25 日期一律能点选）：空着就是空着，不会被「今天」顶替（铁律 3）
             editor = DateField(text=fld.value)
-        elif fld.kind != "readonly" and looks_like_date(fld.key, fld.label):
+        elif kind == "date_text":
             # 写的是日期、却也可能写一句约定的格（合同「交期」：「定金到账后 15 个工作日」）：能手敲，框尾有月历
             editor = DateField(text=fld.value, editable=True)
         else:
             editor = QLineEdit(fld.value)
-            editor.setReadOnly(fld.kind == "readonly")
+            editor.setReadOnly(kind == "readonly")
         editor.setAccessibleName(fld.label)
         bare_placeholder(editor, "未提供")
         return editor
@@ -340,8 +306,8 @@ class FormCard(QFrame):
         """告诉用户有上次存的草稿可以载入。"""
         if not when:
             return
-        # 只说什么时候存的（数据）；原先接的「点「载入上次」接着填」2026-09-28 铁律 12 删
-        self._draft_line.setText(f"上次保存于 {when}")
+        # 只说什么时候存的（数据）；原先接的「点「载入上次」接着填」2026-09-28 铁律 12 删（`bll/forms.draft_said`）
+        self._draft_line.setText(draft_said(when))
         self._draft_line.show()
         self._load_btn.show()
 
@@ -354,15 +320,11 @@ class FormCard(QFrame):
         本来就要把最终值看一眼（铁律 2），缺什么在那里说一次就够；用户已经说了
         交期这类无所谓，再拦一道是给不要紧的事加摩擦。文书里那几格照样空着，绝不编数。
         """
-        for fld in self._spec.all_fields():
-            fld.value = self.values().get(fld.key, "")
-        # 判「缺了哪几项必填」仍只在 `FormSpec.missing_required` 一处；这里只管措辞：
-        # 结果一句话说完就停（2026-09-28 铁律 12）——原先 `FormSpec.check_text()` 末尾那句「补齐之后才能生成。」
-        # 是下一步，不接。那个函数 2026-10-04 删了，下面这句措辞从此只此一份
-        missing = self._spec.missing_required()
-        if missing:
-            names = "、".join(f.label for f in missing)
-            self._problem.setText(f"还有 {len(missing)} 项必填没写：{names}，没生成。")
+        # 判「缺了哪几项必填」仍只在 `FormSpec.missing_required` 一处；措辞只此一处 `bll/forms.required_problem`
+        # （2026-10-26 网页版第 2 期挪过去，网页版表单页同一句）：结果一句话说完就停（2026-09-28 铁律 12）
+        problem = required_problem(self._spec, self.values())
+        if problem:
+            self._problem.setText(problem)
             self._problem.setProperty("missing", "true")
             refresh_style(self._problem)
             self._problem.show()
