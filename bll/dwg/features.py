@@ -74,6 +74,8 @@ _DEFAULTS: dict = {
 
 #: 图上数出来的清单那一段的标题（第二层转换的骨架按它认；`drawing_brief._skeleton_of` 截的是散文字标题之前的一切）
 FEATURES_TITLE = "【图上数出来的孔与门夹"
+#: 矢量图纸 PDF 上读出的每一片（`pdf_figures`，2026-10-28 比对组组9）那一段的标题
+OUTLINE_TITLE = "【程序从图纸上读出的每一片玻璃"
 
 
 def load_params(overrides: dict | None = None) -> dict:
@@ -92,6 +94,8 @@ class Figure:
     holes: int = 0                  # 孔（不含门夹里的那个）
     hole_dias: list[float] = field(default_factory=list)
     clamps: int = 0                 # 门夹（角上的缺口）
+    #: 轮廓是什么形状：「异形」「矩形」，判不出是空串（2026-10-28 比对组组9：员工合同编号写「B-1；异形」「N-1；矩形」）
+    shape: str = ""
     texts: list[str] = field(default_factory=list)   # 轮廓里别的文字（开孔直径20mm、室外面）
     space: str = "Model"
     bbox: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
@@ -124,6 +128,9 @@ class FeatureIndex:
     skipped_open: int = 0           # 闭合不上的轮廓
     note: str = ""
     flags: list[str] = field(default_factory=list)
+    #: 孔与门夹数过没有：DWG / DXF 那条数过；矢量图纸 PDF 那条（`pdf_figures`）只认轮廓、形状与尺寸，没数——
+    #: 清单上就不摆孔与门夹那几列，别让「孔 0」读成「这一片没有孔」
+    counted: bool = True
 
     @property
     def ok(self) -> bool:
@@ -144,13 +151,16 @@ class FeatureIndex:
     def digest_lines(self, *, max_figures: int = 400) -> list[str]:
         if not self.figures:
             return []
+        if not self.counted:
+            return self._outline_lines(max_figures)
         lines = [FEATURES_TITLE + "（程序按轮廓里的圆与角上的缺口数的，未经核对；孔径按圆的直径）】",
-                 "玻璃编号 | 图号 | 数量 | 宽 | 高 | 孔（个/片） | 孔径 | 门夹（个/片） | 轮廓里的文字 | 要注意的"]
+                 "玻璃编号 | 图号 | 数量 | 宽 | 高 | 形状 | 孔（个/片） | 孔径 | 门夹（个/片） | 轮廓里的文字 | 要注意的"]
         for f in self.figures[:max_figures]:
             lines.append(" | ".join([
                 f.glass_no or "-", f"图{f.drawing_no}" if f.drawing_no else "-",
                 str(f.qty) if f.qty is not None else "-",
                 fmt_num(f.width) if f.width is not None else "-", fmt_num(f.height) if f.height is not None else "-",
+                f.shape or "-",
                 str(f.holes), "、".join(f"Ø{fmt_num(d)}" for d in f.hole_dias) or "-", str(f.clamps),
                 "；".join(f.texts) or "-", "；".join(f.flags) or "-"]))
         if len(self.figures) > max_figures:
@@ -160,6 +170,22 @@ class FeatureIndex:
         if not complete:
             tail += "；有的片数量没认出来、按 1 片算的"
         lines.append(tail)
+        lines.extend("要注意：" + s for s in self.flags)
+        return lines
+
+
+    def _outline_lines(self, max_figures: int) -> list[str]:
+        """矢量图纸 PDF 那条（`pdf_figures`）：只有轮廓、形状与尺寸，孔与门夹没数，那几列不摆。"""
+        lines = [OUTLINE_TITLE + "（程序按轮廓与尺寸标注读的，未经核对；高、宽取挂在这一片上的竖向、横向标注里最大的那个，"
+                 "弧长标注不算）】",
+                 "玻璃编号 | 数量 | 高 | 宽 | 形状 | 要注意的"]
+        for f in self.figures[:max_figures]:
+            lines.append(" | ".join([
+                f.glass_no or "-", str(f.qty) if f.qty is not None else "-",
+                fmt_num(f.height) if f.height is not None else "-", fmt_num(f.width) if f.width is not None else "-",
+                f.shape or "-", "；".join(f.flags) or "-"]))
+        if len(self.figures) > max_figures:
+            lines.append(f"（还有 {len(self.figures) - max_figures} 片没列）")
         lines.extend("要注意：" + s for s in self.flags)
         return lines
 
@@ -244,6 +270,26 @@ def _closed(ks: list[int], ends, by_node) -> bool:
             if len(by_node[n]) != 2:
                 return False
     return True
+
+
+def _component_shape(parts, clamp_r: float) -> str:
+    """闭合轮廓是不是正放的矩形（2026-10-28 比对组组9：员工合同编号写「B-1；异形」「N-1；矩形」）。
+
+    矩形 = 每条直线都是横平竖直的、每条圆弧都不大于门夹缺口的半径（`clamp_arc_max_r`，门夹、小圆角不算异形）；
+    否则异形。斜放的矩形算异形（图纸上玻璃大样都是正放的，斜着画的多半真是异形）。"""
+    for e, a, b in parts:
+        t = e.dxftype()
+        if t == "ARC":
+            try:
+                if float(e.dxf.radius) > clamp_r:
+                    return "异形"
+            except Exception:  # noqa: BLE001
+                return "异形"
+            continue
+        dx, dy = abs(b[0] - a[0]), abs(b[1] - a[1])
+        if min(dx, dy) > 0.01 * max(dx, dy, 1e-9):
+            return "异形"
+    return "矩形"
 
 
 def _arc_center(e) -> tuple[float, float]:
@@ -355,6 +401,7 @@ def _read_layout(layout, out: FeatureIndex, p: dict, label_re, qty_re, fig_re, l
             continue
         box = (x0, y0, x1, y1)
         f = Figure(width=round(w, 2), height=round(h, 2), space=str(layout.name), bbox=box)
+        f.shape = _component_shape([segs[k] for k in ks], float(p["clamp_arc_max_r"]))
         arcs = [segs[k][0] for k in ks if segs[k][0].dxftype() == "ARC"
                 and float(segs[k][0].dxf.radius) <= float(p["clamp_arc_max_r"])]
         groups = _group_arcs(arcs, gap)
