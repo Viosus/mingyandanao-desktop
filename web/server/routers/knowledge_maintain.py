@@ -1,0 +1,597 @@
+"""知识库「AI 规矩」「公司知识」「行业通识」三个页签的维护（2026-10-27 网页版第 7 期），照电脑版 `activity/knowledge_pages_panel.py`
++ `activity/rule_conflict_window.py` + `activity/dict_activity.py` 拖文件进来那一段。
+
+列表在 `web/server/routers/knowledge.py`（第 1 期，`rows_for`）；这里是人点的那几下：
+- 新增 / 改一条（编辑小窗）：拼那一页 `maintain.page_from_fields`，规则让 AI 定阶段与级别（`maintain.judge_keys`，会打网，
+  所以存这一下是后台任务），交给写入口 `maintain.store_page`；冲突对照窗里存的、有「审核确认」的当场生效（同电脑版拍板）；
+- 确认 / 驳回 / 关掉（公司知识多一个「连随程序发的一起关」）/ 删除（先回问句，带 `confirm` 才做）/ 放进或放回行业通识；
+- 历史版本与回滚、二选一、「不算冲突」、写合并稿（后台任务）与用合并稿、AI 体检（后台任务，结果进体检缓存，列表下一次就摆上）；
+- 从文件导入（`.erpfkb.md`，公司知识 / 行业通识还收 PDF / Word）、拖文件进来（`doc_digest.import_all`，后台任务）、导出给别人。
+写库与权限的闸全在 `bll/rules/store` / `bll/knowledge/store`（`bll/auth/caps.py`），说那一句全在 `bll/knowledge/maintain.py`，
+两边一道闸、一句话。灰着的键不说为什么（铁律 12），不说 AI 怎么干的活（2026-10-15）。
+"""
+
+from __future__ import annotations
+
+import threading
+
+from fastapi import APIRouter, Depends, Request
+from pydantic import BaseModel
+
+from web.server.db import bad_request, not_found, open_conn
+from web.server.deps import WebUser, current_user
+
+router = APIRouter()
+
+#: 写好的合并稿：{(这个人, 一边, 另一边): Merged}——「用合并稿」只认眼前这一对写好的那一份
+_MERGES: dict = {}
+_MERGES_LOCK = threading.Lock()
+#: 正在体检的那几批（这一家厂一份，同电脑版 `_checking`：这一批还在查时多选确认一条都不确认）
+_AUDITS: dict = {}
+_AUDITS_LOCK = threading.Lock()
+
+
+class SaveBody(BaseModel):
+    tab: str = "pages"
+    edit_id: str = ""
+    fields: dict = {}
+    #: 冲突对照窗里存的：有「审核确认」的当场生效（用户 2026-10-12 拍板「有审核权限就存即生效」）
+    confirm_now: bool = False
+
+
+class IdsBody(BaseModel):
+    tab: str = "pages"
+    ids: list = []
+    confirm: bool = False
+    with_shipped: bool = False
+
+
+class PairBody(BaseModel):
+    a: str
+    b: str
+    keep_first: bool = True
+
+
+class RollbackBody(BaseModel):
+    id: str
+    version: int
+
+
+class ImportBody(BaseModel):
+    tab: str = "pages"
+    tokens: list = []
+    owner: str = ""
+
+
+class DropBody(BaseModel):
+    tab: str = "pages"
+    tokens: list = []
+    files: list = []
+
+
+class ReadoutBody(BaseModel):
+    tab: str = "skills"
+    edit_id: str = ""
+    fields: dict = {}
+
+
+def _rules(tab: str) -> bool:
+    return tab == "skills"
+
+
+def _industry(tab: str) -> bool:
+    return tab == "industry"
+
+
+def _check_tab(tab: str) -> None:
+    if tab not in ("skills", "pages", "industry"):
+        raise bad_request("认不得这一页。")
+
+
+def _pages_by_id(tab: str) -> dict:
+    """这一页签上（不筛）的每一条：编号 → 那一页。"""
+    from web.server.routers.knowledge import rows_for
+
+    rows, _said = rows_for(tab)
+    return {str(p.id): p for p in rows}
+
+
+def _picked(tab: str, ids) -> list:
+    """浏览器交来的那几条（按编号认，认不出的丢掉）。"""
+    by_id = _pages_by_id(tab)
+    return [by_id[str(i)] for i in ids or [] if str(i) in by_id]
+
+
+def _who() -> str:
+    from bll.knowledge import maintain
+
+    return maintain.who_label()
+
+
+@router.get("/knowledge/editor")
+def editor(tab: str = "skills", edit_id: str = "", user: WebUser = Depends(current_user)) -> dict:
+    """编辑小窗那几格的选项（`maintain.editor_choices`）、能不能存、收件规则的六行骨架、开关；给了编号再交它的历史有没有、
+    等审改法与生效那一版的对比、冲突那个框（二选一 / 不算冲突 / 合并稿）摆什么。"""
+    from bll.inbox import actions, policy
+    from bll.knowledge import maintain
+    from bll.knowledge.model import is_inbox_rule
+
+    _check_tab(tab)
+    rules = _rules(tab)
+    page = _pages_by_id(tab).get(edit_id) if edit_id else None
+    out = {"choices": maintain.editor_choices(rules, inbox_on=actions.rules_on(),
+                                              keep_inbox=bool(page is not None and rules and is_inbox_rule(page))),
+           "caps": maintain.caps_for(rules), "skeleton": policy.skeleton() if rules else "",
+           "owner": maintain.owner_name(), "history": False, "workbench": "", "pair": None}
+    if page is not None and rules:
+        from web.server.routers.knowledge import conflicts_for, rows_for
+
+        rows, _said = rows_for(tab)
+        out["workbench"] = maintain.workbench_text(page, rows, rules=True)
+        follow = {}
+        try:
+            from bll.rules import store as rules_store
+
+            with open_conn() as conn:
+                follow, _w = rules_store.follow_slots(conn, maintain.owner_name())
+        except Exception:  # noqa: BLE001 - 读不出就当没有历史（少一颗键，别的照常）
+            follow = {}
+        out["history"] = maintain.history_rule(page, follow) is not None
+        out["pair"] = _pair_json(page, *conflicts_for(maintain.owner_name())[:2], user=user)
+    return out
+
+
+def _pair_json(page, inp, findings, *, user) -> dict | None:
+    """冲突那个框（`maintain.pair_view`）+ 对照窗要的两栏（打架的那一句、那一栏能不能改、那一行数据）。"""
+    from bll.knowledge import maintain
+
+    if inp is None:
+        return None
+    related = maintain.related_hits(page.id, inp.program, findings)
+    if not related:
+        return None
+    others = []
+    for h in related:
+        other = inp.pages.get(h.other)
+        if other is None:
+            continue
+        quote_left, quote_right = maintain.hit_quotes(h, page.id)
+        others.append({"id": str(other.id), "title": other.title, "body": other.body, "why": maintain.hit_why(h),
+                       "kind": h.kind, "by": h.by, "editable": maintain.pane_editable(other),
+                       "meta": maintain.pane_meta(other), "quote_left": quote_left, "quote_right": quote_right,
+                       "guard": str(other.id).startswith("guard:")})
+    if not others:
+        return None
+    h = related[0]
+    other = inp.pages.get(h.other)
+    with _MERGES_LOCK:
+        merged = _MERGES.get((user.key, str(page.id), str(other.id))) or _MERGES.get((user.key, str(other.id), str(page.id)))
+    draft = (page, other, merged) if merged is not None else None
+    view = maintain.pair_view(page, other, h, len(related), draft)
+    view.pop("draft", None)
+    return {**view, "a": str(page.id), "b": str(other.id), "left_editable": maintain.pane_editable(page),
+            "left_meta": maintain.pane_meta(page), "others": others, "title": maintain.CONFLICT_TITLE,
+            "merge": {"title": merged.title, "body": merged.body} if merged is not None and merged.ok else None}
+
+
+@router.post("/knowledge/readout")
+def readout(body: ReadoutBody, user: WebUser = Depends(current_user)) -> dict:
+    """编辑小窗里正文下面那一行（收件规则：程序读到的那一句；程序执行的规则：参数），随人敲的字现读。"""
+    from bll.knowledge import maintain
+
+    _check_tab(body.tab)
+    rules = _rules(body.tab)
+    row = _pages_by_id(body.tab).get(body.edit_id) if body.edit_id else None
+    page = maintain.page_from_fields(body.fields, edit_id=body.edit_id, row=row, rules=rules,
+                                     industry=_industry(body.tab))
+    return {"readout": maintain.readout(page, rules=rules), "title": page.title}
+
+
+@router.post("/knowledge/save")
+def save(body: SaveBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """存一条（后台任务：规则存之前让 AI 定阶段与级别，几秒）。做完交回 {result, ok, id}——`id` 是存下的那一条的新编号。"""
+    from bll.knowledge import maintain
+
+    _check_tab(body.tab)
+    rules, industry = _rules(body.tab), _industry(body.tab)
+    row = _pages_by_id(body.tab).get(body.edit_id) if body.edit_id else None
+    if body.edit_id and row is None:
+        raise not_found("这一条已经不在列表里了。")
+    if row is not None and maintain.is_program(row, rules=rules):
+        raise bad_request("这一条由程序执行，在这里改不了。")
+    page = maintain.page_from_fields(body.fields, edit_id=body.edit_id, row=row, rules=rules, industry=industry)
+    if not page.title.strip():
+        raise bad_request("标题空着。")
+    if row is not None and body.confirm_now and (page.title, page.body.strip()) == (row.title, row.body.strip()):
+        return {"job": "", "result": f"「{row.title}」没有改动，没有存。", "ok": False}
+    fallback, ask = maintain.judge_plan(page, row, rules=rules)
+    who = _who()
+    review = maintain.can("KB_REVIEW")
+    state = request.app.state.brain
+
+    def work(job) -> dict:
+        from bll.store import db
+
+        if ask:
+            maintain.judge_keys(page, fallback, should_stop=job.should_stop)
+        conn = db.connect()
+        try:
+            ok, said = maintain.store_page(conn, page, body.edit_id, rules=rules, who=who)
+            if ok:
+                if body.confirm_now and review:
+                    said = maintain.confirm_now(conn, page, said, rules=rules, edit_id=body.edit_id, who=who)
+                said = (said + " " + maintain.snapshot_said(conn)).strip()
+        finally:
+            conn.close()
+        return {"result": said, "ok": bool(ok), "id": str(page.id or "")}
+
+    return {"job": state.jobs.submit(user.key, "knowledge_save", work, heavy=bool(ask)).id}
+
+
+def _with_conn(fn):
+    with open_conn() as conn:
+        return fn(conn)
+
+
+@router.post("/knowledge/confirm")
+def confirm(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
+    """确认选中的（2026-10-04 拍板）：多选时冲突那一列有字的不确认、这一批还在体检时一条都不确认；只选一条照确认。"""
+    from bll.knowledge import maintain
+    from bll.knowledge.sources import current_owner_name
+    from web.server.routers.knowledge import conflicts_for
+
+    _check_tab(body.tab)
+    rules = _rules(body.tab)
+    pages = _picked(body.tab, body.ids)
+    if not pages:
+        return {"result": f"没有选中{maintain.unit_word(rules)}。", "ok": False}
+    in_db = [p for p in pages if p.db_id is not None]
+    held: list = []
+    if rules and len(in_db) > 1:
+        inp, findings, audited = conflicts_for(current_owner_name())
+        with _AUDITS_LOCK:
+            checking = any(_AUDITS.values())
+        if checking and not audited:
+            return {"result": "这一批还在查冲突，这一次没确认。", "ok": False}
+        if inp is not None:
+            held = [p for p in in_db if p.status != "confirmed"
+                    and maintain.related_hits(p.id, inp.program, findings)]
+    if [p for p in in_db if p not in held]:
+        said = _with_conn(lambda conn: maintain.confirm_pages(conn, pages, rules=rules, who=_who(), held=held))
+    else:
+        said = maintain.confirm_pages(None, pages, rules=rules, who=_who(), held=held)
+    return {"result": said, "ok": True}
+
+
+@router.post("/knowledge/reject")
+def reject(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
+    """驳回选中的待确认提议（要「审核确认」）。不带 `confirm` 先回问句（同电脑版先问一句）。"""
+    from bll.knowledge import maintain
+
+    _check_tab(body.tab)
+    rules = _rules(body.tab)
+    pages = _picked(body.tab, body.ids)
+    if not pages:
+        return {"result": f"没有选中{maintain.unit_word(rules)}。", "ok": False}
+    if not any(p.db_id is not None for p in pages):
+        return {"result": maintain.reject_pages(None, pages, rules=rules, who=_who()), "ok": False}
+    ask = maintain.reject_question(pages)
+    if ask and not body.confirm:
+        return {"ask": ask, "title": "确认驳回", "ok_text": "驳回"}
+    said = _with_conn(lambda conn: maintain.reject_pages(conn, pages, rules=rules, who=_who()))
+    return {"result": said, "ok": True}
+
+
+@router.post("/knowledge/hide")
+def hide(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
+    """关掉选中的（库里那几条照 store 的关掉那道闸；文件里的另存一行「已关掉」盖住它）。"""
+    from bll.knowledge import maintain
+
+    _check_tab(body.tab)
+    rules = _rules(body.tab)
+    pages = _picked(body.tab, body.ids)
+    if not pages:
+        return {"result": f"没有选中{maintain.unit_word(rules)}。", "ok": False}
+    said = _with_conn(lambda conn: maintain.hide_pages(conn, pages, rules=rules, who=_who(),
+                                                       with_shipped=bool(body.with_shipped and not rules)))
+    return {"result": said, "ok": True}
+
+
+@router.post("/knowledge/delete")
+def delete(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
+    """删除选中的（要「维护 AI 规则」/「维护知识库」）。不带 `confirm` 先回问句；文件里的条目删不了，照实说。"""
+    from bll.knowledge import maintain
+
+    _check_tab(body.tab)
+    rules = _rules(body.tab)
+    pages = _picked(body.tab, body.ids)
+    if not pages:
+        return {"result": "", "ok": False}
+    ids = [maintain.key_of(p, rules) for p in pages if p.db_id is not None]
+    in_files = [p for p in pages if p.db_id is None]
+    if not ids:
+        return {"result": f"{maintain.file_pages_said(in_files, unit=maintain.unit_of(rules))}删不了。", "ok": False}
+    if not body.confirm:
+        return {"ask": maintain.delete_question(len(ids), rules=rules, industry=_industry(body.tab)),
+                "title": "确认删除", "ok_text": "删除"}
+    said = _with_conn(lambda conn: maintain.delete_rows(conn, [{"id": i} for i in ids], rules=rules, who=_who()))
+    if in_files:
+        said += f" 另外{maintain.file_pages_said(in_files, unit=maintain.unit_of(rules))}删不了。"
+    return {"result": said, "ok": True}
+
+
+@router.post("/knowledge/section")
+def section(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
+    """「放进行业通识」（公司知识页签）/「放回公司知识」（行业通识页签）：库里的、公司共享的参考资料（`store.set_industry`）。"""
+    from bll.knowledge import maintain
+
+    if body.tab not in ("pages", "industry"):
+        raise bad_request("认不得这一页。")
+    ids = maintain.section_ids(_picked(body.tab, body.ids))
+    if not ids:
+        raise bad_request("选中的不是能挪的参考资料。")
+    said = _with_conn(lambda conn: maintain.move_section(conn, ids, to_industry=body.tab == "pages", who=_who()))
+    return {"result": said, "ok": True}
+
+
+# ---------------------------------------------------------------- 历史版本
+
+def _history_rid(page_id: str):
+    from bll.knowledge import maintain
+    from bll.rules import store as rules_store
+
+    page = _pages_by_id("skills").get(page_id)
+    if page is None:
+        raise not_found("这一条已经不在列表里了。")
+    with open_conn() as conn:
+        follow, _w = rules_store.follow_slots(conn, maintain.owner_name())
+    rid = maintain.history_rule(page, follow)
+    if rid is None:
+        raise not_found("这一条还没有历史版本。")
+    return rid
+
+
+@router.get("/knowledge/history")
+def history(id: str, user: WebUser = Depends(current_user)) -> dict:  # noqa: A002 - 地址里就叫 id
+    """这一条的每一版：生效过、又不是现在生效的那一版能回滚（要「审核确认」）。"""
+    from bll.knowledge import maintain
+
+    rid = _history_rid(id)
+    items, said = _with_conn(lambda conn: maintain.history_items(conn, rid, review=maintain.can("KB_REVIEW")))
+    return {"items": [{"id": int(v), "label": label, "can": bool(ok)} for v, label, ok in items], "result": said}
+
+
+@router.post("/knowledge/rollback")
+def rollback(body: RollbackBody, user: WebUser = Depends(current_user)) -> dict:
+    from bll.knowledge import maintain
+
+    rid = _history_rid(body.id)
+    ok, said = _with_conn(lambda conn: maintain.rollback(conn, rid, int(body.version), who=_who()))
+    return {"result": said, "ok": bool(ok)}
+
+
+# ---------------------------------------------------------------- 冲突：体检、二选一、不算冲突、合并稿
+
+@router.post("/knowledge/audit")
+def audit(request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """规则体检（后台任务，一次强模型调用；按内容缓存，列表下一次就摆上）。只给有「审核确认」的人（同电脑版）。"""
+    from bll.knowledge import maintain
+
+    if not maintain.can("KB_REVIEW"):
+        raise bad_request("没有审核确认的权限。")
+    owner = maintain.owner_name()
+    state = request.app.state.brain
+    with _AUDITS_LOCK:
+        for job_id, running in list(_AUDITS.items()):
+            if running:
+                return {"job": job_id}
+
+    def work(job) -> dict:
+        from bll.rules import audit as rule_audit
+        from bll.store import db
+
+        conn = db.connect()
+        try:
+            inp = maintain.gather(conn, owner)
+        finally:
+            conn.close()
+        try:
+            report = rule_audit.run(inp.live, inp.pending, guards=inp.guards, should_stop=job.should_stop)
+        except Exception as exc:  # noqa: BLE001 - 细节进日志，界面不说 AI 怎么干的活（2026-10-15）
+            import sys
+
+            print(f"[rule-audit] 体检出错: {exc!r}", file=sys.stderr, flush=True)
+            return {"ok": False}
+        finally:
+            with _AUDITS_LOCK:
+                _AUDITS[job.id] = False
+        return {"ok": bool(report.ok)}
+
+    job = state.jobs.submit(user.key, "rule_audit", work, heavy=True)
+    with _AUDITS_LOCK:
+        _AUDITS.clear()
+        _AUDITS[job.id] = True
+    return {"job": job.id}
+
+
+def _pair(body: PairBody):
+    """浏览器交来的那一对：重读这一次体检要看的、找回那一处冲突（`Hit`）。"""
+    from bll.knowledge import maintain
+    from web.server.routers.knowledge import conflicts_for
+
+    inp, findings, _audited = conflicts_for(maintain.owner_name())
+    if inp is None:
+        raise not_found("这一对已经不在了。")
+    a = inp.pages.get(body.a) or _pages_by_id("skills").get(body.a)
+    hit = next((h for h in maintain.related_hits(body.a, inp.program, findings) if h.other == body.b), None)
+    b = inp.pages.get(body.b)
+    if a is None or b is None or hit is None:
+        raise not_found(maintain.NO_LONGER_TEXT)
+    return inp, findings, a, b, hit
+
+
+@router.post("/knowledge/resolve")
+def resolve(body: PairBody, user: WebUser = Depends(current_user)) -> dict:
+    """二选一（要「审核确认」）：留下点的那一条，另一条驳回（待确认的提议）或关掉（已经生效的）。与护栏相反的那一种不给。"""
+    from bll.knowledge import maintain
+
+    inp, findings, a, b, _hit = _pair(body)
+    if str(b.id).startswith("guard:"):
+        raise bad_request("程序护栏不能二选一。")
+    keep, drop = (a, b) if body.keep_first else (b, a)
+    others = [inp.pages.get(x.other) for x in maintain.related_hits(keep.id, inp.program, findings)
+              if x.other != drop.id]
+    ok, said = _with_conn(lambda conn: maintain.resolve(conn, keep, drop, rules=True, others=others, who=_who()))
+    return {"result": said, "ok": bool(ok)}
+
+
+@router.post("/knowledge/dismiss")
+def dismiss(body: PairBody, user: WebUser = Depends(current_user)) -> dict:
+    """「不算冲突」（要「审核确认」）：按两边各自那一版的指纹认，任一边改过这一对会重新冒出来。只给体检查的那一种。"""
+    from bll.knowledge import maintain
+
+    inp, _findings, _a, _b, hit = _pair(body)
+    if hit.finding is None:
+        raise bad_request("程序查出来的这一种不能判不算冲突。")
+    f = hit.finding
+    a_fp, b_fp = maintain.fp_of(f.a, inp.pages, inp.guards), maintain.fp_of(f.b, inp.pages, inp.guards)
+    ok, said, _key = _with_conn(lambda conn: maintain.dismiss(conn, f, a_fp, b_fp, who=_who()))
+    return {"result": said, "ok": bool(ok)}
+
+
+@router.post("/knowledge/merge")
+def merge(body: PairBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """「写合并稿」：让 AI 把「重复」的那一对合成一条（后台任务；程序核过数字与引号里的字才算写好）。写好了的留着，
+    「用合并稿」只认眼前这一对写好的那一份。"""
+    from bll.knowledge import maintain
+
+    _inp, _findings, a, b, hit = _pair(body)
+    if hit.finding is None or hit.kind != "重复":
+        raise bad_request("只有重复的那一对能写合并稿。")
+    state = request.app.state.brain
+    key = (user.key, str(a.id), str(b.id))
+
+    def work(job) -> dict:
+        got = maintain.draft_merge(a, b, should_stop=job.should_stop)
+        if got.ok:
+            with _MERGES_LOCK:
+                _MERGES[key] = got
+        return {"result": "合并稿写好了。" if got.ok else got.note, "ok": bool(got.ok),
+                "title": got.title if got.ok else "", "body": got.body if got.ok else ""}
+
+    return {"job": state.jobs.submit(user.key, "rule_merge", work, heavy=True).id}
+
+
+@router.post("/knowledge/use-merge")
+def use_merge(body: PairBody, user: WebUser = Depends(current_user)) -> dict:
+    """「用合并稿」（要「审核确认」）：合并稿作为留下那一条的新一版直接生效，另一条退场。"""
+    from bll.knowledge import maintain
+
+    _inp, _findings, a, b, _hit = _pair(body)
+    with _MERGES_LOCK:
+        got = _MERGES.pop((user.key, str(a.id), str(b.id)), None) or _MERGES.pop((user.key, str(b.id), str(a.id)), None)
+    if got is None or not got.ok:
+        raise not_found("合并稿没有了。")
+    ok, said = _with_conn(lambda conn: maintain.use_merge(conn, a, b, got, who=_who()))
+    return {"result": said, "ok": bool(ok)}
+
+
+# ---------------------------------------------------------------- 导入 / 导出 / 拖文件进来
+
+@router.post("/knowledge/import")
+def import_file(body: ImportBody, user: WebUser = Depends(current_user)) -> dict:
+    """「从文件导入」：浏览器先把文件交进暂存拿号，这里收号（`maintain.import_file`：导进哪个页签就只收哪一类，公司知识 /
+    行业通识还收 PDF / Word，读成一页参考资料）。几份一起交照先后一份一份导、那几句接起来。"""
+    from bll.knowledge import maintain
+    from web.server import staging
+
+    _check_tab(body.tab)
+    paths = staging.take(user, body.tokens)
+    said: list = []
+    for path in paths:
+        first = maintain.import_precheck(path)
+        if first:
+            said.append(first)
+            continue
+        said.append(_with_conn(lambda conn, p=path: maintain.import_file(
+            conn, p, rules=_rules(body.tab), industry=_industry(body.tab), owner=body.owner, who=_who())))
+    return {"result": " ".join(s for s in said if s), "ok": True}
+
+
+@router.post("/knowledge/drop/ask")
+def drop_ask(body: DropBody, user: WebUser = Depends(current_user)) -> dict:
+    """拖进 / 粘进「公司知识」「行业通识」之前问的那一扇（`maintain.import_question`）：窗题、正文、确认键。"""
+    from bll.knowledge import maintain
+
+    if body.tab not in ("pages", "industry"):
+        raise bad_request("这一页不收文件。")
+    names = [str(f.get("name") or "") for f in body.files or [] if isinstance(f, dict)]
+    names += [str(t.get("name") or "") for t in body.tokens or [] if isinstance(t, dict)]
+    title, text = maintain.import_question(names or ["文件"], maintain.noun_of(False, _industry(body.tab)))
+    return {"title": title, "body": text, "ok_text": maintain.IMPORT_OK}
+
+
+@router.post("/knowledge/drop")
+def drop(body: DropBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """拖进 / 粘进来的文件（人点过「确认导入」）：后台逐份读全文、让 AI 写一页要点、全文另存一页参考资料
+    （`doc_digest.import_all`）。本机文件先进暂存拿号（`tokens` = [{token, name}]），资源页拖过来的库里的文件给编号
+    （`files` = [{id, name}]）。"""
+    from bll.knowledge import maintain
+    from bll.knowledge.doc_digest import Item
+    from web.server import staging
+
+    if body.tab not in ("pages", "industry"):
+        raise bad_request("这一页不收文件。")
+    items = []
+    for f in body.files or []:
+        if isinstance(f, dict) and f.get("id") is not None:
+            try:
+                items.append(Item(name=str(f.get("name") or ""), file_id=int(f["id"])))
+            except (TypeError, ValueError):
+                continue
+    tokens = [t for t in body.tokens or [] if isinstance(t, dict) and t.get("token")]
+    if tokens:
+        paths = staging.take(user, [t["token"] for t in tokens])
+        items += [Item(name=str(t.get("name") or p.name), path=str(p)) for t, p in zip(tokens, paths)]
+    if not items:
+        raise bad_request("没有文件。")
+    state = request.app.state.brain
+    for job in state.jobs.list(user.key):
+        if job.kind == "knowledge_drop" and job.state not in ("done", "error", "stopped"):
+            return {"job": "", "result": maintain.IMPORT_BUSY}
+    who, viewer, industry = _who(), maintain.owner_name(), _industry(body.tab)
+
+    def work(job) -> dict:
+        from bll.knowledge import doc_digest
+        from bll.store import db
+
+        conn = db.connect()
+        try:
+            outs = doc_digest.import_all(
+                conn, items, updated_by=who, viewer=viewer, should_stop=job.should_stop,
+                progress=lambda i, n, name: job.progress(said=maintain.import_progress(i, n, name), done=i, total=n),
+                industry=True if industry else None)
+        finally:
+            conn.close()
+        first = next((o.page_ids[0] for o in outs or () if getattr(o, "saved", 0) and o.page_ids), None)
+        return {"result": maintain.import_done(outs), "first": first}
+
+    job = state.jobs.submit(user.key, "knowledge_drop", work, heavy=True)
+    return {"job": job.id, "result": maintain.import_started(len(items))}
+
+
+@router.post("/knowledge/export")
+def export(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
+    """「导出给别人」：选中的（没选就整张表）写成一份 .erpfkb.md 的内容交回去，浏览器存成文件。"""
+    from bll.knowledge import maintain
+    from bll.knowledge.pagefile import EXPORT_SUFFIX, export_text
+    from web.server.routers.knowledge import rows_for
+
+    _check_tab(body.tab)
+    rules = _rules(body.tab)
+    pages = _picked(body.tab, body.ids) if body.ids else rows_for(body.tab)[0]
+    if not pages:
+        return {"result": f"表里没有可导出的{maintain.unit_word(rules)}。", "ok": False}
+    name = "AI规则" if rules else ("行业通识" if _industry(body.tab) else "公司知识")
+    return {"text": export_text(pages, who=maintain.owner_name() or "本机"), "name": f"{name}{EXPORT_SUFFIX}",
+            "result": f"已导出 {len(pages)} {maintain.unit_of(rules)}。", "ok": True}

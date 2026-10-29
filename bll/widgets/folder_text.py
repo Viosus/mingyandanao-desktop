@@ -223,3 +223,22 @@ def selection_text(customer: str = "", order_no: str | None = None) -> str:
     if order_no is not None:
         bits.append(f"当前订单号「{order_no or '未提供'}」")
     return "，".join(bits)
+
+
+#: 检索栏「收件状态」那一格什么都不筛时叫什么（2026-10-21；网页版第 7 期挪来，电脑版那个下拉同一份）
+ALL_INBOX = "全部收件状态"
+
+
+def inbox_group_choices() -> list:
+    """检索栏「收件状态」那一格的选项：[(组键, 组名)]，第一项是「全部收件状态」（组键空串）。组与先后是 `card_text.INBOX_GROUPS`。"""
+    return [("", ALL_INBOX)] + [(key, name) for key, name, _levels in card_text.INBOX_GROUPS]
+
+
+def filter_note(describe: str, inbox_group: str = "") -> str:
+    """列表头下面那一句「按 X 筛选」（2026-09-08 用户第 2 条：没筛就一个字不说；筛过的表和「订单丢了」长得一样，必须说）。
+    收件状态那一格也是筛选，照样说出来（2026-10-21）。"""
+    active = str(describe or "")
+    if inbox_group:
+        bit = f"收件状态「{card_text.inbox_group_name(inbox_group)}」"
+        active = f"{active}、{bit}" if active else bit
+    return f"按 {active} 筛选" if active else ""

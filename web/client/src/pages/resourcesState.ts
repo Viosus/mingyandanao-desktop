@@ -42,6 +42,8 @@ export const resourcesState = reactive({
   folderView: saved.folderView as 'cards' | 'rows',
   fileView: saved.fileView as 'cards' | 'rows',
   sort: saved.sort,
+  /** 检索栏「收件状态」那一格选的组（第 7 期；`card_text.INBOX_GROUPS` 的组键，空 = 全部） */
+  inbox: '',
 })
 
 export function rememberViews(): void {

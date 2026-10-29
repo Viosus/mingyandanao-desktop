@@ -167,9 +167,12 @@ def memory_delete(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
 
 # ---------------------------------------------------------------- 公司知识 / AI 规矩（第 1 期只列、只看）
 
-def _page_detail(p) -> dict:
-    """选中一行时摆的那几样（只看）：标题、正文与几个键的中文。"""
-    from bll.knowledge.model import FEATURE_ZH, SOURCE_ZH, STAGE_ZH, STATUS_ZH, kind_zh, layout_zh, priority_zh
+def _page_detail(p, *, rules: bool = False, industry: bool = False) -> dict:
+    """选中一行时摆的那几样：标题、正文与几个键的中文；第 7 期起多交编辑区要的原值（`fields`）与这一条能不能改、
+    「正在改」那一行、正文下面程序读到的那一句（`bll/knowledge/maintain`，电脑版编辑区同一份）。"""
+    from bll.knowledge import maintain
+    from bll.knowledge.model import (FEATURE_ZH, INBOX_SENTINEL, SOURCE_ZH, STAGE_ZH, STATUS_ZH, is_inbox_rule,
+                                     kind_zh, layout_zh, priority_zh)
 
     return {
         "title": p.title, "body": p.body,
@@ -178,18 +181,23 @@ def _page_detail(p) -> dict:
                   ["级别", priority_zh(p) or str(p.priority)], ["状态", STATUS_ZH.get(p.status, p.status)],
                   ["客户", p.customer], ["命中词", "、".join(p.match_terms)], ["来源", SOURCE_ZH.get(p.source, p.source)],
                   ["提议人", p.updated_by if p.db_id is not None else ""]],
+        "fields": {"title": p.title, "body": p.body, "feature": p.feature, "layout": p.layout, "stage": p.stage,
+                   "kind": p.kind, "priority": int(p.priority or 2), "owner": p.owner or "", "customer": p.customer,
+                   "terms": "、".join(t for t in p.match_terms if t != INBOX_SENTINEL)},
+        "status": p.status, "source": p.source, "in_db": p.db_id is not None, "db_id": p.db_id,
+        "program": maintain.is_program(p, rules=rules), "inbox": bool(rules and is_inbox_rule(p)),
+        "editing": maintain.editing_line(p),
+        "readout": maintain.readout(p, rules=rules) if rules else "",
+        "reference": bool(not rules and p.kind == "reference" and not p.owner and p.db_id is not None),
+        "industry": bool(industry),
     }
 
 
-@router.get("/knowledge/pages")
-def pages_list(tab: str = "pages", status: str = "", keyword: str = "", feature: str = "", owner_filter: str = "",
-               user: WebUser = Depends(current_user)) -> dict:
-    """「公司知识」（tab=pages）、「行业通识」（tab=industry，2026-10-26）与「AI 规矩」（tab=skills）的列表：怎么筛、怎么合、每一格摆什么全在
-    `bll/knowledge/listing.py`（电脑版面板同一份）。程序规则（随程序发的那几条）不摆，同电脑版。
-    「冲突」那一列要 AI 体检（规则中心那一期），网页版这一期不摆这一列——空着的「冲突」会被读成「查过、没有」。"""
+def rows_for(tab: str, *, status: str = "", keyword: str = "", feature: str = "", owner_filter: str = "") -> tuple:
+    """一个页签上列着的那几条（`bll/knowledge/listing.py`，电脑版面板同一份）：(那几页, 要说的几句)。程序规则不摆，同电脑版。"""
     from bll.errtext import said as said_of
     from bll.knowledge import listing
-    from bll.knowledge.model import STATUS_ZH, is_hard_rule, is_inbox_rule
+    from bll.knowledge.model import is_hard_rule
     from bll.knowledge.sources import current_owner_name, load_shipped
     from bll.store import db
 
@@ -226,20 +234,73 @@ def pages_list(tab: str = "pages", status: str = "", keyword: str = "", feature:
         rows = listing.owner_rows(rows, owner, owner_filter if owner_filter in ("shared", "mine") else "")
     if problems:
         said.append("知识文件里有几条没接进去：" + "；".join(problems))
+    return rows, said
+
+
+def conflicts_for(owner: str):
+    """「AI 规矩」那一列「冲突」（第 7 期）：读这一次体检要看的、只读体检缓存（不调模型；没体检过的由页面另起一件
+    `knowledge/audit` 任务去查），交回 (ConflictInput, 还没判过「不算冲突」的发现, 体检过没有)。读不出回 (None, [], False)。"""
+    from bll.knowledge import maintain
+    from bll.rules import audit
+    from bll.store import db
+
+    try:
+        conn = db.connect()
+    except OSError:
+        return None, [], False
+    try:
+        inp = maintain.gather(conn, owner)
+    except Exception:  # noqa: BLE001 - 体检出错不该让列表刷不出来
+        import logging
+
+        logging.getLogger(__name__).exception("取体检要看的规则出错")
+        return None, [], False
+    finally:
+        conn.close()
+    if not maintain.can("KB_REVIEW"):
+        return inp, [], True            # 体检一次要花一次强模型，没有「审核确认」的人看了也处理不了：只摆程序查的那一种
+    report = audit.cached(inp.live, inp.pending, guards=inp.guards)
+    return inp, maintain.open_findings(report, inp.pages, inp.guards, inp.dismissed), bool(report.ok)
+
+
+@router.get("/knowledge/pages")
+def pages_list(tab: str = "pages", status: str = "", keyword: str = "", feature: str = "", owner_filter: str = "",
+               user: WebUser = Depends(current_user)) -> dict:
+    """「公司知识」（tab=pages）、「行业通识」（tab=industry，2026-10-26）与「AI 规矩」（tab=skills）的列表：怎么筛、怎么合、每一格摆什么全在
+    `bll/knowledge/listing.py`（电脑版面板同一份）。程序规则（随程序发的那几条）不摆，同电脑版。
+    「冲突」那一列（第 7 期）：程序查的收件规则之间的那一种谁打开都有；AI 体检的那一种只读缓存，没体检过的由页面另起一件任务去查
+    （`audited` 为假、`audit` 为真时页面去起），查完再列一次就摆上了。"""
+    from bll.knowledge import listing, maintain
+    from bll.knowledge.model import STATUS_ZH, is_inbox_rule
+    from bll.knowledge.sources import current_owner_name
+
+    rules = tab == "skills"
+    industry = tab == "industry"
+    keyword, status = keyword.strip(), status.strip()
+    rows, said = rows_for(tab, status=status, keyword=keyword, feature=feature, owner_filter=owner_filter)
     if not rows and not said:
         said.append(listing.empty_fact(keyword, STATUS_ZH.get(status, status), rules=rules, industry=industry))
+    inp, findings, audited = conflicts_for(current_owner_name()) if rules else (None, [], True)
     cols = listing.columns(rules, industry=industry)
-    drop = cols.index("冲突") if "冲突" in cols else None
     out_rows = []
     for p in rows:
-        values = listing.row_values(p, rules, sentence=listing.inbox_sentence(p) if is_inbox_rule(p) else None,
+        cell = ""
+        if inp is not None:
+            cell = maintain.conflict_cell(maintain.related_hits(p.id, inp.program, findings), inp.pages)
+        values = listing.row_values(p, rules, conflict=cell,
+                                    sentence=listing.inbox_sentence(p) if is_inbox_rule(p) else None,
                                     industry=industry)
-        if drop is not None:
-            values = values[:drop] + values[drop + 1:]
-        out_rows.append({"id": str(p.id), "values": values, **_page_detail(p)})
+        out_rows.append({"id": str(p.id), "values": values, "conflict": cell,
+                         **_page_detail(p, rules=rules, industry=industry)})
+    note = maintain.conflict_note(len(inp.program), len(findings)) if inp is not None else ""
     return {
-        "columns": [c for i, c in enumerate(cols) if i != drop],
+        "columns": cols,
         "rows": out_rows,
+        "conflict_note": note,
+        # 有待确认的规则、看的人有「审核确认」、这一批还没体检过：页面起一件体检任务（`knowledge/audit`）
+        "audit": bool(rules and inp is not None and not audited and maintain.can("KB_REVIEW") and inp.pending),
+        "audited": bool(audited),
+        "caps": maintain.caps_for(rules),
         "note": " ".join(s for s in said if s),
         "statuses": [{"key": k, "label": zh} for k, zh in listing.status_choices()],
         # 行业通识只按问题检索，「用在哪」对它没有意义：不给这一项，网页那个筛子就不摆（同电脑版）

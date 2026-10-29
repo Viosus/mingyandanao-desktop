@@ -308,7 +308,7 @@ onBeforeUnmount(() => job?.close())
       </div>
       <div class="grid-box" data-tour="folders">
         <CardGrid v-if="view === 'cards'" :items="list?.cards ?? []" :selected="orderSel.selected.value" kind="folder"
-                  :max-columns="4" :min-width="200" :empty-text="emptyText"
+                  :max-columns="4" :min-width="200" :empty-text="emptyText" :chip-colors="list?.chip_colors"
                   @pick="(k, ev) => orderSel.click(k as number, ev)" @clear="orderSel.clear()"
                   @open="(c: CardJson) => openFolder(Number(c.key))"
                   @menu="(ev, c) => onOrderMenu(ev, c ? Number(c.key) : null)" />

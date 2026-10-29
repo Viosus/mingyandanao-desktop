@@ -120,6 +120,25 @@ INBOX_GROUPS = (
     ("ok", "齐了", ("ok",)),
     ("done", "完单", ("done",)),
 )
+#: AI 收件箱状态片的级别 → (字的颜色, 底色, 底色透明度)。级别名见 `bll/inbox/service` 的 LEVEL_*。
+#: 2026-10-27 从 `ui/widgets/card_grid.CardDelegate._STATUS_COLORS` 挪过来（网页版同一份：浏览器按这几个色名
+#: 取 `var(--…)`，透明度 255 = 实底，小于 255 = 字色自己按这个透明度铺一层淡底）。认不得的级别按 `ok` 画
+#: 字色按「谁来补」分四种（2026-10-19 用户定）：红 = 要向客户要的、黄 = 销售 / 营运自己填或自己定的、
+#: 绿 = 只缺不关键的、蓝 = 完单；正在读 / 齐了是灰。底是字色自己的淡底：有实色淡底 token 的用它（红 state.errorSoft），
+#: 黄与绿是字色压 40/255 的透明度；字压淡底两套主题都 ≥ 4.2:1、压卡片 ≥ 5:1
+INBOX_COLORS = {
+    "alarm": ("state.error", "state.errorSoft", 255),   # 红：缺的里有重要的项（2026-10-14 起是实心红底白字，10-19 改成红字）
+    "error": ("state.error", "state.errorSoft", 255),   # 红：有冲突
+    "warn": ("state.warn", "state.warn", 40),           # 黄：缺必答的项 / 未上传文件
+    "wait": ("state.warn", "state.warn", 40),           # 黄：待确认 / 没问到（原先是蓝，蓝让给「完单」）
+    "out": ("state.warn", "state.warn", 40),            # 黄：外协（原先是主色压淡蓝底，同上）
+    "minor": ("state.minor", "state.minor", 40),        # 绿：只缺可不填的项
+    "busy": ("text.secondary", "bg.hover", 255),
+    "ok": ("text.hint", "bg.hover", 255),
+    # 完单（2026-10-19 用户：「ai收件箱的提示自动显示完单（蓝字）」）：主色的字、不铺底——与「外协」那种蓝字淡蓝底分得开
+    "done": ("accent.primary", "accent.soft", 0),
+}
+
 _INBOX_RANK = {key: i for i, (key, _name, _levels) in enumerate(INBOX_GROUPS)}
 _INBOX_NAME = {key: name for key, name, _levels in INBOX_GROUPS}
 

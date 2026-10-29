@@ -45,6 +45,8 @@ class AppState:
     brain_transport: httpx.BaseTransport | None = None
     #: 明言AI：一人一份对话服务（第 4 期，`web/server/chat.py`）
     chats: object | None = None
+    #: AI 收件箱：整个进程一份（这一家厂的状态片与后台核对，第 7 期，`web/server/inbox.py`）
+    inbox: object | None = None
 
     @property
     def cookie_name(self) -> str:
@@ -117,6 +119,8 @@ def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTra
 
         staging.sweep_all(float(conf["uploads"]["keep_hours"]) * 3600)
         yield
+        if state.inbox is not None:
+            state.inbox.shutdown()
         runner.shutdown()
 
     from bll.version import VERSION
@@ -140,6 +144,9 @@ def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTra
                                     uploads)
 
     state.chats = ChatHub()
+    from web.server.inbox import InboxHub
+
+    state.inbox = InboxHub(company=sid, auto=bool(conf["inbox"]["auto"]))
 
     # 第 2 期：资源页的写、预览窗、客户资料与双端同步、Excel 编辑页、交付页 / 台账 / 出订单合同的前置、表单页
     for module in (account, shell, jobs_router, todos, badges, resources, knowledge, brain_pages, uploads,
@@ -154,6 +161,11 @@ def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTra
                    quote, prices,
                    # 第 5 期：整理页
                    format_router):
+        app.include_router(module.router, prefix="/api")
+    # 第 7 期：资源页「AI收件箱」页签与检查项窗、知识库「AI 规矩」「公司知识」「行业通识」的维护
+    from web.server.routers import inbox as inbox_router, knowledge_maintain
+
+    for module in (inbox_router, knowledge_maintain):
         app.include_router(module.router, prefix="/api")
 
     if serve_frontend:

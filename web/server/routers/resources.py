@@ -9,9 +9,13 @@
 - 当前范围：照检索栏列文件、范围概况、更改记录（同电脑版「所有文件」视图）；
 - 取一份文件：`blobs.materialize`（缓存 / 下载、核哈希）。
 
-**只读**：电脑版进文件夹那一趟还会回传本会话打开过的文件、收件箱当场核对并改写订单状态——那两样是写，网页第 1 期都不做；
+**只读**：电脑版进文件夹那一趟还会回传本会话打开过的文件——那是写，网页不做；
 **没上云的文件网页上取不到**（`materialize` 对没有 `oss_key` 的行会先补传，那是写，而且本体在那台电脑的盘上、服务器上没有），
-照实说。收件箱那一枚状态片、按收件状态筛 / 排是第 7 期的事，这里不交。
+照实说。
+第 7 期（2026-10-27）：卡片上那枚 AI 收件箱状态片、检索栏「收件状态」那一格、「按收件状态」排（状态片的字与级别来自这一家厂那一份
+`web/server/inbox.InboxHub`，颜色是 `card_text.INBOX_COLORS`）；列完订单把列着的单交给收件箱比指纹（同电脑版 `_inbox_scan`）；
+文件夹里多一个「AI收件箱」页签（里面的东西在 `web/server/routers/inbox.py`，进那一页签时当场零模型核对、改写订单状态那一步是写，
+在那边做）。
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ import mimetypes
 from dataclasses import replace
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
 from web.server.db import bad_request, not_found, open_conn
@@ -75,8 +79,26 @@ def _cards_json(items) -> list[dict]:
     for c in items:
         out.append({"kind": c.kind, "key": c.key if isinstance(c.key, int) else str(c.key), "title": c.title,
                     "title_missing": bool(c.title_missing), "lines": list(c.lines), "footer": c.footer,
-                    "badge": c.badge, "tooltip": c.tooltip, "copy": "\t".join(str(v).strip() for v in c.copy_values)})
+                    "badge": c.badge, "tooltip": c.tooltip, "copy": "\t".join(str(v).strip() for v in c.copy_values),
+                    # AI 收件箱那枚状态片（第 7 期）：字与级别，颜色由浏览器按 `chip_colors` 取 var(--…)
+                    "status": c.status, "status_level": c.status_level})
     return out
+
+
+def chip_colors() -> dict:
+    """状态片的级别 → [字色变量, 底色变量, 底色透明度 0～255]（`card_text.INBOX_COLORS`，电脑版画卡片同一份）。
+    变量名照 `tools/make_web_theme.py` 的写法：主题色名里的「.」换成「-」（`state.errorSoft` → `--state-errorSoft`）。"""
+    from bll.widgets import card_text
+
+    def var(token: str) -> str:
+        return "--" + token.replace(".", "-")
+
+    return {level: [var(fg), var(bg), int(alpha)] for level, (fg, bg, alpha) in card_text.INBOX_COLORS.items()}
+
+
+def _inbox_hub(request):
+    """这一家厂那一份收件箱（`web/server/inbox.InboxHub`）；应用没挂（老测试直接建路由）就是 None。"""
+    return getattr(getattr(request.app.state, "brain", None), "inbox", None)
 
 
 def _files_json(files, folder_row=None) -> tuple[list[dict], list[dict]]:
@@ -135,23 +157,39 @@ def choices(user: WebUser = Depends(current_user)) -> dict:
 
 
 @router.get("/resources/orders")
-def orders(customer: str = "", order_no: str = "", project_name: str = "", salesman: str = "",
-           quality_grade: str = "", date_from: str = "", date_to: str = "", sort: str = "",
+def orders(request: Request, customer: str = "", order_no: str = "", project_name: str = "", salesman: str = "",
+           quality_grade: str = "", date_from: str = "", date_to: str = "", sort: str = "", inbox: str = "",
            user: WebUser = Depends(current_user)) -> dict:
+    """列订单文件夹。`inbox` = 检索栏「收件状态」那一格选的组（`card_text.INBOX_GROUPS` 的组键，第 7 期）：只在列出来的
+    这一批里按状态片筛（同电脑版，不重查库）；筛掉的那些单照样交给收件箱接着核对（排在列着的那几张后面）。"""
     from bll.store import customer_overview, stores
     from bll.widgets import card_text, folder_text
 
     raw = _raw_filters(customer, order_no, project_name, salesman, quality_grade, date_from, date_to)
-    sort_key = sort if sort in card_text.SORT_KEYS and sort != "inbox" else card_text.DEFAULT_SORT
+    sort_key = sort if sort in card_text.SORT_KEYS else card_text.DEFAULT_SORT
+    group = inbox if any(inbox == k for k, _n, _l in card_text.INBOX_GROUPS) else ""
+    hub = _inbox_hub(request)
+    chip = hub.chip if hub is not None else None
     with open_conn() as conn:
         filters = _resolve(conn, raw)
         locked = _locked_order(conn, order_no)
         listing = filters
         if filters.order_ids is not None and locked is not None:
             listing = replace(filters, order_ids=None)      # 精确锁定了一单：列表不缩成一行（同电脑版）
-        rows = card_text.sort_orders(customer_overview.list_orders(conn, listing), sort_key)
+        every = customer_overview.list_orders(conn, listing)
         stats = stores.order_stats_text(conn)
         customer_name = _customer_name(conn, filters)
+
+    def level_of(oid) -> str:
+        return str(chip(oid)[1] or "") if chip is not None and oid is not None else ""
+
+    shown = [o for o in every if not group or card_text.inbox_group(level_of(o.get("id"))) == group]
+    rows = card_text.sort_orders(shown, sort_key, level_of=level_of)
+    if hub is not None:
+        # 卡片的顺序（屏幕上靠前的先核对），筛掉的那些接在后面（同电脑版 `_inbox_scan`）
+        ids = [int(o["id"]) for o in rows]
+        seen = set(ids)
+        hub.scan(ids + [int(o["id"]) for o in every if int(o["id"]) not in seen])
     current = None
     if locked is not None:
         current = {"id": int(locked["id"]), "name": folder_text.current_name(locked)}
@@ -159,10 +197,19 @@ def orders(customer: str = "", order_no: str = "", project_name: str = "", sales
         "columns": list(folder_text.ORDER_COLUMNS),
         "rows": [{"id": int(o["id"]), "values": list(card_text.order_values(o)), "customer": str(o.get("customer") or ""),
                   "order_no": str(o.get("order_no") or ""),
-                  "status": card_text.canonical_status(str(o.get("status") or ""))} for o in rows],
-        "cards": _cards_json(card_text.folder_cards(rows, sort_key=sort_key)),
+                  "status": card_text.canonical_status(str(o.get("status") or "")),
+                  # 「详细信息」那一行的悬停放收件那一句（数据；同电脑版 `_inbox_row_tip`，表格不加列）
+                  "tip": chip(int(o["id"]))[2] if chip is not None else ""} for o in rows],
+        "cards": _cards_json(card_text.folder_cards(rows, sort_key=sort_key, inbox=chip)),
         "sort": sort_key,
-        "sorts": [{"key": k, "label": label} for k, label in folder_text.SORT_CHOICES if k != "inbox"],
+        "sorts": [{"key": k, "label": label} for k, label in folder_text.SORT_CHOICES],
+        # 检索栏「收件状态」那一格（第 7 期）：选项、选着哪一组、状态片的颜色、后台那一份的版本（变了就再取一次）
+        "inbox_groups": [{"key": k, "label": name} for k, name in folder_text.inbox_group_choices()],
+        "inbox": group,
+        "chip_colors": chip_colors(),
+        "inbox_version": int(getattr(hub, "version", 0) or 0),
+        "inbox_busy": bool(hub.is_busy()) if hub is not None else False,
+        "filter_note": folder_text.filter_note(filters.describe(), group),
         # 写那一半要的名字（第 2 期）：「更多」「导入资料」两个菜单、右键「改状态」里能手改的那两种（电脑版同一份）
         "more_menu": [None if e is None else {"key": e[0], "label": e[1]} for e in folder_text.MORE_MENU],
         "import_menu": [{"key": k, "label": label} for k, label in folder_text.IMPORT_MENU],
@@ -228,7 +275,8 @@ def folder(oid: int, user: WebUser = Depends(current_user)) -> dict:
         "final_columns": list(folder_text.FINAL_COLUMNS),
         "final": [{**r, "values": [r["values"][i] for i in folder_text.FINAL_VALUE_INDEXES]} for r in final_rows],
         "final_note": folder_text.final_note(len(final_rows)),
-        "tabs": [{"key": k, "label": folder_text.SECTION_TITLES[k]} for k in folder_text.FOLDER_TABS if k != "inbox"],
+        # 五个页签（「AI收件箱」第 7 期接上，页签里的东西由 `web/server/routers/inbox.py` 给）
+        "tabs": [{"key": k, "label": folder_text.SECTION_TITLES[k]} for k in folder_text.FOLDER_TABS],
     }
 
 

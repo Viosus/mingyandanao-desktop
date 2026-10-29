@@ -1,0 +1,665 @@
+<!-- 资源页文件夹「AI收件箱」页签（2026-10-27 网页版第 7 期），照电脑版 ui/widgets/inbox_panel.py：
+     顶上一句结论（数据）+ 停止 / 复制追问清单 / 让 AI 读一遍 / 重新核对 / 收件规则 / 检查项；一句话写规矩那一行（整理 → 程序读到的那一句
+     → 存 / 取消）；下面一组一组摆（工艺审核、工厂能不能做、客户标准对国标、清单那几组、说明）。字与先后全是服务端
+     `bll/inbox/view.payload` 算好的（电脑版同一份），这里只摆。
+     - 「值」那一格：能直接选的摆一个下拉（选了就记，要写具体的 / 后面跟着问的弹小窗、一格不预填，铁律 3）；
+     - 右键照服务端交的菜单（填写… / 确认 / 撤回 / 不算缺… / 看规则 / 打开出处文件…）；双击照 `double`（answer / open）；
+     - 后台在读（busy）时隔几秒问一次版本号，变了再取一次。 -->
+<script setup lang="ts">
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { api, errorText } from '../../api'
+import { downloadSource } from '../../files'
+import { zh } from '../../locale/zh-CN'
+import { go } from '../../router'
+import type { MenuEntry, PreviewTarget } from '../../types'
+import ContextMenu from '../ContextMenu.vue'
+import FilePreview from '../FilePreview.vue'
+import IconButton from '../IconButton.vue'
+import LineIcon from '../LineIcon.vue'
+import type { ExcuseInfo, ExcusePreview, InboxItem, InboxPayload, InboxPickPlan, InboxRow, LocateSpot } from '../../inbox/types'
+import { postAndWait } from '../../inbox/run'
+import InboxItemsDialog from './InboxItemsDialog.vue'
+
+const props = defineProps<{ orderId: number }>()
+const emit = defineEmits<{ (e: 'changed'): void }>()
+
+const data = ref<InboxPayload | null>(null)
+const result = ref('')
+const bad = ref(false)
+const closed = reactive<Record<string, boolean>>({})
+const opened = reactive<Record<string, boolean>>({})
+const menu = ref({ open: false, x: 0, y: 0, items: [] as MenuEntry[], item: null as InboxItem | null })
+const preview = ref<{ file: PreviewTarget; src: string; page?: number; highlight?: string } | null>(null)
+const itemsOpen = ref(false)
+let seq = 0
+let poll: number | null = null
+
+function say(text: string, isBad = false) {
+  result.value = text
+  bad.value = isBad
+}
+
+function take(p: InboxPayload) {
+  data.value = p
+  if (p.result) say(p.result, !p.ok)
+  if (p.dialog) openPick(p.dialog)
+  keepPolling()
+  emit('changed')
+}
+
+async function load(fresh = false) {
+  const mine = ++seq
+  try {
+    const p = await api<InboxPayload>(`inbox/${props.orderId}${fresh ? '?fresh=1' : ''}`)
+    if (mine !== seq) return
+    data.value = p
+    keepPolling()
+  } catch (err) {
+    if (mine === seq) say(errorText(err), true)
+  }
+}
+
+async function post(path: string, body: unknown = {}) {
+  try {
+    take(await api<InboxPayload>(`inbox/${props.orderId}/${path}`, { method: 'POST', body }))
+    return true
+  } catch (err) {
+    say(errorText(err), true)
+    return false
+  }
+}
+
+function stopPolling() {
+  if (poll !== null) window.clearInterval(poll)
+  poll = null
+}
+
+function keepPolling() {
+  if (!data.value?.busy) {
+    stopPolling()
+    return
+  }
+  if (poll !== null) return
+  poll = window.setInterval(async () => {
+    try {
+      const v = await api<{ version: number; busy: boolean }>('inbox-version')
+      if (v.version !== data.value?.version || !v.busy) await load()
+    } catch {
+      // 问不到就下一回再问
+    }
+  }, 3000)
+}
+
+watch(() => props.orderId, () => {
+  data.value = null
+  say('')
+  void load(true)
+}, { immediate: true })
+
+onBeforeUnmount(stopPolling)
+
+// ---- 顶上那几颗键 ----
+
+async function copyFollowup() {
+  try {
+    const got = await api<{ text: string; result: string }>(`inbox/${props.orderId}/followup`)
+    if (got.text) await navigator.clipboard.writeText(got.text)
+    say(got.result)
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+function openRules(ref?: number | null) {
+  const params: Record<string, unknown> = { focus: 'skills', feature: 'inbox' }
+  if (ref) params.select = ref
+  go('dict', params)
+}
+
+// ---- 一句话写规矩 ----
+
+const sayText = ref('')
+const sayBusy = ref(false)
+const sayLines = ref<string[]>([])
+const sayToken = ref('')
+
+async function tidy() {
+  if (!sayText.value.trim() || sayBusy.value) return
+  sayBusy.value = true
+  sayLines.value = []
+  sayToken.value = ''
+  try {
+    const got = await postAndWait<{ lines: string[]; ok: boolean; token: string }>(
+      `inbox/${props.orderId}/say`, { text: sayText.value })
+    sayLines.value = got.lines ?? []
+    sayToken.value = got.ok ? got.token : ''
+  } catch (err) {
+    say(errorText(err), true)
+  } finally {
+    sayBusy.value = false
+  }
+}
+
+async function commitSay() {
+  if (!sayToken.value) return
+  if (await post('say/commit', { token: sayToken.value })) {
+    sayText.value = ''
+    sayLines.value = []
+    sayToken.value = ''
+  }
+}
+
+function cancelSay() {
+  sayLines.value = []
+  sayToken.value = ''
+}
+
+// ---- 组 ----
+
+const groups = computed(() => data.value?.groups ?? [])
+
+function isOpen(key: string, open: boolean) {
+  return key in closed ? !closed[key] : open
+}
+
+function toggle(key: string, open: boolean) {
+  closed[key] = isOpen(key, open)
+}
+
+function rowText(row: InboxRow) {
+  return row.cells.filter((c) => c).join('　')
+}
+
+// ---- 跳回原件 ----
+
+async function locate(fileId: number | null | undefined, quote = '') {
+  if (!fileId) return
+  try {
+    const spot = await postAndWait<LocateSpot & { name: string }>('inbox-locate', { file_id: fileId, quote })
+    const name = spot.name || ''
+    if (spot.kind === 'pdf' || spot.kind === 'scan') {
+      preview.value = { file: { id: fileId, file_name: name, preview: 'pdf' }, src: spot.src,
+        page: spot.page ?? undefined, highlight: spot.kind === 'pdf' ? spot.needle : '' }
+    } else if (spot.kind === 'image') {
+      preview.value = { file: { id: fileId, file_name: name, preview: 'image' }, src: spot.src }
+    } else if (spot.kind === 'sheet' || spot.kind === 'csv') {
+      const params: Record<string, unknown> = { file_id: fileId }
+      if (spot.sheet) params.sheet = spot.sheet
+      if (spot.row) params.row = spot.row
+      go('excel', params)
+    } else {
+      await downloadSource(spot.src, name)
+    }
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+// ---- 一项：双击、右键、下拉 ----
+
+function onDouble(item: InboxItem) {
+  if (item.double === 'open') void locate(item.file_id, item.quote)
+  else if (item.double === 'answer') openAnswer(item)
+}
+
+function onMenu(ev: MouseEvent, item: InboxItem) {
+  if (!item.menu.length) return
+  menu.value = { open: true, x: ev.clientX, y: ev.clientY, item,
+    items: item.menu.map((m) => ({ key: m.key, label: m.label })) }
+}
+
+function onMenuPick(key: string) {
+  const item = menu.value.item
+  menu.value.open = false
+  if (!item) return
+  if (key === 'fill') openAnswer(item)
+  else if (key === 'confirm') void post('answer', { key: item.key, action: 'confirm', value: item.inferred || item.shown })
+  else if (key === 'clear') void post('answer', { key: item.key, action: 'clear' })
+  else if (key === 'excuse') void openExcuse(item)
+  else if (key === 'unexcuse') void post('answer', { key: item.key, action: 'unwaive' })
+  else if (key === 'ask') void post('answer', { key: item.key, action: 'ask' })
+  else if (key === 'unask') void post('answer', { key: item.key, action: 'unask' })
+  else if (key === 'rules') openRules(item.rule_ref)
+  else if (key === 'open') void locate(item.file_id, item.quote)
+}
+
+function choose(item: InboxItem, option: unknown) {
+  const value = String(option ?? '')
+  if (value) void post('choose', { key: item.key, option: value })
+}
+
+// ---- 填写那一扇 ----
+
+const answer = reactive({ open: false, item: null as InboxItem | null, value: '' })
+
+function openAnswer(item: InboxItem) {
+  answer.item = item
+  answer.value = ''
+  answer.open = true
+}
+
+async function answerDo(action: 'fill' | 'confirm' | 'clear' | 'excuse') {
+  const item = answer.item
+  if (!item) return
+  if (action === 'fill' && !answer.value.trim()) return
+  answer.open = false
+  if (action === 'excuse') {
+    await openExcuse(item)
+    return
+  }
+  const value = action === 'confirm' ? item.inferred : answer.value.trim()
+  await post('answer', { key: item.key, action, value })
+}
+
+// ---- 下拉选了要写具体的那一扇 ----
+
+const pick = reactive({ open: false, plan: null as InboxPickPlan | null, option: '', detail: '',
+  fields: {} as Record<string, string> })
+
+function openPick(plan: InboxPickPlan) {
+  pick.plan = plan
+  pick.option = plan.preset || (plan.choices.length === 1 ? plan.choices[0].value : '')
+  pick.detail = ''
+  pick.fields = {}
+  pick.open = true
+}
+
+const pickFields = computed(() => {
+  const plan = pick.plan
+  if (!plan) return []
+  const keys = plan.follow[pick.option] ?? []
+  return plan.fields.filter((f) => keys.includes(f.key))
+})
+const wantsDetail = computed(() => !!pick.plan?.detail.includes(pick.option))
+const canPick = computed(() => !!pick.option && (!wantsDetail.value || !!pick.detail.trim()))
+
+async function pickSave() {
+  const plan = pick.plan
+  if (!plan || !canPick.value) return
+  const picks: Record<string, [string, string]> = { [plan.key]: [pick.option, wantsDetail.value ? pick.detail.trim() : ''] }
+  for (const f of pickFields.value) {
+    const v = String(pick.fields[f.key] || '').trim()
+    if (v) picks[f.key] = [v, '']
+  }
+  pick.open = false
+  await post('answers', { picks })
+}
+
+// ---- 不算缺那一扇 ----
+
+const excuse = reactive({ open: false, info: null as ExcuseInfo | null, mode: 'once', why: '', scope: '',
+  conds: [] as string[], action: '', alsoWaive: true, preview: null as ExcusePreview | null })
+let previewSeq = 0
+
+async function openExcuse(item: InboxItem) {
+  try {
+    const info = await api<ExcuseInfo>(`inbox/${props.orderId}/excuse/${encodeURIComponent(item.key)}`)
+    Object.assign(excuse, { info, mode: 'once', why: '', scope: '', conds: [], alsoWaive: true, preview: null,
+      action: info.actions.length === 1 ? info.actions[0].key : '' })
+    excuse.open = true
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+function excuseBody() {
+  return { mode: excuse.mode === 'rule' ? 'rule' : 'once', why: excuse.why, scope: excuse.scope,
+    conds: excuse.conds.map((c) => c.split('\u0001')), action: excuse.action, also_waive: excuse.alsoWaive }
+}
+
+watch(() => [excuse.mode, excuse.why, excuse.scope, excuse.conds.join('|'), excuse.action] as const, async () => {
+  if (!excuse.open || excuse.mode !== 'rule' || !excuse.info) return
+  const mine = ++previewSeq
+  try {
+    const got = await api<ExcusePreview>(
+      `inbox/${props.orderId}/excuse/${encodeURIComponent(excuse.info.key)}/preview`, { method: 'POST', body: excuseBody() })
+    if (mine === previewSeq) excuse.preview = got
+  } catch {
+    if (mine === previewSeq) excuse.preview = null
+  }
+})
+
+const canExcuse = computed(() => (excuse.mode === 'rule' ? !!excuse.preview?.ready : !!excuse.why.trim()))
+
+async function excuseDo() {
+  if (!excuse.info || !canExcuse.value) return
+  excuse.open = false
+  await post(`excuse/${encodeURIComponent(excuse.info.key)}`, excuseBody())
+}
+
+function itemsChanged() {
+  void load(true)
+}
+</script>
+
+<template>
+  <div class="inbox">
+    <div class="keys">
+      <span class="summary" data-kind="data">{{ data?.summary }}</span>
+      <span class="gap" />
+      <a-button v-if="data?.busy" @click="post('stop')">{{ zh.name.stop }}</a-button>
+      <a-button @click="copyFollowup">{{ zh.name.copyFollowup }}</a-button>
+      <a-button @click="post('recheck', { include_old: true })">{{ zh.name.aiReadAgain }}</a-button>
+      <a-button @click="post('recheck', { include_old: false })">{{ zh.name.recheck }}</a-button>
+      <a-button v-if="data?.rules_on" @click="openRules()">{{ zh.name.inboxRules }}</a-button>
+      <a-button @click="itemsOpen = true">{{ zh.name.checkItems }}</a-button>
+    </div>
+    <div class="say">
+      <a-input v-model:value="sayText" class="grow" :placeholder="zh.ph.oneRule" :aria-label="zh.ph.oneRule"
+               :disabled="sayBusy" @press-enter="tidy" />
+      <a-button :disabled="sayBusy || !sayText.trim()" :loading="sayBusy" @click="tidy">{{ zh.name.tidyRule }}</a-button>
+    </div>
+    <div v-if="sayLines.length" class="say-out">
+      <div v-for="(line, i) in sayLines" :key="i" class="say-line" data-kind="data">{{ line }}</div>
+      <div class="say-keys">
+        <a-button type="primary" :disabled="!sayToken" @click="commitSay">{{ zh.name.storeIt }}</a-button>
+        <a-button @click="cancelSay">{{ zh.name.cancel }}</a-button>
+      </div>
+    </div>
+
+    <div class="groups">
+      <section v-for="g in groups" :key="g.key" class="group">
+        <button type="button" class="group-head" @click="toggle(g.key, g.open)">
+          <LineIcon :name="isOpen(g.key, g.open) ? 'chevron-down' : 'chevron-right'" :size="12" />
+          <span data-kind="data">{{ g.title }}</span>
+        </button>
+        <template v-if="isOpen(g.key, g.open)">
+          <div v-if="g.lead" class="lead" data-kind="data">{{ g.lead }}</div>
+          <table v-if="g.items?.length" class="items">
+            <thead>
+              <tr><th v-for="c in data?.columns ?? []" :key="c">{{ c }}</th></tr>
+            </thead>
+            <tbody>
+              <template v-for="item in g.items" :key="item.key">
+                <tr :title="item.tooltip" data-kind="data" @dblclick="onDouble(item)"
+                    @contextmenu.prevent="(ev: MouseEvent) => onMenu(ev, item)">
+                  <td class="label" :class="{ important: item.important_missing }">
+                    <button v-if="item.pieces?.length" type="button" class="expander"
+                            @click.stop="opened[item.key] = !opened[item.key]">
+                      <LineIcon :name="opened[item.key] ? 'chevron-down' : 'chevron-right'" :size="10" />
+                    </button>
+                    {{ item.name }}
+                  </td>
+                  <td class="value">
+                    <a-select v-if="item.choice" class="choice" :value="item.choice.picked || undefined"
+                              :placeholder="zh.data.notProvided" :options="item.options" :aria-label="item.name"
+                              @change="(v: unknown) => choose(item, v)" />
+                    <span v-if="item.choice?.rest" class="rest">{{ item.choice.rest }}</span>
+                    <span v-if="!item.choice" :class="{ missing: !item.value }">{{ item.value || zh.data.notProvided }}</span>
+                  </td>
+                  <td class="where">{{ item.where }}</td>
+                </tr>
+                <template v-if="item.pieces?.length && opened[item.key]">
+                  <tr v-for="(p, i) in item.pieces" :key="`${item.key}-${i}`" class="piece" data-kind="data"
+                      @dblclick="locate(p.file_id, p.quote)">
+                    <td v-for="(c, j) in p.cells" :key="j">{{ c }}</td>
+                  </tr>
+                </template>
+              </template>
+            </tbody>
+          </table>
+          <div v-for="(r, i) in g.rows" :key="`r${i}`" class="row" :title="r.tooltip" data-kind="data"
+               @dblclick="locate(r.file_id, r.quote)">{{ rowText(r) }}</div>
+          <div v-for="s in g.subs" :key="s.key" class="sub">
+            <button type="button" class="sub-head" @click="toggle(`${g.key}/${s.key}`, s.open)">
+              <LineIcon :name="isOpen(`${g.key}/${s.key}`, s.open) ? 'chevron-down' : 'chevron-right'" :size="10" />
+              <span data-kind="data">{{ s.title }}</span>
+            </button>
+            <template v-if="isOpen(`${g.key}/${s.key}`, s.open)">
+              <div v-for="(r, i) in s.rows" :key="i" class="row" :title="r.tooltip" data-kind="data"
+                   @dblclick="locate(r.file_id, r.quote)">{{ rowText(r) }}</div>
+            </template>
+          </div>
+        </template>
+      </section>
+    </div>
+
+    <div class="result-line" :class="{ bad }" role="status">{{ result }}</div>
+
+    <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" :items="menu.items" @pick="onMenuPick" @close="menu.open = false" />
+    <FilePreview :file="preview?.file ?? null" :src="preview?.src" :page="preview?.page" :highlight="preview?.highlight"
+                 @close="preview = null" />
+
+    <a-modal :open="answer.open" :title="answer.item ? zh.data.fillTitle(answer.item.label) : ''" :footer="null"
+             :mask-closable="false" @cancel="answer.open = false">
+      <div v-if="answer.item" class="dialog">
+        <div v-if="answer.item.inferred" data-kind="data">{{ zh.data.inferredValue(answer.item.inferred) }}</div>
+        <a-auto-complete v-if="answer.item.kind === 'choice' && answer.item.options.length" v-model:value="answer.value"
+                         :options="answer.item.options.map((o) => ({ value: o.value, label: o.label }))"
+                         :aria-label="answer.item.label" />
+        <a-input v-else v-model:value="answer.value" :aria-label="answer.item.label" @press-enter="answerDo('fill')" />
+        <div class="dialog-keys">
+          <a-button v-if="answer.item.can_clear" @click="answerDo('clear')">{{ zh.name.withdraw }}</a-button>
+          <a-button v-if="answer.item.excusable" @click="answerDo('excuse')">{{ zh.name.notCounted }}</a-button>
+          <span class="gap" />
+          <a-button @click="answer.open = false">{{ zh.name.cancel }}</a-button>
+          <a-button v-if="answer.item.inferred" @click="answerDo('confirm')">{{ zh.name.confirmInferred }}</a-button>
+          <a-button type="primary" :disabled="!answer.value.trim()" @click="answerDo('fill')">{{ zh.name.save }}</a-button>
+        </div>
+      </div>
+    </a-modal>
+
+    <a-modal :open="pick.open" :title="pick.plan?.title" :footer="null" :mask-closable="false" @cancel="pick.open = false">
+      <div v-if="pick.plan" class="dialog">
+        <a-select v-if="pick.plan.choices.length > 1" v-model:value="pick.option" :options="pick.plan.choices"
+                  :aria-label="pick.plan.label" />
+        <label v-if="wantsDetail" class="field">
+          <span>{{ zh.name.content }}</span>
+          <a-input v-model:value="pick.detail" :aria-label="zh.name.content" />
+        </label>
+        <label v-for="f in pickFields" :key="f.key" class="field">
+          <span>{{ f.label }}</span>
+          <a-select v-if="f.kind === 'choice' && f.options.length" v-model:value="pick.fields[f.key]" :options="f.options"
+                    allow-clear :aria-label="f.label" />
+          <a-input v-else v-model:value="pick.fields[f.key]" :aria-label="f.label" />
+        </label>
+        <div class="dialog-keys">
+          <span class="gap" />
+          <a-button @click="pick.open = false">{{ zh.name.cancel }}</a-button>
+          <a-button type="primary" :disabled="!canPick" @click="pickSave">{{ zh.name.save }}</a-button>
+        </div>
+      </div>
+    </a-modal>
+
+    <a-modal :open="excuse.open" :title="excuse.info?.title" :footer="null" :mask-closable="false" width="560px"
+             @cancel="excuse.open = false">
+      <div v-if="excuse.info" class="dialog">
+        <a-radio-group v-model:value="excuse.mode">
+          <a-radio value="once">{{ zh.name.excuseOnce }}</a-radio>
+          <a-radio v-if="excuse.info.allow_rule" value="rule">{{ zh.name.excuseAlways }}</a-radio>
+        </a-radio-group>
+        <label class="field">
+          <span>{{ zh.name.reason }}</span>
+          <a-input v-model:value="excuse.why" :aria-label="zh.name.reason" />
+        </label>
+        <template v-if="excuse.mode === 'rule'">
+          <label class="field">
+            <span>{{ zh.name.scope }}</span>
+            <a-radio-group v-model:value="excuse.scope">
+              <a-radio value="all">{{ zh.name.allCustomers }}</a-radio>
+              <a-radio v-if="excuse.info.customer" value="mine">{{ zh.data.onlyThisCustomer(excuse.info.customer) }}</a-radio>
+            </a-radio-group>
+          </label>
+          <div v-if="excuse.info.classes.length" class="field">
+            <span>{{ zh.name.conditions }}</span>
+            <a-checkbox-group v-model:value="excuse.conds">
+              <template v-for="c in excuse.info.classes" :key="c.key">
+                <a-checkbox v-for="v in c.values" :key="`${c.key}-${v}`" :value="`${c.key}\u0001${v}`">
+                  {{ zh.data.condLabel(c.name, v) }}
+                </a-checkbox>
+              </template>
+            </a-checkbox-group>
+          </div>
+          <label class="field">
+            <span>{{ zh.name.handle }}</span>
+            <a-select v-model:value="excuse.action" :options="excuse.info.actions.map((a) => ({ value: a.key, label: a.label }))"
+                      :aria-label="zh.name.handle" />
+          </label>
+          <a-checkbox v-model:checked="excuse.alsoWaive">{{ zh.name.alsoWaive }}</a-checkbox>
+          <div v-if="excuse.preview?.text" class="field">
+            <span>{{ zh.name.ruleText }}</span>
+            <pre class="rule-text" data-kind="data">{{ excuse.preview.text }}</pre>
+          </div>
+          <div v-for="(t, i) in excuse.preview?.trial ?? []" :key="i" class="trial" data-kind="data">{{ t }}</div>
+        </template>
+        <div class="dialog-keys">
+          <span class="gap" />
+          <a-button @click="excuse.open = false">{{ zh.name.cancel }}</a-button>
+          <a-button type="primary" :disabled="!canExcuse" @click="excuseDo">{{ zh.name.ok }}</a-button>
+        </div>
+      </div>
+    </a-modal>
+
+    <InboxItemsDialog :open="itemsOpen" @close="itemsOpen = false" @changed="itemsChanged" />
+  </div>
+</template>
+
+<style scoped>
+.inbox {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+  min-height: 0;
+}
+
+.keys,
+.say,
+.say-keys,
+.dialog-keys {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.summary {
+  color: var(--text-primary);
+}
+
+.gap,
+.grow {
+  flex: 1;
+}
+
+.say-out {
+  padding: 8px 12px;
+  border-radius: var(--radius-button);
+  background: var(--bg-strip);
+}
+
+.groups {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.group {
+  margin-bottom: 8px;
+}
+
+.group-head,
+.sub-head,
+.expander {
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: var(--text-primary);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0;
+}
+
+.group-head {
+  font-weight: 600;
+}
+
+.sub {
+  padding-left: 16px;
+}
+
+.lead,
+.row {
+  padding: 2px 18px;
+  color: var(--text-secondary);
+}
+
+.row {
+  cursor: default;
+}
+
+.items {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.items th,
+.items td {
+  text-align: left;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: middle;
+}
+
+.items th {
+  color: var(--text-hint);
+  font-weight: 500;
+}
+
+.label.important {
+  color: var(--state-error);
+}
+
+.missing {
+  color: var(--text-hint);
+}
+
+.choice {
+  min-width: 160px;
+}
+
+.rest {
+  margin-left: 6px;
+  color: var(--text-secondary);
+}
+
+.where {
+  color: var(--text-secondary);
+}
+
+.piece td {
+  color: var(--text-secondary);
+  padding-left: 28px;
+}
+
+.dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rule-text {
+  margin: 0;
+  white-space: pre-wrap;
+  font-family: inherit;
+  padding: 6px 8px;
+  border-radius: var(--radius-button);
+  background: var(--bg-strip);
+}
+
+.trial {
+  color: var(--text-secondary);
+}
+
+.result-line.bad {
+  color: var(--state-error);
+}
+</style>

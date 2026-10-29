@@ -1,0 +1,175 @@
+// AI 收件箱页签与「检查项」窗交回来的那几样（2026-10-27 网页版第 7 期）。形状照服务端 `bll/inbox/view.payload` 与
+// `web/server/routers/inbox.py`；字与先后都是电脑版 `ui/widgets/inbox_panel.py` 同一份判据算好的，浏览器只摆。
+
+export interface InboxOption {
+  value: string
+  label: string
+}
+
+export interface InboxMenuEntry {
+  key: string
+  label: string
+}
+
+/** 「产品明细」「尺寸」下面展开的那一行 */
+export interface InboxPiece {
+  cells: string[]
+  file_id: number | null
+  quote: string
+}
+
+/** 清单上的一项（项 / 值 / 从哪来 三格 + 右键、双击、下拉要用的） */
+export interface InboxItem {
+  key: string
+  label: string
+  name: string
+  value: string
+  where: string
+  tooltip: string
+  status: string
+  important_missing: boolean
+  file_id: number | null
+  quote: string
+  menu: InboxMenuEntry[]
+  double: string
+  kind: string
+  shown: string
+  can_clear: boolean
+  excusable: boolean
+  inferred: string
+  options: InboxOption[]
+  rule_ref: number | null
+  choice?: { picked: string; missing: boolean; rest: string }
+  pieces?: InboxPiece[]
+}
+
+/** 工艺审核、工厂能不能做、客户标准对国标、说明那几组里的一行 */
+export interface InboxRow {
+  cells: string[]
+  tooltip: string
+  file_id?: number | null
+  quote?: string
+}
+
+export interface InboxSub {
+  title: string
+  key: string
+  open: boolean
+  rows: InboxRow[]
+}
+
+export interface InboxGroup {
+  title: string
+  key: string
+  open: boolean
+  kind: 'review' | 'capability' | 'standards' | 'items' | 'notes' | string
+  lead: string
+  subs: InboxSub[]
+  rows: InboxRow[]
+  items?: InboxItem[]
+}
+
+export interface InboxDialogField {
+  key: string
+  label: string
+  kind: string
+  options: InboxOption[]
+  date: boolean
+}
+
+/** 下拉里选了一个要写具体的 / 后面跟着要问几项的：那扇小窗摆什么（一格都不预填，铁律 3） */
+export interface InboxPickPlan {
+  key: string
+  title: string
+  label: string
+  choices: InboxOption[]
+  detail: string[]
+  follow: Record<string, string[]>
+  fields: InboxDialogField[]
+  preset: string
+}
+
+export interface InboxPayload {
+  summary: string
+  columns: string[]
+  groups: InboxGroup[]
+  has_items?: boolean
+  order_id?: number
+  result: string
+  ok: boolean
+  busy: boolean
+  rules_on: boolean
+  version: number
+  id: number
+  dialog?: InboxPickPlan
+}
+
+export interface ExcuseInfo {
+  title: string
+  label: string
+  key: string
+  allow_rule: boolean
+  customer: string
+  classes: { key: string; name: string; values: string[] }[]
+  actions: { key: string; label: string }[]
+}
+
+export interface ExcusePreview {
+  text: string
+  trial: string[]
+  problems: string[]
+  ready: boolean
+}
+
+export interface ItemDraft {
+  label: string
+  kind: string
+  options: string[]
+  required: boolean
+  conds: [string, string[]][]
+  hint: string
+  reason: string
+}
+
+export interface ItemRow {
+  key: string
+  values: string[]
+  source: string
+  status: string
+  ref: string
+  level: string
+  level_ref: string
+  custom: boolean
+  draft: ItemDraft
+}
+
+export interface ItemsPayload {
+  columns: string[]
+  rows: ItemRow[]
+  controls: { key: string; name: string; options: string[] }[]
+  kinds: { key: string; label: string }[]
+  levels: string[]
+  no_condition: string
+  result: string
+  ok?: boolean
+}
+
+export interface ItemButtons {
+  edit: boolean
+  level: boolean
+  stop: boolean
+  restore: boolean
+  delete: boolean
+  level_now: string
+}
+
+/** 跳回原件那一句：停到哪一页 / 哪一行、点亮哪一串 */
+export interface LocateSpot {
+  kind: 'pdf' | 'scan' | 'image' | 'sheet' | string
+  page: number | null
+  needle: string
+  sheet: string
+  row: number | null
+  src: string
+  file_id: number
+}
