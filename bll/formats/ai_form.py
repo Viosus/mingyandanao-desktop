@@ -49,6 +49,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -1550,6 +1551,9 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     _fill_flat_unit_price(out, obj, content, facts=facts)
     # 图纸上数出来的孔、门夹、外形并进逐片行（2026-10-20 电动门）：跑在程序读的行换进来之后、_build 之前
     _apply_drawing_features(out, obj, content, facts=facts)
+    # 原文按尺寸分档报的价（「5米内570元」「5-7米770元」），每一行按最长边落档：程序做（2026-10-28 比对组组9），
+    # 跑在图纸的高宽填进来之后
+    _fill_tier_prices(out, obj, content, facts=facts)
     if _has_requirements_block(layout_key):
         # 料单表格里这一片那一行写着副框粘接 / 飞边的，编号照规则 26 接上（2026-10-27 比对组组8）
         _mark_rows_from_grids(obj, content)
@@ -1766,27 +1770,67 @@ def _apply_drawing_features(out: FormResult, obj, content, facts=None) -> None:
     said = re.sub(r"\s+", "", str(getattr(content, "text", "") or "")).casefold()
     by_drawing = any(w in said for w in words)
 
-    by_no: dict = {}
+    # 同一个编号下图上可能画着几片（2026-10-28 组3：标题「FX-40:439*3334*15mm=2件」下面紧接一行「926*3332*15mm=2件」）：
+    # 按这一行的高宽挑最近的那一片，行里没有高宽的取还没用过的第一片
+    by_no: dict = defaultdict(list)
     for f in figs:
         key = norm_no(f.glass_no) if f.glass_no else ""
-        if key and key not in by_no:
-            by_no[key] = f
+        if key:
+            by_no[key].append(f)
+    taken: set = set()
+
+    def pick(key: str, h, w):
+        group = by_no.get(key) or []
+        if not group:
+            return None
+        if h is not None and w is not None:
+            def off(f) -> float:
+                if not (f.width and f.height):
+                    return float("inf")
+                return abs(max(f.width, f.height) - max(h, w)) + abs(min(f.width, f.height) - min(h, w))
+            best = min(group, key=off)
+            if off(best) != float("inf"):
+                taken.add(id(best))
+                return best
+        best = next((f for f in group if id(f) not in taken), group[0])
+        taken.add(id(best))
+        return best
+
     items = [r for r in (obj.get("items") or []) if isinstance(r, dict)]
     seen: set = set()
     resized: list[str] = []
     far: list[str] = []
     kept: list[str] = []
+    filled: list[str] = []
     tagged = 0
     holes = clamps = 0
     qty_unknown = False
+    # 有一片是异形，每一片都标上形状（员工合同「B-1；异形」「N-1；矩形」，2026-10-28 比对组组9）；一片异形都没有就都不标
+    # （电动门那单全是矩形带门夹，员工编号里没写「矩形」）。**只看这一单对上了的那几片**：图上别的片（示例、别的单的）
+    # 是异形不算（2026-10-28 组8 那张副框粘接图上画着三片示例）
+    shaped: list = []
     for raw in items:
         no = _s(raw.get("glass_no"))
-        key = norm_no(no.split("/")[0].split("\n")[0]) if no else ""
-        f = by_no.get(key)
+        key = norm_no(_NO_SPLIT_RE.split(no.split("/")[0].split("\n")[0])[0]) if no else ""
+        h, w = _num(raw.get("height_mm")), _num(raw.get("width_mm"))
+        f = pick(key, h, w)
         if f is None:
             continue
         seen.add(key)
-        h, w = _num(raw.get("height_mm")), _num(raw.get("width_mm"))
+        if f.width and f.height and (h is None or w is None):
+            # 逐片行里没有高宽（尺寸只在图纸的标注里，2026-10-28 比对组组9）：照图纸填，高是图上竖的那一向。
+            # 只缺一边的：缺的那一边取图上与已有那一边不同的那一个，别把同一个数填两遍
+            if h is None and w is None:
+                nh, nw = f.height, f.width
+            elif h is None:
+                nh, nw = (f.height if abs(f.width - w) <= abs(f.height - w) else f.width), w
+            else:
+                nh, nw = h, (f.width if abs(f.height - h) <= abs(f.width - h) else f.height)
+            raw["height_mm"], raw["width_mm"] = nh, nw
+            raw["area_m2"] = None
+            raw["amount"] = None
+            filled.append(f"{no} {_fmt(nh)}×{_fmt(nw)}")
+            h, w = nh, nw
         if f.width and f.height and h is not None and w is not None:
             fl, fs = max(f.width, f.height), min(f.width, f.height)
             if not (close(fl, max(h, w)) and close(fs, min(h, w))):
@@ -1820,18 +1864,30 @@ def _apply_drawing_features(out: FormResult, obj, content, facts=None) -> None:
             if len(bits) > 1:
                 raw["glass_no"] = "/".join(bits)
                 tagged += 1
+        shape = getattr(f, "shape", "")
+        if shape:
+            shaped.append((raw, shape))
+    if any(shape == "异形" for _raw, shape in shaped):
+        for raw, shape in shaped:
+            first, nl, tail = _s(raw.get("glass_no")).partition("\n")
+            if shape not in _NO_SPLIT_RE.split(first):
+                raw["glass_no"] = tidy_glass_no(first + "；" + shape + nl + tail)
     missing = []
+    counted_missing = False
     for f in figs:
         key = norm_no(f.glass_no) if f.glass_no else ""
         if key and key in seen:
             continue
         if f.glass_no:
             missing.append(f.glass_no)
+            counted_missing = counted_missing or bool(f.holes or f.clamps)
         q = f.qty if f.qty is not None else 1
         if f.qty is None and (f.holes or f.clamps):
             qty_unknown = True
         holes += f.holes * q
         clamps += f.clamps * q
+    if filled:
+        out.flags.append(f"{len(filled)} 行的高宽是按图纸上的标注填的")
     if resized:
         out.flags.append("尺寸照图纸：" + "；".join(resized) + "（面积、金额按图纸尺寸算）")
         # 料单上的合计是按旧尺寸写的（电动门那份 83.2049 对改完的 83.114）：不再采信模型抄回的那两个数，
@@ -1847,7 +1903,9 @@ def _apply_drawing_features(out: FormResult, obj, content, facts=None) -> None:
     if tagged:
         out.flags.append(f"{tagged} 行编号后面带上了图上数出来的孔、门夹与图号")
     if missing:
-        out.flags.append("图上有、逐片明细里没有的编号：" + "、".join(missing) + "（它们的孔与门夹也数进了合计）")
+        # 「孔与门夹也数进了合计」只在它们真有孔或门夹时说（2026-10-28 组4：图上两张加工图 JG-BL-001 / 002 一个孔都没数，原先也这么说）
+        out.flags.append("图上有、逐片明细里没有的编号：" + "、".join(missing)
+                         + ("（它们的孔与门夹也数进了合计）" if counted_missing else ""))
     if qty_unknown:
         out.flags.append("有的片数量没认出来，孔与门夹按 1 片算的")
     if not (holes or clamps):
@@ -1908,6 +1966,117 @@ def _fill_flat_unit_price(out: FormResult, obj: dict, content, facts=None) -> No
     for it in items:
         it["unit_price"] = price
     out.flags.append(f"单价 {_fmt(price)} 元/㎡按原文「{line}」填的：原文只报了这一个价、整单一种配置，每一行都填了")
+
+
+#: 原文里按尺寸分档的报价：「5米内570元」「5-7米770元一平方」「7米以上 900元」（档的认法照 `mark_regroup.tier_bounds`）
+_TIER_QUOTE_RE = re.compile(
+    r"(?P<label>\d+(?:\.\d+)?\s*(?:米|m|M)?\s*[-~～—至到]\s*\d+(?:\.\d+)?\s*(?:米|m|M)"
+    r"|\d+(?:\.\d+)?\s*(?:米|m|M)\s*(?:以内|以下|之内|内|以上|之外|外))"
+    r"\s*(?:的)?\s*(?:单价|价格|价)?\s*[:：]?\s*(?P<price>\d+(?:\.\d+)?)\s*(?:元|块)")
+
+
+#: 一档前面写着是哪种玻璃：那一截里最后一个空白 / 标点隔开的词（「15超白钢化」「8+1.9pvb+8双银高透+16A+15全超白钢化夹胶中空」）
+_TIER_PRODUCT_SPLIT_RE = re.compile(r"[\s，,：:、]+")
+_TIER_SENTENCE_RE = re.compile(r"[\n。；;]")
+_SIG_NUM_RE = re.compile(r"\d+(?:\.\d+)?")
+
+
+def _config_sig(text: str) -> tuple:
+    """一种玻璃写法里的那串数（厚度、胶片、中空层：「8+1.9pvb+8…+16A+15」→ (8, 1.9, 8, 16, 15)）。"""
+    return tuple(float(x) for x in _SIG_NUM_RE.findall(str(text or "")))
+
+
+def tier_quotes(text: str) -> list:
+    """原文里按尺寸分档报的价 → [(下限, 上限, 单价, 哪种玻璃)]（毫米、元；哪种玻璃是那一档前面写着的那串数，没写是 None）。
+
+    只认「档 + 价」紧挨着写的（「5米内570元」）；一档前面写了是哪种玻璃（「15超白钢化4米以内130元」）就只给这种玻璃用，
+    同一句里后面没写的跟前一档（「…，4-7米170元」）。两档以上、价不一样才算分档（一档的是 `flat_glass_price` 那条）；
+    同一种玻璃的几档压在一起、同一档报了两个价的，那一种整个不用。"""
+    from bll.formats.mark_regroup import tier_bounds
+
+    raw: list = []
+    prev_end, prev_sig = 0, None
+    for m in _TIER_QUOTE_RE.finditer(text or ""):
+        between = text[prev_end:m.start()]
+        new_sentence = prev_end == 0 or bool(_TIER_SENTENCE_RE.search(between))
+        clause = _TIER_SENTENCE_RE.split(between)[-1]
+        words = [w for w in _TIER_PRODUCT_SPLIT_RE.split(clause) if w]
+        sig = _config_sig(words[-1]) if words else ()
+        if not sig:
+            sig = None if new_sentence else prev_sig
+        prev_end, prev_sig = m.end(), sig
+        bounds = tier_bounds(m.group("label"))
+        price = _num(m.group("price"))
+        if bounds is None or price is None or not FLAT_PRICE_MIN <= price <= FLAT_PRICE_MAX:
+            continue
+        raw.append((bounds[0], bounds[1], price, sig))
+    if len(raw) < 2 or len({t[2] for t in raw}) < 2:
+        return []
+    out: list = []
+    for sig in dict.fromkeys(t[3] for t in raw):
+        group: dict = {}
+        bad = False
+        for lo, hi, price, s in raw:
+            if s != sig:
+                continue
+            if (lo, hi) in group and group[(lo, hi)] != price:
+                bad = True                  # 同一种玻璃同一档报了两个价
+            group[(lo, hi)] = price
+        ordered = sorted(group.items())
+        for ((lo1, hi1), _p1), ((lo2, _hi2), _p2) in zip(ordered, ordered[1:]):
+            if hi1 > lo2 + 1.0:
+                bad = True                  # 几档压在一起
+        if not bad:
+            out.extend((lo, hi, price, sig) for (lo, hi), price in ordered)
+    return out
+
+
+def _fill_tier_prices(out: FormResult, obj, content, facts=None) -> None:
+    """原文按尺寸分档报的价（`tier_quotes`）：每一行按它的最长边落档（`mark_regroup.price_for`，同记号重新分组那一步的落档），
+    单价空着的填上、填的是另一档的价的改过来；填的不是哪一档的价（原文别处来的）不动。改了的那一行金额清掉由程序重算。
+    **一档写了是哪种玻璃，只给那串数（厚度、胶片、中空层）对得上的行用**——组4 聊天「15超白钢化4米以内130元，4-7米170元」
+    是 15 厘的报价，10 厘那几行不许拿它落档（第一版拿了，员工那几行是 80）。
+    2026-10-28 比对组组9：聊天「8+1.9pvb+8…5米内570元一平方出厂 10+1.9pvb+10…5-7米770元一平方」，跑两遍时两边在 B-4（2771）上
+    一边 570 一边 770，原先交给确认窗问；8 厘这一单 5 米以内的落 570。5～7 米那一档写的是 10 厘，程序不拿它给 8 厘的落档（员工照 770 写了，
+    那是开单的人定的，照模型填的）。落档是比大小，不交给模型（铁律 1）。合同原件的钱加得平那条路（`facts.money`）不动。"""
+    if not isinstance(obj, dict) or getattr(facts, "money", None):
+        return
+    tiers = tier_quotes(str(getattr(content, "text", "") or ""))
+    if not tiers:
+        return
+    from bll.formats.mark_regroup import longest_edge, price_for
+
+    quoted = {t[2] for t in tiers}              # 原文报的每一档的价：填成其中别的一档（含别种玻璃的）算落错档
+    starts = {lo for lo, _hi, _p, _s in tiers if lo > 0}
+    filled, fixed = 0, 0
+    for it in (r for r in (obj.get("items") or []) if isinstance(r, dict)):
+        sig = _config_sig(it.get("product_config"))
+        mine = [(lo, hi, p) for lo, hi, p, s in tiers if s is None or (sig and s == sig)]
+        if not mine:
+            continue
+        longest = longest_edge(it)
+        top = max(hi for _lo, hi, _p in mine)
+        if longest is not None and longest > top + 1.0 and any(abs(top - s) <= 1.0 for s in starts):
+            continue                    # 比这种玻璃最高一档长，而别的档正从这个数起：那是真边界，不给宽限（N-1 5070 不落「5米内」）
+        want = price_for(mine, longest)
+        if want is None:
+            continue
+        have = _num(it.get("unit_price"))
+        if have is not None and (abs(have - want) < 1e-6 or have not in quoted):
+            continue
+        it["unit_price"] = want
+        it["amount"] = None
+        if have is None:
+            filled += 1
+        else:
+            fixed += 1
+    if filled or fixed:
+        bits = []
+        if filled:
+            bits.append(f"填了 {filled} 行")
+        if fixed:
+            bits.append(f"改了 {fixed} 行")
+        out.flags.append("单价按原文报的尺寸分档、每一行的最长边落档：" + "、".join(bits))
 
 
 def _ensure_feature_extras(out: FormResult, obj: dict, holes: int, clamps: int, text: str) -> None:
@@ -2164,6 +2333,9 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         # 产品名称从室外往室内写：膜面写明了从室外数第几面、原件把镀膜片排反了的整串倒过来（2026-10-27 比对组组8，
         # 用户拍板「程序按膜面倒」，`sheet_facts.orient_by_faces`）
         _orient_items(out, items, data["requirements"])
+        # 膜面原件没写、模型照规则缺省写了「第二面」的：镀膜那一片朝中空层的那一面不是第二面就照产品名称算的写
+        # （2026-10-28 比对组组9，`sheet_facts.lowe_face`）
+        data["requirements"] = _lowe_face_line(out, items, data["requirements"], source_text)
     if program_rules or extra_asks:
         # 程序执行的规则（2026-10-09 规则中心，用户拍板「缺省值这类由程序执行」）：原件没写的那几项按本厂写法补并点名，
         # 或者留给缺漏确认窗问人。**跑在固定话术之前**——补的行要落在编号条目末尾，不能排到「此单价含税」后面。
@@ -2294,7 +2466,8 @@ def _canonical_items(out: FormResult, items: list[dict], source_text: str, progr
 
 #: 编号后面接的两样记号（规则 26）：「飞边」在前、「粘附框」在后（2026-10-27 比对组组8 员工写「B-BL-19；飞边；粘附框」，
 #: 用户拍板「接在后面」，取代哈尔滨华腾那单员工「粘附框；BL-02」写在前面的样子）。写成「副框」「附框」「粘副框」的同一样
-_NO_MARKS = {"飞边": "飞边", "粘附框": "粘附框", "粘副框": "粘附框", "副框": "粘附框", "附框": "粘附框"}
+_NO_MARKS = {"飞边": "飞边", "粘附框": "粘附框", "粘副框": "粘附框", "副框": "粘附框", "附框": "粘附框",
+             "异形": "异形", "异型": "异形", "矩形": "矩形"}
 _NO_SPLIT_RE = re.compile(r"\s*[；;]\s*")
 
 
@@ -2310,7 +2483,7 @@ def tidy_glass_no(no: str, frame: bool = False) -> str:
         marks.add("粘附框")
     if not marks or not base:
         return text
-    ordered = base + [m for m in ("飞边", "粘附框") if m in marks]
+    ordered = base + [m for m in ("异形", "矩形", "飞边", "粘附框") if m in marks]
     return "；".join(ordered) + nl + tail
 
 
@@ -2351,6 +2524,44 @@ def _mark_rows_from_grids(obj, content) -> None:
                 if fly and "飞边" not in no:
                     first, nl, tail = no.partition("\n")
                     it["glass_no"] = f"{first}；飞边{nl}{tail}"
+
+
+_CN_FACE = {1: "一", 2: "二", 3: "三", 4: "四", 5: "五", 6: "六", 7: "七", 8: "八"}
+_FACE_WORD_RE = re.compile(r"第\s*([一二三四五六七八]|\d)\s*面")
+
+
+def _lowe_face_line(out: FormResult, items: list[dict], requirements: str, source_text: str) -> str:
+    """加工要求「膜面在室外看第〈几〉面」那一行：原件一个面都没写（模型照规则的缺省写的）、产品名称只有一片镀膜而那一片
+    朝中空层的面能算出来（`sheet_facts.lowe_face`）、与行里写的不一样，就换成算出来的那一面并说一句。几种产品算出来
+    不一样、写的是「每个单片的外视第2面」（多层 Low-E）、原件写了第几面的，一个字不动。"""
+    text = str(requirements or "")
+    if not text or "膜面" not in text or _FACE_WORD_RE.search(str(source_text or "")):
+        return text
+    from bll.formats.sheet_facts import lowe_face
+
+    faces = {lowe_face(str(it.get("product_config") or "")) for it in items if it.get("product_config")}
+    if len(faces) != 1 or None in faces:
+        return text
+    want = faces.pop()
+    if want not in _CN_FACE:
+        return text
+    lines = text.split("\n")
+    for k, line in enumerate(lines):
+        if "膜面" not in line or "室外" not in line or "单片" in line or "每片" in line:
+            continue
+        tail = line.split("膜面", 1)[1]
+        found = _FACE_WORD_RE.findall(tail)
+        if len(found) != 1:
+            return text
+        raw = found[0]
+        have = int(raw) if raw.isdigit() else next((n for n, c in _CN_FACE.items() if c == raw), 0)
+        if have == want:
+            return text
+        new_tail = _FACE_WORD_RE.sub(f"第{_CN_FACE[want]}面", tail, count=1)
+        lines[k] = line.split("膜面", 1)[0] + "膜面" + new_tail
+        out.flags.append(f"膜面写成在室外看第{_CN_FACE[want]}面：原件没写，镀膜那一片朝中空层的是这一面")
+        return "\n".join(lines)
+    return text
 
 
 def _orient_items(out: FormResult, items: list[dict], requirements: str) -> None:

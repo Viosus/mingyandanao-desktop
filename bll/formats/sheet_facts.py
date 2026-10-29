@@ -420,8 +420,24 @@ def _norm_config(text: str) -> str:
     return _ud.normalize("NFKC", str(text or "")).upper().replace("＋", "+").replace("／", "/")
 
 
+#: CAD 图纸上一片玻璃前面的钢化代号（2026-10-28 比对组组9 图纸「HS8+1.9pvb+HS8高透（Low-E双银）+16A+TP15mm厚中空夹层超白玻璃」）：
+#: HS = 半钢化（heat strengthened），TP / FT = 钢化（tempered / fully tempered）。只认紧跟着厚度数字的
+_TEMPER_CODE_RE = _re.compile(r"(?<![A-Z])(HS|TP|FT)(?=\s*\d)")
+#: 整个配置末尾「厚中空夹层超白玻璃」这类：说的是整块玻璃的品种（中空、夹层）与每一片的颜色，不是最后那一片的工艺
+_ALL_SUFFIX_RE = _re.compile(r"厚?(?:中空|夹层|夹胶){1,3}(超白|白玻)?(?:玻璃)?$")
+
+
+#: 一片玻璃以钢化代号开头（「HS8」「TP15mm厚」「FT 6」）：(前导空白, 代号, 厚度, 单位, 后面那一截)
+_TEMPER_CODE_HEAD_RE = _re.compile(r"^(\s*)(HS|TP|FT|hs|tp|ft)\s*(\d+(?:\.\d+)?)\s*(mm|MM|㎜|毫米)?\s*厚?(.*)$")
+_TEMPER_CODE_NAME = {"半钢化": "HS 是半钢化", "钢化": "TP / FT 是钢化"}
+_FILM_CASE_RE = _re.compile(r"pvb|sgp|eva", _re.I)
+
+
 def _temper(layer: str) -> str:
     if "钢" not in layer:
+        m = _TEMPER_CODE_RE.search(_norm_config(layer))
+        if m:
+            return "半钢" if m.group(1) == "HS" else "钢化"
         return ""
     return "半钢" if "半" in layer else "钢化"
 
@@ -596,6 +612,8 @@ def _config_safe(src: str, dst: str, context: str, *, curved: bool = False, orig
     # 补的，不算原件上的字——认字看调用方给的原文（`original`）
     s_said = _norm_config(original) if original else s
     for code in set(_FILM_CODE_RE.findall(s)):
+        if _TEMPER_CODE_RE.match(code):
+            continue                # 「TP15」是钢化代号加厚度，不是膜系号（2026-10-28 比对组组9）
         if code not in d and code in ctx:
             s = s.replace(code, "")
     if "无银" in ctx and "超级节能膜" in s:
@@ -606,6 +624,13 @@ def _config_safe(src: str, dst: str, context: str, *, curved: bool = False, orig
     m = _BOTH_COLOR_RE.search(s)
     if m:
         both_color = "超白" if m.group(1) == "超白" else "白玻"
+        s = s[:m.start()]
+    m = _ALL_SUFFIX_RE.search(s)
+    if m and _SEP_RE.search(s[:m.start()]):
+        # 「TP15mm厚中空夹层超白玻璃」：品种字样不算最后一片的工艺，颜色说的是每一片（同「双白玻」那一条）
+        if m.group(1):
+            both_color = both_color or m.group(1)
+        lam_words = lam_words or any(w in m.group(0) for w in ("夹层", "夹胶"))
         s = s[:m.start()]
     s, d = _LAMINATED_SUFFIX_RE.sub("", s), _LAMINATED_SUFFIX_RE.sub("", d)
     s_layers, d_layers = _SEP_RE.split(s), _SEP_RE.split(d)
@@ -665,7 +690,7 @@ def _config_safe(src: str, dst: str, context: str, *, curved: bool = False, orig
             return "改了弯、均质、间隔条这类工艺"
         if any(mark in a for mark in _LOWE_MARKS) != any(mark in b for mark in _LOWE_MARKS):
             return "改了镀膜"
-    s_letters = set(_LETTERS_RE.findall(s.replace("MM", " ")))
+    s_letters = set(_LETTERS_RE.findall(_TEMPER_CODE_RE.sub(" ", s).replace("MM", " ")))
     d_letters = set(_LETTERS_RE.findall(d.replace("MM", " ")))
     if _C_SUPER_RE.search(s):
         s_letters.discard("C")
@@ -887,6 +912,45 @@ def orient_by_faces(config: str, faces) -> tuple[str, bool]:
     return joined, True
 
 
+#: 中空层（「16A」「12Ar」，前面没有别的字）
+_GAP_LAYER_RE = _re.compile(r"^\s*\d+(?:\.\d+)?\s*(?:Ar|AR|ar|A)(?![A-Za-z])")
+
+
+def lowe_face(config: str) -> int | None:
+    """产品名称里只有一片镀膜（Low-E）时，膜朝中空层的那一面从室外数是第几面（每片玻璃两个面，产品名称从室外往室内写）。
+    算不出（没有镀膜、几片都镀膜、镀膜那一片两边都是 / 都不是中空层、认不出哪几层是玻璃）回 None。
+
+    2026-10-28 比对组组9：「8超白+1.9PVB+8超白双银Low-E+16A+15超白」，Low-E 在夹胶的里片、朝着中空层，员工合同写
+    「膜面在室外看第四面」；规则里的缺省「单层 Low-E 在室外看第二面」只对镀膜在最外那一片的成立
+    （双银膜是软膜，只能朝中空层，夹进胶片里那一面不行）。"""
+    parts = [_norm_config(p).strip() for p in _split_top(layer_text(str(config or "")))]
+    if len(parts) < 3:
+        return None
+    kinds = []
+    for part in parts:
+        if _GAP_LAYER_RE.match(part):
+            kinds.append("gap")
+        elif _is_film(part):
+            kinds.append("film")
+        elif _NUM_RE.search(part):
+            kinds.append("pane")
+        else:
+            return None
+    panes = [i for i, k in enumerate(kinds) if k == "pane"]
+    coated = [i for i in panes if _COATING_TOKEN_RE.search(parts[i])]
+    if len(coated) != 1:
+        return None
+    i = coated[0]
+    k = panes.index(i) + 1
+    inner = i + 1 < len(kinds) and kinds[i + 1] == "gap"
+    outer = i > 0 and kinds[i - 1] == "gap"
+    if inner and not outer:
+        return 2 * k
+    if outer and not inner:
+        return 2 * k - 1
+    return None
+
+
 def category_temper(config: str) -> str:
     """配置末尾品种字样前面的钢化程度（「…+12钢化夹胶中空」回「钢化」）；没有回空串。"""
     m = _CATEGORY_TAIL_RE.search(layer_text(str(config or "")))
@@ -945,6 +1009,26 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
         text = text[:_CATEGORY_TAIL_RE.search(text).start(2)].rstrip()
         pane_temper = pane_temper or cat
     parts, seps = _split_top(text), _seps_top(text)
+    # CAD 图纸上的钢化代号（「HS8」「TP15mm厚」，2026-10-28 比对组组9）：HS = 半钢化、TP / FT = 钢化，代号拿掉、
+    # 厚度照常补 mm、钢化程度写在这一片末尾；最后一片后面的「中空夹层超白玻璃」是整块玻璃的品种与颜色（同「（全超白）」）
+    code_temper: dict[int, str] = {}
+    if len(parts) > 1:
+        for i, p in enumerate(parts):
+            cm = _TEMPER_CODE_HEAD_RE.match(p)
+            if cm:
+                code_temper[i] = "半钢化" if cm.group(2).upper() == "HS" else "钢化"
+                parts[i] = cm.group(1) + cm.group(3) + (cm.group(4) or "") + cm.group(5)
+        if code_temper:
+            last = parts[-1]
+            sm = _ALL_SUFFIX_RE.search(last)
+            if sm and sm.start() > 0 and _GLASS_HEAD_RE.match(last):
+                if sm.group(1):
+                    all_color = all_color or sm.group(1)
+                parts[-1] = last[:sm.start()].rstrip()
+            notes.append("图纸上的钢化代号照写成钢化程度：" + "、".join(
+                f"{_TEMPER_CODE_NAME.get(t, t)}" for t in dict.fromkeys(code_temper.values())))
+    # 胶片写成小写的（图纸上「1.9pvb」，2026-10-28 比对组组9）：字母写大写，认成胶片（原先认不出、整串不动）
+    parts = [_FILM_CASE_RE.sub(lambda fm: fm.group(0).upper(), p) if _is_film(_norm_config(p)) else p for p in parts]
     kinds = []
     for p in parts:
         if _OTHER_SEP_RE.search(p):
@@ -983,6 +1067,9 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
         layer = f"{lead}{num}mm{color}{rest}"
         if layer.endswith("钢") and layer.count("钢") == 1:
             layer += "化"
+        if i in code_temper and "钢" not in layer:
+            at = layer.find("均质")
+            layer = layer[:at] + code_temper[i] + layer[at:] if at >= 0 else layer + code_temper[i]
         if pane_temper and "钢" not in layer:
             at = layer.find("均质")
             layer = layer[:at] + pane_temper + layer[at:] if at >= 0 else layer + pane_temper
@@ -1091,7 +1178,9 @@ def apply_config_names(rows: list[dict], answer, *, cfg: dict | None = None,
     def vet(src: str, dst: str, base: str, curved: bool) -> str:
         """模型没写本厂缺省（由程序补）：跟不带缺省的那一份比；写了：跟带缺省的那一份比。"""
         bare = canonical_config(src, context)[0]
-        why = _config_safe(bare, dst, context, curved=curved, original=src)
+        # 本厂缺省的胶片颜色（「(透明)」）模型自己写了，括号那道闸不拦——程序写不出全称的原件（「HS8+1.9pvb+…」，
+        # 2026-10-28 比对组组9）`bare` 与 `base` 一样、下面那一次比不到，所以这一次就带上
+        why = _config_safe(bare, dst, context + said_by_default, curved=curved, original=src)
         if why and bare != base and not _config_safe(base, dst, context + said_by_default,
                                                      curved=curved, original=src):
             return ""

@@ -174,7 +174,8 @@ def _clip_text(text: str, cfg: dict) -> tuple[str, bool]:
 
 
 def read_content(path: str | Path, *, known: Sniff | None = None,
-                 allow_direct: bool = True, automatic: bool = False) -> Content:
+                 allow_direct: bool = True, automatic: bool = False,
+                 drawing_dims: bool = False, should_stop=None) -> Content:
     """读一份文件。永不抛；读不出在 note 里说清。
 
     `known`：调用方（格式页）已经判过档就传进来，省一次判档。
@@ -185,6 +186,9 @@ def read_content(path: str | Path, *, known: Sniff | None = None,
     `automatic=True`：这是「自动」那条路（收件箱读订单文件夹，2026-10-04 用户拍板设上限）——
     要解析的 DXF（DWG 就是转出来的那份）超过 `check_rules.yaml` 的 `auto_read.max_dxf_mb`（缺省 80）
     不解析，说一句。PDF 这里本来就只抽前 `pdf.max_text_pages` 页（缺省 60），不另设。人自己点的转换不传。
+    `drawing_dims=True`：矢量图纸 PDF 上线条描出来的尺寸数字交给视觉模型认（`bll/dwg/pdf_figures`，2026-10-28
+    比对组组9）——要花一次模型，只有整理页转换与明言AI 读文件传；不传时轮廓、异形、编号块数照样由程序读（零模型），
+    高宽只在标注本来就是文字时才有。`should_stop`：认数字那一步能停。
     """
     p = Path(str(path))
     got = known if known is not None and known.path == str(p) else sniff(p)
@@ -206,6 +210,8 @@ def read_content(path: str | Path, *, known: Sniff | None = None,
             _read_rtf(p, out, cfg)
         elif got.kind.startswith("pdf_"):
             _read_pdf(p, out, cfg, got, allow_direct=allow_direct)
+            if got.kind == "pdf_vector":
+                _read_pdf_figures(p, out, cfg, drawing_dims=drawing_dims, should_stop=should_stop)
         elif got.kind == "image":
             _read_image(p, out, cfg)
         elif got.kind == "drawing":
@@ -239,7 +245,7 @@ def notes_content(notes) -> Content:
 
 
 def read_contents(paths, *, known: Sniff | None = None, automatic: bool = False,
-                  notes: str | None = None) -> Content:
+                  notes: str | None = None, drawing_dims: bool = False, should_stop=None) -> Content:
     """几份文件读成**一份**内容（2026-09-18 用户「那就改成接受多份转」）。
 
     合并的口径，四条：
@@ -263,7 +269,8 @@ def read_contents(paths, *, known: Sniff | None = None, automatic: bool = False,
     if not items:
         return extra if extra is not None else Content(note="一份文件都没有。")
     if len(items) == 1 and extra is None:
-        return read_content(items[0], known=known, automatic=automatic)
+        return read_content(items[0], known=known, automatic=automatic, drawing_dims=drawing_dims,
+                            should_stop=should_stop)
 
     total = len(items) + (1 if extra is not None else 0)
     cfg = _cfg()
@@ -272,7 +279,8 @@ def read_contents(paths, *, known: Sniff | None = None, automatic: bool = False,
         # 一份文件 + 临时信息：先按单份那条读（**许直发**）。直发了就走 `_direct_with_notes`；
         # 没直发的读法与 `allow_direct=False` 逐字相同（直发只在整份没有文字层时才走），
         # 所以下面那个循环直接用这一份，不再读第二遍
-        first = read_content(items[0], known=known, automatic=automatic)
+        first = read_content(items[0], known=known, automatic=automatic, drawing_dims=drawing_dims,
+                             should_stop=should_stop)
         if first.ok and first.raw_pdf is not None:
             return _direct_with_notes(first, extra, items[0], cfg)
     out = Content(path=str(items[0]), kind="multi", fmt="multi")
@@ -284,7 +292,8 @@ def read_contents(paths, *, known: Sniff | None = None, automatic: bool = False,
     bad: list[str] = []
     for i, p in enumerate(items, start=1):
         got = first if first is not None else read_content(p, allow_direct=False,
-                                                           automatic=automatic)
+                                                           automatic=automatic, drawing_dims=drawing_dims,
+                                                           should_stop=should_stop)
         head = f"【第 {i} 份 / 共 {total} 份：{p.name}】"
         if not got.ok:
             bad.append(p.name)
@@ -829,6 +838,31 @@ def _read_pdf(p: Path, out: Content, cfg: dict, got: Sniff, *,
                   if text_pages else "扫描页渲染成图")
     if got.kind == "pdf_vector":
         out.flags.append("这份被判成矢量图纸，下面的文字是图上散着的标注，本来就不是一张表")
+
+
+def _read_pdf_figures(p: Path, out: Content, cfg: dict, *, drawing_dims: bool, should_stop=None) -> None:
+    """矢量图纸 PDF：程序按轮廓与尺寸标注读出每一片（`bll/dwg/pdf_figures`），清单摆在正文**前面**（同 DWG 那条：
+    文字超长被截的是尾巴，而填合同最要紧的正是这几行），交给填表那一步按编号并进逐片行（`Content.features`）。
+    一片都没读出来就什么都不加。"""
+    from bll.dwg.pdf_figures import read_pdf_figures
+    from bll.parsers.registry import _pdf_page_one_is_a_document  # noqa: PLC2701 - 同仓，判据只此一份
+
+    if _pdf_page_one_is_a_document(p):
+        return          # 画满表格线的生产任务单 / 合同，不是图纸（同导入那边 `legacy_kind` 的改判）
+    try:
+        fx = read_pdf_figures(p, read_dims=drawing_dims, should_stop=should_stop)
+    except Exception as exc:  # noqa: BLE001 - 细节进日志；读不出就照原来那份文字层走
+        print(f"[content] 读 {p.name} 的轮廓出错: {exc!r}", file=sys.stderr, flush=True)
+        return
+    if not fx.figures:
+        return
+    out.features = fx
+    digest = "\n".join(fx.digest_lines())
+    out.text, clipped = _clip_text(digest + ("\n\n" + out.text if out.text else ""), cfg)
+    out.truncated = out.truncated or clipped
+    out.ok = True
+    if fx.note:
+        out.note = (out.note + "；" if out.note else "") + fx.note
 
 
 def _watermark_only_pages(p: Path, pages: list[tuple[int, str]], cfg: dict,

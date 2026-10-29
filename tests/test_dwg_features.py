@@ -100,9 +100,9 @@ def test_the_digest_lines_say_what_was_counted_and_how():
     fx = features.read_features(_door_doc())
     lines = fx.digest_lines()
     assert lines[0].startswith(features.FEATURES_TITLE) and "未经核对" in lines[0]
-    assert "py-7A | 图4 | 1 | 1230 | 3430 | 3 | Ø12 | 2 | 开孔直径12mm | -" in lines
-    assert "py-2 | 图1 | 2 | 1300 | 3815 | 4 | Ø20 | 0 | 开孔直径20mm | -" in lines
-    assert "py-8A | - | 1 | 840 | 3553 | 0 | - | 0 | - | 高按标注 3553（轮廓量出来 3590）" in lines
+    assert "py-7A | 图4 | 1 | 1230 | 3430 | 矩形 | 3 | Ø12 | 2 | 开孔直径12mm | -" in lines
+    assert "py-2 | 图1 | 2 | 1300 | 3815 | 矩形 | 4 | Ø20 | 0 | 开孔直径20mm | -" in lines
+    assert "py-8A | - | 1 | 840 | 3553 | 矩形 | 0 | - | 0 | - | 高按标注 3553（轮廓量出来 3590）" in lines
     total = [l for l in lines if l.startswith("合计：")][0]
     assert total.startswith("合计：孔 11 个、门夹 2 个") and "按 1 片算" not in total
     assert lines[-1] == "要注意：1 个像玻璃大小的轮廓闭合不上（折断线或没画完），没数"

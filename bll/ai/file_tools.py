@@ -342,7 +342,7 @@ def read_file(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
     start_row = _clamp0(args.get("start_row"))
     table_want = str(args.get("table") or "").strip()
 
-    content = read_content(path)
+    content = read_content(path, drawing_dims=True)
     out: dict = {"文件": got.names[0], "这份是": content.zh}
     if got.notes:
         out["取件说明"] = "；".join(got.notes)

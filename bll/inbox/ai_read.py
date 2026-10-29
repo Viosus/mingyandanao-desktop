@@ -94,11 +94,15 @@ NOT_READ_TOO_BIG = "文件有 {size}，超过读文件的上限 {cap}"
 #: 玻璃清单改由程序读。照老读法读过、交过「产品明细」「尺寸」的近几天的文件，与图纸，再读一遍（`stale`）
 #: 4 = 2026-10-21 清单照《下单信息表（新）》改了：交货日期、原片要求、价格、彩釉、夹层、中空、铝条颜色 / 做法、粘附框、装U槽
 #: 是新问的——老记录里没有它们，近几天读成了的文件都再读一遍
-READER_REV = 4
-#: 2 那一版的改动只涉及 PDF 与图片（摆正）；3 那一版只涉及交过产品明细 / 尺寸的、与图纸；4 那一版涉及每一份读成了的
+#: 5 = 2026-10-28 图纸：矢量图纸 PDF 上描出来的尺寸数字也认（原先只有编号与形状）、程序清单按表头的名字认列
+#: （PDF 那张与数孔与门夹那张原先一行都读不出）、程序判出的异形与孔 / 门夹交成「是否异形」「钻铣」——近几天读过的图纸再读一遍
+READER_REV = 5
+#: 2 那一版的改动只涉及 PDF 与图片（摆正）；3 那一版只涉及交过产品明细 / 尺寸的、与图纸；4 那一版涉及每一份读成了的；
+#: 5 那一版只涉及图纸
 _REV_ORIENT = 2
 _REV_PRODUCTS = 3
 _REV_CHECKLIST = 4
+_REV_DRAWINGS = 5
 #: 摆不摆正（`config/inbox.yaml` 的 `ai.auto_orient`，铁律 4）；数据盘那份没有这一格时照这个
 AUTO_ORIENT = True
 #: 一份 PDF 里最多几页扫描页逐页问视觉模型方向（`ai.orient_scan_pages`）；有文字层的页按字的方向判，不花钱
@@ -534,6 +538,8 @@ def stale(got: dict | None, f: dict, settings: dict | None, *, parsed: bool = Fa
             return STALE_REV                # 原先模型只交了第一种产品 / 第一行尺寸；图纸的清单原先由模型逐行抄
         if rev < _REV_CHECKLIST:
             return STALE_REV                # 2026-10-21 清单新问了几项（交货日期、原片要求、彩釉……），老记录里没有
+        if rev < _REV_DRAWINGS and not parsed and str(got.get("origin") or "") == ORIGIN_DRAWING:
+            return STALE_REV                # 2026-10-28 图纸上的尺寸、形状、孔与门夹原先没读全
         return ""
     if (rev < _REV_ORIENT and str(got.get("note") or "") == NOT_READ_DRAWING_NO_TEXT
             and read_drawings_on(settings)):
@@ -748,8 +754,10 @@ def _source_full(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, *,
             return "", False, "已停下来了", True, "", ""
         path = fixed.path
         told += [n for n in fixed.notes if n]
-    # 图纸走自动那条路的上限（`check_rules.yaml` 的 `auto_read.max_dxf_mb`）；别的文件 `automatic` 不起作用
-    got = content.read_content(path, known=known, automatic=True)
+    # 图纸走自动那条路的上限（`check_rules.yaml` 的 `auto_read.max_dxf_mb`）；别的文件 `automatic` 不起作用。
+    # 矢量图纸 PDF 上线条描出来的尺寸数字也认（`drawing_dims`，2026-10-28：同整理页，视觉模型只认数、程序按尺寸线长度核；
+    # 原先收件箱只拿到编号与形状，高宽一格都没有）。认过的按文件内容存在本机，同一份不再问
+    got = content.read_content(path, known=known, automatic=True, drawing_dims=vector_pdf, should_stop=should_stop)
     if got.fmt == "image" and got.images and vision:
         turned, note, stopped = auto_orient.upright_image(got.images[0], should_stop=should_stop)
         if stopped:
@@ -780,6 +788,11 @@ def _drawing_source(got, kind, vector_pdf: bool, *, should_stop=None) -> tuple[s
     **没有文字层的矢量图纸 PDF**（字被转成了线条的那种）：2026-10-11 那一版记成没读成、不交给视觉模型（「图纸上的字
     视觉模型认不准，白花钱」）；2026-10-14 用户「不能读就改成能读」——同扫描件交给模型认（整份直发让它自己认，
     或渲染成图交给视觉模型，`content._read_pdf` 已经备好了），读出来的**只算可推断**（`transcribed` + 图纸）。"""
+    fx = getattr(got, "features", None)
+    if vector_pdf and fx is not None and getattr(fx, "dims_unread", 0):
+        # 图上描出来的尺寸这一次没认成（视觉模型用不上、连不上、按了停止）：一时没成，不存——读后记录是公司共享的，
+        # 存下去这份图纸的高宽以后谁都不会再认（2026-10-28）
+        return "", False, f"图上的尺寸这一次没认出来：{fx.dims_why or '视觉模型用不上'}", True, ""
     if got.text.strip():
         return got.text, False, "", False, ORIGIN_DRAWING
     if vector_pdf:
@@ -803,45 +816,120 @@ def _drawing_source(got, kind, vector_pdf: bool, *, should_stop=None) -> tuple[s
     return "", False, why, transient, ""
 
 
-#: 图纸正文里程序整理的那张玻璃清单的表头（`bll/formats/drawing_sheets.digest_lines` 写的，前五格）。
-#: 只认它的前五格：后面几格（加工图号、小图、要注意的）将来加减不影响这里；`tests/test_inbox_products.py` 拿
-#: `digest_lines` 真写一遍再读回来，两边对不上当场红
-_DIGEST_HEAD = ("玻璃编号", "数量", "宽", "高", "玻璃配置")
+#: 图纸正文里程序整理的那几张清单（2026-10-28 改成按表头的名字认列）：
+#: - DWG / DXF 按块属性 / 轮廓整理的玻璃清单（`drawing_sheets.digest_lines`）「玻璃编号 | 数量 | 宽 | 高 | 玻璃配置 | …」；
+#: - DWG / DXF 按 LINE / ARC 轮廓数的孔与门夹（`features.FeatureIndex.digest_lines`）「玻璃编号 | 图号 | 数量 | 宽 | 高 | 形状 | 孔… | 门夹…」；
+#: - 矢量图纸 PDF 上读出的每一片（`pdf_figures`，同一个 `digest_lines` 的 `_outline_lines`）「玻璃编号 | 数量 | **高 | 宽** | 形状 | 要注意的」。
+#: 原先只认第一种的前五格逐字相同，后两种（PDF 的高宽还反着排）一行都读不出、整份交给模型重抄。
+#: 第一格必须是「玻璃编号」、表头里得有「宽」「高」；别的列按名字找，没有的就不读。
+#: `tests/test_inbox_levels_products.py` 拿三种 `digest_lines` 真写一遍再读回来，两边对不上当场红
+_DIGEST_FIRST = "玻璃编号"
+_DIGEST_COLS = {"qty": "数量", "w": "宽", "h": "高", "cfg": "玻璃配置", "shape": "形状",
+                "holes": "孔（个/片）", "clamps": "门夹（个/片）", "flags": "要注意的"}
+#: 清单那一段到哪儿为止：空行、下一段标题、「（还有 N 片没列）」、合计、要注意
+_DIGEST_END = ("【", "（还有", "合计：", "要注意：")
+#: 块属性 / 多段线那条读出的异形写在「要注意的」里（`pieces`：「轮廓不是正放的矩形（异形），给的是外接矩形的宽高」）
+_ODD_FLAG = "（异形）"
+SHAPE_KEY = "shape"
+CNC_KEY = "cnc"
+#: 程序判出「是」时交的值（与随程序发的清单的选项同字；人改了选项名的，`gate` 那套同义词照常认）
+_YES_DRAWING = "是（附图纸）"
+
+
+def _digest_tables(lines: list[str]):
+    """逐张清单交 (列名 → 下标, [这张表的数据行])。"""
+    i = 0
+    while i < len(lines):
+        cells = [c.strip() for c in lines[i].split("|")]
+        if cells and cells[0] == _DIGEST_FIRST and "宽" in cells and "高" in cells:
+            cols = {k: cells.index(name) for k, name in _DIGEST_COLS.items() if name in cells}
+            rows = []
+            j = i + 1
+            while j < len(lines):
+                line = lines[j]
+                if not line.strip() or line.lstrip().startswith(_DIGEST_END):
+                    break
+                if len([c for c in line.split("|")]) < len(cells) - 1:
+                    break
+                rows.append(line)
+                j += 1
+            yield cols, rows
+            i = j
+        i += 1
+
+
+def _int_cell(text: str) -> int:
+    try:
+        return int(float(text))
+    except (TypeError, ValueError):
+        return 0
 
 
 def drawing_items(text: str) -> list[dict]:
-    """图纸正文里**程序整理好的**那张玻璃清单 → 读后记录里的「尺寸」几条（带 `program`，2026-10-14）。
+    """图纸正文里**程序整理好的**那几张清单 → 读后记录里的「尺寸」几条（带 `program`，2026-10-14），
+    外加程序判出来的「是否异形」「钻铣 / 加工中心」（2026-10-28）。
 
-    那一段是 `open_drawing_full` 按块属性 / 轮廓读出来的（编号、数量、宽、高、配置），原先整段交给模型、模型再逐行抄回来
+    那几段是程序按块属性 / 轮廓读出来的（编号、数量、宽、高、配置、形状、孔、门夹），原先整段交给模型、模型再逐行抄回来
     （claude-d4 2026-10-14 真跑：flash 把 72 行抄成 72 条「尺寸」，40 秒、几千 token）——数是程序读的，抄一遍只会多出抄错的机会。
-    现在程序照那一段直接读，模型不再问这两项（`read_one`）。「-」= 没有；只有编号没有宽高的（没找到轮廓）照样一行。
+    现在程序照那几段直接读，模型不再问这几项（`read_one`）。「-」= 没有；只有编号没有宽高的（没找到轮廓）照样一行。
+    同一个编号在几张清单里都有的只算一行：先出现的那张为准，它缺的宽高、配置拿后面那张补（前面那张里这个编号只有一行时）；
+    **同一张清单里**同一个编号写了几行（几种尺寸，组3「FX-40:439*3334…」下面接「926*3332…」）照留几行。没写编号的行不要（多半是框、节点）。
+    **异形**：有编号的那几片里有一片判成异形（「形状」那一格、或「要注意的」里写着「（异形）」），交一条「是否异形：是（附图纸）」；
+    一片都不是异形不交「否」（图上画的未必是这一单的全部玻璃）。**钻铣**：数过孔与门夹的那张清单里有一片孔或门夹不是 0，
+    交一条「钻铣 / 加工中心：是（附图纸）」。
     读出来的照旧只算可推断、要对着图纸核（2026-09-14 口径：CAD 里读出的数恒 needs_review）。"""
+    from bll.dwg.features import norm_no
+
     lines = str(text or "").splitlines()
-    out: list[dict] = []
-    head = None
-    for i, line in enumerate(lines):
-        cells = [c.strip() for c in line.split("|")]
-        if tuple(cells[:len(_DIGEST_HEAD)]) == _DIGEST_HEAD:
-            head = i
-            break
-    if head is None:
-        return out
-    for line in lines[head + 1:]:
-        if not line.strip() or line.lstrip().startswith(("【", "（还有")):
-            break
-        cells = [c.strip() for c in line.split("|")]
-        if len(cells) < len(_DIGEST_HEAD):
-            break
-        no, qty, w, h, cfg = (("" if c == "-" else c) for c in cells[:len(_DIGEST_HEAD)])
-        if not no:
-            continue
-        item = {"key": "sizes", "value": f"{w}×{h}" if w and h else "", "quote": line.strip()[:120],
-                "no": no, "program": True}
-        if qty:
-            item["qty"] = qty
-        if cfg:
-            item["name"] = cfg
-        out.append(item)
+    rows: dict = {}             # 编号 → 先出现的那张清单里这个编号的几行
+    owner: dict = {}            # 编号 → 先出现在第几张清单
+    out: list = []
+    odd_line = ""
+    cnc_line = ""
+    for t, (cols, body) in enumerate(_digest_tables(lines)):
+        for line in body:
+            cells = [c.strip() for c in line.split("|")]
+
+            def cell(key: str) -> str:
+                k = cols.get(key)
+                if k is None or k >= len(cells):
+                    return ""
+                return "" if cells[k] == "-" else cells[k]
+
+            no = cells[0] if cells and cells[0] != "-" else ""
+            if not no:
+                continue
+            w, h, qty, cfg = cell("w"), cell("h"), cell("qty"), cell("cfg")
+            odd = cell("shape") == "异形" or _ODD_FLAG in cell("flags")
+            if odd and not odd_line:
+                odd_line = line.strip()[:120]
+            if (_int_cell(cell("holes")) or _int_cell(cell("clamps"))) and not cnc_line:
+                cnc_line = line.strip()[:120]
+            key = norm_no(no)
+            if key in owner and owner[key] != t:
+                # 别的清单里已经有这个编号：只拿来补它缺的（那张里这个编号只有一行时）
+                if len(rows[key]) == 1:
+                    item = rows[key][0]
+                    if not item["value"] and w and h:
+                        item["value"] = f"{w}×{h}"
+                    if cfg and not item.get("name"):
+                        item["name"] = cfg
+                    if qty and not item.get("qty"):
+                        item["qty"] = qty
+                continue
+            owner[key] = t
+            item = {"key": "sizes", "value": f"{w}×{h}" if w and h else "", "quote": line.strip()[:120],
+                    "no": no, "program": True}
+            if qty:
+                item["qty"] = qty
+            if cfg:
+                item["name"] = cfg
+            rows.setdefault(key, []).append(item)
+            out.append(item)
+    if out and odd_line:
+        out.append({"key": SHAPE_KEY, "value": _YES_DRAWING, "quote": odd_line, "program": True})
+    if out and cnc_line:
+        out.append({"key": CNC_KEY, "value": _YES_DRAWING, "quote": cnc_line, "program": True})
     return out
 
 
@@ -968,13 +1056,20 @@ def read_one(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, specs:
     # （它只会把清单逐行抄回来，见 `drawing_items`）；别的项照旧交给模型
     skip_keys: tuple = ()
     if origin == ORIGIN_DRAWING and not transcribed:
-        from bll.inbox.products import PRODUCT_KEYS
+        from bll.inbox.products import PRODUCT_KEY, PRODUCT_KEYS, SIZES_KEY
 
-        prog = drawing_items(text)
+        active = {s.key for s in specs}
+        # 「是否异形」「钻铣」被停用了的（2026-10-14 收件检查项）程序判出来也不交
+        prog = [it for it in drawing_items(text) if it["key"] in PRODUCT_KEYS or it["key"] in active]
         if prog:
             kept.extend(prog)
-            skip_keys = PRODUCT_KEYS
-            specs = [s for s in specs if s.key not in PRODUCT_KEYS]
+            # 程序读了哪几项就不问模型哪几项（2026-10-28）：清单里没有配置那一列（矢量图纸 PDF 那张只有编号、块数、高宽、形状）时
+            # 「产品明细」照旧交给模型从图上的文字里读（原先两项一起不问，PDF 图纸的产品配置就没了）；
+            # 程序判出了异形 / 孔与门夹，那两项也不问
+            got = {it["key"] for it in prog}
+            skip = {SIZES_KEY} | ({PRODUCT_KEY} if any(it.get("name") for it in prog) else set())
+            skip_keys = tuple(sorted(skip | (got - {SIZES_KEY})))
+            specs = [s for s in specs if s.key not in skip_keys]
             if not specs:
                 chunks = []
     for cut in chunks:

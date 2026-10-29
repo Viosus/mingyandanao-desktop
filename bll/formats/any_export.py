@@ -146,7 +146,7 @@ def export_text_file(src: str | Path, *, conn: sqlite3.Connection | None = None,
                      progress: Callable[[str], None] | None = None,
                      should_stop=None, **_ignored) -> tuple[str, str]:
     """提取全部文字 → .txt（utf-8-sig，记事本直接打开不乱码）。返回 (路径, 中文说明)。"""
-    content = read_contents(_paths_of(src))
+    content = read_contents(_paths_of(src), drawing_dims=True, should_stop=should_stop)
     if progress is not None:
         progress("已读出文件内容：" + (content.note or ""))
     text = extract_text(content, cfg=cfg, should_stop=should_stop)
@@ -290,7 +290,7 @@ def plan_doc_with_layout(src: str | Path, *, layout_key: str,
     from bll.formats.ai_form import fill_doc_form
 
     plan = DocPlan(layout_key=layout_key, title=_LAYOUT_ZH.get(layout_key, layout_key))
-    content = read_contents(_paths_of(src), notes=notes)
+    content = read_contents(_paths_of(src), notes=notes, drawing_dims=True, should_stop=should_stop)
     if progress is not None:
         progress(f"已读出文件内容：{content.note or ''}")
     form = fill_doc_form(content, layout_key, cfg=cfg, should_stop=should_stop,
@@ -448,7 +448,7 @@ def _plan_custom(src: str | Path, template: str | Path | None, *, cfg: dict | No
         plan.note = blank.why
         return plan
     plan.title = f"其他（按「{blank.name}」）"
-    content = read_contents(_paths_of(src), notes=notes)
+    content = read_contents(_paths_of(src), notes=notes, drawing_dims=True, should_stop=should_stop)
     if progress is not None:
         progress(f"已读出文件内容：{content.note or ''}")
     got = fill_blank_form(content, blank, cfg=cfg, should_stop=should_stop, order_no=order_no)
@@ -649,7 +649,7 @@ def export_content_as(src: str | Path, *, fmt: str = "xlsx",
     # 文件名那一截只在有临时信息时另给（老行为是从「来源」那句里取，不动它）
     stem = _src_stem(src, notes) if _has_notes(notes) else ""
     if not layout_key:
-        content = read_contents(_paths_of(src), notes=notes)
+        content = read_contents(_paths_of(src), notes=notes, drawing_dims=True, should_stop=should_stop)
         if progress is not None:
             progress(f"已读出文件内容：{content.note or ''}")
         doc = to_document(content, cfg=cfg, should_stop=should_stop)
@@ -679,7 +679,7 @@ def _organize(src, cfg, layout_key: str, progress, should_stop=None,
 
     返回 (content, table, 出错时的中文说明)。`notes` = 整理页那段临时信息（2026-10-05）。
     """
-    content = read_contents(_paths_of(src), notes=notes)
+    content = read_contents(_paths_of(src), notes=notes, drawing_dims=True, should_stop=should_stop)
     layout = load_layout(layout_key) if layout_key else None
     if progress is not None:
         progress(f"已读出文件内容：{content.note or ''}")

@@ -473,6 +473,12 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
         lo, hi = float(cfg["min_outline"]), float(cfg["max_outline"])
         outlines = [(pts, bb) for pts, bb in outlines
                     if lo <= (bb[2] - bb[0]) <= hi and lo <= (bb[3] - bb[1]) <= hi]
+        # 同一片画成里外两道线的只留外圈（2026-10-28 组4 北立面：原先编号归了里圈，B-XY-03 读成 1907，员工写 1955；
+        # 判据与 `features` 同一份）
+        from bll.dwg.features import double_inners, load_params as feature_params
+
+        inners = double_inners([bb for _pts, bb in outlines], float(feature_params()["double_outline_mm"]))
+        outlines = [o for k, o in enumerate(outlines) if k not in inners]
 
         texts: list[tuple[str, float, float, float]] = []      # (文字, x, y, 字高)
         for e in space.query("TEXT MTEXT"):
