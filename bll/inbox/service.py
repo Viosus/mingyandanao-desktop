@@ -681,7 +681,9 @@ def fingerprints(conn: sqlite3.Connection, order_ids, *, extra: str = "") -> tup
 #: 只摆这一单现在的产品，存着的判断里没判出来的那几种由后台补判（`capability_ai.unsettled_names`）——卡片上的结论会变。
 #: 11 = 2026-10-24 订单状态按阶段重做（`bll/inbox/status_sync`）：每次 evaluate 之后按结论标「信息收集中 / 信息补充中」、
 #: 把库里的旧码（draft / confirmed…）改写成新码——资料没变的单指纹不变就永远轮不到，加一让列着的单升级那天整批重算一遍。
-LOGIC_VERSION = 12
+#: 13 = 2026-10-28 图纸再读一遍（`ai_read.READER_REV` 5：矢量图纸 PDF 的尺寸、程序清单按表头认、异形与孔 / 门夹）——
+#: 资料没变的单指纹不变就轮不到再读，加一让列着的单升级那天整批重算一遍（近几天的图纸跟着再读）。
+LOGIC_VERSION = 13
 
 
 def knowledge_version(pages) -> str:

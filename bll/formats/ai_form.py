@@ -49,6 +49,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -1769,11 +1770,32 @@ def _apply_drawing_features(out: FormResult, obj, content, facts=None) -> None:
     said = re.sub(r"\s+", "", str(getattr(content, "text", "") or "")).casefold()
     by_drawing = any(w in said for w in words)
 
-    by_no: dict = {}
+    # 同一个编号下图上可能画着几片（2026-10-28 组3：标题「FX-40:439*3334*15mm=2件」下面紧接一行「926*3332*15mm=2件」）：
+    # 按这一行的高宽挑最近的那一片，行里没有高宽的取还没用过的第一片
+    by_no: dict = defaultdict(list)
     for f in figs:
         key = norm_no(f.glass_no) if f.glass_no else ""
-        if key and key not in by_no:
-            by_no[key] = f
+        if key:
+            by_no[key].append(f)
+    taken: set = set()
+
+    def pick(key: str, h, w):
+        group = by_no.get(key) or []
+        if not group:
+            return None
+        if h is not None and w is not None:
+            def off(f) -> float:
+                if not (f.width and f.height):
+                    return float("inf")
+                return abs(max(f.width, f.height) - max(h, w)) + abs(min(f.width, f.height) - min(h, w))
+            best = min(group, key=off)
+            if off(best) != float("inf"):
+                taken.add(id(best))
+                return best
+        best = next((f for f in group if id(f) not in taken), group[0])
+        taken.add(id(best))
+        return best
+
     items = [r for r in (obj.get("items") or []) if isinstance(r, dict)]
     seen: set = set()
     resized: list[str] = []
@@ -1784,16 +1806,17 @@ def _apply_drawing_features(out: FormResult, obj, content, facts=None) -> None:
     holes = clamps = 0
     qty_unknown = False
     # 有一片是异形，每一片都标上形状（员工合同「B-1；异形」「N-1；矩形」，2026-10-28 比对组组9）；一片异形都没有就都不标
-    # （电动门那单全是矩形带门夹，员工编号里没写「矩形」）
-    mark_shape = any(getattr(f, "shape", "") == "异形" for f in figs)
+    # （电动门那单全是矩形带门夹，员工编号里没写「矩形」）。**只看这一单对上了的那几片**：图上别的片（示例、别的单的）
+    # 是异形不算（2026-10-28 组8 那张副框粘接图上画着三片示例）
+    shaped: list = []
     for raw in items:
         no = _s(raw.get("glass_no"))
         key = norm_no(_NO_SPLIT_RE.split(no.split("/")[0].split("\n")[0])[0]) if no else ""
-        f = by_no.get(key)
+        h, w = _num(raw.get("height_mm")), _num(raw.get("width_mm"))
+        f = pick(key, h, w)
         if f is None:
             continue
         seen.add(key)
-        h, w = _num(raw.get("height_mm")), _num(raw.get("width_mm"))
         if f.width and f.height and (h is None or w is None):
             # 逐片行里没有高宽（尺寸只在图纸的标注里，2026-10-28 比对组组9）：照图纸填，高是图上竖的那一向。
             # 只缺一边的：缺的那一边取图上与已有那一边不同的那一个，别把同一个数填两遍
@@ -1842,17 +1865,22 @@ def _apply_drawing_features(out: FormResult, obj, content, facts=None) -> None:
                 raw["glass_no"] = "/".join(bits)
                 tagged += 1
         shape = getattr(f, "shape", "")
-        if mark_shape and shape:
+        if shape:
+            shaped.append((raw, shape))
+    if any(shape == "异形" for _raw, shape in shaped):
+        for raw, shape in shaped:
             first, nl, tail = _s(raw.get("glass_no")).partition("\n")
             if shape not in _NO_SPLIT_RE.split(first):
                 raw["glass_no"] = tidy_glass_no(first + "；" + shape + nl + tail)
     missing = []
+    counted_missing = False
     for f in figs:
         key = norm_no(f.glass_no) if f.glass_no else ""
         if key and key in seen:
             continue
         if f.glass_no:
             missing.append(f.glass_no)
+            counted_missing = counted_missing or bool(f.holes or f.clamps)
         q = f.qty if f.qty is not None else 1
         if f.qty is None and (f.holes or f.clamps):
             qty_unknown = True
@@ -1875,7 +1903,9 @@ def _apply_drawing_features(out: FormResult, obj, content, facts=None) -> None:
     if tagged:
         out.flags.append(f"{tagged} 行编号后面带上了图上数出来的孔、门夹与图号")
     if missing:
-        out.flags.append("图上有、逐片明细里没有的编号：" + "、".join(missing) + "（它们的孔与门夹也数进了合计）")
+        # 「孔与门夹也数进了合计」只在它们真有孔或门夹时说（2026-10-28 组4：图上两张加工图 JG-BL-001 / 002 一个孔都没数，原先也这么说）
+        out.flags.append("图上有、逐片明细里没有的编号：" + "、".join(missing)
+                         + ("（它们的孔与门夹也数进了合计）" if counted_missing else ""))
     if qty_unknown:
         out.flags.append("有的片数量没认出来，孔与门夹按 1 片算的")
     if not (holes or clamps):

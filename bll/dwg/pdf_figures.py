@@ -41,6 +41,7 @@ import json
 import math
 import re
 import sys
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -976,6 +977,119 @@ def _agrees(num: _Number, scale: float, params: dict) -> bool:
 
 # ---------------------------------------------------------------- 一页
 
+# ---------------------------------------------------------------- 标题式编号：「FX-39:2447*3334*15mm=1件」
+
+#: 一行写着编号、两边尺寸、厚度、块数的标题（2026-10-28 比对组组3 西安miumiu：每页左上角一行，编号不在轮廓里；
+#: 同一个标题下面紧接着的一行只写尺寸不写编号的，是同一个编号下的另一种尺寸）
+_SPEC_RE = re.compile(
+    r"^(?:(?P<no>[A-Za-z][A-Za-z0-9-]*)[:：])?(?P<a>\d+(?:\.\d+)?)[*×xX](?P<b>\d+(?:\.\d+)?)"
+    r"(?:[*×xX](?P<t>\d+(?:\.\d+)?)(?:mm|MM)?)?=(?P<q>\d+)[件块片樘]?$")
+#: 长宽比对得上的相对容差；两片之间比例对不上的相对容差
+_SPEC_RATIO_TOL = 0.01
+
+
+@dataclass
+class _Spec:
+    no: str
+    a: float
+    b: float
+    qty: int | None
+    box: tuple
+
+
+def _text_lines(texts: list) -> list:
+    """横着写的文字按行接起来（同一行、挨着的几个对象：「926*333」「2」「*15mm=2」）→ [(接起来的字, 外框)]，从上往下。"""
+    flat = [t for t in texts if min(t.angle % 180.0, 180.0 - t.angle % 180.0) <= 2.0 and t.text.strip()]
+    flat.sort(key=lambda t: -t.center[1])
+    rows: list = []
+    for t in flat:
+        h = max(1e-6, t.box[3] - t.box[1])
+        if rows and abs(rows[-1][0] - t.center[1]) <= 0.35 * max(h, rows[-1][1]):
+            rows[-1][2].append(t)
+        else:
+            rows.append([t.center[1], h, [t]])
+    lines: list = []
+    for _cy, _h, members in rows:
+        members.sort(key=lambda t: t.box[0])
+        cur = None
+        for t in members:
+            h = max(1e-6, t.box[3] - t.box[1])
+            if cur is not None and t.box[0] - cur["box"][2] <= 1.2 * h:
+                cur["text"] += t.text
+                cur["box"] = (cur["box"][0], min(cur["box"][1], t.box[1]), t.box[2], max(cur["box"][3], t.box[3]))
+                continue
+            cur = {"text": t.text, "box": t.box}
+            lines.append(cur)
+    return [(re.sub(r"\s+", "", unicodedata.normalize("NFKC", ln["text"])), ln["box"]) for ln in lines]
+
+
+def _specs(texts: list, label_re) -> list:
+    """一页上的标题式编号。只写尺寸的那一行接在它正上方那一行的编号下面（左边对齐、隔不到两行）。"""
+    out: list = []
+    for s, box in _text_lines(texts):
+        m = _SPEC_RE.match(s)
+        if not m:
+            continue
+        no = m.group("no") or ""
+        if no and not label_re.match(no):
+            continue
+        if not no:
+            above = out[-1] if out else None
+            h = box[3] - box[1]
+            if above is None or abs(above.box[0] - box[0]) > 2 * h or above.box[1] - box[3] > 2.5 * h:
+                continue
+            no = above.no
+        try:
+            a, b = float(m.group("a")), float(m.group("b"))
+        except (TypeError, ValueError):
+            continue
+        if a <= 0 or b <= 0:
+            continue
+        out.append(_Spec(no=no, a=a, b=b, qty=int(m.group("q")) if m.group("q") else None, box=box))
+    return out
+
+
+def _spec_figures(page: _Page, specs: list, faces: list, params: dict, flags: list) -> list:
+    """标题式编号 → 每一片：按长宽比找图上的那一圈（宽高照图上的横竖摆、形状照那一圈判），
+    几片之间的比例（毫米 / 点）也要对得上。找不到那一圈的不出（标题上的字照样交给模型读）。"""
+    page_min = min(page.size) if min(page.size) > 0 else 1.0
+    cands = [f for f in faces if min(f.box[2] - f.box[0], f.box[3] - f.box[1]) >= 0.03 * page_min]
+    used: set = set()
+    picks: list = []
+    for sp in specs:
+        best = None
+        for k, f in enumerate(cands):
+            if k in used:
+                continue
+            w, h = f.box[2] - f.box[0], f.box[3] - f.box[1]
+            for width, height in ((sp.a, sp.b), (sp.b, sp.a)):
+                err = abs((w / h) - (width / height)) / (width / height)
+                if err <= _SPEC_RATIO_TOL and (best is None or err < best[0]):
+                    best = (err, k, width, height, max(width, height) / max(w, h))
+        if best is not None:
+            used.add(best[1])
+            picks.append((sp, cands[best[1]], best[2], best[3], best[4]))
+    if not picks:
+        return []
+    scales = sorted(s for *_x, s in picks)
+    mid = scales[len(scales) // 2]
+    out = []
+    odd = 0
+    for sp, face, width, height, s in picks:
+        if abs(s - mid) > _SPEC_RATIO_TOL * mid:
+            odd += 1
+            continue
+        f = Figure(glass_no=sp.no, qty=sp.qty, space=f"第{page.no}页", width=width, height=height, counted=False)
+        f.shape = _shape(face, float(params["small_curve_frac"]))
+        f.bbox = face.box
+        f.flags.append("尺寸按标题上写的，横竖照图上的轮廓")
+        out.append(f)
+    if odd:
+        flags.append(f"第 {page.no} 页有 {odd} 个标题上的尺寸与图上轮廓的比例对不上，没认轮廓")
+    return out
+
+
+
 @dataclass
 class _Piece:
     no: str
@@ -1016,7 +1130,8 @@ def _qty_texts(texts: list, qty_re) -> list:
 
 
 def _read_page_figures(path: Path, page: _Page, params: dict, label_re, qty_re, *, read_dims: bool,
-                       reader, strong_reader, should_stop, sha: str, flags: list) -> list:
+                       reader, strong_reader, should_stop, sha: str, flags: list,
+                       unread: dict | None = None) -> list:
     g = _glyph_height(page)
     snap = float(params["snap_pt"])
     tick = _tick_length(page, g) if g else None
@@ -1034,6 +1149,11 @@ def _read_page_figures(path: Path, page: _Page, params: dict, label_re, qty_re, 
     # 编号、块数
     labels = [t for t in page.texts if label_re.match(t.text.replace(" ", ""))]
     if not labels:
+        specs = _specs(page.texts, label_re)
+        if specs:
+            # 标题式编号（编号与尺寸写成一行标题，不在轮廓里）：按长宽比认那一圈
+            faces = [f for f in _faces(geo, snap) if _area(f.poly) > 0 and f.area < 0.6 * page.size[0] * page.size[1]]
+            return _spec_figures(page, specs, faces, params, flags)
         return []
     qtys, used_text = _qty_texts(page.texts, qty_re)
 
@@ -1154,7 +1274,12 @@ def _read_page_figures(path: Path, page: _Page, params: dict, label_re, qty_re, 
         to_read = []
 
     if to_read and read_dims:
-        _read_numbers(path, page, to_read, gh, params, reader, should_stop, sha, flags)
+        why = _read_numbers(path, page, to_read, gh, params, reader, should_stop, sha, flags)
+        if why and unread is not None:
+            unread["n"] = unread.get("n", 0) + len(to_read)
+            unread["why"] = unread.get("why") or why
+    elif to_read and unread is not None:
+        unread["n"] = unread.get("n", 0) + len(to_read)
 
     # 比例与核对
     scale, agree = _scale_of([n for n in nums if n.value is not None and n.has_line], params)
@@ -1220,7 +1345,7 @@ def _read_page_figures(path: Path, page: _Page, params: dict, label_re, qty_re, 
 
     figures = []
     for p in pieces:
-        f = Figure(glass_no=p.no, qty=p.qty, space=f"第{page.no}页")
+        f = Figure(glass_no=p.no, qty=p.qty, space=f"第{page.no}页", counted=False)
         f.shape = p.shape
         if p.face is not None:
             f.bbox = p.face.box
@@ -1273,20 +1398,22 @@ def _apply_reading(n: _Number, text: str, *, flipped_crop: bool = False) -> None
 
 
 def _read_numbers(path: Path, page: _Page, nums: list, g: float, params: dict, reader, should_stop,
-                  sha: str, flags: list) -> None:
+                  sha: str, flags: list) -> str:
+    """认这一页的数字。认成了（哪怕有几块是「#」）回空串；整页一块都没认回来回原因。"""
     cached = _load_cache(sha, page.no, len(nums))
     if cached is None:
         crops = _crops_for(path, page, nums, g, params, flip=False)
         texts, why = reader(crops, should_stop, int(params["read_batch"]))
         if why and not texts:
             flags.append(f"第 {page.no} 页图上的尺寸没读出来：{why}")
-            return
+            return why
         if texts and len(texts) == len(nums):
             _save_cache(sha, page.no, len(nums), texts)
         cached = texts
     for i, n in enumerate(nums):
         if i in cached:
             _apply_reading(n, cached[i])
+    return ""
 
 
 def _reread(path: Path, page: _Page, nums: list, g: float, params: dict, reader, should_stop, *,
@@ -1330,10 +1457,13 @@ def read_pdf_figures(path, *, read_dims: bool = False, reader=None, strong_reade
         out.flags.append(why)
     if total > len(pages):
         out.flags.append(f"这份 PDF 共 {total} 页，只读了前 {len(pages)} 页")
+    asked = read_dims
+    unread: dict = {}
     if read_dims:
         unready = vision_ready()
         if unready and reader is None:
             read_dims = False
+            unread["why"] = unready
         if read_dims and reader is None:
             reader = vision_reader()
             from bll.formats.pdf_excel_scan import strong_model
@@ -1352,12 +1482,17 @@ def read_pdf_figures(path, *, read_dims: bool = False, reader=None, strong_reade
         try:
             figs = _read_page_figures(p, page, prm, label_re, qty_re, read_dims=read_dims, reader=reader,
                                       strong_reader=strong_reader, should_stop=should_stop, sha=sha,
-                                      flags=out.flags)
+                                      flags=out.flags, unread=unread)
         except Exception as exc:            # noqa: BLE001 - 一页读坏了别拖累别的页
             print(f"[pdf_figures] {p.name} 第 {page.no} 页读坏了: {exc!r}", file=sys.stderr, flush=True)
             out.flags.append(f"第 {page.no} 页的线条没读成")
             continue
         out.figures.extend(figs)
+    if should_stop is not None and should_stop() and read_dims:
+        unread["why"] = unread.get("why") or "已停下"
+        unread["n"] = max(1, unread.get("n", 0))
+    out.dims_unread = int(unread.get("n", 0)) if out.figures else 0
+    out.dims_why = (str(unread.get("why") or "") or ("没要认图上的尺寸" if not asked else "")) if out.dims_unread else ""
     if out.figures:
         odd = sum(1 for f in out.figures if f.shape == "异形")
         sized = sum(1 for f in out.figures if f.width and f.height)

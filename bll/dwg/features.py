@@ -19,7 +19,13 @@
   真图上外形标注的定义点常离轮廓 100～400mm），挂上的里不小于那条边 `dim_overall_frac` 的是外形标注（链式的 120 / 820
   不算）；它与轮廓量出来的对不上就**按标注**（人写明的尺寸；电动门 py-8A 轮廓画成 3590、标注 3553，员工合同写 3553）并说一句。
 
-**不读的、说在明处**：多段线（LWPOLYLINE）画的轮廓归 `pieces.py`（那边按块属性 / 闭合多段线读）；
+**2026-10-28 补的**（组4《北立面异形玻璃尺寸》，用户「排查dwg格式里面的异形玻璃读取」）：
+- 文字归**围着它的最里面那一圈**（按轮廓本身的多边形判）；套着带编号的玻璃 / 两圈以上 / 落了两个以上编号 / 被别的实线切开或画满了线的圈
+  不是一片玻璃（整面幕墙的外框原先先到先得拿走了 B-XY-01～11 的编号）；
+- 同一片画成里外两道线：只留外圈（`double_inners`，`pieces` 同用）；断开了的里圈不算「闭合不上」；
+- 还没认上的编号交给 `dwg_faces`：从编号出发沿着线走出那一圈（分格画的、多段线画的、线在丁字口不断开的都走得出），只给外形与形状、不数孔与门夹。
+
+**不读的、说在明处**：孔与门夹只在 LINE / ARC 的闭合环上数（多段线画的那几片走 `dwg_faces`，不数）；
 折断线画的「省略中段」轮廓闭合不上，这一片认不出；只有图没有编号的轮廓照列（编号空着）。
 真实样本只有电动门这一份（7 张图 32 个圆 16 条弧），别的绘图室的画法没验过——产出恒「未经核对」。
 """
@@ -33,7 +39,7 @@ from dataclasses import dataclass, field
 
 from bll.dwg.dxf_reader import strip_text_codes
 from bll.dwg.geom import anchor as _anchor
-from bll.dwg.geom import dwg_params, xy
+from bll.dwg.geom import dwg_params, point_in_polygon, xy
 from bll.numfmt import fmt_num
 
 log = logging.getLogger(__name__)
@@ -57,6 +63,11 @@ _DEFAULTS: dict = {
     "figure_pattern": r"^图\s*-?\s*(\d+)$",
     # 轮廓里没有编号时，到轮廓外多远去找一条编号文字（短边的比例）
     "label_reach_frac": 0.5,
+    # 同一片玻璃画成里外两道线（外圈是玻璃、里圈往里缩，2026-10-28 组4 北立面四边各缩 22～24 mm）：
+    # 四边各往里缩不超过这么多（也不超过短边的 5%）就当同一片、只留外圈
+    "double_outline_mm": 60.0,
+    # 分格画的玻璃（`dwg_faces` 拼面认的）判异形时，曲线并起来弦长不超过短边的这个比例算小圆角，不算异形
+    "face_small_curve_frac": 0.08,
     # 标注的两个定义点离轮廓包围盒多远以内算这一片的（mm）；不小于那条边这个比例的才是外形标注
     "dim_reach": 500.0,
     "dim_overall_frac": 0.8,
@@ -100,6 +111,9 @@ class Figure:
     space: str = "Model"
     bbox: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
     flags: list[str] = field(default_factory=list)
+    #: 这一片的孔与门夹数过没有（2026-10-28）：LINE / ARC 闭合环那条数过；沿线走出来的（`dwg_faces`）、矢量图纸 PDF 上的没数——
+    #: `holes` / `clamps` 的 0 是「没数」不是「数过是 0」，清单那几列摆「-」，报价那边孔数、门夹数空着
+    counted: bool = True
     #: 每个孔的圆心、每个门夹那组圆弧的中心（图纸坐标，`space` 那个布局里的）——编号对照图在这几处画圈
     #: （`bll/dwg/bubbles`，2026-10-21）。孔数 / 门夹数照旧看 `holes` / `clamps`，这两样只管位置
     hole_points: list[tuple[float, float]] = field(default_factory=list)
@@ -131,6 +145,10 @@ class FeatureIndex:
     #: 孔与门夹数过没有：DWG / DXF 那条数过；矢量图纸 PDF 那条（`pdf_figures`）只认轮廓、形状与尺寸，没数——
     #: 清单上就不摆孔与门夹那几列，别让「孔 0」读成「这一片没有孔」
     counted: bool = True
+    #: 矢量图纸 PDF 上线条描出来的尺寸数字有几块该认而没认（没要认、视觉模型用不上、这一次没认成），与原因
+    #: （2026-10-28 收件箱：读后记录是公司共享的，尺寸没认成就存下去，这份图纸的高宽以后谁都不会再认）
+    dims_unread: int = 0
+    dims_why: str = ""
 
     @property
     def ok(self) -> bool:
@@ -161,7 +179,8 @@ class FeatureIndex:
                 str(f.qty) if f.qty is not None else "-",
                 fmt_num(f.width) if f.width is not None else "-", fmt_num(f.height) if f.height is not None else "-",
                 f.shape or "-",
-                str(f.holes), "、".join(f"Ø{fmt_num(d)}" for d in f.hole_dias) or "-", str(f.clamps),
+                str(f.holes) if f.counted else "-", "、".join(f"Ø{fmt_num(d)}" for d in f.hole_dias) or "-",
+                str(f.clamps) if f.counted else "-",
                 "；".join(f.texts) or "-", "；".join(f.flags) or "-"]))
         if len(self.figures) > max_figures:
             lines.append(f"（还有 {len(self.figures) - max_figures} 片没列）")
@@ -337,6 +356,213 @@ def _natural(text: str) -> tuple:
     return tuple((0, int(t)) if t.isdigit() else (1, t.lower()) for t in re.split(r"(\d+)", text))
 
 
+@dataclass
+class _Loop:
+    """一个闭合环：组成它的线段下标、包围盒、按顺序走一圈的点（拼不成时空着）。"""
+
+    ks: list
+    box: tuple
+    poly: list
+    fig: Figure | None = None
+
+
+def _seg_points(seg) -> list:
+    """一段线从它自己的起点走到终点的点（圆弧展开成几段）。"""
+    e, a, b = seg
+    if e.dxftype() != "ARC":
+        return [a, b]
+    from bll.dwg.dwg_faces import arc_points
+
+    pts = arc_points(e)
+    if len(pts) < 2:
+        return [a, b]
+    if _dist(pts[0], a) > _dist(pts[-1], a):
+        pts.reverse()
+    return pts
+
+
+def _loop_polygon(ks: list, ends, segs, nodes) -> list:
+    """闭合环按顺序走一圈的点。走不通（不该发生：每个顶点恰好接两段）回 []。"""
+    at: dict = defaultdict(list)
+    for k in ks:
+        u, v = ends[k]
+        at[u].append(k)
+        at[v].append(k)
+    k = ks[0]
+    node = ends[k][0]
+    poly: list = []
+    seen: set = set()
+    while k not in seen:
+        seen.add(k)
+        u, v = ends[k]
+        pts = _seg_points(segs[k])
+        if _dist(pts[0], nodes.pts[node]) > _dist(pts[-1], nodes.pts[node]):
+            pts = list(reversed(pts))
+        poly.extend(pts[:-1])
+        node = v if u == node else u
+        nxt = [j for j in at[node] if j != k]
+        if not nxt:
+            return []
+        k = nxt[0]
+    return poly if len(seen) == len(ks) and len(poly) >= 3 else []
+
+
+def _in_loop(p, lp: _Loop) -> bool:
+    if not lp.poly:
+        return _inside(p, lp.box)
+    return point_in_polygon(p[0], p[1], lp.poly)
+
+
+def _box_area(box) -> float:
+    return max(0.0, box[2] - box[0]) * max(0.0, box[3] - box[1])
+
+
+def _box_inside(inner, outer, tol: float = 1e-6) -> bool:
+    return (outer[0] - tol <= inner[0] and outer[1] - tol <= inner[1]
+            and inner[2] <= outer[2] + tol and inner[3] <= outer[3] + tol and _box_area(inner) < _box_area(outer))
+
+
+def _inset_ok(outer, inner, limit: float) -> bool:
+    """`inner` 在 `outer` 里、四边各往里缩不超过 `limit`（也不超过短边的 5%）：同一片玻璃画了两道线。"""
+    if limit <= 0 or not _box_inside(inner, outer, tol=0.5):
+        return False
+    cap = min(limit, 0.05 * min(outer[2] - outer[0], outer[3] - outer[1]))
+    insets = (inner[0] - outer[0], inner[1] - outer[1], outer[2] - inner[2], outer[3] - inner[3])
+    return all(-0.5 <= d <= cap for d in insets)
+
+
+def double_inners(boxes: list, limit: float) -> set:
+    """同一片玻璃画成里外两道线（外圈是玻璃，里圈往里缩二三十毫米，是胶缝或可视线）：回里圈那几个的下标
+    （2026-10-28 组4 北立面：B-XY-03 外圈 1954.7 × 2489、里圈 1907.1 × 2445，员工订货明细写 2489 × 1955）。
+    外圈里只套着这一个里圈才算；套着别的就是一组玻璃的外框，不并。`pieces` 那条（多段线）同用这一份。"""
+    drop: set = set()
+    for k, outer in enumerate(boxes):
+        inner = [j for j, b in enumerate(boxes) if j != k and _box_inside(b, outer, tol=0.5)]
+        if len(inner) == 1 and _inset_ok(outer, boxes[inner[0]], limit):
+            drop.add(inner[0])
+    return drop
+
+
+def _merge_double_outlines(loops: list, limit: float) -> None:
+    drop = double_inners([lp.box for lp in loops], limit)
+    loops[:] = [lp for k, lp in enumerate(loops) if k not in drop]
+
+
+def _dashed_ids(layout, entities: list) -> set:
+    """这几个实体里画出来是虚线、点划线的那几个（`id`）。"""
+    from bll.dwg.dwg_faces import _dashed_names, _is_dashed  # noqa: PLC2701 - 同仓，虚线判据只此一处
+
+    doc = getattr(layout, "doc", None)
+    names = _dashed_names(doc)
+    if not names:
+        return set()
+    out = set()
+    for e in entities:
+        try:
+            if _is_dashed(e, doc, names):
+                out.add(id(e))
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
+def _crossed(lp: _Loop, loose: list, dashed: set, open_boxes: list, double_max: float, tol: float) -> bool:
+    """圈里有别的实线：两头都搭在圈上、中间在圈里的（把它切开了），或一头落在圈里的线加起来超过周长的一半（画满了线）。
+    同一片的里圈（双线、断开了的那种）不算；虚线（副框、开启线、轴线）不算。"""
+    if not lp.poly:
+        return False
+    poly = lp.poly
+    box = lp.box
+    perim = sum(_dist(poly[k], poly[(k + 1) % len(poly)]) for k in range(len(poly)))
+
+    def edge_gap(q) -> float:
+        best = float("inf")
+        for k in range(len(poly)):
+            a, b = poly[k], poly[(k + 1) % len(poly)]
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            n2 = dx * dx + dy * dy
+            t = 0.0 if n2 <= 0 else max(0.0, min(1.0, ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / n2))
+            best = min(best, _dist(q, (a[0] + dx * t, a[1] + dy * t)))
+        return best
+
+    def strictly_in(q) -> bool:
+        return _inside(q, box) and point_in_polygon(q[0], q[1], poly) and edge_gap(q) > 2 * tol
+
+    inner_boxes = [b for b in open_boxes if _inset_ok(box, b, double_max)]
+    inner = 0.0
+    for e, a, b in loose:
+        if not (_inside(a, box, tol) or _inside(b, box, tol)):
+            continue
+        if any(_inside(a, ib, tol) and _inside(b, ib, tol) for ib in inner_boxes):
+            continue                        # 同一片的里圈
+        if id(e) in dashed:
+            continue
+        mid = ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)
+        if edge_gap(a) <= 2 * tol and edge_gap(b) <= 2 * tol and strictly_in(mid):
+            return True                     # 两头搭在圈上、中间在圈里：把这一圈切开了
+        if strictly_in(a) or strictly_in(b):
+            inner += _dist(a, b)
+            if inner > 0.5 * perim:
+                return True
+    return False
+
+
+def _figures_from_faces(layout, texts: list, used_text: set, p: dict, label_re, qty_re, fig_re,
+                        lo: float, hi: float) -> list:
+    """还没认上的编号按拼出来的面认（`bll/dwg/dwg_faces`）。认上的编号、落在面里的块数与图号记进 `used_text`。"""
+    left = [i for i, (_a, s) in enumerate(texts) if i not in used_text and label_re.match(s)]
+    if not left:
+        return []
+    from bll.dwg import dwg_faces
+
+    heights = _text_heights(layout)
+    labels = [(i, texts[i][0], heights.get(texts[i], 0.0)) for i in left]
+    others = [(a, s) for a, s in texts if not label_re.match(s)]
+    every = [a for a, s in texts if label_re.match(s)]
+    try:
+        hits = dwg_faces.faces_for_labels(layout, labels, others, lo=lo, hi=hi, snap=float(p["snap"]),
+                                          small_frac=float(p["face_small_curve_frac"]), all_labels=every)
+    except Exception:  # noqa: BLE001 - 拼不出就算了，别拖累这一页别的片
+        log.exception("features：%s 拼面失败", getattr(layout, "name", "?"))
+        return []
+    out: list = []
+    for hit in hits:
+        x0, y0, x1, y1 = hit.box
+        f = Figure(glass_no=texts[hit.label][1], width=round(x1 - x0, 2), height=round(y1 - y0, 2),
+                   space=str(layout.name), bbox=hit.box, shape=hit.shape, counted=False)
+        used_text.add(hit.label)
+        for k, (a, s) in enumerate(texts):
+            if k in used_text or not _inside(a, hit.box) or not point_in_polygon(a[0], a[1], hit.poly):
+                continue
+            if qty_re.match(s):
+                f.qty = int(qty_re.match(s).group(1)) if f.qty is None else f.qty
+                used_text.add(k)
+            elif fig_re.match(s):
+                f.drawing_no = f.drawing_no or fig_re.match(s).group(1)
+                used_text.add(k)
+        f.flags.append("按线围出来的那一圈量的")
+        out.append(f)
+    return out
+
+
+def _text_heights(layout) -> dict:
+    """{(锚点, 字): 字高}：拼面那一步拿它挡画在格子里的料单表。"""
+    out: dict = {}
+    for e in layout:
+        t = e.dxftype()
+        if t not in ("TEXT", "MTEXT"):
+            continue
+        try:
+            a = _anchor(e)
+            s = _text_of(e)
+            h = float(e.dxf.height if t == "TEXT" else e.dxf.char_height)
+        except Exception:  # noqa: BLE001
+            continue
+        if a is not None and s:
+            out[(a, s)] = h
+    return out
+
+
 # ---------------------------------------------------------------- 入口
 
 def read_features(doc, *, params: dict | None = None) -> FeatureIndex:
@@ -389,6 +615,9 @@ def _read_layout(layout, out: FeatureIndex, p: dict, label_re, qty_re, fig_re, l
             continue
     figures: list[Figure] = []
     used_text: set[int] = set()
+    # 先收齐所有闭合环（与闭合不上、像玻璃大小的那几个）
+    loops: list = []
+    open_boxes: list = []
     for ks in comps:
         pts = [nodes.pts[n] for k in ks for n in ends[k]]
         x0, y0 = min(q[0] for q in pts), min(q[1] for q in pts)
@@ -397,9 +626,18 @@ def _read_layout(layout, out: FeatureIndex, p: dict, label_re, qty_re, fig_re, l
         if w < lo or h < lo or w > hi or h > hi or len(ks) < 3:
             continue
         if not _closed(ks, ends, by_node):
-            out.skipped_open += 1
+            open_boxes.append((x0, y0, x1, y1))
             continue
-        box = (x0, y0, x1, y1)
+        loops.append(_Loop(ks=ks, box=(x0, y0, x1, y1), poly=_loop_polygon(ks, ends, segs, nodes)))
+    double_max = float(p["double_outline_mm"])
+    closed_ks = {k for lp in loops for k in lp.ks}       # 并掉的里圈也是闭合环，下面不当「圈里的线」
+    _merge_double_outlines(loops, double_max)
+    # 闭合不上的那一圈是一片玻璃的里圈（双线画的、里圈断开了一处）：不算「闭合不上」
+    out.skipped_open += sum(1 for b in open_boxes if not any(_inset_ok(lp.box, b, double_max) for lp in loops))
+    for lp in loops:
+        ks, box = lp.ks, lp.box
+        x0, y0, x1, y1 = box
+        w, h = x1 - x0, y1 - y0
         f = Figure(width=round(w, 2), height=round(h, 2), space=str(layout.name), bbox=box)
         f.shape = _component_shape([segs[k] for k in ks], float(p["clamp_arc_max_r"]))
         arcs = [segs[k][0] for k in ks if segs[k][0].dxftype() == "ARC"
@@ -428,20 +666,74 @@ def _read_layout(layout, out: FeatureIndex, p: dict, label_re, qty_re, fig_re, l
             if d not in dias:
                 dias.append(d)
         f.hole_dias = sorted(dias)
-        # 轮廓里的文字
-        for i, (a, s) in enumerate(texts):
-            if i in used_text or not _inside(a, box):
+        figures.append(f)
+        lp.fig = f
+    # 轮廓里的文字：每一条归**围着它的最里面那一圈**（2026-10-28 组4 北立面：整面幕墙的外框是一个 9372×12620 的闭合环，
+    # 原先先到先得，B-XY-01～11 的编号全归了外框，B-XY-01 量成 9372×12620）。按轮廓本身的形状判在不在里面
+    # （平行四边形的包围盒互相压着），轮廓拼不成多边形的退回按包围盒
+    texts_in: dict = defaultdict(list)
+    for i, (a, s) in enumerate(texts):
+        holder = None
+        for lp in loops:
+            if lp.fig is None or not _inside(a, lp.box) or not _in_loop(a, lp):
                 continue
+            if holder is None or _box_area(lp.box) < _box_area(holder.box):
+                holder = lp
+        if holder is not None:
+            texts_in[id(holder)].append(i)
+    # 套着别的玻璃的大圈（立面的外框、一组玻璃的外轮廓）不是一片玻璃：套着带编号的、或套着两圈以上的，整个不要；
+    # 它自己那几条编号（不在任何里圈里的）留给后面「外面最近」与拼面去认
+    children: dict = defaultdict(list)
+    for lp in loops:
+        for other in loops:
+            if other is lp or not _box_inside(other.box, lp.box):
+                continue
+            c = ((other.box[0] + other.box[2]) / 2.0, (other.box[1] + other.box[3]) / 2.0)
+            if _in_loop(c, lp):
+                children[id(lp)].append(other)
+    labeled = {id(lp) for lp in loops if any(label_re.match(texts[i][1]) for i in texts_in[id(lp)])}
+    frames = {id(lp) for lp in loops
+              if len(children[id(lp)]) >= 2 or any(id(c) in labeled for c in children[id(lp)])}
+    # 一圈里落了两个以上编号（分格画的外圈、一组玻璃的外轮廓），或圈里有别的实线把它切开、画满了线（料单表、图框里的小图）：
+    # 不是一片玻璃，它的编号交给后面沿线走的那条路去认（`dwg_faces`）
+    loose = [segs[k] for k in range(len(segs)) if k not in closed_ks]
+    dashed = _dashed_ids(layout, [e for e, _a, _b in loose])
+    tol = max(float(p["snap"]), 1.0)
+    for lp in loops:
+        if id(lp) in frames:
+            continue
+        if sum(1 for i in texts_in[id(lp)] if label_re.match(texts[i][1])) >= 2 or \
+                (id(lp) in labeled and _crossed(lp, loose, dashed, open_boxes, double_max, tol)):
+            frames.add(id(lp))
+    for lp in loops:
+        if id(lp) in frames:
+            continue
+        f = lp.fig
+        for i in texts_in[id(lp)]:
+            a, s = texts[i]
             if qty_re.match(s):
                 f.qty = int(qty_re.match(s).group(1)) if f.qty is None else f.qty
             elif fig_re.match(s):
                 f.drawing_no = f.drawing_no or fig_re.match(s).group(1)
             elif label_re.match(s):
+                if f.glass_no and f.glass_no != s:
+                    f.flags.append(f"轮廓里另有编号 {s}，没认")
+                    continue
                 f.glass_no = f.glass_no or s
             else:
                 f.texts.append(s)
             used_text.add(i)
-        figures.append(f)
+    # 带编号的玻璃里套着的没编号的小圈（挖缺、开孔画成的方框）：不另算一片，记在那一片上
+    for lp in loops:
+        if id(lp) in frames or not lp.fig.glass_no:
+            continue
+        inner = [c for c in children[id(lp)] if id(c) not in frames and not c.fig.glass_no]
+        if inner:
+            lp.fig.flags.append(f"轮廓里还画着 {len(inner)} 个闭合的圈（挖缺或别的线），没单算")
+            frames.update(id(c) for c in inner)
+    figures = [lp.fig for lp in loops if id(lp) not in frames]
+    # 分格画的玻璃（共用边、丁字口，拼不成闭合环）：还没认上的编号，按拼出来的面认（`dwg_faces`）
+    figures.extend(_figures_from_faces(layout, texts, used_text, p, label_re, qty_re, fig_re, lo, hi))
     # 外形标注：按两个定义点离哪一片最近挂，不小于那条边 dim_overall_frac 的才是外形；对不上按标注
     reach_dim = float(p["dim_reach"])
     frac = float(p["dim_overall_frac"])

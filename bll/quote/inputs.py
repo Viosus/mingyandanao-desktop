@@ -490,6 +490,7 @@ def _size_of(piece, figs) -> tuple[tuple[Decimal, Decimal] | None, str]:
 
 
 def _count_of(figs, attr: str, word: str) -> tuple[int | None, str]:
+    figs = [f for f in figs if getattr(f, "counted", True)]      # 沿线走出来的那几片没数孔与门夹（2026-10-28）：不当 0
     if not figs:
         return None, ""
     values = list(dict.fromkeys(int(getattr(f, attr) or 0) for f in figs))
