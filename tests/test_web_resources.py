@@ -81,7 +81,7 @@ def test_orders_list_cards_and_rows_in_one_order(seeded):
     c_card = next(c for c in folders if c["key"] == ids["C"])
     assert c_card["title"] == "项目名：未提供" and c_card["title_missing"]
     assert got["rows"][0]["values"][0] == "未提供"
-    assert [s["key"] for s in got["sorts"]] == ["order_date", "updated", "order_no"], "按收件状态是第 7 期"
+    assert [s["key"] for s in got["sorts"]] == ["order_date", "updated", "order_no", "inbox"], "按收件状态第 7 期接上"
     assert got["where"] == "库里" and got["current"] is None
 
 
@@ -117,7 +117,7 @@ def test_folder_lists_its_files_summary_log_and_final(seeded):
     assert got["summary"][-2].startswith("任务单：1 张")
     assert got["files_note"] == "共 2 份"
     assert got["log_note"] == "订单号「JX260910001」名下没有变动记录"
-    assert [t["key"] for t in got["tabs"]] == ["files", "summary", "log", "final"], "AI收件箱是第 7 期"
+    assert [t["key"] for t in got["tabs"]] == ["files", "summary", "log", "inbox", "final"], "AI收件箱第 7 期接上"
     assert got["final"] == []
     assert gone.status_code == 404 and "不在当前范围里" in gone.json()["detail"]
 

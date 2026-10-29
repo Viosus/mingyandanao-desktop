@@ -94,7 +94,7 @@ function onKey(ev: KeyboardEvent) {
         <div v-for="(line, i) in item.lines" :key="i" class="line">{{ line }}</div>
         <div class="footer">
           <span class="footer-text">{{ item.footer }}</span>
-          <span v-if="item.status" class="chip" :style="chipStyle(item.status_level)" data-kind="data">{{ item.status }}</span>
+          <span v-if="item.status" class="chip" :style="chipStyle(item.status_level ?? '')" data-kind="data">{{ item.status }}</span>
         </div>
       </div>
     </template>

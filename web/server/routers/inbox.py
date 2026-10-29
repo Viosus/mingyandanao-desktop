@@ -437,12 +437,14 @@ def locate(body: LocateBody, request: Request, user: WebUser = Depends(current_u
     pdf / scan 停到那一页点亮那一串；image 直接摆；sheet 去 Excel 编辑页停在那一行；别的下载。"""
     from web.server.routers.resources import NOT_UPLOADED, _file_row
 
+    from bll.ai.tools import name_of
+
     with open_conn() as conn:
         row = _file_row(conn, body.file_id)
     if not str(row.get("oss_key") or "").strip():
         raise not_found(NOT_UPLOADED)
     state = request.app.state.brain
-    fid, wanted = int(body.file_id), str(body.quote or "")
+    fid, wanted, name = int(body.file_id), str(body.quote or ""), str(name_of(row) or row.get("file_name") or "")
 
     def work(_job) -> dict:
         from bll.inbox.source_locate import locate as find
@@ -457,7 +459,7 @@ def locate(body: LocateBody, request: Request, user: WebUser = Depends(current_u
             raise RuntimeError(said or NOT_UPLOADED)
         spot = find(path, wanted)
         return {"kind": spot.kind, "page": spot.page, "needle": spot.needle, "sheet": spot.sheet, "row": spot.row,
-                "src": f"lib-{fid}", "file_id": fid}
+                "src": f"lib-{fid}", "file_id": fid, "name": name}
 
     return {"job": state.jobs.submit(user.key, "inbox_locate", work).id}
 

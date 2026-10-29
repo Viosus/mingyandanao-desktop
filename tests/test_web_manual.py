@@ -127,7 +127,10 @@ def test_web_requests_get_the_web_words():
         assert not any(p[0] == "小眼睛" and len(p) > 1 for p in paths)
         got = manual.answer_text("怎么分屏")
         assert "网页版没有分屏" in got and "按住页签" not in got
-        assert manual.missing_on_web(("资源", "AI 收件箱：资料齐不齐"))
+        assert manual.missing_on_web(("小眼睛",))
+        # 收件箱第 7 期做了：网页版那一份里删掉那一节，网页上照电脑版答
+        assert not manual.missing_on_web(("资源", "AI 收件箱：资料齐不齐"))
+        assert not manual.missing_on_web(("知识库", "AI 规矩"))
         assert not manual.missing_on_web(("资源", "报价页")), "报价页第 6 期做了：网页版那一份里删掉那一节"
         assert not manual.missing_on_web(("核对",))
     assert manual.missing_on_web(("资源", "AI 收件箱：资料齐不齐")) == "", "电脑版不认网页版那一份"

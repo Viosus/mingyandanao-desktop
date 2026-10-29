@@ -24,6 +24,7 @@ import CardGrid from '../components/CardGrid.vue'
 import ContextMenu from '../components/ContextMenu.vue'
 import DetailsTable from '../components/DetailsTable.vue'
 import FilePreview from '../components/FilePreview.vue'
+import InboxTab from '../components/inbox/InboxTab.vue'
 import IconButton from '../components/IconButton.vue'
 import LineIcon from '../components/LineIcon.vue'
 import { beijingToday } from '../clock'
@@ -118,6 +119,7 @@ function query(): string {
     if (v) q.set(k, v)
   }
   if (state.sort) q.set('sort', state.sort)
+  if (state.inbox) q.set('inbox', state.inbox)
   return q.toString()
 }
 
@@ -141,7 +143,9 @@ async function loadList() {
     if (mine !== listSeq) return
     list.value = got
     state.sort = got.sort
+    state.inbox = got.inbox ?? ''
     orderSel.keep()
+    keepInboxPoll()
   } catch (err) {
     if (mine === listSeq) say(errorText(err), true)
   }
@@ -188,7 +192,35 @@ function search() {
 
 function clearFilters() {
   state.filters = emptyFilters()
+  state.inbox = ''
   void refresh()
+}
+
+// ---- AI 收件箱：后台在读时隔几秒问一次版本号，变了再列一次（状态片跟着换；同电脑版 InboxBoard 换卡片）----
+
+// 第一项是「全部收件状态」（组键空串），服务端照 folder_text.inbox_group_choices 交
+const inboxGroupOptions = computed(() => (list.value?.inbox_groups ?? []).map((g) => ({ value: g.key, label: g.label })))
+let inboxPoll: number | null = null
+
+function stopInboxPoll() {
+  if (inboxPoll !== null) window.clearInterval(inboxPoll)
+  inboxPoll = null
+}
+
+function keepInboxPoll() {
+  if (!list.value?.inbox_busy) {
+    stopInboxPoll()
+    return
+  }
+  if (inboxPoll !== null) return
+  inboxPoll = window.setInterval(async () => {
+    try {
+      const v = await api<{ version: number; busy: boolean }>('inbox-version')
+      if (v.version !== list.value?.inbox_version || !v.busy) await loadList()
+    } catch {
+      // 问不到就下一回再问
+    }
+  }, 4000)
 }
 
 // ---- 进出文件夹 ----
@@ -229,7 +261,7 @@ watch(() => route.query, (q) => {
   const focus = typeof q.focus === 'string' ? q.focus : ''
   if (Number.isInteger(oid) && oid > 0) {
     void router.replace({ name: 'orders', query: { folder: String(oid) } })
-    if (['files', 'summary', 'log', 'final'].includes(focus)) tab.value = focus
+    if (['files', 'summary', 'log', 'inbox', 'final'].includes(focus)) tab.value = focus
     // 报价页「报价完成，回去出X」跳回来：接着出当初点的那一种（同电脑版 apply_params 的 focus=export）
     if (focus === 'export') void exportDocOf(oid, q.doc === 'contract' ? 'contract' : 'order', say)
     return
@@ -239,7 +271,7 @@ watch(() => route.query, (q) => {
     void router.replace({ name: 'orders' })
     void refresh()
   }
-  if (['files', 'summary', 'log', 'final'].includes(focus)) tab.value = focus
+  if (['files', 'summary', 'log', 'inbox', 'final'].includes(focus)) tab.value = focus
   if (focus === 'filter') {
     state.collapsed = false     // 首页「筛选」：检索栏只在资源页这一处（同电脑版）
     void router.replace({ name: 'orders' })
@@ -781,6 +813,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey)
   window.removeEventListener('paste', onPaste)
+  stopInboxPoll()
 })
 
 const FILE_NUMBER_COLUMNS = [3]
@@ -828,6 +861,8 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
       <a-date-picker v-show="shows('date_to')" :value="state.filters.date_to || undefined" class="f"
                      value-format="YYYY-MM-DD" :placeholder="zh.ph.dateTo" :aria-label="zh.name.dateTo"
                      @change="(v: unknown) => setDate('date_to', v)" />
+      <a-select v-show="!state.collapsed || !!state.inbox" v-model:value="state.inbox" class="f" :options="inboxGroupOptions"
+                :aria-label="zh.name.inboxStatus" @change="search" />
       <div class="filter-keys">
         <a-button @click="state.collapsed = !state.collapsed">{{ collapseLabel }}</a-button>
         <IconButton icon="search" :name="zh.name.filterSearch" @click="search" />
@@ -838,7 +873,7 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
     <template v-if="!inside">
       <div class="section-head">
         <span class="section-name">{{ zh.name.orderFolders }}</span>
-        <span class="selection-note" data-kind="data">{{ list?.selection }}</span>
+        <span class="selection-note" data-kind="data">{{ [list?.filter_note, list?.selection].filter((s) => s).join(' ') }}</span>
         <span class="gap" />
         <IconButton icon="grid" :name="zh.name.viewCards" :class="{ on: state.folderView === 'cards' }"
                     @click="setFolderView('cards')" />
@@ -857,7 +892,7 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
       </div>
       <div class="body" data-tour="grid">
         <CardGrid v-if="state.folderView === 'cards'" :items="list?.cards ?? []" :selected="orderSel.selected.value"
-                  kind="folder" :drop-key="dropKey" @pick="(k, ev) => orderSel.click(k as number, ev)" @clear="orderSel.clear()"
+                  kind="folder" :drop-key="dropKey" :chip-colors="list?.chip_colors" @pick="(k, ev) => orderSel.click(k as number, ev)" @clear="orderSel.clear()"
                   @open="(c: CardJson) => enterFolder(Number(c.key))" @menu="(ev, c) => onOrderMenu(ev, c ? Number(c.key) : null)" />
         <DetailsTable v-else :columns="list?.columns ?? []" :rows="list?.rows ?? []" :selected="orderSel.selected.value"
                       @pick="(k, ev) => orderSel.click(k, ev)" @clear="orderSel.clear()" @open="enterFolder"
@@ -928,6 +963,9 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
             <DetailsTable :columns="part.log_columns" :rows="part.logs.map((v, i) => ({ id: i, values: v }))" :selected="[]" />
           </div>
           <div class="note" data-kind="data">{{ part.log_note }}</div>
+        </template>
+        <template v-else-if="tab === 'inbox' && folderId !== null">
+          <InboxTab :order-id="folderId" @changed="loadList" />
         </template>
         <template v-else-if="tab === 'final' && folder">
           <div class="file-keys">

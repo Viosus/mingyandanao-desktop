@@ -164,6 +164,9 @@ export interface CardJson {
   badge: string
   tooltip: string
   copy: string
+  /** AI 收件箱那枚状态片（第 7 期）：字与级别；颜色按 OrdersPayload.chip_colors 取 */
+  status?: string
+  status_level?: string
 }
 
 export interface OrderRowJson {
@@ -173,6 +176,8 @@ export interface OrderRowJson {
   order_no: string
   /** 状态码（`card_text.canonical_status`）：右键「改状态」里给当前那一个打勾 */
   status: string
+  /** 「详细信息」那一行的悬停：收件那一句（第 7 期） */
+  tip?: string
 }
 
 export interface KeyLabel {
@@ -195,6 +200,13 @@ export interface OrdersPayload {
   more_menu: (KeyLabel | null)[]
   import_menu: KeyLabel[]
   statuses: KeyLabel[]
+  /** 检索栏「收件状态」（第 7 期）：选项、选着哪一组、状态片颜色、后台那一份的版本与在不在跑、筛掉了说一句 */
+  inbox_groups?: KeyLabel[]
+  inbox?: string
+  chip_colors?: Record<string, [string, string, number]>
+  inbox_version?: number
+  inbox_busy?: boolean
+  filter_note?: string
 }
 
 export interface FileRowJson {
@@ -286,6 +298,19 @@ export interface KnowledgeRow {
   title: string
   body: string
   facts: [string, string][]
+  /** 维护那一半（第 7 期）：冲突那一格、编辑器要的格子、能不能改 */
+  conflict?: string
+  fields?: Record<string, string>
+  status?: string
+  source?: string
+  in_db?: boolean
+  db_id?: number | null
+  program?: boolean
+  inbox?: boolean
+  editing?: boolean
+  readout?: string
+  reference?: boolean
+  industry?: boolean
 }
 
 export interface PagesPayload {
@@ -297,6 +322,11 @@ export interface PagesPayload {
   owners: KeyLabel[]
   all_status: string
   all_features: string
+  /** 维护那一半（第 7 期） */
+  conflict_note?: string
+  audit?: boolean
+  audited?: boolean
+  caps?: { review: boolean; edit: boolean }
 }
 
 export interface CapsMember {

@@ -2,8 +2,11 @@
      activity/nav_map.KNOWLEDGE_SEGMENTS 同一份）：
      - 归一词典：类型 + 变体写法 + 标准名 +「添加」、刷新；「自动整理」「确认选中」「删除选中」（确认要「审核确认」、删要「维护 AI 规则」，
        灰着不说为什么；没有「维护 AI 规则」的人添加的是待确认的提议，那一句服务端照电脑版说）；
-     - AI 规矩 / 公司知识：搜索、状态、用在哪（规矩那边多一个归属）筛子；列表照电脑版面板（bll/knowledge/listing.py）；
-       选中一行在下面摆它的标题、几个键与正文。**这一期只看**：新增、改、确认、驳回、关掉、删除、导入随规则中心那一期（第 7 期）；
+     - AI 规矩 / 公司知识 / 行业通识：搜索、状态、用在哪（规矩那边多一个归属）筛子；列表照电脑版面板（bll/knowledge/listing.py）；
+       第 7 期起能维护（电脑版 activity/knowledge_pages_panel.py 同一份判据，在 bll/knowledge/maintain.py）：新增、从文件导入、
+       确认 / 驳回 / 关掉 / 删除选中、导出给别人、放进 / 放回行业通识；点一行（没按 Ctrl / Shift）开编辑小窗（components/knowledge/
+       PageEditor.vue）；「AI 规矩」多一列「冲突」，有待确认的、看的人有「审核确认」、这一批没体检过就起一件体检任务；
+       「公司知识」「行业通识」收拖进来的文件（先问一句「确认导入」，后台读全文、写要点）；地址 ?feature= 筛好、?select= 选中那一条；
      - 用户记忆：只摆自己的；选中一条在下面改、「保存」「删除选中」「刷新」。
      地址 ?focus=normalize|skills|pages|memory 直接落到那一段（同电脑版 apply_params 的 focus）。 -->
 <script setup lang="ts">
@@ -12,11 +15,15 @@ import { useRoute } from 'vue-router'
 import { api, errorText } from '../api'
 import DetailsTable from '../components/DetailsTable.vue'
 import IconButton from '../components/IconButton.vue'
+import PageEditor from '../components/knowledge/PageEditor.vue'
+import { askConfirm } from '../dialogs'
+import { postAndWait } from '../inbox/run'
 import { useSelection } from '../composables/selection'
 import { followJob, type JobHandle } from '../jobs'
 import { zh } from '../locale/zh-CN'
 import { session } from '../session'
-import type { MemoryPayload, NormalizePayload, PagesPayload } from '../types'
+import type { KnowledgeRow, MemoryPayload, NormalizePayload, PagesPayload } from '../types'
+import { filesIn, pickFiles, uploadFiles } from '../uploads'
 
 const route = useRoute()
 const segments = computed(() => session.shell?.knowledge_segments ?? [])
@@ -104,19 +111,163 @@ const pStatus = ref('')
 const pFeature = ref('')
 const pOwner = ref('')
 const pageSel = useSelection<string>(() => (pages.value?.rows ?? []).map((r) => r.id))
-const picked = computed(() => (pageSel.selected.value.length === 1
-  ? pages.value?.rows.find((r) => r.id === pageSel.selected.value[0]) ?? null : null))
 
-async function loadPages() {
+async function loadPages(quiet = false) {
+  const mine = ++pagesSeq
   const q = new URLSearchParams({ tab: current.value })
   if (pKeyword.value.trim()) q.set('keyword', pKeyword.value.trim())
   if (pStatus.value) q.set('status', pStatus.value)
   if (pFeature.value) q.set('feature', pFeature.value)
   if (pOwner.value) q.set('owner_filter', pOwner.value)
   try {
-    pages.value = await api<PagesPayload>(`knowledge/pages?${q.toString()}`)
+    const got = await api<PagesPayload>(`knowledge/pages?${q.toString()}`)
+    if (mine !== pagesSeq) return
+    pages.value = got
     pageSel.keep()
-    say(pages.value.note)
+    if (wantSelect.value) {
+      const row = got.rows.find((r) => String(r.db_id ?? '') === wantSelect.value || r.id === wantSelect.value)
+      wantSelect.value = ''
+      if (row) {
+        pageSel.selected.value = [row.id]
+        openEditor(row)
+      }
+    }
+    if (!quiet) say([got.note, got.conflict_note].filter((s) => s).join(' '))
+    if (got.audit && !auditing.value) void runAudit()
+  } catch (err) {
+    if (mine === pagesSeq) say(errorText(err), true)
+  }
+}
+
+// ---- 维护（第 7 期） ----
+
+let pagesSeq = 0
+const wantSelect = ref('')
+const auditing = ref(false)
+const editor = ref<{ open: boolean; row: KnowledgeRow | null }>({ open: false, row: null })
+const rulesTab = computed(() => current.value === 'skills')
+const caps = computed(() => pages.value?.caps ?? { review: false, edit: false })
+const selectedRows = computed(() => (pages.value?.rows ?? []).filter((r) => pageSel.selected.value.includes(r.id)))
+const canSection = computed(() => current.value !== 'skills' && selectedRows.value.some((r) => r.reference || r.industry))
+
+function openEditor(row: KnowledgeRow | null) {
+  editor.value = { open: true, row }
+}
+
+function onPagePick(key: string, ev: MouseEvent) {
+  pageSel.click(key, ev)
+  if (!ev.ctrlKey && !ev.metaKey && !ev.shiftKey) {
+    const row = pages.value?.rows.find((r) => r.id === key) ?? null
+    if (row) openEditor(row)
+  }
+}
+
+async function onEditorDone(said: string) {
+  await loadPages()
+  say(said)
+}
+
+async function runAudit() {
+  auditing.value = true
+  try {
+    await postAndWait('knowledge/audit', {})
+    await loadPages(true)     // 体检完只换「冲突」那一列，结果行上人刚做的那一下的结果别冲掉
+  } catch {
+    // 体检没成：列表照旧（不说 AI 怎么干的活，2026-10-15）
+  } finally {
+    auditing.value = false
+  }
+}
+
+async function maintainCall(path: string, extra: Record<string, unknown> = {}) {
+  const ids = [...pageSel.selected.value]
+  const body = { tab: current.value, ids, ...extra }
+  try {
+    let got = await api<{ result?: string; ok?: boolean; ask?: string; title?: string; ok_text?: string }>(
+      `knowledge/${path}`, { method: 'POST', body })
+    if (got.ask) {
+      const yes = await askConfirm({ title: got.title || '', body: got.ask, ok: got.ok_text || zh.name.ok, danger: true })
+      if (!yes) return
+      got = await api(`knowledge/${path}`, { method: 'POST', body: { ...body, confirm: true } })
+    }
+    if (editor.value.row && ids.includes(editor.value.row.id)) editor.value = { open: false, row: null }
+    await loadPages()
+    say(got.result || '', got.ok === false)
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+async function importFiles() {
+  const files = await pickFiles({ multiple: true })
+  if (!files.length) return
+  try {
+    const staged = await uploadFiles(files)
+    const got = await api<{ result: string }>('knowledge/import', {
+      method: 'POST', body: { tab: current.value, tokens: staged.map((s) => s.token), owner: '' },
+    })
+    await loadPages()
+    say(got.result)
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+async function exportRows() {
+  try {
+    const got = await api<{ text?: string; name?: string; result: string; ok: boolean }>('knowledge/export',
+      { method: 'POST', body: { tab: current.value, ids: [...pageSel.selected.value] } })
+    if (got.ok && got.text) {
+      const url = URL.createObjectURL(new Blob([got.text], { type: 'text/markdown;charset=utf-8' }))
+      const a = document.createElement('a')
+      a.href = url
+      a.download = got.name || 'export.md'
+      a.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    }
+    say(got.result, !got.ok)
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+// 拖文件进「公司知识」「行业通识」（2026-10-13）：先问一句「确认导入」，后台逐份读全文、写要点
+const LIBRARY_MIME = 'application/x-brain-files'
+const dropping = ref(false)
+const takesFiles = computed(() => current.value === 'pages' || current.value === 'industry')
+
+function onDragOver(ev: DragEvent) {
+  if (!takesFiles.value) return
+  const types = Array.from(ev.dataTransfer?.types ?? [])
+  if (!types.includes('Files') && !types.includes(LIBRARY_MIME)) return
+  ev.preventDefault()
+  dropping.value = true
+}
+
+async function onDrop(ev: DragEvent) {
+  dropping.value = false
+  if (!takesFiles.value) return
+  ev.preventDefault()
+  const data = ev.dataTransfer
+  let library: { id: number; name: string }[] = []
+  try {
+    library = JSON.parse(data?.getData(LIBRARY_MIME) || '[]')
+  } catch {
+    library = []
+  }
+  const { files } = filesIn(data)
+  if (!files.length && !library.length) return
+  try {
+    const ask = await api<{ title: string; body: string; ok_text: string }>('knowledge/drop/ask', {
+      method: 'POST', body: { tab: current.value, files: library, tokens: files.map((f) => ({ name: f.name })) },
+    })
+    if (!await askConfirm({ title: ask.title, body: ask.body, ok: ask.ok_text })) return
+    const staged = files.length ? await uploadFiles(files) : []
+    const got = await postAndWait<{ result: string }>('knowledge/drop', {
+      tab: current.value, files: library, tokens: staged.map((s) => ({ token: s.token, name: s.name })),
+    }, (p) => { if (typeof p.said === 'string') say(p.said) })
+    await loadPages()
+    say(got.result)
   } catch (err) {
     say(errorText(err), true)
   }
@@ -160,8 +311,10 @@ function load(key: string) {
     pageSel.clear()
     pKeyword.value = ''
     pStatus.value = ''
-    pFeature.value = ''
+    pFeature.value = typeof route.query.feature === 'string' ? route.query.feature : ''
     pOwner.value = ''
+    wantSelect.value = route.query.select !== undefined ? String(route.query.select) : ''
+    editor.value = { open: false, row: null }
     void loadPages()
   }
 }
@@ -172,7 +325,7 @@ function pick(key: string) {
   load(key)
 }
 
-watch(() => route.query.focus, (focus) => {
+watch(() => [route.query.focus, route.query.feature, route.query.select] as const, ([focus]) => {
   const key = String(focus || '')
   const keys = segments.value.map((s) => s.key)
   current.value = keys.includes(key) ? key : current.value
@@ -234,30 +387,38 @@ onBeforeUnmount(() => tidyJob?.close())
     <template v-else>
       <div class="bar">
         <a-input v-model:value="pKeyword" class="grow" :placeholder="zh.ph.search" :aria-label="zh.name.search"
-                 @press-enter="loadPages" />
-        <IconButton icon="search" :name="zh.name.filterSearch" @click="loadPages" />
+                 @press-enter="loadPages()" />
+        <IconButton icon="search" :name="zh.name.filterSearch" @click="loadPages()" />
         <a-select v-model:value="pStatus" class="narrow" :options="statusOptions" :aria-label="zh.name.status"
-                  @change="loadPages" />
+                  @change="loadPages()" />
         <a-select v-if="pages?.features?.length" v-model:value="pFeature" class="narrow" :options="featureOptions"
                   :aria-label="zh.name.usedIn"
-                  @change="loadPages" />
+                  @change="loadPages()" />
         <a-select v-if="ownerOptions.length" v-model:value="pOwner" class="narrow" :options="ownerOptions"
-                  :aria-label="zh.name.owner" @change="loadPages" />
+                  :aria-label="zh.name.owner" @change="loadPages()" />
       </div>
-      <div class="table-box">
+      <div class="bar">
+        <a-button @click="openEditor(null)">{{ rulesTab ? zh.name.addRule : zh.name.addPage }}</a-button>
+        <a-button @click="importFiles">{{ zh.name.importFromFile }}</a-button>
+        <a-button type="primary" :disabled="!caps.review || !pageSel.selected.value.length"
+                  @click="maintainCall('confirm')">{{ zh.name.confirmSelected }}</a-button>
+        <a-button v-if="rulesTab" :disabled="!caps.review || !pageSel.selected.value.length"
+                  @click="maintainCall('reject')">{{ zh.name.rejectSelected }}</a-button>
+        <a-button :disabled="!caps.edit || !pageSel.selected.value.length" @click="maintainCall('hide')">{{ zh.name.hideSelected }}</a-button>
+        <a-button danger :disabled="!caps.edit || !pageSel.selected.value.length"
+                  @click="maintainCall('delete')">{{ zh.name.deleteSelected }}</a-button>
+        <a-button v-if="!rulesTab" :disabled="!caps.edit || !canSection" @click="maintainCall('section')">
+          {{ current === 'industry' ? zh.name.toCompany : zh.name.toIndustry }}
+        </a-button>
+        <span class="grow" />
+        <a-button @click="exportRows">{{ zh.name.exportToOthers }}</a-button>
+      </div>
+      <div class="table-box" :class="{ dropping }" @dragover="onDragOver" @dragleave="dropping = false" @drop="onDrop">
         <DetailsTable :columns="pages?.columns ?? []" :rows="pages?.rows ?? []" :selected="pageSel.selected.value"
-                      @pick="(k, ev) => pageSel.click(String(k), ev)" @clear="pageSel.clear()" />
+                      @pick="(k, ev) => onPagePick(String(k), ev)" @clear="pageSel.clear()" />
       </div>
-      <section v-if="picked" class="detail panel">
-        <h3 class="detail-title" data-kind="data">{{ picked.title }}</h3>
-        <dl class="data-rows facts">
-          <template v-for="[label, value] in picked.facts" :key="label">
-            <dt>{{ label }}</dt>
-            <dd>{{ value || zh.data.notProvided }}</dd>
-          </template>
-        </dl>
-        <pre class="detail-body" data-kind="data">{{ picked.body }}</pre>
-      </section>
+      <PageEditor :open="editor.open" :tab="current" :row="editor.row" :rows="pages?.rows ?? []"
+                  @close="editor.open = false" @done="onEditorDone" />
     </template>
 
     <div class="result-line" :class="{ bad }" role="status">{{ result }}</div>
@@ -336,6 +497,12 @@ onBeforeUnmount(() => tidyJob?.close())
 
 .mem-body {
   flex: none;
+}
+
+.table-box.dropping {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: -2px;
+  background: var(--accent-soft);
 }
 
 .detail {
