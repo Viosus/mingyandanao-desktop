@@ -3,7 +3,7 @@
 # **能重复跑**：做过的那一步再跑一遍不出错、不重复加东西（nginx 那一行先查有没有；单元文件照新的覆盖）。
 #   bash web/deploy/first_install.sh <期望版本号，如 1.9.0>
 #   COMPANIES="jxqc:8660" bash web/deploy/first_install.sh 1.9.0     # 只装锦绣前程那一家
-#   WITH_LIBREDWG=1 bash web/deploy/first_install.sh 1.9.0           # 顺带在服务器上编 DWG 只读通道（几分钟）
+#   WITH_LIBREDWG=1 bash web/deploy/first_install.sh 1.9.0           # 顺带在服务器上编 DWG 只读通道（内存小的机器上别用，见 DEPLOY.md）
 # 之后每次发版只用 publish_web.sh。改的都是对外的东西（服务器、插件方 443 站的 nginx），跑之前要用户点头。
 #
 # 每一步做什么、坏了怎么退，写在步骤旁边：

@@ -33,6 +33,7 @@ python3.10 -m venv /opt/brain-web/app/.venv
 DWG 只读通道：**Ubuntu 22.04 的软件源里没有 `libredwg-tools`**（2026-11-01 `apt-cache policy` 查过）。`first_install.sh` 的
 `WITH_LIBREDWG=1` 拿电脑版 Win7 包钉的那份源码（`D:\erpf7\cache\libredwg\libredwg-0.14.8612.tar.xz`，`tools/fetch_libredwg.py` 按哈希取回的）
 在服务器上编、装到 `/opt/brain-web/libredwg`，各家 `config/dwg.yaml` 的 `libredwg_path` 指过去——与电脑版同一版，读图结果才对得上。
+**2026-11-01 在那台 1.6 GB 的 ECS 上 `make -j2` 编，编到一半整台机器卡死**（ssh、https、账号服务、ERP 插件全连不上）。那台机器上别编：在别处同版本的 Ubuntu 22.04 上编好，只把 `/opt/brain-web/libredwg` 拷上去；脚本里这一步改成了 `nice` + `make -j1`，仍不建议在那台跑。
 **不装 ODA**：非会员只许非商业用途。
 
 ## 3. 本厂配置：链到私有目录，不复制
