@@ -25,7 +25,7 @@ import { filesIn, pickFiles } from '../uploads'
 import type { ChatItem, DropFile, SideContext, WorkMode } from './chatTypes'
 import {
   addLibraryFiles, cardTitle, chat, decideCard, decideFile, deleteMode, deleteSession, enterChat, focusTick, newSession,
-  offerFiles, openSession, renameSession, send, setDropPages, showEarlier, stop, switchMode,
+  offerFiles, offerProducts, openSession, renameSession, send, setDropPages, showEarlier, stop, switchMode,
 } from './chatState'
 import ParseTargetDialog from './ParseTargetDialog.vue'
 import WorkModeDialog from './WorkModeDialog.vue'
@@ -128,6 +128,18 @@ function libraryRows(data: DataTransfer | null): { id: number; name: string }[] 
   }
 }
 
+/** 整理页「转出来的文件」拖过来的那几份（2026-11-01）：同一个 mime，带的是来源号（`staged-<号>`）不是库里的编号 */
+function stagedRows(data: DataTransfer | null): { src: string; name: string }[] {
+  if (!data || !Array.from(data.types || []).includes(LIBRARY_MIME)) return []
+  try {
+    const rows = JSON.parse(data.getData(LIBRARY_MIME) || '[]')
+    return Array.isArray(rows) ? rows.filter((r) => typeof r?.src === 'string' && r.src.startsWith('staged-'))
+      .map((r) => ({ src: String(r.src), name: String(r.name || '') })) : []
+  } catch {
+    return []
+  }
+}
+
 function carries(ev: DragEvent): boolean {
   const types = Array.from(ev.dataTransfer?.types || [])
   return types.includes('Files') || types.includes(LIBRARY_MIME)
@@ -152,6 +164,11 @@ async function onDrop(ev: DragEvent) {
   const lib = libraryRows(ev.dataTransfer)
   if (lib.length) {
     await addLibraryFiles(lib)
+    return
+  }
+  const made = stagedRows(ev.dataTransfer)
+  if (made.length) {
+    await offerProducts(made)
     return
   }
   const { files } = filesIn(ev.dataTransfer)

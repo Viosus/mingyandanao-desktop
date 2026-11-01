@@ -8,7 +8,7 @@
 - `POST /api/chat/sessions/{sid}/turns`：发一句（后台任务，事件 `chat`）；`POST …/confirm`：确认卡点了；
 - 放进对话的文件：`POST /api/chat/describe`（判读）、`GET /api/chat/parse-targets`（挂到哪一单）、
   `POST …/files`（让 AI 读 / 解析入库，后台任务；解析入库之后接着自动核对 → 报价试算）、`POST …/library`（库里的文件直接记进来）、
-  `PUT …/files/{fid}/pages`（PDF 选页）；
+  `PUT …/files/{fid}/pages`（PDF 选页）、`POST /api/chat/stage-copy`（整理页转出来的文件拖进来：另挂一份暂存号）；
 - `GET  /api/chat/files/{号}`：依据表这类没登记进库的产物；`GET /api/chat/side`：功能栏「当前上下文」；
 - `POST /api/chat/ask-text`：表格右键「问 AI」的问句（电脑版同一份拼法）；工作模式 `GET / POST / DELETE /api/chat/modes…`。
 """
@@ -546,6 +546,24 @@ def add_library(sid: int, body: LibraryBody, user: WebUser = Depends(current_use
     return {"files": files, "sends": sends, "result": f"已放进对话：{names}。"}
 
 
+class StageCopyBody(BaseModel):
+    src: str
+
+
+@router.post("/chat/stage-copy")
+def stage_copy(body: StageCopyBody, user: WebUser = Depends(current_user)) -> dict:
+    """整理页「转出来的文件」拖到明言AI 上（2026-11-01）：那一份是这个人暂存里的产物（`staged-<号>`），另挂一个新号交给对话
+    （同电脑版把导出目录里那份文件拖进对话 = 放进一份本机文件）。对话那边登记上云之后删的是这一份，整理页那一份照旧在。
+    只认这个人自己的暂存；库里的文件走 `…/library`。"""
+    from web.server.routers.preview import BAD_SOURCE, parse_source, source_path
+
+    kind, _value = parse_source(body.src)
+    if kind != "staged":
+        raise bad_request(BAD_SOURCE)
+    path, _ident, name = source_path(user, body.src)
+    return {"token": staging.adopt(user, path, name), "name": name}
+
+
 class PagesBody(BaseModel):
     pages: list[int] = Field(default_factory=list)
     page_total: int = 0
@@ -611,19 +629,33 @@ class AskBody(BaseModel):
     kind: str = "orders"
     #: 订单、文件：按编号从库里取那几行（同电脑版菜单拿的是表里那几行）
     ids: list[int] = Field(default_factory=list)
-    #: 客户（手机端那一份，库里没有）、核对报告：浏览器上那几行的样子
+    #: 客户（手机端那一份，库里没有）、核对报告、AI收件箱页签：浏览器上那几行的样子
     rows: list[dict] = Field(default_factory=list)
     file_id: int | None = None
     name: str = ""
+    #: AI收件箱页签：哪一单（问句里说是哪一单；看不见的那一单 404，同页签）
+    order_id: int | None = None
 
 
 @router.post("/chat/ask-text")
 def ask_text(body: AskBody, user: WebUser = Depends(current_user)) -> dict:
-    """「问 AI」那一句（只填进输入框，发不发由人）：表格右键的兜底、核对报告、Excel 页，电脑版同一份拼法。"""
+    """「问 AI」那一句（只填进输入框，发不发由人）：表格右键的兜底、核对报告、Excel 页、AI收件箱页签，电脑版同一份拼法。"""
     if body.kind == "check":
         from bll.check import orchestrate
 
         return {"text": orchestrate.ask_about([r for r in body.rows if isinstance(r, dict)])}
+    if body.kind == "inbox":
+        from bll.inbox import view
+
+        order = ""
+        if body.order_id is not None:
+            from web.server.routers.resources import _visible_order
+
+            from bll.store.order_ops import order_said
+
+            with open_conn() as conn:
+                order = order_said(_visible_order(conn, int(body.order_id)))
+        return {"text": view.ask_about([r for r in body.rows if isinstance(r, dict)], order=order)}
     if body.kind == "excel":
         from bll.excel.page_text import ask_ai_text
 

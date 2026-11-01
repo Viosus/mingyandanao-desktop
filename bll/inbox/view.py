@@ -2,7 +2,8 @@
 
 页签只摆一份 `bll/inbox/service.InboxResult`，业务一件不做；这里是「摆成什么样」的那一半：每一行的名字、值、从哪来、
 悬停全文、哪几行能补答、「值」那一格摆不摆下拉、下拉里摆着哪一个、右键菜单有哪几项、产品明细与尺寸展开的那几行、
-工艺审核 / 工厂能不能做 / 客户标准对国标那几组怎么分、合同草稿那一行的字、复制追问清单那一句。
+工艺审核 / 工厂能不能做 / 客户标准对国标那几组怎么分、合同草稿那一行的字、复制追问清单那一句、右键「问 AI」那一句
+（`ask_about`，2026-11-01：网页版有，电脑版这一页签的右键还没有这一项）。
 电脑版 `InboxPanel`（Qt 树）与网页版 `web/server/routers/inbox.py`（交给浏览器的 JSON，`payload`）都只调这里——
 **改页签上的字或判据改这一份**，两边一起变。界面上的字只许是名字、数据、结果（铁律 12）；纯文字（铁律 5）。
 
@@ -286,6 +287,12 @@ def followup(result) -> tuple[str, str]:
 
 # ---------------------------------------------------------------- 产品明细 / 尺寸展开的那几行
 
+def piece_fold_key(res) -> str:
+    """「产品明细」「尺寸」那一行展开 / 收着按什么记：这一行的名字去掉后面的条数（「3. 尺寸」）。
+    电脑版那棵树重摆时就是按 `group_key(那一行第一格的字)` 记的（`InboxPanel._product_rows`），网页版同一个键。"""
+    return group_key(row_label(res))
+
+
 def piece_rows(key: str, pieces) -> list:
     """「产品明细」下面一种产品一行、「尺寸」下面一行尺寸一行（2026-10-14）。回 [(三格, 文件编号, 停到哪一句)]；
     别的项回空列表。字与排法全在 `bll/inbox/products`。"""
@@ -377,6 +384,54 @@ def standard_cells(d) -> tuple[tuple, str]:
     return (first, d.quote, gb), tip or d.quote
 
 
+def standard_tips(d) -> tuple:
+    """一条比对三格各自的悬停（电脑版 `InboxPanel._standard_row`）：第一格是差在哪、出自哪份；第二格客户原句；第三格国标那一句。"""
+    cells, tip = standard_cells(d)
+    return (tip, d.quote, cells[2])
+
+
+# ---------------------------------------------------------------- 右键「问 AI」（2026-11-01 网页版）
+
+#: 页签的名字（问句里说「在哪儿」用）
+TAB_NAME = "AI收件箱"
+#: 一行在问句里最多摆多少字（理由、原句很长时截掉后面，不改前面那一截）
+_ASK_MARK_MAX = 80
+
+
+def _ask_text(value) -> str:
+    """一格的字摆进问句：换行收成一个空格，别的一个字不动（格子里本来就用全角空格隔开尺寸与配置）。"""
+    return " ".join(line.strip() for line in str(value or "").splitlines() if line.strip())
+
+
+def ask_about(rows, *, order: str = "") -> str:
+    """页签右键「问 AI」的问句：只填进明言AI 的输入框，发不发由人（同资源页卡片、核对报告那几处）。
+
+    电脑版这一页签的右键没有「问 AI」，网页版照资源页卡片那一套加的，问句放在这里，两边要用都调这一份。
+    `rows` 是浏览器上那几行摆着的样子：清单上的一项交 {name, value}；工艺审核、工厂能不能做、客户标准对国标、说明那几组里的
+    一行交 {cells, where}（`where` = 它在哪一组、哪一小组的名字）。**只用这几行上真摆着的字，一个字不编**（铁律 3）；
+    认不出一行就回空串（不填）。`order` 是这一单的叫法（`order_ops.order_said`）。"""
+    rows = [r for r in (rows or ()) if isinstance(r, dict)]
+    marks, where = [], ""
+    for r in rows[:3]:
+        name = _ask_text(r.get("name"))
+        if name:
+            value = _ask_text(r.get("value"))
+            mark = f"{name}：{value}" if value else name
+        else:
+            mark = "　".join(c for c in (_ask_text(x) for x in (r.get("cells") or ())) if c)
+        if not mark:
+            continue
+        marks.append(mark if len(mark) <= _ASK_MARK_MAX else mark[:_ASK_MARK_MAX] + "…")
+        if not where:
+            where = " · ".join(p for p in (_ask_text(x) for x in (r.get("where") or ())) if p)
+    if not marks:
+        return ""
+    head = f"{order}的{TAB_NAME}里" if order else f"{TAB_NAME}里"
+    group = f"「{where}」那一组的" if where else ""
+    tail = "、".join(f"「{m}」" for m in marks) + ("等" if len(rows) > len(marks) else "")
+    return f"{head}{group}{tail}，是什么意思？我该怎么处理？"
+
+
 # ---------------------------------------------------------------- 网页版：一份结论整份交给浏览器
 
 def _row_json(res, pieces) -> dict:
@@ -385,7 +440,7 @@ def _row_json(res, pieces) -> dict:
         "key": res.spec.key, "label": row_label(res), "name": res.spec.label, "value": row_value(res),
         "where": row_where(res), "tooltip": tooltip(res), "status": res.status,
         "important_missing": important_missing(res), "file_id": d["file_id"], "quote": d["quote"],
-        "menu": [{"key": k, "label": MENU_ZH[k]} for k in menu_keys(d)],
+        "menu": _menu_json(d),
         "double": double_click(d), "kind": res.spec.kind, "shown": res.value or "",
         "can_clear": can_clear(d), "excusable": d["excusable"],
         "inferred": res.value if res.status == "inferred" else "",
@@ -399,13 +454,24 @@ def _row_json(res, pieces) -> dict:
                           "rest": cell_rest(choice_shown(res), name)}
     subs = piece_rows(res.spec.key, pieces)
     if subs:
-        item["pieces"] = [{"cells": list(cells), "file_id": fid, "quote": quote} for cells, fid, quote in subs]
+        item["fold_key"] = piece_fold_key(res)
+        item["pieces"] = [{"cells": list(cells), "file_id": fid, "quote": quote, "menu": _menu_json(
+            {"piece": True, "file_id": fid})} for cells, fid, quote in subs]
     return item
+
+
+def _menu_json(d: dict) -> list:
+    return [{"key": k, "label": MENU_ZH[k]} for k in menu_keys(d)]
 
 
 def payload(result, *, ai_said: str = "") -> dict:
     """一份结论 → 交给浏览器的那一份（网页版「AI收件箱」页签）。字与先后与电脑版那棵树一样：工艺审核、工厂能不能做、
-    客户标准对国标摆在最上面（2026-10-20），再是几组清单、说明。每一组带「缺省展开不展开」。"""
+    客户标准对国标摆在最上面（2026-10-20），再是几组清单、说明。每一组带「缺省展开不展开」。
+
+    2026-11-01 网页版照电脑版那棵树摆成几列：整棵树一行表头（`columns`），每一行三格（`cells`，工艺审核是编号 / 尺寸 × 数量与配置 /
+    理由，工厂能不能做是配置 / 结论 / 理由，客户标准对国标是哪一项 / 客户原句 / 国标出处与原句——同电脑版那三列）；
+    「说明」那几行跨三列（`span`，电脑版 `setFirstColumnSpanned`）；客户标准那几行三格各有悬停（`tips`）与右键（`menu`）。
+    组、小组、展开的那一行各带一个 `key` / `fold_key`：收放按它记，与电脑版重摆时记收放的键一样（`group_key`）。"""
     if result is None:
         return {"summary": "", "groups": [], "columns": list(COLUMNS)}
     groups: list = []
@@ -434,7 +500,8 @@ def payload(result, *, ai_said: str = "") -> dict:
 
         def std(d) -> dict:
             cells, tip = standard_cells(d)
-            return {"cells": list(cells), "tooltip": tip, "file_id": d.file_id, "quote": d.quote}
+            return {"cells": list(cells), "tooltip": tip, "tips": list(standard_tips(d)), "file_id": d.file_id,
+                    "quote": d.quote, "menu": _menu_json({"piece": True, "file_id": d.file_id})}
 
         groups.append({"title": title, "key": group_key(title), "open": True, "kind": "standards", "lead": "",
                        "rows": [std(d) for d in diff],
@@ -447,15 +514,15 @@ def payload(result, *, ai_said: str = "") -> dict:
     notes = list(result.notes) + ([ai_said] if ai_said else [])
     if notes:
         groups.append({"title": NOTES_GROUP, "key": NOTES_GROUP, "open": True, "kind": "notes", "lead": "", "subs": [],
-                       "rows": [{"cells": [t, "", ""], "tooltip": t} for t in notes]})
+                       "rows": [{"cells": [t, "", ""], "tooltip": t, "span": True} for t in notes]})
     return {"summary": result.summary(), "columns": list(COLUMNS), "groups": groups,
             "has_items": bool(result.items), "order_id": int(result.order_id)}
 
 
 __all__ = [
-    "ASKABLE", "COLUMNS", "INLINE", "MENU_ZH", "SHOWS_PICK", "can_clear", "capability_cells", "cell_rest",
-    "choice_shown", "choice_values", "choose_plan", "double_click", "draft_state_text", "followup", "group_key",
-    "important_missing", "inline", "menu_keys", "option_name", "payload", "piece_quote", "piece_rows", "quote_of",
-    "review_cells", "review_groups", "row_data", "row_label", "row_value", "row_where", "rule_ref", "sources",
-    "standard_cells", "standards_parts", "tooltip",
+    "ASKABLE", "COLUMNS", "INLINE", "MENU_ZH", "SHOWS_PICK", "TAB_NAME", "ask_about", "can_clear", "capability_cells",
+    "cell_rest", "choice_shown", "choice_values", "choose_plan", "double_click", "draft_state_text", "followup",
+    "group_key", "important_missing", "inline", "menu_keys", "option_name", "payload", "piece_fold_key", "piece_quote",
+    "piece_rows", "quote_of", "review_cells", "review_groups", "row_data", "row_label", "row_value", "row_where",
+    "rule_ref", "sources", "standard_cells", "standard_tips", "standards_parts", "tooltip",
 ]

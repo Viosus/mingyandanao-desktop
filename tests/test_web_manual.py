@@ -119,10 +119,12 @@ def test_web_requests_get_the_web_words():
         secs = manual.sections()
         paths = [s.path for s in secs]
         assert ("整理",) in paths
-        # 整理第 5 期做了：那一章不再整节换掉，只换网页上不一样的那几节（拖不出去、规则小窗只看、CAD 转换器在服务器上）
+        # 整理第 5 期做了：那一章不再整节换掉，只换网页上不一样的那几节（拖出去 = 下载、规则小窗只看、CAD 转换器在服务器上）
         assert ("整理", "提取文字") in paths and not manual.missing_on_web(("整理",))
         body = {s.path: s.body for s in secs}
-        assert "拖不出去" in body[("整理", "「转出来的文件」：打开、拖走、存进本单")]
+        # 2026-11-01 转出来的文件拖得出去了：网页上拖到桌面 = 下载（不再说「拖不出去」）
+        produced = body[("整理", "「转出来的文件」：打开、拖走、存进本单")]
+        assert "拖到桌面" in produced and "拖不出去" not in produced
         assert "只能看" in body[("整理", "转换规则小窗")]
         assert not any(p[0] == "小眼睛" and len(p) > 1 for p in paths)
         got = manual.answer_text("怎么分屏")

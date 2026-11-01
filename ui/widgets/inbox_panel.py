@@ -882,12 +882,11 @@ class InboxPanel(QWidget):
 
     @staticmethod
     def _standard_row(parent: QTreeWidgetItem, d) -> None:
-        cells, tip = _view.standard_cells(d)
+        cells, _tip = _view.standard_cells(d)
         it = QTreeWidgetItem(parent, list(cells))
-        item_data_tip(it, tip, 0)
-        item_data_tip(it, d.quote, 1)
-        if cells[2]:
-            item_data_tip(it, cells[2], 2)
+        # 三格各自的悬停在 `view.standard_tips`（网页版同一份）；空串 = 那一格不挂
+        for c, text in enumerate(_view.standard_tips(d)):
+            item_data_tip(it, text, c)
         it.setData(0, _ROLE, {"piece": True, "file_id": d.file_id, "quote": d.quote})
 
     @staticmethod

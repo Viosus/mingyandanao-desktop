@@ -4,19 +4,28 @@
      `bll/inbox/view.payload` 算好的（电脑版同一份），这里只摆。
      - 「值」那一格：能直接选的摆一个下拉（选了就记，要写具体的 / 后面跟着问的弹小窗、一格不预填，铁律 3）；
      - 右键照服务端交的菜单（填写… / 确认 / 撤回 / 不算缺… / 看规则 / 打开出处文件…）；双击照 `double`（answer / open）；
-     - 后台在读（busy）时隔几秒问一次版本号，变了再取一次。 -->
+     - 后台在读（busy）时隔几秒问一次版本号，变了再取一次。
+     2026-11-01 补上三样（第 7 期「没做的」）：
+     - 照电脑版那棵树摆成几列：整棵树一行表头（服务端交的 `columns`），工艺审核、工厂能不能做、客户标准对国标那几组的
+       每一行也是三格（`view.review_cells` 等，同电脑版那三列），说明那几行跨三列；
+     - 组的收放记住（`inbox/folds.ts`）：按组的名字、按人记，刷新、换一单再回来照旧；
+     - 右键多一项「问 AI」（电脑版这一页签没有，照资源页卡片那一套）：问句由服务端照 `view.ask_about` 拼，只填进明言AI 的输入框。 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { api, errorText } from '../../api'
+import { askAi } from '../../chat/chatState'
 import { downloadSource } from '../../files'
 import { zh } from '../../locale/zh-CN'
+import { isBuilt } from '../../pages/registry'
 import { go } from '../../router'
 import type { MenuEntry, PreviewTarget } from '../../types'
 import ContextMenu from '../ContextMenu.vue'
 import FilePreview from '../FilePreview.vue'
-import IconButton from '../IconButton.vue'
 import LineIcon from '../LineIcon.vue'
-import type { ExcuseInfo, ExcusePreview, InboxItem, InboxPayload, InboxPickPlan, InboxRow, LocateSpot } from '../../inbox/types'
+import type {
+  ExcuseInfo, ExcusePreview, InboxItem, InboxMenuEntry, InboxPayload, InboxPickPlan, InboxPiece, InboxRow, LocateSpot,
+} from '../../inbox/types'
+import { foldOpen, setFold } from '../../inbox/folds'
 import { postAndWait } from '../../inbox/run'
 import InboxItemsDialog from './InboxItemsDialog.vue'
 
@@ -26,9 +35,7 @@ const emit = defineEmits<{ (e: 'changed'): void }>()
 const data = ref<InboxPayload | null>(null)
 const result = ref('')
 const bad = ref(false)
-const closed = reactive<Record<string, boolean>>({})
-const opened = reactive<Record<string, boolean>>({})
-const menu = ref({ open: false, x: 0, y: 0, items: [] as MenuEntry[], item: null as InboxItem | null })
+const menu = ref({ open: false, x: 0, y: 0, items: [] as MenuEntry[], on: (_k: string) => {} })
 const preview = ref<{ file: PreviewTarget; src: string; page?: number; highlight?: string } | null>(null)
 const itemsOpen = ref(false)
 let seq = 0
@@ -154,20 +161,30 @@ function cancelSay() {
   sayToken.value = ''
 }
 
-// ---- 组 ----
+// ---- 组（收放按组的名字、按人记，`inbox/folds.ts`） ----
 
 const groups = computed(() => data.value?.groups ?? [])
 
 function isOpen(key: string, open: boolean) {
-  return key in closed ? !closed[key] : open
+  return foldOpen(key, open)
 }
 
 function toggle(key: string, open: boolean) {
-  closed[key] = isOpen(key, open)
+  setFold(key, !foldOpen(key, open))
 }
 
-function rowText(row: InboxRow) {
-  return row.cells.filter((c) => c).join('　')
+/** 「产品明细」「尺寸」那一行展开着吗（电脑版缺省收着） */
+function piecesOpen(item: InboxItem) {
+  return foldOpen(item.fold_key || item.key, false)
+}
+
+function togglePieces(item: InboxItem) {
+  setFold(item.fold_key || item.key, !piecesOpen(item))
+}
+
+/** 一行里第 j 格的悬停：那一格自己的（客户标准对国标），没有就整行那一句 */
+function cellTip(r: InboxRow, j: number) {
+  return r.tips?.[j] ?? r.tooltip
 }
 
 // ---- 跳回原件 ----
@@ -202,17 +219,54 @@ function onDouble(item: InboxItem) {
   else if (item.double === 'answer') openAnswer(item)
 }
 
-function onMenu(ev: MouseEvent, item: InboxItem) {
-  if (!item.menu.length) return
-  menu.value = { open: true, x: ev.clientX, y: ev.clientY, item,
-    items: item.menu.map((m) => ({ key: m.key, label: m.label })) }
+// ---- 右键：服务端交的那几项 + 「问 AI」（只填进明言AI 的输入框，发不发由人） ----
+
+/** 「问 AI」那一项的键（服务端菜单里的 `ask` 是「这一单还是要问」，别撞上） */
+const ASK_AI = 'ask-ai'
+
+function openMenu(ev: MouseEvent, entries: InboxMenuEntry[], on: (key: string) => void) {
+  const items: MenuEntry[] = entries.map((m) => ({ key: m.key, label: m.label }))
+  if (isBuilt('chat')) {
+    if (items.length) items.push({ key: 'sep-ask-ai', label: '', divider: true })
+    items.push({ key: ASK_AI, label: zh.name.askAi })
+  }
+  if (!items.length) return
+  menu.value = { open: true, x: ev.clientX, y: ev.clientY, items, on }
 }
 
 function onMenuPick(key: string) {
-  const item = menu.value.item
+  const on = menu.value.on
   menu.value.open = false
-  if (!item) return
-  if (key === 'fill') openAnswer(item)
+  on(key)
+}
+
+function ask(rows: Record<string, unknown>[]) {
+  void askAi({ kind: 'inbox', order_id: props.orderId, rows })
+}
+
+function onMenu(ev: MouseEvent, item: InboxItem) {
+  openMenu(ev, item.menu, (key) => onItemPick(item, key))
+}
+
+/** 工艺审核 / 工厂能不能做 / 客户标准对国标 / 说明那几组里的一行；`where` = 它在哪一组、哪一小组 */
+function rowMenu(ev: MouseEvent, r: InboxRow, where: string[]) {
+  openMenu(ev, r.menu ?? [], (key) => {
+    if (key === 'open') void locate(r.file_id, r.quote || '')
+    else if (key === ASK_AI) ask([{ cells: r.cells, where }])
+  })
+}
+
+/** 「产品明细」「尺寸」展开的那一行 */
+function pieceMenu(ev: MouseEvent, item: InboxItem, p: InboxPiece) {
+  openMenu(ev, p.menu ?? [], (key) => {
+    if (key === 'open') void locate(p.file_id, p.quote)
+    else if (key === ASK_AI) ask([{ cells: p.cells, where: [item.name] }])
+  })
+}
+
+function onItemPick(item: InboxItem, key: string) {
+  if (key === ASK_AI) ask([{ name: item.name, value: item.value }])
+  else if (key === 'fill') openAnswer(item)
   else if (key === 'confirm') void post('answer', { key: item.key, action: 'confirm', value: item.inferred || item.shown })
   else if (key === 'clear') void post('answer', { key: item.key, action: 'clear' })
   else if (key === 'excuse') void openExcuse(item)
@@ -358,60 +412,86 @@ function itemsChanged() {
     </div>
 
     <div class="groups">
-      <section v-for="g in groups" :key="g.key" class="group">
-        <button type="button" class="group-head" @click="toggle(g.key, g.open)">
-          <LineIcon :name="isOpen(g.key, g.open) ? 'chevron-down' : 'chevron-right'" :size="12" />
-          <span data-kind="data">{{ g.title }}</span>
-        </button>
-        <template v-if="isOpen(g.key, g.open)">
-          <div v-if="g.lead" class="lead" data-kind="data">{{ g.lead }}</div>
-          <table v-if="g.items?.length" class="items">
-            <thead>
-              <tr><th v-for="c in data?.columns ?? []" :key="c">{{ c }}</th></tr>
-            </thead>
-            <tbody>
-              <template v-for="item in g.items" :key="item.key">
-                <tr :title="item.tooltip" data-kind="data" @dblclick="onDouble(item)"
-                    @contextmenu.prevent="(ev: MouseEvent) => onMenu(ev, item)">
-                  <td class="label" :class="{ important: item.important_missing }">
-                    <button v-if="item.pieces?.length" type="button" class="expander"
-                            @click.stop="opened[item.key] = !opened[item.key]">
-                      <LineIcon :name="opened[item.key] ? 'chevron-down' : 'chevron-right'" :size="10" />
-                    </button>
-                    {{ item.name }}
-                  </td>
-                  <td class="value">
-                    <a-select v-if="item.choice" class="choice" :value="item.choice.picked || undefined"
-                              :placeholder="zh.data.notProvided" :options="item.options" :aria-label="item.name"
-                              @change="(v: unknown) => choose(item, v)" />
-                    <span v-if="item.choice?.rest" class="rest">{{ item.choice.rest }}</span>
-                    <span v-if="!item.choice" :class="{ missing: !item.value }">{{ item.value || zh.data.notProvided }}</span>
-                  </td>
-                  <td class="where">{{ item.where }}</td>
+      <table v-if="groups.length" class="tree">
+        <colgroup>
+          <col class="c-label" />
+          <col class="c-value" />
+          <col />
+        </colgroup>
+        <thead>
+          <tr><th v-for="c in data?.columns ?? []" :key="c">{{ c }}</th></tr>
+        </thead>
+        <tbody v-for="g in groups" :key="g.key">
+          <tr class="head">
+            <td colspan="3">
+              <button type="button" class="group-head" @click="toggle(g.key, g.open)">
+                <LineIcon :name="isOpen(g.key, g.open) ? 'chevron-down' : 'chevron-right'" :size="12" />
+                <span data-kind="data">{{ g.title }}</span>
+              </button>
+            </td>
+          </tr>
+          <template v-if="isOpen(g.key, g.open)">
+            <tr v-if="g.lead" class="data">
+              <td colspan="3" class="d1" :title="g.lead" data-kind="data">{{ g.lead }}</td>
+            </tr>
+            <template v-for="item in g.items ?? []" :key="item.key">
+              <tr class="data item" :title="item.tooltip" data-kind="data" @dblclick="onDouble(item)"
+                  @contextmenu.prevent="(ev: MouseEvent) => onMenu(ev, item)">
+                <td class="d1 label" :class="{ important: item.important_missing }">
+                  <button v-if="item.pieces?.length" type="button" class="expander" :aria-label="item.name"
+                          @click.stop="togglePieces(item)">
+                    <LineIcon :name="piecesOpen(item) ? 'chevron-down' : 'chevron-right'" :size="10" />
+                  </button>
+                  {{ item.name }}
+                </td>
+                <td class="value" :class="{ important: item.important_missing }">
+                  <a-select v-if="item.choice" class="choice" :value="item.choice.picked || undefined"
+                            :placeholder="zh.data.notProvided" :options="item.options" :aria-label="item.name"
+                            @change="(v: unknown) => choose(item, v)" />
+                  <span v-if="item.choice?.rest" class="rest">{{ item.choice.rest }}</span>
+                  <span v-if="!item.choice" :class="{ missing: !item.value }">{{ item.value || zh.data.notProvided }}</span>
+                </td>
+                <td class="where">{{ item.where }}</td>
+              </tr>
+              <template v-if="item.pieces?.length && piecesOpen(item)">
+                <tr v-for="(p, i) in item.pieces" :key="`${item.key}-${i}`" class="data piece" data-kind="data"
+                    @dblclick="locate(p.file_id, p.quote)"
+                    @contextmenu.prevent="(ev: MouseEvent) => pieceMenu(ev, item, p)">
+                  <td v-for="(c, j) in p.cells" :key="j" :class="{ d2: j === 0 }" :title="c">{{ c }}</td>
                 </tr>
-                <template v-if="item.pieces?.length && opened[item.key]">
-                  <tr v-for="(p, i) in item.pieces" :key="`${item.key}-${i}`" class="piece" data-kind="data"
-                      @dblclick="locate(p.file_id, p.quote)">
-                    <td v-for="(c, j) in p.cells" :key="j">{{ c }}</td>
-                  </tr>
-                </template>
               </template>
-            </tbody>
-          </table>
-          <div v-for="(r, i) in g.rows" :key="`r${i}`" class="row" :title="r.tooltip" data-kind="data"
-               @dblclick="locate(r.file_id, r.quote)">{{ rowText(r) }}</div>
-          <div v-for="s in g.subs" :key="s.key" class="sub">
-            <button type="button" class="sub-head" @click="toggle(`${g.key}/${s.key}`, s.open)">
-              <LineIcon :name="isOpen(`${g.key}/${s.key}`, s.open) ? 'chevron-down' : 'chevron-right'" :size="10" />
-              <span data-kind="data">{{ s.title }}</span>
-            </button>
-            <template v-if="isOpen(`${g.key}/${s.key}`, s.open)">
-              <div v-for="(r, i) in s.rows" :key="i" class="row" :title="r.tooltip" data-kind="data"
-                   @dblclick="locate(r.file_id, r.quote)">{{ rowText(r) }}</div>
             </template>
-          </div>
-        </template>
-      </section>
+            <tr v-for="(r, i) in g.rows" :key="`r${i}`" class="data" data-kind="data"
+                @dblclick="locate(r.file_id, r.quote || '')"
+                @contextmenu.prevent="(ev: MouseEvent) => rowMenu(ev, r, [g.key])">
+              <td v-if="r.span" colspan="3" class="d1" :title="r.tooltip">{{ r.cells[0] }}</td>
+              <template v-else>
+                <td v-for="(c, j) in r.cells" :key="j" :class="{ d1: j === 0 }" :title="cellTip(r, j)">{{ c }}</td>
+              </template>
+            </tr>
+            <template v-for="s in g.subs" :key="s.key">
+              <tr class="head sub">
+                <td colspan="3">
+                  <button type="button" class="sub-head" @click="toggle(s.key, s.open)">
+                    <LineIcon :name="isOpen(s.key, s.open) ? 'chevron-down' : 'chevron-right'" :size="10" />
+                    <span data-kind="data">{{ s.title }}</span>
+                  </button>
+                </td>
+              </tr>
+              <template v-if="isOpen(s.key, s.open)">
+                <tr v-for="(r, i) in s.rows" :key="`${s.key}-${i}`" class="data" data-kind="data"
+                    @dblclick="locate(r.file_id, r.quote || '')"
+                    @contextmenu.prevent="(ev: MouseEvent) => rowMenu(ev, r, [g.key, s.key])">
+                  <td v-if="r.span" colspan="3" class="d2" :title="r.tooltip">{{ r.cells[0] }}</td>
+                  <template v-else>
+                    <td v-for="(c, j) in r.cells" :key="j" :class="{ d2: j === 0 }" :title="cellTip(r, j)">{{ c }}</td>
+                  </template>
+                </tr>
+              </template>
+            </template>
+          </template>
+        </tbody>
+      </table>
     </div>
 
     <div class="result-line" :class="{ bad }" role="status">{{ result }}</div>
@@ -554,8 +634,64 @@ function itemsChanged() {
   overflow: auto;
 }
 
-.group {
-  margin-bottom: 8px;
+/* 照电脑版那棵树：一行表头、三列（项 / 值 300 / 从哪来，同 inbox_panel 的列宽，第一列多留出缩进），组头跨三列；
+   第一格按层缩进（组 → 项或一片 → 展开的那一行） */
+.tree {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.c-label {
+  width: 210px;
+}
+
+.c-value {
+  width: 300px;
+}
+
+.tree th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  text-align: left;
+  padding: 4px 8px;
+  background: var(--table-header);
+  color: var(--text-hint);
+  font-weight: 500;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.tree td {
+  text-align: left;
+  padding: 4px 8px;
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+}
+
+.data td {
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.data.item td {
+  color: var(--text-primary);
+}
+
+.tree .d1 {
+  padding-left: 22px;
+}
+
+.tree .d2 {
+  padding-left: 40px;
+}
+
+.head td {
+  padding: 2px 0;
+}
+
+.head.sub td {
+  padding-left: 16px;
 }
 
 .group-head,
@@ -576,39 +712,8 @@ function itemsChanged() {
   font-weight: 600;
 }
 
-.sub {
-  padding-left: 16px;
-}
-
-.lead,
-.row {
-  padding: 2px 18px;
-  color: var(--text-secondary);
-}
-
-.row {
-  cursor: default;
-}
-
-.items {
-  width: 100%;
-  border-collapse: collapse;
-}
-
-.items th,
-.items td {
-  text-align: left;
-  padding: 4px 8px;
-  border-bottom: 1px solid var(--border-subtle);
-  vertical-align: middle;
-}
-
-.items th {
-  color: var(--text-hint);
-  font-weight: 500;
-}
-
-.label.important {
+.data.item .label.important,
+.data.item .value.important {
   color: var(--state-error);
 }
 
@@ -627,11 +732,6 @@ function itemsChanged() {
 
 .where {
   color: var(--text-secondary);
-}
-
-.piece td {
-  color: var(--text-secondary);
-  padding-left: 28px;
 }
 
 .dialog {

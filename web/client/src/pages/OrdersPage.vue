@@ -41,7 +41,7 @@ import { importCustomerWorkbook, profileMeta } from '../customerProfiles'
 import { downloadExport } from '../exportFiles'
 import { exportDocOf, exportLedger } from '../exportsFlow'
 import { askChoice, askConfirm, askForm } from '../dialogs'
-import { downloadFile } from '../files'
+import { downloadFile, fileUrl, setDownloadUrl } from '../files'
 import { zh } from '../locale/zh-CN'
 import { session } from '../session'
 import { refreshBadges } from '../shell/badges'
@@ -610,9 +610,8 @@ function deleteFolder() {
 function dragOut(ev: DragEvent, id: number | null) {
   const f = fileById(id)
   if (!f || !ev.dataTransfer) return
-  const url = new URL(`api/files/${f.id}/content`, window.location.href).href
   // Chrome / Edge 认这个格式：拖到桌面上就按这个名字下载；只拖了一份（同资源页里拖出去那一张）
-  ev.dataTransfer.setData('DownloadURL', `application/octet-stream:${f.file_name || f.id}:${url}`)
+  setDownloadUrl(ev.dataTransfer, fileUrl(f.id), f.file_name || String(f.id))
   // 拖进明言AI（第 4 期）：本来就在库里的文件，按编号记进对话（同电脑版 library_mime，不再登记一遍）
   const picked = fileSel.selected.value.includes(f.id) ? fileSel.selected.value : [f.id]
   const rows = picked.map((id) => fileById(id)).filter((x): x is FileRowJson => !!x)

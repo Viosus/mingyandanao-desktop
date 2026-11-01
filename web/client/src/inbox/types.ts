@@ -16,6 +16,8 @@ export interface InboxPiece {
   cells: string[]
   file_id: number | null
   quote: string
+  /** 右键那几项（电脑版这一行的菜单：有出处文件时「打开出处文件」） */
+  menu?: InboxMenuEntry[]
 }
 
 /** 清单上的一项（项 / 值 / 从哪来 三格 + 右键、双击、下拉要用的） */
@@ -41,6 +43,8 @@ export interface InboxItem {
   rule_ref: number | null
   choice?: { picked: string; missing: boolean; rest: string }
   pieces?: InboxPiece[]
+  /** 展开的那几行（产品明细、尺寸）收放按什么记（同电脑版那棵树重摆时记收放的键） */
+  fold_key?: string
 }
 
 /** 工艺审核、工厂能不能做、客户标准对国标、说明那几组里的一行 */
@@ -49,6 +53,12 @@ export interface InboxRow {
   tooltip: string
   file_id?: number | null
   quote?: string
+  /** 三格各自的悬停（客户标准对国标那几行，同电脑版）；没有就整行一个 */
+  tips?: string[]
+  /** 右键那几项（客户标准对国标那几行：有出处文件时「打开出处文件」） */
+  menu?: InboxMenuEntry[]
+  /** 跨三列摆（「说明」那几行，同电脑版 setFirstColumnSpanned） */
+  span?: boolean
 }
 
 export interface InboxSub {
