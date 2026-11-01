@@ -167,6 +167,10 @@ def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTra
 
     for module in (inbox_router, knowledge_maintain):
         app.include_router(module.router, prefix="/api")
+    # 2026-11-01：首页「你还可以」的「管理」与右键「不显示」（按人存）
+    from web.server.routers import home as home_router
+
+    app.include_router(home_router.router, prefix="/api")
 
     if serve_frontend:
         dist = Path(conf["frontend"]["dist"]) if conf["frontend"]["dist"] else DIST_DEFAULT

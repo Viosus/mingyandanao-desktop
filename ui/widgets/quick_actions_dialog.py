@@ -23,11 +23,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from bll.widgets import quick_actions as qa
 from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role, wire_button_cursors
 from ui.widgets.line_icons import IconButton
 
-TITLE = "管理「你还可以」"
+#: 窗上的几个名字在 `bll/widgets/quick_actions.py`（网页版首页那一扇同一份）
+TITLE = qa.MANAGE_TITLE
 
 _KEY_ROLE = Qt.ItemDataRole.UserRole
 
@@ -63,10 +65,10 @@ class QuickActionsDialog(QDialog):
 
         side = QVBoxLayout()
         side.setSpacing(T.px(6))
-        self._up = IconButton("chevron-up", label="上移")
+        self._up = IconButton("chevron-up", label=qa.MOVE_UP)
         self._up.clicked.connect(lambda: self.move_current(-1))
         side.addWidget(self._up)
-        self._down = IconButton("chevron-down", label="下移")
+        self._down = IconButton("chevron-down", label=qa.MOVE_DOWN)
         self._down.clicked.connect(lambda: self.move_current(1))
         side.addWidget(self._down)
         side.addStretch()
@@ -75,11 +77,11 @@ class QuickActionsDialog(QDialog):
 
         row = QHBoxLayout()
         row.addStretch()
-        cancel = QPushButton("取消")
+        cancel = QPushButton(qa.CANCEL)
         set_btn_role(cancel, "muted")
         cancel.clicked.connect(self.reject)
         row.addWidget(cancel)
-        ok = QPushButton("确定")
+        ok = QPushButton(qa.OK)
         set_btn_role(ok, "primary")
         ok.setDefault(True)
         ok.clicked.connect(self.accept)

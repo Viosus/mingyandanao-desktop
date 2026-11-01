@@ -23,6 +23,7 @@ from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QFont, QPainter, QPen
 from PySide6.QtWidgets import QAbstractButton, QHBoxLayout, QSizePolicy, QWidget
 
+from bll.widgets.quick_actions import EDGE_NAMES
 from bll.widgets.theme import T
 from ui.widgets.line_icons import paint_icon, token_color
 from ui.widgets.press_feedback import press_offset
@@ -41,8 +42,8 @@ ROW_SPACING_PX = 12
 EDGE_PX = 32
 EDGE_INSET_PX = 4
 WHEEL_STEP_PX = 90
-#: 边上那两枚圆钮的名字（悬停与读屏名同一个，铁律 12：只是名字）
-EDGE_NAMES = {"left": "向左滑", "right": "向右滑"}
+#: 边上那两枚圆钮的名字（悬停与读屏名同一个，铁律 12：只是名字）在 `bll/widgets/quick_actions.EDGE_NAMES`（网页版同一份），
+#: 上面 import 进来
 
 
 class QuickActionCard(QAbstractButton):

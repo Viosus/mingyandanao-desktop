@@ -1318,14 +1318,26 @@ def template_drop(body: TemplateDropBody, request: Request, user: WebUser = Depe
 # ── 「转换规则」小窗 ─────────────────────────────────────────────────────
 
 
-@router.post("/format/rules")
-def rules(body: BoxBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
-    """「转换规则」小窗：这一条转换叫什么、带不带规则（不带时那一句事实或原因）、带的话列哪几条（`assemble.rules_for`，
-    装配同一份判据）、下一次会带几条几字。"""
-    from bll.formats import planner
-    from bll.knowledge.assemble import Context
+class RulesBody(BoxBody):
+    #: 窗刚打开：先把本机快照刷成库里现在的样子（同电脑版小窗一打开那一下：转格式只读快照，列出来的「已确认」才是下一次真会带的）
+    fresh: bool = False
 
-    sess = session_of(request.app.state.brain, user)
+
+class RulesSaveBody(BoxBody):
+    #: 在哪一栏写的：mine（我自己，存了就生效）/ shared（公司共享，有「审核确认」的存了就生效，没有的待确认）
+    tab: str = "mine"
+    #: 改的是哪一条（列表上那一行的编号）；空 = 新加一条
+    edit_id: str = ""
+    title: str = ""
+    text: str = ""
+    #: 版式（勾选的几种，`any` / 一种 / 逗号接的几种）；空 = 新的一条照这一条转换的那一种、改的那一条照它原来的
+    layout: str = ""
+
+
+def _rules_scope(sess, body: BoxBody):
+    """(小窗的标题, `planner.rules_scope` 那一份, 换原名的表)。判据同电脑版 `format_activity._rules_scope`（`bll/formats/planner`）。"""
+    from bll.formats import planner
+
     entries = sess.resolve([s.model_dump() for s in body.sources])
     st = _state(sess, body)
     box = sess.box(entries, body.notes)
@@ -1335,16 +1347,122 @@ def rules(body: BoxBody, request: Request, user: WebUser = Depends(current_user)
     if st["options"]:
         title += " · " + by_value.get(option, "")
     scope = planner.rules_scope(box, body.target, option, busy=sess.running is not None, blocked=st["blocked"])
-    swaps = _swaps({e.path: {"name": e.name} for e in entries})
+    return title, scope, _swaps({e.path: {"name": e.name} for e in entries})
+
+
+def _rules_ctx(scope):
+    from bll.knowledge.assemble import Context
+
+    return Context(feature="format", layout=scope.layout, drawing=scope.drawing)
+
+
+def _rule_lines(ctx, me: str, *, fresh: bool = False) -> tuple[list, list, bool]:
+    """这一条转换的全部规则行、要说的几句、是不是连不上公司库（`rules_window.gather`，电脑版小窗同一份）。连不上公司库摆本机快照、只能看。"""
+    from bll.formats import rules_window
+    from bll.knowledge import maintain
+    from bll.store import db
+
+    try:
+        conn = db.connect()
+    except OSError as exc:
+        from bll.errtext import said
+
+        lines, notes, offline = rules_window.gather(None, ctx, me)
+        return lines, [said(exc), *notes], offline
+    try:
+        lines, notes, offline = rules_window.gather(conn, ctx, me)
+        if fresh:
+            snap = maintain.snapshot_said(conn)
+            if snap and snap not in notes:
+                notes.append(snap)
+    finally:
+        conn.close()
+    return lines, notes, offline
+
+
+@router.post("/format/rules")
+def rules(body: RulesBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """「转换规则」小窗：这一条转换叫什么、带不带规则（不带时那一句事实或原因）、带的话列哪几条（`rules_window.gather`，
+    生效的那几条照装配合页算、待确认的接在后面；判据同电脑版小窗）、两栏各能不能新加、一栏一条都没有时那一句、下一次会带几条几字。
+    每一行带着在这里能不能改（`rules_window.editable`：程序执行的规则两栏都只能看）。"""
+    from bll.formats import rules_window
+    from bll.knowledge import maintain
+
+    sess = session_of(request.app.state.brain, user)
+    title, scope, swaps = _rules_scope(sess, body)
     if not scope.carries:
         return _plain({"title": title, "said": scope.said, "rules": []}, swaps)
-    from bll.formats import rules_window
-
-    ctx = Context(feature="format", layout=scope.layout, drawing=scope.drawing)
-    rows = rules_window.listing(ctx)
+    ctx = _rules_ctx(scope)
+    me = maintain.owner_name()
+    lines, notes, offline = _rule_lines(ctx, me, fresh=body.fresh)
+    rows = [rules_window.row_json(line, tab="mine" if line.page.owner else "shared", me=me, offline=offline)
+            for line in rules_window.tab_lines(lines, me, "shared") + rules_window.tab_lines(lines, me, "mine")]
     said, over = rules_window.count_line(ctx)
-    return _plain({"title": title, "said": "", "rules": rows, "count_line": said, "over": over,
-                   "count": sum(1 for r in rows if r["carried"])}, swaps)
+    from bll.knowledge.model import LAYOUT_ZH, PICK_LAYOUTS
+
+    return _plain({
+        "title": title, "said": "", "rules": rows, "count_line": said, "over": over,
+        "count": sum(1 for r in rows if r["carried"]),
+        "tab": rules_window.first_tab(me),
+        "tabs": {k: {"can_add": rules_window.can_add(tab=k, me=me, offline=offline),
+                     "empty": rules_window.EMPTY_SAID[k]} for k, _label in rules_window.OWNER_TABS},
+        "offline": offline, "note": " ".join(s for s in notes if s),
+        "layout": rules_window.scope_layout(ctx),
+        "layouts": [{"key": k, "label": LAYOUT_ZH[k]} for k in PICK_LAYOUTS],
+        "rows_min": rules_window.SCOPE_ROWS, "body_lines": rules_window.SCOPE_BODY_LINES,
+    }, swaps)
+
+
+@router.post("/format/rules/save")
+def rules_save(body: RulesSaveBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """「转换规则」小窗里「保存这一条」（同电脑版小窗：`rules_window.page_for_window` → `store_window_page`）。
+    我自己的存了就生效；公司共享的新加 / 改都是交一份改法，有「审核确认」的当场生效、没有的待确认（替掉别人那份等审的改法要
+    「维护 AI 规则」，`store.propose` 那道闸）；程序执行的规则、连不上公司库、没登录时「我自己」那一栏一律不存；一格没改不存。
+    存是后台任务（规则存之前让 AI 定阶段与级别，几秒）；做完交回 {result, ok, id}。"""
+    from bll.formats import rules_window
+    from bll.knowledge import maintain
+
+    if body.tab not in {k for k, _label in rules_window.OWNER_TABS}:
+        raise bad_request("认不得这一栏。")
+    sess = session_of(request.app.state.brain, user)
+    _title, scope, _swaps_ = _rules_scope(sess, body)
+    if not scope.carries:
+        raise bad_request(scope.said or rules_window.CANT_EDIT_SAID)
+    ctx = _rules_ctx(scope)
+    me = maintain.owner_name()
+    lines, _notes, offline = _rule_lines(ctx, me)
+    row = None
+    if body.edit_id:
+        row = next((line.page for line in rules_window.tab_lines(lines, me, body.tab)
+                    if str(line.page.id or "") == body.edit_id), None)
+        if row is None:
+            raise not_found("这一条已经不在列表里了。")
+    if not rules_window.editable(row, tab=body.tab, me=me, offline=offline):
+        return {"job": "", "result": rules_window.CANT_EDIT_SAID, "ok": False}
+    page = rules_window.page_for_window(ctx, row, edit_id=body.edit_id, title=body.title, body=body.text,
+                                        layout=body.layout, tab=body.tab, me=me)
+    if not page.title.strip():
+        raise bad_request("标题空着。")
+    if rules_window.unchanged(row, page):
+        return {"job": "", "result": rules_window.unchanged_said(page.title), "ok": False}
+    fallback, ask = maintain.judge_plan(page, row, rules=True)
+    who = maintain.who_label()
+    review = maintain.can("KB_REVIEW")
+    state = request.app.state.brain
+
+    def work(job) -> dict:
+        from bll.store import db
+
+        if ask:
+            maintain.judge_keys(page, fallback, should_stop=job.should_stop)
+        conn = db.connect()
+        try:
+            ok, said = rules_window.store_window_page(conn, ctx, page, body.edit_id, who=who, review=review)
+        finally:
+            conn.close()
+        return {"result": said, "ok": bool(ok), "id": str(page.id or "")}
+
+    return {"job": state.jobs.submit(user.key, "format_rules_save", work, heavy=bool(ask)).id}
 
 
 # ── 首页「导出合同」「图纸信息提取」：先挑云文件夹 ─────────────────────

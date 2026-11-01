@@ -25,14 +25,20 @@
   添加公司知识）——都只是「去哪一页」，一件业务都不另写；不然「管理」里只能关、没得加。原先的四张照旧缺省显示；
 - 配置里两张单子都没提到的卡：`default_on` 的补在后面（冻住的老配置也看得到新卡，同上面那条），缺省不显示的不补。
   人在「管理」里存过一次，两张单子就写全了，以后加的卡照它自己的缺省。
+
+**两张单子怎么合、管理窗交回来的怎么收、右键「不显示」怎么挪、那几个名字**（2026-11-01 网页版跟上）挪进了
+`bll/widgets/quick_actions.py`，电脑版与网页版首页同一份；这里只剩卡片的名册（名字、图标、去哪一页、点了做什么）与读 ui.yaml。
+网页版照这个人存在服务器上的两张单子摆（`web/server/routers/home.py`），没存过就照本厂 ui.yaml。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-#: 最多几张卡（2026-10-26 起一排放不下就左右滑，这只是护栏：名册上全部的卡都摆得下）
-MAX_SLOTS = 12
+from bll.widgets import quick_actions as _qa
+
+#: 最多几张卡（判据在 `bll/widgets/quick_actions.py`，这里转引）
+MAX_SLOTS = _qa.MAX_SLOTS
 
 #: 首页的缺省配置（`ui.yaml` 的 home 段读不出时用；与 config/ui.example.yaml 同值，
 #: `tests/test_p4_review_home_offscreen.py` 拿两份比着钉住）
@@ -235,13 +241,6 @@ def home_choice(key: str) -> str:
     return value if value in HOME_CHOICES[key] else str(HOME_DEFAULT[key])
 
 
-def _key_list(value, fallback) -> list[str]:
-    """配置里那张单子（`quick_actions` / `quick_actions_hidden`）：认不成列表退回 `fallback`，元素一律当字串。"""
-    if not isinstance(value, (list, tuple)):
-        value = fallback
-    return [str(k) for k in value if str(k or "").strip()]
-
-
 def _pool(extra=()) -> dict:
     pool = {a.key: a for a in _BUILTINS}
     for a in extra:
@@ -251,8 +250,20 @@ def _pool(extra=()) -> dict:
     return pool
 
 
+def known_keys() -> list[str]:
+    """名册上全部的卡（不看目标页落没落地）：管理窗交回来的两张单子只认这几个 key（`quick_actions.tidy`）。"""
+    return [a.key for a in _BUILTINS]
+
+
+def _lists(order, hidden) -> tuple:
+    """两张单子：给了就用给的，没给读配置 `home.quick_actions` / `home.quick_actions_hidden`。"""
+    return (order if order is not None else home_setting("quick_actions"),
+            hidden if hidden is not None else home_setting("quick_actions_hidden"))
+
+
 def registry(available_pages, *, order=None, hidden=None, extra=()) -> list[QuickAction]:
-    """按配置顺序排好、要摆出来的卡片（最多 `MAX_SLOTS` 张）。
+    """按配置顺序排好、要摆出来的卡片（最多 `MAX_SLOTS` 张）。怎么合在 `bll/widgets/quick_actions.arrange`
+    （网页版首页同一份）：
 
     - `order`：显示的 key 与先后，缺省读配置 `home.quick_actions`；认不得的 key 跳过；
     - `hidden`：人关掉的 key，缺省读配置 `home.quick_actions_hidden`（2026-10-26）；关掉的一律不摆，
@@ -260,34 +271,17 @@ def registry(available_pages, *, order=None, hidden=None, extra=()) -> list[Quic
     - `available_pages`：已注册的页面 key，目标页不在里面的卡不显示；
     - `extra`：额外的卡，key 与内置重复直接抛（写错了要当场知道）。只有用例在用它造卡
       验截断与「冻住的配置也摆得出新卡」；真要加一张照文件头，在 `_BUILTINS` 与 `_HANDLERS` 里各加一条。
+    要藏掉一张：在「管理」里关掉（记进 `quick_actions_hidden`），别靠从 `quick_actions` 里删它。
     """
-    pool = _pool(extra)
-    keys = _key_list(order if order is not None else home_setting("quick_actions"),
-                     HOME_DEFAULT["quick_actions"])
-    off = set(_key_list(hidden if hidden is not None else home_setting("quick_actions_hidden"), []))
-    # 配置里两张单子都没提到的卡：缺省显示的补在后面（顺序仍听配置的）。用户的 ui.yaml 是他第一次存设置时
-    # 由模板整份抄出来的，之后就冻住了——照「配置列了哪几张就只摆哪几张」写，以后加的卡在这些机器上一张都不会
-    # 出现，而且一句话都不说（同 `excel_layouts._declared` 2026-09-17 那条）。缺省不显示的（`default_on=False`）不补。
-    # 要藏掉一张：在「管理」里关掉（记进 `quick_actions_hidden`），别靠从 `quick_actions` 里删它。
-    mentioned = set(keys) | off
-    keys = keys + [k for k, a in pool.items() if k not in mentioned and a.default_on]
-    available = set(available_pages)
-    out = []
-    for key in keys:
-        action = pool.get(key)
-        if action is None or key in off or action.page not in available or action in out:
-            continue
-        out.append(action)
-    return out[:MAX_SLOTS]
+    order, hidden = _lists(order, hidden)
+    return _qa.arrange(_pool(extra), order, hidden, available_pages, default_order=HOME_DEFAULT["quick_actions"])
 
 
 def catalog(available_pages, *, order=None, hidden=None, extra=()) -> list[tuple[QuickAction, bool]]:
     """「管理」窗里列的全名册：[(卡, 现在摆不摆)]。摆着的按首页上的先后在前，没摆的按名册先后接在后面。
-    目标页没注册的卡不列（摆出来勾上也不会出现）。"""
-    shown = registry(available_pages, order=order, hidden=hidden, extra=extra)
-    available = set(available_pages)
-    rest = [a for a in _pool(extra).values() if a not in shown and a.page in available]
-    return [(a, True) for a in shown] + [(a, False) for a in rest]
+    目标页没注册的卡不列（摆出来勾上也不会出现）。判据在 `bll/widgets/quick_actions.listing`。"""
+    order, hidden = _lists(order, hidden)
+    return _qa.listing(_pool(extra), order, hidden, available_pages, default_order=HOME_DEFAULT["quick_actions"])
 
 
 def remember_quick_actions(shown, hidden) -> None:

@@ -1,60 +1,175 @@
-<!-- 「转换规则」小窗（2026-10-27 网页版第 5 期），照电脑版 activity/format_rules_window.py：只列眼前这一条转换会带的那几条规则
-     （哪一组 / 状态 / 标题，选中一条下面摆它的正文），右上角「下一次会带 N 条规则（M 字）」；不经过 AI、不带规则的那几种只摆一句事实，
-     这一条本身转不了时摆那一句原因。挑哪几条是 bll/knowledge/assemble.rules_for（装配同一份判据），带哪一类是 bll/formats/planner。
-     规则在这里只看：写新规则、改、确认、驳回都到知识库「AI 规矩」那一页做。 -->
+<!-- 「转换规则」小窗（2026-10-27 网页版第 5 期只看；2026-11-01 能维护），照电脑版 activity/format_rules_window.py 里那个面板
+     （PagesPanel 给了 scope 的样子，2026-10-12 / 10-15 / 10-17 那三段）：
+     - 最上面一排：「公司共享 / 我自己」两栏（打开先摆「我自己」，没登录摆公司共享）+「新增一条」（两栏都有）+ 末尾「下一次会带 N 条规则（M 字）」；
+     - 表格只摆 哪一组 / 状态 / 标题，至少摆得下 6 行；编辑区只有标题、版式、正文（至少 6 行）、「保存这一条」；
+     - 我自己的规则存了就生效；公司共享的新加 / 改都是交一份改法，有「审核确认」的当场生效、没有的待确认；程序执行的规则两栏都只读；
+       一格没改就点保存什么都不存；确认 / 驳回 / 关掉 / 删除不在这里（到知识库「AI 规矩」那一页做）。
+     列哪几条、能不能改、存那一步、那几句话全是服务端照 bll/formats/rules_window（电脑版同一份）交的；不经过 AI、不带规则的那几种只摆一句事实。 -->
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
+import { api, errorText } from '../../api'
+import { postAndWait } from '../../inbox/run'
+import { zh } from '../../locale/zh-CN'
 
-export interface RuleRow { title: string; body: string; group: string; status: string; carried: boolean; owner: string }
-
-const props = defineProps<{
-  open: boolean
+export interface RuleRow {
+  id: string; title: string; body: string; group: string; status: string; carried: boolean; owner: string
+  layout: string; program: boolean; editable: boolean
+}
+export interface RulesPayload {
   title: string
   said: string
   rules: RuleRow[]
-  countLine: string
-  over: boolean
+  count_line?: string
+  over?: boolean
+  tab?: 'mine' | 'shared'
+  tabs?: Record<string, { can_add: boolean; empty: string }>
+  offline?: boolean
+  note?: string
+  layout?: string
+  layouts?: { key: string; label: string }[]
+  rows_min?: number
+  body_lines?: number
+}
+
+const props = defineProps<{
+  open: boolean
+  payload: RulesPayload | null
   columns: string[]
   tabs: { key: string; label: string }[]
+  /** 框里此刻装着什么（交给服务端重新判这一条转换带哪一类规则） */
+  request: () => Record<string, unknown>
 }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
 
+const data = ref<RulesPayload | null>(null)
 const tab = ref<'mine' | 'shared'>('shared')
-const picked = ref(-1)
+const editId = ref('')
+const f = reactive({ title: '', text: '', layout: 'any' })
+const said = ref('')
+const bad = ref(false)
+const saving = ref(false)
+
+function say(text: string, isBad = false) {
+  said.value = text
+  bad.value = isBad
+}
+
+const shown = computed(() => (data.value?.rules ?? []).filter((r) => r.owner === tab.value))
+const current = computed(() => (editId.value ? shown.value.find((r) => r.id === editId.value) ?? null : null))
+const canAdd = computed(() => !!data.value?.tabs?.[tab.value]?.can_add)
+// 编辑区能不能改：新的一条看这一栏能不能新加，选中的那一条看它自己（服务端 rules_window.editable）
+const editable = computed(() => (current.value ? current.value.editable : canAdd.value))
+const emptyText = computed(() => (data.value && !shown.value.length ? data.value.tabs?.[tab.value]?.empty ?? '' : ''))
+const rowsMin = computed(() => data.value?.rows_min ?? 6)
+const bodyLines = computed(() => data.value?.body_lines ?? 6)
+
+function blank() {
+  editId.value = ''
+  Object.assign(f, { title: '', text: '', layout: data.value?.layout || 'any' })
+}
+
+function pick(r: RuleRow) {
+  editId.value = r.id
+  Object.assign(f, { title: r.title, text: r.body, layout: r.layout || 'any' })
+}
 
 watch(() => props.open, (open) => {
   if (!open) return
-  tab.value = props.rules.some((r) => r.owner === 'mine') ? 'mine' : 'shared'
-  picked.value = -1
-})
+  data.value = props.payload
+  tab.value = props.payload?.tab === 'mine' ? 'mine' : 'shared'
+  say(props.payload?.note || '')
+  blank()
+}, { immediate: true })
 
-const shown = computed(() => props.rules.filter((r) => r.owner === tab.value))
-const current = computed(() => (picked.value >= 0 ? shown.value[picked.value] : null))
+function switchTab(key: 'mine' | 'shared') {
+  tab.value = key
+  blank()
+}
+
+function addNew() {
+  blank()
+}
+
+// 版式：「都适用」单独一格；勾了它就是都适用（同知识库编辑小窗）
+const pickedLayouts = computed<string[]>({
+  get: () => (f.layout === 'any' || !f.layout ? [] : f.layout === 'forms' ? ['contract', 'order', 'statement']
+    : f.layout.split(',').filter((s) => s)),
+  set: (keys) => { f.layout = keys.length ? keys.join(',') : 'any' },
+})
+const allLayouts = computed({ get: () => f.layout === 'any' || !f.layout, set: (on: boolean) => { f.layout = on ? 'any' : 'contract' } })
+
+async function reload(keepId = '', keepTitle = '') {
+  const got = await api<RulesPayload>('format/rules', { method: 'POST', body: props.request() })
+  data.value = got
+  if (!got.rules) return
+  const hit = (keepId && shown.value.find((r) => r.id === keepId))
+    || (keepTitle && shown.value.find((r) => r.title === keepTitle)) || null
+  if (hit) pick(hit)
+  else blank()
+}
+
+async function save() {
+  if (!f.title.trim() || saving.value || !editable.value) return
+  saving.value = true
+  try {
+    const got = await postAndWait<{ result: string; ok: boolean; id?: string }>('format/rules/save', {
+      ...props.request(), tab: tab.value, edit_id: editId.value, title: f.title, text: f.text, layout: f.layout,
+    })
+    if (got.ok) await reload(got.id || '', f.title.trim())
+    say(got.result, !got.ok)
+  } catch (err) {
+    say(errorText(err), true)
+  } finally {
+    saving.value = false
+  }
+}
 </script>
 
 <template>
-  <a-modal :open="open" :title="title" :footer="null" centered width="min(860px, 94vw)" destroy-on-close @cancel="emit('close')">
-    <div v-if="said" class="said" role="status">{{ said }}</div>
-    <template v-else>
+  <a-modal :open="open" :title="data?.title || ''" :footer="null" centered width="min(900px, 94vw)" destroy-on-close
+           @cancel="emit('close')">
+    <div v-if="data?.said" class="said" role="status">{{ data.said }}</div>
+    <template v-else-if="data">
       <div class="bar">
-        <a-radio-group v-model:value="tab" size="small" @change="picked = -1">
+        <a-radio-group :value="tab" size="small" @update:value="switchTab">
           <a-radio-button v-for="t in tabs" :key="t.key" :value="t.key">{{ t.label }}</a-radio-button>
         </a-radio-group>
-        <span class="count" :class="{ over }" data-kind="data">{{ countLine }}</span>
+        <a-button size="small" :disabled="!canAdd" @click="addNew">{{ zh.name.addRule }}</a-button>
+        <span class="count" :class="{ over: data.over }" data-kind="data">{{ data.count_line }}</span>
       </div>
-      <div class="list">
+      <div class="list" :style="{ minHeight: `calc(${rowsMin} * 2em + 2.2em)` }">
         <table>
           <thead><tr><th v-for="c in columns" :key="c">{{ c }}</th></tr></thead>
           <tbody>
-            <tr v-for="(r, i) in shown" :key="i" :class="{ on: i === picked, off: !r.carried }" @click="picked = i">
+            <tr v-for="r in shown" :key="r.id" :class="{ on: r.id === editId, off: !r.carried }" @click="pick(r)">
               <td data-kind="data">{{ r.group }}</td>
               <td data-kind="data">{{ r.status }}</td>
               <td data-kind="data">{{ r.title }}</td>
             </tr>
           </tbody>
         </table>
+        <div v-if="emptyText" class="empty" data-kind="data">{{ emptyText }}</div>
       </div>
-      <pre v-if="current" class="body" data-kind="data">{{ current.body }}</pre>
+      <div class="editor">
+        <label class="field"><span>{{ zh.name.title }}</span>
+          <a-input v-model:value="f.title" :disabled="!editable" :aria-label="zh.name.title" />
+        </label>
+        <div class="field">
+          <span>{{ zh.name.layout }}</span>
+          <div class="layouts">
+            <a-checkbox v-model:checked="allLayouts" :disabled="!editable">{{ zh.name.allLayouts }}</a-checkbox>
+            <a-checkbox-group v-model:value="pickedLayouts" :disabled="!editable || allLayouts"
+                              :options="(data.layouts ?? []).map((o) => ({ value: o.key, label: o.label }))" />
+          </div>
+        </div>
+        <a-textarea v-model:value="f.text" :auto-size="{ minRows: bodyLines, maxRows: 18 }" :placeholder="zh.ph.body"
+                    :disabled="!editable" :aria-label="zh.name.body" />
+        <div class="keys">
+          <a-button v-if="editable" type="primary" :disabled="!f.title.trim()" :loading="saving" @click="save">
+            {{ zh.name.saveRule }}</a-button>
+        </div>
+      </div>
+      <div v-if="said" class="result" :class="{ bad }" role="status" data-kind="data">{{ said }}</div>
     </template>
   </a-modal>
 </template>
@@ -102,6 +217,8 @@ th {
 
 td {
   padding: 4px 8px;
+  line-height: 1.5em;
+  cursor: pointer;
 }
 
 tr.on td {
@@ -112,15 +229,43 @@ tr.off td {
   color: var(--text-hint);
 }
 
-.body {
-  margin: 8px 0 0;
-  padding: 10px 12px;
-  max-height: 30vh;
-  overflow: auto;
-  white-space: pre-wrap;
-  word-break: break-all;
-  font-family: inherit;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-card);
+.empty {
+  padding: 8px;
+  color: var(--text-secondary);
+}
+
+.editor {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.layouts {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.keys {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.result {
+  margin-top: 8px;
+  color: var(--text-secondary);
+}
+
+.result.bad {
+  color: var(--state-error);
 }
 </style>

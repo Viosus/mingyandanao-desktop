@@ -1,7 +1,10 @@
 <!-- 首页（2026-10-26 网页版第 1 期），照电脑版 activity/home_activity.py，自上而下：
      - 会话框「有什么可以帮到你的吗？」（第 4 期，components/HomePrompt.vue）：交给明言AI，结果与没交出去的原因写在下面那一行；
      - 「你还可以」：卡片名册与先后是服务端照电脑版 home_actions.registry 交的；这里只摆网页版做得了的那几张
-       （目标页做好了、那件事网页上也做得了：`ACTIONS`）；一张都没有时整截不摆；
+       （目标页做好了、那件事网页上也做得了：`ACTIONS`）。2026-11-01 跟上电脑版 10-26 那一笔：标题右边「管理」
+       （components/QuickActionsDialog.vue：勾摆哪几张、排先后）、卡片右键「不显示「X」」/「管理…」、一排放不下左右滑
+       （components/QuickActionRow.vue）；两张单子按人存在服务器上（web/server/routers/home.py，判据 bll/widgets/quick_actions）。
+       全关掉了「管理」还在（不然再也找不回来）；
      - 「待办事项」：只摆到点了、没做完的（服务端 todos 交的 home）；记一条、勾、删、点一条去那一页；
      - 「订单文件夹」：资源页那一份（同一个检索栏、同一个排法），首页自己的「大图标 / 详细信息」一格，一行最多 4 张；
        单击只选中，双击去资源页进那个文件夹，右键是资源页那一份菜单；「筛选」去资源页展开检索栏。
@@ -14,9 +17,10 @@ import ContextMenu from '../components/ContextMenu.vue'
 import CustomerProfileDialog from '../components/CustomerProfileDialog.vue'
 import DetailsTable from '../components/DetailsTable.vue'
 import IconButton from '../components/IconButton.vue'
-import LineIcon from '../components/LineIcon.vue'
 import TodoBar from '../components/TodoBar.vue'
 import HomePrompt from '../components/HomePrompt.vue'
+import QuickActionRow, { type QuickCard } from '../components/QuickActionRow.vue'
+import QuickActionsDialog, { type QuickEntry } from '../components/QuickActionsDialog.vue'
 import { orderMenu, type OrderMenuHost } from '../composables/orderMenu'
 import { useSelection } from '../composables/selection'
 import { followJob, type JobHandle } from '../jobs'
@@ -55,7 +59,7 @@ const folderPick = ref<{ open: boolean; what: string; option: string }>({ open: 
 
 function pickFolder(key: string, option: string): boolean {
   if (!isBuilt('format')) return false
-  const card = (session.shell?.quick_actions ?? []).find((a) => a.key === key)
+  const card = (quick.value?.catalog ?? session.shell?.quick_actions ?? []).find((a) => a.key === key)
   folderPick.value = { open: true, what: card?.title || '', option }
   return true
 }
@@ -107,8 +111,77 @@ function say(text: string, isBad = false) {
   bad.value = isBad
 }
 
-const actions = computed(() => (session.shell?.quick_actions ?? [])
-  .filter((a) => isBuilt(openTarget(a.page)[0]) && Object.prototype.hasOwnProperty.call(ACTIONS, a.key)))
+// ---- 「你还可以」：摆哪几张、管理窗、右键（判据与字都在服务端 bll/widgets/quick_actions） ----
+
+interface QuickPayload {
+  cards: QuickCard[]
+  catalog: (QuickCard & { shown: boolean })[]
+  words: { manage: string; title: string; manage_menu: string; up: string; down: string; ok: string; cancel: string
+    edges: { left?: string; right?: string }; hide: string }
+  result: string
+}
+
+const quick = ref<QuickPayload | null>(null)
+const manageOpen = ref(false)
+
+/** 网页版做得了的那一张（目标页做好了、那件事网页上也做得了） */
+function doable(a: { key: string; page: string }): boolean {
+  return isBuilt(openTarget(a.page)[0]) && Object.prototype.hasOwnProperty.call(ACTIONS, a.key)
+}
+
+const actions = computed<QuickCard[]>(() => (quick.value?.cards ?? session.shell?.quick_actions ?? []).filter(doable))
+const manageEntries = computed<QuickEntry[]>(() => (quick.value?.catalog ?? []).filter(doable)
+  .map((a) => ({ key: a.key, title: a.title, shown: a.shown })))
+
+function applyQuick(p: QuickPayload) {
+  quick.value = p
+  // 别处（挑云文件夹那一扇的标题）也照这个人现在摆的那几张
+  if (session.shell) session.shell.quick_actions = p.cards
+  if (p.result) say(p.result)
+}
+
+async function loadQuick() {
+  try {
+    applyQuick(await api<QuickPayload>('home/quick'))
+  } catch {
+    // 取不到就照外壳那一份摆（session.shell.quick_actions），管理与右键等取到了再说
+  }
+}
+
+async function saveQuick(shown: string[], hidden: string[]) {
+  manageOpen.value = false
+  try {
+    applyQuick(await api<QuickPayload>('home/quick', { method: 'PUT', body: { shown, hidden } }))
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+async function hideQuick(key: string) {
+  try {
+    applyQuick(await api<QuickPayload>('home/quick/hide', { method: 'POST', body: { key } }))
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+function onQuickMenu(ev: MouseEvent, card: QuickCard) {
+  const w = quick.value?.words
+  if (!w) return
+  const items: MenuEntry[] = [
+    { key: 'hide', label: w.hide.replace('{title}', card.title) },
+    { key: '-', label: '', divider: true },
+    { key: 'manage', label: w.manage_menu },
+  ]
+  menu.value = {
+    open: true, x: ev.clientX, y: ev.clientY, items,
+    on: (k: string) => {
+      menu.value.open = false
+      if (k === 'hide') void hideQuick(card.key)
+      else if (k === 'manage') manageOpen.value = true
+    },
+  }
+}
 
 function runAction(key: string) {
   const fn = ACTIONS[key]
@@ -264,6 +337,7 @@ function onOrderMenu(ev: MouseEvent, id: number | null) {
 
 watch(todoPulse, () => void loadTodos())
 onMounted(() => {
+  void loadQuick()
   void loadTodos()
   void loadFolders()
 })
@@ -274,14 +348,14 @@ onBeforeUnmount(() => job?.close())
   <div class="page-root home">
     <div class="column">
       <HomePrompt v-if="isBuilt('chat')" data-tour="prompt" @said="(text: string, isBad: boolean) => say(text, isBad)" />
-      <template v-if="actions.length">
-        <div class="section-title">{{ zh.name.youCanAlso }}</div>
-        <div class="actions">
-          <button v-for="a in actions" :key="a.key" type="button" class="action" @click="runAction(a.key)">
-            <span class="disc"><LineIcon :name="a.icon" :size="20" /></span>
-            <span class="action-title">{{ a.title }}</span>
-          </button>
+      <template v-if="actions.length || quick">
+        <div class="qa-head">
+          <span class="section-title">{{ zh.name.youCanAlso }}</span>
+          <span class="gap" />
+          <IconButton v-if="quick" icon="edit" :name="quick.words.manage" @click="manageOpen = true" />
         </div>
+        <QuickActionRow v-if="actions.length" :cards="actions" :edges="quick?.words.edges ?? {}"
+                        @run="runAction" @menu="onQuickMenu" />
       </template>
       <div v-if="note" class="result-line" :class="{ bad }" role="status">{{ note }}</div>
 
@@ -321,6 +395,8 @@ onBeforeUnmount(() => job?.close())
     <FolderPickerDialog :open="folderPick.open" :what="folderPick.what" :current="state.openFolder ?? null"
                         @done="onFolderPicked" />
     <CustomerProfileDialog :open="profile.open" :name="profile.name" :customer-id="null" @close="onProfileClosed" />
+    <QuickActionsDialog v-if="quick" :open="manageOpen" :entries="manageEntries" :words="quick.words"
+                        @done="saveQuick" @close="manageOpen = false" />
   </div>
 </template>
 
@@ -348,48 +424,10 @@ onBeforeUnmount(() => job?.close())
   margin: 0;
 }
 
-.actions {
+.qa-head {
   display: flex;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.action {
-  width: 124px;
-  height: 120px;
-  border: 1px solid var(--border-card);
-  border-radius: var(--radius-card);
-  background: var(--bg-card);
-  display: flex;
-  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 10px;
-  cursor: pointer;
-  font: inherit;
-  color: var(--text-primary);
-}
-
-.action:hover {
-  border-color: var(--accent-primary);
-}
-
-.action:active {
-  transform: translateY(1px);
-}
-
-.disc {
-  width: 56px;
-  height: 56px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  background: var(--accent-soft);
-  color: var(--accent-icon);
-}
-
-.action-title {
-  font-size: 1rem;
+  gap: 6px;
 }
 
 .folders-head {

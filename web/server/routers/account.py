@@ -8,9 +8,7 @@
 
 from __future__ import annotations
 
-import json
 import os
-from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
@@ -18,6 +16,7 @@ from starlette.concurrency import run_in_threadpool
 
 from bll import context
 from web.server import glassauth
+from web.server import prefs as prefs_file
 from web.server.deps import WebUser, current_user, no_user
 from web.server.ratelimit import TOO_MANY
 from web.server.settings import FONT_SCALES, THEMES
@@ -166,21 +165,14 @@ def refresh(request: Request, user: WebUser = Depends(current_user)) -> dict:
 
 # ---------------------------------------------------------------- 外观偏好
 
-def _prefs_path() -> Path:
-    return context.user_dir("prefs.json")
-
-
 def _read_prefs() -> dict:
+    """外观那两格（收拾过：认不得的退回缺省）。文件里别的格子（首页「你还可以」那两张单子）不在这里交。"""
     out = dict(PREFS_DEFAULT)
-    try:
-        raw = json.loads(_prefs_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        raw = {}
-    if isinstance(raw, dict):
-        if raw.get("theme") in {v for _l, v in THEMES}:
-            out["theme"] = raw["theme"]
-        if raw.get("font_scale") in {v for _l, v in FONT_SCALES}:
-            out["font_scale"] = raw["font_scale"]
+    raw = prefs_file.read()
+    if raw.get("theme") in {v for _l, v in THEMES}:
+        out["theme"] = raw["theme"]
+    if raw.get("font_scale") in {v for _l, v in FONT_SCALES}:
+        out["font_scale"] = raw["font_scale"]
     return out
 
 
@@ -205,11 +197,8 @@ def put_prefs(body: PrefsBody, user: WebUser = Depends(current_user)) -> dict:
         if body.font_scale not in {v for _l, v in FONT_SCALES}:
             raise HTTPException(status_code=400, detail=f"没有「{body.font_scale}」这一档字号。")
         prefs["font_scale"] = body.font_scale
-    path = _prefs_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(prefs, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, path)
+    # 只改外观那两格：同一份文件里还记着首页「你还可以」那两张单子（`web/server/prefs.py`），整份重写就冲掉了
+    prefs_file.update({"theme": prefs["theme"], "font_scale": prefs["font_scale"]})
     return _prefs_payload(prefs)
 
 

@@ -440,7 +440,10 @@ class PagesPanel(QWidget):
         if self.scope is not None:
             # 小窗（2026-10-12）：没有「全部归属」，由上面那一对「公司共享 / 我自己」带着换，这个下拉不露面。打开时先摆
             # 「我自己」（同日用户「点开转换规则以后先显示我自己的规则」）；没登录（个人规则存不了）时摆公司共享
-            self.owner_filter.setCurrentIndex(2 if owner_name() else 1)
+            # （`bll/formats/rules_window.first_tab`，网页版整理页同一份）
+            from bll.formats.rules_window import first_tab
+
+            _pick(self.owner_filter, first_tab(owner_name()))
         self.owner_filter.currentIndexChanged.connect(lambda _i: self._on_owner_filter())
         self.owner_filter.setVisible(self.rules and self.scope is None)
         # 行业通识只按问题检索，「用在哪」对它没有意义（2026-10-26）
@@ -458,9 +461,10 @@ class PagesPanel(QWidget):
         self.top_bar = bar
         self.owner_tabs = None
         if self.scope is not None:
+            from bll.formats.rules_window import OWNER_TABS
             from ui.widgets.segmented_tabs import SegmentedTabs
 
-            self.owner_tabs = SegmentedTabs([("shared", "公司共享"), ("mine", "我自己")])
+            self.owner_tabs = SegmentedTabs(list(OWNER_TABS))
             self.owner_tabs.set_current(self._owner_tab())
             self.owner_tabs.picked.connect(self._on_owner_tab)
             bar.addWidget(self.owner_tabs)
@@ -806,9 +810,11 @@ class PagesPanel(QWidget):
             # （2026-10-15 用户「转换规则的小弹窗里面需要可以新增公司共享规则」）、也能改已有的一条（2026-10-17），有「审核确认」
             # 的存了就生效、没有的存成待确认（`_confirm_after_save`）。个人规则要登录了才存得了，公司共享的不要
             # （单机模式没有登录这回事）。连不上公司库时摆的是本机快照，什么都改不了（2026-10-05）
-            mine = self._owner_tab() == "mine"
+            # 判据在 `bll/formats/rules_window.can_add`（网页版整理页同一份）
+            from bll.formats.rules_window import can_add
+
             for btn in (self.new_btn, self.save_btn):
-                btn.setEnabled(not self.offline and (bool(owner_name()) or not mine))
+                btn.setEnabled(can_add(tab=self._owner_tab(), me=owner_name(), offline=self.offline))
             self._sync_scope_editor()
             if self.offline:
                 for btn in (self.confirm_btn, self.reject_btn, self.hide_btn, self.delete_btn,
@@ -1015,7 +1021,9 @@ class PagesPanel(QWidget):
         if not rows and not said:
             # 库没开成时 db_said 已在 said 里，走不到这儿：没读到库就不说「没有」
             if scope:
-                said.append("没有我自己的规则。" if self._owner_tab() == "mine" else "没有公司共享的规则。")
+                from bll.formats.rules_window import EMPTY_SAID
+
+                said.append(EMPTY_SAID["mine" if self._owner_tab() == "mine" else "shared"])
             else:
                 said.append(_pages_empty_fact(keyword, STATUS_ZH.get(status, status), rules=self.rules,
                                               industry=self.industry))
@@ -1058,21 +1066,16 @@ class PagesPanel(QWidget):
           改法，有「审核确认」的存了就生效、没有的存成待确认（同新加那条，`_confirm_after_save`）；确认、驳回、关掉、删除
           照旧在知识库「AI 规矩」页签做。不要登录（单机模式没有登录这回事）。
         两栏里程序执行的规则都只能看：标题与正文由程序按参数写，改了存的时候也会被程序写回去。
-        知识库那一页恒为真（不管）。"""
+        知识库那一页恒为真（不管）。判据在 `bll/formats/rules_window.editable`（网页版整理页同一份）。"""
         if self.scope is None:
             return True
-        if self.offline:
-            return False
-        mine = self._owner_tab() == "mine"
-        me = owner_name()
-        if mine and not me:
-            return False
+        from bll.formats.rules_window import can_add, editable
+
+        tab, me = self._owner_tab(), owner_name()
         if not self.edit_id:
-            return True
+            return can_add(tab=tab, me=me, offline=self.offline)
         row = self._edit_row
-        if row is None or (row.extra or {}).get("enforce") == "program":
-            return False
-        return row.owner == me if mine else not row.owner
+        return row is not None and editable(row, tab=tab, me=me, offline=self.offline)
 
     def _sync_scope_editor(self) -> None:
         """小窗：编辑区读写跟着 `_scope_editable`；保存键只在能存的时候摆出来。"""
@@ -1084,9 +1087,9 @@ class PagesPanel(QWidget):
         self.save_btn.setVisible(editable)
         self.layout_combo.setEnabled(editable)         # 只能看的那几条，版式也只能看
 
-    #: 小窗一眼至少看得到几条规则、正文至少摆得下几行（2026-10-12 用户「起码要一次能浏览六行规则和六行规则标题」）
-    SCOPE_ROWS = 6
-    SCOPE_BODY_LINES = 6
+    #: 小窗一眼至少看得到几条规则、正文至少摆得下几行（2026-10-12 用户「起码要一次能浏览六行规则和六行规则标题」；
+    #: 数在 `bll/formats/rules_window`，网页版同一份）
+    from bll.formats.rules_window import SCOPE_BODY_LINES, SCOPE_ROWS
 
     def _fit_scope_heights(self) -> None:
         """小窗：表格至少摆得下 `SCOPE_ROWS` 行、正文至少摆得下 `SCOPE_BODY_LINES` 行。按眼前的字号现量（换字号再量一次）。"""
@@ -1122,11 +1125,11 @@ class PagesPanel(QWidget):
     # ---------------------------------------------------------------- 格式页「转换规则」小窗（2026-10-05）
 
     def _scope_layout(self) -> str:
-        """小窗里新加一条时「版式」缺省填哪一个：这一条转换的版式（同族的归一，合同不附明细也是合同）；没有就都适用。"""
-        from bll.knowledge.model import LAYOUT_ALIAS, LAYOUTS
+        """小窗里新加一条时「版式」缺省填哪一个：这一条转换的版式（同族的归一，合同不附明细也是合同）；没有就都适用。
+        （`bll/formats/rules_window.scope_layout`，网页版同一份）"""
+        from bll.formats.rules_window import scope_layout
 
-        want = LAYOUT_ALIAS.get(self.scope.layout, self.scope.layout) if self.scope is not None else ""
-        return want if want in LAYOUTS else "any"
+        return scope_layout(self.scope)
 
     def _scope_defaults(self) -> None:
         """小窗里编辑区的缺省：适用 = 转格式、版式 = 这一条转换的版式。知识库那一页不动。"""
@@ -1137,44 +1140,19 @@ class PagesPanel(QWidget):
 
     def _offline_rows(self, owner: str) -> tuple[list, str]:
         """连不上公司库时小窗摆什么：本机快照里的规则（转格式读的就是这一份；状态 / 关键词由 `_scope_rows` 筛显示）。
-        返回 (行, 那一句事实)。"""
-        from bll.knowledge import snapshot
+        返回 (行, 那一句事实)。（`bll/formats/rules_window.offline_rows`，网页版同一份）"""
+        from bll.formats.rules_window import offline_rows
 
-        pages, taken = snapshot.read()
-        rows = [p for p in pages if self._mine(p) and p.owner in ("", owner)]
-        if taken:
-            return rows, f"摆的是本机 {taken} 的规则副本，这里改不了。"
-        return rows, "这台电脑上还没有公司库里规则的本机副本，只摆了文件里的，这里改不了。"
+        return offline_rows(owner)
 
     def _scope_rows(self, files: list, db_rows: list, *, status: str = "", keyword: str = "") -> list:
-        """小窗列哪几行。`files` / `db_rows` 是**没按状态、关键词筛过**的全部规则。
+        """小窗列哪几行。`files` / `db_rows` 是**没按状态、关键词筛过**的全部规则。怎么挑、怎么排在
+        `bll/formats/rules_window.scope_rows`（网页版整理页同一份）：生效的那几条照装配合页的那个函数算，
+        不生效、要摆出来看的接在后面、一律不带，按组摆，最后才按状态 / 关键词筛显示。"""
+        from bll.formats.rules_window import scope_rows
 
-        - 生效的那几条**就用装配合页的那个函数算**（`sources.merge`：库里已确认 / 已关掉的按编号盖住文件里同名的，
-          个人关掉的连同名的公司那一条也关掉），交给 `assemble.rules_for` 挑——这一次带不带与装配是同一份结果；
-          2026-10-05 复核：原先这里仿着 merge 自己写了一份，「个人关掉 + 同名公司已确认」时会把公司那条标成会带；
-        - 不生效、但要摆出来看的接在后面、一律不带：库里待确认的、已关掉的、被自己关掉的公司那一条。
-          文件里被库行盖住 / 关掉的那一条不另摆（同知识库那一页）；
-        - 按组摆（通用 → 各种单据 → 这一种版式 → 图纸 → 客户专用），同一组里照装配的顺序；最后才按状态 / 关键词筛显示。"""
-        from dataclasses import replace
-
-        from bll.knowledge.assemble import RULE_GROUPS, rules_for
-        from bll.knowledge.sources import merge
-
-        live = sorted((p for p in db_rows if p.status in ("confirmed", "hidden")), key=lambda p: p.db_id or 0)
-        effective = merge(list(files), live)
-        in_effect = {id(p) for p in effective}
-        rest = sorted((p for p in db_rows if id(p) not in in_effect), key=lambda p: p.db_id or 0)
-        lines = [line if id(line.page) in in_effect else replace(line, carried=False, hits=(), executes=False)
-                 for line in rules_for(self.scope, effective + rest)]
-        rank = {g: i for i, g in enumerate(RULE_GROUPS)}
-        lines.sort(key=lambda line: rank.get(line.group, len(rank)))
-        if status or keyword:
-            lines = [line for line in lines
-                     if (not status or line.page.status == status)
-                     and (not keyword or keyword in (line.page.title + line.page.body + line.page.customer
-                                                     + "、".join(line.page.match_terms)))]
-        self.lines = lines
-        return [line.page for line in lines]
+        self.lines = scope_rows(self.scope, files, db_rows, status=status, keyword=keyword)
+        return [line.page for line in self.lines]
 
     @staticmethod
     def _group_said(line) -> str:
@@ -2034,10 +2012,12 @@ class PagesPanel(QWidget):
         return "" if ok else said
 
     def save(self) -> None:
+        from bll.formats import rules_window
+
         if self.scope is not None and not self._scope_editable():
             # 小窗里改不了的（程序执行的规则、连不上公司库、没登录时「我自己」那一栏）：界面上这时根本没有保存键，
             # 代码硬调到这儿也什么都不存
-            self.hint.setText("这一条在这里改不了。")
+            self.hint.setText(rules_window.CANT_EDIT_SAID)
             return
         page = self.page_from_editor()
         if self.scope is not None and not self.edit_id:
@@ -2048,10 +2028,10 @@ class PagesPanel(QWidget):
                 and self._editor_key() == self._shown_key:
             # 小窗（2026-10-05 复核）：选中一条、一格没改就点保存，原先照样另存一行同 slug 的、审核人那里还当场确认——
             # 随程序发的那一条就此被一份冻结的副本永久盖住，以后发版改了它的正文这家厂也拿不到，而且没有一句话说过
-            self.hint.setText(f"「{page.title}」没有改动，没有存。")
+            self.hint.setText(rules_window.unchanged_said(page.title))
             return
         if self._judging():
-            self.hint.setText("上一条还在存。")
+            self.hint.setText(rules_window.BUSY_SAID)
             return
         fallback, ask = self._judge_plan(page)
         if not ask:
@@ -2123,9 +2103,9 @@ class PagesPanel(QWidget):
             ok, said = _maintain.store_page(conn, page, edit_id, rules=self.rules, who=who)
             if ok:
                 if self.scope is not None:
-                    from bll.knowledge.assemble import rules_for
+                    from bll.formats.rules_window import belongs as _belongs
 
-                    belongs = bool(rules_for(self.scope, [page]))
+                    belongs = _belongs(self.scope, page)
                 if belongs:
                     said = self._confirm_after_save(conn, page, said, force=target is not None, edit_id=edit_id)
                 said += " " + self._snapshot_said(conn)
@@ -2146,8 +2126,9 @@ class PagesPanel(QWidget):
             if not belongs:
                 # 「适用」「版式」改成了这一条转换碰不到的（小窗 2026-10-05）：存是存了、列表里不摆；审核人那里也不当场确认
                 # ——拍板说的是「在这扇窗里维护这一条转换的规则存即生效」，别的功能的规则照知识库那一页待确认
-                said += " 这一条不归这一条转换用，列表里不摆它" + \
-                    ("，也没有当场确认" if self._can_review() and page.status != "confirmed" else "") + "。"
+                from bll.formats.rules_window import not_here_said
+
+                said += " " + not_here_said(self._can_review() and page.status != "confirmed")
         self.hint.setText(said.strip())
         if ok and target is None and self.editor_window is not None:
             # 编辑小窗（2026-10-20）：存成了就关，结果在列表下面那一行；没存成窗留着，原因在窗底下（跟着那一行）
