@@ -234,8 +234,8 @@ def options_for(box: Box, target: str) -> list:
             if not lay.ok:
                 out.append(("", lay.title, False))       # 摆出来但点不中，别悄悄少一项
                 continue
-            if lay.key in DOC_LAYOUTS and target != "xlsx":
-                continue                                  # 整份文书只出得了 Excel
+            if lay.key in DOC_LAYOUTS and target != getattr(lay, "fmt", "xlsx"):
+                continue                                  # 整份文书只出得了模板那一种（合同订单对账单是 Excel、大合同是 Word）
             out.append((lay.key, lay.title, True))
         if target == "xlsx":
             out.append((CUSTOM_LAYOUT, "其他", True))
@@ -416,10 +416,25 @@ def route(box: Box, target: str, option: str) -> Route:
 
 
 def is_doc_plan(target: str, option: str) -> bool:
-    """`content` 那条里走「填 → 问缺漏 → 落文件」的那几种：厂里的整份文书（只出 Excel）与「其他」。"""
-    from bll.formats.any_export import DOC_LAYOUTS
+    """`content` 那条里走「填 → 问缺漏 → 落文件」的那几种：厂里的整份文书（只出它模板那一种文件：合同订单对账单是 Excel、
+    大合同是 Word，`any_export.doc_format`）与「其他」（只出 Excel）。"""
+    from bll.formats.any_export import DOC_LAYOUTS, doc_format
 
-    return bool(option) and target == "xlsx" and (option in DOC_LAYOUTS or option == CUSTOM_LAYOUT)
+    if not option:
+        return False
+    if option == CUSTOM_LAYOUT:
+        return target == "xlsx"
+    return option in DOC_LAYOUTS and target == doc_format(option)
+
+
+def doc_label(option: str) -> str:
+    """整份文书那几种在转换队列里摆的名字：「Excel（订单）」「Word（工程玻璃定作加工合同（大合同））」。"""
+    from bll.formats.any_export import _LAYOUT_ZH, doc_format
+
+    if option == CUSTOM_LAYOUT:
+        return "Excel（其他（自己放的版式））"
+    what = "Word" if doc_format(option) == "docx" else "Excel"
+    return f"{what}（{_LAYOUT_ZH.get(option, option)}）"
 
 
 # ---------------------------------------------------------------- 「转换规则」小窗带哪一类

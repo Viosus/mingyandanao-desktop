@@ -57,9 +57,12 @@ TEMPLATE_KEYS: dict[str, tuple[str, str]] = {
     "company_word_bank_name": ("word_bank_name", "Word 大合同上的开户行"),
     "company_word_bank_account": ("word_bank_account", "Word 大合同上的账号"),
     "company_court": ("court", "诉讼法院"),
+    # 大合同（`templates/大合同.docx`）上的诉讼法院（2026-11-01）：锦绣前程 Excel 合同写「河北省青县人民法院」、
+    # 大合同写「沧州市青县人民法院」，同一个法院两种写法；用户拍板本厂资料另加一格，没写退回 `court`
+    "company_word_court": ("word_court", "大合同上的诉讼法院"),
 }
-#: 没写就退回的那一格：Word 大合同的户头与 Excel 合同是同一个时不用写两遍
-_FALLBACK = {"word_bank_name": "bank_name", "word_bank_account": "bank_account"}
+#: 没写就退回的那一格：Word 大合同的户头、诉讼法院与 Excel 合同是同一个时不用写两遍
+_FALLBACK = {"word_bank_name": "bank_name", "word_bank_account": "bank_account", "word_court": "court"}
 #: 诉讼法院没配时印的那句（对哪一家都成立，不编具体法院）
 COURT_DEFAULT = "供方所在地人民法院"
 #: 合同话术的键（与 formats.yaml 老位置同名）。`order_date_today`（2026-10-16）：合同（2026-10-19 起含订单）的订货时间
@@ -198,7 +201,7 @@ class Filled:
 def _value_for(key: str, prof: dict, filled: Filled | None) -> str:
     name, zh = TEMPLATE_KEYS.get(key, (key[len("company_"):], key[len("company_"):]))
     value = value_of(name, prof)
-    if not value and name == "court":
+    if not value and name in ("court", "word_court"):
         if filled is not None:
             filled.court_default = True
         return COURT_DEFAULT

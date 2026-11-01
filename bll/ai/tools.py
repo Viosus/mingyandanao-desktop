@@ -1297,6 +1297,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              "excel / pdf / word / images。转 Excel 时 layout 可以指定厂里的单据版式——"
              "order 订单、contract 加工承揽合同（附明细）、contract_flat 合同（不附明细）、"
              "detail 订货明细、statement 对账单（带序号）、statement_plain 对账单（不带序号）；"
+             "转 Word 时 layout 填 big_contract 是工程玻璃定作加工合同（大合同）；"
              "另外三种不经过版式表：same 照原样排版（一份 PDF 搬成一模一样的 Excel）、"
              "glass_takeoff 玻璃尺寸统计（DWG/DXF 幕墙立面图）、drawing_sheets 图纸清单（DWG/DXF：玻璃 / 小图 / 图号对照），"
              "这三种 target 都填 excel；留空就由模型看着整理。转出来的文件会直接摆在对话里让用户点开。"
@@ -1306,7 +1307,8 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "target": {"type": "string",
                             "description": "text / excel / pdf / word / images"},
                  "layout": {"type": "string",
-                            "description": "厂里的单据版式，只在 target=excel 时管用；留空=不指定"},
+                            "description": "厂里的单据版式，只在 target=excel 时管用（big_contract 大合同只在 target=word 时管用）；"
+                                           "留空=不指定"},
                  "notes": {"type": "string",
                            "description": "用户在对话里对这次转换的更正或补充，逐字转述（与原件冲突时以它为准）；没有就不传"},
                  "merge": {"type": "boolean",
@@ -1382,7 +1384,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                              "description": "prompt（缺省，发给 AI 照做）/ program（程序执行：原件的加工要求里没写某一项工序时"
                                             "补本厂写法或问一句，不发给 AI；钱、数量、日期、抬头这些格子管不了；"
                                             "参数先用 skill_check 问清并校验）"},
-                 "type": {"type": "string", "description": "enforce=program 时的类型：when_missing（加工要求里某一项工序原件没写）/ config_default（产品名称里没写钢化程度、胶片颜色或玻璃颜色）"},
+                 "type": {"type": "string", "description": "enforce=program 时的类型：when_missing（加工要求里某一项工序原件没写）/ config_default（产品名称里没写钢化程度、胶片颜色或玻璃颜色）/ field_default（大合同上定金几天内付、付款方式、生产工期原件没写时预填）"},
                  "params": {"type": "object",
                             "description": "enforce=program 时的参数：name / detect / value / mode / when（/ n），"
                                            "格式见 skill_check 交回的类型目录"},

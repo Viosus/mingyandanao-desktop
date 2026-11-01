@@ -460,7 +460,7 @@ def _own_notes(body: BoxBody) -> str:
 def convert(body: ConvertBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """「确认转换」。要人先定的先交回问题（`ask`），定好了排进队（`queued`）；转不了交回原因（`said`）。"""
     from bll.formats import pdf_rotate, planner
-    from bll.formats.any_export import TABLE_FORMATS, _LAYOUT_ZH
+    from bll.formats.any_export import TABLE_FORMATS
     from bll.widgets import format_text as ft
 
     state = request.app.state.brain
@@ -685,8 +685,7 @@ def convert(body: ConvertBody, request: Request, user: WebUser = Depends(current
             if (opt != planner.CUSTOM_LAYOUT and len(entries) == 1 and sess.has_table_for(primary)
                     and not sess.needs_review(primary)):
                 reviewed = sess.table_copy()
-            zh = "其他（自己放的版式）" if opt == planner.CUSTOM_LAYOUT else _LAYOUT_ZH.get(opt, opt)
-            out = queue("plan", f"Excel（{zh}）",
+            out = queue("plan", planner.doc_label(opt),
                         params={"src": [effective(e) for e in entries], "layout_key": opt, "template": template,
                                 "notes": notes_run or None, "reviewed": reviewed, "sheets": sheets,
                                 "unused": bool(own) and not notes_run, "file_ids": [e.fid for e in entries]},

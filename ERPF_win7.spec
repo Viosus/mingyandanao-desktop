@@ -148,7 +148,8 @@ a = Analysis(
                    # 显式点名这三个模块（源码真正用到的只有它们）
                    "PySide2.QtCore", "PySide2.QtGui", "PySide2.QtWidgets",
                    # 按字符串挑的文书渲染器，理由见 ERPF.spec 同一处（2026-10-04 F1-5）
-                   "bll.exports_contract_xls", "bll.exports_order_xls", "bll.exports_statement_xls"],
+                   "bll.exports_contract_xls", "bll.exports_order_xls", "bll.exports_statement_xls",
+                   "bll.exports_big_contract"],
     # 空 hook 盖掉内置的 PySide6 hook，否则 PyInstaller 会以为要收两套 Qt 而中止
     hookspath=[str(_ROOT / "packaging" / "win7" / "hooks")],
     hooksconfig={},

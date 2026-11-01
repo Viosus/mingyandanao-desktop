@@ -35,7 +35,7 @@ from pathlib import Path
 from bll import clock, errtext
 from bll.formats.ai_convert import AiDoc, AiTable, AiText, extract_text, to_document, to_table
 from bll.formats.content import NOTES_NAME, Content, first_page_png, read_contents
-from bll.formats.excel_layouts import ExcelLayout, load_layout
+from bll.formats.excel_layouts import ExcelLayout, doc_format, load_layout  # noqa: F401 - doc_format 给调用方用
 
 #: 这两条出口登记用的单据类型。别改成 export（交付阶段数的是那个码）
 DOC_KIND = "converted"
@@ -180,9 +180,11 @@ _SHEET_RENDERERS = {
     "order": ("bll.exports_order_xls", "render_order_sheet"),
     "statement": ("bll.exports_statement_xls", "render_statement_sheet"),
     "statement_plain": ("bll.exports_statement_xls", "render_statement_plain_sheet"),
+    # 大合同（2026-11-01）：模板是 Word，只出得了 Word（`doc_format`）
+    "big_contract": ("bll.exports_big_contract", "render_big_contract"),
 }
 
-#: 有独立文书渲染器的那几种版式 = **整份文书**（模板本身就是 xlsx，只出得了 Excel；
+#: 有独立文书渲染器的那几种版式 = **整份文书**（模板本身就是 xlsx，只出得了 Excel；大合同是 docx，只出得了 Word；
 #: 走的是「qwen 填表单 → 套厂里那份真模板」那条路，不是通用摆表）。
 #: 界面上有三处要按它分支，**判据只此一份**——各写一份的下场是加一种单据时
 #: 修了一处、另外两处还错着（2026-09-17 加对账单时差点又这样）。
@@ -234,6 +236,12 @@ class DocPlan:
     #: 画不出来时 `bubbles_note` 是原因（接在落单据那一句结果后面）
     bubbles_pdf: str = ""
     bubbles_note: str = ""
+    #: 程序规则「合同上的格子没写时」预填的那几格（2026-11-01 大合同，`program.field_defaults`）：格 → 本厂的写法。
+    #: 确认窗里标「（本厂缺省）」（并进 `factory`）；不弹窗的那条路（对话、用例）照它填
+    defaults: dict = field(default_factory=dict)
+    #: 程序从原件里定下的、模板上不是空格的几样（大合同说明第 1 条的一口价 / 开口价、含不含税、含不含运费）：
+    #: 落单据时并进 values，人在确认窗里答了的照人答的
+    fixed: dict = field(default_factory=dict)
 
 
 def _plan_asks(form, layout: ExcelLayout) -> list[tuple[str, str, str]]:
@@ -244,11 +252,13 @@ def _plan_asks(form, layout: ExcelLayout) -> list[tuple[str, str, str]]:
     from bll.formats.excel_layouts import template_blanks
 
     values = getattr(form, "values", {}) or {}
+    # 程序规则「合同上的格子没写时」（2026-11-01）：原件没写的那几格预填本厂的写法
+    defaults = getattr(form, "field_defaults", None) or {}
     out: list[tuple[str, str, str]] = []
     for blank in template_blanks(layout):
         if str(values.get(blank.key) or "").strip():
             continue
-        out.append((blank.key, blank.label or blank.key, ""))
+        out.append((blank.key, blank.label or blank.key, str(defaults.get(blank.key) or "")))
     twice = getattr(form, "twice", None)
     for key, label in (getattr(twice, "asks", None) or []):
         out.append((key, label, ""))
@@ -309,10 +319,15 @@ def plan_doc_with_layout(src: str | Path, *, layout_key: str,
         plan.asks = _plan_asks(form, layout)
     from bll.formats.ai_form import PROGRAM_ASK
 
-    plan.factory = {k: v for k, _label, v in plan.asks if k.startswith(PROGRAM_ASK) and v}
+    field_defaults = getattr(form, "field_defaults", None) or {}
+    plan.defaults = {k: v for k, _label, v in plan.asks if k in field_defaults and v}
+    plan.factory = {k: v for k, _label, v in plan.asks if (k.startswith(PROGRAM_ASK) or k in plan.defaults) and v}
     asked = {k for k, _label, _v in plan.asks}
     plan.choices = {k: list(v) for k, v in (getattr(getattr(form, "twice", None), "choices", None) or {}).items()
                     if k in asked and v}
+    if layout_key == "big_contract":
+        _plan_big_contract(plan, form, content)
+        asked = {k for k, _label, _v in plan.asks}
     for key, _label, choices in getattr(form, "soft_asks", None) or []:
         if key in asked and choices and key not in plan.choices:
             plan.choices[key] = list(choices)
@@ -327,6 +342,31 @@ def plan_doc_with_layout(src: str | Path, *, layout_key: str,
         _plan_bubbles(plan, content, should_stop=should_stop, progress=progress)
     plan.ok = True
     return plan
+
+
+def _plan_big_contract(plan: DocPlan, form, content) -> None:
+    """大合同（2026-11-01，`bll/exports_big_contract.py`）：模板上不是空格、要人定的两样在确认窗里多问——
+    提货方式（方式 1 / 方式 2，没定时）与说明第 1 条一口价还是开口价（原件没说时；用户拍板「原件说了照原件，没说问人」），
+    两问都只摆下拉、编辑框空着开（铁律 3）。验收人员那一格的下拉里摆接货人（员工那份两处写的是同一个人），不替人填。
+    原件里认得出的说明第 1 条那几样放进 `plan.fixed`，落单据时并进 values。"""
+    from bll import exports_big_contract as big
+
+    values = getattr(form, "values", {}) or {}
+    source = str(getattr(content, "text", "") or "")
+    plan.fixed = big.price_fixed(source)
+    asked = {k for k, _label, _v in plan.asks}
+    mode = str(values.get("delivery_mode") or "").strip()
+    if mode not in big.SHIP_MODES and not any(k.endswith("delivery_mode") for k in asked):
+        plan.asks.append((big.ASK_DELIVERY, "提货方式", ""))
+        plan.choices[big.ASK_DELIVERY] = list(big.SHIP_CHOICES)
+    if big.ASK_PRICE not in plan.fixed:
+        choices = big.price_choices(source, mode)
+        if choices:
+            plan.asks.append((big.ASK_PRICE, "单价说明", ""))
+            plan.choices[big.ASK_PRICE] = choices
+    receiver = str(values.get("receiver") or "").strip()
+    if receiver and "acceptor" in asked and "acceptor" not in plan.choices:
+        plan.choices["acceptor"] = [receiver]
 
 
 def _plan_bubbles(plan: DocPlan, content, *, should_stop=None, progress=None) -> None:
@@ -509,6 +549,10 @@ def render_plan(plan: DocPlan, *, conn: sqlite3.Connection | None = None,
             from bll.formats.ai_form import apply_answers
 
             values, data, _answered = apply_answers(values, data, got)
+    for key, value in (getattr(plan, "fixed", None) or {}).items():
+        # 程序从原件里定下的那几样（大合同说明第 1 条，2026-11-01）：人在确认窗里答了的照人答的
+        if not str(values.get(key) or "").strip():
+            values[key] = value
 
     where = _SHEET_RENDERERS.get(plan.layout_key)
     mod = importlib.import_module(where[0])
@@ -593,7 +637,7 @@ def export_doc_with_layout(src: str | Path, *, layout_key: str,
                                 should_stop=should_stop, notes=notes, order_no=order_no, **_ignored)
     # 不弹确认窗的这条（对话、用例）：空着的格按「我的记忆」里的常用值补，结果里点名（2026-10-06）
     return render_plan(plan, conn=conn, out_path=out_path,
-                       filled=dict(plan.remembered) or None)
+                       filled=_auto_filled(plan))
 
 
 def export_docs_with_layout(src, *, layout_key: str, conn: sqlite3.Connection | None = None,
@@ -612,15 +656,23 @@ def export_docs_with_layout(src, *, layout_key: str, conn: sqlite3.Connection | 
                                   should_stop=should_stop, notes=notes, order_no=order_no, **_ignored)
     if len(plans) == 1:
         return [render_plan(plans[0], conn=conn, out_path=out_path,
-                            filled=dict(plans[0].remembered) or None)]
-    return [render_plan(plan, conn=conn, filled=dict(plan.remembered) or None) for plan in plans]
+                            filled=_auto_filled(plans[0]))]
+    return [render_plan(plan, conn=conn, filled=_auto_filled(plan)) for plan in plans]
+
+
+
+def _auto_filled(plan: DocPlan) -> dict | None:
+    """不弹确认窗的那条路（对话、用例）落单据时替人填的：程序规则「合同上的格子没写时」的本厂写法（2026-11-01）
+    与「我的记忆」里的常用值（2026-10-06，后者优先）。"""
+    return {**dict(getattr(plan, "defaults", None) or {}), **dict(plan.remembered or {})} or None
 
 
 #: 版式 key → 中文名（说话用）
 _LAYOUT_ZH = {"contract": "加工承揽合同（附明细表）",
               "contract_flat": "加工承揽合同（不附明细）",
               "order": "订单", "detail": "订货明细",
-              "statement": "对账单（带序号）", "statement_plain": "对账单（不带序号）"}
+              "statement": "对账单（带序号）", "statement_plain": "对账单（不带序号）",
+              "big_contract": "工程玻璃定作加工合同（大合同）"}
 
 
 def export_content_as(src: str | Path, *, fmt: str = "xlsx",

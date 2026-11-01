@@ -133,7 +133,8 @@ a = Analysis(
                    # importlib.import_module），PyInstaller 看不见。对账单那份原先只是碰巧被
                    # form_check 在 try 里 import 了一下才进包——那一句一删，打出来的包就出不了对账单，
                    # 而源码跑与测试全绿（2026-10-04 F1-5）。tests/test_packaging.py 盯着这张表与这里对得上。
-                   "bll.exports_contract_xls", "bll.exports_order_xls", "bll.exports_statement_xls"],
+                   "bll.exports_contract_xls", "bll.exports_order_xls", "bll.exports_statement_xls",
+                   "bll.exports_big_contract"],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

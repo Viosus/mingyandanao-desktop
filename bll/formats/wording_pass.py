@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 DEFAULTS = {
     "enabled": True,
     #: 哪几种版式走这一步（有加工要求那一栏的那几种；对账单没有那一栏，订货明细走 `ai_convert.to_table`）
-    "layouts": ["contract", "contract_flat", "order"],
+    "layouts": ["contract", "contract_flat", "order", "big_contract"],
     #: 跑成了就不再跑复查改错那一轮
     "replace_review": True,
     #: 摘给模型看的原件行数、字数上限
@@ -366,7 +366,9 @@ def settings(cfg: dict | None = None) -> dict:
 
 def enabled_for(layout_key: str, cfg: dict | None = None) -> bool:
     conf = settings(cfg)
-    return bool(conf.get("enabled")) and str(layout_key or "") in {str(x) for x in conf.get("layouts") or []}
+    from bll.knowledge.model import layout_listed
+
+    return bool(conf.get("enabled")) and layout_listed(layout_key, conf.get("layouts") or [])
 
 
 # ---------------------------------------------------------------- 规则怎么分

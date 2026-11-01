@@ -67,7 +67,18 @@ LAYOUTS = ("any", "forms", "contract", "order", "statement", "detail", "drawing"
 LAYOUT_ZH = {"any": "都适用", "forms": "各种单据", "contract": "加工承揽合同", "order": "订单",
              "statement": "对账单", "detail": "订货明细", "drawing": "图纸"}
 #: 同族版式（转格式那边的版式 key → 这里的词）。只此一份。
-LAYOUT_ALIAS = {"statement_plain": "statement", "contract_flat": "contract"}
+LAYOUT_ALIAS = {"statement_plain": "statement", "contract_flat": "contract",
+                # 大合同（2026-11-01，Word 的《工程玻璃定作加工合同》）是合同的另一种版式：规则、复查、写法整理、跑两遍都照合同的口径
+                "big_contract": "contract"}
+
+
+def layout_listed(layout_key, layouts) -> bool:
+    """这一种版式在不在一张版式名单里（`formats.yaml` 的 review / twice / wording 那几段）：名单里写着它自己、
+    或者写着它归的那一种都算（2026-11-01）——升级上来的机器上那几段是装机那天抄出来的，没有新加的版式名字
+    （大合同归加工承揽合同）。"""
+    key = str(layout_key or "")
+    names = {str(x) for x in layouts or []}
+    return key in names or LAYOUT_ALIAS.get(key, "\0") in names
 #: `forms` 管得着的版式（归一之后的词）。判据只此一处：装配（`assemble._layout_ok`）、格式页「转换规则」小窗
 #: （`assemble.rules_for`）、版本组（`versions.scopes_meet`）都读它。2026-10-05 起不含 `detail`（见上）
 DOC_LAYOUTS = ("contract", "order", "statement")

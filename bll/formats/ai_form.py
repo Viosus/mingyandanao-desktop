@@ -67,6 +67,7 @@ _DOC_ZH = {
     "detail": "订货明细",
     "statement": "对账单",
     "statement_plain": "对账单",
+    "big_contract": "工程玻璃定作加工合同",
 }
 
 
@@ -93,6 +94,9 @@ class FormResult:
     #: 程序执行的规则要问人的那几项（`bll/rules/program.Ask`，2026-10-09）：缺漏确认窗里多几问，
     #: 键是 `PROGRAM_ASK` + 工序名，人填的由 `apply_answers` 写成加工要求的一行
     program_asks: list = field(default_factory=list)
+    #: 程序规则「合同上的格子没写时」（2026-11-01 大合同，`program.field_defaults`）：模板上的键 → 本厂的写法，
+    #: 缺漏确认窗里那几格预填它（`any_export._plan_asks`）
+    field_defaults: dict = field(default_factory=dict)
     #: 底单上的记号说明了分组时那一步做了什么（`bll/formats/mark_regroup.Regroup`，2026-10-17，只进回执）
     regroup: object = None
     #: 写法整理那一步做了什么（`bll/formats/wording_pass.Result`，2026-10-19，只进回执）；这一次没跑是 None
@@ -844,7 +848,9 @@ def _fields_block(layout) -> tuple[str, list[str]]:
     if not blanks:
         return _FALLBACK_FIELDS, []
     lines = [f'  "{b.key}": "{b.ask}",\n' for b in blanks]
-    lines += [f'  "{k}": "{ask}",\n' for k, ask in _ASK_EXTRA.items()]
+    # 模板上本来就有这一格的不再另问一遍（2026-11-01 大合同的「项目名称」是模板上的空）
+    on_template = {b.key for b in blanks}
+    lines += [f'  "{k}": "{ask}",\n' for k, ask in _ASK_EXTRA.items() if k not in on_template]
     return "".join(lines), [b.key for b in blanks]
 
 
@@ -1351,6 +1357,10 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     out.context = ctx
     knowledge = _assemble_knowledge(_KnowledgeContext(feature="format", layout=layout_key,
                                                       drawing=from_drawing, text_probe=ctx.probe()))
+    # 程序规则「合同上的格子没写时」：缺漏确认窗里预填的本厂写法（2026-11-01 大合同）
+    from bll.rules.program import field_defaults as _field_defaults
+
+    out.field_defaults = _field_defaults(knowledge.program_rules)
     kind_zh = _DOC_ZH.get(layout_key, "单据")
     # **规则拆成两组**（2026-10-19 比对组组5，用户拍板 14A，见 `wording_pass` 文件头）：填表这一次只带「填什么」的规则，
     # 「怎么写」的（标题带「配置」「加工要求」）挪到后面那一步小上下文整理——同一份一万字的提示词里写法规则每次只守一半，
@@ -2453,8 +2463,8 @@ def _contract_min_area(layout_key: str) -> float:
     """加工承揽合同的最低计费面积（2026-10-23 用户拍板「写公式，照员工的不足 0.5 按 0.5」）：员工合同的面积公式是
     `=MAX(高*宽/1000000,0.5)*数量`，程序算的面积、金额、合计、定金跟它同一个口径（合同上写的就是这条公式，
     `exports_contract_xls`）。数在本厂资料 `statement.min_area_m2`（对账单本来就这么算）；没配就是 0 = 实际面积。
-    订单不在射程里（2026-10-12 拍板的「面积按实际面积」照旧）。"""
-    if layout_key not in ("contract", "contract_flat"):
+    订单不在射程里（2026-10-12 拍板的「面积按实际面积」照旧）。大合同同一个口径（它的说明第 4 条：产品面积（片）＜0.5㎡按0.5㎡计算）。"""
+    if layout_key not in ("contract", "contract_flat", "big_contract"):
         return 0.0
     try:
         from bll.company import statement_min_area
@@ -2465,7 +2475,7 @@ def _contract_min_area(layout_key: str) -> float:
 
 
 #: 产品名称照「玻璃配置写全称」那条规则写的版式（规则的版式是「各种单据」：合同、订单、对账单）
-_CONFIG_NAME_LAYOUTS = ("contract", "contract_flat", "order", "statement", "statement_plain")
+_CONFIG_NAME_LAYOUTS = ("contract", "contract_flat", "order", "statement", "statement_plain", "big_contract")
 
 
 def _canonical_items(out: FormResult, items: list[dict], source_text: str, program_rules=None) -> None:

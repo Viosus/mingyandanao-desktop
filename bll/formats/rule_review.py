@@ -47,7 +47,7 @@ from typing import Callable
 
 #: 代码层缺省。layouts = 复查默认开的版式（要签字盖章的那几种）
 DEFAULTS: dict = {
-    "layouts": ["contract", "contract_flat", "order", "statement", "statement_plain"],
+    "layouts": ["contract", "contract_flat", "order", "statement", "statement_plain", "big_contract"],
     "model": "",          # 复查用哪个模型；空 = llm.yaml 的 text 段（强模型）
     "thinking": False,
     "fix": True,          # 查出没守住的，让填表的模型改一次
@@ -120,8 +120,9 @@ def settings(cfg: dict | None = None) -> dict:
 
 
 def enabled_for(layout_key: str, cfg: dict | None = None) -> bool:
-    layouts = settings(cfg).get("layouts") or []
-    return str(layout_key or "") in {str(x) for x in layouts}
+    from bll.knowledge.model import layout_listed
+
+    return layout_listed(layout_key, settings(cfg).get("layouts") or [])
 
 
 def _fold(text) -> str:

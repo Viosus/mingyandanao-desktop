@@ -65,6 +65,8 @@ class ExcelLayout:
     block: bool = True
     ok: bool = False
     why: str = ""
+    #: 出什么文件：模板是 xlsx 的出 Excel、是 docx 的出 Word（2026-11-01 大合同）。整份文书只在这一种目标下面摆
+    fmt: str = "xlsx"
 
 
 #: 代码层缺省的版式清单。**别指望 YAML 里有这一段**（2026-09-16 对抗式复核查出，
@@ -91,6 +93,10 @@ _BUILTIN_LAYOUTS = (
      "block": False},
     {"key": "statement_plain", "title": "对账单（不带序号）",
      "template": "对账单（不带序号）.xlsx", "block": False},
+    # 大合同（2026-11-01 用户：锦绣前程的大合同格式要能在转格式里转）：模板是 Word，只在「转 Word」下面摆；
+    # 产品表最右那一栏「备注」整列合并、写加工要求，不当一列（`block: false`），渲染在 `bll/exports_big_contract.py`
+    {"key": "big_contract", "title": "工程玻璃定作加工合同（大合同）", "template": "大合同.docx",
+     "block": False},
 )
 
 
@@ -193,7 +199,18 @@ def _copy(layout: ExcelLayout) -> ExcelLayout:
     """缓存里那一份不交出去：调用方拿到的是副本，改了也不会改到下一个人。"""
     return ExcelLayout(key=layout.key, title=layout.title, template=layout.template,
                        columns=list(layout.columns), roles=list(layout.roles),
-                       block=layout.block, ok=layout.ok, why=layout.why)
+                       block=layout.block, ok=layout.ok, why=layout.why, fmt=layout.fmt)
+
+
+def _is_docx(template) -> bool:
+    return str(template or "").lower().endswith(".docx")
+
+
+def doc_format(key: str) -> str:
+    """这一种版式出什么文件：模板是 Word 的回 "docx"，别的回 "xlsx"。照版式清单里登记的模板名判，不开模板。
+    整份文书只在这一种目标下面摆、只走这一种目标的填表那条路（`planner.options_for` / `is_doc_plan`）。"""
+    row = next((d for d in _declared() if d["key"] == key), None)
+    return "docx" if row is not None and _is_docx(row["template"]) else "xlsx"
 
 
 def load_layout(key: str) -> ExcelLayout:
@@ -206,7 +223,8 @@ def load_layout(key: str) -> ExcelLayout:
         return ExcelLayout(key=key, ok=False,
                            why=f"配置里没有「{key}」这种版式（config/formats.yaml 的 excel_layouts）。")
     out = ExcelLayout(key=row["key"], title=row["title"], template=row["template"],
-                      block=bool(row.get("block", True)))
+                      block=bool(row.get("block", True)),
+                      fmt="docx" if _is_docx(row["template"]) else "xlsx")
     from bll.exports_contract import find_template
 
     path = find_template(row["template"])
@@ -226,15 +244,18 @@ def load_layout(key: str) -> ExcelLayout:
 
 
 def _read_layout(out: ExcelLayout, row: dict, path) -> ExcelLayout:
-    """真去打开模板读表头（openpyxl）。只由 `load_layout` 在缓存没中时调。"""
+    """真去打开模板读表头（openpyxl；Word 模板读第一张表的表头）。只由 `load_layout` 在缓存没中时调。"""
     try:
-        from openpyxl import load_workbook
+        if _is_docx(path):
+            out.columns, out.roles = _docx_columns(path)
+        else:
+            from openpyxl import load_workbook
 
-        wb = load_workbook(str(path))
-        try:
-            out.columns, out.roles = _columns_of(wb.active, row["title"], block=out.block)
-        finally:
-            wb.close()
+            wb = load_workbook(str(path))
+            try:
+                out.columns, out.roles = _columns_of(wb.active, row["title"], block=out.block)
+            finally:
+                wb.close()
     except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
         import sys
 
@@ -247,6 +268,55 @@ def _read_layout(out: ExcelLayout, row: dict, path) -> ExcelLayout:
         return out
     out.ok = True
     return out
+
+
+#: Word 模板产品表表头 → 角色（只拿来说明有哪几列；Word 的整份文书走填表那条路，不走摆表）
+_DOCX_ROLE_WORDS = (("序号", "seq"), ("配置", "config"), ("尺寸", "size"), ("单价", "unit_price"),
+                    ("总价", "amount"), ("金额", "amount"), ("块", "qty"), ("M2", "area"), ("面积", "area"),
+                    ("备注", "remark"))
+
+
+def _docx_texts(doc):
+    """Word 文档里每一段的文字，**按文档里的先后**（正文段落与表格交错，表格逐格、同一格的段落并成一行）。
+    纵向合并的续格（python-docx 会把它指回起始格）只算一次。"""
+    from docx.oxml.ns import qn
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+
+    for el in doc.element.body.iterchildren():
+        if el.tag == qn("w:p"):
+            yield Paragraph(el, doc).text
+        elif el.tag == qn("w:tbl"):
+            table = Table(el, doc)
+            for tr in table._tbl.tr_lst:  # noqa: SLF001
+                for tc in tr.tc_lst:
+                    yield "\n".join(Paragraph(p, doc).text for p in tc.findall(qn("w:p")))
+
+
+def _docx_header(doc) -> list[str]:
+    from bll.exports_piece_sheet import squash
+
+    if not doc.tables:
+        return []
+    head = doc.tables[0]._tbl.tr_lst[0]  # noqa: SLF001
+    from docx.oxml.ns import qn
+
+    return [squash("".join(t.text or "" for t in tc.iter(qn("w:t")))) for tc in head.tc_lst]
+
+
+def _docx_columns(path) -> tuple[list[str], list[str]]:
+    """Word 模板第一张表（产品表）的表头 → (列名, 角色)。「备注」那一列整列合并写加工要求，不算一列。"""
+    from docx import Document
+
+    cols: list[str] = []
+    roles: list[str] = []
+    for name in _docx_header(Document(str(path))):
+        role = next((r for word, r in _DOCX_ROLE_WORDS if word in name.upper().replace("Ｍ", "M")), "")
+        if not name or role == "remark":
+            continue
+        cols.append(name)
+        roles.append(role or name)
+    return cols, roles
 
 
 def available() -> list[ExcelLayout]:
@@ -266,10 +336,37 @@ def available() -> list[ExcelLayout]:
 #: ——**那句话里全是钱，一个字都不能问模型**（铁律 2），由 `exports_statement_xls` 拼。
 #: `contract_no` 是合同上「合同号」那一格：2026-10-23 起印这一单的订单号（用户「只用订单号」，纸面合同上的合同号
 #: 彻底不读），程序填（`ai_form.fill_doc_form(order_no=)`），不问模型、不进缺漏确认窗。
-_MODULE_FILLS = ("pickup_ship", "pickup_self", "summary", "contract_no")
+#: 大合同（2026-11-01，`bll/exports_big_contract.py`）上程序填的那几格：两处勾（包装、提货方式）与「方式几」、合计 / 增值税 /
+#: 不含税金额 / 大写（钱由程序算，铁律 2）、签订日期（开单当天，同加工承揽合同）、定金（万元那一格，取原件的定金或本厂缺省）
+_BIG_CONTRACT_FILLS = ("pack_iron", "pack_box", "mode_no", "total_amount", "vat_amount", "net_amount",
+                       "amount_upper", "sign_yy", "sign_month", "sign_day", "sign_date", "deposit_wan")
+_MODULE_FILLS = ("pickup_ship", "pickup_self", "summary", "contract_no") + _BIG_CONTRACT_FILLS
 
 #: 给模型看的空白原版上，程序填的那几格写成什么（不写成「＿＿」——那是「要你填的空」）
 _PROGRAM_SLOTS = {"contract_no": "（订单号，程序填）"}
+#: Word 模板（大合同）的空白原版上另外几格程序填的写成什么。只给 Word 模板用：Excel 合同上那两个勾一直印成「＿＿」，
+#: 改了就改了那几种单据的提示词
+_DOCX_PROGRAM_SLOTS = {**{k: "（程序填）" for k in _BIG_CONTRACT_FILLS},
+                       "pickup_ship": "（勾，程序填）", "pickup_self": "（勾，程序填）",
+                       "pack_iron": "（勾，程序填）", "pack_box": "（勾，程序填）", "mode_no": ""}
+#: Word 模板上空格的名字（缺漏确认窗里那一行就叫这个，铁律 12：只摆名字）。没列到的 key 取那一格前面那几个字
+_DOCX_BLANK_NAMES = {
+    "customer": "定作方",
+    "site_address": "工地地址",
+    "project_name": "项目名称",
+    "delivery_address": "送货地点",
+    "receiver": "接货人与电话",
+    "lead_days": "生产工期（天）",
+    "deposit_days": "定金几天内付",
+    "payment_terms": "付款方式",
+    "order_signer": "订单签字人",
+    "acceptor": "验收人员",
+    "customer_rep": "甲方代表人",
+    "customer_address": "甲方地址",
+    "customer_bank": "甲方开户银行",
+    "customer_bank_account": "甲方账号",
+    "customer_tel": "甲方电话",
+}
 
 #: 模板上没有空格、但渲染那边要用的几项（问法与模板上的空格并列交给模型）
 _ASK_EXTRA = {
@@ -287,21 +384,36 @@ _BLANK_HINT = {
     "delivery_date": "交货日期本身，只要日期；后面括号里的固定说明是表上印好的，不要抄进来",
     "requirements": "整段加工要求原文，一行一条、换行分隔；**这一项最容易漏**，"
                     "它通常在表格右边那一整栏里或者表格下方，抄全、一条不许少",
+    # 大合同（2026-11-01）上那几格
+    "site_address": "工程 / 项目所在的地址（工地地址），只写地址；营业执照、资质证书上写的是甲方单位自己的地址，不是工地；"
+                    "单独发来的一张地图定位（一个单位名 + 地址的截图）多半就是工地；原文没写填 null",
+    "delivery_address": "乙方送货送到哪儿（收货单位与地址），照原文抄；单独发来的地图定位（单位名 + 地址）多半就是送货地点，"
+                        "营业执照、资质证书上甲方自己的地址不是；原文没说送到哪儿填 null",
+    "project_name": "原文写明的工程 / 项目名称；没写明就填 null，别拿地图定位上的单位名或甲方公司名顶",
+    "receiver": "收货那一边的接货人与联系电话（如「张总 13900000000」），照原文抄；原文没写填 null",
+    "lead_days": "生产工期，只填天数（一个数）；原文没写填 null",
+    "deposit_days": "合同签订后几天内付定金，只填天数（一个数）；原文没写填 null",
+    "payment_terms": "付款方式（如「发货前付清全款」），照原文抄；原文没写填 null",
+    "order_signer": "甲方指定在书面订单上签字的人（一两个人名），原文没写填 null",
+    "acceptor": "甲方指定的验收人员（姓名，有电话带上电话），原文没写填 null",
 }
 
 
 @dataclass
 class Blank:
-    """空白原版上的一个空格：`key` 是模板里的占位符名，`label` 是它在表上的那句话。"""
+    """空白原版上的一个空格：`key` 是模板里的占位符名，`label` 是它在表上的那句话（Word 模板是这一格的名字），
+    `context` 是问模型时摆的那一截原文（Word 模板一段话很长、一段里有几个空，只摆这一格前后那几个字；Excel 模板与 `label` 相同）。"""
 
     key: str = ""
     label: str = ""
     cell: str = ""
+    context: str = ""
 
     @property
     def ask(self) -> str:
         hint = _BLANK_HINT.get(self.key, "")
-        said = f"表上写着「{self.label}」" if self.label else "表上这一格没有标签"
+        shown = self.context or self.label
+        said = f"表上写着「{shown}」" if shown else "表上这一格没有标签"
         return f"{said}；{hint}" if hint else said
 
 
@@ -343,6 +455,8 @@ def template_blanks(layout: ExcelLayout) -> list[Blank]:
     path = find_template(layout.template) if layout.template else None
     if path is None:
         return []
+    if _is_docx(path):
+        return _docx_blanks(path)
     try:
         from openpyxl import load_workbook
 
@@ -381,13 +495,20 @@ def template_has(layout: ExcelLayout, key: str) -> bool:
     path = find_template(layout.template) if layout and layout.template else None
     if path is None:
         return False
+    needle = "{{" + key + "}}"
+    if _is_docx(path):
+        try:
+            from docx import Document
+
+            return any(needle in text for text in _docx_texts(Document(str(path))))
+        except Exception:  # noqa: BLE001 - 读不了就当没有，调用方少说一句话而已
+            return False
     try:
         from openpyxl import load_workbook
 
         wb = load_workbook(str(path))
     except Exception:      # noqa: BLE001 - 读不了就当没有，调用方少说一句话而已
         return False
-    needle = "{{" + key + "}}"
     try:
         for row in wb.active.iter_rows():
             for cell in row:
@@ -409,6 +530,8 @@ def template_picture(layout: ExcelLayout, *, max_rows: int = 40) -> str:
     path = find_template(layout.template) if layout.template else None
     if path is None:
         return ""
+    if _is_docx(path):
+        return _docx_picture(path)
     try:
         from openpyxl import load_workbook
 
@@ -423,6 +546,98 @@ def template_picture(layout: ExcelLayout, *, max_rows: int = 40) -> str:
                 lines.append(" | ".join(cells))
     finally:
         wb.close()
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- Word 模板（大合同，2026-11-01）
+
+def _docx_clean(text: str, keep: str = "") -> str:
+    """Word 模板里一段话 → 给模型看的样子：本厂那几格写「（本厂）」、程序填的写成说明，要填的空写「＿＿」。
+    `keep` 给了就只把这一格写成「＿＿」，同一段里别的空去掉（一段话里有几个空时，问哪一格就只摆哪一格）。"""
+    import re
+
+    from bll import company
+
+    said = company.picture_text(str(text or ""))
+    for slot, shown in {**_PROGRAM_SLOTS, **_DOCX_PROGRAM_SLOTS}.items():
+        said = said.replace("{{" + slot + "}}", shown)
+    if keep:
+        said = said.replace("{{" + keep + "}}", "＿＿")
+        said = re.sub(r"\{\{[a-zA-Z0-9_]+\}\}", "", said)
+    else:
+        said = re.sub(r"\{\{[a-zA-Z0-9_]+\}\}", "＿＿", said)
+    return " ".join(said.split())
+
+
+def _docx_around(text: str, key: str, before: int = 24, after: int = 16) -> str:
+    """这一格前后那一截（问模型时摆的原文）。"""
+    said = _docx_clean(text, keep=key)
+    at = said.find("＿＿")
+    if at < 0:
+        return said[:before + after]
+    start = max(0, at - before)
+    return ("…" if start else "") + said[start:at + 2 + after] + ("…" if at + 2 + after < len(said) else "")
+
+
+def _docx_name(text: str, key: str) -> str:
+    """没登记名字的格：取这一格前面、同一句里的那几个字（「甲方代表人：＿＿」→「甲方代表人」）。"""
+    import re
+
+    if key in _DOCX_BLANK_NAMES:
+        return _DOCX_BLANK_NAMES[key]
+    said = _docx_clean(text, keep=key)
+    head = said.split("＿＿", 1)[0]
+    head = re.split(r"[，。；、,;]", head)[-1].strip(" ：:（(")
+    return head[-12:] or key
+
+
+def _docx_blanks(path) -> list[Blank]:
+    """Word 模板上的每一个空（按文档里的先后），程序填的与本厂那几格不问。"""
+    import re
+
+    from bll import company
+
+    try:
+        from docx import Document
+
+        doc = Document(str(path))
+    except Exception as exc:  # noqa: BLE001 - 细节进日志，调用方退回老问法
+        import sys
+
+        print(f"[excel_layouts] 读不了 Word 模板空格 {path}: {exc!r}", file=sys.stderr, flush=True)
+        return []
+    out: list[Blank] = []
+    seen: set[str] = set()
+    for text in _docx_texts(doc):
+        for key in re.findall(r"\{\{([a-zA-Z0-9_]+)\}\}", text):
+            if key in seen or key in _MODULE_FILLS or company.is_company_key(key):
+                continue
+            seen.add(key)
+            out.append(Blank(key=key, label=_docx_name(text, key), context=_docx_around(text, key)))
+    return out
+
+
+def _docx_picture(path, *, max_chars: int = 140) -> str:
+    """Word 模板的版面摆成文字：带空格的那几段（每段最多 `max_chars` 字）+ 产品表表头。条款正文不摆（几千字，与填表无关）。"""
+    try:
+        from docx import Document
+
+        doc = Document(str(path))
+    except Exception:  # noqa: BLE001 - 给不出版面就退回只给空格清单
+        return ""
+    lines: list[str] = []
+    header = " | ".join(h for h in _docx_header(doc) if h)
+    header_done = False
+    for text in _docx_texts(doc):
+        if not header_done and header and any(h and h in text for h in _docx_header(doc)[:2]):
+            lines.append("【产品表】" + header + "（下面逐行是 items）")
+            header_done = True
+            continue
+        if "{{" not in text:
+            continue
+        said = _docx_clean(text)
+        if said:
+            lines.append(said[:max_chars] + ("…" if len(said) > max_chars else ""))
     return "\n".join(lines)
 
 

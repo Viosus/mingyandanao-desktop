@@ -485,10 +485,11 @@ def convert_file(conn: sqlite3.Connection, args: dict, ctx) -> str:
         path, said = any_export.export_drawing_pdf(paths[0], conn=conn, out_path=out_path,
                                                    should_stop=stop)
     elif layout in any_export.DOC_LAYOUTS:
-        # 厂里那几种单据（合同 / 订单 / 对账单）**只出得了 Excel**：模板本身就是 xlsx
-        if target != "excel":
-            return (f"《{_layout_title(layout)}》是照厂里那份真模板填出来的，模板本身就是 Excel，"
-                    f"出不了{TARGETS[target]}。要这一种版式就把 target 改成 excel。")
+        # 厂里那几种单据**只出得了模板那一种文件**：合同 / 订单 / 对账单的模板是 xlsx，大合同是 docx（2026-11-01）
+        need = "word" if any_export.doc_format(layout) == "docx" else "excel"
+        if target != need:
+            return (f"《{_layout_title(layout)}》是照厂里那份真模板填出来的，模板本身就是 {TARGETS[need]}，"
+                    f"出不了{TARGETS[target]}。要这一种版式就把 target 改成 {need}。")
         # 几份委外单一起转时一份委外单出一份（2026-10-16 用户拍板，`any_export.export_docs_with_layout`）。
         # 合同上「合同号」那一格由程序填这几份文件所在那一单的订单号（2026-10-23 只用订单号；几份不在同一单、
         # 没挂单、那一单还没有订单号都空着）

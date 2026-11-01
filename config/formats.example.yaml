@@ -37,7 +37,7 @@ contract_draft:
 # 代价：每份多 2~3 次模型调用（实测复查一次 15~35 秒）。代码层有同样一份缺省（`rule_review.DEFAULTS`）。
 review:
   # 默认开复查的版式：要签字盖章的那几种（合同 / 订单 / 对账单）。清空 = 都不复查
-  layouts: [contract, contract_flat, order, statement, statement_plain]
+  layouts: [contract, contract_flat, order, statement, statement_plain, big_contract]
   # 复查用哪个模型；留空 = llm.yaml 的 text 段（强模型）。实测 max 冤枉得少，flash 爱挑排序上的刺
   model: ""
   thinking: false
@@ -62,7 +62,7 @@ review:
 wording:
   enabled: true
   # 哪几种版式走这一步（有加工要求那一栏的那几种；对账单没有那一栏）
-  layouts: [contract, contract_flat, order]
+  layouts: [contract, contract_flat, order, big_contract]
   # 跑成了就不再跑复查改错那一轮
   replace_review: true
   # 摘给模型看的原件行数、字数上限（按关键词挑的几行，不整份发）
@@ -91,7 +91,7 @@ wording:
 # 代价：每份多一次填表的模型调用（图片与扫描件再多一次抄字），两遍并着跑、墙上时间差不多。规则学习的试转不跑。代码层有同样一份缺省（`twice.DEFAULTS`）。
 twice:
   enabled: true
-  layouts: [contract, contract_flat, order, statement, statement_plain]
+  layouts: [contract, contract_flat, order, statement, statement_plain, big_contract]
   # 比不比逐片明细、比不比产品名称
   compare_items: true
   compare_configs: true
@@ -298,6 +298,17 @@ excel_layouts:
     title: 对账单（不带序号）
     template: 对账单（不带序号）.xlsx
     block: false
+  # 大合同（2026-11-01）：《工程玻璃定作加工合同》Word 版，模板 templates/大合同.docx 由 tools/make_big_contract_template.py 生成。
+  # 模板是 Word，只在「转 Word」下面摆；规则、复查、写法整理、跑两遍都按加工承揽合同的口径走。
+  - key: big_contract
+    title: 工程玻璃定作加工合同（大合同）
+    template: 大合同.docx
+    block: false
+
+# 大合同产品表下面「其中增值税金额 / 不含税金额」：合计是含税价，增值税 = 合计 ÷ (1 + 税率) × 税率（2026-11-01 用户拍板，
+# 员工那份按合计 × 13% 算的、偏大）。0 = 不拆，两格空着。代码层同缺省（bll/exports_big_contract.VAT_PERCENT_DEFAULT）。
+big_contract:
+  vat_percent: 13
 
 # 订货明细的「原始表 → 最终表」（2026-10-21 用户：「明细功能里面如果在输入的excel文件里面检测到名为“原始表”的
 # sheet，则将明细整理完后放进名为“最终表”的sheet（新开或用现成的sheet），然后将此文件作为输出」）。

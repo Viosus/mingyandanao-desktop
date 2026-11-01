@@ -3103,21 +3103,15 @@ class FormatActivity(PageDragFeedback, PageActivity):
         **接单页那条路同一份渲染代码**出真模板。不选版式才是通用的那张表。
         2026-09-16 用户「转化出的 excel 的合同格式完全不对，导出这一步的填表你必须让 ai 来」。
         """
-        from bll.formats.any_export import (
-            DOC_LAYOUTS,
-            TABLE_FORMATS,
-            _LAYOUT_ZH,
-            export_content_as,
-            export_doc_with_layout,
-        )
+        from bll.formats.any_export import TABLE_FORMATS, export_content_as
+        from bll.formats.planner import doc_label, is_doc_plan
 
         what = TABLE_FORMATS.get(target, target)
-        if option and target == "xlsx" and (option in DOC_LAYOUTS or option == _CUSTOM_LAYOUT):
+        if is_doc_plan(target, option):
             # 2026-09-20 起走「填 → 问缺漏 → 落文件」那条（`_run_doc_plan`），
             # 不再一口气跑完 `export_doc_with_layout`——那个函数留给用例与别的调用方。
-            zh = ("其他（自己放的版式）" if option == _CUSTOM_LAYOUT
-                  else _LAYOUT_ZH.get(option, option))
-            self._run_doc_plan(f"Excel（{zh}）", layout_key=option)
+            # 判据只在 `planner.is_doc_plan`（2026-11-01 起大合同在「转 Word」下面也走这一条）
+            self._run_doc_plan(doc_label(option), layout_key=option)
             return
         title = self._layout_combo.currentText() if option else ""
         self._run_export(export_content_as,

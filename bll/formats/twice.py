@@ -57,7 +57,7 @@ TWICE_ASK = "twice:"
 
 DEFAULTS = {
     "enabled": True,
-    "layouts": ["contract", "contract_flat", "order", "statement", "statement_plain"],
+    "layouts": ["contract", "contract_flat", "order", "statement", "statement_plain", "big_contract"],
     "compare_items": True,
     "compare_configs": True,
     # 产品名称里改了就是另一种玻璃的几个字：每一项里用「/」分开的算同一个（写成哪一个都一样）
@@ -178,7 +178,9 @@ def enabled_for(layout_key: str, cfg: dict | None = None) -> bool:
     except Exception:  # noqa: BLE001
         pass
     conf = settings(cfg)
-    return conf.get("enabled") is True and str(layout_key or "") in {str(x) for x in conf.get("layouts") or []}
+    from bll.knowledge.model import layout_listed
+
+    return conf.get("enabled") is True and layout_listed(layout_key, conf.get("layouts") or [])
 
 
 # ---------------------------------------------------------------- 结果

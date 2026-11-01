@@ -34,7 +34,18 @@ from dataclasses import dataclass, field
 #: 第三样「玻璃颜色」（2026-10-25 用户：「当产品名称里面没有提到普白和超白的时候，行业默认是超白，“超白”写在mm后面，
 #: 这条规则优先级很高，不算瞎编而是查缺补漏」）：玻璃那一片原件没写颜色时写在「mm」后面；1.6.0 及以前的程序不认这一个
 #: `part`（`validate` 回「只管这几样」、这一条当参数不对跳过），所以要等各台机器升级它才真用上
-TYPES = {"when_missing": "原件没写时", "config_default": "产品名称没写时"}
+#: `field_default`（2026-11-01 大合同）：合同上一格原件没写时，缺漏确认窗里预填本厂的写法（「定金几天内付」写 3、
+#: 「付款方式」写「发货前付清全款」——用户拍板「当本厂缺省预填」，人改了照人填的；不弹窗的那条路照它填）。
+#: 管哪几格由开发者写死（`FIELD_DEFAULTS`）；执行在 `any_export._plan_asks`（`field_defaults` 把参数交过去）。
+#: 1.9.0 及以前的程序不认这一类型：`apply` 只执行 when_missing、`config_defaults` 只认 config_default，照旧跳过
+TYPES = {"when_missing": "原件没写时", "config_default": "产品名称没写时", "field_default": "合同上的格子没写时"}
+
+#: 「合同上的格子没写时」管哪几格：模板上的键 → (名字, 值的样子：days = 一到三位的天数，text = 三十个字以内的一句)
+FIELD_DEFAULTS = {
+    "deposit_days": ("定金几天内付", "days"),
+    "payment_terms": ("付款方式", "text"),
+    "lead_days": ("生产工期（天）", "days"),
+}
 
 #: 「产品名称没写时」管哪几样、各自能写什么（`None` = 一到四个汉字）
 CONFIG_PARTS = {"钢化程度": ("钢化", "半钢化"), "胶片颜色": None, "玻璃颜色": ("超白", "白玻")}
@@ -64,8 +75,8 @@ MODES = {
     "ask_prefilled": "在缺漏确认窗里问，预填本厂的写法",
     "ask_empty": "在缺漏确认窗里问，空着",
 }
-#: 只有这几种版式有加工要求那一栏（合同、不附明细的合同、订单）
-LAYOUTS_WITH_REQUIREMENTS = ("contract", "contract_flat", "order")
+#: 只有这几种版式有加工要求那一栏（合同、不附明细的合同、订单；大合同的加工要求写在产品表的「备注」那一格）
+LAYOUTS_WITH_REQUIREMENTS = ("contract", "contract_flat", "order", "big_contract")
 
 #: 「原件没写时」只往加工要求那一栏补一行或问一句：这些是单据上别的格子，不是加工要求里的工序，名字里带它们的不收
 #: （2026-10-10 真 qwen 实测：用户要「原件没写金额就算出来填」，模型退而交了一条工序名叫「金额」的，
@@ -107,6 +118,8 @@ def validate(type_code: str, params: dict) -> list[str]:
     p = params if isinstance(params, dict) else {}
     if type_code == "config_default":
         return _validate_config_default(p)
+    if type_code == "field_default":
+        return _validate_field_default(p)
     bad: list[str] = []
     name = str(p.get("name") or "").strip()
     if not name or len(name) > 12:
@@ -166,6 +179,30 @@ def _validate_config_default(p: dict) -> list[str]:
     return []
 
 
+def _validate_field_default(p: dict) -> list[str]:
+    """「合同上的格子没写时」的参数：`field` 是 `FIELD_DEFAULTS` 里的一格，`value` 是本厂的写法。"""
+    field_key = str(p.get("field") or "").strip()
+    value = str(p.get("value") or "").strip()
+    if field_key not in FIELD_DEFAULTS:
+        return ["合同上的格子只管「" + "」「".join(zh for zh, _kind in FIELD_DEFAULTS.values()) + "」这几格"]
+    zh, kind = FIELD_DEFAULTS[field_key]
+    if kind == "days" and not re.fullmatch(r"[1-9]\d{0,2}", value):
+        return [f"{zh}要写一个天数（1 到 999）"]
+    if kind == "text" and (not value or len(value) > 30 or "\n" in value):
+        return [f"{zh}要写一句话，最多 30 个字"]
+    return []
+
+
+def field_defaults(rules) -> dict[str, str]:
+    """这一次挑上的「合同上的格子没写时」那几条 → {模板上的键: 本厂的写法}。参数不对的那一条不用（同 `apply` 的口径）。"""
+    out: dict[str, str] = {}
+    for _ref, type_code, params in rules or []:
+        if type_code != "field_default" or not isinstance(params, dict) or validate(type_code, params):
+            continue
+        out[str(params["field"]).strip()] = str(params["value"]).strip()
+    return out
+
+
 def _when_zh(p: dict) -> str:
     when = str(p.get("when") or "always")
     if when == "mentions":
@@ -179,6 +216,11 @@ def _when_zh(p: dict) -> str:
 def render(type_code: str, params: dict) -> tuple[str, str]:
     """按参数写出（标题, 正文）——人看到的就是这一句，存进那一版的正文。"""
     p = params or {}
+    if type_code == "field_default":
+        zh = FIELD_DEFAULTS.get(str(p.get("field") or "").strip(), (str(p.get("field") or ""), ""))[0]
+        value = str(p.get("value") or "").strip()
+        return (f"原件没写{zh}，预填「{value}」",
+                f"合同上「{zh}」那一格原件没写时，程序在缺漏确认窗里预填「{value}」，人改了照人填的；不弹窗的那条路照它填。")
     if type_code == "config_default":
         part, value = str(p.get("part") or "").strip(), str(p.get("value") or "").strip()
         if part == "钢化程度":
@@ -224,6 +266,9 @@ def summary(type_code: str, params: dict) -> str:
         return f"认不出这一种程序规则（{type_code}）"
     if type_code == "config_default":
         return f"产品名称 {str(p.get('part') or '').strip()}｜原件没写时写「{str(p.get('value') or '').strip()}」"
+    if type_code == "field_default":
+        zh = FIELD_DEFAULTS.get(str(p.get("field") or "").strip(), (str(p.get("field") or ""), ""))[0]
+        return f"合同上的格子 {zh}｜原件没写时预填「{str(p.get('value') or '').strip()}」"
     words = "、".join(str(w).strip() for w in p.get("detect") or [] if str(w).strip())
     value = str(p.get("value") or "").strip()
     mode = str(p.get("mode") or "")
