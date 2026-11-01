@@ -490,10 +490,15 @@ export async function offerFiles(files: File[]): Promise<void> {
     chat.hint = errorText(err)
     return
   }
-  for (const s of staged) {
+  await cardsFor(staged.map((s) => s.token))
+}
+
+/** 交进暂存的几份 → 对话里一份一张卡片（让 AI 读 / 解析入库 / 取消，同电脑版 file_drop 那张卡） */
+async function cardsFor(tokens: string[]): Promise<void> {
+  for (const token of tokens) {
     try {
       const d = await api<{ token: string; name: string; fmt: string; detail: string; can_parse: boolean; pages: number }>(
-        'chat/describe', { method: 'POST', body: { token: s.token } })
+        'chat/describe', { method: 'POST', body: { token } })
       chat.items.push({ kind: 'drop', uid: nextUid(), drop: {
         token: d.token, name: d.name, detail: d.detail, fmt: d.fmt, canParse: d.can_parse, pageTotal: d.pages || 0,
         pages: [], state: 'undecided', result: '', fileId: null, session: chat.current } })
@@ -501,6 +506,25 @@ export async function offerFiles(files: File[]): Promise<void> {
       chat.hint = errorText(err)
     }
   }
+}
+
+/** 整理页「转出来的文件」拖过来的那几份（2026-11-01）：服务端另挂一份暂存号（整理页那一份照旧在），之后同放进来的本机文件 */
+export async function offerProducts(rows: { src: string; name: string }[]): Promise<void> {
+  if (!rows.length) return
+  if (chat.current === null) {
+    const why = await newSession({ force: true })
+    if (why) return
+  }
+  const tokens: string[] = []
+  for (const r of rows) {
+    try {
+      const got = await api<{ token: string; name: string }>('chat/stage-copy', { method: 'POST', body: { src: r.src } })
+      tokens.push(got.token)
+    } catch (err) {
+      chat.hint = errorText(err)
+    }
+  }
+  await cardsFor(tokens)
 }
 
 /** 资源页拖过来的库里的文件：本来就登记着，直接记进这个对话 */
@@ -656,9 +680,10 @@ export function prefill(text: string): void {
 /** 让输入框拿到焦点（ChatPanel 盯着它） */
 export const focusTick = reactive({ value: 0 })
 
-/** 「问 AI」那一句由服务端照电脑版拼（表格右键兜底、核对报告、Excel 页） */
-export async function askAi(body: { kind: 'orders' | 'files' | 'final' | 'customers' | 'check' | 'excel';
-  ids?: number[]; rows?: Record<string, unknown>[]; file_id?: number | null; name?: string }): Promise<void> {
+/** 「问 AI」那一句由服务端照电脑版拼（表格右键兜底、核对报告、Excel 页、AI收件箱页签） */
+export async function askAi(body: { kind: 'orders' | 'files' | 'final' | 'customers' | 'check' | 'excel' | 'inbox';
+  ids?: number[]; rows?: Record<string, unknown>[]; file_id?: number | null; name?: string;
+  order_id?: number | null }): Promise<void> {
   try {
     const got = await api<{ text: string }>('chat/ask-text', { method: 'POST', body })
     if (got.text) prefill(got.text)

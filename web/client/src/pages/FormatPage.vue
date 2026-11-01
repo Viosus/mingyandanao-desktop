@@ -25,7 +25,7 @@ import PdfRotateDialog, { type RotateAsk, type RotateWords } from '../components
 import ReviewDialog from '../components/format/ReviewDialog.vue'
 import RulesDialog, { type RuleRow } from '../components/format/RulesDialog.vue'
 import { askChoice, askConfirm } from '../dialogs'
-import { downloadSource } from '../files'
+import { downloadSource, setDownloadUrl, sourceUrl } from '../files'
 import { followJob } from '../jobs'
 import { zh } from '../locale/zh-CN'
 import { session } from '../session'
@@ -346,6 +346,7 @@ function libraryRows(data: DataTransfer | null): { id: number; name: string }[] 
 }
 
 function carries(ev: DragEvent): boolean {
+  if (productDrag.value) return false          // 自己「转出来的文件」里拖出去的那几份不收回自己的框
   const types = Array.from(ev.dataTransfer?.types || [])
   return types.includes('Files') || types.includes(LIBRARY_MIME)
 }
@@ -858,6 +859,23 @@ async function downloadProduct(p: Product) {
   }
 }
 
+// ---- 「转出来的文件」拖出去（2026-11-01，同电脑版「按住一行能直接拖到文件夹或微信里」）：
+//      拖到桌面 / 资源管理器 = 下载按住的那一份（Chrome / Edge 认 DownloadURL，别的浏览器什么都不发生）；
+//      拖到右半边明言AI 上 = 放进对话（自家 mime，带来源号；选中了几份就是那几份，服务端另挂一份暂存交给对话） ----
+
+const productDrag = ref(false)
+
+function productDragOut(ev: DragEvent, id: string) {
+  const p = products.value.find((x) => x.id === id)
+  if (!p || !ev.dataTransfer) return
+  setDownloadUrl(ev.dataTransfer, sourceUrl(p.src), p.name)
+  const many = picked.value.includes(p.id) ? products.value.filter((x) => picked.value.includes(x.id)) : [p]
+  ev.dataTransfer.setData(LIBRARY_MIME, JSON.stringify(many.map((x) => ({ src: x.src, name: x.name }))))
+  ev.dataTransfer.effectAllowed = 'copy'
+  productDrag.value = true
+  window.addEventListener('dragend', () => { productDrag.value = false }, { once: true })
+}
+
 function productMenu(ev: MouseEvent, id: string | null) {
   const p = id ? products.value.find((x) => x.id === id) || null : null
   if (p && !picked.value.includes(p.id)) picked.value = [p.id]
@@ -1110,7 +1128,8 @@ onBeforeUnmount(() => {
         </ul>
         <div class="products-title">{{ names.products }}</div>
         <div class="products" data-tour="products">
-          <DetailsTable :columns="meta?.product_columns ?? []" :rows="productRows" :selected="picked"
+          <DetailsTable :columns="meta?.product_columns ?? []" :rows="productRows" :selected="picked" drag-out
+                        @dragout="(ev: DragEvent, id: string) => productDragOut(ev, id)"
                         @pick="(id: string, ev: MouseEvent) => pickProduct(id, ev)" @open="openProduct"
                         @menu="(ev: MouseEvent, id: string | null) => productMenu(ev, id)" @clear="picked = []" />
         </div>

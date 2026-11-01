@@ -61,3 +61,21 @@ export async function downloadFile(id: number, name: string): Promise<void> {
   a.remove()
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }
+
+/** 按来源整份取件的地址（同源、带 cookie 的 GET；拖到桌面时浏览器拿它下载） */
+export function sourceUrl(src: string): string {
+  return new URL(`api/preview/src/${encodeURIComponent(src)}/content`, window.location.href).href
+}
+
+/** 库里一份文件整份取件的地址（同上） */
+export function fileUrl(id: number): string {
+  return new URL(`api/files/${id}/content`, window.location.href).href
+}
+
+/** 按住一行拖出浏览器 = 下载那一份（2026-11-01 整理页「转出来的文件」；资源页文件那张表第 1 期起就这样）：
+ *  Chrome / Edge 认 `DownloadURL`（「类型:文件名:地址」），拖到桌面、资源管理器的文件夹里就按这个名字下载；
+ *  别的浏览器不认这一格，什么都不发生。文件名里不许有冒号（这一格靠冒号分三段），换成下划线。 */
+export function setDownloadUrl(data: DataTransfer, url: string, name: string): void {
+  const safe = String(name || '').replace(/:/g, '_') || 'download'
+  data.setData('DownloadURL', `application/octet-stream:${safe}:${url}`)
+}
