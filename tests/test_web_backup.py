@@ -117,4 +117,6 @@ def test_publish_web_ships_what_the_server_imports():
     for need in ('"docs/使用手册.md"', '"docs/使用手册_网页版.md"', "web/deploy"):
         assert need in archive, f"publish_web.sh 没带 {need}"
     assert '"$LOCAL/docs"' in script and '"$LOCAL/web/deploy"' in script
+    # 单据版式模板（2026-11-01）：不带的话网页上厂里每一种版式都「找不到版式模板」
+    assert " templates " in archive and '"$LOCAL/templates"' in script
     assert "\r\n" not in (ROOT / "web" / "deploy" / "publish_web.sh").read_bytes().decode("utf-8")

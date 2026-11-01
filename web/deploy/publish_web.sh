@@ -27,12 +27,14 @@ git archive HEAD web/client ui/assets | tar xf - -C "$LOCAL"
 echo "== 2) 打包服务端（git archive HEAD）=="
 # 服务端要的：bll、schemas、config 模板与提示词、activity 里两份纯数据、web/server、web/config、依赖清单，
 # 外加两份手册（明言AI 答「怎么用」照它们：电脑版那一份 + 网页版只写不一样的那一份，第 8 期）
-git archive --format=tar HEAD bll schemas config activity/__init__.py activity/nav_map.py activity/ui_actions.py \
+# 与 templates/：厂里那几种单据的空白版式（合同 / 订单 / 对账单 / 最终表…，`exports_contract.find_template` 先找
+# <data_root>/templates 再找程序目录），不带的话网页上每一种版式都「找不到版式模板」灰着（2026-11-01 claude-0b 查出）
+git archive --format=tar HEAD bll schemas config templates activity/__init__.py activity/nav_map.py activity/ui_actions.py \
   activity/home_actions.py web/__init__.py web/server web/config web/deploy requirements-web.txt \
   "docs/使用手册.md" "docs/使用手册_网页版.md" | tar xf - -C "$LOCAL"
 # config 下的真配置不进 git，这里只会有模板与提示词；再保险一道
 find "$LOCAL/config" -type f ! -name '*.example.yaml' ! -name 'prompt_*.md' -delete
-mkdir -p "$LOCAL/pkg" && cp -a "$LOCAL/bll" "$LOCAL/schemas" "$LOCAL/config" "$LOCAL/activity" "$LOCAL/requirements-web.txt" "$LOCAL/docs" "$LOCAL/pkg/"
+mkdir -p "$LOCAL/pkg" && cp -a "$LOCAL/bll" "$LOCAL/schemas" "$LOCAL/config" "$LOCAL/templates" "$LOCAL/activity" "$LOCAL/requirements-web.txt" "$LOCAL/docs" "$LOCAL/pkg/"
 mkdir -p "$LOCAL/pkg/web/client" && cp -a "$LOCAL/web/__init__.py" "$LOCAL/web/server" "$LOCAL/web/config" "$LOCAL/web/deploy" "$LOCAL/pkg/web/"
 cp -a "$LOCAL/web/client/dist" "$LOCAL/pkg/web/client/dist"
 
