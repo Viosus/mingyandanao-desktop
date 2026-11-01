@@ -18,6 +18,10 @@ Environment=ERPF_WEB_DATA_ROOT=/opt/brain-web/data/%i
 Environment=PYTHONUNBUFFERED=1
 Environment=TZ=Asia/Shanghai
 ExecStart=/opt/brain-web/app/.venv/bin/python -m web.server.backup
+# 夜里跑，压低优先级、封住内存（2026-11-01：同机还有账号服务与 ERP 插件，见 brain-web@.service）
+MemoryMax=400M
+Nice=19
+IOSchedulingClass=idle
 NoNewPrivileges=true
 ProtectSystem=full
 ProtectHome=true

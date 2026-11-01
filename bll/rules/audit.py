@@ -305,8 +305,8 @@ def cache_path() -> Path | None:
     try:
         from bll.knowledge import snapshot
 
-        p = snapshot.path()
-        return p.parent / _CACHE_FILE if p is not None else None
+        d = snapshot.shared_dir()
+        return d / _CACHE_FILE if d is not None else None
     except Exception:  # noqa: BLE001
         return None
 

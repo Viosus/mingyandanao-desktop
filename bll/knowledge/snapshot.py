@@ -9,6 +9,12 @@
 可能还没带上，人得知道自己看的是几点的东西。
 
 只存库里的页（`source == "db"`）：随包的页从文件读，永远是新的。
+
+**网页版按人各存一份**（2026-11-01）：快照里装的是「公司共享 + 刷它那个人自己的规则」，读的时候按人筛（`sources.load_db`）。
+电脑版一台机器一个人，一份就够；网页版一个服务进程里好几个人，全公司共用一份的话，谁最后刷谁的个人规则才在里面，
+别人转格式时「我自己」的规则就带不上。所以绑着网页请求上下文（`bll/context`，有账号）时快照落在这个人自己的目录
+（`<data_root>/web/users/<人>/knowledge/pages.json`）；没绑（电脑版、网页的后台那一个系统账号）照旧 `<data_root>/knowledge/`。
+体检缓存、规则用量的上传记账跟着公司走，取 `shared_dir()`，不按人分（按人分会让同一批用量重复上传）。
 写是原子的（先写 .tmp 再 replace，同 `bll/config._save_yaml`）。**写不下去不抛**——
 记快照这一步绝不能成为第二个故障点。
 """
@@ -27,15 +33,31 @@ from bll.knowledge.model import Page
 FILE_NAME = "pages.json"
 
 
-def path() -> Path | None:
-    """快照在哪儿。取不到数据盘就返回 None（不记，也不报错）。"""
+def shared_dir() -> Path | None:
+    """公司共用的那一处 `<data_root>/knowledge`（体检缓存、用量记账放这儿）。取不到数据盘就返回 None。"""
     try:
         from bll.config import data_root
 
         root = data_root()
-        return root / "knowledge" / FILE_NAME if root.is_dir() else None
+        return root / "knowledge" if root.is_dir() else None
     except Exception:  # noqa: BLE001 - 配置坏了就不记
         return None
+
+
+def path() -> Path | None:
+    """快照在哪儿。取不到数据盘就返回 None（不记，也不报错）。网页请求上下文里按人各一份（见文件头）。"""
+    shared = shared_dir()
+    if shared is None:
+        return None
+    try:
+        from bll import context
+
+        ctx = context.current()
+        if ctx is not None and ctx.username:
+            return context.user_dir("knowledge", FILE_NAME, ctx=ctx)
+    except Exception:  # noqa: BLE001 - 认不出是谁就照公司那一份
+        pass
+    return shared / FILE_NAME
 
 
 #: 规则页的 `extra` 里要跟着快照走的几格（2026-10-09 规则中心）：怎么执行、程序规则的类型与参数——

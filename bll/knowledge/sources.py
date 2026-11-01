@@ -156,6 +156,38 @@ def load_db(conn, owner: str, *, cfg: dict | None = None) -> tuple[list[Page], s
     return pages, why, "snapshot"
 
 
+def freshen(owner: str = "", *, cfg: dict | None = None) -> None:
+    """只读快照的那几条路（转格式、AI 核对）开跑之前叫一下：快照没有或过了 `refresh_minutes` 就连库刷这个人那一份。
+
+    给网页版用（2026-11-01）：电脑版启动时 `startup.warm` 刷一次，网页版没有「启动」这一下，登录之后快照一直是空的，
+    转格式就只带得上随程序发的规则。新鲜的不连库；连不上库什么都不做（照旧读快照、照旧说原因），绝不抛。"""
+    from bll.knowledge.config import settings
+
+    _old, taken = snapshot.read()
+    age = snapshot.age_minutes(taken)
+    try:
+        every = float(settings(cfg).get("refresh_minutes") or 10)
+    except (TypeError, ValueError):
+        every = 10.0
+    if taken and age is not None and age < every:
+        return
+    try:
+        from bll.store import db
+
+        conn = db.connect()
+    except Exception:  # noqa: BLE001 - 连不上照旧读快照
+        return
+    try:
+        load_db(conn, owner, cfg=cfg)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[knowledge] 刷快照没成（不影响本次）：{exc!r}", file=sys.stderr, flush=True)
+    finally:
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def _maybe_refresh_snapshot(pages: list[Page], cfg: dict) -> None:
     _old, taken = snapshot.read()
     age = snapshot.age_minutes(taken)

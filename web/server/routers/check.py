@@ -300,6 +300,11 @@ def run(body: RunBody, request: Request, user: WebUser = Depends(current_user)) 
         if not jobs:
             return {"ok": False, "result": "选中的文件一份都没取回来：" + "；".join(failed)}
         use_ai, _why = llm_available()
+        if use_ai:
+            # AI 核对只读本机快照（2026-11-01）：快照没有或旧了先刷这个人那一份，同整理页
+            from bll.knowledge import sources as ksources
+
+            ksources.freshen(user.ctx.username)
         job.progress(phase="reading", text=orc.PROGRESS)
         got = orc.run_boxes(jobs, use_ai=use_ai, key_column=key_column, should_stop=job.should_stop)
         if job.should_stop():

@@ -45,6 +45,9 @@ for pair in "$@"; do
   done
   ln -sfn /opt/erpf/private/llm.yaml "/opt/brain-web/data/$sid/config/llm.yaml"
   echo "BRAIN_WEB_PORT=$port" > "/opt/brain-web/data/$sid/web/port.env"
+  # 这台 ECS 只有 1.6 GB（2026-11-01 装机当天整台卡死过一次）：重活一次一件、轻活两件；已有的 web.yaml 不动
+  [ -f "/opt/brain-web/data/$sid/web/web.yaml" ] \
+    || printf 'jobs:\n  heavy_workers: 1\n  light_workers: 2\n' > "/opt/brain-web/data/$sid/web/web.yaml"
   chown -R brain-web:brain-web "/opt/brain-web/data/$sid"
   runuser -u brain-web -- test -r "/opt/brain-web/data/$sid/config/auth.yaml" \
     || { echo "   brain-web 读不到 $sid 的 auth.yaml，停止"; exit 1; }
@@ -100,7 +103,8 @@ if [ ! -x /opt/brain-web/libredwg/bin/dwg2dxf ]; then
   tar xJf /tmp/libredwg-src.tar.xz -C /tmp/libredwg-build --strip-components=1
   cd /tmp/libredwg-build
   ./configure --prefix=/opt/brain-web/libredwg --disable-bindings --disable-python --disable-docs >/tmp/libredwg-configure.log 2>&1
-  make -j2 >/tmp/libredwg-make.log 2>&1 && make install >/tmp/libredwg-install.log 2>&1
+  # 只用一个编译进程、最低优先级：2026-11-01 第一次用 make -j2 编，整台机器（1.6 GB）卡到 ssh 都连不上
+  nice -n 19 make -j1 >/tmp/libredwg-make.log 2>&1 && make install >/tmp/libredwg-install.log 2>&1
 fi
 /opt/brain-web/libredwg/bin/dwg2dxf --version | head -1
 for sid in "$@"; do

@@ -795,6 +795,11 @@ def _run(state, user, sess, job, rjob) -> None:
     from bll.widgets import format_text as ft
 
     p = job.params
+    if job.kind not in ("dxf", "sheet", "takeoff"):
+        # 转格式只读本机快照（2026-11-01）：网页没有电脑版「启动时刷一次」那一下，快照没有或旧了先刷这个人那一份
+        from bll.knowledge import sources as ksources
+
+        ksources.freshen(user.ctx.username)
 
     def progress(text="", *_a, **_k):
         job._web_progress = str(text or "")

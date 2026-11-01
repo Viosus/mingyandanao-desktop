@@ -27,6 +27,17 @@ EnvironmentFile=/opt/brain-web/data/%i/web/port.env
 # --timeout-graceful-shutdown：停的时候先让在跑的任务收尾（缺省无限等，systemd 到点 SIGKILL 会把任务砍在半路）
 ExecStart=/opt/brain-web/app/.venv/bin/python -m uvicorn web.server.main:app --host 127.0.0.1 --port ${BRAIN_WEB_PORT} --root-path /brain/%i --proxy-headers --forwarded-allow-ips 127.0.0.1 --timeout-graceful-shutdown 120
 TimeoutStopSec=180
+# 内存与优先级（2026-11-01 装机当天加）：那台 ECS 只有 1.6 GB，同机跑着账号服务、ERP 插件、销售端与下载页，
+# 装机时一件大活把整台机器拖到 ssh 与 https 都连不上。超过 MemoryHigh 先压着回收，到 MemoryMax 只杀这一个进程
+# （Restart=always 3 秒后重起，在跑的那件任务没了），别的服务不受牵连；内存紧时内核先杀这个（OOMScoreAdjust）。
+# 两家各一个进程，两份上限加起来要给同机别的服务留出地方；大图纸画成 PDF 一件就要近 2 GB，在这台机器上做不成。
+MemoryHigh=500M
+MemoryMax=700M
+MemorySwapMax=200M
+OOMScoreAdjust=500
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
 Restart=always
 RestartSec=3
 NoNewPrivileges=true
