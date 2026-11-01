@@ -23,7 +23,7 @@ import CompareDialog from '../components/format/CompareDialog.vue'
 import MissingInfoDialog, { type MissingPage } from '../components/format/MissingInfoDialog.vue'
 import PdfRotateDialog, { type RotateAsk, type RotateWords } from '../components/format/PdfRotateDialog.vue'
 import ReviewDialog from '../components/format/ReviewDialog.vue'
-import RulesDialog, { type RuleRow } from '../components/format/RulesDialog.vue'
+import RulesDialog, { type RulesPayload } from '../components/format/RulesDialog.vue'
 import { askChoice, askConfirm } from '../dialogs'
 import { downloadSource, setDownloadUrl, sourceUrl } from '../files'
 import { followJob } from '../jobs'
@@ -112,8 +112,7 @@ const missing = ref<{ open: boolean; seq: number; pages: MissingPage[]; i: numbe
   { open: false, seq: 0, pages: [], i: 0, answers: {} })
 const compare = ref<{ open: boolean; title: string; originals: { src: string; name: string }[]; products: { src: string; name: string }[]; notes: string }>(
   { open: false, title: '', originals: [], products: [], notes: '' })
-const rules = ref<{ open: boolean; title: string; said: string; rules: RuleRow[]; countLine: string; over: boolean }>(
-  { open: false, title: '', said: '', rules: [], countLine: '', over: false })
+const rules = ref<{ open: boolean; payload: RulesPayload | null }>({ open: false, payload: null })
 const preview = ref<{ file: PreviewTarget; src: string } | null>(null)
 const scaleNote = ref('')
 
@@ -979,10 +978,9 @@ async function saveMaterial() {
 
 async function openRules() {
   try {
-    const got = await api<{ title: string; said: string; rules: RuleRow[]; count_line?: string; over?: boolean }>(
-      'format/rules', { method: 'POST', body: body() })
-    rules.value = { open: true, title: got.title, said: got.said, rules: got.rules, countLine: got.count_line || '',
-      over: !!got.over }
+    // 窗刚打开：服务端先把本机快照刷成库里现在的样子（同电脑版小窗一打开那一下）
+    const got = await api<RulesPayload>('format/rules', { method: 'POST', body: body({ fresh: true }) })
+    rules.value = { open: true, payload: got }
   } catch (err) {
     say(errorText(err), true)
   }
@@ -1166,9 +1164,8 @@ onBeforeUnmount(() => {
                    :notes="compare.notes"
                    :names="{ original: names.compare_original || '', product: names.compare_product || '', notes: names.notes || '' }"
                    @close="compare.open = false" />
-    <RulesDialog :open="rules.open" :title="rules.title" :said="rules.said" :rules="rules.rules" :count-line="rules.countLine"
-                 :over="rules.over" :columns="meta?.rules_window.columns ?? []" :tabs="meta?.rules_window.tabs ?? []"
-                 @close="rules.open = false" />
+    <RulesDialog :open="rules.open" :payload="rules.payload" :columns="meta?.rules_window.columns ?? []"
+                 :tabs="meta?.rules_window.tabs ?? []" :request="() => body()" @close="rules.open = false" />
     <FilePreview :file="preview?.file ?? null" :src="preview?.src" @close="preview = null" />
   </div>
 </template>

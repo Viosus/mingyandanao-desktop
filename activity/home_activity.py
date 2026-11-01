@@ -218,7 +218,9 @@ class HomeActivity(PageDragFeedback, PageActivity):
         more.setObjectName("homeSectionTitle")
         qa_head.addWidget(more)
         qa_head.addStretch()
-        self._qa_manage_btn = IconButton("edit", "管理")
+        from bll.widgets.quick_actions import MANAGE
+
+        self._qa_manage_btn = IconButton("edit", MANAGE)
         self._qa_manage_btn.clicked.connect(self.manage_quick_actions)
         qa_head.addWidget(self._qa_manage_btn)
         col.addLayout(qa_head)
@@ -355,13 +357,15 @@ class HomeActivity(PageDragFeedback, PageActivity):
         cards = getattr(self, "_qa_cards", {})
         key = str(key or next(iter(cards), ""))
         card = cards.get(key)
+        from bll.widgets import quick_actions as qa
+
         menu = QMenu(self)
         menu.setObjectName("quickActionMenu")
         title = card.text() if card is not None else ""
-        act = menu.addAction(f"不显示「{title}」" if title else "不显示", lambda: self._hide_quick_action(key))
+        act = menu.addAction(qa.hide_label(title), lambda: self._hide_quick_action(key))
         act.setEnabled(card is not None)
         menu.addSeparator()
-        menu.addAction("管理…", self.manage_quick_actions)
+        menu.addAction(qa.MANAGE_MENU, self.manage_quick_actions)
         return menu
 
     def show_quick_menu(self, key: str = "", pos=None) -> None:
@@ -377,19 +381,22 @@ class HomeActivity(PageDragFeedback, PageActivity):
             menu.deleteLater()
 
     def _hide_quick_action(self, key: str) -> str:
-        """卡片右键「不显示」：这一张挪进关掉的那一张单子，别的照原样。"""
-        shown = [k for k in getattr(self, "_qa_cards", {}) if k != key]
-        hidden = [a.key for a, on in catalog(self.available_pages) if not on] + [key]
+        """卡片右键「不显示」：这一张挪进关掉的那一张单子，别的照原样（`bll/widgets/quick_actions.hide_one`，网页版同一份）。"""
+        from bll.widgets import quick_actions as qa
+
+        shown, hidden = qa.hide_one(catalog(self.available_pages), key)
         return self._apply_quick_layout(shown, hidden)
 
     def _apply_quick_layout(self, shown, hidden) -> str:
-        """记进 ui.yaml 并照它重摆卡片。返回那一句（写在卡片下面那一行）。"""
-        shown = [str(k) for k in shown]
-        hidden = [str(k) for k in hidden if str(k) not in shown]
+        """记进 ui.yaml 并照它重摆卡片。返回那一句（写在卡片下面那一行）。
+        两张单子先照 `quick_actions.tidy` 收一遍（只留名册上有的、去重、关掉的不含摆着的；网页版同一份）。"""
+        from activity.home_actions import known_keys
+        from bll.widgets import quick_actions as qa
+
+        shown, hidden = qa.tidy(shown, hidden, known_keys())
         remember_quick_actions(shown, hidden)
         self.rebuild_actions()
-        n = len(self._qa_row.cards)
-        said = f"「你还可以」现在摆 {n} 张。" if n else "「你还可以」一张都不摆了。"
+        said = qa.shown_said(len(self._qa_row.cards))
         self._say(said)
         return said
 
