@@ -245,8 +245,9 @@ def test_the_wording_pass_rewrites_configs_and_vets_every_requirement_line(monke
     res = wording_pass.run(obj, source_text=_SOURCE, rule_pages=pages, facts=None, program_rules=[_GRIND_FILL],
                            layout_key="contract", cfg={})
     assert res.ran and res.calls == 2 and not res.error
-    # 配置：平板的照改，弯的那一种按编号下面的 R 行认出来、许写「弯」
-    assert obj["items"][0]["product_config"] == "6mm超白钢化+12A+6mm超白钢化"
+    # 配置：平板的照改，弯的那一种按编号下面的 R 行认出来、许写「弯」。聊天写了「胶深8mm」= 用结构胶合片，
+    # 中空层由程序补「(结)」（2026-11-01 比对组组10：胶深说的就是结构胶，规则「玻璃配置写全称」本来就这么写）
+    assert obj["items"][0]["product_config"] == "6mm超白钢化+12A(结)+6mm超白钢化"
     assert obj["items"][1]["product_config"] == "8mm超白弯半钢化+1.52PVB+8mm超白弯半钢化"
     assert res.config_changed == 2
     lines = obj["requirements"].splitlines()
@@ -370,7 +371,7 @@ def test_fill_doc_form_fills_first_then_tidies_the_wording(monkeypatch) -> None:
     assert "玻璃配置写全称" in second and "加工要求规则按此顺序" in third
     assert form.wording is not None and form.wording.ran
     assert form.rule_titles == ["需方和项目名称怎么认", "玻璃配置写全称", "加工要求规则按此顺序"]
-    assert form.data["items"][0]["product_config"] == "6mm超白钢化+12A+6mm超白钢化"
+    assert form.data["items"][0]["product_config"] == "6mm超白钢化+12A(结)+6mm超白钢化"      # 胶深8mm = 用结构胶（组10）
     assert form.data["items"][1]["product_config"] == "8mm超白弯半钢化+1.52PVB+8mm超白弯半钢化"
     req = form.data["requirements"]
     assert "精磨四边。" in req and "粗磨" not in req and "项目名称" not in req and "膜系QDE11-58" in req

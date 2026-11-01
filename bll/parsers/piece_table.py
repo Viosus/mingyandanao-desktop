@@ -231,6 +231,29 @@ def _after_colon(text: str) -> str:
     return re.split(r"[：:]", text, maxsplit=1)[-1].strip()
 
 
+#: 没有「编号」列时当编号的那一列（2026-10-19 比对组组5 客户报价单的「位置」；2026-11-01 比对组组10 下单汇总的「使用部位」，
+#: 员工合同编号列写的正是「一区一层东侧」这些）。表上另有「编号」列时让它。
+#: **光秃秃的「部位」不认**：程序自己出的「玻璃尺寸统计」表头就是「部位」（「栏板玻璃」这种是哪一类，不是用在哪儿），
+#: 而且宽高写「缺数据」的那几行程序读表只收数字、会悄悄丢掉——那张表照旧交给模型
+POSITION_HEADERS = ("位置", "使用部位", "安装部位", "使用位置", "安装位置")
+#: 只写一个「高」「宽」字、后面直接是单位或字母的表头（「高（mm）」「宽(mm)」「高H」，2026-11-01 比对组组10）；
+#: 「高度」「宽度」开头的照旧另认。「宽边」「高差」这类不算
+_HEIGHT_RE = re.compile(r"^高(?:[（(]|[Hh](?![A-Za-z])|$)")
+_WIDTH_RE = re.compile(r"^宽(?:[（(]|[Ww](?![A-Za-z])|$)")
+
+
+def _merged_lookup(sheet: xlrd.sheet.Sheet, col: int) -> dict[int, int]:
+    """这一列里被合并的格子 → 合并区左上角那一行（行号 → 行号）。xls / xlsx 两种 xlrd 都给 `merged_cells`。"""
+    out: dict[int, int] = {}
+    if col < 0:
+        return out
+    for rlo, rhi, clo, chi in getattr(sheet, "merged_cells", None) or []:
+        if clo <= col < chi and rhi - rlo > 1:
+            for r in range(rlo + 1, rhi):
+                out[r] = rlo
+    return out
+
+
 def _map_header_cell(compact: str, cols: dict[str, int], c: int) -> None:
     """把一格表头文字归到逻辑列名上（已去空白）。先到先得，不覆盖。"""
     def put(name: str) -> None:
@@ -242,15 +265,15 @@ def _map_header_cell(compact: str, cols: dict[str, int], c: int) -> None:
         put("mark")
     elif compact.endswith("编号"):          # 「编号」/「玻璃编号」
         put("glass_no")
-    elif compact == "位置":                 # 客户报价单的「位置」（「GS-03/MQ4-04」）就是编号，照原样抄（2026-10-19 比对组组5，
+    elif compact in POSITION_HEADERS:       # 客户报价单的「位置」（「GS-03/MQ4-04」）就是编号，照原样抄（2026-10-19 比对组组5，
         put("glass_no_alt")                 # 员工合同编号列写的正是它）；表上另有「编号」列时让它（见 `_locate_header`）
     elif compact in ("配置", "玻璃配置", "产品配置"):   # 一行一个配置的表（报价单）；「规格」不算：订货明细上它是压在高度宽度上面的合并表头
         put("config")
     elif compact.startswith("半径"):
         put("radius")
-    elif compact.startswith("高度"):
+    elif compact.startswith("高度") or _HEIGHT_RE.match(compact):
         put("height_mm")
-    elif compact.startswith("宽度"):
+    elif compact.startswith("宽度") or _WIDTH_RE.match(compact):
         put("width_mm")
     elif compact.startswith(("数量", "片数", "块数", "件数")):   # 「数 量/片」「数量（块）」；委外单写「片数」
         put("qty")
@@ -259,7 +282,11 @@ def _map_header_cell(compact: str, cols: dict[str, int], c: int) -> None:
     elif compact.startswith(("客户价", "客户单价")):
         # 报价单上「合同单价」「客户价格」两列并排：单价取合同单价那一列（2026-10-19 用户拍板 5A），这一列不收
         return
-    elif compact.startswith(("单价", "合同单价")):
+    elif compact.startswith(("实际价", "实际单价")):
+        # 下单汇总上「合同价」「实际价」两列并排（2026-11-01 比对组组10）：员工合同的单价是合同价那一列；
+        # 表上没有合同价 / 单价那一列时才用它（`_locate_header`）
+        put("unit_price_alt")
+    elif compact.startswith(("单价", "合同单价", "合同价")):
         put("unit_price")
     elif compact.startswith("金额"):
         put("amount")
@@ -275,15 +302,27 @@ def _locate_header(sheet: xlrd.sheet.Sheet) -> tuple[int, int, dict[str, int]] |
     """
     for r in range(min(sheet.nrows, _SCAN_ROWS)):
         texts = {c: _compact(_text(sheet, r, c)) for c in range(sheet.ncols)}
-        if not any(t.endswith("编号") or t == "位置" for t in texts.values() if t):
+        if not any(t.endswith("编号") or t in POSITION_HEADERS for t in texts.values() if t):
             continue
         cols: dict[str, int] = {}
         for c, t in texts.items():
             if t:
                 _map_header_cell(t, cols, c)
         alt = cols.pop("glass_no_alt", None)
+        loose = False
         if alt is not None and "glass_no" not in cols:
             cols["glass_no"] = alt
+            loose = texts.get(alt) != "位置"
+        alt = cols.pop("unit_price_alt", None)
+        if alt is not None and "unit_price" not in cols:
+            cols["unit_price"] = alt
+        loose = loose or (not texts.get(cols.get("height_mm", -1), "高度").startswith("高度")
+                          or not texts.get(cols.get("width_mm", -1), "宽度").startswith("宽度"))
+        if loose and "config" not in cols:
+            # 新认的几种表头（「使用部位」当编号、单字「宽」「高」，2026-11-01 比对组组10）只认带「玻璃配置」那一列的表：
+            # 原先这几种表程序一份都不读、交给模型；没有配置列的（组8 料单「材料编号 | 规格型号 | 宽（W）| 高（H）」）
+            # 读出来的逐片一行都没有产品名称，照旧交给模型
+            continue
         used_sub_row = False
         if "height_mm" not in cols or "width_mm" not in cols:
             for c in range(sheet.ncols):
@@ -382,6 +421,7 @@ def find_piece_table(sheet: xlrd.sheet.Sheet) -> PieceTable | None:
     config = ""
     table_done = False
     group_start = 0                               # 这一组（「产品名称」管到的那几行）从 rows 的第几行起
+    merged_config = _merged_lookup(sheet, _col(cols, "config"))
 
     for r in range(data_row, sheet.nrows):
         first_text = _text(sheet, r, 0)
@@ -427,8 +467,13 @@ def find_piece_table(sheet: xlrd.sheet.Sheet) -> PieceTable | None:
             qty = _num(sheet, r, _col(cols, "qty"))
             seq = _num(sheet, r, _col(cols, "seq"))
             # 一行一个配置的表（客户报价单的「配置」列，2026-10-19 比对组组5）：那一格写了就是这一片的配置，
-            # 空着才跟着上面的「产品名称」行
-            own_config = _text(sheet, r, _col(cols, "config")) if "config" in cols else ""
+            # 空着才跟着上面的「产品名称」行。配置那一格是几行合并成的一格（2026-11-01 比对组组10 下单汇总：
+            # 「19超白+15AR+19超白钢化中空」合并了 8 行）：合并区里的每一行都是左上角那一格的配置
+            own_config = ""
+            if "config" in cols:
+                own_config = _text(sheet, r, cols["config"])
+                if not own_config and r in merged_config:
+                    own_config = _text(sheet, merged_config[r], cols["config"])
             table.rows.append(PieceRow(
                 product_config=own_config or config,
                 glass_no=_glass_no(sheet, r, cols),

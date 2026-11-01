@@ -106,10 +106,16 @@ class FormResult:
     prebuild: dict = field(default_factory=dict)
     #: 副框米数要问人（2026-10-27，`_ensure_frame_extras`）：(键 `FRAME_ASK`, 中文名, [下拉里的几个数…])；不问是 None
     frame_ask: object = None
+    #: 产品名称里有程序认不出的那一层（2026-11-01 比对组组10「…+125R+…」）：[(键 `CONFIG_ASK` + 序号, 中文名, [印出来的那一份])]，
+    #: 缺漏确认窗里问一句、编辑框空着开（`_config_asks`）；`config_ask_sources` 是每一问管的是填表那一份 JSON 里哪几种写法
+    config_asks: list = field(default_factory=list)
+    config_ask_sources: dict = field(default_factory=dict)
 
 
 #: 缺漏确认窗里「程序规则要问人」那几格的键前缀（模板上的键都是英文小写，撞不上）
 PROGRAM_ASK = "program:"
+#: 缺漏确认窗里「产品名称有一层认不出」那几问的键前缀（2026-11-01，`_config_asks`）
+CONFIG_ASK = "config:"
 
 
 def _cfg() -> dict:
@@ -403,11 +409,16 @@ def _norm_date(text: str) -> str:
 
 
 def _is_insulated(items: list[dict]) -> bool:
+    """产品名称里有中空：认得出那几个字（`_INSULATED_MARKS` + 配置里加的），或者有一层是中空层「16A」「12Ar」
+    （2026-11-01 比对组组9 回归：图纸那一单产品名称是「…+16A+15mm超白钢化」、一个「中空」都没有，程序规则「原件没写铝条 /
+    结构胶就补」一条都没跑，员工合同照写「中空：折弯铝条，黑色结构胶；」；规则 38 本来就把 A 算作中空层）。"""
+    from bll.formats.sheet_facts import has_gap_layer
+
     configured = [str(x) for x in (_wording().get("insulated_marks") or []) if str(x).strip()]
     marks = list(dict.fromkeys([*_INSULATED_MARKS, *configured]))
     for it in items:
         config = str(it.get("product_config") or "")
-        if any(m in config for m in marks):
+        if any(m in config for m in marks) or has_gap_layer(config):
             return True
     return False
 
@@ -428,7 +439,7 @@ def apply_answers(values: dict, data: dict, filled: dict) -> tuple[dict, dict, l
 
     # 两遍不一样的那几格（`twice:` 打头）由 `rebuild` 并进来，不在这里（2026-10-23）
     got = {k: str(v).strip() for k, v in (filled or {}).items()
-           if str(v or "").strip() and not str(k).startswith(TWICE_ASK) and str(k) != FRAME_ASK}
+           if str(v or "").strip() and not str(k).startswith((TWICE_ASK, CONFIG_ASK)) and str(k) != FRAME_ASK}
     said: list[str] = []
     # 程序规则问人的那几项（2026-10-09）：人填的写成加工要求的一行（接在编号条目末尾，原有的行一个字不动）
     asked = {k[len(PROGRAM_ASK):]: v for k, v in got.items() if k.startswith(PROGRAM_ASK)}
@@ -464,7 +475,8 @@ def apply_answers(values: dict, data: dict, filled: dict) -> tuple[dict, dict, l
 
 
 def rebuild(form: FormResult, answers: dict) -> tuple[dict, dict] | None:
-    """人在缺漏确认窗里答了「两遍不一样」的那几格（`twice.TWICE_ASK` 打头，2026-10-23）或副框米数（`FRAME_ASK`，2026-10-27）：
+    """人在缺漏确认窗里答了「两遍不一样」的那几格（`twice.TWICE_ASK` 打头，2026-10-23）、副框米数（`FRAME_ASK`，2026-10-27）
+    或产品名称（`CONFIG_ASK` 打头，2026-11-01：这一种的每一行都换成人写的，`_build` 照常补 mm、(结)）：
     写进 `_build` 之前那一份 JSON，
     **整个 `_build` 再跑一遍**——面积、金额、合计、定金余款、交期、加工要求那几道程序的处理跟着重算，不在渲染那头另算一份。
     不问模型。逐片那几格的行号是最后那份明细里的行号（`twice.asks_after_build` 给的），这里换回那一份 JSON 里的行号。
@@ -487,6 +499,15 @@ def rebuild(form: FormResult, answers: dict) -> tuple[dict, dict] | None:
             if _frame_answer(text) is not None:
                 obj[_FRAME_ANSWER] = text
                 changed = True
+            continue
+        if str(key).startswith(CONFIG_ASK):
+            # 产品名称（2026-11-01）：这一问管的那几种写法，每一行都换成人写的
+            srcs = set((getattr(form, "config_ask_sources", None) or {}).get(str(key)) or ())
+            if text and srcs:
+                for row in obj.get("items") or []:
+                    if isinstance(row, dict) and _s(row.get("product_config")) in srcs:
+                        row["product_config"] = text
+                        changed = True
             continue
         path = str(key)[len(twice.TWICE_ASK):] if str(key).startswith(twice.TWICE_ASK) else ""
         if not path or not text:
@@ -1567,7 +1588,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
 
         out.prebuild = {"obj": copy.deepcopy(obj), "kwargs": build_kwargs}
     _build(out, obj, **build_kwargs)
-    if not (twice_res is not None and twice_res.cells) and out.frame_ask is None:
+    if not (twice_res is not None and twice_res.cells) and out.frame_ask is None and not out.config_asks:
         out.prebuild = {}               # 确认窗里没有要整个重算的那几问：不留这一份
     if twice_res is not None and out.ok:
         twice.asks_after_build(twice_res, out.data, out.values, blank_keys)
@@ -2325,6 +2346,7 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         if got is not None:
             obj["deposit"] = _fmt(got)
             out.flags.append(said)
+    raw_configs = [it["product_config"] for it in items]
     if layout_key in _CONFIG_NAME_LAYOUTS:
         # 产品名称里程序写得准的那几样（补「mm」、「（全超白）」写进每一片、本厂规则里配了的钢化程度与胶片颜色）由程序写，
         # 写法整理那一步没跑、没成、模型的改写被拒了都一样（2026-10-23 比对组组7，`sheet_facts.canonical_config`）。
@@ -2336,6 +2358,8 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         # 膜面原件没写、模型照规则缺省写了「第二面」的：镀膜那一片朝中空层的那一面不是第二面就照产品名称算的写
         # （2026-10-28 比对组组9，`sheet_facts.lowe_face`）
         data["requirements"] = _lowe_face_line(out, items, data["requirements"], source_text)
+        # 产品名称里有一层程序认不出的（「125R」）：缺漏确认窗里问一句（2026-11-01 比对组组10）
+        out.config_asks, out.config_ask_sources = _config_asks(items, raw_configs)
     if program_rules or extra_asks:
         # 程序执行的规则（2026-10-09 规则中心，用户拍板「缺省值这类由程序执行」）：原件没写的那几项按本厂写法补并点名，
         # 或者留给缺漏确认窗问人。**跑在固定话术之前**——补的行要落在编号条目末尾，不能排到「此单价含税」后面。
@@ -2358,6 +2382,8 @@ def _build(out: FormResult, obj: dict, layout_key: str,
     if _has_requirements_block(layout_key):
         # 中空那一行里程序写得准的两样（2026-10-27 比对组组8）：暖边写「暖边条」、配置里有 Ar 的写「充氩气」
         data["requirements"] = _tidy_insulating(data["requirements"], items)
+        # 均质那一行照产品名称写（2026-11-01 比对组组10：模型一遍没写、一遍写成「12mm全钢化做均质处理」，8mm 那片漏了）
+        data["requirements"] = _heat_soak_line(data["requirements"], items)
         data["requirements"] = _apply_wording(data["requirements"], mode, source=source_text)
     # 原件给了价格就由程序算价（2026-10-12，程序规则）：面积、金额只补原件没写的那几格，原件写着的一个不动。
     # 对账单不走这里：它在表里按本厂的最低计费面积写面积与金额的公式，自己就会算（`exports_statement_xls`）
@@ -2624,6 +2650,51 @@ def _tidy_insulating(requirements: str, items: list[dict]) -> str:
     if not changed:
         return str(requirements or "")
     lines[at] = _join_insulating(head, parts, rest)
+    return "\n".join(lines)
+
+
+def _config_asks(items: list[dict], raw_configs: list[str]) -> tuple[list, dict]:
+    """产品名称里有一层程序认不出的（`sheet_facts.unreadable_layers`；2026-11-01 比对组组10 下单汇总「…+8超白钢化均质+125R+…」，
+    中空层写成了「125R」，员工合同写「12Ar」）：交给缺漏确认窗问一句。**不替人改**——编辑框空着开、下拉里只有印出来的那一份；
+    人写了就这一种的每一行都换成人写的（`rebuild`，`_build` 照常补 mm、(结)），留空照印出来的那一份。
+    回 ([(键, 中文名, [印出来的那一份])], {键: 填表那一份 JSON 里的几种写法})。"""
+    from bll.formats.sheet_facts import unreadable_layers
+
+    asks, sources = [], {}
+    for printed in dict.fromkeys(str(it.get("product_config") or "").strip() for it in items):
+        if not printed or not unreadable_layers(printed):
+            continue
+        rows = [i for i, it in enumerate(items) if str(it.get("product_config") or "").strip() == printed]
+        key = f"{CONFIG_ASK}{len(asks)}"
+        first = re.split(r"[；;\n]", str(items[rows[0]].get("glass_no") or ""))[0].strip()
+        label = f"产品名称（{first}）" if first else f"产品名称（第 {rows[0] + 1} 行）"
+        asks.append((key, label, [printed]))
+        sources[key] = sorted({_s(raw_configs[i]) for i in rows if i < len(raw_configs) and _s(raw_configs[i])})
+    return asks, sources
+
+
+_HEAT_SOAK_LINE_RE = re.compile(r"^\s*(?:\d+\s*[、.．]\s*)?均质\s*[:：]?")
+
+
+def _heat_soak_line(requirements: str, items: list[dict]) -> str:
+    """加工要求「均质：」那一行照产品名称写（`sheet_facts.heat_soak_text`）：产品名称里有均质的，这一行一定有、写哪一种
+    由程序按产品名称写；已经有的换成它（模型写的那一行漏了几片、多写了出曲线图这类）。产品名称里没有均质、或程序写不准的
+    （有一种认不出、半钢化均质）一个字不动。"""
+    from bll.formats.sheet_facts import heat_soak_text
+    from bll.rules import program
+
+    value = heat_soak_text(str(it.get("product_config") or "") for it in items)
+    if not value:
+        return str(requirements or "")
+    want = program.line_text("均质", value)
+    lines = str(requirements or "").splitlines()
+    at = [i for i, ln in enumerate(lines) if _HEAT_SOAK_LINE_RE.match(ln)]
+    if not at:
+        return program.insert_line(str(requirements or ""), "均质", value)
+    numbered = re.match(r"^\s*(\d+\s*[、.．]\s*)", lines[at[0]])
+    lines[at[0]] = (numbered.group(1) if numbered else "") + want
+    for i in reversed(at[1:]):
+        del lines[i]
     return "\n".join(lines)
 
 

@@ -753,6 +753,15 @@ _FILM_GLASS_SAID_RE = re.compile(
     r"|(?:提供|自带|客供|甲供)[^，,。；;\n]{0,6}?(?:膜玻|镀膜(?:玻璃|片))")
 
 
+#: 中空那一行的「粘附框由客户提供」这一截（规则 38），与原件里说了副框 / 附框谁出的样子（2026-10-27 比对组组8 聊天
+#: 「这副框到时候我给你快递过去」，员工写「粘附框，附框由客户提供」）。2026-11-01 比对组组10：下单汇总第二张表只列了副框
+#: 编号、长度、数量，一个字没说谁提供，员工没写这半句，真跑三遍里一遍写了
+_FRAME_SUPPLIED_RE = re.compile(r"[，,、；;]?\s*(?:粘?[附副]框[，,、]?\s*)+由?客户(?:提供|自带)")
+_FRAME_SAID_RE = re.compile(
+    r"[副附]框[^，,。；;\n]{0,12}?(?:提供|自带|客供|甲供|快递|寄过|寄来|发过来|给你)"
+    r"|(?:提供|自带|客供|甲供)[^，,。；;\n]{0,6}?[副附]框")
+
+
 def _vet_line(line: str, source: str, faces: set[str]) -> tuple[str, str]:
     """一行里没依据的那几截拿掉。回 (改完的行, 说给人听的那句；空 = 没动)。"""
     notes: list[str] = []
@@ -780,6 +789,9 @@ def _vet_line(line: str, source: str, faces: set[str]) -> tuple[str, str]:
         # 聊天里客户说「这副框到时候我给你快递过去」，模型写成了「膜玻客户提供」）
         text = _SUPPLIED_FILM_GLASS_RE.sub("", text)
         notes.append("「膜玻谁提供」原件里没写")
+    if _FRAME_SUPPLIED_RE.search(text) and not _FRAME_SAID_RE.search(source):
+        text = _FRAME_SUPPLIED_RE.sub("", text)
+        notes.append("「粘附框由客户提供」原件里没写谁提供")
     for m in list(_DEPTH_RE.finditer(text)):
         if not re.search(r"胶深\s*[:：]?\s*" + re.escape(m.group(1)), source):
             text = text.replace(m.group(0), "")
