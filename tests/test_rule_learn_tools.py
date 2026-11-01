@@ -141,7 +141,22 @@ def test_bad_drafts_stop_the_trial_before_any_model_call(conn, tmp_path, fake_mo
     said = tools.TOOLS["rule_trial"].handler(
         conn, {"drafts": [{"rule_id": "shipped:fmt-x", "title": "t", "body": "b"}], "file_ids": [fid]}, _ctx())
     assert "草稿交不上" in said and fake_model == []
-    assert "参数缺失：drafts" in tools.TOOLS["rule_trial"].handler(conn, {"file_ids": [fid]}, _ctx())
+
+
+def test_a_trial_without_drafts_converts_with_the_rules_as_they_are(conn, tmp_path, fake_model) -> None:
+    """2026-11-01「优化转换规则」：drafts 留空 = 照现有规则转一份（没有明言大脑转出的那份时先这样转），
+    不回归、不查样本原话，转出来的文件不登记；确认卡上说照现有规则转。"""
+    fid = _file(conn, _source(tmp_path), "base_sheet")
+    ctx = _ctx()
+    said = tools.TOOLS["rule_trial"].handler(conn, {"file_ids": [fid]}, ctx)
+    lines = said.splitlines()
+    assert lines[0].startswith("照现有规则转了一份《加工承揽合同") and lines[0].endswith("没存进库。"), said
+    assert not any(x.startswith(("草稿：", "样本", "带着样本原话")) for x in lines), said
+    assert len(fake_model) == 1 and ctx.outputs[0]["note"] == "照现有规则转的，没存进库"
+    assert "_照现有规则_" in ctx.outputs[0]["name"]
+    assert conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 1
+    assert tools.TOOLS["rule_trial"].preview(conn, {"file_ids": [fid]}) == [
+        f"动的是：照现有规则把 #{fid}「下单资料.txt」 转成加工承揽合同（附明细表），转出来的文件不存进库"]
 
 
 def test_rule_trial_converts_compares_and_regresses_against_saved_samples(conn, tmp_path, fake_model,

@@ -10,6 +10,8 @@
   `sends` = 发过几句话。「最近那一批」= seq 最大的那几份，由对话页算（`activity/chat_activity.context_files`）。
 - PDF 在卡片上选了页的那一份多两格（2026-10-24 用户「ai对话里需要有这个功能」）：`pages`（从 0 数）、`page_total`；
   没选的不带这两格，老文件照读。
+- 「优化转换规则」那种对话（2026-11-01，`bll/rules/optimize.py`）：文件那一行多一格 `role`（human = 人工做的 / input = 输入），
+  对话那一条多一格 `task`（改哪几类、临时信息）。`save` 重存文件名单时 `task` 照留；老文件没有这两格照读。
 - 只存编号与文件名，不存路径、不存内容；每个库最多留 `_KEEP_SESSIONS` 个对话（老的先丢）。
 - 读写失败一律当没有：这只是给模型的一个缺省，坏了最多回到「模型自己去找」，绝不拦住对话。写用临时文件 + 替换。
 """
@@ -25,6 +27,8 @@ from pathlib import Path
 _KEEP_SESSIONS = 300
 #: 一个对话最多记几份文件（新的留着）
 _KEEP_FILES = 40
+#: 文件那一行认的角色（同 `bll/rules/optimize.ROLES`；这里写死一份，免得读名单时去 import 规则那一层）
+_ROLES = ("human", "input")
 
 
 def _path() -> Path:
@@ -63,6 +67,8 @@ def clean_pages(raw) -> list[int]:
 def _row(f: dict) -> dict:
     """名单里一份文件那一条。编号认不出就抛（调用方跳过这一条）。"""
     out = {"file_id": int(f["file_id"]), "name": str(f.get("name") or ""), "seq": int(f.get("seq") or 0)}
+    if f.get("role") in _ROLES:
+        out["role"] = str(f["role"])
     pages = clean_pages(f.get("pages")) if isinstance(f.get("pages"), (list, tuple)) else []
     if pages:
         out["pages"] = pages
@@ -107,18 +113,55 @@ def save(session_id, files: list[dict], sends: int) -> None:
     try:
         data = _read()
         mine = data.setdefault(_db(), {})
-        mine.pop(sid, None)                 # 挪到最后：最近用过的最后丢
-        mine[sid] = {"files": [_row(f) for f in files[-_KEEP_FILES:]],
-                     "sends": int(sends)}
-        while len(mine) > _KEEP_SESSIONS:
-            mine.pop(next(iter(mine)))
-        p = _path()
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, p)
+        old = mine.pop(sid, None)           # 挪到最后：最近用过的最后丢
+        entry = {"files": [_row(f) for f in files[-_KEEP_FILES:]], "sends": int(sends)}
+        if isinstance(old, dict) and isinstance(old.get("task"), dict):
+            entry["task"] = old["task"]     # 重存文件名单不丢这个对话的任务
+        mine[sid] = entry
+        _write(data, mine)
     except Exception as exc:  # noqa: BLE001 - 记不下最多是下次打开这个对话名单是空的
         print(f"[chat] 对话文件名单没存下: {exc!r}", file=sys.stderr, flush=True)
+
+
+def _write(data: dict, mine: dict) -> None:
+    while len(mine) > _KEEP_SESSIONS:
+        mine.pop(next(iter(mine)))
+    p = _path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def load_task(session_id) -> dict | None:
+    """这个对话的任务（「优化转换规则」那种，`bll/rules/optimize.py`）；没有回 None。"""
+    try:
+        entry = _read().get(_db(), {}).get(str(int(session_id)), {})
+    except (TypeError, ValueError, AttributeError):
+        return None
+    task = entry.get("task") if isinstance(entry, dict) else None
+    return dict(task) if isinstance(task, dict) else None
+
+
+def save_task(session_id, task: dict | None) -> None:
+    """存这个对话的任务（None = 去掉）。文件名单照留。失败只进 stderr（任务没存下 = 这个对话照普通的「总结规则」答）。"""
+    try:
+        sid = str(int(session_id))
+    except (TypeError, ValueError):
+        return
+    try:
+        data = _read()
+        mine = data.setdefault(_db(), {})
+        entry = mine.pop(sid, None)
+        entry = dict(entry) if isinstance(entry, dict) else {"files": [], "sends": 0}
+        if task:
+            entry["task"] = dict(task)
+        else:
+            entry.pop("task", None)
+        mine[sid] = entry
+        _write(data, mine)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[chat] 对话的任务没存下: {exc!r}", file=sys.stderr, flush=True)
 
 
 def forget(session_id) -> None:

@@ -19,6 +19,12 @@
 
 **只摆事实不下结论**：哪一处该写成规则、哪一处是员工自己知道的、哪一处归程序管，交给模型判（`PROGRAM_FACTS` 一并交回）。
 
+**不只认合同（2026-11-01「优化转换规则」：用户要能选改哪一类单据的规则）**：订单、对账单、订货明细也用这一套读——
+逐片本来就按表头文字认（`find_piece_table`，几种单据同一个读法）；抬头按标签认的那一步多认几种叫法
+（客户名称 / 订货日期 / 交货日期…，`_HEAD_LABELS`），日期按 ISO 比；订货明细的加工要求在「备注」那一栏下面
+（`_requirements_under`）；程序写出来的对账单面积、金额、合计是公式、文件里不存算好的值（`_formula_gaps`），
+那几格一边没有值时不算不一样、在说明里写一句（另一边是员工用 Excel 存的、有值）。模块名与工具名照旧叫 contract_diff。
+
 另外两样给别处用：`difference_lines` 把一份对照摊成一行一处差异的话（试转回归时比「草稿前 / 草稿后」：多出来的是新冒出来的、
 少了的是修好了的；两次对照的 `names` 要一样）；`nearest_in` 在原件的字里给员工那一行找最像的一句（判「原件里写着的，还是员工
 自己知道的」的证据，冒号后面那一截在原件里出现了也算有依据）。
@@ -75,6 +81,8 @@ class ContractDoc:
     totals: dict = field(default_factory=dict)
     notes: list = field(default_factory=list)
     ok: bool = False
+    #: 文件里有公式格没存算好的值（程序写出来的对账单）：那几格读出来是空的，比的时候一边空着不算不一样
+    formula_gaps: bool = False
 
 
 def _fold(text) -> str:
@@ -200,6 +208,9 @@ def read_contract(path: str | Path, name: str = "") -> ContractDoc:
     products = [p.product for p in doc.pieces] or [r.product_config for r in contract.price_rows]
     doc.products = list(dict.fromkeys(x for x in products if str(x or "").strip()))
     _fill_from_cells(doc)
+    if _formula_gaps(doc.path):
+        doc.formula_gaps = True
+        doc.notes.append(f"「{doc.name}」里有公式格没存算好的值，面积、金额、合计这几格一边空着的没比。")
     if not doc.pieces:
         got = _pieces_from_cells(doc.path)
         if got:
@@ -287,6 +298,71 @@ def _right_number(row: list[str], c: int):
     return None
 
 
+#: 抬头那几格的几种叫法（加工承揽合同写「需方」，订单、对账单、订货明细写「客户名称」…）。只补原来没读出的
+_HEAD_LABELS = (("customer", (r"需\s*方", r"客户名称", r"客\s*户", r"购货单位")),
+                ("order_date", (r"订货时间", r"订货日期", r"下单日期")),
+                ("delivery_date", (r"交货时间", r"交货日期")),
+                ("project_name", (r"项目名称", r"工程名称")))
+
+
+def _labelled(grid: list[list[str]], cells: list, labels) -> str:
+    """「标签：值」在一格里，或者标签一格、值在右边那一格。没有回空串。"""
+    pattern = re.compile(r"^(?:" + "|".join(labels) + r")\s*[：:]\s*(.*)$")
+    for r, c, t in cells:
+        got = pattern.match(t)
+        if not got:
+            continue
+        value = got.group(1).strip()
+        if not value:
+            row = grid[r]
+            value = next((str(x).strip() for x in row[c + 1:c + 4] if str(x).strip()), "")
+            if re.match(r"^[^：:]{1,6}[：:]", value):       # 右边那一格是另一个标签：这一格本来就空着
+                value = ""
+        if value:
+            return value
+    return ""
+
+
+def _requirements_under(grid: list[list[str]], cells: list) -> str:
+    """订货明细那一种：加工要求不带「加工要求：」标题，写在表头「备注」那一栏下面（合并成一大块）。
+    取那一栏表头下面的字，到小计 / 合计那一行为止。"""
+    head = next(((r, c) for r, c, t in cells if _fold(t) == "备注"), None)
+    if head is None:
+        return ""
+    hr, hc = head
+    lines: list[str] = []
+    for r in range(hr + 1, len(grid)):
+        row = grid[r]
+        first = _fold(next((x for x in row if str(x).strip()), ""))
+        if first.startswith(("小计", "合计", "注：", "注:")):
+            break
+        text = str(row[hc]).strip() if hc < len(row) else ""
+        if text and _fold(text) not in ("高度(mm)", "宽度w(mm)", "宽度(mm)"):
+            lines.append(text)
+    return "\n".join(lines)
+
+
+def _formula_gaps(path: str) -> bool:
+    """.xlsx 里有没有公式格没存算好的值（openpyxl 写的公式只有 `<f>` 没有 `<v>`；Excel / WPS 存过的两样都有）。读不出当没有。"""
+    import zipfile
+
+    if not str(path).lower().endswith((".xlsx", ".xlsm")):
+        return False
+    try:
+        with zipfile.ZipFile(path) as z:
+            for name in z.namelist():
+                if not (name.startswith("xl/worksheets/") and name.endswith(".xml")):
+                    continue
+                xml = z.read(name).decode("utf-8", "replace")
+                for got in re.finditer(r"<c\b[^>]*>(.*?)</c>", xml, re.S):
+                    inner = got.group(1)
+                    if "<f" in inner and not re.search(r"<v>[^<]+</v>", inner):
+                        return True
+    except (OSError, zipfile.BadZipFile, KeyError):
+        return False
+    return False
+
+
 def _fill_from_cells(doc: ContractDoc) -> None:
     """员工那份是扫描件、按「照原样排版」抄成 Excel 的（2026-10-16 比对组：组1、组4 的员工合同是扫描件）：
     字都在，只是一格一格按原件的位置摆——加工要求一行一格、「合 计」两个字和数字差一行、需方连着标签写在一格里，
@@ -296,12 +372,16 @@ def _fill_from_cells(doc: ContractDoc) -> None:
         return
     cells = [(r, c, str(t or "").strip()) for r, row in enumerate(grid) for c, t in enumerate(row)
              if str(t or "").strip()]
-    if not str(doc.head.get("customer") or "").strip():
-        for _r, _c, t in cells:
-            got = re.match(r"^需\s*方\s*[：:]\s*(\S.*)$", t)
-            if got and "单" not in _fold(got.group(1))[:1]:
-                doc.head["customer"] = got.group(1).strip()
-                break
+    for key, labels in _HEAD_LABELS:
+        if str(doc.head.get(key) or "").strip():
+            continue
+        value = _labelled(grid, cells, labels)
+        if value and not (key == "customer" and _fold(value).startswith("单")):
+            doc.head[key] = value
+    if not doc.requirements:
+        under = _requirements_under(grid, cells)
+        if under:
+            doc.requirements, doc.numbered = _requirements(under)
     if not str(doc.head.get("pickup_method") or "").strip():
         ticked = [w for w in ("代办运输", "自提") for _r, _c, t in cells
                   if re.search(w + r"\s*[（(]\s*√\s*[）)]", t)]       # 合同模板上打的就是「√」
@@ -368,11 +448,12 @@ def _settings(cfg: dict | None = None) -> dict:
     return settings(cfg).get("rule_learn") or {}
 
 
-def _num_differs(a, b, tol: float) -> bool:
+def _num_differs(a, b, tol: float, *, gaps: bool = False) -> bool:
+    """两个数差不差。`gaps`：有一份是公式没存值的（`formula_gaps`），一边空着就不算差（读不出来不等于不一样）。"""
     if a is None and b is None:
         return False
     if a is None or b is None:
-        return True
+        return not gaps
     try:
         return abs(float(a) - float(b)) > tol
     except (TypeError, ValueError):
@@ -418,6 +499,7 @@ def _pieces(human: ContractDoc, machine: ContractDoc, conf: dict, names: tuple[s
     money_tol = _tol(conf, "money_tol", 0.1)
     a = [p.no_head for p in human.pieces]
     b = [p.no_head for p in machine.pieces]
+    gaps = human.formula_gaps or machine.formula_gaps
     matcher = difflib.SequenceMatcher(a=a, b=b, autojunk=False)
     same, differs, renamed, only_h, only_m = 0, [], [], [], []
     for op, i1, i2, j1, j2 in matcher.get_opcodes():
@@ -430,7 +512,7 @@ def _pieces(human: ContractDoc, machine: ContractDoc, conf: dict, names: tuple[s
                                          ("数量", hp.qty, mp.qty, 0.0), ("面积", hp.area, mp.area, area_tol),
                                          ("单价", hp.unit_price, mp.unit_price, money_tol),
                                          ("金额", hp.amount, mp.amount, money_tol)):
-                    if _num_differs(x, y, tol):
+                    if _num_differs(x, y, tol, gaps=gaps and label in ("面积", "金额")):
                         bits.append(f"{label}：{a_name} {_shown(x)}，{b_name} {_shown(y)}")
                 if bits:
                     differs.append({"编号": hp.no_head, "不一样的": bits})
@@ -527,6 +609,8 @@ def diff(human: ContractDoc, machine: ContractDoc, cfg: dict | None = None, *,
     head = []
     for key, zh in HEAD_FIELDS:
         x, y = human.head.get(key, ""), machine.head.get(key, "")
+        if key.endswith("_date") and _same_day(x, y):
+            continue
         if _fold(x) != _fold(y):
             head.append({"格": zh, a_name: x or "（空着）", b_name: y or "（空着）"})
     out["抬头不一样的"] = head or "没有"
@@ -540,15 +624,24 @@ def diff(human: ContractDoc, machine: ContractDoc, cfg: dict | None = None, *,
     out["逐片"] = _pieces(human, machine, conf, names, cap)
     out["加工要求"] = _requirements_diff(human, machine, names, cap)
     totals = []
+    gaps = human.formula_gaps or machine.formula_gaps
     for label in ("合计数量", "合计面积", "合计金额", "预付定金", "应结算货款"):
         x, y = human.totals.get(label), machine.totals.get(label)
         tol = area_tol if label == "合计面积" else (0.0 if label == "合计数量" else money_tol)
-        if _num_differs(x, y, tol):
+        if _num_differs(x, y, tol, gaps=gaps and label != "预付定金"):
             totals.append({"格": label, a_name: _shown(x), b_name: _shown(y)})
     out["合计与付款不一样的"] = totals or "没有"
     if notes:
         out["说明"] = notes
     return out
+
+
+def _same_day(x, y) -> bool:
+    """两个日期写法不同、是同一天（「2026 年 10月 20日」与「2026-10-20」）。认不出日子的不算。"""
+    from bll import dates
+
+    a, b = dates.parse(x), dates.parse(y)
+    return a is not None and a == b
 
 
 def diff_files(human_path: str | Path, machine_path: str | Path, *, human_name: str = "", machine_name: str = "",

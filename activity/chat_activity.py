@@ -30,6 +30,14 @@ llm mock=true 时全流程可离线演示。
 **2026-09-15 / 09-23 那套「最左边缘悬浮触发带 + 浮出的『对话历史』按钮 + 鼠标移开自动收」
 随之退役**：那两次拍板被这一次推翻，`ui/widgets/arrow_marks.EdgeArrowTab` 一并删了。
 
+常用工具栏（2026-11-01 用户：「只要把人工做的正确格式的文件和所有的输入给到ai会话窗口，会话就会自行对转换规则进行优化。
+这个功能带来的还有ai会话窗口的常用工具栏，平常收起为一个图标，点击可以展开。用户需要可以自行选择修改的规则的分类」）：
+输入框那一排加号右边一枚「常用工具」图标键，点开输入框上面露出一条工具（`ui/widgets/chat_tools_bar.py`，先只有
+「优化转换规则」一样），点了其中一样就收起。「优化转换规则」弹 `ui/widgets/rule_optimize_dialog.py`（人工做的文件、输入的文件
++ 临时信息、改哪几类规则），点「开始优化」→ `start_rule_optimize`：开一个「总结规则」模式的新对话、记下任务
+（`bll/rules/optimize.py`）、文件按角色记进这个对话（本机文件出卡片、照「让 AI 读」登记；库里的文件直接记编号）、
+替人发出那一句，传完文件才发（同 `_held_send`）。之后一路怎么跑、哪几类能改、试转不弹卡，全在 bll 那一层判。
+
 2026-10-15 用户：「不要出现任何关于ai的工作状况的提醒文字」「检查所有页面上的提醒文字，全删」（铁律 12 延伸）。
 这一页删掉的：删对话确认框里的「删了找不回来」；拦住换会话 / 发送时的「明言AI 正在回答上一个问题」改成
 「上一个问题还在回答」；写操作确认卡的「删掉之后：…」那一族（`_CARD_FACT_PREFIXES` 里那个开头一起拿掉）；
@@ -236,6 +244,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._imports_in_flight: dict = {}
         #: 等文件放好再发的那句话 {session_id: 文字}（发的时候还有文件在传，2026-10-14）
         self._held_send: dict = {}
+        #: 「优化转换规则」里本机文件的角色 {(会话, 路径): human / input}（2026-11-01）：登记成了记进文件名单那一行
+        self._file_roles: dict = {}
         #: 会话里开着的表单卡片 {form_key: 卡片}
         self._form_cards: dict = {}
         #: 本轮调过的工具名（右侧功能栏显示）
@@ -617,6 +627,15 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._input.files_dropped.connect(self._on_input_files)
         # 资源页复制的库里的文件粘进输入框（2026-10-13）：同拖到这一页上
         self._input.library_dropped.connect(self._on_input_library)
+        # 常用工具栏（2026-11-01）：缺省收起，输入框那一排「常用工具」键开合；点了其中一样就收起
+        from ui.widgets.chat_tools_bar import ChatToolsBar
+
+        self._tools_bar = ChatToolsBar()
+        self._tools_bar.picked.connect(self.use_tool)
+        optimize_key = self._tools_bar.button("rule_optimize")
+        if optimize_key is not None:
+            mark_anchor(optimize_key, "rule_optimize")
+        cv.addWidget(self._tools_bar)
         cv.addWidget(self._input)
 
         action_row = QHBoxLayout()
@@ -630,6 +649,13 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         mark_anchor(self._file_btn, "file")         # 新手引导的锚
         self._file_btn.clicked.connect(self._pick_from_disk)
         action_row.addWidget(self._file_btn)
+
+        # 常用工具（2026-11-01）：收起时就是这一枚图标，点开输入框上面露出那一条（`_tools_bar`）；露着就勾上
+        self._tools_btn = IconButton("toolbox", label="常用工具")
+        self._tools_btn.setCheckable(True)
+        mark_anchor(self._tools_btn, "tools")
+        self._tools_btn.clicked.connect(self._toggle_tools)
+        action_row.addWidget(self._tools_btn)
 
         # 对话历史的收起/展开按钮**不在这一排**（2026-09-15 用户「把会话输入框里的展开按钮删掉」）：
         # 它在面板头上（`AiPanelHeader` 的「对话历史」→ toggle_history），列表开在右边那一列。
@@ -1776,7 +1802,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         from bll.widgets.chat_text import remember_row
 
         remember_row(self._files_of(session), int(fid), Path(path).name,
-                     self._session_sends.get(session, 0), self._card_page_pick(card))
+                     self._session_sends.get(session, 0), self._card_page_pick(card),
+                     role=self._file_roles.pop((session, path), ""))
         self._save_files(session)
         if card is not None:
             try:
@@ -1843,6 +1870,135 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
 
         session_files.save(session, self._session_files.get(session, []),
                            self._session_sends.get(session, 0))
+
+    # ---------------- 常用工具栏（2026-11-01，见文件头） ----------------
+
+    def _toggle_tools(self) -> None:
+        """「常用工具」：开合输入框上面那一条（露着就勾上）。"""
+        shown = self._tools_bar.isHidden()
+        self._tools_bar.setVisible(shown)
+        self._tools_btn.setChecked(shown)
+
+    def use_tool(self, key: str) -> str:
+        """点了常用工具栏里的一样：先收起那一条，再做那一样。返回中文一句话（空串 = 窗开着、由人接着填）。"""
+        self._tools_bar.hide()
+        self._tools_btn.setChecked(False)
+        if key == "rule_optimize":
+            return self._open_rule_optimize()
+        return ""
+
+    def _rule_optimize_dialog(self):
+        """「优化转换规则」那扇窗（建出来、不弹；`tools/win7_dialog_sweep.py` 也从这里拿）。"""
+        from ui.widgets.rule_optimize_dialog import RuleOptimizeDialog
+
+        return RuleOptimizeDialog(self, layouts=self._last_optimize_layouts(), fetch_library=self._fetch_library_files)
+
+    def _open_rule_optimize(self) -> str:
+        """弹「优化转换规则」那扇窗，点「开始优化」就照它开干（`start_rule_optimize`）。"""
+        why = self._busy_refusal("没开始优化")
+        if why:
+            return why
+        if not self._exec_dialogs:
+            return ""
+        dlg = self._rule_optimize_dialog()
+        try:
+            if dlg.exec() != dlg.DialogCode.Accepted:
+                return ""
+            values = dlg.values()
+        finally:
+            dlg.deleteLater()
+        return self.start_rule_optimize(values)
+
+    def _last_optimize_layouts(self) -> str:
+        """「改哪几类规则」一开始勾哪几类：这个程序里上一次点「开始优化」时勾的，没有就加工承揽合同。"""
+        return str(getattr(self, "_optimize_layouts", "") or "contract")
+
+    def _fetch_library_files(self, rows, done) -> str:
+        """「优化转换规则」那扇窗里拖进来的库里的文件：按编号在后台取回本机（只在云上的先下载），
+        回来交给 `done([(路径, 原名, 编号), …], 没取回来的那一句)`。返回中文一句话（空串 = 已经交给后台）。"""
+        from activity import upload_tasks
+        from bll.store import blobs
+
+        picked = []
+        for r in rows or ():
+            try:
+                picked.append((int(r["id"]), str(r.get("name") or "")))
+            except (KeyError, TypeError, ValueError):
+                continue
+        if not picked:
+            return ""
+
+        def job(conn, _report):
+            got, notes = [], []
+            for fid, name in picked:
+                path, note = blobs.materialize(conn, {"id": fid})
+                if path:
+                    got.append((path, name or Path(path).name, fid))
+                elif note:
+                    notes.append(f"「{name or fid}」{note}")
+            return got, "；".join(notes), False
+
+        def on_done(got, said, _flag):
+            done(got if isinstance(got, list) else [], said)
+
+        upload_tasks.run_task(self, job, label="正在取回文件", on_done=on_done, transfer=False)
+        return ""
+
+    def start_rule_optimize(self, values: dict) -> str:
+        """「开始优化」（2026-11-01）：开一个「总结规则」模式的新对话、记下任务（改哪几类、临时信息）、文件按角色记进去、
+        替人发出那一句（文件传完才发）。`values` 是那扇窗交出来的（`RuleOptimizeDialog.values()`）。
+        返回空串 = 发出去了（或排着等文件传完），否则是为什么没开始（同时写在底下那行提示里）。"""
+        from bll.ai import work_modes
+        from bll.rules import optimize
+        from bll.widgets.chat_text import remember_row
+
+        human = [e for e in (values or {}).get("human") or [] if isinstance(e, dict)]
+        inputs = [e for e in (values or {}).get("inputs") or [] if isinstance(e, dict)]
+        notes = str((values or {}).get("notes") or "").strip()
+        if not human:
+            return self._refuse("没有人工做的文件，没开始优化。")
+        if not inputs and not notes:
+            return self._refuse("没有输入的文件，没开始优化。")
+        if self._service is None:
+            self._init_service()
+        if self._service is None:
+            return self._refuse(self._hint.text() or "打不开数据库，没开始优化。")
+        why = self._busy_refusal("没开始优化")
+        if why:
+            return why
+        if self._input.toPlainText().strip():
+            self._input.setFocus()
+            return self._refuse("对话框里还有你没发的半句，没开始优化。")
+        task = optimize.make((values or {}).get("layouts") or "contract", notes)
+        try:
+            sid = self._service.create_session(mode=work_modes.RULE_LEARN)
+            self._service.rename_session(sid, f"优化转换规则（{optimize.scope_zh(task)}）"[:20])
+        except OSError as exc:
+            return self._refuse(f"打不开数据库，没开始优化：{errtext.said(exc)}")
+        self._optimize_layouts = task.layouts
+        optimize.save(sid, task)
+        self._session_titled = True
+        self._reload_sessions(select_id=sid)
+        if self._session_id != sid:
+            return self._refuse("新对话没打开，没开始优化。")
+        rows = self._files_of(sid)
+        local: list[str] = []
+        for role, entries in ((optimize.ROLE_HUMAN, human), (optimize.ROLE_INPUT, inputs)):
+            for e in entries:
+                if e.get("file_id"):
+                    # 库里的文件：已经有编号，直接记（同对话页收库里的文件，不再登记一遍）
+                    remember_row(rows, int(e["file_id"]), str(e.get("name") or ""), 0, role=role)
+                elif e.get("path"):
+                    self._file_roles[(sid, str(e["path"]))] = role
+                    local.append(str(e["path"]))
+        self._save_files(sid)
+        if local:
+            self.offer_files(local)
+        text = optimize.request_text(task, [str(e.get("name") or "") for e in human],
+                                     [str(e.get("name") or "") for e in inputs])
+        self._input.setPlainText(text)
+        self._send()
+        return ""
 
     def _pick_from_disk(self) -> None:
         """「文件」按钮：从电脑上当场选文件放进对话（2026-09-15，替掉翻已链接文件夹那条）。"""

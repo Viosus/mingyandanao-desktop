@@ -323,7 +323,10 @@ def test_a_normal_contract_is_not_touched_by_the_cell_reader(tmp_path, monkeypat
     doc.requirements = ["原来那一行"]
     doc.totals = {"合计金额": 1.0, "合计面积": 2.0, "合计数量": 3, "预付定金": 4.0, "应结算货款": 5.0}
     contract_diff._fill_from_cells(doc)
-    assert doc.head == {"customer": "原来读出的", "pickup_method": "自提"}
+    assert doc.head["customer"] == "原来读出的" and doc.head["pickup_method"] == "自提"
+    # 原来没读出的订货、交货时间按标签补上（2026-11-01 抬头按几种叫法认，`_HEAD_LABELS`）——补的是空着的，读出的一格不动
+    assert doc.head["order_date"] == "2026 年 10月 15日" and doc.head["delivery_date"] == "2026 年 10月 25日"
+    assert "project_name" not in doc.head, "表上没有的不编"
     assert doc.requirements == ["原来那一行"]
     assert doc.totals == {"合计金额": 1.0, "合计面积": 2.0, "合计数量": 3, "预付定金": 4.0, "应结算货款": 5.0}
 

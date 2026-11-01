@@ -32,6 +32,11 @@ build_system_prompt_ex（原先另有一个只回二元组的 `build_system_prom
 知识页裁掉了几页（只进 stderr 与回执）、分流口径没读进来（只进 [route] 日志）、回答里的标准号是凭记忆说的
 （`_unseen_standards_note` 整个删了）；提示词文件找不到那句只剩「找不到提示词文件 prompt_chat.md。」。
 
+「优化转换规则」那种对话（2026-11-01，`bll/rules/optimize.py`）：每一轮开头读这个对话的任务（改哪几类规则、临时信息），
+摆一条 system 说清哪份是人工做的、只许改哪几类；模型交来的参数先按任务补缺省（`_with_task_defaults`，确认卡上摆的是补过的），
+碰到这几类以外的规则就拦（`_out_of_task`，弹卡之前与执行之前各一次）；`optimize.CONSENTED` 里的写操作（试转）不弹卡、直接跑
+——用户拍板「开始那一下就算同意」，这是铁律 2 唯一的放行，交规则照旧弹卡。
+
 依据表（2026-10-21，用户调研黑湖科技的数据 Agent 之后拍板「可以全做」）：模型正常答完、这一轮只读工具交回了成列记录时，
 `_offer_evidence` 在 done 之后发一个 `file_ready`，把那些记录原样摆成一份 xlsx（`bll/ai/evidence_table.py`），
 对话页在回答下面摆一张文件卡。读的是这一轮交给模型的工具结果，模型那一侧一个字不变（不说附了表，前缀缓存不动）。
@@ -204,6 +209,9 @@ class TurnState:
     #: 只调了 open_tools 的那几次模型调用。分流的「绕了几次」信号不算它们：
     #: 打开工具是分组带来的额外一步，不说明问题变难了
     open_only_rounds: int = 0
+    #: 这个对话的「优化转换规则」任务（`bll/rules/optimize.Task`）；不是那种对话是 None。run_turn 开头读一次，
+    #: 确认卡片回程照它（回程里不重读：这一轮按开轮时定的范围走完）
+    rule_task: object = None
 
 
 def _reference_note(user_text: str) -> str:
@@ -461,6 +469,34 @@ class ChatService:
         """这个会话里查过的草稿那一份（`ChatService.__new__` 出来、没走 __init__ 的用例也拿得到）。"""
         table = self.__dict__.setdefault("_checked_drafts", {})
         return table.setdefault(int(session_id or 0), set())
+
+    def _with_task_defaults(self, call, state) -> None:
+        """「优化转换规则」对话：模型交来的参数按任务补缺省（新规则的「用在哪」、试转转成哪种单据），
+        就地改 `call.arguments`——确认卡、工具条、查没查过（`_unchecked_rule`）看的都是补过之后的那一份。"""
+        task = getattr(state, "rule_task", None)
+        if task is None:
+            return
+        from bll.rules import optimize
+
+        args = _parse_args(call.arguments)
+        filled = optimize.fill_defaults(task, call.name, args)
+        if filled != args:
+            call.arguments = json.dumps(filled, ensure_ascii=False)
+
+    def _out_of_task(self, call, state) -> str:
+        """「优化转换规则」对话：碰到这几类以外的规则就拦，回一句给模型的话（拦在弹卡之前，执行之前再拦一次）。
+        判据只在 `bll/rules/optimize.deny`；读不出库当放行（工具自己会说读不出）。"""
+        task = getattr(state, "rule_task", None)
+        if task is None:
+            return ""
+        from bll.rules import optimize
+
+        try:
+            with self._borrow() as conn:
+                return optimize.deny(conn, task, call.name, _parse_args(call.arguments))
+        except Exception as exc:  # noqa: BLE001
+            print(f"[tool] {call.name} 查优化范围出错: {exc!r}", file=sys.stderr, flush=True)
+            return ""
 
     def _unchecked_rule(self, call, state) -> str:
         """交规则（skill_propose）之前没用 skill_check 查过同一份草稿：回一句给模型的话，拦在弹确认卡之前。
@@ -891,6 +927,12 @@ class ChatService:
         if files:
             # 刚放进来的那几份**摆在用户这句话前面**，模型一眼看得到；不存历史（见 docstring）
             messages.append({"role": "system", "content": context_files_note(files)})
+        rule_task = _load_rule_task(session_id, mode)
+        if rule_task is not None:
+            # 「优化转换规则」（2026-11-01）：哪份是人工做的、只许改哪几类，每一轮都摆（不存历史）
+            from bll.rules import optimize
+
+            messages.append({"role": "system", "content": optimize.note(rule_task, files)})
         reference = _reference_note(user_text)
         if reference:
             # 按这句话从参考资料（国标、作业指导书）里检索出的几段，带出处（2026-09-30 第二期）。
@@ -903,7 +945,7 @@ class ChatService:
                           db_path=self._db_path, mode=mode,
                           user_turn_id=user_turn_id, user_text=user_text,
                           context_files=files, open_groups=list(open_groups),
-                          strong_reason=work_modes.strong_reason(work))
+                          strong_reason=work_modes.strong_reason(work), rule_task=rule_task)
         return self._loop(state, on_event)
 
     # ---- 工具组（2026-10-06 按需分组） ----
@@ -1179,6 +1221,7 @@ class ChatService:
         while state.queue:
             call = state.queue[0]
             spec = TOOLS.get(call.name)
+            self._with_task_defaults(call, state)
             if spec is not None and not _tool_visible(call.name, state):
                 # 模型直接调了一个没打开的组里的工具（名字多半是在历史或提示词里见过）：
                 # 替它把那一组打开（下一次调用就带上参数说明），这一次**照常走**——
@@ -1198,8 +1241,8 @@ class ChatService:
                                        "readonly": True})
                 result = self._open_tools_result(state, call)
                 on_event("tool_result", {"name": call.name, "result": result})
-            elif (deny := _deny_reason(spec, state) or self._unchecked_rule(call, state)
-                  or self._precheck(spec, call)):
+            elif (deny := _deny_reason(spec, state) or self._out_of_task(call, state)
+                  or self._unchecked_rule(call, state) or self._precheck(spec, call)):
                 # 权限闸门（第 13 条的两级权限）：**拦在弹确认卡片之前**——
                 # 否则用户会确认一个根本执行不了的操作。拒绝原因当工具结果
                 # 回灌给模型，让它改说人话而不是反复重试。
@@ -1225,6 +1268,12 @@ class ChatService:
             elif spec.readonly:
                 on_event("tool_call", {"name": call.name, "arguments": call.arguments,
                                        "readonly": True})
+                result = self._exec_tool(call, on_event, state)
+            elif _consented(call.name, state):
+                # 「优化转换规则」里点「开始优化」就算同意了的那几个写操作（试转，2026-11-01 用户拍板）：
+                # 不弹卡、直接跑，工具条照常摆出参数与结果
+                on_event("tool_call", {"name": call.name, "arguments": call.arguments,
+                                       "readonly": False})
                 result = self._exec_tool(call, on_event, state)
             else:
                 state.awaiting_kind = "confirm"
@@ -1276,7 +1325,7 @@ class ChatService:
         spec = TOOLS[call.name]
         # 第二道权限闸门：这里是 handler 唯一的调用口，哪条路进来都拦得住
         if state is not None:
-            deny = _deny_reason(spec, state)
+            deny = _deny_reason(spec, state) or self._out_of_task(call, state)
             if deny:
                 return deny
         # **连接要开在 try 里面**：`db.connect()` 连不上公司数据库时抛 DbUnavailable，
@@ -1301,7 +1350,8 @@ class ChatService:
                                 if state else ""),
                     should_stop=self._should_stop,
                     context_files=list(getattr(state, "context_files", []) or []),
-                    checked=self._checked_for(state.session_id if state else 0))
+                    checked=self._checked_for(state.session_id if state else 0),
+                    rule_task=getattr(state, "rule_task", None))
                 result = spec.handler(conn, args, ctx)
             else:
                 result = spec.handler(conn, args)
@@ -1582,6 +1632,32 @@ def _model_history(conn, session_id: int) -> list[dict]:
         (session_id,),
     ).fetchall()
     return [dict(r) for r in reversed(rows)]
+
+
+def _load_rule_task(session_id, mode: str):
+    """这个对话的「优化转换规则」任务（`bll/rules/optimize.py`）。只认「总结规则」模式下的那种对话：
+    人在「模式切换」里换走了，这个对话就不再算优化对话（试转照旧弹卡、不限分类）。读不出当没有。"""
+    from bll.ai import work_modes
+
+    if mode != work_modes.RULE_LEARN:
+        return None
+    try:
+        from bll.rules import optimize
+
+        return optimize.load(session_id)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[chat] 读这个对话的任务出错: {exc!r}", file=sys.stderr, flush=True)
+        return None
+
+
+def _consented(name: str, state: TurnState) -> bool:
+    """这个写操作在这一轮里不用弹卡（「优化转换规则」里点「开始优化」那一下就算同意了，`optimize.CONSENTED`）。"""
+    task = getattr(state, "rule_task", None)
+    if task is None:
+        return False
+    from bll.rules import optimize
+
+    return optimize.consents(task, name)
 
 
 def _deny_reason(spec, state: TurnState) -> str:

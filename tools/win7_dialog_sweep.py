@@ -978,6 +978,9 @@ def main() -> int:
         cases.append(("对话页 创建工作模式", lambda: chat._mode_dialog().exec()))          # noqa: SLF001
         cases.append(("对话页 删除工作模式（确认框）",
                       lambda: chat._mode_delete_confirm("示例模式").exec()))              # noqa: SLF001
+    if chat is not None and hasattr(chat, "_rule_optimize_dialog"):
+        # 明言AI 常用工具栏「优化转换规则」那扇窗（2026-11-01，QDialog：两个文件框 + 改哪几类规则）
+        cases.append(("对话页 优化转换规则", lambda: chat._rule_optimize_dialog().exec()))  # noqa: SLF001
     cases.append(("壳层 退出确认", lambda: window._confirm_exit()))      # noqa: SLF001
 
     # Excel 页 有未保存改动时换表 / 换文件（2026-09-28 从 QMessageBox 换成 ConfirmDialog）：

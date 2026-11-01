@@ -465,6 +465,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/ai/rule_learn_tools.py", "bll/rules/trial.py", "bll/rules/drafts.py", "bll/rules/samples.py",
     # 2026-10-16 工作模式：存没存上、删没删成、切换成没成那一句进对话页提示条与「创建工作模式」窗底
     "bll/ai/work_modes.py",
+    # 2026-11-01 优化转换规则：替人发出去的那一句上屏、超范围拦下来那一句进工具条
+    "bll/rules/optimize.py",
     # 2026-10-14 收件检查项与读之前自动摆正：检查项窗与收件箱「说明」组、读后记录里那几句都上屏
     "bll/inbox/custom_items.py", "bll/formats/auto_orient.py",
     # 2026-10-18 一句话写收件规矩：程序读到的那一句、存没存成都上屏（页签那一行、对话确认卡）

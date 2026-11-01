@@ -1183,6 +1183,9 @@ class ToolContext:
     #: 这个会话里 `skill_check` 查过的草稿（`bll/rules/assistant.draft_key`）。chat_service 每个会话一份、跨轮留着，
     #: 交规则之前按它认「交的是不是查过的那一份」（2026-10-10 真 qwen 实测：3 次里 2 次没查就交了）。
     checked: set = field(default_factory=set)
+    #: 「优化转换规则」那种对话的任务（`bll/rules/optimize.Task`，2026-11-01）；别的对话是 None。
+    #: `rule_trial` / `contract_diff` 不写人工那份、原件、临时信息时按它与 `context_files` 里的角色挑
+    rule_task: object = None
 
 
 def _p(props: dict, required: list[str] | None = None) -> dict:
@@ -1891,35 +1894,39 @@ _DRAFT_RULE = {"type": "object", "properties": {
 
 for _spec in (
     ToolSpec("contract_diff",
-             "拿员工开的加工承揽合同和明言大脑转出的那份逐格对照（只读；Excel 合同和合同另存成的 PDF 都认，"
-             "员工那份是扫描件时先照原样把字认一遍再对，认过的记着）：抬头、产品名称、逐片、加工要求逐行、"
-             "合计与付款哪儿不一样；同时交回程序本来就怎么做、本厂资料里配了什么。给了原件（不给就用这段对话里放进来的别的文件）"
-             "就在原件的字里给员工那几行找最像的一句（原件是扫描件时程序找不了，交回里写着）。"
+             "拿员工开的单据和明言大脑转出的那份逐格对照（只读；加工承揽合同、订单、对账单、订货明细都认，Excel 和"
+             "合同另存成的 PDF 都认，员工那份是扫描件时先照原样把字认一遍再对，认过的记着）：抬头、产品名称、逐片、"
+             "加工要求逐行、合计与付款哪儿不一样；同时交回程序本来就怎么做、本厂资料里配了什么。给了原件（不给就用这段对话里"
+             "放进来的别的文件）就在原件的字里给员工那几行找最像的一句（原件是扫描件时程序找不了，交回里写着）。"
+             "明言大脑转出的那份没进库、是 rule_trial 刚试转出来的，就把它的文件名填进 trial_file。"
              "总结规则先调它，别自己从两张表里找差异",
              _p({"human_file_id": {"type": "integer", "description": "员工开的那份（库里的文件编号）"},
                  "machine_file_id": {"type": "integer", "description": "明言大脑转出的那份（库里的文件编号）"},
+                 "trial_file": {"type": "string",
+                                "description": "rule_trial 试转出来的那份的文件名（它的结果里「」里那个），代替 machine_file_id"},
                  "original_file_ids": {"type": "array", "items": {"type": "integer"},
                                        "description": "原件（下单资料、料单…）；不传 = 这段对话里放进来的别的文件"}},
-                ["human_file_id", "machine_file_id"]),
+                ["human_file_id"]),
              _rule_learn_tools.contract_diff, True, needs_ctx=True),
     ToolSpec("rule_trial",
              "按草稿规则把原件重转一遍（草稿不进规则库，转出来的文件不存进库，会摆进对话），和员工开的那份对照；"
-             "再拿样本库里别的合同照现有规则、照草稿各转一遍，报新冒出来的与修好了的差异；"
+             "再拿样本库里同一种单据照现有规则、照草稿各转一遍，报新冒出来的与修好了的差异；"
              "顺带查草稿里有没有带着这一单上的原话（带着就会被抄到别的单上）。"
-             "drafts 每一份照 skill_propose 的参数写；改已有那一条带 rule_id，看关掉它会怎样带 close=true。"
-             "要花好几次模型调用、一两分钟。写操作，需用户确认",
-             _p({"drafts": {"type": "array", "items": _DRAFT_RULE, "description": "要试的几份草稿规则"},
+             "drafts 每一份照 skill_propose 的参数写；改已有那一条带 rule_id，看关掉它会怎样带 close=true；"
+             "drafts 留空 = 照现有规则转一份（没有明言大脑转出的那份时先这样转一份，再拿它的文件名调 contract_diff）。"
+             "要花好几次模型调用、一两分钟。写操作，需用户确认（「优化转换规则」对话里不用）",
+             _p({"drafts": {"type": "array", "items": _DRAFT_RULE,
+                            "description": "要试的几份草稿规则；留空 = 照现有规则转一份"},
                  "file_ids": {"type": "array", "items": {"type": "integer"},
                               "description": "原件；不传 = 这段对话里刚放进来的那几份（去掉 human_file_id）"},
                  "layout": {"type": "string",
                             "description": "转成哪种单据：contract（附明细）/ contract_flat（不附明细）/ order / statement / "
-                                           "statement_plain / detail，缺省 contract；对照与样本回归只认合同"},
+                                           "statement_plain / detail，缺省 contract；照员工那份是哪种填"},
                  "human_file_id": {"type": "integer", "description": "员工开的那份；给了就拿试转出来的和它对照"},
                  "notes": {"type": "string", "description": "这一单转的时候要一起交进去的临时信息（员工开单时手边那几句人写的话，可空）"},
                  "regress": {"type": "boolean", "description": "拿样本库回归，缺省 true"},
                  "sample_ids": {"type": "array", "items": {"type": "integer"},
-                                "description": "回归用哪几份样本（rule_sample_list 的编号）；不传 = 最近的几份"}},
-                ["drafts"]),
+                                "description": "回归用哪几份样本（rule_sample_list 的编号）；不传 = 最近的几份"}}),
              _rule_learn_tools.rule_trial, False, needs_ctx=True, preview=_rule_learn_tools.preview_rule_trial),
     ToolSpec("rule_sample_list",
              "列规则样本库：每份是一单的原件 + 员工开的那份单据，试转草稿规则时拿来回归。只读",

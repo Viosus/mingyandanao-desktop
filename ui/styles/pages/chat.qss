@@ -249,6 +249,32 @@ QPushButton#suggestChip:pressed {
     border: 1px solid @{accent.primary};
 }
 
+/* 常用工具栏（2026-11-01）：输入框上面那一条，缺省藏着；每一样一颗「图标 + 名字」。
+   按下去往里凹一格（同 #suggestChip：上 +1、下 -1，总高不变）——改了基态 padding 这里要跟着改 */
+#pageRoot[pageKey="chat"] #chatToolsBar {
+    background: transparent;
+    padding: 6px 8px 0px 8px;
+}
+
+QPushButton#chatToolChip {
+    background-color: @{bg.chip};
+    color: @{text.primary};
+    border: 1px solid @{border.subtle};
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-size: 15px;
+}
+
+QPushButton#chatToolChip:hover {
+    background-color: @{bg.hover};
+    border-color: @{accent.primary};
+}
+
+QPushButton#chatToolChip:pressed {
+    background-color: @{accent.soft};
+    padding: 5px 10px 3px 10px;
+}
+
 #pageRoot[pageKey="chat"] #chatInput {
     background: transparent;
     border: none;

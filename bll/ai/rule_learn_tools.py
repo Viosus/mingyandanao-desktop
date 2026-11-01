@@ -15,6 +15,11 @@
    `skill_check` 拿的是这段对话里放进来的文件（`session_sample_paths`）。
 ⑤ 样本库（`bll/rules/samples`）：`rule_sample_add`（写）/ `rule_sample_list`（只读）/ `rule_sample_delete`（删，过确认卡片）。
 
+2026-11-01「优化转换规则」（`bll/rules/optimize.py`）：`rule_trial` 的 drafts 可以留空 = 照现有规则转一份（没有明言大脑转出的
+那份时先这样转，不登记进库、不上云）；`contract_diff` 认 `trial_file`（试转出来的那份，按文件名在 `cache/rule_trial/` 里找）；
+人工那份、原件、临时信息没写时按 `ctx.rule_task` 与文件的角色挑（用户在「开始优化」那扇窗里分好了，不用模型猜）；
+对照与样本回归不再只认加工承揽合同（订单、对账单、订货明细同一套对法，`contract_diff.read_contract`）。
+
 登记在 `bll/ai/tools.TOOLS`（组 `rule_learn`「规则学习」），这里只放处理函数与确认卡预览（同 `library_tools` 的分法）。
 """
 
@@ -165,24 +170,56 @@ def _original_evidence(result: dict, paths: list[str], names: list[str]) -> dict
     return out
 
 
+def _family_zh(layout: str) -> str:
+    """一族单据的叫法（不附明细的合同也是合同、不带序号的对账单也是对账单）：样本按这一族挑。"""
+    from bll.knowledge.model import LAYOUT_ALIAS, LAYOUT_ZH
+
+    key = LAYOUT_ALIAS.get(layout, layout)
+    return LAYOUT_ZH.get(key, key)
+
+
+def _task_files(ctx) -> tuple:
+    """「优化转换规则」对话（`ctx.rule_task`）：用户分好的 (人工做的那份编号, 输入的编号, 临时信息)；别的对话 (None, [], "")。"""
+    task = getattr(ctx, "rule_task", None)
+    if task is None:
+        return None, [], ""
+    from bll.rules import optimize
+
+    files = list(getattr(ctx, "context_files", None) or [])
+    return optimize.human_id(files), optimize.input_ids(files), str(getattr(task, "notes", "") or "")
+
+
 def contract_diff(conn, args: dict, ctx=None) -> str:
-    """员工开的合同 vs 明言大脑转出的（只读）。`original_file_ids` 不传 = 这段对话里放进来的别的文件。"""
+    """员工开的单据 vs 明言大脑转出的（只读）。`original_file_ids` 不传 = 这段对话里放进来的别的文件。
+    明言大脑那份可以是库里的文件（`machine_file_id`），也可以是 `rule_trial` 刚试转出来的（`trial_file`，文件名）。"""
     from bll.ai.file_tools import _fetch, context_ids  # noqa: PLC2701
     from bll.rules import assistant
     from bll.rules import contract_diff as cdiff
+    from bll.rules import trial as trial_mod
 
-    human, made = _one_id(args.get("human_file_id")), _one_id(args.get("machine_file_id"))
-    if human is None or made is None:
-        return "参数缺失：human_file_id（员工开的那份）与 machine_file_id（明言大脑转出的那份）都要。"
-    got, why = _fetch(conn, [human, made])
+    task_human, task_inputs, _notes = _task_files(ctx)
+    human = _one_id(args.get("human_file_id")) or task_human
+    made = _one_id(args.get("machine_file_id"))
+    trial_name = str(args.get("trial_file") or "").strip()
+    if human is None or (made is None and not trial_name):
+        return ("参数缺失：human_file_id（员工开的那份）与 machine_file_id（明言大脑转出的那份）都要；"
+                "明言大脑那份是试转出来的，填 trial_file。")
+    trial_path = ""
+    if made is None:
+        trial_path = trial_mod.trial_file(trial_name)
+        if not trial_path:
+            return f"试转出来的文件里没有「{trial_name}」（只认 rule_trial 结果里「」里那个文件名）。"
+    got, why = _fetch(conn, [human] if made is None else [human, made])
     if got is None:
         return why
     from bll.rules.trial import readable_human
 
+    made_path = trial_path or got.paths[1]
+    made_name = Path(trial_path).name if trial_path else got.names[1]
     # 员工那份是扫描件时先照原样抄成 Excel 再对（2026-10-16，抄过的记着）
     result = cdiff.diff(cdiff.read_contract(readable_human(got.paths[0]), got.names[0]),
-                        cdiff.read_contract(got.paths[1], got.names[1]))
-    originals = _id_list(args.get("original_file_ids"))
+                        cdiff.read_contract(made_path, made_name))
+    originals = _id_list(args.get("original_file_ids")) or [i for i in task_inputs if i not in (human, made)]
     if not originals:
         originals = [fid for fid in context_ids(ctx, batch_only=False) if fid not in (human, made)]
     if originals:
@@ -233,7 +270,7 @@ def _sample_cases(conn, args: dict, layout: str, original_ids: list[int]) -> tup
             notes.append({"样本": title, "没跑成": why or why2})
             continue
         cases.append(trial.Case(key=str(s.id), title=title,
-                                layout=s.layout if s.layout in trial.DIFF_LAYOUTS else layout,
+                                layout=s.layout if s.layout in trial.LAYOUTS else layout,
                                 originals=og.paths, human=hg.paths[0], human_name=hg.names[0],
                                 notes=s.notes))
     return cases, notes
@@ -247,15 +284,21 @@ def rule_trial(conn, args: dict, ctx=None) -> str:
     from bll.rules import drafts, leak_check, trial
 
     raw = _drafts_arg(args)
-    if not raw:
-        return "参数缺失：drafts（草稿规则）。"
-    layout = str(args.get("layout") or "contract").strip()
+    task = getattr(ctx, "rule_task", None)
+    layout = str(args.get("layout") or "").strip()
+    if not layout:
+        from bll.rules import optimize
+
+        layout = optimize.trial_layout(task) if task is not None else "contract"
     if layout not in trial.LAYOUTS:
         return f"layout 只能是 {' / '.join(trial.LAYOUTS)}，收到的是「{layout}」。"
-    human_id = _one_id(args.get("human_file_id"))
-    ids = _id_list(args.get("file_ids")) or [fid for fid in context_ids(ctx) if fid != human_id]
+    task_human, task_inputs, task_notes = _task_files(ctx)
+    human_id = _one_id(args.get("human_file_id")) or task_human
+    ids = (_id_list(args.get("file_ids")) or [i for i in task_inputs if i != human_id]
+           or [fid for fid in context_ids(ctx) if fid != human_id])
     if not ids:
         return "参数缺失：file_ids（原件的文件编号）。"
+    notes = str(args.get("notes") or "").strip() or task_notes
     owner = current_owner_name()
     if conn is not None:
         try:
@@ -263,7 +306,7 @@ def rule_trial(conn, args: dict, ctx=None) -> str:
             refresh_snapshot(conn, owner)
         except Exception:  # noqa: BLE001
             pass
-    edits, problems = drafts.build(conn, raw, owner=owner)
+    edits, problems = drafts.build(conn, raw, owner=owner) if raw else ([], [])
     if problems:
         return "草稿交不上，没有试转：" + "；".join(problems)
     got, why = _fetch(conn, ids)
@@ -286,26 +329,26 @@ def rule_trial(conn, args: dict, ctx=None) -> str:
 
     # 回归用的样本先在这个线程里取回来（取件要用这条库连接）；之后试转与回归并着跑，库连接不进别的线程
     regress_said, cases, regress_notes = "", [], []
-    if _truthy(args.get("regress"), default=True):
-        if layout not in trial.DIFF_LAYOUTS:
-            regress_said = "样本回归只做加工承揽合同，这一次没回归。"
-        else:
-            cases, regress_notes = _sample_cases(conn, args, layout, ids)
-            if not cases and not regress_notes:
-                regress_said = "样本库里还没有别的加工承揽合同样本，这一次没回归。"
+    # 照现有规则转的那一次（drafts 留空）不回归：没改规则，样本照现有规则转出来的和上一次一样
+    if edits and _truthy(args.get("regress"), default=True):
+        cases, regress_notes = _sample_cases(conn, args, layout, ids)
+        if not cases and not regress_notes:
+            regress_said = f"样本库里还没有别的{_family_zh(layout)}样本，这一次没回归。"
 
     from concurrent.futures import ThreadPoolExecutor
 
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="rule-trial-main") as pool:
+        tag = "试转" if edits else "照现有规则"
         main = pool.submit(trial.convert, got.paths, layout, edits, should_stop=stop,
-                           out_path=trial.out_dir() / f"{got.stem}_试转_{clock.stamp()}.xlsx",
-                           notes=str(args.get("notes") or "").strip() or None)
+                           out_path=trial.out_dir() / f"{got.stem}_{tag}_{clock.stamp()}.xlsx",
+                           notes=notes or None)
         regressed = trial.regress(cases, edits, should_stop=stop) if cases else []
         made = main.result()
     if callable(stop) and stop():
         return "已停下来了，这一次没试完。"
     if made.ok:
-        _offer(ctx, file_id=None, name=Path(made.path).name, path=made.path, note="按草稿规则试转的，没存进库")
+        _offer(ctx, file_id=None, name=Path(made.path).name, path=made.path,
+               note="按草稿规则试转的，没存进库" if edits else "照现有规则转的，没存进库")
     return _trial_report(layout, edits, made, human, leaks, regress_said, regress_notes + regressed,
                          list(got.notes) + (list(human.notes) if human is not None else []))
 
@@ -315,20 +358,18 @@ def _trial_report(layout: str, edits, made, human, leaks: dict, regress_said: st
     """试转的结果写成几行字（写操作的结果印在确认卡上：只说结果与原因，铁律 12；交给模型的也是这一份）。"""
     from bll.rules import contract_diff, trial
 
-    lines = [f"草稿：{'；'.join(e.label for e in edits)}。"]
+    lines = [f"草稿：{'；'.join(e.label for e in edits)}。"] if edits else []
     if not made.ok:
         lines.insert(0, f"没转出来：{made.note}")
     else:
-        lines.insert(0, f"按草稿试转了一份《{_layout_zh(layout)}》：「{Path(made.path).name}」，没存进库。")
+        how = "按草稿试转" if edits else "照现有规则转"
+        lines.insert(0, f"{how}了一份《{_layout_zh(layout)}》：「{Path(made.path).name}」，没存进库。")
         if made.asks:
             lines.append("试转时空着、转的时候会问人的几格：" + "、".join(made.asks) + "。")
         if human is not None:
-            if layout not in trial.DIFF_LAYOUTS:
-                lines.append("和员工那份没对照：对照只认加工承揽合同。")
-            else:
-                result = trial.compare(human.paths[0], made.path, human_name=human.names[0],
-                                       made_name=Path(made.path).name, names=("人工", "试转"))
-                lines += _compare_lines(result, contract_diff)
+            result = trial.compare(human.paths[0], made.path, human_name=human.names[0],
+                                   made_name=Path(made.path).name, names=("人工", "试转"))
+            lines += _compare_lines(result, contract_diff)
     for label, bits in leaks.items():
         lines.append(f"带着样本原话的（{label}）：" + "、".join(bits) + "。")
     if regress_said:
@@ -382,6 +423,8 @@ def preview_rule_trial(conn, args: dict) -> list[str]:
     ids = _id_list(args.get("file_ids"))
     layout = str(args.get("layout") or "contract").strip()
     what = "、".join(f"#{i}「{file_name(conn, i) or '无文件名'}」" for i in ids) if ids else "这段对话里刚放进来的那几份"
+    if not _drafts_arg(args):
+        return [f"动的是：照现有规则把 {what} 转成{_layout_zh(layout)}，转出来的文件不存进库"]
     lines = [f"动的是：按草稿规则把 {what} 试转成{_layout_zh(layout)}，草稿不进规则库、转出来的文件不存进库"]
     for raw in _drafts_arg(args):
         if not isinstance(raw, dict):
@@ -394,10 +437,10 @@ def preview_rule_trial(conn, args: dict) -> list[str]:
             lines.append(f"改的是：{'这一次不带' if closing else '改'} {name}")
         else:
             lines.append(f"改的是：新加「{str(raw.get('title') or '').strip() or '（没标题）'}」")
-    if _truthy(args.get("regress"), default=True) and layout in trial.DIFF_LAYOUTS:
+    if _truthy(args.get("regress"), default=True) and layout in trial.LAYOUTS:
         n = len(_id_list(args.get("sample_ids"))) or trial.regress_count()
         if n:
-            lines.append(f"动的是：再拿样本库里最多 {n} 份合同照现有规则、照草稿各转一遍对照")
+            lines.append(f"动的是：再拿样本库里最多 {n} 份{_family_zh(layout)}照现有规则、照草稿各转一遍对照")
     return lines
 
 

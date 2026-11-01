@@ -267,14 +267,18 @@ def where_said(choice: str, label: str = "") -> str:
     return "先不挂单"
 
 
-def remember_row(rows: list, file_id: int, name: str, seq: int, pick: dict | None = None) -> list:
+def remember_row(rows: list, file_id: int, name: str, seq: int, pick: dict | None = None,
+                 role: str = "") -> list:
     """这个对话的文件名单里记下一份拿到了编号的文件（就地改 `rows` 并交回）。
 
     同一份放两次只记一次，但挪到最后——「刚放进来的」按最近那次算。`seq` = 放的时候这个对话里已经发过几句话；
-    `pick` = PDF 选了页时的 {"pages": [从 0 数], "page_total": N}（2026-10-24）。"""
+    `pick` = PDF 选了页时的 {"pages": [从 0 数], "page_total": N}（2026-10-24）；
+    `role` = 「优化转换规则」里这一份是人工做的还是输入（2026-11-01，`bll/rules/optimize.ROLES`），别的对话空着。"""
     rows[:] = [r for r in rows if r.get("file_id") != int(file_id)]
     row = {"file_id": int(file_id), "name": str(name or ""), "seq": int(seq or 0)}
     row.update(pick or {})
+    if role:
+        row["role"] = str(role)
     rows.append(row)
     return rows
 
@@ -293,6 +297,9 @@ def context_rows(rows: list) -> list[dict]:
             # 卡片上选了页的那一份（2026-10-24）：工具只取那几页，给模型的提示里也说一句
             one["pages"] = list(r["pages"])
             one["page_total"] = int(r.get("page_total") or 0)
+        if r.get("role"):
+            # 「优化转换规则」里人工做的 / 输入（2026-11-01）：工具不写编号时按它挑
+            one["role"] = str(r["role"])
         out.append(one)
     return out
 

@@ -15,7 +15,9 @@
   每个线程自己进 `drafted`（`ContextVar` 不跨线程）。**模型每次略有出入**：零星一两处新冒出来 / 修好了的
   可能只是这一次与上一次不一样——怎么读写在 `prompt_chat.md`「## 工具组：rule_learn」里（试转的结果印在确认卡上，
   按铁律 12 只说结果，不带怎么读）。
-- 对照（`contract_diff`）只认加工承揽合同（附 / 不附明细）；别的版式只试转、不对照，样本回归只挑合同。
+- 对照（`contract_diff`）2026-11-01 起不只认加工承揽合同：订单、对账单、订货明细同一套读法与对法（「优化转换规则」用户要能
+  选改哪一类单据的规则）；样本回归挑同一族的样本（不附明细的合同也是合同，`samples.list_samples` 按族挑）。
+- `trial_file`：`rule_trial` 试转出来的那一份按文件名找回来（`contract_diff` 的 `trial_file`），只认 `out_dir()` 里的、只认文件名。
 
 纯 bll、零 Qt；会调模型（一次转换一到几次模型调用：填表 + 复查）。
 """
@@ -33,8 +35,15 @@ from bll.rules import contract_diff, drafts
 
 #: 能试转的版式（厂里那几种单据，同 `samples.LAYOUTS`）
 LAYOUTS = ("contract", "contract_flat", "order", "statement", "statement_plain", "detail")
-#: 对照（`contract_diff`）只认加工承揽合同
-DIFF_LAYOUTS = ("contract", "contract_flat")
+#: 能对照的版式（2026-11-01 起与 `LAYOUTS` 相同：订单、对账单、订货明细也逐格对照，见文件头）
+DIFF_LAYOUTS = LAYOUTS
+
+
+def family(layout: str) -> str:
+    """一族单据的写法（不附明细的合同也是合同、不带序号的对账单也是对账单），同 `model.LAYOUT_ALIAS`。"""
+    from bll.knowledge.model import LAYOUT_ALIAS
+
+    return LAYOUT_ALIAS.get(layout, layout)
 
 
 @dataclass
@@ -59,6 +68,15 @@ def _int(conf: dict, key: str, default: int, lo: int, hi: int) -> int:
     except (TypeError, ValueError):
         value = default
     return max(lo, min(hi, value))
+
+
+def trial_file(name: str) -> str:
+    """试转出来的那一份（`rule_trial` 结果里「」里那个文件名）→ 本机路径；不是 `out_dir()` 里的文件、带着路径、不是 .xlsx 都回空串。"""
+    name = str(name or "").strip().strip("「」")
+    if not name or name != Path(name).name or "/" in name or "\\" in name or not name.lower().endswith(".xlsx"):
+        return ""
+    path = out_dir() / name
+    return str(path) if path.is_file() else ""
 
 
 def out_dir() -> Path:
