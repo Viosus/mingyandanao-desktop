@@ -1,4 +1,8 @@
-# 明言大脑网页版 · 第一次装到服务器上（2026-10-26 起草，**还没在服务器上做过**）
+# 明言大脑网页版 · 第一次装到服务器上（2026-10-26 起草，2026-11-01 收成一份脚本）
+
+**第 1、2、3、5 步收成了 `web/deploy/first_install.sh`**（开发机 Git Bash 里跑、经 ssh 做、能重复跑）：
+`bash web/deploy/first_install.sh 1.9.0`；只装一家 `COMPANIES="jxqc:8660"`；顺带编 DWG 只读通道 `WITH_LIBREDWG=1`。
+下面几节是它每一步做的事，出了岔子对着查。
 
 服务器：现有那台阿里云 ECS（Ubuntu 22.04、Python 3.10、nginx 1.18；与账号服务、销售端服务器、插件同一台）。
 一家厂一个进程：`brain-web@jxqc`（端口 8660）、`brain-web@mzy`（8661）。之后每次发版用 `web/deploy/publish_web.sh`。
@@ -20,21 +24,23 @@ done
 ## 2. Python 环境与系统包
 
 ```bash
-apt install -y python3.10-venv fonts-wqy-zenhei fonts-noto-cjk libredwg-tools
+apt install -y python3.10-venv fonts-wqy-zenhei fonts-noto-cjk
 # 中文字体：服务器没有宋体。文泉驿正黑是 TrueType 轮廓，出 PDF 的 reportlab 认得；Noto CJK 是 CFF 轮廓，
-# 只给图纸画成 PDF 那条用（bll/fonts.py 按先后找）。libredwg-tools = DWG 只读通道
+# 只给图纸画成 PDF 那条用（bll/fonts.py 按先后找）。fonts-noto-cjk 这台机器上本来就有。
 python3.10 -m venv /opt/brain-web/app/.venv
 ```
 
-`libredwg-tools` 的版本若不是电脑版钉的 0.14 夜间版，读图结果可能与电脑版不同（`docs/claude/平台/14-图纸与CAD.md`「Win7 读图」），
-到做图纸那一期再量。**不装 ODA**：非会员只许非商业用途。
+DWG 只读通道：**Ubuntu 22.04 的软件源里没有 `libredwg-tools`**（2026-11-01 `apt-cache policy` 查过）。`first_install.sh` 的
+`WITH_LIBREDWG=1` 拿电脑版 Win7 包钉的那份源码（`D:\erpf7\cache\libredwg\libredwg-0.14.8612.tar.xz`，`tools/fetch_libredwg.py` 按哈希取回的）
+在服务器上编、装到 `/opt/brain-web/libredwg`，各家 `config/dwg.yaml` 的 `libredwg_path` 指过去——与电脑版同一版，读图结果才对得上。
+**不装 ODA**：非会员只许非商业用途。
 
 ## 3. 本厂配置：链到私有目录，不复制
 
 ```bash
 for sid in jxqc mzy; do
-  for f in auth db oss company plant; do
-    ln -sf /opt/erpf/private/$sid/$f.yaml /opt/brain-web/data/$sid/config/$f.yaml
+  for f in auth db oss company plant; do   # 只链真有的：明之言测试版没有 company / plant
+    [ -f /opt/erpf/private/$sid/$f.yaml ] && ln -sfn /opt/erpf/private/$sid/$f.yaml /opt/brain-web/data/$sid/config/$f.yaml
   done
   ln -sf /opt/erpf/private/llm.yaml /opt/brain-web/data/$sid/config/llm.yaml
 done
@@ -45,12 +51,13 @@ echo BRAIN_WEB_PORT=8661 > /opt/brain-web/data/mzy/web/port.env
 可选：`/opt/brain-web/data/<公司>/web/web.yaml` 写要改的参数（模板 `web/config/web.example.yaml`），比如
 `auth: {base_url: "http://127.0.0.1:8630"}`（同一台机器上的账号服务，不绕 nginx）。
 
-## 4. 账号服务认网页版（要用户点头）
+## 4. 账号服务：不用改（2026-11-01 查实）
 
-网页版登录时报 `client: "web"` 与 `client_version`（= 电脑版版本号）。账号服务 `server/accounts.py` 的 `_CLIENTS`
-没有 `web`（只是会话表里那一格存成空串、不拒），**但 2026-10-20 的限制补丁对不认得限制的客户端一律 403**——
-有限制的账号（王德石那种）要等账号服务把 `web` 加进名单、按版本放行才登得进来。改动照 10-20 那次的做法打在 `/opt/glassauth`，
-并把补丁并回 `D:\GlassApp\server`。
+网页版登录时报 `client: "web"`、`client_version`（= 电脑版版本号）与 `server_id`（= 这个进程服务的那家）。
+账号服务 2026-10-20 的限制补丁（`server/limits.require_desktop`）**只拦 `client == "desktop"` 的老版本**，网页版不受它管
+（网页版恒是最新的那一份代码，认得令牌里的 `l`）；会话表的 `_CLIENTS` 不认 `web`，那一格存成空串、不拒。
+所以账号服务一个字不用动。点名 `server_id` 是为了两家都准进、默认是另一家的号（明之言内部那几个）：不点名时账号服务签的是默认那家，
+网页版那道「令牌里的公司必须是这一家」的闸会拒；点名了而这个号没有这家的权限，账号服务回 403「这个账号没有该公司的访问权限」，网页照说。
 
 ## 5. systemd 与 nginx
 

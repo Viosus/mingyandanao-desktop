@@ -5,8 +5,11 @@
 - 拿到的 gls1（`profile.server_token`）用本厂 `auth.yaml` 的 `cloud_secret` 验签（`bll/auth/tokens.verify_gls1`），
   验不过不收；令牌里的公司（`s`）必须是这个进程服务的那家；
 - 被拒时账号服务给了中文原因就照说（「账号已停用」不是密码错），没给才说「账号或密码不对」。
-登录请求体里 `client` 是 `web`、`client_version` 是这一版的版本号：账号服务 2026-10-20 的限制补丁对不报版本的登录一律拒，
-它的会话表只认几种 client 标识、不认的存成空串（不拒）。
+登录请求体里 `client` 是 `web`、`client_version` 是这一版的版本号、`server_id` 是这个进程服务的那家（2026-11-01 加）：
+- 账号服务 2026-10-20 的限制补丁只拦 `client == "desktop"` 的老版本，网页版不受它管（网页版恒是最新的那一份代码，
+  认得令牌里的 `l`）；它的会话表只认几种 client 标识、不认的存成空串（不拒）。
+- 一个进程只服务一家，所以登录时**点名要进哪家**：不点名时账号服务签的是账号的「默认那家」，有两家权限、默认是另一家的人
+  （明之言内部那几个号）就会撞上「你的账号不属于这家公司」；点名了而这个号没有这家的权限，账号服务回 403 与它的原因，照说。
 
 `transport` 可注入（测试用 `httpx.MockTransport`）。`trust_env=False`、不跟随跳转（同 `bll/brain/client.py`）。
 给人看的话只说结果与原因（铁律 12），异常原文只进日志。
@@ -119,7 +122,8 @@ class GlassAuth:
         username = str(username or "").strip()
         if not username or not password:
             raise AuthFailed("账号和密码没填全。")
-        body = {"username": username, "password": password, "client": CLIENT, "client_version": VERSION}
+        body = {"username": username, "password": password, "client": CLIENT, "client_version": VERSION,
+                "server_id": self.company}
         try:
             with self._client() as client:
                 resp = client.post(self.base_url + LOGIN_PATH, json=body)

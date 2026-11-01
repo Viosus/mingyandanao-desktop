@@ -54,6 +54,9 @@ ssh "$HOST" "$RSYNC $STAGE/ $REMOTE/ > /opt/brain-web/backup/sync-$STAMP.log; rm
 
 echo "== 5) 依赖 + 重启 + 核版本 =="
 ssh "$HOST" "cd $REMOTE && .venv/bin/pip install -q -r requirements-web.txt"
+# 上线闸门：服务器那一版 Python（3.10）把服务端整个编译一遍，语法不认的当场停（进程用户写不了程序目录，
+# 顺带把 __pycache__ 先编好，省得每次起进程现编）
+ssh "$HOST" "cd $REMOTE && .venv/bin/python -m compileall -q bll schemas web/server >/dev/null"   || { echo "   服务器上的 Python 编译不过，没重启；回滚：ssh $HOST 'cd /opt/brain-web/app && tar xzf ../backup/app-$STAMP.tgz'"; exit 1; }
 for pair in $COMPANIES; do
   sid="${pair%%:*}"; port="${pair##*:}"
   ssh "$HOST" "systemctl restart brain-web@$sid"

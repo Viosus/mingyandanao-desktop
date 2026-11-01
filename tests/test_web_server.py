@@ -136,6 +136,31 @@ def test_an_account_of_another_company_cannot_log_in():
     app, _ = testing.make_app(fake)
     with _client(app) as client:
         resp = testing.login(client, "mzy1", "pw")
+    # 登录时点名了这一家，账号服务照它的准入清单拒，原因照说
+    assert resp.status_code == 401 and resp.json()["detail"] == "这个账号没有该公司的访问权限"
+    assert fake.logins[-1]["server_id"] == testing.COMPANY
+
+
+def test_an_account_whose_default_is_another_company_can_still_log_in_here():
+    """明之言内部那几个号：默认是 mzy、也准进 jxqc。不点名时账号服务签默认那家，网页版必然说不属于这家。"""
+    fake = testing.FakeGlassAuth(users={"mzylyc": testing.FakeUser("pw", company="mzy", also=("jxqc",))})
+    app, _ = testing.make_app(fake)
+    with _client(app) as client:
+        resp = testing.login(client, "mzylyc", "pw")
+        assert resp.status_code == 200, resp.text
+        # 换令牌（「刷新配置」）也照这次会话选定的那家，不退回默认那家
+        again = client.post("/api/account/refresh", headers={"X-CSRF-Token": resp.json()["csrf"]})
+        assert again.status_code == 200, again.text
+    assert fake.logins[-1]["server_id"] == testing.COMPANY
+
+
+def test_a_token_for_the_wrong_company_is_still_refused():
+    """账号服务没照点名的那家签（老版本、配错了）时，网页版自己那道闸照拦。"""
+    fake = testing.FakeGlassAuth(users={"mzy1": testing.FakeUser("pw", company="mzy", also=("jxqc",))})
+    fake.token_for = lambda username, company="": testing.FakeGlassAuth.token_for(fake, username, "mzy")
+    app, _ = testing.make_app(fake)
+    with _client(app) as client:
+        resp = testing.login(client, "mzy1", "pw")
     assert resp.status_code == 401 and resp.json()["detail"] == glassauth.OTHER_COMPANY
 
 

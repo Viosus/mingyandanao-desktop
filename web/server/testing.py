@@ -30,6 +30,7 @@ class FakeUser:
     name: str = ""
     company: str = COMPANY
     disabled: bool = False
+    also: tuple = ()  # 默认那家以外还准进的几家（账号服务的多公司授权）
 
 
 @dataclass
@@ -37,21 +38,22 @@ class FakeGlassAuth:
     users: dict = field(default_factory=dict)
     sessions: dict = field(default_factory=dict)
     logins: list = field(default_factory=list)
+    session_company: dict = field(default_factory=dict)  # 会话令牌 → 这次登录选定的那家
     profile_calls: int = 0
     down: bool = False
     expires_in: timedelta = timedelta(days=30)
 
-    def token_for(self, username: str) -> str:
+    def token_for(self, username: str, company: str = "") -> str:
         from bll.auth.tokens import sign_gls1
 
         u = self.users[username]
         expires = (datetime.now() + self.expires_in).isoformat(timespec="seconds")
-        return sign_gls1(SECRET, username, u.membership, u.company, expires, caps=u.caps, limits=u.limits)
+        return sign_gls1(SECRET, username, u.membership, company or u.company, expires, caps=u.caps, limits=u.limits)
 
-    def _profile(self, username: str) -> dict:
+    def _profile(self, username: str, company: str = "") -> dict:
         u = self.users[username]
         return {"username": username, "membership": u.membership, "name": u.name,
-                "server_token": self.token_for(username)}
+                "server_token": self.token_for(username, company)}
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         if self.down:
@@ -65,15 +67,21 @@ class FakeGlassAuth:
                 return httpx.Response(401, json={"detail": "账号或密码错误"})
             if u.disabled:
                 return httpx.Response(403, json={"detail": "账号已停用"})
+            # 照账号服务 resolve_server_id：不传 = 默认那家；传了必须在准入清单里，否则 403
+            want = str(body.get("server_id") or "").strip()
+            if want and want not in (u.company,) + tuple(u.also):
+                return httpx.Response(403, json={"detail": "这个账号没有该公司的访问权限"})
             token = secrets.token_urlsafe(16)
             self.sessions[token] = body["username"]
-            return httpx.Response(200, json={"token": token, "profile": self._profile(body["username"])})
+            self.session_company[token] = want or u.company
+            return httpx.Response(200, json={"token": token, "profile": self._profile(body["username"], want)})
         if path == "/api/auth/profile":
             self.profile_calls += 1
-            name = self.sessions.get(request.headers.get("x-token") or "")
+            tok = request.headers.get("x-token") or ""
+            name = self.sessions.get(tok)
             if name is None or self.users[name].disabled:
                 return httpx.Response(401, json={"detail": "登录已失效"})
-            return httpx.Response(200, json={"profile": self._profile(name)})
+            return httpx.Response(200, json={"profile": self._profile(name, self.session_company.get(tok, ""))})
         if path == "/api/auth/logout":
             self.sessions.pop(request.headers.get("x-token") or "", None)
             return httpx.Response(200, json={"ok": True})
