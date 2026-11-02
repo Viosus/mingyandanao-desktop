@@ -55,13 +55,28 @@ def _normalize_payload(conn, result: str = "") -> dict:
     }
 
 
-@router.get("/knowledge/normalize")
+def require_tab(tab: str) -> None:
+    """看不到公司知识库 / AI 规则的人（2026-11-01 权限管理，`bll/auth/limits.tab_visible`）：那一段的接口一律 403、照实说一句。"""
+    from fastapi import HTTPException
+
+    from bll.auth import limits
+
+    if not limits.tab_visible(tab):
+        raise HTTPException(status_code=403, detail=limits.tab_hidden_said(tab) + "。")
+
+
+def _normalize_visible(user: WebUser = Depends(current_user)) -> None:
+    """要先认出是谁（`current_user` 把这一次请求的人绑上）再判；FastAPI 一次请求里 `current_user` 只跑一遍。"""
+    require_tab("normalize")
+
+
+@router.get("/knowledge/normalize", dependencies=[Depends(_normalize_visible)])
 def normalize_list(user: WebUser = Depends(current_user)) -> dict:
     with open_conn() as conn:
         return _normalize_payload(conn)
 
 
-@router.post("/knowledge/normalize")
+@router.post("/knowledge/normalize", dependencies=[Depends(_normalize_visible)])
 def normalize_add(body: NormalizeBody, user: WebUser = Depends(current_user)) -> dict:
     from bll.store import normalize_dict
 
@@ -74,7 +89,7 @@ def normalize_add(body: NormalizeBody, user: WebUser = Depends(current_user)) ->
     return payload
 
 
-@router.post("/knowledge/normalize/confirm")
+@router.post("/knowledge/normalize/confirm", dependencies=[Depends(_normalize_visible)])
 def normalize_confirm(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
     from bll.store import normalize_dict
 
@@ -83,7 +98,7 @@ def normalize_confirm(body: IdsBody, user: WebUser = Depends(current_user)) -> d
         return _normalize_payload(conn, said)
 
 
-@router.post("/knowledge/normalize/delete")
+@router.post("/knowledge/normalize/delete", dependencies=[Depends(_normalize_visible)])
 def normalize_delete(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
     from bll.store import normalize_dict
 
@@ -92,7 +107,7 @@ def normalize_delete(body: IdsBody, user: WebUser = Depends(current_user)) -> di
         return _normalize_payload(conn, said)
 
 
-@router.post("/knowledge/normalize/tidy")
+@router.post("/knowledge/normalize/tidy", dependencies=[Depends(_normalize_visible)])
 def normalize_tidy(request: Request, user: WebUser = Depends(current_user)) -> dict:
     """自动整理：后台任务（一次模型调用 + 读写词典）。同一个人同时只跑一趟。"""
     state = request.app.state.brain
@@ -201,6 +216,7 @@ def rows_for(tab: str, *, status: str = "", keyword: str = "", feature: str = ""
     from bll.knowledge.sources import current_owner_name, load_shipped
     from bll.store import db
 
+    require_tab(tab)
     rules = tab == "skills"
     industry = tab == "industry"
     keyword, status, feature = keyword.strip(), status.strip(), feature.strip()

@@ -20,7 +20,7 @@ from __future__ import annotations
 import secrets
 import threading
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from web.server.db import bad_request, not_found, open_conn
@@ -103,6 +103,15 @@ def _hub(request: Request):
     if hub is None:
         raise not_found("收件箱没开。")
     return hub
+
+
+def _rules_visible(user: WebUser = Depends(current_user)) -> None:
+    """一句话写规则、检查项这几个接口写的是 AI 规则：看不到 AI 规则的人 403（2026-11-01 权限管理，`bll/auth/limits.can_view_rules`）。
+    要先认出是谁（`current_user` 绑上这一次请求的人）再判。"""
+    from bll.auth import limits
+
+    if not limits.can_view_rules():
+        raise HTTPException(status_code=403, detail=limits.VIEW_HIDDEN_SAID[limits.RULES_HIDDEN] + "。")
 
 
 def _check_visible(oid: int) -> None:
@@ -380,7 +389,7 @@ def _keep_draft(user_key: str, oid: int, draft) -> str:
     return token
 
 
-@router.post("/inbox/{oid}/say")
+@router.post("/inbox/{oid}/say", dependencies=[Depends(_rules_visible)])
 def say_draft(oid: int, body: SayBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """那一句交给后台翻译（一次模型调用）：回任务号；做完交回程序读到的那一句与草稿号（人点「存」才存）。"""
     from bll.inbox import actions
@@ -409,7 +418,7 @@ def say_draft(oid: int, body: SayBody, request: Request, user: WebUser = Depends
     return {"job": state.jobs.submit(user.key, "inbox_say", work, heavy=True).id}
 
 
-@router.post("/inbox/{oid}/say/commit")
+@router.post("/inbox/{oid}/say/commit", dependencies=[Depends(_rules_visible)])
 def say_commit(oid: int, body: CommitBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """人点了「存」：只这一单的走补答那条路；别的交给规则中心（`actions.say_commit`）。存成了让收件箱按新规矩重算列着的单。"""
     from bll.inbox import actions
@@ -515,12 +524,12 @@ def _draft_of(body: ItemDraftBody) -> tuple[dict, list]:
     return draft, extra
 
 
-@router.get("/inbox-items")
+@router.get("/inbox-items", dependencies=[Depends(_rules_visible)])
 def items_list(user: WebUser = Depends(current_user)) -> dict:
     return _items_payload()
 
 
-@router.post("/inbox-items/buttons")
+@router.post("/inbox-items/buttons", dependencies=[Depends(_rules_visible)])
 def items_buttons(body: KeysBody, user: WebUser = Depends(current_user)) -> dict:
     """选中这几行时那几颗键亮不亮（`custom_items.buttons_for`）；定级别那扇小窗缺省停在哪一个。"""
     from bll.inbox import custom_items as ci
@@ -529,7 +538,7 @@ def items_buttons(body: KeysBody, user: WebUser = Depends(current_user)) -> dict
     return {**ci.buttons_for(rows), "level_now": ci.common_level(rows)}
 
 
-@router.post("/inbox-items/check")
+@router.post("/inbox-items/check", dependencies=[Depends(_rules_visible)])
 def items_check(body: ItemDraftBody, user: WebUser = Depends(current_user)) -> dict:
     """存不存得进去（同 store 写入口那一道）：原因交回去摆在窗底下，有原因时「保存」灰着。"""
     from bll.inbox import custom_items as ci
@@ -548,7 +557,7 @@ def _changed(request: Request) -> None:
         hub.scan(ids)
 
 
-@router.post("/inbox-items")
+@router.post("/inbox-items", dependencies=[Depends(_rules_visible)])
 def items_save(body: ItemDraftBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """新加一项（`ref` 空）或给本厂加的那一项交一份改法（`custom_items.save_item`；有「审核确认」的人交了当场生效）。"""
     from bll.inbox import custom_items as ci
@@ -563,7 +572,7 @@ def items_save(body: ItemDraftBody, request: Request, user: WebUser = Depends(cu
     return {**_items_payload(said), "ok": bool(ok)}
 
 
-@router.post("/inbox-items/stop")
+@router.post("/inbox-items/stop", dependencies=[Depends(_rules_visible)])
 def items_stop(body: KeysBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     from bll.inbox import custom_items as ci
 
@@ -577,7 +586,7 @@ def items_stop(body: KeysBody, request: Request, user: WebUser = Depends(current
     return _items_payload(said)
 
 
-@router.post("/inbox-items/restore")
+@router.post("/inbox-items/restore", dependencies=[Depends(_rules_visible)])
 def items_restore(body: KeysBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     from bll.inbox import custom_items as ci
 
@@ -590,7 +599,7 @@ def items_restore(body: KeysBody, request: Request, user: WebUser = Depends(curr
     return _items_payload(said)
 
 
-@router.post("/inbox-items/delete")
+@router.post("/inbox-items/delete", dependencies=[Depends(_rules_visible)])
 def items_delete(body: KeysBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     from bll.inbox import custom_items as ci
 
@@ -603,7 +612,7 @@ def items_delete(body: KeysBody, request: Request, user: WebUser = Depends(curre
     return _items_payload(said)
 
 
-@router.post("/inbox-items/levels")
+@router.post("/inbox-items/levels", dependencies=[Depends(_rules_visible)])
 def items_levels(body: LevelsBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """给选中的几项定级别：重要 / 必答 / 可不填（`custom_items.save_levels`，一项一条交给规则中心）。"""
     from bll.inbox import custom_items as ci

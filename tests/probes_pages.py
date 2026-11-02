@@ -144,3 +144,23 @@ def select_order(page, order_no: str) -> bool:
 def date_popup(field):
     """日期框开过的那一扇月历小窗（`ui/widgets/date_field.DateField`）；没开过是 None。"""
     return field._popup  # noqa: SLF001
+
+
+# ---------------------------------------------------------------- 挑人小窗（ui/widgets/people_picker_dialog.py，2026-11-01 权限管理）
+
+def picker_set_all(dlg, on: bool) -> None:
+    """「全部文件夹」/「只看和这些人相关的」二选一（只在「能看到的文件夹」那种小窗里有）。"""
+    if dlg._all is not None:                                            # noqa: SLF001
+        (dlg._all if on else dlg._some).setChecked(True)                # noqa: SLF001
+
+
+def picker_check(dlg, key: str, on: bool) -> None:
+    """勾 / 不勾名单里的一个人（自己那一行勾不动，同界面）。"""
+    from PySide6.QtCore import Qt
+
+    lst = dlg._list                                                     # noqa: SLF001
+    for i in range(lst.count()):
+        item = lst.item(i)
+        if item.data(Qt.ItemDataRole.UserRole) == key and key not in dlg._fixed:   # noqa: SLF001
+            item.setCheckState(Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
+

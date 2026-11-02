@@ -21,7 +21,9 @@
 - 没登录 / 登录失效 → 全没有；
 - admin → 全有（管理员不会把自己锁在外面；账号服务那边同样恒全有）；
 - 令牌里没有 `c`（账号服务还没升级、老令牌）→ 全没有（= 只有 admin 默认有）；
-- 否则看 `c` 里有没有这一项。
+- 否则看 `c` 里有没有这一项；
+- 2026-11-01：看不到公司知识库（`kb.hidden`）就没有「维护知识库」，看不到 AI 规则（`rules.hidden`）就没有「维护 AI 规则」，
+  两样都看不到就没有「审核确认」——判据在 `bll/auth/limits.py`，令牌里的 `c` 照旧。
 
 **别在别处读 `Identity.caps`**——判据写两份，就会出现界面让按、存的时候拦（或反过来）。
 界面置灰、bll 闸门、对话工具的 `requires_cap` 都调这里。
@@ -59,7 +61,19 @@ def has(cap: str, ident=None) -> bool:
     if str(ident.membership) == "admin":
         return True
     got = ident.caps
-    return bool(got) and cap in got
+    if not (bool(got) and cap in got):
+        return False
+    # 看不到的那一样维护不了（2026-11-01 权限管理：知识库 / AI 规则「能不能看」是限制，`bll/auth/limits.py`）。
+    # 审核确认管两样：两样都看不到才收掉
+    from bll.auth import limits
+
+    if cap == KB_EDIT:
+        return limits.can_view_kb(ident)
+    if cap == RULES_EDIT:
+        return limits.can_view_rules(ident)
+    if cap == KB_REVIEW:
+        return limits.can_view_kb(ident) or limits.can_view_rules(ident)
+    return True
 
 
 def granted(ident=None) -> tuple[str, ...]:

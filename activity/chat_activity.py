@@ -635,6 +635,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         optimize_key = self._tools_bar.button("rule_optimize")
         if optimize_key is not None:
             mark_anchor(optimize_key, "rule_optimize")
+        self._sync_rule_entries()           # 看不到 AI 规则的人不摆「优化转换规则」（2026-11-01）
         cv.addWidget(self._tools_bar)
         cv.addWidget(self._input)
 
@@ -1879,6 +1880,21 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._tools_bar.setVisible(shown)
         self._tools_btn.setChecked(shown)
 
+    def on_identity_changed(self) -> None:
+        """换了账号 / 刷了令牌（壳层 `refresh_identity` 逐页转调）：看不看得见 AI 规则可能变了。"""
+        self._sync_rule_entries()
+
+    def _sync_rule_entries(self) -> None:
+        """看不到 AI 规则的人（2026-11-01 权限管理）：常用工具栏里「优化转换规则」不摆。进门与换账号时各摆一次。"""
+        from bll.auth import limits
+
+        btn = self._tools_bar.button("rule_optimize") if getattr(self, "_tools_bar", None) is not None else None
+        if btn is not None:
+            try:
+                btn.setVisible(limits.can_view_rules())
+            except Exception:  # noqa: BLE001 - 判不出来就照旧摆着
+                btn.setVisible(True)
+
     def use_tool(self, key: str) -> str:
         """点了常用工具栏里的一样：先收起那一条，再做那一样。返回中文一句话（空串 = 窗开着、由人接着填）。"""
         self._tools_bar.hide()
@@ -1895,6 +1911,11 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
 
     def _open_rule_optimize(self) -> str:
         """弹「优化转换规则」那扇窗，点「开始优化」就照它开干（`start_rule_optimize`）。"""
+        from bll.auth import limits
+
+        if not limits.can_view_rules():
+            # 看不到 AI 规则的人（2026-11-01 权限管理）：常用工具栏里那一样已经藏了，代码硬调到这里也照实说一句
+            return limits.VIEW_HIDDEN_SAID[limits.RULES_HIDDEN] + "。"
         why = self._busy_refusal("没开始优化")
         if why:
             return why

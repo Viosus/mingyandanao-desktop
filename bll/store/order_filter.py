@@ -81,8 +81,9 @@ def build_task_sheet_where(
     # 资源页按业务员筛文件夹、关键词定位、导出台账、AI 查任务单都走这一份 WHERE
     from bll.auth import limits
 
-    if limits.confirmed_only():
-        conds.append(f"order_id IN (SELECT id FROM orders WHERE {limits.visible_sql('status')})")
+    cond = limits.orders_where()
+    if cond:
+        conds.append(f"order_id IN (SELECT id FROM orders WHERE {cond})")
 
     names = [n for n in (customer_names or ()) if _clean(n)]
     if names:

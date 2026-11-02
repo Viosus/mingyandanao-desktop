@@ -174,8 +174,8 @@ def context(order_id: int | None = Query(None), folder: int | None = Query(None)
             got = conn.execute("SELECT id, status FROM orders WHERE id = ?", (int(order_id),)).fetchone()
             if got is None:
                 said = "库里没有这一单。"
-            elif not limits.order_visible(dict(got).get("status")):
-                said = limits.HIDDEN_SAID + "。"
+            elif not limits.can_see(conn, dict(got)):
+                said = limits.hidden_said() + "。"
             else:
                 row = _order_row(conn, order_id)
         if row is None and folder:

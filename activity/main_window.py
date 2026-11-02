@@ -136,6 +136,7 @@ from activity.pricing_activity import PricingActivity
 from activity.settings_activity import SettingsActivity
 from activity.split_controller import SplitController
 from activity.todos_activity import TodosActivity
+from activity.access_activity import AccessActivity
 from bll import errtext
 from bll.version import AI_NAME, APP_NAME, APP_TITLE
 from bll.widgets.theme import T
@@ -461,6 +462,8 @@ class MainWindow(QMainWindow):
             # 进页那一刻才在后台线程里去取（activity/brain_tasks.py）
             "customers": CustomersActivity(),
             "meetings": MeetingsActivity(),
+            # 权限管理（2026-11-01）：只给本厂管理员，侧栏那一项按身份开（`_sync_admin_items`）；建页不联网不连库
+            "access": AccessActivity(),
         }
         #: 启动落在哪一页（照得到1：首页）
         self._start_page = "home" if "home" in self._pages else "orders"
@@ -494,6 +497,7 @@ class MainWindow(QMainWindow):
         self._sidebar.account_requested.connect(self._on_account_action)
         self._sidebar.width_changed.connect(self._place_sidebar)
         self._sync_links()
+        self._sync_admin_items()
         # 侧栏顶上标志那一块：按住拖窗、双击最大化 / 还原（走客户区，不算标题栏——见 `_WindowDragSurface`）
         self._drag_surface = _WindowDragSurface(self, self._chrome)
         self._drag_surface.watch(getattr(self._sidebar, "_logo", None))
@@ -1789,6 +1793,16 @@ class MainWindow(QMainWindow):
             said = f"没打开 ERP：{human(exc)}"
         self._footer.notice(said)
 
+    def _sync_admin_items(self) -> None:
+        """「权限管理」只给用公司账号登录的管理员摆（2026-11-01；建窗口时、身份刷新后各看一次，只读本机凭证不联网）。"""
+        from activity.access_activity import is_admin
+
+        try:
+            show = is_admin()
+        except Exception:  # noqa: BLE001 - 判不出来就不摆
+            show = False
+        self._sidebar.set_item_visible("access", show)
+
     def _sync_links(self) -> None:
         """「ERP」只在本厂资料写了 ERP 地址时才摆（建窗口时、身份刷新后各看一次；只读本机那份配置，不联网）。"""
         try:
@@ -2234,6 +2248,8 @@ class MainWindow(QMainWindow):
             pass
         # 登录 / 刷新配置会换掉本厂资料（按公司下发）：ERP 地址可能刚到、也可能换了公司没了（2026-10-15）
         self._sync_links()
+        # 换了人：「权限管理」只给管理员摆（2026-11-01）
+        self._sync_admin_items()
         # 新手引导的看过记录按账号记（2026-10-11）：没登录时看过的算到刚登录的账号头上
         tour = getattr(self, "_tour_ctl", None)
         if tour is not None:

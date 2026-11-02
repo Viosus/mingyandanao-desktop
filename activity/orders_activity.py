@@ -2183,7 +2183,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         from bll.auth import limits
 
         # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）：没有检索条件时也只列他看得见的那几单的更改记录
-        if (filters is not None and filters.is_empty() is False) or limits.confirmed_only():
+        if (filters is not None and filters.is_empty() is False) or limits.restricted():
             ids = [int(o["id"]) for o in order_rows if o.get("id") is not None]
             logs = changelog.list_changes(conn, order_ids=ids)
         else:
@@ -3368,7 +3368,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if not ok:
             from bll.auth import limits
 
-            if (not note or note.endswith(limits.HIDDEN_TAIL + "。")) and (
+            if (not note or note.endswith(limits.hidden_tail() + "。")) and (
                     self._filters is None or not self._orders_listed):
                 # 库里没有这一单，而本页从没列过（`on_enter` 为点名一单跳过了先刷那一遍）：整页列一遍，
                 # 别留一张什么都没有的空白页——那看着像库是空的（2026-10-04 复核）。只在找不到时多这一遍
@@ -3499,7 +3499,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         else:
             panel.show_result(res, ai_said=self._inbox.ai_said(oid))
         panel.set_busy(self._inbox.is_busy())
-        panel.set_rules_enabled(self._inbox_rules_on())
+        from bll.auth import limits
+
+        panel.set_rules_enabled(self._inbox_rules_on(), visible=limits.can_view_rules())
         panel.show_draft(self._draft_state(oid))
 
     @staticmethod
@@ -4118,10 +4120,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             from bll.auth import limits
 
             # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）：库里有、只是他看不见——照实说，别说成「找不到」
-            if limits.confirmed_only() and conn.execute(
+            if limits.restricted() and conn.execute(
                     "SELECT 1 FROM orders WHERE id = ?", (int(oid),)).fetchone() is not None:
                 self._restore_boxes(boxes, before)
-                return False, limits.HIDDEN_SAID + "。"
+                return False, limits.hidden_said() + "。"
         except Exception:  # noqa: BLE001 - 读到一半断了（驱动的英文报错）：原文进日志，界面说人话
             _log.exception("资源页定位一单时读库出错")
             self._restore_boxes(boxes, before)

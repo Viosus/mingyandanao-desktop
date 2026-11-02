@@ -52,8 +52,8 @@ def visible_order(conn: sqlite3.Connection, order_id: int) -> tuple[dict | None,
     if row is None:
         return None, ORDER_GONE
     row = dict(row)
-    if not limits.order_visible(row.get("status")):
-        return None, limits.HIDDEN_SAID + "。"
+    if not limits.can_see(conn, row):
+        return None, limits.hidden_said() + "。"
     return row, ""
 
 

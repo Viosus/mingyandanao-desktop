@@ -58,3 +58,7 @@ class KnowledgeHeader(QWidget):
 
     def current(self) -> str:
         return self.tabs.current()
+
+    def set_hidden(self, keys) -> None:
+        """这几段不摆（看不到公司知识库 / AI 规则的人，`bll/auth/limits.hidden_tabs`）。"""
+        self.tabs.set_hidden(keys)

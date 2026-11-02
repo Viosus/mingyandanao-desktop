@@ -69,6 +69,15 @@ class SegmentedTabs(QFrame):
         for k, btn in self.buttons.items():
             btn.setChecked(k == self._current)
 
+    def set_hidden(self, keys) -> None:
+        """这几段不摆（2026-11-01 权限管理：看不到公司知识库 / AI 规则的人，那几段整个不出现）。给空 = 全摆。"""
+        hidden = set(keys or ())
+        for k, btn in self.buttons.items():
+            btn.setVisible(k not in hidden)
+
+    def visible_keys(self) -> list[str]:
+        return [k for k, _label in self._items if not self.buttons[k].isHidden()]
+
     # ---------------------------------------------------------------- 点
 
     def _on_click(self, key: str) -> None:

@@ -156,13 +156,13 @@ def sweep_orphans(root: Path, known: set, keep_s: float = ORPHAN_KEEP_S) -> int:
 
 def visible_row(conn, fid: int) -> dict:
     """这个人看得见的那一行（只看标过信息收集完全的账号看不见别处的文件）。看不见 / 没有就 Refused。"""
-    from bll.store.customer_overview import HIDDEN_FILE_SAID, hidden_file_ids
+    from bll.store.customer_overview import hidden_file_ids, hidden_file_said
 
     row = conn.execute("SELECT * FROM files WHERE id = ?", (int(fid),)).fetchone()
     if row is None:
         raise Refused(FILE_GONE)
     if int(fid) in hidden_file_ids(conn, [int(fid)]):
-        raise Refused(HIDDEN_FILE_SAID + "。")
+        raise Refused(hidden_file_said() + "。")
     return dict(row)
 
 

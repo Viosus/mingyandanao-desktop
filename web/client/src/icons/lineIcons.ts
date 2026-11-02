@@ -47,6 +47,7 @@ export const ICONS: Record<string, string> = {
   "save": "<path d=\"M4.5 6 Q4.5 4.5 6 4.5 H15.5 L19.5 8.5 V18 Q19.5 19.5 18 19.5 H6 Q4.5 19.5 4.5 18 Z\"/><path d=\"M8 4.5 V9.5 H14.5 V4.5\"/><path d=\"M7.5 19.5 V14 H16.5 V19.5\"/>",
   "search": "<circle cx=\"11\" cy=\"11\" r=\"6.2\"/><path d=\"M15.6 15.6 L20 20\"/>",
   "send": "<path d=\"M5 4.5 L20 12 L5 19.5 L7.5 12 Z\" fill=\"currentColor\" stroke=\"none\"/>",
+  "shield": "<path d=\"M12 3.5 L19 6.5 V11.5 Q19 17 12 20.5 Q5 17 5 11.5 V6.5 Z\"/><path d=\"M8.8 12 L11 14.2 L15.4 9.6\"/>",
   "sort": "<path d=\"M8 4.5 V19.5\"/><path d=\"M4.5 8 L8 4.5 L11.5 8\"/><path d=\"M16 19.5 V4.5\"/><path d=\"M12.5 16 L16 19.5 L19.5 16\"/>",
   "split": "<rect x=\"3.5\" y=\"5\" width=\"7.5\" height=\"14\" rx=\"1.5\"/><rect x=\"13\" y=\"5\" width=\"7.5\" height=\"14\" rx=\"1.5\"/>",
   "stop": "<rect x=\"7\" y=\"7\" width=\"10\" height=\"10\" rx=\"2\" fill=\"currentColor\" stroke=\"none\"/>",

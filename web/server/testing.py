@@ -27,6 +27,7 @@ class FakeUser:
     membership: str = "pro"
     caps: tuple | None = ("kb.edit",)
     limits: tuple = ()
+    people: tuple | None = None  # 文件夹可见范围（令牌 `p`，2026-11-01）：None = 全部
     name: str = ""
     company: str = COMPANY
     disabled: bool = False
@@ -48,7 +49,8 @@ class FakeGlassAuth:
 
         u = self.users[username]
         expires = (datetime.now() + self.expires_in).isoformat(timespec="seconds")
-        return sign_gls1(SECRET, username, u.membership, company or u.company, expires, caps=u.caps, limits=u.limits)
+        return sign_gls1(SECRET, username, u.membership, company or u.company, expires, caps=u.caps, limits=u.limits,
+                         people=None if u.people is None else list(u.people))
 
     def _profile(self, username: str, company: str = "") -> dict:
         u = self.users[username]

@@ -222,8 +222,13 @@ DATA_LABELS.update(_names(
     "AI 规矩的规则冲突对照窗（2026-10-12）：冲突种类与理由（AI 体检的原话，数据）、每栏那一行用在哪 / 状态 / 来源"
     "（数据）、存了没有（结果）"))
 DATA_LABELS.update(_names(
-    "settingsHint accountHint provisionHint capsHint cacheState cadState settingsValue aboutValue",
-    "设置与关于：每一格的值（路径、版本、身份、CAD 通道状态、库里的计数），各 *Hint 是结果"))
+    "settingsHint accountHint provisionHint cacheState cadState settingsValue aboutValue",
+    "设置与关于：每一格的值（路径、版本、身份、CAD 通道状态、库里的计数），各 *Hint 是结果"
+    "（capsHint 2026-11-01 随「维护权限」挪去侧栏「权限管理」）"))
+DATA_LABELS.update(_names(
+    "accessState accessPeopleHint accessFolderHint",
+    "侧栏「权限管理」页（2026-11-01）：accessState 是「这个账号不是本厂管理员。」这句事实（数据）、"
+    "两个 *Hint 是读回来几个人 / 几个文件夹、存了几个、没存成的原因（结果）"))
 DATA_LABELS.update(_names(
     "pricingHint hintBarText quoteTitle quoteTotal quoteConfirmCount quoteWarnings quoteLastPrice quoteFilesNote",
     "报价页（2026-10-22 起两段：报价 / 报价文件）：报价单名字、总报价、「N/M 已确认」、算不出几行与低于底价、"

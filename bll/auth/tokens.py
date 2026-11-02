@@ -87,19 +87,23 @@ def rank_at_least(membership: str, level: str) -> bool:
 
 def sign_gls1(secret: str, username: str, membership: str,
               server_id: str, expires_at: str, caps: list[str] | None = None,
-              limits: list[str] | None = None) -> str:
+              limits: list[str] | None = None, people: list[str] | None = None) -> str:
     """签发 gls1 令牌。
 
     生产环境由云端账号服务签发（本机没有 secret 的签发权责）；这里保留实现
     是为了让测试能造令牌、以及现场排障时手工比对签名，属工具函数。
     `caps` 给了才写 `c`（2026-09-29，与账号服务 `sign_server_token` 同口径：键序 u/m/s/e/c）。
     `limits` 不空才写 `l`（2026-10-20，同口径：键序 u/m/s/e/c/l，没有限制的人令牌逐字节不变）。
+    `people` 不是 None 才写 `p`（2026-11-01 文件夹可见范围，同口径：键序 u/m/s/e/c/l/p；None = 全部、不写，
+    空列表照写——那是「只看自己」）。
     """
     body = {"u": username, "m": membership, "s": server_id, "e": expires_at}
     if caps is not None:
         body["c"] = list(caps)
     if limits:
         body["l"] = list(limits)
+    if people is not None:
+        body["p"] = list(people)
     payload = json.dumps(body, separators=(",", ":"), ensure_ascii=False)
     b64 = base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii").rstrip("=")
     sig = hmac.new(secret.encode("utf-8"), b64.encode("ascii"), hashlib.sha256).hexdigest()
@@ -109,11 +113,13 @@ def sign_gls1(secret: str, username: str, membership: str,
 def verify_gls1(secret: str, token: str, *, now: str | datetime | None = None) -> dict | None:
     """离线验签 gls1 令牌：签名不符或已过期 → None（不抛异常）。
 
-    返回 {username, membership, server_id, expires_at, caps, limits}。
+    返回 {username, membership, server_id, expires_at, caps, limits, people}。
     `caps`（2026-09-29，账号服务多公司改造 ②）= 令牌里的 `c`：这个人在这家公司的能力清单；
     老令牌没有这一格时是 **None**（与「有这一格但是空」分开——判据在 `bll/auth/caps.py`）。
     `limits`（2026-10-20）= 令牌里的 `l`：这个人在这家公司的限制清单（少给的，判据在 `bll/auth/limits.py`）；
     没有这一格就是空元组——没有限制的人账号服务根本不写它。
+    `people`（2026-11-01）= 令牌里的 `p`：文件夹可见范围（能看「和哪些人相关」的订单文件夹，账号服务 `server/scopes.py`
+    展开过的人：`u:账号` / `n:姓名`，自己在最前）；**None = 令牌里没有这一格 = 全部**（判据在 `bll/auth/limits.py`）。
     `now` 可注入（字符串或 datetime），便于测过期分支。
     """
     if not secret or not token:
@@ -134,6 +140,7 @@ def verify_gls1(secret: str, token: str, *, now: str | datetime | None = None) -
             return None
         caps = payload.get("c")
         limits = payload.get("l")
+        people = payload.get("p")
         return {
             "username": str(payload.get("u", "")),
             "membership": str(payload.get("m", "basic")),
@@ -141,6 +148,7 @@ def verify_gls1(secret: str, token: str, *, now: str | datetime | None = None) -
             "expires_at": expires_at,
             "caps": tuple(str(c) for c in caps) if isinstance(caps, list) else None,
             "limits": tuple(str(x) for x in limits) if isinstance(limits, list) else (),
+            "people": tuple(str(x) for x in people) if isinstance(people, list) else None,
         }
     except (ValueError, TypeError, KeyError, AttributeError):
         return None

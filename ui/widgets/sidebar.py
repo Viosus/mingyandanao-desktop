@@ -97,7 +97,9 @@ from PySide6.QtWidgets import (
 )
 
 from activity.nav_map import (
+    ADMIN_KEYS,
     FOLDED_OWNER,
+    NAV_ADMIN,
     NAV_BOTTOM,
     NAV_LINKS,
     NAV_SECTIONS,
@@ -758,6 +760,13 @@ class Sidebar(QFrame):
         col.addStretch(1)
         for k, label, icon in NAV_LINKS:
             col.addWidget(self._make_link(k, label, icon))
+        # 只给本厂管理员摆的页（2026-11-01「权限管理」）：是页面项（进 `self.buttons`、亮、有右键），缺省藏着，
+        # 壳层 `set_item_visible` 按身份开
+        for k, label, icon in NAV_ADMIN:
+            if wanted is None or k in wanted:
+                btn = self._make_button(k, label, icon)
+                btn.hide()
+                col.addWidget(btn)
         for k, label, icon in NAV_BOTTOM:
             if wanted is None or k in wanted:
                 col.addWidget(self._make_button(k, label, icon))
@@ -796,6 +805,14 @@ class Sidebar(QFrame):
         """摆不摆某个外部入口（壳层按本厂资料定）。全高变了，紧凑档重量一次。"""
         btn = self.links.get(key)
         if btn is None or btn.isHidden() == (not visible):
+            return
+        btn.setVisible(bool(visible))
+        self._remeasure_compact()
+
+    def set_item_visible(self, key: str, visible: bool) -> None:
+        """摆不摆某个只给管理员的页面项（`NAV_ADMIN`，壳层按身份定）。全高变了，紧凑档重量一次。"""
+        btn = self.buttons.get(key)
+        if btn is None or key not in ADMIN_KEYS or btn.isHidden() == (not visible):
             return
         btn.setVisible(bool(visible))
         self._remeasure_compact()

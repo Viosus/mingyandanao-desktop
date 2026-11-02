@@ -226,21 +226,35 @@ def load_custom(conn, owner: str | None = None) -> tuple[list[WorkMode], str]:
     return shared + mine, ""
 
 
+def _shown_builtins() -> list[WorkMode]:
+    """随程序发的那几个里这个人能用的：看不到 AI 规则的人（2026-11-01，`bll/auth/limits.can_view_rules`）没有「总结规则」。"""
+    from bll.auth import limits
+
+    try:
+        rules_ok = limits.can_view_rules()
+    except Exception:  # noqa: BLE001 - 判不出来就当看得见
+        rules_ok = True
+    return [m for m in builtins() if rules_ok or m.key != RULE_LEARN]
+
+
 def available(conn, owner: str | None = None) -> tuple[list[WorkMode], str]:
-    """菜单里摆的：随程序发的三个 + 这个人看得见的人建模式。`conn` 是 None 时只回随程序发的。"""
+    """菜单里摆的：随程序发的三个（看不到 AI 规则的人没有「总结规则」）+ 这个人看得见的人建模式。
+    `conn` 是 None 时只回随程序发的。"""
     if conn is None:
-        return builtins(), ""
+        return _shown_builtins(), ""
     custom, why = load_custom(conn, owner)
-    return builtins() + custom, why
+    return _shown_builtins() + custom, why
 
 
 def resolve(conn, key, *, owner: str | None = None) -> WorkMode:
     """这个对话照哪个模式答：认得的随程序发的照它；人建的要还在、而且这个人看得见，不然照普通对话。"""
     key = normalize_key(key)
     table = builtins()
+    shown = {m.key for m in _shown_builtins()}
     for mode in table:
         if mode.key == key:
-            return mode
+            # 看不到 AI 规则的人打开一个老的「总结规则」对话：照普通对话答（那一组工具他本来就用不了）
+            return mode if mode.key in shown else table[0]
     db_id = custom_id(key)
     if db_id is not None and conn is not None:
         mode = find(conn, db_id)

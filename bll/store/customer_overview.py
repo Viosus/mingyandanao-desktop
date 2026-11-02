@@ -408,8 +408,10 @@ def _orders(conn: sqlite3.Connection, f: LedgerFilter) -> list[dict]:
     # 别的状态的单一律不列。那一截是常量、不带参数
     from bll.auth import limits
 
-    if limits.confirmed_only():
-        conds.append(limits.visible_sql("status"))
+    # 2026-11-01 起还有文件夹范围（和谁相关）：两样都在 `orders_where` 里
+    cond = limits.orders_where()
+    if cond:
+        conds.append(cond)
     if f.order_ids is not None:
         if f.order_ids:
             conds.append(f"id IN ({','.join('?' * len(f.order_ids))})")
@@ -458,16 +460,16 @@ _FILE_REFS: tuple[tuple[str, str], ...] = (
 
 
 def visible_files_cond(alias: str = "") -> tuple[str, list]:
-    """只看标过「信息收集完全」的文件夹的账号（2026-10-20，`bll/auth/limits.py`）：一份文件要经五路并集（`_FILE_REFS` +
-    files.order_id）挂在一个**他看得见**的单上才列；没归到任何文件夹的、只挂在别的状态的单上的都不列。
-    没有这条限制时回 `("", [])`。`alias` = 查询里 files 表的别名（空 = 直接写列名，拼进 `FROM files` 的查询）。
-    看得见的那一截 2026-10-24 起是 `limits.visible_sql` 的常量（不带参数），参数列表恒为空、留着是为调用方的形状不变。"""
+    """订单文件夹有看不见的账号（只看标过「信息收集完全」的，2026-10-20；有文件夹范围的，2026-11-01；`bll/auth/limits.py`）：
+    一份文件要经五路并集（`_FILE_REFS` + files.order_id）挂在一个**他看得见**的单上才列；没归到任何文件夹的、
+    只挂在他看不见的单上的都不列。没有限制时回 `("", [])`。`alias` = 查询里 files 表的别名（空 = 直接写列名，拼进
+    `FROM files` 的查询）。看得见的那一截是 `limits.orders_where` 的常量（不带参数），参数列表恒为空、留着是为调用方的形状不变。"""
     from bll.auth import limits
 
-    if not limits.confirmed_only():
+    if not limits.restricted():
         return "", []
     col_of = (lambda c: f"{alias}.{c}") if alias else (lambda c: c)
-    ok = f"SELECT id FROM orders WHERE {limits.visible_sql('status')}"
+    ok = f"SELECT id FROM orders WHERE {limits.orders_where()}"
     parts = [f"{col_of('order_id')} IN ({ok})"] + [
         f"{col_of('id')} IN (SELECT {col} FROM {table} WHERE {col} IS NOT NULL AND order_id IN ({ok}))"
         for table, col in _FILE_REFS]
@@ -497,8 +499,18 @@ def hidden_file_ids(conn: sqlite3.Connection, ids) -> set[int]:
     return hidden
 
 
-#: 按编号碰到他看不见的那份文件时说的那句（结果，不指路）
+#: 按编号碰到他看不见的那份文件时说的那句（结果，不指路）。只看收集完全那一种的原句（2026-10-20）；
+#: 有文件夹范围时括号里照实际说，走 `hidden_file_said`
 HIDDEN_FILE_SAID = "这份文件在你看不到的订单文件夹里（只看标过信息收集完全的订单文件夹）"
+
+
+def hidden_file_said() -> str:
+    """「这份文件在你看不到的订单文件夹里（…）」：括号里同 `limits.hidden_tail` 照实际有的几样说。"""
+    from bll.auth import limits
+
+    tail = limits.hidden_tail()
+    why = tail[len("不在你能看的范围里"):]
+    return "这份文件在你看不到的订单文件夹里" + why
 
 
 def _files_where(f: LedgerFilter, *, include_outputs: bool = False,
@@ -704,7 +716,7 @@ def _files(conn: sqlite3.Connection, f: LedgerFilter, orders: list[dict],
     # 照另外四路写；另外四路够着的单也只写他看得见的——「所属订单」那一格不许冒出他看不见的合同号
     from bll.auth import limits
 
-    limited = limits.confirmed_only()
+    limited = limits.restricted()
     shown = (limits.visible_order_ids(conn, [r["order_id"] for r in rows if r.get("order_id") is not None])
              if limited else None)
 

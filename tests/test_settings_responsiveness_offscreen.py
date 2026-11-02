@@ -501,29 +501,6 @@ def test_a_rejected_refresh_does_not_touch_the_footer(monkeypatch) -> None:
     page.close()
 
 
-def test_caps_list_runs_off_the_gui_thread(monkeypatch, threaded) -> None:
-    from activity.settings_activity import SettingsActivity
-    from bll.auth import caps_admin
-
-    ran_on: list = []
-
-    def members(**_kw):
-        ran_on.append(threading.current_thread() is threading.main_thread())
-        return [{"username": "a", "name": "甲", "membership_label": "普通", "caps": (), "fixed": False}], ""
-
-    monkeypatch.setattr(caps_admin, "list_members", members)
-    page = SettingsActivity()
-    _hooks(page, [])
-    page._load_caps_members()                                               # noqa: SLF001
-    assert not page._caps_load_btn.isEnabled() and not page._caps_save_btn.isEnabled()   # noqa: SLF001
-    _settle_tasks()
-    assert ran_on == [False]
-    assert page._caps_table.rowCount() == 1                                # noqa: SLF001
-    assert page._caps_load_btn.isEnabled() and page._caps_save_btn.isEnabled()   # noqa: SLF001
-    assert page._caps_hint.text() == "共 1 人。"                              # noqa: SLF001
-    page.close()
-
-
 # ---------------------------------------------------------------- 6 停在「模型」那一组进门：待上云在后台数（第五波）
 
 

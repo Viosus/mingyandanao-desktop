@@ -705,9 +705,17 @@ class InboxPanel(QWidget):
         self._say.clear()
         self.say_confirmed.emit(draft)
 
-    def set_rules_enabled(self, on: bool) -> None:
-        """收件规则开关（按公司下发，`policy.switch_on`，资源页每次摆页签时告诉这里）：开着才摆「收件规则」那颗键。"""
-        self._rules_btn.setVisible(bool(on))
+    def set_rules_enabled(self, on: bool, *, visible: bool = True) -> None:
+        """收件规则开关（按公司下发，`policy.switch_on`，资源页每次摆页签时告诉这里）：开着才摆「收件规则」那颗键。
+        `visible`（2026-11-01 权限管理）：看不到 AI 规则的人「收件规则」「检查项」「一句话写规则」一样都不摆
+        （`bll/auth/limits.can_view_rules`；收件规则与检查项就是 AI 规则）。结论里那几句「按规则不算缺」照旧——那是结果。"""
+        self._rules_btn.setVisible(bool(on) and bool(visible))
+        self._items_btn.setVisible(bool(visible))
+        for w in (self._say, self._say_btn):
+            w.setVisible(bool(visible))
+        if not visible:
+            self._say_box.hide()
+            self._say_spinner.stop()
 
     def rules_enabled(self) -> bool:
         return not self._rules_btn.isHidden()

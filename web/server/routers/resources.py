@@ -295,7 +295,7 @@ def scope(customer: str = "", order_no: str = "", project_name: str = "", salesm
         order_rows = customer_overview.list_orders(conn, filters)
         overview = customer_overview.build_overview(conn, filters=filters, orders=order_rows)
         sheet_counts = order_filter.task_sheet_counts(conn)
-        if not filters.is_empty() or limits.confirmed_only():
+        if not filters.is_empty() or limits.restricted():
             logs = changelog.list_changes(conn, order_ids=[int(o["id"]) for o in order_rows if o.get("id") is not None])
         else:
             logs = changelog.list_changes(conn)
@@ -333,13 +333,13 @@ def narrow(oid: int, by_customer: bool = False, user: WebUser = Depends(current_
 
 
 def _file_row(conn, fid: int) -> dict:
-    from bll.store.customer_overview import HIDDEN_FILE_SAID, hidden_file_ids
+    from bll.store.customer_overview import hidden_file_ids, hidden_file_said
 
     row = conn.execute("SELECT * FROM files WHERE id = ?", (int(fid),)).fetchone()
     if row is None:
         raise not_found("要找的文件不存在，可能已经被删掉了。")
     if int(fid) in hidden_file_ids(conn, [int(fid)]):
-        raise not_found(HIDDEN_FILE_SAID + "。")
+        raise not_found(hidden_file_said() + "。")
     return dict(row)
 
 

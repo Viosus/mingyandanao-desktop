@@ -67,7 +67,8 @@ def identity_from(gls1: str, auth_cfg: dict, company: str) -> Identity | None:
     if str(claims.get("server_id") or "").strip() != company:
         return None
     return Identity(username=claims["username"], membership=claims["membership"] or "basic", via="cloud",
-                    server_id=company, caps=claims.get("caps"), limits=claims.get("limits") or ())
+                    server_id=company, caps=claims.get("caps"), limits=claims.get("limits") or (),
+                    scope=claims.get("people"))
 
 
 def _detail(resp) -> str:

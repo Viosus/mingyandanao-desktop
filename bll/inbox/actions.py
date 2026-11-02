@@ -225,6 +225,20 @@ def fill_many(oid, shown, picks: dict, *, labels: dict | None = None, connect: C
 # 用户拍板：「是否无关紧要用户也需要判断」——一项没收到要不要紧由人当场判。只这一单：存进这一单那一格（waive）；
 # 以后都不算缺：交一条待确认的收件规则（按公司下发的开关打开时才有这一档），这一单也先标上。判法全在 bll/inbox/policy.py。
 
+def rules_visible() -> bool:
+    """这个人看得见 AI 规则（2026-11-01 权限管理，`bll/auth/limits.can_view_rules`）：看不见的人收件箱里不写收件规则
+    （「以后都不算缺」那一档不摆、一句话写规则不收）——收件规则就是 AI 规则。判不出就当看得见（同 limits 那边）。"""
+    try:
+        from bll.auth import limits
+
+        return limits.can_view_rules()
+    except Exception:  # noqa: BLE001
+        return True
+
+
+RULES_HIDDEN_SAID = "这个账号看不到 AI 规则。"
+
+
 def rules_on() -> bool:
     """按公司下发的收件规则开关（2026-10-04 拍板第 4 条，`policy.switch_on`：只读本机那份本厂资料，不去服务器取）。
     判不出就当关着。"""
@@ -279,7 +293,7 @@ def excuse_context(shown, oid, key: str, others=(), *, who: str = "", at: str = 
         return "\n".join(s for s in (plain.explain(rule, plex=lex), page.body) if s), policy.check_page(page, lex=lex)
 
     return dict(label=row.spec.label, key=key,
-                allow_rule=rules_on() and bool(acts), customer=res.customer_label,
+                allow_rule=rules_on() and rules_visible() and bool(acts), customer=res.customer_label,
                 classes=classes, actions=acts,
                 preview=preview, compose=compose)
 
@@ -293,6 +307,8 @@ def propose(oid, shown, key: str, opts: dict, *, who: str, label: str | None = N
     - 表没建：转述那一句，这一单的不算缺照样记下；
     - 规则交进去了、后面标这一单那一步出错：照实说规则交了、这一单没标成（2026-10-04 复核：原先一律说「没交」）；
     - 这一单那一格标上之后照重算的结论说（`waive_missed`），不照「写进去了」说。"""
+    if not rules_visible():
+        return Outcome(RULES_HIDDEN_SAID)
     from bll.inbox import answers, policy
     from bll.knowledge.model import STATUS_ZH
     from bll.rules import store                       # 2026-10-09 起收件规则在规则中心
@@ -397,6 +413,8 @@ def say_commit(oid, shown, draft, *, who: str, connect: Callable | None = None) 
         out = write(oid, shown, draft.item, "waive", draft.reason, connect=connect)
         out.extra["once"] = True
         return out
+    if not rules_visible():
+        return Outcome(RULES_HIDDEN_SAID)       # 写的是收件规则 / 检查项（AI 规则），看不到 AI 规则的人不给（2026-11-01）
     try:
         conn = (connect or _connect)()
     except OSError as exc:

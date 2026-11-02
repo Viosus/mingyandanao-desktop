@@ -251,7 +251,7 @@ def find_visible_order(conn: sqlite3.Connection, text: str) -> dict | None:
     hit = find_order(conn, text)
     from bll.auth import limits
 
-    if hit is not None and not limits.order_visible(hit.get("status")):
+    if hit is not None and not limits.can_see(conn, hit):
         return None
     return hit
 
@@ -261,8 +261,8 @@ def missing_order_said(conn: sqlite3.Connection, text: str, tail: str = "") -> s
     text = (text or "").strip()
     from bll.auth import limits
 
-    if limits.confirmed_only() and find_order(conn, text) is not None:
-        return f"订单号「{text}」那一单{limits.HIDDEN_TAIL}{tail}"
+    if limits.restricted() and find_order(conn, text) is not None:
+        return f"订单号「{text}」那一单{limits.hidden_tail()}{tail}"
     return f"没有找到订单号「{text}」{tail}"
 
 
@@ -428,8 +428,9 @@ def orders_for_selector(conn: sqlite3.Connection, names: list[str]) -> list[dict
     # 只看标过「信息收集完全」的文件夹的账号（2026-10-20，bll/auth/limits.py）：别的状态的单一律不列
     from bll.auth import limits
 
-    if limits.confirmed_only():
-        conds.append(limits.visible_sql("status"))
+    cond = limits.orders_where()
+    if cond:
+        conds.append(cond)
     where = f" WHERE {' AND '.join(conds)}" if conds else ""
     rows = conn.execute(
         "SELECT id, order_no, customer, project_name, status, order_date, delivery_date"

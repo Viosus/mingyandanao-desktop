@@ -86,6 +86,9 @@ def _industry(tab: str) -> bool:
 def _check_tab(tab: str) -> None:
     if tab not in ("skills", "pages", "industry"):
         raise bad_request("认不得这一页。")
+    from web.server.routers.knowledge import require_tab
+
+    require_tab(tab)          # 看不到公司知识库 / AI 规则的人（2026-11-01 权限管理）
 
 
 def _pages_by_id(tab: str) -> dict:

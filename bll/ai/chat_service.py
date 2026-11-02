@@ -1686,6 +1686,13 @@ def _deny_reason(spec, state: TurnState) -> str:
 
         if not admin_allowed():
             return f"只有管理员能用 {spec.name}，这个账号不是管理员，没有做。"
+    # 看不到公司知识库 / AI 规则（2026-11-01 权限管理，`bll/ai/tools.TOOL_VIEW`）：回给模型，要它照实告诉用户
+    from bll.ai.tools import TOOL_VIEW, view_allowed
+
+    if not view_allowed(spec.name):
+        from bll.auth import limits
+
+        return f"{limits.VIEW_HIDDEN_SAID.get(TOOL_VIEW[spec.name], '')}，{spec.name} 不能用，没有做。"
     return ""
 
 

@@ -34,6 +34,15 @@ def health(request: Request) -> dict:
     return {"ok": True, "version": VERSION, "company": request.app.state.brain.company}
 
 
+def _tab_ok(key: str) -> bool:
+    from bll.auth import limits
+
+    try:
+        return limits.tab_visible(key)
+    except Exception:  # noqa: BLE001 - 判不出来就照旧摆（同电脑版：判不出不另加限制）
+        return True
+
+
 @router.get("/shell")
 def shell(request: Request, user: WebUser = Depends(current_user)) -> dict:
     from activity.nav_map import FOLDED_OWNER, KNOWLEDGE_SEGMENTS, NAV_BOTTOM, NAV_LINKS, NAV_SECTIONS
@@ -64,8 +73,9 @@ def shell(request: Request, user: WebUser = Depends(current_user)) -> dict:
         "bottom": _items(NAV_BOTTOM),
         "links": links,
         "pages": dict(PAGE_TITLES),
-        # 知识库的四段（电脑版 activity/nav_map.KNOWLEDGE_SEGMENTS 同一份）
-        "knowledge_segments": [{"key": k, "label": zh} for k, zh in KNOWLEDGE_SEGMENTS],
+        # 知识库的几段（电脑版 activity/nav_map.KNOWLEDGE_SEGMENTS 同一份）；看不到公司知识库 / AI 规则的人那几段不摆
+        # （2026-11-01 权限管理，`bll/auth/limits.tab_visible`，电脑版知识库页同一份判据）
+        "knowledge_segments": [{"key": k, "label": zh} for k, zh in KNOWLEDGE_SEGMENTS if _tab_ok(k)],
         # 首页「你还可以」那几张卡（电脑版 activity/home_actions.registry）：照这个人存下的两张单子排（2026-11-01，
         # `routers/home.py`），没存过照本厂 ui.yaml；网页版做得了哪几张由前端认（目标页做好了、那件事网页上也做得了才摆）
         "quick_actions": cards_of_user(),

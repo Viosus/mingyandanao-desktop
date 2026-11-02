@@ -3,7 +3,8 @@
 
 - 没权限的按钮灰着、不写原因（铁律 12）；有了就亮；
 - 记录库、归一词典列出状态，「确认选中」把待确认的提议转正；
-- 设置页：人人看得到自己有哪几项；「维护权限」那一块只给用公司账号登录的 admin；列出、勾选、只发改过的人。
+- 设置页：人人看得到自己有哪几项（分配权限那一块 2026-11-01 挪去侧栏「权限管理」，测在
+  `tests/test_access_page_offscreen.py`）。
 零联网：账号服务那两次请求打桩。库是临时 SQLite。
 """
 
@@ -110,61 +111,16 @@ def _rows_of(page) -> dict:
     return out
 
 
-def test_everyone_sees_their_own_caps_and_only_cloud_admins_see_the_box(as_user):
+def test_everyone_sees_their_own_caps_and_settings_no_longer_assigns(as_user):
     from activity.settings_activity import SettingsActivity
 
     as_user(_who("kb.edit"))
     page = SettingsActivity()
     page._refresh_account()                  # noqa: SLF001
     assert _rows_of(page).get("维护权限") == "维护知识库"
-    assert page._caps_box.isHidden()          # noqa: SLF001
     as_user(_who())
     page._refresh_account()                  # noqa: SLF001
     assert _rows_of(page).get("维护权限") == "只能提议"
     as_user(_who(membership="admin"))
     page._refresh_account()                  # noqa: SLF001
-    assert not page._caps_box.isHidden()      # noqa: SLF001
-    as_user(Identity("本机", "admin", "standalone"))
-    page._refresh_account()                  # noqa: SLF001
-    assert page._caps_box.isHidden(), "单机没有公司账号服务可分配"   # noqa: SLF001
-
-
-def test_admin_lists_ticks_and_saves_only_the_changed(monkeypatch, as_user):
-    from activity.settings_activity import SettingsActivity
-    from bll.auth import caps_admin
-
-    as_user(_who(membership="admin"))
-    members = [
-        {"username": "boss", "name": "老板", "membership_label": "管理", "caps": caps.CAPS, "fixed": True},
-        {"username": "sales", "name": "销售", "membership_label": "普通", "caps": (), "fixed": False},
-        {"username": "pro1", "name": "主管", "membership_label": "高级", "caps": ("kb.edit",), "fixed": False},
-    ]
-    sent: list = []
-    monkeypatch.setattr(caps_admin, "list_members", lambda **kw: ([dict(m) for m in members], ""))
-    monkeypatch.setattr(caps_admin, "assign", lambda u, c, **kw: (sent.append((u, tuple(c))) or (True, "")))
-    page = SettingsActivity()
-    page._load_caps_members()                # noqa: SLF001
-    t = page._caps_table                     # noqa: SLF001
-    assert t.rowCount() == 3 and "共 3 人" in page._caps_hint.text()   # noqa: SLF001
-    boss_item = t.item(0, page._CAPS_COL0)   # noqa: SLF001
-    assert not (boss_item.flags() & Qt.ItemFlag.ItemIsUserCheckable), "admin 恒全有，不给勾"
-    assert page._save_caps() == "没有改动。"   # noqa: SLF001
-    t.item(1, page._CAPS_COL0 + 2).setCheckState(Qt.CheckState.Checked)   # sales 勾「审核确认」
-    said = page._save_caps()                 # noqa: SLF001
-    assert sent == [("sales", ("kb.review",))], "只发改过的那一个人"
-    assert said.startswith("已保存 1 人")
-
-
-def test_a_failed_save_is_said_per_person(monkeypatch, as_user):
-    from activity.settings_activity import SettingsActivity
-    from bll.auth import caps_admin
-
-    as_user(_who(membership="admin"))
-    members = [{"username": "sales", "name": "销售", "membership_label": "普通", "caps": (), "fixed": False}]
-    monkeypatch.setattr(caps_admin, "list_members", lambda **kw: ([dict(m) for m in members], ""))
-    monkeypatch.setattr(caps_admin, "assign", lambda u, c, **kw: (False, f"{u}：这家公司里没有这个账号"))
-    page = SettingsActivity()
-    page._load_caps_members()                # noqa: SLF001
-    page._caps_table.item(0, page._CAPS_COL0).setCheckState(Qt.CheckState.Checked)   # noqa: SLF001
-    said = page._save_caps()                 # noqa: SLF001
-    assert "已保存 0 人" in said and "sales：这家公司里没有这个账号" in said
+    assert not hasattr(page, "_caps_box"), "分配权限那一块挪去侧栏「权限管理」了（2026-11-01）"

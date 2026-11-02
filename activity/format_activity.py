@@ -663,18 +663,20 @@ class FormatActivity(PageDragFeedback, PageActivity):
             conn = db.connect()
         except OSError as exc:
             return f"打不开数据库：{errtext.said(exc)}"
+        from bll.auth import limits
+
         try:
             row = conn.execute("SELECT id, order_no, customer, project_name, status FROM orders"
                                " WHERE id = ?", (oid,)).fetchone()
+            # 这个账号看不见那一单（只看收集完全 / 文件夹范围，`bll/auth/limits.py`）：范围那一半要查库，趁连接还开着问
+            seen = row is None or limits.can_see(conn, dict(row))
         finally:
             conn.close()
         if row is None:
             return "库里没有这一单。"
         row = dict(row)
-        from bll.auth import limits
-
-        if not limits.order_visible(row.get("status")):   # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）
-            return limits.HIDDEN_SAID + "。"
+        if not seen:
+            return limits.hidden_said() + "。"
         base = PageActivity.order_context(self).get("order_id")
         self._pinned_order = (base, {
             "order_id": oid,
@@ -1545,7 +1547,23 @@ class FormatActivity(PageDragFeedback, PageActivity):
         set_btn_role(self._rules_btn, "ghost")
         self._rules_btn.clicked.connect(self._open_rules)
         bv.addWidget(self._rules_btn)
+        self._sync_rule_entries()           # 看不到 AI 规则的人不摆（2026-11-01）
         return box
+
+    def _sync_rule_entries(self) -> None:
+        """看不到 AI 规则的人（2026-11-01 权限管理，`bll/auth/limits.can_view_rules`）：「转换规则」那颗键不摆。
+        转换照样按规则转（只管看）。进门与换账号时各摆一次。"""
+        from bll.auth import limits
+
+        btn = getattr(self, "_rules_btn", None)
+        if btn is not None:
+            try:
+                btn.setVisible(limits.can_view_rules())
+            except Exception:  # noqa: BLE001 - 判不出来就照旧摆着
+                btn.setVisible(True)
+
+    def on_identity_changed(self) -> None:
+        self._sync_rule_entries()
 
     def _open_rules(self) -> None:
         """「转换规则」：开一扇小窗，只列眼前这一条转换（转成什么 + 第二个框那一条 + 框里有没有 CAD 图纸）会带的规则，

@@ -220,6 +220,10 @@ class Identity:
     #: 这个人在这家公司的限制（令牌里的 `l`，2026-10-20「只能看到被标记已确认的云文件夹」）；
     #: 没有限制 = 空元组。判据只在 `bll/auth/limits.py`，别在别处读它。
     limits: tuple[str, ...] = ()
+    #: 这个人在这家公司的文件夹可见范围（令牌里的 `p`，2026-11-01「每一个人能看到和多少人相关的云文件夹」）：
+    #: 能看「和这些人相关」的订单文件夹（`u:账号` / `n:姓名`，自己在最前）；**None = 全部**。
+    #: 判据只在 `bll/auth/limits.py`，别在别处读它。
+    scope: tuple[str, ...] | None = None
 
     @property
     def authenticated(self) -> bool:
@@ -429,6 +433,7 @@ def current_identity(cfg: dict | None = None) -> Identity:
         server_id=got_sid,
         caps=claims.get("caps"),
         limits=claims.get("limits") or (),
+        scope=claims.get("people"),
     )
 
 
@@ -562,7 +567,7 @@ def save_session(*, username: str, token: str, session_token: str = "",
     )
     return Identity(username=resolved_name, membership=membership, via="cloud",
                     server_id=got_sid or str(server_id or ""), caps=claims.get("caps"),
-                    limits=claims.get("limits") or ())
+                    limits=claims.get("limits") or (), scope=claims.get("people"))
 
 
 def _rejection_detail(resp) -> str:
@@ -677,7 +682,8 @@ def login(username: str, password: str, cfg: dict | None = None) -> Identity:
         },
     )
     return Identity(username=resolved_name, membership=membership, via="cloud",
-                    server_id=got_sid, caps=claims.get("caps"), limits=claims.get("limits") or ())
+                    server_id=got_sid, caps=claims.get("caps"), limits=claims.get("limits") or (),
+                    scope=claims.get("people"))
 
 
 def login_payload(username: str, password: str) -> dict:

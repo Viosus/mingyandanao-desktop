@@ -142,8 +142,8 @@ def find_order_arg(conn: sqlite3.Connection, args: dict, *, tail: str = "") -> t
         return None, f"没有订单 id 为 {oid} 的订单{tail}"
     from bll.auth import limits
 
-    if not limits.order_visible(row["status"]):
-        return None, f"订单 id {oid} 那一单{limits.HIDDEN_TAIL}{tail}"
+    if not limits.can_see(conn, dict(row)):
+        return None, f"订单 id {oid} 那一单{limits.hidden_tail()}{tail}"
     return dict(row), ""
 
 
@@ -269,7 +269,7 @@ def _search_material_lines(conn: sqlite3.Connection, args: dict) -> str:
     from bll.auth import limits
 
     seen = (" AND material_list_id IN (SELECT id FROM material_lists WHERE 1 = 1"
-            + limits.order_id_clause("order_id") + ")") if limits.confirmed_only() else ""
+            + limits.order_id_clause("order_id") + ")") if limits.restricted() else ""
     keyword = str(args.get("keyword") or "").strip()
     limit = min(int(args.get("limit") or 20), 50)
     if not keyword:
@@ -334,10 +334,10 @@ def _run_check(conn: sqlite3.Connection, args: dict) -> str:
     if isinstance(order_id, int):
         from bll.auth import limits
 
-        if not limits.visible_order_ids(conn, [order_id]):     # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）
+        if not limits.visible_order_ids(conn, [order_id]):     # 这个账号看不见那一单（限制 / 文件夹范围）
             hit = conn.execute("SELECT 1 FROM orders WHERE id = ?", (order_id,)).fetchone()
             if hit is not None:
-                return f"订单编号 {order_id} 那一单{limits.HIDDEN_TAIL}，没有核对"
+                return f"订单编号 {order_id} 那一单{limits.hidden_tail()}，没有核对"
     run_id, said = run_check_from_db(
         conn, int(order_id) if isinstance(order_id, int) else None)
     if run_id is None:
@@ -373,10 +373,10 @@ def _library_file(conn: sqlite3.Connection, args: dict) -> tuple[str, str, int |
     row = conn.execute("SELECT id FROM files WHERE id = ?", (fid,)).fetchone()
     if row is None:
         return "", f"库里没有编号为 {fid} 的文件。用 order_files 查这一单实际有哪些。", fid
-    from bll.store.customer_overview import HIDDEN_FILE_SAID, hidden_file_ids
+    from bll.store.customer_overview import hidden_file_ids, hidden_file_said
 
     if fid in hidden_file_ids(conn, [fid]):     # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）
-        return "", f"{HIDDEN_FILE_SAID}，没有打开（编号 {fid}）。", fid
+        return "", f"{hidden_file_said()}，没有打开（编号 {fid}）。", fid
     from bll.store import blobs
 
     path, note = blobs.materialize(conn, {"id": fid})
@@ -2083,6 +2083,30 @@ TOOLS["open_tools"] = ToolSpec(
     _open_tools_marker, True)
 
 
+#: 看不到公司知识库 / AI 规则的人（2026-11-01 权限管理，`bll/auth/limits.py` 的 kb.hidden / rules.hidden）这几个工具
+#: 不给模型看、调了也拦（`view_allowed`）。「只管看」（用户拍板）：转格式照样按规则转、回答照样用公司知识（每一轮自动带的
+#: 那一段不在这里），只是不替他列 / 读 / 改这些页。新加一个列 / 读 / 改知识页或规则的工具，同一笔加进这张表
+TOOL_VIEW: dict[str, str] = {
+    **{n: "kb.hidden" for n in ("kb_page_search", "kb_page_get", "search_reference", "kb_page_propose",
+                                "kb_page_update", "kb_page_hide", "kb_page_delete", "kb_page_confirm")},
+    **{n: "rules.hidden" for n in ("skill_propose", "skill_check", "skill_list", "skill_get", "skill_confirm",
+                                   "skill_reject", "skill_close", "skill_reopen", "skill_update", "skill_delete",
+                                   "inbox_rule_draft", "inbox_rule_save", "normalize_list", "normalize_add",
+                                   "normalize_delete", "normalize_confirm", "contract_diff", "rule_trial",
+                                   "rule_sample_list", "rule_sample_add", "rule_sample_delete")},
+}
+
+
+def view_allowed(name: str) -> bool:
+    """这个工具这个人能不能用（看不到公司知识库 / AI 规则的人，`TOOL_VIEW` 里那几个不能）。"""
+    lim = TOOL_VIEW.get(name)
+    if not lim:
+        return True
+    from bll.auth import limits
+
+    return not limits.has(lim)
+
+
 def tool_schemas(session_mode: str = "normal", groups=None) -> list[dict]:
     """OpenAI tools 数组（给 chat 的 tools 参数）。
 
@@ -2111,6 +2135,8 @@ def tool_schemas(session_mode: str = "normal", groups=None) -> list[dict]:
         if t.requires_cap and not caps.has(t.requires_cap):
             continue
         if t.requires_admin and not admin_allowed():
+            continue
+        if not view_allowed(t.name):
             continue
         out.append({"type": "function", "function": {
             "name": t.name, "description": t.description, "parameters": t.parameters}})
