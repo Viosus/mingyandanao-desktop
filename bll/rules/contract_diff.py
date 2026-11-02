@@ -15,7 +15,11 @@
   扫描件把字母 O 认成数字 0 的那种，就是成对摆出来的样子；
 - 加工要求逐行比：比的时候去掉空白、编号（1、2、）、句末标点，分号逗号顿号一律当一种，所以
   「信义原片;精磨四边。」与「信义原片，精磨四边。」算一样；本厂资料那一段（公司名称、开户行、账号、行号）是模板印好的，不比；
-- 钱与面积按 `knowledge.yaml` 的 `rule_learn` 容差比（代码层同缺省），差几分钱的四舍五入不算不一样。
+- 钱与面积按 `knowledge.yaml` 的 `rule_learn` 容差比（代码层同缺省），差几分钱的四舍五入不算不一样；
+- 附加计费行（粘附框按米、打孔按个……）按「共计」前面那一截名目对，比数量、单价、金额，只在一边有的各摆出来；
+- 订货时间：本厂资料配了「填开单当天」、转出来那份正是今天的，单列成「程序照本厂资料填的」、不算差异
+  （2026-11-02 真模型跑「优化转换规则」组10 撞到的两处：试转多出几行没价的副框、合计因此空着，对照只说合计空着，
+  模型猜成「定金空着所以合计空着」；订货时间照差异报，模型劝人去改本厂资料）。
 
 **只摆事实不下结论**：哪一处该写成规则、哪一处是员工自己知道的、哪一处归程序管，交给模型判（`PROGRAM_FACTS` 一并交回）。
 
@@ -83,6 +87,8 @@ class ContractDoc:
     ok: bool = False
     #: 文件里有公式格没存算好的值（程序写出来的对账单）：那几格读出来是空的，比的时候一边空着不算不一样
     formula_gaps: bool = False
+    #: 附加计费行（「粘附框共计36.313米」「副框共计8米」这类）：[{name, qty, unit, unit_price, amount}]
+    extras: list = field(default_factory=list)
 
 
 def _fold(text) -> str:
@@ -208,6 +214,13 @@ def read_contract(path: str | Path, name: str = "") -> ContractDoc:
     products = [p.product for p in doc.pieces] or [r.product_config for r in contract.price_rows]
     doc.products = list(dict.fromkeys(x for x in products if str(x or "").strip()))
     _fill_from_cells(doc)
+    for key in ("order_date", "delivery_date"):
+        if _blank_date(doc.head.get(key)):
+            doc.head[key] = ""
+    doc.extras = [{"name": str(e.name or "").strip(), "qty": e.qty, "unit": str(e.unit or ""),
+                   "unit_price": e.unit_price, "amount": e.amount} for e in contract.extra_rows if str(e.name or "").strip()]
+    seen = {_extra_key(e["name"]) for e in doc.extras}
+    doc.extras += [e for e in _extras_from_cells(_grid_of(doc.path)) if _extra_key(e["name"]) not in seen]
     if _formula_gaps(doc.path):
         doc.formula_gaps = True
         doc.notes.append(f"「{doc.name}」里有公式格没存算好的值，面积、金额、合计这几格一边空着的没比。")
@@ -296,6 +309,48 @@ def _right_number(row: list[str], c: int):
         if _fold(cell):
             return _money(cell)
     return None
+
+
+#: 附加计费行一格的写法：「粘附框共计36.313米」「成品打孔共计36个」（`xls_contract` 认的是单价列写着「45元/米」的那种；
+#: 单价、金额都空着的认不出——程序转出来的合同上多出一行没价的附加计费时正是这样，2026-11-02 真模型跑组10 撞到）
+_EXTRA_RE = re.compile(r"^(?P<name>.+?)共计\s*(?P<qty>[\d,]+(?:\.\d+)?)\s*(?P<unit>米|个|㎡|平方米|片|套|块|根|处)?")
+_EXTRA_PRICE_RE = re.compile(r"([\d,]+(?:\.\d+)?)\s*元\s*/\s*(米|个|㎡|平方米|片|套|块|根|处)")
+
+
+def _extras_from_cells(grid: list[list[str]]) -> list[dict]:
+    """合同那一张表上的附加计费行（一行开头那一格是「××共计N米」）。读到「合计」「付款方式」那一行为止。"""
+    out: list[dict] = []
+    for row in grid or []:
+        cells = [str(x).strip() for x in row if str(x).strip()]
+        if not cells:
+            continue
+        first = _fold(cells[0])
+        if first.startswith(("合计", "付款方式", "备注")):
+            break
+        got = _EXTRA_RE.match(first)
+        if not got or first.startswith(("产品名称", "小计")):
+            continue
+        price = amount = None
+        for cell in cells[1:]:
+            hit = _EXTRA_PRICE_RE.search(_fold(cell))
+            if hit:
+                price = _money(hit.group(1))
+            elif re.fullmatch(r"[¥￥]?[\d,]+(?:\.\d+)?", _fold(cell)):
+                amount = _money(cell)
+        out.append({"name": cells[0], "qty": _money(got.group("qty")), "unit": got.group("unit") or "",
+                    "unit_price": price, "amount": amount})
+    return out
+
+
+def _blank_date(value) -> bool:
+    """模板上没填的日期那一格：「年    月    日 （自收到定金之日起）…」——年月日前面一个数都没有。
+    原样当值比，对照里就成了「交货时间：人工 2026-11-15，试转 年 月 日 （自收到定金之日起）…」（2026-11-02 真模型跑组10）。"""
+    return bool(re.match(r"^\s*年\s*月\s*日", str(value or "")))
+
+
+def _extra_key(name: str) -> str:
+    """附加计费行按名目对（「共计」前面那一截：粘附框、成品打孔）。"""
+    return _fold(re.split(r"共计", str(name or ""), maxsplit=1)[0])
 
 
 #: 抬头那几格的几种叫法（加工承揽合同写「需方」，订单、对账单、订货明细写「客户名称」…）。只补原来没读出的
@@ -587,6 +642,62 @@ def _requirements_diff(human: ContractDoc, machine: ContractDoc, names: tuple[st
     return out
 
 
+def _extras_diff(human: ContractDoc, machine: ContractDoc, names: tuple[str, str], money_tol: float,
+                 cap: int) -> dict | str:
+    """附加计费行（粘附框按米、打孔按个……）两边比：按名目对，对上的比数量、单价、金额；只在一边有的各摆出来。
+    原先不比这几行——试转那份多出几行没价的附加计费、合计因此空着，对照只说「合计金额空着」，模型就猜错了原因（2026-11-02）。"""
+    a_name, b_name = names
+    left = list(machine.extras)
+    differs, only_h = [], []
+    for e in human.extras:
+        k = next((i for i, m in enumerate(left) if _extra_key(m["name"]) == _extra_key(e["name"])), None)
+        if k is None:
+            only_h.append(e["name"])
+            continue
+        m = left.pop(k)
+        bits = [f"{label}：{a_name} {_shown(e[key])}，{b_name} {_shown(m[key])}"
+                for label, key, tol in (("数量", "qty", 0.001), ("单价", "unit_price", money_tol),
+                                        ("金额", "amount", money_tol))
+                if _num_differs(e[key], m[key], tol)]
+        if bits:
+            differs.append({"名目": _extra_key(e["name"]) or e["name"], "不一样的": bits})
+    only_m = [m["name"] + ("" if m.get("amount") is not None or m.get("unit_price") is not None else "（没有单价也没有金额）")
+              for m in left]
+    out: dict = {}
+    if differs:
+        out["名目对上了、数不一样"] = _capped(differs, cap)
+    if only_h:
+        out[f"只在{a_name}那份"] = _capped(only_h, cap)
+    if only_m:
+        out[f"只在{b_name}那份"] = _capped(only_m, cap)
+    return out or "没有"
+
+
+def _program_dated(machine: ContractDoc) -> bool:
+    """转出来那一份的订货时间是不是程序照本厂资料填的「开单当天」（`contract_wording.order_date_today`）：
+    配了这一项、而且那一份的订货时间正是今天或那份文件写成的那一天（北京时间）。这时它和员工那份不一样，只是两份开在不同的日子，不是规则的事——
+    原先照差异报，模型据此劝人「找管理员改本厂资料」（2026-11-02 真模型跑组10）。"""
+    try:
+        from datetime import datetime
+
+        from bll import clock, dates
+        from bll.formats.ai_form import _wording  # noqa: PLC2701 - 本厂话术的读法只此一份
+
+        if _wording().get("order_date_today") is not True:
+            return False
+        day = dates.parse(machine.head.get("order_date", ""))
+        if day is None:
+            return False
+        made = {dates.parse(clock.today_str())}
+        try:                                   # 早先转出来的那一份：开单当天就是它写成那一天
+            made.add(datetime.fromtimestamp(Path(machine.path).stat().st_mtime, clock.FACTORY_TZ).date())
+        except (OSError, TypeError, ValueError):
+            pass
+        return day in made
+    except Exception:  # noqa: BLE001 - 判不出就照常当差异报
+        return False
+
+
 #: 缺省的两边叫法（`diff` 的 `names`）。回归时「草稿前」「草稿后」两次对照都用它，两次的差异行才比得上
 NAMES = ("人工", "明言大脑")
 
@@ -606,14 +717,21 @@ def diff(human: ContractDoc, machine: ContractDoc, cfg: dict | None = None, *,
     if not human.ok or not machine.ok:
         out["说明"] = notes or ["有一份没读出来，没法比。"]
         return out
-    head = []
+    head, by_program = [], []
     for key, zh in HEAD_FIELDS:
         x, y = human.head.get(key, ""), machine.head.get(key, "")
         if key.endswith("_date") and _same_day(x, y):
             continue
         if _fold(x) != _fold(y):
-            head.append({"格": zh, a_name: x or "（空着）", b_name: y or "（空着）"})
+            row = {"格": zh, a_name: x or "（空着）", b_name: y or "（空着）"}
+            if key == "order_date" and _program_dated(machine):
+                row["为什么"] = f"本厂资料配了「填开单当天」，{b_name}那份是今天转的；两份开在不同的日子，不是规则的事"
+                by_program.append(row)
+            else:
+                head.append(row)
     out["抬头不一样的"] = head or "没有"
+    if by_program:
+        out["程序照本厂资料填的（不算差异）"] = by_program
     products = []
     for k in range(max(len(human.products), len(machine.products))):
         x = human.products[k] if k < len(human.products) else ""
@@ -623,6 +741,7 @@ def diff(human: ContractDoc, machine: ContractDoc, cfg: dict | None = None, *,
     out["产品名称不一样的"] = products or "没有"
     out["逐片"] = _pieces(human, machine, conf, names, cap)
     out["加工要求"] = _requirements_diff(human, machine, names, cap)
+    out["附加计费不一样的"] = _extras_diff(human, machine, names, money_tol, cap)
     totals = []
     gaps = human.formula_gaps or machine.formula_gaps
     for label in ("合计数量", "合计面积", "合计金额", "预付定金", "应结算货款"):
@@ -690,6 +809,15 @@ def difference_lines(result: dict, names: tuple[str, str] = NAMES) -> list[str]:
             lines.append(f"加工要求先后不同：{line}")
         if req.get("编号"):
             lines.append(f"加工要求编号：{req.get('编号')}")
+    extras = result.get("附加计费不一样的") or {}
+    if isinstance(extras, dict):
+        for row in items_of(extras.get("名目对上了、数不一样")):
+            for bit in row.get("不一样的") or []:
+                lines.append(f"附加计费「{row.get('名目')}」的{bit}")
+        for name in items_of(extras.get(f"只在{a_name}那份")):
+            lines.append(f"附加计费只在{a_name}那份：{name}")
+        for name in items_of(extras.get(f"只在{b_name}那份")):
+            lines.append(f"附加计费只在{b_name}那份：{name}")
     for row in items_of(result.get("合计与付款不一样的")):
         lines.append(f"{row.get('格')}：{a_name} {row.get(a_name)}，{b_name} {row.get(b_name)}")
     return lines

@@ -113,7 +113,7 @@ def test_the_group_guide_teaches_the_four_kinds_and_placeholders() -> None:
     _head, guides = cs.split_tool_guides(text)
     guide = guides["rule_learn"]
     for bit in ("contract_diff", "rule_trial", "rule_sample_add", "〈原片品牌〉", "原件里没有、员工自己知道的",
-                "程序或本厂资料管的", "要人拍板的"):
+                "程序或本厂资料管的", "要人拍板的", "标题里带「加工要求」"):
         assert bit in guide, bit
 
 
@@ -241,3 +241,24 @@ def test_skill_check_points_out_words_copied_from_the_files_in_this_chat(conn, t
     plain = json.loads(tools.TOOLS["skill_check"].handler(
         conn, {"title": "原片写法", "body": "原片只写品牌", "feature": "format", "layout": "contract"}, _ctx(fid)))
     assert "带着样本原话的" not in plain
+
+
+def test_a_trial_says_when_a_draft_title_keeps_it_away_from_the_wording_step() -> None:
+    """规则标题决定转换时交给哪一步：管加工要求那几行的草稿，标题里没有「加工要求」就只在填表那一步带，
+    整理写法那一步看不到它，试转多少次那一处都不会变（2026-11-02 真模型跑组10，同一处试了四次）。"""
+    from bll.knowledge.model import Page
+    from bll.rules.drafts import Edit
+
+    def edit(title: str, body: str, action: str = "add") -> Edit:
+        return Edit(action=action, page=Page(slug="d", title=title, body=body, kind="rule", feature="format"),
+                    label=f"新加『{title}』")
+
+    wrong = edit("中空那一行胶深写「结构胶深〈N〉mm」", "加工要求里「中空：」那一行，胶深写成「结构胶深〈N〉mm」。")
+    right = edit("加工要求：中空那一行胶深写法", "加工要求里「中空：」那一行，胶深写成「结构胶深〈N〉mm」。")
+    config = edit("玻璃配置：中空层写法", "产品名称里中空层写「12Ar」。")
+    other = edit("需方怎么认", "需方认开票资料上那一家。")
+    said = rule_learn_tools._routing_notes("contract", [wrong, right, config, other])     # noqa: SLF001
+    assert len(said) == 1 and "「中空那一行胶深写「结构胶深〈N〉mm」」" in said[0], said
+    assert "那一步看不到这一条" in said[0]
+    assert rule_learn_tools._routing_notes("detail", [wrong]) == [], "订货明细没有加工要求那一栏，不分这两步"  # noqa: SLF001
+    assert rule_learn_tools._routing_notes("contract", [edit("x", "加工要求", action="close")]) == []  # noqa: SLF001

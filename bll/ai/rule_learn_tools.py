@@ -359,6 +359,7 @@ def _trial_report(layout: str, edits, made, human, leaks: dict, regress_said: st
     from bll.rules import contract_diff, trial
 
     lines = [f"草稿：{'；'.join(e.label for e in edits)}。"] if edits else []
+    lines += _routing_notes(layout, edits)
     if not made.ok:
         lines.insert(0, f"没转出来：{made.note}")
     else:
@@ -381,6 +382,28 @@ def _trial_report(layout: str, edits, made, human, leaks: dict, regress_said: st
     return "\n".join(lines)
 
 
+def _routing_notes(layout: str, edits) -> list[str]:
+    """草稿规则的标题决定转换时交给哪一步（`wording_pass.split_rules`：标题带「配置」的给整理产品名称那一步、带「加工要求」的给
+    整理加工要求那一步，别的只在填表那一次带）。管加工要求、产品名称写法的草稿标题里两样都没有，那一处试转多少次都不会变——
+    2026-11-02 真模型跑组10：标题叫「…中空那一行胶深写…」，换了四种写法试转四次，「胶深18mm」一次都没变。"""
+    from bll.formats import ai_form, wording_pass
+
+    if not ai_form._has_requirements_block(layout):           # noqa: SLF001 - 有加工要求那一栏的单据才分这两步
+        return []
+    out = []
+    for e in edits or ():
+        page = getattr(e, "page", None)
+        if page is None or getattr(e, "action", "") == "close":
+            continue
+        if wording_pass.is_config_rule(page) or wording_pass.is_requirements_rule(page):
+            continue
+        body = str(getattr(page, "body", "") or "")
+        if any(w in body for w in ("加工要求", "产品名称", "玻璃配置")):
+            out.append(f"草稿「{page.title}」标题里没有「加工要求」也没有「配置」：转换时只在填表那一步带，"
+                       "加工要求那几行与产品名称由后面整理写法的那一步定稿，那一步看不到这一条。")
+    return out
+
+
 def _compare_lines(result: dict, contract_diff) -> list[str]:
     if "抬头不一样的" not in result:
         return ["和员工那份没比成：" + "；".join(result.get("说明") or ["有一份没读出来。"])]
@@ -390,7 +413,10 @@ def _compare_lines(result: dict, contract_diff) -> list[str]:
     head = (f"和员工那份比：差 {len(diffs)} 处（逐片对上 {pieces.get('对得上的片数', 0)} 片，"
             f"加工要求一样的 {req.get('一样的行数', 0) if isinstance(req, dict) else 0} 行）"
             + ("。" if not diffs else "："))
-    return [head] + [f"- {x}" for x in diffs] + [f"（{x}）" for x in result.get("说明") or []]
+    by_program = [f"{row.get('格')}：人工「{row.get('人工')}」，试转「{row.get('试转')}」——{row.get('为什么')}"
+                  for row in result.get("程序照本厂资料填的（不算差异）") or []]
+    return ([head] + [f"- {x}" for x in diffs] + [f"（{x}）" for x in by_program]
+            + [f"（{x}）" for x in result.get("说明") or []])
 
 
 def _regress_lines(row: dict) -> list[str]:

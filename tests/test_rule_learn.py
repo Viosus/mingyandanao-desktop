@@ -310,3 +310,98 @@ def test_samples_live_in_the_knowledge_table_but_never_reach_a_prompt(conn, tmp_
     assert said.startswith("已删除 1 份样本") and "#4242" in said, said
     assert conn.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 3, "原件与员工那份文件不动"
     assert samples.list_samples(conn)[0] == []
+
+
+# ---------------------------------------------------------------- 附加计费行、空着的日期、程序填的订货时间（2026-11-02 真模型跑组10）
+
+def _contract(tmp_path, monkeypatch, name: str, extras: list, **more) -> Path:
+    """假模型现出一份加工承揽合同（附加计费行照 `extras` 摆）。"""
+    from bll.formats import ai_form
+
+    src = tmp_path / "下单资料.txt"
+    src.write_text(SOURCE + "粘附框45元/米，共36.313米\n", encoding="utf-8")
+    reply = {"customer": "某某门窗", "requirements": "钢化：白色釉料；", "items": _items(), "extras": extras, **more}
+    with monkeypatch.context() as m:
+        m.setattr(ai_form, "_ask", lambda prompt, **_kw: (dict(reply), ""))
+        made = trial.convert([src], "contract")
+    assert made.ok, made.note
+    target = tmp_path / name
+    shutil.copy(made.path, target)
+    return target
+
+
+def test_extra_charge_rows_are_compared_even_without_a_price(tmp_path, monkeypatch) -> None:
+    """试转多出几行没价的「副框共计8米」，合计因此空着：原先对照只说「合计金额空着」，模型猜成定金的事。"""
+    frame = {"name": "粘附框", "qty": 36.313, "unit": "米", "unit_price": 45}
+    human = _contract(tmp_path, monkeypatch, "人工.xlsx", [frame], delivery_date="2026-11-15")
+    made = _contract(tmp_path, monkeypatch, "转出.xlsx", [dict(frame, qty=30), {"name": "副框", "qty": 8, "unit": "米"}])
+    doc = contract_diff.read_contract(made)
+    assert [e["name"] for e in doc.extras] == ["粘附框共计30米", "副框共计8米"], doc.extras
+    assert doc.head["delivery_date"] == "", "模板上没填的「年 月 日 （自收到定金之日起）…」是空着，不是一个值"
+    result = contract_diff.diff_files(human, made)
+    lines = contract_diff.difference_lines(result)
+    assert "附加计费「粘附框」的数量：人工 36.313，明言大脑 30" in lines, lines
+    assert "附加计费只在明言大脑那份：副框共计8米（没有单价也没有金额）" in lines, lines
+    assert "抬头「交货时间」：人工「2026-11-15」，明言大脑「（空着）」" in lines, lines
+    same = contract_diff.diff_files(human, human)
+    assert same["附加计费不一样的"] == "没有"
+
+
+def _dated(tmp_path, day: str, *, made_on: str | None = None):
+    import os
+    from datetime import datetime
+
+    from bll import clock
+
+    path = tmp_path / f"转出_{day}.xlsx"
+    path.write_bytes(b"")
+    if made_on:
+        stamp = datetime.strptime(made_on, "%Y-%m-%d").replace(hour=10, tzinfo=clock.FACTORY_TZ).timestamp()
+        os.utime(path, (stamp, stamp))
+    human = contract_diff.ContractDoc(path=str(tmp_path / "人工.xlsx"), name="人工.xlsx", ok=True,
+                                      head={"order_date": "2026 年 10月 31日"})
+    machine = contract_diff.ContractDoc(path=str(path), name=path.name, ok=True, head={"order_date": day})
+    return human, machine
+
+
+@pytest.mark.parametrize("day,made_on,program", [
+    ("2026 年 11月 02日", None, True),              # 今天转的
+    ("2026-10-27", "2026-10-27", True),              # 早先转出来的那一份：开单当天就是它写成那一天
+    ("2026-10-29", "2026-10-27", False),             # 两天都不是：照差异报
+])
+def test_the_order_date_the_program_fills_is_not_a_difference(tmp_path, monkeypatch, day, made_on, program) -> None:
+    """本厂资料配了「填开单当天」：转出来那份的订货时间是程序填的，和员工那份不一样只是开在不同的日子。
+    原先照差异报，模型劝人「找管理员改本厂资料」。"""
+    from datetime import datetime
+
+    from bll import clock
+    from bll.ai import rule_learn_tools
+    from bll.formats import ai_form
+
+    monkeypatch.setattr(clock, "now", lambda: datetime(2026, 11, 2, 9, 0, tzinfo=clock.FACTORY_TZ))
+    monkeypatch.setattr(ai_form, "_wording", lambda: {**ai_form._WORDING_DEFAULTS, "order_date_today": True})
+    human, machine = _dated(tmp_path, day, made_on=made_on)
+    result = contract_diff.diff(human, machine, names=("人工", "试转"))
+    if program:
+        assert result["抬头不一样的"] == "没有", result
+        assert [r["格"] for r in result["程序照本厂资料填的（不算差异）"]] == ["订货时间"]
+        assert contract_diff.difference_lines(result, names=("人工", "试转")) == []
+        said = rule_learn_tools._compare_lines(result, contract_diff)            # noqa: SLF001
+        assert said[0].startswith("和员工那份比：差 0 处"), said
+        assert any("订货时间" in x and "本厂资料配了「填开单当天」" in x for x in said), said
+    else:
+        assert [r["格"] for r in result["抬头不一样的"]] == ["订货时间"], result
+        assert "程序照本厂资料填的（不算差异）" not in result
+
+
+def test_the_order_date_is_a_difference_when_the_factory_does_not_fill_the_issue_day(tmp_path, monkeypatch) -> None:
+    from datetime import datetime
+
+    from bll import clock
+    from bll.formats import ai_form
+
+    monkeypatch.setattr(clock, "now", lambda: datetime(2026, 11, 2, 9, 0, tzinfo=clock.FACTORY_TZ))
+    monkeypatch.setattr(ai_form, "_wording", lambda: dict(ai_form._WORDING_DEFAULTS))     # 代码缺省：不开
+    human, machine = _dated(tmp_path, "2026 年 11月 02日")
+    result = contract_diff.diff(human, machine)
+    assert [r["格"] for r in result["抬头不一样的"]] == ["订货时间"]
