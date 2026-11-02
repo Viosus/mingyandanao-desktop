@@ -172,6 +172,17 @@ def main() -> int:
     except Exception:                                 # noqa: BLE001
         failures.append(("新手引导的气泡", traceback.format_exc()))
 
+    # ---- 收尾：照真程序退出那一步等后台任务全停（main._run_event_loop 同一串）。2026-11-02 发 1.10.0 时没改的脚本跑了七次、撞上一次：
+    # 最后几步进客户页、会话记录页起的明言大脑任务还没回来，脚本就返回了，进程退出时 Qt 回收还在跑的 QThread → 0xC0000409。
+    # 真程序关窗与事件循环停了之后都等这几样，这一关原先不等，撞没撞上看机器忙不忙 ----
+    from activity import brain_tasks, upload_tasks
+    from activity.main_window import stop_child_threads
+
+    brain_tasks.wait_all(None)
+    upload_tasks.wait_all(None)
+    for widget in list(app.topLevelWidgets()):
+        stop_child_threads(widget)
+
     print(f"\n点了 {checked} 处（每张表的右键 + {n_grids} 张卡片网格的右键 + {len(targets)} 个弹出菜单"
           f" + 标题栏窗口键 {n_caption} 下 + 分屏 {n_split} 步 + 新手引导 {n_tour} 步）。")
     if failures:
