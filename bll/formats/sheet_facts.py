@@ -1162,15 +1162,50 @@ def has_gap_layer(config: str) -> bool:
 _CN_COUNT = {2: "两", 3: "三", 4: "四", 5: "五"}
 
 
+#: 夹胶 / 夹层的字样：整块玻璃里只要有一处写着，两片玻璃中间认不出的那一层就可能是胶片，不当中空层数
+_LAMINATE_WORD_RE = _re.compile(r"夹胶|夹层|胶片|PVB|SGP|EVA")
+
+
+def _cavity_like(parts: list[str]) -> set[int]:
+    """两片玻璃中间认不出的那一层，在数「几玻几腔」时当中空层的那几个下标（2026-11-02 比对组组10「…+8超白钢化均质+125R+
+    12超白钢化均质」：员工合同写「12Ar（结）」，加工要求写「三玻两腔的玻璃均质处理」）。三样都成立才当：
+    - 单数项全是认得出的玻璃、认不出的那一层夹在两片中间，而且不是「10*2」这种几片连着写的；
+    - 整块玻璃一个胶片、夹胶的字样都没有（有的话那一层可能是胶片，两片就成了一组）；
+    - 另有一层认得出的中空层（「15AR」）——这是一块中空玻璃，两片玻璃中间不是胶片就只能是中空层。
+    只为数片数与腔数；那一层写的是什么照旧不猜（产品名称照原样印、缺漏确认窗照旧问）。"""
+    if len(parts) % 2 != 1 or len(parts) < 3:
+        return set()
+    if any(_LAMINATE_WORD_RE.search(p) or _FILM_COLOR_ONLY_RE.match(p) for p in parts):
+        return set()
+    if not all(_GLASS_HEAD_RE.match(p) for p in parts[0::2]):
+        return set()
+    known_gap, unknown = [], []
+    for i in range(1, len(parts), 2):
+        p = parts[i]
+        if _GAP_LAYER_RE.match(p) or _SPACER_PART_RE.search(p):
+            known_gap.append(i)
+        elif _GLASS_HEAD_RE.match(p) or _is_film(p) or _OTHER_SEP_RE.search(p):
+            # 两片中间那一层写得像一片玻璃（「6+0.76+6+12A+6」里只写了胶片厚度的「0.76」）、像胶片、几片连写：
+            # 「玻璃、夹层、玻璃」一片隔一层的样子不成立，不数
+            return set()
+        else:
+            unknown.append(i)
+    if not known_gap or not unknown:
+        return set()
+    return set(unknown)
+
+
 def glass_layers(config: str) -> list[dict] | None:
     """产品名称（程序写好的那一份）里每一片玻璃：{"thick": 厚度原文, "soaked": 做不做均质, "temper": 钢化 / 半钢化 / 空}；
-    另回不了的（有一层认不出、没有一片玻璃）回 None。只读写法，不改。"""
+    另回不了的（有一层认不出、没有一片玻璃）回 None。只读写法，不改。
+    两片玻璃中间认不出的那一层在中空玻璃里当中空层（`_cavity_like`），不算认不出。"""
     parts = [_norm_config(p).strip() for p in _split_top(layer_text(str(config or "")))]
+    cavities = _cavity_like(parts)
     out: list[dict] = []
-    for part in parts:
+    for i, part in enumerate(parts):
         if not part:
             return None
-        if _is_film(part) or _GAP_LAYER_RE.match(part) or _SPACER_PART_RE.search(part):
+        if i in cavities or _is_film(part) or _GAP_LAYER_RE.match(part) or _SPACER_PART_RE.search(part):
             continue
         g = _GLASS_HEAD_RE.match(part)
         if not g:
@@ -1186,7 +1221,7 @@ def structure_label(config: str) -> str:
     parts = [_norm_config(p).strip() for p in _split_top(layer_text(str(config or "")))]
     if not parts or any(not p for p in parts):
         return ""
-    gaps = sum(1 for p in parts if _GAP_LAYER_RE.match(p))
+    gaps = sum(1 for p in parts if _GAP_LAYER_RE.match(p)) + len(_cavity_like(parts))
     films = sum(1 for p in parts if _is_film(p))
     panes = glass_layers(config)
     if panes is None or films or len(panes) < 3 or gaps != len(panes) - 1:

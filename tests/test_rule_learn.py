@@ -332,8 +332,13 @@ def _contract(tmp_path, monkeypatch, name: str, extras: list, **more) -> Path:
 
 def test_extra_charge_rows_are_compared_even_without_a_price(tmp_path, monkeypatch) -> None:
     """试转多出几行没价的「副框共计8米」，合计因此空着：原先对照只说「合计金额空着」，模型猜成定金的事。"""
+    from bll.formats import ai_form
+
     frame = {"name": "粘附框", "qty": 36.313, "unit": "米", "unit_price": 45}
     human = _contract(tmp_path, monkeypatch, "人工.xlsx", [frame], delivery_date="2026-11-15")
+    # 这一份要摆出 1.10.0 那样没价的一行：转换那一侧从 2026-11-02 起不列这种行、原文里没写成「N 米」的米数也不采用
+    # （`ai_form._vet_frame_extras`，`tests/test_compare_group10.py` 末节），这里绕过去，只验对照读得出、比得出
+    monkeypatch.setattr(ai_form, "_vet_frame_extras", lambda *_a, **_k: None)
     made = _contract(tmp_path, monkeypatch, "转出.xlsx", [dict(frame, qty=30), {"name": "副框", "qty": 8, "unit": "米"}])
     doc = contract_diff.read_contract(made)
     assert [e["name"] for e in doc.extras] == ["粘附框共计30米", "副框共计8米"], doc.extras

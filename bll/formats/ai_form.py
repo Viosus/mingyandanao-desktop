@@ -49,6 +49,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+import unicodedata
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -2263,6 +2264,65 @@ def _ensure_frame_extras(out: FormResult, items: list[dict], extras: list[dict],
     out.flags.append(f"{name}共 {_fmt(meters)} 米，按{who}的{price_fill.FRAME_EDGES_ZH[edges]}算的。")
 
 
+#: 原文里写成「N 米」的米数（「粘附框共计156.55米」「156.55m」「30延米」）；「5990毫米」「12平方米」「mm」「m²」不算
+_METERS_SAID_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:延长米|延米|米|[mM](?![mM²2]))")
+
+
+def _meters_said(value, text: str) -> bool:
+    """这个数在原文里是写成「N 米」的（副框米数要这样写着才算原文给了米数）。"""
+    n = _num(value)
+    if n is None:
+        return False
+    return any(abs(float(m.group(1)) - n) < 1e-6 for m in _METERS_SAID_RE.finditer(str(text or "")))
+
+
+def _vet_frame_extras(out: FormResult, extras: list[dict], text: str) -> None:
+    """模型交回的副框按米收那几行先过一道（2026-11-02 用户「副框问题要修」；比对组组10「优化转换规则」真跑：料单 Sheet2 只列了
+    副框编号 / 长度 / 数量、一个价钱都没有，模型照它写了五行「副框共计8米」——**数量当成了米数**、没有单价也没有金额，合计、
+    定金、余款跟着全空；员工合同一行副框都不写）。就地改 `extras`：
+    - 模型没交单价、也没交金额：原文按米报了副框的价（「副框45元/米」）就填上那个价；原文一个价钱都没写，这一行**不列**
+      ——附加计费是要收的钱，没价钱的一行收不了，印出来只会让合计、定金空着；
+    - 单价原文里找不到的不采用（附加计费的数原先一个都不回原文查）；
+    - 米数要原文里写成「N 米」才采用（`_meters_said`）：不是的（多半是副框的根数）清掉，交给 `_ensure_frame_extras` 按边算或问人；
+    - 米数都清掉了、单价又一样的几行是同一笔钱（模型按副框编号拆开写的）：并成一行，不然每一行都按全单的米数收一遍。
+    **单位写成什么都算副框行**（同日第二遍真跑：模型把单位写成「个」——「副框共计8个」，只认「米」的话又绕过去了）；
+    按米收的那一种原文里得写着按米的价（「副框45元/米」）才拿来补，米数那一条也只管按米收的。
+    程序从合同原件读的附加计费（`facts.money`）不走这里。"""
+    rows = [ex for ex in extras if _FRAME_WORD_RE.search(str(ex.get("name") or ""))]
+    if not rows:
+        return
+    m = _FRAME_PRICE_RE.search(str(text or ""))
+    price = _num(m.group(2)) if m else None
+    # 原文空着（整份扫描 PDF 直发给模型）：没有原文可查，单价与米数照模型交的，只管「一个价钱都没有」那一条
+    has_text = bool(str(text or "").strip())
+    dropped, cleared = [], []
+    for ex in rows:
+        name = _s(ex.get("name")) or "副框"
+        by_meter = str(ex.get("unit") or "").strip() in _METER_UNITS
+        if ex.get("unit_price") is not None and has_text and not num_in_text(_fmt(ex["unit_price"]), str(text)):
+            ex["unit_price"] = None
+        if ex.get("unit_price") is None and ex.get("amount") is None:
+            if price is None or not by_meter:
+                extras.remove(ex)
+                dropped.append(re.sub(r"共计.*$", "", name) or name)
+                continue
+            ex["unit_price"] = price
+        if has_text and by_meter and ex.get("qty") is not None and ex.get("amount") is None \
+                and not _meters_said(ex["qty"], text):
+            cleared.append(f"{name}「{_fmt(ex['qty'])}」")
+            ex["qty"] = None
+    if dropped:
+        out.flags.append(f"附加计费「{'」「'.join(dict.fromkeys(dropped))}」原文没写价钱，没列。")
+    if cleared:
+        out.flags.append("副框米数原文里没写成「N 米」，没采用：" + "、".join(cleared) + "。")
+    open_rows = [ex for ex in extras if ex in rows and ex.get("qty") is None and ex.get("amount") is None]
+    for ex in open_rows[1:]:
+        if ex.get("unit_price") == open_rows[0].get("unit_price"):
+            extras.remove(ex)
+    if len(open_rows) > 1 and len([ex for ex in extras if ex in open_rows]) == 1:
+        out.flags.append(f"「{_s(open_rows[0].get('name')) or '副框'}」{len(open_rows)} 行是同一笔按米收的钱，并成一行。")
+
+
 def _build(out: FormResult, obj: dict, layout_key: str,
            blank_keys: list[str] | None = None, *, needs_pickup: bool = True,
            facts=None, program_rules=None, source_text: str = "", extra_asks=(),
@@ -2370,6 +2430,9 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         data["requirements"] = _lowe_face_line(out, items, data["requirements"], source_text)
         # 产品名称里有一层程序认不出的（「125R」）：缺漏确认窗里问一句（2026-11-01 比对组组10）
         out.config_asks, out.config_ask_sources = _config_asks(items, raw_configs)
+    if _has_requirements_block(layout_key):
+        # 中空那一行里的中空层宽度拿掉（「15Ar铝条」→「铝条」，2026-11-02），跑在程序规则之前：剩下的「铝条」由本厂写法补
+        data["requirements"] = _strip_gap_widths(data["requirements"])
     if program_rules or extra_asks:
         # 程序执行的规则（2026-10-09 规则中心，用户拍板「缺省值这类由程序执行」）：原件没写的那几项按本厂写法补并点名，
         # 或者留给缺漏确认窗问人。**跑在固定话术之前**——补的行要落在编号条目末尾，不能排到「此单价含税」后面。
@@ -2392,6 +2455,8 @@ def _build(out: FormResult, obj: dict, layout_key: str,
     if _has_requirements_block(layout_key):
         # 中空那一行里程序写得准的两样（2026-10-27 比对组组8）：暖边写「暖边条」、配置里有 Ar 的写「充氩气」
         data["requirements"] = _tidy_insulating(data["requirements"], items)
+        # 一片夹胶都没有的单子不写「夹层：」那一行（2026-11-02 比对组组10 真跑：模型照规则写了「夹层：PVB透明胶片；」）
+        data["requirements"] = _drop_laminate_line(data["requirements"], items, source_text)
         # 均质那一行照产品名称写（2026-11-01 比对组组10：模型一遍没写、一遍写成「12mm全钢化做均质处理」，8mm 那片漏了）
         data["requirements"] = _heat_soak_line(data["requirements"], items)
         data["requirements"] = _apply_wording(data["requirements"], mode, source=source_text)
@@ -2400,6 +2465,9 @@ def _build(out: FormResult, obj: dict, layout_key: str,
     from bll.formats import price_fill
 
     by_program = facts is not None and getattr(facts, "has_rows", False)
+    if not (facts is not None and getattr(facts, "money", None)):
+        # 模型交的副框行先过一道：没价钱的不列、原文没写成「N 米」的米数不采用、拆开的同一笔钱并成一行（2026-11-02）
+        _vet_frame_extras(out, extras, source_text)
     # 副框按米收、原文没写多少米：米数按周长算（2026-10-26），金额接着由 `fill_items` 按米数 × 单价算
     _ensure_frame_extras(out, items, extras, source_text, edges=frame_edges, answered=obj.get(_FRAME_ANSWER))
     priced = (price_fill.fill_items(items, extras, fix_rounded_area=not by_program,
@@ -2628,11 +2696,70 @@ _WARM_ITEM_RE = re.compile(r"^(.*?)暖边(?:铝条|间隔条|隔条|条)?$")
 _AR_LAYER_RE = re.compile(r"\d+(?:\.\d+)?\s*A[Rr](?![A-Za-z])")
 
 
+def _fold_item(text: str) -> str:
+    """比「中空：」那一行里的一格用：全角半角归一、去掉空白与两头的标点。"""
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(text or ""))).strip("。.；;，,、")
+
+
+#: 「中空：」那一行里一格开头的中空层宽度（「15Ar铝条」「12A暖边条」里的「15Ar」「12A」）：宽度写在产品名称里，这一行不写
+_GAP_WIDTH_HEAD_RE = re.compile(r"^\s*\d+(?:\.\d+)?\s*(?:Ar|AR|ar|A)(?:\s*[(（]结[)）])?\s*(?=(?:铝条|铝隔条|隔条|间隔条|暖边|铝框))")
+#: 「中空：」那一行里只写了中空层宽度的一格（「15Ar」「12A(结)」）
+_GAP_WIDTH_ITEM_RE = re.compile(r"^\s*\d+(?:\.\d+)?\s*(?:Ar|AR|ar|A)(?:\s*[(（]结[)）])?\s*$")
+
+
+def _strip_gap_widths(requirements: str) -> str:
+    """「中空：」那一行里的中空层宽度拿掉（2026-11-02 比对组组10 真跑：模型照两种产品写了两行「中空：15Ar铝条，胶深18mm，
+    充氩气；」「中空：12Ar铝条，…」，员工合同一行「中空：折弯铝条，黑色结构胶，结构胶深18mm，充氩气；」）：宽度在产品名称里，
+    这一行只写铝条、结构胶、充不充气（随包规则「加工要求规则按此顺序」中空那一项；写法整理那一步的 `wording_pass._vet_line`
+    只认单独一格的「16Ar」，「15Ar铝条」连着写的认不出）。只写了宽度的那一格整格拿掉（Ar 由 `_tidy_insulating` 写成「充氩气」）；
+    「15Ar铝条」剩下「铝条」——规则里〈铝条〉那个空没填，交给程序规则按本厂写法补（`program._bare_placeholder`）。
+    跑在程序规则之前；别的行一个字不动。"""
+    from bll.rules.program import _INSULATING_LINE, _join_insulating, _split_insulating
+
+    lines = str(requirements or "").splitlines()
+    changed = False
+    for i, line in enumerate(lines):
+        if not _INSULATING_LINE.match(line):
+            continue
+        head, parts, rest = _split_insulating(line)
+        fixed = [_GAP_WIDTH_HEAD_RE.sub("", p) for p in parts if not _GAP_WIDTH_ITEM_RE.match(p)]
+        fixed = list(dict.fromkeys(p for p in fixed if p.strip()))
+        if fixed != parts and fixed:
+            lines[i] = _join_insulating(head, fixed, rest)
+            changed = True
+    return "\n".join(lines) if changed else str(requirements or "")
+
+
+#: 夹层 / 夹胶 / 胶片的字样（产品名称或原文里有一处，「夹层：」那一行就可能是对的）
+_LAMINATE_SAID_RE = re.compile(r"夹层|夹胶|胶片|PVB|SGP|EVA", re.I)
+_LAMINATE_LINE_RE = re.compile(r"^\s*(?:\d+\s*[、.．]\s*)?(?:夹层|夹胶)\s*[：:]")
+
+
+def _drop_laminate_line(requirements: str, items: list[dict], source_text: str) -> str:
+    """这一单一片夹胶玻璃都没有，「夹层：」那一行拿掉（2026-11-02 比对组组10 真跑一遍：四种中空玻璃，模型照规则 38 写了一行
+    「夹层：PVB透明胶片；」）。判据确定：每一行都有产品名称、哪一种都没有胶片 / 夹胶的字样，原文里也一个都没有（只写了胶片颜色的
+    「瓷白」那一层也算胶片，`sheet_facts._is_film`）。有一样说不准的（有一行没读出产品名称）一个字不动。"""
+    from bll.formats.sheet_facts import _is_film, _norm_config, _split_top, layer_text
+
+    configs = [str(it.get("product_config") or "").strip() for it in items]
+    if not configs or not all(configs) or _LAMINATE_SAID_RE.search(str(source_text or "")):
+        return str(requirements or "")
+    for cfg in configs:
+        if _LAMINATE_SAID_RE.search(cfg) or any(_is_film(_norm_config(p).strip()) for p in _split_top(layer_text(cfg))):
+            return str(requirements or "")
+    lines = str(requirements or "").splitlines()
+    kept = [ln for ln in lines if not _LAMINATE_LINE_RE.match(ln)]
+    return "\n".join(kept) if len(kept) != len(lines) else str(requirements or "")
+
+
 def _tidy_insulating(requirements: str, items: list[dict]) -> str:
     """中空那一行里程序写得准的两样（2026-10-27 比对组组8：员工写「中空：暖边条，黑色结构胶，充氩气；…」，转出来的是
     「中空：暖边，飞边见图纸；」或「中空：暖边铝条，…」）。
     - 暖边写「暖边条」：「暖边」「暖边铝条」「暖边间隔条」一律换成「暖边条」（前面的颜色留着），规则 38 里那一句同改；
-    - 配置里有 Ar 中空层、这一行却没提氩气 / 充气的，补「充氩气」——随包规则 38「Ar 写充氩气」，从配置读得出来，不是猜。
+    - 配置里有 Ar 中空层、这一行却没提氩气 / 充气的，补「充氩气」——随包规则 38「Ar 写充氩气」，从配置读得出来，不是猜；
+    - 模型写了两行「中空：」、后一行说的前一行都有了（2026-11-02 比对组组10 真跑：「中空：折弯铝条，黑色结构胶，胶深18mm，
+      充氩气；」下面又一行「中空：充氩气，胶深18mm；」）：后一行拿掉。后一行有前一行没有的就不动——两行可能说的是两种玻璃，
+      并成一行就分不清哪样是哪种的了。
     没有「中空：」那一行的一个字不动（程序规则会另补）。"""
     from bll.rules.program import _INSULATING_LINE, _join_insulating, _split_insulating
 
@@ -2657,6 +2784,23 @@ def _tidy_insulating(requirements: str, items: list[dict]) -> str:
     if ar and not any(re.search(r"氩|充气|Ar|AR", p) for p in parts):
         parts.append("充氩气")
         changed = True
+
+    def said(items_: list[str], rest_: str) -> list[str]:
+        return [_fold_item(x) for x in items_] + [_fold_item(x) for x in re.split(r"[，,、；;]", rest_) if x.strip()]
+
+    have = set(said(parts, rest))
+
+    def covered(x: str) -> bool:
+        # 后一行只写了名字（「铝条」「结构胶」）、前一行写了本厂写法（「折弯铝条」「黑色结构胶」）：算前一行有了
+        return x in have or any(h != x and h.endswith(x) and not re.search(r"(?:不|无|没有|不用)$", h[:-len(x)])
+                                for h in have)
+
+    for i in reversed([j for j, ln in enumerate(lines) if j > at and _INSULATING_LINE.match(ln)]):
+        _head, more, more_rest = _split_insulating(lines[i])
+        more_said = said([_WARM_ITEM_RE.sub(lambda m_: f"{m_.group(1)}暖边条", x) for x in more], more_rest)
+        if more_said and all(covered(x) for x in more_said):
+            del lines[i]
+            changed = True
     if not changed:
         return str(requirements or "")
     lines[at] = _join_insulating(head, parts, rest)
