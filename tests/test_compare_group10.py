@@ -159,8 +159,16 @@ def test_a_colour_only_on_one_pane_before_the_tail_stays_on_that_pane() -> None:
 def test_an_unreadable_layer_is_reported_and_nothing_is_guessed() -> None:
     assert sheet_facts.unreadable_layers(SOAK) == ["125R"]
     got, _ = sheet_facts.canonical_config(SOAK, GLUE, temper="钢化", glass_color="超白")
-    assert got == SOAK, "有一层认不出：整串不动"
+    # 认不出的只是两片玻璃中间那一层：每一片照常补 mm，那一层原样留着（2026-11-01 用户「为什么12后面的mm依然加不上？」）
+    assert got == "12mm超白钢化均质+15Ar+8mm超白钢化均质+125R+12mm超白钢化均质"
+    assert sheet_facts.unreadable_layers(got) == ["125R"], "补过 mm 的那一份照样认得出要问"
     assert sheet_facts.unreadable_layers("12mm超白钢化+15Ar(结)+12mm超白钢化") == []
+
+
+def test_an_unreadable_pane_still_leaves_the_whole_name_alone() -> None:
+    for src in ("6C双银Low-E钢+12A+6钢化", "5G+12A+6", "10*2+12A+10"):
+        got, _ = sheet_facts.canonical_config(src, GLUE, temper="钢化", glass_color="超白")
+        assert got == src, "认不出的是一片玻璃：只改一半比不改还难看，整串不动"
 
 
 def test_the_gate_lets_the_model_drop_the_face_mark_and_add_the_sealant_mark() -> None:
@@ -275,7 +283,7 @@ def _built():
 def test_an_unreadable_product_name_is_asked_not_guessed() -> None:
     out = _built()
     printed = out.data["items"][1]["product_config"]
-    assert "125R" in printed, "认不出的那一层程序不替人改"
+    assert printed == "12mm超白钢化均质+15Ar(结)+8mm超白钢化均质+125R+12mm超白钢化均质", "认不出的那一层程序不替人改，别的照补"
     assert out.config_asks == [(ai_form.CONFIG_ASK + "0", "产品名称（二层北侧）", [printed])]
     assert out.data["items"][0]["product_config"] == "19mm超白钢化+15Ar(结)+19mm超白钢化"
     assert "均质：" not in out.data["requirements"], "有一种认不出：均质那一行程序不写"

@@ -1075,11 +1075,17 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
             kinds.append("glass")
         else:
             kinds.append("other")
-    if "other" in kinds:
+    # 认不出的只是两片玻璃中间那一层（「…+8超白钢化均质+125R+12超白钢化均质」，2026-11-01 比对组组10）：单数项全是
+    # 认得出的玻璃，每一片照常补 mm、写钢化颜色，认不出的那一层原样留着（`unread` 照记、缺漏确认窗照问）。
+    # 2026-11-01 用户：「为什么12后面的mm依然加不上？」——原先这种也整串不动，三片玻璃一片都没补
+    between = (len(parts) % 2 == 1
+               and all(k == "glass" for k in kinds[0::2])
+               and any(k == "other" for k in kinds[1::2]))
+    if unread is not None:
+        unread.extend(p.strip() for p, k in zip(parts, kinds) if k == "other" and p.strip())
+    if "other" in kinds and not between:
         # 有一片是程序认不出的写法（「6C双银Low-E钢」「5G」「10*2」）：整串不动——只改一半，一组里一片写了 mm、
         # 一片没写，比不改还难看。这种交给规则与模型的改写（`apply_config_names` 那道闸照旧）
-        if unread is not None:
-            unread.extend(p.strip() for p, k in zip(parts, kinds) if k == "other" and p.strip())
         return layer_text(str(config or "").strip()), []
     out = [_AR_CASE_RE.sub(r"\1Ar", p) if k == "spacer" else p for p, k in zip(parts, kinds)]
     if warm_all:
@@ -1111,8 +1117,9 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
             layer = layer[:at] + pane_temper + layer[at:] if at >= 0 else layer + pane_temper
         out[i] = _coating_before_temper(layer)
     glass_i = [i for i, k in enumerate(kinds) if k == "glass"]
-    panes = [i for i, k in enumerate(kinds) if k in ("glass", "other")]
-    built = any(k in ("film", "spacer") for k in kinds)
+    # 认不出的那一层夹在两片玻璃中间（`between`）：它不是一片玻璃，但这块玻璃照样是夹胶 / 中空
+    panes = [i for i, k in enumerate(kinds) if k == "glass" or (k == "other" and not between)]
+    built = any(k in ("film", "spacer") or (k == "other" and between) for k in kinds)
     if fill_color and glass_i:
         notes.append(f"玻璃颜色原件没写，每一片按本厂缺省写「{fill_color}」")
     # 「一片都没写」看的是每一片（「6C双银Low-E钢」这种程序不改写的也算一片），有一片写了就不补
