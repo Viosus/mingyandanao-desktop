@@ -171,6 +171,10 @@ def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTra
     from web.server.routers import home as home_router
 
     app.include_router(home_router.router, prefix="/api")
+    # 2026-11-02：侧栏「权限管理」（只给本厂管理员，同电脑版 activity/access_activity）
+    from web.server.routers import access as access_router
+
+    app.include_router(access_router.router, prefix="/api")
 
     if serve_frontend:
         dist = Path(conf["frontend"]["dist"]) if conf["frontend"]["dist"] else DIST_DEFAULT

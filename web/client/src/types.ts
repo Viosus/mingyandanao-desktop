@@ -37,6 +37,8 @@ export interface Shell {
   company: { id: string; name: string }
   nav: { title: string; items: NavItem[] }[]
   bottom: NavItem[]
+  /** 只给本厂管理员摆的页（「权限管理」，摆在「设置」上方） */
+  admin: NavItem[]
   links: NavLink[]
   pages: Record<string, string>
   open_targets: Record<string, [string, Record<string, unknown>]>
@@ -329,17 +331,42 @@ export interface PagesPayload {
   caps?: { review: boolean; edit: boolean }
 }
 
-export interface CapsMember {
+/** 侧栏「权限管理」（2026-11-02，web/server/routers/access.py）：一个人一行 */
+export interface AccessMember {
   username: string
   name: string
   membership_label: string
-  caps: string[]
+  /** 管理员：恒全有、恒看全部，不给改 */
   fixed: boolean
+  key: string
+  /** null = 全部文件夹；否则存着的那几个人（不含自己，键已并到账号上） */
+  scope: string[] | null
+  scope_text: string
+  /** 那六格勾选框（键见 AccessState.switch_keys） */
+  switches: Record<string, boolean>
 }
 
-export interface CapsPayload {
-  columns: string[]
-  caps: string[]
-  members: CapsMember[] | null
-  result: string
+export interface AccessFolder {
+  id: number
+  order_no: string
+  customer: string
+  project_name: string
+  auto_text: string
+  manual_text: string
+  manual: string[]
+  unknown: boolean
+}
+
+export interface AccessState {
+  segments: { key: string; label: string }[]
+  filters: { key: string; label: string }[]
+  member_columns: string[]
+  switch_keys: string[]
+  folder_columns: string[]
+  texts: Record<string, string>
+  members: AccessMember[] | null
+  people: { key: string; label: string }[]
+  people_note: string
+  folders: AccessFolder[] | null
+  folder_note: string
 }

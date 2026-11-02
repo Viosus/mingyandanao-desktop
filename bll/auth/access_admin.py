@@ -37,8 +37,30 @@ UNCHANGED = object()
 VIEW_COLUMNS = (("kb", "看公司知识库"), ("rules", "看 AI 规则"), ("confirmed", "只看收集完全"))
 SCOPE_ALL = "全部"
 SCOPE_SELF = "只看自己的"
+SCOPE_SOME = "自己 + {names}"
 NO_CHANGE = "没有改动。"
 NO_MEMBERS = "这家公司里没有能设的人。"
+
+#: 页头两段、文件夹那一段的筛子、挑人小窗的两个选项与标题（电脑版 activity/access_activity 与网页版同一份，2026-11-02）
+SEGMENTS = (("people", "人员"), ("folders", "文件夹"))
+FOLDER_FILTERS = (("all", "全部文件夹"), ("unknown", "认不出和谁相关的"))
+SCOPE_ALL_CHOICE = "全部文件夹"
+SCOPE_SOME_CHOICE = "只看和这些人相关的"
+SCOPE_TITLE = "{name}能看到的文件夹"
+ASSIGN_TITLE = "相关的人"
+NOT_ADMIN = "这个账号不是本厂管理员。"
+ADMIN_ALL_SCOPE = "管理员恒看全部文件夹。"
+
+
+def is_admin() -> bool:
+    """用公司账号登录的管理员（单机模式没有公司账号服务可分配，不算）。判不出来就当不是。"""
+    try:
+        from bll.auth.service import current_identity
+
+        ident = current_identity()
+        return ident.via == "cloud" and ident.authenticated and str(ident.membership) == "admin"
+    except Exception:  # noqa: BLE001 - 判不出来就不摆
+        return False
 
 
 def member_columns() -> tuple[str, ...]:
@@ -219,7 +241,7 @@ def scope_text(m: Member, people: list[Person], members: list[Member] | None = N
     if m.fixed or m.scope is None:
         return SCOPE_ALL
     others = labels([k for k in m.scope if k != m.key], people, members)
-    return f"自己 + {'、'.join(others)}" if others else SCOPE_SELF
+    return SCOPE_SOME.format(names="、".join(others)) if others else SCOPE_SELF
 
 
 def view_on(m: Member, key: str) -> bool:
@@ -241,11 +263,60 @@ def set_view(m: Member, key: str, on: bool) -> None:
     m.limits = rest + ((lim,) if want_present else ())
 
 
+def switch_columns() -> tuple[tuple[str, str], ...]:
+    """人员表后面那六格勾选框：(键, 表头)。三个「看 / 只看」开关在前，三项维护权限在后（同 `member_columns` 的先后）。"""
+    return tuple(VIEW_COLUMNS) + tuple((c, CAP_LABELS[c]) for c in CAPS)
+
+
+def switches_of(m: Member) -> dict[str, bool]:
+    """那六格此刻勾没勾。管理员：恒看得见、恒不受「只看收集完全」管、三项维护权限恒有。"""
+    if m.fixed:
+        out = {"kb": True, "rules": True, "confirmed": False}
+        out.update({c: True for c in CAPS})
+        return out
+    out = {k: view_on(m, k) for k, _zh in VIEW_COLUMNS}
+    out.update({c: c in m.caps for c in CAPS})
+    return out
+
+
+def set_switch(m: Member, key: str, on: bool) -> None:
+    """改其中一格（只改手上这一份，存的时候再发）。认不出的键不动。管理员那几行不改。"""
+    if m.fixed:
+        return
+    if key in dict(VIEW_COLUMNS):
+        set_view(m, key, on)
+    elif key in CAPS:
+        m.caps = tuple(c for c in CAPS if (c in m.caps and c != key) or (c == key and on))
+
+
 def members_note(n: int, people: int) -> str:
     return f"共 {n} 人；能选的人 {people} 个。"
 
 
 # ---------------------------------------------------------------- 文件夹那一半
+
+def folder_rows(conn) -> dict:
+    """文件夹那一段的每一行与更改记录里出现过的人：{"rows": [{id, order_no, customer, project_name, auto, manual}], "seen": [...]}。
+    交回 dict（不是三格元组）：电脑版 `upload_tasks` 把恰好三格的元组当成（结果, 那一句, 标志）拆开。"""
+    rows = [dict(r) for r in conn.execute(
+        "SELECT id, order_no, customer, project_name FROM orders ORDER BY updated_at DESC, id DESC")]
+    people = folder_people.order_people(conn, [r["id"] for r in rows]) if rows else {}
+    for r in rows:
+        auto, manual = people.get(int(r["id"]), ([], []))
+        r["auto"], r["manual"] = list(auto), list(manual)
+    return {"rows": rows, "seen": folder_people.seen_names(conn)}
+
+
+def unknown_folder(row: dict) -> bool:
+    """认不出和谁相关：自动认的、指定的两格都空着。"""
+    return not row.get("auto") and not row.get("manual")
+
+
+def shown_folders(rows: list[dict], want: str) -> list[dict]:
+    """筛子挑的那几行（`FOLDER_FILTERS` 的键；认不得的键当「全部」）。"""
+    if want == "unknown":
+        return [r for r in rows if unknown_folder(r)]
+    return list(rows)
 
 def folders_note(n: int, unknown: int) -> str:
     return f"共 {n} 个文件夹，其中 {unknown} 个认不出和谁相关。"

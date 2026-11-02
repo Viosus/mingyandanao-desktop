@@ -72,7 +72,8 @@ watch(() => props.hold, (hold) => {
 const navMenu = ref<{ open: boolean; x: number; y: number; items: MenuEntry[] }>({ open: false, x: 0, y: 0, items: [] })
 
 function labelOf(key: string): string {
-  const all = [...(session.shell?.nav ?? []).flatMap((g) => g.items), ...(session.shell?.bottom ?? [])]
+  const all = [...(session.shell?.nav ?? []).flatMap((g) => g.items), ...(session.shell?.admin ?? []),
+    ...(session.shell?.bottom ?? [])]
   return all.find((i) => i.key === key)?.label ?? session.shell?.pages?.[key] ?? key
 }
 
@@ -105,7 +106,9 @@ const groups = computed(() => (session.shell?.nav ?? [])
   .map((g) => ({ title: g.title, items: g.items.filter((i) => isBuilt(openTarget(i.key)[0])) }))
   .filter((g) => g.items.length > 0))
 
-const bottom = computed(() => (session.shell?.bottom ?? []).filter((i) => isBuilt(openTarget(i.key)[0])))
+// 只给本厂管理员的「权限管理」摆在「设置」上方（同电脑版 nav_map.NAV_ADMIN，服务端按身份交）
+const bottom = computed(() => [...(session.shell?.admin ?? []), ...(session.shell?.bottom ?? [])]
+  .filter((i) => isBuilt(openTarget(i.key)[0])))
 const links = computed(() => session.shell?.links ?? [])
 
 /** 这一项挂的角标；图标轨上只摆卡住的（红点）与待办到点的（主色点），同电脑版 NavButton._render_badge */

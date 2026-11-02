@@ -1,0 +1,396 @@
+<!-- 侧栏「权限管理」（2026-11-02 网页版），照电脑版 activity/access_activity.py（手册十七章）：
+     只给用公司账号登录的本厂管理员（侧栏那一项只对他们摆；别人进来照实说一句）。页头两段「人员」「文件夹」+「刷新」。
+     - 人员：一个人一行——账号、姓名、等级、能看到的文件夹，后面六格勾选框（看公司知识库 / 看 AI 规则 / 只看收集完全 / 三项维护权限）。
+       「改能看到的文件夹」「保存」摆在表上面（电脑版在表下面；网页右下角是返回圆钮，同文件夹那一段的键）。
+       「能看到的文件夹」那一格双击（或选中那一行点「改能看到的文件夹」）开挑人小窗。「保存」只发改过的那几个人、改过的那几格
+       （判在服务端 bll/auth/access_admin.changes）。管理员那几行恒全有、恒看全部，勾不了。
+     - 文件夹：订单号 / 客户 / 项目名称 / 相关的人（更改记录里认出来的）/ 指定的人（管理员补的）；筛「认不出和谁相关的」；
+       多选几个点「指定相关的人」或双击，整份换掉「指定的人」（一个都不勾 = 清掉）。
+     - 右键一行「问 AI」（只填进明言AI 的输入框，同电脑版 install_row_menu）。
+     表头、段名、筛子、挑人小窗的两个选项与标题、结果那几句全由服务端照电脑版同一份交；这里只有键的名字（铁律 12）。 -->
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { api, errorText } from '../api'
+import { askAi } from '../chat/chatState'
+import ContextMenu from '../components/ContextMenu.vue'
+import DetailsTable from '../components/DetailsTable.vue'
+import IconButton from '../components/IconButton.vue'
+import PeoplePickerDialog from '../components/PeoplePickerDialog.vue'
+import StateLine from '../components/StateLine.vue'
+import { useSelection } from '../composables/selection'
+import { zh } from '../locale/zh-CN'
+import { session } from '../session'
+import type { AccessMember, AccessState, MenuEntry } from '../types'
+
+/** 一个人在页上的样子：那六格与「能看到的文件夹」 */
+interface Edit { switches: Record<string, boolean>; scope: string[] | null }
+
+const state = ref<AccessState | null>(null)
+const segment = ref('people')
+const error = ref('')
+const busy = ref(false)
+const peopleSaid = ref('')
+const folderSaid = ref('')
+const edits = ref<Record<string, Edit>>({})
+const loaded = ref<Record<string, Edit>>({})
+const currentUser = ref('')
+const filter = ref('all')
+
+const title = computed(() => session.shell?.admin?.find((i) => i.key === 'access')?.label ?? '')
+const members = computed(() => state.value?.members ?? [])
+const people = computed(() => state.value?.people ?? [])
+const texts = computed(() => state.value?.texts ?? {})
+const switchKeys = computed(() => state.value?.switch_keys ?? [])
+const switchLabels = computed(() => (state.value?.member_columns ?? []).slice(4))
+
+function copyEdit(m: AccessMember): Edit {
+  return { switches: { ...m.switches }, scope: m.scope === null ? null : [...m.scope] }
+}
+
+function apply(s: AccessState) {
+  state.value = s
+  error.value = ''
+  edits.value = Object.fromEntries((s.members ?? []).map((m) => [m.username, copyEdit(m)]))
+  loaded.value = Object.fromEntries((s.members ?? []).map((m) => [m.username, copyEdit(m)]))
+  peopleSaid.value = s.people_note
+  folderSaid.value = s.folder_note
+  if (!(s.members ?? []).some((m) => m.username === currentUser.value)) currentUser.value = ''
+  folderSel.keep()
+}
+
+async function call(path: string, body?: unknown) {
+  busy.value = true
+  try {
+    apply(await api<AccessState>(path, body === undefined ? {} : { method: 'POST', body }))
+  } catch (err) {
+    if (!state.value) error.value = errorText(err)
+    else if (segment.value === 'folders') folderSaid.value = errorText(err)
+    else peopleSaid.value = errorText(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+function refresh() {
+  void call('access')
+}
+
+// ---------------------------------------------------------------- 人员
+
+function sameEdit(a: Edit | undefined, b: Edit | undefined): boolean {
+  if (!a || !b) return true
+  if (Object.keys(a.switches).some((k) => !!a.switches[k] !== !!b.switches[k])) return false
+  if ((a.scope === null) !== (b.scope === null)) return false
+  return JSON.stringify(a.scope ?? []) === JSON.stringify(b.scope ?? [])
+}
+
+const dirtyCount = computed(() => members.value.filter((m) => !m.fixed && !sameEdit(loaded.value[m.username], edits.value[m.username])).length)
+
+function toggle(m: AccessMember, key: string, on: boolean) {
+  if (m.fixed) return
+  const e = edits.value[m.username]
+  if (!e) return
+  edits.value = { ...edits.value, [m.username]: { ...e, switches: { ...e.switches, [key]: on } } }
+}
+
+/** 「能看到的文件夹」那一格：没改过照服务端那一句；改过照服务端交的几种样子现拼（同 access_admin.scope_text） */
+function scopeText(m: AccessMember): string {
+  const e = edits.value[m.username]
+  const was = loaded.value[m.username]
+  if (m.fixed || !e) return m.scope_text
+  if (sameEdit(e, was)) return m.scope_text
+  if (e.scope === null) return texts.value.scope_all ?? ''
+  const byKey = new Map(people.value.map((p) => [p.key, p.label]))
+  const names: string[] = []
+  for (const k of e.scope) {
+    if (k === m.key) continue
+    const name = byKey.get(k) ?? k.slice(2)
+    if (!names.includes(name)) names.push(name)
+  }
+  return names.length ? (texts.value.scope_some ?? '').replace('{names}', names.join('、')) : (texts.value.scope_self ?? '')
+}
+
+const selectedMember = computed(() => members.value.find((m) => m.username === currentUser.value) ?? null)
+
+const picker = ref<{ open: boolean; mode: 'scope' | 'assign'; title: string; picked: string[]; allOn: boolean; fixed: string[] }>(
+  { open: false, mode: 'scope', title: '', picked: [], allOn: false, fixed: [] })
+
+function editScope(m: AccessMember | null = selectedMember.value) {
+  if (!m) return
+  currentUser.value = m.username
+  if (m.fixed) {
+    peopleSaid.value = texts.value.admin_all ?? ''
+    return
+  }
+  const e = edits.value[m.username]
+  picker.value = {
+    open: true, mode: 'scope', title: (texts.value.scope_title ?? '').replace('{name}', m.name || m.username),
+    picked: e?.scope ?? [], allOn: e?.scope === null, fixed: [m.key],
+  }
+}
+
+async function save() {
+  if (!dirtyCount.value) {
+    peopleSaid.value = texts.value.no_change ?? ''
+    return
+  }
+  const pack = (src: Record<string, Edit>) => members.value.filter((m) => !m.fixed).map((m) => ({
+    username: m.username, switches: src[m.username]?.switches ?? {}, scope: src[m.username]?.scope ?? null }))
+  await call('access/save', { before: pack(loaded.value), after: pack(edits.value) })
+}
+
+// ---------------------------------------------------------------- 文件夹
+
+const folders = computed(() => {
+  const rows = state.value?.folders ?? []
+  return filter.value === 'unknown' ? rows.filter((r) => r.unknown) : rows
+})
+const folderSel = useSelection<number>(() => folders.value.map((r) => r.id))
+const folderRows = computed(() => folders.value.map((r) => ({
+  id: r.id, values: [r.order_no, r.customer, r.project_name, r.auto_text, r.manual_text] })))
+
+function assignPeople() {
+  const picked = folders.value.filter((r) => folderSel.selected.value.includes(r.id))
+  if (!picked.length) return
+  let common = new Set(picked[0].manual)
+  for (const r of picked.slice(1)) common = new Set([...common].filter((k) => r.manual.includes(k)))
+  picker.value = { open: true, mode: 'assign', title: texts.value.assign_title ?? '', picked: [...common], allOn: false, fixed: [] }
+}
+
+function onPicked(allOn: boolean, keys: string[]) {
+  const p = picker.value
+  picker.value = { ...p, open: false }
+  if (p.mode === 'scope') {
+    const m = selectedMember.value
+    if (!m) return
+    const e = edits.value[m.username]
+    edits.value = { ...edits.value, [m.username]: { ...e, scope: allOn ? null : keys } }
+    return
+  }
+  void call('access/assign', { ids: [...folderSel.selected.value], people: keys })
+}
+
+// ---------------------------------------------------------------- 右键「问 AI」
+
+const menu = ref<{ open: boolean; x: number; y: number; items: MenuEntry[]; kind: 'accounts' | 'folders' }>(
+  { open: false, x: 0, y: 0, items: [], kind: 'accounts' })
+
+function memberMenu(ev: MouseEvent, m: AccessMember) {
+  currentUser.value = m.username
+  menu.value = { open: true, x: ev.clientX, y: ev.clientY, items: [{ key: 'ask', label: zh.name.askAi }], kind: 'accounts' }
+}
+
+function folderMenu(ev: MouseEvent, id: number | null) {
+  if (id === null) return
+  folderSel.ensure(id)
+  menu.value = { open: true, x: ev.clientX, y: ev.clientY, items: [{ key: 'ask', label: zh.name.askAi }], kind: 'folders' }
+}
+
+function onMenuPick(key: string) {
+  menu.value = { ...menu.value, open: false }
+  if (key !== 'ask') return
+  if (menu.value.kind === 'accounts') {
+    const m = selectedMember.value
+    if (m) void askAi({ kind: 'accounts', rows: [{ name: m.name }] })
+  } else {
+    void askAi({ kind: 'folders', ids: [...folderSel.selected.value] })
+  }
+}
+
+// ---------------------------------------------------------------- 离开前问一句
+
+function beforeUnload(ev: BeforeUnloadEvent) {
+  if (dirtyCount.value) {
+    ev.preventDefault()
+    ev.returnValue = ''
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('beforeunload', beforeUnload)
+  refresh()
+})
+onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
+</script>
+
+<template>
+  <div class="page-root access">
+    <header class="head">
+      <h1 class="page-title">{{ title }}</h1>
+      <div v-if="state" class="segments" role="tablist">
+        <button v-for="s in state.segments" :key="s.key" type="button" role="tab" class="segment"
+                :class="{ on: s.key === segment }" :aria-selected="s.key === segment" @click="segment = s.key">{{ s.label }}</button>
+      </div>
+      <span class="gap" />
+      <IconButton icon="refresh" :name="zh.name.refresh" :disabled="busy" @click="refresh" />
+    </header>
+
+    <StateLine :text="error" tone="error" />
+
+    <template v-if="state && segment === 'people'">
+      <!-- 两颗键摆在表上面：右下角是返回圆钮（电脑版摆在表下面） -->
+      <div class="keys">
+        <a-button :disabled="!selectedMember || selectedMember.fixed" @click="editScope()">{{ zh.name.changeScope }}</a-button>
+        <span class="gap" />
+        <a-button type="primary" :disabled="busy || !members.length" @click="save">{{ zh.name.save }}</a-button>
+      </div>
+      <div class="table-wrap">
+        <table class="people">
+          <thead>
+            <tr><th v-for="c in state.member_columns" :key="c">{{ c }}</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="m in members" :key="m.username" class="row" :class="{ on: m.username === currentUser }"
+                @click="currentUser = m.username" @contextmenu.prevent="memberMenu($event, m)">
+              <td data-kind="data">{{ m.username }}</td>
+              <td data-kind="data">{{ m.name }}</td>
+              <td data-kind="data">{{ m.membership_label }}</td>
+              <td data-kind="data" class="scope" @dblclick="editScope(m)">{{ scopeText(m) }}</td>
+              <td v-for="(key, i) in switchKeys" :key="key" class="switch">
+                <a-checkbox :checked="!!edits[m.username]?.switches[key]" :disabled="m.fixed"
+                            :aria-label="switchLabels[i]"
+                            @change="(e: any) => toggle(m, key, e.target.checked)" />
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="result-line" role="status" data-kind="data">{{ peopleSaid }}</div>
+    </template>
+
+    <template v-else-if="state && segment === 'folders'">
+      <div class="keys">
+        <a-select v-model:value="filter" class="filter" :aria-label="zh.name.filter"
+                  :options="state.filters.map((f) => ({ value: f.key, label: f.label }))" />
+        <span class="gap" />
+        <a-button :disabled="busy || !folderSel.selected.value.length" @click="assignPeople">{{ zh.name.assignPeople }}</a-button>
+      </div>
+      <DetailsTable class="folders" :columns="state.folder_columns" :rows="folderRows" :selected="folderSel.selected.value"
+                    @pick="(id: number, ev: MouseEvent) => folderSel.click(id, ev)" @open="(id: number) => { folderSel.ensure(id); assignPeople() }"
+                    @menu="folderMenu" @clear="folderSel.clear()" />
+      <div class="result-line" role="status" data-kind="data">{{ folderSaid }}</div>
+    </template>
+
+    <PeoplePickerDialog :open="picker.open" :title="picker.title" :people="people" :picked="picker.picked"
+                        :scope-mode="picker.mode === 'scope'" :all-on="picker.allOn" :fixed-keys="picker.fixed"
+                        :all-choice="texts.all_choice" :some-choice="texts.some_choice"
+                        @done="onPicked" @close="picker = { ...picker, open: false }" />
+    <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" :items="menu.items"
+                 @pick="onMenuPick" @close="menu = { ...menu, open: false }" />
+  </div>
+</template>
+
+<style scoped>
+.access {
+  height: 100%;
+  box-sizing: border-box;
+  padding: 20px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.page-title {
+  margin: 0;
+  font-size: 1.375rem;
+  font-weight: 600;
+}
+
+.segments {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--radius-button);
+  background: var(--bg-strip);
+}
+
+.segment {
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: var(--text-secondary);
+  padding: 4px 14px;
+  border-radius: var(--radius-button);
+  cursor: pointer;
+}
+
+.segment.on {
+  background: var(--bg-card);
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+
+.gap {
+  flex: 1;
+}
+
+.table-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th {
+  position: sticky;
+  top: 0;
+  background: var(--table-header);
+  color: var(--text-secondary);
+  font-weight: 600;
+  text-align: left;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  white-space: nowrap;
+  z-index: 1;
+}
+
+td {
+  padding: 4px 12px;
+  height: 30px;
+  border-bottom: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+
+.row:hover {
+  background: var(--bg-hover);
+}
+
+.row.on {
+  background: var(--table-sel);
+}
+
+.scope {
+  cursor: pointer;
+  white-space: normal;
+  min-width: 140px;
+}
+
+.switch {
+  text-align: center;
+}
+
+.keys {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.filter {
+  min-width: 180px;
+}
+
+.folders {
+  flex: 1;
+  min-height: 0;
+}
+</style>

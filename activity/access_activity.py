@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
 )
 
 from activity._base import PageActivity
+from bll.auth.access_admin import FOLDER_FILTERS, NOT_ADMIN, SEGMENTS  # noqa: F401 - 字与段名只在 bll 一份（网页版同用）
 from bll.widgets.theme import T
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
 from ui.widgets.line_icons import IconButton
@@ -49,23 +50,16 @@ from ui.widgets.segmented_tabs import SegmentedTabs
 
 _log = logging.getLogger(__name__)
 
-SEGMENTS = (("people", "人员"), ("folders", "文件夹"))
-FOLDER_FILTERS = (("all", "全部文件夹"), ("unknown", "认不出和谁相关的"))
-NOT_ADMIN = "这个账号不是本厂管理员。"
 SCOPE_COL = 3                 # 「能看到的文件夹」那一列
 TOGGLE_COL0 = 4               # 三个「看 / 只看」开关从这一列起，后面接三项维护权限
 _QUIT_SAID = "{label}，还没做完。"
 
 
 def is_admin() -> bool:
-    """用公司账号登录的管理员（单机模式没有公司账号服务可分配，不算）。"""
-    try:
-        from bll.auth.service import current_identity
+    """用公司账号登录的管理员（判据在 `bll/auth/access_admin.is_admin`，网页版同一份）。"""
+    from bll.auth.access_admin import is_admin as _is_admin
 
-        ident = current_identity()
-        return ident.via == "cloud" and ident.authenticated and str(ident.membership) == "admin"
-    except Exception:  # noqa: BLE001 - 判不出来就不摆
-        return False
+    return _is_admin()
 
 
 class AccessActivity(PageActivity):
@@ -363,7 +357,6 @@ class AccessActivity(PageActivity):
 
     def _fill_people(self) -> None:
         from bll.auth import access_admin
-        from bll.auth.caps import CAPS
 
         t = self._people_table
         self._filling = True
@@ -373,10 +366,8 @@ class AccessActivity(PageActivity):
                 for c, value in enumerate((m.username, m.name, m.membership_label,
                                            access_admin.scope_text(m, self._people, self._members))):
                     t.setItem(i, c, QTableWidgetItem(value))
-                switches = [access_admin.view_on(m, k) for k, _zh in access_admin.VIEW_COLUMNS]
-                if m.fixed:
-                    switches = [True, True, False]           # 管理员：恒看得见、恒不受「只看收集完全」管
-                switches += [(c in m.caps) or m.fixed for c in CAPS]
+                state = access_admin.switches_of(m)          # 管理员：恒看得见、恒不受「只看收集完全」管、维护权限恒有
+                switches = [state[k] for k, _zh in access_admin.switch_columns()]
                 for j, on in enumerate(switches):
                     item = QTableWidgetItem("")
                     flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
@@ -400,17 +391,11 @@ class AccessActivity(PageActivity):
         if not (0 <= i < len(self._members)) or self._members[i].fixed:
             return
         from bll.auth import access_admin
-        from bll.auth.caps import CAPS
 
-        m = self._members[i]
-        on = item.checkState() == Qt.CheckState.Checked
+        keys = [k for k, _zh in access_admin.switch_columns()]
         j = item.column() - TOGGLE_COL0
-        views = [k for k, _zh in access_admin.VIEW_COLUMNS]
-        if j < len(views):
-            access_admin.set_view(m, views[j], on)
-        else:
-            cap = CAPS[j - len(views)]
-            m.caps = tuple(c for c in CAPS if (c in m.caps and c != cap) or (c == cap and on))
+        if 0 <= j < len(keys):
+            access_admin.set_switch(self._members[i], keys[j], item.checkState() == Qt.CheckState.Checked)
         self._sync_buttons()
 
     def _on_people_double(self, row: int, column: int) -> None:
@@ -420,6 +405,7 @@ class AccessActivity(PageActivity):
 
     def edit_scope(self) -> str:
         """「改能看到的文件夹…」：给选中那个人挑「全部 / 只看和这些人相关的」。返回结果那一句。"""
+        from bll.auth import access_admin
         from ui.widgets.people_picker_dialog import PeoplePickerDialog
 
         i = self._people_table.currentRow()
@@ -427,9 +413,10 @@ class AccessActivity(PageActivity):
             return ""
         m = self._members[i]
         if m.fixed:
-            self._people_hint.setText("管理员恒看全部文件夹。")
+            self._people_hint.setText(access_admin.ADMIN_ALL_SCOPE)
             return self._people_hint.text()
-        dlg = PeoplePickerDialog(self._people, set(m.scope or ()), title=f"{m.name or m.username}能看到的文件夹",
+        dlg = PeoplePickerDialog(self._people, set(m.scope or ()),
+                                 title=access_admin.SCOPE_TITLE.format(name=m.name or m.username),
                                  scope_mode=True, all_on=m.scope is None, fixed_keys={m.key},
                                  parent=self.dialog_parent())
         self._last_dialog = dlg
@@ -489,38 +476,26 @@ class AccessActivity(PageActivity):
     # ---------------------------------------------------------------- 文件夹：读
 
     def _load_folders(self) -> None:
-        from bll.store import folder_people
-
-        def job(conn):
-            rows = [dict(r) for r in conn.execute(
-                "SELECT id, order_no, customer, project_name FROM orders ORDER BY updated_at DESC, id DESC")]
-            people = folder_people.order_people(conn, [r["id"] for r in rows]) if rows else {}
-            # 交回一个 dict：`upload_tasks` 把恰好三格的元组当成（结果, 那一句, 标志）拆开
-            return {"rows": rows, "people": people, "seen": folder_people.seen_names(conn)}
+        from bll.auth import access_admin
 
         self._folder_hint.setText("正在读取…")
-        if not self._run_db("folders", job, label="正在列出订单文件夹", on_done=self._on_folders):
+        if not self._run_db("folders", access_admin.folder_rows, label="正在列出订单文件夹", on_done=self._on_folders):
             self._folder_hint.setText("上一次还没做完。")
 
     def _on_folders(self, payload, said: str) -> None:
         if not isinstance(payload, dict):
             self._folder_hint.setText(said or "读取时出了内部错误。")
             return
-        rows, people, seen = payload["rows"], payload["people"], payload["seen"]
-        for r in rows:
-            auto, manual = people.get(int(r["id"]), ([], []))
-            r["auto"], r["manual"] = list(auto), list(manual)
-        self._folders = rows
-        self._seen = list(seen)
+        self._folders = list(payload["rows"])
+        self._seen = list(payload["seen"])
         self._rebuild_people()
         self._fill_people()
         self._fill_folders()
 
     def _shown_folders(self) -> list[dict]:
-        want = self._folder_filter.currentData() or "all"
-        if want == "unknown":
-            return [r for r in self._folders if not r.get("auto") and not r.get("manual")]
-        return list(self._folders)
+        from bll.auth import access_admin
+
+        return access_admin.shown_folders(self._folders, self._folder_filter.currentData() or "all")
 
     def _shown_folder(self, i: int) -> dict | None:
         shown = self._shown_folders()
@@ -540,7 +515,7 @@ class AccessActivity(PageActivity):
             for c, value in enumerate(values):
                 t.setItem(i, c, QTableWidgetItem(value))
         t.resizeColumnsToContents()
-        unknown = sum(1 for r in self._folders if not r.get("auto") and not r.get("manual"))
+        unknown = sum(1 for r in self._folders if access_admin.unknown_folder(r))
         if self._folders:
             self._folder_hint.setText(access_admin.folders_note(len(self._folders), unknown))
         self._sync_buttons()
@@ -562,7 +537,9 @@ class AccessActivity(PageActivity):
         common = set(picked[0].get("manual") or ())
         for r in picked[1:]:
             common &= set(r.get("manual") or ())
-        dlg = PeoplePickerDialog(self._people, common, title="相关的人", scope_mode=False,
+        from bll.auth import access_admin
+
+        dlg = PeoplePickerDialog(self._people, common, title=access_admin.ASSIGN_TITLE, scope_mode=False,
                                  parent=self.dialog_parent())
         self._last_dialog = dlg
         if self._exec_dialogs and dlg.exec() != dlg.DialogCode.Accepted:
@@ -599,15 +576,9 @@ class AccessActivity(PageActivity):
             if isinstance(payload, dict):
                 self._folder_hint.setText(said)
 
-        from bll.store import folder_people
+        from bll.auth import access_admin
 
-        def job(conn):
-            rows = [dict(r) for r in conn.execute(
-                "SELECT id, order_no, customer, project_name FROM orders ORDER BY updated_at DESC, id DESC")]
-            people = folder_people.order_people(conn, [r["id"] for r in rows]) if rows else {}
-            return {"rows": rows, "people": people, "seen": folder_people.seen_names(conn)}
-
-        if not self._run_db("folders", job, label="正在列出订单文件夹", on_done=after):
+        if not self._run_db("folders", access_admin.folder_rows, label="正在列出订单文件夹", on_done=after):
             self._folder_hint.setText(said)
 
     # ---------------------------------------------------------------- 键的灰亮

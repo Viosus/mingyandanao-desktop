@@ -23,12 +23,10 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from bll.auth.access_admin import SCOPE_ALL_CHOICE as ALL_TEXT, SCOPE_SOME_CHOICE as SOME_TEXT
 from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role, wire_button_cursors
 from ui.widgets.tips import bare_placeholder
-
-ALL_TEXT = "全部文件夹"
-SOME_TEXT = "只看和这些人相关的"
 
 
 class PeoplePickerDialog(QDialog):

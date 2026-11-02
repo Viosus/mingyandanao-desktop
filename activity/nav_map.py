@@ -47,7 +47,7 @@ NAV_LINKS = (("erp", "ERP", "link"),)
 #: 只给本厂管理员摆的页（2026-11-01「权限管理」，用户「管理系统需要在侧边栏上作为单独一个功能出现」）：
 #: 是一页（亮、能右键开窗），摆在「设置」上方，缺省藏着，壳层按身份开关（`MainWindow._sync_admin_items`）。
 #: **不进 `SIDEBAR_KEYS`**：那一份的每一项都要有 Ctrl+K 名册、新手引导一步、网页版侧栏一项，而这一项只有管理员看得见、
-#: 网页版还没做（账本记着）；`owner_of` / `label_of` 照样认它。
+#: 网页版侧栏由 `/api/shell` 的 `admin` 单独交（2026-11-02）；`owner_of` / `label_of` 照样认它。
 NAV_ADMIN = (("access", "权限管理", "shield"),)
 ADMIN_KEYS = tuple(k for k, _l, _i in NAV_ADMIN)
 

@@ -202,57 +202,6 @@ def put_prefs(body: PrefsBody, user: WebUser = Depends(current_user)) -> dict:
     return _prefs_payload(prefs)
 
 
-# ---------------------------------------------------------------- 维护权限（管理员分配，电脑版设置页同一块）
-
-class CapsChange(BaseModel):
-    username: str = ""
-    caps: list[str] = []
-
-
-class CapsBody(BaseModel):
-    changes: list[CapsChange] = []
-
-
-def _glass_args(request: Request) -> dict:
-    """caps_admin 用这个进程连账号服务的那个口（本机 8630）；测试里是假账号服务。"""
-    glass = request.app.state.brain.glass
-    return {"transport": getattr(glass, "_transport", None), "base_url": glass.base_url}
-
-
-def _caps_payload(members, result: str) -> dict:
-    from bll.auth import caps_admin
-    from bll.auth.caps import CAPS
-
-    return {
-        "columns": list(caps_admin.member_columns()),
-        "caps": list(CAPS),
-        "members": None if members is None else [
-            {"username": m["username"], "name": m["name"], "membership_label": m["membership_label"],
-             "caps": list(m["caps"]), "fixed": bool(m["fixed"])} for m in members],
-        "result": result,
-    }
-
-
-@router.get("/caps/members")
-def caps_members(request: Request, user: WebUser = Depends(current_user)) -> dict:
-    """本公司的人与他们的权限（只给管理员用；账号服务那一头只认 admin，不是管理员它会照实说）。"""
-    from bll.auth import caps_admin
-
-    members, why = caps_admin.list_members(**_glass_args(request))
-    return _caps_payload(members, why if members is None else caps_admin.members_note(len(members)))
-
-
-@router.post("/caps")
-def caps_save(body: CapsBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
-    """只发改过的那几个人（前端算出来的），一个没成不拦其余的人；发完再取一遍名单（同电脑版）。"""
-    from bll.auth import caps_admin
-
-    args = _glass_args(request)
-    said = caps_admin.assign_many([(c.username, tuple(c.caps)) for c in body.changes], **args)
-    members, why = caps_admin.list_members(**args)
-    return _caps_payload(members, said or why)
-
-
 # ---------------------------------------------------------------- 头像（按公司 + 账号存在服务器的数据盘上，同电脑版 bll/avatar）
 
 AVATAR_MAX_BYTES = 30 * 1024 * 1024

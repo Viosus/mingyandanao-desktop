@@ -33,6 +33,21 @@ EXAMPLE_QUESTIONS = (
     "把「客户带料要去掉切割工序」记进知识库",
 )
 
+#: 明言AI 的常用工具栏（2026-11-01，用户「平常收起为一个图标，点击可以展开」）：(键, 名字, 图标)。
+#: 电脑版 `ui/widgets/chat_tools_bar` 与网页版 `/api/chat/meta` 同一份；以后新工具往这里加
+CHAT_TOOLS = (("rule_optimize", "优化转换规则", "tune"),)
+
+
+def chat_tools() -> list[tuple[str, str, str]]:
+    """这个人此刻能用的那几样：看不到 AI 规则的人（2026-11-01 权限管理）「优化转换规则」不摆。判不出来照旧摆着。"""
+    try:
+        from bll.auth import limits
+
+        rules_ok = limits.can_view_rules()
+    except Exception:  # noqa: BLE001 - 判不出来就照旧摆
+        rules_ok = True
+    return [t for t in CHAT_TOOLS if t[0] != "rule_optimize" or rules_ok]
+
 
 def session_label(title: str, mode: str, names: dict | None = None) -> str:
     """会话在列表里的显示名。维护模式加纯文字前缀（铁律 5 禁图形记号）；别的工作模式（2026-10-16）

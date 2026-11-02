@@ -15,12 +15,13 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QPushButton, QWidget
 
+from bll.widgets.chat_text import CHAT_TOOLS
 from bll.widgets.theme import T
 from ui.widgets.brain.choice_chips import FlowLayout
 from ui.widgets.line_icons import bind_icon
 
-#: 工具栏里的几样：(键, 名字, 图标)。键交给对话页（`ChatActivity.use_tool`）
-TOOLS = (("rule_optimize", "优化转换规则", "tune"),)
+#: 工具栏里的几样：(键, 名字, 图标)。键交给对话页（`ChatActivity.use_tool`）；名册在 bll 一份（网页版同用）
+TOOLS = CHAT_TOOLS
 
 
 class ChatToolsBar(QWidget):

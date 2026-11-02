@@ -8,6 +8,17 @@ export interface ChatMeta {
   name_max: number
   instructions_max: number
   maintenance_ready: boolean
+  /** 常用工具栏：这个人此刻能用的那几样（电脑版 bll/widgets/chat_text.CHAT_TOOLS） */
+  tools: { key: string; label: string; icon: string }[]
+  /** 「优化转换规则」那扇窗「改哪几类规则」那一排（第一项是「都适用」） */
+  layouts: { key: string; label: string }[]
+}
+
+/** 「优化转换规则」那扇窗交出来的一份文件：从电脑上选的（file）或资源页拖来的库里的文件（id） */
+export interface OptimizeEntry {
+  name: string
+  file?: File
+  id?: number
 }
 
 export interface WorkMode {

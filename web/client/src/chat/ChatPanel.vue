@@ -25,9 +25,11 @@ import { filesIn, pickFiles } from '../uploads'
 import type { ChatItem, DropFile, SideContext, WorkMode } from './chatTypes'
 import {
   addLibraryFiles, cardTitle, chat, decideCard, decideFile, deleteMode, deleteSession, enterChat, focusTick, newSession,
-  offerFiles, offerProducts, openSession, renameSession, send, setDropPages, showEarlier, stop, switchMode,
+  offerFiles, offerProducts, openSession, renameSession, send, setDropPages, showEarlier, startRuleOptimize, stop,
+  switchMode,
 } from './chatState'
 import ParseTargetDialog from './ParseTargetDialog.vue'
+import RuleOptimizeDialog from './RuleOptimizeDialog.vue'
 import WorkModeDialog from './WorkModeDialog.vue'
 
 const props = defineProps<{ host: 'panel' | 'page' }>()
@@ -235,6 +237,33 @@ async function doDelete(id: number) {
   }
   const yes = await askConfirm({ title: zh.name.confirmDelete, body, ok: zh.name.delete, danger: true })
   if (yes) await deleteSession(id)
+}
+
+// ---- 常用工具栏（2026-11-02，电脑版 chat_tools_bar）：平常收起成输入框那一排的一枚图标，点开在输入框上面露出一条；
+//      点了其中一样也收起。看不到 AI 规则的人没有「优化转换规则」（服务端交的名册里就没有） ----
+
+const toolsOpen = ref(false)
+const tools = computed(() => chat.meta?.tools ?? [])
+const optimizeOpen = ref(false)
+/** 「改哪几类规则」一开始勾哪几类：这一回上一次点「开始优化」时勾的，没有就加工承揽合同（同电脑版） */
+const lastLayouts = ref('contract')
+
+function useTool(key: string) {
+  toolsOpen.value = false
+  if (key === 'rule_optimize') {
+    if (chat.busy) {
+      chat.hint = zh.result.busyNotSent
+      return
+    }
+    optimizeOpen.value = true
+  }
+}
+
+async function onOptimize(v: { human: { name: string; file?: File; id?: number }[]; inputs: { name: string; file?: File; id?: number }[];
+  notes: string; layouts: string }) {
+  optimizeOpen.value = false
+  lastLayouts.value = v.layouts
+  await startRuleOptimize(v)
 }
 
 // ---- 模式切换 ----
@@ -465,12 +494,20 @@ const currentFolder = computed(() => resourcesState.openFolder ?? null)
           </div>
         </div>
         <div class="composer-wrap">
+          <div v-if="toolsOpen && tools.length" class="tools-bar">
+            <button v-for="t in tools" :key="t.key" type="button" class="tool-chip" @click="useTool(t.key)">
+              <LineIcon :name="t.icon" :size="16" />
+              <span>{{ t.label }}</span>
+            </button>
+          </div>
           <div class="composer" :class="{ focused }" data-tour="input">
             <textarea ref="inputEl" v-model="chat.input" class="input" rows="1" :readonly="chat.busy"
                       :aria-label="zh.name.send" @keydown="onKey" @paste="onPaste" @focus="focused = true"
                       @blur="focused = false" />
             <div class="actions">
               <IconButton icon="plus" :name="zh.name.file" data-tour="file" @click="pickFromDisk" />
+              <IconButton v-if="tools.length" icon="toolbox" :name="zh.name.tools" :class="{ on: toolsOpen }"
+                          data-tour="tools" @click="toolsOpen = !toolsOpen" />
               <IconButton icon="panel-right" :name="zh.name.sidePanel" :class="{ on: chat.sideOpen }" @click="toggleSide" />
               <button v-if="!chat.busy" type="button" class="mode-btn" data-tour="mode" @click="openModeMenu">{{ zh.name.modeSwitch }}</button>
               <span v-else class="spinner" />
@@ -513,6 +550,8 @@ const currentFolder = computed(() => resourcesState.openFolder ?? null)
     <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" :items="menu.items"
                  @pick="(k: string) => { menu.open = false; menu.on(k) }" @close="menu.open = false" />
     <WorkModeDialog :open="modeDialog.open" :mode="modeDialog.mode" @close="modeDialog = { open: false, mode: null }" />
+    <RuleOptimizeDialog :open="optimizeOpen" :layouts="chat.meta?.layouts ?? []" :picked="lastLayouts"
+                        @start="onOptimize" @close="optimizeOpen = false" />
     <ParseTargetDialog :open="!!parseFor" :name="parseFor?.name || ''" :detail="parseFor?.detail || ''" :current="currentFolder"
                        @pick="onParseChosen" @close="onParseCancelled" />
     <PdfPagesDialog :open="!!pagesFor" :src="pagesFor ? pagesSrc(pagesFor) : ''" :name="pagesFor?.name || ''"
@@ -828,6 +867,34 @@ const currentFolder = computed(() => resourcesState.openFolder ?? null)
   width: 100%;
   margin: 0 auto;
   padding: 0 20px 10px;
+}
+
+.tools-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.tool-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border-ctrl);
+  border-radius: var(--radius-button);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font: inherit;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+.tool-chip:hover {
+  background: var(--bg-hover);
+}
+
+.tool-chip :deep(svg) {
+  color: var(--accent-icon);
 }
 
 .composer {

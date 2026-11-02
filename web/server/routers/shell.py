@@ -45,7 +45,8 @@ def _tab_ok(key: str) -> bool:
 
 @router.get("/shell")
 def shell(request: Request, user: WebUser = Depends(current_user)) -> dict:
-    from activity.nav_map import FOLDED_OWNER, KNOWLEDGE_SEGMENTS, NAV_BOTTOM, NAV_LINKS, NAV_SECTIONS
+    from activity.nav_map import FOLDED_OWNER, KNOWLEDGE_SEGMENTS, NAV_ADMIN, NAV_BOTTOM, NAV_LINKS, NAV_SECTIONS
+    from bll.auth.access_admin import is_admin
     from activity.ui_actions import KNOWN_PAGES, PAGE_TITLES, open_page_target
     from bll import company
     from web.server.routers.home import cards_of_user
@@ -71,6 +72,8 @@ def shell(request: Request, user: WebUser = Depends(current_user)) -> dict:
                     "name": company.value_of("name", prof) or company.value_of("short_name", prof)},
         "nav": [{"title": title, "items": _items(items)} for title, items in NAV_SECTIONS],
         "bottom": _items(NAV_BOTTOM),
+        # 只给本厂管理员摆的页（「权限管理」，摆在「设置」上方；电脑版 MainWindow._sync_admin_items 同一份判据）
+        "admin": _items(NAV_ADMIN) if is_admin() else [],
         "links": links,
         "pages": dict(PAGE_TITLES),
         # 知识库的几段（电脑版 activity/nav_map.KNOWLEDGE_SEGMENTS 同一份）；看不到公司知识库 / AI 规则的人那几段不摆

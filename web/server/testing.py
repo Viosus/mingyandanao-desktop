@@ -41,6 +41,8 @@ class FakeGlassAuth:
     logins: list = field(default_factory=list)
     session_company: dict = field(default_factory=dict)  # 会话令牌 → 这次登录选定的那家
     profile_calls: int = 0
+    assigns: list = field(default_factory=list)  # 权限管理 POST /api/auth/access 的每一次请求体
+    refuse: set = field(default_factory=set)     # 这几个账号保存时账号服务回 400（一个人没存成不拦其余的人）
     down: bool = False
     expires_in: timedelta = timedelta(days=30)
 
@@ -87,7 +89,8 @@ class FakeGlassAuth:
         if path == "/api/auth/logout":
             self.sessions.pop(request.headers.get("x-token") or "", None)
             return httpx.Response(200, json={"ok": True})
-        if path in ("/api/auth/caps/members", "/api/auth/caps"):
+        if path in ("/api/auth/access/members", "/api/auth/access"):
+            # 照账号服务 server/access.py（2026-11-01 权限管理）：只认 admin；给了哪一格才改哪一格；scope null = 全部
             name = self.sessions.get(request.headers.get("x-token") or "")
             if name is None:
                 return httpx.Response(401, json={"detail": "登录已失效"})
@@ -96,14 +99,36 @@ class FakeGlassAuth:
             if path.endswith("/members"):
                 return httpx.Response(200, json={"members": [
                     {"username": u, "name": v.name, "membership_label": v.membership, "caps": list(v.caps or ()),
-                     "fixed": v.membership == "admin"} for u, v in self.users.items() if v.company == COMPANY]})
+                     "limits": list(v.limits), "scope": self.scope_of(u), "fixed": v.membership == "admin"}
+                    for u, v in self.users.items() if v.company == COMPANY]})
             body = json.loads(request.content or b"{}")
+            self.assigns.append(body)
             target = self.users.get(body.get("username"))
-            if target is None:
-                return httpx.Response(404, json={"detail": "没有这个账号"})
-            target.caps = tuple(body.get("caps") or ())
+            if target is None or target.company != COMPANY:
+                return httpx.Response(404, json={"detail": "这家公司里没有这个账号"})
+            if target.membership == "admin":
+                return httpx.Response(400, json={"detail": "管理员本来就有全部权限、看全部文件夹，不用设"})
+            if body.get("username") in self.refuse:
+                return httpx.Response(400, json={"detail": "不认得的人：n:谁"})
+            if "caps" in body:
+                target.caps = tuple(body.get("caps") or ())
+            if "limits" in body:
+                target.limits = tuple(body.get("limits") or ())
+            if "scope" in body:
+                scope = body.get("scope")
+                me = f"u:{body['username']}" + (f"={target.name}" if target.name else "")
+                target.people = None if scope is None else (me,) + tuple(k for k in scope if k != f"u:{body['username']}")
             return httpx.Response(200, json={"ok": True})
         return httpx.Response(404, json={"detail": "not found"})
+
+    def scope_of(self, username: str) -> list | None:
+        """一个人存着的文件夹范围（不含自己）：None = 全部。令牌 `p` 那一份里第一条是自己。"""
+        from bll.store.folder_people import split_entry
+
+        people = self.users[username].people
+        if people is None:
+            return None
+        return [split_entry(e)[0] for e in people[1:] if split_entry(e)[0]]
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self.handle)

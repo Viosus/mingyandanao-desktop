@@ -105,6 +105,16 @@ def scope_zh(task: Task) -> str:
     return layout_zh(task.layouts)
 
 
+#: 「开始优化」没开始的两种原因（电脑版对话页与网页版同一句，2026-11-02）
+NO_HUMAN = "没有人工做的文件，没开始优化。"
+NO_INPUT = "没有输入的文件，没开始优化。"
+
+
+def session_title(task: Task) -> str:
+    """开出来的那个对话叫什么（对话名最多 20 个字）。"""
+    return f"优化转换规则（{scope_zh(task)}）"[:20]
+
+
 def _features(task: Task) -> tuple[str, ...]:
     """这种对话里能改的规则的「适用」：转格式；勾了「都适用」时连「都适用」的规则也算（它也管着转格式）。"""
     return (_FORMAT, "any") if scope(task) is None else (_FORMAT,)

@@ -107,12 +107,19 @@ def meta(user: WebUser = Depends(current_user)) -> dict:
     from bll.auth.maintenance import is_configured
     from bll.widgets import chat_text
 
+    from bll.knowledge.model import LAYOUT_ZH, PICK_LAYOUTS
+
     conf = work_modes.settings()
     return {"greeting": chat_text.GREETING, "examples": list(chat_text.EXAMPLE_QUESTIONS),
             "history_turns": chat_text.history_render_turns(),
             "groups": [{"key": k, "label": entry[0]} for k, entry in TOOL_GROUPS.items()],
             "name_max": conf["name_max"], "instructions_max": conf["instructions_max"],
-            "maintenance_ready": bool(is_configured())}
+            "maintenance_ready": bool(is_configured()),
+            # 常用工具栏（2026-11-01 电脑版、11-02 网页版）：这个人此刻能用的那几样（看不到 AI 规则的人没有「优化转换规则」）
+            "tools": [{"key": k, "label": label, "icon": icon} for k, label, icon in chat_text.chat_tools()],
+            # 「优化转换规则」那扇窗「改哪几类规则」那一排（同「AI 规矩」里「版式」那一排，电脑版 LayoutChecks）
+            "layouts": [{"key": "any", "label": LAYOUT_ZH.get("any", "")}]
+                       + [{"key": k, "label": LAYOUT_ZH.get(k, k)} for k in PICK_LAYOUTS]}
 
 
 @router.get("/chat/modes")
@@ -546,6 +553,101 @@ def add_library(sid: int, body: LibraryBody, user: WebUser = Depends(current_use
     return {"files": files, "sends": sends, "result": f"已放进对话：{names}。"}
 
 
+class OptimizeEntry(BaseModel):
+    #: 从电脑上交进来的那一份（暂存号）；资源页拖来的库里的文件给 file_id
+    token: str = ""
+    file_id: int | None = None
+    name: str = ""
+
+
+class OptimizeBody(BaseModel):
+    human: list[OptimizeEntry] = Field(default_factory=list)
+    inputs: list[OptimizeEntry] = Field(default_factory=list)
+    notes: str = ""
+    layouts: str | list[str] = "contract"
+
+
+@router.post("/chat/rule-optimize")
+def rule_optimize(body: OptimizeBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """「开始优化」（常用工具栏的第一样，同电脑版 `ChatActivity.start_rule_optimize`）：开一个「总结规则」模式的新对话、
+    记下任务（改哪几类、临时信息，`bll/rules/optimize`）、文件按角色记进去，交回替人发的那一句（浏览器打开这个对话、
+    文件传完了照常发出去）。库里的文件直接记；电脑上交进来的那几份在后台登记（事件 `chat_file`，交回 `files`）。"""
+    from bll.ai import session_files, work_modes
+    from bll.ai.tools import name_of
+    from bll.auth import limits
+    from bll.errtext import said
+    from bll.rules import optimize
+    from bll.widgets import chat_text
+    from web.server.routers.resources import _file_row
+
+    if not limits.can_view_rules():
+        raise forbidden(limits.VIEW_HIDDEN_SAID[limits.RULES_HIDDEN] + "。")
+    notes = str(body.notes or "").strip()
+    human = [e for e in body.human if e.token or e.file_id is not None][:1]
+    inputs = [e for e in body.inputs if e.token or e.file_id is not None]
+    if not human:
+        raise bad_request(optimize.NO_HUMAN)
+    if not inputs and not notes:
+        raise bad_request(optimize.NO_INPUT)
+    library: list[tuple[str, int, str]] = []
+    staged: list[tuple[str, str]] = []
+    with open_conn() as conn:
+        for role, entries in ((optimize.ROLE_HUMAN, human), (optimize.ROLE_INPUT, inputs)):
+            for e in entries:
+                if e.file_id is not None:
+                    row = _file_row(conn, int(e.file_id))      # 看不见的那一份在这里就 404
+                    library.append((role, int(row["id"]), name_of(row) or e.name or f"文件{row['id']}"))
+                else:
+                    staged.append((role, e.token))
+    paths = staging.take(user, [t for _r, t in staged]) if staged else []
+    task = optimize.make(body.layouts or "contract", notes)
+    uc = _uc(request, user)
+    try:
+        sid = uc.service.create_session(mode=work_modes.RULE_LEARN)
+        uc.service.rename_session(sid, optimize.session_title(task))
+    except OSError as exc:
+        raise bad_request(f"打不开数据库，没开始优化：{said(exc)}") from exc
+    optimize.save(sid, task)
+    files, sends = session_files.load(sid)
+    for role, fid, name in library:
+        chat_text.remember_row(files, fid, name, sends, role=role)
+    session_files.save(sid, files, sends)
+    human_names = [n for r, _f, n in library if r == optimize.ROLE_HUMAN] + \
+        [p.name for (r, _t), p in zip(staged, paths) if r == optimize.ROLE_HUMAN]
+    input_names = [n for r, _f, n in library if r == optimize.ROLE_INPUT] + \
+        [p.name for (r, _t), p in zip(staged, paths) if r == optimize.ROLE_INPUT]
+    out = {"id": sid, "mode": work_modes.RULE_LEARN, "title": optimize.session_title(task),
+           "text": optimize.request_text(task, human_names, input_names), "files": files, "job_id": None}
+    if not paths:
+        return out
+    roles = [r for r, _t in staged]
+
+    def work(job):
+        from bll.sources import importer
+        from bll.store import db
+
+        conn = db.connect()
+        try:
+            notes_out: list[str] = []
+            for i, (role, path) in enumerate(zip(roles, paths)):
+                job.progress(done=i, total=len(paths), label=path.name, verb=IMPORT_VERB)
+                result = importer.import_file(conn, str(path), parse=False)
+                if result.ok and result.file_id:
+                    staging.drop_if_on_cloud(conn, path, result.file_id)
+                    rows, seq = session_files.load(sid)
+                    chat_text.remember_row(rows, int(result.file_id), path.name, seq, role=role)
+                    session_files.save(sid, rows, seq)
+                else:
+                    notes_out.append(chat_text.import_said(conn, result, "register", None, ""))
+            rows, _seq = session_files.load(sid)
+            return {"files": rows, "result": "\n".join(n for n in notes_out if n)}
+        finally:
+            conn.close()
+
+    out["job_id"] = request.app.state.brain.jobs.submit(user.key, "chat_file", work, heavy=True).id
+    return out
+
+
 class StageCopyBody(BaseModel):
     src: str
 
@@ -622,7 +724,9 @@ def side(user: WebUser = Depends(current_user)) -> dict:
 
 
 #: 表格右键「问 AI」：哪一种表、问句里叫它什么（同电脑版 install_row_menu / install_card_menu 的 label）
-ASK_LABELS = {"orders": "订单", "files": "文件", "final": "已制合同", "customers": "客户"}
+ASK_LABELS = {"orders": "订单", "files": "文件", "final": "已制合同", "customers": "客户",
+              # 权限管理那两张表（2026-11-02，同电脑版 access_activity 的 install_row_menu label）
+              "accounts": "账号", "folders": "订单号"}
 
 
 class AskBody(BaseModel):
@@ -665,10 +769,10 @@ def ask_text(body: AskBody, user: WebUser = Depends(current_user)) -> dict:
         raise bad_request(NO_SUCH_ACTION)
     from bll.widgets.chat_text import default_question
 
-    if body.kind == "customers":
+    if body.kind in ("customers", "accounts"):
         rows = [{"name": str(r.get("name") or "")} for r in body.rows if isinstance(r, dict)]
     else:
-        rows = _rows_of(body.kind, body.ids[:200])
+        rows = _rows_of("orders" if body.kind == "folders" else body.kind, body.ids[:200])
     return {"text": default_question(label, rows) if rows else ""}
 
 

@@ -17,8 +17,8 @@ import { session } from '../session'
 import { refreshBadges } from '../shell/badges'
 import { dropStaged, uploadFiles, type Staged } from '../uploads'
 import type {
-  CardJson, ChatEvent, ChatItem, ChatMeta, DropFile, FileJobResult, ModesPayload, SessionDetail, SessionFile,
-  SessionRow, TurnJson, TurnResult,
+  CardJson, ChatEvent, ChatItem, ChatMeta, DropFile, FileJobResult, ModesPayload, OptimizeEntry, SessionDetail,
+  SessionFile, SessionRow, TurnJson, TurnResult,
 } from './chatTypes'
 
 let uid = 1
@@ -605,6 +605,57 @@ function releaseHeld(): void {
   void dispatch(text)
 }
 
+// ---------------------------------------------------------------- 常用工具栏：优化转换规则（2026-11-02）
+
+/** 「开始优化」（同电脑版 `ChatActivity.start_rule_optimize`）：电脑上选的那几份先交进暂存；服务端开一个「总结规则」模式的
+ *  新对话、记下任务、文件按角色记进去，交回替人发的那一句。这里打开那个对话、发出那一句——电脑上交进来的还在后台登记时
+ *  照「等文件传完再发」那一套排着（chat.importing / chat.held）。回空串 = 发出去了（或排着），否则是为什么没开始。 */
+export async function startRuleOptimize(v: { human: OptimizeEntry[]; inputs: OptimizeEntry[]; notes: string;
+  layouts: string }): Promise<string> {
+  chat.panelOpen = true
+  if (chat.busy) return refuse(zh.result.busyNotSent)
+  if (chat.items.some((i) => i.kind === 'card' && i.state === 'waiting')) return refuse(zh.result.waitingNotSent)
+  if (chat.input.trim()) return refuse(zh.result.halfTyped)
+  const pack = async (entries: OptimizeEntry[]) => {
+    const local = entries.filter((e) => e.file)
+    const staged = local.length ? await uploadFiles(local.map((e) => e.file as File)) : []
+    return [...entries.filter((e) => e.id !== undefined).map((e) => ({ file_id: e.id, name: e.name })),
+      ...staged.map((s) => ({ token: s.token, name: s.name }))]
+  }
+  let got: { id: number; text: string; files: SessionFile[]; job_id: string | null }
+  try {
+    const human = await pack(v.human)
+    const inputs = await pack(v.inputs)
+    got = await api('chat/rule-optimize', { method: 'POST', body: { human, inputs, notes: v.notes, layouts: v.layouts } })
+  } catch (err) {
+    return refuse(errorText(err))
+  }
+  await loadSessions()
+  await openSession(got.id, { force: true })
+  if (chat.current !== got.id) return chat.hint
+  chat.files = got.files
+  if (got.job_id) {
+    chat.importing += 1
+    const sid = got.id
+    followJob<{ files: SessionFile[]; result: string }>(got.job_id, {
+      done: (result) => {
+        if (sid === chat.current) {
+          chat.files = result.files
+          if (result.result) chat.items.push({ kind: 'notice', uid: nextUid(), text: result.result, tone: 'info' })
+        }
+        chat.importing = Math.max(0, chat.importing - 1)
+        releaseHeld()
+      },
+      error: (message) => {
+        chat.hint = message
+        chat.importing = Math.max(0, chat.importing - 1)
+        releaseHeld()
+      },
+    })
+  }
+  return send(got.text)
+}
+
 /** PDF 选页改了：还没「让 AI 读」的只记在卡片上；读过的那一份名单里跟着改，下一句起照新选的读 */
 export async function setDropPages(drop: DropFile, pages: number[]): Promise<void> {
   drop.pages = pages
@@ -681,7 +732,8 @@ export function prefill(text: string): void {
 export const focusTick = reactive({ value: 0 })
 
 /** 「问 AI」那一句由服务端照电脑版拼（表格右键兜底、核对报告、Excel 页、AI收件箱页签） */
-export async function askAi(body: { kind: 'orders' | 'files' | 'final' | 'customers' | 'check' | 'excel' | 'inbox';
+export async function askAi(body: { kind: 'orders' | 'files' | 'final' | 'customers' | 'check' | 'excel' | 'inbox'
+    | 'accounts' | 'folders';
   ids?: number[]; rows?: Record<string, unknown>[]; file_id?: number | null; name?: string;
   order_id?: number | null }): Promise<void> {
   try {

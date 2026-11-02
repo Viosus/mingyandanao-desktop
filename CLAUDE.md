@@ -3618,7 +3618,8 @@
   ④ 知识库 / 规则：知识库页那几段不摆、明言AI `tools.TOOL_VIEW` 那几个工具不给看也拦、「总结规则」模式 / 「优化转换规则」/ 整理页「转换规则」/
   收件箱「收件规则」「检查项」「一句话写规则」不摆、对应的维护权限作废（`caps.has`）；**新加一个列 / 读 / 改知识页或规则的工具，同一笔加进 `TOOL_VIEW`**。
   ⑤ 侧栏那一项 `nav_map.NAV_ADMIN`（key `access`），**不进 `SIDEBAR_KEYS`**（那一份要 Ctrl+K、新手引导、网页版侧栏各一项），只给用公司账号登录的
-  admin 摆；网页版这一页没做（账本「待做」第 9 期），网页版的过滤与知识库闸门照同一份 bll 已经生效。
+  admin 摆；网页版这一页 2026-11-02 做了（`web/server/routers/access.py`、`AccessPage.vue`，设置里那块维护权限同电脑版挪过来），
+  判据、字、列文件夹的查询都收在 `bll/auth/access_admin`，电脑版转调同一份。
   账号服务 2026-11-02 北京 10:37 部署（备份 `server-20261102-103732-before-access` 与同名 `.db`，说明 `PATCH-20261101-access.txt`），验过没令牌 401、
   非管理员 403、老 caps 接口照旧、没设范围的人令牌里没有 `p`。**发版要 ≥ 1.11.0 才认得这几样**（1.10.0 是另一会话 11-02 发的，不含这一笔）；
   发之前别给任何人设范围或新两项——老版本登录会被拦下。测试 `tests/test_folder_scope.py`、`test_access_page_offscreen.py`、`test_web_access_limits.py`、
@@ -4512,7 +4513,8 @@
   ④ **对照与样本回归不再只认加工承揽合同**：订单、对账单、订货明细同一套读法（`contract_diff._HEAD_LABELS` 认客户名称 / 订货日期…、
   `_requirements_under` 读明细「备注」栏、日期按同一天比、程序写出来的对账单是公式没存值的 `_formula_gaps` 那几格一边空着不算不一样），
   样本按同一族挑（`trial.family`）。提示词「## 工作模式：rule_learn」末尾教模型这种对话一路做到 skill_propose、别问哪份是哪份。
-  手册六章「常用工具栏、优化转换规则」，网页版账本一行待做（网页版手册写着暂时用电脑版）。
+  手册六章「常用工具栏、优化转换规则」；网页版 2026-11-02 跟上（`POST /api/chat/rule-optimize`、`chat/RuleOptimizeDialog.vue`，
+  名册 `bll/widgets/chat_text.CHAT_TOOLS` 两边共用，29 号文档五之十二）。
   **真模型跑过三遍（2026-11-02，比对组组10、qwen3.8-max，沙箱库 + 测试 key，脚本在会话 scratchpad 没进仓库）**：一路做到 skill_propose、
   试转不弹卡、新规则自动补 feature / layout、交之前 skill_check、带着样本原话的被点出来改掉，每遍 11～12 分钟（max 开着思考链，一次试转约 1 分钟）。
   照出三处、当场改了（别退回去）：⑤ **对照要比附加计费行**——试转把料单 Sheet2 的副框清单写成五行没价的「副框共计N米」（数量当成了米），

@@ -1,0 +1,199 @@
+"""侧栏「权限管理」那一页（2026-11-02 网页版，对齐电脑版 activity/access_activity.py，手册十七章）。
+
+一页管本厂每个人的全部权限，外加每个订单文件夹和谁相关。判据、字、请求全在 bll 一份：
+- 人员那一半：账号服务的 `GET /api/auth/access/members` 与 `POST /api/auth/access`（`bll/auth/access_admin`，只认 admin、
+  只管这次登录连着的那家）；那六格勾选框的口径（`switches_of` / `set_switch`）、「能看到的文件夹」那一格的写法（`scope_text`）、
+  能挑的人（`roster`）都在那里；
+- 文件夹那一半：公司库里的数据（`access_admin.folder_rows` / `bll/store/folder_people.set_manual`）。
+
+只给用公司账号登录的管理员（`access_admin.is_admin`，电脑版同一份）：别人进来一律 403 照实说一句。侧栏那一项也只对他们摆
+（`routers/shell.py` 的 `admin`）。
+
+保存：浏览器交回自己读进来那一刻的样子（`before`）与改完的样子（`after`），**只把这个人在页上真改了的那几格**套到账号服务此刻的
+那一份上再比（`access_admin.changes`）——别的管理员同时改过的格子不会被这边读进来的旧值冲掉，账号服务认得、我们不认得的限制原样留着。
+被改的人重新登录网页版（或电脑版重启 / 点「刷新配置」、手机重新打开 App）才生效。
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+from fastapi import APIRouter, Depends, Request
+from pydantic import BaseModel, Field
+
+from web.server.db import bad_request, forbidden, open_conn
+from web.server.deps import WebUser, current_user
+
+router = APIRouter()
+
+#: 文件夹那一段一次最多指定几个
+MAX_FOLDERS = 2000
+
+
+def _require_admin() -> None:
+    from bll.auth import access_admin
+
+    if not access_admin.is_admin():
+        raise forbidden(access_admin.NOT_ADMIN)
+
+
+def _glass_args(request: Request) -> dict:
+    """access_admin 用这个进程连账号服务的那个口（本机 8630）；测试里是假账号服务。"""
+    glass = request.app.state.brain.glass
+    return {"transport": getattr(glass, "_transport", None), "base_url": glass.base_url}
+
+
+def _texts() -> dict:
+    from bll.auth import access_admin
+
+    return {
+        "scope_all": access_admin.SCOPE_ALL, "scope_self": access_admin.SCOPE_SELF, "scope_some": access_admin.SCOPE_SOME,
+        "all_choice": access_admin.SCOPE_ALL_CHOICE, "some_choice": access_admin.SCOPE_SOME_CHOICE,
+        "scope_title": access_admin.SCOPE_TITLE, "assign_title": access_admin.ASSIGN_TITLE,
+        "admin_all": access_admin.ADMIN_ALL_SCOPE, "no_change": access_admin.NO_CHANGE,
+    }
+
+
+def _member_view(m, people, members) -> dict:
+    from bll.auth import access_admin
+
+    return {"username": m.username, "name": m.name, "membership_label": m.membership_label, "fixed": m.fixed,
+            "key": m.key, "scope": None if m.scope is None else list(m.scope),
+            "scope_text": access_admin.scope_text(m, people, members),
+            "switches": access_admin.switches_of(m)}
+
+
+def _folder_view(r: dict, people, members) -> dict:
+    from bll.auth import access_admin
+    from bll.store.order_ops import order_no_text
+
+    return {"id": int(r["id"]), "order_no": order_no_text(r), "customer": str(r.get("customer") or ""),
+            "project_name": str(r.get("project_name") or ""),
+            "auto_text": "、".join(access_admin.labels(r.get("auto"), people, members)),
+            "manual_text": "、".join(access_admin.labels(r.get("manual"), people, members)),
+            "manual": list(r.get("manual") or ()), "unknown": access_admin.unknown_folder(r)}
+
+
+def _folders() -> tuple[dict | None, str]:
+    """(文件夹那一段, 读不出来时那一句)。连不上公司库只让这一半空着，人员那一半照摆。"""
+    from bll.auth import access_admin
+    from bll.errtext import said
+    from bll.store import db
+
+    try:
+        conn = db.connect()
+    except OSError as exc:
+        return None, said(exc)
+    try:
+        return access_admin.folder_rows(conn), ""
+    finally:
+        conn.close()
+
+
+def _state(request: Request, *, people_said: str = "", folders_said: str = "") -> dict:
+    from bll.auth import access_admin
+
+    members, why = access_admin.list_members(**_glass_args(request))
+    data, folders_why = _folders()
+    rows = (data or {}).get("rows") or []
+    seen = (data or {}).get("seen") or []
+    listed = members or []
+    people = access_admin.roster(listed, seen)
+    if members is None:
+        people_note = people_said or why
+    elif not members:
+        people_note = people_said or access_admin.NO_MEMBERS
+    else:
+        people_note = people_said or access_admin.members_note(len(members), len(people))
+    if data is None:
+        folder_note = folders_said or folders_why
+    elif rows:
+        folder_note = folders_said or access_admin.folders_note(len(rows), sum(1 for r in rows if access_admin.unknown_folder(r)))
+    else:
+        folder_note = folders_said
+    return {
+        "segments": [{"key": k, "label": zh} for k, zh in access_admin.SEGMENTS],
+        "filters": [{"key": k, "label": zh} for k, zh in access_admin.FOLDER_FILTERS],
+        "member_columns": list(access_admin.member_columns()),
+        "switch_keys": [k for k, _zh in access_admin.switch_columns()],
+        "folder_columns": list(access_admin.folder_columns()),
+        "texts": _texts(),
+        "members": None if members is None else [_member_view(m, people, listed) for m in listed],
+        "people": [{"key": p.key, "label": p.label} for p in people],
+        "people_note": people_note,
+        "folders": None if data is None else [_folder_view(r, people, listed) for r in rows],
+        "folder_note": folder_note,
+    }
+
+
+@router.get("/access")
+def access_state(request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """进门 / 「刷新」：本公司的人与他们的全部权限、能挑的人、每个订单文件夹和谁相关。"""
+    _require_admin()
+    return _state(request)
+
+
+class MemberEdit(BaseModel):
+    username: str = ""
+    switches: dict[str, bool] = Field(default_factory=dict)
+    scope: list[str] | None = None
+
+
+class SaveBody(BaseModel):
+    before: list[MemberEdit] = Field(default_factory=list)
+    after: list[MemberEdit] = Field(default_factory=list)
+
+
+@router.post("/access/save")
+def access_save(body: SaveBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """「保存」：只发改过的那几个人、改过的那几格；一个人没存成不拦其余的人（同电脑版 `save_many`）。存完再读一遍。"""
+    from bll.auth import access_admin
+
+    _require_admin()
+    args = _glass_args(request)
+    fresh, why = access_admin.list_members(**args)
+    if fresh is None:
+        return _state(request, people_said=why)
+    loaded = {e.username: e for e in body.before}
+    now = {m.username: m for m in fresh}
+    after = []
+    for edit in body.after:
+        base, was = now.get(edit.username), loaded.get(edit.username)
+        if base is None or was is None or base.fixed:
+            continue
+        m = replace(base)
+        for key, on in edit.switches.items():
+            if bool(was.switches.get(key)) != bool(on):
+                access_admin.set_switch(m, key, bool(on))
+        if (was.scope is None) != (edit.scope is None) or list(was.scope or ()) != list(edit.scope or ()):
+            m.scope = None if edit.scope is None else tuple(edit.scope)
+        after.append(m)
+    said = access_admin.save_many(access_admin.changes(fresh, after), **args)
+    return _state(request, people_said=said)
+
+
+class AssignBody(BaseModel):
+    ids: list[int] = Field(default_factory=list)
+    people: list[str] = Field(default_factory=list)
+
+
+@router.post("/access/assign")
+def access_assign(body: AssignBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """「指定相关的人…」：给选中的几个文件夹整份换掉「指定的人」（一个都不勾 = 清掉），每单记一笔更改记录。"""
+    from bll.auth import access_admin
+    from bll.store import folder_people
+
+    _require_admin()
+    ids = sorted({int(i) for i in body.ids})[:MAX_FOLDERS]
+    if not ids:
+        raise bad_request(access_admin.NO_CHANGE)
+    keys = folder_people.clean_keys(body.people)
+    members, _why = access_admin.list_members(**_glass_args(request))
+    with open_conn() as conn:
+        data = access_admin.folder_rows(conn)
+        have = {int(r["id"]) for r in data["rows"]}
+        ids = [i for i in ids if i in have]
+        people = access_admin.roster(members or [], data["seen"])
+        names = "、".join(access_admin.labels(keys, people, members or []))
+        n = folder_people.set_manual(conn, ids, keys, said_people=names) if ids else 0
+    return _state(request, folders_said=access_admin.assigned_said(n))

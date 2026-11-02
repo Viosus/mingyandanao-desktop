@@ -97,9 +97,9 @@ export const zh = {
     content: '内容',
     changeAvatar: '更换头像',
     resetAvatar: '恢复默认头像',
-    caps: '维护权限',
-    listMembers: '列出本公司的人',
-    saveCaps: '保存权限',
+    // 侧栏「权限管理」（2026-11-02，电脑版 access_activity 那几颗键的名字；菜单项后面的「…」不带）
+    changeScope: '改能看到的文件夹',
+    assignPeople: '指定相关的人',
     // 第 8 期：设置「模型」那一组、新手引导、侧栏右键
     model: '模型',
     fileCache: '文件缓存',
@@ -189,6 +189,14 @@ export const zh = {
     send: '发送',
     stop: '停止',
     file: '文件',
+    // 常用工具栏与「优化转换规则」那扇窗（2026-11-02，电脑版 chat_tools_bar / rule_optimize_dialog 的名字）
+    tools: '常用工具',
+    ruleOptimize: '优化转换规则',
+    humanFile: '人工做的文件',
+    inputFiles: '输入的文件',
+    notes: '临时信息',
+    whichRules: '改哪几类规则',
+    startOptimize: '开始优化',
     earlierTurns: '更早的对话',
     openFull: '在工作台打开',
     collapseAi: (ai: string) => `收起${ai}`,

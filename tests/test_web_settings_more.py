@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""网页版设置：维护权限（管理员给本公司的人分配）与头像（2026-10-26 网页版第 1 期）。
+"""网页版设置：头像（2026-10-26 网页版第 1 期）。
 
-维护权限那两次请求走电脑版同一个 bll/auth/caps_admin（用这一次请求的人的会话令牌、经这个进程连账号服务的那个口）；
-头像走 bll/avatar（按公司 + 账号存，摆正、裁方、缩到 256）。
+头像走 bll/avatar（按公司 + 账号存，摆正、裁方、缩到 256）。维护权限那一块 2026-11-02 挪进了侧栏「权限管理」
+（同电脑版 2026-11-01），测试在 tests/test_web_access_page.py。
 """
 
 from __future__ import annotations
@@ -31,28 +31,6 @@ def _client(app, username="czzs", password="pw"):
     resp = testing.login(client, username, password)
     assert resp.status_code == 200, resp.text
     return client, resp.json()["csrf"]
-
-
-def test_admin_lists_and_assigns_caps_like_the_desktop():
-    app, fake = testing.make_app()
-    fake.users["czadm"] = testing.FakeUser("pw9", membership="admin", name="管理员", caps=None)
-    admin, csrf = _client(app, "czadm", "pw9")
-    plain, _c = _client(app)
-    with admin, plain:
-        got = admin.get("/api/caps/members").json()
-        assert got["columns"][:3] == ["账号", "姓名", "等级"] and len(got["columns"]) == 3 + len(got["caps"])
-        assert got["result"] == f"共 {len(got['members'])} 人。"
-        me = next(m for m in got["members"] if m["username"] == "czzs")
-        assert me["caps"] == ["kb.edit"] and not me["fixed"]
-        none = admin.post("/api/caps", json={"changes": []}, headers={"X-CSRF-Token": csrf}).json()
-        assert none["result"] == "没有改动。"
-        saved = admin.post("/api/caps", json={"changes": [{"username": "czzs", "caps": ["kb.edit", "kb.review"]}]},
-                           headers={"X-CSRF-Token": csrf}).json()
-        assert saved["result"] == "已保存 1 人的权限。"
-        assert next(m for m in saved["members"] if m["username"] == "czzs")["caps"] == ["kb.edit", "kb.review"]
-        denied = plain.get("/api/caps/members").json()
-        assert denied["members"] is None and denied["result"] == "该功能仅运营管理账号可用"
-        assert plain.get("/api/me").json()["can_admin"] is False
 
 
 def test_avatar_is_per_person_and_can_be_cleared():

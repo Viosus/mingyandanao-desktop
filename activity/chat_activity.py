@@ -1977,9 +1977,9 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         inputs = [e for e in (values or {}).get("inputs") or [] if isinstance(e, dict)]
         notes = str((values or {}).get("notes") or "").strip()
         if not human:
-            return self._refuse("没有人工做的文件，没开始优化。")
+            return self._refuse(optimize.NO_HUMAN)
         if not inputs and not notes:
-            return self._refuse("没有输入的文件，没开始优化。")
+            return self._refuse(optimize.NO_INPUT)
         if self._service is None:
             self._init_service()
         if self._service is None:
@@ -1993,7 +1993,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         task = optimize.make((values or {}).get("layouts") or "contract", notes)
         try:
             sid = self._service.create_session(mode=work_modes.RULE_LEARN)
-            self._service.rename_session(sid, f"优化转换规则（{optimize.scope_zh(task)}）"[:20])
+            self._service.rename_session(sid, optimize.session_title(task))
         except OSError as exc:
             return self._refuse(f"打不开数据库，没开始优化：{errtext.said(exc)}")
         self._optimize_layouts = task.layouts
