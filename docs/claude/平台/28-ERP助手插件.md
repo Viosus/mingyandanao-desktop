@@ -5,6 +5,9 @@
 > 电脑版这边：`bll/erp_entry.py`、整理页右键「录入 ERP…」、`tools/erp_assistant_folders_to_jx.py`
 > （10-26 客户同步只多改了 `bll/store/customers.SOURCE_ZH` 一格叫法，见三之二）；10-27 起电脑版**代为更新扩展**
 > （`bll/update/erp_extension.py`、`tools/publish_erp_extension.py`、侧栏「ERP」键带 `--load-extension`，见三之三与代码地图 27 第七节）。
+> 2026-11-02 起侧栏「待录入」**自动录进 ERP**（扩展 1.4.0 的 `erp.order.*`：开新建窗口、填表头与明细、点保存、认出 JX 写回），见三之四。
+> 版本：服务 1.4.2（10-28/29「合同页能上传」）、1.5.0（北京 2026-11-03 12:40 部署到 8791 `releases/20261103124028`，三家一起：
+> 侧栏「整理 / 核对 ERP 订单」、「关联云文件夹」、这一笔；回滚到 `20261028204438`）；扩展 1.3.1（10-29 发）→ 1.4.0（11-02 写好，**没发**）。
 
 ## 一、它是什么
 
@@ -14,25 +17,26 @@
 
 | 层 | 文件 | 做什么 |
 |---|---|---|
-| 扩展 · 能力白名单 | `capability.js` | 侧栏能让内核做的事一条一条列死：`erp.context.get` / `erp.data.query` / **`erp.form.describe`**（10-24 加，只读）/ `erp.form.fill` / `browser.download` / `identity.get` |
-| 扩展 · ERP 适配器 | `adapters/lkderp.js`（注进 ERP 页面的 MAIN world） | `getCurrentDocument`（ExtJS 里选中的订单 / 合同）、`query`（六条同源 AJAX）、`fillFields`（**只给五格 setValue、不保存**）、**`describeForm`**（10-24：可见窗口的字段 / 明细列 / `XZ.model.SellOrder*` 模型 + `Ext.Ajax.request` 钩子只记 URL 与参数**键名**） |
+| 扩展 · 能力白名单 | `capability.js` | 侧栏能让内核做的事一条一条列死：`erp.context.get` / `erp.data.query` / **`erp.form.describe`**（10-24 加，只读）/ `erp.form.fill` / **`erp.order.prepare` / `erp.order.create` / `erp.order.status`**（11-02 自动制单）/ `browser.download` / `identity.get` |
+| 扩展 · ERP 适配器 | `adapters/lkderp.js`（注进 ERP 页面的 MAIN world） | `getCurrentDocument`（ExtJS 里选中的订单 / 合同）、`query`（七条同源 AJAX）、`fillFields`（老扩展那条：只给五格 setValue、不保存）、**`describeForm`**（10-24：可见窗口的字段 / 明细列 / `XZ.model.SellOrder*` 模型 + `Ext.Ajax.request` 钩子只记 URL 与参数**键名**；11-02 多一个 `values:false` 去值、多回 `fingerprint`）、**`prepareOrderEntry` / `createOrder` / `orderJobStatus`**（11-02，见三之四） |
 | 服务器 · 认证 | `server.js` `/extension/mzy-login`（10-24）→ `lib/mzy_auth.js` → 同一台 ECS 的 glassauth `127.0.0.1:8630` | **侧栏用明之言账号登录**；gls1 令牌里的 `s` 要等于 `ERP_ASSISTANT_SERVER_ID`（jxqc），admin 才有后台权限（`permissions ["*"]`）。原先的 `/extension/erp-login`（只看三个请求头就发 30 天全权限令牌）**删了** |
 | 服务器 · 文件夹 | `directOrder` / `visibleOrderIds` / `lib/erp_ref.js` | **资料挂 JX 订单**（10-24）：订单键 `主机|公司|order|JX…` 先按 `order_no` 找、找不到再按老键；只给订单键建单；合同键（S）只认老文件夹、不建 |
-| 服务器 · 待录入单 | `lib/erp_entries.js` + `/api/erp-entries*` | 列电脑版存的待录入单、标「已填」、录完**写回 JX 到 `erpf_orders.order_no`**（查重、镜像 `contract_no`、记更改记录——与 `order_ops.fill_order_no` 同一口径，SQL 另写了一遍） |
+| 服务器 · 待录入单 | `lib/erp_entries.js` + `/api/erp-entries*` | 列电脑版存的待录入单（11-02 起每条带那一单现在的 `orderNo`）、标「开始录了」（`filled` + `entering_by/at`）、录完**写回 JX 到 `erpf_orders.order_no`**（查重、镜像 `contract_no`、记更改记录——与 `order_ops.fill_order_no` 同一口径，SQL 另写了一遍；11-02 起 done 多存扩展交回的结果账 `erp`） |
 | 服务器 · 客户（10-26） | `lib/erp_customers.js` + `/api/erp-customers/preview` / `apply`、`PUT /api/entities/<订单键>/customer` | ERP 客户资料同步进 `erpf_customers`（先算清单、人点才写、只补空格）；打开 JX 订单时给电脑版那一单关联客户（见三之二） |
-| 服务器 · 探针 | `/api/erp-probe` → `ERP_ASSISTANT_PROBE_DIR` | `erp.form.describe` 的结果落成 JSON 文件，管理员拿去定「录入 ERP」的字段映射 |
-| 侧栏 | `iframe-web/app.js` / `index.html` | 登录表单（账号 / 密码）；`entityRef()` **订单页恒订单键**；合同页只列不传；新页签「待录入」；admin 的「导出 ERP 表单结构」；10-26 新页签「客户」、单据卡「电脑版客户」一行；10-27 顶上「Kernel X（Y 已下好）」 |
+| 服务器 · 探针 | `/api/erp-probe` → `lib/erp_probe.js` → `ERP_ASSISTANT_PROBE_DIR`（`/opt/erp-assistant-dev/data/erp-probe`） | admin 手点的整份存 `erp-probe-<时刻>.json`；11-02 起自动制单每次交一份去值结构 `erp-probe-auto-<phase>-<指纹前 8>-<时刻>.json`，同 phase 同指纹只存一份、服务端再剥一遍 `value` / `raw` |
+| 侧栏 | `iframe-web/app.js` / `index.html` | 登录表单（账号 / 密码）；`entityRef()` **订单页恒订单键**；合同页只列不传；页签「待录入」（11-02 起「录进 ERP」）；admin 的「导出 ERP 表单结构」；10-26 新页签「客户」、单据卡「电脑版客户」一行；10-27 顶上「Kernel X（Y 已下好）」 |
 | 扩展 · 自动更新（10-27） | `background.js` 顶上那一段 | 磁盘上的 `manifest.json` 比自己跑着的新、没开着 ERP 页面就 `chrome.runtime.reload()`；adapter 按自己所在的版本目录注入（见三之三） |
 
 ## 二、数据怎么流（2026-10-24 起）
 
 ```
 电脑版整理页 转出合同/订单 ──右键「录入 ERP…」──▶ ConfirmDialog 回显 ──▶ form_drafts(form_key="erp-entry", order_id)
-                                                                                    │ status pending
-ERP 浏览器 · 侧栏「待录入」 ◀──── GET /api/erp-entries ◀────────────────────────────┘
-   │ 「填表头」= erp.form.fill（ProjectName / CTNo / BizOpName / QltyMem，只 setValue）
-   │ 人照着明细表手录逐片，人在 ERP 里点保存 → ERP 出 JX 号
-   └ 「录完了，写回订单号」= PUT /api/erp-entries/:id/done {orderNo} ──▶ erpf_orders.order_no（+ change_log set_order_no）
+                                                                                    │ status pending（这一单已有订单号就不存）
+ERP 浏览器 · 侧栏「待录入」 ◀──── GET /api/erp-entries（每条带 orderNo）◀──────────┘
+   │ 「录进 ERP」（扩展 ≥ 1.4.0，见三之四）：erp.order.prepare → 确认卡 → PUT …/filled → erp.order.create → 轮询 erp.order.status
+   │      扩展填表头、加明细、点保存、回读 sellOrder.list 证实新单 → PUT …/done {orderNo, erp 结果账}
+   │ 扩展 < 1.4.0：「填表头」= erp.form.fill（五格只 setValue），人照着明细手录、自己点保存
+   └ 「录完了，写回订单号」（手录退路）= PUT /api/erp-entries/:id/done {orderNo} ──▶ erpf_orders.order_no（+ change_log set_order_no）
                                                                           status done
 侧栏「资料」上传 ──▶ POST /api/entities/<order 键>/attachments ──▶ directOrder 按 order_no 找 / 建 ──▶ erpf_files（与电脑版同一个文件夹）
 ```
@@ -46,13 +50,19 @@ ERP 浏览器 · 侧栏「待录入」 ◀──── GET /api/erp-entries ◀�
 ## 三、电脑版这一侧
 
 ### `bll/erp_entry.py`（纯 bll）
-`draft_from_form(data, layout_key=, source_file=, customer_no=)` 把 `FormResult.data` 收成一份（值原样、缺的空着、一个数不编）；
-`summary_lines` 给确认窗回显；`customer_no_for` 只从本机「客户资料」的 `customers.customer_no`（ERP 客户编号）查；
-`save(conn, order_id, draft)` 一单一条（同一单再存换掉原来那一份、说出来）；`list_entries` / `status_of`。
+`draft_from_form(data, layout_key=, source_file=, customer_no=, values=)` 把落单据那一刻**真印出去的**那一份收成一条
+（值原样、缺的空着、一个数不编；11-02 起：数字过 `numfmt.fmt_num`、逐片带 `area_m2`、带 `contract_extras` 与 `total_*` / `deposit` / `balance`、
+业务员取单据上「业务经理」那一格 `values["salesman"]`、提货方式 `values["delivery_mode"]`）；
+`summary_lines` 给确认窗回显（有合计与附加计费各一行）；`customer_no_for` 只从本机「客户资料」的 `customers.customer_no`（ERP 客户编号）查；
+`save(conn, order_id, draft)` 一单一条（同一单再存换掉原来那一份、说出来；**这一单已经有订单号就 `ValueError` 不存**）；`list_entries` / `status_of`。
 **`FORM_KEY = "erp-entry"` 与插件 `lib/erp_entries.js` 逐字相同**（`tests/test_erp_entry.py` 钉着），键名改一边要改两边。
 
 ### 整理页（`activity/format_activity.py`）
-`_render_planned` 落文件那一刻记 `_landing_plan`，`_add_product` 把 `plan.layout_key` 与 `plan.form.data` 存进产物行的 `erp`；
+`any_export.render_plan` 算完人补的 / 两遍重算的 / 程序定下的之后把 `plan.final_values` / `plan.final_data` 挂回来；
+`_render_planned` 在 `render_plan` 回来之后按路径记 `self._erp_by_path[path] = _erp_of(plan)`（读 final_*，没有退回 `form.*`），
+`_add_product` 按路径取走存进产物行的 `erp`。**10-24 那版靠 `_landing_plan`：只在 render_plan 期间设、finally 还原，`_add_product` 在那之后才跑，
+读到的恒是 None——右键「录入 ERP…」在真实使用里一直是灰的**（测试手搓带 `erp` 的行，盖住了；11-02 改，`test_landing_a_planned_document_really_reaches_the_right_click` 真走这条路）。
+网页版 `web/server/routers/format.py` 那一处同读 `final_*`。
 右键「录入 ERP…」只给 `contract` / `contract_flat` / `order` 填出来的那几份（`_product_menu_extra`）；`_erp_entry_for(row)`：没有当前单
 →「没有当前单，没有存待录入单。」；有 → `ConfirmDialog`（「存为待录入单」）→ 点了才 `erp_entry.save`。离屏（`_exec_dialogs=False`）只建窗不存。
 Win7 弹窗关：`tools/win7_dialog_sweep.erp_entry_case`。
@@ -166,15 +176,57 @@ Win7 弹窗关：`tools/win7_dialog_sweep.erp_entry_case`。
 - 跑着旧版、开着 ERP 页面时侧栏写「Kernel 1.3.0（1.3.1 已下好）」（服务 1.4.1 起），关掉 ERP 页面或重启浏览器就换上。
 - 发版顺序：先 `--dry-run`，再真传（zip 先、清单最后）；电脑版要是还没升到带这一路的版本，传上去也没人取，不碍事。
 
+## 三之四、自动录进 ERP（2026-11-02；服务 1.5.0 已于 11-03 部署，扩展 1.4.0 没发）
+
+用户：「需要做一个自动在 erp 里面制作销售订单的功能，此功能需要对 erp 的拓展进行加工。」拍板三条（问过，别再问）：**扩展点保存、录完自动写回 JX**
+（取代 10-24「先只填、人在 ERP 里点保存」）；**一次发版、运行时自己找格子、填不上的如实列出**（ERP 新建订单窗口的字段名、明细列名、保存接口
+至今没人探过——探针目录一直空着，我们也没有 ERP 账号）；入口照旧是整理页右键「录入 ERP…」。
+
+**扩展 `adapters/lkderp.js`**（前 130 行一字没动；新代码在 `// ---- erp.order.*` 那一段，`TIMING` 可由 `scope.__ERPA_TIMING__` 盖）：
+- `prepareOrderEntry({entryId, draft, openIfMissing})` 只读：找新建窗口（`sellorderedit` → 带 `DJNo` 的 SellOrder 表单 → 都没有就点 `sellorderlist` 上的「新增」，
+  等 5 秒出新窗口、再等 5 秒 DJNo）；**已有单的编辑窗一律拒（ORDER_WINDOW_NOT_NEW）**；按 `HEADER_MAP` / `LINE_MAP` 两张候选名表出映射报告
+  （每格 `status`：ready / combo / auto / verify_only / empty / no_field / no_column / readonly_column / hidden / readonly / unparsed / too_long / erp_has_value / not_written）、
+  `required`（必填、窗口里空着、草稿也没有的）、`blockers`、`planHash`、`structureFingerprint`。附加计费（`contract_extras`）**第一版不写进任何格**，只报「N 行要人在 ERP 里录」
+  （ERP 有单独的 `/SellOrder/FJFee` 费用表，结构未知；塞进备注会把钱写成一句话）。
+- `createOrder({entryId, confirmed, draft, windowId, planHash})`：没 `confirmed` 抛、窗口没了 / 不是新建 / 映射跟 prepare 不一样（`PLAN_CHANGED`）/ 有 blocker 都抛、
+  同一张单正在跑抛 `ORDER_JOB_RUNNING`、录成过回 `already`；通过后登记任务立刻返回，后台：表头（客户 `CTNo` 走 combo：按编号、再按名字精确找，
+  `setValue(record)` + `fireEvent("select")`，Ext 4 传数组、5+ 传记录；远程 store 先 load；店里没有 `not_in_store`、同名几家 `ambiguous`，**不编**）→ 明细
+  （优先 ERP 的「添加」键，没有 `store.add({})`；只写白名单列、按模型字段类型转数；对 Width / Length / Num / Price 发编辑插件的 `edit` 让 ERP 自算面积金额，
+  算出来的用 ERP 的、跟草稿比，算不出才写草稿的 `computed:"ours"`；预置的空行复用）→ `isValid()` → 点保存（文字含保存、不含 并 / 审核 / 关闭 / 另存 / 打印 / 新增）
+  → 监听 `Ext.Ajax` 的 requestcomplete 认保存回包（`success:false` / HTML / 20 秒没请求各报各的；ERP 弹 yes/no 框 → `blocked`、**不代点**）
+  → 认号（回包 DJNo → 窗口里 DJNo → 开窗时记下的 → 列表选中行）→ `sellOrder.list` 回读、查到才 `verified`（最多 3 次）。
+- `orderJobStatus({jobId|entryId})`：状态机 filling_header → selecting_customer → filling_lines → validating → saving → verifying → done / failed / blocked / awaiting_manual_save。
+- `describeForm({values:false})`：去值（字段 value、current.raw 都不带）+ `fingerprint`；`recentRequests` 补 `status` 与回包顶层键名。
+- `content.js`：prepare 那一条 20 秒（要等开窗），别的照旧 12 秒；create 立刻返回、靠轮询。`manifest.json` 只改版本 1.4.0。
+
+**服务**：`lib/erp_entries.js`（list 带 orderNo、filled 记 entering_*、done 存 `erp` 结果账 ≤ 32 KB）、`lib/erp_probe.js`（新，见上表）、`server.js` 那两处只改调用。
+
+**侧栏「待录入」**（`iframe-web/app.js` 那一块）：扩展 ≥ 1.4.0 摆「录进 ERP」（`kernelAtLeast`），不到就照旧「填表头」「已填」并说「录进 ERP 要 1.4.0」；
+这一单已经有订单号就不摆；客户编号空着先按客户名查 ERP 客户资料（一家就用、几家摆下拉让人挑、没有就空着）→ prepare → 去值探针 → 确认卡
+（表头 / 明细两张表：值、ERP 那边怎么处理；blockers 红字，有就灰「填进 ERP 并保存」）→ create → 每 1.5 秒 status（4 分钟没动静停、留「查看状态」）
+→ 证实了才 PUT done 写回、结果那一句也摆进页上的 `#message`（录完的单不再列）；没证实不写回、留「录完了，写回订单号」。错误码的中文在 `ORDER_SAID`。
+
+**测试**：`erp-assistant-cloud-server/test/lkderp_adapter.test.js` + `test/fixtures/fake_ext.js`（扩展第一次有测试；**放在服务目录**是因为发包工具把扩展目录下所有 .js 打进包）：
+vm 沙箱装真适配器、假 ExtJS（Ext 4 / 6 两套），21 条：映射、开窗、拒编辑窗、确认门、**白名单外绝不写**、日期 / 数字 / 超长、combo（远程、店里没有、同名）、
+加行两路、ERP 自算与我们写、必填拦截、保存成功 / 拒 / HTML / 没请求、没保存键等人点、只弹「保存成功」不走 Ajax、yes/no 不代点、认号三种来源、回读不到、防重、中途关窗、探针去值、老方法回归。
+`test/erp_entries.test.js` + `test/erp_probe.test.js`。侧栏在 jsdom 里接真适配器走过一遍（会话 scratchpad，没进仓库）。电脑版 `tests/test_erp_entry.py` 末三条。
+
+**真 ERP 第一次试要看的**（我们没账号，要一位员工在场；最没把握的三处）：① 客户格是 combo 还是 LKD 自定义的选择框、ERP 带出客户名靠不靠 `select`；
+② 明细是行内编辑的 grid 还是弹窗逐行录（后者整条加行路失效，只能报出来让人录）、面积金额靠哪个事件算；③ 保存走不走 `Ext.Ajax`、回包带不带 DJNo、
+`/SellOrder/List` 多久查得到新单。跑完拿 `erp-probe-auto-*.json` 校准 `HEADER_MAP` / `LINE_MAP`、再发 1.4.1。另：ERP 若开窗就取号，点了「录进 ERP」又取消会像人手开窗取消一样耗掉一个号。
+
 ## 四、别退回去的
 
-1. **插件不点 ERP 的保存、不审核**（用户 10-24「先只填、人在 ERP 里点保存」）；`fillFields` 的白名单在扩展代码里，服务器下发不了。
+1. **能写哪些字段 / 列的白名单在扩展代码里**（`fillFields` 的五格、`HEADER_MAP` / `LINE_MAP`），侧栏与服务器只交值、下发不了字段名；`planHash` 锁住「人确认的就是扩展算出来的」。
+   每一次写都要 `confirmed:true` + 侧栏确认卡；已有单的编辑窗拒写；ERP 自己的 yes/no 确认框不代点；**不审核**。
+   （10-24 的「插件不点 ERP 的保存」11-02 用户改成「扩展点保存」。）
 2. **不模仿 LKD 客户端的签名**（`jgjsevent.GetMacAndSign`）；ERP 账号口令只在员工自己手上。
 3. **口令只经一次请求交给 glassauth**，不落盘、不进日志；`gls1.js` 只解不验签（令牌从 loopback 拿回来的，验签是 glassauth 的事）。
 4. **写回 JX 的判据与电脑版同一口径**：形态、查重（含号只写在老列 `contract_no` / `external_order_no` 里的那一单）、镜像进空着或 LS 的 `contract_no`、
    纸面合同号那一格不动、记 `set_order_no`——改 `order_ops.fill_order_no` 要同一笔改 `lib/erp_entries.fillOrderNo`。
-5. **录入 ERP 的字段映射现在只有五格**（ProjectName / QltyMem / CTNo / TransNo / BizOpName）；明细 grid 的列名、保存的 URL **不知道**——
-   先让管理员在 ERP 里开一次「新建加工销售订单」、手录一张、点「导出 ERP 表单结构」，拿 `erp-probe-*.json` 再定映射。
+5. **ERP 窗口的真实字段名、明细列名、保存 URL 至今不知道**（11-02）：两张候选名表来自 `/SellOrder/Line` 真数据的列名与表头字段名，运行时找、
+   找不到如实报；自动探针去值、按指纹去重。编号那一列的候选与 `lib/order_check.js` 的 `LINE_COLUMNS.glassNo` 同一份，改要一起改。
+   **一个数不编**：客户 / 产品店里没有就空着报；面积金额 ERP 算得出就用 ERP 的；回读 `sellOrder.list` 证实了才写回 JX。
 6. **客户同步先算清单、人点才写、只补空格**（同电脑版「导入客户资料表」）；不删客户；只改 `profile_json` 不刷 `updated_at`（明言大脑双端同步靠它）；
    写库先读全部档案照清单那样对、再按 id 锁对上的那几行；同一批两条对上同一行后一条跳过、清单的跳过序号侧栏先去掉。
 7. **订单关联客户只在电脑版那一单客户空着时写**，写着别的不改；没有文件夹不建。
@@ -187,7 +239,9 @@ Win7 弹窗关：`tools/win7_dialog_sweep.erp_entry_case`。
 
 - 8790 那个实例照旧 1.1.9（扩展不连它；升它要另配 `GLASSAUTH_URL` / `ERP_ASSISTANT_SERVER_ID` / `ERP_ASSISTANT_PROBE_DIR` 与后台口令）。
   8791 的部署、`--apply` 迁移、真 jxqc 账号登录 10-25 都做过了（迁移见三，部署记录在 `docs/连接信息_ERP与插件_20261023.md`）。
-- 填明细（等探针结果）；保存后自动认出新 JX（现在是人填 JX 号写回）。
+- 自动录进 ERP（11-02，见三之四）：服务那一半 11-03 已上 8791（扩展 1.3.1 上侧栏照旧「填表头」，只多一句「录进 ERP 要 1.4.0」）；
+  **扩展 1.4.0 没发**（要用户点头，`tools/publish_erp_extension.py` 先 `--dry-run`）；真 ERP 一次都没跑过（全是假 ExtJS 与 jsdom）；附加计费不写进 ERP；
+  电脑版那一半（右键恒灰的修复、草稿带全）**还没提交**，不在电脑版 1.12.0 里。
 - 扩展自动更新（10-27）：随电脑版 1.8.0 发出去；扩展 1.3.0 包北京 10-27 13:08 已传到下载目录（从公网取回、用电脑版的代码验签装过一次）；
   服务 1.4.1（侧栏顶上那一格）同日 13:07 部署到 8791（`releases/20261027130755`，回滚 `20261027095015`）。
   员工最后一次手动换文件夹之前，各人浏览器里跑的照旧是手装的那份。
@@ -198,8 +252,8 @@ Win7 弹窗关：`tools/win7_dialog_sweep.erp_entry_case`。
 
 ## 六、测试
 
-- Node：`cd D:\ERP拓展\erp-assistant-cloud-server && npm test`（`test/erp_ref` / `mzy_auth` / `erp_entries` / `erp_customers` / `name_match`，node:test，
-  假 fetch 与假连接，37 条；`erp_customers` 的假库照共库排序规则比名称——不分大小写全半角重音、NO PAD——故意和 `nameKey` 不一样）；
+- Node：`cd D:\ERP拓展\erp-assistant-cloud-server && npm test`（`test/erp_ref` / `mzy_auth` / `erp_entries` / `erp_probe` / `erp_customers` / `name_match` / `order_check` /
+  **`lkderp_adapter`**（扩展适配器，假 ExtJS，见三之四），node:test，假 fetch 与假连接；`erp_customers` 的假库照共库排序规则比名称——不分大小写全半角重音、NO PAD——故意和 `nameKey` 不一样）；
   `node --check server.js iframe-web/app.js ../erp-assistant-extension/adapters/lkderp.js`。
 - 电脑版：`tests/test_erp_entry.py`（草稿形状、回显、form_drafts 往返、整理页右键那条路）；
   `tools/erp_assistant_folders_to_jx.py --dry-run` 对公司库只读跑一遍。

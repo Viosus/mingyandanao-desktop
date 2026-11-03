@@ -1,7 +1,9 @@
 """待录入单（2026-10-24）：整理页转出合同 / 订单之后「录入 ERP…」存成一条、插件那边列出来录进 ERP。
 
-拍板：录入 ERP 从电脑版转出合同后发起；插件先只填、人在 ERP 里点保存；录完 JX 号写回这一单的 `order_no`。
-这里锁电脑版这一半：草稿的形状（一个数不编）、确认窗回显原值、存进 form_drafts 一单一条、整理页右键那条路。
+拍板：录入 ERP 从电脑版转出合同后发起；录完 JX 号写回这一单的 `order_no`。2026-11-02 起插件自动录（扩展 1.4.0
+的 erp.order.*：填表头、加明细、点保存、认出 JX），10-24 那句「插件先只填、人在 ERP 里点保存」作废。
+这里锁电脑版这一半：草稿的形状（一个数不编、数字不拖「.0」、带面积与附加计费合计）、确认窗回显原值、
+存进 form_drafts 一单一条、已经有订单号的单不存、整理页右键那条路**真从落文件走到右键**（10-24 那版恒灰，测试手搓行盖住了）。
 """
 
 from __future__ import annotations
@@ -45,7 +47,7 @@ def test_draft_takes_values_as_they_are_and_invents_nothing():
     # 不是字典的、整行空的不算一行；数字原样、不算面积金额
     assert [r["glass_no"] for r in draft["items"]] == ["BL-503", "BL-504"]
     assert draft["items"][0] == {"glass_no": "BL-503", "product_config": "6mm超白钢化", "width_mm": "1200",
-                                 "height_mm": "2400", "qty": "2", "unit_price": "370", "amount": "2131.2"}
+                                 "height_mm": "2400", "qty": "2", "area_m2": "", "unit_price": "370", "amount": "2131.2"}
     assert set(draft["items"][1].keys()) == set(erp_entry.ITEM_KEYS)
     # data 里自带的客户编号压过另查来的
     assert erp_entry.draft_from_form({**DATA, "customer_no": "C9"}, layout_key="order", customer_no="C0012")["customer_no"] == "C9"
@@ -105,6 +107,15 @@ def test_plugin_side_reads_the_same_keys():
         pytest.skip("插件源码不在这台机器上")
     text = js.read_text(encoding="utf-8")
     assert f'FORM_KEY = "{erp_entry.FORM_KEY}"' in text
+    # 侧栏（2026-11-02）按这几个键摆明细、交给扩展；扩展认这三条能力
+    app = js.parents[1] / "iframe-web" / "app.js"
+    cap = js.parents[2] / "erp-assistant-extension" / "capability.js"
+    if app.is_file() and cap.is_file():
+        app_text, cap_text = app.read_text(encoding="utf-8"), cap.read_text(encoding="utf-8")
+        for key in erp_entry.ITEM_KEYS:
+            assert f"{key}:" in app_text, key
+        for name in ("erp.order.prepare", "erp.order.create", "erp.order.status"):
+            assert f'"{name}"' in cap_text and f'"{name}"' in app_text, name
 
 
 # ---------------------------------------------------------------- 整理页那条路
@@ -186,3 +197,69 @@ def test_erp_entry_needs_a_current_order_and_saves_only_after_confirm(page):
     conn.close()
     body = seen[-1]
     assert "客户：山东冠鲁玻璃" in body and "明细：2 行" in body and "客户编号：C0012" in body
+
+
+# ---------------------------------------------------------------- 2026-11-02 自动制单
+
+def test_draft_carries_what_was_printed_numbers_without_float_noise_and_totals():
+    data = {"customer": "冠鲁", "requirements": "精磨四边。",
+            "items": [{"glass_no": "A1", "product_config": "6mm超白钢化", "width_mm": 1200.0, "height_mm": 2400.0,
+                       "qty": 2.0, "area_m2": 5.760000000000001, "unit_price": 370.0, "amount": 2131.2}],
+            "contract_extras": [{"name": "副框", "qty": 3.5, "unit": "米", "unit_price": 45.0, "amount": 157.5}, {}],
+            "total_qty": 2, "total_area": 5.76, "total_amount": 2288.7, "deposit": None, "balance": None}
+    values = {"salesman": "李经理", "delivery_mode": "甲方自提", "customer": "冠鲁"}
+    draft = erp_entry.draft_from_form(data, layout_key="order", values=values, salesman="本机登录人")
+    assert draft["items"][0] == {"glass_no": "A1", "product_config": "6mm超白钢化", "width_mm": "1200", "height_mm": "2400",
+                                 "qty": "2", "area_m2": "5.76", "unit_price": "370", "amount": "2131.2"}
+    assert draft["contract_extras"] == [{"name": "副框", "qty": "3.5", "unit": "米", "unit_price": "45", "amount": "157.5"}]
+    assert (draft["total_qty"], draft["total_area"], draft["total_amount"], draft["deposit"]) == ("2", "5.76", "2288.7", "")
+    assert draft["salesman"] == "李经理"                       # 单据上「业务经理」那一格压过本机登录人
+    assert draft["delivery_mode"] == "甲方自提"
+    lines = erp_entry.summary_lines(draft)
+    assert "合计：2 片　5.76 ㎡　2288.7 元" in lines and "附加计费：1 行" in lines and lines[-1] == "加工要求：1 条"
+
+
+def test_an_order_that_already_has_an_order_number_is_not_queued_again():
+    conn = db.connect(":memory:")
+    oid, _ = order_ops.create_order(conn, customer="冠鲁", project_name="A 地块", order_no="JX260907007")
+    with pytest.raises(ValueError, match="已经有订单号 JX260907007"):
+        erp_entry.save(conn, oid, erp_entry.draft_from_form(DATA, layout_key="contract"))
+    assert erp_entry.list_entries(conn) == []
+
+
+def test_landing_a_planned_document_really_reaches_the_right_click(page, monkeypatch, tmp_path):
+    """10-24 那版：`_landing_plan` 只在 render_plan 期间设、finally 还原，`_add_product` 读到 None，「录入 ERP…」恒灰。
+    这条真走 `_render_planned` → `_add_product`，并且待录入单要的是人在缺漏确认窗里补过的那一份（final_data），不是填表那一刻的。"""
+    from PySide6.QtWidgets import QMenu
+
+    from bll.formats import any_export
+    from bll.formats.ai_form import FormResult
+
+    out = tmp_path / "订单.xlsx"
+    out.write_bytes(b"x")
+    form = FormResult(data={**DATA, "customer": ""}, values={"salesman": ""}, ok=True)
+    plan = any_export.DocPlan(kind="layout", layout_key="order", title="订单", form=form, ok=True)
+
+    def fake_render(plan_, conn=None, filled=None, out_path=None):
+        plan_.final_data = {**DATA, "customer": "人补的客户"}
+        plan_.final_values = {"salesman": "李经理"}
+        return str(out), "已出好"
+
+    monkeypatch.setattr(any_export, "render_plan", fake_render)
+    page._exec_dialogs = False                                                    # noqa: SLF001
+    path, said, ok = page._render_planned(plan, "")                              # noqa: SLF001
+    assert ok and path == str(out)
+    page._add_product(path, "Excel（订单）", doc_kind="converted")               # noqa: SLF001
+    row = page._product_rows[-1]                                                  # noqa: SLF001
+    assert row["erp"]["layout"] == "order"
+    assert row["erp"]["data"]["customer"] == "人补的客户"
+    assert row["erp"]["values"]["salesman"] == "李经理"
+    menu = QMenu()
+    menu.anchor_row = row
+    page._product_menu_extra(menu, [row])                                         # noqa: SLF001
+    acts = [a for a in menu.actions() if a.text() == "录入 ERP…"]
+    if acts:                                                                       # 岗位收掉了这一项时不摆（另一条用例管）
+        assert acts[0].isEnabled()
+    # 只认这一次落的那一份：别的路径摆进来不带 erp
+    page._add_product(str(tmp_path / "别的.pdf"), "PDF")                          # noqa: SLF001
+    assert page._product_rows[-1]["erp"] is None                                  # noqa: SLF001

@@ -242,6 +242,10 @@ class DocPlan:
     #: 程序从原件里定下的、模板上不是空格的几样（大合同说明第 1 条的一口价 / 开口价、含不含税、含不含运费）：
     #: 落单据时并进 values，人在确认窗里答了的照人答的
     fixed: dict = field(default_factory=dict)
+    #: 落单据那一刻**真印出去的**那一份（`render_plan` 算完人补的、两遍重算的、程序定下的之后挂回来，2026-11-02）：
+    #: 整理页右键「录入 ERP…」存待录入单要的是它，不是填表那一刻的 `form.data`（那时人还没在缺漏确认窗里补）。没落过是 None
+    final_values: dict | None = None
+    final_data: dict | None = None
 
 
 def _plan_asks(form, layout: ExcelLayout) -> list[tuple[str, str, str]]:
@@ -553,6 +557,8 @@ def render_plan(plan: DocPlan, *, conn: sqlite3.Connection | None = None,
         # 程序从原件里定下的那几样（大合同说明第 1 条，2026-11-01）：人在确认窗里答了的照人答的
         if not str(values.get(key) or "").strip():
             values[key] = value
+    # 真印出去的那一份挂回 plan（给「录入 ERP…」存待录入单，2026-11-02）；渲染件拿的是另一份拷贝，改不到它
+    plan.final_values, plan.final_data = dict(values), dict(data)
 
     where = _SHEET_RENDERERS.get(plan.layout_key)
     mod = importlib.import_module(where[0])

@@ -923,9 +923,16 @@ def _render_one(user, sess, job, plan, why: str, answer: dict | None) -> tuple:
     if path and no_db:
         said += ft.not_registered(no_db)
     if path:
+        # 读 render_plan 挂回来的真印出去的那一份（人在缺漏确认窗里补过的，2026-11-02），没有才退回填表那一刻的
         form = getattr(plan, "form", None)
-        data = getattr(form, "data", None)
-        erp = ({"layout": str(getattr(plan, "layout_key", "") or ""), "data": dict(data)}
+        data = getattr(plan, "final_data", None)
+        if not isinstance(data, dict):
+            data = getattr(form, "data", None)
+        values = getattr(plan, "final_values", None)
+        if not isinstance(values, dict):
+            values = getattr(form, "values", None)
+        erp = ({"layout": str(getattr(plan, "layout_key", "") or ""), "data": dict(data),
+                "values": dict(values) if isinstance(values, dict) else {}}
                if getattr(plan, "kind", "") == "layout" and isinstance(data, dict) else None)
         sess.add_product(user, path, job.label, doc_kind="converted", job=job, erp=erp)
     return path, said, bool(path)
@@ -1372,7 +1379,7 @@ def product_erp(pid: str, body: ErpBody, request: Request, user: WebUser = Depen
         _visible_order(conn, int(body.order_id))
         customer_no = erp_entry.customer_no_for(conn, erp["data"].get("customer"))
         draft = erp_entry.draft_from_form(erp["data"], layout_key=str(erp.get("layout") or ""),
-                                          source_file=prod.name, customer_no=customer_no)
+                                          source_file=prod.name, customer_no=customer_no, values=erp.get("values"))
         if not body.confirm:
             return {"ask": "confirm", "title": ft.ERP_TITLE, "body": "\n".join(erp_entry.summary_lines(draft)),
                     "confirm": ft.ERP_CONFIRM}

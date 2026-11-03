@@ -3197,7 +3197,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
                                    "job": job.seq if job is not None else None,
                                    "sources": list(job.sources) if job is not None else self._source_pairs(),
                                    "notes": job.notes if job is not None else self._notes_text(),
-                                   "erp": self._erp_values_of_landing_plan()})
+                                   "erp": (getattr(self, "_erp_by_path", None) or {}).pop(path, None)})
         self._products.insertRow(row)
         for col, text in enumerate((clock.now_str(), fmt, Path(path).name)):
             self._products.setItem(row, col, _Item(text))
@@ -3670,8 +3670,6 @@ class FormatActivity(PageDragFeedback, PageActivity):
         from bll.formats.any_export import render_plan
 
         conn, no_db = self._db_or_why()
-        # 落文件那一刻 `_add_product` 要知道这一份是按哪份填好的表出的（2026-10-24 右键「录入 ERP…」要它的值）
-        prev_plan, self._landing_plan = getattr(self, "_landing_plan", None), plan
         try:
             path, said = render_plan(plan, conn=conn, filled=filled)
             if path and remember:
@@ -3682,9 +3680,16 @@ class FormatActivity(PageDragFeedback, PageActivity):
             print(f"[format] 落单据异常: {exc!r}", file=sys.stderr, flush=True)
             return "", "写这份单据的时候出错了。", False
         finally:
-            self._landing_plan = prev_plan
             if conn is not None:
                 conn.close()
+        # 这一份是按哪份填好的表出的，`_add_product` 摆进「转出来的文件」时按路径取走（右键「录入 ERP…」要它）。
+        # 2026-11-02：原先只在 render_plan 期间设 `_landing_plan`、finally 里还原，`_add_product` 在那之后才跑，读到的恒是 None
+        if path:
+            erp = self._erp_of(plan)
+            if erp is not None:
+                if getattr(self, "_erp_by_path", None) is None:
+                    self._erp_by_path = {}
+                self._erp_by_path[path] = erp
         if path and no_db:
             said += f"（这份产物没登记进档案：{no_db}）"
         return path, said, bool(path)
@@ -4091,14 +4096,21 @@ class FormatActivity(PageDragFeedback, PageActivity):
         act = menu.addAction("录入 ERP…", lambda r=row: self._erp_entry_for(r))
         act.setEnabled(bool(erp and erp.get("layout") in erp_entry.LAYOUTS and isinstance(erp.get("data"), dict)))
 
-    def _erp_values_of_landing_plan(self):
-        """正在落文件的那一份是按哪种版式、填出来什么（给右键「录入 ERP…」）；不是厂里版式填出来的回 None。"""
-        plan = getattr(self, "_landing_plan", None)
+    @staticmethod
+    def _erp_of(plan):
+        """落好的那一份是按哪种版式、真印出去什么（给右键「录入 ERP…」）；不是厂里版式填出来的回 None。
+        读 `render_plan` 挂回来的 `final_data / final_values`（人在缺漏确认窗里补过的），没有才退回填表那一刻的 `form.data`。"""
         form = getattr(plan, "form", None)
-        data = getattr(form, "data", None)
+        data = getattr(plan, "final_data", None)
+        if not isinstance(data, dict):
+            data = getattr(form, "data", None)
+        values = getattr(plan, "final_values", None)
+        if not isinstance(values, dict):
+            values = getattr(form, "values", None)
         if plan is None or getattr(plan, "kind", "") != "layout" or not isinstance(data, dict):
             return None
-        return {"layout": str(getattr(plan, "layout_key", "") or ""), "data": dict(data)}
+        return {"layout": str(getattr(plan, "layout_key", "") or ""), "data": dict(data),
+                "values": dict(values) if isinstance(values, dict) else {}}
 
     def _erp_entry_for(self, row) -> None:
         """「录入 ERP…」：把这一份填好的值存成当前单的待录入单（`bll/erp_entry`）。写操作：先弹确认窗把那几格
@@ -4124,7 +4136,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
             customer_no = erp_entry.customer_no_for(conn, erp["data"].get("customer")) if conn is not None else ""
             draft = erp_entry.draft_from_form(erp["data"], layout_key=str(erp.get("layout") or ""),
                                               source_file=Path(str(row.get("src_path") or "")).name,
-                                              customer_no=customer_no)
+                                              customer_no=customer_no, values=erp.get("values"))
             dlg = ConfirmDialog(self.dialog_parent(), "录入 ERP",
                                 "\n".join(erp_entry.summary_lines(draft)), confirm_text="存为待录入单")
             self.last_erp_entry = dlg
