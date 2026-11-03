@@ -17,7 +17,12 @@
 - `POST format/products/save`：存进本单（云文件夹，后台）；`GET format/products/{id}/content`：下载；
   `POST format/products/{id}/erp`：录入 ERP（先回显原值，点了才存）；`GET format/compare`、`GET format/compare/side`：对照；
 - `POST format/template`：「其他」那张空白表；`GET format/order_files`：从这一单的文件里选（含云端，产物也列）；
-- `POST format/rules`：「转换规则」小窗摆哪一类、列哪几条。
+- `POST format/rules`：「转换规则」小窗摆哪一类、列哪几条；
+- `GET format/folders?mode=pack` + `POST format/to_folder`：「放进云文件夹」（2026-11-02）——框里的全部文件放进挑的那一单，
+  或新建一单再放（后台；判据 `bll/formats/to_folder.py`，电脑版同一份）；`POST format/products/to_folder`：「转出来的文件」里选中的几份
+  存进挑的那一单 / 新建的一单（同一扇挑法，按各自的单据类型登记上云）。
+
+**服务器上的路径不上屏**：交出去的话里的路径一律换成原名（同核对页 `_plain`）。
 
 **服务器上的路径不上屏**：交出去的话里的路径一律换成原名（同核对页 `_plain`）。
 """
@@ -99,6 +104,7 @@ def meta(user: WebUser = Depends(current_user)) -> dict:
             "source": ft.SOURCE_BOX, "notes": NOTES_NAME, "template": ft.TEMPLATE_BOX, "caption": ft.FORMAT_CAPTION,
             "confirm": ft.CONFIRM, "stop": ft.STOP, "stopping": ft.STOPPING_BUTTON, "save_material": ft.SAVE_MATERIAL,
             "rules": ft.RULES, "products": ft.PRODUCTS, "save_to_order": ft.SAVE_TO_ORDER, "cancel": ft.CANCEL,
+            "to_folder": ft.TO_FOLDER, "products_to_folder": ft.PRODUCTS_TO_FOLDER,
             "order_files_title": ft.ORDER_FILES_TITLE, "order_files_ok": ft.ORDER_FILES_OK,
             "review_title": ft.REVIEW_TITLE, "review_ok": ft.REVIEW_OK,
             "drawings_pdf_title": ft.DRAWINGS_PDF_TITLE, "erp_title": ft.ERP_TITLE, "erp_confirm": ft.ERP_CONFIRM,
@@ -134,6 +140,7 @@ def meta(user: WebUser = Depends(current_user)) -> dict:
             "finding_scale": ft.FINDING_SCALE, "stopping": ft.STOPPING, "stopping_keep": ft.STOPPING_KEEP,
             "no_product_picked": ft.NO_PRODUCT_PICKED, "template_gone": ft.TEMPLATE_GONE, "erp_skipped": ft.ERP_SKIPPED,
             "review_cancelled": ft.review_cancelled("转"), "review_cancelled_save": ft.review_cancelled("存"),
+            "to_folder_cancelled": ft.TO_FOLDER_CANCELLED, "to_folder_nothing": ft.TO_FOLDER_NOTHING,
         },
     }
 
@@ -1191,6 +1198,128 @@ def save_products(body: SaveProductsBody, request: Request, user: WebUser = Depe
             "said": ft.saving_started(len(todo), where)}
 
 
+# ── 「放进云文件夹」（2026-11-02） ─────────────────────────────────────
+
+
+class ToFolderBody(BaseModel):
+    sources: list[SourceIn] = Field(default_factory=list)
+    #: 放进已有的那一单
+    order_id: int | None = None
+    #: 新建一单再放（customer / order_no / project_name / order_date / delivery_date）；给了它就不看 order_id
+    new_order: dict[str, str] | None = None
+
+
+def _keep_unsynced(conn, paths: list[str]) -> None:
+    """暂存的那几份登记进了库却没上成云：打「用过」的记号，扫暂存时别把唯一那一份删了（`staging.mark_used`）。
+    上了云的不动——框里还摆着它（还要转），照常过 `uploads.keep_hours` 没人用再扫。"""
+    for path in paths:
+        row = conn.execute("SELECT oss_key FROM files WHERE src_path = ? ORDER BY id DESC LIMIT 1",
+                           (str(path),)).fetchone()
+        if row is None:
+            continue
+        key = str((row["oss_key"] if hasattr(row, "keys") else row[0]) or "").strip()
+        if not key:
+            staging.mark_used(Path(path))
+
+
+@router.post("/format/to_folder")
+def to_folder(body: ToFolderBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """「放进云文件夹」：框里的全部文件（临时信息那段字不算）放进挑的那一单，或新建一单再放（后台，同电脑版
+    `format_activity._pack_into` → `bll/formats/to_folder.put_into_folder`）：本机交上来的走导入，库里的按编号看在哪儿
+    （散件归过来、在别的文件夹里的不挪）。交回 `{said, ok, order}`；放成了浏览器把那一单钉成这一页的当前单。"""
+    from bll.formats.to_folder import BoxFile
+    from bll.widgets import format_text as ft
+
+    state = request.app.state.brain
+    sess = session_of(state, user)
+    entries = sess.resolve([s.model_dump() for s in body.sources])
+    if not entries:
+        return {"said": ft.TO_FOLDER_NOTHING, "ok": False}
+    if body.new_order is None and body.order_id is None:
+        return {"said": ft.TO_FOLDER_NO_TARGET, "ok": False}
+    sheets, _pages = _picks(entries, body)
+    files = [BoxFile(path=e.path, name=e.name, file_id=e.fid) for e in entries]
+    staged = [e.path for e in entries if e.fid is None]
+    swaps = _swaps({e.path: {"name": e.name} for e in entries})
+    order_id = body.order_id
+    new_order = dict(body.new_order) if body.new_order is not None else None
+
+    def work(job):
+        from bll.formats import to_folder as tf
+        from bll.store import db
+
+        def progress(done, total, name=""):
+            job.progress(done=max(0, int(done or 0)), total=int(total or 0), label=str(name or ""),
+                         verb=ft.TO_FOLDER_VERB)
+
+        conn = db.connect()
+        try:
+            got = tf.put_into_folder(conn, files, order_id=order_id, new_order=new_order, sheets=sheets,
+                                     progress=progress)
+            if got.ok and staged:
+                _keep_unsynced(conn, staged)
+        finally:
+            conn.close()
+        if got.ok:
+            from web.server.routers.badges import invalidate_stages
+
+            invalidate_stages()
+        return _plain({"said": got.said, "ok": bool(got.ok), "order": got.order}, swaps)
+
+    return {"job_id": state.jobs.submit(user.key, "format_to_folder", work, heavy=True).id,
+            "said": ft.to_folder_started(len(files))}
+
+
+class ProductsToFolderBody(BaseModel):
+    ids: list[str] = Field(default_factory=list)
+    order_id: int | None = None
+    new_order: dict[str, str] | None = None
+
+
+@router.post("/format/products/to_folder")
+def products_to_folder(body: ProductsToFolderBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """「存进指定云文件夹」：选中的几份存进挑的那一单，或新建一单再存（后台，同电脑版 `format_activity._store_products`
+    → `bll/formats/to_folder.put_products_into_folder`）。每一份按它自己的单据类型登记上云；早先存进过别的单的点名「没有挪」。
+    交回 `{said, ok, order}`；存成了浏览器把那一单钉成这一页的当前单。"""
+    from bll.formats.to_folder import Made
+    from bll.widgets import format_text as ft
+
+    state = request.app.state.brain
+    sess = session_of(state, user)
+    picked = [sess.product(i) for i in body.ids]
+    picked = [p for p in picked if p is not None]
+    if not picked:
+        return {"said": ft.NO_PRODUCT_PICKED, "ok": False}
+    if body.new_order is None and body.order_id is None:
+        return {"said": ft.TO_FOLDER_NO_TARGET, "ok": False}
+    made = [Made(path=p.path, doc_kind=p.doc_kind, name=p.name) for p in picked]
+    swaps = _swaps({p.path: {"name": p.name} for p in picked})
+    order_id = body.order_id
+    new_order = dict(body.new_order) if body.new_order is not None else None
+
+    def work(job):
+        from bll.formats import to_folder as tf
+        from bll.store import db
+
+        def progress(done, total, name=""):
+            job.progress(done=max(0, int(done or 0)), total=int(total or 0), label=str(name or ""),
+                         verb=ft.PRODUCTS_TO_FOLDER_VERB)
+
+        conn = db.connect()
+        try:
+            got = tf.put_products_into_folder(conn, made, order_id=order_id, new_order=new_order, progress=progress)
+        finally:
+            conn.close()
+        if got.ok:
+            from web.server.routers.badges import invalidate_stages
+
+            invalidate_stages()
+        return _plain({"said": got.said, "ok": bool(got.ok), "order": got.order}, swaps)
+
+    return {"job_id": state.jobs.submit(user.key, "format_products_to_folder", work, heavy=True).id,
+            "said": ft.products_saving_started(len(made))}
+
+
 @router.get("/format/products/{pid}/content")
 def product_content(pid: str, request: Request, inline: bool = Query(False), user: WebUser = Depends(current_user)):
     from web.server.routers.resources import INLINE_TYPES
@@ -1473,27 +1602,50 @@ def rules_save(body: RulesSaveBody, request: Request, user: WebUser = Depends(cu
 
 
 @router.get("/format/folders")
-def folders(what: str = Query(""), current: int | None = Query(None), user: WebUser = Depends(current_user)) -> dict:
+def folders(what: str = Query(""), current: int | None = Query(None), mode: str = Query(""),
+            user: WebUser = Depends(current_user)) -> dict:
     """挑云文件夹（= 一单）那一扇要摆的：标题、三颗键、每一单一行（同电脑版 home_activity.pick_folder → OrderPickerDialog）。
-    列不出来不等于没有单：说真原因。"""
-    from bll import errtext
-    from bll.store import db, order_ops
+    列不出来不等于没有单：说真原因。
+
+    `mode=pack`：整理页「放进云文件夹」（2026-11-02，同电脑版 `format_activity._ask_folder`）——第三颗键叫「新建文件夹」
+    （只看标过「信息收集完全」的账号不能新建，那颗键不摆：`skip` 空着），另交回新建那一扇的几格、客户名册、今天。"""
+    from bll import clock, errtext
+    from bll.store import customer_overview, db, order_ops
     from bll.widgets import format_text as ft
 
-    words = {"title": ft.folder_pick_title(what), "confirm": ft.FOLDER_CONFIRM, "skip": ft.FOLDER_SKIP,
-             "cancel": ft.CANCEL, "empty": ft.FOLDER_EMPTY, "no_match": ft.folder_no_match("{key}"),
-             "cancelled": ft.folder_cancelled(what)}
+    pack = mode == "pack"
+    if pack:
+        from bll.auth import limits
+
+        can_new = not limits.confirmed_only()
+        words = {"title": ft.TO_FOLDER_TITLE, "confirm": ft.TO_FOLDER_CONFIRM,
+                 "skip": ft.TO_FOLDER_NEW if can_new else "", "cancel": ft.CANCEL, "empty": ft.FOLDER_EMPTY,
+                 "no_match": ft.folder_no_match("{key}"), "cancelled": ft.TO_FOLDER_CANCELLED}
+    else:
+        words = {"title": ft.folder_pick_title(what), "confirm": ft.FOLDER_CONFIRM, "skip": ft.FOLDER_SKIP,
+                 "cancel": ft.CANCEL, "empty": ft.FOLDER_EMPTY, "no_match": ft.folder_no_match("{key}"),
+                 "cancelled": ft.folder_cancelled(what)}
     try:
         conn = db.connect()
     except OSError as exc:
-        return {**words, "rows": [], "why": ft.folder_list_failed(what, errtext.said(exc))}
+        why = ft.to_folder_list_failed(errtext.said(exc)) if pack else ft.folder_list_failed(what, errtext.said(exc))
+        return {**words, "rows": [], "why": why}
+    customers: list[str] = []
     try:
         orders = order_ops.orders_for_selector(conn, [])
+        if pack:
+            customers = [str(c) for c in customer_overview.customer_choices(conn)]
     finally:
         conn.close()
     rows = [{"id": int(o["id"]), "label": ft.folder_label(o),
              "hay": " ".join(str(o.get(k) or "") for k in ("order_no", "project_name", "customer"))} for o in orders]
-    return {**words, "rows": rows, "current": current}
+    out = {**words, "rows": rows, "current": current}
+    if pack:
+        out["new"] = {"title": ft.NEW_FOLDER_TITLE, "ok": ft.NEW_FOLDER_CREATE, "customers": customers,
+                      "today": clock.today_str(),
+                      "fields": [{"key": k, "label": label, "date": k.endswith("_date")}
+                                 for k, label in ft.NEW_FOLDER_FIELDS]}
+    return out
 
 
 # ── 方向确认窗的缩略图与大预览 ───────────────────────────────────────────

@@ -1091,6 +1091,26 @@ def main() -> int:
 
     cases.append(("首页 导出合同 · 选云文件夹", _order_picker))
 
+    # 整理页「放进云文件夹」（2026-11-02）：先挑一单（第三颗键叫「新建文件夹」），点了那颗再填新建那几格。
+    # 新建那一扇与资源页「新建订单」是同一个类（`ui/widgets/new_order_dialog.py`）。关掉 = 什么都不放
+    def _to_folder_picker():
+        from ui.widgets.order_picker_dialog import OrderPickerDialog
+
+        dlg = OrderPickerDialog([{"id": 1, "order_no": "JX260920001",
+                                  "project_name": "歇甲庄村 A 地块", "customer": "山东冠鲁"}],
+                                window, title="放进哪个云文件夹", confirm_text="放进这个文件夹",
+                                skip_text="新建文件夹", current_id=1)
+        return dlg.exec()
+
+    def _new_folder_dialog():
+        from ui.widgets.new_order_dialog import NewOrderDialog
+
+        return NewOrderDialog(window, title="新建订单文件夹", confirm_text="新建并放进去",
+                              customers=["山东冠鲁", "示例幕墙工程有限公司"]).exec()
+
+    cases += [("整理页 放进云文件夹 · 挑一单", _to_folder_picker),
+              ("整理页 放进云文件夹 · 新建文件夹", _new_folder_dialog)]
+
     def _quick_actions():
         # 首页「你还可以」的「管理」窗（2026-10-26，QDialog）：示例单子，关掉 = 什么都不改
         from ui.widgets.quick_actions_dialog import QuickActionsDialog, demo_entries

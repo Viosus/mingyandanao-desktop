@@ -601,6 +601,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._carry_dropped: set = set()
         self._carry_gen = 0
         self._carry_review: tuple = (None, "")
+        #: 「放进云文件夹」那一趟正在跑（2026-11-02，`_on_to_folder`）：跑着时那颗键灰着，同一批不放两回
+        self._packing = False
 
         layout = QVBoxLayout(self)
         # 左右留白从 24 收到 12（2026-09-16）：页面的最小宽度 = 转换那一页(约 560) + 左右留白，
@@ -1536,6 +1538,18 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._save_order_btn.hide()
         bv.addWidget(self._save_order_btn)
 
+        # 「放进云文件夹」（2026-11-02 用户：「把所有放进文件框的文件都打包放进一个云文件夹或者创建一个新云文件夹
+        # 再把东西放进去」）：「要转的文件」框里的全部文件放进一单（挑已有的，或新建一单），判据在
+        # `bll/formats/to_folder.py`（网页版同一份）。框空着、上一趟还在放时灰着（灰着不说为什么，铁律 12）。
+        # 摆在中间这一栏不摆在框底下：框（`_src_box_w`）被眼睛小窗整个借走、按 `notes_room` 量高度，
+        # 往框里塞一排键会把小窗里那张文件清单挤矮
+        self._folder_btn = QPushButton(_ft.TO_FOLDER)
+        self._folder_btn.setObjectName("formatToFolder")
+        set_btn_role(self._folder_btn, "outline")
+        self._folder_btn.clicked.connect(self._on_to_folder)
+        self._folder_btn.setEnabled(False)
+        bv.addWidget(self._folder_btn)
+
         # 「转换规则」（2026-09-18 用户：「规则需要能在应用里面改，在格式界面里面设置一个按键，
         # 可以打开规则进行修改」）。**常驻**，不跟着选了什么格式露出 / 藏起来：人多半是先看见
         # 转出来的东西不对，才想起来去改规矩，那时候他手上未必正选着合同。
@@ -1966,6 +1980,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         if btn is not None:
             # 「存为本单料单」只在真有料单表时露出来：它是动作不是格式
             btn.setVisible(has_table)
+        self._sync_folder_btn()
         if why and (self._source_path or self._own_notes()):
             # 已经放了文件（或写了临时信息，2026-10-05）却转不了：把原因说出来
             self._note_blocked(why)
@@ -2346,6 +2361,13 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._save_btn = QPushButton("存进本单（云文件夹）")
         self._save_btn.clicked.connect(self._save_selected_to_order)
         bv.addWidget(self._save_btn)
+        # 「存进指定云文件夹」（2026-11-02 用户：「同时也需要有直接把制作好的合同/订单/其他格式添加进指定云文件夹的功能」）：
+        # 选中的几份存进挑的那一单，或新建一单再存（同左边「放进云文件夹」那一套挑法，判据 `to_folder.put_products_into_folder`）。
+        # 摞在「存进本单」下面不并排：这一栏 Qt5 上最窄 188，两颗并排撑宽整页、顶穿工作区 600 的下限
+        self._save_folder_btn = QPushButton(_ft.PRODUCTS_TO_FOLDER)
+        self._save_folder_btn.setObjectName("formatProductsToFolder")
+        self._save_folder_btn.clicked.connect(self._on_products_to_folder)
+        bv.addWidget(self._save_folder_btn)
         return box
 
     def _save_selected_to_order(self) -> str:
@@ -2422,6 +2444,227 @@ class FormatActivity(PageDragFeedback, PageActivity):
         said = f"已开始把 {len(todo)} 份文件存进{where}名下。"
         self._hint.setText(said)
         return said
+
+    # ---- 「放进云文件夹」（2026-11-02） ----
+
+    def _sync_folder_btn(self) -> None:
+        """「放进云文件夹」那颗：框里有文件、上一趟没在跑才点得动（灰着不说为什么，铁律 12）。"""
+        btn = getattr(self, "_folder_btn", None)
+        if btn is None:
+            return
+        try:
+            btn.setEnabled(bool(self._src_box.paths()) and not self._packing)
+            other = getattr(self, "_save_folder_btn", None)
+            if other is not None:
+                # 右栏那颗没选中时不灰（同「存进本单」：点了说「没有选中的文件」），只在上一趟还在跑时灰
+                other.setEnabled(not self._packing)
+        except RuntimeError:
+            pass                                 # 页面已经没了（关主窗口时）
+
+    def _box_files(self) -> list:
+        """框里的全部文件（临时信息那段字不算）：路径、原名、库里的编号（本机文件是 None）。"""
+        from bll.formats.to_folder import BoxFile
+
+        return [BoxFile(path=str(p), name=self._src_box.display_name(p), file_id=self._file_id_of(p))
+                for p in self._src_box.paths()]
+
+    def _on_to_folder(self) -> str:
+        """「放进云文件夹」：「要转的文件」框里的全部文件放进挑的那一单（或新建一单）。返回中文一句话（也写进提示条）。"""
+        if self._packing:
+            said = _ft.TO_FOLDER_BUSY
+            self._hint.setText(said)
+            return said
+        if not self._src_box.paths():
+            said = _ft.TO_FOLDER_NOTHING
+            self._hint.setText(said)
+            return said
+        return self._list_folders(self._pack_box)
+
+    def _pack_box(self, *, order_id: int | None = None, new_order: dict | None = None) -> str:
+        """挑定了：框里此刻的全部文件放进去（挑的这一会儿框被清空了就不放）。"""
+        files = self._box_files()
+        if not files:
+            said = _ft.TO_FOLDER_NOTHING
+            self._hint.setText(said)
+            return said
+        return self._pack_into(files, order_id=order_id, new_order=new_order)
+
+    def _picked_products(self) -> list:
+        """「转出来的文件」里选中的几份：路径、它自己的单据类型（转换那一刻登记的码）、名字。"""
+        from bll.formats.to_folder import Made
+
+        kinds = {str(r.get("src_path")): str(r.get("doc_kind") or "export") for r in self._product_rows}
+        return [Made(path=str(p), doc_kind=kinds.get(str(p), "export"), name=Path(str(p)).name)
+                for p in self._products.selected_paths()]
+
+    def _on_products_to_folder(self) -> str:
+        """「存进指定云文件夹」：「转出来的文件」里选中的几份存进挑的那一单（或新建一单）。返回中文一句话。
+        选中的是哪几份在点下去那一刻定下（挑文件夹那一会儿人可能点了别的行）。"""
+        if self._packing:
+            said = _ft.TO_FOLDER_BUSY
+            self._hint.setText(said)
+            return said
+        made = self._picked_products()
+        if not made:
+            said = _ft.NO_PRODUCT_PICKED
+            self._hint.setText(said)
+            return said
+        return self._list_folders(lambda **target: self._store_products(made, **target))
+
+    def _list_folders(self, act) -> str:
+        """先在后台列订单文件夹与客户名册（连库不卡界面），回来弹挑文件夹那一扇（`_on_folders_listed`），
+        挑定了交给 `act(order_id=…)` 或 `act(new_order=…)`。返回中文一句话。"""
+        from activity import upload_tasks
+
+        def job(conn, _report):
+            from bll.auth import limits
+            from bll.store import customer_overview, order_ops
+
+            orders = order_ops.orders_for_selector(conn, [])
+            customers = list(customer_overview.customer_choices(conn))
+            # 只看标过「信息收集完全」的文件夹的账号不能新建（`order_ops.create_order` 那道闸）：那颗键不摆
+            return {"orders": orders, "customers": customers, "can_new": not limits.confirmed_only()}, "", True
+
+        outcome: list = []
+
+        def on_done(payload, said, ok):
+            try:
+                self._packing = False            # 列回来了：弹窗是模态的，不会再点出第二扇
+                self._sync_folder_btn()
+            except RuntimeError:
+                return                           # 页面已经没了（关主窗口时）
+            if not ok or not isinstance(payload, dict):
+                # 列不出来不等于没有单：说真原因（`said` 是任务交回的中文原因）
+                text = _ft.to_folder_list_failed(str(said or "").strip() or _ft.TO_FOLDER_CANCELLED)
+                self._hint.setText(text)
+                outcome.append(text)
+                return
+            outcome.append(self._on_folders_listed(payload, act))
+
+        # 从点下去到列回来这一会儿键就灰着：连点两下不会列两趟、弹两扇
+        self._packing = True
+        self._sync_folder_btn()
+        upload_tasks.run_task(self, job, label="正在列订单文件夹", on_done=on_done,
+                              transfer=False, ask_on_quit=False)
+        if outcome:                              # 当场跑完了（SYNC）
+            return outcome[0]
+        return ""
+
+    def _on_folders_listed(self, payload: dict, act=None) -> str:
+        """订单文件夹列回来了：挑一单（或点「新建文件夹」填几格），定了交给 `act`（缺省 = 放框里的文件）。返回中文一句话。"""
+        act = act or self._pack_box
+        current = self.order_context().get("order_id")
+        how, oid = self._ask_folder(list(payload.get("orders") or ()), current, bool(payload.get("can_new")))
+        if how == "picked" and oid is not None:
+            return act(order_id=int(oid))
+        if how == "new":
+            fields = self._ask_new_folder(list(payload.get("customers") or ()))
+            if fields is not None:
+                return act(new_order=fields)
+        said = _ft.TO_FOLDER_CANCELLED
+        self._hint.setText(said)
+        return said
+
+    def _ask_folder(self, orders: list, current, can_new: bool) -> tuple[str, int | None]:
+        """挑一单：`("picked", id)` 挑了已有的；`("new", None)` 点了「新建文件夹」；`("cancel", None)` 取消。
+        当前单（资源页开着的、或别处点名钉在这一页上的）先高亮着。离屏用例不弹窗，当取消。"""
+        if not self._exec_dialogs:
+            return "cancel", None
+        from ui.widgets.order_picker_dialog import OrderPickerDialog
+
+        try:
+            cur = int(current) if current is not None else None
+        except (TypeError, ValueError):
+            cur = None
+        dlg = OrderPickerDialog(orders, self.dialog_parent(), title=_ft.TO_FOLDER_TITLE,
+                                confirm_text=_ft.TO_FOLDER_CONFIRM,
+                                skip_text=_ft.TO_FOLDER_NEW if can_new else "", current_id=cur)
+        try:
+            if not dlg.exec():
+                return "cancel", None
+            if dlg.skipped():                    # 这一扇的「第三颗键」在这里叫「新建文件夹」
+                return "new", None
+            chosen = dlg.chosen() or {}
+            try:
+                return "picked", int(chosen["id"])
+            except (KeyError, TypeError, ValueError):
+                return "cancel", None
+        finally:
+            dlg.deleteLater()
+
+    def _ask_new_folder(self, customers: list) -> dict | None:
+        """新建一单的那几格（同资源页「新建订单」那一扇）。取消 / 离屏用例回 None。"""
+        if not self._exec_dialogs:
+            return None
+        from ui.widgets.new_order_dialog import NewOrderDialog
+
+        dlg = NewOrderDialog(self.dialog_parent(), title=_ft.NEW_FOLDER_TITLE, confirm_text=_ft.NEW_FOLDER_CREATE,
+                             customers=customers)
+        try:
+            return dlg.values() if dlg.exec() else None
+        finally:
+            dlg.deleteLater()
+
+    def _pack_into(self, files: list, *, order_id: int | None = None, new_order: dict | None = None) -> str:
+        """在后台把框里这几份放进那一单（`to_folder.put_into_folder`：建单、导入本机文件、归库里的散件）。"""
+        sheets = dict(self._src_box.sheet_picks())   # 框里每份 Excel 勾了哪几张表，解析时只读那几张
+        files = list(files)
+
+        def work(conn, report):
+            from bll.formats import to_folder
+
+            fn = to_folder.put_into_folder        # 调用那一刻才取，用例 monkeypatch 得进来
+            return fn(conn, files, order_id=order_id, new_order=new_order, sheets=sheets, progress=report)
+
+        return self._run_into_folder(work, label=_ft.TO_FOLDER_VERB, started=_ft.to_folder_started(len(files)))
+
+    def _store_products(self, made: list, *, order_id: int | None = None, new_order: dict | None = None) -> str:
+        """在后台把选中的产物存进那一单（`to_folder.put_products_into_folder`：建单、按各自的单据类型登记并上云）。"""
+        made = list(made)
+
+        def work(conn, report):
+            from bll.formats import to_folder
+
+            fn = to_folder.put_products_into_folder
+            return fn(conn, made, order_id=order_id, new_order=new_order, progress=report)
+
+        return self._run_into_folder(work, label=_ft.PRODUCTS_TO_FOLDER_VERB,
+                                     started=_ft.products_saving_started(len(made)))
+
+    def _run_into_folder(self, work, *, label: str, started: str) -> str:
+        """`work(conn, report)` 交回一个 `to_folder.Packed`，在后台跑；跑着时两颗键都灰着。
+        成了把那一单钉成这一页的当前单（之后「存进本单」也存进它，右上角那一行跟着换）。返回中文一句话。"""
+        from activity import upload_tasks
+
+        self._packing = True
+        self._sync_folder_btn()
+
+        def job(conn, report):
+            got = work(conn, report)
+            return got, got.said, bool(got.ok)
+
+        outcome: list = []
+
+        def on_done(got, said, ok):
+            try:
+                self._packing = False
+                self._sync_folder_btn()
+                self._hint.setText(said)
+            except RuntimeError:
+                return                           # 页面已经没了（关主窗口时）
+            outcome.append(said)
+            order = getattr(got, "order", None)
+            if ok and isinstance(order, dict) and order.get("order_id") is not None:
+                base = PageActivity.order_context(self).get("order_id")
+                self._pinned_order = (base, dict(order))
+                self._sync_context()
+                self.notify_stage_changed()     # 库里多了文件（也可能多了一单）：首页、资源页、角标重算
+
+        upload_tasks.run_task(self, job, label=label, on_done=on_done)
+        if outcome:                              # 当场跑完了（SYNC）
+            return outcome[0]
+        self._hint.setText(started)
+        return started
 
     def _read_sheet_path(self, path: str, shown: str = "") -> str:
         """Excel 料单 / 合同表体 → 识别表（代码解析，不经模型；bll/parsers/sheet_scan）。

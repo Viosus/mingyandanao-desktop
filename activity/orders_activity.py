@@ -3016,45 +3016,21 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         2026-09-28 起对话框顶上不写「为什么要建」那一段（铁律 12：对话框里问题之外的解释删掉），
         字段也不带占位说明——标签就是名字。
         """
-        from PySide6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout
-
         if not self._exec_dialogs:
             # 离屏 / 测试：模态框 exec 会卡住事件循环（口径同 _show_import_menu）；直接建走 create_order_no()
             self._hint.setText("离屏模式不弹对话框。")
             return False
 
-        dlg = QDialog(self)
-        dlg.setWindowTitle("新建订单")
-        form = QFormLayout(dlg)
-        cust_edit = QLineEdit(self.current_customer() or self._f_customer.text().strip())
-        completer = QCompleter(self._customer_choices)
-        completer.setFilterMode(Qt.MatchFlag.MatchContains)
-        cust_edit.setCompleter(completer)
-        form.addRow("客户", cust_edit)
-        no_edit = QLineEdit()
-        form.addRow("订单号", no_edit)
-        project_edit = QLineEdit()
-        form.addRow("项目", project_edit)
-        # 两个日期点选（2026-10-12「日期都变成日历选择格式」）：只读、点开月历，交货日期可以空着
-        od_edit = DateField("下单日期", text=clock.today_str())
-        form.addRow("下单日期", od_edit)
-        dd_edit = DateField("交货日期")
-        form.addRow("交货日期", dd_edit)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
-                                   | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("新建")
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
-        buttons.accepted.connect(dlg.accept)
-        buttons.rejected.connect(dlg.reject)
-        form.addRow(buttons)
-        wire_button_cursors(dlg)
+        # 那一扇 2026-11-02 抽成 `ui/widgets/new_order_dialog.NewOrderDialog`（整理页「放进云文件夹」也用它），几格不变
+        from ui.widgets.new_order_dialog import NewOrderDialog
+
+        dlg = NewOrderDialog(self, customers=self._customer_choices,
+                             customer=self.current_customer() or self._f_customer.text().strip())
         if not dlg.exec():
             self._hint.setText("没有新建订单。")
             return False
         self._created_oid = None
-        self.create_order_no(customer=cust_edit.text(), order_no=no_edit.text(),
-                             project_name=project_edit.text(), order_date=od_edit.text(),
-                             delivery_date=dd_edit.text())
+        self.create_order_no(**dlg.values())
         return getattr(self, "_created_oid", None) is not None
 
     def new_folder_dialog(self) -> str:

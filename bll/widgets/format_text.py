@@ -333,3 +333,88 @@ def folder_label(order: dict) -> str:
     customer = str(order.get("customer") or "").strip()
     tail = f"　{customer}" if customer and str(order.get("order_no") or "").strip() else ""
     return order_label(order) + tail
+
+
+# ---------------------------------------------------------------- 「放进云文件夹」（2026-11-02）
+#
+# 用户：「给整理功能增加一个功能：把所有放进文件框的文件都打包放进一个云文件夹或者创建一个新云文件夹再把东西放进去」。
+# 判据在 `bll/formats/to_folder.py`；这里只是名字与结果那几句（铁律 12：没有说明、不接下一步）。
+
+TO_FOLDER = "放进云文件夹"
+TO_FOLDER_TITLE = "放进哪个云文件夹"
+TO_FOLDER_CONFIRM = "放进这个文件夹"
+TO_FOLDER_NEW = "新建文件夹"
+NEW_FOLDER_TITLE = "新建订单文件夹"
+NEW_FOLDER_CREATE = "新建并放进去"
+#: 新建那一扇的几格（键同 `order_ops.create_order` 的形参；同资源页「新建订单」、眼睛「新建订单文件夹」那几格）
+NEW_FOLDER_FIELDS = (("customer", "客户"), ("order_no", "订单号"), ("project_name", "项目"),
+                     ("order_date", "下单日期"), ("delivery_date", "交货日期"))
+#: 底栏进度圈旁边那个动词
+TO_FOLDER_VERB = "正在放进云文件夹"
+TO_FOLDER_NOTHING = "框里没有文件，没有放进云文件夹。"
+TO_FOLDER_CANCELLED = "没有放进云文件夹。"
+TO_FOLDER_NO_TARGET = "没有选文件夹，没有放进去。"
+TO_FOLDER_GONE = "库里没有这一单，没有放进去。"
+TO_FOLDER_BUSY = "上一趟还在放。"
+#: 「转出来的文件」那一栏：选中的几份存进挑的那一单 / 新建的一单（同日第二件）
+PRODUCTS_TO_FOLDER = "存进指定云文件夹"
+PRODUCTS_TO_FOLDER_VERB = "正在存进云文件夹"
+
+
+def to_folder_list_failed(why: str) -> str:
+    return f"列不出订单文件夹，没有放进去：{why}"
+
+
+def to_folder_not_created(why: str) -> str:
+    return f"没有新建，文件没有放进去：{why}"
+
+
+def folder_created(order_no: str) -> str:
+    no = str(order_no or "").strip()
+    return f"已新建一单（订单号「{no}」）。" if no else "已新建一单（订单号未提供）。"
+
+
+def to_folder_started(count: int) -> str:
+    return f"正在把 {int(count)} 份文件放进云文件夹……"
+
+
+def to_folder_already(count: int) -> str:
+    return f"{int(count)} 份本来就在这个文件夹里。"
+
+
+def to_folder_elsewhere(names) -> str:
+    names = [str(n) for n in names]
+    return f"{len(names)} 份在别的订单文件夹里，没有挪：{'、'.join(names)}。"
+
+
+def to_folder_missing(names) -> str:
+    names = [str(n) for n in names]
+    return f"{len(names)} 份库里已经没有了，没有放进去：{'、'.join(names)}。"
+
+
+def products_saved(ok: int, where: str, failed, elsewhere) -> str:
+    """「存进指定云文件夹」那一句：存进去几份、哪几份没存进去、哪几份早先存进了别的单（库里一份只归一单，没挪）。"""
+    parts = []
+    if ok:
+        parts.append(f"{int(ok)} 份已存进{where}名下并上云。")
+    failed = [str(n) for n in failed or ()]
+    if failed:
+        parts.append("没存进去的：" + "、".join(failed) + "。")
+    elsewhere = [str(n) for n in elsewhere or ()]
+    if elsewhere:
+        parts.append(to_folder_elsewhere(elsewhere))
+    return "".join(parts) or f"没有存进{where}。"
+
+
+def products_saving_started(count: int) -> str:
+    return f"正在把 {int(count)} 份文件存进云文件夹……"
+
+
+def to_folder_done(ctx: dict | None) -> str:
+    """放完了却一句别的都没有时（不会出现：框里至少一份，总有一句）那一句兜底。"""
+    from bll.store.order_ops import order_said
+
+    ctx = ctx or {}
+    who = order_said({"order_no": ctx.get("order_no"), "customer": ctx.get("customer"),
+                      "project_name": ctx.get("project")})
+    return f"已放进{who}。"

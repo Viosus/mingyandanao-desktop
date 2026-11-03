@@ -1,6 +1,8 @@
 <!-- 挑云文件夹（= 一单）（2026-10-27 网页版第 5 期），照电脑版 ui/widgets/order_picker_dialog.py（给了 skip_text 那一种）：
      一格「搜索」、一列订单（资源页正开着的那一单先高亮）、三颗键「取消」「不选文件夹」「打开这个文件夹」。回车 = 就用高亮的那一单。
      首页「导出合同」「图纸信息提取」「导出订单」用：挑了一单交回 {kind: 'picked', id}，不选交回 {kind: 'skip'}，取消交回 null。
+     整理页「放进云文件夹」（2026-11-02）带 mode="pack"：第三颗键叫「新建文件夹」（服务端交回空串时不摆——只看收集完全的账号不能新建），
+     点了交回 {kind: 'skip'}，第四个参数是服务端那一份（含新建那一扇的几格、客户名册）。
      字与每一行的写法全是服务端照电脑版给的（bll/widgets/format_text）。 -->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
@@ -18,10 +20,22 @@ interface Folders {
   rows: { id: number; label: string; hay: string }[]
   current: number | null
   why?: string
+  /** mode=pack 时才有：新建那一扇（标题、确认键、几格、客户名册、今天） */
+  new?: {
+    title: string
+    ok: string
+    customers: string[]
+    today: string
+    fields: { key: string; label: string; date: boolean }[]
+  }
 }
 
-const props = defineProps<{ open: boolean; what: string; current: number | null }>()
-const emit = defineEmits<{ (e: 'done', got: { kind: 'picked'; id: number } | { kind: 'skip' } | null, said: string): void }>()
+export type FolderWords = Folders
+
+const props = defineProps<{ open: boolean; what: string; current: number | null; mode?: string }>()
+const emit = defineEmits<{
+  (e: 'done', got: { kind: 'picked'; id: number } | { kind: 'skip' } | null, said: string, data?: Folders | null): void
+}>()
 
 const data = ref<Folders | null>(null)
 const key = ref('')
@@ -36,6 +50,7 @@ watch(() => props.open, async (open) => {
   try {
     const q = new URLSearchParams({ what: props.what })
     if (props.current !== null) q.set('current', String(props.current))
+    if (props.mode) q.set('mode', props.mode)
     data.value = await api<Folders>(`format/folders?${q.toString()}`)
     if (data.value.why) why.value = data.value.why
     on.value = props.current !== null && data.value.rows.some((r) => r.id === props.current)
@@ -65,7 +80,7 @@ watch(shown, (rows) => {
 
 function ok() {
   if (on.value === null || !shown.value.some((r) => r.id === on.value)) return
-  emit('done', { kind: 'picked', id: on.value }, '')
+  emit('done', { kind: 'picked', id: on.value }, '', data.value)
 }
 
 function cancel() {
@@ -84,7 +99,7 @@ function cancel() {
     <div v-if="emptyText" class="empty" role="status">{{ emptyText }}</div>
     <div class="keys">
       <a-button @click="cancel">{{ data?.cancel }}</a-button>
-      <a-button @click="emit('done', { kind: 'skip' }, '')">{{ data?.skip }}</a-button>
+      <a-button v-if="data?.skip" @click="emit('done', { kind: 'skip' }, '', data)">{{ data?.skip }}</a-button>
       <a-button type="primary" :disabled="on === null || !shown.length" @click="ok">{{ data?.confirm }}</a-button>
     </div>
   </a-modal>

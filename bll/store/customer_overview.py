@@ -622,6 +622,23 @@ def _reaching_orders(conn: sqlite3.Connection, file_ids, scope) -> dict[int, lis
     return {fid: sorted(oids) for fid, oids in found.items()}
 
 
+def file_orders(conn: sqlite3.Connection, file_ids) -> dict[int, set[int]]:
+    """这几份文件各在哪几单里（五路并集：files.order_id + `_FILE_REFS` 四路）：`{文件 id: {订单 id…}}`。
+    一单都不在的文件不出现在结果里。整理页「放进云文件夹」（2026-11-02，`bll/formats/to_folder.py`）用它分
+    「本来就在这个文件夹里 / 没在任何文件夹里 / 在别的文件夹里」——判「在不在一单里」与资源页列文件夹同一份清单。"""
+    ids = sorted({int(i) for i in file_ids or () if i is not None})
+    out: dict[int, set[int]] = {}
+    for start in range(0, len(ids), _REACH_CHUNK):
+        chunk = ids[start:start + _REACH_CHUNK]
+        holes = ",".join("?" * len(chunk))
+        for hit in conn.execute(f"SELECT id, order_id FROM files WHERE order_id IS NOT NULL AND id IN ({holes})",
+                                chunk):
+            out.setdefault(int(hit["id"]), set()).add(int(hit["order_id"]))
+    for fid, oids in _reaching_orders(conn, ids, None).items():
+        out.setdefault(int(fid), set()).update(int(o) for o in oids)
+    return out
+
+
 #: 按订单取文件时一次最多带几单：一句 SQL 里五路各带一遍（外加排除的那几种单据类型），
 #: 五倍之后仍在老 SQLite 的 999 个参数以内
 _MARK_CHUNK = 190

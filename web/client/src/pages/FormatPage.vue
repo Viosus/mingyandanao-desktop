@@ -3,7 +3,9 @@
        每一份一行：名字（悬停是判出来的档）、工作簿多于一张表时勾哪几张、PDF 多于一页时选哪几页（平铺窗）、悬停出来的叉；按住一行拖到
        上下两条「丢掉」带子上就拿掉。框底下「临时信息」小框（当一份来源，不存库、不上云；AI 收件箱读到的资料带进来的那一段人动过就不再碰）。
      - 中「确认转换」（按图上的比例回显过一次就写「按 1:5 转换」）、在转的那一条的「停止」、「转成什么格式」六选一、下面那个框（没得选就整个藏起来，
-       名字跟着目标变）、「其他」时多一个「当版式的空白表」框、放进来的是 Excel 料单时「存为本单料单」、常驻的「转换规则」。
+       名字跟着目标变）、「其他」时多一个「当版式的空白表」框、放进来的是 Excel 料单时「存为本单料单」、「放进云文件夹」
+       （2026-11-02：框里的全部文件放进挑的那一单，或新建一单再放；放成了那一单钉成这一页的当前单）、常驻的「转换规则」。
+       右栏「存进本单（云文件夹）」下面「存进指定云文件夹」：选中的几份存进挑的那一单 / 新建的一单（同一扇挑法）。
      - 右：转换队列（每一条一行：名字、状态、在转的那一条走到哪一步；待补 N 格的点一下补；右键 对照 / 停止 / 拿掉）、「转出来的文件」
        （时间 / 格式 / 文件名，双击预览、右键 下载 / 对照 / 录入 ERP…）、「存进本单（云文件夹）」。
      - 底下一行：这一下的结果。
@@ -20,11 +22,12 @@ import IconButton from '../components/IconButton.vue'
 import PdfPagesDialog from '../components/PdfPagesDialog.vue'
 import StateLine from '../components/StateLine.vue'
 import CompareDialog from '../components/format/CompareDialog.vue'
+import FolderPickerDialog, { type FolderWords } from '../components/format/FolderPickerDialog.vue'
 import MissingInfoDialog, { type MissingPage } from '../components/format/MissingInfoDialog.vue'
 import PdfRotateDialog, { type RotateAsk, type RotateWords } from '../components/format/PdfRotateDialog.vue'
 import ReviewDialog from '../components/format/ReviewDialog.vue'
 import RulesDialog, { type RulesPayload } from '../components/format/RulesDialog.vue'
-import { askChoice, askConfirm } from '../dialogs'
+import { askChoice, askConfirm, askForm } from '../dialogs'
 import { downloadSource, setDownloadUrl, sourceUrl } from '../files'
 import { followJob } from '../jobs'
 import { zh } from '../locale/zh-CN'
@@ -115,6 +118,12 @@ const compare = ref<{ open: boolean; title: string; originals: { src: string; na
 const rules = ref<{ open: boolean; payload: RulesPayload | null }>({ open: false, payload: null })
 const preview = ref<{ file: PreviewTarget; src: string } | null>(null)
 const scaleNote = ref('')
+/** 「放进云文件夹」/「存进指定云文件夹」：挑文件夹那一扇开着没有、为谁开的（框里的文件 / 选中的产物）、上一趟还在跑没有 */
+const folderPick = ref(false)
+const folderFor = ref<'box' | 'products'>('box')
+/** 点「存进指定云文件夹」那一刻选中的几份（挑文件夹那一会儿人可能又点了别的行） */
+const folderProducts = ref<string[]>([])
+const packing = ref(false)
 
 let pollTimer = 0
 let syncSeq = 0
@@ -958,6 +967,101 @@ async function openCompare(q: { job?: number; product?: string }) {
   }
 }
 
+// ================================================================ 放进云文件夹（2026-11-02，同电脑版 format_activity._on_to_folder）
+
+function toFolder() {
+  if (packing.value) return
+  if (!fs.sources.length) {
+    say(meta.value?.said.to_folder_nothing || '', true)
+    return
+  }
+  folderFor.value = 'box'
+  folderPick.value = true
+}
+
+function productsToFolder() {
+  if (packing.value) return
+  if (!picked.value.length) {
+    say(meta.value?.said.no_product_picked || '', true)
+    return
+  }
+  folderProducts.value = picked.value.slice()
+  folderFor.value = 'products'
+  folderPick.value = true
+}
+
+async function onFolderPicked(got: { kind: 'picked'; id: number } | { kind: 'skip' } | null, said: string,
+  data?: FolderWords | null) {
+  folderPick.value = false
+  const cancelled = meta.value?.said.to_folder_cancelled || ''
+  if (!got) {
+    say(said || cancelled)
+    return
+  }
+  let target: Record<string, unknown>
+  if (got.kind === 'picked') {
+    target = { order_id: got.id }
+  } else {
+    const nf = data?.new
+    if (!nf) {
+      say(cancelled)
+      return
+    }
+    const values = await askForm({
+      title: nf.title, ok: nf.ok,
+      fields: nf.fields.map((f) => ({ key: f.key, label: f.label, date: f.date,
+        options: f.key === 'customer' ? nf.customers : undefined })),
+      values: Object.fromEntries(nf.fields.map((f) => [f.key, f.key === 'order_date' ? nf.today : ''])),
+    })
+    if (!values) {
+      say(cancelled)
+      return
+    }
+    target = { new_order: values }
+  }
+  packing.value = true
+  try {
+    const started = folderFor.value === 'products'
+      ? await api<{ said: string; ok?: boolean; job_id?: string }>('format/products/to_folder',
+        { method: 'POST', body: { ids: folderProducts.value, ...target } })
+      : await api<{ said: string; ok?: boolean; job_id?: string }>('format/to_folder',
+        { method: 'POST', body: { sources: body().sources, ...target } })
+    say(started.said, started.ok === false)
+    if (!started.job_id) {
+      packing.value = false
+      return
+    }
+    followJob<{ said: string; ok: boolean; order: { order_id: number } | null }>(started.job_id, {
+      progress: (d) => {
+        if (!d.verb) return
+        if (!transfer) transfer = startTransfer()
+        reportTransfer(transfer, Number(d.done) || 0, Number(d.total) || 0, String(d.label || ''), String(d.verb || ''))
+      },
+      done: (r) => {
+        if (transfer) endTransfer(transfer)
+        transfer = ''
+        packing.value = false
+        if (!r) return
+        say(r.said, !r.ok)
+        if (r.ok && r.order) {
+          // 放进去的那一单钉成这一页的当前单（之后「存进本单」也存进它），资源页的当前单一变就作废（同电脑版 order_context）
+          fs.pinned = { orderId: r.order.order_id, base: resourcesState.openFolder ?? null }
+          void loadContext()
+        }
+      },
+      error: (message) => {
+        if (transfer) endTransfer(transfer)
+        transfer = ''
+        packing.value = false
+        say(message, true)
+      },
+    })
+  } catch (err) {
+    packing.value = false
+    say(errorText(err), true)
+  }
+}
+
 // ================================================================ 存为本单料单、转换规则
 
 async function saveMaterial() {
@@ -1106,6 +1210,7 @@ onBeforeUnmount(() => {
           <div v-else class="empty small" @click="pickTemplate" />
         </section>
         <a-button v-if="st?.save_material" @click="saveMaterial">{{ names.save_material }}</a-button>
+        <a-button :disabled="!fs.sources.length || packing" @click="toFolder">{{ names.to_folder }}</a-button>
         <a-button @click="openRules">{{ names.rules }}</a-button>
       </section>
 
@@ -1132,6 +1237,7 @@ onBeforeUnmount(() => {
                         @menu="(ev: MouseEvent, id: string | null) => productMenu(ev, id)" @clear="picked = []" />
         </div>
         <a-button :disabled="!picked.length" @click="saveToOrder">{{ names.save_to_order }}</a-button>
+        <a-button :disabled="!picked.length || packing" @click="productsToFolder">{{ names.products_to_folder }}</a-button>
       </section>
     </div>
 
@@ -1167,6 +1273,7 @@ onBeforeUnmount(() => {
     <RulesDialog :open="rules.open" :payload="rules.payload" :columns="meta?.rules_window.columns ?? []"
                  :tabs="meta?.rules_window.tabs ?? []" :request="() => body()" @close="rules.open = false" />
     <FilePreview :file="preview?.file ?? null" :src="preview?.src" @close="preview = null" />
+    <FolderPickerDialog :open="folderPick" what="" mode="pack" :current="ctx.order_id" @done="onFolderPicked" />
   </div>
 </template>
 

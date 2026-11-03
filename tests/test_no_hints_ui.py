@@ -520,6 +520,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/excel/page_text.py", "bll/excel/library.py",
     # 2026-10-26 网页版第 3 期：核对页那几句（框角色、结果句、报告悬停、库里那一次）挪进 bll（两边共用）
     "bll/check/orchestrate.py",
+    # 2026-11-02 整理页「放进云文件夹」：结果那几句（建单没成、哪几份没挪）
+    "bll/formats/to_folder.py",
 )
 
 
@@ -869,6 +871,13 @@ def _extra_dialog_builders():
                                    "project_name": "歇甲庄村 A 地块", "customer": "山东冠鲁"}],
                                  None, title="导出合同 · 挑一单", confirm_text="导出合同")
 
+    def new_order(_tmp):
+        # 「新建订单」那一扇（2026-11-02 抽出来：资源页「新建订单」、整理页「放进云文件夹」的「新建文件夹」共用）
+        from ui.widgets.new_order_dialog import NewOrderDialog
+
+        return NewOrderDialog(None, title="新建订单文件夹", confirm_text="新建并放进去",
+                              customers=["山东冠鲁"], customer="山东冠鲁")
+
     def choice(_tmp):
         from ui.widgets.brain.choice_dialog import ChoiceDialog
 
@@ -957,6 +966,7 @@ def _extra_dialog_builders():
 
     return (("ConfirmDialog", confirm), ("MissingInfoDialog", missing),
             ("ParseTargetDialog", parse_target), ("OrderPickerDialog", order_picker),
+            ("NewOrderDialog", new_order),
             ("ChoiceDialog", choice), ("CustomerPickDialog", customer_pick),
             ("VisitInfoDialog", visit_info), ("InboxAnswerDialog", inbox_answer),
             ("CustomerDialog", customer), ("PdfPreviewDialog", pdf_preview),
