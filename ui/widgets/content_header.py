@@ -105,6 +105,10 @@ class ContentHeader(QFrame):
         """开没开由按下态说；名字（悬停与读屏名）一直是「明言AI」。"""
         self._chat_btn.setChecked(bool(open_))
 
+    def set_chat_allowed(self, allowed: bool) -> None:
+        """这个岗位用不用得了明言AI（2026-11-02，`bll/auth/features`）：用不了就根本不摆这颗键（不是灰着）。"""
+        self._chat_btn.setVisible(bool(allowed))
+
     def set_window_allowed(self, allowed: bool) -> None:
         """现在这一页能不能单独开窗。不能时置灰，**不说为什么**（铁律 12：灰着就是灰着）。"""
         self._window_btn.setEnabled(bool(allowed))

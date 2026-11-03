@@ -100,6 +100,7 @@ from PySide6.QtWidgets import (
 )
 
 from activity._base import PageActivity
+from activity.feature_gates import PageFeatures
 from bll import errtext
 from bll.check import orchestrate
 from bll.widgets.theme import T
@@ -282,6 +283,9 @@ class CheckActivity(PageActivity):
     box_check_shown = Signal(bool)
 
     def _build(self) -> None:
+        #: 岗位能用这一页的哪几样（`activity/feature_gates.py`，2026-11-02）：AI 核对 / 导入文件到这一单 / 复制核对报告。
+        #: 建页算一次，换身份 `on_identity_changed` 再算；键与菜单项照它摆 / 藏，硬调到只回那一句
+        self._feat = PageFeatures("check.ai", "check.import", "check.copy")
         #: 当前只看哪一级（""=看全部）。AI 跳转与阶段条都通过 apply_params 设它。
         self._filter = ""
         self._severities: list[str] = []
@@ -518,6 +522,20 @@ class CheckActivity(PageActivity):
         self._busy = BusyHintRow(self._hint)
         layout.addWidget(self._busy)
         wire_button_cursors(self)
+        self._apply_features()
+
+    # ---- 岗位：这一页摆哪几样（2026-11-02） ----
+
+    def _apply_features(self) -> None:
+        """按岗位把用不了的子功能从这一页上拿掉（根本不摆，不是灰着；判据只在 `bll/auth/features.py`）：
+        「复制核对报告」那颗键在这里藏；「···」里的「导入文件到这一单」建菜单时问；AI 核对那条路在
+        `_schedule_check` / `run_box_check` 里按模块核对走。单机 / 没登录 / admin / 没岗位一样都不藏。"""
+        self._feat.reload()
+        self._feat.place(self._report_btn, "check.copy")
+
+    def on_identity_changed(self) -> None:
+        """登录 / 登出 / 刷新配置之后壳层逐页调：岗位可能换了，门重新开关一遍。"""
+        self._apply_features()
 
     # ---- 核对框 ----
 
@@ -596,7 +614,9 @@ class CheckActivity(PageActivity):
         from bll.ai import availability     # 调用时取，conftest 钉的是模块属性
 
         # 等多久由「这一趟会不会走 AI」定：AI 一趟十几秒到一分钟，人拖第二份慢半拍就白跑
+        # （这个岗位用不了「AI 核对」就照模型不可用那一支走：按模块核对，2026-11-02）
         ai_ok, _why = availability.llm_available()
+        ai_ok = ai_ok and self._feat.ok("check.ai")
         self._debounce.setInterval(_AI_DEBOUNCE_MS if ai_ok else _DEBOUNCE_MS)
         if self._box_worker is not None:
             # 上一趟还在跑：记下「跑完再补一次」（`_clear_box_worker` 兑现）。跑着的是 AI 那种
@@ -734,7 +754,8 @@ class CheckActivity(PageActivity):
         from bll.ai import availability     # 调用时取，conftest 钉的是模块属性
 
         ai_ok, _why = availability.llm_available()
-        self._start_box_worker(jobs, use_ai=ai_ok)
+        # 这个岗位用不了「AI 核对」：照模型不可用那一支，按模块核对（2026-11-02）
+        self._start_box_worker(jobs, use_ai=ai_ok and self._feat.ok("check.ai"))
         # 2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——原先两句是
         # 「已开始核对：AI 先看这几份文件，数字由模块算，比完会在下面列出结果。」与
         # 「已开始按核对框比对（这一次没用 AI：…），比完…」，走不走 AI、「比完会在下面」都删了
@@ -1320,9 +1341,10 @@ class CheckActivity(PageActivity):
         has_order = self.order_context().get("order_id") is not None
         # 手工 QMenu，不用 setMenu（Qt 会画三角箭头，违反铁律 5；同资源页「更多」）
         menu = QMenu(self.dialog_parent())
-        act = menu.addAction("导入文件到这一单…")
-        act.setEnabled(has_order)
-        act.triggered.connect(lambda _=False: self._import_from_disk())
+        if self._feat.ok("check.import"):           # 这个岗位用不了就根本不摆这一项（2026-11-02）
+            act = menu.addAction("导入文件到这一单…")
+            act.setEnabled(has_order)
+            act.triggered.connect(lambda _=False: self._import_from_disk())
         act = menu.addAction("刷新库里的核对结果")
         act.triggered.connect(lambda _=False: self._refresh_clicked())
         act = menu.addAction("看已忽略的发现")
@@ -1341,6 +1363,9 @@ class CheckActivity(PageActivity):
     def _import_from_disk(self) -> None:
         from PySide6.QtWidgets import QFileDialog
 
+        if self._feat.off("check.import"):
+            self._hint.setText(self._feat.said("check.import"))      # 硬走到：只说这一句（铁律 12）
+            return
         if not self._exec_dialogs:
             return
         paths, _flt = QFileDialog.getOpenFileNames(
@@ -1369,6 +1394,10 @@ class CheckActivity(PageActivity):
         """
         from activity import upload_tasks
 
+        if self._feat.off("check.import"):
+            said = self._feat.said("check.import")
+            self._hint.setText(said)
+            return said
         ctx = self.order_context()
         oid = ctx.get("order_id")
         if oid is None:
@@ -1773,6 +1802,10 @@ class CheckActivity(PageActivity):
         """
         from PySide6.QtWidgets import QApplication
 
+        if self._feat.off("check.copy"):
+            said = self._feat.said("check.copy")
+            self._hint.setText(said)
+            return said
         if not self._rows and not self._report_rules:
             said = orchestrate.NO_REPORT
             self._hint.setText(said)

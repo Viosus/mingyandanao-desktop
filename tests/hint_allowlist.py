@@ -226,9 +226,14 @@ DATA_LABELS.update(_names(
     "设置与关于：每一格的值（路径、版本、身份、CAD 通道状态、库里的计数），各 *Hint 是结果"
     "（capsHint 2026-11-01 随「维护权限」挪去侧栏「权限管理」）"))
 DATA_LABELS.update(_names(
-    "accessState accessPeopleHint accessFolderHint",
-    "侧栏「权限管理」页（2026-11-01）：accessState 是「这个账号不是本厂管理员。」这句事实（数据）、"
-    "两个 *Hint 是读回来几个人 / 几个文件夹、存了几个、没存成的原因（结果）"))
+    "accessState accessPeopleHint accessFolderHint accessRolesHint accessRoleFeaturesTitle",
+    "侧栏「权限管理」页（2026-11-01）：accessState 是「这个账号不是本厂管理员。」这句事实或岗位名单读不出来的原因（数据）、"
+    "三个 *Hint 是读回来几个人 / 几个岗位 / 几个文件夹、存了几个、没存成的原因（结果）；"
+    "accessRoleFeaturesTitle 是「岗位」那一段编辑区上面「「X」能用的功能」——带着正在改的那个岗位的名字（数据，2026-11-02）"))
+DATA_LABELS.update(_names(
+    "outsourceState outsourceFoldersNote outsourceFilesNote",
+    "侧栏「外协管理」页（2026-11-02）：outsourceState 是没有「外发给外协」权限那一句、外协名单读不出来的原因或这一次的结果"
+    "（数据 / 结果），两行 note 是两张表下面的条数（数据）"))
 DATA_LABELS.update(_names(
     "pricingHint hintBarText quoteTitle quoteTotal quoteConfirmCount quoteWarnings quoteLastPrice quoteFilesNote",
     "报价页（2026-10-22 起两段：报价 / 报价文件）：报价单名字、总报价、「N/M 已确认」、算不出几行与低于底价、"

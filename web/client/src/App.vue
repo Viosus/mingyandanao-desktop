@@ -26,7 +26,7 @@ import { notice } from './shell/notice'
 import { api, errorText } from './api'
 import { canGoBack, firstBuiltPage, go, goBack, router, trail } from './router'
 import { isBuilt } from './pages/registry'
-import { logout, session } from './session'
+import { can, logout, session } from './session'
 import { antTheme } from './theme/antTheme'
 import type { SearchHit } from './types'
 
@@ -36,9 +36,10 @@ const tick = ref(0)
 
 const themeConfig = computed(() => antTheme(session.prefs.theme, session.prefs.font_scale))
 const currentKey = computed(() => String(route.name || ''))
-const aiName = computed(() => (isBuilt('chat') ? session.shell?.ai_name || session.shell?.pages?.chat || '' : ''))
+// 岗位用不了「明言AI」（2026-11-02，session.can）：底栏那颗键、右半边 AI 栏、首页的会话框都不摆
+const aiName = computed(() => (isBuilt('chat') && can('chat') ? session.shell?.ai_name || session.shell?.pages?.chat || '' : ''))
 /** 右半边 AI 栏露着没有（整页明言AI 时不摆这一栏） */
-const aiShown = computed(() => isBuilt('chat') && chat.panelOpen && currentKey.value !== 'chat')
+const aiShown = computed(() => isBuilt('chat') && can('chat') && chat.panelOpen && currentKey.value !== 'chat')
 
 /** 侧栏点一页：从整页明言AI 点去别处，AI 栏跟着收（同电脑版「人从明言AI 页点去别处 AI 栏跟着收」） */
 function onNavigate(key: string) {

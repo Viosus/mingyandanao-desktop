@@ -583,8 +583,12 @@ def _quote_knowledge(conn, order: dict, quote) -> str:
 
 def quote_save(conn, args: dict) -> str:
     """算出这一单的报价并存一版（写）。args：order_no（订单号；没号的单给 order_id）、book_id（可空）。"""
+    from bll.ai.role_gate import deny as role_deny
     from bll.pricing.engine import save_quote_versioned
 
+    held = role_deny("pricing.save", "，没有存报价。")      # 岗位硬闸（2026-11-02）
+    if held:
+        return held
     deny = _price_allowed()
     if deny:
         return f"{deny}没有存报价。"
@@ -715,8 +719,13 @@ _PRICE_TABLES = {"price_items": "价目行", "price_rules": "加价规则"}
 
 def price_rows_delete(conn, args: dict) -> str:
     """删价目行或加价规则（写）。args：table（price_items 价目行 / price_rules 加价规则）、ids（编号数组）。"""
+    from bll.ai.role_gate import deny as role_deny
     from bll.pricing.engine import delete_price_rows
 
+    # 岗位硬闸（2026-11-02）：价目行 / 加价规则在设置页「价目表」那一组，归 `settings.prices` 那把钥匙
+    held = role_deny("settings.prices", "，没有删。")
+    if held:
+        return held
     deny = _price_allowed()
     if deny:
         return f"{deny}没有删。"

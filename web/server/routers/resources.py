@@ -29,8 +29,19 @@ from fastapi.responses import FileResponse
 
 from web.server.db import bad_request, not_found, open_conn
 from web.server.deps import WebUser, current_user
+from web.server import features as fx
+from web.server.features import require_feature
 
 router = APIRouter()
+
+#: 岗位用不了「资源」这一页的人（2026-11-02，`bll/auth/features`）：列文件夹 / 进文件夹 / 当前范围这几条 403、照实说一句。
+#: 不挂在整个 router 上：`/files/{fid}/content` 是取一份文件的本体，核对、整理、明言AI 的预览与下载也走它
+ORDERS_PAGE = [Depends(require_feature("orders"))]
+#: 「更多」里各项是哪个功能的门（2026-11-02）：岗位用不了就不摆；没在这里的项只看这一页
+MORE_FEATURES = {"excel": "orders.excel", "deliver": "orders.deliver", "ledger": "orders.deliver",
+                 "pricing": "pricing", "prices": "settings.prices"}
+#: 文件夹里的页签是哪个功能的门：「AI收件箱」「已制合同」岗位用不了就不摆
+TAB_FEATURES = {"inbox": "orders.inbox", "final": "orders.final"}
 
 #: 网页上能在浏览器里直接看的（其余一律下载）：PDF 交给浏览器自己的阅读器、图片直接摆。网页、脚本、SVG 一律不内联
 INLINE_TYPES = {
@@ -138,7 +149,7 @@ def _logs_json(rows) -> list[list[str]]:
     return [list(folder_text.log_values(r)) for r in rows or []]
 
 
-@router.get("/resources/choices")
+@router.get("/resources/choices", dependencies=ORDERS_PAGE)
 def choices(user: WebUser = Depends(current_user)) -> dict:
     """检索栏两个下拉的选项 + 客户与订单号补全的名册（同电脑版，每次列文件夹时现取）。"""
     from bll.store import customer_overview
@@ -156,7 +167,7 @@ def choices(user: WebUser = Depends(current_user)) -> dict:
                 "customers": customer_overview.customer_choices(conn), "order_numbers": numbers}
 
 
-@router.get("/resources/orders")
+@router.get("/resources/orders", dependencies=ORDERS_PAGE)
 def orders(request: Request, customer: str = "", order_no: str = "", project_name: str = "", salesman: str = "",
            quality_grade: str = "", date_from: str = "", date_to: str = "", sort: str = "", inbox: str = "",
            user: WebUser = Depends(current_user)) -> dict:
@@ -168,6 +179,7 @@ def orders(request: Request, customer: str = "", order_no: str = "", project_nam
     raw = _raw_filters(customer, order_no, project_name, salesman, quality_grade, date_from, date_to)
     sort_key = sort if sort in card_text.SORT_KEYS else card_text.DEFAULT_SORT
     group = inbox if any(inbox == k for k, _n, _l in card_text.INBOX_GROUPS) else ""
+    ident = user.ctx.identity
     hub = _inbox_hub(request)
     chip = hub.chip if hub is not None else None
     with open_conn() as conn:
@@ -211,8 +223,11 @@ def orders(request: Request, customer: str = "", order_no: str = "", project_nam
         "inbox_busy": bool(hub.is_busy()) if hub is not None else False,
         "filter_note": folder_text.filter_note(filters.describe(), group),
         # 写那一半要的名字（第 2 期）：「更多」「导入资料」两个菜单、右键「改状态」里能手改的那两种（电脑版同一份）
-        "more_menu": [None if e is None else {"key": e[0], "label": e[1]} for e in folder_text.MORE_MENU],
-        "import_menu": [{"key": k, "label": label} for k, label in folder_text.IMPORT_MENU],
+        # 岗位用不了的项不摆（2026-11-02，`MORE_FEATURES`；「导入资料」整个归 `orders.import`）
+        "more_menu": [None if e is None else {"key": e[0], "label": e[1]} for e in folder_text.MORE_MENU
+                      if e is None or fx.allowed(MORE_FEATURES.get(e[0], "orders"), ident)],
+        "import_menu": [{"key": k, "label": label} for k, label in folder_text.IMPORT_MENU
+                        if fx.allowed("orders.import", ident)],
         "statuses": [{"key": c, "label": card_text.STATUS_ZH[c]} for c in card_text.MANUAL_STATUSES],
         "stats": folder_text.stats_line(stats, current["name"] if current else ""),
         "current": current,
@@ -234,7 +249,7 @@ def _visible_order(conn, oid: int) -> dict:
     return dict(rows[0])
 
 
-@router.get("/resources/folder/{oid}")
+@router.get("/resources/folder/{oid}", dependencies=ORDERS_PAGE)
 def folder(oid: int, user: WebUser = Depends(current_user)) -> dict:
     from bll.store import changelog, customer_overview, stores
     from bll.store.order_filter import LedgerFilter
@@ -275,12 +290,13 @@ def folder(oid: int, user: WebUser = Depends(current_user)) -> dict:
         "final_columns": list(folder_text.FINAL_COLUMNS),
         "final": [{**r, "values": [r["values"][i] for i in folder_text.FINAL_VALUE_INDEXES]} for r in final_rows],
         "final_note": folder_text.final_note(len(final_rows)),
-        # 五个页签（「AI收件箱」第 7 期接上，页签里的东西由 `web/server/routers/inbox.py` 给）
-        "tabs": [{"key": k, "label": folder_text.SECTION_TITLES[k]} for k in folder_text.FOLDER_TABS],
+        # 五个页签（「AI收件箱」第 7 期接上，页签里的东西由 `web/server/routers/inbox.py` 给）；岗位用不了的那几签不摆
+        "tabs": [{"key": k, "label": folder_text.SECTION_TITLES[k]} for k in folder_text.FOLDER_TABS
+                 if fx.allowed(TAB_FEATURES.get(k, "orders"), user.ctx.identity)],
     }
 
 
-@router.get("/resources/scope")
+@router.get("/resources/scope", dependencies=ORDERS_PAGE)
 def scope(customer: str = "", order_no: str = "", project_name: str = "", salesman: str = "",
           quality_grade: str = "", date_from: str = "", date_to: str = "",
           user: WebUser = Depends(current_user)) -> dict:
@@ -320,7 +336,7 @@ def scope(customer: str = "", order_no: str = "", project_name: str = "", salesm
     }
 
 
-@router.get("/resources/narrow/{oid}")
+@router.get("/resources/narrow/{oid}", dependencies=ORDERS_PAGE)
 def narrow(oid: int, by_customer: bool = False, user: WebUser = Depends(current_user)) -> dict:
     """右键「只看这一单 / 只看这个客户」：检索栏两格填什么、那一句结果（`folder_text.narrow_plan`，电脑版同一份）。
     `customer` / `order_no` 为 null = 那一格不动；两格都是 null = 没法收窄、什么都不动。"""

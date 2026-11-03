@@ -7,6 +7,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { expandFromHome, submitFromHome } from '../chat/chatState'
 import { zh } from '../locale/zh-CN'
+import { can } from '../session'
 import { filesIn, pickFiles } from '../uploads'
 import IconButton from './IconButton.vue'
 import LineIcon from './LineIcon.vue'
@@ -85,6 +86,8 @@ async function attach() {
 }
 
 function onDragOver(ev: DragEvent) {
+  // 岗位用不了「放文件」（chat.files，2026-11-02）：拖进来、粘进来一概不收，那颗附件键也不摆
+  if (!can('chat.files')) return
   const types = Array.from(ev.dataTransfer?.types || [])
   if (!types.includes('Files') && !types.includes(LIBRARY_MIME)) return
   ev.preventDefault()
@@ -93,7 +96,7 @@ function onDragOver(ev: DragEvent) {
 
 function onDrop(ev: DragEvent) {
   const data = ev.dataTransfer
-  if (!data) return
+  if (!data || !can('chat.files')) return
   if (Array.from(data.types || []).includes(LIBRARY_MIME)) {
     ev.preventDefault()
     try {
@@ -115,6 +118,7 @@ function onDrop(ev: DragEvent) {
 }
 
 function onPaste(ev: ClipboardEvent) {
+  if (!can('chat.files')) return
   const got = filesIn(ev.clipboardData, { paste: true }).files
   if (!got.length) return
   ev.preventDefault()
@@ -140,7 +144,7 @@ function onPaste(ev: ClipboardEvent) {
       </span>
     </div>
     <div class="bottom">
-      <IconButton icon="paperclip" :name="zh.name.attach" @click="attach" />
+      <IconButton v-if="can('chat.files')" icon="paperclip" :name="zh.name.attach" @click="attach" />
       <span class="grow" />
       <button type="button" class="send" :disabled="!canSend || busy" :aria-label="zh.name.send" :title="zh.name.send"
               @click="submit">

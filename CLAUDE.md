@@ -3642,6 +3642,31 @@
   **手机服务端 0.21.0 同日 11:19 发了**（销售仓 `server/erpf_access.py`，快照同步到 9c03a51，契约 v0.21；回滚点 `20261101-201934`）：资源页 / 收件箱
   只给看得见的单、看不到 AI 规则的人收件规则那几样 403、看不到知识库的人纪要里不出电脑版公司知识；判据只认快照里电脑版那一份。
   带着令牌却验不过的非管理员一单都不给看，没有 server_token（没开通本厂）的照旧不限。销售仓那一笔照它的铁律 10 没提交，等用户说。
+- **岗位：每个岗位能用哪些功能，用不了的界面上根本不摆（2026-11-02 用户：「管理员需要能管理人员名单，在名单中可以管理每一个用户的岗位和权限，
+  管理人员可以创建和删除岗位，然后单独管理每一个岗位用到的的权限。现在默认的岗位列表里面有营运、销售、外协人员、生产线。其中外协人员只能使用资源界面。
+  也就是说每一个能使用的功能都需要可以管理，若是有些功能不被允许使用，那么用户的界面上根本就不显示此功能相应的选项和界面。」「由于权限管理已经深入到
+  每一个功能了，自然每一个功能下面的子功能的使用也要能管理。」）**。代码地图 `docs/claude/平台/11-账号与权限.md` 第十六节、网页版 29 号文档五之十一。
+  没问用户、按这几条定的：岗位归明之言的账号服务（`D:\GlassApp\server\roles.py`，同能力 / 限制 / 范围），随令牌下发在 `r`（岗位名）/ `f`（功能键），
+  只在有岗位时写；缺省四个岗位营运、销售、生产线 = 全部（`*`）、外协人员 = 资源页本身（`orders`，外协那一笔的「外协人员」那一位就勾在这个岗位上）；
+  没岗位 = 不限（升级那天谁都不变）；admin 恒全有；「设置」这一页本身谁都收不走；上面还有人的岗位删不了；有限制岗位（不是 `*`）的账号要
+  **1.12.0** 及以上登录（`limits.MIN_DESKTOP["features"]`）。**别退回去的**：
+  ① **功能目录只在 `bll/auth/features.py` 的 `PAGES`**（两层：页 → 子功能，61 个键），**目录里每一个键在界面上都要有一处真门**，没有门的键不许进
+  （复核删掉的 `meetings.team` 就是例子：团队共享只给 admin，admin 恒全有，那个勾永远关不上）；加一个键 = 同一笔加它的门。账号服务只核键的形状。
+  ② **判据只在 `features.allowed` / `page_allowed`**：子功能要先有它那一页；目录外的键恒能用；别名 `dict` / `about` / `deliver` / `excel` / `form`
+  照 `PAGE_ALIASES`。壳层 `_go` / `open_in_window` 问 `allowed`（不是 `page_allowed`：权限管理 / 外协管理两页自己有门）。
+  ③ **用不了的根本不摆、不是灰着**（用户原话）：侧栏项（`MainWindow._sync_feature_items`，整组藏了小标题跟着藏）、Ctrl+K、页签 / 单独窗口 / 分屏副格
+  身份一变就收、启动页 `features.first_page()`、首页三块与提问框、各页的键 / 页签 / 右键项（`activity/feature_gates.PageFeatures` 建页算一次、
+  `on_identity_changed` 重算）、整理页第一个框（`planner.targets_for`，网页版同一份）、知识库五段（与 `limits.tab_visible` 并存）、设置四组、
+  AI 的工具（`tools.tool_schemas` 不给模型看、`open_tools` 只列能开的组、`chat_service._deny_reason` 硬拦、`bll/ai/role_gate.deny` 给 handler
+  开头那一行）。硬走到只说一句 `hidden_said`（「这个岗位用不了「整理」」）。AI 工具按页走（`GROUP_FEATURES`）：用不了那一页的人 AI 也不替他干那一页的活。
+  ④ 启动时后台换令牌那条线程跑完经信号回界面线程 `refresh_identity()`（原先换完不刷门）。
+  ⑤ 「权限管理」第三段「岗位」（`activity/access_activity.py`：左表 + 岗位名 / 「外协人员」勾 / 功能树 / 「保存这个岗位」；人员那一段「岗位」下拉列），
+  字与请求在 `bll/auth/access_admin.py`（`Role`、`list_roles` / `create_role` / `update_role` / `delete_role`、`assign(role=)`、`compact` / `expand`
+  往返），网页版同一份（`web/server/features.py` 的 `require_feature`、`AccessPage.vue`）。
+  **与外协那一笔（claude-54，同日）的关系**：`caps.CAPS` 多了「外发给外协」（人员表自动多一列）、外协人员由岗位的那一位定（`roles.is_outsourcer`）、
+  「外协管理」页 `outsource` 不在目录里、照它自己的能力门走。**没验的**：真账号服务 / 真显示器上没跑过（全程假账号服务 + 离屏）；
+  账号服务 `D:\GlassApp` 要部署（要用户点头）。测试 `tests/test_features.py`、`test_features_shell_offscreen.py`、`test_features_pages_offscreen.py`、
+  `test_access_page_offscreen.py`、`test_web_access_*`；账号服务 `D:\GlassApp\tests\test_roles.py`。
 - **头像能自己换、名字显示实际姓名（2026-10-21 用户：「让用户可以自己更改头像，并把用户名显示成实际名字，而非账号本身」）**。
   明细在 `docs/claude/平台/11-账号与权限.md` 第一节「名字显示姓名、头像能自己换」。名字走 `service.shown_name`：凭证里记下的账号服务姓名
   （登录、启动换令牌时都会记），没记下 / 凭证不是这个人才退回登录账号；侧栏头像块与设置页「当前身份」用它，登录账号挪进头像块悬停与设置页「登录账号」一行（数据）。

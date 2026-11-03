@@ -314,7 +314,12 @@ def test_the_bar_sits_between_the_note_and_the_folder_header(home) -> None:
     assert isinstance(bar, TodoBar) and bar.objectName() == "homeTodoBar"
     i_note, i_bar = col.indexOf(home._note), col.indexOf(bar)         # noqa: SLF001
     assert i_note >= 0 and i_bar == i_note + 1
-    head = col.itemAt(i_bar + 1).layout()
+    # 2026-11-02 起表头那一行与网格装在一个壳里（`_folders_box`，岗位用不了「订单文件夹」时整块不摆）：
+    # 紧接着的是那个壳，壳的第一行就是表头
+    item = col.itemAt(i_bar + 1)
+    box = item.widget()
+    assert box is not None and box is home._folders_box               # noqa: SLF001
+    head = box.layout().itemAt(0).layout()
     cap = next(lb for lb in home.findChildren(QLabel) if lb.text() == "订单文件夹")
     assert head is not None and head.indexOf(cap) >= 0, "紧接着就是「订单文件夹」那行表头"
 

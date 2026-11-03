@@ -36,8 +36,12 @@ from web.server.db import bad_request, not_found, open_conn
 from web.server.deps import WebUser, current_user
 from web.server.routers.preview import parse_source
 from web.server.routers.resources import _file_row, _locked_order, _visible_order
+from web.server import features as fx
+from web.server.features import require_feature
 
-router = APIRouter()
+# 岗位用不了「核对」这一页的人（2026-11-02，`bll/auth/features`）：整个 router 403、照实说一句；
+# 「AI 核对」（`check.ai`）按岗位关掉那条路、「导入文件到这一单」（`check.import`）在那一条接口上再拦一道
+router = APIRouter(dependencies=[Depends(require_feature("check"))])
 
 #: 取回库里的文件那一趟底栏上的动词（同电脑版「从这一单的文件里选」取件那一句）
 FETCH_VERB = "正在取回文件"
@@ -78,13 +82,17 @@ def meta(user: WebUser = Depends(current_user)) -> dict:
     from bll.ai.availability import llm_available
     from bll.check import orchestrate as orc
 
-    use_ai, _why = llm_available()
+    ident = user.ctx.identity
+    # 岗位用不了「AI 核对」（`check.ai`，2026-11-02）的人：这一页按模块核对，去抖也按不叫模型那一档
+    use_ai = llm_available()[0] and fx.allowed("check.ai", ident)
     return {
         "column": orc.REPORT_COLUMN,
         "min_boxes": orc.MIN_BOXES,
         "max_boxes": MAX_BOXES,
         "debounce_ms": orc.AI_DEBOUNCE_MS if use_ai else orc.DEBOUNCE_MS,
-        "page_menu": [{"key": k, "label": label} for k, label in orc.PAGE_MENU],
+        # 「导入文件到这一单」那一项：岗位用不了（`check.import`）就不摆
+        "page_menu": [{"key": k, "label": label} for k, label in orc.PAGE_MENU
+                      if k != "import" or fx.allowed("check.import", ident)],
         # 网页上「整个文件夹都放进来…」= 浏览器挑一个文件夹（里面的文件一份份交上来），同电脑版那一项
         "box_menu": [{"key": k, "label": label} for k, label in orc.BOX_MENU],
         "buckets": [{"key": k, "label": label} for k, label in orc.BUCKETS],
@@ -246,6 +254,8 @@ def run(body: RunBody, request: Request, user: WebUser = Depends(current_user)) 
     if not any(items for _label, items in plan):
         return {"job_id": None, "result": orc.EMPTY_BOXES}
     key_column = str(body.key_column or "").strip()
+    # 岗位用不了「AI 核对」（`check.ai`）：这一趟按模块核对（在请求里判好，任务线程上不再问身份）
+    ai_ok = fx.allowed("check.ai", user.ctx.identity)
 
     def work(job):
         from bll.ai.availability import llm_available
@@ -299,7 +309,7 @@ def run(body: RunBody, request: Request, user: WebUser = Depends(current_user)) 
                 conn.close()
         if not jobs:
             return {"ok": False, "result": "选中的文件一份都没取回来：" + "；".join(failed)}
-        use_ai, _why = llm_available()
+        use_ai = llm_available()[0] and ai_ok
         if use_ai:
             # AI 核对只读本机快照（2026-11-01）：快照没有或旧了先刷这个人那一份，同整理页
             from bll.knowledge import sources as ksources
@@ -547,7 +557,7 @@ class ImportBody(BaseModel):
     order_id: int
 
 
-@router.post("/check/import")
+@router.post("/check/import", dependencies=[Depends(require_feature("check.import"))])
 def import_files(body: ImportBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """「导入文件到这一单…」：与资源页同一条导入路，导完说汇总；收到了单据就交回要重跑的那一单（落到的那一单）。"""
     from web.server.routers.resources_write import _reporter, _settle_staged

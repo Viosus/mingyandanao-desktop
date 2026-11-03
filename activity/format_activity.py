@@ -632,6 +632,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         wire_button_cursors(self)
         self.setAcceptDrops(True)
         self._sync_context()
+        # 按岗位开门关门（2026-11-02）：第一个框、「转换规则」、「存进本单」那两颗
+        self._apply_features()
 
     # ------------------------------------------------------------ 当前单
 
@@ -1491,8 +1493,7 @@ class FormatActivity(PageDragFeedback, PageActivity):
         self._fmt_combo = QComboBox()
         mark_anchor(self._fmt_combo, "target")      # 新手引导的锚
         _shrinkable(self._fmt_combo)
-        for key, text in _TARGETS:
-            self._fmt_combo.addItem(text, key)
+        self._fill_targets()                        # 只摆这个岗位能用的那几条（2026-11-02）
         self._fmt_combo.currentIndexChanged.connect(self._on_target_changed)
         bv.addWidget(self._fmt_combo)
 
@@ -1565,19 +1566,54 @@ class FormatActivity(PageDragFeedback, PageActivity):
         return box
 
     def _sync_rule_entries(self) -> None:
-        """看不到 AI 规则的人（2026-11-01 权限管理，`bll/auth/limits.can_view_rules`）：「转换规则」那颗键不摆。
+        """看不到 AI 规则的人（2026-11-01 权限管理，`bll/auth/limits.can_view_rules`）与岗位用不了「转换规则」的
+        （2026-11-02，`bll/auth/features` 的 `format.rules`）：「转换规则」那颗键不摆（两道任一不过就不摆）。
         转换照样按规则转（只管看）。进门与换账号时各摆一次。"""
-        from bll.auth import limits
+        from bll.auth import features, limits
 
         btn = getattr(self, "_rules_btn", None)
         if btn is not None:
             try:
-                btn.setVisible(limits.can_view_rules())
+                btn.setVisible(limits.can_view_rules() and features.allowed("format.rules"))
             except Exception:  # noqa: BLE001 - 判不出来就照旧摆着
                 btn.setVisible(True)
 
     def on_identity_changed(self) -> None:
+        self._apply_features()
+
+    # ---- 按岗位开门关门（2026-11-02，`bll/auth/features`） ----
+
+    def _fill_targets(self) -> None:
+        """「转成什么格式」只摆这个岗位能用的那几条（`planner.targets_for`，网页版同一份）；重摆时人选着的那一条还在就
+        接着选上。一条都没有时框空着、确认键灰着（`_refresh_confirm_state` 对空目标就是灰，不写字）。"""
+        combo = self._fmt_combo
+        keep = str(combo.currentData() or "")
+        combo.blockSignals(True)
+        try:
+            combo.clear()
+            for key, text in _planner.targets_for():
+                combo.addItem(text, key)
+            i = combo.findData(keep) if keep else -1
+            if i >= 0:
+                combo.setCurrentIndex(i)
+        finally:
+            combo.blockSignals(False)
+
+    def _apply_features(self) -> None:
+        """用不了的根本不摆：第一个框只列 `format.<目标>` 能用的；`format.rules` → 「转换规则」不摆；
+        `format.save_material` → 「存为本单料单」「存进本单（云文件夹）」不摆；`format.erp_entry` → 右键没有「录入 ERP…」
+        （`_product_menu_extra`）。建页跑一次、换账号再跑；目标换了就把第二个框与确认键重算一遍。"""
+        from bll.auth import features
+
+        before = self._current_target()
+        self._fill_targets()
+        self._save_allowed = features.allowed("format.save_material")
+        btn = getattr(self, "_save_btn", None)
+        if btn is not None:
+            btn.setVisible(self._save_allowed)
         self._sync_rule_entries()
+        if getattr(self, "_choices_ready", False) and (before != self._current_target() or not self._save_allowed):
+            self._on_target_changed()
 
     def _open_rules(self) -> None:
         """「转换规则」：开一扇小窗，只列眼前这一条转换（转成什么 + 第二个框那一条 + 框里有没有 CAD 图纸）会带的规则，
@@ -1978,8 +2014,8 @@ class FormatActivity(PageDragFeedback, PageActivity):
         has_table = bool(self._table_data and self._table_data.rows)
         btn = getattr(self, "_save_order_btn", None)
         if btn is not None:
-            # 「存为本单料单」只在真有料单表时露出来：它是动作不是格式
-            btn.setVisible(has_table)
+            # 「存为本单料单」只在真有料单表时露出来：它是动作不是格式；岗位用不了「存进本单」的不摆（2026-11-02）
+            btn.setVisible(has_table and getattr(self, "_save_allowed", True))
         self._sync_folder_btn()
         if why and (self._source_path or self._own_notes()):
             # 已经放了文件（或写了临时信息，2026-10-05）却转不了：把原因说出来
@@ -4043,10 +4079,14 @@ class FormatActivity(PageDragFeedback, PageActivity):
         合同 / 订单版式填出来的那几份：把填好的值存成这一单的待录入单，插件那边列出来录进 ERP）。"""
         from bll import erp_entry
 
+        from bll.auth import features
+
         row = getattr(menu, "anchor_row", None) or (rows[0] if len(rows) == 1 else None)
         menu.addSeparator()
         act = menu.addAction("对照", lambda r=row: self._compare_product(r))
         act.setEnabled(bool(row and row.get("src_path")))
+        if not features.allowed("format.erp_entry"):   # 岗位用不了「录入 ERP」（2026-11-02）：那一项根本不摆
+            return
         erp = (row or {}).get("erp") if isinstance(row, dict) else None
         act = menu.addAction("录入 ERP…", lambda r=row: self._erp_entry_for(r))
         act.setEnabled(bool(erp and erp.get("layout") in erp_entry.LAYOUTS and isinstance(erp.get("data"), dict)))
@@ -4063,6 +4103,11 @@ class FormatActivity(PageDragFeedback, PageActivity):
     def _erp_entry_for(self, row) -> None:
         """「录入 ERP…」：把这一份填好的值存成当前单的待录入单（`bll/erp_entry`）。写操作：先弹确认窗把那几格
         原值回显（铁律 2），点了才存；没有当前单不存、说原因。离屏（`_exec_dialogs=False`）只建窗、不存。"""
+        from bll.auth import features
+
+        if not features.allowed("format.erp_entry"):    # 那一项已经不摆了（2026-11-02）；代码硬调到这里也照实说一句
+            self._hint.setText(features.hidden_said("format.erp_entry") + "。")
+            return
         from bll import erp_entry
         from ui.widgets.confirm_dialog import ConfirmDialog
 

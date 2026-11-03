@@ -66,9 +66,10 @@ def identity_from(gls1: str, auth_cfg: dict, company: str) -> Identity | None:
         return None
     if str(claims.get("server_id") or "").strip() != company:
         return None
+    # 岗位（2026-11-02）：令牌里的 `r`（岗位名）与 `f`（这个岗位能用的功能键）；没岗位是空串 / None = 不限（`bll/auth/features`）
     return Identity(username=claims["username"], membership=claims["membership"] or "basic", via="cloud",
                     server_id=company, caps=claims.get("caps"), limits=claims.get("limits") or (),
-                    scope=claims.get("people"))
+                    scope=claims.get("people"), role=str(claims.get("role") or ""), features=claims.get("features"))
 
 
 def _detail(resp) -> str:

@@ -72,10 +72,17 @@ class ChatInput(QPlainTextEdit):
     library_dropped = Signal(list)
     #: 粘进来的图片没存下来（数据盘不在、写不进去）：原因。收的那一边写到它说结果的地方
     paste_failed = Signal(str)
+    #: 这个岗位放不了文件（2026-11-02，`set_takes_files(False)`）而有文件落到框上 / 粘进来：收的那一边说一句原因
+    files_refused = Signal()
 
     def __init__(self, parent: QWidget | None = None, *, takes_images: bool = False) -> None:
         super().__init__(parent)
         self._takes_images = bool(takes_images)
+        #: 收不收文件（2026-11-02 按岗位管功能：`chat.files` 用不了的人，拖到框上、粘进来的文件一律不收、不插成路径）
+        self._takes_files = True
+
+    def set_takes_files(self, on: bool) -> None:
+        self._takes_files = bool(on)
 
     def _image(self, src):
         if not self._takes_images:
@@ -92,15 +99,19 @@ class ChatInput(QPlainTextEdit):
 
     def canInsertFromMimeData(self, src) -> bool:  # noqa: N802
         if carries_library_files(src) or self._local_files(src) or self._image(src) is not None:
-            return True
+            # 放不了文件的人：拖到框上的文件一律拒收（光标是禁止的那种），**不退回父类**——退回去就被插成一行路径
+            return self._takes_files
         return super().canInsertFromMimeData(src)
 
     def insertFromMimeData(self, src) -> None:  # noqa: N802
         rows = library_rows(src)
+        paths = [] if rows else self._local_files(src)
+        if (rows or paths) and not self._takes_files:
+            self.files_refused.emit()               # 粘进来的文件（Ctrl+V 不过 canInsert 那一道）：不插、说一句
+            return
         if rows:
             self.library_dropped.emit(rows)
             return
-        paths = self._local_files(src)
         if paths:
             self.files_dropped.emit(paths)
             return
@@ -203,6 +214,8 @@ class PromptBox(QFrame):
         self._max_lines = max(2, int(max_lines))
         #: 测试时置 False：附件的文件对话框只建不弹
         self._exec_dialogs = True
+        #: 这个岗位能不能放文件（2026-11-02，`set_files_allowed`；`bll/auth/features` 的 `chat.files`）
+        self._files_allowed = True
 
         col = QVBoxLayout(self)
         col.setContentsMargins(T.px(14), T.px(10), T.px(10), T.px(10))
@@ -218,6 +231,7 @@ class PromptBox(QFrame):
         self._input.textChanged.connect(self._sync)
         self._input.files_dropped.connect(self.add_paths)
         self._input.library_dropped.connect(self.add_library)
+        self._input.files_refused.connect(self._say_files_refused)
         self._input.installEventFilter(self)
         top.addWidget(self._input, stretch=1)
         self._expand_btn = IconButton("expand", "展开")
@@ -288,10 +302,28 @@ class PromptBox(QFrame):
 
     # ---- 附件 ----
 
+    def set_files_allowed(self, on: bool) -> None:
+        """这个岗位能不能往框里放文件（2026-11-02 按岗位管功能，`chat.files`）：不能就根本不摆「附件」那颗键，
+        拖到框上 / 粘进来的文件也不收（`ChatInput.set_takes_files`），硬塞进来只说一句原因（`notice`）。"""
+        self._files_allowed = bool(on)
+        self._attach_btn.setVisible(self._files_allowed)
+        self._input.set_takes_files(self._files_allowed)
+
+    def files_allowed(self) -> bool:
+        return self._files_allowed
+
+    def _say_files_refused(self) -> None:
+        from bll.auth import features
+
+        self.notice.emit(features.hidden_said("chat.files") + "。")
+
     def paths(self) -> list[str]:
         return list(self._paths)
 
     def add_paths(self, paths) -> None:
+        if paths and not self._files_allowed:
+            self._say_files_refused()
+            return
         for p in paths or []:
             p = str(p)
             if p and p not in self._paths:
@@ -305,6 +337,9 @@ class PromptBox(QFrame):
     def add_library(self, rows) -> int:
         """挂上几份库里的文件（{id, name}；没编号的不收、已挂着的不重复）。返回这一回新挂上的份数。"""
         added = 0
+        if rows and not self._files_allowed:
+            self._say_files_refused()
+            return 0
         for r in rows or ():
             try:
                 fid = int(r.get("id"))
@@ -341,7 +376,7 @@ class PromptBox(QFrame):
         self._sync()
 
     def _pick_files(self) -> None:
-        if not self._exec_dialogs:
+        if not self._exec_dialogs or not self._files_allowed:
             return
         paths, _ = QFileDialog.getOpenFileNames(self, "选文件交给明言AI", "", "所有文件 (*.*)")
         self.add_paths(paths)

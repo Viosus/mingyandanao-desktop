@@ -24,8 +24,10 @@ from pydantic import BaseModel
 
 from web.server import excel_work
 from web.server.deps import WebUser, current_user
+from web.server.features import require_feature
 
-router = APIRouter()
+# 岗位用不了「Excel 编辑」（`orders.excel`，2026-11-02）的人：整个 router 403、照实说一句
+router = APIRouter(dependencies=[Depends(require_feature("orders.excel"))])
 
 
 class OpenBody(BaseModel):

@@ -20,8 +20,10 @@ from pydantic import BaseModel
 
 from web.server.db import bad_request, not_found, open_conn
 from web.server.deps import WebUser, current_user
+from web.server.features import require_feature
 
-router = APIRouter()
+# 岗位用不了「知识库」这一页的人（2026-11-02）：整个 router 403；每一段再过 `require_tab`（含 `kb.<段>`）
+router = APIRouter(dependencies=[Depends(require_feature("kb"))])
 
 #: 写好的合并稿：{(这个人, 一边, 另一边): Merged}——「用合并稿」只认眼前这一对写好的那一份
 _MERGES: dict = {}

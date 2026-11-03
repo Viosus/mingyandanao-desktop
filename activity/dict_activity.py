@@ -179,16 +179,43 @@ class DictActivity(PageDragFeedback, PageActivity):
         if not getattr(self, "_quiet_switch", True):
             self._refresh_tab(self._tab_key(index))
 
-    def _sync_views(self) -> str:
-        """看不到公司知识库 / AI 规则的人（2026-11-01 权限管理，`bll/auth/limits.hidden_tabs`）：那几段整个不摆；
-        眼前这一段看不见就换到第一段看得见的（用户记忆恒在）。返回现在摆着的那一段。进门、读、`apply_params`、换账号都先过它。"""
+    # ---- 哪几段摆（两道门：限制 `limits` 2026-11-01、岗位 `features` 2026-11-02，任一不过就藏） ----
+
+    def _hidden_segments(self) -> set:
+        """这个人看不到的那几段：看不到公司知识库 / AI 规则的（`limits.hidden_tabs`）∪ 岗位用不了的（`kb.<段>`）。"""
         from activity.nav_map import KNOWLEDGE_SEGMENTS
-        from bll.auth import limits
+        from bll.auth import features, limits
 
         try:
             hidden = set(limits.hidden_tabs())
         except Exception:  # noqa: BLE001 - 判不出来就当都看得见（同 limits 那边：判不出不另加限制）
             hidden = set()
+        hidden.update(k for k, _zh in KNOWLEDGE_SEGMENTS if not features.allowed(f"kb.{k}"))
+        return hidden
+
+    @staticmethod
+    def _segment_shown(key: str) -> bool:
+        """这一段这个人看不看得见（两道门都过）。"""
+        from bll.auth import features, limits
+
+        return bool(key) and limits.tab_visible(key) and features.allowed(f"kb.{key}")
+
+    @staticmethod
+    def _segment_hidden_said(key: str) -> str:
+        """硬走到看不见的那一段时说的那一句（岗位那一道先说——那一段根本不摆）。"""
+        from bll.auth import features, limits
+
+        if not features.allowed(f"kb.{key}"):
+            return features.hidden_said(f"kb.{key}") + "。"
+        return limits.tab_hidden_said(key) + "。"
+
+    def _sync_views(self) -> str:
+        """看不到公司知识库 / AI 规则的人（2026-11-01 权限管理，`bll/auth/limits.hidden_tabs`）与岗位用不了那几段的
+        （2026-11-02，`bll/auth/features`）：那几段整个不摆；眼前这一段看不见就换到第一段看得见的。
+        返回现在摆着的那一段。进门、读、`apply_params`、换账号都先过它。"""
+        from activity.nav_map import KNOWLEDGE_SEGMENTS
+
+        hidden = self._hidden_segments()
         self._header.set_hidden(hidden)
         shown = self._tab_key(self._tabs.currentIndex())
         if shown in hidden:
@@ -208,9 +235,7 @@ class DictActivity(PageDragFeedback, PageActivity):
 
     def _refresh_tab(self, key: str) -> None:
         """读一个页签的数据。进门、切页签、`apply_params` 都走这里，一次进门只读一遍。看不见的那一段不读。"""
-        from bll.auth import limits
-
-        if not limits.tab_visible(key):
+        if not self._segment_shown(key):
             return
         if key == "skills":
             self._rules.refresh()
@@ -237,9 +262,7 @@ class DictActivity(PageDragFeedback, PageActivity):
 
     def _on_pick_segment(self, key: str) -> None:
         """页头上点了哪一段：四段都是本页的页签，只切不跳。"""
-        from bll.auth import limits
-
-        if key in self._TAB_INDEX and limits.tab_visible(key):
+        if key in self._TAB_INDEX and self._segment_shown(key):
             self._tabs.setCurrentIndex(self._TAB_INDEX[key])
             return
         self._sync_header(self._tabs.currentIndex())
@@ -259,20 +282,18 @@ class DictActivity(PageDragFeedback, PageActivity):
             # 2026-09-24 并页：这一页在界面上叫知识库，「词典页」这个名字人已经找不到了
             # （常用功能 2026-10-08 删了，用户的操作习惯在「用户记忆」里）
             return f"知识库里只有归一词典、AI 规矩、公司知识、行业通识、用户记忆五栏，没有「{tab}」。"
-        from bll.auth import limits
-
         shown = self._sync_views()
-        if tab and not limits.tab_visible(tab):
-            # 看不到公司知识库 / AI 规则的人（2026-11-01）：那一段不摆，照实说一句、不切过去
+        if tab and not self._segment_shown(tab):
+            # 看不到公司知识库 / AI 规则的人（2026-11-01）、岗位用不了那一段的（2026-11-02）：那一段不摆，照实说一句、不切过去
             self._refresh_tab(shown)
-            return limits.tab_hidden_said(tab) + "。"
+            return self._segment_hidden_said(tab)
         keyword = str(params.get("keyword") or "").strip()
         if not tab and keyword:
             # 没说哪个页签、只带了关键词：下面在归一词典里找，就把归一词典摆出来（别让检索跑在看不见的页签上）
             tab = "normalize"
-            if not limits.tab_visible(tab):
+            if not self._segment_shown(tab):
                 self._refresh_tab(shown)
-                return limits.tab_hidden_said(tab) + "。"
+                return self._segment_hidden_said(tab)
         said = self._apply_tab(tab, keyword, params)
         return f"{retired}{said}" if retired else said
 

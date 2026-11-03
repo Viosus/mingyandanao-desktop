@@ -767,6 +767,11 @@ def _update_order_field(conn: sqlite3.Connection, args: dict) -> str:
     why = validate_order_field(fld, value)      # 日期格式 / 客户名不许抹空（2026-09-04）
     if why:
         return why
+    from bll.ai.role_gate import deny
+
+    denied = deny("orders.edit", "，没有改。")   # 这个岗位用不了「改订单信息」（2026-11-02）
+    if denied:
+        return denied
     # 指一单走 find_order_arg（2026-10-23 只用订单号；看不见的那一单当找不到，2026-10-20）
     row, why = find_order_arg(conn, args, tail="，没有改")
     if row is None:
@@ -2062,13 +2067,54 @@ def visible(name: str, groups) -> bool:
     return bool(key) and key in set(groups or ())
 
 
-def _open_tools_description() -> str:
+def _open_tools_description(keys=None) -> str:
+    """`keys`：只列这几组（2026-11-02 按岗位：用不了那一页的人，连那一组的名字都不给模型看）；None = 全部。"""
     lines = ["打开一组或几组工具。常驻的只有查库、查订单、查文件、在全库找文件、读文件、查国标与资料、联网查、开页面、查软件用法这几个；",
              "下面这些组要先打开，下一步才看得到组里的工具与用法（可以一次打开几组）："]
+    wanted = None if keys is None else set(keys)
     for key, (zh, what, _names) in TOOL_GROUPS.items():
+        if wanted is not None and key not in wanted:
+            continue
         lines.append(f"{key}「{zh}」：{what}")
     lines.append("打开之后这个对话接下来几轮都开着。只读，不改任何东西")
     return "\n".join(lines)
+
+
+def allowed_groups() -> list[str]:
+    """这个岗位能打开的组（`TOOL_GROUPS` 的先后；判据 `bll/auth/features.group_allowed`）。单机 / 没登录 / 没岗位 = 全部。"""
+    from bll.auth import features
+
+    return [key for key in TOOL_GROUPS if features.group_allowed(key)]
+
+
+def feature_of(name: str) -> str:
+    """这个工具归哪一个功能管（`features.TOOL_FEATURES` 里的常驻工具，或它那一组对应的功能）；不归岗位管的回空串。"""
+    from bll.auth import features
+
+    need = features.TOOL_FEATURES.get(str(name or ""))
+    if need:
+        return need
+    return features.GROUP_FEATURES.get(group_of(str(name or "")), "")
+
+
+def feature_allowed(name: str) -> bool:
+    """这个工具按岗位能不能用（2026-11-02，`bll/auth/features.tool_allowed`）。不归岗位管的恒能用。"""
+    from bll.auth import features
+
+    return features.tool_allowed(str(name or ""))
+
+
+def open_tools_schema() -> dict:
+    """`open_tools` 给模型看的那一份：组的 enum 与说明只列这个岗位能打开的组。全部能用时就是登记的那一份（逐字节不变）。"""
+    spec = TOOLS["open_tools"]
+    groups = allowed_groups()
+    if len(groups) == len(TOOL_GROUPS):
+        return {"type": "function", "function": {
+            "name": spec.name, "description": spec.description, "parameters": spec.parameters}}
+    return {"type": "function", "function": {
+        "name": spec.name, "description": _open_tools_description(groups),
+        "parameters": _p({"groups": {"type": "array", "items": {"type": "string", "enum": list(groups)},
+                                     "description": "要打开的组"}}, ["groups"])}}
 
 
 def _open_tools_marker(conn, args: dict) -> str:  # noqa: ARG001
@@ -2117,6 +2163,8 @@ def tool_schemas(session_mode: str = "normal", groups=None) -> list[dict]:
     `groups`（2026-10-06 按需分组）：None = 全部工具（老口径，权限类用例照它测）；
     给了就只发常驻的 + 这几组里的。顺序固定（常驻在前、组按 TOOL_GROUPS 的顺序）——
     前缀不变，平台的前缀缓存才命中得上。
+    岗位（2026-11-02，`feature_allowed`）同理：用不了那一页的人，那一组的工具不给模型看，`open_tools` 的组 enum 也只列
+    能打开的组（`open_tools_schema`）；硬调由 chat_service._deny_reason 拦。
     """
     from bll.auth import caps
 
@@ -2137,6 +2185,11 @@ def tool_schemas(session_mode: str = "normal", groups=None) -> list[dict]:
         if t.requires_admin and not admin_allowed():
             continue
         if not view_allowed(t.name):
+            continue
+        if not feature_allowed(t.name):
+            continue
+        if t.name == "open_tools":
+            out.append(open_tools_schema())
             continue
         out.append({"type": "function", "function": {
             "name": t.name, "description": t.description, "parameters": t.parameters}})

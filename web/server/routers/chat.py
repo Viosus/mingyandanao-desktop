@@ -27,9 +27,14 @@ from web.server import chat as hub_mod
 from web.server import staging
 from web.server.db import bad_request, forbidden, not_found, open_conn
 from web.server.deps import WebUser, current_user
+from web.server import features as fx
+from web.server.features import require_feature
 
 _LOG = logging.getLogger(__name__)
-router = APIRouter()
+# 岗位用不了「明言AI」这一页的人（2026-11-02，`bll/auth/features`）：整个 router 403、照实说一句；
+# 放文件（`chat.files`）、模式切换（`chat.modes`）、常用工具栏（`chat.tools`）各在那几条接口上再拦一道；
+# AI 的工具按岗位筛在 `bll/ai/tools.tool_schemas`（电脑版那一侧），这里不另筛
+router = APIRouter(dependencies=[Depends(require_feature("chat"))])
 
 NO_PASSPHRASE = "还没有配置维护口令，没切换到维护模式。"
 WRONG_PASSPHRASE = "口令不对。"
@@ -115,14 +120,16 @@ def meta(user: WebUser = Depends(current_user)) -> dict:
             "groups": [{"key": k, "label": entry[0]} for k, entry in TOOL_GROUPS.items()],
             "name_max": conf["name_max"], "instructions_max": conf["instructions_max"],
             "maintenance_ready": bool(is_configured()),
-            # 常用工具栏（2026-11-01 电脑版、11-02 网页版）：这个人此刻能用的那几样（看不到 AI 规则的人没有「优化转换规则」）
-            "tools": [{"key": k, "label": label, "icon": icon} for k, label, icon in chat_text.chat_tools()],
+            # 常用工具栏（2026-11-01 电脑版、11-02 网页版）：这个人此刻能用的那几样（看不到 AI 规则的人没有「优化转换规则」；
+            # 岗位用不了「常用工具栏」（`chat.tools`）的一样都不摆）
+            "tools": [{"key": k, "label": label, "icon": icon} for k, label, icon in chat_text.chat_tools()
+                      if fx.allowed("chat.tools", user.ctx.identity)],
             # 「优化转换规则」那扇窗「改哪几类规则」那一排（同「AI 规矩」里「版式」那一排，电脑版 LayoutChecks）
             "layouts": [{"key": "any", "label": LAYOUT_ZH.get("any", "")}]
                        + [{"key": k, "label": LAYOUT_ZH.get(k, k)} for k in PICK_LAYOUTS]}
 
 
-@router.get("/chat/modes")
+@router.get("/chat/modes", dependencies=[Depends(require_feature("chat.modes"))])
 def list_modes(user: WebUser = Depends(current_user)) -> dict:
     from bll.ai import work_modes
 
@@ -140,7 +147,7 @@ class ModeBody(BaseModel):
     shared: bool = False
 
 
-@router.post("/chat/modes")
+@router.post("/chat/modes", dependencies=[Depends(require_feature("chat.modes"))])
 def save_mode(body: ModeBody, user: WebUser = Depends(current_user)) -> dict:
     from bll.ai import work_modes
 
@@ -151,7 +158,7 @@ def save_mode(body: ModeBody, user: WebUser = Depends(current_user)) -> dict:
     return {"ok": bool(ok), "result": said, **_modes_payload(modes, why)}
 
 
-@router.delete("/chat/modes/{key}")
+@router.delete("/chat/modes/{key}", dependencies=[Depends(require_feature("chat.modes"))])
 def delete_mode(key: str, user: WebUser = Depends(current_user)) -> dict:
     from bll.ai import work_modes
 
@@ -284,7 +291,7 @@ class ModeSwitchBody(BaseModel):
     passphrase: str = ""
 
 
-@router.put("/chat/sessions/{sid}/mode")
+@router.put("/chat/sessions/{sid}/mode", dependencies=[Depends(require_feature("chat.modes"))])
 def switch_mode(sid: int, body: ModeSwitchBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     from bll.ai import work_modes
 
@@ -404,7 +411,7 @@ class DescribeBody(BaseModel):
     token: str
 
 
-@router.post("/chat/describe")
+@router.post("/chat/describe", dependencies=[Depends(require_feature("chat.files"))])
 def describe(body: DescribeBody, user: WebUser = Depends(current_user)) -> dict:
     """浏览器刚交上来的那一份：格式、像什么单据、多大；能不能解析入库；PDF 几页。"""
     from bll.widgets import chat_text
@@ -415,7 +422,7 @@ def describe(body: DescribeBody, user: WebUser = Depends(current_user)) -> dict:
             "can_parse": chat_text.can_parse(fmt), "pages": chat_text.pdf_pages(path) if fmt.startswith("pdf") else 0}
 
 
-@router.get("/chat/parse-targets")
+@router.get("/chat/parse-targets", dependencies=[Depends(require_feature("chat.files"))])
 def parse_targets(current: int | None = Query(None), user: WebUser = Depends(current_user)) -> dict:
     """「解析入库 · 挂到哪一单」：订单（最近的在前，最多 200 条）+ 资源页开着的那一单（看得见才算）。"""
     from bll.store.order_ops import order_label, orders_for_selector
@@ -450,7 +457,7 @@ class FileBody(BaseModel):
     page_total: int = 0
 
 
-@router.post("/chat/sessions/{sid}/files")
+@router.post("/chat/sessions/{sid}/files", dependencies=[Depends(require_feature("chat.files"))])
 def decide_file(sid: int, body: FileBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """卡片上按了「让 AI 读」（登记 + 上云 + 拿编号）或「解析入库」（照选的那一单解析）——后台任务。
     拿到编号的记进这个对话的文件名单（`seq` = 放的时候已经发过几句）；解析入库成了、落进了哪一单，接着自动核对 → 报价试算
@@ -526,7 +533,7 @@ class LibraryBody(BaseModel):
     files: list[dict] = Field(default_factory=list)
 
 
-@router.post("/chat/sessions/{sid}/library")
+@router.post("/chat/sessions/{sid}/library", dependencies=[Depends(require_feature("chat.files"))])
 def add_library(sid: int, body: LibraryBody, user: WebUser = Depends(current_user)) -> dict:
     """资源页拖过来、粘过来的库里的文件：本来就登记着，直接记进这个对话（同电脑版 `on_library_files_dropped`）。"""
     from bll.ai import session_files
@@ -567,7 +574,7 @@ class OptimizeBody(BaseModel):
     layouts: str | list[str] = "contract"
 
 
-@router.post("/chat/rule-optimize")
+@router.post("/chat/rule-optimize", dependencies=[Depends(require_feature("chat.tools"))])
 def rule_optimize(body: OptimizeBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """「开始优化」（常用工具栏的第一样，同电脑版 `ChatActivity.start_rule_optimize`）：开一个「总结规则」模式的新对话、
     记下任务（改哪几类、临时信息，`bll/rules/optimize`）、文件按角色记进去，交回替人发的那一句（浏览器打开这个对话、
@@ -652,7 +659,7 @@ class StageCopyBody(BaseModel):
     src: str
 
 
-@router.post("/chat/stage-copy")
+@router.post("/chat/stage-copy", dependencies=[Depends(require_feature("chat.files"))])
 def stage_copy(body: StageCopyBody, user: WebUser = Depends(current_user)) -> dict:
     """整理页「转出来的文件」拖到明言AI 上（2026-11-01）：那一份是这个人暂存里的产物（`staged-<号>`），另挂一个新号交给对话
     （同电脑版把导出目录里那份文件拖进对话 = 放进一份本机文件）。对话那边登记上云之后删的是这一份，整理页那一份照旧在。
@@ -671,7 +678,7 @@ class PagesBody(BaseModel):
     page_total: int = 0
 
 
-@router.put("/chat/sessions/{sid}/files/{fid}/pages")
+@router.put("/chat/sessions/{sid}/files/{fid}/pages", dependencies=[Depends(require_feature("chat.files"))])
 def set_pages(sid: int, fid: int, body: PagesBody, user: WebUser = Depends(current_user)) -> dict:
     """卡片上的选页改了：名单里这一份跟着改，下一句起照新选的读（同电脑版 `_on_card_pages`）。空 = 整份。"""
     from bll.ai import session_files

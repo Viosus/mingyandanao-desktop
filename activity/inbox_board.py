@@ -162,6 +162,24 @@ class InboxBoard(QObject):
         self._chain_gen = 0
         #: 最近一轮读到的 `scan` 段（定冷却多久用；还没跑过一轮就用代码缺省）
         self._scan_cfg: dict = {}
+        #: 这个岗位用不用得了 AI收件箱（`bll/auth/features.py` 的 `orders.inbox`，2026-11-02；资源页按身份设）：
+        #: 关着时不起线程、不排队，卡片状态片回空串——用不了的功能界面上根本不摆
+        self._enabled = True
+
+    def set_enabled(self, on: bool) -> None:
+        """资源页按岗位开关（建页一次、换身份再设一次）：关掉时停下正在跑的、清掉排着的。"""
+        on = bool(on)
+        if on == self._enabled:
+            return
+        self._enabled = on
+        if not on:
+            self.stop()
+            self._reading.clear()
+        self.all_changed.emit()
+
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
 
     # ------------------------------------------------------------ 读
 
@@ -192,6 +210,8 @@ class InboxBoard(QObject):
             oid = int(order_id)
         except (TypeError, ValueError):
             return "", "", ""
+        if not self._enabled:
+            return "", "", ""           # 这个岗位用不了收件箱：卡片上不摆状态片
         if not self._loaded:
             # 第一次摆卡片时就把本机缓存读进来（只读配置与一个小文件，不连库）：卡片是先摆、后扫的，
             # 等到扫的时候才读，指纹没变的那些单就一直空着——缓存等于白存
@@ -217,7 +237,7 @@ class InboxBoard(QObject):
 
     def scan(self, order_ids) -> None:
         """资源页列完订单后交来列着的那些单：指纹变了的才重算。"""
-        if not AUTO or self._closing:
+        if not AUTO or self._closing or not self._enabled:
             return
         self._ensure_loaded()
         _forget_customers()
@@ -230,7 +250,7 @@ class InboxBoard(QObject):
 
         后台正跑着一整轮时，**叫它让路**：人点的这一单排到最前，那一轮没跑到的（连同读到一半的）交回来排在后面
         （2026-09-28 复核：原先要等整轮跑完——最多 30 单、每单 20 份、每份十几秒——人点了等于没点）。"""
-        if order_id is None or self._closing:
+        if order_id is None or self._closing or not self._enabled:
             return
         self._ensure_loaded()
         _forget_customers()

@@ -154,6 +154,7 @@ from bll.widgets.card_text import CardItem
 from bll.widgets.theme import T
 from activity._base import PageActivity
 from activity.contract_drafts import DraftBoard
+from activity.feature_gates import PageFeatures
 from activity.inbox_board import InboxBoard
 from activity.orders_feed import FolderFeed
 from ui.styles.loader import refresh_style, set_btn_role, wire_button_cursors
@@ -218,6 +219,11 @@ _CHANGE_NO_LABEL = folder_actions.CHANGE_NO_LABEL
 _FINAL_FILTER = "合同 (*.xls *.xlsx *.pdf *.docx *.png *.jpg *.jpeg);;所有文件 (*.*)"
 #: 排序方式与说法（缺省按下单日期，同 card_text.DEFAULT_SORT）
 _SORT_CHOICES = folder_text.SORT_CHOICES
+#: 这一页按岗位开门关门的那几把钥匙（`bll/auth/features.py` 的目录，2026-11-02；判据在那里，这里只摆 / 藏）：
+#: 资源页自己的十个子功能，外加「更多」菜单与几条右键项去的别页（报价 / 设置「价目表」/ 整理 / 核对）
+_FEATURE_KEYS = ("orders.new", "orders.import", "orders.export", "orders.edit", "orders.delete",
+                 "orders.excel", "orders.deliver", "orders.inbox", "orders.final", "orders.cloud",
+                 "pricing", "settings.prices", "format", "check")
 _VIEW_LABELS = folder_text.VIEW_LABELS
 #: 读库读到一半出错（连上了、查询时断了）时给人看的原因；驱动的英文原文只进日志（铁律 6）。
 #: 只说原因、不接下一步（铁律 12，2026-09-28）
@@ -477,9 +483,13 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         #: 选中是资源页自己的（2026-09-28 起选中只是样子，首页的网格另有一份）
         self._folder_model = CardListModel(self)
         self._folder_selection = QItemSelectionModel(self._folder_model, self)
+        #: 岗位能用这一页的哪几样（`activity/feature_gates.py`，2026-11-02）：建页算一次，换身份 `on_identity_changed`
+        #: 再算；键、菜单项、页签照它摆 / 藏，硬调到只回那一句（`_apply_features`）
+        self._feat = PageFeatures(*_FEATURE_KEYS)
         #: AI 收件箱（2026-09-28）：卡片状态片与「AI收件箱」页签的数据。**建窗口时不跑、不碰库**——
         #: 第一次 `scan` 在第一次列订单之后（`refresh` / `refresh_folders_if_stale`）
         self._inbox = InboxBoard(self)
+        self._inbox.set_enabled(self._feat.ok("orders.inbox"))      # 这个岗位用不了收件箱：不起线程、不摆状态片
         #: 合同草稿（2026-10-21，`activity/contract_drafts`）：收件齐了后台先转一份加工承揽合同，摆在「AI收件箱」页签上，
         #: 人点「存进本单」才登记。建窗口时不跑、不碰库
         self._drafts = DraftBoard(self)
@@ -722,6 +732,38 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         self.set_file_view(self._file_view, remember=False)
         self._sync_crumbs()
         self._sync_order_buttons()
+        self._apply_features()
+
+    # ------------------------------------------------------------ 岗位：这一页摆哪几样（2026-11-02）
+
+    def _apply_features(self) -> None:
+        """按岗位把用不了的子功能从这一页上拿掉（根本不摆，不是灰着；判据只在 `bll/auth/features.py`）。
+        键 / 页签在这里摆 / 藏；右键与「更多」是现建的，各自建菜单时问 `self._feat`；硬调到的入口各自回那一句。
+        单机 / 没登录 / admin / 没岗位一样都不藏（`features.allowed` 自己判）。"""
+        feat = self._feat
+        feat.reload()
+        self._inbox.set_enabled(feat.ok("orders.inbox"))
+        feat.place(self._new_order_btn, "orders.new")
+        feat.place(self._import_btn, "orders.import")
+        feat.place(self._export_btn, "orders.export")
+        feat.place(self._quote_btn, "pricing")
+        for w in (self._complete_btn, self._customer_btn, self._rename_order_btn, self._bind_btn, self._kind_btn):
+            feat.place(w, "orders.edit")
+        for w in (self._del_order_btn, self._files_delete_btn, self._final_delete_btn):
+            feat.place(w, "orders.delete")
+        feat.place(self._sync_btn, "orders.cloud")
+        for w in (self._final_put_btn, self._final_unmark_btn):
+            feat.place(w, "orders.final")
+        # 页签：在文件夹里时照钥匙亮 / 藏（范围视图里本来就藏着）；检索栏「收件状态」那一格跟着收件箱
+        self._set_order_only_tabs(isinstance(self._folder_key, int))
+        self._apply_filter_collapse()
+        if feat.off("orders.inbox") and self.current_section() == "inbox" or \
+                feat.off("orders.final") and self.current_section() == "final":
+            self._folder_tabs.setCurrentIndex(_FOLDER_TABS.index("files"))
+
+    def on_identity_changed(self) -> None:
+        """登录 / 登出 / 刷新配置之后壳层逐页调：岗位可能换了，门重新开关一遍。"""
+        self._apply_features()
 
     def _view_buttons(self, which: str) -> tuple:
         """一对「大图标 / 详细信息」切换键。`which="folder"`：列表头那一对（订单文件夹）；
@@ -816,7 +858,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._orders_table, kind="order", label="订单",
             row_getter=lambda i: self._order_rows[i] if 0 <= i < len(self._order_rows) else None,
             on_delete=self._delete_order_rows, on_result=self._hint_later,
-            extra=self._orders_menu_extra, on_open=self._open_order_target)
+            extra=self._orders_menu_extra, on_open=self._open_order_target,
+            delete_feature="orders.delete")
         self._orders_menu.ask_ai.connect(self.ask_ai)
         self._list_stack.addWidget(self._orders_table)
         col.addWidget(self._list_stack, stretch=1)
@@ -880,9 +923,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         return page
 
     def _set_order_only_tabs(self, on: bool) -> None:
-        """AI 收件箱与已制合同两个页签按一单看：进文件夹亮出来、范围视图里藏起来（不摆一张空页）。"""
+        """AI 收件箱与已制合同两个页签按一单看：进文件夹亮出来、范围视图里藏起来（不摆一张空页）。
+        这个岗位用不了的那一个（`orders.inbox` / `orders.final`）哪儿都不摆（2026-11-02）。"""
         for key in _ORDER_ONLY_TABS:
-            self._folder_tabs.setTabVisible(_FOLDER_TABS.index(key), on)
+            self._folder_tabs.setTabVisible(_FOLDER_TABS.index(key), on and self._feat.ok(f"orders.{key}"))
 
     # ------------------------------------------------------------ 检索栏折叠
 
@@ -895,10 +939,16 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         return bool(w.text().strip())
 
     def _apply_filter_collapse(self) -> None:
-        """折叠时只留填了字的筛选项，其余整个藏起来（2026-09-08 用户第 2 条）。"""
+        """折叠时只留填了字的筛选项，其余整个藏起来（2026-09-08 用户第 2 条）。
+        「收件状态」那一格跟着收件箱那把钥匙：这个岗位用不了收件箱就哪儿都不摆（2026-11-02）。"""
+        no_inbox = self._feat.off("orders.inbox")
         for w in self._filter_widgets:
+            if w is self._f_inbox and no_inbox:
+                w.setVisible(False)
+                continue
             w.setVisible(not self._filters_collapsed or self._filter_is_filled(w))
-        n_filled = sum(1 for w in self._filter_widgets if self._filter_is_filled(w))
+        n_filled = sum(1 for w in self._filter_widgets if self._filter_is_filled(w)
+                       and not (w is self._f_inbox and no_inbox))
         if not self._filters_collapsed:
             self._collapse_btn.setText("收起筛选")
         else:
@@ -914,6 +964,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         from PySide6.QtCore import QEvent
 
         et = event.type()
+        if et in (QEvent.Type.DragEnter, QEvent.Type.DragMove, QEvent.Type.Drop) and self._feat.off("orders.import"):
+            # 这个岗位用不了「导入资料」：拖进来的文件一律不收、不亮（2026-11-02）
+            return super().eventFilter(obj, event)
         if et in (QEvent.Type.DragEnter, QEvent.Type.DragMove):
             if event.mimeData().hasUrls():
                 event.acceptProposedAction()
@@ -976,6 +1029,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         """
         target = self._drop_target
         self._set_drop_target(None)
+        if self._feat.off("orders.import"):
+            self._hint.setText(self._feat.said("orders.import"))      # 硬走到：只说这一句（铁律 12）
+            return
         if isinstance(self._folder_key, int) and target is None and self.current_section() == "final":
             # 停在「已制合同」页签上拖进来的（2026-10-19）：放进专门那一格，不当客户资料导
             self.import_final_contracts(paths)
@@ -1027,6 +1083,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         for b in (put, preview, unmark, delete):
             b.setMinimumWidth(b.sizeHint().width())
         self._final_buttons = (put, preview, unmark, delete)
+        # 按岗位摆 / 藏的那几颗（`_apply_features`）：放入 / 移出归「已制合同」，删除归「删除」
+        self._final_put_btn, self._final_unmark_btn, self._final_delete_btn = put, unmark, delete
 
         self._final_files: list[dict] = []
         self._final_table = _EnterTable(0, len(_FINAL_COLUMNS))
@@ -1042,7 +1100,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             row_getter=lambda i: self._final_files[i] if 0 <= i < len(self._final_files) else None,
             on_delete=lambda rows: self._delete_files([r["id"] for r in rows]),
             on_result=self._hint_later, on_open=self._preview_target,
-            extra=self._final_menu_extra, copy_mime=self._library_mime_of)
+            extra=self._final_menu_extra, copy_mime=self._library_mime_of,
+            delete_feature="orders.delete")
         self._final_menu.ask_ai.connect(self.ask_ai)
         self._final_table.set_drag_source(
             lambda rows: self._library_mime_of([f for f in (self._final_at(r) for r in rows) if f]))
@@ -1069,19 +1128,28 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         return [int(f["id"]) for f in self._selected_final_files() if f.get("id") is not None]
 
     def _final_menu_extra(self, menu, rows: list[dict]) -> None:
-        """「已制合同」页签那张表的右键：移出（改回未分类）、放进整理 / 两个核对框（拿成品合同去比）。"""
-        menu.addAction("移出已制合同", lambda: self.unmark_final_contracts(rows))
+        """「已制合同」页签那张表的右键：移出（改回未分类）、放进整理 / 两个核对框（拿成品合同去比）。
+        这个岗位用不了的那几项根本不摆（整理 / 核对按那两页的钥匙，2026-11-02）。"""
+        if self._feat.ok("orders.final"):
+            menu.addAction("移出已制合同", lambda: self.unmark_final_contracts(rows))
+        self._add_send_actions(menu, rows)
+
+    def _add_send_actions(self, menu, rows: list[dict]) -> None:
+        """文件右键里「放进整理 / 放进核对框 1 / 2」那三项：整理那一项要用得了整理页、核对那两项要用得了核对页。"""
+        targets = [("放进整理", "format", None)] if self._feat.ok("format") else []
+        if self._feat.ok("check"):
+            targets += [("放进核对框 1", "check", 1), ("放进核对框 2", "check", 2)]
+        if not targets:
+            return
         menu.addSeparator()
         usable = bool(self._library_rows(rows))
 
         def sender(page: str, box: int | None):
             return lambda: self.send_files_to(page, rows, box=box)
 
-        for text, page, box in (("放进整理", "format", None),
-                                ("放进核对框 1", "check", 1),
-                                ("放进核对框 2", "check", 2)):
+        for text, page, box in targets:
             act = menu.addAction(text, sender(page, box))
-            act.setEnabled(usable)
+            act.setEnabled(usable)          # 没有库里编号的行交不出去：灰着（铁律 12 不说为什么）
 
     def _fill_final(self, rows: list[dict]) -> None:
         """「已制合同」页签那张表（四列）与它旁边那句数（「共 N 份」/「没有已制合同」）。"""
@@ -1111,6 +1179,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     def _pick_final_contracts(self) -> None:
         """「放入已制合同」：从电脑上选几份，放进这一单专门那一格。"""
+        if self._feat.off("orders.final"):
+            self._hint.setText(self._feat.said("orders.final"))
+            return
         if self._final_order_id() is None:
             self._no_current("已制合同没放进去")
             return
@@ -1133,6 +1204,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         不该进任何解析表（那是客户资料的事）。（2026-10-23 之前那条路还会按合同上的合同号另立一单。）"""
         from activity import upload_tasks
 
+        if self._feat.off("orders.final"):
+            said = self._feat.said("orders.final")
+            self._hint.setText(said)
+            return said
         oid = self._final_order_id()
         if oid is None:
             return self._no_current("已制合同没放进去")
@@ -1171,6 +1246,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         """「文件」页签里选中的几份改成已制合同（右键「放进已制合同」）：只改单据类型，文件本身不动。"""
         from bll.store.customer_overview import FINAL_CONTRACT_KIND
 
+        if self._feat.off("orders.final"):
+            said = self._feat.said("orders.final")
+            self._hint.setText(said)
+            return said
         said = self._change_doc_kind(rows, kind=FINAL_CONTRACT_KIND)
         oid = self._final_order_id()
         if oid is not None and rows:
@@ -1180,6 +1259,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     def unmark_final_contracts(self, rows: list[dict]) -> str:
         """从「已制合同」里移出（改回未分类）：文件留在这一单的文件夹里，由人再定它是什么。"""
+        if self._feat.off("orders.final"):
+            said = self._feat.said("orders.final")
+            self._hint.setText(said)
+            return said
         said = self._change_doc_kind(rows, kind="unknown")
         oid = self._final_order_id()
         if oid is not None and rows:
@@ -1361,6 +1444,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         for b in (preview, open_btn, bind, kind_btn, sync_btn, delete):
             b.setMinimumWidth(b.sizeHint().width())
         self._files_buttons = (preview, open_btn, bind, kind_btn, sync_btn, delete)
+        # 按岗位摆 / 藏的那几颗（`_apply_features`）：归到订单 / 改单据类型归「改订单信息」，删除文件归「删除」
+        self._bind_btn, self._kind_btn, self._files_delete_btn = bind, kind_btn, delete
 
         self._files_stack = QStackedWidget()
         # 文件卡片（大图标）：加粗的文件名、类型角标、「9月23日 10:36 修改」；双击 / 回车 = 预览
@@ -1371,7 +1456,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._file_grid, kind="file", label="文件",
             on_delete=lambda rows: self._delete_files([r["id"] for r in rows]),
             on_result=self._hint_later, on_open=self._preview_target,
-            extra=self._files_menu_extra, copy_mime=self._library_mime_of)
+            extra=self._files_menu_extra, copy_mime=self._library_mime_of,
+            delete_feature="orders.delete")
         self._file_grid_menu.ask_ai.connect(self.ask_ai)
         # 按住选中的文件卡片拖出去 = 把库里这几份交给整理 / 核对 / 明言AI（2026-10-07，见 `_library_mime_of`）
         self._file_grid.set_drag_source(
@@ -1393,7 +1479,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             row_getter=lambda i: self._files[i] if 0 <= i < len(self._files) else None,
             on_delete=lambda rows: self._delete_files([r["id"] for r in rows]),
             on_result=self._hint_later, on_open=self._preview_target,
-            extra=self._files_menu_extra, copy_mime=self._library_mime_of)
+            extra=self._files_menu_extra, copy_mime=self._library_mime_of,
+            delete_feature="orders.delete")
         self._files_menu.ask_ai.connect(self.ask_ai)
         self._files_table.set_drag_source(
             lambda rows: self._library_mime_of([f for f in (self._file_at(r) for r in rows) if f]))
@@ -1806,7 +1893,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             _log.exception("资源页列文件夹那一单时读库出错")
             load.failed = _READ_FAILED
             return load
-        load.inbox, load.status_change = self._inbox_evaluate_in(conn, oid)
+        if self._inbox.enabled:          # 这个岗位用不了收件箱：不核对、不标状态（2026-11-02）
+            load.inbox, load.status_change = self._inbox_evaluate_in(conn, oid)
         if load.status_change is not None and load.row is not None:
             # 这一行是核对之前读的：状态刚被改写，摆上去的得是新码（不然 `_order_rows` 里又是旧的）
             load.row["status"] = str(load.status_change.new)
@@ -2402,6 +2490,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         from activity import upload_tasks
         from activity.file_fetch import plain_failure, quitting
 
+        if self._feat.off("orders.cloud"):
+            said = self._feat.said("orders.cloud")
+            self._hint.setText(said)
+            return said
         rows = self._selected_files() or list(self._files)
         if not rows:
             # 列文件那步连不上库时 self._files 就是空的，「没有文件」是假话（2026-09-15）；
@@ -2490,13 +2582,18 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         return said
 
     def _change_doc_kind(self, rows: list[dict], kind: str = "") -> str:
-        """改选中文件的单据类型（用户第 1 条）。`kind` 空则弹选择框（离屏测试直接传码）。"""
+        """改选中文件的单据类型（用户第 1 条）。`kind` 空则弹选择框（离屏测试直接传码）。
+        弹框问的那条路归「改订单信息」那把岗位钥匙（已制合同的放进 / 移出各自过 `orders.final`）。"""
         if not rows:
             said = folder_actions.NO_FILES_PICKED
             self._hint.setText(said)
             return said
-        from bll.store.customer_overview import DOC_KIND_ZH
+        from bll.store.customer_overview import DOC_KIND_ZH, FINAL_CONTRACT_KIND
 
+        if kind not in (FINAL_CONTRACT_KIND, "unknown") and self._feat.off("orders.edit"):
+            said = self._feat.said("orders.edit")
+            self._hint.setText(said)
+            return said
         if not kind:
             if not self._exec_dialogs:
                 return "没有指定单据类型。"
@@ -2587,32 +2684,37 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         act = menu.addAction("看这一单的文件",
                              run(lambda: self._enter_folder_of_row(anchor or {}, navigate)))
         only_one(act)
-        # 订单号（2026-10-23）：这一单有号写「改订单号…」，没有写「填订单号…」（同订单概况那颗键）
-        has_no = bool(str((anchor or {}).get("order_no") or "").strip())
-        only_one(menu.addAction(f"{_CHANGE_NO_LABEL if has_no else _FILL_NO_LABEL}…",
-                                run(lambda: self._rename_for_rows(one))))
-        only_one(menu.addAction("客户资料…", run(lambda: self._customer_for_rows(one))))
-        # 改状态（2026-10-12 用户「订单文件夹中的状态一栏现在没法调」）：作用在选中的那几单（右键点在没选中的
-        # 那一张上会先选中它，`RowMenu.build_menu`），当前那个状态打勾；几单状态不一样时一个都不勾。
-        # 2026-10-24 起只摆能手改的两种（`card_text.MANUAL_STATUSES`）：信息补充中 / 信息N次补充完成由收件箱自动标
-        targets = [r for r in rows if _as_id(r.get("id")) is not None]
-        status_menu = menu.addMenu(f"改状态（{len(targets)} 单）" if len(targets) > 1 else "改状态")
-        current = {card_text.canonical_status(r.get("status")) for r in targets}
-        for code in card_text.MANUAL_STATUSES:
-            act = status_menu.addAction(_STATUS_ZH[code], run(lambda c=code: self._set_status_for_rows(targets, c)))
-            act.setCheckable(True)
-            act.setChecked(current == {code})
-        status_menu.setEnabled(bool(targets))
+        # 改订单信息那几项（填 / 改订单号、客户资料、改状态）按岗位摆（`orders.edit`，2026-11-02）
+        if self._feat.ok("orders.edit"):
+            # 订单号（2026-10-23）：这一单有号写「改订单号…」，没有写「填订单号…」（同订单概况那颗键）
+            has_no = bool(str((anchor or {}).get("order_no") or "").strip())
+            only_one(menu.addAction(f"{_CHANGE_NO_LABEL if has_no else _FILL_NO_LABEL}…",
+                                    run(lambda: self._rename_for_rows(one))))
+            only_one(menu.addAction("客户资料…", run(lambda: self._customer_for_rows(one))))
+            # 改状态（2026-10-12 用户「订单文件夹中的状态一栏现在没法调」）：作用在选中的那几单（右键点在没选中的
+            # 那一张上会先选中它，`RowMenu.build_menu`），当前那个状态打勾；几单状态不一样时一个都不勾。
+            # 2026-10-24 起只摆能手改的两种（`card_text.MANUAL_STATUSES`）：信息补充中 / 信息N次补充完成由收件箱自动标
+            targets = [r for r in rows if _as_id(r.get("id")) is not None]
+            status_menu = menu.addMenu(f"改状态（{len(targets)} 单）" if len(targets) > 1 else "改状态")
+            current = {card_text.canonical_status(r.get("status")) for r in targets}
+            for code in card_text.MANUAL_STATUSES:
+                act = status_menu.addAction(_STATUS_ZH[code],
+                                            run(lambda c=code: self._set_status_for_rows(targets, c)))
+                act.setCheckable(True)
+                act.setChecked(current == {code})
+            status_menu.setEnabled(bool(targets))
         # 2026-09-20：顶栏那两个键并成「导出订单/合同」跳格式页之后，**按库里这一单直接出单据**
         # 那条路（建号 → 没价转报价页 → 表单 → 确定性渲染，零模型）在界面上就没有入口了。
         # 它不是旧功能的残余：它读的是人核过的库内明细与报价，比「让模型再读一遍原件」确定
         # （铁律 1），而且报价页的「报价完成，回去出单」整条回程全靠它起头——没有起头的人，
         # 那条回程就是本仓反复记的「写好了没人调用 = 这个功能不存在」。所以挪到这儿，没有删。
-        menu.addSeparator()
-        for key, what in (("order", "订单"), ("contract", "合同")):
-            act = menu.addAction(f"按库里这一单出{what}…",
-                                 run(lambda k=key: self._export_row_doc(one, k)))
-            only_one(act)
+        # 这个岗位用不了「导出订单 / 合同」就根本不摆这两项（2026-11-02）
+        if self._feat.ok("orders.export"):
+            menu.addSeparator()
+            for key, what in (("order", "订单"), ("contract", "合同")):
+                act = menu.addAction(f"按库里这一单出{what}…",
+                                     run(lambda k=key: self._export_row_doc(one, k)))
+                only_one(act)
 
     def install_folder_menu(self, view, *, on_result=None, from_elsewhere: bool = False):
         """给一张订单卡片网格装上**同一份**订单菜单（资源页自己那张、首页那张都走这里）。
@@ -2625,7 +2727,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             on_delete=self._delete_order_rows, on_result=on_result or self._hint_later,
             extra=lambda m, rows: self._orders_menu_extra(
                 m, rows, navigate=from_elsewhere, say=on_result if from_elsewhere else None),
-            on_open=self._open_order_elsewhere if from_elsewhere else self._open_order_target)
+            on_open=self._open_order_elsewhere if from_elsewhere else self._open_order_target,
+            delete_feature="orders.delete")
         if not from_elsewhere:
             menu.ask_ai.connect(self.ask_ai)
         return menu
@@ -2689,6 +2792,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         from bll.store import db
         from bll.store.order_ops import set_status
 
+        if self._feat.off("orders.edit"):
+            said = self._feat.said("orders.edit")
+            self._hint.setText(said)
+            return said
         try:
             conn = db.connect()
         except OSError as exc:
@@ -3016,6 +3123,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         2026-09-28 起对话框顶上不写「为什么要建」那一段（铁律 12：对话框里问题之外的解释删掉），
         字段也不带占位说明——标签就是名字。
         """
+        if self._feat.off("orders.new"):
+            self._hint.setText(self._feat.said("orders.new"))        # 硬走到：只说这一句（铁律 12）
+            return False
         if not self._exec_dialogs:
             # 离屏 / 测试：模态框 exec 会卡住事件循环（口径同 _show_import_menu）；直接建走 create_order_no()
             self._hint.setText("离屏模式不弹对话框。")
@@ -3036,6 +3146,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
     def new_folder_dialog(self) -> str:
         """新建订单文件夹：弹「新建订单」那一扇，建成了就进这个新文件夹（首页「新建订单文件夹」，2026-10-08）。
         取消、没建成照那一扇写在提示条上的那句说（建成了 `create_order_no` 自己进那个文件夹）。"""
+        if self._feat.off("orders.new"):
+            said = self._feat.said("orders.new")
+            self._hint.setText(said)
+            return said
         self._new_order_dialog()
         return self._hint.text()
 
@@ -3098,6 +3212,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             said = "没有选中订单。"
             self._hint.setText(said)
             return said
+        if self._feat.off("orders.edit"):
+            said = self._feat.said("orders.edit")
+            self._hint.setText(said)
+            return said
         locked = oid == self._search_box_order()
         old = self._order_no_of(oid)
         if new_no is None or isinstance(new_no, bool):
@@ -3145,6 +3263,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         return said
 
     def delete_current_order(self) -> str:
+        if self._feat.off("orders.delete"):
+            said = self._feat.said("orders.delete")
+            self._hint.setText(said)
+            return said
         oid = self.current_order_id()
         if oid is None:
             return self._no_current("订单没删")
@@ -3178,6 +3300,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         ids = [int(r["id"]) for r in rows if r.get("id") is not None]
         if not ids:
             return folder_actions.NO_ORDER_PICKED
+        if self._feat.off("orders.delete"):
+            said = self._feat.said("orders.delete")
+            self._hint.setText(said)
+            return said
         from bll.store import db
 
         current = self.current_order_id()
@@ -3437,8 +3563,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._inbox.put_result(oid, res)
         self._show_inbox()
         self._inbox.recheck(oid)
-        # 进了这一单：收件齐了还没有草稿就排上（同一个状态只排一次；原件没变不再转）
-        self._drafts.consider(oid, self._inbox_level(oid), tag=self._inbox.chip(oid))
+        # 进了这一单：收件齐了还没有草稿就排上（同一个状态只排一次；原件没变不再转）。
+        # 这个岗位用不了收件箱就不排（草稿摆在那个页签上，2026-11-02）
+        if self._inbox.enabled:
+            self._drafts.consider(oid, self._inbox_level(oid), tag=self._inbox.chip(oid))
 
     @staticmethod
     def _inbox_evaluate_in(conn, oid):
@@ -3453,6 +3581,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         （`actions.evaluate_now`）。连不上库就算了，页签那边照「还没核对」摆、`重新核对` 能点。"""
         from bll.inbox import actions
 
+        if not self._inbox.enabled:
+            return                      # 这个岗位用不了收件箱：一条查询都不跑（2026-11-02）
         self._inbox_put(oid, *actions.evaluate_now(oid, conn))
 
     def _inbox_put(self, oid, res, change) -> None:
@@ -3557,6 +3687,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
 
     def _draft_open(self, path: str) -> str:
         """打开一份草稿：去 Excel 编辑页（没登记、没有 file_id——改了存在草稿那一份上，存进本单时带过去）。"""
+        if self._feat.off("orders.excel"):
+            said = self._feat.said("orders.excel")
+            self._hint.setText(said)
+            return said
         if not path or not Path(path).is_file():
             said = "这份草稿已经不在了。"
             self._hint.setText(said)
@@ -3978,7 +4112,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             from ui.widgets.image_viewer import show_image_dialog
 
             _ok, said = show_image_dialog(self.dialog_parent(), path, exec_=self._exec_dialogs)
-        elif spot.kind == "sheet":
+        elif spot.kind == "sheet" and self._feat.ok("orders.excel"):
+            # 这个岗位用不了「Excel 编辑」就不进编辑页，照下面那条交给电脑上的程序打开（2026-11-02）
             params = {"path": path, "file_id": row.get("id")}
             if spot.row:
                 params.update(sheet=spot.sheet, row=spot.row)
@@ -4241,6 +4376,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         section = _SECTION_ALIASES.get(str(key or "").strip())
         if section is None:
             return f"资源页没有「{key}」这一块，可选：{'、'.join(self.section_titles())}"
+        if section in _ORDER_ONLY_TABS and self._feat.off(f"orders.{section}"):
+            return self._feat.said(f"orders.{section}")       # 硬走到（AI 切页签）：只说这一句
         if section == "orders":
             if self._folder_key is not None:
                 self.leave_folder()
@@ -4333,7 +4470,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 self._folder_selection.clearSelection()
 
     def sort_choices(self) -> list:
-        return list(_SORT_CHOICES)
+        # 「按收件状态」跟着收件箱那把岗位钥匙：用不了收件箱的人不摆这一种排法（2026-11-02）
+        return [c for c in _SORT_CHOICES if c[0] != "inbox" or self._feat.ok("orders.inbox")]
 
     def current_sort(self) -> str:
         return self._sort_key
@@ -4407,7 +4545,20 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             "scope": self.enter_scope_view,
             "customer_profile": self.customer_profile_dialog,
         }
-        return [None if e is None else (e[1], handlers[e[0]]) for e in folder_text.MORE_MENU]
+        # 每一项归哪一把岗位钥匙（`bll/auth/features.py`，2026-11-02）：用不了的根本不摆；挨着的分隔线不连着出两条
+        needs = {"pricing": "pricing", "prices": "settings.prices", "excel": "orders.excel",
+                 "deliver": "orders.deliver", "ledger": "orders.deliver", "customer_profile": "orders.edit"}
+        out: list = []
+        for e in folder_text.MORE_MENU:
+            if e is None:
+                if out and out[-1] is not None:
+                    out.append(None)
+                continue
+            if self._feat.ok(needs.get(e[0], e[0])):
+                out.append((e[1], handlers[e[0]]))
+        while out and out[-1] is None:
+            out.pop()
+        return out
 
     def _show_more_menu(self) -> QMenu:
         # 手工 QMenu，不用 setMenu（Qt 会画三角箭头，违反铁律 5）
@@ -4614,6 +4765,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
     def _show_import_menu(self) -> QMenu:
         # 手工 QMenu，不用 setMenu（Qt 会画三角箭头，违反铁律 5）
         menu = QMenu(self)
+        if self._feat.off("orders.import"):
+            self._hint.setText(self._feat.said("orders.import"))    # 硬走到：空菜单不弹，只说这一句
+            return menu
         for text, handler in self._import_menu_actions():
             act = menu.addAction(text)
             act.triggered.connect(lambda _=False, h=handler: h())
@@ -4656,6 +4810,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         from bll.store.customers import get_customer
         from bll.widgets import customer_profile_text as cpt
 
+        if self._feat.off("orders.edit"):
+            said = self._feat.said("orders.edit")
+            self._hint.setText(said)
+            return said
         name = (name or "").strip() or self.current_customer() or self._f_customer.text().strip()
         if not name:
             said = cpt.NO_CURRENT
@@ -4718,6 +4876,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         """
         from activity import upload_tasks
 
+        if self._feat.off("orders.import"):
+            said = self._feat.said("orders.import")           # 硬走到（拖放、老调用）：只说这一句
+            self._hint.setText(said)
+            return said
         paths = [str(p) for p in (paths or [])]
         ctx = {"customer": self.current_customer(), "order_id": self.current_order_id(),
                "order_no": self.current_order_no()}
@@ -4762,6 +4924,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         **这里不建单**（与 `_export_doc` 不同）：这边要的是「这一单名下已经有的文件」——给一张刚建的空单列文件，
         列出来必然是空的，等于白弹一个对话框。没有当前单就只说没跳、为什么（`_no_current`），不跳页。
         """
+        if self._feat.off("orders.export"):
+            said = self._feat.said("orders.export")
+            self._hint.setText(said)
+            return said
         oid = self.current_order_id()
         if oid is None:
             return self._no_current("没有跳到整理页")
@@ -4803,6 +4969,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         from bll import use_log
 
         use_log.record("export", doc=f"按库里这一单出{what}")
+        if self._feat.off("orders.export"):
+            said = self._feat.said("orders.export")           # 硬走到（报价页回程、老调用）：只说这一句
+            self._hint.setText(said)
+            return said
         oid = self.current_order_id() if oid is None else _as_id(oid)
         if oid is None:
             # 2026-09-06 用户拍板：**号在 ERP 录入前本来就是空的**（JX 号要等客户确认、ERP 录一遍才有），
@@ -4853,6 +5023,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         from activity.file_fetch import export_in_cloud, plain_failure, quitting
         from bll.exports_flow import ledger_db_failure, ledger_said
 
+        if self._feat.off("orders.deliver"):
+            said = self._feat.said("orders.deliver")
+            self._hint.setText(said)
+            return said
         if getattr(self, "_ledger_running", False):
             return ""
         customer = self.current_customer()
@@ -4935,24 +5109,21 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         return make_library_mime(self._library_rows(rows))
 
     def _files_menu_extra(self, menu, rows: list[dict]) -> None:
-        """文件右键（卡片与「详细信息」两种视图同一份）：改单据类型、放进已制合同，外加放进整理 / 两个核对框。"""
-        menu.addAction("改单据类型…", lambda: self._change_doc_kind(rows))
-        menu.addAction("放进已制合同", lambda: self.mark_final_contracts(rows))
-        menu.addSeparator()
-        usable = bool(self._library_rows(rows))
-
-        def sender(page: str, box: int | None):
-            return lambda: self.send_files_to(page, rows, box=box)
-
-        for text, page, box in (("放进整理", "format", None),
-                                ("放进核对框 1", "check", 1),
-                                ("放进核对框 2", "check", 2)):
-            act = menu.addAction(text, sender(page, box))
-            act.setEnabled(usable)          # 没有库里编号的行交不出去：灰着（铁律 12 不说为什么）
+        """文件右键（卡片与「详细信息」两种视图同一份）：改单据类型、放进已制合同，外加放进整理 / 两个核对框。
+        这个岗位用不了的那几项根本不摆（2026-11-02）。"""
+        if self._feat.ok("orders.edit"):
+            menu.addAction("改单据类型…", lambda: self._change_doc_kind(rows))
+        if self._feat.ok("orders.final"):
+            menu.addAction("放进已制合同", lambda: self.mark_final_contracts(rows))
+        self._add_send_actions(menu, rows)
 
     def send_files_to(self, page: str, rows, *, box: int | None = None) -> str:
         """把这几份文件交给整理页（`page="format"`）或核对页的第 `box` 个框（`page="check"`）。
         跳过去，由那一页按编号取回、放进框。返回中文一句话。"""
+        if self._feat.off("format" if page == "format" else "check"):
+            said = self._feat.said("format" if page == "format" else "check")
+            self._hint.setText(said)
+            return said
         picked = self._library_rows(rows)
         what = "整理" if page == "format" else f"核对框 {box or 1}"
         if not picked:
@@ -5104,8 +5275,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             from ui.widgets.image_viewer import show_image_dialog
 
             _ok, said = show_image_dialog(self, path, exec_=self._exec_dialogs)
-        elif kind == "excel":
+        elif kind == "excel" and self._feat.ok("orders.excel"):
             # 用户第 7 条：Excel 要能编辑 + AI 辅助——编辑页已有这两样
+            # （这个岗位用不了「Excel 编辑」就不进编辑页，照下面那条交给电脑上的程序打开，2026-11-02）
             self.go("excel", {"path": path, "file_id": row.get("id")})
             said = f"已在 Excel 编辑页打开 {name}。"
         elif kind == "docx":
@@ -5207,6 +5379,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         from bll.store import db
         from bll.store.order_ops import bind_files
 
+        if self._feat.off("orders.edit"):
+            said = self._feat.said("orders.edit")
+            self._hint.setText(said)
+            return said
         try:
             conn = db.connect()
         except OSError as exc:
@@ -5234,6 +5410,10 @@ class OrdersActivity(PageDragFeedback, PageActivity):
     def _delete_files(self, ids: list[int]) -> str:
         if not ids:
             return folder_actions.NO_DELETE_PICKED
+        if self._feat.off("orders.delete"):
+            said = self._feat.said("orders.delete")
+            self._hint.setText(said)
+            return said
         names = [f["file_name"] for f in self._files + self._final_files if f.get("id") in ids][:5]
         # 确认框只留问题与对象名（铁律 12；那一句在 folder_actions，网页同一份）
         if not self._confirm("删除文件", folder_actions.delete_files_question(names, len(ids)), "删除"):
@@ -5367,8 +5547,11 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             # 2026-09-07 用户第 6 条：沟通记录页签已下线（数据与查询都在，只是不在资源页显示）
             said.append("沟通记录页签已下线；沟通记录仍可通过 AI 查询")
         elif focus == "import":
-            self._import_btn.setFocus()
-            said.append("点顶栏的「导入资料」图标选择要导入的文件")
+            if self._feat.off("orders.import"):
+                said.append(self._feat.said("orders.import"))
+            else:
+                self._import_btn.setFocus()
+                said.append("点顶栏的「导入资料」图标选择要导入的文件")
         elif focus == "export":
             # 报价页「报价完成，回去出单」跳回来：接着出**当初点的那一种**（2026-09-05 第 2 条；
             # 2026-09-14 起订单与合同是两个出口，`doc` 带着当初点的是哪一个）
@@ -5382,7 +5565,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         elif focus == "new_folder":
             # 首页「新建订单文件夹」（2026-10-08）：排到事件循环下一轮再弹新建那一扇——apply_params 还在壳层切页
             # 那一串调用里，当场 exec 会把导航卡在半路（同整理页端出挑文件的窗那一条）
-            if self._exec_dialogs:
+            if self._feat.off("orders.new"):
+                said.append(self._feat.said("orders.new"))        # 这个岗位用不了「新建订单」：只说这一句
+            elif self._exec_dialogs:
                 from PySide6.QtCore import QTimer
 
                 QTimer.singleShot(0, self.new_folder_dialog)

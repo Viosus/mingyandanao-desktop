@@ -15,7 +15,7 @@ import type { MenuEntry } from '../types'
 import { zh } from '../locale/zh-CN'
 import { isBuilt } from '../pages/registry'
 import { openTarget } from '../router'
-import { session } from '../session'
+import { can, session } from '../session'
 import { badges } from './badges'
 import logoLight from '../../../../ui/assets/logo_light.png'
 import logoDark from '../../../../ui/assets/logo_dark.png'
@@ -72,7 +72,8 @@ watch(() => props.hold, (hold) => {
 const navMenu = ref<{ open: boolean; x: number; y: number; items: MenuEntry[] }>({ open: false, x: 0, y: 0, items: [] })
 
 function labelOf(key: string): string {
-  const all = [...(session.shell?.nav ?? []).flatMap((g) => g.items), ...(session.shell?.admin ?? []),
+  const all = [...(session.shell?.nav ?? []).flatMap((g) => g.items), ...(session.shell?.capped ?? []),
+    ...(session.shell?.admin ?? []),
     ...(session.shell?.bottom ?? [])]
   return all.find((i) => i.key === key)?.label ?? session.shell?.pages?.[key] ?? key
 }
@@ -80,8 +81,9 @@ function labelOf(key: string): string {
 function openNavMenu(key: string, ev: MouseEvent) {
   const label = labelOf(key)
   const items: MenuEntry[] = [{ key, label: zh.name.openPage(label) }]
+  // 收进这一项的那几页：岗位用不了的（2026-11-02，session.can）不摆
   const folded = Object.entries(session.shell?.folded ?? {})
-    .filter(([k, owner]) => owner === key && isBuilt(openTarget(k)[0]) && (session.shell?.pages?.[k] ?? k) !== label)
+    .filter(([k, owner]) => owner === key && isBuilt(openTarget(k)[0]) && can(k) && (session.shell?.pages?.[k] ?? k) !== label)
     .map(([k]) => k)
   if (folded.length) {
     items.push({ key: '-', label: '', divider: true })
@@ -107,7 +109,8 @@ const groups = computed(() => (session.shell?.nav ?? [])
   .filter((g) => g.items.length > 0))
 
 // 只给本厂管理员的「权限管理」摆在「设置」上方（同电脑版 nav_map.NAV_ADMIN，服务端按身份交）
-const bottom = computed(() => [...(session.shell?.admin ?? []), ...(session.shell?.bottom ?? [])]
+const bottom = computed(() => [...(session.shell?.capped ?? []), ...(session.shell?.admin ?? []),
+  ...(session.shell?.bottom ?? [])]
   .filter((i) => isBuilt(openTarget(i.key)[0])))
 const links = computed(() => session.shell?.links ?? [])
 

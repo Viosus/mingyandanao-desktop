@@ -31,7 +31,7 @@ import { askChoice, askConfirm, askForm } from '../dialogs'
 import { downloadSource, setDownloadUrl, sourceUrl } from '../files'
 import { followJob } from '../jobs'
 import { zh } from '../locale/zh-CN'
-import { session } from '../session'
+import { can, session } from '../session'
 import { endTransfer, reportTransfer, startTransfer } from '../shell/progress'
 import type { MenuEntry, PreviewTarget } from '../types'
 import { dropStaged, filesIn, pickFiles, uploadFiles } from '../uploads'
@@ -622,6 +622,16 @@ function onTarget(v: string) {
   void sync()
 }
 
+/** 「转成什么格式」只认服务端交来的名册（岗位用不了的目标不在上面）：记着的、别处交过来的不在名册上就换成第一个 */
+function keepTargetListed() {
+  const listed = (meta.value?.targets ?? []).map((t) => t.value)
+  if (listed.length && !listed.includes(fs.target)) {
+    fs.target = listed[0]
+    fs.option = ''
+    fs.keep = ''
+  }
+}
+
 function onOption(v: string) {
   fs.option = v
   fs.keep = v
@@ -1103,6 +1113,7 @@ async function applyRoute() {
       fs.option = q.option
       fs.keep = q.option
     }
+    keepTargetListed()
   }
   await loadContext()
   takeHandoff()
@@ -1133,6 +1144,8 @@ onMounted(async () => {
     say(errorText(err), true)
     return
   }
+  // 岗位用不了的目标服务端不摆（2026-11-02，format.<目标>）：记着的那一个不在名册上就换成名册上第一个
+  keepTargetListed()
   await applyRoute()
   await sync(false)
   void poll()
@@ -1209,9 +1222,9 @@ onBeforeUnmount(() => {
           </div>
           <div v-else class="empty small" @click="pickTemplate" />
         </section>
-        <a-button v-if="st?.save_material" @click="saveMaterial">{{ names.save_material }}</a-button>
+        <a-button v-if="st?.save_material && can('format.save_material')" @click="saveMaterial">{{ names.save_material }}</a-button>
         <a-button :disabled="!fs.sources.length || packing" @click="toFolder">{{ names.to_folder }}</a-button>
-        <a-button @click="openRules">{{ names.rules }}</a-button>
+        <a-button v-if="can('format.rules')" @click="openRules">{{ names.rules }}</a-button>
       </section>
 
       <section class="right">

@@ -216,6 +216,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
         qa_head.setSpacing(T.px(6))
         more = QLabel("你还可以")
         more.setObjectName("homeSectionTitle")
+        self._qa_title = more
         qa_head.addWidget(more)
         qa_head.addStretch()
         from bll.widgets.quick_actions import MANAGE
@@ -226,6 +227,8 @@ class HomeActivity(PageDragFeedback, PageActivity):
         col.addLayout(qa_head)
         self._qa_row = QuickActionRow()
         col.addWidget(self._qa_row)
+        #: 这个岗位用不用得了「你还可以」（2026-11-02，`_apply_features`；`rebuild_actions` 摆卡时也看它）
+        self._quick_allowed = True
         self._note = QLabel("")
         self._note.setObjectName("homeNote")
         self._note.setWordWrap(True)
@@ -246,6 +249,13 @@ class HomeActivity(PageDragFeedback, PageActivity):
         col.addWidget(self._todo_bar)
 
         # 数据库那一块：订单文件夹（资源页那一份，见文件头）。表头照得到1「笔记列表 3 刷新 …… 筛选 排序」
+        # 表头那一行与网格装在一个壳里（`_folders_box`，2026-11-02）：岗位用不了「订单文件夹」时整块不摆。壳零边距、
+        # 行距同列的行距，几何与原先直接摆在列里一样
+        self._folders_box = QWidget()
+        self._folders_box.setObjectName("homeFoldersBox")
+        fb = QVBoxLayout(self._folders_box)
+        fb.setContentsMargins(0, 0, 0, 0)
+        fb.setSpacing(T.px(10))
         head = QHBoxLayout()
         head.setContentsMargins(0, T.px(10), 0, 0)
         head.setSpacing(T.px(6))
@@ -293,7 +303,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
             btn.clicked.connect(lambda _=False, m=mode: self._on_view_clicked(m))
             self._view_btn_pairs.append((mode, btn))
             head.addWidget(btn)
-        col.addLayout(head)
+        fb.addLayout(head)
 
         self._list_stack = QStackedWidget()
         self._grid = self._new_grid()
@@ -303,10 +313,42 @@ class HomeActivity(PageDragFeedback, PageActivity):
         self._rows = self._new_rows_table()
         self._list_stack.addWidget(self._rows)
         self._list_stack.setCurrentIndex(1 if view == "rows" else 0)
-        col.addWidget(self._list_stack, stretch=1)
+        fb.addWidget(self._list_stack, stretch=1)
+        col.addWidget(self._folders_box, stretch=1)
         self.setAcceptDrops(True)
         wire_button_cursors(self)
         self.rebuild_actions()
+        self._apply_features()
+
+    # ---- 按岗位开门关门（2026-11-02，`bll/auth/features`） ----
+
+    def _apply_features(self) -> None:
+        """首页上这个岗位用不了的几块根本不摆（用户「用户的界面上根本就不显示此功能相应的选项和界面」）：
+        提问框跟着「明言AI」（`chat`）、附件跟着 `chat.files`，「你还可以」整排（`home.quick`）、待办栏（`home.todos`）、
+        订单文件夹那一块（`home.folders`）各按自己的键。建页时跑一次、换账号（`on_identity_changed`）再跑。"""
+        from bll.auth import features
+
+        chat_ok = features.allowed("chat")
+        self._prompt.setVisible(chat_ok)
+        self._prompt.set_files_allowed(chat_ok and features.allowed("chat.files"))
+        self._quick_allowed = features.allowed("home.quick")
+        self._qa_title.setVisible(self._quick_allowed)
+        self._qa_manage_btn.setVisible(self._quick_allowed)
+        self._qa_row.setVisible(self._quick_allowed and bool(self._qa_row.cards))
+        self._todo_bar.setVisible(features.allowed("home.todos"))
+        self._folders_box.setVisible(features.allowed("home.folders"))
+
+    def on_identity_changed(self) -> None:
+        """换了账号 / 刷了令牌（壳层 `refresh_identity` 逐页转调）：岗位可能变了，几块重新开门关门、卡片重摆。"""
+        self._apply_features()
+        self.rebuild_actions()
+
+    def _usable_pages(self) -> tuple:
+        """卡片能去的页：已注册的（壳层注入）里再去掉这个岗位用不了的（2026-11-02）——同「目标页没落地的卡不显示」
+        那条判据，一张点了只会说「用不了」的卡不摆。"""
+        from bll.auth import features
+
+        return tuple(k for k in self.available_pages if features.page_allowed(k))
 
     # ---- 「你还可以」 ----
 
@@ -314,14 +356,14 @@ class HomeActivity(PageDragFeedback, PageActivity):
         """按配置与已注册的页面重摆卡片（壳层把页面都建好之后调一次）。"""
         cards = []
         self._qa_cards = {}
-        for action in registry(self.available_pages):
+        for action in registry(self._usable_pages()):
             card = QuickActionCard(action.key, action.title, action.icon)
             card.clicked.connect(lambda _=False, k=action.key: self.run_quick_action(k))
             card.menu_requested.connect(self.show_quick_menu)
             cards.append(card)
             self._qa_cards[action.key] = card
         self._qa_row.set_cards(cards)
-        self._qa_row.setVisible(bool(cards))
+        self._qa_row.setVisible(bool(cards) and getattr(self, "_quick_allowed", True))
         self._sync_quick_limits()
 
     def _sync_quick_limits(self) -> None:
@@ -340,7 +382,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
 
         from ui.widgets.quick_actions_dialog import QuickActionsDialog
 
-        entries = [(a.key, a.title, shown) for a, shown in catalog(self.available_pages)]
+        entries = [(a.key, a.title, shown) for a, shown in catalog(self._usable_pages())]
         dlg = QuickActionsDialog(entries, self.window())
         try:
             if not self._exec_dialogs or dlg.exec() != QDialog.DialogCode.Accepted:
@@ -384,7 +426,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
         """卡片右键「不显示」：这一张挪进关掉的那一张单子，别的照原样（`bll/widgets/quick_actions.hide_one`，网页版同一份）。"""
         from bll.widgets import quick_actions as qa
 
-        shown, hidden = qa.hide_one(catalog(self.available_pages), key)
+        shown, hidden = qa.hide_one(catalog(self._usable_pages()), key)
         return self._apply_quick_layout(shown, hidden)
 
     def _apply_quick_layout(self, shown, hidden) -> str:
@@ -404,7 +446,7 @@ class HomeActivity(PageDragFeedback, PageActivity):
         """点一张卡。返回那一句（给 AI 与用例）；**跳了页就不写到首页上**：那一句是目标页回给
         模型的话（`apply_params`），人已经站在那一页上了（2026-09-28 铁律 12：送给模型的字
         不许再写到页面上）。没跳成（没挑单、没选图纸……）才是首页自己的结果，写在下面。"""
-        for action in registry(self.available_pages):
+        for action in registry(self._usable_pages()):
             if action.key == key:
                 self._navigated = False
                 said = str(action.run(self) or "")
@@ -1056,14 +1098,32 @@ class HomeActivity(PageDragFeedback, PageActivity):
         elif text:
             self.ask_ai.emit(text)
 
+    def _files_refused_said(self) -> str:
+        """这个岗位往会话框里放不了文件（2026-11-02，`chat.files`；提问框整个不摆时跟着 `chat`）：那一句原因；能放回空串。"""
+        from bll.auth import features
+
+        if not features.allowed("chat"):
+            return features.hidden_said("chat") + "。"
+        if not self._prompt.files_allowed():
+            return features.hidden_said("chat.files") + "。"
+        return ""
+
     def on_files_dropped(self, paths: list[str]) -> None:
         """拖到首页上的文件：挂进会话框交给明言AI（**不导入**——导入去资源页）。"""
+        why = self._files_refused_said()
+        if why:
+            self._say(why)
+            return
         self._prompt.add_paths(paths)
         self._say(f"已附上 {len(paths)} 份文件。")
 
     def paste_files(self, rows: list[dict], paths: list[str]) -> str:
         """Ctrl+V 收文件（2026-10-13，口径在 `ui/widgets/paste_files`）：挂进会话框当附件。
         资源页复制的库里的文件只挂名字，发出去时按编号交给明言AI（不再登记一遍）。"""
+        why = self._files_refused_said()
+        if why and (rows or paths):
+            self._say(why)
+            return why
         added = self._prompt.add_library(rows) if rows else 0
         if paths:
             self._prompt.add_paths(paths)
@@ -1077,6 +1137,10 @@ class HomeActivity(PageDragFeedback, PageActivity):
         opened = f"已打开首页{self._list_sentence()}。"
         text = str((params or {}).get("prefill") or "").strip()
         if text:
+            from bll.auth import features
+
+            if not features.allowed("chat"):           # 提问框根本不摆（2026-11-02）：话没处填
+                return opened + features.hidden_said("chat") + "，话没有填。"
             self._prompt.set_text(text)
             self._prompt.focus_input()
             return opened + "话已经填在输入框里。"

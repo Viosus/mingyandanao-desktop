@@ -33,7 +33,7 @@ import type { SyncMeta, SyncStart, SyncState } from '../customerProfileTypes'
 import { followJob, type JobHandle } from '../jobs'
 import { zh } from '../locale/zh-CN'
 import { go, goBack, router, trail } from '../router'
-import { session } from '../session'
+import { can, session } from '../session'
 import type { MenuEntry } from '../types'
 import { askAi } from '../chat/chatState'
 import { isBuilt } from './registry'
@@ -248,10 +248,13 @@ function onCardMenu(ev: MouseEvent, card: CustomerCard | null) {
     { key: 'all', label: zh.name.selectAll, disabled: !cards.value.length },
     { key: 'd1', label: '', divider: true },
     { key: 'orders', label: names.value.find_orders || '', disabled: !one },
-    { key: 'delete', label: names.value.delete_menu || '', disabled: !one || typeof one.key !== 'number', danger: true },
   ]
+  // 岗位用不了的项不摆（2026-11-02，session.can）：删（customers.edit）、问 AI（chat）
+  if (can('customers.edit')) {
+    items.push({ key: 'delete', label: names.value.delete_menu || '', disabled: !one || typeof one.key !== 'number', danger: true })
+  }
   // 问 AI（第 4 期，同电脑版卡片右键）：问句由服务端照电脑版兜底拼法给（卡片上那家客户的名字）
-  if (isBuilt('chat')) items.push({ key: 'd2', label: '', divider: true }, { key: 'ask', label: zh.name.askAi, disabled: !picked.length })
+  if (isBuilt('chat') && can('chat')) items.push({ key: 'd2', label: '', divider: true }, { key: 'ask', label: zh.name.askAi, disabled: !picked.length })
   menu.value = {
     open: true, x: ev.clientX, y: ev.clientY, items,
     on: (key) => {
@@ -665,7 +668,8 @@ const syncBusy = computed(() => syncPhase.value === 'reading' || syncPhase.value
 let syncHandle: JobHandle | null = null
 
 async function loadSyncMeta() {
-  if (syncMeta.value) return
+  // 岗位用不了「双端同步」（customers.sync，2026-11-02）：那颗键不摆、也不去问名字
+  if (syncMeta.value || !can('customers.sync')) return
   try {
     syncMeta.value = await api<SyncMeta>('customer_sync/meta')
   } catch {
@@ -891,9 +895,10 @@ const TEXT_CONTACT: (keyof ContactDraft)[] = ['name', 'role', 'phone', 'wechat']
         <a-input v-model:value="search" class="search" allow-clear :placeholder="zh.ph.search" :aria-label="zh.name.search"
                  @input="onSearchInput" @press-enter="searchNow" />
         <IconButton icon="refresh" :name="zh.name.refresh" @click="load()" />
-        <IconButton v-if="syncMeta" icon="sync" :name="syncMeta.label" data-tour="sync" :disabled="syncBusy" @click="syncBoth" />
+        <IconButton v-if="syncMeta && can('customers.sync')" icon="sync" :name="syncMeta.label" data-tour="sync" :disabled="syncBusy"
+                    @click="syncBoth" />
         <span class="gap" />
-        <a-button type="primary" :disabled="writing || !meta" @click="openNew">{{ names.new }}</a-button>
+        <a-button v-if="can('customers.new')" type="primary" :disabled="writing || !meta" @click="openNew">{{ names.new }}</a-button>
       </header>
       <StateLine :text="listState.text" :tone="listState.tone" :busy="listState.busy" :action="listState.action"
                  @action="listState.fn?.()" />
@@ -1005,10 +1010,11 @@ const TEXT_CONTACT: (keyof ContactDraft)[] = ['name', 'role', 'phone', 'wechat']
         </section>
 
         <div class="keys">
-          <a-button v-if="!isNew && cid !== null" danger :disabled="writing"
+          <a-button v-if="!isNew && cid !== null && can('customers.edit')" danger :disabled="writing"
                     @click="confirmDelete(cid, title, true)">{{ names.delete }}</a-button>
           <span class="gap" />
-          <a-button type="primary" :disabled="writing" @click="save">{{ names.save }}</a-button>
+          <a-button v-if="isNew ? can('customers.new') : can('customers.edit')" type="primary" :disabled="writing" @click="save">
+            {{ names.save }}</a-button>
         </div>
       </div>
     </template>

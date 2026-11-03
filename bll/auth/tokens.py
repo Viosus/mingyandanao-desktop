@@ -87,7 +87,8 @@ def rank_at_least(membership: str, level: str) -> bool:
 
 def sign_gls1(secret: str, username: str, membership: str,
               server_id: str, expires_at: str, caps: list[str] | None = None,
-              limits: list[str] | None = None, people: list[str] | None = None) -> str:
+              limits: list[str] | None = None, people: list[str] | None = None,
+              role: str | None = None, features: list[str] | None = None) -> str:
     """签发 gls1 令牌。
 
     生产环境由云端账号服务签发（本机没有 secret 的签发权责）；这里保留实现
@@ -96,6 +97,8 @@ def sign_gls1(secret: str, username: str, membership: str,
     `limits` 不空才写 `l`（2026-10-20，同口径：键序 u/m/s/e/c/l，没有限制的人令牌逐字节不变）。
     `people` 不是 None 才写 `p`（2026-11-01 文件夹可见范围，同口径：键序 u/m/s/e/c/l/p；None = 全部、不写，
     空列表照写——那是「只看自己」）。
+    `role` / `features`（2026-11-02 岗位）：有岗位才写 `r`（岗位名）与 `f`（这个岗位能用的功能键，`bll/auth/features.py`），
+    同口径：键序 u/m/s/e/c/l/p/r/f；没岗位的人令牌逐字节不变。
     """
     body = {"u": username, "m": membership, "s": server_id, "e": expires_at}
     if caps is not None:
@@ -104,6 +107,10 @@ def sign_gls1(secret: str, username: str, membership: str,
         body["l"] = list(limits)
     if people is not None:
         body["p"] = list(people)
+    if role is not None:
+        body["r"] = str(role)
+    if features is not None:
+        body["f"] = list(features)
     payload = json.dumps(body, separators=(",", ":"), ensure_ascii=False)
     b64 = base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii").rstrip("=")
     sig = hmac.new(secret.encode("utf-8"), b64.encode("ascii"), hashlib.sha256).hexdigest()
@@ -120,6 +127,8 @@ def verify_gls1(secret: str, token: str, *, now: str | datetime | None = None) -
     没有这一格就是空元组——没有限制的人账号服务根本不写它。
     `people`（2026-11-01）= 令牌里的 `p`：文件夹可见范围（能看「和哪些人相关」的订单文件夹，账号服务 `server/scopes.py`
     展开过的人：`u:账号` / `n:姓名`，自己在最前）；**None = 令牌里没有这一格 = 全部**（判据在 `bll/auth/limits.py`）。
+    `role` / `features`（2026-11-02 岗位）= 令牌里的 `r` / `f`：岗位名与这个岗位能用的功能键；**没有这一格 = 没岗位 = 不限**
+    （`features` 是 None、`role` 是空串；判据在 `bll/auth/features.py`）。
     `now` 可注入（字符串或 datetime），便于测过期分支。
     """
     if not secret or not token:
@@ -141,6 +150,7 @@ def verify_gls1(secret: str, token: str, *, now: str | datetime | None = None) -
         caps = payload.get("c")
         limits = payload.get("l")
         people = payload.get("p")
+        features = payload.get("f")
         return {
             "username": str(payload.get("u", "")),
             "membership": str(payload.get("m", "basic")),
@@ -149,6 +159,8 @@ def verify_gls1(secret: str, token: str, *, now: str | datetime | None = None) -
             "caps": tuple(str(c) for c in caps) if isinstance(caps, list) else None,
             "limits": tuple(str(x) for x in limits) if isinstance(limits, list) else (),
             "people": tuple(str(x) for x in people) if isinstance(people, list) else None,
+            "role": str(payload.get("r") or ""),
+            "features": tuple(str(x) for x in features) if isinstance(features, list) else None,
         }
     except (ValueError, TypeError, KeyError, AttributeError):
         return None

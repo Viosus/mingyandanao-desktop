@@ -227,11 +227,12 @@ def load_custom(conn, owner: str | None = None) -> tuple[list[WorkMode], str]:
 
 
 def _shown_builtins() -> list[WorkMode]:
-    """随程序发的那几个里这个人能用的：看不到 AI 规则的人（2026-11-01，`bll/auth/limits.can_view_rules`）没有「总结规则」。"""
-    from bll.auth import limits
+    """随程序发的那几个里这个人能用的：看不到 AI 规则的人（2026-11-01，`bll/auth/limits.can_view_rules`）没有「总结规则」；
+    岗位用不了「AI 规矩」的（2026-11-02，`bll/auth/features` 的 `kb.skills`）也没有——两道任一不过就不摆。"""
+    from bll.auth import features, limits
 
     try:
-        rules_ok = limits.can_view_rules()
+        rules_ok = limits.can_view_rules() and features.allowed("kb.skills")
     except Exception:  # noqa: BLE001 - 判不出来就当看得见
         rules_ok = True
     return [m for m in builtins() if rules_ok or m.key != RULE_LEARN]

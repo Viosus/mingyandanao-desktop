@@ -21,10 +21,12 @@ from pydantic import BaseModel
 
 from web.server.db import bad_request, not_found, open_conn
 from web.server.deps import WebUser, current_user
+from web.server.features import require_feature
 
 _LOG = logging.getLogger(__name__)
 
-router = APIRouter()
+# 表单页 = 「导出订单 / 合同」那一条路（`orders.export`，2026-11-02）：岗位用不了的人整个 router 403、照实说一句
+router = APIRouter(dependencies=[Depends(require_feature("orders.export"))])
 
 
 class FormBody(BaseModel):

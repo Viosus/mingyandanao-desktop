@@ -269,11 +269,22 @@ class TourController(QObject):
 
     # ------------------------------------------------------------ 跑
 
+    @staticmethod
+    def _page_usable(key: str) -> bool:
+        """这个岗位用不用得了这一页（2026-11-02，`bll/auth/features`）：用不了的页不冒它的引导——那一页根本不摆。
+        认门那一圈指着侧栏项的几步不用另判：侧栏上藏着的项 `_widget_rect` 本来就跳过。"""
+        try:
+            from bll.auth import features
+
+            return features.page_allowed(key)
+        except Exception:  # noqa: BLE001 - 判不出来就照旧冒
+            return True
+
     def _maybe_page_tour(self, key: str, *, delay: int) -> None:
         key = tour.page_key(key)
         if not key or self._kind is not None or self._disposed:
             return
-        if not tour.steps_for(key) or self._is_seen(key):
+        if not tour.steps_for(key) or self._is_seen(key) or not self._page_usable(key):
             return
         self._page_gen += 1
         gen = self._page_gen
@@ -285,7 +296,7 @@ class TourController(QObject):
     def _start_page_if_still(self, gen: int, key: str) -> None:
         if gen != self._page_gen or self._kind is not None or self._disposed:
             return
-        if not self._page_is_up(key) or self._is_seen(key):
+        if not self._page_is_up(key) or self._is_seen(key) or not self._page_usable(key):
             return
         steps = tour.steps_for(key)
         if steps:

@@ -678,7 +678,26 @@ def main() -> None:
     # 同上，只在真正启动这条路上发起；走网络，放守护线程，失败只记日志（旧令牌照用）
     import threading
 
-    threading.Thread(target=_refresh_login_token, daemon=True, name="refresh-login-token").start()
+    from PySide6.QtCore import QObject, Signal
+
+    class _TokenRefreshed(QObject):
+        """守护线程换完令牌之后通知界面线程（跨线程 emit 自动排队）。"""
+
+        done = Signal()
+
+    token_refreshed = _TokenRefreshed(window)
+    # 新令牌里岗位（`f`）、能力、限制都可能变了：壳层按新身份重新开门关门（2026-11-02，`MainWindow.refresh_identity`
+    # 逐页转调 `on_identity_changed`）。换没换成都刷一遍：刷的是本机凭证里现在这一份，没换成就是原样
+    token_refreshed.done.connect(window.refresh_identity)
+
+    def _refresh_then_tell() -> None:
+        _refresh_login_token()
+        try:
+            token_refreshed.done.emit()
+        except RuntimeError:
+            pass                                  # 主窗口已经关了
+
+    threading.Thread(target=_refresh_then_tell, daemon=True, name="refresh-login-token").start()
     # 底栏统计开机就刷一次（2026-09-15）：已并进上面 `_first_enter` 那一趟后台（2026-10-04 W04），
     # 不再另起 `QTimer.singleShot(300, refresh_footer_stats)`。不刷的话底栏会一直挂着「正在读取统计…」
     # ——那一趟连不上库时照样把原因写到底栏上。

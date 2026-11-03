@@ -19,7 +19,7 @@ import { askConfirm, askText } from '../dialogs'
 import { zh } from '../locale/zh-CN'
 import { resourcesState } from '../pages/resourcesState'
 import { go } from '../router'
-import { session } from '../session'
+import { can, session } from '../session'
 import type { MenuEntry } from '../types'
 import { filesIn, pickFiles } from '../uploads'
 import type { ChatItem, DropFile, SideContext, WorkMode } from './chatTypes'
@@ -143,6 +143,8 @@ function stagedRows(data: DataTransfer | null): { src: string; name: string }[] 
 }
 
 function carries(ev: DragEvent): boolean {
+  // 岗位用不了「放文件」（chat.files，2026-11-02）：拖进来、粘进来一概不收，那颗加号也不摆
+  if (!can('chat.files')) return false
   const types = Array.from(ev.dataTransfer?.types || [])
   return types.includes('Files') || types.includes(LIBRARY_MIME)
 }
@@ -178,6 +180,7 @@ async function onDrop(ev: DragEvent) {
 }
 
 async function onPaste(ev: ClipboardEvent) {
+  if (!can('chat.files')) return
   const { files } = filesIn(ev.clipboardData, { paste: true })
   if (!files.length) return
   ev.preventDefault()
@@ -505,11 +508,12 @@ const currentFolder = computed(() => resourcesState.openFolder ?? null)
                       :aria-label="zh.name.send" @keydown="onKey" @paste="onPaste" @focus="focused = true"
                       @blur="focused = false" />
             <div class="actions">
-              <IconButton icon="plus" :name="zh.name.file" data-tour="file" @click="pickFromDisk" />
-              <IconButton v-if="tools.length" icon="toolbox" :name="zh.name.tools" :class="{ on: toolsOpen }"
+              <!-- 岗位用不了的键不摆（2026-11-02，session.can）：放文件（chat.files）、常用工具栏（chat.tools）、模式切换（chat.modes） -->
+              <IconButton v-if="can('chat.files')" icon="plus" :name="zh.name.file" data-tour="file" @click="pickFromDisk" />
+              <IconButton v-if="tools.length && can('chat.tools')" icon="toolbox" :name="zh.name.tools" :class="{ on: toolsOpen }"
                           data-tour="tools" @click="toolsOpen = !toolsOpen" />
               <IconButton icon="panel-right" :name="zh.name.sidePanel" :class="{ on: chat.sideOpen }" @click="toggleSide" />
-              <button v-if="!chat.busy" type="button" class="mode-btn" data-tour="mode" @click="openModeMenu">{{ zh.name.modeSwitch }}</button>
+              <button v-if="!chat.busy && can('chat.modes')" type="button" class="mode-btn" data-tour="mode" @click="openModeMenu">{{ zh.name.modeSwitch }}</button>
               <span v-else class="spinner" />
               <span class="busy-hint" data-kind="data">{{ chat.busyHint }}</span>
               <span class="grow" />

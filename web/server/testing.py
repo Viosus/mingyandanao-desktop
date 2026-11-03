@@ -32,6 +32,18 @@ class FakeUser:
     company: str = COMPANY
     disabled: bool = False
     also: tuple = ()  # 默认那家以外还准进的几家（账号服务的多公司授权）
+    role: int | None = None  # 岗位 id（2026-11-02；`FakeGlassAuth.roles` 里的键）：None = 没岗位 = 不限
+    outsourcer: bool = False  # 外协人员（2026-11-02 外协管理）：`GET /api/auth/access/outsourcers` 列的就是这几个
+
+
+def default_roles() -> dict:
+    """账号服务种的缺省四个岗位（`server/roles.DEFAULT_ROLES`）：营运、销售、生产线全部，外协人员只有资源页。"""
+    return {
+        1: {"name": "营运", "features": ["*"], "builtin": True},
+        2: {"name": "销售", "features": ["*"], "builtin": True},
+        3: {"name": "外协人员", "features": ["orders.*"], "builtin": True},
+        4: {"name": "生产线", "features": ["*"], "builtin": True},
+    }
 
 
 @dataclass
@@ -45,14 +57,79 @@ class FakeGlassAuth:
     refuse: set = field(default_factory=set)     # 这几个账号保存时账号服务回 400（一个人没存成不拦其余的人）
     down: bool = False
     expires_in: timedelta = timedelta(days=30)
+    #: 岗位表（2026-11-02，照账号服务 `server/roles.py`）：id → {name, features, builtin}；`role_calls` 记每一次建 / 改 / 删的请求
+    roles: dict = field(default_factory=default_roles)
+    role_calls: list = field(default_factory=list)
 
     def token_for(self, username: str, company: str = "") -> str:
         from bll.auth.tokens import sign_gls1
 
         u = self.users[username]
         expires = (datetime.now() + self.expires_in).isoformat(timespec="seconds")
+        role = self.roles.get(u.role) if u.role is not None else None
         return sign_gls1(SECRET, username, u.membership, company or u.company, expires, caps=u.caps, limits=u.limits,
-                         people=None if u.people is None else list(u.people))
+                         people=None if u.people is None else list(u.people),
+                         # 有岗位才写 `r` / `f`（同账号服务：没岗位的人令牌逐字节不变）
+                         role=role["name"] if role else None, features=list(role["features"]) if role else None)
+
+    def _role_view(self, rid: int) -> dict:
+        r = self.roles[rid]
+        return {"id": rid, "name": r["name"], "features": list(r["features"]), "builtin": bool(r.get("builtin")),
+                "members": [u for u, v in self.users.items() if v.role == rid and v.company == COMPANY]}
+
+    def _member_role(self, u: "FakeUser") -> dict | None:
+        if u.role is None or u.role not in self.roles:
+            return None
+        return {"id": u.role, "name": self.roles[u.role]["name"]}
+
+    def _roles(self, request: httpx.Request, path: str) -> httpx.Response:
+        """照账号服务 `server/roles.py`（2026-11-02）：列 / 建 / 改 / 删岗位，只认 admin。"""
+        name = self.sessions.get(request.headers.get("x-token") or "")
+        if name is None:
+            return httpx.Response(401, json={"detail": "登录已失效"})
+        if self.users[name].membership != "admin":
+            return httpx.Response(403, json={"detail": "该功能仅运营管理账号可用"})
+        method = request.method.upper()
+        if path == "/api/auth/access/roles":
+            if method == "GET":
+                return httpx.Response(200, json={"roles": [self._role_view(rid) for rid in self.roles]})
+            body = json.loads(request.content or b"{}")
+            self.role_calls.append(("POST", body))
+            want = str(body.get("name") or "").strip()
+            if not want:
+                return httpx.Response(400, json={"detail": "岗位名是空的"})
+            if any(r["name"] == want for r in self.roles.values()):
+                return httpx.Response(400, json={"detail": f"已经有一个叫「{want}」的岗位"})
+            rid = max(self.roles or {0: 0}) + 1
+            self.roles[rid] = {"name": want, "features": list(body.get("features") or []), "builtin": False}
+            return httpx.Response(200, json={"role": self._role_view(rid)})
+        try:
+            rid = int(path.rsplit("/", 1)[1])
+        except ValueError:
+            return httpx.Response(404, json={"detail": "not found"})
+        if rid not in self.roles:
+            return httpx.Response(404, json={"detail": "这家公司里没有这个岗位"})
+        if method == "PUT":
+            body = json.loads(request.content or b"{}")
+            self.role_calls.append(("PUT", rid, body))
+            if "name" in body:
+                want = str(body.get("name") or "").strip()
+                if not want:
+                    return httpx.Response(400, json={"detail": "岗位名是空的"})
+                if any(r["name"] == want and k != rid for k, r in self.roles.items()):
+                    return httpx.Response(400, json={"detail": f"已经有一个叫「{want}」的岗位"})
+                self.roles[rid]["name"] = want
+            if "features" in body:
+                self.roles[rid]["features"] = list(body.get("features") or [])
+            return httpx.Response(200, json={"role": self._role_view(rid)})
+        if method == "DELETE":
+            self.role_calls.append(("DELETE", rid))
+            on_it = [u for u, v in self.users.items() if v.role == rid]
+            if on_it:
+                return httpx.Response(400, json={"detail": f"「{self.roles[rid]['name']}」上还有 {len(on_it)} 个人，没有删"})
+            del self.roles[rid]
+            return httpx.Response(200, json={"ok": True})
+        return httpx.Response(405, json={"detail": "不支持"})
 
     def _profile(self, username: str, company: str = "") -> dict:
         u = self.users[username]
@@ -89,6 +166,18 @@ class FakeGlassAuth:
         if path == "/api/auth/logout":
             self.sessions.pop(request.headers.get("x-token") or "", None)
             return httpx.Response(200, json={"ok": True})
+        if path.startswith("/api/auth/access/roles"):
+            return self._roles(request, path)
+        if path == "/api/auth/access/outsourcers":
+            # 外协管理（2026-11-02）：照账号服务 `server/outsource.py`——admin 或有「外发给外协」的人列本公司的外协人员
+            name = self.sessions.get(request.headers.get("x-token") or "")
+            if name is None:
+                return httpx.Response(401, json={"detail": "登录已失效"})
+            me = self.users[name]
+            if me.membership != "admin" and "files.share_out" not in (me.caps or ()):
+                return httpx.Response(403, json={"detail": "没有「外发给外协」权限"})
+            return httpx.Response(200, json={"outsourcers": [
+                {"username": u, "name": v.name} for u, v in self.users.items() if v.company == COMPANY and v.outsourcer]})
         if path in ("/api/auth/access/members", "/api/auth/access"):
             # 照账号服务 server/access.py（2026-11-01 权限管理）：只认 admin；给了哪一格才改哪一格；scope null = 全部
             name = self.sessions.get(request.headers.get("x-token") or "")
@@ -97,10 +186,14 @@ class FakeGlassAuth:
             if self.users[name].membership != "admin":
                 return httpx.Response(403, json={"detail": "该功能仅运营管理账号可用"})
             if path.endswith("/members"):
+                # 岗位（2026-11-02）：每个人多 `role`（{id, name} | null）与 `features`（岗位那一串；没岗位 null），顶层多 `roles`
                 return httpx.Response(200, json={"members": [
                     {"username": u, "name": v.name, "membership_label": v.membership, "caps": list(v.caps or ()),
-                     "limits": list(v.limits), "scope": self.scope_of(u), "fixed": v.membership == "admin"}
-                    for u, v in self.users.items() if v.company == COMPANY]})
+                     "limits": list(v.limits), "scope": self.scope_of(u), "fixed": v.membership == "admin",
+                     "role": self._member_role(v),
+                     "features": list(self.roles[v.role]["features"]) if self._member_role(v) else None}
+                    for u, v in self.users.items() if v.company == COMPANY],
+                    "roles": [self._role_view(rid) for rid in self.roles]})
             body = json.loads(request.content or b"{}")
             self.assigns.append(body)
             target = self.users.get(body.get("username"))
@@ -110,6 +203,8 @@ class FakeGlassAuth:
                 return httpx.Response(400, json={"detail": "管理员本来就有全部权限、看全部文件夹，不用设"})
             if body.get("username") in self.refuse:
                 return httpx.Response(400, json={"detail": "不认得的人：n:谁"})
+            if "role" in body and body.get("role") is not None and int(body["role"]) not in self.roles:
+                return httpx.Response(400, json={"detail": "这家公司里没有这个岗位"})
             if "caps" in body:
                 target.caps = tuple(body.get("caps") or ())
             if "limits" in body:
@@ -118,6 +213,8 @@ class FakeGlassAuth:
                 scope = body.get("scope")
                 me = f"u:{body['username']}" + (f"={target.name}" if target.name else "")
                 target.people = None if scope is None else (me,) + tuple(k for k in scope if k != f"u:{body['username']}")
+            if "role" in body:
+                target.role = None if body.get("role") is None else int(body["role"])
             return httpx.Response(200, json={"ok": True})
         return httpx.Response(404, json={"detail": "not found"})
 

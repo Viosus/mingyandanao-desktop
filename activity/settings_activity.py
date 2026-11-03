@@ -102,6 +102,10 @@ _PRICE_SECTIONS = (("prices", "价目表"),)
 #: 不并进 `_SECTIONS`：那一份说的是「设置只放能调的东西」，关于那一组只是住在这里。
 _INFO_SECTIONS = (("about", "关于"),)
 
+#: 按岗位能收走的那几组（2026-11-02，`bll/auth/features` 的 `settings.<key>`）：外观、账号、关于谁都收不走
+#: （收走了人连登录都找不到地方）。用不了的那一组左边那一项与右边那一页一起不摆（`_apply_features`）
+_FEATURE_SECTIONS = ("model", "cad", "advanced", "prices")
+
 _FONT_SCALES = (("小", 0.9), ("标准", 1.0), ("大", 1.15), ("特大", 1.3))
 
 #: 外观下拉换了之后等多久才真应用（W12）：连着按方向键 / 连点几下只应用最后那一下。
@@ -260,10 +264,35 @@ class SettingsActivity(PageActivity):
 
         wire_button_cursors(self)
         self.show_section("appearance")
+        self._apply_features()
+
+    # ---- 按岗位开门关门（2026-11-02） ----
+
+    @staticmethod
+    def _section_allowed(key: str) -> bool:
+        """这一组这个岗位用不用得了：`_FEATURE_SECTIONS` 里的按 `settings.<key>` 问，别的恒能用。"""
+        if key not in _FEATURE_SECTIONS:
+            return True
+        from bll.auth import features
+
+        return features.allowed(f"settings.{key}")
+
+    def _apply_features(self) -> None:
+        """用不了的那几组左边那一项不摆；眼前正停在用不了的那一组上就换到「外观」。建页跑一次、换账号再跑。"""
+        for key in _FEATURE_SECTIONS:
+            btn = self._nav_buttons.get(key)
+            if btn is not None:
+                btn.setVisible(self._section_allowed(key))
+        if not self._section_allowed(self.current_section()):
+            self.show_section("appearance")
+
+    def on_identity_changed(self) -> None:
+        """换了账号 / 刷了令牌（壳层 `refresh_identity` 逐页转调）：岗位可能变了，那几组重新开门关门。"""
+        self._apply_features()
 
     def show_section(self, key: str) -> None:
         page = self._pages_by_key.get(key)
-        if page is None:
+        if page is None or not self._section_allowed(key):
             return
         self._stack.setCurrentWidget(page)
         for k, btn in self._nav_buttons.items():
@@ -313,6 +342,11 @@ class SettingsActivity(PageActivity):
         if focus not in self._pages_by_key:
             names = "、".join(label for _k, label in groups)
             return f"设置页没有「{focus}」这一组，只有：{names}。"
+        if not self._section_allowed(focus):
+            # 岗位用不了这一组（2026-11-02）：那一组根本不摆，照实说一句、不切过去
+            from bll.auth import features
+
+            return features.hidden_said(f"settings.{focus}") + "。"
         if focus == "prices" and str(params.get("tab") or "") in ("items", "rules"):
             self._prices.show_tab(str(params["tab"]))     # 报价页 / AI 点名「价目表」「加价规则」（2026-10-22）
         self.show_section(focus)

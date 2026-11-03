@@ -34,7 +34,7 @@ import { copyText } from '../composables/copy'
 import { followJob, type JobHandle } from '../jobs'
 import { zh } from '../locale/zh-CN'
 import { go, goBack, router, trail } from '../router'
-import { session } from '../session'
+import { can, session } from '../session'
 import type { MenuEntry } from '../types'
 
 interface StateMsg {
@@ -251,12 +251,14 @@ function cardMenu(ev: MouseEvent, card: MeetingCard) {
   const mid = card.id
   menu.value = {
     open: true, x: ev.clientX, y: ev.clientY,
+    // 岗位用不了「删除记录」（meetings.delete，2026-11-02）的人：那一项不摆
     items: [
       { key: 'view', label: names.value.menu_view || '' },
       { key: 'link', label: names.value.menu_link || '' },
       { key: 'copy', label: names.value.menu_copy || '', disabled: card.status !== 'analyzed' },
-      { key: 'd1', label: '', divider: true },
-      { key: 'delete', label: names.value.menu_delete || '', danger: true },
+      ...(can('meetings.delete')
+        ? [{ key: 'd1', label: '', divider: true }, { key: 'delete', label: names.value.menu_delete || '', danger: true }]
+        : []),
     ],
     on: (key) => {
       if (key === 'view') showMeeting(mid)
@@ -920,7 +922,8 @@ onBeforeUnmount(() => {
         <a-input v-model:value="search" class="search" allow-clear :placeholder="zh.ph.search" :aria-label="zh.name.search"
                  @input="onSearch" @press-enter="searchNow = search" />
         <IconButton icon="refresh" :name="zh.name.refresh" @click="scope === 'team' ? loadTeam() : load()" />
-        <IconButton v-if="scope === 'mine'" icon="upload" :name="names.upload || ''" data-tour="upload" @click="chooseFile" />
+        <IconButton v-if="scope === 'mine' && can('meetings.upload')" icon="upload" :name="names.upload || ''" data-tour="upload"
+                    @click="chooseFile" />
       </header>
       <template v-if="scope === 'mine'">
         <ChoiceChips v-model:value="status" :options="meta?.filters ?? []" :clearable="false" />
@@ -1035,10 +1038,10 @@ onBeforeUnmount(() => {
                       @click="copyMinutes(detail.id)" />
           <a-button v-if="detail.actions.finish.show" :disabled="!detail.actions.finish.enabled" @click="finish">
             {{ names.finish }}</a-button>
-          <a-button v-if="detail.actions.rerun.show" :disabled="!detail.actions.rerun.enabled" @click="rerun">
+          <a-button v-if="detail.actions.rerun.show && can('meetings.rerun')" :disabled="!detail.actions.rerun.enabled" @click="rerun">
             {{ names.rerun }}</a-button>
           <span class="gap" />
-          <a-button danger :disabled="!detail.actions.delete.enabled" @click="askDelete(detail.id)">
+          <a-button v-if="can('meetings.delete')" danger :disabled="!detail.actions.delete.enabled" @click="askDelete(detail.id)">
             {{ names.delete }}</a-button>
         </div>
         <audio v-if="audioSrc" class="player" :src="audioSrc" controls autoplay @error="onAudioError" />
@@ -1088,7 +1091,7 @@ onBeforeUnmount(() => {
         </template>
       </div>
       <div class="info-keys">
-        <a-button danger @click="infoOpen = false; detail && askDelete(detail.id)">{{ names.delete }}</a-button>
+        <a-button v-if="can('meetings.delete')" danger @click="infoOpen = false; detail && askDelete(detail.id)">{{ names.delete }}</a-button>
         <span class="gap" />
         <a-button @click="infoOpen = false">{{ zh.name.close }}</a-button>
       </div>

@@ -91,11 +91,12 @@ def test_people_rows_switches_and_scope_text():
         got = admin.get("/api/access").json()
     assert got["member_columns"] == list(access_admin.member_columns())
     assert got["switch_keys"] == [k for k, _zh in access_admin.switch_columns()]
-    assert [s["label"] for s in got["segments"]] == ["人员", "文件夹"]
+    assert [s["label"] for s in got["segments"]] == ["人员", "岗位", "文件夹"]
     boss = _member(got, "czadm")
     assert boss["fixed"] and boss["scope_text"] == "全部"
-    assert boss["switches"] == {"kb": True, "rules": True, "confirmed": False, "kb.edit": True, "rules.edit": True,
-                                "kb.review": True}
+    # 管理员：三个「看 / 只看」开关里只有「只看收集完全」不勾，维护权限（`caps.CAPS`，几项由 bll 说了算）恒全有
+    assert boss["switches"] == {k: (k != "confirmed") for k in got["switch_keys"]}
+    assert {"kb", "rules", "confirmed", "kb.edit", "rules.edit", "kb.review"} <= set(got["switch_keys"])
     zs = _member(got, "czzs")
     assert zs["scope"] is None and zs["scope_text"] == "全部" and zs["switches"]["kb.edit"] is True
     ls = _member(got, "czls")
@@ -208,3 +209,107 @@ def test_ask_ai_on_the_two_tables_uses_the_desktop_labels():
         got = admin.post("/api/chat/ask-text", json={"kind": "folders", "ids": [mine]},
                          headers={"X-CSRF-Token": csrf}).json()
         assert got["text"] == "关于订单号JX1，帮我看看有没有问题？"
+
+
+# ---------------------------------------------------------------- 岗位（2026-11-02，`bll/auth/features` + `access_admin` 岗位那一段）
+
+def test_roles_are_listed_created_changed_assigned_and_deleted():
+    from bll.auth import access_admin, features
+
+    app, fake = _app()
+    admin, csrf = _client(app, "czadm", "pw9")
+    h = {"X-CSRF-Token": csrf}
+    with admin:
+        got = admin.get("/api/access").json()
+        assert got["role_columns"] == list(access_admin.ROLE_COLUMNS) == ["岗位", "能用的功能", "人数"]
+        assert [r["name"] for r in got["roles"]] == ["营运", "销售", "外协人员", "生产线"], "账号服务种的缺省四个"
+        outsourcer = next(r for r in got["roles"] if r["name"] == "外协人员")
+        assert outsourcer["text"] == "资源" and not outsourcer["all"] and "orders.export" in outsourcer["granted"]
+        assert next(r for r in got["roles"] if r["name"] == "营运")["text"] == access_admin.ROLE_ALL
+        assert [c["label"] for c in got["role_choices"]] == [access_admin.ROLE_NONE, "营运", "销售", "外协人员", "生产线"]
+        assert [p["key"] for p in got["catalog"]] == [p.key for p in features.PAGES]
+        assert got["always"] == sorted(features.ALWAYS) and got["role_note"] == "共 4 个岗位。"
+        assert got["member_columns"][3] == "岗位"
+        assert _member(got, "czadm")["role_text"] == access_admin.SCOPE_ALL and _member(got, "czls")["role_text"] == access_admin.ROLE_NONE
+        assert _member(got, "czls")["role"] is None
+        assert got["texts"]["role_new"] == access_admin.ROLE_NEW and got["texts"]["role_delete"] == access_admin.ROLE_DELETE
+
+        # 新建：勾了资源整页 + 首页的「订单文件夹」→ 存成 home / home.folders / orders.*（照目录先后收，`features.compact`）
+        keys = ["orders", *features.PAGE_BY_KEY["orders"].sub_keys, "home", "home.folders"]
+        made = admin.post("/api/access/roles", json={"name": "制图", "keys": keys}, headers=h).json()
+        assert made["role_note"] == "已新建岗位「制图」。"
+        new = next(r for r in made["roles"] if r["name"] == "制图")
+        assert new["features"] == ["home", "home.folders", "orders.*"] and not new["builtin"]
+        assert new["text"] == "首页（1 项）、资源" and new["count"] == 0
+        sent = fake.role_calls[-1]
+        assert sent[0] == "POST" and sent[1]["name"] == "制图" and sent[1]["features"] == ["home", "home.folders", "orders.*"]
+        # 名字空着不建（那一句是 bll 的）
+        assert admin.post("/api/access/roles", json={"name": "  ", "keys": keys}, headers=h).json()["role_note"] == access_admin.ROLE_NAME_EMPTY
+        # 账号服务拒绝（重名）照它那一句说
+        assert admin.post("/api/access/roles", json={"name": "营运", "keys": keys}, headers=h).json()["role_note"] == "已经有一个叫「营运」的岗位"
+
+        # 改：只发改了的那几格（只改名就只发名）；一格没改说「没有改动」
+        changed = admin.put(f"/api/access/roles/{new['id']}", json={"name": "制图员", "keys": keys}, headers=h).json()
+        assert changed["role_note"] == "已保存岗位「制图员」。"
+        sent = fake.role_calls[-1]
+        assert sent[:2] == ("PUT", new["id"]) and sent[2]["name"] == "制图员" and "features" not in sent[2]
+        again = admin.put(f"/api/access/roles/{new['id']}", json={"name": "制图员", "keys": keys}, headers=h).json()
+        assert again["role_note"] == access_admin.NO_CHANGE
+        fewer = admin.put(f"/api/access/roles/{new['id']}", json={"name": "制图员", "keys": ["orders", "orders.import"]}, headers=h).json()
+        sent = fake.role_calls[-1]
+        assert sent[:2] == ("PUT", new["id"]) and sent[2]["features"] == ["orders", "orders.import"] and "name" not in sent[2]
+        assert next(r for r in fewer["roles"] if r["id"] == new["id"])["text"] == "资源（1 项）"
+        assert admin.put("/api/access/roles/999", json={"name": "x", "keys": []}, headers=h).json()["role_note"] == access_admin.ROLE_NONE_SELECTED
+
+        # 给李四这个岗位：人员那一段「保存」只发改过的那一格（`role`）
+        state = fewer
+        before = [{"username": m["username"], "switches": m["switches"], "scope": m["scope"], "role": m["role"]} for m in state["members"]]
+        after = [dict(b) for b in before]
+        next(a for a in after if a["username"] == "czls")["role"] = new["id"]
+        saved = admin.post("/api/access/save", json={"before": before, "after": after}, headers=h).json()
+        assert saved["people_note"] == "已保存 1 人的权限。"
+        assert fake.users["czls"].role == new["id"] and fake.assigns[-1] == {"username": "czls", "role": new["id"]}
+        assert _member(saved, "czls")["role"] == new["id"] and _member(saved, "czls")["role_text"] == "制图员"
+        assert next(r for r in saved["roles"] if r["id"] == new["id"])["count"] == 1
+        assert "czadm" not in {a["username"] for a in fake.assigns}, "管理员那几行不发"
+
+        # 上面还有人：删不了，账号服务那一句照说；清掉李四的岗位再删就成了
+        refused = admin.delete(f"/api/access/roles/{new['id']}", headers=h).json()
+        assert refused["role_note"] == "「制图员」上还有 1 个人，没有删" and any(r["id"] == new["id"] for r in refused["roles"])
+        before2 = [{"username": m["username"], "switches": m["switches"], "scope": m["scope"], "role": m["role"]} for m in refused["members"]]
+        after2 = [dict(b, role=None if b["username"] == "czls" else b["role"]) for b in before2]
+        cleared = admin.post("/api/access/save", json={"before": before2, "after": after2}, headers=h).json()
+        assert fake.users["czls"].role is None and _member(cleared, "czls")["role_text"] == access_admin.ROLE_NONE
+        gone = admin.delete(f"/api/access/roles/{new['id']}", headers=h).json()
+        assert gone["role_note"] == "已删除岗位「制图员」。" and not any(r["id"] == new["id"] for r in gone["roles"])
+        assert admin.delete("/api/access/roles/999", headers=h).json()["role_note"] == access_admin.ROLE_NONE_SELECTED
+
+
+def test_roles_need_the_factory_admin_and_the_session_check():
+    app, _fake = _app()
+    plain, csrf = _client(app)
+    with plain:
+        r = plain.post("/api/access/roles", json={"name": "x", "keys": []}, headers={"X-CSRF-Token": csrf})
+        assert r.status_code == 403 and r.json()["detail"] == "这个账号不是本厂管理员。"
+        assert plain.delete("/api/access/roles/1", headers={"X-CSRF-Token": csrf}).status_code == 403
+        assert plain.put("/api/access/roles/1", json={"name": "x", "keys": []}).status_code == 403, "没带会话校验"
+
+
+def test_a_person_given_a_role_gets_it_in_the_token_after_refresh():
+    """改了岗位的人下次换令牌才生效（同能力 / 限制）：「刷新配置」之后 /api/shell 就按岗位摆。"""
+    app, fake = _app()
+    admin, csrf = _client(app, "czadm", "pw9")
+    ls, ls_csrf = _client(app, "czls", "pw2")
+    with admin, ls:
+        assert ls.get("/api/shell").json()["role"] == ""
+        got = admin.get("/api/access").json()
+        outsourcer = next(r for r in got["roles"] if r["name"] == "外协人员")
+        before = [{"username": m["username"], "switches": m["switches"], "scope": m["scope"], "role": m["role"]} for m in got["members"]]
+        after = [dict(b, role=outsourcer["id"] if b["username"] == "czls" else b["role"]) for b in before]
+        admin.post("/api/access/save", json={"before": before, "after": after}, headers={"X-CSRF-Token": csrf})
+        assert ls.get("/api/shell").json()["role"] == "", "换令牌之前照旧"
+        assert ls.post("/api/account/refresh", headers={"X-CSRF-Token": ls_csrf}).status_code == 200
+        shell = ls.get("/api/shell").json()
+        assert shell["role"] == "外协人员" and shell["first_page"] == "orders"
+        assert [i["key"] for s in shell["nav"] for i in s["items"]] == ["orders"]
+        assert ls.get("/api/format/meta").status_code == 403

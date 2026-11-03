@@ -1,4 +1,4 @@
-"""侧栏「权限管理」页（2026-11-01）：本厂管理员一页管每个人的全部权限，外加每个订单文件夹和谁相关。
+"""侧栏「权限管理」页（2026-11-01）：本厂管理员一页管每个人的全部权限，外加岗位与每个订单文件夹和谁相关。
 
 由来
 ----
@@ -6,21 +6,31 @@
 相关的云文件夹。管理系统需要在侧边栏上作为单独一个功能出现。」又「能否看到公司知识库和 ai 规则也是需要做权限管理的。
 这个权限管理需要手机版和电脑版共用。」拍板：文件夹和谁相关 = 自动认（更改记录里谁建的、谁往里放过文件）+ 管理员补；
 认不出和谁相关的，有范围的人看不见；全部权限一页管；知识库与规则「只管看」。
+2026-11-02：「管理员需要能管理人员名单，在名单中可以管理每一个用户的岗位和权限，管理人员可以创建和删除岗位，然后单独管理
+每一个岗位用到的的权限……每一个功能下面的子功能的使用也要能管理。」——多了「岗位」一段，人员那一段多了「岗位」一列。
 
-两段（页头一排分段，`SegmentedTabs`）
-------------------------------------
-- **人员**：本公司每个人一行——账号、姓名、等级、能看到的文件夹（全部 / 只看自己的 / 自己 + 某某…）、看公司知识库、
-  看 AI 规则、只看收集完全、维护知识库、维护 AI 规则、审核确认。勾选框直接勾；「能看到的文件夹」那一格双击或点
-  「改能看到的文件夹…」开挑人的小窗（`ui/widgets/people_picker_dialog.py`）。「保存」只发改过的那几个人
-  （`bll/auth/access_admin.changes` / `save_many`，一个人没存成不拦其余的人、逐个说）。管理员那几行恒全有、恒全部，不给改。
+三段（页头一排分段，`SegmentedTabs`，先后同 `access_admin.SEGMENTS`）
+----------------------------------------------------------------------
+- **人员**：本公司每个人一行——账号、姓名、等级、岗位、能看到的文件夹（全部 / 只看自己的 / 自己 + 某某…）、看公司知识库、
+  看 AI 规则、只看收集完全、维护知识库、维护 AI 规则、审核确认。勾选框直接勾；「岗位」那一格是下拉（第一条「没有岗位」）；
+  「能看到的文件夹」那一格双击或点「改能看到的文件夹…」开挑人的小窗（`ui/widgets/people_picker_dialog.py`）。
+  「保存」只发改过的那几个人（`bll/auth/access_admin.changes` / `save_many`，一个人没存成不拦其余的人、逐个说）。
+  管理员那几行恒全有、恒全部，不给改。岗位名单读不出来时那一格只摆名字、不给改，原因写在页头下面那一行（`_state`）。
   数据在明之言的账号服务里（`D:\\GlassApp\\server\\access.py`），随登录令牌下发——**被改的人重启程序或点「刷新配置」才生效**，
   电脑版、网页版、手机版同一份。
+- **岗位**：左边一张表（岗位 / 能用的功能 / 人数），右边编辑区——岗位名 +「外协人员」勾选框（`Role.outsourcer`）+ 功能树
+  （`bll/auth/features.PAGES`，一页一个可勾的
+  父项、下面子功能各一个可勾的子项）+「保存这个岗位」。勾父项 = 整页，去掉父项 = 子项跟着去掉；只勾了几样的父项画成半勾
+  （点它 = 整页勾上，再点 = 整页去掉）；勾一个子项时它那一页没勾就跟着勾上（子功能没有它那一页存了也用不上）。
+  「设置」那一页的父项恒勾着、改不了（`features.ALWAYS`），子项照常勾。表上面「新建岗位」「删除岗位」（删之前问一句，
+  `ConfirmDialog`；上面还有人的不发请求、照 `ROLE_HAS_MEMBERS` 说）。新建走 `create_role`，改已有的走 `update_role`
+  （只发 `role_changed` 比出来的那几格），存成了重读岗位名单，人员那一段的下拉跟着换。
 - **文件夹**：每个订单文件夹和谁相关——「相关的人」是更改记录里认出来的（`bll/store/folder_people.py`），「指定的人」是
   管理员补的（存在公司库 `form_drafts`，零 DDL）。筛「认不出和谁相关的」，多选几个、「指定相关的人…」一次改完。
 
 只给用公司账号登录的管理员：侧栏上那一项只对他们摆（`MainWindow._sync_admin_items`）；别人进来（AI、旧调用）照实说一句。
 建页不联网、不连库：进门那一刻才在后台取（账号服务走 `BrainTask`，公司库走 `upload_tasks.run_task`），测试缝同设置页
-（`upload_tasks.SYNC`）。字只有名字、数据与结果（铁律 12）；纯文字（铁律 5）。
+（`upload_tasks.SYNC`）。字只有名字、数据与结果（铁律 12），都取自 `bll/auth/access_admin`（网页版同一份）；纯文字（铁律 5）。
 """
 
 from __future__ import annotations
@@ -29,29 +39,37 @@ import logging
 import sys
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
 from activity._base import PageActivity
+from bll.auth import access_admin
 from bll.auth.access_admin import FOLDER_FILTERS, NOT_ADMIN, SEGMENTS  # noqa: F401 - 字与段名只在 bll 一份（网页版同用）
 from bll.widgets.theme import T
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
-from ui.widgets.line_icons import IconButton
+from ui.widgets.line_icons import IconButton, token_color
 from ui.widgets.segmented_tabs import SegmentedTabs
 
 _log = logging.getLogger(__name__)
 
-SCOPE_COL = 3                 # 「能看到的文件夹」那一列
-TOGGLE_COL0 = 4               # 三个「看 / 只看」开关从这一列起，后面接三项维护权限
+ROLE_COL = 3                  # 「岗位」那一列（下拉）
+SCOPE_COL = 4                 # 「能看到的文件夹」那一列
+TOGGLE_COL0 = 5               # 三个「看 / 只看」开关从这一列起，后面接三项维护权限
+_KEY_ROLE = Qt.ItemDataRole.UserRole      # 功能树每一格上记着的功能键
 _QUIT_SAID = "{label}，还没做完。"
 
 
@@ -62,11 +80,19 @@ def is_admin() -> bool:
     return _is_admin()
 
 
+class _RoleCombo(QComboBox):
+    """人员表「岗位」那一格的下拉：滚轮一律不收（同收件箱页签那一格）。
+    QComboBox 自己的 wheelEvent 不看焦点就换格，人滚动这张表时指针扫过下拉，就等于替他改了岗位。"""
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        event.ignore()
+
+
 class AccessActivity(PageActivity):
     page_key = "access"
     page_title = "权限管理"
 
-    #: 测试里置 False：挑人的小窗只建不 exec（`_last_dialog` 留着给用例填）
+    #: 测试里置 False：挑人的小窗、删岗位的确认框只建不 exec（`_last_dialog` 留着给用例填）
     _exec_dialogs = True
 
     def _build(self) -> None:
@@ -78,8 +104,13 @@ class AccessActivity(PageActivity):
         self._seen: list[str] = []        # 公司库里出现过的人
         self._people: list = []           # 能选的人（access_admin.Person）
         self._folders: list[dict] = []    # 文件夹那一段的每一行
+        self._roles: list = []            # 岗位名单（access_admin.Role）
+        self._roles_ok = False            # 岗位名单读回来了没有（没有：人员那一段「岗位」那一格只摆名字）
+        self._role_editing = None         # 右边编辑区正在改的那个岗位（access_admin.Role）
+        self._role_new = False            # 编辑区里是一个还没存的新岗位
         self._last_dialog = None
         self._filling = False
+        self._tree_filling = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(T.px(24), T.px(20), T.px(24), T.px(20))
@@ -101,13 +132,15 @@ class AccessActivity(PageActivity):
         layout.addLayout(head)
 
         self._state = QLabel("")
-        self._state.setObjectName("accessState")             # 这个账号不是管理员 / 读不出来：一句事实
+        self._state.setObjectName("accessState")             # 这个账号不是管理员 / 岗位名单读不出来：一句事实
         self._state.setProperty("class", "infoText")
         self._state.setWordWrap(True)
         layout.addWidget(self._state)
 
+        # 栈里的先后 = `SEGMENTS` 的先后（`_on_segment` 按段名在名单里的下标切栈）
         self._stack = QStackedWidget()
         self._stack.addWidget(self._build_people(access_admin))
+        self._stack.addWidget(self._build_roles(access_admin))
         self._stack.addWidget(self._build_folders(access_admin))
         layout.addWidget(self._stack, 1)
         wire_button_cursors(self)
@@ -165,6 +198,116 @@ class AccessActivity(PageActivity):
             return None
         m = self._members[i]
         return {"username": m.username, "name": m.name, "membership": m.membership_label}
+
+    # ---------------------------------------------------------------- 岗位
+
+    def _build_roles(self, access_admin) -> QWidget:
+        from bll.auth import features
+
+        panel = QWidget()
+        col = QVBoxLayout(panel)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(T.px(8))
+        bar = QHBoxLayout()
+        self._role_new_btn = QPushButton(access_admin.ROLE_NEW)
+        set_btn_role(self._role_new_btn, "ghost")
+        self._role_new_btn.clicked.connect(self.new_role)
+        self._role_delete_btn = QPushButton(access_admin.ROLE_DELETE)
+        set_btn_role(self._role_delete_btn, "fail")
+        self._role_delete_btn.clicked.connect(self.delete_role)
+        bar.addWidget(self._role_new_btn)
+        bar.addWidget(self._role_delete_btn)
+        bar.addStretch(1)
+        col.addLayout(bar)
+
+        body = QHBoxLayout()
+        body.setSpacing(T.px(12))
+        headers = access_admin.ROLE_COLUMNS
+        self._role_table = QTableWidget(0, len(headers))
+        self._role_table.setObjectName("accessRoleTable")
+        # 右键菜单（每一张表都要有，`tests/test_table_menu.py` 盯着）：只有「问 AI」这一类，删岗位走上面那颗键
+        from ui.widgets.table_menu import install_row_menu
+
+        self._role_menu = install_row_menu(
+            self._role_table, kind="account", label="岗位",
+            row_getter=lambda i: ({"name": self._roles[i].name, "id": self._roles[i].id}
+                                  if 0 <= i < len(self._roles) else None),
+            on_result=lambda t: self._roles_hint.setText(t))
+        self._role_menu.ask_ai.connect(self.ask_ai)
+        self._role_table.setHorizontalHeaderLabels(list(headers))
+        self._role_table.verticalHeader().setVisible(False)
+        self._role_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._role_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self._role_table.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
+        self._role_table.horizontalHeader().setStretchLastSection(True)
+        self._role_table.itemSelectionChanged.connect(self._on_role_row)
+        mark_table(self._role_table)
+        body.addWidget(self._role_table, 3)
+
+        editor = QVBoxLayout()
+        editor.setSpacing(T.px(8))
+        name_row = QHBoxLayout()
+        name_row.setSpacing(T.px(8))
+        name_row.addWidget(QLabel(access_admin.ROLE_NAME_LABEL))
+        self._role_name = QLineEdit()
+        self._role_name.setObjectName("accessRoleName")
+        self._role_name.setAccessibleName(access_admin.ROLE_NAME_LABEL)
+        self._role_name.setMaxLength(access_admin.ROLE_NAME_MAX)
+        self._role_name.textChanged.connect(self._on_role_name)
+        name_row.addWidget(self._role_name, 1)
+        editor.addLayout(name_row)
+        self._role_outsourcer = QCheckBox(access_admin.ROLE_OUTSOURCER)    # 这个岗位是外协人员
+        self._role_outsourcer.setObjectName("accessRoleOutsourcer")
+        self._role_outsourcer.toggled.connect(lambda _on: self._sync_buttons())
+        editor.addWidget(self._role_outsourcer)
+        self._role_title = QLabel("")
+        self._role_title.setObjectName("accessRoleFeaturesTitle")   # 「X」能用的功能：带着岗位名（数据）
+        self._role_title.setProperty("class", "infoText")
+        editor.addWidget(self._role_title)
+        self._role_tree = QTreeWidget()
+        self._role_tree.setObjectName("accessRoleTree")
+        self._role_tree.setColumnCount(1)
+        self._role_tree.setHeaderLabels([headers[1]])
+        self._role_tree.setUniformRowHeights(True)
+        self._role_tree.itemChanged.connect(self._on_tree_item)
+        faint = QBrush(QColor(token_color("text.faint")))
+        for page in features.PAGES:
+            top = QTreeWidgetItem([page.label])
+            top.setData(0, _KEY_ROLE, page.key)
+            flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+            if page.key in features.ALWAYS:
+                top.setForeground(0, faint)             # 恒勾着、改不了
+            else:
+                flags |= Qt.ItemFlag.ItemIsUserCheckable
+            top.setFlags(flags)
+            top.setCheckState(0, Qt.CheckState.Checked if page.key in features.ALWAYS else Qt.CheckState.Unchecked)
+            for key, zh in page.subs:
+                child = QTreeWidgetItem([zh])
+                child.setData(0, _KEY_ROLE, key)
+                child.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+                               | Qt.ItemFlag.ItemIsUserCheckable)
+                child.setCheckState(0, Qt.CheckState.Unchecked)
+                top.addChild(child)
+            self._role_tree.addTopLevelItem(top)
+        self._role_tree.expandAll()
+        editor.addWidget(self._role_tree, 1)
+        save_row = QHBoxLayout()
+        save_row.addStretch(1)
+        self._role_save_btn = QPushButton(access_admin.ROLE_SAVE)
+        set_btn_role(self._role_save_btn, "primary")
+        self._role_save_btn.clicked.connect(self.save_role)
+        save_row.addWidget(self._role_save_btn)
+        editor.addLayout(save_row)
+        body.addLayout(editor, 2)
+        col.addLayout(body, 1)
+
+        self._roles_hint = QLabel("")
+        self._roles_hint.setObjectName("accessRolesHint")     # 读回来几个岗位 / 存了 / 删了 / 没成的原因
+        self._roles_hint.setProperty("class", "infoText")
+        self._roles_hint.setWordWrap(True)
+        col.addWidget(self._roles_hint)
+        self._load_role_editor(None)
+        return panel
 
     # ---------------------------------------------------------------- 文件夹
 
@@ -228,7 +371,11 @@ class AccessActivity(PageActivity):
     def on_identity_changed(self) -> None:
         """换了账号：上一个人那份名单不许留在页上。"""
         self._members, self._loaded, self._people, self._folders = [], [], [], []
+        self._roles, self._roles_ok = [], False
+        self._role_editing, self._role_new = None, False
         self._fill_people()
+        self._fill_roles()
+        self._load_role_editor(None)
         self._fill_folders()
         self._state.setText("" if is_admin() else NOT_ADMIN)
 
@@ -238,6 +385,7 @@ class AccessActivity(PageActivity):
             return
         self._state.setText("")
         self._load_members()
+        self._load_roles()
         self._load_folders()
 
     def _on_segment(self, key: str) -> None:
@@ -363,9 +511,13 @@ class AccessActivity(PageActivity):
         try:
             t.setRowCount(len(self._members))
             for i, m in enumerate(self._members):
-                for c, value in enumerate((m.username, m.name, m.membership_label,
+                for c, value in enumerate((m.username, m.name, m.membership_label, access_admin.role_text(m),
                                            access_admin.scope_text(m, self._people, self._members))):
                     t.setItem(i, c, QTableWidgetItem(value))
+                # 「岗位」那一格：岗位名单在手上、不是管理员那几行才摆下拉；不然只摆名字、改不了
+                t.removeCellWidget(i, ROLE_COL)
+                if self._roles_ok and not m.fixed:
+                    t.setCellWidget(i, ROLE_COL, self._role_combo(i, m))
                 state = access_admin.switches_of(m)          # 管理员：恒看得见、恒不受「只看收集完全」管、维护权限恒有
                 switches = [state[k] for k, _zh in access_admin.switch_columns()]
                 for j, on in enumerate(switches):
@@ -377,9 +529,28 @@ class AccessActivity(PageActivity):
                     item.setCheckState(Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
                     t.setItem(i, TOGGLE_COL0 + j, item)
             t.resizeColumnsToContents()
+            if self._roles_ok and self._members:
+                widths = [w.sizeHint().width() for w in
+                          (t.cellWidget(i, ROLE_COL) for i in range(len(self._members))) if w is not None]
+                if widths:
+                    t.setColumnWidth(ROLE_COL, max(t.columnWidth(ROLE_COL), max(widths)))
         finally:
             self._filling = False
         self._sync_buttons()
+
+    def _role_combo(self, i: int, m) -> QComboBox:
+        """第 i 行「岗位」那一格的下拉：「没有岗位」+ 每个岗位，停在这个人现在的岗位上。"""
+        from bll.auth import access_admin
+
+        box = _RoleCombo()
+        box.setObjectName("accessRoleCombo")
+        box.setAccessibleName(access_admin.member_columns()[ROLE_COL])
+        for rid, name in access_admin.role_choices(self._roles):
+            box.addItem(name, rid)
+        idx = box.findData(m.role_id)
+        box.setCurrentIndex(idx if idx >= 0 else 0)
+        box.currentIndexChanged.connect(lambda idx, row=i, b=box: self._on_role_pick(row, b, idx))
+        return box
 
     # ---------------------------------------------------------------- 人员：改
 
@@ -396,6 +567,20 @@ class AccessActivity(PageActivity):
         j = item.column() - TOGGLE_COL0
         if 0 <= j < len(keys):
             access_admin.set_switch(self._members[i], keys[j], item.checkState() == Qt.CheckState.Checked)
+        self._sync_buttons()
+
+    def _on_role_pick(self, i: int, box: QComboBox, idx: int) -> None:
+        """「岗位」下拉换了一条：只改手上那一份（存的时候再发）。"""
+        if self._filling or not (0 <= i < len(self._members)) or self._members[i].fixed:
+            return
+        from bll.auth import access_admin
+
+        rid = box.itemData(idx)
+        role = next((r for r in self._roles if rid is not None and r.id == rid), None)
+        access_admin.set_role(self._members[i], role)
+        item = self._people_table.item(i, ROLE_COL)
+        if item is not None:
+            item.setText(access_admin.role_text(self._members[i]))
         self._sync_buttons()
 
     def _on_people_double(self, row: int, column: int) -> None:
@@ -469,9 +654,302 @@ class AccessActivity(PageActivity):
         return self._people_hint.text()
 
     def unsaved_reason(self) -> str:
-        """退出时问一句用（同客户页）：手上有改过还没存的权限。"""
+        """退出时问一句用（同客户页）：手上有改过还没存的权限 / 岗位。"""
+        parts = []
         n = len(self.pending())
-        return f"权限管理里有 {n} 个人的权限改了还没保存" if n else ""
+        if n:
+            parts.append(f"权限管理里有 {n} 个人的权限改了还没保存")
+        if self._role_dirty():
+            parts.append(access_admin.ROLE_UNSAVED)
+        return "；".join(parts)
+
+    # ---------------------------------------------------------------- 岗位：读
+
+    def _load_roles(self) -> None:
+        from bll.auth import access_admin
+
+        self._roles_hint.setText("正在读取…")
+        if not self._run_net("roles", access_admin.list_roles, label="正在列出岗位", writes=False,
+                             on_done=self._on_roles):
+            self._roles_hint.setText("上一次还没做完。")
+
+    def _on_roles(self, result, failed: bool, said: str = "", select_id=None) -> None:
+        """岗位名单回来了：摆表、换掉人员那一段的下拉。读不出：那一格只摆名字、原因写在页头下面那一行。"""
+        from bll.auth import access_admin
+
+        why = ""
+        roles = None
+        if failed or not isinstance(result, tuple):
+            why = "岗位读取时出了内部错误。"
+        else:
+            roles, why = result
+        if roles is None:
+            self._roles, self._roles_ok = [], False
+            self._state.setText(said or why)
+            self._roles_hint.setText(said or why)
+            self._fill_roles()
+            self._load_role_editor(None)
+            self._fill_people()
+            return
+        self._roles, self._roles_ok = list(roles), True
+        if select_id is None and self._role_editing is not None:
+            select_id = self._role_editing.id
+        keep = next((r for r in self._roles if select_id is not None and r.id == select_id), None)
+        self._role_editing, self._role_new = keep, False
+        self._fill_roles()
+        self._load_role_editor(keep)
+        self._fill_people()
+        self._roles_hint.setText(said or access_admin.roles_note(len(self._roles)))
+
+    def _fill_roles(self) -> None:
+        from bll.auth import access_admin
+
+        t = self._role_table
+        self._filling = True
+        try:
+            t.setRowCount(len(self._roles))
+            for i, r in enumerate(self._roles):
+                for c, value in enumerate((r.name, access_admin.role_features_text(r), str(len(r.members)))):
+                    t.setItem(i, c, QTableWidgetItem(value))
+            t.resizeColumnsToContents()
+            row = next((i for i, r in enumerate(self._roles)
+                        if self._role_editing is not None and r.id == self._role_editing.id), -1)
+            t.blockSignals(True)
+            try:
+                if row >= 0:
+                    t.selectRow(row)
+                else:
+                    t.clearSelection()
+                    t.setCurrentCell(-1, -1)
+            finally:
+                t.blockSignals(False)
+        finally:
+            self._filling = False
+        self._sync_buttons()
+
+    def _on_role_row(self) -> None:
+        """表里点了一个岗位：右边编辑区换成它。"""
+        if self._filling:
+            return
+        i = self._role_table.currentRow()
+        role = self._roles[i] if 0 <= i < len(self._roles) else None
+        if role is None or not self._role_table.selectionModel().selectedRows():
+            return
+        self._role_editing, self._role_new = role, False
+        self._load_role_editor(role)
+
+    # ---------------------------------------------------------------- 岗位：编辑区
+
+    def _load_role_editor(self, role) -> None:
+        """把一个岗位摆进编辑区（None = 清空：没选中 / 新建一个没存的）。"""
+        from bll.auth import features
+
+        granted = role.granted() if role is not None else set(features.ALWAYS)
+        self._tree_filling = True
+        try:
+            self._role_name.setText(role.name if role is not None else "")
+            self._role_outsourcer.setChecked(bool(role is not None and role.outsourcer))
+            for top in self._top_items():
+                page = features.PAGE_BY_KEY.get(top.data(0, _KEY_ROLE))
+                on = page is not None and (page.key in granted or page.key in features.ALWAYS)
+                subs_on = 0
+                for k in range(top.childCount()):
+                    child = top.child(k)
+                    sub_on = on and child.data(0, _KEY_ROLE) in granted
+                    child.setCheckState(0, Qt.CheckState.Checked if sub_on else Qt.CheckState.Unchecked)
+                    subs_on += int(sub_on)
+                always = page is not None and page.key in features.ALWAYS
+                top.setCheckState(0, Qt.CheckState.Checked if always else _page_state(on, subs_on, top.childCount()))
+        finally:
+            self._tree_filling = False
+        self._sync_role_title()
+        self._sync_buttons()
+
+    def _top_items(self) -> list:
+        tree = self._role_tree
+        return [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
+
+    def _tree_keys(self) -> set:
+        """功能树此刻勾着的具体键（父项半勾也算这一页勾着；「设置」恒在）。"""
+        from bll.auth import features
+
+        out = set(features.ALWAYS)
+        for top in self._top_items():
+            if top.checkState(0) == Qt.CheckState.Unchecked:
+                continue
+            out.add(top.data(0, _KEY_ROLE))
+            for k in range(top.childCount()):
+                child = top.child(k)
+                if child.checkState(0) == Qt.CheckState.Checked:
+                    out.add(child.data(0, _KEY_ROLE))
+        return out
+
+    def _on_tree_item(self, item, column: int) -> None:
+        """勾了一格：父项带着整页走，子项勾上时它那一页跟着勾上；「设置」的父项改不动。"""
+        if self._tree_filling or column != 0:
+            return
+        from bll.auth import features
+
+        self._tree_filling = True
+        try:
+            parent = item.parent()
+            if parent is None:
+                key = item.data(0, _KEY_ROLE)
+                state = item.checkState(0)
+                if key in features.ALWAYS:
+                    if state != Qt.CheckState.Checked:
+                        item.setCheckState(0, Qt.CheckState.Checked)
+                elif state in (Qt.CheckState.Checked, Qt.CheckState.Unchecked):
+                    for k in range(item.childCount()):
+                        item.child(k).setCheckState(0, state)
+            elif parent.data(0, _KEY_ROLE) in features.ALWAYS:
+                parent.setCheckState(0, Qt.CheckState.Checked)       # 「设置」的父项恒整勾，子项各勾各的
+            else:
+                on = parent.checkState(0) != Qt.CheckState.Unchecked or item.checkState(0) == Qt.CheckState.Checked
+                subs_on = sum(1 for k in range(parent.childCount())
+                              if parent.child(k).checkState(0) == Qt.CheckState.Checked)
+                parent.setCheckState(0, _page_state(on, subs_on, parent.childCount()))
+        finally:
+            self._tree_filling = False
+        self._sync_buttons()
+
+    def _on_role_name(self, _text: str) -> None:
+        self._sync_role_title()
+        self._sync_buttons()
+
+    def _sync_role_title(self) -> None:
+        from bll.auth import access_admin
+
+        name = self._role_name.text().strip()
+        editing = self._role_new or self._role_editing is not None
+        self._role_title.setText(access_admin.ROLE_FEATURES_TITLE.format(name=name) if editing and name else "")
+
+    def _role_dirty(self) -> bool:
+        """编辑区里有没有改了还没存的：新岗位写了名字 / 勾了东西，或改了已有的一格。"""
+        from bll.auth import access_admin, features
+
+        if self._role_new:
+            return (bool(self._role_name.text().strip()) or bool(self._tree_keys() - set(features.ALWAYS))
+                    or self._role_outsourcer.isChecked())
+        if self._role_editing is None:
+            return False
+        return bool(access_admin.role_changed(self._role_editing, self._role_name.text(), self._tree_keys(),
+                                              outsourcer=self._role_outsourcer.isChecked()))
+
+    # ---------------------------------------------------------------- 岗位：改
+
+    def new_role(self) -> None:
+        """「新建岗位」：编辑区清成一个没存的新岗位（名字空、什么都不勾），存的时候走 `create_role`。"""
+        self._role_editing, self._role_new = None, True
+        t = self._role_table
+        t.blockSignals(True)
+        try:
+            t.clearSelection()
+            t.setCurrentCell(-1, -1)
+        finally:
+            t.blockSignals(False)
+        self._load_role_editor(None)
+        self._role_name.setFocus()
+
+    def _name_taken(self, name: str, except_id=None) -> bool:
+        return any(r.name == name and r.id != except_id for r in self._roles)
+
+    def save_role(self) -> str:
+        """「保存这个岗位」：新的走 `create_role`，已有的只发改过的那几格（`role_changed`）；存成了重读名单。返回此刻那一行字。"""
+        from bll.auth import access_admin, features
+
+        name = self._role_name.text().strip()
+        keys = self._tree_keys()
+        outsourcer = self._role_outsourcer.isChecked()
+        if self._role_new:
+            if not name:
+                self._roles_hint.setText(access_admin.ROLE_NAME_EMPTY)
+                return self._roles_hint.text()
+            if self._name_taken(name):
+                self._roles_hint.setText(access_admin.ROLE_NAME_TAKEN.format(name=name))
+                return self._roles_hint.text()
+            wanted = features.compact(keys)
+
+            def job():
+                return access_admin.create_role(name, wanted, outsourcer=outsourcer), access_admin.list_roles()
+
+            saying = access_admin.ROLE_CREATED
+        elif self._role_editing is not None:
+            editing = self._role_editing
+            diff = access_admin.role_changed(editing, name, keys, outsourcer=outsourcer)
+            if not diff:
+                self._roles_hint.setText(access_admin.NO_CHANGE)
+                return access_admin.NO_CHANGE
+            if "name" in diff and self._name_taken(diff["name"], except_id=editing.id):
+                self._roles_hint.setText(access_admin.ROLE_NAME_TAKEN.format(name=diff["name"]))
+                return self._roles_hint.text()
+
+            def job():
+                return access_admin.update_role(editing.id, **diff), access_admin.list_roles()
+
+            saying = access_admin.ROLE_SAVED
+        else:
+            self._roles_hint.setText(access_admin.ROLE_NONE_SELECTED)
+            return access_admin.ROLE_NONE_SELECTED
+        self._roles_hint.setText("正在保存…")
+
+        def done(result, failed: bool) -> None:
+            if failed or not isinstance(result, tuple):
+                self._roles_hint.setText("保存时出了内部错误。")
+                return
+            (role, why), listed = result
+            if role is None:
+                self._roles_hint.setText(why)
+                return
+            self._on_roles(listed, False, said=saying.format(name=role.name), select_id=role.id)
+
+        if not self._run_net("role_save", job, label="正在保存岗位", writes=True, on_done=done):
+            self._roles_hint.setText("上一次还没做完。")
+        return self._roles_hint.text()
+
+    def _delete_confirm(self, name: str):
+        """删岗位之前那一问（Win7 弹窗关也调它）。"""
+        from ui.widgets.confirm_dialog import ConfirmDialog
+
+        return ConfirmDialog(self.dialog_parent(), access_admin.ROLE_DELETE, access_admin.ROLE_DELETE_ASK.format(name=name),
+                             confirm_text="删除", danger=True)
+
+    def delete_role(self) -> str:
+        """「删除岗位」：选中的那个，先问一句再发 `delete_role`；上面还有人的不发、照实说。返回此刻那一行字。"""
+        from bll.auth import access_admin
+
+        i = self._role_table.currentRow()
+        role = self._roles[i] if 0 <= i < len(self._roles) and not self._role_new else None
+        if role is None:
+            self._roles_hint.setText(access_admin.ROLE_NONE_SELECTED)
+            return access_admin.ROLE_NONE_SELECTED
+        if role.members:
+            self._roles_hint.setText(access_admin.ROLE_HAS_MEMBERS.format(name=role.name, n=len(role.members)))
+            return self._roles_hint.text()
+        dlg = self._delete_confirm(role.name)
+        self._last_dialog = dlg
+        if self._exec_dialogs and int(dlg.exec()) != 1:
+            return ""
+        self._roles_hint.setText("正在删除…")
+
+        def job():
+            return access_admin.delete_role(role.id), access_admin.list_roles()
+
+        def done(result, failed: bool) -> None:
+            if failed or not isinstance(result, tuple):
+                self._roles_hint.setText("删除时出了内部错误。")
+                return
+            (ok, why), listed = result
+            if not ok:
+                self._roles_hint.setText(why)
+                return
+            if self._role_editing is not None and self._role_editing.id == role.id:
+                self._role_editing = None
+            self._on_roles(listed, False, said=access_admin.ROLE_DELETED.format(name=role.name))
+
+        if not self._run_net("role_delete", job, label="正在删除岗位", writes=True, on_done=done):
+            self._roles_hint.setText("上一次还没做完。")
+        return self._roles_hint.text()
 
     # ---------------------------------------------------------------- 文件夹：读
 
@@ -588,14 +1066,34 @@ class AccessActivity(PageActivity):
         busy = bool(self._jobs)
         i = self._people_table.currentRow() if hasattr(self, "_people_table") else -1
         selected = 0 <= i < len(self._members) and not self._members[i].fixed
+        role_busy = "role_save" in self._jobs or "role_delete" in self._jobs or "roles" in self._jobs
+        roles_ready = admin and getattr(self, "_roles_ok", False) and not role_busy
+        ri = self._role_table.currentRow() if hasattr(self, "_role_table") else -1
+        role_picked = 0 <= ri < len(self._roles) and not self._role_new
+        editing = self._role_new or self._role_editing is not None
         for btn, on in ((getattr(self, "_scope_btn", None), admin and selected),
                         (getattr(self, "_save_btn", None), admin and not busy and bool(self._members)),
                         (getattr(self, "_assign_btn", None),
                          admin and "assign" not in self._jobs and bool(self._folders)
                          and bool(self._folder_table.selectionModel().selectedRows())),
-                        (getattr(self, "_refresh_btn", None), admin)):
+                        (getattr(self, "_refresh_btn", None), admin),
+                        (getattr(self, "_role_new_btn", None), roles_ready),
+                        (getattr(self, "_role_delete_btn", None), roles_ready and role_picked),
+                        (getattr(self, "_role_save_btn", None), roles_ready and editing),
+                        (getattr(self, "_role_name", None), roles_ready and editing),
+                        (getattr(self, "_role_outsourcer", None), roles_ready and editing),
+                        (getattr(self, "_role_tree", None), roles_ready and editing)):
             if btn is not None:
                 btn.setEnabled(bool(on))
+
+
+def _page_state(on: bool, subs_on: int, subs: int) -> Qt.CheckState:
+    """一页的父项该画成哪一种：没勾 / 整页（子功能都勾了，或这一页没有子功能）/ 半勾（页勾了、子功能没全勾）。"""
+    if not on:
+        return Qt.CheckState.Unchecked
+    if subs == 0 or subs_on == subs:
+        return Qt.CheckState.Checked
+    return Qt.CheckState.PartiallyChecked
 
 
 def _copy(m):

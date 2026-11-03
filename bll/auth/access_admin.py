@@ -15,6 +15,16 @@
   （ERP 里的人没有明之言账号也能选：选了他，和他相关的文件夹就看得见）。
 - 文件夹那一半（「和谁相关」）是公司库里的数据，读写在 `bll/store/folder_people.py`。
 - 页上的字（表头、那几句）都在这里，界面只摆（同 `caps_admin` 那份，网页版做这一页时用同一份）。
+
+岗位（2026-11-02，用户：「管理员需要能管理人员名单，在名单中可以管理每一个用户的岗位和权限，管理人员可以创建和删除岗位，
+然后单独管理每一个岗位用到的的权限……若是有些功能不被允许使用，那么用户的界面上根本就不显示此功能相应的选项和界面」）
+-------------------------------------------------------------------------------------------------------------------
+- 第三段「岗位」：一家公司的岗位名单（账号服务 `server/roles.py`，缺省种四个：营运、销售、外协人员、生产线），每个岗位一串
+  能用的功能（目录与判据 `bll/auth/features.py`，两层：页面 → 子功能）；新建 / 改名 / 改功能 / 删除（上面还有人的删不了）。
+- 人员那一段多一列「岗位」（一个人最多一个岗位；没岗位 = 不限）；改岗位同改别的格——「保存」只发改过的。
+- 请求：`GET /api/auth/access/roles`、`POST /api/auth/access/roles`、`PUT /api/auth/access/roles/{id}`、
+  `DELETE /api/auth/access/roles/{id}`；给人改岗位走 `POST /api/auth/access` 的 `role`（岗位 id，null = 没岗位）。
+  改了岗位的功能，岗位上的每个人下次换令牌才生效（同能力 / 限制）。
 """
 
 from __future__ import annotations
@@ -25,11 +35,13 @@ import httpx
 
 from bll.auth import caps_admin
 from bll.auth.caps import CAP_LABELS, CAPS
+from bll.auth import features as _features
 from bll.auth.limits import CONFIRMED_ONLY, KB_HIDDEN, RULES_HIDDEN
 from bll.store import folder_people
 
 _MEMBERS_PATH = "/api/auth/access/members"
 _ASSIGN_PATH = "/api/auth/access"
+_ROLES_PATH = "/api/auth/access/roles"
 #: 「这一格没给」——发请求时不带这一格（服务器原样不动），区别于给 None（范围 = 全部）
 UNCHANGED = object()
 
@@ -41,8 +53,32 @@ SCOPE_SOME = "自己 + {names}"
 NO_CHANGE = "没有改动。"
 NO_MEMBERS = "这家公司里没有能设的人。"
 
-#: 页头两段、文件夹那一段的筛子、挑人小窗的两个选项与标题（电脑版 activity/access_activity 与网页版同一份，2026-11-02）
-SEGMENTS = (("people", "人员"), ("folders", "文件夹"))
+#: 页头三段、文件夹那一段的筛子、挑人小窗的两个选项与标题（电脑版 activity/access_activity 与网页版同一份，2026-11-02）
+SEGMENTS = (("people", "人员"), ("roles", "岗位"), ("folders", "文件夹"))
+#: 岗位那一段的字：没岗位那一格、几颗键、小窗标题、那几句结果
+ROLE_NONE = "没有岗位"
+ROLE_COLUMNS = ("岗位", "能用的功能", "人数")
+ROLE_NEW = "新建岗位"
+ROLE_DELETE = "删除岗位"
+#: 删岗位之前问的那一句（确认框只剩问题 + 对象名，铁律 12）；岗位编辑区改了没存、退出时说的那一句
+ROLE_DELETE_ASK = "删除岗位「{name}」？"
+ROLE_UNSAVED = "权限管理里有一个岗位改了还没保存"
+ROLE_SAVE = "保存这个岗位"
+ROLE_NAME_LABEL = "岗位名"
+#: 岗位上那一位「外协人员」的名字（勾了这个岗位的人就是外协：只看发给自己的文件，账号服务 `server/outsource.py` 派生）
+ROLE_OUTSOURCER = "外协人员"
+ROLE_FEATURES_TITLE = "「{name}」能用的功能"
+ROLE_ALL = "全部"
+ROLE_SAVED = "已保存岗位「{name}」。"
+ROLE_CREATED = "已新建岗位「{name}」。"
+ROLE_DELETED = "已删除岗位「{name}」。"
+ROLE_HAS_MEMBERS = "「{name}」上还有 {n} 个人，没有删。"
+ROLE_NAME_EMPTY = "岗位名是空的。"
+ROLE_NAME_TAKEN = "已经有一个叫「{name}」的岗位。"
+ROLE_NONE_SELECTED = "没有选中岗位。"
+ROLE_NOTE = "共 {n} 个岗位。"
+#: 岗位名最长几个字（账号服务同一个数）
+ROLE_NAME_MAX = 32
 FOLDER_FILTERS = (("all", "全部文件夹"), ("unknown", "认不出和谁相关的"))
 SCOPE_ALL_CHOICE = "全部文件夹"
 SCOPE_SOME_CHOICE = "只看和这些人相关的"
@@ -64,7 +100,7 @@ def is_admin() -> bool:
 
 
 def member_columns() -> tuple[str, ...]:
-    return ("账号", "姓名", "等级", "能看到的文件夹", *(zh for _k, zh in VIEW_COLUMNS),
+    return ("账号", "姓名", "等级", "岗位", "能看到的文件夹", *(zh for _k, zh in VIEW_COLUMNS),
             *(CAP_LABELS[c] for c in CAPS))
 
 
@@ -81,15 +117,52 @@ class Member:
     caps: tuple
     limits: tuple
     scope: tuple | None               # None = 全部；否则存着的那几个人（不含自己）
+    role: tuple | None = None         # (岗位 id, 岗位名)；None = 没岗位（不限）
+    features: tuple | None = None     # 这个岗位能用的功能键（账号服务交回的，只做显示）；None = 不限
 
     @property
     def key(self) -> str:
         return f"u:{self.username}"
 
+    @property
+    def role_id(self) -> int | None:
+        return None if self.role is None else int(self.role[0])
+
     def payload(self) -> dict:
         """整份发出去的样子（比对改没改用）。"""
         return {"caps": sorted(self.caps), "limits": sorted(self.limits),
-                "scope": None if self.scope is None else list(self.scope)}
+                "scope": None if self.scope is None else list(self.scope),
+                "role": self.role_id}
+
+
+@dataclass
+class Role:
+    id: int
+    name: str
+    features: tuple                   # 存着的那一串（`*` / `页.*` / 具体键）
+    members: tuple = ()               # 这个岗位上的账号
+    builtin: bool = False             # 账号服务种的缺省岗位（只做显示，照样能改能删）
+    outsourcer: bool = False          # 这个岗位是外协人员（2026-11-02 外协：只看发给自己的文件）
+
+    def granted(self) -> set:
+        """展开成目录里的具体键（勾选框照它勾）。"""
+        return _features.expand(self.features)
+
+    def is_all(self) -> bool:
+        return _features.is_all(self.features)
+
+
+def _role_of(r) -> Role | None:
+    if not isinstance(r, dict) or r.get("id") is None:
+        return None
+    try:
+        rid = int(r.get("id"))
+    except (TypeError, ValueError):
+        return None
+    return Role(id=rid, name=str(r.get("name") or ""),
+                features=tuple(str(x) for x in (r.get("features") or []) if _features.valid_key(x)),
+                members=tuple(str(x) for x in (r.get("members") or [])),
+                builtin=bool(r.get("builtin")), outsourcer=bool(r.get("outsourcer")))
 
 
 @dataclass
@@ -109,18 +182,28 @@ def _member_of(m: dict) -> Member:
         caps=tuple(c for c in (m.get("caps") or []) if c in CAPS),
         limits=tuple(str(x) for x in (m.get("limits") or [])),
         scope=None if m.get("scope") is None else tuple(folder_people.clean_keys(m.get("scope") or [])),
+        role=_member_role(m.get("role")),
+        features=None if m.get("features") is None else tuple(str(x) for x in (m.get("features") or [])),
     )
 
 
-def list_members(*, transport: httpx.BaseTransport | None = None, timeout_s: float = 8.0,
-                 base_url: str | None = None) -> tuple[list[Member] | None, str]:
-    """本公司的人与他们的全部权限。失败返回 (None, 那一句)。"""
+def _member_role(r) -> tuple | None:
+    if not isinstance(r, dict) or r.get("id") is None:
+        return None
+    try:
+        return (int(r.get("id")), str(r.get("name") or ""))
+    except (TypeError, ValueError):
+        return None
+
+
+def _get(path: str, *, transport, timeout_s: float, base_url) -> tuple[dict | None, str]:
+    """GET 一次账号服务，回 (JSON, 没成时那一句)。"""
     base, session, why = caps_admin._session(base_url)
     if why:
         return None, why
     try:
         with httpx.Client(trust_env=False, timeout=timeout_s, transport=transport) as client:
-            resp = client.get(base + _MEMBERS_PATH, headers={"X-Token": session})
+            resp = client.get(base + path, headers={"X-Token": session})
     except httpx.HTTPError:
         return None, "连不上账号服务。"
     if resp.status_code == 404:
@@ -128,16 +211,119 @@ def list_members(*, transport: httpx.BaseTransport | None = None, timeout_s: flo
     if resp.status_code != 200:
         return None, caps_admin._failed(resp)
     try:
-        members = resp.json().get("members") or []
+        data = resp.json()
     except ValueError:
         return None, "账号服务回的不是能读的内容。"
+    return (data if isinstance(data, dict) else {}), ""
+
+
+def _send(method: str, path: str, body: dict | None, *, transport, timeout_s: float,
+          base_url) -> tuple[dict | None, str]:
+    """POST / PUT / DELETE 一次账号服务，回 (JSON, 没成时那一句)。"""
+    base, session, why = caps_admin._session(base_url)
+    if why:
+        return None, why
+    try:
+        with httpx.Client(trust_env=False, timeout=timeout_s, transport=transport) as client:
+            resp = client.request(method, base + path, headers={"X-Token": session}, json=body)
+    except httpx.HTTPError:
+        return None, "连不上账号服务。"
+    if resp.status_code == 404 and method == "POST" and path == _ROLES_PATH:
+        return None, "账号服务还没有岗位这一项。"
+    if resp.status_code != 200:
+        return None, caps_admin._failed(resp)
+    try:
+        data = resp.json()
+    except ValueError:
+        return None, "账号服务回的不是能读的内容。"
+    return (data if isinstance(data, dict) else {}), ""
+
+
+def list_members(*, transport: httpx.BaseTransport | None = None, timeout_s: float = 8.0,
+                 base_url: str | None = None) -> tuple[list[Member] | None, str]:
+    """本公司的人与他们的全部权限。失败返回 (None, 那一句)。"""
+    data, why = _get(_MEMBERS_PATH, transport=transport, timeout_s=timeout_s, base_url=base_url)
+    if data is None:
+        return None, why
+    members = data.get("members") or []
     return [_member_of(m) for m in members if isinstance(m, dict) and m.get("username")], ""
 
 
-def assign(username: str, *, caps=UNCHANGED, limits=UNCHANGED, scope=UNCHANGED,
+def list_roles(*, transport: httpx.BaseTransport | None = None, timeout_s: float = 8.0,
+               base_url: str | None = None) -> tuple[list[Role] | None, str]:
+    """本公司的岗位（照账号服务的先后：缺省四个在前、之后按建的先后）。失败返回 (None, 那一句)。"""
+    data, why = _get(_ROLES_PATH, transport=transport, timeout_s=timeout_s, base_url=base_url)
+    if data is None:
+        return None, why
+    out = []
+    for r in data.get("roles") or []:
+        role = _role_of(r)
+        if role is not None:
+            out.append(role)
+    return out, ""
+
+
+def create_role(name: str, features, *, outsourcer: bool = False, transport: httpx.BaseTransport | None = None,
+                timeout_s: float = 8.0, base_url: str | None = None) -> tuple[Role | None, str]:
+    """新建一个岗位。返回 (岗位, 没成时那一句)。"""
+    name = str(name or "").strip()
+    if not name:
+        return None, ROLE_NAME_EMPTY
+    body = {"name": name[:ROLE_NAME_MAX], "features": _clean_features(features), "outsourcer": bool(outsourcer)}
+    data, why = _send("POST", _ROLES_PATH, body, transport=transport, timeout_s=timeout_s, base_url=base_url)
+    if data is None:
+        return None, why
+    role = _role_of(data.get("role"))
+    return (role, "") if role is not None else (None, "账号服务回的不是能读的内容。")
+
+
+def update_role(role_id: int, *, name=UNCHANGED, features=UNCHANGED, outsourcer=UNCHANGED,
+                transport: httpx.BaseTransport | None = None, timeout_s: float = 8.0,
+                base_url: str | None = None) -> tuple[Role | None, str]:
+    """改一个岗位的名字 / 能用的功能 / 是不是外协（没给的那一格服务器原样不动）。返回 (岗位, 没成时那一句)。"""
+    body: dict = {}
+    if name is not UNCHANGED:
+        text = str(name or "").strip()
+        if not text:
+            return None, ROLE_NAME_EMPTY
+        body["name"] = text[:ROLE_NAME_MAX]
+    if features is not UNCHANGED:
+        body["features"] = _clean_features(features)
+    if outsourcer is not UNCHANGED:
+        body["outsourcer"] = bool(outsourcer)
+    if not body:
+        return None, NO_CHANGE
+    data, why = _send("PUT", f"{_ROLES_PATH}/{int(role_id)}", body, transport=transport, timeout_s=timeout_s,
+                      base_url=base_url)
+    if data is None:
+        return None, why
+    role = _role_of(data.get("role"))
+    return (role, "") if role is not None else (None, "账号服务回的不是能读的内容。")
+
+
+def delete_role(role_id: int, *, transport: httpx.BaseTransport | None = None, timeout_s: float = 8.0,
+                base_url: str | None = None) -> tuple[bool, str]:
+    """删一个岗位（上面还有人的账号服务拒绝、照它那一句说）。"""
+    data, why = _send("DELETE", f"{_ROLES_PATH}/{int(role_id)}", None, transport=transport, timeout_s=timeout_s,
+                      base_url=base_url)
+    return (data is not None), why
+
+
+def _clean_features(features) -> list[str]:
+    """交给账号服务的那一串：只留写得对的键、去重、照原先后（`*` 单独一条）。"""
+    out: list[str] = []
+    for x in features or ():
+        key = str(x or "").strip()
+        if _features.valid_key(key) and key not in out:
+            out.append(key)
+    return out
+
+
+def assign(username: str, *, caps=UNCHANGED, limits=UNCHANGED, scope=UNCHANGED, role=UNCHANGED,
            transport: httpx.BaseTransport | None = None, timeout_s: float = 8.0,
            base_url: str | None = None) -> tuple[bool, str]:
-    """给一个人改其中几格（没给的那一格服务器原样不动）。返回 (成了没有, 没成时那一句)。"""
+    """给一个人改其中几格（没给的那一格服务器原样不动）。返回 (成了没有, 没成时那一句)。
+    `role` = 岗位 id，None = 没岗位。"""
     body: dict = {"username": username}
     if caps is not UNCHANGED:
         body["caps"] = [c for c in CAPS if c in set(caps or ())]
@@ -145,6 +331,8 @@ def assign(username: str, *, caps=UNCHANGED, limits=UNCHANGED, scope=UNCHANGED,
         body["limits"] = list(dict.fromkeys(str(x) for x in (limits or ())))
     if scope is not UNCHANGED:
         body["scope"] = None if scope is None else folder_people.clean_keys(scope)
+    if role is not UNCHANGED:
+        body["role"] = None if role is None else int(role)
     if len(body) == 1:
         return True, ""
     base, session, why = caps_admin._session(base_url)
@@ -161,7 +349,7 @@ def assign(username: str, *, caps=UNCHANGED, limits=UNCHANGED, scope=UNCHANGED,
 
 
 def changes(before: list[Member], after: list[Member]) -> list[tuple[str, dict]]:
-    """改过的那几个人与改了哪几格：[(账号, {caps / limits / scope 里改了的那几格})]。admin 不算。"""
+    """改过的那几个人与改了哪几格：[(账号, {caps / limits / scope / role 里改了的那几格})]。admin 不算。"""
     old = {m.username: m for m in before}
     out = []
     for m in after:
@@ -244,6 +432,58 @@ def scope_text(m: Member, people: list[Person], members: list[Member] | None = N
     return SCOPE_SOME.format(names="、".join(others)) if others else SCOPE_SELF
 
 
+def role_text(m: Member) -> str:
+    """「岗位」那一格：岗位名；管理员那几行写「全部」（恒不限，同「能看到的文件夹」那一格），没岗位的写「没有岗位」。"""
+    if m.fixed:
+        return SCOPE_ALL
+    return m.role[1] if m.role else ROLE_NONE
+
+
+def set_role(m: Member, role: Role | None) -> None:
+    """改一个人的岗位（只改手上这一份，存的时候再发）。管理员那几行不改。"""
+    if m.fixed:
+        return
+    m.role = None if role is None else (int(role.id), str(role.name))
+    m.features = None if role is None else tuple(role.features)
+
+
+def role_choices(roles: list[Role]) -> list[tuple[int | None, str]]:
+    """人员那一段「岗位」下拉的选项：(岗位 id, 名字)，第一条是「没有岗位」。"""
+    return [(None, ROLE_NONE)] + [(r.id, r.name) for r in roles]
+
+
+def role_features_text(r: Role) -> str:
+    """岗位表「能用的功能」那一格：全部 / 几页的名字（整页的写页名，只勾了几样的写「页（N 项）」）。"""
+    if r.is_all():
+        return ROLE_ALL
+    got = r.granted()
+    bits = []
+    for page in _features.PAGES:
+        if page.key not in got or page.key in _features.ALWAYS:
+            continue
+        subs = [k for k in page.sub_keys if k in got]
+        if page.subs and len(subs) < len(page.sub_keys):
+            bits.append(f"{page.label}（{len(subs)} 项）")
+        else:
+            bits.append(page.label)
+    return "、".join(bits)
+
+
+def role_changed(before: Role, name: str, keys, outsourcer: bool | None = None) -> dict:
+    """岗位编辑那一段改了哪几格：{name / features / outsourcer 里改了的}（发 `update_role` 用）。
+    `outsourcer` 不给 = 那一格没动。"""
+    diff: dict = {}
+    text = str(name or "").strip()
+    if text and text != before.name:
+        diff["name"] = text
+    want = _features.compact(keys)
+    if set(_features.expand(want)) != set(before.granted()):
+        diff["features"] = want
+    if outsourcer is not None and bool(outsourcer) != bool(before.outsourcer):
+        diff["outsourcer"] = bool(outsourcer)
+    return diff
+
+
 def view_on(m: Member, key: str) -> bool:
     """那三个开关此刻是不是勾着：看公司知识库 / 看 AI 规则（没有对应的「看不到」限制 = 勾着）、只看收集完全。"""
     if key == "kb":
@@ -291,6 +531,10 @@ def set_switch(m: Member, key: str, on: bool) -> None:
 
 def members_note(n: int, people: int) -> str:
     return f"共 {n} 人；能选的人 {people} 个。"
+
+
+def roles_note(n: int) -> str:
+    return ROLE_NOTE.format(n=n)
 
 
 # ---------------------------------------------------------------- 文件夹那一半

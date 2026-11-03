@@ -15,8 +15,11 @@ from pydantic import BaseModel
 
 from web.server.db import bad_request, not_found, open_conn
 from web.server.deps import WebUser, current_user
+from web.server.features import require_feature
 
-router = APIRouter()
+# 岗位用不了「知识库」这一页的人（2026-11-02，`bll/auth/features`）：整个 router 403、照实说一句；
+# 五段各自再过一道 `kb.<段>`（`require_tab`，与看不到公司知识库 / AI 规则那两样限制并存）
+router = APIRouter(dependencies=[Depends(require_feature("kb"))])
 
 
 class NormalizeBody(BaseModel):
@@ -56,13 +59,16 @@ def _normalize_payload(conn, result: str = "") -> dict:
 
 
 def require_tab(tab: str) -> None:
-    """看不到公司知识库 / AI 规则的人（2026-11-01 权限管理，`bll/auth/limits.tab_visible`）：那一段的接口一律 403、照实说一句。"""
+    """看不到公司知识库 / AI 规则的人（2026-11-01 权限管理，`bll/auth/limits.tab_visible`）：那一段的接口一律 403、照实说一句。
+    岗位用不了那一段（`kb.<段>`，2026-11-02，`bll/auth/features`）同样 403——两样都要过（`features.py` 文件头那条口径）。"""
     from fastapi import HTTPException
 
     from bll.auth import limits
+    from web.server import features as fx
 
     if not limits.tab_visible(tab):
         raise HTTPException(status_code=403, detail=limits.tab_hidden_said(tab) + "。")
+    fx.check(f"kb.{tab}")
 
 
 def _normalize_visible(user: WebUser = Depends(current_user)) -> None:
@@ -155,13 +161,13 @@ def _my_page(conn, page_id: int):
     return page
 
 
-@router.get("/knowledge/memory")
+@router.get("/knowledge/memory", dependencies=[Depends(require_feature("kb.memory"))])
 def memory_list(user: WebUser = Depends(current_user)) -> dict:
     with open_conn() as conn:
         return _memory_payload(conn)
 
 
-@router.put("/knowledge/memory/{page_id}")
+@router.put("/knowledge/memory/{page_id}", dependencies=[Depends(require_feature("kb.memory"))])
 def memory_save(page_id: int, body: TextBody, user: WebUser = Depends(current_user)) -> dict:
     from bll.knowledge import memory
 
@@ -171,7 +177,7 @@ def memory_save(page_id: int, body: TextBody, user: WebUser = Depends(current_us
         return _memory_payload(conn, said)
 
 
-@router.post("/knowledge/memory/delete")
+@router.post("/knowledge/memory/delete", dependencies=[Depends(require_feature("kb.memory"))])
 def memory_delete(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
     from bll.knowledge import memory
 

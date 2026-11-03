@@ -677,6 +677,11 @@ def _customer_name(c: Any, cid: int) -> str:
 
 def brain_customer_delete(conn: Any, args: dict) -> str:  # noqa: ARG001 - 不碰库：needs_db=False
     """删手机端（明言大脑）的一家客户。args：customer_id（必填）。返回句印在确认卡上。"""
+    from bll.ai.role_gate import deny
+
+    held = deny("customers.edit", "，没删。")           # 岗位硬闸（2026-11-02）：客户页「删除客户」那一把
+    if held:
+        return held
     cid = _id_arg(args, "customer_id")
     if cid is None:
         return "没删成：没给客户编号。"
@@ -715,8 +720,12 @@ def _meeting_label(m: Any, mid: int) -> str:
 def precheck_brain_meeting_delete(conn: Any, args: dict) -> str:  # noqa: ARG001
     """弹确认卡之前先看一眼：这一场正从这台电脑上传就不让删（同会话记录页 `_refuse_uploading`：服务器上它这会儿
     还没有录音，删了只会把一段正在传的录音弄坏）。回一句原因 = 拦下；空串 = 放行。不发请求。"""
+    from bll.ai.role_gate import deny
     from bll.brain import upload_state
 
+    held = deny("meetings.delete", "，没删。")          # 岗位硬闸（2026-11-02）：卡片都不弹；handler 也先走这里
+    if held:
+        return held
     mid = _id_arg(args, "meeting_id")
     line = upload_state.line_for(mid) if mid is not None else ""
     return f"记录 #{mid} 没删：{line}。" if line else ""

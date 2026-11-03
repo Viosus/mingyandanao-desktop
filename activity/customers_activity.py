@@ -143,6 +143,7 @@ from PySide6.QtWidgets import (
 )
 
 from activity._base import PageActivity
+from activity.feature_gates import PageFeatures
 from activity.brain_tasks import (
     BrainTask,
     ReadGeneration,
@@ -426,6 +427,10 @@ class CustomersActivity(PageActivity):
         self._debounce.setInterval(int(self._settings.search_debounce_ms))
         self._debounce.timeout.connect(self._search_now)
         wire_button_cursors(self)
+        #: 岗位能用这一页的哪几样（`activity/feature_gates.py`，2026-11-02）：新建 / 改删 / 双端同步。
+        #: 建页算一次，换身份 `on_identity_changed` 再算；键照它摆 / 藏，硬调到只回那一句
+        self._feat = PageFeatures("customers.new", "customers.edit", "customers.sync")
+        self._apply_features()
         self._sync_detail_buttons()
         self._sync_sync_button()
 
@@ -605,9 +610,20 @@ class CustomersActivity(PageActivity):
             reads.bump()
         self._debounce.stop()
 
+    def _apply_features(self) -> None:
+        """按岗位把用不了的子功能从这一页上拿掉（根本不摆，不是灰着；判据只在 `bll/auth/features.py`）：
+        「新建客户」「双端同步」在这里藏；编辑区的「保存」「删除客户」跟着 `_sync_detail_buttons`（改不了就整块只读）；
+        卡片菜单里的「删除客户…」建菜单时问；会话记录页详情上的「建档并关联」由 `visit_detail` 自己问。"""
+        self._feat.reload()
+        self._feat.place(self._new_btn, "customers.new")
+        self._feat.place(self._sync_btn, "customers.sync")
+        if hasattr(self, "_save_btn"):
+            self._sync_detail_buttons()
+
     def on_identity_changed(self) -> None:
         """壳层登录或登出之后调（设置页每露面一次也调）：先看是不是真换了人（文件头第 5 条）；
-        本页露着就刷新，没露着就等下次进页再取。"""
+        本页露着就刷新，没露着就等下次进页再取。岗位可能换了，门也重新开关一遍（2026-11-02）。"""
+        self._apply_features()
         self._check_account()
         if self._active:
             self.refresh()
@@ -645,6 +661,10 @@ class CustomersActivity(PageActivity):
         keyword = str(params.get("keyword") or "").strip()
         if not self._acts_on(params):
             return f"已打开「{self.page_title}」页"
+        if focus == "new" and self._feat.off("customers.new"):
+            said = self._feat.said("customers.new")           # 这个岗位用不了「新建客户」：只说这一句（铁律 12）
+            self._list_state.show_message(said, tone="warn")
+            return said
         reason = self._session_reason()
         if reason:
             self._say_unavailable(reason)
@@ -698,6 +718,10 @@ class CustomersActivity(PageActivity):
         return said
 
     def _apply_new(self, params: dict) -> str:
+        if self._feat.off("customers.new"):
+            said = self._feat.said("customers.new")           # 硬走到（AI、会话记录页「建档并关联」）：只说这一句
+            self._list_state.show_message(said, tone="warn")
+            return said
         name = str(params.get("name") or "").strip()
         phone = str(params.get("phone") or "").strip()
         link = params.get("link_meeting_id")
@@ -1005,6 +1029,8 @@ class CustomersActivity(PageActivity):
         find.setData("orders")
         # 没点中一家（或点了几家）、这家没有名称：灰着
         find.setEnabled(c is not None and bool(str(c.name or "").strip()))
+        if self._feat.off("customers.edit"):
+            return                       # 这个岗位用不了「改 / 删客户」：「删除客户…」根本不摆（2026-11-02）
         menu.addSeparator()
         cid = getattr(c, "id", None)
         # cid 是 None 时绝不能调 delete_customer(None)——那是「删编辑区里这一家」
@@ -1049,6 +1075,9 @@ class CustomersActivity(PageActivity):
 
     def new_customer(self) -> bool:
         """「新建客户」：开一张空白的编辑区。有没保存的改动先问。"""
+        if self._feat.off("customers.new"):
+            self._list_state.show_message(self._feat.said("customers.new"), tone="warn")      # 硬走到：只说这一句
+            return False
         if self._writing:
             return False
         if self._editing and self._is_dirty() and not self.confirm_discard(self._draft_name()):
@@ -1208,8 +1237,15 @@ class CustomersActivity(PageActivity):
         # 2026-09-28 铁律 12：灰着的键不说为什么——原先每颗键的悬停都换成这句原因（B9），删掉；
         # 原因只交给编辑区记着（`disabled_reason()`），登录失效那句由状态条当结果说一次（`_show_lock`）
         off = WRITING_REASON if busy else (locked_reason(self._locked_why) if self._locked_why else "")
+        # 这个岗位用不了「改 / 删客户」（2026-11-02）：保存与删除两颗键根本不摆，编辑区整块只读；
+        # 新建那一张的「保存」归「新建客户」那把钥匙（建档要填要存，不然「新建」是假的）
+        edit_ok = self._feat.ok("customers.edit")
+        save_ok = self._feat.ok("customers.new") if self._is_new else edit_ok
+        if not save_ok:
+            off = off or self._feat.said("customers.new" if self._is_new else "customers.edit")
+        self._save_btn.setVisible(save_ok)
         self._save_btn.setEnabled(self._editing and loaded and not off)
-        self._delete_btn.setVisible(not self._is_new)
+        self._delete_btn.setVisible(not self._is_new and edit_ok)
         self._delete_btn.setEnabled(self._original is not None and not off)
         self._orders_btn.setVisible(not self._is_new)
         has_name = self._original is not None and bool(str(self._original.name or "").strip())
@@ -1356,6 +1392,10 @@ class CustomersActivity(PageActivity):
 
     def save(self) -> None:
         """「保存」：先校验；新建走 POST，已有的只发改了的字段（带联系人时先重读、防覆盖手机上的改动）。"""
+        key = "customers.new" if self._is_new else "customers.edit"
+        if self._feat.off(key):
+            self._detail_state.show_message(self._feat.said(key), tone="warn")      # 硬走到：只说这一句
+            return
         if not self._editing or self._writing:
             return
         if self._still_locked():
@@ -1728,6 +1768,10 @@ class CustomersActivity(PageActivity):
 
     def delete_customer(self, cid: Optional[int] = None) -> None:
         """删一家客户（先确认）。不给 cid = 编辑区里这一家。"""
+        if self._feat.off("customers.edit"):
+            panel = self._detail_state if self._stack.currentWidget() is self._detail_page else self._list_state
+            panel.show_message(self._feat.said("customers.edit"), tone="warn")      # 硬走到：只说这一句
+            return
         if self._writing:
             return
         if self._still_locked():
@@ -2009,6 +2053,10 @@ class CustomersActivity(PageActivity):
         """「双端同步」第一段：后台读两边、算清单（`sync_read_job`），一个字不写。返回一句话（测试看它）。
         **不自动跑**：只有人点了才同步。键灰着还被叫到：正在读 / 写就只回一句、不动状态条；
         连不上就把原因当结果说在状态条上（「没同步成：原因」）。清单还等着人看时再点 = 丢掉那一份、重读。"""
+        if self._feat.off("customers.sync"):
+            said = self._feat.said("customers.sync")          # 硬走到：只说这一句（铁律 12）
+            self._list_state.show_message(said, tone="warn")
+            return said
         why = self._sync_button_reason()
         if why:
             self._sync_sync_button()

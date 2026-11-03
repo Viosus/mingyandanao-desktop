@@ -221,6 +221,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         root.addWidget(self._build_right_column())
         wire_button_cursors(self)
         self._input.installEventFilter(self)
+        # 按岗位开门关门（2026-11-02，`bll/auth/features`）：加号 / 拖文件、「模式切换」、「常用工具」
+        self._apply_features()
         self._compact = False
         #: 拖进来还没处理完的文件卡片 {路径: 卡片}
         self._drop_cards: dict = {}
@@ -627,6 +629,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._input.files_dropped.connect(self._on_input_files)
         # 资源页复制的库里的文件粘进输入框（2026-10-13）：同拖到这一页上
         self._input.library_dropped.connect(self._on_input_library)
+        # 这个岗位放不了文件（2026-11-02 `chat.files`）而粘进来了：说一句原因
+        self._input.files_refused.connect(self._say_files_refused)
         # 常用工具栏（2026-11-01）：缺省收起，输入框那一排「常用工具」键开合；点了其中一样就收起
         from ui.widgets.chat_tools_bar import ChatToolsBar
 
@@ -865,9 +869,14 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         """「模式切换」：工作模式的列表（眼前这个对话用的那个勾着），下面「创建工作模式…」与改、删人建的。
 
         **弹之前不连库**：人建的那几个是进对话页 / 重列会话时一起读好的（`sessions_with_history`）。
-        菜单项只有名字（铁律 12）；创建不了时那一项灰着、不说为什么。"""
+        菜单项只有名字（铁律 12）；创建不了时那一项灰着、不说为什么。岗位用不了「模式切换」的（2026-11-02）只说一句。"""
         from bll.ai import work_modes
 
+        if not getattr(self, "_modes_allowed", True):
+            from bll.auth import features
+
+            self._hint.setText(features.hidden_said("chat.modes") + "。")
+            return
         if self._modes_why:
             self._hint.setText(self._modes_why)
         menu = QMenu(self)
@@ -1728,6 +1737,9 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         """资源页的文件拖进对话（2026-10-07）：它们本来就在库里、有编号，**不再登记一遍**，
         直接记成本会话里「刚放进来的文件」（同拖进一份本机文件、按「让 AI 读」之后那一步），
         下一轮发给对话服务当缺省（`context_files`）。"""
+        if rows and not self._files_allowed():
+            self._say_files_refused()            # 岗位放不了文件（2026-11-02）：一份都不记
+            return
         if self._session_id is None:
             self._add(NoticeLine("还没有打开的对话，文件没有放进来。", "warn"))
             self._scroll_to_bottom()
@@ -1774,9 +1786,13 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self.page_drop_done()
 
     def offer_files(self, paths: list[str]) -> None:
-        """给每份文件出一张卡片。拖拽、拖到输入框上、加号（「文件」图标）都走这里。"""
+        """给每份文件出一张卡片。拖拽、拖到输入框上、加号（「文件」图标）都走这里。
+        岗位放不了文件的（2026-11-02，`chat.files`）：一张卡都不出，只说一句原因。"""
         from ui.widgets.file_drop import FileDropCard
 
+        if paths and not self._files_allowed():
+            self._say_files_refused()
+            return
         self._drop_empty_hint()
         for path in paths:
             card = FileDropCard(path)
@@ -1880,14 +1896,52 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
     # ---------------- 常用工具栏（2026-11-01，见文件头） ----------------
 
     def _toggle_tools(self) -> None:
-        """「常用工具」：开合输入框上面那一条（露着就勾上）。"""
+        """「常用工具」：开合输入框上面那一条（露着就勾上）。岗位用不了常用工具栏的（2026-11-02）什么都不开。"""
+        if not getattr(self, "_tools_allowed", True):
+            self._tools_bar.hide()
+            self._tools_btn.setChecked(False)
+            return
         shown = self._tools_bar.isHidden()
         self._tools_bar.setVisible(shown)
         self._tools_btn.setChecked(shown)
 
     def on_identity_changed(self) -> None:
-        """换了账号 / 刷了令牌（壳层 `refresh_identity` 逐页转调）：看不看得见 AI 规则可能变了。"""
+        """换了账号 / 刷了令牌（壳层 `refresh_identity` 逐页转调）：看不看得见 AI 规则、岗位用得了哪几样可能变了。"""
         self._sync_rule_entries()
+        self._apply_features()
+
+    # ---- 按岗位开门关门（2026-11-02，`bll/auth/features`） ----
+
+    @staticmethod
+    def _files_allowed() -> bool:
+        """这个岗位能不能往对话里放文件（`chat.files`）。"""
+        from bll.auth import features
+
+        return features.allowed("chat.files")
+
+    def _say_files_refused(self) -> None:
+        from bll.auth import features
+
+        self._add(NoticeLine(features.hidden_said("chat.files") + "。", "warn"))
+        self._scroll_to_bottom()
+
+    def _apply_features(self) -> None:
+        """用不了的那几样根本不摆（用户「用户的界面上根本就不显示此功能相应的选项和界面」）：`chat.files` → 加号不摆、
+        拖到框上 / 粘进来的文件不收；`chat.modes` → 「模式切换」不摆；`chat.tools` → 「常用工具」不摆、那一条收起。
+        建页跑一次、换账号再跑。"""
+        from bll.auth import features
+
+        files_ok = features.allowed("chat.files")
+        self._file_btn.setVisible(files_ok)
+        self._input.set_takes_files(files_ok)
+        self._modes_allowed = features.allowed("chat.modes")
+        busy = not self._stop_btn.isHidden()        # 回答的时候「模式切换」本来就让位给转圈（`_set_busy`）
+        self._mode_btn.setVisible(self._modes_allowed and not busy)
+        self._tools_allowed = features.allowed("chat.tools")
+        self._tools_btn.setVisible(self._tools_allowed)
+        if not self._tools_allowed:
+            self._tools_bar.hide()
+            self._tools_btn.setChecked(False)
 
     def _sync_rule_entries(self) -> None:
         """看不到 AI 规则的人（2026-11-01 权限管理）：常用工具栏里「优化转换规则」不摆。进门与换账号时各摆一次。"""
@@ -2463,8 +2517,9 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
     def _set_busy(self, busy: bool, *, keep_hint: bool = False) -> None:
         self._send_btn.setVisible(not busy)
         self._stop_btn.setVisible(busy)
-        # 回答的时候换不了模式：「模式切换」让出位置给转圈与「正在思考…」（见它建的地方）
-        self._mode_btn.setVisible(not busy)
+        # 回答的时候换不了模式：「模式切换」让出位置给转圈与「正在思考…」（见它建的地方）；
+        # 岗位用不了「模式切换」的（2026-11-02）回答完也不摆
+        self._mode_btn.setVisible(not busy and getattr(self, "_modes_allowed", True))
         self._input.setReadOnly(busy)
         if busy:
             self._busy_hint.setText("正在思考…")

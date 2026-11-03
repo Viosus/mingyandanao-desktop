@@ -24,11 +24,17 @@ from web.server import staging
 from web.server.db import bad_request, open_conn
 from web.server.deps import WebUser, current_user
 from web.server.routers.resources import _file_row, _visible_order
+from web.server.features import require_feature
 
 router = APIRouter()
 
 #: 导入那一趟底栏上的动词（同电脑版 `run_import(label="正在导入")`）
 IMPORT_VERB = "正在导入"
+
+
+def _needs(key: str) -> list:
+    """岗位用不了这一样（2026-11-02，`bll/auth/features`）：那一条接口 403、照实说一句（浏览器上那颗键也不摆）。"""
+    return [Depends(require_feature(key))]
 
 
 def _bad(exc: Exception):
@@ -93,7 +99,7 @@ class ImportBody(BaseModel):
     customer: str = ""
 
 
-@router.post("/resources/import")
+@router.post("/resources/import", dependencies=_needs("orders.import"))
 def import_files(body: ImportBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """「导入资料」/ 拖进来 / 粘贴：归到这一单（`order_id`，开着的那个文件夹或拖到的那张卡片）或这个客户名下。"""
     paths = staging.take(user, body.tokens)
@@ -133,7 +139,7 @@ class FinalBody(BaseModel):
     order_id: int
 
 
-@router.post("/resources/final_contracts")
+@router.post("/resources/final_contracts", dependencies=_needs("orders.final"))
 def put_final(body: FinalBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """「放入已制合同」：登记档案（不解析）+ 上云 + 单据类型记成已制合同，放进这一单专门那一格。"""
     from bll.store import folder_actions
@@ -249,7 +255,7 @@ class DeleteBody(BaseModel):
     via: str = "menu"
 
 
-@router.post("/resources/files/delete")
+@router.post("/resources/files/delete", dependencies=_needs("orders.delete"))
 def delete_files(body: DeleteBody, user: WebUser = Depends(current_user)) -> dict:
     """删文件：不带 `confirm` 先回那一句问（电脑版确认框同一句），带了才删（`deletes.delete_files`）。"""
     from bll.store import folder_actions
@@ -266,7 +272,7 @@ def delete_files(body: DeleteBody, user: WebUser = Depends(current_user)) -> dic
     return {"result": said}
 
 
-@router.post("/resources/orders/delete")
+@router.post("/resources/orders/delete", dependencies=_needs("orders.delete"))
 def delete_orders(body: DeleteBody, user: WebUser = Depends(current_user)) -> dict:
     """删订单（只删这几单本身，名下单据全保留）：不带 `confirm` 先回那一句问——
     订单概况那颗「删除订单」问「删除订单号「X」这一单？」，右键菜单问「从列表中删除选中的 N 条订单？」（电脑版同两处）。"""
@@ -300,7 +306,7 @@ class CreateBody(BaseModel):
     delivery_date: str = ""
 
 
-@router.post("/resources/orders")
+@router.post("/resources/orders", dependencies=_needs("orders.new"))
 def create_order(body: CreateBody, user: WebUser = Depends(current_user)) -> dict:
     """「新建订单文件夹」：建一单（订单号可以空着），回它的编号；浏览器接着进这个文件夹。"""
     from bll.store.order_ops import create_order as _create, order_said_of
@@ -320,7 +326,7 @@ class OrderNoBody(BaseModel):
     order_no: str = ""
 
 
-@router.post("/resources/orders/{oid}/order_no")
+@router.post("/resources/orders/{oid}/order_no", dependencies=_needs("orders.edit"))
 def set_order_no(oid: int, body: OrderNoBody, user: WebUser = Depends(current_user)) -> dict:
     """填 / 改 / 清这一单的订单号（空串 = 清掉）；名下资料不动（`order_ops.set_order_no`）。"""
     from bll.store.order_ops import set_order_no as _set
@@ -339,7 +345,7 @@ class StatusBody(BaseModel):
     status: str
 
 
-@router.post("/resources/orders/status")
+@router.post("/resources/orders/status", dependencies=_needs("orders.edit"))
 def set_status(body: StatusBody, user: WebUser = Depends(current_user)) -> dict:
     """改一单或几单的状态（右键「改状态」、文件夹那一行的「信息收集完全」）：判据在 `order_ops.set_status`。"""
     from bll.store import folder_actions

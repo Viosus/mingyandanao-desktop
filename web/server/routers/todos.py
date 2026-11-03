@@ -20,8 +20,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from web.server.deps import WebUser, current_user
+from web.server.features import require_feature
 
-router = APIRouter()
+# 岗位用不了「待办」这一页的人（2026-11-02，`bll/auth/features`）：整个 router 403、照实说一句
+router = APIRouter(dependencies=[Depends(require_feature("todos"))])
 
 _STORE_LOCK = threading.Lock()
 _FAIL_BACKOFF_S = 60

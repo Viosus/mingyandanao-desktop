@@ -13,19 +13,20 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, errorText } from '../api'
 import { zh } from '../locale/zh-CN'
-import { logout, refreshAccount, savePrefs, session } from '../session'
+import { can, logout, refreshAccount, savePrefs, session } from '../session'
 import { restartTour } from '../shell/tour'
 import type { AboutSection } from '../types'
 import PriceBooksSection from '../components/PriceBooksSection.vue'
 
 const route = useRoute()
-const SECTIONS = [
+// 「模型」「价目表」两组按岗位摆（2026-11-02，settings.model / settings.prices，session.can）；账号、外观、关于谁都收不走
+const SECTIONS = computed(() => [
   { key: 'account', label: zh.name.account },
-  { key: 'model', label: zh.name.model },
+  ...(can('settings.model') ? [{ key: 'model', label: zh.name.model }] : []),
   { key: 'appearance', label: zh.name.appearance },
-  { key: 'prices', label: zh.name.prices },
+  ...(can('settings.prices') ? [{ key: 'prices', label: zh.name.prices }] : []),
   { key: 'about', label: zh.name.about },
-]
+])
 const current = ref('account')
 const result = ref('')
 const bad = ref(false)
@@ -43,7 +44,7 @@ const model = ref<ModelPayload | null>(null)
 const cacheSaid = ref('')
 
 function pick(key: string) {
-  current.value = SECTIONS.some((s) => s.key === key) ? key : 'account'
+  current.value = SECTIONS.value.some((s) => s.key === key) ? key : 'account'
   result.value = ''
   if (current.value === 'about') void loadAbout()
   if (current.value === 'model') void loadModel()

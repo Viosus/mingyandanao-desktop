@@ -24,7 +24,7 @@ import { downloadSource } from '../files'
 import { followJob, type JobHandle } from '../jobs'
 import { zh } from '../locale/zh-CN'
 import { router } from '../router'
-import { session } from '../session'
+import { can, session } from '../session'
 import { endTransfer, reportTransfer, startTransfer } from '../shell/progress'
 import type { MenuEntry, PreviewTarget } from '../types'
 import { dropStaged, filesIn, pickFiles, uploadFiles } from '../uploads'
@@ -963,7 +963,7 @@ onBeforeUnmount(() => {
     <div class="bar">
       <a-button v-for="b in buckets" :key="b.key" size="small" :type="b.current ? 'primary' : 'default'"
                 :disabled="b.disabled" @click="setBucket(b.key)">{{ b.label }}</a-button>
-      <IconButton icon="copy" :name="zh.name.copyReport" @click="copyReport" />
+      <IconButton v-if="can('check.copy')" icon="copy" :name="zh.name.copyReport" @click="copyReport" />
       <template v-if="state.key.visible">
         <span class="key-label">{{ zh.name.keyColumn }}</span>
         <a-select class="key-box" size="small" :value="state.keyColumn" :title="state.key.why"

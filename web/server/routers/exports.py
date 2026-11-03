@@ -28,10 +28,16 @@ from pydantic import BaseModel
 
 from web.server.db import bad_request, forbidden, not_found, open_conn
 from web.server.deps import WebUser, current_user
+from web.server.features import require_feature
 
 _LOG = logging.getLogger(__name__)
 
 router = APIRouter()
+
+#: 岗位用不了（2026-11-02，`bll/auth/features`）：交付页与导出台账归 `orders.deliver`，「按库里这一单出订单 / 合同」的前置归
+#: `orders.export`（表单页那个 router 同一个键）；用不了的那一条接口 403、照实说一句。导出产物的下载不拦（读）
+DELIVER = [Depends(require_feature("orders.deliver"))]
+EXPORT = [Depends(require_feature("orders.export"))]
 
 #: 交付页那三条出口
 DELIVER_KINDS = ("plain", "priced", "sheets")
@@ -95,7 +101,7 @@ def _stages_changed() -> None:
 
 # ---------------------------------------------------------------- 交付页
 
-@router.get("/deliver")
+@router.get("/deliver", dependencies=DELIVER)
 def deliver(order_id: int | None = None, user: WebUser = Depends(current_user)) -> dict:
     from bll.exports_flow import (HISTORY_COLUMNS, NO_EXPORTS, contract_target_said, export_history, history_cloud,
                                   history_values, visible_order)
@@ -121,7 +127,7 @@ def deliver(order_id: int | None = None, user: WebUser = Depends(current_user)) 
     }
 
 
-@router.post("/deliver/export")
+@router.post("/deliver/export", dependencies=DELIVER)
 def deliver_export(body: DeliverBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """三条全库导出（不按单分，`bll/exports.py` 取数不带 material_list_id）。后台任务；结果 {ok, said, file}。"""
     what = str(body.what or "")
@@ -164,7 +170,7 @@ def deliver_export(body: DeliverBody, request: Request, user: WebUser = Depends(
 
 # ---------------------------------------------------------------- 台账
 
-@router.post("/exports/ledger")
+@router.post("/exports/ledger", dependencies=DELIVER)
 def ledger(body: LedgerBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """资源页「更多」里的「导出台账」：照检索栏的条件当场查任务单（后台任务）。结果 {ok, said, file}。"""
     raw = {"customer": body.customer, "order_no": body.order_no, "project_name": body.project_name,
@@ -201,7 +207,7 @@ def ledger(body: LedgerBody, request: Request, user: WebUser = Depends(current_u
 
 # ---------------------------------------------------------------- 出订单 / 合同的前置
 
-@router.get("/exports/precheck")
+@router.get("/exports/precheck", dependencies=EXPORT)
 def precheck(order_id: int, form_key: str = "contract", user: WebUser = Depends(current_user)) -> dict:
     """「按库里这一单出订单 / 合同」：这一下落到哪（`bll/exports_flow.precheck`，电脑版同一份）。
     `kind` = form（`page`/`params` 是表单页）/ quote（有片没价；网页版没有报价页，摆 `stay_said`）/ none。"""

@@ -43,7 +43,7 @@ import { exportDocOf, exportLedger } from '../exportsFlow'
 import { askChoice, askConfirm, askForm } from '../dialogs'
 import { downloadFile, fileUrl, setDownloadUrl } from '../files'
 import { zh } from '../locale/zh-CN'
-import { session } from '../session'
+import { can, session } from '../session'
 import { refreshBadges } from '../shell/badges'
 import { filesIn, pickFiles } from '../uploads'
 import type {
@@ -654,26 +654,36 @@ function onDragLeave(ev: DragEvent) {
   }
 }
 
+/** 拖进来 / 粘进来落到哪：已制合同那一签（orders.final）或导入（orders.import）；岗位用不了的一概不收（2026-11-02） */
+function dropLands(): 'final' | 'import' | '' {
+  if (folderId.value !== null && tab.value === 'final') return can('orders.final') ? 'final' : ''
+  return can('orders.import') ? 'import' : ''
+}
+
 async function onDrop(ev: DragEvent) {
   if (!dragHasFiles(ev)) return
   ev.preventDefault()
   const key = cardUnder(ev)
   dragging.value = false
   dropKey.value = null
+  const lands = dropLands()
+  if (!lands) return
   const { files } = filesIn(ev.dataTransfer)
   if (!files.length) return
-  if (folderId.value !== null && tab.value === 'final') await runFinal(files)
+  if (lands === 'final') await runFinal(files)
   else await runImport(files, key)
 }
 
 function onPaste(ev: ClipboardEvent) {
   const t = ev.target as HTMLElement | null
   if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+  const lands = dropLands()
+  if (!lands) return
   // 资源页只收文件、不收截图（同电脑版：粘贴图片只接在整理 / 核对 / 新建文件夹那几个文件框上）
   const { files, pastedImage } = filesIn(ev.clipboardData, { paste: true })
   if (!files.length || pastedImage) return
   ev.preventDefault()
-  if (folderId.value !== null && tab.value === 'final') void runFinal(files)
+  if (lands === 'final') void runFinal(files)
   else void runImport(files)
 }
 
@@ -712,22 +722,29 @@ function fileMenu(ev: MouseEvent, id: number | null) {
     { key: 'copy', label: copyLabel, disabled: !ids.length },
     { key: 'sep2', label: '', divider: true },
     { key: 'all', label: zh.name.selectAll, disabled: !(part.value?.files.length) },
-    { key: 'delete', label: ids.length > 1 ? zh.name.deleteFromList + zh.data.rowsCount(ids.length) : zh.name.deleteFromList,
-      danger: true, disabled: !ids.length },
-    { key: 'sep3', label: '', divider: true },
   ]
+  // 岗位用不了的项不摆（2026-11-02，session.can）：删除（orders.delete）、改单据类型 / 归到订单（orders.edit）、已制合同（orders.final）、
+  // 问 AI（chat）、放进整理 / 核对框（那两页）
+  if (can('orders.delete')) {
+    items.push({ key: 'delete', label: ids.length > 1 ? zh.name.deleteFromList + zh.data.rowsCount(ids.length) : zh.name.deleteFromList,
+      danger: true, disabled: !ids.length })
+  }
+  items.push({ key: 'sep3', label: '', divider: true })
   // 同电脑版：「文件」页签右键改单据类型、放进已制合同；「已制合同」页签右键移出已制合同
-  if (inFinal) items.push({ key: 'unfinal', label: zh.name.unmarkFinal, disabled: !ids.length })
-  else {
-    items.push({ key: 'kind', label: zh.name.changeDocKind, disabled: !ids.length })
-    if (folderId.value !== null) items.push({ key: 'final', label: zh.name.markFinal, disabled: !ids.length })
+  if (inFinal) {
+    if (can('orders.final')) items.push({ key: 'unfinal', label: zh.name.unmarkFinal, disabled: !ids.length })
+  } else {
+    if (can('orders.edit')) items.push({ key: 'kind', label: zh.name.changeDocKind, disabled: !ids.length })
+    if (folderId.value !== null && can('orders.final')) items.push({ key: 'final', label: zh.name.markFinal, disabled: !ids.length })
   }
   // 问 AI（第 4 期，同电脑版两张表的右键）：问句由服务端照电脑版拼
-  if (isBuilt('chat')) items.push({ key: 'sep-ask', label: '', divider: true }, { key: 'ask', label: zh.name.askAi, disabled: !ids.length })
+  if (isBuilt('chat') && can('chat')) items.push({ key: 'sep-ask', label: '', divider: true }, { key: 'ask', label: zh.name.askAi, disabled: !ids.length })
   // 放进核对框 1 / 2（同电脑版两张表的右键；「放进整理」随整理那一期）
-  if (isBuilt('format') || isBuilt('check')) items.push({ key: 'sep4', label: '', divider: true })
-  if (isBuilt('format')) items.push({ key: 'format', label: zh.name.sendToFormat, disabled: !ids.length })
-  if (isBuilt('check')) {
+  const toFormat = isBuilt('format') && can('format')
+  const toCheck = isBuilt('check') && can('check')
+  if (toFormat || toCheck) items.push({ key: 'sep4', label: '', divider: true })
+  if (toFormat) items.push({ key: 'format', label: zh.name.sendToFormat, disabled: !ids.length })
+  if (toCheck) {
     for (const n of [1, 2]) items.push({ key: `check${n}`, label: zh.name.sendToCheck(n), disabled: !ids.length })
   }
   openMenu(ev, items, (key) => {
@@ -836,8 +853,8 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
         <IconButton v-if="folderId !== null" icon="more" :name="zh.name.orderActions" @click="crumbMenu" />
       </template>
       <span class="gap" />
-      <IconButton icon="upload" :name="zh.name.importFiles" data-tour="import" @click="importMenu" />
-      <IconButton icon="plus" :name="zh.name.newOrder" @click="newOrder" />
+      <IconButton v-if="can('orders.import')" icon="upload" :name="zh.name.importFiles" data-tour="import" @click="importMenu" />
+      <IconButton v-if="can('orders.new')" icon="plus" :name="zh.name.newOrder" @click="newOrder" />
       <IconButton icon="more" :name="zh.name.more" @click="moreMenu" />
     </header>
     <div class="stats" data-kind="data">{{ stats }}</div>
@@ -902,13 +919,15 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
     <template v-else>
       <div class="folder-row">
         <div class="folder-meta" data-kind="data">{{ meta }}</div>
-        <a-button v-if="folderId !== null" class="complete pill" shape="round" :disabled="!canComplete" @click="markComplete">
+        <a-button v-if="folderId !== null && can('orders.edit')" class="complete pill" shape="round" :disabled="!canComplete"
+                  @click="markComplete">
           {{ zh.name.markComplete }}
         </a-button>
-        <a-button v-if="folderId !== null && isBuilt('format')" type="primary" class="complete" @click="exportViaFormat">
+        <a-button v-if="folderId !== null && isBuilt('format') && can('orders.export') && can('format')" type="primary"
+                  class="complete" @click="exportViaFormat">
           {{ zh.name.exportOrderContract }}
         </a-button>
-        <a-button v-if="folderId !== null && isBuilt('pricing')" @click="quoteThis">{{ zh.name.quote }}</a-button>
+        <a-button v-if="folderId !== null && isBuilt('pricing') && can('pricing')" @click="quoteThis">{{ zh.name.quote }}</a-button>
       </div>
       <a-tabs v-model:active-key="tab" class="folder-tabs">
         <a-tab-pane v-for="t in tabs" :key="t.key" :tab="tabLabel(t.key)" />
@@ -926,9 +945,9 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
                         @click="openFile(selectedFile)" />
             <IconButton icon="download" :name="zh.name.download" :disabled="!selectedFile"
                         @click="selectedFile && download(selectedFile)" />
-            <IconButton icon="link" :name="zh.name.bindToOrder" @click="bind([...fileSel.selected.value])" />
-            <IconButton icon="edit" :name="zh.name.changeDocKind" @click="changeKind([...fileSel.selected.value])" />
-            <IconButton icon="trash" :name="zh.name.deleteFile" @click="removeFiles([...fileSel.selected.value])" />
+            <IconButton v-if="can('orders.edit')" icon="link" :name="zh.name.bindToOrder" @click="bind([...fileSel.selected.value])" />
+            <IconButton v-if="can('orders.edit')" icon="edit" :name="zh.name.changeDocKind" @click="changeKind([...fileSel.selected.value])" />
+            <IconButton v-if="can('orders.delete')" icon="trash" :name="zh.name.deleteFile" @click="removeFiles([...fileSel.selected.value])" />
           </div>
           <div class="file-body">
             <CardGrid v-if="state.fileView === 'cards'" :items="part.file_cards" :selected="fileSel.selected.value" kind="file"
@@ -952,8 +971,8 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
             <div v-if="folder && folderId !== null" class="summary-keys">
               <IconButton v-if="menuExtra.profile" icon="user" :name="zh.name.customerProfile"
                           @click="folder.order.customer ? menuExtra.profile(folder.order.customer) : say(zh.result.noCustomerName, true)" />
-              <a-button @click="renameFolder">{{ folder.order.order_no ? zh.name.changeOrderNo : zh.name.fillOrderNo }}</a-button>
-              <a-button @click="deleteFolder">{{ zh.name.deleteOrder }}</a-button>
+              <a-button v-if="can('orders.edit')" @click="renameFolder">{{ folder.order.order_no ? zh.name.changeOrderNo : zh.name.fillOrderNo }}</a-button>
+              <a-button v-if="can('orders.delete')" @click="deleteFolder">{{ zh.name.deleteOrder }}</a-button>
             </div>
           </div>
         </template>
@@ -972,7 +991,7 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
             <IconButton icon="eye" :name="zh.name.preview" :disabled="!selectedFile || selectedFile.preview === 'download'"
                         @click="openFile(selectedFile)" />
             <IconButton icon="close" :name="zh.name.unmarkFinal" @click="markFinal([...fileSel.selected.value], false)" />
-            <IconButton icon="trash" :name="zh.name.deleteFile" @click="removeFiles([...fileSel.selected.value])" />
+            <IconButton v-if="can('orders.delete')" icon="trash" :name="zh.name.deleteFile" @click="removeFiles([...fileSel.selected.value])" />
             <span class="gap" />
             <span class="note" data-kind="data">{{ folder.final_note }}</span>
           </div>

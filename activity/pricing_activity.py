@@ -116,6 +116,11 @@ class PricingActivity(PageActivity):
         if action == "finish_return":
             self.finish_and_return()
 
+    def on_identity_changed(self) -> None:
+        """登录 / 登出 / 刷新配置之后壳层逐页调：岗位可能换了，「存成报价文件」那颗键重摆一遍
+        （`bll/auth/features.py` 的 `pricing.save`；报价文件右键的「转成订单」「从列表中删除」建菜单时现问）。"""
+        self._workbench.apply_features()
+
     def show_section(self, key: str) -> None:
         page = self._sections.get(key)
         if page is None:

@@ -72,6 +72,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from bll.auth import features
 from bll.brain import present
 from bll.widgets.theme import T
 from ui.styles.loader import refresh_style, set_btn_role
@@ -260,6 +261,10 @@ class VisitDetail(QWidget):
         super().__init__(parent)
         self.setObjectName("visitDetail")
         self._m: Any = None
+        #: 岗位开不开「重新生成复盘」「删除」这两颗（页面 `set_feature_flags` 按 `bll/auth/features.py` 设，2026-11-02）：
+        #: 用不了就根本不摆，不是灰着
+        self._allow_rerun = True
+        self._allow_delete = True
         #: 上一次摆的时候这一场的状态（写请求回来会就地改 `self._m.status`，不能拿 `self._m` 比）
         self._shown_status = ""
         self._tab = ""
@@ -556,11 +561,13 @@ class VisitDetail(QWidget):
         if _s(_get(m, "status")) == "analyzed" and _get(m, "customer_id") is None and facts_name:
             bar = _Bar("accent")
             bar.v.addWidget(_flow(f"录音里提到客户「{facts_name}」，还没有建档关联。", "visitBarText"))
-            btn = QPushButton(BUILD_CUSTOMER)
-            set_btn_role(btn, "outline")
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.clicked.connect(lambda _c=False, n=facts_name: self.build_customer.emit(n))
-            bar.v.addWidget(btn, 0, Qt.AlignmentFlag.AlignRight)
+            # 「建档并关联」去客户页新建一家：这个岗位用不了「新建客户」就根本不摆这颗键（事实那一句照说，2026-11-02）
+            if features.allowed("customers.new"):
+                btn = QPushButton(BUILD_CUSTOMER)
+                set_btn_role(btn, "outline")
+                btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn.clicked.connect(lambda _c=False, n=facts_name: self.build_customer.emit(n))
+                bar.v.addWidget(btn, 0, Qt.AlignmentFlag.AlignRight)
             self._head_v.addWidget(bar)
         _show_built(self._head)
 
@@ -584,9 +591,18 @@ class VisitDetail(QWidget):
         self._btn_finish.setVisible(show_finish)
         has_audio = _get(m, "has_audio") is True
         self._btn_finish.setEnabled(show_finish and has_audio and not uploading)
-        self._btn_rerun.setVisible(can_rerun(m))
+        self._btn_rerun.setVisible(can_rerun(m) and self._allow_rerun)
         self._sync_rerun_busy()
+        self._btn_delete.setVisible(self._allow_delete)
         self._btn_delete.setEnabled(not uploading)
+
+    def set_feature_flags(self, *, rerun: bool, delete: bool) -> None:
+        """页面按岗位设「重新生成复盘」「删除」摆不摆（`bll/auth/features.py` 的 `meetings.rerun` / `meetings.delete`，
+        2026-11-02）：用不了的根本不摆。摆着一场就当场重排动作行。"""
+        self._allow_rerun = bool(rerun)
+        self._allow_delete = bool(delete)
+        if self._m is not None:
+            self._sync_actions()
 
     def _sync_rerun_busy(self) -> None:
         """「重新生成复盘」能不能点：页面正在跑这一场、或「不确定成没成」按住的那几分钟里灰着（不说为什么）。"""

@@ -318,6 +318,10 @@ class EyeController(QObject):
         if self._disposed or not self._enabled:
             return
         self.bubbles.hide()
+        why = self._hidden_said("chat")
+        if why:                                  # 岗位用不了明言AI（2026-11-02）：窗里的 AI 栏与半屏对话都不开
+            self._tell(why, problem=True)
+            return
         win = self._win
         if self.main_window_is_up():
             self._open_chat_in_window()
@@ -371,6 +375,11 @@ class EyeController(QObject):
             # 不是哪一页、不借页面控件：「正摆在眼前 / 开在单独窗口里」那两道判断不适用
             self._open_compact(key)
             return
+        why = self._hidden_said(key)
+        if why:                                  # 岗位用不了那一页（2026-11-02）：小窗不借它的控件，只说一句
+            self.bubbles.hide()
+            self._tell(why, problem=True)
+            return
         win = self._win
         title = getattr(win._pages.get(key), "page_title", key) or key   # noqa: SLF001
         # **那一页正摆在人眼前时不借**——借了他正看着的那一页当场空掉一块。
@@ -392,6 +401,16 @@ class EyeController(QObject):
             self._tell(f"「{title}」这一页正摆在眼前，小窗口开不了", problem=True)
             return
         self._open_compact(key)
+
+    @staticmethod
+    def _hidden_said(key: str) -> str:
+        """这个岗位用不了 `key` 那一页时那一句（2026-11-02，`bll/auth/features`；目录外的恒能用）；用得了回空串。"""
+        try:
+            from bll.auth import features
+
+            return "" if features.allowed(key) else features.hidden_said(key)
+        except Exception:  # noqa: BLE001 - 判不出来就照旧开
+            return ""
 
     def _open_compact(self, key: str) -> None:
         """开眼睛头上那扇小窗（`key` 那一页）。对话是整页借走的，右边那一格收起来。"""

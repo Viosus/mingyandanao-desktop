@@ -182,8 +182,12 @@ def _file_rows(conn, ids: list[int]) -> dict[int, dict]:
 def file_delete(conn: sqlite3.Connection, args: dict) -> str:
     """删几份文件（档案行 + 由它解析出的任务单 / 料单 / 合同 + 数据盘上的老归档副本）。写操作，过确认卡片。
     与资源页「删除」同一个函数（`deletes.delete_files`），原件与云端对象不动。"""
+    from bll.ai.role_gate import deny
     from bll.store.deletes import delete_files
 
+    held = deny("orders.delete", "，没有删。")          # 岗位硬闸（2026-11-02）：界面上不摆的，模型替人点了也不做
+    if held:
+        return held
     ids = _ints(args.get("file_ids") if args.get("file_ids") is not None else args.get("file_id"))
     if not ids:
         return "参数缺失：file_ids（要删的文件编号）"
@@ -267,8 +271,12 @@ def _orders_of(conn, args: dict) -> tuple[list[dict], list[str]]:
 def order_delete(conn: sqlite3.Connection, args: dict) -> str:
     """删几单（订单）。写操作，过确认卡片。与资源页删订单同一个函数（`deletes.delete_order`）：
     只删这一行，名下的文件、任务单、料单、合同、核对记录、报价、沟通记录一律解绑、内容都还在。"""
+    from bll.ai.role_gate import deny
     from bll.store.deletes import delete_order
 
+    held = deny("orders.delete", "，没有删。")          # 岗位硬闸（2026-11-02）
+    if held:
+        return held
     found, missing = _orders_of(conn, args)
     if not found and not missing:
         return "参数缺失：order_nos（要删的订单号；还没有订单号的单传 order_ids）"
@@ -296,8 +304,13 @@ def order_rename(conn: sqlite3.Connection, args: dict) -> str:
     """填 / 改 / 清一单的订单号（2026-10-23 只用订单号：ERP 里开了单、号到了就填上；`new_no` 空串 = 清掉）。
     写操作，过确认卡片。与资源页同一个函数（`order_ops.set_order_no`，号的形态与一号一单都在那里判）。
     还没有订单号的单由 `order_id` 指。"""
+    from bll.ai.role_gate import deny
     from bll.ai.tools import find_order_arg
     from bll.store.order_ops import set_order_no
+
+    held = deny("orders.edit", "，没有改。")          # 岗位硬闸（2026-11-02）
+    if held:
+        return held
 
     if "new_no" not in args:
         return "参数缺失：new_no（填成哪个订单号；要清掉请显式传空串）"
@@ -313,8 +326,12 @@ def order_rename(conn: sqlite3.Connection, args: dict) -> str:
 def precheck_order_rename(conn: sqlite3.Connection, args: dict) -> str:
     """弹确认卡之前看一眼（`ToolSpec.precheck`）：新号的形态不对（`LS1` 这类）就当场拦下，别让人确认一张一定执行不成的卡
     （2026-10-23 放行审）。判据就是 `order_ops.order_no_problem`；一号一单照旧由 handler 里的 `set_order_no` 判。"""
+    from bll.ai.role_gate import deny
     from bll.store.order_ops import order_no_problem
 
+    held = deny("orders.edit", "，没有改。")          # 岗位硬闸（2026-11-02）：卡片都不弹
+    if held:
+        return held
     raw = str(args.get("new_no") or "").strip()
     if not raw:
         return ""                    # 清掉订单号：没有形态可核
@@ -345,9 +362,13 @@ def preview_order_rename(conn: sqlite3.Connection, args: dict) -> list[str]:
 
 def file_set_kind(conn: sqlite3.Connection, args: dict) -> str:
     """改一份文件的单据类型（资源页「改单据类型」同一个函数 `stores.set_doc_kind`，能选的同界面那几种）。写操作。"""
+    from bll.ai.role_gate import deny
     from bll.store.customer_overview import EDITABLE_DOC_KINDS, doc_kind_zh
     from bll.store.stores import set_doc_kind
 
+    held = deny("orders.edit", "，没有改。")          # 岗位硬闸（2026-11-02）
+    if held:
+        return held
     ids = _ints(args.get("file_id"))
     if not ids:
         return "参数缺失：file_id"
@@ -378,9 +399,13 @@ def file_parse(conn: sqlite3.Connection, args: dict) -> str:
     """把库里已登记的一份文件解析入库（读成料单 / 合同 / 任务单明细写进业务库），写回原来那条档案、不新登记
     （2026-10-14 用户「解析入库还是需要的」；`bll/sources/reparse.parse_registered`）。写操作，过确认卡片。
     `order_no` / `order_id` = 挂到哪一单（合同也挂到这一单，2026-10-23 起合同上的合同号不读）；不给就照这份文件原来挂的。"""
+    from bll.ai.role_gate import deny
     from bll.ai.tools import find_order_arg
     from bll.sources.reparse import parse_registered
 
+    held = deny("orders.import", "，没有解析。")        # 岗位硬闸（2026-11-02）：解析入库归「导入资料」
+    if held:
+        return held
     ids = _ints(args.get("file_id"))
     if not ids:
         return "参数缺失：file_id"

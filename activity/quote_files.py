@@ -18,6 +18,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLineEdit, QTableWidget, QTableWidgetItem, QVBoxLayout
 
 from bll import errtext
+from bll.auth import features
 from bll.quote import store
 from bll.quote.store import QuoteStoreUnavailable
 from bll.widgets import quote_text as qt
@@ -81,7 +82,7 @@ class QuoteFiles(QFrame):
         menu = install_row_menu(
             self._table, kind="quote_doc", label="报价文件", row_getter=self._row_of,
             on_open=self._open_row, on_delete=self._delete_rows, extra=self._menu_extra,
-            on_result=self.said.emit)
+            on_result=self.said.emit, delete_feature="pricing.delete")
         menu.ask_ai.connect(self.ask_ai)
         mark_anchor(self._table, "files")          # 新手引导的锚（config/prompt_tour.md `page:pricing`）
         col.addWidget(self._table, 1)
@@ -148,6 +149,10 @@ class QuoteFiles(QFrame):
     def _delete_rows(self, rows: list[dict]) -> str:
         from bll.quote import service
 
+        if not features.allowed("pricing.delete"):
+            said = features.hidden_said("pricing.delete")       # 硬走到：只说这一句（铁律 12）
+            self.said.emit(said)
+            return said
         conn = self._connect()
         if conn is None:
             return ""
@@ -171,12 +176,17 @@ class QuoteFiles(QFrame):
         return said
 
     def _menu_extra(self, menu, rows: list[dict]) -> None:
+        if not features.allowed("pricing.to_order"):
+            return                       # 这个岗位用不了「转成订单」：根本不摆这一项（2026-11-02）
         act = menu.addAction(qt.NAMES["to_order"], lambda: self._to_order(rows[0]))
         act.setEnabled(len(rows) == 1)
 
     def _to_order(self, r: dict) -> None:
         from bll.quote import service
 
+        if not features.allowed("pricing.to_order"):
+            self.said.emit(features.hidden_said("pricing.to_order"))      # 硬走到：只说这一句
+            return
         conn = self._connect()
         if conn is None:
             return

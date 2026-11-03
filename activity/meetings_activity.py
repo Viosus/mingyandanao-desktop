@@ -257,6 +257,7 @@ from PySide6.QtWidgets import (
 
 from activity._base import PageActivity
 from activity.brain_tasks import BrainTask, ReadGeneration, discard_on_finish
+from activity.feature_gates import PageFeatures
 from bll.brain import audio_sniff, present
 from bll.brain import upload as recording_upload
 from bll.brain.errors import BrainError
@@ -711,6 +712,9 @@ class MeetingsActivity(PageActivity):
     # ================================================================== 建
 
     def _build(self) -> None:
+        #: 岗位能用这一页的哪几样（`activity/feature_gates.py`，2026-11-02）：上传录音 / 重新生成复盘 / 团队共享 / 删除记录。
+        #: 建页算一次，换身份 `on_identity_changed` 再算；键、页签、详情上的那两颗照它摆 / 藏，硬调到只回那一句
+        self._feat = PageFeatures("meetings.upload", "meetings.rerun", "meetings.delete")
         self._list_reads = ReadGeneration()
         self._detail_reads = ReadGeneration()
         self._tr_reads = ReadGeneration()
@@ -860,7 +864,7 @@ class MeetingsActivity(PageActivity):
         self._stack.addWidget(self._build_team_detail_view())
         wire_button_cursors(self)
         self._render_list()
-        self._refresh_admin()
+        self._apply_features()
 
     def _build_list_view(self) -> QWidget:
         view = QWidget()
@@ -1135,6 +1139,7 @@ class MeetingsActivity(PageActivity):
         所以「上传不了：还没登录」那一句另带 `_CANT_UPLOAD_TAG`，由 `_check_identity` 的 back 那一路直接摘掉
         （四次复核 F3）。
         """
+        self._apply_features()                   # 岗位可能换了：门重新开关一遍（2026-11-02）
         state = self._check_identity()
         if state not in ("switched", "back") or not self._entered:
             return
@@ -1395,6 +1400,15 @@ class MeetingsActivity(PageActivity):
             _log(f"读本机身份出错：{type(exc).__name__}")
             return False
 
+    def _apply_features(self) -> None:
+        """按岗位把用不了的子功能从这一页上拿掉（根本不摆，不是灰着；判据只在 `bll/auth/features.py`，2026-11-02）：
+        「上传录音」在这里藏；「我的 / 团队共享」那一排跟着 `_refresh_admin`；详情上的「重新生成复盘」「删除」交给
+        `VisitDetail.set_feature_flags`；卡片「···」里的「删除这场录音」建菜单时问。"""
+        self._feat.reload()
+        self._feat.place(self._upload_btn, "meetings.upload")
+        self._detail.set_feature_flags(rerun=self._feat.ok("meetings.rerun"), delete=self._feat.ok("meetings.delete"))
+        self._refresh_admin()
+
     def _refresh_admin(self) -> None:
         """重判是不是管理员：「我的 / 团队共享」那一排只给管理员摆；不是管理员了还停在团队共享，退回「我的」
         （不顺手取数：下一次进页 / 刷新时再取）。"""
@@ -1571,6 +1585,8 @@ class MeetingsActivity(PageActivity):
         """`focus: "upload"` 那一步（复核 #215）：不用弹窗就能判的当场判、当场回；能往下走就把 `start_upload`
         排到事件循环下一轮（它再判一遍：这中间可能已经有人点了「上传录音」），回 `UPLOAD_PICKER_QUEUED`。
         测试置 `_exec_dialogs = False` 时不排（同整理页），照 `start_upload` 在那种情形下的说法回。"""
+        if self._feat.off("meetings.upload"):
+            return self._feat.said("meetings.upload")          # 硬走到：只说这一句（铁律 12）
         refused = self._upload_refusal()
         if refused:
             return refused
@@ -2917,6 +2933,10 @@ class MeetingsActivity(PageActivity):
 
         **先看是不是正在传，再看有没有登录**（复核 #126）：传着的那一趟拿的是开始时的令牌，登录失效了照样在传；
         原先先判登录，传着的时候点这颗键回的是「上传不了录音：还没登录」，「停止」再也挂不回来。"""
+        if self._feat.off("meetings.upload"):
+            said = self._feat.said("meetings.upload")          # 硬走到：只说这一句（铁律 12）
+            self._list_say(said, "warn")
+            return said
         refused = self._upload_refusal()
         if refused:
             return refused
@@ -3297,6 +3317,9 @@ class MeetingsActivity(PageActivity):
         上一次「不确定成没成」、还在按住的那几分钟里 → 正在跑 / 正在看转写 → 还有改动在保存；
         复盘失败的场先看有没有转写；已复盘的直接问一句再发。"""
         mid = _int(mid)
+        if self._feat.off("meetings.rerun"):
+            self._panel_say(mid, self._feat.said("meetings.rerun"), "warn")      # 硬走到：只说这一句
+            return
         if self._refuse_uploading(mid):
             return
         m = self._meeting_for(mid)
@@ -3832,6 +3855,9 @@ class MeetingsActivity(PageActivity):
     def delete(self, mid: Any = None) -> None:
         """删这场录音：先问一句（危险动作，缺省焦点在「取消」），再 DELETE。已共享的 409 原话照说。"""
         mid = _int(mid)
+        if self._feat.off("meetings.delete"):
+            self._panel_say(mid, self._feat.said("meetings.delete"), "warn")      # 硬走到：只说这一句
+            return
         if self._refuse_uploading(mid):
             return
         if mid is None or self._meeting_for(mid) is None:
@@ -3940,19 +3966,23 @@ class MeetingsActivity(PageActivity):
         view = menu.addAction(MENU_VIEW)
         link = menu.addAction(MENU_LINK)
         copy = menu.addAction(MENU_COPY)
-        menu.addSeparator()
-        delete = menu.addAction(MENU_DELETE)
+        delete = None
+        if self._feat.ok("meetings.delete"):       # 这个岗位用不了「删除记录」：根本不摆这一项（2026-11-02）
+            menu.addSeparator()
+            delete = menu.addAction(MENU_DELETE)
         if m is None or mid in self._uploading:
             # 一张卡片都没有；或者这一场的录音正从这台电脑上传：服务器上它还没录音，四项都等传完（卡片上的
             # 「···」本来就灰着，这里兜住键盘与排查脚本那条路）。灰着不说为什么（铁律 12）
             for act in (view, link, copy, delete):
-                act.setEnabled(False)
+                if act is not None:
+                    act.setEnabled(False)
         else:
             view.triggered.connect(lambda _c=False, x=mid: self.open_meeting(x))
             link.triggered.connect(lambda _c=False, x=mid: self._pick_customer(x))
             copy.setEnabled(_s(_get(m, "status")) == "analyzed")
             copy.triggered.connect(lambda _c=False, x=mid: self.copy_minutes(x))
-            delete.triggered.connect(lambda _c=False, x=mid: self.delete(x))
+            if delete is not None:
+                delete.triggered.connect(lambda _c=False, x=mid: self.delete(x))
         if self._last_menu is not None:
             try:
                 self._last_menu.deleteLater()

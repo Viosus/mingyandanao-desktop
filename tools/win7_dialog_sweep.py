@@ -992,6 +992,33 @@ def main() -> int:
                                   fixed_keys={"u:a"}).exec()
 
     cases.append(("权限管理 能看到的文件夹（挑人）", _picker_case))
+    outsource = pages.get("outsource")
+    if outsource is not None and hasattr(outsource, "share_files"):
+        # 侧栏「外协管理」给选中的文件挑外协人员那一扇（2026-11-02，PeoplePickerDialog）：不连库——
+        # 往页面里塞一单一份文件与一个外协人员，选中那一行就能真 exec；关掉 = 什么都不发
+        def _share_case(p=outsource):
+            from bll.auth.outsource_admin import Outsourcer
+
+            saved = (p._order_id, list(p._files), dict(p._shares), list(p._people), p._exec_dialogs)  # noqa: SLF001
+            p._order_id, p._shares, p._exec_dialogs = 1, {}, True                                   # noqa: SLF001
+            p._files = [{"id": 1, "name": "示例合同.pdf", "orig_name": "示例合同.pdf",               # noqa: SLF001
+                         "doc_kind": "contract", "created_at": ""}]
+            p._people = [Outsourcer("wx", "外协甲")]                                                  # noqa: SLF001
+            try:
+                p._fill_files()                                                                     # noqa: SLF001
+                p._file_table.selectRow(0)                                                          # noqa: SLF001
+                return p.share_files()
+            finally:
+                p._order_id, p._files, p._shares, p._people, p._exec_dialogs = saved                # noqa: SLF001
+                p._fill_files()                                                                     # noqa: SLF001
+
+        cases.append(("外协管理 外协可见（挑人）", _share_case))
+    access = pages.get("access")
+    if access is not None and hasattr(access, "_delete_confirm"):
+        # 「岗位」那一段删岗位之前那一问（2026-11-02，ConfirmDialog）：页面上真弹的就是它建的那一扇（同一份字、同一种键），
+        # 不走 `delete_role`——那一条先要表里有一个没人用的岗位，没有就早退空跑。关掉 = 什么都不删
+        cases.append(("权限管理 删除岗位（确认框）",
+                      lambda: access._delete_confirm("营运").exec()))                     # noqa: SLF001
     cases.append(("壳层 退出确认", lambda: window._confirm_exit()))      # noqa: SLF001
 
     # Excel 页 有未保存改动时换表 / 换文件（2026-09-28 从 QMessageBox 换成 ConfirmDialog）：

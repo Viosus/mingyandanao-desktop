@@ -30,8 +30,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from web.server.deps import WebUser, current_user
+from web.server.features import require_feature
 
-router = APIRouter()
+# 岗位用不了「双端同步」（`customers.sync`，2026-11-02）的人：这一套接口（含 meta）403、照实说一句；浏览器那颗键也不摆
+router = APIRouter(dependencies=[Depends(require_feature("customers.sync"))])
 
 #: 读好了没人看的那一份最多留多久（秒）；在读 / 在写的不清
 KEEP_S = 6 * 3600

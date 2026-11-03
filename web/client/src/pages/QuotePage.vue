@@ -24,7 +24,7 @@ import { followJob, type JobHandle } from '../jobs'
 import { zh } from '../locale/zh-CN'
 import type { QuoteFileRow, QuoteMeta, QuoteReply, QuoteSource, QuoteState } from '../quoteTypes'
 import { go, router } from '../router'
-import { session } from '../session'
+import { can, session } from '../session'
 import { endTransfer, reportTransfer, startTransfer } from '../shell/progress'
 import type { MenuEntry } from '../types'
 import { dropStaged, filesIn, pickFiles, uploadFiles } from '../uploads'
@@ -459,12 +459,11 @@ function onFileMenu(ev: MouseEvent, id: number | null) {
   if (id === null) return
   if (!fileSel.value.includes(id)) fileSel.value = [id]
   const ids = fileSel.value.slice()
-  openMenu(ev, [
-    { key: 'open', label: names.value.open || '', disabled: ids.length !== 1 },
-    { key: 'to_order', label: names.value.to_order || '', disabled: ids.length !== 1 },
-    { key: 'sep', label: '', divider: true },
-    { key: 'delete', label: names.value.delete || '', danger: true },
-  ], (key) => {
+  // 岗位用不了的项不摆（2026-11-02，session.can）：转成订单（pricing.to_order）、删除报价文件（pricing.delete）
+  const entries: MenuEntry[] = [{ key: 'open', label: names.value.open || '', disabled: ids.length !== 1 }]
+  if (can('pricing.to_order')) entries.push({ key: 'to_order', label: names.value.to_order || '', disabled: ids.length !== 1 })
+  if (can('pricing.delete')) entries.push({ key: 'sep', label: '', divider: true }, { key: 'delete', label: names.value.delete || '', danger: true })
+  openMenu(ev, entries, (key) => {
     if (key === 'open') void openFile(ids[0])
     else if (key === 'to_order') void toOrder(ids[0])
     else if (key === 'delete') void removeFiles(ids)
@@ -666,7 +665,7 @@ onBeforeUnmount(() => {
             <a-button @click="discount">{{ names.discount }}</a-button>
             <a-button @click="wholeItem">{{ names.whole }}</a-button>
           </div>
-          <a-button type="primary" @click="save">{{ names.save }}</a-button>
+          <a-button v-if="can('pricing.save')" type="primary" @click="save">{{ names.save }}</a-button>
         </section>
       </div>
     </template>

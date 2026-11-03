@@ -26,7 +26,7 @@ import { useSelection } from '../composables/selection'
 import { followJob, type JobHandle } from '../jobs'
 import { zh } from '../locale/zh-CN'
 import { go, openTarget } from '../router'
-import { session } from '../session'
+import { can, session } from '../session'
 import { setTodoBadge, todoPulse } from '../shell/badges'
 import type { CardJson, MenuEntry, OrdersPayload, TodoItem, TodosPayload } from '../types'
 import { makeOrderWrites } from '../composables/orderWrites'
@@ -335,11 +335,12 @@ function onOrderMenu(ev: MouseEvent, id: number | null) {
   menu.value = { open: true, x: ev.clientX, y: ev.clientY, items, on }
 }
 
-watch(todoPulse, () => void loadTodos())
+watch(todoPulse, () => { if (can('home.todos') && can('todos')) void loadTodos() })
 onMounted(() => {
-  void loadQuick()
-  void loadTodos()
-  void loadFolders()
+  // 岗位用不了的那一块（2026-11-02，session.can）不摆、也不去取
+  if (can('home.quick')) void loadQuick()
+  if (can('home.todos') && can('todos')) void loadTodos()
+  if (can('home.folders')) void loadFolders()
 })
 onBeforeUnmount(() => job?.close())
 </script>
@@ -347,8 +348,8 @@ onBeforeUnmount(() => job?.close())
 <template>
   <div class="page-root home">
     <div class="column">
-      <HomePrompt v-if="isBuilt('chat')" data-tour="prompt" @said="(text: string, isBad: boolean) => say(text, isBad)" />
-      <template v-if="actions.length || quick">
+      <HomePrompt v-if="isBuilt('chat') && can('chat')" data-tour="prompt" @said="(text: string, isBad: boolean) => say(text, isBad)" />
+      <template v-if="can('home.quick') && (actions.length || quick)">
         <div class="qa-head">
           <span class="section-title">{{ zh.name.youCanAlso }}</span>
           <span class="gap" />
@@ -359,10 +360,10 @@ onBeforeUnmount(() => job?.close())
       </template>
       <div v-if="note" class="result-line" :class="{ bad }" role="status">{{ note }}</div>
 
-      <TodoBar :items="homeItems" :note="todoNote" :collapsed="todosCollapsed" @toggle="toggleTodos"
-               @activate="onTodoActivate" @done="onTodoDone" @add="onTodoAdd" @remove="onTodoRemove" />
+      <TodoBar v-if="can('home.todos') && can('todos')" :items="homeItems" :note="todoNote" :collapsed="todosCollapsed"
+               @toggle="toggleTodos" @activate="onTodoActivate" @done="onTodoDone" @add="onTodoAdd" @remove="onTodoRemove" />
 
-      <div class="folders-head">
+      <div v-if="can('home.folders')" class="folders-head">
         <span class="section-title">{{ zh.name.orderFolders }}</span>
         <span v-if="count !== null" class="count" data-kind="data">{{ count }}</span>
         <IconButton icon="refresh" :name="zh.name.refreshFolders" @click="loadFolders" />
@@ -380,7 +381,7 @@ onBeforeUnmount(() => job?.close())
         <IconButton icon="grid" :name="zh.name.viewCards" :class="{ on: view === 'cards' }" @click="setView('cards')" />
         <IconButton icon="list" :name="zh.name.viewRows" :class="{ on: view === 'rows' }" @click="setView('rows')" />
       </div>
-      <div class="grid-box" data-tour="folders">
+      <div v-if="can('home.folders')" class="grid-box" data-tour="folders">
         <CardGrid v-if="view === 'cards'" :items="list?.cards ?? []" :selected="orderSel.selected.value" kind="folder"
                   :max-columns="4" :min-width="200" :empty-text="emptyText" :chip-colors="list?.chip_colors"
                   @pick="(k, ev) => orderSel.click(k as number, ev)" @clear="orderSel.clear()"

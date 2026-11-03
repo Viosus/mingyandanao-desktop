@@ -328,7 +328,8 @@ function pick(key: string) {
 watch(() => [route.query.focus, route.query.feature, route.query.select] as const, ([focus]) => {
   const key = String(focus || '')
   const keys = segments.value.map((s) => s.key)
-  current.value = keys.includes(key) ? key : current.value
+  // 服务端只交这个人看得到、用得了的几段（限制 + 岗位，2026-11-02）：点名的、记着的那一段不在名册上就落到第一段
+  current.value = keys.includes(key) ? key : (keys.includes(current.value) ? current.value : (keys[0] || current.value))
   load(current.value)
 }, { immediate: true })
 

@@ -18,6 +18,9 @@ ERPF 缺省是运营部**自己电脑上的单机应用**，不是多人服务�
    - 验签不过 / 已过期 / 超出 `cache_ttl_s` 离线沿用时长 / 没有凭证文件
      ⇒ Identity(username="", membership="basic", via="cache")，`.authenticated`
        为 False，等同未登录，不放行任何等级（连 basic 都不放）。
+3. 等级之上还有四层，都取自签过名的令牌、各自只在一处判（2026-11-02 起）：能力 `c`（`caps.py`，多给的）、
+   限制 `l`（`limits.py`，少看的）、文件夹范围 `p`（`limits.py`）、岗位 `r` / `f`（`features.py`：这个岗位能用哪些功能，
+   用不了的界面上根本不摆）。没有那一格 = 老令牌 / 没设过，行为与改之前逐字相同。
 
 价格口径（`can_see_price`，容易混，务必分清两件事）
 ----------------------------------------------------
@@ -224,6 +227,11 @@ class Identity:
     #: 能看「和这些人相关」的订单文件夹（`u:账号` / `n:姓名`，自己在最前）；**None = 全部**。
     #: 判据只在 `bll/auth/limits.py`，别在别处读它。
     scope: tuple[str, ...] | None = None
+    #: 这个人在这家公司的岗位名（令牌里的 `r`，2026-11-02）；没岗位是空串。只用来显示。
+    role: str = ""
+    #: 这个岗位能用的功能键（令牌里的 `f`，`bll/auth/features.py` 的目录）；**None = 没岗位 = 不限**。
+    #: 判据只在 `bll/auth/features.py`，别在别处读它。
+    features: tuple[str, ...] | None = None
 
     @property
     def authenticated(self) -> bool:
@@ -434,6 +442,8 @@ def current_identity(cfg: dict | None = None) -> Identity:
         caps=claims.get("caps"),
         limits=claims.get("limits") or (),
         scope=claims.get("people"),
+        role=str(claims.get("role") or ""),
+        features=claims.get("features"),
     )
 
 
@@ -567,7 +577,8 @@ def save_session(*, username: str, token: str, session_token: str = "",
     )
     return Identity(username=resolved_name, membership=membership, via="cloud",
                     server_id=got_sid or str(server_id or ""), caps=claims.get("caps"),
-                    limits=claims.get("limits") or (), scope=claims.get("people"))
+                    limits=claims.get("limits") or (), scope=claims.get("people"),
+                    role=str(claims.get("role") or ""), features=claims.get("features"))
 
 
 def _rejection_detail(resp) -> str:
@@ -683,7 +694,8 @@ def login(username: str, password: str, cfg: dict | None = None) -> Identity:
     )
     return Identity(username=resolved_name, membership=membership, via="cloud",
                     server_id=got_sid, caps=claims.get("caps"), limits=claims.get("limits") or (),
-                    scope=claims.get("people"))
+                    scope=claims.get("people"), role=str(claims.get("role") or ""),
+                    features=claims.get("features"))
 
 
 def login_payload(username: str, password: str) -> dict:

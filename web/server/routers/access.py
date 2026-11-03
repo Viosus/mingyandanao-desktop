@@ -12,6 +12,11 @@
 保存：浏览器交回自己读进来那一刻的样子（`before`）与改完的样子（`after`），**只把这个人在页上真改了的那几格**套到账号服务此刻的
 那一份上再比（`access_admin.changes`）——别的管理员同时改过的格子不会被这边读进来的旧值冲掉，账号服务认得、我们不认得的限制原样留着。
 被改的人重新登录网页版（或电脑版重启 / 点「刷新配置」、手机重新打开 App）才生效。
+
+岗位（2026-11-02，第三段「岗位」+ 人员那一段的「岗位」一列）：岗位表、人员下拉的选项、功能目录（`bll/auth/features.PAGES`，画勾选树用）、
+恒勾着的那几页都在 `GET /api/access` 里；`POST /api/access/roles`（新建）、`PUT /api/access/roles/{id}`（只发改了的那几格，
+`access_admin.role_changed`）、`DELETE /api/access/roles/{id}`（浏览器先问过一句；上面还有人账号服务拒绝、照它说）；给人改岗位照旧走
+`POST /api/access/save` 的 `role`（`changes` 会比它）。字全是 `access_admin.ROLE_*`，判据与请求全在 bll。
 """
 
 from __future__ import annotations
@@ -51,6 +56,11 @@ def _texts() -> dict:
         "all_choice": access_admin.SCOPE_ALL_CHOICE, "some_choice": access_admin.SCOPE_SOME_CHOICE,
         "scope_title": access_admin.SCOPE_TITLE, "assign_title": access_admin.ASSIGN_TITLE,
         "admin_all": access_admin.ADMIN_ALL_SCOPE, "no_change": access_admin.NO_CHANGE,
+        # 岗位那一段的字（2026-11-02，电脑版 access_activity 同一份常量）
+        "role_none": access_admin.ROLE_NONE, "role_new": access_admin.ROLE_NEW, "role_delete": access_admin.ROLE_DELETE,
+        "role_save": access_admin.ROLE_SAVE, "role_name": access_admin.ROLE_NAME_LABEL,
+        "role_features_title": access_admin.ROLE_FEATURES_TITLE, "role_all": access_admin.ROLE_ALL,
+        "role_none_selected": access_admin.ROLE_NONE_SELECTED, "role_name_max": access_admin.ROLE_NAME_MAX,
     }
 
 
@@ -60,7 +70,31 @@ def _member_view(m, people, members) -> dict:
     return {"username": m.username, "name": m.name, "membership_label": m.membership_label, "fixed": m.fixed,
             "key": m.key, "scope": None if m.scope is None else list(m.scope),
             "scope_text": access_admin.scope_text(m, people, members),
-            "switches": access_admin.switches_of(m)}
+            "switches": access_admin.switches_of(m),
+            # 岗位（2026-11-02）：id（null = 没岗位）与那一格的字（管理员写「全部」，同「能看到的文件夹」那一格）
+            "role": m.role_id, "role_text": access_admin.role_text(m)}
+
+
+def _role_view(r) -> dict:
+    """岗位表的一行：名字、能用的功能（存着的那一串、展开的具体键、那一格的字）、上面有几个人。"""
+    from bll.auth import access_admin
+
+    return {"id": int(r.id), "name": r.name, "features": list(r.features), "granted": sorted(r.granted()),
+            "all": bool(r.is_all()), "text": access_admin.role_features_text(r),
+            "members": list(r.members), "count": len(r.members), "builtin": bool(r.builtin)}
+
+
+def _catalog() -> list[dict]:
+    """功能目录（`bll/auth/features.PAGES`）：浏览器照它画勾选树，一页一个父勾、下面是子功能；`always` 里的那一页恒勾着、灰着。"""
+    from bll.auth import features
+
+    return [{"key": p.key, "label": p.label, "subs": [{"key": k, "label": zh} for k, zh in p.subs]} for p in features.PAGES]
+
+
+def _roles(request: Request) -> tuple[list | None, str]:
+    from bll.auth import access_admin
+
+    return access_admin.list_roles(**_glass_args(request))
 
 
 def _folder_view(r: dict, people, members) -> dict:
@@ -90,10 +124,11 @@ def _folders() -> tuple[dict | None, str]:
         conn.close()
 
 
-def _state(request: Request, *, people_said: str = "", folders_said: str = "") -> dict:
-    from bll.auth import access_admin
+def _state(request: Request, *, people_said: str = "", folders_said: str = "", roles_said: str = "") -> dict:
+    from bll.auth import access_admin, features
 
     members, why = access_admin.list_members(**_glass_args(request))
+    roles, roles_why = _roles(request)
     data, folders_why = _folders()
     rows = (data or {}).get("rows") or []
     seen = (data or {}).get("seen") or []
@@ -111,6 +146,7 @@ def _state(request: Request, *, people_said: str = "", folders_said: str = "") -
         folder_note = folders_said or access_admin.folders_note(len(rows), sum(1 for r in rows if access_admin.unknown_folder(r)))
     else:
         folder_note = folders_said
+    role_note = roles_said or (roles_why if roles is None else access_admin.roles_note(len(roles)))
     return {
         "segments": [{"key": k, "label": zh} for k, zh in access_admin.SEGMENTS],
         "filters": [{"key": k, "label": zh} for k, zh in access_admin.FOLDER_FILTERS],
@@ -123,6 +159,13 @@ def _state(request: Request, *, people_said: str = "", folders_said: str = "") -
         "people_note": people_note,
         "folders": None if data is None else [_folder_view(r, people, listed) for r in rows],
         "folder_note": folder_note,
+        # 岗位那一段（2026-11-02）：岗位表、人员那一段「岗位」下拉的选项、功能目录（画勾选树）、恒勾着的那几页
+        "roles": None if roles is None else [_role_view(r) for r in roles],
+        "role_columns": list(access_admin.ROLE_COLUMNS),
+        "role_choices": [{"id": rid, "label": label} for rid, label in access_admin.role_choices(roles or [])],
+        "catalog": _catalog(),
+        "always": sorted(features.ALWAYS),
+        "role_note": role_note,
     }
 
 
@@ -137,6 +180,8 @@ class MemberEdit(BaseModel):
     username: str = ""
     switches: dict[str, bool] = Field(default_factory=dict)
     scope: list[str] | None = None
+    #: 岗位 id（2026-11-02）；null = 没岗位
+    role: int | None = None
 
 
 class SaveBody(BaseModel):
@@ -146,7 +191,8 @@ class SaveBody(BaseModel):
 
 @router.post("/access/save")
 def access_save(body: SaveBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
-    """「保存」：只发改过的那几个人、改过的那几格；一个人没存成不拦其余的人（同电脑版 `save_many`）。存完再读一遍。"""
+    """「保存」：只发改过的那几个人、改过的那几格；一个人没存成不拦其余的人（同电脑版 `save_many`）。存完再读一遍。
+    岗位那一格（2026-11-02）同别的格：页上改过才发；改成的那个岗位此刻已经没了就不动它。"""
     from bll.auth import access_admin
 
     _require_admin()
@@ -154,6 +200,8 @@ def access_save(body: SaveBody, request: Request, user: WebUser = Depends(curren
     fresh, why = access_admin.list_members(**args)
     if fresh is None:
         return _state(request, people_said=why)
+    roles, _roles_why = _roles(request)
+    by_role = {int(r.id): r for r in roles or []}
     loaded = {e.username: e for e in body.before}
     now = {m.username: m for m in fresh}
     after = []
@@ -167,9 +215,68 @@ def access_save(body: SaveBody, request: Request, user: WebUser = Depends(curren
                 access_admin.set_switch(m, key, bool(on))
         if (was.scope is None) != (edit.scope is None) or list(was.scope or ()) != list(edit.scope or ()):
             m.scope = None if edit.scope is None else tuple(edit.scope)
+        if was.role != edit.role and (edit.role is None or edit.role in by_role):
+            access_admin.set_role(m, None if edit.role is None else by_role[edit.role])
         after.append(m)
     said = access_admin.save_many(access_admin.changes(fresh, after), **args)
     return _state(request, people_said=said)
+
+
+# ---------------------------------------------------------------- 岗位（2026-11-02）
+
+class RoleBody(BaseModel):
+    name: str = ""
+    #: 勾选树上勾着的具体键（`bll/auth/features` 目录里的键；存进岗位时按 `compact` 收成 `*` / `页.*` / 具体键）
+    keys: list[str] = Field(default_factory=list)
+
+
+@router.post("/access/roles")
+def role_create(body: RoleBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """「新建岗位」：名字 + 勾着的功能（`access_admin.create_role`，账号服务那一句原样说）。"""
+    from bll.auth import access_admin, features
+
+    _require_admin()
+    role, why = access_admin.create_role(body.name, features.compact(body.keys), **_glass_args(request))
+    if role is None:
+        return _state(request, roles_said=why)
+    return _state(request, roles_said=access_admin.ROLE_CREATED.format(name=role.name))
+
+
+@router.put("/access/roles/{role_id}")
+def role_update(role_id: int, body: RoleBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """「保存这个岗位」：只发改了的那几格（名字 / 功能，`access_admin.role_changed`）；一格没改说「没有改动」。"""
+    from bll.auth import access_admin
+
+    _require_admin()
+    roles, why = _roles(request)
+    before = next((r for r in roles or [] if int(r.id) == int(role_id)), None)
+    if roles is None:
+        return _state(request, roles_said=why)
+    if before is None:
+        return _state(request, roles_said=access_admin.ROLE_NONE_SELECTED)
+    diff = access_admin.role_changed(before, body.name, body.keys)
+    if not diff:
+        return _state(request, roles_said=access_admin.NO_CHANGE)
+    role, why = access_admin.update_role(int(role_id), **diff, **_glass_args(request))
+    if role is None:
+        return _state(request, roles_said=why)
+    return _state(request, roles_said=access_admin.ROLE_SAVED.format(name=role.name))
+
+
+@router.delete("/access/roles/{role_id}")
+def role_delete(role_id: int, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """「删除岗位」（浏览器先问过「删除岗位「X」？」）：上面还有人的账号服务拒绝、照它那一句说。"""
+    from bll.auth import access_admin
+
+    _require_admin()
+    roles, why = _roles(request)
+    before = next((r for r in roles or [] if int(r.id) == int(role_id)), None)
+    if roles is None:
+        return _state(request, roles_said=why)
+    if before is None:
+        return _state(request, roles_said=access_admin.ROLE_NONE_SELECTED)
+    ok, why = access_admin.delete_role(int(role_id), **_glass_args(request))
+    return _state(request, roles_said=access_admin.ROLE_DELETED.format(name=before.name) if ok else why)
 
 
 class AssignBody(BaseModel):

@@ -5,7 +5,7 @@
 import { ref } from 'vue'
 import { createRouter, createWebHashHistory, type RouteLocationRaw } from 'vue-router'
 import { BUILT_PAGES, isBuilt } from './pages/registry'
-import { session } from './session'
+import { can, session } from './session'
 
 const routes = [
   { path: '/', name: 'root', component: { render: () => null } },
@@ -57,15 +57,19 @@ export function goBack(): void {
   })
 }
 
+/** 登录后落在哪一页：服务端照岗位给的那一页（bll/auth/features.first_page，首页用不了就落在能用的第一页）做好了就是它，
+ *  否则侧栏上第一个做好了、也用得了的页 */
 export function firstBuiltPage(): string {
   const shell = session.shell
   if (!shell) return ''
+  const [first] = openTarget(shell.first_page || '')
+  if (first && isBuilt(first) && can(first)) return first
   const keys = [...shell.nav.flatMap((s) => s.items.map((i) => i.key)), ...shell.bottom.map((i) => i.key)]
   for (const key of keys) {
     const [target] = openTarget(key)
-    if (isBuilt(target)) return target
+    if (isBuilt(target) && can(target)) return target
   }
-  return Object.keys(BUILT_PAGES)[0] || ''
+  return Object.keys(BUILT_PAGES).find((k) => can(k)) || ''
 }
 
 /** (页面, 参数)：「打开 key」实际落到哪 */
@@ -75,9 +79,17 @@ export function openTarget(key: string, params: Record<string, unknown> = {}): [
   return [hop[0], { ...hop[1], ...params }]
 }
 
+// 岗位用不了的页（2026-11-02）：地址栏直接敲进来也落到登录后那一页，页面根本不摆（同电脑版硬走到只说一句）
+router.beforeEach((to) => {
+  const key = String(to.name || '')
+  if (!session.shell || !isBuilt(key) || can(key)) return true
+  const first = firstBuiltPage()
+  return first && first !== key ? { name: first } : { name: 'root' }
+})
+
 export function go(key: string, params: Record<string, unknown> = {}): boolean {
   const [target, query] = openTarget(key, params)
-  if (!isBuilt(target)) return false
+  if (!isBuilt(target) || !can(target)) return false
   const raw: RouteLocationRaw = { name: target, query: Object.fromEntries(
     Object.entries(query).map(([k, v]) => [k, String(v)])) }
   void router.push(raw)

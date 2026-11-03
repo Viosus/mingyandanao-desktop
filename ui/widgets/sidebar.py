@@ -97,9 +97,9 @@ from PySide6.QtWidgets import (
 )
 
 from activity.nav_map import (
-    ADMIN_KEYS,
     FOLDED_OWNER,
     NAV_ADMIN,
+    NAV_CAPPED,
     NAV_BOTTOM,
     NAV_LINKS,
     NAV_SECTIONS,
@@ -707,6 +707,8 @@ class Sidebar(QFrame):
         #: 外部入口（不是页面，见文件头）：key → 按钮，缺省藏着
         self.links: dict[str, NavButton] = {}
         self._section_labels: list[_SectionCaption] = []
+        #: 分组小标题 → 它底下那几项的 key（2026-11-02 按岗位藏项：整组都藏了，小标题跟着藏）
+        self._section_keys: list[tuple] = []
 
         # 鼠标挪进 / 挪开之后的两个延时与宽度动画（时长见 TIMING_DEFAULT，壳层 `set_timing` 可改）
         self._expand_timer = QTimer(self)
@@ -753,6 +755,7 @@ class Sidebar(QFrame):
                 col.addSpacing(T.px(6))
                 cap = _SectionCaption(title)
                 self._section_labels.append(cap)
+                self._section_keys.append((cap, tuple(k for k, _l, _i in built)))
                 col.addWidget(cap)
             for k, label, icon in built:
                 col.addWidget(self._make_button(k, label, icon))
@@ -762,7 +765,7 @@ class Sidebar(QFrame):
             col.addWidget(self._make_link(k, label, icon))
         # 只给本厂管理员摆的页（2026-11-01「权限管理」）：是页面项（进 `self.buttons`、亮、有右键），缺省藏着，
         # 壳层 `set_item_visible` 按身份开
-        for k, label, icon in NAV_ADMIN:
+        for k, label, icon in NAV_CAPPED + NAV_ADMIN:
             if wanted is None or k in wanted:
                 btn = self._make_button(k, label, icon)
                 btn.hide()
@@ -810,12 +813,19 @@ class Sidebar(QFrame):
         self._remeasure_compact()
 
     def set_item_visible(self, key: str, visible: bool) -> None:
-        """摆不摆某个只给管理员的页面项（`NAV_ADMIN`，壳层按身份定）。全高变了，紧凑档重量一次。"""
+        """摆不摆某个页面项（壳层按身份定：只给管理员的那几项 `NAV_ADMIN`，以及 2026-11-02 起岗位用不了的任何一项，
+        `bll/auth/features`——用不了的功能界面上根本不摆）。整组都藏了，那组的小标题跟着藏。全高变了，紧凑档重量一次。"""
         btn = self.buttons.get(key)
-        if btn is None or key not in ADMIN_KEYS or btn.isHidden() == (not visible):
+        if btn is None or btn.isHidden() == (not visible):
             return
         btn.setVisible(bool(visible))
+        self._sync_captions()
         self._remeasure_compact()
+
+    def _sync_captions(self) -> None:
+        """分组小标题：底下的项一个都没摆就藏（「文件与知识」四项全藏了，留着一行标题就是指着空处）。"""
+        for cap, keys in self._section_keys:
+            cap.setVisible(any(not self.buttons[k].isHidden() for k in keys if k in self.buttons))
 
     def _items(self) -> list:
         """栏上全部的导航项：页面那几项 + 外部入口（换样子、字的淡入淡出、紧凑档都要两样一起走）。"""

@@ -44,6 +44,7 @@ from PySide6.QtWidgets import (
 )
 
 from bll import errtext
+from bll.auth import features
 from bll.quote.session import VIEW, QuoteSession
 from bll.quote.store import QuoteDoc
 from bll.widgets import quote_text as qt
@@ -204,7 +205,13 @@ class QuoteWorkbench(QFrame):
         set_btn_role(self._save_btn, "primary")
         self._save_btn.clicked.connect(self.save)
         v.addWidget(self._save_btn)
+        self.apply_features()
         return box
+
+    def apply_features(self) -> None:
+        """按岗位摆 / 藏「存成报价文件」（`bll/auth/features.py` 的 `pricing.save`，2026-11-02）：用不了就根本不摆，
+        硬调到 `save` 只回那一句。建页一次、换身份（页面 `on_identity_changed`）再一次。"""
+        self._save_btn.setVisible(features.allowed("pricing.save"))
 
     # ================================================================ 状态（都在 session 里）
 
@@ -317,6 +324,10 @@ class QuoteWorkbench(QFrame):
 
     def save(self) -> str:
         """存成报价文件（存过的就是新的一版）。返回一句结果（也写到提示行）。"""
+        if not features.allowed("pricing.save"):
+            said = features.hidden_said("pricing.save")       # 硬走到：只说这一句（铁律 12）
+            self.said.emit(said)
+            return said
         if self.doc is None or self.computed is None:
             said = qt.NO_QUOTE
             self.said.emit(said)

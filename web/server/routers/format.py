@@ -23,8 +23,6 @@
   存进挑的那一单 / 新建的一单（同一扇挑法，按各自的单据类型登记上云）。
 
 **服务器上的路径不上屏**：交出去的话里的路径一律换成原名（同核对页 `_plain`）。
-
-**服务器上的路径不上屏**：交出去的话里的路径一律换成原名（同核对页 `_plain`）。
 """
 
 from __future__ import annotations
@@ -43,8 +41,12 @@ from web.server.format_work import ECHO_GUARD_S, FETCH_VERB, MAX_SOURCES, SAVE_V
 from web.server.routers.check import _named_link, _plain, _swaps
 from web.server.routers.preview import parse_source
 from web.server.routers.resources import _file_row, _locked_order, _visible_order
+from web.server import features as fx
+from web.server.features import require_feature
 
-router = APIRouter()
+# 岗位用不了「整理」这一页的人（2026-11-02，`bll/auth/features`）：整个 router 403、照实说一句；
+# 页里的子功能（六个目标 `format.<目标>`、转换规则、存为本单料单、录入 ERP）各在那一条接口上再拦一道
+router = APIRouter(dependencies=[Depends(require_feature("format"))])
 
 #: 会去读 PDF 内容的那几个目标（方向确认窗只为它们问；转 DXF 不在里面——矢量图纸那条自己按 /Rotate 算坐标）
 ROTATE_TARGETS = ("text", "xlsx", "pdf", "docx", "image")
@@ -97,9 +99,11 @@ def meta(user: WebUser = Depends(current_user)) -> dict:
     from bll.formats.pdf_rotate import turn_text
     from bll.widgets import format_text as ft
 
+    # 岗位用不了的目标不摆（`format.<目标>`，2026-11-02）：判据只在 `planner.targets_for`（电脑版整理页同一份）
+    ident = user.ctx.identity
     return {
         "page_title": ft.PAGE_TITLE,
-        "targets": [{"value": v, "label": label} for v, label in planner.TARGETS],
+        "targets": [{"value": v, "label": label} for v, label in planner.targets_for(ident)],
         "names": {
             "source": ft.SOURCE_BOX, "notes": NOTES_NAME, "template": ft.TEMPLATE_BOX, "caption": ft.FORMAT_CAPTION,
             "confirm": ft.CONFIRM, "stop": ft.STOP, "stopping": ft.STOPPING_BUTTON, "save_material": ft.SAVE_MATERIAL,
@@ -115,7 +119,9 @@ def meta(user: WebUser = Depends(current_user)) -> dict:
         "sheets_all": orc.SHEETS_ALL, "sheets_some": orc.SHEETS_SOME,
         "source_menu": [{"key": k, "label": label} for k, label in ft.SOURCE_MENU],
         "queue_menu": [{"key": k, "label": label} for k, label in ft.QUEUE_MENU],
-        "product_menu": [{"key": k, "label": label} for k, label in ft.PRODUCT_MENU],
+        # 「录入 ERP」那一项：岗位用不了（`format.erp_entry`）就不摆
+        "product_menu": [{"key": k, "label": label} for k, label in ft.PRODUCT_MENU
+                         if k != "erp" or fx.allowed("format.erp_entry", ident)],
         "drawings_pdf_choices": [{"value": v, "label": label} for v, label in ft.DRAWINGS_PDF_CHOICES],
         "rules_window": {"columns": list(rules_window.SCOPE_COLUMNS),
                          "tabs": [{"key": k, "label": label} for k, label in rules_window.OWNER_TABS]},
@@ -469,6 +475,9 @@ def convert(body: ConvertBody, request: Request, user: WebUser = Depends(current
     from bll.formats import pdf_rotate, planner
     from bll.formats.any_export import TABLE_FORMATS
     from bll.widgets import format_text as ft
+
+    # 岗位用不了这一个目标（`format.<目标>`，2026-11-02）：硬调到也拦住、照实说一句
+    fx.check(f"format.{str(body.target or '')}", user.ctx.identity)
 
     state = request.app.state.brain
     sess = session_of(state, user)
@@ -1098,7 +1107,7 @@ class SaveMaterialBody(BaseModel):
     sources: list[SourceIn] = Field(default_factory=list)
 
 
-@router.post("/format/save_material")
+@router.post("/format/save_material", dependencies=[Depends(require_feature("format.save_material"))])
 def save_material(body: SaveMaterialBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """「存为本单料单」：勾选过的行登记为当前单的料单并上云。没有当前单不存；没核对过先弹核对窗。"""
     from bll import errtext
@@ -1346,7 +1355,7 @@ class ErpBody(BaseModel):
     confirm: bool = False
 
 
-@router.post("/format/products/{pid}/erp")
+@router.post("/format/products/{pid}/erp", dependencies=[Depends(require_feature("format.erp_entry"))])
 def product_erp(pid: str, body: ErpBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """「录入 ERP…」：先把那几格原值回显（铁律 2），点了「存为待录入单」才存（`bll/erp_entry`）。"""
     from bll import erp_entry, errtext
@@ -1513,7 +1522,7 @@ def _rule_lines(ctx, me: str, *, fresh: bool = False) -> tuple[list, list, bool]
     return lines, notes, offline
 
 
-@router.post("/format/rules")
+@router.post("/format/rules", dependencies=[Depends(require_feature("format.rules"))])
 def rules(body: RulesBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """「转换规则」小窗：这一条转换叫什么、带不带规则（不带时那一句事实或原因）、带的话列哪几条（`rules_window.gather`，
     生效的那几条照装配合页算、待确认的接在后面；判据同电脑版小窗）、两栏各能不能新加、一栏一条都没有时那一句、下一次会带几条几字。
@@ -1546,7 +1555,7 @@ def rules(body: RulesBody, request: Request, user: WebUser = Depends(current_use
     }, swaps)
 
 
-@router.post("/format/rules/save")
+@router.post("/format/rules/save", dependencies=[Depends(require_feature("format.rules"))])
 def rules_save(body: RulesSaveBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """「转换规则」小窗里「保存这一条」（同电脑版小窗：`rules_window.page_for_window` → `store_window_page`）。
     我自己的存了就生效；公司共享的新加 / 改都是交一份改法，有「审核确认」的当场生效、没有的待确认（替掉别人那份等审的改法要

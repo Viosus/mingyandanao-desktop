@@ -36,6 +36,15 @@ TARGETS = (
     ("text", "提取文字"),
 )
 
+
+def targets_for(ident=None) -> tuple:
+    """「转成什么格式」里这个岗位能用的那几条（2026-11-02 按岗位管功能，`bll/auth/features.py` 的 `format.<值>`）。
+    单机 / 没登录 / 没岗位 = `TARGETS` 整份；电脑版的整理页与网页版都照它摆第一个框。顺序照 `TARGETS`。"""
+    from bll.auth import features
+
+    return tuple((key, text) for key, text in TARGETS if features.allowed(f"format.{key}", ident))
+
+
 #: 「提取文字」下面那三条 qwen 整理：值 → (落地格式, 转出来的文件那一栏摆的名字)。空串 = 原样纯文字（不经过模型）
 TEXT_OPTIONS = {
     "ai_txt": ("txt", "文字（qwen 整理）"),

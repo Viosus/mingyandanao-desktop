@@ -25,8 +25,10 @@ from pydantic import BaseModel
 
 from web.server.db import bad_request, not_found, open_conn
 from web.server.deps import WebUser, current_user
+from web.server.features import require_feature
 
-router = APIRouter()
+# 岗位用不了「AI收件箱」（`orders.inbox`，2026-11-02）的人：这一页签的全部接口（含检查项窗、一句话写规则）403、照实说一句
+router = APIRouter(dependencies=[Depends(require_feature("orders.inbox"))])
 
 #: 一句话写规则的草稿：{(这个人, 草稿号): (订单 id, plain.Draft)}——人点「存」时拿号认那一份（一个人最多留几份）
 _DRAFTS: dict = {}

@@ -18,8 +18,10 @@ from pydantic import BaseModel
 
 from web.server import prefs as prefs_file
 from web.server.deps import WebUser, current_user
+from web.server.features import require_feature
 
-router = APIRouter()
+# 岗位用不了首页「你还可以」（`home.quick`，2026-11-02）的人：这三条接口 403、照实说一句；首页那一排也不摆
+router = APIRouter(dependencies=[Depends(require_feature("home.quick"))])
 
 ORDER_KEY = "quick_actions"
 HIDDEN_KEY = "quick_actions_hidden"

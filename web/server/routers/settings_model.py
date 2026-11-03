@@ -14,8 +14,10 @@ from fastapi import APIRouter, Depends
 
 from web.server.db import forbidden
 from web.server.deps import WebUser, current_user
+from web.server.features import require_feature
 
-router = APIRouter()
+# 岗位用不了设置「模型」那一组（`settings.model`，2026-11-02）的人：这两条接口 403、照实说一句；浏览器那一组也不摆
+router = APIRouter(dependencies=[Depends(require_feature("settings.model"))])
 
 ADMIN_ONLY = "只有管理员能清理服务器上的缓存。"
 

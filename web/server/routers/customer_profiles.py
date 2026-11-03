@@ -29,6 +29,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from web.server.deps import WebUser, current_user
+from web.server.features import require_feature
 from web.server.routers import customer_sync
 
 router = APIRouter()
@@ -192,7 +193,7 @@ def _tidy_staged(conn, paths: List[Path]) -> None:
         staging.drop_if_on_cloud(conn, path, fid)
 
 
-@router.post("/customer_profiles/import_xlsx")
+@router.post("/customer_profiles/import_xlsx", dependencies=[Depends(require_feature("orders.import"))])
 def import_xlsx(body: ImportBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """「导入客户资料表」：后台任务里照电脑版那条路导进来（`importer.import_paths`），回任务号。
     任务的结果是 {"text": 汇总那一句, "parsed_any": 有没有真解析出东西}；进度事件 {"done", "total", "name", "verb"}。"""

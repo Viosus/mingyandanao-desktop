@@ -13,8 +13,10 @@ from pydantic import BaseModel, Field
 
 from web.server.db import bad_request, forbidden, open_conn
 from web.server.deps import WebUser, current_user
+from web.server.features import require_feature
 
-router = APIRouter()
+# 岗位用不了设置「价目表」那一组（`settings.prices`，2026-11-02）的人：整组接口 403、照实说一句；看价权限那道闸照旧在后面
+router = APIRouter(dependencies=[Depends(require_feature("settings.prices"))])
 
 
 def _gate() -> None:

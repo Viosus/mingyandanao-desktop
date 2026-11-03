@@ -363,6 +363,8 @@ export const zh = {
     editItemTitle: (label: string) => `改检查项：${label}`,
     levelTitle: (labels: string) => `定级别：${labels}`,
     moreConds: (text: string) => `另有条件：${text}`,
+    // 侧栏「权限管理」的「岗位」那一段（2026-11-02）：删岗位先问一句（问题 + 对象名，同电脑版 ConfirmDialog）
+    deleteRoleAsk: (name: string) => `删除岗位「${name}」？`,
   },
   result: {
     unreachable: '连不上网页版服务器。',

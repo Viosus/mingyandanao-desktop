@@ -1,0 +1,356 @@
+"""岗位能用哪些功能：功能目录与判据只此一处（2026-11-02）。
+
+由来
+----
+用户 2026-11-02：「管理员需要能管理人员名单，在名单中可以管理每一个用户的岗位和权限，管理人员可以创建和删除岗位，
+然后单独管理每一个岗位用到的的权限。现在默认的岗位列表里面有营运、销售、外协人员、生产线。其中外协人员只能使用资源界面。
+也就是说每一个能使用的功能都需要可以管理，若是有些功能不被允许使用，那么用户的界面上根本就不显示此功能相应的选项和界面。」
+随后：「由于权限管理已经深入到每一个功能了，自然每一个功能下面的子功能的使用也要能管理。」
+
+口径
+----
+- **岗位归明之言的账号服务**（同能力 `caps.py`、限制 `limits.py`、范围 `scopes`：权限不建在客户的库里）：
+  一家公司一张岗位表（`D:\\GlassApp\\server\\roles.py`），每个岗位一串功能键；一个人在一家公司最多一个岗位；
+  随 gls1 令牌下发在 `r`（岗位名）与 `f`（这个岗位能用的功能键），**只在有岗位时才写**，别人的令牌逐字节不变。
+- **功能目录只在这里**（`PAGES`）：两层——页面（侧栏上那一项）→ 页里的子功能。账号服务只核键的形状、不认目录；
+  目录里每一个键在界面上都要有一处真正的门（侧栏项、页签、按钮、菜单项、AI 工具组），**没有门的键不许进目录**
+  （旋钮转了没反应比没有旋钮糟，铁律 4 的反面）。加一个键 = 同一笔加它的门；删一个门 = 同一笔删它的键。
+- 判据（`allowed`）：单机模式 → 全有；没登录 → 全有（没登录的人连不上公司库，界面照旧摆着，不另加限制）；
+  admin → 全有；令牌里没有 `f`（没岗位、老令牌）→ 全有；否则看 `f`：`*` = 全部，`页.*` = 那一页连它的子功能，
+  别的逐个键对。**子功能要先有它那一页**：`orders.export` 对上了而 `orders` 没有，照样不能用（页都看不见）。
+- `ALWAYS` 里的几样谁都收不走：「设置」这一页本身（外观、账号、关于那三组）——收走了人连登录都找不到地方。
+  「权限管理」不在目录里（只给 admin，`access_admin.is_admin`）。
+- 看不到的功能**界面上根本不摆**（用户原话），不是灰着：侧栏项、Ctrl+K、页签、首页的卡与栏、右键菜单项、按钮、
+  第二个框里的那一条、AI 的工具都不出来；硬走到（AI 点名开某一页、老调用）只说一句原因（`hidden_said`，铁律 12）。
+- 缺省四个岗位由账号服务种（`roles.DEFAULT_ROLES`）：营运、销售、生产线 = 全部（`*`），外协人员 = 资源页本身（`orders`，不带子功能：
+  外协人员只看发给自己的文件，新建 / 导入 / 删 / 导出那些不摆）；
+  管理员在侧栏「权限管理」的「岗位」那一段改。
+- 与限制 / 能力的关系：三层各管各的——岗位管「摆不摆这个功能」，限制管「看得见的里面少看什么」（只看收集完全、
+  看不到知识库 / 规则），能力管「能不能维护」。知识库那几段两样都要过（`limits.tab_visible` 与这里的 `kb.*`）。
+- 这不是安全边界（同 `limits.py`）：管的是这个程序给他摆什么。
+
+**别在别处读 `Identity.features` / `Identity.role`**——界面、AI 工具、网页版都调这里。
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+#: 全部 / 一页全部 的写法
+ALL = "*"
+_PAGE_ALL_SUFFIX = ".*"
+
+
+@dataclass(frozen=True)
+class Page:
+    key: str
+    label: str
+    #: 这一页里的子功能：(键, 名字)，键恒是 `页.子`
+    subs: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def sub_keys(self) -> tuple[str, ...]:
+        return tuple(k for k, _zh in self.subs)
+
+
+#: 功能目录：自上而下就是侧栏的先后（`activity/nav_map.NAV_SECTIONS` + 设置 + ERP）。
+#: 每一个键在界面上都有一处门（见各页的 `_apply_features` / 壳层 `_sync_feature_items` / `bll/ai/tools.group_feature`）。
+PAGES: tuple[Page, ...] = (
+    Page("home", "首页", (
+        ("home.folders", "订单文件夹"),
+        ("home.quick", "「你还可以」"),
+        ("home.todos", "待办事项栏"),
+    )),
+    Page("todos", "待办"),
+    Page("orders", "资源", (
+        ("orders.new", "新建订单"),
+        ("orders.import", "导入资料"),
+        ("orders.export", "导出订单 / 合同"),
+        ("orders.edit", "改订单信息"),
+        ("orders.delete", "删除"),
+        ("orders.excel", "Excel 编辑"),
+        ("orders.deliver", "交付导出"),
+        ("orders.inbox", "AI收件箱"),
+        ("orders.final", "已制合同"),
+        ("orders.cloud", "同步到云端"),
+    )),
+    Page("chat", "明言AI", (
+        ("chat.files", "放文件"),
+        ("chat.modes", "模式切换"),
+        ("chat.tools", "常用工具栏"),
+        ("chat.memory", "用户记忆"),
+        ("chat.web", "联网查"),
+    )),
+    Page("format", "整理", (
+        ("format.xlsx", "转 Excel"),
+        ("format.pdf", "转 PDF"),
+        ("format.docx", "转 Word"),
+        ("format.dxf", "转 DXF"),
+        ("format.image", "转图片"),
+        ("format.text", "提取文字"),
+        ("format.rules", "转换规则"),
+        ("format.save_material", "存进本单"),
+        ("format.erp_entry", "录入 ERP"),
+    )),
+    Page("check", "核对", (
+        ("check.ai", "AI 核对"),
+        ("check.import", "导入文件到这一单"),
+        ("check.copy", "复制核对报告"),
+    )),
+    Page("pricing", "报价", (
+        ("pricing.save", "存成报价文件"),
+        ("pricing.to_order", "转成订单"),
+        ("pricing.delete", "删除报价文件"),
+    )),
+    Page("kb", "知识库", (
+        ("kb.normalize", "归一词典"),
+        ("kb.skills", "AI 规矩"),
+        ("kb.pages", "公司知识"),
+        ("kb.industry", "行业通识"),
+        ("kb.memory", "用户记忆"),
+    )),
+    Page("customers", "客户", (
+        ("customers.new", "新建客户"),
+        ("customers.edit", "改 / 删客户"),
+        ("customers.sync", "双端同步"),
+    )),
+    Page("meetings", "会话记录", (
+        ("meetings.upload", "上传录音"),
+        ("meetings.rerun", "重新生成复盘"),
+        # 「团队共享」不进目录：只给管理员，而管理员恒全有——这把钥匙永远关不上（2026-11-02 复核）
+        ("meetings.delete", "删除记录"),
+    )),
+    Page("settings", "设置", (
+        ("settings.model", "模型"),
+        ("settings.cad", "CAD 通道"),
+        ("settings.advanced", "高级"),
+        ("settings.prices", "价目表"),
+    )),
+    Page("erp", "ERP"),
+)
+
+#: 谁都收不走的：「设置」这一页本身（外观、账号、关于那三组）
+ALWAYS: frozenset[str] = frozenset({"settings"})
+
+#: 页面 key 的别名 → 目录里的键（`activity/ui_actions.KNOWN_PAGES` 里不在侧栏上的那几页）
+PAGE_ALIASES: dict[str, str] = {
+    "dict": "kb",
+    "about": "settings",
+    "deliver": "orders.deliver",
+    "excel": "orders.excel",
+    "form": "orders.export",
+}
+
+#: AI 工具组（`bll/ai/tools.TOOL_GROUPS` 的 key）→ 要哪一个功能。用不了那一页的人，AI 也不替他干那一页的活
+GROUP_FEATURES: dict[str, str] = {
+    "check": "check",
+    "files": "format",
+    "orders": "orders",
+    "pricing": "pricing",
+    "customers": "customers",
+    "todos": "todos",
+    "knowledge": "kb",
+    "memory": "chat.memory",
+    "rule_learn": "kb.skills",
+}
+
+#: 常驻工具里按功能管的几个（没进组的）
+TOOL_FEATURES: dict[str, str] = {
+    "web_search": "chat.web",
+}
+
+_KEY_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*|\.\*)?$")
+PAGE_BY_KEY: dict[str, Page] = {p.key: p for p in PAGES}
+#: 目录里全部的具体键（页 + 子功能，照目录先后）
+ALL_KEYS: tuple[str, ...] = tuple(k for p in PAGES for k in (p.key, *p.sub_keys))
+LABELS: dict[str, str] = {**{p.key: p.label for p in PAGES},
+                          **{k: zh for p in PAGES for k, zh in p.subs}}
+
+#: 看不到时说的那句（结果，不指路——铁律 12）
+HIDDEN_SAID = "这个岗位用不了「{label}」"
+NO_ROLE = ""
+
+
+def valid_key(key) -> bool:
+    """一个功能键写得对不对（只看形状：`*`、`页`、`页.子`、`页.*`）。账号服务同一条正则。"""
+    text = str(key or "")
+    return text == ALL or bool(_KEY_RE.match(text))
+
+
+def known(key) -> bool:
+    """目录里有这个键（`*` 与 `页.*` 也算，只要那一页在）。"""
+    text = str(key or "")
+    if text == ALL:
+        return True
+    if text.endswith(_PAGE_ALL_SUFFIX):
+        return text[:-len(_PAGE_ALL_SUFFIX)] in PAGE_BY_KEY
+    return text in LABELS
+
+
+def page_of(key: str) -> str:
+    """`orders.export` → `orders`；页本身回它自己。"""
+    return str(key or "").split(".", 1)[0]
+
+
+def label_of(key: str) -> str:
+    """目录里的名字；`页.*` 写成那一页的名字；认不得的原样回。"""
+    text = str(key or "")
+    if text == ALL:
+        return "全部"
+    if text.endswith(_PAGE_ALL_SUFFIX):
+        text = text[:-len(_PAGE_ALL_SUFFIX)]
+    return LABELS.get(text, text)
+
+
+def expand(features) -> set[str]:
+    """岗位存的那一串 → 目录里的具体键（`*` 展开成全部、`页.*` 展开成那一页连子功能；认不得的丢掉）。
+    `ALWAYS` 里的恒在。"""
+    out: set[str] = set(ALWAYS)
+    for raw in features or ():
+        key = str(raw or "").strip()
+        if key == ALL:
+            out.update(ALL_KEYS)
+        elif key.endswith(_PAGE_ALL_SUFFIX):
+            page = PAGE_BY_KEY.get(key[:-len(_PAGE_ALL_SUFFIX)])
+            if page is not None:
+                out.add(page.key)
+                out.update(page.sub_keys)
+        elif key in LABELS:
+            out.add(key)
+    return out
+
+
+def compact(keys) -> list[str]:
+    """具体键 → 存进岗位的那一串：整页都勾了写 `页.*`，每一页都整页写 `*`；照目录先后。
+    子功能没有它那一页的不存（存了也用不上）。"""
+    have = set(str(k) for k in keys or ())
+    out: list[str] = []
+    full = True
+    for page in PAGES:
+        subs = [k for k in page.sub_keys if k in have]
+        if page.key in ALWAYS and not subs:
+            full = False
+            continue                     # 恒在的页本身不存（存了也是那样），没勾子功能就一个字不写
+        if page.key not in have and page.key not in ALWAYS:
+            full = False
+            continue
+        if len(subs) == len(page.sub_keys):
+            out.append(f"{page.key}{_PAGE_ALL_SUFFIX}" if page.subs else page.key)
+        else:
+            full = False
+            out.append(page.key)
+            out.extend(subs)
+    return [ALL] if full else out
+
+
+def is_all(features) -> bool:
+    """这一串等于「全部」（没少任何一样）。"""
+    return expand(features) >= set(ALL_KEYS)
+
+
+def _identity(ident=None):
+    if ident is not None:
+        return ident
+    try:
+        from bll.auth.service import current_identity
+
+        return current_identity()
+    except Exception:  # noqa: BLE001 - 判不出是谁就当没有限制（同 limits：这道闸不是安全边界，判不出不另加）
+        return None
+
+
+def _granted(ident) -> set[str] | None:
+    """这个人能用的具体键；**None = 不限**（单机 / 没登录 / admin / 没岗位）。"""
+    if ident is None or ident.via != "cloud" or not ident.authenticated:
+        return None
+    if str(ident.membership) == "admin":
+        return None
+    raw = getattr(ident, "features", None)
+    if raw is None:
+        return None
+    return expand(raw)
+
+
+def restricted(ident=None) -> bool:
+    """这个人有没有用不了的功能。"""
+    got = _granted(_identity(ident))
+    return got is not None and not (got >= set(ALL_KEYS))
+
+
+def allowed(key: str, ident=None) -> bool:
+    """这个功能这个人能不能用。认不得的键（不在目录里的）恒能用——目录外的东西不归岗位管。
+    子功能要先有它那一页；别名（`dict` / `about` / `deliver` / `excel` / `form`）按 `PAGE_ALIASES` 认。"""
+    key = PAGE_ALIASES.get(str(key or ""), str(key or ""))
+    if key in ALWAYS:
+        return True
+    if key not in LABELS:
+        return True
+    got = _granted(_identity(ident))
+    if got is None:
+        return True
+    page = page_of(key)
+    return key in got and page in got
+
+
+def page_allowed(page_key: str, ident=None) -> bool:
+    """这一页摆不摆（侧栏项、Ctrl+K、页签、AI 开页都问它）。「权限管理」只看是不是管理员。"""
+    key = str(page_key or "")
+    if key == "access":
+        from bll.auth.access_admin import is_admin
+
+        return is_admin()
+    return allowed(key, ident)
+
+
+def hidden_pages(ident=None) -> tuple[str, ...]:
+    """他用不了的那几页（目录先后）。"""
+    ident = _identity(ident)
+    return tuple(p.key for p in PAGES if not allowed(p.key, ident))
+
+
+def hidden_keys(ident=None) -> tuple[str, ...]:
+    """他用不了的全部键（页 + 子功能，目录先后）。"""
+    ident = _identity(ident)
+    return tuple(k for k in ALL_KEYS if not allowed(k, ident))
+
+
+def hidden_said(key: str) -> str:
+    """硬走到一个用不了的功能时说的那一句。"""
+    return HIDDEN_SAID.format(label=label_of(PAGE_ALIASES.get(str(key or ""), str(key or ""))))
+
+
+def role_name(ident=None) -> str:
+    """这个人的岗位名（令牌里的 `r`）；没岗位 / 单机 / 没登录回空串。"""
+    ident = _identity(ident)
+    if ident is None or ident.via != "cloud" or not ident.authenticated:
+        return NO_ROLE
+    return str(getattr(ident, "role", "") or "")
+
+
+def group_allowed(group: str, ident=None) -> bool:
+    """AI 的这一组工具这个人能不能用（`GROUP_FEATURES`；没登记的组恒能用）。"""
+    need = GROUP_FEATURES.get(str(group or ""))
+    return True if not need else allowed(need, ident)
+
+
+def tool_allowed(name: str, ident=None) -> bool:
+    """一个 AI 工具按岗位能不能用：常驻的看 `TOOL_FEATURES`，进了组的看它那一组。"""
+    need = TOOL_FEATURES.get(str(name or ""))
+    if need:
+        return allowed(need, ident)
+    from bll.ai.tools import group_of
+
+    group = group_of(str(name or ""))
+    return group_allowed(group, ident) if group else True
+
+
+def first_page(ident=None) -> str:
+    """启动落在哪一页：首页用不了就落在他能用的第一页（目录先后，设置恒在、垫底）。"""
+    ident = _identity(ident)
+    for page in PAGES:
+        if page.key in ("settings", "erp"):
+            continue
+        if allowed(page.key, ident):
+            return page.key
+    return "settings"

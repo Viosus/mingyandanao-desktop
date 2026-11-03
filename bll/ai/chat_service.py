@@ -974,7 +974,8 @@ class ChatService:
         if mode == "maintenance":
             keep.update(tools_mod.MAINTENANCE_GROUPS)
         keep.update(str(g) for g in (extra or ()))
-        return [g for g in tools_mod.TOOL_GROUPS if g in keep]
+        # 岗位用不了的组不开（2026-11-02 按岗位管功能）：前几轮开过的也不带——换了人、换了岗位就收
+        return [g for g in tools_mod.allowed_groups() if g in keep]
 
     def _memory_blocks(self, conn, session_id: int) -> tuple[str, str]:
         """这个人的「我的记忆」：(冻在第一条 system 里的那段, 这一轮要另说的增删)。永不抛。
@@ -1029,15 +1030,20 @@ class ChatService:
             for g in state.used_groups:
                 memory[g] = n
 
-    def _open_groups(self, state: TurnState, keys) -> tuple[list[str], list[str], list[str]]:
-        """把这几组打开。回 (新打开的, 本来就开着的, 不认得的)。打开的与用到的都记在 state 上。"""
+    def _open_groups(self, state: TurnState, keys) -> tuple[list[str], list[str], list[str], list[str]]:
+        """把这几组打开。回 (新打开的, 本来就开着的, 不认得的, 岗位用不了的)。打开的与用到的都记在 state 上。
+        岗位用不了的组（2026-11-02，`features.group_allowed`）不开、不记——那一页在界面上根本不摆，AI 也不替他干那一页的活。"""
         from bll.ai import tools as tools_mod
+        from bll.auth import features
 
-        opened, already, unknown = [], [], []
+        opened, already, unknown, denied = [], [], [], []
         for key in keys:
             key = str(key or "").strip()
             if key not in tools_mod.TOOL_GROUPS:
                 unknown.append(key)
+                continue
+            if not features.group_allowed(key):
+                denied.append(key)
                 continue
             if key in state.open_groups:
                 already.append(key)
@@ -1046,7 +1052,7 @@ class ChatService:
                 opened.append(key)
             if key not in state.used_groups:
                 state.used_groups.append(key)
-        return opened, already, unknown
+        return opened, already, unknown, denied
 
     def _open_tools_result(self, state: TurnState, call: ToolCall) -> str:
         """模型调 open_tools：打开那几组，回「打开了哪几组、组里有哪些工具、怎么用」。"""
@@ -1058,9 +1064,9 @@ class ChatService:
             keys = [keys]
         if not isinstance(keys, list) or not keys:
             return "没说要打开哪一组。可打开的组：" + "、".join(
-                f"{k}「{tools_mod.group_label(k)}」" for k in tools_mod.TOOL_GROUPS)
-        opened, already, unknown = self._open_groups(state, keys)
-        return _describe_opened(state, opened, already, unknown)
+                f"{k}「{tools_mod.group_label(k)}」" for k in tools_mod.allowed_groups())
+        opened, already, unknown, denied = self._open_groups(state, keys)
+        return _describe_opened(state, opened, already, unknown, denied)
 
     def resume(self, state: TurnState, approved: bool = True, on_event=None, *,
                result: str | None = None) -> TurnState | None:
@@ -1572,9 +1578,11 @@ def _group_tool_names(key: str, mode: str) -> list[str]:
     return [n for n in tools_mod.TOOL_GROUPS[key][2] if n in shown]
 
 
-def _describe_opened(state: TurnState, opened, already, unknown) -> str:
-    """open_tools 的结果：打开了哪几组、组里有哪些工具、提示词里那一组的用法。"""
+def _describe_opened(state: TurnState, opened, already, unknown, denied=()) -> str:
+    """open_tools 的结果：打开了哪几组、组里有哪些工具、提示词里那一组的用法。
+    `denied`（2026-11-02）：岗位用不了的组——说一句原因（`features.hidden_said`），要模型照实告诉用户、别再试。"""
     from bll.ai import tools as tools_mod
+    from bll.auth import features
 
     guides = _group_guides()
     parts: list[str] = []
@@ -1585,9 +1593,12 @@ def _describe_opened(state: TurnState, opened, already, unknown) -> str:
             parts.append(guides[key])
     if already:
         parts.append("本来就开着：" + "、".join(f"「{tools_mod.group_label(k)}」" for k in already))
+    for key in denied:
+        feat = features.GROUP_FEATURES.get(key, key)
+        parts.append(f"「{tools_mod.group_label(key)}」这一组没有打开：{features.hidden_said(feat)}，这一组的活不能替他做。")
     if unknown:
         parts.append("没有这几组：" + "、".join(unknown) + "。可打开的组："
-                     + "、".join(f"{k}「{tools_mod.group_label(k)}」" for k in tools_mod.TOOL_GROUPS))
+                     + "、".join(f"{k}「{tools_mod.group_label(k)}」" for k in tools_mod.allowed_groups()))
     return "\n".join(parts)
 
 
@@ -1693,12 +1704,17 @@ def _deny_reason(spec, state: TurnState) -> str:
         if not admin_allowed():
             return f"只有管理员能用 {spec.name}，这个账号不是管理员，没有做。"
     # 看不到公司知识库 / AI 规则（2026-11-01 权限管理，`bll/ai/tools.TOOL_VIEW`）：回给模型，要它照实告诉用户
-    from bll.ai.tools import TOOL_VIEW, view_allowed
+    from bll.ai.tools import TOOL_VIEW, feature_allowed, feature_of, view_allowed
 
     if not view_allowed(spec.name):
         from bll.auth import limits
 
         return f"{limits.VIEW_HIDDEN_SAID.get(TOOL_VIEW[spec.name], '')}，{spec.name} 不能用，没有做。"
+    # 岗位用不了那一页（2026-11-02 按岗位管功能，`bll/auth/features`）：那一页在界面上根本不摆，AI 也不替他干那一页的活
+    if not feature_allowed(spec.name):
+        from bll.auth import features
+
+        return f"{features.hidden_said(feature_of(spec.name))}，{spec.name} 不能用，没有做。"
     return ""
 
 

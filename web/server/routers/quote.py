@@ -29,8 +29,11 @@ from web.server.deps import WebUser, current_user
 from web.server.routers.check import _named_link, _plain, _swaps
 from web.server.routers.preview import parse_source
 from web.server.routers.resources import _file_row, _visible_order
+from web.server.features import require_feature
 
-router = APIRouter()
+# 岗位用不了「报价」这一页的人（2026-11-02，`bll/auth/features`）：整个 router 403、照实说一句；
+# 存成报价文件 / 转成订单 / 删除报价文件三条各在那一条接口上再拦一道
+router = APIRouter(dependencies=[Depends(require_feature("pricing"))])
 
 #: 规格停笔多久才读（毫秒；同电脑版 `quote_workbench.NOTES_DEBOUNCE_MS`）
 NOTES_DEBOUNCE_MS = 800
@@ -422,7 +425,7 @@ class SaveBody(BaseModel):
     customer: str = ""
 
 
-@router.post("/quote/save")
+@router.post("/quote/save", dependencies=[Depends(require_feature("pricing.save"))])
 def save(body: SaveBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     _gate()
     uq = _mine(request, user)
@@ -589,7 +592,7 @@ class DeleteBody(BaseModel):
     confirm: bool = False
 
 
-@router.post("/quote/files/delete")
+@router.post("/quote/files/delete", dependencies=[Depends(require_feature("pricing.delete"))])
 def delete_files(body: DeleteBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """从列表中删除（不带 `confirm` 先回要问的那一句，同电脑版表格右键那一套）。"""
     from bll import errtext
@@ -619,7 +622,7 @@ def delete_files(body: DeleteBody, request: Request, user: WebUser = Depends(cur
     return {"result": qt.deleted_said(len(ids), said)}
 
 
-@router.post("/quote/files/{doc_id}/to-order")
+@router.post("/quote/files/{doc_id}/to-order", dependencies=[Depends(require_feature("pricing.to_order"))])
 def to_order(doc_id: int, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """转成订单（闸门在 `service.to_order`：没全确认、有算不出的行、低于底价都转不了）。"""
     from bll import errtext

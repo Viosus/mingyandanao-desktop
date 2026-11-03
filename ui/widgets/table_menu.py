@@ -45,6 +45,7 @@ from PySide6.QtCore import QItemSelectionModel, QModelIndex, QObject, Qt, Signal
 from PySide6.QtWidgets import QAbstractItemView, QMenu, QTableWidget
 
 from bll import errtext
+from bll.auth import features
 from ui.widgets.card_grid import ROLE_ITEM, CardGridView
 
 
@@ -233,7 +234,8 @@ class RowMenu(QObject):
                  extra: Callable[[QMenu, list[dict]], None] | None = None,
                  on_open: Callable[[object], str] | None = None,
                  open_label: str | None = None,
-                 copy_mime: Callable[[list[dict]], object] | None = None) -> None:
+                 copy_mime: Callable[[list[dict]], object] | None = None,
+                 delete_feature: str | None = None) -> None:
         super().__init__(table)
         self._table = table
         self._view = _CardAdapter(table) if isinstance(table, CardGridView) else _TableAdapter(table)
@@ -241,6 +243,9 @@ class RowMenu(QObject):
         self._row_getter = row_getter
         self._label = label
         self._on_delete = on_delete
+        #: 「从列表中删除」归哪一把岗位钥匙（`bll/auth/features.py` 的键，2026-11-02）：这个岗位用不了就根本不摆那一项，
+        #: 硬调到只回那一句。不给 = 不归岗位管（老调用照旧）
+        self._delete_feature = delete_feature
         self._on_move = on_move
         self._on_ask = on_ask
         self._on_result = on_result
@@ -398,15 +403,17 @@ class RowMenu(QObject):
             act = menu.addAction(f"移动这 {len(rows)} 条…" if len(rows) > 1 else "移动…",
                                  lambda: self._run(self._on_move, rows))
             act.setEnabled(bool(rows))
-        if self._on_delete is not None:
+        if self._on_delete is not None and self._delete_allowed():
             act = menu.addAction(
                 f"从列表中删除（{len(rows)} 条）" if len(rows) > 1 else "从列表中删除",
                 lambda: self._delete(rows))
             act.setEnabled(bool(rows))
 
-        menu.addSeparator()
-        act_ask = menu.addAction("问 AI", lambda: self._ask(rows))
-        act_ask.setEnabled(bool(rows))
+        # 「问 AI」：这个岗位用不了明言AI 就根本不摆（`bll/auth/features.py`，2026-11-02）
+        if features.allowed("chat"):
+            menu.addSeparator()
+            act_ask = menu.addAction("问 AI", lambda: self._ask(rows))
+            act_ask.setEnabled(bool(rows))
 
         if self._extra is not None:
             self._extra(menu, rows)
@@ -609,8 +616,15 @@ class RowMenu(QObject):
         raw = str(raw or "").strip()
         return Path(raw.replace("\\", "/")).name if raw else ""
 
+    def _delete_allowed(self) -> bool:
+        """「从列表中删除」这把岗位钥匙开不开；没登记钥匙的恒开。"""
+        return not self._delete_feature or features.allowed(self._delete_feature)
+
     def _delete(self, rows: list[dict]) -> None:
         if not rows or self._on_delete is None:
+            return
+        if not self._delete_allowed():
+            self._say(features.hidden_said(self._delete_feature))      # 硬调到：只说这一句（铁律 12）
             return
         # QDialog 不是 QMessageBox（2026-09-24）：后者在 PySide2 + offscreen 上必段错误，
         # Win7 弹窗关一次都没真 exec 过它；改版后「···」按钮与卡片右键也会走到这里，入口更多了

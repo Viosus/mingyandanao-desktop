@@ -16,6 +16,14 @@ export const session = reactive({
   prefs: { theme: DEFAULT_MODE, font_scale: 1, themes: [], font_scales: [] } as Prefs,
 })
 
+/** 岗位（2026-11-02）：这个功能这个人用不用得了。判据在服务端（bll/auth/features，/api/shell 的 hidden 就是用不了的全部键，
+ *  含页面 key 的别名）；用不了的在界面上根本不摆（侧栏项、页签、按钮、菜单项、第二个框里的那一条），不是灰着。
+ *  外壳还没拿到时当能用（登录页那一刻什么都不摆）。 */
+export function can(key: string): boolean {
+  const hidden = session.shell?.hidden
+  return !hidden || !hidden.includes(key)
+}
+
 export function applyAppearance(theme: string, fontScale: number): void {
   const root = document.documentElement
   root.dataset.theme = theme === 'dark' ? 'dark' : 'light'

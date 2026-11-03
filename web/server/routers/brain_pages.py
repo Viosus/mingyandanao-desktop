@@ -41,8 +41,25 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from web.server.deps import WebUser, current_user
+from web.server import features as fx
+from web.server.features import require_feature
 
-router = APIRouter()
+
+def _page_gate(request: Request, user: WebUser = Depends(current_user)) -> None:
+    """岗位用不了「客户」「会话记录」哪一页（2026-11-02，`bll/auth/features`）：那一页的接口一律 403、照实说一句。
+    按路径分：`/customers…` 归客户页（挑客户那两条两页都用得上，两页有一页能用就放行），`/meetings…` 与 `/archive…` 归会话记录。"""
+    path = request.url.path
+    ident = user.ctx.identity
+    if "/meetings" in path or "/archive" in path:
+        fx.check("meetings", ident)
+    elif path.endswith("/customers/pick") or path.endswith("/customers/lookup"):
+        if not (fx.allowed("customers", ident) or fx.allowed("meetings", ident)):
+            fx.check("customers", ident)
+    else:
+        fx.check("customers", ident)
+
+
+router = APIRouter(dependencies=[Depends(_page_gate)])
 
 #: 一个人最多同时开着的上传（电脑版：同一时间只传一段）
 _UPLOADS: dict[str, "UploadState"] = {}
@@ -335,7 +352,7 @@ def _write_failed(exc: Any, *, creating: bool, sent_name: str = "", since: str =
             "needs_login": bool(getattr(exc, "needs_login", False))}
 
 
-@router.post("/customers")
+@router.post("/customers", dependencies=[Depends(require_feature("customers.new"))])
 def create_customer(body: DraftBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """新建（照电脑版 `_send_create`）：带着 `link_meeting_id` 时建好再把那场关联过去。"""
     from bll import clock
@@ -366,7 +383,7 @@ def create_customer(body: DraftBody, request: Request, user: WebUser = Depends(c
             "customer": _customer_payload(created) if isinstance(created.id, int) else None}
 
 
-@router.post("/customers/check_created")
+@router.post("/customers/check_created", dependencies=[Depends(require_feature("customers.new"))])
 def check_created(body: CheckCreatedBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """「刷新列表」：按名字把列表查完，说清刚才那次存上没有（`customer_flow.created_verdict`）。"""
     from bll.brain import customer_flow as cf
@@ -381,7 +398,7 @@ def check_created(body: CheckCreatedBody, request: Request, user: WebUser = Depe
             "checking": cf.checking_text(body.name)}
 
 
-@router.put("/customers/{cid}")
+@router.put("/customers/{cid}", dependencies=[Depends(require_feature("customers.edit"))])
 def update_customer(cid: int, body: DraftBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """保存一家已有的（照电脑版 `save` → `_send_update`）：只发改了的；带联系人或开户行账号时先重读。"""
     from bll.brain import customer_flow as cf
@@ -421,7 +438,7 @@ def _update_result(kind: str, fresh: Any, draft: Any) -> dict:
     return {"outcome": "saved", "text": cf.saved_text(name), "customer": _customer_payload(fresh)}
 
 
-@router.post("/customers/{cid}/overwrite")
+@router.post("/customers/{cid}/overwrite", dependencies=[Depends(require_feature("customers.edit"))])
 def overwrite_customer(cid: int, body: DraftBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """冲突时点了「仍然保存」：拿重读回来的那一份重新对齐（`customer_flow.overwrite_patch`），不照发旧的那份。"""
     from bll.brain import customer_flow as cf
@@ -446,7 +463,7 @@ def overwrite_customer(cid: int, body: DraftBody, request: Request, user: WebUse
     return _update_result(kind, saved, draft)
 
 
-@router.post("/customers/{cid}/recheck")
+@router.post("/customers/{cid}/recheck", dependencies=[Depends(require_feature("customers.edit"))])
 def recheck_customer(cid: int, body: DraftBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """「重新读一遍」：取服务器上现在那一份，说清上一趟存上没有（`customer_flow.recheck_verdict`）。"""
     from bll.brain import customer_flow as cf
@@ -471,7 +488,7 @@ def recheck_customer(cid: int, body: DraftBody, request: Request, user: WebUser 
     return out
 
 
-@router.post("/customers/{cid}/delete")
+@router.post("/customers/{cid}/delete", dependencies=[Depends(require_feature("customers.edit"))])
 def delete_customer(cid: int, body: NameBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     from bll.brain import customer_flow as cf
 
@@ -827,7 +844,7 @@ def toggle_share(mid: int, request: Request, user: WebUser = Depends(current_use
             "detail": mv.detail(m, rerun_state=_rerun_state(user, mid))}
 
 
-@router.post("/meetings/{mid}/delete")
+@router.post("/meetings/{mid}/delete", dependencies=[Depends(require_feature("meetings.delete"))])
 def delete_meeting(mid: int, request: Request, user: WebUser = Depends(current_user)) -> dict:
     from bll.brain import meeting_flow as mf
 
@@ -880,7 +897,7 @@ def finish(mid: int, request: Request, user: WebUser = Depends(current_user)) ->
     return {"job_id": state.jobs.submit(user.key, "meeting_finish", work).id}
 
 
-@router.get("/meetings/{mid}/rerun_check")
+@router.get("/meetings/{mid}/rerun_check", dependencies=[Depends(require_feature("meetings.rerun"))])
 def rerun_check(mid: int, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """「重新生成复盘」之前那几道闸（照电脑版 `rerun`）：上传中 → 笔记 / 只存手机 / 状态不对 → 按住的那几分钟里 →
     正在跑 → 复盘失败的场先看有没有转写（一段都没有就不发）。过了才问那一句。"""
@@ -903,7 +920,7 @@ def rerun_check(mid: int, request: Request, user: WebUser = Depends(current_user
     return {"ok": True, "text": ""}
 
 
-@router.post("/meetings/{mid}/rerun")
+@router.post("/meetings/{mid}/rerun", dependencies=[Depends(require_feature("meetings.rerun"))])
 def rerun(mid: int, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """重新生成复盘（后台任务）。发出去那一刻记下时刻与状态：回来「不确定」时按住从这一刻算、拿这一刻的状态比。
     超时 / 断连（请求可能已经到了服务器）/ 网关 504：说「不确定」、按住，不说失败、不给重试。"""
@@ -969,7 +986,7 @@ class PrecheckBody(BaseModel):
     head: str = ""
 
 
-@router.post("/meetings/upload/precheck")
+@router.post("/meetings/upload/precheck", dependencies=[Depends(require_feature("meetings.upload"))])
 def upload_precheck(body: PrecheckBody, user: WebUser = Depends(current_user)) -> dict:
     """浏览器交文件之前先问一次：大小与开头 16 字节（base64）。过了回空串。同一个人已有一段在传也在这里说。"""
     import base64
@@ -997,7 +1014,7 @@ def _upload_dir(user: WebUser) -> Path:
     return Path(data_path("web", "uploads", safe_name(user.key, fallback="_unknown", limit=64)))
 
 
-@router.post("/meetings/upload")
+@router.post("/meetings/upload", dependencies=[Depends(require_feature("meetings.upload"))])
 async def upload(request: Request, kind: str = Query(...), name: str = Query(""),
                  user: WebUser = Depends(current_user)) -> dict:
     """收下浏览器交来的整份录音（请求体就是文件），预检过了起一件后台任务往明言大脑传。"""
@@ -1104,7 +1121,7 @@ def _start_upload(request: Request, user: WebUser, path: Path, kind: str) -> dic
     return {"job_id": job.id, "text": mf.UPLOAD_STARTED}
 
 
-@router.post("/meetings/upload/stop")
+@router.post("/meetings/upload/stop", dependencies=[Depends(require_feature("meetings.upload"))])
 def upload_stop(request: Request, user: WebUser = Depends(current_user)) -> dict:
     """「停止」：叫停这个人正在传的那一段（中断请求、那场空记录照电脑版收拾）。"""
     from bll.brain import meeting_flow as mf

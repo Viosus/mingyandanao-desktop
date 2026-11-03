@@ -137,6 +137,7 @@ from activity.settings_activity import SettingsActivity
 from activity.split_controller import SplitController
 from activity.todos_activity import TodosActivity
 from activity.access_activity import AccessActivity
+from activity.outsource_activity import OutsourceActivity
 from bll import errtext
 from bll.version import AI_NAME, APP_NAME, APP_TITLE
 from bll.widgets.theme import T
@@ -172,6 +173,14 @@ SIDEBAR_INT_LIMITS = {"expand_delay_ms": (0, 2000), "collapse_delay_ms": (0, 500
 #: 快速跳转里「页面」那一组：(key, 显示名, 别名, 在哪儿)。2026-10-26 挪进 `activity/nav_map.SWITCHER_PAGES`
 #: （纯数据、零 Qt）：网页版服务端在 Linux 上没有 Qt、import 不了本模块，同一份名册不能抄两份。
 from activity.nav_map import SWITCHER_PAGES as _SWITCHER_PAGES  # noqa: E402
+
+
+def _chat_hidden_said() -> str:
+    """岗位用不了明言AI 时那一句（2026-11-02，`bll/auth/features`）；用得了回空串。模块级、不挂在窗口上：
+    `submit_to_ai` / `expand_to_ai` 这几条用例拿一个只有几个方法的假壳层调它们。"""
+    from bll.auth import features
+
+    return "" if features.page_allowed("chat") else features.hidden_said("chat")
 
 
 def _notice_stages_unreadable(win, exc) -> None:
@@ -464,9 +473,12 @@ class MainWindow(QMainWindow):
             "meetings": MeetingsActivity(),
             # 权限管理（2026-11-01）：只给本厂管理员，侧栏那一项按身份开（`_sync_admin_items`）；建页不联网不连库
             "access": AccessActivity(),
+            # 外协管理（2026-11-02 外协，claude-54）：只给有「外发给外协」的人，侧栏那一项按能力开（`_sync_admin_items`）
+            "outsource": OutsourceActivity(),
         }
-        #: 启动落在哪一页（照得到1：首页）
-        self._start_page = "home" if "home" in self._pages else "orders"
+        #: 启动落在哪一页（照得到1：首页；岗位用不了首页的落在他能用的第一页——2026-11-02 按岗位管功能，
+        #: `bll/auth/features.first_page`，身份一变 `_sync_feature_items` 重算）
+        self._start_page = self._pick_start_page()
         #: 顶栏那排页签的名单（一页一签，按第一次切到的先后；见文件头）。"chat" 永远不在里面
         self._open_tabs: list[str] = [self._start_page]
 
@@ -699,6 +711,8 @@ class MainWindow(QMainWindow):
         self._load_eye_position()
         self._load_sidebar_timing()
         self._place_sidebar()
+        # 按岗位开门关门（2026-11-02）：侧栏项、标题栏「明言AI」键、启动页。建窗口这一下只摆不切（不碰任何一页）
+        self._sync_feature_items(initial=True)
 
         # 启动态：首页，AI 栏收着（照得到1）。**不在这里 on_enter、也不在这里算阶段**——建窗口不碰库，
         # 首页的数据与第一次阶段角标都由 main.py 在 show() 之后 `_go(_start_page)` 那一拍发起
@@ -875,7 +889,10 @@ class MainWindow(QMainWindow):
         self._sync_chrome_state()
 
     def open_ai_panel(self, *, focus: bool = True) -> str:
-        """在右边半屏打开明言AI（得到2 那样）。已经开着就只把光标放进去。"""
+        """在右边半屏打开明言AI（得到2 那样）。已经开着就只把光标放进去。岗位用不了明言AI 的不开、只回那一句。"""
+        why = _chat_hidden_said()
+        if why:
+            return why
         self._return_dock_for("chat")
         if not (self.is_chat_open() and self.is_workspace_open()):
             total = self._split_total()
@@ -894,7 +911,9 @@ class MainWindow(QMainWindow):
         self._apply_cells(work=self._split_total(), chat=None)
 
     def show_chat_page(self, *, focus: bool = True) -> None:
-        """明言AI 占满工作区（侧栏点「明言AI」）。"""
+        """明言AI 占满工作区（侧栏点「明言AI」）。岗位用不了明言AI 的什么都不动（2026-11-02）。"""
+        if _chat_hidden_said():
+            return
         self._return_dock_for("chat")
         self._apply_cells(work=None, chat=self._split_total())
         if focus:
@@ -907,7 +926,11 @@ class MainWindow(QMainWindow):
         self._apply_cells(work=self._split_total(), chat=None)
 
     def toggle_chat(self) -> bool:
-        """开 / 收 AI 栏。返回开合之后「开着没有」。"""
+        """开 / 收 AI 栏。返回开合之后「开着没有」。岗位用不了明言AI 的（2026-11-02）只收不开。"""
+        if _chat_hidden_said():
+            if self.is_chat_page() or self.is_chat_open():
+                self.hide_ai_panel()
+            return False
         if self._dock.current_key() == "chat":
             # 对话正浮在小页面里：**把它还回来就是展开**（照常往下走会立刻再收一次）
             self._return_dock_for("chat")
@@ -1006,6 +1029,13 @@ class MainWindow(QMainWindow):
         page = self._pages.get(key)
         if page is None:
             return f"没有叫「{key}」的页面"
+        # 岗位用不了这一页（2026-11-02，`bll/auth/features`）：不切页、不压历史，只说一句（AI 的 open_page 回给模型的就是它；
+        # 「设置」恒放行）。问的是 `allowed`：只管功能目录里的页，目录外的（「权限管理」「外协管理」）照它们自己的门走
+        # ——那两页自己会对不是管理员 / 没权限的人说一句，自检也要能走到它们
+        from bll.auth import features
+
+        if not features.allowed(key):
+            return features.hidden_said(key)
         self._log_visit(key, page)
 
         # 主窗口最小化着（人在桌面上点了眼睛的「工作台」、小窗的「在工作台打开」、AI 要开某一页）：
@@ -1109,6 +1139,10 @@ class MainWindow(QMainWindow):
         page = self._pages.get(key)
         if page is None:
             return f"没有叫「{key}」的页面"
+        from bll.auth import features
+
+        if not features.allowed(key):                   # 岗位用不了的页不开窗（2026-11-02；目录外的页照它自己的门）
+            return features.hidden_said(key)
         if key == "chat":
             return f"{AI_NAME} 不单独开窗"
         # 正被小浮层借着的那几件先还回去，否则搬到新窗口里的是一页缺了几块的东西
@@ -1176,8 +1210,12 @@ class MainWindow(QMainWindow):
     def _landing_page(self, leaving: str) -> str:
         """某一页被拎进单独窗口之后，主窗口落在哪一页：首页，首页自己被拎走了就资源页，
         都不在就栈里随便哪一页（明言AI 不在栈里，不算）。"""
+        from bll.auth import features
+
         for cand in (self._start_page, "orders", *self._pages):
             if cand in ("chat", leaving) or self._off_stack(cand):
+                continue
+            if not features.page_allowed(cand):         # 岗位用不了的页不当落脚页（2026-11-02）
                 continue
             page = self._pages.get(cand)
             if page is not None and self._stack.indexOf(page) >= 0:
@@ -1604,6 +1642,10 @@ class MainWindow(QMainWindow):
 
     def _ask_ai(self, question: str) -> None:
         """把一句话丢进对话输入框（**不自动发送**——发不发由用户决定）。"""
+        why = _chat_hidden_said()
+        if why:                                  # 岗位用不了明言AI（2026-11-02）：只说一句，不开对话
+            self._footer.notice(why)
+            return
         # 对话正开在眼睛的小窗里：就填在那儿，别把人正用着的小窗收掉再展开右边那一栏，
         # 也别把最小化着的主窗口拉起来（2026-09-25：先问眼睛，再拉主窗口）
         if self._eye_ctl.ask_ai_docked(question):
@@ -1631,6 +1673,9 @@ class MainWindow(QMainWindow):
         **库里的文件**（资源页复制来粘进首页的，{id, name}，2026-10-13）本来就登记着，没有卡片要选：
         记成这一回的文件（`on_library_files_dropped`），话照常发出去。
         """
+        why = _chat_hidden_said()
+        if why:                                  # 岗位用不了明言AI（2026-11-02）：话留在首页框里、说原因
+            return why + "。"
         self._bring_forward()
         files = [dict(p) for p in (paths or []) if isinstance(p, dict)]
         paths = [str(p) for p in (paths or []) if p and not isinstance(p, dict)]
@@ -1668,6 +1713,9 @@ class MainWindow(QMainWindow):
         那条：填之前先问对话接不接得住，接不住就一样都不带、哪儿都不去，原因写进底栏；AI 栏没开
         就在右边打开，人看得见它正在回答、或者输入框里那半句，好去处理）。
         """
+        why = _chat_hidden_said()
+        if why:                                  # 岗位用不了明言AI（2026-11-02）
+            return why + "。"
         self._bring_forward()
         files = [dict(p) for p in (paths or []) if isinstance(p, dict)]
         paths = [str(p) for p in (paths or []) if p and not isinstance(p, dict)]
@@ -1693,7 +1741,10 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ 快速跳转（Ctrl+K）
 
     def _switcher_pages(self) -> list:
-        return [(k, t, a, w) for k, t, a, w in _SWITCHER_PAGES if k in self._pages]
+        # 岗位用不了的页不列（2026-11-02，`bll/auth/features`；deliver / excel / about 这几个别名它自己认）
+        from bll.auth import features
+
+        return [(k, t, a, w) for k, t, a, w in _SWITCHER_PAGES if k in self._pages and features.page_allowed(k)]
 
     def open_switcher(self) -> str:
         """侧栏「搜索」/ Ctrl+K：弹快速跳转，选了哪条就去哪儿。返回一句中文结果。"""
@@ -1802,17 +1853,89 @@ class MainWindow(QMainWindow):
         except Exception:  # noqa: BLE001 - 判不出来就不摆
             show = False
         self._sidebar.set_item_visible("access", show)
+        # 「外协管理」只给有「外发给外协」能力的人（2026-11-02 外协；外协人员自己恒没有）
+        from activity.outsource_activity import can_share
+
+        try:
+            share = can_share()
+        except Exception:  # noqa: BLE001 - 判不出来就不摆
+            share = False
+        self._sidebar.set_item_visible("outsource", share)
 
     def _sync_links(self) -> None:
-        """「ERP」只在本厂资料写了 ERP 地址时才摆（建窗口时、身份刷新后各看一次；只读本机那份配置，不联网）。"""
+        """「ERP」只在本厂资料写了 ERP 地址、**且**这个岗位用得了它时才摆（建窗口时、身份刷新后各看一次；
+        只读本机那份配置，不联网；岗位那一半 2026-11-02，`bll/auth/features` 的 `erp`）。"""
         try:
             from bll import erp_web
+            from bll.auth import features
 
-            show = bool(erp_web.configured_url())
+            show = bool(erp_web.configured_url()) and features.allowed("erp")
         except Exception as exc:  # noqa: BLE001 - 本厂资料读不出就当没配
             print(f"[main] 读本厂资料里的 ERP 地址出错：{exc!r}", file=__import__("sys").stderr, flush=True)
             show = False
         self._sidebar.set_link_visible("erp", show)
+
+    # ------------------------------------------------------------ 按岗位开门关门（2026-11-02）
+
+    def _pick_start_page(self) -> str:
+        """启动 / 关掉最后一签时落在哪一页：首页，岗位用不了首页就是他能用的第一页（`features.first_page`，目录先后；
+        `kb` 这类别名落到它住的那一页）。"""
+        from activity.ui_actions import open_page_target
+        from bll.auth import features
+
+        try:
+            key = features.first_page()
+        except Exception:  # noqa: BLE001 - 判不出来就照旧首页
+            key = "home"
+        target, _extra = open_page_target(key)
+        if target in self._pages:
+            return target
+        return "home" if "home" in self._pages else "orders"
+
+    def _sync_feature_items(self, *, initial: bool = False) -> None:
+        """按岗位把用不了的功能从壳层上拿掉（2026-11-02，用户「若是有些功能不被允许使用，那么用户的界面上根本就不显示」；
+        判据只在 `bll/auth/features`）：侧栏上每一项按 `page_allowed` 摆 / 藏（只给管理员的那几项另有门 `_sync_admin_items`），
+        标题栏「明言AI」那颗键、启动页跟着换；已经开着的页签里有用不了的页就关掉（`close_tab` 那条路），
+        拎在单独窗口里的收回并关窗，分屏副格里的收掉，当前页用不了就落到 `_start_page`。
+        `initial=True`（建窗口）只摆不切：那时一页都没进过门，切页会去碰库。"""
+        from activity.nav_map import ADMIN_KEYS
+        from bll.auth import features
+
+        sidebar = self._sidebar
+        for key in list(sidebar.buttons):
+            if key in ADMIN_KEYS:
+                continue
+            sidebar.set_item_visible(key, features.page_allowed(key))
+        self._start_page = self._pick_start_page()
+        chat_ok = features.page_allowed("chat")
+        header = getattr(self, "_content_header", None)
+        if header is not None:
+            header.set_chat_allowed(chat_ok)
+        if initial:
+            self._open_tabs[:] = [self._start_page]
+            return
+        if not chat_ok:
+            # 明言AI 用不了：正开着的 AI 栏、占满工作区的对话、借在眼睛小窗里的都收起
+            self._return_dock_for("chat")
+            if self.is_chat_page() or self.is_chat_open():
+                self.hide_ai_panel()
+        for key in list(self._windows):
+            if not features.page_allowed(key):
+                self._return_page(key)
+        ctl = getattr(self, "_split_ctl", None)
+        split_key = ctl.split_key() if ctl is not None else ""
+        if split_key and not features.page_allowed(split_key):
+            ctl.unsplit("primary")
+        # 先把人从用不了的那一页上挪开，再关它的签：反过来 `close_tab` 会先落到邻居上，而邻居可能也是用不了的一页
+        # （进一次门就是白取一遍数，还是一页他根本不该看见的）
+        current = self.current_page_key()
+        if current and not features.page_allowed(current):
+            self._go(self._start_page)
+        for key in list(self._open_tabs):
+            if not features.page_allowed(key):
+                self.close_tab(key)
+        self._sync_tabs()
+        self._sync_chrome_state()
 
     def _load_sidebar_timing(self) -> None:
         """侧栏鼠标展开 / 收起的三个时长：**读一次交给侧栏**（建窗口时、界面配置重载时各一次），
@@ -2250,6 +2373,11 @@ class MainWindow(QMainWindow):
         self._sync_links()
         # 换了人：「权限管理」只给管理员摆（2026-11-01）
         self._sync_admin_items()
+        # 换了人 / 换了岗位：用不了的功能从壳层上拿掉、启动页重算（2026-11-02）
+        try:
+            self._sync_feature_items()
+        except Exception as exc:  # noqa: BLE001 - 开门关门出错不该拦住换账号那一串
+            print(f"[main] 按岗位开门关门出错：{exc}", file=__import__("sys").stderr, flush=True)
         # 新手引导的看过记录按账号记（2026-10-11）：没登录时看过的算到刚登录的账号头上
         tour = getattr(self, "_tour_ctl", None)
         if tour is not None:

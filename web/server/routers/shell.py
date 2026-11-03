@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request
 
+from web.server import features as fx
 from web.server.deps import WebUser, current_user, no_user
 
 router = APIRouter()
@@ -34,6 +35,16 @@ def health(request: Request) -> dict:
     return {"ok": True, "version": VERSION, "company": request.app.state.brain.company}
 
 
+def _can_share_out() -> bool:
+    """这个人有没有「外发给外协」（判据 `bll/auth/caps.has`；判不出来就不摆）。"""
+    from bll.auth import caps
+
+    try:
+        return caps.has(caps.SHARE_OUT)
+    except Exception:  # noqa: BLE001 - 判不出来就不摆
+        return False
+
+
 def _tab_ok(key: str) -> bool:
     from bll.auth import limits
 
@@ -45,7 +56,8 @@ def _tab_ok(key: str) -> bool:
 
 @router.get("/shell")
 def shell(request: Request, user: WebUser = Depends(current_user)) -> dict:
-    from activity.nav_map import FOLDED_OWNER, KNOWLEDGE_SEGMENTS, NAV_ADMIN, NAV_BOTTOM, NAV_LINKS, NAV_SECTIONS
+    from activity.nav_map import (FOLDED_OWNER, KNOWLEDGE_SEGMENTS, NAV_ADMIN, NAV_BOTTOM, NAV_CAPPED, NAV_LINKS,
+                                  NAV_SECTIONS)
     from bll.auth.access_admin import is_admin
     from activity.ui_actions import KNOWN_PAGES, PAGE_TITLES, open_page_target
     from bll import company
@@ -55,15 +67,17 @@ def shell(request: Request, user: WebUser = Depends(current_user)) -> dict:
     from bll.version import AI_NAME, APP_NAME, DISPLAY_VERSION, VENDOR_NAME, VERSION
 
     prof = company.profile()
+    ident = user.ctx.identity
     links = []
     url = configured_url(prof)
-    if url and not check_url(url):
+    if url and not check_url(url) and fx.page_allowed("erp", ident):
         for key, label, icon in NAV_LINKS:
             if key == "erp":
                 links.append({"key": key, "label": label, "icon": icon, "url": url})
 
     def _items(items):
-        return [{"key": k, "label": label, "icon": icon} for k, label, icon in items]
+        # 岗位用不了的页不摆（2026-11-02，`bll/auth/features.page_allowed`；电脑版壳层 `_sync_feature_items` 同一份判据）
+        return [{"key": k, "label": label, "icon": icon} for k, label, icon in items if fx.page_allowed(k, ident)]
 
     return {
         "app_name": WEB_APP_NAME, "desktop_name": APP_NAME, "vendor": VENDOR_NAME, "ai_name": AI_NAME,
@@ -74,21 +88,75 @@ def shell(request: Request, user: WebUser = Depends(current_user)) -> dict:
         "bottom": _items(NAV_BOTTOM),
         # 只给本厂管理员摆的页（「权限管理」，摆在「设置」上方；电脑版 MainWindow._sync_admin_items 同一份判据）
         "admin": _items(NAV_ADMIN) if is_admin() else [],
+        # 只给有「外发给外协」能力的人摆的页（2026-11-02 外协，`nav_map.NAV_CAPPED`；电脑版 `_sync_admin_items` 同一份判据：
+        # `caps.has(SHARE_OUT)`，外协人员自己恒没有）。服务端不 import 那一页的模块（带 Qt）
+        "capped": _items(NAV_CAPPED) if _can_share_out() else [],
         "links": links,
-        "pages": dict(PAGE_TITLES),
+        "pages": {k: v for k, v in PAGE_TITLES.items() if fx.allowed(k, ident)},
         # 知识库的几段（电脑版 activity/nav_map.KNOWLEDGE_SEGMENTS 同一份）；看不到公司知识库 / AI 规则的人那几段不摆
-        # （2026-11-01 权限管理，`bll/auth/limits.tab_visible`，电脑版知识库页同一份判据）
-        "knowledge_segments": [{"key": k, "label": zh} for k, zh in KNOWLEDGE_SEGMENTS if _tab_ok(k)],
+        # （2026-11-01 权限管理，`bll/auth/limits.tab_visible`，电脑版知识库页同一份判据）；岗位用不了的那几段也不摆（`kb.<段>`）
+        "knowledge_segments": [{"key": k, "label": zh} for k, zh in KNOWLEDGE_SEGMENTS
+                               if _tab_ok(k) and fx.allowed(f"kb.{k}", ident)],
         # 首页「你还可以」那几张卡（电脑版 activity/home_actions.registry）：照这个人存下的两张单子排（2026-11-01，
-        # `routers/home.py`），没存过照本厂 ui.yaml；网页版做得了哪几张由前端认（目标页做好了、那件事网页上也做得了才摆）
-        "quick_actions": cards_of_user(),
+        # `routers/home.py`），没存过照本厂 ui.yaml；网页版做得了哪几张由前端认（目标页做好了、那件事网页上也做得了才摆）；
+        # 岗位用不了那一页 / 那一件事的卡不摆
+        "quick_actions": [c for c in cards_of_user() if _quick_ok(c, ident)],
         # 「打开某页」实际落到哪一页（关于 → 设置的「关于」一组、知识库 → dict），同电脑版 `ui_actions.open_page_target`
-        "open_targets": {k: list(open_page_target(k)) for k in KNOWN_PAGES},
+        "open_targets": {k: list(open_page_target(k)) for k in KNOWN_PAGES if fx.allowed(k, ident)},
         # 收进别处的页 → 归哪一项（右键那一项时摆「打开『X』」，同电脑版 Sidebar._build_nav_menu）
         "folded": dict(FOLDED_OWNER),
         # 底栏那枚环旁边那一句的样子（电脑版 bll/widgets/progress_text 同一份，浏览器照它填空）
         "progress": dict(progress_text.TEMPLATES),
+        # 岗位（2026-11-02，`bll/auth/features`）：用不了的全部键（页 + 子功能；页面 key 的别名也在，浏览器 `session.can(key)`
+        # 一查就行）、岗位名（没岗位是空串）、登录后落在哪一页（首页用不了就落在能用的第一页）
+        "hidden": hidden_keys(ident),
+        "role": fx_role_name(ident),
+        "first_page": fx_first_page(ident),
     }
+
+
+#: 首页「你还可以」每一张卡是哪个子功能的门（`activity/home_actions` 的卡 key → `bll/auth/features` 的键）；
+#: 没在这里的卡只看它去的那一页用不用得了
+QUICK_FEATURES = {
+    "new_order_folder": "orders.new", "add_customer": "customers.new", "add_knowledge": "kb.pages",
+    "export_contract": "format.xlsx", "export_order": "format.xlsx", "drawing_extract": "format.xlsx",
+}
+
+
+def _quick_ok(card: dict, ident) -> bool:
+    need = QUICK_FEATURES.get(str(card.get("key") or ""))
+    return fx.page_allowed(str(card.get("page") or ""), ident) and (not need or fx.allowed(need, ident))
+
+
+def hidden_keys(ident) -> list:
+    """他用不了的全部键，外加指向用不了那一页的别名（`dict` / `about` / `deliver` / `excel` / `form`）。"""
+    from bll.auth import features
+
+    try:
+        hidden = list(features.hidden_keys(ident))
+    except Exception:  # noqa: BLE001 - 判不出不另加限制
+        return []
+    gone = set(hidden)
+    hidden.extend(alias for alias, target in features.PAGE_ALIASES.items() if target in gone)
+    return hidden
+
+
+def fx_role_name(ident) -> str:
+    from bll.auth import features
+
+    try:
+        return features.role_name(ident)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def fx_first_page(ident) -> str:
+    from bll.auth import features
+
+    try:
+        return features.first_page(ident)
+    except Exception:  # noqa: BLE001
+        return "home"
 
 
 @router.get("/footer")
@@ -128,9 +196,12 @@ def search(q: str = "", user: WebUser = Depends(current_user)) -> dict:
                 hits = got + hits
             finally:
                 conn.close()
+    # 岗位用不了那一页的结果不摆（2026-11-02；同电脑版 Ctrl+K 不列用不了的页）
+    ident = user.ctx.identity
     return {"q": text, "problems": problems,
             "hits": [{"group": h.group, "title": h.title, "subtitle": h.subtitle, "page": h.page,
-                      "params": dict(h.params), "ask": h.ask} for h in hits]}
+                      "params": dict(h.params), "ask": h.ask} for h in hits
+                     if not h.page or fx.page_allowed(h.page, ident)]}
 
 
 #: 网页版自己的名字（用户 2026-10-26 的说法「明言大脑的网页版」）：电脑版的 APP_NAME 是「明言大脑电脑版」，网页上不该自称电脑版

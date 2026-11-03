@@ -201,7 +201,10 @@ def search_local(conn, text: str, *, per_group: int = 6) -> tuple[list[Hit], lis
         except Exception as exc:  # noqa: BLE001 - 某一组查不出来不拖垮别的组，但要说出来
             # 原因只说中文人话：驱动 / SQLite 的原文进 stderr（铁律 6，`reason_of`）
             problems.append(f"{what}列不出来：{reason_of(exc)}")
-    return hits, problems
+    # 岗位用不了那一页的（2026-11-02 按岗位管功能）：要跳过去的那一页根本不摆，这几条也不列
+    from bll.auth import features
+
+    return [h for h in hits if not h.page or features.page_allowed(h.page)], problems
 
 
 def match_pages(text: str, entries) -> list[Hit]:

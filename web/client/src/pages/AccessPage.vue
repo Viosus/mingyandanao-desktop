@@ -1,13 +1,16 @@
 <!-- 侧栏「权限管理」（2026-11-02 网页版），照电脑版 activity/access_activity.py（手册十七章）：
-     只给用公司账号登录的本厂管理员（侧栏那一项只对他们摆；别人进来照实说一句）。页头两段「人员」「文件夹」+「刷新」。
-     - 人员：一个人一行——账号、姓名、等级、能看到的文件夹，后面六格勾选框（看公司知识库 / 看 AI 规则 / 只看收集完全 / 三项维护权限）。
-       「改能看到的文件夹」「保存」摆在表上面（电脑版在表下面；网页右下角是返回圆钮，同文件夹那一段的键）。
-       「能看到的文件夹」那一格双击（或选中那一行点「改能看到的文件夹」）开挑人小窗。「保存」只发改过的那几个人、改过的那几格
-       （判在服务端 bll/auth/access_admin.changes）。管理员那几行恒全有、恒看全部，勾不了。
+     只给用公司账号登录的本厂管理员（侧栏那一项只对他们摆；别人进来照实说一句）。页头三段「人员」「岗位」「文件夹」+「刷新」。
+     - 人员：一个人一行——账号、姓名、等级、岗位、能看到的文件夹，后面六格勾选框（看公司知识库 / 看 AI 规则 / 只看收集完全 / 三项维护权限）。
+       「岗位」那一格是下拉（没有岗位 + 各岗位；管理员那一格只摆「全部」），改岗位同改别的格——「保存」只发改过的那几个人、改过的那几格
+       （判在服务端 bll/auth/access_admin.changes）。「改能看到的文件夹」「保存」摆在表上面（电脑版在表下面；网页右下角是返回圆钮）。
+       「能看到的文件夹」那一格双击（或选中那一行点「改能看到的文件夹」）开挑人小窗。管理员那几行恒全有、恒看全部，勾不了。
+     - 岗位（2026-11-02）：左边岗位表（岗位 / 能用的功能 / 人数），右边编辑区——岗位名 + 功能树（一页一个父勾，下面是子功能；父勾 = 整页；
+       「设置」那一页恒勾着、灰着）+「保存这个岗位」；上面「新建岗位」「删除岗位」（删先问「删除岗位「X」？」，上面还有人的账号服务拒绝、照它说）。
+       目录（哪几页、每页哪几样）由服务端照 bll/auth/features.PAGES 交，存回去时服务端按 compact 收成 * / 页.* / 具体键。
      - 文件夹：订单号 / 客户 / 项目名称 / 相关的人（更改记录里认出来的）/ 指定的人（管理员补的）；筛「认不出和谁相关的」；
        多选几个点「指定相关的人」或双击，整份换掉「指定的人」（一个都不勾 = 清掉）。
      - 右键一行「问 AI」（只填进明言AI 的输入框，同电脑版 install_row_menu）。
-     表头、段名、筛子、挑人小窗的两个选项与标题、结果那几句全由服务端照电脑版同一份交；这里只有键的名字（铁律 12）。 -->
+     表头、段名、筛子、挑人小窗的两个选项与标题、岗位那一段的字、结果那几句全由服务端照电脑版同一份交；这里只有键的名字（铁律 12）。 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api, errorText } from '../api'
@@ -17,13 +20,14 @@ import DetailsTable from '../components/DetailsTable.vue'
 import IconButton from '../components/IconButton.vue'
 import PeoplePickerDialog from '../components/PeoplePickerDialog.vue'
 import StateLine from '../components/StateLine.vue'
+import { askConfirm } from '../dialogs'
 import { useSelection } from '../composables/selection'
 import { zh } from '../locale/zh-CN'
 import { session } from '../session'
-import type { AccessMember, AccessState, MenuEntry } from '../types'
+import type { AccessMember, AccessRole, AccessState, MenuEntry } from '../types'
 
-/** 一个人在页上的样子：那六格与「能看到的文件夹」 */
-interface Edit { switches: Record<string, boolean>; scope: string[] | null }
+/** 一个人在页上的样子：那六格、「能看到的文件夹」与岗位（null = 没岗位） */
+interface Edit { switches: Record<string, boolean>; scope: string[] | null; role: number | null }
 
 const state = ref<AccessState | null>(null)
 const segment = ref('people')
@@ -31,6 +35,7 @@ const error = ref('')
 const busy = ref(false)
 const peopleSaid = ref('')
 const folderSaid = ref('')
+const roleSaid = ref('')
 const edits = ref<Record<string, Edit>>({})
 const loaded = ref<Record<string, Edit>>({})
 const currentUser = ref('')
@@ -41,10 +46,14 @@ const members = computed(() => state.value?.members ?? [])
 const people = computed(() => state.value?.people ?? [])
 const texts = computed(() => state.value?.texts ?? {})
 const switchKeys = computed(() => state.value?.switch_keys ?? [])
-const switchLabels = computed(() => (state.value?.member_columns ?? []).slice(4))
+// 表头：账号、姓名、等级、岗位、能看到的文件夹，再是那六格（member_columns 同一份先后）
+const switchLabels = computed(() => (state.value?.member_columns ?? []).slice(5))
+/** 「没有岗位」在下拉里用空串占位（a-select 不认 null） */
+const NO_ROLE = ''
+const roleOptions = computed(() => (state.value?.role_choices ?? []).map((c) => ({ value: c.id === null ? NO_ROLE : String(c.id), label: c.label })))
 
 function copyEdit(m: AccessMember): Edit {
-  return { switches: { ...m.switches }, scope: m.scope === null ? null : [...m.scope] }
+  return { switches: { ...m.switches }, scope: m.scope === null ? null : [...m.scope], role: m.role }
 }
 
 function apply(s: AccessState) {
@@ -54,17 +63,20 @@ function apply(s: AccessState) {
   loaded.value = Object.fromEntries((s.members ?? []).map((m) => [m.username, copyEdit(m)]))
   peopleSaid.value = s.people_note
   folderSaid.value = s.folder_note
+  roleSaid.value = s.role_note
   if (!(s.members ?? []).some((m) => m.username === currentUser.value)) currentUser.value = ''
   folderSel.keep()
+  syncRoleEditor()
 }
 
-async function call(path: string, body?: unknown) {
+async function call(path: string, body?: unknown, method = 'POST') {
   busy.value = true
   try {
-    apply(await api<AccessState>(path, body === undefined ? {} : { method: 'POST', body }))
+    apply(await api<AccessState>(path, body === undefined && method === 'POST' ? {} : { method, body }))
   } catch (err) {
     if (!state.value) error.value = errorText(err)
     else if (segment.value === 'folders') folderSaid.value = errorText(err)
+    else if (segment.value === 'roles') roleSaid.value = errorText(err)
     else peopleSaid.value = errorText(err)
   } finally {
     busy.value = false
@@ -81,6 +93,7 @@ function sameEdit(a: Edit | undefined, b: Edit | undefined): boolean {
   if (!a || !b) return true
   if (Object.keys(a.switches).some((k) => !!a.switches[k] !== !!b.switches[k])) return false
   if ((a.scope === null) !== (b.scope === null)) return false
+  if (a.role !== b.role) return false
   return JSON.stringify(a.scope ?? []) === JSON.stringify(b.scope ?? [])
 }
 
@@ -91,6 +104,18 @@ function toggle(m: AccessMember, key: string, on: boolean) {
   const e = edits.value[m.username]
   if (!e) return
   edits.value = { ...edits.value, [m.username]: { ...e, switches: { ...e.switches, [key]: on } } }
+}
+
+function setRole(m: AccessMember, value: string) {
+  if (m.fixed) return
+  const e = edits.value[m.username]
+  if (!e) return
+  edits.value = { ...edits.value, [m.username]: { ...e, role: value === NO_ROLE ? null : Number(value) } }
+}
+
+function roleValue(m: AccessMember): string {
+  const r = edits.value[m.username]?.role ?? null
+  return r === null ? NO_ROLE : String(r)
 }
 
 /** 「能看到的文件夹」那一格：没改过照服务端那一句；改过照服务端交的几种样子现拼（同 access_admin.scope_text） */
@@ -135,8 +160,122 @@ async function save() {
     return
   }
   const pack = (src: Record<string, Edit>) => members.value.filter((m) => !m.fixed).map((m) => ({
-    username: m.username, switches: src[m.username]?.switches ?? {}, scope: src[m.username]?.scope ?? null }))
+    username: m.username, switches: src[m.username]?.switches ?? {}, scope: src[m.username]?.scope ?? null,
+    role: src[m.username]?.role ?? null }))
   await call('access/save', { before: pack(loaded.value), after: pack(edits.value) })
+}
+
+// ---------------------------------------------------------------- 岗位（2026-11-02）
+
+const roles = computed<AccessRole[]>(() => state.value?.roles ?? [])
+const catalog = computed(() => state.value?.catalog ?? [])
+const always = computed(() => new Set(state.value?.always ?? []))
+const roleRows = computed(() => roles.value.map((r) => ({ id: r.id, values: [r.name, r.text, String(r.count)] })))
+/** 选中的岗位 id；null = 正在新建（编辑区是空的那一份） */
+const currentRole = ref<number | null>(null)
+const creating = ref(false)
+const roleName = ref('')
+const checked = ref<Set<string>>(new Set())
+const roleNameMax = computed(() => Number(texts.value.role_name_max) || 32)
+
+function allKeys(): string[] {
+  const out: string[] = []
+  for (const p of catalog.value) {
+    out.push(p.key)
+    for (const s of p.subs) out.push(s.key)
+  }
+  return out
+}
+
+/** 编辑区照选中的那一个岗位摆（新建时空名、全部勾着）；「设置」那一页恒勾着 */
+function syncRoleEditor() {
+  if (creating.value) {
+    checked.value = new Set([...checked.value, ...always.value])
+    return
+  }
+  const r = roles.value.find((x) => x.id === currentRole.value) ?? null
+  if (!r) {
+    currentRole.value = null
+    roleName.value = ''
+    checked.value = new Set()
+    return
+  }
+  roleName.value = r.name
+  checked.value = new Set([...r.granted, ...always.value])
+}
+
+function pickRole(id: number) {
+  creating.value = false
+  currentRole.value = id
+  syncRoleEditor()
+}
+
+function newRole() {
+  creating.value = true
+  currentRole.value = null
+  roleName.value = ''
+  checked.value = new Set([...allKeys(), ...always.value])
+}
+
+function isOn(key: string): boolean {
+  return checked.value.has(key)
+}
+
+function setPage(page: { key: string; subs: { key: string }[] }, on: boolean) {
+  if (always.value.has(page.key) && !on) return
+  const next = new Set(checked.value)
+  if (on) {
+    next.add(page.key)
+    for (const s of page.subs) next.add(s.key)
+  } else {
+    next.delete(page.key)
+    for (const s of page.subs) next.delete(s.key)
+  }
+  checked.value = next
+}
+
+function setSub(page: { key: string }, key: string, on: boolean) {
+  const next = new Set(checked.value)
+  if (on) {
+    next.add(key)
+    next.add(page.key)      // 子功能要先有它那一页
+  } else next.delete(key)
+  checked.value = next
+}
+
+const editingRole = computed(() => creating.value || currentRole.value !== null)
+const roleTitle = computed(() => (texts.value.role_features_title ?? '').replace('{name}', roleName.value.trim()))
+
+async function saveRole() {
+  const body = { name: roleName.value.trim(), keys: [...checked.value] }
+  if (creating.value) {
+    const wanted = body.name
+    await call('access/roles', body)
+    const made = roles.value.find((r) => r.name === wanted)
+    if (made) {
+      creating.value = false
+      currentRole.value = made.id
+      syncRoleEditor()
+    }
+    return
+  }
+  if (currentRole.value === null) {
+    roleSaid.value = texts.value.role_none_selected ?? ''
+    return
+  }
+  await call(`access/roles/${currentRole.value}`, body, 'PUT')
+}
+
+async function deleteRole() {
+  const r = roles.value.find((x) => x.id === currentRole.value) ?? null
+  if (!r) {
+    roleSaid.value = texts.value.role_none_selected ?? ''
+    return
+  }
+  const yes = await askConfirm({ title: texts.value.role_delete ?? '', body: zh.data.deleteRoleAsk(r.name),
+    ok: zh.name.delete, danger: true })
+  if (!yes) return
+  await call(`access/roles/${r.id}`, undefined, 'DELETE')
 }
 
 // ---------------------------------------------------------------- 文件夹
@@ -245,6 +384,11 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
               <td data-kind="data">{{ m.username }}</td>
               <td data-kind="data">{{ m.name }}</td>
               <td data-kind="data">{{ m.membership_label }}</td>
+              <td class="role-cell">
+                <span v-if="m.fixed" data-kind="data">{{ m.role_text }}</span>
+                <a-select v-else class="role-select" size="small" :value="roleValue(m)" :options="roleOptions"
+                          :aria-label="state.member_columns[3]" @change="(v: string) => setRole(m, String(v ?? ''))" />
+              </td>
               <td data-kind="data" class="scope" @dblclick="editScope(m)">{{ scopeText(m) }}</td>
               <td v-for="(key, i) in switchKeys" :key="key" class="switch">
                 <a-checkbox :checked="!!edits[m.username]?.switches[key]" :disabled="m.fixed"
@@ -256,6 +400,39 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
         </table>
       </div>
       <div class="result-line" role="status" data-kind="data">{{ peopleSaid }}</div>
+    </template>
+
+    <template v-else-if="state && segment === 'roles'">
+      <div class="keys">
+        <a-button @click="newRole">{{ texts.role_new }}</a-button>
+        <a-button danger :disabled="busy || currentRole === null" @click="deleteRole">{{ texts.role_delete }}</a-button>
+        <span class="gap" />
+      </div>
+      <div class="roles-body">
+        <DetailsTable class="roles-table" :columns="state.role_columns" :rows="roleRows"
+                      :selected="currentRole !== null ? [currentRole] : []"
+                      @pick="(id: number) => pickRole(id)" @open="(id: number) => pickRole(id)" @clear="() => {}" />
+        <section v-if="editingRole" class="role-editor panel">
+          <label class="field-label" for="role-name">{{ texts.role_name }}</label>
+          <a-input id="role-name" v-model:value="roleName" :maxlength="roleNameMax" :aria-label="texts.role_name" />
+          <div class="tree-title" data-kind="data">{{ roleTitle }}</div>
+          <div class="tree">
+            <div v-for="p in catalog" :key="p.key" class="tree-page">
+              <a-checkbox :checked="isOn(p.key)" :disabled="always.has(p.key)" class="page-check"
+                          @change="(e: any) => setPage(p, e.target.checked)">{{ p.label }}</a-checkbox>
+              <div v-if="p.subs.length" class="tree-subs">
+                <a-checkbox v-for="s in p.subs" :key="s.key" :checked="isOn(s.key)"
+                            @change="(e: any) => setSub(p, s.key, e.target.checked)">{{ s.label }}</a-checkbox>
+              </div>
+            </div>
+          </div>
+          <div class="keys">
+            <span class="gap" />
+            <a-button type="primary" :disabled="busy" @click="saveRole">{{ texts.role_save }}</a-button>
+          </div>
+        </section>
+      </div>
+      <div class="result-line" role="status" data-kind="data">{{ roleSaid }}</div>
     </template>
 
     <template v-else-if="state && segment === 'folders'">
@@ -375,6 +552,14 @@ td {
   min-width: 140px;
 }
 
+.role-cell {
+  min-width: 130px;
+}
+
+.role-select {
+  width: 120px;
+}
+
 .switch {
   text-align: center;
 }
@@ -392,5 +577,61 @@ td {
 .folders {
   flex: 1;
   min-height: 0;
+}
+
+/* 岗位那一段：左表右编辑区 */
+.roles-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 16px;
+}
+
+.roles-table {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.role-editor {
+  width: 420px;
+  flex: none;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: auto;
+}
+
+.field-label {
+  color: var(--text-secondary);
+}
+
+.tree-title {
+  font-weight: 600;
+  margin-top: 6px;
+}
+
+.tree {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tree-page {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.page-check {
+  font-weight: 600;
+}
+
+.tree-subs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  padding-left: 24px;
 }
 </style>

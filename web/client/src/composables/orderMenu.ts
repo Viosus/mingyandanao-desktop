@@ -9,6 +9,7 @@ import { askAi } from '../chat/chatState'
 import { isBuilt } from '../pages/registry'
 import { zh } from '../locale/zh-CN'
 import { resourcesState } from '../pages/resourcesState'
+import { can } from '../session'
 import type { CardJson, KeyLabel, MenuEntry, NarrowPlan, OrderRowJson } from '../types'
 import { copyLabels, copyText } from './copy'
 import type { OrderWrites } from './orderWrites'
@@ -75,11 +76,13 @@ export function orderMenu(host: OrderMenuHost, id: number | null): { items: Menu
     { key: 'sep2', label: '', divider: true },
     { key: 'all', label: zh.name.selectAll, disabled: !host.rows().length },
   ]
-  if (writes) {
+  // 岗位用不了的项不摆（2026-11-02，session.can）：删除（orders.delete）、填 / 改订单号与改状态（orders.edit）、
+  // 按库里这一单出订单 / 合同（orders.export）、问 AI（chat）
+  if (writes && can('orders.delete')) {
     items.push({ key: 'delete', label: ids.length > 1 ? zh.name.deleteFromList + zh.data.rowsCount(ids.length) : zh.name.deleteFromList,
       danger: true, disabled: !ids.length })
   }
-  if (isBuilt('chat')) {
+  if (isBuilt('chat') && can('chat')) {
     items.push({ key: 'sep-ask', label: '', divider: true }, { key: 'ask', label: zh.name.askAi, disabled: !ids.length })
   }
   items.push(
@@ -89,11 +92,11 @@ export function orderMenu(host: OrderMenuHost, id: number | null): { items: Menu
       disabled: !anchor?.customer },
     { key: 'files', label: zh.name.filesOfOrder, disabled: !anchor },
   )
-  if (writes) {
+  if (writes && can('orders.edit')) {
     items.push({ key: 'rename', label: anchor?.order_no ? zh.name.changeOrderNo : zh.name.fillOrderNo, disabled: !anchor })
   }
   if (extra.profile) items.push({ key: 'profile', label: zh.name.customerProfile, disabled: !anchor })
-  if (writes && host.statuses) {
+  if (writes && host.statuses && can('orders.edit')) {
     const rows = new Map(host.rows().map((r) => [r.id, r]))
     const current = new Set(ids.map((i) => rows.get(i)?.status ?? ''))
     items.push({
@@ -103,7 +106,7 @@ export function orderMenu(host: OrderMenuHost, id: number | null): { items: Menu
         checked: current.size === 1 && current.has(s.key) })),
     })
   }
-  if (extra.exportDoc) {
+  if (extra.exportDoc && can('orders.export')) {
     items.push(
       { key: 'sep4', label: '', divider: true },
       { key: 'export:order', label: zh.name.exportOrderFromDb, disabled: !anchor },

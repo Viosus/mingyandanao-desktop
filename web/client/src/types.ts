@@ -39,6 +39,8 @@ export interface Shell {
   bottom: NavItem[]
   /** 只给本厂管理员摆的页（「权限管理」，摆在「设置」上方） */
   admin: NavItem[]
+  /** 只给有「外发给外协」的人摆的页（外协管理，2026-11-02），摆在 admin 前面 */
+  capped: NavItem[]
   links: NavLink[]
   pages: Record<string, string>
   open_targets: Record<string, [string, Record<string, unknown>]>
@@ -47,6 +49,11 @@ export interface Shell {
   quick_actions: { key: string; title: string; icon: string; page: string }[]
   knowledge_segments: { key: string; label: string }[]
   progress: ProgressTemplates
+  /** 岗位（2026-11-02，bll/auth/features）：这个人用不了的全部键（页 + 子功能，含页面 key 的别名）——session.can(key) 查它；
+   *  岗位名（没岗位是空串）；登录后落在哪一页（首页用不了就落在能用的第一页） */
+  hidden: string[]
+  role: string
+  first_page: string
 }
 
 /** 底栏那枚环旁边那一句的样子（服务端交，电脑版 bll/widgets/progress_text 同一份） */
@@ -344,6 +351,29 @@ export interface AccessMember {
   scope_text: string
   /** 那六格勾选框（键见 AccessState.switch_keys） */
   switches: Record<string, boolean>
+  /** 岗位（2026-11-02）：id（null = 没岗位）与那一格的字（管理员写「全部」） */
+  role: number | null
+  role_text: string
+}
+
+/** 岗位表的一行（access_admin.Role）：存着的那一串、展开的具体键、那一格的字、上面的人 */
+export interface AccessRole {
+  id: number
+  name: string
+  features: string[]
+  granted: string[]
+  all: boolean
+  text: string
+  members: string[]
+  count: number
+  builtin: boolean
+}
+
+/** 功能目录（bll/auth/features.PAGES）：一页一个父勾，下面是子功能 */
+export interface FeaturePage {
+  key: string
+  label: string
+  subs: { key: string; label: string }[]
 }
 
 export interface AccessFolder {
@@ -369,4 +399,11 @@ export interface AccessState {
   people_note: string
   folders: AccessFolder[] | null
   folder_note: string
+  /** 岗位那一段（2026-11-02）：岗位表（读不出 null）、表头、人员那一段「岗位」下拉的选项、功能目录、恒勾着的那几页、那一句 */
+  roles: AccessRole[] | null
+  role_columns: string[]
+  role_choices: { id: number | null; label: string }[]
+  catalog: FeaturePage[]
+  always: string[]
+  role_note: string
 }
