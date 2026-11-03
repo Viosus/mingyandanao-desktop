@@ -1425,6 +1425,16 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     if err:
         out.note = err
         return out
+    # **原件表上有、交回的逐片里一行都没有的编号，照原件补回**（2026-11-03，`row_guard` 文件头）：井字峪S8 那一单 B02 是红字、
+    # 抄字抄成了「划掉」，两个模型三次都把它整行丢了。两遍各自补（另一遍对着它自己抄的字），排在摆正宽高与比两遍之前，行号对得上。
+    # 几份委外单分开出单据（`scope`）时不补：共用的截图里有别的委外单的行
+    from bll.formats import row_guard
+
+    restored_said: list[str] = []
+    if isinstance(obj, dict) and not facts.has_rows and content.text.strip() and not scope:
+        restored_said = row_guard.restore_rows(obj, content)
+        if second is not None and isinstance(second[0], dict):
+            row_guard.restore_rows(second[0], content_b if content_b is not None else content)
     # **原件表头写明了哪一列是高、哪一列是宽，宽高就照表头摆**（2026-10-24，`size_orient` 文件头）：两遍各自摆正，
     # 写反了的不再算「两遍不一样」；认准了的那几行复查改不回
     from bll.formats import size_orient
@@ -1472,6 +1482,7 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     # 把前面已经 append 的几句静默吞掉
     out.flags.extend(f for f in content.flags if f not in out.flags)
     out.flags.extend(f for f in said_mixed if f not in out.flags)
+    out.flags.extend(f for f in restored_said if f not in out.flags)
     if why_no_rules:
         out.flags.append(why_no_rules)
     if knowledge.note:
@@ -3152,6 +3163,10 @@ def _transcribe_both(content: Content, *, cfg: dict | None, progress, should_sto
             other = None
     if other is not None and (other is content or not str(getattr(other, "text", "") or "").strip()):
         other = None
+    # 两遍抄字里只有一遍说「划掉」的那几行，「划掉」不算（2026-11-03 井字峪S8：红字被抄成划掉、整行被填表丢掉，`row_guard`）
+    from bll.formats import row_guard
+
+    first, other = row_guard.reconcile_contents(first, other)
     return first, other
 
 

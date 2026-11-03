@@ -263,6 +263,34 @@ _PART_HEAD_RE = re.compile(r"^【第\s*\d+\s*份\s*/\s*共\s*\d+\s*份：(.+)】
 def plain_lines(content) -> list[str]:
     """不是图纸的那几份原文，逐行（图纸那一份、程序整理的图纸清单、图纸那一层整理出的「图纸信息」整段都不要；
     2026-10-27 比对组组8：图纸汇总里别的图写着「双宽粘副框」，按整份图纸的字认就成了这一单的粘法）。表格逐行接在后面。"""
+    out = plain_text_lines(content)
+    for rows in plain_grids(content):
+        for row in rows:
+            cells = [str(c or "").strip() for c in row]
+            if any(cells):
+                out.append(" | ".join(cells))
+    return out
+
+
+def plain_grids(content) -> list[list[list]]:
+    """不是图纸的那几份里程序读出来的表（Excel、文字版 PDF 划出来的表），一张一张。"""
+    from bll.formats.drawing_brief import split_parts
+
+    drawings, _others = split_parts(content)
+    drawing_ids = {id(d) for d in drawings}
+    out = []
+    for part in (list(getattr(content, "parts", None) or []) or [content]):
+        if id(part) in drawing_ids:
+            continue
+        for entry in (getattr(part, "grids", None) or []):
+            rows = entry[1] if isinstance(entry, (list, tuple)) and len(entry) == 2 else entry
+            if isinstance(rows, list):
+                out.append([list(r) for r in rows if isinstance(r, (list, tuple))])
+    return out
+
+
+def plain_text_lines(content) -> list[str]:
+    """`plain_lines` 的正文那一半（不接表格）。"""
     from pathlib import Path
 
     from bll.formats.drawing_brief import BRIEF_TITLE, split_parts
@@ -289,15 +317,6 @@ def plain_lines(content) -> list[str]:
         if in_drawing or (s and s in drawing_lines):
             continue
         out.append(s)
-    drawing_ids = {id(d) for d in drawings}
-    for part in (list(getattr(content, "parts", None) or []) or [content]):
-        if id(part) in drawing_ids:
-            continue
-        for _title, rows in (getattr(part, "grids", None) or []):
-            for row in rows or []:
-                cells = [str(c or "").strip() for c in row]
-                if any(cells):
-                    out.append(" | ".join(cells))
     return out
 
 
