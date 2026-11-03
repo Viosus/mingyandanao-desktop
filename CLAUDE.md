@@ -2977,8 +2977,13 @@
   （按过「停止」的那一轮靠 `_stop_asked` 记着，done 到的时候线程可能已结束、`isInterruptionRequested` 恒 False）；
   ③ 徽记、泪滴、问号都是画的，眼睛照旧一个字不说、悬停只有名字（2026-09-25 口径不动）；
   ④ `EyeAssistant.BLINK_AUTO` 测试与自检、截图置 False（截图要可比、收尾时晚到的计时器不许再画），要眨的用例自己 `_blink_now()`；
-  ⑤ 老调用 `paint_eye` 不传新参数一个像素不变；新配置两格在 `EYE_DEFAULTS` 与 `ui.example.yaml` 逐格相等。
+  ⑤ 老调用 `paint_eye` 不传新参数一个像素不变；新配置几格在 `EYE_DEFAULTS` 与 `ui.example.yaml` 逐格相等。
   测试 `tests/test_eye_expressions.py`。**没在真显示器上看过**（离屏渲成图看过深浅两套、圆盘与贴边两种）。
+  **2026-11-03 用户「眨眼的动画先关掉，点击眼睛的时候也不要有任何表情」「包括指着眼睛的时候也不要有表情」**：
+  眨眼循环改成配置 `eye.blink`、**缺省 false**（模板与 `EYE_DEFAULTS` 同值，写 true 才眨；醒来那一下也看这个开关，
+  `BLINK_AUTO` 只是测试开关、两个都开着才排）；鼠标停在眼睛上、点它、点圆钮**都不换表情**（`enterEvent` 不再笑、
+  `on_bubble_picked` 不再点名笑，`_EXPR_RANK` 没有 hover 这一档，上面 ① 的分量是 state > mood / api > sleep）；
+  答完 / 停止 / 确认卡 / 出错 / 困 / 睡着那几副照旧。
 - **客户与会话记录走明言大脑服务器，桌面端不存一份（2026-09-24 用户拍板「都走手机版服务器」、
   2026-09-25「同意，做吧」，计划 P8a）**。侧栏「客户与拜访」两页：**客户**（key `customers`）、**会话记录**
   （key `meetings`，类名 / 控件可以叫 `Visit*`，代码里说到拜访**不用 `session` 这个词**）。数据在

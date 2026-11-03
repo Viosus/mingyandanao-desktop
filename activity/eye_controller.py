@@ -366,8 +366,7 @@ class EyeController(QObject):
         """点了某一个泡。「工作台」回完整界面；其余三个见文件头那两套规矩。"""
         if self._disposed:
             return
-        # 点了一颗圆钮：眼睛笑一下算答应（2026-11-02 表情；出错亮红圈时压不过惊讶）
-        self.eye.set_expression("smile", self.eye.MOOD_HOLD_MS)
+        # 点了一颗圆钮眼睛不换表情（2026-11-03 用户「点击眼睛的时候也不要有任何表情」；11-02 那版在这儿笑一下）
         if key == "workbench":
             self._tell(self.open_workbench())
             return

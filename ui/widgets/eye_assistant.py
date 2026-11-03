@@ -44,12 +44,15 @@
 
 **表情与眨眼**（2026-11-02 用户：「给小眼睛加几个表情，比如眨眼、笑、惊讶（眼睛旁边出现红色感叹号）
 等等，想办法多加几个，然后把眨眼做成循环播放」）。画法在 `eye_paint`（`EXPRESSIONS`），这里管什么时候换：
-- **眨眼循环播放**：露着的时候每隔 `eye.blink_every_ms` 里随机的一段就眨一下（`_blink_now`，240ms 的
-  闭上再睁开，五次里约一次连眨两下），藏起来就停；笑与困本来就闭着，这两种上不眨。
-- **表情谁来定**，按来源分四档、高的压低的（`_EXPR_RANK`）：状态（出错亮红圈时惊讶、配红色感叹号）
+- **眨眼循环播放，缺省关着**（2026-11-03 用户「眨眼的动画先关掉」：`eye.blink` 缺省 false，写 true 才眨）：
+  开着时露着的每隔 `eye.blink_every_ms` 里随机的一段就眨一下（`_blink_now`，240ms 的闭上再睁开，五次里约一次
+  连眨两下），藏起来就停；笑与困本来就闭着，这两种上不眨。醒来那一下也跟着这个开关。
+- **表情谁来定**，按来源分三档、高的压低的（`_EXPR_RANK`）：状态（出错亮红圈时惊讶、配红色感叹号）
   > 心情（对话页报的：答完了笑一下、按了停止难过一下、等人确认时疑惑、配问号）= 壳层点名（`set_expression`）
-  > 悬停（鼠标停在眼睛上就笑）> 困 / 睡着（闲着又很久没人动鼠标：`eye.sleep_after_s` 犯困、`eye.asleep_after_s`
-  睡着——闭眼、随 `_sleep_timer` 轻轻呼吸、头上飘小 z；鼠标一动就醒、醒来眨一下，睡着被叫醒的连眨两下）。
+  > 困 / 睡着（闲着又很久没人动鼠标：`eye.sleep_after_s` 犯困、`eye.asleep_after_s` 睡着——闭眼、随 `_sleep_timer`
+  轻轻呼吸、头上飘小 z；鼠标一动就醒，眨眼开着时醒来眨一下、睡着被叫醒的连眨两下）。
+  **鼠标停在眼睛上、点它、点它冒出来的圆钮都不换表情**（2026-11-03 用户「点击眼睛的时候也不要有任何表情」
+  「包括指着眼睛的时候也不要有表情」）：原先悬停就笑、点圆钮笑一下，都拿掉了。
   新的一轮活（在想 / 在忙 / 在说）把心情与困收掉；回到闲着不收心情（它有自己的计时器）。
 - 心情经 `set_state` 进来（`_MOODS`：answered / stopped / asking），**它们不是状态**——外圈照旧按闲着画，
   只换表情；对话页那条 `eye_state_handler` 就这么一条线，不另开一条。
@@ -95,6 +98,7 @@ EYE_DEFAULTS = {
     "edge_snap": 12,
     "bubble_leave_ms": 2500,
     "alert_hold_ms": 8000,
+    "blink": False,
     "blink_every_ms": [2500, 6000],
     "sleep_after_s": 180,
     "asleep_after_s": 600,
@@ -129,8 +133,9 @@ _STATES = {
 _MOODS = {"answered": "smile", "stopped": "sad", "asking": "puzzled"}
 #: 这几种表情本来就闭着眼，不在上面眨
 _NO_BLINK = ("smile", "sleepy", "asleep")
-#: 表情的来源与它的分量：高的压低的、同档可以换（见文件头「表情谁来定」）
-_EXPR_RANK = {"state": 3, "mood": 2, "api": 2, "hover": 1, "sleep": 0}
+#: 表情的来源与它的分量：高的压低的、同档可以换（见文件头「表情谁来定」）。
+#: 没有「悬停」这一档：鼠标停在眼睛上不换表情（2026-11-03）
+_EXPR_RANK = {"state": 3, "mood": 2, "api": 2, "sleep": 0}
 
 #: 眼睛与四个泡共用的窗口标志（D1）：工具窗（不进任务栏与 Alt-Tab）、无边框、置顶、
 #: **不抢焦点**——点眼睛不该把人正在打字的那个程序的焦点抢走（豆包那颗球就是这样）。
@@ -230,8 +235,9 @@ class EyeAssistant(QWidget):
     _ACTIVE_S = 2.0
     #: 在想 / 在忙时外圈每一拍转多少度
     _SPIN_STEP = 12
-    #: 眨眼循环开不开（类属性：测试与自检、截图置 False，一只眼睛都不许凭空眨——截图要可比、用例收尾时
-    #: 晚到的计时器不许再画）。关着时 `_blink_now` 照样能眨（用例点名眨那一下），只是不自己排下一次
+    #: 眨眼循环的测试开关（类属性：测试与自检、截图置 False，一只眼睛都不许凭空眨——截图要可比、用例收尾时
+    #: 晚到的计时器不许再画）。真开关是配置 `eye.blink`（缺省关），两个都开着才自己排下一次；
+    #: 关着时 `_blink_now` 照样能眨（用例点名眨那一下），只是不自己排下一次
     BLINK_AUTO = True
     #: 眨一下多久（闭上再睁开，毫秒）；五次里约一次连眨两下
     _BLINK_MS = 240
@@ -501,7 +507,7 @@ class EyeAssistant(QWidget):
     def set_expression(self, name: str, hold_ms: int = 0) -> None:
         """壳层点名一个表情（`eye_paint.EXPRESSIONS` 里的一种；空串 = 收掉）。`hold_ms` > 0 到点自己收。
 
-        分量与心情同档：压得过悬停与困，压不过出错时的惊讶（红圈亮着时眼睛就该是那副样子）。
+        分量与心情同档：压得过困，压不过出错时的惊讶（红圈亮着时眼睛就该是那副样子）。
         """
         if not name:
             if self._expr_source == "api":
@@ -553,8 +559,8 @@ class EyeAssistant(QWidget):
         return lo, hi
 
     def _schedule_blink(self) -> None:
-        """排下一次眨眼（循环播放的那一环）。藏着、或者 `BLINK_AUTO` 关着就不排。"""
-        if not self.BLINK_AUTO or self.isHidden():
+        """排下一次眨眼（循环播放的那一环）。藏着、配置 `eye.blink` 关着（缺省）、或 `BLINK_AUTO` 关着就不排。"""
+        if not self.BLINK_AUTO or self.isHidden() or not eye_setting("blink"):
             return
         lo, hi = self._blink_span()
         self._blink_timer.start(self._rng.randint(lo, hi))
@@ -639,12 +645,13 @@ class EyeAssistant(QWidget):
             self._last_cursor = QPoint(pos)
             self._cursor_at = now
             if self._expr_source == "sleep":
-                # 有人动鼠标了：醒来，眨一下；睡着了被叫醒的连眨两下
+                # 有人动鼠标了：醒来；眨眼开着时眨一下，睡着了被叫醒的连眨两下（关着就只是睁眼）
                 was_asleep = self._expression == "asleep"
                 self._clear_expression()
-                self._blink_now()
-                if was_asleep:
-                    self._blink_again = True
+                if eye_setting("blink"):
+                    self._blink_now()
+                    if was_asleep:
+                        self._blink_again = True
         elif self._state == "idle" and not self._wants_fast(now) and self._expr_source in ("", "sleep"):
             # 闲着又很久没人动鼠标：先犯困（眼皮耷下一半），更久就睡着（闭眼、呼吸、飘小 z）。
             # 只在慢档上查，每拍读一次配置也就 0.4 秒一次
@@ -760,14 +767,11 @@ class EyeAssistant(QWidget):
         self.double_clicked.emit()
 
     def enterEvent(self, event) -> None:  # noqa: N802
-        # 鼠标停上来就笑一下（分量最低的那几档之一：出错、心情、壳层点名的表情都压得过它）
-        self._set_expression("smile", "hover", 0)
+        # 鼠标停上来不换表情（2026-11-03 用户「包括指着眼睛的时候也不要有表情」；原先在这儿笑一下）
         self.hovered.emit(True)
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:  # noqa: N802
-        if self._expr_source == "hover":
-            self._clear_expression()
         self.hovered.emit(False)
         super().leaveEvent(event)
 

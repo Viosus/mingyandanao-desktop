@@ -4,12 +4,15 @@
 画法在 `ui/widgets/eye_paint.py`，什么时候换在 `ui/widgets/eye_assistant.py`。锁这几条：
 1. 表情只有登记的那几种，每一种真画出不一样的东西（按像素验：眼皮盖住的地方是底盘色、笑眼是月牙、
    惊讶眼白更大、困与难过往下看、难过眼角有泪、惊讶配红色感叹号、疑惑配问号）；没有表情、不眨时画出来与原先一字不差；
-2. 眨眼是循环播放的：露着的时候排下一次、眨完再排，藏起来就停；笑与困本来闭着，不眨；
-3. 表情谁来定按分量：出错的惊讶压过一切，心情与壳层点名同档，悬停与困最低；回到闲着不收心情，新的一轮活收心情与困；
+2. 眨眼循环缺省关着（`eye.blink: false`，2026-11-03 用户「眨眼的动画先关掉」）；开着时露着的排下一次、眨完再排，
+   藏起来就停；笑与困本来闭着，不眨；
+3. 表情谁来定按分量：出错的惊讶压过一切，心情与壳层点名同档，困最低；回到闲着不收心情，新的一轮活收心情与困；
 4. 心情经 `set_state` 进来但不是状态：外圈照闲着画、`state()` 是 idle；
-5. 闲着又很久没人动鼠标就犯困，鼠标一动就醒、醒来眨一下；
+5. 闲着又很久没人动鼠标就犯困，鼠标一动就醒；眨眼开着时醒来眨一下，关着就只是睁眼；
 6. 眼睛仍然一个字不说：悬停只有名字；画法模块里一个图形字符都没有（铁律 5）；
-7. 测试与自检不自己眨（`BLINK_AUTO` 关着），要眨的用例自己点名。
+7. 测试与自检不自己眨（`BLINK_AUTO` 关着），要眨的用例自己点名、并把 `eye.blink` 打开；
+8. 鼠标停在眼睛上、点它、点它冒出来的圆钮都不换表情（2026-11-03 用户「点击眼睛的时候也不要有任何表情」
+   「包括指着眼睛的时候也不要有表情」）。
 """
 
 from __future__ import annotations
@@ -29,7 +32,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QRect, Qt  # noqa: E402
-from PySide6.QtGui import QColor, QEnterEvent, QImage, QPainter  # noqa: E402
+from PySide6.QtGui import QColor, QEnterEvent, QImage, QMouseEvent, QPainter  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from bll.widgets import theme  # noqa: E402
@@ -296,15 +299,45 @@ def _leave(eye) -> None:
     eye.leaveEvent(QEvent(QEvent.Type.Leave))
 
 
-def test_tests_run_with_the_blink_loop_off_and_it_can_be_turned_on_per_eye(make_eye) -> None:
+def _click(eye) -> None:
+    pos = QPointF(10, 10)
+    press = QMouseEvent(QEvent.Type.MouseButtonPress, pos, pos, Qt.MouseButton.LeftButton,
+                        Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    release = QMouseEvent(QEvent.Type.MouseButtonRelease, pos, pos, Qt.MouseButton.LeftButton,
+                          Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
+    eye.mousePressEvent(press)
+    eye.mouseReleaseEvent(release)
+
+
+def _blink_on(monkeypatch, **more) -> None:
+    """把配置 `eye.blink` 打开（缺省关着），别的键照旧；`more` 里的键一并盖上。"""
+    real = eye_mod.eye_setting
+    settings = {"blink": True, **more}
+    monkeypatch.setattr(eye_mod, "eye_setting", lambda key: settings[key] if key in settings else real(key))
+
+
+def test_blinking_is_off_by_default_even_with_the_test_switch_on(make_eye) -> None:
+    assert EyeAssistant.BLINK_AUTO is False, "conftest 会话级把眨眼循环关着"
+    assert eye_setting("blink") is False, "配置缺省：不眨（2026-11-03 用户「眨眼的动画先关掉」）"
+    eye = make_eye(BLINK_AUTO=True)
+    eye.show()
+    assert not ps.blink_pending(eye) and not ps.blinking(eye), "配置关着：露面不排眨眼"
+    eye.set_state("answered")
+    eye.set_state("idle")
+    eye._expr_timer.timeout.emit()                                   # noqa: SLF001
+    assert not ps.blink_pending(eye), "表情收掉之后也不排"
+
+
+def test_tests_run_with_the_blink_loop_off_and_it_can_be_turned_on_per_eye(monkeypatch, make_eye) -> None:
+    _blink_on(monkeypatch)
     assert EyeAssistant.BLINK_AUTO is False, "conftest 会话级把眨眼循环关着"
     eye = make_eye()
     eye.show()
-    assert not ps.blink_pending(eye), "关着时露面不排眨眼"
+    assert not ps.blink_pending(eye), "测试开关关着时露面不排眨眼"
     eye.hide()
     on = make_eye(BLINK_AUTO=True)
     on.show()
-    assert ps.blink_pending(on), "开着时一露面就排下一次眨眼"
+    assert ps.blink_pending(on), "两个开关都开着：一露面就排下一次眨眼"
     lo, hi = eye_setting("blink_every_ms")
     assert lo <= on._blink_timer.interval() <= hi                    # noqa: SLF001
     on.hide()
@@ -313,7 +346,8 @@ def test_tests_run_with_the_blink_loop_off_and_it_can_be_turned_on_per_eye(make_
     assert ps.blink_pending(on)
 
 
-def test_a_blink_closes_then_opens_and_the_loop_schedules_the_next_one(make_eye) -> None:
+def test_a_blink_closes_then_opens_and_the_loop_schedules_the_next_one(monkeypatch, make_eye) -> None:
+    _blink_on(monkeypatch)
     eye = make_eye(BLINK_AUTO=True, _DOUBLE_BLINK_ODDS=0.0)
     eye.show()
     eye._blink_now()                                                 # noqa: SLF001
@@ -327,7 +361,8 @@ def test_a_blink_closes_then_opens_and_the_loop_schedules_the_next_one(make_eye)
     assert ps.blink_pending(eye), "眨完排下一次——循环播放"
 
 
-def test_a_double_blink_runs_the_animation_twice(make_eye) -> None:
+def test_a_double_blink_runs_the_animation_twice(monkeypatch, make_eye) -> None:
+    _blink_on(monkeypatch)
     eye = make_eye(BLINK_AUTO=True, _DOUBLE_BLINK_ODDS=1.0)
     eye.show()
     eye._blink_now()                                                 # noqa: SLF001
@@ -338,7 +373,8 @@ def test_a_double_blink_runs_the_animation_twice(make_eye) -> None:
     assert not ps.blinking(eye) and ps.blink_pending(eye)
 
 
-def test_smiling_and_sleepy_eyes_do_not_blink(make_eye) -> None:
+def test_smiling_and_sleepy_eyes_do_not_blink(monkeypatch, make_eye) -> None:
+    _blink_on(monkeypatch)
     eye = make_eye(BLINK_AUTO=True)
     eye.show()
     eye.set_expression("smile")
@@ -384,7 +420,7 @@ def test_moods_change_the_face_but_are_not_states(make_eye) -> None:
     assert ps.expression(eye) == "", "新的一轮活：收掉"
 
 
-def test_an_error_outranks_moods_hover_and_sleep(make_eye) -> None:
+def test_an_error_outranks_moods_and_sleep(make_eye) -> None:
     eye = make_eye()
     eye.set_state("alert")
     eye.set_state("answered")
@@ -393,22 +429,33 @@ def test_an_error_outranks_moods_hover_and_sleep(make_eye) -> None:
     _enter(eye)
     assert ps.expression(eye) == "surprised"
     _leave(eye)
-    assert ps.expression(eye) == "surprised", "鼠标走开收的只是悬停的笑"
+    assert ps.expression(eye) == "surprised", "鼠标进出不动它"
     eye.set_expression("sad")
     assert ps.expression(eye) == "surprised"
 
 
-def test_hovering_makes_it_smile_and_leaving_takes_it_back(make_eye) -> None:
+def test_hovering_and_clicking_the_eye_leave_the_face_alone(make_eye) -> None:
+    """2026-11-03 用户「点击眼睛的时候也不要有任何表情」「包括指着眼睛的时候也不要有表情」。"""
     eye = make_eye()
+    eye.show()
+    seen: list[bool] = []
+    eye.hovered.connect(seen.append)
+    clicks: list[int] = []
+    eye.clicked.connect(lambda: clicks.append(1))
     _enter(eye)
-    assert ps.expression(eye) == "smile" and ps.expression_source(eye) == "hover"
+    assert ps.expression(eye) == "" and ps.expression_source(eye) == "", "鼠标停上来：没有表情"
+    _click(eye)
+    assert clicks == [1], "点了一下（冒泡的那一下）"
+    assert ps.expression(eye) == "" and not ps.blinking(eye), "点它：没有表情、也不眨"
     _leave(eye)
     assert ps.expression(eye) == ""
+    assert seen == [True, False], "进出照旧只报信号"
+    assert "hover" not in eye_mod._EXPR_RANK, "没有「悬停」这一档"    # noqa: SLF001
     eye.set_state("answered")
     _enter(eye)
-    assert ps.expression_source(eye) == "mood", "心情压过悬停"
+    _click(eye)
     _leave(eye)
-    assert ps.expression(eye) == "smile", "走开不收别人定的表情"
+    assert ps.expression(eye) == "smile" and ps.expression_source(eye) == "mood", "别人定的表情进出、点一下都不动"
 
 
 def test_set_expression_holds_and_clears_only_its_own(make_eye) -> None:
@@ -435,9 +482,7 @@ def test_it_gets_sleepy_when_nobody_moves_the_mouse_and_wakes_with_a_blink(monke
     cursor = [QPoint(5, 5)]
     eye._now = lambda: clock[0]                                      # noqa: SLF001
     monkeypatch.setattr(eye_mod, "_cursor_pos", lambda: cursor[0])
-    real = eye_mod.eye_setting
-    monkeypatch.setattr(eye_mod, "eye_setting",
-                        lambda key: 5 if key == "sleep_after_s" else real(key))
+    _blink_on(monkeypatch, sleep_after_s=5)
     eye.show()
     cursor[0] = QPoint(300, 300)
     eye._tick()                                                      # noqa: SLF001
@@ -471,6 +516,28 @@ def test_sleep_can_be_switched_off(monkeypatch, make_eye) -> None:
     clock[0] += 100000.0
     eye._tick()                                                      # noqa: SLF001
     assert ps.expression(eye) == "", "两格都写 0：既不犯困也不睡着"
+
+
+def test_waking_up_does_not_blink_while_blinking_is_off(monkeypatch, make_eye) -> None:
+    """眨眼缺省关着：醒来那一下也不眨，只是睁眼（2026-11-03 用户「眨眼的动画先关掉」）。"""
+    eye = make_eye(BLINK_AUTO=True)
+    clock = [1000.0]
+    cursor = [QPoint(5, 5)]
+    eye._now = lambda: clock[0]                                      # noqa: SLF001
+    monkeypatch.setattr(eye_mod, "_cursor_pos", lambda: cursor[0])
+    real = eye_mod.eye_setting
+    settings = {"sleep_after_s": 0, "asleep_after_s": 5}
+    monkeypatch.setattr(eye_mod, "eye_setting", lambda key: settings.get(key, real(key)))
+    assert eye_setting("blink") is False
+    eye.show()
+    eye._tick()                                                      # noqa: SLF001
+    clock[0] += 6.0
+    eye._tick()                                                      # noqa: SLF001
+    assert ps.expression(eye) == "asleep"
+    cursor[0] = QPoint(301, 300)                # 有人动鼠标：醒
+    eye._tick()                                                      # noqa: SLF001
+    assert ps.expression(eye) == ""
+    assert not ps.blinking(eye) and not ps.blink_pending(eye), "睁眼就是睁眼，不眨、也不排下一次"
 
 
 def test_the_badge_is_painted_inside_the_window_when_alerted(make_eye) -> None:
@@ -507,7 +574,8 @@ def test_the_eye_still_says_nothing_with_a_face_on(make_eye) -> None:
         assert eye.accessibleName() == AI_NAME
 
 
-def test_dispose_stops_the_face_and_blink_timers(make_eye) -> None:
+def test_dispose_stops_the_face_and_blink_timers(monkeypatch, make_eye) -> None:
+    _blink_on(monkeypatch)
     eye = make_eye(BLINK_AUTO=True)
     eye.show()
     eye.set_state("answered")
@@ -518,6 +586,11 @@ def test_dispose_stops_the_face_and_blink_timers(make_eye) -> None:
 
 
 def test_the_new_settings_have_defaults_and_bad_values_fall_back() -> None:
+    assert EYE_DEFAULTS["blink"] is False, "2026-11-03 用户「眨眼的动画先关掉」：缺省不眨"
+    assert eye_mod._coerce("blink", True) is True                    # noqa: SLF001
+    assert eye_mod._coerce("blink", 1) is True                       # noqa: SLF001
+    assert eye_mod._coerce("blink", "yes") is False, "写成字的当没设过"   # noqa: SLF001
+    assert eye_mod._coerce("blink", None) is False                   # noqa: SLF001
     assert EYE_DEFAULTS["blink_every_ms"] == [2500, 6000]
     assert EYE_DEFAULTS["sleep_after_s"] == 180
     assert eye_mod._coerce("sleep_after_s", -5) == 0                 # noqa: SLF001
@@ -596,7 +669,8 @@ def test_the_chat_page_reports_answered_stopped_and_asking(tmp_path) -> None:
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
-def test_picking_a_bubble_makes_the_eye_smile(windows) -> None:
+def test_picking_a_bubble_leaves_the_face_alone(windows) -> None:
+    """2026-11-03 用户「点击眼睛的时候也不要有任何表情」：点圆钮不再笑（11-02 那版在这儿笑一下）。"""
     from activity.main_window import MainWindow
 
     win = MainWindow()
@@ -606,9 +680,9 @@ def test_picking_a_bubble_makes_the_eye_smile(windows) -> None:
     ctl = win._eye_ctl                                               # noqa: SLF001
     assert ps.expression(ctl.eye) == ""
     ctl.on_bubble_picked("workbench")
-    assert ps.expression(ctl.eye) == "smile"
-    assert ps.expression_source(ctl.eye) == "api"
-    assert ctl.eye.toolTip() == "明言AI", "笑归笑，悬停仍只有名字"
+    assert ps.expression(ctl.eye) == "" and ps.expression_source(ctl.eye) == ""
+    assert not ps.blinking(ctl.eye)
+    assert ctl.eye.toolTip() == "明言AI", "悬停仍只有名字"
 
 
 # ---------------------------------------------------------------- 睡着（2026-11-02 用户「做一个睡着的动画，如果10分钟没动鼠标，就睡着」）
@@ -644,6 +718,7 @@ def test_asleep_is_a_closed_eye_that_breathes_with_z_marks_floating_up(light) ->
 
 
 def test_it_falls_asleep_after_ten_minutes_and_wakes_with_a_double_blink(monkeypatch, make_eye) -> None:
+    _blink_on(monkeypatch)
     eye = make_eye(BLINK_AUTO=True, _DOUBLE_BLINK_ODDS=0.0)
     clock = [1000.0]
     cursor = [QPoint(5, 5)]
