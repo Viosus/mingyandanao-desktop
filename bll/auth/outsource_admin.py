@@ -41,6 +41,26 @@ FILE_COLUMNS = ("文件名", "单据类型", "登记时间", "外协可见")
 FOLDER_COLUMNS = ("订单号", "客户", "项目名称", "发出去的文件")
 NO_FOLDER = "没有选中订单文件夹。"
 NO_FILES_PICKED = "没有选中文件。"
+#: 文件在库里没有名字时那一格写的（铁律 3）
+NO_FILE_NAME = "未提供"
+#: 「外协管理」页状态行上的进度与结果（一句话说完就停，铁律 12）
+LOADING = "正在读取…"
+SAVING = "正在保存…"
+BUSY_SAID = "上一次还没做完。"
+READ_ERROR_SAID = "读取时出了内部错误。"
+SAVE_ERROR_SAID = "保存时出了内部错误。"
+#: 「外协管理」页后台那几件活的名字（退出确认与底栏进度环按它说）
+LIST_PEOPLE_LABEL = "正在列出外协人员"
+LIST_FOLDERS_LABEL = "正在列出订单文件夹"
+LIST_FILES_LABEL = "正在读这一单的文件"
+SHARE_LABEL = "正在改外协可见"
+#: 「外协管理」页上的字（续，2026-11-02 网页版 `web/server/routers/outsource.py`）：文件夹那一列「发出去的文件」怎么写（一份没发空着）、
+#: 几份一起发时的窗题（`SHARE_TITLE` 的 {name} 填它）、两张表下面那一句（数据）、要发给的账号不在本公司外协名单里时那一句（结果）
+SHARED_COUNT_TEXT = "{n} 份"
+FILES_COUNT_TEXT = "{n} 份文件"
+FOLDERS_NOTE = "共 {n} 个订单文件夹，其中 {shared} 个有发给外协的文件。"
+FILES_NOTE = "共 {n} 份文件，其中 {shared} 份发给了外协。"
+NOT_OUTSOURCER_SAID = "不是本公司的外协人员：{names}，没有改。"
 
 
 @dataclass

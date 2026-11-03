@@ -68,6 +68,7 @@
 | [平台/28-ERP助手插件.md](平台/28-ERP助手插件.md) | **ERP 助手插件与电脑版怎么接**（2026-10-24）：LKD ERP 浏览器扩展 + 云端 Node 服务（源码 `D:\ERP拓展`，不进 git）；侧栏用明之言账号登录、资料挂 JX 订单（与电脑版同一个文件夹）、电脑版整理页「录入 ERP…」存待录入单 → 侧栏「待录入」填表头、录完写回 JX；`bll/erp_entry.py`、`tools/erp_assistant_folders_to_jx.py`（老 S 文件夹迁 JX） |
 | [平台/27-自动更新.md](平台/27-自动更新.md) | **应用内自动更新**（2026-10-11）：启动后去下载页看签过名的 `ERPF-latest.json`，有新版先问再下载、下完验哈希再问才装，关程序后脚本等老进程退出、静默装、重开；`bll/update/`（纯 bll）+ `activity/update_controller.py`；发版脚本写并上传签过名的清单、没私钥拒绝发布；地址从 `auth.yaml` 推、不写在随包文本里 |
 | [平台/26-新手引导.md](平台/26-新手引导.md) | **新手引导**（2026-10-11，铁律 12 唯一放行的用法说明）：第一次打开在首页围着侧栏认一圈门、第一次进某一页说两三句怎么用，文案只在 `config/prompt_tour.md`、明言AI 的 `app_guide` 读同一份；谁看过了记在 ui.yaml `onboarding.seen`（按机器 + 账号，老机器升级那一次标全看过）；气泡 `ui/widgets/coach_mark.py` 归主窗口、不是眼睛在说话；`AUTO` 关着时气泡不存在 |
+| [平台/30-外协.md](平台/30-外协.md) | **外协**（2026-11-02）：把云文件夹里指定的文件发给指定的外协人员（`bll/store/file_shares.py`，form_drafts 零 DDL）；外协人员只看发给自己的文件、只有资源页、没有明言AI（`limits.SHARED_ONLY`，由岗位「外协人员」派生进令牌）；「外发给外协」是一项能力（`caps.SHARE_OUT`）；管理员帮新员工注册账号、取外协名单（`bll/auth/outsource_admin.py`）；电脑版「外协管理」页、网页同页、手机资源页、ERP 扩展关联云文件夹；账号服务 `D:\GlassApp\server\outsource.py` |
 | [平台/29-网页版.md](平台/29-网页版.md) | **网页版**（2026-10-26 起）：一家厂一个 FastAPI 进程（`web/server`）直接 import 同仓库的 bll，「谁在用」按请求绑进 `bll/context.py`；Vue 前端（`web/client`）；登录转账号服务、会话 cookie、CSRF、任务与推送；主题与图标从电脑版生成；九期分期与冻结判据；**对齐账本**：手册每一节在网页版上的状态（`tests/test_web_parity_ledger.py` 盯着） |
 
 ## 维护规矩

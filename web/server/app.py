@@ -175,6 +175,10 @@ def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTra
     from web.server.routers import access as access_router
 
     app.include_router(access_router.router, prefix="/api")
+    # 2026-11-02：侧栏「外协管理」（只给有「外发给外协」权限的人，`bll/store/file_shares` + `bll/auth/outsource_admin`）
+    from web.server.routers import outsource as outsource_router
+
+    app.include_router(outsource_router.router, prefix="/api")
 
     if serve_frontend:
         dist = Path(conf["frontend"]["dist"]) if conf["frontend"]["dist"] else DIST_DEFAULT

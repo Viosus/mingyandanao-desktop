@@ -19,6 +19,7 @@ export const BUILT_PAGES: Record<string, () => Promise<{ default: Component }>> 
   pricing: () => import('./QuotePage.vue'),
   format: () => import('./FormatPage.vue'),
   access: () => import('./AccessPage.vue'),
+  outsource: () => import('./OutsourcePage.vue'),
 }
 
 export function isBuilt(key: string): boolean {
