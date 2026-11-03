@@ -29,7 +29,11 @@
    - 列宽、行高按 PDF 上的尺寸换成 Excel 的单位；格子线照线的粗细画边框，没有线的地方不画，网格线关掉；
    - 纯数字存成数字并照原样的小数位设格式（「610.00」显示还是 610.00，也能求和）；超过 11 位的整数、
      带前导零的照文字存（Excel 会把前者变成科学计数法、把后者的 0 吃掉）；
-   - 一段字里换了字体（「需方：」宋体、合同号 Times 粗体）就用 Excel 的富文本，一格里几种字照原样。
+   - 一段字里换了字体（「需方：」宋体、合同号 Times 粗体）就用 Excel 的富文本，一格里几种字照原样；
+   - 扫描页另有几条（2026-11-02 对着原格式转换组1 厂里自己的 Excel 校的，`docs/claude/阶段/02-格式.md` 七之六之二）：
+     同一格同一行空得不开的两截接成一段（`_join_ink_runs`）；格子外的字、往里缩的字借现成的列边界、写成单元格缩进
+     （`_snap_free` / `indent_level`），不另劈细列；页码写成 Excel 的页眉页脚（`_page_number`，文字层也认）；
+     划掉的字写删除线（`_Char.strike`）；整数写常规格式。
 3. **打印设置照原页**：纸张大小与方向、四边留白、缩到一页；一页 PDF 一张工作表。
 
 做不到的，说在明处（结果那句话里点名，铁律 3）
@@ -201,6 +205,7 @@ class _Char:
     italic: bool
     color: str          # "" = 黑色；否则 8 位 ARGB（铁律 8）
     deg: int = 0        # 人看到的走向：0 横排，90 从下往上，270 从上往下
+    strike: bool = False  # 划掉的字（扫描件上被笔涂掉、横线划过的，写成 Excel 的删除线）
 
     @property
     def cy(self) -> float:
@@ -257,6 +262,7 @@ class PageGrab:
     vision_note: str = ""    # 扫描页没让模型认、或没认成的原因（照旧整页贴图）
     vision_stats: dict = field(default_factory=dict)   # 转了几度、扶正几度、认出几行、贴了几块
     scan_ppt: float = 0.0    # 扫描页那张图的原始清晰度（每 pt 几像素）：交给视觉模型时照它渲，不放大也不糊
+    sheet_name: str = ""     # 工作表名（扫描页由 `pdf_excel_scan.name_sheets` 起，空 = 「第N页」）
 
 
 # ---------------------------------------------------------------- 字体名
@@ -725,6 +731,7 @@ def _read_scans(path: Path, pages: list, params: dict, *, progress=None, should_
                                             progress=progress, should_stop=should_stop)
     if stopped:
         return True
+    read: list = []
     for i in scans:
         got = results.get(i)
         if got is None:
@@ -736,6 +743,10 @@ def _read_scans(path: Path, pages: list, params: dict, *, progress=None, should_
         got.grab.vision_stats = {"turn": got.turn, "skew": round(got.skew, 2), "lines": got.lines,
                                  "leftover": got.leftover}
         pages[i] = got.grab
+        read.append(got.grab)
+    scan.snap_doc_sizes(read)
+    for grab, name in zip(read, scan.name_sheets(read, should_stop=should_stop)):
+        grab.sheet_name = name
     return False
 
 
@@ -808,6 +819,7 @@ class _Cell:
     c0: int = 0
     c1: int = 0
     extra: list = field(default_factory=list)   # 挤不下、并进这一格的别的字段
+    indent: float = 0.0             # 往里缩多少 pt（写成单元格的缩进，`indent_level`；扫描页借了左边那条列边界）
 
 
 def _merge_rules(rules: list, tol: float) -> tuple[list, list]:
@@ -1051,6 +1063,8 @@ class SheetPlan:
     pics: list = field(default_factory=list)       # list[_Pic]
     picture: bytes = b""
     squeezed: int = 0                              # 挤不下、并进旁边那一格的字段
+    header: tuple | None = None                    # 页码写成 Excel 的页眉：(左 / 中 / 右, 字, 字号, 离页边 pt)
+    footer: tuple | None = None                    # 页码写成 Excel 的页脚：同上
 
 
 def _centered(left_gap: float, right_gap: float, slack: float = 0.0) -> bool:
@@ -1065,7 +1079,11 @@ def _centered(left_gap: float, right_gap: float, slack: float = 0.0) -> bool:
 
 
 def _ink_slack(seg) -> float:
-    return 0.4 * seg.size if seg.ink else 0.0
+    """量墨迹的那一行判居中时放多宽。划掉的字（压着一道乱笔，墨迹比字宽出一截、偏向一边）放到一个字号：
+    2026-11-02 原格式转换组1「飘边涂黑」原件居中，乱笔往右多划出去几个点，判成了右对齐。"""
+    if not seg.ink:
+        return 0.0
+    return (1.0 if any(c.strike for c in seg.chars) else 0.4) * seg.size
 
 
 def _align_ink_columns(cells: list) -> None:
@@ -1086,6 +1104,162 @@ def _align_ink_columns(cells: list) -> None:
         for c in members:
             if c.h != "center":
                 c.h, c.xs = "center", c.seg.box[0]
+
+
+#: 扫描页：同一个格子里、同一行的两截字空出不到这么多个字宽，就接成一段（中间补全角空格）
+JOIN_EM = 3.0
+#: 格子外的字（`_snap_free`）借现成的列边界时，直接贴过去最多挪这么多（pt）或这么多个字宽（取大的）；
+#: 再远、又不过 `SNAP_INDENT_EM` 个字宽的，起点放到边界上、写成缩进
+SNAP_FREE_PT = 4.0
+SNAP_FREE_EM = 0.6
+SNAP_INDENT_EM = 16.0
+#: 页码：在最上（下）一条格子线外面、离页边不过页高这么多的一行，整行就是页码
+PAGE_NO_BAND = 0.12
+_PAGE_NO = re.compile(r"^\s*(?:第\s*(\d+)\s*页\s*[，,、 ]?\s*共\s*(\d+)\s*页|第\s*(\d+)\s*页"
+                      r"|共\s*(\d+)\s*页\s*[，,、 ]?\s*第\s*(\d+)\s*页"
+                      r"|[Pp]age\s*(\d+)\s*(?:of\s*(\d+))?)\s*$")
+
+
+def _cjk_char(ch: str) -> bool:
+    """中文字或全角标点（同 `pdf_excel_scan._is_cjk_char`；那边 import 这一份，这边不能反过来 import 那边）。"""
+    if not ch:
+        return False
+    code = ord(ch[0])
+    return (0x2E80 <= code <= 0x9FFF or 0xF900 <= code <= 0xFAFF or 0xFF00 <= code <= 0xFFEF
+            or 0x3000 <= code <= 0x303F)
+
+
+def _join_ink_runs(segs: list) -> list:
+    """扫描页：同一个格子里、同一行、空出不到 `JOIN_EM` 个字宽的几截字接成一段，中间补全角空格。
+
+    2026-11-02 原格式转换组1（信义玻璃外协订单）：「备　注：切割…」「材　料：原片产地…」「订单名称：  TY-朝阳金茂」
+    「包装：内销工程箱票，　相同tdn可以合箱」在原件（厂里自己的 Excel）里都是一格，扫描件上字与字之间空得宽，
+    按墨迹切成了两截、各占一格，第二截的起点在表格外面凭空多出一条列边界，把上面表格的「种类」「宽W」「编号」
+    几列各劈成两列。只接扫描页（PDF 文字层的字本来就按空格连好了段）、只接同一个格子里的（格子外的两截
+    多半是两样东西：「电话」「传真」）、空得太开的不接（「制表」与「审核」隔着半张纸）。"""
+    groups: dict = {}
+    for s in segs:
+        if s.ink and not s.deg and s.box is not None:
+            groups.setdefault(s.box, []).append(s)
+    gone: set = set()
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        lines: list = []
+        for s in sorted(members, key=lambda s: s.cy):
+            for line in lines:
+                if abs(line[0].cy - s.cy) <= 0.5 * max(line[0].size, s.size):
+                    line.append(s)
+                    break
+            else:
+                lines.append([s])
+        for line in lines:
+            line.sort(key=lambda s: s.x0)
+            cur = line[0]
+            for nxt in line[1:]:
+                size = max(cur.size, nxt.size)
+                gap = nxt.x0 - cur.x1
+                if gap < -0.3 * size or gap > JOIN_EM * size:
+                    cur = nxt
+                    continue
+                # \u4e24\u8fb9\u90fd\u662f\u4e2d\u6587\u57ab\u5168\u89d2\u7a7a\u683c\uff08\u300c\u5907\u3000\u6ce8\u300d\uff09\uff0c\u6328\u7740\u897f\u6587\u57ab\u534a\u89d2\u7a7a\u683c\uff08\u300c\u8ba2\u5355\u540d\u79f0\uff1a  TY-\u671d\u9633\u91d1\u8302\u300d\uff09\uff0c\u7167\u5382\u91cc\u7684\u5199\u6cd5
+                both_cjk = _cjk_char(cur.chars[-1].ch) and _cjk_char(nxt.chars[0].ch)
+                fill_ch = "\u3000" if both_cjk else " "
+                if gap <= 0.4 * size:
+                    n = 0
+                elif both_cjk:
+                    n = max(1, int(gap / max(size, 1.0)))
+                else:
+                    n = max(1, int(round(gap / max(0.5 * size, 0.5))))
+                proto = cur.chars[-1]
+                step = max(gap, 0.0) / max(n, 1)
+                fill = [_Char(ch=fill_ch, x0=cur.x1 + k * step, x1=cur.x1 + (k + 1) * step, top=proto.top,
+                              bottom=proto.bottom, size=proto.size, font=proto.font, bold=proto.bold,
+                              italic=proto.italic, color=proto.color, deg=0, strike=proto.strike)
+                        for k in range(n)]
+                cur.chars = list(cur.chars) + fill + list(nxt.chars)
+                cur.refresh()
+                gone.add(id(nxt))
+    return [s for s in segs if id(s) not in gone]
+
+
+def _page_number(segs: list, rules_h: list, width: float, height: float) -> tuple[list, tuple | None, tuple | None]:
+    """页码（「第1页，共1页」）：在最上（下）一条格子线外面、贴着页边（`PAGE_NO_BAND`）、整行只有页码的一段，
+    从格子里拿出来写成 Excel 的页眉 / 页脚（「第&P页，共&N页」）。回 (剩下的段, 页眉, 页脚)。
+
+    原件是 Excel 打出来的：页码本来就是页脚，2026-11-02 原格式转换组1 照原样转出来却放在表格下面的一格里，
+    那一格还凭空劈出一条列边界；换一页、加几行，那个「1」也不会跟着变。没有格子线的页不判（分不清正文与页脚）。"""
+    if not rules_h:
+        return segs, None, None
+    top_line = min(r.pos for r in rules_h)
+    bottom_line = max(r.pos for r in rules_h)
+    header = footer = None
+    keep: list = []
+    for s in segs:
+        text = "".join(c.ch for c in s.chars).strip()
+        m = _PAGE_NO.match(text) if (s.box is None and not s.deg) else None
+        if m is not None:
+            if footer is None and s.top > bottom_line and s.top > (1 - PAGE_NO_BAND) * height:
+                footer = (s, m)
+                continue
+            if header is None and s.bottom < top_line and s.bottom < PAGE_NO_BAND * height:
+                header = (s, m)
+                continue
+        keep.append(s)
+
+    def code(found, edge: float):
+        if found is None:
+            return None
+        s, m = found
+        text = "".join(c.ch for c in s.chars).strip()
+        order = iter(("&N", "&P") if m.group(4) is not None else ("&P", "&N"))   # 「共 N 页，第 M 页」：先总数
+        out = re.sub(r"\d+", lambda d: next(order, d.group(0)), text, count=2)
+        return out, s.size, edge
+
+    def align(found) -> str:
+        s = found[0]
+        mid = (s.x0 + s.x1) / 2
+        return "left" if mid < 0.36 * width else ("right" if mid > 0.64 * width else "center")
+
+    h = code(header, header[0].top) if header else None
+    f = code(footer, height - footer[0].bottom) if footer else None
+    return (keep, (align(header),) + h if h else None, (align(footer),) + f if f else None)
+
+
+def indent_level(indent_pt: float) -> int:
+    """往里缩多少 pt → Excel 单元格的「缩进」级数。OOXML（ECMA-376 第 1 部分 18.8.1）：缩进每一级是缺省样式字体的
+    三个空格；缺省字体钉成宋体 12（`_pin_base_font`），一个空格半个字宽 6pt，一级 18pt。**不往字前面垫空格**：
+    垫了格子里的值就成了「    CODE」，按值查、按值算都对不上。"""
+    if indent_pt <= 0:
+        return 0
+    return max(0, min(15, int(round(indent_pt / (3 * 0.5 * _BASE_FONT_SIZE)))))
+
+
+def _snap_free(seg, bounds: list, others: list) -> tuple | None:
+    """扫描页格子外的一段字借现成的列边界摆，不另劈一条列边界：起点挪到左边最近那条边界上，空出来的那一截写成
+    单元格的缩进（`indent_level`）。回 (起点, 缩进多少 pt) 或 None（照原位）。PDF 文字层的字位置是准的，不借。
+
+    边界离起点近（`SNAP_FREE_*` 以内，或者在起点右边不过 2pt）的直接贴过去不缩进；远一点的（不过 `SNAP_INDENT_EM`
+    个字宽）缩进，但那一截里得什么都没有（`others`：别的段落，压着它就不借）。
+
+    2026-11-02 原格式转换组1：表格右上角手写的「007-15」、底下那一行的「审核」起点各劈出一条列边界，把「注意」
+    「片数」几列从中间劈开（多出 0.45～1.7 宽的细列）。**别改成右对齐 / 居中摆进两条边界之间**：试过，跨好几列的
+    大格子撞上图纸页上别的字，被并进了别人的格子（「设计说明：」跑到了左边那个「8」后面）。"""
+    size = seg.size
+    tol = max(SNAP_FREE_PT, SNAP_FREE_EM * size)
+    near = [b for b in bounds if -tol <= b - seg.x0 <= min(2.0, tol)]
+    if near:
+        return min(near, key=lambda b: abs(b - seg.x0)), 0.0
+    lefts = [b for b in bounds if b < seg.x0 and seg.x0 - b <= SNAP_INDENT_EM * size]
+    if not lefts:
+        return None
+    b = max(lefts)
+    for o in others:
+        if o is seg:
+            continue
+        if min(o.bottom, seg.bottom) - max(o.top, seg.top) > 0 and o.x1 > b and o.x0 < seg.x0:
+            return None
+    return b, seg.x0 - b
 
 
 def _border_style(width: float) -> str:
@@ -1117,11 +1291,15 @@ def layout(grab: PageGrab, params: dict) -> SheetPlan:
     hposes = [r.pos for r in rules_h]
 
     # ---- 每段字落在哪个格子里
-    boxes: dict = {}
     for s in segs:
         s.box = _box_of(s, rules_h, rules_v)
+    segs = _join_ink_runs(segs)
+    segs, plan.header, plan.footer = _page_number(segs, rules_h, grab.width, grab.height)
+    boxes: dict = {}
+    for s in segs:
         if s.box is not None:
             boxes.setdefault(s.box, []).append(s)
+    vbounds = sorted({round(r.pos, 2) for r in rules_v})
 
     cells: list = []
     indent = 6.0
@@ -1132,16 +1310,21 @@ def layout(grab: PageGrab, params: dict) -> SheetPlan:
             s = members[0]
             gl, gr = s.x0 - L, R - s.x1
             gt, gb = s.top - T, B - s.bottom
+            lead = 0.0
             if _centered(gl, gr, _ink_slack(s)):
                 h, xs = "center", L
             elif gr < gl:
                 h, xs = "right", L
+            elif gl > indent and s.ink:
+                # 扫描页：往里缩的字写成单元格的缩进（`indent_level`），不在格子中间另劈一条列边界（量墨迹差一两个点
+                # 就劈出一条细列，2026-11-02 原格式转换组1 第 2 页「注意」那一格）
+                h, xs, lead = "left", L, gl - padx
             elif gl > indent:
                 h, xs = "left", s.x0 - padx
             else:
                 h, xs = "left", L
             v = "center" if abs(gt - gb) <= max(2.0, 0.25 * (B - T)) else ("top" if gt < gb else "bottom")
-            cells.append(_Cell(seg=s, top=T, bottom=B, xs=xs, xe=R, h=h, v=v, rank=0))
+            cells.append(_Cell(seg=s, top=T, bottom=B, xs=xs, xe=R, h=h, v=v, rank=0, indent=lead))
             continue
         lines: list = []
         for s in sorted(members, key=lambda s: s.cy):
@@ -1156,14 +1339,34 @@ def layout(grab: PageGrab, params: dict) -> SheetPlan:
             if len(line) == 1 and _centered(line[0].x0 - L, R - line[0].x1, _ink_slack(line[0])):
                 cells.append(_Cell(seg=line[0], top=0, bottom=0, xs=L, xe=R, h="center", rank=1))
                 continue
+            starts, leads = [], []
             for k, s in enumerate(line):
-                xs = L if (k == 0 and s.x0 - L <= indent) else max(L, s.x0 - padx)
-                xe = (max(L, line[k + 1].x0 - padx) if k + 1 < len(line) else R)
-                cells.append(_Cell(seg=s, top=0, bottom=0, xs=xs, xe=max(xe, xs + 0.5), rank=1))
+                if k == 0 and s.x0 - L <= indent:
+                    starts.append(L)
+                    leads.append(0.0)
+                    continue
+                # 格子里不止一块（「制表 …… 审核」、标题那一行右上角手写的「007-17」）：扫描页借现成的列边界
+                # （格子左边也算），挨着的直接贴、远一点的写成缩进，不另劈一条（见 `_snap_free`）
+                got = (_snap_free(s, sorted({L} | {b for b in vbounds if L < b < R}), segs + vsegs)
+                       if s.ink else None)
+                if got is not None and (not starts or got[0] >= starts[-1]):
+                    starts.append(got[0])
+                    leads.append(got[1])
+                else:
+                    starts.append(max(L, s.x0 - padx))
+                    leads.append(0.0)
+            for k, s in enumerate(line):
+                xs = starts[k]
+                xe = starts[k + 1] if k + 1 < len(line) else R
+                cells.append(_Cell(seg=s, top=0, bottom=0, xs=xs, xe=max(xe, xs + 0.5), rank=1, indent=leads[k]))
     _align_ink_columns(cells)
     for s in segs:
         if s.box is None:
-            cells.append(_Cell(seg=s, top=0, bottom=0, xs=s.x0 - padx, xe=None, rank=2))
+            got = _snap_free(s, vbounds, segs + vsegs) if s.ink else None
+            if got is None:
+                cells.append(_Cell(seg=s, top=0, bottom=0, xs=s.x0 - padx, xe=None, rank=2))
+            else:
+                cells.append(_Cell(seg=s, top=0, bottom=0, xs=got[0], xe=None, rank=2, indent=got[1]))
     for s in vsegs:
         rot = 90 if s.deg == 90 else 180
         cells.append(_Cell(seg=s, top=s.top - 1, bottom=s.bottom + 1, xs=s.x0 - 1, xe=s.x1 + 1,
@@ -1350,6 +1553,10 @@ def as_number(text: str):
     if len(whole) > 1 and whole.startswith("0"):
         return None                              # 前导零会被吃掉
     value = float(t.replace(",", ""))
+    if not comma and not frac:
+        # 整数用常规格式（2026-11-02 原格式转换组1：厂里自己的 Excel 里序号、宽高、片数都是「常规」，
+        # 写成「0」显示一样，但人一改成小数就被吃掉小数位）
+        return int(value), "General"
     head = "#,##0" if comma else "0"
     fmt = head + ("." + "0" * len(frac) if frac else "")
     return (int(value) if not frac else value), fmt
@@ -1369,7 +1576,7 @@ def _runs(seg: _Seg) -> list:
             space_w = (0.5 if _is_cjk(c.font) else 0.27) * c.size
             if gap > 0.6 * space_w:
                 text = " " * max(1, min(40, int(round(gap / space_w)))) + text
-        style = (c.font, round(c.size * 2) / 2, c.bold, c.italic, c.color)
+        style = (c.font, round(c.size * 2) / 2, c.bold, c.italic, c.color, c.strike)
         if not c.ch.strip() and out:
             style = out[-1][1]
         if out and out[-1][1] == style:
@@ -1471,17 +1678,28 @@ def _write_sheet(wb, title: str, plan: SheetPlan) -> None:
     inch = 72.0
     # 右边与下边各让出 _SLACK_PT：Excel 量出来的表比我们算的多一两个点（个别很矮的行它撑高了一点），
     # 多出来就触发「缩到一页」把整页缩小；左上不让，内容的起点照原页
+    edges = {"header": 0.0, "footer": 0.0}
+    for which, spec in (("header", plan.header), ("footer", plan.footer)):
+        if not spec:
+            continue
+        align, text, size, edge = spec
+        hf = ws.oddHeader if which == "header" else ws.oddFooter
+        part = getattr(hf, align)
+        part.text = _ILLEGAL.sub("", text)
+        part.size = round(size * 2) / 2
+        part.font = f"{_BASE_FONT},Regular"
+        edges[which] = max(0.0, edge / inch)
     ws.page_margins = PageMargins(left=max(0.0, xs[0] / inch),
                                   right=max(0.0, (plan.width - xs[-1] - _SLACK_PT) / inch),
-                                  top=max(0.0, ys[0] / inch),
-                                  bottom=max(0.0, (plan.height - ys[-1] - _SLACK_PT) / inch),
-                                  header=0, footer=0)
+                                  top=max(0.0, ys[0] / inch, edges["header"]),
+                                  bottom=max(0.0, (plan.height - ys[-1] - _SLACK_PT) / inch, edges["footer"]),
+                                  header=edges["header"], footer=edges["footer"])
     ws.print_area = f"A1:{get_column_letter(len(xs) - 1)}{len(ys) - 1}"
 
     def font_of(style, underline: bool):
-        name, size, bold, italic, color = style
+        name, size, bold, italic, color, strike = style
         return Font(name=name, size=size, bold=bold or None, italic=italic or None,
-                    underline="single" if underline else None, color=color or None)
+                    underline="single" if underline else None, color=color or None, strike=strike or None)
 
     for c in plan.cells:
         if c.r1 - c.r0 > 1 or c.c1 - c.c0 > 1:
@@ -1503,14 +1721,16 @@ def _write_sheet(wb, title: str, plan: SheetPlan) -> None:
             cell.number_format = num[1]
         elif len(runs) > 1:
             blocks = []
-            for t, (name, size, bold, italic, color) in runs:
+            for t, (name, size, bold, italic, color, strike) in runs:
                 blocks.append(TextBlock(InlineFont(rFont=name, sz=size, b=bold or None, i=italic or None,
                                                    u="single" if c.seg.underline else None,
-                                                   color=color or None), t))
+                                                   color=color or None, strike=strike or None), t))
             cell.value = CellRichText(blocks)
         else:
             cell.value = text
-        cell.alignment = Alignment(horizontal=c.h, vertical=c.v, wrap_text=False, text_rotation=c.rot)
+        level = indent_level(c.indent) if c.h == "left" else 0
+        cell.alignment = Alignment(horizontal=c.h, vertical=c.v, wrap_text=False, text_rotation=c.rot,
+                                   indent=level or 0)
 
     side_cache: dict = {}
     border_cache: dict = {}
@@ -1541,6 +1761,24 @@ def _write_sheet(wb, title: str, plan: SheetPlan) -> None:
                     pic.x1 - pic.x0, pic.bottom - pic.top)
 
 
+_SHEET_BAD = re.compile(r"[\\/?*\[\]:]")
+
+
+def _sheet_title(name: str, index: int, taken: list) -> str:
+    """工作表名：起好的名字（去掉 Excel 不收的字、最多 31 个字）；没有、或者跟前面的重了（Excel 不分大小写）
+    就用「第N页」。"""
+    title = _SHEET_BAD.sub("", str(name or "")).strip().strip("'")[:31]
+    used = {t.lower() for t in taken}
+    if not title or title.lower() in used:
+        title = f"第{index}页"
+    k = 2
+    base = title
+    while title.lower() in used:
+        title = f"{base[:28]}_{k}"
+        k += 1
+    return title
+
+
 def build_workbook(pages: list, params: dict):
     """几页读出来的东西 → openpyxl 工作簿（一页一张表）+ 一张统计。"""
     from openpyxl import Workbook
@@ -1552,7 +1790,7 @@ def build_workbook(pages: list, params: dict):
              "vision": [], "vision_failed": [], "model": ""}
     for i, grab in enumerate(pages, start=1):
         plan = layout(grab, params)
-        _write_sheet(wb, f"第{i}页", plan)
+        _write_sheet(wb, _sheet_title(grab.sheet_name, i, wb.sheetnames), plan)
         if grab.picture:
             stats["pictures"].append((i, grab.picture_why))
             if grab.vision_note:

@@ -44,6 +44,12 @@
 9. **格子底色**（程序）：格子里纸的颜色比这一页的纸色深出一截的当底色。
 10. 交给 `pdf_excel.layout` 原样排：每一行字是一个现成的段（`PageGrab.lines`），**不再按字重新连段**；
     竖排的字按列放进 `PageGrab.chars`（`deg` 90 / 270），排成转了方向的格子。
+11. **对着厂里自己的 Excel 校出来的格式与字体**（2026-11-02 原格式转换组1，见 `docs/claude/阶段/02-格式.md` 七之六之二）：
+    字笔画、签名不当格子线（`anchored`）；短西文按高估字号、中文除掉洇开的比例（`height_bias`）、整份几页一起并档
+    （`snap_doc_sizes`）；中文旁边的半角标点换全角（`cjk_punct`）；模型标 ~ 的划掉的字写删除线（`_struck`）；
+    只有 # 号的都当图（`_graphic`）；页边脏点擦掉（`edge_specks_off`）；叠着的图并成一张（`merge_overlaps`）。
+    第二轮（2026-11-03）：拿不准的连着周围交给强一档再认（`review_targets` / `pic_targets` / `review_blocks`），
+    矮行里的竖线单找（`short_verticals`），字号写最近的常用字号（`standard_size`），工作表名从页上摘（`name_sheets`）。
 
 做不到的，说在明处
 ------------------
@@ -146,15 +152,17 @@ _SHEET_PROMPT = """图里从上到下排着 {n} 行，每行左边的红色数�
 只输出一个 JSON：{{"t": {{"1": "第1行的字", "2": "第2行的字", ...}}}}，编号一个都不能少。
 规则：
 1. 逐字照抄：数字、字母、标点、括号、空格一个字符都不改；看不清的照你看到的样子抄，不猜、不补、不编。
+   中文里的冒号、逗号、分号、括号是全角的就照全角抄（：，；（）），后面不要自己加空格。
 2. 那一块是红色印章、手写签名、图案、logo，或者图纸上的线条、圆弧、箭头（不是字），写 "#"。
-3. 那一块上没有字，写 ""。"""
+3. 那一块上没有字，写 ""。
+4. 字上压着用笔乱画、横着划过的线（这几个字被人划掉了），照抄底下原来的字，在最前面加一个 ~。"""
 
 #: 第二道（在要贴成图的墨迹里重新找出来的字）接在规则后面
 _WORD_RULES = """
-4. 一块里有几行字，按从上到下的顺序抄，行与行之间用 \\n 隔开。
-5. 有几块是把竖着写的字转过来的，转过来可能是上下颠倒的：字是倒着的，就在抄出来的字前面加一个 ^，
+5. 一块里有几行字，按从上到下的顺序抄，行与行之间用 \\n 隔开。
+6. 有几块是把竖着写的字转过来的，转过来可能是上下颠倒的：字是倒着的，就在抄出来的字前面加一个 ^，
    后面照把它转正之后读出来的样子抄。不是倒着的，前面什么都不加。
-6. 转过来以后字反而是躺着的（原来就是一列正着写的字，一个字一个字从上往下排），在前面加一个 |，
+7. 转过来以后字反而是躺着的（原来就是一列正着写的字，一个字一个字从上往下排），在前面加一个 |，
    后面照原来从上往下的顺序抄。"""
 
 
@@ -376,6 +384,140 @@ def grid_only(segs: list, w: int, h: int) -> list:
     return [segs[i] for i in sorted(keep)]
 
 
+#: `anchored`：短线的一头要穿过（或伸到离中心这么几个像素以内）一条反方向的线才算「接上」；伸过那条线最多这么远
+ANCHOR_IN_PX = 1.5
+ANCHOR_OUT_PX = 12.0
+#: 沿同一条直线、断开不到页边这么多的几截先接起来再判（扫描件上的线常常断一两截）
+ANCHOR_JOIN = 0.02
+
+
+def anchored(segs: list, w: int, h: int) -> list:
+    """`grid_only` 留下的线里，**不够长的那几条至少一头要接在反方向的线上**（穿过它、或伸到它跟前），
+    两头都接不上的是字的笔画或签名，不是格子线。
+
+    2026-11-02 原格式转换组1（信义玻璃外协订单，扫描件）实见：标题「信义玻璃（天津）有限公司」是 18 号粗体，
+    「有」「限」「司」的竖笔过了竖线的开运算，又离上下两条格子线只差四五个像素（`grid_only` 的 6 像素宽限里），
+    被当成三条竖线，标题切成「信义玻璃（天津」「）有」「限公司」三格；签名「王娜」的长笔画穿过底下那条线，
+    也当成了竖线，表格平白多出几列。真的格子线是连着画过去的：它的头一直伸到横线里面（过横线的中心），
+    字的笔画停在横线跟前、签名的笔画穿过横线又伸出去一大截。
+
+    够长的（同 `grid_only`：横线过页宽两成、竖线过页高两成）照留；沿同一条直线断开的几截先接起来判
+    （扫描件的线常断一截）。**别改成「两头都要接上」**：图纸上的引出线（「—单银Low-e膜」）只有一头接着图形，
+    图签小表格的线头常常没伸过横线，第一版这么判，那一页的图签格子线全丢了、里面的字挤成一长串。"""
+    if not segs:
+        return segs
+    thick = sorted(s[4] for s in segs)
+    base = max(1.0, thick[len(thick) // 2])
+    slack_in = max(ANCHOR_IN_PX, 0.25 * base)
+    slack_out = max(ANCHOR_OUT_PX, 2.0 * base)
+    gap = ANCHOR_JOIN * max(w, h)
+    # 沿同一条直线接起来：位置差不过 3 像素、断开不到 `gap`
+    chains: list = []                       # [(横?, 位置, 起, 止, [下标])]
+    for horiz in (True, False):
+        idx = sorted((i for i, s in enumerate(segs) if s[0] == horiz), key=lambda i: (segs[i][1], segs[i][2]))
+        groups: list = []
+        for i in idx:
+            if groups and abs(segs[i][1] - segs[groups[-1][-1]][1]) <= 3.0:
+                groups[-1].append(i)
+            else:
+                groups.append([i])
+        for g in groups:
+            g.sort(key=lambda i: segs[i][2])
+            cur = None
+            for i in g:
+                s = segs[i]
+                if cur is not None and s[2] - cur[3] <= gap:
+                    cur[3] = max(cur[3], s[3])
+                    cur[4].append(i)
+                else:
+                    cur = [horiz, s[1], s[2], s[3], [i]]
+                    chains.append(cur)
+
+    def meets(horiz: bool, pos: float, end: float, inward: int) -> bool:
+        """`horiz` 那条线在 `end` 这一头（`inward` = +1：头在小的一边，线往大的方向走）接没接上反方向的线。"""
+        for o in segs:
+            if o[0] == horiz or not (o[2] - slack_out <= pos <= o[3] + slack_out):
+                continue
+            beyond = (o[1] - end) * inward     # 正：头伸过了那条线的中心；负：停在跟前
+            if -slack_in <= beyond <= slack_out:
+                return True
+        return False
+
+    keep: list = []
+    for horiz, pos, a, b, members in chains:
+        long = (b - a) >= (0.2 * w if horiz else 0.2 * h)
+        if long or meets(horiz, pos, a, +1) or meets(horiz, pos, b, -1):
+            keep.extend(members)
+    return [segs[i] for i in sorted(keep)]
+
+
+#: `short_verticals`：一行比竖线开运算的长度还矮时，在这一行里单独找竖线：开运算长度取行高的这么多；
+#: 找到的线要占满这一行的这么多（上下两头还得穿过横线，同 `anchored`）
+SHORT_V_KERNEL = 0.7
+SHORT_V_FILL = 0.95
+#: 矮行里找到的竖线要跟表里已有的哪一条竖线左右对得上（像素）
+SHORT_V_ALIGN_PX = 5.0
+
+
+def short_verticals(ink, segs: list, h: int) -> list:
+    """矮行里的竖格子线（`_line_masks` 的竖线开运算是页高的 1/35，比它矮的行里的竖线一条都找不到）。
+
+    2026-11-02 原格式转换组1：落款那一行（「制表：」「审核」）只有 41 像素高、开运算要 47 像素，格子竖线全丢了；
+    「审核」右边那一竖跟字连成一块，字号按它的高估成 14 号、墨色按它判成粗体（原件 10 号、不粗）。
+    只在上下两条横线之间找、只认从这条横线一直画到那条横线的（中间断开不过 5%）——字的竖笔停在格子线跟前，
+    签名的笔画穿出去一大截，都不是。回新找到的线段（同 `segments_px` 的样子）。"""
+    import cv2
+    import numpy as np
+
+    kernel = max(20, h // 35)
+    horiz = sorted((s for s in segs if s[0]), key=lambda s: s[1])
+    if len(horiz) < 2:
+        return []
+    thick = sorted(s[4] for s in segs) or [3.0]
+    base = max(1.0, thick[len(thick) // 2])
+    have = [s for s in segs if not s[0]]
+    out: list = []
+    for a, b in zip(horiz, horiz[1:]):
+        top, bottom = a[1], b[1]
+        band = bottom - top
+        if band < 8 or band >= kernel:
+            continue
+        x0, x1 = int(max(a[2], b[2])), int(min(a[3], b[3]))
+        if x1 - x0 < 10:
+            continue
+        ya, yb = int(top), int(bottom) + 1
+        sub = ink[ya:yb, x0:x1]
+        k = max(5, int(SHORT_V_KERNEL * band))
+        opened = cv2.morphologyEx(sub, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, k)))
+        n, _lab, stats, _ = cv2.connectedComponentsWithStats(opened, 8)
+        for idx in range(1, n):
+            x, _y, ww, _hh, _area = (int(v) for v in stats[idx])
+            if ww > 3 * base:
+                continue
+            cx = x0 + x + ww / 2.0
+            if any(o[2] - 2 <= (top + bottom) / 2 <= o[3] + 2 and abs(o[1] - cx) <= 3 for o in have + out):
+                continue
+            lo, hi = max(0, int(cx) - 1), int(cx) + 2
+            col = (ink[ya:yb, lo:hi] > 0).any(axis=1)
+            if not col.size or float(np.mean(col)) < SHORT_V_FILL:
+                continue
+            # 两头不许穿出去：签名的竖笔从上一行一直划到下一行（真的格子线要是接着往外画，主开运算早就找到了）
+            probe = max(4, int(0.3 * band))
+            gap = int(base / 2) + 2
+            above = (ink[max(0, ya - gap - probe):max(0, ya - gap), lo:hi] > 0).any(axis=1)
+            below = (ink[yb + gap:yb + gap + probe, lo:hi] > 0).any(axis=1)
+            if (above.size and float(np.mean(above)) > 0.5) or (below.size and float(np.mean(below)) > 0.5):
+                continue
+            # 还得跟表里哪一条竖线对齐（落款行的竖线跟上面表格的列线是一条线上的）；对不上的多半是签名里
+            # 一笔直上直下的竖笔（同日第 2 页「王娜」那一笔），当成线就把整张表劈出一列
+            col_x = [o[1] for o in have if abs(o[1] - cx) <= SHORT_V_ALIGN_PX]
+            if not col_x:
+                continue
+            cx = min(col_x, key=lambda v: abs(v - cx))
+            out.append((False, cx, float(top), float(bottom), float(max(ww, 1))))
+    return out
+
+
 def grid_mask(hmask, vmask, segs: list):
     """`grid_only` 留下的那几条线的像素（从字里抠掉的只有它们）。
 
@@ -521,6 +663,34 @@ def _cut(ink, ox: int, oy: int, depth: int, out: list, gap_cap: float = 0.0) -> 
                 continue
             ys = np.where(piece.any(axis=1))[0]
             out.append((ox + c0, oy + a + int(ys[0]), ox + c1, oy + a + int(ys[-1]) + 1))
+
+
+#: 贴着页边（离边不过这么多像素）、又小（长边不过这么多个字高）的墨迹是扫描时页边的脏点，不当字、也不贴图
+EDGE_SPECK_PX = 3
+EDGE_SPECK_CHARS = 1.5
+
+
+def edge_specks_off(text_mask, char_h: float):
+    """擦掉贴着页边的小脏点（`EDGE_SPECK_*`）。2026-11-02 原格式转换组1 第 2 页左边沿一个两三个点大的黑点
+    被模型认成「=」，摆进了表格左边凭空多出来的一列。"""
+    import cv2
+    import numpy as np
+
+    if char_h <= 0:
+        return text_mask
+    h, w = text_mask.shape[:2]
+    n, lab, stats, _ = cv2.connectedComponentsWithStats((text_mask > 0).astype(np.uint8), 8)
+    off = []
+    for k in range(1, n):
+        x, y, ww, hh, _a = (int(v) for v in stats[k])
+        touches = x <= EDGE_SPECK_PX or y <= EDGE_SPECK_PX or x + ww >= w - EDGE_SPECK_PX or y + hh >= h - EDGE_SPECK_PX
+        if touches and max(ww, hh) <= EDGE_SPECK_CHARS * char_h:
+            off.append(k)
+    if not off:
+        return text_mask
+    out = text_mask.copy()
+    out[np.isin(lab, off)] = 0
+    return out
 
 
 def char_height(text_mask) -> float:
@@ -791,7 +961,7 @@ def vertical_stacks(found: list, line_h: float, label) -> list:
     竖着写的字（转了 90 度）按投影切，字与字之间空出两三个像素就被切成一个个字，逐个横着交给模型——
     2026-10-15 用户那份：右边竖着的水印「扫描全能王 创建」认成「王」「凸凹」「合白」「苗」一串乱字，
     图纸上竖着的「FABRICATION DRAWING」认成「FA」「RI」「AB」。第二道按连通块重新判横竖，正着摞的照样认得出来
-    （模型在前面标 |，见 `_WORD_RULES` 第 6 条）。只看同一格里、一个字大小、左右没有挨着的邻居、上下空出不到
+    （模型在前面标 |，见 `_WORD_RULES` 第 7 条）。只看同一格里、一个字大小、左右没有挨着的邻居、上下空出不到
     这一列字宽六成、宽窄差不多、不比自己高还窄的（转过来的字母是扁的，汉字是方的）。回 [[这一列的块下标]]，
     第二道整列交给模型（不再按连通块拆：水印那种大字一个字好几笔，按这一页的字高并不起来，拆开认又是乱字）。"""
     sizes = []
@@ -1015,6 +1185,228 @@ def read_lines(rgb, boxes: list, batch: int, should_stop=None, *, turns: list | 
     return texts, (last_why if not texts else "")
 
 
+# ---------------------------------------------------------------- 复核：拿不准的几块连着周围一起再看一眼
+
+#: 一页最多复核几块；认出来的字比这一页正文高出这么多倍、又在表格外面的，算拿不准（手写的、签名认成了字）
+REVIEW_MAX = 10
+REVIEW_TALL = 1.35
+#: 复核小图：红框外面左右各带几个行高、上下各带几个行高的周围；红框里那一块缩放到多高
+REVIEW_PAD_X = 4.0
+REVIEW_PAD_Y = 1.5
+REVIEW_LINE_H = 48
+REVIEW_MAX_W = 1400
+#: 当成「可能是手写的字」的小图：高是一行字的这么多倍之间、宽不过这么多个行高、墨迹占框不过这么多（签名、手写的名字
+#: 笔画细；logo、印章、图形墨迹厚，不问）
+REVIEW_PIC_H = (0.8, 3.0)
+REVIEW_PIC_W = 12.0
+REVIEW_PIC_INK = 0.2
+#: 格子算「表格外面」：所在那一块（`regions` 并出来的格子）占页面这么多以上
+FREE_REGION = 0.25
+#: 像手写的字的图：左右在一个格子里、外接框这么多落在这一格里就算这一格的（签名常常上下划出格子线一截：
+#: 落款格里的「王娜」只有 63% 在格子里）
+REVIEW_PIC_INSIDE = 0.5
+
+_REVIEW_PROMPT = """下面从上到下排着 {n} 张小图，每张左边的红色数字是编号。每张小图里有一个红框，框着从一张扫描单据上找出来的一块；
+红框外面是这一块周围的样子，只用来帮你判断它是什么，不要抄红框外面的字。
+
+逐个回答红框里是什么，只输出一个 JSON：{{"t": {{"1": "...", "2": "...", ...}}}}，编号一个都不能少。
+1. 红框里是字（印刷的、手写的都算；签名写得出是谁的名字就写名字）：照抄红框里的字，标点照原样。
+2. 红框里的字被人用笔划掉了（字上压着乱画的线、横线）：照抄底下原来的字，在最前面加一个 ~。
+3. 红框里不是字（认不出来的签名乱笔、印章、图案、logo、线条、箭头），或者看不清、拿不准：写 "#"。不猜、不编。"""
+
+
+def _region_box(label, boxes: list, box: tuple) -> tuple | None:
+    """这一块中心落在哪个格子（`regions` 并出来的那一块）→ 那个格子的外接框；落在页外回 None。"""
+    hh, ww = label.shape[:2]
+    cx = min(ww - 1, max(0, int((box[0] + box[2]) / 2)))
+    cy = min(hh - 1, max(0, int((box[1] + box[3]) / 2)))
+    gid = int(label[cy, cx])
+    return tuple(boxes[gid - 1]) if 0 < gid <= len(boxes) else None
+
+
+def _in_free_area(label, boxes: list, box: tuple, w: int, h: int) -> bool:
+    reg = _region_box(label, boxes, box)
+    return reg is None or (reg[2] - reg[0]) * (reg[3] - reg[1]) >= FREE_REGION * w * h
+
+
+def review_targets(placed: list, label, boxes: list, w: int, h: int) -> list:
+    """第一遍、第二道认出来的字里拿不准的那几行（下标）：标了划掉的（乱笔有时是签名，「~750426」）、表格外面又比正文
+    高出一截的（手写的编号、签名认成的字）。先划掉的、再按高矮，最多 `REVIEW_MAX` 行。"""
+    heights = sorted(sub[3] - sub[1] for _t, sub, deg, _s in placed if not deg)
+    if not heights:
+        return []
+    body = heights[len(heights) // 2]
+    picks = []
+    for i, (_t, sub, deg, strike) in enumerate(placed):
+        if deg:
+            continue
+        tall = (sub[3] - sub[1]) >= REVIEW_TALL * body
+        if strike or (tall and _in_free_area(label, boxes, sub, w, h)):
+            picks.append(i)
+    picks.sort(key=lambda i: (not placed[i][3], -(placed[i][1][3] - placed[i][1][1])))
+    return picks[:REVIEW_MAX]
+
+
+def _centred_beside(box: tuple, sub: tuple, reg: tuple) -> bool:
+    """`sub`（一行印刷的字）跟 `box` 在同一行、落在同一个格子里、又在这一格里居中——手写的字改成字就得跟它挤一格，
+    Excel 一格只能一种对齐，标题就不居中了（2026-11-02 原格式转换组1 第 2 页标题行右上角手写的「007-17」）。"""
+    if not (reg[0] - 3 <= sub[0] and sub[2] <= reg[2] + 3 and reg[1] - 3 <= sub[1] and sub[3] <= reg[3] + 3):
+        return False
+    if min(box[3], sub[3]) - max(box[1], sub[1]) <= 0:
+        return False
+    return abs((sub[0] + sub[2]) / 2 - (reg[0] + reg[2]) / 2) <= 0.1 * (reg[2] - reg[0])
+
+
+def pic_targets(rest, label, boxes: list, line_h: float, stamp=None, placed: list | None = None) -> list:
+    """要贴成图的墨迹里，像手写的字（签名、手写的名字）、又整块落在一个格子里的那几块 → [(x0, y0, x1, y1)]（像素）。
+    2026-11-02 原格式转换组1：落款格里的「王娜」第一遍模型写了 #、贴成了图，厂里的 Excel 里那一格是字。"""
+    import cv2
+    import numpy as np
+
+    h, w = rest.shape[:2]
+    if line_h <= 0 or not rest.any():
+        return []
+    grow = max(5, int(0.006 * max(w, h)))
+    n, _lab, stats, _ = cv2.connectedComponentsWithStats(cv2.dilate(rest, np.ones((grow, grow), np.uint8)), 8)
+    out = []
+    for k in range(1, n):
+        x, y, bw_, bh_, _a = (int(v) for v in stats[k])
+        box = (x, y, x + bw_, y + bh_)
+        if not (REVIEW_PIC_H[0] * line_h <= bh_ <= REVIEW_PIC_H[1] * line_h):
+            continue
+        if bw_ < 0.8 * line_h or bw_ > REVIEW_PIC_W * line_h:
+            continue
+        ink = int(np.count_nonzero(rest[y:y + bh_, x:x + bw_]))
+        if ink < 30 or ink > REVIEW_PIC_INK * bw_ * bh_:
+            continue
+        if stamp is not None and stamp[y:y + bh_, x:x + bw_].any():
+            continue
+        reg = _region_box(label, boxes, box)
+        if reg is None or (reg[2] - reg[0]) * (reg[3] - reg[1]) >= FREE_REGION * w * h:
+            continue
+        inside = max(0, min(reg[2], x + bw_) - max(reg[0], x)) * max(0, min(reg[3], y + bh_) - max(reg[1], y))
+        if x < reg[0] - 3 or x + bw_ > reg[2] + 3 or inside < REVIEW_PIC_INSIDE * bw_ * bh_:
+            continue                                   # 左右划出格子的、大半在格子外面的（签名划过好几格）不问
+        if any(_centred_beside(box, sub, reg) for _t, sub, deg, _s in (placed or ()) if not deg):
+            continue                                   # 格子里同一行有居中的印刷字（标题行右上角手写的「007-17」）
+        out.append(box)
+    return out[:REVIEW_MAX]
+
+
+def _context_sheet(rgb, boxes: list, line_h: float):
+    """复核清单图：每一块连着周围裁下来、红框框住它，左边红色编号。"""
+    from PIL import Image, ImageDraw, ImageFont
+
+    src = Image.fromarray(rgb)
+    crops = []
+    for x0, y0, x1, y1 in boxes:
+        px, py = REVIEW_PAD_X * line_h, REVIEW_PAD_Y * line_h
+        a, b = max(0, int(x0 - px)), max(0, int(y0 - py))
+        c, d = min(src.width, int(x1 + px)), min(src.height, int(y1 + py))
+        crop = src.crop((a, b, c, d)).convert("RGB")
+        draw = ImageDraw.Draw(crop)
+        draw.rectangle((x0 - a - 3, y0 - b - 3, x1 - a + 3, y1 - b + 3), outline=(230, 0, 0), width=3)
+        s = REVIEW_LINE_H / max(1.0, y1 - y0)
+        if crop.width * s > REVIEW_MAX_W:
+            s = REVIEW_MAX_W / max(1, crop.width)
+        crops.append(crop.resize((max(1, int(crop.width * s)), max(1, int(crop.height * s))), Image.LANCZOS))
+    try:
+        font = ImageFont.truetype("arial.ttf", 26)
+    except OSError:
+        font = ImageFont.load_default()
+    width = SHEET_GUTTER + max(c.width for c in crops) + 10
+    height = sum(c.height + 16 for c in crops) + 6
+    sheet = Image.new("RGB", (width, height), "white")
+    draw = ImageDraw.Draw(sheet)
+    y = 4
+    for k, crop in enumerate(crops, start=1):
+        draw.text((6, y + max(0, (crop.height - 26) // 2)), str(k), fill=(220, 0, 0), font=font)
+        sheet.paste(crop, (SHEET_GUTTER, y))
+        y += crop.height + 8
+        draw.line([(0, y), (width, y)], fill=(160, 160, 160), width=2)
+        y += 8
+    return sheet
+
+
+def review_blocks(rgb, boxes: list, line_h: float, should_stop=None, model: str = "") -> tuple[dict, str]:
+    """拿不准的几块连着周围交给模型（`model`：强一档）再认一次 → ({第几块: 认出来的字（# = 不是字）}, 停了时的原因)。
+    没问成的那几块不在结果里（照第一遍的）。"""
+    if not boxes:
+        return {}, ""
+    out: dict = {}
+    for start in range(0, len(boxes), 5):
+        group = boxes[start:start + 5]
+        if should_stop is not None and should_stop():
+            return out, _STOPPED
+        sheet = _context_sheet(rgb, group, line_h)
+        obj, why = _ask(_REVIEW_PROMPT.format(n=len(group)), [_encode(sheet)], 2560, should_stop, model)
+        if why == _STOPPED:
+            return out, _STOPPED
+        if obj is None:
+            continue
+        for k, v in _texts_of(obj, len(group)).items():
+            out[start + k] = v
+    return out, ""
+
+
+def apply_review(placed: list, picks: list, pics: list, got: dict) -> tuple[list, list, list]:
+    """复核的结果并回去 → (新的 placed, 改回贴图的框（像素）, 改成字的框)。
+    - 认出来的字复核说不是字（#）：拿掉，墨迹改回贴图；复核认出别的字、对得上那一块的形状：换成复核的（划没划掉也照复核的）；
+    - 要贴成图的那几块复核认出字、对得上形状：改成字。
+    复核没回、回空的照第一遍的。"""
+    placed = list(placed)
+    demoted: list = []
+    promoted: list = []
+    drop: set = set()
+    for k, i in enumerate(picks):
+        if k not in got:
+            continue
+        raw, strike = _struck(_clean(got[k]))
+        text = cjk_punct(raw)
+        t0, sub, deg, _s0 = placed[i]
+        if _graphic(text):
+            drop.add(i)
+            demoted.append(sub)
+            continue
+        if not text or "\n" in text:
+            continue
+        if fits_box(text, sub[2] - sub[0], sub[3] - sub[1]):
+            placed[i] = (text, sub, deg, strike)
+    for k, box in enumerate(pics, start=len(picks)):
+        if k not in got:
+            continue
+        raw, strike = _struck(_clean(got[k]))
+        text = cjk_punct(raw)
+        if not text or _graphic(text) or "\n" in text:
+            continue
+        if not any(_is_cjk_char(c) for c in text) and sum(c.isalnum() for c in text) < 2:
+            continue                                   # 「®」「√」这种一个符号：是 logo、记号的一部分，照旧贴图
+        if fits_box(text, box[2] - box[0], box[3] - box[1]):
+            placed.append((text, box, 0, strike))
+            promoted.append(box)
+    return [p for i, p in enumerate(placed) if i not in drop], demoted, promoted
+
+
+def handwriting_sizes(placed: list, sizes: list, promoted: list, line_h: float) -> list:
+    """复核认出字的手写图（签名写的名字）：字号照同一行印刷的字（「制表：」那一格旁边的「王娜」照「制表」的字号），
+    同一行没有印刷的字就照这一页正文的中位数——手写的字多大跟这一格该用几号字没关系（「王娜」按墨迹估出来 16 号）。"""
+    if not promoted:
+        return sizes
+    mine = {tuple(b) for b in promoted}
+    out = list(sizes)
+    printed = [(sub, sz) for (_t, sub, deg, _s), sz in zip(placed, sizes) if not deg and tuple(sub) not in mine]
+    if not printed:
+        return out
+    body = sorted(sz for _b, sz in printed)[len(printed) // 2]
+    for i, (_t, sub, deg, _s) in enumerate(placed):
+        if deg or tuple(sub) not in mine:
+            continue
+        cy = (sub[1] + sub[3]) / 2
+        row = sorted(sz for b, sz in printed if abs((b[1] + b[3]) / 2 - cy) <= 0.6 * line_h)
+        out[i] = row[len(row) // 2] if row else body
+    return out
+
+
 def graphic_blocks(found: list, line_h: float) -> set:
     """第一遍不送模型的块：比一行字高出 `GRAPHIC_HEIGHT_RATIO` 倍的、又窄又高的（竖着写的字，`VERTICAL_RATIO`）。
     它们的墨迹交给第二道（`find_words`）在里面一行行找字。
@@ -1052,15 +1444,176 @@ def fits_box(text: str, width: float, height: float) -> bool:
     return FIT_RANGE[0] <= ratio <= FIT_RANGE[1]
 
 
-def font_size(text: str, width_pt: float, height_pt: float) -> float:
-    """按原件上占的宽与墨迹高取小的那个（只按高估，长串西文装不进原来那一格）。"""
-    by_width = width_pt / text_ems(text)
-    by_height = height_pt / (0.86 if any(_is_cjk_char(c) for c in text) else 0.72)
-    size = min(by_width, by_height)
+#: 按宽估字号只对占得够宽（这么多个字宽以上）的一行用：宽是墨迹的宽，不是字框的宽，一两个西文字母、数字的
+#: 墨迹比字框窄得多（「1」的墨迹只有字框的四成）
+WIDTH_SIZE_MIN_EMS = 2.0
+
+
+def font_size(text: str, width_pt: float, height_pt: float, bias: dict | None = None, exact: bool = False) -> float:
+    """按原件上占的宽与墨迹高取小的那个（只按高估，长串西文装不进原来那一格）。
+
+    **一两个西文字母、数字只按高估**（`WIDTH_SIZE_MIN_EMS`）：2026-11-02 原格式转换组1 的序号「1」、片数「1」
+    按墨迹宽估成 5 号（原件 9 号），排版时它比格子矮出一大截、不当整格摆，每一行表格被切成上中下三行。
+    这么短的字串本来就不会撑出格子，按宽估只会估小。
+
+    `bias`：这一页按高估比按宽估大出多少（`height_bias`，扫描件的墨迹比字洇开一圈），按高估的除掉它。"""
+    cjk = any(_is_cjk_char(c) for c in text)
+    by_height = height_pt / (0.86 if cjk else 0.72) / ((bias or {}).get("cjk", 1.0) if cjk else 1.0)
+    ems = ink_ems(text)
+    size = min(width_pt / ems, by_height) if ems >= WIDTH_SIZE_MIN_EMS else by_height
+    if exact:                               # 不取整：整份并档（`snap_doc_sizes`）拿它挑最近的常用字号
+        return max(5.0, min(48.0, size))
     return max(5.0, min(48.0, round(size * 2) / 2))
 
 
-def line_chars(text: str, box_pt: tuple, size: float, bold: bool, color: str) -> list:
+#: 全角标点的墨迹只占半边，放在一行头上（左括号、书名号）或尾巴上（冒号、逗号、句号、右括号）时，
+#: 墨迹的边就不是字框的边——按墨迹宽估字号，这几个字只算这么多个字宽
+_EDGE_PUNCT_EMS = 0.4
+_LEAD_PUNCT = "（《「『【〔“‘"
+_TAIL_PUNCT = "：，；。、）》」』】〕”’！？"
+
+
+def ink_ems(text: str) -> float:
+    """这一行字的墨迹大概占几个字宽：同 `text_ems`，头尾的全角标点只算 `_EDGE_PUNCT_EMS`
+    （「合计：」按三个字宽估成 7 号，原件 9 号：冒号的墨迹只有一点）。"""
+    ems = text_ems(text)
+    body = text.strip()
+    if len(body) > 1 and body[0] in _LEAD_PUNCT:
+        ems -= 1.0 - _EDGE_PUNCT_EMS
+    if len(body) > 1 and body[-1] in _TAIL_PUNCT:
+        ems -= 1.0 - _EDGE_PUNCT_EMS
+    return max(ems, 0.5)
+
+
+#: `height_bias`：拿来比的行至少占这么多个字宽（按宽估准）、至少这么多行才算数；偏差夹在这个范围里
+BIAS_MIN_EMS = 4.0
+BIAS_MIN_LINES = 3
+BIAS_RANGE = (0.85, 1.35)
+
+
+def height_bias(lines: list) -> dict:
+    """这一页中文行按墨迹高估的字号比按宽估的大出多少（中位数）：[(字, 宽 pt, 高 pt)] → {"cjk": 偏差}。
+
+    扫描件的笔画洇开一圈、二值化又撑粗一圈，墨迹比字高出一两个像素；2026-11-02 原格式转换组1（每 pt 2.78 像素）
+    量下来中文行按高估比按宽估大 7%～10%——「宽W」「高H」「片数」这种只能按高估的短字串因此比同一张表里别的字大一号。
+    偏差按这一页的长行（按宽估准）现量，不写死：分辨率不一样洇开的比例就不一样。
+    **西文不校**：西文行的墨迹高跟着字母走（「#」「J」比数字高出一截），拿「BL-4#-C5-01」量出来的 1.2 去除纯数字，
+    「2227」就成了 7 号（同一张表里是 8.5）。"""
+    ratios = []
+    for text, w, h in lines:
+        ems = ink_ems(text)
+        if ems < BIAS_MIN_EMS or w <= 0 or h <= 0 or not any(_is_cjk_char(c) for c in text):
+            continue
+        ratios.append((h / 0.86) / (w / ems))
+    if len(ratios) < BIAS_MIN_LINES:
+        return {}
+    ratios.sort()
+    return {"cjk": min(BIAS_RANGE[1], max(BIAS_RANGE[0], ratios[len(ratios) // 2]))}
+
+
+def snap_doc_sizes(grabs: list) -> None:
+    """一份扫描件里各页横排的行，字号一起并档（`snap_sizes`）：同一种单据的几页是一个字号，分页并会一页 9 号、
+    一页 8.5 号（2026-11-02 原格式转换组1 两张订单实见）。每一档写成离它最近的常用字号（`standard_size`，按没取整的
+    中位数挑：原件 9 号的正文量出来 8.6～9.5，取整之后出现最多的是 8.5）。就地改 `PageGrab.lines` 里每个字的字号；
+    `read_scan_page` 交来的字号是没取整的。"""
+    lines = [line for g in grabs for line in g.lines if line]
+    if not lines:
+        return
+    exact = [max(c.size for c in line) for line in lines]
+    raw = [round(v * 2) / 2 for v in exact]
+    texts = ["".join(c.ch for c in line) for line in lines]
+    caps = [size_cap(t, line[-1].x1 - line[0].x0) for t, line in zip(texts, lines)]
+    tols = [SIZE_SNAP_LOOSE_PT if (ink_ems(t) < WIDTH_SIZE_MIN_EMS or any(c.strike for c in line)) else SIZE_SNAP_PT
+            for t, line in zip(texts, lines)]
+    for line, size in zip(lines, snap_sizes(raw, caps, tols, exact)):
+        for c in line:
+            c.size = size
+
+
+#: 起工作表名：每页交给模型几行字（字号最大的那几行 + 带「名称 / 编号 / 图号」这类字的几行）；名字最长几个字
+NAME_TOP_LINES = 12
+NAME_KEY_LINES = 8
+NAME_MAX_CHARS = 20
+_NAME_KEYS = ("名称", "编号", "图号", "标题", "工地", "项目", "TITLE", "NO")
+
+_NAME_PROMPT = """下面是一份扫描单据转 Excel 时每一页认出来的字（每页先列字号最大的几行，再列带名称、编号的几行）。
+给每一页起一个 Excel 工作表名：
+1. 只用这一页上出现过的字（可以删字，不能加字、不能改字），不超过 {n} 个字；
+2. 要让人一看就知道是哪一页：同一种单据的几页，用它们不一样的那几个字（工地、楼号、图号、单号这类），
+   括号里那几个字后面跟着的叫法一起留着（标题是「送货清单（3号楼）仓库」的，起「3号楼仓库」）；
+3. 同一种单据的几页，名字的写法一样（都是「楼号+叫法」、都是「图号」……）；
+4. 不要写公司名，不要写「第几页」。
+只输出一个 JSON：{{"names": {{"1": "...", "2": "..."}}}}，编号就是下面的页号。
+
+{pages}"""
+
+
+def _page_digest(g, k: int) -> str:
+    """一页交给模型起名的几行字。表格外框上下边以外的（页边上手写的编号、页码）不给：原格式转换组1 第 1 页的名字
+    被接上了右上角手写的「007-15」。"""
+    hs = [r.pos for r in g.rules if r.horiz]
+    top, bottom = (min(hs), max(hs)) if len(hs) >= 2 else (-1e9, 1e9)
+    rows = [("".join(c.ch for c in line).strip(), max(c.size for c in line)) for line in g.lines
+            if line and line[0].bottom > top and line[0].top < bottom]
+    rows = [r for r in rows if r[0]]
+    top = [t for t, _s in sorted(rows, key=lambda r: -r[1])[:NAME_TOP_LINES]]
+    keys = [t for t, _s in rows if t not in top and any(key in t.upper() for key in _NAME_KEYS)][:NAME_KEY_LINES]
+    return f"【第 {k} 页】\n" + "\n".join(top + keys)
+
+
+def name_ok(name: str, page_text: str) -> bool:
+    """模型起的名字能不能用：不空、不过 `NAME_MAX_CHARS` 个字，每个字（空白除外）都在这一页认出来的字里——
+    名字是从这一页上摘的，不是模型编的（铁律 1）。"""
+    body = "".join(str(name or "").split())
+    if not body or len(body) > NAME_MAX_CHARS:
+        return False
+    have = set("".join(page_text.split()))
+    return all(ch in have for ch in body)
+
+
+def name_sheets(grabs: list, should_stop=None) -> list:
+    """给认成了的几页扫描件起工作表名（2026-11-02 原格式转换组1：厂里自己的 Excel 两张表叫「4#东工地」「4#西工地」，
+    我们叫「第1页」「第2页」）：每页认出来的几行字交给模型（llm.yaml 文本那一段，一份一次），它从这一页的字里摘一个名字，
+    程序核过（`name_ok`）才用；没起成、核不过的回空串（照旧「第N页」）。演示模式、模型用不了不问。"""
+    out = [""] * len(grabs)
+    if not grabs or vision_unready():
+        return out
+    try:
+        from bll.ai.llm_client import LlmError, chat, extract_json_object
+
+        pages = "\n\n".join(_page_digest(g, k) for k, g in enumerate(grabs, start=1))
+        result = chat([{"role": "user", "content": _NAME_PROMPT.format(n=NAME_MAX_CHARS, pages=pages)}],
+                      json_mode=True, temperature=0.0, thinking=False, should_stop=should_stop)
+    except (LlmError, OSError) as exc:
+        print(f"[pdf_excel_scan] 起表名没问成: {exc!r}", file=sys.stderr, flush=True)
+        return out
+    if result.stopped or result.truncated:
+        return out
+    obj = extract_json_object(result.content)
+    names = obj.get("names") if isinstance(obj, dict) else None
+    if not isinstance(names, dict):
+        return out
+    for key, val in names.items():
+        try:
+            k = int(str(key).strip()) - 1
+        except ValueError:
+            continue
+        if not 0 <= k < len(grabs) or not isinstance(val, str):
+            continue
+        text = "\n".join("".join(c.ch for c in line) for line in grabs[k].lines)
+        name = val.strip()
+        if name_ok(name, text):
+            out[k] = name
+    return out
+
+
+def size_cap(text: str, width_pt: float) -> float:
+    """按这一行墨迹的宽，字号最大能到多少还不撑出原来那么宽（放一成余地）；太短的字串（同 `font_size`）不设上限。"""
+    ems = ink_ems(text)
+    return width_pt / ems * 1.1 if ems >= WIDTH_SIZE_MIN_EMS else 1e9
+
+
+def line_chars(text: str, box_pt: tuple, size: float, bold: bool, color: str, strike: bool = False) -> list:
     """一行字 → 一串 `_Char`：按字宽把这一行的框分给每个字（排版只用头尾两个字的位置判在哪一格）。"""
     x0, top, x1, bottom = box_pt
     weights = [1.0 if _is_cjk_char(c) else 0.5 for c in text]
@@ -1070,12 +1623,13 @@ def line_chars(text: str, box_pt: tuple, size: float, bold: bool, color: str) ->
     for ch, wgt in zip(text, weights):
         step = (x1 - x0) * wgt / total
         out.append(_Char(ch=ch, x0=x, x1=x + step, top=top, bottom=bottom, size=size, font="宋体",
-                         bold=bold, italic=False, color=color))
+                         bold=bold, italic=False, color=color, strike=strike))
         x += step
     return out
 
 
-def column_chars(text: str, box_pt: tuple, size: float, bold: bool, color: str, deg: int) -> list:
+def column_chars(text: str, box_pt: tuple, size: float, bold: bool, color: str, deg: int,
+                 strike: bool = False) -> list:
     """竖排的一列字 → 一串 `_Char`（`deg` 90 = 从下往上读，第一个字在最下面；270 = 从上往下）。
     放进 `PageGrab.chars`，排版时 `_vertical_segments` 按列连成一段、写成转了方向的格子。"""
     x0, top, x1, bottom = box_pt
@@ -1087,7 +1641,7 @@ def column_chars(text: str, box_pt: tuple, size: float, bold: bool, color: str, 
         step = (bottom - top) * wgt / total
         a, b = (y - step, y) if deg == 90 else (y, y + step)
         out.append(_Char(ch=ch, x0=x0, x1=x1, top=a, bottom=b, size=size, font="宋体",
-                         bold=bold, italic=False, color=color, deg=deg))
+                         bold=bold, italic=False, color=color, deg=deg, strike=strike))
         y = a if deg == 90 else b
     return out
 
@@ -1179,11 +1733,11 @@ def leftover_pics(rgb, ink, px_per_pt: float, cap: int, gray=None, inked=None,
     if not keep:
         return [], 0, 0
     kept = np.where(np.isin(lab, keep), left, 0).astype(np.uint8)
-    boxes = [tuple(int(v) for v in stats[k][:4]) for k in keep]
+    boxes = merge_overlaps([tuple(int(v) for v in stats[k][:4]) for k in keep])
     while cap > 0 and len(boxes) > cap and grow < max(w, h):
         grow *= 2
         n, _lab, stats, _ = cv2.connectedComponentsWithStats(cv2.dilate(kept, np.ones((grow, grow), np.uint8)), 8)
-        boxes = [tuple(int(v) for v in stats[k][:4]) for k in range(1, n)]
+        boxes = merge_overlaps([tuple(int(v) for v in stats[k][:4]) for k in range(1, n)])
     if cap <= 0:
         return [], 0, len(boxes)
     alpha_all = cv2.dilate(kept, np.ones((3, 3), np.uint8))
@@ -1200,6 +1754,30 @@ def leftover_pics(rgb, ink, px_per_pt: float, cap: int, gray=None, inked=None,
         pics.append(_Pic(x0=xa / px_per_pt, top=ya / px_per_pt, x1=xb / px_per_pt, bottom=yb / px_per_pt,
                          png=png.tobytes()))
     return pics, 0, 0
+
+
+def merge_overlaps(boxes: list) -> list:
+    """外接框互相叠着的几块图并成一张（框是 (x, y, 宽, 高) 像素）：图是透明底的，并起来不盖住别的东西。
+
+    2026-11-02 原格式转换组1：「信义玻璃」logo 是几个大字加一个圆形图案，笔画之间空得比并图的距离宽，贴成了
+    互相叠着的六张图（框套框），挪一下就散架；厂里自己的 Excel 里它是一张图。"""
+    out = [list(b) for b in boxes]
+    merged = True
+    while merged:
+        merged = False
+        for i in range(len(out)):
+            ax, ay, aw, ah = out[i]
+            for j in range(i + 1, len(out)):
+                bx, by, bw, bh = out[j]
+                if min(ax + aw, bx + bw) > max(ax, bx) and min(ay + ah, by + bh) > max(ay, by):
+                    x0, y0 = min(ax, bx), min(ay, by)
+                    out[i] = [x0, y0, max(ax + aw, bx + bw) - x0, max(ay + ah, by + bh) - y0]
+                    del out[j]
+                    merged = True
+                    break
+            if merged:
+                break
+    return [tuple(b) for b in out]
 
 
 def fills(rgb, ink, segs: list, px_per_pt: float) -> list:
@@ -1255,6 +1833,116 @@ def _clean(text) -> str:
     return _ILLEGAL.sub("", str(text or "")).strip()
 
 
+def _graphic(text: str) -> bool:
+    """模型说「这一块不是字」（提示词第 2 条写 #）：只有 # 号的都算——2026-11-02 真跑实见它对一个签名写了「##」，
+    当成字摆进了格子。"""
+    body = "".join(str(text or "").split())
+    return bool(body) and all(ch in "#＃" for ch in body)
+
+
+def _struck(text: str) -> tuple[str, bool]:
+    """模型在被划掉的字前面标的 ~（提示词第 4 条）→ (去掉记号的字, 划没划掉)。划掉的字写成 Excel 的删除线
+    （2026-11-02 用户：「划掉就直接用 excel 里面的划掉就行了」）。几行都标的也认（第二道一块几行）。"""
+    lines = text.split("\n")
+    if not lines or lines[0].lstrip()[:1] not in ("~", "～"):
+        return text, False
+    lines = [ln.strip().lstrip("~～").strip() for ln in lines]
+    return "\n".join(ln for ln in lines if ln).strip(), True
+
+
+def _unstrike(raw) -> tuple[str, bool]:
+    """第二道一块认出来的字：~ 可能标在竖排记号（^ |）前面，也可能在后面——两种都去掉，记下划没划掉，
+    竖排记号原样留给 `_marked` / `_take`。"""
+    text = str(raw or "")
+    found = False
+    out = []
+    for ln in text.split("\n"):
+        m = re.match(r"^(\s*)[~～]+(.*)$", ln) or re.match(r"^(\s*[\^|]\s*)[~～]+(.*)$", ln)
+        if m:
+            found = found or not out            # 只认第一行的（同 `_marked`）
+            ln = m.group(1) + m.group(2)
+        out.append(ln)
+    return "\n".join(out), found
+
+
+#: `cjk_punct`：半角标点挨着中文就换成全角（冒号后面跟着数字的照留：「客户下单日期:2026-10-01」厂里自己就这么写）
+_HALF_TO_FULL = {":": "：", ",": "，", ";": "；", "!": "！", "?": "？"}
+_CJK_RE = r"[㐀-鿿豈-﫿]"
+
+
+def cjk_punct(text: str) -> str:
+    """模型抄中文时爱把全角标点抄成半角、后面再补一个空格（「贴标方式: 在统一位置…」「附箱卡, 注明」），原件上是全角
+    （2026-11-02 原格式转换组1：厂里的 Excel 里是「贴标方式：在统一位置…」「附箱卡，注明」「信义玻璃（天津）有限公司」）。
+    只换这几种、只在挨着中文的地方换：前面是中文字的 `: , ; ! ?` 换全角（冒号后面紧跟数字的不换）、去掉后面那个空格；
+    括号里有中文的半角括号换全角（「(1)」照留）；中文与它后面的全角标点之间的空格去掉（「矩形数量 ：」）。
+    字一个不动，数字一个不动。"""
+    if not text or not re.search(_CJK_RE, text):
+        return text
+    out = re.sub(r"(?<=" + _CJK_RE + r")([:,;!?])(?!\d) ?",
+                 lambda m: _HALF_TO_FULL[m.group(1)], text)
+    out = re.sub(r"(?<=" + _CJK_RE + r")([,;!?]) ?(?=\d)", lambda m: _HALF_TO_FULL[m.group(1)], out)
+    out = re.sub(r"\(([^()]*" + _CJK_RE + r"[^()]*)\)", lambda m: "（" + m.group(1) + "）", out)
+    out = re.sub(r"(?<=" + _CJK_RE + r") +(?=[：，；。、！？）])", "", out)
+    out = re.sub(r"(?<=[：，；。、]) (?=\S)", "", out)      # 「矩形面积： m²」：全角标点自己带着空白
+    return out
+
+
+#: 同一页的字号：离出现最多的那个字号不过这么多（pt）的，都写成它（量出来的字号差半号一号是量的误差，
+#: 原件一张表里的字是一个字号）；只能按墨迹高估的短字串、划掉的字（压着乱笔，墨迹高出一截）量得更不准，
+#: 放宽到 `SIZE_SNAP_LOOSE_PT`；出现不到这么多次的字号不拿来当准
+SIZE_SNAP_PT = 1.0
+SIZE_SNAP_LOOSE_PT = 1.5
+SIZE_SNAP_MIN = 3
+
+
+#: 常用字号（Excel 字号下拉 + 中文字号：七号 5.5、小六 6.5、六号 7.5、小五 9、五号 10.5、小四 12、四号 14、小三 15、
+#: 三号 16、小二 18、二号 22、小一 24、一号 26、小初 36、初号 42）。量出来的字号离其中一个不过 `STANDARD_SIZE_TOL`
+#: 就写它：厂里的单据都是在下拉里挑的字号，量的误差落在两个半号之间时（8.6 → 8.5）整张表就比原件小半号
+STANDARD_SIZES = (5.0, 5.5, 6.5, 7.0, 7.5, 8.0, 9.0, 10.0, 10.5, 11.0, 12.0, 14.0, 15.0, 16.0, 18.0, 20.0, 22.0,
+                  24.0, 26.0, 28.0, 36.0, 42.0, 48.0)
+STANDARD_SIZE_TOL = 0.07
+
+
+def standard_size(size: float) -> float:
+    """量出来的字号 → 最近的常用字号（相差不过 `STANDARD_SIZE_TOL`）；都不近就按半号取整。"""
+    best = min(STANDARD_SIZES, key=lambda s: abs(s - size))
+    if abs(best - size) <= STANDARD_SIZE_TOL * best:
+        return best
+    return round(size * 2) / 2
+
+
+def snap_sizes(raw: list, caps: list, tols: list | None = None, exact: list | None = None) -> list:
+    """一页各行量出来的字号 → 并成几档：先拿出现最多的那个字号，离它不过 `SIZE_SNAP_PT` 的都写成它，剩下的再找出现
+    最多的……出现不到 `SIZE_SNAP_MIN` 次就停（标题、落款这种一两行的照量出来的）。往大里并时不超过 `caps`
+    （按这一行墨迹的宽算出来的上限，撑出格子比小半号难看）。
+
+    2026-11-02 原格式转换组1：同一张表里的「厚度」「宽W」「高H」「片数」量成 10 / 9 / 10 / 8.5，正文 8～9.5 来回跳，
+    厂里自己的 Excel 里整张表就是一个字号。"""
+    from collections import Counter
+
+    def fit(i: int, size: float) -> float:
+        return min(size, max(raw[i], caps[i])) if size > raw[i] else size
+
+    out = [standard_size(v) for v in exact] if exact else list(raw)
+    todo = set(range(len(raw)))
+    while todo:
+        count = Counter(raw[i] for i in todo)
+        mode, n = max(count.items(), key=lambda kv: (kv[1], -kv[0]))
+        if n < SIZE_SNAP_MIN:
+            break
+        members = [i for i in todo if abs(raw[i] - mode) <= (tols[i] if tols else SIZE_SNAP_PT)]
+        if exact:
+            vals = sorted(exact[i] for i in members)
+            mode = standard_size(vals[len(vals) // 2])
+        for i in members:
+            out[i] = fit(i, mode)
+            todo.discard(i)
+    if exact:
+        for i in todo:                       # 一两行的（标题、落款）：自己挑最近的常用字号
+            out[i] = fit(i, out[i])
+    return out
+
+
 def _marked(text: str) -> tuple[str, str]:
     """第二道竖排那几块，模型在前面标的记号（见 `_WORD_RULES`）：^ = 倒着的，| = 原来就是一列正着摞的字。
     回 (去掉记号的字, 记号)。**每一行开头的记号都去掉**：模型几行都标、或者只在第二行标（2026-10-15 实见「^2.」
@@ -1272,7 +1960,7 @@ def _accept(text: str, box: tuple, vertical: bool, upright: bool = False) -> lis
     """模型认出来的一块 → 摆得下的几行 [(字, 子框)]；「#」、空、跟形状对不上的回 None。
     竖排的子框按列切（`vertical`：框的高是字的走向）；`upright`：一列正着摞的字，一个字一行从上往下摆
     （同第一遍逐个认出来的样子）。"""
-    if not text or text == "#":
+    if not text or _graphic(text):
         return None
     x0, y0, x1, y1 = box
     if upright:
@@ -1306,7 +1994,7 @@ def _inside(box: tuple, boxes: list) -> bool:
 def _take(raw: str, wd) -> tuple | None:
     """第二道一块认出来的字 → (几行 [(字, 子框)], 走向 0 / 90 / 270)；「#」、空、对不上回 None。"""
     text, mark = _marked(_clean(raw))
-    if text in ("", "#"):
+    if not text or _graphic(text):
         return None
     if wd.vertical and mark == "|":
         rows = _accept(text, wd.box, False, upright=True)
@@ -1397,14 +2085,15 @@ def _second_pass(rgb, left, declined: list, char_h: float, gray, inked, batch: i
         if k not in texts:
             again.append(k)
             continue
-        text, _mark = _marked(_clean(texts[k]))
-        if text in ("", "#"):
+        raw, strike = _unstrike(texts[k])
+        text, _mark = _marked(_clean(raw))
+        if not text or _graphic(text):
             continue                                # 模型说不是字 / 没有字：照原样贴图，不再问
-        took = _take(texts[k], wd)
+        took = _take(raw, wd)
         if took is None:
             again.append(k)                         # 认出来的跟形状对不上：再认一次
             continue
-        got[k] = took
+        got[k] = took + (strike,)
     if again:
         again.sort(key=lambda k: (boxes[k][2] - boxes[k][0]) * (boxes[k][3] - boxes[k][1]), reverse=True)
         again = again[:RETRY_MAX]
@@ -1413,9 +2102,10 @@ def _second_pass(rgb, left, declined: list, char_h: float, gray, inked, batch: i
         if why == _STOPPED:
             return [], taken, _STOPPED
         for j, k in enumerate(again):
-            took = _take(texts2.get(j, ""), words[k])
+            raw, strike = _unstrike(texts2.get(j, ""))
+            took = _take(raw, words[k])
             if took is not None:
-                got[k] = took
+                got[k] = took + (strike,)
     # 抠掉认成了的：这几个字的连通块，外加框里没归到别的（没认成的）那几块的小碎块（章压过的字断成好几截，
     # 只抠字自己那几块，剩下的碎块留在章那张图上、压在格子里的字上，看着像重影）；长线、图形不抠
     others = [k for k in range(len(words)) if k not in got]
@@ -1423,9 +2113,9 @@ def _second_pass(rgb, left, declined: list, char_h: float, gray, inked, batch: i
     for k in others:
         owned[list(words[k].labels)] = True
     out: list = []
-    for k, (rows, deg) in got.items():
+    for k, (rows, deg, strike) in got.items():
         wd = words[k]
-        out.extend((t, sub, deg) for t, sub in rows)
+        out.extend((cjk_punct(t), sub, deg, strike) for t, sub in rows)
         x0, y0, x1, y1 = wd.box
         sub_lab = lab[y0:y1, x0:x1]
         mine = np.isin(sub_lab, wd.labels) | ((sub_lab > 0) & ~owned[sub_lab])
@@ -1479,7 +2169,11 @@ def read_scan_page(path: Path, index: int, params: dict, *, native: float = 0.0,
     if stamp.any():
         ink = _mend_under(cv2.bitwise_and(bw, cv2.bitwise_not(stamp)), stamp, char_height(bw))
         hm, vm = _line_masks(ink)
-    segs = grid_only(segments_px(hm, vm), w, h)
+    segs = anchored(grid_only(segments_px(hm, vm), w, h), w, h)
+    short = short_verticals(ink, segs, h)
+    # 矮行里的竖线不在竖线掩膜里（开运算长度不够）：从墨迹里按线的位置抠出来
+    vm = cv2.bitwise_or(vm, cv2.bitwise_and(ink, grid_mask(np.zeros_like(hm), ink, short)))
+    segs = segs + short
     line_mask = cv2.dilate(grid_mask(hm, vm, segs), np.ones((3, 3), np.uint8))
     text_mask = cv2.bitwise_and(ink, cv2.bitwise_not(line_mask))
     text_mask = cv2.morphologyEx(text_mask, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
@@ -1487,6 +2181,7 @@ def read_scan_page(path: Path, index: int, params: dict, *, native: float = 0.0,
     label, boxes = regions(segs, w, h)
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     inked = cv2.dilate(bw, np.ones((3, 3), np.uint8))
+    text_mask = edge_specks_off(text_mask, char_h)
     found = [b for b in units(text_mask, label, boxes, gap_cap=GAP_CHARS * char_h)
              if 0 <= core_dark(gray, text_mask, inked, b) <= LOW_CONTRAST]
     heights = sorted(b[3] - b[1] for b in found)
@@ -1510,17 +2205,18 @@ def read_scan_page(path: Path, index: int, params: dict, *, native: float = 0.0,
         out.why = why or "视觉模型一行字都没认出来。"
         return out
     texts = {asked[k]: v for k, v in texts_of.items()}
-    marked = {i for i, v in texts.items() if _clean(v) == "#"}
+    marked = {i for i, v in texts.items() if _graphic(_clean(v))}
     grab = PageGrab(width=w / px_per_pt, height=h / px_per_pt)
     covered = np.zeros_like(text_mask)
-    placed: list = []                       # (字, 框, 走向)
+    placed: list = []                       # (字, 框, 走向, 划没划掉)
     for i in asked:
         if i in marked:
             continue
-        rows = _accept(_clean(texts.get(i, "")), found[i], False)
+        text, strike = _struck(_clean(texts.get(i, "")))
+        rows = _accept(cjk_punct(text), found[i], False)
         if rows is None:
             continue                        # 没认出来 / 对不上：墨迹留给第二道
-        placed.extend((t, sub, 0) for t, sub in rows)
+        placed.extend((t, sub, 0, strike) for t, sub in rows)
         x0, y0, x1, y1 = found[i]
         cv2.rectangle(covered, (int(x0) - 1, int(y0) - 1), (int(x1) + 1, int(y1) + 1), 255, -1)
     left = cv2.bitwise_and(text_mask, cv2.bitwise_not(covered))
@@ -1531,17 +2227,41 @@ def read_scan_page(path: Path, index: int, params: dict, *, native: float = 0.0,
         return out
     placed.extend(more)
     covered = cv2.bitwise_or(covered, taken)
-    darks = [core_dark(gray, text_mask, inked, sub) for _t, sub, _d in placed]
+    # 复核：拿不准的几块（划掉的、表格外面比正文高出一截的、格子里像手写字的图）连着周围交给强一档再认一次
+    # ——单独裁一块，签名的乱笔像「750426」；连着「审核」那一格一起看，模型认得出它是签名（2026-11-02 原格式转换组1）
+    promoted: list = []
+    picks = review_targets(placed, label, boxes, w, h)
+    pics = pic_targets(cv2.bitwise_and(text_mask, cv2.bitwise_not(covered)), label, boxes, line_h, stamp, placed)
+    if picks or pics:
+        got, why = review_blocks(rgb, [placed[i][1] for i in picks] + pics, line_h, should_stop, strong)
+        if why == _STOPPED:
+            out.why = _STOPPED
+            return out
+        placed, demoted, promoted = apply_review(placed, picks, pics, got)
+        for x0, y0, x1, y1 in demoted:
+            covered[max(0, int(y0) - 1):int(y1) + 2, max(0, int(x0) - 1):int(x1) + 2] = 0
+        for x0, y0, x1, y1 in promoted:
+            cv2.rectangle(covered, (int(x0) - 1, int(y0) - 1), (int(x1) + 1, int(y1) + 1), 255, -1)
+    # 划掉的字墨色是笔画上又压了一层乱笔，按墨色判会判成粗体（2026-11-02 「飘边涂黑」三格两格成了粗体）：不拿来比、也不判粗
+    # 手写认成字的（复核那一步，签名写的名字）也不判粗：笔压重、墨色黑，跟粗体不是一回事
+    hand = {tuple(bx) for bx in promoted}
+    darks = [-1.0 if (strike or tuple(sub) in hand) else core_dark(gray, text_mask, inked, sub)
+             for _t, sub, _d, strike in placed]
     heavy = bold_marks(darks)
-    for (part, sub, deg), bold in zip(placed, heavy):
+    boxes_pt = [(sub[0] / px_per_pt, sub[1] / px_per_pt, sub[2] / px_per_pt, sub[3] / px_per_pt)
+                for _t, sub, _d, _s in placed]
+    spans = [((b[3] - b[1], b[2] - b[0]) if deg else (b[2] - b[0], b[3] - b[1]))
+             for (_t, _sub, deg, _s), b in zip(placed, boxes_pt)]
+    bias = height_bias([(t, along, across) for (t, _sub, deg, _s), (along, across) in zip(placed, spans) if not deg])
+    sizes = [font_size(t, along, across, bias, exact=True) for (t, _sub, _d, _s), (along, across) in zip(placed, spans)]
+    sizes = handwriting_sizes(placed, sizes, promoted, line_h)
+    # 并档（`snap_doc_sizes`）在整份读完之后做：同一种单据的几页一起并
+    for (part, sub, deg, strike), bold, box_pt, size in zip(placed, heavy, boxes_pt, sizes):
         color = _ink_color(rgb, text_mask, sub)
-        box_pt = (sub[0] / px_per_pt, sub[1] / px_per_pt, sub[2] / px_per_pt, sub[3] / px_per_pt)
         if deg:
-            size = font_size(part, box_pt[3] - box_pt[1], box_pt[2] - box_pt[0])
-            grab.chars.extend(column_chars(part, box_pt, size, bold, color, deg))
+            grab.chars.extend(column_chars(part, box_pt, size, bold, color, deg, strike))
         else:
-            size = font_size(part, box_pt[2] - box_pt[0], box_pt[3] - box_pt[1])
-            grab.lines.append(line_chars(part, box_pt, size, bold, color))
+            grab.lines.append(line_chars(part, box_pt, size, bold, color, strike))
     out.lines = len(placed)
     grab.rules = _rules_pt(segs, px_per_pt)
     grab.fills = fills(rgb, inked, segs, px_per_pt)
