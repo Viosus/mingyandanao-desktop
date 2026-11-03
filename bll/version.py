@@ -26,7 +26,7 @@ from __future__ import annotations
 
 #: 语义化版本号（与 installer/erpf.iss 的 AppVersion 保持一致）
 
-VERSION = "1.12.0"
+VERSION = "1.12.1"
 
 
 
