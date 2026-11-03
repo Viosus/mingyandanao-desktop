@@ -4,6 +4,8 @@
        「岗位」那一格是下拉（没有岗位 + 各岗位；管理员那一格只摆「全部」），改岗位同改别的格——「保存」只发改过的那几个人、改过的那几格
        （判在服务端 bll/auth/access_admin.changes）。「改能看到的文件夹」「保存」摆在表上面（电脑版在表下面；网页右下角是返回圆钮）。
        「能看到的文件夹」那一格双击（或选中那一行点「改能看到的文件夹」）开挑人小窗。管理员那几行恒全有、恒看全部，勾不了。
+       「新建账号」（2026-11-02）开 RegisterAccountDialog 帮新员工 / 外协人员在账号服务里建账号：建成了结果行写账号与初始密码
+       （只这一次）、整页重读（手上改了还没存的照留）；没建成小窗不关、原因写在窗底。
      - 岗位（2026-11-02）：左边岗位表（岗位 / 能用的功能 / 人数），右边编辑区——岗位名 + 功能树（一页一个父勾，下面是子功能；父勾 = 整页；
        「设置」那一页恒勾着、灰着）+「保存这个岗位」；上面「新建岗位」「删除岗位」（删先问「删除岗位「X」？」，上面还有人的账号服务拒绝、照它说）。
        目录（哪几页、每页哪几样）由服务端照 bll/auth/features.PAGES 交，存回去时服务端按 compact 收成 * / 页.* / 具体键。
@@ -19,6 +21,8 @@ import ContextMenu from '../components/ContextMenu.vue'
 import DetailsTable from '../components/DetailsTable.vue'
 import IconButton from '../components/IconButton.vue'
 import PeoplePickerDialog from '../components/PeoplePickerDialog.vue'
+import RegisterAccountDialog from '../components/RegisterAccountDialog.vue'
+import type { RegisterBody, RegisterTexts } from '../components/RegisterAccountDialog.vue'
 import StateLine from '../components/StateLine.vue'
 import { askConfirm } from '../dialogs'
 import { useSelection } from '../composables/selection'
@@ -151,6 +155,53 @@ function editScope(m: AccessMember | null = selectedMember.value) {
   picker.value = {
     open: true, mode: 'scope', title: (texts.value.scope_title ?? '').replace('{name}', m.name || m.username),
     picked: e?.scope ?? [], allOn: e?.scope === null, fixed: [m.key],
+  }
+}
+
+// ---------------------------------------------------------------- 新建账号（2026-11-02，电脑版 access_activity.new_account）
+
+/** 服务端交的那一份里多出来的一格：「新建账号」小窗上的字 */
+interface RegisterReply { ok: boolean; said: string; password: string; state: AccessState | null }
+const registerTexts = computed(() => (state.value as (AccessState & { register?: RegisterTexts }) | null)?.register ?? null)
+const reg = ref({ open: false, busy: false, said: '' })
+
+function openRegister() {
+  reg.value = { open: true, busy: false, said: '' }
+}
+
+/** 建成了：整页换成重读的那一份，但页上改了还没存的那几个人、岗位编辑区里没存的照留（同电脑版 keep_pending） */
+function applyKeeping(s: AccessState) {
+  const held = members.value.filter((m) => !m.fixed && !sameEdit(loaded.value[m.username], edits.value[m.username]))
+    .map((m) => [m.username, edits.value[m.username], loaded.value[m.username]] as const)
+  const roleDraft = { creating: creating.value, id: currentRole.value, name: roleName.value, checked: new Set(checked.value) }
+  apply(s)
+  const now = new Set((s.members ?? []).map((m) => m.username))
+  for (const [u, edit, was] of held) {
+    if (!now.has(u) || !edit || !was) continue
+    edits.value = { ...edits.value, [u]: edit }
+    loaded.value = { ...loaded.value, [u]: was }
+  }
+  if (roleDraft.creating || (roleDraft.id !== null && roles.value.some((r) => r.id === roleDraft.id))) {
+    creating.value = roleDraft.creating
+    currentRole.value = roleDraft.id
+    roleName.value = roleDraft.name
+    checked.value = roleDraft.checked
+  }
+}
+
+async function submitRegister(body: RegisterBody) {
+  reg.value = { ...reg.value, busy: true, said: registerTexts.value?.busy ?? '' }
+  try {
+    const got = await api<RegisterReply>('access/register', { method: 'POST', body })
+    if (got.ok && got.state) {
+      applyKeeping(got.state)
+      peopleSaid.value = got.said
+      reg.value = { open: false, busy: false, said: '' }
+    } else {
+      reg.value = { ...reg.value, busy: false, said: got.said }
+    }
+  } catch (err) {
+    reg.value = { ...reg.value, busy: false, said: errorText(err) }
   }
 }
 
@@ -370,6 +421,7 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
       <!-- 两颗键摆在表上面：右下角是返回圆钮（电脑版摆在表下面） -->
       <div class="keys">
         <a-button :disabled="!selectedMember || selectedMember.fixed" @click="editScope()">{{ zh.name.changeScope }}</a-button>
+        <a-button :disabled="busy || reg.busy || state.members === null || !registerTexts" @click="openRegister">{{ zh.name.newAccount }}</a-button>
         <span class="gap" />
         <a-button type="primary" :disabled="busy || !members.length" @click="save">{{ zh.name.save }}</a-button>
       </div>
@@ -452,6 +504,8 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
                         :scope-mode="picker.mode === 'scope'" :all-on="picker.allOn" :fixed-keys="picker.fixed"
                         :all-choice="texts.all_choice" :some-choice="texts.some_choice"
                         @done="onPicked" @close="picker = { ...picker, open: false }" />
+    <RegisterAccountDialog :open="reg.open" :texts="registerTexts" :roles="state?.role_choices ?? []" :busy="reg.busy"
+                           :said="reg.said" @submit="submitRegister" @close="reg = { ...reg, open: false }" />
     <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" :items="menu.items"
                  @pick="onMenuPick" @close="menu = { ...menu, open: false }" />
   </div>

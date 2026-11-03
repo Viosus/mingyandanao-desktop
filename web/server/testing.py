@@ -60,6 +60,8 @@ class FakeGlassAuth:
     #: 岗位表（2026-11-02，照账号服务 `server/roles.py`）：id → {name, features, builtin}；`role_calls` 记每一次建 / 改 / 删的请求
     roles: dict = field(default_factory=default_roles)
     role_calls: list = field(default_factory=list)
+    #: 新建账号（2026-11-02）：`POST /api/auth/access/register` 的每一次请求体
+    registers: list = field(default_factory=list)
 
     def token_for(self, username: str, company: str = "") -> str:
         from bll.auth.tokens import sign_gls1
@@ -131,6 +133,39 @@ class FakeGlassAuth:
             return httpx.Response(200, json={"ok": True})
         return httpx.Response(405, json={"detail": "不支持"})
 
+    def _register(self, request: httpx.Request) -> httpx.Response:
+        """照账号服务 `server/access.py` 的 register（2026-11-02）：只认 admin；只建 basic / pro；账号重了、岗位不是这家的 400；
+        建进这次会话连着的那家；密码不给就生成一个，只在这一次响应里回。"""
+        tok = request.headers.get("x-token") or ""
+        name = self.sessions.get(tok)
+        if name is None:
+            return httpx.Response(401, json={"detail": "登录已失效"})
+        if self.users[name].membership != "admin":
+            return httpx.Response(403, json={"detail": "该功能仅运营管理账号可用"})
+        body = json.loads(request.content or b"{}")
+        self.registers.append(body)
+        username = str(body.get("username") or "").strip()
+        real = str(body.get("name") or "").strip()
+        membership = str(body.get("membership") or "basic")
+        role_id = body.get("role_id")
+        if not username:
+            return httpx.Response(400, json={"detail": "账号只能是字母、数字、下划线、点与短横，最长 64 个"})
+        if not real:
+            return httpx.Response(400, json={"detail": "姓名要填，最长 32 个字，不能带引号、括号、@ 这类记号"})
+        if membership not in ("basic", "pro"):
+            return httpx.Response(400, json={"detail": "等级只能是 basic（普通）或 pro（高级）"})
+        if role_id is not None and int(role_id) not in self.roles:
+            return httpx.Response(400, json={"detail": "这家公司里没有这个岗位"})
+        if username in self.users:
+            return httpx.Response(400, json={"detail": f"账号 {username} 已经有人用了"})
+        password = str(body.get("password") or "") or f"gen{secrets.token_hex(4)}"
+        company = self.session_company.get(tok) or self.users[name].company
+        self.users[username] = FakeUser(password, membership=membership, caps=(), name=real, company=company,
+                                        role=None if role_id is None else int(role_id))
+        member = {"username": username, "name": real, "membership": membership,
+                  "role": self._member_role(self.users[username])}
+        return httpx.Response(200, json={"server_id": company, "member": member, "password": password})
+
     def _profile(self, username: str, company: str = "") -> dict:
         u = self.users[username]
         return {"username": username, "membership": u.membership, "name": u.name,
@@ -168,6 +203,8 @@ class FakeGlassAuth:
             return httpx.Response(200, json={"ok": True})
         if path.startswith("/api/auth/access/roles"):
             return self._roles(request, path)
+        if path == "/api/auth/access/register":
+            return self._register(request)
         if path == "/api/auth/access/outsourcers":
             # 外协管理（2026-11-02）：照账号服务 `server/outsource.py`——admin 或有「外发给外协」的人列本公司的外协人员
             name = self.sessions.get(request.headers.get("x-token") or "")

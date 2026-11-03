@@ -17,6 +17,9 @@
 恒勾着的那几页都在 `GET /api/access` 里；`POST /api/access/roles`（新建）、`PUT /api/access/roles/{id}`（只发改了的那几格，
 `access_admin.role_changed`）、`DELETE /api/access/roles/{id}`（浏览器先问过一句；上面还有人账号服务拒绝、照它说）；给人改岗位照旧走
 `POST /api/access/save` 的 `role`（`changes` 会比它）。字全是 `access_admin.ROLE_*`，判据与请求全在 bll。
+
+新建账号（2026-11-02，人员那一段「新建账号」）：`POST /api/access/register` 转给账号服务（`bll/auth/outsource_admin.register_account`），
+小窗上的字在 `GET /api/access` 的 `register` 里（同电脑版那一扇的 `outsource_admin.REGISTER_*`）。
 """
 
 from __future__ import annotations
@@ -62,6 +65,16 @@ def _texts() -> dict:
         "role_features_title": access_admin.ROLE_FEATURES_TITLE, "role_all": access_admin.ROLE_ALL,
         "role_none_selected": access_admin.ROLE_NONE_SELECTED, "role_name_max": access_admin.ROLE_NAME_MAX,
     }
+
+
+def _register_texts() -> dict:
+    """「新建账号」小窗上的字（2026-11-02，电脑版 ui/widgets/register_account_dialog.py 同一份 `outsource_admin` 常量）。"""
+    from bll.auth import outsource_admin
+
+    return {"title": outsource_admin.REGISTER_TITLE, "ok": outsource_admin.REGISTER_OK,
+            "busy": outsource_admin.REGISTERING,
+            "fields": {k: zh for k, zh in outsource_admin.REGISTER_FIELDS},
+            "memberships": [{"key": k, "label": zh} for k, zh in outsource_admin.REGISTER_MEMBERSHIPS]}
 
 
 def _member_view(m, people, members) -> dict:
@@ -166,6 +179,8 @@ def _state(request: Request, *, people_said: str = "", folders_said: str = "", r
         "catalog": _catalog(),
         "always": sorted(features.ALWAYS),
         "role_note": role_note,
+        # 「新建账号」小窗（2026-11-02）：窗题、那颗键、几格的名字、等级的两个选项（岗位下拉用上面的 role_choices）
+        "register": _register_texts(),
     }
 
 
@@ -220,6 +235,33 @@ def access_save(body: SaveBody, request: Request, user: WebUser = Depends(curren
         after.append(m)
     said = access_admin.save_many(access_admin.changes(fresh, after), **args)
     return _state(request, people_said=said)
+
+
+# ---------------------------------------------------------------- 新建账号（2026-11-02）
+
+class RegisterBody(BaseModel):
+    username: str = ""
+    name: str = ""
+    #: basic（普通）/ pro（高级）；别的账号服务拒绝、照它那一句说
+    membership: str = "basic"
+    #: 顺手分的岗位 id；null = 没有岗位
+    role_id: int | None = None
+    #: 空着 = 账号服务生成
+    password: str = ""
+
+
+@router.post("/access/register")
+def access_register(body: RegisterBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """「新建账号」：本厂管理员帮新员工（或外协人员）在账号服务里建账号（`outsource_admin.register_account`，只认 admin、
+    建进这次登录连着的那家）。成了回那一句（带初始密码，只回这一次）与重读的整页（人员那一段的结果行就是那一句）；
+    没成回原因、`state` 为 null——浏览器把原因写在小窗里、小窗不关，页上手里改着的一格都不动。"""
+    from bll.auth import outsource_admin
+
+    _require_admin()
+    ok, said, password = outsource_admin.register_account(body.username, body.name, body.membership, body.role_id,
+                                                          body.password, **_glass_args(request))
+    return {"ok": ok, "said": said, "password": password,
+            "state": _state(request, people_said=said) if ok else None}
 
 
 # ---------------------------------------------------------------- 岗位（2026-11-02）

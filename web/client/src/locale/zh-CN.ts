@@ -100,6 +100,8 @@ export const zh = {
     // 侧栏「权限管理」（2026-11-02，电脑版 access_activity 那几颗键的名字；菜单项后面的「…」不带）
     changeScope: '改能看到的文件夹',
     assignPeople: '指定相关的人',
+    // 人员那一段「新建账号」（2026-11-02，同电脑版 outsource_admin.REGISTER_TITLE；小窗上的字由服务端交）
+    newAccount: '新建账号',
     // 外协管理（2026-11-02，电脑版 outsource_admin.SHARE_BTN 那颗键的名字；后面的「…」不带）
     shareOut: '外协可见',
     // 第 8 期：设置「模型」那一组、新手引导、侧栏右键

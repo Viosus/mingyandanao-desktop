@@ -313,3 +313,58 @@ def test_a_person_given_a_role_gets_it_in_the_token_after_refresh():
         assert shell["role"] == "外协人员" and shell["first_page"] == "orders"
         assert [i["key"] for s in shell["nav"] for i in s["items"]] == ["orders"]
         assert ls.get("/api/format/meta").status_code == 403
+
+
+# ---------------------------------------------------------------- 新建账号（2026-11-02，`outsource_admin.register_account`）
+
+def test_register_is_for_the_factory_admin_only():
+    app, fake = _app()
+    plain, csrf = _client(app)
+    with plain:
+        r = plain.post("/api/access/register", json={"username": "czxm", "name": "小明"}, headers={"X-CSRF-Token": csrf})
+        assert r.status_code == 403 and r.json()["detail"] == "这个账号不是本厂管理员。"
+        assert plain.post("/api/access/register", json={"username": "czxm", "name": "小明"}).status_code == 403, "没带会话校验"
+    assert fake.registers == [] and "czxm" not in fake.users
+
+
+def test_register_creates_the_account_and_returns_the_fresh_state():
+    from bll.auth import outsource_admin
+
+    app, fake = _app()
+    admin, csrf = _client(app, "czadm", "pw9")
+    h = {"X-CSRF-Token": csrf}
+    with admin:
+        got = admin.get("/api/access").json()
+        reg = got["register"]
+        assert reg["title"] == outsource_admin.REGISTER_TITLE and reg["ok"] == outsource_admin.REGISTER_OK
+        assert reg["fields"] == dict(outsource_admin.REGISTER_FIELDS)
+        assert [m["label"] for m in reg["memberships"]] == ["普通", "高级"]
+        outsourcer = next(r for r in got["roles"] if r["name"] == "外协人员")
+        made = admin.post("/api/access/register", json={"username": "czxm", "name": "小明", "membership": "pro",
+                                                         "role_id": outsourcer["id"], "password": ""}, headers=h).json()
+        assert made["ok"] is True and made["password"]
+        assert made["said"] == outsource_admin.REGISTERED_SAID.format(username="czxm", password=made["password"])
+        assert fake.registers[-1] == {"username": "czxm", "name": "小明", "membership": "pro", "role_id": outsourcer["id"]}
+        state = made["state"]
+        assert state["people_note"] == made["said"], "人员那一段的结果行就是那一句"
+        new = _member(state, "czxm")
+        assert new["name"] == "小明" and new["membership_label"] == "pro" and new["role_text"] == "外协人员"
+        assert next(r for r in state["roles"] if r["id"] == outsourcer["id"])["count"] == 1
+        # 自己给的密码照用；不分岗位的不带 role_id
+        again = admin.post("/api/access/register", json={"username": "czxh", "name": "小红", "password": "abcdef1"},
+                           headers=h).json()
+        assert again["ok"] and again["password"] == "abcdef1" and again["said"].endswith("初始密码 abcdef1。")
+        assert fake.registers[-1] == {"username": "czxh", "name": "小红", "membership": "basic", "password": "abcdef1"}
+    # 建出来的账号拿那个密码登得进
+    newbie, _c = _client(app, "czxm", made["password"])
+    newbie.close()
+
+
+def test_register_refusal_comes_back_with_the_reason_and_no_state():
+    app, fake = _app()
+    admin, csrf = _client(app, "czadm", "pw9")
+    with admin:
+        got = admin.post("/api/access/register", json={"username": "czzs", "name": "张三"},
+                         headers={"X-CSRF-Token": csrf}).json()
+    assert got == {"ok": False, "said": "账号 czzs 已经有人用了", "password": "", "state": None}
+    assert fake.users["czzs"].password == "pw", "重了的账号一个字都不动"

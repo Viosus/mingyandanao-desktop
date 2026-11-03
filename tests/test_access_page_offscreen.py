@@ -499,6 +499,125 @@ def test_deleting_a_role_asks_first_and_says_the_refusal(as_user, temp_db, serve
     assert not t.selectionModel().selectedRows() and page._role_name.text() == ""   # noqa: SLF001
 
 
+# ---------------------------------------------------------------- 人员：新建账号（2026-11-02）
+
+@pytest.fixture
+def registrar(monkeypatch, server):
+    """打桩的 `outsource_admin.register_account`：记下每一次交的参数；`refuse` 里给了原因就照它拒，否则把人加进名单。"""
+    from bll.auth import outsource_admin
+
+    state = {"calls": [], "refuse": ""}
+
+    def register_account(username, name, membership="basic", role_id=None, password="", **_kw):
+        state["calls"].append((username, name, membership, role_id, password))
+        if state["refuse"]:
+            return False, state["refuse"], ""
+        pw = password or "gen9Kx2pQ"
+        server["members"].append(Member(username, name, "高级" if membership == "pro" else "普通", False, (), (), None,
+                                        role=None if role_id is None else (role_id, "外协人员")))
+        return True, outsource_admin.REGISTERED_SAID.format(username=username, password=pw), pw
+
+    monkeypatch.setattr(outsource_admin, "register_account", register_account)
+    return state
+
+
+def _fill_register(dlg, *, username="czxm", name="小明", membership="高级", role="外协人员", password=""):
+    dlg._username.setText(username)                             # noqa: SLF001
+    dlg._name.setText(name)                                     # noqa: SLF001
+    dlg._membership.setCurrentIndex(dlg._membership.findText(membership))   # noqa: SLF001
+    dlg._role.setCurrentIndex(dlg._role.findText(role))         # noqa: SLF001
+    dlg._password.setText(password)                             # noqa: SLF001
+
+
+def test_new_account_is_for_an_admin_with_the_list_read(as_user, temp_db, server, registrar):
+    as_user(SALES)
+    page = _page()
+    page.on_enter()
+    assert not page._register_btn.isEnabled()                   # noqa: SLF001
+    assert page.new_account() == "" and page._last_dialog is None   # noqa: SLF001
+    as_user(ADMIN)
+    page.refresh()
+    assert page._register_btn.isEnabled()                       # noqa: SLF001
+    assert page._register_btn.text() == "新建账号…"             # noqa: SLF001
+    # 名单读不出来：灰着
+    page.on_identity_changed()
+    assert not page._register_btn.isEnabled()                   # noqa: SLF001
+    assert registrar["calls"] == []
+
+
+def test_new_account_sends_the_fields_shows_the_password_and_keeps_unsaved_edits(as_user, temp_db, server, registrar):
+    from activity.access_activity import TOGGLE_COL0
+
+    as_user(ADMIN)
+    page = _page()
+    page.on_enter()
+    # 先在人员表上改一格不存：建完账号重读名单之后这一格照留
+    page._people_table.item(2, TOGGLE_COL0).setCheckState(Qt.CheckState.Checked)   # noqa: SLF001
+    before_pending = page.pending()
+    listed_before = server["calls"]
+    page.new_account()
+    dlg = page._last_dialog                                     # noqa: SLF001
+    assert dlg.windowTitle() == "新建账号"
+    assert [dlg._role.itemText(i) for i in range(dlg._role.count())] == ["没有岗位", "营运", "销售", "外协人员"]   # noqa: SLF001
+    assert [dlg._membership.itemText(i) for i in range(dlg._membership.count())] == ["普通", "高级"]           # noqa: SLF001
+    assert dlg._name.placeholderText() == "姓名"                # noqa: SLF001
+    _fill_register(dlg)
+    said = page.apply_register_dialog(dlg)
+    assert registrar["calls"] == [("czxm", "小明", "pro", 3, "")]
+    assert said == "已建账号 czxm，初始密码 gen9Kx2pQ。"
+    assert page._people_hint.text() == said                     # noqa: SLF001
+    assert dlg.is_closed()
+    assert server["calls"] == listed_before + 1, "建成了重读一次名单"
+    t = page._people_table                                      # noqa: SLF001
+    assert t.rowCount() == 4 and _cells(t, 3)[:4] == ["czxm", "小明", "高级", "外协人员"]
+    assert page.pending() == before_pending, "手上改了还没存的那一格照留"
+    assert t.item(2, TOGGLE_COL0).checkState() == Qt.CheckState.Checked
+    assert _cells(page._role_table, 2) == ["外协人员", "资源", "1"], "岗位表那一行的人数跟着加一"   # noqa: SLF001
+    # 自己给的密码照交；不分岗位交的是 None
+    page.new_account()
+    dlg2 = page._last_dialog                                    # noqa: SLF001
+    _fill_register(dlg2, username="czxh", name="小红", membership="普通", role="没有岗位", password="abcdef1")
+    assert page.apply_register_dialog(dlg2) == "已建账号 czxh，初始密码 abcdef1。"
+    assert registrar["calls"][-1] == ("czxh", "小红", "basic", None, "abcdef1")
+
+
+def test_a_refused_new_account_keeps_the_dialog_open_with_the_reason(as_user, temp_db, server, registrar):
+    from tests.test_no_hints_ui import runtime_offenders
+    from tests.test_plain_text_ui import _offenders, _visible_texts
+
+    as_user(ADMIN)
+    page = _page()
+    page.on_enter()
+    hint = page._people_hint.text()                             # noqa: SLF001
+    listed_before = server["calls"]
+    page.new_account()
+    dlg = page._last_dialog                                     # noqa: SLF001
+    assert not runtime_offenders(dlg, "RegisterAccountDialog")
+    _fill_register(dlg, username="sales", name="销售乙")
+    registrar["refuse"] = "账号 sales 已经有人用了"
+    assert page.apply_register_dialog(dlg) == "账号 sales 已经有人用了"
+    assert not dlg.is_closed() and not dlg._said.isHidden()     # noqa: SLF001
+    assert dlg._said.text() == "账号 sales 已经有人用了"        # noqa: SLF001
+    assert dlg._ok.isEnabled() and dlg.values()["username"] == "sales", "窗不关、填了的不丢"   # noqa: SLF001
+    assert page._people_hint.text() == hint and server["calls"] == listed_before, "没建成不重读、页上那一行不动"   # noqa: SLF001
+    assert not runtime_offenders(dlg, "RegisterAccountDialog")
+    assert not _offenders(_visible_texts(dlg) + [("窗口标题", dlg.windowTitle())])
+
+
+def test_new_account_with_roles_unreadable_offers_only_no_role(as_user, temp_db, server, registrar):
+    as_user(ADMIN)
+    server["roles_fail"]["list"] = "连不上账号服务。"
+    page = _page()
+    page.on_enter()
+    assert page._register_btn.isEnabled()                       # noqa: SLF001
+    page.new_account()
+    dlg = page._last_dialog                                     # noqa: SLF001
+    assert [dlg._role.itemText(i) for i in range(dlg._role.count())] == ["没有岗位"]   # noqa: SLF001
+    _fill_register(dlg, role="没有岗位")
+    assert page.apply_register_dialog(dlg).startswith("已建账号 czxm")
+    assert registrar["calls"] == [("czxm", "小明", "pro", None, "")]
+
+
 # ---------------------------------------------------------------- 文件夹
 
 def test_folders_show_both_halves_and_assign_writes_the_db(as_user, temp_db, server):

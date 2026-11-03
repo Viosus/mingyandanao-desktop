@@ -16,6 +16,9 @@
   「能看到的文件夹」那一格双击或点「改能看到的文件夹…」开挑人的小窗（`ui/widgets/people_picker_dialog.py`）。
   「保存」只发改过的那几个人（`bll/auth/access_admin.changes` / `save_many`，一个人没存成不拦其余的人、逐个说）。
   管理员那几行恒全有、恒全部，不给改。岗位名单读不出来时那一格只摆名字、不给改，原因写在页头下面那一行（`_state`）。
+  「新建账号…」（2026-11-02，用户「管理员也有权限可以帮新员工注册账号」）：小窗 `ui/widgets/register_account_dialog.py`
+  填账号、姓名、等级、岗位、密码，后台 `bll/auth/outsource_admin.register_account`；建成了结果行写账号与初始密码（只这一次）、
+  重读名单（手上改了还没存的照留），没建成窗不关、原因写在窗底。
   数据在明之言的账号服务里（`D:\\GlassApp\\server\\access.py`），随登录令牌下发——**被改的人重启程序或点「刷新配置」才生效**，
   电脑版、网页版、手机版同一份。
 - **岗位**：左边一张表（岗位 / 能用的功能 / 人数），右边编辑区——岗位名 +「外协人员」勾选框（`Role.outsourcer`）+ 功能树
@@ -100,6 +103,7 @@ class AccessActivity(PageActivity):
 
         self._jobs: dict = {}
         self._members: list = []          # 手上正在改的那一份（access_admin.Member）
+        self._members_ok = False          # 名单读回来了没有（没有：「新建账号…」灰着）
         self._loaded: list = []           # 读回来那一刻的样子（比出改过的那几个人）
         self._seen: list[str] = []        # 公司库里出现过的人
         self._people: list = []           # 能选的人（access_admin.Person）
@@ -179,10 +183,16 @@ class AccessActivity(PageActivity):
         self._scope_btn = QPushButton("改能看到的文件夹…")
         set_btn_role(self._scope_btn, "ghost")
         self._scope_btn.clicked.connect(self.edit_scope)
+        from bll.auth.outsource_admin import REGISTER_TITLE
+
+        self._register_btn = QPushButton(f"{REGISTER_TITLE}…")   # 帮新员工 / 外协人员在账号服务里建账号（2026-11-02）
+        set_btn_role(self._register_btn, "ghost")
+        self._register_btn.clicked.connect(self.new_account)
         self._save_btn = QPushButton("保存")
         set_btn_role(self._save_btn, "primary")
         self._save_btn.clicked.connect(self.save_people)
         row.addWidget(self._scope_btn)
+        row.addWidget(self._register_btn)
         row.addStretch(1)
         row.addWidget(self._save_btn)
         col.addLayout(row)
@@ -371,6 +381,7 @@ class AccessActivity(PageActivity):
     def on_identity_changed(self) -> None:
         """换了账号：上一个人那份名单不许留在页上。"""
         self._members, self._loaded, self._people, self._folders = [], [], [], []
+        self._members_ok = False
         self._roles, self._roles_ok = [], False
         self._role_editing, self._role_new = None, False
         self._fill_people()
@@ -478,7 +489,9 @@ class AccessActivity(PageActivity):
             self._people_hint.setText("上一次还没做完。")
         return self._people_hint.text()
 
-    def _on_members(self, result, failed: bool, said: str = "") -> None:
+    def _on_members(self, result, failed: bool, said: str = "", keep_pending: bool = False) -> None:
+        """名单回来了：换掉手上那一份。`keep_pending`（新建账号之后重读那一次）：手上改了还没存的那几个人照留
+        （连同读回来那一刻的样子，「保存」照旧只发他们改过的那几格），别的人与新建的那个换成读回来的。"""
         from bll.auth import access_admin
 
         if failed or not isinstance(result, tuple):
@@ -488,8 +501,16 @@ class AccessActivity(PageActivity):
         if members is None:
             self._people_hint.setText(said or why)
             return
+        loaded = [_copy(m) for m in members]
+        if keep_pending:
+            held = {u for u, _diff in self.pending()}
+            mine = {m.username: m for m in self._members if m.username in held}
+            was = {m.username: m for m in self._loaded if m.username in held}
+            members = [mine.get(m.username, m) if m.username in was else m for m in members]
+            loaded = [_copy(was[m.username]) if m.username in was else m for m in loaded]
         self._members = members
-        self._loaded = [_copy(m) for m in members]
+        self._members_ok = True
+        self._loaded = loaded
         self._rebuild_people()
         self._fill_people()
         self._fill_folders()
@@ -652,6 +673,88 @@ class AccessActivity(PageActivity):
         if not self._run_net("save", job, label="正在保存权限", writes=True, on_done=done):
             self._people_hint.setText("上一次还没做完。")
         return self._people_hint.text()
+
+    # ---------------------------------------------------------------- 人员：新建账号（2026-11-02）
+
+    def _register_dialog(self):
+        """「新建账号」那一扇（Win7 弹窗关也调它）：岗位下拉 =「没有岗位」+ 页上已读回的岗位名单（没读回就只有「没有岗位」）。"""
+        from bll.auth import access_admin
+        from ui.widgets.register_account_dialog import RegisterAccountDialog
+
+        roles = access_admin.role_choices(self._roles if self._roles_ok else [])
+        return RegisterAccountDialog(roles, on_submit=self.apply_register_dialog, parent=self.dialog_parent())
+
+    def new_account(self) -> str:
+        """「新建账号…」：开小窗填账号、姓名、等级、岗位、密码，点「建账号」在后台建。返回此刻人员那一段那一行字。"""
+        if not is_admin() or not self._members_ok:
+            return ""
+        dlg = self._register_dialog()
+        self._last_dialog = dlg
+        if self._exec_dialogs:
+            dlg.exec()
+        return self._people_hint.text()
+
+    def apply_register_dialog(self, dlg) -> str:
+        """把小窗里填的交给账号服务建账号（后台，`outsource_admin.register_account`）。成了：关窗、人员那一段的结果行写
+        已建账号与初始密码（数据，只显示这一次）、重读名单（手上改了还没存的照留）；没成：窗不关、窗底写原因。
+        用例填完小窗直接调它。返回此刻那一句（测试里当场跑完时就是结果）。"""
+        from bll.auth import access_admin, outsource_admin
+
+        if not is_admin():
+            dlg.set_busy(False, NOT_ADMIN)
+            return NOT_ADMIN
+        values = dlg.values()
+        out = [outsource_admin.REGISTERING]
+
+        def job():
+            ok, said, _password = outsource_admin.register_account(
+                values["username"], values["name"], values["membership"], values["role_id"], values["password"])
+            listed = None
+            if ok:
+                try:                     # 初始密码只回这一次：重读名单出了什么事也不许把建成的那一句弄丢
+                    listed = access_admin.list_members()
+                except Exception as exc:  # noqa: BLE001 - 堆栈只进日志
+                    _log.warning("新建账号之后重读名单出错：%r", exc)
+            return ok, said, listed
+
+        def done(result, failed: bool) -> None:
+            ok, said, listed = result if (not failed and isinstance(result, tuple)) else (False, "", None)
+            said = said or "新建账号时出了内部错误。"
+            out[0] = said
+            if not ok:
+                if dlg.is_closed():
+                    self._people_hint.setText(said)      # 窗已经关了：原因落到页上，不丢
+                else:
+                    dlg.set_busy(False, said)
+                return
+            if not dlg.is_closed():
+                dlg.accept()
+            self._count_new_member(values["role_id"], values["username"])
+            self._on_members(listed, False, said=said, keep_pending=True)
+
+        dlg.set_busy(True, outsource_admin.REGISTERING)
+        if not self._run_net("register", job, label="正在新建账号", writes=True, on_done=done):
+            out[0] = "上一次还没做完。"
+            dlg.set_busy(False, out[0])
+        return out[0]
+
+    def _count_new_member(self, role_id, username: str) -> None:
+        """新建的那个人分了岗位：岗位表那一行的人数跟着加一（不重读岗位——重读会把编辑区里没存的改动冲掉）。"""
+        if role_id is None or not self._roles_ok:
+            return
+        from dataclasses import replace
+
+        bumped = {}
+        for i, r in enumerate(self._roles):
+            if r.id == role_id and username not in r.members:
+                bumped[i] = replace(r, members=tuple(r.members) + (username,))
+        if not bumped:
+            return
+        for i, r in bumped.items():
+            self._roles[i] = r
+            if self._role_editing is not None and self._role_editing.id == r.id:
+                self._role_editing = r
+        self._fill_roles()
 
     def unsaved_reason(self) -> str:
         """退出时问一句用（同客户页）：手上有改过还没存的权限 / 岗位。"""
@@ -1072,6 +1175,8 @@ class AccessActivity(PageActivity):
         role_picked = 0 <= ri < len(self._roles) and not self._role_new
         editing = self._role_new or self._role_editing is not None
         for btn, on in ((getattr(self, "_scope_btn", None), admin and selected),
+                        (getattr(self, "_register_btn", None),
+                         admin and getattr(self, "_members_ok", False) and "register" not in self._jobs),
                         (getattr(self, "_save_btn", None), admin and not busy and bool(self._members)),
                         (getattr(self, "_assign_btn", None),
                          admin and "assign" not in self._jobs and bool(self._folders)

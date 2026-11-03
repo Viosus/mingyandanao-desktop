@@ -230,6 +230,9 @@ DATA_LABELS.update(_names(
     "侧栏「权限管理」页（2026-11-01）：accessState 是「这个账号不是本厂管理员。」这句事实或岗位名单读不出来的原因（数据）、"
     "三个 *Hint 是读回来几个人 / 几个岗位 / 几个文件夹、存了几个、没存成的原因（结果）；"
     "accessRoleFeaturesTitle 是「岗位」那一段编辑区上面「「X」能用的功能」——带着正在改的那个岗位的名字（数据，2026-11-02）"))
+DATA_LABELS["registerAccountSaid"] = (
+    "侧栏「权限管理」「新建账号」小窗窗底那一行（2026-11-02，ui/widgets/register_account_dialog.py）：正在新建账号（进度）"
+    "或没建成的原因（账号服务那一句，结果）；建成了窗就关，那一句写在人员那一段的 accessPeopleHint 上")
 DATA_LABELS.update(_names(
     "outsourceState outsourceFoldersNote outsourceFilesNote",
     "侧栏「外协管理」页（2026-11-02）：outsourceState 是没有「外发给外协」权限那一句、外协名单读不出来的原因或这一次的结果"

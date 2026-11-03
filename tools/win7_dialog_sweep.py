@@ -1019,6 +1019,10 @@ def main() -> int:
         # 不走 `delete_role`——那一条先要表里有一个没人用的岗位，没有就早退空跑。关掉 = 什么都不删
         cases.append(("权限管理 删除岗位（确认框）",
                       lambda: access._delete_confirm("营运").exec()))                     # noqa: SLF001
+    if access is not None and hasattr(access, "_register_dialog"):
+        # 「人员」那一段「新建账号…」那一扇（2026-11-02，QDialog：账号 / 姓名 / 等级 / 岗位 / 密码）：页面上真弹的就是它建的
+        # 那一扇。只 exec 不点「建账号」——关掉 = 一次请求都不发
+        cases.append(("权限管理 新建账号", lambda: access._register_dialog().exec()))      # noqa: SLF001
     cases.append(("壳层 退出确认", lambda: window._confirm_exit()))      # noqa: SLF001
 
     # Excel 页 有未保存改动时换表 / 换文件（2026-09-28 从 QMessageBox 换成 ConfirmDialog）：

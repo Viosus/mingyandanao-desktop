@@ -33,6 +33,10 @@ REGISTER_MEMBERSHIPS = (("basic", "普通"), ("pro", "高级"))
 REGISTERED_SAID = "已建账号 {username}，初始密码 {password}。"
 NOT_SUPPORTED = "账号服务还没有新建账号这一项。"
 NO_OUTSOURCERS = "这家公司还没有外协人员。"
+#: 新建账号那扇小窗（续，2026-11-02 权限管理页人员那一段）：窗上那颗键的名字、正在建时那一句（中性进度）。
+#: 页上那颗键的名字就是 `REGISTER_TITLE`（电脑版后面接「…」，网页版不接）
+REGISTER_OK = "建账号"
+REGISTERING = "正在新建账号…"
 #: 「外协管理」页上的字
 PAGE_TITLE = "外协管理"
 SHARE_BTN = "外协可见…"
