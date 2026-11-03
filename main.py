@@ -418,6 +418,10 @@ def _isolate_db_for_selftest() -> str:
     from bll.formats import contract_draft as _contract_draft
 
     _contract_draft.AUTO = False
+    # 小眼睛不自己眨（2026-11-02）：截图要可比，自检收尾时晚到的眨眼计时器不许再画
+    from ui.widgets import eye_assistant as _eye_assistant
+
+    _eye_assistant.EyeAssistant.BLINK_AUTO = False
 
     # **用户的界面配置也隔离**（2026-09-25 事故：只隔离了库，自检 / --shots / 探针脚本里切视图、存眼睛位置
     # 都直接写进了数据盘上真的 ui.yaml——P6 时真配置里凭空多了 `cards.view: rows`，P7 复核时一个探针把它

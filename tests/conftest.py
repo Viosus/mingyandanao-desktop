@@ -180,6 +180,11 @@ def pytest_configure(config):
     from bll import erp_web as _erp_web
 
     _erp_web.LAUNCH_ENABLED = False
+    # 小眼睛的眨眼循环（2026-11-02）：测试全程不自己排下一次眨眼——用例收尾时晚到的计时器不许再画一只
+    # 已经在拆的眼睛；要看眨眼的用例直接调 `eye._blink_now()` 或自己把 `BLINK_AUTO` 打开
+    from ui.widgets import eye_assistant as _eye_assistant
+
+    _eye_assistant.EyeAssistant.BLINK_AUTO = False
 
     # 导出目录与用户模板目录（2026-09-28 那一回）不用再单独换：`export_root` / `templates_dir` 从
     # 2026-10-04 起都经上面换掉的 `_data_root` 出，晚到的计时器让交付页 / 整理页 refresh 一次也只会在

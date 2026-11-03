@@ -102,6 +102,33 @@ def screen_name(eye) -> str:
     return eye._screen_name
 
 
+def expression(eye) -> str:
+    """眼睛此刻的表情（`eye_paint.EXPRESSIONS` 里的一种，空串 = 平常）。"""
+    return eye._expression
+
+
+def expression_source(eye) -> str:
+    """这个表情是谁定的：state / mood / api / hover / sleep，空串 = 没有表情。"""
+    return eye._expr_source
+
+
+def blink_level(eye) -> float:
+    """眨到哪儿了：0 = 睁着，1 = 闭上。"""
+    return eye._blink
+
+
+def blink_pending(eye) -> bool:
+    """下一次眨眼排没排上（循环播放那一环）。"""
+    return eye._blink_timer.isActive()
+
+
+def blinking(eye) -> bool:
+    """眨那一下的动画在不在跑。"""
+    from PySide6.QtCore import QVariantAnimation
+
+    return eye._blink_anim.state() == QVariantAnimation.State.Running
+
+
 def animating(menu) -> bool:
     """眼睛那圈泡（`EyeBubbleMenu`）的展开 / 收起动画在不在跑。"""
     from PySide6.QtCore import QVariantAnimation

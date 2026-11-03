@@ -1500,6 +1500,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
                     item.setText(_session_label(text[:20], mode, self._mode_names()))
                     item.setData(Qt.ItemDataRole.UserRole + 2, text[:20])
         self._set_busy(True)
+        self._stop_asked = False        # 新的一轮：上一轮按没按过停止不算数
         self._turn_tools = []
         #: 这一轮调过的工具（不管功能栏开没开），一轮答完记进本机使用记录（2026-10-08，`bll/use_log.py`）
         self._turn_used = []
@@ -1528,6 +1529,9 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
                 self._busy_hint.setText("这一句没发出去。")
             return
         self._busy_hint.setText("正在停止…")
+        # 这一轮是人按停的：答完那一下眼睛难过一下、不笑（2026-11-02；done 来的时候线程可能已经结束，
+        # `isInterruptionRequested` 那时恒为 False，所以自己记一笔）
+        self._stop_asked = True
         worker.requestInterruption()
         if self._current_block is not None:
             self._current_block.set_streaming(False)
@@ -1699,6 +1703,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._last_confirm_card = card
         self._add(card)
         self._busy_hint.setText("有一项写操作等待你确认")
+        self._sync_eye("asking")        # 眼睛疑惑着等人定（配问号），下一轮活开始就收（2026-11-02）
 
     def _on_confirm_decided(self, approved: bool) -> None:
         state = self._suspended
@@ -2398,6 +2403,10 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         block.set_text(final)
         block.set_streaming(False)
         self._scroll_to_bottom()
+        # 眼睛的心情（2026-11-02）：答完了笑一下，人按停的难过一下；出错那条路不走这儿（`_on_error` 报 alert）
+        stopped = bool(getattr(self, "_stop_asked", False))
+        self._stop_asked = False
+        self._sync_eye("stopped" if stopped else "answered")
 
     def _log_turn(self) -> None:
         """一轮答完：记一笔「让 AI 做了哪几类事」进本机使用记录（只记工具的中文名，不记原话与回答）。"""

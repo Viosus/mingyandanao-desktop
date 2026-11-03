@@ -42,15 +42,38 @@
 小窗一律走 `show_quietly`：显示之前谁是活动窗口，显示之后把它交还。真 Windows 上这一下是对已经在
 前台的窗口再激活一次，什么都不变。
 
+**表情与眨眼**（2026-11-02 用户：「给小眼睛加几个表情，比如眨眼、笑、惊讶（眼睛旁边出现红色感叹号）
+等等，想办法多加几个，然后把眨眼做成循环播放」）。画法在 `eye_paint`（`EXPRESSIONS`），这里管什么时候换：
+- **眨眼循环播放**：露着的时候每隔 `eye.blink_every_ms` 里随机的一段就眨一下（`_blink_now`，240ms 的
+  闭上再睁开，五次里约一次连眨两下），藏起来就停；笑与困本来就闭着，这两种上不眨。
+- **表情谁来定**，按来源分四档、高的压低的（`_EXPR_RANK`）：状态（出错亮红圈时惊讶、配红色感叹号）
+  > 心情（对话页报的：答完了笑一下、按了停止难过一下、等人确认时疑惑、配问号）= 壳层点名（`set_expression`）
+  > 悬停（鼠标停在眼睛上就笑）> 困（闲着又很久没人动鼠标，`eye.sleep_after_s`，鼠标一动就醒、醒来眨一下）。
+  新的一轮活（在想 / 在忙 / 在说）把心情与困收掉；回到闲着不收心情（它有自己的计时器）。
+- 心情经 `set_state` 进来（`_MOODS`：answered / stopped / asking），**它们不是状态**——外圈照旧按闲着画，
+  只换表情；对话页那条 `eye_state_handler` 就这么一条线，不另开一条。
+- 仍然一个字不说：表情是画出来的，悬停照旧只有名字。
+
 纯界面：它只发信号、只存自己的位置；要干什么由壳层（`activity/eye_controller.py`）决定。
 """
 
 from __future__ import annotations
 
 import math
+import random
 import time
 
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QTimer, Qt, Signal
+from PySide6.QtCore import (
+    QEasingCurve,
+    QPoint,
+    QPointF,
+    QRect,
+    QRectF,
+    QTimer,
+    QVariantAnimation,
+    Qt,
+    Signal,
+)
 from PySide6.QtGui import QColor, QCursor, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -71,6 +94,8 @@ EYE_DEFAULTS = {
     "edge_snap": 12,
     "bubble_leave_ms": 2500,
     "alert_hold_ms": 8000,
+    "blink_every_ms": [2500, 6000],
+    "sleep_after_s": 180,
 }
 
 #: 数字那几格的上下限（写歪了夹进来，不让一个 0 或负数把泡变成一闪就没）
@@ -78,7 +103,10 @@ _LIMITS = {
     "edge_snap": (0, 64),
     "bubble_leave_ms": (500, 60000),
     "alert_hold_ms": (0, 60000),        # 0 = 出错的红圈不留，紧跟着的「闲着」立刻冲掉它
+    "sleep_after_s": (0, 86400),        # 0 = 从不犯困
 }
+#: 两次眨眼之间至少隔这么久（毫秒）：配置写得再小也不许眨成抽搐
+_BLINK_FLOOR_MS = 300
 
 #: 吸附角
 CORNERS = ("bl", "br", "tl", "tr")
@@ -91,6 +119,15 @@ _STATES = {
     "alert": "有问题要看",
     "busy": "正在忙",
 }
+
+#: 心情（2026-11-02）：对话页经 `set_state` 报的三样，**不是状态**——外圈照闲着画，只换表情。
+#: answered 答完了笑一下、stopped 按了停止难过一下（都只留 `MOOD_HOLD_MS`）、asking 等人确认时疑惑（配问号，
+#: 留到下一轮活开始）
+_MOODS = {"answered": "smile", "stopped": "sad", "asking": "puzzled"}
+#: 这两种表情本来就闭着眼，不在上面眨
+_NO_BLINK = ("smile", "sleepy")
+#: 表情的来源与它的分量：高的压低的、同档可以换（见文件头「表情谁来定」）
+_EXPR_RANK = {"state": 3, "mood": 2, "api": 2, "hover": 1, "sleep": 0}
 
 #: 眼睛与四个泡共用的窗口标志（D1）：工具窗（不进任务栏与 Alt-Tab）、无边框、置顶、
 #: **不抢焦点**——点眼睛不该把人正在打字的那个程序的焦点抢走（豆包那颗球就是这样）。
@@ -190,6 +227,14 @@ class EyeAssistant(QWidget):
     _ACTIVE_S = 2.0
     #: 在想 / 在忙时外圈每一拍转多少度
     _SPIN_STEP = 12
+    #: 眨眼循环开不开（类属性：测试与自检、截图置 False，一只眼睛都不许凭空眨——截图要可比、用例收尾时
+    #: 晚到的计时器不许再画）。关着时 `_blink_now` 照样能眨（用例点名眨那一下），只是不自己排下一次
+    BLINK_AUTO = True
+    #: 眨一下多久（闭上再睁开，毫秒）；五次里约一次连眨两下
+    _BLINK_MS = 240
+    _DOUBLE_BLINK_ODDS = 0.2
+    #: 答完了笑一下、按了停止难过一下各留多久（毫秒）
+    MOOD_HOLD_MS = 2500
     #: 瞳孔至少挪这么多像素才重画（2026-10-04；挪不到半个像素肉眼看不出，白画一遍阴影）
     _PUPIL_STEP_PX = 0.5
     #: 多久重查一次桌面合成开没开（秒）。Win7 上换主题会把它开开关关
@@ -247,6 +292,29 @@ class EyeAssistant(QWidget):
         self._alert_timer = QTimer(self)
         self._alert_timer.setSingleShot(True)
         self._alert_timer.timeout.connect(self._on_alert_hold_over)
+
+        # 表情与眨眼（2026-11-02，见文件头）
+        self._expression = ""
+        self._expr_source = ""
+        self._blink = 0.0
+        self._blink_again = False
+        self._rng = random.Random()
+        # 留多久的表情到点自己收
+        self._expr_timer = QTimer(self)
+        self._expr_timer.setSingleShot(True)
+        self._expr_timer.timeout.connect(self._on_expression_over)
+        # 眨眼循环：这一次眨完排下一次，间隔在 `eye.blink_every_ms` 里随机
+        self._blink_timer = QTimer(self)
+        self._blink_timer.setSingleShot(True)
+        self._blink_timer.timeout.connect(self._blink_now)
+        # 眨那一下：0 到 1 走一遍，折成「闭上再睁开」
+        self._blink_anim = QVariantAnimation(self)
+        self._blink_anim.setStartValue(0.0)
+        self._blink_anim.setEndValue(1.0)
+        self._blink_anim.setDuration(self._BLINK_MS)
+        self._blink_anim.setEasingCurve(QEasingCurve(QEasingCurve.Type.InOutSine))
+        self._blink_anim.valueChanged.connect(self._on_blink_value)
+        self._blink_anim.finished.connect(self._on_blink_done)
 
     # ---------------------------------------------------------------- 屏幕与位置
 
@@ -361,6 +429,12 @@ class EyeAssistant(QWidget):
         又报 idle——原先 idle 当场把 alert 冲掉，红圈一次都没被人看见过。现在 alert 之后来的 idle
         先等一等；在想 / 在忙 / 在说这些是新的事，照常当场生效。
         """
+        mood = _MOODS.get(state)
+        if mood is not None:
+            # 心情（2026-11-02）：不是状态，外圈照闲着画，只换表情；等人确认的那一种留到下一轮活开始
+            hold = 0 if state == "asking" else self.MOOD_HOLD_MS
+            self._set_expression(mood, "mood", hold)
+            state = "idle"
         state = state if state in _STATES else "idle"
         if self._state == "alert" and state == "idle":
             hold = eye_setting("alert_hold_ms")
@@ -375,6 +449,13 @@ class EyeAssistant(QWidget):
         self._state = state
         if state == "idle":
             self.set_note("")          # 回到闲着，挂在悬停说明上的那句话就过时了
+        # 表情跟着状态走：出错惊讶（配红色感叹号）、红圈灭了就收；新的一轮活把心情与困收掉
+        if state == "alert":
+            self._set_expression("surprised", "state", 0)
+        elif self._expr_source == "state":
+            self._clear_expression()
+        if state in ("thinking", "busy", "speaking") and self._expr_source in ("mood", "sleep"):
+            self._clear_expression()
         self._retime()
         self.update()
 
@@ -403,6 +484,105 @@ class EyeAssistant(QWidget):
         if tip != self.toolTip():
             self.setToolTip(tip)
 
+    # ---------------------------------------------------------------- 表情与眨眼（2026-11-02）
+
+    def set_expression(self, name: str, hold_ms: int = 0) -> None:
+        """壳层点名一个表情（`eye_paint.EXPRESSIONS` 里的一种；空串 = 收掉）。`hold_ms` > 0 到点自己收。
+
+        分量与心情同档：压得过悬停与困，压不过出错时的惊讶（红圈亮着时眼睛就该是那副样子）。
+        """
+        if not name:
+            if self._expr_source == "api":
+                self._clear_expression()
+            return
+        self._set_expression(name, "api", hold_ms)
+
+    def _set_expression(self, name: str, source: str, hold_ms: int) -> bool:
+        """换表情。分量低于眼下这个的换不动（回 False）；换上了就重算留多久、笑与困时把眨眼停掉。"""
+        name = name if name in paint.EXPRESSIONS else ""
+        if not name:
+            self._clear_expression()
+            return True
+        if self._expression and _EXPR_RANK.get(source, 0) < _EXPR_RANK.get(self._expr_source, 0):
+            return False
+        self._expression, self._expr_source = name, source
+        self._expr_timer.stop()
+        if hold_ms and int(hold_ms) > 0:
+            self._expr_timer.start(int(hold_ms))
+        if name in _NO_BLINK and self._blink_anim.state() == QVariantAnimation.State.Running:
+            self._blink_anim.stop()
+            self._blink, self._blink_again = 0.0, False
+        self.update()
+        return True
+
+    def _clear_expression(self) -> None:
+        self._expr_timer.stop()
+        if not self._expression:
+            return
+        self._expression, self._expr_source = "", ""
+        self.update()
+        # 笑 / 困那阵子没眨，收掉之后接着循环
+        if not self._blink_timer.isActive():
+            self._schedule_blink()
+
+    def _on_expression_over(self) -> None:
+        self._clear_expression()
+
+    def _blink_span(self) -> tuple:
+        """两次眨眼之间隔多久（毫秒，[低, 高]）：读 `eye.blink_every_ms`，低的不许低于 `_BLINK_FLOOR_MS`。"""
+        raw = eye_setting("blink_every_ms")
+        try:
+            lo = max(_BLINK_FLOOR_MS, int(raw[0]))
+            hi = max(lo, int(raw[1]))
+        except (TypeError, ValueError, IndexError):
+            lo, hi = EYE_DEFAULTS["blink_every_ms"]
+        return lo, hi
+
+    def _schedule_blink(self) -> None:
+        """排下一次眨眼（循环播放的那一环）。藏着、或者 `BLINK_AUTO` 关着就不排。"""
+        if not self.BLINK_AUTO or self.isHidden():
+            return
+        lo, hi = self._blink_span()
+        self._blink_timer.start(self._rng.randint(lo, hi))
+
+    def _blink_now(self) -> None:
+        """眨一下（循环里的那一下，也给醒来时用）。笑与困本来就闭着，不眨、直接等下一次。"""
+        self._blink_timer.stop()
+        if self.isHidden():
+            return
+        if self._expression in _NO_BLINK:
+            self._schedule_blink()
+            return
+        if self._blink_anim.state() == QVariantAnimation.State.Running:
+            return
+        self._blink_again = self._rng.random() < self._DOUBLE_BLINK_ODDS
+        self._blink_anim.start()
+
+    def _on_blink_value(self, value) -> None:
+        try:
+            level = 1.0 - abs(2.0 * float(value) - 1.0)
+        except (TypeError, ValueError):
+            return
+        if abs(level - self._blink) >= 0.04:
+            self._blink = level
+            self.update()
+
+    def _on_blink_done(self) -> None:
+        self._blink = 0.0
+        self.update()
+        if self._blink_again and not self.isHidden() and self._expression not in _NO_BLINK:
+            self._blink_again = False
+            self._blink_anim.start()
+            return
+        self._blink_again = False
+        self._schedule_blink()
+
+    def _stop_blinking(self) -> None:
+        self._blink_timer.stop()
+        if self._blink_anim.state() == QVariantAnimation.State.Running:
+            self._blink_anim.stop()
+        self._blink, self._blink_again = 0.0, False
+
     # ---------------------------------------------------------------- 追鼠标
 
     def _wants_fast(self, now: float) -> bool:
@@ -427,6 +607,15 @@ class EyeAssistant(QWidget):
         if pos != self._last_cursor:
             self._last_cursor = QPoint(pos)
             self._cursor_at = now
+            if self._expr_source == "sleep":
+                # 有人动鼠标了：醒来，眨一下
+                self._clear_expression()
+                self._blink_now()
+        elif (self._state == "idle" and not self._expression and not self._wants_fast(now)):
+            # 闲着又很久没人动鼠标：犯困（只在慢档上查，每拍读一次配置也就 0.4 秒一次）
+            after = eye_setting("sleep_after_s")
+            if after > 0 and now - self._cursor_at >= after:
+                self._set_expression("sleepy", "sleep", 0)
         dirty = False
         if self._state in ("thinking", "busy"):
             self._spin = (self._spin + self._SPIN_STEP) % 360.0
@@ -532,10 +721,14 @@ class EyeAssistant(QWidget):
         self.double_clicked.emit()
 
     def enterEvent(self, event) -> None:  # noqa: N802
+        # 鼠标停上来就笑一下（分量最低的那几档之一：出错、心情、壳层点名的表情都压得过它）
+        self._set_expression("smile", "hover", 0)
         self.hovered.emit(True)
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:  # noqa: N802
+        if self._expr_source == "hover":
+            self._clear_expression()
         self.hovered.emit(False)
         super().leaveEvent(event)
 
@@ -601,9 +794,11 @@ class EyeAssistant(QWidget):
         self._sync_composition()
         self.reposition()
         self._retime()
+        self._schedule_blink()
 
     def hideEvent(self, event) -> None:  # noqa: N802
         self._timer.stop()
+        self._stop_blinking()
         # 眼睛让开了（半屏对话开着、或者被关掉）：从它身上长出来的小窗一起收，别悬在半空
         for widget in self._popups:
             try:
@@ -622,13 +817,15 @@ class EyeAssistant(QWidget):
         设置里再打开）照常把它摆出来。
         """
         self._timer.stop()
+        self._stop_blinking()
         super().closeEvent(event)
         event.accept()
 
     def dispose(self) -> None:
-        """壳层关窗前调：停计时器、断屏幕信号。"""
-        for timer in (self._timer, self._alert_timer):
+        """壳层关窗前调：停计时器（追鼠标、红圈、表情、眨眼）、断屏幕信号。"""
+        for timer in (self._timer, self._alert_timer, self._expr_timer):
             timer.stop()
+        self._stop_blinking()
         self._unhook_screens()
 
     # ---------------------------------------------------------------- 屏幕信号
@@ -748,8 +945,11 @@ class EyeAssistant(QWidget):
             else:
                 self._paint_static(p, tk, body)
             paint.paint_state_ring(p, body, self._edge, self._state, self._spin, tk)
-            paint.paint_eye(p, self._eye_center(), body.height() / 2.0, self._angle,
-                            self._offset, tk, body=False)
+            centre, radius = self._eye_center(), body.height() / 2.0
+            paint.paint_eye(p, centre, radius, self._angle, self._offset, tk, body=False,
+                            expression=self._expression, blink=self._blink)
+            # 徽记（惊讶的感叹号、疑惑的问号）在底盘外面、压在外圈上：窗口四周留的 `_PAD` 装得下它
+            paint.paint_eye_badge(p, centre, radius, self._expression, self._edge, tk)
         finally:
             p.end()
 

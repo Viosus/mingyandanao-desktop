@@ -2964,6 +2964,19 @@
   库查过没被写。由此 `main._isolate_db_for_selftest()` **连界面配置一起隔离**（读用户那份的副本、写只写沙箱），
   `tests/test_smoke.py` 锁着；子代理要按名字导入每一个 autouse fixture。
 
+- **小眼睛会眨眼、有表情（2026-11-02 用户：「给明言大脑的小眼睛加几个表情，比如眨眼、笑、惊讶（眼睛旁边出现红色感叹号）等等，
+  想办法多加几个，然后把眨眼做成循环播放」）**。六样：眨眼（循环播放：露着的时候每隔 `eye.blink_every_ms` 里随机的一段眨一下、
+  藏起来就停、笑与困上不眨）、笑（鼠标停上来、点了圆钮、明言AI 答完）、惊讶（出错亮红圈时眼白放大、底盘右上一枚红色感叹号徽记，
+  贴着右边屏幕边时放左上）、疑惑（弹了确认卡片等人定，配问号）、难过（人按了停止，眼角一滴泪）、困（闲着又 `eye.sleep_after_s`
+  没人动鼠标，鼠标一动就醒）。画法在 `ui/widgets/eye_paint.py`（`EXPRESSIONS`、`paint_eye(expression=, blink=)`、徽记 `paint_eye_badge`），
+  什么时候换在 `ui/widgets/eye_assistant.py`（文件头「表情与眨眼」），明细表在代码地图 `docs/claude/平台/17` 第八节。**别退回去的**：
+  ① 表情谁来定按分量（state > mood / api > hover > sleep），出错的惊讶压过一切、回到闲着不收心情、新的一轮活收心情与困；
+  ② 心情经 `set_state` 进来（answered / stopped / asking）但**不是状态**——外圈照闲着画、`state()` 是 idle，对话页仍只有 `eye_state_handler` 一条线
+  （按过「停止」的那一轮靠 `_stop_asked` 记着，done 到的时候线程可能已结束、`isInterruptionRequested` 恒 False）；
+  ③ 徽记、泪滴、问号都是画的，眼睛照旧一个字不说、悬停只有名字（2026-09-25 口径不动）；
+  ④ `EyeAssistant.BLINK_AUTO` 测试与自检、截图置 False（截图要可比、收尾时晚到的计时器不许再画），要眨的用例自己 `_blink_now()`；
+  ⑤ 老调用 `paint_eye` 不传新参数一个像素不变；新配置两格在 `EYE_DEFAULTS` 与 `ui.example.yaml` 逐格相等。
+  测试 `tests/test_eye_expressions.py`。**没在真显示器上看过**（离屏渲成图看过深浅两套、圆盘与贴边两种）。
 - **客户与会话记录走明言大脑服务器，桌面端不存一份（2026-09-24 用户拍板「都走手机版服务器」、
   2026-09-25「同意，做吧」，计划 P8a）**。侧栏「客户与拜访」两页：**客户**（key `customers`）、**会话记录**
   （key `meetings`，类名 / 控件可以叫 `Visit*`，代码里说到拜访**不用 `session` 这个词**）。数据在

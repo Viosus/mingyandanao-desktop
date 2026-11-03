@@ -33,6 +33,21 @@ Win7（改版计划 P7「Win7 兜底」）
 - 只用 Qt5.15 与 Qt6 都有的 API；运行时不用 3.9+ 的语法（Python 3.8 + PySide2 走
   ``packaging/win7`` 垫片）。
 
+表情（2026-11-02 用户：「给小眼睛加几个表情，比如眨眼、笑、惊讶（眼睛旁边出现红色感叹号）等等，
+想办法多加几个，然后把眨眼做成循环播放」）
+- 表情只有 ``EXPRESSIONS`` 里登记的几种，画法按名字分支，全在 ``paint_eye`` 里：
+  眼皮（``blink`` 0..1 从上往下盖住眼白，盖满画一道闭着的线）、笑（眼白收成一弯朝上的月牙、不画瞳孔）、
+  惊讶（眼白放大、瞳孔缩小）、疑惑（往上斜看、一侧眼皮压低）、困（眼皮耷下一半、往下看）、
+  难过（眼皮斜着耷下、往下看、眼角挂一滴泪）。眨眼与表情是两样：``blink`` 是眨到哪儿了，
+  叠在任何表情上（笑与困本来就闭着，眼睛那边不在这两种上眨）。
+- **徽记画在底盘外面**：惊讶配红色感叹号、疑惑配问号（``BADGE_OF``），``paint_badge`` 画一枚
+  ``brand.alarmRed`` 的圆片、上面 ``text.onDanger`` 的记号，圆片外面垫一道 ``bg.app`` 与底盘分开；
+  落点 ``badge_geometry``：底盘右上角、一半在盘外（贴着右边屏幕边的半胶囊放左上，那一侧才是屏幕里面）。
+  记号是画出来的（一根圆头的竖条 + 一个点；一段弧 + 一截短竖 + 一个点），不是字——铁律 5 的边界同箭头
+  那条（``arrow_marks``）。
+- 眼皮与月牙都用 ``eye.body`` 盖在眼白上：``body=False`` 的调用方（桌面上那只眼睛的底盘记在一张图里）
+  底下也是底盘色，盖出来一样。
+
 铁律 5：这里画的是界面元素不是文字，一个图形字符都不许出现。
 """
 
@@ -76,6 +91,23 @@ _ARC_DEGREES = 270
 
 #: 贴边的两种写法；空串 = 圆盘
 EDGES = ("", "left", "right")
+
+#: 表情（2026-11-02）。空串 = 平常。只认这几个名字，认不得的按平常画
+EXPRESSIONS = ("", "smile", "surprised", "puzzled", "sleepy", "sad")
+#: 带徽记的表情 -> 徽记样式：bang = 感叹号，question = 问号
+BADGE_OF = {"surprised": "bang", "puzzled": "question"}
+#: 眼白与瞳孔的半径（按底盘半径算）：平常 / 惊讶（眼白放大、瞳孔缩小）
+_SCLERA_K, _PUPIL_K = 0.54, 0.24
+_WIDE_SCLERA_K, _WIDE_PUPIL_K = 0.60, 0.17
+#: 几种表情自带的眼皮（盖住眼白多少，0..1）与斜度（度，正 = 看着的那一侧低）
+_LID_OF = {"sleepy": 0.55, "sad": 0.38, "puzzled": 0.28}
+_LID_TILT = {"sad": -18.0, "puzzled": 18.0}
+#: 眼皮盖到这儿以上就当闭着，画一道闭着的线
+_CLOSED_AT = 0.97
+#: 徽记：圆片半径（按底盘半径算）、圆心离底盘圆心多远、在哪个方向（度，屏幕上顺时针为正）
+_BADGE_K = 0.30
+_BADGE_REACH = 0.98
+_BADGE_ANGLE = -50.0
 
 
 # ---------------------------------------------------------------- 取色
@@ -213,8 +245,109 @@ def paint_eye_body(p: QPainter, rect, edge: str = "", tk: dict | None = None, *,
         p.restore()
 
 
+def _look(expression: str, angle, offset) -> tuple:
+    """这种表情下眼睛朝哪儿看、看得多用力：(弧度, 0.25..1)。
+
+    平常与惊讶照调用方给的方向（惊讶瞳孔缩在中间、偏得少）；困与难过往下看；疑惑往上斜看——
+    斜向鼠标那一侧，眼睛还是「冲着人」的。认不出的数按平常（看右下、不用力）。
+    """
+    try:
+        scale = max(0.25, min(1.0, float(offset)))
+    except (TypeError, ValueError):
+        scale = 0.25
+    try:
+        a = float(angle)
+    except (TypeError, ValueError):
+        a = 0.6
+    side = 1.0 if math.cos(a) >= 0.0 else -1.0
+    if expression == "sleepy":
+        return math.pi / 2.0, 0.55
+    if expression == "sad":
+        return math.pi / 2.0 - side * 0.3, 0.7
+    if expression == "puzzled":
+        return -math.pi / 2.0 + side * 0.55, 0.9
+    if expression == "surprised":
+        return a, scale * 0.6
+    return a, scale
+
+
+def _lid(expression: str, blink, side: float) -> tuple:
+    """眼皮盖住眼白多少（0..1）与斜度（度）：表情自带的那一截，再按眨眼往下盖到底。"""
+    try:
+        b = max(0.0, min(1.0, float(blink)))
+    except (TypeError, ValueError):
+        b = 0.0
+    base = _LID_OF.get(expression, 0.0)
+    return base + (1.0 - base) * b, _LID_TILT.get(expression, 0.0) * side
+
+
+def _paint_lid(p: QPainter, sclera_c: QPointF, sclera_r: float, lid: float, tilt: float,
+               tk: dict | None) -> None:
+    """眼皮：从眼白顶上往下盖 lid 那么多（用底盘色盖住眼白与瞳孔），盖满画一道闭着的线。
+    斜度绕眼白圆心转（正 = 右侧低）。只盖眼白那个圆（裁剪略放大半个像素，盖住抗锯齿那一圈）。"""
+    if lid <= 0.01 or sclera_r <= 0.0:
+        return
+    p.save()
+    try:
+        clip = QPainterPath()
+        clip.addEllipse(sclera_c, sclera_r + 0.75, sclera_r + 0.75)
+        p.setClipPath(clip)
+        p.translate(sclera_c)
+        p.rotate(float(tilt))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(_color(tk, "eye.body"))
+        top = -sclera_r - 2.0
+        p.drawRect(QRectF(-sclera_r * 2.0, top, sclera_r * 4.0, 2.0 + sclera_r * 2.0 * lid))
+        if lid >= _CLOSED_AT:
+            pen = QPen(_color(tk, "eye.pupil"))
+            pen.setWidthF(max(1.0, sclera_r * 0.13))
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen)
+            p.drawLine(QPointF(-sclera_r * 0.78, 0.0), QPointF(sclera_r * 0.78, 0.0))
+    finally:
+        p.restore()
+
+
+def _paint_smile(p: QPainter, sclera_c: QPointF, sclera_r: float, tk: dict | None) -> None:
+    """笑：眼白收成一弯朝上的月牙（眼白那个圆减掉一个往下挪、略大的圆），不画瞳孔。"""
+    if sclera_r <= 0.0:
+        return
+    crescent = QPainterPath()
+    crescent.addEllipse(sclera_c, sclera_r, sclera_r)
+    cut = QPainterPath()
+    cut.addEllipse(QPointF(sclera_c.x(), sclera_c.y() + sclera_r * 0.42), sclera_r * 1.1, sclera_r * 1.1)
+    p.save()
+    try:
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(_color(tk, "eye.sclera"))
+        p.drawPath(crescent.subtracted(cut))
+    finally:
+        p.restore()
+
+
+def _paint_tear(p: QPainter, sclera_c: QPointF, sclera_r: float, side: float, tk: dict | None) -> None:
+    """难过：眼角（看着的那一侧的对面，眼皮低的那一角）底下挂一滴泪，眼白色。"""
+    if sclera_r <= 0.0:
+        return
+    x = sclera_c.x() - side * sclera_r * 0.62
+    y = sclera_c.y() + sclera_r * 0.98
+    w, h = sclera_r * 0.30, sclera_r * 0.46
+    drop = QPainterPath()
+    drop.moveTo(x, y - h / 2.0)
+    drop.cubicTo(x + w * 0.55, y, x + w * 0.5, y + h * 0.5, x, y + h * 0.5)
+    drop.cubicTo(x - w * 0.5, y + h * 0.5, x - w * 0.55, y, x, y - h / 2.0)
+    p.save()
+    try:
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(_color(tk, "eye.sclera"))
+        p.drawPath(drop)
+    finally:
+        p.restore()
+
+
 def paint_eye(p: QPainter, center, r: float, angle: float = 0.6, offset: float = 0.0,
-              tk: dict | None = None, *, body: bool = True) -> None:
+              tk: dict | None = None, *, body: bool = True, expression: str = "",
+              blink: float = 0.0) -> None:
     """一只眼睛：半径 r 的蓝底盘（``body=False`` 时不画，给已经画过 ``paint_eye_body`` 的调用方）、
     眼白、深瞳孔、瞳孔上一点高光。
 
@@ -222,15 +355,21 @@ def paint_eye(p: QPainter, center, r: float, angle: float = 0.6, offset: float =
     方向偏，瞳孔偏得多，形成「整只眼在看」——取自 2026-08-28 那版 paintEvent 的算法（那版的
     系数是按直径写的，这里按半径换算，眼睛大小一分不差）。offset 再小也按 0.25 算，
     闲着的时候眼睛也是朝某个方向看着的。
+
+    ``expression`` 是 ``EXPRESSIONS`` 里的一种（空串 = 平常，认不得的按平常）；``blink`` 0..1 是眨到哪儿了
+    （0 = 睁着，1 = 闭上），叠在任何表情上（笑本来就闭着，不看它）。徽记不在这里画：
+    它在底盘外面，由 ``paint_eye_badge`` 单画，调用方四周要留得下它。
     """
     c = QPointF(center)
     r = max(0.0, float(r))
-    try:
-        scale = max(0.25, min(1.0, float(offset)))
-    except (TypeError, ValueError):
-        scale = 0.25
-    cos_a, sin_a = math.cos(float(angle)), math.sin(float(angle))
-    sclera_r, pupil_r = r * 0.54, r * 0.24
+    expression = expression if expression in EXPRESSIONS else ""
+    look_a, scale = _look(expression, angle, offset)
+    side = 1.0 if math.cos(look_a) >= 0.0 else -1.0
+    cos_a, sin_a = math.cos(look_a), math.sin(look_a)
+    if expression == "surprised":
+        sclera_r, pupil_r = r * _WIDE_SCLERA_K, r * _WIDE_PUPIL_K
+    else:
+        sclera_r, pupil_r = r * _SCLERA_K, r * _PUPIL_K
     sclera_c = QPointF(c.x() + r * 0.18 * scale * cos_a, c.y() + r * 0.18 * scale * sin_a)
     pupil_c = QPointF(c.x() + r * 0.28 * scale * cos_a, c.y() + r * 0.28 * scale * sin_a)
     glint_r = r * 0.08
@@ -243,6 +382,9 @@ def paint_eye(p: QPainter, center, r: float, angle: float = 0.6, offset: float =
         if body:
             p.setBrush(_color(tk, "eye.body"))
             p.drawEllipse(c, r, r)
+        if expression == "smile":
+            _paint_smile(p, QPointF(c), r * _SCLERA_K, tk)
+            return
         sclera = _color(tk, "eye.sclera")
         p.setBrush(sclera)
         p.drawEllipse(sclera_c, sclera_r, sclera_r)
@@ -250,8 +392,80 @@ def paint_eye(p: QPainter, center, r: float, angle: float = 0.6, offset: float =
         p.drawEllipse(pupil_c, pupil_r, pupil_r)
         p.setBrush(sclera)
         p.drawEllipse(glint_c, glint_r, glint_r)
+        lid, tilt = _lid(expression, blink, side)
+        _paint_lid(p, sclera_c, sclera_r, lid, tilt, tk)
+        if expression == "sad":
+            _paint_tear(p, sclera_c, sclera_r, side, tk)
     finally:
         p.restore()
+
+
+# ---------------------------------------------------------------- 徽记（感叹号 / 问号）
+
+def badge_geometry(center, r: float, edge: str = "") -> tuple:
+    """徽记圆片在哪、多大：(圆心, 半径)。底盘右上角、一半在盘外；贴着右边屏幕边的半胶囊放左上
+    （右上那一侧是屏幕外面）。调用方的窗口四周要留得下 ``r * (_BADGE_REACH + _BADGE_K - 1)`` 再加一圈垫底。"""
+    c = QPointF(center)
+    r = max(0.0, float(r))
+    degrees = _BADGE_ANGLE if edge != "right" else -180.0 - _BADGE_ANGLE
+    rad = math.radians(degrees)
+    at = QPointF(c.x() + r * _BADGE_REACH * math.cos(rad), c.y() + r * _BADGE_REACH * math.sin(rad))
+    return at, r * _BADGE_K
+
+
+def paint_badge(p: QPainter, center, radius: float, kind: str, tk: dict | None = None) -> None:
+    """一枚徽记：``brand.alarmRed`` 的圆片，上面 ``text.onDanger`` 的记号——``bang`` 是感叹号
+    （圆头竖条 + 一个点）、``question`` 是问号（一段弧 + 一截短竖 + 一个点）；圆片外面垫一道
+    ``bg.app``（与蓝底盘分开）。记号是画的，不是字。认不得的 kind 什么都不画。"""
+    if kind not in ("bang", "question"):
+        return
+    c = QPointF(center)
+    big = max(0.0, float(radius))
+    if big <= 0.0:
+        return
+    p.save()
+    try:
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(_color(tk, "bg.app"))
+        halo = max(1.0, big * 0.12)
+        p.drawEllipse(c, big + halo, big + halo)
+        p.setBrush(_color(tk, "brand.alarmRed"))
+        p.drawEllipse(c, big, big)
+        ink = _color(tk, "text.onDanger")
+        pen = QPen(ink)
+        pen.setWidthF(max(1.0, big * 0.24))
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        if kind == "bang":
+            p.drawLine(QPointF(c.x(), c.y() - big * 0.50), QPointF(c.x(), c.y() + big * 0.10))
+            dot_y, dot_r = c.y() + big * 0.48, big * 0.15
+        else:
+            box = QRectF(c.x() - big * 0.30, c.y() - big * 0.52, big * 0.60, big * 0.60)
+            hook = QPainterPath()
+            hook.arcMoveTo(box, 190.0)
+            hook.arcTo(box, 190.0, -260.0)
+            hook.lineTo(QPointF(c.x(), c.y() + big * 0.26))
+            p.drawPath(hook)
+            dot_y, dot_r = c.y() + big * 0.56, big * 0.14
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(ink)
+        p.drawEllipse(QPointF(c.x(), dot_y), dot_r, dot_r)
+    finally:
+        p.restore()
+
+
+def paint_eye_badge(p: QPainter, center, r: float, expression: str, edge: str = "",
+                    tk: dict | None = None) -> None:
+    """这种表情带徽记就画在底盘外面（``badge_geometry`` 那个位置），不带就什么都不画。
+    画在状态外圈之后（压在外圈上面）。"""
+    kind = BADGE_OF.get(expression)
+    if kind is None:
+        return
+    at, big = badge_geometry(center, r, edge)
+    paint_badge(p, at, big, kind, tk)
 
 
 # ---------------------------------------------------------------- 状态外圈
