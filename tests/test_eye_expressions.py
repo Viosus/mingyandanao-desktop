@@ -92,7 +92,7 @@ def light():
 
 
 def test_the_expression_roster_is_fixed() -> None:
-    assert eye_paint.EXPRESSIONS == ("", "smile", "surprised", "puzzled", "sleepy", "sad")
+    assert eye_paint.EXPRESSIONS == ("", "smile", "surprised", "puzzled", "sleepy", "asleep", "sad")
     assert eye_paint.BADGE_OF == {"surprised": "bang", "puzzled": "question"}
     assert set(eye_paint.BADGE_OF) <= set(eye_paint.EXPRESSIONS)
 
@@ -465,12 +465,12 @@ def test_sleep_can_be_switched_off(monkeypatch, make_eye) -> None:
     monkeypatch.setattr(eye_mod, "_cursor_pos", lambda: QPoint(5, 5))
     real = eye_mod.eye_setting
     monkeypatch.setattr(eye_mod, "eye_setting",
-                        lambda key: 0 if key == "sleep_after_s" else real(key))
+                        lambda key: 0 if key in ("sleep_after_s", "asleep_after_s") else real(key))
     eye.show()
     eye._tick()                                                      # noqa: SLF001
     clock[0] += 100000.0
     eye._tick()                                                      # noqa: SLF001
-    assert ps.expression(eye) == ""
+    assert ps.expression(eye) == "", "两格都写 0：既不犯困也不睡着"
 
 
 def test_the_badge_is_painted_inside_the_window_when_alerted(make_eye) -> None:
@@ -609,3 +609,106 @@ def test_picking_a_bubble_makes_the_eye_smile(windows) -> None:
     assert ps.expression(ctl.eye) == "smile"
     assert ps.expression_source(ctl.eye) == "api"
     assert ctl.eye.toolTip() == "明言AI", "笑归笑，悬停仍只有名字"
+
+
+# ---------------------------------------------------------------- 睡着（2026-11-02 用户「做一个睡着的动画，如果10分钟没动鼠标，就睡着」）
+
+def test_asleep_is_a_closed_eye_that_breathes_with_z_marks_floating_up(light) -> None:
+    shut = _eye("asleep", angle=0.0, offset=1.0, tk=light)
+    # 闭着：眼白整个被盖住、正中一道闭着的线；眼球往下看（线在中心偏下）
+    assert _close(shut, 50 - 14, 50 + 6, light["eye.body"])
+    line_rows = [y for y in range(40, 64) if _close(shut, 50, y, light["eye.pupil"], tol=40)]
+    assert line_rows and min(line_rows) >= 50, f"闭着的线该在中心偏下：{line_rows}"
+    # 呼吸：相位走到四分之一（眼球挪到最低）与四分之三（最高）那道线不在同一行
+    low = _eye("asleep", angle=0.0, offset=1.0, tk=light)
+    img_q = _paint(lambda p: eye_paint.paint_eye(p, C, R, 0.0, 1.0, light, expression="asleep", phase=0.25))
+    img_3q = _paint(lambda p: eye_paint.paint_eye(p, C, R, 0.0, 1.0, light, expression="asleep", phase=0.75))
+    rows_q = [y for y in range(40, 64) if _close(img_q, 50, y, light["eye.pupil"], tol=40)]
+    rows_3q = [y for y in range(40, 64) if _close(img_3q, 50, y, light["eye.pupil"], tol=40)]
+    assert rows_q and rows_3q and min(rows_q) > min(rows_3q), (rows_q, rows_3q)
+    assert not _same(low, img_q)
+    # 别的表情不看 phase
+    assert _same(_eye("", tk=light), _paint(lambda p: eye_paint.paint_eye(p, C, R, 0.0, 0.0, light, phase=0.5)))
+    # 小 z：底盘右上角外面有眼白色的笔画，而且随相位挪动
+    z0 = _paint(lambda p: eye_paint.paint_sleep_marks(p, C, R, 0.0, "", light))
+    z1 = _paint(lambda p: eye_paint.paint_sleep_marks(p, C, R, 0.4, "", light))
+    marks0 = [(x, y) for x in range(55, 100) for y in range(0, 45) if z0.pixelColor(x, y).alpha() > 60]
+    assert marks0, "睡着时头上该飘着小 z"
+    assert all(math.hypot(x - 50, y - 50) > R * 0.5 for x, y in marks0), "小 z 在眼白外面"
+    assert not _same(z0, z1), "相位变了小 z 要挪"
+    assert all(z0.pixelColor(x, y).alpha() == 0 for x in range(0, 40) for y in range(0, 100)), "只在右上，左边不画"
+    left = _paint(lambda p: eye_paint.paint_sleep_marks(p, C, R, 0.0, "right", light))
+    assert [(x, y) for x in range(0, 45) for y in range(0, 45) if left.pixelColor(x, y).alpha() > 60], \
+        "贴着右边屏幕边时小 z 飘在左上"
+    assert eye_paint.BADGE_OF.get("asleep") is None, "睡着不配徽记"
+
+
+def test_it_falls_asleep_after_ten_minutes_and_wakes_with_a_double_blink(monkeypatch, make_eye) -> None:
+    eye = make_eye(BLINK_AUTO=True, _DOUBLE_BLINK_ODDS=0.0)
+    clock = [1000.0]
+    cursor = [QPoint(5, 5)]
+    eye._now = lambda: clock[0]                                      # noqa: SLF001
+    monkeypatch.setattr(eye_mod, "_cursor_pos", lambda: cursor[0])
+    eye.show()
+    cursor[0] = QPoint(300, 300)
+    eye._tick()                                                      # noqa: SLF001
+    assert eye_setting("sleep_after_s") == 180 and eye_setting("asleep_after_s") == 600, "缺省：3 分钟困、10 分钟睡着"
+    clock[0] += 200.0
+    eye._tick()                                                      # noqa: SLF001
+    assert ps.expression(eye) == "sleepy"
+    assert not eye._sleep_timer.isActive(), "犯困还没睡着：呼吸动画不跑"   # noqa: SLF001
+    clock[0] += 300.0                           # 共 500 秒：还没到 10 分钟
+    eye._tick()                                                      # noqa: SLF001
+    assert ps.expression(eye) == "sleepy"
+    clock[0] += 120.0                           # 620 秒：睡着
+    eye._tick()                                                      # noqa: SLF001
+    assert ps.expression(eye) == "asleep" and ps.expression_source(eye) == "sleep"
+    assert eye._sleep_timer.isActive(), "睡着了呼吸动画才跑"            # noqa: SLF001
+    assert eye._sleep_timer.interval() == eye._SLEEP_FRAME_MS         # noqa: SLF001
+    phase = eye._sleep_phase                                         # noqa: SLF001
+    eye._on_sleep_frame()                                            # noqa: SLF001
+    assert eye._sleep_phase != phase, "一帧一帧往前走"                  # noqa: SLF001
+    eye._blink_now()                                                 # noqa: SLF001
+    assert not ps.blinking(eye), "睡着不眨眼"
+    cursor[0] = QPoint(301, 300)                # 有人动鼠标：醒
+    eye._tick()                                                      # noqa: SLF001
+    assert ps.expression(eye) == ""
+    assert not eye._sleep_timer.isActive() and eye._sleep_phase == 0.0   # noqa: SLF001
+    assert ps.blinking(eye) and eye._blink_again, "睡着被叫醒：连眨两下"   # noqa: SLF001
+
+
+def test_asleep_can_come_straight_from_awake_and_can_be_switched_off(monkeypatch, make_eye) -> None:
+    eye = make_eye()
+    clock = [1000.0]
+    eye._now = lambda: clock[0]                                      # noqa: SLF001
+    monkeypatch.setattr(eye_mod, "_cursor_pos", lambda: QPoint(5, 5))
+    real = eye_mod.eye_setting
+    settings = {"sleep_after_s": 0, "asleep_after_s": 5}
+    monkeypatch.setattr(eye_mod, "eye_setting", lambda key: settings.get(key, real(key)))
+    eye.show()
+    eye._tick()                                                      # noqa: SLF001
+    clock[0] += 6.0
+    eye._tick()                                                      # noqa: SLF001
+    assert ps.expression(eye) == "asleep", "不犯困也能直接睡着"
+    eye.set_state("thinking")
+    assert ps.expression(eye) == "" and not eye._sleep_timer.isActive(), "新的一轮活：醒"   # noqa: SLF001
+    eye.set_state("idle")
+    settings["asleep_after_s"] = 0
+    clock[0] += 100000.0
+    eye._tick()                                                      # noqa: SLF001
+    assert ps.expression(eye) == "", "写 0 就从不睡着"
+
+
+def test_hiding_or_disposing_stops_the_breathing(make_eye) -> None:
+    eye = make_eye()
+    eye.show()
+    eye._set_expression("asleep", "sleep", 0)                        # noqa: SLF001
+    assert eye._sleep_timer.isActive()                               # noqa: SLF001
+    eye.hide()
+    assert not eye._sleep_timer.isActive()                           # noqa: SLF001
+    eye.show()
+    assert eye._sleep_timer.isActive(), "再露面接着呼吸"              # noqa: SLF001
+    eye.dispose()
+    assert not eye._sleep_timer.isActive()                           # noqa: SLF001
+    assert eye_mod._coerce("asleep_after_s", -1) == 0                 # noqa: SLF001
+    assert EYE_DEFAULTS["asleep_after_s"] == 600

@@ -48,7 +48,8 @@
   闭上再睁开，五次里约一次连眨两下），藏起来就停；笑与困本来就闭着，这两种上不眨。
 - **表情谁来定**，按来源分四档、高的压低的（`_EXPR_RANK`）：状态（出错亮红圈时惊讶、配红色感叹号）
   > 心情（对话页报的：答完了笑一下、按了停止难过一下、等人确认时疑惑、配问号）= 壳层点名（`set_expression`）
-  > 悬停（鼠标停在眼睛上就笑）> 困（闲着又很久没人动鼠标，`eye.sleep_after_s`，鼠标一动就醒、醒来眨一下）。
+  > 悬停（鼠标停在眼睛上就笑）> 困 / 睡着（闲着又很久没人动鼠标：`eye.sleep_after_s` 犯困、`eye.asleep_after_s`
+  睡着——闭眼、随 `_sleep_timer` 轻轻呼吸、头上飘小 z；鼠标一动就醒、醒来眨一下，睡着被叫醒的连眨两下）。
   新的一轮活（在想 / 在忙 / 在说）把心情与困收掉；回到闲着不收心情（它有自己的计时器）。
 - 心情经 `set_state` 进来（`_MOODS`：answered / stopped / asking），**它们不是状态**——外圈照旧按闲着画，
   只换表情；对话页那条 `eye_state_handler` 就这么一条线，不另开一条。
@@ -96,6 +97,7 @@ EYE_DEFAULTS = {
     "alert_hold_ms": 8000,
     "blink_every_ms": [2500, 6000],
     "sleep_after_s": 180,
+    "asleep_after_s": 600,
 }
 
 #: 数字那几格的上下限（写歪了夹进来，不让一个 0 或负数把泡变成一闪就没）
@@ -104,6 +106,7 @@ _LIMITS = {
     "bubble_leave_ms": (500, 60000),
     "alert_hold_ms": (0, 60000),        # 0 = 出错的红圈不留，紧跟着的「闲着」立刻冲掉它
     "sleep_after_s": (0, 86400),        # 0 = 从不犯困
+    "asleep_after_s": (0, 86400),       # 0 = 从不睡着
 }
 #: 两次眨眼之间至少隔这么久（毫秒）：配置写得再小也不许眨成抽搐
 _BLINK_FLOOR_MS = 300
@@ -124,8 +127,8 @@ _STATES = {
 #: answered 答完了笑一下、stopped 按了停止难过一下（都只留 `MOOD_HOLD_MS`）、asking 等人确认时疑惑（配问号，
 #: 留到下一轮活开始）
 _MOODS = {"answered": "smile", "stopped": "sad", "asking": "puzzled"}
-#: 这两种表情本来就闭着眼，不在上面眨
-_NO_BLINK = ("smile", "sleepy")
+#: 这几种表情本来就闭着眼，不在上面眨
+_NO_BLINK = ("smile", "sleepy", "asleep")
 #: 表情的来源与它的分量：高的压低的、同档可以换（见文件头「表情谁来定」）
 _EXPR_RANK = {"state": 3, "mood": 2, "api": 2, "hover": 1, "sleep": 0}
 
@@ -235,6 +238,10 @@ class EyeAssistant(QWidget):
     _DOUBLE_BLINK_ODDS = 0.2
     #: 答完了笑一下、按了停止难过一下各留多久（毫秒）
     MOOD_HOLD_MS = 2500
+    #: 睡着那段动画：多久走一帧、一圈多久（毫秒）。10 帧每秒，小 z 慢慢飘够用了——
+    #: 睡着是整台机器都闲着的时候，不许为它把进程吵醒 60 次每秒
+    _SLEEP_FRAME_MS = 100
+    _SLEEP_CYCLE_MS = 2400
     #: 瞳孔至少挪这么多像素才重画（2026-10-04；挪不到半个像素肉眼看不出，白画一遍阴影）
     _PUPIL_STEP_PX = 0.5
     #: 多久重查一次桌面合成开没开（秒）。Win7 上换主题会把它开开关关
@@ -315,6 +322,11 @@ class EyeAssistant(QWidget):
         self._blink_anim.setEasingCurve(QEasingCurve(QEasingCurve.Type.InOutSine))
         self._blink_anim.valueChanged.connect(self._on_blink_value)
         self._blink_anim.finished.connect(self._on_blink_done)
+        # 睡着那段动画（呼吸 + 飘的小 z）：只在睡着且露着时跑
+        self._sleep_phase = 0.0
+        self._sleep_timer = QTimer(self)
+        self._sleep_timer.setInterval(self._SLEEP_FRAME_MS)
+        self._sleep_timer.timeout.connect(self._on_sleep_frame)
 
     # ---------------------------------------------------------------- 屏幕与位置
 
@@ -512,6 +524,7 @@ class EyeAssistant(QWidget):
         if name in _NO_BLINK and self._blink_anim.state() == QVariantAnimation.State.Running:
             self._blink_anim.stop()
             self._blink, self._blink_again = 0.0, False
+        self._sync_sleep_anim()
         self.update()
         return True
 
@@ -520,6 +533,7 @@ class EyeAssistant(QWidget):
         if not self._expression:
             return
         self._expression, self._expr_source = "", ""
+        self._sync_sleep_anim()
         self.update()
         # 笑 / 困那阵子没眨，收掉之后接着循环
         if not self._blink_timer.isActive():
@@ -583,6 +597,23 @@ class EyeAssistant(QWidget):
             self._blink_anim.stop()
         self._blink, self._blink_again = 0.0, False
 
+    def _sync_sleep_anim(self) -> None:
+        """睡着那段动画只在「睡着 + 露着」时跑；别的时候停、相位归零（醒来那一帧眼球在原位）。"""
+        if self._expression == "asleep" and not self.isHidden():
+            if not self._sleep_timer.isActive():
+                self._sleep_timer.start()
+            return
+        if self._sleep_timer.isActive():
+            self._sleep_timer.stop()
+        self._sleep_phase = 0.0
+
+    def _on_sleep_frame(self) -> None:
+        if self._expression != "asleep" or self.isHidden():
+            self._sync_sleep_anim()
+            return
+        self._sleep_phase = (self._sleep_phase + float(self._SLEEP_FRAME_MS) / self._SLEEP_CYCLE_MS) % 1.0
+        self.update()
+
     # ---------------------------------------------------------------- 追鼠标
 
     def _wants_fast(self, now: float) -> bool:
@@ -608,13 +639,21 @@ class EyeAssistant(QWidget):
             self._last_cursor = QPoint(pos)
             self._cursor_at = now
             if self._expr_source == "sleep":
-                # 有人动鼠标了：醒来，眨一下
+                # 有人动鼠标了：醒来，眨一下；睡着了被叫醒的连眨两下
+                was_asleep = self._expression == "asleep"
                 self._clear_expression()
                 self._blink_now()
-        elif (self._state == "idle" and not self._expression and not self._wants_fast(now)):
-            # 闲着又很久没人动鼠标：犯困（只在慢档上查，每拍读一次配置也就 0.4 秒一次）
-            after = eye_setting("sleep_after_s")
-            if after > 0 and now - self._cursor_at >= after:
+                if was_asleep:
+                    self._blink_again = True
+        elif self._state == "idle" and not self._wants_fast(now) and self._expr_source in ("", "sleep"):
+            # 闲着又很久没人动鼠标：先犯困（眼皮耷下一半），更久就睡着（闭眼、呼吸、飘小 z）。
+            # 只在慢档上查，每拍读一次配置也就 0.4 秒一次
+            idle = now - self._cursor_at
+            asleep_after = eye_setting("asleep_after_s")
+            sleep_after = eye_setting("sleep_after_s")
+            if asleep_after > 0 and idle >= asleep_after and self._expression != "asleep":
+                self._set_expression("asleep", "sleep", 0)
+            elif sleep_after > 0 and idle >= sleep_after and not self._expression:
                 self._set_expression("sleepy", "sleep", 0)
         dirty = False
         if self._state in ("thinking", "busy"):
@@ -795,10 +834,12 @@ class EyeAssistant(QWidget):
         self.reposition()
         self._retime()
         self._schedule_blink()
+        self._sync_sleep_anim()
 
     def hideEvent(self, event) -> None:  # noqa: N802
         self._timer.stop()
         self._stop_blinking()
+        self._sleep_timer.stop()
         # 眼睛让开了（半屏对话开着、或者被关掉）：从它身上长出来的小窗一起收，别悬在半空
         for widget in self._popups:
             try:
@@ -818,12 +859,13 @@ class EyeAssistant(QWidget):
         """
         self._timer.stop()
         self._stop_blinking()
+        self._sleep_timer.stop()
         super().closeEvent(event)
         event.accept()
 
     def dispose(self) -> None:
-        """壳层关窗前调：停计时器（追鼠标、红圈、表情、眨眼）、断屏幕信号。"""
-        for timer in (self._timer, self._alert_timer, self._expr_timer):
+        """壳层关窗前调：停计时器（追鼠标、红圈、表情、眨眼、睡着的呼吸）、断屏幕信号。"""
+        for timer in (self._timer, self._alert_timer, self._expr_timer, self._sleep_timer):
             timer.stop()
         self._stop_blinking()
         self._unhook_screens()
@@ -947,9 +989,11 @@ class EyeAssistant(QWidget):
             paint.paint_state_ring(p, body, self._edge, self._state, self._spin, tk)
             centre, radius = self._eye_center(), body.height() / 2.0
             paint.paint_eye(p, centre, radius, self._angle, self._offset, tk, body=False,
-                            expression=self._expression, blink=self._blink)
-            # 徽记（惊讶的感叹号、疑惑的问号）在底盘外面、压在外圈上：窗口四周留的 `_PAD` 装得下它
+                            expression=self._expression, blink=self._blink, phase=self._sleep_phase)
+            # 徽记（惊讶的感叹号、疑惑的问号）与睡着时飘的小 z 在底盘外面、压在外圈上：窗口四周留的 `_PAD` 装得下
             paint.paint_eye_badge(p, centre, radius, self._expression, self._edge, tk)
+            if self._expression == "asleep":
+                paint.paint_sleep_marks(p, centre, radius, self._sleep_phase, self._edge, tk)
         finally:
             p.end()
 

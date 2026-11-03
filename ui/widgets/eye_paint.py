@@ -92,16 +92,21 @@ _ARC_DEGREES = 270
 #: 贴边的两种写法；空串 = 圆盘
 EDGES = ("", "left", "right")
 
-#: 表情（2026-11-02）。空串 = 平常。只认这几个名字，认不得的按平常画
-EXPRESSIONS = ("", "smile", "surprised", "puzzled", "sleepy", "sad")
+#: 表情（2026-11-02）。空串 = 平常。只认这几个名字，认不得的按平常画。
+#: asleep（睡着）是困的下一档：眼闭上、随 ``phase`` 轻轻呼吸，头上飘的小 z 记号另由 ``paint_sleep_marks`` 画
+EXPRESSIONS = ("", "smile", "surprised", "puzzled", "sleepy", "asleep", "sad")
 #: 带徽记的表情 -> 徽记样式：bang = 感叹号，question = 问号
 BADGE_OF = {"surprised": "bang", "puzzled": "question"}
 #: 眼白与瞳孔的半径（按底盘半径算）：平常 / 惊讶（眼白放大、瞳孔缩小）
 _SCLERA_K, _PUPIL_K = 0.54, 0.24
 _WIDE_SCLERA_K, _WIDE_PUPIL_K = 0.60, 0.17
 #: 几种表情自带的眼皮（盖住眼白多少，0..1）与斜度（度，正 = 看着的那一侧低）
-_LID_OF = {"sleepy": 0.55, "sad": 0.38, "puzzled": 0.28}
+_LID_OF = {"sleepy": 0.55, "asleep": 1.0, "sad": 0.38, "puzzled": 0.28}
 _LID_TILT = {"sad": -18.0, "puzzled": 18.0}
+#: 睡着时呼吸：眼球随 phase 上下挪这么多（按底盘半径算）；小 z 记号从哪儿飘到哪儿（按底盘半径算）、几个、多大
+_BREATH_K = 0.04
+_Z_FROM, _Z_TO, _Z_COUNT = 0.62, 1.22, 3
+_Z_SIZE_K = (0.09, 0.08)      # 大小 = r × (0.09 + 0.08 × 飘到哪儿了)
 #: 眼皮盖到这儿以上就当闭着，画一道闭着的线
 _CLOSED_AT = 0.97
 #: 徽记：圆片半径（按底盘半径算）、圆心离底盘圆心多远、在哪个方向（度，屏幕上顺时针为正）
@@ -262,6 +267,8 @@ def _look(expression: str, angle, offset) -> tuple:
     side = 1.0 if math.cos(a) >= 0.0 else -1.0
     if expression == "sleepy":
         return math.pi / 2.0, 0.55
+    if expression == "asleep":
+        return math.pi / 2.0, 0.4
     if expression == "sad":
         return math.pi / 2.0 - side * 0.3, 0.7
     if expression == "puzzled":
@@ -347,7 +354,7 @@ def _paint_tear(p: QPainter, sclera_c: QPointF, sclera_r: float, side: float, tk
 
 def paint_eye(p: QPainter, center, r: float, angle: float = 0.6, offset: float = 0.0,
               tk: dict | None = None, *, body: bool = True, expression: str = "",
-              blink: float = 0.0) -> None:
+              blink: float = 0.0, phase: float = 0.0) -> None:
     """一只眼睛：半径 r 的蓝底盘（``body=False`` 时不画，给已经画过 ``paint_eye_body`` 的调用方）、
     眼白、深瞳孔、瞳孔上一点高光。
 
@@ -357,8 +364,9 @@ def paint_eye(p: QPainter, center, r: float, angle: float = 0.6, offset: float =
     闲着的时候眼睛也是朝某个方向看着的。
 
     ``expression`` 是 ``EXPRESSIONS`` 里的一种（空串 = 平常，认不得的按平常）；``blink`` 0..1 是眨到哪儿了
-    （0 = 睁着，1 = 闭上），叠在任何表情上（笑本来就闭着，不看它）。徽记不在这里画：
-    它在底盘外面，由 ``paint_eye_badge`` 单画，调用方四周要留得下它。
+    （0 = 睁着，1 = 闭上），叠在任何表情上（笑本来就闭着，不看它）。``phase`` 0..1 是睡着那段动画走到哪儿了
+    （眼球随它轻轻上下、像在呼吸），别的表情不看它。徽记与小 z 记号不在这里画：
+    它们在底盘外面，由 ``paint_eye_badge`` / ``paint_sleep_marks`` 单画，调用方四周要留得下它们。
     """
     c = QPointF(center)
     r = max(0.0, float(r))
@@ -370,8 +378,9 @@ def paint_eye(p: QPainter, center, r: float, angle: float = 0.6, offset: float =
         sclera_r, pupil_r = r * _WIDE_SCLERA_K, r * _WIDE_PUPIL_K
     else:
         sclera_r, pupil_r = r * _SCLERA_K, r * _PUPIL_K
-    sclera_c = QPointF(c.x() + r * 0.18 * scale * cos_a, c.y() + r * 0.18 * scale * sin_a)
-    pupil_c = QPointF(c.x() + r * 0.28 * scale * cos_a, c.y() + r * 0.28 * scale * sin_a)
+    breath = r * _BREATH_K * math.sin(2.0 * math.pi * _phase01(phase)) if expression == "asleep" else 0.0
+    sclera_c = QPointF(c.x() + r * 0.18 * scale * cos_a, c.y() + r * 0.18 * scale * sin_a + breath)
+    pupil_c = QPointF(c.x() + r * 0.28 * scale * cos_a, c.y() + r * 0.28 * scale * sin_a + breath)
     glint_r = r * 0.08
     glint_c = QPointF(pupil_c.x() - pupil_r * 0.38, pupil_c.y() - pupil_r * 0.38)
 
@@ -466,6 +475,56 @@ def paint_eye_badge(p: QPainter, center, r: float, expression: str, edge: str = 
         return
     at, big = badge_geometry(center, r, edge)
     paint_badge(p, at, big, kind, tk)
+
+
+# ---------------------------------------------------------------- 睡着：头上飘的小 z 记号
+
+def _phase01(phase) -> float:
+    try:
+        return float(phase) % 1.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def paint_sleep_marks(p: QPainter, center, r: float, phase: float = 0.0, edge: str = "",
+                      tk: dict | None = None) -> None:
+    """睡着时头上飘的 ``_Z_COUNT`` 个小 z 记号：从底盘右上（贴着右边屏幕边时左上）的边上往外飘，越飘越大、
+    先浓后淡，``phase`` 0..1 转一圈，几个错开三分之一。眼白色、画的（三笔折线），不是字。
+    画在底盘外面、压在外圈上；调用方四周要留得下 ``r * (_Z_TO + 0.17 - 1)``。"""
+    c = QPointF(center)
+    r = max(0.0, float(r))
+    if r <= 0.0:
+        return
+    degrees = _BADGE_ANGLE if edge != "right" else -180.0 - _BADGE_ANGLE
+    rad = math.radians(degrees)
+    ux, uy = math.cos(rad), math.sin(rad)
+    base = _color(tk, "eye.sclera")
+    p.save()
+    try:
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for i in range(_Z_COUNT):
+            t = (_phase01(phase) + float(i) / _Z_COUNT) % 1.0
+            reach = r * (_Z_FROM + (_Z_TO - _Z_FROM) * t)
+            sway = r * 0.06 * math.sin(2.0 * math.pi * t + i)       # 左右晃一点，别排成一条直线
+            x = c.x() + ux * reach - uy * sway
+            y = c.y() + uy * reach + ux * sway
+            s = r * (_Z_SIZE_K[0] + _Z_SIZE_K[1] * t)
+            ink = QColor(base)
+            ink.setAlphaF(max(0.0, min(1.0, math.sin(math.pi * t))))
+            pen = QPen(ink)
+            pen.setWidthF(max(1.0, s * 0.42))
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            p.setPen(pen)
+            z = QPainterPath()
+            z.moveTo(x - s, y - s)
+            z.lineTo(x + s, y - s)
+            z.lineTo(x - s, y + s)
+            z.lineTo(x + s, y + s)
+            p.drawPath(z)
+    finally:
+        p.restore()
 
 
 # ---------------------------------------------------------------- 状态外圈

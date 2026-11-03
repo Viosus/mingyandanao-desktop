@@ -2968,7 +2968,9 @@
   想办法多加几个，然后把眨眼做成循环播放」）**。六样：眨眼（循环播放：露着的时候每隔 `eye.blink_every_ms` 里随机的一段眨一下、
   藏起来就停、笑与困上不眨）、笑（鼠标停上来、点了圆钮、明言AI 答完）、惊讶（出错亮红圈时眼白放大、底盘右上一枚红色感叹号徽记，
   贴着右边屏幕边时放左上）、疑惑（弹了确认卡片等人定，配问号）、难过（人按了停止，眼角一滴泪）、困（闲着又 `eye.sleep_after_s`
-  没人动鼠标，鼠标一动就醒）。画法在 `ui/widgets/eye_paint.py`（`EXPRESSIONS`、`paint_eye(expression=, blink=)`、徽记 `paint_eye_badge`），
+  没人动鼠标，鼠标一动就醒）；**同日用户「做一个睡着的动画，如果10分钟没动鼠标，就睡着」**：第七样睡着（`eye.asleep_after_s` 缺省 600 秒，
+  0 = 不睡着；闭眼、眼球随相位轻轻呼吸、头上飘三个小 z，`_sleep_timer` 100ms 一帧**只在睡着且露着时跑**；鼠标一动就醒、连眨两下）。
+  画法在 `ui/widgets/eye_paint.py`（`EXPRESSIONS`、`paint_eye(expression=, blink=, phase=)`、徽记 `paint_eye_badge`、小 z `paint_sleep_marks`），
   什么时候换在 `ui/widgets/eye_assistant.py`（文件头「表情与眨眼」），明细表在代码地图 `docs/claude/平台/17` 第八节。**别退回去的**：
   ① 表情谁来定按分量（state > mood / api > hover > sleep），出错的惊讶压过一切、回到闲着不收心情、新的一轮活收心情与困；
   ② 心情经 `set_state` 进来（answered / stopped / asking）但**不是状态**——外圈照闲着画、`state()` 是 idle，对话页仍只有 `eye_state_handler` 一条线
