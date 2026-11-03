@@ -1589,10 +1589,13 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     if _has_requirements_block(layout_key):
         # 料单表格里这一片那一行写着副框粘接 / 飞边的，编号照规则 26 接上（2026-10-27 比对组组8）
         _mark_rows_from_grids(obj, content)
+    from bll.formats import frame_text
+
+    frame_hints = frame_text.hints_of(content)
     build_kwargs = dict(layout_key=layout_key, blank_keys=blank_keys, needs_pickup=needs_pickup, facts=facts,
                         program_rules=knowledge.program_rules, source_text=content.text,
                         extra_asks=wording.asks if wording is not None else (), order_no=order_no,
-                        frame_edges=frame_edges_of(content))
+                        frame_edges=frame_hints.edges, frame_hints=frame_hints)
     if isinstance(obj, dict):
         # 人在确认窗里答了两遍不一样的格、或副框米数（2026-10-27）之后整个 `_build` 重跑要用的那一份
         import copy
@@ -1762,9 +1765,9 @@ def _use_program_rows(out: FormResult, obj: dict, facts, *, context: str = "", p
 #: 原文里「孔 5 元一个」「门夹 10 元一个」这种单价（2026-10-20 电动门那一单的聊天记录）
 _HOLE_PRICE_RE = re.compile(r"(?:开|打|钻)?孔[^，。；,;\n]{0,4}?(\d+(?:\.\d+)?)\s*元")
 _CLAMP_PRICE_RE = re.compile(r"(?:门)?夹[^，。；,;\n]{0,4}?(\d+(?:\.\d+)?)\s*元")
-#: 副框 / 附框 / 粘附框（2026-10-26，`_ensure_frame_extras`）：编号里写着它的那几片带副框；原文里按米报的价
-_FRAME_WORD_RE = re.compile(r"粘附框|附框|副框")
-_FRAME_PRICE_RE = re.compile(r"(粘附框|附框|副框)[^\d，。；,;\n]{0,8}?(\d+(?:\.\d+)?)\s*元?\s*(?:/|每|一)\s*(?:延)?米")
+#: 副框 / 附框 / 粘附框（2026-10-26，`_ensure_frame_extras`）：编号里写着它的那几片带副框。
+#: 原文里按米报的价、粘哪几条边 2026-11-03 起由 `bll/formats/frame_text.py` 认（中文数字、价在下一条消息里、图纸上画的边）
+_FRAME_WORD_RE = re.compile(r"粘附框|附框|副框|付框")
 #: 按米收的单位写法（模型交回的 `unit`）；空着也算——「副框 45元/米」交回来常常只有单价
 _METER_UNITS = {"", "米", "延米", "m", "M", "延长米"}
 
@@ -2144,57 +2147,16 @@ def _ensure_feature_extras(out: FormResult, obj: dict, holes: int, clamps: int, 
 FRAME_ASK = "frame:meters"
 #: 人在确认窗里答的副框米数，`rebuild` 写进填表那一份 JSON 的这个键（模型交回的 JSON 里不会有下划线打头的键）
 _FRAME_ANSWER = "_frame_meters"
-#: 原文里说副框粘哪几条边（2026-10-27 比对组组8）。一行里得同时说到副框 / 附框
-_FRAME_EDGE_WORDS = (("perimeter", re.compile(r"四周|四边|一圈|整圈|周圈|周长|满框")),
-                     ("w2", re.compile(r"双宽|两条宽|两宽|上下两边|上下边")),
-                     ("w1", re.compile(r"单宽|一条宽|一边宽")),
-                     ("h2", re.compile(r"双高|两条高|两高|左右两边|左右边")),
-                     ("h1", re.compile(r"单高|一条高|一边高")))
-
-
-#: 几份并起来的原文里每一份的抬头（`content.read_contents` / `drawing_brief.prepare_mixed`）：「【第 2 份 / 共 5 份：图.dwg】」
-_PART_HEAD_RE = re.compile(r"^【第\s*\d+\s*份\s*/\s*共\s*\d+\s*份：(.+)】$")
-
-
 def frame_edges_of(content: Content) -> str:
-    """原文说副框粘在哪几条边：回 `price_fill.FRAME_EDGES` 的键；没说回空串，说了几种不一样的回 "mixed"。
+    """原文说副框粘在哪几条边：回 `price_fill.FRAME_EDGES` / `FRAME_LONG_SHORT` 的键；没说回空串，说了几种不一样的回 "mixed"。
 
     **图纸上的字不算**（2026-10-27 比对组组8）：客户的图纸汇总里图十一到十三写着「双宽粘副框」，这一单料单只用到图三、图七
-    （图上副框只粘一条宽边、一个字没写）——按整份图纸的字认就成了「双宽」。哪一张图归哪几片程序对不上，所以只认料单、
-    聊天、临时信息这些不是图纸的字；图纸上画的照样交给人在确认窗里定。"""
-    from pathlib import Path
+    （图上副框只粘一条宽边、一个字没写）——按整份图纸的字认就成了「双宽」。哪一张图归哪几片要按料单那一行点的名对
+    （`frame_text.drawing_edges`，按图上**画**的边，2026-11-03）；这里只认料单、聊天、临时信息这些不是图纸的字。
+    认法与说法表在 `bll/formats/frame_text.py`（2026-11-03 起认「上下两边」「两条长边」，聊天里下一条消息回的「四周都粘」）。"""
+    from bll.formats import frame_text
 
-    from bll.formats.drawing_brief import BRIEF_TITLE, split_parts
-
-    drawings, _others = split_parts(content)
-    drawing_lines = {ln.strip() for d in drawings for ln in str(getattr(d, "text", "") or "").splitlines() if ln.strip()}
-    names = {Path(str(getattr(d, "path", "") or "")).name for d in drawings if getattr(d, "path", "")}
-    found: set[str] = set()
-    in_drawing = False
-    for line in str(getattr(content, "text", "") or "").splitlines():
-        s = line.strip()
-        # 几份并起来的原文按段认：图纸那一份、程序整理的图纸清单、图纸那一层整理出的「图纸信息」整段都不算
-        # （2026-10-27 真跑：「双宽粘副框」从「图纸信息」那一段漏进来，副框按两条宽算了）
-        head = _PART_HEAD_RE.match(s)
-        if head:
-            name = head.group(1).strip()
-            in_drawing = name in names or name.lower().endswith((".dwg", ".dxf"))
-            continue
-        if s.startswith("【图纸上由程序整理的清单") or s.startswith(BRIEF_TITLE):
-            in_drawing = True
-            continue
-        if s.startswith("【图纸信息到此为止】"):
-            in_drawing = False
-            continue
-        if in_drawing or not s or s in drawing_lines or not _FRAME_WORD_RE.search(s):
-            continue
-        for key, pat in _FRAME_EDGE_WORDS:
-            if pat.search(s):
-                found.add(key)
-                break
-    if not found:
-        return ""
-    return found.pop() if len(found) == 1 else "mixed"
+    return frame_text.edges_in(frame_text.plain_lines(content))
 
 
 def _frame_answer(value) -> float | None:
@@ -2207,7 +2169,7 @@ def _frame_answer(value) -> float | None:
 
 
 def _ensure_frame_extras(out: FormResult, items: list[dict], extras: list[dict], text: str, *,
-                         edges: str = "", answered=None) -> None:
+                         edges: str = "", answered=None, hints=None) -> None:
     """副框 / 附框 / 粘附框按米收、原文没写多少米：米数由程序按带副框那几片粘副框的那几条边算（`price_fill.frame_meters`），
     金额照旧由 `price_fill.fill_items` 按米数 × 单价算。2026-10-26 用户：「虽然有了副框的明细，但是依旧算不出来有多少米」
     ——那一单转出来的合同只有「副框 | 45元/米」一行，米数、金额、合计全空着。
@@ -2216,16 +2178,20 @@ def _ensure_frame_extras(out: FormResult, items: list[dict], extras: list[dict],
     - **粘哪几条边要原文写明**（`edges`，`frame_edges_of`；2026-10-27 用户拍板「写明了才算，没写问人」）：比对组组8 图纸上
       副框只粘顶上一条宽边，10-26 那版一律按周长算多出 9 倍。没写（或说了几种）就不算，在缺漏确认窗里问米数
       （`out.frame_ask`），下拉摆一条宽 / 两条宽 / 周长三个数、不预填；人答了（`answered`）照人填的；
-    - 模型没交这一行、原文里却按米报了副框的价（「副框45元/米」）：补一行，名字用原文的叫法；
+    - **原文没写、图纸上画了**（2026-11-03 用户：「提到了粘附框和价格时就应该自动计算」）：料单那一行点名的图（「粘附框见图BL-Z101」）
+      上副框画在哪几条边就按哪几条边算，每一片照它自己那张图（`hints.figures`，`frame_text.drawing_edges`）；有一片定不了照旧问人。
+      原文的字压过图纸（人明说的粘法）；
+    - 模型没交这一行、原文里却按米报了副框的价（「副框45元/米」「四十五一米」、价在下一条消息里，`frame_text.frame_price`）：
+      补一行，名字用原文的叫法；
     - 原文写了多少米（模型交回了数量）的照原文，不重算；按个、按项收的不算；有一片缺尺寸就不算、说一句。"""
-    from bll.formats import price_fill
+    from bll.formats import frame_text, price_fill
 
     rows = [ex for ex in extras if _FRAME_WORD_RE.search(str(ex.get("name") or ""))
             and str(ex.get("unit") or "").strip() in _METER_UNITS]
     if not rows and not any(_FRAME_WORD_RE.search(str(ex.get("name") or "")) for ex in extras):
-        m = _FRAME_PRICE_RE.search(str(text or ""))
-        if m and items:
-            row = {"name": m.group(1), "qty": None, "unit": "米", "unit_price": _num(m.group(2)), "amount": None}
+        said = hints.price if hints is not None else frame_text.frame_price(text)
+        if said.value is not None and items:
+            row = {"name": said.name or "粘附框", "qty": None, "unit": "米", "unit_price": said.value, "amount": None}
             extras.append(row)
             rows = [row]
     rows = [ex for ex in rows if _num(ex.get("qty")) is None and _num(ex.get("amount")) is None]
@@ -2242,7 +2208,21 @@ def _ensure_frame_extras(out: FormResult, items: list[dict], extras: list[dict],
     marked = [it for it in items if _FRAME_WORD_RE.search(str(it.get("glass_no") or "")) or it.get("_frame")]
     pieces = marked or items
     who = f"标了副框的 {len(pieces)} 种玻璃" if marked else f"全部 {len(pieces)} 种玻璃"
-    if edges not in price_fill.FRAME_EDGES:
+    if not price_fill.is_frame_edges(edges) and hints is not None and hints.figures:
+        per, figs = frame_text.drawing_edges(pieces, hints)
+        if per is not None:
+            drawn = [dict(it, **{price_fill.PIECE_EDGES_KEY: per[i]}) for i, it in enumerate(pieces)]
+            meters, missing = price_fill.frame_meters(drawn, "")
+            if meters is None:
+                if missing:
+                    out.flags.append(f"{name}的米数没算：{who}里有 {missing} 种缺高、宽或片数。")
+                return
+            for ex in rows:
+                ex["qty"] = meters
+                ex["unit"] = str(ex.get("unit") or "").strip() or "米"
+            out.flags.append(f"{name}共 {_fmt(meters)} 米，按图纸上画的粘法算的（{'、'.join(figs)}）。")
+            return
+    if not price_fill.is_frame_edges(edges):
         # 原文没写粘哪几条边：不替人挑，确认窗里问；下拉摆三种粘法各算出来的数（算不出就空着问）
         choices = []
         for key in ("w1", "w2", "perimeter"):
@@ -2276,7 +2256,7 @@ def _meters_said(value, text: str) -> bool:
     return any(abs(float(m.group(1)) - n) < 1e-6 for m in _METERS_SAID_RE.finditer(str(text or "")))
 
 
-def _vet_frame_extras(out: FormResult, extras: list[dict], text: str) -> None:
+def _vet_frame_extras(out: FormResult, extras: list[dict], text: str, hints=None) -> None:
     """模型交回的副框按米收那几行先过一道（2026-11-02 用户「副框问题要修」；比对组组10「优化转换规则」真跑：料单 Sheet2 只列了
     副框编号 / 长度 / 数量、一个价钱都没有，模型照它写了五行「副框共计8米」——**数量当成了米数**、没有单价也没有金额，合计、
     定金、余款跟着全空；员工合同一行副框都不写）。就地改 `extras`：
@@ -2291,15 +2271,19 @@ def _vet_frame_extras(out: FormResult, extras: list[dict], text: str) -> None:
     rows = [ex for ex in extras if _FRAME_WORD_RE.search(str(ex.get("name") or ""))]
     if not rows:
         return
-    m = _FRAME_PRICE_RE.search(str(text or ""))
-    price = _num(m.group(2)) if m else None
+    from bll.formats import frame_text
+
+    price = (hints.price if hints is not None else frame_text.frame_price(text)).value
     # 原文空着（整份扫描 PDF 直发给模型）：没有原文可查，单价与米数照模型交的，只管「一个价钱都没有」那一条
     has_text = bool(str(text or "").strip())
     dropped, cleared = [], []
     for ex in rows:
         name = _s(ex.get("name")) or "副框"
         by_meter = str(ex.get("unit") or "").strip() in _METER_UNITS
-        if ex.get("unit_price") is not None and has_text and not num_in_text(_fmt(ex["unit_price"]), str(text)):
+        # 原文写的是「四十五一米」：模型交 45 照收（2026-11-03，`frame_text.frame_price` 认得出中文数字）
+        given = _num(ex.get("unit_price"))
+        if ex.get("unit_price") is not None and has_text and not num_in_text(_fmt(ex["unit_price"]), str(text)) \
+                and not (price is not None and given is not None and abs(given - price) < 1e-6):
             ex["unit_price"] = None
         if ex.get("unit_price") is None and ex.get("amount") is None:
             if price is None or not by_meter:
@@ -2326,11 +2310,12 @@ def _vet_frame_extras(out: FormResult, extras: list[dict], text: str) -> None:
 def _build(out: FormResult, obj: dict, layout_key: str,
            blank_keys: list[str] | None = None, *, needs_pickup: bool = True,
            facts=None, program_rules=None, source_text: str = "", extra_asks=(),
-           order_no: str = "", frame_edges: str = "") -> None:
+           order_no: str = "", frame_edges: str = "", frame_hints=None) -> None:
     """`extra_asks`（2026-10-19）：写法整理那一步要交给缺漏确认窗问人的那几项（`program.Ask`，眼下只有原件提到异形时的磨边）；
     同名的程序规则这一次不跑（不然它先补一行、人再答一行，就成两行磨边）。
     `order_no`（2026-10-23）：「合同号」那一格印的订单号，见 `fill_doc_form`；模型交回的 `contract_no` 不用。
-    `frame_edges`（2026-10-27）：原文说副框粘在哪几条边（`frame_edges_of`），见 `_ensure_frame_extras`。"""
+    `frame_edges`（2026-10-27）：原文说副框粘在哪几条边（`frame_edges_of`），见 `_ensure_frame_extras`。
+    `frame_hints`（2026-11-03）：`frame_text.hints_of` 那一份（原文里副框的价、图纸上画的粘法），见 `_ensure_frame_extras`。"""
     items = []
     for raw in (obj.get("items") or []):
         if not isinstance(raw, dict):
@@ -2467,9 +2452,10 @@ def _build(out: FormResult, obj: dict, layout_key: str,
     by_program = facts is not None and getattr(facts, "has_rows", False)
     if not (facts is not None and getattr(facts, "money", None)):
         # 模型交的副框行先过一道：没价钱的不列、原文没写成「N 米」的米数不采用、拆开的同一笔钱并成一行（2026-11-02）
-        _vet_frame_extras(out, extras, source_text)
-    # 副框按米收、原文没写多少米：米数按周长算（2026-10-26），金额接着由 `fill_items` 按米数 × 单价算
-    _ensure_frame_extras(out, items, extras, source_text, edges=frame_edges, answered=obj.get(_FRAME_ANSWER))
+        _vet_frame_extras(out, extras, source_text, hints=frame_hints)
+    # 副框按米收、原文没写多少米：米数按原文说的 / 图纸上画的那几条边算（2026-10-27 / 11-03），金额接着由 `fill_items` 按米数 × 单价算
+    _ensure_frame_extras(out, items, extras, source_text, edges=frame_edges, answered=obj.get(_FRAME_ANSWER),
+                         hints=frame_hints)
     priced = (price_fill.fill_items(items, extras, fix_rounded_area=not by_program,
                                     min_area=_contract_min_area(layout_key))
               if layout_key not in _PRICED_BY_SHEET else price_fill.Priced())

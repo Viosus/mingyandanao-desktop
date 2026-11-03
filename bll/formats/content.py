@@ -135,6 +135,9 @@ class Content:
     #: 图纸上程序按几何数出来的孔、门夹、外形（`bll.dwg.features.FeatureIndex`，2026-10-20 电动门）：
     #: 转合同时按编号并进逐片行、生成附加计费行（`ai_form._apply_drawing_features`）。不是图纸是 None。
     features: object = None
+    #: 图纸上每张图里粘附框画在哪几条边（`bll.dwg.frame_strips.FrameStrips`，2026-11-03）：转合同时按料单那一行点名的图
+    #: 算副框米数（`frame_text.drawing_edges`）。不是图纸、一张都没认出是 None
+    frame_strips: object = None
 
     @property
     def zh(self) -> str:
@@ -1282,6 +1285,9 @@ def _read_drawing(p: Path, out: Content, cfg: dict, *, automatic: bool = False) 
     if fx is not None and getattr(fx, "ok", False):
         bits.append(fx.note)
         out.features = fx
+    frames = getattr(read, "frames", None)
+    if frames is not None and getattr(frames, "ok", False):
+        out.frame_strips = frames
     out.note = "，".join(bits) if bits else note_when_empty
     if texts:
         out.flags.append("图纸上的文字是散着的标注，本来就不是一张表")

@@ -170,16 +170,36 @@ class Priced:
         return ["、".join(bits) + "（原件没写，程序算的）"] if bits else []
 
 
-#: 副框粘在哪几条边（2026-10-27 比对组组8：图三、图七上副框只粘顶上一条宽边，按周长算多出 9 倍）→ (几条宽, 几条高)
-FRAME_EDGES = {"perimeter": (2, 2), "w1": (1, 0), "w2": (2, 0), "h1": (0, 1), "h2": (0, 2)}
+#: 副框粘在哪几条边（2026-10-27 比对组组8：图三、图七上副框只粘顶上一条宽边，按周长算多出 9 倍）→ (几条宽, 几条高)。
+#: 2026-11-03 补上一宽一高这几种拼法（图纸上一张图画两条边的）
+FRAME_EDGES = {"perimeter": (2, 2), "w1": (1, 0), "w2": (2, 0), "h1": (0, 1), "h2": (0, 2),
+               "w1h1": (1, 1), "w2h1": (2, 1), "w1h2": (1, 2)}
+#: 按长边 / 短边说的（「两条长边粘附框」，2026-11-03）→ (几条长边, 几条短边)；哪条是长边每一片自己算
+FRAME_LONG_SHORT = {"l1": (1, 0), "l2": (2, 0), "s1": (0, 1), "s2": (0, 2)}
 #: 每一种边怎么说（给人看的那一截）
-FRAME_EDGES_ZH = {"perimeter": "周长", "w1": "一条宽", "w2": "两条宽", "h1": "一条高", "h2": "两条高"}
+FRAME_EDGES_ZH = {"perimeter": "周长", "w1": "一条宽", "w2": "两条宽", "h1": "一条高", "h2": "两条高",
+                  "w1h1": "一条宽一条高", "w2h1": "两条宽一条高", "w1h2": "一条宽两条高",
+                  "l1": "一条长边", "l2": "两条长边", "s1": "一条短边", "s2": "两条短边"}
+#: 一片自己的粘法（`frame_meters` 认它，压过整单那一个；2026-11-03 图纸上每张图画的边不一样时按片给）
+PIECE_EDGES_KEY = "_frame_edges"
+
+
+def edges_key(n_w: int, n_h: int) -> str:
+    """(几条宽, 几条高) → `FRAME_EDGES` 的键；一条边都没有回空串。"""
+    for key, counts in FRAME_EDGES.items():
+        if counts == (int(n_w), int(n_h)):
+            return key
+    return ""
+
+
+def is_frame_edges(key) -> bool:
+    return str(key or "") in FRAME_EDGES or str(key or "") in FRAME_LONG_SHORT
 
 
 def frame_meters(pieces: list[dict], edges: str = "perimeter") -> tuple[float | None, int]:
     """这几片粘副框的那几条边加起来多少米：Σ（几条宽 × 宽 + 几条高 × 高）× 片数 ÷ 1000，留 3 位；`edges` 见
-    `FRAME_EDGES`，缺省周长。回 (米数, 缺尺寸或片数的片数)；有一片缺就回 (None, 缺了几片)，一片都没有回 (None, 0)。"""
-    n_w, n_h = FRAME_EDGES.get(edges, FRAME_EDGES["perimeter"])
+    `FRAME_EDGES` / `FRAME_LONG_SHORT`，缺省周长；一片自己带着 `PIECE_EDGES_KEY` 的照它自己的。
+    回 (米数, 缺尺寸或片数的片数)；有一片缺就回 (None, 缺了几片)，一片都没有回 (None, 0)。"""
     total = Decimal(0)
     missing = 0
     for it in pieces:
@@ -187,6 +207,12 @@ def frame_meters(pieces: list[dict], edges: str = "perimeter") -> tuple[float | 
         if h is None or w is None or q is None or h <= 0 or w <= 0 or q <= 0:
             missing += 1
             continue
+        key = str(it.get(PIECE_EDGES_KEY) or edges or "")
+        if key in FRAME_LONG_SHORT:
+            n_long, n_short = FRAME_LONG_SHORT[key]
+            total += (n_long * max(h, w) + n_short * min(h, w)) * q
+            continue
+        n_w, n_h = FRAME_EDGES.get(key, FRAME_EDGES["perimeter"])
         total += (n_w * w + n_h * h) * q
     if missing or not pieces:
         return None, missing
