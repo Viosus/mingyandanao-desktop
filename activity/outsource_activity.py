@@ -150,8 +150,17 @@ class OutsourceActivity(PageActivity):
         self._folder_table.set_number_columns(3)
         self._folder_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._folder_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self._folder_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        # 多选整行（`tests/test_table_menu.py`：装了右键菜单的表都要能多选，「全选」「问 AI」是批量的）；
+        # 右边摆的是当前那一行（`_on_folder_row`）
+        self._folder_table.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
         self._folder_table.itemSelectionChanged.connect(self._on_folder_row)
+        from ui.widgets.table_menu import install_row_menu
+
+        self._folder_menu = install_row_menu(
+            self._folder_table, kind="order", label="订单文件夹",
+            row_getter=lambda i: self._shown[i] if 0 <= i < len(self._shown) else None,
+            on_result=self._state.setText)
+        self._folder_menu.ask_ai.connect(self.ask_ai)
         left.addWidget(self._folder_table, 1)
         self._folders_note = QLabel("")
         self._folders_note.setObjectName("outsourceFoldersNote")   # 几个文件夹、几个有发给外协的文件（数据）
@@ -172,6 +181,12 @@ class OutsourceActivity(PageActivity):
         self._file_table.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
         self._file_table.itemSelectionChanged.connect(self._sync_buttons)
         self._file_table.itemDoubleClicked.connect(lambda _item: self.share_files())
+        # 右键同资源页文件列表那一份（预览 / 打开所属文件 / 另存为 / 复制 / 问 AI）
+        self._file_menu = install_row_menu(
+            self._file_table, kind="file", label="文件",
+            row_getter=lambda i: self._files[i] if 0 <= i < len(self._files) else None,
+            on_result=self._state.setText)
+        self._file_menu.ask_ai.connect(self.ask_ai)
         right.addWidget(self._file_table, 1)
         self._files_note = QLabel("")
         self._files_note.setObjectName("outsourceFilesNote")       # 这一单几份文件、几份发给了外协（数据）
@@ -368,8 +383,9 @@ class OutsourceActivity(PageActivity):
     def _on_folder_row(self) -> None:
         if self._filling:
             return
-        rows = self._folder_table.selectionModel().selectedRows()
-        i = rows[0].row() if rows else -1
+        rows = sorted(ix.row() for ix in self._folder_table.selectionModel().selectedRows())
+        cur = self._folder_table.currentRow()
+        i = cur if cur in rows else (rows[0] if rows else -1)     # 多选时摆当前那一行
         self._set_order(int(self._shown[i]["id"]) if 0 <= i < len(self._shown) else None)
 
     def _set_order(self, order_id: int | None) -> None:
