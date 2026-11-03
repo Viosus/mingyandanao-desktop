@@ -3667,6 +3667,23 @@
   「外协管理」页 `outsource` 不在目录里、照它自己的能力门走。**没验的**：真账号服务 / 真显示器上没跑过（全程假账号服务 + 离屏）；
   账号服务 `D:\GlassApp` 要部署（要用户点头）。测试 `tests/test_features.py`、`test_features_shell_offscreen.py`、`test_features_pages_offscreen.py`、
   `test_access_page_offscreen.py`、`test_web_access_*`；账号服务 `D:\GlassApp\tests\test_roles.py`。
+- **外协：把云文件夹里指定的文件发给指定的外协人员；外协人员只看发给自己的文件、只有资源页；「外发给外协」是一项能力；管理员帮新员工注册账号；
+  ERP 扩展里能把云文件夹关联到 JX 订单（2026-11-02 用户：「制作一个外协管理界面，让用户可以把指定的云文件夹里的指定文件变得"外协人员可见"……
+  在外协人员的界面里，他只能在资源界面看到被允许看到的文件夹和文件，也只能使用这一个功能。连带着要做一个功能：让用户可以在erp拓展里面把云文件夹和
+  订单做关联……把文件发给外协的动作不是所有人可以做，所以这是一个可管理的权限……管理员需要能自行判断那些人是外协人员，哪些是员工……管理员也有
+  权限可以帮新员工注册账号」）**。代码地图 `docs/claude/平台/30-外协.md`。同一天另一个会话做「岗位」，两边商定：**谁是外协人员以岗位为准**
+  （岗位「外协人员」带 `outsourcer` 标志，账号服务派生进令牌 `l` 的 `files.shared_only`）；外协这一笔只管「哪份文件发给了谁」与「谁能外发」。
+  **别退回去的**：① 哪份文件发给了谁存公司库 `form_drafts`，**一人一文件一行**（`form_key = outsource-share:<账号>:<文件id>`，零 DDL；
+  `bll/store/file_shares.py` 一处判据，文件 id 用 `CAST(SUBSTR(form_key, N) AS SIGNED INTEGER)` 两边库都认，常量拼接、不走参数、不用 LIKE，
+  账号形状不对一律 `0 = 1`）；② 外协人员的 `limits.orders_where` / `files_where` 只认 shares——范围、只看收集完全对他不再看，没挂单的文件也不给；
+  不能新建 / 导入 / 删（`ensure_can_write` / `read_only`）、没有明言AI（`chat_service.run_turn` 一进门就说一句）；③ `files.share_out` 在电脑版
+  `caps.CAPS` 里（权限管理页按 CAPS 列勾选框），账号服务那边**不存进 `account_caps`**、从 `account_outsource.share_out` 派生，`unknown_caps` /
+  `unknown_limits` 放过派生键——1.11.0 的权限管理页整份发回也抹不掉；④ 老客户端不认 `files.shared_only`：电脑版 / 网页版要 **1.12.0**、
+  手机 App 要 **1.24.0**（1.24.0 起登录带 `client_version`，之前的 App 不带，外协账号一律 403）；⑤ 写 shares 的闸门在 bll
+  （没能力不写、文件不在这一单名下不写、整份换、没改动说「没有改动」），每次记更改记录 `share_files` / `unshare_files`；
+  ⑥ ERP 扩展「关联云文件夹」= `erp_entries.fillOrderNo` 同一口径（查重、镜像、记 `set_order_no`），只给 JX 订单键、补 `external_ref`。
+  **全程假账号服务、临时库、离屏；真服务器 / 真显示器 / 真机一处没跑**；部署（账号服务、网页版、手机服务端 0.24.0、ERP 服务 8791）与发版
+  （电脑版 1.12.0、App 1.24.0）等用户点头。
 - **头像能自己换、名字显示实际姓名（2026-10-21 用户：「让用户可以自己更改头像，并把用户名显示成实际名字，而非账号本身」）**。
   明细在 `docs/claude/平台/11-账号与权限.md` 第一节「名字显示姓名、头像能自己换」。名字走 `service.shown_name`：凭证里记下的账号服务姓名
   （登录、启动换令牌时都会记），没记下 / 凭证不是这个人才退回登录账号；侧栏头像块与设置页「当前身份」用它，登录账号挪进头像块悬停与设置页「登录账号」一行（数据）。
