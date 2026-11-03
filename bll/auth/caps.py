@@ -35,7 +35,11 @@ KB_EDIT = "kb.edit"
 RULES_EDIT = "rules.edit"
 KB_REVIEW = "kb.review"
 CAPS = (KB_EDIT, RULES_EDIT, KB_REVIEW)
-CAP_LABELS = {KB_EDIT: "维护知识库", RULES_EDIT: "维护 AI 规则", KB_REVIEW: "审核确认"}
+#: 外发给外协（2026-11-02 外协，账号服务 `server/outsource.py` 派生进 `c`）：把订单文件夹里的文件发给外协人员（`bll/store/file_shares`）。
+#: 外协人员自己恒没有；admin 恒有；单机全有
+SHARE_OUT = "files.share_out"
+CAPS = (KB_EDIT, RULES_EDIT, KB_REVIEW, SHARE_OUT)
+CAP_LABELS = {KB_EDIT: "维护知识库", RULES_EDIT: "维护 AI 规则", KB_REVIEW: "审核确认", SHARE_OUT: "外发给外协"}
 
 
 def _identity(ident=None):
@@ -60,6 +64,12 @@ def has(cap: str, ident=None) -> bool:
         return False
     if str(ident.membership) == "admin":
         return True
+    if cap == SHARE_OUT:
+        # 外协人员自己不能外发（2026-11-02）：判据在 `bll/auth/limits.is_outsourcer`
+        from bll.auth import limits
+
+        if limits.is_outsourcer(ident):
+            return False
     got = ident.caps
     if not (bool(got) and cap in got):
         return False

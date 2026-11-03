@@ -116,6 +116,9 @@ def import_paths(
     原先这里不看结果、一律说「已归到 X 名下」，等于报了个假位置。现在如实点名说清楚。
     （2026-10-23 起合同上的合同号彻底不读，合同不再按它另落一单。）
     """
+    from bll.auth import limits
+
+    limits.ensure_can_write()          # 外协人员动不了（2026-11-02）
     lines: list[str] = []
     results: list[ImportResult] = []
     parsed_any = False
@@ -237,6 +240,9 @@ def import_file(
     `customer`：归到哪个客户名下（接单页选着客户导入时传；见文件头口径 5）。
     `progress(已发字节, 总字节)`：只交给上云那一步（`blobs.upload_file`），解析不报进度。
     """
+    from bll.auth import limits
+
+    limits.ensure_can_write()          # 外协人员动不了（2026-11-02）
     src = Path(path)
     if not src.is_file():
         return ImportResult(False, None, f"找不到文件：{src}")

@@ -55,10 +55,17 @@ from __future__ import annotations
 CONFIRMED_ONLY = "orders.confirmed_only"
 KB_HIDDEN = "kb.hidden"
 RULES_HIDDEN = "rules.hidden"
-LIMITS = (CONFIRMED_ONLY, KB_HIDDEN, RULES_HIDDEN)
+#: 外协人员（2026-11-02 外协，账号服务 `server/outsource.py` 派生进 `l`）：只看发给自己的文件（`bll/store/file_shares.py`）
+#: 所在的那几个文件夹、只看那几份文件；不能新建 / 导入 / 删 / 改；没有明言AI。别的限制与范围对他不再看——发给他的就是他能看的全部
+SHARED_ONLY = "files.shared_only"
+LIMITS = (CONFIRMED_ONLY, KB_HIDDEN, RULES_HIDDEN, SHARED_ONLY)
 LIMIT_LABELS = {CONFIRMED_ONLY: "只看标过信息收集完全的订单文件夹",
                 KB_HIDDEN: "看不到公司知识库",
-                RULES_HIDDEN: "看不到 AI 规则"}
+                RULES_HIDDEN: "看不到 AI 规则",
+                SHARED_ONLY: "外协人员（只看发给自己的文件）"}
+#: 外协人员动不了东西时说的那一句、没有明言AI 那一句（结果，不指路——铁律 12）
+READ_ONLY_SAID = "这个账号是外协人员，只能看发给自己的文件"
+NO_AI_SAID = "这个账号是外协人员，没有明言AI"
 #: 他看得见的那几种固定的码：新码 `complete` + 库里还没改写的旧码（`card_text.LEGACY_STATUS` 里翻成 complete 的那几个）。
 #: `supplemented:N` 的码不固定，SQL 里按前缀认（`visible_sql`）、Python 里按 `card_text.is_marked_complete` 认
 VISIBLE_CODES = ("complete", "confirmed", "quoted", "delivered", "closed")
@@ -89,6 +96,45 @@ def has(limit: str, ident=None) -> bool:
 def confirmed_only(ident=None) -> bool:
     """订单文件夹只看标过「信息收集完全」的。（只这一样管新建文件夹：建出来是「信息收集中」，他自己看不见。）"""
     return has(CONFIRMED_ONLY, ident)
+
+
+def is_outsourcer(ident=None) -> bool:
+    """外协人员：只看发给自己的文件（2026-11-02）。"""
+    return has(SHARED_ONLY, ident)
+
+
+def read_only(ident=None) -> bool:
+    """这个人在公司库里动不了东西（新建 / 导入 / 删 / 改 / 外发都不行）：目前只有外协人员。"""
+    return is_outsourcer(ident)
+
+
+def ensure_can_write(ident=None) -> None:
+    """写公司库之前问一句：外协人员抛 ValueError（中文原因）。新建订单、导入、删文件 / 删单、改单据类型都走它。"""
+    if read_only(ident):
+        raise ValueError(READ_ONLY_SAID + "。")
+
+
+def files_where(alias: str = "", ident=None, *, prefix: str = "") -> str:
+    """「这份文件他看得见」那一截 SQL（不带 AND、不带参数），拼在**文件表**上；没有限制回空串。
+    外协人员：只看发给他的那几份（`file_shares.files_sql`）。别的有限制的人：要经五路并集（files.order_id +
+    `customer_overview._FILE_REFS`）挂在一个他看得见的单上（`orders_where`）；没归到任何文件夹的、只挂在他看不见的单上的都不列。
+    `prefix` 同 `orders_where`（手机端自己写表名前缀）。"""
+    ident = _identity(ident)
+    col = (lambda c: f"{alias}.{c}") if alias else (lambda c: c)
+    if is_outsourcer(ident):
+        from bll.store import file_shares
+
+        return file_shares.files_sql(str(getattr(ident, "username", "") or ""), col("id"), prefix=prefix)
+    cond = orders_where("", ident, prefix=prefix)
+    if not cond:
+        return ""
+    from bll.store.customer_overview import _FILE_REFS
+
+    ok = f"SELECT id FROM {prefix}orders WHERE {cond}"
+    parts = [f"{col('order_id')} IN ({ok})"] + [
+        f"{col('id')} IN (SELECT {c} FROM {prefix}{table} WHERE {c} IS NOT NULL AND order_id IN ({ok}))"
+        for table, c in _FILE_REFS]
+    return "(" + " OR ".join(parts) + ")"
 
 
 def can_view_kb(ident=None) -> bool:
@@ -157,18 +203,23 @@ def scope_others(ident=None) -> list[tuple[str, str]] | None:
 
 
 def restricted(ident=None) -> bool:
-    """订单文件夹有没有看不见的（只看收集完全、或有范围）。拼 SQL 前先问它，没有就一个字都不拼。"""
+    """订单文件夹有没有看不见的（只看收集完全、有范围、或是外协人员）。拼 SQL 前先问它，没有就一个字都不拼。"""
     ident = _identity(ident)
-    return confirmed_only(ident) or scope_people(ident) is not None
+    return confirmed_only(ident) or scope_people(ident) is not None or is_outsourcer(ident)
 
 
 def orders_where(alias: str = "", ident=None, *, prefix: str = "") -> str:
     """「这一单他看得见」那一截 SQL（不带 AND、不带参数），拼在**订单表**上：`alias` 是订单表的别名（空 = 直接写列名）。
     状态（只看收集完全）与范围（和谁相关）两样都过；没有任何限制时回空串。
+    外协人员（2026-11-02）只看发给他的文件所在的那几单（`file_shares.orders_sql`），别的两样对他不再看。
     `prefix`：子查询里 change_log / form_drafts 的表名前缀——给手机端服务端那种自己写 `erpf_` 表名的调用方
     （电脑版的 `dbapi` 自己翻表名，留空）。"""
     ident = _identity(ident)
     col = (lambda c: f"{alias}.{c}") if alias else (lambda c: c)
+    if is_outsourcer(ident):
+        from bll.store import file_shares
+
+        return file_shares.orders_sql(str(getattr(ident, "username", "") or ""), col("id"), prefix=prefix)
     parts = []
     if confirmed_only(ident):
         parts.append(visible_sql(col("status")))
@@ -267,9 +318,15 @@ def scope_said(ident=None) -> str:
     return SCOPE_SAID_OTHERS.format(n=len(others)) if others else SCOPE_SAID
 
 
+#: 外协人员碰到不是发给他的那一单 / 那份文件时括号里那一句
+OUTSOURCER_SAID = "只看发给自己的文件"
+
+
 def hidden_tail(ident=None) -> str:
-    """「不在你能看的范围里（…）」：括号里照这个人实际有的几样说（两样都有就都说）。"""
+    """「不在你能看的范围里（…）」：括号里照这个人实际有的几样说（两样都有就都说）。外协人员只说那一句。"""
     ident = _identity(ident)
+    if is_outsourcer(ident):
+        return f"不在你能看的范围里（{OUTSOURCER_SAID}）"
     why = []
     if confirmed_only(ident):
         why.append(LIMIT_LABELS[CONFIRMED_ONLY])

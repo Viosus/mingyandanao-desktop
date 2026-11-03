@@ -850,6 +850,12 @@ class ChatService:
         并交给工具当缺省——不进 chat_turns（历史里那几份文件是「当时的」，下一轮用户再放
         别的文件时不该还指着旧的）。
         """
+        from bll.auth import limits
+
+        if limits.is_outsourcer():
+            # 外协人员没有明言AI（2026-11-02 用户：「也只能使用这一个功能」）：界面上不摆，硬走到只说一句、不调模型
+            on_event("error", limits.NO_AI_SAID + "。")
+            return None
         with self._turn_scope():
             return self._run_turn(session_id, user_text, on_event, context_files)
 

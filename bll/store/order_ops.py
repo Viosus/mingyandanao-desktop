@@ -277,6 +277,7 @@ def create_order(conn: sqlite3.Connection, *, customer: str, project_name: str =
     """
     from bll.auth import limits
 
+    limits.ensure_can_write()          # 外协人员动不了（2026-11-02）
     if limits.confirmed_only():
         raise ValueError(limits.NEW_FOLDER_SAID + "。")
     customer = (customer or "").strip()

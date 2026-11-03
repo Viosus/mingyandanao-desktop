@@ -49,7 +49,10 @@ NAV_LINKS = (("erp", "ERP", "link"),)
 #: **不进 `SIDEBAR_KEYS`**：那一份的每一项都要有 Ctrl+K 名册、新手引导一步、网页版侧栏一项，而这一项只有管理员看得见、
 #: 网页版侧栏由 `/api/shell` 的 `admin` 单独交（2026-11-02）；`owner_of` / `label_of` 照样认它。
 NAV_ADMIN = (("access", "权限管理", "shield"),)
-ADMIN_KEYS = tuple(k for k, _l, _i in NAV_ADMIN)
+#: 只给有「外发给外协」权限的人摆的页（2026-11-02 外协，用户「制作一个外协管理界面」）：摆在「权限管理」上方、同样缺省藏着，
+#: 壳层按 `bll/auth/caps.has(SHARE_OUT)` 开关（`MainWindow._sync_admin_items`）；同 `NAV_ADMIN` 不进 `SIDEBAR_KEYS`
+NAV_CAPPED = (("outsource", "外协管理", "users"),)
+ADMIN_KEYS = tuple(k for k, _l, _i in NAV_CAPPED + NAV_ADMIN)
 
 #: 侧栏上全部的 key（顺序即自上而下）
 SIDEBAR_KEYS = tuple(k for _t, items in NAV_SECTIONS for k, _l, _i in items) + \
@@ -93,7 +96,7 @@ def label_of(key: str) -> str:
         for k, label, _icon in items:
             if k == key:
                 return label
-    for k, label, _icon in NAV_BOTTOM + NAV_ADMIN:
+    for k, label, _icon in NAV_BOTTOM + NAV_CAPPED + NAV_ADMIN:
         if k == key:
             return label
     return ""

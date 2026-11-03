@@ -468,12 +468,8 @@ def visible_files_cond(alias: str = "") -> tuple[str, list]:
 
     if not limits.restricted():
         return "", []
-    col_of = (lambda c: f"{alias}.{c}") if alias else (lambda c: c)
-    ok = f"SELECT id FROM orders WHERE {limits.orders_where()}"
-    parts = [f"{col_of('order_id')} IN ({ok})"] + [
-        f"{col_of('id')} IN (SELECT {col} FROM {table} WHERE {col} IS NOT NULL AND order_id IN ({ok}))"
-        for table, col in _FILE_REFS]
-    return "(" + " OR ".join(parts) + ")", []
+    # 判据只在 `limits.files_where` 一处（2026-11-02 起外协人员只看发给自己的那几份，别的有限制的人照五路并集）
+    return limits.files_where(alias), []
 
 
 def hidden_file_ids(conn: sqlite3.Connection, ids) -> set[int]:

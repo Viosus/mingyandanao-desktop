@@ -57,6 +57,9 @@ ACTION_ZH = {
     # 2026-10-25 收件箱认客户名（`bll/inbox/customer_link`）：对不上档案自动建档（字段 = 客户名称）、简写记成别名（字段 = 别名）
     "create_customer": "新建客户档案",
     "customer_alias": "记客户别名",
+    # 2026-11-02 外协（`bll/store/file_shares`）：把这一单里几份文件发给外协人员 / 收回（字段 = 外协可见、改后 = 发给了谁、note = 几份文件）
+    "share_files": "发给外协",
+    "unshare_files": "收回外协可见",
     # 2026-10-04：驳回一条待确认的规则提议（字段 = 标题、改后 = 正文）。2026-10-05：原先「别的电脑迁移旧规则时
     # 按正文跳过」的那个读者随迁移删了（D14）；现在读这几笔的是收件箱 `bll/inbox/answers._gone_fate` 与更改记录
     "kb_rule_reject": "驳回规则提议",

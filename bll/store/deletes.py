@@ -75,6 +75,10 @@ def delete_files(conn: sqlite3.Connection, file_ids: list[int], *,
     「记录还在、副本没了」。副本还有别的档案记录在引用、或它本身就是原件
     （src_path 指到归档目录里）时不删，并在文案里说明。
     """
+    from bll.auth import limits
+
+    if limits.read_only():
+        return limits.READ_ONLY_SAID + "，没有删。"      # 外协人员动不了（2026-11-02）
     ids = [int(i) for i in file_ids or []]
     if not ids:
         return "没有选中要删除的文件。"
@@ -186,8 +190,11 @@ def delete_files(conn: sqlite3.Connection, file_ids: list[int], *,
 
 def delete_order(conn: sqlite3.Connection, order_id: int) -> str:
     """删一单：只删 orders 行，名下的东西全部解绑、不删。"""
+    from bll.auth import limits
     from bll.store.order_ops import order_said
 
+    if limits.read_only():
+        return limits.READ_ONLY_SAID + "，没有删。"      # 外协人员动不了（2026-11-02）
     row = conn.execute("SELECT order_no, customer, project_name FROM orders WHERE id = ?",
                        (int(order_id),)).fetchone()
     if row is None:
