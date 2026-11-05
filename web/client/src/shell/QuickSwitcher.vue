@@ -2,7 +2,8 @@
      - 占位只写「搜索」；查询交给服务端（bll/search/quick：页面、订单、客户、文件），按组摆；
      - 没查完只说「正在查」，**查完了、查的正是眼前这几个字、零条**才说没有找到（空 ≠ 没查成，电脑版 2026-09-24 那条）；
      - 某一组列不出来，服务端给的原因照摆（数据）；
-     - 只摆网页版做好了的页能接住的结果；交给明言AI 的那一类等明言AI 做好再摆。
+     - 只摆网页版做好了的页能接住的结果；交给明言AI 的那一类等明言AI 做好再摆；
+     - 框里什么都没打时列出全部页面（2026-11-05 对齐电脑版：空词不查库，只摆页面名册）。
      上下键选、回车去、Esc 关。 -->
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
@@ -67,10 +68,11 @@ watch(text, (value) => {
   if (timer !== undefined) window.clearTimeout(timer)
   const q = value.trim()
   if (!q) {
-    inflight?.abort()
+    // 空词：当场列全部页面（服务端不查库，同电脑版）
     hits.value = []
     problems.value = []
     done.value = ''
+    void run('')
     return
   }
   timer = window.setTimeout(() => { void run(q) }, DEBOUNCE_MS)
@@ -78,7 +80,8 @@ watch(text, (value) => {
 
 watch(() => props.open, async (open) => {
   if (!open) return
-  text.value = ''
+  if (text.value === '') void run('')
+  else text.value = ''
   await nextTick()
   input.value?.focus()
 })

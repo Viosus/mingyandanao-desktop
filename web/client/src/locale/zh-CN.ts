@@ -25,6 +25,7 @@ export const zh = {
     about: '关于',
     theme: '主题',
     fontScale: '字号',
+    fontFamily: '字体',
     refreshAccount: '刷新配置',
     avatar: '头像',
     todos: '待办',

@@ -16,6 +16,7 @@ import { go } from '../router'
 import { session } from '../session'
 import { refreshBadges } from '../shell/badges'
 import { dropStaged, uploadFiles, type Staged } from '../uploads'
+import type { Catalog, ItemPick } from '../pages/checkState'
 import type {
   CardJson, ChatEvent, ChatItem, ChatMeta, DropFile, FileJobResult, ModesPayload, OptimizeEntry, SessionDetail,
   SessionFile, SessionRow, TurnJson, TurnResult,
@@ -54,6 +55,9 @@ export const chat = reactive({
   held: '',
   /** 这一轮有没有写过东西 / 改过待办 / 删过对话（做完了刷新侧栏角标、待办、对话列表） */
   sideTick: 0,
+  /** 「优化转换规则」「改哪几类规则」一开始勾哪几类：这一回上一次点「开始优化」时勾的（同电脑版 `_optimize_layouts`，
+   *  整个程序里一份——右半边与整页明言AI 换着开也是这一份），没有就加工承揽合同 */
+  optimizeLayouts: 'contract',
 })
 
 let handle: JobHandle | null = null
@@ -70,7 +74,7 @@ export function resetChat(): void {
   Object.assign(chat, {
     meta: null, panelOpen: false, sessions: [], modes: null, current: null, title: '', mode: 'normal', modeName: '',
     items: [], older: [], files: [], busy: false, busyHint: '', hint: '', input: '', historyOpen: false, sideOpen: false,
-    turnTools: [], loading: false, importing: 0, held: '',
+    turnTools: [], loading: false, importing: 0, held: '', optimizeLayouts: 'contract',
   })
   clearStream()
 }
@@ -497,11 +501,12 @@ export async function offerFiles(files: File[]): Promise<void> {
 async function cardsFor(tokens: string[]): Promise<void> {
   for (const token of tokens) {
     try {
-      const d = await api<{ token: string; name: string; fmt: string; detail: string; can_parse: boolean; pages: number }>(
-        'chat/describe', { method: 'POST', body: { token } })
+      const d = await api<{ token: string; name: string; fmt: string; detail: string; can_parse: boolean; pages: number;
+        can_check?: boolean }>('chat/describe', { method: 'POST', body: { token } })
       chat.items.push({ kind: 'drop', uid: nextUid(), drop: {
         token: d.token, name: d.name, detail: d.detail, fmt: d.fmt, canParse: d.can_parse, pageTotal: d.pages || 0,
-        pages: [], state: 'undecided', result: '', fileId: null, session: chat.current } })
+        pages: [], state: 'undecided', result: '', fileId: null, session: chat.current, canCheck: !!d.can_check,
+        check: null, catalog: null, checkBusy: false, said: '' } })
     } catch (err) {
       chat.hint = errorText(err)
     }
@@ -569,7 +574,7 @@ export async function decideFile(drop: DropFile, action: 'register' | 'parse' | 
   try {
     const got = await api<{ job_id: string }>(`chat/sessions/${sid}/files`, { method: 'POST', body: {
       token: drop.token, action, where: choice?.where || 'none', order_id: choice?.orderId ?? null,
-      pages: drop.pages, page_total: drop.pageTotal } })
+      pages: drop.pages, page_total: drop.pageTotal, check: drop.check } })
     followJob<FileJobResult>(got.job_id, {
       done: (result) => {
         drop.state = 'done'
@@ -630,6 +635,7 @@ export async function startRuleOptimize(v: { human: OptimizeEntry[]; inputs: Opt
   } catch (err) {
     return refuse(errorText(err))
   }
+  chat.optimizeLayouts = v.layouts || 'contract'
   await loadSessions()
   await openSession(got.id, { force: true })
   if (chat.current !== got.id) return chat.hint
@@ -663,6 +669,51 @@ export async function setDropPages(drop: DropFile, pages: number[]): Promise<voi
   try {
     const got = await api<{ files: SessionFile[] }>(`chat/sessions/${drop.session}/files/${drop.fileId}/pages`, {
       method: 'PUT', body: { pages, page_total: drop.pageTotal } })
+    if (drop.session === chat.current) chat.files = got.files
+  } catch (err) {
+    chat.hint = errorText(err)
+  }
+}
+
+// ---------------------------------------------------------------- 文件卡片上的「核对项」（2026-11-05 对齐电脑版 file_drop）
+
+/** 读这一份可以挑的那几样（读过就用读过的）：还没「让 AI 读」的按暂存号读，读过的按文件编号取回再读。
+ *  读没成交回 null，那一句写在卡片最下面一行（`drop.said`） */
+export async function loadDropCatalog(drop: DropFile): Promise<Catalog | null> {
+  if (drop.catalog) return drop.catalog
+  if (drop.checkBusy) return null
+  drop.checkBusy = true
+  drop.said = ''
+  const finish = (cat: Catalog | null, said: string) => {
+    drop.checkBusy = false
+    drop.said = said
+    if (cat) drop.catalog = cat
+    return cat
+  }
+  try {
+    const got = await api<{ job_id: string | null; catalog?: Catalog | null; said?: string }>('chat/catalog', {
+      method: 'POST', body: { token: drop.token, file_id: drop.fileId } })
+    if (!got.job_id) return finish(got.catalog ?? null, got.said || '')
+    return await new Promise<Catalog | null>((resolve) => {
+      followJob<{ catalog: Catalog | null; said: string }>(got.job_id as string, {
+        done: (result) => resolve(finish(result?.catalog ?? null, result?.said || '')),
+        error: (message) => resolve(finish(null, message)),
+      })
+    })
+  } catch (err) {
+    return finish(null, errorText(err))
+  }
+}
+
+/** 「核对项」勾的改了：还没「让 AI 读」的只记在卡片上（登记那一下一起交）；读过的那一份名单里跟着改，下一句起照新勾的核 */
+export async function setDropCheck(drop: DropFile, pick: ItemPick | null): Promise<void> {
+  const before = JSON.stringify(drop.check ?? null)
+  drop.check = pick && (pick.items.length || pick.aspects.length || pick.columns.length) ? pick : null
+  if (JSON.stringify(drop.check ?? null) === before) return
+  if (drop.fileId === null || drop.session === null) return
+  try {
+    const got = await api<{ files: SessionFile[] }>(`chat/sessions/${drop.session}/files/${drop.fileId}/check`, {
+      method: 'PUT', body: { check: drop.check ?? {} } })
     if (drop.session === chat.current) chat.files = got.files
   } catch (err) {
     chat.hint = errorText(err)

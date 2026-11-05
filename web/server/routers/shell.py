@@ -206,7 +206,8 @@ def search(q: str = "", user: WebUser = Depends(current_user)) -> dict:
     from bll.store import db
 
     text = (q or "").strip()[:60]
-    hits = [] if not text else list(quick.match_pages(text, SWITCHER_PAGES))
+    # 框里什么都没打：列出全部页面、不查库（2026-11-05 对齐电脑版 quick_switcher._render：空词那一次 match_pages 交回全部）
+    hits = list(quick.match_pages(text, SWITCHER_PAGES))
     problems: list[str] = []
     if text:
         try:

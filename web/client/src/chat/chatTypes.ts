@@ -1,4 +1,22 @@
 // 明言AI 网页版的数据形状（2026-10-27 网页版第 4 期），照服务端 web/server/routers/chat.py 与 web/server/chat.py 交的。
+import type { Catalog, ItemPick } from '../pages/checkState'
+
+/** 「核对项」那一扇的几个名字与那一格上的字（服务端照电脑版 bll/check/focus 交，同核对页 check/meta 的 focus） */
+export interface FocusMeta {
+  name: string
+  items_title: string
+  search: string
+  all_on: string
+  all_off: string
+  ok: string
+  cancel: string
+  aspects: Record<string, string>
+  picks_all: string
+  picks_prefix: string
+  picks_items: string
+  picks_of: string
+  picks_sep: string
+}
 
 export interface ChatMeta {
   greeting: string
@@ -12,6 +30,8 @@ export interface ChatMeta {
   tools: { key: string; label: string; icon: string }[]
   /** 「优化转换规则」那扇窗「改哪几类规则」那一排（第一项是「都适用」） */
   layouts: { key: string; label: string }[]
+  /** 文件卡片上「核对项」那一扇（2026-11-05 对齐电脑版 file_drop） */
+  focus?: FocusMeta
 }
 
 /** 「优化转换规则」那扇窗交出来的一份文件：从电脑上选的（file）或资源页拖来的库里的文件（id） */
@@ -124,6 +144,16 @@ export interface DropFile {
   fileId: number | null
   /** 放的时候在哪个对话里 */
   session: number | null
+  /** 这一种能不能挑「核对项」（电脑版 file_drop._CHECK_PICK_FMTS，服务端判） */
+  canCheck: boolean
+  /** 「核对项」勾的（null = 全部核） */
+  check: ItemPick | null
+  /** 读出来的、可以挑的那几样（点了「核对项」才读，读过就留着） */
+  catalog: Catalog | null
+  /** 正在读那一份 */
+  checkBusy: boolean
+  /** 读没成时那一句（同电脑版卡片最下面那一行） */
+  said: string
 }
 
 export interface ChatEvent {

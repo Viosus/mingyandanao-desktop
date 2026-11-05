@@ -3,7 +3,7 @@
 对应电脑版设置页「账号与权限」「外观」两组与侧栏头像块（手册十二）。给人看的话只说结果与原因（铁律 12）。
 - 登录要带 `X-Requested-With: brain-web`：别的网站上的表单发不出这个头，挡掉跨站伪造的登录；
 - 登录成功：账号服务回的 gls1 验过签、公司对得上，建会话、发 HttpOnly cookie（路径 = 这个进程挂的前缀，两家厂不串）；
-- 外观偏好按人存（`<data_root>/web/users/<人>/prefs.json`），主题两种、字号四档同电脑版设置页。
+- 外观偏好按人存（`<data_root>/web/users/<人>/prefs.json`），主题两种、字号四档、字体（2026-11-05）同电脑版设置页。
 """
 
 from __future__ import annotations
@@ -25,7 +25,11 @@ router = APIRouter()
 
 LOGIN_HEADER = ("x-requested-with", "brain-web")
 LOGIN_HEADER_MISSING = "这次登录请求不是从网页版发出的。"
-PREFS_DEFAULT = {"theme": "light", "font_scale": 1.0}
+PREFS_DEFAULT = {"theme": "light", "font_scale": 1.0, "font_family": ""}
+#: 外观：字体（2026-11-05 对齐电脑版设置页「字体」那一格，`activity/settings_activity` 里那份下拉；
+#: `tests/test_web_parity_chat_shell.py` 钉着两份相同）。空串 = 跟随系统；选的是看网页那台电脑上装着的字体
+FONT_FAMILIES = (("跟随系统", ""), ("Microsoft YaHei", "Microsoft YaHei"), ("微软雅黑", "微软雅黑"),
+                 ("PingFang SC", "PingFang SC"), ("SimHei", "SimHei"), ("Noto Sans CJK SC", "Noto Sans CJK SC"))
 
 
 class LoginBody(BaseModel):
@@ -36,6 +40,7 @@ class LoginBody(BaseModel):
 class PrefsBody(BaseModel):
     theme: str | None = None
     font_scale: float | None = None
+    font_family: str | None = None
 
 
 def _cookie_path(request: Request) -> str:
@@ -190,12 +195,15 @@ def _read_prefs() -> dict:
         out["theme"] = raw["theme"]
     if raw.get("font_scale") in {v for _l, v in FONT_SCALES}:
         out["font_scale"] = raw["font_scale"]
+    if raw.get("font_family") in {v for _l, v in FONT_FAMILIES}:
+        out["font_family"] = raw["font_family"]
     return out
 
 
 def _prefs_payload(prefs: dict) -> dict:
     return {**prefs, "themes": [{"label": l, "value": v} for l, v in THEMES],
-            "font_scales": [{"label": l, "value": v} for l, v in FONT_SCALES]}
+            "font_scales": [{"label": l, "value": v} for l, v in FONT_SCALES],
+            "font_families": [{"label": l, "value": v} for l, v in FONT_FAMILIES]}
 
 
 @router.get("/prefs")
@@ -214,8 +222,12 @@ def put_prefs(body: PrefsBody, user: WebUser = Depends(current_user)) -> dict:
         if body.font_scale not in {v for _l, v in FONT_SCALES}:
             raise HTTPException(status_code=400, detail=f"没有「{body.font_scale}」这一档字号。")
         prefs["font_scale"] = body.font_scale
-    # 只改外观那两格：同一份文件里还记着首页「你还可以」那两张单子（`web/server/prefs.py`），整份重写就冲掉了
-    prefs_file.update({"theme": prefs["theme"], "font_scale": prefs["font_scale"]})
+    if body.font_family is not None:
+        if body.font_family not in {v for _l, v in FONT_FAMILIES}:
+            raise HTTPException(status_code=400, detail=f"没有「{body.font_family}」这种字体。")
+        prefs["font_family"] = body.font_family
+    # 只改外观那三格：同一份文件里还记着首页「你还可以」那两张单子（`web/server/prefs.py`），整份重写就冲掉了
+    prefs_file.update({"theme": prefs["theme"], "font_scale": prefs["font_scale"], "font_family": prefs["font_family"]})
     return _prefs_payload(prefs)
 
 

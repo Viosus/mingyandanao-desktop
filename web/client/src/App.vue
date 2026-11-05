@@ -3,6 +3,8 @@
      明言AI（第 4 期）：右半边 AI 栏（同电脑版五五分；开关在底栏最右边那颗「明言AI」），侧栏点「明言AI」是整页那一种；
      明言AI 要跳页时对话留在右边（chat/chatState.ts 的 navigate）；人从整页明言AI 点侧栏去别处，AI 栏跟着收（同电脑版）。
      Ctrl+K（Mac 上 Cmd+K）开快速跳转；返回圆钮只在应用内有得回时露出来。
+     右半边 AI 栏与工作区之间那条缝能拖（2026-11-05 对齐电脑版 QSplitter：工作区至少 600、AI 栏至少 320，同 main_window
+     `_WORK_MIN_W` / `_CHAT_MIN_W`）；拖到哪儿按人记在这台浏览器上（localStorage，存不了就算了）。
      新手引导（第 8 期，shell/tour.ts）：登录之后首页摆好 400ms 再判要不要认门（同电脑版 main._first_enter）；
      每换一页、右半边明言AI 打开都告诉它一声；认门那一圈期间侧栏按住展开。
      按钮上两个汉字不让 antd 自己插空格（「登 录」）：电脑版的键上没有，字也不该变。 -->
@@ -26,7 +28,7 @@ import { notice } from './shell/notice'
 import { api, errorText } from './api'
 import { canGoBack, firstBuiltPage, go, goBack, router, trail } from './router'
 import { isBuilt } from './pages/registry'
-import { can, logout, session } from './session'
+import { can, fontStack, logout, session } from './session'
 import { antTheme } from './theme/antTheme'
 import type { SearchHit } from './types'
 
@@ -34,7 +36,11 @@ const route = useRoute()
 const switcherOpen = ref(false)
 const tick = ref(0)
 
-const themeConfig = computed(() => antTheme(session.prefs.theme, session.prefs.font_scale))
+const themeConfig = computed(() => {
+  const base = antTheme(session.prefs.theme, session.prefs.font_scale)
+  // 设置「外观」里选了字体（2026-11-05 对齐电脑版）：antd 那些组件跟着换；跟随系统 = 原来那一串
+  return { ...base, token: { ...base.token, fontFamily: fontStack(session.prefs.font_family) } }
+})
 const currentKey = computed(() => String(route.name || ''))
 // 岗位用不了「明言AI」（2026-11-02，session.can）：底栏那颗键、右半边 AI 栏、首页的会话框都不摆
 const aiName = computed(() => (isBuilt('chat') && can('chat') ? session.shell?.ai_name || session.shell?.pages?.chat || '' : ''))
@@ -61,6 +67,77 @@ function toggleAi() {
   chat.panelOpen = !chat.panelOpen
 }
 const showBack = computed(() => trail.value.length > 1 && canGoBack())
+
+// ---- 右半边 AI 栏的宽（拖中间那条缝；同电脑版 QSplitter） ----
+
+/** 工作区、AI 栏最窄多少（像素，同电脑版 main_window `_WORK_MIN_W` / `_CHAT_MIN_W`）、那条缝多宽（`_PANEL_GAP`） */
+const WORK_MIN_PX = 600
+const CHAT_MIN_PX = 320
+const DIVIDER_PX = 8
+/** AI 栏占这一栏多宽（0～1）；缺省五五分 */
+const AI_RATIO_DEFAULT = 0.5
+const aiRatio = ref(AI_RATIO_DEFAULT)
+const splitEl = ref<HTMLElement | null>(null)
+const resizing = ref(false)
+
+function ratioKey(): string {
+  const me = session.me
+  return me ? `brain-web.ai-ratio:${me.company || ''}|${me.username}` : ''
+}
+
+function loadRatio() {
+  aiRatio.value = AI_RATIO_DEFAULT
+  const key = ratioKey()
+  if (!key) return
+  try {
+    const n = Number(localStorage.getItem(key))
+    if (Number.isFinite(n) && n > 0.05 && n < 0.95) aiRatio.value = n
+  } catch {
+    // 本机存不了 / 读不出就是五五分
+  }
+}
+
+function saveRatio() {
+  const key = ratioKey()
+  if (!key) return
+  try {
+    localStorage.setItem(key, String(Math.round(aiRatio.value * 10000) / 10000))
+  } catch {
+    // 存不了就算了：下次照五五分
+  }
+}
+
+watch(() => session.me?.username, loadRatio, { immediate: true })
+
+function ratioAt(clientX: number): number | null {
+  const box = splitEl.value?.getBoundingClientRect()
+  if (!box || box.width <= 0) return null
+  const room = box.width - DIVIDER_PX
+  const chatW = Math.min(Math.max(box.right - clientX - DIVIDER_PX / 2, CHAT_MIN_PX), Math.max(CHAT_MIN_PX, room - WORK_MIN_PX))
+  return chatW / box.width
+}
+
+function onDividerDown(ev: PointerEvent) {
+  if (ev.button !== 0) return
+  ev.preventDefault()
+  resizing.value = true
+  ;(ev.currentTarget as HTMLElement).setPointerCapture?.(ev.pointerId)
+}
+
+function onDividerMove(ev: PointerEvent) {
+  if (!resizing.value) return
+  const r = ratioAt(ev.clientX)
+  if (r !== null) aiRatio.value = r
+}
+
+function onDividerUp(ev: PointerEvent) {
+  if (!resizing.value) return
+  resizing.value = false
+  ;(ev.currentTarget as HTMLElement).releasePointerCapture?.(ev.pointerId)
+  saveRatio()
+}
+
+const aiSideStyle = computed(() => ({ width: `${(aiRatio.value * 100).toFixed(3)}%` }))
 
 function landOnFirstPage() {
   if (!session.me || !session.shell) return
@@ -159,7 +236,7 @@ function onPick(hit: SearchHit) {
   <a-config-provider :theme="themeConfig" :locale="zhCN" :auto-insert-space-in-button="false">
     <div v-if="!session.ready" class="blank" />
     <LoginPage v-else-if="!session.me" />
-    <div v-else class="app">
+    <div v-else class="app" :class="{ resizing }">
       <AppSidebar
         :current="currentKey"
         :avatar-version="avatarVersion"
@@ -174,13 +251,15 @@ function onPick(hit: SearchHit) {
       />
       <input ref="avatarInput" class="hidden-file" type="file" accept="image/*" @change="onAvatarFile" />
       <div class="column">
-        <div class="split">
+        <div ref="splitEl" class="split">
           <main class="work" :class="{ half: aiShown }">
             <router-view />
             <BackFab :visible="showBack" @back="goBack" />
             <TodoReminder />
           </main>
-          <aside v-if="aiShown" class="ai-side">
+          <div v-if="aiShown" class="divider" role="separator" aria-orientation="vertical" @pointerdown="onDividerDown"
+               @pointermove="onDividerMove" @pointerup="onDividerUp" @pointercancel="onDividerUp" />
+          <aside v-if="aiShown" class="ai-side" :style="aiSideStyle">
             <ChatPanel host="panel" />
           </aside>
         </div>
@@ -233,14 +312,34 @@ function onPick(hit: SearchHit) {
   border-top-left-radius: var(--radius-panel);
 }
 
-/* 五五分（同电脑版 AI 栏打开时的分法） */
+/* AI 栏打开时：缺省五五分（同电脑版），中间那条缝拖得动；工作区至少 600、AI 栏至少 320（同电脑版） */
 .work.half {
-  flex: 1 1 50%;
+  flex: 1 1 0;
+  min-width: 600px;
+}
+
+.divider {
+  flex: none;
+  width: 8px;
+  cursor: col-resize;
+  background: var(--bg-chrome);
+  touch-action: none;
+}
+
+.divider:hover,
+.app.resizing .divider {
+  background: var(--accent-soft);
 }
 
 .ai-side {
-  flex: 1 1 50%;
-  min-width: 0;
+  flex: none;
+  min-width: 320px;
+  max-width: calc(100% - 608px);
   min-height: 0;
+}
+
+.app.resizing {
+  cursor: col-resize;
+  user-select: none;
 }
 </style>

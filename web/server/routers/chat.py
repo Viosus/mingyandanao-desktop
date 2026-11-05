@@ -9,6 +9,8 @@
 - 放进对话的文件：`POST /api/chat/describe`（判读）、`GET /api/chat/parse-targets`（挂到哪一单）、
   `POST …/files`（让 AI 读 / 解析入库，后台任务；解析入库之后接着自动核对 → 报价试算）、`POST …/library`（库里的文件直接记进来）、
   `PUT …/files/{fid}/pages`（PDF 选页）、`POST /api/chat/stage-copy`（整理页转出来的文件拖进来：另挂一份暂存号）；
+  卡片上的「核对项」（2026-11-05 对齐电脑版 file_drop）：`POST /api/chat/catalog`（读可以挑的那几样，任务）、
+  `PUT …/files/{fid}/check`（勾的改了，名单跟着改；登记那一下 `…/files` 也收 `check`）；
 - `GET  /api/chat/files/{号}`：依据表这类没登记进库的产物；`GET /api/chat/side`：功能栏「当前上下文」；
 - `POST /api/chat/ask-text`：表格右键「问 AI」的问句（电脑版同一份拼法）；工作模式 `GET / POST / DELETE /api/chat/modes…`。
 """
@@ -16,6 +18,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
@@ -126,7 +129,15 @@ def meta(user: WebUser = Depends(current_user)) -> dict:
                       if fx.allowed("chat.tools", user.ctx.identity)],
             # 「优化转换规则」那扇窗「改哪几类规则」那一排（同「AI 规矩」里「版式」那一排，电脑版 LayoutChecks）
             "layouts": [{"key": "any", "label": LAYOUT_ZH.get("any", "")}]
-                       + [{"key": k, "label": LAYOUT_ZH.get(k, k)} for k in PICK_LAYOUTS]}
+                       + [{"key": k, "label": LAYOUT_ZH.get(k, k)} for k in PICK_LAYOUTS],
+            # 文件卡片上「核对项」那一扇的几个名字与那一格上的字（2026-11-05 对齐电脑版 file_drop；同核对页 check/meta 的 focus）
+            "focus": _focus_meta()}
+
+
+def _focus_meta() -> dict:
+    from web.server.routers.check import _focus_meta as check_focus_meta
+
+    return check_focus_meta()
 
 
 @router.get("/chat/modes", dependencies=[Depends(require_feature("chat.modes"))])
@@ -419,7 +430,124 @@ def describe(body: DescribeBody, user: WebUser = Depends(current_user)) -> dict:
     path = staging.take(user, [body.token])[0]
     fmt, _kind, detail = chat_text.describe_file(path, name=path.name)
     return {"token": body.token, "name": path.name, "fmt": fmt, "detail": detail,
-            "can_parse": chat_text.can_parse(fmt), "pages": chat_text.pdf_pages(path) if fmt.startswith("pdf") else 0}
+            "can_parse": chat_text.can_parse(fmt), "pages": chat_text.pdf_pages(path) if fmt.startswith("pdf") else 0,
+            "can_check": fmt in CHECK_PICK_FMTS}
+
+
+# ---------------------------------------------------------------- 文件卡片上的「核对项」（2026-11-05 对齐电脑版 file_drop）
+
+#: 「核对项」那一格只给这几种（读起来不叫模型、不转 CAD）。同电脑版 `ui/widgets/file_drop._CHECK_PICK_FMTS`
+#: （那一份在 Qt 那一层，服务端 import 不了；`tests/test_web_parity_chat_shell.py` 钉着两份相同）
+CHECK_PICK_FMTS = ("xls", "xlsx", "csv", "pdf_text", "docx", "doc", "text", "rtf", "xls_html", "xml_sheet")
+#: 读出来没有能挑的、读没成（同电脑版 `file_drop._CatalogWorker` 那两句，测试钉着）
+NOTHING_TO_PICK = "这份文件里没读出可以挑的项。"
+CATALOG_FAILED = "这份文件没读成。"
+#: 底栏进度环上那一句的动词（库里的那一份要先取回来）
+FETCH_VERB = "正在取回"
+
+
+def catalog_of_path(path: Path) -> dict:
+    """把一份读一遍，收成「核对项」那一扇要摆的清单（同电脑版 `file_drop._CatalogWorker.run`，判据在 `bll/check/focus`）。
+    回 {"catalog": {...} 或 None, "said": 没成时那一句}。只读，不碰库。"""
+    from bll.check import focus as focus_mod
+    from bll.check.from_files import read_box
+    from web.server.routers.check import _catalog_json
+
+    try:
+        box = read_box([str(path)], label="核对框")
+        fc = focus_mod.catalog_of([box]).file(str(path))
+        if fc is None or not (fc.rows or len(fc.aspects) > 1 or fc.columns):
+            return {"catalog": None, "said": NOTHING_TO_PICK}
+        return {"catalog": _catalog_json(fc), "said": ""}
+    except Exception as exc:  # noqa: BLE001 - 细节进日志，卡片上给人话
+        _LOG.warning("读核对项没成 %s: %r", path.name, exc)
+        return {"catalog": None, "said": CATALOG_FAILED}
+
+
+class CatalogBody(BaseModel):
+    #: 还没「让 AI 读」的那一份（暂存号）；读过的给 file_id（暂存那一份上了云就删了，按编号取回）
+    token: str = ""
+    file_id: int | None = None
+
+
+@router.post("/chat/catalog", dependencies=[Depends(require_feature("chat.files"))])
+def catalog(body: CatalogBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """文件卡片上点了「核对项」：读这一份（后台任务，库里那一份只在云上时先取回），交回可以挑的那几样。
+    只给 `CHECK_PICK_FMTS` 那几种（扫描件、图片、图纸读起来要叫模型 / 转 CAD，电脑版那一格也不摆）。"""
+    from bll.widgets import chat_text
+
+    path: Path | None = None
+    if body.token:
+        try:
+            path = staging.take(user, [body.token])[0]
+        except Exception:  # noqa: BLE001 - 暂存那一份没了（上了云就删）：有编号就按编号取回
+            path = None
+    fid = None
+    name = ""
+    if path is None:
+        if body.file_id is None:
+            raise bad_request(NO_SUCH_FILE)
+        from bll.ai.tools import name_of
+        from web.server.routers.resources import _file_row
+
+        with open_conn() as conn:
+            row = _file_row(conn, int(body.file_id))        # 看不见的那一份在这里就 404
+        fid, name = int(row["id"]), name_of(row) or f"文件{row['id']}"
+    elif chat_text.sniff_fmt(path) not in CHECK_PICK_FMTS:
+        return {"job_id": None, "catalog": None, "said": NOTHING_TO_PICK}
+
+    def work(job):
+        local = path
+        if local is None:
+            from bll.store import blobs, db
+            from web.server.routers.check import _named_link
+
+            conn = db.connect()
+            try:
+                def report(sent, total, *_a):
+                    try:
+                        job.progress(done=int(sent), total=int(total or 0), label=name, verb=FETCH_VERB)
+                    except (TypeError, ValueError):
+                        pass
+
+                got, why = blobs.materialize(conn, {"id": fid}, progress=report)
+            finally:
+                conn.close()
+            if not got:
+                return {"catalog": None, "said": why or CATALOG_FAILED}
+            local = _named_link(int(fid), name, Path(str(got)))
+            if chat_text.sniff_fmt(local) not in CHECK_PICK_FMTS:
+                return {"catalog": None, "said": NOTHING_TO_PICK}
+        return catalog_of_path(Path(local))
+
+    job = request.app.state.brain.jobs.submit(user.key, "chat_catalog", work, heavy=True)
+    return {"job_id": job.id}
+
+
+class CheckBody(BaseModel):
+    #: 「核对项」勾的：{"items": [...], "aspects": [...], "columns": [...]}；空 = 全部核
+    check: dict = Field(default_factory=dict)
+
+
+@router.put("/chat/sessions/{sid}/files/{fid}/check", dependencies=[Depends(require_feature("chat.files"))])
+def set_check(sid: int, fid: int, body: CheckBody, user: WebUser = Depends(current_user)) -> dict:
+    """卡片上的「核对项」改了：名单里这一份跟着改，下一句起 check_files 只核那几行、那几样（同电脑版 `_on_card_pages`）。"""
+    from bll.ai import session_files
+
+    _owned(sid)
+    files, sends = session_files.load(sid)
+    hit = False
+    for r in files:
+        if int(r.get("file_id") or 0) == int(fid):
+            r.pop("check", None)
+            check = session_files.clean_check(body.check)
+            if check:
+                r["check"] = check
+            hit = True
+    if not hit:
+        raise not_found(NO_SUCH_FILE)
+    session_files.save(sid, files, sends)
+    return {"files": files}
 
 
 @router.get("/chat/parse-targets", dependencies=[Depends(require_feature("chat.files"))])
@@ -455,6 +583,8 @@ class FileBody(BaseModel):
     order_id: int | None = None
     pages: list[int] = Field(default_factory=list)
     page_total: int = 0
+    #: 卡片上「核对项」勾的（2026-11-05 对齐电脑版 `_card_page_pick`）：登记那一下一起记进名单
+    check: dict | None = None
 
 
 @router.post("/chat/sessions/{sid}/files", dependencies=[Depends(require_feature("chat.files"))])
@@ -484,6 +614,11 @@ def decide_file(sid: int, body: FileBody, request: Request, user: WebUser = Depe
         if action == "parse" else ""
     pick = ({"pages": sorted({int(p) for p in body.pages if int(p) >= 0}), "page_total": max(0, int(body.page_total))}
             if body.pages else {})
+    from bll.ai.session_files import clean_check
+
+    check = clean_check(body.check)
+    if check:
+        pick["check"] = check
 
     def work(job):
         from bll.ai import session_files

@@ -9,7 +9,7 @@
      - 右边那一列：上半对话历史（开始新对话、列表，右键重命名 / 删除这个对话）、下半功能栏（当前上下文、本轮工具）。
      字一律在 locale，或服务端照电脑版给的那一句。 -->
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, errorText } from '../api'
 import ContextMenu from '../components/ContextMenu.vue'
 import IconButton from '../components/IconButton.vue'
@@ -22,12 +22,15 @@ import { go } from '../router'
 import { can, session } from '../session'
 import type { MenuEntry } from '../types'
 import { filesIn, pickFiles } from '../uploads'
+import type { ItemPick } from '../pages/checkState'
+import { backFab } from '../shell/backFab'
 import type { ChatItem, DropFile, SideContext, WorkMode } from './chatTypes'
 import {
-  addLibraryFiles, cardTitle, chat, decideCard, decideFile, deleteMode, deleteSession, enterChat, focusTick, newSession,
-  offerFiles, offerProducts, openSession, renameSession, send, setDropPages, showEarlier, startRuleOptimize, stop,
-  switchMode,
+  addLibraryFiles, cardTitle, chat, decideCard, decideFile, deleteMode, deleteSession, enterChat, focusTick, loadDropCatalog,
+  newSession, offerFiles, offerProducts, openSession, renameSession, send, setDropCheck, setDropPages, showEarlier,
+  startRuleOptimize, stop, switchMode,
 } from './chatState'
+import CheckItemsDialog from './CheckItemsDialog.vue'
 import ParseTargetDialog from './ParseTargetDialog.vue'
 import RuleOptimizeDialog from './RuleOptimizeDialog.vue'
 import WorkModeDialog from './WorkModeDialog.vue'
@@ -255,8 +258,6 @@ async function doDelete(id: number) {
 const toolsOpen = ref(false)
 const tools = computed(() => chat.meta?.tools ?? [])
 const optimizeOpen = ref(false)
-/** 「改哪几类规则」一开始勾哪几类：这一回上一次点「开始优化」时勾的，没有就加工承揽合同（同电脑版） */
-const lastLayouts = ref('contract')
 
 function useTool(key: string) {
   toolsOpen.value = false
@@ -272,7 +273,6 @@ function useTool(key: string) {
 async function onOptimize(v: { human: { name: string; file?: File; id?: number }[]; inputs: { name: string; file?: File; id?: number }[];
   notes: string; layouts: string }) {
   optimizeOpen.value = false
-  lastLayouts.value = v.layouts
   await startRuleOptimize(v)
 }
 
@@ -413,10 +413,81 @@ async function onPages(pages: number[]) {
 }
 
 const currentFolder = computed(() => resourcesState.openFolder ?? null)
+
+// ---- 「核对项」（2026-11-05 对齐电脑版 file_drop：xls / pdf / docx… 那几种的卡片上一颗，点开先读、读过就直接弹窗） ----
+
+const checkFor = ref<DropFile | null>(null)
+const focusMeta = computed(() => chat.meta?.focus ?? null)
+
+function fillIn(t: string, vals: Record<string, string | number>): string {
+  let out = t || ''
+  for (const [k, v] of Object.entries(vals)) out = out.split(`{${k}}`).join(String(v))
+  return out
+}
+
+/** 卡片上那一格的字（电脑版 focus.picks_said 那几句填空；没读过时不写「（共 N 个）」） */
+function checkLabel(drop: DropFile): string {
+  const f = focusMeta.value
+  if (!f) return ''
+  const p = drop.check
+  if (!p || (!p.items.length && !p.aspects.length && !p.columns.length)) return f.picks_all
+  const bits: string[] = []
+  const total = drop.catalog?.total ?? 0
+  if (p.items.length) bits.push(fillIn(f.picks_items, { n: p.items.length }) + (total ? fillIn(f.picks_of, { total }) : ''))
+  const names = [...p.aspects.map((a) => f.aspects[a] || a), ...p.columns.map((c) => `《${c}》`)]
+  if (names.length) bits.push(names.join('、'))
+  return f.picks_prefix + bits.join(f.picks_sep)
+}
+
+function showCheck(drop: DropFile): boolean {
+  if (!drop.canCheck || !focusMeta.value || drop.state === 'busy') return false
+  return drop.state !== 'done' || drop.fileId !== null          // 取消了、没登记成的那一份没了，不摆
+}
+
+async function openCheck(drop: DropFile) {
+  const cat = await loadDropCatalog(drop)
+  if (cat) checkFor.value = drop
+}
+
+async function onCheckPicked(pick: ItemPick | null) {
+  const drop = checkFor.value
+  checkFor.value = null
+  if (drop) await setDropCheck(drop, pick)
+}
+
+// ---- 整页明言AI 时返回圆钮让开输入框那一块（同电脑版 `back_fab_lift`：发送键在它右下角） ----
+
+const root = ref<HTMLElement | null>(null)
+const composerWrap = ref<HTMLElement | null>(null)
+let liftWatch: ResizeObserver | null = null
+
+function measureLift() {
+  if (props.host !== 'page') return
+  const box = root.value?.getBoundingClientRect()
+  const comp = composerWrap.value?.getBoundingClientRect()
+  backFab.lift = box && comp ? Math.max(0, Math.round(box.bottom - comp.top)) : 0
+}
+
+onMounted(() => {
+  if (props.host !== 'page') return
+  measureLift()
+  if (typeof ResizeObserver !== 'undefined') {
+    liftWatch = new ResizeObserver(() => measureLift())
+    if (root.value) liftWatch.observe(root.value)
+    if (composerWrap.value) liftWatch.observe(composerWrap.value)
+  }
+})
+
+onBeforeUnmount(() => {
+  liftWatch?.disconnect()
+  liftWatch = null
+  if (props.host === 'page') backFab.lift = 0
+})
 </script>
 
 <template>
-  <section class="chat" :class="[`host-${host}`, { dragging }]" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop">
+  <section ref="root" class="chat" :class="[`host-${host}`, { dragging }]" @dragover="onDragOver" @dragleave="onDragLeave"
+           @drop="onDrop">
     <header class="head">
       <span class="title">{{ aiName }}</span>
       <span v-if="chat.modeName" class="mode-tag" data-kind="data">{{ chat.modeName }}</span>
@@ -490,12 +561,15 @@ const currentFolder = computed(() => resourcesState.openFolder ?? null)
                 <span class="file-info" data-kind="data">{{ item.drop.detail }}</span>
                 <a-button v-if="item.drop.pageTotal > 1 && item.drop.state !== 'busy'" size="small" class="pages"
                           @click="pagesFor = item.drop">{{ pagesLabel(item.drop) }}</a-button>
+                <a-button v-if="showCheck(item.drop)" size="small" class="pages" :title="checkLabel(item.drop)"
+                          :loading="item.drop.checkBusy" @click="openCheck(item.drop)">{{ checkLabel(item.drop) }}</a-button>
                 <div v-if="item.drop.state === 'undecided'" class="file-buttons">
                   <a-button type="primary" size="small" @click="decideFile(item.drop, 'register')">{{ zh.name.letAiRead }}</a-button>
                   <a-button size="small" :disabled="!item.drop.canParse" @click="parseFor = item.drop">{{ zh.name.parseIn }}</a-button>
                   <a-button size="small" @click="decideFile(item.drop, 'cancel')">{{ zh.name.cancel }}</a-button>
                 </div>
                 <p v-if="item.drop.result" class="file-said" data-kind="data">{{ item.drop.result }}</p>
+                <p v-if="item.drop.said" class="file-said" data-kind="data">{{ item.drop.said }}</p>
               </div>
               <div v-else-if="item.kind === 'form'" class="form-link">
                 <a-button type="primary" @click="go('form', { form: 'contract' })">{{ zh.name.openContractForm }}</a-button>
@@ -503,7 +577,7 @@ const currentFolder = computed(() => resourcesState.openFolder ?? null)
             </template>
           </div>
         </div>
-        <div class="composer-wrap">
+        <div ref="composerWrap" class="composer-wrap">
           <div v-if="toolsOpen && tools.length" class="tools-bar">
             <button v-for="t in tools" :key="t.key" type="button" class="tool-chip" @click="useTool(t.key)">
               <LineIcon :name="t.icon" :size="16" />
@@ -561,10 +635,12 @@ const currentFolder = computed(() => resourcesState.openFolder ?? null)
     <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" :items="menu.items"
                  @pick="(k: string) => { menu.open = false; menu.on(k) }" @close="menu.open = false" />
     <WorkModeDialog :open="modeDialog.open" :mode="modeDialog.mode" @close="modeDialog = { open: false, mode: null }" />
-    <RuleOptimizeDialog :open="optimizeOpen" :layouts="chat.meta?.layouts ?? []" :picked="lastLayouts"
+    <RuleOptimizeDialog :open="optimizeOpen" :layouts="chat.meta?.layouts ?? []" :picked="chat.optimizeLayouts"
                         @start="onOptimize" @close="optimizeOpen = false" />
     <ParseTargetDialog :open="!!parseFor" :name="parseFor?.name || ''" :detail="parseFor?.detail || ''" :current="currentFolder"
                        @pick="onParseChosen" @close="onParseCancelled" />
+    <CheckItemsDialog :open="!!checkFor" :name="checkFor?.name || ''" :catalog="checkFor?.catalog ?? null"
+                      :pick="checkFor?.check ?? null" :focus="focusMeta" @pick="onCheckPicked" @close="checkFor = null" />
     <PdfPagesDialog :open="!!pagesFor" :src="pagesFor ? pagesSrc(pagesFor) : ''" :name="pagesFor?.name || ''"
                     :total="pagesFor?.pageTotal || 0" :selected="pagesFor?.pages || []" @pick="onPages"
                     @close="pagesFor = null" />
