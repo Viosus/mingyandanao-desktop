@@ -229,7 +229,9 @@ def test_a_dwg_in_a_check_box_is_handed_over_as_dwg_not_dxf(tmp_path, monkeypatc
     monkeypatch.setattr(drawings, "open_any_drawing", _fake_open)
     from_files.read_box([dwg], label="核对框 1")
     assert got["fmt"] == "dwg" and got["automatic"] is True
-    assert set(got) <= {"fmt", "automatic", "should_stop"}   # 停止键另有用例（test_drawing_review_fixes）
+    # 2026-11-04 起一次读全（`full`，图上的玻璃参与逐片比对）；认图上描出来的尺寸（`read_dims`）只给矢量图纸 PDF
+    assert got["full"] is True and got["read_dims"] is False
+    assert set(got) <= {"fmt", "automatic", "should_stop", "full", "read_dims"}   # 停止键另有用例（test_drawing_review_fixes）
 
 
 # ---------------------------------------------------------------- 读取备忘

@@ -43,6 +43,14 @@ AI 辅助，能用模块用模块」。
 2026-10-15 用户：界面上不说 AI 怎么干的活、不留提醒（铁律 12 延伸）——框里那一行只说读出了什么
 （「扫描件：1069 字」「料单 N 行」），「视觉模型逐字抄出」「需人工核对」「这些数都是模型认的」、
 框的小结里「内容由视觉模型抄录、需人工核对」、Excel 料单那一行解析器事实前面的「注意：」标签都删了。
+
+2026-11-04 用户：「关于核对功能，有很多读文件和图方面的问题，可以系统性的借鉴整理功能里面的读取方法」。
+读一份文件改走整理页与收件箱那一套（`bll/check/box_content.py` 文件头逐条列了原先差在哪儿）：
+Word 的表照样读（认得出逐片的读成料单行、认不出的当普通表格）；扫描件与照片抄之前先摆正、抄出来的表由程序认
+（每一页都算，认不出表头、字又像料单的才再问一次模型）；文字版 PDF 读之前先摆正（零模型），不是合同 / 任务单的
+按版面划表、夹着的扫描页抄成字接上；图纸一次读全（`open_any_drawing(full=True)`），图上读出的玻璃参与跨框逐片比对；
+每份文件给 AI 核对看的正文与表挂在 `BoxFile.text` / `BoxFile.grids` 上。摆正写的副本落 `<data_root>/cache/rotated/`
+（同收件箱，原件一个字节不动）——第 1 条「一个字节都不写」说的是库、归档与云，缓存不在其中。
 """
 
 from __future__ import annotations
@@ -50,6 +58,7 @@ from __future__ import annotations
 import copy
 import os
 import re
+import sys
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -76,8 +85,15 @@ class BoxFile:
     note: str = ""
     #: 内容是**模型认的**（扫描件 / 图片让视觉模型抄的），不是文件里的电子文字——恒需人工核对
     by_model: bool = False
-    #: 视觉模型抄出来的全文（只有 by_model 的那几份有），给 AI 核对看的就是它
+    #: 给 AI 核对看的正文（2026-11-04 起每份读得出的文件都有：整理页读出来的那一份——Word 的段落与表、
+    #: PDF 的文字层与按版面划出来的表、图纸上整理好的玻璃清单；扫描件 / 图片是视觉模型抄出来的全文）。
+    #: 空着的那几种（Excel、CSV）AI 核对照旧自己按格子读
     text: str = ""
+    #: 这份文件里读出来的几张表 [(表名, 格子)]（Word 的表、PDF 上划出来的表、扫描件抄出来的「|」表），
+    #: 给 AI 核对看、AI 认成逐片明细时按它整张读
+    grids: list = field(default_factory=list)
+    #: 这一次有一步没做成、原因下一次可能就没了（视觉模型这次用不上、图上的尺寸这次没认成）：不记进读取备忘
+    retry: bool = False
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -131,11 +147,18 @@ class Box:
     #: 同一批玻璃的另一种写法被合掉了几份（带价料单 vs 提料分单，见 read_box）
     dropped_views: int = 0
 
+    def drawings_as_read(self) -> list:
+        """按图纸读的那几份（2026-11-05）：扫描件、照片抄成字之后，`drawings` 里留着的那份只是预览，不再当一张「读不出文字的图纸」
+        交给规则——原先真跑时核对报告「没核」那一行写「图纸「X.pdf」读不出文字内容（这份 PDF 是扫描件）」，而它的字明明抄出来了。
+        没抄成的那几份照旧交（框里说没读出、规则那边也说读不出，两边一致）。"""
+        other = {_norm_path(f.path) for f in self.files if f.doc_kind != "drawing"}
+        return [d for d in self.drawings if _norm_path(getattr(d, "path", "")) not in other]
+
     def has_content(self) -> bool:
         """这个框里有没有读出任何可比对的东西。"""
         return bool(self.contracts or self.material_lists or self.task_sheets
                     or self.texts or self.tables or self.documents
-                    or any(getattr(d, "readable", False)
+                    or any(getattr(d, "readable", False) or getattr(d, "features", None)
                            for d in self.drawings))
 
     def summary_text(self) -> str:
@@ -151,11 +174,17 @@ class Box:
         if self.task_sheets:
             n = sum(len(t.lines) for t in self.task_sheets)
             bits.append(f"任务单 {len(self.task_sheets)} 张（{n} 行）")
-        if self.drawings:
-            ok = sum(1 for d in self.drawings if getattr(d, "readable", False))
-            bits.append(f"图纸 {len(self.drawings)} 张"
-                        + (f"（其中 {len(self.drawings) - ok} 张读不出文字）"
-                           if ok < len(self.drawings) else ""))
+        # 「图纸」只数**按图纸读的**那几份（2026-11-04）：读文字层找图号时，说明书、报价单这类文字版 PDF 也挂一份在
+        # `drawings` 上，扫描件与照片也留着一份预览——原先它们都被数成「图纸 N 张（其中 N 张读不出文字）」，
+        # 而那份扫描件的字明明抄出来了
+        as_drawing = {_norm_path(f.path) for f in self.files
+                      if f.doc_kind == "drawing" and f.fmt not in ("pdf_scan", "image")}
+        drawings = [d for d in self.drawings if _norm_path(getattr(d, "path", "")) in as_drawing]
+        if drawings:
+            ok = sum(1 for d in drawings if getattr(d, "readable", False) or getattr(d, "features", None))
+            bits.append(f"图纸 {len(drawings)} 张"
+                        + (f"（其中 {len(drawings) - ok} 张读不出文字）"
+                           if ok < len(drawings) else ""))
         # JSON 摊出来的那张「字段 | 值」表不算「普通表格」——它在下面按 JSON 报，
         # 两处都数就成了「普通表格 1 张 + JSON 文件 1 份」，一份文件被说成两份。
         plain_tables = [t for t in self.tables
@@ -176,6 +205,12 @@ class Box:
                 fields = sum(len(t.rows) for t in self.tables
                              if getattr(t, "sheet_name", "") == JSON_SHEET)
                 bits.append(f"JSON 文件 {len(structured)} 份（{fields} 个字段）")
+        # 只读出了文字的那几份（Word、抄成字的扫描件与照片……）：原先一个字都不写，于是放一份 Word 进来，
+        # 那一行写着「读出 465 字文字」、框的小结却说「1 份文件都没读出可核对的内容」（2026-11-04）
+        docs = {_norm_path(d.path) for d in self.documents}
+        wordy = [f for f in self.files if f.read and f.doc_kind == "text" and _norm_path(f.path) not in docs]
+        if wordy:
+            bits.append(f"文字稿 {len(wordy)} 份")
         unread = sum(1 for f in self.files if not f.read)
         if not bits:
             return f"{len(self.files)} 份文件都没读出可核对的内容"
@@ -267,7 +302,8 @@ def _memo_config_sig() -> tuple:
         lim = auto_read_limits(cfg)
         vis = visual_params(cfg)
         return (lim.get("max_dxf_mb"), lim.get("max_pdf_pages"),
-                vis.get("enabled"), vis.get("material_table"), vis.get("min_piece_lines"))
+                vis.get("enabled"), vis.get("material_table"), vis.get("min_piece_lines"),
+                vis.get("auto_orient"))
     except Exception:  # noqa: BLE001 - 配置坏了照样读，只是备忘不区分配置
         return ()
 
@@ -287,7 +323,7 @@ def _memo_put(key, parts: dict) -> None:
     if key is None:
         return
     for bf in parts.get("files") or []:
-        if not bf.read and bf.fmt in ("pdf_scan", "image", "dwg"):
+        if (not bf.read and bf.fmt in ("pdf_scan", "image", "dwg")) or bf.retry:
             return                       # 这次没成的原因可能下次就没了（模型 / CAD 通道），不记
     frozen = copy.deepcopy(parts)
     with _MEMO_LOCK:
@@ -484,7 +520,7 @@ def read_into(box: Box, path: Path) -> None:
         # 老 xls 与 xlsx 的读法不同
         _read_sheet(box, path, kind)
     elif kind == "pdf_text":
-        _read_pdf_text(box, path, "pdf_text")
+        _read_pdf_text(box, path, "pdf_text", got)
     elif kind == "pdf_vector":
         # 矢量图纸 PDF 也走读图那条路（`open_any_drawing` 读得出图上文字与图号），
         # 别再丢给任务单解析器——那正是 CLAUDE.md 记的「存成 0 行明细的空壳任务单」。
@@ -495,8 +531,9 @@ def read_into(box: Box, path: Path) -> None:
         # DWG 现在照常转成 DXF 再读，转出来的超过自动读取的上限就不解析（见 _read_drawing）。
         _read_drawing(box, path, kind)
     elif kind in ("docx", "doc"):
-        # 老版 .doc 2026-10-25 起也读得了（bll/parsers/doc_io），与 docx 同一条路：全文进文字比对
-        _read_docx(box, path, kind)
+        # 老版 .doc 2026-10-25 起也读得了（bll/parsers/doc_io），与 docx 同一条路：全文进文字比对，
+        # 2026-11-04 起里面的表也读（整理页那一份读法，`box_content`）
+        _read_docx(box, path, kind, got)
     elif kind == "rtf":
         _read_text(box, path, text=_rtf_text(path), fmt="rtf")
     elif kind in ("xls_html", "xml_sheet"):
@@ -525,7 +562,9 @@ def read_into(box: Box, path: Path) -> None:
 
 #: `config/check_rules.yaml` 的 `visual` 段读不到时的缺省（升级机器上那份 YAML 是装机那天
 #: 铺的，新增的段一行都读不到——放行前审那条教训）。
-_VISUAL_DEFAULTS: dict = {"enabled": True, "material_table": True, "min_piece_lines": 3}
+#: `auto_orient`（2026-11-04）：抄字之前先把扫描件 / 照片摆正（同收件箱 `ai.auto_orient`，`bll/formats/auto_orient`）——
+#: 有文字层的页按字的方向判（零模型），扫描页、照片四个方向各一张问视觉模型（一份最多问 5 页）。
+_VISUAL_DEFAULTS: dict = {"enabled": True, "material_table": True, "min_piece_lines": 3, "auto_orient": True}
 
 #: 一行里「数字 × 数字」这样的尺寸（宽高都是三四位毫米数，中间是 × x * | 或空白）
 _SIZE_PAIR_RE = re.compile(r"(?<!\d)\d{3,4}(?:\.\d+)?\s*(?:[×xX*|]|\s)\s*\d{3,4}(?:\.\d+)?(?!\d)")
@@ -547,6 +586,7 @@ def visual_params(cfg: dict | None = None) -> dict:
             out[key] = section[key]
     out["enabled"] = bool(out["enabled"])
     out["material_table"] = bool(out["material_table"])
+    out["auto_orient"] = bool(out["auto_orient"])
     try:
         out["min_piece_lines"] = max(1, int(out["min_piece_lines"]))
     except (TypeError, ValueError):
@@ -567,14 +607,32 @@ def _transcribe(path: Path) -> tuple[str, str, str]:
     走的是格式页「提取文字」那条路（`content.read_content` → `ai_convert.extract_text`）：
     整份扫描 PDF 直发文字模型自己 OCR、图片交给视觉模型，判据与上限都在那边，这里不另写一份。
     **用例靠打桩这个函数**，别把它内联进 `_read_visual`。
+
+    抄之前先摆正（2026-11-04，同收件箱 `inbox/ai_read._source`，`visual.auto_orient` 开着时）：横着、倒着的扫描页与照片
+    原先照原样交出去，表一歪、行就对不齐。PDF 写一份转正的副本去读（`auto_orient.upright_pdf`，原件一个字节不动）；
+    照片照 EXIF 摆正之后再问一次视觉模型（`upright_image`）。按了停止就不抄。
     """
+    from bll.formats import auto_orient
     from bll.formats.ai_convert import extract_text
     from bll.formats.content import read_content
 
-    content = read_content(path)
+    stop = getattr(_STOP_TLS, "fn", None)
+    orient = bool(visual_params().get("auto_orient", True))
+    src = path
+    if orient and str(sniff(path).kind or "").startswith("pdf"):
+        fixed = auto_orient.upright_pdf(path, vision=True, should_stop=stop)
+        if fixed.stopped:
+            return "", "", "已停下，这一次没有读。"
+        src = Path(str(fixed.path))
+    content = read_content(src)
     if not content.ok:
         return "", "", content.note or "这份文件打不开。"
-    got = extract_text(content)
+    if orient and content.fmt == "image" and content.images:
+        turned, _note, stopped = auto_orient.upright_image(content.images[0], should_stop=stop)
+        if stopped:
+            return "", "", "已停下，这一次没有读。"
+        content.images[0] = turned
+    got = extract_text(content, should_stop=stop) if stop is not None else extract_text(content)
     if not got.ok or not (got.text or "").strip():
         return "", "", got.note or "没读出文字。"
     return got.text, got.method or "", ""
@@ -637,15 +695,31 @@ def _read_visual(box: Box, path: Path, fmt: str) -> None:
     # 2026-10-15：框里这一行只说读出了什么（数据），「视觉模型逐字抄出…（法子），需人工核对」删了
     note = f"{what}：{len(text)} 字。"
     doc_kind = "text"
-    if cfg["material_table"] and looks_like_piece_list(text, cfg["min_piece_lines"]):
-        ml, said = _recognize_table(path)
+    # 抄出来的表由程序认（2026-11-04，借整理页的读法）：抄字本来就把表按「|」隔开交回来，表头认得出编号、宽、高、数量的
+    # 读成料单行（每一页都算，原先那一道只看第 1 页），认不出的当普通表格；同一张表只走一条路
+    from bll.check import box_content
+
+    grids = box_content.text_grids(text)
+    ml, tables, said = box_content.split_grids(grids, source=str(path))
+    if ml is not None:
+        box.material_lists.append(ml)
+        doc_kind = "material_list"
+    elif cfg["material_table"] and looks_like_piece_list(text, cfg["min_piece_lines"]):
+        # 程序没认出表头、字又像逐片明细（手写清单、表头抄丢了）：照旧再按料单认一遍
+        ml, said_ml = _recognize_table(path)
         if ml is not None:
             box.material_lists.append(ml)
             doc_kind = "material_list"
-            note += "　" + said + "。"
+            said = "，".join(b for b in (said_ml, said) if b)
         # 没读成料单不说（2026-10-15：这份的字照样读出来了，AI 那一步没成而这一趟照样有结果，不报 AI 的工作状况）
+    if tables:
+        box.tables.extend(tables)
+        if doc_kind == "text":
+            doc_kind = "table"
+    if said:
+        note += "　" + said + "。"
     box.files.append(BoxFile(path=str(path), fmt=fmt, doc_kind=doc_kind, read=True,
-                             by_model=True, text=text, note=note))
+                             by_model=True, text=text, grids=grids, note=note))
 
 
 def _read_sheet(box: Box, path: Path, fmt: str) -> None:
@@ -706,19 +780,46 @@ def _read_generic_table(box: Box, path: Path, fmt: str, *, prefix: str = "",
                        f"{len(head.headers)} 列 {len(head.rows)} 行。{head.note}").strip()))
 
 
-def _read_pdf_text(box: Box, path: Path, fmt: str) -> None:
-    """文字版 PDF：先看是不是合同（看抬头不看文件名），再试任务单，都不是就当图纸读文字。"""
+def _upright_text_pdf(path: Path) -> Path:
+    """有文字层的 PDF 读之前先摆正（2026-11-04，同收件箱）：按每个字的方向判（零模型，`auto_orient.upright_pdf(vision=False)`），
+    倒着、横着的页写进一份转正的副本（落 `<data_root>/cache/rotated/`，原件一个字节不动）。
+
+    倒着的页 pdfplumber 读出来每一格逐字倒着（「93395.15」→「51.59339」），横着的页划出来的表整张转置——合同、任务单的解析
+    走的正是 pdfplumber。不用转、判不出、写不了副本的一律交回原件。"""
+    if not bool(visual_params().get("auto_orient", True)):
+        return path
+    try:
+        from bll.formats import auto_orient
+
+        fixed = auto_orient.upright_pdf(path, vision=False)
+        return Path(str(fixed.path))
+    except Exception as exc:  # noqa: BLE001 - 摆不正就照原件读
+        print(f"[check.box] 摆正 {path.name} 没成: {exc!r}", file=sys.stderr, flush=True)
+        return path
+
+
+def _read_pdf_text(box: Box, path: Path, fmt: str, got=None) -> None:
+    """文字版 PDF：先看是不是合同（看抬头不看文件名），再试任务单，都不是就当一份文件读（文字、表、扫描页）。
+
+    解析读的是摆正过的那一份（`_upright_text_pdf`），读出来的单据照旧记原件的路径（双击打开的是原件，页码一样）。
+    """
     from bll.parsers.pdf_contract import is_contract_pdf, parse_contract_pdf
 
-    if is_contract_pdf(path):
-        contract = parse_contract_pdf(path)
+    src = _upright_text_pdf(path)
+    if is_contract_pdf(src):
+        contract = parse_contract_pdf(src)
+        contract.source_file = str(path)
         box.contracts.append(contract)
         note = f"合同，客户 {contract.customer or '未提供'}，价档 {len(contract.price_rows)} 行"
-        n = _attach_contract_pieces(box, path, fmt)
+        n = _attach_contract_pieces(box, path, fmt, read_from=src)
         if n:
             note += f"，逐片明细 {n} 行"
-        box.files.append(BoxFile(path=str(path), fmt=fmt, doc_kind="contract",
-                                 read=True, note=note + "。"))
+        from bll.check import box_content
+
+        c = box_content.read_content(src)
+        box.files.append(BoxFile(path=str(path), fmt=fmt, doc_kind="contract", read=True, note=note + "。",
+                                 text=c.text if c is not None and c.ok else "",
+                                 grids=box_content.usable_grids(c.grids) if c is not None else []))
         return
 
     from bll.parsers.pdf_task_sheet import parse_task_sheets
@@ -726,29 +827,87 @@ def _read_pdf_text(box: Box, path: Path, fmt: str) -> None:
     # 页数过了自动读取的上限、第 1 页又不像任务单的，**不整份按任务单解析**（2026-10-04 复核）：
     # 任务单解析走 pdfplumber 逐页，150 页的说明书 / 报价单在这里先付 6 秒（380 页 30 秒、+0.9GB），
     # 付完才在下面被页数上限拒掉——上限等于没设。真任务单第 1 页就认得出单号或明细，照旧整份读、不设限。
-    if _skip_task_sheet_parse(path):
+    if _skip_task_sheet_parse(src):
         _read_drawing(box, path, fmt)
         return
 
-    sheets = parse_task_sheets(path)
+    sheets = parse_task_sheets(src)
     n = sum(len(t.lines) for t in sheets)
     if sheets and n:
+        for s in sheets:
+            s.source_file = str(path)
         box.task_sheets.extend(sheets)
         box.files.append(BoxFile(
             path=str(path), fmt=fmt, doc_kind="task_sheet", read=True,
             note=f"生产任务单 {len(sheets)} 张，共 {n} 行明细。"))
         return
 
-    # 既不是合同也不是任务单的文字版 PDF（图纸、说明、报价单…）：读文字，参与图号比对。
+    # 既不是合同也不是任务单的文字版 PDF（图纸、说明、报价单、订货明细…）：读文字，参与图号比对。
     # **不硬塞给某个解析器**——塞出来的是假数据，比读不出糟得多。
     # 按任务单读出来几张、却一行明细都没有的，**不当任务单收**（2026-10-04）：原先照收，
     # 框里说一句「生产任务单 N 张，共 0 行明细」，规则再拿这些空壳去比——CLAUDE.md 记的
     # 「空壳任务单」那句假话。改按文字读，并把为什么不当任务单写在说明最前面。
     # 那句「不当任务单用」只给**看着就是任务单**（认出了单号）的空壳说——parse_task_sheets
     # 对任何 PDF 都每页交一张，说明书、报价单前面都挂这句就是把它们说成了任务单（复核 2026-10-04）。
-    _read_drawing(box, path, fmt,
-                  lead=(f"按生产任务单读出 {len(sheets)} 张，但一行明细都没有，不当任务单用；"
-                        if any(getattr(s, "task_no", "") for s in sheets) else ""))
+    _read_document_pdf(box, path, src, fmt,
+                       lead=(f"按生产任务单读出 {len(sheets)} 张，但一行明细都没有，不当任务单用；"
+                             if any(getattr(s, "task_no", "") for s in sheets) else ""))
+
+
+def _read_document_pdf(box: Box, path: Path, src: Path, fmt: str, *, lead: str = "") -> None:
+    """不是合同、不是任务单的文字版 PDF，照整理页那样读（2026-11-04）：文字层照旧进图号比对（`_read_drawing`），
+    按版面划出来的表认得出逐片明细的读成料单、认不出的当普通表格；**没有文字层的那几页**（文字版 PDF 里夹着几页扫描件）
+    交给视觉模型抄成字接上（原先那几页一个字都没进来）。"""
+    from bll.check import box_content
+
+    _read_drawing(box, path, fmt, lead=lead)
+    bf = box.files[-1]
+    c = box_content.read_content(src)
+    if c is None or not c.ok:
+        return
+    grids = box_content.usable_grids(c.grids)
+    text = c.text
+    said = []
+    if c.images and visual_params().get("enabled", True):
+        extra, why = _transcribe_pages(c)
+        if extra:
+            text = (text + "\n\n" if text else "") + extra
+            box.texts.append(extra)
+            grids += box_content.text_grids(extra)
+            bf.by_model = True
+            said.append(f"没有文字层的 {len(c.images)} 页：{len(extra)} 字")
+        elif why:
+            bf.retry = True
+            said.append(f"没有文字层的 {len(c.images)} 页没读出内容：{why}")
+    ml, tables, got = box_content.split_grids(grids, source=str(path))
+    if ml is not None:
+        box.material_lists.append(ml)
+        bf.doc_kind = "material_list"
+    if tables:
+        box.tables.extend(tables)
+        if bf.doc_kind == "drawing":
+            bf.doc_kind = "table"
+    if got:
+        said.append(got)
+    bf.read = bool(bf.read or ml is not None or tables or (text or "").strip())
+    bf.text, bf.grids = text, grids
+    if said:
+        bf.note = (bf.note.rstrip("。") + "；" if bf.note else "") + "；".join(said) + "。"
+
+
+def _transcribe_pages(content) -> tuple[str, str]:
+    """一份文字版 PDF 里没有文字层的那几页（`content.images`，渲染好的图）交给视觉模型抄成字。返回 (抄出来的字, 没成的原因)。
+    只抄图那一半（文字层那一半已经有了），同整理页 `ai_convert.extract_text` 那一条。"""
+    from bll.formats.ai_convert import extract_text
+    from bll.formats.content import Content
+
+    only = Content(path=content.path, kind="pdf_scan", fmt="pdf_scan", images=list(content.images),
+                   pages=content.pages, ok=True)
+    stop = getattr(_STOP_TLS, "fn", None)
+    got = extract_text(only, should_stop=stop) if stop is not None else extract_text(only)
+    if not got.ok or not (got.text or "").strip():
+        return "", got.note or "没读出文字。"
+    return got.text, ""
 
 
 def _pdf_page_count(path: Path) -> int:
@@ -795,21 +954,30 @@ def _skip_task_sheet_parse(path: Path) -> bool:
 
 
 def _read_drawing(box: Box, path: Path, fmt: str, *, lead: str = "") -> None:
-    from bll.drawings import open_any_drawing
+    from bll import drawings as _drawings
+
+    open_any_drawing = _drawings.open_any_drawing   # 每次现取：用例按 `drawings.open_any_drawing` 打桩
 
     # 判档已经按内容做过了，把结论交给它——不交就又退回按后缀（没后缀的 DXF 读不了）。
     # `automatic=True`：拖进框就自动读的这条路按 2026-10-04 用户拍板设上限
     # （DXF 超过 80MB 不解析、图纸 / 附带的 PDF 超过 120 页不读，各说一句；数值在 check_rules.yaml）。
+    # `full=True`（2026-11-04，借整理页的读法）：DWG / DXF 一次读全，程序从图上整理出的玻璃（编号、宽高、片数）挂在图纸上，
+    # 跨框比对拿它与料单逐片对（`cross_box.index_box`，这一框没有别的逐片单据时）；矢量图纸 PDF 再按轮廓读每一片，
+    # 线条描出来的尺寸数字交给视觉模型认（`read_dims`，同整理页与收件箱；认过的按文件内容记在本机，同一份不再问）。
     stop = getattr(_STOP_TLS, "fn", None)
+    dims = fmt == "pdf_vector" and bool(visual_params().get("enabled", True))
+    kw = {"fmt": fmt, "automatic": True, "full": True, "read_dims": dims}
     if stop is not None:
-        doc = open_any_drawing(path, fmt=fmt, automatic=True, should_stop=stop)
-    else:
-        doc = open_any_drawing(path, fmt=fmt, automatic=True)
+        kw["should_stop"] = stop
+    doc = open_any_drawing(path, **kw)
     box.drawings.append(doc)
+    fx = getattr(doc, "features", None)
     box.files.append(BoxFile(
         path=str(path), fmt=fmt, doc_kind="drawing",
-        read=bool(getattr(doc, "readable", False)),
-        note=lead + str(getattr(doc, "note", "") or "")))
+        read=bool(getattr(doc, "readable", False)) or bool(getattr(fx, "figures", None)),
+        note=lead + str(getattr(doc, "note", "") or ""),
+        # 认图上描出来的尺寸这一次没认成（视觉模型用不上、没认全）：下一次再认，不记进读取备忘
+        retry=bool(dims and fx is not None and getattr(fx, "dims_unread", 0))))
 
 
 def _rtf_text(path: Path) -> str:
@@ -851,8 +1019,9 @@ def _read_text(box: Box, path: Path, *, text: str | None = None, fmt: str = "tex
     if table is not None:
         box.tables.append(table)
     how = json_note or f"{len(lines)} 行逐行比对（行里的图号也参与图号比对）"
+    # `text`：给 AI 核对看的正文（2026-11-04：原先 txt / json / RTF 的字 AI 核对一个都看不到，`_fill_view` 只认 docx 与 PDF）
     box.files.append(BoxFile(
-        path=str(path), fmt=fmt, doc_kind="text", read=True,
+        path=str(path), fmt=fmt, doc_kind="text", read=True, text=text[:_VIEW_TEXT_MAX],
         note=f"读出 {len(text)} 字文字：{how}。"))
 
 
@@ -874,6 +1043,10 @@ def _decode_text_file(path: Path) -> str:
 
 #: 一份 JSON 摊平之后最多取多少个字段（防一份几万行的导出把核对拖垮）
 _JSON_MAX_FIELDS = 3000
+
+#: 一份文本文件给 AI 核对留多少字（AI 那一侧每份最多看 `ai_review.max_chars_per_file`，缺省 1.2 万；
+#: 这里留够它、又不让一份几十 MB 的日志整份进读取备忘）。同整理页 `formats.yaml` 的 `text.max_chars` 缺省
+_VIEW_TEXT_MAX = 60000
 
 #: JSON 摊出来那张表的表名。**判据只此一处**：`summary_text` 靠它把 JSON 从
 #: 「普通表格」里摘出来单独说，两处各写一份字面量的下场就是改了一处另一处还数着。
@@ -951,48 +1124,56 @@ def _json_value(node) -> str:
     return str(node)
 
 
-def _read_docx(box: Box, path: Path, fmt: str) -> None:
-    try:
-        if fmt == "doc":
-            from bll.parsers.doc_io import doc_full_text
+def _read_docx(box: Box, path: Path, fmt: str, got=None) -> None:
+    """Word（docx / 老版 doc）：照整理页那样段落与表分开读（2026-11-04，`content._read_docx` / `_read_doc`）。
 
-            text = doc_full_text(path)
-        else:
-            from bll.parsers.docx_io import docx_full_text
+    全文照旧进图号与文字比对；表认得出编号、宽、高、数量的读成料单行（下单资料、订货明细常是 Word 表），
+    认不出的当普通表格按列比。原先只抽全文，说明里写着「Word 里的表格结构读不出明细」。"""
+    from bll.check import box_content
 
-            text = docx_full_text(path)
-    except Exception:  # noqa: BLE001 - 读不了就按读不出处理，不抛
-        text = ""
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    c = box_content.read_content(path, got)
+    text = c.text if c is not None and c.ok else ""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("【表格")]
     if not lines:
         box.files.append(BoxFile(
             path=str(path), fmt=fmt,
             note="这份 Word 里没读出文字（可能整页是图片），没法参与核对。"))
         return
     box.texts.extend(lines)
+    grids = box_content.usable_grids(c.grids)
+    ml, tables, said = box_content.split_grids(grids, source=str(path))
+    doc_kind = "text"
+    if ml is not None:
+        box.material_lists.append(ml)
+        doc_kind = "material_list"
+    if tables:
+        box.tables.extend(tables)
+        if doc_kind == "text":
+            doc_kind = "table"
     box.files.append(BoxFile(
-        path=str(path), fmt=fmt, doc_kind="text", read=True,
-        note=f"读出 {len(text)} 字文字（只参与图号与文字比对；"
-             "Word 里的表格结构读不出明细）。"))
+        path=str(path), fmt=fmt, doc_kind=doc_kind, read=True, text=text, grids=grids,
+        note=f"读出 {len(text)} 字文字" + (f"，{said}" if said else "") + "。"))
 
 
-def _attach_contract_pieces(box: Box, path: Path, fmt: str) -> int:
+def _attach_contract_pieces(box: Box, path: Path, fmt: str, *, read_from: Path | None = None) -> int:
     """合同表体是**逐片明细**时，把明细也收成料单（口径同 `importer.save_contract_pieces`）。
 
     厂里自己开的加工承揽合同表体一行一片玻璃，明细就写在合同里；不收进来，
     「合同 × 料单」这一框就只剩几行价档，逐片比对一行都对不上。
+    `read_from`：PDF 读摆正过的那一份（`_upright_text_pdf`），料单照旧记原件的路径。
     """
     try:
         if fmt.startswith("pdf"):
             from bll.parsers.pdf_contract import parse_material_list_pdf
 
-            ml = parse_material_list_pdf(path)
+            ml = parse_material_list_pdf(read_from or path)
         else:
             from bll.parsers.xls_material import parse_material_list
 
             ml = parse_material_list(path)
     except Exception:  # noqa: BLE001 - 合同本身已经读到了，明细读不出不该整份作废
         return 0
+    ml.source_file = str(path)
     n = sum(len(s.lines) for s in ml.sheets)
     if n:
         box.material_lists.append(ml)
@@ -1035,7 +1216,7 @@ def run_box_check(boxes: list[Box], rules_cfg: dict | None = None, *,
         contract=contracts[0] if contracts else None,
         material_lists=merged,
         task_sheets=[ts for b in boxes for ts in b.task_sheets],
-        drawings=[d for b in boxes for d in b.drawings])
+        drawings=[d for b in boxes for d in b.drawings_as_read()])
 
     # 2026-09-14：**认业务那 11 条规则只在真有业务单据时才跑。**
     # 在此之前无条件跑，于是拿两份跟玻璃毫无关系的表来对（用户要的「任意两份文件」），

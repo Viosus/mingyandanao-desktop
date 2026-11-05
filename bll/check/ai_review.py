@@ -232,17 +232,22 @@ def render_boxes(boxes, cfg: dict | None = None) -> list[FileView]:
     return views
 
 
+#: 核对框登记的档名 → 交给 `read_grids` 的读法（网页表格改名的假 xls、Excel 2003 XML 表格，2026-11-04：
+#: 原先按后缀交，假 xls 交给 xlrd 当场读不出，AI 核对看到的是「这份表格没读出格子」）
+_GRID_FMT = {"xls": "xls", "xlsx": "xlsx", "csv": "csv", "xls_html": "html", "xml_sheet": "xmlss"}
+
+
 def _fill_view(v: FileView, box, bf, p: dict) -> None:
     fmt = str(getattr(bf, "fmt", "") or "")
     max_rows = int(p["max_rows_per_table"])
     max_cols = int(p["max_cols_per_table"])
     max_chars = int(p["max_chars_per_file"])
     suffix = Path(v.path).suffix.lower()
-    if fmt in ("xls", "xlsx", "csv") or suffix in (".xls", ".xlsx", ".xlsm", ".csv"):
+    if fmt in _GRID_FMT or (not fmt and suffix in (".xls", ".xlsx", ".xlsm", ".csv")):
         from bll.check.table_read import read_grids
 
         for name, grid, n_rows, n_cols in read_grids(v.path, max_rows=max_rows,
-                                                     max_cols=max_cols):
+                                                     max_cols=max_cols, fmt=_GRID_FMT.get(fmt, "")):
             note = ""
             if n_rows > max_rows or n_cols > max_cols:
                 note = (f"原表 {n_rows} 行 {n_cols} 列，只给模型看了前 {min(n_rows, max_rows)} 行"
@@ -266,6 +271,29 @@ def _fill_view(v: FileView, box, bf, p: dict) -> None:
             v.note += f"　正文 {len(text)} 字，只给模型看了前 {max_chars} 字"
             text = text[:max_chars]
         v.text = text
+        _grid_views(v, getattr(bf, "grids", None), max_rows, max_cols)
+        return
+    drawing = next((d for d in (getattr(box, "drawings", []) or [])
+                    if str(getattr(d, "path", "")) == v.path), None)
+    own = str(getattr(bf, "text", "") or "")
+    if not own.strip() and drawing is not None and getattr(drawing, "digest", None):
+        # 图纸：程序整理的玻璃清单在前、图上散着的文字在后（同整理页 `content._read_drawing` 的排法：
+        # 文字超长被截的是尾巴，而比对最要紧的正是清单那几行）
+        texts = [str(t) for t in (getattr(drawing, "texts", []) or []) if str(t).strip()]
+        own = "\n".join(drawing.digest)
+        if texts:
+            own += "\n\n【图上的文字（散着的标注，按读到的顺序）】\n" + "\n".join(texts)
+    if own.strip() or getattr(bf, "grids", None):
+        # 2026-11-04 起读文件那一步把整理页读出来的那一份挂在 `BoxFile` 上（Word 的段落与表、PDF 的文字层与按版面划的表、
+        # txt / json / RTF 的全文、图纸整理好的清单）：给模型看的就是它，不再各格式另读一遍——原先 .doc、txt、json、RTF
+        # 走到下面那一支，什么都读不到，AI 核对对它们一片空白
+        if len(own) > max_chars:
+            v.note = f"正文 {len(own)} 字，只给模型看了前 {max_chars} 字"
+            own = own[:max_chars]
+        v.text = own
+        _grid_views(v, getattr(bf, "grids", None), max_rows, max_cols)
+        if not v.text.strip() and not v.tables:
+            v.note = v.note or "这份文件没读出可给模型看的文字。"
         return
     text = ""
     head_of = None
@@ -300,6 +328,20 @@ def _fill_view(v: FileView, box, bf, p: dict) -> None:
         v.note = f"正文 {len(text)} 字，只给模型看了前 {max_chars} 字"
         text = text[:max_chars]
     v.text = text
+
+
+def _grid_views(v: FileView, grids, max_rows: int, max_cols: int) -> None:
+    """读文件那一步读出来的表（`BoxFile.grids`）→ 给模型看的几张表，截到行列上限（模块读的仍是整张，见 `apply_mapping`）。"""
+    for name, grid in grids or []:
+        rows = [list(r) for r in grid or []]
+        n_rows = len(rows)
+        n_cols = max((len(r) for r in rows), default=0)
+        note = ""
+        if n_rows > max_rows or n_cols > max_cols:
+            note = (f"原表 {n_rows} 行 {n_cols} 列，只给模型看了前 {min(n_rows, max_rows)} 行"
+                    f" {min(n_cols, max_cols)} 列（模块读的是全表）")
+        v.tables.append(TableView(sheet=str(name), grid=[r[:max_cols] for r in rows[:max_rows]],
+                                  total_rows=n_rows, total_cols=n_cols, note=note))
 
 
 def _pdf_head_text(path: str, max_chars: int) -> tuple[str, int, int]:
@@ -767,10 +809,14 @@ def apply_mapping(boxes, views: list[FileView], u: dict, cfg: dict | None = None
                 continue
             from bll.check.table_read import MAX_COLS, MAX_ROWS, read_grids
 
-            # 模型看的是截过的前几行；模块读的是**全表**
-            full = next((g for g in read_grids(v.path, max_rows=MAX_ROWS, max_cols=MAX_COLS)
-                         if g[0] == tv.sheet), None)
-            grid = full[1] if full is not None else tv.grid
+            # 模型看的是截过的前几行；模块读的是**全表**。Word / PDF / 扫描件抄出来的表在读文件那一步就整张挂在
+            # `BoxFile.grids` 上了（2026-11-04），先用它；表格文件照旧按格子重读一遍
+            own = next((g for n, g in (getattr(bf, "grids", None) or []) if str(n) == tv.sheet), None)
+            full = None if own is not None else next(
+                (g for g in read_grids(v.path, max_rows=MAX_ROWS, max_cols=MAX_COLS,
+                                       fmt=_GRID_FMT.get(str(getattr(bf, "fmt", "") or ""), ""))
+                 if g[0] == tv.sheet), None)
+            grid = own if own is not None else (full[1] if full is not None else tv.grid)
             ml, said = build_material_list(grid, t, sheet=tv.sheet, source=v.path)
             if ml is None:
                 notes.append(f"文件 {v.index}「{v.name}」表「{tv.sheet}」：AI 给的列映射没过校验"

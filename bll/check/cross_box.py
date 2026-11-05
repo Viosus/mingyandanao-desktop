@@ -278,6 +278,27 @@ def index_box(box) -> BoxIndex:
         for v in getattr(d, "drawing_nos", []) or []:
             _add_drawing_no(idx, v, f"图纸「{name}」", path=dpath, kind="drawing")
 
+    if not idx.pieces:
+        # 图纸上程序读出的玻璃也参与逐片比对（2026-11-04，核对借整理页的读法）：「料单 × 图纸」是核对框最常见的一对，
+        # 原先图纸只出图号，两框一片都比不了。**只在这一框没有别的逐片单据时才用**——同一框里料单与图纸并着放，
+        # 两份都收进来片数就翻倍；宽高、片数是程序从图上读的（编号图的块属性与轮廓、矢量图纸 PDF 的标注），
+        # 落在加工图图框里的不拿（`box_content.drawing_pieces`）。
+        from bll.check.box_content import drawing_pieces
+
+        for d in box.drawings:
+            dpath = str(getattr(d, "path", "") or "")
+            name = Path(dpath).name or "图纸"
+            for p in drawing_pieces(d):
+                no = norm_glass_no(p["no"])
+                if not no:
+                    continue
+                _add_piece(idx, Piece(
+                    glass_no=no, width_mm=p["width"], height_mm=p["height"], qty=p["qty"],
+                    config=p["config"],
+                    where=f"{idx.label} / 图纸「{name}」/玻璃编号 {no}",
+                    at_where=f"{idx.label} / 图纸「{dpath}」/玻璃编号 {no}",
+                    src_path=dpath, src_kind="drawing"))
+
     if box.texts:
         from bll.dwg.dxf_reader import extract_drawing_nos
 

@@ -342,7 +342,8 @@ def test_check_files_says_so_when_nothing_could_be_read(conn, tmp_path, monkeypa
 
     said = file_tools.check_files(conn, {"file_ids": [_file(conn, img)]})
 
-    assert "读不出" in said
+    # 2026-11-04 起框的小结不再把没读出的扫描件数成「图纸 1 张（读不出文字）」，改说「1 份文件都没读出可核对的内容」
+    assert "读不出" in said or "没读出" in said
     assert "对得上的" not in said
 
 

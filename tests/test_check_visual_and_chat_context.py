@@ -68,21 +68,39 @@ def test_a_photo_is_transcribed_and_its_text_takes_part(tmp_path, monkeypatch) -
 
 
 def test_a_scanned_piece_list_becomes_material_rows_for_the_rules(tmp_path, monkeypatch) -> None:
-    """抄出来的字像逐片明细 → 再按料单识别一遍 → 规则拿到料单行去算。"""
-    from schemas.order import MaterialLine, MaterialList, MaterialSheet
+    """抄出来的表认得出编号、宽、高、数量 → 程序读成料单行，规则拿去算（2026-11-04：不再为它再问一次模型）。
 
+    抄字时两格并成一格的那几行（「1200 × 1800 | 1」，格数与表头对不上）只留编号、宽高数量一概空着——
+    照填就是把数量当高度（铁律 3）；这几行没读全在说明里照说。"""
     monkeypatch.setattr(from_files, "_transcribe", lambda path: (_LIST_TEXT, "假视觉模型", ""))
-    ml = MaterialList(source_file="x", sheets=[MaterialSheet(sheet_name="识别", lines=[
-        MaterialLine(seq=1, glass_no="BL-101", width_mm=1000, height_mm=2000, qty=2)])])
-    ml.warnings.append("模型认的")
-    monkeypatch.setattr(from_files, "_recognize_table", lambda path: (ml, "读成 1 行料单（只看第 1 页）"))
+    monkeypatch.setattr(from_files, "_recognize_table",
+                        lambda path: (_ for _ in ()).throw(AssertionError("程序认得出这张表，不该再问一次模型")))
     box = read_box([str(_png(tmp_path, "料单照片.png"))], label="核对框 1")
     got = box.files[0]
     assert got.read and got.by_model and got.doc_kind == "material_list"
-    assert box.material_lists and box.material_lists[0].sheets[0].lines[0].glass_no == "BL-101"
-    assert "读成 1 行料单（只看第 1 页）" in got.note           # 识别那一步交回来的那句原样接在后面（数据）
+    lines = box.material_lists[0].sheets[0].lines
+    assert [ln.glass_no for ln in lines] == ["BL-101", "BL-102", "BL-103"]
+    assert (lines[0].width_mm, lines[0].height_mm, lines[0].qty) == (1000, 2000, 2)
+    assert all(ln.width_mm is None and ln.height_mm is None and ln.qty is None for ln in lines[1:])
+    assert "料单 3 行（其中 2 行的宽高数量没读全）" in got.note
+    assert got.grids and got.grids[0][1][0] == ["玻璃编号", "宽", "高", "数量"]
     assert "又按料单识别了一遍" not in got.note and "抄出来的字" not in got.note   # 过程说明 2026-10-15 删了
-    assert "料单 1 份（1 行）" in box.summary_text()
+    assert "料单 1 份（3 行）" in box.summary_text()
+
+
+def test_a_scanned_list_the_program_cannot_read_still_asks_the_model_once(tmp_path, monkeypatch) -> None:
+    """抄出来的字像逐片明细、却认不出表头（手写清单、表头抄丢了）：照旧再按料单识别一遍。"""
+    from schemas.order import MaterialLine, MaterialList, MaterialSheet
+
+    text = "BL-101 1000×2000 2片\nBL-102 1200×1800 1片\nBL-103 900×1500 3片\n"
+    monkeypatch.setattr(from_files, "_transcribe", lambda path: (text, "假视觉模型", ""))
+    ml = MaterialList(source_file="x", sheets=[MaterialSheet(sheet_name="识别", lines=[
+        MaterialLine(seq=1, glass_no="BL-101", width_mm=1000, height_mm=2000, qty=2)])])
+    monkeypatch.setattr(from_files, "_recognize_table", lambda path: (ml, "料单 1 行（第 1 页）"))
+    box = read_box([str(_png(tmp_path, "手写清单.png"))], label="核对框 1")
+    got = box.files[0]
+    assert got.doc_kind == "material_list" and box.material_lists[0] is not None
+    assert "料单 1 行（第 1 页）" in got.note
 
 
 def test_when_the_model_reads_nothing_the_file_is_honestly_unread(tmp_path, monkeypatch) -> None:
@@ -117,9 +135,9 @@ def test_the_visual_switch_in_the_yaml_turns_it_off(tmp_path, monkeypatch) -> No
 def test_visual_params_fall_back_to_code_defaults() -> None:
     """升级机器上 check_rules.yaml 没有 visual 段：按代码缺省开着，不许静默变成关。"""
     got = from_files.visual_params({})
-    assert got == {"enabled": True, "material_table": True, "min_piece_lines": 3}
+    assert got == {"enabled": True, "material_table": True, "min_piece_lines": 3, "auto_orient": True}
     got = from_files.visual_params({"visual": {"min_piece_lines": "5", "material_table": False}})
-    assert got == {"enabled": True, "material_table": False, "min_piece_lines": 5}
+    assert got == {"enabled": True, "material_table": False, "min_piece_lines": 5, "auto_orient": True}
 
 
 def test_the_piece_list_gate_needs_several_size_pairs() -> None:

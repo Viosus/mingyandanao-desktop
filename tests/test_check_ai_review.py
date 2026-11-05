@@ -333,10 +333,14 @@ def test_the_automatic_box_check_stays_free_of_ai() -> None:
     """
     import re
 
-    for name in ("from_files.py", "cross_box.py", "generic_diff.py", "rules.py", "engine.py"):
+    # `box_content.py`（2026-11-04，借整理页读法的那一层）同样零模型：抄字、问方向、认图上的尺寸都在 from_files 的函数体里
+    for name in ("from_files.py", "cross_box.py", "generic_diff.py", "rules.py", "engine.py", "box_content.py"):
         src = (ROOT / "bll" / "check" / name).read_text(encoding="utf-8")
         assert not re.search(r"^\s*(from|import)\s+.*ai_review", src, re.M), name
         assert not re.search(r"^\s*(from|import)\s+bll\.ai\b", src, re.M), name
+    src = (ROOT / "bll" / "check" / "box_content.py").read_text(encoding="utf-8")
+    for banned in ("ai_convert", "scan_material", "llm_client", "extract_text", "read_dims=True"):
+        assert banned not in src, f"box_content.py 里出现了模型调用：{banned}"
 
 
 def test_a_short_number_is_only_found_as_a_whole_number() -> None:

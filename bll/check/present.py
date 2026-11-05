@@ -108,8 +108,9 @@ def _split_plain(where: str) -> tuple[str, str]:
     if not where:
         return "", ""
 
-    # 料单「<路径>」/<表>/<行>，以及通用表格比对的 表「<路径>」/<工作表>/第 N 行（键=值）
-    for prefix in ("料单「", "表「"):
+    # 料单「<路径>」/<表>/<行>，以及通用表格比对的 表「<路径>」/<工作表>/第 N 行（键=值）；
+    # 图纸「<路径>」/玻璃编号 X（2026-11-04 起图纸上读出的玻璃也参与跨框逐片比对，`cross_box.index_box`）
+    for prefix in ("料单「", "表「", "图纸「"):
         if where.startswith(prefix) and "」" in where:
             head, _, tail = where[len(prefix):].partition("」")
             parts = [p for p in tail.split(_PART_SEP) if p]

@@ -43,12 +43,19 @@ class AnyDrawing:
     #: 中文人话说明：这个文件能干什么、不能干什么
     note: str = ""
     warnings: list[str] = field(default_factory=list)
+    #: 只在 `open_any_drawing(full=True)` 时有（2026-11-04 核对借整理页的读法）：
+    #: 程序从图上整理的玻璃（`bll.dwg.pieces.PieceIndex`）、按轮廓读出的每一片（`bll.dwg.features.FeatureIndex`，
+    #: 矢量图纸 PDF 是 `pdf_figures` 那一份），以及整理成的几段文字（`drawing_sheets.digest_lines` / `FeatureIndex.digest_lines`）
+    pieces: object = None
+    features: object = None
+    digest: list[str] = field(default_factory=list)
 
 
 def open_any_drawing(path: str | Path, *,
                      thumbnail_dir: str | Path | None = None,
                      fmt: str = "", automatic: bool = False,
-                     convert_dwg: bool = True, should_stop=None) -> AnyDrawing:
+                     convert_dwg: bool = True, should_stop=None,
+                     full: bool = False, read_dims: bool = False) -> AnyDrawing:
     """打开任意格式的图纸。**认不出就如实说**，不硬塞给某个解析器。
 
     `fmt`：调用方已经**按内容**判出来的格式（"dxf" / "dwg" / "pdf_text" / "pdf_scan" /
@@ -65,6 +72,10 @@ def open_any_drawing(path: str | Path, *,
     `convert_dwg=False`：DWG 不叫转换器，只给版本号与缩略图（转换刚失败过、不想再跑一遍时用）。
     `should_stop`：DWG 转 DXF 那一步（转换器子进程，最长几分钟）按下就杀掉、不留半截（复核 2026-10-04：
     核对框里的 DWG 原先停不下来，关窗要等它转完）。
+    `full=True`（2026-11-04，核对框借整理页的读法）：DWG / DXF 走 `service.open_drawing_full` 一次读全（文字、小图、玻璃、
+    孔与门夹），矢量图纸 PDF 再按轮廓读每一片（`dwg.pdf_figures`）——挂在 `pieces` / `features` / `digest` 上。
+    `read_dims=True`：矢量图纸 PDF 上线条描出来的尺寸数字交给视觉模型认（同整理页 `content.read_content(drawing_dims=True)`），
+    只有 `full=True` 时才看它。
     """
     src = Path(path)
     if not src.is_file():
@@ -83,10 +94,18 @@ def open_any_drawing(path: str | Path, *,
 
     limits = auto_read_limits() if (automatic or _auto_on()) else {}
     if fmt in ("dwg", "dxf"):
+        if full and convert_dwg:
+            return _open_cad_full(src, fmt, max_dxf_mb=limits.get("max_dxf_mb", 0),
+                                  should_stop=should_stop)
         return _open_cad(src, fmt, thumbnail_dir, max_dxf_mb=limits.get("max_dxf_mb", 0),
                          convert_dwg=convert_dwg, should_stop=should_stop)
     if fmt in ("pdf_text", "pdf_vector"):
-        return _open_pdf_text(src, refuse_over=limits.get("max_pdf_pages", 0), fmt=fmt)
+        cap = int(limits.get("max_pdf_pages", 0) or 0)
+        out = _open_pdf_text(src, refuse_over=cap, fmt=fmt)
+        refused = cap > 0 and out.page_count > cap and not out.texts
+        if full and fmt == "pdf_vector" and not refused:
+            _add_pdf_figures(out, src, read_dims=read_dims, should_stop=should_stop)
+        return out
     if fmt in ("pdf_scan", "image"):
         return _open_picture(src, fmt, thumbnail_dir)
 
@@ -214,6 +233,93 @@ def _open_cad(src: Path, fmt: str, thumbnail_dir, *, max_dxf_mb: float = 0,
     else:
         out.note = "这张图里没有文字对象。"
     return out
+
+
+def _open_cad_full(src: Path, fmt: str, *, max_dxf_mb: float = 0, should_stop=None) -> AnyDrawing:
+    """DWG / DXF 一次读全（`service.open_drawing_full`，整理页「提取文字」与转 Excel 清单走的同一份）：
+    图上文字与图号照 `_open_cad` 那样交，外加程序整理的玻璃（`pieces`）、按轮廓读出的每一片（`features`）
+    与整理好的那几段文字（`digest`）。读不成时说的话与 `_open_cad` 一字不差（转换没成的那句由它说，不再转一遍）。"""
+    from bll.dwg.service import open_drawing_full
+
+    read = open_drawing_full(src, fmt=fmt, max_dxf_mb=max_dxf_mb, should_stop=should_stop)
+    if read.doc is None:
+        if fmt == "dwg" and should_stop is not None and _stopped(should_stop):
+            return AnyDrawing(path=str(src), fmt=fmt, note="已停下，这一次没有读。")
+        if fmt == "dwg" and not read.dxf_path:
+            # 转换本身没成：照 `_open_cad` 那样只取版本号与缩略图（不再叫一次转换器），那句「转成 DXF 那一步没成」+ 通道说明由它说
+            out = _open_cad(src, fmt, None, convert_dwg=False)
+            if read.why and read.why not in out.warnings:
+                out.warnings.append(read.why)
+            return out
+        return AnyDrawing(path=str(src), fmt=fmt, note=read.why or "这份图纸打不开。")
+    doc = read.doc
+    out = AnyDrawing(path=str(src), fmt=fmt)
+    out.texts = [t.text for t in getattr(doc, "texts", [])]
+    out.drawing_nos = list(getattr(doc, "drawing_nos", []) or [])
+    out.thumbnail_path = str(getattr(doc, "thumbnail_path", "") or "")
+    out.warnings = list(getattr(doc, "warnings", []) or [])
+    out.readable = bool(out.texts)
+    try:
+        from bll.formats.drawing_sheets import digest_lines
+
+        out.digest = list(digest_lines(read))
+    except Exception as exc:  # noqa: BLE001 - 整理清单是附加的一步，坏了不拖累整张图
+        import sys
+
+        print(f"[drawings] 整理 {src.name} 的清单出错: {exc!r}", file=sys.stderr, flush=True)
+    px = getattr(read, "pieces", None)
+    if px is not None and getattr(px, "ok", False):
+        out.pieces = px
+    fx = getattr(read, "features", None)
+    if fx is not None and getattr(fx, "ok", False):
+        out.features = fx
+    if out.readable:
+        out.note = (f"读出 {len(out.texts)} 条图内文字"
+                    + (f"、{len(out.drawing_nos)} 个图号" if out.drawing_nos else "")
+                    + _pieces_said(out) + "。")
+    else:
+        out.note = "这张图里没有文字对象" + _pieces_said(out) + "。"
+    return out
+
+
+def _pieces_said(d: AnyDrawing) -> str:
+    """「，图上整理出 73 种玻璃编号共 194 片」（数据，2026-11-04）。一片都没有就空串。"""
+    px = d.pieces
+    if px is not None and getattr(px, "pieces", None):
+        total = getattr(px, "total_qty", None)
+        return (f"，图上整理出 {len(px.pieces)} 种玻璃编号"
+                + (f"共 {total} 片" if total else ""))
+    fx = d.features
+    if fx is not None and getattr(fx, "figures", None):
+        return f"，图上按轮廓读出 {len(fx.figures)} 片玻璃"
+    return ""
+
+
+def _add_pdf_figures(out: AnyDrawing, src: Path, *, read_dims: bool, should_stop=None) -> None:
+    """矢量图纸 PDF：按轮廓与尺寸标注读出每一片（`bll/dwg/pdf_figures`，同整理页 `content._read_pdf_figures`），
+    挂在 `features` 上、整理好的那几行进 `digest`。首页写着任务单 / 合同抬头的画线单据不读；读不出就什么都不加。"""
+    try:
+        from bll.dwg.pdf_figures import read_pdf_figures
+        from bll.parsers.registry import _pdf_page_one_is_a_document  # noqa: PLC2701 - 判据只此一份
+
+        if _pdf_page_one_is_a_document(src):
+            return
+        fx = read_pdf_figures(src, read_dims=read_dims, should_stop=should_stop)
+    except Exception as exc:  # noqa: BLE001 - 细节进日志；读不出就照原来那份文字层走
+        import sys
+
+        print(f"[drawings] 读 {src.name} 的轮廓出错: {exc!r}", file=sys.stderr, flush=True)
+        return
+    if not getattr(fx, "figures", None):
+        return
+    out.features = fx
+    try:
+        out.digest = list(fx.digest_lines())
+    except Exception:  # noqa: BLE001 - 整理那几行出不来不影响图上读出的每一片
+        out.digest = []
+    said = str(getattr(fx, "note", "") or "").strip()
+    if said:
+        out.note = (out.note.rstrip("。") + "；" if out.note else "") + said.rstrip("。") + "。"
 
 
 def _stopped(should_stop) -> bool:

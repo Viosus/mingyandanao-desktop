@@ -234,8 +234,10 @@ def _ts_where(ts: TaskSheet, glass_no: str = "", seq: int | None = None) -> str:
     return src
 
 
-# 楼层编号的修饰后缀分隔（·直梯 / ，直梯 / 、飞边 等），关联匹配前剥掉
-_GLASS_NO_DECOR_RE = re.compile(r"[·，、,\s].*$")
+# 楼层编号的修饰后缀分隔（·直梯 / ，直梯 / 、飞边 等），关联匹配前剥掉。
+# 2026-11-05 加「；」「;」：转出来的合同编号写成「B-1；异形」「DBL-03；飞边」（`ai_form.tidy_glass_no`，员工合同也这么写），
+# 真模型跑组9 时合同对图纸 14 片一片都没对上——图纸那边是「B-1」
+_GLASS_NO_DECOR_RE = re.compile(r"[·，、,；;\s].*$")
 
 
 def norm_glass_no(text: str) -> str:

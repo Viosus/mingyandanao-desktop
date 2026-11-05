@@ -255,7 +255,9 @@ def test_check_box_reads_old_word_as_text(tmp_path) -> None:
     box = Box(label="核对框 1")
     read_into(box, p)
     assert box.files and box.files[0].fmt == "doc" and box.files[0].read
-    assert "第一段链接文字" in box.texts and "甲 | 乙" in box.texts
+    # 2026-11-04 起照整理页那样段落与表分开读：表那一行进文字比对时格与格之间是制表符，表本身另当普通表格比
+    assert "第一段链接文字" in box.texts and any("甲" in t and "乙" in t for t in box.texts)
+    assert box.tables and box.tables[0].headers == ["甲", "乙"]
 
 
 def test_knowledge_import_reads_old_word(tmp_path) -> None:

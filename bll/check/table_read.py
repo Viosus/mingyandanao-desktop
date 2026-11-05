@@ -283,8 +283,24 @@ def _merge_headers(first: list[str], second: list[str]) -> list[str]:
     return out
 
 
+def _trim_empty_columns(grid: list[list[str]]) -> list[list[str]]:
+    """右边整列都空着的那几列裁掉（2026-11-04）。
+
+    openpyxl 的 `max_column` 跟着「设过格式的格子」走：一张 10 列的料单常被说成 200 列（组4「玻璃幕墙.xlsx」、
+    组8「1026友玻.xlsx」实见），核对框那一行就写「200 列 30 行」，表头里多出 190 个「第N列」，比对时一列列比空格子。
+    只裁**整列从上到下都空**的右边那一截，中间的空列不动（列位对不上原件就没法定位）。同整理页 `content._trim_grid`。"""
+    width = 0
+    for row in grid:
+        for i in range(len(row) - 1, -1, -1):
+            if str(row[i] or "").strip():
+                width = max(width, i + 1)
+                break
+    return [list(row[:width]) for row in grid]
+
+
 def _from_grid(grid: list[list[str]], *, source: str, sheet_name: str,
                truncated: str = "") -> GenericTable:
+    grid = _trim_empty_columns(grid)
     head, why = _pick_header(grid)
     if head < 0:
         return GenericTable(source=source, sheet_name=sheet_name,
