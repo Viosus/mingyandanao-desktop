@@ -733,9 +733,13 @@ export const focusTick = reactive({ value: 0 })
 
 /** 「问 AI」那一句由服务端照电脑版拼（表格右键兜底、核对报告、Excel 页、AI收件箱页签） */
 export async function askAi(body: { kind: 'orders' | 'files' | 'final' | 'customers' | 'check' | 'excel' | 'inbox'
-    | 'accounts' | 'folders' | 'doc_preview' | 'outsource_folders';
+    | 'accounts' | 'folders' | 'doc_preview' | 'outsource_folders' | 'table';
   ids?: number[]; rows?: Record<string, unknown>[]; file_id?: number | null; name?: string;
-  order_id?: number | null }): Promise<void> {
+  order_id?: number | null;
+  /** kind='table' 时是哪一张表（服务端 routers/chat.py 的 ASK_TABLES：change_log / check_finding / excel_row / export_log /
+   *  products / rules / pages / memory / normalize / roles / price_item / price_rule / quote_doc / scan_row）；
+   *  rows 只交标识那几格（order_no / glass_no / drawing_no / task_no / rule_id / title / name / text） */
+  table?: string }): Promise<void> {
   try {
     const got = await api<{ text: string }>('chat/ask-text', { method: 'POST', body })
     if (got.text) prefill(got.text)

@@ -739,6 +739,15 @@ ASK_LABELS = {"orders": "订单", "files": "文件", "final": "已制合同", "c
               # 外协管理页左边那张订单文件夹表（2026-11-05，同电脑版 outsource_activity 的 install_row_menu(label="订单文件夹")）
               "outsource_folders": "订单文件夹"}
 
+#: 别的表（2026-11-05 网页版对齐）：`kind="table"` + `table=<下面的键>`，问句里叫它什么照电脑版那一张表的 install_row_menu label；
+#: 行由浏览器交那一行的标识（order_no / glass_no / drawing_no / title / name / text 这几格，`default_question` 认它们），
+#: 认不出就只说几条——同电脑版，一个字不编
+ASK_TABLES = {"change_log": "变更", "check_finding": "核对发现", "excel_row": "表格行", "export_log": "导出记录",
+              "products": "转出来的文件", "rules": "规则", "pages": "知识页", "memory": "记忆", "normalize": "归一映射",
+              "roles": "岗位", "price_item": "价目行", "price_rule": "加价规则", "quote_doc": "报价文件", "scan_row": "识别行"}
+#: 表格行里交上来的哪几格算标识（`default_question` 认的键）；别的格一律不收
+_ASK_ROW_KEYS = ("order_no", "glass_no", "drawing_no", "task_no", "rule_id", "title", "name", "text")
+
 
 class AskBody(BaseModel):
     kind: str = "orders"
@@ -750,6 +759,8 @@ class AskBody(BaseModel):
     name: str = ""
     #: AI收件箱页签：哪一单（问句里说是哪一单；看不见的那一单 404，同页签）
     order_id: int | None = None
+    #: kind="table" 时是哪一张表（`ASK_TABLES` 的键）
+    table: str = ""
 
 
 @router.post("/chat/ask-text")
@@ -775,6 +786,15 @@ def ask_text(body: AskBody, user: WebUser = Depends(current_user)) -> dict:
         from bll.excel.page_text import ask_ai_text
 
         return {"text": ask_ai_text(body.file_id, body.name)}
+    if body.kind == "table":
+        from bll.widgets.chat_text import default_question
+
+        label = ASK_TABLES.get(body.table)
+        if label is None:
+            raise bad_request(NO_SUCH_ACTION)
+        rows = [{k: str(r.get(k) or "")[:200] for k in _ASK_ROW_KEYS if r.get(k)}
+                for r in body.rows[:200] if isinstance(r, dict)]
+        return {"text": default_question(label, rows) if rows else ""}
     label = ASK_LABELS.get(body.kind)
     if label is None:
         raise bad_request(NO_SUCH_ACTION)
