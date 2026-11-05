@@ -182,6 +182,8 @@ _log = logging.getLogger(__name__)
 #: 2026-10-23 只用订单号：原先 A 列合同号、B 列单据号两格换成「订单号」一格（= `card_text.order_values` 的七格）
 #: 列名、排序与看法的说法、页签与区块的名字 2026-10-26 挪进 `bll/widgets/folder_text.py`（网页版资源页同一份），这里转引
 from bll.widgets import folder_text  # noqa: E402
+#: 文件那一格的悬停（云端：对象键 / 还没上云）只此一份在 bll（交付页导出历史与网页版资源页同一句，2026-11-05）
+from bll.exports_flow import history_cloud  # noqa: E402
 _ORDER_COLUMNS = folder_text.ORDER_COLUMNS
 _LOG_COLUMNS = folder_text.LOG_COLUMNS
 #: 「改单据类型」可选的类型码：只此一份在 bll（AI 的 file_set_kind 也用它，2026-10-14）
@@ -1176,8 +1178,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             for c, k in enumerate(_FINAL_VALUE_INDEXES):
                 item = QTableWidgetItem(str(values[k]))
                 if c == 0:
-                    key = str(f.get("oss_key") or "").strip()
-                    item_data_tip(item, f"云端：{key}" if key else "还没上云")
+                    item_data_tip(item, history_cloud(f))
                 table.setItem(r, c, item)
         table.fit_columns()
         self._final_note.setText(folder_text.final_note(len(files)))
@@ -2450,12 +2451,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
     def _grid_empty_text(self) -> str:
         """一张卡片都没有时网格正中那句话：列不出要说原因；筛空了要说是筛的；
         库本来就空着就**一个字不说**（2026-09-08：「导入资料」是常驻按钮，不必每次再劝一遍）。"""
-        if self._db_why:
-            return f"列不出订单：打不开数据库——{self._db_why}"
-        note = self._orders_note.text().strip()
-        if note:
-            return folder_text.filtered_none(note)
-        return ""
+        # 那几句在 `folder_text.grid_empty_text`（2026-11-05 网页版对齐挪过去，网页版资源页同一份）
+        return folder_text.grid_empty_text(self._orders_note.text(), self._db_why)
 
     def _fill_summary(self, overview: dict, order_rows: list[dict], sheet_counts: dict[int, int],
                       counts: dict) -> None:
@@ -2961,8 +2958,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                     if c == 0:
                         # 悬停不再显示本机路径（多数是别台机器上的 D:\ 路径或一条若依 URL），
                         # 说的是这份文件在云端的状态（2026-09-15）
-                        key = str(f.get("oss_key") or "").strip()
-                        item_data_tip(item, f"云端：{key}" if key else "还没上云")     # 数据，不是说明
+                        item_data_tip(item, history_cloud(f))     # 数据，不是说明（网页版同一份）
                     table.setItem(r, c, item)
             table.fit_columns()
             self._file_grid.set_items(card_text.file_cards(files))
@@ -3130,7 +3126,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         candidates = list(getattr(self, "_order_picker_labels", []))
         if not candidates:
             # 列不出 ≠ 没有：连不上库时候选表是空的，不能让人去「新建订单」（2026-09-15）
-            self._hint.setText(f"列不出订单：打不开数据库——{self._db_why}" if self._db_why
+            self._hint.setText(folder_text.orders_unavailable(self._db_why) if self._db_why
                                else "库里没有订单。")
             return None, False
         if not self._exec_dialogs:
@@ -4341,7 +4337,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if came_from is not None and self._folder_key is None \
                 and self._row_listed(self._order_rows, came_from):
             self._show_selected(came_from)
-        return "已回到资源列表"
+        return folder_text.BACK_TO_LIST
 
     def handle_back(self) -> bool:
         """壳层的「返回」/ Alt+左（2026-09-25）：在某一单的文件夹里、或「当前范围」视图里，先回资源列表
@@ -4614,7 +4610,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._scroll_card_into_view(self.current_order_id())
         if remember:
             self._remember_cards(folder_view=mode)
-        return f"已切换成{_VIEW_LABELS[mode]}" if changed else ""
+        return folder_text.view_switched(mode) if changed else ""
 
     def set_file_view(self, mode: str, *, remember: bool = True) -> str:
         """文件夹里的文件摆成大图标还是详细信息；记进 ui.yaml 的 `cards.file_view`（2026-09-28 起
@@ -4627,7 +4623,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             btn.setChecked(m == mode)
         if remember:
             self._remember_cards(file_view=mode)
-        return f"已切换成{_VIEW_LABELS[mode]}" if changed else ""
+        return folder_text.view_switched(mode) if changed else ""
 
     def set_view_mode(self, mode: str, *, remember: bool = True) -> str:
         """两个开关一起换（自检截图、测试与脚本用；界面上两对切换键各管各的）。"""
@@ -4680,7 +4676,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             # 还一回都没列出来过（连不上库）：没有可重排的，也别借重排摆出一个「0」——那是在说
             # 「没有」（P6 复核）。排法记下了，下回列出来就按它排
             self._emit_changed()
-        return f"已改成{labels[key]}"
+        return folder_text.sort_changed(key)
 
     def _remember_cards(self, **values) -> None:
         """记进 ui.yaml 的 cards 段（人点过的视图与排序，下次打开还是这样）。写不进去只记日志。

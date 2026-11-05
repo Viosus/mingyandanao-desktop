@@ -16,6 +16,9 @@
 `web/server/inbox.InboxHub`，颜色是 `card_text.INBOX_COLORS`）；列完订单把列着的单交给收件箱比指纹（同电脑版 `_inbox_scan`）；
 文件夹里多一个「AI收件箱」页签（里面的东西在 `web/server/routers/inbox.py`，进那一页签时当场零模型核对、改写订单状态那一步是写，
 在那边做）。
+2026-11-05 网页版对齐：列订单文件夹多交换了排法 / 看法、出了文件夹之后那一句（`sort_said` / `views_said` / `back_said`）、网格正中那一句
+（`empty_text`，`folder_text.grid_empty_text`）、「新建订单」能不能点（`can_new`）；岗位用不了收件箱时不摆状态片、没有「按收件状态」与
+「收件状态」那一格；进文件夹多交「已打开…」（`opened`）；文件行带第一格的悬停（`tips`，云端状态）。字都是电脑版那一份。
 """
 
 from __future__ import annotations
@@ -114,6 +117,7 @@ def _inbox_hub(request):
 
 def _files_json(files, folder_row=None) -> tuple[list[dict], list[dict]]:
     """(文件行, 文件卡片)。行带七格（`card_text.file_values`）+ 编号与看法。"""
+    from bll.exports_flow import history_cloud
     from bll.widgets import card_text, folder_text
 
     shown = [folder_text.shown_file(f, folder_row) for f in files or []]
@@ -121,7 +125,9 @@ def _files_json(files, folder_row=None) -> tuple[list[dict], list[dict]]:
     for f in shown:
         rows.append({"id": int(f["id"]), "values": list(card_text.file_values(f)), "file_name": f.get("file_name") or "",
                      "preview": _preview_of(f), "on_cloud": bool(str(f.get("oss_key") or "").strip()),
-                     "doc_kind": str(f.get("doc_kind") or "")})
+                     "doc_kind": str(f.get("doc_kind") or ""),
+                     # 第一格（文件名）的悬停：这份文件在云端的状态（数据；同电脑版 `_fill_files` / `_fill_final`）
+                     "tips": [history_cloud(f)]})
     return rows, _cards_json(card_text.file_cards(shown))
 
 
@@ -140,6 +146,9 @@ def _preview_of(f: dict) -> str:
         return "text"
     if preview_kind(name) == "excel":
         return "excel"
+    if preview_kind(name) == "docx":
+        # Word 看文字（2026-11-05 网页版对齐，同电脑版资源页「预览」一份 Word；preview.py 的 docx_text）
+        return "docx"
     return "download"
 
 
@@ -173,15 +182,21 @@ def orders(request: Request, customer: str = "", order_no: str = "", project_nam
            user: WebUser = Depends(current_user)) -> dict:
     """列订单文件夹。`inbox` = 检索栏「收件状态」那一格选的组（`card_text.INBOX_GROUPS` 的组键，第 7 期）：只在列出来的
     这一批里按状态片筛（同电脑版，不重查库）；筛掉的那些单照样交给收件箱接着核对（排在列着的那几张后面）。"""
+    from bll.auth import limits
     from bll.store import customer_overview, stores
     from bll.widgets import card_text, folder_text
 
     raw = _raw_filters(customer, order_no, project_name, salesman, quality_grade, date_from, date_to)
-    sort_key = sort if sort in card_text.SORT_KEYS else card_text.DEFAULT_SORT
-    group = inbox if any(inbox == k for k, _n, _l in card_text.INBOX_GROUPS) else ""
     ident = user.ctx.identity
-    hub = _inbox_hub(request)
+    # 这个岗位用不了收件箱（`orders.inbox`）：不摆状态片、检索栏没有「收件状态」、排法里没有「按收件状态」、也不交给收件箱核对
+    # （同电脑版 `_inbox.set_enabled` / `sort_choices` / `_apply_filter_collapse`，2026-11-05 网页版对齐）
+    inbox_ok = fx.allowed("orders.inbox", ident)
+    sort_keys = [k for k, _label in folder_text.SORT_CHOICES if k != "inbox" or inbox_ok]
+    sort_key = sort if sort in card_text.SORT_KEYS and sort in sort_keys else card_text.DEFAULT_SORT
+    group = inbox if inbox_ok and any(inbox == k for k, _n, _l in card_text.INBOX_GROUPS) else ""
+    hub = _inbox_hub(request) if inbox_ok else None
     chip = hub.chip if hub is not None else None
+    # 连不上库是 503、detail 是原因本身（`db.open_conn`）：首页与资源页把它摆进网格正中「列不出订单：打不开数据库——原因」
     with open_conn() as conn:
         filters = _resolve(conn, raw)
         locked = _locked_order(conn, order_no)
@@ -205,6 +220,7 @@ def orders(request: Request, customer: str = "", order_no: str = "", project_nam
     current = None
     if locked is not None:
         current = {"id": int(locked["id"]), "name": folder_text.current_name(locked)}
+    note = folder_text.filter_note(filters.describe(), group)
     return {
         "columns": list(folder_text.ORDER_COLUMNS),
         "rows": [{"id": int(o["id"]), "values": list(card_text.order_values(o)), "customer": str(o.get("customer") or ""),
@@ -214,14 +230,24 @@ def orders(request: Request, customer: str = "", order_no: str = "", project_nam
                   "tip": chip(int(o["id"]))[2] if chip is not None else ""} for o in rows],
         "cards": _cards_json(card_text.folder_cards(rows, sort_key=sort_key, inbox=chip)),
         "sort": sort_key,
-        "sorts": [{"key": k, "label": label} for k, label in folder_text.SORT_CHOICES],
+        "sorts": [{"key": k, "label": label} for k, label in folder_text.SORT_CHOICES if k in sort_keys],
+        # 换了排法 / 看法、出了文件夹之后结果行那一句（电脑版 `set_sort` / `set_folder_view` / `leave_folder` 同一份字，
+        # 句号同电脑版提示条的写法；2026-11-05 网页版对齐）
+        "sort_said": {k: folder_text.sort_changed(k) + "。" for k in sort_keys},
+        "views_said": {m: folder_text.view_switched(m) + "。" for m in folder_text.VIEW_LABELS},
+        "back_said": folder_text.BACK_TO_LIST + "。",
+        # 一张卡片都没有时网格正中那句（筛空了才说；库本来就空着一个字不说）
+        "empty_text": folder_text.grid_empty_text(note) if not rows else "",
+        # 「新建订单」那颗键：只看标过「信息收集完全」的文件夹的账号灰着（同电脑版 `_sync_new_order_btn`，闸门在 order_ops）
+        "can_new": not limits.confirmed_only(ident),
         # 检索栏「收件状态」那一格（第 7 期）：选项、选着哪一组、状态片的颜色、后台那一份的版本（变了就再取一次）
-        "inbox_groups": [{"key": k, "label": name} for k, name in folder_text.inbox_group_choices()],
+        "inbox_groups": ([{"key": k, "label": name} for k, name in folder_text.inbox_group_choices()]
+                         if inbox_ok else []),
         "inbox": group,
         "chip_colors": chip_colors(),
         "inbox_version": int(getattr(hub, "version", 0) or 0),
         "inbox_busy": bool(hub.is_busy()) if hub is not None else False,
-        "filter_note": folder_text.filter_note(filters.describe(), group),
+        "filter_note": note,
         # 写那一半要的名字（第 2 期）：「更多」「导入资料」两个菜单、右键「改状态」里能手改的那两种（电脑版同一份）
         # 岗位用不了的项不摆（2026-11-02，`MORE_FEATURES`；「导入资料」整个归 `orders.import`）
         "more_menu": [None if e is None else {"key": e[0], "label": e[1]} for e in folder_text.MORE_MENU
@@ -253,6 +279,7 @@ def _visible_order(conn, oid: int) -> dict:
 def folder(oid: int, user: WebUser = Depends(current_user)) -> dict:
     from bll.store import changelog, customer_overview, stores
     from bll.store.order_filter import LedgerFilter
+    from bll.store.order_ops import order_said
     from bll.widgets import card_text, folder_text
 
     with open_conn() as conn:
@@ -267,8 +294,11 @@ def folder(oid: int, user: WebUser = Depends(current_user)) -> dict:
     files, cards = _files_json(overview.get("files"), row)
     final_rows, _ = _files_json(final, row)
     title, missing = card_text.folder_title(row)
+    order_no = str(row.get("order_no") or "").strip()
     return {
         "id": int(oid),
+        # 进了这个文件夹之后结果行那一句（同电脑版 `_folder_opened_sentence`：只在这一单的文件真摆上了才这么说）
+        "opened": folder_text.folder_opened(order_no, "" if order_no else order_said(row), len(files)) + "。",
         "title": title,
         "title_missing": bool(missing),
         "meta": folder_text.folder_meta(row),

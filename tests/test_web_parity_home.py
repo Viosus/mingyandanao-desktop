@@ -61,7 +61,11 @@ def test_the_desktop_pages_take_the_sentence_from_bll():
     for rel in ("activity/home_activity.py", "activity/orders_activity.py"):
         text = (ROOT / rel).read_text(encoding="utf-8")
         assert "按现在的筛选列出来" not in text, rel
-        assert "filtered_none" in text, rel
+        # 资源页走 `grid_empty_text`（连列不出那一句一起），它里面转调的就是 filtered_none
+        assert "filtered_none" in text or "grid_empty_text" in text, rel
+    from bll.widgets import folder_text
+
+    assert folder_text.grid_empty_text("按客户 冠鲁 筛选") == folder_text.filtered_none("按客户 冠鲁 筛选")
 
 
 def test_new_order_folder_is_greyed_only_for_confirmed_only_accounts():

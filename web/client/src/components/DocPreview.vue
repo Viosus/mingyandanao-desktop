@@ -6,7 +6,8 @@
        （state.errorSoft，画的是格子的底，不是字）；双击（或 F2 / 回车）就能填：编辑框里先放这一格现在的值，「加工要求」整栏是多行框
        （Ctrl+回车填好），提货方式是三选一；程序算的格子（面积、金额、合计）不能填；
      - 填完交服务端：先存那一格、再拼一张（一格一格按先后来，不让两趟并着写）；拼回来的那一张换上，滚动位置留着；
-     - 右键一格：复制这一格、复制整行、问 AI（同电脑版那张表的右键）。
+     - 右键一格：复制这一格、复制整行、全选、问 AI（同电脑版那张表的右键：install_row_menu(kind="doc_preview")）；全选（右键或
+       Ctrl+A）之后「复制整行」「问 AI」讲全部的行，点一格就回到只讲那一行。
      进文件夹、换版式、文件或收件结论变了（父页交来的 `stamp` 变了）都重拼一次；攒 250 毫秒只拼一次（同电脑版 _preview_timer）。
      这里一件业务都不做；字只有名字（下拉项、键、表名）与数据（格子里的字、「空着 N 格」、没拼成的原因）。 -->
 <script setup lang="ts">
@@ -74,6 +75,8 @@ const busy = ref(false)
 const saving = ref(false)
 const sheetIndex = ref(0)
 const cur = ref({ r: -1, c: -1 })
+/** 全选着（右键「全选」/ Ctrl+A）：「复制整行」「问 AI」讲这一张的全部行 */
+const allRows = ref(false)
 const editing = ref<{ r: number; c: number; text: string; cell: PreviewCell } | null>(null)
 const menu = ref({ open: false, x: 0, y: 0, items: [] as MenuEntry[], on: (_k: string) => {} })
 const wrap = ref<HTMLElement | null>(null)
@@ -94,6 +97,7 @@ function onLayout(v: unknown) {
   layoutPick.value = String(v || '')
   sheetIndex.value = 0
   cur.value = { r: -1, c: -1 }
+  allRows.value = false
   editing.value = null
   void build()
 }
@@ -113,6 +117,7 @@ watch(() => [props.orderId, props.stamp], ([id], old) => {
     pv.value = null
     sheetIndex.value = 0
     cur.value = { r: -1, c: -1 }
+    allRows.value = false
   }
   schedule()
 }, { immediate: true })
@@ -261,6 +266,7 @@ function anchorOf(r: number, c: number): { r: number; c: number } {
 function pickSheet(i: number) {
   sheetIndex.value = i
   cur.value = { r: -1, c: -1 }
+  allRows.value = false
   editing.value = null
 }
 
@@ -319,6 +325,7 @@ function onEditKey(ev: KeyboardEvent) {
 function onCellDown(r: number, c: number) {
   if (editing.value && (editing.value.r !== r || editing.value.c !== c)) commitEdit()
   cur.value = { r, c }
+  allRows.value = false
 }
 
 function move(dr: number, dc: number) {
@@ -347,7 +354,8 @@ function onGridKey(ev: KeyboardEvent) {
   else if (ev.key === 'ArrowLeft') move(0, -1)
   else if (ev.key === 'ArrowRight') move(0, 1)
   else if ((ev.key === 'Enter' || ev.key === 'F2') && cur.value.r >= 0) startEdit(cur.value.r, cur.value.c)
-  else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'c') void copyCell()
+  else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'a') allRows.value = true
+  else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'c') void (allRows.value ? copyAllRows() : copyCell())
   else return
   ev.preventDefault()
 }
@@ -359,23 +367,42 @@ function rowText(r: number): string {
     .filter((t) => t).join('\t')
 }
 
+/** 全部的行（有字的那几行，每行一行、格间制表符） */
+function allRowsText(): string {
+  return rowIndexes.value.map((i) => rowText(i)).filter((x) => x).join('\n')
+}
+
+async function copyAllRows() {
+  const n = rowIndexes.value.length
+  emit('said', await copyText(allRowsText(), n > 1 ? zh.data.copyRowsWhat(n) : zh.data.copyRowWhat), false)
+}
+
 function onCellMenu(ev: MouseEvent, r: number, c: number) {
   ev.preventDefault()
-  cur.value = { r, c }
+  // 右键点在全选着的表里：照旧全选着（同电脑版：右键点在选中的行上不动选中）
+  if (!allRows.value) cur.value = { r, c }
   const text = cellOf(r, c)?.t ?? ''
   const shown = text.length <= 24 ? text : `${text.slice(0, 24)}…`
   const row = rowText(r)
+  const all = allRows.value
+  const n = rowIndexes.value.length
   const items: MenuEntry[] = [
     { key: 'cell', label: text ? zh.data.copyCell(shown) : zh.name.copyThisCell, disabled: !text },
-    { key: 'row', label: zh.name.copyRow, disabled: !row },
+    { key: 'row', label: all && n > 1 ? zh.data.copyRowN(n) : zh.name.copyRow, disabled: all ? !allRowsText() : !row },
+    { key: 'sep-all', label: '', divider: true },
+    { key: 'all', label: zh.name.selectAll, disabled: !n },
   ]
   if (isBuilt('chat') && can('chat')) items.push({ key: 'sep', label: '', divider: true }, { key: 'ask', label: zh.name.askAi })
   menu.value = {
     open: true, x: ev.clientX, y: ev.clientY, items, on: (key: string) => {
       menu.value.open = false
-      if (key === 'cell') void copyCell()
+      if (key === 'cell') void copyText(text, '').then((said) => emit('said', said, false))
+      else if (key === 'row' && all) void copyAllRows()
       else if (key === 'row') void copyText(row, zh.data.copyRowWhat).then((said) => emit('said', said, false))
-      else if (key === 'ask') void askAi({ kind: 'doc_preview', rows: [{ index: r }] })
+      else if (key === 'all') allRows.value = true
+      else if (key === 'ask') {
+        void askAi({ kind: 'doc_preview', rows: all ? rowIndexes.value.map((i) => ({ index: i })) : [{ index: r }] })
+      }
     },
   }
 }
@@ -435,7 +462,7 @@ async function save() {
       <a-button v-if="pv?.ok && pv.priced" :disabled="saving" @click="save">{{ pv.save_label }}</a-button>
     </div>
     <div v-if="sheet" ref="wrap" class="grid-wrap" tabindex="0" @keydown="onGridKey">
-      <table class="grid">
+      <table class="grid" :class="{ all: allRows }">
         <tbody>
           <tr v-for="r in rowIndexes" :key="r" :style="rowStyle(r)">
             <template v-for="c in colIndexes" :key="c">
@@ -545,6 +572,16 @@ async function save() {
 .grid td.cur {
   outline: 2px solid var(--accent-primary);
   outline-offset: -2px;
+}
+
+/* 全选着：每一格上铺一层选中色（格子自己的底色是模板的，铺在上面、不换掉它） */
+.grid.all td::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--table-sel);
+  opacity: 0.55;
+  pointer-events: none;
 }
 
 .cell-box {
