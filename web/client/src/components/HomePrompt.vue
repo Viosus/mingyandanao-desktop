@@ -6,7 +6,9 @@
      「收入文件夹」（2026-11-05，同电脑版 home_activity._into_folder）：只在挂着附件时露出来，岗位用不了「导入资料」或「放文件」时不摆；
      点了在键下面弹「追加进已有 / 新建文件夹」（名字与「能不能新建」由服务端交，/api/shell 的 into_folder），挑一单 / 填新建那一扇，
      定了才把本机文件交进暂存、在后台放（POST resources/into_folder，判据是整理页「放进云文件夹」那一份 bll/formats/to_folder）。
-     附件放完照留在框里（人可能接着要问明言AI 这几份）；这期间那颗键灰着，同一批不放两回。结果那一句交给首页写在下面那一行。 -->
+     附件放完照留在框里（人可能接着要问明言AI 这几份）；这期间那颗键灰着，同一批不放两回。结果那一句交给首页写在下面那一行。
+     `attach(files, library)`（2026-11-05 网页版对齐）：首页别处拖进来、在输入框外 Ctrl+V 粘进来的文件由首页交过来挂成附件
+     （同电脑版 home_activity.on_files_dropped / paste_files）；岗位用不了「放文件」（chat.files）时一概不收、回 false。 -->
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { api, errorText } from '../api'
@@ -18,7 +20,7 @@ import { can, session } from '../session'
 import { endTransfer, reportTransfer, startTransfer } from '../shell/progress'
 import type { MenuEntry } from '../types'
 import { filesIn, pickFiles, uploadFiles } from '../uploads'
-import { libraryFilesIn } from '../libraryClipboard'
+import { libraryFilesIn, type LibraryFile } from '../libraryClipboard'
 import ContextMenu from './ContextMenu.vue'
 import FolderPickerDialog, { type FolderWords } from './format/FolderPickerDialog.vue'
 import IconButton from './IconButton.vue'
@@ -59,6 +61,24 @@ function addFiles(list: File[]) {
   files.value = [...files.value, ...list.filter((f) => !files.value.some((x) => x.name === f.name && x.size === f.size))]
   emit('said', zh.result.attached(list.length), false)
 }
+
+/** 库里的文件（资源页拖来、复制来的 {id, name}）挂成附件：只挂名字，同一份不挂两回 */
+function addLibrary(rows: LibraryFile[]) {
+  for (const r of rows) if (!library.value.some((x) => x.id === r.id)) library.value.push({ id: r.id, name: r.name })
+}
+
+/** 首页别处交过来的（拖到页面上、在输入框外粘贴）：挂进会话框。岗位用不了「放文件」时不收、回 false */
+function attachGiven(local: File[], lib: LibraryFile[]): boolean {
+  if (!can('chat.files') || (!local.length && !lib.length)) return false
+  addLibrary(lib)
+  if (local.length) {
+    files.value = [...files.value, ...local.filter((f) => !files.value.some((x) => x.name === f.name && x.size === f.size))]
+  }
+  emit('said', zh.result.attached(local.length + lib.length), false)
+  return true
+}
+
+defineExpose({ attach: attachGiven })
 
 async function submit() {
   if (!canSend.value || busy.value) return
@@ -115,15 +135,10 @@ function onDrop(ev: DragEvent) {
   if (!data || !can('chat.files')) return
   if (Array.from(data.types || []).includes(LIBRARY_MIME)) {
     ev.preventDefault()
-    try {
-      const rows = JSON.parse(data.getData(LIBRARY_MIME) || '[]')
-      for (const r of Array.isArray(rows) ? rows : []) {
-        const id = Number(r?.id)
-        if (Number.isInteger(id) && !library.value.some((x) => x.id === id)) library.value.push({ id, name: String(r.name || '') })
-      }
-      emit('said', zh.result.attached(rows.length || 0), false)
-    } catch {
-      // 认不出就不收
+    const rows = libraryFilesIn(data)
+    if (rows.length) {
+      addLibrary(rows)
+      emit('said', zh.result.attached(rows.length), false)
     }
     return
   }
@@ -139,7 +154,7 @@ function onPaste(ev: ClipboardEvent) {
   const lib = libraryFilesIn(ev.clipboardData)
   if (lib.length) {
     ev.preventDefault()
-    for (const r of lib) if (!library.value.some((x) => x.id === r.id)) library.value.push(r)
+    addLibrary(lib)
     emit('said', zh.result.attached(lib.length), false)
     return
   }

@@ -4,6 +4,8 @@
        手写的那几条一枚删除键（常显，删不问——删错了再写一条就是）；点一行：有去处的去那一页，没有的当勾了一下；
      - 「记一条」：点加号露出一行输入框（收起着也记得了），回车记、Esc 取消，空的不记；
      - 空着只写「没有待办」；数据那边有一句（取会后待办没成之类）就只写那一句——取不到不等于没有。
+     2026-11-05 网页版对齐：一行照电脑版 ui/widgets/todo_bar._TodoRow 的先后摆——勾选框、种类、待办原文、说明（自己一列，
+     放不下省略、悬停全文）、删除键；勾选框只给勾得掉的那两种（会后 / 手写，`TodoItem.can_toggle`）；拉会后待办时表头转个圈（`busy`）。
      本件只摆、只发事件，做什么由首页决定。字只有名字与数据（铁律 12）。 -->
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
@@ -13,7 +15,7 @@ import type { TodoItem } from '../types'
 
 const MAX_ROWS = 8
 
-const props = defineProps<{ items: TodoItem[]; note: string; collapsed: boolean }>()
+const props = defineProps<{ items: TodoItem[]; note: string; collapsed: boolean; busy?: boolean }>()
 const emit = defineEmits<{
   (e: 'toggle'): void
   (e: 'activate', item: TodoItem): void
@@ -29,6 +31,11 @@ const editor = ref<{ focus: () => void } | null>(null)
 const shown = computed(() => props.items.slice(0, MAX_ROWS))
 const more = computed(() => Math.max(0, props.items.length - MAX_ROWS))
 const openCount = computed(() => props.items.filter((t) => !t.done).length)
+
+/** 勾得掉吗（服务端照电脑版 `TodoItem.can_toggle` 交 `can_toggle`；没交这一格时当勾得掉，同原先） */
+function canToggle(t: TodoItem): boolean {
+  return (t as TodoItem & { can_toggle?: boolean }).can_toggle !== false
+}
 
 async function startAdd() {
   adding.value = true
@@ -54,6 +61,7 @@ function cancel() {
     <header class="bar-head">
       <span class="bar-title">{{ zh.name.todoItems }}</span>
       <span v-if="openCount" class="count" data-kind="data">{{ openCount }}</span>
+      <a-spin v-if="busy" size="small" class="spin" />
       <span class="gap" />
       <IconButton icon="plus" :name="zh.name.addTodoItem" @click="startAdd" />
       <IconButton :icon="collapsed ? 'chevron-down' : 'chevron-up'"
@@ -71,12 +79,13 @@ function cancel() {
         tabindex="0"
         @click="emit('activate', t)"
         @keydown.enter="emit('activate', t)"
-        @keydown.space.prevent="emit('done', t, !t.done)"
+        @keydown.space.prevent="canToggle(t) && emit('done', t, !t.done)"
       >
-        <a-checkbox :checked="t.done" :aria-label="zh.name.done" @click.stop
+        <a-checkbox v-if="canToggle(t)" :checked="t.done" :aria-label="zh.name.done" @click.stop
                     @change="(e: any) => emit('done', t, e.target.checked)" />
-        <span class="line-title" :class="{ finished: t.done }" :title="t.detail || t.title" data-kind="data">{{ t.title }}</span>
         <span class="tag" data-kind="data">{{ t.kind_zh }}</span>
+        <span class="line-title" :class="{ finished: t.done }" :title="t.title" data-kind="data">{{ t.title }}</span>
+        <span v-if="t.detail" class="line-detail" :title="t.detail" data-kind="data">{{ t.detail }}</span>
         <IconButton v-if="t.kind === 'manual'" icon="trash" :name="zh.name.removeTodo" :size="14"
                     @click.stop="emit('remove', t)" />
       </div>
@@ -140,11 +149,25 @@ function cancel() {
 }
 
 .line-title {
-  flex: 1;
+  flex: 3;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 说明那一列（同电脑版 homeTodoDetail：原文占 3 份、说明占 2 份） */
+.line-detail {
+  flex: 2;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.spin {
+  line-height: 0;
 }
 
 .line-title.finished {

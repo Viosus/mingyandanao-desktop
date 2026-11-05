@@ -242,3 +242,9 @@ def filter_note(describe: str, inbox_group: str = "") -> str:
         bit = f"收件状态「{card_text.inbox_group_name(inbox_group)}」"
         active = f"{active}、{bit}" if active else bit
     return f"按 {active} 筛选" if active else ""
+
+
+def filtered_none(note: str) -> str:
+    """筛过之后一个订单文件夹都没列出来时，网格正中那句话（首页、资源页同一句；2026-11-05 从两个页面挪来，
+    网页版首页同一份）。`note` 是 `filter_note` 那一句（「按 … 筛选」）；没筛的时候不该调它。"""
+    return f"按现在的筛选列出来 0 个订单文件夹（{note}）。"

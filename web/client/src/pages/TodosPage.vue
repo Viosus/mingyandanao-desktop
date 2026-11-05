@@ -5,9 +5,11 @@
        勾选框勾掉；手写的双击或右键「修改」开小窗改，右键「清掉提醒时间」「删除」；会后的双击去会话记录那一场；
      - 底下「修改」「删除」「清掉做完的」，只对手写的；
      - 两行字：数据那边的一句（会后待办取的结果 / 没取的原因、一条都没有时「没有待办」），人刚做的那一下的结果。
-     字全由服务端照电脑版逐字给（结果句）或在 locale 里（名字）。到点提醒在 shell/TodoReminder.vue。 -->
+     字全由服务端照电脑版逐字给（结果句）或在 locale 里（名字）。到点提醒在 shell/TodoReminder.vue。
+     键盘（2026-11-05 网页版对齐，同电脑版那棵 QTreeWidget）：清单拿得到焦点，上下键在几条之间挪（组名那一行跳过，Home / End 到头到尾），
+     空格勾掉 / 取消勾选中的那一条（只给勾得掉的：会后与手写，`can_toggle`）；勾选框只摆在勾得掉的那几条上。 -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, errorText } from '../api'
 import ContextMenu from '../components/ContextMenu.vue'
 import IconButton from '../components/IconButton.vue'
@@ -45,6 +47,8 @@ const current = computed(() => byKey.value.get(selected.value) ?? null)
 const manualSelected = computed(() => current.value?.kind === 'manual')
 const anyDoneManual = computed(() => items.value.some((t) => t.done && t.kind === 'manual'))
 
+const treeEl = ref<HTMLElement | null>(null)
+
 const groups = computed(() => {
   const out: { key: string; name: string; rows: TodoItem[] }[] = []
   for (const g of payload.value?.groups ?? []) {
@@ -54,6 +58,50 @@ const groups = computed(() => {
   }
   return out
 })
+
+/** 清单上从上到下的那几条（组名那一行不算）：上下键照它挪 */
+const flatRows = computed(() => groups.value.flatMap((g) => g.rows))
+
+/** 勾得掉吗（服务端照电脑版 `TodoItem.can_toggle` 交 `can_toggle`；没交这一格时当勾得掉，同原先） */
+function canToggle(t: TodoItem): boolean {
+  return (t as TodoItem & { can_toggle?: boolean }).can_toggle !== false
+}
+
+function pickRow(item: TodoItem) {
+  selected.value = item.key
+  treeEl.value?.focus({ preventScroll: true })
+}
+
+function scrollToSelected() {
+  void nextTick(() => {
+    const el = treeEl.value?.querySelector<HTMLElement>(`tr[data-key="${CSS.escape(selected.value)}"]`)
+    el?.scrollIntoView({ block: 'nearest' })
+  })
+}
+
+/** 清单上的键：上下键挪选中（Home / End 到头到尾），空格勾掉 / 取消（同电脑版 QTreeWidget 的可勾项） */
+function onTreeKey(ev: KeyboardEvent) {
+  if (ev.target !== treeEl.value) return
+  const rows = flatRows.value
+  if (!rows.length) return
+  const at = rows.findIndex((t) => t.key === selected.value)
+  let next = -1
+  if (ev.key === 'ArrowDown') next = at < 0 ? 0 : Math.min(rows.length - 1, at + 1)
+  else if (ev.key === 'ArrowUp') next = at < 0 ? rows.length - 1 : Math.max(0, at - 1)
+  else if (ev.key === 'Home') next = 0
+  else if (ev.key === 'End') next = rows.length - 1
+  else if (ev.key === ' ' || ev.key === 'Spacebar') {
+    ev.preventDefault()
+    const item = at >= 0 ? rows[at] : null
+    if (item && canToggle(item) && !busy.value) void toggle(item, !item.done)
+    return
+  } else {
+    return
+  }
+  ev.preventDefault()
+  selected.value = rows[next].key
+  scrollToSelected()
+}
 
 const noteText = computed(() => note.value || (payload.value && items.value.length === 0 ? zh.data.noTodos : ''))
 
@@ -133,6 +181,8 @@ async function add() {
 async function toggle(item: TodoItem, done: boolean) {
   selected.value = item.key
   await call(`todos/${encodeURIComponent(item.key)}`, { method: 'PUT', body: { done } })
+  // 勾完重摆了清单：键盘接着停在清单上（空格勾的那一下焦点本来就在这儿）
+  scrollToSelected()
 }
 
 function openEdit(item: TodoItem | null = current.value) {
@@ -229,7 +279,7 @@ onBeforeUnmount(() => job?.close())
       <a-button type="primary" :disabled="busy" @click="add">{{ zh.name.addTodo }}</a-button>
     </div>
 
-    <div class="tree panel">
+    <div ref="treeEl" class="tree panel" tabindex="0" @keydown="onTreeKey">
       <table>
         <thead>
           <tr>
@@ -246,14 +296,15 @@ onBeforeUnmount(() => job?.close())
             v-for="t in g.rows"
             :key="t.key"
             class="todo-row"
+            :data-key="t.key"
             :class="{ on: t.key === selected, done: t.done }"
-            @click="selected = t.key"
+            @click="pickRow(t)"
             @dblclick="onDouble(t)"
             @contextmenu.prevent="onContext($event, t)"
           >
             <td :title="t.detail || t.title" data-kind="data">
               <div class="title-cell">
-                <a-checkbox :checked="t.done" :disabled="busy" :aria-label="t.title"
+                <a-checkbox v-if="canToggle(t)" :checked="t.done" :disabled="busy" :aria-label="t.title" tabindex="-1"
                             @click.stop @change="(e: any) => toggle(t, e.target.checked)" />
                 <span class="todo-title">{{ t.title }}</span>
               </div>
@@ -342,6 +393,11 @@ onBeforeUnmount(() => job?.close())
   flex: 1;
   min-height: 0;
   overflow: auto;
+  outline: none;
+}
+
+.tree:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--accent-primary);
 }
 
 table {

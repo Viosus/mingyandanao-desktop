@@ -10,6 +10,10 @@
   `find?q=&page=` 在那一页（没给页就每一页）找那串字，回矩形（点，原点左上、`/Rotate` 已算进去，与 `pages` 的尺寸同一个坐标）
   ——**点亮只画在浏览器的视图上**，文件一个字节都不动（同电脑版 `pdf_render.find`）；接在结果后面那半句照电脑版
   `viewer_text.highlight_said`。
+- **Word 看文字**（2026-11-05 网页版对齐，同电脑版资源页 `_preview_docx`）：`GET files/{id}/docx_text`、
+  `GET preview/src/{来源}/docx_text`——抽出全文（段落 + 表格按行拼，`viewer_text.docx_text_or_empty`，电脑版同一份）交回
+  `{title, text, said}`；一个字都没读出来时 `text` 空、`said` 是那半句原因（`viewer_text.docx_empty`），浏览器照旧摆「下载」。
+  只认 .docx（老 .doc 照旧下载）；不是 .docx 的 400。
 
 取件同「取一份文件」那一条（`blobs.materialize`）：没上云的照实说取不到（网页上的服务器手里没有那份本机文件）。
 pdfium 不是线程安全的：渲染与找字走 `pdf_render.PageRenderer`，每一句都在 `pdfium_guard.held()` 里。
@@ -45,6 +49,8 @@ PX_MIN = 200
 SRC_RE = re.compile(r"^(lib)-(\d{1,12})$|^(staged)-([0-9a-f]{24})$")
 #: 来源认不出时那一句
 BAD_SOURCE = "要预览的文件认不出来。"
+#: 要看文字的不是一份 .docx 时那一句
+NOT_DOCX = "这份文件不是 Word（.docx），看不了文字。"
 
 #: 取过的件：(数据盘, 编号) → (云端键 + 哈希, 本机路径)。同一份文件翻页时不每一页都去核一次哈希
 _PATHS: dict = {}
@@ -182,6 +188,25 @@ def _render_page(path: Path, ident: str, n: int, px: int):
                         headers={"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff"})
 
 
+def _docx_json(path: Path, name: str) -> dict:
+    from bll.widgets import viewer_text
+
+    if not str(name or "").lower().endswith(".docx"):
+        raise bad_request(NOT_DOCX)
+    text = viewer_text.docx_text_or_empty(path)
+    return {"title": viewer_text.docx_title(name), "text": text,
+            "said": "" if text.strip() else viewer_text.docx_empty(name) + "。"}
+
+
+@router.get("/files/{fid}/docx_text")
+def docx_text(fid: int, user: WebUser = Depends(current_user)) -> dict:
+    """一份库里的 Word（.docx）的全文（同电脑版资源页「预览」一份 Word：看文字）。"""
+    from bll.ai.tools import name_of
+
+    path, row = _local(fid)
+    return _docx_json(path, name_of(row) or str(row.get("file_name") or ""))
+
+
 @router.get("/files/{fid}/page/{n}")
 def page(fid: int, n: int, px: int = Query(1600), user: WebUser = Depends(current_user)):
     path, row = _local(fid)
@@ -202,6 +227,12 @@ def src_pages(src: str, user: WebUser = Depends(current_user)) -> dict:
 def src_page(src: str, n: int, px: int = Query(1600), user: WebUser = Depends(current_user)):
     path, ident, _name = source_path(user, src)
     return _render_page(path, ident, n, px)
+
+
+@router.get("/preview/src/{src}/docx_text")
+def src_docx_text(src: str, user: WebUser = Depends(current_user)) -> dict:
+    path, _ident, name = source_path(user, src)
+    return _docx_json(path, name)
 
 
 @router.get("/preview/src/{src}/content")

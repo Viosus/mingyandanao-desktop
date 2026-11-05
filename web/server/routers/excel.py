@@ -81,7 +81,10 @@ def meta(user: WebUser = Depends(current_user)) -> dict:
                  "pasted": pt.PASTED_SHAPE, "discard_body": pt.DISCARD_BODY_SHAPE, "save_label": pt.SAVE_LABEL_SHAPE,
                  "conflict_body": pt.CONFLICT_BODY_SHAPE, "conflict": pt.CONFLICT_SAID,
                  "image_unreadable": pt.IMAGE_UNREADABLE, "preview_title": pt.PREVIEW_TITLE_SHAPE,
-                 "copy_gone": pt.COPY_GONE},
+                 "copy_gone": pt.COPY_GONE,
+                 # 资源页拖来 / 复制来的库里的文件（2026-11-05 网页版对齐，同电脑版 on_library_files_dropped）：
+                 # 没带编号的不收那一句；几份一起来只开第一份时接在结果后面那半句（{n} = 没开的几份）
+                 "no_library_id": pt.NO_LIBRARY_ID, "only_first": pt.only_first(1).replace("1", "{n}", 1)},
         "image_row_min_px": pt.IMAGE_ROW_MIN_PX,
         "accept": ".xlsx,.xls",
     }

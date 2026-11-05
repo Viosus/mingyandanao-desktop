@@ -3,14 +3,16 @@
      - 滚轮（竖着滚、横着滚都算）左右滑；滑到头再滚就不吃这一下（交给页面）；
      - 被遮住的那一侧边上浮一枚圆钮（画出来的折线箭头，不是字符），点一下往那边滑一张；名字是服务端交的「向左滑」「向右滑」；
      - Tab 到一张被遮住的卡，自动滑到它整张露出来（被圆钮压着也不算露出来）；
-     - 右键一张卡交给首页（菜单「不显示「X」」/「管理…」由首页摆）。 -->
+     - 右键一张卡交给首页（菜单「不显示「X」」/「管理…」由首页摆）；
+     - `disabled` 里的那几张灰着、点不中（2026-11-05：只看标过「信息收集完全」的文件夹的账号，「新建订单文件夹」灰着，
+       同电脑版 home_activity._sync_quick_limits；哪几张由服务端 home/quick 交）。 -->
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import LineIcon from './LineIcon.vue'
 
 export interface QuickCard { key: string; title: string; icon: string; page: string }
 
-const props = defineProps<{ cards: QuickCard[]; edges: { left?: string; right?: string } }>()
+const props = defineProps<{ cards: QuickCard[]; edges: { left?: string; right?: string }; disabled?: string[] }>()
 const emit = defineEmits<{
   (e: 'run', key: string): void
   (e: 'menu', ev: MouseEvent, card: QuickCard): void
@@ -102,6 +104,7 @@ onBeforeUnmount(() => observer?.disconnect())
   <div class="qa-row">
     <div ref="track" class="track" @wheel="onWheel" @scroll="sync" @focusin="onFocus">
       <button v-for="a in cards" :key="a.key" type="button" class="action" :aria-label="a.title"
+              :disabled="!!props.disabled?.includes(a.key)"
               @click="emit('run', a.key)" @contextmenu.prevent="(ev: MouseEvent) => emit('menu', ev, a)">
         <span class="disc"><LineIcon :name="a.icon" :size="30" /></span>
         <span class="action-title" data-kind="data">{{ a.title }}</span>
@@ -158,6 +161,18 @@ onBeforeUnmount(() => observer?.disconnect())
 
 .action:active {
   transform: translateY(1px);
+}
+
+.action:disabled {
+  cursor: default;
+  color: var(--text-faint);
+  border-color: var(--border-card);
+  transform: none;
+}
+
+.action:disabled .disc {
+  background: var(--bg-disabled);
+  color: var(--text-faint);
 }
 
 .disc {

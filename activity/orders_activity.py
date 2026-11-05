@@ -307,13 +307,11 @@ def _as_id(value):
 
 def _docx_text_or_empty(path) -> str:
     """Word 预览要的全文；读不了给空串（预览那一步如实说、改用系统程序打开）。
-    `fetch_then` 在工作线程上调它（2026-10-04 W05），所以只碰文件、不碰任何控件。"""
-    from bll.parsers.docx_io import docx_full_text
+    `fetch_then` 在工作线程上调它（2026-10-04 W05），所以只碰文件、不碰任何控件。
+    2026-11-05 挪进 `bll/widgets/viewer_text.docx_text_or_empty`（网页版预览窗同一份），这里转调。"""
+    from bll.widgets.viewer_text import docx_text_or_empty
 
-    try:
-        return str(docx_full_text(str(path)) or "")
-    except Exception:  # noqa: BLE001 - 读不了如实说
-        return ""
+    return docx_text_or_empty(path)
 
 
 def _selector_key(order: dict) -> tuple:
@@ -2456,7 +2454,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             return f"列不出订单：打不开数据库——{self._db_why}"
         note = self._orders_note.text().strip()
         if note:
-            return f"按现在的筛选列出来 0 个订单文件夹（{note}）。"
+            return folder_text.filtered_none(note)
         return ""
 
     def _fill_summary(self, overview: dict, order_rows: list[dict], sheet_counts: dict[int, int],
@@ -5482,14 +5480,16 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         """Word 文字预览。`text` 是后台已经抽好的文字（`fetch_then` 的 prepare）；没给就当场抽。"""
         if text is None:
             text = _docx_text_or_empty(path)
+        from bll.widgets.viewer_text import docx_empty, docx_previewed, docx_title
+
         name = Path(path).name
         if not text.strip():
             from bll.files_open import open_file
 
             _ok, said = open_file(path)
-            return f"{name} 里没读出文字（可能整页是图片），已改用系统程序打开。{said}"
-        self._show_text_dialog(f"预览：{name}", text, path)
-        return f"已预览 {name} 的文字内容。"
+            return f"{docx_empty(name)}，已改用系统程序打开。{said}"
+        self._show_text_dialog(docx_title(name), text, path)
+        return docx_previewed(name)
 
     def _show_text_dialog(self, title: str, text: str, path: str = "") -> None:
         from PySide6.QtWidgets import QDialog

@@ -9,7 +9,12 @@
        状态那一条摆「重新载入」；
      - 图片：格子里摆缩略图，双击那一格看原图；嵌入格的图那一格不能改；
      - 有没保存的改动时换分表、换文件、去别的页、关标签页之前都先问「不保存这 N 处改动就换走？」。
-     「问 AI 改这份表」（第 4 期）：带文件编号的那一句只填进明言AI 的输入框，发不发由人（同电脑版）；「用电脑程序打开」在网页上是「下载」。 -->
+     「问 AI 改这份表」（第 4 期）：带文件编号的那一句只填进明言AI 的输入框，发不发由人（同电脑版）；「用电脑程序打开」在网页上是「下载」。
+     2026-11-05 网页版对齐：
+     - 表格右键（同电脑版 install_row_menu(kind="excel_row", label="表格行")）：复制「X」（指针下那一格）/ 复制整行 / 全选 / 问 AI
+       （问句由服务端照电脑版 chat_text.default_question 拼：「选中的这 N 条表格行…」）；点一格选中它那一行，Shift 点一段、Ctrl 点加减，
+       Ctrl+C 一行选中时复制当前格、几行选中时复制整行（同电脑版 copy_current）；
+     - 资源页拖来的库里的文件（application/x-brain-files）也收：按编号打开第一份，几份一起来的说一句只开了一份（page_text.only_first）。 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, type RouteLocationNormalized } from 'vue-router'
@@ -22,9 +27,12 @@ import { zh } from '../locale/zh-CN'
 import { router } from '../router'
 import { askAi } from '../chat/chatState'
 import { isBuilt } from './registry'
-import { session } from '../session'
+import { can, session } from '../session'
 import { filesIn, pickFiles, uploadFiles } from '../uploads'
-import { libraryFilesIn } from '../libraryClipboard'
+import { LIBRARY_MIME, libraryFilesIn } from '../libraryClipboard'
+import ContextMenu from '../components/ContextMenu.vue'
+import { copyCell, copyCellEntry, copyLabels, copyText } from '../composables/copy'
+import type { MenuEntry } from '../types'
 
 interface StateMsg {
   text: string
@@ -77,6 +85,13 @@ const ask = ref<Ask | null>(null)
 const conflictOpen = ref(false)
 const dragging = ref(false)
 const preview = ref<{ title: string; url: string } | null>(null)
+/** 选中的那几行（右键「复制整行」「问 AI」照它；点一格 = 那一行，Shift / Ctrl 点一段 / 加减；同电脑版 QTableWidget 的选中） */
+const selRows = ref<Set<number>>(new Set())
+let selAnchor = 0
+const menu = ref<{ open: boolean; x: number; y: number; items: MenuEntry[]; on: (key: string) => void }>(
+  { open: false, x: 0, y: 0, items: [], on: () => {} })
+/** 打开之后接在结果后面那半句（几份一起拖来、只开了第一份：page_text.only_first） */
+let openTail = ''
 let job: JobHandle | null = null
 let seq = 0
 
@@ -243,6 +258,8 @@ function applyBook(book: ExcelBook) {
   sheetPick.value = sheet.value
   const f = book.grid?.focus
   cur.value = f ? { r: f.row, c: f.col } : { r: 0, c: 0 }
+  selRows.value = new Set([cur.value.r])
+  selAnchor = cur.value.r
   say(book.said || '', book.ok ? 'info' : 'warn')
   if (f) void nextTick(() => scrollToCell(f.row, f.col))
   // 键盘直接落在表格上（光标没停在别的输入框里时）
@@ -334,6 +351,29 @@ async function openLocal(files: File[]) {
 function openLibrary(fid: number) {
   if (busy.value) return
   void router.replace({ name: 'excel', query: { file_id: String(fid) } })
+}
+
+function takeTail(): string {
+  const tail = openTail
+  openTail = ''
+  return tail
+}
+
+/** 打开之后把那半句（只开了第一份）接在结果后面 */
+function sayTail(tail: string) {
+  if (tail) state.value = { ...state.value, text: `${state.value.text}${tail}` }
+}
+
+/** 资源页拖来 / 复制来的库里的文件（同电脑版 on_library_files_dropped）：几份一起来只开第一份、其余说一句；
+ *  没带编号的不收（回不了库，不猜） */
+function openLibraryRows(rows: { id: number; name: string }[]) {
+  if (!rows.length) {
+    say(said.value.no_library_id || '', 'warn')
+    return
+  }
+  const rest = rows.length - 1
+  openTail = rest > 0 ? fill(said.value.only_first || '', { n: String(rest) }) : ''
+  openLibrary(rows[0].id)
 }
 
 async function pick() {
@@ -542,10 +582,11 @@ function setEditInput(el: unknown) {
   editInput = el instanceof HTMLInputElement ? el : null
 }
 
-function onCellDown(r: number, c: number) {
+function onCellDown(r: number, c: number, ev: MouseEvent | null = null) {
   if (editing.value && editing.value.r === r && editing.value.c === c) return   // 在正改着的那一格里点：挪光标
   if (editing.value) commitEdit()
   select(r, c)
+  pickRow(cur.value.r, ev)
   wrap.value?.focus({ preventScroll: true })
 }
 
@@ -595,6 +636,8 @@ function move(dr: number, dc: number) {
   r = Math.max(0, Math.min(g.n_rows - 1, r + dr))
   c = Math.max(0, Math.min(g.n_cols - 1, c + dc))
   cur.value = anchorOf(r, c)
+  selRows.value = new Set([cur.value.r])
+  selAnchor = cur.value.r
   scrollToCell(cur.value.r, cur.value.c)
 }
 
@@ -642,10 +685,78 @@ function onGridKey(ev: KeyboardEvent) {
   }
 }
 
+/** Ctrl+C：一行选中时复制当前格，几行选中时复制整行（每行一行、格间制表符；同电脑版 table_menu.copy_current） */
 function onCopy(ev: ClipboardEvent) {
   if (editing.value || !grid.value || !ev.clipboardData) return
   ev.preventDefault()
-  ev.clipboardData.setData('text/plain', shown(cur.value.r, cur.value.c))
+  const rows = selectedRows()
+  ev.clipboardData.setData('text/plain', rows.length > 1 ? rowsText(rows) : shown(cur.value.r, cur.value.c))
+}
+
+// ================================================================ 选中的行与右键（同电脑版 install_row_menu(kind="excel_row")）
+
+function selectedRows(): number[] {
+  return [...selRows.value].sort((a, b) => a - b)
+}
+
+function rowText(r: number): string {
+  return colIndexes.value.map((c) => shown(r, c)).join('\t')
+}
+
+function rowsText(rows: number[]): string {
+  return rows.map(rowText).join('\n')
+}
+
+/** 点一格时那几行怎么变：Shift 一段、Ctrl 加减，否则只这一行；右键点在已选中的行上不动（菜单照这几行） */
+function pickRow(r: number, ev: MouseEvent | null) {
+  if (ev && ev.button === 2 && selRows.value.has(r)) return
+  if (ev?.shiftKey) {
+    const lo = Math.min(selAnchor, r)
+    const hi = Math.max(selAnchor, r)
+    selRows.value = new Set(Array.from({ length: hi - lo + 1 }, (_v, i) => lo + i))
+    return
+  }
+  if (ev && (ev.ctrlKey || ev.metaKey) && ev.button !== 2) {
+    const next = new Set(selRows.value)
+    if (next.has(r)) next.delete(r)
+    else next.add(r)
+    selRows.value = next
+    selAnchor = r
+    return
+  }
+  selRows.value = new Set([r])
+  selAnchor = r
+}
+
+function selectAllRows() {
+  const n = grid.value?.n_rows ?? 0
+  selRows.value = new Set(Array.from({ length: n }, (_v, i) => i))
+}
+
+function askable(): boolean {
+  return isBuilt('chat') && can('chat')
+}
+
+function onCellMenu(ev: MouseEvent, r: number, c: number) {
+  if (!grid.value) return
+  const a = anchorOf(r, c)
+  const cell = shown(a.r, a.c)
+  const rows = selectedRows()
+  const [copyLabel, copyWhat] = copyLabels(rows.length, false)
+  const items: MenuEntry[] = [
+    copyCellEntry(cell),
+    { key: 'copy', label: copyLabel, disabled: !rows.length },
+    { key: 'sep1', label: '', divider: true },
+    { key: 'all', label: zh.name.selectAll, disabled: !(grid.value.n_rows > 0) },
+  ]
+  if (askable()) items.push({ key: 'sep2', label: '', divider: true }, { key: 'ask', label: zh.name.askAi, disabled: !rows.length })
+  menu.value = { open: true, x: ev.clientX, y: ev.clientY, items, on: (key: string) => {
+    menu.value.open = false
+    if (key === 'copycell') void copyCell(cell).then((t) => say(t))
+    else if (key === 'copy') void copyText(rowsText(rows), copyWhat).then((t) => say(t))
+    else if (key === 'all') selectAllRows()
+    else if (key === 'ask') void askAi({ kind: 'table', table: 'excel_row', rows: rows.map(() => ({})) })
+  } }
 }
 
 function typingInto(target: EventTarget | null): boolean {
@@ -661,7 +772,7 @@ function onPaste(ev: ClipboardEvent) {
   const lib = libraryFilesIn(ev.clipboardData)
   if (lib.length) {
     ev.preventDefault()
-    openLibrary(lib[0].id)
+    openLibraryRows(lib)
     return
   }
   const { files, pastedImage } = filesIn(ev.clipboardData, { paste: true })
@@ -748,8 +859,10 @@ function closePreview() {
 // ================================================================ 拖进来
 
 function onDragOver(ev: DragEvent) {
-  if (!ev.dataTransfer || !Array.from(ev.dataTransfer.types).includes('Files')) return
+  const types = Array.from(ev.dataTransfer?.types || [])
+  if (!types.includes('Files') && !types.includes(LIBRARY_MIME)) return
   ev.preventDefault()
+  if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy'
   dragging.value = true
 }
 
@@ -760,6 +873,12 @@ function onDragLeave(ev: DragEvent) {
 
 function onDrop(ev: DragEvent) {
   dragging.value = false
+  // 资源页拖来的库里的文件：按编号打开（同电脑版 on_library_files_dropped）
+  if (Array.from(ev.dataTransfer?.types || []).includes(LIBRARY_MIME)) {
+    ev.preventDefault()
+    openLibraryRows(libraryFilesIn(ev.dataTransfer))
+    return
+  }
   const { files } = filesIn(ev.dataTransfer)
   if (!files.length) return
   ev.preventDefault()
@@ -770,6 +889,8 @@ function onDrop(ev: DragEvent) {
 
 async function applyRoute() {
   await loadMeta()
+  // 拖进来 / 粘进来几份、只开第一份时那半句（openLibraryRows 记下的）：这一趟打开了才接上，没打开就作废
+  const tail = takeTail()
   const q = route.query
   const staged = text(q.staged)
   if (staged) {
@@ -784,6 +905,7 @@ async function applyRoute() {
   const col = Number(q.col) || 0
   if (fid === fileId.value && loaded.value && !wantSheet && !cell && !row) return
   await openFile(fid, { sheet: wantSheet, cell, row, col })
+  if (fid === fileId.value && loaded.value) sayTail(tail)
 }
 
 onBeforeRouteUpdate((to) => {
@@ -844,17 +966,18 @@ onBeforeUnmount(() => {
         </thead>
         <tbody>
           <tr v-for="r in rowIndexes" :key="r" :style="rowStyle(r)">
-            <th class="row-head" :class="{ on: cur.r === r }">{{ r + 1 }}</th>
+            <th class="row-head" :class="{ on: cur.r === r || (selRows.size > 1 && selRows.has(r)) }">{{ r + 1 }}</th>
             <template v-for="c in colIndexes" :key="c">
               <td v-if="!layout.covered.has(cellKey(r, c))"
                   :data-cell="cellKey(r, c)"
                   :rowspan="layout.spans.get(cellKey(r, c))?.[0] || 1"
                   :colspan="layout.spans.get(cellKey(r, c))?.[1] || 1"
-                  :class="{ cur: cur.r === r && cur.c === c }"
+                  :class="{ cur: cur.r === r && cur.c === c, sel: selRows.size > 1 && selRows.has(r) }"
                   :style="cellStyle(r, c)"
                   :title="layout.formulas.get(cellKey(r, c)) || undefined"
                   data-kind="data"
-                  @mousedown="onCellDown(r, c)" @dblclick="onCellDblclick(r, c)">
+                  @mousedown="(ev: MouseEvent) => onCellDown(r, c, ev)" @dblclick="onCellDblclick(r, c)"
+                  @contextmenu.prevent="(ev: MouseEvent) => onCellMenu(ev, r, c)">
                 <div class="cell-box" :style="boxStyle(r, c)">
                   <img v-if="layout.images.has(cellKey(r, c))" class="thumb" :src="thumbUrl(r, c)" alt="" draggable="false">
                   <span class="cell-text">{{ shown(r, c) }}</span>
@@ -873,6 +996,7 @@ onBeforeUnmount(() => {
                 :body="fill(said.conflict_body || '', { n: String(dirtyCount) })"
                 :ok="names.conflict_ok || ''" :cancel="names.cancel || ''"
                 @ok="resolveConflict(true)" @cancel="resolveConflict(false)" />
+    <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" :items="menu.items" @pick="menu.on" @close="menu.open = false" />
     <a-modal :open="!!preview" :title="preview?.title" width="80vw" :footer="null" centered destroy-on-close
              @cancel="closePreview">
       <div class="preview-body">
@@ -1008,6 +1132,12 @@ onBeforeUnmount(() => {
 
 .grid td.cur {
   box-shadow: inset 0 0 0 2px var(--accent-primary);
+}
+
+/* 选中了几行（右键「复制整行」「问 AI」照这几行）：铺选中色，样式里自己带了底色的格子照旧 */
+.grid td.sel,
+.grid.plain tbody tr:nth-child(even) td.sel {
+  background-color: var(--table-sel);
 }
 
 .cell-input {
