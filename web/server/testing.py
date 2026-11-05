@@ -77,6 +77,7 @@ class FakeGlassAuth:
     def _role_view(self, rid: int) -> dict:
         r = self.roles[rid]
         return {"id": rid, "name": r["name"], "features": list(r["features"]), "builtin": bool(r.get("builtin")),
+                "outsourcer": bool(r.get("outsourcer")),
                 "members": [u for u, v in self.users.items() if v.role == rid and v.company == COMPANY]}
 
     def _member_role(self, u: "FakeUser") -> dict | None:
@@ -103,7 +104,8 @@ class FakeGlassAuth:
             if any(r["name"] == want for r in self.roles.values()):
                 return httpx.Response(400, json={"detail": f"已经有一个叫「{want}」的岗位"})
             rid = max(self.roles or {0: 0}) + 1
-            self.roles[rid] = {"name": want, "features": list(body.get("features") or []), "builtin": False}
+            self.roles[rid] = {"name": want, "features": list(body.get("features") or []), "builtin": False,
+                               "outsourcer": bool(body.get("outsourcer"))}
             return httpx.Response(200, json={"role": self._role_view(rid)})
         try:
             rid = int(path.rsplit("/", 1)[1])
@@ -123,6 +125,8 @@ class FakeGlassAuth:
                 self.roles[rid]["name"] = want
             if "features" in body:
                 self.roles[rid]["features"] = list(body.get("features") or [])
+            if "outsourcer" in body:
+                self.roles[rid]["outsourcer"] = bool(body.get("outsourcer"))
             return httpx.Response(200, json={"role": self._role_view(rid)})
         if method == "DELETE":
             self.role_calls.append(("DELETE", rid))

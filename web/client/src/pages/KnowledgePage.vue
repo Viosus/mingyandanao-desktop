@@ -8,23 +8,33 @@
        PageEditor.vue）；「AI 规矩」多一列「冲突」，有待确认的、看的人有「审核确认」、这一批没体检过就起一件体检任务；
        「公司知识」「行业通识」收拖进来的文件（先问一句「确认导入」，后台读全文、写要点）；地址 ?feature= 筛好、?select= 选中那一条；
      - 用户记忆：只摆自己的；选中一条在下面改、「保存」「删除选中」「刷新」。
+     四张表都有右键（2026-11-05，同电脑版 install_row_menu）：复制「X」、复制整行、全选、问 AI；规矩 / 知识 / 记忆多「从列表中删除」
+     （先问一句）；公司知识与行业通识再加挪段与「退回随程序发的」「连随程序发的一起关」（判据在 bll/knowledge/maintain）。
      地址 ?focus=normalize|skills|pages|memory 直接落到那一段（同电脑版 apply_params 的 focus）。 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, errorText } from '../api'
+import { askAi } from '../chat/chatState'
+import ContextMenu from '../components/ContextMenu.vue'
 import DetailsTable from '../components/DetailsTable.vue'
 import IconButton from '../components/IconButton.vue'
 import PageEditor from '../components/knowledge/PageEditor.vue'
+import { cellTextAt, copyCell, copyCellEntry, copyLabels, copyText } from '../composables/copy'
 import { askConfirm } from '../dialogs'
 import { postAndWait } from '../inbox/run'
 import { useSelection } from '../composables/selection'
 import { followJob, type JobHandle } from '../jobs'
 import { zh } from '../locale/zh-CN'
-import { session } from '../session'
-import type { KnowledgeRow, MemoryPayload, NormalizePayload, PagesPayload } from '../types'
+import { can, session } from '../session'
+import type { KnowledgeRow, MemoryPayload, MenuEntry, NormalizePayload, PagesPayload } from '../types'
 import { filesIn, pickFiles, uploadFiles } from '../uploads'
 import { libraryFilesIn } from '../libraryClipboard'
+import { isBuilt } from './registry'
+
+/** 服务端这一页签多交的几样（2026-11-05 右键）：每一行是不是随包那一页的改法、右键那几项特有的名字 */
+type PageRow = KnowledgeRow & { shipped_edit?: boolean }
+type PagesMenuNames = { back_to_shipped: string; hide_with_shipped: string; section: string }
 
 const route = useRoute()
 const segments = computed(() => session.shell?.knowledge_segments ?? [])
@@ -320,6 +330,134 @@ async function memCall(path: string, opts: Parameters<typeof api>[1] = {}) {
   }
 }
 
+// ---- 右键（2026-11-05，同电脑版四张表的 install_row_menu）----
+// 归一词典：复制「X」、复制整行、全选、问 AI；AI 规矩 / 公司知识 / 行业通识：再加「从列表中删除」，公司知识与行业通识
+// 另有「放进行业通识 / 放回公司知识」（选中的里面有能挪的参考资料）与「退回随程序发的」「连随程序发的一起关」（选中的里面有
+// 随程序发的那一页的改法，`maintain.shipped_menu` 同一份判据）；用户记忆：「从列表中删除」（先问一句）、问 AI。
+// 右键点在没选中的那一行上先选它；点在空白处选中照旧（同电脑版）
+
+const menu = ref({ open: false, x: 0, y: 0, items: [] as MenuEntry[], on: (_k: string) => {} })
+
+function askable(): boolean {
+  return isBuilt('chat') && can('chat')
+}
+
+function rowsText(rows: { id: number | string; values: string[] }[], ids: (number | string)[]): string {
+  const by = new Map(rows.map((r) => [r.id, r.values.join('\t')]))
+  return ids.map((id) => by.get(id) ?? '').filter((s) => s !== '').join('\n')
+}
+
+/** 四张表共用的那几项：复制「X」、复制整行、全选；`extra` 接在全选后面（删除那一项），问 AI 在最后 */
+function baseItems(cell: string, picked: number, total: number, extra: MenuEntry[] = []): MenuEntry[] {
+  const [copyLabel] = copyLabels(picked, false)
+  const items: MenuEntry[] = [
+    copyCellEntry(cell),
+    { key: 'copy', label: copyLabel, disabled: !picked },
+    { key: 'sep1', label: '', divider: true },
+    { key: 'all', label: zh.name.selectAll, disabled: !total },
+    ...extra,
+  ]
+  if (askable()) items.push({ key: 'sep2', label: '', divider: true }, { key: 'ask', label: zh.name.askAi, disabled: !picked })
+  return items
+}
+
+function deleteEntry(n: number): MenuEntry {
+  return { key: 'delete', label: n > 1 ? zh.name.deleteFromList + zh.data.rowsCount(n) : zh.name.deleteFromList,
+    danger: true, disabled: !n }
+}
+
+function showMenu(ev: MouseEvent, items: MenuEntry[], on: (key: string) => void) {
+  menu.value = { open: true, x: ev.clientX, y: ev.clientY, items, on: (key: string) => {
+    menu.value.open = false
+    on(key)
+  } }
+}
+
+function normMenu(ev: MouseEvent, id: number | null) {
+  if (id !== null) normSel.ensure(id)
+  const ids = [...normSel.selected.value]
+  const rows = norm.value?.rows ?? []
+  const cell = cellTextAt(ev)
+  const [, copyWhat] = copyLabels(ids.length, false)
+  showMenu(ev, baseItems(cell, ids.length, rows.length), (key) => {
+    if (key === 'copycell') void copyCell(cell).then((s) => say(s))
+    else if (key === 'copy') void copyText(rowsText(rows, ids), copyWhat).then((s) => say(s))
+    else if (key === 'all') normSel.selectAll()
+    // 词典的行没有标识那几格（同电脑版：问句只说几条）
+    else if (key === 'ask') void askAi({ kind: 'table', table: 'normalize', rows: ids.map(() => ({})) })
+  })
+}
+
+function pagesMenu(ev: MouseEvent, id: string | null) {
+  if (id !== null) pageSel.ensure(id)
+  const ids = [...pageSel.selected.value]
+  const rows = (pages.value?.rows ?? []) as PageRow[]
+  const picked = rows.filter((r) => ids.includes(r.id))
+  const cell = cellTextAt(ev)
+  const [, copyWhat] = copyLabels(ids.length, false)
+  const extra: MenuEntry[] = [deleteEntry(ids.length)]
+  const names = (pages.value as (PagesPayload & { menu?: PagesMenuNames }) | null)?.menu
+  const editable = !!caps.value.edit
+  if (!rulesTab.value && names) {
+    // 挪段：库里的、公司共享的参考资料（服务端 `reference`，同 `maintain.section_ids`）
+    if (names.section && picked.some((r) => r.reference)) {
+      extra.push({ key: 'sep-section', label: '', divider: true },
+        { key: 'section', label: names.section, disabled: !editable })
+    }
+    // 「关掉」的两种做法（`maintain.shipped_menu`：有已确认的随包改法才摆「退回随程序发的」）
+    const mine = picked.filter((r) => r.shipped_edit)
+    if (mine.length) {
+      extra.push({ key: 'sep-shipped', label: '', divider: true })
+      if (mine.some((r) => r.status === 'confirmed')) {
+        extra.push({ key: 'back', label: names.back_to_shipped, disabled: !editable })
+      }
+      extra.push({ key: 'hide-shipped', label: names.hide_with_shipped, disabled: !editable })
+    }
+  }
+  showMenu(ev, baseItems(cell, ids.length, rows.length, extra), (key) => {
+    if (key === 'copycell') void copyCell(cell).then((s) => say(s))
+    else if (key === 'copy') void copyText(rowsText(rows, ids), copyWhat).then((s) => say(s))
+    else if (key === 'all') pageSel.selectAll()
+    else if (key === 'delete') void maintainCall('delete', { menu: true })
+    else if (key === 'section') void maintainCall('section')
+    else if (key === 'back') void maintainCall('hide')
+    else if (key === 'hide-shipped') void maintainCall('hide', { with_shipped: true })
+    else if (key === 'ask') {
+      void askAi({ kind: 'table', table: rulesTab.value ? 'rules' : 'pages', rows: picked.map((r) => ({ title: r.title })) })
+    }
+  })
+}
+
+function memMenu(ev: MouseEvent, id: number | null) {
+  if (id !== null) memSel.ensure(id)
+  const ids = [...memSel.selected.value]
+  const rows = memory.value?.rows ?? []
+  const cell = cellTextAt(ev)
+  const [, copyWhat] = copyLabels(ids.length, false)
+  showMenu(ev, baseItems(cell, ids.length, rows.length, [deleteEntry(ids.length)]), (key) => {
+    if (key === 'copycell') void copyCell(cell).then((s) => say(s))
+    else if (key === 'copy') void copyText(rowsText(rows, ids), copyWhat).then((s) => say(s))
+    else if (key === 'all') memSel.selectAll()
+    else if (key === 'delete') void deleteMemoryAsked(ids)
+    else if (key === 'ask') {
+      const titles = rows.filter((r) => ids.includes(r.id)).map((r) => ({ title: (r as { title?: string }).title ?? '' }))
+      void askAi({ kind: 'table', table: 'memory', rows: titles })
+    }
+  })
+}
+
+/** 用户记忆右键「从列表中删除」：先问那一句（服务端照电脑版 table_menu._delete 给），点了「删除」才删 */
+async function deleteMemoryAsked(ids: number[]) {
+  if (!ids.length) return
+  try {
+    const got = await api<{ ask?: string }>('knowledge/memory/delete', { method: 'POST', body: { ids, menu: true } })
+    if (got.ask && !await askConfirm({ title: zh.name.confirmDelete, body: got.ask, ok: zh.name.delete, danger: true })) return
+    await memCall('knowledge/memory/delete', { method: 'POST', body: { ids, menu: true, confirm: true } })
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
 // ---- 换段 ----
 
 function load(key: string) {
@@ -386,14 +524,14 @@ onBeforeUnmount(() => tidyJob?.close())
       </div>
       <div class="table-box">
         <DetailsTable :columns="norm?.columns ?? []" :rows="norm?.rows ?? []" :selected="normSel.selected.value"
-                      @pick="(k, ev) => normSel.click(k, ev)" @clear="normSel.clear()" />
+                      @pick="(k, ev) => normSel.click(k, ev)" @clear="normSel.clear()" @menu="normMenu" />
       </div>
     </template>
 
     <template v-else-if="current === 'memory'">
       <div class="table-box">
         <DetailsTable :columns="memory?.columns ?? []" :rows="memory?.rows ?? []" :selected="memSel.selected.value"
-                      @pick="(k, ev) => memSel.click(k, ev)" @clear="memSel.clear()" />
+                      @pick="(k, ev) => memSel.click(k, ev)" @clear="memSel.clear()" @menu="memMenu" />
       </div>
       <a-textarea v-model:value="memText" class="mem-body" :auto-size="{ minRows: 3, maxRows: 8 }"
                   :aria-label="zh.name.content" />
@@ -436,13 +574,15 @@ onBeforeUnmount(() => tidyJob?.close())
       </div>
       <div class="table-box" :class="{ dropping }" @dragover="onDragOver" @dragleave="dropping = false" @drop="onDrop">
         <DetailsTable :columns="pages?.columns ?? []" :rows="pages?.rows ?? []" :selected="pageSel.selected.value"
-                      @pick="(k, ev) => onPagePick(String(k), ev)" @clear="pageSel.clear()" />
+                      @pick="(k, ev) => onPagePick(String(k), ev)" @clear="pageSel.clear()"
+                      @menu="(ev, k) => pagesMenu(ev, k === null ? null : String(k))" />
       </div>
       <PageEditor :open="editor.open" :tab="current" :row="editor.row" :rows="pages?.rows ?? []"
                   @close="editor.open = false" @done="onEditorDone" />
     </template>
 
     <div class="result-line" :class="{ bad }" role="status">{{ result }}</div>
+    <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" :items="menu.items" @pick="menu.on" @close="menu.open = false" />
   </div>
 </template>
 

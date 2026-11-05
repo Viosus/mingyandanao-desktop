@@ -11,7 +11,8 @@
        目录（哪几页、每页哪几样）由服务端照 bll/auth/features.PAGES 交，存回去时服务端按 compact 收成 * / 页.* / 具体键。
      - 文件夹：订单号 / 客户 / 项目名称 / 相关的人（更改记录里认出来的）/ 指定的人（管理员补的）；筛「认不出和谁相关的」；
        多选几个点「指定相关的人」或双击，整份换掉「指定的人」（一个都不勾 = 清掉）。
-     - 右键一行「问 AI」（只填进明言AI 的输入框，同电脑版 install_row_menu）。
+     - 右键（三张表一样，同电脑版 install_row_menu）：复制「X」、复制整行、全选、问 AI（只填进明言AI 的输入框）。
+     - 岗位编辑区岗位名下面一格「外协人员」（2026-11-05，同电脑版 `_role_outsourcer`），新建 / 保存时一起发。
      表头、段名、筛子、挑人小窗的两个选项与标题、岗位那一段的字、结果那几句全由服务端照电脑版同一份交；这里只有键的名字（铁律 12）。 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
@@ -24,14 +25,18 @@ import PeoplePickerDialog from '../components/PeoplePickerDialog.vue'
 import RegisterAccountDialog from '../components/RegisterAccountDialog.vue'
 import type { RegisterBody, RegisterTexts } from '../components/RegisterAccountDialog.vue'
 import StateLine from '../components/StateLine.vue'
+import { cellTextAt, copyCell, copyCellEntry, copyLabels, copyText } from '../composables/copy'
 import { askConfirm } from '../dialogs'
 import { useSelection } from '../composables/selection'
 import { zh } from '../locale/zh-CN'
-import { session } from '../session'
+import { can, session } from '../session'
 import type { AccessMember, AccessRole, AccessState, MenuEntry } from '../types'
+import { isBuilt } from './registry'
 
 /** 一个人在页上的样子：那六格、「能看到的文件夹」与岗位（null = 没岗位） */
 interface Edit { switches: Record<string, boolean>; scope: string[] | null; role: number | null }
+/** 岗位表的一行多交一格：这个岗位是不是外协人员（2026-11-05，同电脑版编辑区那一格） */
+type Role = AccessRole & { outsourcer?: boolean }
 
 const state = ref<AccessState | null>(null)
 const segment = ref('people')
@@ -70,6 +75,8 @@ function apply(s: AccessState) {
   roleSaid.value = s.role_note
   if (!(s.members ?? []).some((m) => m.username === currentUser.value)) currentUser.value = ''
   folderSel.keep()
+  peopleSel.keep()
+  roleSel.keep()
   syncRoleEditor()
 }
 
@@ -140,6 +147,17 @@ function scopeText(m: AccessMember): string {
 }
 
 const selectedMember = computed(() => members.value.find((m) => m.username === currentUser.value) ?? null)
+/** 人员表的选中（同电脑版：那张表装了右键菜单之后能多选；「改能看到的文件夹」照最后点的那一个人 `currentUser`） */
+const peopleSel = useSelection<string>(() => members.value.map((m) => m.username))
+
+function pickMember(m: AccessMember, ev: MouseEvent) {
+  peopleSel.click(m.username, ev)
+  currentUser.value = m.username
+}
+
+function memberOn(m: AccessMember): boolean {
+  return peopleSel.selected.value.length ? peopleSel.isSelected(m.username) : m.username === currentUser.value
+}
 
 const picker = ref<{ open: boolean; mode: 'scope' | 'assign'; title: string; picked: string[]; allOn: boolean; fixed: string[] }>(
   { open: false, mode: 'scope', title: '', picked: [], allOn: false, fixed: [] })
@@ -173,7 +191,8 @@ function openRegister() {
 function applyKeeping(s: AccessState) {
   const held = members.value.filter((m) => !m.fixed && !sameEdit(loaded.value[m.username], edits.value[m.username]))
     .map((m) => [m.username, edits.value[m.username], loaded.value[m.username]] as const)
-  const roleDraft = { creating: creating.value, id: currentRole.value, name: roleName.value, checked: new Set(checked.value) }
+  const roleDraft = { creating: creating.value, id: currentRole.value, name: roleName.value, checked: new Set(checked.value),
+    outsourcer: roleOutsourcer.value }
   apply(s)
   const now = new Set((s.members ?? []).map((m) => m.username))
   for (const [u, edit, was] of held) {
@@ -186,6 +205,7 @@ function applyKeeping(s: AccessState) {
     currentRole.value = roleDraft.id
     roleName.value = roleDraft.name
     checked.value = roleDraft.checked
+    roleOutsourcer.value = roleDraft.outsourcer
   }
 }
 
@@ -218,7 +238,7 @@ async function save() {
 
 // ---------------------------------------------------------------- 岗位（2026-11-02）
 
-const roles = computed<AccessRole[]>(() => state.value?.roles ?? [])
+const roles = computed<Role[]>(() => (state.value?.roles ?? []) as Role[])
 const catalog = computed(() => state.value?.catalog ?? [])
 const always = computed(() => new Set(state.value?.always ?? []))
 const roleRows = computed(() => roles.value.map((r) => ({ id: r.id, values: [r.name, r.text, String(r.count)] })))
@@ -227,6 +247,10 @@ const currentRole = ref<number | null>(null)
 const creating = ref(false)
 const roleName = ref('')
 const checked = ref<Set<string>>(new Set())
+/** 「外协人员」那一格（2026-11-05，同电脑版 `_role_outsourcer`）：这个岗位上的人只看发给自己的文件 */
+const roleOutsourcer = ref(false)
+/** 岗位表的选中（右键「复制整行」「全选」「问 AI」用；编辑区照最后点的那一个摆，同电脑版 currentRow） */
+const roleSel = useSelection<number>(() => roles.value.map((r) => r.id))
 const roleNameMax = computed(() => Number(texts.value.role_name_max) || 32)
 
 function allKeys(): string[] {
@@ -249,10 +273,12 @@ function syncRoleEditor() {
     currentRole.value = null
     roleName.value = ''
     checked.value = new Set()
+    roleOutsourcer.value = false
     return
   }
   roleName.value = r.name
   checked.value = new Set([...r.granted, ...always.value])
+  roleOutsourcer.value = !!r.outsourcer
 }
 
 function pickRole(id: number) {
@@ -261,10 +287,17 @@ function pickRole(id: number) {
   syncRoleEditor()
 }
 
+function onRolePick(id: number, ev: MouseEvent) {
+  roleSel.click(id, ev)
+  pickRole(id)
+}
+
 function newRole() {
   creating.value = true
   currentRole.value = null
+  roleSel.clear()
   roleName.value = ''
+  roleOutsourcer.value = false
   checked.value = new Set([...allKeys(), ...always.value])
 }
 
@@ -298,7 +331,7 @@ const editingRole = computed(() => creating.value || currentRole.value !== null)
 const roleTitle = computed(() => (texts.value.role_features_title ?? '').replace('{name}', roleName.value.trim()))
 
 async function saveRole() {
-  const body = { name: roleName.value.trim(), keys: [...checked.value] }
+  const body = { name: roleName.value.trim(), keys: [...checked.value], outsourcer: roleOutsourcer.value }
   if (creating.value) {
     const wanted = body.name
     await call('access/roles', body)
@@ -306,6 +339,7 @@ async function saveRole() {
     if (made) {
       creating.value = false
       currentRole.value = made.id
+      roleSel.ensure(made.id)
       syncRoleEditor()
     }
     return
@@ -360,31 +394,88 @@ function onPicked(allOn: boolean, keys: string[]) {
   void call('access/assign', { ids: [...folderSel.selected.value], people: keys })
 }
 
-// ---------------------------------------------------------------- 右键「问 AI」
+// ---------------------------------------------------------------- 右键（同电脑版三张表的 install_row_menu）
+// 三张表都是：复制「X」、复制整行、全选、问 AI（只填进明言AI 的输入框）。右键点在没选中的那一行上先选它；点在空白处选中照旧
 
-const menu = ref<{ open: boolean; x: number; y: number; items: MenuEntry[]; kind: 'accounts' | 'folders' }>(
-  { open: false, x: 0, y: 0, items: [], kind: 'accounts' })
+const menu = ref({ open: false, x: 0, y: 0, items: [] as MenuEntry[], on: (_k: string) => {} })
+
+function askable(): boolean {
+  return isBuilt('chat') && can('chat')
+}
+
+/** 那一页的结果行写那一句（人员 / 岗位 / 文件夹各一行） */
+function tell(text: string) {
+  if (segment.value === 'folders') folderSaid.value = text
+  else if (segment.value === 'roles') roleSaid.value = text
+  else peopleSaid.value = text
+}
+
+function showMenu(ev: MouseEvent, o: { picked: number; total: number; rowsText: () => string; selectAll: () => void;
+  ask: () => void }) {
+  const cell = cellTextAt(ev)
+  const [copyLabel, copyWhat] = copyLabels(o.picked, false)
+  const items: MenuEntry[] = [
+    copyCellEntry(cell),
+    { key: 'copy', label: copyLabel, disabled: !o.picked },
+    { key: 'sep1', label: '', divider: true },
+    { key: 'all', label: zh.name.selectAll, disabled: !o.total },
+  ]
+  if (askable()) items.push({ key: 'sep2', label: '', divider: true }, { key: 'ask', label: zh.name.askAi, disabled: !o.picked })
+  menu.value = { open: true, x: ev.clientX, y: ev.clientY, items, on: (key: string) => {
+    menu.value.open = false
+    if (key === 'copycell') void copyCell(cell).then(tell)
+    else if (key === 'copy') void copyText(o.rowsText(), copyWhat).then(tell)
+    else if (key === 'all') o.selectAll()
+    else if (key === 'ask') o.ask()
+  } }
+}
+
+/** 人员那一行「复制整行」复制什么：同电脑版那张表的每一格（账号、姓名、等级、岗位、能看到的文件夹；那六格是勾选框，空着） */
+function memberRowText(m: AccessMember): string {
+  return [m.username, m.name, m.membership_label, m.role_text, scopeText(m), ...switchKeys.value.map(() => '')].join('\t')
+}
 
 function memberMenu(ev: MouseEvent, m: AccessMember) {
+  peopleSel.ensure(m.username)
   currentUser.value = m.username
-  menu.value = { open: true, x: ev.clientX, y: ev.clientY, items: [{ key: 'ask', label: zh.name.askAi }], kind: 'accounts' }
+  const picked = () => members.value.filter((x) => peopleSel.isSelected(x.username))
+  showMenu(ev, {
+    picked: picked().length, total: members.value.length,
+    rowsText: () => picked().map(memberRowText).join('\n'),
+    selectAll: () => peopleSel.selectAll(),
+    ask: () => void askAi({ kind: 'accounts', rows: picked().map((x) => ({ name: x.name })) }),
+  })
+}
+
+function rowsOf(rows: { id: number; values: string[] }[], ids: number[]): string {
+  const by = new Map(rows.map((r) => [r.id, r.values.join('\t')]))
+  return ids.map((id) => by.get(id) ?? '').filter((s) => s !== '').join('\n')
+}
+
+function roleMenu(ev: MouseEvent, id: number | null) {
+  if (id !== null && !roleSel.isSelected(id)) {
+    roleSel.ensure(id)
+    pickRole(id)            // 右键点在没选中的那一行上 = 先选它（编辑区跟着换，同电脑版 itemSelectionChanged）
+  }
+  const ids = [...roleSel.selected.value]
+  showMenu(ev, {
+    picked: ids.length, total: roleRows.value.length,
+    rowsText: () => rowsOf(roleRows.value, ids),
+    selectAll: () => roleSel.selectAll(),
+    ask: () => void askAi({ kind: 'table', table: 'roles',
+      rows: roles.value.filter((r) => ids.includes(r.id)).map((r) => ({ name: r.name })) }),
+  })
 }
 
 function folderMenu(ev: MouseEvent, id: number | null) {
-  if (id === null) return
-  folderSel.ensure(id)
-  menu.value = { open: true, x: ev.clientX, y: ev.clientY, items: [{ key: 'ask', label: zh.name.askAi }], kind: 'folders' }
-}
-
-function onMenuPick(key: string) {
-  menu.value = { ...menu.value, open: false }
-  if (key !== 'ask') return
-  if (menu.value.kind === 'accounts') {
-    const m = selectedMember.value
-    if (m) void askAi({ kind: 'accounts', rows: [{ name: m.name }] })
-  } else {
-    void askAi({ kind: 'folders', ids: [...folderSel.selected.value] })
-  }
+  if (id !== null) folderSel.ensure(id)
+  const ids = [...folderSel.selected.value]
+  showMenu(ev, {
+    picked: ids.length, total: folderRows.value.length,
+    rowsText: () => rowsOf(folderRows.value, ids),
+    selectAll: () => folderSel.selectAll(),
+    ask: () => void askAi({ kind: 'folders', ids }),
+  })
 }
 
 // ---------------------------------------------------------------- 离开前问一句
@@ -431,8 +522,8 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
             <tr><th v-for="c in state.member_columns" :key="c">{{ c }}</th></tr>
           </thead>
           <tbody>
-            <tr v-for="m in members" :key="m.username" class="row" :class="{ on: m.username === currentUser }"
-                @click="currentUser = m.username" @contextmenu.prevent="memberMenu($event, m)">
+            <tr v-for="m in members" :key="m.username" class="row" :class="{ on: memberOn(m) }"
+                @click="pickMember(m, $event)" @contextmenu.prevent="memberMenu($event, m)">
               <td data-kind="data">{{ m.username }}</td>
               <td data-kind="data">{{ m.name }}</td>
               <td data-kind="data">{{ m.membership_label }}</td>
@@ -462,11 +553,12 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
       </div>
       <div class="roles-body">
         <DetailsTable class="roles-table" :columns="state.role_columns" :rows="roleRows"
-                      :selected="currentRole !== null ? [currentRole] : []"
-                      @pick="(id: number) => pickRole(id)" @open="(id: number) => pickRole(id)" @clear="() => {}" />
+                      :selected="roleSel.selected.value.length ? roleSel.selected.value : (currentRole !== null ? [currentRole] : [])"
+                      @pick="onRolePick" @open="(id: number) => pickRole(id)" @clear="() => {}" @menu="roleMenu" />
         <section v-if="editingRole" class="role-editor panel">
           <label class="field-label" for="role-name">{{ texts.role_name }}</label>
           <a-input id="role-name" v-model:value="roleName" :maxlength="roleNameMax" :aria-label="texts.role_name" />
+          <a-checkbox v-model:checked="roleOutsourcer">{{ texts.role_outsourcer }}</a-checkbox>
           <div class="tree-title" data-kind="data">{{ roleTitle }}</div>
           <div class="tree">
             <div v-for="p in catalog" :key="p.key" class="tree-page">
@@ -507,7 +599,7 @@ onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
     <RegisterAccountDialog :open="reg.open" :texts="registerTexts" :roles="state?.role_choices ?? []" :busy="reg.busy"
                            :said="reg.said" @submit="submitRegister" @close="reg = { ...reg, open: false }" />
     <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" :items="menu.items"
-                 @pick="onMenuPick" @close="menu = { ...menu, open: false }" />
+                 @pick="menu.on" @close="menu.open = false" />
   </div>
 </template>
 

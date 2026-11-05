@@ -113,7 +113,7 @@ def editor_choices(rules: bool, *, inbox_on: bool = False, keep_inbox: bool = Fa
     """编辑区那几格的选项（名字都是 `bll/knowledge/model` 的那一份）：适用 / 版式（勾选的几种）/ 阶段 / 类型 / 级别 / 归属。
     「AI 规矩」那边「适用」里摆不摆「收件核对」：开关打开，或者正改着的就是收件规则（`keep_inbox`）。"""
     from bll.knowledge.model import (FEATURE_ZH, INBOX_FEATURE, KIND_ZH, KNOWLEDGE_KINDS, LAYOUT_ZH, PICK_LAYOUTS,
-                                     PRIORITY_ZH, QUOTE_FEATURE, RULE_PRIORITY_ZH, STAGE_ZH)
+                                     PRIORITY_ZH, QUOTE_FEATURE, QUOTE_STAGE, RULE_PRIORITY_ZH, STAGE_ZH)
 
     features = [(k, v) for k, v in FEATURE_ZH.items() if k != INBOX_FEATURE and not (rules and k == QUOTE_FEATURE)]
     if rules and (inbox_on or keep_inbox):
@@ -129,6 +129,8 @@ def editor_choices(rules: bool, *, inbox_on: bool = False, keep_inbox: bool = Fa
         "owners": [{"key": k, "label": v} for k, v in owners],
         "inbox_feature": INBOX_FEATURE,
         "quote_feature": QUOTE_FEATURE,
+        #: 「适用」选了报价那一档，阶段钉成它、灰着（同电脑版 `_on_feature_changed`，存的时候 `model.normalize` 也钉）
+        "quote_stage": QUOTE_STAGE,
     }
 
 
@@ -401,6 +403,48 @@ def section_ids(pages) -> list:
     from bll.knowledge.model import REFERENCE
 
     return [p.db_id for p in pages if p.db_id is not None and p.kind == REFERENCE and not p.owner]
+
+
+#: 右键菜单里「关掉」的两种做法与挪段那一项的名字（2026-11-05 从 `activity/knowledge_pages_panel.py` 挪来：
+#: 电脑版右键与网页版右键同一份名字）
+MENU_BACK_TO_SHIPPED = "退回随程序发的"
+MENU_HIDE_WITH_SHIPPED = "连随程序发的一起关"
+MENU_TO_INDUSTRY = "放进行业通识"
+MENU_TO_COMPANY = "放回公司知识"
+
+
+def section_menu_name(industry: bool) -> str:
+    """右键挪段那一项：公司知识页签「放进行业通识」，行业通识页签「放回公司知识」。"""
+    return MENU_TO_COMPANY if industry else MENU_TO_INDUSTRY
+
+
+def shipped_edit(row, shipped_slugs) -> bool:
+    """右键交来的这一行是不是随程序发的某一页的改法、关它会牵动随包那一页（判据同 store 的关掉那道闸）：库里的一行、
+    待确认或已确认、落在随包那个 slug 上（`shipped_slugs` = `versions.shipped_titles(rules_only=False)`）。
+    认 `Page`，也认电脑版右键菜单交来的行 dict（带 "id" / "slug" / "status"）。2026-11-05 从电脑版面板 `_shipped_edit` 挪来，
+    网页版每一行的 `shipped_edit` 同一份。"""
+    if isinstance(row, dict):
+        slug, status, in_db = str(row.get("slug") or ""), row.get("status"), row.get("id") is not None
+    else:
+        slug = str(getattr(row, "slug", "") or "")
+        status, in_db = getattr(row, "status", ""), getattr(row, "db_id", None) is not None
+    if not in_db or status not in ("pending", "confirmed"):
+        return False
+    return slug in (shipped_slugs or {})
+
+
+def shipped_menu(rows, shipped_slugs) -> list:
+    """右键里「关掉」那两种做法摆哪几项（公司知识 / 行业通识页签；AI 规矩不摆，程序规则关不掉）：
+    [(with_shipped, 名字)]——选中的里面有已确认的随包改法才摆「退回随程序发的」，有随包改法就摆「连随程序发的一起关」。"""
+    mine = [r for r in rows if shipped_edit(r, shipped_slugs)]
+    if not mine:
+        return []
+    out = []
+    confirmed = any((r.get("status") if isinstance(r, dict) else getattr(r, "status", "")) == "confirmed" for r in mine)
+    if confirmed:
+        out.append((False, MENU_BACK_TO_SHIPPED))
+    out.append((True, MENU_HIDE_WITH_SHIPPED))
+    return out
 
 
 def move_section(conn, ids: list, *, to_industry: bool, who: str) -> str:
@@ -963,4 +1007,6 @@ __all__ = [
     "open_findings", "owner_name", "page_from_fields", "page_from_row", "pair_view", "readout", "reject_pages",
     "reject_question", "related_hits", "resolve", "rollback", "section_ids", "snapshot_said", "store_of", "store_page",
     "tag", "use_merge", "who_label", "workbench_text",
+    "MENU_BACK_TO_SHIPPED", "MENU_HIDE_WITH_SHIPPED", "MENU_TO_COMPANY", "MENU_TO_INDUSTRY", "section_menu_name",
+    "shipped_edit", "shipped_menu",
 ]

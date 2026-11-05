@@ -807,6 +807,27 @@ async function openArchive(mid: number) {
   }
 }
 
+/** 「重新取这一场共享记录」（2026-11-05，同电脑版 `_on_team_detail_refresh`）：已经摆着的那一份留着（安静地重取），
+ *  还没摆上的照进门那样转圈；没取回来照实说、给「重试」 */
+async function refreshArchive() {
+  const mid = Number(route.query.archive_id)
+  if (!Number.isInteger(mid) || mid <= 0) return
+  if (!teamDetail.value) {
+    void openArchive(mid)
+    return
+  }
+  const seq = ++archiveSeq
+  teamDetailState.value = { text: '', tone: 'info' }
+  try {
+    const got = await api<ArchiveDetail>(`archive/${mid}`)
+    if (seq !== archiveSeq || !teamDetailOpen.value) return
+    teamDetail.value = got
+  } catch (err) {
+    if (seq !== archiveSeq || !teamDetailOpen.value) return
+    teamDetailState.value = { text: errorText(err), tone: 'error', action: zh.name.retry, fn: () => void refreshArchive() }
+  }
+}
+
 function closeArchive() {
   archiveSeq++
   teamDetailOpen.value = false
@@ -976,6 +997,7 @@ onBeforeUnmount(() => {
       <header class="head">
         <a-button @click="backToTeam">{{ names.back_team }}</a-button>
         <span class="gap" />
+        <IconButton icon="refresh" :name="zh.name.refetchTeamMeeting" @click="refreshArchive" />
         <IconButton icon="copy" :name="names.copy_summary || ''" :disabled="!teamDetail?.can_copy" @click="copySummary" />
       </header>
       <StateLine :text="teamDetailState.text" :tone="teamDetailState.tone" :busy="teamDetailState.busy"
