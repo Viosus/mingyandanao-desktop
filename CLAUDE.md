@@ -6576,6 +6576,33 @@ Ant Design Vue；先挂插件方那个 443 站、同步办域名备案；桌面 
 的 `InboxHub`：状态片、后台核对一条线程、版本号，`web.yaml` 的 `inbox.auto`），浏览器靠版本号判要不要再取；编辑小窗是右边一条抽屉、不挡列表。
 （组的收放记住、工艺审核那几组三列、页签右键「问 AI」、整理页「转换规则」小窗能维护 2026-11-01 补上了，29 号文档五之八、五之九。）
 
+## 安全（2026-11-04 起）
+
+- **2026-11-04 用户：「对目前整个明言大脑项目做一个安全评估。然后出计划改善。」拍板四条（问过，别再问）：分三期做；服务器上的改动由我来改、
+  每一步先备份；外协账号只能用网页版；口令只加限速、不重置。** 评估与三期计划在本机 `C:\Users\Administrator\.claude\plans\rosy-launching-whistle.md`
+  （不进 git：里面有能照着做的利用路径）。第一期堵已经能被利用的洞，第二期上 HTTPS、令牌改非对称签名（只发公钥）、本机密钥收紧、RDS 验证书，
+  第三期把数据库 / OSS / 模型密钥收回服务器（单独立项）。
+- **根子问题，第三期之前一直在**：数据库口令、OSS 密钥、模型 key、给 gls1 签名的 `cloud_secret` 都随登录下发到每台电脑（外协除外，见下），
+  所以看价、只看收集完全、文件夹范围、岗位功能这些**客户端判的权限挡不住一个懂行的员工**（`bll/auth/limits.py` 文件头早写着「不是安全边界」）。
+  新功能别把「客户端判过了」当安全边界；真要挡人的判据放服务端（网页版服务端、账号服务、插件服务）。
+- **别退回去的**：
+  ① 库里记的本机路径（`files.src_path` / `archive_path`）只经 `bll/store/blobs._local_path_of(row, purpose)` 读：网络路径（UNC、`\\?\`）一律不碰；
+  落在数据盘里本程序自己放文件的几处（cache / exports / archive、网页版暂存 `web/users/<人>/staged/`）照旧认；别处——网页服务端一概不认，
+  电脑版 `READ` 照旧认、`UPLOAD`（补传进桶）要内容 sha256 等于登记值、`EDITED`（回传改动）不认。`erpf_files` 谁都能写，库里一行字不许指挥程序
+  去读任意一份文件。新加读这两列的地方一律走它（`tests/test_blob_local_path_guard.py`）；取件网址只认 https、不跟跳转、不读系统代理。
+  ② `bll/files_open.BLOCKED_SUFFIXES`（程序、脚本、快捷方式、镜像、能带宏的新版 Office…）只许变长，`config/app.yaml` 的
+  `open_file.extra_blocked_suffixes` 只能往里加；从 OSS 取回落缓存的老版 Office 打「来自网络」标记（`bll/motw.py`）。
+  ③ 网页版改公司库的接口挂 `web/server/deps.WRITABLE`（外协人员 403）——**新写接口同一笔挂上**；外协人员没挂任何单的文件也看不见
+  （`customer_overview.hidden_file_ids`）。
+  ④ 账号服务登录失败锁定在 `D:\GlassApp\server\login_guard.py`（按账号 5 次锁 15 分钟、之后翻倍；按来源地址一小时 30 次）。
+  **从服务器本机调账号服务登录的地方要转交浏览器地址**（`X-Real-IP`：网页版 `routers/account._client_ip`、插件 `lib/mzy_auth.js`），
+  不然所有人挤在 127.0.0.1 一个计数里一起被锁；`X-Forwarded-For` 只认最后一段。
+  ⑤ 外协人员不许用 `desktop` / `erp-extension` 客户端登录或换令牌（`accounts.OUTSOURCER_DENIED`）；nginx 下发 `/erpf-private` 私有配置之前要问
+  `/api/auth/erpf-config-check`（外协会话 403，看岗位不看自报的 client）——**这一步要改 nginx 才生效**。
+- **2026-11-04 收工时的部署状态**：代码都已提交（本仓 f24c0a7、dac3576；GlassApp 9cef324、661f70a；插件服务不是 git，改动与说明在
+  `D:\ERP拓展\erp-assistant-cloud-server\CHANGES-20261104-security.txt`），**线上一处都还没换**：网页版发布被自动模式的权限闸门拦下，
+  账号服务、插件服务、nginx 等用户放行再发。手机服务端只差核对线上 `sales_config.yaml` 的 `auth.server_id` 有没有填（没填 = 不校公司）。
+
 ## Win7 版（2026-09-09 用户：「做一个 win7 能用的版本发布网上，win10 版本不变」）
 
 - **Win7 上不去有两道坎**（实测，别重复排查）：① `python314.dll` 要
