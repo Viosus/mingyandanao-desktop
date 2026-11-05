@@ -21,6 +21,12 @@ PDF 选页（2026-10-24 用户「ai对话里需要有这个功能」）：PDF �
 都只用那几页（对话页把它记进这个会话的文件名单，`bll/ai/file_tools._page_map` 取件时抽页）。按完「让 AI 读」
 那一格照旧点得开，改了下一句起照新的读。只管 AI 读哪几页；「解析入库」照旧读整份。
 
+「核对项」（2026-11-04 用户「提要求的方法最好包括……进入文件选中需要核查的项目。这一点需要在ai会话窗里面也能做到」）：
+表格、有文字层的 PDF、Word、文本这几种（读起来不用叫模型的）文件名下面多一格「核对项：全部」，点开先在后台把这份读一遍
+（同核对框那条 `from_files.read_box`，只读），读完弹核对页那一扇（`check_items_dialog.py`）勾要核的那几行、那几样。
+勾的记在卡片上（`check_pick()`），对话页把它记进这个会话的文件名单（`session_files` 那一份的 `check`），明言AI 核对这一份时
+只核那几样（`file_tools.check_files`）。扫描件、图片、图纸不摆这一格：读它们要叫视觉模型或转 CAD，点一下等几十秒、还要花钱。
+
 右键两种卡片都有「另存为…」（2026-10-26 用户「右键任何文件都可以跳出另存为功能」）：放进来的那份按它的本机路径、
 做好的那份按刚写出来的路径（不在了按 file_id 从库里取回），做法在 `activity/save_as.py`，结果写在卡片下面那一行。
 """
@@ -29,7 +35,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QThread, Qt, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -53,6 +59,37 @@ from bll.widgets.chat_text import describe_file, sniff_fmt  # noqa: E402,F401
 from bll.widgets.chat_text import pdf_pages as _pdf_pages  # noqa: E402
 
 
+#: 「核对项」那一格只给这几种（读起来不叫模型、不转 CAD）
+_CHECK_PICK_FMTS = ("xls", "xlsx", "csv", "pdf_text", "docx", "doc", "text", "rtf", "xls_html", "xml_sheet")
+
+
+class _CatalogWorker(QThread):
+    """把卡片上那一份读一遍，收成「核对项」那一扇要摆的清单（`bll/check/focus.FileCatalog`）。只读，不碰控件。"""
+
+    done = Signal(object, str)          # (FileCatalog | None, 没成时那一句)
+
+    def __init__(self, path: str, parent=None) -> None:
+        super().__init__(parent)
+        self._path = path
+
+    def run(self) -> None:  # noqa: D102
+        try:
+            from bll.check import focus as focus_mod
+            from bll.check.from_files import read_box
+
+            box = read_box([self._path], label="核对框")
+            fc = focus_mod.catalog_of([box]).file(self._path)
+            if fc is None or not (fc.rows or len(fc.aspects) > 1 or fc.columns):
+                self.done.emit(None, "这份文件里没读出可以挑的项。")
+                return
+            self.done.emit(fc, "")
+        except Exception as exc:  # noqa: BLE001 - 细节进日志，卡片上给人话
+            import sys
+
+            print(f"[file_drop] 读核对项没成 {self._path}: {exc!r}", file=sys.stderr, flush=True)
+            self.done.emit(None, "这份文件没读成。")
+
+
 class FileDropCard(QFrame):
     """消息流里的一张文件卡片：文件名 + 判读 + 三个按钮。"""
 
@@ -60,6 +97,8 @@ class FileDropCard(QFrame):
     decided = Signal(str, str)
     #: PDF 选的页变了（2026-10-24）
     pages_changed = Signal()
+    #: 「核对项」勾的变了（2026-11-04）
+    check_changed = Signal()
 
     def __init__(self, path: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -110,6 +149,25 @@ class FileDropCard(QFrame):
             btn.clicked.connect(self._open_pages)
             col.addWidget(btn, 0, Qt.AlignmentFlag.AlignLeft)
             self._pages_btn = btn
+
+        #: 「核对项」（2026-11-04）：勾的（{"items", "aspects", "columns"}，空 = 全部核）、读出来的清单、读它的线程
+        self._check_pick: dict = {}
+        self._catalog = None
+        self._catalog_worker = None
+        #: 测试置 False：读完不弹窗（模态会把离屏用例卡死），窗留在 `_check_dialog` 上给用例翻
+        self._exec_dialogs = True
+        self._check_dialog = None
+        self._check_btn: QPushButton | None = None
+        if fmt in _CHECK_PICK_FMTS:
+            btn = QPushButton(self._check_text())
+            btn.setObjectName("fileDropCheck")
+            set_btn_role(btn, "ghost")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+            data_tip(btn, btn.text())
+            btn.clicked.connect(self._open_check)
+            col.addWidget(btn, 0, Qt.AlignmentFlag.AlignLeft)
+            self._check_btn = btn
 
         row = QHBoxLayout()
         row.setSpacing(T.px(8))
@@ -209,6 +267,76 @@ class FileDropCard(QFrame):
         if not self._pages:
             return f"页：全部（{self.page_total} 页）"
         return f"页：{pages_text(self._pages, self.page_total)}（共 {self.page_total} 页）"
+
+    # ---------------------------------------------------------------- 核对项（2026-11-04）
+
+    def check_pick(self) -> dict:
+        """「核对项」勾的（空字典 = 全部核）。"""
+        return {k: list(v) for k, v in self._check_pick.items() if v}
+
+    def set_check_pick(self, pick: dict | None) -> None:
+        """只核这几行、这几样（空 = 全部）。真变了才发 `check_changed`。"""
+        from bll.ai.session_files import clean_check
+
+        new = clean_check(pick)
+        if new == self._check_pick:
+            return
+        self._check_pick = new
+        if self._check_btn is not None:
+            text = self._check_text()
+            self._check_btn.setText(text)
+            data_tip(self._check_btn, text)
+        self.check_changed.emit()
+
+    def _check_text(self) -> str:
+        from bll.check import focus as focus_mod
+
+        return focus_mod.picks_said(self._check_pick, self._catalog)
+
+    def _open_check(self) -> None:
+        """点「核对项」：读过就直接弹窗，没读过先在后台读一遍（读的时候那颗键灰着）。"""
+        if self._catalog is not None:
+            self._show_check_dialog()
+            return
+        if self._catalog_worker is not None:
+            return
+        if self._check_btn is not None:
+            self._check_btn.setEnabled(False)
+        # 线程挂在窗口底下、不挂在卡片底下：换对话时卡片随消息区一起删掉，挂在卡片上的线程还在跑就是 0xC0000409；
+        # 窗口退出前 `main_window.stop_child_threads` 会等它停
+        worker = _CatalogWorker(self._path, self.window())
+        worker.done.connect(self._on_catalog)
+        worker.finished.connect(worker.deleteLater)
+        self._catalog_worker = worker
+        worker.start()
+
+    def _on_catalog(self, fc, said: str) -> None:
+        self._catalog_worker = None
+        if self._check_btn is not None:
+            self._check_btn.setEnabled(True)
+        if fc is None:
+            self._say_saved(said)
+            return
+        self._catalog = fc
+        if self._check_btn is not None:
+            self._check_btn.setText(self._check_text())
+        self._show_check_dialog()
+
+    def _show_check_dialog(self) -> None:
+        from PySide6.QtWidgets import QDialog
+
+        from ui.widgets.check_items_dialog import CheckItemsDialog
+
+        dlg = CheckItemsDialog(self._catalog, self._check_pick, display_name=Path(self._path).name,
+                               parent=self.window())
+        if not self._exec_dialogs:
+            self._check_dialog = dlg
+            return
+        try:
+            if dlg.exec() == QDialog.DialogCode.Accepted:
+                self.set_check_pick(dlg.pick())
+        finally:
+            dlg.deleteLater()
 
     def _open_pages(self) -> None:
         """平铺选页的窗。确定了才改；取消什么都不动。"""

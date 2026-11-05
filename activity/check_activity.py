@@ -77,6 +77,17 @@
 数字由模块算，比完会在下面列出结果」、进度「AI 正在看这些文件……」（两种线程同一句中性的话）、
 提示条上的「这一次没用 AI（…），按模块核对。」「AI 这一步没成（…），按模块核对。」「结果不写进数据库。」，
 以及词表那句后半截「文字只按字面比」。走不走 AI、退回模块的判据一个字没动。
+
+2026-11-04 用户：「现在核对不能要求只核对几个项，需要能手动提要求，提要求的方法最好包括打字、进入文件选中需要核查的项目……
+另一方面，核对的结果呈现过于复杂，语言太过机械，需要做简单化处理，强调核对出来的错误即可。」
+-------------------------------------------------------------------------------------------
+- **「核对要求」那一格**（框下面一行，占位就是这四个字）：打一句「只核尺寸和数量」「BL-501 到 BL-510」「单价不用核」，
+  回车或离开这一格就按它重核（`_on_focus_edited` → `_schedule_check`）；清空 = 照全部核。怎么认在 `bll/check/focus`。
+- **「核对项」**：核对跑完，每份读得出东西的文件名下面多一格「核对项：全部」，点开勾要核的那几行、那几样（框自己记着，
+  `CheckDropBox.item_picks`），勾完照放了文件一样重核。两种提法在工作线程里并成一份交给 `orchestrate.run_boxes`。
+- **报告只突出问题**（`bll/check/report_text`）：「发现 N 处问题」逐条一句话 + 在哪儿，其余收成「对上了 / 要留意 / 没核」
+  最多三行。**「要处理的 / 没核成的 / 全部」三颗分区键撤了**：报告短到一屏，再分三拨看只是多一道手续；分区的判据与
+  `_set_bucket` 留着（眼睛小窗借报告、AI 按级别筛还用它），缺省停在「全部」。
 """
 
 from __future__ import annotations
@@ -91,6 +102,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QComboBox,
+    QLineEdit,
     QPushButton,
     QScrollArea,
     QTableWidget,
@@ -111,7 +123,7 @@ from ui.widgets.coach_mark import mark_anchor
 from ui.widgets.line_icons import IconButton
 from ui.widgets.hint_bar import HintBar
 from ui.widgets.table_menu import install_row_menu
-from ui.widgets.tips import data_tip, item_data_tip
+from ui.widgets.tips import bare_placeholder, data_tip, item_data_tip, name_tip
 
 # 2026-09-14 用户报「晦涩难懂」后重排（原先是 级别/规则/位置/说明/期望/实际 六列）：
 # - 「位置」一列拆成两列——原先整列以 60 字符绝对路径打头，而列宽被 mark_table 全局
@@ -192,10 +204,16 @@ class _BoxCheckWorker(QThread):
     done = Signal(object, object, str)   # (boxes | None, CheckReport | None, 中文人话)
 
     def __init__(self, jobs: list[tuple[str, list[str]]], parent=None, *,
-                 key_column: str = "") -> None:
+                 key_column: str = "", focus_text: str = "", picks: dict | None = None) -> None:
         super().__init__(parent)
         self._jobs = jobs
         self._key_column = key_column
+        #: 核对要求（2026-11-04）：「核对要求」那一格打的字、各框「核对项」勾的（`bll/check/focus`）
+        self._focus_text = focus_text
+        self._picks = dict(picks or {})
+        #: 跑完之后：报告抬头下面那几行、各框读出来的清单（主线程在 done 之后取）
+        self.focus_lines: list = []
+        self.catalog = None
         #: 词表没装上时的中文原因（空串 = 装上了）。主线程在 done 之后拼进提示条。
         self.vocab_note = ""
         #: 行号补得怎么样（`bll/check/rowhint.say` 的那句话）。同上，拼进提示条。
@@ -205,8 +223,10 @@ class _BoxCheckWorker(QThread):
 
     def run(self) -> None:  # noqa: D102
         # 读框、装词表、跑、补行号、出错时那一句都在 orchestrate.run_boxes（网页版核对同一份）
-        got = orchestrate.run_boxes(self._jobs, use_ai=False, key_column=self._key_column)
+        got = orchestrate.run_boxes(self._jobs, use_ai=False, key_column=self._key_column,
+                                    focus_text=self._focus_text, picks=self._picks)
         self.vocab_note, self.row_note = got.vocab_note, got.row_note
+        self.focus_lines, self.catalog = list(got.focus_lines), got.catalog
         self.done.emit(got.boxes if got.report is not None else None, got.report, got.error)
 
     @staticmethod
@@ -225,10 +245,14 @@ class _AiCheckWorker(QThread):
     done = Signal(object, object, str)   # (boxes | None, AiCheckResult | None, 中文人话)
 
     def __init__(self, jobs: list[tuple[str, list[str]]], parent=None, *,
-                 key_column: str = "") -> None:
+                 key_column: str = "", focus_text: str = "", picks: dict | None = None) -> None:
         super().__init__(parent)
         self._jobs = jobs
         self._key_column = key_column
+        self._focus_text = focus_text
+        self._picks = dict(picks or {})
+        self.focus_lines: list = []
+        self.catalog = None
         self.vocab_note = ""
 
     def run(self) -> None:  # noqa: D102
@@ -238,8 +262,10 @@ class _AiCheckWorker(QThread):
         from types import SimpleNamespace
 
         got = orchestrate.run_boxes(self._jobs, use_ai=True, key_column=self._key_column,
-                                    should_stop=self.isInterruptionRequested)
+                                    should_stop=self.isInterruptionRequested,
+                                    focus_text=self._focus_text, picks=self._picks)
         self.vocab_note = got.vocab_note
+        self.focus_lines, self.catalog = list(got.focus_lines), got.catalog
         result = SimpleNamespace(report=got.report) if got.report is not None else None
         self.done.emit(got.boxes if result is not None else None, result, got.error)
 
@@ -390,6 +416,21 @@ class CheckActivity(PageActivity):
         for _ in range(_MIN_BOXES):
             self.add_box(quiet=True)
 
+        # 「核对要求」（2026-11-04 用户：「需要能手动提要求……包括打字」）：打一句，回车或离开这一格就按它重核。
+        # 占位与读屏名都只是这四个字（铁律 12：不举例、不说怎么写；怎么写在新手引导与《使用手册》里）
+        self._focus_text = ""
+        self._focus_edit = QLineEdit()
+        self._focus_edit.setObjectName("checkFocus")
+        bare_placeholder(self._focus_edit, orchestrate.focus_name())
+        name_tip(self._focus_edit, orchestrate.focus_name())
+        self._focus_edit.setClearButtonEnabled(True)
+        self._focus_edit.returnPressed.connect(self._on_focus_edited)
+        self._focus_edit.editingFinished.connect(self._on_focus_edited)
+        # 点了那枚清空的叉：字一空就照全部核（不用再回车）
+        self._focus_edit.textChanged.connect(lambda t: self._on_focus_edited() if not t.strip() else None)
+        mark_anchor(self._focus_edit, "focus")     # 新手引导的锚（config/prompt_tour.md `page:check`）
+        layout.addWidget(self._focus_edit)
+
         # **总结区 2026-09-17 按用户要求砍掉了**（原话「总结的功能也没有砍掉」，
         # 是 09-16「把结论的这一栏直接删掉不要了」那句的完整范围——上一轮我只删了
         # 「结论：…」那一行，没把整块拿掉）。它原先摆的三样（分级计数 / 对上了什么 /
@@ -416,20 +457,16 @@ class CheckActivity(PageActivity):
         self._report_scope = ""
         self._report_heading = ""
 
-        self._bucket = "todo"
-        #: 人自己点过分区按钮没有。点过就不再替他挑缺省分区（见 `_pick_default_bucket`）
+        #: 报告抬头下面那几行：这一次的核对要求读成了什么（`BoxRun.focus_lines`，2026-11-04）
+        self._report_focus_lines: list = []
+
+        # 分区（要处理的 / 没核成的 / 全部）**那三颗键 2026-11-04 撤了**（用户「呈现过于复杂……强调核对出来的错误即可」）：
+        # 报告本身先摆问题、其余收成三行，再分三拨看只是多一道手续。分区的判据与 `_set_bucket` 留着——
+        # 眼睛小窗借报告（`show_whole_report`）、AI 按级别筛（`apply_params`）还走它——缺省停在「全部」。
+        self._bucket = "all"
         self._bucket_touched = False
         bucket_row = QHBoxLayout()
         bucket_row.setSpacing(8)
-        self._todo_btn = QPushButton("要处理的")
-        self._todo_btn.clicked.connect(lambda: self._set_bucket("todo"))
-        self._blocked_btn = QPushButton("没核成的")
-        self._blocked_btn.clicked.connect(lambda: self._set_bucket("cannot_check"))
-        self._all_btn = QPushButton("全部")
-        self._all_btn.clicked.connect(lambda: self._set_bucket("all"))
-        for b in (self._todo_btn, self._blocked_btn, self._all_btn):
-            set_btn_role(b, "ghost")
-            bucket_row.addWidget(b)
         # 「核对报告」（2026-09-15 用户：核对报告要出简单版，比手写范本更简洁）。
         # 出的是纯文本，直接进剪贴板——能发微信、能贴进邮件。**刻意不弹窗**：
         # QMessageBox 那条路在 PySide2 + offscreen 上必段错误（CLAUDE.md 比例注记那条），
@@ -541,13 +578,13 @@ class CheckActivity(PageActivity):
 
     def add_box(self, *, quiet: bool = False) -> CheckDropBox:
         """加一个核对框。返回新框（测试与 AI 都可能要拿它）。"""
-        box = CheckDropBox(f"核对框 {len(self._boxes) + 1}", self)
+        box = CheckDropBox(f"核对框 {len(self._boxes) + 1}", self, pick_items=True)
         box.set_role(box_role_text(len(self._boxes) + 1))
         # 新手引导只指头两个框（`box1` / `box2`）；后加的不打锚
         if len(self._boxes) < 2:
             mark_anchor(box, f"box{len(self._boxes) + 1}")
         box.changed.connect(self._schedule_check)
-        # 框里一份 Excel 勾的工作表变了（2026-10-21）：读出来的东西不一样了，照放了文件一样重核
+        # 框里一份 Excel 勾的工作表变了（2026-10-21）、「核对项」勾的变了（2026-11-04）：照放了文件一样重核
         box.picks_changed.connect(lambda _p: self._schedule_check())
         box.clicked.connect(lambda b=box: self.show_box_menu(b))
         # 右键框里一份文件「另存为…」那一句结果（2026-10-26）
@@ -579,6 +616,22 @@ class CheckActivity(PageActivity):
         said = f"已去掉一个框，现在有 {len(self._boxes)} 个。"
         self._hint.setText(said)
         return said
+
+    def _on_focus_edited(self) -> None:
+        """「核对要求」那一格写好了（回车 / 离开这一格 / 清空）：字变了才重核。框是空的只记下，放了文件时照它核。"""
+        text = str(self._focus_edit.text() or "").strip()
+        if text == self._focus_text:
+            return
+        self._focus_text = text
+        if any(b.paths() for b in self._boxes):
+            self._schedule_check()
+
+    def _item_picks(self) -> dict:
+        """各框「核对项」勾的并成一份（{路径: {...}}）。"""
+        out: dict = {}
+        for b in self._boxes:
+            out.update(b.item_picks())
+        return out
 
     def _refresh_clicked(self) -> None:
         """「···」里的「刷新库里的核对结果」= 回到库里那一次的结果。框里有东西时顺手再比一遍。"""
@@ -774,11 +827,13 @@ class CheckActivity(PageActivity):
         # 进度两种线程说同一句中性的话（2026-10-15：原先 AI 那种写「AI 正在看这些文件……」，
         # 界面上不说 AI 怎么干的活；两句不一样也等于在说走没走 AI）
         self._hint.setText(orchestrate.PROGRESS)
+        want = {"key_column": self._key_column, "focus_text": getattr(self, "_focus_text", ""),
+                "picks": self._item_picks()}
         if use_ai:
-            worker = _AiCheckWorker(jobs, self, key_column=self._key_column)
+            worker = _AiCheckWorker(jobs, self, **want)
             worker.done.connect(self._on_ai_checked)
         else:
-            worker = _BoxCheckWorker(jobs, self, key_column=self._key_column)
+            worker = _BoxCheckWorker(jobs, self, **want)
             worker.done.connect(self._on_box_checked)
         worker.finished.connect(self._clear_box_worker)
         # 收尾槽跑完再交给 Qt 收（2026-10-04 W11，F6-9）：它是这一页的子对象，光把引用置 None
@@ -809,6 +864,7 @@ class CheckActivity(PageActivity):
         self._report_tallies = []
         self._report_scope = ""
         self._report_heading = ""
+        self._report_focus_lines = []
 
     def _show_nothing(self) -> None:
         """清成空白：报告状态、提示条、右上角那一句、表格。库里没有核对记录时（`refresh`）与闲着进本页时
@@ -883,7 +939,10 @@ class CheckActivity(PageActivity):
             return
         from bll.check.from_files import describe_boxes
 
+        catalog = getattr(self._box_worker, "catalog", None)
         for widget in self._boxes:
+            # 各框读出来的清单交给框：下面 set_result 照它摆「核对项」那一格（2026-11-04）
+            widget.set_catalog(catalog)
             box = next((b for b in boxes if b.label == widget.title()), None)
             if box is None:
                 continue
@@ -903,6 +962,7 @@ class CheckActivity(PageActivity):
         self._report_tallies = list(getattr(report, "tallies", []) or [])
         self._report_scope = describe_boxes(boxes)
         self._report_heading = orchestrate.BOX_HEADING
+        self._report_focus_lines = list(getattr(self._box_worker, "focus_lines", []) or [])
         self._show_findings([f.model_dump() for f in report.findings])
         # 右上角只说「这是谁跑的」，**结论归结论区一处说**（2026-09-14）：
         # 原先这里写「通过」、正下方写「6 处提醒」，同屏打架，而「通过」只表示没有 error
@@ -1565,12 +1625,16 @@ class CheckActivity(PageActivity):
                 # 缩写过的东西必须有地方看到全貌（铁律 3）：规则名、说明、应该是 / 实际是 / 在哪儿、出处原文与完整路径
                 # ——报告内容本身（铁律 12 的数据一类），拼法在 orchestrate.finding_tip（网页版同一份）
                 item_data_tip(item, orchestrate.finding_tip(row))
+            elif getattr(ln, "tip", ""):
+                # 合成的那几行（「对上了」「没核」）：每一条的原话在这里（数据，2026-11-04）
+                item_data_tip(item, ln.tip)
             self._table.setItem(r, 0, item)
 
     def _build_report_lines(self) -> list:
         """这一次的报告有哪几行。排版归 `bll/check/report_text`（经 orchestrate.report_lines），本页一个数都不算。"""
         return orchestrate.report_lines(self._rows, rules=self._report_rules, tallies=self._report_tallies,
-                                        scope=self._report_scope, heading=self._report_heading)
+                                        scope=self._report_scope, heading=self._report_heading,
+                                        focus_lines=getattr(self, "_report_focus_lines", []))
 
     def _finding_at(self, idx: int) -> int:
         """报告第 idx 行对应 `self._rows` 里第几条。-1 = 抬头 / 小标题这类，点了没意义。
@@ -1594,12 +1658,9 @@ class CheckActivity(PageActivity):
         有要处理的就停在要处理的，一条都没有就退到「全部」。
         **人点过一次分区按钮就再不替他做主**（`_bucket_touched`）。
         """
-        if getattr(self, "_bucket_touched", False):
-            return
-        # 一条发现都没有时**不动分区**（orchestrate.default_bucket 回空串）。空结果不该把人挪到别的分区去
-        got = orchestrate.default_bucket(self._bucket_rows(), cfg=self._cfg())
-        if got:
-            self._bucket = got
+        # 2026-11-04 分区键撤了（见文件头末节）：报告整份摆、缺省停在「全部」，不再替人挑到「要处理的」——
+        # 那一挑会把「其余」那几行里挂着发现的（要留意的）藏掉，而人已经没有键调出来了
+        return
 
     @staticmethod
     def _cfg() -> dict:
@@ -2000,17 +2061,8 @@ class CheckActivity(PageActivity):
         return [{"severity": s, "rule_id": r} for s, r in zip(self._severities, ids)]
 
     def _sync_bucket_buttons(self) -> None:
-        """按钮上写真实条数，当前分区的那个按下去。条数是数出来的，不估（铁律 3）。"""
-        from bll.check.present import count_buckets
-
-        n = count_buckets(self._bucket_rows(), cfg=self._cfg())
-        for key, btn, label in (("todo", self._todo_btn, "要处理的"),
-                                ("cannot_check", self._blocked_btn, "没核成的"),
-                                ("all", self._all_btn, "全部")):
-            total = len(self._severities) if key == "all" else n[key]
-            mark = "／当前" if self._bucket == key else ""
-            btn.setText(f"{label}（{total}）{mark}")
-            btn.setEnabled(not (total == 0 and key != "all"))
+        """分区键 2026-11-04 撤了（见文件头末节），这里不再有要摆的字。名字留着：别处（浮层借报告）照旧调它。"""
+        return
 
     def _clear_filter(self) -> None:
         """「看全部」= 级别不筛 **且** 分区回到全部。

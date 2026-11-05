@@ -238,12 +238,15 @@ def test_box_findings_land_in_the_table_with_chinese_rule_names(
     text = "\n".join(page._table.item(r, 0).text()            # noqa: SLF001
                      for r in range(page._table.rowCount())    # noqa: SLF001
                      if page._table.item(r, 0))                # noqa: SLF001
-    assert "两框逐片对账" in text, "规则名要用中文摆出来"
-    assert "[必改]" in text, "错误那一条要标出来"
+    # 2026-11-04 起报告不再摆规则名与「[必改]」（用户「语言太过机械……强调核对出来的错误即可」）：
+    # 一条问题一句话 + 在哪儿；规则的中文名在那一行的悬停里
+    assert "发现 1 处问题：" in text
+    assert "[必改]" not in text and "两框逐片对账" not in text
     at = next(r for r in range(page._table.rowCount())         # noqa: SLF001
               if page._finding_at(r) == 0)                     # noqa: SLF001
     rid = page._table.item(at, 0).data(Qt.ItemDataRole.UserRole)   # noqa: SLF001
     assert rid == "box-piece-diff", "原始 rule_id 要留在数据里供追溯"
+    assert page._table.item(at, 0).toolTip().splitlines()[0] == "两框逐片对账", "规则名用中文、在悬停里"   # noqa: SLF001
 
 
 def test_the_page_says_what_was_read_and_no_longer_says_not_saved(monkeypatch, tmp_path) -> None:
@@ -300,17 +303,14 @@ def test_box_worker_runs_off_the_gui_thread(monkeypatch, tmp_path) -> None:
 
 # ------------------------------------------------- 2026-09-11 用户报的三件
 
-def test_counts_are_on_the_bucket_buttons(monkeypatch, tmp_path) -> None:
-    """条数明写在分区按钮上——**总结区 2026-09-17 砍掉之后，这是条数唯一的落点**。
+def test_counts_are_in_the_report_itself(monkeypatch, tmp_path) -> None:
+    """条数明写在报告里——**分区键 2026-11-04 撤了之后，这是条数唯一的落点**。
 
-    用户 2026-09-11 报「核对功能没有出总结，很难一眼看出问题在哪里」时加的那段总结区，
-    2026-09-17 按用户要求整块砍掉（「总结的功能也没有砍掉」）。它原先摆的三样都没有丢：
-    **条数**在这三个按钮上，**对上了什么 / 最集中的几类**在「复制核对报告」那三节里
-    （`bll/check/report_text.build`，有 `tests/test_check_report.py` 钉着）。
-    页面上不再摆第二处结论——同一件事两个地方说，正是 09-14「晦涩难懂」的成因。
+    2026-09-17 总结区砍掉之后条数一度落在「要处理的 / 没核成的 / 全部」三颗分区键上；
+    2026-11-04 用户「呈现过于复杂……强调核对出来的错误即可」，三颗键也撤了：
+    问题几处写在报告开场（「发现 3 处问题：」），没核成的几项写在「没核」那一行里。
     """
     page = _page(monkeypatch, tmp_path, ctx=_CTX)
-    page._set_bucket("all")                                      # noqa: SLF001
     page._show_findings([                                        # noqa: SLF001
         {"rule_id": "piece-size", "severity": "error", "message": "料单 1520，任务单 1540",
          "where_text": "编号 A-12"},
@@ -320,9 +320,11 @@ def test_counts_are_on_the_bucket_buttons(monkeypatch, tmp_path) -> None:
         {"rule_id": "qty-reconcile", "severity": "info", "message": "任务单未提供",
          "where_text": ""},
     ])
-    assert "要处理的（3）" in page._todo_btn.text()               # noqa: SLF001
-    assert "没核成的（1）" in page._blocked_btn.text()            # noqa: SLF001
-    assert "全部（4）" in page._all_btn.text()                    # noqa: SLF001
+    text = "\n".join(page._table.item(r, 0).text()                # noqa: SLF001
+                     for r in range(page._table.rowCount()) if page._table.item(r, 0))   # noqa: SLF001
+    assert "发现 3 处问题：" in text
+    assert "没核：" in text
+    assert not hasattr(page, "_todo_btn"), "分区键应该已经没有了"
     assert not hasattr(page, "_digest"), "总结区应该已经没有了"
 
 
@@ -401,10 +403,8 @@ def test_copy_report_button_really_runs(monkeypatch, tmp_path) -> None:
     if board is None:
         return                      # 这台机器没有剪贴板，上面那句已经如实说了
     text = board.text()
-    assert "二、其他可关注的" in text
-    assert "合同与料单对账：比了 8 个价档，都对" in text
-    assert "面积算得平不平：比了 75 行，都对" in text
-    assert "一、要核实的（1 处）" in text
+    assert "发现 1 处问题：" in text
+    assert "对上了：面积 75 行、合同价档 8 个。" in text
     assert "BL-503" in text
 
 
@@ -451,7 +451,7 @@ def test_the_report_says_what_reconciled(monkeypatch, tmp_path) -> None:
 
     text = build(page._rows, checked_rules=page._report_rules,        # noqa: SLF001
                  tallies=page._report_tallies)                        # noqa: SLF001
-    assert "合同与料单对账：比了 8 个价档，都对" in text
+    assert "对上了：合同价档 8 个。" in text
 
 
 def test_the_report_never_invents_a_count(monkeypatch, tmp_path) -> None:

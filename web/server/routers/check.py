@@ -5,6 +5,9 @@
 - `GET check/meta`：框的名字与角色、两个菜单、分区的名字、那几句话、去抖多久（模型用得上 1500 毫秒、用不上 250，判据只在
   `availability.llm_available`）；
 - `GET check/context`：当前单（电脑版 `order_context`：开着的那个文件夹，否则检索栏「订单号」里写全的那一单）；
+- 核对要求（2026-11-04）：`check/run` 收「核对要求」那一格打的字（`focus`）与每份文件「核对项」勾的（`Source.pick`），
+  交给 `orchestrate.run_boxes`（判据在 `bll/check/focus`，电脑版同一份）；结果里多一份 `catalogs`（每份文件读出来的、可以挑的东西，
+  「核对项」那一扇照它摆）。名字与那几句在 `check/meta` 的 `focus` 里。
 - `POST check/run`：按框核对一趟（任务）。框里的文件是**来源**：`lib-<文件编号>`（库里的，跑的时候取回来，进度交给底栏的环，
   动词同电脑版「正在取回文件」）或 `staged-<号>`（这个人交上来还在暂存目录里的，`web/server/staging.py`）。
   库里那一份取回来是按内容命名的缓存，报告里会是一串哈希——所以在这个人自己的目录里按原名挂一个硬链接（挂不上就复制一份）
@@ -121,10 +124,32 @@ def meta(user: WebUser = Depends(current_user)) -> dict:
         "bucket_tpl": orc.bucket_label("{label}", 9, False).replace("9", "{n}", 1),
         "bucket_current": orc.bucket_label("", 0, True)[len(orc.bucket_label("", 0, False)):],
         "filters": {k: orc.filter_label(k) for k in orc.SEVERITY_ZH},
+        # 核对要求（2026-11-04）：那一格的名字、「核对项」那一扇的几个名字、那一格上的字（照 focus.picks_said 填空）
+        "focus": _focus_meta(),
         # 右键「忽略 / 恢复」那一项（电脑版 `orchestrate.dismiss_label` 同几句；浏览器照选中那几条的级别填空）
         "dismiss": {"one": orc.DISMISS_ONE, "many": orc.DISMISS_MANY, "restore_one": orc.RESTORE_ONE,
                     "restore_many": orc.RESTORE_MANY, "kinds": dict(orc.DISMISS_KINDS), "other": orc.DISMISS_KIND_OTHER},
     }
+
+
+def _focus_meta() -> dict:
+    from bll.check import focus as fm
+
+    return {"name": fm.FOCUS_NAME, "items_title": fm.ITEMS_TITLE, "search": fm.SEARCH, "all_on": fm.ALL_ON,
+            "all_off": fm.ALL_OFF, "ok": fm.OK, "cancel": fm.CANCEL, "aspects": dict(fm.ASPECTS),
+            "picks_all": fm.PICKS_ALL, "picks_prefix": fm.PICKS_PREFIX, "picks_items": fm.PICKS_ITEMS,
+            "picks_of": fm.PICKS_OF, "picks_sep": fm.PICKS_SEP}
+
+
+def _catalog_json(fc) -> dict:
+    """一份文件读出来的、可以挑的东西（「核对项」那一扇摆的）。"""
+    return {"kind": fc.kind, "key_header": fc.key_header, "show": list(fc.show), "aspects": list(fc.aspects),
+            "columns": list(fc.columns), "total": len(fc.keys()),
+            "rows": [{"key": r.key, "cells": [str(r.cells.get(h, "") or "") for h in fc.show]} for r in fc.rows[:MAX_PICK_ROWS]]}
+
+
+#: 「核对项」那一扇一份文件最多摆几行（一份料单几千行时浏览器摆不动；超出的照样核，只是挑不着）
+MAX_PICK_ROWS = 3000
 
 
 # ── 当前单 ───────────────────────────────────────────────────────────────
@@ -161,6 +186,8 @@ def context(folder: int | None = Query(None), order_no: str = Query(""), user: W
 class Source(BaseModel):
     src: str
     sheets: list[str] | None = None
+    #: 「核对项」勾的（2026-11-04）：{"items": [...], "aspects": [...], "columns": [...]}；没勾 = 全部核
+    pick: dict | None = None
 
 
 class BoxIn(BaseModel):
@@ -170,6 +197,8 @@ class BoxIn(BaseModel):
 class RunBody(BaseModel):
     boxes: list[BoxIn] = Field(default_factory=list)
     key_column: str = ""
+    #: 「核对要求」那一格打的字（2026-11-04）
+    focus: str = Field("", max_length=400)
 
 
 def _named_link(fid: int, name: str, path: Path) -> Path:
@@ -245,15 +274,16 @@ def run(body: RunBody, request: Request, user: WebUser = Depends(current_user)) 
 
                     row = _file_row(conn, int(value))
                     items.append({"src": s.src, "fid": int(value), "name": name_of(row) or f"文件{value}",
-                                  "size": int(row.get("size_bytes") or 0), "sheets": s.sheets})
+                                  "size": int(row.get("size_bytes") or 0), "sheets": s.sheets, "pick": s.pick})
                 else:
                     path = staging.take(user, [value])[0]
-                    items.append({"src": s.src, "path": path, "name": path.name, "sheets": s.sheets})
+                    items.append({"src": s.src, "path": path, "name": path.name, "sheets": s.sheets, "pick": s.pick})
             if items:           # 空框不参与（同电脑版：只交有文件的框；框名照它自己的编号）
                 plan.append((orc.box_title(i), items))
     if not any(items for _label, items in plan):
         return {"job_id": None, "result": orc.EMPTY_BOXES}
     key_column = str(body.key_column or "").strip()
+    focus_text = str(body.focus or "").strip()
     # 岗位用不了「AI 核对」（`check.ai`）：这一趟按模块核对（在请求里判好，任务线程上不再问身份）
     ai_ok = fx.allowed("check.ai", user.ctx.identity)
 
@@ -264,6 +294,7 @@ def run(body: RunBody, request: Request, user: WebUser = Depends(current_user)) 
         path_map: dict = {}
         failed: list[str] = []
         jobs: list = []
+        picks: dict = {}
         lib = [it for _l, items in plan for it in items if "fid" in it]
         total = sum(int(it["size"]) for it in lib)
         done_before = 0
@@ -302,6 +333,8 @@ def run(body: RunBody, request: Request, user: WebUser = Depends(current_user)) 
                                            "fid": it.get("fid")}
                     if it.get("sheets") is not None:
                         sheets[str(path)] = list(it["sheets"])
+                    if isinstance(it.get("pick"), dict):
+                        picks[str(path)] = it["pick"]
                 if paths:
                     jobs.append((label, paths, sheets) if sheets else (label, paths))
         finally:
@@ -316,7 +349,8 @@ def run(body: RunBody, request: Request, user: WebUser = Depends(current_user)) 
 
             ksources.freshen(user.ctx.username)
         job.progress(phase="reading", text=orc.PROGRESS)
-        got = orc.run_boxes(jobs, use_ai=use_ai, key_column=key_column, should_stop=job.should_stop)
+        got = orc.run_boxes(jobs, use_ai=use_ai, key_column=key_column, should_stop=job.should_stop,
+                            focus_text=focus_text, picks=picks)
         if job.should_stop():
             return {"stopped": True}
         swaps = _swaps(path_map)
@@ -329,7 +363,7 @@ def run(body: RunBody, request: Request, user: WebUser = Depends(current_user)) 
         scope = describe_boxes(got.boxes)
         view = orc.view_payload(rows, rules=list(got.report.checked_rules),
                                 tallies=list(getattr(got.report, "tallies", []) or []), scope=scope,
-                                heading=orc.BOX_HEADING)
+                                heading=orc.BOX_HEADING, focus_lines=list(got.focus_lines))
         raw_rows = view.pop("rows")
         token = _remember(user.key, {"rows": raw_rows, "path_map": path_map})
         boxes_out = []
@@ -342,8 +376,14 @@ def run(body: RunBody, request: Request, user: WebUser = Depends(current_user)) 
                               "note": f.note})
             boxes_out.append({"label": label, "summary": box.summary_text(), "files": files})
         keys = orc.key_choices(got.boxes, key_column)
+        # 每份文件读出来的、可以挑的东西（「核对项」那一扇），按来源交
+        catalogs: dict = {}
+        for path, info in path_map.items():
+            fc = got.catalog.file(path) if got.catalog is not None else None
+            if fc is not None and (fc.rows or len(fc.aspects) > 1 or fc.columns):
+                catalogs[info["src"]] = _catalog_json(fc)
         return _plain({
-            "ok": True, "run": token, "view": view, "boxes": boxes_out,
+            "ok": True, "run": token, "view": view, "boxes": boxes_out, "catalogs": catalogs,
             "summary": orc.summary_line(got.boxes), "scope_tip": orc.SCOPE_PREFIX + scope,
             "result": orc.result_sentence(got.boxes, got.row_note, got.vocab_note) + fails_said,
             "key": {"visible": keys.visible, "items": [{"label": a, "value": b} for a, b in keys.items],

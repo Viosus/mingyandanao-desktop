@@ -39,6 +39,7 @@ from bll.check.semantics import (
     Vocabulary,
     load_params as semantic_params,
 )
+from bll.check.focus import column_aspects
 from bll.check.table_read import GenericTable
 from schemas.order import CheckFinding
 
@@ -148,10 +149,12 @@ def _where(table: GenericTable, row_no: int, key_header: str, key: str) -> str:
 
 
 def _finding(rule_id: str, severity: str, message: str, *, expected: str = "",
-             actual: str = "", where: str = "", src: str = "") -> CheckFinding:
+             actual: str = "", where: str = "", src: str = "", item: str = "",
+             aspects=(), column: str = "") -> CheckFinding:
+    """`item` / `aspects` / `column`：这一条说的是哪一行（键值）、哪几样、哪一列（核对要求按它筛，`bll/check/focus`）。"""
     return CheckFinding(rule_id=rule_id, severity=severity, message=message,
                         expected=expected, actual=actual, where=where,
-                        source_file=src, source_kind="table")
+                        source_file=src, source_kind="table", item=item, aspects=list(aspects), column=column)
 
 
 def _one_sided(rule_id: str, severity: str, names: list[str], have: str, miss: str,
@@ -175,7 +178,7 @@ def _one_sided(rule_id: str, severity: str, names: list[str], have: str, miss: s
             rule_id, severity,
             f"《{key_header}》「{name}」只有「{have}」里有，「{miss}」里找不到。",
             expected=f"{miss}：没有", actual=f"{have}：第 {row_no} 行",
-            where=_where(table, row_no, key_header, name), src=src))
+            where=_where(table, row_no, key_header, name), src=src, item=name, aspects=("pieces",)))
     return out
 
 
@@ -258,7 +261,7 @@ def compare_tables(left: GenericTable, right: GenericTable, *,
                 f"「{label}」里《{key_left if idx is li else key_right}》有 {len(dups)} 个值重复"
                 # 2026-09-28 铁律 12：只说重复与后果；「下面…要当心」是指路加劝告，删
                 f"（{sample}），重复的键没法一一对上。",
-                where=label, src=table.source))
+                where=label, src=table.source, aspects=("pieces",)))
 
     out += _one_sided("table-row-missing", sev_diff,
                       [k for k in li if k not in ri], left_label, right_label,
@@ -302,12 +305,16 @@ def compare_tables(left: GenericTable, right: GenericTable, *,
                 sev = sev_narrower
             out.append(_finding(
                 "table-value-diff", sev,
-                f"《{key_left}》「{key}」的《{lh}》两边对不上：{why}"
+                # 2026-11-04 用户「语言太过机械」：不再套《》「」，一句人话（「玻璃编号 BL-2 的宽两边不一样：1500 对 1510」）
+                f"{key_left} {key} 的{lh}两边不一样：{why}"
                 if verdict == DIFFER else
-                f"《{key_left}》「{key}」的《{lh}》：{why}",
+                f"{key_left} {key} 的{lh}：{why}",
                 expected=f"{left_label}：{lrow.get(lh) or '空着'}",
                 actual=f"{right_label}：{rrow.get(rh) or '空着'}",
-                where=_where(left, lrow.row_no, key_left, key), src=left.source))
+                # 出处写被查那一边（2026-11-04）：编号小的那框当范本、差异算在后一框头上（2026-09-16 口径），
+                # 报告上那一行与双击打开的就是要改的那一份
+                where=_where(right, rrow.row_no, key_right, key), src=right.source,
+                item=key, aspects=sorted(column_aspects(lh)), column=lh))
     if reported >= max_report:
         out.append(_finding(
             "table-value-diff", "info",

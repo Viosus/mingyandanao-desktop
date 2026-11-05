@@ -97,7 +97,10 @@ def test_one_sided_text_does_not_produce_two_contradicting_lines():
     assert "box-text-diff" not in report.checked_rules
     assert not [ln for ln in said.splitlines()
                 if "逐行对账" in ln and "跑完没报问题" in ln]
-    assert "没得比" in said            # 该说的那句还在
+    # 该说的那句还在（2026-11-04 起收成「没核」那一行里的一个短语，原话在那一行的悬停里）
+    assert "只有一边有文字文件" in said
+    ok = [ln for ln in said.splitlines() if "对上了" in ln or "没报问题" in ln]
+    assert not [ln for ln in ok if "文字" in ln], ok
 
 
 def test_it_is_reported_exactly_once_when_it_really_ran():

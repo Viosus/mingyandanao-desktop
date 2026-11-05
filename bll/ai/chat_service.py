@@ -288,6 +288,22 @@ def context_files_note(files: list[dict]) -> str:
             if shown:
                 one += f"（用户只选了第 {shown} 页" + (f"，共 {total} 页）" if total else "）")
                 picked_any = True
+        check = f.get("check") if isinstance(f.get("check"), dict) else None
+        if check and any(check.get(k) for k in ("items", "aspects", "columns")):
+            # 卡片上「核对项」勾过（2026-11-04）：check_files 会自己只核那几样，模型别再拿 items 盖掉。
+            # 只给模型看，所以点名是哪几片（前 20 个），不只说「N 个编号」
+            from bll.check.focus import ASPECT_ZH
+
+            items = [str(x) for x in check.get("items") or []]
+            bits = []
+            if items:
+                bits.append("编号 " + "、".join(items[:20]) + (f" 等 {len(items)} 个" if len(items) > 20 else ""))
+            names = [ASPECT_ZH[a] for a in check.get("aspects") or [] if a in ASPECT_ZH]
+            names += [f"《{c}》" for c in check.get("columns") or []]
+            if names:
+                bits.append("、".join(names))
+            if bits:
+                one += "（核对时只核" + "；".join(bits) + "）"
         (batch if (not has_batch or f.get("batch")) else earlier).append(one)
     if not batch and not earlier:
         return ""

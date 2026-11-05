@@ -44,6 +44,7 @@ from bll.ai import library_tools as _library_tools
 from bll.ai import memory_tools as _memory_tools
 from bll.ai import rule_learn_tools as _rule_learn_tools
 from bll.ai import web_tools as _web_tools
+from bll.check.focus import ASPECT_KEYS as _CHECK_ASPECTS
 from bll.config import load_remark_slots
 
 
@@ -1327,13 +1328,25 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              "出一份简单版报告。file_ids 是第一个框，compare_with 是第二个框"
              "（要「这两份对一对」时填它）；file_ids 不传 = 用户本会话刚放进来的那几份一起核对。"
              "扫描件与照片也读：先让视觉模型抄成文字（恒需人工核对）。"
-             "use_ai=true 会让 AI 先看懂文件语义再让模块算数，慢一些",
+             "use_ai=true 会让 AI 先看懂文件语义再让模块算数，慢一些。"
+             "用户只要核几样、几片（「只核尺寸和数量」「BL-501 到 BL-510」「单价不用核」）时：focus 填他的原话，"
+             "能读成的再填 aspects / skip / items；他没提就都不传（= 全部核）",
              _p({"file_ids": {"type": "array", "items": {"type": "integer"},
                               "description": "第一个核对框里放哪几份文件；不传 = 本会话刚放进来的那几份"},
                  "compare_with": {"type": "array", "items": {"type": "integer"},
                                   "description": "第二个核对框；只核对一批文件时留空"},
                  "use_ai": {"type": "boolean",
                             "description": "true = 叫 AI 先理解语义（数字仍由模块算）"},
+                 "focus": {"type": "string",
+                           "description": "用户这一次的核对要求，照他的原话；没提就不传"},
+                 "aspects": {"type": "array", "items": {"type": "string", "enum": list(_CHECK_ASPECTS)},
+                             "description": "只核哪几样（pieces 编号缺没缺重没重、size 尺寸、qty 数量、area 面积、"
+                                            "price 单价金额、config 配置、total 合计、head 抬头（客户 项目 供方）、"
+                                            "drawing 图号、text 文字（加工要求 备注）、process 工序）"},
+                 "skip": {"type": "array", "items": {"type": "string", "enum": list(_CHECK_ASPECTS)},
+                          "description": "不核哪几样（键同 aspects）"},
+                 "items": {"type": "array", "items": {"type": "string"},
+                           "description": "只核哪几片：玻璃编号，照文件里的写法（文件里没有的会在报告里照实说）"},
                  "pages": _file_tools.PAGES_PROP}),
              _file_tools.check_files, True, needs_ctx=True),
     ToolSpec("excel_read",

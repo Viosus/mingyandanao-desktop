@@ -12,6 +12,8 @@
   没选的不带这两格，老文件照读。
 - 「优化转换规则」那种对话（2026-11-01，`bll/rules/optimize.py`）：文件那一行多一格 `role`（human = 人工做的 / input = 输入），
   对话那一条多一格 `task`（改哪几类、临时信息）。`save` 重存文件名单时 `task` 照留；老文件没有这两格照读。
+- 卡片上「核对项」勾过的那一份多一格 `check`（2026-11-04 用户「这一点需要在ai会话窗里面也能做到」）：
+  {"items": [编号], "aspects": [样子的键], "columns": [列名]}，`check_files` 按它只核那几行、那几样；没勾的不带。
 - 只存编号与文件名，不存路径、不存内容；每个库最多留 `_KEEP_SESSIONS` 个对话（老的先丢）。
 - 读写失败一律当没有：这只是给模型的一个缺省，坏了最多回到「模型自己去找」，绝不拦住对话。写用临时文件 + 替换。
 """
@@ -64,11 +66,28 @@ def clean_pages(raw) -> list[int]:
     return sorted(out)
 
 
+def clean_check(raw) -> dict:
+    """「核对项」勾的：只认那三格、每格只认字串列表；一格都没有回空字典（= 全部核）。"""
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for key in ("items", "aspects", "columns"):
+        vals = raw.get(key)
+        if isinstance(vals, (list, tuple)):
+            got = [str(v).strip() for v in vals if isinstance(v, (str, int)) and str(v).strip()]
+            if got:
+                out[key] = got[:2000]
+    return out
+
+
 def _row(f: dict) -> dict:
     """名单里一份文件那一条。编号认不出就抛（调用方跳过这一条）。"""
     out = {"file_id": int(f["file_id"]), "name": str(f.get("name") or ""), "seq": int(f.get("seq") or 0)}
     if f.get("role") in _ROLES:
         out["role"] = str(f["role"])
+    check = clean_check(f.get("check"))
+    if check:
+        out["check"] = check
     pages = clean_pages(f.get("pages")) if isinstance(f.get("pages"), (list, tuple)) else []
     if pages:
         out["pages"] = pages

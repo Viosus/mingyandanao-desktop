@@ -56,6 +56,12 @@ dragEnter / dragMove / drop）——交给文字控件收它只回 Copy，从别
 页面在后台干活之前 `with sheet_pick.only(box.sheet_picks())`，PDF 由页面抽成副本（`pdf_rotate.pages_copy`）。
 拿掉一份、清空、换一份（单份框）时那一份的勾选一起丢掉。「当版式的空白表」那个框只装一份 xlsx，也照样能挑用哪一张。
 
+**「核对项」（2026-11-04，只有核对页的框开 `pick_items`）**：用户「提要求的方法最好包括打字、进入文件选中需要核查的项目」。
+核对跑完、页面把各框读出来的清单交给框（`set_catalog`，`bll/check/focus.Catalog`）之后，读得出逐片明细或表格的那几份
+文件名下面多一格「核对项：全部」（与「工作表：…」并排），点开是 `check_items_dialog.CheckItemsDialog`：勾要核的那几行、那几样。
+勾的结果框自己记着（`item_picks()`，键同选表那一格；只列勾过的那几份），变了照样发 `picks_changed(路径)`，页面照放了文件一样重核。
+拿掉一份、清空时那一份的勾一起丢掉。框不读文件、不判什么在不在要求里——那是 `bll/check/focus` 的事。
+
 **资源页拖来的「库里的文件」（2026-10-07）**：mime 里只有 {id, name}（`library_mime`），框不取件——给了
 `library_handler` 的框才收（整理页源框、核对框），交给它由页面按编号在后台取回；没给的框不亮、不接。
 
@@ -303,7 +309,7 @@ class CheckDropBox(QFrame):
 
     def __init__(self, title: str, parent: QWidget | None = None, *,
                  empty_hint: str = "", single: bool = False, notes: str = "",
-                 pick_sheets: bool = True, pick_pages: bool = False) -> None:
+                 pick_sheets: bool = True, pick_pages: bool = False, pick_items: bool = False) -> None:
         """`empty_hint` / `single` 是 2026-09-15 给格式页加的两个可选项，缺省行为与核对页逐字不变。
 
         `single=True` = 这个框只装一份（再拖一份就换掉前一份）。格式页要的是这个：
@@ -316,7 +322,7 @@ class CheckDropBox(QFrame):
         `notes`：给了名字就在清单下面摆一个「临时信息」小文本框（2026-10-05，整理页用；见文件头）。
 
         `pick_sheets` / `pick_pages`（2026-10-21，见文件头）：Excel 选工作表（缺省开，用户「不管任何功能里」）、
-        PDF 选页（缺省关，整理页开——只有转换用得上）。
+        PDF 选页（缺省关，整理页开——只有转换用得上）。`pick_items`（2026-11-04）：「核对项」那一格（核对页开）。
         """
         del empty_hint                      # 见上：空框里不写引导（铁律 12）
         super().__init__(parent)
@@ -337,6 +343,10 @@ class CheckDropBox(QFrame):
         #: 人勾的：键同上 → 表名 / 页序号（从 0 数）。没有这一项 = 全部
         self._sheet_sel: dict[str, tuple[str, ...]] = {}
         self._page_sel: dict[str, tuple[int, ...]] = {}
+        #: 「核对项」（2026-11-04）：开没开、页面交来的各框读出来的清单、人勾的（键同上 → {"items", "aspects", "columns"}）
+        self._pick_items = bool(pick_items)
+        self._catalog = None
+        self._item_sel: dict[str, dict] = {}
         #: 资源页文件列表拖来的「库里的文件」（`library_mime`，2026-10-07）交给谁：`handler(行列表)`，
         #: 行是 {id, name}。框自己不取件（取件是页面的事，云端为真那一条），没人接就不收这种拖放
         self.library_handler = None
@@ -705,10 +715,79 @@ class CheckDropBox(QFrame):
             self._pick_info.clear()
             self._sheet_sel.clear()
             self._page_sel.clear()
+            self._item_sel.clear()
             return
         k = _key_of(path)
-        for table in (self._pick_info, self._sheet_sel, self._page_sel):
+        for table in (self._pick_info, self._sheet_sel, self._page_sel, self._item_sel):
             table.pop(k, None)
+
+    # ------------------------------------------------------------ 核对项（2026-11-04）
+
+    def set_catalog(self, catalog) -> None:
+        """核对跑完时页面交来各框读出来的清单（`bll/check/focus.Catalog`）。下一次 `set_result` 照它摆「核对项」那一格。"""
+        self._catalog = catalog
+
+    def catalog_file(self, path: str):
+        """这份文件读出来的那一份（`FileCatalog`）；没开这一格、没核过、读不出可挑的东西回 None。"""
+        if not self._pick_items or self._catalog is None:
+            return None
+        fc = self._catalog.file(path)
+        if fc is None or not (fc.rows or len(fc.aspects) > 1 or fc.columns):
+            return None
+        return fc
+
+    def item_picks(self) -> dict[str, dict]:
+        """{路径: {"items": [...], "aspects": [...], "columns": [...]}}——只列勾过的那几份（没勾 = 全部核）。"""
+        out: dict[str, dict] = {}
+        for path in self._paths:
+            pick = self._item_sel.get(_key_of(path))
+            if pick and any(pick.get(k) for k in ("items", "aspects", "columns")):
+                out[path] = {k: list(pick.get(k) or []) for k in ("items", "aspects", "columns")}
+        return out
+
+    def set_item_pick(self, path: str, pick: dict | None) -> None:
+        """这一份只核勾的那几行、那几样（空 = 全部）。变了发 `picks_changed`。"""
+        k = _key_of(path)
+        pick = pick if isinstance(pick, dict) else {}
+        clean = {n: [str(v) for v in pick.get(n) or [] if str(v).strip()] for n in ("items", "aspects", "columns")}
+        before = self._item_sel.get(k) or {}
+        if any(clean.values()):
+            self._item_sel[k] = clean
+        else:
+            self._item_sel.pop(k, None)
+        if (before or {}) != (self._item_sel.get(k) or {}):
+            self._refresh_picker(path)
+            self.picks_changed.emit(path)
+
+    def items_dialog(self, path: str):
+        """「核对项」那一扇（不 exec，交给调用方；测试与 Win7 弹窗关从这里拿）。没得挑回 None。"""
+        fc = self.catalog_file(path)
+        if fc is None:
+            return None
+        from ui.widgets.check_items_dialog import CheckItemsDialog
+
+        return CheckItemsDialog(fc, self._item_sel.get(_key_of(path)), display_name=self.display_name(path),
+                                parent=self.window())
+
+    def _open_items(self, path: str) -> None:
+        from PySide6.QtWidgets import QDialog
+
+        dlg = self.items_dialog(path)
+        if dlg is None:
+            return
+        try:
+            if dlg.exec() == QDialog.DialogCode.Accepted:
+                self.set_item_pick(path, dlg.pick())
+        finally:
+            dlg.deleteLater()
+
+    def _items_text(self, path: str) -> str:
+        from bll.check import focus as focus_mod
+
+        fc = self.catalog_file(path)
+        if fc is None:
+            return ""
+        return focus_mod.picks_said(self._item_sel.get(_key_of(path)), fc)
 
     def _picker_text(self, path: str) -> str:
         """那一格上写的字（数据：选了哪几张 / 哪几页）。"""
@@ -730,7 +809,48 @@ class CheckDropBox(QFrame):
         return ""
 
     def _make_picker(self, path: str) -> QWidget | None:
-        """文件名下面那一格：工作簿多于一张表、PDF 多于一页才有。"""
+        """文件名下面那一格：工作簿多于一张表、PDF 多于一页才有选表 / 选页；读出了可挑的东西才有「核对项」。
+        两样都有就并排摆（一行）。"""
+        sheets = self._make_sheet_picker(path)
+        items = self._make_items_picker(path)
+        if sheets is None or items is None:
+            return sheets if sheets is not None else items
+        holder = QWidget()
+        holder.setObjectName("checkDropPickers")
+        row = QHBoxLayout(holder)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(T.px(6))
+        row.addWidget(sheets)
+        row.addWidget(items)
+        row.addStretch()
+        holder.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        return holder
+
+    def _make_items_picker(self, path: str) -> QWidget | None:
+        text = self._items_text(path)
+        if not text:
+            return None
+        btn = QPushButton(text)
+        btn.setProperty("btnRole", "ghost")
+        btn.setObjectName("checkDropItems")
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        data_tip(btn, text)
+        btn.ensurePolished()
+        btn.clicked.connect(lambda _c=False, p=path: self._open_items(p))
+        return btn
+
+    def picker_buttons(self, path: str) -> list:
+        """那一格里的几颗键（选表 / 选页 / 核对项），按摆的先后。没有就空列表。"""
+        row = self.row_for(path)
+        if row is None or row.picker is None:
+            return []
+        if isinstance(row.picker, QPushButton):
+            return [row.picker]
+        return [w for w in row.picker.findChildren(QPushButton)]
+
+    def _make_sheet_picker(self, path: str) -> QWidget | None:
+        """选表 / 选页那一颗（工作簿多于一张表、PDF 多于一页才有）。"""
         text = self._picker_text(path)
         if not text:
             return None
@@ -752,9 +872,10 @@ class CheckDropBox(QFrame):
         row = self.row_for(path)
         if row is None or row.picker is None:
             return
-        text = self._picker_text(path)
-        row.picker.setText(text)
-        data_tip(row.picker, text)
+        for btn in self.picker_buttons(path):
+            text = self._items_text(path) if btn.objectName() == "checkDropItems" else self._picker_text(path)
+            btn.setText(text)
+            data_tip(btn, text)
         self._relayout_rows()
 
     def sheet_menu(self, path: str) -> QMenu:

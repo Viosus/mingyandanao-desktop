@@ -218,7 +218,13 @@ def test_where_carries_a_real_row_number_for_locating(ours, theirs) -> None:
     one = next(f for f in found if f.where.startswith("表「"))
     assert _ROW_RE.search(one.where), "locate 要能直接拿到行号，不必回头重扫"
     at_file, at = split_where(one.where)
+    # 只在范本那边有的一行（HT-003）出处在范本那份——被查那边本来就没有这一行
     assert at_file == "我方台账.csv" and "第" in at and "行" in at
+    assert "\\" not in at_file
+    # 逐格差异的出处写被查那一边（右边、编号大的那框；2026-11-04）
+    diff = next(f for f in found if f.rule_id == "table-value-diff")
+    at_file, at = split_where(diff.where)
+    assert at_file == "对方台账.csv" and _ROW_RE.search(diff.where)
     assert "\\" not in at_file
 
 

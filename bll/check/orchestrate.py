@@ -202,42 +202,87 @@ def read_boxes(jobs) -> list:
 
 @dataclass
 class BoxRun:
-    """一趟按框核对的结果。`report` 为 None = 没出结果（`error` 是那一句）。"""
+    """一趟按框核对的结果。`report` 为 None = 没出结果（`error` 是那一句）。
+
+    `report` 是**按核对要求筛过的**那一份（`bll/check/focus.apply`）；`focus_lines` 是报告抬头下面那几行
+    （这一次只核什么、点名的编号哪个框里没有、另有几处不在要求里）；`catalog` 是各框读出来的、可以挑的东西
+    （核对框里每份文件那一格「核对项」点开摆的就是它）。"""
 
     boxes: list = field(default_factory=list)
     report: Any = None
     vocab_note: str = ""
     row_note: str = ""
     error: str = ""
+    focus: Any = None
+    focus_lines: list = field(default_factory=list)
+    catalog: Any = None
+
+
+def focus_of(text: str, picks, boxes, *, cfg: dict | None = None, key_column: str = "", use_model: bool = False,
+             should_stop: Optional[Callable[[], bool]] = None):
+    """这一趟的核对要求：打的字（按词表认，一样都认不出、模型又用得上时问一次模型翻译）+ 文件里勾的。
+    回 (核对要求, 各框读出来的清单)。"""
+    from bll.check import focus as focus_mod
+
+    catalog = focus_mod.catalog_of(boxes, key_column=key_column)
+    typed = focus_mod.parse(text, catalog, cfg)
+    if use_model and focus_mod.wants_model(typed, text, cfg):
+        typed = focus_mod.translate(text, catalog, cfg=cfg, should_stop=should_stop)
+    return focus_mod.merge(typed, picks), catalog
 
 
 def run_boxes(jobs, *, use_ai: bool, key_column: str = "",
-              should_stop: Optional[Callable[[], bool]] = None) -> BoxRun:
-    """按框核对一趟：读框、装词表、跑（AI 或模块）、补行号。出错时 `error` 是那一句人话（细节进日志）。
+              should_stop: Optional[Callable[[], bool]] = None, focus_text: str = "", picks=None) -> BoxRun:
+    """按框核对一趟：读框、装词表、跑（AI 或模块）、补行号、按核对要求筛。出错时 `error` 是那一句人话（细节进日志）。
 
-    `use_ai` 由调用方问 `availability.llm_available()` 定（判据只此一处）。`should_stop` 只交给 AI 那条（流式收到下一片就停）。"""
+    `use_ai` 由调用方问 `availability.llm_available()` 定（判据只此一处）。`should_stop` 只交给 AI 那条（流式收到下一片就停）。
+    `focus_text`：「核对要求」那一格打的字；`picks`：{路径: {"items": [...], "aspects": [...], "columns": [...]}}，
+    核对框里每份文件那一格「核对项」勾的（`bll/check/focus`，判据都在那里）。"""
     try:
+        from bll.check import focus as focus_mod
+        from bll.check.engine import summarize
+        from bll.config import load_check_rules
+
         boxes = read_boxes(jobs)
         vocab, vocab_note = vocabulary()
+        cfg = load_check_rules() or {}
+        want, _pre = focus_of(focus_text, picks, boxes, cfg=cfg, key_column=key_column, use_model=use_ai,
+                              should_stop=should_stop)
+        # 只核几个编号时把「最多列几条」的上限放开（先截再筛，选中那几片的差异会被截掉，见 focus 文件头第 2 条）
+        run_cfg = focus_mod.cfg_for(cfg, want, focus_text)
         if use_ai:
             from bll.check.ai_review import run_ai_check
             from bll.formats import sheet_pick
 
             # AI 看文件时还要再读一遍表（摊成文字给模型），照样只读框里勾上的那几张
-            picks: dict = {}
+            sheet_picks: dict = {}
             for _label, _paths, *rest in jobs:
-                picks.update(job_sheets(rest) or {})
-            with sheet_pick.only(picks):
-                result = run_ai_check(boxes, vocab=vocab, key_column=key_column, should_stop=should_stop)
+                sheet_picks.update(job_sheets(rest) or {})
+            with sheet_pick.only(sheet_picks):
+                result = run_ai_check(boxes, rules_cfg=run_cfg, vocab=vocab, key_column=key_column,
+                                      should_stop=should_stop)
             report = getattr(result, "report", None)
         else:
             from bll.check.from_files import run_box_check
 
-            report = run_box_check(boxes, vocab=vocab, key_column=key_column)
+            report = run_box_check(boxes, run_cfg, vocab=vocab, key_column=key_column)
         # 行号只给模块那一种补（电脑版 AI 那条线程从来没补过，照旧）
         row_note = add_row_hints(report) if (report is not None and not use_ai) else ""
+        catalog = focus_mod.catalog_of(boxes, key_column=key_column)    # AI 补认了表之后再收一遍
+        lines: list = []
+        if report is not None:
+            if want.text and not want.by_model:
+                # 按最后那份清单再认一遍打的字（AI 补认出的表上的编号这时才有）
+                want = focus_mod.merge(focus_mod.parse(focus_text, catalog, cfg), picks)
+            got = focus_mod.apply(report.findings, getattr(report, "tallies", []) or [], want, catalog, cfg)
+            if want.active:
+                rules = focus_mod.checked_rules(got, report.checked_rules)
+                summary, passed = summarize(got.findings, rules)
+                report = report.model_copy(update={"findings": got.findings, "tallies": got.tallies,
+                                                   "checked_rules": rules, "summary": summary, "passed": passed})
+            lines = got.lines
         return BoxRun(boxes=boxes, report=report, vocab_note=vocab_note, row_note=row_note,
-                      error="" if report is not None else NO_RESULT)
+                      error="" if report is not None else NO_RESULT, focus=want, focus_lines=lines, catalog=catalog)
     except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
         print(f"[check] {'AI 核对' if use_ai else '按框核对'}异常: {exc!r}", file=sys.stderr, flush=True)
         return BoxRun(error=CHECK_FAILED if use_ai else READ_FAILED)
@@ -310,20 +355,25 @@ def report_cfg() -> dict:
         return {}
 
 
-def report_lines(rows, *, rules=(), tallies=(), scope: str = "", heading: str = "", cfg: dict | None = None) -> list:
-    """这一次的报告有哪几行（`report_text.build_lines`；每一行 `.text` 与 `.finding`，-1 = 抬头 / 小结）。"""
+def report_lines(rows, *, rules=(), tallies=(), scope: str = "", heading: str = "", cfg: dict | None = None,
+                 focus_lines=()) -> list:
+    """这一次的报告有哪几行（`report_text.build_lines`；每一行 `.text`、`.finding`（-1 = 抬头 / 小结）、`.tip`）。
+    `focus_lines`：核对要求读成了什么（`BoxRun.focus_lines`），摆在抬头下面。"""
     from bll.check.report_text import build_lines
 
     return build_lines(rows, checked_rules=list(rules), tallies=list(tallies), scope=scope,
-                       heading=heading or "核对报告", cfg=report_cfg() if cfg is None else cfg)
+                       heading=heading or "核对报告", cfg=report_cfg() if cfg is None else cfg,
+                       focus_lines=list(focus_lines or ()))
 
 
-def report_text(rows, *, rules=(), tallies=(), scope: str = "", heading: str = "", cfg: dict | None = None) -> str:
+def report_text(rows, *, rules=(), tallies=(), scope: str = "", heading: str = "", cfg: dict | None = None,
+                focus_lines=()) -> str:
     """「复制核对报告」那一份纯文字（同 `report_lines`，`report_text.build`）。"""
     from bll.check.report_text import build
 
     return build(rows, checked_rules=list(rules), tallies=list(tallies), scope=scope,
-                 heading=heading or "核对报告", cfg=report_cfg() if cfg is None else cfg)
+                 heading=heading or "核对报告", cfg=report_cfg() if cfg is None else cfg,
+                 focus_lines=list(focus_lines or ()))
 
 
 def copied_said(text: str) -> str:
@@ -423,21 +473,25 @@ def dismiss_label(rows, *, show_dismissed: bool) -> str:
     return DISMISS_MANY.format(n=n, kinds=kinds) if n > 1 else DISMISS_ONE.format(kinds=kinds)
 
 
-def view_payload(rows, *, rules=(), tallies=(), scope: str = "", heading: str = "", cfg: dict | None = None) -> dict:
-    """报告整份交给界面（网页版）：排好的行、每一条的悬停与分区、三个分区各几条、缺省停在哪个分区。
-    电脑版核对页用的是同几个函数，摆法一样。"""
+def view_payload(rows, *, rules=(), tallies=(), scope: str = "", heading: str = "", cfg: dict | None = None,
+                 focus_lines=()) -> dict:
+    """报告整份交给界面（网页版）：排好的行（合成的那几行带悬停 `tip`）、每一条的悬停与分区、三个分区各几条、
+    缺省停在哪个分区。电脑版核对页用的是同几个函数，摆法一样。"""
     cfg = report_cfg() if cfg is None else cfg
     rows = sorted_findings(rows)
-    lines = report_lines(rows, rules=rules, tallies=tallies, scope=scope, heading=heading, cfg=cfg)
+    lines = report_lines(rows, rules=rules, tallies=tallies, scope=scope, heading=heading, cfg=cfg,
+                         focus_lines=focus_lines)
     return {
-        "lines": [{"text": ln.text, "finding": int(getattr(ln, "finding", -1))} for ln in lines],
+        "lines": [{"text": ln.text, "finding": int(getattr(ln, "finding", -1)),
+                   "tip": str(getattr(ln, "tip", "") or "")} for ln in lines],
         "findings": [{"id": r.get("id"), "severity": str(r.get("severity") or ""),
                       "rule_id": str(r.get("rule_id") or ""), "tip": finding_tip(r),
                       "where": str(r.get("where_text") or r.get("where") or ""),
                       "bucket": bucket_of_row(r, cfg)} for r in rows],
         "counts": bucket_counts(rows, cfg),
         "default_bucket": default_bucket(rows, cfg),
-        "copy": report_text(rows, rules=rules, tallies=tallies, scope=scope, heading=heading, cfg=cfg)
+        "copy": report_text(rows, rules=rules, tallies=tallies, scope=scope, heading=heading, cfg=cfg,
+                            focus_lines=focus_lines)
         if (rows or rules) else "",
         "rows": rows,
     }
@@ -553,3 +607,10 @@ def ask_about(rows: list[dict]) -> str:
     head = "、".join(names) or "这几条核对发现"
     tail = f"（位置：{where}）" if where else ""
     return f"核对里的「{head}」{tail}是什么意思？我该怎么处理？"
+
+
+def focus_name() -> str:
+    """「核对要求」那一格的名字（电脑版与网页版同一个；占位与读屏名都是它）。"""
+    from bll.check.focus import FOCUS_NAME
+
+    return FOCUS_NAME

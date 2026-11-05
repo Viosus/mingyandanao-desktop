@@ -229,7 +229,7 @@ _RULES = ["material-dup", "contract-vs-material", "box-piece-diff", "box-total-d
           "flow-remark-consistency", "config-flow-consistency", "packaging-consistency",
           "incoming-material", "box-text-diff", "box-config-diff", "box-drawing-diff"]
 _LONG = ("料单BL-503与BL-504在「1-玻璃单」和「4-南立面玻璃」各一行，尺寸数量单价逐字相同，多出8片/85.94㎡。"
-         "合同的370元/㎡那一档写的正是含重复的189.30㎡，两边都含着那份重复。")
+         "合同的370元/㎡那一档写的正是含重复的189.30㎡，两边都含着那份重复。") * 3   # 1600 宽也要折行
 
 
 def _max_report(page) -> list[dict]:
@@ -272,7 +272,8 @@ def test_a_full_report_fills_fast_with_the_same_row_heights(page) -> None:
     QApplication.processEvents()
     rows = _max_report(page)
     _fill(page, rows)
-    assert page._table.rowCount() >= 60, page._table.rowCount()       # noqa: SLF001
+    # 2026-11-04 报告换成只突出问题之后，满上限（问题 12 条、其余三行）只剩三十来行（原先 85 行）
+    assert page._table.rowCount() >= 25, page._table.rowCount()       # noqa: SLF001
 
     fixed = [_fill(page, rows) for _ in range(5)]
     # 逐行重量的老写法（批不起作用）当对照：行高必须逐像素相同
@@ -310,7 +311,8 @@ def test_heading_rows_stay_visible_in_every_bucket(page) -> None:
         page._set_bucket(bucket)                                      # noqa: SLF001
         heads = [r for r in range(table.rowCount()) if page._finding_at(r) < 0]   # noqa: SLF001
         assert heads and not any(table.isRowHidden(r) for r in heads), bucket
-    page._set_bucket("todo")                                          # noqa: SLF001
+    # 2026-11-04 起没核成的收进「没核」那一行（不挂某一条），拿「没核成的」那一区验分区还起作用：问题那几行藏起来
+    page._set_bucket("cannot_check")                                  # noqa: SLF001
     assert any(table.isRowHidden(r) for r in range(table.rowCount())), "分区没起作用"
 
 

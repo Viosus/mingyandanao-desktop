@@ -176,6 +176,12 @@ class CheckFinding(BaseModel):
     # 第 28 行」，而真值是「4-南立面玻璃第 5 行」，两行都真实存在、界面上看不出错。
     # 同 `at_hint`：不落库、不进 `where`、算不出就留空。
     at_where: str = ""                    # 被查那一侧的半截出处；跨框之外恒空
+    # 「这一条说的是哪一片、哪几样」——2026-11-04 用户「核对不能要求只核对几个项」，核对要求按它筛
+    # （`bll/check/focus`）。规则知道的就写上：跨框逐片那一条一次只说尺寸或只说数量，按规则一份表认不出是哪一样。
+    # 没写就由 focus 按规则（`RULE_ASPECTS`）与出处里的「玻璃编号 X」认。**不落库**（同 `at_hint`）。
+    item: str = ""                        # 这一条说的那一片的编号（键）；不是某一片的留空
+    aspects: list[str] = Field(default_factory=list)   # 属于哪几样（focus.ASPECTS 的键）；空 = 按规则那份表
+    column: str = ""                      # 普通表格那几条说的是哪一列（列名原文）；不是某一列的留空
 
 
 class CheckTally(BaseModel):

@@ -390,11 +390,13 @@ def _restore_export_dirs():
 def _clear_check_read_memo():
     """核对框读文件的备忘（`bll.check.from_files`，2026-10-04 起）是进程级的：两条用例对同一份真样例
     换了不同的打桩，后一条会直接拿到前一条读出来的结果。每条前后各清一次。"""
-    from bll.check import from_files
+    from bll.check import ai_review, from_files
 
     from_files.clear_read_memo()
+    ai_review.clear_understand_memo()       # AI 看文件那一步的进程级备忘（2026-11-04），同理
     yield
     from_files.clear_read_memo()
+    ai_review.clear_understand_memo()
 
 
 @pytest.fixture(autouse=True)

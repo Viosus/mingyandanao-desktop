@@ -701,11 +701,17 @@ def check_files(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
     """拿几份文件互相核对（只读，**不落库**），出一份简单版核对报告。
 
     与核对页「把文件拖进核对框」走同一份代码：`read_box` 读框 → `run_box_check` 跑规则
-    → `report_text.build` 出两节报告（要核实的 / 其他可关注的；对上了什么与没核成的
-    都在第二节，2026-09-20 起的形状）。
+    → `report_text.build` 出报告（2026-11-04 起的形状：「发现 N 处问题」逐条一句话 + 在哪儿，
+    「其余」最多三行：对上了 / 要留意 / 没核）。
     `use_ai=true` 时改走 `ai_review.run_ai_check`——AI 先看文件理解语义，**数字仍然由
     模块算**（铁律 1），AI 的意见是报告里 rule_id 以 `ai-` 开头的那几条。
+
+    **核对要求**（2026-11-04 用户「这一点需要在ai会话窗里面也能做到」）：`focus` 是用户的原话（按词表认，
+    同核对页那一格），`aspects` / `skip` / `items` 是模型自己读成的（程序再核一遍：样子只认那几个键，编号只认
+    框里真读出来的）；对话里文件卡片上「核对项」勾的（`session_files` 那一份的 `check`）也并进来。
+    判据、怎么筛、上限怎么放开都在 `bll/check/focus`。
     """
+    from bll.check import focus as focus_mod
     from bll.check.from_files import describe_boxes, read_box
 
     ids, defaulted = _default_ids(args, "file_ids", ctx)
@@ -717,12 +723,14 @@ def check_files(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
         return why
     notes = ([defaulted] if defaulted else []) + list(got.notes)
     jobs = [("核对框 1", got.paths)]
+    id_paths = dict(zip(_ids_of(ids), got.paths))
     if args.get("compare_with"):
         other, why_b = _fetch(conn, args.get("compare_with"), what="compare_with", pages=page_map)
         if other is None:
             return why_b
         jobs.append(("核对框 2", other.paths))
         notes.extend(other.notes)
+        id_paths.update(zip(_ids_of(args.get("compare_with")), other.paths))
 
     stop = getattr(ctx, "should_stop", None)
     boxes = [read_box(paths, label=label, should_stop=stop) for label, paths in jobs]
@@ -732,11 +740,15 @@ def check_files(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
 
     vocab, vocab_note = _vocabulary(conn)
     cfg = _rules_cfg()
+    focus_text = str(args.get("focus") or "").strip()
+    want = focus_mod.merge(focus_mod.from_args(args, focus_mod.catalog_of(boxes), cfg),
+                           _check_picks(ctx, id_paths))
+    run_cfg = focus_mod.cfg_for(cfg, want, focus_text)
     ai_note = ""
     if bool(args.get("use_ai")):
         from bll.check.ai_review import run_ai_check
 
-        got = run_ai_check(boxes, rules_cfg=cfg, vocab=vocab)
+        got = run_ai_check(boxes, rules_cfg=run_cfg, vocab=vocab)
         report = got.report
         # 只回给模型（读的工具，结果在工具条「展开」里）：模型要知道 use_ai 这一趟成没成，好如实回答。
         # 2026-10-15 改了措辞（不再写「AI 那一步…」）
@@ -749,14 +761,20 @@ def check_files(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
     else:
         from bll.check.from_files import run_box_check
 
-        report = run_box_check(boxes, cfg, vocab=vocab)
+        report = run_box_check(boxes, run_cfg, vocab=vocab)
 
     from bll.check.report_text import build
 
-    text = build(report.findings, checked_rules=report.checked_rules,
-                 tallies=report.tallies, scope=describe_boxes(boxes),
-                 heading="核对报告", cfg=cfg)
+    focused = focus_mod.apply(report.findings, report.tallies, want, focus_mod.catalog_of(boxes), cfg)
+    text = build(focused.findings, checked_rules=focus_mod.checked_rules(focused, report.checked_rules),
+                 tallies=focused.tallies, scope=describe_boxes(boxes),
+                 heading="核对报告", cfg=cfg, focus_lines=focused.lines)
     tail = [text]
+    if want.unread and focus_text:
+        # 只回给模型：它能改用 aspects / items 再调一次
+        tail.append("核对要求按词表一样都没认出来，这一趟照全部核了。要只核几样就填 aspects（键："
+                    + "、".join(f"{k} {n}" for k, n in focus_mod.ASPECTS)
+                    + "），只核几片就把编号照文件里的写法填进 items。")
     if ai_note:
         tail.append(ai_note)
     if vocab_note:
@@ -766,6 +784,22 @@ def check_files(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
     tail.append("这份报告是按规则确定性跑出来的，上面的数字一个都没有重算；"
                 "如实转述给用户，别挑着说。")
     return "\n".join(tail)
+
+
+def _check_picks(ctx, id_paths: dict) -> dict:
+    """对话里文件卡片上「核对项」勾的（`session_files` 那一份的 `check`）：{本机路径: {"items", "aspects", "columns"}}。"""
+    out: dict = {}
+    for f in getattr(ctx, "context_files", None) or []:
+        if not isinstance(f, dict) or not isinstance(f.get("check"), dict):
+            continue
+        try:
+            fid = int(f.get("file_id"))
+        except (TypeError, ValueError):
+            continue
+        pick = f["check"]
+        if fid in id_paths and any(pick.get(k) for k in ("items", "aspects", "columns")):
+            out[id_paths[fid]] = {k: list(pick.get(k) or []) for k in ("items", "aspects", "columns")}
+    return out
 
 
 def _rules_cfg() -> dict:

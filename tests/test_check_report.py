@@ -65,14 +65,16 @@ def test_the_real_pair_reports_what_actually_reconciled() -> None:
 
 
 @real_files
-def test_report_has_three_sections_and_names_the_reconciled_rule() -> None:
+def test_report_puts_the_problems_first_and_still_says_what_reconciled() -> None:
+    """2026-11-04 换形状（用户「强调核对出来的错误即可」）：先摆问题，「对上了」收成一行——但那一行还得在、数还得对。"""
     rep = _real_report()
     text = build(rep.findings, checked_rules=rep.checked_rules, tallies=rep.tallies)
-    # 2026-09-20 换形状：两节（要核实的 / 其他可关注的）。「对得上的」那一整段
-    # 并进第二节——范本就是这么排的，判据一个字没动。
-    assert "一、要核实的" in text
-    assert "二、其他可关注的" in text
-    assert "合同与料单对账：比了 8 个价档" in text, "第一节要点名是哪条规则、比了多少"
+    assert "一、要核实的" not in text and "二、其他可关注的" not in text
+    assert "发现 2 处问题：" in text
+    assert text.index("发现 2 处问题") < text.index("对上了"), "问题排在最前面"
+    ok = next(ln for ln in text.splitlines() if "对上了：" in ln)
+    assert "合同价档 8 个" in ok and "面积 75 行" in ok, ok
+    assert "编号不重复" not in ok, "报过问题的那条规则不许出现在「对上了」里"
 
 
 # ────────────────────── 范本第（二）节：料单里同一个编号写了两遍 ──────────────────
@@ -120,9 +122,8 @@ def test_a_rule_without_a_tally_is_never_claimed_as_all_correct() -> None:
     替它吹成「都对」就是编数——同 data_root 那条「全程没有一句话说过这不是云库」。
     """
     text = build([], checked_rules=["area-formula"], tallies=[])
-    assert "跑完没报问题" in text
-    assert "没给出比了多少项" in text
-    assert "都对" not in text
+    assert "没报问题的：面积" in text
+    assert "对上了" not in text and "都对" not in text
 
 
 def test_a_rule_that_compared_nothing_is_not_listed_as_reconciled() -> None:
@@ -130,8 +131,8 @@ def test_a_rule_that_compared_nothing_is_not_listed_as_reconciled() -> None:
     text = build([], checked_rules=["box-piece-diff"],
                  tallies=[CheckTally(rule_id="box-piece-diff", compared=0,
                                      unit="个玻璃编号")])
-    assert "两框逐片对账" not in text
-    assert "没有别的要说的。" in text
+    assert "逐片" not in text and "对上了" not in text
+    assert "没发现问题。" in text
 
 
 def test_a_rule_can_be_partly_reconciled_and_partly_not() -> None:
@@ -145,17 +146,20 @@ def test_a_rule_can_be_partly_reconciled_and_partly_not() -> None:
     text = build([bad], checked_rules=["contract-vs-material"],
                  tallies=[CheckTally(rule_id="contract-vs-material", compared=8,
                                      unit="个价档")])
-    assert "比了 8 个价档，其中 1 处对不上" in text
+    assert "发现 1 处问题：" in text and "价档 370 元/㎡ 面积对不上" in text
+    assert "合同价档" not in text, "有一处对不上就不许写进「对上了」"
     assert "见上" not in text, "铁律 12：说数就停，不指路"
-    assert "一、要核实的（1 处）" in text
 
 
 def test_skipped_items_are_not_swallowed() -> None:
     """缺值跳过的那几项是**没比**，不是「比过且没问题」。"""
-    text = build([], checked_rules=["area-formula"],
-                 tallies=[CheckTally(rule_id="area-formula", compared=70,
-                                     skipped=5, unit="行")])
-    assert "比了 70 行，都对（另有 5 行缺值没比）" in text
+    from bll.check.report_text import build_lines
+
+    lines = build_lines([], checked_rules=["area-formula"],
+                        tallies=[CheckTally(rule_id="area-formula", compared=70, skipped=5, unit="行")])
+    ok = next(ln for ln in lines if "对上了" in ln.text)
+    assert "面积 70 行" in ok.text
+    assert "另有 5 行缺值没比" in ok.tip, "缺值没比的那几项照实在悬停里"
 
 
 # ──────────────────────────── 「没核成」按原因归拢 ────────────────────────────
@@ -170,28 +174,34 @@ def test_same_reason_findings_collapse_into_one_line() -> None:
             for rid, what in (("perimeter-formula", "周长公式"),
                               ("packaging-consistency", "包装方式"),
                               ("drawing-ref", "图号引用"))]
-    text = build(rows, checked_rules=[r.rule_id for r in rows])
-    assert "任务单未提供——这 3 条没跑：" in text
-    assert text.count("任务单未提供") == 1, "原因只印一遍，不是三遍"
-    assert "周长算得平不平" in text
-    assert "包装说明闭环" in text
+    from bll.check.report_text import build_lines
+
+    lines = build_lines(rows, checked_rules=[r.rule_id for r in rows])
+    text = "\n".join(ln.text for ln in lines)
+    assert "没核：没有生产任务单（3 项）。" in text
+    assert text.count("任务单") == 1, "原因只印一遍，不是三遍"
+    tip = next(ln.tip for ln in lines if "没核：" in ln.text)
+    for what in ("周长公式", "包装方式", "图号引用"):
+        assert f"任务单未提供，无法核对{what}" in tip, "每一条的原话都在悬停里，一条不藏"
 
 
 def test_a_lone_uncheckable_keeps_its_own_words() -> None:
     """只有一条的那一类原样端出来，不套「这 1 条没跑」的壳子。"""
     rows = [CheckFinding(rule_id="drawing-crossref", severity="info",
                          message="没有图纸参与本次核对，图号对不上号这半边查不了")]
-    text = build(rows, checked_rules=["drawing-crossref"])
-    assert "没有图纸参与本次核对，图号对不上号这半边查不了" in text
-    assert "这 1 条没跑" not in text
+    from bll.check.report_text import build_lines
+
+    lines = build_lines(rows, checked_rules=["drawing-crossref"])
+    line = next(ln for ln in lines if "没核：" in ln.text)
+    assert line.text.endswith("没核：没有图纸。")
+    assert "没有图纸参与本次核对，图号对不上号这半边查不了" in line.tip
 
 
 def test_report_does_not_truncate_by_default() -> None:
     """报告是拿去发给人的，读者没有「点开看全文」那一步——半句话比啰嗦严重得多。"""
-    long_msg = "没有图纸参与本次核对，" + "把 DWG 导进来再重跑。" * 12
-    text = build([CheckFinding(rule_id="drawing-crossref", severity="info",
-                               message=long_msg)],
-                 checked_rules=["drawing-crossref"])
+    long_msg = "价档 370 元/㎡ 面积对不上，" + "合同写的与料单加出来的差了一截。" * 12
+    text = build([CheckFinding(rule_id="contract-vs-material", severity="error", message=long_msg)],
+                 checked_rules=["contract-vs-material"])
     assert long_msg in text
     assert "…" not in text
 
@@ -259,7 +269,7 @@ def test_the_report_is_two_sections_and_never_claims_a_confirmation() -> None:
     from bll.check.report_text import build
 
     text = build([_one()], checked_rules=["contract-vs-material"], tallies=[])
-    assert "一、要核实的" in text and "二、其他可关注的" in text
+    assert "发现 1 处问题：" in text
     assert "三、" not in text, "核对页不该出第三节"
     assert "你已确认" not in text and "必改项" not in text
 
@@ -273,8 +283,8 @@ def test_the_chat_check_tool_describes_the_report_it_really_builds() -> None:
     from bll.ai.file_tools import check_files
 
     doc = check_files.__doc__ or ""
-    assert "三节" not in doc and "对得上的" not in doc, doc
-    assert "两节" in doc and "要核实的" in doc and "其他可关注的" in doc, doc
+    assert "三节" not in doc and "对得上的" not in doc and "两节" not in doc, doc
+    assert "发现 N 处问题" in doc and "其余" in doc, doc
 
 
 def test_every_item_line_remembers_which_finding_it_came_from() -> None:
@@ -304,20 +314,23 @@ def test_soft_items_over_the_limit_are_counted_not_silently_dropped() -> None:
     rows = [_one(message=f"可关注第{i}条", severity="info") for i in range(1, 4)]
     text = build(rows, checked_rules=["contract-vs-material"], tallies=[], cfg=cfg)
     assert "可关注第1条" in text and "可关注第2条" in text and "可关注第3条" not in text
-    assert "另有 1 条可关注的没逐条列出来" in text
+    assert "另有 1 条要留意的没逐条列出来" in text
 
 
-def test_expected_and_actual_are_copied_verbatim_never_invented() -> None:
-    """范本那张对照表落得了地的那一半 = 发现自带的「应为 / 实际」。
-    **两边都原样取自发现**；发现没带就不摆——编一张看着很像真的对照表最糟。"""
+def test_expected_and_actual_live_in_the_tooltip_not_as_extra_lines() -> None:
+    """2026-11-04 起报告不再另起「应为 / 实际」两行（发现那一句里本来就写着两边各是什么，第二遍是机械的复述）。
+    **两格的原值一个字不丢**：在那一行的悬停里（`orchestrate.finding_tip`），也一个字不编。"""
+    from bll.check import orchestrate
     from bll.check.report_text import build, build_lines
 
-    text = build([_one(expected="1.52SGP", actual="1.9SGP")],
-                 checked_rules=["contract-vs-material"], tallies=[])
-    assert "应为：1.52SGP" in text and "实际：1.9SGP" in text
+    f = _one(expected="1.52SGP", actual="1.9SGP")
+    text = build([f], checked_rules=["contract-vs-material"], tallies=[])
+    assert "应为：" not in text and "实际：" not in text
+    tip = orchestrate.finding_tip(f.model_dump())
+    assert "应该是：1.52SGP" in tip and "实际是：1.9SGP" in tip
 
     lines = build_lines([_one()], checked_rules=["contract-vs-material"], tallies=[])
-    assert not [ln for ln in lines if ln.kind == "table"], "没带这两格就不该摆对照"
+    assert not [ln for ln in lines if ln.kind == "table"], "不再有对照那几行"
 
 
 def test_the_report_carries_no_emoji_or_pictographs() -> None:
@@ -357,16 +370,16 @@ def test_what_the_ai_noticed_is_shown_in_full_not_collapsed_as_not_run() -> None
             CheckFinding(rule_id="drawing-crossref", severity="info",
                          message="没有图纸参与本次核对，图号对不上号这半边查不了")]
     text = build(rows, checked_rules=["ai-semantic", "drawing-crossref"])
-    soft = text.split("二、其他可关注的", 1)[1]
-    assert "两份不是同一笔业务，客户与项目都不一样" in soft
-    assert "这张表是逐片明细" in soft
-    assert "这 2 条没跑" not in text
+    soft = [ln for ln in text.splitlines() if "要留意：" in ln]
+    assert any("两份不是同一笔业务，客户与项目都不一样" in ln for ln in soft)
+    assert any("这张表是逐片明细" in ln for ln in soft)
+    assert "没跑" not in text
     assert bucket_of("info", rule_id="ai-semantic") == "todo" and bucket_of("info") == "cannot_check"
     assert count_buckets([{"severity": "info", "rule_id": "ai-semantic"}, {"severity": "info"}])["cannot_check"] == 1
 
 
 def test_the_opening_counts_rules_that_really_matched_and_kinds_not_lines() -> None:
-    """「对上了」不数报过问题的规则；「没核成的 N 类」数的是归拢后的类（2026-10-14 真跑查出 18 条说成 18 类）。"""
+    """「对上了」不数报过问题的规则；「没核」按原因归拢（2026-10-14 真跑查出 18 条说成 18 类）。"""
     tallies = [CheckTally(rule_id="contract-vs-material", compared=8, unit="个价档"),
                CheckTally(rule_id="area-formula", compared=75, unit="行")]
     rows = [CheckFinding(rule_id="area-formula", severity="error", message="第 3 行单件面积与宽×高不符"),
@@ -374,7 +387,10 @@ def test_the_opening_counts_rules_that_really_matched_and_kinds_not_lines() -> N
               for rid in ("perimeter-formula", "packaging-consistency", "drawing-ref")]]
     text = build(rows, checked_rules=["contract-vs-material", "area-formula", "perimeter-formula",
                                       "packaging-consistency", "drawing-ref"], tallies=tallies)
-    assert "要核实的 1 处" in text and "对上了 1 项" in text and "没核成的 1 类" in text, text.splitlines()[:4]
+    assert "发现 1 处问题：" in text
+    ok = next(ln for ln in text.splitlines() if "对上了" in ln)
+    assert "合同价档 8 个" in ok and "面积" not in ok, ok
+    assert "没核：没有生产任务单（3 项）。" in text, text
 
 
 def test_multi_line_quotes_stay_on_one_line_and_pairs_are_not_repeated() -> None:

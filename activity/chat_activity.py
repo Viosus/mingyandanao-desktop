@@ -1798,6 +1798,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             card = FileDropCard(path)
             card.decided.connect(self._on_file_decided)
             card.pages_changed.connect(lambda c=card: self._on_card_pages(c))
+            # 卡片上「核对项」勾的变了（2026-11-04）：同选页，名单里那一条跟着改
+            card.check_changed.connect(lambda c=card: self._on_card_pages(c))
             self._add(card)
             self._drop_cards[path] = card
             self._card_session[path] = self._session_id
@@ -1835,16 +1837,24 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
 
     @staticmethod
     def _card_page_pick(card) -> dict:
-        """卡片上选了哪几页：{"pages": [从 0 数], "page_total": N}；没选、不是 PDF、卡片没了都是 {}。"""
+        """卡片上选了哪几页：{"pages": [从 0 数], "page_total": N}；没选、不是 PDF、卡片没了都是 {}。
+        「核对项」勾过（2026-11-04）再多一格 `check`。"""
         get = getattr(card, "pages", None)
         if card is None or not callable(get):
             return {}
+        out: dict = {}
         try:
             pages = get()
             total = int(getattr(card, "page_total", 0) or 0)
+            if pages:
+                out.update({"pages": list(pages), "page_total": total})
+            check = getattr(card, "check_pick", None)
+            check = check() if callable(check) else None
+            if check:
+                out["check"] = dict(check)
         except (RuntimeError, TypeError, ValueError):
             return {}
-        return {"pages": list(pages), "page_total": total} if pages else {}
+        return out
 
     def _on_card_pages(self, card) -> None:
         """卡片上的选页改了（2026-10-24）。已经「让 AI 读」过的那一份，名单里那一条跟着改，下一句起照新选的读；
@@ -1859,6 +1869,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             if r.get("file_id") == fid:
                 r.pop("pages", None)
                 r.pop("page_total", None)
+                r.pop("check", None)
                 r.update(self._card_page_pick(card))
                 hit = True
         if hit:

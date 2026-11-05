@@ -6,7 +6,9 @@
        每一份一行：名字、读出了什么 / 为什么没读（数据）、工作簿多于一张表时勾哪几张、拿掉它的叉；
      - 右上角：此刻按哪一级筛着 + 看全部、这一次是谁跑的（悬停：用的是哪几份）、「更多」（导入文件到这一单… / 刷新库里的核对结果 /
        看已忽略的发现）、增加核对框；
-     - 分区三颗（要处理的 / 没核成的 / 全部，带真实条数）、复制核对报告、按哪一列对（只有通用表格比对才摆）；
+     - 「核对要求」那一格（2026-11-04）：打一句、回车或离开这一格就按它重核；每份读得出东西的文件名下面一格「核对项」，点开勾要核的那几行、
+       那几样（服务端 check/run 交回的 catalogs）；判据都在 bll/check/focus（电脑版同一份）；
+     - 复制核对报告、按哪一列对（只有通用表格比对才摆）。分区三颗 2026-11-04 撤了（同电脑版：报告先摆问题、其余收成三行）；
      - 报告一列：每一行是 report_text 排好的那一行，带编号的那几行双击跳原件（PDF 停到页、点亮那串字，Excel 去 Excel 编辑页停到那一行），
        右键 复制整行 / 打开所属文件 / 忽略 / 恢复（只有库里那一单的发现能忽略）；
      - 底下一行：这一下的结果（跑着时转圈）。
@@ -28,8 +30,8 @@ import { can, session } from '../session'
 import { endTransfer, reportTransfer, startTransfer } from '../shell/progress'
 import type { MenuEntry, PreviewTarget } from '../types'
 import { dropStaged, filesIn, pickFiles, uploadFiles } from '../uploads'
-import { checkHandoff, checkState as state, newBox, type BoxSource, type BoxState, type KeyChoices,
-  type ReportView } from './checkState'
+import { checkHandoff, checkState as state, newBox, type BoxSource, type BoxState, type Catalog, type ItemPick,
+  type KeyChoices, type ReportView } from './checkState'
 import { isBuilt } from './registry'
 import { askAi } from '../chat/chatState'
 import { resourcesState } from './resourcesState'
@@ -52,6 +54,12 @@ interface Meta {
   bucket_current: string
   /** 此刻按哪一级筛着（「只看错误」，电脑版 orchestrate.filter_label） */
   filters: Record<string, string>
+  /** 核对要求（2026-11-04，电脑版 bll/check/focus 那几个名字与「核对项」那一格的几句） */
+  focus: {
+    name: string; items_title: string; search: string; all_on: string; all_off: string; ok: string; cancel: string
+    aspects: Record<string, string>
+    picks_all: string; picks_prefix: string; picks_items: string; picks_of: string; picks_sep: string
+  }
 }
 
 interface BoxRunResult {
@@ -64,6 +72,7 @@ interface BoxRunResult {
   summary?: string
   scope_tip?: string
   key?: KeyChoices
+  catalogs?: Record<string, Catalog>
 }
 
 interface Plan {
@@ -492,8 +501,10 @@ async function runBoxes() {
     return
   }
   const body = {
-    boxes: state.boxes.map((b) => ({ sources: b.sources.map((s) => ({ src: s.src, sheets: s.sheets ?? null })) })),
+    boxes: state.boxes.map((b) => ({ sources: b.sources.map((s) => ({ src: s.src, sheets: s.sheets ?? null,
+      pick: s.pick ?? null })) })),
     key_column: state.keyColumn,
+    focus: state.focus,
   }
   for (const b of state.boxes) if (b.sources.length) b.summary = fill(said.value.box_reading, { n: b.sources.length })
   busy.value = true
@@ -563,6 +574,7 @@ function finishBoxes(r: BoxRunResult) {
   state.tip = r.scope_tip || ''
   state.key = r.key || { visible: false, items: [], selected: '', why: '' }
   if (!state.key.selected) state.keyColumn = ''
+  state.catalogs = r.catalogs || {}
   showView(r.view)
   say(r.result || '')
 }
@@ -570,7 +582,7 @@ function finishBoxes(r: BoxRunResult) {
 function showView(v: ReportView) {
   state.view = v
   selected.value = []
-  if (!state.bucketTouched && v.default_bucket) state.bucket = v.default_bucket
+  // 2026-11-04 分区键撤了：报告整份摆（缺省「全部」），不再替人挑到「要处理的」
 }
 
 // ================================================================ 库里那一次
@@ -596,18 +608,6 @@ async function loadLatest() {
 }
 
 // ================================================================ 分区、筛选、选中
-
-const buckets = computed(() => (meta.value?.buckets ?? []).map((b) => {
-  const total = view.value?.counts?.[b.key] ?? 0
-  const current = state.bucket === b.key
-  return { key: b.key, label: fill(meta.value?.bucket_tpl || '', { label: b.label, n: total }) + (current ? meta.value?.bucket_current || '' : ''),
-    current, disabled: total === 0 && b.key !== 'all' }
-}))
-
-function setBucket(key: string) {
-  state.bucket = key
-  state.bucketTouched = true
-}
 
 const filterText = computed(() => (state.filter ? meta.value?.filters?.[state.filter] || '' : ''))
 
@@ -835,6 +835,81 @@ async function copyReport() {
   say(fill(said.value.copied, { n: text.split('\n').length }))
 }
 
+// ================================================================ 核对要求（2026-11-04）
+
+const focusDraft = ref(state.focus)
+
+/** 「核对要求」那一格写好了（回车 / 离开 / 清空）：字变了才重核；框是空的只记下，放了文件时照它核（同电脑版 _on_focus_edited） */
+function applyFocus() {
+  const text = focusDraft.value.trim()
+  if (text === state.focus) return
+  state.focus = text
+  if (state.boxes.some((b) => b.sources.length)) schedule()
+}
+
+function onFocusInput(ev: Event) {
+  focusDraft.value = String((ev.target as HTMLInputElement | null)?.value ?? '')
+  if (!focusDraft.value.trim()) applyFocus()          // 点那枚清空的叉：字一空就照全部核
+}
+
+/** 文件名下面「核对项」那一格上的字（电脑版 focus.picks_said 那几句填空） */
+function pickText(s: BoxSource): string {
+  const f = meta.value?.focus
+  const cat = state.catalogs[s.src]
+  if (!f || !cat) return ''
+  const p = s.pick
+  if (!p || (!p.items.length && !p.aspects.length && !p.columns.length)) return f.picks_all
+  const bits: string[] = []
+  if (p.items.length) bits.push(fill(f.picks_items, { n: p.items.length }) + (cat.total ? fill(f.picks_of, { total: cat.total }) : ''))
+  const names = [...p.aspects.map((a) => f.aspects[a] || a), ...p.columns.map((c) => `《${c}》`)]
+  if (names.length) bits.push(names.join('、'))
+  return f.picks_prefix + bits.join(f.picks_sep)
+}
+
+const items = ref({ open: false, box: 0, src: '', name: '', search: '', cat: null as Catalog | null,
+  options: [] as { key: string; label: string; on: boolean }[], rows: [] as { key: string; cells: string[]; on: boolean }[] })
+
+function openItems(i: number, s: BoxSource) {
+  const cat = state.catalogs[s.src]
+  const f = meta.value?.focus
+  if (!cat || !f) return
+  const byColumn = cat.kind === 'table'
+  const want = new Set(byColumn ? s.pick?.columns ?? [] : s.pick?.aspects ?? [])
+  const options = (byColumn ? cat.columns.filter((c) => c !== cat.key_header).map((c) => ({ key: c, label: c }))
+    : cat.aspects.filter((a) => f.aspects[a]).map((a) => ({ key: a, label: f.aspects[a] })))
+    .map((o) => ({ ...o, on: !want.size || want.has(o.key) }))
+  const picked = new Set((s.pick?.items ?? []).map((k) => k.toLowerCase()))
+  items.value = { open: true, box: i, src: s.src, name: s.name, search: '', cat, options,
+    rows: cat.rows.map((r) => ({ ...r, on: !picked.size || picked.has(r.key.toLowerCase()) })) }
+}
+
+const shownRows = computed(() => {
+  const want = items.value.search.trim().toLowerCase()
+  return items.value.rows.filter((r) => !want || r.cells.join(' ').toLowerCase().includes(want))
+})
+
+function itemsAll(on: boolean) {
+  for (const r of shownRows.value) r.on = on
+}
+
+function itemsOk() {
+  const v = items.value
+  v.open = false
+  const box = state.boxes[v.box]
+  const one = box?.sources.find((x) => x.src === v.src)
+  if (!one || !v.cat) return
+  const keys = Array.from(new Set(v.rows.map((r) => r.key)))
+  const on = Array.from(new Set(v.rows.filter((r) => r.on).map((r) => r.key)))
+  const checked = v.options.filter((o) => o.on).map((o) => o.key)
+  const limited = checked.length && checked.length < v.options.length ? checked : []
+  const pick: ItemPick = { items: on.length && on.length < keys.length ? on : [], aspects: [], columns: [] }
+  if (v.cat.kind === 'table') pick.columns = limited
+  else pick.aspects = limited
+  const before = JSON.stringify(one.pick ?? null)
+  one.pick = pick.items.length || pick.aspects.length || pick.columns.length ? pick : null
+  if (JSON.stringify(one.pick ?? null) !== before) schedule()
+}
+
 function onKeyChanged(value: string) {
   if (value === state.keyColumn) return
   state.keyColumn = value
@@ -952,6 +1027,8 @@ onBeforeUnmount(() => {
             </div>
             <button v-if="sheetText(s)" type="button" class="sheets" :title="sheetText(s)"
                     @click="(ev: MouseEvent) => sheetMenu(ev, i, s)">{{ sheetText(s) }}</button>
+            <button v-if="pickText(s)" type="button" class="sheets" :title="pickText(s)"
+                    @click="openItems(i, s)">{{ pickText(s) }}</button>
             <div v-if="box.notes[s.src]" class="note" :title="box.notes[s.src]" data-kind="data">{{ box.notes[s.src] }}</div>
           </li>
         </ul>
@@ -960,9 +1037,10 @@ onBeforeUnmount(() => {
       </section>
     </div>
 
+    <a-input v-if="meta" class="focus" :value="focusDraft" :placeholder="meta.focus.name" :aria-label="meta.focus.name"
+             data-tour="focus" allow-clear @input="onFocusInput" @press-enter="applyFocus" @blur="applyFocus" />
+
     <div class="bar">
-      <a-button v-for="b in buckets" :key="b.key" size="small" :type="b.current ? 'primary' : 'default'"
-                :disabled="b.disabled" @click="setBucket(b.key)">{{ b.label }}</a-button>
       <IconButton v-if="can('check.copy')" icon="copy" :name="zh.name.copyReport" @click="copyReport" />
       <template v-if="state.key.visible">
         <span class="key-label">{{ zh.name.keyColumn }}</span>
@@ -976,7 +1054,7 @@ onBeforeUnmount(() => {
       <div class="report-head" role="row">{{ meta?.column }}</div>
       <div v-for="ln in lines" :key="ln.i" class="line" role="row"
            :class="{ on: selected.includes(ln.i), finding: ln.finding >= 0, sev: ln.finding >= 0 ? findings[ln.finding]?.severity : '' }"
-           :title="ln.finding >= 0 ? findings[ln.finding]?.tip : ''" data-kind="data"
+           :title="ln.finding >= 0 ? findings[ln.finding]?.tip : (ln.tip || '')" data-kind="data"
            @click="(ev: MouseEvent) => clickLine(ln.i, ev)" @dblclick="openLine(ln.i)"
            @contextmenu.prevent="(ev: MouseEvent) => lineMenu(ev, ln.i)">{{ ln.text }}</div>
     </div>
@@ -985,6 +1063,36 @@ onBeforeUnmount(() => {
 
     <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" :items="menu.items"
                  @pick="(k: string) => { menu.open = false; menu.on(k) }" @close="menu.open = false" />
+
+    <a-modal :open="items.open" :title="`${meta?.focus.items_title || ''} · ${items.name}`" :footer="null" centered
+             destroy-on-close width="760px" @cancel="items.open = false">
+      <div v-if="items.options.length" class="item-aspects">
+        <a-checkbox v-for="o in items.options" :key="o.key" v-model:checked="o.on">{{ o.label }}</a-checkbox>
+      </div>
+      <template v-if="items.rows.length">
+        <a-input v-model:value="items.search" class="item-search" :placeholder="meta?.focus.search" allow-clear />
+        <div class="item-table" role="table">
+          <div class="item-row head" role="row">
+            <span class="item-check" />
+            <span v-for="h in items.cat?.show ?? []" :key="h">{{ h }}</span>
+          </div>
+          <label v-for="(r, k) in shownRows" :key="`${r.key}-${k}`" class="item-row" role="row" data-kind="data">
+            <span class="item-check"><a-checkbox v-model:checked="r.on" /></span>
+            <span v-for="(c, j) in r.cells" :key="j">{{ c }}</span>
+          </label>
+        </div>
+      </template>
+      <div class="keys">
+        <template v-if="items.rows.length">
+          <a-button @click="itemsAll(true)">{{ meta?.focus.all_on }}</a-button>
+          <a-button @click="itemsAll(false)">{{ meta?.focus.all_off }}</a-button>
+          <span class="item-count" data-kind="data">{{ items.rows.filter((r) => r.on).length }} / {{ items.rows.length }}</span>
+        </template>
+        <span class="grow" />
+        <a-button @click="items.open = false">{{ meta?.focus.cancel }}</a-button>
+        <a-button type="primary" @click="itemsOk">{{ meta?.focus.ok }}</a-button>
+      </div>
+    </a-modal>
 
     <a-modal :open="picker.open" :title="picker.title" :footer="null" centered destroy-on-close @cancel="pickerCancel">
       <div class="picker-head" data-kind="data">{{ picker.head }}</div>
@@ -1222,6 +1330,63 @@ onBeforeUnmount(() => {
 .picker-head {
   color: var(--text-secondary);
   margin-bottom: 6px;
+}
+
+/* 「核对要求」那一格与「核对项」那一扇（2026-11-04） */
+.focus {
+  flex: none;
+}
+
+.item-aspects {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-bottom: 8px;
+}
+
+.item-search {
+  margin-bottom: 6px;
+}
+
+.item-table {
+  max-height: 50vh;
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+}
+
+.item-row {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(64px, 1fr);
+  grid-template-columns: 32px;
+  gap: 6px;
+  padding: 3px 8px;
+  align-items: center;
+  cursor: pointer;
+}
+
+.item-row.head {
+  position: sticky;
+  top: 0;
+  background: var(--table-header);
+  color: var(--text-secondary);
+  cursor: default;
+}
+
+.item-row span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.item-count {
+  color: var(--text-secondary);
+  align-self: center;
+}
+
+.keys .grow {
+  flex: 1;
 }
 
 .picker {

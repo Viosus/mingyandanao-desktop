@@ -320,6 +320,78 @@ def pdf_pages_case(fmt, workdir):
     return label, run
 
 
+def check_items_case(check, workdir):
+    """核对框里一份文件名下面「核对项」那一格点开的那一扇（2026-11-04 加，QDialog 不是 QMessageBox）。
+
+    样本现造（一份 3 行的 CSV，不读 samples、不联网）。框里那份读出来的清单直接交给框（`set_catalog`，免得等一趟核对线程），
+    再点那一格（`CheckDropBox._open_items` 里真 exec 那扇窗）；自己排的计时器认出那扇窗、只勾 BL-2、点确定。
+    框里要记成只核 BL-2；没 exec 到就抛（不许空跑报绿）。跑完把框清空、自动核对放回原样。返回 (说明, 可调对象)。
+    """
+    label = "核对页 核对项（只核哪几片）"
+
+    def run() -> None:
+        from pathlib import Path
+
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication
+
+        from bll.check import focus as focus_mod
+        from bll.check.from_files import read_box
+        from ui.widgets.check_items_dialog import CheckItemsDialog
+
+        csv = Path(str(workdir)) / "win7_sweep_items.csv"
+        csv.write_text("玻璃编号,宽,高,数量\nBL-1,1000,2000,2\nBL-2,1500,2000,1\nBL-3,1200,2000,1\n",
+                       encoding="utf-8-sig")
+        box = check._boxes[0]                                              # noqa: SLF001
+        was_auto = getattr(check, "_auto_box_check", True)
+        check.set_auto_box_check(False)
+        box.clear_files()
+        box.add_paths([str(csv)])
+        # 同页面核对跑完那一下：先交清单，再摆读出来的结果（「核对项」那一格是摆行时建的）
+        box.set_catalog(focus_mod.catalog_of([read_box([str(csv)], label="核对框 1")]))
+        box.set_result("1 份文件", [(str(csv), "普通表格 1 张（3 行）")])
+        btns = [b for b in box.picker_buttons(str(csv)) if b.objectName() == "checkDropItems"]
+        if not btns:
+            raise RuntimeError("那份 CSV 文件名下面没有「核对项」那一格")
+        seen: list = []
+        mine: list = []
+        real_exec = CheckItemsDialog.exec
+
+        def spy(self, *a, **k):
+            seen.append(True)
+            return real_exec(self, *a, **k)
+
+        def closer(tries=[0]) -> None:                                   # noqa: B006 - 一次 run 里共用的计数
+            m = QApplication.activeModalWidget()
+            if isinstance(m, CheckItemsDialog):
+                mine.append(True)
+                m.set_all(False)
+                m.set_row_checked("BL-2", True)
+                m.accept()
+                return
+            tries[0] += 1
+            if tries[0] < 200:
+                QTimer.singleShot(30, closer)
+
+        CheckItemsDialog.exec = spy
+        try:
+            QTimer.singleShot(30, closer)
+            btns[0].click()
+            if not seen:
+                raise RuntimeError("「核对项」那一扇没有真弹出来")
+            if not mine:
+                return                                                    # 别人的计时器先关掉了：弹出来了就算数
+            got = box.item_picks()
+            if got != {str(csv): {"items": ["BL-2"], "aspects": [], "columns": []}}:
+                raise RuntimeError(f"勾的没记上：{got}")
+        finally:
+            CheckItemsDialog.exec = real_exec
+            box.clear_files()
+            check.set_auto_box_check(was_auto)
+
+    return label, run
+
+
 def drawings_pdf_choice_case(fmt):
     """整理页「几份图纸转 PDF：分开转还是并成一份」那扇小窗（2026-10-14 加，QDialog 不是 QMessageBox）。
 
@@ -925,6 +997,8 @@ def main() -> int:
         (cases if pdf_modal else degraded).append((pdf_label, pdf_fn))
         # 图片走同一扇窗（2026-10-12）：不依赖渲染库，恒是模态入口
         cases.append(image_preview_entry(check, sandbox))
+        # 核对框里「核对项」那一扇（2026-11-04 加，QDialog）。见 `check_items_case`
+        cases.append(check_items_case(check, sandbox))
 
     if fmt is not None:
         # 缺漏确认窗（2026-09-20 加）。它在**落文件之前**挡着，Win7 上要是它一弹就崩，

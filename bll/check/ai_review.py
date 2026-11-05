@@ -50,8 +50,11 @@ AI 认表的经过（照做了哪些、拒了哪些、模型是哪个）以中�
 
 from __future__ import annotations
 
+import copy
+import json
 import re
 import sys
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -388,6 +391,17 @@ def _knowledge_block(views: list[FileView]) -> tuple[str, str]:
         return "", ""
 
 
+#: 同样的文件、同样的提示词、同一个模型，这个程序这一趟开着时只问一次（2026-11-04）。
+#: 核对要求（`bll/check/focus`）一改就重跑一趟，而 AI 看文件那一步与要求无关——不记的话每改一次要求都要多等十几秒到
+#: 一分钟、多花一次钱。只记**成了的**（没成的下次照问）、只记真模型（测试塞假模型时不记）、最多 8 份；给出去的是复制件。
+_UNDERSTAND_MEMO: "OrderedDict[str, tuple]" = OrderedDict()
+_UNDERSTAND_MEMO_MAX = 8
+
+
+def clear_understand_memo() -> None:
+    _UNDERSTAND_MEMO.clear()
+
+
 def understand(views: list[FileView], *, cfg: dict | None = None,
                llm_cfg: dict | None = None, chat_fn=None,
                progress=None, should_stop=None) -> tuple[dict | None, str, str]:
@@ -437,6 +451,18 @@ def understand(views: list[FileView], *, cfg: dict | None = None,
     # 给看图那条记的机制。这一步的输入是整份单据摊平的一两万字，非流式必撞墙。
     # `progress` 是可选的进度回调（界面拿它往提示条上写字数），给了才走流式；
     # 没给也走流式，只是没人接那些增量。
+    memo_key = ""
+    if chat_fn is None:
+        import hashlib
+
+        memo_key = hashlib.sha256(json.dumps([messages, model, p.get("thinking"),
+                                              str(((llm_cfg.get("text") or {}).get("base_url")) or "")],
+                                             ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+        hit = _UNDERSTAND_MEMO.get(memo_key)
+        if hit is not None:
+            _UNDERSTAND_MEMO.move_to_end(memo_key)
+            return copy.deepcopy(hit[0]), hit[1], ""
+
     def _sink(chunk: str) -> None:
         if progress is not None:
             try:
@@ -458,7 +484,18 @@ def understand(views: list[FileView], *, cfg: dict | None = None,
         return None, shown, "模型返回的不是可解析的结构。"
     u, dropped = validate_understanding(raw, views)
     u["_dropped"] = dropped
+    if memo_key and not (should_stop is not None and _asked(should_stop)):
+        _UNDERSTAND_MEMO[memo_key] = (copy.deepcopy(u), shown)
+        while len(_UNDERSTAND_MEMO) > _UNDERSTAND_MEMO_MAX:
+            _UNDERSTAND_MEMO.popitem(last=False)
     return u, shown, ""
+
+
+def _asked(should_stop) -> bool:
+    try:
+        return bool(should_stop())
+    except Exception:       # noqa: BLE001 - 问不出就当没按停止
+        return False
 
 
 def _s(value) -> str:
@@ -821,6 +858,13 @@ def _foreign_numbers(text: str, corpus: str) -> list[str]:
     return [tok for tok in _NUM_RE.findall(text or "") if not _in_corpus(tok, corpus)]
 
 
+def _aspects_of_fields(*fields) -> set:
+    """AI 比的那两格说的是哪几样（按 `focus` 的词表认，认不出就只算「文字」）。"""
+    from bll.check.focus import aspects_in
+
+    return aspects_in(" ".join(str(f or "") for f in fields))
+
+
 def ai_findings(u: dict, views: list[FileView],
                 cfg: dict | None = None) -> tuple[list[CheckFinding], list[str], CheckTally | None]:
     """语义比对与 AI 的其它意见 → 发现（rule_id 以 `ai-` 开头，正文不带署名）；数字闸门在这里。"""
@@ -861,7 +905,9 @@ def ai_findings(u: dict, views: list[FileView],
             severity=sev_differ if pr["verdict"] == "differ" else sev_other,
             message=msg, expected=a_text, actual=b_text,
             where=f"{va.box} / {va.name} / {pr['a']['field'] or '文字'}",
-            source_file=va.path))
+            source_file=va.path,
+            # 核对要求按样子筛时（`bll/check/focus`）：说的是哪一格就归哪一样，恒带「文字」
+            aspects=sorted({"text"} | _aspects_of_fields(pr['a']['field'], pr['b']['field']))))
 
     for n in u.get("notes") or []:
         text = sanitize_reply(n)
@@ -871,7 +917,7 @@ def ai_findings(u: dict, views: list[FileView],
             n_dropped += 1
             continue
         out.append(CheckFinding(rule_id=RULE_AI_SEMANTIC, severity=sev_other,
-                                message=text, where="AI 核对"))
+                                message=text, where="AI 核对", aspects=["text"]))
 
     for f in u.get("files") or []:
         v = by_index.get(f.get("file"))

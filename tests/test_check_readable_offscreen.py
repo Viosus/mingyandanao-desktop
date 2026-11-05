@@ -98,9 +98,11 @@ def test_the_page_carries_no_summary_block_at_all(page) -> None:
     """
     page._show_findings(_rows(n_err=2, n_warn=1, n_info=9))
     assert not hasattr(page, "_digest")
-    # 条数仍然看得见，而且是数出来的
-    assert "要处理的（3）" in page._todo_btn.text()
-    assert "没核成的（9）" in page._blocked_btn.text()
+    # 条数仍然看得见，而且是数出来的：2026-11-04 分区键撤了，条数在报告的开场与「没核」那一行里
+    text = _report(page)
+    assert "发现 3 处问题：" in text
+    assert "没核：没有生产任务单（9 项）。" in text
+    assert not hasattr(page, "_todo_btn") and not hasattr(page, "_blocked_btn"), "分区键 2026-11-04 撤了"
     # 右上角照旧只说「谁跑的」，不给第二个结论
     assert "通过" not in page._summary.text() and "未通过" not in page._summary.text()
 
@@ -113,21 +115,15 @@ def test_all_not_checked_never_reads_as_all_clear(page) -> None:
     ② 核对报告第一节如实说没有哪条规则是跑完又没报问题的，第三节逐条列没核成的。
     """
     page._show_findings(_rows(n_info=9))
-    assert "要处理的（0）" in page._todo_btn.text()
-    assert "没核成的（9）" in page._blocked_btn.text()
 
     from bll.check.report_text import build
 
     text = build(page._rows, checked_rules=["perimeter-formula"], tallies=[])
-    # 2026-09-20 换形状之后这件事由**开场那一句**扛：一上来就说没核成的有几类。
-    # 原先钉的那句「没有哪一条规则是跑完又没报问题的」只在第二节整段空着时才出现，
-    # 而这一单第二节正列着那 9 条——要守的是「不许读成一切正常」，不是那句话本身。
-    # 2026-10-14 起开场数的是**类**（同一个原因归拢成一类），原先把 9 条说成「9 类」；9 条同因的写「1 类」，
-    # 条数在第二节那一行「这 9 条没跑」里
-    assert "没核成的 1 类" in text and "这 9 条没跑" in text
-    assert "二、其他可关注的" in text
-    assert "没核成" in text or "没跑" in text
-    assert "都对" not in text
+    # 2026-11-04 换形状之后这件事由**开场那一句**扛：一样都没核成时不说「没发现问题」，
+    # 说「这一次什么都没核成。」——要守的是「不许读成一切正常」，不是哪一句话本身。
+    assert "这一次什么都没核成。" in text and "没发现问题" not in text
+    assert "没核：没有生产任务单（9 项）。" in text, "九条一条都没藏：项数写在那一行里"
+    assert "都对" not in text and "对上了" not in text
 
 
 def test_empty_says_different_things_in_different_situations(page) -> None:
@@ -144,21 +140,19 @@ def test_empty_says_different_things_in_different_situations(page) -> None:
 
 # ---------------------------------------------------------------- 分区
 
-def test_not_checked_is_folded_away_but_counted_in_plain_sight(page) -> None:
-    """9 条噪音不进「要处理的」，但条数明写在按钮上、一点就开（铁律 3 不许藏没）。"""
-    page._show_findings(_rows(n_err=2, n_warn=1, n_info=9))
-    assert _visible(page) == 3, "默认只列要处理的"
-    assert "（9）" in page._blocked_btn.text(), "没核成的条数要明写在按钮上"
-    assert "（3）" in page._todo_btn.text() and "（12）" in page._all_btn.text()
+def test_not_checked_is_folded_into_one_line_but_counted_in_plain_sight(page) -> None:
+    """9 条没核成的不各占一行，收成「没核」那一行——但项数明写着、每一条的原话在那一行的悬停里（铁律 3 不许藏没）。
 
-    # 2026-09-20 换成报告之后，**同因的几条按设计归拢成一行**（2026-09-15 立的口径：
-    # 7 条「任务单未提供」收成一行）。所以「切过去能看见 9 条」变成
-    # 「那一行明写着这 9 条」——条数一个都没藏，只是不再刷 9 行屏。
+    2026-11-04 起报告整份摆（分区键撤了），问题在最前面；「没核」那一行恒在、不随分区藏。"""
+    page._show_findings(_rows(n_err=2, n_warn=1, n_info=9))
+    assert _visible(page) == 3, "三条问题逐条摆出来"
+    text = _report(page)
+    assert "没核：没有生产任务单（9 项）。" in text
+    r = next(i for i in range(page._table.rowCount()) if "没核：" in page._table.item(i, 0).text())
+    assert not page._table.isRowHidden(r)
+    assert "任务单未提供，无法核对周长公式" in page._table.item(r, 0).toolTip(), "原话在悬停里"
     page._set_bucket("cannot_check")
-    assert "这 9 条没跑" in _report(page)
-    page._set_bucket("all")
-    assert _visible(page) >= 3, "全部分区里要处理的那几条要回来"
-    assert "这 9 条没跑" in _report(page)
+    assert not page._table.isRowHidden(r), "合成的那一行不跟着分区藏"
 
 
 def test_clear_filter_resets_the_bucket_too(page) -> None:
@@ -168,10 +162,10 @@ def test_clear_filter_resets_the_bucket_too(page) -> None:
     page.apply_params({"severity": "error"})
     assert _visible(page) == 3
     page._clear_filter()
-    # 8 条要处理的逐条列出 + 没核成那 4 条归拢成的**一行**（它挂着其中一条，
-    # 所以按发现数去重是 8 + 1 = 9）。条数一个都没藏，只是不再刷 4 行屏。
-    assert _visible(page) == 9, "恢复后要处理的 8 条都要回来（加上归拢那一行）"
-    assert "这 4 条没跑" in _report(page), "没核成的 4 条一个都没藏，只是收成一行"
+    # 8 条要处理的逐条列出；没核成那 4 条收成「没核」那一行（不挂某一条，恒可见）
+    assert _visible(page) == 8, "恢复后要处理的 8 条都要回来"
+    assert page._bucket == "all"
+    assert "没核：没有生产任务单（4 项）。" in _report(page), "没核成的 4 条一个都没藏，只是收成一行"
 
 
 # ---------------------------------------------------------------- 位置与详情
@@ -189,7 +183,7 @@ def test_the_page_shows_a_report_not_a_findings_table(page) -> None:
     assert head == "核对报告", head
 
     text = _report(page)
-    assert "一、要核实的" in text and "二、其他可关注的" in text
+    assert "发现 1 处问题：" in text
     assert "b.xls" in text and "1-玻璃单 · 玻璃编号 A-12" in text
     assert "\\" not in text, "报告里不许出现绝对路径"
     at = _row_of(page, 0)
@@ -225,8 +219,9 @@ def test_a_finding_without_a_source_gets_no_guess_in_its_tooltip(page) -> None:
     """出处与文件都空时，tooltip 不接「这一条没有记下出处（多半是…）」那句解释
     ——那是猜测不是数据（2026-09-28 铁律 12），「在哪儿」那行已经如实说了没有。"""
     page._show_findings(_rows(n_info=1))
-    tip = page._table.item(_row_of(page, 0), 0).toolTip()
-    assert tip, "tooltip 仍然不能空：规则名与说明还在"
+    r = next(i for i in range(page._table.rowCount()) if "没核：" in page._table.item(i, 0).text())
+    tip = page._table.item(r, 0).toolTip()
+    assert tip, "tooltip 仍然不能空：那一条的原话在里面"
     assert "多半是" not in tip and "没有记下出处" not in tip, tip
 
 

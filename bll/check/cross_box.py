@@ -435,7 +435,7 @@ def _text_blocks(a: BoxIndex, b: BoxIndex) -> list[CheckFinding]:
             f"（{shown}，共 {chars} 字），但还没有规则在核对这些文字。",
             # 2026-09-28 铁律 12：原先还接「请人工过一遍」与一整段为什么要先攒词典、
             # 去知识库「归一词典」里确认的说明——那是下一步与功能说明，删；只说没核这件事
-            where=idx.label, spot=(path, kind, "") if path else ()))
+            where=idx.label, spot=(path, kind, "") if path else (), aspects=("text",)))
     return out
 
 
@@ -462,13 +462,13 @@ def _piece_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
         _note(pocket, rule_id, compared=0, unit="个玻璃编号")
         return [_info(NOCOMPARE_ID, f"{pair}：两边都没有带玻璃编号的明细"
                                "（合同只有价档、图纸只有图号都属这种），逐片比对这一项没得比。",
-                      where=pair)]
+                      where=pair, aspects=("pieces", "size", "qty"))]
     if not a.pieces or not b.pieces:
         _note(pocket, rule_id, compared=0, unit="个玻璃编号")
         empty, full = (a, b) if not a.pieces else (b, a)
         return [_info(NOCOMPARE_ID, f"{pair}：「{empty.label}」里没有带玻璃编号的明细，"
                                f"「{full.label}」有 {len(full.pieces)} 个编号，逐片比对这一项没得比。",
-                      where=pair)]
+                      where=pair, aspects=("pieces", "size", "qty"))]
 
     out: list[CheckFinding] = []
     omitted = 0
@@ -494,7 +494,7 @@ def _piece_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
                     expected=f"{a.label}：{_sizes_text(sa)}",
                     actual=f"{b.label}：{_sizes_text(sb)}",
                     where=f"{a.where_of(no)}　对　{b.where_of(no)}",
-                    spot=b.spot_of(no)))
+                    spot=b.spot_of(no), item=no, aspects=("size",)))
             else:
                 omitted += 1
         qa, qb = a.qty_of(no), b.qty_of(no)
@@ -506,7 +506,7 @@ def _piece_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
                     f"{b.label} 是 {qb} 片",
                     expected=f"{a.label}：{qa}", actual=f"{b.label}：{qb}",
                     where=f"{a.where_of(no)}　对　{b.where_of(no)}",
-                    spot=b.spot_of(no)))
+                    spot=b.spot_of(no), item=no, aspects=("qty",)))
             else:
                 omitted += 1
 
@@ -515,7 +515,7 @@ def _piece_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
             rule_id,
             # 2026-09-28 铁律 12：「上限在 config/… 的 max_report」是指路，删；条数照说
             f"{pair}：尺寸与片数的差异还有 {omitted} 条没有列出（一次最多列 {cap} 条）。",
-            where=pair))
+            where=pair, aspects=("size", "qty")))
     return out
 
 
@@ -551,13 +551,16 @@ def _one_sided(rule_id: str, params: dict, kind_zh: str, side: str, other: str,
             expected=f"{other} 也有这些{kind_zh}",
             actual=f"{other} 里一个都没有（共 {len(names)} 个）",
             where=f"{side} × {other}",
-            spot=tuple(only_file) if only_file else ())]
+            spot=tuple(only_file) if only_file else (),
+            aspects=("drawing",) if kind_zh == "图号" else ("pieces",))]
+    asp = ("drawing",) if kind_zh == "图号" else ("pieces",)
     return [_finding(
         rule_id, params,
         f"「{side}」有{kind_zh}「{no}」，「{other}」里没有这一号",
         expected=f"{other} 也有 {no}", actual=f"{other} 里没有",
         where=where_of(no),
-        spot=spot_of(no) if spot_of else ()) for no in names]
+        spot=spot_of(no) if spot_of else (), item=no if kind_zh != "图号" else "", aspects=asp)
+        for no in names]
 
 
 def _sizes_differ(sa, sb, tol: float) -> bool:
@@ -605,7 +608,7 @@ def _config_diff(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFin
             f"{b.label} 写「{'；'.join(cb)}」",
             expected=f"{a.label}：{'；'.join(ca)}", actual=f"{b.label}：{'；'.join(cb)}",
             where=f"{a.where_of(no)}　对　{b.where_of(no)}",
-            spot=b.spot_of(no)))
+            spot=b.spot_of(no), item=no, aspects=("config",)))
     if omitted:
         out.append(_info(rule_id, f"{a.label} × {b.label}：配置写法差异还有 {omitted} 条没列出"
                                   f"（一次最多列 {cap} 条）。", where=f"{a.label} × {b.label}"))
@@ -648,7 +651,7 @@ def _total_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
             # 2026-09-28 铁律 12：「分批下单时两边不等属正常」是原因，留；「请人工确认」删
             f"（差 {abs(qa - qb)} 片；分批下单时两边不等属正常）",
             expected=f"{a.label}：{qa}", actual=f"{b.label}：{qb}", where=pair,
-            spot=_whole_file(b)))
+            spot=_whole_file(b), aspects=("total", "qty")))
     ra, rb = a.total_area(), b.total_area()
     if ra is not None and rb is not None and abs(ra - rb) > tol + _EPS:
         out.append(_finding(
@@ -656,7 +659,7 @@ def _total_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
             f"合计面积对不上：{a.label} 共 {ra:.3f}㎡，{b.label} 共 {rb:.3f}㎡"
             f"（差 {abs(ra - rb):.3f}㎡）",
             expected=f"{a.label}：{ra:.3f}", actual=f"{b.label}：{rb:.3f}", where=pair,
-            spot=_whole_file(b)))
+            spot=_whole_file(b), aspects=("total", "area")))
     n_cmp += int(ra is not None and rb is not None)
     bits = []
     if qa is not None and qb is not None:
@@ -687,7 +690,7 @@ def _drawing_diff(a: BoxIndex, b: BoxIndex, rules_section: dict) -> list[CheckFi
         empty, full = (a, b) if not a.drawing_nos else (b, a)
         return [_info(NOCOMPARE_ID, f"{pair}：「{empty.label}」里一个图号都没有，"
                                f"「{full.label}」有 {len(full.drawing_nos)} 个，图号这一项没得比。",
-                      where=pair)]
+                      where=pair, aspects=("drawing",))]
 
     out: list[CheckFinding] = []
     for side, other in ((a, b), (b, a)):
@@ -755,7 +758,7 @@ def _head_diff(a: BoxIndex, b: BoxIndex, rules_section: dict,
             # 2026-09-28 铁律 12：只说哪几格核不了；后面那段「两份单据的版式本来就不一样…」
             # 是泛泛的功能说明（不是这一趟的原因），删
             f"{pair}：这几格只有一边写了，核不了——{'；'.join(lonely)}。",
-            where=pair))
+            where=pair, aspects=("head",)))
     _note(pocket, rule_id, compared=len(done), unit="个抬头字段",
           skipped=len(lonely),
           note=f"{pair}：核过 {'、'.join(done)}" if done else "")
@@ -914,7 +917,7 @@ def compare_documents(boxes, cfg: dict | None = None, *,
         return [_info(NOCOMPARE_ID,
                       f"只有「{withs[0].label}」里有纯文本文件（txt / json / 聊天记录这类），"
                       "另一个框里没有，逐行对账这一项没得比。",
-                      where=withs[0].label)], []
+                      where=withs[0].label, aspects=("text",))], []
 
     out: list[CheckFinding] = []
     ran: list[str] = []
@@ -940,7 +943,7 @@ def _compare_doc_pair(a, b, params: dict, tally: dict | None) -> tuple[list[Chec
         why = ("两边的文本文件都是 JSON，已经按字段逐项比过了，"
                "这里不再逐行比一遍。" if skipped and not (left or right)
                else f"{pair}：有一边没有可逐行比的纯文本文件，这一项没得比。")
-        return [_info(NOCOMPARE_ID, why, where=pair)], False
+        return [_info(NOCOMPARE_ID, why, where=pair, aspects=("text",))], False
 
     cap = int(params["max_lines"])
     # 一个框里几份文本**并起来当一份比**：人往框里放两份聊天记录、对面放一份合并版，
@@ -970,7 +973,7 @@ def _compare_doc_pair(a, b, params: dict, tally: dict | None) -> tuple[list[Chec
             # 2026-09-28 铁律 12：只说后面那些行没比（「只比了前 N 行」已在 cut_said 里）；
             # 「上面那句都对…」「上限在 config/…，要全比就把它调大」是指路与下一步，删
             f"{pair}：{cut_said}——后面那些行没有参与比对。",
-            where=pair))
+            where=pair, aspects=("text",)))
 
     cap_eg = int(params["max_examples"])
     if n_a:
@@ -1031,7 +1034,8 @@ def _doc_spot(docs) -> tuple:
 
 
 def _finding(rule_id: str, params: dict, message: str, *, expected: str = "",
-             actual: str = "", where: str = "", spot: tuple = ()) -> CheckFinding:
+             actual: str = "", where: str = "", spot: tuple = (), item: str = "",
+             aspects: tuple = ()) -> CheckFinding:
     """`spot` = (绝对路径, 来源类型, 本侧半截出处)——**指向被查的那一框**。
 
     2026-09-16 用户：「点击只会弹出其中一个文件，另一个文件上对应的错误并不知道在哪里，
@@ -1045,15 +1049,19 @@ def _finding(rule_id: str, params: dict, message: str, *, expected: str = "",
                         message=message, expected=expected, actual=actual, where=where,
                         source_file=str(spot[0]) if len(spot) > 0 else "",
                         source_kind=str(spot[1]) if len(spot) > 1 else "",
-                        at_where=str(spot[2]) if len(spot) > 2 else "")
+                        at_where=str(spot[2]) if len(spot) > 2 else "",
+                        item=item, aspects=list(aspects))
 
 
-def _info(rule_id: str, message: str, *, where: str = "", spot: tuple = ()) -> CheckFinding:
+def _info(rule_id: str, message: str, *, where: str = "", spot: tuple = (),
+          aspects: tuple = ()) -> CheckFinding:
+    """`aspects`：这一条「没得比」说的是哪几样（核对要求按样子筛时用，`bll/check/focus`）。"""
     return CheckFinding(rule_id=rule_id, severity="info", message=message,
                         expected="", actual="未提供", where=where,
                         source_file=str(spot[0]) if len(spot) > 0 else "",
                         source_kind=str(spot[1]) if len(spot) > 1 else "",
-                        at_where=str(spot[2]) if len(spot) > 2 else "")
+                        at_where=str(spot[2]) if len(spot) > 2 else "",
+                        aspects=list(aspects))
 
 
 def _missing_param(rule_id: str, key: str) -> CheckFinding:

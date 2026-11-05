@@ -287,7 +287,8 @@ def remember_row(rows: list, file_id: int, name: str, seq: int, pick: dict | Non
     """这个对话的文件名单里记下一份拿到了编号的文件（就地改 `rows` 并交回）。
 
     同一份放两次只记一次，但挪到最后——「刚放进来的」按最近那次算。`seq` = 放的时候这个对话里已经发过几句话；
-    `pick` = PDF 选了页时的 {"pages": [从 0 数], "page_total": N}（2026-10-24）；
+    `pick` = PDF 选了页时的 {"pages": [从 0 数], "page_total": N}（2026-10-24），卡片上「核对项」勾过时多一格
+    `check`（2026-11-04）；
     `role` = 「优化转换规则」里这一份是人工做的还是输入（2026-11-01，`bll/rules/optimize.ROLES`），别的对话空着。"""
     rows[:] = [r for r in rows if r.get("file_id") != int(file_id)]
     row = {"file_id": int(file_id), "name": str(name or ""), "seq": int(seq or 0)}
@@ -315,6 +316,9 @@ def context_rows(rows: list) -> list[dict]:
         if r.get("role"):
             # 「优化转换规则」里人工做的 / 输入（2026-11-01）：工具不写编号时按它挑
             one["role"] = str(r["role"])
+        if isinstance(r.get("check"), dict) and r["check"]:
+            # 卡片上「核对项」勾过的（2026-11-04）：check_files 只核那几行、那几样
+            one["check"] = {k: list(v) for k, v in r["check"].items()}
         out.append(one)
     return out
 

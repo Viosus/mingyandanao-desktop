@@ -121,7 +121,7 @@ def test_a_row_with_no_place_says_why_instead_of_going_blank(shown) -> None:
 
     空白看着像「系统查不出位置」，实际是「这一项根本没查」——两件事在界面上
     必须分得出来（同 data_root 那条「全程没有一句话说过这不是云库」的教训）。
-    2026-09-20 起这件事由报告第二节那句「…——这 N 条没跑：…」扛。
+    2026-09-20 起这件事由报告第二节那句「…——这 N 条没跑：…」扛，2026-11-04 起由「其余」里「没核：…」那一行扛。
     """
     page, host, app = shown
     page._set_bucket("all")
@@ -129,8 +129,8 @@ def test_a_row_with_no_place_says_why_instead_of_going_blank(shown) -> None:
     app.processEvents()
 
     text = _report(page)
-    assert "二、其他可关注的" in text
-    assert "没跑" in text or "没核成" in text, text
+    assert "其余" in text
+    assert "没核：" in text, text
 
 
 def test_rows_are_ordered_by_how_much_they_matter(shown) -> None:
@@ -138,8 +138,7 @@ def test_rows_are_ordered_by_how_much_they_matter(shown) -> None:
 
     按框那条路的原序是**规则注册表顺序**，一条错误能排在九条「任务单未提供」下面；
     按库那条是 SQL 的 ORDER BY severity。同一张表两副面孔本身就是「紊乱」。
-    2026-09-20 起这件事由报告的分节扛：要核实的在第一节（错误标「必改」排在
-    提醒前面），没核成的在第二节。
+    2026-09-20 起这件事由报告的分节扛；2026-11-04 起问题逐条编号在前（错误排在提醒前面），没核成的收在「其余」里殿后。
     """
     page, host, app = shown
     page._set_bucket("all")
@@ -147,9 +146,12 @@ def test_rows_are_ordered_by_how_much_they_matter(shown) -> None:
     app.processEvents()
 
     text = _report(page)
-    assert text.index("一、要核实的") < text.index("二、其他可关注的")
-    assert text.index("[必改]") < text.index("[要核实]"), "错误要排在提醒前面"
-    assert text.index("[要核实]") < text.index("没跑"), "没核成的殿后"
+    assert text.index("发现") < text.index("其余") < text.index("没核："), "没核成的殿后"
+    rank = {"error": 0, "warning": 1}
+    numbered = [page._finding_at(r) for r in range(page._table.rowCount())
+                if page._table.item(r, 0) and page._table.item(r, 0).text()[:1].isdigit()]
+    sevs = [rank[page._rows[i]["severity"]] for i in numbered if i >= 0]
+    assert sevs == sorted(sevs) and 0 in sevs and 1 in sevs, "错误要排在提醒前面"
 
 
 def test_an_all_not_checked_run_does_not_open_on_an_empty_table(shown) -> None:
@@ -164,7 +166,7 @@ def test_an_all_not_checked_run_does_not_open_on_an_empty_table(shown) -> None:
     app.processEvents()
 
     text = _report(page)
-    assert "没跑" in text or "没核成" in text, "自动退到「全部」才对，现在报告里什么都没有"
+    assert "没核：" in text, "报告里什么都没有"
     assert any(not page._table.isRowHidden(r) for r in range(page._table.rowCount()))
 
 
@@ -210,8 +212,10 @@ def test_a_cross_box_finding_points_at_the_box_being_checked(shown) -> None:
 
     # 2026-09-20 起出处写在报告那一条的抬头括号里（不再是两个格子），要守的没变：
     # 摆出来的是**被查那一侧**，完整的「A 对 B」留在 tooltip 里
+    # 2026-11-04 起出处写在那一条问题下面一行（同一条发现的两行）
     at = next(r for r in range(page._table.rowCount()) if page._finding_at(r) == 0)
-    line = page._table.item(at, 0).text()
+    line = "\n".join(page._table.item(r, 0).text() for r in range(page._table.rowCount())
+                     if page._finding_at(r) == 0)
     assert "ReportServer.pdf" in line, line      # 框 2 那一份，不是框 1 的料单
     assert "核对框 2" in line, line
     assert "核对框 1" not in line, f"报告里只摆被查那一侧：{line}"
