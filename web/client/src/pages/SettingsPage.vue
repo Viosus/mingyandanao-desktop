@@ -126,6 +126,15 @@ async function onScale(value: number) {
   }
 }
 
+/** 字体（2026-11-05 对齐电脑版设置页「字体」那一格）：选项由服务端交（跟随系统 + 电脑版那几种） */
+async function onFontFamily(value: string) {
+  try {
+    await savePrefs({ font_family: String(value ?? '') })
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
 const rows = computed(() => session.me?.rows ?? [])
 
 onMounted(() => {
@@ -196,6 +205,14 @@ watch(current, () => { cacheSaid.value = '' })
               <a-radio-button v-for="f in session.prefs.font_scales" :key="f.value" :value="f.value">{{ f.label }}</a-radio-button>
             </a-radio-group>
           </dd>
+          <template v-if="session.prefs.font_families.length">
+            <dt>{{ zh.name.fontFamily }}</dt>
+            <dd>
+              <a-select class="font-select" :value="session.prefs.font_family" :aria-label="zh.name.fontFamily"
+                        :options="session.prefs.font_families.map((f) => ({ label: f.label, value: f.value }))"
+                        @change="(v: unknown) => onFontFamily(String(v ?? ''))" />
+            </dd>
+          </template>
           <dt>{{ zh.name.tour }}</dt>
           <dd><a-button @click="onRestartTour">{{ zh.name.tourAgain }}</a-button></dd>
         </dl>
@@ -277,6 +294,10 @@ watch(current, () => { cacheSaid.value = '' })
 
 .inline-btn {
   margin-left: 12px;
+}
+
+.font-select {
+  min-width: 220px;
 }
 
 .about-box + .about-box {

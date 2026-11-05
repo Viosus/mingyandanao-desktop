@@ -1,7 +1,7 @@
 """按人存的偏好（2026-10-26 网页版第 0 期起；2026-11-01 从 `routers/account.py` 挪出来）：
 `<data_root>/web/users/<人>/prefs.json` 一份，好几样东西各占几格：
 
-- 外观（`routers/account.py`）：`theme`、`font_scale`；
+- 外观（`routers/account.py`）：`theme`、`font_scale`、`font_family`（2026-11-05，空串 = 跟随系统）；
 - 首页「你还可以」那一排（`routers/home.py`，2026-11-01）：`quick_actions`（摆的那几张，按先后）、
   `quick_actions_hidden`（这个人关掉的那几张）——同电脑版 ui.yaml 的 `home.quick_actions` / `home.quick_actions_hidden`，
   判据在 `bll/widgets/quick_actions.py`；没存过就照本厂 ui.yaml（`activity/home_actions.home_setting`）。

@@ -308,7 +308,8 @@ def test_footer_and_search_and_about():
         about = client.get("/api/about").json()
     assert footer["stats"].startswith("订单 ") and footer["alarm"] == ""
     assert any(h["page"] == "pricing" for h in found["hits"])
-    assert empty["hits"] == []
+    # 空词列全部页面、不查库（2026-11-05 对齐电脑版 Ctrl+K，tests/test_web_parity_chat_shell.py 细钉）
+    assert empty["hits"] and {h["group"] for h in empty["hits"]} == {"页面"}
     assert [s["key"] for s in about["sections"]] == ["app", "db", "cad"]
     assert about["sections"][1]["rows"][0] == ["数据库", "本机库"]
 
