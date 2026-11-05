@@ -193,6 +193,38 @@ def folder_opened(order_no: str, who: str, n: int) -> str:
     return f"已打开{who}的文件夹，{int(n)} 份文件"
 
 
+#: 出了文件夹那一句（面包屑上的「资源」、退格、Alt+上；2026-11-05 网页版对齐从 `orders_activity.leave_folder` 挪来）
+BACK_TO_LIST = "已回到资源列表"
+
+
+def view_switched(mode: str) -> str:
+    """换了看法那一句：「已切换成大图标」/「已切换成详细信息」（订单文件夹与文件两对开关同一句）。"""
+    return f"已切换成{VIEW_LABELS.get(str(mode or ''), VIEW_LABELS['cards'])}"
+
+
+def sort_changed(key: str) -> str:
+    """换了排法那一句：「已改成按下单日期（新的在前）」。认不得的排法回空串（调用方自己说不认识）。"""
+    label = dict(SORT_CHOICES).get(str(key or ""), "")
+    return f"已改成{label}" if label else ""
+
+
+def orders_unavailable(why: str) -> str:
+    """列不出订单文件夹那一句（连不上库）：原因照原样接在后面。列不出不等于没有，不写「0 个」。"""
+    return f"列不出订单：打不开数据库——{why}"
+
+
+def grid_empty_text(filter_note: str = "", db_why: str = "") -> str:
+    """一张卡片都没有时网格正中那句话：列不出要说原因；筛空了要说是筛的；
+    库本来就空着就**一个字不说**（2026-09-08：「导入资料」是常驻按钮，不必每次再劝一遍）。
+    `filter_note` 是列表头下面那一句「按 X 筛选」（`filter_note()`）。"""
+    if db_why:
+        return orders_unavailable(db_why)
+    note = str(filter_note or "").strip()
+    if note:
+        return f"按现在的筛选列出来 0 个订单文件夹（{note}）。"
+    return ""
+
+
 def stats_line(base: str, current: str = "") -> str:
     """页眉那行：库里统计 + 当前单是谁（点进去的文件夹，或检索栏锁着的那一单）。"""
     return f"{base}　｜　当前单：{current}" if current else base

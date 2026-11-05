@@ -28,9 +28,15 @@ watch(() => dialog.current, async (c) => {
   input.value?.focus()
 })
 
+/** 几格表里有该填（`required`）却空着的格子：「确定」灰着、回车不交 */
+const okBlocked = computed(() => {
+  const c = cur.value
+  return c?.kind === 'form' && c.ask.fields.some((f) => f.required && !String(form.value[f.key] ?? '').trim())
+})
+
 function ok() {
   const c = cur.value
-  if (!c) return
+  if (!c || okBlocked.value) return
   if (c.kind === 'confirm') answer(true)
   else if (c.kind === 'text') {
     const got = text.value
@@ -86,7 +92,7 @@ function options(all: string[] | undefined, typed: string) {
       <a-button :autofocus="cur?.kind === 'confirm'" @click="cancel">
         {{ (cur?.kind === 'confirm' && cur.ask.cancel) || zh.name.cancel }}
       </a-button>
-      <a-button type="primary" :danger="cur?.kind === 'confirm' && !!cur.ask.danger" @click="ok">{{ okText }}</a-button>
+      <a-button type="primary" :danger="cur?.kind === 'confirm' && !!cur.ask.danger" :disabled="okBlocked" @click="ok">{{ okText }}</a-button>
     </div>
   </a-modal>
 </template>

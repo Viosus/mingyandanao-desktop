@@ -62,10 +62,12 @@ export async function narrowTo(host: OrderMenuHost, id: number, byCustomer: bool
   }
 }
 
-/** 这一次右键要摆的项与点了做什么。`id` 是右键点在哪一张（点在空白处是 null）。 */
+/** 这一次右键要摆的项与点了做什么。`id` 是右键点在哪一张（点在空白处是 null：讲选着的那几张，「这一单」那几项只在正好选着
+ *  一张时讲它，同电脑版 table_menu._anchor_number）。 */
 export function orderMenu(host: OrderMenuHost, id: number | null, ev: MouseEvent | null = null): { items: MenuEntry[]; on: (key: string) => void } {
   const ids = [...host.selected()]
-  const anchor = id !== null ? host.rows().find((r) => r.id === id) ?? null : null
+  const anchorId = id ?? (ids.length === 1 ? ids[0] : null)
+  const anchor = anchorId !== null ? host.rows().find((r) => r.id === anchorId) ?? null : null
   const [copyLabel, copyWhat] = copyLabels(ids.length, host.cardView())
   // 「复制「X」」：指针下面那一格 / 那一项（同电脑版 table_menu：复制两项放最前）
   const cell = cellTextAt(ev)

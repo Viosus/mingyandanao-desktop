@@ -22,7 +22,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { api, errorText } from '../api'
+import { api, ApiError, errorText } from '../api'
 import CardGrid from '../components/CardGrid.vue'
 import ContextMenu from '../components/ContextMenu.vue'
 import DetailsTable from '../components/DetailsTable.vue'
@@ -63,8 +63,26 @@ import { emptyFilters, rememberViews, resourcesState as state, type FilterFields
 const route = useRoute()
 const router = useRouter()
 
-const list = ref<OrdersPayload | null>(null)
-const folder = ref<FolderPayload | null>(null)
+/** 2026-11-05 网页版对齐多交的几样（routers/resources.py，字都是电脑版 folder_text 那一份）：换了排法 / 看法、出了文件夹
+ *  那一句，网格正中那一句，「新建订单」能不能点；文件夹里多一句「已打开…」 */
+interface OrdersList extends OrdersPayload {
+  sort_said?: Record<string, string>
+  views_said?: Record<string, string>
+  back_said?: string
+  empty_text?: string
+  can_new?: boolean
+}
+interface FolderMore extends FolderPayload {
+  opened?: string
+}
+
+const list = ref<OrdersList | null>(null)
+const folder = ref<FolderMore | null>(null)
+/** 列不出订单（连不上库）那一句：网格里一张卡片都没有时摆在正中（列不出不等于没有，不写「0 个」） */
+const listDown = ref('')
+/** 进了哪一单的文件夹、它的文件摆上了要说「已打开…」（同电脑版 `_folder_opened_sentence`）；导入那条路自己说，不报 */
+let announceFor: number | null = null
+let quietFor: number | null = null
 const scopeData = ref<ScopePayload | null>(null)
 const choices = ref<ResourceChoices>({ grades: [], salesmen: [], customers: [], order_numbers: [] })
 const result = ref('')
@@ -86,6 +104,11 @@ const part = computed(() => (folderId.value !== null ? folder.value : inScope.va
 
 const orderSel = useSelection<number>(() => (list.value?.rows ?? []).map((r) => r.id))
 const fileSel = useSelection<number>(() => (part.value?.files ?? []).map((f) => f.id))
+/** 「已制合同」那一张自己的选中（键 = 那几份文件；与「文件」页签那一张是两张表） */
+const finalSel = useSelection<number>(() => (folder.value?.final ?? []).map((f) => f.id))
+/** 更改记录：一行一个下标（同电脑版那张表：能选、能多选、能右键） */
+const logSel = useSelection<number>(() => (part.value?.logs ?? []).map((_v, i) => i))
+const logRows = computed(() => (part.value?.logs ?? []).map((v, i) => ({ id: i, values: v })))
 
 const crumbTitle = computed(() => (folderId.value !== null ? folder.value?.title ?? '' : scopeData.value?.title ?? ''))
 const crumbMissing = computed(() => folderId.value !== null && !!folder.value?.title_missing)
@@ -141,30 +164,45 @@ async function loadChoices() {
   }
 }
 
-async function loadList() {
+/** 列订单文件夹；回 true = 这一趟列成了、而且是最新的那一趟 */
+async function loadList(): Promise<boolean> {
   const mine = ++listSeq
   try {
-    const got = await api<OrdersPayload>(`resources/orders?${query()}`)
-    if (mine !== listSeq) return
+    const got = await api<OrdersList>(`resources/orders?${query()}`)
+    if (mine !== listSeq) return false
     list.value = got
+    listDown.value = ''
     state.sort = got.sort
     state.inbox = got.inbox ?? ''
     orderSel.keep()
     keepInboxPoll()
+    return true
   } catch (err) {
-    if (mine === listSeq) say(errorText(err), true)
+    if (mine !== listSeq) return false
+    // 连不上库（503，detail 是原因）：「列不出订单：打不开数据库——原因」摆在网格正中（同首页、同电脑版 grid_empty_text）；
+    // 已经列出来的照旧留着（列不出不等于没有）
+    if (err instanceof ApiError && err.status === 503) listDown.value = zh.result.listGate(err.message)
+    say(errorText(err), true)
+    return false
   }
 }
 
 async function loadFolder(id: number) {
   const mine = ++folderSeq
   try {
-    const got = await api<FolderPayload>(`resources/folder/${id}`)
+    const got = await api<FolderMore>(`resources/folder/${id}`)
     if (mine !== folderSeq) return
     folder.value = got
     fileSel.keep()
+    finalSel.keep()
+    logSel.clear()
+    if (announceFor === id) {
+      announceFor = null
+      if (got.opened) say(got.opened)
+    }
   } catch (err) {
     if (mine !== folderSeq) return
+    announceFor = null
     say(errorText(err), true)
     void router.replace({ name: 'orders' })
   }
@@ -177,6 +215,7 @@ async function loadScope() {
     if (mine === folderSeq) {
       scopeData.value = got
       fileSel.keep()
+      logSel.clear()
     }
   } catch (err) {
     if (mine === folderSeq) say(errorText(err), true)
@@ -234,6 +273,7 @@ function enterFolder(id: number) {
   if (folderId.value !== id) folder.value = null
   tab.value = 'files'
   fileSel.clear()
+  finalSel.clear()
   void router.push({ name: 'orders', query: { folder: String(id) } })
 }
 
@@ -245,15 +285,21 @@ function enterScope() {
 }
 
 function toList() {
-  if (inside.value) void router.push({ name: 'orders' })
+  if (!inside.value) return
+  void router.push({ name: 'orders' })
+  // 「已回到资源列表。」（电脑版 leave_folder 那一句，folder_text.BACK_TO_LIST）
+  if (list.value?.back_said) say(list.value.back_said)
 }
 
 watch(() => [folderId.value, inScope.value] as const, ([id, scoped], old) => {
   state.openFolder = id
+  const was = old ? old[0] : null
+  // 进了另一单的文件夹：它的文件摆上之后说「已打开…」（导入那条路由它自己说结果，不报）
+  if (id !== null && id !== was) announceFor = quietFor === id ? null : id
+  quietFor = null
   if (id !== null) void loadFolder(id)
   else if (scoped) void loadScope()
   // 刚出来的那张卡片画成选中（同电脑版）
-  const was = old ? old[0] : null
   if (id === null && was !== null) orderSel.selected.value = [was]
 }, { immediate: true })
 
@@ -265,6 +311,7 @@ watch(() => route.query, (q) => {
   if (typeof q.order_no === 'string') fields.order_no = q.order_no
   const focus = typeof q.focus === 'string' ? q.focus : ''
   if (Number.isInteger(oid) && oid > 0) {
+    if (focus === 'export' && folderId.value !== oid) quietFor = oid       // 接着出单据那一句由它自己说
     void router.replace({ name: 'orders', query: { folder: String(oid) } })
     if (['files', 'summary', 'log', 'inbox', 'final'].includes(focus)) tab.value = focus
     // 报价页「报价完成，回去出X」跳回来：接着出当初点的那一种（同电脑版 apply_params 的 focus=export）
@@ -290,20 +337,27 @@ watch(() => route.query, (q) => {
 
 // ---- 看法与排法 ----
 
+// 换了才说那一句（「已切换成大图标。」，电脑版 set_folder_view / set_file_view 同一份字）
 function setFolderView(v: 'cards' | 'rows') {
+  const changed = state.folderView !== v
   state.folderView = v
   rememberViews()
+  if (changed && list.value?.views_said?.[v]) say(list.value.views_said[v])
 }
 
 function setFileView(v: 'cards' | 'rows') {
+  const changed = state.fileView !== v
   state.fileView = v
   rememberViews()
+  if (changed && list.value?.views_said?.[v]) say(list.value.views_said[v])
 }
 
-function onSort({ key }: { key: string | number }) {
+/** 换排法：重列之后说「已改成按X。」（电脑版 set_sort 同一句；列不出那一句由 loadList 自己说） */
+async function onSort({ key }: { key: string | number }) {
+  const said = list.value?.sort_said?.[String(key)] ?? ''
   state.sort = String(key)
   rememberViews()
-  void loadList()
+  if (await loadList() && said) say(said)
 }
 
 // ---- 右键菜单（订单那一份与首页共用：composables/orderMenu.ts） ----
@@ -459,8 +513,10 @@ async function settle(r: ActionResult, again = true) {
 async function runImport(files: File[], dropped: number | null = null) {
   let orderId: number | null = dropped ?? folderId.value
   if (orderId === null && !inScope.value) orderId = list.value?.current?.id ?? null
-  if (orderId !== null && folderId.value !== orderId) enterFolder(orderId)
-  else if (orderId === null && !inScope.value) enterScope()
+  if (orderId !== null && folderId.value !== orderId) {
+    quietFor = orderId
+    enterFolder(orderId)
+  } else if (orderId === null && !inScope.value) enterScope()
   tab.value = 'files'
   say(zh.result.importStarted(files.length))
   const r = await importFiles(files, { orderId, customer: orderId === null ? state.filters.customer : '' })
@@ -497,7 +553,8 @@ async function newOrder() {
   const values = await askForm({
     title: zh.name.newOrder, ok: zh.name.newOrderCreate,
     fields: [
-      { key: 'customer', label: zh.name.customerField, options: choices.value.customers },
+      // 客户没填「新建」灰着（同电脑版 new_order_dialog._sync）
+      { key: 'customer', label: zh.name.customerField, options: choices.value.customers, required: true },
       { key: 'order_no', label: zh.name.orderNo },
       { key: 'project_name', label: zh.name.project },
       { key: 'order_date', label: zh.name.orderDate, date: true },
@@ -520,6 +577,7 @@ async function newOrder() {
   }
   void refreshBadges()
   await loadList()
+  quietFor = r.orderId      // 「已新建一单，已打开…」那一句已经说了
   enterFolder(r.orderId)
   say(r.text)
 }
@@ -618,7 +676,8 @@ function dragOut(ev: DragEvent, id: number | null) {
   // Chrome / Edge 认这个格式：拖到桌面上就按这个名字下载；只拖了一份（同资源页里拖出去那一张）
   setDownloadUrl(ev.dataTransfer, fileUrl(f.id), f.file_name || String(f.id))
   // 拖进明言AI（第 4 期）：本来就在库里的文件，按编号记进对话（同电脑版 library_mime，不再登记一遍）
-  const picked = fileSel.selected.value.includes(f.id) ? fileSel.selected.value : [f.id]
+  const sel = selOf().selected.value
+  const picked = sel.includes(f.id) ? sel : [f.id]
   const rows = picked.map((id) => fileById(id)).filter((x): x is FileRowJson => !!x)
     .map((x) => ({ id: x.id, name: x.file_name }))
   ev.dataTransfer.setData('application/x-brain-files', JSON.stringify(rows))
@@ -692,20 +751,27 @@ function onPaste(ev: ClipboardEvent) {
   else void runImport(files)
 }
 
+/** 右键：点在没选中的那一张上先选它；点在空白处**不动选中**（同电脑版：右键空白处不清选中，菜单讲选着的那几张） */
 function onOrderMenu(ev: MouseEvent, id: number | null) {
   if (id !== null) orderSel.ensure(id)
-  else orderSel.clear()
   const { items, on } = orderMenu(orderHost, id, ev)
   openMenu(ev, items, on)
 }
 
+/** 「文件」页签是大图标时那几张的全部信息，否则（含「已制合同」那一张表）是那几行看得见的几格 */
 function fileCopyText(ids: number[]): string {
-  if (state.fileView === 'cards') {
+  if (tab.value !== 'final' && state.fileView === 'cards') {
     const cards = new Map((part.value?.file_cards ?? []).map((c) => [c.key, c.copy]))
     return ids.map((id) => cards.get(id) ?? '').join('\n')
   }
-  const rows = new Map((part.value?.files ?? []).map((r) => [r.id, r.values.join('\t')]))
+  const source = tab.value === 'final' ? folder.value?.final ?? [] : part.value?.files ?? []
+  const rows = new Map(source.map((r) => [r.id, r.values.join('\t')]))
   return ids.map((id) => rows.get(id) ?? '').join('\n')
+}
+
+/** 眼前这一张文件表的选中：「已制合同」页签是它自己那一张，别的是「文件」页签那一张 */
+function selOf() {
+  return tab.value === 'final' ? finalSel : fileSel
 }
 
 /** 这几份文件（库里的编号 + 名字），给「复制文件」与 Ctrl+C（同电脑版 library_mime） */
@@ -732,8 +798,8 @@ function onCopy(ev: ClipboardEvent) {
   const t = ev.target as HTMLElement | null
   if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
   if (String(window.getSelection?.() ?? '').trim()) return
-  if (inside.value && (tab.value === 'files' || tab.value === 'final') && fileSel.selected.value.length) {
-    const ids = [...fileSel.selected.value]
+  if (inside.value && (tab.value === 'files' || tab.value === 'final') && selOf().selected.value.length) {
+    const ids = [...selOf().selected.value]
     const rows = libraryOf(ids)
     if (rows.length && fillCopy(ev, rows, fileCopyText(ids))) say(copiedFilesSaid(rows))
     return
@@ -754,14 +820,16 @@ function fileById(id: number | null): FileRowJson | null {
   return (part.value?.files ?? []).find((f) => f.id === id) ?? (folder.value?.final ?? []).find((f) => f.id === id) ?? null
 }
 
+/** 文件的右键：点在没选中的那一份上先选它；点在空白处**不动选中**、讲选着的那几份（只选着一份时「预览」「下载」讲它，同电脑版
+ *  table_menu._anchor_number） */
 function fileMenu(ev: MouseEvent, id: number | null) {
-  if (id !== null) fileSel.ensure(id)
-  else fileSel.clear()
-  const ids = [...fileSel.selected.value]
-  const anchor = fileById(id)
-  const [copyLabel, copyWhat] = copyLabels(ids.length, state.fileView === 'cards')
-  const cell = cellTextAt(ev)
   const inFinal = tab.value === 'final'
+  const sel = selOf()
+  if (id !== null) sel.ensure(id)
+  const ids = [...sel.selected.value]
+  const anchor = fileById(id ?? (ids.length === 1 ? ids[0] : null))
+  const [copyLabel, copyWhat] = copyLabels(ids.length, !inFinal && state.fileView === 'cards')
+  const cell = cellTextAt(ev)
   const items: MenuEntry[] = [
     { key: 'preview', label: zh.name.preview, disabled: !anchor || anchor.preview === 'download' },
     { key: 'download', label: zh.name.download, disabled: !anchor },
@@ -771,7 +839,7 @@ function fileMenu(ev: MouseEvent, id: number | null) {
     copyCellEntry(cell),
     { key: 'copy', label: copyLabel, disabled: !ids.length },
     { key: 'sep2', label: '', divider: true },
-    { key: 'all', label: zh.name.selectAll, disabled: !(part.value?.files.length) },
+    { key: 'all', label: zh.name.selectAll, disabled: !(inFinal ? folder.value?.final.length : part.value?.files.length) },
   ]
   // 岗位用不了的项不摆（2026-11-02，session.can）：删除（orders.delete）、改单据类型 / 归到订单（orders.edit）、已制合同（orders.final）、
   // 问 AI（chat）、放进整理 / 核对框（那两页）
@@ -803,7 +871,7 @@ function fileMenu(ev: MouseEvent, id: number | null) {
     else if (key === 'copyfiles') copyFiles(ids)
     else if (key === 'copycell') void copyCell(cell).then((s) => say(s))
     else if (key === 'copy') void copyText(fileCopyText(ids), copyWhat).then((s) => say(s))
-    else if (key === 'all') fileSel.selectAll()
+    else if (key === 'all') sel.selectAll()
     else if (key === 'delete') void removeFiles(ids)
     else if (key === 'kind') void changeKind(ids)
     else if (key === 'final') void markFinal(ids, true)
@@ -811,6 +879,29 @@ function fileMenu(ev: MouseEvent, id: number | null) {
     else if (key === 'check1' || key === 'check2') sendToCheck(ids, key === 'check1' ? 1 : 2)
     else if (key === 'format') sendToFormat(ids)
     else if (key === 'ask') void askAi({ kind: inFinal ? 'final' : 'files', ids })
+  })
+}
+
+/** 更改记录的右键（同电脑版 install_row_menu(kind="change_log")：没有「打开」、没有所属文件）：复制「X」/ 复制整行、全选、问 AI。
+ *  问 AI 交那几行的「内容」那一格（电脑版那一行认得出的标识就是它，`chat_text.default_question`） */
+function logMenu(ev: MouseEvent, id: number | null) {
+  if (id !== null) logSel.ensure(id)
+  const logs = part.value?.logs ?? []
+  const ids = [...logSel.selected.value].filter((i) => i >= 0 && i < logs.length).sort((a, b) => a - b)
+  const [copyLabel, copyWhat] = copyLabels(ids.length, false)
+  const cell = cellTextAt(ev)
+  const items: MenuEntry[] = [
+    copyCellEntry(cell),
+    { key: 'copy', label: copyLabel, disabled: !ids.length },
+    { key: 'sep1', label: '', divider: true },
+    { key: 'all', label: zh.name.selectAll, disabled: !logs.length },
+  ]
+  if (isBuilt('chat') && can('chat')) items.push({ key: 'sep-ask', label: '', divider: true }, { key: 'ask', label: zh.name.askAi, disabled: !ids.length })
+  openMenu(ev, items, (key) => {
+    if (key === 'copycell') void copyCell(cell).then((s) => say(s))
+    else if (key === 'copy') void copyText(ids.map((i) => logs[i].join('\t')).join('\n'), copyWhat).then((s) => say(s))
+    else if (key === 'all') logSel.selectAll()
+    else if (key === 'ask') void askAi({ kind: 'table', table: 'change_log', rows: ids.map((i) => ({ text: logs[i][4] ?? '' })) })
   })
 }
 
@@ -857,7 +948,10 @@ async function download(f: FileRowJson) {
   }
 }
 
-const selectedFile = computed(() => (fileSel.selected.value.length === 1 ? fileById(fileSel.selected.value[0]) : null))
+const selectedFile = computed(() => {
+  const picked = selOf().selected.value
+  return picked.length === 1 ? fileById(picked[0]) : null
+})
 
 // ---- 「文件」页签下面那张合同预览（2026-11-05，见文件头） ----
 
@@ -943,7 +1037,8 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
       </template>
       <span class="gap" />
       <IconButton v-if="can('orders.import')" icon="upload" :name="zh.name.importFiles" data-tour="import" @click="importMenu" />
-      <IconButton v-if="can('orders.new')" icon="plus" :name="zh.name.newOrder" @click="newOrder" />
+      <IconButton v-if="can('orders.new')" icon="plus" :name="zh.name.newOrder" :disabled="list?.can_new === false"
+                  @click="newOrder" />
       <IconButton icon="more" :name="zh.name.more" @click="moreMenu" />
     </header>
     <div class="stats" data-kind="data">{{ stats }}</div>
@@ -966,7 +1061,8 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
       <a-date-picker v-show="shows('date_to')" :value="state.filters.date_to || undefined" class="f"
                      value-format="YYYY-MM-DD" :placeholder="zh.ph.dateTo" :aria-label="zh.name.dateTo"
                      @change="(v: unknown) => setDate('date_to', v)" />
-      <a-select v-show="!state.collapsed || !!state.inbox" v-model:value="state.inbox" class="f" :options="inboxGroupOptions"
+      <a-select v-show="can('orders.inbox') && (!state.collapsed || !!state.inbox)" v-model:value="state.inbox" class="f"
+                :options="inboxGroupOptions"
                 :aria-label="zh.name.inboxStatus" @change="search" />
       <div class="filter-keys">
         <a-button @click="state.collapsed = !state.collapsed">{{ collapseLabel }}</a-button>
@@ -978,6 +1074,7 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
     <template v-if="!inside">
       <div class="section-head">
         <span class="section-name">{{ zh.name.orderFolders }}</span>
+        <span v-if="list" class="count-badge" data-kind="data">{{ list.rows.length }}</span>
         <span class="selection-note" data-kind="data">{{ [list?.filter_note, list?.selection].filter((s) => s).join(' ') }}</span>
         <span class="gap" />
         <IconButton icon="grid" :name="zh.name.viewCards" :class="{ on: state.folderView === 'cards' }"
@@ -997,11 +1094,14 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
       </div>
       <div class="body" data-tour="grid">
         <CardGrid v-if="state.folderView === 'cards'" :items="list?.cards ?? []" :selected="orderSel.selected.value"
-                  kind="folder" :drop-key="dropKey" :chip-colors="list?.chip_colors" @pick="(k, ev) => orderSel.click(k as number, ev)" @clear="orderSel.clear()"
+                  kind="folder" :drop-key="dropKey" :chip-colors="list?.chip_colors" more-button
+                  :empty-text="listDown || list?.empty_text || ''"
+                  @pick="(k, ev) => orderSel.click(k as number, ev)" @clear="orderSel.clear()" @selectall="orderSel.selectAll()"
                   @open="(c: CardJson) => enterFolder(Number(c.key))" @menu="(ev, c) => onOrderMenu(ev, c ? Number(c.key) : null)" />
         <DetailsTable v-else :columns="list?.columns ?? []" :rows="list?.rows ?? []" :selected="orderSel.selected.value"
-                      @pick="(k, ev) => orderSel.click(k, ev)" @clear="orderSel.clear()" @open="enterFolder"
-                      @menu="(ev, id) => onOrderMenu(ev, id)" />
+                      :empty-text="listDown || list?.empty_text || ''" arrows
+                      @pick="(k, ev) => orderSel.click(k, ev)" @clear="orderSel.clear()" @selectall="orderSel.selectAll()"
+                      @open="enterFolder" @menu="(ev, id) => onOrderMenu(ev, id)" @copied="(s: string) => say(s)" />
       </div>
     </template>
 
@@ -1017,6 +1117,11 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
           {{ zh.name.exportOrderContract }}
         </a-button>
         <a-button v-if="folderId !== null && isBuilt('pricing') && can('pricing')" @click="quoteThis">{{ zh.name.quote }}</a-button>
+        <IconButton icon="refresh" :name="zh.name.refresh" @click="refresh" />
+        <IconButton icon="grid" :name="zh.name.viewCards" :class="{ on: state.fileView === 'cards' }"
+                    @click="setFileView('cards')" />
+        <IconButton icon="list" :name="zh.name.viewRows" :class="{ on: state.fileView === 'rows' }"
+                    @click="setFileView('rows')" />
       </div>
       <a-tabs v-model:active-key="tab" class="folder-tabs">
         <a-tab-pane v-for="t in tabs" :key="t.key" :tab="tabLabel(t.key)" />
@@ -1024,11 +1129,6 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
       <div v-if="part" class="body">
         <template v-if="tab === 'files'">
           <div class="file-keys">
-            <IconButton icon="grid" :name="zh.name.viewCards" :class="{ on: state.fileView === 'cards' }"
-                        @click="setFileView('cards')" />
-            <IconButton icon="list" :name="zh.name.viewRows" :class="{ on: state.fileView === 'rows' }"
-                        @click="setFileView('rows')" />
-            <IconButton icon="refresh" :name="zh.name.refresh" @click="refresh" />
             <span class="gap" />
             <IconButton icon="eye" :name="zh.name.preview" :disabled="!selectedFile || selectedFile.preview === 'download'"
                         @click="openFile(selectedFile)" />
@@ -1042,14 +1142,16 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
             <div ref="filesPane" class="files-pane" :style="showPreview ? filesPaneStyle : {}">
               <div class="file-body">
                 <CardGrid v-if="state.fileView === 'cards'" :items="part.file_cards" :selected="fileSel.selected.value" kind="file"
-                          drag-out @dragout="(ev: DragEvent, c: CardJson) => dragOut(ev, Number(c.key))"
+                          drag-out more-button @dragout="(ev: DragEvent, c: CardJson) => dragOut(ev, Number(c.key))"
                           :empty-text="part.files.length ? '' : part.files_note"
                           @pick="(k, ev) => fileSel.click(k as number, ev)" @clear="fileSel.clear()"
+                          @selectall="fileSel.selectAll()"
                           @open="(c: CardJson) => openFile(fileById(Number(c.key)))"
                           @menu="(ev, c) => fileMenu(ev, c ? Number(c.key) : null)" />
                 <DetailsTable v-else :columns="part.file_columns" :rows="part.files" :selected="fileSel.selected.value"
                               drag-out @dragout="(ev: DragEvent, id: number) => dragOut(ev, id)"
                               :number-columns="FILE_NUMBER_COLUMNS" :empty-text="part.files.length ? '' : part.files_note"
+                              arrows :copy-keys="false" @selectall="fileSel.selectAll()"
                               @pick="(k, ev) => fileSel.click(k, ev)" @clear="fileSel.clear()"
                               @open="(id: number) => openFile(fileById(id))" @menu="(ev, id) => fileMenu(ev, id)" />
               </div>
@@ -1079,7 +1181,9 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
         </template>
         <template v-else-if="tab === 'log'">
           <div class="file-body">
-            <DetailsTable :columns="part.log_columns" :rows="part.logs.map((v, i) => ({ id: i, values: v }))" :selected="[]" />
+            <DetailsTable :columns="part.log_columns" :rows="logRows" :selected="logSel.selected.value" arrows
+                          @pick="(k, ev) => logSel.click(k, ev)" @clear="logSel.clear()" @selectall="logSel.selectAll()"
+                          @menu="(ev, id) => logMenu(ev, id)" @copied="(s: string) => say(s)" />
           </div>
           <div class="note" data-kind="data">{{ part.log_note }}</div>
         </template>
@@ -1091,15 +1195,17 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
             <a-button type="primary" @click="pickFinal">{{ zh.name.putFinal }}</a-button>
             <IconButton icon="eye" :name="zh.name.preview" :disabled="!selectedFile || selectedFile.preview === 'download'"
                         @click="openFile(selectedFile)" />
-            <IconButton icon="close" :name="zh.name.unmarkFinal" @click="markFinal([...fileSel.selected.value], false)" />
-            <IconButton v-if="can('orders.delete')" icon="trash" :name="zh.name.deleteFile" @click="removeFiles([...fileSel.selected.value])" />
+            <IconButton icon="close" :name="zh.name.unmarkFinal" @click="markFinal([...finalSel.selected.value], false)" />
+            <IconButton v-if="can('orders.delete')" icon="trash" :name="zh.name.deleteFile" @click="removeFiles([...finalSel.selected.value])" />
             <span class="gap" />
             <span class="note" data-kind="data">{{ folder.final_note }}</span>
           </div>
           <div class="file-body">
-            <DetailsTable :columns="folder.final_columns" :rows="folder.final" :selected="fileSel.selected.value"
-                          :number-columns="FINAL_NUMBER_COLUMNS" @pick="(k, ev) => fileSel.click(k, ev)"
-                          @clear="fileSel.clear()" @open="(id: number) => openFile(fileById(id))"
+            <DetailsTable :columns="folder.final_columns" :rows="folder.final" :selected="finalSel.selected.value"
+                          :number-columns="FINAL_NUMBER_COLUMNS" drag-out arrows :copy-keys="false"
+                          @dragout="(ev: DragEvent, id: number) => dragOut(ev, id)"
+                          @pick="(k, ev) => finalSel.click(k, ev)" @selectall="finalSel.selectAll()"
+                          @clear="finalSel.clear()" @open="(id: number) => openFile(fileById(id))"
                           @menu="(ev, id) => fileMenu(ev, id)" />
           </div>
         </template>
@@ -1237,6 +1343,17 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
 .section-name {
   font-weight: 600;
   margin-right: 8px;
+}
+
+/* 「订单文件夹」旁边那个数（同电脑版 countBadge：只在真列过的时候写） */
+.count-badge {
+  margin: 0 8px 0 -4px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-badge);
+  color: var(--text-secondary);
+  font-size: 0.8125rem;
+  line-height: 1.6;
 }
 
 .gap {

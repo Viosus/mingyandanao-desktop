@@ -38,6 +38,8 @@ export interface FormField {
   date?: boolean
   /** 补全的候选 */
   options?: string[]
+  /** 这一格空着「确定」灰着、回车不交（同电脑版新建订单那一扇：客户没填「新建」灰着） */
+  required?: boolean
 }
 
 export interface FormAsk {
