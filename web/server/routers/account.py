@@ -94,16 +94,33 @@ def _has_avatar() -> bool:
         return False
 
 
+def _client_ip(request: Request) -> str:
+    """浏览器的地址。服务只听 127.0.0.1、前面是 nginx：直连的是本机时取 `X-Forwarded-For` 的**最后一段**
+    （nginx 的 `$proxy_add_x_forwarded_for` 加在末尾；前面几段浏览器自己能写）。2026-11-04 安全评估：
+    原先一律取 `request.client.host`，经 nginx 进来的全是 127.0.0.1；账号服务按地址锁登录之后，这个地址还要转交给它。"""
+    import ipaddress
+
+    host = request.client.host if request.client else ""
+    try:
+        local = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        local = False
+    if not local:
+        return host
+    forwarded = str(request.headers.get("x-forwarded-for") or "").split(",")[-1].strip()
+    return forwarded or host
+
+
 @router.post("/login", dependencies=[Depends(no_user)])
 async def login(body: LoginBody, request: Request, response: Response) -> dict:
     state = request.app.state.brain
     if request.headers.get(LOGIN_HEADER[0], "").lower() != LOGIN_HEADER[1]:
         raise HTTPException(status_code=400, detail=LOGIN_HEADER_MISSING)
-    addr = request.client.host if request.client else ""
+    addr = _client_ip(request)
     if not state.limiter.allow(addr, body.username):
         raise HTTPException(status_code=429, detail=TOO_MANY)
     try:
-        grant = await run_in_threadpool(state.glass.login, body.username, body.password)
+        grant = await run_in_threadpool(state.glass.login, body.username, body.password, addr)
     except glassauth.AuthFailed as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
     state.limiter.clear(addr, body.username)

@@ -120,19 +120,22 @@ class GlassAuth:
         return Grant(identity=ident, gls1=gls1, session_token=session_token,
                      display_name=str(profile.get("name") or "").strip())
 
-    def login(self, username: str, password: str) -> Grant:
+    def login(self, username: str, password: str, client_ip: str = "") -> Grant:
+        """`client_ip`：浏览器的地址（2026-11-04 安全评估）。账号服务按来源地址锁登录，而这个服务是从本机调它的——
+        不转交的话，所有人的登录都算在 127.0.0.1 一个计数里。"""
         username = str(username or "").strip()
         if not username or not password:
             raise AuthFailed("账号和密码没填全。")
         body = {"username": username, "password": password, "client": CLIENT, "client_version": VERSION,
                 "server_id": self.company}
+        headers = {"X-Real-IP": client_ip} if client_ip else None
         try:
             with self._client() as client:
-                resp = client.post(self.base_url + LOGIN_PATH, json=body)
+                resp = client.post(self.base_url + LOGIN_PATH, json=body, headers=headers)
         except httpx.HTTPError as exc:
             _LOG.warning("登录请求失败：%r", exc)
             raise AuthFailed(UNREACHABLE) from exc
-        if resp.status_code in (400, 401, 403):
+        if resp.status_code in (400, 401, 403, 429):     # 429 = 账号服务锁着（失败次数太多），那一句照转
             raise AuthFailed(_detail(resp) or BAD_PASSWORD)
         if resp.status_code != 200:
             _LOG.warning("账号服务异常响应：HTTP %s", resp.status_code)

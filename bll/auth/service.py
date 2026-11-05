@@ -631,10 +631,10 @@ def login(username: str, password: str, cfg: dict | None = None) -> Identity:
         raise AuthError("连不上账号服务") from exc
 
     status = int(getattr(resp, "status_code", 0))
-    if status in (400, 401, 403):
+    if status in (400, 401, 403, 429):
         _LOG.info("登录被拒绝：HTTP %s", status)
         # 服务器给了中文原因就照说（glassauth 的 403 是「账号已停用」，不是密码错——
-        # 被停用的人一直重输密码是折磨）；没给才用泛泛那句。
+        # 被停用的人一直重输密码是折磨；429 是失败次数太多、账号锁着，2026-11-04 安全评估）；没给才用泛泛那句。
         raise AuthError(_rejection_detail(resp) or "账号或密码不对")
     if status != 200:
         _LOG.warning("账号服务异常响应：HTTP %s", status)
