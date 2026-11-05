@@ -4,6 +4,8 @@
      - 公式那一格与下面那一行小字由服务端照 bll/widgets/quote_text 算好（slot / meta），这里一个字都不自己判；
      - 收放按路径记（同一个 key 在树里会出现好几次）：根与它的直接子节点展开，再往下收着；树换了照记下的开 / 收；
      - 能在本单改的值用强调色，双击（或回车、F2）在原地改：回车 / 失焦提交、Esc 放弃，跟原值一样不发；低于底价的用出错色；
+       改不了、有子节点的那一行双击 / 回车是收放（同电脑版 setExpandsOnDoubleClick 与 keyPressEvent）；
+     - 方向键在行与行之间走（同电脑版 QTreeView）：上下一行、Home / End 头尾、右方向键展开或进到第一个子节点、左方向键收起或回到上一层；
      - 右键：改这一格（能改的）/ 恢复原值（改过的）/ 复制。只有名字（铁律 12）。 -->
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
@@ -34,6 +36,7 @@ const current = ref('')
 const editing = ref('')
 const draft = ref('')
 const editor = ref<HTMLInputElement[] | null>(null)
+const root = ref<HTMLElement | null>(null)
 const menu = ref<{ open: boolean; x: number; y: number; items: MenuEntry[]; path: string }>(
   { open: false, x: 0, y: 0, items: [], path: '' })
 
@@ -97,12 +100,57 @@ function cancel() {
   editing.value = ''
 }
 
+/** 双击 / 回车（同电脑版 keyPressEvent 与 setExpandsOnDoubleClick）：能改的那一格打开来改，改不了、有子节点的收放 */
+function activate(r: Row) {
+  if (r.node.editable) void startEdit(r)
+  else if (r.kids) toggle(r)
+}
+
+/** 把键盘停到第 i 行（选中它、焦点挪过去、滚到看得见） */
+async function moveTo(i: number) {
+  const r = rows.value[i]
+  if (!r) return
+  pick(r)
+  await nextTick()
+  const el = root.value?.querySelector<HTMLElement>(`[data-row="${i}"]`)
+  el?.focus()
+  el?.scrollIntoView({ block: 'nearest' })
+}
+
+function parentIndex(i: number): number {
+  const depth = rows.value[i]?.depth ?? 0
+  for (let k = i - 1; k >= 0; k--) if (rows.value[k].depth < depth) return k
+  return -1
+}
+
 function onKey(ev: KeyboardEvent, r: Row) {
-  if ((ev.key === 'Enter' || ev.key === 'F2') && !editing.value) {
+  if (editing.value) return
+  const i = rows.value.indexOf(r)
+  // 方向键在行与行之间走（同电脑版 QTreeView）：上下一行、Home / End 头尾；右方向键展开 / 进到第一个子节点，左方向键收起 / 回到上一层
+  if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp' || ev.key === 'Home' || ev.key === 'End') {
+    ev.preventDefault()
+    const last = rows.value.length - 1
+    const to = ev.key === 'ArrowDown' ? Math.min(last, i + 1) : ev.key === 'ArrowUp' ? Math.max(0, i - 1)
+      : ev.key === 'Home' ? 0 : last
+    void moveTo(to)
+  } else if (ev.key === 'ArrowRight') {
+    ev.preventDefault()
+    if (r.kids && !isOpen(r.path, r.depth)) toggle(r)
+    else if (r.kids) void moveTo(i + 1)
+  } else if (ev.key === 'ArrowLeft') {
+    ev.preventDefault()
+    if (r.kids && isOpen(r.path, r.depth)) toggle(r)
+    else {
+      const p = parentIndex(i)
+      if (p >= 0) void moveTo(p)
+    }
+  } else if (ev.key === 'Enter') {
+    ev.preventDefault()
+    activate(r)
+  } else if (ev.key === 'F2') {
     ev.preventDefault()
     void startEdit(r)
-  }
-  else if (ev.key === 'ContextMenu' || (ev.shiftKey && ev.key === 'F10')) {
+  } else if (ev.key === 'ContextMenu' || (ev.shiftKey && ev.key === 'F10')) {
     ev.preventDefault()
     const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect()
     openMenu(r, rect.left + 24, rect.bottom)
@@ -165,23 +213,24 @@ function valueTone(n: Node): string {
 </script>
 
 <template>
-  <div class="formula-tree" role="tree">
+  <div ref="root" class="formula-tree" role="tree">
     <div
-      v-for="r in rows"
+      v-for="(r, i) in rows"
       :key="r.path"
       class="card"
       :class="{ branch: r.kids, current: current === r.path }"
       :style="{ marginLeft: `${r.depth * 12}px` }"
       role="treeitem"
       :aria-expanded="r.kids ? isOpen(r.path, r.depth) : undefined"
+      :data-row="i"
       tabindex="0"
       @click="pick(r)"
-      @dblclick="startEdit(r)"
+      @dblclick="activate(r)"
       @keydown="(ev: KeyboardEvent) => onKey(ev, r)"
       @contextmenu.prevent="(ev: MouseEvent) => openMenu(r, ev.clientX, ev.clientY)"
     >
       <button v-if="r.kids" type="button" class="chev" :class="{ open: isOpen(r.path, r.depth) }"
-              :aria-label="r.node.name" tabindex="-1" @click.stop="toggle(r)">
+              :aria-label="r.node.name" tabindex="-1" @click.stop="toggle(r)" @dblclick.stop>
         <LineIcon name="chevron-right" :size="12" />
       </button>
       <span v-else class="leaf" />

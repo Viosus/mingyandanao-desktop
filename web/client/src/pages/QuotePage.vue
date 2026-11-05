@@ -1,12 +1,15 @@
 <!-- 报价页（2026-10-27 网页版第 6 期），照电脑版 activity/pricing_activity.py：两段——**报价**（放图纸和规格进去，直接出价格和价格明细）
      与**报价文件**（存下来的那些）。价目表与加价规则在设置页「价目表」那一组（老的 focus=items|rules 转过去，同电脑版）。
      - 报价：三个框并排（4:3:4，同电脑版 quote_workbench）
-       · 要报价的文件：拖进来 / Ctrl+V / 点框「从电脑上选…」，也收资源页拖来的库里的文件；工作簿多于一张表时勾哪几张；框底下「规格」小框。
+       · 要报价的文件：拖进来 / Ctrl+V / 点框「从电脑上选…」，也收资源页拖来的库里的文件；工作簿多于一张表时勾哪几张；框底下「规格」小框
+         （在规格里 Ctrl+V 一份文件也是交文件，粘的是字照常进这一格）；「清空」连规格一起清；框里那一行按住拖到屏顶屏底「丢掉」
+         是拿掉、拖出浏览器是下载（同电脑版 check_drop_box，2026-11-05）。
          没有「确认」键：框里的东西一变就交给服务端读一遍、算一遍（文件当场，规格停笔 0.8 秒），服务端按代次丢掉过时的那一趟；
        · 条目：客户一格（改了重算）、每一条一个勾、头上「N/M 已确认」、底下「全部确认」、「相关知识（N）」；
        · 价格：名称一格 + 总报价、计算明细树（双击改数、右键恢复原值 / 复制）、选中一条时那一行「上次报价」（只摆不套用）、警示、
          「让价」「整单项」「存成报价文件」。
-     - 报价文件：一张表 + 「搜索」，双击打开、右键 打开 / 转成订单 / 从列表中删除。
+     - 报价文件：一张表 + 「搜索」，双击 / 回车打开；右键 打开 / 复制「X」/ 复制整行 / 全选 / 从列表中删除 / 问 AI / 转成订单
+       （同电脑版 install_row_menu，2026-11-05）；Ctrl+C、Ctrl+A、Shift 点一段。
      - 从资源页出单发现没价转过来时（return_to=orders_export），顶上一条摆「报价完成，回去出X」那颗键（回程靠它）。
      眼前这一份报价的状态在服务端（每人一份，bll/quote/session），这里只摆、只把人点的交过去；字与判据全是服务端照电脑版给的。
      整页受看价权限门控：没权限只摆那一句原因，一个数都不摆。 -->
@@ -19,8 +22,12 @@ import DetailsTable from '../components/DetailsTable.vue'
 import FormulaTree from '../components/FormulaTree.vue'
 import IconButton from '../components/IconButton.vue'
 import StateLine from '../components/StateLine.vue'
+import { askAi } from '../chat/chatState'
+import { cellTextAt, copyCell, copyCellEntry, copyLabels, copyText } from '../composables/copy'
 import { askConfirm, askForm } from '../dialogs'
+import { setDownloadUrl, sourceUrl } from '../files'
 import { followJob, type JobHandle } from '../jobs'
+import { libraryFilesIn } from '../libraryClipboard'
 import { zh } from '../locale/zh-CN'
 import type { QuoteFileRow, QuoteMeta, QuoteReply, QuoteSource, QuoteState } from '../quoteTypes'
 import { go, router } from '../router'
@@ -28,8 +35,12 @@ import { can, session } from '../session'
 import { endTransfer, reportTransfer, startTransfer } from '../shell/progress'
 import type { MenuEntry } from '../types'
 import { dropStaged, filesIn, pickFiles, uploadFiles } from '../uploads'
+import { isBuilt } from './registry'
 
 const LIBRARY_MIME = 'application/x-brain-files'
+/** 框里那一行正被拖着（同电脑版 check_drop_box 拖出去：屏顶屏底「丢掉」= 拿掉，拖到桌面 = 下载） */
+const QUOTEFILE_MIME = 'application/x-brain-quotefile'
+const SPEC_ID = 'quote-spec'
 
 const route = useRoute()
 const meta = ref<QuoteMeta | null>(null)
@@ -40,6 +51,9 @@ const result = ref('')
 const bad = ref(false)
 const busy = ref(false)
 const dragOn = ref(false)
+/** 框里正被拖着的那一份（来源）；屏顶屏底那两条「丢掉」哪一条正被压住 */
+const moving = ref('')
+const discardOn = ref<'top' | 'bottom' | null>(null)
 
 /** 框里那几份（本地这一份是人眼前的；交给服务端之后照它回的 note 补上读出了什么） */
 const sources = ref<QuoteSource[]>([])
@@ -65,6 +79,8 @@ const fileNote = ref('')
 const search = ref('')
 const fileSel = ref<number[]>([])
 let fileAnchor: number | null = null
+/** 最后点中的那一格（Ctrl+C 一份选中时复制它） */
+let fileCell: { id: number | null; text: string } = { id: null, text: '' }
 
 let readJob: JobHandle | null = null
 let specTimer = 0
@@ -202,14 +218,7 @@ async function uploadInto(files: File[], pasted = false) {
 }
 
 function libraryRows(data: DataTransfer | null): { id: number; name: string }[] {
-  if (!data || !Array.from(data.types || []).includes(LIBRARY_MIME)) return []
-  try {
-    const rows = JSON.parse(data.getData(LIBRARY_MIME) || '[]')
-    return Array.isArray(rows) ? rows.filter((r) => Number.isInteger(Number(r?.id))).map((r) => ({
-      id: Number(r.id), name: String(r.name || '') })) : []
-  } catch {
-    return []
-  }
+  return libraryFilesIn(data)
 }
 
 function carries(ev: DragEvent): boolean {
@@ -241,7 +250,10 @@ function onDrop(ev: DragEvent) {
 function onPaste(ev: ClipboardEvent) {
   if (section.value !== 'quote' || denied.value) return
   const t = ev.target as HTMLElement | null
-  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+  // 「规格」那一格里粘的是文件（剪贴板上有文件、或资源页复制来的库里的文件）就收成文件，粘的是字照常进那一格
+  // （同电脑版规格小框：往上面粘一份复制的文件是交文件，不是插一段路径）；别的输入框一律不管
+  const inSpec = !!t && t.id === SPEC_ID
+  if (t && !inSpec && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
   const lib = libraryRows(ev.clipboardData)
   if (lib.length) {
     ev.preventDefault()
@@ -267,19 +279,56 @@ function removeSource(src: string) {
   schedule(0)
 }
 
+/** 「清空」：框里的文件与「规格」那一格一起清（同电脑版 _clear_box）；只有规格里有字时也点得了 */
 function clearBox() {
-  if (!sources.value.length) return
+  if (!sources.value.length && !spec.value.trim()) return
   const gone = sources.value
   sources.value = []
+  spec.value = ''
   void dropStagedOf(gone)
   schedule(0)
+}
+
+// ---- 框里那一行拖出去（同电脑版 check_drop_box：屏顶屏底「丢掉」= 拿掉，拖到桌面 / 资源管理器 = 下载、框里照留） ----
+
+function onFileDragStart(ev: DragEvent, s: QuoteSource) {
+  if (!ev.dataTransfer) return
+  ev.dataTransfer.setData(QUOTEFILE_MIME, s.src)
+  setDownloadUrl(ev.dataTransfer, sourceUrl(s.src), s.name)
+  ev.dataTransfer.effectAllowed = 'copyMove'
+  moving.value = s.src
+}
+
+function onFileDragEnd() {
+  moving.value = ''
+  discardOn.value = null
+}
+
+function isQuoteFileDrag(ev: DragEvent): boolean {
+  return !!moving.value && !!ev.dataTransfer?.types.includes(QUOTEFILE_MIME)
+}
+
+function onDiscardOver(ev: DragEvent, where: 'top' | 'bottom') {
+  if (!isQuoteFileDrag(ev)) return
+  ev.preventDefault()
+  if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move'
+  discardOn.value = where
+}
+
+function onDiscardDrop(ev: DragEvent) {
+  const src = moving.value
+  discardOn.value = null
+  if (!src || !isQuoteFileDrag(ev)) return
+  ev.preventDefault()
+  moving.value = ''
+  removeSource(src)
 }
 
 function boxMenu(ev: MouseEvent) {
   openMenu(ev, [
     { key: 'disk', label: names.value.pick || '' },
     { key: 'sep', label: '', divider: true },
-    { key: 'clear', label: names.value.clear || '', disabled: !sources.value.length },
+    { key: 'clear', label: names.value.clear || '', disabled: !sources.value.length && !spec.value.trim() },
   ], (key) => {
     if (key === 'disk') void pickFiles().then((files) => (files.length ? uploadInto(files) : undefined))
     else if (key === 'clear') clearBox()
@@ -437,6 +486,7 @@ async function loadFiles() {
 const tableRows = computed(() => fileRows.value.map((r) => ({ id: r.id, values: r.cells })))
 
 function onFilePick(id: number, ev: MouseEvent) {
+  fileCell = { id, text: cellTextAt(ev) }
   const ids = fileRows.value.map((r) => r.id)
   if (ev.shiftKey && fileAnchor !== null && ids.includes(fileAnchor)) {
     const a = ids.indexOf(fileAnchor)
@@ -455,19 +505,80 @@ async function openFile(id: number) {
   if (r && !r.bad) pick('quote')
 }
 
+/** 选中那几份的字（每份一行、格间制表符，同电脑版「复制整行」） */
+function fileRowsText(ids: number[]): string {
+  const by = new Map(fileRows.value.map((r) => [r.id, r.cells.join('\t')]))
+  return ids.map((id) => by.get(id) ?? '').filter(Boolean).join('\n')
+}
+
 function onFileMenu(ev: MouseEvent, id: number | null) {
-  if (id === null) return
-  if (!fileSel.value.includes(id)) fileSel.value = [id]
+  if (id === null) fileSel.value = []
+  else if (!fileSel.value.includes(id)) {
+    fileSel.value = [id]
+    fileAnchor = id
+  }
   const ids = fileSel.value.slice()
-  // 岗位用不了的项不摆（2026-11-02，session.can）：转成订单（pricing.to_order）、删除报价文件（pricing.delete）
-  const entries: MenuEntry[] = [{ key: 'open', label: names.value.open || '', disabled: ids.length !== 1 }]
-  if (can('pricing.to_order')) entries.push({ key: 'to_order', label: names.value.to_order || '', disabled: ids.length !== 1 })
-  if (can('pricing.delete')) entries.push({ key: 'sep', label: '', divider: true }, { key: 'delete', label: names.value.delete || '', danger: true })
+  const cell = cellTextAt(ev)
+  const [copyLabel, copyWhat] = copyLabels(ids.length, false)
+  // 同电脑版 install_row_menu（kind=quote_doc）：打开、复制「X」、复制整行、全选、从列表中删除、问 AI、转成订单。
+  // 岗位用不了的项不摆（2026-11-02，session.can）：转成订单（pricing.to_order）、删除报价文件（pricing.delete）、问 AI（chat）
+  const entries: MenuEntry[] = [
+    { key: 'open', label: names.value.open || '', disabled: ids.length !== 1 },
+    copyCellEntry(cell),
+    { key: 'copy', label: copyLabel, disabled: !ids.length },
+    { key: 'sep1', label: '', divider: true },
+    { key: 'all', label: zh.name.selectAll, disabled: !fileRows.value.length },
+  ]
+  if (can('pricing.delete')) entries.push({ key: 'delete', label: names.value.delete || '', danger: true, disabled: !ids.length })
+  if (isBuilt('chat') && can('chat')) {
+    entries.push({ key: 'sep2', label: '', divider: true }, { key: 'ask', label: zh.name.askAi, disabled: !ids.length })
+  }
+  if (can('pricing.to_order')) {
+    entries.push({ key: 'sep3', label: '', divider: true },
+      { key: 'to_order', label: names.value.to_order || '', disabled: ids.length !== 1 })
+  }
   openMenu(ev, entries, (key) => {
     if (key === 'open') void openFile(ids[0])
+    else if (key === 'copycell') void copyCell(cell).then((s) => say(s))
+    else if (key === 'copy') void copyText(fileRowsText(ids), copyWhat).then((s) => say(s))
+    else if (key === 'all') fileSel.value = fileRows.value.map((r) => r.id)
+    else if (key === 'ask') {
+      const by = new Map(fileRows.value.map((r) => [r.id, r.title]))
+      void askAi({ kind: 'table', table: 'quote_doc', rows: ids.map((i) => ({ title: by.get(i) || '' })) })
+    }
     else if (key === 'to_order') void toOrder(ids[0])
     else if (key === 'delete') void removeFiles(ids)
   })
+}
+
+/** 报价文件那张表上的键：回车打开选中的那一份（同电脑版 itemActivated）、Ctrl+A 全选 */
+function onFilesKey(ev: KeyboardEvent) {
+  if (ev.key === 'Enter' && fileSel.value.length === 1) {
+    ev.preventDefault()
+    void openFile(fileSel.value[0])
+  } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'a') {
+    ev.preventDefault()
+    fileSel.value = fileRows.value.map((r) => r.id)
+  }
+}
+
+/** Ctrl+C（同电脑版 table_menu.copy_selection）：报价文件一份选中复制它的名称那一格、几份选中按行拼起来。
+ *  光标在输入框里、或页面上选着一段字时不管 */
+function onCopy(ev: ClipboardEvent) {
+  if (section.value !== 'files' || denied.value) return
+  const t = ev.target as HTMLElement | null
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+  if (String(window.getSelection?.() ?? '').trim()) return
+  const ids = fileSel.value.slice()
+  if (!ids.length || !ev.clipboardData) return
+  // 一份选中：复制点中的那一格（没点过哪一格就是第一格，同电脑版 copy_current）；几份选中：整行
+  const one = ids.length === 1 ? fileRows.value.find((r) => r.id === ids[0]) : null
+  const text = one ? (fileCell.id === one.id && fileCell.text ? fileCell.text : (one.cells[0] ?? '')) : fileRowsText(ids)
+  if (!text) return
+  ev.clipboardData.setData('text/plain', text)
+  ev.preventDefault()
+  const shown = text.length <= 40 ? text : `${text.slice(0, 40)}…`
+  say(zh.result.copied(ids.length > 1 ? zh.data.copyRowsWhat(ids.length) : '', shown))
 }
 
 async function toOrder(id: number) {
@@ -558,6 +669,7 @@ watch(() => route.fullPath, () => {
 
 onMounted(async () => {
   window.addEventListener('paste', onPaste)
+  window.addEventListener('copy', onCopy)
   try {
     meta.value = await api<QuoteMeta>('quote/meta')
   } catch (err) {
@@ -573,6 +685,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('paste', onPaste)
+  window.removeEventListener('copy', onCopy)
   window.clearTimeout(searchTimer)
   // 规格停笔还没交的那一下：离开前交出去（服务端照它读、算，回来时摆的就是它）
   if (specTimer) {
@@ -596,6 +709,15 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
+    <!-- 屏顶屏底「丢掉」放在 v-if 那一串（denied / 报价 / 报价文件）之前，别插在中间断了那一串 -->
+    <template v-if="moving">
+      <div class="discard top" :class="{ on: discardOn === 'top' }" @dragover="(ev: DragEvent) => onDiscardOver(ev, 'top')"
+           @dragleave="discardOn = null" @drop="onDiscardDrop">{{ zh.name.discard }}</div>
+      <div class="discard bottom" :class="{ on: discardOn === 'bottom' }"
+           @dragover="(ev: DragEvent) => onDiscardOver(ev, 'bottom')" @dragleave="discardOn = null"
+           @drop="onDiscardDrop">{{ zh.name.discard }}</div>
+    </template>
+
     <div v-if="denied" class="denied" data-kind="data">{{ denied }}</div>
 
     <template v-else-if="meta && section === 'quote'">
@@ -610,7 +732,8 @@ onBeforeUnmount(() => {
                  @dragover="onDragOver" @dragleave="dragOn = false" @drop="onDrop">
           <div class="col-title" @click="boxMenu">{{ names.source_box }}</div>
           <ul v-if="sources.length" class="files">
-            <li v-for="s in sources" :key="s.src" class="file">
+            <li v-for="s in sources" :key="s.src" class="file" draggable="true" :class="{ moving: moving === s.src }"
+                @dragstart="(ev: DragEvent) => onFileDragStart(ev, s)" @dragend="onFileDragEnd">
               <div class="file-main">
                 <span class="file-name" :title="s.name" data-kind="data">{{ s.name }}</span>
                 <IconButton icon="close" :size="12" :name="zh.name.removeFromBox(s.name)" class="remove"
@@ -622,8 +745,8 @@ onBeforeUnmount(() => {
             </li>
           </ul>
           <div v-else class="empty" @click="boxMenu" />
-          <label class="spec-name" for="quote-spec">{{ names.spec }}</label>
-          <textarea id="quote-spec" v-model="spec" class="spec" rows="4" :aria-label="names.spec"
+          <label class="spec-name" :for="SPEC_ID">{{ names.spec }}</label>
+          <textarea :id="SPEC_ID" v-model="spec" class="spec" rows="4" :aria-label="names.spec"
                     @input="onSpecInput" />
         </section>
 
@@ -675,7 +798,7 @@ onBeforeUnmount(() => {
         <a-input v-model:value="search" class="search" :placeholder="names.search" :aria-label="names.search" allow-clear />
       </div>
       <div v-if="fileNote" class="note-line" data-kind="data">{{ fileNote }}</div>
-      <div class="table-wrap">
+      <div class="table-wrap" tabindex="0" @keydown="onFilesKey">
         <DetailsTable :columns="fileColumns" :rows="tableRows" :selected="fileSel"
                       @pick="(id: number, ev: MouseEvent) => onFilePick(id, ev)" @open="(id: number) => openFile(id)"
                       @menu="(ev: MouseEvent, id: number | null) => onFileMenu(ev, id)" @clear="fileSel = []" />
@@ -833,6 +956,43 @@ onBeforeUnmount(() => {
 
 .file {
   padding: 2px 0;
+}
+
+.file.moving {
+  opacity: 0.5;
+}
+
+/* 屏顶屏底两条「丢掉」（同核对页、电脑版 ui/widgets/discard_zones.py）：只在拖着框里那一行时露出来 */
+.discard {
+  position: fixed;
+  left: 0;
+  right: 0;
+  height: 56px;
+  z-index: 1500;
+  display: grid;
+  place-items: center;
+  background: var(--state-errorSoft);
+  color: var(--text-primary);
+  border: 2px dashed var(--state-error);
+  box-sizing: border-box;
+  font-weight: 600;
+}
+
+.discard.top {
+  top: 0;
+}
+
+.discard.bottom {
+  bottom: 0;
+}
+
+.discard.on {
+  background: var(--state-errorBg);
+  color: var(--text-onDanger);
+}
+
+.table-wrap:focus {
+  outline: none;
 }
 
 .file-main {

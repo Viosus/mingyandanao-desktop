@@ -27,7 +27,13 @@ export interface Catalog {
   aspects: string[]
   columns: string[]
   total: number
-  rows: { key: string; cells: string[] }[]
+  /** `hay`：这一行几格各自照 bll/check/focus.fold 折过再接起来（「核对项」那一扇搜的就是它，服务端算好交） */
+  rows: { key: string; cells: string[]; hay?: string }[]
+}
+
+/** 比字用（照电脑版 bll/check/focus.fold）：NFKC + 小写 + 去掉空白——全角半角、大小写、空格一律不算不一样 */
+export function foldText(text: string | null | undefined): string {
+  return String(text ?? '').normalize('NFKC').toLowerCase().replace(/\s+/gu, '')
 }
 
 export interface BoxState {

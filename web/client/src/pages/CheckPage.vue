@@ -4,13 +4,17 @@
      - 框：点它是框的菜单（从这一单的文件里选（含云端）/ 从电脑上选文件… / 整个文件夹都放进来… / 清空这个框 / 去掉这个框）；
        拖进来、Ctrl+V 收文件（指针停在哪个框上就是哪个，否则第一个空着的框，都有文件了放进最后一个）；
        每一份一行：名字、读出了什么 / 为什么没读（数据）、工作簿多于一张表时勾哪几张、拿掉它的叉；
+       那一行右键 下载（= 电脑版「另存为…」）/ 拿掉它；按住拖到另一个框是移、拖到屏顶屏底「丢掉」是拿掉、拖出浏览器是下载（2026-11-05）；
      - 右上角：此刻按哪一级筛着 + 看全部、这一次是谁跑的（悬停：用的是哪几份）、「更多」（导入文件到这一单… / 刷新库里的核对结果 /
        看已忽略的发现）、增加核对框；
      - 「核对要求」那一格（2026-11-04）：打一句、回车或离开这一格就按它重核；每份读得出东西的文件名下面一格「核对项」，点开勾要核的那几行、
        那几样（服务端 check/run 交回的 catalogs）；判据都在 bll/check/focus（电脑版同一份）；
      - 复制核对报告、按哪一列对（只有通用表格比对才摆）。分区三颗 2026-11-04 撤了（同电脑版：报告先摆问题、其余收成三行）；
      - 报告一列：每一行是 report_text 排好的那一行，带编号的那几行双击跳原件（PDF 停到页、点亮那串字，Excel 去 Excel 编辑页停到那一行），
-       右键 复制整行 / 打开所属文件 / 忽略 / 恢复（只有库里那一单的发现能忽略）；
+       选中照表格那一套（单击 / Ctrl 点 / Shift 点一段、Ctrl+A、Ctrl+C）；右键 复制「X」/ 复制整行 / 打开所属文件 / 全选 /
+       忽略 / 恢复（只有库里那一单的发现能忽略）/ 问 AI（同电脑版 install_row_menu，2026-11-05）；
+     - 「更多」里「刷新库里的核对结果」：框里有东西时顺手再比一遍（同电脑版 _refresh_clicked）；
+     - 「核对项」那一扇的搜索照 bll/check/focus.fold 比（全角半角、大小写、空格不算不一样）；
      - 底下一行：这一下的结果（跑着时转圈）。
      报告、那几句话、框的名字与角色全是服务端照电脑版 bll/check/orchestrate 同一份给的；这里不算一个数。 -->
 <script setup lang="ts">
@@ -21,8 +25,9 @@ import ContextMenu from '../components/ContextMenu.vue'
 import FilePreview from '../components/FilePreview.vue'
 import IconButton from '../components/IconButton.vue'
 import StateLine from '../components/StateLine.vue'
-import { copyText } from '../composables/copy'
-import { downloadSource } from '../files'
+import { cellTextAt, copyCell, copyCellEntry, copyLabels, copyText } from '../composables/copy'
+import { useSelection } from '../composables/selection'
+import { downloadSource, setDownloadUrl, sourceUrl } from '../files'
 import { followJob, type JobHandle } from '../jobs'
 import { zh } from '../locale/zh-CN'
 import { router } from '../router'
@@ -30,7 +35,7 @@ import { can, session } from '../session'
 import { endTransfer, reportTransfer, startTransfer } from '../shell/progress'
 import type { MenuEntry, PreviewTarget } from '../types'
 import { dropStaged, filesIn, pickFiles, uploadFiles } from '../uploads'
-import { checkHandoff, checkState as state, newBox, type BoxSource, type BoxState, type Catalog, type ItemPick,
+import { checkHandoff, checkState as state, foldText, newBox, type BoxSource, type BoxState, type Catalog, type ItemPick,
   type KeyChoices, type ReportView } from './checkState'
 import { isBuilt } from './registry'
 import { askAi } from '../chat/chatState'
@@ -102,7 +107,6 @@ const moving = ref<{ from: number; src: string } | null>(null)
 /** 屏顶屏底那两条「丢掉」，哪一条正被拖着压住 */
 const discardOn = ref<'top' | 'bottom' | null>(null)
 const BOXFILE_MIME = 'application/x-brain-boxfile'
-const selected = ref<number[]>([])
 const menu = ref({ open: false, x: 0, y: 0, items: [] as MenuEntry[], on: (_k: string) => {} })
 const picker = ref({ open: false, box: 0, head: '', title: '', rows: [] as { id: number; name: string; label: string }[],
   chosen: [] as number[] })
@@ -198,8 +202,23 @@ function moveSource(from: number, to: number, src: string) {
 function onFileDragStart(ev: DragEvent, i: number, s: BoxSource) {
   if (!ev.dataTransfer) return
   ev.dataTransfer.setData(BOXFILE_MIME, JSON.stringify({ from: i, src: s.src }))
-  ev.dataTransfer.effectAllowed = 'move'
+  // 拖出浏览器 = 下载那一份（同电脑版 drag_mime 带的系统级文件 URL：拖到资源管理器是复制，框里照留）；
+  // 拖进另一个框 / 屏顶屏底「丢掉」照旧是移
+  setDownloadUrl(ev.dataTransfer, sourceUrl(s.src), s.name)
+  ev.dataTransfer.effectAllowed = 'copyMove'
   moving.value = { from: i, src: s.src }
+}
+
+/** 框里一份文件的右键（同电脑版 show_file_menu 的「另存为…」：网页上是下载），外加拿掉它 */
+function fileMenu(ev: MouseEvent, i: number, s: BoxSource) {
+  openMenu(ev, [
+    { key: 'download', label: zh.name.download },
+    { key: 'sep', label: '', divider: true },
+    { key: 'remove', label: zh.name.removeFromBox(s.name) },
+  ], (key) => {
+    if (key === 'download') void downloadSource(s.src, s.name).catch((err) => say(errorText(err), true))
+    else if (key === 'remove') removeSource(i, s.src)
+  })
 }
 
 function onFileDragEnd() {
@@ -589,7 +608,7 @@ function finishBoxes(r: BoxRunResult) {
 
 function showView(v: ReportView) {
   state.view = v
-  selected.value = []
+  lineSel.clear()
   // 2026-11-04 分区键撤了：报告整份摆（缺省「全部」），不再替人挑到「要处理的」
 }
 
@@ -629,6 +648,10 @@ function lineVisible(finding: number): boolean {
 
 const lines = computed(() => (view.value?.lines ?? []).map((ln, i) => ({ ...ln, i })).filter((ln) => lineVisible(ln.finding)))
 
+/** 报告里选中的那几行（同电脑版报告那张表：单击选一行、Ctrl 点加减、Shift 点选一段、右键「全选」、Ctrl+A） */
+const lineSel = useSelection<number>(() => lines.value.map((ln) => ln.i))
+const selected = lineSel.selected
+
 function clearFilter() {
   state.filter = ''
   state.bucket = 'all'
@@ -636,8 +659,35 @@ function clearFilter() {
 }
 
 function clickLine(i: number, ev: MouseEvent) {
-  if (ev.ctrlKey || ev.metaKey) selected.value = selected.value.includes(i) ? selected.value.filter((x) => x !== i) : [...selected.value, i]
-  else selected.value = [i]
+  lineSel.click(i, ev)
+}
+
+/** 选中那几行的字（按报告里的先后，每行一行） */
+function selectedText(): string {
+  const want = new Set(selected.value)
+  return lines.value.filter((ln) => want.has(ln.i)).map((ln) => ln.text).join('\n')
+}
+
+/** Ctrl+C（同电脑版 table_menu.copy_selection）：一行选中复制那一行，几行选中按行拼起来。光标在输入框里、或页面上
+ *  选着一段字时不管（浏览器照常复制那段字） */
+function onCopy(ev: ClipboardEvent) {
+  const t = ev.target as HTMLElement | null
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+  if (String(window.getSelection?.() ?? '').trim()) return
+  const n = selected.value.length
+  const text = selectedText()
+  if (!n || !text || !ev.clipboardData) return
+  ev.clipboardData.setData('text/plain', text)
+  ev.preventDefault()
+  const shown = text.length <= 40 ? text : `${text.slice(0, 40)}…`
+  say(zh.result.copied(n > 1 ? zh.data.copyRowsWhat(n) : '', shown))
+}
+
+function onReportKey(ev: KeyboardEvent) {
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'a') {
+    ev.preventDefault()
+    lineSel.selectAll()
+  }
 }
 
 function findingsOf(lineIdx: number[]): number[] {
@@ -659,20 +709,28 @@ function dismissLabel(idx: number[]): string {
 }
 
 function lineMenu(ev: MouseEvent, i: number) {
-  if (!selected.value.includes(i)) selected.value = [i]
+  lineSel.ensure(i)
   const idx = findingsOf(selected.value)
-  const text = selected.value.map((k) => view.value?.lines[k]?.text ?? '').join('\n')
+  const text = selectedText()
+  const cell = cellTextAt(ev)
+  const [copyLabel, copyWhat] = copyLabels(selected.value.length, false)
+  // 同电脑版 install_row_menu 那一套：复制「X」、复制整行、打开所属文件、全选、忽略 / 恢复、问 AI
   const items: MenuEntry[] = [
-    { key: 'copy', label: zh.name.copyRow, disabled: !text },
+    copyCellEntry(cell),
+    { key: 'copy', label: copyLabel, disabled: !text },
     { key: 'sep', label: '', divider: true },
     { key: 'open', label: zh.name.openOwnFile, disabled: idx.length !== 1 },
+    { key: 'sep1', label: '', divider: true },
+    { key: 'all', label: zh.name.selectAll, disabled: !lines.value.length },
   ]
   const label = dismissLabel(idx)
   if (label) items.push({ key: 'sep2', label: '', divider: true }, { key: 'dismiss', label })
   // 问 AI（第 4 期，同电脑版报告右键）：问句由服务端照 orchestrate.ask_about 拼（中文规则名 + 出处），只填进输入框
   if (isBuilt('chat')) items.push({ key: 'sep3', label: '', divider: true }, { key: 'ask', label: zh.name.askAi, disabled: !idx.length })
   openMenu(ev, items, (key) => {
-    if (key === 'copy') void copyText(text, zh.data.copyRowWhat).then((s) => say(s))
+    if (key === 'copycell') void copyCell(cell).then((s) => say(s))
+    else if (key === 'copy') void copyText(text, copyWhat).then((s) => say(s))
+    else if (key === 'all') lineSel.selectAll()
     else if (key === 'open') void locate(idx[0])
     else if (key === 'dismiss') void dismiss(idx)
     else if (key === 'ask') {
@@ -765,12 +823,18 @@ function pageMenu(ev: MouseEvent) {
   }))
   openMenu(ev, items, (key) => {
     if (key === 'import') void importToOrder()
-    else if (key === 'refresh') void loadLatest()
+    else if (key === 'refresh') void refreshLatest()
     else if (key === 'dismissed') {
       state.showDismissed = !state.showDismissed
       void loadLatest()
     }
   })
+}
+
+/** 「刷新库里的核对结果」= 回到库里那一次的结果；框里有东西时顺手再比一遍（同电脑版 _refresh_clicked） */
+async function refreshLatest() {
+  await loadLatest()
+  if (state.boxes.some((b) => b.sources.length)) schedule()
 }
 
 async function importToOrder() {
@@ -875,7 +939,8 @@ function pickText(s: BoxSource): string {
 }
 
 const items = ref({ open: false, box: 0, src: '', name: '', search: '', cat: null as Catalog | null,
-  options: [] as { key: string; label: string; on: boolean }[], rows: [] as { key: string; cells: string[]; on: boolean }[] })
+  options: [] as { key: string; label: string; on: boolean }[],
+  rows: [] as { key: string; cells: string[]; hay: string; on: boolean }[] })
 
 function openItems(i: number, s: BoxSource) {
   const cat = state.catalogs[s.src]
@@ -886,14 +951,17 @@ function openItems(i: number, s: BoxSource) {
   const options = (byColumn ? cat.columns.filter((c) => c !== cat.key_header).map((c) => ({ key: c, label: c }))
     : cat.aspects.filter((a) => f.aspects[a]).map((a) => ({ key: a, label: f.aspects[a] })))
     .map((o) => ({ ...o, on: !want.size || want.has(o.key) }))
-  const picked = new Set((s.pick?.items ?? []).map((k) => k.toLowerCase()))
+  const picked = new Set((s.pick?.items ?? []).map((k) => foldText(k)))
   items.value = { open: true, box: i, src: s.src, name: s.name, search: '', cat, options,
-    rows: cat.rows.map((r) => ({ ...r, on: !picked.size || picked.has(r.key.toLowerCase()) })) }
+    rows: cat.rows.map((r) => ({ ...r, hay: r.hay ?? r.cells.map(foldText).join(''),
+      on: !picked.size || picked.has(foldText(r.key)) })) }
 }
 
+/** 搜那一格（同电脑版 check_items_dialog._filter_rows）：全角半角、大小写、空格一律不算不一样——「BL 501」找得到「BL501」；
+ *  每一行比的那一串（几格各自折过再接起来）由服务端照 bll/check/focus.fold 算好交过来 */
 const shownRows = computed(() => {
-  const want = items.value.search.trim().toLowerCase()
-  return items.value.rows.filter((r) => !want || r.cells.join(' ').toLowerCase().includes(want))
+  const want = foldText(items.value.search)
+  return items.value.rows.filter((r) => !want || r.hay.includes(want))
 })
 
 function itemsAll(on: boolean) {
@@ -964,6 +1032,7 @@ watch(() => checkHandoff.files.length, (n) => { if (n && meta.value) takeHandoff
 
 onMounted(async () => {
   window.addEventListener('paste', onPaste)
+  window.addEventListener('copy', onCopy)
   try {
     meta.value = await api<Meta>('check/meta')
   } catch (err) {
@@ -982,6 +1051,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('paste', onPaste)
+  window.removeEventListener('copy', onCopy)
   window.clearTimeout(debounce)
   otherJob?.close()
   // 按框核对那一趟在后台照跑完（服务端），页面卸掉就不收它的结果了；回来时按框里现在的文件再对一遍
@@ -1027,7 +1097,8 @@ onBeforeUnmount(() => {
         <ul v-if="box.sources.length" class="files">
           <li v-for="s in box.sources" :key="s.src" class="file" draggable="true"
               :class="{ moving: moving?.from === i && moving?.src === s.src }"
-              @dragstart="(ev: DragEvent) => onFileDragStart(ev, i, s)" @dragend="onFileDragEnd">
+              @dragstart="(ev: DragEvent) => onFileDragStart(ev, i, s)" @dragend="onFileDragEnd"
+              @contextmenu.stop="(ev: MouseEvent) => fileMenu(ev, i, s)">
             <div class="file-main">
               <span class="file-name" :title="s.name" data-kind="data">{{ s.name }}</span>
               <IconButton icon="close" :size="12" :name="zh.name.removeFromBox(s.name)" class="remove"
@@ -1058,11 +1129,12 @@ onBeforeUnmount(() => {
       </template>
     </div>
 
-    <div class="report" role="table" data-tour="summary">
+    <div class="report" role="table" tabindex="0" data-tour="summary" @keydown="onReportKey">
       <div class="report-head" role="row">{{ meta?.column }}</div>
       <div v-for="ln in lines" :key="ln.i" class="line" role="row"
            :class="{ on: selected.includes(ln.i), finding: ln.finding >= 0, sev: ln.finding >= 0 ? findings[ln.finding]?.severity : '' }"
            :title="ln.finding >= 0 ? findings[ln.finding]?.tip : (ln.tip || '')" data-kind="data"
+           @mousedown="(ev: MouseEvent) => { if (ev.shiftKey) ev.preventDefault() }"
            @click="(ev: MouseEvent) => clickLine(ln.i, ev)" @dblclick="openLine(ln.i)"
            @contextmenu.prevent="(ev: MouseEvent) => lineMenu(ev, ln.i)">{{ ln.text }}</div>
     </div>
@@ -1305,6 +1377,10 @@ onBeforeUnmount(() => {
   background: var(--bg-panel);
   border: 1px solid var(--border-card);
   border-radius: var(--radius-panel);
+}
+
+.report:focus {
+  outline: none;
 }
 
 .report-head {

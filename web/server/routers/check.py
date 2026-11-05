@@ -141,11 +141,21 @@ def _focus_meta() -> dict:
             "picks_of": fm.PICKS_OF, "picks_sep": fm.PICKS_SEP}
 
 
-def _catalog_json(fc) -> dict:
-    """一份文件读出来的、可以挑的东西（「核对项」那一扇摆的）。"""
+def _catalog_json(fc, swaps: list[tuple[str, str]] | None = None) -> dict:
+    """一份文件读出来的、可以挑的东西（「核对项」那一扇摆的）。
+
+    每一行另带 `hay`：那几格各自过 `focus.fold`（NFKC + 小写 + 去空白）再接起来——「搜索」那一格比的就是它，
+    同电脑版 `check_items_dialog._filter_rows`（「BL 501」找得到「BL501」，全角半角、大小写不算不一样）。
+    `swaps`：先把格子里服务器上的路径换成原名再折（折过的字后面的 `_plain` 认不出来）。"""
+    from bll.check.focus import fold
+
+    def row(r) -> dict:
+        cells = [_plain(str(r.cells.get(h, "") or ""), swaps or []) for h in fc.show]
+        return {"key": r.key, "cells": cells, "hay": "".join(fold(c) for c in cells)}
+
     return {"kind": fc.kind, "key_header": fc.key_header, "show": list(fc.show), "aspects": list(fc.aspects),
             "columns": list(fc.columns), "total": len(fc.keys()),
-            "rows": [{"key": r.key, "cells": [str(r.cells.get(h, "") or "") for h in fc.show]} for r in fc.rows[:MAX_PICK_ROWS]]}
+            "rows": [row(r) for r in fc.rows[:MAX_PICK_ROWS]]}
 
 
 #: 「核对项」那一扇一份文件最多摆几行（一份料单几千行时浏览器摆不动；超出的照样核，只是挑不着）
@@ -381,7 +391,7 @@ def run(body: RunBody, request: Request, user: WebUser = Depends(current_user)) 
         for path, info in path_map.items():
             fc = got.catalog.file(path) if got.catalog is not None else None
             if fc is not None and (fc.rows or len(fc.aspects) > 1 or fc.columns):
-                catalogs[info["src"]] = _catalog_json(fc)
+                catalogs[info["src"]] = _catalog_json(fc, swaps)
         return _plain({
             "ok": True, "run": token, "view": view, "boxes": boxes_out, "catalogs": catalogs,
             "summary": orc.summary_line(got.boxes), "scope_tip": orc.SCOPE_PREFIX + scope,

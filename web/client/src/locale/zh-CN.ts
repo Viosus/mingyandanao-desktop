@@ -375,6 +375,8 @@ export const zh = {
     moreConds: (text: string) => `另有条件：${text}`,
     // 侧栏「权限管理」的「岗位」那一段（2026-11-02）：删岗位先问一句（问题 + 对象名，同电脑版 ConfirmDialog）
     deleteRoleAsk: (name: string) => `删除岗位「${name}」？`,
+    /** 设置「价目表」那几个数字框里 0 摆成这个（不限，同电脑版 _spin 的 setSpecialValueText；2026-11-05） */
+    noLimitMark: '—',
   },
   result: {
     unreachable: '连不上网页版服务器。',

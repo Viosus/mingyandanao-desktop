@@ -122,6 +122,8 @@ export interface PriceMeta {
 export interface PriceRow {
   id: number
   cells: string[]
+  /** 加价规则的名字（「问 AI」的问句里认它，同电脑版那一行的 name；价目行没有） */
+  name?: string
 }
 
 export interface PricePayload {

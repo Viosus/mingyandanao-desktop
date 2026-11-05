@@ -49,7 +49,8 @@ def _rows(conn, book_id) -> dict:
     admin = books.can_admin()
     return {
         "items": [{"id": int(r["id"]), "cells": list(books.item_cells(r))} for r in books.list_items(conn, book_id)],
-        "rules": [{"id": int(r["id"]), "cells": list(books.rule_cells(r))}
+        # `name`：右键「问 AI」的问句里认它（同电脑版那一行的行缓存，`chat_text.default_question` 认 name）
+        "rules": [{"id": int(r["id"]), "cells": list(books.rule_cells(r)), "name": str(r.get("name") or "")}
                   for r in books.list_rules(conn, book_id, admin=admin)],
     }
 
