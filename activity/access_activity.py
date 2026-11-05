@@ -64,6 +64,7 @@ from bll.auth import access_admin
 from bll.auth.access_admin import FOLDER_FILTERS, NOT_ADMIN, SEGMENTS  # noqa: F401 - 字与段名只在 bll 一份（网页版同用）
 from bll.widgets.theme import T
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
+from ui.widgets.cell_widgets import fit_rows, put_cell_widget
 from ui.widgets.line_icons import IconButton, token_color
 from ui.widgets.segmented_tabs import SegmentedTabs
 
@@ -538,7 +539,7 @@ class AccessActivity(PageActivity):
                 # 「岗位」那一格：岗位名单在手上、不是管理员那几行才摆下拉；不然只摆名字、改不了
                 t.removeCellWidget(i, ROLE_COL)
                 if self._roles_ok and not m.fixed:
-                    t.setCellWidget(i, ROLE_COL, self._role_combo(i, m))
+                    put_cell_widget(t, i, ROLE_COL, self._role_combo(i, m))
                 state = access_admin.switches_of(m)          # 管理员：恒看得见、恒不受「只看收集完全」管、维护权限恒有
                 switches = [state[k] for k, _zh in access_admin.switch_columns()]
                 for j, on in enumerate(switches):
@@ -550,11 +551,9 @@ class AccessActivity(PageActivity):
                     item.setCheckState(Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
                     t.setItem(i, TOGGLE_COL0 + j, item)
             t.resizeColumnsToContents()
-            if self._roles_ok and self._members:
-                widths = [w.sizeHint().width() for w in
-                          (t.cellWidget(i, ROLE_COL) for i in range(len(self._members))) if w is not None]
-                if widths:
-                    t.setColumnWidth(ROLE_COL, max(t.columnWidth(ROLE_COL), max(widths)))
+            # 下拉比字高：行高、「岗位」那一列的宽都按下拉定、上下留空（2026-11-04 原先 30px 的行压着 42px 的下拉，
+            # 每一个都叠在下一行上），判据在 `ui/widgets/cell_widgets.py`
+            fit_rows(t)
         finally:
             self._filling = False
         self._sync_buttons()

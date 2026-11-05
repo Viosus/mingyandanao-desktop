@@ -94,6 +94,7 @@ from bll.brain.sync_view import (  # noqa: F401
 )
 from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role, wire_button_cursors
+from ui.widgets.cell_widgets import fit_rows, put_cell_widget
 from ui.widgets.tips import item_data_tip
 
 _ROLE_KEY = Qt.ItemDataRole.UserRole + 7
@@ -239,7 +240,7 @@ class CustomerSyncDialog(QDialog):
             for value, text in DECISIONS:
                 box.addItem(text, value)
             box.currentIndexChanged.connect(lambda _i, c=cand, b=box: self._on_decide(c.lid, c.sid, b))
-            t.setCellWidget(r, 3, box)
+            put_cell_widget(t, r, 3, box)
             self._cand_rows.append(cand)
             self._decide_boxes[cand.key] = box
         for r, cand in enumerate(self._cand_rows):
@@ -249,7 +250,7 @@ class CustomerSyncDialog(QDialog):
             t.setItem(r, 2, _item(why))
             self._decide_boxes[cand.key].setEnabled(
                 candidate_enabled(cand.key, in_plan, self._same, self._not_same))
-        t.resizeRowsToContents()
+        fit_rows(t)              # 行高按字（折行）与下拉里高的那个、上下留空（`ui/widgets/cell_widgets.py`）
 
     def _refill(self) -> None:
         """按现在的清单把各页重摆（勾选与选择按 key 记着，重摆不丢）。"""
@@ -301,7 +302,8 @@ class CustomerSyncDialog(QDialog):
             want = self._picks.get(cf.key, "")
             box.setCurrentIndex(max(0, [v for v, _t in PICKS].index(want)))
             box.currentIndexChanged.connect(lambda _i, k=cf.key, b=box: self._on_pick(k, b))
-            t.setCellWidget(r, 7, box)
+            put_cell_widget(t, r, 7, box)
+        fit_rows(t)
 
     # ------------------------------------------------------------------ 人选
 

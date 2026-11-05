@@ -5668,6 +5668,11 @@
   ④ `base.qss` 的隔行色 `alternate-background-color` 改成 `@{table.rowAlt}`（原先写 `bg.panel`，浅色下两行都是白），浅色
   `table.rowAlt` 由 `#FAFAFB` 加深到 `#F6F6F8`，`test_theme_tokens` 锁「两色不同且 ≥ 1.03:1」；核对页那张一列折行的报告表**不动**。
   测试 `tests/test_details_table_offscreen.py`、`test_home_rows_offscreen` 末条。没做：文件表第 0 列的类型小图标、点表头排序。
+- **表格格子里的控件不许压行（2026-11-04 用户：「权限管理界面的岗位一栏的所有下拉栏都重叠了，每一行的行距拉开一点。系统性的改善此问题」）**。
+  病根：行高缺省 30px、下拉 42px，`setCellWidget` 放进去的每一个都压在下一行上；同病三处（权限管理人员表「岗位」列、客户双端同步窗两张表）。
+  **往表格格子里放控件一律 `ui/widgets/cell_widgets.put_cell_widget`、放完 `fit_rows`**（`setCellWidget` / `setIndexWidget` 只许在那一份，
+  `tests/test_cell_widgets.py` 扫着）：控件按自然高度居中、上下左右各留 `CELL_GAP_PX`，有控件的表每一行一样高、换字号自己重算。
+  代码地图 `docs/claude/平台/17-界面与视觉.md` 十二「表格格子里的控件」。
 - **侧栏两态同位、字淡入淡出、logo 平滑过渡（2026-10-12，人性化改动第 3 条；用户 2026-10-11：「侧栏展开动画生硬（字跳出来、图标上下
   错位）」；拍板 logo 从 48 宽长到 68、随动画平滑、行高恒 32）**。离屏逐像素量过的病根：头行 28 → 32（+4）、两个分组标题图标轨时
   `setVisible(False)` 被布局跳过（下面的项 +24 / +44）、居中的图标随宽度从 x=29 滑到 101 再在到头那一刻跳回 26、字 `setText` 瞬切。
