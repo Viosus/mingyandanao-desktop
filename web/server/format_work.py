@@ -356,7 +356,11 @@ class FormatSession:
                     "open": j.is_open(), "tone": "warn" if j.state in (cq.AWAITING, cq.FAILED) else "",
                     "products": [p.id for p in self.products if p.job == j.seq],
                     "can_compare": bool(j.products), "can_stop": j.state == cq.RUNNING and j.kind != "dxf",
-                    "can_drop": j.state in (cq.QUEUED, cq.AWAITING),
+                    # 「拿掉」：不在转的都拿得掉（排着的不转了、待补的作废、转完了 / 没转成 / 停下了的从队里收走），
+                    # 同电脑版 `format_activity._queue_menu` / `_drop_job`（2026-11-05 网页版对齐）
+                    "can_drop": j.state != cq.RUNNING,
+                    # 人按过「停止」、这一条还在转：键上写「正在停…」、灰着（同电脑版 `_stop_job`）
+                    "stopping": bool(j.state == cq.RUNNING and j.stop_requested),
                 })
             return out
 

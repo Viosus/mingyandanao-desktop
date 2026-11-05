@@ -9,6 +9,7 @@
 - `GET format/context`：当前单（点名交过来的那一单 > 资源页开着的文件夹 > 检索栏写全的订单号）+ 右上角那一行；
   `POST format/carry`：这一单 AI 收件箱读到的资料（带进「临时信息」那一段，`bll/inbox/handoff`，零模型，后台任务）；
 - `POST format/add`：放进框（库里的在后台取回来，按原名挂一份，判档）；回每一份是什么、那一句结果；
+  `POST format/folder`：拖进框的文件夹里哪几份算单据（同电脑版摊平文件夹那一套口径，2026-11-05）；
 - `POST format/sync`：框里此刻装着什么 → 第二个框摆哪几条、选哪一条、为什么转不了、确认键上写什么、料单表（Excel 料单逐格读）；
 - `POST format/convert`：「确认转换」。照 `planner.route` 走；要人先定的（方向确认、逐格核对、几份图纸分开还是并成一份、
   按图上的比例那两步式）先交回问题，浏览器问完带着答案再交一次；定好了就排进这个人的队（一次转一条）；
@@ -38,7 +39,7 @@ from web.server import staging
 from web.server.db import bad_request, not_found, open_conn
 from web.server.deps import WebUser, current_user
 from web.server.format_work import ECHO_GUARD_S, FETCH_VERB, MAX_SOURCES, SAVE_VERB, Entry, now, session_of
-from web.server.routers.check import _named_link, _plain, _swaps
+from web.server.routers.check import FolderBody, _named_link, _plain, _swaps
 from web.server.routers.preview import parse_source
 from web.server.routers.resources import _file_row, _locked_order, _visible_order
 from web.server import features as fx
@@ -73,6 +74,9 @@ class BoxBody(BaseModel):
     keep: str = ""
     order_id: int | None = None
     template: str = ""
+    #: 「当版式的空白表」那个框里勾了哪几张工作表（None / 空 = 没勾过，照打开时那一张；同电脑版 `_sheet_picks` 把
+    #: 那个框的勾选并进这一次转换的 `sheet_pick.only`，`custom_form.read_blank_form` 按 `first_kept` 用勾的那一张）
+    template_sheets: list[str] | None = None
 
 
 class ConvertBody(BoxBody):
@@ -697,6 +701,9 @@ def convert(body: ConvertBody, request: Request, user: WebUser = Depends(current
                 if tpl is None or tpl.src != body.template:
                     return _plain({"said": ft.NO_TEMPLATE, "state": st}, swaps)
                 template = tpl.path
+                picked_tpl = [n for n in (body.template_sheets or []) if n in (tpl.sheets or [])]
+                if picked_tpl:
+                    sheets = {**sheets, tpl.path: picked_tpl}
             reviewed = None
             if (opt != planner.CUSTOM_LAYOUT and len(entries) == 1 and sess.has_table_for(primary)
                     and not sess.needs_review(primary)):
@@ -1011,21 +1018,21 @@ def queue_stop(seq: int, request: Request, user: WebUser = Depends(current_user)
 
 @router.post("/format/queue/{seq}/drop")
 def queue_drop(seq: int, request: Request, user: WebUser = Depends(current_user)) -> dict:
-    """排着的、待补的拿掉（待补的那几份填好的单据跟着扔：编号对照图那份临时文件也删）。"""
+    """拿掉一条（同电脑版 `format_activity._drop_job`）：排着的就不转了；待补的作废（那几份填好的单据挂着的编号对照图
+    临时文件跟着删）；转完了 / 没转成 / 停下了的从队里收走（转出来的文件照旧留在「转出来的文件」里）。在转的那一条拿不掉（先停）。"""
     sess = session_of(request.app.state.brain, user)
     job = sess.job_of(seq)
     if job is None:
         raise not_found("队里没有这一条。")
     cq = sess.cq
     with sess.lock:
-        if job.state not in (cq.QUEUED, cq.AWAITING):
+        if job.state == cq.RUNNING or job not in sess.jobs:
             return {"said": ""}
-        if job.state == cq.AWAITING:
-            from bll.formats.any_export import discard_plan
+        from bll.formats.any_export import discard_plan
 
-            for plan in _plans_of(job):
-                if plan is not None:
-                    discard_plan(plan)
+        for plan in _plans_of(job):
+            if plan is not None:
+                discard_plan(plan)
         sess.jobs.remove(job)
     return {"said": ""}
 
@@ -1412,7 +1419,7 @@ def compare(request: Request, job: int | None = Query(None), product: str = Quer
 @router.get("/format/compare/side")
 def compare_side(src: str = Query(...), merges: bool = Query(False), user: WebUser = Depends(current_user)) -> dict:
     """一边要摆的东西（`bll/formats/compare_view.read_side`）：PDF / 图片交回 kind，浏览器按来源开预览窗；表格、文字交回内容。"""
-    from bll.formats.compare_view import read_side
+    from bll.formats.compare_view import cut_note, read_side
     from web.server.routers.preview import source_path
 
     path, _ident, name = source_path(user, src)
@@ -1420,9 +1427,12 @@ def compare_side(src: str = Query(...), merges: bool = Query(False), user: WebUs
     if kind in ("pdf", "image"):
         return {"kind": kind, "name": name}
     if kind == "table":
-        return {"kind": "table", "name": name, "grid": payload.get("grid") or [], "spans": payload.get("spans") or [],
-                "rows": int(payload.get("rows") or 0), "cols": int(payload.get("cols") or 0),
-                "sheet": str(payload.get("sheet") or "")}
+        grid = payload.get("grid") or []
+        rows = int(payload.get("rows") or len(grid))
+        # 只摆了前几行时表下面那一句「前 N 行 / 共 M 行」（同电脑版对照窗，`compare_view.cut_note` 一份）
+        return {"kind": "table", "name": name, "grid": grid, "spans": payload.get("spans") or [],
+                "rows": rows, "cols": int(payload.get("cols") or 0),
+                "sheet": str(payload.get("sheet") or ""), "note": cut_note(len(grid), rows)}
     if kind == "text":
         return {"kind": "text", "name": name, "text": str(payload or "")}
     return _plain({"kind": "none", "name": name, "why": str(payload or "")}, [(str(path), name)])
@@ -1447,6 +1457,29 @@ def order_files(order_id: int = Query(...), user: WebUser = Depends(current_user
         return {"rows": [], "result": orc.order_files_none(who), "who": who}
     return {"who": who, "rows": [{"id": int(r["id"]), "name": str(r.get("name") or ""), "label": choice_label(r)}
                                  for r in rows]}
+
+
+@router.post("/format/folder")
+def folder(body: FolderBody, user: WebUser = Depends(current_user)) -> dict:
+    """拖进「要转的文件」框的一个文件夹（2026-11-05 网页版对齐电脑版 `check_drop_box.add_paths` → `from_files.expand_paths`）：
+    浏览器把文件夹里的文件一份份交进暂存，这里照电脑版摊平文件夹那一套口径挑哪几份算单据（`scanner.scan_uploaded`：
+    跳过临时文件与认不出格式的、单次上限在 config/sources.yaml），不收的当场从暂存里删掉。回收下的那几个号与那一句
+    （`from_files.folder_note`）。判据与核对页「整个文件夹都放进来…」同一份（`routers/check.folder` 也走 `scan_uploaded`），
+    这里只是不挂核对页的门。"""
+    from bll.check.from_files import folder_note
+    from bll.sources.scanner import scan_uploaded
+
+    if len(body.entries) > MAX_SOURCES * 5:
+        raise bad_request("一次放进来的文件太多了，没有收。")
+    paths = staging.take(user, [e.token for e in body.entries]) if body.entries else []
+    by_path = {str(p): e for p, e in zip(paths, body.entries)}
+    result = scan_uploaded([(e.rel or p.name, p) for p, e in zip(paths, body.entries)], root_name=body.folder)
+    kept = {it.path for it in result.items}
+    for p, e in zip(paths, body.entries):
+        if str(p) not in kept:
+            staging.drop(user, e.token)
+    keep = [{"token": by_path[it.path].token, "name": Path(it.path).name} for it in result.items if it.path in by_path]
+    return {"keep": keep, "note": folder_note(body.folder, len(keep), result.truncated)}
 
 
 class TemplateDropBody(BaseModel):

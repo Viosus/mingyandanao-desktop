@@ -9,6 +9,10 @@
      - 右：转换队列（每一条一行：名字、状态、在转的那一条走到哪一步；待补 N 格的点一下补；右键 对照 / 停止 / 拿掉）、「转出来的文件」
        （时间 / 格式 / 文件名，双击预览、右键 下载 / 对照 / 录入 ERP…）、「存进本单（云文件夹）」。
      - 底下一行：这一下的结果。
+     2026-11-05 网页版对齐电脑版：拖到页面任何地方 = 放进「要转的文件」（文件夹摊平成里面的单据，`format/folder` 照电脑版那一套口径挑）；
+     框里一行点一下 = 框的菜单、右键「下载」、按住拖到桌面 = 下载；「临时信息」里 Ctrl+V 文件也放进框；「当版式的空白表」能勾工作表、
+     收「要转的文件」里拖过来的那一行、指针停在上面时 Ctrl+V 本机文件放进它；队里转完了 / 没转成的也能拿掉、双击转好了的打开第一份、
+     「停止」点了写「正在停…」灰着；「转出来的文件」右键多 复制「X」/ 复制整行 / 全选 / 问 AI。
      判据全是服务端照电脑版 bll/formats/planner 给的（能选哪几条、为什么转不了、走哪条出口），字全是服务端照 bll/widgets/format_text 给的；
      这里只摆、只把人点的交过去。 -->
 <script setup lang="ts">
@@ -27,18 +31,21 @@ import MissingInfoDialog, { type MissingPage } from '../components/format/Missin
 import PdfRotateDialog, { type RotateAsk, type RotateWords } from '../components/format/PdfRotateDialog.vue'
 import ReviewDialog from '../components/format/ReviewDialog.vue'
 import RulesDialog, { type RulesPayload } from '../components/format/RulesDialog.vue'
+import { askAi } from '../chat/chatState'
+import { cellTextAt, copyCell, copyCellEntry, copyLabels, copyText } from '../composables/copy'
 import { askChoice, askConfirm, askForm } from '../dialogs'
 import { downloadSource, setDownloadUrl, sourceUrl } from '../files'
 import { followJob } from '../jobs'
+import { LIBRARY_MIME, libraryFilesIn } from '../libraryClipboard'
 import { zh } from '../locale/zh-CN'
 import { can, session } from '../session'
 import { endTransfer, reportTransfer, startTransfer } from '../shell/progress'
 import type { MenuEntry, PreviewTarget } from '../types'
-import { dropStaged, filesIn, pickFiles, uploadFiles } from '../uploads'
+import { dropStaged, filesIn, filesInDeep, pickFiles, uploadFiles, type DroppedFolder } from '../uploads'
 import { formatHandoff, formatState as fs, type FmtSource } from './formatState'
+import { isBuilt } from './registry'
 import { resourcesState } from './resourcesState'
 
-const LIBRARY_MIME = 'application/x-brain-files'
 const BOXFILE_MIME = 'application/x-brain-formatfile'
 
 interface Meta {
@@ -86,6 +93,8 @@ interface QueueJob {
   can_compare: boolean
   can_stop: boolean
   can_drop: boolean
+  /** 人按过「停止」、这一条还在转（键上写「正在停…」、灰着） */
+  stopping: boolean
 }
 
 interface Product { id: string; src: string; name: string; label: string; time: string; job: number | null; erp: boolean }
@@ -102,7 +111,15 @@ const jobs = ref<QueueJob[]>([])
 const products = ref<Product[]>([])
 const picked = ref<string[]>([])
 const dragOn = ref(false)
+/** 拖着文件经过这一页（不在框上也算：放下去同放进「要转的文件」，同电脑版 on_files_dropped） */
+const pageDragOn = ref(false)
 const tplOn = ref(false)
+/** 指针停在「当版式的空白表」那个框上（Ctrl+V 本机文件放进那个框，同电脑版 paste_files 的 underMouse） */
+const tplHover = ref(false)
+/** 点了「停止」的那一条（服务端下一次报 stopping 之前键上先写「正在停…」） */
+const stopAsked = ref<number | null>(null)
+const rootEl = ref<HTMLElement | null>(null)
+const srcBoxEl = ref<HTMLElement | null>(null)
 const moving = ref<string | null>(null)
 const discardOn = ref<'top' | 'bottom' | null>(null)
 const menu = ref({ open: false, x: 0, y: 0, items: [] as MenuEntry[], on: (_k: string) => {} })
@@ -134,6 +151,8 @@ let pendingConvert: Record<string, unknown> | null = null
 const names = computed(() => meta.value?.names ?? {})
 const pageTitle = computed(() => session.shell?.pages?.format || meta.value?.page_title || '')
 const running = computed(() => jobs.value.find((j) => j.state === 'running') || null)
+/** 在转的那一条正在停（同电脑版 `_stop_job`：键写「正在停…」、灰着，转完收起） */
+const stopping = computed(() => !!running.value && (running.value.stopping || stopAsked.value === running.value.seq))
 const productRows = computed(() => products.value.map((p) => ({ id: p.id, values: [p.time, p.label, p.name] })))
 /** 第二个框里选中那一条在下拉里的值：空串那几条（不指定 / 图纸清单 / 原样纯文字、灰着的版式）各占一个占位值 */
 const optionValue = computed(() => {
@@ -248,6 +267,7 @@ function body(extra: Record<string, unknown> = {}) {
     keep: fs.keep,
     order_id: ctx.value.order_id,
     template: fs.template?.src || '',
+    template_sheets: fs.template?.pickSheets ?? null,
     ...extra,
   }
 }
@@ -342,14 +362,30 @@ async function uploadInto(files: File[], pasted = false) {
   }
 }
 
-function libraryRows(data: DataTransfer | null): { id: number; name: string }[] {
-  if (!data || !Array.from(data.types || []).includes(LIBRARY_MIME)) return []
+/** 拖进来的文件与文件夹（文件夹照电脑版摊平成里面的单据：文件一份份交进暂存，哪几份算单据由服务端 `format/folder` 照
+ *  `scanner.scan_uploaded` 挑，同电脑版 `from_files.expand_paths`）一起放进框；文件夹那一句（`folder_note`）接在结果前面 */
+async function takeDropped(got: Promise<{ files: File[]; folders: DroppedFolder[] }>) {
   try {
-    const rows = JSON.parse(data.getData(LIBRARY_MIME) || '[]')
-    return Array.isArray(rows) ? rows.filter((r) => Number.isInteger(Number(r?.id))).map((r) => ({
-      id: Number(r.id), name: String(r.name || '') })) : []
-  } catch {
-    return []
+    const { files, folders } = await got
+    const items: { src: string; name: string }[] = []
+    const notes: string[] = []
+    if (files.length) {
+      const staged = await uploadFiles(files)
+      items.push(...staged.map((s) => ({ src: `staged-${s.token}`, name: s.name })))
+    }
+    for (const f of folders) {
+      const staged = f.files.length ? await uploadFiles(f.files.map((x) => x.file)) : []
+      const entries = staged.map((s, k) => ({ token: s.token, rel: f.files[k]?.rel || s.name }))
+      const kept = await api<{ keep: { token: string; name: string }[]; note: string }>('format/folder',
+        { method: 'POST', body: { folder: f.name, entries } })
+      items.push(...kept.keep.map((k) => ({ src: `staged-${k.token}`, name: k.name })))
+      if (kept.note) notes.push(kept.note)
+    }
+    const note = notes.join('；')
+    if (items.length) await addSources(items, note)
+    else if (note) say(note)
+  } catch (err) {
+    say(errorText(err), true)
   }
 }
 
@@ -359,31 +395,47 @@ function carries(ev: DragEvent): boolean {
   return types.includes('Files') || types.includes(LIBRARY_MIME)
 }
 
-function onDragOver(ev: DragEvent) {
+/** 拖着经过这一页：哪儿都收（落在框上与落在页面空白处一样，同电脑版 on_files_dropped / on_library_files_dropped）；
+ *  指着「要转的文件」那个框时那个框亮，别处是整页亮 */
+function onPageDragOver(ev: DragEvent) {
   if (!carries(ev)) return
   ev.preventDefault()
   if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy'
-  dragOn.value = true
+  const inBox = !!srcBoxEl.value?.contains(ev.target as Node)
+  dragOn.value = inBox
+  pageDragOn.value = !inBox
+}
+
+function onPageDragLeave(ev: DragEvent) {
+  const to = ev.relatedTarget as Node | null
+  if (to && rootEl.value?.contains(to)) return
+  dragOn.value = false
+  pageDragOn.value = false
 }
 
 function onDrop(ev: DragEvent) {
   dragOn.value = false
-  const lib = libraryRows(ev.dataTransfer)
+  pageDragOn.value = false
+  if (!carries(ev)) return
+  const lib = libraryFilesIn(ev.dataTransfer)
   if (lib.length) {
     ev.preventDefault()
     void addSources(lib.map((r) => ({ src: `lib-${r.id}`, name: r.name })))
     return
   }
-  const { files } = filesIn(ev.dataTransfer)
-  if (!files.length) return
   ev.preventDefault()
-  void uploadInto(files)
+  // 拖进来的条目要在这一下里取下（过了这个事件 DataTransfer 就空了），文件夹里有什么接着慢慢读
+  void takeDropped(filesInDeep(ev.dataTransfer))
 }
 
+/** Ctrl+V：同拖进「要转的文件」框（库里的按编号取回，本机文件交进暂存）。在「临时信息」里打字时剪贴板上是文件 / 库里的文件也放进框
+ *  （同电脑版那个小框 `ChatInput`：粘的是文件就交文件、不插一段字），是字照常粘进去；别的输入框里不管。
+ *  指针停在「当版式的空白表」那个框上时，本机文件放进那个框（同电脑版 `paste_files` 的 underMouse；库里的照旧进「要转的文件」） */
 function onPaste(ev: ClipboardEvent) {
   const t = ev.target as HTMLElement | null
-  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
-  const lib = libraryRows(ev.clipboardData)
+  const inNotes = !!t?.closest?.('#format-notes') || t?.id === 'format-notes'
+  if (t && !inNotes && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+  const lib = libraryFilesIn(ev.clipboardData)
   if (lib.length) {
     ev.preventDefault()
     void addSources(lib.map((r) => ({ src: `lib-${r.id}`, name: r.name })))
@@ -392,6 +444,10 @@ function onPaste(ev: ClipboardEvent) {
   const { files, pastedImage } = filesIn(ev.clipboardData, { paste: true })
   if (!files.length) return
   ev.preventDefault()
+  if (!inNotes && !pastedImage && tplHover.value && st.value?.template) {
+    void uploadTemplate(files)
+    return
+  }
   void uploadInto(files, pastedImage)
 }
 
@@ -416,11 +472,23 @@ function clearBox() {
   void sync()
 }
 
+/** 按住框里一行拖起来（同电脑版 `check_drop_box.drag_mime`：系统级的文件 + 本应用自己那一条）：拖到屏顶屏底「丢掉」= 拿掉、
+ *  拖到「当版式的空白表」= 挪过去、拖到桌面 / 资源管理器的文件夹 = 下载那一份（Chrome / Edge 认 DownloadURL） */
 function onFileDragStart(ev: DragEvent, s: FmtSource) {
   if (!ev.dataTransfer) return
   ev.dataTransfer.setData(BOXFILE_MIME, s.src)
-  ev.dataTransfer.effectAllowed = 'move'
+  setDownloadUrl(ev.dataTransfer, sourceUrl(s.src), s.name)
+  ev.dataTransfer.effectAllowed = 'copyMove'
   moving.value = s.src
+}
+
+/** 框里一行的右键（同电脑版 `CheckDropBox.show_file_menu`「另存为…」：网页上是下载，浏览器自己会问存到哪儿） */
+function fileMenu(ev: MouseEvent, s: FmtSource) {
+  openMenu(ev, [{ key: 'download', label: zh.name.download }], (key) => {
+    if (key === 'download') {
+      void downloadSource(s.src, s.name).catch((err) => say(errorText(err), true))
+    }
+  })
 }
 
 function onFileDragEnd() {
@@ -552,37 +620,44 @@ function onPagesPicked(pages: number[]) {
 
 // ---- 「其他」那张空白表 ----
 
-async function addTemplate(items: { src: string; name: string }[]) {
-  if (!items.length) return
-  try {
-    const got = await api<{ entries?: Entry[]; said?: string; job_id?: string; template_ok?: boolean }>('format/add',
-      { method: 'POST', body: { sources: items.slice(-1), template: true } })
+/** 放进「当版式的空白表」那个框（只装一份 xlsx；工作簿多于一张表时文件名下面那一格勾用哪一张，同电脑版那个框）。
+ *  回放成了没有（服务端读得出这张空白表） */
+function addTemplate(items: { src: string; name: string }[]): Promise<boolean> {
+  if (!items.length) return Promise.resolve(false)
+  return new Promise((resolve) => {
     const finish = (r: { entries?: Entry[]; said?: string; template_ok?: boolean }) => {
       const e = (r.entries || [])[0]
-      fs.template = r.template_ok && e ? { src: e.src, name: e.name, kind: e.kind, zh: e.zh, pages: 0, sheets: [],
+      const ok = !!(r.template_ok && e)
+      fs.template = ok && e ? { src: e.src, name: e.name, kind: e.kind, zh: e.zh, pages: 0, sheets: e.sheets || [],
         pickSheets: null, pickPages: null } : null
-      say(r.said || '', !r.template_ok)
+      say(r.said || '', !ok)
       void sync(false)
+      resolve(ok)
     }
-    if (got.job_id) followJob<{ entries: Entry[]; said: string; template_ok: boolean }>(got.job_id, { done: (r) => r && finish(r) })
-    else finish(got)
-  } catch (err) {
-    say(errorText(err), true)
-  }
+    api<{ entries?: Entry[]; said?: string; job_id?: string; template_ok?: boolean }>('format/add',
+      { method: 'POST', body: { sources: items.slice(-1), template: true } })
+      .then((got) => {
+        if (!got.job_id) {
+          finish(got)
+          return
+        }
+        followJob<{ entries: Entry[]; said: string; template_ok: boolean }>(got.job_id, {
+          done: (r) => (r ? finish(r) : resolve(false)),
+          error: (message) => {
+            say(message, true)
+            resolve(false)
+          },
+        })
+      })
+      .catch((err) => {
+        say(errorText(err), true)
+        resolve(false)
+      })
+  })
 }
 
-async function onTemplateDrop(ev: DragEvent) {
-  tplOn.value = false
-  const lib = libraryRows(ev.dataTransfer)
-  if (lib.length) {
-    ev.preventDefault()
-    void addTemplate(lib.map((r) => ({ src: `lib-${r.id}`, name: r.name })))
-    return
-  }
-  const { files } = filesIn(ev.dataTransfer)
+async function uploadTemplate(files: File[]) {
   if (!files.length) return
-  ev.preventDefault()
-  ev.stopPropagation()
   try {
     const staged = await uploadFiles(files.slice(-1))
     void addTemplate(staged.map((s) => ({ src: `staged-${s.token}`, name: s.name })))
@@ -591,15 +666,61 @@ async function onTemplateDrop(ev: DragEvent) {
   }
 }
 
+/** 「要转的文件」里一行拖到这个框上 = 挪过来（同电脑版两个框之间拖：放成了才从「要转的文件」里拿掉；
+ *  暂存的那一份不删——这个框接着用它） */
+async function moveToTemplate(src: string) {
+  const s = fs.sources.find((x) => x.src === src)
+  if (!s) return
+  const ok = await addTemplate([{ src: s.src, name: s.name }])
+  if (!ok) return
+  fs.sources = fs.sources.filter((x) => x.src !== src)
+  void sync(false)
+}
+
+function onTemplateDragOver(ev: DragEvent) {
+  ev.preventDefault()
+  ev.stopPropagation()
+  if (ev.dataTransfer) ev.dataTransfer.dropEffect = ev.dataTransfer.types.includes(BOXFILE_MIME) ? 'move' : 'copy'
+  tplOn.value = true
+  dragOn.value = false
+  pageDragOn.value = false
+}
+
+function onTemplateDrop(ev: DragEvent) {
+  tplOn.value = false
+  ev.preventDefault()
+  ev.stopPropagation()
+  if (ev.dataTransfer?.types.includes(BOXFILE_MIME)) {
+    const src = ev.dataTransfer.getData(BOXFILE_MIME) || moving.value || ''
+    moving.value = null
+    discardOn.value = null
+    if (src) void moveToTemplate(src)
+    return
+  }
+  const lib = libraryFilesIn(ev.dataTransfer)
+  if (lib.length) {
+    void addTemplate(lib.map((r) => ({ src: `lib-${r.id}`, name: r.name })))
+    return
+  }
+  const { files } = filesIn(ev.dataTransfer)
+  void uploadTemplate(files)
+}
+
 async function pickTemplate() {
   const files = await pickFiles({ multiple: false, accept: '.xlsx' })
-  if (!files.length) return
-  try {
-    const staged = await uploadFiles(files)
-    void addTemplate(staged.map((s) => ({ src: `staged-${s.token}`, name: s.name })))
-  } catch (err) {
-    say(errorText(err), true)
-  }
+  void uploadTemplate(files)
+}
+
+/** 那个框里那一行的右键：下载（同「要转的文件」那一行） */
+function templateMenu(ev: MouseEvent) {
+  const tpl = fs.template
+  if (tpl) fileMenu(ev, tpl)
+}
+
+/** 那一行下面「工作表：…」那一格：勾用哪一张（同电脑版那个框，`custom_form` 用勾的里面排最前的那一张） */
+function templateSheetMenu(ev: MouseEvent) {
+  const tpl = fs.template
+  if (tpl) sheetMenu(ev, tpl)
 }
 
 async function dropTemplate() {
@@ -778,6 +899,11 @@ function queueClick(j: QueueJob) {
   else if (j.state === 'done') picked.value = j.products.slice()
 }
 
+/** 双击转好了的一条：打开它转出来的第一份（同「转出来的文件」里双击，电脑版 `_on_queue_activated`） */
+function queueOpen(j: QueueJob) {
+  if (j.state === 'done' && j.products.length) openProduct(j.products[0])
+}
+
 function queueMenu(ev: MouseEvent, j: QueueJob) {
   const items: MenuEntry[] = (meta.value?.queue_menu ?? []).map((m) => ({
     key: m.key, label: m.label,
@@ -791,10 +917,13 @@ function queueMenu(ev: MouseEvent, j: QueueJob) {
 }
 
 async function stopJob(seq: number) {
+  if (stopAsked.value === seq) return
+  stopAsked.value = seq
   try {
     const got = await api<{ said: string }>(`format/queue/${seq}/stop`, { method: 'POST' })
     if (got.said) say(got.said)
   } catch (err) {
+    stopAsked.value = null
     say(errorText(err), true)
   }
 }
@@ -894,18 +1023,56 @@ function productDragOut(ev: DragEvent, id: string) {
   window.addEventListener('dragend', () => { productDrag.value = false }, { once: true })
 }
 
+function askable(): boolean {
+  return isBuilt('chat') && can('chat')
+}
+
+/** 选中那几行的字（复制整行：一行一行、格与格之间一个制表符，同电脑版 table_menu） */
+function productRowsText(ids: string[]): string {
+  const by = new Map(productRows.value.map((r) => [r.id, r.values.join('\t')]))
+  return ids.map((x) => by.get(x) ?? '').filter(Boolean).join('\n')
+}
+
+/** 「转出来的文件」右键，照电脑版 `install_row_menu(kind="file", label="转出来的文件")` 那一套：
+ *  复制「X」/ 复制整行 · 预览 / 下载（电脑版是「打开所属文件 / 另存为…」）· 全选 · 问 AI · 对照 / 录入 ERP… */
 function productMenu(ev: MouseEvent, id: string | null) {
   const p = id ? products.value.find((x) => x.id === id) || null : null
   if (p && !picked.value.includes(p.id)) picked.value = [p.id]
+  const ids = picked.value.filter((x) => products.value.some((q) => q.id === x))
+  const cell = cellTextAt(ev)
+  const [copyLabel, copyWhat] = copyLabels(ids.length, false)
   const items: MenuEntry[] = [
+    copyCellEntry(cell),
+    { key: 'copy', label: copyLabel, disabled: !ids.length },
+    { key: 'sep1', label: '', divider: true },
     { key: 'preview', label: zh.name.preview, disabled: !p },
     { key: 'download', label: zh.name.download, disabled: !p },
-    { key: 'sep', label: '', divider: true },
+    { key: 'sep2', label: '', divider: true },
+    { key: 'all', label: zh.name.selectAll, disabled: !products.value.length },
   ]
+  if (askable()) items.push({ key: 'sep3', label: '', divider: true }, { key: 'ask', label: zh.name.askAi, disabled: !ids.length })
+  items.push({ key: 'sep4', label: '', divider: true })
   for (const m of meta.value?.product_menu ?? []) {
     items.push({ key: m.key, label: m.label, disabled: !p || (m.key === 'erp' && !p.erp) })
   }
   openMenu(ev, items, (key) => {
+    if (key === 'copycell') {
+      void copyCell(cell).then((t) => say(t))
+      return
+    }
+    if (key === 'copy') {
+      void copyText(productRowsText(ids), copyWhat).then((t) => say(t))
+      return
+    }
+    if (key === 'all') {
+      picked.value = products.value.map((x) => x.id)
+      return
+    }
+    if (key === 'ask') {
+      void askAi({ kind: 'table', table: 'products',
+        rows: products.value.filter((x) => ids.includes(x.id)).map((x) => ({ name: x.name })) })
+      return
+    }
     if (!p) return
     if (key === 'preview') openProduct(p.id)
     else if (key === 'download') void downloadProduct(p)
@@ -1128,6 +1295,8 @@ function takeHandoff() {
 }
 
 watch(() => formatHandoff.files.length, (n) => { if (n && meta.value) takeHandoff() })
+// 那个框收起来时指针没机会「离开」它：别让一个过时的「停在上面」把之后的 Ctrl+V 带进那个框
+watch(() => !!st.value?.template, (on) => { if (!on) tplHover.value = false })
 watch(() => route.query, () => { if (meta.value) void applyRoute() })
 
 let notesTimer = 0
@@ -1160,7 +1329,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="page-root format">
+  <div ref="rootEl" class="page-root format" :class="{ drag: pageDragOn }" @dragover="onPageDragOver"
+       @dragleave="onPageDragLeave" @drop="onDrop">
     <header class="head">
       <h1 class="page-title">{{ pageTitle }}</h1>
       <span class="ctx" data-kind="data">{{ ctxLine }}</span>
@@ -1175,21 +1345,21 @@ onBeforeUnmount(() => {
     </template>
 
     <div class="cols">
-      <section class="box src" :class="{ drag: dragOn }" data-tour="source" @dragover="onDragOver"
-               @dragleave="dragOn = false" @drop="onDrop">
+      <section ref="srcBoxEl" class="box src" :class="{ drag: dragOn }" data-tour="source">
         <div class="box-title" @click="boxMenu">{{ names.source }}</div>
         <ul v-if="fs.sources.length" class="files">
           <li v-for="s in fs.sources" :key="s.src" class="file" draggable="true" :class="{ moving: moving === s.src }"
-              @dragstart="(ev: DragEvent) => onFileDragStart(ev, s)" @dragend="onFileDragEnd">
+              @dragstart="(ev: DragEvent) => onFileDragStart(ev, s)" @dragend="onFileDragEnd" @click="boxMenu"
+              @contextmenu.prevent.stop="(ev: MouseEvent) => fileMenu(ev, s)">
             <div class="file-main">
               <span class="file-name" :title="s.zh ? `${s.name}　${s.zh}` : s.name" data-kind="data">{{ s.name }}</span>
               <IconButton icon="close" :size="12" :name="zh.name.removeFromBox(s.name)" class="remove"
-                          @click="removeSource(s.src)" />
+                          @click="(ev: MouseEvent) => { ev.stopPropagation(); removeSource(s.src) }" />
             </div>
             <button v-if="sheetText(s)" type="button" class="pick" :title="sheetText(s)"
-                    @click="(ev: MouseEvent) => sheetMenu(ev, s)">{{ sheetText(s) }}</button>
+                    @click.stop="(ev: MouseEvent) => sheetMenu(ev, s)">{{ sheetText(s) }}</button>
             <button v-if="pagesText(s)" type="button" class="pick" :title="pagesText(s)"
-                    @click="pagesFor = s">{{ pagesText(s) }}</button>
+                    @click.stop="pagesFor = s">{{ pagesText(s) }}</button>
           </li>
         </ul>
         <div v-else class="empty" @click="boxMenu" />
@@ -1202,7 +1372,9 @@ onBeforeUnmount(() => {
         <a-button type="primary" class="confirm" data-tour="confirm" :disabled="!st || !!st.blocked" @click="confirm">
           {{ st?.confirm || names.confirm }}
         </a-button>
-        <a-button v-if="running && running.can_stop" @click="stopJob(running.seq)">{{ names.stop }}</a-button>
+        <a-button v-if="running && running.can_stop" :disabled="stopping" @click="stopJob(running.seq)">
+          {{ stopping ? names.stopping : names.stop }}
+        </a-button>
         <label class="caption">{{ names.caption }}</label>
         <a-select class="sel" data-tour="target" :value="fs.target"
                   :options="(meta?.targets ?? []).map((t) => ({ value: t.value, label: t.label }))"
@@ -1213,12 +1385,19 @@ onBeforeUnmount(() => {
                     :options="st.options.map((o, i) => ({ value: o.value || `__blank${i}`, label: o.label, disabled: !o.ok }))"
                     @change="(v: string) => onOption(String(v).startsWith('__blank') ? '' : String(v))" />
         </template>
-        <section v-if="st?.template" class="box tpl" :class="{ drag: tplOn }"
-                 @dragover.prevent="tplOn = true" @dragleave="tplOn = false" @drop.stop="onTemplateDrop">
+        <section v-if="st?.template" class="box tpl" :class="{ drag: tplOn }" @dragover="onTemplateDragOver"
+                 @dragleave="tplOn = false" @drop="onTemplateDrop" @mouseenter="tplHover = true"
+                 @mouseleave="tplHover = false">
           <div class="box-title" @click="pickTemplate">{{ names.template }}</div>
-          <div v-if="fs.template" class="file-main">
-            <span class="file-name" data-kind="data">{{ fs.template.name }}</span>
-            <IconButton icon="close" :size="12" :name="zh.name.removeFromBox(fs.template.name)" @click="dropTemplate" />
+          <div v-if="fs.template" class="file" @click="pickTemplate" @contextmenu.prevent.stop="templateMenu">
+            <div class="file-main">
+              <span class="file-name" data-kind="data">{{ fs.template.name }}</span>
+              <IconButton icon="close" :size="12" :name="zh.name.removeFromBox(fs.template.name)"
+                          @click="(ev: MouseEvent) => { ev.stopPropagation(); dropTemplate() }" />
+            </div>
+            <button v-if="sheetText(fs.template)" type="button" class="pick" :title="sheetText(fs.template)"
+                    @click.stop="templateSheetMenu">
+              {{ sheetText(fs.template) }}</button>
           </div>
           <div v-else class="empty small" @click="pickTemplate" />
         </section>
@@ -1230,7 +1409,7 @@ onBeforeUnmount(() => {
       <section class="right">
         <ul v-if="jobs.length" class="queue">
           <li v-for="j in jobs" :key="j.seq" class="job" :class="[j.state, j.tone]" :title="j.said"
-              @click="queueClick(j)" @contextmenu.prevent="(ev: MouseEvent) => queueMenu(ev, j)">
+              @click="queueClick(j)" @dblclick="queueOpen(j)" @contextmenu.prevent="(ev: MouseEvent) => queueMenu(ev, j)">
             <div class="job-main">
               <span class="job-name" :title="j.name" data-kind="data">{{ j.name }}</span>
               <span class="job-state" data-kind="data">{{ j.state_text }}</span>
@@ -1299,6 +1478,12 @@ onBeforeUnmount(() => {
   min-height: 0;
 }
 
+/* 拖着文件经过页面（不在框上）：整页亮一圈（同电脑版 PageDragFeedback 的页根描边） */
+.format.drag {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: -2px;
+}
+
 .head {
   display: flex;
   align-items: baseline;
@@ -1353,6 +1538,7 @@ onBeforeUnmount(() => {
 
 .file {
   padding: 2px 0;
+  cursor: pointer;
 }
 
 .file.moving {
@@ -1455,7 +1641,8 @@ onBeforeUnmount(() => {
   cursor: default;
 }
 
-.job.awaiting {
+.job.awaiting,
+.job.done {
   cursor: pointer;
 }
 

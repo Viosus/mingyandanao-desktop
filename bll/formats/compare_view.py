@@ -14,6 +14,13 @@ MAX_COLS = 100
 MAX_CHARS = 200_000
 
 
+def cut_note(shown: int, total: int) -> str:
+    """一张表只摆了前几行时表下面那一句（数据：「前 N 行 / 共 M 行」）；没截就是空串。
+    电脑版对照窗与网页版「对照」同一句（2026-11-05 从 `ui/widgets/compare_dialog.py` 挪过来）。"""
+    shown, total = int(shown or 0), int(total or 0)
+    return f"前 {shown} 行 / 共 {total} 行" if total > shown else ""
+
+
 def _read_text_file(path: Path) -> str:
     data = path.read_bytes()[: MAX_CHARS * 4]
     for enc in ("utf-8-sig", "gbk"):

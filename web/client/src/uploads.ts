@@ -107,6 +107,64 @@ export function pickFiles(opts: { multiple?: boolean; accept?: string } = {}): P
   })
 }
 
+/** 拖进来的一个文件夹：文件夹名、里面的每一份（`rel` = 相对这个文件夹的路径，不带文件夹名，同核对页「整个文件夹都放进来…」
+ *  交给 `check/folder` / `format/folder` 的那一格） */
+export interface DroppedFolder {
+  name: string
+  files: { file: File; rel: string }[]
+}
+
+/** 拖进来的东西摊开（2026-11-05 网页版对齐电脑版 `check_drop_box.add_paths` → `from_files.expand_paths`「文件夹会摊平成里面的单据」）：
+ *  `files` 是直接拖进来的那几份文件，`folders` 是拖进来的文件夹（每个里面的文件一层层读出来）。
+ *  **条目在拖放那一刻同步取下**（`DataTransfer` 过了这一下就空了），读文件夹里有什么是异步的；浏览器不认 `webkitGetAsEntry` 时
+ *  退回 `data.files`（文件夹认不出，同 `filesIn`）。哪几份算单据由服务端照电脑版那一套口径挑（`scanner.scan_uploaded`），这里不挑。 */
+export async function filesInDeep(data: DataTransfer | null): Promise<{ files: File[]; folders: DroppedFolder[] }> {
+  if (!data) return { files: [], folders: [] }
+  const items = Array.from(data.items || []).filter((it) => it.kind === 'file')
+  const entries = items.map((it) => (typeof it.webkitGetAsEntry === 'function' ? it.webkitGetAsEntry() : null))
+  const loose = Array.from(data.files || [])
+  if (!entries.length || entries.some((e) => e === null)) return { files: loose, folders: [] }
+  const files: File[] = []
+  const folders: DroppedFolder[] = []
+  for (const entry of entries as FileSystemEntry[]) {
+    if (entry.isFile) {
+      const f = await fileOf(entry as FileSystemFileEntry)
+      if (f) files.push(f)
+    } else if (entry.isDirectory) {
+      const got: { file: File; rel: string }[] = []
+      await walk(entry as FileSystemDirectoryEntry, '', got)
+      folders.push({ name: entry.name, files: got })
+    }
+  }
+  return { files, folders }
+}
+
+function fileOf(entry: FileSystemFileEntry): Promise<File | null> {
+  return new Promise((resolve) => entry.file((f) => resolve(f), () => resolve(null)))
+}
+
+function readBatch(reader: FileSystemDirectoryReader): Promise<FileSystemEntry[]> {
+  return new Promise((resolve) => reader.readEntries((batch) => resolve(batch), () => resolve([])))
+}
+
+/** 一层层读：`readEntries` 一次只交一批（Chrome 一批最多 100 个），读到空的那一批为止 */
+async function walk(dir: FileSystemDirectoryEntry, prefix: string, out: { file: File; rel: string }[]): Promise<void> {
+  const reader = dir.createReader()
+  for (;;) {
+    const batch = await readBatch(reader)
+    if (!batch.length) break
+    for (const entry of batch) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+      if (entry.isFile) {
+        const f = await fileOf(entry as FileSystemFileEntry)
+        if (f) out.push({ file: f, rel })
+      } else if (entry.isDirectory) {
+        await walk(entry as FileSystemDirectoryEntry, rel, out)
+      }
+    }
+  }
+}
+
 /** 拖进来 / 粘贴进来的东西里有哪些文件。粘贴时（`paste`）照电脑版 ui/widgets/paste_files.image_in：
  *  从 Excel / Word 复制的表格与文字附着一张图，算字不算图（一份文件都不交）；剪贴板上只有一张截图时，
  *  交的时候按「粘贴的图片」起名（`pastedImage`） */
