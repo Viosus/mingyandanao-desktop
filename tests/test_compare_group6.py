@@ -180,7 +180,8 @@ def test_a_scan_is_vetted_against_the_first_pass(monkeypatch) -> None:
     assert "3.04透明PVB" in asks.prompts[0] and "第一遍抄回的说明里和配置有关的几行" in asks.prompts[0]
     assert "看不到原件" in asks.prompts[1] and "一起送货新华强工厂" in asks.prompts[1]
     assert "第一遍抄回的说明与备注里有关的几行" in asks.prompts[1]
-    assert obj["requirements"].splitlines() == ["钢化：打客户自带标。", "珍珠棉+木箱包装，送货。"],         "两行包装合成一行：包装认第一遍抄回的（珍珠棉、木箱），提货取核得上的「送货」；「送至杭州」原件没有这个地点"
+    # 工序那几行一律分号收尾（2026-11-05 `req_assemble.merge_lines`，写法整理交回之后过一遍）
+    assert obj["requirements"].splitlines() == ["钢化：打客户自带标；", "珍珠棉+木箱包装，送货。"],         "两行包装合成一行：包装认第一遍抄回的（珍珠棉、木箱），提货取核得上的「送货」；「送至杭州」原件没有这个地点"
 
 
 def test_a_scan_keeps_a_delivery_place_the_first_pass_mentions(monkeypatch) -> None:
@@ -193,7 +194,7 @@ def test_a_scan_keeps_a_delivery_place_the_first_pass_mentions(monkeypatch) -> N
     obj["items"] = [dict(_FIRST_PASS["items"][0])]
     wording_pass.run(obj, source_text="", rule_pages=[_page("玻璃配置写全称"), _page("加工要求规则按此顺序")],
                      facts=None, program_rules=[], layout_key="contract_flat", cfg={})
-    assert obj["requirements"].splitlines() == ["钢化：打客户自带标。", "珍珠棉+木箱包装，与前面订单一起送至新华强工厂。"]
+    assert obj["requirements"].splitlines() == ["钢化：打客户自带标；", "珍珠棉+木箱包装，与前面订单一起送至新华强工厂。"]
 
 
 def test_first_pass_text_gathers_what_the_model_copied() -> None:

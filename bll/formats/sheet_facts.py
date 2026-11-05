@@ -720,7 +720,9 @@ _ANY_PAREN_RE = _re.compile(r"[(（]([^()（）]*)[)）]")
 #: 规则 8 里两条原件写明了就该补、模型却常漏的括号说明，改由程序按原件补（2026-10-19 比对组组5、组6）：
 #: 中空层「(结)」——原件写了用结构胶（「用结构胶合片」「结构胶深8mm」）；胶片「(透明)」——原件写了「透明PVB」「PVB透明」
 _SPACER_LAYER_RE = _re.compile(r"^(\s*\d+(?:\.\d+)?\s*(?:Ar|AR|A)(?![A-Za-z])[^()（）]*?)(\s*)$")
-_FILM_PLAIN_RE = _re.compile(r"^\s*\d+(?:\.\d+)?\s*(?:PVB|SGP|EVA)\s*$", _re.I)
+#: 一层只写了胶片种类（「2.28PVB」「PVB」）、没写颜色。2026-11-05 比对组组11：聊天截图写「15+pvb+15」，胶片没写厚度，
+#: 原先只认带厚度的，「胶片没写颜色写透明」那条本厂缺省一次都没补上（员工写「PVB（透明）」）
+_FILM_PLAIN_RE = _re.compile(r"^\s*(?:\d+(?:\.\d+)?\s*)?(?:PVB|SGP|EVA)\s*$", _re.I)
 _STRUCT_NEG_RE = _re.compile(r"(?:不用|不打|没有|无|不加|不要)\s*结构胶")
 #: 写了胶深（「胶深18mm（不包含铝隔条）」「结构胶深8mm」）：胶深说的就是结构胶打多深——2026-11-01 比对组组10 底单只写
 #: 「胶深18mm」、一个「结构胶」都没有，员工合同四种中空玻璃的中空层都写「（结）」；规则「玻璃配置写全称」那一条本来就把
@@ -788,6 +790,8 @@ _PLAIN_GLASS_SAID_RE = _re.compile(r"普白|白玻|浮法白|普通白")
 #: 产品名称（同膜系号，规则「玻璃配置写全称」）。2026-11-01 比对组组10：那一片根本没镀膜、记号是客户表上留下的，员工合同不写
 _FACE_MARK_RE = _re.compile(r"\s*[#＃]\s*\d{1,2}(?![\d.])")
 #: 品种字样前面那一片只写了厚度、颜色、钢化程度（「12超白钢化」）
+#: 最后一片后面写的「双超白」「全超白（钢化）」：说的是每一片的颜色（`canonical_config`）
+_SPREAD_COLOR_RE = _re.compile(r"(双|全)\s*(超白|白玻|普白)\s*(半?钢化?)?\s*(?:夹胶|夹层|中空|玻璃)*\s*$")
 _COLOR_ONLY_TAIL_RE = _re.compile(r"^\s*\d+(?:\.\d+)?\s*(?:mm|MM|㎜|毫米|厘)?\s*(超白|白玻)\s*(?:弯?半?钢化)?\s*$")
 #: 中空层的氩气写成「AR」「ar」的（「15AR」）：写「Ar」（员工合同「15Ar」，2026-11-01 比对组组10）
 _AR_CASE_RE = _re.compile(r"(\d)\s*(?:AR|ar|aR)(?![A-Za-z])")
@@ -1042,6 +1046,18 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
         others = [p for p in parts[:-1] if _GLASS_HEAD_RE.match(p) and not _is_film(p) and not _SPACER_PART_RE.search(p)]
         if lm and others and not any(_GLASS_COLOR_RE.search(p[_GLASS_HEAD_RE.match(p).end():]) for p in others):
             all_color = lm.group(1)
+    if not all_color and len(parts) > 1:
+        # 「15+pvb+15双超白钢化夹胶」「8+pvb+8+16A黑铝+12全超白钢化夹胶中空」（2026-11-05 比对组组11，员工合同每一片都写超白）：
+        # 写在最后一片后面的「双超白」「全超白」说的是每一片的颜色（行业通用的写法：双 = 两片都是，全 = 每一片都是），
+        # 写进每一片、最后那一片后面不留；跟着它的钢化程度照「品种字样」那样写进每一片（夹胶两片一片写了、另一片照写）
+        sm = _SPREAD_COLOR_RE.search(parts[-1])
+        glass_n = sum(1 for p in parts if _GLASS_HEAD_RE.match(p) and not _is_film(p) and not _SPACER_PART_RE.search(p))
+        if sm and _GLASS_HEAD_RE.match(parts[-1]) and glass_n >= 2 and (sm.group(1) == "全" or glass_n == 2):
+            all_color = "超白" if sm.group(2) == "超白" else "白玻"
+            tail_temper = sm.group(3) or ""
+            parts[-1] = parts[-1][:sm.start()].rstrip()
+            if tail_temper:
+                pane_temper = pane_temper or ("半钢化" if "半" in tail_temper else "钢化")
     # CAD 图纸上的钢化代号（「HS8」「TP15mm厚」，2026-10-28 比对组组9）：HS = 半钢化、TP / FT = 钢化，代号拿掉、
     # 厚度照常补 mm、钢化程度写在这一片末尾；最后一片后面的「中空夹层超白玻璃」是整块玻璃的品种与颜色（同「（全超白）」）
     code_temper: dict[int, str] = {}

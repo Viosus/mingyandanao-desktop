@@ -115,12 +115,20 @@ class FormResult:
     #: 缺漏确认窗里问一句、编辑框空着开（`_config_asks`）；`config_ask_sources` 是每一问管的是填表那一份 JSON 里哪几种写法
     config_asks: list = field(default_factory=list)
     config_ask_sources: dict = field(default_factory=dict)
+    #: 附加计费按个收、原文没写几个（2026-11-05 比对组组11「木箱包装300元/个」）：[(键 `EXTRA_ASK` + 序号, 中文名, [])]，
+    #: 缺漏确认窗里问、空着开（`_extra_qty_asks`）；人答了由 `rebuild` 写进那一行的数量、整个 `_build` 重跑
+    extra_asks: list = field(default_factory=list)
 
 
 #: 缺漏确认窗里「程序规则要问人」那几格的键前缀（模板上的键都是英文小写，撞不上）
 PROGRAM_ASK = "program:"
 #: 缺漏确认窗里「产品名称有一层认不出」那几问的键前缀（2026-11-01，`_config_asks`）
 CONFIG_ASK = "config:"
+#: 缺漏确认窗里「附加计费按个收、没写几个」那几问的键前缀（2026-11-05，`_extra_qty_asks`）；后面接填表那一份 JSON 里
+#: `extras` 的第几行（只数是字典的行）
+EXTRA_ASK = "extra:"
+#: 人在确认窗里答的附加计费数量，`rebuild` 写进填表那一份 JSON 的这个键：{行号: 数量}（模型交回的 JSON 里不会有下划线打头的键）
+_EXTRA_ANSWERS = "_extra_qty"
 
 
 def _cfg() -> dict:
@@ -444,7 +452,7 @@ def apply_answers(values: dict, data: dict, filled: dict) -> tuple[dict, dict, l
 
     # 两遍不一样的那几格（`twice:` 打头）由 `rebuild` 并进来，不在这里（2026-10-23）
     got = {k: str(v).strip() for k, v in (filled or {}).items()
-           if str(v or "").strip() and not str(k).startswith((TWICE_ASK, CONFIG_ASK)) and str(k) != FRAME_ASK}
+           if str(v or "").strip() and not str(k).startswith((TWICE_ASK, CONFIG_ASK, EXTRA_ASK)) and str(k) != FRAME_ASK}
     said: list[str] = []
     # 程序规则问人的那几项（2026-10-09）：人填的写成加工要求的一行（接在编号条目末尾，原有的行一个字不动）
     asked = {k[len(PROGRAM_ASK):]: v for k, v in got.items() if k.startswith(PROGRAM_ASK)}
@@ -503,6 +511,15 @@ def rebuild(form: FormResult, answers: dict) -> tuple[dict, dict] | None:
             # 副框米数（2026-10-27）：写进填表那一份，`_build` 里 `_ensure_frame_extras` 照它填米数
             if _frame_answer(text) is not None:
                 obj[_FRAME_ANSWER] = text
+                changed = True
+            continue
+        if str(key).startswith(EXTRA_ASK):
+            # 附加计费的数量（2026-11-05）：记进填表那一份（`_EXTRA_ANSWERS`，按问的那一格的行号），`_build` 里照它填那一行的数量、
+            # `price_fill.fill_items` 照它算金额、合计跟着算。程序照原件补的那一行（`_ensure_box_extras`）不在模型那一份里，所以不改那一行
+            got = _frame_answer(text)
+            row = str(key)[len(EXTRA_ASK):]
+            if got is not None and row.isdigit():
+                obj.setdefault(_EXTRA_ANSWERS, {})[row] = _fmt(got)
                 changed = True
             continue
         if str(key).startswith(CONFIG_ASK):
@@ -1613,7 +1630,8 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
 
         out.prebuild = {"obj": copy.deepcopy(obj), "kwargs": build_kwargs}
     _build(out, obj, **build_kwargs)
-    if not (twice_res is not None and twice_res.cells) and out.frame_ask is None and not out.config_asks:
+    if (not (twice_res is not None and twice_res.cells) and out.frame_ask is None and not out.config_asks
+            and not out.extra_asks):
         out.prebuild = {}               # 确认窗里没有要整个重算的那几问：不留这一份
     if twice_res is not None and out.ok:
         twice.asks_after_build(twice_res, out.data, out.values, blank_keys)
@@ -2267,6 +2285,61 @@ def _meters_said(value, text: str) -> bool:
     return any(abs(float(m.group(1)) - n) < 1e-6 for m in _METERS_SAID_RE.finditer(str(text or "")))
 
 
+#: 按件数收的附加计费的单位（木箱几个、U 槽几根）：没写几件的在缺漏确认窗里问（米、平方这种按量收的另有算法，不在这里）
+_COUNT_UNITS = ("个", "只", "件", "套", "根", "块", "箱", "樘")
+#: 「木箱包装」「纸箱包装」这种名字：附加计费那一行写成「木箱共计1个」（员工合同的写法），「包装」两个字不要
+_BOX_PACK_NAME_RE = re.compile(r"^(.{0,6}箱)包装(?:费)?$")
+
+
+#: 原件里按个报的箱子价：「木箱包装300元/个」「木箱 300/个」「包装箱每个200元」
+_BOX_PRICE_RE = re.compile(r"(木箱|纸箱|铁箱|包装箱)(?:包装)?\s*(?:费)?\s*(?:每[个只套])?\s*(\d+(?:\.\d+)?)\s*元?\s*/?\s*(个|只|套)")
+_BOX_NEG_RE = re.compile(r"(?:不|无|免|没|无需|不需要|不用)\s*(?:要|用)?\s*$")
+
+
+def _ensure_box_extras(out: FormResult, extras: list[dict], text: str) -> None:
+    """原件按个报了箱子的价（「木箱包装300元/个」）而附加计费里没有箱子那一行：照原件补一行（名字、单位、单价取原件，
+    数量空着、交给 `_extra_qty_asks` 在确认窗里问）。原件里报了几个不一样的价、或者已经有箱子那一行的不动。"""
+    if any(re.search(r"箱", str(ex.get("name") or "")) for ex in extras):
+        return
+    src = str(text or "")
+    found = []
+    for m in _BOX_PRICE_RE.finditer(src):
+        if _BOX_NEG_RE.search(src[max(0, m.start() - 4):m.start()]):
+            continue
+        found.append((m.group(1), float(m.group(2)), m.group(3)))
+    if len({(n, p, u) for n, p, u in found}) != 1:
+        return
+    name, price, unit = found[0]
+    extras.append({"name": name, "qty": None, "unit": unit, "unit_price": price, "amount": None})
+    out.flags.append(f"原件写着{name}按{unit}收、每{unit} {_fmt(price)} 元，附加计费补了一行「{name}」。")
+
+
+def _extra_qty_asks(out: FormResult, extras: list[dict], rows: dict | None = None, answered=None) -> None:
+    """附加计费里**按个收、原文没写几个**的那几行（就地改 `extras`、记进 `out.extra_asks`）。
+    2026-11-05 比对组组11：聊天截图「木箱包装300元/个」，没说几个箱子；转出来只印「木箱包装 | 300元/个」，金额、合计、
+    应付余额全空着，员工合同写「木箱共计1个 | 300元/个 | 300」——几个箱子是员工自己知道的。**程序不猜个数**（铁律 3），
+    缺漏确认窗里问「木箱数量（个）」、空着开，人答了由 `rebuild` 写进这一行的数量、整个 `_build` 重跑。
+    副框那几行有自己的算法（`_ensure_frame_extras`），整笔收的（运费 1 项）不问。
+    顺带：名字「木箱包装」写成「木箱」（附加计费那一行印成「木箱共计1个」）。"""
+    out.extra_asks = []
+    for i, ex in enumerate(extras):
+        name = str(ex.get("name") or "").strip()
+        m = _BOX_PACK_NAME_RE.match(name)
+        if m:
+            ex["name"] = name = m.group(1)
+        unit = str(ex.get("unit") or "").strip()
+        if (ex.get("qty") is not None or ex.get("amount") is not None or ex.get("unit_price") is None
+                or unit not in _COUNT_UNITS or _FRAME_WORD_RE.search(name) or not name):
+            continue
+        # 行号：模型交回的那几行按它在填表那一份里的位置，程序补的那一行按它在这一份里的位置（同一份 JSON 每次算出来一样）
+        row = (rows or {}).get(id(ex), i)
+        got = _num((answered or {}).get(str(row))) if isinstance(answered, dict) else None
+        if got is not None:
+            ex["qty"] = got             # 人在确认窗里答了（`rebuild`）
+            continue
+        out.extra_asks.append((f"{EXTRA_ASK}{row}", f"{name}数量（{unit}）", []))
+
+
 def _vet_frame_extras(out: FormResult, extras: list[dict], text: str, hints=None) -> None:
     """模型交回的副框按米收那几行先过一道（2026-11-02 用户「副框问题要修」；比对组组10「优化转换规则」真跑：料单 Sheet2 只列了
     副框编号 / 长度 / 数量、一个价钱都没有，模型照它写了五行「副框共计8米」——**数量当成了米数**、没有单价也没有金额，合计、
@@ -2361,6 +2434,8 @@ def _build(out: FormResult, obj: dict, layout_key: str,
             "unit": _s(raw.get("unit")), "unit_price": _num(raw.get("unit_price")),
             "amount": _num(raw.get("amount")),
         })
+    # 每一行附加计费是填表那一份 `extras` 里的第几行（副框那几行会被并、被拿掉，问数量那一格按这个回写，`_extra_qty_asks`）
+    extra_rows = {id(ex): i for i, ex in enumerate(extras)}
     if not items:
         # **照样往下走，出一份表体空着的单据**（2026-09-18 用户「转格式的时候信息不全
         # 也需要能出一张填了一点但是没填完的表，不要直接不出了」）。在此之前这里直接
@@ -2372,8 +2447,11 @@ def _build(out: FormResult, obj: dict, layout_key: str,
                          "（可能它本来就不是一份带明细的单据）。")
 
     mode = _delivery_mode(_s(obj.get("delivery_mode")))
+    customer, said = complete_company_name(_s(obj.get("customer")))
+    if said:
+        out.flags.append(said)
     data: dict = {
-        "customer": _s(obj.get("customer")),
+        "customer": customer,
         # 「合同号」那一格 = 这一单的订单号，程序填（2026-10-23 只用订单号）；模型交回的同名键不用
         "contract_no": str(order_no or "").strip(),
         "project_name": _s(obj.get("project_name")),
@@ -2450,12 +2528,17 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         data["program_bare"] = [a.name for a in asks if getattr(a, "bare", False)]
     if _has_requirements_block(layout_key):
         # 中空那一行里程序写得准的两样（2026-10-27 比对组组8）：暖边写「暖边条」、配置里有 Ar 的写「充氩气」
-        data["requirements"] = _tidy_insulating(data["requirements"], items)
+        data["requirements"] = _tidy_insulating(data["requirements"], items, source_text)
         # 一片夹胶都没有的单子不写「夹层：」那一行（2026-11-02 比对组组10 真跑：模型照规则写了「夹层：PVB透明胶片；」）
         data["requirements"] = _drop_laminate_line(data["requirements"], items, source_text)
         # 均质那一行照产品名称写（2026-11-01 比对组组10：模型一遍没写、一遍写成「12mm全钢化做均质处理」，8mm 那片漏了）
         data["requirements"] = _heat_soak_line(data["requirements"], items)
         data["requirements"] = _apply_wording(data["requirements"], mode, source=source_text)
+        # 同一样不写两遍（2026-11-05 比对组组11，用户：「把程序的逻辑相关的部分写死，比如“不要在加工要求中重复某一要求”」）：
+        # 一字不差的行只留一行，同一道工序几行并成一行（`req_assemble.merge_lines`）。跑在最后——程序规则补的、固定话术贴的都算进来
+        from bll.formats.req_assemble import merge_lines
+
+        data["requirements"] = "\n".join(merge_lines(str(data["requirements"] or "").splitlines()))
     # 原件给了价格就由程序算价（2026-10-12，程序规则）：面积、金额只补原件没写的那几格，原件写着的一个不动。
     # 对账单不走这里：它在表里按本厂的最低计费面积写面积与金额的公式，自己就会算（`exports_statement_xls`）
     from bll.formats import price_fill
@@ -2467,6 +2550,11 @@ def _build(out: FormResult, obj: dict, layout_key: str,
     # 副框按米收、原文没写多少米：米数按原文说的 / 图纸上画的那几条边算（2026-10-27 / 11-03），金额接着由 `fill_items` 按米数 × 单价算
     _ensure_frame_extras(out, items, extras, source_text, edges=frame_edges, answered=obj.get(_FRAME_ANSWER),
                          hints=frame_hints)
+    if not (facts is not None and getattr(facts, "money", None)):
+        # 原件写着「木箱包装300元/个」、模型没交那一行（2026-11-05 比对组组11 真跑三遍里一遍）：照原件补一行，个数留给下面问
+        _ensure_box_extras(out, extras, source_text)
+    # 按个收、没写几个的附加计费（木箱 300 元/个）：名字写成「木箱」，数量在缺漏确认窗里问（2026-11-05 比对组组11）
+    _extra_qty_asks(out, extras, extra_rows, answered=obj.get(_EXTRA_ANSWERS))
     priced = (price_fill.fill_items(items, extras, fix_rounded_area=not by_program,
                                     min_area=_contract_min_area(layout_key))
               if layout_key not in _PRICED_BY_SHEET else price_fill.Priced())
@@ -2522,6 +2610,20 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         bits.append(f"另有 {len(texts)} 段文字（付款方式 / 备注这类）随产物附出")
         out.flags.extend(f"{_s(t.get('title')) or '一段文字'}：{_s(t.get('body'))[:60]}" for t in texts[:5])
     out.note = "。".join(bits)
+
+
+#: 公司名写到「有限」「有限责任」就断了的（2026-11-05 比对组组11：聊天里写「河北佰卓宏飞建筑材料有限 做个订单就行」，
+#: 员工合同写「河北佰卓宏飞建筑材料有限公司」）
+_CUT_COMPANY_RE = re.compile(r"(?:有限|有限责任)$")
+
+
+def complete_company_name(name: str) -> tuple[str, str]:
+    """需方写到「有限」「有限责任」就断了的补上「公司」（程序逻辑，写死：中国的公司名「有限」后面只能是「公司」）。
+    回 (名字, 说给人听的那句；没动是空串)。别的一个字不动。"""
+    name = str(name or "").strip()
+    if not name or not _CUT_COMPANY_RE.search(name) or len(name) < 6:
+        return name, ""
+    return f"{name}公司", f"需方「{name}」后面补了「公司」。"
 
 
 def _contract_min_area(layout_key: str) -> float:
@@ -2749,7 +2851,12 @@ def _drop_laminate_line(requirements: str, items: list[dict], source_text: str) 
     return "\n".join(kept) if len(kept) != len(lines) else str(requirements or "")
 
 
-def _tidy_insulating(requirements: str, items: list[dict]) -> str:
+#: 原件里说了充氩气 / 充气的样子；中空那一行里「充氩气」「充气」那一项
+_ARGON_SAID_RE = re.compile(r"氩|充气|\d\s*(?:Ar|AR|ar)(?![A-Za-z])")
+_ARGON_ITEM_RE = re.compile(r"^(?:充氩气|充氩|充气|氩气)$")
+
+
+def _tidy_insulating(requirements: str, items: list[dict], source_text: str = "") -> str:
     """中空那一行里程序写得准的两样（2026-10-27 比对组组8：员工写「中空：暖边条，黑色结构胶，充氩气；…」，转出来的是
     「中空：暖边，飞边见图纸；」或「中空：暖边铝条，…」）。
     - 暖边写「暖边条」：「暖边」「暖边铝条」「暖边间隔条」一律换成「暖边条」（前面的颜色留着），规则 38 里那一句同改；
@@ -2780,6 +2887,13 @@ def _tidy_insulating(requirements: str, items: list[dict]) -> str:
     ar = any(_AR_LAYER_RE.search(str(it.get("product_config") or "")) for it in items)
     if ar and not any(re.search(r"氩|充气|Ar|AR", p) for p in parts):
         parts.append("充氩气")
+        changed = True
+    configs = [str(it.get("product_config") or "") for it in items]
+    if (not ar and configs and all(configs) and str(source_text or "").strip()
+            and not _ARGON_SAID_RE.search(source_text) and any(_ARGON_ITEM_RE.search(p) for p in parts)):
+        # 配置里的中空层都是 A（不充气）、原件一个字没提氩气，模型却写了「充氩气」（2026-11-05 比对组组11 真跑：「16A黑铝」，
+        # 三遍里一遍写了「充氩气」）：拿掉。「Ar 写充氩气，A 不写」由程序定，不靠模型记得
+        parts = [p for p in parts if not _ARGON_ITEM_RE.search(p)]
         changed = True
 
     def said(items_: list[str], rest_: str) -> list[str]:

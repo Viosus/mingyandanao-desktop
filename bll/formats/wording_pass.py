@@ -92,6 +92,8 @@ _PLAIN_MARK_WRITTEN_RE = re.compile(r"(?:正常)?打(?:钢化)?标(?!签|识)")
 _NEG_MARK_RE = re.compile(r"(?:不|非|无需|无须|不用|不做|不要|不需要|不必|免)\s*打?[^，,。；;\n]{0,6}?标(?!签|识)")
 _OWN_SPAN_RE = re.compile(r"客户[^，,。；;\n]{0,4}标|自带标|(?:蒙砂)?(?:油)?印[^，,。；;\n]{0,4}标|商标|正标|反标|LOGO|logo|Logo")
 CCC_MARK = "打CCC标+代码"
+#: 光秃秃的「打CCC标」（后面没接「+代码」）
+_BARE_CCC_RE = re.compile(r"打\s*(?:CCC|3C|ccc|3c)\s*标(?!\s*\+?\s*代码)")
 
 
 def plain_mark_said(source: str) -> bool:
@@ -323,6 +325,42 @@ def pack_line(lines, source: str, place: str = "", mode: str = "") -> tuple[str,
     return new, f"包装那{'几' if len(given) > 1 else '一'}行{shown}按本厂写法{'合成' if len(given) > 1 else '改成'}「{new}」"
 
 
+def packaging_in(lines, source: str) -> str:
+    """几行包装话里说的包装（贴膜、珍珠棉、铁架、箱子），只认原件也提到了的（同 `packaging_of` 的认法）；一样都没有写「裸片」。
+    给「几种玻璃包得不一样」那一种用（`pack_line_by_product`）。"""
+    text = "，".join(str(x) for x in ([lines] if isinstance(lines, str) else lines or []))
+    src = re.sub(r"\s+", "", str(source or ""))
+    mine = re.sub(r"\s+", "", text)
+    film = film_wrap_of(text) if film_wrap_of(source) else ""
+    parts = [film] + [w for w in _PACK_WORDS if w != "裸片" and _mentioned(mine, w) and _mentioned(src, w)]
+    said_boxes = set(box_kinds_of(source))
+    boxes = [b for b in box_kinds_of(text) if b in said_boxes]
+    if boxes:
+        parts.append("+".join(boxes) + "包装")
+    return "+".join(p for p in parts if p) or "裸片"
+
+
+def pack_line_by_product(common: list[str], groups: list[tuple[str, list[str]]], source: str,
+                         place: str = "", mode: str = "") -> tuple[str, str]:
+    """几种玻璃包得不一样时的包装与提货那一行（2026-11-05 比对组组11：两种夹胶玻璃「木箱包装300元/个」、夹胶中空那一种
+    「无需木箱包装」，员工写「单夹胶玻璃木箱包装，中空夹层玻璃裸片，自提。」；原先几行并成一句「木箱包装，自提。」）。
+    `groups`：[(叫法, 这一种写的包装那几行)]；没写的那一种照都一样的那几行、再没有写「裸片」。提货那半句照 `pack_line` 的认法。
+    几种包得一样（或者分不出来）照旧交给 `pack_line`。回 (那一行, 说给人听的那句)。"""
+    every = list(common or []) + [x for _lab, lines in groups for x in lines]
+    base, why = pack_line(every, source, place, mode)
+    if not groups or not any(lines for _lab, lines in groups):
+        return base, why
+    shared = packaging_in(common, source) if common else ""
+    packs = [(lab, packaging_in(lines, source) if lines else (shared or "裸片")) for lab, lines in groups]
+    if len({p for _lab, p in packs}) <= 1:
+        return base, why
+    m = re.match(r"^(.*?)，(.+?)。?$", base)
+    delivery = m.group(2) if m else ""
+    line = "，".join(f"{lab}{pack}" for lab, pack in packs) + (f"，{delivery}。" if delivery else "。")
+    shown = "".join(f"「{x}」" for x in every)
+    return line, f"包装那几行{shown}按每一种玻璃分开写成「{line}」"
+
+
 @dataclass
 class Result:
     ran: bool = False
@@ -551,10 +589,11 @@ def _req_prompt(current: str, rules_text: str, excerpt: str, configs: list[str],
     blind_note = ("原件是扫描件，你看不到原件：只按第一遍抄回的内容改写法与顺序，原件没有的一个字都不添。\n"
                   if blind else "")
     label = "第一遍抄回的说明与备注里有关的几行" if blind else "原件里和加工要求有关的原句"
+    multi = len(configs or []) >= 2
+    shape = MULTI_SHAPE if multi else '{"requirements": ["一行一样", "一行一样"]}\n'
     return (
         "把这份单据的加工要求整理成本厂的写法。只输出一个 JSON 对象：\n"
-        + blind_note +
-        '{"requirements": ["一行一样", "一行一样"]}\n'
+        + blind_note + shape +
         "只整理写法与顺序：原件里有的一样都不许漏、原件里没有的一样都不许添（没写就不写，不写「无」）；"
         "规则里写明「照配置写」的那一行按下面【这份单据的玻璃配置】写，配置里有的就算原件有的；"
         "每一行里的数字、面数、膜系号都要是原件写着的。\n"
@@ -566,6 +605,35 @@ def _req_prompt(current: str, rules_text: str, excerpt: str, configs: list[str],
         + (f"{fixed_lines}；" if fixed_lines else "")
         + "「项目名称：…」那一行；原件没写的磨边、钢化标、铝条、结构胶由程序按本厂缺省补或问人，你不用补。\n"
     )
+
+
+#: 一单有几种玻璃时整理加工要求要的样子（2026-11-05 比对组组11：模型照原件一行一行写，同一句写三遍、哪一种不打钢化标分不出来）。
+#: 模型只说每一种要什么；写上是哪一种、同一样并成一行、不写两遍由程序做（`req_assemble`，写死）
+MULTI_SHAPE = (
+    '{"requirements": ["几种玻璃都一样的那几行，一行一样"], '
+    '"by_product": [{"product": "照【这份单据的玻璃配置】里那一行原样抄", '
+    '"requirements": ["只有这一种才有、或者这一种和别的写法不一样的那几行"]}]}\n'
+    "这一单有几种玻璃：几种都一样的写进 requirements，同一样只写一次，别照原件一行一行重复写；"
+    "只有某一种才有、或者某一种和别的不一样的（这一种不打钢化标、那一种打 CCC 标；只有这一种要封边；这一种木箱包装、"
+    "那一种裸片），写进 by_product 里那一种下面，那一行照常写「钢化：…；」，不用写是哪一种玻璃（程序会写上）。"
+    "包装与提货那一行：几种包得一样就写一行在 requirements，不一样就每一种各写一行在它自己下面。\n"
+)
+
+
+def _groups_of(answer, configs: list[str]) -> list[tuple[str, list[str]]]:
+    """`by_product` 那几组：[(对上的配置, 这一种的几行)]。对不上配置清单的那一组回 ("", 几行)——调用方当都一样的那几行用。"""
+    from bll.formats.req_assemble import match_config
+
+    got = answer.get("by_product") if isinstance(answer, dict) else None
+    out: list[tuple[str, list[str]]] = []
+    for g in got if isinstance(got, list) else []:
+        if not isinstance(g, dict):
+            continue
+        lines = _lines_of(g)
+        if not lines:
+            continue
+        out.append((match_config(str(g.get("product") or ""), configs), lines))
+    return out
 
 
 def _lines_of(answer) -> list[str]:
@@ -617,6 +685,32 @@ def _vet_lines(lines: list[str], source: str, program_rules, res: Result, place:
                mode: str = "") -> list[str]:
     """逐句核（原文为空时只去固定行与项目名称行）。核不过的那一截拿掉、记进 `res.dropped`。
     `place` / `mode`：第一遍交回的送货地点与提货方式，包装那一行的提货半句核不上时用它们（`pack_line`）。"""
+    out, packs = _vet_each(lines, source, program_rules, res, {})
+    return _finish(out, packs, bool(lines), source, res, place, mode)
+
+
+def _finish(out: list[str], packs: list[str], had_lines: bool, source: str, res: Result,
+            place: str = "", mode: str = "", pack: str | None = None) -> list[str]:
+    """逐句核完之后的两步：原件写「正常打标」的补 CCC，包装与提货那一行定型接在末尾（`pack` 给了就用它）。"""
+    has_source = bool(str(source or "").strip())
+    if had_lines and has_source and plain_mark_said(source):
+        # 原件写「正常打标」= 钢化：打CCC标+代码（2026-10-25）。程序规则 29 见到「打标」就当原件写了、不问；模型漏写时这一行就没了——
+        # 由程序补上（钢化那一行有就接在后面，没有就补一行；原件说了客户的标或不打标的不补）
+        out, why = _ensure_ccc_mark(out)
+        if why:
+            res.dropped.append(why)
+    if had_lines:
+        # 规则 38：包装与提货那一行每一份都写、排在最后；模型写了几行的合成一行，漏了的按原件里提到的包装补上
+        if pack is None:
+            pack, why = pack_line(packs, source, place, mode)
+            if why:
+                res.dropped.append(why)
+        out = [*out, pack]
+    return out
+
+
+def _vet_each(lines: list[str], source: str, program_rules, res: Result, state: dict) -> tuple[list[str], list[str]]:
+    """一组行逐句核：回 (核过的行, 包装与提货那几行——收着交给 `pack_line` 合成)。`state` 在几组之间共用（磨边只问一次）。"""
     from bll.formats.ai_convert import num_in_text
     from bll.formats.ai_form import _wording_core
     from bll.rules import program
@@ -627,7 +721,7 @@ def _vet_lines(lines: list[str], source: str, program_rules, res: Result, place:
     odd_shape = bool(ODD_SHAPE_RE.search(source or "")) if has_source else False
     grind = _fill_default(program_rules, "磨边")
     out: list[str] = []
-    grind_done = False
+    grind_done = bool(state.get("grind_done"))
     packs: list[str] = []
     for raw in lines:
         line = raw.strip()
@@ -675,19 +769,8 @@ def _vet_lines(lines: list[str], source: str, program_rules, res: Result, place:
                 res.dropped.append(f"「{line}」里的数 {'、'.join(bad)} 原件里没有，这一行拿掉了")
                 continue
         out.append(line)
-    if lines and has_source and plain_mark_said(source):
-        # 原件写「正常打标」= 钢化：打CCC标+代码（2026-10-25）。程序规则 29 见到「打标」就当原件写了、不问；模型漏写时这一行就没了——
-        # 由程序补上（钢化那一行有就接在后面，没有就补一行；原件说了客户的标或不打标的不补）
-        out, why = _ensure_ccc_mark(out)
-        if why:
-            res.dropped.append(why)
-    if lines:
-        # 规则 38：包装与提货那一行每一份都写、排在最后；模型写了几行的合成一行，漏了的按原件里提到的包装补上
-        new, why = pack_line(packs, source, place, mode)
-        if why:
-            res.dropped.append(why)
-        out.append(new)
-    return out
+    state["grind_done"] = grind_done
+    return out, packs
 
 
 _TEMPER_LINE_RE = re.compile(r"^钢化\s*[：:]\s*(.*?)\s*[。；;，,.]*$")
@@ -817,6 +900,11 @@ def _vet_line(line: str, source: str, faces: set[str]) -> tuple[str, str]:
             text = _PLAIN_MARK_WRITTEN_RE.sub(CCC_MARK, text)
             text = _dedupe_items(text)
             notes.append(f"「正常打标」是打本厂的 CCC 标，写成「{CCC_MARK}」")
+        elif plain and not _CCC_RE.search(source) and _BARE_CCC_RE.search(text):
+            # 原件只说「正常打标」、一个字没提 CCC：模型写成光秃秃的「打CCC标」（2026-11-05 比对组组11 真跑），
+            # 写成本厂那一句「打CCC标+代码」——「只打 CCC」那种写法要原件明说了才有
+            text = _BARE_CCC_RE.sub(CCC_MARK, text)
+            notes.append(f"「正常打标」是打本厂的 CCC 标，「打CCC标」写成「{CCC_MARK}」")
     if _FILM_SPAN_RE.search(text):
         # 贴膜是包装（2026-10-23 比对组组7：手写「双面贴膜结构胶」抄成一串，模型写成「中空：充氩气，双面贴膜结构胶；」；
         # 2026-10-26 用户：「所有贴膜的信息归到包装的加工要求」）。哪一行里都拿掉，包装那一行由 `pack_line` 按原件写
@@ -855,6 +943,48 @@ def _vet_line(line: str, source: str, faces: set[str]) -> tuple[str, str]:
     if notes:
         return text, "；".join(notes) + f"——「{line}」改成「{text}」"
     return text, ""
+
+
+def _assemble_answer(answer, configs: list[str], source: str, program_rules, res: Result, *,
+                     place: str = "", mode: str = "") -> list[str]:
+    """模型交回的加工要求 → 逐句核过、拼好的几行（包装与提货那一行在末尾）。
+    几种玻璃（`by_product`，2026-11-05 比对组组11）：都一样的与每一种自己的分开核，再交给 `req_assemble.assemble` 写上
+    是哪一种、同一样并成一行；包装按每一种各写各的（`pack_line_by_product`）。对不上配置的那一组当都一样的那几行。
+    一种玻璃的照旧，最后都过一遍 `req_assemble.merge_lines`（同一样不写两遍，写死）。"""
+    from bll.formats.req_assemble import assemble, attribute, labels_for, merge_lines
+
+    common = _lines_of(answer)
+    groups = _groups_of(answer, configs) if len(configs or []) >= 2 else []
+    for cfg, lines in groups:
+        if not cfg:
+            common.extend(lines)
+    groups = [(cfg, lines) for cfg, lines in groups if cfg]
+    if len(configs or []) < 2:
+        return merge_lines(_vet_lines(common, source, program_rules, res, place, mode))
+    labels = labels_for(configs)
+    state: dict = {}
+    kept, packs = _vet_each(common, source, program_rules, res, state)
+    vetted: list[tuple[str, str, list[str]]] = []
+    group_packs: list[tuple[str, list[str]]] = []
+    merged: dict[str, tuple[list[str], list[str]]] = {}
+    for cfg, lines in groups:
+        got, gp = _vet_each(lines, source, program_rules, res, state)
+        prev = merged.get(cfg, ([], []))
+        merged[cfg] = (prev[0] + got, prev[1] + gp)
+    for cfg in configs:
+        if cfg in merged:
+            vetted.append((cfg, labels.get(cfg, cfg), merged[cfg][0]))
+            group_packs.append((labels.get(cfg, cfg), merged[cfg][1]))
+        else:
+            vetted.append((cfg, labels.get(cfg, cfg), []))
+            group_packs.append((labels.get(cfg, cfg), []))
+    # 都一样那一份里、原件里只写在某几种那几行的项，挪到那几种下面（`attribute`，只看原件）
+    kept, vetted = attribute(kept, vetted, source)
+    out = assemble(kept, vetted)
+    pack, why = pack_line_by_product(packs, group_packs, source, place, mode)
+    if why:
+        res.dropped.append(why)
+    return merge_lines(_finish(out, [], True, source, res, place, mode, pack=pack))
 
 
 # ---------------------------------------------------------------- 入口
@@ -910,9 +1040,9 @@ def run(obj: dict, *, source_text: str, pdf=None, rule_pages, facts, program_rul
         if err:
             res.error = " ".join(s for s in (res.error, f"加工要求那一步没成：{err}") if s)
         else:
-            lines = _vet_lines(_lines_of(answer), basis, program_rules, res,
-                               place=str(obj.get("delivery_place") or ""),
-                               mode=str(obj.get("delivery_mode") or ""))
+            lines = _assemble_answer(answer, configs, basis, program_rules, res,
+                                     place=str(obj.get("delivery_place") or ""),
+                                     mode=str(obj.get("delivery_mode") or ""))
             lines = program.sort_by_process(lines)      # 磨边 → 钢化 → … → 夹层 → 中空，认不出的照旧排后面
             if lines or not current.strip():
                 new = "\n".join(lines)

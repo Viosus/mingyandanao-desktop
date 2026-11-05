@@ -393,7 +393,11 @@ def test_the_window_lists_what_the_conversion_would_carry(monkeypatch, db_file, 
         if layout in ("contract", "contract_flat"):
             # 合同 = 各种单据（旧的 common）+ 合同那几条
             assert groups >= {"forms", "layout"}
-            assert all(line.page.layout in ("any", "forms", "contract", "drawing") for line in win.panel.lines)
+            # 勾了几种版式的（2026-11-05 归类时挪进随包的那几条：合同、订单、订货明细）只要里面有合同就算
+            from bll.knowledge.model import layout_set
+
+            assert all(line.page.layout in ("any", "forms", "contract", "drawing")
+                       or "contract" in (layout_set(line.page.layout) or ()) for line in win.panel.lines)
             assert any(win.panel.table.item(i, 0).text() == "加工承揽合同" for i in range(len(win.panel.rows)))
         if layout == "order":
             assert all(line.page.layout != "contract" for line in win.panel.lines), "订单不带合同的规则"
@@ -1059,7 +1063,9 @@ def test_the_detail_path_now_carries_the_rules(tmp_path, monkeypatch) -> None:
     assert path and seen
     want = assemble(_ctx("detail"))
     assert [p.title for p in want.rule_pages if p.source != "shipped"] == ["都适用的那条", "明细的那条"]
-    assert [p.slug for p in want.rule_pages if p.source == "shipped"] == ["fmt-detail-remarks"]
+    # 随包的：明细自己那一条，加上 2026-11-05 归类时从公司库挪进随包、版式里勾了订货明细的那四条
+    assert [p.slug for p in want.rule_pages if p.source == "shipped"] == [
+        "fmt-detail-remarks", "不写入合同的玻璃", "比对组-玻璃肋也要做", "jx-chat-unit-price", "比对组-改过的单子与手写记号"]
     assert RULES_HEAD_HARD in seen[-1]          # 带着随包那条明细规则（程序规则）时是这一版抬头
     for p in want.rule_pages:
         assert f"【{p.title}】" in seen[-1]
@@ -1073,7 +1079,11 @@ def test_the_detail_path_now_carries_the_rules(tmp_path, monkeypatch) -> None:
     seen.clear()
     any_export.export_content_as(src, fmt="xlsx", layout_key="detail", out_path=tmp_path / "明细2.xlsx")
     drawing = assemble(_ctx("detail", drawing=True))
-    assert {p.layout for p in drawing.rule_pages} == {"any", "detail", "drawing"}
+    from bll.knowledge.model import layout_set
+
+    # 勾了几种版式的（2026-11-05 挪进随包的那几条）里面有订货明细就算
+    assert {("detail" if "detail" in (layout_set(p.layout) or ()) and p.layout not in ("any", "drawing") else p.layout)
+            for p in drawing.rule_pages} == {"any", "detail", "drawing"}
     assert len(drawing.rules) > len(want.rules)
     for p in drawing.rule_pages:
         assert f"【{p.title}】" in seen[-1]

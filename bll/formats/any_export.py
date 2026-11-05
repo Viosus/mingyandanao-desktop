@@ -283,6 +283,9 @@ def _plan_asks(form, layout: ExcelLayout) -> list[tuple[str, str, str]]:
     # 下拉里是印出来的那一份；留空照它印
     for key, label, _choices in getattr(form, "config_asks", None) or []:
         out.append((key, label, ""))
+    # 附加计费按个收、没写几个（2026-11-05 比对组组11「木箱包装300元/个」，`ai_form._extra_qty_asks`）：空着问
+    for key, label, _choices in getattr(form, "extra_asks", None) or []:
+        out.append((key, label, ""))
     return out
 
 
@@ -534,11 +537,11 @@ def render_plan(plan: DocPlan, *, conn: sqlite3.Connection | None = None,
     data = dict(getattr(form, "data", {}) or {})
     if filled:
         got = {k: str(v).strip() for k, v in filled.items() if str(v or "").strip()}
-        from bll.formats.ai_form import CONFIG_ASK, FRAME_ASK
+        from bll.formats.ai_form import CONFIG_ASK, EXTRA_ASK, FRAME_ASK
         from bll.formats.twice import TWICE_ASK
 
-        # 两遍不一样的那几格、副框米数（2026-10-27）、产品名称（2026-11-01）：都要整个 `_build` 重跑
-        rebuilt = (TWICE_ASK, CONFIG_ASK)
+        # 两遍不一样的那几格、副框米数（2026-10-27）、产品名称（2026-11-01）、附加计费的数量（2026-11-05）：都要整个 `_build` 重跑
+        rebuilt = (TWICE_ASK, CONFIG_ASK, EXTRA_ASK)
         both = {k: v for k, v in got.items() if k.startswith(rebuilt) or k == FRAME_ASK}
         if both:
             # 两遍不一样的那几格人答了（2026-10-23）：写进填表那一份、整个 `_build` 重跑（面积金额合计跟着重算）
