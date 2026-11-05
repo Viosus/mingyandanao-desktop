@@ -1,0 +1,908 @@
+"""资源页「文件」页签下面那张合同预览：照这一单已有的信息拼一张单据，空着的格子标红，人能往里填字（2026-11-04）。
+
+用户原话：「给ai收件箱做一个新的展现格式：点进云文件夹的时候第一时间会看到所有的文件，在所有文件的下面会出现一张
+根据已有信息做的合同，合同上空着的格子标红，用户可以自行往合同里面填字。虽然默认的是用合同格式预览，用户也需要能用
+其他的格式预览。」同一句里「把『ai收件箱』的tag改名为审单详情」——收件箱那棵树留在改了名的页签里，这里是它的另一种摆法。
+
+定位
+----
+纯 bll、零 Qt、**零模型**。界面那一层（`ui/widgets/doc_preview_view.py`、`activity/orders_activity.py`）在后台线程里调
+`build` / `save_edit`，回来只摆 `Preview`。
+
+拼法（全部是读，一个数不编，铁律 3）
+------------------------------------
+- **取数与接单页「按库里这一单出订单 / 合同」同一份**：`exports_order.collect_order_sheet`（料单逐片 / 合同价档、合计、
+  加工要求、定金）+ 表单预填 `forms.load_form_spec`（订单、客户资料、合同上读出来的、报价）+ 这一单存过的表单草稿；
+- 再补**收件箱有着落的项**（`handoff.item_value`：已收到 / 人工 / 已确认，可推断、有冲突的不补）：客户名称、项目名称、
+  下单 / 交货日期、联系人电话、送货地址、业务员；这一单原文里没有一句加工要求时，磨边 / 钢化 / 马克 / 胶片 / 铝条 / 充气 /
+  飞边 / 包装这几项照收件箱补进「下单信息」；料单、合同价档都没有时，收件箱从文本类原件里读到的逐行尺寸
+  （`products.Piece`，扫描件与图纸上读的那种要人核的不用）当表体；
+- **人在预览上填的字压过以上一切**（铁律 2：人明确写进去的那一份才作数），存在公司库 `form_drafts(form_key="doc-preview")`
+  一单一行（零 DDL），几种版式共用同一份——在合同上填的交货时间，换成订单看也在。
+- **渲染就是厂里那几份真模板**（`any_export._SHEET_RENDERERS`：加工承揽合同附 / 不附明细、订单、对账单两种），
+  `allow_empty=True`（缺什么空着出）。渲染那一刻开 `exports_piece_sheet.preview_marks`：每一格 `{{键}}`、表体每一行在哪儿、
+  空没空由渲染器自己记下（不按格子里的字反推——模板上的字与人填的字分不开）。
+
+哪几格能填、哪几格标红
+--------------------
+- 标红 = **空着、而且人能在这儿填**的格子：模板上的空（需方、交货时间、需方地址电话开户行…）、表体逐片的编号 / 高 / 宽 /
+  数量 / 单价、产品名称那一行、合同上的预付定金、提货方式（「代办运输 / 自提」都没勾）。
+- 程序算的不能填、不标红：面积、金额、合计、应结算货款、对账单结语（改了尺寸 / 单价它们自己跟着算）；订单号那一格只认
+  这一单的订单号（2026-10-23 只用订单号，在文件夹里「填订单号」）；本厂那几格（本厂资料）；合同那一张的汇总行（逐片在明细那一张改）。
+- **没有看价权限的账号**：单价、金额、合计、定金全拿掉再渲染（`strip_prices`，看价闸门照旧守着带价文书，这一份里没有价钱），
+  单价那一列不能填、不标红。
+
+纯 bll、零 Qt；连接由调用方开、调用方关。
+"""
+
+from __future__ import annotations
+
+import ast
+import os
+import re
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+#: 表单草稿里这一份的键（`form_drafts.form_key`，一单一行）
+FORM_KEY = "doc-preview"
+
+#: 预览能摆的几种版式，缺省第一种（用户：「默认的是用合同格式预览」）
+LAYOUTS = ("contract", "contract_flat", "order", "statement", "statement_plain")
+DEFAULT_LAYOUT = "contract"
+
+#: 渲染器的表单值取自哪一张表单（订单那一种问的是订单表单，别的都是合同表单）
+_FORM_OF = {"order": "order"}
+
+#: 模板上这几个空不能在预览上填（程序填的、本厂的、算出来的）
+_FIXED_KEYS = {"contract_no", "supplier", "summary", "pickup_ship", "pickup_self"}
+#: 「代办运输 / 自提」两个勾 = 表单的「交货方式」那一格
+_PICKUP_KEYS = {"pickup_ship", "pickup_self"}
+DELIVERY_MODES = ("乙方送货", "甲方自提", "工厂装柜")
+#: 多行的那一格（「加工要求」整栏）
+_MULTILINE_KEYS = {"requirements"}
+#: 日期那几格空着时印的是「    年    月    日」（不是空串），照有没有值判空
+_DATE_KEYS = {"order_date", "delivery_date", "statement_date"}
+
+#: 表体能填的角色；数字那几样要是数
+_ITEM_ROLES = ("glass_no", "height", "width", "qty", "unit_price")
+_NUMBER_ROLES = {"height", "width", "qty", "unit_price"}
+_PRICE_ROLES = {"unit_price", "amount"}
+#: 表体角色 → 取数结果里那一格的键
+_ITEM_KEY = {"glass_no": "glass_no", "height": "height_mm", "width": "width_mm", "qty": "qty",
+             "unit_price": "unit_price"}
+
+#: 收件箱那一项 → 表单那一格（表单那一格空着才补）。日期那一格合同叫 sign_date、订单叫 order_date
+_INBOX_FIELDS = (("customer", "customer"), ("project_name", "project_name"), ("delivery_date", "delivery_date"),
+                 ("contact_phone", "customer_tel"), ("delivery_address", "delivery_address"),
+                 ("salesman", "salesman"))
+#: 收件箱那一项 → 「下单信息」那一格（这一单原文里没有一句加工要求时才补）
+_INBOX_SHEET = (("edge", "edge"), ("temper", "temper"), ("mark", "mark"), ("mark_position", "mark_position"),
+                ("film_type", "pvb"), ("spacer_color", "spacer"), ("gas", "gas"), ("fly_edge", "fly_edge"),
+                ("packaging", "packaging"), ("shape", "shape"), ("cnc", "cnc"))
+
+#: 表体最多摆多少行、多少列（同 Excel 页的上限）
+MAX_ROWS = 500
+MAX_COLS = 50
+
+#: 测试与自检关掉（同 `contract_draft.AUTO`）：关着时资源页进文件夹不自动拼，用例自己点名拼
+AUTO = True
+
+#: 界面上的名字与那几句（铁律 12：名字 / 数据 / 结果）
+SAVE_LABEL = "存进本单"
+NOT_A_NUMBER = "「{text}」不是数，没有改。"
+SAVE_FAILED = "没存上：{why}"
+NOTHING_TO_SAVE = "眼前没有能存的预览。"
+SAVE_STARTED = "已开始把这一份预览存进本单。"
+BLANKS_SHAPE = "空着 {n} 格"
+
+
+def blanks_said(n: int) -> str:
+    """预览上那一格数据：还空着几格（0 格时不写）。"""
+    return BLANKS_SHAPE.format(n=int(n)) if n else ""
+
+
+def _log(msg: str) -> None:
+    print(f"[doc_preview] {msg}", file=sys.stderr, flush=True)
+
+
+# ================================================================ 版式名字
+
+def layout_titles() -> list[tuple[str, str]]:
+    """[(版式键, 名字)]，缺省那一种在最前。名字照整理页「导出 Excel 的格式」那一份（`excel_layouts`，听配置的）。"""
+    from bll.formats import excel_layouts
+
+    titles = excel_layouts.layout_titles()
+    return [(k, titles.get(k) or k) for k in LAYOUTS]
+
+
+def norm_layout(key) -> str:
+    key = str(key or "").strip()
+    return key if key in LAYOUTS else DEFAULT_LAYOUT
+
+
+# ================================================================ 人填的字
+
+def _empty_edits() -> dict:
+    return {"keys": {}, "items": {}, "configs": {}, "fields": {}}
+
+
+def _norm_edits(raw) -> dict:
+    out = _empty_edits()
+    if not isinstance(raw, dict):
+        return out
+    for part in out:
+        got = raw.get(part)
+        if isinstance(got, dict):
+            if part == "items":
+                out[part] = {str(r): {str(k): str(v) for k, v in (cells or {}).items()}
+                             for r, cells in got.items() if isinstance(cells, dict)}
+            else:
+                out[part] = {str(k): str(v) for k, v in got.items()}
+    return out
+
+
+def load_edits(conn, order_id: int) -> dict:
+    """这一单在预览上填过的字（公司库那一行；没有 / 读坏了回空的那一份）。"""
+    from bll.forms import load_draft
+
+    values, _when = load_draft(conn, FORM_KEY, order_id=int(order_id))
+    return _norm_edits(values)
+
+
+def save_edit(conn, order_id: int, target: dict, text: str) -> str:
+    """人在一格里填了字：先读、只合这一格、马上写（同 `inbox/answers`：两台机器各改一格互不冲掉）。
+
+    `target` = 那一格的 `Cell.target()`（kind / key / ref / role）。回一句结果；改成了回空串。数字那几格要是数。"""
+    from bll.forms import save_draft
+    from bll.numfmt import parse_num
+
+    kind = str(target.get("kind") or "")
+    text = str(text if text is not None else "")
+    one_line = text.strip() if kind != "key" or target.get("key") not in _MULTILINE_KEYS else text.rstrip()
+    edits = load_edits(conn, order_id)
+    if kind == "key":
+        key = str(target.get("key") or "")
+        if not key or key in _FIXED_KEYS:
+            return ""
+        edits["keys"][key] = one_line
+    elif kind == "field":
+        key = str(target.get("key") or "")
+        if key == "delivery_mode":
+            edits["fields"]["delivery_mode"] = one_line
+        elif key == "deposit":
+            if one_line and parse_num(one_line) is None:
+                return NOT_A_NUMBER.format(text=one_line)
+            edits["fields"]["deposit"] = one_line
+        else:
+            return ""
+    elif kind == "item":
+        ref, role = str(target.get("ref") or ""), str(target.get("role") or "")
+        if not ref or role not in _ITEM_ROLES:
+            return ""
+        if role in _NUMBER_ROLES and one_line and parse_num(one_line) is None:
+            return NOT_A_NUMBER.format(text=one_line)
+        edits["items"].setdefault(ref, {})[role] = one_line
+    elif kind == "config":
+        orig = str(target.get("key") or "")
+        edits["configs"][orig] = one_line
+    else:
+        return ""
+    save_draft(conn, FORM_KEY, edits, order_id=int(order_id), title="合同预览")
+    return ""
+
+
+# ================================================================ 拼数据
+
+def _form_values(conn, order_id: int, layout: str) -> dict:
+    """表单预填 + 这一单存过的表单草稿（非空的压过预填）。"""
+    from bll.forms import load_draft, load_form_spec
+
+    form_key = _FORM_OF.get(layout, "contract")
+    spec = load_form_spec(form_key, conn=conn, order_id=int(order_id))
+    values = dict(spec.values()) if spec is not None else {}
+    try:
+        draft, _when = load_draft(conn, form_key, order_id=int(order_id))
+    except Exception:  # noqa: BLE001 - 草稿读不出照预填拼
+        draft = {}
+    for key, value in (draft or {}).items():
+        if str(value or "").strip():
+            values[str(key)] = value
+    return values
+
+
+def _inbox_values(res, values: dict, data: dict, layout: str) -> None:
+    """收件箱有着落的项补进表单值（表单那一格空着才补）。"""
+    if res is None:
+        return
+    from bll.inbox import handoff
+    from bll.inbox.config import inbox_settings
+
+    try:
+        settings = inbox_settings()
+    except Exception:  # noqa: BLE001
+        settings = {}
+    got = {}
+    for item in getattr(res, "items", None) or []:
+        spec = getattr(item, "spec", None)
+        key = getattr(spec, "key", "")
+        if not key:
+            continue
+        try:
+            text = handoff.item_value(item, settings)
+        except Exception:  # noqa: BLE001 - 一项拼不出就不补这一项
+            text = ""
+        if text:
+            got[key] = text
+    date_key = "order_date" if layout == "order" else "sign_date"
+    for inbox_key, form_key in _INBOX_FIELDS + (("order_date", date_key),):
+        if got.get(inbox_key) and not str(values.get(form_key) or "").strip():
+            values[form_key] = got[inbox_key]
+    free = str(values.get("requirements") or "").strip() or str(data.get("requirements") or "").strip()
+    if not free:
+        for inbox_key, form_key in _INBOX_SHEET:
+            if got.get(inbox_key) and not str(values.get(form_key) or "").strip():
+                values[form_key] = got[inbox_key]
+
+
+def _num(text):
+    from bll.numfmt import parse_num
+
+    got = parse_num(text)
+    if got is None:
+        return None
+    return int(got) if float(got).is_integer() else got
+
+
+def _inbox_items(res) -> list[dict]:
+    """收件箱从文本类原件里读到的逐行尺寸 → 表体（料单、合同价档都没有时才用）。要人核的那种不用。"""
+    out: list[dict] = []
+    for p in getattr(res, "products", None) or []:
+        if not getattr(p, "row", False) or getattr(p, "review", False) or not p.has_size:
+            continue
+        out.append({"glass_no": str(p.no or ""), "product_config": str(p.name or ""),
+                    "height_mm": _num(p.height), "width_mm": _num(p.width), "qty": _num(p.qty),
+                    "area_m2": None, "unit_price": None, "amount": None, "remark": "",
+                    "_ref": f"ai:{len(out)}"})
+    return out
+
+
+def _area(it: dict):
+    h, w, q = it.get("height_mm"), it.get("width_mm"), it.get("qty")
+    if h is None or w is None or q is None:
+        return None
+    return round(float(h) * float(w) * float(q) / 1e6, 4)
+
+
+def _money(area, price):
+    if area is None or price is None:
+        return None
+    return round(float(area) * float(price), 2)
+
+
+def _apply_edits(data: dict, values: dict, edits: dict, *, priced: bool) -> None:
+    """人填的字套进取数结果与表单值（表体按 `_ref`，产品名称按原来那个名字，交货方式与定金进表单值 / 取数结果）。"""
+    changed = False
+    configs = edits.get("configs") or {}
+    for bucket in ("items", "contract_items"):
+        for it in data.get(bucket) or []:
+            key = "product_config" if bucket == "items" else "config"
+            orig = str(it.get(key) or "")
+            it["_orig_config"] = orig
+            if orig in configs:
+                it[key] = configs[orig]
+    for it in data.get("items") or []:
+        cells = (edits.get("items") or {}).get(str(it.get("_ref") or "")) or {}
+        if not cells:
+            continue
+        size_changed = price_changed = False
+        for role, text in cells.items():
+            if role == "unit_price" and not priced:
+                continue
+            target = _ITEM_KEY.get(role)
+            if not target:
+                continue
+            value = _num(text) if role in _NUMBER_ROLES else text
+            if role in _NUMBER_ROLES and text.strip() and value is None:
+                continue
+            it[target] = value
+            changed = True
+            if role in ("height", "width", "qty"):
+                size_changed = True
+            elif role == "unit_price":
+                price_changed = True
+        if size_changed:
+            it["area_m2"] = _area(it)
+        if size_changed or price_changed:
+            it["amount"] = _money(it.get("area_m2"), it.get("unit_price"))
+    for it in data.get("contract_items") or []:
+        cells = (edits.get("items") or {}).get(str(it.get("_ref") or "")) or {}
+        if priced and "unit_price" in cells:
+            value = _num(cells["unit_price"])
+            if value is not None or not cells["unit_price"].strip():
+                it["unit_price"] = value
+                it["amount"] = _money(it.get("area_m2"), value)
+                changed = True
+    if changed:
+        _retotal(data)
+    fields = edits.get("fields") or {}
+    if "delivery_mode" in fields:
+        values["delivery_mode"] = fields["delivery_mode"]
+    if priced and "deposit" in fields:
+        values.pop("deposit_wan", None)
+        data["deposit"] = _num(fields["deposit"])
+        total = data.get("total_amount")
+        data["balance"] = (round(float(total) - float(data["deposit"]), 2)
+                           if total is not None and data["deposit"] is not None else None)
+
+
+def _fill_derived(data: dict) -> None:
+    """料单那一行没存面积（原件没有面积那一列）而宽高数量都在：面积按 高 × 宽 × 数量 ÷ 1e6 算（同整理页 `price_fill` 的实际面积），
+    有单价再算金额，合计跟着重算。签过字的合同在场时（`contract_items` 有价档）逐片金额是故意空着的，一格不补。"""
+    if data.get("contract_items"):
+        return
+    changed = False
+    for it in data.get("items") or []:
+        if it.get("area_m2") is None:
+            area = _area(it)
+            if area is not None:
+                it["area_m2"] = area
+                changed = True
+        if it.get("amount") is None and it.get("area_m2") is not None and it.get("unit_price") is not None:
+            it["amount"] = _money(it["area_m2"], it["unit_price"])
+            changed = True
+    if changed:
+        _retotal(data)
+
+
+def _retotal(data: dict) -> None:
+    """表体改过之后合计重算（有一行缺就不给，铁律 3）。"""
+    items = data.get("items") or []
+    if items:
+        def total(key):
+            vals = [it.get(key) for it in items]
+            return None if any(v is None for v in vals) else sum(float(v) for v in vals)
+        data["total_qty"] = _num(total("qty"))
+        area = total("area_m2")
+        data["total_area"] = round(area, 4) if area is not None else None
+        amount = total("amount")
+        extras = [e.get("amount") for e in data.get("contract_extras") or []]
+        if amount is not None and all(e is not None for e in extras):
+            amount += sum(float(e) for e in extras)
+        else:
+            amount = None
+        data["total_amount"] = round(amount, 2) if amount is not None else None
+    else:
+        tiers = data.get("contract_items") or []
+        vals = [t.get("amount") for t in tiers] + [e.get("amount") for e in data.get("contract_extras") or []]
+        data["total_amount"] = (round(sum(float(v) for v in vals), 2)
+                                if vals and all(v is not None for v in vals) else None)
+    deposit = data.get("deposit")
+    total = data.get("total_amount")
+    data["balance"] = round(float(total) - float(deposit), 2) if total is not None and deposit is not None else None
+
+
+def strip_prices(data: dict, values: dict) -> None:
+    """没有看价权限：单价、金额、合计、定金一样都不留（预览里没有一个价钱，看价闸门照旧守着带价文书）。"""
+    for bucket in ("items", "contract_items", "contract_extras"):
+        for it in data.get(bucket) or []:
+            it["unit_price"] = None
+            it["amount"] = None
+    for key in ("total_amount", "deposit", "balance"):
+        data[key] = None
+    data["priced_from_quote"] = 0
+    for key in ("deposit_wan", "rebate"):
+        values.pop(key, None)
+
+
+def collect(conn, order_id: int, layout: str, *, inbox=None, edits: dict | None = None,
+            priced: bool = True) -> tuple[dict, dict, dict]:
+    """拼好交给渲染器的 (取数结果, 表单值, 人填的模板键)。库里没有这一单抛 ValueError（中文）。"""
+    from bll.exports_order import collect_order_sheet
+
+    data, _missing = collect_order_sheet(conn, int(order_id))
+    values = _form_values(conn, int(order_id), layout)
+    if not data.get("items") and not data.get("contract_items") and inbox is not None:
+        data["items"] = _inbox_items(inbox)
+        if data["items"]:
+            _retotal(data)
+    for i, it in enumerate(data.get("items") or []):
+        if not it.get("_ref"):
+            it["_ref"] = f"line:{it['line_id']}" if it.get("line_id") is not None else f"row:{i}"
+    for i, it in enumerate(data.get("contract_items") or []):
+        it["_ref"] = f"tier:{i}"
+    _fill_derived(data)
+    _inbox_values(inbox, values, data, layout)
+    edits = _norm_edits(edits) if edits is not None else _empty_edits()
+    if not priced:
+        strip_prices(data, values)
+    _apply_edits(data, values, edits, priced=priced)
+    keys = {k: v for k, v in (edits.get("keys") or {}).items() if k not in _FIXED_KEYS}
+    # 日期那几格人填的字交给表单值（渲染器照「2026 年 12 月 01 日」那样印，填的是约定就原样印），不原样贴进格子
+    date_field = {"order_date": "order_date" if layout == "order" else "sign_date",
+                  "delivery_date": "delivery_date", "statement_date": "statement_date"}
+    for key in [k for k in keys if k in date_field]:
+        said = keys.pop(key)
+        if said.strip():
+            values[date_field[key]] = said
+    return data, values, keys
+
+
+# ================================================================ 渲染、读回
+
+@dataclass
+class Cell:
+    """预览上一格：摆的字、能不能填、填的时候编辑框里先放什么、空没空（标红）。"""
+
+    text: str = ""
+    kind: str = ""                 # key / field / item / config；空 = 不能填
+    key: str = ""                  # 模板键 / 表单那一格 / 产品原来的名字
+    ref: str = ""                  # 表体那一行认谁（item）
+    role: str = ""                 # 表体那一格是哪一列（item）
+    edit: str = ""                 # 编辑框里先放的字
+    blank: bool = False            # 空着、人能在这儿填 → 标红
+    multiline: bool = False
+    choices: tuple = ()
+
+    def target(self) -> dict:
+        return {"kind": self.kind, "key": self.key, "ref": self.ref, "role": self.role}
+
+    @property
+    def editable(self) -> bool:
+        return bool(self.kind)
+
+
+@dataclass
+class Sheet:
+    title: str
+    n_rows: int = 0
+    n_cols: int = 0
+    cells: dict = field(default_factory=dict)        # (行0, 列0) → Cell
+    styles: dict = field(default_factory=dict)       # (行0, 列0) → 样式（同 Excel 页）
+    merges: list = field(default_factory=list)       # (行0, 列0, 跨行, 跨列)
+    widths: dict = field(default_factory=dict)       # 列0 → Excel 字符宽
+    heights: dict = field(default_factory=dict)      # 行0 → 磅
+    truncated: bool = False
+
+
+@dataclass
+class Preview:
+    ok: bool
+    said: str = ""                 # 没拼成的原因（数据 / 结果）
+    order_id: int | None = None
+    layout: str = DEFAULT_LAYOUT
+    sheets: list = field(default_factory=list)
+    path: str = ""
+    priced: bool = True
+
+    @property
+    def blanks(self) -> int:
+        return sum(1 for s in self.sheets for c in s.cells.values() if c.blank)
+
+
+def preview_dir(order_id: int) -> Path:
+    from bll.config import data_path
+    from bll.store.db_identity import db_key
+
+    key = re.sub(r"[^0-9A-Za-z_.-]+", "_", str(db_key() or "local"))[:80] or "local"
+    return Path(data_path("cache", "doc_preview", key, str(int(order_id))))
+
+
+def _renderer(layout: str):
+    import importlib
+
+    from bll.formats.any_export import _SHEET_RENDERERS
+
+    mod, name = _SHEET_RENDERERS[layout]
+    return getattr(importlib.import_module(mod), name)
+
+
+def build(conn, order_id: int, layout: str = DEFAULT_LAYOUT, *, inbox=None, priced: bool | None = None,
+          edits: dict | None = None) -> Preview:
+    """拼一张预览。`inbox` = 这一单的收件结论（界面线程上算好交过来的那一份；没有就不补收件箱的项）；
+    `priced` 不给就照这个账号能不能看价；`edits` 不给就从库里读。读坏了 / 渲不出照实说原因，不抛。"""
+    from bll import errtext
+    from bll.exports_contract import price_free
+    from bll.exports_piece_sheet import preview_marks
+
+    layout = norm_layout(layout)
+    oid = int(order_id)
+    if priced is None:
+        try:
+            from bll.auth.service import can_see_price
+
+            priced = bool(can_see_price())
+        except Exception:  # noqa: BLE001 - 判不出看价权限按没有（同看价闸门）
+            priced = False
+    try:
+        if edits is None:
+            edits = load_edits(conn, oid)
+        data, values, keys = collect(conn, oid, layout, inbox=inbox, edits=edits, priced=priced)
+    except ValueError as exc:
+        return Preview(False, errtext.said(exc), order_id=oid, layout=layout, priced=priced)
+    out_dir = preview_dir(oid)
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return Preview(False, errtext.said(exc), order_id=oid, layout=layout, priced=priced)
+    tmp = out_dir / f"{layout}.{os.getpid()}.{id(data)}.tmp.xlsx"
+    final = out_dir / f"{layout}.xlsx"
+    render = _renderer(layout)
+    try:
+        with preview_marks(keys) as marks:
+            if priced:
+                render(data, values, out_path=tmp, allow_empty=True)
+            else:
+                with price_free():
+                    render(data, values, out_path=tmp, allow_empty=True)
+            notes = _marks_by_sheet(marks)
+        os.replace(tmp, final)
+    except (ValueError, OSError, PermissionError) as exc:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return Preview(False, errtext.said(exc), order_id=oid, layout=layout, priced=priced)
+    try:
+        sheets = read_sheets(final, notes, data=data, values=values, keys=keys, priced=priced)
+    except Exception as exc:  # noqa: BLE001 - 读不回来照实说
+        _log(f"读不回预览：{exc!r}")
+        return Preview(False, errtext.said(exc), order_id=oid, layout=layout, priced=priced)
+    return Preview(True, "", order_id=oid, layout=layout, sheets=sheets, path=str(final), priced=priced)
+
+
+def _marks_by_sheet(marks) -> dict:
+    """渲染时记下的格子 → {工作表名: {"ph": [...], "body": [...]}}（落盘前把工作表对象换成名字）。"""
+    out: dict = {}
+    for ws, row, col, keys, blank in marks.placeholders:
+        out.setdefault(ws.title, {"ph": [], "body": []})["ph"].append((row - 1, col - 1, list(keys), list(blank)))
+    for ws, row, kind, ref, cols, vals in marks.body:
+        out.setdefault(ws.title, {"ph": [], "body": []})["body"].append((row - 1, kind, ref, dict(cols), dict(vals)))
+    return out
+
+
+# ---------------------------------------------------------------- 读回来
+
+def _decimals(number_format: str) -> int | None:
+    fmt = str(number_format or "")
+    if fmt in ("", "General"):
+        return None
+    m = re.search(r"\.(0+)", fmt)
+    return len(m.group(1)) if m else 0
+
+
+def _shown(value, number_format: str = "") -> str:
+    from bll.numfmt import cell_text, fmt_num
+
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return str(value)
+    if isinstance(value, (int, float)):
+        dec = _decimals(number_format)
+        if dec is None:
+            return fmt_num(value, 4)
+        return f"{float(value):.{dec}f}"
+    return cell_text(value)
+
+
+def read_sheets(path, notes: dict, *, data: dict, values: dict, keys: dict, priced: bool) -> list[Sheet]:
+    """落好的那一份 xlsx → 每一张表一份 `Sheet`（字、样式、合并、列宽行高、哪一格能填、空没空）。"""
+    from openpyxl import load_workbook
+
+    from bll.excel import session
+
+    wb = load_workbook(str(path), data_only=False)
+    out: list[Sheet] = []
+    for ws in wb.worksheets:
+        n_rows = min(int(ws.max_row or 0), MAX_ROWS)
+        n_cols = min(int(ws.max_column or 0), MAX_COLS)
+        sheet = Sheet(title=ws.title, n_rows=n_rows, n_cols=n_cols,
+                      truncated=int(ws.max_row or 0) > MAX_ROWS or int(ws.max_column or 0) > MAX_COLS)
+        raw: dict = {}
+        fmts: dict = {}
+        for r_i, row in enumerate(ws.iter_rows(max_row=n_rows, max_col=n_cols)):
+            for c_i, cell in enumerate(row):
+                if cell.value is not None:
+                    raw[(r_i, c_i)] = cell.value
+                    fmts[(r_i, c_i)] = cell.number_format
+                st = session._xlsx_cell_style(cell)    # noqa: SLF001 - 同 Excel 页那一份读法
+                if st:
+                    sheet.styles[(r_i, c_i)] = st
+        sheet.merges, sheet.widths, sheet.heights = session._xlsx_layout(ws, n_rows, n_cols)   # noqa: SLF001
+        computed = eval_formulas(raw)
+        for pos, value in raw.items():
+            if isinstance(value, str) and value.startswith("="):
+                value = computed.get(pos)
+            sheet.cells[pos] = Cell(text=_shown(value, fmts.get(pos, "")))
+        _mark(sheet, ws, notes.get(ws.title) or {}, data=data, values=values, keys=keys, priced=priced)
+        out.append(sheet)
+    return out
+
+
+def _cell(sheet: Sheet, pos) -> Cell:
+    got = sheet.cells.get(pos)
+    if got is None:
+        got = sheet.cells[pos] = Cell()
+    return got
+
+
+def _mark(sheet: Sheet, ws, note: dict, *, data: dict, values: dict, keys: dict, priced: bool) -> None:
+    """渲染时记下的格子 → 这一张表上哪几格能填、编辑框里先放什么、空没空。"""
+    from bll.exports_piece_sheet import cell_after_label, row_of, text_of
+
+    for r0, c0, cell_keys, blank_keys in note.get("ph") or []:
+        if r0 >= sheet.n_rows or c0 >= sheet.n_cols:
+            continue
+        cell = _cell(sheet, (r0, c0))
+        mine = [k for k in cell_keys if not k.startswith("company_")]
+        if mine and set(mine) <= _PICKUP_KEYS:
+            mode = text_of(values.get("delivery_mode"))
+            cell.kind, cell.key = "field", "delivery_mode"
+            cell.edit = mode if mode in DELIVERY_MODES else ""
+            cell.choices = DELIVERY_MODES
+            cell.blank = mode not in DELIVERY_MODES
+            continue
+        editable = [k for k in mine if k not in _FIXED_KEYS]
+        if not editable:
+            continue
+        key = next((k for k in editable if k in blank_keys), editable[0])
+        cell.kind, cell.key = "key", key
+        cell.multiline = key in _MULTILINE_KEYS
+        cell.edit = _key_text(key, data=data, values=values, keys=keys)
+        cell.blank = key in blank_keys or (key in _DATE_KEYS and not cell.edit.strip())
+    items = {str(it.get("_ref")): it for it in (data.get("items") or []) + (data.get("contract_items") or [])}
+    for r0, kind, ref, cols, vals in note.get("body") or []:
+        if r0 >= sheet.n_rows:
+            continue
+        if kind == "group":
+            if ref is None:
+                continue
+            cell = _cell(sheet, (r0, 0))
+            cell.kind, cell.key = "config", str(ref)
+            cell.edit = text_of(vals.get("config"))
+            cell.blank = not cell.edit
+            continue
+        ref = str(ref or "")
+        if not ref or ref not in items:
+            continue                        # 汇总行（合同那一张「具体尺寸见明细」）：逐片在明细那一张改
+        tier = ref.startswith("tier:")
+        roles = ("unit_price",) if tier else _ITEM_ROLES
+        for role in roles:
+            col = cols.get(role)
+            if not col or col - 1 >= sheet.n_cols:
+                continue
+            if role in _PRICE_ROLES and not priced:
+                continue
+            cell = _cell(sheet, (r0, col - 1))
+            value = vals.get(role)
+            cell.kind, cell.ref, cell.role = "item", ref, role
+            cell.edit = text_of(value) if role == "glass_no" else _shown(value)
+            cell.blank = value is None or (isinstance(value, str) and not value.strip())
+    row = row_of(ws, "付款方式") if priced else 0
+    if row:
+        target = cell_after_label(ws, row, "预付定金")
+        if target is not None and target.row - 1 < sheet.n_rows and target.column - 1 < sheet.n_cols:
+            cell = _cell(sheet, (target.row - 1, target.column - 1))
+            cell.kind, cell.key = "field", "deposit"
+            cell.edit = _shown(target.value) if not isinstance(target.value, str) else str(target.value)
+            cell.blank = target.value is None or (isinstance(target.value, str) and not target.value.strip())
+
+
+def _key_text(key: str, *, data: dict, values: dict, keys: dict) -> str:
+    """编辑框里先放的字：人填过的照人填的；没填过的照现在印着的那个值（格子里标签后面那一截）。"""
+    from bll.exports_piece_sheet import text_of
+
+    if key in keys:
+        return str(keys[key])
+    if key == "requirements":
+        from bll.exports_piece_sheet import build_requirements
+
+        return build_requirements(data, values)[0]
+    if key == "order_date":
+        return text_of(values.get("sign_date")) or text_of(values.get("order_date")) or text_of(data.get("order_date"))
+    return text_of(values.get(key)) or text_of(data.get(key))
+
+
+# ---------------------------------------------------------------- 公式（对账单的面积与金额是公式，openpyxl 写的没有缓存值）
+
+_REF_RE = re.compile(r"\$?([A-Z]{1,3})\$?(\d+)")
+_RANGE_RE = re.compile(r"\$?([A-Z]{1,3})\$?(\d+):\$?([A-Z]{1,3})\$?(\d+)")
+_FUNCS = {"IF", "SUM", "MAX", "MIN", "ROUND", "ABS"}
+
+
+def _col_index(letters: str) -> int:
+    n = 0
+    for ch in letters:
+        n = n * 26 + (ord(ch) - 64)
+    return n - 1
+
+
+def eval_formulas(raw: dict) -> dict:
+    """{(行0, 列0): 值} 里的公式格 → 算好的值（算不出是 None）。只认模板里写的那几样（四则、比大小、IF / SUM / MAX / MIN /
+    ROUND / ABS、格子与区域引用）；认不出的公式一律 None——宁可空着，不拿猜的数顶（铁律 3）。"""
+    memo: dict = {}
+
+    def value_of(pos, depth=0):
+        if pos in memo:
+            return memo[pos]
+        v = raw.get(pos)
+        if isinstance(v, str) and v.startswith("="):
+            memo[pos] = None                      # 先占位，循环引用算不出
+            got = _eval_one(v[1:], value_of, depth + 1) if depth < 50 else None
+            memo[pos] = got
+            return got
+        if isinstance(v, bool):
+            return None
+        if isinstance(v, (int, float)):
+            return float(v)
+        from bll.numfmt import parse_num
+
+        return parse_num(v) if isinstance(v, str) and v.strip() else None
+
+    return {pos: value_of(pos) for pos, v in raw.items() if isinstance(v, str) and v.startswith("=")}
+
+
+def _eval_one(expr: str, value_of, depth: int):
+    cells: dict = {}
+    ranges: dict = {}
+
+    def range_sub(m):
+        name = f"_r{len(ranges)}"
+        ranges[name] = ((int(m.group(2)) - 1, _col_index(m.group(1))), (int(m.group(4)) - 1, _col_index(m.group(3))))
+        return name
+
+    def ref_sub(m):
+        name = f"_c{len(cells)}"
+        cells[name] = (int(m.group(2)) - 1, _col_index(m.group(1)))
+        return name
+
+    text = _RANGE_RE.sub(range_sub, expr)
+    text = _REF_RE.sub(ref_sub, text)
+    text = text.replace("<>", "!=")
+    text = re.sub(r"(?<![<>!=])=(?!=)", "==", text)
+    try:
+        tree = ast.parse(text, mode="eval")
+    except SyntaxError:
+        return None
+
+    def ev(node):
+        if isinstance(node, ast.Expression):
+            return ev(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            return float(node.value)
+        if isinstance(node, ast.Name):
+            if node.id in cells:
+                return value_of(cells[node.id], depth)
+            raise ValueError(node.id)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+            v = ev(node.operand)
+            return None if v is None else (-v if isinstance(node.op, ast.USub) else v)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
+            a, b = ev(node.left), ev(node.right)
+            if a is None or b is None:
+                return None
+            if isinstance(node.op, ast.Add):
+                return a + b
+            if isinstance(node.op, ast.Sub):
+                return a - b
+            if isinstance(node.op, ast.Mult):
+                return a * b
+            return None if b == 0 else a / b
+        if isinstance(node, ast.Compare) and len(node.ops) == 1:
+            a, b = ev(node.left), ev(node.comparators[0])
+            if a is None or b is None:
+                return None
+            op = node.ops[0]
+            table = {ast.Lt: a < b, ast.Gt: a > b, ast.LtE: a <= b, ast.GtE: a >= b, ast.Eq: a == b, ast.NotEq: a != b}
+            got = table.get(type(op))
+            if got is None:
+                raise ValueError("op")
+            return 1.0 if got else 0.0
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id.upper() in _FUNCS:
+            fn = node.func.id.upper()
+            if fn == "IF":
+                if len(node.args) != 3:
+                    raise ValueError("IF")
+                cond = ev(node.args[0])
+                if cond is None:
+                    return None
+                return ev(node.args[1] if cond else node.args[2])
+            vals: list = []
+            for arg in node.args:
+                if isinstance(arg, ast.Name) and arg.id in ranges:
+                    (r0, c0), (r1, c1) = ranges[arg.id]
+                    for r in range(min(r0, r1), max(r0, r1) + 1):
+                        for c in range(min(c0, c1), max(c0, c1) + 1):
+                            v = value_of((r, c), depth)
+                            if v is not None:
+                                vals.append(v)
+                else:
+                    v = ev(arg)
+                    if v is None:
+                        return None
+                    vals.append(v)
+            if fn == "SUM":
+                return sum(vals)
+            if fn == "ROUND":
+                if len(vals) != 2:
+                    raise ValueError("ROUND")
+                return round(vals[0], int(vals[1]))
+            if fn == "ABS":
+                return abs(vals[0]) if len(vals) == 1 else None
+            if not vals:
+                return None
+            return max(vals) if fn == "MAX" else min(vals)
+        raise ValueError(type(node).__name__)
+
+    try:
+        return ev(tree)
+    except (ValueError, TypeError, ZeroDivisionError, RecursionError):
+        return None
+
+
+# ================================================================ 存进本单
+
+def save_into_order(conn, order_id: int, path, *, name: str, progress=None) -> tuple[bool, str]:
+    """把现在这一份预览存成这一单的一份文件（落导出目录、登记 `converted`、上云；同收件箱合同草稿「存进本单」）。
+    回 (成没成, 那一句结果)。"""
+    import shutil
+
+    from bll import clock
+    from bll.exports import export_root, fresh_path
+    from bll.store import stores
+
+    src = Path(str(path or ""))
+    if not src.is_file():
+        return False, SAVE_FAILED.format(why="这一份预览已经不在了。")
+    safe = "".join("_" if ch in '\\/:*?"<>|' else ch for ch in str(name or "")).strip() or f"单{int(order_id)}"
+    dest = fresh_path(Path(export_root()) / f"{safe}_{clock.stamp()}.xlsx")
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dest)
+    except OSError as exc:
+        from bll import errtext
+
+        return False, SAVE_FAILED.format(why=errtext.said(exc))
+    kwargs = {"order_id": int(order_id), "doc_kind": "converted"}
+    if progress is not None:
+        kwargs["progress"] = progress
+    fid = stores.register_export(conn, dest, **kwargs)
+    if fid is None:
+        return False, SAVE_FAILED.format(why="登记这份文件时出错了。")
+    where = "并上云" if _in_cloud(conn, dest) else "（还没上云）"
+    return True, f"已存进本单{where}：{dest.name}。"
+
+
+def _in_cloud(conn, path) -> bool:
+    """刚登记的这份上没上成云（`register_export` 上云失败只进日志、不抛；同 `activity/file_fetch.export_in_cloud`）。"""
+    try:
+        row = conn.execute("SELECT oss_key FROM files WHERE src_path = ? ORDER BY id DESC LIMIT 1",
+                           (str(path),)).fetchone()
+    except Exception as exc:  # noqa: BLE001 - 只为说准一句话
+        _log(f"查有没有上云失败 {path}: {exc!r}")
+        return False
+    if row is None:
+        return False
+    try:
+        return bool(str(row["oss_key"] or "").strip())
+    except (KeyError, IndexError, TypeError):
+        return bool(str(row[0] or "").strip())
+
+
+def drop_cache(order_id: int) -> None:
+    """这一单的预览缓存删掉（删了只进日志）。"""
+    d = preview_dir(order_id)
+    try:
+        for p in d.iterdir():
+            try:
+                p.unlink()
+            except OSError as exc:
+                _log(f"删不掉 {p}: {exc!r}")
+    except OSError:
+        return
+
+
+__all__ = ["FORM_KEY", "LAYOUTS", "DEFAULT_LAYOUT", "DELIVERY_MODES", "Cell", "Sheet", "Preview", "layout_titles",
+           "norm_layout", "load_edits", "save_edit", "collect", "build", "read_sheets", "eval_formulas",
+           "strip_prices", "save_into_order", "drop_cache", "preview_dir", "SAVE_LABEL", "blanks_said", "AUTO"]

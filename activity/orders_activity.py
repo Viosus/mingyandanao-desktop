@@ -139,6 +139,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
+    QSplitter,
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -207,7 +208,7 @@ _ORDER_ONLY_TABS = ("inbox", "final")
 #: AI / 别的页带来的 focus 词 → 区块。旧的几个词（drawings / overview / changes）一个都不许丢（AI 契约）
 _SECTION_ALIASES = {"orders": "orders", "files": "files", "drawings": "files", "folder": "files",
                     "overview": "summary", "summary": "summary", "log": "log", "changes": "log",
-                    "inbox": "inbox", "AI收件箱": "inbox", "收件箱": "inbox",
+                    "inbox": "inbox", "审单详情": "inbox", "AI收件箱": "inbox", "收件箱": "inbox",
                     "final": "final", "已制合同": "final", "完单": "final"}
 #: 「已制合同」页签那张表的列（文件名 / 大小 / 登记时间 / 最后修改 = `card_text.file_values` 的第 0 / 3 / 5 / 6 格）
 _FINAL_COLUMNS = folder_text.FINAL_COLUMNS
@@ -222,7 +223,7 @@ _SORT_CHOICES = folder_text.SORT_CHOICES
 #: 这一页按岗位开门关门的那几把钥匙（`bll/auth/features.py` 的目录，2026-11-02；判据在那里，这里只摆 / 藏）：
 #: 资源页自己的十个子功能，外加「更多」菜单与几条右键项去的别页（报价 / 设置「价目表」/ 整理 / 核对）
 _FEATURE_KEYS = ("orders.new", "orders.import", "orders.export", "orders.edit", "orders.delete",
-                 "orders.excel", "orders.deliver", "orders.inbox", "orders.final", "orders.cloud",
+                 "orders.excel", "orders.deliver", "orders.inbox", "orders.preview", "orders.final", "orders.cloud",
                  "pricing", "settings.prices", "format", "check")
 _VIEW_LABELS = folder_text.VIEW_LABELS
 #: 读库读到一半出错（连上了、查询时断了）时给人看的原因；驱动的英文原文只进日志（铁律 6）。
@@ -494,6 +495,20 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         #: 人点「存进本单」才登记。建窗口时不跑、不碰库
         self._drafts = DraftBoard(self)
         self._drafts.changed.connect(self._on_draft_changed)
+        #: 合同预览（2026-11-04，`bll/inbox/doc_preview` + `ui/widgets/doc_preview_view`）：「文件」页签文件下面那一张。
+        #: 进文件夹、收件结论变了、换版式、人填了一格都在后台重拼（`_preview_build`）；建窗口时不拼、不碰库
+        from bll.inbox import doc_preview as _dp
+
+        self._preview_layout = _dp.DEFAULT_LAYOUT
+        self._preview_gen = 0                 # 又进了别的文件夹 / 出了文件夹：晚到的那一份不摆
+        self._preview_for = None              # 上一次拼的是 (哪一单, 哪种版式, 收件结论指纹, 文件)：一样就不重拼
+        self._preview_running = False
+        self._preview_again = False
+        self._preview_edits: list = []        # 人填了、还没存进库的那几格（一趟一趟按先后存，不让两趟并着写）
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setSingleShot(True)
+        self._preview_timer.setInterval(250)  # 进文件夹那一下文件与收件结论前后脚到：攒一下只拼一次
+        self._preview_timer.timeout.connect(self._preview_build)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
@@ -754,6 +769,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         feat.place(self._sync_btn, "orders.cloud")
         for w in (self._final_put_btn, self._final_unmark_btn):
             feat.place(w, "orders.final")
+        self._preview_schedule()                    # 合同预览跟着 `orders.preview` 那一把（2026-11-04）
         # 页签：在文件夹里时照钥匙亮 / 藏（范围视图里本来就藏着）；检索栏「收件状态」那一格跟着收件箱
         self._set_order_only_tabs(isinstance(self._folder_key, int))
         self._apply_filter_collapse()
@@ -1491,7 +1507,31 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         # 两种视图的选中互相跟着走：在表里选了三份、切成卡片，还是那三份（同资源管理器）
         self._files_table.selectionModel().selectionChanged.connect(self._on_files_table_selection)
         self._file_grid.selectionModel().selectionChanged.connect(self._on_file_grid_selection)
-        col.addWidget(self._files_stack, stretch=1)
+        # 合同预览（2026-11-04 用户：「点进云文件夹的时候第一时间会看到所有的文件，在所有文件的下面会出现一张根据
+        # 已有信息做的合同」）：文件在上、预览在下，中间能拖。只在某一单的文件夹里摆（范围视图里没有「这一单」）
+        from bll.inbox import doc_preview as _dp
+        from ui.widgets.doc_preview_view import DocPreviewView
+
+        self._preview_view = DocPreviewView()
+        self._preview_view.set_layouts(_dp.layout_titles(), self._preview_layout)
+        self._preview_view.layout_changed.connect(self._on_preview_layout)
+        self._preview_view.edited.connect(self._on_preview_edited)
+        self._preview_view.save_requested.connect(self._preview_save)
+        # 右键：复制这一格 / 整行、全选、问 AI（同全仓每一张表；预览上的格子不属于哪一份文件，没有「打开所属文件」）
+        self._preview_menu = install_row_menu(
+            self._preview_view.table(), kind="doc_preview", label="合同预览",
+            row_getter=lambda i: {"index": i} if self._preview_view.preview() is not None else None,
+            on_result=self._hint_later)
+        self._preview_menu.ask_ai.connect(self.ask_ai)
+        self._preview_view.hide()
+        split = QSplitter(Qt.Orientation.Vertical)
+        split.setObjectName("filesPreviewSplit")
+        split.setChildrenCollapsible(False)
+        split.addWidget(self._files_stack)
+        split.addWidget(self._preview_view)
+        split.setStretchFactor(0, 2)
+        split.setStretchFactor(1, 3)
+        col.addWidget(split, stretch=1)
         return page
 
     # ================================================================ 刷新
@@ -2934,6 +2974,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         note = folder_text.files_note(self._where_text(), len(files))
         self._files_note.setText(note)
         self._file_grid.set_empty_text("" if files else note)
+        self._preview_schedule()
 
     def _shown_file(self, f: dict) -> dict:
         """摆出来之前的两处口径（只改显示用的那一份，不动库）：
@@ -3347,6 +3388,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._end_folder_loading()
         self._folder_key = None
         self._views.setCurrentIndex(0)
+        self._preview_schedule()                   # 出了文件夹：还在拼的那一份回来也不摆
         self._sync_crumbs()
         self.back_state_changed.emit()
 
@@ -3669,6 +3711,154 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                 break
         if oid == self._current_inbox_oid():
             self._show_inbox()
+            self._preview_schedule()               # 收件结论变了：预览照新的那一份重拼（指纹没变不重拼）
+
+    # ================================================================ 合同预览（2026-11-04）
+    #
+    # 「文件」页签文件下面那一张：照这一单已有的信息拼一张单据（缺省加工承揽合同），空着、人能填的格子标红，双击就能填。
+    # 拼与存都在后台（`bll/inbox/doc_preview`，零模型）：进文件夹、收件结论变了、换版式、人填了一格都重拼一次；
+    # 人填的字存公司库 `form_drafts(doc-preview)`，几种版式共用。
+
+    def _preview_allowed(self) -> bool:
+        return isinstance(self._folder_key, int) and self._feat.ok("orders.preview")
+
+    def _preview_schedule(self) -> None:
+        """要不要摆、要不要（攒一下再）重拼。出了文件夹 / 岗位用不了：藏起来，在拼的那一份作废。"""
+        view = getattr(self, "_preview_view", None)
+        if view is None:
+            return
+        on = self._preview_allowed()
+        view.setVisible(on)
+        if not on:
+            self._preview_gen += 1
+            self._preview_for = None
+            self._preview_timer.stop()
+            return
+        from bll.inbox import doc_preview
+
+        if doc_preview.AUTO:
+            self._preview_timer.start()
+
+    def _preview_key(self, oid: int) -> tuple:
+        res = self._inbox.result(oid) if self._inbox.enabled else None
+        files = tuple(sorted(_as_id(f.get("id")) or 0 for f in self._files)) if self._files_scope == oid else ()
+        return (oid, self._preview_layout, str(getattr(res, "fingerprint", "") or ""), files)
+
+    def _preview_build(self, force: bool = False) -> None:
+        """在后台拼一份（先把人填了还没存的那几格存进库）。同一单同一种版式、收件结论与文件都没变、也没有要存的：不重拼。"""
+        if not self._preview_allowed():
+            return
+        oid = int(self._folder_key)
+        key = self._preview_key(oid)
+        if not force and not self._preview_edits and key == self._preview_for:
+            return
+        if self._preview_running:
+            self._preview_again = True
+            return
+        from bll.auth.service import can_see_price
+
+        try:
+            priced = bool(can_see_price())
+        except Exception:  # noqa: BLE001 - 判不出看价权限按没有（同看价闸门）
+            priced = False
+        self._preview_for = key
+        self._preview_gen += 1
+        gen = self._preview_gen
+        layout = self._preview_layout
+        res = self._inbox.result(oid) if self._inbox.enabled else None
+        edits, self._preview_edits = self._preview_edits, []
+        self._preview_running = True
+        self._preview_view.set_busy(True)
+
+        def job(conn, _report):
+            from bll.inbox import doc_preview
+
+            said = ""
+            for target, text in edits:
+                said = doc_preview.save_edit(conn, oid, target, text) or said
+            pv = doc_preview.build(conn, oid, layout, inbox=res, priced=priced)
+            return (pv, said), (said or pv.said), True
+
+        def on_done(payload, said, _ok):
+            try:
+                self._preview_running = False
+                again = self._preview_again or bool(self._preview_edits)
+                self._preview_again = False
+                if gen == self._preview_gen:
+                    self._preview_view.set_busy(False)
+                    if isinstance(payload, tuple) and len(payload) == 2:
+                        pv, edit_said = payload
+                        self._preview_view.show_preview(pv)
+                        self._preview_view.set_save_visible(bool(priced))
+                        if edit_said:
+                            self._hint.setText(edit_said)
+                    else:
+                        self._preview_for = None
+                        self._preview_view.show_said(self._task_failure(said, "拼合同预览"))
+                if again:
+                    self._preview_build(force=True)
+            except RuntimeError:
+                pass                                 # 页面已经没了（关主窗口时）
+
+        self._run_page_task(job, label="正在拼合同预览", on_done=on_done)
+
+    def _on_preview_layout(self, key: str) -> None:
+        from bll.inbox import doc_preview
+
+        self._preview_layout = doc_preview.norm_layout(key)
+        self._preview_timer.stop()
+        self._preview_build(force=True)
+
+    def _on_preview_edited(self, target: dict, text: str) -> None:
+        """人在预览上填了一格：记下，后台存进库再重拼（正在拼时排在它后面）。"""
+        if not self._preview_allowed():
+            return
+        self._preview_edits.append((dict(target or {}), str(text if text is not None else "")))
+        self._preview_timer.stop()
+        self._preview_build(force=True)
+
+    def _preview_save(self) -> str:
+        """「存进本单」：把眼前这一份预览存成这一单的一份文件（`converted`、上云；同收件箱合同草稿那一颗）。"""
+        from activity import upload_tasks
+        from bll.inbox import doc_preview
+
+        pv = self._preview_view.preview()
+        oid = self._current_inbox_oid()
+        if (oid is None or pv is None or not getattr(pv, "ok", False) or not getattr(pv, "priced", False)
+                or getattr(pv, "order_id", None) != oid):
+            said = doc_preview.NOTHING_TO_SAVE
+            self._hint.setText(said)
+            return said
+        titles = dict(doc_preview.layout_titles())
+        no = self._order_contract.get(oid, "") or f"单{oid}"
+        name = f"{no}_{titles.get(pv.layout, pv.layout)}"
+        path = str(pv.path)
+
+        def job(conn, report):
+            from bll.inbox import doc_preview as dp
+
+            ok, said = dp.save_into_order(conn, oid, path, name=name,
+                                          progress=lambda sent, total: report(sent, total, Path(path).name))
+            return ok, said, ok
+
+        outcome: list = []
+
+        def on_done(ok, said, _flag):
+            outcome.append(said)
+            try:
+                self._hint.setText(said)
+            except RuntimeError:
+                return
+            if ok is True:
+                self.notify_stage_changed()
+                self.refresh()
+
+        upload_tasks.run_task(self, job, label="正在存进本单", on_done=on_done)
+        if outcome:
+            return outcome[0]
+        said = doc_preview.SAVE_STARTED
+        self._hint.setText(said)
+        return said
 
     # ================================================================ 合同草稿（2026-10-21）
 
@@ -4131,7 +4321,7 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._inbox.recheck(oid, include_old=include_old)
 
     def _on_inbox_failed(self, why: str) -> None:
-        self._hint.setText(f"AI收件箱没核对成：{why}")
+        self._hint.setText(f"审单详情没核对成：{why}")
         oid = self._current_inbox_oid()
         if oid is not None and self._inbox.result(oid) is None:
             self._inbox_panel.show_empty(f"没核对成：{why}")

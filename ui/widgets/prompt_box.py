@@ -15,6 +15,12 @@
 
 2026-09-28 铁律 12：三颗图标键（展开 / 附件 / 发送）与附件上的叉，悬停与读屏名都只写名字；
 占位「有什么可以帮到你的吗？」按用户拍板留着（它是这个框的名字，登记在 `tests/hint_allowlist.py`）。
+
+「收入文件夹」（2026-11-04 用户：「在首页上在ai对话框里面多加一个按键“收入文件夹”，此选项在用户放入文件时出现，
+点击后会有“追加进已有”和“新建文件夹”两个功能选项」）：附件键右边一颗文字键，**只在框里挂着附件时露出来**
+（本机文件或库里的文件都算；这个岗位放不了文件、或首页说用不了导入资料时整颗不摆，`set_into_folder_allowed`）。
+点它只发 `into_folder_requested(全局坐标)`——那两项菜单、挑哪一单、放进去都在首页办（`activity/home_activity.py`）；
+放着的时候首页把它灰掉（`set_into_folder_busy`），同一批不放两回。
 """
 
 from __future__ import annotations
@@ -34,8 +40,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from bll.widgets.format_text import INTO_FOLDER
 from bll.widgets.theme import T
-from ui.styles.loader import refresh_style
+from ui.styles.loader import refresh_style, set_btn_role
 from ui.widgets.library_mime import carries_library_files, library_rows
 from ui.widgets.line_icons import IconButton, paint_icon, token_color
 from ui.widgets.press_feedback import press_offset
@@ -201,6 +208,8 @@ class AttachmentChip(QFrame):
 class PromptBox(QFrame):
     submitted = Signal(str, list)          # (话, 附件路径)
     expand_requested = Signal(str, list)
+    #: 点了「收入文件夹」（2026-11-04）：那颗键左下角的全局坐标（首页在那儿弹「追加进已有 / 新建文件夹」）
+    into_folder_requested = Signal(object)
     #: 附件右键「另存为…」之后那一句结果（2026-10-26）；页面写到自己那一行上
     notice = Signal(str)
 
@@ -216,6 +225,8 @@ class PromptBox(QFrame):
         self._exec_dialogs = True
         #: 这个岗位能不能放文件（2026-11-02，`set_files_allowed`；`bll/auth/features` 的 `chat.files`）
         self._files_allowed = True
+        #: 首页说这个岗位能不能把附件收进云文件夹（2026-11-04，`set_into_folder_allowed`；导入资料那一把）
+        self._into_folder_allowed = True
 
         col = QVBoxLayout(self)
         col.setContentsMargins(T.px(14), T.px(10), T.px(10), T.px(10))
@@ -250,6 +261,13 @@ class PromptBox(QFrame):
         self._attach_btn = IconButton("paperclip", "附件")
         self._attach_btn.clicked.connect(self._pick_files)
         bottom.addWidget(self._attach_btn)
+        # 「收入文件夹」（2026-11-04）：只在挂着附件时露出来（`_sync`），点了交给首页弹两项菜单
+        self._folder_btn = QPushButton(INTO_FOLDER)
+        self._folder_btn.setObjectName("promptIntoFolder")
+        set_btn_role(self._folder_btn, "outline")
+        self._folder_btn.clicked.connect(self._on_into_folder)
+        self._folder_btn.hide()
+        bottom.addWidget(self._folder_btn)
         bottom.addStretch()
         self._send_btn = SendButton()
         self._send_btn.clicked.connect(self._on_send)
@@ -282,6 +300,9 @@ class PromptBox(QFrame):
         self._send_btn.setEnabled(bool(self._input.toPlainText().strip() or self._paths
                                        or self._library))
         self._send_btn.update()
+        # 「收入文件夹」只在框里挂着附件时露出来；放不了文件、首页说用不了导入资料时根本不摆
+        self._folder_btn.setVisible(bool(self._paths or self._library) and self._files_allowed
+                                    and self._into_folder_allowed)
         lines = max(2, min(self._max_lines, int(self._input.document().blockCount())))
         line_h = self._input.fontMetrics().lineSpacing()
         self._input.setFixedHeight(int(lines * line_h + T.px(14)))
@@ -308,6 +329,16 @@ class PromptBox(QFrame):
         self._files_allowed = bool(on)
         self._attach_btn.setVisible(self._files_allowed)
         self._input.set_takes_files(self._files_allowed)
+        self._sync()
+
+    def set_into_folder_allowed(self, on: bool) -> None:
+        """首页按岗位说能不能把附件收进云文件夹（导入资料那一把，2026-11-04）：不能就那颗键根本不摆。"""
+        self._into_folder_allowed = bool(on)
+        self._sync()
+
+    def set_into_folder_busy(self, on: bool) -> None:
+        """首页正在列文件夹 / 正在放：那颗键灰着（不说为什么，铁律 12），同一批不放两回。"""
+        self._folder_btn.setEnabled(not on)
 
     def files_allowed(self) -> bool:
         return self._files_allowed
@@ -391,3 +422,7 @@ class PromptBox(QFrame):
 
     def _on_expand(self) -> None:
         self.expand_requested.emit(self._input.toPlainText().strip(), self.attachments())
+
+    def _on_into_folder(self) -> None:
+        btn = self._folder_btn
+        self.into_folder_requested.emit(btn.mapToGlobal(btn.rect().bottomLeft()))

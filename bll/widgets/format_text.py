@@ -359,6 +359,11 @@ TO_FOLDER_BUSY = "上一趟还在放。"
 #: 「转出来的文件」那一栏：选中的几份存进挑的那一单 / 新建的一单（同日第二件）
 PRODUCTS_TO_FOLDER = "存进指定云文件夹"
 PRODUCTS_TO_FOLDER_VERB = "正在存进云文件夹"
+#: 首页会话框「收入文件夹」（2026-11-04 用户：「在首页上在ai对话框里面多加一个按键“收入文件夹”……点击后会有
+#: “追加进已有”和“新建文件夹”两个功能选项」）：键名与菜单第一项（第二项就是上面的 `TO_FOLDER_NEW`）；
+#: 判据同整理页这一套（`bll/formats/to_folder.put_into_folder`），附件放进去之后照留在框里
+INTO_FOLDER = "收入文件夹"
+INTO_EXISTING = "追加进已有"
 
 
 def to_folder_list_failed(why: str) -> str:

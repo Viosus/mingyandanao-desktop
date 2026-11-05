@@ -33,7 +33,7 @@ VIEW_LABELS = {"cards": "大图标", "rows": "详细信息"}
 FOLDER_TABS = ("files", "summary", "log", "inbox", "final")
 #: 六个区块的名字（列表层叫「订单文件夹」）
 SECTION_TITLES = {"orders": "订单文件夹", "files": "文件", "summary": "订单概况", "log": "更改记录",
-                  "inbox": "AI收件箱", "final": "已制合同"}
+                  "inbox": "审单详情", "final": "已制合同"}
 
 
 #: 资源页「更多」的项（键, 名字）；None = 分隔线。报价与交付 2026-09-24 收进资源页，入口在这里；

@@ -1374,7 +1374,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              "把一条 AI 规则记成待确认的提议（发现 AI 哪里做错了、厂里有新的写法要求，就用这个记下来）。"
              "确认之后才会真正约束 AI。任何人都能提议。已有一条说的是同一件事时，给 rule_id 交一份那一条的改法，"
              "别另起一条。交之前必须用 skill_check 查过要交的这一份（参数一模一样），没查过的交不上去。"
-             "AI收件箱里「哪一项不算缺」的收件规则不在这里提（只在资源页 AI收件箱那一单上交）。写操作，需用户确认",
+             "AI收件箱里「哪一项不算缺」的收件规则不在这里提（只在资源页那一单的「审单详情」页签上交）。写操作，需用户确认",
              # 键的词表以 bll/knowledge/model.py 为准（FEATURES / LAYOUTS / STAGES）；inbox（收件核对）这一档
              # 对话里不收（kb_tools 文件头最后一条，2026-10-04）
              _p({"title": {"type": "string", "description": "一句话标题（规则之间互相指的时候靠它认）"},
@@ -1820,7 +1820,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _biz_tools.todo_delete, False, needs_db=False, preview=_biz_tools.preview_todo_delete),
     ToolSpec("inbox_status",
              "看一单的 AI 收件箱核对结论：收到了哪些项、没收到的、可推断的（还没人确认）、有冲突的、工厂能不能做 / 要外协。"
-             "零模型、只读，与资源页文件夹里「AI收件箱」页签同一份判法",
+             "零模型、只读，与资源页文件夹里「审单详情」页签同一份判法",
              _p({"order_no": ORDER_NO_PROP, "order_id": ORDER_ID_PROP}),
              _biz_tools.inbox_status, True),
     ToolSpec("quote_preview",

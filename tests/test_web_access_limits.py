@@ -193,7 +193,7 @@ def test_sub_features_are_hidden_and_gated_one_by_one():
         assert r.status_code == 403 and r.json()["detail"] == "这个岗位用不了「删除」。"
         folder = client.get(f"/api/resources/folder/{oid}").json()
         assert [t["key"] for t in folder["tabs"]] == ["files", "summary", "log"], "「AI收件箱」「已制合同」两签不摆"
-        assert client.get(f"/api/inbox/{oid}").json()["detail"] == "这个岗位用不了「AI收件箱」。"
+        assert client.get(f"/api/inbox/{oid}").json()["detail"] == "这个岗位用不了「审单详情」。"
         assert client.get("/api/exports/precheck", params={"order_id": oid}).json()["detail"] == "这个岗位用不了「导出订单 / 合同」。"
         assert client.get("/api/home/quick").json()["detail"] == "这个岗位用不了「「你还可以」」。"
         assert client.get("/api/todos").status_code == 403

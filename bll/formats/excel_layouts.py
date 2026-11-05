@@ -135,6 +135,12 @@ def _declared() -> list[dict]:
     return out
 
 
+def layout_titles() -> dict[str, str]:
+    """{版式键: 名字}（听配置的，同整理页「导出 Excel 的格式」那一排；只读配置、不开模板）。
+    资源页的合同预览（`bll/inbox/doc_preview.py`，2026-11-04）摆版式下拉用。"""
+    return {row["key"]: row["title"] for row in _declared()}
+
+
 def _header_text(ws, rows: range, col: int, role: str) -> str:
     """一列的表头文字：在表头那几行里**取最靠下的那一格非空文字**。
 

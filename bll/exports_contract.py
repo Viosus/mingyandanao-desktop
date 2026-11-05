@@ -29,6 +29,8 @@ from __future__ import annotations
 import copy
 import re
 import sqlite3
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from bll import exports as _exports
@@ -556,6 +558,23 @@ def _wipe_doc_properties(doc) -> None:
         pass
 
 
+#: 「不带价」的那一趟（`price_free`）：只给资源页的合同预览用（2026-11-04，`bll/inbox/doc_preview.py`）
+_PRICE_FREE: ContextVar = ContextVar("exports_price_free", default=False)
+
+
+@contextmanager
+def price_free():
+    """在这一段里渲染的单据**已经由调用方把单价、金额、合计、定金全拿掉了**，看价闸门放行。
+
+    只有一个调用方：`bll/inbox/doc_preview.build` 给没有看价权限的账号摆预览时（它先 `strip_prices`、再进这一段）。
+    别的地方别用它——闸门守的是「带价文书不落到没有看价权限的人手里」，进这一段之前价钱必须已经不在数据里了。"""
+    token = _PRICE_FREE.set(True)
+    try:
+        yield
+    finally:
+        _PRICE_FREE.reset(token)
+
+
 def require_price_permission() -> None:
     """带价文书落地前的看价权限闸门。没有权限 / 判不出权限都抛 PermissionError（中文）。
 
@@ -565,6 +584,8 @@ def require_price_permission() -> None:
 
     两种版式（Word 大合同 / Excel 加工承揽合同）共用这一道闸门，别各写各的。
     """
+    if _PRICE_FREE.get():
+        return
     try:
         from bll.auth.service import can_see_price
 

@@ -162,6 +162,10 @@ def pytest_configure(config):
     from bll.formats import contract_draft as _contract_draft
 
     _contract_draft.AUTO = False
+    # 资源页「文件」页签下面的合同预览（2026-11-04）：进文件夹不自动拼（要测的用例自己打开 `doc_preview.AUTO`）
+    from bll.inbox import doc_preview as _doc_preview
+
+    _doc_preview.AUTO = False
     # 待办到点提醒（2026-10-12）：测试全程不起计时器、不弹提醒小窗（要测的用例自己打开 `todo_reminder.AUTO`）
     from activity import todo_reminder as _todo_reminder
 

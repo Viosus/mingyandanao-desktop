@@ -34,6 +34,8 @@
 from __future__ import annotations
 
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 from bll.numfmt import fmt_num
@@ -61,6 +63,37 @@ _COL_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("unit_price", ("单价",)),
     ("amount", ("金额", "金 额")),
 )
+
+
+# ---------------------------------------------------------------- 预览（2026-11-04 资源页「文件」页签下面的合同预览）
+
+@dataclass
+class PreviewMarks:
+    """预览那一趟渲染时记下的东西（`bll/inbox/doc_preview.py`）。**没开预览时这一份不存在，渲染逐字照旧。**
+
+    - `keys`：人在预览上填的字（模板键 → 字），`fill_placeholders` 照它换、`build_requirements` 拿它当「加工要求」整栏；
+    - `placeholders`：每一个带 `{{键}}` 的格子 (工作表, 行, 列, 这一格的键, 其中空着的键)；
+    - `body`：表体每一行 (工作表, 行, 种类 piece / group, 这一行认谁, {角色: 列}, {角色: 写进去的值})。
+    工作表记的是对象不是名字（`render_sheet` 最后才把新表改回模板那张的名字），读名字由调用方在落盘前做。
+    """
+
+    keys: dict = field(default_factory=dict)
+    placeholders: list = field(default_factory=list)
+    body: list = field(default_factory=list)
+
+
+_PREVIEW: ContextVar = ContextVar("piece_sheet_preview", default=None)
+
+
+@contextmanager
+def preview_marks(keys: dict | None = None):
+    """在这一段里渲染的单据记下格子位置、套用人填的字（只给预览用；线程各自一份，contextvar）。"""
+    marks = PreviewMarks(keys={str(k): str(v) for k, v in (keys or {}).items()})
+    token = _PREVIEW.set(marks)
+    try:
+        yield marks
+    finally:
+        _PREVIEW.reset(token)
 
 
 def squash(text) -> str:
@@ -115,10 +148,10 @@ def build_body_rows(data: dict) -> list[dict]:
     for it in data.get("items") or []:
         config = text_of(it.get("product_config"))
         if config != last_config:
-            rows.append({"kind": "group", "config": config})
+            rows.append({"kind": "group", "config": config, "orig": it.get("_orig_config", config)})
             last_config = config
         rows.append({
-            "kind": "piece",
+            "kind": "piece", "ref": it.get("_ref"),
             "glass_no": text_of(it.get("glass_no")),
             "height": num_cell(it.get("height_mm")),
             "width": num_cell(it.get("width_mm")),
@@ -131,10 +164,10 @@ def build_body_rows(data: dict) -> list[dict]:
         for r in data.get("contract_items") or []:
             config = text_of(r.get("config"))
             if config != last_config:
-                rows.append({"kind": "group", "config": config})
+                rows.append({"kind": "group", "config": config, "orig": r.get("_orig_config", config)})
                 last_config = config
             rows.append({
-                "kind": "piece", "glass_no": text_of(r.get("size_tier")),
+                "kind": "piece", "ref": r.get("_ref"), "glass_no": text_of(r.get("size_tier")),
                 "height": None, "width": None, "qty": None,
                 "area": num_cell(r.get("area_m2")),
                 "unit_price": num_cell(r.get("unit_price")),
@@ -299,6 +332,11 @@ def build_requirements(data: dict, values: dict) -> tuple[str, bool]:
     第二个返回值**不算项目名称**：项目名称是「这批活是谁的」，不是加工口径；
     只有它而没有别的，这一栏对车间就是空的，得如实列进缺项。
     """
+    marks = _PREVIEW.get()
+    if marks is not None and "requirements" in marks.keys:
+        # 预览上人把「加工要求」整栏改过（2026-11-04）：就印他写的那一栏，不再拼项目名称与下单信息
+        said = str(marks.keys["requirements"])
+        return said, bool(said.strip())
     lines: list[str] = []
     free = text_of(values.get("requirements")) or text_of(data.get("requirements"))
     if free:
@@ -642,6 +680,7 @@ def render_sheet(wb, src, layout: Layout, body: list[dict], totals: dict,
         if src.row_dimensions[r].height:
             dst.row_dimensions[r].height = src.row_dimensions[r].height
 
+    marks = _PREVIEW.get()
     seq = 0
     for i in range(n_body):
         r = group_row + i
@@ -676,6 +715,9 @@ def render_sheet(wb, src, layout: Layout, body: list[dict], totals: dict,
             # 宽度在**模板那张表**上量：新表的列宽是这个循环跑完之后才拷过去的
             fit_row_height(dst, r, said, merged_width(src, 1, layout.table_last_col),
                            src.row_dimensions[group_row].height, cell.font.size)
+            if marks is not None:
+                marks.body.append((dst, r, "group", data.get("orig"), {"config": 1},
+                                   {"config": data.get("config") or ""}))
             continue
         if kind == "subtotal":
             dst.cell(row=r, column=1).value = _SUBTOTAL_ANCHOR
@@ -701,6 +743,11 @@ def render_sheet(wb, src, layout: Layout, body: list[dict], totals: dict,
         for role in ("height", "width", "qty", "area", "unit_price", "amount"):
             if role in cols:
                 _put_number(dst.cell(row=r, column=cols[role]), role, data.get(role))
+        if marks is not None:
+            roles = ("glass_no", "height", "width", "qty", "area", "unit_price", "amount")
+            marks.body.append((dst, r, "piece", data.get("ref"),
+                               {role: cols[role] for role in roles if role in cols},
+                               {role: data.get(role) for role in roles}))
         if data.get("height") is None and data.get("width") is None and data.get("qty") is None:
             # 尺寸档那种行（「6米以内具体尺寸见料单」）：高度 / 宽度 / 数量本来就没有，
             # 真实合同把前几列并成一格让那句话写得下（samples/26.8.13 山东冠鲁实测）。
@@ -771,10 +818,13 @@ def _merge_through(ws, row: int, stop_col: int | None) -> None:
 def fill_placeholders(ws, values: dict) -> list[str]:
     """把整表的 `{{键}}` 换成值。空值换成空串（不留 `{{}}`）。返回空着的键。"""
     blank: list[str] = []
+    marks = _PREVIEW.get()
+    said = marks.keys if marks is not None else {}
 
     def repl(m):
         key = m.group(1)
-        text = str(values.get(key) or "")
+        # 预览上人填过的那一格（2026-11-04）：照人写的换；没开预览时 `said` 是空的，逐字照旧
+        text = str(said[key]) if key in said else str(values.get(key) or "")
         if not text:
             blank.append(key)
         return text
@@ -782,7 +832,11 @@ def fill_placeholders(ws, values: dict) -> list[str]:
     for row in ws.iter_rows():
         for cell in row:
             if isinstance(cell.value, str) and "{{" in cell.value:
+                keys = _PLACEHOLDER_RE.findall(cell.value)
+                before = len(blank)
                 cell.value = _PLACEHOLDER_RE.sub(repl, cell.value) or None
+                if marks is not None:
+                    marks.placeholders.append((ws, cell.row, cell.column, keys, blank[before:]))
     return blank
 
 

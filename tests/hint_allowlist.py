@@ -140,8 +140,9 @@ DATA_LABELS.update(_names(
     "（tourStep），数据；只给第一次用的人看，看过的人气泡根本不建（bll/onboarding/seen.py）"))
 DATA_LABELS.update(_names(
     "ordersStats ordersHint ordersFilterNote ordersSelectionNote folderMeta summaryTitle summaryText "
-    "logNote filesNote crumbTitle countBadge",
-    "资源页：统计、筛选条件、文件夹概况与记录（数据），ordersHint 是做完一下的结果"))
+    "logNote filesNote crumbTitle countBadge docPreviewNote",
+    "资源页：统计、筛选条件、文件夹概况与记录（数据），ordersHint 是做完一下的结果；"
+    "docPreviewNote 是「文件」页签下面那张合同预览上「空着 N 格」或没拼成的原因（2026-11-04，数据与结果）"))
 DATA_LABELS.update(_names(
     "homeNote homeCurrentNote homeFilterNote homeCountBadge homeTodoTitle homeTodoDetail homeTodoMore "
     "homeTodoNote homeTodoEmpty",

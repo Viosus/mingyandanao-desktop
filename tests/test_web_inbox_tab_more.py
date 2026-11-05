@@ -160,9 +160,9 @@ def test_ask_about_uses_only_what_the_rows_show():
 
     assert view.ask_about([]) == "" and view.ask_about([{"name": "", "cells": ["", ""]}]) == ""
     got = view.ask_about([{"name": "业务员姓名", "value": "未提供"}], order="订单号「JX1」")
-    assert got == "订单号「JX1」的AI收件箱里「业务员姓名：未提供」，是什么意思？我该怎么处理？"
+    assert got == "订单号「JX1」的审单详情里「业务员姓名：未提供」，是什么意思？我该怎么处理？"
     row = view.ask_about([{"cells": ["BL-1", "2000×1000 × 2　6钢化", "长边超过钢化炉"], "where": ["工艺审核", "外协"]}])
-    assert row == "AI收件箱里「工艺审核 · 外协」那一组的「BL-1　2000×1000 × 2　6钢化　长边超过钢化炉」，是什么意思？我该怎么处理？"
+    assert row == "审单详情里「工艺审核 · 外协」那一组的「BL-1　2000×1000 × 2　6钢化　长边超过钢化炉」，是什么意思？我该怎么处理？"
     long = view.ask_about([{"cells": ["长" * 200]}])
     assert "长" * 80 + "…" in long and "长" * 81 not in long
     many = view.ask_about([{"name": f"项{i}", "value": "x"} for i in range(5)])

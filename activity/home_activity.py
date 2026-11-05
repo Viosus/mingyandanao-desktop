@@ -57,6 +57,18 @@
 - 会后待办进首页那一刻拉一次（`refresh` → `feed.refresh_meetings()`，拉不拉由它按过期判，
   同订单文件夹「进门那一下该重列才重列」）；拉的时候表头转圈（`busy_changed`）。
 - 收起 / 展开记在 ui.yaml `home.todos.collapsed`（`HOME_DEFAULT["todos"]`，模板同值）。
+
+会话框「收入文件夹」（2026-11-04 用户：「在首页上在ai对话框里面多加一个按键“收入文件夹”，此选项在用户放入文件时出现，
+点击后会有“追加进已有”和“新建文件夹”两个功能选项」）：
+- 键在会话框附件键右边（`PromptBox`），只在框里挂着附件时露出来；这个岗位用不了「导入资料」（`orders.import`）、
+  放不了文件（`chat.files`）时根本不摆。点了弹两项菜单（`build_into_folder_menu`，进了自检的菜单闸门）：
+  「追加进已有」挑一单（`OrderPickerDialog`，不摆「新建」那第三颗键），「新建文件夹」填客户 / 订单号 / 项目 / 两个日期
+  （`NewOrderDialog`）——用不了「新建订单」（`orders.new`）、只看标过「信息收集完全」的账号（`limits.confirmed_only`）不摆这一项。
+- **判据就是整理页「放进云文件夹」那一份**（`bll/formats/to_folder.put_into_folder`，网页版整理页同一份）：本机文件走导入、
+  能解析的照常解析；库里的文件（资源页复制来的）按编号归——没在任何文件夹里的归过来，本来就在的不动，在别的文件夹里的不挪、点名；
+  新建建不成一份都不放。列文件夹与客户名册、放进去都在后台（`upload_tasks.run_task`），**界面线程上不连库**；
+  这期间那颗键灰着，同一批不放两回。结果那一句写在 `_note` 上（只说结果）。
+- **附件放进去之后照留在框里**：人可能接着要问明言AI 这几份。
 """
 
 from __future__ import annotations
@@ -88,6 +100,7 @@ from ui.widgets.coach_mark import mark_anchor
 from ui.widgets.details_table import DetailsTable
 from ui.widgets.drag_feedback import PageDragFeedback
 from ui.widgets.line_icons import IconButton
+from bll.widgets import format_text as _ft
 from ui.widgets.prompt_box import PromptBox
 from ui.widgets.quick_action_card import QuickActionCard, QuickActionRow
 from ui.widgets.table_menu import install_card_menu, install_row_menu
@@ -207,6 +220,10 @@ class HomeActivity(PageDragFeedback, PageActivity):
         self._prompt.submitted.connect(self._on_submitted)
         self._prompt.expand_requested.connect(self._on_expand)
         self._prompt.notice.connect(lambda said: self._say(said))     # 附件右键「另存为…」的结果（2026-10-26）
+        # 「收入文件夹」（2026-11-04）：挂着附件时露出来，点了在键下面弹「追加进已有 / 新建文件夹」
+        self._prompt.into_folder_requested.connect(self.show_into_folder_menu)
+        #: 正在列文件夹 / 正在把附件放进去：那颗键灰着，同一批不放两回
+        self._packing = False
         col.addWidget(self._prompt)
 
         # 「你还可以」那一行：名字 + 右边一颗「管理」（2026-10-26：摆哪几张、什么先后人自己定；全关掉了也还在，
@@ -331,6 +348,8 @@ class HomeActivity(PageDragFeedback, PageActivity):
         chat_ok = features.allowed("chat")
         self._prompt.setVisible(chat_ok)
         self._prompt.set_files_allowed(chat_ok and features.allowed("chat.files"))
+        # 「收入文件夹」跟着资源页的「导入资料」那一把（放进云文件夹就是往那一单里导文件）
+        self._prompt.set_into_folder_allowed(features.allowed("orders.import"))
         self._quick_allowed = features.allowed("home.quick")
         self._qa_title.setVisible(self._quick_allowed)
         self._qa_manage_btn.setVisible(self._quick_allowed)
@@ -1132,6 +1151,181 @@ class HomeActivity(PageDragFeedback, PageActivity):
         if said:
             self._say(said)
         return said
+
+    # ---- 收入文件夹（2026-11-04，见文件头） ----
+
+    @staticmethod
+    def _can_new_folder() -> bool:
+        """「新建文件夹」那一项摆不摆：岗位用得了「新建订单」、又不是只看标过「信息收集完全」的账号
+        （他建出来的单自己看不见，`order_ops.create_order` 那道闸照旧在）。"""
+        from bll.auth import features, limits
+
+        return features.allowed("orders.new") and not limits.confirmed_only()
+
+    def build_into_folder_menu(self) -> QMenu:
+        """「收入文件夹」那两项：追加进已有 / 新建文件夹。框空着也照建（点了只说框里没有文件）。"""
+        menu = QMenu(self)
+        menu.addAction(_ft.INTO_EXISTING).triggered.connect(lambda _=False: self._into_folder("existing"))
+        if self._can_new_folder():
+            menu.addAction(_ft.TO_FOLDER_NEW).triggered.connect(lambda _=False: self._into_folder("new"))
+        return menu
+
+    def show_into_folder_menu(self, pos=None) -> QMenu:
+        """在 `pos`（全局坐标；不给就在会话框左下角）弹那两项。离屏用例只建不弹。"""
+        menu = self.build_into_folder_menu()
+        if self._exec_dialogs:
+            if pos is None:
+                pos = self._prompt.mapToGlobal(self._prompt.rect().bottomLeft())
+            menu.exec(pos)
+            menu.deleteLater()
+        return menu
+
+    def _set_packing(self, on: bool) -> None:
+        self._packing = bool(on)
+        self._prompt.set_into_folder_busy(self._packing)
+
+    def _prompt_files(self) -> list:
+        """会话框此刻挂着的附件 → `to_folder.BoxFile`：本机文件给路径，库里的文件给编号（不拿路径导入）。"""
+        from pathlib import Path
+
+        from bll.formats.to_folder import BoxFile
+
+        out = []
+        for a in self._prompt.attachments():
+            if isinstance(a, dict):
+                try:
+                    fid = int(a.get("id"))
+                except (TypeError, ValueError):
+                    continue
+                out.append(BoxFile(path="", name=str(a.get("name") or ""), file_id=fid))
+            elif a:
+                out.append(BoxFile(path=str(a), name=Path(str(a)).name))
+        return out
+
+    def _into_folder(self, how: str) -> str:
+        """点了菜单里那一项（`existing` 追加进已有 / `new` 新建文件夹）：先在后台列订单文件夹或客户名册，
+        回来弹挑一单 / 新建那一扇，定了再在后台放。返回中文一句话（也写进 `_note`）。"""
+        if self._packing:
+            said = _ft.TO_FOLDER_BUSY
+            self._say(said)
+            return said
+        if not self._prompt_files():
+            said = _ft.TO_FOLDER_NOTHING
+            self._say(said)
+            return said
+        from activity import upload_tasks
+
+        def job(conn, _report):
+            from bll.store import customer_overview, order_ops
+
+            orders = order_ops.orders_for_selector(conn, []) if how == "existing" else []
+            customers = list(customer_overview.customer_choices(conn)) if how == "new" else []
+            return {"orders": orders, "customers": customers}, "", True
+
+        outcome: list = []
+
+        def on_done(payload, said, ok):
+            try:
+                self._set_packing(False)         # 列回来了：弹窗是模态的，不会再点出第二扇
+            except RuntimeError:
+                return                           # 页面已经没了（关主窗口时）
+            if not ok or not isinstance(payload, dict):
+                # 列不出来不等于没有单：说真原因（`said` 是任务交回的中文原因）
+                text = _ft.to_folder_list_failed(str(said or "").strip() or _ft.TO_FOLDER_CANCELLED)
+                self._say(text)
+                outcome.append(text)
+                return
+            outcome.append(self._on_folders_listed(how, payload))
+
+        # 从点下去到列回来这一会儿键就灰着：连点两下不会列两趟、弹两扇
+        self._set_packing(True)
+        upload_tasks.run_task(self, job, label="正在列订单文件夹", on_done=on_done,
+                              transfer=False, ask_on_quit=False)
+        if outcome:                              # 当场跑完了（SYNC）
+            return outcome[0]
+        return ""
+
+    def _on_folders_listed(self, how: str, payload: dict) -> str:
+        """订单文件夹（或客户名册）列回来了：挑一单 / 填新建那几格，定了放进去；取消什么都不做。"""
+        if how == "existing":
+            oid = self._ask_folder(list(payload.get("orders") or ()))
+            if oid is not None:
+                return self._pack_prompt(order_id=oid)
+        elif how == "new":
+            fields = self._ask_new_folder(list(payload.get("customers") or ()))
+            if fields is not None:
+                return self._pack_prompt(new_order=fields)
+        said = _ft.TO_FOLDER_CANCELLED
+        self._say(said)
+        return said
+
+    def _ask_folder(self, orders: list) -> int | None:
+        """挑一单（不摆「新建」那第三颗键：新建在菜单里是另一项）。取消 / 离屏用例回 None。"""
+        if not self._exec_dialogs:
+            return None
+        from ui.widgets.order_picker_dialog import OrderPickerDialog
+
+        dlg = OrderPickerDialog(orders, self.dialog_parent(), title=_ft.TO_FOLDER_TITLE,
+                                confirm_text=_ft.TO_FOLDER_CONFIRM)
+        try:
+            if not dlg.exec():
+                return None
+            chosen = dlg.chosen() or {}
+            try:
+                return int(chosen["id"])
+            except (KeyError, TypeError, ValueError):
+                return None
+        finally:
+            dlg.deleteLater()
+
+    def _ask_new_folder(self, customers: list) -> dict | None:
+        """新建一单的那几格（同资源页「新建订单」、整理页「放进云文件夹」那一扇）。取消 / 离屏用例回 None。"""
+        if not self._exec_dialogs:
+            return None
+        from ui.widgets.new_order_dialog import NewOrderDialog
+
+        dlg = NewOrderDialog(self.dialog_parent(), title=_ft.NEW_FOLDER_TITLE, confirm_text=_ft.NEW_FOLDER_CREATE,
+                             customers=customers)
+        try:
+            return dlg.values() if dlg.exec() else None
+        finally:
+            dlg.deleteLater()
+
+    def _pack_prompt(self, *, order_id: int | None = None, new_order: dict | None = None) -> str:
+        """在后台把会话框此刻挂着的附件放进那一单（`to_folder.put_into_folder`）。附件照留在框里。"""
+        files = self._prompt_files()
+        if not files:                            # 挑的这一会儿附件被拿掉了
+            said = _ft.TO_FOLDER_NOTHING
+            self._say(said)
+            return said
+        from activity import upload_tasks
+
+        def job(conn, report):
+            from bll.formats import to_folder
+
+            fn = to_folder.put_into_folder        # 调用那一刻才取，用例 monkeypatch 得进来
+            got = fn(conn, files, order_id=order_id, new_order=new_order, progress=report)
+            return got, got.said, bool(got.ok)
+
+        outcome: list = []
+
+        def on_done(_got, said, ok):
+            try:
+                self._set_packing(False)
+                self._say(said)
+            except RuntimeError:
+                return                           # 页面已经没了（关主窗口时）
+            outcome.append(said)
+            if ok:
+                self.notify_stage_changed()     # 库里多了文件（也可能多了一单）：资源页、首页、角标重算
+
+        self._set_packing(True)
+        upload_tasks.run_task(self, job, label=_ft.TO_FOLDER_VERB, on_done=on_done)
+        if outcome:                              # 当场跑完了（SYNC）
+            return outcome[0]
+        started = _ft.to_folder_started(len(files))
+        self._say(started)
+        return started
 
     def apply_params(self, params: dict) -> str:
         opened = f"已打开首页{self._list_sentence()}。"
