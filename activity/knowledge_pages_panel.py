@@ -856,11 +856,8 @@ class PagesPanel(QWidget):
         落在随包那个 slug 上的（待确认 / 已确认），或者已确认的 S-数字（2026-10-04 复核：原先按 slug 精确比，
         二选一留下的 S-数字 那两项不给）。待确认的 S-数字 关掉碰不到随包那一条，不给。"""
         # 规则中心（2026-10-09）：一条规则一个身份，随包那一条在这家公司的改法 slug 就是随包那一条的 slug，
-        # 不再有 S-数字（原先按 `versions.shipped_root` 认的那一种）
-        slug, status = str(row.get("slug") or ""), row.get("status")
-        if row.get("id") is None or status not in ("pending", "confirmed"):
-            return False
-        return slug in self._shipped_titles
+        # 不再有 S-数字（原先按 `versions.shipped_root` 认的那一种）。判据 2026-11-05 挪进 `maintain.shipped_edit`（网页版同一份）
+        return _maintain.shipped_edit(row, self._shipped_titles)
 
     def _menu_extra(self, menu, rows: list) -> None:
         """右键：选中的里面有库里的、随程序发的某一页的改法，摆「关掉」的两种做法（2026-10-04）。
@@ -870,16 +867,19 @@ class PagesPanel(QWidget):
         if self.rules:
             return
         self._section_menu(menu, rows)
-        mine = [r for r in rows if self._shipped_edit(r)]
-        if not mine:
+        # 摆哪几项、叫什么在 `maintain.shipped_menu`（2026-11-05，网页版右键同一份）
+        items = _maintain.shipped_menu(rows, self._shipped_titles)
+        if not items:
             return
         can = self._can_edit()
         menu.addSeparator()
-        if any(r.get("status") == "confirmed" for r in mine):
-            act = menu.addAction("退回随程序发的", lambda: self.hide_selected())
+        for with_shipped, name in items:
+            # 不写成 `lambda w=…:`——triggered 带着 checked 那个参数，会顶掉默认值
+            act = menu.addAction(name, self._hide_action(with_shipped))
             act.setEnabled(can)
-        act = menu.addAction("连随程序发的一起关", lambda: self.hide_selected(with_shipped=True))
-        act.setEnabled(can)
+
+    def _hide_action(self, with_shipped: bool):
+        return lambda: self.hide_selected(with_shipped=with_shipped)
 
     def _section_menu(self, menu, rows: list) -> None:
         """右键：公司知识里的参考资料「放进行业通识」，行业通识里的「放回公司知识」（2026-10-26）。只给库里的、公司共享的
@@ -889,8 +889,7 @@ class PagesPanel(QWidget):
         if not pick:
             return
         menu.addSeparator()
-        act = menu.addAction("放回公司知识" if self.industry else "放进行业通识",
-                             lambda: self.move_section(pick))
+        act = menu.addAction(_maintain.section_menu_name(self.industry), lambda: self.move_section(pick))
         act.setEnabled(self._can_edit())
 
     def move_section(self, ids: list[int]) -> str:

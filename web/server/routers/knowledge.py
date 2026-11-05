@@ -36,6 +36,14 @@ class TextBody(BaseModel):
     text: str = ""
 
 
+class MemoryDeleteBody(BaseModel):
+    ids: list[int] = []
+    #: 右键「从列表中删除」（2026-11-05，同电脑版 install_row_menu 的 on_delete）：不带 `confirm` 先回那一问；
+    #: 「删除选中」那颗键不问（同电脑版这个页签）
+    menu: bool = False
+    confirm: bool = False
+
+
 def _caps() -> dict:
     from bll.auth import caps
 
@@ -144,8 +152,9 @@ def _memory_payload(conn, result: str = "") -> dict:
     pages = sorted(pages, key=lambda p: -int(p.db_id or 0))
     return {
         "columns": list(knowledge_text.MEMORY_COLUMNS),
+        # `title`：右键「问 AI」那一句认它（同电脑版这一页的行 dict，`chat_text.default_question`）
         "rows": [{"id": int(p.db_id), "values": list(knowledge_text.memory_values(p)),
-                  "text": knowledge_text.memory_editable(p)} for p in pages if p.db_id is not None],
+                  "text": knowledge_text.memory_editable(p), "title": p.title} for p in pages if p.db_id is not None],
         "note": why if (why and not pages) else knowledge_text.memory_note(len(pages)),
         "result": result,
     }
@@ -178,9 +187,13 @@ def memory_save(page_id: int, body: TextBody, user: WebUser = Depends(current_us
 
 
 @router.post("/knowledge/memory/delete", dependencies=[Depends(require_feature("kb.memory"))])
-def memory_delete(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
+def memory_delete(body: MemoryDeleteBody, user: WebUser = Depends(current_user)) -> dict:
     from bll.knowledge import memory
+    from bll.store.folder_actions import delete_rows_question
 
+    if body.menu and not body.confirm and body.ids:
+        # 右键「从列表中删除」先问那一句（同电脑版 table_menu._delete，label「记忆」）
+        return {"ask": delete_rows_question(len(body.ids), "记忆")}
     with open_conn() as conn:
         said = memory.forget(conn, list(body.ids))      # 只删得了自己的（memory.forget 按归属认）
         return _memory_payload(conn, said)
@@ -304,6 +317,16 @@ def pages_list(tab: str = "pages", status: str = "", keyword: str = "", feature:
         said.append(listing.empty_fact(keyword, STATUS_ZH.get(status, status), rules=rules, industry=industry))
     inp, findings, audited = conflicts_for(current_owner_name()) if rules else (None, [], True)
     cols = listing.columns(rules, industry=industry)
+    # 右键「退回随程序发的 / 连随程序发的一起关」看哪几行是随包那一页的改法（2026-11-05，同电脑版 `_menu_extra`；
+    # AI 规矩不摆：程序规则关不掉）。读不出就当没有（右键少两项，别的照常）
+    shipped_slugs: dict = {}
+    if not rules:
+        try:
+            from bll.knowledge import versions
+
+            shipped_slugs = versions.shipped_titles(rules_only=False)
+        except Exception:  # noqa: BLE001 - 同电脑版：读不出就当没有
+            shipped_slugs = {}
     out_rows = []
     for p in rows:
         cell = ""
@@ -313,6 +336,7 @@ def pages_list(tab: str = "pages", status: str = "", keyword: str = "", feature:
                                     sentence=listing.inbox_sentence(p) if is_inbox_rule(p) else None,
                                     industry=industry)
         out_rows.append({"id": str(p.id), "values": values, "conflict": cell,
+                         "shipped_edit": bool(not rules and maintain.shipped_edit(p, shipped_slugs)),
                          **_page_detail(p, rules=rules, industry=industry)})
     note = maintain.conflict_note(len(inp.program), len(findings)) if inp is not None else ""
     return {
@@ -330,4 +354,7 @@ def pages_list(tab: str = "pages", status: str = "", keyword: str = "", feature:
         "owners": [{"key": k, "label": zh} for zh, k in listing.OWNER_CHOICES] if rules else [],
         "all_status": listing.ALL_STATUS,
         "all_features": listing.ALL_FEATURES,
+        # 右键菜单里这一页签特有的那几项的名字（2026-11-05，`maintain.MENU_*`，电脑版右键同一份）
+        "menu": {"back_to_shipped": maintain.MENU_BACK_TO_SHIPPED, "hide_with_shipped": maintain.MENU_HIDE_WITH_SHIPPED,
+                 "section": "" if rules else maintain.section_menu_name(industry)},
     }

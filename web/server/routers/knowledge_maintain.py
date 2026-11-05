@@ -46,6 +46,9 @@ class IdsBody(BaseModel):
     ids: list = []
     confirm: bool = False
     with_shipped: bool = False
+    #: 删除：右键「从列表中删除」（2026-11-05，同电脑版 install_row_menu 的 on_delete）——问「从列表中删除选中的 N 条规则 /
+    #: 知识页？」、文件里的条目也先问再照实说删不了；不给 = 「删除选中」那颗键（问「删除选中的 N 页公司知识？」）
+    menu: bool = False
 
 
 class PairBody(BaseModel):
@@ -127,7 +130,8 @@ def editor(tab: str = "skills", edit_id: str = "", user: WebUser = Depends(curre
     out = {"choices": maintain.editor_choices(rules, inbox_on=actions.rules_on(),
                                               keep_inbox=bool(page is not None and rules and is_inbox_rule(page))),
            "caps": maintain.caps_for(rules), "skeleton": policy.skeleton() if rules else "",
-           "owner": maintain.owner_name(), "history": False, "workbench": "", "pair": None}
+           "owner": maintain.owner_name(), "history": False, "workbench": "", "pair": None,
+           "customers": _customer_names(tab)}
     if page is not None and rules:
         from web.server.routers.knowledge import conflicts_for, rows_for
 
@@ -144,6 +148,24 @@ def editor(tab: str = "skills", edit_id: str = "", user: WebUser = Depends(curre
         out["history"] = maintain.history_rule(page, follow) is not None
         out["pair"] = _pair_json(page, *conflicts_for(maintain.owner_name())[:2], user=user)
     return out
+
+
+def _customer_names(tab: str) -> list:
+    """「客户」那一格打几个字下面列出来的名册（数据，2026-11-05，同电脑版 `_load_customer_names`：
+    `customer_overview.customer_choices`，按包含、不分大小写比在浏览器上做）。只给公司知识那一页（规则与行业通识没有这一格）；
+    读不出就是空的——下拉少几个名字不该挡住编辑小窗。"""
+    if tab != "pages":
+        return []
+    try:
+        from bll.store import customer_overview
+
+        with open_conn() as conn:
+            return list(customer_overview.customer_choices(conn))
+    except Exception:  # noqa: BLE001 - 名册只是帮人少打几个字
+        import logging
+
+        logging.getLogger(__name__).exception("客户名册没读成")
+        return []
 
 
 def _pair_json(page, inp, findings, *, user) -> dict | None:
@@ -314,6 +336,19 @@ def delete(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
         return {"result": "", "ok": False}
     ids = [maintain.key_of(p, rules) for p in pages if p.db_id is not None]
     in_files = [p for p in pages if p.db_id is None]
+    if body.menu:
+        # 右键那一条路（电脑版 table_menu._delete → 面板 menu_delete）：先问，问过再交给 `maintain.delete_rows`
+        # （行 dict 带 "id" 与 "source"：库里的删、文件里的照实说删不了）
+        from bll.store.folder_actions import delete_rows_question
+
+        if not body.confirm:
+            return {"ask": delete_rows_question(len(pages), "规则" if rules else "知识页"),
+                    "title": "确认删除", "ok_text": "删除"}
+        rows = [{"id": maintain.key_of(p, rules), "source": p.source} for p in pages]
+        if not ids:
+            return {"result": maintain.delete_rows(None, rows, rules=rules, who=_who()), "ok": False}
+        said = _with_conn(lambda conn: maintain.delete_rows(conn, rows, rules=rules, who=_who()))
+        return {"result": said, "ok": True}
     if not ids:
         return {"result": f"{maintain.file_pages_said(in_files, unit=maintain.unit_of(rules))}删不了。", "ok": False}
     if not body.confirm:

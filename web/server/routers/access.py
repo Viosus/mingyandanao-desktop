@@ -64,6 +64,7 @@ def _texts() -> dict:
         "role_save": access_admin.ROLE_SAVE, "role_name": access_admin.ROLE_NAME_LABEL,
         "role_features_title": access_admin.ROLE_FEATURES_TITLE, "role_all": access_admin.ROLE_ALL,
         "role_none_selected": access_admin.ROLE_NONE_SELECTED, "role_name_max": access_admin.ROLE_NAME_MAX,
+        "role_outsourcer": access_admin.ROLE_OUTSOURCER,
     }
 
 
@@ -94,7 +95,9 @@ def _role_view(r) -> dict:
 
     return {"id": int(r.id), "name": r.name, "features": list(r.features), "granted": sorted(r.granted()),
             "all": bool(r.is_all()), "text": access_admin.role_features_text(r),
-            "members": list(r.members), "count": len(r.members), "builtin": bool(r.builtin)}
+            "members": list(r.members), "count": len(r.members), "builtin": bool(r.builtin),
+            # 这个岗位是不是外协人员（2026-11-05，同电脑版编辑区那一格「外协人员」）
+            "outsourcer": bool(r.outsourcer)}
 
 
 def _catalog() -> list[dict]:
@@ -270,6 +273,8 @@ class RoleBody(BaseModel):
     name: str = ""
     #: 勾选树上勾着的具体键（`bll/auth/features` 目录里的键；存进岗位时按 `compact` 收成 `*` / `页.*` / 具体键）
     keys: list[str] = Field(default_factory=list)
+    #: 这个岗位是不是外协人员（2026-11-05，同电脑版那一格）；null = 那一格没动（老页面不发它）
+    outsourcer: bool | None = None
 
 
 @router.post("/access/roles")
@@ -278,7 +283,8 @@ def role_create(body: RoleBody, request: Request, user: WebUser = Depends(curren
     from bll.auth import access_admin, features
 
     _require_admin()
-    role, why = access_admin.create_role(body.name, features.compact(body.keys), **_glass_args(request))
+    role, why = access_admin.create_role(body.name, features.compact(body.keys), outsourcer=bool(body.outsourcer),
+                                         **_glass_args(request))
     if role is None:
         return _state(request, roles_said=why)
     return _state(request, roles_said=access_admin.ROLE_CREATED.format(name=role.name))
@@ -296,7 +302,7 @@ def role_update(role_id: int, body: RoleBody, request: Request, user: WebUser = 
         return _state(request, roles_said=why)
     if before is None:
         return _state(request, roles_said=access_admin.ROLE_NONE_SELECTED)
-    diff = access_admin.role_changed(before, body.name, body.keys)
+    diff = access_admin.role_changed(before, body.name, body.keys, outsourcer=body.outsourcer)
     if not diff:
         return _state(request, roles_said=access_admin.NO_CHANGE)
     role, why = access_admin.update_role(int(role_id), **diff, **_glass_args(request))

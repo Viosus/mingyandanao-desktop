@@ -27,7 +27,7 @@ import ContextMenu from '../components/ContextMenu.vue'
 import CustomerSyncDialog from '../components/CustomerSyncDialog.vue'
 import IconButton from '../components/IconButton.vue'
 import StateLine from '../components/StateLine.vue'
-import { copyLabels, copyText } from '../composables/copy'
+import { cellTextAt, copyCell, copyCellEntry, copyLabels, copyText } from '../composables/copy'
 import { useSelection } from '../composables/selection'
 import type { SyncMeta, SyncStart, SyncState } from '../customerProfileTypes'
 import { followJob, type JobHandle } from '../jobs'
@@ -242,8 +242,12 @@ function onCardMenu(ev: MouseEvent, card: CustomerCard | null) {
   const picked = sel.selected.value.map((k) => cardByKey(k)).filter((c): c is CustomerCard => !!c)
   const one = picked.length === 1 ? picked[0] : null
   const [copyLabel, copyWhat] = copyLabels(picked.length, true)
+  // 「复制「X」」：指针下面那一项（项目名 / 客户 / 那几行，同电脑版 table_menu 卡片上的「复制这一格」）
+  const cell = cellTextAt(ev)
   const items: MenuEntry[] = [
     { key: 'open', label: zh.name.open, disabled: !one },
+    { key: 'd0', label: '', divider: true },
+    copyCellEntry(cell),
     { key: 'copy', label: copyLabel, disabled: !picked.length },
     { key: 'all', label: zh.name.selectAll, disabled: !cards.value.length },
     { key: 'd1', label: '', divider: true },
@@ -259,6 +263,7 @@ function onCardMenu(ev: MouseEvent, card: CustomerCard | null) {
     open: true, x: ev.clientX, y: ev.clientY, items,
     on: (key) => {
       if (key === 'open' && one) openCard(one)
+      else if (key === 'copycell') void copyCell(cell).then((s) => { listState.value = { text: s, tone: 'info' } })
       else if (key === 'copy') void copyText(picked.map((c) => c.copy).join('\n'), copyWhat).then((s) => {
         listState.value = { text: s, tone: 'info' }
       })

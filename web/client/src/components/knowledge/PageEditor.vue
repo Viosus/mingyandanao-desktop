@@ -2,7 +2,9 @@
      编辑区（2026-10-20 起点一行 / 「新增」才开的小窗）：标题、适用、版式（勾选的几种，「都适用」单独一格）、阶段、类型、级别、归属、
      客户、命中词、正文；规则那边阶段与级别由 AI 判（2026-10-08）、客户与命中词不填。选项、能不能改、正文下面程序读到的那一句、
      「正在改」那一行、历史版本、冲突那个框都由服务端 `bll/knowledge/maintain` 交（电脑版同一份）。存是后台任务（规则要先让 AI 定阶段）。
-     冲突那个框里「对照着改」开两栏的对照窗（电脑版 activity/rule_conflict_window.py）：左这一条、右跟它打架的那一条，摆打架的那一句。 -->
+     冲突那个框里「对照着改」开两栏的对照窗（电脑版 activity/rule_conflict_window.py）：左这一条、右跟它打架的那一条，摆打架的那一句。
+     2026-11-05 对齐电脑版：「适用」换成收件核对时锁住版式 / 阶段 / 客户 / 命中词 / 归属 / 级别、空正文摆六行骨架、换回来照摆原值；
+     换成报价时阶段钉成报价、灰着；「客户」那一格打几个字下面列出名字里带着这几个字的客户（名册服务端交）。 -->
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { api, errorText } from '../../api'
@@ -23,14 +25,19 @@ interface Pair {
 }
 interface Editor {
   choices: { features: Opt[]; layouts: Opt[]; stages: Opt[]; kinds: Opt[]; priorities: Opt[]; owners: Opt[];
-    inbox_feature: string; quote_feature: string }
+    inbox_feature: string; quote_feature: string; quote_stage?: string }
   caps: { review: boolean; edit: boolean }
   skeleton: string
   owner: string
   history: boolean
   workbench: string
   pair: Pair | null
+  /** 「客户」那一格的名册（数据，2026-11-05，同电脑版 QCompleter 那一份 `customer_overview.customer_choices`） */
+  customers?: string[]
 }
+
+/** 收件规则锁住的那几格换进去之前的值（换回来照摆，同电脑版 `_locked_values`） */
+interface Locked { layout: string; stage: string; owner: string; priority: number; customer: string; terms: string }
 
 const props = defineProps<{ open: boolean; tab: string; row: KnowledgeRow | null; rows: KnowledgeRow[] }>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'done', said: string, ok: boolean): void }>()
@@ -47,6 +54,9 @@ const historyMenu = ref({ open: false, x: 0, y: 0, items: [] as MenuEntry[] })
 const compare = reactive({ open: false, index: 0, left: '', right: '' })
 let seq = 0
 let readSeq = 0
+/** 正在把一条摆进编辑区（同电脑版 `_filling`）：换「适用」那一格的联动这时只管灰不灰、不动值与正文 */
+let filling = false
+let beforeInbox: Locked | null = null
 
 function say(text: string, isBad = false) {
   said.value = text
@@ -65,12 +75,18 @@ async function load() {
     if (mine !== seq) return
     editor.value = got
     const fields = props.row?.fields ?? {}
-    Object.assign(f, {
-      title: fields.title ?? '', body: fields.body ?? '', feature: fields.feature || 'any', layout: fields.layout || 'any',
-      stage: fields.stage || 'global', kind: fields.kind || (props.tab === 'skills' ? 'rule' : 'doc'),
-      priority: Number(fields.priority ?? 2) || 2, owner: fields.owner ?? '',
-      customer: fields.customer ?? '', terms: fields.terms ?? '',
-    })
+    filling = true
+    try {
+      Object.assign(f, {
+        title: fields.title ?? '', body: fields.body ?? '', feature: fields.feature || 'any', layout: fields.layout || 'any',
+        stage: fields.stage || 'global', kind: fields.kind || (props.tab === 'skills' ? 'rule' : 'doc'),
+        priority: Number(fields.priority ?? 2) || 2, owner: fields.owner ?? '',
+        customer: fields.customer ?? '', terms: fields.terms ?? '',
+      })
+    } finally {
+      filling = false
+    }
+    beforeInbox = null
     readout.value = props.row?.readout ?? ''
   } catch (err) {
     if (mine === seq) say(errorText(err), true)
@@ -96,6 +112,46 @@ watch(layoutLocked, (locked) => { if (locked && !props.row) f.layout = 'any' })
 
 const ownerOptions = computed(() => (editor.value?.choices.owners ?? []).map((o) => ({ value: o.key, label: o.label })))
 const opts = (list: Opt[] | undefined) => (list ?? []).map((o) => ({ value: o.key, label: o.label }))
+
+// 「适用」那一格的联动（同电脑版 `_on_feature_changed`，2026-11-05）：
+// - 「AI 规矩」换成收件核对：版式、阶段、客户、命中词、归属、级别灰掉并摆回缺省，正文空着就摆出六行句式骨架；换走时把换进去之前
+//   那几格的值照摆回去、正文还是没动过的骨架就清掉（不然存成别的规则时被当成收件规则拦下）；
+// - 「公司知识」换成报价：阶段钉成报价、灰着。
+// 正在摆一条进来（`filling`）时只管灰不灰，不动值与正文。同步跑：摆一条进来那一下要看得见 `filling`
+const isInbox = computed(() => rules.value && !!editor.value && f.feature === editor.value.choices.inbox_feature)
+const isQuote = computed(() => !rules.value && !!editor.value && f.feature === editor.value.choices.quote_feature)
+
+watch(() => f.feature, (feature, old) => {
+  const ed = editor.value
+  if (filling || !ed || feature === old) return
+  if (rules.value) {
+    const inboxNow = feature === ed.choices.inbox_feature
+    const inboxWas = old === ed.choices.inbox_feature
+    if (inboxNow && !inboxWas) {
+      if (!beforeInbox) {
+        beforeInbox = { layout: f.layout, stage: f.stage, owner: f.owner, priority: f.priority, customer: f.customer,
+          terms: f.terms }
+      }
+      Object.assign(f, { layout: 'any', stage: 'global', owner: '', priority: 2, customer: '', terms: '' })
+      if (!f.body.trim()) f.body = ed.skeleton
+    } else if (!inboxNow && inboxWas) {
+      if (beforeInbox) {
+        Object.assign(f, beforeInbox)
+        beforeInbox = null
+      }
+      if (ed.skeleton && f.body.trim() === ed.skeleton.trim()) f.body = ''
+    }
+  } else if (feature === ed.choices.quote_feature && ed.choices.quote_stage) {
+    f.stage = ed.choices.quote_stage
+  }
+}, { flush: 'sync' })
+
+/** 「客户」那一格打几个字，下面列出名字里带着这几个字的客户（按包含、不分大小写，同电脑版 QCompleter MatchContains） */
+const customerOptions = computed(() => {
+  const t = (f.customer || '').trim().toLowerCase()
+  if (!t) return []
+  return (editor.value?.customers ?? []).filter((v) => v.toLowerCase().includes(t)).slice(0, 50).map((v) => ({ value: v }))
+})
 
 function fields() {
   return { ...f, layout: layoutLocked.value ? 'any' : f.layout }
@@ -240,7 +296,7 @@ async function saveSide(left: boolean) {
                     :aria-label="zh.name.feature" />
         </label>
         <label v-if="!rules" class="field"><span>{{ zh.name.stage }}</span>
-          <a-select v-model:value="f.stage" :options="opts(editor.choices.stages)" :disabled="!editable"
+          <a-select v-model:value="f.stage" :options="opts(editor.choices.stages)" :disabled="!editable || isQuote || isInbox"
                     :aria-label="zh.name.stage" />
         </label>
         <label v-if="!rules" class="field"><span>{{ zh.name.itemKind }}</span>
@@ -248,11 +304,12 @@ async function saveSide(left: boolean) {
                     :aria-label="zh.name.itemKind" />
         </label>
         <label v-if="!rules" class="field"><span>{{ zh.name.level }}</span>
-          <a-select v-model:value="f.priority" :options="opts(editor.choices.priorities)" :disabled="!editable"
+          <a-select v-model:value="f.priority" :options="opts(editor.choices.priorities)" :disabled="!editable || isInbox"
                     :aria-label="zh.name.level" />
         </label>
         <label v-if="ownerOptions.length > 1" class="field"><span>{{ zh.name.owner }}</span>
-          <a-select v-model:value="f.owner" :options="ownerOptions" :disabled="!editable" :aria-label="zh.name.owner" />
+          <a-select v-model:value="f.owner" :options="ownerOptions" :disabled="!editable || isInbox"
+                    :aria-label="zh.name.owner" />
         </label>
       </div>
       <div class="field">
@@ -265,10 +322,11 @@ async function saveSide(left: boolean) {
       </div>
       <div v-if="!rules" class="row">
         <label class="field"><span>{{ zh.name.customerName }}</span>
-          <a-input v-model:value="f.customer" :disabled="!editable" :aria-label="zh.name.customerName" />
+          <a-auto-complete v-model:value="f.customer" :options="customerOptions" :disabled="!editable || isInbox"
+                           :aria-label="zh.name.customerName" />
         </label>
         <label class="field"><span>{{ zh.name.terms }}</span>
-          <a-input v-model:value="f.terms" :disabled="!editable" :aria-label="zh.name.terms" />
+          <a-input v-model:value="f.terms" :disabled="!editable || isInbox" :aria-label="zh.name.terms" />
         </label>
       </div>
       <a-textarea v-model:value="f.body" :auto-size="{ minRows: 6, maxRows: 16 }" :placeholder="zh.ph.body"
