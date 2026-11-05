@@ -1624,44 +1624,17 @@ def folders(what: str = Query(""), current: int | None = Query(None), mode: str 
     列不出来不等于没有单：说真原因。
 
     `mode=pack`：整理页「放进云文件夹」（2026-11-02，同电脑版 `format_activity._ask_folder`）——第三颗键叫「新建文件夹」
-    （只看标过「信息收集完全」的账号不能新建，那颗键不摆：`skip` 空着），另交回新建那一扇的几格、客户名册、今天。"""
-    from bll import clock, errtext
-    from bll.store import customer_overview, db, order_ops
-    from bll.widgets import format_text as ft
+    （只看标过「信息收集完全」的账号不能新建，那颗键不摆：`skip` 空着），另交回新建那一扇的几格、客户名册、今天。
+    拼法在 `web/server/folder_pick.py`（首页会话框「收入文件夹」同一份）。"""
+    from web.server import folder_pick
 
     pack = mode == "pack"
+    can_new = True
     if pack:
         from bll.auth import limits
 
         can_new = not limits.confirmed_only()
-        words = {"title": ft.TO_FOLDER_TITLE, "confirm": ft.TO_FOLDER_CONFIRM,
-                 "skip": ft.TO_FOLDER_NEW if can_new else "", "cancel": ft.CANCEL, "empty": ft.FOLDER_EMPTY,
-                 "no_match": ft.folder_no_match("{key}"), "cancelled": ft.TO_FOLDER_CANCELLED}
-    else:
-        words = {"title": ft.folder_pick_title(what), "confirm": ft.FOLDER_CONFIRM, "skip": ft.FOLDER_SKIP,
-                 "cancel": ft.CANCEL, "empty": ft.FOLDER_EMPTY, "no_match": ft.folder_no_match("{key}"),
-                 "cancelled": ft.folder_cancelled(what)}
-    try:
-        conn = db.connect()
-    except OSError as exc:
-        why = ft.to_folder_list_failed(errtext.said(exc)) if pack else ft.folder_list_failed(what, errtext.said(exc))
-        return {**words, "rows": [], "why": why}
-    customers: list[str] = []
-    try:
-        orders = order_ops.orders_for_selector(conn, [])
-        if pack:
-            customers = [str(c) for c in customer_overview.customer_choices(conn)]
-    finally:
-        conn.close()
-    rows = [{"id": int(o["id"]), "label": ft.folder_label(o),
-             "hay": " ".join(str(o.get(k) or "") for k in ("order_no", "project_name", "customer"))} for o in orders]
-    out = {**words, "rows": rows, "current": current}
-    if pack:
-        out["new"] = {"title": ft.NEW_FOLDER_TITLE, "ok": ft.NEW_FOLDER_CREATE, "customers": customers,
-                      "today": clock.today_str(),
-                      "fields": [{"key": k, "label": label, "date": k.endswith("_date")}
-                                 for k, label in ft.NEW_FOLDER_FIELDS]}
-    return out
+    return folder_pick.payload(what=what, current=current, pack=pack, can_new=can_new)
 
 
 # ── 方向确认窗的缩略图与大预览 ───────────────────────────────────────────

@@ -287,6 +287,11 @@ async function loadFolders() {
   }
 }
 
+/** 会话框「收入文件夹」放成了：库里多了文件（也可能多了一单），订单文件夹那一块重列（岗位看不到那一块就不列） */
+function onPacked() {
+  if (can('home.folders')) void loadFolders()
+}
+
 function openFolder(id: number) {
   go('orders', { order_id: id })
 }
@@ -348,7 +353,8 @@ onBeforeUnmount(() => job?.close())
 <template>
   <div class="page-root home">
     <div class="column">
-      <HomePrompt v-if="isBuilt('chat') && can('chat')" data-tour="prompt" @said="(text: string, isBad: boolean) => say(text, isBad)" />
+      <HomePrompt v-if="isBuilt('chat') && can('chat')" data-tour="prompt" @said="(text: string, isBad: boolean) => say(text, isBad)"
+                  @packed="onPacked" />
       <template v-if="can('home.quick') && (actions.length || quick)">
         <div class="qa-head">
           <span class="section-title">{{ zh.name.youCanAlso }}</span>

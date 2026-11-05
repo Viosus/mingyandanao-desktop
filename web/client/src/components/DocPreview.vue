@@ -1,0 +1,574 @@
+<!-- 资源页文件夹「文件」页签下面那张合同预览（2026-11-05 网页版，照电脑版 ui/widgets/doc_preview_view.py + orders_activity._preview_*）。
+     拼法、标红、版式名字、「存进本单」那颗键的名字全是服务端照电脑版 bll/inbox/doc_preview 交的（web/server/routers/doc_preview.py）：
+     - 上面一排：版式下拉（缺省加工承揽合同，另有不附明细的、订单、对账单两种）、表多于一张时的表名、转圈、一格数据（「空着 N 格」）、
+       「存进本单」（没有看价权限的人不摆）；
+     - 下面一张表照模板的样子摆（合并格、列宽行高、粗体对齐字号同 Excel 页那一份读法）。空着、人能在这儿填的格子铺淡红底
+       （state.errorSoft，画的是格子的底，不是字）；双击（或 F2 / 回车）就能填：编辑框里先放这一格现在的值，「加工要求」整栏是多行框
+       （Ctrl+回车填好），提货方式是三选一；程序算的格子（面积、金额、合计）不能填；
+     - 填完交服务端：先存那一格、再拼一张（一格一格按先后来，不让两趟并着写）；拼回来的那一张换上，滚动位置留着；
+     - 右键一格：复制这一格、复制整行、问 AI（同电脑版那张表的右键）。
+     进文件夹、换版式、文件或收件结论变了（父页交来的 `stamp` 变了）都重拼一次；攒 250 毫秒只拼一次（同电脑版 _preview_timer）。
+     这里一件业务都不做；字只有名字（下拉项、键、表名）与数据（格子里的字、「空着 N 格」、没拼成的原因）。 -->
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { api, errorText } from '../api'
+import { askAi } from '../chat/chatState'
+import { copyText } from '../composables/copy'
+import { followJob, type JobHandle } from '../jobs'
+import { zh } from '../locale/zh-CN'
+import { isBuilt } from '../pages/registry'
+import { resourcesState } from '../pages/resourcesState'
+import { can } from '../session'
+import { endTransfer, reportTransfer, startTransfer } from '../shell/progress'
+import type { MenuEntry } from '../types'
+import ContextMenu from './ContextMenu.vue'
+
+interface PreviewCell {
+  r: number
+  c: number
+  t: string
+  kind?: string
+  key?: string
+  ref?: string
+  role?: string
+  edit?: string
+  blank?: boolean
+  multiline?: boolean
+  choices?: string[]
+}
+
+interface PreviewSheet {
+  title: string
+  n_rows: number
+  n_cols: number
+  cells: PreviewCell[]
+  styles: [number, number, Record<string, unknown>][]
+  merges: [number, number, number, number][]
+  col_widths: [number, number][]
+  row_heights: [number, number][]
+}
+
+interface PreviewPayload {
+  ok: boolean
+  said: string
+  order_id: number | null
+  layout: string
+  layouts: [string, string][]
+  priced: boolean
+  save_label: string
+  blanks: number
+  note: string
+  sheets: PreviewSheet[]
+  result: string
+}
+
+const props = defineProps<{ orderId: number; stamp: string }>()
+const emit = defineEmits<{
+  (e: 'said', text: string, bad: boolean): void
+  /** 「存进本单」存成了：文件夹里多了一份文件 */
+  (e: 'saved'): void
+}>()
+
+const pv = ref<PreviewPayload | null>(null)
+const busy = ref(false)
+const saving = ref(false)
+const sheetIndex = ref(0)
+const cur = ref({ r: -1, c: -1 })
+const editing = ref<{ r: number; c: number; text: string; cell: PreviewCell } | null>(null)
+const menu = ref({ open: false, x: 0, y: 0, items: [] as MenuEntry[], on: (_k: string) => {} })
+const wrap = ref<HTMLElement | null>(null)
+let gen = 0
+let job: JobHandle | null = null
+let timer: number | null = null
+let chain: Promise<void> = Promise.resolve()
+
+// ================================================================ 版式（这一页记着，换一单还是这一种，同电脑版 _preview_layout）
+
+const layoutPick = computed({
+  get: () => resourcesState.previewLayout,
+  set: (v: string) => { resourcesState.previewLayout = v },
+})
+const layoutOptions = computed(() => (pv.value?.layouts ?? []).map(([value, label]) => ({ value, label })))
+
+function onLayout(v: unknown) {
+  layoutPick.value = String(v || '')
+  sheetIndex.value = 0
+  cur.value = { r: -1, c: -1 }
+  editing.value = null
+  void build()
+}
+
+// ================================================================ 拼
+
+function schedule() {
+  if (timer !== null) window.clearTimeout(timer)
+  timer = window.setTimeout(() => {
+    timer = null
+    void build()
+  }, 250)
+}
+
+watch(() => [props.orderId, props.stamp], ([id], old) => {
+  if (old && old[0] !== id) {
+    pv.value = null
+    sheetIndex.value = 0
+    cur.value = { r: -1, c: -1 }
+  }
+  schedule()
+}, { immediate: true })
+
+onBeforeUnmount(() => {
+  gen += 1
+  job?.close()
+  if (timer !== null) window.clearTimeout(timer)
+})
+
+function run(path: string, body: Record<string, unknown>): Promise<PreviewPayload | null> {
+  const mine = ++gen
+  job?.close()
+  busy.value = true
+  return api<{ job_id: string }>(`resources/folder/${props.orderId}/${path}`, { method: 'POST', body })
+    .then(({ job_id: id }) => new Promise<PreviewPayload | null>((resolve, reject) => {
+      job = followJob<PreviewPayload>(id, {
+        done: (got) => {
+          job = null
+          resolve(mine === gen ? got : null)
+        },
+        error: (message) => {
+          job = null
+          reject(new Error(message || zh.result.unreachable))
+        },
+      })
+    }))
+    .then((got) => {
+      if (got && mine === gen) show(got)
+      return got
+    })
+    .catch((err) => {
+      if (mine === gen) {
+        pv.value = { ...(pv.value ?? emptyPayload()), ok: false, said: errorText(err), sheets: [] }
+      }
+      return null
+    })
+    .finally(() => {
+      if (mine === gen) busy.value = false
+    })
+}
+
+function emptyPayload(): PreviewPayload {
+  return { ok: false, said: '', order_id: props.orderId, layout: layoutPick.value, layouts: [], priced: false,
+    save_label: '', blanks: 0, note: '', sheets: [], result: '' }
+}
+
+function show(got: PreviewPayload) {
+  pv.value = got
+  if (got.layout) layoutPick.value = got.layout
+  sheetIndex.value = Math.min(sheetIndex.value, Math.max(0, got.sheets.length - 1))
+  if (got.result) emit('said', got.result, true)
+}
+
+async function build() {
+  await run('preview', { layout: layoutPick.value })
+}
+
+// ================================================================ 摆
+
+const sheet = computed<PreviewSheet | null>(() => {
+  const list = pv.value?.ok ? pv.value.sheets : []
+  return list[Math.min(sheetIndex.value, list.length - 1)] ?? null
+})
+
+const cellKey = (r: number, c: number) => `${r},${c}`
+
+const grid = computed(() => {
+  const s = sheet.value
+  const cells = new Map<string, PreviewCell>()
+  const covered = new Set<string>()
+  const spans = new Map<string, [number, number]>()
+  const styles = new Map<string, Record<string, unknown>>()
+  const widths = new Map<number, number>()
+  const heights = new Map<number, number>()
+  if (s) {
+    for (const cell of s.cells) cells.set(cellKey(cell.r, cell.c), cell)
+    for (const [r0, c0, rs, cs] of s.merges) {
+      if (rs <= 1 && cs <= 1) continue
+      spans.set(cellKey(r0, c0), [rs, cs])
+      for (let r = r0; r < r0 + rs; r++) {
+        for (let c = c0; c < c0 + cs; c++) if (r !== r0 || c !== c0) covered.add(cellKey(r, c))
+      }
+    }
+    for (const [r, c, st] of s.styles) styles.set(cellKey(r, c), st)
+    for (const [c, w] of s.col_widths) widths.set(c, w)
+    for (const [r, h] of s.row_heights) heights.set(r, h)
+  }
+  return { cells, covered, spans, styles, widths, heights }
+})
+
+const rowIndexes = computed(() => Array.from({ length: Math.max(1, sheet.value?.n_rows ?? 0) }, (_v, i) => i))
+const colIndexes = computed(() => Array.from({ length: Math.max(1, sheet.value?.n_cols ?? 0) }, (_v, i) => i))
+
+function cellOf(r: number, c: number): PreviewCell | undefined {
+  return grid.value.cells.get(cellKey(r, c))
+}
+
+function editable(cell: PreviewCell | undefined): boolean {
+  return !!cell?.kind
+}
+
+function cellStyle(r: number, c: number): Record<string, string> {
+  const st = grid.value.styles.get(cellKey(r, c)) as Record<string, unknown> | undefined
+  const out: Record<string, string> = {}
+  if (st) {
+    if (st.bg) out.background = String(st.bg)
+    if (st.fg) out.color = String(st.fg)
+    if (st.bold) out.fontWeight = '700'
+    if (st.italic) out.fontStyle = 'italic'
+    if (st.size) out.fontSize = `${st.size}pt`
+    if (st.align) out.textAlign = String(st.align)
+  }
+  const cell = cellOf(r, c)
+  if (cell?.blank) out.background = 'var(--state-errorSoft)'
+  return out
+}
+
+/** 格子里那一层的宽：这一列（合并格是盖住的那几列）都设了列宽就照它，否则跟着字走（同 Excel 页） */
+function boxStyle(r: number, c: number): Record<string, string> {
+  const span = grid.value.spans.get(cellKey(r, c))
+  const cols = span ? span[1] : 1
+  let total = 0
+  for (let i = c; i < c + cols; i++) {
+    const w = grid.value.widths.get(i)
+    if (!w) return {}
+    total += w
+  }
+  return { width: `${total}px` }
+}
+
+function rowStyle(r: number): Record<string, string> {
+  const h = grid.value.heights.get(r)
+  return h ? { height: `${h}px` } : {}
+}
+
+function anchorOf(r: number, c: number): { r: number; c: number } {
+  if (!grid.value.covered.has(cellKey(r, c))) return { r, c }
+  for (const [k, [rs, cs]] of grid.value.spans) {
+    const [r0, c0] = k.split(',').map(Number)
+    if (r >= r0 && r < r0 + rs && c >= c0 && c < c0 + cs) return { r: r0, c: c0 }
+  }
+  return { r, c }
+}
+
+function pickSheet(i: number) {
+  sheetIndex.value = i
+  cur.value = { r: -1, c: -1 }
+  editing.value = null
+}
+
+// ================================================================ 填
+
+const editInput = ref<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null>(null)
+
+function setEditInput(el: unknown) {
+  editInput.value = (el as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null) ?? null
+}
+
+function startEdit(r: number, c: number) {
+  const cell = cellOf(r, c)
+  if (!editable(cell) || !cell) return
+  cur.value = { r, c }
+  editing.value = { r, c, text: String(cell.edit ?? ''), cell }
+  void nextTick(() => {
+    const el = editInput.value
+    el?.focus()
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) el.select()
+  })
+}
+
+function cancelEdit() {
+  editing.value = null
+  void nextTick(() => wrap.value?.focus())
+}
+
+function commitEdit() {
+  const e = editing.value
+  if (!e) return
+  editing.value = null
+  void nextTick(() => wrap.value?.focus())
+  if (e.text === String(e.cell.edit ?? '')) return
+  const target = { kind: e.cell.kind, key: e.cell.key, ref: e.cell.ref, role: e.cell.role }
+  const text = e.text
+  // 一格一格按先后来（同电脑版 _preview_edits：不让两趟并着写）
+  chain = chain.then(async () => {
+    await run('preview/edit', { layout: layoutPick.value, target, text })
+  })
+}
+
+function onEditKey(ev: KeyboardEvent) {
+  const multi = !!editing.value?.cell.multiline
+  if (ev.key === 'Escape') {
+    ev.preventDefault()
+    cancelEdit()
+  } else if (ev.key === 'Enter' && !ev.isComposing && (!multi || ev.ctrlKey)) {
+    ev.preventDefault()
+    commitEdit()
+  }
+}
+
+// ================================================================ 键盘、右键
+
+function onCellDown(r: number, c: number) {
+  if (editing.value && (editing.value.r !== r || editing.value.c !== c)) commitEdit()
+  cur.value = { r, c }
+}
+
+function move(dr: number, dc: number) {
+  const s = sheet.value
+  if (!s) return
+  let { r, c } = cur.value.r < 0 ? { r: 0, c: 0 } : cur.value
+  r = Math.max(0, Math.min(s.n_rows - 1, r + dr))
+  c = Math.max(0, Math.min(s.n_cols - 1, c + dc))
+  cur.value = anchorOf(r, c)
+}
+
+async function copyCell() {
+  const { r, c } = cur.value
+  const text = cellOf(r, c)?.t ?? ''
+  if (!text) {
+    emit('said', zh.result.cellEmpty, false)
+    return
+  }
+  emit('said', await copyText(text, ''), false)
+}
+
+function onGridKey(ev: KeyboardEvent) {
+  if (editing.value) return
+  if (ev.key === 'ArrowUp') move(-1, 0)
+  else if (ev.key === 'ArrowDown') move(1, 0)
+  else if (ev.key === 'ArrowLeft') move(0, -1)
+  else if (ev.key === 'ArrowRight') move(0, 1)
+  else if ((ev.key === 'Enter' || ev.key === 'F2') && cur.value.r >= 0) startEdit(cur.value.r, cur.value.c)
+  else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'c') void copyCell()
+  else return
+  ev.preventDefault()
+}
+
+function rowText(r: number): string {
+  const s = sheet.value
+  if (!s) return ''
+  return colIndexes.value.map((c) => (grid.value.covered.has(cellKey(r, c)) ? '' : cellOf(r, c)?.t ?? ''))
+    .filter((t) => t).join('\t')
+}
+
+function onCellMenu(ev: MouseEvent, r: number, c: number) {
+  ev.preventDefault()
+  cur.value = { r, c }
+  const text = cellOf(r, c)?.t ?? ''
+  const shown = text.length <= 24 ? text : `${text.slice(0, 24)}…`
+  const row = rowText(r)
+  const items: MenuEntry[] = [
+    { key: 'cell', label: text ? zh.data.copyCell(shown) : zh.name.copyThisCell, disabled: !text },
+    { key: 'row', label: zh.name.copyRow, disabled: !row },
+  ]
+  if (isBuilt('chat') && can('chat')) items.push({ key: 'sep', label: '', divider: true }, { key: 'ask', label: zh.name.askAi })
+  menu.value = {
+    open: true, x: ev.clientX, y: ev.clientY, items, on: (key: string) => {
+      menu.value.open = false
+      if (key === 'cell') void copyCell()
+      else if (key === 'row') void copyText(row, zh.data.copyRowWhat).then((said) => emit('said', said, false))
+      else if (key === 'ask') void askAi({ kind: 'doc_preview', rows: [{ index: r }] })
+    },
+  }
+}
+
+// ================================================================ 存进本单
+
+async function save() {
+  if (saving.value || !pv.value?.ok) return
+  saving.value = true
+  let transfer = ''
+  try {
+    const started = await api<{ said: string; ok?: boolean; job_id?: string }>(
+      `resources/folder/${props.orderId}/preview/save`, { method: 'POST', body: { layout: layoutPick.value } })
+    emit('said', started.said, started.ok === false)
+    if (!started.job_id) {
+      saving.value = false
+      return
+    }
+    followJob<{ said: string; ok: boolean }>(started.job_id, {
+      progress: (d) => {
+        if (!d.verb) return
+        if (!transfer) transfer = startTransfer()
+        reportTransfer(transfer, Number(d.done) || 0, Number(d.total) || 0, String(d.label || ''), String(d.verb || ''))
+      },
+      done: (r) => {
+        if (transfer) endTransfer(transfer)
+        saving.value = false
+        if (!r) return
+        emit('said', r.said, !r.ok)
+        if (r.ok) emit('saved')
+      },
+      error: (message) => {
+        if (transfer) endTransfer(transfer)
+        saving.value = false
+        emit('said', message, true)
+      },
+    })
+  } catch (err) {
+    if (transfer) endTransfer(transfer)
+    saving.value = false
+    emit('said', errorText(err), true)
+  }
+}
+</script>
+
+<template>
+  <section class="doc-preview">
+    <div class="bar">
+      <a-select v-if="layoutOptions.length" :value="layoutPick || pv?.layout" class="layout" :options="layoutOptions"
+                :aria-label="zh.name.previewLayout" :disabled="busy" @change="onLayout" />
+      <div v-if="pv?.ok && pv.sheets.length > 1" class="sheets" role="tablist">
+        <button v-for="(s, i) in pv.sheets" :key="i" type="button" class="sheet-tab" :class="{ on: i === sheetIndex }"
+                role="tab" :aria-selected="i === sheetIndex" @click="pickSheet(i)">{{ s.title }}</button>
+      </div>
+      <a-spin v-if="busy" size="small" class="spin" />
+      <span class="note" data-kind="data">{{ pv ? (pv.ok ? pv.note : pv.said) : '' }}</span>
+      <a-button v-if="pv?.ok && pv.priced" :disabled="saving" @click="save">{{ pv.save_label }}</a-button>
+    </div>
+    <div v-if="sheet" ref="wrap" class="grid-wrap" tabindex="0" @keydown="onGridKey">
+      <table class="grid">
+        <tbody>
+          <tr v-for="r in rowIndexes" :key="r" :style="rowStyle(r)">
+            <template v-for="c in colIndexes" :key="c">
+              <td v-if="!grid.covered.has(cellKey(r, c))" :data-cell="cellKey(r, c)"
+                  :rowspan="grid.spans.get(cellKey(r, c))?.[0] || 1" :colspan="grid.spans.get(cellKey(r, c))?.[1] || 1"
+                  :class="{ cur: cur.r === r && cur.c === c, editable: editable(cellOf(r, c)), blank: !!cellOf(r, c)?.blank }"
+                  :style="cellStyle(r, c)" data-kind="data"
+                  @mousedown="onCellDown(r, c)" @dblclick="startEdit(r, c)" @contextmenu="onCellMenu($event, r, c)">
+                <div class="cell-box" :style="boxStyle(r, c)">{{ cellOf(r, c)?.t ?? '' }}</div>
+                <template v-if="editing && editing.r === r && editing.c === c">
+                  <select v-if="editing.cell.choices?.length" :ref="setEditInput" v-model="editing.text" class="cell-input"
+                          @change="commitEdit" @keydown="onEditKey" @blur="commitEdit">
+                    <option v-for="opt in editing.cell.choices" :key="opt" :value="opt">{{ opt }}</option>
+                  </select>
+                  <textarea v-else-if="editing.cell.multiline" :ref="setEditInput" v-model="editing.text"
+                            class="cell-input multi" @keydown="onEditKey" @blur="commitEdit" />
+                  <input v-else :ref="setEditInput" v-model="editing.text" class="cell-input" @keydown="onEditKey"
+                         @blur="commitEdit">
+                </template>
+              </td>
+            </template>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" :items="menu.items" @pick="menu.on" @close="menu.open = false" />
+  </section>
+</template>
+
+<style scoped>
+.doc-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  height: 100%;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.layout {
+  min-width: 200px;
+}
+
+.sheets {
+  display: flex;
+  gap: 2px;
+}
+
+.sheet-tab {
+  border: 1px solid var(--border-ctrl);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  border-radius: var(--radius-button);
+  padding: 2px 10px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.sheet-tab.on {
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+}
+
+.note {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.grid-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  background: var(--bg-card);
+  outline: none;
+}
+
+.grid {
+  border-collapse: collapse;
+  color: var(--text-primary);
+}
+
+.grid td {
+  position: relative;
+  border: 1px solid var(--border-subtle);
+  padding: 2px 4px;
+  vertical-align: middle;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.grid td.editable {
+  cursor: cell;
+}
+
+.grid td.cur {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: -2px;
+}
+
+.cell-box {
+  max-width: 480px;
+  overflow: hidden;
+}
+
+.cell-input {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  width: 100%;
+  min-width: 120px;
+  box-sizing: border-box;
+  border: 2px solid var(--accent-primary);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font: inherit;
+  padding: 2px 4px;
+}
+
+.cell-input.multi {
+  bottom: auto;
+  min-height: 140px;
+  resize: vertical;
+}
+</style>

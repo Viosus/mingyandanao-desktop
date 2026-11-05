@@ -44,6 +44,10 @@ export const resourcesState = reactive({
   sort: saved.sort,
   /** 检索栏「收件状态」那一格选的组（第 7 期；`card_text.INBOX_GROUPS` 的组键，空 = 全部） */
   inbox: '',
+  /** 文件夹里那张合同预览摆哪一种版式（2026-11-05）：这一页记着，换一单还是这一种（同电脑版 _preview_layout）；空 = 服务端缺省那一种 */
+  previewLayout: '',
+  /** 「文件」页签里文件那一块占多高（像素；文件在上、预览在下，中间那条能拖；0 = 缺省那种分法） */
+  filesHeight: 0,
 })
 
 export function rememberViews(): void {

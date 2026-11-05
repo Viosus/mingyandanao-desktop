@@ -107,12 +107,23 @@ def shell(request: Request, user: WebUser = Depends(current_user)) -> dict:
         "folded": dict(FOLDED_OWNER),
         # 底栏那枚环旁边那一句的样子（电脑版 bll/widgets/progress_text 同一份，浏览器照它填空）
         "progress": dict(progress_text.TEMPLATES),
+        # 首页会话框「收入文件夹」（2026-11-05，同电脑版 `home_activity.build_into_folder_menu`）：键名与菜单那两项；
+        # 这个账号不能新建（岗位用不了「新建订单」、或只看标过「信息收集完全」）时第二项空着、不摆
+        "into_folder": _into_folder_words(ident),
         # 岗位（2026-11-02，`bll/auth/features`）：用不了的全部键（页 + 子功能；页面 key 的别名也在，浏览器 `session.can(key)`
         # 一查就行）、岗位名（没岗位是空串）、登录后落在哪一页（首页用不了就落在能用的第一页）
         "hidden": hidden_keys(ident),
         "role": fx_role_name(ident),
         "first_page": fx_first_page(ident),
     }
+
+
+def _into_folder_words(ident) -> dict:
+    from bll.widgets import format_text as ft
+    from web.server.routers.resources_write import _can_new_folder
+
+    return {"name": ft.INTO_FOLDER, "existing": ft.INTO_EXISTING,
+            "new": ft.TO_FOLDER_NEW if _can_new_folder(ident) else "", "nothing": ft.TO_FOLDER_NOTHING}
 
 
 #: 首页「你还可以」每一张卡是哪个子功能的门（`activity/home_actions` 的卡 key → `bll/auth/features` 的键）；
@@ -138,6 +149,11 @@ def hidden_keys(ident) -> list:
         return []
     gone = set(hidden)
     hidden.extend(alias for alias, target in features.PAGE_ALIASES.items() if target in gone)
+    # 外协人员看不到文件夹里那张合同预览（2026-11-05，`routers/doc_preview._not_outsourcer`）：岗位勾了也不摆
+    from bll.auth import limits
+
+    if limits.is_outsourcer(ident) and "orders.preview" not in gone:
+        hidden.append("orders.preview")
     return hidden
 
 

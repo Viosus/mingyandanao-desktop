@@ -14,6 +14,9 @@
        停在「已制合同」页签上拖进来的放进那一格（同电脑版 on_files_dropped）；Ctrl+V 粘贴文件同拖进来。
        文件夹那一行「报价」、「更多」里「报价」「价目表与加价规则」（第 6 期，同电脑版 quote_current_order / open_pricing）；
        「导出订单/合同」（跳整理页）、「放进整理」等第 5 期再摆。
+     「文件」页签文件下面那张合同预览（2026-11-05，跟上电脑版 2026-11-04：components/DocPreview.vue → routers/doc_preview.py
+     → bll/inbox/doc_preview）：只在某一单的文件夹里摆（范围视图里没有「这一单」），文件在上、预览在下，中间那条能拖；
+     文件或这一单的收件状态变了就重拼一次；岗位用不了「合同预览」（orders.preview）的人不摆。
      地址：#/orders（列表）、?folder=<订单编号>（文件夹）、?scope=1（所有文件）；别处点名一单带 order_id（同电脑版 apply_params）。
      数与字全是服务端照电脑版同一份判据给的（customer_overview / card_text / folder_text）。 -->
 <script setup lang="ts">
@@ -23,6 +26,7 @@ import { api, errorText } from '../api'
 import CardGrid from '../components/CardGrid.vue'
 import ContextMenu from '../components/ContextMenu.vue'
 import DetailsTable from '../components/DetailsTable.vue'
+import DocPreview from '../components/DocPreview.vue'
 import FilePreview from '../components/FilePreview.vue'
 import InboxTab from '../components/inbox/InboxTab.vue'
 import IconButton from '../components/IconButton.vue'
@@ -807,6 +811,41 @@ async function download(f: FileRowJson) {
 
 const selectedFile = computed(() => (fileSel.selected.value.length === 1 ? fileById(fileSel.selected.value[0]) : null))
 
+// ---- 「文件」页签下面那张合同预览（2026-11-05，见文件头） ----
+
+const showPreview = computed(() => folderId.value !== null && !!folder.value && can('orders.preview'))
+/** 什么时候重拼：这一单文件夹里的文件、这一单的收件状态片（同电脑版 _preview_key：哪一单、收件结论指纹、文件） */
+const previewStamp = computed(() => {
+  const id = folderId.value
+  const card = (list.value?.cards ?? []).find((c) => Number(c.key) === id)
+  const files = (folder.value?.files ?? []).map((f) => f.id).join(',')
+  return `${files}|${card?.status ?? ''}|${card?.status_level ?? ''}`
+})
+const filesPane = ref<HTMLElement | null>(null)
+const filesPaneStyle = computed(() => (state.filesHeight > 0 ? { flex: `0 0 ${state.filesHeight}px` } : {}))
+let splitDrag: { y: number; h: number; max: number } | null = null
+
+function onSplitDown(ev: PointerEvent) {
+  const pane = filesPane.value
+  const box = pane?.parentElement
+  if (!pane || !box) return
+  splitDrag = { y: ev.clientY, h: pane.offsetHeight, max: Math.max(120, box.clientHeight - 160) }
+  ;(ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId)
+}
+
+function onSplitMove(ev: PointerEvent) {
+  if (!splitDrag) return
+  state.filesHeight = Math.round(Math.max(80, Math.min(splitDrag.max, splitDrag.h + ev.clientY - splitDrag.y)))
+}
+
+function onSplitUp() {
+  splitDrag = null
+}
+
+function onPreviewSaved() {
+  if (folderId.value !== null) void loadFolder(folderId.value)
+}
+
 // ---- 键盘：Backspace / Alt+上 出文件夹（不在输入框里时） ----
 
 function onKey(ev: KeyboardEvent) {
@@ -949,20 +988,32 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
             <IconButton v-if="can('orders.edit')" icon="edit" :name="zh.name.changeDocKind" @click="changeKind([...fileSel.selected.value])" />
             <IconButton v-if="can('orders.delete')" icon="trash" :name="zh.name.deleteFile" @click="removeFiles([...fileSel.selected.value])" />
           </div>
-          <div class="file-body">
-            <CardGrid v-if="state.fileView === 'cards'" :items="part.file_cards" :selected="fileSel.selected.value" kind="file"
-                      drag-out @dragout="(ev: DragEvent, c: CardJson) => dragOut(ev, Number(c.key))"
-                      :empty-text="part.files.length ? '' : part.files_note"
-                      @pick="(k, ev) => fileSel.click(k as number, ev)" @clear="fileSel.clear()"
-                      @open="(c: CardJson) => openFile(fileById(Number(c.key)))"
-                      @menu="(ev, c) => fileMenu(ev, c ? Number(c.key) : null)" />
-            <DetailsTable v-else :columns="part.file_columns" :rows="part.files" :selected="fileSel.selected.value"
-                          drag-out @dragout="(ev: DragEvent, id: number) => dragOut(ev, id)"
-                          :number-columns="FILE_NUMBER_COLUMNS" :empty-text="part.files.length ? '' : part.files_note"
-                          @pick="(k, ev) => fileSel.click(k, ev)" @clear="fileSel.clear()"
-                          @open="(id: number) => openFile(fileById(id))" @menu="(ev, id) => fileMenu(ev, id)" />
+          <div class="files-split" :class="{ split: showPreview }">
+            <div ref="filesPane" class="files-pane" :style="showPreview ? filesPaneStyle : {}">
+              <div class="file-body">
+                <CardGrid v-if="state.fileView === 'cards'" :items="part.file_cards" :selected="fileSel.selected.value" kind="file"
+                          drag-out @dragout="(ev: DragEvent, c: CardJson) => dragOut(ev, Number(c.key))"
+                          :empty-text="part.files.length ? '' : part.files_note"
+                          @pick="(k, ev) => fileSel.click(k as number, ev)" @clear="fileSel.clear()"
+                          @open="(c: CardJson) => openFile(fileById(Number(c.key)))"
+                          @menu="(ev, c) => fileMenu(ev, c ? Number(c.key) : null)" />
+                <DetailsTable v-else :columns="part.file_columns" :rows="part.files" :selected="fileSel.selected.value"
+                              drag-out @dragout="(ev: DragEvent, id: number) => dragOut(ev, id)"
+                              :number-columns="FILE_NUMBER_COLUMNS" :empty-text="part.files.length ? '' : part.files_note"
+                              @pick="(k, ev) => fileSel.click(k, ev)" @clear="fileSel.clear()"
+                              @open="(id: number) => openFile(fileById(id))" @menu="(ev, id) => fileMenu(ev, id)" />
+              </div>
+              <div class="note" data-kind="data">{{ part.files.length ? part.files_note : '' }}</div>
+            </div>
+            <template v-if="showPreview && folderId !== null">
+              <div class="split-bar" role="separator" aria-orientation="horizontal" @pointerdown="onSplitDown"
+                   @pointermove="onSplitMove" @pointerup="onSplitUp" @pointercancel="onSplitUp" />
+              <div class="preview-pane">
+                <DocPreview :order-id="folderId" :stamp="previewStamp" @said="(t: string, b: boolean) => say(t, b)"
+                            @saved="onPreviewSaved" />
+              </div>
+            </template>
           </div>
-          <div class="note" data-kind="data">{{ part.files.length ? part.files_note : '' }}</div>
         </template>
         <template v-else-if="tab === 'summary'">
           <div class="summary panel">
@@ -1160,6 +1211,43 @@ function setDate(key: 'date_from' | 'date_to', value: unknown) {
   flex: 1;
   min-height: 0;
   overflow: auto;
+}
+
+.files-split {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.files-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* 文件在上、预览在下：缺省两成对三成（同电脑版 QSplitter 的 2 : 3），拖过中间那条就照拖到的高 */
+.files-split.split .files-pane {
+  flex: 2 1 0;
+}
+
+.split-bar {
+  flex: 0 0 8px;
+  cursor: row-resize;
+  border-radius: 4px;
+}
+
+.split-bar:hover {
+  background: var(--bg-hover);
+}
+
+.preview-pane {
+  flex: 3 1 0;
+  min-height: 160px;
+  display: flex;
+  flex-direction: column;
 }
 
 .folder-tabs :deep(.ant-tabs-nav) {

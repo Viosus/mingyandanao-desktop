@@ -733,7 +733,9 @@ def side(user: WebUser = Depends(current_user)) -> dict:
 #: 表格右键「问 AI」：哪一种表、问句里叫它什么（同电脑版 install_row_menu / install_card_menu 的 label）
 ASK_LABELS = {"orders": "订单", "files": "文件", "final": "已制合同", "customers": "客户",
               # 权限管理那两张表（2026-11-02，同电脑版 access_activity 的 install_row_menu label）
-              "accounts": "账号", "folders": "订单号"}
+              "accounts": "账号", "folders": "订单号",
+              # 资源页文件夹里那张合同预览（2026-11-05，同电脑版 install_row_menu(kind="doc_preview", label="合同预览")）
+              "doc_preview": "合同预览"}
 
 
 class AskBody(BaseModel):
@@ -778,6 +780,9 @@ def ask_text(body: AskBody, user: WebUser = Depends(current_user)) -> dict:
 
     if body.kind in ("customers", "accounts"):
         rows = [{"name": str(r.get("name") or "")} for r in body.rows if isinstance(r, dict)]
+    elif body.kind == "doc_preview":
+        # 同电脑版：那一张表的行不属于哪一份文件、也没有标识列（row_getter 只交 {"index": i}），问句只说几条
+        rows = [{} for r in body.rows[:200] if isinstance(r, dict)]
     else:
         rows = _rows_of("orders" if body.kind == "folders" else body.kind, body.ids[:200])
     return {"text": default_question(label, rows) if rows else ""}

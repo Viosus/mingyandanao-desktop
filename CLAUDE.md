@@ -5619,7 +5619,10 @@
   ⑦ 改名只改显示文字（页签、`view.TAB_NAME`、权限目录名、给模型看的两处指路），老叫法「AI收件箱」照认；客户档案来源「AI收件箱」、临时信息头一行「AI收件箱：」没改；
   ⑧ 首页「收入文件夹」只在挂着附件时露出来，判据就是整理页「放进云文件夹」那一份（`to_folder.put_into_folder`），附件放完照留在框里。
   测试 `tests/test_doc_preview.py`、`test_doc_preview_offscreen.py`、`test_home_into_folder_offscreen.py`；conftest 会话级 `doc_preview.AUTO = False`。
-  **没做的**：网页版两样都待做（对齐账本两行）；大合同（Word）不在预览里；没在真显示器、PySide2 上看过。
+  **网页版 2026-11-05 跟上**（用户「网页版继续做吧」；29 号文档五之十五）：预览 `routers/doc_preview.py` + `components/DocPreview.vue`，
+  拼出来的那一份**每人一份**（`preview_dir` 绑了上下文时落 `…/web/<人>/<单>/`，看不看得到价拼出来的不一样）、改一格只认这个人最后拼的那一张里
+  真有的格子、外协人员一律不摆；「收入文件夹」`resources/into_folder`（挂 `orders.import`，不经过整理页那一道门）。
+  **没做的**：大合同（Word）不在预览里；没在真显示器、PySide2 上看过。
 
 - **应用内自动更新（2026-10-11 用户「你再写一个自动更新的功能，让客户不要每次都重新下我们的最新应用」）**。代码地图
   `docs/claude/平台/27-自动更新.md`。**问过用户、按推荐定的五条**：必须验签；先问再下载；下完再问一次才装；Win7 也更新；

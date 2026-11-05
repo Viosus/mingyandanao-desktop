@@ -481,10 +481,19 @@ class Preview:
 
 
 def preview_dir(order_id: int) -> Path:
+    """拼出来的那一份落哪儿：`<data_root>/cache/doc_preview/<哪个库>/<单>/`。
+
+    网页版（绑了请求上下文，`bll/context`）一个进程几个人：每人一个子目录（`…/<哪个库>/web/<人>/<单>/`）——
+    看不看得到价拼出来的不一样，落在同一个文件上就是这个人「存进本单」存走另一个人那一份。电脑版没绑上下文，路径逐字照旧。"""
+    from bll import context
     from bll.config import data_path
     from bll.store.db_identity import db_key
 
     key = re.sub(r"[^0-9A-Za-z_.-]+", "_", str(db_key() or "local"))[:80] or "local"
+    ctx = context.current()
+    if ctx is not None:
+        who = context.user_slug(ctx.server_id, ctx.username)
+        return Path(data_path("cache", "doc_preview", key, "web", who, str(int(order_id))))
     return Path(data_path("cache", "doc_preview", key, str(int(order_id))))
 
 

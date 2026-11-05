@@ -49,6 +49,8 @@ export interface Shell {
   quick_actions: { key: string; title: string; icon: string; page: string }[]
   knowledge_segments: { key: string; label: string }[]
   progress: ProgressTemplates
+  /** 首页会话框「收入文件夹」（2026-11-05）：键名与菜单那两项；这个账号不能新建时 `new` 空着、不摆 */
+  into_folder?: { name: string; existing: string; new: string; nothing: string }
   /** 岗位（2026-11-02，bll/auth/features）：这个人用不了的全部键（页 + 子功能，含页面 key 的别名）——session.can(key) 查它；
    *  岗位名（没岗位是空串）；登录后落在哪一页（首页用不了就落在能用的第一页） */
   hidden: string[]

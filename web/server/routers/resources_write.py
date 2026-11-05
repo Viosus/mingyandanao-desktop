@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 from web.server import staging
 from web.server.db import bad_request, open_conn
 from web.server.deps import WRITABLE, WebUser, current_user
+from web.server.routers.check import _plain, _swaps
 from web.server.routers.resources import _file_row, _visible_order
 from web.server.features import require_feature
 
@@ -361,3 +362,104 @@ def set_status(body: StatusBody, user: WebUser = Depends(current_user)) -> dict:
         except ValueError as exc:
             raise _bad(exc) from exc
     return {"result": said}
+
+
+# ── 首页会话框「收入文件夹」（2026-11-05，同电脑版 `home_activity._into_folder`） ─────────────
+
+
+class IntoFolderFile(BaseModel):
+    id: int
+    name: str = ""
+
+
+class IntoFolderBody(BaseModel):
+    #: 浏览器交进暂存的那几份（本机文件）
+    tokens: list[str] = Field(default_factory=list)
+    #: 资源页拖来 / 复制来的库里的文件（按编号归，不再导一遍）
+    library: list[IntoFolderFile] = Field(default_factory=list)
+    #: 放进已有的那一单
+    order_id: int | None = None
+    #: 新建一单再放（customer / order_no / project_name / order_date / delivery_date）；给了它就不看 order_id
+    new_order: dict[str, str] | None = None
+
+
+def _can_new_folder(ident) -> bool:
+    """「新建文件夹」那一项摆不摆：岗位用得了「新建订单」、又不是只看标过「信息收集完全」的账号（同电脑版 `_can_new_folder`）。"""
+    from bll.auth import limits
+    from web.server import features as fx
+
+    return fx.allowed("orders.new", ident) and not limits.confirmed_only()
+
+
+@router.get("/resources/into_folder", dependencies=_needs("orders.import"))
+def into_folder_choices(what: str = "existing", current: int | None = None,
+                        user: WebUser = Depends(current_user)) -> dict:
+    """「收入文件夹」那两项要摆的：`what=existing` 挑一单（照整理页「放进云文件夹」那一套字，不摆第三颗键——新建是菜单里另一项）；
+    `what=new` 只要新建那一扇的几格与客户名册（这个账号不能新建时没有 `new`）。"""
+    from web.server import folder_pick
+
+    can_new = _can_new_folder(user.ctx.identity)
+    if what == "new":
+        return folder_pick.payload(pack=True, can_new=can_new, rows=False, new_form=True)
+    got = folder_pick.payload(current=current, pack=True, can_new=False, new_form=False)
+    return got
+
+
+@router.post("/resources/into_folder", dependencies=_needs("orders.import"))
+def into_folder(body: IntoFolderBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
+    """「收入文件夹」：会话框此刻挂着的附件放进挑的那一单，或新建一单再放（后台；判据是整理页「放进云文件夹」那一份
+    `bll/formats/to_folder.put_into_folder`）：本机交上来的走导入、能解析的照常解析；库里的按编号看在哪儿——没在任何文件夹里的
+    归过来，本来就在的不动，在别的文件夹里的不挪、点名；新建建不成一份都不放。交回 `{said, ok, order}`；附件照留在浏览器的框里。"""
+    from bll.formats.to_folder import BoxFile
+    from bll.store.customer_overview import hidden_file_ids, hidden_file_said
+    from bll.widgets import format_text as ft
+
+    if body.new_order is None and body.order_id is None:
+        return {"said": ft.TO_FOLDER_NO_TARGET, "ok": False}
+    if body.new_order is not None:
+        # 岗位用不了「新建订单」：403 照实说；只看标过「信息收集完全」的账号由 `order_ops.create_order` 那道闸说原因
+        from web.server import features as fx
+
+        fx.check("orders.new", user.ctx.identity)
+    paths = staging.take(user, body.tokens) if body.tokens else []
+    lib_ids = _ids([f.id for f in body.library])
+    names = {int(f.id): str(f.name or "") for f in body.library}
+    files = [BoxFile(path=str(p), name=p.name) for p in paths]
+    if lib_ids:
+        with open_conn() as conn:
+            if hidden_file_ids(conn, lib_ids):
+                raise bad_request(hidden_file_said() + "，没有放进去。")
+            holes = ",".join("?" * len(lib_ids))
+            rows = {int(r["id"]): dict(r) for r in conn.execute(f"SELECT * FROM files WHERE id IN ({holes})", lib_ids)}
+        for fid in lib_ids:
+            row = rows.get(fid)
+            files.append(BoxFile(path="", name=_shown_name(row) if row else (names.get(fid) or f"文件{fid}"),
+                                 file_id=fid))
+    if not files:
+        return {"said": ft.TO_FOLDER_NOTHING, "ok": False}
+    order_id = int(body.order_id) if body.new_order is None and body.order_id is not None else None
+    new_order = dict(body.new_order) if body.new_order is not None else None
+    swaps = _swaps({str(p): {"name": p.name} for p in paths})
+
+    def work(job):
+        from bll.formats import to_folder as tf
+        from bll.store import db
+
+        conn = db.connect()
+        try:
+            got = tf.put_into_folder(conn, files, order_id=order_id, new_order=new_order,
+                                     progress=_reporter(job, ft.TO_FOLDER_VERB))
+            if paths:
+                _settle_staged(conn, paths)
+        finally:
+            conn.close()
+        if got.ok:
+            from web.server.routers.badges import invalidate_stages
+
+            invalidate_stages()
+        return _plain({"said": got.said, "ok": bool(got.ok), "order": got.order}, swaps)
+
+    state = request.app.state.brain
+    return {"job_id": state.jobs.submit(user.key, "into_folder", work, heavy=True).id,
+            "said": ft.to_folder_started(len(files))}
+

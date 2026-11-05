@@ -167,6 +167,10 @@ def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTra
 
     for module in (inbox_router, knowledge_maintain):
         app.include_router(module.router, prefix="/api")
+    # 2026-11-05：资源页文件夹「文件」页签下面那张合同预览（电脑版 2026-11-04 那一笔，`bll/inbox/doc_preview`）
+    from web.server.routers import doc_preview as doc_preview_router
+
+    app.include_router(doc_preview_router.router, prefix="/api")
     # 2026-11-01：首页「你还可以」的「管理」与右键「不显示」（按人存）
     from web.server.routers import home as home_router
 
