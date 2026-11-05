@@ -703,7 +703,9 @@ class HomeActivity(PageDragFeedback, PageActivity):
         elif not known:
             text = ""                      # 还没列过 / 头一回还在列：没查过的事不下结论
         elif flt:
-            text = f"按现在的筛选列出来 0 个订单文件夹（{flt}）。"
+            from bll.widgets.folder_text import filtered_none
+
+            text = filtered_none(flt)
         else:
             text = NONE_TEXT
         self._grid.set_empty_text(text)

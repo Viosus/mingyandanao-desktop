@@ -9,6 +9,12 @@
 - `PUT home/quick`：「管理」点了「确定」（{shown, hidden}）；
 - `POST home/quick/hide`：卡片右键「不显示「X」」（{key}）。
 后两个交回同样那一份，外加 `result`（那一句结果，写在卡片下面那一行）。`/api/shell` 的 `quick_actions` 也照这个人的两张单子排。
+那一份里另有 `disabled`：灰着的那几张（2026-11-05 网页版对齐：只看标过「信息收集完全」的文件夹的账号，「新建订单文件夹」灰着，
+同电脑版 `home_activity._sync_quick_limits`，判据 `bll/auth/limits.confirmed_only`）。
+
+- `GET home/folders/words`（2026-11-05）：首页「订单文件夹」那一块要填空的句子——筛过之后一个都没列出来时网格正中那句
+  （`folder_text.filtered_none` 的样子，`{note}` 是空位，浏览器拿列文件夹交回来的 `filter_note` 填；电脑版首页、资源页同一句）。
+  岗位用不了首页「订单文件夹」（`home.folders`）的人 403。
 """
 
 from __future__ import annotations
@@ -20,8 +26,11 @@ from web.server import prefs as prefs_file
 from web.server.deps import WebUser, current_user
 from web.server.features import require_feature
 
-# 岗位用不了首页「你还可以」（`home.quick`，2026-11-02）的人：这三条接口 403、照实说一句；首页那一排也不摆
-router = APIRouter(dependencies=[Depends(require_feature("home.quick"))])
+router = APIRouter()
+# 岗位用不了首页「你还可以」（`home.quick`，2026-11-02）的人：那三条接口 403、照实说一句；首页那一排也不摆
+QUICK = [Depends(require_feature("home.quick"))]
+# 岗位用不了首页「订单文件夹」（`home.folders`）的人：那一块的句子也不交
+FOLDERS = [Depends(require_feature("home.folders"))]
 
 ORDER_KEY = "quick_actions"
 HIDDEN_KEY = "quick_actions_hidden"
@@ -59,7 +68,18 @@ def cards_of_user() -> list[dict]:
     return [card_json(a) for a in registry(KNOWN_PAGES, order=order, hidden=hidden)]
 
 
-def _payload(result: str = "") -> dict:
+def disabled_keys(ident=None) -> list[str]:
+    """灰着的那几张：只看标过「信息收集完全」的文件夹的账号，「新建订单文件夹」灰着（他建出来的单自己看不见，
+    `order_ops.create_order` 那道闸照旧在；同电脑版 `home_activity._sync_quick_limits`）。"""
+    from bll.auth import limits
+
+    try:
+        return ["new_order_folder"] if limits.confirmed_only(ident) else []
+    except Exception:  # noqa: BLE001 - 判不出不另加限制（同 bll：这道闸不是安全边界）
+        return []
+
+
+def _payload(result: str = "", ident=None) -> dict:
     from activity.home_actions import catalog
     from activity.ui_actions import KNOWN_PAGES
     from bll.widgets import quick_actions as qa
@@ -68,6 +88,7 @@ def _payload(result: str = "") -> dict:
     entries = catalog(KNOWN_PAGES, order=order, hidden=hidden)
     return {
         "cards": [card_json(a) for a, on in entries if on],
+        "disabled": disabled_keys(ident),
         "catalog": [{**card_json(a), "shown": bool(on)} for a, on in entries],
         "words": {"manage": qa.MANAGE, "title": qa.MANAGE_TITLE, "manage_menu": qa.MANAGE_MENU,
                   "up": qa.MOVE_UP, "down": qa.MOVE_DOWN, "ok": qa.OK, "cancel": qa.CANCEL,
@@ -88,18 +109,18 @@ def _save(shown, hidden) -> str:
     return qa.shown_said(len(registry(KNOWN_PAGES, order=shown, hidden=hidden)))
 
 
-@router.get("/home/quick")
+@router.get("/home/quick", dependencies=QUICK)
 def quick(user: WebUser = Depends(current_user)) -> dict:
-    return _payload()
+    return _payload(ident=user.ctx.identity)
 
 
-@router.put("/home/quick")
+@router.put("/home/quick", dependencies=QUICK)
 def quick_save(body: LayoutBody, user: WebUser = Depends(current_user)) -> dict:
     """「管理」点了「确定」：两张单子照 `quick_actions.tidy` 收一遍再存。"""
-    return _payload(_save(body.shown, body.hidden))
+    return _payload(_save(body.shown, body.hidden), ident=user.ctx.identity)
 
 
-@router.post("/home/quick/hide")
+@router.post("/home/quick/hide", dependencies=QUICK)
 def quick_hide(body: HideBody, user: WebUser = Depends(current_user)) -> dict:
     """卡片右键「不显示「X」」：这一张挪进关掉的那一张单子，别的照原样（`quick_actions.hide_one`）。"""
     from activity.home_actions import catalog
@@ -108,4 +129,12 @@ def quick_hide(body: HideBody, user: WebUser = Depends(current_user)) -> dict:
 
     order, hidden = lists_of_user()
     shown, off = qa.hide_one(catalog(KNOWN_PAGES, order=order, hidden=hidden), body.key)
-    return _payload(_save(shown, off))
+    return _payload(_save(shown, off), ident=user.ctx.identity)
+
+
+@router.get("/home/folders/words", dependencies=FOLDERS)
+def folders_words(user: WebUser = Depends(current_user)) -> dict:
+    """首页「订单文件夹」那一块要填空的句子（`{note}` 是空位，浏览器拿 `filter_note` 填）。"""
+    from bll.widgets import folder_text
+
+    return {"filtered_none": folder_text.filtered_none("{note}")}

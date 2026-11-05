@@ -8,6 +8,10 @@
      - 「待办事项」：只摆到点了、没做完的（服务端 todos 交的 home）；记一条、勾、删、点一条去那一页；
      - 「订单文件夹」：资源页那一份（同一个检索栏、同一个排法），首页自己的「大图标 / 详细信息」一格，一行最多 4 张；
        单击只选中，双击去资源页进那个文件夹，右键是资源页那一份菜单；「筛选」去资源页展开检索栏。
+     2026-11-05 网页版对齐：表头照电脑版摆「按 … 筛选」那一句与「清除」（清掉资源页那一份检索栏，收件状态一起），
+     筛空了网格正中写「按现在的筛选列出来 0 个订单文件夹（…）」（样子由服务端 home/folders/words 照 folder_text.filtered_none 交）；
+     列文件夹带上检索栏「收件状态」那一格（同资源页）。文件拖到页面上任何地方、在输入框外 Ctrl+V，挂进会话框
+     （HomePrompt.attach，同电脑版 home_activity.on_files_dropped / paste_files）。「新建订单文件夹」那张卡灰不灰由服务端交（disabled）。
      说话只在一处：「你还可以」下面那一行（结果、拒绝原因都写这儿）。 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -32,7 +36,9 @@ import type { CardJson, MenuEntry, OrdersPayload, TodoItem, TodosPayload } from 
 import { makeOrderWrites } from '../composables/orderWrites'
 import { exportDocOf } from '../exportsFlow'
 import { isBuilt } from './registry'
-import { rememberViews, resourcesState as state } from './resourcesState'
+import { emptyFilters, rememberViews, resourcesState as state } from './resourcesState'
+import { filesIn } from '../uploads'
+import { LIBRARY_MIME, libraryFilesIn } from '../libraryClipboard'
 import FolderPickerDialog from '../components/format/FolderPickerDialog.vue'
 
 const HOME_KEY = 'brain-web.home'
@@ -94,6 +100,8 @@ const list = ref<OrdersPayload | null>(null)
 const listWhy = ref('')
 const todos = ref<TodosPayload | null>(null)
 const todoNote = ref('')
+/** 正在拉会后待办（服务端 meeting_job 在跑）：待办栏表头转个圈（同电脑版 TodoBar.set_busy） */
+const todoBusy = ref(false)
 const menu = ref({ open: false, x: 0, y: 0, items: [] as MenuEntry[], on: (_k: string) => {} })
 let job: JobHandle | null = null
 let listSeq = 0
@@ -115,6 +123,8 @@ function say(text: string, isBad = false) {
 
 interface QuickPayload {
   cards: QuickCard[]
+  /** 灰着的那几张（只看标过「信息收集完全」的账号：「新建订单文件夹」） */
+  disabled?: string[]
   catalog: (QuickCard & { shown: boolean })[]
   words: { manage: string; title: string; manage_menu: string; up: string; down: string; ok: string; cancel: string
     edges: { left?: string; right?: string }; hide: string }
@@ -201,11 +211,14 @@ function applyTodos(p: TodosPayload) {
   setTodoBadge(p.home.length)
   if (p.meeting_job && job?.id !== p.meeting_job) {
     job?.close()
+    todoBusy.value = true
     job = followJob(p.meeting_job, {
       progress: (d) => { if (typeof d.text === 'string' && d.text) todoNote.value = d.text },
-      done: () => { job = null; void loadTodos() },
-      error: () => { job = null; void loadTodos() },
+      done: () => { job = null; todoBusy.value = false; void loadTodos() },
+      error: () => { job = null; todoBusy.value = false; void loadTodos() },
     })
+  } else if (!p.meeting_job && !job) {
+    todoBusy.value = false
   }
 }
 
@@ -257,10 +270,15 @@ function toggleTodos() {
 const orderSel = useSelection<number>(() => (list.value?.rows ?? []).map((r) => r.id))
 const count = computed(() => (list.value && !listWhy.value ? list.value.rows.length : null))
 const currentNote = computed(() => (list.value?.current ? zh.data.currentOrder(list.value.current.name) : ''))
+const filterNote = computed(() => (list.value && !listWhy.value ? String(list.value.filter_note || '') : ''))
+/** 筛空了那一句的样子（`{note}` 是空位；服务端照 folder_text.filtered_none 交） */
+const folderWords = ref<{ filtered_none: string } | null>(null)
 const emptyText = computed(() => {
   if (listWhy.value) return listWhy.value
   if (!list.value) return ''
-  return list.value.rows.length ? '' : zh.data.noFolders
+  if (list.value.rows.length) return ''
+  if (filterNote.value && folderWords.value) return folderWords.value.filtered_none.split('{note}').join(filterNote.value)
+  return zh.data.noFolders
 })
 
 function query(): string {
@@ -269,7 +287,24 @@ function query(): string {
     if (String(v || '').trim()) q.set(k, String(v).trim())
   }
   if (state.sort) q.set('sort', state.sort)
+  // 检索栏「收件状态」那一格也是筛选（同资源页；电脑版首页拿的就是资源页那一份）
+  if (state.inbox) q.set('inbox', state.inbox)
   return q.toString()
+}
+
+async function loadFolderWords() {
+  try {
+    folderWords.value = await api<{ filtered_none: string }>('home/folders/words')
+  } catch {
+    // 取不到就照「没有订单文件夹」那一句摆
+  }
+}
+
+/** 「清除」：清掉资源页那一份检索栏（收件状态一起），重列（同电脑版 feed.clear_filters） */
+function clearFilters() {
+  state.filters = emptyFilters()
+  state.inbox = ''
+  void loadFolders()
 }
 
 async function loadFolders() {
@@ -280,6 +315,7 @@ async function loadFolders() {
     list.value = got
     listWhy.value = ''
     state.sort = got.sort
+    state.inbox = got.inbox ?? ''
     orderSel.keep()
   } catch (err) {
     if (mine !== listSeq) return
@@ -340,21 +376,76 @@ function onOrderMenu(ev: MouseEvent, id: number | null) {
   menu.value = { open: true, x: ev.clientX, y: ev.clientY, items, on }
 }
 
+// ---- 文件拖到首页上任何地方 / 在输入框外粘贴：挂进会话框（同电脑版 home_activity.on_files_dropped / paste_files） ----
+
+const prompt = ref<InstanceType<typeof HomePrompt> | null>(null)
+const dragging = ref(false)
+
+function takesFiles(): boolean {
+  return !!prompt.value && can('chat.files')
+}
+
+function onPageDragOver(ev: DragEvent) {
+  if (!takesFiles()) return
+  const types = Array.from(ev.dataTransfer?.types || [])
+  if (!types.includes('Files') && !types.includes(LIBRARY_MIME)) return
+  ev.preventDefault()
+  if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy'
+  dragging.value = true
+}
+
+function onPageDragLeave(ev: DragEvent) {
+  const to = ev.relatedTarget as Node | null
+  if (!to || !(ev.currentTarget as HTMLElement).contains(to)) dragging.value = false
+}
+
+function onPageDrop(ev: DragEvent) {
+  dragging.value = false
+  // 落在会话框上的那一下会话框自己收了（defaultPrevented），这里不再挂一遍
+  if (ev.defaultPrevented || !takesFiles()) return
+  const lib = libraryFilesIn(ev.dataTransfer)
+  const { files } = filesIn(ev.dataTransfer)
+  if (!lib.length && !files.length) return
+  ev.preventDefault()
+  prompt.value?.attach(files, lib)
+}
+
+function onPagePaste(ev: ClipboardEvent) {
+  if (ev.defaultPrevented || !takesFiles()) return
+  const t = ev.target as HTMLElement | null
+  // 光标在输入框里交给输入框（粘的是字；会话框自己的输入框自己收文件）；开着小窗时不收
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+  if (t?.closest?.('.ant-modal-root, .ant-modal-wrap')) return
+  const lib = libraryFilesIn(ev.clipboardData)
+  const { files } = filesIn(ev.clipboardData, { paste: true })
+  if (!lib.length && !files.length) return
+  ev.preventDefault()
+  prompt.value?.attach(files, lib)
+}
+
 watch(todoPulse, () => { if (can('home.todos') && can('todos')) void loadTodos() })
 onMounted(() => {
+  window.addEventListener('paste', onPagePaste)
   // 岗位用不了的那一块（2026-11-02，session.can）不摆、也不去取
   if (can('home.quick')) void loadQuick()
   if (can('home.todos') && can('todos')) void loadTodos()
-  if (can('home.folders')) void loadFolders()
+  if (can('home.folders')) {
+    void loadFolderWords()
+    void loadFolders()
+  }
 })
-onBeforeUnmount(() => job?.close())
+onBeforeUnmount(() => {
+  window.removeEventListener('paste', onPagePaste)
+  job?.close()
+})
 </script>
 
 <template>
-  <div class="page-root home">
+  <div class="page-root home" :class="{ dragging }" @dragover="onPageDragOver" @dragleave="onPageDragLeave"
+       @drop="onPageDrop">
     <div class="column">
-      <HomePrompt v-if="isBuilt('chat') && can('chat')" data-tour="prompt" @said="(text: string, isBad: boolean) => say(text, isBad)"
-                  @packed="onPacked" />
+      <HomePrompt v-if="isBuilt('chat') && can('chat')" ref="prompt" data-tour="prompt"
+                  @said="(text: string, isBad: boolean) => say(text, isBad)" @packed="onPacked" />
       <template v-if="can('home.quick') && (actions.length || quick)">
         <div class="qa-head">
           <span class="section-title">{{ zh.name.youCanAlso }}</span>
@@ -362,11 +453,12 @@ onBeforeUnmount(() => job?.close())
           <IconButton v-if="quick" icon="edit" :name="quick.words.manage" @click="manageOpen = true" />
         </div>
         <QuickActionRow v-if="actions.length" :cards="actions" :edges="quick?.words.edges ?? {}"
-                        @run="runAction" @menu="onQuickMenu" />
+                        :disabled="quick?.disabled ?? []" @run="runAction" @menu="onQuickMenu" />
       </template>
       <div v-if="note" class="result-line" :class="{ bad }" role="status">{{ note }}</div>
 
       <TodoBar v-if="can('home.todos') && can('todos')" :items="homeItems" :note="todoNote" :collapsed="todosCollapsed"
+               :busy="todoBusy"
                @toggle="toggleTodos" @activate="onTodoActivate" @done="onTodoDone" @add="onTodoAdd" @remove="onTodoRemove" />
 
       <div v-if="can('home.folders')" class="folders-head">
@@ -374,6 +466,8 @@ onBeforeUnmount(() => job?.close())
         <span v-if="count !== null" class="count" data-kind="data">{{ count }}</span>
         <IconButton icon="refresh" :name="zh.name.refreshFolders" @click="loadFolders" />
         <span v-if="currentNote" class="current" :title="currentNote" data-kind="data">{{ currentNote }}</span>
+        <span v-if="filterNote" class="current" :title="filterNote" data-kind="data">{{ filterNote }}</span>
+        <IconButton v-if="filterNote" icon="close" :name="zh.name.filterClear" @click="clearFilters" />
         <span class="gap" />
         <IconButton icon="filter" :name="zh.name.filter" @click="go('orders', { focus: 'filter' })" />
         <a-dropdown :trigger="['click']">
@@ -414,6 +508,12 @@ onBeforeUnmount(() => job?.close())
   padding: 16px 24px;
   display: flex;
   justify-content: center;
+  outline: 2px solid transparent;
+  outline-offset: -2px;
+}
+
+.home.dragging {
+  outline-color: var(--accent-primary);
 }
 
 .column {

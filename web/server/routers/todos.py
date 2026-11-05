@@ -84,7 +84,9 @@ def _item_json(item, now) -> dict:
     return {"key": item.key, "kind": item.kind, "kind_zh": kind_zh(item.kind), "title": item.title,
             "detail": item.detail, "done": bool(item.done), "remind_at": item.remind_at, "when": item.when,
             "created_at": item.created_at, "notified": bool(item.notified), "target": target,
-            "group": group_of(item, now), "due": (not item.done) and is_due(item, now)}
+            "group": group_of(item, now), "due": (not item.done) and is_due(item, now),
+            # 勾得掉吗（会后与手写，`TodoItem.can_toggle`；首页待办栏照它摆不摆勾选框，同电脑版 _TodoRow）
+            "can_toggle": bool(item.can_toggle())}
 
 
 def _maybe_fetch(request: Request, user: WebUser, cache: MeetingCache, *, force: bool) -> None:
