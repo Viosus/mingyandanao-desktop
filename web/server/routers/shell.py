@@ -154,6 +154,13 @@ def hidden_keys(ident) -> list:
 
     if limits.is_outsourcer(ident) and "orders.preview" not in gone:
         hidden.append("orders.preview")
+    # 看不到 AI 规则的人：整理页「转换规则」那颗键不摆（同电脑版 `format_activity._sync_rule_entries` 两道任一不过就不摆）
+    try:
+        rules_hidden = not limits.can_view_rules(ident)
+    except Exception:  # noqa: BLE001 - 判不出来就照旧摆着（同电脑版）
+        rules_hidden = False
+    if rules_hidden and "format.rules" not in gone:
+        hidden.append("format.rules")
     return hidden
 
 

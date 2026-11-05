@@ -8,7 +8,14 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { api, errorText } from '../api'
+import { askAi } from '../chat/chatState'
+import ContextMenu from '../components/ContextMenu.vue'
 import DetailsTable from '../components/DetailsTable.vue'
+import { cellTextAt, copyCell, copyCellEntry, copyLabels, copyText } from '../composables/copy'
+import { downloadFile } from '../files'
+import { can } from '../session'
+import type { MenuEntry } from '../types'
+import { isBuilt } from './registry'
 import IconButton from '../components/IconButton.vue'
 import PeoplePickerDialog from '../components/PeoplePickerDialog.vue'
 import StateLine from '../components/StateLine.vue'
@@ -50,6 +57,7 @@ const folderRows = computed(() => folders.value.map((r) => ({
 const files = computed(() => folder.value?.files ?? [])
 const fileRows = computed(() => files.value.map((f) => ({ id: f.id, values: [f.name, f.doc_kind_zh, f.created_at, f.shared_text] })))
 const fileSel = useSelection<number>(() => files.value.map((f) => f.id))
+const folderSel = useSelection<number>(() => folders.value.map((f) => f.id))
 const people = computed(() => (state.value?.outsourcers ?? []).map((o) => ({ key: o.username, label: o.label })))
 /** 右边那张表上面写着在看哪一单（数据）；没点中哪一单就是服务端那一句 */
 const folderName = computed(() => {
@@ -142,6 +150,81 @@ async function onPicked(_allOn: boolean, keys: string[]) {
   }
 }
 
+// ---------------------------------------------------------------- 右键（2026-11-05，同电脑版两张表的 install_row_menu）
+// 订单文件夹那张：复制「X」、复制整行、全选、问 AI；文件那张：复制「X」、复制整行、下载（= 电脑版「打开所属文件」「另存为」）、全选、问 AI
+
+const menu = ref({ open: false, x: 0, y: 0, items: [] as MenuEntry[], on: (_k: string) => {} })
+
+function tell(text: string) {
+  said.value = text
+  saidTone.value = 'info'
+}
+
+function rowsText(rows: { id: number; values: string[] }[], ids: number[]): string {
+  const by = new Map(rows.map((r) => [r.id, r.values.join('\t')]))
+  return ids.map((id) => by.get(id) ?? '').filter(Boolean).join('\n')
+}
+
+function pickFolder(id: number, ev: MouseEvent) {
+  folderSel.click(id, ev)
+  if (!ev.ctrlKey && !ev.metaKey && !ev.shiftKey) void loadFolder(id)
+}
+
+function askable(): boolean {
+  return isBuilt('chat') && can('chat')
+}
+
+function folderMenu(ev: MouseEvent, id: number | null) {
+  if (id !== null) folderSel.ensure(id)
+  else folderSel.clear()
+  const ids = [...folderSel.selected.value]
+  const cell = cellTextAt(ev)
+  const [copyLabel, copyWhat] = copyLabels(ids.length, false)
+  const items: MenuEntry[] = [
+    copyCellEntry(cell),
+    { key: 'copy', label: copyLabel, disabled: !ids.length },
+    { key: 'sep1', label: '', divider: true },
+    { key: 'all', label: zh.name.selectAll, disabled: !folderRows.value.length },
+  ]
+  if (askable()) items.push({ key: 'sep2', label: '', divider: true }, { key: 'ask', label: zh.name.askAi, disabled: !ids.length })
+  menu.value = { open: true, x: ev.clientX, y: ev.clientY, items, on: (key: string) => {
+    menu.value.open = false
+    if (key === 'copycell') void copyCell(cell).then(tell)
+    else if (key === 'copy') void copyText(rowsText(folderRows.value, ids), copyWhat).then(tell)
+    else if (key === 'all') folderSel.selectAll()
+    else if (key === 'ask') void askAi({ kind: 'outsource_folders', ids })
+  } }
+}
+
+function fileMenu(ev: MouseEvent, id: number | null) {
+  if (id !== null) fileSel.ensure(id)
+  else fileSel.clear()
+  const ids = [...fileSel.selected.value]
+  const cell = cellTextAt(ev)
+  const [copyLabel, copyWhat] = copyLabels(ids.length, false)
+  const items: MenuEntry[] = [
+    copyCellEntry(cell),
+    { key: 'copy', label: copyLabel, disabled: !ids.length },
+    { key: 'sep1', label: '', divider: true },
+    { key: 'download', label: zh.name.download, disabled: !ids.length },
+    { key: 'sep2', label: '', divider: true },
+    { key: 'all', label: zh.name.selectAll, disabled: !fileRows.value.length },
+  ]
+  if (askable()) items.push({ key: 'sep3', label: '', divider: true }, { key: 'ask', label: zh.name.askAi, disabled: !ids.length })
+  menu.value = { open: true, x: ev.clientX, y: ev.clientY, items, on: (key: string) => {
+    menu.value.open = false
+    if (key === 'copycell') void copyCell(cell).then(tell)
+    else if (key === 'copy') void copyText(rowsText(fileRows.value, ids), copyWhat).then(tell)
+    else if (key === 'download') {
+      for (const fid of ids) {
+        const f = files.value.find((x) => x.id === fid)
+        if (f) void downloadFile(f.id, f.name).catch((err) => { said.value = errorText(err); saidTone.value = 'error' })
+      }
+    } else if (key === 'all') fileSel.selectAll()
+    else if (key === 'ask') void askAi({ kind: 'files', ids })
+  } }
+}
+
 onMounted(refresh)
 </script>
 
@@ -159,8 +242,9 @@ onMounted(refresh)
       <section class="folders">
         <a-input v-model:value="needle" class="search" :placeholder="zh.ph.search" :aria-label="zh.ph.search" allow-clear />
         <DetailsTable class="table" :columns="state.columns.folders" :rows="folderRows"
-                      :selected="currentId === null ? [] : [currentId]"
-                      @pick="(id: number) => loadFolder(id)" @open="(id: number) => loadFolder(id)" />
+                      :selected="folderSel.selected.value.length ? folderSel.selected.value : (currentId === null ? [] : [currentId])"
+                      @pick="pickFolder" @open="(id: number) => loadFolder(id)" @clear="folderSel.clear()"
+                      @menu="folderMenu" />
         <div class="result-line" role="status" data-kind="data">{{ state.folder_note }}</div>
       </section>
 
@@ -174,12 +258,14 @@ onMounted(refresh)
         </div>
         <DetailsTable class="table" :columns="state.columns.files" :rows="fileRows" :selected="fileSel.selected.value"
                       @pick="(id: number, ev: MouseEvent) => fileSel.click(id, ev)"
-                      @open="(id: number) => { fileSel.ensure(id); openPicker() }" @clear="fileSel.clear()" />
+                      @open="(id: number) => { fileSel.ensure(id); openPicker() }" @clear="fileSel.clear()"
+                      @menu="fileMenu" />
         <div class="result-line" role="status" data-kind="data">{{ fileNote }}</div>
         <StateLine :text="said" :tone="saidTone" />
       </section>
     </div>
 
+    <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" :items="menu.items" @pick="menu.on" @close="menu.open = false" />
     <PeoplePickerDialog :open="picker.open" :title="picker.title" :people="people" :picked="picker.picked"
                         :scope-mode="false" @done="onPicked" @close="picker = { ...picker, open: false }" />
   </div>

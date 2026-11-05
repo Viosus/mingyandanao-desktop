@@ -35,6 +35,7 @@ import { checkHandoff, checkState as state, newBox, type BoxSource, type BoxStat
 import { isBuilt } from './registry'
 import { askAi } from '../chat/chatState'
 import { resourcesState } from './resourcesState'
+import { libraryFilesIn } from '../libraryClipboard'
 
 interface Meta {
   column: string
@@ -459,6 +460,13 @@ function pasteTarget(): number {
 function onPaste(ev: ClipboardEvent) {
   const t = ev.target as HTMLElement | null
   if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+  // 资源页「复制文件」/ Ctrl+C 复制来的库里的文件（2026-11-05，同电脑版 paste_files）：按编号放进框，不再交一遍
+  const lib = libraryFilesIn(ev.clipboardData)
+  if (lib.length) {
+    ev.preventDefault()
+    addSources(pasteTarget(), lib.map((r) => ({ src: `lib-${r.id}`, name: r.name })))
+    return
+  }
   const { files, pastedImage } = filesIn(ev.clipboardData, { paste: true })
   if (!files.length) return
   ev.preventDefault()

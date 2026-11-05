@@ -336,7 +336,7 @@ function onProfileClosed(text: string, saved: boolean) {
 function onOrderMenu(ev: MouseEvent, id: number | null) {
   if (id !== null) orderSel.ensure(id)
   else orderSel.clear()
-  const { items, on } = orderMenu(orderHost, id)
+  const { items, on } = orderMenu(orderHost, id, ev)
   menu.value = { open: true, x: ev.clientX, y: ev.clientY, items, on }
 }
 

@@ -733,7 +733,7 @@ export const focusTick = reactive({ value: 0 })
 
 /** 「问 AI」那一句由服务端照电脑版拼（表格右键兜底、核对报告、Excel 页、AI收件箱页签） */
 export async function askAi(body: { kind: 'orders' | 'files' | 'final' | 'customers' | 'check' | 'excel' | 'inbox'
-    | 'accounts' | 'folders' | 'doc_preview';
+    | 'accounts' | 'folders' | 'doc_preview' | 'outsource_folders';
   ids?: number[]; rows?: Record<string, unknown>[]; file_id?: number | null; name?: string;
   order_id?: number | null }): Promise<void> {
   try {

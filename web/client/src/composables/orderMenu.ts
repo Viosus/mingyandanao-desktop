@@ -11,7 +11,7 @@ import { zh } from '../locale/zh-CN'
 import { resourcesState } from '../pages/resourcesState'
 import { can } from '../session'
 import type { CardJson, KeyLabel, MenuEntry, NarrowPlan, OrderRowJson } from '../types'
-import { copyLabels, copyText } from './copy'
+import { cellTextAt, copyCell, copyCellEntry, copyLabels, copyText } from './copy'
 import type { OrderWrites } from './orderWrites'
 
 /** 右键里由页面交来的那几项（客户资料、按库里这一单出订单 / 合同）：交了才摆 */
@@ -37,7 +37,7 @@ export interface OrderMenuHost {
   extra?: OrderMenuExtra
 }
 
-function copyTextOf(host: OrderMenuHost, ids: number[]): string {
+export function copyTextOf(host: OrderMenuHost, ids: number[]): string {
   if (host.cardView()) {
     const cards = new Map(host.cards().filter((c) => c.kind === 'folder').map((c) => [c.key, c.copy]))
     return ids.map((id) => cards.get(id) ?? '').join('\n')
@@ -63,15 +63,18 @@ export async function narrowTo(host: OrderMenuHost, id: number, byCustomer: bool
 }
 
 /** 这一次右键要摆的项与点了做什么。`id` 是右键点在哪一张（点在空白处是 null）。 */
-export function orderMenu(host: OrderMenuHost, id: number | null): { items: MenuEntry[]; on: (key: string) => void } {
+export function orderMenu(host: OrderMenuHost, id: number | null, ev: MouseEvent | null = null): { items: MenuEntry[]; on: (key: string) => void } {
   const ids = [...host.selected()]
   const anchor = id !== null ? host.rows().find((r) => r.id === id) ?? null : null
   const [copyLabel, copyWhat] = copyLabels(ids.length, host.cardView())
+  // 「复制「X」」：指针下面那一格 / 那一项（同电脑版 table_menu：复制两项放最前）
+  const cell = cellTextAt(ev)
   const writes = host.writes
   const extra = host.extra || {}
   const items: MenuEntry[] = [
     { key: 'open', label: zh.name.open, disabled: !anchor },
     { key: 'sep1', label: '', divider: true },
+    copyCellEntry(cell),
     { key: 'copy', label: copyLabel, disabled: !ids.length },
     { key: 'sep2', label: '', divider: true },
     { key: 'all', label: zh.name.selectAll, disabled: !host.rows().length },
@@ -117,6 +120,8 @@ export function orderMenu(host: OrderMenuHost, id: number | null): { items: Menu
     if (key === 'open' || key === 'files') {
       if (anchor) host.open(anchor.id)
       else host.say(zh.result.noOrderSelected, true)
+    } else if (key === 'copycell') {
+      void copyCell(cell).then((said) => host.say(said))
     } else if (key === 'copy') {
       void copyText(copyTextOf(host, ids), copyWhat).then((said) => host.say(said))
     } else if (key === 'all') host.selectAll()

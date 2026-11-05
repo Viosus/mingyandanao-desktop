@@ -1249,7 +1249,7 @@ onBeforeUnmount(() => {
                         @pick="(id: string, ev: MouseEvent) => pickProduct(id, ev)" @open="openProduct"
                         @menu="(ev: MouseEvent, id: string | null) => productMenu(ev, id)" @clear="picked = []" />
         </div>
-        <a-button :disabled="!picked.length" @click="saveToOrder">{{ names.save_to_order }}</a-button>
+        <a-button v-if="can('format.save_material')" :disabled="!picked.length" @click="saveToOrder">{{ names.save_to_order }}</a-button>
         <a-button :disabled="!picked.length || packing" @click="productsToFolder">{{ names.products_to_folder }}</a-button>
       </section>
     </div>

@@ -1162,7 +1162,7 @@ class SaveProductsBody(BaseModel):
     order_id: int | None = None
 
 
-@router.post("/format/products/save")
+@router.post("/format/products/save", dependencies=[Depends(require_feature("format.save_material"))])
 def save_products(body: SaveProductsBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """「存进本单（云文件夹）」：每一份按它自己的单据类型登记进当前单并上云（后台，几份的字节进度合成一枚环）。"""
     from bll.widgets import format_text as ft
@@ -1529,7 +1529,18 @@ def _rule_lines(ctx, me: str, *, fresh: bool = False) -> tuple[list, list, bool]
     return lines, notes, offline
 
 
-@router.post("/format/rules", dependencies=[Depends(require_feature("format.rules"))])
+def _rules_visible(user: WebUser = Depends(current_user)) -> None:
+    """看不到 AI 规则的人（2026-11-01 权限管理，`bll/auth/limits.can_view_rules`）：「转换规则」小窗的两条接口 403
+    （同电脑版 `format_activity._sync_rule_entries`：那颗键根本不摆；转换照样按规则转，只管看）。"""
+    from fastapi import HTTPException
+
+    from bll.auth import limits
+
+    if not limits.can_view_rules():
+        raise HTTPException(status_code=403, detail=limits.VIEW_HIDDEN_SAID[limits.RULES_HIDDEN] + "。")
+
+
+@router.post("/format/rules", dependencies=[Depends(require_feature("format.rules")), Depends(_rules_visible)])
 def rules(body: RulesBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """「转换规则」小窗：这一条转换叫什么、带不带规则（不带时那一句事实或原因）、带的话列哪几条（`rules_window.gather`，
     生效的那几条照装配合页算、待确认的接在后面；判据同电脑版小窗）、两栏各能不能新加、一栏一条都没有时那一句、下一次会带几条几字。
@@ -1562,7 +1573,7 @@ def rules(body: RulesBody, request: Request, user: WebUser = Depends(current_use
     }, swaps)
 
 
-@router.post("/format/rules/save", dependencies=[Depends(require_feature("format.rules"))])
+@router.post("/format/rules/save", dependencies=[Depends(require_feature("format.rules")), Depends(_rules_visible)])
 def rules_save(body: RulesSaveBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """「转换规则」小窗里「保存这一条」（同电脑版小窗：`rules_window.page_for_window` → `store_window_page`）。
     我自己的存了就生效；公司共享的新加 / 改都是交一份改法，有「审核确认」的当场生效、没有的待确认（替掉别人那份等审的改法要

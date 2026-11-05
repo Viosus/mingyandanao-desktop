@@ -24,6 +24,7 @@ import { askAi } from '../chat/chatState'
 import { isBuilt } from './registry'
 import { session } from '../session'
 import { filesIn, pickFiles, uploadFiles } from '../uploads'
+import { libraryFilesIn } from '../libraryClipboard'
 
 interface StateMsg {
   text: string
@@ -327,6 +328,12 @@ async function openLocal(files: File[]) {
   } catch (err) {
     say(errorText(err), 'error')
   }
+}
+
+/** 资源页复制来的一份库里的文件（2026-11-05）：按编号打开（地址换成 file_id，同资源页带着来；没存的改动由换地址那一道问） */
+function openLibrary(fid: number) {
+  if (busy.value) return
+  void router.replace({ name: 'excel', query: { file_id: String(fid) } })
 }
 
 async function pick() {
@@ -651,6 +658,12 @@ function typingInto(target: EventTarget | null): boolean {
  *  （同拖进这一页，电脑版 paste_files；截图不算，这一页收不了截图）；否则是一段表格文字，从当前格往右往下写。 */
 function onPaste(ev: ClipboardEvent) {
   if (ev.defaultPrevented || typingInto(ev.target) || ask.value || conflictOpen.value || preview.value) return
+  const lib = libraryFilesIn(ev.clipboardData)
+  if (lib.length) {
+    ev.preventDefault()
+    openLibrary(lib[0].id)
+    return
+  }
   const { files, pastedImage } = filesIn(ev.clipboardData, { paste: true })
   if (pastedImage) return
   if (files.length) {

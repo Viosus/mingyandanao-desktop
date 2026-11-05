@@ -32,8 +32,8 @@ import InboxTab from '../components/inbox/InboxTab.vue'
 import IconButton from '../components/IconButton.vue'
 import LineIcon from '../components/LineIcon.vue'
 import { beijingToday } from '../clock'
-import { copyLabels, copyText } from '../composables/copy'
-import { orderMenu, type OrderMenuExtra, type OrderMenuHost } from '../composables/orderMenu'
+import { cellTextAt, copyCell, copyCellEntry, copyLabels, copyText } from '../composables/copy'
+import { copyTextOf, orderMenu, type OrderMenuExtra, type OrderMenuHost } from '../composables/orderMenu'
 import { makeOrderWrites } from '../composables/orderWrites'
 import {
   bindFiles, createOrder, deleteNow, deleteQuestion, docKinds, importFiles, orderPicker, putFinalContracts, setDocKind,
@@ -50,6 +50,7 @@ import { zh } from '../locale/zh-CN'
 import { can, session } from '../session'
 import { refreshBadges } from '../shell/badges'
 import { filesIn, pickFiles } from '../uploads'
+import { copyLibraryFiles, fillCopy, type LibraryFile } from '../libraryClipboard'
 import type {
   CardJson, FileRowJson, FolderPayload, KeyLabel, MenuEntry, OrderRowJson, OrdersPayload, ResourceChoices, ScopePayload,
 } from '../types'
@@ -694,7 +695,7 @@ function onPaste(ev: ClipboardEvent) {
 function onOrderMenu(ev: MouseEvent, id: number | null) {
   if (id !== null) orderSel.ensure(id)
   else orderSel.clear()
-  const { items, on } = orderMenu(orderHost, id)
+  const { items, on } = orderMenu(orderHost, id, ev)
   openMenu(ev, items, on)
 }
 
@@ -705,6 +706,47 @@ function fileCopyText(ids: number[]): string {
   }
   const rows = new Map((part.value?.files ?? []).map((r) => [r.id, r.values.join('\t')]))
   return ids.map((id) => rows.get(id) ?? '').join('\n')
+}
+
+/** 这几份文件（库里的编号 + 名字），给「复制文件」与 Ctrl+C（同电脑版 library_mime） */
+function libraryOf(ids: number[]): LibraryFile[] {
+  return ids.map((id) => fileById(id)).filter((f): f is FileRowJson => !!f)
+    .map((f) => ({ id: f.id, name: f.file_name || String(f.id) }))
+}
+
+/** 「已复制文件：A、B、C……」（同电脑版 table_menu.copy_files：只列前三个） */
+function copiedFilesSaid(rows: LibraryFile[]): string {
+  const names = rows.map((r) => r.name)
+  const shown = names.slice(0, 3).join('、') + (names.length > 3 ? '……' : '')
+  return names.length > 1 ? zh.result.copiedFileN(names.length, shown) : zh.result.copiedFile(shown)
+}
+
+function copyFiles(ids: number[]) {
+  const rows = libraryOf(ids)
+  if (rows.length && copyLibraryFiles(rows, fileCopyText(ids))) say(copiedFilesSaid(rows))
+}
+
+/** Ctrl+C（同电脑版 table_menu.copy_selection）：文件那一块选中了文件 = 连文件一起复制（粘进输入框是那段字，粘进整理 / 核对 /
+ *  明言AI 是那几份文件）；订单文件夹选中了几张 = 复制它们的信息。光标在输入框里、或页面上选着一段字时不管（浏览器照常复制字） */
+function onCopy(ev: ClipboardEvent) {
+  const t = ev.target as HTMLElement | null
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+  if (String(window.getSelection?.() ?? '').trim()) return
+  if (inside.value && (tab.value === 'files' || tab.value === 'final') && fileSel.selected.value.length) {
+    const ids = [...fileSel.selected.value]
+    const rows = libraryOf(ids)
+    if (rows.length && fillCopy(ev, rows, fileCopyText(ids))) say(copiedFilesSaid(rows))
+    return
+  }
+  if (!inside.value && orderSel.selected.value.length) {
+    const ids = [...orderSel.selected.value]
+    const text = copyTextOf(orderHost, ids)
+    if (!text || !ev.clipboardData) return
+    ev.clipboardData.setData('text/plain', text)
+    ev.preventDefault()
+    const [, what] = copyLabels(ids.length, state.folderView === 'cards')
+    say(zh.result.copied(what, text.length <= 40 ? text : `${text.slice(0, 40)}…`))
+  }
 }
 
 function fileById(id: number | null): FileRowJson | null {
@@ -718,11 +760,15 @@ function fileMenu(ev: MouseEvent, id: number | null) {
   const ids = [...fileSel.selected.value]
   const anchor = fileById(id)
   const [copyLabel, copyWhat] = copyLabels(ids.length, state.fileView === 'cards')
+  const cell = cellTextAt(ev)
   const inFinal = tab.value === 'final'
   const items: MenuEntry[] = [
     { key: 'preview', label: zh.name.preview, disabled: !anchor || anchor.preview === 'download' },
     { key: 'download', label: zh.name.download, disabled: !anchor },
     { key: 'sep1', label: '', divider: true },
+    // 「复制文件」放最前（同电脑版：粘进整理 / 核对 / 明言AI 的是这几份文件）
+    { key: 'copyfiles', label: ids.length > 1 ? zh.data.copyFileN(ids.length) : zh.name.copyFile, disabled: !ids.length },
+    copyCellEntry(cell),
     { key: 'copy', label: copyLabel, disabled: !ids.length },
     { key: 'sep2', label: '', divider: true },
     { key: 'all', label: zh.name.selectAll, disabled: !(part.value?.files.length) },
@@ -754,6 +800,8 @@ function fileMenu(ev: MouseEvent, id: number | null) {
   openMenu(ev, items, (key) => {
     if (key === 'preview' && anchor) openFile(anchor)
     else if (key === 'download' && anchor) void download(anchor)
+    else if (key === 'copyfiles') copyFiles(ids)
+    else if (key === 'copycell') void copyCell(cell).then((s) => say(s))
     else if (key === 'copy') void copyText(fileCopyText(ids), copyWhat).then((s) => say(s))
     else if (key === 'all') fileSel.selectAll()
     else if (key === 'delete') void removeFiles(ids)
@@ -860,6 +908,7 @@ function onKey(ev: KeyboardEvent) {
 onMounted(() => {
   window.addEventListener('keydown', onKey)
   window.addEventListener('paste', onPaste)
+  window.addEventListener('copy', onCopy)
   // 先把「客户资料」窗上的名字取来：「导入客户资料表」弹选文件那一下要在人点的那一刻里，中间别再等网络
   void profileMeta().catch(() => {})
   void loadChoices()
@@ -868,6 +917,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey)
   window.removeEventListener('paste', onPaste)
+  window.removeEventListener('copy', onCopy)
   stopInboxPoll()
 })
 

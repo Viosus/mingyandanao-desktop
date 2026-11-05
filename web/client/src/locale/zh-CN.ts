@@ -238,6 +238,8 @@ export const zh = {
     /** 资源页文件夹里那张合同预览的版式下拉（读屏名；2026-11-05） */
     previewLayout: '版式',
     copyThisCell: '复制这一格',
+    /** 资源页文件右键第一项（2026-11-05，同电脑版 table_menu 的 copy_mime 那一项） */
+    copyFile: '复制文件',
     remove: '移除',
     attach: '附件',
     // AI 收件箱与规则中心（第 7 期；电脑版 ui/widgets/inbox_panel.py、inbox_items_dialog.py、knowledge_pages_panel.py 同一份名字）
@@ -337,6 +339,7 @@ export const zh = {
     copyRowN: (n: number) => `复制整行（${n} 行）`,
     /** 右键一格「复制「X」」（同电脑版 table_menu；这一格是空的时叫 name.copyThisCell，灰着） */
     copyCell: (shown: string) => `复制「${shown}」`,
+    copyFileN: (n: number) => `复制文件（${n} 份）`,
     noFolders: '没有订单文件夹',
     currentOrder: (x: string) => `当前单：${x}`,
     /** 「从列表中删除（3 条）」后面那半截（名字本身在 name.deleteFromList） */
@@ -383,6 +386,8 @@ export const zh = {
     noTarget: '这条待办没有能去的页面。',
     copied: (what: string, shown: string) => `已复制${what}：${shown}`,
     cellEmpty: '这一格是空的，没有可复制的内容。',
+    copiedFile: (shown: string) => `已复制文件：${shown}`,
+    copiedFileN: (n: number, shown: string) => `已复制 ${n} 份文件：${shown}`,
     noOrderSelected: '没有选中订单。',
     noFileSelected: '没有选中文件。',
     noCustomerName: '这一单没有客户名。',

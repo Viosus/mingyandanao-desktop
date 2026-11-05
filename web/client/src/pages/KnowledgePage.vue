@@ -24,6 +24,7 @@ import { zh } from '../locale/zh-CN'
 import { session } from '../session'
 import type { KnowledgeRow, MemoryPayload, NormalizePayload, PagesPayload } from '../types'
 import { filesIn, pickFiles, uploadFiles } from '../uploads'
+import { libraryFilesIn } from '../libraryClipboard'
 
 const route = useRoute()
 const segments = computed(() => session.shell?.knowledge_segments ?? [])
@@ -256,6 +257,25 @@ async function onDrop(ev: DragEvent) {
     library = []
   }
   const { files } = filesIn(data)
+  await importDropped(library, files)
+}
+
+/** 粘贴（「公司知识」「行业通识」两段，同电脑版 dict_activity.paste_files）：剪贴板上的文件、资源页复制来的库里的文件
+ *  同拖进来；光标在输入框里时交给输入框（粘的是字） */
+function onPaste(ev: ClipboardEvent) {
+  if (!takesFiles.value) return
+  const t = ev.target as HTMLElement | null
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+  const library = libraryFilesIn(ev.clipboardData)
+  const { files } = filesIn(ev.clipboardData, { paste: true })
+  if (!library.length && !files.length) return
+  ev.preventDefault()
+  void importDropped(library, files)
+}
+window.addEventListener('paste', onPaste)
+onBeforeUnmount(() => window.removeEventListener('paste', onPaste))
+
+async function importDropped(library: { id: number; name: string }[], files: File[]) {
   if (!files.length && !library.length) return
   try {
     const ask = await api<{ title: string; body: string; ok_text: string }>('knowledge/drop/ask', {

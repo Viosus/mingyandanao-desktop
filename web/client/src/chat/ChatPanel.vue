@@ -181,6 +181,13 @@ async function onDrop(ev: DragEvent) {
 
 async function onPaste(ev: ClipboardEvent) {
   if (!can('chat.files')) return
+  // 资源页「复制文件」/ Ctrl+C 复制来的库里的文件（2026-11-05）：按编号记进对话（同拖过来），那段名字不插进输入框
+  const lib = libraryRows(ev.clipboardData)
+  if (lib.length) {
+    ev.preventDefault()
+    await addLibraryFiles(lib)
+    return
+  }
   const { files } = filesIn(ev.clipboardData, { paste: true })
   if (!files.length) return
   ev.preventDefault()

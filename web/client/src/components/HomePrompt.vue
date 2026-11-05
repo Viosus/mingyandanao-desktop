@@ -18,6 +18,7 @@ import { can, session } from '../session'
 import { endTransfer, reportTransfer, startTransfer } from '../shell/progress'
 import type { MenuEntry } from '../types'
 import { filesIn, pickFiles, uploadFiles } from '../uploads'
+import { libraryFilesIn } from '../libraryClipboard'
 import ContextMenu from './ContextMenu.vue'
 import FolderPickerDialog, { type FolderWords } from './format/FolderPickerDialog.vue'
 import IconButton from './IconButton.vue'
@@ -134,6 +135,14 @@ function onDrop(ev: DragEvent) {
 
 function onPaste(ev: ClipboardEvent) {
   if (!can('chat.files')) return
+  // 资源页「复制文件」/ Ctrl+C 复制来的库里的文件（2026-11-05）：挂成附件（只挂名字），那段名字不插进输入框
+  const lib = libraryFilesIn(ev.clipboardData)
+  if (lib.length) {
+    ev.preventDefault()
+    for (const r of lib) if (!library.value.some((x) => x.id === r.id)) library.value.push(r)
+    emit('said', zh.result.attached(lib.length), false)
+    return
+  }
   const got = filesIn(ev.clipboardData, { paste: true }).files
   if (!got.length) return
   ev.preventDefault()
