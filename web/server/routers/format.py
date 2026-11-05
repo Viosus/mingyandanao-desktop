@@ -1466,20 +1466,9 @@ def folder(body: FolderBody, user: WebUser = Depends(current_user)) -> dict:
     跳过临时文件与认不出格式的、单次上限在 config/sources.yaml），不收的当场从暂存里删掉。回收下的那几个号与那一句
     （`from_files.folder_note`）。判据与核对页「整个文件夹都放进来…」同一份（`routers/check.folder` 也走 `scan_uploaded`），
     这里只是不挂核对页的门。"""
-    from bll.check.from_files import folder_note
-    from bll.sources.scanner import scan_uploaded
-
     if len(body.entries) > MAX_SOURCES * 5:
         raise bad_request("一次放进来的文件太多了，没有收。")
-    paths = staging.take(user, [e.token for e in body.entries]) if body.entries else []
-    by_path = {str(p): e for p, e in zip(paths, body.entries)}
-    result = scan_uploaded([(e.rel or p.name, p) for p, e in zip(paths, body.entries)], root_name=body.folder)
-    kept = {it.path for it in result.items}
-    for p, e in zip(paths, body.entries):
-        if str(p) not in kept:
-            staging.drop(user, e.token)
-    keep = [{"token": by_path[it.path].token, "name": Path(it.path).name} for it in result.items if it.path in by_path]
-    return {"keep": keep, "note": folder_note(body.folder, len(keep), result.truncated)}
+    return staging.keep_folder(user, body.folder, body.entries)
 
 
 class TemplateDropBody(BaseModel):

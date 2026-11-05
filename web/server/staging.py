@@ -203,3 +203,23 @@ def drop_if_on_cloud(conn, path: Path, file_id) -> bool:
         return False
     shutil.rmtree(Path(path).parent, ignore_errors=True)
     return True
+
+
+def keep_folder(user, folder: str, entries) -> dict:
+    """浏览器交上来的一个文件夹（每一份已经交进暂存、带着它在文件夹里的相对路径 `rel`）：哪几份算单据照电脑版拖文件夹进框
+    那一套口径挑（`check_drop_box.add_paths` → `from_files.expand_paths` 的网页版 `scanner.scan_uploaded`：跳过临时文件与认不出格式的、
+    单次上限在 config/sources.yaml），不收的当场从暂存里删掉。回收下的那几个号与那一句（`from_files.folder_note`）。
+    `entries` 是有 `token` / `rel` 两格的对象。核对页「整个文件夹都放进来…」、整理页与报价页拖进来的文件夹都走这一份（2026-11-05）。"""
+    from bll.check.from_files import folder_note
+    from bll.sources.scanner import scan_uploaded
+
+    entries = list(entries or [])
+    paths = take(user, [e.token for e in entries]) if entries else []
+    by_path = {str(p): e for p, e in zip(paths, entries)}
+    result = scan_uploaded([(e.rel or p.name, p) for p, e in zip(paths, entries)], root_name=folder)
+    kept = {it.path for it in result.items}
+    for p, e in zip(paths, entries):
+        if str(p) not in kept:
+            drop(user, e.token)
+    keep = [{"token": by_path[it.path].token, "name": Path(it.path).name} for it in result.items if it.path in by_path]
+    return {"keep": keep, "note": folder_note(folder, len(keep), result.truncated)}

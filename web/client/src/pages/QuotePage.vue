@@ -34,7 +34,7 @@ import { go, router } from '../router'
 import { can, session } from '../session'
 import { endTransfer, reportTransfer, startTransfer } from '../shell/progress'
 import type { MenuEntry } from '../types'
-import { dropStaged, filesIn, pickFiles, uploadFiles } from '../uploads'
+import { dropStaged, filesIn, filesInDeep, pickFiles, uploadFiles, type DroppedFolder } from '../uploads'
 import { isBuilt } from './registry'
 
 const LIBRARY_MIME = 'application/x-brain-files'
@@ -241,10 +241,30 @@ function onDrop(ev: DragEvent) {
     addSources(lib.map((r) => ({ src: `lib-${r.id}`, name: r.name, note: '', sheets: null })))
     return
   }
-  const { files } = filesIn(ev.dataTransfer)
-  if (!files.length) return
+  if (!Array.from(ev.dataTransfer?.types || []).includes('Files')) return
   ev.preventDefault()
-  void uploadInto(files)
+  // 拖进来的文件夹摊平成里面的单据（2026-11-05，同电脑版 check_drop_box.add_paths）：条目在这一下同步取下
+  const pending = filesInDeep(ev.dataTransfer)
+  void (async () => {
+    const { files, folders } = await pending
+    if (files.length) await uploadInto(files)
+    for (const f of folders) await uploadDroppedFolder(f)
+  })()
+}
+
+/** 一个拖进来的文件夹：里面的文件交进暂存，再由服务端照电脑版那一套口径挑哪几份算单据（uploads/folder） */
+async function uploadDroppedFolder(folder: DroppedFolder) {
+  if (!folder.files.length) return
+  try {
+    const staged = await uploadFiles(folder.files.map((x) => x.file))
+    const entries = staged.map((s, k) => ({ token: s.token, rel: folder.files[k].rel }))
+    const got = await api<{ keep: { token: string; name: string }[]; note: string }>('uploads/folder',
+      { method: 'POST', body: { folder: folder.name, entries } })
+    addSources(got.keep.map((k) => ({ src: `staged-${k.token}`, name: k.name, note: '', sheets: null })))
+    if (got.note) say(got.note)
+  } catch (err) {
+    say(errorText(err), true)
+  }
 }
 
 function onPaste(ev: ClipboardEvent) {

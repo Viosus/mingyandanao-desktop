@@ -9,11 +9,26 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query, Request
+from pydantic import BaseModel, Field
 
 from web.server import staging
+from web.server.db import bad_request
 from web.server.deps import WebUser, current_user
 
 router = APIRouter()
+
+#: 拖进来的一个文件夹里最多收几份（同核对页、整理页那两条：框里能放几份的五倍）
+FOLDER_MAX = 60 * 5
+
+
+class FolderEntry(BaseModel):
+    token: str
+    rel: str = ""
+
+
+class FolderBody(BaseModel):
+    folder: str = ""
+    entries: list[FolderEntry] = Field(default_factory=list)
 
 
 def _limits(request: Request) -> tuple[int, float]:
@@ -26,6 +41,15 @@ async def upload(request: Request, name: str = Query(""), pasted: bool = Query(F
                  user: WebUser = Depends(current_user)) -> dict:
     max_bytes, keep_s = _limits(request)
     return await staging.receive(request, user, name=name, pasted=pasted, max_bytes=max_bytes, keep_s=keep_s)
+
+
+@router.post("/uploads/folder")
+def folder(body: FolderBody, user: WebUser = Depends(current_user)) -> dict:
+    """拖进文件框的一个文件夹（报价页「要报价的文件」等，2026-11-05）：哪几份算单据照电脑版那一套口径挑
+    （`staging.keep_folder`，核对页、整理页那两条走同一份），不收的当场从暂存里删掉。"""
+    if len(body.entries) > FOLDER_MAX:
+        raise bad_request("一次放进来的文件太多了，没有收。")
+    return staging.keep_folder(user, body.folder, body.entries)
 
 
 @router.delete("/uploads/{token}")

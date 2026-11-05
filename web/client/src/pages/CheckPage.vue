@@ -34,7 +34,7 @@ import { router } from '../router'
 import { can, session } from '../session'
 import { endTransfer, reportTransfer, startTransfer } from '../shell/progress'
 import type { MenuEntry, PreviewTarget } from '../types'
-import { dropStaged, filesIn, pickFiles, uploadFiles } from '../uploads'
+import { dropStaged, filesIn, filesInDeep, pickFiles, uploadFiles, type DroppedFolder } from '../uploads'
 import { checkHandoff, checkState as state, foldText, newBox, type BoxSource, type BoxState, type Catalog, type ItemPick,
   type KeyChoices, type ReportView } from './checkState'
 import { isBuilt } from './registry'
@@ -464,10 +464,29 @@ function onDrop(ev: DragEvent, i: number) {
     moving.value = null
     return
   }
-  const { files } = filesIn(ev.dataTransfer)
-  if (!files.length) return
+  if (!Array.from(ev.dataTransfer?.types || []).includes('Files')) return
   ev.preventDefault()
-  void uploadInto(i, files)
+  // 拖进来的文件夹摊平成里面的单据（2026-11-05，同电脑版 check_drop_box.add_paths）：条目在这一下同步取下
+  const pending = filesInDeep(ev.dataTransfer)
+  void (async () => {
+    const { files, folders } = await pending
+    if (files.length) await uploadInto(i, files)
+    for (const f of folders) await uploadDroppedFolder(i, f)
+  })()
+}
+
+/** 一个拖进来的文件夹：同「整个文件夹都放进来…」那一条（check/folder 挑哪几份算单据） */
+async function uploadDroppedFolder(i: number, folder: DroppedFolder) {
+  if (!folder.files.length) return
+  try {
+    const staged = await uploadFiles(folder.files.map((x) => x.file))
+    const entries = staged.map((s, k) => ({ token: s.token, rel: folder.files[k].rel }))
+    const got = await api<{ keep: { token: string; name: string }[]; note: string }>('check/folder',
+      { method: 'POST', body: { folder: folder.name, entries } })
+    addSources(i, got.keep.map((k) => ({ src: `staged-${k.token}`, name: k.name })), got.note)
+  } catch (err) {
+    say(errorText(err), true)
+  }
 }
 
 function pasteTarget(): number {

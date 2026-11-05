@@ -421,20 +421,9 @@ class FolderBody(BaseModel):
 def folder(body: FolderBody, user: WebUser = Depends(current_user)) -> dict:
     """浏览器交上来的一个文件夹里，哪几份算单据（`scanner.scan_uploaded`，同电脑版拖文件夹进框那套口径）；
     不收的那几份当场从暂存里删掉。回收下的那几个号与那一句（`from_files.folder_note`）。"""
-    from bll.check.from_files import folder_note
-    from bll.sources.scanner import scan_uploaded
-
     if len(body.entries) > MAX_SOURCES * 5:
         raise bad_request("一次交上来的文件太多了，没有核对。")
-    paths = staging.take(user, [e.token for e in body.entries]) if body.entries else []
-    by_path = {str(p): e for p, e in zip(paths, body.entries)}
-    result = scan_uploaded([(e.rel or p.name, p) for p, e in zip(paths, body.entries)], root_name=body.folder)
-    kept = {it.path for it in result.items}
-    for p, e in zip(paths, body.entries):
-        if str(p) not in kept:
-            staging.drop(user, e.token)
-    keep = [{"token": by_path[it.path].token, "name": Path(it.path).name} for it in result.items if it.path in by_path]
-    return {"keep": keep, "note": folder_note(body.folder, len(keep), result.truncated)}
+    return staging.keep_folder(user, body.folder, body.entries)
 
 
 # ── 文件名下面那一格：勾哪几张工作表 ──────────────────────────────────
