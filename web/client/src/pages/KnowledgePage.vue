@@ -347,8 +347,10 @@ function rowsText(rows: { id: number | string; values: string[] }[], ids: (numbe
   return ids.map((id) => by.get(id) ?? '').filter((s) => s !== '').join('\n')
 }
 
-/** 四张表共用的那几项：复制「X」、复制整行、全选；`extra` 接在全选后面（删除那一项），问 AI 在最后 */
-function baseItems(cell: string, picked: number, total: number, extra: MenuEntry[] = []): MenuEntry[] {
+/** 四张表共用的那几项：复制「X」、复制整行、全选；`extra` 接在全选后面（删除那一项），然后问 AI；`tail` 在问 AI 后面
+ *  （挪段、「关掉」那两种做法——同电脑版 install_row_menu 的 extra 接在「问 AI」之后） */
+function baseItems(cell: string, picked: number, total: number, extra: MenuEntry[] = [],
+  tail: MenuEntry[] = []): MenuEntry[] {
   const [copyLabel] = copyLabels(picked, false)
   const items: MenuEntry[] = [
     copyCellEntry(cell),
@@ -358,6 +360,7 @@ function baseItems(cell: string, picked: number, total: number, extra: MenuEntry
     ...extra,
   ]
   if (askable()) items.push({ key: 'sep2', label: '', divider: true }, { key: 'ask', label: zh.name.askAi, disabled: !picked })
+  items.push(...tail)
   return items
 }
 
@@ -396,25 +399,26 @@ function pagesMenu(ev: MouseEvent, id: string | null) {
   const cell = cellTextAt(ev)
   const [, copyWhat] = copyLabels(ids.length, false)
   const extra: MenuEntry[] = [deleteEntry(ids.length)]
+  const tail: MenuEntry[] = []
   const names = (pages.value as (PagesPayload & { menu?: PagesMenuNames }) | null)?.menu
   const editable = !!caps.value.edit
   if (!rulesTab.value && names) {
     // 挪段：库里的、公司共享的参考资料（服务端 `reference`，同 `maintain.section_ids`）
     if (names.section && picked.some((r) => r.reference)) {
-      extra.push({ key: 'sep-section', label: '', divider: true },
+      tail.push({ key: 'sep-section', label: '', divider: true },
         { key: 'section', label: names.section, disabled: !editable })
     }
     // 「关掉」的两种做法（`maintain.shipped_menu`：有已确认的随包改法才摆「退回随程序发的」）
     const mine = picked.filter((r) => r.shipped_edit)
     if (mine.length) {
-      extra.push({ key: 'sep-shipped', label: '', divider: true })
+      tail.push({ key: 'sep-shipped', label: '', divider: true })
       if (mine.some((r) => r.status === 'confirmed')) {
-        extra.push({ key: 'back', label: names.back_to_shipped, disabled: !editable })
+        tail.push({ key: 'back', label: names.back_to_shipped, disabled: !editable })
       }
-      extra.push({ key: 'hide-shipped', label: names.hide_with_shipped, disabled: !editable })
+      tail.push({ key: 'hide-shipped', label: names.hide_with_shipped, disabled: !editable })
     }
   }
-  showMenu(ev, baseItems(cell, ids.length, rows.length, extra), (key) => {
+  showMenu(ev, baseItems(cell, ids.length, rows.length, extra, tail), (key) => {
     if (key === 'copycell') void copyCell(cell).then((s) => say(s))
     else if (key === 'copy') void copyText(rowsText(rows, ids), copyWhat).then((s) => say(s))
     else if (key === 'all') pageSel.selectAll()
