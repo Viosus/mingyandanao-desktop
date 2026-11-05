@@ -235,9 +235,11 @@ class ComparePane(QWidget):
         # 量列宽只看前 200 行（几千行的表逐格量一遍要好几秒，全在界面线程上）
         t.horizontalHeader().setResizeContentsPrecision(200)
         t.resizeColumnsToContents()
-        total = int(table.get("rows") or len(grid))
-        if total > len(grid):
-            self.note.setText(f"前 {len(grid)} 行 / 共 {total} 行")
+        from bll.formats.compare_view import cut_note
+
+        cut = cut_note(len(grid), int(table.get("rows") or len(grid)))
+        if cut:
+            self.note.setText(cut)
             self.note.show()
         self.kind = "table"
         self.stack.setCurrentWidget(t)
