@@ -240,28 +240,17 @@ def cached_ok(path: Path, size_bytes: Optional[int] = None, sha256: str = "") ->
     return True
 
 
-#: 「来自网络」标记的内容：ZoneId=3 = Internet 区域（Windows 的 Mark of the Web）
-_ZONE_IDENTIFIER = "[ZoneTransfer]\r\nZoneId=3\r\n"
-
-
 def mark_from_internet(path: Path) -> bool:
     """给下下来的补充资料打上 Windows 的「来自网络」标记（NTFS 备用数据流 `:Zone.Identifier`）。
 
     为什么（2026-09-25 P8a 复核 R3#1 的余项）：资料后缀已经只认白名单，但白名单里收着 doc / xls / ppt
-    这类老 Office 格式——它们本身能带宏。浏览器、微信下下来的文件都带这个标记，Office 见到就先开在
-    「受保护的视图」里、不跑宏；我们自己下的文件原先没有，于是客户发来的一份带宏的 .xls 在电脑版上
-    双击就是满权限打开。**尽力而为**：不是 Windows、盘不是 NTFS（FAT 的 U 盘）、写不进去，都只记一行，
-    不拦打开——少一道防护比打不开强，而后缀白名单那一道仍然在。
+    这类老 Office 格式——它们本身能带宏。我们自己下的文件原先没有这个标记，于是客户发来的一份带宏的
+    .xls 在电脑版上双击就是满权限打开。补充资料一律打（与后缀白名单两道一起）。
+    写法 2026-11-04 挪进 `bll/motw.py`（OSS 取件缓存也要用），这里只转调。
     """
-    if not sys.platform.startswith("win"):
-        return False
-    try:
-        with open(str(path) + ":Zone.Identifier", "w", encoding="ascii", newline="") as fh:
-            fh.write(_ZONE_IDENTIFIER)
-        return True
-    except OSError as exc:
-        _log(f"给 {Path(path).name} 打「来自网络」标记没成：{type(exc).__name__}")
-        return False
+    from bll import motw
+
+    return motw.mark_from_internet(path)
 
 
 def _files(directory: Path) -> list:

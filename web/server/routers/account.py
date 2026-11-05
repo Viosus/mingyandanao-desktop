@@ -227,11 +227,22 @@ async def avatar_put(request: Request, user: WebUser = Depends(current_user)) ->
 
     from bll import avatar
 
-    data = await request.body()
+    # 先看声明的大小、再边读边数（2026-11-04 安全评估 B9）：原先整个请求体读进内存才判大小，
+    # 1.6 GB 的机器上几个人同时传大图就能把服务拖死
+    too_big = HTTPException(status_code=400, detail="没换成头像：这张图太大了。")
+    declared = str(request.headers.get("content-length") or "")
+    if declared.isdigit() and int(declared) > AVATAR_MAX_BYTES:
+        raise too_big
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > AVATAR_MAX_BYTES:
+            raise too_big
+        chunks.append(chunk)
+    data = b"".join(chunks)
     if not data:
         raise HTTPException(status_code=400, detail="没换成头像：这张图是空的。")
-    if len(data) > AVATAR_MAX_BYTES:
-        raise HTTPException(status_code=400, detail="没换成头像：这张图太大了。")
 
     def work() -> tuple[bool, str]:
         fd, tmp = tempfile.mkstemp(prefix="brain-web-avatar-")

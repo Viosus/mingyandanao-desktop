@@ -39,15 +39,20 @@ _URL = "https://oceanjacy-big-event.oss-cn-beijing.aliyuncs.com/jxqcsystem/2026/
 # ---------------------------------------------------------------- 本机实体
 
 def test_local_file_is_the_first_choice(tmp_path) -> None:
+    """数据盘以外的本机文件要内容对得上登记的 sha256 才认（2026-11-04 安全评估 A7）。"""
     f = tmp_path / "料单.xls"
     f.write_bytes(b"hello")
-    data, name, why = blobs.content_for_upload({"archive_path": str(f)})
+    data, name, why = blobs.content_for_upload({"archive_path": str(f),
+                                                "sha256": blobs.content_sha256(f)})
     assert data == b"hello" and name == "料单.xls" and not why
 
 
-def test_archive_wins_over_src(tmp_path) -> None:
-    """归档副本优先——原件可能被客户挪走或改过。"""
-    a, s = tmp_path / "归档.xls", tmp_path / "原件.xls"
+def test_archive_wins_over_src(tmp_path, monkeypatch) -> None:
+    """归档副本优先——原件可能被客户挪走或改过。两份都放在数据盘里本程序自己的地方，都可信，比的只是先后。"""
+    monkeypatch.setattr("bll.config._data_root", lambda: tmp_path)
+    (tmp_path / "archive").mkdir()
+    (tmp_path / "exports").mkdir()
+    a, s = tmp_path / "archive" / "归档.xls", tmp_path / "exports" / "原件.xls"
     a.write_bytes(b"A")
     s.write_bytes(b"S")
     data, _n, _w = blobs.content_for_upload({"archive_path": str(a), "src_path": str(s)})

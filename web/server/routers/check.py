@@ -33,7 +33,7 @@ from pydantic import BaseModel, Field
 
 from web.server import staging
 from web.server.db import bad_request, not_found, open_conn
-from web.server.deps import WebUser, current_user
+from web.server.deps import WRITABLE, WebUser, current_user
 from web.server.routers.preview import parse_source
 from web.server.routers.resources import _file_row, _locked_order, _visible_order
 from web.server import features as fx
@@ -445,7 +445,7 @@ class DismissBody(BaseModel):
     restore: bool = False
 
 
-@router.post("/check/dismiss")
+@router.post("/check/dismiss", dependencies=WRITABLE)
 def dismiss(body: DismissBody, user: WebUser = Depends(current_user)) -> dict:
     from bll.check import orchestrate as orc
     from bll.check.dismiss import dismiss_findings, restore_findings
@@ -557,7 +557,7 @@ class ImportBody(BaseModel):
     order_id: int
 
 
-@router.post("/check/import", dependencies=[Depends(require_feature("check.import"))])
+@router.post("/check/import", dependencies=[Depends(require_feature("check.import")), *WRITABLE])
 def import_files(body: ImportBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """「导入文件到这一单…」：与资源页同一条导入路，导完说汇总；收到了单据就交回要重跑的那一单（落到的那一单）。"""
     from web.server.routers.resources_write import _reporter, _settle_staged

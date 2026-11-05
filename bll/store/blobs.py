@@ -50,21 +50,152 @@ def _file_row(conn: sqlite3.Connection, file_id: int) -> dict | None:
     return dict(row) if row is not None else None
 
 
-def _local_path_of(row: dict) -> str:
+#: `_local_path_of` 的三种用途（2026-11-04 安全评估 A1 / A7）
+READ, UPLOAD, EDITED = "read", "upload", "edited"
+
+
+def _local_path_of(row: dict, purpose: str = READ) -> str:
     """这条记录在本机能读到的路径：归档优先（原件可能被客户挪走），其次原件。URL 不算。
 
     记着的路径指向**别的数据盘**时还会再试一次（见 `_relocated`）——
     出差包从 D 盘搬到 E 盘之后，库里那些老路径全都指不着了。
+
+    **每一个候选都要过 `_trusted_local(…, purpose)`**（2026-11-04 安全评估 A1 / A7）：`erpf_files` 谁都能写，
+    库里一行字不许指挥程序去读任意一份文件——网页服务端会把它交给浏览器，电脑版会把它补传进桶里。
+    `purpose`：`READ` 交给本机打开 / 读、`UPLOAD` 当补传的内容、`EDITED` 当「本机改过要回传」的那一份。
     """
     for key in ("archive_path", "src_path"):
         raw = str(row.get(key) or "").strip()
         if not raw or raw.lower().startswith(("http://", "https://")):
             continue
-        if Path(raw).is_file():
-            return raw
+        if _remote_like(raw):
+            continue                       # 先拦：is_file 一碰 UNC 路径就会去连那台机器
+        hit = _trusted_local(raw, row, purpose)
+        if hit:
+            return hit
         moved = _relocated(raw)
         if moved:
-            return moved
+            hit = _trusted_local(moved, row, purpose)
+            if hit:
+                return hit
+    return ""
+
+
+#: 数据盘根下面本程序自己往里放文件的几处：取件缓存（含粘贴的图、转正的副本）、导出产物、老的归档副本。
+#: 库里记的路径落在这几处才不用核内容就认（2026-11-04 安全评估 A1 / A7）。
+#: **`config/`、`auth/`、`logs/` 不在里面**——那里是密钥、登录凭证与运行记录。
+_OWN_DIRS = ("cache", "exports", "archive")
+
+
+def _remote_like(raw: str) -> bool:
+    r"""网络路径与设备路径（`\\host\share`、`//host/x`、`\\?\…`、`\\.\…`）一律不碰。
+
+    电脑版对一条 UNC 路径调 `is_file`，Windows 就会拿当前用户的身份去连那台机器——
+    库里一行字就能把同事的 NTLM 哈希送出去。
+    """
+    return raw.replace("/", "\\").startswith("\\\\")
+
+
+def _own_place(tail: tuple[str, ...]) -> bool:
+    """数据盘根之后的相对位置是不是本程序自己放文件的地方。"""
+    if not tail:
+        return False
+    if tail[0].casefold() in _OWN_DIRS:
+        return True
+    # 网页版每个人的暂存：<data_root>/web/users/<人>/staged/<号>/<原名>（web/server/staging.py）
+    return (len(tail) >= 5 and tail[0].casefold() == "web" and tail[1].casefold() == "users"
+            and tail[3].casefold() == "staged")
+
+
+def _tail_in_data_root(path: Path) -> tuple[str, ...] | None:
+    """这条路径在数据盘根里面的话，交回根之后的那几段；不在里面（或判不出）交 None。"""
+    try:
+        from bll.config import data_root
+
+        root = data_root().resolve()
+        return path.resolve().relative_to(root).parts
+    except (ValueError, OSError, RuntimeError):
+        return None
+    except Exception:  # noqa: BLE001 - 配置读不到就当不在数据盘里
+        return None
+
+
+#: (路径, 大小, 改动时间) → 内容 sha256。数据盘外的原件每次取件都要核一遍内容，记住省得反复读大文件。
+_SHA_MEMO: dict[tuple[str, int, int], str] = {}
+_SHA_MEMO_MAX = 512
+
+
+def _memo_sha(path: Path) -> str:
+    st = path.stat()
+    key = (str(path), int(st.st_size), int(st.st_mtime_ns))
+    hit = _SHA_MEMO.get(key)
+    if hit is None:
+        hit = content_sha256(path)
+        if len(_SHA_MEMO) >= _SHA_MEMO_MAX:
+            _SHA_MEMO.clear()
+        _SHA_MEMO[key] = hit
+    return hit
+
+
+def _trusted_local(raw: str, row: dict, purpose: str = READ) -> str:
+    """库里记的这条本机路径能不能当这份文件用。能用交回路径，不能用交空串。
+
+    规矩（2026-11-04 安全评估 A1 / A7）：
+    1. 网络路径、设备路径、相对路径一律不认；
+    2. 落在数据盘里本程序自己放文件的几处（`_OWN_DIRS`、网页版暂存）三种用途都认；
+    3. 别的地方：
+       - **网页服务端一概不认**——服务器上数据盘以外是别家公司的数据盘与 `/opt/erpf/private`，
+         交出去就进了浏览器；
+       - 电脑版 `READ`（在这台机器上打开、读）照旧认——读的是这台机器自己的文件，不出这台机器；
+       - 电脑版 `UPLOAD`（补传进桶里）只认**内容 sha256 等于这一行登记的**——往库里写一行指向同事本机
+         某份文件的记录，写的人不知道那份文件的哈希，于是传不进桶里、他也就拿不到；
+       - `EDITED`（当「本机改过要回传」的那一份）不认——人在程序里改的是缓存或归档那份，
+         数据盘外的文件变了内容，回传就是把同事本机的文件送进桶里。
+    """
+    if not raw or _remote_like(raw):
+        return ""
+    path = Path(raw)
+    try:
+        if not path.is_absolute() or not path.is_file():
+            return ""
+    except OSError:
+        return ""
+    tail = _tail_in_data_root(path)
+    if tail is not None and _own_place(tail):
+        return raw
+    from bll import context
+
+    if context.current() is not None or purpose == EDITED:
+        return ""
+    if purpose == READ:
+        return raw
+    want = str(row.get("sha256") or "").strip().lower()
+    if len(want) != 64:
+        return ""
+    try:
+        return raw if _memo_sha(path) == want else ""
+    except OSError:
+        return ""
+
+
+def _untrusted_local(row: dict) -> str:
+    """记着的本机路径上确实有一份文件、却没过 `_trusted_local` 的话，交回那条路径（说给人听用）。
+
+    网页服务端恒交空串：说「那份对不上」等于告诉浏览器服务器上那个位置有没有文件。
+    """
+    from bll import context
+
+    if context.current() is not None:
+        return ""
+    for key in ("archive_path", "src_path"):
+        raw = str(row.get(key) or "").strip()
+        if not raw or raw.lower().startswith(("http://", "https://")) or _remote_like(raw):
+            continue
+        try:
+            if Path(raw).is_absolute() and Path(raw).is_file():
+                return raw
+        except OSError:
+            continue
     return ""
 
 
@@ -119,17 +250,22 @@ def _url_bytes(url: str) -> tuple[bytes | None, str]:
     """从 URL 取文件本体。返回 (字节, 中文说明)；不允许或取不到时字节为 None。"""
     from urllib.parse import urlsplit
 
-    host = (urlsplit(url).hostname or "").lower()
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
     allowed = fetch_hosts()
     if not host:
         return None, "这条记录的地址不是一个能取的网址。"
+    if parts.scheme.lower() != "https":
+        return None, "这条记录的地址不是 https 网址，没有去取。"
     if host not in allowed:
         return None, (f"不从「{host}」取文件——它不在允许的取件主机名单里"
                       "（名单在 config/oss.yaml 的 fetch_hosts）。")
     try:
         import httpx
 
-        resp = httpx.get(url, timeout=60.0, follow_redirects=True)
+        # 不跟跳转、不读系统代理（2026-11-04 安全评估 B10）：名单核的是这一个主机，
+        # 跟着 3xx 走就等于名单外的地址也取；代理是本机环境变量，不该决定取件去哪儿
+        resp = httpx.get(url, timeout=60.0, follow_redirects=False, trust_env=False)
         resp.raise_for_status()
     except Exception as exc:  # noqa: BLE001 - 取不到就是取不到，如实说
         _log(f"取件失败 {url}: {exc!r}")
@@ -145,7 +281,7 @@ def content_for_upload(row: dict) -> tuple[bytes | None, str, str]:
     （原第三个来源「人指定的找件目录 `blob_source_dirs` 里内容哈希相符的那一份」2026-09-15 删：
     用户「指向本地目录的配置全不留」。本机不再留备份之后，也没有「别处还有一份」可翻。）
     """
-    local = _local_path_of(row)
+    local = _local_path_of(row, UPLOAD)
     if local:
         try:
             return Path(local).read_bytes(), Path(local).name, ""
@@ -161,6 +297,8 @@ def content_for_upload(row: dict) -> tuple[bytes | None, str, str]:
         from urllib.parse import unquote, urlsplit
 
         return data, unquote(Path(urlsplit(src).path).name), ""
+    if _untrusted_local(row):
+        return None, "", "本机那份文件跟登记时的内容对不上，没有可上传的内容。"
     return None, "", "本机没有这份文件的实体，也没有可取件的网址，没有可上传的内容。"
 
 
@@ -364,7 +502,7 @@ def upload_file(conn: sqlite3.Connection, file_id: int, *,
     # 这是 `has_unsynced_local_change` 判「本机改过没回传」的唯一基准：没有基准就判不出来。
     # **内容来自取件网址时绝不写** —— 本机压根没有实体，写一个 mtime 就是编一个不存在的事实，
     # 而基准一旦是编的，判据就全错（erpf-cc 2026-09-12 提醒）。
-    local = _local_path_of(row)
+    local = _local_path_of(row, UPLOAD)
     sets, params = ["oss_key = ?"], [key]
     if local:
         try:
@@ -422,16 +560,23 @@ def upload_pending(conn: sqlite3.Connection, *, limit: int = 200,
 
 
 def _put_cache(target: Path, data: bytes) -> bool:
-    """把字节原子落进缓存。失败只记日志返回 False（缓存写不进不该把取件整条路拖黄）。"""
+    """把字节原子落进缓存。失败只记日志返回 False（缓存写不进不该把取件整条路拖黄）。
+
+    能带宏的老格式（.doc / .xls / .ppt / .rtf 这一族）落盘之后打「来自网络」标记（2026-11-04 安全评估 A7，
+    `bll/motw.py`）：缓存里的文件是别人放进云端的，双击时 Office 先开在受保护的视图里、不跑宏。
+    """
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_name(target.name + ".part")
         tmp.write_bytes(data)
         os.replace(tmp, target)
-        return True
     except OSError as exc:
         _log(f"缓存落盘失败 {target}: {exc!r}")
         return False
+    from bll import motw
+
+    motw.mark_if_macro_capable(target)
+    return True
 
 
 def materialize(conn: sqlite3.Connection, file_row: dict, *,
@@ -502,10 +647,14 @@ def materialize(conn: sqlite3.Connection, file_row: dict, *,
 
     # ---- 3. 缓存命中 ----
     if cache.is_file():
+        from bll import motw
+
         if not want:
+            motw.mark_if_macro_capable(cache)   # 老缓存里没标记的，这一次补上
             return str(cache), ""          # 插件的 UUID 键：核不了，只能信缓存
         try:
             if content_sha256(cache) == want:
+                motw.mark_if_macro_capable(cache)
                 return str(cache), ""
         except OSError:
             pass
@@ -609,7 +758,7 @@ def resync_if_changed(conn: sqlite3.Connection, file_id: int, *,
         if row is None:
             return False, "库里没有这条文件记录。"
     row = dict(row)
-    local = str(local_path or "").strip() or _local_path_of(row)
+    local = str(local_path or "").strip() or _local_path_of(row, EDITED)
     if not local or not Path(local).is_file():
         return False, "本机没有这份文件的实体，没有可回传的内容。"
     # 说给人听的名字：缓存文件的文件名是一串哈希，报「已把 3f9a…c1.xlsx 回传」没人看得懂。

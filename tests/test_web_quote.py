@@ -164,7 +164,11 @@ def test_library_files_are_remembered_as_sources_not_server_paths(tmp_path):
     _seed()
     from openpyxl import Workbook
 
-    sheet = tmp_path / "料单甲.xlsx"
+    from bll.config import data_root
+
+    # 库里的文件在服务器上只会落在数据盘里；数据盘以外的路径网页服务端一概不认（2026-11-04 安全评估 A1）
+    sheet = data_root() / "exports" / "料单甲.xlsx"
+    sheet.parent.mkdir(parents=True, exist_ok=True)
     wb = Workbook()
     ws = wb.active
     ws.title = "1-玻璃单"

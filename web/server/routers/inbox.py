@@ -24,7 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from web.server.db import bad_request, not_found, open_conn
-from web.server.deps import WebUser, current_user
+from web.server.deps import WRITABLE, WebUser, current_user
 from web.server.features import require_feature
 
 # 岗位用不了「AI收件箱」（`orders.inbox`，2026-11-02）的人：这一页签的全部接口（含检查项窗、一句话写规则）403、照实说一句
@@ -206,9 +206,10 @@ def inbox_recheck(oid: int, body: RecheckBody, request: Request, user: WebUser =
     return _payload(hub, oid)
 
 
-@router.post("/inbox/{oid}/stop")
+@router.post("/inbox/{oid}/stop", dependencies=WRITABLE)
 def inbox_stop(oid: int, request: Request, user: WebUser = Depends(current_user)) -> dict:
     hub = _hub(request)
+    _check_visible(oid)          # 2026-11-04 安全评估：同页签其余几条，看不见的单不许碰
     hub.stop()
     return _payload(hub, oid)
 
@@ -224,7 +225,7 @@ def inbox_followup(oid: int, request: Request, user: WebUser = Depends(current_u
     return {"text": text, "result": said}
 
 
-@router.post("/inbox/{oid}/answer")
+@router.post("/inbox/{oid}/answer", dependencies=WRITABLE)
 def inbox_answer(oid: int, body: AnswerBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """补答一格：fill / confirm / clear / ask / unask / unwaive（`actions.write`；waive 走「不算缺」那一条）。"""
     from bll.inbox import actions
@@ -239,7 +240,7 @@ def inbox_answer(oid: int, body: AnswerBody, request: Request, user: WebUser = D
     return _apply(hub, oid, out)
 
 
-@router.post("/inbox/{oid}/answers")
+@router.post("/inbox/{oid}/answers", dependencies=WRITABLE)
 def inbox_answers(oid: int, body: ManyBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """「是」那扇小窗里保存的几项：{项的键: [值, 具体]}（`actions.fill_many`）。"""
     from bll.inbox import actions
@@ -254,7 +255,7 @@ def inbox_answers(oid: int, body: ManyBody, request: Request, user: WebUser = De
     return _apply(hub, oid, actions.fill_many(oid, _shown(hub, oid), picks))
 
 
-@router.post("/inbox/{oid}/choose")
+@router.post("/inbox/{oid}/choose", dependencies=WRITABLE)
 def inbox_choose(oid: int, body: ChooseBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """「值」那一格的下拉里选了一个（`view.choose_plan`）：不用再写什么的当场记下；要写具体的 / 后面跟着要问几项的
     回 `dialog`（浏览器摆那扇小窗，一格都不预填），保存时走 `/answers`。"""
@@ -355,7 +356,7 @@ def excuse_preview(oid: int, key: str, body: ExcuseBody, request: Request, user:
             "ready": bool(body.why.strip()) and not problems}
 
 
-@router.post("/inbox/{oid}/excuse/{key}")
+@router.post("/inbox/{oid}/excuse/{key}", dependencies=WRITABLE)
 def excuse_do(oid: int, key: str, body: ExcuseBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """「不算缺」小窗点了「确定」：只这一单 → 标这一格；以后都不算缺 → 交一条待确认的收件规则（`actions.excuse`）。"""
     from bll.inbox import actions
@@ -420,7 +421,7 @@ def say_draft(oid: int, body: SayBody, request: Request, user: WebUser = Depends
     return {"job": state.jobs.submit(user.key, "inbox_say", work, heavy=True).id}
 
 
-@router.post("/inbox/{oid}/say/commit", dependencies=[Depends(_rules_visible)])
+@router.post("/inbox/{oid}/say/commit", dependencies=[Depends(_rules_visible), *WRITABLE])
 def say_commit(oid: int, body: CommitBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """人点了「存」：只这一单的走补答那条路；别的交给规则中心（`actions.say_commit`）。存成了让收件箱按新规矩重算列着的单。"""
     from bll.inbox import actions

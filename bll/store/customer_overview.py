@@ -476,15 +476,24 @@ def hidden_file_ids(conn: sqlite3.Connection, ids) -> set[int]:
     """这几份文件里，只看标过「信息收集完全」的文件夹的账号**看不见**的那几份（2026-10-20）：挂在至少一单上（五路并集）、
     而挂着的单没有一单是已确认的。**没挂任何单的不算看不见**——那是他自己刚放进对话、还没归档的文件，
     按编号读它（AI 的 read_file 这一族）不拦；列表（资源页「所有文件」、Ctrl+K、AI 找文件）照 `visible_files_cond` 只列已确认的。
-    没有这条限制时恒为空集。"""
+    没有这条限制时恒为空集。
+
+    **外协人员例外**（2026-11-04 安全评估 B1）：他不能导入、也没有明言AI，压根不会有「自己刚放进对话的」文件——
+    没发给他的一律看不见，没挂任何单的也算。原先照上面那条放行，外协在网页上按编号一份份枚举
+    `/api/files/{n}/content` 就能读到别人放进对话的附件、还没归档的合同与报价原件。"""
+    from bll.auth import limits
+
     ids = sorted({int(i) for i in ids or [] if i is not None})
     seen, seen_params = visible_files_cond()
     if not ids or not seen:
         return set()
     hidden: set[int] = set()
-    attached = " OR ".join(["order_id IS NOT NULL"] + [
-        f"id IN (SELECT {col} FROM {table} WHERE {col} IS NOT NULL AND order_id IS NOT NULL)"
-        for table, col in _FILE_REFS])
+    if limits.is_outsourcer():
+        attached = "1 = 1"
+    else:
+        attached = " OR ".join(["order_id IS NOT NULL"] + [
+            f"id IN (SELECT {col} FROM {table} WHERE {col} IS NOT NULL AND order_id IS NOT NULL)"
+            for table, col in _FILE_REFS])
     for start in range(0, len(ids), _REACH_CHUNK):
         chunk = ids[start:start + _REACH_CHUNK]
         holes = ",".join("?" * len(chunk))

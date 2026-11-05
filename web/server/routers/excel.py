@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
 from web.server import excel_work
-from web.server.deps import WebUser, current_user
+from web.server.deps import WRITABLE, WebUser, current_user
 from web.server.features import require_feature
 
 # 岗位用不了「Excel 编辑」（`orders.excel`，2026-11-02）的人：整个 router 403、照实说一句
@@ -129,20 +129,20 @@ def read_sheet(body: SheetBody, request: Request, user: WebUser = Depends(curren
         conn, user, int(body.file_id), body.sid, body.sheet))
 
 
-@router.post("/excel/save")
+@router.post("/excel/save", dependencies=WRITABLE)
 def save(body: SaveBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     return _submit(request, user, "excel_save", lambda conn: excel_work.save(
         conn, user, int(body.file_id), sid=body.sid, base_sha=body.base_sha, sheet=body.sheet, cells=body.cells,
         confirm_lossy=body.confirm_lossy, force=body.force))
 
 
-@router.post("/excel/convert")
+@router.post("/excel/convert", dependencies=WRITABLE)
 def convert(body: ConvertBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     return _submit(request, user, "excel_convert", lambda conn: excel_work.convert(
         conn, user, int(body.file_id), body.sid))
 
 
-@router.post("/excel/import")
+@router.post("/excel/import", dependencies=WRITABLE)
 def import_staged(body: ImportBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     from web.server import staging
 

@@ -20,7 +20,7 @@ import secrets
 import time
 from dataclasses import dataclass
 
-from fastapi import HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
 from bll import context
@@ -98,6 +98,21 @@ async def current_user(request: Request) -> WebUser:
             raise HTTPException(status_code=403, detail=CSRF_BAD)
     context.set_for_task(user.ctx)
     return user
+
+
+def require_writable(user: WebUser = Depends(current_user)) -> None:
+    """改公司库的接口挂它（2026-11-04 安全评估 B2）：外协人员只能看，一律 403。
+
+    bll 里新建订单、导入、删除那几处本来就调 `limits.ensure_can_write`，可存 Excel、改单据类型、归单、补答、
+    存表单这些没调——管理员给外协岗位多勾一个子功能，外协就能在网页上把云端那份改掉。判据只在 `limits.read_only`。
+    """
+    from bll.auth import limits
+
+    if limits.read_only(user.ctx.identity):
+        raise HTTPException(status_code=403, detail=limits.READ_ONLY_SAID + "。")
+
+
+WRITABLE = [Depends(require_writable)]
 
 
 async def no_user(request: Request) -> None:

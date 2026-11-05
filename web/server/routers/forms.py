@@ -20,7 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from web.server.db import bad_request, not_found, open_conn
-from web.server.deps import WebUser, current_user
+from web.server.deps import WRITABLE, WebUser, current_user
 from web.server.features import require_feature
 
 _LOG = logging.getLogger(__name__)
@@ -117,7 +117,7 @@ def open_form(form_key: str, order_id: int | None = None, user: WebUser = Depend
     }
 
 
-@router.post("/forms/{form_key}/draft")
+@router.post("/forms/{form_key}/draft", dependencies=WRITABLE)
 def save_draft(form_key: str, body: FormBody, user: WebUser = Depends(current_user)) -> dict:
     """「保存草稿」：同一 (表单, 单) 覆盖（`bll/forms.save_draft`）。存不下来说「草稿存不下来：原因」。"""
     from bll import errtext
@@ -136,7 +136,7 @@ def save_draft(form_key: str, body: FormBody, user: WebUser = Depends(current_us
     return {"draft_line": draft_said(DRAFT_JUST_NOW)}
 
 
-@router.post("/forms/{form_key}/confirm")
+@router.post("/forms/{form_key}/confirm", dependencies=WRITABLE)
 def confirm(form_key: str, body: FormBody, user: WebUser = Depends(current_user)) -> dict:
     """按「生成」：先自检必填（缺了逐项说、不生成）；过了交确认窗那一问与原样回显的那几行（铁律 2）。"""
     from bll.forms import confirm_lines, confirm_title, required_problem, values_from
@@ -150,7 +150,7 @@ def confirm(form_key: str, body: FormBody, user: WebUser = Depends(current_user)
     return {"problem": "", "title": confirm_title(spec), "lines": confirm_lines(spec, values)}
 
 
-@router.post("/forms/{form_key}/generate")
+@router.post("/forms/{form_key}/generate", dependencies=WRITABLE)
 def generate(form_key: str, body: FormBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """确认之后出单据（后台任务）。结果 {ok, said, files}：出成了 `said` 是「已生成：」+ 文件名 + 说明，
     没出成是那一句原因（同电脑版）。必填照旧再自检一遍（不经确认窗直接调也拦得住）。"""

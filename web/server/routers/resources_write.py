@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 
 from web.server import staging
 from web.server.db import bad_request, open_conn
-from web.server.deps import WebUser, current_user
+from web.server.deps import WRITABLE, WebUser, current_user
 from web.server.routers.resources import _file_row, _visible_order
 from web.server.features import require_feature
 
@@ -34,7 +34,7 @@ IMPORT_VERB = "正在导入"
 
 def _needs(key: str) -> list:
     """岗位用不了这一样（2026-11-02，`bll/auth/features`）：那一条接口 403、照实说一句（浏览器上那颗键也不摆）。"""
-    return [Depends(require_feature(key))]
+    return [Depends(require_feature(key)), *WRITABLE]
 
 
 def _bad(exc: Exception):
@@ -186,7 +186,7 @@ class DocKindBody(BaseModel):
     kind: str
 
 
-@router.post("/resources/files/doc_kind")
+@router.post("/resources/files/doc_kind", dependencies=WRITABLE)
 def set_doc_kind(body: DocKindBody, user: WebUser = Depends(current_user)) -> dict:
     """改选中那几份的单据类型；「放进已制合同」= 改成已制合同，「移出已制合同」= 改回未分类（`unknown`）。"""
     from bll.store import folder_actions
@@ -228,7 +228,7 @@ class BindBody(BaseModel):
     order_id: int | None = None
 
 
-@router.post("/resources/files/bind")
+@router.post("/resources/files/bind", dependencies=WRITABLE)
 def bind_files(body: BindBody, user: WebUser = Depends(current_user)) -> dict:
     """把选中那几份归到某一单（连带解析出来的料单 / 合同 / 任务单一起挂，`order_ops.bind_files`）；`order_id` 空 = 取消归属。"""
     from bll.store.order_ops import bind_files as _bind

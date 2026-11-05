@@ -27,7 +27,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from web.server.db import bad_request, forbidden, not_found, open_conn
-from web.server.deps import WebUser, current_user
+from web.server.deps import WRITABLE, WebUser, current_user
 from web.server.features import require_feature
 
 _LOG = logging.getLogger(__name__)
@@ -127,7 +127,7 @@ def deliver(order_id: int | None = None, user: WebUser = Depends(current_user)) 
     }
 
 
-@router.post("/deliver/export", dependencies=DELIVER)
+@router.post("/deliver/export", dependencies=[*DELIVER, *WRITABLE])
 def deliver_export(body: DeliverBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """三条全库导出（不按单分，`bll/exports.py` 取数不带 material_list_id）。后台任务；结果 {ok, said, file}。"""
     what = str(body.what or "")
@@ -170,7 +170,7 @@ def deliver_export(body: DeliverBody, request: Request, user: WebUser = Depends(
 
 # ---------------------------------------------------------------- 台账
 
-@router.post("/exports/ledger", dependencies=DELIVER)
+@router.post("/exports/ledger", dependencies=[*DELIVER, *WRITABLE])
 def ledger(body: LedgerBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """资源页「更多」里的「导出台账」：照检索栏的条件当场查任务单（后台任务）。结果 {ok, said, file}。"""
     raw = {"customer": body.customer, "order_no": body.order_no, "project_name": body.project_name,

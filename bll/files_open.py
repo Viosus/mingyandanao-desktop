@@ -34,6 +34,54 @@ from bll.config import load_dwg_config
 #: 能交给 CAD 打开的扩展名
 CAD_SUFFIXES = (".dwg", ".dxf")
 
+#: 不交给系统打开的后缀（2026-11-04 安全评估 A7）。交给 Windows 文件关联就等于执行的那几族：
+#: 程序与安装包、脚本、快捷方式与网址、注册表与控制面板项、帮助与网页应用、镜像（挂载之后里面的文件
+#: 没有「来自网络」标记）、能带宏的新版 Office、Office 加载项。文件来自云端——`erpf_files` 谁都能写，
+#: 库里一行字的后缀就是双击时 Windows 交给谁去跑。**名单只许变长**：`config/app.yaml` 的
+#: `open_file.extra_blocked_suffixes` 只能往里加，减不掉这里的任何一个。
+BLOCKED_SUFFIXES = frozenset({
+    # 程序、安装包
+    ".exe", ".com", ".scr", ".pif", ".msi", ".msp", ".mst", ".msix", ".msixbundle", ".appx", ".appxbundle",
+    ".application", ".appref-ms", ".gadget", ".cpl", ".dll", ".ocx", ".sys", ".drv", ".jar", ".xbap",
+    # 脚本
+    ".bat", ".cmd", ".vb", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".wsc", ".ws", ".sct",
+    ".ps1", ".ps1xml", ".ps2", ".psc1", ".psm1", ".psd1", ".msc", ".msh", ".py", ".pyw",
+    # 快捷方式、网址、外壳命令
+    ".lnk", ".url", ".scf", ".inf", ".reg", ".settingcontent-ms", ".library-ms", ".search-ms",
+    # 帮助与网页应用、能跑脚本的网页
+    ".hta", ".chm", ".hlp", ".htm", ".html", ".mht", ".mhtml", ".xht", ".xhtml", ".svg",
+    # 镜像
+    ".iso", ".img", ".vhd", ".vhdx",
+    # 能带宏的新版 Office 与加载项
+    ".docm", ".dotm", ".xlsm", ".xltm", ".xlsb", ".xlam", ".xll", ".pptm", ".potm", ".ppsm", ".ppam",
+    ".sldm", ".one",
+})
+
+
+def _blocked_suffixes() -> frozenset:
+    """代码里那一份，加上 `config/app.yaml` 的 `open_file.extra_blocked_suffixes`（只许往里加）。"""
+    try:
+        from bll.config import load_app_config
+
+        extra = ((load_app_config() or {}).get("open_file") or {}).get("extra_blocked_suffixes") or []
+    except Exception:  # noqa: BLE001 - 配置读不到就只用代码里那一份
+        extra = []
+    added = set()
+    for item in extra if isinstance(extra, (list, tuple)) else []:
+        s = str(item or "").strip().lower()
+        if s:
+            added.add(s if s.startswith(".") else "." + s)
+    return BLOCKED_SUFFIXES | added
+
+
+def blocked_reason(path: str | Path) -> str:
+    """这份文件不交给系统打开的话，交回一句原因；能打开交空串。"""
+    p = Path(str(path or "").strip())
+    suffix = p.suffix.lower()
+    if suffix in _blocked_suffixes():
+        return f"这种文件不直接打开：{suffix}。"
+    return ""
+
 
 def _log(msg: str) -> None:
     print(f"[open] {msg}", file=sys.stderr, flush=True)
@@ -48,6 +96,9 @@ def open_file(path: str | Path) -> tuple[bool, str]:
     p = Path(str(path or "").strip())
     if not str(p).strip():
         return False, "没有记录这条对应的文件路径。"
+    blocked = blocked_reason(p)
+    if blocked:
+        return False, blocked
     if not p.exists():
         return False, f"文件已经不在了：{p}"
     try:

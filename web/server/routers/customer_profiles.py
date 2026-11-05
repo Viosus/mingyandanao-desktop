@@ -28,7 +28,7 @@ from typing import Any, Dict, Iterator, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from web.server.deps import WebUser, current_user
+from web.server.deps import WRITABLE, WebUser, current_user
 from web.server.features import require_feature
 from web.server.routers import customer_sync
 
@@ -145,7 +145,7 @@ class SaveBody(BaseModel):
     original: Optional[Dict[str, Any]] = None
 
 
-@router.post("/customer_profiles/save")
+@router.post("/customer_profiles/save", dependencies=WRITABLE)
 def save_profile(body: SaveBody, user: WebUser = Depends(current_user)) -> dict:
     """存（新建或修改）。过不了就不存、回那一句（窗不关）；存了回那一句结果（电脑版写进资源页提示条的那一句）。"""
     from bll.widgets import customer_profile_text as cpt
@@ -193,7 +193,7 @@ def _tidy_staged(conn, paths: List[Path]) -> None:
         staging.drop_if_on_cloud(conn, path, fid)
 
 
-@router.post("/customer_profiles/import_xlsx", dependencies=[Depends(require_feature("orders.import"))])
+@router.post("/customer_profiles/import_xlsx", dependencies=[Depends(require_feature("orders.import")), *WRITABLE])
 def import_xlsx(body: ImportBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """「导入客户资料表」：后台任务里照电脑版那条路导进来（`importer.import_paths`），回任务号。
     任务的结果是 {"text": 汇总那一句, "parsed_any": 有没有真解析出东西}；进度事件 {"done", "total", "name", "verb"}。"""

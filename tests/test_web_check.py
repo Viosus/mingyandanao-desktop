@@ -64,7 +64,12 @@ def _seed(tmp_path) -> dict:
                             ("JX260910001", "山东冠鲁玻璃", "complete", "冠鲁A地块")).lastrowid
     ids["B"] = conn.execute("INSERT INTO orders(order_no, customer, status) VALUES(?,?,?)",
                             ("JX260805001", "别家", "collecting")).lastrowid
-    local = tmp_path / "聊天记录甲.txt"
+    # 库里的文件在服务器上只会落在数据盘里（取件缓存、导出产物）；数据盘以外的路径网页服务端一概不认
+    # （2026-11-04 安全评估 A1，`tests/test_blob_local_path_guard.py`）
+    from bll.config import data_root
+
+    local = data_root() / "exports" / "聊天记录甲.txt"
+    local.parent.mkdir(parents=True, exist_ok=True)
     local.write_text(A_TEXT, encoding="utf-8")
     ids["lib"] = conn.execute(
         "INSERT INTO files(order_id, sha256, src_path, doc_kind, customer) VALUES(?,?,?,?,?)",

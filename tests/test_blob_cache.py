@@ -256,9 +256,15 @@ def test_without_an_oss_key_it_says_so_and_falls_back_to_the_local_copy(tmp_path
     assert got == str(src) and "还没上云" in said
 
 
-def test_a_local_edit_wins_over_the_cloud_copy(tmp_path):
-    """用户拍板：本机改过还没回传的，**读本机改动并提示同步**，不拿云端旧内容盖掉它。"""
-    src = tmp_path / "料单.xls"
+def test_a_local_edit_wins_over_the_cloud_copy(tmp_path, monkeypatch):
+    """用户拍板：本机改过还没回传的，**读本机改动并提示同步**，不拿云端旧内容盖掉它。
+
+    改的那份在数据盘里本程序自己的地方（这里是归档副本）——数据盘以外的文件内容对不上登记值时
+    一概不认（2026-11-04 安全评估 A7，`tests/test_blob_local_path_guard.py`）。
+    """
+    monkeypatch.setattr("bll.config._data_root", lambda: tmp_path)
+    (tmp_path / "archive").mkdir()
+    src = tmp_path / "archive" / "料单.xls"
     src.write_bytes(b"v1")
     conn = _db()
     fid = _add_file(conn, src)
@@ -324,7 +330,7 @@ def test_resync_moves_the_cache_file_to_the_new_key(tmp_path):
     assert blobs.cache_path_for(cli.cfg, new_key).read_bytes() == b"v2 edited in the excel page"
 
 
-def test_a_stale_backup_never_overwrites_a_newer_cloud_copy(tmp_path):
+def test_a_stale_backup_never_overwrites_a_newer_cloud_copy(tmp_path, monkeypatch):
     """**归档里那份老备份不是「本地改动」**，绝不许把它当新内容传上去。
 
     2026-09-12 实测踩到的：人在缓存那份上改完回传之后，`files.sha256` 已经是新内容，
@@ -332,7 +338,9 @@ def test_a_stale_backup_never_overwrites_a_newer_cloud_copy(tmp_path):
     **把人刚改的东西悄悄覆盖回旧版**。判据必须是「比基准新」，与
     `has_unsynced_local_change` 同一条。
     """
-    src = tmp_path / "料单.xlsx"
+    monkeypatch.setattr("bll.config._data_root", lambda: tmp_path)   # 归档副本在数据盘里
+    (tmp_path / "archive").mkdir()
+    src = tmp_path / "archive" / "料单.xlsx"
     src.write_bytes(b"v1 the old backup")
     conn = _db()
     fid = _add_file(conn, src)                       # archive_path 就是 src

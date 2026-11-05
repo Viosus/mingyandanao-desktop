@@ -185,11 +185,31 @@ def rule_problem(name="", kind="", amount=0) -> str:
     return ""
 
 
+#: 往成本模型那本里加东西时说的那一句（2026-11-04 安全评估：下拉里只给管理员摆，按编号却谁都加得进去）
+COST_EDIT_ADMIN_ONLY = "成本模型价表只有管理员能改。"
+
+
+def _cost_book_locked(conn, book_id) -> bool:
+    """这一本是成本模型价表（内部成本价）而这个人不是管理员。"""
+    try:
+        from bll.pricing.cost_model import COST_BOOK_NAME
+
+        row = conn.execute("SELECT name FROM price_books WHERE id = ?", (int(book_id),)).fetchone()
+    except Exception:  # noqa: BLE001 - 判不出来就当是，宁可多拦（内部成本价）
+        return not can_admin()
+    if row is None:
+        return False
+    name = row["name"] if hasattr(row, "keys") else row[0]
+    return str(name or "") == COST_BOOK_NAME and not can_admin()
+
+
 def add_item(conn, book_id, *, product_config: str = "", config_pattern: str = "", thickness_mm=0,
              unit_price=0, area_min_m2=0, area_max_m2=0, min_charge_m2=0) -> tuple[bool, str]:
     """添加一条基价。数字 0 = 不限（存成空）。回 (成没成, 一句)。"""
     if book_id is None:
         return False, NO_BOOK
+    if _cost_book_locked(conn, book_id):
+        return False, COST_EDIT_ADMIN_ONLY
     why = item_problem(product_config, config_pattern, unit_price)
     if why:
         return False, why
@@ -210,6 +230,8 @@ def add_rule(conn, book_id, *, name: str, kind: str, amount, trigger: str = "") 
     """添加一条加价规则（触发词留空 = 每一行都加）。回 (成没成, 一句)。"""
     if book_id is None:
         return False, NO_BOOK
+    if _cost_book_locked(conn, book_id):
+        return False, COST_EDIT_ADMIN_ONLY
     why = rule_problem(name, kind, amount)
     if why:
         return False, why
