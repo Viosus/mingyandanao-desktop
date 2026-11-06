@@ -210,13 +210,14 @@ def test_ui_handlers_are_never_executed(tmp_path, monkeypatch):
 def test_legacy_resume_signature_unchanged(tmp_path, monkeypatch):
     """`svc.resume(state, True, ev)` 这种既有位置调用必须一字不改地继续可用。"""
     svc, _ = make_service(tmp_path)
+    # 2026-11-05 起提议知识页（只新增）直接做，这里换成要确认的删待办
     monkeypatch.setattr(cs, "chat", scripted_chat([
-        ChatResult(tool_calls=[_call("kb_page_propose", {"title": "记一笔", "body": "内容"})]),
+        ChatResult(tool_calls=[_call("todo_delete", {"ids": ["t1"]})]),
         ChatResult(content="记好了"),
     ]))
     sid = svc.create_session("测试")
     ev = Events()
-    state = svc.run_turn(sid, "帮我记一笔", ev)
+    state = svc.run_turn(sid, "删掉那条待办", ev)
     assert state is not None and state.awaiting_kind == "confirm"
     assert svc.resume(state, True, ev) is None       # 三个位置参数，老写法
     assert ev.last("done") == "记好了"

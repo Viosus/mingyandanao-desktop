@@ -117,15 +117,18 @@ def _new_service():
 # ---------------------------------------------------------------- 事件转发
 
 
-def tool_json(name: str, arguments: str = "", result: str = "", *, cancelled: bool = False) -> dict:
-    """工具条交给浏览器的样子（参数、结果照电脑版截长）。"""
+def tool_json(name: str, arguments: str = "", result: str = "", *, cancelled: bool = False,
+              wrote: bool = False) -> dict:
+    """工具条交给浏览器的样子（参数、结果照电脑版截长）。`wrote`：没弹确认卡、直接做了的写操作（2026-11-05
+    只新增的直接做），浏览器把结果那一句摆在名字下面（同电脑版 `ToolStrip(wrote=True)`）。"""
     from bll.ai.tool_names import tool_name_zh
     from bll.widgets.chat_text import TOOL_ARG_LIMIT, TOOL_RESULT_LIMIT, clip
 
     args = (arguments or "").strip()
     return {"name": name, "zh": tool_name_zh(name),
             "arguments": "" if args in ("", "{}") else clip(args, TOOL_ARG_LIMIT),
-            "result": clip((result or "").strip(), TOOL_RESULT_LIMIT), "cancelled": bool(cancelled)}
+            "result": clip((result or "").strip(), TOOL_RESULT_LIMIT), "cancelled": bool(cancelled),
+            "wrote": bool(wrote)}
 
 
 def parts_json(text: str) -> list[dict]:
@@ -140,8 +143,13 @@ def card_json(payload: dict) -> dict:
     from bll.widgets.chat_text import card_facts
 
     name = str(payload.get("name") or "")
+    # 模型一次交来几项要确认的写操作时合成一张卡（2026-11-05，`items`），每一项照样只摆数据、参数原值
+    items = [{"call_id": str(it.get("call_id") or ""), "name": str(it.get("name") or ""),
+              "zh": tool_name_zh(str(it.get("name") or "")), "facts": card_facts(it.get("description")),
+              "arguments": str(it.get("arguments") or "")}
+             for it in (payload.get("items") or []) if isinstance(it, dict)]
     return {"name": name, "zh": tool_name_zh(name), "facts": card_facts(payload.get("description")),
-            "arguments": str(payload.get("arguments") or "")}
+            "arguments": str(payload.get("arguments") or ""), "items": items}
 
 
 class Relay:
@@ -190,7 +198,8 @@ class Relay:
         if kind == "tool_call":
             name = str(payload.get("name") or "")
             self.tools.append(name)
-            self._emit({"k": "tool_call", **tool_json(name, str(payload.get("arguments") or ""))})
+            self._emit({"k": "tool_call", **tool_json(name, str(payload.get("arguments") or ""),
+                                                       wrote=payload.get("readonly") is False)})
         elif kind == "tool_result":
             name = str(payload.get("name") or "")
             cancelled = bool(payload.get("cancelled"))
@@ -359,14 +368,14 @@ def turn_job(uc: UserChat, session_id: int, text: str, context_files: list, buil
     return work
 
 
-def resume_job(uc: UserChat, session_id: int, state, approved: bool, built=None):
-    """确认卡点了之后那一件任务。"""
+def resume_job(uc: UserChat, session_id: int, state, approved: bool, built=None, skip=()):
+    """确认卡点了之后那一件任务。`skip`：几项合成一张卡时人勾掉的那几项（工具调用编号）。"""
 
     def work(job):
         token = _JOB.set(job)
         relay = Relay(job, uc, session_id, built)
         try:
-            out = uc.service.resume(state, bool(approved), relay)
+            out = uc.service.resume(state, bool(approved), relay, skip=tuple(skip or ()))
             return settle(uc, relay, out)
         finally:
             _JOB.reset(token)

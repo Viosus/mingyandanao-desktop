@@ -91,17 +91,25 @@ def test_chat_carries_no_memory_when_not_logged_in(tmp_path, monkeypatch) -> Non
     assert all(memory.CHAT_HEAD not in m["content"] for m in fake.calls[0] if m["role"] == "system")
 
 
-def test_memory_tools_live_in_their_group_and_save_goes_through_the_card(tmp_path, me, monkeypatch) -> None:
+def test_memory_tools_live_in_their_group_save_runs_directly_and_forget_asks(tmp_path, me, monkeypatch) -> None:
+    """2026-11-05 用户拍板「只新增的直接做」：记一条记忆不弹卡（工具条照摆参数与结果）；删记忆照旧要人点确认。"""
     from bll.ai import tools
 
     assert tools.group_of("memory_save") == "memory" and not tools.TOOLS["memory_save"].readonly
+    assert tools.TOOLS["memory_save"].asks is False and tools.TOOLS["memory_forget"].asks is True
     assert tools.TOOLS["memory_list"].readonly
     svc, _path = _service(tmp_path)
     monkeypatch.setattr(cs, "chat", Recorder([
-        ChatResult(tool_calls=[ToolCall("c1", "memory_save", json.dumps({"text": "回答先说结论"}))])]))
+        ChatResult(tool_calls=[ToolCall("c1", "memory_save", json.dumps({"text": "回答先说结论"}))]),
+        ChatResult(content="记下了")]))
     events = []
     state = svc.run_turn(svc.create_session(), "记住：回答先说结论", lambda k, p: events.append(k))
-    assert state is not None and "confirm_required" in events, "记忆是写操作，要人点确认"
+    assert state is None and "confirm_required" not in events
+    monkeypatch.setattr(cs, "chat", Recorder([
+        ChatResult(tool_calls=[ToolCall("c2", "memory_forget", json.dumps({"ids": [1]}))])]))
+    events = []
+    state = svc.run_turn(svc.create_session(), "把那条记忆删了", lambda k, p: events.append(k))
+    assert state is not None and "confirm_required" in events, "删记忆要人点确认"
 
 
 def test_memory_save_refuses_database_facts(tmp_path, me) -> None:

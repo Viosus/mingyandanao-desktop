@@ -220,13 +220,15 @@ def test_confirm_card_clicked_while_worker_still_running(chat_window,
     点了等于没点。
     """
     win, chat, cs, db_path = chat_window
+    _with_customer(db_path)
+    # 2026-11-05 起提议知识页（只新增）直接做、不弹卡，这里换成改一家已有客户的电话（照旧要确认）
     model = _ScriptedModel([
-        _tool_round("kb_page_propose", '{"kind": "case", "title": "钢化标位", "body": "钢化：正标 50*50"}'),
-        ChatResult(content="已经把这条话术记下了。"),
+        _tool_round("update_customer_info", '{"customer": "冠鲁玻璃", "fields": {"phone": "0533-2"}}'),
+        ChatResult(content="已经把冠鲁的电话改好了。"),
     ])
     monkeypatch.setattr(cs, "chat", model)
 
-    chat._input.setPlainText("把这条话术记下来")   # noqa: SLF001
+    chat._input.setPlainText("把冠鲁的电话改成 0533-2")   # noqa: SLF001
     chat._send()                                   # noqa: SLF001
 
     # 等确认卡出现——**此刻 worker 多半还在跑**，立刻点确认
@@ -236,20 +238,22 @@ def test_confirm_card_clicked_while_worker_still_running(chat_window,
     assert _pump(lambda: _settled(chat)), "点了确认之后这一轮没跑完"
     assert len(model.calls) == 2, "确认之后模型没有被回灌"
     saved = _assistant_turns(db_path)
-    assert saved and "话术" in saved[-1]
+    assert saved and "电话" in saved[-1]
+    assert _phone_of(db_path) == "0533-2"
     assert chat._suspended is None                 # noqa: SLF001
 
 
 def test_confirm_cancelled_still_lets_model_finish(chat_window, monkeypatch) -> None:
     """点「取消」也要把话说完，并且**确实没执行**。"""
     win, chat, cs, db_path = chat_window
+    _with_customer(db_path)
     model = _ScriptedModel([
-        _tool_round("kb_page_propose", '{"kind": "case", "title": "钢化标位", "body": "钢化：反标"}'),
-        ChatResult(content="好的，没有写进去。"),
+        _tool_round("update_customer_info", '{"customer": "冠鲁玻璃", "fields": {"phone": "0533-9"}}'),
+        ChatResult(content="好的，没有改。"),
     ])
     monkeypatch.setattr(cs, "chat", model)
 
-    chat._input.setPlainText("记一条话术")         # noqa: SLF001
+    chat._input.setPlainText("改一下冠鲁的电话")         # noqa: SLF001
     chat._send()                                   # noqa: SLF001
     assert _pump(lambda: chat._last_confirm_card is not None)   # noqa: SLF001
     chat._last_confirm_card.decided.emit(False)                 # noqa: SLF001
@@ -257,13 +261,25 @@ def test_confirm_cancelled_still_lets_model_finish(chat_window, monkeypatch) -> 
 
     fed = [m for m in model.calls[1] if m.get("role") == "tool"]
     assert fed and "取消" in str(fed[-1]["content"])
+    assert _phone_of(db_path) == "0533-1", "点了取消却还是写进库了"
+
+
+def _with_customer(db_path, name="冠鲁玻璃"):
+    from bll.store.customers import create_customer
+
     conn = db.connect(db_path)
     try:
-        n = conn.execute("SELECT COUNT(*) FROM knowledge_pages"
-                         " WHERE body LIKE '%反标%'").fetchone()[0]
+        create_customer(conn, name, {"phone": "0533-1"})
     finally:
         conn.close()
-    assert n == 0, "点了取消却还是写进库了"
+
+
+def _phone_of(db_path, name="冠鲁玻璃"):
+    conn = db.connect(db_path)
+    try:
+        return conn.execute("SELECT phone FROM customers WHERE name = ?", (name,)).fetchone()["phone"]
+    finally:
+        conn.close()
 
 
 # ---------------------------------------------------------------- 静态护栏

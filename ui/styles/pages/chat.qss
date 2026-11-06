@@ -159,6 +159,13 @@ QLabel[class="messageBody"] {
     line-height: 150%;
 }
 
+/* 没弹卡、直接做了的写操作：结果那一句摆在名字下面（2026-11-05） */
+#toolStrip QLabel[class="toolSummary"] {
+    color: @{text.secondary};
+    font-size: 14px;
+    line-height: 150%;
+}
+
 /* ── 确认卡：全应用最重的警示，不许被划过去 ── */
 
 #confirmCard {
@@ -199,6 +206,14 @@ QLabel[class="messageBody"] {
 #confirmCard QLabel[class="confirmState"] {
     color: @{text.hint};
     font-size: 14px;
+}
+
+/* 几项合成一张卡时每一项的名字（勾选框，2026-11-05） */
+#confirmCard QCheckBox[class="confirmItem"] {
+    color: @{text.primary};
+    font-size: 15px;
+    font-weight: 600;
+    spacing: 6px;
 }
 
 /* ── 流内轻提示 ── */

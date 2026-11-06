@@ -105,19 +105,21 @@ class ChatResumeWorker(_BaseChatWorker):
 
     `result` 只在界面动作回程时给：UI 在主线程里跳完页、拿到 `apply_params()`
     返回的中文人话，经这里回灌给模型——模型据此才知道自己干成了什么。
+    `skip`：几项合成一张卡时人勾掉的那几项（工具调用编号，2026-11-05）。
     """
 
     def __init__(self, service: ChatService, state: TurnState, approved: bool = True,
-                 parent=None, *, result: str | None = None) -> None:
+                 parent=None, *, result: str | None = None, skip=()) -> None:
         super().__init__(service, parent)
         self._resume_state = state
         self._approved = approved
         self._result = result
+        self._skip = tuple(skip or ())
 
     def run(self) -> None:  # noqa: D102
         try:
             self.state = self._service.resume(
-                self._resume_state, self._approved, self._on_event, result=self._result)
+                self._resume_state, self._approved, self._on_event, result=self._result, skip=self._skip)
         except DbUnavailable as e:
             self.error.emit(str(e))
         except Exception as e:  # noqa: BLE001

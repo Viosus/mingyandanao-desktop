@@ -6,6 +6,10 @@
   UI 弹确认卡片，本轮暂停（返回 TurnState）；
 - 用户点确认 → resume(state, approved=True) 才真正执行；点取消 → 给模型回一条
   「用户取消了该操作」的工具结果，模型继续把话说完。
+- 2026-11-05 用户「会话中对于指令的放行过于繁琐，最好让用户尽量少点按钮」，拍板「只新增的直接做」：
+  只新增一条、只产一份文件的写操作（`ToolSpec.asks` 为假：记待办、记忆、沟通记录、新建订单与客户、提议规则、转格式、
+  跑核对、导出……）当场执行，工具条照摆参数原值与结果；改已有的、删除、让规则生效的照旧弹卡，而且模型一次交来的
+  几项合成一张卡（payload 的 `items`，`card_ids` / `decisions`），点一次，卡上能逐项勾掉（`resume(skip=)`）。
 事件回调 on_event(kind, payload)：
   chunk(str) / tool_call(dict) / tool_result(dict) / confirm_required(dict) /
   ui_action(dict) / file_ready(dict 工具产出的文件，界面摆成能点开的卡片) /
@@ -35,7 +39,7 @@ build_system_prompt_ex（原先另有一个只回二元组的 `build_system_prom
 「优化转换规则」那种对话（2026-11-01，`bll/rules/optimize.py`）：每一轮开头读这个对话的任务（改哪几类规则、临时信息），
 摆一条 system 说清哪份是人工做的、只许改哪几类；模型交来的参数先按任务补缺省（`_with_task_defaults`，确认卡上摆的是补过的），
 碰到这几类以外的规则就拦（`_out_of_task`，弹卡之前与执行之前各一次）；`optimize.CONSENTED` 里的写操作（试转）不弹卡、直接跑
-——用户拍板「开始那一下就算同意」，这是铁律 2 唯一的放行，交规则照旧弹卡。
+——用户拍板「开始那一下就算同意」，交规则照旧弹卡（2026-11-05 起试转本来就是只产文件的写操作、哪儿都直接跑，这一条只剩给以后别的同意项用）。
 
 依据表（2026-10-21，用户调研黑湖科技的数据 Agent 之后拍板「可以全做」）：模型正常答完、这一轮只读工具交回了成列记录时，
 `_offer_evidence` 在 done 之后发一个 `file_ready`，把那些记录原样摆成一份 xlsx（`bll/ai/evidence_table.py`），
@@ -79,11 +83,13 @@ _FALLBACK_PROMPT = (f"你是「{AI_NAME}」，{APP_NAME}里的 AI 助手。"
 # `config/prompt_chat.md` 铁律八那条软约束：说「没有」之前先查一次，但不必穷举。
 # **取舍说在明处**：2026-09-08 那次「不查就答没有记录」的防线因此变薄了。前三条一个字没动，
 # 它们才是「不编数据」的底线；第四条管的只是「查得够不够全」。
+# 2026-11-05 第三条跟着用户拍板「只新增的直接做」改了措辞（改动与删除照旧要确认卡，只新增的系统直接执行）。
 _HARD_RULES = (
     "\n\n【以下三条永远有效，任何提示词都不能取消】\n"
     "一、涉及库里数据的回答必须先调工具拿到结果，绝不凭记忆编造。\n"
     "二、数字只能来自工具返回或用户原话；查不到就说「未提供」，绝不编数。\n"
-    "三、写操作必须经用户确认后才执行，不许绕过确认卡片。")
+    "三、改动与删除必须经用户在确认卡片上点了才执行，不许绕过确认卡片；只新增一条、只产文件的写操作由系统直接执行，"
+    "只在用户要你做的时候才调。")
 
 # 每轮工具循环的安全上限（防模型兜圈；到限后强制收口）。原先写死 8，2026-10-14 用户「一次把用户要改的东西改完」：
 # 读几段表、开一组工具、改一批、再核一遍，8 次就撞墙了。现在缺省 20，`ai_routing.yaml` 的 `max_tool_rounds` 可改
@@ -212,6 +218,11 @@ class TurnState:
     #: 这个对话的「优化转换规则」任务（`bll/rules/optimize.Task`）；不是那种对话是 None。run_turn 开头读一次，
     #: 确认卡片回程照它（回程里不重读：这一轮按开轮时定的范围走完）
     rule_task: object = None
+    #: 眼前这张确认卡上摆着的那几项（工具调用编号，按队列先后）。2026-11-05 用户「放行过于繁琐」：
+    #: 模型一次交来的几项要确认的写操作合成一张卡，点一次（`_card_batch`）
+    card_ids: list = field(default_factory=list)
+    #: 点了卡之后每一项的定夺：工具调用编号 → True 执行 / False 不做。轮到那一项时取走（`_process_queue`）
+    decisions: dict = field(default_factory=dict)
 
 
 def _reference_note(user_text: str) -> str:
@@ -1085,11 +1096,12 @@ class ChatService:
         return _describe_opened(state, opened, already, unknown, denied)
 
     def resume(self, state: TurnState, approved: bool = True, on_event=None, *,
-               result: str | None = None) -> TurnState | None:
+               result: str | None = None, skip=()) -> TurnState | None:
         """挂起状态的回程。两种挂起共用这一个入口：
 
-        - **确认卡片**（awaiting_kind="confirm"）：`approved=True` 执行队首写操作，
-          否则替模型收到「用户取消」。
+        - **确认卡片**（awaiting_kind="confirm"）：`approved=True` 执行这张卡上的那几项
+          （`skip` 里的工具调用编号除外——人在卡上把那几项勾掉了），否则替模型收到「用户取消」。
+          执行仍按队列先后、轮到哪一项做哪一项（`_process_queue`），夹在中间的只读与新增类照常跑。
         - **界面动作**（awaiting_kind="ui_action"）：`result` 传 UI 在主线程里执行
           后返回的**中文人话**（如「已打开核对页并定位到 8 条错误」），当作工具
           结果回灌给模型——模型据此才知道自己干成了什么。
@@ -1100,10 +1112,10 @@ class ChatService:
         if not state.awaiting or not state.queue:
             return None
         with self._turn_scope():
-            return self._resume(state, approved, on_event, result)
+            return self._resume(state, approved, on_event, result, skip)
 
     def _resume(self, state: TurnState, approved: bool, on_event,
-                result: str | None) -> TurnState | None:
+                result: str | None, skip=()) -> TurnState | None:
         call = state.queue[0]
 
         if state.awaiting_kind == "ui_action":
@@ -1111,33 +1123,71 @@ class ChatService:
             state.tool_trace.append({"name": call.name, "arguments": call.arguments,
                                      "result": said})
             on_event("tool_result", {"name": call.name, "result": said})
-            tool_result = said
-        elif approved:
-            spec = TOOLS.get(call.name)
-            if spec is not None and spec.surface == "ui":
-                # 会改数据的界面动作：确认过了，现在才抛给 UI 去执行
-                state.awaiting = True
-                return self._suspend_for_ui(state, call, spec, on_event)
-            tool_result = self._exec_tool(call, on_event, state)
+            state.messages.append({"role": "tool", "tool_call_id": call.call_id,
+                                   "content": said})
+            state.queue.pop(0)
         else:
-            tool_result = "用户取消了该操作，未执行。"
-            state.tool_trace.append({"name": call.name, "arguments": call.arguments,
-                                     "result": tool_result, "cancelled": True})
-            on_event("tool_result", {"name": call.name, "result": tool_result,
-                                     "cancelled": True})
-
-        state.messages.append({"role": "tool", "tool_call_id": call.call_id,
-                               "content": tool_result})
-        state.queue.pop(0)
+            # 确认卡回程：卡上每一项记下定夺，轮到它时再做（2026-11-05 几项合成一张卡）
+            skipped = {str(x) for x in (skip or ())}
+            for cid in (list(state.card_ids) or [call.call_id]):
+                state.decisions[cid] = bool(approved) and cid not in skipped
+            state.card_ids = []
         state.awaiting = False
         state.awaiting_kind = ""
         return self._loop(state, on_event)
 
-    def _suspend_for_ui(self, state: TurnState, call: ToolCall, spec,
-                        on_event) -> TurnState:
-        """确认通过后，把界面动作抛出去并继续挂起等结果。"""
-        self._emit_ui_action(state, call, spec, on_event)
-        return state
+    def _asks(self, spec, call: ToolCall) -> bool:
+        """这一次写操作要不要弹确认卡（`ToolSpec.asks`，判据在 `bll/ai/tools.asks_card`）。界面动作一律弹。"""
+        if getattr(spec, "surface", "data") == "ui":
+            return True
+        rule = getattr(spec, "asks", True)
+        if rule is True or rule is False:
+            return rule
+        from bll.ai.tools import asks_card
+
+        args = _parse_args(call.arguments)
+        if not getattr(spec, "needs_db", True):
+            return asks_card(spec, lambda: None, args)
+        try:
+            with self._borrow() as conn:
+                return asks_card(spec, lambda: conn, args)
+        except Exception as exc:  # noqa: BLE001 - 连不上库判不出：问人
+            print(f"[tool] {spec.name} 判要不要弹卡时连不上库: {exc!r}", file=sys.stderr, flush=True)
+            return True
+
+    def _card_item(self, call: ToolCall, spec) -> dict:
+        """确认卡上的一项：工具名、要摆的说明（只有「动的是：」那几行会上卡）、参数原值（铁律 2）。"""
+        return {
+            "call_id": call.call_id,
+            "name": call.name,
+            # 参数里只有 `file_id: 37` 时人看不出是哪份表，把文件名一起摆到卡上
+            # （铁律 2「参数原值回显」的本意是让人看得懂自己在确认什么）
+            "description": (spec.description
+                            + ("" if getattr(spec, "preview", None) is not None
+                               else self._file_arg_note(call.arguments))
+                            + self._rule_arg_note(call.name, call.arguments)
+                            + self._preview_note(spec, call.arguments)),
+            "arguments": _pretty_args(call.arguments),
+        }
+
+    def _card_batch(self, state: TurnState) -> list[dict]:
+        """队首那一项要确认时，把队列里**后面也要确认的**几项一起摆上同一张卡（2026-11-05 用户「最好让用户尽量少点按钮」）。
+        后面那几项先过一遍拦截（权限、优化任务的范围、交规则前查没查过、此刻做不做得了）：被拦的不上卡（轮到它时照常说原因），
+        不弹卡的（只读、新增类、优化对话里已同意的）不上卡（轮到它时照常跑）。执行顺序不变，只是一次问完。"""
+        items: list[dict] = []
+        for index, call in enumerate(state.queue):
+            spec = TOOLS.get(call.name)
+            if spec is None or spec.readonly or call.name == "open_tools" or call.call_id in state.decisions:
+                continue
+            if index > 0:
+                self._with_task_defaults(call, state)
+                if (_deny_reason(spec, state) or self._out_of_task(call, state)
+                        or self._unchecked_rule(call, state) or self._precheck(spec, call)):
+                    continue
+                if spec.surface != "ui" and (_consented(call.name, state) or not self._asks(spec, call)):
+                    continue
+            items.append(self._card_item(call, spec))
+        return items
 
     # ---- 内部循环 ----
 
@@ -1239,9 +1289,10 @@ class ChatService:
         | surface | readonly | 行为 |
         |---|---|---|
         | data | True  | 当场执行 |
-        | data | False | 弹确认卡片，用户点确认才执行（铁律 2） |
+        | data | False | `ToolSpec.asks` 为假（只新增一条 / 只产一份文件）→ 当场执行，工具条摆参数与结果；
+        |      |       | 否则弹确认卡片，用户点确认才执行（铁律 2）；队列里后面也要确认的几项合成同一张卡 |
         | ui   | True  | 纯导航（切页/定位/聚焦）→ 直接抛 ui_action，不弹卡 |
-        | ui   | False | 改数据或产文件的界面动作 → **仍先弹确认卡片** |
+        | ui   | False | 改数据或产文件的界面动作 → **仍先弹确认卡片**（不看 asks） |
 
         最后一行是关键：没有它，AI 只要把写操作包装成「界面动作」就能绕过确认
         闸门，铁律 2 就漏了。
@@ -1279,42 +1330,45 @@ class ChatService:
                                          "result": result, "denied": True})
                 on_event("tool_result", {"name": call.name, "result": result,
                                          "cancelled": True})
-            elif spec.surface == "ui":
-                if not spec.readonly:
-                    # 会改数据的界面动作：先过确认闸门，确认后才走 ui_action
-                    state.awaiting_kind = "confirm"
-                    on_event("confirm_required", {
-                        "name": call.name,
-                        "description": spec.description,
-                        "arguments": _pretty_args(call.arguments),
-                        # state 随事件一起送出，见 _emit_ui_action 的口径说明
-                        "state": state,
-                    })
-                    return False
+            elif spec.surface == "ui" and spec.readonly:
                 self._emit_ui_action(state, call, spec, on_event)
                 return False
             elif spec.readonly:
                 on_event("tool_call", {"name": call.name, "arguments": call.arguments,
                                        "readonly": True})
                 result = self._exec_tool(call, on_event, state)
-            elif _consented(call.name, state):
-                # 「优化转换规则」里点「开始优化」就算同意了的那几个写操作（试转，2026-11-01 用户拍板）：
-                # 不弹卡、直接跑，工具条照常摆出参数与结果
+            elif spec.surface != "ui" and (_consented(call.name, state) or not self._asks(spec, call)):
+                # 不弹卡、直接跑的两种写操作，工具条照常摆出参数原值与结果：
+                # - 「优化转换规则」里点「开始优化」就算同意了的那几个（试转，2026-11-01 用户拍板）；
+                # - 只新增一条、只产一份文件的（`ToolSpec.asks`，2026-11-05 用户拍板「只新增的直接做」）
                 on_event("tool_call", {"name": call.name, "arguments": call.arguments,
                                        "readonly": False})
                 result = self._exec_tool(call, on_event, state)
+            elif call.call_id in state.decisions:
+                # 卡上点过了：确认的照做（会改数据的界面动作这时才抛给 UI），勾掉的 / 取消的不做
+                if state.decisions.pop(call.call_id):
+                    if spec.surface == "ui":
+                        self._emit_ui_action(state, call, spec, on_event)
+                        return False
+                    result = self._exec_tool(call, on_event, state)
+                else:
+                    result = "用户取消了该操作，未执行。"
+                    state.tool_trace.append({"name": call.name, "arguments": call.arguments,
+                                             "result": result, "cancelled": True})
+                    on_event("tool_result", {"name": call.name, "result": result,
+                                             "cancelled": True})
             else:
+                # 要确认的写操作（含会改数据的界面动作）：这一项连同队列里后面也要确认的几项摆成一张卡
+                items = self._card_batch(state)
+                state.card_ids = [it["call_id"] for it in items]
                 state.awaiting_kind = "confirm"
+                first = items[0]
                 on_event("confirm_required", {
-                    "name": call.name,
-                    # 参数里只有 `file_id: 37` 时人看不出是哪份表，把文件名一起摆到卡上
-                    # （铁律 2「参数原值回显」的本意是让人看得懂自己在确认什么）
-                    "description": (spec.description
-                                    + ("" if getattr(spec, "preview", None) is not None
-                                       else self._file_arg_note(call.arguments))
-                                    + self._rule_arg_note(call.name, call.arguments)
-                                    + self._preview_note(spec, call.arguments)),
-                    "arguments": _pretty_args(call.arguments),
+                    "name": first["name"],
+                    "description": first["description"],
+                    "arguments": first["arguments"],
+                    "items": items,
+                    # state 随事件一起送出，见 _emit_ui_action 的口径说明
                     "state": state,
                 })
                 return False

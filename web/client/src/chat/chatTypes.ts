@@ -82,6 +82,8 @@ export interface ToolJson {
   arguments: string
   result: string
   cancelled: boolean
+  /** 没弹确认卡、直接做了的写操作（2026-11-05 只新增的直接做）：结果那一句摆在名字下面 */
+  wrote?: boolean
 }
 
 export interface TurnJson {
@@ -91,11 +93,21 @@ export interface TurnJson {
   tools: ToolJson[] | null
 }
 
+export interface CardItemJson {
+  call_id: string
+  name: string
+  zh: string
+  facts: string
+  arguments: string
+}
+
 export interface CardJson {
   name: string
   zh: string
   facts: string
   arguments: string
+  /** 模型一次交来几项要确认的写操作时合成一张卡（2026-11-05）；一项的卡也带着这一项 */
+  items?: CardItemJson[]
 }
 
 export interface SessionFile {
@@ -124,7 +136,9 @@ export type ChatItem =
   | { kind: 'msg'; uid: number; role: string; text: string; parts?: LinkPart[]; streaming?: boolean }
   | { kind: 'tool'; uid: number; tool: ToolJson; done: boolean; open: boolean }
   | { kind: 'notice'; uid: number; text: string; tone: 'info' | 'warn' | 'error' }
-  | { kind: 'card'; uid: number; card: CardJson; state: 'waiting' | 'running' | 'cancelled' | 'done'; result: string }
+  | { kind: 'card'; uid: number; card: CardJson; state: 'waiting' | 'running' | 'cancelled' | 'done'; result: string
+      /** 多项卡：每一项勾没勾（缺省勾上）、写回的结果（按卡上的先后） */
+      picks: boolean[]; results: string[] }
   | { kind: 'product'; uid: number; name: string; note: string; file_id: number | null; token: string; preview: string }
   | { kind: 'drop'; uid: number; drop: DropFile }
   | { kind: 'form'; uid: number }
@@ -165,6 +179,7 @@ export interface ChatEvent {
   arguments?: string
   result?: string
   cancelled?: boolean
+  wrote?: boolean
   card?: CardJson
   page?: string
   params?: Record<string, unknown>

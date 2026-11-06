@@ -26,7 +26,7 @@ import type { ItemPick } from '../pages/checkState'
 import { backFab } from '../shell/backFab'
 import type { ChatItem, DropFile, SideContext, WorkMode } from './chatTypes'
 import {
-  addLibraryFiles, cardTitle, chat, decideCard, decideFile, deleteMode, deleteSession, enterChat, focusTick, loadDropCatalog,
+  addLibraryFiles, cardMany, cardTitle, chat, decideCard, decideFile, deleteMode, deleteSession, enterChat, focusTick, loadDropCatalog,
   newSession, offerFiles, offerProducts, openSession, renameSession, send, setDropCheck, setDropPages, showEarlier,
   startRuleOptimize, stop, switchMode,
 } from './chatState'
@@ -524,6 +524,8 @@ onBeforeUnmount(() => {
                   <button type="button" class="toggle" @click="item.open = !item.open">
                     {{ item.open ? zh.name.collapse : zh.name.expand }}</button>
                 </div>
+                <!-- 没弹确认卡、直接做了的写操作：结果那一句摆在名字下面（2026-11-05，同电脑版 ToolStrip wrote） -->
+                <p v-if="item.tool.wrote && item.done && item.tool.result" class="tool-summary" data-kind="data">{{ item.tool.result }}</p>
                 <div v-if="item.open" class="tool-detail">
                   <template v-if="item.tool.arguments">
                     <span class="cap">{{ zh.name.toolArgs }}</span>
@@ -538,14 +540,27 @@ onBeforeUnmount(() => {
               <p v-else-if="item.kind === 'notice'" class="notice" :class="item.tone" data-kind="data">{{ item.text }}</p>
               <div v-else-if="item.kind === 'card'" class="card">
                 <p class="card-title" data-kind="data">{{ cardTitle(item.card) }}</p>
-                <p v-if="item.card.facts" class="card-facts" data-kind="data">{{ item.card.facts }}</p>
-                <span class="cap">{{ zh.name.writeContent }}</span>
-                <pre class="card-args" data-kind="data">{{ item.card.arguments }}</pre>
+                <template v-if="cardMany(item.card)">
+                  <!-- 几项合成一张卡（2026-11-05）：每一项一个勾（缺省勾上），照旧摆参数原值；结果按卡上的先后写回 -->
+                  <div v-for="(it, i) in item.card.items" :key="it.call_id || i" class="card-item">
+                    <a-checkbox v-model:checked="item.picks[i]" :disabled="item.state !== 'waiting'" class="card-item-name">
+                      <span data-kind="data">{{ it.zh || it.name }}</span></a-checkbox>
+                    <p v-if="it.facts" class="card-facts" data-kind="data">{{ it.facts }}</p>
+                    <pre class="card-args" data-kind="data">{{ it.arguments }}</pre>
+                    <p v-if="item.results[i]" class="card-state" data-kind="data">{{ item.results[i] }}</p>
+                  </div>
+                </template>
+                <template v-else>
+                  <p v-if="item.card.facts" class="card-facts" data-kind="data">{{ item.card.facts }}</p>
+                  <span class="cap">{{ zh.name.writeContent }}</span>
+                  <pre class="card-args" data-kind="data">{{ item.card.arguments }}</pre>
+                </template>
                 <div v-if="item.state === 'waiting'" class="card-buttons">
-                  <a-button type="primary" @click="decideCard(item, true)">{{ zh.name.confirmRun }}</a-button>
+                  <a-button type="primary" :disabled="cardMany(item.card) && !item.picks.some((p) => p)"
+                            @click="decideCard(item, true)">{{ zh.name.confirmRun }}</a-button>
                   <a-button @click="decideCard(item, false)">{{ zh.name.cancel }}</a-button>
                 </div>
-                <p v-else class="card-state" data-kind="data">{{
+                <p v-else-if="!(cardMany(item.card) && item.state === 'done')" class="card-state" data-kind="data">{{
                   item.state === 'running' ? zh.result.confirmedRunning
                   : item.state === 'cancelled' && !item.result ? zh.result.cardCancelled : item.result }}</p>
               </div>
@@ -835,6 +850,13 @@ onBeforeUnmount(() => {
   color: var(--text-secondary);
 }
 
+.tool-summary {
+  margin: 4px 0 0;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .toggle {
   border: 0;
   background: transparent;
@@ -912,6 +934,17 @@ onBeforeUnmount(() => {
 .card-buttons {
   display: flex;
   gap: 8px;
+}
+
+.card-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.card-item-name {
+  color: var(--text-primary);
+  font-weight: 600;
 }
 
 .card-state {

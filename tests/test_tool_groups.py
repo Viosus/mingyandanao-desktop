@@ -142,14 +142,15 @@ def test_unknown_group_is_said_not_guessed(tmp_path, monkeypatch) -> None:
 
 def test_calling_a_hidden_tool_opens_its_group_and_still_goes_through_the_card(tmp_path, monkeypatch) -> None:
     svc = _service(tmp_path)
-    fake = Recorder([ChatResult(tool_calls=[ToolCall("c1", "run_check", "{}")])])
+    # 2026-11-05 起 run_check（只新增一次核对记录）直接做，这里换成要确认的删待办
+    fake = Recorder([ChatResult(tool_calls=[ToolCall("c1", "todo_delete", json.dumps({"ids": ["t1"]}))])])
     monkeypatch.setattr(cs, "chat", fake)
     sid = svc.create_session()
     events, ev = _events()
-    state = svc.run_turn(sid, "重新核对一下", ev)
+    state = svc.run_turn(sid, "把那条待办删了", ev)
     assert state is not None and state.awaiting_kind == "confirm", "写操作照样弹确认卡片"
-    assert "check" in state.open_groups
-    assert any(k == "confirm_required" and p["name"] == "run_check" for k, p in events)
+    assert "todos" in state.open_groups
+    assert any(k == "confirm_required" and p["name"] == "todo_delete" for k, p in events)
 
 
 def test_open_only_rounds_do_not_push_the_router_to_heavy(tmp_path, monkeypatch) -> None:

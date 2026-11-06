@@ -660,6 +660,302 @@ def brain_meeting(conn: Any, args: dict) -> str:  # noqa: ARG001 - 不碰库：n
     return _dump(_fit(out, keep))
 
 
+# ── 新建 / 修改客户（2026-11-05 用户「没法通过 AI 会话成功添加客户」） ─────────────────────────────
+# 原先客户页这一份 AI 只能查、删，用户说「添加客户」时模型只能去建本机「客户资料」那一行（客户页上看不见），或者说做不了。
+# 请求体一律经 `bll/brain/drafts.CustomerDraft`（客户页编辑区同一份）：联系人是全量清单、开户行与账号是同一格 bank_info，
+# 那几条口径在 drafts 文件头，这里不另写一份。
+
+#: 客户上 AI 能填的格：参数键 → (草稿属性, 中文名)。开户行、账号在草稿上是 bank_name / bank_account
+CUSTOMER_FIELDS: Tuple[Tuple[str, str, str], ...] = (
+    ("short_name", "short_name", "简称"), ("address", "address", "地址"), ("tax_no", "tax_no", "税号"),
+    ("bank", "bank_name", "开户银行"), ("bank_account", "bank_account", "银行账号"),
+    ("industry", "industry", "行业"), ("source_channel", "source_channel", "来源渠道"),
+    ("credit_note", "credit_note", "账期/信用备注"),
+)
+#: 主联系人那几格：参数键 → (联系人草稿属性, 中文名)；`contact` 是姓名
+CONTACT_FIELDS: Tuple[Tuple[str, str, str], ...] = (
+    ("contact", "name", "联系人"), ("phone", "phone", "电话"), ("role", "role", "职务"), ("wechat", "wechat", "微信"),
+)
+#: 一位联系人（`contacts` / `add_contacts` 里的一项）认的键
+_CONTACT_ITEM_KEYS = ("name", "phone", "role", "wechat", "note")
+#: 查重时按名称、核心字各搜一页，每页最多几家
+DUP_SEARCH_LIMIT = 50
+
+
+def _val(args: Any, key: str) -> str:
+    """参数里的一格文字：字符串去首尾空白；模型把电话交成数字也认（不是布尔）；别的当没给。"""
+    value = args.get(key) if isinstance(args, dict) else None
+    if isinstance(value, bool) or value is None:
+        return ""
+    if isinstance(value, (int, float)):
+        value = str(int(value)) if isinstance(value, float) and value.is_integer() else str(value)
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _contact_items(value: Any) -> List[Dict[str, str]]:
+    """`contacts` / `add_contacts` → 一位一个 dict（只留认得的键，全空的那位丢掉）。"""
+    out: List[Dict[str, str]] = []
+    for item in value if isinstance(value, list) else []:
+        if not isinstance(item, dict):
+            continue
+        row = {k: _val(item, k) for k in _CONTACT_ITEM_KEYS}
+        if any(row.values()):
+            out.append(row)
+    return out
+
+
+def _same_or_near(cl: BrainClient, name: str) -> Tuple[List[Any], List[Any]]:
+    """建之前按名称查重：(同名的, 名字相近的)。同名 = 名称逐字相同（归一之后）；相近 = 简称就是这个名字，或去掉地名与
+    公司字样之后的核心字一边是另一边的一截（「冠鲁」对「山东冠鲁玻璃有限公司」）——判法同收件箱认客户简写
+    （`bll/store/customer_match`），服务器上按名称与核心字各搜一页。"""
+    from bll.store import customer_match as cm
+
+    params = cm.load_params()
+    floor = int(params.get("min_core_chars") or 2)
+    mine_full, mine_core = cm.norm(name), cm.core(name, params)
+    queries = [name] + ([mine_core] if len(mine_core) >= floor and mine_core != mine_full else [])
+    seen: Dict[Any, Any] = {}
+    for q in queries:
+        for c in cl.list_customers(q=q, limit=DUP_SEARCH_LIMIT).items:
+            seen.setdefault(c.id, c)
+    same: List[Any] = []
+    near: List[Any] = []
+    for c in seen.values():
+        full = cm.norm(c.name)
+        if full and full == mine_full:
+            same.append(c)
+            continue
+        writings = [w for w in (c.name, c.short_name) if w]
+        hit = False
+        for w in writings:
+            w_full, w_core = cm.norm(w), cm.core(w, params)
+            if w_full == mine_full or (len(mine_core) >= floor and mine_core in w_full) \
+                    or (len(w_core) >= floor and w_core in mine_full):
+                hit = True
+                break
+        if hit:
+            near.append(c)
+    return same, near
+
+
+def _who(c: Any) -> str:
+    owner = _t(getattr(c, "owner_username", None))
+    return f"「{_customer_name(c, c.id)}」（编号 {c.id}" + (f"，归属人 {owner}" if owner else "") + "）"
+
+
+def _write_failed(err: Any, *, at_write: bool, verb: str) -> str:
+    """建 / 改没做成那一句（印在工具条或确认卡上：只说结果与原因）。请求可能已经到了服务器时说「不确定存上没有」
+    （防重复建档，同客户页 `create_unsure_text`）。"""
+    from bll.brain.customer_flow import create_unsure_text, is_unsure
+
+    if at_write and getattr(err, "maybe_sent", False) and is_unsure(err):
+        return create_unsure_text(_why(err))
+    return f"没{verb}成：{_why(err)}"
+
+
+def brain_customer_create(conn: Any, args: dict) -> str:  # noqa: ARG001 - 不碰库：needs_db=False
+    """在客户页（明言大脑服务器）新建一家客户。args：name（必填）、客户上的几格、主联系人几格、contacts、force。
+    同名的不建；名字相近的不建（force=true 才建）。不弹确认卡（2026-11-05 用户拍板「只新增的直接做」），结果印在工具条上。"""
+    from bll.ai.role_gate import deny
+    from bll.brain.customer_flow import phone_notes
+    from bll.brain.drafts import CustomerDraft
+
+    held = deny("customers.new", "，没建。")            # 岗位硬闸：客户页「新建客户」那一把
+    if held:
+        return held
+    name = " ".join(_val(args, "name").split())
+    if not name:
+        return "没建：没给客户名称。"
+    draft = CustomerDraft(name=name)
+    for key, attr, _zh in CUSTOMER_FIELDS:
+        value = _val(args, key)
+        if value:
+            setattr(draft, attr, value)
+    primary = {attr: _val(args, key) for key, attr, _zh in CONTACT_FIELDS}
+    if any(primary.values()):
+        draft.add_contact(is_primary=True, **primary)
+    for item in _contact_items(args.get("contacts") if isinstance(args, dict) else None):
+        draft.add_contact(is_primary=not draft.filled_contacts(), **item)
+    problem = draft.validate()
+    if problem:
+        return f"没建：{problem}。"
+    force = bool(args.get("force")) if isinstance(args, dict) else False
+    phones = [c.phone for c in draft.filled_contacts() if (c.phone or "").strip()]
+    stage = {"at_write": False}
+
+    def job(cl: BrainClient) -> Tuple[str, Any, str]:
+        same, near = _same_or_near(cl, name)
+        if same:
+            return ("same", same, "")
+        if near and not force:
+            return ("near", near, "")
+        stage["at_write"] = True
+        created = cl.create_customer(draft.to_create_payload())
+        notes = []
+        for phone in phones:
+            try:
+                note = phone_notes(cl.lookup_by_phone(phone), created.id)
+            except BrainError as err:
+                if err.needs_login:
+                    break
+                continue
+            if note:
+                notes.append(note)
+        return ("created", created, "；".join(notes))
+
+    res, err = _call(job)
+    if err is not None:
+        return _write_failed(err, at_write=stage["at_write"], verb="建")
+    kind, got, notes = res
+    if kind == "same":
+        return "没建：已经有这家客户了：" + "、".join(_who(c) for c in got[:5]) + "。"
+    if kind == "near":
+        shown = "、".join(_who(c) for c in got[:5]) + (f" 等 {len(got)} 家" if len(got) > 5 else "")
+        return f"没建：名字相近的客户已经有了：{shown}。"
+    cid = getattr(got, "id", None)
+    said = f"已在客户页新建客户「{name}」" + (f"（编号 {cid}）" if isinstance(cid, int) else "") + "。"
+    return said + (f"{notes}。" if notes else "")
+
+
+def _apply_update(draft: Any, args: dict) -> str:
+    """把改客户的参数叠到草稿上；回一句参数不对的原因（空串 = 叠好了）。联系人：`contact` 写已有那位的名字就改那一位，
+    写个新名字就加一位；没写 `contact` 时 phone / role / wechat 改主联系人（只有一位时改那一位），一位都没有时说清。"""
+    new_name = " ".join(_val(args, "name").split())
+    if new_name:
+        draft.name = new_name
+    for key, attr, _zh in CUSTOMER_FIELDS:
+        if isinstance(args, dict) and key in args and args.get(key) is not None:
+            setattr(draft, attr, _val(args, key))
+    contact_name = _val(args, "contact")
+    parts = {attr: _val(args, key) for key, attr, _zh in CONTACT_FIELDS[1:]
+             if isinstance(args, dict) and args.get(key) is not None}
+    if contact_name or parts:
+        target = None
+        rows = draft.filled_contacts()
+        if contact_name:
+            target = next((c for c in rows if (c.name or "").strip() == contact_name), None)
+            if target is None:
+                target = draft.add_contact(name=contact_name, is_primary=not any(c.is_primary for c in rows))
+        else:
+            target = next((c for c in rows if c.is_primary), None) or (rows[0] if len(rows) == 1 else None)
+            if target is None:
+                return ("这家没有主联系人" if rows else "这家还没有联系人") + "，没说改哪一位（给 contact 写那位的名字）"
+        for attr, value in parts.items():
+            setattr(target, attr, value)
+    for item in _contact_items(args.get("add_contacts") if isinstance(args, dict) else None):
+        draft.add_contact(is_primary=not any(c.is_primary for c in draft.filled_contacts()), **item)
+    return ""
+
+
+def _changes_said(patch: Dict[str, Any], before: Any, after: Any) -> List[str]:
+    """改了哪几格（「电话 A 改成 B」），确认卡与结果共用。"""
+    from bll.brain.drafts import bank_info_of
+
+    out: List[str] = []
+    if "name" in patch:
+        out.append(f"名称 {_v(before.name)} 改成 {_v(after.name)}")
+    for key, attr, zh in CUSTOMER_FIELDS:
+        if attr in ("bank_name", "bank_account"):
+            continue
+        if key in patch:
+            out.append(f"{zh} {_v(getattr(before, attr, None))} 改成 {_v(getattr(after, attr, None))}")
+    if "bank_info" in patch:
+        old, new = bank_info_of(before) or {}, bank_info_of(after) or {}
+        for sub, zh in (("bank", "开户银行"), ("account", "银行账号")):
+            if old.get(sub) != new.get(sub):
+                out.append(f"{zh} {_v(old.get(sub))} 改成 {_v(new.get(sub))}")
+    if "contacts" in patch:
+        was = {(c.name or "").strip(): c for c in getattr(before, "contacts", None) or []}
+        for c in after.filled_contacts():
+            key = (c.name or "").strip()
+            old = was.get(key)
+            if old is None:
+                bits = "，".join(f"{zh} {getattr(c, a)}" for a, zh in (("phone", "电话"), ("role", "职务"),
+                                                                       ("wechat", "微信")) if (getattr(c, a) or "").strip())
+                out.append(f"加联系人 {_v(c.name)}" + (f"（{bits}）" if bits else ""))
+                continue
+            for a, zh in (("phone", "电话"), ("role", "职务"), ("wechat", "微信"), ("note", "备注")):
+                if (getattr(old, a, None) or "").strip() != (getattr(c, a, None) or "").strip():
+                    out.append(f"联系人 {_v(c.name)} 的{zh} {_v(getattr(old, a, None))} 改成 {_v(getattr(c, a, None))}")
+    return out
+
+
+def brain_customer_update(conn: Any, args: dict) -> str:  # noqa: ARG001 - 不碰库：needs_db=False
+    """改客户页（明言大脑服务器）上一家客户。args：customer_id（必填）+ 要改的几格。写操作，主会话先弹确认卡。
+    先重读这一家、在它上面叠改动、只发改了的字段（`CustomerDraft.diff_patch`，联系人是全量清单、开户行账号按子格合并）。"""
+    from bll.ai.role_gate import deny
+    from bll.brain.drafts import CustomerDraft
+
+    held = deny("customers.edit", "，没改。")           # 岗位硬闸：客户页「改 / 删客户」那一把
+    if held:
+        return held
+    cid = _id_arg(args, "customer_id")
+    if cid is None:
+        return "没改成：没给客户编号。"
+    stage = {"at_write": False}
+
+    def job(cl: BrainClient) -> Tuple[str, Any, List[str]]:
+        fresh = cl.get_customer(cid)
+        draft = CustomerDraft.from_customer(fresh)
+        problem = _apply_update(draft, args)
+        if problem:
+            return ("bad", problem, [])
+        problem = draft.validate()
+        if problem:
+            return ("bad", problem, [])
+        patch = draft.diff_patch(fresh, fresh=fresh)
+        if not patch:
+            return ("same", fresh, [])
+        said = _changes_said(patch, fresh, draft)
+        stage["at_write"] = True
+        try:
+            cl.update_customer(cid, patch)
+        except BrainError as err:
+            if err.kind != "not_found":
+                raise
+            # 同公司看得见、改不了：不在自己名下的服务器回 404（同删客户那一条）
+            stage["at_write"] = False
+            owner = _t(fresh.owner_username)
+            name = _customer_name(fresh, cid)
+            raise BrainError("forbidden", (f"「{name}」在 {owner} 名下，只有归属人和管理员能改。" if owner
+                                           else f"「{name}」不在这个账号名下，只有归属人和管理员能改。")) from None
+        return ("saved", fresh, said)
+
+    res, err = _call(job)
+    if err is not None:
+        return _write_failed(err, at_write=stage["at_write"], verb="改")
+    kind, got, said = res
+    if kind == "bad":
+        return f"没改：{got}。"
+    if kind == "same":
+        return f"没改：「{_customer_name(got, cid)}」已经是这样了。"
+    return f"已改客户「{_customer_name(got, cid)}」：" + "；".join(said) + "。"
+
+
+def preview_brain_customer_update(conn: Any, args: dict) -> List[str]:  # noqa: ARG001
+    """改客户的确认卡上摆的几行（「改的是：」开头）：读一次这一家，照参数叠出改动，逐格「A 改成 B」。查不到 / 出错 → []。"""
+    try:
+        from bll.brain.drafts import CustomerDraft
+
+        cid = _id_arg(args, "customer_id")
+        if cid is None:
+            return []
+        c, err = _call(lambda cl: cl.get_customer(cid))
+        if err is not None or c is None:
+            return []
+        draft = CustomerDraft.from_customer(c)
+        if _apply_update(draft, args):
+            return []
+        patch = draft.diff_patch(c, fresh=c)
+        said = _changes_said(patch, c, draft)
+        if not said:
+            return []
+        return [f"改的是：客户{_who(c)}：" + "；".join(said)]
+    except Exception as exc:  # noqa: BLE001 - 预览只是补几行，出错不拦确认
+        _log(f"改客户预览出错：{type(exc).__name__}: {exc}")
+        return []
+
+
 # ── 删除（写；主会话先弹确认卡） ──────────────────────────────────────────────
 
 def _delete_failed(err: Any, *, at_delete: bool) -> str:

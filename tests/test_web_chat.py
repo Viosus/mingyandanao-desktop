@@ -181,42 +181,91 @@ def test_a_plain_turn_streams_and_saves_and_names_the_session(app, monkeypatch):
         assert listed[0]["label"] == detail["title"]
 
 
-def test_write_tools_wait_for_the_card_and_run_only_when_confirmed(app, monkeypatch):
-    import bll.ai.chat_service as cs
-    from bll.ai.llm_client import ChatResult, ToolCall
+def _with_customers(*names):
+    from bll.store import db
+    from bll.store.customers import create_customer
+
+    conn = db.connect()
+    for name in names:
+        create_customer(conn, name, {"phone": "0533-1"})
+    conn.close()
+
+
+def _phones():
     from bll.store import db
 
-    args = json.dumps({"kind": "case", "title": "彩虹斑处理", "body": "低彩虹斑要求见团标"}, ensure_ascii=False)
+    conn = db.connect()
+    rows = {r["name"]: r["phone"] for r in conn.execute("SELECT name, phone FROM customers")}
+    conn.close()
+    return rows
+
+
+def test_write_tools_wait_for_the_card_and_run_only_when_confirmed(app, monkeypatch):
+    """改已有的东西要确认卡（铁律 2）。2026-11-05 起新增类直接做，这里换成改一家已有客户的电话。"""
+    import bll.ai.chat_service as cs
+    from bll.ai.llm_client import ChatResult, ToolCall
+
+    _with_customers("冠鲁玻璃")
+    args = json.dumps({"customer": "冠鲁玻璃", "fields": {"phone": "0533-2"}}, ensure_ascii=False)
     monkeypatch.setattr(cs, "chat", scripted([
-        ChatResult(tool_calls=[ToolCall("c1", "kb_page_propose", args)]),
-        ChatResult(content="已提议进公司知识"),
+        ChatResult(tool_calls=[ToolCall("c1", "update_customer_info", args)]),
+        ChatResult(content="改好了"),
     ]))
     client, h = _logged_in(app)
     with client:
         sid = _new_session(client, h)
-        job = _send(app, client, h, sid, "把这个记下来")
+        job = _send(app, client, h, sid, "把冠鲁的电话改成 0533-2")
         assert job.result["state"] == "confirm"
         card = job.result["card"]
-        assert card["zh"] and card["name"] == "kb_page_propose"
-        assert "彩虹斑处理" in card["arguments"]
+        assert card["zh"] and card["name"] == "update_customer_info"
+        assert "0533-2" in card["arguments"]
+        assert [it["call_id"] for it in card["items"]] == ["c1"]
         assert card["facts"] == "" or all(ln.startswith(("动的是：", "现在的正文：", "程序会写成：", "用在哪：", "改的是："))
                                           for ln in card["facts"].splitlines())
-        assert client.get(f"/api/chat/sessions/{sid}").json()["card"]["name"] == "kb_page_propose"
-        conn = db.connect()
-        assert conn.execute("SELECT COUNT(*) n FROM knowledge_pages").fetchone()["n"] == 0
-        conn.close()
+        assert client.get(f"/api/chat/sessions/{sid}").json()["card"]["name"] == "update_customer_info"
+        assert _phones()["冠鲁玻璃"] == "0533-1"
         refused = client.post(f"/api/chat/sessions/{sid}/turns", json={"text": "再来一句"}, headers=h)
         assert refused.status_code == 400 and refused.json()["detail"] == "还有一项写操作没确认，没发出去。"
         got = client.post(f"/api/chat/sessions/{sid}/confirm", json={"approved": True}, headers=h)
         job2 = _wait_job(app, got.json()["job_id"])
         assert job2.result["state"] == "done" and job2.result["wrote"]
-        assert _chat_events(job2)[-1] == {"k": "done", "text": "已提议进公司知识",
-                                          "parts": [{"t": "text", "v": "已提议进公司知识"}]}
-        conn = db.connect()
-        assert conn.execute("SELECT title FROM knowledge_pages").fetchone()["title"] == "彩虹斑处理"
-        conn.close()
+        assert _chat_events(job2)[-1] == {"k": "done", "text": "改好了", "parts": [{"t": "text", "v": "改好了"}]}
+        assert _phones()["冠鲁玻璃"] == "0533-2"
         stale = client.post(f"/api/chat/sessions/{sid}/confirm", json={"approved": True}, headers=h)
         assert stale.status_code == 400 and stale.json()["detail"] == "这一轮已经不在了，确认卡作废了。"
+
+
+def test_several_changes_share_one_card_and_unticked_ones_are_skipped(app, monkeypatch):
+    """几项要确认的写操作合成一张卡（`card.items`），浏览器交回勾掉的那几项（`skip`）；新增类直接做、工具条带 `wrote`。"""
+    import bll.ai.chat_service as cs
+    from bll.ai.llm_client import ChatResult, ToolCall
+
+    _with_customers("冠鲁玻璃", "米兰之窗")
+    a = json.dumps({"customer": "冠鲁玻璃", "fields": {"phone": "0533-2"}}, ensure_ascii=False)
+    b = json.dumps({"customer": "米兰之窗", "fields": {"phone": "0311-9"}}, ensure_ascii=False)
+    new = json.dumps({"customer": "青岛沐鑫"}, ensure_ascii=False)
+    monkeypatch.setattr(cs, "chat", scripted([
+        ChatResult(tool_calls=[ToolCall("c1", "update_customer_info", a), ToolCall("c2", "update_customer_info", new),
+                               ToolCall("c3", "update_customer_info", b)]),
+        ChatResult(content="好了"),
+    ]))
+    client, h = _logged_in(app)
+    with client:
+        sid = _new_session(client, h)
+        job = _send(app, client, h, sid, "改两家电话、加一家")
+        card = job.result["card"]
+        assert [it["call_id"] for it in card["items"]] == ["c1", "c3"]
+        assert all(it["zh"] for it in card["items"])
+        got = client.post(f"/api/chat/sessions/{sid}/confirm", json={"approved": True, "skip": ["c3"]}, headers=h)
+        job2 = _wait_job(app, got.json()["job_id"])
+        assert job2.result["state"] == "done"
+        phones = _phones()
+        assert phones["冠鲁玻璃"] == "0533-2" and phones["米兰之窗"] == "0533-1" and "青岛沐鑫" in phones
+        events = _chat_events(job2)
+        wrote = [e for e in events if e["k"] == "tool_call"]
+        assert [e["wrote"] for e in wrote] == [True], "新建那一项没弹卡，工具条带 wrote"
+        results = [e for e in events if e["k"] == "tool_result"]
+        assert [e["cancelled"] for e in results] == [False, False, True]
 
 
 def test_page_jumps_go_to_the_browser_and_the_turn_carries_on(app, monkeypatch):

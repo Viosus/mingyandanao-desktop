@@ -395,7 +395,7 @@ def test_one_turn_from_the_users_words_to_a_stored_program_rule(tmp_path, monkey
         return ChatResult(tool_calls=[ToolCall(call_id=cid, name=name, arguments=json.dumps(a, ensure_ascii=False))],
                           finish_reason="tool_calls")
 
-    # 先没查就交（被拦回去）→ 查同一份 → 再交（弹卡）→ 收笔
+    # 先没查就交（被拦回去）→ 查同一份 → 再交（新提一条：2026-11-05 起直接交、不弹卡）→ 收笔
     replies = [call("c1", "skill_propose", args), call("c2", "skill_check", checked_args),
                call("c3", "skill_propose", args), ChatResult(content="交上去了，等审核。")]
     monkeypatch.setattr(cs, "chat", lambda messages, **kw: replies.pop(0))
@@ -404,13 +404,7 @@ def test_one_turn_from_the_users_words_to_a_stored_program_rule(tmp_path, monkey
     state = svc.run_turn(sid, SAID, lambda kind, payload: events.append((kind, payload)))
     first = next(p for k, p in events if k == "tool_result" and p.get("name") == "skill_propose")
     assert first.get("cancelled") and "还没用 skill_check 查过" in first["result"], first
-    card = next(p for k, p in events if k == "confirm_required")
-    from activity.chat_activity import _card_facts
-    from bll.rules import program
-
-    title, body = program.render("when_missing", GRIND)
-    assert f"程序会写成：【{title}】{body}" in _card_facts(card["description"])
-    svc.resume(state, True, lambda *_a: None)
+    assert state is None and not any(k == "confirm_required" for k, _p in events)
     conn = db.connect(db_path)
     try:
         v = rules_store.load_rules(conn)[0].pending

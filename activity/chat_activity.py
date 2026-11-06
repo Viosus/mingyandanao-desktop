@@ -181,7 +181,7 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         #: 不再等 worker 的 finished——那个信号来得比事件晚，等它就会漏掉回灌。
         self._suspended: TurnState | None = None
         #: 已经排好队、等当前 worker 收尾后再起的回灌请求 (state, approved, result)。
-        self._resume_request: tuple[TurnState, bool, str | None] | None = None
+        self._resume_request: tuple[TurnState, bool, str | None, tuple] | None = None
         self._last_confirm_card: ConfirmCard | None = None
         self._session_titled = False
         #: 眼前这个对话的工作模式键（chat_sessions.mode，`bll/ai/work_modes.py`）
@@ -1628,7 +1628,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._flush_chunks()
         self._discard_empty_block()
         name = str(payload.get("name"))
-        strip = ToolStrip(name, str(payload.get("arguments") or ""))
+        # 没弹卡、直接做了的写操作（新增类、优化对话里已同意的）：结果那一句摆在名字下面（2026-11-05）
+        strip = ToolStrip(name, str(payload.get("arguments") or ""), wrote=payload.get("readonly") is False)
         self._live_tools[name] = strip
         self._add(strip)
         self._note_tool(name)
@@ -1648,7 +1649,9 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
                 self._session_files.pop(sid, None)
                 self._session_sends.pop(sid, None)
             self._reload_sessions()
-        strip = self._live_tools.get(name)
+        # 一条工具条只收一次结果，收了就放下（2026-11-05）：同一个工具这一轮先直接做了一次、后面又上了确认卡时，
+        # 卡上那一项的结果不许落到前面那条工具条上
+        strip = self._live_tools.pop(name, None)
         if strip is not None:
             strip.set_result(result)
             # 会改数据的界面动作（surface="ui" 且 readonly=False）过了确认卡之后走的是
@@ -1660,8 +1663,9 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         # 原先点完「确认执行」卡上永远停在「执行中…」，干成没干成一个字都没有。
         card = self._last_confirm_card
         if card is not None:
-            card.mark_done(result)
-            self._last_confirm_card = None
+            # 几项合成一张卡时按卡上的先后一项一项写回，都有结果了才放下这张卡（2026-11-05）
+            if card.mark_done(result, name):
+                self._last_confirm_card = None
             # 写操作干完了 → 壳层重算阶段、首页的文件夹标「变了」（2026-09-25 起首页回来
             # 不重列：不报这一声，AI 建的单、改的号在首页上要等到 `stale_after_s` 才看得见）
             if finished:
@@ -1706,12 +1710,16 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._flush_chunks()
         self._discard_empty_block()
         self._capture_state()
+        # 模型一次交来几项要确认的写操作时合成一张卡（2026-11-05，`items` 多于一项）；一项的照旧
+        items = [{"call_id": str(it.get("call_id") or ""), "name": str(it.get("name") or ""),
+                  "facts": _card_facts(it.get("description")), "arguments": str(it.get("arguments") or "")}
+                 for it in (payload.get("items") or []) if isinstance(it, dict)]
         card = ConfirmCard(str(payload.get("name")), _card_facts(payload.get("description")),
-                           str(payload.get("arguments") or ""))
+                           str(payload.get("arguments") or ""), items=items)
         card.decided.connect(self._on_confirm_decided)
         self._last_confirm_card = card
         self._add(card)
-        self._busy_hint.setText("有一项写操作等待你确认")
+        self._busy_hint.setText(f"有 {len(items)} 项写操作等待你确认" if len(items) > 1 else "有一项写操作等待你确认")
         self._sync_eye("asking")        # 眼睛疑惑着等人定（配问号），下一轮活开始就收（2026-11-02）
 
     def _on_confirm_decided(self, approved: bool) -> None:
@@ -1720,7 +1728,9 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         if self._service is None or state is None:
             return
         self._busy_hint.setText("")
-        self._enqueue_resume(state, approved, None)
+        card = self._last_confirm_card
+        skip = card.skipped() if card is not None else []
+        self._enqueue_resume(state, approved, None, skip)
 
     # ---------------- 文件投放（用户反馈第 2、10 条）----------------
 
@@ -2429,23 +2439,23 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             self._suspended = state
 
     def _enqueue_resume(self, state: TurnState, approved: bool,
-                        result: str | None) -> None:
+                        result: str | None, skip=()) -> None:
         """请求回灌。worker 还在跑就排队，等它收尾了再起——**不能当场换 worker**：
         旧 worker 的 `finished` 随后会到，会把刚建的新 worker 一并清掉。
         """
         if self._service is None:
             return
         if self._worker is not None:
-            self._resume_request = (state, approved, result)
+            self._resume_request = (state, approved, result, tuple(skip or ()))
             return
-        self._start_resume(state, approved, result)
+        self._start_resume(state, approved, result, skip)
 
     def _start_resume(self, state: TurnState, approved: bool,
-                      result: str | None) -> None:
+                      result: str | None, skip=()) -> None:
         if self._service is None:
             return
         self._current_block = None
-        worker = ChatResumeWorker(self._service, state, approved, self, result=result)
+        worker = ChatResumeWorker(self._service, state, approved, self, result=result, skip=skip)
         self._wire_worker(worker)
         self._worker = worker
         self._set_busy(True)

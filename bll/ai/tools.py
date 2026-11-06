@@ -1095,17 +1095,42 @@ def _update_customer_info(conn: sqlite3.Connection, args: dict) -> str:
     fields = args.get("fields")
     if not name:
         return "参数缺失：customer（客户全名）"
-    if not isinstance(fields, dict) or not fields:
+    # 2026-11-05 用户「没法通过 AI 会话成功添加客户」：只给一个名字（「新建客户 X」）原先一律回「参数缺失：fields」，
+    # 模型交中文键（「联系人」「电话」）也整份被拒。现在新建时 fields 可以不给，中文名照名册换成键
+    fields = _customer_fields(fields)
+    row = get_customer(conn, name)
+    if row is not None and not fields:
         return ("参数缺失：fields（要改的项，键 → 值），可用的键：" +
                 "、".join(f"{k}（{v}）" for k, v in EDITABLE_FIELDS))
-    row = get_customer(conn, name)
     try:
         if row is None:
-            _cid, said = create_customer(conn, name, {str(k): v for k, v in fields.items()})
+            _cid, said = create_customer(conn, name, fields)
             return said
-        return update_customer(conn, int(row["id"]), {str(k): v for k, v in fields.items()})
+        return update_customer(conn, int(row["id"]), fields)
     except ValueError as exc:
         return str(exc)
+
+
+#: 客户资料的中文叫法 → 列名（名册 `EDITABLE_FIELDS` 的中文名之外，再认几个常说的）
+_CUSTOMER_FIELD_ALIASES = {"电话": "phone", "手机号": "mobile", "手机号码": "mobile", "邮箱": "email",
+                           "账号": "bank_account", "开户银行": "bank", "业务员": "salesman", "分类": "category"}
+
+
+def _customer_fields(fields) -> dict:
+    """工具交来的 fields → {列名: 值}：键是名册里的列名或中文名都认；值是空的（None）不算要改的项。"""
+    from bll.store.customers import EDITABLE_FIELDS
+
+    by_label = {label: key for key, label in EDITABLE_FIELDS}
+    out: dict = {}
+    if not isinstance(fields, dict):
+        return out
+    for raw_key, value in fields.items():
+        key = str(raw_key or "").strip()
+        key = by_label.get(key) or _CUSTOMER_FIELD_ALIASES.get(key) or key
+        if value is None:
+            continue
+        out[key] = value
+    return out
 
 
 # ---------------------------------------------------------------- 注册表
@@ -1150,6 +1175,12 @@ class ToolSpec:
     #: 写操作弹卡之前的检查（2026-10-14）：fn(conn, args) -> str，回一句原因 = 这一次做不了、不弹卡（原因回灌给模型）；
     #: 空串放行。给「此刻做不了」的情形用（比如那一场正从这台电脑上传）——别让人确认一个执行不了的操作
     precheck: Callable | None = None
+    #: 写操作要不要弹确认卡（2026-11-05 用户「会话中对于指令的放行过于繁琐，最好让用户尽量少点按钮」，
+    #: 拍板「只新增的直接做」）：True = 弹卡（缺省，改已有的、删除、让规则生效的都是这一种）；
+    #: False = 只新增一条或只产一份文件的，不弹卡、直接执行，工具条照摆参数原值与结果；
+    #: fn(conn, args) -> bool = 按这一次的参数判（比如交规则时带了 rule_id 是改已有的那一条，要弹卡）。
+    #: 判不出（函数抛了）一律弹卡。readonly 的工具不看这一格
+    asks: Callable | bool = True
 
 
 def admin_allowed() -> bool:
@@ -1163,6 +1194,51 @@ def admin_allowed() -> bool:
 
         print(f"[tools] 判管理员权限失败: {exc!r}", file=sys.stderr, flush=True)
         return False
+
+
+# ---------------------------------------------------------------- 要不要弹确认卡（ToolSpec.asks 的几个判据）
+# 2026-11-05 用户拍板「只新增的直接做」：只新增一条、只产一份文件的写操作不弹卡；改已有的、删除、让规则生效的照旧弹。
+# 同一个工具两种情形都有时按这一次的参数判。判据只看参数与库里有没有，不问模型（铁律 1）。
+
+def _skill_propose_asks(conn, args: dict) -> bool:  # noqa: ARG001
+    """交规则：给已有的那一条交改法（rule_id）、或交完当场生效（confirm_now）要弹卡；新提一条（含「我自己」的）直接交。"""
+    args = args if isinstance(args, dict) else {}
+    return bool(str(args.get("rule_id") or "").strip()) or bool(args.get("confirm_now"))
+
+
+def _normalize_add_asks(conn, args: dict) -> bool:  # noqa: ARG001
+    """归一词典加一条：有「维护 AI 规则」的人加进去当场生效（同确认规则），弹卡；没有的存成待确认，直接交。"""
+    from bll.auth import caps
+
+    return bool(caps.has(caps.RULES_EDIT))
+
+
+def _customer_info_asks(conn, args: dict) -> bool:
+    """本机客户资料：这家还没有就是新建，直接做；已经有了是改，弹卡。"""
+    from bll.store.customers import get_customer
+
+    name = str((args or {}).get("customer") or "").strip()
+    if not name:
+        return False                     # 名字都没给，handler 只会回一句参数缺失
+    return get_customer(conn, name) is not None
+
+
+def asks_card(spec, conn_getter, args: dict) -> bool:
+    """这一次调用要不要弹确认卡（`ToolSpec.asks`，见那一格的说明）。`conn_getter` 只在按参数判、又要读库时才调；
+    判不出（抛了）一律弹卡——宁可多问一次，不许把该问的放过去。"""
+    rule = getattr(spec, "asks", True)
+    if rule is True or rule is False:
+        return rule
+    if not callable(rule):
+        return True
+    try:
+        conn = conn_getter() if getattr(spec, "needs_db", True) else None
+        return bool(rule(conn, args if isinstance(args, dict) else {}))
+    except Exception as exc:  # noqa: BLE001 - 判不出就问人
+        import sys
+
+        print(f"[tools] {getattr(spec, 'name', '?')} 判要不要弹卡出错: {exc!r}", file=sys.stderr, flush=True)
+        return True
 
 
 @dataclass(frozen=True)
@@ -1307,7 +1383,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              "另外三种不经过版式表：same 照原样排版（一份 PDF 搬成一模一样的 Excel）、"
              "glass_takeoff 玻璃尺寸统计（DWG/DXF 幕墙立面图）、drawing_sheets 图纸清单（DWG/DXF：玻璃 / 小图 / 图号对照），"
              "这三种 target 都填 excel；留空就由模型看着整理。转出来的文件会直接摆在对话里让用户点开。"
-             "转 CAD（DXF）这里做不了，要去整理页定比例。写操作，需用户确认",
+             "转 CAD（DXF）这里做不了，要去整理页定比例。直接执行，不弹确认卡",
              _p({"file_ids": {"type": "array", "items": {"type": "integer"},
                               "description": "要转的文件编号，可以几份一起转成一份；不传 = 用户本会话刚放进来的那几份"},
                  "target": {"type": "string",
@@ -1322,7 +1398,8 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                                           "先问用户要哪一种，问清了再填；别的情况不传"},
                  "pages": _file_tools.PAGES_PROP},
                 ["target"]),
-             _file_tools.convert_file, False, needs_ctx=True, precheck=_file_tools.precheck_convert_file),
+             _file_tools.convert_file, False, needs_ctx=True, precheck=_file_tools.precheck_convert_file,
+             asks=False),
     ToolSpec("check_files",
              "拿几份文件互相核对（与核对页的核对框同一条路，只读、不落库），"
              "出一份简单版报告。file_ids 是第一个框，compare_with 是第二个框"
@@ -1374,7 +1451,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              "把一条 AI 规则记成待确认的提议（发现 AI 哪里做错了、厂里有新的写法要求，就用这个记下来）。"
              "确认之后才会真正约束 AI。任何人都能提议。已有一条说的是同一件事时，给 rule_id 交一份那一条的改法，"
              "别另起一条。交之前必须用 skill_check 查过要交的这一份（参数一模一样），没查过的交不上去。"
-             "AI收件箱里「哪一项不算缺」的收件规则不在这里提（只在资源页那一单的「审单详情」页签上交）。写操作，需用户确认",
+             "AI收件箱里「哪一项不算缺」的收件规则不在这里提（只在资源页那一单的「审单详情」页签上交）。新提一条直接执行，不弹确认卡；给已有那一条交改法（rule_id）或 confirm_now 当场生效的要用户确认",
              # 键的词表以 bll/knowledge/model.py 为准（FEATURES / LAYOUTS / STAGES）；inbox（收件核对）这一档
              # 对话里不收（kb_tools 文件头最后一条，2026-10-04）
              _p({"title": {"type": "string", "description": "一句话标题（规则之间互相指的时候靠它认）"},
@@ -1416,7 +1493,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                                  "description": "true = 交完当场确认生效（只对有「审核确认」权限的人管用，没有的照旧待确认）。"
                                                 "用户明说「直接生效 / 直接确认」才填"}},
                 ["title", "body"]),
-             _kb_tools.skill_propose, False, needs_ctx=True),
+             _kb_tools.skill_propose, False, needs_ctx=True, asks=_skill_propose_asks),
     ToolSpec("skill_check",
              "交一条规则之前先查草稿（只读）：和已有的规则、等审的规则、程序护栏一起体检，交回和它矛盾 / 重复 / 与护栏相反的那几条；"
              "像「原件没写就补默认值 / 先问一句」的，交回程序执行的规则能做什么、参数怎么填；带了程序参数的当场校验。"
@@ -1510,10 +1587,10 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     ToolSpec("run_check",
              "重新跑一遍信息核对（拿库里的合同、料单、任务单互相对）。"
              "用户说「重新核对一下」「再对一遍」时用这个；只是想看上次结果就用"
-             "get_check_report。写操作，需用户确认",
+             "get_check_report。会往库里写一次核对记录，直接执行，不弹确认卡",
              _p({"order_id": {"type": "integer",
                               "description": "只核对某一单；不给就核对最新的那一单"}}),
-             _run_check, False),
+             _run_check, False, asks=False),
     ToolSpec("compose_remark", "把若干工序备注条目按标准工序顺序排成一个规范备注块（不落库，仅排版）",
              _p({"entries": {"type": "array", "items": {"type": "object", "properties": {
                  "process": {"type": "string"}, "text": {"type": "string"}}}}}, ["entries"]),
@@ -1561,7 +1638,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "recency_days": {"type": "integer", "description": "只要最近多少天内的，不填不限"}}, ["query"]),
              _web_tools.web_search, True, needs_ctx=True, needs_db=False),
     ToolSpec("kb_page_propose",
-             "提议一页公司共享的知识（存成待确认，确认之前不发给 AI）。任何人都能提议。写操作，需用户确认",
+             "提议一页公司共享的知识（存成待确认，确认之前不发给 AI）。任何人都能提议。直接执行，不弹确认卡",
              _p({"title": {"type": "string"}, "body": {"type": "string"},
                  "kind": {"type": "string",
                           "description": "profile 客户档案 / case 案例 / doc 制度文档（缺省）；规则请用 skill_propose"},
@@ -1570,7 +1647,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                                             "quote 报价（报价页「相关知识」摆它、报价试算时交给你；只说口径，不改算出来的钱）"},
                  "match_terms": {"type": "string", "description": "命中词，顿号或逗号分开；原文里出现才带上这一页"}},
                 ["title", "body"]),
-             _kb_tools.kb_page_propose, False),
+             _kb_tools.kb_page_propose, False, asks=False),
     ToolSpec("kb_page_update",
              "改公司知识的一页（只改给到的字段，改完退回待确认）。要「维护知识库」权限。写操作，需用户确认",
              _p({"id": {"type": "integer"}, "title": {"type": "string"}, "body": {"type": "string"},
@@ -1597,28 +1674,28 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _p({"order_no": ORDER_NO_PROP, "order_id": ORDER_ID_PROP, "field": {"type": "string"},
                  "value": {"type": "string"}}, ["field", "value"]),
              _update_order_field, False),
-    ToolSpec("export_task_sheets_csv", "把任务单导出成 Excel 文件（存到数据盘 exports 目录）。写操作，需用户确认",
+    ToolSpec("export_task_sheets_csv", "把任务单导出成 Excel 文件（存到数据盘 exports 目录）。直接执行，不弹确认卡",
              _p({"keyword": {"type": "string", "description": "只导匹配关键词的任务单，空=全部"}}),
-             _export_task_sheets_csv, False),
+             _export_task_sheets_csv, False, asks=False),
     ToolSpec("export_material_list",
              "导出料单 Excel。with_price=false 出下车间提料分单（不含单价，任何人可导）；"
-             "with_price=true 出带单价版（需账号有看价权限）。写操作，需用户确认",
+             "with_price=true 出带单价版（需账号有看价权限）。直接执行，不弹确认卡",
              _p({"with_price": {"type": "boolean",
                                 "description": "是否含单价列；下车间用一律 false"}}),
-             _export_material_list, False),
+             _export_material_list, False, asks=False),
 
     # ---- 订单与归属（2026-09-04 起；2026-10-23 只用订单号）----
     ToolSpec("create_order",
              "新建一单。order_no 是 ERP 里给这一单的订单号（JX 开头）：用户给了或单据上写着才填，不能编；"
              "ERP 里还没开单就不填，订单号空着（显示「未提供」），号到了再用 order_rename 填上。"
-             "同一个订单号已经有一单会拒绝。写操作，需用户确认",
+             "同一个订单号已经有一单会拒绝。新建直接执行，不弹确认卡",
              _p({"customer": {"type": "string", "description": "客户名（必填）"},
                  "project_name": {"type": "string"},
                  "order_date": {"type": "string", "description": "下单日期 YYYY-MM-DD，空=今天"},
                  "delivery_date": {"type": "string", "description": "交货日期 YYYY-MM-DD"},
                  "order_no": {"type": "string", "description": "订单号（JX 开头）；还没有就不填"}},
                 ["customer"]),
-             _create_order, False),
+             _create_order, False, asks=False),
     ToolSpec("get_order",
              "按订单号（JX 开头；还没有订单号的单用 order_id）查一单：客户 / 项目 / 状态 / 日期、"
              "名下任务单 / 料单 / 合同 / 报价 / 文件数量。不知道订单号、或那一单还没有订单号时，"
@@ -1638,13 +1715,13 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                 ["kind", "ids"]),
              _assign_to_order, False),
     ToolSpec("add_chat_note",
-             "给某客户记一条沟通记录（如电话/口头沟通的要点），可归到某一单。写操作，需用户确认",
+             "给某客户记一条沟通记录（如电话/口头沟通的要点），可归到某一单。直接执行，不弹确认卡",
              _p({"customer": {"type": "string"}, "content": {"type": "string"},
                  "sender": {"type": "string", "description": "发送人，空=运营"},
                  "sent_at": {"type": "string", "description": "YYYY-MM-DD HH:MM:SS，空=现在"},
                  "order_no": ORDER_NO_PROP, "order_id": ORDER_ID_PROP},
                 ["customer", "content"]),
-             _add_chat_note, False),
+             _add_chat_note, False, asks=False),
     ToolSpec("order_export_readiness",
              "出订单文书（客户的大合同版式）前的体检：明细有没有、价格齐不齐、甲方资料缺什么，"
              "并告诉你下一步该用 open_page 去报价页还是 open_form 开合同表单。只读",
@@ -1655,13 +1732,15 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _p({"customer": {"type": "string"}}, ["customer"]),
              _get_customer_info, True),
     ToolSpec("update_customer_info",
-             "录入或修改客户资料（联系人 contact、联系电话 phone、手机 mobile、地址 address、"
-             "税号 tax_no、开户行 bank、银行账号 bank_account、简称 short_name、备注 note 等）。"
-             "客户不存在就新建档案；只增改不删。写操作，需用户确认",
+             "录入或修改**本机「客户资料」**（资源页「更多」里那一份，合同落款带甲方信息用；不是侧栏「客户」页）："
+             "联系人 contact、联系电话 phone、手机 mobile、地址 address、"
+             "税号 tax_no、开户行 bank、银行账号 bank_account、简称 short_name、备注 note 等。"
+             "客户不存在就新建档案（fields 可以不给），新建直接执行；已有的改资料是写操作，需用户确认。"
+             "用户只说「添加 / 新建客户」时用 brain_customer_create，不用这个",
              _p({"customer": {"type": "string"},
                  "fields": {"type": "object", "additionalProperties": {"type": "string"}}},
-                ["customer", "fields"]),
-             _update_customer_info, False),
+                ["customer"]),
+             _update_customer_info, False, asks=_customer_info_asks),
 
     # ---- 界面动作（surface="ui"）----
     # 这几个的 handler 永远不会被调用（chat_service 见 surface="ui" 就改抛事件），
@@ -1718,13 +1797,13 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              "只记他自己的习惯与说法（「称呼我张工」「回答先说结论」「我出的单制单人写我的名字」），**不记库里的事实**（订单、金额、订单号——"
              "那些一律查库）。**单据怎么写、原件没写时补什么不记在这里**，哪怕只对他自己——那是 AI 规则"
              "（skill_check / skill_propose，只对他自己的带 mine=true）；他说「记一条规则」就是规则。"
-             "用户明说「记住 / 以后都这样」才发起，别自己替他决定记什么。写操作，需用户确认",
+             "用户明说「记住 / 以后都这样」才发起，别自己替他决定记什么。直接执行，不弹确认卡",
              _p({"text": {"type": "string", "description": "要记的那句话，用用户自己的说法"},
                  "scope": {"type": "string", "description": "用在哪：chat 对话 / format 整理 / any 都用；缺省 any"},
                  "layout": {"type": "string", "description": "只对某一种单据（contract / order / statement…）；不填=都适用"},
                  "customer": {"type": "string", "description": "只对某一家客户（写客户名）；不填=不分客户"}},
                 ["text"]),
-             _memory_tools.memory_save, False),
+             _memory_tools.memory_save, False, asks=False),
     ToolSpec("memory_forget", "删掉「用户记忆」里的几条（先用 memory_list 拿编号）。只能删自己的。写操作，需用户确认",
              _p({"ids": {"type": "array", "items": {"type": "integer"}, "description": "要删的记忆编号"}},
                 ["ids"]),
@@ -1804,11 +1883,11 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _p({"include_done": {"type": "boolean", "description": "true = 做完的也列；缺省只列没做完的"}}),
              _biz_tools.todo_list, True, needs_db=False),
     ToolSpec("todo_add",
-             "记一条手写待办，可以带提醒时间（到点会弹出来提醒）。写操作，需用户确认",
+             "记一条手写待办，可以带提醒时间（到点会弹出来提醒）。直接执行，不弹确认卡",
              _p({"title": {"type": "string", "description": "要做的事"},
                  "remind_at": {"type": "string", "description": "提醒时间「YYYY-MM-DD HH:MM」（北京时间）；不提醒就不填"}},
                 ["title"]),
-             _biz_tools.todo_add, False, needs_db=False, preview=_biz_tools.preview_todo_add),
+             _biz_tools.todo_add, False, needs_db=False, preview=_biz_tools.preview_todo_add, asks=False),
     ToolSpec("todo_update",
              "改一条手写待办：内容、提醒时间（传空串 = 清掉提醒）、做完没有（todo_list 里拿 key）。写操作，需用户确认",
              _p({"key": {"type": "string"}, "title": {"type": "string"},
@@ -1850,11 +1929,12 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "limit": {"type": "integer", "description": "最多列几条，缺省 50，最多 500"}}),
              _biz_tools.normalize_list, True),
     ToolSpec("normalize_add",
-             "往归一词典里加一条（别写法 → 标准写法）。没有「维护 AI 规则」权限的人加进去是待确认。写操作，需用户确认",
+             "往归一词典里加一条（别写法 → 标准写法）。没有「维护 AI 规则」权限的人加进去是待确认（直接交，不弹确认卡）；有权限的人加了当场生效，要用户确认",
              _p({"dict_type": {"type": "string", "description": "客户名 / 品名 / 工序名 / 膜系 / 胶片 / 单位 / 其他"},
                  "variant": {"type": "string", "description": "别写法"},
                  "standard": {"type": "string", "description": "标准写法"}}, ["dict_type", "variant", "standard"]),
-             _biz_tools.normalize_add, False, preview=_biz_tools.preview_normalize_add),
+             _biz_tools.normalize_add, False, preview=_biz_tools.preview_normalize_add,
+             asks=_normalize_add_asks),
     ToolSpec("normalize_delete", "删归一词典里的几条（normalize_list 里拿 id）。删了找不回来。写操作，需用户确认",
              _p({"ids": {"type": "array", "items": {"type": "integer"}}}, ["ids"]),
              _biz_tools.normalize_delete, False, preview=_biz_tools.preview_normalize_delete),
@@ -1881,6 +1961,49 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              "看一场会话记录的详情：状态、纪要、总结、要点、会后待办（有什么给什么）。只读",
              _p({"meeting_id": {"type": "integer"}}, ["meeting_id"]),
              _brain_tools.brain_meeting, True, needs_db=False),
+    # 2026-11-05 用户「没法通过 AI 会话成功添加客户」：原先客户页这一份只能查、删，建不了
+    ToolSpec("brain_customer_create",
+             "在侧栏「客户」页新建一家客户（明言大脑服务器上那一份，与手机端同一份）。用户说「添加 / 新建 / 录一个客户」就用这个。"
+             "只给名称也行；联系人、电话这些用户说了才填，不许编。建之前程序按名称查重：已有同名的不再建；"
+             "名字和已有的几家相近（像简称 / 全称）也不建，交回那几家——问清用户是不是另一家，是另一家再带 force=true 重调一次。"
+             "新建直接执行（不弹确认卡），工具条上摆着交的参数与结果",
+             _p({"name": {"type": "string", "description": "客户名称（全称）"},
+                 "short_name": {"type": "string"}, "address": {"type": "string"},
+                 "tax_no": {"type": "string", "description": "税号"},
+                 "bank": {"type": "string", "description": "开户银行"},
+                 "bank_account": {"type": "string", "description": "银行账号"},
+                 "industry": {"type": "string"}, "source_channel": {"type": "string", "description": "来源渠道"},
+                 "credit_note": {"type": "string", "description": "账期 / 信用备注"},
+                 "contact": {"type": "string", "description": "主联系人姓名"},
+                 "phone": {"type": "string", "description": "主联系人电话"},
+                 "role": {"type": "string", "description": "主联系人职务"},
+                 "wechat": {"type": "string", "description": "主联系人微信"},
+                 "contacts": {"type": "array", "description": "还有别的联系人时一位一项",
+                              "items": {"type": "object", "properties": {
+                                  "name": {"type": "string"}, "phone": {"type": "string"},
+                                  "role": {"type": "string"}, "wechat": {"type": "string"},
+                                  "note": {"type": "string"}}}},
+                 "force": {"type": "boolean", "description": "名字与已有的几家相近、用户确认是另一家时填 true"}},
+                ["name"]),
+             _brain_tools.brain_customer_create, False, needs_db=False, asks=False),
+    ToolSpec("brain_customer_update",
+             "改侧栏「客户」页上一家客户的资料（明言大脑服务器上那一份）：名称、简称、地址、税号、开户行、账号、联系人与电话……"
+             "只给要改的那几格；contact 写已有联系人的名字就改那一位（phone / role / wechat 跟着改他的），"
+             "没写 contact 时 phone 这些改主联系人的；add_contacts 加新的联系人。只有归属人和管理员能改。写操作，需用户确认",
+             _p({"customer_id": {"type": "integer", "description": "brain_customers 里的 id"},
+                 "name": {"type": "string", "description": "改名时填新名称"},
+                 "short_name": {"type": "string"}, "address": {"type": "string"},
+                 "tax_no": {"type": "string"}, "bank": {"type": "string"}, "bank_account": {"type": "string"},
+                 "industry": {"type": "string"}, "source_channel": {"type": "string"},
+                 "credit_note": {"type": "string"},
+                 "contact": {"type": "string", "description": "要改的那位联系人的名字（没有这位就加一位）"},
+                 "phone": {"type": "string"}, "role": {"type": "string"}, "wechat": {"type": "string"},
+                 "add_contacts": {"type": "array", "items": {"type": "object", "properties": {
+                     "name": {"type": "string"}, "phone": {"type": "string"},
+                     "role": {"type": "string"}, "wechat": {"type": "string"}, "note": {"type": "string"}}}}},
+                ["customer_id"]),
+             _brain_tools.brain_customer_update, False, needs_db=False,
+             preview=_brain_tools.preview_brain_customer_update),
     ToolSpec("brain_customer_delete",
              "删除明言大脑服务器上的一家客户（手机和电脑上都不再显示；只有归属人和管理员能删）。写操作，需用户确认",
              _p({"customer_id": {"type": "integer"}}, ["customer_id"]),
@@ -1934,7 +2057,7 @@ for _spec in (
              "顺带查草稿里有没有带着这一单上的原话（带着就会被抄到别的单上）。"
              "drafts 每一份照 skill_propose 的参数写；改已有那一条带 rule_id，看关掉它会怎样带 close=true；"
              "drafts 留空 = 照现有规则转一份（没有明言大脑转出的那份时先这样转一份，再拿它的文件名调 contract_diff）。"
-             "要花好几次模型调用、一两分钟。写操作，需用户确认（「优化转换规则」对话里不用）",
+             "要花好几次模型调用、一两分钟。只产文件，直接执行，不弹确认卡",
              _p({"drafts": {"type": "array", "items": _DRAFT_RULE,
                             "description": "要试的几份草稿规则；留空 = 照现有规则转一份"},
                  "file_ids": {"type": "array", "items": {"type": "integer"},
@@ -1947,14 +2070,15 @@ for _spec in (
                  "regress": {"type": "boolean", "description": "拿样本库回归，缺省 true"},
                  "sample_ids": {"type": "array", "items": {"type": "integer"},
                                 "description": "回归用哪几份样本（rule_sample_list 的编号）；不传 = 最近的几份"}}),
-             _rule_learn_tools.rule_trial, False, needs_ctx=True, preview=_rule_learn_tools.preview_rule_trial),
+             _rule_learn_tools.rule_trial, False, needs_ctx=True, preview=_rule_learn_tools.preview_rule_trial,
+             asks=False),
     ToolSpec("rule_sample_list",
              "列规则样本库：每份是一单的原件 + 员工开的那份单据，试转草稿规则时拿来回归。只读",
              _p({"layout": {"type": "string", "description": "只列哪一种单据（contract / order …）；空 = 全部"}}),
              _rule_learn_tools.rule_sample_list, True),
     ToolSpec("rule_sample_add",
              "存一份规则样本：一单的原件 + 员工开的那份单据（库里的文件编号），以后试转草稿规则时拿来回归。"
-             "总结完一单的规则、员工那份确认是对的时存。写操作，需用户确认",
+             "总结完一单的规则、员工那份确认是对的时存。直接执行，不弹确认卡",
              _p({"file_ids": {"type": "array", "items": {"type": "integer"},
                               "description": "原件；不传 = 这段对话里刚放进来的那几份（去掉 human_file_id）"},
                  "human_file_id": {"type": "integer", "description": "员工开的那份"},
@@ -2023,8 +2147,10 @@ TOOL_GROUPS: dict[str, tuple[str, str, tuple[str, ...]]] = {
                 "算一单的报价（只算 / 存成一版）、看价目表与加价规则、删价目行（都要看价权限）",
                 ("quote_preview", "quote_save", "price_books", "price_rows_delete")),
     "customers": ("客户与会话记录",
-                  "本机客户资料（合同落款用）的查改；明言大脑服务器上的客户（客户页，与手机端同一份）与会话记录（手机上录的拜访）的查看与删除",
+                  "侧栏「客户」页的客户（明言大脑服务器上，与手机端同一份）的查看、新建、修改、删除；"
+                  "会话记录（手机上录的拜访）的查看与删除；本机客户资料（合同落款用）的查改",
                   ("get_customer_info", "update_customer_info", "brain_customers", "brain_customer",
+                   "brain_customer_create", "brain_customer_update",
                    "brain_meetings", "brain_meeting", "brain_customer_delete", "brain_meeting_delete")),
     "todos": ("待办",
               "看、记、改、删自己手写的待办（能带提醒时间）",

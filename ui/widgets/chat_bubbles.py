@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -142,16 +143,21 @@ class ToolStrip(QFrame):
 
     Claude 的做法是让过程可查但不占版面——运营部想知道"这个数是查来的还是编的"，
     展开一看便知（这正是我们踩过编造数据的坑之后最需要的透明度）。
+
+    `wrote=True`（2026-11-05）：没弹确认卡、直接做了的写操作（只新增一条、只产一份文件的那几样）。
+    结果那一句不折进「展开」里，就摆在名字下面——干了什么一眼看得见；参数原值照旧在「展开」里。
     """
 
     #: 中文名只此一份（2026-10-27 挪到 `bll/ai/tool_names.py`，网页版同一份）
     _NAME_ZH = TOOL_NAME_ZH
 
-    def __init__(self, name: str, arguments: str, parent: QWidget | None = None) -> None:
+    def __init__(self, name: str, arguments: str, parent: QWidget | None = None, *,
+                 wrote: bool = False) -> None:
         super().__init__(parent)
         self.setObjectName("toolStrip")
         _fill_width(self)
         self._expanded = False
+        self._wrote = bool(wrote)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 7, 12, 7)
@@ -173,6 +179,11 @@ class ToolStrip(QFrame):
         self._toggle.clicked.connect(self._on_toggle)
         head.addWidget(self._toggle)
         layout.addLayout(head)
+
+        self._summary = body_label("")
+        self._summary.setProperty("class", "toolSummary")
+        self._summary.hide()
+        layout.addWidget(self._summary)
 
         self._detail = QWidget()
         dv = QVBoxLayout(self._detail)
@@ -209,10 +220,24 @@ class ToolStrip(QFrame):
         self._result.setText(_clip(text, _TOOL_RESULT_LIMIT))
         self._result.show()
         self._result_caption.show()
+        if self._wrote and text:
+            self._summary.setText(_clip(text, _TOOL_RESULT_LIMIT))
+            self._summary.show()
         self._status.setText("已完成")
         self._status.setProperty("state", "done")
         self._status.style().unpolish(self._status)
         self._status.style().polish(self._status)
+
+
+class _CardItem:
+    """多项确认卡上的一项：勾选框（名字）、说明、参数原值、结果那一行。"""
+
+    def __init__(self, call_id: str, name: str, box, result: QLabel) -> None:
+        self.call_id = call_id
+        self.name = name
+        self.box = box
+        self.result = result
+        self.done = False
 
 
 class ConfirmCard(QFrame):
@@ -220,36 +245,68 @@ class ConfirmCard(QFrame):
 
     视觉上刻意区别于其他消息——橙色警示边 + 更重的底色。这是全应用唯一
     "AI 想改你的数据"的时刻，必须一眼看见、不能划过去。
+
+    2026-11-05 用户「放行过于繁琐，最好让用户尽量少点按钮」：模型一次交来几项要确认的写操作时合成一张卡
+    （`items` 多于一项）——每一项一个勾选框（缺省勾上）、照旧摆参数原值，点一次「确认执行」做勾上的那几项，
+    「取消」一项都不做。只有一项时样子与原来一模一样。
     """
 
     decided = Signal(bool)
 
     def __init__(self, name: str, description: str, arguments: str,
-                 parent: QWidget | None = None) -> None:
+                 parent: QWidget | None = None, *, items: list | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("confirmCard")
         _fill_width(self)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 11, 14, 12)
         layout.setSpacing(7)
+        self._items: list[_CardItem] = []
+        many = [it for it in (items or []) if isinstance(it, dict)]
 
-        zh = ToolStrip._NAME_ZH.get(name, name)
-        # 标题就是那一问（2026-10-15：原先写「需要你确认：X」，「需要你…」的口吻按不留提醒删了）
-        title = QLabel(f"确认{zh}？")
-        title.setProperty("class", "confirmTitle")
-        layout.addWidget(title)
+        if len(many) <= 1:
+            zh = ToolStrip._NAME_ZH.get(name, name)
+            # 标题就是那一问（2026-10-15：原先写「需要你确认：X」，「需要你…」的口吻按不留提醒删了）
+            title = QLabel(f"确认{zh}？")
+            title.setProperty("class", "confirmTitle")
+            layout.addWidget(title)
 
-        if description:
-            desc = body_label(description)
-            desc.setProperty("class", "confirmDesc")
-            layout.addWidget(desc)
+            if description:
+                desc = body_label(description)
+                desc.setProperty("class", "confirmDesc")
+                layout.addWidget(desc)
 
-        cap = QLabel("将写入的内容")
-        cap.setProperty("class", "confirmCaption")
-        layout.addWidget(cap)
-        args = body_label(arguments)
-        args.setProperty("class", "confirmArgs")
-        layout.addWidget(args)
+            cap = QLabel("将写入的内容")
+            cap.setProperty("class", "confirmCaption")
+            layout.addWidget(cap)
+            args = body_label(arguments)
+            args.setProperty("class", "confirmArgs")
+            layout.addWidget(args)
+        else:
+            title = QLabel(f"确认这 {len(many)} 项？")
+            title.setProperty("class", "confirmTitle")
+            layout.addWidget(title)
+            for it in many:
+                item_name = str(it.get("name") or "")
+                box = QCheckBox(ToolStrip._NAME_ZH.get(item_name, item_name))
+                box.setChecked(True)
+                box.setProperty("class", "confirmItem")
+                box.toggled.connect(self._sync_ok)
+                layout.addWidget(box)
+                facts = str(it.get("facts") or "")
+                if facts:
+                    desc = body_label(facts)
+                    desc.setProperty("class", "confirmDesc")
+                    layout.addWidget(desc)
+                args = body_label(str(it.get("arguments") or ""))
+                args.setProperty("class", "confirmArgs")
+                layout.addWidget(args)
+                result = QLabel("")
+                result.setProperty("class", "confirmState")
+                result.setWordWrap(True)
+                result.hide()
+                layout.addWidget(result)
+                self._items.append(_CardItem(str(it.get("call_id") or ""), item_name, box, result))
 
         row = QHBoxLayout()
         row.setSpacing(8)
@@ -272,16 +329,41 @@ class ConfirmCard(QFrame):
         self._cancel.clicked.connect(lambda: self._decide(False))
         wire_button_cursors(self)
 
+    def _sync_ok(self) -> None:
+        """一项都没勾就没什么可确认的：「确认执行」灰着（不说为什么，铁律 12）。"""
+        self._ok.setEnabled(any(it.box.isChecked() for it in self._items))
+
+    def skipped(self) -> list[str]:
+        """多项卡上人勾掉的那几项（工具调用编号）；一项的卡恒为空。"""
+        return [it.call_id for it in self._items if not it.box.isChecked()]
+
     def _decide(self, approved: bool) -> None:
         self._ok.setEnabled(False)
         self._cancel.setEnabled(False)
+        for it in self._items:
+            it.box.setEnabled(False)
         self._state.setText("已确认，执行中…" if approved else "已取消，未执行。")
         self._state.show()
         self.decided.emit(approved)
 
-    def mark_done(self, result: str) -> None:
-        self._state.setText(_clip((result or "").strip(), _TOOL_RESULT_LIMIT))
-        self._state.show()
+    def mark_done(self, result: str, name: str = "") -> bool:
+        """写回一项的结果；回这张卡上的每一项是不是都有结果了。多项卡按先后找第一项还没结果、名字对得上的那一项
+        （执行就是按卡上的先后）；名字一项都对不上就落在第一项还没结果的上面。"""
+        text = _clip((result or "").strip(), _TOOL_RESULT_LIMIT)
+        if not self._items:
+            self._state.setText(text)
+            self._state.show()
+            return True
+        pending = [it for it in self._items if not it.done]
+        target = next((it for it in pending if it.name == name), pending[0] if pending else None)
+        if target is not None:
+            target.done = True
+            target.result.setText(text)
+            target.result.show()
+        if all(it.done for it in self._items):
+            self._state.hide()
+            return True
+        return False
 
 
 class NoticeLine(QLabel):

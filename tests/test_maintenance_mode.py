@@ -286,8 +286,8 @@ def test_propose_records_session_and_turn(tmp_path, monkeypatch) -> None:
     ]))
     ev = Events()
     state = svc.run_turn(sid, "记一条规矩", ev)
-    assert state is not None, "skill_propose 是写操作，该弹确认卡片"
-    svc.resume(state, True, ev)
+    # 2026-11-05 起新提一条规则（待确认的提议）直接交、不弹卡（用户拍板「只新增的直接做」）
+    assert state is None and "confirm_required" not in ev.kinds()
 
     conn = db.connect(db_path)
     try:
@@ -304,13 +304,16 @@ def test_propose_cancelled_leaves_nothing(tmp_path, monkeypatch) -> None:
     svc, db_path = make_service(tmp_path)
     sid = svc.create_session("普通")
     _fake_check(monkeypatch)
+    # 交完当场生效（confirm_now）的照旧要确认卡（2026-11-05 起只有新提一条直接交）
     monkeypatch.setattr(cs, "chat", scripted_chat([
         _tool_round("skill_check", '{"title": "x", "body": "y"}'),
-        _tool_round("skill_propose", '{"title": "x", "body": "y"}'),
+        _tool_round("skill_propose", '{"title": "x", "body": "y", "confirm_now": true}'),
         ChatResult(content="好，不记了。"),
     ]))
     ev = Events()
-    state = svc.run_turn(sid, "记一条", ev)
+    state = svc.run_turn(sid, "记一条，直接生效", ev)
+    assert state is not None
+    assert [p["name"] for k, p in ev.items if k == "confirm_required"] == ["skill_propose"]
     svc.resume(state, False, ev)      # 用户点取消
     conn = db.connect(db_path)
     try:

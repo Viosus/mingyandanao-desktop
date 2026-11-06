@@ -82,6 +82,8 @@ TOOL_NAME_ZH = {
     "brain_customers": "列手机端客户", "brain_customer": "看手机端客户",
     "brain_meetings": "列会话记录", "brain_meeting": "看一场会话记录",
     "brain_customer_delete": "删除手机端客户", "brain_meeting_delete": "删除会话记录",
+    # 2026-11-05：明言AI 在客户页新建 / 改客户（与手机端同一份）
+    "brain_customer_create": "新建客户", "brain_customer_update": "改客户信息",
     # 2026-10-16：规则学习（`bll/ai/rule_learn_tools.py`）
     "contract_diff": "对照两份合同", "rule_trial": "按草稿试转",
     "rule_sample_list": "查看规则样本", "rule_sample_add": "存一份规则样本", "rule_sample_delete": "删除规则样本",

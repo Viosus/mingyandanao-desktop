@@ -271,7 +271,8 @@ def test_a_tool_that_needs_no_db_runs_while_the_db_is_unreachable(tmp_path, monk
 #: 不碰库的工具（2026-10-14 起多了待办与明言大脑客户 / 会话记录那几个：待办存在本机文件、那两页的数据在明言大脑服务器上）
 _NO_DB = {"web_search", "todo_list", "todo_add", "todo_update", "todo_delete",
           "brain_customers", "brain_customer", "brain_meetings", "brain_meeting",
-          "brain_customer_delete", "brain_meeting_delete"}
+          "brain_customer_delete", "brain_meeting_delete",
+          "brain_customer_create", "brain_customer_update"}
 
 
 def test_tool_spec_default_still_needs_the_db() -> None:

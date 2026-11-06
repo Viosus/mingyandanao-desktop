@@ -25,6 +25,24 @@ import type {
 let uid = 1
 const nextUid = () => uid++
 
+/** 一张确认卡在消息流里的样子（2026-11-05：几项合成一张卡时每一项一个勾，缺省勾上） */
+function cardItem(card: CardJson): ChatItem {
+  const n = card.items?.length || 0
+  return { kind: 'card', uid: nextUid(), card, state: 'waiting', result: '',
+    picks: Array.from({ length: n }, () => true), results: Array.from({ length: n }, () => '') }
+}
+
+/** 等人点卡时输入框上面那一句（几项的卡说几项） */
+function waitingHint(card: CardJson | null | undefined): string {
+  const n = card?.items?.length || 0
+  return n > 1 ? zh.result.waitingConfirmMany(n) : zh.result.waitingConfirm
+}
+
+/** 多项卡（两项以上）才逐项摆勾选框 */
+export function cardMany(card: CardJson): boolean {
+  return (card.items?.length || 0) > 1
+}
+
 export const chat = reactive({
   meta: null as ChatMeta | null,
   /** 右半边 AI 栏开着没有（整页明言AI 时不算） */
@@ -171,8 +189,8 @@ function show(detail: SessionDetail): void {
   chat.older = history.length > n ? history.slice(0, -n) : []
   for (const turn of history.slice(-n)) chat.items.push(...turnItems(turn))
   if (detail.card) {
-    chat.items.push({ kind: 'card', uid: nextUid(), card: detail.card, state: 'waiting', result: '' })
-    chat.busyHint = zh.result.waitingConfirm
+    chat.items.push(cardItem(detail.card))
+    chat.busyHint = waitingHint(detail.card)
   }
   if (detail.job_id) {
     chat.busy = true
@@ -374,7 +392,8 @@ function onEvent(ev: ChatEvent): void {
     case 'tool_call': {
       discardEmptyBlock()
       chat.items.push({ kind: 'tool', uid: nextUid(), done: false, open: false,
-        tool: { name: ev.name || '', zh: ev.zh || '', arguments: ev.arguments || '', result: '', cancelled: false } })
+        tool: { name: ev.name || '', zh: ev.zh || '', arguments: ev.arguments || '', result: '', cancelled: false,
+          wrote: !!ev.wrote } })
       chat.turnTools.push(ev.name || '')
       return
     }
@@ -386,18 +405,27 @@ function onEvent(ev: ChatEvent): void {
         live.done = true
         return
       }
-      // 写操作没有工具条（确认卡把它替下去了）：结果写回那张卡
-      const card = [...chat.items].reverse().find((i) => i.kind === 'card' && i.state === 'running')
+      // 写操作没有工具条（确认卡把它替下去了）：结果写回那张卡。几项合成一张卡时按卡上的先后一项一项写回，
+      // 都有结果了这张卡才算做完（2026-11-05）
+      const card = [...chat.items].reverse().find((i) => i.kind === 'card' && i.state === 'running' && !cardSettled(i))
       if (card && card.kind === 'card') {
-        card.state = 'done'
-        card.result = ev.result || ''
+        const items = card.card.items || []
+        if (items.length > 1) {
+          let at = items.findIndex((it, i) => !card.results[i] && it.name === ev.name)
+          if (at < 0) at = card.results.findIndex((r) => !r)
+          if (at >= 0) card.results[at] = ev.result || ''
+          if (card.results.every((r) => r)) card.state = 'done'
+        } else {
+          card.state = 'done'
+          card.result = ev.result || ''
+        }
       }
       return
     }
     case 'confirm':
       discardEmptyBlock()
-      if (ev.card) chat.items.push({ kind: 'card', uid: nextUid(), card: ev.card, state: 'waiting', result: '' })
-      chat.busyHint = zh.result.waitingConfirm
+      if (ev.card) chat.items.push(cardItem(ev.card))
+      chat.busyHint = waitingHint(ev.card)
       return
     case 'navigate':
       if (ev.page) {
@@ -438,7 +466,7 @@ function follow(jobId: string): void {
       finishStreaming()
       clearStream()
       chat.busy = false
-      chat.busyHint = result?.state === 'confirm' ? zh.result.waitingConfirm : ''
+      chat.busyHint = result?.state === 'confirm' ? waitingHint(result.card) : ''
       if (result?.wrote || result?.todos) {
         chat.sideTick += 1
         void refreshBadges()
@@ -465,9 +493,10 @@ export async function decideCard(item: Extract<ChatItem, { kind: 'card' }>, appr
   chat.busyHint = ''
   chat.busy = true
   chat.turnTools = []
+  const skip = (item.card.items || []).filter((_it, i) => !item.picks[i]).map((it) => it.call_id)
   try {
     const got = await api<{ job_id: string }>(`chat/sessions/${sid}/confirm`, {
-      method: 'POST', body: { approved, pages: builtPages() } })
+      method: 'POST', body: { approved, pages: builtPages(), skip } })
     follow(got.job_id)
   } catch (err) {
     chat.busy = false
@@ -476,7 +505,12 @@ export async function decideCard(item: Extract<ChatItem, { kind: 'card' }>, appr
 }
 
 export function cardTitle(card: CardJson): string {
-  return zh.data.confirmTitle(card.zh || card.name)
+  return cardMany(card) ? zh.data.confirmManyTitle(card.items?.length || 0) : zh.data.confirmTitle(card.zh || card.name)
+}
+
+/** 多项卡每一项都有结果了（一项的卡看 state） */
+function cardSettled(item: Extract<ChatItem, { kind: 'card' }>): boolean {
+  return cardMany(item.card) ? item.results.every((r) => r) : item.state === 'done'
 }
 
 // ---------------------------------------------------------------- 放进对话的文件

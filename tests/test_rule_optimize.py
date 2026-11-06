@@ -191,6 +191,7 @@ FILES = [{"file_id": 21, "name": "员工开的.xls", "role": "human", "batch": T
 
 def test_an_optimize_chat_runs_trials_without_a_card_and_stops_out_of_scope_rules(svc, monkeypatch) -> None:
     import bll.ai.chat_service as cs
+    from bll.ai.llm_client import ChatResult
     from bll.rules import assistant
 
     sid = svc.create_session("优化", mode="rule_learn")
@@ -203,7 +204,8 @@ def test_an_optimize_chat_runs_trials_without_a_card_and_stops_out_of_scope_rule
     replies = [_call("c1", "rule_trial", {}),
                _call("c2", "skill_propose", {**draft, "feature": "format", "layout": "forms"}),
                _call("c3", "skill_check", draft),
-               _call("c4", "skill_propose", draft)]
+               _call("c4", "skill_propose", draft),
+               ChatResult(content="交了。")]
 
     def fake(messages, **_kw):
         sent.append(messages)
@@ -220,15 +222,19 @@ def test_an_optimize_chat_runs_trials_without_a_card_and_stops_out_of_scope_rule
     assert len(seen) == 1 and seen[0][1] is not None, "试转不弹卡、直接跑，手上拿得到任务"
     wide = next(p for k, p in events if k == "tool_result" and p["name"] == "skill_propose")
     assert wide.get("cancelled") and wide["result"].startswith("没有交：这个对话只许改"), wide
-    card = next(p for k, p in events if k == "confirm_required")
-    assert card["name"] == "skill_propose", "交规则照旧弹卡"
-    assert json.loads(card["arguments"]) == {**draft, "feature": "format", "layout": "contract"}, \
-        "卡上摆的是补过缺省的参数；补过之后查过的那一份对得上"
-    assert state is not None and state.rule_task == optimize.make("contract")
+    # 新提一条规则 2026-11-05 起直接交（只新增的直接做）；交上去的是补过缺省的参数，补过之后查过的那一份对得上
+    assert not any(k == "confirm_required" for k, _p in events)
+    sent_call = [p for k, p in events if k == "tool_call" and p["name"] == "skill_propose"][-1]
+    assert json.loads(sent_call["arguments"]) == {**draft, "feature": "format", "layout": "contract"}
+    last = [p for k, p in events if k == "tool_result" and p["name"] == "skill_propose"][-1]
+    assert not last.get("cancelled"), last
+    assert state is None
 
 
-def test_without_the_task_or_after_leaving_the_mode_trials_ask_first(svc, monkeypatch) -> None:
+def test_without_the_task_or_after_leaving_the_mode_trials_run_without_the_task(svc, monkeypatch) -> None:
+    """2026-11-05 起试转只产文件、一律直接跑（原先没有任务的对话里要先弹卡）；没有任务就不按任务补缺省。"""
     import bll.ai.chat_service as cs
+    from bll.ai.llm_client import ChatResult
 
     seen: list = []
     _fake_trial(monkeypatch, seen)
@@ -237,11 +243,14 @@ def test_without_the_task_or_after_leaving_the_mode_trials_ask_first(svc, monkey
     optimize.save(moved, optimize.make("contract"))
     svc.set_session_mode(moved, "normal")
     for sid in (plain, moved):
-        monkeypatch.setattr(cs, "chat", lambda messages, **_kw: _call("c1", "rule_trial", {}))
+        replies = [_call("c1", "rule_trial", {}), ChatResult(content="转了。")]
+        monkeypatch.setattr(cs, "chat", lambda messages, **_kw: replies.pop(0))
         events: list = []
         state = svc.run_turn(sid, "试一下", lambda kind, payload: events.append((kind, payload)), context_files=FILES)
-        assert any(k == "confirm_required" for k, _p in events), sid
-        assert state is not None and state.rule_task is None and seen == []
+        assert not any(k == "confirm_required" for k, _p in events), sid
+        assert state is None
+    assert [task for _args, task in seen] == [None, None]
+    assert all(args == {} for args, _task in seen)
 
 
 # ---------------------------------------------------------------- 试转与对照：不只认合同

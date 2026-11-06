@@ -397,6 +397,8 @@ def _title_from(uc: hub_mod.UserChat, sid: int, text: str) -> None:
 class ConfirmBody(BaseModel):
     approved: bool = False
     pages: list[str] | None = None
+    #: 几项合成一张卡时人勾掉的那几项（工具调用编号，2026-11-05）
+    skip: list[str] | None = None
 
 
 @router.post("/chat/sessions/{sid}/confirm")
@@ -409,7 +411,7 @@ def confirm(sid: int, body: ConfirmBody, request: Request, user: WebUser = Depen
         uc.cards.pop(sid, None)
         if turn is None:
             raise bad_request(hub_mod.STALE_CARD)
-        job = state.jobs.submit(user.key, "chat", hub_mod.resume_job(uc, sid, turn, body.approved, body.pages),
+        job = state.jobs.submit(user.key, "chat", hub_mod.resume_job(uc, sid, turn, body.approved, body.pages, body.skip or ()),
                                 heavy=True)
         uc.running[sid] = job.id
     return {"job_id": job.id}

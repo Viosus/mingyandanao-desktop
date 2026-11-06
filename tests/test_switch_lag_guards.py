@@ -344,7 +344,7 @@ def test_a_finished_write_tool_in_the_chat_marks_the_home_folders_dirty(monkeypa
         assert not orders.folders_stale(), "刚列过，此刻不该是过期的"
 
         done: list = []
-        chat._last_confirm_card = SimpleNamespace(mark_done=lambda r: done.append(r))   # noqa: SLF001
+        chat._last_confirm_card = SimpleNamespace(mark_done=lambda r, n="": done.append(r) or True)   # noqa: SLF001
         chat._on_tool_result({"name": "create_order", "result": "已新建一单（订单号「JX260925001」）"})  # noqa: SLF001
         assert done == ["已新建一单（订单号「JX260925001」）"] and chat._last_confirm_card is None  # noqa: SLF001
         assert orders._folders_dirty and orders.folders_stale()             # noqa: SLF001
@@ -367,7 +367,7 @@ def test_a_finished_write_tool_in_the_chat_marks_the_home_folders_dirty(monkeypa
         assert calls == [1, 1, 1]
 
         # 人点了「取消」：什么都没改，不报
-        chat._last_confirm_card = SimpleNamespace(mark_done=lambda r: done.append(r))   # noqa: SLF001
+        chat._last_confirm_card = SimpleNamespace(mark_done=lambda r, n="": done.append(r) or True)   # noqa: SLF001
         chat._on_tool_result({"name": "create_order", "result": "用户取消了该操作，未执行。",  # noqa: SLF001
                               "cancelled": True})
         assert not orders.folders_stale()
