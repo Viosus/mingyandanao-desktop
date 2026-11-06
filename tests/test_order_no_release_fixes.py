@@ -212,10 +212,16 @@ def test_two_split_contracts_rendered_in_the_same_second_land_in_two_files(monke
 
 
 def test_every_default_export_name_goes_through_fresh_path():
-    for rel in ("bll/exports_contract_xls.py", "bll/exports_order_xls.py",
-                "bll/exports_statement_xls.py", "bll/exports_contract.py"):
+    # 合同、订单、大合同 2026-11-05 起走 `exports.doc_file_name`（日期 + 客户 + 项目 + 单据），它里面照样过 `fresh_path`
+    for rel in ("bll/exports_contract_xls.py", "bll/exports_order_xls.py", "bll/exports_contract.py",
+                "bll/exports_big_contract.py"):
         src = (ROOT / rel).read_text(encoding="utf-8")
-        assert "_exports.fresh_path(_exports.export_root() /" in src, rel
+        assert "_exports.doc_file_name(" in src, rel
+    assert "_exports.fresh_path(_exports.export_root() /" in (ROOT / "bll/exports_statement_xls.py").read_text(
+        encoding="utf-8")
+    exports_src = (ROOT / "bll/exports.py").read_text(encoding="utf-8")
+    body = exports_src.split("def doc_file_name", 1)[1].split("\ndef ", 1)[0]
+    assert "return fresh_path(" in body
 
 
 # ---------------------------------------------------------------- 明言AI 能按编号打开没号的单

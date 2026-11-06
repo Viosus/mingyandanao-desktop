@@ -33,11 +33,11 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-from bll import clock, company
+from bll import company
 from bll import exports as _exports
 from bll import exports_piece_sheet as sheet
 from bll.exports_contract import find_template, require_price_permission
-from bll.exports_order import collect_order_sheet, safe_part, zh_date
+from bll.exports_order import collect_order_sheet, zh_date
 
 TEMPLATE_NAME = "订单.xlsx"
 _WHAT = "订单"
@@ -218,9 +218,9 @@ def render_order_sheet(data: dict, values: dict, *,
         missing.append(said)
 
     if out_path is None:
-        tag = safe_part(sheet.text_of(data.get("customer"))) or "未提供客户"
-        no = safe_part(sheet.text_of(data.get("contract_no"))) or "无订单号"
-        out_path = _exports.fresh_path(_exports.export_root() / f"订单_{tag}_{no}_{clock.stamp()}.xlsx")
+        # 缺省产物名：日期 + 客户 + 项目 + 「订单」（`exports.doc_file_name`，2026-11-05 规则「输出文件命名规则」写进程序）
+        out_path = _exports.doc_file_name("订单", sheet.text_of(data.get("customer")),
+                                          sheet.text_of(data.get("project_name")))
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     wb.save(str(out))

@@ -122,7 +122,9 @@ def test_pending_and_other_features_stay_out() -> None:
 def test_the_shipped_rules_cover_what_the_old_sections_did() -> None:
     """随包规则替了原先整节接的 common + 版式那一节：填合同 10 条、合同加图纸 15 条、整理成文 0 条。
     2026-11-05 规则归类：每家厂都一样的那几条从公司库挪进随包（加工要求通用写法、不写进单据的玻璃、玻璃肋、聊天里的单价、
-    改过的单子），填合同多 5 条。"""
+    改过的单子），填合同多 5 条。同日用户「把所有适用于合同的规则都适用于大合同、订单、订货明细」：订单、订货明细
+    也带合同那几条（填订单 15 条、订货明细 12 条：标题带「加工要求」「配置」的那三条在订货明细上没有交给它们的那一步），
+    只有「合同上的加工要求在最右边一整栏」仍只管合同。"""
     from bll.knowledge.assemble import Context, assemble
     from bll.knowledge.sources import load_shipped
 
@@ -131,8 +133,12 @@ def test_the_shipped_rules_cover_what_the_old_sections_did() -> None:
     assert len(assemble(Context(feature="format", layout="contract"), pages=pages).rules) == 15
     assert len(assemble(Context(feature="format", layout="contract", drawing=True), pages=pages).rules) == 20
     assert assemble(Context(feature="format", layout=""), pages=pages).rules == []
+    assert len(assemble(Context(feature="format", layout="order"), pages=pages).rules) == 15
+    assert len(assemble(Context(feature="format", layout="detail"), pages=pages).rules) == 12
+    contract_only = {p.slug for p in pages if p.layout == "contract"}
+    assert contract_only == {"fmt-contract-requirements-column"}
     must = assemble(Context(feature="format", layout="order"), pages=pages).must_titles
-    assert must == ["提货方式只在原文明确说了才回答"]
+    assert must == ["提货方式只在原文明确说了才回答", "合同抬头：表上印好的不抄"]
 
 
 def test_the_form_prompt_names_the_must_rules_after_the_source(monkeypatch) -> None:

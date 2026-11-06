@@ -154,7 +154,9 @@ def test_render_fills_the_order_in_place(out_dir):
     oid = _seed(conn)
     path, missing, note = exports_order_xls.render_order_xlsx(conn, oid, _VALUES)
     assert path.is_file() and path.parent == out_dir
-    assert path.name.startswith("订单_山东冠鲁建设有限公司_JX260811001")
+    from bll import clock
+  # 缺省产物名：日期 + 客户 + 项目 + 单据（2026-11-05 规则「输出文件命名规则」写进程序）
+    assert path.name.startswith(clock.today_str().replace("-", "") + "山东冠鲁建设有限公司") and path.name.endswith("订单.xlsx")
     assert missing == [], missing
     ws = _sheet(path)
     text = _texts(ws)
@@ -319,7 +321,7 @@ def test_form_flow_routes_the_order_form_to_the_order_renderer(monkeypatch, tmp_
 
     paths, note = _Host()._render_order(_Spec(oid), _VALUES)
     assert [p.suffix for p in paths] == [".xlsx"]
-    assert paths[0].name.startswith("订单_")
+    assert paths[0].name.endswith("订单.xlsx")
     assert "订单.xlsx" in note
 
 

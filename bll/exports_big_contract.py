@@ -36,7 +36,7 @@ import re
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
-from bll import clock, company
+from bll import company
 from bll import exports as _exports
 
 TEMPLATE_NAME = "大合同.docx"
@@ -593,8 +593,6 @@ def render_big_contract(data: dict, values: dict, *, out_path: str | Path | None
     `price_tax` / `price_freight`（原件说的含不含税、含不含运费，`price_fixed`）、`receiver`、`order_signer`、`acceptor`。
     带价文书：没有看价权限抛 PermissionError；找不到模板、没有明细（`allow_empty` 关着）抛 ValueError。"""
     from bll.exports_contract import _wipe_doc_properties, require_price_permission
-    from bll.exports_order import safe_part
-
     require_price_permission()
     missing = list(missing or [])
     template = find_template()
@@ -645,9 +643,9 @@ def render_big_contract(data: dict, values: dict, *, out_path: str | Path | None
         missing.append(note_company)
 
     if out_path is None:
-        tag = safe_part(filled.get("customer") or "") or "未提供客户"
-        no = safe_part(filled.get("contract_no") or "") or "无订单号"
-        out_path = _exports.fresh_path(_exports.export_root() / f"工程玻璃定作加工合同_{tag}_{no}_{clock.stamp()}.docx")
+        # 缺省产物名：日期 + 客户 + 项目 + 「合同」（`exports.doc_file_name`，2026-11-05）
+        out_path = _exports.doc_file_name("合同", filled.get("customer") or "", filled.get("project_name") or "",
+                                          suffix=".docx")
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     _wipe_doc_properties(doc)

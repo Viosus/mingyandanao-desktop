@@ -178,7 +178,7 @@ _CONTEXTS = (
 def _old_rule_pick(ctx, pages):
     """拆判据（2026-10-05）之前 `assemble` 挑规则那一段，原样冻结在这里：(规则编号的顺序, 命中词记账)。"""
     from bll.knowledge import assemble as A
-    from bll.knowledge.model import is_inbox_page, is_rule
+    from bll.knowledge.model import has_step_in, is_inbox_page, is_rule
 
     owner = ctx.owner if ctx.owner is not None else ""
     probe = A._fold((ctx.text_probe or "")[:20000])                       # noqa: SLF001
@@ -195,6 +195,8 @@ def _old_rule_pick(ctx, pages):
             continue
         if page.doc_kind and page.doc_kind not in ctx.doc_kinds:
             continue
+        if is_rule(page) and not has_step_in(page, ctx.layout):
+            continue        # 2026-11-05：管合同的配置 / 加工要求规则在订货明细上没有那一步（同装配，`model.has_step_in`）
         hit, words = A._customer_hit(page, ctx, probe, folded)           # noqa: SLF001
         if not hit:
             continue
@@ -391,8 +393,8 @@ def test_the_window_lists_what_the_conversion_would_carry(monkeypatch, db_file, 
         heads = [win.panel.table.horizontalHeaderItem(c).text() for c in range(win.panel.table.columnCount())]
         assert heads[0] == "哪一组"
         if layout in ("contract", "contract_flat"):
-            # 合同 = 各种单据（旧的 common）+ 合同那几条
-            assert groups >= {"forms", "layout"}
+            # 合同 = 管合同的那几条：2026-11-05 起随包里原先写「各种单据」的那几条也勾了订货明细，照抄出来的都是勾了几种的
+            assert groups >= {"layout"}
             # 勾了几种版式的（2026-11-05 归类时挪进随包的那几条：合同、订单、订货明细）只要里面有合同就算
             from bll.knowledge.model import layout_set
 
@@ -993,8 +995,11 @@ def test_the_list_agrees_with_the_count_when_a_personal_hide_covers_a_company_ru
     from tests.rules_fixtures import insert_rule
 
     as_user(_who(caps.KB_REVIEW, caps.RULES_EDIT))
+    from bll.knowledge.model import layout_set
+
+    # 随包里原先写「各种单据」的那几条 2026-11-05 起写的是「合同、订单、对账单、订货明细」
     first = next(line.page for line in rules_for(_ctx("contract"))
-                 if line.page.source == "shipped" and line.page.layout == "forms")
+                 if line.page.source == "shipped" and "order" in (layout_set(line.page.layout) or ()))
     conn = db.connect()
     try:
         for owner, title, status in (("", "公司改的各种单据", "confirmed"), ("sales", "我关掉", "hidden")):
@@ -1063,9 +1068,13 @@ def test_the_detail_path_now_carries_the_rules(tmp_path, monkeypatch) -> None:
     assert path and seen
     want = assemble(_ctx("detail"))
     assert [p.title for p in want.rule_pages if p.source != "shipped"] == ["都适用的那条", "明细的那条"]
-    # 随包的：明细自己那一条，加上 2026-11-05 归类时从公司库挪进随包、版式里勾了订货明细的那四条
+    # 随包的：2026-11-05 起管合同的那几条也管订货明细（用户「把所有适用于合同的规则都适用于大合同、订单、订货明细」），
+    # 标题带「配置」「加工要求」的那三条在订货明细上没有那一步、不带（`model.has_step_in`）；
+    # 加上明细自己那一条与归类时从公司库挪进随包的那四条
     assert [p.slug for p in want.rule_pages if p.source == "shipped"] == [
-        "fmt-detail-remarks", "不写入合同的玻璃", "比对组-玻璃肋也要做", "jx-chat-unit-price", "比对组-改过的单子与手写记号"]
+        "fmt-customer-vs-project", "fmt-customer-on-stamp", "fmt-date-style", "fmt-delivery-mode", "fmt-delivery-date",
+        "fmt-contract-header", "fmt-contract-money-copy", "fmt-detail-remarks", "不写入合同的玻璃",
+        "比对组-玻璃肋也要做", "jx-chat-unit-price", "比对组-改过的单子与手写记号"]
     assert RULES_HEAD_HARD in seen[-1]          # 带着随包那条明细规则（程序规则）时是这一版抬头
     for p in want.rule_pages:
         assert f"【{p.title}】" in seen[-1]

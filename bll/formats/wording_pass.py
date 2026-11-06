@@ -411,13 +411,8 @@ def enabled_for(layout_key: str, cfg: dict | None = None) -> bool:
 
 # ---------------------------------------------------------------- 规则怎么分
 
-def is_config_rule(page) -> bool:
-    return "配置" in str(getattr(page, "title", "") or "")
-
-
-def is_requirements_rule(page) -> bool:
-    title = str(getattr(page, "title", "") or "")
-    return "加工要求" in title and "最右边" not in title
+#: 按标题分步的两个判据只在 `knowledge.model`（装配判「订货明细上有没有那一步」也用它们，2026-11-05）
+from bll.knowledge.model import is_config_rule, is_requirements_rule  # noqa: E402,F401
 
 
 def split_rules(rule_pages) -> tuple[list, list, list]:

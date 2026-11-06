@@ -126,7 +126,10 @@ def test_render_fills_contract_in_place(out_dir):
               "customer_bank_account": "6222000000", "customer_tel": "13800000000",
               "edge": "精磨", "temper": "全钢", "packaging": "标准木箱", "requirements": "精磨四边"}
     path, missing, note = exports_contract.render_contract_docx(conn, oid, values)
-    assert path.is_file() and path.parent == out_dir and path.name.startswith("工程玻璃定作加工合同_甲公司_JX260811001")
+    from bll import clock
+  # 缺省产物名：日期 + 客户 + 项目 + 单据（2026-11-05 规则「输出文件命名规则」写进程序）
+    assert path.is_file() and path.parent == out_dir
+    assert path.name == clock.today_str().replace("-", "") + "甲公司一期幕墙合同.docx"
     assert missing == [], missing
     text = _text(path)
     assert "{{" not in text
@@ -337,7 +340,7 @@ def test_the_contract_carries_no_strangers_name_in_its_properties(out_dir):
 
 def test_the_contract_number_box_prints_the_order_number(out_dir):
     """2026-10-23 只用订单号：大合同「合同编号」那一格印这一单的订单号，表单里带进来的纸面合同号不采信；
-    这一单没有订单号就空着，文件名写「无订单号」，附件页那一行叫「订单号」。"""
+    这一单没有订单号就空着，附件页那一行叫「订单号」；文件名 2026-11-05 起不带订单号。"""
     conn = db.connect(":memory:")
     oid = _seed(conn)
     values = {"customer": "甲公司", "contract_no": "20260814051-1", "edge": "精磨"}
@@ -348,7 +351,7 @@ def test_the_contract_number_box_prints_the_order_number(out_dir):
     conn.execute("UPDATE orders SET order_no = '' WHERE id = ?", (oid,))
     conn.commit()
     path, missing, _note = exports_contract.render_contract_docx(conn, oid, values)
-    assert "无订单号" in path.name and "无合同号" not in path.name
+    assert "无订单号" not in path.name and "无合同号" not in path.name and path.stem.split("_")[0].endswith("合同")
     text = _text(path)
     assert "JX260811001" not in text and "20260814051-1" not in text and "{{" not in text
     assert any("订单号" in m for m in missing), missing

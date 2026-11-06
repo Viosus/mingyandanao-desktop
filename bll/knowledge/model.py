@@ -169,6 +169,31 @@ def legacy_layout(value) -> str:
     return norm.split(",", 1)[0]
 
 
+def is_config_rule(page) -> bool:
+    """标题带「配置」的规则归产品名称那一步（`wording_pass.split_rules`；2026-10-19 起转合同时填表那一次不带它）。"""
+    return "配置" in str(getattr(page, "title", "") or "")
+
+
+def is_requirements_rule(page) -> bool:
+    """标题带「加工要求」的规则归整理加工要求那一步（「合同上的加工要求在最右边一整栏」说的是表的样子，不算）。"""
+    title = str(getattr(page, "title", "") or "")
+    return "加工要求" in title and "最右边" not in title
+
+
+def has_step_in(page, layout: str) -> bool:
+    """这一条规则在这一种版式上有没有交给它的那一步（2026-11-05）。管合同的规则也管订货明细（用户「把所有适用于合同的
+    规则都适用于大合同、订单、订货明细」），可订货明细那张表**没有加工要求那一段、也不改写产品名称**：合同那边归配置那一步、
+    加工要求那一步的规则到了订货明细没地方去，交给整理表格的那一次反倒会被照着用——真跑订货明细组1，模型把整单的加工要求
+    填进了每一行的「要求」（80 格）、把同一箱的第二行箱号空掉。只对**管着合同**的那几条这么判：订货明细自己的、图纸那一族、
+    都适用的，照旧该带就带。"""
+    if str(layout or "") != "detail":
+        return True
+    got = layout_set(page)
+    if got is None or "contract" not in got:
+        return True
+    return not (is_config_rule(page) or is_requirements_rule(page))
+
+
 def layout_zh(value) -> str:
     """给人看的叫法：都适用 / 各种单据 / 加工承揽合同、订单、订货明细。"""
     norm = norm_layout(value)

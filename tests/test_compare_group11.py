@@ -346,3 +346,90 @@ def test_the_answer_also_reaches_a_box_row_the_program_added():
     _values, data = rebuild(out, {key: "2"})
     extra = data["contract_extras"][0]
     assert extra["name"] == "木箱" and extra["qty"] == 2 and extra["amount"] == pytest.approx(600)
+
+
+# ---------------------------------------------------------------- (结) 跟中空那一行走（2026-11-05 用户「(结)的规则和员工一样」）
+
+def test_mark_structural_tags_every_spacer_once():
+    from bll.formats.sheet_facts import mark_structural
+
+    assert mark_structural(CFG_B) == "8mm超白钢化+PVB（透明）+8mm超白钢化+16A黑铝(结)+12mm超白钢化"
+    assert mark_structural("12mm超白钢化+12Ar暖边+12mm超白钢化+12Ar暖边+12mm超白钢化") == \
+        "12mm超白钢化+12Ar暖边(结)+12mm超白钢化+12Ar暖边(结)+12mm超白钢化"
+    assert mark_structural("12mm钢化+12Ar暖边(结)+12mm钢化") == "12mm钢化+12Ar暖边(结)+12mm钢化"   # 写了的不动
+    assert mark_structural(CFG_A) == CFG_A                                                     # 不是中空不动
+
+
+def test_structural_glue_in_the_insulating_line_puts_the_mark_into_the_product_name():
+    """员工照本厂缺省的「黑色结构胶」也在产品名称上写 (结)（组9、组11），原件提没提结构胶都一样。"""
+    out = _build(_obj())
+    cfgs = [it["product_config"] for it in out.data["items"]]
+    assert any("16A黑铝(结)" in c for c in cfgs), cfgs
+    assert all("(结)" not in c for c in cfgs if "16A" not in c)
+
+
+def test_no_structural_glue_no_mark():
+    from bll.formats.ai_form import _struct_mark_items
+
+    items = [{"product_config": CFG_B}]
+    _struct_mark_items(items, "精磨四边。\n中空：黑铝，不用结构胶；")
+    assert items[0]["product_config"] == CFG_B
+    _struct_mark_items(items, "精磨四边。")
+    assert items[0]["product_config"] == CFG_B
+    _struct_mark_items(items, "1、中空：黑铝，黑色结构胶；")
+    assert items[0]["product_config"].endswith("16A黑铝(结)+12mm超白钢化")
+
+
+# ---------------------------------------------------------------- 文件名（张浩雨的规则「输出文件命名规则」写进程序）
+
+def test_default_document_names_are_date_customer_project_kind(tmp_path, monkeypatch):
+    from bll import clock, exports
+
+    monkeypatch.setattr(exports, "export_root", lambda: tmp_path)
+    day = clock.today_str().replace("-", "")
+    first = exports.doc_file_name("合同", "河北佰卓宏飞建筑材料有限公司", "锦州项目")
+    assert first.name == f"{day}河北佰卓宏飞建筑材料有限公司锦州项目合同.xlsx"
+    first.write_bytes(b"x")
+    assert exports.doc_file_name("合同", "河北佰卓宏飞建筑材料有限公司", "锦州项目").name == \
+        f"{day}河北佰卓宏飞建筑材料有限公司锦州项目合同_2.xlsx"                       # 不盖掉已经出过的那一份
+    assert exports.doc_file_name("订单", "甲公司", "", suffix=".xlsx").name == f"{day}甲公司订单.xlsx"
+    assert exports.doc_file_name("订货明细", "", "", suffix=".pdf", fallback="料单").name == f"{day}料单订货明细.pdf"
+    assert "/" not in exports.doc_file_name("合同", "甲/乙", "a:b").name
+
+
+def test_detail_name_takes_customer_and_project_from_the_table():
+    from types import SimpleNamespace
+
+    from bll.formats.any_export import _column_value
+
+    table = SimpleNamespace(headers=["编号", "客户名称", "项目名称"], rows=[["1", "", ""], ["2", "甲公司", "一期"]])
+    assert _column_value(table, ("客户名称", "客户")) == "甲公司"
+    assert _column_value(table, ("项目名称",)) == "一期"
+    assert _column_value(table, ("需方",)) == ""
+
+
+def test_the_dropped_struct_note_goes_away_once_the_mark_is_written_back():
+    """配置名那道闸把模型写的「(结)」当原件没有的去掉、说明里记了一句；中空那一行写了结构胶、(结) 写回去之后那一句不再是真的。"""
+    from bll.formats.ai_form import _unflag_struct
+
+    flags = ["玻璃配置「8mm超白钢化+16A黑铝+12mm超白钢化」：括号里原件没有的「结」去掉了",
+             "玻璃配置「8mm超白钢化+16A黑铝+12mm超白钢化」：括号里原件没有的「结、透明」去掉了", "别的一句"]
+    assert _unflag_struct(flags) == ["玻璃配置「8mm超白钢化+16A黑铝+12mm超白钢化」：括号里原件没有的「透明」去掉了", "别的一句"]
+
+
+def test_contract_rules_for_requirements_or_names_have_no_step_in_the_detail():
+    """管合同的规则也管订货明细（2026-11-05），可订货明细那张表没有加工要求那一段、也不改写产品名称：标题带「加工要求」「配置」、
+    管着合同的那几条不交给整理表格的那一次（真跑时模型照着把整单的加工要求填进了每一行的「要求」）；订货明细自己的、
+    图纸那一族、都适用的照旧带。"""
+    from types import SimpleNamespace as P
+
+    from bll.knowledge.model import has_step_in
+
+    req = P(title="加工要求规则按此顺序", layout="contract,order,statement,detail")
+    cfg = P(title="玻璃配置写全称", layout="contract,order,statement,detail")
+    who = P(title="需方和项目名称怎么认（本厂）", layout="contract,order,statement,detail")
+    own = P(title="订货明细的加工要求怎么写", layout="detail")
+    drawing = P(title="图纸上的加工要求从哪儿来", layout="drawing")
+    assert not has_step_in(req, "detail") and not has_step_in(cfg, "detail")
+    assert has_step_in(who, "detail") and has_step_in(own, "detail") and has_step_in(drawing, "detail")
+    assert all(has_step_in(p, "contract") and has_step_in(p, "order") for p in (req, cfg, who))

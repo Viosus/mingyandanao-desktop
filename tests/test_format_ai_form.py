@@ -576,11 +576,14 @@ def test_an_installed_machines_old_formats_wording_still_counts(monkeypatch) -> 
 def test_the_shipped_rules_cover_every_document_layout() -> None:
     """哪一种单据都得挑得到规则（原先是「节名改了 / 删了要当场红」）——静默少接一段是这条链上最难发现的失败。"""
     from bll.knowledge.assemble import Context, assemble
+    from bll.knowledge.model import DOC_LAYOUTS, layout_set
 
     for key in ("contract", "order", "statement"):
         got = assemble(Context(feature="format", layout=key))
         assert any(p.layout == key for p in got.rule_pages), f"随包规则里没有「{key}」自己的规则"
-        assert any(p.layout == "forms" for p in got.rule_pages)
+        # 各种单据都管的（2026-11-05 起随包写的是「合同、订单、对账单、订货明细」，不再是 forms）
+        assert any(set(DOC_LAYOUTS) <= set(layout_set(p.layout) or DOC_LAYOUTS) for p in got.rule_pages
+                   if p.layout != key)
 
 
 def test_one_or_two_pieces_do_not_get_a_separate_detail_sheet(monkeypatch) -> None:

@@ -55,6 +55,20 @@ def export_root() -> Path:
     return out
 
 
+def doc_file_name(kind: str, customer, project, suffix: str = ".xlsx", fallback: str = "") -> Path:
+    """合同、订单、订货明细缺省的产物名（2026-11-05，一位员工个人的 AI 规则「输出文件命名规则」：「日期（年份+月份+日）+客户名称+
+    项目名称+订单/合同」——文件名是程序起的，写在规则里模型管不着，所以写进程序）。
+    `<导出目录>/<北京时间 yyyymmdd><客户><项目><合同 / 订单 / 订货明细><suffix>`；客户、项目没有就不写那一截，两样都没有时
+    中间写 `fallback`（来源文件名）；撞名接「_2」（`fresh_path`）。"""
+    from bll import clock
+    from bll.exports_order import safe_part
+
+    middle = safe_part(str(customer or ""), 40) + safe_part(str(project or ""), 40)
+    if not middle:
+        middle = safe_part(str(fallback or ""), 40)
+    return fresh_path(export_root() / f"{clock.today_str().replace('-', '')}{middle}{kind}{suffix}")
+
+
 def fresh_path(path: Path | str) -> Path:
     """缺省产物名撞上已有的文件时接「_2」「_3」……，绝不盖掉一份已经出过的产物（2026-10-23 放行审）。
 

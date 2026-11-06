@@ -335,10 +335,14 @@ def _rule_lines(pages: list[Page], ctx: Context, owner: str, probe: str,
     """键对得上的规则（**不论状态**），按 `assemble` 摆规则的顺序：通用 → 版式 / 阶段 / 单据 → 图纸 → 客户，
     同一档照交进来的顺序。`carried` = 这一次真会带：已确认、客户专用的还要命中——与 `_visible` 同一份判据。
     程序执行的规则不在这里（它们不进提示词，`program_rules_for`）。"""
+    from bll.knowledge.model import has_step_in
+
     lines: list[RuleLine] = []
     for index, page in enumerate(pages):
         if not is_rule(page) or is_program(page) or not _keys_ok(page, ctx, owner):
             continue
+        if not has_step_in(page, ctx.layout):
+            continue        # 管合同的配置 / 加工要求规则，在订货明细上没有那一步（2026-11-05，`model.has_step_in`）
         hit, words = _customer_hit(page, ctx, probe, folded_customers)
         carried = page.status == "confirmed" and hit
         lines.append(RuleLine(page=page, group=rule_group(page), carried=carried,

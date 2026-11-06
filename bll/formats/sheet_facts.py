@@ -730,6 +730,17 @@ _STRUCT_NEG_RE = _re.compile(r"(?:不用|不打|没有|无|不加|不要)\s*结�
 _GLUE_DEPTH_RE = _re.compile(r"胶深\s*[:：]?\s*\d")
 
 
+def mark_structural(config: str) -> str:
+    """中空层后面写「(结)」（每一个中空层；已经写了「结」的不动）：中空那一行写了结构胶时用（`ai_form._struct_mark_items`）。"""
+    layers = _re.split(r"([+/])", str(config or ""))
+    for i, layer in enumerate(layers):
+        if layer in ("+", "/") or "结" in layer:
+            continue
+        if _SPACER_LAYER_RE.match(layer):
+            layers[i] = layer.rstrip() + "(结)" + layer[len(layer.rstrip()):]
+    return "".join(layers)
+
+
 def structural_said(context: str) -> bool:
     """原件写了用结构胶合片：写了「结构胶」，或写了胶深；写明了不用结构胶的不算。"""
     ctx = str(context or "")

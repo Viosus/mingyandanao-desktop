@@ -738,8 +738,28 @@ def export_content_as(src: str | Path, *, fmt: str = "xlsx",
             return "", err
         return export_doc(doc, fmt=fmt, source_name=label, conn=conn,
                           out_path=out_path, content=content, stem=stem)
+    if layout_key == "detail" and out_path is None:
+        # 订货明细缺省的产物名同合同、订单：日期 + 客户 + 项目 + 「订货明细」（`exports.doc_file_name`，2026-11-05 用户：
+        # 「所有适用于合同的规则都适用于大合同、订单、订货明细」）；表里没有客户、项目那两列时中间写来源文件名
+        from bll.exports import doc_file_name
+
+        out_path = doc_file_name("订货明细", _column_value(table, ("客户名称", "客户", "需方")),
+                                 _column_value(table, ("项目名称", "工程名称", "项目")), suffix=f".{fmt}",
+                                 fallback=stem or Path(label).stem)
     return export_table(table, fmt=fmt, source_name=label, conn=conn,
                         out_path=out_path, content=content, stem=stem)
+
+
+def _column_value(table, names: tuple[str, ...]) -> str:
+    """表里叫这几个名字之一的那一列第一个不空的格（订货明细起文件名用）；没有这一列回空串。"""
+    headers = [str(h or "").strip() for h in getattr(table, "headers", None) or []]
+    for name in names:
+        if name in headers:
+            i = headers.index(name)
+            for row in getattr(table, "rows", None) or []:
+                if i < len(row) and str(row[i] or "").strip():
+                    return str(row[i]).strip()
+    return ""
 
 
 def _organize(src, cfg, layout_key: str, progress, should_stop=None,

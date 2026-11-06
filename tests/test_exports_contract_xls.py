@@ -231,7 +231,9 @@ def test_render_fills_the_contract_in_place(out_dir):
     oid = _seed(conn)
     path, missing, note = exports_contract_xls.render_contract_xlsx(conn, oid, _VALUES)
     assert path.is_file() and path.parent == out_dir
-    assert path.name.startswith("加工承揽合同_山东冠鲁建设有限公司_JX260811001")
+    from bll import clock
+  # 缺省产物名：日期 + 客户 + 项目 + 单据（2026-11-05 规则「输出文件命名规则」写进程序）
+    assert path.name.startswith(clock.today_str().replace("-", "") + "山东冠鲁建设有限公司") and path.name.endswith("合同.xlsx")
     assert missing == [], missing
     ws = _sheet(path)
     text = _texts(ws)
@@ -297,7 +299,7 @@ def test_render_leaves_blanks_instead_of_zeros_and_reports_them(out_dir):
 
 def test_the_contract_number_box_prints_the_order_number_not_a_typed_one(out_dir):
     """2026-10-23 只用订单号：「合同号」那一格印这一单的订单号；表单里带进来的纸面合同号不采信。
-    这一单没有订单号就空着、如实说（叫「订单号」），文件名写「无订单号」。"""
+    这一单没有订单号就空着、如实说（叫「订单号」）；文件名 2026-11-05 起是日期 + 客户 + 项目 + 「合同」，不带订单号。"""
     conn = db.connect(":memory:")
     oid = _seed(conn)
     path, _missing, _note = exports_contract_xls.render_contract_xlsx(
@@ -307,7 +309,7 @@ def test_the_contract_number_box_prints_the_order_number_not_a_typed_one(out_dir
     conn.execute("UPDATE orders SET order_no = '' WHERE id = ?", (oid,))
     conn.commit()
     path, missing, _note = exports_contract_xls.render_contract_xlsx(conn, oid, _VALUES)
-    assert "无订单号" in path.name and "无合同号" not in path.name
+    assert "无订单号" not in path.name and "无合同号" not in path.name and path.stem.split("_")[0].endswith("合同")
     text = _texts(_sheet(path))
     assert "JX260811001" not in text.replace("JX260811001.1", "") and "{{" not in text
     assert any("合同上空着的" in m and "订单号" in m for m in missing), missing

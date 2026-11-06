@@ -34,8 +34,8 @@ from contextvars import ContextVar
 from pathlib import Path
 
 from bll import exports as _exports
-from bll import clock, company
-from bll.exports_order import collect_order_sheet, safe_part, zh_date
+from bll import company
+from bll.exports_order import collect_order_sheet, zh_date
 from bll.numfmt import fmt_num
 
 TEMPLATE_NAME = "工程玻璃定作加工合同.docx"
@@ -677,10 +677,9 @@ def render_contract_docx(conn: sqlite3.Connection, order_id: int, values: dict, 
         missing.append(company_said)
 
     if out_path is None:
-        tag = safe_part(data.get("customer") or "") or "未提供客户"
-        no = safe_part(data.get("contract_no") or "") or "无订单号"
-        stamp = clock.stamp()
-        out_path = _exports.fresh_path(_exports.export_root() / f"工程玻璃定作加工合同_{tag}_{no}_{stamp}.docx")
+        # 缺省产物名：日期 + 客户 + 项目 + 「合同」（`exports.doc_file_name`，2026-11-05）
+        out_path = _exports.doc_file_name("合同", data.get("customer") or "", data.get("project_name") or "",
+                                          suffix=".docx")
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     _wipe_doc_properties(doc)

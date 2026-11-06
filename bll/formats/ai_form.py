@@ -2529,6 +2529,11 @@ def _build(out: FormResult, obj: dict, layout_key: str,
     if _has_requirements_block(layout_key):
         # 中空那一行里程序写得准的两样（2026-10-27 比对组组8）：暖边写「暖边条」、配置里有 Ar 的写「充氩气」
         data["requirements"] = _tidy_insulating(data["requirements"], items, source_text)
+        # 中空那一行写了结构胶（原件写的，或者本厂缺省补的「黑色结构胶」）：产品名称的中空层写「(结)」（2026-11-05 用户：
+        # 「(结)的规则和员工一样」——比对组组9、组11 员工都照本厂缺省加了；取代 2026-11-01「原件提到结构胶或胶深才写」）
+        if _struct_mark_items(items, data["requirements"]):
+            # 配置名那道闸先前把模型写的「(结)」当原件没有的去掉了、在说明里记过一句，现在照中空那一行写回去了：那一句不再是真的
+            out.flags = _unflag_struct(out.flags)
         # 一片夹胶都没有的单子不写「夹层：」那一行（2026-11-02 比对组组10 真跑：模型照规则写了「夹层：PVB透明胶片；」）
         data["requirements"] = _drop_laminate_line(data["requirements"], items, source_text)
         # 均质那一行照产品名称写（2026-11-01 比对组组10：模型一遍没写、一遍写成「12mm全钢化做均质处理」，8mm 那片漏了）
@@ -2849,6 +2854,41 @@ def _drop_laminate_line(requirements: str, items: list[dict], source_text: str) 
     lines = str(requirements or "").splitlines()
     kept = [ln for ln in lines if not _LAMINATE_LINE_RE.match(ln)]
     return "\n".join(kept) if len(kept) != len(lines) else str(requirements or "")
+
+
+def _struct_mark_items(items: list[dict], requirements: str) -> bool:
+    """中空那一行写了结构胶，逐片产品名称的中空层写「(结)」（就地改 `items`；已经写了的不动）。回「中空那一行写了结构胶」。
+    判据只看最后要印的那一行：结构胶是原件写的还是本厂缺省（程序规则「原件没写结构胶，补黑色结构胶」）补的都一样——
+    员工合同就是这么写的（2026-11-05 用户拍板「(结)的规则和员工一样」）。中空那一行说了不用结构胶的不写。"""
+    from bll.formats.sheet_facts import mark_structural, structural_said
+    from bll.rules.program import _INSULATING_LINE
+
+    line = next((ln for ln in str(requirements or "").splitlines() if _INSULATING_LINE.match(ln)), "")
+    if not line or not structural_said(line):
+        return False
+    for it in items:
+        cfg = str(it.get("product_config") or "")
+        if cfg:
+            it["product_config"] = mark_structural(cfg)
+    return True
+
+
+#: 配置名那道闸（`sheet_facts.apply_config_names`）记的那一句：「玻璃配置「…」：括号里原件没有的「结、透明」去掉了」
+_PARENS_DROPPED_RE = re.compile(r"^(玻璃配置「.*」：括号里原件没有的「)(.*)(」去掉了)$")
+
+
+def _unflag_struct(flags: list[str]) -> list[str]:
+    """「(结)」照中空那一行写回去之后，说明里「去掉了「结」」那一句里的「结」拿掉，只剩它一样的整句不要。"""
+    kept = []
+    for flag in flags:
+        m = _PARENS_DROPPED_RE.match(str(flag))
+        if m is None:
+            kept.append(flag)
+            continue
+        rest = [x for x in m.group(2).split("、") if x and x != "结"]
+        if rest:
+            kept.append(m.group(1) + "、".join(rest) + m.group(3))
+    return kept
 
 
 #: 原件里说了充氩气 / 充气的样子；中空那一行里「充氩气」「充气」那一项
