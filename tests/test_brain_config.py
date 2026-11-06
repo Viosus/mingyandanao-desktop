@@ -37,7 +37,7 @@ def test_defaults_are_what_the_page_authors_expect() -> None:
     assert s.meeting_page_size == 50 and s.poll_interval_s == 8.0 and s.poll_max_minutes == 30.0
     assert s.audio_cache_max_mb == 1024 and s.attachment_cache_max_mb == 256
     assert s.visit_purposes[0] == "初次拜访" and s.conversation_kinds == ("business", "social", "mixed")
-    assert s.todo_max_customers == 30 and s.todo_refresh_minutes == 15.0
+    assert s.todo_sync_minutes == 2.0 and s.todo_done_limit == 50
     # 上传录音与重新生成复盘（2026-09-27 S7）：上限是十进制字节，= 服务器 asr.max_upload_bytes 缺省
     assert (s.upload_s, s.rerun_s, s.upload_max_bytes) == (600.0, 180.0, 200000000)
     # 客户双端同步（2026-10-03）：只决定摆不摆出来问人、缺省勾不勾
@@ -167,9 +167,9 @@ _NUMERIC_KEYS = [
     ("meetings", "poll_max_minutes", "poll_max_minutes"),
     ("meetings", "audio_cache_max_mb", "audio_cache_max_mb"),
     ("meetings", "attachment_cache_max_mb", "attachment_cache_max_mb"),
-    # 首页待办栏（2026-09-27 S5 #5）
-    ("todos", "max_customers", "todo_max_customers"),
-    ("todos", "refresh_minutes", "todo_refresh_minutes"),
+    # 待办（2026-11-05 三端互通）
+    ("todos", "sync_minutes", "todo_sync_minutes"),
+    ("todos", "done_limit", "todo_done_limit"),
     # 上传录音与重新生成复盘（2026-09-27 S7）
     ("timeout", "upload_s", "upload_s"), ("timeout", "rerun_s", "rerun_s"),
     ("upload", "max_bytes", "upload_max_bytes"),
@@ -206,7 +206,7 @@ def test_server_side_caps_are_respected() -> None:
     from bll.brain.settings import _UPPER, settings_from
 
     assert _UPPER[("meetings", "page_size")] <= 500 and _UPPER[("customers", "timeline_limit")] <= 500
-    assert _UPPER[("todos", "max_customers")] <= 500           # 会后待办翻客户列表也按这一页的顶收
+    assert _UPPER[("todos", "done_limit")] <= 200              # 做完的待办一次取多少（`GET /api/todos` 一页的顶）
     assert settings_from({"customers": {"recap_meetings": 20}}).recap_meetings == 20
     assert settings_from({"customers": {"recap_meetings": 21}}).recap_meetings is None
     assert settings_from({"customers": {"recap_meetings": 2 ** 31}}).recap_meetings is None
@@ -242,7 +242,7 @@ def test_millisecond_values_stay_inside_a_qt_timer() -> None:
     for key in ("poll_interval_s",):
         assert _UPPER[("meetings", key)] * 1000 <= QT_MAX_MS
     assert _UPPER[("meetings", "poll_max_minutes")] * 60 * 1000 <= QT_MAX_MS
-    assert _UPPER[("todos", "refresh_minutes")] * 60 * 1000 <= QT_MAX_MS
+    assert _UPPER[("todos", "sync_minutes")] * 60 * 1000 <= QT_MAX_MS
     for key in ("connect_s", "read_s", "upload_s", "rerun_s"):
         assert _UPPER[("timeout", key)] * 1000 <= QT_MAX_MS
 

@@ -85,10 +85,10 @@ def test_overdue_while_closed_pops_at_start_once(setup, clock) -> None:
     assert flags & Qt.WindowType.WindowStaysOnTopHint and flags & Qt.WindowType.FramelessWindowHint
     # 弹过记下：再核一遍不再弹
     assert sched.check_now() == []
-    # 计时器对准下午那一条（5 小时以后，但最长 10 分钟醒一次）
-    from activity.todo_reminder import CHECK_MAX_MS
+    # 计时器对准下午那一条（5 小时以后，但最长隔 `todos.sync_minutes` 醒一次：顺手跟服务器对一次待办，2026-11-05）
+    from activity.todo_reminder import sync_ms
 
-    assert sched._timer.isActive() and sched._timer.interval() == CHECK_MAX_MS  # noqa: SLF001
+    assert sched._timer.isActive() and sched._timer.interval() == sync_ms()  # noqa: SLF001
     clock["now"] = datetime(2026, 10, 12, 14, 59, 30)
     sched._rearm()                                                  # noqa: SLF001
     assert 1000 <= sched._timer.interval() <= 31000                 # noqa: SLF001

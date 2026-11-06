@@ -283,6 +283,22 @@ def remove(key: str) -> bool:
     return True
 
 
+def remove_many(keys) -> int:
+    """删几条（2026-11-05 三端互通：搬到服务器上的那几条从本机文件里拿掉）。返回删了几条；一条都没有就什么都不写。"""
+    global _last_note
+    wanted = {str(k) for k in (keys or [])}
+    p = path()
+    items = _read(p)
+    read_note = _last_note
+    kept = [t for t in items if t.key not in wanted]
+    gone = len(items) - len(kept)
+    if not gone:
+        _last_note = read_note
+        return 0
+    _last_note = _join(read_note, _write(p, kept))
+    return gone
+
+
 def _change(key_test, apply) -> list:
     """读整份、改命中的那几条、写回。返回命中的条目（没命中什么都不写）；落盘失败不抛，原因在 `last_note()`。"""
     global _last_note

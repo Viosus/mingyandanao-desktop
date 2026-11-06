@@ -129,6 +129,12 @@ export interface TodoItem {
   target: TodoTarget | null
   group: string
   due: boolean
+  /** 勾得掉吗（会后与手写；同电脑版 `TodoItem.can_toggle`） */
+  can_toggle?: boolean
+  /** 能改内容、能删吗（2026-11-05 三端互通：AI 提的不能，同电脑版 `can_edit`） */
+  can_edit?: boolean
+  /** 能设提醒吗（手写的、服务器上的都能，同电脑版 `can_remind`） */
+  can_remind?: boolean
 }
 
 export interface TodosPayload {

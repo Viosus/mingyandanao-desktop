@@ -88,10 +88,22 @@ class TodoItem:
     remind_at: str = ""
     #: 手写的：到点那一下提醒弹过没有（改了提醒时间就清掉）
     notified: bool = False
+    #: 能不能改内容、删（2026-11-05 三端互通）：None = 照种类（本机手写的能）；服务器上的看是不是手加的（AI 提的只能勾）
+    editable: Optional[bool] = None
+    #: 存在明言大脑服务器上（键 `meeting:<场次>:<卡>`），不是本机文件里的
+    remote: bool = False
 
     def can_toggle(self) -> bool:
         """会后与手写都能勾。"""
         return self.kind in (KIND_MEETING, KIND_MANUAL)
+
+    def can_edit(self) -> bool:
+        """能改内容、能删：本机手写的、服务器上手加的（个人待办、记录上手加的）；AI 提的不能。"""
+        return bool(self.editable) if self.editable is not None else self.kind == KIND_MANUAL
+
+    def can_remind(self) -> bool:
+        """能设提醒：本机手写的、服务器上的每一条（手机上也能给 AI 提的设提醒）。"""
+        return self.remote or self.kind == KIND_MANUAL
 
 
 def is_due(item: TodoItem, now: datetime) -> bool:
@@ -105,17 +117,32 @@ def due_open(items: List[TodoItem], now: datetime) -> List[TodoItem]:
     return [t for t in items if not t.done and is_due(t, now)]
 
 
+#: 服务器上的待办过了点多久就不再弹（2026-11-05 三端互通）：手机自己到点响过了；这台电脑关着时过了的、
+#: 换一台新电脑头一回取到的那一批老提醒，一开机全弹出来比不弹糟。本机手写的照旧（程序关着时过了点的，下次启动就弹）。
+REMOTE_STALE_MINUTES = 30
+
+
+def _wants_remind(t: TodoItem) -> bool:
+    return t.can_remind() and not t.done and not t.notified
+
+
 def due_unnotified(items: List[TodoItem], now: datetime) -> List[TodoItem]:
-    """该弹提醒的：手写的、带了提醒时间、到点了、没做完、还没弹过。"""
-    return [t for t in items
-            if t.kind == KIND_MANUAL and not t.done and not t.notified
-            and remind_dt(t) is not None and is_due(t, now)]
+    """该弹提醒的：能设提醒的、带了提醒时间、到点了、没做完、还没弹过；服务器上的只弹过点不到 `REMOTE_STALE_MINUTES` 的。"""
+    stale = now - timedelta(minutes=REMOTE_STALE_MINUTES)
+    out = []
+    for t in items:
+        when = remind_dt(t)
+        if when is None or not _wants_remind(t) or when > now:
+            continue
+        if t.remote and when < stale:
+            continue
+        out.append(t)
+    return out
 
 
 def next_remind(items: List[TodoItem], now: datetime) -> Optional[datetime]:
-    """下一个还没到的提醒时间（没做完、没弹过的手写待办里最早的那个）；没有回 None。"""
-    later = [remind_dt(t) for t in items
-             if t.kind == KIND_MANUAL and not t.done and not t.notified]
+    """下一个还没到的提醒时间（没做完、没弹过的那几条里最早的那个）；没有回 None。"""
+    later = [remind_dt(t) for t in items if _wants_remind(t)]
     later = [w for w in later if w is not None and w > now]
     return min(later) if later else None
 

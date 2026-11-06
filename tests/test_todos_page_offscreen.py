@@ -135,13 +135,38 @@ def test_meeting_todos_show_in_their_own_group_and_double_click_goes_there(page)
     from bll.todos.model import TodoItem
 
     feed = page._feed                                               # noqa: SLF001
-    feed._meeting = [TodoItem("meeting", "meeting:5:1", "发报价单", target=("meetings", {"meeting_id": 5}))]  # noqa: SLF001
+    feed._remote = [TodoItem("meeting", "meeting:5:1", "发报价单", target=("meetings", {"meeting_id": 5}),  # noqa: SLF001
+                             remote=True, editable=False)]
     feed.changed.emit()
     assert _groups(page) == {"会后": ["发报价单"]}
     went = []
     page.navigate.connect(lambda key, params: went.append((key, params)))
     page._on_item_double_clicked(_child(page, "发报价单"), 0)       # noqa: SLF001
     assert went == [("meetings", {"meeting_id": 5})]
+
+
+def test_ai_todos_from_the_server_only_take_a_reminder(page) -> None:
+    """2026-11-05 三端互通：服务器上 AI 提的会后待办能勾、能改提醒时间，不能改内容、不能删；手加的个人待办全能。"""
+    from bll.todos.model import TodoItem
+
+    feed = page._feed                                               # noqa: SLF001
+    feed._remote = [                                                # noqa: SLF001
+        TodoItem("meeting", "meeting:5:1", "寄样品", target=("meetings", {"meeting_id": 5}), remote=True, editable=False),
+        TodoItem("manual", "meeting:900:2", "手机上记的", remote=True, editable=True),
+    ]
+    feed.changed.emit()
+    page._tree.setCurrentItem(_child(page, "寄样品"))               # noqa: SLF001
+    assert page._edit_btn.isEnabled() and not page._delete_btn.isEnabled()  # noqa: SLF001
+    menu = page.show_tree_menu()
+    seen = [(a.text(), a.isEnabled()) for a in menu.actions() if a.text()]
+    assert seen == [("修改…", True), ("清掉提醒时间", False), ("去会话记录", True), ("删除", False)]
+    page.edit_selected()
+    assert page._last_dialog.title.isReadOnly(), "AI 提的不改内容"          # noqa: SLF001
+    page._tree.setCurrentItem(_child(page, "手机上记的"))           # noqa: SLF001
+    assert page._edit_btn.isEnabled() and page._delete_btn.isEnabled()  # noqa: SLF001
+    page.edit_selected()
+    assert not page._last_dialog.title.isReadOnly()                 # noqa: SLF001
+    assert _groups(page) == {"到点了": ["手机上记的"], "会后": ["寄样品"]}
 
 
 def test_home_shows_only_the_due_open_ones(page) -> None:

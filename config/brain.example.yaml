@@ -45,8 +45,8 @@ meetings:
   conversation_kinds: [business, social, mixed]
 
 todos:
-  max_customers: 30           # 首页「待办事项」栏收会后待办时最多看几家客户（一家一次请求，上限 500）
-  refresh_minutes: 15         # 会后待办隔多少分钟才再去服务器取一次（进出首页不重复取，上限 1440）
+  sync_minutes: 2             # 待办隔几分钟再去明言大脑服务器对一次（电脑版、网页版、手机同一张清单；上限 1440）
+  done_limit: 50              # 「做完的」那一组取最近几条（上限 200）
 
 upload:
   max_bytes: 200000000        # 单个录音文件上限，按字节、十进制（= 服务器的缺省；只能往小配，上限就是 200000000）

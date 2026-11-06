@@ -9,6 +9,10 @@
 就重新对准。到点 → 把那几条记成「弹过」（`TodoFeed.mark_notified`，下次启动不再弹）→ 首页、待办页、侧栏角标跟着
 `changed` 变 → 弹 `ui/widgets/todo_toast.ReminderToast`。程序关着时过了点的，下次启动 `start` 那一下就弹。
 
+**2026-11-05 三端互通**：待办存在明言大脑服务器上，手机上记的、改的提醒时间要几分钟内过来——每次醒来顺手叫
+`TodoFeed.refresh_meetings()`（由它按 `brain.yaml todos.sync_minutes` 节流，缺省 2 分钟），计时器最长也只睡这么久；
+取回来的清单里有已经到点的，`changed` → `_rearm` 半秒后就核。
+
 三颗键：「打开待办」拉回主窗口去待办页（`MainWindow.show_todos`）；「稍后再提醒」把这几条挪到
 `ui.yaml todos.snooze_minutes`（缺省 10 分钟，代码同缺省）以后再提醒；「知道了」收起。零 IO（数据都走 `TodoFeed`）。
 """
@@ -25,6 +29,17 @@ _log = logging.getLogger(__name__)
 AUTO = True
 #: 最长隔多久醒一次核一遍（毫秒）
 CHECK_MAX_MS = 10 * 60 * 1000
+
+
+def sync_ms() -> int:
+    """隔多久跟服务器对一次待办（毫秒）：`brain.yaml todos.sync_minutes`，读不出按缺省 2 分钟；不超过 `CHECK_MAX_MS`。"""
+    try:
+        from bll.brain import settings as brain_settings
+
+        minutes = float(brain_settings.load_settings().todo_sync_minutes)
+    except Exception:  # noqa: BLE001 - 读不出按缺省
+        minutes = 2.0
+    return int(max(30_000, min(CHECK_MAX_MS, minutes * 60_000)))
 #: 「稍后再提醒」挪多少分钟（ui.yaml `todos.snooze_minutes` 没配时）
 SNOOZE_DEFAULT = 10
 
@@ -74,6 +89,10 @@ class ReminderScheduler(QObject):
         if not self._started:
             return []
         try:
+            self._feed.refresh_meetings()        # 由它节流；手机上记的过来（2026-11-05 三端互通）
+        except Exception:  # noqa: BLE001 - 取不了就等下一轮
+            _log.exception("到点提醒顺手对待办出错")
+        try:
             due = list(self._feed.due_unnotified())
         except Exception:  # noqa: BLE001 - 读不出就等下一轮，别让计时器的槽抛出去
             _log.exception("到点提醒核待办出错")
@@ -91,14 +110,18 @@ class ReminderScheduler(QObject):
 
         current = now()
         try:
+            if self._feed.due_unnotified(current):
+                self._timer.start(500)           # 刚取回来的清单里有已经到点的：马上核
+                return
             nxt = self._feed.next_remind(current)
         except Exception:  # noqa: BLE001
             nxt = None
+        cap = sync_ms()
         if nxt is None:
-            ms = CHECK_MAX_MS
+            ms = cap
         else:
             ms = int((nxt - current).total_seconds() * 1000) + 500
-            ms = max(1000, min(CHECK_MAX_MS, ms))
+            ms = max(1000, min(cap, ms))
         self._timer.start(ms)
 
     def _show(self, items) -> None:

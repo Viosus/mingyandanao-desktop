@@ -82,11 +82,12 @@ def test_todo_add_list_update_delete_roundtrip(conn):
     bt.todo_add(conn, {"title": "催料单"})
     listed = json.loads(bt.todo_list(conn, {}))
     assert listed["条数"] == 2
-    by_title = {r["内容"]: r for r in listed["手写待办"]}
+    by_title = {r["内容"]: r for r in listed["待办"]}
     assert by_title["给冠鲁回电话"]["提醒时间"] == "2099-01-02 09:30"
     assert by_title["给冠鲁回电话"]["到点没有"] == "还没到"
     assert by_title["催料单"]["提醒时间"] == "不提醒"
-    assert "会后待办" in listed["说明"]
+    assert by_title["催料单"]["来源"] == "这台电脑上（还没传到服务器）"
+    assert listed["说明"] == "明言大脑服务器上的待办没取到：测试不联网；上面只有这台电脑上的"
 
     key = by_title["给冠鲁回电话"]["key"]
     said = bt.todo_update(conn, {"key": key, "title": "给冠鲁回电话（王总）", "remind_at": "", "done": True})
@@ -121,7 +122,8 @@ def test_todo_update_refuses_before_touching_the_file(conn):
     assert "没有改" in bt.todo_update(conn, {"key": key, "title": ""})
     assert _todos()[0].title == "催料单"                    # 一样都没动
     assert "没有这条待办" in bt.todo_update(conn, {"key": "manual:nope", "done": True})
-    assert "会后待办" in bt.todo_update(conn, {"key": "meeting:3:4", "done": True})
+    assert bt.todo_update(conn, {"key": "meeting:3:4", "done": True}) == \
+        "明言大脑服务器上的待办没取到，没有改：测试不联网"
     assert "参数缺失" in bt.todo_update(conn, {"done": True})
 
 
@@ -137,10 +139,60 @@ def test_todo_update_treats_null_as_not_given(conn):
         "动的是：改待办「催料单」：标成没做完"]
 
 
-def test_todo_delete_needs_keys_and_skips_meeting_ones(conn):
+def test_todo_delete_needs_keys_and_says_why_server_ones_were_not_deleted(conn):
     assert "参数缺失" in bt.todo_delete(conn, {"keys": []})
     said = bt.todo_delete(conn, {"keys": ["meeting:3:4"]})
-    assert "会后待办删不了" in said and "一条都没有删" in said
+    assert said == "服务器上的待办没删成：测试不联网。一条都没有删。"
+
+
+# ---- 2026-11-05 三端互通：登录着就读写明言大脑服务器上的那一张清单
+
+@pytest.fixture
+def server(monkeypatch):
+    from tests.test_todo_feed import FakeClient, _card, _mine
+
+    client = FakeClient([_card(11, 100, "寄样品", customer_name="山东冠鲁"), _mine(901, "周五回电话")])
+    monkeypatch.setattr(bt, "_new_brain_client", lambda: client)
+    return client
+
+
+def test_todo_list_shows_server_todos_and_what_is_still_only_here(conn, server):
+    from bll.todos import local_store
+
+    local_store.add("还没传上去的")
+    listed = json.loads(bt.todo_list(conn, {}))
+    by_title = {r["内容"]: r for r in listed["待办"]}
+    assert by_title["寄样品"]["来源"] == "会后（山东冠鲁）" and by_title["寄样品"]["能改内容"].startswith("不能")
+    assert by_title["周五回电话"]["来源"] == "个人待办" and by_title["周五回电话"]["能改内容"] == "能"
+    assert by_title["还没传上去的"]["来源"] == "这台电脑上（还没传到服务器）"
+    assert "说明" not in listed and server.closed == 1
+
+
+def test_todo_add_goes_to_the_server_and_falls_back_on_an_old_one(conn, server):
+    said = bt.todo_add(conn, {"title": "催款", "remind_at": "2099-01-02 09:30"})
+    assert said == "已记下待办「催款」，到 2099-01-02 09:30 提醒。"
+    assert [c["title"] for c in server.cards if c.get("personal")] == ["周五回电话", "催款"]
+    assert _todos() == []
+    server.personal_api = False
+    said = bt.todo_add(conn, {"title": "老服务器"})
+    assert said == "已记下待办「老服务器」。（明言大脑服务器还不能存个人待办，先记在这台电脑上）"
+    assert [t.title for t in _todos()] == ["老服务器"]
+
+
+def test_todo_update_and_delete_on_the_server_and_ai_todos_only_tick(conn, server):
+    said = bt.todo_update(conn, {"key": "meeting:900:901", "title": "周六回电话", "done": True})
+    assert said == "待办「周五回电话」：内容改成「周六回电话」，标成做完了。"
+    mine = next(c for c in server.cards if c["id"] == 901)
+    assert mine["title"] == "周六回电话" and mine["resolved"] is True
+    assert bt.todo_update(conn, {"key": "meeting:100:11", "title": "改它"}).startswith("AI 提的待办不能改内容")
+    assert bt.preview_todo_update(conn, {"key": "meeting:100:11", "title": "改它"}) == []
+    said = bt.todo_update(conn, {"key": "meeting:100:11", "remind_at": "2099-01-03 10:00", "done": True})
+    assert said == "待办「寄样品」：提醒时间改成 2099-01-03 10:00，标成做完了。"
+    assert bt.preview_todo_delete(conn, {"keys": ["meeting:900:901", "meeting:100:11"]}) == [
+        "动的是：删除待办「周六回电话」"]
+    said = bt.todo_delete(conn, {"keys": ["meeting:900:901", "meeting:100:11"]})
+    assert said.startswith("已删除 1 条待办：「周六回电话」。") and "AI 提的待办不能改内容、不能删" in said
+    assert [c["id"] for c in server.cards] == [11]
 
 
 def test_todo_previews(conn):

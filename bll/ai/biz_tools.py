@@ -16,9 +16,12 @@
 ----
 - **读的结果给模型看**：`json.dumps(..., ensure_ascii=False)`；**写的结果会印在确认卡上**：按铁律 12 只说结果与原因，
   不接下一步。缺值一律「未提供」（铁律 3），异常类名只进 stderr（铁律 6）。数字写法走 `bll/numfmt.fmt_num`。
-- **待办**只管手写的那一源（`bll/todos/local_store`，`<data_root>/todos.json`，不碰库，conn 用不上）；会后待办在明言大脑
-  服务器上、由待办页取，这里不碰。**界面那一侧（`activity/todo_feed.TodoFeed`）把手写待办读一次就缓存在内存里、不会自己重读**，
-  所以这几个写函数落盘之后要由调用方通知它重读（见 `bll/ai/tools.py` 登记处的说明）。
+- **待办**（2026-11-05 三端互通）：登录着明言大脑就读写服务器上的那一张清单（`bll/todos/server_todos`：记录上的「会后」
+  与个人待办，电脑版、网页版、手机同一张），本机文件（`bll/todos/local_store`）里还没传上去的也列；没登录 / 连不上 /
+  服务器还不认个人待办时只管本机文件（下一次跟服务器对的时候界面那一侧会把它搬上去）。不碰库，conn 用不上。
+  AI 提的（记录上不是手加的）只能勾、改提醒，不改内容、不删（服务器也这么拦）。
+  **界面那一侧（`activity/todo_feed.TodoFeed`）把待办缓存在内存里、不会自己重读**，所以这几个写函数做完之后要由调用方
+  通知它重读（见 `bll/ai/tools.py` 登记处的说明）。
 - **收件箱**只走当场零模型核对那一条路（`service.evaluate(conn, oid, rules=policy.load(conn))`，同资源页进文件夹时
   `orders_activity._inbox_evaluate_in`）：AI 先前读过的内容会算进去，这一下绝不叫模型读文件。
 - **报价、价目表**交出单价金额，一律先过看价闸门 `bll.ai.tools.price_allowed`（判不出权限一律拒，同 2026-09-13 那条）。
@@ -152,10 +155,12 @@ def _order_label(order: dict) -> str:
     return order_said(order)
 
 
-# ================================================================ 待办（手写的那一源）
+# ================================================================ 待办（2026-11-05 三端互通）
 
-#: 会后待办不归这里管——它们在明言大脑服务器上（键 `meeting:…`）
-_MEETING_SAID = "会后待办（明言大脑复盘里 AI 提的）不在这里，只在侧栏「待办」页里看与勾。"
+#: 服务器上的待办没取到时交给模型的那一句（后面接原因）
+_REMOTE_NOT_READ = "明言大脑服务器上的待办没取到"
+#: AI 提的不能改内容、不能删（服务器也这么拦）
+_AI_TODO_SAID = "AI 提的待办不能改内容、不能删，可以勾掉、改提醒时间"
 
 
 def _todo_title(item) -> str:
@@ -172,14 +177,63 @@ def _remind_said(item, now) -> tuple[str, str]:
     return model.remind_text(item.remind_at), ("已到点" if model.is_due(item, now) else "还没到")
 
 
+def _new_brain_client():
+    """按登录状态建明言大脑客户端（判据全在 `BrainClient.from_login`：断网开关、地址白名单、会话）。测试换掉这一个。"""
+    from bll.brain.client import BrainClient
+
+    return BrainClient.from_login()
+
+
+def _brain():
+    """(客户端, 连不上的原因)。没会话、断网、地址没配都是 (None, 中文原因)，不抛。"""
+    from bll.brain.errors import BrainError
+
+    try:
+        return _new_brain_client(), ""
+    except BrainError as exc:
+        return None, exc.message
+    except Exception as exc:  # noqa: BLE001 - 建不成客户端不许把工具拖垮
+        print(f"[biz_tools] 建明言大脑客户端出错：{type(exc).__name__}", file=sys.stderr)
+        return None, "连不上明言大脑服务器"
+
+
+def _remote_todos(client, include_done: bool):
+    """服务器上的待办（`server_todos.fetch`）；(清单, 没取到的原因)。"""
+    from bll.brain.errors import BrainError
+    from bll.todos import server_todos
+
+    try:
+        return server_todos.fetch(client, done_limit=50 if include_done else 0), ""
+    except BrainError as exc:
+        return [], exc.message
+
+
+def _source_of(item) -> str:
+    from bll.todos.model import KIND_MANUAL
+
+    if not getattr(item, "remote", False):
+        return "这台电脑上（还没传到服务器）"
+    if item.kind == KIND_MANUAL:
+        return "个人待办"
+    return f"会后（{item.detail or '未关联客户'}）"
+
+
 def todo_list(conn, args: dict) -> str:
-    """列手写待办（只读）。args：include_done（缺省 false，true 连做完的一起列）。"""
+    """列待办（只读）：服务器上的（会后与个人待办）+ 本机还没传上去的。args：include_done（缺省 false，true 连做完的一起列）。"""
     from bll import clock
     from bll.todos import local_store
 
     include_done = _flag(args.get("include_done")) is True
-    items = local_store.load()
+    local = local_store.load()
     note = local_store.last_note()
+    client, why = _brain()
+    remote: list = []
+    if client is not None:
+        try:
+            remote, why = _remote_todos(client, include_done)
+        finally:
+            client.close()
+    items = remote + local
     now = clock.now()
     rows = []
     for t in items:
@@ -187,31 +241,54 @@ def todo_list(conn, args: dict) -> str:
             continue
         when, due = _remind_said(t, now)
         rows.append({"key": t.key, "内容": _todo_title(t), "提醒时间": when, "到点没有": due,
-                     "做完没有": "做完了" if t.done else "没做完"})
-    out: dict = {"手写待办": rows, "条数": len(rows)}
-    hidden = sum(1 for t in items if t.done) if not include_done else 0
+                     "做完没有": "做完了" if t.done else "没做完", "来源": _source_of(t),
+                     "能改内容": "能" if t.can_edit() else "不能（AI 提的，只能勾、改提醒）"})
+    out: dict = {"待办": rows, "条数": len(rows)}
+    hidden = sum(1 for t in local if t.done) if not include_done else 0
     if hidden:
-        out["没列出的"] = f"做完了的 {hidden} 条没列（include_done=true 才列）"
-    out["说明"] = _MEETING_SAID
+        out["没列出的"] = f"做完了的待办没列（include_done=true 才列）"
+    if why:
+        out["说明"] = f"{_REMOTE_NOT_READ}：{why}；上面只有这台电脑上的"
     if note:
         out["读文件时"] = note
     return _dump(out)
 
 
 def todo_add(conn, args: dict) -> str:
-    """加一条手写待办（写）。args：title（必填）、remind_at（可空，「YYYY-MM-DD HH:MM」北京时间）。"""
-    from bll.todos import local_store
+    """加一条待办（写）。args：title（必填）、remind_at（可空，「YYYY-MM-DD HH:MM」北京时间）。
+    登录着就加到服务器上（个人待办，电脑版、网页版、手机都看得见）；加不上记在这台电脑上，连上之后自动传上去。"""
+    from bll.brain.errors import BrainError
+    from bll.todos import local_store, server_todos
 
     title = str(args.get("title") or "").strip()
     if not title:
         return "参数缺失：title（待办内容），没有加。"
-    remind = args.get("remind_at")
+    remind = "" if args.get("remind_at") is None else str(args.get("remind_at"))
     try:
-        item = local_store.add(title, "" if remind is None else str(remind))
+        probe = local_store.new_item(title, remind)
     except ValueError as exc:
         return f"{exc}没有加。"
-    when = f"，到 {item.remind_at} 提醒" if item.remind_at else ""
-    said = f"已记下待办「{item.title}」{when}。"
+    when = f"，到 {probe.remind_at} 提醒" if probe.remind_at else ""
+    extra = ""
+    client, _why = _brain()
+    if client is not None:
+        try:
+            item = server_todos.add(client, probe.title, probe.remind_at)
+        except BrainError as err:
+            if server_todos.unsupported(err):
+                extra = "（明言大脑服务器还不能存个人待办，先记在这台电脑上）"
+            elif err.kind in ("invalid", "forbidden", "conflict", "cancelled"):
+                return f"待办没加上：{err.message}"
+            elif err.maybe_sent:
+                return f"不确定这条待办加上没有：{err.message}"
+            else:
+                extra = f"（连不上明言大脑服务器，先记在这台电脑上，连上之后自动传上去：{err.message}）"
+        else:
+            return f"已记下待办「{item.title}」{when}。"
+        finally:
+            client.close()
+    item = local_store.add(title, remind)
+    said = f"已记下待办「{item.title}」{when}。{extra}"
     note = local_store.last_note()
     return f"{said}{note}" if note else said
 
@@ -219,20 +296,29 @@ def todo_add(conn, args: dict) -> str:
 def _check_todo_key(key: str) -> str:
     if not key:
         return "参数缺失：key（待办的 key），没有改。"
-    if key.startswith("meeting:"):
-        return "这是会后待办（在明言大脑服务器上），这里改不了。"
     return ""
 
 
 def _todo_by_key(key: str):
-    from bll.todos import local_store
+    """(那一条, 没找到时的原因)：本机文件里的直接找；服务器上的（`meeting:` 开头）取一次清单找。"""
+    from bll.todos import local_store, server_todos
 
-    return next((t for t in local_store.load() if t.key == key), None)
+    if not server_todos.is_remote_key(key):
+        return next((t for t in local_store.load() if t.key == key), None), ""
+    client, why = _brain()
+    if client is None:
+        return None, why
+    try:
+        items, why = _remote_todos(client, True)
+    finally:
+        client.close()
+    return next((t for t in items if t.key == key), None), why
 
 
 def todo_update(conn, args: dict) -> str:
-    """改一条手写待办（写）。args：key（必填）、title / remind_at / done（给了哪个改哪个；remind_at 传空串 = 清掉提醒）。"""
-    from bll.todos import local_store, model
+    """改一条待办（写）。args：key（必填）、title / remind_at / done（给了哪个改哪个；remind_at 传空串 = 清掉提醒）。
+    服务器上的写服务器；AI 提的只能勾、改提醒。"""
+    from bll.todos import local_store, model, server_todos
 
     key = str(args.get("key") or "").strip()
     bad = _check_todo_key(key)
@@ -242,7 +328,7 @@ def todo_update(conn, args: dict) -> str:
     has_title, has_remind, has_done = (args.get(k) is not None for k in ("title", "remind_at", "done"))
     if not (has_title or has_remind or has_done):
         return "没有给要改的内容（title / remind_at / done），没有改。"
-    # 先把要写的全部验一遍，再动文件：不许改了一半再报错
+    # 先把要写的全部验一遍，再动文件 / 服务器：不许改了一半再报错
     new_title = None
     if has_title:
         new_title = str(args.get("title") or "").strip()
@@ -260,19 +346,29 @@ def todo_update(conn, args: dict) -> str:
         done = _flag(args.get("done"))
         if done is None:
             return f"done 要是 true 或 false（给的是「{args.get('done')}」），没有改。"
-    before = _todo_by_key(key)
+    before, why = _todo_by_key(key)
     if before is None:
+        if why:
+            return f"{_REMOTE_NOT_READ}，没有改：{why}"
         note = local_store.last_note()
         return f"没有这条待办（{key}）。{note}" if note else f"没有这条待办（{key}）。"
+    if new_title is not None and new_title != _todo_title(before) and not before.can_edit():
+        return f"{_AI_TODO_SAID}，没有改。"
     old_title = _todo_title(before)
-    notes: list[str] = []
-    if new_title is not None or new_remind is not None:
-        if not local_store.update(key, title=new_title, remind_at=new_remind):
-            return f"没有这条待办（{key}）。"
-        notes.append(local_store.last_note())
-    if done is not None:
-        local_store.set_done(key, done)
-        notes.append(local_store.last_note())
+    if server_todos.is_remote_key(key):
+        said = _update_remote(before, new_title, new_remind, done)
+        if said:
+            return said
+        notes: list[str] = []
+    else:
+        notes = []
+        if new_title is not None or new_remind is not None:
+            if not local_store.update(key, title=new_title, remind_at=new_remind):
+                return f"没有这条待办（{key}）。"
+            notes.append(local_store.last_note())
+        if done is not None:
+            local_store.set_done(key, done)
+            notes.append(local_store.last_note())
     bits = []
     if new_title is not None and new_title != old_title:
         bits.append(f"内容改成「{new_title}」")
@@ -285,18 +381,41 @@ def todo_update(conn, args: dict) -> str:
     return f"{said}{tail}" if tail else said
 
 
+def _update_remote(item, new_title, new_remind, done) -> str:
+    """写服务器上的那一条；成了回空串，没成回一句原因。"""
+    from bll.brain.errors import BrainError
+    from bll.todos import server_todos
+
+    client, why = _brain()
+    if client is None:
+        return f"待办没改成：{why}"
+    try:
+        if (new_title is not None and new_title != item.title) or new_remind is not None:
+            server_todos.update(client, item, title=new_title if new_title != item.title else None,
+                                remind_at=new_remind)
+        if done is not None:
+            server_todos.set_done(client, item, done)
+    except BrainError as err:
+        return f"待办没改成：{err.message}"
+    finally:
+        client.close()
+    return ""
+
+
 def todo_delete(conn, args: dict) -> str:
-    """删手写待办（写）。args：keys（key 的数组）。"""
-    from bll.todos import local_store
+    """删待办（写）。args：keys（key 的数组）。服务器上的删服务器上的；AI 提的删不了。"""
+    from bll.brain.errors import BrainError
+    from bll.todos import local_store, server_todos
 
     keys = _str_list(args.get("keys"))
     if keys is None:
         return "参数缺失：keys（要删的待办 key 列表），没有删。"
-    meeting = [k for k in keys if k.startswith("meeting:")]
-    keys = [k for k in keys if not k.startswith("meeting:")]
+    remote_keys = [k for k in keys if server_todos.is_remote_key(k)]
+    keys = [k for k in keys if not server_todos.is_remote_key(k)]
     titles = {t.key: _todo_title(t) for t in local_store.load()}
     gone: list[str] = []
     missing: list[str] = []
+    refused: list[str] = []
     notes: list[str] = []
     for k in keys:
         if k not in titles:
@@ -309,13 +428,45 @@ def todo_delete(conn, args: dict) -> str:
         note = local_store.last_note()
         if note and note not in notes:
             notes.append(note)
+    failed = ""
+    if remote_keys:
+        client, why = _brain()
+        if client is None:
+            failed = why
+        else:
+            try:
+                items, why = _remote_todos(client, True)
+                if why:
+                    failed = why
+                else:
+                    by_key = {t.key: t for t in items}
+                    for k in remote_keys:
+                        t = by_key.get(k)
+                        if t is None:
+                            missing.append(k)
+                        elif not t.can_edit():
+                            refused.append(_todo_title(t))
+                        else:
+                            try:
+                                server_todos.remove(client, t)
+                                gone.append(_todo_title(t))
+                            except BrainError as err:
+                                if err.kind == "not_found":
+                                    missing.append(k)
+                                else:
+                                    failed = err.message
+                                    break
+            finally:
+                client.close()
     parts = []
     if gone:
         parts.append(f"已删除 {len(gone)} 条待办：" + "、".join(f"「{t}」" for t in gone) + "。")
     if missing:
         parts.append(f"这几条不在了：{'、'.join(missing)}。")
-    if meeting:
-        parts.append(f"会后待办删不了（在明言大脑服务器上）：{'、'.join(meeting)}。")
+    if refused:
+        parts.append(f"{_AI_TODO_SAID}：" + "、".join(f"「{t}」" for t in refused) + "。")
+    if failed:
+        parts.append(f"服务器上的待办没删成：{failed}。")
     if not gone:
         parts.append("一条都没有删。")
     return "".join(parts) + "；".join(notes)
@@ -342,14 +493,14 @@ def preview_todo_update(conn, args: dict) -> list[str]:
         key = str(args.get("key") or "").strip()
         if _check_todo_key(key):
             return []
-        item = _todo_by_key(key)
+        item, _why = _todo_by_key(key)
         if item is None:
             return []
         bits = []
         if args.get("title") is not None:
             title = str(args.get("title") or "").strip()
-            if not title:
-                return []                      # 执行时会拒（内容不能是空的），卡片上不摆一句假的
+            if not title or (title != _todo_title(item) and not item.can_edit()):
+                return []                      # 执行时会拒（空的 / AI 提的不改内容），卡片上不摆一句假的
             bits.append(f"内容改成「{title}」")
         if args.get("remind_at") is not None:
             when = model.remind_text(str(args.get("remind_at")))
@@ -367,10 +518,18 @@ def preview_todo_update(conn, args: dict) -> list[str]:
 
 def preview_todo_delete(conn, args: dict) -> list[str]:
     try:
-        from bll.todos import local_store
+        from bll.todos import local_store, server_todos
 
         keys = _str_list(args.get("keys")) or []
         titles = {t.key: _todo_title(t) for t in local_store.load()}
+        if any(server_todos.is_remote_key(k) for k in keys):
+            client, _why = _brain()
+            if client is not None:
+                try:
+                    items, _why = _remote_todos(client, True)
+                finally:
+                    client.close()
+                titles.update({t.key: _todo_title(t) for t in items if t.can_edit()})
         hit = [titles[k] for k in keys if k in titles]
         if not hit:
             return []

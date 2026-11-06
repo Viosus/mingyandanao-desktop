@@ -55,7 +55,7 @@ import re
 import sys
 import threading
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import httpx
 
@@ -469,17 +469,47 @@ class BrainClient:
         return status
 
     def set_card(self, mid: int, card_id: int, *, resolved: Optional[bool] = None,
-                 acknowledged: Optional[bool] = None) -> Card:
-        """`PATCH /api/meetings/{mid}/cards/{cid}`：勾待办（resolved）/ 标已读（acknowledged），至少给一个。"""
+                 acknowledged: Optional[bool] = None, remind_at: Any = _UNSET,
+                 title: Optional[str] = None) -> Card:
+        """`PATCH /api/meetings/{mid}/cards/{cid}`：勾待办（resolved）/ 标已读（acknowledged）/ 提醒时间（`remind_at`，
+        契约 v0.13，`YYYY-MM-DD HH:MM`，None = 清掉）/ 改内容（`title`，契约 v0.26 同版另一组，只有手动待办能改），至少给一个。"""
         body: Dict[str, Any] = {}
         if resolved is not None:
             body["resolved"] = bool(resolved)
         if acknowledged is not None:
             body["acknowledged"] = bool(acknowledged)
+        if remind_at is not _UNSET:
+            body["remind_at"] = remind_at or None
+        if title is not None:
+            body["title"] = str(title)
         if not body:
             raise BrainError("invalid", NOTHING_TO_SAVE)
         return Card.from_api(self._json("PATCH", f"/api/meetings/{int(mid)}/cards/{int(card_id)}",
                                         body=body))
+
+    def delete_card(self, mid: int, card_id: int) -> None:
+        """`DELETE /api/meetings/{mid}/cards/{cid}`（契约 v0.12）：只删得了手动待办，AI 提的服务器回 400 原话。"""
+        self._json("DELETE", f"/api/meetings/{int(mid)}/cards/{int(card_id)}")
+
+    def list_todos(self, *, resolved: Optional[bool] = None, limit: int = 200,
+                   offset: int = 0) -> Tuple[List[Card], Optional[int]]:
+        """`GET /api/todos`（契约 v0.5）：本人全部待办（记录上的 + 个人待办），未完成在前。返回 (这一页, 总数)；
+        服务器没给总数时总数是 None（调用方就翻到空页为止，别拿这一页的条数当总数——那会漏掉后面几页）。"""
+        params: Dict[str, Any] = {"limit": max(1, min(200, int(limit))), "offset": max(0, int(offset))}
+        if resolved is not None:
+            params["resolved"] = 1 if resolved else 0
+        data = self._json("GET", "/api/todos", params=params)
+        self._need_list(data, "items", "待办清单")
+        items = [Card.from_api(x) for x in data["items"] if isinstance(x, dict)]
+        total = data.get("total")
+        return items, (int(total) if isinstance(total, int) and not isinstance(total, bool) else None)
+
+    def add_todo(self, title: str, remind_at: Optional[str] = None) -> Card:
+        """`POST /api/todos`（契约 v0.26 同版另一组）：加一条个人待办。老服务器没有这个接口回 404 / 405。"""
+        body: Dict[str, Any] = {"title": str(title)}
+        if remind_at:
+            body["remind_at"] = str(remind_at)
+        return Card.from_api(self._json("POST", "/api/todos", body=body))
 
     # ------------------------------------------------------------------ 上传录音 / 重新生成复盘
 

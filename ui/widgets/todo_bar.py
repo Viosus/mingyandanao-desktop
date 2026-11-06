@@ -43,7 +43,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from bll.todos.model import KIND_MANUAL, TodoItem, open_count, tag_of
+from bll.todos.model import TodoItem, open_count, tag_of
 from bll.widgets.theme import T
 from ui.styles.loader import wire_button_cursors
 from ui.widgets.busy_spinner import BusySpinner
@@ -164,7 +164,7 @@ class _TodoRow(QFrame):
             self._detail.set_full_text(item.detail)
             lay.addWidget(self._detail, 2)
         self._trash: Optional[IconButton] = None
-        if item.kind == KIND_MANUAL:
+        if item.can_edit():                       # 本机手写的、服务器上手加的能删；AI 提的只能勾
             self._trash = IconButton("trash", REMOVE_NAME, size=T.px(32), icon_size=T.px(20))
             self._trash.setObjectName("homeTodoRemove")
             self._trash.clicked.connect(self._on_remove_clicked)

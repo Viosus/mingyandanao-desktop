@@ -80,8 +80,8 @@ _DEFAULTS: dict = {
         "visit_purposes": ["初次拜访", "需求洽谈", "报价跟进", "签约交付", "售后回访", "关系维护"],
         "conversation_kinds": ["business", "social", "mixed"],
     },
-    # 首页「待办事项」栏收会后待办（2026-09-27 S5 #5）：最多看几家客户、隔多久再取一次
-    "todos": {"max_customers": 30, "refresh_minutes": 15},
+    # 待办（2026-11-05 改：三端互通，一次 `GET /api/todos` 取全部）：隔几分钟再去服务器对一次、做完的取最近几条
+    "todos": {"sync_minutes": 2, "done_limit": 50},
     # 从电脑上传录音（2026-09-27 S7）：单个文件上限，字节、十进制（= 服务器 asr.max_upload_bytes 缺省）
     "upload": {"max_bytes": 200000000},
     # 客户双端同步（2026-10-03）：两边没对上的客户里，哪些摆出来问人「是不是同一家」、哪些缺省不勾
@@ -128,9 +128,9 @@ _UPPER: dict = {
     ("meetings", "poll_max_minutes"): 24 * 60,
     ("meetings", "audio_cache_max_mb"): 100 * 1024,
     ("meetings", "attachment_cache_max_mb"): 100 * 1024,
-    # 会后待办一家客户就是一次 recap 请求：看的家数按客户列表那一页的顶收；间隔最多一天
-    ("todos", "max_customers"): MEETINGS_LIMIT_MAX,
-    ("todos", "refresh_minutes"): 24 * 60,
+    # 待办：隔多久对一次最多一天；做完的那一组一次最多取服务器一页（200 条）
+    ("todos", "sync_minutes"): 24 * 60,
+    ("todos", "done_limit"): 200,
     # 上传两段发送之间最多等一小时；重新生成最多等 280 秒：nginx 在 300 秒就掐了（回 504），
     # 客户端自己的超时要先到，页面才说得出「不确定、去重读」，而不是一句假的「出错了请重试」
     ("timeout", "upload_s"): 3600,
@@ -182,10 +182,10 @@ class BrainSettings:
     attachment_cache_max_mb: int
     visit_purposes: Tuple[str, ...]
     conversation_kinds: Tuple[str, ...]
-    #: 首页「待办事项」栏收会后待办时最多看几家客户（一家一次 recap 请求，2026-09-27 S5 #5）
-    todo_max_customers: int
-    #: 会后待办隔多少分钟才再去服务器取一次（首页反复进出不该每次都打 30 次网）
-    todo_refresh_minutes: float
+    #: 待办隔多少分钟才再去明言大脑服务器对一次（2026-11-05 三端互通：一次 `GET /api/todos` 就够，手机上记的几分钟内过来）
+    todo_sync_minutes: float
+    #: 做完的待办取最近几条（「待办」页「做完的」那一组）
+    todo_done_limit: int
     #: 单个录音文件最多多少字节（十进制；上传前本机先比一次，零请求就拦下）
     upload_max_bytes: int
     #: 客户双端同步（2026-10-03）：两个名字核心逐字相似到多少（0～1）才拿来问「是不是同一家」
@@ -337,8 +337,8 @@ def settings_from(cfg: Any) -> BrainSettings:
         visit_purposes=_str_list(me, "visit_purposes", d_me["visit_purposes"], "meetings"),
         conversation_kinds=_str_list(me, "conversation_kinds", d_me["conversation_kinds"],
                                      "meetings"),
-        todo_max_customers=_pos_int(td, "max_customers", d_td["max_customers"], "todos"),
-        todo_refresh_minutes=_pos_num(td, "refresh_minutes", d_td["refresh_minutes"], "todos"),
+        todo_sync_minutes=_pos_num(td, "sync_minutes", d_td["sync_minutes"], "todos"),
+        todo_done_limit=_pos_int(td, "done_limit", d_td["done_limit"], "todos"),
         upload_max_bytes=_pos_int(up, "max_bytes", d_up["max_bytes"], "upload"),
         sync_similar_ratio=_pos_num(cs, "similar_ratio", d_cs["similar_ratio"], "customer_sync"),
         sync_min_core_chars=_pos_int(cs, "min_core_chars", d_cs["min_core_chars"], "customer_sync"),

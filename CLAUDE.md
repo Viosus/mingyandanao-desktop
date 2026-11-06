@@ -3402,6 +3402,21 @@
   测试 `tests/test_brain_sync_customers.py`、`test_customer_sync_dialog_offscreen.py`、客户页用例末段、
   `test_customers.py`（再导一次表来历照留）；Win7 模态那一关多一扇「客户页 双端同步清单」，PySide2 / 3.8 上
   34 个入口全通。代码地图见 docs/claude/平台/22。
+- **待办三端互通：电脑版、网页版、手机同一张清单，存在明言大脑服务器上（2026-11-05 用户：「网页版和客户端和手机版的待办事项/提醒没有互通」，
+  拍板「服务器加个人待办」）**。取代上一条 #5 的「手写的存本机 `todos.json`、会后待办逐家客户翻回看（最多 30 家）」：没关联客户的手机语音备忘
+  原先一条都取不到、手机上设的提醒不读、网页版另存一份。代码地图 `docs/claude/平台/22-客户与会话记录.md`「待办三端互通」。**别退回去的**：
+  ① 服务器那一半是手机服务端的「个人待办本」（契约 v0.26 同版另一组，`server/personal_todos.py`）：每人一本隐藏的笔记（`meetings.todo_book = 1`），
+  个人待办 = 挂在这本上的手动待办卡——**老 App 不用改就认得**；这本不进历史、找录音、拜访数、助手快照，只许加改勾删里面的待办；
+  ② 判据只在 `bll/todos/server_todos.py`（电脑版与网页版同一份）：一次 `GET /api/todos` 取全部（做完的只取最近 `brain.yaml todos.done_limit` 条，
+  没给总数翻到空页）；加改勾删写服务器、以它回的为准；**本机文件 = 没登录时的全部 / 登录了是「还没传上去的」**，`push_local` 只发请求不碰文件，
+  搬成了的由调用方在主线程上从文件里删；③ **老服务器（0.25.x，`POST /api/todos` 405）照样能用**：落本机、半小时内不再试，服务器发了新版自动搬上去；
+  可能已经到了服务器的（超时）不落本机（落了就是两条）；④ AI 提的（`rule_id` 不是 manual）只能勾、改提醒，不改内容不删（`TodoItem.can_edit()`，
+  界面、网页版、明言AI 的 `todo_*` 同一个判据，服务器也拦）；⑤ 「这台电脑上弹过没有」不在服务器上（`bll/todos/notified.py`，网页版按人存），
+  服务器上的提醒过了点半小时以上不补弹（`model.REMOTE_STALE_MINUTES`）；⑥ 节流 `todos.sync_minutes`（缺省 2），电脑版到点提醒每次醒来顺手对一次、
+  网页版 `/todos/due` 的 `next` 最晚是现在 + 这么久；`max_customers` / `refresh_minutes` 进墓碑，`bll/todos/meeting_todos.py` 删了。
+  手机 App 这一版不动：个人待办在 App 待办页照常列，点了打开那一本；在 App 里直接记个人待办等下一版 App。
+  **没在真服务器、真手机上跑过**（全程假服务器）。测试 `tests/test_todo_feed.py`（重写）、`test_web_todos.py`、`test_ai_biz_tools.py` 末三条，
+  手机服务端 `server/tests/test_personal_todos.py`。
 - **第二轮 S6（2026-09-27）：眼睛冒出的四个泡改成只有图标的圆钮、环形排布、带动画（#15）；整理小窗只留功能不留说明（#16）**。
   **#15**（用户「单击眼睛冒出来的泡改成只有图标的圆形按钮，环形围着眼睛排开，带动画」）：`ui/widgets/eye_bubbles.py` 整个重写
   ——`_BubbleChip(QAbstractButton)` 画出来的圆（直径 `T.px(40)`，`bg.card` 底 + 1px `eye.body` 圈 + 0.5d 的线条图标；悬停 `eye.soft`；

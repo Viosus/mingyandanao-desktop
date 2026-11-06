@@ -70,6 +70,8 @@ class TodoEditDialog(QDialog):
         self.title = QLineEdit(item.title)
         self.title.setAccessibleName("待办")
         bare_placeholder(self.title, "待办")
+        # AI 提的（服务器上不让改内容）：只改提醒时间（2026-11-05 三端互通）
+        self.title.setReadOnly(not item.can_edit())
         col.addWidget(self.title)
         row = QHBoxLayout()
         row.setSpacing(T.px(6))
@@ -313,10 +315,9 @@ class TodosActivity(PageActivity):
 
     def _sync_buttons(self) -> None:
         item = self.selected_item()
-        manual = item is not None and item.kind == KIND_MANUAL
-        self._edit_btn.setEnabled(manual)
-        self._delete_btn.setEnabled(manual)
-        self._clear_btn.setEnabled(any(t.done and t.kind == KIND_MANUAL for t in self._items_by_key.values()))
+        self._edit_btn.setEnabled(item is not None and (item.can_edit() or item.can_remind()))
+        self._delete_btn.setEnabled(item is not None and item.can_edit())
+        self._clear_btn.setEnabled(any(t.done and t.can_edit() for t in self._items_by_key.values()))
 
     # ---- 动作 ----
 
@@ -338,9 +339,9 @@ class TodosActivity(PageActivity):
         return self._say(f"记下了，{remind} 提醒。" if remind else "记下了。")
 
     def edit_selected(self) -> str:
-        """「修改」：开小窗改选中那一条（只改手写的）。"""
+        """「修改」：开小窗改选中那一条（手写的改内容与提醒；服务器上 AI 提的只改提醒）。"""
         item = self.selected_item()
-        if item is None or item.kind != KIND_MANUAL:
+        if item is None or not (item.can_edit() or item.can_remind()):
             return ""
         dlg = TodoEditDialog(self.dialog_parent(), item)
         if not self._exec_dialogs:
@@ -361,6 +362,9 @@ class TodosActivity(PageActivity):
         feed = self._feed
         if feed is None:
             return ""
+        item = self._items_by_key.get(key)
+        if item is not None and not item.can_edit():
+            title = None                       # AI 提的不改内容
         try:
             feed.update_manual(key, title=title, remind_at=remind_at)
         except ValueError as exc:
@@ -372,7 +376,7 @@ class TodosActivity(PageActivity):
 
     def delete_selected(self) -> str:
         item = self.selected_item()
-        if item is None or item.kind != KIND_MANUAL or self._feed is None:
+        if item is None or not item.can_edit() or self._feed is None:
             return ""
         self._feed.remove_manual(item.key)
         return self._say(f"删掉了「{item.title}」。")
@@ -381,7 +385,7 @@ class TodosActivity(PageActivity):
         if self._feed is None:
             return ""
         n = self._feed.clear_done()
-        return self._say(f"清掉了 {n} 条做完的。" if n else "没有做完的手写待办。")
+        return self._say(f"清掉了 {n} 条做完的。" if n else "没有能清掉的做完的待办。")
 
     def _deferred_reload(self) -> None:
         self._reload_pending = False
@@ -418,7 +422,7 @@ class TodosActivity(PageActivity):
         item = self._items_by_key.get(str(child.data(0, _KEY_ROLE) or ""))
         if item is None:
             return
-        if item.kind == KIND_MANUAL:
+        if item.can_edit():
             self.select_key(item.key)
             self.edit_selected()
         elif item.target:
@@ -441,17 +445,18 @@ class TodosActivity(PageActivity):
         else:
             pos = QPoint(T.px(20), T.px(20))
         item = self.selected_item()
-        manual = item is not None and item.kind == KIND_MANUAL
+        editable = item is not None and item.can_edit()
+        remindable = item is not None and item.can_remind()
         menu = QMenu(self._tree)
         act = menu.addAction("修改…", self.edit_selected)
-        act.setEnabled(manual)
+        act.setEnabled(editable or remindable)
         act = menu.addAction("清掉提醒时间", lambda k=(item.key if item else ""): self.clear_remind(k))
-        act.setEnabled(manual and bool(item.remind_at))
+        act.setEnabled(remindable and bool(item.remind_at))
         act = menu.addAction("去会话记录", lambda i=item: self._open_target(i))
         act.setEnabled(item is not None and item.kind == KIND_MEETING and bool(item.target))
         menu.addSeparator()
         act = menu.addAction("删除", self.delete_selected)
-        act.setEnabled(manual)
+        act.setEnabled(editable)
         if not self._exec_dialogs:
             # 离屏 / 测试：只建不弹（模态菜单在离屏平台上会卡住事件循环），留着给用例看
             if self._last_menu is not None:

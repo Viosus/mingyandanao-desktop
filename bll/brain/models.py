@@ -188,16 +188,27 @@ class Card:
     acknowledged: bool = False
     resolved: bool = False
     meeting_started_at: Optional[str] = None
+    #: 提醒时间（契约 v0.13，`YYYY-MM-DD HH:MM` 北京时间；只有待办有）
+    remind_at: Optional[str] = None
+    #: `GET /api/todos` 那一条带的客户（v0.5）；别处的卡没有
+    customer_id: Optional[int] = None
+    customer_name: Optional[str] = None
+    #: 个人待办（契约 v0.26 同版另一组：挂在个人待办本上，不属于哪条记录）；None = 服务器没给这一格（老服务器）
+    personal: Optional[bool] = None
 
     @classmethod
     def from_api(cls, d: Any) -> "Card":
         b = _body(d)
+        personal = b.get("personal")
         return cls(id=_int(b.get("id")), meeting_id=_int(b.get("meeting_id")), ts=_str(b.get("ts")),
                    kind=_str(b.get("kind")), rule_id=_str(b.get("rule_id")),
                    title=_str(b.get("title")), body=_str(b.get("body")),
                    payload=_dict(b.get("payload")), acknowledged=_bool(b.get("acknowledged")),
                    resolved=_bool(b.get("resolved")),
-                   meeting_started_at=_str(b.get("meeting_started_at")))
+                   meeting_started_at=_str(b.get("meeting_started_at")),
+                   remind_at=_str(b.get("remind_at")),
+                   customer_id=_int(b.get("customer_id")), customer_name=_str(b.get("customer_name")),
+                   personal=personal if isinstance(personal, bool) else None)
 
     @property
     def is_manual(self) -> bool:

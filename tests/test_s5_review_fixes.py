@@ -26,7 +26,6 @@ _app = QApplication.instance() or QApplication([])
 from activity import brain_tasks  # noqa: E402
 from bll.brain import settings as brain_settings  # noqa: E402
 from bll.brain.errors import BrainError  # noqa: E402
-from bll.brain.models import Customer, CustomerPage  # noqa: E402
 from tests.test_todo_feed import FakeClient, _card, _feed, _fetch  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
 
@@ -40,13 +39,20 @@ def _settle(monkeypatch):
 
 
 def _client(customers=None, recaps=None, **kw) -> FakeClient:
+    """照原先「客户 + 每家的会后待办」的说法造卡：2026-11-05 起一次 `GET /api/todos` 取全部，每张卡自带客户名。"""
     customers = customers if customers is not None else [(1, "山东冠鲁"), (2, "米兰之窗")]
     recaps = recaps if recaps is not None else {1: [_card(11, 100, "回电")], 2: [_card(21, 200, "发报价")]}
-    return FakeClient(customers, recaps, **kw)
+    return FakeClient(_cards(customers, recaps), **kw)
+
+
+def _cards(customers, recaps) -> list:
+    names = dict(customers)
+    return [dict(c, customer_id=cid, customer_name=names.get(cid)) for cid, cards in recaps.items() for c in cards]
 
 
 def _lists(client) -> int:
-    return sum(1 for c in client.calls if c[0] == "list")
+    """取了几趟（一趟 = 未完成的一次 + 做完的一次）。"""
+    return sum(1 for c in client.calls if c[0] == "list" and c[1] is False)
 
 
 # ================================================================ 换账号
@@ -60,8 +66,7 @@ def test_switching_accounts_drops_the_previous_persons_meeting_todos(monkeypatch
     assert {t.key for t in feed.items()} == {"meeting:100:11", "meeting:200:21"}
 
     fp["v"] = "B"
-    client.customers = [(3, "金昌达")]
-    client.recaps = {3: [_card(31, 300, "寄样品")]}
+    client.cards = _cards([(3, "金昌达")], {3: [_card(31, 300, "寄样品")]})
     assert feed.on_identity_changed() is True
     assert feed.wait_idle(5000)
     assert [t.key for t in feed.items()] == ["meeting:300:31"], "上一个账号的会后待办还在"
@@ -97,18 +102,17 @@ def test_an_account_switch_during_a_fetch_voids_it_and_fetches_again_for_the_new
     gate = threading.Event()
 
     class _Slow(FakeClient):
-        def list_customers(self, q="", limit=None, offset=0):
+        def list_todos(self, **kw):
             gate.wait(5)
-            return super().list_customers(q, limit, offset)
+            return super().list_todos(**kw)
 
-    client = _Slow([(1, "山东冠鲁")], {1: [_card(11, 100, "旧账号的")]})
+    client = _Slow(_cards([(1, "山东冠鲁")], {1: [_card(11, 100, "旧账号的")]}))
     feed = _feed(client)
     fp = {"v": "A"}
     monkeypatch.setattr(feed, "_fingerprint", lambda: fp["v"])
     assert feed.refresh_meetings() is True
     fp["v"] = "B"
-    client.customers = [(2, "米兰之窗")]
-    client.recaps = {2: [_card(21, 200, "新账号的")]}
+    client.cards = _cards([(2, "米兰之窗")], {2: [_card(21, 200, "新账号的")]})
     assert feed.on_identity_changed() is False                    # 在取：记下跑完再取
     gate.set()
     assert feed.wait_idle(8000)
@@ -144,11 +148,7 @@ def test_two_failed_toggles_leave_the_item_at_the_server_confirmed_value() -> No
 def test_a_failed_fetch_is_not_retried_on_every_stage_refresh() -> None:
     client = _client()
     feed = _feed(client)
-
-    def broken(cid, meetings=None):
-        raise BrainError("timeout", "明言大脑服务器太久没有回应，请稍后重试。")
-
-    client.customer_recap = broken
+    client.list_error = BrainError("timeout", "明言大脑服务器太久没有回应，请稍后重试。")
     assert _fetch(feed) is True
     assert "没取到" in feed.note()
     assert _fetch(feed) is False, "刚失败过：一分钟内不再自动撞"
@@ -157,36 +157,7 @@ def test_a_failed_fetch_is_not_retried_on_every_stage_refresh() -> None:
     assert _fetch(feed) is True
 
 
-# ================================================================ 服务器翻页
-
-def test_max_customers_is_a_hard_cap_even_when_the_server_ignores_limit(monkeypatch) -> None:
-    class _Greedy(FakeClient):
-        def list_customers(self, q="", limit=None, offset=0):
-            self.calls.append(("list", limit, offset))
-            rows = [Customer.from_api({"id": i, "name": n}) for i, n in self.customers]
-            return CustomerPage(items=rows[offset:], total=len(rows))       # 不理会 limit
-
-    client = _Greedy([(1, "甲"), (2, "乙"), (3, "丙")], {1: [], 2: [], 3: []})
-    monkeypatch.setattr(brain_settings, "load_settings",
-                        lambda: brain_settings.settings_from({"todos": {"max_customers": 2}}))
-    feed = _feed(client)
-    _fetch(feed)
-    assert sum(1 for c in client.calls if c[0] == "recap") == 2
-    assert "看了 2 个客户（服务器一共 3 个）" in feed.note()
-
-
-def test_paging_without_a_total_keeps_going_until_an_empty_page() -> None:
-    class _Capped(FakeClient):
-        def list_customers(self, q="", limit=None, offset=0):
-            self.calls.append(("list", limit, offset))
-            rows = [Customer.from_api({"id": i, "name": n}) for i, n in self.customers]
-            return CustomerPage(items=rows[offset:offset + 2], total=None)   # 每页封顶 2、没有总数
-
-    client = _Capped([(1, "甲"), (2, "乙"), (3, "丙"), (4, "丁")], {i: [] for i in range(1, 5)})
-    feed = _feed(client)
-    _fetch(feed)
-    assert sum(1 for c in client.calls if c[0] == "recap") == 4, "没给总数时按「这页没取满」判最后一页会漏后面两家"
-    assert "看了全部 4 个客户" in feed.note()
+# 服务器翻页：2026-11-05 起不再逐家翻客户（`GET /api/todos` 一次取全部），翻页的用例挪到 test_todo_feed.py
 
 
 # ================================================================ 本机文件

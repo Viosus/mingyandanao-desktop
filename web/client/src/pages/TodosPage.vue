@@ -3,7 +3,8 @@
      - 记一条：待办 + 提醒日期（月历）+ 提醒时刻（缺省 09:00）+「记下」；日期空着 = 不提醒、一直摆在「到点了」；
      - 四组：到点了 / 以后（按提醒时间排）/ 会后 / 做完的（分组判据在服务端，bll/todos/model.group_of 一份）；
        勾选框勾掉；手写的双击或右键「修改」开小窗改，右键「清掉提醒时间」「删除」；会后的双击去会话记录那一场；
-     - 底下「修改」「删除」「清掉做完的」，只对手写的；
+     - 底下「修改」「删除」「清掉做完的」：能改内容的（手写的、服务器上手加的）都能改能删；AI 提的只能勾、改提醒时间
+       （2026-11-05 三端互通，服务端交 `can_edit` / `can_remind`，同电脑版）；
      - 两行字：数据那边的一句（会后待办取的结果 / 没取的原因、一条都没有时「没有待办」），人刚做的那一下的结果。
      字全由服务端照电脑版逐字给（结果句）或在 locale 里（名字）。到点提醒在 shell/TodoReminder.vue。
      键盘（2026-11-05 网页版对齐，同电脑版那棵 QTreeWidget）：清单拿得到焦点，上下键在几条之间挪（组名那一行跳过，Home / End 到头到尾），
@@ -44,8 +45,9 @@ let job: JobHandle | null = null
 const items = computed(() => payload.value?.items ?? [])
 const byKey = computed(() => new Map(items.value.map((t) => [t.key, t])))
 const current = computed(() => byKey.value.get(selected.value) ?? null)
-const manualSelected = computed(() => current.value?.kind === 'manual')
-const anyDoneManual = computed(() => items.value.some((t) => t.done && t.kind === 'manual'))
+const editableSelected = computed(() => !!current.value?.can_edit)
+const remindSelected = computed(() => !!(current.value?.can_edit || current.value?.can_remind))
+const anyDoneEditable = computed(() => items.value.some((t) => t.done && t.can_edit))
 
 const treeEl = ref<HTMLElement | null>(null)
 
@@ -186,7 +188,7 @@ async function toggle(item: TodoItem, done: boolean) {
 }
 
 function openEdit(item: TodoItem | null = current.value) {
-  if (!item || item.kind !== 'manual') return
+  if (!item || !(item.can_edit || item.can_remind)) return
   editing.value = item
   editTitle.value = item.title
   const [day, time] = (item.remind_at || '').split(' ')
@@ -204,12 +206,12 @@ async function saveEdit() {
 }
 
 async function clearRemind(item: TodoItem | null = current.value) {
-  if (!item || item.kind !== 'manual') return
+  if (!item || !(item.can_edit || item.can_remind)) return
   await call(`todos/${encodeURIComponent(item.key)}`, { method: 'PUT', body: { title: item.title, remind_at: '' } })
 }
 
 async function remove(item: TodoItem | null = current.value) {
-  if (!item || item.kind !== 'manual') return
+  if (!item || !item.can_edit) return
   await call(`todos/${encodeURIComponent(item.key)}`, { method: 'DELETE' })
 }
 
@@ -227,7 +229,7 @@ function goTarget(item: TodoItem) {
 
 function onDouble(item: TodoItem) {
   selected.value = item.key
-  if (item.kind === 'manual') openEdit(item)
+  if (item.can_edit) openEdit(item)
   else if (item.target) goTarget(item)
 }
 
@@ -238,13 +240,14 @@ function onContext(ev: MouseEvent, item: TodoItem) {
 
 const menuItems = computed<MenuEntry[]>(() => {
   const item = current.value
-  const manual = item?.kind === 'manual'
+  const editable = !!item?.can_edit
+  const remindable = !!(item?.can_edit || item?.can_remind)
   return [
-    { key: 'edit', label: zh.name.edit, disabled: !manual },
-    { key: 'clearRemind', label: zh.name.clearRemind, disabled: !(manual && item?.remind_at) },
+    { key: 'edit', label: zh.name.edit, disabled: !remindable },
+    { key: 'clearRemind', label: zh.name.clearRemind, disabled: !(remindable && item?.remind_at) },
     { key: 'meeting', label: zh.name.toMeeting, disabled: !(item?.kind === 'meeting' && canGo(item)) },
     { key: 'sep', label: '', divider: true },
-    { key: 'delete', label: zh.name.delete, disabled: !manual, danger: true },
+    { key: 'delete', label: zh.name.delete, disabled: !editable, danger: true },
   ]
 })
 
@@ -317,9 +320,9 @@ onBeforeUnmount(() => job?.close())
     </div>
 
     <div class="keys">
-      <a-button :disabled="!manualSelected || busy" @click="openEdit()">{{ zh.name.edit }}</a-button>
-      <a-button danger :disabled="!manualSelected || busy" @click="remove()">{{ zh.name.delete }}</a-button>
-      <a-button :disabled="!anyDoneManual || busy" @click="clearDone">{{ zh.name.clearDone }}</a-button>
+      <a-button :disabled="!remindSelected || busy" @click="openEdit()">{{ zh.name.edit }}</a-button>
+      <a-button danger :disabled="!editableSelected || busy" @click="remove()">{{ zh.name.delete }}</a-button>
+      <a-button :disabled="!anyDoneEditable || busy" @click="clearDone">{{ zh.name.clearDone }}</a-button>
     </div>
     <div class="note" data-kind="data">{{ noteText }}</div>
     <div class="result-line" :class="{ bad }" role="status">{{ result }}</div>
@@ -331,7 +334,7 @@ onBeforeUnmount(() => job?.close())
              @cancel="editing = null">
       <div class="edit-body">
         <a-input v-model:value="editTitle" :placeholder="zh.ph.todo" :aria-label="zh.name.todos"
-                 @press-enter="saveEdit" />
+                 :disabled="!editing?.can_edit" @press-enter="saveEdit" />
         <div class="edit-when">
           <a-date-picker v-model:value="editDate" class="date-input" value-format="YYYY-MM-DD"
                          :placeholder="zh.ph.remindDate" :aria-label="zh.name.remindDate" />

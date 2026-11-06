@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
-"""首页待办栏的数据源（activity/todo_feed.py）与它下面的两个纯函数（2026-09-27 S5 #5）。
+"""待办的数据源（activity/todo_feed.py）与它下面的纯函数（2026-09-27 S5 #5；2026-11-05 三端互通）。
 
-假 client、全程不联网：会后待办按 `max_customers` 截并说清看了几家、两源合成的顺序、
-节流、没会话 / 断网时同步说原因不起线程、勾会后待办成功与失败放回、手写待办加勾删、
-每次变动都发 `changed`。
+假 client、全程不联网。2026-11-05 起待办存在明言大脑服务器上（`bll/todos/server_todos`）：一次 `GET /api/todos`
+取本人全部待办（记录上的「会后」与个人待办）、登录着加的落服务器、本机文件里的下一次取时搬上去、老服务器（405）照旧存本机；
+AI 提的只能勾、改提醒；服务器上的提醒也弹（过了点半小时以上的不补弹）；节流、没会话 / 断网时同步说原因不起线程、
+勾选成功与失败放回、每次变动都发 `changed`。
 
-2026-10-12：「单子卡在哪一步」那一源拿掉了（做完了还反复提醒，`from_stage_states` 连同 stage_todos.py 删了）；
-手写待办加了提醒时间——首页只摆到点了、没做完的（`home_items`），到点没弹过的交给提醒（`due_unnotified`），
-「稍后再提醒」挪时间、改了提醒时间清掉「弹过」。"""
+2026-10-12：「单子卡在哪一步」那一源拿掉了；手写待办加了提醒时间——首页只摆到点了、没做完的（`home_items`），
+到点没弹过的交给提醒（`due_unnotified`），「稍后再提醒」挪时间、改了提醒时间清掉「弹过」。"""
 
 from __future__ import annotations
 
@@ -29,10 +29,9 @@ from activity import brain_tasks  # noqa: E402
 from activity.todo_feed import TodoFeed  # noqa: E402
 from bll.brain import settings as brain_settings  # noqa: E402
 from bll.brain.errors import NO_SESSION_MSG, BrainError  # noqa: E402
-from bll.brain.models import Card, Customer, CustomerPage, Recap  # noqa: E402
-from bll.todos import local_store  # noqa: E402
-from bll.todos.meeting_todos import collect_open_todos  # noqa: E402
-from bll.todos.model import KIND_MANUAL, KIND_MEETING, TodoItem, open_count  # noqa: E402
+from bll.brain.models import Card  # noqa: E402
+from bll.todos import local_store, notified, server_todos  # noqa: E402
+from bll.todos.model import KIND_MANUAL, KIND_MEETING, open_count  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -48,7 +47,7 @@ def _settle_threads():
 
 @pytest.fixture(autouse=True)
 def _todo_settings(monkeypatch):
-    """缺省 30 家 / 15 分钟；用例要改的自己再 patch（feed 是在 `refresh_meetings` 那一刻现读的）。"""
+    """缺省 2 分钟 / 做完的 50 条；用例要改的自己再 patch（feed 是在 `refresh_meetings` 那一刻现读的）。"""
     monkeypatch.setattr(brain_settings, "load_settings", lambda: brain_settings.settings_from({}))
 
 
@@ -59,34 +58,76 @@ def _set_settings(monkeypatch, **todos) -> None:
 
 # ════════════════════════════════════════════════════════════════ 假服务器
 
-class FakeClient:
-    """`list_customers` / `customer_recap` / `set_card` 三个方法，记下每一次调用。"""
+BOOK = 900
 
-    def __init__(self, customers, recaps, *, total=None, set_card_error=None):
-        self.customers = customers          # [(id, name)]
-        self.recaps = recaps                # id -> [card dict]
-        self.total = total
+
+class FakeClient:
+    """2026-11-05 那一组接口：`list_todos` / `add_todo` / `set_card` / `delete_card`，记下每一次调用。
+
+    `personal_api=False` = 0.25.0 及以前的老服务器（`POST /api/todos` 405、改卡不认 `title`）。"""
+
+    def __init__(self, cards=None, *, personal_api=True, set_card_error=None, list_error=None,
+                 add_error=None, page_cap=None, total=True):
+        self.cards = [dict(c) for c in (cards or [])]
+        self.personal_api = personal_api
         self.set_card_error = set_card_error
+        self.list_error = list_error
+        self.add_error = add_error
+        self.page_cap = page_cap
+        self.total = total
         self.calls = []
         self.closed = 0
 
-    def list_customers(self, q="", limit=None, offset=0):
-        self.calls.append(("list", limit, offset))
-        rows = [Customer.from_api({"id": i, "name": n}) for i, n in self.customers]
-        page = rows[offset:offset + int(limit)] if limit else rows[offset:]
-        total = self.total if self.total is not None else len(rows)
-        return CustomerPage(items=page, total=total)
+    def list_todos(self, *, resolved=None, limit=200, offset=0):
+        self.calls.append(("list", resolved, limit, offset))
+        if self.list_error is not None:
+            raise self.list_error
+        rows = [c for c in self.cards if resolved is None or bool(c.get("resolved")) == resolved]
+        n = min(limit, self.page_cap) if self.page_cap else limit
+        page = rows[offset:offset + n]
+        return [Card.from_api(c) for c in page], (len(rows) if self.total else None)
 
-    def customer_recap(self, cid, meetings=None):
-        self.calls.append(("recap", cid))
-        cards = [Card.from_api(c) for c in self.recaps.get(cid, [])]
-        return Recap(todos_open=cards)
+    def add_todo(self, title, remind_at=None):
+        self.calls.append(("add", title, remind_at))
+        if self.add_error is not None:
+            raise self.add_error
+        if not self.personal_api:
+            raise BrainError("server", "明言大脑服务器出错了（状态码 405）", status=405)
+        cid = max([c["id"] for c in self.cards] + [900]) + 1
+        card = {"id": cid, "meeting_id": BOOK, "kind": "todo", "title": " ".join(title.split()), "rule_id": "manual",
+                "resolved": False, "remind_at": remind_at, "personal": True, "ts": "2026-11-05 10:00:00"}
+        self.cards.append(card)
+        return Card.from_api(card)
 
-    def set_card(self, mid, card_id, *, resolved=None, acknowledged=None):
-        self.calls.append(("set_card", mid, card_id, resolved))
+    def _find(self, mid, card_id):
+        for c in self.cards:
+            if c["id"] == card_id and c["meeting_id"] == mid:
+                return c
+        raise BrainError("not_found", "没有这条", status=404)
+
+    def set_card(self, mid, card_id, **kw):
+        self.calls.append(("set_card", mid, card_id, dict(kw)))
         if self.set_card_error is not None:
             raise self.set_card_error
-        return Card.from_api({"id": card_id, "meeting_id": mid, "kind": "todo", "resolved": resolved})
+        c = self._find(mid, card_id)
+        if "title" in kw and self.personal_api:
+            if c.get("rule_id") != "manual":
+                raise BrainError("invalid", "AI 提的待办不能改内容，可以勾掉", status=400)
+            c["title"] = kw["title"]
+        if kw.get("resolved") is not None:
+            c["resolved"] = bool(kw["resolved"])
+        if "remind_at" in kw:
+            c["remind_at"] = kw["remind_at"]
+        # PATCH 回的卡不带 personal / 客户（同真服务器 `_card_dict`）
+        out = {k: v for k, v in c.items() if k not in ("personal", "customer_id", "customer_name",
+                                                       "meeting_started_at")}
+        return Card.from_api(out)
+
+    def delete_card(self, mid, card_id):
+        self.calls.append(("delete_card", mid, card_id))
+        c = self._find(mid, card_id)
+        self.cards.remove(c)
+        return {"ok": True}
 
     def close(self):
         self.closed += 1
@@ -94,19 +135,25 @@ class FakeClient:
 
 def _card(card_id, mid, title, started="2026-09-20 10:00:00", **extra):
     d = {"id": card_id, "meeting_id": mid, "kind": "todo", "title": title, "resolved": False,
-         "meeting_started_at": started}
+         "meeting_started_at": started, "rule_id": "dp-1", "personal": False}
     d.update(extra)
     return d
 
 
-def _server():
-    return FakeClient(
-        customers=[(1, "山东冠鲁"), (2, "米兰之窗"), (3, "金昌达")],
-        recaps={1: [_card(11, 100, "**回电**确认交期 ✅", "2026-09-21 09:00:00",
-                          payload={"due_text": "月底前"})],
-                2: [_card(21, 200, "发两套报价", "2026-09-19 15:00:00"),
-                    _card(22, 200, "没有时间的那条", None)],
-                3: []})
+def _mine(card_id, title, **extra):
+    d = {"id": card_id, "meeting_id": BOOK, "kind": "todo", "title": title, "resolved": False,
+         "rule_id": "manual", "personal": True, "ts": "2026-11-01 08:00:00"}
+    d.update(extra)
+    return d
+
+
+def _server(**kw):
+    return FakeClient([
+        _card(11, 100, "**回电**确认交期 ✅", "2026-09-21 09:00:00", payload={"due_text": "月底前"},
+              customer_id=1, customer_name="山东冠鲁"),
+        _card(21, 200, "发两套报价", "2026-09-19 15:00:00", customer_id=2, customer_name="米兰之窗"),
+        _card(22, 200, "没有时间的那条", None, customer_id=2, customer_name="米兰之窗"),
+    ], **kw)
 
 
 def _feed(client) -> TodoFeed:
@@ -121,77 +168,49 @@ def _fetch(feed: TodoFeed, force=False) -> bool:
     return started
 
 
-# ════════════════════════════════════════════════════════════════ 纯函数
+def _by_key(feed, key):
+    return next(t for t in feed.items() if t.key == key)
 
-def test_collect_open_todos_reads_every_customer_and_says_so() -> None:
-    client = _server()
-    seen = []
-    items, note = collect_open_todos(client, max_customers=30, progress=lambda d, t: seen.append((d, t)))
-    assert note == "会后待办：看了全部 3 个客户"
-    assert seen == [(1, 3), (2, 3), (3, 3)]
+
+# ════════════════════════════════════════════════════════════════ 纯函数（server_todos）
+
+def test_cards_become_items_with_the_right_shape() -> None:
+    items = server_todos.fetch(_server(), done_limit=0)
     assert [t.key for t in items] == ["meeting:100:11", "meeting:200:21", "meeting:200:22"]
     first = items[0]
     assert first.kind == KIND_MEETING and first.title == "回电确认交期"       # 剥掉 Markdown 与 emoji
     assert first.detail == "山东冠鲁　时间要求：月底前" and first.when == "2026-09-21 09:00:00"
     assert first.target == ("meetings", {"meeting_id": 100}) and first.done is False
-    assert items[2].when == "" and items[2].detail == "米兰之窗"
-    assert client.calls[0] == ("list", 30, 0)
+    assert first.remote and not first.can_edit() and first.can_remind() and first.can_toggle()
+    mine = server_todos.card_to_item(Card.from_api(_mine(901, "周五前回电话", remind_at="2026-11-06 09:00")))
+    assert mine.kind == KIND_MANUAL and mine.target is None and mine.detail == ""
+    assert mine.can_edit() and mine.remind_at == "2026-11-06 09:00" and mine.created_at == "2026-11-01 08:00:00"
+    nobody = server_todos.card_to_item(Card.from_api(_card(31, 300, "备忘", None)))
+    assert nobody.detail == "未关联客户"
 
 
-def test_collect_caps_at_max_customers_and_names_the_total() -> None:
-    client = _server()
-    items, note = collect_open_todos(client, max_customers=2)
-    assert note == "会后待办：看了 2 个客户（服务器一共 3 个）"
-    assert [c for c in client.calls if c[0] == "recap"] == [("recap", 1), ("recap", 2)]
-    assert len(items) == 3
-    client = FakeClient(customers=[(1, "甲"), (2, "乙")], recaps={}, total=None)
-    client.total = None
-
-    def no_total(q="", limit=None, offset=0):
-        page = FakeClient.list_customers(client, q, limit, offset)
-        return CustomerPage(items=page.items, total=None)
-
-    client.list_customers = no_total
-    _items, note = collect_open_todos(client, max_customers=2)
-    assert note == "会后待办：看了前 2 个客户（服务器没说一共几个）"     # 不拿看过的家数冒充总数
-    _items, note = collect_open_todos(client, max_customers=5)
-    assert note == "会后待办：看了全部 2 个客户"
-    _items, note = collect_open_todos(FakeClient(customers=[], recaps={}), max_customers=5)
-    assert note == "会后待办：服务器上一个客户都没有"
+def test_fetch_pages_through_open_todos_and_takes_the_recent_done_ones() -> None:
+    cards = [_card(i, 100, f"第{i}条") for i in range(1, 8)] + [_card(50, 100, "做完的", resolved=True)]
+    client = FakeClient(cards, page_cap=3, total=False)
+    got = server_todos.fetch(client, done_limit=5)
+    assert [t.title for t in got if not t.done] == [f"第{i}条" for i in range(1, 8)], "没给总数也翻到底"
+    assert [t.title for t in got if t.done] == ["做完的"]
+    assert ("list", True, 5, 0) in client.calls
+    quiet = FakeClient(cards)
+    server_todos.fetch(quiet, done_limit=0)
+    assert all(c[1] is False for c in quiet.calls), "done_limit=0：做完的一条都不取"
 
 
-def test_collect_pages_through_the_list_and_skips_cards_without_ids(capsys) -> None:
-    client = FakeClient(customers=[(i, f"客户{i}") for i in range(1, 6)],
-                        recaps={5: [_card(51, 500, "有键"), {"kind": "todo", "title": "没键"}]})
-
-    def small_pages(q="", limit=None, offset=0):
-        page = FakeClient.list_customers(client, q, min(int(limit), 2), offset)
-        return CustomerPage(items=page.items, total=5)
-
-    client.list_customers = small_pages
-    items, note = collect_open_todos(client, max_customers=30)
-    assert note == "会后待办：看了全部 5 个客户"
-    assert [c for c in client.calls if c[0] == "list"] == [("list", 2, 0), ("list", 2, 2), ("list", 2, 4)]
-    assert [t.key for t in items] == ["meeting:500:51"]
-    assert "跳过" in capsys.readouterr().err
+def test_fetch_stops_when_cancelled_and_lets_brain_errors_through() -> None:
+    with pytest.raises(BrainError) as exc:
+        server_todos.fetch(_server(), cancel=lambda: True)
+    assert exc.value.kind == "cancelled"
+    broken = _server(list_error=BrainError("timeout", "明言大脑服务器太久没有回应，请稍后重试。"))
+    with pytest.raises(BrainError):
+        server_todos.fetch(broken)
 
 
-def test_collect_stops_when_cancelled_and_lets_brain_errors_through() -> None:
-    client = _server()
-    with pytest.raises(BrainError) as ei:
-        collect_open_todos(client, max_customers=30, cancel=lambda: True)
-    assert ei.value.kind == "cancelled" and not any(c[0] == "recap" for c in client.calls)
-
-    def broken(cid, meetings=None):
-        raise BrainError("timeout", "太久没回应")
-
-    client.customer_recap = broken
-    with pytest.raises(BrainError) as ei:
-        collect_open_todos(client, max_customers=30)
-    assert ei.value.kind == "timeout"
-
-
-# ════════════════════════════════════════════════════════════════ feed
+# ════════════════════════════════════════════════════════════════ 数据源：取
 
 def test_a_fresh_feed_is_empty_and_quiet() -> None:
     feed = TodoFeed()
@@ -199,8 +218,7 @@ def test_a_fresh_feed_is_empty_and_quiet() -> None:
     assert open_count(feed.items()) == 0
 
 
-def test_fetch_fills_meetings_emits_signals_and_caps_by_settings(monkeypatch) -> None:
-    _set_settings(monkeypatch, max_customers=2, refresh_minutes=15)
+def test_fetch_fills_the_list_emits_signals_and_closes_the_client() -> None:
     client = _server()
     feed = _feed(client)
     changed, busy = [], []
@@ -208,36 +226,41 @@ def test_fetch_fills_meetings_emits_signals_and_caps_by_settings(monkeypatch) ->
     feed.busy_changed.connect(busy.append)
     assert _fetch(feed) is True
     assert busy == [True, False]
-    assert feed.note() == "会后待办：看了 2 个客户（服务器一共 3 个）"
+    assert feed.note() == ""
     assert [t.key for t in feed.items()] == ["meeting:200:21", "meeting:100:11", "meeting:200:22"]  # 按时间，没时间的最后
-    assert any(n.startswith("正在取会后待办") for n in changed)          # 取的过程也说了
+    assert any(n.startswith("正在跟明言大脑服务器对待办") for n in changed)
     assert changed[-1] == feed.note()
     assert client.closed == 1
+    assert [c[0] for c in client.calls] == ["list", "list"], "一次取未完成的、一次取做完的，不再逐家翻客户"
 
 
-def test_aggregate_order_across_the_two_sources() -> None:
-    feed = _feed(_server())
-    old = feed.add_manual("旧的手写")
-    old.created_at = "2026-09-01 08:00:00"
-    new = feed.add_manual("新的手写")
+def test_aggregate_order_across_local_personal_and_record_todos() -> None:
+    client = _server()
+    client.cards.append(_mine(901, "服务器上的个人待办", ts="2026-10-01 08:00:00"))
+    feed = _feed(client)
     _fetch(feed)
+    local = local_store.add("本机还没传上去的")
+    feed.reload_manual()
+    assert feed.wait_idle(5000)
     keys = [t.key for t in feed.items()]
-    assert keys == [new.key, old.key, "meeting:200:21", "meeting:100:11", "meeting:200:22"]
-    assert open_count(feed.items()) == 5
+    assert keys[:2] == ["meeting:900:902", "meeting:900:901"], "个人待办新的在前（本机那条搬上去成了 902）"
+    assert all(not k.startswith("manual:") for k in keys), "本机那条已经搬上去了"
+    assert local.key not in keys
+    assert keys[-3:] == ["meeting:200:21", "meeting:100:11", "meeting:200:22"], "会后那一组排在最后"
     assert not hasattr(feed, "set_stage_states"), "「单子卡在哪一步」那一源 2026-10-12 拿掉了"
 
 
-def test_refresh_is_throttled_until_refresh_minutes_pass_or_forced(monkeypatch) -> None:
-    _set_settings(monkeypatch, max_customers=30, refresh_minutes=15)
+def test_refresh_is_throttled_until_sync_minutes_pass_or_forced(monkeypatch) -> None:
+    _set_settings(monkeypatch, sync_minutes=2)
     client = _server()
     feed = _feed(client)
     assert _fetch(feed) is True
     lists = lambda: sum(1 for c in client.calls if c[0] == "list")    # noqa: E731
-    assert lists() == 1
-    assert _fetch(feed) is False and lists() == 1                     # 刚取过：不再打网
-    assert _fetch(feed, force=True) is True and lists() == 2          # 强制：一定取
-    feed._last_ok = time.monotonic() - 16 * 60                        # noqa: SLF001 - 过了 15 分钟
-    assert _fetch(feed) is True and lists() == 3
+    assert lists() == 2
+    assert _fetch(feed) is False and lists() == 2                     # 刚取过：不再打网
+    assert _fetch(feed, force=True) is True and lists() == 4          # 强制：一定取
+    feed._last_ok = time.monotonic() - 3 * 60                         # noqa: SLF001 - 过了 2 分钟
+    assert _fetch(feed) is True and lists() == 6
 
 
 def test_fetch_failure_keeps_the_last_list_and_says_why() -> None:
@@ -245,14 +268,10 @@ def test_fetch_failure_keeps_the_last_list_and_says_why() -> None:
     feed = _feed(client)
     _fetch(feed)
     assert len(feed.items()) == 3
-
-    def broken(cid, meetings=None):
-        raise BrainError("timeout", "明言大脑服务器太久没有回应，请稍后重试。")
-
-    client.customer_recap = broken
+    client.list_error = BrainError("timeout", "明言大脑服务器太久没有回应，请稍后重试。")
     assert _fetch(feed, force=True) is True
     assert len(feed.items()) == 3                                     # 列不出不等于没有
-    assert feed.note() == "会后待办没取到：明言大脑服务器太久没有回应，请稍后重试。"
+    assert feed.note() == "服务器上的待办没取到：明言大脑服务器太久没有回应，请稍后重试。"
     assert not feed.is_busy()
 
 
@@ -263,7 +282,7 @@ def test_no_session_or_blocked_network_is_decided_before_any_thread() -> None:
     feed.busy_changed.connect(busy.append)
     live_before = len(brain_tasks.live_tasks())
     assert feed.refresh_meetings(force=True) is False
-    assert feed.note() == "会后待办没取：测试不联网"
+    assert feed.note() == "服务器上的待办没取：测试不联网"
     assert busy == [] and len(brain_tasks.live_tasks()) == live_before
 
     from bll.brain.client import BrainClient
@@ -274,8 +293,10 @@ def test_no_session_or_blocked_network_is_decided_before_any_thread() -> None:
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(BrainClient, "from_login", classmethod(lambda cls, **kw: no_session()))
         assert feed.refresh_meetings(force=True) is False
-    assert feed.note() == f"会后待办没取：{NO_SESSION_MSG}"
+    assert feed.note() == f"服务器上的待办没取：{NO_SESSION_MSG}"
 
+
+# ════════════════════════════════════════════════════════════════ 数据源：勾、改、删
 
 def test_set_meeting_done_writes_to_the_server_and_keeps_the_result() -> None:
     client = _server()
@@ -284,13 +305,12 @@ def test_set_meeting_done_writes_to_the_server_and_keeps_the_result() -> None:
     changed = []
     feed.changed.connect(lambda: changed.append(True))
     assert feed.set_meeting_done("meeting:100:11", True) is True
-    item = next(t for t in feed.items() if t.key == "meeting:100:11")
-    assert item.done is True                                          # 先改本地
+    assert _by_key(feed, "meeting:100:11").done is True                # 先改本地
     assert feed.wait_idle(5000)
-    assert ("set_card", 100, 11, True) in client.calls
-    assert item.done is True and len(changed) >= 2
+    assert ("set_card", 100, 11, {"resolved": True}) in client.calls
+    assert _by_key(feed, "meeting:100:11").done is True and len(changed) >= 2
     assert feed.set_meeting_done("meeting:9:9", True) is False        # 清单里没有
-    assert feed.set_meeting_done("manual:abc", True) is False         # 不是会后待办
+    assert feed.set_meeting_done("manual:abc", True) is False         # 不是服务器上的
 
 
 def test_set_meeting_done_failure_reverts_and_says_why() -> None:
@@ -299,12 +319,178 @@ def test_set_meeting_done_failure_reverts_and_says_why() -> None:
     feed = _feed(client)
     _fetch(feed)
     assert feed.set_meeting_done("meeting:200:21", True) is True
-    item = next(t for t in feed.items() if t.key == "meeting:200:21")
-    assert item.done is True
+    assert _by_key(feed, "meeting:200:21").done is True
     assert feed.wait_idle(5000)
-    assert item.done is False                                         # 放回去了
+    assert _by_key(feed, "meeting:200:21").done is False              # 放回去了
     assert feed.note() == "待办没改成：明言大脑服务器出错了（状态码 500）"
 
+
+def test_adding_while_online_lands_on_the_server_not_in_the_local_file() -> None:
+    client = _server()
+    feed = _feed(client)
+    _fetch(feed)
+    placeholder = feed.add_manual("周五前回电话", "2099-01-02 09:00")
+    assert placeholder.kind == KIND_MANUAL and placeholder in feed.items()
+    assert feed.wait_idle(5000)
+    assert ("add", "周五前回电话", "2099-01-02 09:00") in client.calls
+    mine = [t for t in feed.items() if t.title == "周五前回电话"]
+    assert len(mine) == 1 and mine[0].key.startswith("meeting:900:") and mine[0].can_edit()
+    assert local_store.load() == [], "加到服务器上了，本机文件不存"
+
+
+def test_an_old_server_keeps_the_todo_on_this_computer_and_stops_trying() -> None:
+    client = _server(personal_api=False)
+    feed = _feed(client)
+    _fetch(feed)
+    feed.add_manual("老服务器上记的")
+    assert feed.wait_idle(5000)
+    assert [t.title for t in local_store.load()] == ["老服务器上记的"]
+    assert feed.note() == "这条先记在这台电脑上：明言大脑服务器还不能存个人待办。"
+    adds = sum(1 for c in client.calls if c[0] == "add")
+    feed.add_manual("第二条")
+    assert feed.wait_idle(5000)
+    assert sum(1 for c in client.calls if c[0] == "add") == adds, "知道了服务器不认，半小时内不再试"
+    assert [t.title for t in local_store.load()] == ["老服务器上记的", "第二条"]
+
+
+def test_an_add_that_may_have_reached_the_server_is_not_also_kept_locally() -> None:
+    client = _server(add_error=BrainError("timeout", "明言大脑服务器太久没有回应，请稍后重试。"))
+    feed = _feed(client)
+    _fetch(feed)
+    feed.add_manual("超时的那条")
+    assert feed.wait_idle(5000)
+    assert local_store.load() == [], "可能已经到了服务器：落本机就是两条"
+    assert feed.note().startswith("不确定这条待办加上没有：")
+    assert sum(1 for c in client.calls if c[0] == "list") >= 4, "以服务器为准再取一次"
+
+
+def test_an_add_that_never_left_goes_to_the_local_file_and_moves_up_next_time() -> None:
+    client = _server(add_error=BrainError("offline", "连不上明言大脑服务器", maybe_sent=False))
+    feed = _feed(client)
+    _fetch(feed)
+    feed.add_manual("断网时记的", "2099-01-02 09:00")
+    assert feed.wait_idle(5000)
+    assert [t.title for t in local_store.load()] == ["断网时记的"]
+    assert feed.note().startswith("这条先记在这台电脑上，连上明言大脑服务器之后自动传上去：")
+    client.add_error = None
+    assert _fetch(feed, force=True) is True
+    assert local_store.load() == [], "搬上去了，本机文件里删掉"
+    assert [(c["title"], c["remind_at"]) for c in client.cards if c.get("personal")] == [("断网时记的", "2099-01-02 09:00")]
+    assert "原来存在这里的 1 条待办已经传到明言大脑服务器上" in feed.note()
+    assert [t.title for t in feed.items() if t.kind == KIND_MANUAL] == ["断网时记的"]
+
+
+def test_pushing_local_todos_keeps_done_and_reminded_state() -> None:
+    a = local_store.add("做完了的")
+    local_store.set_done(a.key, True)
+    b = local_store.add("提醒过的", "2026-11-05 08:00")
+    local_store.mark_notified({b.key})
+    client = _server()
+    feed = _feed(client)
+    _fetch(feed)
+    pushed = {c["title"]: c for c in client.cards if c.get("personal")}
+    assert pushed["做完了的"]["resolved"] is True
+    assert pushed["提醒过的"]["remind_at"] == "2026-11-05 08:00"
+    key = f"meeting:900:{pushed['提醒过的']['id']}"
+    assert notified.load().get(key) == "2026-11-05 08:00", "在本机弹过的，搬上去之后不再弹一遍"
+    assert local_store.load() == []
+
+
+def test_an_old_server_leaves_local_todos_untouched_when_syncing() -> None:
+    local_store.add("先存本机")
+    client = _server(personal_api=False)
+    feed = _feed(client)
+    _fetch(feed)
+    assert [t.title for t in local_store.load()] == ["先存本机"]
+    assert [t.title for t in feed.items() if t.kind == KIND_MANUAL] == ["先存本机"]
+    assert feed.note() == ""
+
+
+def test_editing_a_server_todo_and_ai_todos_only_take_a_reminder() -> None:
+    client = _server()
+    client.cards.append(_mine(901, "回电话"))
+    feed = _feed(client)
+    _fetch(feed)
+    assert feed.update_manual("meeting:900:901", title="回冠鲁电话", remind_at="2099-01-02 09:00") is True
+    assert _by_key(feed, "meeting:900:901").title == "回冠鲁电话"        # 先改本地
+    assert feed.wait_idle(5000)
+    mine = next(c for c in client.cards if c["id"] == 901)
+    assert (mine["title"], mine["remind_at"]) == ("回冠鲁电话", "2099-01-02 09:00")
+    assert feed.update_manual("meeting:100:11", title="改它") is False, "AI 提的不改内容"
+    assert feed.update_manual("meeting:100:11", remind_at="2099-01-03 10:00") is True
+    assert feed.wait_idle(5000)
+    ai = next(c for c in client.cards if c["id"] == 11)
+    assert ai["remind_at"] == "2099-01-03 10:00" and ai["title"].startswith("**回电**")
+    assert _by_key(feed, "meeting:100:11").detail == "山东冠鲁　时间要求：月底前", "PATCH 回的卡不带客户：照原来的"
+
+
+def test_an_old_server_ignoring_title_is_said_and_refetched() -> None:
+    client = _server(personal_api=False)
+    client.cards.append(_mine(901, "回电话"))
+    feed = _feed(client)
+    _fetch(feed)
+    feed.update_manual("meeting:900:901", title="改了没改上")
+    assert feed.wait_idle(5000)
+    assert _by_key(feed, "meeting:900:901").title == "回电话"
+    assert feed.note() == f"待办没改成：{server_todos.TITLE_NOT_SAVED}"
+
+
+def test_removing_a_server_todo_and_ai_todos_cannot_be_removed() -> None:
+    client = _server()
+    client.cards.append(_mine(901, "删掉的"))
+    feed = _feed(client)
+    _fetch(feed)
+    assert feed.remove_manual("meeting:100:11") is False
+    assert feed.remove_manual("meeting:900:901") is True
+    assert all(t.key != "meeting:900:901" for t in feed.items())
+    assert feed.wait_idle(5000)
+    assert all(c["id"] != 901 for c in client.cards)
+
+
+def test_clear_done_removes_finished_server_todos_it_may_remove() -> None:
+    client = _server()
+    client.cards.append(_mine(901, "做完的个人待办", resolved=True))
+    client.cards[0]["resolved"] = True                                   # AI 提的做完了：服务器不让删
+    feed = _feed(client)
+    _fetch(feed)
+    assert feed.clear_done() == 1
+    assert feed.wait_idle(5000)
+    assert [c["id"] for c in client.cards if c.get("resolved")] == [11]
+
+
+def test_reminders_set_on_the_phone_pop_here_but_not_stale_ones() -> None:
+    from datetime import datetime, timedelta
+
+    now = datetime(2026, 11, 5, 10, 0)
+    client = _server()
+    client.cards.append(_mine(901, "手机上设的", remind_at="2026-11-05 09:50"))
+    client.cards.append(_mine(902, "上个月的", remind_at="2026-10-01 09:00"))
+    client.cards[0]["remind_at"] = "2026-11-05 09:55"                  # 会后那条也能设提醒
+    feed = _feed(client)
+    _fetch(feed)
+    assert {t.key for t in feed.due_unnotified(now)} == {"meeting:900:901", "meeting:100:11"}
+    feed.mark_notified(["meeting:900:901"])
+    assert notified.load() == {"meeting:900:901": "2026-11-05 09:50"}
+    assert {t.key for t in feed.due_unnotified(now)} == {"meeting:100:11"}
+    again = _feed(client)
+    _fetch(again)
+    assert {t.key for t in again.due_unnotified(now)} == {"meeting:100:11"}, "弹过的记在这台电脑上，重开也不再弹"
+    assert again.next_remind(now - timedelta(hours=1)) == datetime(2026, 11, 5, 9, 55), "弹过的不再算「下一个」"
+
+
+def test_snoozing_a_server_todo_moves_its_reminder_on_the_server() -> None:
+    from datetime import datetime
+
+    client = _server()
+    client.cards.append(_mine(901, "回电话", remind_at="2026-11-05 09:50"))
+    feed = _feed(client)
+    _fetch(feed)
+    assert feed.snooze(["meeting:900:901"], 10, now=datetime(2026, 11, 5, 10, 0)) == 1
+    assert feed.wait_idle(5000)
+    assert next(c for c in client.cards if c["id"] == 901)["remind_at"] == "2026-11-05 10:10"
+
+
+# ════════════════════════════════════════════════════════════════ 本机文件（没登录 / 单机）
 
 def test_manual_add_done_remove_persist_and_emit_changed() -> None:
     feed = TodoFeed()

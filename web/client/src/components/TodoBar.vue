@@ -86,7 +86,7 @@ function cancel() {
         <span class="tag" data-kind="data">{{ t.kind_zh }}</span>
         <span class="line-title" :class="{ finished: t.done }" :title="t.title" data-kind="data">{{ t.title }}</span>
         <span v-if="t.detail" class="line-detail" :title="t.detail" data-kind="data">{{ t.detail }}</span>
-        <IconButton v-if="t.kind === 'manual'" icon="trash" :name="zh.name.removeTodo" :size="14"
+        <IconButton v-if="t.can_edit" icon="trash" :name="zh.name.removeTodo" :size="14"
                     @click.stop="emit('remove', t)" />
       </div>
       <div v-if="more" class="more" data-kind="data">{{ zh.data.moreRows(more) }}</div>

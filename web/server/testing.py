@@ -283,6 +283,9 @@ class FakeBrain:
       生成复盘、勾待办、建场 + 传录音（multipart，`upload_fail` = 回 500）、重新生成复盘（`rerun` = ok / failed / timeout /
       connect）、录音下载（`audio`）、补充资料列表与下载（`attachments` / `files`）、团队共享（`archive`）。
     第 2 期双端同步：`GET /api/me`（`me`，空着 = 404，同老服务器）。
+    2026-11-05 三端互通：`GET /api/todos`（`todos` 里记录上的 + `personal` 里个人的，每条带 `personal`）、
+    `POST /api/todos`（加一条个人待办，`personal_api=False` = 老服务器回 405）、`PATCH …/cards/{cid}` 只改给了的那几格
+    （`title` 只在 `personal_api` 时认、只认手加的）、`DELETE …/cards/{cid}`。
     """
 
     customers: list = field(default_factory=list)          # [{"id":1,"name":"冠鲁"}]
@@ -308,6 +311,10 @@ class FakeBrain:
     clock: list = field(default_factory=lambda: [0])
     #: `GET /api/me` 回的那一份（第 2 期双端同步问「跑同步的是谁、是不是管理员」）；空着 = 404（老服务器，当不是管理员）
     me: dict = field(default_factory=dict)
+    #: 个人待办（2026-11-05）：[{"id":901,"meeting_id":900,"title":"..","rule_id":"manual","resolved":False}]
+    personal: list = field(default_factory=list)
+    #: 服务器认不认个人待办（False = 0.25.0 及以前：`POST /api/todos` 405、改卡不认 `title`）
+    personal_api: bool = True
 
     def _now(self) -> str:
         from bll.clock import now
@@ -338,6 +345,8 @@ class FakeBrain:
             if not self.me:
                 return httpx.Response(404, json={"detail": "not found"})
             return httpx.Response(200, json=dict(self.me))
+        if parts == ["todos"]:
+            return self._todos(method, body, q)
         if parts[:1] == ["customers"]:
             return self._customers(request, method, parts[1:], body, q)
         if parts[:1] == ["meetings"]:
@@ -405,6 +414,41 @@ class FakeBrain:
             return httpx.Response(200, json={"ok": True})
         return httpx.Response(405, json={"detail": "不支持"})
 
+    # ---- 待办（2026-11-05 三端互通）
+    BOOK_ID = 900
+
+    def _todo_view(self, card: dict, cid, personal: bool) -> dict:
+        c = self._customer(cid) if cid is not None else None
+        return dict(card, kind="todo", personal=personal, customer_id=cid,
+                    customer_name=(c or {}).get("name"), meeting_started_at=card.get("meeting_started_at"))
+
+    def _todos(self, method, body, q):
+        if method == "POST":
+            if not self.personal_api:
+                return httpx.Response(405, json={"detail": "Method Not Allowed"})
+            title = " ".join(str(body.get("title") or "").split())
+            if not title:
+                return httpx.Response(400, json={"detail": "待办内容不能为空"})
+            if len(title) > 60:
+                return httpx.Response(400, json={"detail": "待办内容最多 60 个字"})
+            cards = [c["id"] for c in self.personal] + [c["id"] for v in self.todos.values() for c in v]
+            card = {"id": max(cards + [900]) + 1, "meeting_id": self.BOOK_ID, "title": title, "rule_id": "manual",
+                    "resolved": False, "remind_at": body.get("remind_at"), "ts": self._now()}
+            self.personal.append(card)
+            return httpx.Response(200, json=self._todo_view(card, None, True))
+        rows = [self._todo_view(c, cid, False) for cid, cards in self.todos.items() for c in cards]
+        rows += [self._todo_view(c, None, True) for c in self.personal]
+        want = q.get("resolved")
+        if want is not None:
+            flag = want in ("true", "1")
+            rows = [r for r in rows if bool(r.get("resolved")) == flag]
+        limit = int(q.get("limit", 50))
+        offset = int(q.get("offset", 0))
+        return httpx.Response(200, json={"items": rows[offset:offset + limit], "total": len(rows)})
+
+    def _card_pools(self, m):
+        return [(m or {}).get("cards") or []] + list(self.todos.values()) + [self.personal]
+
     # ---- 会话记录
     def _meetings(self, request, method, rest, body, q):
         if not rest and method == "GET":
@@ -424,16 +468,28 @@ class FakeBrain:
         mid = int(rest[0])
         m = self.meetings.get(mid)
         tail = rest[1:]
-        if len(tail) == 2 and tail[0] == "cards" and method == "PATCH":
+        if len(tail) == 2 and tail[0] == "cards" and method in ("PATCH", "DELETE"):
             card_id = int(tail[1])
             if self.fail_cards:
                 return httpx.Response(500, json={"detail": "服务器出错了"})
-            pools = [(m or {}).get("cards") or []] + list(self.todos.values())
-            for cards in pools:
+            for cards in self._card_pools(m):
                 for card in cards:
-                    if card["id"] == card_id:
+                    if card["id"] != card_id:
+                        continue
+                    if method == "DELETE":
+                        if card.get("rule_id") != "manual":
+                            return httpx.Response(400, json={"detail": "AI 提的待办不能删，可以勾掉"})
+                        cards.remove(card)
+                        return httpx.Response(200, json={"ok": True})
+                    if "title" in body and self.personal_api:
+                        if card.get("rule_id") != "manual":
+                            return httpx.Response(400, json={"detail": "AI 提的待办不能改内容，可以勾掉"})
+                        card["title"] = " ".join(str(body["title"]).split())
+                    if "resolved" in body:
                         card["resolved"] = bool(body.get("resolved"))
-                        return httpx.Response(200, json=card)
+                    if "remind_at" in body:
+                        card["remind_at"] = body.get("remind_at")
+                    return httpx.Response(200, json=card)
             return httpx.Response(404, json={"detail": "没有这条"})
         if m is None:
             return httpx.Response(404, json={"detail": "记录不存在"})

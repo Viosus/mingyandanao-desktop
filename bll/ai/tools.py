@@ -1879,22 +1879,24 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              preview=_library_tools.preview_chat_session_delete),
 
     # ---- 2026-10-14：待办、AI 收件箱、报价与价目表、归一词典（`bll/ai/biz_tools.py`）----
-    ToolSpec("todo_list", "列自己手写的待办：key、内容、提醒时间、到点没有、做完没有（会后待办在客户与会话记录那边）。只读",
+    ToolSpec("todo_list", "列自己的待办（电脑版、网页版、手机同一张清单：个人待办与会后待办）：key、内容、提醒时间、到点没有、"
+             "做完没有、来源、能不能改内容。只读",
              _p({"include_done": {"type": "boolean", "description": "true = 做完的也列；缺省只列没做完的"}}),
              _biz_tools.todo_list, True, needs_db=False),
     ToolSpec("todo_add",
-             "记一条手写待办，可以带提醒时间（到点会弹出来提醒）。直接执行，不弹确认卡",
+             "记一条待办（个人待办，电脑版、网页版、手机都看得见），可以带提醒时间（到点会弹出来提醒）。直接执行，不弹确认卡",
              _p({"title": {"type": "string", "description": "要做的事"},
                  "remind_at": {"type": "string", "description": "提醒时间「YYYY-MM-DD HH:MM」（北京时间）；不提醒就不填"}},
                 ["title"]),
              _biz_tools.todo_add, False, needs_db=False, preview=_biz_tools.preview_todo_add, asks=False),
     ToolSpec("todo_update",
-             "改一条手写待办：内容、提醒时间（传空串 = 清掉提醒）、做完没有（todo_list 里拿 key）。写操作，需用户确认",
+             "改一条待办：内容、提醒时间（传空串 = 清掉提醒）、做完没有（todo_list 里拿 key；AI 提的会后待办只能改提醒、勾掉）。"
+             "写操作，需用户确认",
              _p({"key": {"type": "string"}, "title": {"type": "string"},
                  "remind_at": {"type": "string", "description": "「YYYY-MM-DD HH:MM」；空串 = 清掉提醒"},
                  "done": {"type": "boolean"}}, ["key"]),
              _biz_tools.todo_update, False, needs_db=False, preview=_biz_tools.preview_todo_update),
-    ToolSpec("todo_delete", "删掉几条手写待办（todo_list 里拿 key）。删了找不回来。写操作，需用户确认",
+    ToolSpec("todo_delete", "删掉几条待办（todo_list 里拿 key；AI 提的会后待办删不了）。删了找不回来。写操作，需用户确认",
              _p({"keys": {"type": "array", "items": {"type": "string"}}}, ["keys"]),
              _biz_tools.todo_delete, False, needs_db=False, preview=_biz_tools.preview_todo_delete),
     ToolSpec("inbox_status",

@@ -210,6 +210,9 @@ GONE_MODULES = (
     "bll.erp_link.follow_ups",
     "bll.erp_link.orders",
     "bll.erp_link.sync",
+    # 2026-11-05 待办三端互通：会后待办改由 `GET /api/todos` 一次取全部（`bll/todos/server_todos`），
+    # 逐家客户翻复盘那一份（最多 30 家、没关联客户的备忘取不到）删了
+    "bll.todos.meeting_todos",
 )
 GONE_FILES = (
     "bll/knowledge/migrate_rules.py",
@@ -227,6 +230,7 @@ GONE_FILES = (
     "bll/erp_link/orders.py",
     "bll/erp_link/sync.py",
     "tests/test_erp_link.py",
+    "bll/todos/meeting_todos.py",
 )
 
 

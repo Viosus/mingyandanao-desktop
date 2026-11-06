@@ -576,6 +576,10 @@ def _isolate_todos_file(tmp_path_factory, monkeypatch):
 
     sandbox = tmp_path_factory.mktemp("todos")
     monkeypatch.setattr(local_store, "path", lambda: Path(sandbox) / local_store.FILE_NAME)
+    # 服务器上的待办在这台电脑上弹过没有（2026-11-05 三端互通）：同一个沙箱
+    from bll.todos import notified
+
+    monkeypatch.setattr(notified, "path", lambda: Path(sandbox) / notified.FILE_NAME)
     yield
 
 
