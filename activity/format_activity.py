@@ -1251,6 +1251,16 @@ class FormatActivity(PageDragFeedback, PageActivity):
         box = getattr(self, "_src_box", None)
         return box.notes_text().strip() if box is not None else ""
 
+    def box_file_names(self) -> list[str]:
+        """「要转的文件」框里几份文件的名字（只有名字，不带路径；给壳层拼环境快照，`MainWindow.agent_env`，2026-11-08）。"""
+        from pathlib import Path
+
+        return [Path(p).name for p in self._all_sources() if p]
+
+    def notes_present(self) -> bool:
+        """「临时信息」框里写了字没有（同上，只给环境快照）。"""
+        return bool(self._notes_text())
+
     def _notes_for_run(self) -> str:
         """这一趟转换能用的临时信息：首页交接直接开跑的那一趟不用（`_confirm_handed_over`）。"""
         return "" if getattr(self, "_ignore_notes_once", False) else self._notes_text()

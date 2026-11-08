@@ -338,7 +338,7 @@ def test_the_chat_page_remembers_dropped_files_and_sends_them(tmp_path, monkeypa
     sent: dict = {}
 
     class FakeWorker:
-        def __init__(self, service, sid, text, parent=None, *, context_files=None):
+        def __init__(self, service, sid, text, parent=None, *, context_files=None, env=None):
             sent["files"] = context_files
             self.finished = SimpleNamespace(connect=lambda *_: None)
 
@@ -379,7 +379,7 @@ def test_a_later_drop_is_the_new_batch_and_the_list_survives_a_restart(tmp_path,
     Path(b).write_bytes(b"x")
 
     class FakeWorker:
-        def __init__(self, service, sid, text, parent=None, *, context_files=None):
+        def __init__(self, service, sid, text, parent=None, *, context_files=None, env=None):
             self.files = context_files
             self.finished = SimpleNamespace(connect=lambda *_: None)
 
@@ -432,7 +432,7 @@ def test_sending_while_a_file_is_still_uploading_waits_for_it(tmp_path, monkeypa
     sent: list = []
 
     class FakeWorker:
-        def __init__(self, service, sid, text, parent=None, *, context_files=None):
+        def __init__(self, service, sid, text, parent=None, *, context_files=None, env=None):
             sent.append((text, context_files))
             self.finished = SimpleNamespace(connect=lambda *_: None)
 

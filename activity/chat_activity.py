@@ -171,6 +171,8 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
     open_full_requested = Signal()
     #: 明言AI 改了手写待办（2026-10-14）：壳层接去让 TodoFeed 重读 todos.json
     todos_changed = Signal()
+    #: 自动核对报出错误、程序拼成的待办提议（`bll/agent/proposals`，2026-11-08）：壳层接去记成待办
+    proposals_ready = Signal(list)
 
     def _build(self) -> None:
         self._service: ChatService | None = None
@@ -1520,10 +1522,24 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._session_sends[self._session_id] = self._session_sends.get(self._session_id, 0) + 1
         self._save_files(self._session_id)
         worker = ChatTurnWorker(self._service, self._session_id, text, self,
-                                context_files=files)
+                                context_files=files, env=self.env_snapshot())
         self._wire_worker(worker)
         self._worker = worker
         worker.start()
+
+    def env_snapshot(self) -> dict:
+        """壳层注入的环境快照（`env_provider`，`MainWindow.agent_env`，2026-11-08）：人在哪一页、当前单、审单详情、
+        整理框里的文件。没注入（单独跑、离屏用例）是空字典；拼不出也是空——快照拿不到不该拦住发送。"""
+        provider = getattr(self, "env_provider", None)
+        if provider is None:
+            return {}
+        try:
+            return dict(provider() or {})
+        except Exception as exc:  # noqa: BLE001
+            import sys
+
+            print(f"[chat] 环境快照没拼出来: {exc!r}", file=sys.stderr, flush=True)
+            return {}
 
     def _stop(self) -> None:
         """停止生成：请求中断线程，界面立即解锁。
@@ -2078,6 +2094,16 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
             return self._refuse(f"打不开数据库，没开始优化：{errtext.said(exc)}")
         self._optimize_layouts = task.layouts
         optimize.save(sid, task)
+        text = optimize.request_text(task, [str(e.get("name") or "") for e in human],
+                                     [str(e.get("name") or "") for e in inputs])
+        try:
+            # 任务（2026-11-08 agent 层）：现在就建、带着改哪几类与临时信息，存公司库——换一台电脑接着跑也认得
+            self._service.start_task(sid, work_modes.RULE_LEARN, title=optimize.session_title(task), goal=text,
+                                     state={"optimize": task.to_dict()})
+        except OSError as exc:
+            import sys
+
+            print(f"[chat] 优化任务没存进库（照本机那份跑）: {exc!r}", file=sys.stderr, flush=True)
         self._session_titled = True
         self._reload_sessions(select_id=sid)
         if self._session_id != sid:
@@ -2095,8 +2121,6 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         self._save_files(sid)
         if local:
             self.offer_files(local)
-        text = optimize.request_text(task, [str(e.get("name") or "") for e in human],
-                                     [str(e.get("name") or "") for e in inputs])
         self._input.setPlainText(text)
         self._send()
         return ""
@@ -2360,6 +2384,10 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         for step in outcome.steps:
             self._add(NoticeLine(step))
         self.notify_stage_changed()
+        made = list(getattr(outcome, "proposals", None) or [])
+        if made:
+            # 核出错误拼成的待办提议（2026-11-08 agent 层）：交给壳层记成待办、底栏说一句
+            self.proposals_ready.emit(made)
         if outcome.suggestion == "open_contract_form":
             # 键上只写名字（2026-09-28 铁律 12）：`suggestion_label` 带着「（已按库里的数据预填）」
             # 那半句说明，不再照搬

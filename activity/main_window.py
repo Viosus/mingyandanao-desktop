@@ -600,6 +600,12 @@ class MainWindow(QMainWindow):
             # 壳层 → 页面：「当前单」由资源页决定，其他页经壳层问它
             if hasattr(page, "context_provider"):
                 page.context_provider = self.order_context
+            # 壳层 → 对话页：每一轮拼一段环境快照给模型（`bll/agent/env`，2026-11-08）
+            if hasattr(page, "env_snapshot"):
+                page.env_provider = self.agent_env
+            # 页面 → 壳层：程序拼的待办提议（`bll/agent/proposals`，2026-11-08）记成待办
+            if hasattr(page, "proposals_ready"):
+                page.proposals_ready.connect(self._on_proposals)
             # 壳层 → 页面：上传进度画在底栏那枚环上（2026-09-27 #13b，见文件头）。每一页都给，
             # 页面用 `getattr(self, "progress_sink", None)` 取——单独建页面的用例里没有壳层
             page.progress_sink = self._footer.set_progress
@@ -1302,6 +1308,49 @@ class MainWindow(QMainWindow):
         orders = self._pages.get("orders")
         getter = getattr(orders, "current_order_context", None)
         return dict(getter() or {}) if callable(getter) else {}
+
+    def agent_env(self) -> dict:
+        """明言AI 每一轮要的环境快照（`bll/agent/env.Snapshot` 的字典形，2026-11-08）：人在哪一页、资源页开着的当前单、
+        这一单审单详情那一句（收件箱缓存，零查询）、整理页框里的文件名。**不连库**——在界面线程上、每一轮都拼。"""
+        key = "chat" if self.is_chat_page() else self.active_page_key()
+        out: dict = {"page": key, "page_title": self._page_title(key) if key else ""}
+        order = self.order_context()
+        out["order"] = order
+        orders = self._pages.get("orders")
+        if order.get("order_id") is not None and hasattr(orders, "inbox_text"):
+            try:
+                out["inbox"] = str(orders.inbox_text(order["order_id"]) or "")
+            except Exception:  # noqa: BLE001
+                out["inbox"] = ""
+        fmt = self._pages.get("format")
+        if hasattr(fmt, "box_file_names"):
+            try:
+                out["format_files"] = list(fmt.box_file_names())
+                out["format_notes"] = bool(fmt.notes_present())
+            except Exception:  # noqa: BLE001
+                pass
+        return out
+
+    def _on_proposals(self, made) -> None:
+        """页面交来的待办提议（已在公司库过过账，同一件事不再来）：记成手写待办、底栏说一句。没有待办那一份就不记。"""
+        from bll.agent import proposals
+
+        feed = getattr(self, "_todo_feed", None)
+        items = [dict(x) for x in (made or []) if isinstance(x, dict) and str(x.get("title") or "").strip()]
+        if feed is None or not items:
+            return
+        kept = []
+        for item in items:
+            try:
+                feed.add_manual(str(item["title"]))
+                kept.append(item)
+            except Exception as exc:  # noqa: BLE001 - 记不下只进日志
+                import sys
+
+                print(f"[agent] 提议没记成待办: {exc!r}", file=sys.stderr, flush=True)
+        said = proposals.said(kept)
+        if said:
+            self._footer.notice(said)
 
     def _page_key_of(self, widget) -> str:
         for key, page in self._pages.items():

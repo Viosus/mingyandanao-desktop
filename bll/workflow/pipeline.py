@@ -30,12 +30,17 @@ class PipelineOutcome:
     #: 对话页自己摆）；原先另有 `suggestion_label`（「打开合同表单（已按库里的数据预填）」），
     #: 2026-09-28 起界面不用、2026-10-15 删了
     suggestion: str = ""
+    #: 核的是哪一单、核出几处错误（2026-11-08 agent 层：错误数拼成一条待办的提议）
+    order_id: int | None = None
+    errors: int = 0
+    #: 这一趟要提的待办（`bll/agent/proposals.Proposal.to_dict()`，已过账、同一件事不再提）；对话页交给壳层记成待办
+    proposals: list = field(default_factory=list)
 
 
 def after_import(conn: sqlite3.Connection,
                  order_id: int | None = None) -> PipelineOutcome:
     """导入成功后的自动接力。绝不抛——任何一步炸了都收进报告里如实说。"""
-    out = PipelineOutcome()
+    out = PipelineOutcome(order_id=int(order_id) if order_id is not None else None)
 
     # 第 1 步：核对
     try:
@@ -57,8 +62,19 @@ def after_import(conn: sqlite3.Connection,
     n_err = conn.execute(
         "SELECT COUNT(*) FROM check_findings WHERE check_run_id = ?"
         " AND severity = 'error' AND dismissed = 0", (run_id,)).fetchone()[0]
+    out.errors = int(n_err or 0)
     if n_err:
         out.steps.append(f"核对有 {n_err} 个错误，流水线停在这里。")
+        if order_id is not None:
+            # 提议（2026-11-08 agent 层）：核出错误写成一条待办，一单一种事只提一次。提不成不拦接力
+            try:
+                from bll.agent import proposals
+
+                out.proposals = [p.to_dict() for p in proposals.offer_check(conn, order_id, out.errors)]
+            except Exception as exc:  # noqa: BLE001
+                import sys
+
+                print(f"[pipeline] 提议没记下: {exc!r}", file=sys.stderr, flush=True)
         return out
 
     # 第 2 步：报价试算（纯计算不落库）

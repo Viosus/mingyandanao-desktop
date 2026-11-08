@@ -433,6 +433,9 @@ class OrdersActivity(PageDragFeedback, PageActivity):
     _exec_dialogs = True
     #: 测试时置 False：删除不弹确认框
     _confirm_dialogs = True
+    #: 导入资料之后收件箱对那一单核出缺重要项 / 有冲突，程序拼成的待办提议（`bll/agent/proposals`，2026-11-08）：
+    #: 壳层接去记成待办。只对这一页刚导过的那几单提（`_agent_watch`），后台扫全库的那一轮不提
+    proposals_ready = Signal(list)
 
     # ================================================================ 搭界面
 
@@ -491,6 +494,8 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         #: 第一次 `scan` 在第一次列订单之后（`refresh` / `refresh_folders_if_stale`）
         self._inbox = InboxBoard(self)
         self._inbox.set_enabled(self._feat.ok("orders.inbox"))      # 这个岗位用不了收件箱：不起线程、不摆状态片
+        #: 刚在这一页导过资料的那几单（2026-11-08 agent 层）：收件箱对它们核出结论那一下拼提议，拼过就拿掉
+        self._agent_watch: set[int] = set()
         #: 合同草稿（2026-10-21，`activity/contract_drafts`）：收件齐了后台先转一份加工承揽合同，摆在「AI收件箱」页签上，
         #: 人点「存进本单」才登记。建窗口时不跑、不碰库
         self._drafts = DraftBoard(self)
@@ -3695,6 +3700,12 @@ class OrdersActivity(PageDragFeedback, PageActivity):
             self._inbox_refill_timer.start()
         # 收件齐了（齐了 / 只缺可不填的）：合同草稿排上（2026-10-21，`activity/contract_drafts`）
         self._drafts.consider(oid, self._inbox_level(oid), tag=self._inbox.chip(oid))
+        res = self._inbox.result(oid) if oid in self._agent_watch else None
+        if res is not None and not getattr(res, "reading", False):
+            # 刚导过资料的那一单核出结论了（2026-11-08 agent 层）：缺重要项 / 有冲突就拼一条待办提议；
+            # 文件还在读的那一份不算结论，等读完那一次
+            self._agent_watch.discard(oid)
+            self._offer_from_inbox(oid)
         for r, o in enumerate(self._order_rows):
             if _as_id(o.get("id")) == oid:
                 n = self._folder_model.row_of_key(oid)
@@ -3706,6 +3717,42 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         if oid == self._current_inbox_oid():
             self._show_inbox()
             self._preview_schedule()               # 收件结论变了：预览照新的那一份重拼（指纹没变不重拼）
+
+    def inbox_text(self, order_id) -> str:
+        """这一单审单详情那一句（收件箱调度缓存里那一份 `InboxResult.summary()`，零查询）；没算过回空串。
+        给壳层拼环境快照（`MainWindow.agent_env`，2026-11-08）。"""
+        if order_id is None or not self._inbox.enabled:
+            return ""
+        res = self._inbox.result(order_id)
+        if res is None:
+            chip, _level, _tip = self._inbox.chip(order_id)
+            return chip
+        try:
+            return res.summary()
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _offer_from_inbox(self, oid: int) -> None:
+        """收件箱对刚导过资料的那一单核出了结论：在后台过一遍账（公司库里一单一行），要提的交给壳层记成待办。
+        岗位用不了待办 / 收件箱、提议关着时什么都不做。"""
+        from bll.agent import proposals
+
+        res = self._inbox.result(oid)
+        if res is None or not proposals.enabled():
+            return
+        from activity import upload_tasks
+
+        def job(conn, report):  # noqa: ARG001
+            return [p.to_dict() for p in proposals.offer_inbox(conn, res)]
+
+        def on_done(made, said, *_rest):
+            if isinstance(made, list) and made:
+                self.proposals_ready.emit(made)
+
+        try:
+            upload_tasks.run_task(self, job, label="记待办", on_done=on_done, transfer=False, ask_on_quit=False)
+        except Exception as exc:  # noqa: BLE001 - 起不起来就不提
+            _log.warning("提议没起来: %r", exc)
 
     # ================================================================ 合同预览（2026-11-04）
     #
@@ -5069,8 +5116,14 @@ class OrdersActivity(PageDragFeedback, PageActivity):
                "order_no": self.current_order_no()}
         outcome: list = []
 
-        def on_done(_results, said, parsed_any):
+        def on_done(results, said, parsed_any):
             outcome.append(said)
+            # 刚导进去的那几单记下（2026-11-08 agent 层）：收件箱对它们核出结论时拼提议（`_on_inbox_changed`）
+            landed = {int(getattr(r, "order_id", None)) for r in (results or [])
+                      if getattr(r, "order_id", None) is not None}
+            if ctx.get("order_id") is not None:
+                landed.add(int(ctx["order_id"]))
+            self._agent_watch.update(landed)
             self._after_import(said, parsed_any)
 
         upload_tasks.run_import(self, paths, ctx=ctx, label="正在导入", on_done=on_done)

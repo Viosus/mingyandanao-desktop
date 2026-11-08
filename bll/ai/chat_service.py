@@ -44,6 +44,12 @@ build_system_prompt_ex（原先另有一个只回二元组的 `build_system_prom
 依据表（2026-10-21，用户调研黑湖科技的数据 Agent 之后拍板「可以全做」）：模型正常答完、这一轮只读工具交回了成列记录时，
 `_offer_evidence` 在 done 之后发一个 `file_ready`，把那些记录原样摆成一份 xlsx（`bll/ai/evidence_table.py`），
 对话页在回答下面摆一张文件卡。读的是这一轮交给模型的工具结果，模型那一侧一个字不变（不说附了表，前缀缓存不动）。
+
+agent 层（2026-11-08，`bll/agent/`）：① **任务**——工作模式要记任务的对话（`tasks.tasked`：总结规则 / 优化转换规则）在
+`_run_turn` 开头读 / 建一件 `Task`（存公司库 `form_drafts`，`agent-task:s<会话>`），查过的草稿指纹灌回 `_checked_for`，
+每一次工具调用之后 `_task_record`（对上哪一步、做成没有），答完 `_finish` 标步骤；每一轮摆 `tasks.note` 那一段（不存历史）。
+「优化转换规则」的改哪几类 / 临时信息从此记在任务的 `state["optimize"]` 里（`_rule_task_of`），本机 `session_files` 那一份只剩老对话的退路。
+② **环境快照**——`run_turn(env=)` 收壳层拼的「应用此刻的样子」，`_env_note` 摆成一条 system 在用户那句话前面（不存历史）。
 """
 
 from __future__ import annotations
@@ -223,6 +229,11 @@ class TurnState:
     card_ids: list = field(default_factory=list)
     #: 点了卡之后每一项的定夺：工具调用编号 → True 执行 / False 不做。轮到那一项时取走（`_process_queue`）
     decisions: dict = field(default_factory=dict)
+    #: 这个对话的任务（`bll/agent/tasks.Task`，2026-11-08 agent 层）；工作模式不记任务的对话是 None。
+    #: run_turn 开头读 / 建一次，每次工具调用之后记账（`_task_record`），答完标步骤（`_finish`）
+    agent_task: object = None
+    #: 这一轮壳层交来的环境快照（`bll/agent/env.Snapshot` 的字典形：人在哪一页、当前单、审单详情、整理框里的文件）；没交是空
+    env: dict = field(default_factory=dict)
 
 
 def _reference_note(user_text: str) -> str:
@@ -496,6 +507,94 @@ class ChatService:
         """这个会话里查过的草稿那一份（`ChatService.__new__` 出来、没走 __init__ 的用例也拿得到）。"""
         table = self.__dict__.setdefault("_checked_drafts", {})
         return table.setdefault(int(session_id or 0), set())
+
+    # ---- 任务（2026-11-08 agent 层，`bll/agent/tasks`） ----
+
+    def _load_or_start_task(self, conn, session_id: int, work, user_text: str, title: str):
+        """这个对话的任务：有就读出来；没有而这个工作模式要记任务（`tasks.tasked`）就建一件（目标 = 用户这句话）。
+        读 / 建完把查过的草稿指纹灌回内存那一份、轮数加一存回去。读写出错一律回 None（任务没有不拦对话）。"""
+        from bll.agent import tasks as agent_tasks
+
+        try:
+            task = agent_tasks.load(conn, session_id)
+            if task is None and agent_tasks.tasked(getattr(work, "key", "")):
+                from bll.knowledge.sources import current_owner_name
+                from bll.rules import optimize
+
+                state: dict = {}
+                old = optimize.load(session_id)          # 老对话：本机 session_files 里那一份「优化转换规则」任务跟过来
+                if old is not None:
+                    state["optimize"] = old.to_dict()
+                task = agent_tasks.make(session_id, work.key, title=title or getattr(work, "name", ""), goal=user_text,
+                                        owner=current_owner_name(), state=state)
+            if task is None:
+                return None
+            self._checked_for(session_id).update(task.checked())
+            agent_tasks.record_turn(task, user_text)
+            return agent_tasks.save(conn, task)
+        except DbUnavailable:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 任务读不出 / 存不下只进 stderr
+            agent_tasks.log_error(exc, "读写")
+            return None
+
+    def start_task(self, session_id: int, kind: str, *, title: str = "", goal: str = "", state: dict | None = None):
+        """界面 / 网页版替人开一件任务（「开始优化」那一下）：现在就建、带着这一种活自己的状态（比如「优化转换规则」的
+        改哪几类与临时信息），第一轮开轮时就读得到。返回那件任务；连不上库原样抛 DbUnavailable。"""
+        from bll.agent import tasks as agent_tasks
+        from bll.knowledge.sources import current_owner_name
+
+        conn = self._connect()
+        try:
+            return agent_tasks.ensure(conn, session_id, kind, title=title, goal=goal, owner=current_owner_name(),
+                                      state=state)
+        finally:
+            conn.close()
+
+    def task_of(self, session_id: int):
+        """这个对话的任务（给界面摆进度用）；没有、读不出回 None。"""
+        from bll.agent import tasks as agent_tasks
+
+        try:
+            conn = self._connect()
+        except DbUnavailable:
+            return None
+        try:
+            return agent_tasks.load(conn, session_id)
+        except Exception:  # noqa: BLE001
+            return None
+        finally:
+            conn.close()
+
+    def _task_record(self, state, name: str, result: str, ok: bool) -> None:
+        """一次工具调用之后记账：对上哪一步、做成没有；`skill_check` 之后把查过的草稿指纹一起存。存不下只进 stderr。"""
+        task = getattr(state, "agent_task", None)
+        if task is None or name == "open_tools":
+            return
+        from bll.agent import tasks as agent_tasks
+
+        try:
+            agent_tasks.record_tool(task, name, result, ok=ok)
+            if name == "skill_check":
+                agent_tasks.record_checked(task, self._checked_for(state.session_id))
+            self._task_save(task)
+        except Exception as exc:  # noqa: BLE001
+            agent_tasks.log_error(exc, "记账")
+
+    def _task_save(self, task) -> None:
+        """在这一轮那条连接上存任务（没在一轮里就现开现关）。"""
+        from bll.agent import tasks as agent_tasks
+
+        turn = self._turn()
+        if turn is not None:
+            agent_tasks.save(turn.get(), task)
+            turn.settle()
+            return
+        conn = self._connect()
+        try:
+            agent_tasks.save(conn, task)
+        finally:
+            conn.close()
 
     def _with_task_defaults(self, call, state) -> None:
         """「优化转换规则」对话：模型交来的参数按任务补缺省（新规则的「用在哪」、试转转成哪种单据），
@@ -869,13 +968,15 @@ class ChatService:
     # ---- 一轮对话 ----
 
     def run_turn(self, session_id: int, user_text: str, on_event, *,
-                 context_files: list | None = None) -> TurnState | None:
+                 context_files: list | None = None, env: dict | None = None) -> TurnState | None:
         """执行一轮。需要确认时返回挂起的 TurnState（UI 拿它调 resume）；否则返回 None。
 
         `context_files`：这个会话里用户刚放进对话的文件（新的在前，[{file_id, name}]），
         对话页从拖进来的卡片上收的。**只挂在本轮**：写成一条 system 提示摆在用户这句话前面、
         并交给工具当缺省——不进 chat_turns（历史里那几份文件是「当时的」，下一轮用户再放
         别的文件时不该还指着旧的）。
+        `env`：壳层拼的环境快照（`bll/agent/env`，2026-11-08：人在哪一页、当前单、审单详情、整理框里的文件），
+        同样只挂在本轮、写成一条 system 摆在用户这句话前面；没交就一个字不多发。
         """
         from bll.auth import limits
 
@@ -884,18 +985,19 @@ class ChatService:
             on_event("error", limits.NO_AI_SAID + "。")
             return None
         with self._turn_scope():
-            return self._run_turn(session_id, user_text, on_event, context_files)
+            return self._run_turn(session_id, user_text, on_event, context_files, env)
 
     def _run_turn(self, session_id: int, user_text: str, on_event,
-                  context_files: list | None) -> TurnState | None:
+                  context_files: list | None, env: dict | None = None) -> TurnState | None:
         try:
             # 历史（只要喂给模型的那几十条的 role 与 content）、会话模式、当前阶段、规则与知识页：
             # 这一轮的那条连接一次读完，读完回滚（见文件头「一轮一条连接」）
             with self._borrow() as conn:
                 history = _model_history(conn, session_id)
-                row = conn.execute("SELECT mode FROM chat_sessions WHERE id = ?",
+                row = conn.execute("SELECT mode, title FROM chat_sessions WHERE id = ?",
                                    (session_id,)).fetchone()
                 mode = str(row["mode"] or "normal") if row else "normal"
+                title = str(row["title"] or "") if row else ""
                 stage = _current_stage_key(conn)
                 # 这个对话的工作模式（2026-10-16，`bll/ai/work_modes.py`）：指令进第一条 system、
                 # 一开始就开着的组、要不要全程用强模型，三样都从它来
@@ -905,6 +1007,9 @@ class ChatService:
                 prompt, fell_back, knowledge = build_system_prompt_ex(
                     conn, stage, mode, user_text=user_text, split_knowledge=True, work=work)
                 frozen, delta = self._memory_blocks(conn, session_id)
+                # 这个对话的任务（2026-11-08 agent 层，`bll/agent/tasks`）：有就读、工作模式要记任务的没有就建；
+                # 查过的草稿指纹灌回内存那一份，「交的是不是查过的那一份」那道闸从此跨重启成立
+                agent_task = self._load_or_start_task(conn, session_id, work, user_text, title)
         except DbUnavailable as exc:
             # 连不上公司数据库：它自带的就是中文人话（主机名、下一步怎么办），
             # **原样交给界面**。别让它掉进 stream.py 的兜底 except 变成
@@ -960,7 +1065,17 @@ class ChatService:
         if files:
             # 刚放进来的那几份**摆在用户这句话前面**，模型一眼看得到；不存历史（见 docstring）
             messages.append({"role": "system", "content": context_files_note(files)})
-        rule_task = _load_rule_task(session_id, mode)
+        env_text = _env_note(env)
+        if env_text:
+            # 环境快照（2026-11-08 agent 层，`bll/agent/env`）：人在哪一页、当前单、审单详情、整理框里的文件。
+            # 程序照界面状态写的，随这一句变，所以摆在历史之后、不存历史
+            messages.append({"role": "system", "content": env_text})
+        if agent_task is not None:
+            # 任务到哪儿了（2026-11-08，`bll/agent/tasks.note`）：哪几步做了、结果是什么、哪几步还没；断线重开接着跑
+            from bll.agent import tasks as agent_tasks
+
+            messages.append({"role": "system", "content": agent_tasks.note(agent_task)})
+        rule_task = _rule_task_of(agent_task) or _load_rule_task(session_id, mode)
         if rule_task is not None:
             # 「优化转换规则」（2026-11-01）：哪份是人工做的、只许改哪几类，每一轮都摆（不存历史）
             from bll.rules import optimize
@@ -978,7 +1093,8 @@ class ChatService:
                           db_path=self._db_path, mode=mode,
                           user_turn_id=user_turn_id, user_text=user_text,
                           context_files=files, open_groups=list(open_groups),
-                          strong_reason=work_modes.strong_reason(work), rule_task=rule_task)
+                          strong_reason=work_modes.strong_reason(work), rule_task=rule_task,
+                          agent_task=agent_task, env=dict(env or {}))
         return self._loop(state, on_event)
 
     # ---- 工具组（2026-10-06 按需分组） ----
@@ -1300,6 +1416,7 @@ class ChatService:
         while state.queue:
             call = state.queue[0]
             spec = TOOLS.get(call.name)
+            ok = True                   # 这一次算不算做成（被拦、取消、没有这个工具都不算；任务记账用）
             self._with_task_defaults(call, state)
             if spec is not None and not _tool_visible(call.name, state):
                 # 模型直接调了一个没打开的组里的工具（名字多半是在历史或提示词里见过）：
@@ -1311,6 +1428,7 @@ class ChatService:
                 self._open_groups(state, [tools_mod.group_of(call.name)])
             _mark_group_used(call.name, state)
             if spec is None:
+                ok = False
                 result = f"没有叫「{call.name}」的工具"
                 state.tool_trace.append({"name": call.name, "arguments": call.arguments,
                                          "result": result})
@@ -1325,6 +1443,7 @@ class ChatService:
                 # 权限闸门（第 13 条的两级权限）：**拦在弹确认卡片之前**——
                 # 否则用户会确认一个根本执行不了的操作。拒绝原因当工具结果
                 # 回灌给模型，让它改说人话而不是反复重试。
+                ok = False
                 result = deny
                 state.tool_trace.append({"name": call.name, "arguments": call.arguments,
                                          "result": result, "denied": True})
@@ -1352,6 +1471,7 @@ class ChatService:
                         return False
                     result = self._exec_tool(call, on_event, state)
                 else:
+                    ok = False
                     result = "用户取消了该操作，未执行。"
                     state.tool_trace.append({"name": call.name, "arguments": call.arguments,
                                              "result": result, "cancelled": True})
@@ -1372,6 +1492,7 @@ class ChatService:
                     "state": state,
                 })
                 return False
+            self._task_record(state, call.name, result, ok)
             state.messages.append({"role": "tool", "tool_call_id": call.call_id,
                                    "content": result})
             state.queue.pop(0)
@@ -1490,6 +1611,16 @@ class ChatService:
         self._remember_groups(state)
         trace = state.tool_trace or _trace_from_messages(state.messages)
         self._save_turn(state.session_id, "assistant", final, trace)
+        task = getattr(state, "agent_task", None)
+        if task is not None:
+            # 任务记账（2026-11-08）：答完这一轮；步骤都做了就标做完。存不下只进 stderr
+            from bll.agent import tasks as agent_tasks
+
+            try:
+                agent_tasks.record_answer(task, final)
+                self._task_save(task)
+            except Exception as exc:  # noqa: BLE001
+                agent_tasks.log_error(exc, "收尾")
 
     def _save_turn(self, session_id: int, role: str, content: str,
                    tool_trace: list[dict] | None = None) -> int:
@@ -1541,9 +1672,12 @@ def delete_session_rows(conn, session_id: int) -> str:
     if row is None:
         return "这个对话已经不在了。"
     n = conn.execute("SELECT COUNT(*) FROM chat_turns WHERE session_id = ?", (session_id,)).fetchone()[0]
+    from bll.agent import tasks as agent_tasks
+
     with conn:                      # 一个事务，中途出错整体回滚
         conn.execute("DELETE FROM chat_turns WHERE session_id = ?", (session_id,))
         conn.execute("DELETE FROM chat_sessions WHERE id = ?", (session_id,))
+        agent_tasks.forget(conn, session_id)      # 这个对话的任务（2026-11-08）一起删
     from bll.ai import session_files
 
     session_files.forget(session_id)       # 本机记的「这个对话里放过哪些文件」一起丢
@@ -1719,6 +1853,33 @@ def _model_history(conn, session_id: int) -> list[dict]:
         (session_id,),
     ).fetchall()
     return [dict(r) for r in reversed(rows)]
+
+
+def _env_note(env) -> str:
+    """壳层交来的环境快照 → 那一条 system 的正文（`bll/agent/env.note`）；没交、开关关着、一样都没有回空串。永不抛。"""
+    if not env:
+        return ""
+    try:
+        from bll.agent import env as env_mod
+
+        if not env_mod.enabled():
+            return ""
+        return env_mod.note(env)
+    except Exception as exc:  # noqa: BLE001 - 快照拼不出不该拦住对话
+        print(f"[agent] 环境快照没拼出来: {exc!r}", file=sys.stderr, flush=True)
+        return ""
+
+
+def _rule_task_of(agent_task):
+    """任务里记着的「优化转换规则」那一半（`state["optimize"]`，2026-11-08 起存公司库、跨机器）；没有回 None。"""
+    if agent_task is None:
+        return None
+    raw = getattr(agent_task, "state", {}).get("optimize")
+    if not raw:
+        return None
+    from bll.rules import optimize
+
+    return optimize.from_dict(raw)
 
 
 def _load_rule_task(session_id, mode: str):

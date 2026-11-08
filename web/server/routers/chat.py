@@ -760,8 +760,15 @@ def rule_optimize(body: OptimizeBody, request: Request, user: WebUser = Depends(
         [p.name for (r, _t), p in zip(staged, paths) if r == optimize.ROLE_HUMAN]
     input_names = [n for r, _f, n in library if r == optimize.ROLE_INPUT] + \
         [p.name for (r, _t), p in zip(staged, paths) if r == optimize.ROLE_INPUT]
+    request_text = optimize.request_text(task, human_names, input_names)
+    try:
+        # 任务（2026-11-08 agent 层，`bll/agent/tasks`）：存公司库，电脑版打开这个对话也接着跑
+        uc.service.start_task(sid, work_modes.RULE_LEARN, title=optimize.session_title(task), goal=request_text,
+                              state={"optimize": task.to_dict()})
+    except OSError as exc:
+        _LOG.warning("优化任务没存进库（照本机那份跑）: %r", exc)
     out = {"id": sid, "mode": work_modes.RULE_LEARN, "title": optimize.session_title(task),
-           "text": optimize.request_text(task, human_names, input_names), "files": files, "job_id": None}
+           "text": request_text, "files": files, "job_id": None}
     if not paths:
         return out
     roles = [r for r, _t in staged]

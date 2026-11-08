@@ -78,17 +78,19 @@ class ChatTurnWorker(_BaseChatWorker):
     """发起一轮对话。"""
 
     def __init__(self, service: ChatService, session_id: int, user_text: str, parent=None, *,
-                 context_files: list | None = None) -> None:
+                 context_files: list | None = None, env: dict | None = None) -> None:
         super().__init__(service, parent)
         self._session_id = session_id
         self._user_text = user_text
         #: 这个会话里用户刚放进对话的文件（新的在前），对话页给的；工具不传编号时默认用它们
         self._context_files = list(context_files or [])
+        #: 壳层拼的环境快照（`bll/agent/env`，2026-11-08）：人在哪一页、当前单、审单详情、整理框里的文件；没有就是空
+        self._env = dict(env or {})
 
     def run(self) -> None:  # noqa: D102
         try:
             self.state = self._service.run_turn(self._session_id, self._user_text, self._on_event,
-                                                context_files=self._context_files)
+                                                context_files=self._context_files, env=self._env)
         except DbUnavailable as e:
             # 它的消息本来就是中文人话（主机名 + 原因），原样给用户。
             # 兜底那句「对话处理出错了」会把「连不上公司数据库」这个真原因盖掉
