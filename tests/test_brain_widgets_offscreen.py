@@ -1340,5 +1340,8 @@ def test_archive_detail_labels_pop_no_english_menu_but_still_copy() -> None:
     QGuiApplication.clipboard().clear()
     title.setFocus()
     QTest.keyClick(title, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+    # 离屏平台上带 Ctrl 的按键之后全局修饰键停在 Ctrl 上（CLAUDE.md），补一次不带修饰键的松开：
+    # 不补的话同一个 xdist 进程里后面的选行用例都成了「Ctrl+点」（2026-11-08 查出它让知识库那几份用例偶发红）
+    QTest.keyRelease(title, Qt.Key.Key_Control, Qt.KeyboardModifier.NoModifier)
     assert QGuiApplication.clipboard().text() == "幕墙玻璃报价"
     view.hide()
