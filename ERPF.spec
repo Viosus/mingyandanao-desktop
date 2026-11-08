@@ -256,6 +256,31 @@ _stray = [str(_e[1]) for _e in a.binaries if not _slim_norm(_Path(_e[1]).resolve
 if _stray:
     raise SystemExit(f"[ERPF.spec] 有 DLL 不是从 venv / Python 安装目录收的（顺着 PATH 捡来的）：{_stray[:10]}")
 
+# ---- 剥掉我们自己代码里的说明文字（2026-11-08 安全评估：安装包在免登录下载页上，谁都拆得开）----
+# 做法与理由见 tools/strip_docstrings.py 文件头：只剥 bll / activity / ui / schemas 与入口 main.py，
+# 行号不变、断言不动、第三方库不碰。漏没漏由 tools/verify_dist.py 的「说明文字」那一项对着打出来的 exe 查。
+import importlib.util as _ilu
+from PyInstaller.config import CONF as _CONF
+
+_sd_spec = _ilu.spec_from_file_location("_erpf_strip_docstrings", str(_ROOT / "tools" / "strip_docstrings.py"))
+_sd = _ilu.module_from_spec(_sd_spec)
+_sd_spec.loader.exec_module(_sd)
+# Analysis 沿用了上一次的结果时 CONF 里没有这一份缓存：setdefault 一份，PYZ 照样先用这里剥过的
+_n_mod, _n_bytes = _sd.strip_code_cache(_CONF["code_cache"].setdefault(id(a.pure), {}), a.pure)
+if _n_mod < 100:
+    raise SystemExit(f"[ERPF.spec] 只剥到 {_n_mod} 个模块的说明文字，bll / activity / ui 没收进来？")
+_main_hit = 0
+_scripts = []
+for _s_name, _s_path, _s_type in a.scripts:
+    if _s_name == "main" and str(_s_path).lower().endswith("main.py"):
+        _s_path = str(_sd.strip_script(_s_path, _Path(_CONF["workpath"]) / "stripped"))
+        _main_hit += 1
+    _scripts.append((_s_name, _s_path, _s_type))
+if _main_hit != 1:
+    raise SystemExit(f"[ERPF.spec] 入口脚本 main.py 在 a.scripts 里认到 {_main_hit} 处，没法剥它的说明文字")
+a.scripts = _scripts
+print(f"[ERPF.spec] 说明文字：剥了 {_n_mod} 个模块与 main.py，共 {_n_bytes // 1024} KB")
+
 pyz = PYZ(a.pure)
 
 exe = EXE(

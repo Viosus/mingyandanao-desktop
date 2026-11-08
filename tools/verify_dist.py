@@ -64,7 +64,15 @@ VARIANT_DIST = {"win10": "ERPF", "win7": "ERPF-win7"}
 
 #: 真实 key 的形态：百炼 sk-ws-… 或 sk-+32 位十六进制（2026-08-27 事故里抓到的就是这种）
 #: 2026-10-11 自动更新：发版签名的私钥（PEM）也算密钥——`.pem` 一起扫，整段「PRIVATE KEY」头就算泄漏
-KEY_RE = re.compile(r"sk-ws-|sk-[a-f0-9]{32}|-----BEGIN (?:ENCRYPTED |EC |RSA |OPENSSH )?PRIVATE KEY")
+#: 2026-11-08 安全评估：再加阿里云 AccessKey ID 的形态（LTAI 开头），以及配置里口令 / 密钥那几格写了**真值**
+#: （模板里这几格只许是 "TODO(plant)" 或空着）——OSS 密钥、数据库口令、签令牌的 cloud_secret 都没有固定形态，
+#: 只能按「这一格不是占位」认
+KEY_RE = re.compile(r"sk-ws-|sk-[a-f0-9]{32}|-----BEGIN (?:ENCRYPTED |EC |RSA |OPENSSH )?PRIVATE KEY"
+                    r"|\bLTAI[0-9A-Za-z]{12,}"
+                    r"|^[ \t]*(?:password|cloud_secret|access_key_secret|access_key_id|api_key)[ \t]*:[ \t]*"
+                    r"(?![\"']?TODO)(?![\"']{2})[\"']?[^\s\"'#]{6,}", re.M | re.I)
+#: 我们自己的包（PYZ 里按模块名第一段认）；与 tools/strip_docstrings.APP_PACKAGES 是同一份名单，测试钉着两份相等
+APP_PACKAGES = ("bll", "activity", "ui", "schemas")
 #: 扫 key 的文本类型
 SCAN_SUFFIXES = (".yaml", ".yml", ".json", ".md", ".txt", ".pem")
 #: 自检最多等多久（冷启动约 4 秒，平时 2.5～3.3 秒；给足余量，卡死不会无限等）
@@ -181,6 +189,68 @@ def key_leaks(dist: Path) -> list:
         if KEY_RE.search(text):
             out.append(path.relative_to(dist).as_posix())
     return out
+
+
+def _docstrings_in(code) -> int:
+    """一个代码对象（连同嵌在里面的）带着几段非空的说明文字。
+
+    模块与类的说明文字编译成「LOAD_CONST <字符串>」紧跟「STORE_NAME __doc__」；函数的在 Python 3.14 起
+    由 `CO_HAS_DOCSTRING` 标着、放在 co_consts[0]（更早的版本只查模块与类）。剥过的写成 `""`，不算。"""
+    import dis
+    import inspect
+    import types
+
+    n = 0
+    flag = getattr(inspect, "CO_HAS_DOCSTRING", 0)
+    if flag and code.co_flags & flag and code.co_consts and isinstance(code.co_consts[0], str) and code.co_consts[0]:
+        n += 1
+    if "__doc__" in code.co_names:
+        prev = None
+        for ins in dis.get_instructions(code):
+            if (ins.opname == "STORE_NAME" and ins.argval == "__doc__" and prev is not None
+                    and isinstance(prev.argval, str) and prev.argval):
+                n += 1
+            prev = ins
+    for const in code.co_consts:
+        if isinstance(const, types.CodeType):
+            n += _docstrings_in(const)
+    return n
+
+
+def _strings_in(code):
+    import types
+
+    for const in code.co_consts:
+        if isinstance(const, str):
+            yield const
+        elif isinstance(const, types.CodeType):
+            yield from _strings_in(const)
+
+
+def code_leaks(dist: Path) -> tuple:
+    """拆开 ERPF.exe，查我们自己那几个包与入口 main.py：(带说明文字的模块, 字符串里带 key 形态的模块, 查了几个)。
+
+    2026-11-08 安全评估：安装包在免登录下载页上，PYZ 谁都拆得开。说明文字由 `tools/strip_docstrings.py`
+    在打包时剥掉，这里对着打出来的 exe 核一遍——spec 里那一步没生效（PYZ 沿用了旧的、缓存没挂上）只有这里看得见。
+    拆不开（不是 PyInstaller 打的、PyInstaller 不在）照原样抛，由调用方说「没法查」。"""
+    import marshal
+
+    from PyInstaller.archive.readers import CArchiveReader
+
+    pkg = CArchiveReader(str(Path(dist) / "ERPF.exe"))
+    pyz = pkg.open_embedded_archive("PYZ.pyz")
+    docs, keys, checked = [], [], 0
+    items = [(name, pyz.extract(name)) for name in sorted(pyz.toc) if str(name).split(".")[0] in APP_PACKAGES]
+    items.append(("main", marshal.loads(pkg.extract("main"))))
+    for name, code in items:
+        if code is None or isinstance(code, (bytes, bytearray)):
+            continue
+        checked += 1
+        if _docstrings_in(code):
+            docs.append(name)
+        if any(KEY_RE.search(s) for s in _strings_in(code)):
+            keys.append(name)
+    return docs, keys, checked
 
 
 def expected_packed_files(repo: Path) -> list:
@@ -507,6 +577,22 @@ def verify(dist: Path, variant: str, repo: Path, selftest: bool = True) -> tuple
     record("secrets", not leaked and not keys,
            "包里没有真配置、没有 key 的形态" if not (leaked or keys) else
            f"包里混进了真配置 {leaked or '无'}，带 key 形态的文件 {keys or '无'}")
+
+    # 3b 代码里的说明文字与 key 形态（Win10；Win7 包停在 1.13.0、以后不再打，2026-11-08 用户拍板）
+    if variant == "win10":
+        try:
+            docs, code_keys, n_code = code_leaks(dist)
+        except Exception as exc:  # noqa: BLE001 - 拆不开就不放行
+            record("code_strings", False, f"拆不开 ERPF.exe 查代码里的说明文字（{exc.__class__.__name__}）")
+        else:
+            ok = not docs and not code_keys and n_code >= 100
+            record("code_strings", ok,
+                   f"代码里的说明文字：查了 {n_code} 个模块"
+                   + ("，都剥掉了，字符串里没有 key 的形态" if ok else
+                      (f"，{len(docs)} 个还带着说明文字（{'、'.join(docs[:5])}…）：spec 里剥说明文字那一步没生效"
+                       if docs else "")
+                      + (f"，字符串里带 key 形态：{'、'.join(code_keys[:5])}" if code_keys else "")
+                      + ("" if n_code >= 100 else "（模块少得不对）")))
 
     # 4 冻结自检
     if selftest:

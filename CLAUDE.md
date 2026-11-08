@@ -6756,11 +6756,29 @@ Ant Design Vue；先挂插件方那个 443 站、同步办域名备案；桌面 
   不然所有人挤在 127.0.0.1 一个计数里一起被锁；`X-Forwarded-For` 只认最后一段。
   ⑤ 外协人员不许用 `desktop` / `erp-extension` 客户端登录或换令牌（`accounts.OUTSOURCER_DENIED`）；nginx 下发 `/erpf-private` 私有配置之前要问
   `/api/auth/erpf-config-check`（外协会话 403，看岗位不看自报的 client）——**这一步要改 nginx 才生效**。
-- **2026-11-04 收工时的部署状态**：代码都已提交（本仓 f24c0a7、dac3576；GlassApp 9cef324、661f70a；插件服务不是 git，改动与说明在
-  `D:\ERP拓展\erp-assistant-cloud-server\CHANGES-20261104-security.txt`），**线上一处都还没换**：网页版发布被自动模式的权限闸门拦下，
-  账号服务、插件服务、nginx 等用户放行再发。手机服务端只差核对线上 `sales_config.yaml` 的 `auth.server_id` 有没有填（没填 = 不校公司）。
+  ⑥ **打包时剥掉我们自己代码里的说明文字**（2026-11-08 用户「担心网页版和网页上的下载包被解析」）：安装包在免登录下载页上，
+  PyInstaller 的包谁都拆得开，1.13.0 正式包里 bll / activity / ui / schemas 约 120 万字说明文字带着真客户名、共库库名、应用账号名、
+  服务器私有目录。`tools/strip_docstrings.py` 在 `ERPF.spec` 里把这几个包与入口 `main.py` 的说明文字原地换成 `""`（**行号一行不差、断言不动、
+  第三方库不碰、源码树一个字不动**）；`tools/verify_dist.py` 的「代码里的说明文字」一项拆开打出来的 exe 核一遍，顺带扫字符串里的 key 形态
+  （`KEY_RE` 多认阿里云 AccessKey 与配置里口令 / 密钥那几格写了真值）。**代码里别再靠 `__doc__` 干活**——打出来的包里全是空的。
+  拆是挡不住的（网页前端浏览器本来就要下载）：判据是「包里没有任何密钥、看懂了也没用」，不是「看不懂」。
+- **部署状态**：网页版与电脑版那一半（本仓 f24c0a7、dac3576）随 1.13.0 上线了。**2026-11-08 北京 15:14～15:20 用户「你可以把建议的先做了」之后
+  部署完的**：账号服务（GlassApp 9cef324、661f70a）、nginx 三处（下发私有配置改问 `erpf-config-check`、登录限速、`server_tokens off`），
+  记录与回退在《账号系统上线_管理员落地》第 11 节；ERP 插件服务 8791 → `releases/20261108151824`（回滚 `20261103124028`，
+  记录在《连接信息_ERP与插件》3.13）。剥说明文字那一步下一次发 Win10 版生效。**还没做的**：手机服务端线上 `sales_config.yaml` 没填
+  `auth.server_id`（不校公司）——填 `jxqc` 会把明之言的 `mzylyc`（默认公司是测试版）挡在手机端外面，等用户定；第二期（HTTPS、令牌只发公钥）
+  与第三期。网页版锦绣前程那份每日备份（`brain-web-backup@jxqc`）从 11-01 上线起每天都 403（云存储不让写 `erpf/web-backup/`），
+  测试版那份正常——多半是锦绣前程 OSS 子账号的授权没放这个目录，要在阿里云控制台加。
 
 ## Win7 版（2026-09-09 用户：「做一个 win7 能用的版本发布网上，win10 版本不变」）
+
+- **2026-11-08 起 Win7 包不再更新**（用户：「win7的包其实以后不用更新了，这一点你写进配置文件」）。Win7 停在 1.13.0：
+  下载页上的 Win7 包、`ERPF-latest-win7.json` 都留在 1.13.0。以后发版**只打 Win10**：不跑 `tools/build_win7.ps1`，
+  `publish_release.py` 不加 `--win7`（缺省本来就只发 Win10）；`ERPF_win7.spec` 不再跟着 `ERPF.spec` 改（打包时剥说明文字只接在
+  `ERPF.spec` 上，`verify_dist` 的「代码里的说明文字」那一项也只查 Win10）；`erpf_win7.iss` 的版本号照旧三处一起改（`tests/test_version.py`
+  盯着），只是不打。下面这一节的留档只剩历史意义。**两个连带，到那一步要先问用户**：Win7 那几台从此收不到任何修复，安全修复也一样；
+  以后账号服务抬 `MIN_DESKTOP`、或安全评估第二期停发 gls1 令牌时，还停在 1.13.0 的 Win7 电脑会登不上。
+  另外下载页上那份 Win7 包是 Python 3.8 打的、说明文字没剥，拆开几乎就是源码。
 
 - **Win7 上不去有两道坎**（实测，别重复排查）：① `python314.dll` 要
   `api-ms-win-core-path-l1-1-0.dll`（PathCch*，Win8 才引入）——这是用户看到的报错；
