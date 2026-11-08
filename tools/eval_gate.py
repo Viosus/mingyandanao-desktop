@@ -22,10 +22,13 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:          # `python tools\eval_gate.py` 单独跑时也找得到 bll
+    sys.path.insert(0, str(ROOT))
 #: 量法的账落在这里（`tools/measure_doc_fill.py` 追加；gitignore 的 dist_installer/ 下）
 BASELINE = ROOT / "dist_installer" / "转格式基准.jsonl"
 #: 这几处改过就得重跑
