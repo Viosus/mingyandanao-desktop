@@ -18,8 +18,8 @@ import threading
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 
-from web.server.db import bad_request, not_found, open_conn
-from web.server.deps import WebUser, current_user
+from web.server.db import bad_request, forbidden, not_found, open_conn
+from web.server.deps import WRITABLE, WebUser, current_user
 from web.server.features import require_feature
 
 # 岗位用不了「知识库」这一页的人（2026-11-02）：整个 router 403；每一段再过 `require_tab`（含 `kb.<段>`）
@@ -214,7 +214,7 @@ def readout(body: ReadoutBody, user: WebUser = Depends(current_user)) -> dict:
     return {"readout": maintain.readout(page, rules=rules), "title": page.title}
 
 
-@router.post("/knowledge/save")
+@router.post("/knowledge/save", dependencies=WRITABLE)
 def save(body: SaveBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """存一条（后台任务：规则存之前让 AI 定阶段与级别，几秒）。做完交回 {result, ok, id}——`id` 是存下的那一条的新编号。"""
     from bll.knowledge import maintain
@@ -260,7 +260,7 @@ def _with_conn(fn):
         return fn(conn)
 
 
-@router.post("/knowledge/confirm")
+@router.post("/knowledge/confirm", dependencies=WRITABLE)
 def confirm(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
     """确认选中的（2026-10-04 拍板）：多选时冲突那一列有字的不确认、这一批还在体检时一条都不确认；只选一条照确认。"""
     from bll.knowledge import maintain
@@ -290,7 +290,7 @@ def confirm(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
     return {"result": said, "ok": True}
 
 
-@router.post("/knowledge/reject")
+@router.post("/knowledge/reject", dependencies=WRITABLE)
 def reject(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
     """驳回选中的待确认提议（要「审核确认」）。不带 `confirm` 先回问句（同电脑版先问一句）。"""
     from bll.knowledge import maintain
@@ -309,7 +309,7 @@ def reject(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
     return {"result": said, "ok": True}
 
 
-@router.post("/knowledge/hide")
+@router.post("/knowledge/hide", dependencies=WRITABLE)
 def hide(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
     """关掉选中的（库里那几条照 store 的关掉那道闸；文件里的另存一行「已关掉」盖住它）。"""
     from bll.knowledge import maintain
@@ -324,7 +324,7 @@ def hide(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
     return {"result": said, "ok": True}
 
 
-@router.post("/knowledge/delete")
+@router.post("/knowledge/delete", dependencies=WRITABLE)
 def delete(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
     """删除选中的（要「维护 AI 规则」/「维护知识库」）。不带 `confirm` 先回问句；文件里的条目删不了，照实说。"""
     from bll.knowledge import maintain
@@ -360,7 +360,7 @@ def delete(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
     return {"result": said, "ok": True}
 
 
-@router.post("/knowledge/section")
+@router.post("/knowledge/section", dependencies=WRITABLE)
 def section(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
     """「放进行业通识」（公司知识页签）/「放回公司知识」（行业通识页签）：库里的、公司共享的参考资料（`store.set_industry`）。"""
     from bll.knowledge import maintain
@@ -401,7 +401,7 @@ def history(id: str, user: WebUser = Depends(current_user)) -> dict:  # noqa: A0
     return {"items": [{"id": int(v), "label": label, "can": bool(ok)} for v, label, ok in items], "result": said}
 
 
-@router.post("/knowledge/rollback")
+@router.post("/knowledge/rollback", dependencies=WRITABLE)
 def rollback(body: RollbackBody, user: WebUser = Depends(current_user)) -> dict:
     from bll.knowledge import maintain
 
@@ -412,7 +412,7 @@ def rollback(body: RollbackBody, user: WebUser = Depends(current_user)) -> dict:
 
 # ---------------------------------------------------------------- 冲突：体检、二选一、不算冲突、合并稿
 
-@router.post("/knowledge/audit")
+@router.post("/knowledge/audit", dependencies=WRITABLE)
 def audit(request: Request, user: WebUser = Depends(current_user)) -> dict:
     """规则体检（后台任务，一次强模型调用；按内容缓存，列表下一次就摆上）。只给有「审核确认」的人（同电脑版）。"""
     from bll.knowledge import maintain
@@ -470,7 +470,7 @@ def _pair(body: PairBody):
     return inp, findings, a, b, hit
 
 
-@router.post("/knowledge/resolve")
+@router.post("/knowledge/resolve", dependencies=WRITABLE)
 def resolve(body: PairBody, user: WebUser = Depends(current_user)) -> dict:
     """二选一（要「审核确认」）：留下点的那一条，另一条驳回（待确认的提议）或关掉（已经生效的）。与护栏相反的那一种不给。"""
     from bll.knowledge import maintain
@@ -485,7 +485,7 @@ def resolve(body: PairBody, user: WebUser = Depends(current_user)) -> dict:
     return {"result": said, "ok": bool(ok)}
 
 
-@router.post("/knowledge/dismiss")
+@router.post("/knowledge/dismiss", dependencies=WRITABLE)
 def dismiss(body: PairBody, user: WebUser = Depends(current_user)) -> dict:
     """「不算冲突」（要「审核确认」）：按两边各自那一版的指纹认，任一边改过这一对会重新冒出来。只给体检查的那一种。"""
     from bll.knowledge import maintain
@@ -499,7 +499,7 @@ def dismiss(body: PairBody, user: WebUser = Depends(current_user)) -> dict:
     return {"result": said, "ok": bool(ok)}
 
 
-@router.post("/knowledge/merge")
+@router.post("/knowledge/merge", dependencies=WRITABLE)
 def merge(body: PairBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """「写合并稿」：让 AI 把「重复」的那一对合成一条（后台任务；程序核过数字与引号里的字才算写好）。写好了的留着，
     「用合并稿」只认眼前这一对写好的那一份。"""
@@ -522,7 +522,7 @@ def merge(body: PairBody, request: Request, user: WebUser = Depends(current_user
     return {"job": state.jobs.submit(user.key, "rule_merge", work, heavy=True).id}
 
 
-@router.post("/knowledge/use-merge")
+@router.post("/knowledge/use-merge", dependencies=WRITABLE)
 def use_merge(body: PairBody, user: WebUser = Depends(current_user)) -> dict:
     """「用合并稿」（要「审核确认」）：合并稿作为留下那一条的新一版直接生效，另一条退场。"""
     from bll.knowledge import maintain
@@ -538,7 +538,7 @@ def use_merge(body: PairBody, user: WebUser = Depends(current_user)) -> dict:
 
 # ---------------------------------------------------------------- 导入 / 导出 / 拖文件进来
 
-@router.post("/knowledge/import")
+@router.post("/knowledge/import", dependencies=WRITABLE)
 def import_file(body: ImportBody, user: WebUser = Depends(current_user)) -> dict:
     """「从文件导入」：浏览器先把文件交进暂存拿号，这里收号（`maintain.import_file`：导进哪个页签就只收哪一类，公司知识 /
     行业通识还收 PDF / Word，读成一页参考资料）。几份一起交照先后一份一份导、那几句接起来。"""
@@ -558,20 +558,21 @@ def import_file(body: ImportBody, user: WebUser = Depends(current_user)) -> dict
     return {"result": " ".join(s for s in said if s), "ok": True}
 
 
-@router.post("/knowledge/drop/ask")
+@router.post("/knowledge/drop/ask", dependencies=WRITABLE)
 def drop_ask(body: DropBody, user: WebUser = Depends(current_user)) -> dict:
     """拖进 / 粘进「公司知识」「行业通识」之前问的那一扇（`maintain.import_question`）：窗题、正文、确认键。"""
     from bll.knowledge import maintain
 
     if body.tab not in ("pages", "industry"):
         raise bad_request("这一页不收文件。")
+    _check_tab(body.tab)      # 看不到这一段的人连问都不问（2026-11-08 安全评估：原先只看页签名）
     names = [str(f.get("name") or "") for f in body.files or [] if isinstance(f, dict)]
     names += [str(t.get("name") or "") for t in body.tokens or [] if isinstance(t, dict)]
     title, text = maintain.import_question(names or ["文件"], maintain.noun_of(False, _industry(body.tab)))
     return {"title": title, "body": text, "ok_text": maintain.IMPORT_OK}
 
 
-@router.post("/knowledge/drop")
+@router.post("/knowledge/drop", dependencies=WRITABLE)
 def drop(body: DropBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """拖进 / 粘进来的文件（人点过「确认导入」）：后台逐份读全文、让 AI 写一页要点、全文另存一页参考资料
     （`doc_digest.import_all`）。本机文件先进暂存拿号（`tokens` = [{token, name}]），资源页拖过来的库里的文件给编号
@@ -582,6 +583,7 @@ def drop(body: DropBody, request: Request, user: WebUser = Depends(current_user)
 
     if body.tab not in ("pages", "industry"):
         raise bad_request("这一页不收文件。")
+    _check_tab(body.tab)      # 2026-11-08 安全评估：原先只看页签名，看不到这一段的人也导得进来
     items = []
     for f in body.files or []:
         if isinstance(f, dict) and f.get("id") is not None:
@@ -589,7 +591,17 @@ def drop(body: DropBody, request: Request, user: WebUser = Depends(current_user)
                 items.append(Item(name=str(f.get("name") or ""), file_id=int(f["id"])))
             except (TypeError, ValueError):
                 continue
-    tokens = [t for t in body.tokens or [] if isinstance(t, dict) and t.get("token")]
+    lib_ids = [it.file_id for it in items if it.file_id is not None]
+    if lib_ids:
+        # 资源页拖来的库里的文件按编号收：先过「这个人看不看得见」那道闸（同 resources 的 /files/{n}/content），
+        # 看不见的一份都不取件、不登记——原先按编号就能把看不到的订单文件夹里的文件读进知识库
+        from bll.store.customer_overview import hidden_file_ids, hidden_file_said
+
+        with open_conn() as conn:
+            hidden = hidden_file_ids(conn, lib_ids)
+        if hidden:
+            raise forbidden(hidden_file_said() + "，没有导入。")
+    tokens =[t for t in body.tokens or [] if isinstance(t, dict) and t.get("token")]
     if tokens:
         paths = staging.take(user, [t["token"] for t in tokens])
         items += [Item(name=str(t.get("name") or p.name), path=str(p)) for t, p in zip(tokens, paths)]

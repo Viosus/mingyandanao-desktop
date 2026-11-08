@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 
 from web.server.db import bad_request, not_found, open_conn
-from web.server.deps import WebUser, current_user
+from web.server.deps import WRITABLE, WebUser, current_user
 from web.server.features import require_feature
 
 # 岗位用不了「知识库」这一页的人（2026-11-02，`bll/auth/features`）：整个 router 403、照实说一句；
@@ -90,7 +90,7 @@ def normalize_list(user: WebUser = Depends(current_user)) -> dict:
         return _normalize_payload(conn)
 
 
-@router.post("/knowledge/normalize", dependencies=[Depends(_normalize_visible)])
+@router.post("/knowledge/normalize", dependencies=[Depends(_normalize_visible), *WRITABLE])
 def normalize_add(body: NormalizeBody, user: WebUser = Depends(current_user)) -> dict:
     from bll.store import normalize_dict
 
@@ -103,7 +103,7 @@ def normalize_add(body: NormalizeBody, user: WebUser = Depends(current_user)) ->
     return payload
 
 
-@router.post("/knowledge/normalize/confirm", dependencies=[Depends(_normalize_visible)])
+@router.post("/knowledge/normalize/confirm", dependencies=[Depends(_normalize_visible), *WRITABLE])
 def normalize_confirm(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
     from bll.store import normalize_dict
 
@@ -112,7 +112,7 @@ def normalize_confirm(body: IdsBody, user: WebUser = Depends(current_user)) -> d
         return _normalize_payload(conn, said)
 
 
-@router.post("/knowledge/normalize/delete", dependencies=[Depends(_normalize_visible)])
+@router.post("/knowledge/normalize/delete", dependencies=[Depends(_normalize_visible), *WRITABLE])
 def normalize_delete(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
     from bll.store import normalize_dict
 
@@ -121,7 +121,7 @@ def normalize_delete(body: IdsBody, user: WebUser = Depends(current_user)) -> di
         return _normalize_payload(conn, said)
 
 
-@router.post("/knowledge/normalize/tidy", dependencies=[Depends(_normalize_visible)])
+@router.post("/knowledge/normalize/tidy", dependencies=[Depends(_normalize_visible), *WRITABLE])
 def normalize_tidy(request: Request, user: WebUser = Depends(current_user)) -> dict:
     """自动整理：后台任务（一次模型调用 + 读写词典）。同一个人同时只跑一趟。"""
     state = request.app.state.brain
@@ -176,7 +176,7 @@ def memory_list(user: WebUser = Depends(current_user)) -> dict:
         return _memory_payload(conn)
 
 
-@router.put("/knowledge/memory/{page_id}", dependencies=[Depends(require_feature("kb.memory"))])
+@router.put("/knowledge/memory/{page_id}", dependencies=[Depends(require_feature("kb.memory")), *WRITABLE])
 def memory_save(page_id: int, body: TextBody, user: WebUser = Depends(current_user)) -> dict:
     from bll.knowledge import memory
 
@@ -186,7 +186,7 @@ def memory_save(page_id: int, body: TextBody, user: WebUser = Depends(current_us
         return _memory_payload(conn, said)
 
 
-@router.post("/knowledge/memory/delete", dependencies=[Depends(require_feature("kb.memory"))])
+@router.post("/knowledge/memory/delete", dependencies=[Depends(require_feature("kb.memory")), *WRITABLE])
 def memory_delete(body: MemoryDeleteBody, user: WebUser = Depends(current_user)) -> dict:
     from bll.knowledge import memory
     from bll.store.folder_actions import delete_rows_question

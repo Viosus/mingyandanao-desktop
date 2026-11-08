@@ -6809,7 +6809,9 @@ Ant Design Vue；先挂插件方那个 443 站、同步办域名备案；桌面 
   ② `bll/files_open.BLOCKED_SUFFIXES`（程序、脚本、快捷方式、镜像、能带宏的新版 Office…）只许变长，`config/app.yaml` 的
   `open_file.extra_blocked_suffixes` 只能往里加；从 OSS 取回落缓存的老版 Office 打「来自网络」标记（`bll/motw.py`）。
   ③ 网页版改公司库的接口挂 `web/server/deps.WRITABLE`（外协人员 403）——**新写接口同一笔挂上**；外协人员没挂任何单的文件也看不见
-  （`customer_overview.hidden_file_ids`）。
+  （`customer_overview.hidden_file_ids`）。知识库那十几条写接口 2026-11-08 才补挂上；拖文件进知识库（`/knowledge/drop`、`/drop/ask`）
+  还要过 `_check_tab`（原先只看页签名，看不到知识库的人也导得进来）与 `hidden_file_ids`（资源页拖来的按编号收，原先不看他看不看得见），
+  `tests/test_web_kb_drop_gate.py` 钉着。
   ④ 账号服务登录失败锁定在 `D:\GlassApp\server\login_guard.py`（按账号 5 次锁 15 分钟、之后翻倍；按来源地址一小时 30 次）。
   **从服务器本机调账号服务登录的地方要转交浏览器地址**（`X-Real-IP`：网页版 `routers/account._client_ip`、插件 `lib/mzy_auth.js`），
   不然所有人挤在 127.0.0.1 一个计数里一起被锁；`X-Forwarded-For` 只认最后一段。
