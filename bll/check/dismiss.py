@@ -48,8 +48,9 @@ def task_where_key(where: str) -> tuple[str, str] | None:
 
 def _legacy_task_signatures(conn: sqlite3.Connection) -> list:
     """库里老写法（「任务单 …」）的忽略签名。"""
+    # 模式当参数绑（2026-11-08）：SQL 里不写字面的 %——公司库上参数非空时 PyMySQL 拿 `query % args` 拼语句
     return conn.execute(
-        "SELECT rule_id, where_text FROM check_dismissals WHERE where_text LIKE '任务单 %'").fetchall()
+        "SELECT rule_id, where_text FROM check_dismissals WHERE where_text LIKE ?", ("任务单 %",)).fetchall()
 
 
 def _apply_legacy_task_dismissals(conn: sqlite3.Connection, run_id: int) -> int:
@@ -61,10 +62,12 @@ def _apply_legacy_task_dismissals(conn: sqlite3.Connection, run_id: int) -> int:
             keys.add((str(r["rule_id"]), key))
     if not keys:
         return 0
+    # 原先写的是字面 LIKE '生产任务单 %' 又带着 run_id：公司 MySQL 上 PyMySQL 把「% '」当格式符，库里有老签名时
+    # 每次重跑核对都在这里抛（2026-10-23 起）。模式改成参数（2026-11-08）
     rows = conn.execute(
         "SELECT id, rule_id, where_text FROM check_findings"
-        " WHERE check_run_id = ? AND dismissed = 0 AND where_text LIKE '生产任务单 %'",
-        (run_id,)).fetchall()
+        " WHERE check_run_id = ? AND dismissed = 0 AND where_text LIKE ?",
+        (run_id, "生产任务单 %")).fetchall()
     hit = [r for r in rows if (str(r["rule_id"]), task_where_key(r["where_text"])) in keys]
     for r in hit:
         conn.execute("UPDATE check_findings SET dismissed = 1 WHERE id = ?", (r["id"],))

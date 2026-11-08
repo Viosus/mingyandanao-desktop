@@ -116,10 +116,12 @@ def load_drawings(conn: sqlite3.Connection,
 
     where = " WHERE" if order_id is None else " WHERE order_id = ? AND"
     params: list = [] if order_id is None else [order_id]
+    # 模式当参数绑，不写字面的 '%dwg%'（2026-11-08）：公司库上参数非空时 PyMySQL 拿 `query % args` 拼语句，
+    # 字面的 % 会被当成格式符——带单号那一支（明言AI 的 run_check、导入后自动重跑）在 MySQL 上一调就抛
     rows = conn.execute(
         "SELECT id, src_path, archive_path, oss_key, kind, doc_kind FROM files" + where +
-        " (kind LIKE '%dwg%' OR kind LIKE '%dxf%' OR kind LIKE '%drawing%'"
-        "  OR doc_kind = 'drawing')", params).fetchall()
+        " (kind LIKE ? OR kind LIKE ? OR kind LIKE ?"
+        "  OR doc_kind = 'drawing')", params + ["%dwg%", "%dxf%", "%drawing%"]).fetchall()
 
     drawings: list = []
     unreadable = 0
