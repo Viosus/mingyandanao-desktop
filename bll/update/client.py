@@ -7,6 +7,12 @@
   先看数据盘剩余空间（1.2 倍包大小）。`should_stop()` 为真就停、删半截。
 - `httpx` 一律 `trust_env=False`、不跟跳转（与别处一致）；`transport=` 只给测试注 `httpx.MockTransport`。
 - **断网闸门**（同 `bll/brain/client.block_network`）：测试、自检、截图把它关上，没注 transport 的请求一律不发、说原因。
+- **带登录令牌**（2026-11-08 安全评估：下载页改成登录才能下，nginx 在 `/erpf/` 下的安装包前面问账号服务一句）：
+  发往账号服务那台主机的请求带上这台机器的会话令牌（`X-Token`，同取私有配置那一套）；别的主机一律不带。
+  没登录就不带，安装包那边回 401 时说「没登录公司账号」。过渡期清单与最新那份 Win10 安装包照旧公开
+  （老电脑版不带令牌，要靠它们升上来），见《账号系统上线_管理员落地》第 12 节。
+- **User-Agent 报版本**（同一天）：`ERPF/<版本>`。账号服务的会话只记登录那一刻的版本，自动更新之后不变，看不出
+  还有没有老电脑版在跑；nginx 访问日志里取清单的 User-Agent 看得出（老版本是 `python-httpx/…`），过渡期什么时候能收靠它。
 """
 
 from __future__ import annotations
@@ -33,6 +39,8 @@ SAID_NO_MANIFEST = "下载服务器上还没有版本信息。"
 SAID_BAD_JSON = "版本信息读不出来（不是约定的格式）。"
 SAID_STOPPED = "已停下来了。"
 SAID_NO_SPACE = "数据盘剩余空间不够，没下载。"
+SAID_NOT_LOGGED_IN = "没登录公司账号，下载不了新版本。"
+SAID_FORBIDDEN = "这个账号下载不了电脑版。"
 
 
 def block_network(reason: str) -> None:
@@ -99,8 +107,39 @@ def file_url(manifest_url_text: str, file_name: str) -> str:
     return base.rsplit("/", 1)[0] + "/" + str(file_name or "")
 
 
+def _auth_headers(url: str) -> dict:
+    """发往账号服务那台主机的请求带上会话令牌；别的主机、没登录、读不出凭证一律不带（返回空 dict）。"""
+    origin, _ = _origin()
+    if not origin or not (str(url or "") + "/").startswith(origin + "/"):
+        return {}
+    try:
+        from bll.auth.service import read_credential
+
+        token = str(read_credential().get("session_token") or "").strip()
+    except Exception:  # noqa: BLE001 - 凭证读不出就当没登录
+        return {}
+    return {"X-Token": token} if token else {}
+
+
+def _status_said(status: int) -> str:
+    if status == 404:
+        return SAID_NO_MANIFEST
+    if status == 401:
+        return SAID_NOT_LOGGED_IN
+    if status == 403:
+        return SAID_FORBIDDEN
+    return f"下载服务器回了 {status}。"
+
+
+def user_agent() -> str:
+    from bll.version import VERSION
+
+    return f"ERPF/{VERSION}"
+
+
 def _client(timeout_s: float, transport=None) -> httpx.Client:
-    return httpx.Client(trust_env=False, timeout=float(timeout_s), transport=transport, follow_redirects=False)
+    return httpx.Client(trust_env=False, timeout=float(timeout_s), transport=transport, follow_redirects=False,
+                        headers={"User-Agent": user_agent()})
 
 
 def fetch_manifest(url: str, *, timeout_s: float = 20, transport=None) -> tuple:
@@ -109,13 +148,11 @@ def fetch_manifest(url: str, *, timeout_s: float = 20, transport=None) -> tuple:
         return None, _BLOCKED
     try:
         with _client(timeout_s, transport) as client:
-            resp = client.get(url, headers={"Cache-Control": "no-cache"})
+            resp = client.get(url, headers={"Cache-Control": "no-cache", **_auth_headers(url)})
     except httpx.HTTPError:
         return None, SAID_NO_NET
-    if resp.status_code == 404:
-        return None, SAID_NO_MANIFEST
     if resp.status_code != 200:
-        return None, f"下载服务器回了 {resp.status_code}。"
+        return None, _status_said(resp.status_code)
     try:
         doc = resp.json()
     except ValueError:
@@ -151,10 +188,9 @@ def download(url: str, dest: Path, *, size: int, sha256: str, report=None, shoul
     hasher = hashlib.sha256()
     done = 0
     try:
-        with _client(timeout_s, transport) as client, client.stream("GET", url) as resp:
+        with _client(timeout_s, transport) as client, client.stream("GET", url, headers=_auth_headers(url)) as resp:
             if resp.status_code != 200:
-                return None, (SAID_NO_MANIFEST if resp.status_code == 404
-                              else f"下载服务器回了 {resp.status_code}。")
+                return None, _status_said(resp.status_code)
             try:
                 total = int(resp.headers.get("content-length") or 0) or want
             except ValueError:
