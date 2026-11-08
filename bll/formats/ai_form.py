@@ -1439,6 +1439,14 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     if err and second is not None and not second[1] and not (should_stop is not None and should_stop()):
         # 第一遍没成、另一遍成了：照另一遍往下走（没得比）
         (obj, err), second = second, None
+    if err and not content.text.strip() and content.raw_pdf is not None:
+        # 整份直发给千问填表没成（2026-11-08）：交给文档解析服务抄成字，照有字那一支从头再填一遍；它也没读成就照旧交千问那边的原因
+        from bll.formats.ai_convert import rescue_raw_pdf
+
+        rescued = rescue_raw_pdf(content, err, should_stop=should_stop)
+        if rescued is not None:
+            return fill_doc_form(rescued, layout_key, cfg=cfg, progress=progress, should_stop=should_stop,
+                                 reviewed=reviewed, scope=scope, order_no=order_no)
     if err:
         out.note = err
         return out

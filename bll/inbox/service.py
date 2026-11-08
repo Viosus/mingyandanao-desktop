@@ -683,7 +683,9 @@ def fingerprints(conn: sqlite3.Connection, order_ids, *, extra: str = "") -> tup
 #: 把库里的旧码（draft / confirmed…）改写成新码——资料没变的单指纹不变就永远轮不到，加一让列着的单升级那天整批重算一遍。
 #: 13 = 2026-10-28 图纸再读一遍（`ai_read.READER_REV` 5：矢量图纸 PDF 的尺寸、程序清单按表头认、异形与孔 / 门夹）——
 #: 资料没变的单指纹不变就轮不到再读，加一让列着的单升级那天整批重算一遍（近几天的图纸跟着再读）。
-LOGIC_VERSION = 13
+#: 14 = 2026-11-08 读法补漏（`ai_read.READER_REV` 6：Word 里贴的截图、字画成线条的 PDF 页、图只盖住几成的扫描页、
+#: 抄得太短换强一档、千问读不成交给文档解析服务）——同上，加一让列着的单那天整批重算，近几天的 PDF / Word 与读失败过的跟着再读。
+LOGIC_VERSION = 14
 
 
 def knowledge_version(pages) -> str:

@@ -124,6 +124,95 @@ def read_doc(path: str | Path) -> DocText:
     return out
 
 
+#: 图片在 OLE 流里的开头：PNG 与 JPEG 是原样存的（OfficeArt 的 BLIP 只压缩 EMF / WMF / PICT）
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_JPEG_MAGIC = b"\xff\xd8\xff"
+#: 一份文件里最多取几张（坏文件里一串假魔数不至于把几百张「图」都交出去）
+_MAX_PICTURES = 60
+
+
+def doc_images(path: str | Path) -> list[bytes]:
+    """老版 Word 里贴的图（2026-11-08）：按文件里出现的先后，每张交回原样的 PNG / JPEG 字节。永不抛，读不出就是空的。
+
+    锦绣前程桶里 4 份底单（截图贴进 Word）原先一个字都读不出（「这份 Word 里没读出文字（可能整页是图片）」），
+    图就在 Data 流里：嵌在正文里的图（PICFAndOfficeArtData）与浮动图（OfficeArt 的 BStore）里的 PNG / JPEG
+    都是原样存的。这里不解 OfficeArt 的结构，按文件头在 Data 与两个表流里找，用 PIL 验得出是图才收；
+    同一张存了两遍的只收一张。EMF / WMF（压缩过的矢量图元）不在这里取（程序画不了它）。"""
+    try:
+        from xlrd.compdoc import CompDoc
+
+        book = CompDoc(Path(str(path)).read_bytes(), logfile=io.StringIO())
+    except Exception:  # noqa: BLE001 - 读不出就当没有图（正文那边会如实说读不出）
+        return []
+    out: list[bytes] = []
+    seen: set[bytes] = set()
+    for name in ("Data", "1Table", "0Table", "WordDocument"):
+        try:
+            stream = book.get_named_stream(name)
+        except Exception:  # noqa: BLE001
+            stream = None
+        for blob in _embedded_pictures(stream or b""):
+            key = blob[:64] + len(blob).to_bytes(8, "little")
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(blob)
+            if len(out) >= _MAX_PICTURES:
+                return out
+    return out
+
+
+def _embedded_pictures(stream: bytes) -> list[bytes]:
+    """一段字节里嵌着的 PNG / JPEG（按出现的先后）。PNG 截到 IEND，JPEG 截到能解出整张图的那个结尾。"""
+    found: list[bytes] = []
+    at = 0
+    while True:
+        hits = [k for k in (stream.find(_PNG_MAGIC, at), stream.find(_JPEG_MAGIC, at)) if k >= 0]
+        if not hits:
+            return found
+        k = min(hits)
+        blob = _png_at(stream, k) if stream.startswith(_PNG_MAGIC, k) else _jpeg_at(stream, k)
+        if blob:
+            found.append(blob)
+            at = k + len(blob)
+        else:
+            at = k + 3
+
+
+def _png_at(stream: bytes, k: int) -> bytes:
+    end = stream.find(b"IEND", k)
+    if end < 0:
+        return b""
+    blob = stream[k:end + 8]          # IEND 块：4 字节类型 + 4 字节 CRC
+    return blob if _decodes(blob) else b""
+
+
+def _jpeg_at(stream: bytes, k: int) -> bytes:
+    """JPEG 没有长度字段：从每一个结尾标记（FF D9）往后试，第一个能整张解出来的就是它（照片里嵌的缩略图也带 FF D8，
+    外层那张解出来之前不会先在缩略图的结尾处停下——那时外层还缺一截，解不出）。"""
+    at = k + 3
+    for _ in range(64):
+        end = stream.find(b"\xff\xd9", at)
+        if end < 0:
+            return b""
+        blob = stream[k:end + 2]
+        if _decodes(blob):
+            return blob
+        at = end + 2
+    return b""
+
+
+def _decodes(blob: bytes) -> bool:
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(blob)) as im:
+            im.load()
+        return True
+    except Exception:  # noqa: BLE001 - 解不出就不是一张完整的图
+        return False
+
+
 def doc_full_text(path: str | Path) -> str:
     """全文（段落 + 表格每行用「 | 」连）。读不出返回空串——与 `docx_io.docx_full_text` 同一个形状。"""
     got = read_doc(path)

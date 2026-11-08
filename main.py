@@ -503,6 +503,10 @@ def _isolate_db_for_selftest() -> str:
     from bll.dwg import oda_install as _oda_install
 
     _oda_install.block_network("自检与截图不联网，这里不去 ODA 官网。")
+    # 文档解析服务兜底也不交（2026-11-08，`bll/formats/parsex.py`）：模型钉成 mock 本来就挡住了，这里再断一道
+    from bll.formats import parsex as _parsex
+
+    _parsex.block_network("自检与截图不联网，这里不交文档解析服务。")
     # 侧栏「ERP」也不起（2026-10-15）：哪一关真点了它，开发机桌面上就弹出一个 Edge 窗口
     from bll import erp_web as _erp_web
 

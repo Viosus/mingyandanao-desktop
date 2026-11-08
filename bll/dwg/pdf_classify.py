@@ -52,6 +52,10 @@ _DEFAULTS: dict = {
     "marked_min_paths": 1,        # 扫描件上有这么多条矢量线就单列「描过线」那一档
     "raster_warn_cover": 0.15,    # 判成图纸但页面上还有这么大的图片：说明里点名
     "min_convertible_segs": 50,   # 低于这个分段数连「转出来是什么」都谈不上，直接拒
+    # 「这一页的字是画成线条的」（2026-11-08，`outlined_text`）：三条一起才算，见那个函数的说明
+    "outline_min_filled": 3000,
+    "outline_per_char": 20,
+    "outline_fill_share": 0.8,
 }
 
 #: 四档的中文名（界面直接用；铁律 5：纯文字）
@@ -197,6 +201,15 @@ def classify_pdf(pdf_path: str | Path, *, page_no: int = 1,
     return out
 
 
+@dataclass
+class PageStats:
+    """一页上的东西（`page_stats`）：单张图片最多盖住多少面积、填充路径与只描线的路径各多少分段。"""
+
+    cover: float = 0.0
+    filled: int = 0           # 有填充的路径对象的分段数（字画成线条时几乎全在这里：一个字就是一块填充的轮廓）
+    stroked: int = 0          # 只描线、不填充的路径对象的分段数（图纸的线、表格线）
+
+
 def image_cover_of_pages(pdf_path: str | Path, pages) -> dict[int, float]:
     """这几页各被**单张**图片盖住多少面积（页码从 1 起，一次开文档）。
 
@@ -206,6 +219,15 @@ def image_cover_of_pages(pdf_path: str | Path, pages) -> dict[int, float]:
 
     读不了就返回空 dict（判不出时调用方照旧按字数判，最保守）。
     """
+    return {no: st.cover for no, st in page_stats(pdf_path, pages).items()}
+
+
+def page_stats(pdf_path: str | Path, pages) -> dict[int, PageStats]:
+    """这几页各自的 `PageStats`（页码从 1 起，一次开文档）。读不了就返回空 dict（调用方照旧按字数判，最保守）。
+
+    2026-11-08 从 `image_cover_of_pages` 扩出来：同一趟顺手数填充路径与描线路径的分段，
+    `outlined_text` 拿它认「这一页的字是画成线条的」。只问每个路径对象的绘制方式与分段数，不逐段走，
+    南玻那页 12.5 万段也只是几百个对象。"""
     import ctypes
 
     p = Path(str(pdf_path))
@@ -231,9 +253,10 @@ def image_cover_of_pages(pdf_path: str | Path, pages) -> dict[int, float]:
 
         print(f"[pdf_classify] 打不开 {p}: {open_exc!r}", file=_sys.stderr, flush=True)
         return {}
-    out: dict[int, float] = {}
+    out: dict[int, PageStats] = {}
     left, bottom = ctypes.c_float(), ctypes.c_float()
     right, top = ctypes.c_float(), ctypes.c_float()
+    fill_mode, stroke = ctypes.c_int(0), ctypes.c_int(0)
     fail = None
     try:
         with pdfium_guard.held():
@@ -245,17 +268,24 @@ def image_cover_of_pages(pdf_path: str | Path, pages) -> dict[int, float]:
                 page = doc[no - 1]
                 try:
                     area = (float(page.get_width()) * float(page.get_height())) or 1.0
-                    cover = 0.0
+                    st = PageStats()
 
                     def walk(obj) -> None:
-                        nonlocal cover
                         kind = raw.FPDFPageObj_GetType(obj)
                         if kind == raw.FPDF_PAGEOBJ_IMAGE:
                             if raw.FPDFPageObj_GetBounds(obj, ctypes.byref(left), ctypes.byref(bottom),
                                                          ctypes.byref(right), ctypes.byref(top)):
                                 w = abs(right.value - left.value)
                                 h = abs(top.value - bottom.value)
-                                cover = max(cover, (w * h) / area)
+                                st.cover = max(st.cover, (w * h) / area)
+                        elif kind == raw.FPDF_PAGEOBJ_PATH:
+                            segs = max(0, int(raw.FPDFPath_CountSegments(obj)))
+                            fill_mode.value = stroke.value = 0
+                            raw.FPDFPath_GetDrawMode(obj, ctypes.byref(fill_mode), ctypes.byref(stroke))
+                            if fill_mode.value:
+                                st.filled += segs
+                            else:
+                                st.stroked += segs
                         elif kind == raw.FPDF_PAGEOBJ_FORM:
                             for k in range(raw.FPDFFormObj_CountObjects(obj)):
                                 walk(raw.FPDFFormObj_GetObject(obj, k))
@@ -264,7 +294,8 @@ def image_cover_of_pages(pdf_path: str | Path, pages) -> dict[int, float]:
                         walk(raw.FPDFPage_GetObject(page.raw, i))
                         if not i & 0x3FF:
                             pdfium_guard.breathe()
-                    out[no] = round(cover, 4)
+                    st.cover = round(st.cover, 4)
+                    out[no] = st
                 finally:
                     page.close()
     except Exception as exc:                # noqa: BLE001 - 同上，判不出不抛
@@ -275,8 +306,25 @@ def image_cover_of_pages(pdf_path: str | Path, pages) -> dict[int, float]:
     if fail is not None:
         import sys as _sys
 
-        print(f"[pdf_classify] {p.name} 逐页算图片覆盖出错: {fail!r}", file=_sys.stderr, flush=True)
+        print(f"[pdf_classify] {p.name} 逐页量页面出错: {fail!r}", file=_sys.stderr, flush=True)
     return out
+
+
+def outlined_text(stats: PageStats, chars: int, params: dict | None = None) -> bool:
+    """这一页的字是不是画成线条的（「文字转了曲线」：有的 ERP、打印驱动把字存成一块块填充的轮廓，没有文字层）。
+
+    2026-11-08 锦绣前程桶里南玻那份生产加工单查出来的：第 1 页文字层只有一行 64 字的批注，正文（项目名称、产品描述、
+    订单说明七条）是 12.5 万段填充路径画的。读法按「有文字层」把它当文字页，整页正文一个字没进来；整份又因为
+    路径分段过了 500 被判成「矢量图纸」。三条一起才算（`dwg.yaml` 的 `pdf_classify.outline_*`）：
+    填充分段不少于 `outline_min_filled`、不少于文字层字数的 `outline_per_char` 倍、占全部路径分段的
+    `outline_fill_share` 以上。真图纸是描线为主（填充 0～308 段），带一个复杂矢量 logo 的合同过不了第二条。"""
+    cfg = load_params(params)
+    total = stats.filled + stats.stroked
+    if not total or stats.filled < int(cfg["outline_min_filled"]):
+        return False
+    if stats.filled < float(cfg["outline_per_char"]) * max(0, int(chars)):
+        return False
+    return stats.filled / total >= float(cfg["outline_fill_share"])
 
 
 def _decide(counts: dict, vectors: int, cover: float, cfg: dict) -> str:

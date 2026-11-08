@@ -238,7 +238,8 @@ def test_a_scanner_watermark_is_not_a_text_layer(tmp_path) -> None:
     assert not c.text.strip(), f"水印不许当文字层用：{c.text!r}"
     assert c.raw_pdf is not None or c.images, "改判之后要么整份直发、要么渲染成图"
     # **说在明处**：明明抽到了字却当它没有，不说一句人会以为文字层已经用上了
-    assert any("水印" in f and "整页就是一张图" in f for f in c.flags), c.flags
+    # （2026-11-08 起图只要盖住三成就算，那句改说「内容是一张图」，不再说「整页」）
+    assert any("水印" in f and "内容是一张图" in f for f in c.flags), c.flags
 
 
 def test_a_real_ocr_text_layer_on_a_scan_is_still_used(tmp_path) -> None:

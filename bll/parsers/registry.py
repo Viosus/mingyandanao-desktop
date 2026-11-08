@@ -121,7 +121,28 @@ def legacy_kind(got, path: str | Path | None = None) -> str:
         # 不是图纸（复核实测：ReportServer.pdf 380 页任务单里 105 页过线，最多 2879 段）。
         # 判档那道线不动（格式页转 CAD 靠它）；导入、对话卡片、核对框按文字版走
         return "pdf_text"
+    if kind == "pdf_vector" and _pdf_page_one_outlined(p):
+        # **首页的字是画成线条的**（文字转了曲线，2026-11-08 南玻那份生产加工单）：路径分段过线是因为每个字都是一块
+        # 填充的轮廓，不是图纸。照扫描件走——导入只登记、收件箱与核对框渲染成图读（`content._read_pdf` 逐页认）。
+        # 判档那道线照旧不动（格式页转 CAD 靠它）
+        return "pdf_scan"
     return kind
+
+
+def _pdf_page_one_outlined(p: Path) -> bool:
+    """矢量 PDF 的第 1 页是不是「字画成了线条」（`pdf_classify.outlined_text`）。读不了就当不是（照图纸说）。"""
+    try:
+        from bll.dwg.pdf_classify import outlined_text, page_stats
+        from bll.formats.content import _pdf_text_pages  # noqa: PLC2701 - 同仓，抽字只此一份
+
+        stats = page_stats(p, [1]).get(1)
+        if stats is None:
+            return False
+        pages, _total, _why = _pdf_text_pages(p, 1)
+        chars = len((pages[0][1] if pages else "").strip())
+        return outlined_text(stats, chars)
+    except Exception:  # noqa: BLE001 - 读不出就照图纸说，别让识别层抛
+        return False
 
 
 #: 生产任务单号（同 `pdf_task_sheet._TASK_NO_RE`）

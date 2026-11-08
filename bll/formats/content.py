@@ -86,6 +86,16 @@ PDF_DIRECT_MAX_PAGES = 256
 #: `_watermark_only_pages`。要调走 `config/formats.yaml` 的 `pdf.scan_watermark_chars`。
 PDF_WATERMARK_CHARS = 40
 
+#: 页上的字少到只可能是水印（上面那个数以内）时，**这一页有一张图盖住这么多面积就按扫描页读**（2026-11-08）。
+#: 原先借判档那道 0.8（「整页是图」），锦绣前程桶里 FAB 那份第 2 页的孔位图只盖住 61%、页上只有「扫描全能王 创建」
+#: 8 个字，于是当成了「抽到文字层」的页，孔位图一个字没读。字多的页不受它影响。要调走 `pdf.scan_watermark_cover`
+PDF_WATERMARK_COVER = 0.3
+
+#: Word 里贴的图（2026-11-08）：一份最多交几张、一张至少多少像素才交（小于它的多半是 logo、图标，不交）。
+#: 要调走 `config/formats.yaml` 的 `word.max_images` / `word.min_image_pixels`
+WORD_MAX_IMAGES = 20
+WORD_MIN_IMAGE_PIXELS = 20000
+
 #: 这一页认得的档（`sniff` 的 kind）。认不出的也收下，由 note 说清为什么转不了。
 READABLE_KINDS = frozenset({
     "image", "pdf_text", "pdf_vector", "pdf_scan", "pdf_scan_marked",
@@ -138,6 +148,15 @@ class Content:
     #: 图纸上每张图里粘附框画在哪几条边（`bll.dwg.frame_strips.FrameStrips`，2026-11-03）：转合同时按料单那一行点名的图
     #: 算副框米数（`frame_text.drawing_edges`）。不是图纸、一张都没认出是 None
     frame_strips: object = None
+    #: 扫描 PDF 大到整份直发不了、页数又多过这一次渲染的上限（2026-11-08）：(文件名, 字节)。抄字那一步先把整份交给
+    #: 文档解析服务（`bll/formats/parsex.py`）读，读不成才用 `images` 里渲好的那几页。不是这种情形是 None
+    remote_pdf: tuple[str, bytes] | None = None
+    #: 字画成了线条、按图读的那几页（`pdf_classify.outlined_text`，2026-11-08）
+    outlined: list = field(default_factory=list)
+    #: 记下了 `remote_pdf` 时，`flags` 里「后面几页没有进来」那几句的原文（2026-11-08）。那几句**照样写进 flags**——
+    #: 几份并在一起转时 `remote_pdf` 不跟着并过去（`read_contents`），那时它们就是实话；只有抄字那一步把整份交给
+    #: 文档解析服务读成了，才按原文从 flags 里拿掉（`ai_convert.extract_text` / `transcribe_first`）
+    remote_cut: list = field(default_factory=list)
 
     @property
     def zh(self) -> str:
@@ -213,7 +232,8 @@ def read_content(path: str | Path, *, known: Sniff | None = None,
             _read_rtf(p, out, cfg)
         elif got.kind.startswith("pdf_"):
             _read_pdf(p, out, cfg, got, allow_direct=allow_direct)
-            if got.kind == "pdf_vector":
+            if got.kind == "pdf_vector" and 1 not in out.outlined:
+                # 首页的字画成了线条的不是图纸（2026-11-08，`registry.legacy_kind` 同一条判据），不按轮廓找玻璃
                 _read_pdf_figures(p, out, cfg, drawing_dims=drawing_dims, should_stop=should_stop)
         elif got.kind == "image":
             _read_image(p, out, cfg)
@@ -701,7 +721,7 @@ def _sheet_fmt(p: Path, got: "Sniff | None") -> str:
 
 
 def _read_docx(p: Path, out: Content, cfg: dict) -> None:
-    from bll.parsers.docx_io import read_docx
+    from bll.parsers.docx_io import docx_images, read_docx
 
     out.fmt = "docx"
     data = read_docx(p)
@@ -716,21 +736,98 @@ def _read_docx(p: Path, out: Content, cfg: dict) -> None:
         lines.append(f"【表格{i}】")
         lines.extend("\t".join(row) for row in rows)
     out.text, out.truncated = _clip_text("\n".join(lines), cfg)
-    out.ok = bool(out.text.strip())
     out.method = "python-docx 读段落与表格"
-    out.note = (f"读出 {len(paragraphs)} 段文字、{len(out.grids)} 张表格" if out.ok
-                else "这份 Word 里没读出文字（可能整页是图片）。")     # 铁律 12：不接「请先另存为…」
+    _take_word_images(out, docx_images(p), cfg)
+    out.ok = bool(out.text.strip() or out.images)
+    out.note = _word_note(len(paragraphs), out)
+
+
+def _word_note(paragraphs: int, out: Content) -> str:
+    """Word 读完那一句（2026-11-08 起把贴的图也算上）。铁律 12：只说读出了什么，不接「请先另存为…」。"""
+    if out.text.strip():
+        said = f"读出 {paragraphs} 段文字、{len(out.grids)} 张表格"
+        return said + (f"，还有 {len(out.images)} 张图片" if out.images else "")
+    if out.images:
+        return f"这份 Word 里没有文字，只有 {len(out.images)} 张图片"
+    return "这份 Word 里没读出文字（可能整页是图片）。"
+
+
+def _take_word_images(out: Content, blobs, cfg: dict) -> None:
+    """Word 里贴的图收进 `out.images`（2026-11-08 锦绣前程桶里 4 份截图贴进 Word 的底单，原先一个字都读不出）。
+
+    `blobs`：[(名字, 字节)] 或 [字节]，按文档里的先后。小于 `word.min_image_pixels` 的不收（logo、图标）；
+    最多 `word.max_images` 张；PNG / JPEG 原样（照 EXIF 摆正），别的位图转 PNG；EMF / WMF 这类矢量图元程序画不了，
+    说一句。收进来的图下游照扫描件那样抄字（`ai_convert.needs_transcribe` 看的就是有没有图）。"""
+    word_cfg = cfg.get("word") or {}
+    try:
+        cap = max(0, int(word_cfg.get("max_images", WORD_MAX_IMAGES)))
+        floor = max(0, int(word_cfg.get("min_image_pixels", WORD_MIN_IMAGE_PIXELS)))
+    except (TypeError, ValueError):
+        cap, floor = WORD_MAX_IMAGES, WORD_MIN_IMAGE_PIXELS
+    taken, skipped_vector, over = [], 0, 0
+    for item in blobs or []:
+        name, data = item if isinstance(item, tuple) else ("", item)
+        if str(name).lower().endswith((".emf", ".wmf", ".emz", ".wmz")):
+            skipped_vector += 1
+            continue
+        png = _word_picture(data, floor)
+        if png is None:
+            continue
+        if len(taken) >= cap:
+            over += 1
+            continue
+        taken.append(png)
+    out.images.extend(taken)
+    if taken:
+        out.method = (out.method + "；" if out.method else "") + "读文件里贴的图片"
+    if over:
+        out.flags.append(f"里面还有 {over} 张图片超过了一次读的上限（{cap} 张），没有进来")
+    if skipped_vector:
+        out.flags.append(f"里面有 {skipped_vector} 张 Windows 图元文件（EMF / WMF）格式的图，程序画不出来，没有进来")
+
+
+def _word_picture(data: bytes, floor: int) -> bytes | None:
+    """一张贴进 Word 的图：解得出、够大就交回 PNG / JPEG 字节（照 EXIF 摆正），否则 None。"""
+    try:
+        from PIL import Image, ImageOps
+
+        with Image.open(io.BytesIO(data)) as im:
+            im.load()
+            if im.width * im.height < floor:
+                return None
+            if im.format in ("JPEG", "PNG"):
+                from bll.formats.auto_orient import exif_upright
+
+                return exif_upright(data)
+            buf = io.BytesIO()
+            ImageOps.exif_transpose(im).convert("RGB").save(buf, format="PNG")
+            return buf.getvalue()
+    except Exception as exc:  # noqa: BLE001 - 解不出的图不收（细节进日志）
+        print(f"[content] Word 里的一张图解不出来: {exc!r}", file=sys.stderr, flush=True)
+        return None
 
 
 def _read_doc(p: Path, out: Content, cfg: dict) -> None:
-    """老版 Word 二进制（.doc / .wps）：段落与表格按文档顺序摆（2026-10-25，`bll/parsers/doc_io`）。"""
-    from bll.parsers.doc_io import read_doc
+    """老版 Word 二进制（.doc / .wps）：段落与表格按文档顺序摆（2026-10-25，`bll/parsers/doc_io`）；
+    贴的图（2026-11-08，`doc_io.doc_images`）收进 `images`，下游照扫描件那样抄字。"""
+    from bll.parsers.doc_io import doc_images, read_doc
 
     out.fmt = "doc"
     got = read_doc(p)
-    out.flags.extend(got.flags)
+    blobs = [] if got.encrypted else doc_images(p)
+    picture_flag = ("图片或图形",)
+    if blobs:
+        # doc_io 那句「图上的内容没有进来 / 里面有 N 张图片或图形」是它自己的口径（它不取图）；这里取了图，换成取到的实数
+        out.flags.extend(f for f in got.flags if not any(w in f for w in picture_flag))
+    else:
+        out.flags.extend(got.flags)
     if not got.ok:
-        out.note = got.note or "这份 Word 里没读出文字（可能整页是图片）。"
+        _take_word_images(out, blobs, cfg)
+        if not out.images:
+            out.note = got.note or "这份 Word 里没读出文字（可能整页是图片）。"
+            return
+        out.ok = True
+        out.note = _word_note(0, out)
         return
     lines: list[str] = []
     for kind, block in got.blocks:
@@ -748,10 +845,10 @@ def _read_doc(p: Path, out: Content, cfg: dict) -> None:
         lines.append(f"【{title}】")
         lines.extend(ln for ln in str(text).splitlines() if ln.strip())
     out.text, out.truncated = _clip_text("\n".join(lines), cfg)
-    out.ok = bool(out.text.strip())
     out.method = "读 Word 97-2003 二进制的文字与表格"
-    out.note = (f"读出 {len(got.paragraphs)} 段文字、{len(out.grids)} 张表格" if out.ok
-                else "这份 Word 里没读出文字（可能整页是图片）。")
+    _take_word_images(out, blobs, cfg)
+    out.ok = bool(out.text.strip() or out.images)
+    out.note = _word_note(len(got.paragraphs), out)
 
 
 def _read_rtf(p: Path, out: Content, cfg: dict) -> None:
@@ -783,10 +880,15 @@ def _read_pdf(p: Path, out: Content, cfg: dict, got: Sniff, *,
     if why and not pages:
         # 判档那边已经说过原因；仍然试过文字层了，抽不出就按扫描件走图
         out.flags.append(why)
-    watermarked = _watermark_only_pages(p, pages, cfg, min_chars)
+    inked = [i for i, t in pages if len(t.strip()) >= min_chars]
+    stats = _page_stats(p, inked)
+    watermarked = _watermark_only_pages(p, pages, cfg, min_chars, stats=stats)
+    outlined = _outlined_pages(pages, stats, skip=watermarked)
+    out.outlined = sorted(outlined)
+    as_image = set(watermarked) | set(outlined)
     text_pages = [(i, t) for i, t in pages
-                  if len(t.strip()) >= min_chars and i not in watermarked]
-    blank_pages = [i for i, t in pages if len(t.strip()) < min_chars or i in watermarked]
+                  if len(t.strip()) >= min_chars and i not in as_image]
+    blank_pages = [i for i, t in pages if len(t.strip()) < min_chars or i in as_image]
     beyond = [i for i in range(len(pages) + 1, total + 1)]
 
     if text_pages:
@@ -801,6 +903,11 @@ def _read_pdf(p: Path, out: Content, cfg: dict, got: Sniff, *,
                 print(f"[content] 读不了 {p}: {exc!r}", file=sys.stderr, flush=True)
         if out.raw_pdf is None:
             _fill_pdf_images(p, out, cfg, blank_pages, max_scan_pages)
+            if allow_direct and len(blank_pages) > max_scan_pages and not text_pages:
+                # 整份直发不了（太大 / 页太多）、页数又多过这一次渲染的上限（2026-11-08）：抄字那一步先把整份交给
+                # 文档解析服务读（它收得下 1 GB），读不成才用上面渲好的那几页。只记下来，这一层不联网。
+                # 几份并在一起读（`allow_direct=False`）时不记：同整份直发，并起来的内容只挂得上一份，读进内存也用不上
+                _offer_remote_pdf(p, out)
 
     if not out.text.strip() and not out.images and out.raw_pdf is None:
         out.note = (why or "这份 PDF 里既抽不出文字层，也渲染不出页面。")
@@ -808,7 +915,10 @@ def _read_pdf(p: Path, out: Content, cfg: dict, got: Sniff, *,
     out.ok = True
     out.fmt = ("pdf_text" if text_pages and not out.images and out.raw_pdf is None
                else "pdf_scan" if (out.images or out.raw_pdf) and not text_pages else "pdf_mixed")
-    bits = [f"{got.zh}，共 {total} 页"]
+    # 判档说它是矢量图纸 / 文字版，读下来却一页文字层都没用上（字画成线条的、只有水印的）：那个叫法就不对了，只说 PDF
+    # （为什么按图读，下面那几句 flags 说）
+    name = "PDF" if (as_image and not text_pages and got.kind in ("pdf_vector", "pdf_text")) else got.zh
+    bits = [f"{name}，共 {total} 页"]
     if text_pages:
         bits.append(f"其中 {len(text_pages)} 页抽到了文字层")
     if out.raw_pdf is not None:
@@ -820,26 +930,39 @@ def _read_pdf(p: Path, out: Content, cfg: dict, got: Sniff, *,
         # **说在明处**：这几页明明抽到了字，我们却当它没有文字层——不说一句，
         # 人会以为文字层已经用上了（同本仓那条「全程没有一句话说过这不是云库」）。
         sizes = "、".join(f"第 {no} 页 {n} 字" for no, n in sorted(watermarked.items())[:8])
-        out.flags.append(f"第 {_page_list(sorted(watermarked))} 页整页就是一张图，"
+        out.flags.append(f"第 {_page_list(sorted(watermarked))} 页内容是一张图，"
                          f"页上那点文字（{sizes}）是扫描 App 的水印，不是单据内容，"
                          "已按扫描页处理")
-    # **走了整份直发就不该再说这句**：那几页不是「没进来」，是整份直接读了
+    if outlined:
+        # 同上：这几页抽到过几个字（多半是后来加的批注），正文却是画成线条的字——不说一句，人会以为那几个字就是全部
+        out.flags.append(f"第 {_page_list(sorted(outlined))} 页的字是画成线条的（文字转成了曲线），"
+                         "没有文字层，已按图读")
+    # **走了整份直发就不该再说这句**：那几页不是「没进来」，是整份直接读了。
+    # 记下了交给文档解析服务的那份（`remote_pdf`）**照样说**，原文另记进 `remote_cut`：抄字那一步整份读成了才拿掉。
+    # 不说的话，几份并在一起转时（`remote_pdf` 不跟着并过去）这几页就无声无息地丢了
     if out.raw_pdf is None and blank_pages and len(out.images) < len(blank_pages):
         missed = blank_pages[len(out.images):]
         out.truncated = True
-        out.flags.append(f"第 {_page_list(missed)} 页没有文字层，也超过了这一次渲染的页数上限"
-                         f"（{max_scan_pages} 页），这几页的内容没有进来")
+        cut = (f"第 {_page_list(missed)} 页没有文字层，也超过了这一次渲染的页数上限"
+               f"（{max_scan_pages} 页），这几页的内容没有进来")
+        out.flags.append(cut)
+        if out.remote_pdf is not None:
+            out.remote_cut.append(cut)
     if beyond and out.raw_pdf is None:
         # **走了整份直发就不该说这句**（2026-09-16 对抗式复核查出的第二处，
         # f7ea661 只给上面那一支加了守卫）：整份 70 页都挂给模型了，
         # 而产物上一行刚说完「整份交给 qwen 自己认」，下一行说「第 61 页往后没有进来」
         # ——两行自相矛盾，后一句是假话，人会照着去拆 PDF 重跑或手工补录已经在里面的那几页。
         out.truncated = True
-        out.flags.append(f"这份 PDF 共 {total} 页，这一次只处理了前 {len(pages)} 页，"
-                         f"第 {len(pages) + 1} 页往后没有进来")
+        cut = (f"这份 PDF 共 {total} 页，这一次只处理了前 {len(pages)} 页，"
+               f"第 {len(pages) + 1} 页往后没有进来")
+        out.flags.append(cut)
+        if out.remote_pdf is not None:
+            out.remote_cut.append(cut)       # 同上：整份交给文档解析服务读成了才不成立
     out.method = ("pdfium 读 PDF 文字层" + ("（表格另用 pdfplumber 划过行列）" if out.grids else "")
                   if text_pages else "扫描页渲染成图")
-    if got.kind == "pdf_vector":
+    if got.kind == "pdf_vector" and not outlined:
+        # 字画成线条的那种是路径分段把它推过了「图纸」那道线，不是图纸（2026-11-08），别再说「被判成矢量图纸」
         out.flags.append("这份被判成矢量图纸，下面的文字是图上散着的标注，本来就不是一张表")
 
 
@@ -868,8 +991,65 @@ def _read_pdf_figures(p: Path, out: Content, cfg: dict, *, drawing_dims: bool, s
         out.note = (out.note + "；" if out.note else "") + fx.note
 
 
+def _page_stats(p: Path, page_nos: list[int]) -> dict:
+    """这几页的 `pdf_classify.PageStats`（图片盖住多少、填充 / 描线路径各多少分段），一次开文档。量不出就是空的
+    （调用方照旧按字数判，最保守）。"""
+    if not page_nos:
+        return {}
+    try:
+        from bll.dwg.pdf_classify import page_stats
+
+        return page_stats(p, page_nos)
+    except Exception as exc:                # noqa: BLE001 - 量不出就照旧按字数判
+        print(f"[content] 量不出 {p.name} 的页面: {exc!r}", file=sys.stderr, flush=True)
+        return {}
+
+
+def _outlined_pages(pages: list[tuple[int, str]], stats: dict, *, skip=()) -> dict[int, int]:
+    """哪几页的字是画成线条的（`pdf_classify.outlined_text`，2026-11-08）。返回 {页码: 文字层字数}。"""
+    from bll.dwg.pdf_classify import outlined_text
+
+    out: dict[int, int] = {}
+    for i, t in pages:
+        st = stats.get(i)
+        if st is None or i in skip:
+            continue
+        chars = len(t.strip())
+        try:
+            if outlined_text(st, chars):
+                out[i] = chars
+        except Exception as exc:            # noqa: BLE001 - 判不出就照文字页读
+            print(f"[content] 判不出第 {i} 页的字是不是画成线条的: {exc!r}", file=sys.stderr, flush=True)
+    return out
+
+
+def watermark_cover_floor(cfg: dict | None = None) -> float:
+    """字少到只可能是水印的页，有一张图盖住这么多面积就按扫描页读（`pdf.scan_watermark_cover`，缺省 `PDF_WATERMARK_COVER`）。
+    `auto_orient` 判「这一页是扫描页、要问方向」用的也是它（2026-11-08 起两边一个数）。"""
+    pdf_cfg = ((cfg if cfg is not None else _cfg()).get("pdf") or {})
+    try:
+        value = float(pdf_cfg.get("scan_watermark_cover", PDF_WATERMARK_COVER))
+    except (TypeError, ValueError):
+        value = PDF_WATERMARK_COVER
+    return min(max(value, 0.0), 1.0)
+
+
+def _offer_remote_pdf(p: Path, out: Content) -> None:
+    """整份直发不了的大扫描件：记下整份字节，抄字那一步交给文档解析服务（`parsex`）。它关着、用不上、文件超过它的上限
+    就不记（照旧只读渲好的那几页）。这一层不联网，`available` 只看配置。"""
+    try:
+        from bll.formats import parsex
+
+        ok, _why = parsex.available()
+        if not ok or p.stat().st_size > parsex.max_bytes():
+            return
+        out.remote_pdf = (p.name, p.read_bytes())
+    except Exception as exc:                # noqa: BLE001 - 记不下就照旧只读渲好的那几页
+        print(f"[content] 大扫描件没交给文档解析服务 {p.name}: {exc!r}", file=sys.stderr, flush=True)
+
+
 def _watermark_only_pages(p: Path, pages: list[tuple[int, str]], cfg: dict,
-                          min_chars: int) -> dict[int, int]:
+                          min_chars: int, *, stats: dict | None = None) -> dict[int, int]:
     """哪几页「整页就是一张图，页上那几个字只是扫描 App 的水印」。返回 {页码: 字数}。
 
     2026-09-18 用户「看一看下单资料-青岛沐鑫这个文件，转出一个正常合同」查出来的：
@@ -879,11 +1059,14 @@ def _watermark_only_pages(p: Path, pages: list[tuple[int, str]], cfg: dict,
     （1 行明细 + 7 条加工要求）读出来 `text` 只有 16 字，模型什么都看不见。
     调大 `min_page_chars` 不是办法（别家的水印更长，而调大会把内容稀疏的正文页也当成图）。
 
-    判据回到本质，**与 `pdf_classify._decide` 用同一个阈值**（`scan_cover_floor`）：
-    整页被单张图片盖住 → 内容在位图里，文字层顶多是水印或不可见 OCR 层
-    （同 2026-09-14 留档：「扫描件 + 不可见 OCR 文字层按『有没有文字』判会判成文字版，
-    是错的」）。**再加一条「字数少到只可能是水印」才改判**，这样带完整 OCR 文字层的
-    扫描件行为逐字不变——那种页的文字层有几百上千字，仍然当文字用，不白扔。
+    判据：内容在位图里，文字层顶多是水印或不可见 OCR 层（同 2026-09-14 留档：「扫描件 + 不可见 OCR 文字层
+    按『有没有文字』判会判成文字版，是错的」）。**字数少到只可能是水印**（`scan_watermark_chars`）**而且页上有一张图
+    盖住不少面积**（`scan_watermark_cover`，缺省 0.3）才改判，这样带完整 OCR 文字层的扫描件行为逐字不变——那种页的
+    文字层有几百上千字，仍然当文字用，不白扔。
+    图的门槛原先借判档那道 0.8（「整页是图」）：2026-11-08 锦绣前程桶里 FAB 那份第 2 页孔位图只盖住 61%，页上只有
+    8 个字的水印，于是当成了「抽到文字层」的页，孔位图一个字没读。字只有水印那么点的页，三成的面积是一张图，
+    这一页的内容就在图里（真有几十个字的纯文字页没有这么大的图，不受影响）。
+    `stats`：调用方已经量过的 `PageStats`（`_read_pdf` 一次开文档量好），不给就自己量。
     """
     if not pages:
         return {}
@@ -894,16 +1077,11 @@ def _watermark_only_pages(p: Path, pages: list[tuple[int, str]], cfg: dict,
     suspect = [i for i, t in pages if min_chars <= len(t.strip()) <= cap]
     if not suspect:
         return {}
-    try:
-        from bll.dwg.pdf_classify import image_cover_of_pages, load_params
-
-        floor = float(load_params()["scan_cover_floor"])
-        covers = image_cover_of_pages(p, suspect)
-    except Exception as exc:                # noqa: BLE001 - 判不出就照旧按字数判
-        print(f"[content] 算不出 {p.name} 的图片覆盖: {exc!r}", file=sys.stderr, flush=True)
-        return {}
+    if stats is None or any(i not in stats for i in suspect):
+        stats = {**(stats or {}), **_page_stats(p, [i for i in suspect if i not in (stats or {})])}
+    floor = watermark_cover_floor(cfg)
     sizes = {i: len(t.strip()) for i, t in pages}
-    return {i: sizes[i] for i in suspect if covers.get(i, 0.0) >= floor}
+    return {i: sizes[i] for i in suspect if i in stats and stats[i].cover >= floor}
 
 
 def _wants_direct(cfg: dict) -> bool:

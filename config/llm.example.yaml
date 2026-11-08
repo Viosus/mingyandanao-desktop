@@ -28,6 +28,14 @@
 #   `kimi/` 这一族要在百炼控制台单独开通，没开通回 400，程序会退备选。
 #   模型名在 config/formats.yaml 的 twice.second_model / second_model_fallback（不在这份里：这份由服务器整份下发覆盖）。
 #
+# ⚠ 文档解析服务（2026-11-08 用户：「这个数据暴露的风险需要记下来，以后有一刻需要告诉在意这件事的公司」）：千问读扫描件、
+#   图片、大 PDF 读不成时（抄得太短、这一次没成、大到整份交不了），把那份文件交给阿里百炼的 ParseX 抄成字
+#   （bll/formats/parsex.py）——走下面 text 段同一个主机与 key，去向仍是阿里百炼这一家，不加新服务商、不加新 key；
+#   DeepSeek 直连没有这个服务。**和别的调用不一样的一处**：交上去的文件解析完当场删，但它的解析结果与任务记录在阿里那边
+#   留 7 天（它的错误码文档写 30 天），这段时间里在这把 key 所属账号的百炼控制台「任务记录」里看得到。
+#   在意的公司在本厂资料 company.yaml 写 data_flows.parsex: false（按公司下发，管那家所有电脑与网页版）；只关一台在
+#   config/formats.yaml 的 parsex.enabled。去向与风险的全文在 docs/数据去向与风险.md。
+#
 # ⚠ 真跑测试用的 key 另放一份（2026-10-24 用户拍板：测试全部走另一个账号的 api key，这条要写进配置文件）：
 #   开发机上真打模型的量法、探针、模型对比（tools/measure_doc_fill.py --sandbox 等）一律读 <data_root>/config/llm.test.yaml
 #   ——形状与这份一样、放在同一个目录、同样不进 git 与安装包——不读这份下发的 llm.yaml：这把是生产在用的、所有公司共用，

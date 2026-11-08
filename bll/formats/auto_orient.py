@@ -144,9 +144,11 @@ def _scan_pages(path, unsure: dict) -> list:
     thin = [i for i, n in unsure.items() if TEXT_MIN_CHARS <= n < WATERMARK_CHARS]
     if thin:
         try:
-            from bll.dwg.pdf_classify import image_cover_of_pages, load_params
+            from bll.dwg.pdf_classify import image_cover_of_pages
+            from bll.formats.content import watermark_cover_floor
 
-            floor = float(load_params().get("scan_cover_floor", 0.8))
+            # 与读的那一侧（`content._watermark_only_pages`）同一个门槛（2026-11-08：图只盖住六成的扫描页原先两边都漏）
+            floor = watermark_cover_floor()
             covers = image_cover_of_pages(path, [i + 1 for i in thin])
             bare += [i for i in thin if covers.get(i + 1, 0.0) >= floor]
         except Exception:  # noqa: BLE001 - 判不出就只当没字的那几页是扫描页

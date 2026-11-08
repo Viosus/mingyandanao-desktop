@@ -392,8 +392,10 @@ def read_file(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
         if len(grids) > _GRID_CAP:
             out["还有表没给"] = (f"这份一共 {len(grids)} 张表，上面只给了前 {_GRID_CAP} 张；"
                                "要别的表用 table 传表名或序号。")
-    if content.is_visual:
-        # 有图没字 = 扫描件或照片。**别装作读出来了**（8-27 视觉实测口径不放宽）
+    scan_only = not (content.text or "").strip() and (content.raw_pdf is not None or content.remote_pdf is not None)
+    if content.is_visual or scan_only:
+        # 有图没字 = 扫描件或照片。**别装作读出来了**（8-27 视觉实测口径不放宽）。
+        # 整份直发的扫描件 PDF（`raw_pdf`，没有渲染成图）原先不算 `is_visual`，回给模型的既没有正文也没有这一句（2026-11-08 补）
         out["正文"] = ""
         # 只回给模型（工具结果）：告诉它走哪条工具。2026-10-15 去掉「恒需人工核对」那半句免责
         out["怎么办"] = ("这份没有电子文字（扫描件或照片），内容全在图里，这条工具读不出来。"

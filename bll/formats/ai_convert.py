@@ -239,6 +239,105 @@ HANDWRITTEN_MARKS = ("手写或画上去的记号也要抄：三角、圆圈、�
                      "只有一道线从字上穿过去才算划掉；")
 
 
+#: 抄出来的字少到「每页这么多个（去掉空白）」以下就当没抄好（2026-11-08）：先换强一档的千问重抄，还短再交给文档解析服务，
+#: 都短就照最长那份（有的图本来就只有几个字，不判成没读出）。锦绣前程桶里一张手写草图，flash 一次只交回「1.2.TI」6 个字
+#: 还算读成了，同一张图再抄就是七十多字。要调走 `config/formats.yaml` 的 `transcribe.min_chars` / `transcribe.retry_strong`
+TRANSCRIPT_MIN_CHARS = 12
+
+
+def _transcribe_opts() -> dict:
+    """`transcribe` 段（代码层同缺省：升级上来的机器读不到新增的配置段）。"""
+    raw = _cfg().get("transcribe") or {}
+    try:
+        floor = max(0, int(raw.get("min_chars", TRANSCRIPT_MIN_CHARS)))
+    except (TypeError, ValueError, AttributeError):
+        floor = TRANSCRIPT_MIN_CHARS
+    retry = raw.get("retry_strong", True) if isinstance(raw, dict) else True
+    if not isinstance(retry, bool):
+        retry = str(retry).strip().casefold() not in ("false", "no", "off", "0")
+    return {"min_chars": floor, "retry_strong": retry}
+
+
+def _ink(text: str) -> int:
+    """去掉空白之后有几个字。"""
+    return len(re.sub(r"\s+", "", str(text or "")))
+
+
+def _too_short(text: str, pages: int, opts: dict) -> bool:
+    return _ink(text) < int(opts["min_chars"]) * max(1, int(pages or 1))
+
+
+def _picture_flags(got, *, unit: str = "页") -> list[str]:
+    """文档解析服务交回的那份里只认出是图的那几页（`parsex.ParseText.picture_pages`）：照实说上面的字没有进来——
+    图纸页、照片页它只交一张图（2026-11-08 真跑 25 页外协订单，后 16 页加工图全是这样），别当成整份都读全了。"""
+    pages = list(getattr(got, "picture_pages", ()) or ())
+    if not pages:
+        return []
+    from bll.formats.content import _page_list  # noqa: PLC2701 - 同仓，页码怎么列只此一份
+
+    if unit == "页":
+        return [f"第 {_page_list(pages)} 页只有图，上面的字没有进来"]
+    return [f"第 {_page_list(pages)} {unit}上的字没有读出来"]
+
+
+def _strong_for(model: str) -> str:
+    """抄得太短时换的那一档（`pdf_excel_scan.strong_model`：同一家、文本那一段的模型名）。已经是它、换不了就是空串。"""
+    try:
+        from bll.formats.pdf_excel_scan import strong_model
+
+        strong = strong_model()
+    except Exception:  # noqa: BLE001 - 判不出就不换
+        return ""
+    return "" if not strong or strong == str(model or "") else strong
+
+
+def _vision_text(head: str, images: list[bytes], *, cfg: dict | None, progress, should_stop,
+                 model: str = "") -> tuple[str, str, bool]:
+    """看图逐字抄：交回 (抄出来的字, 没成的原因, 没成是不是一时的)。
+    一次最多交几张图（2026-10-22 实测：平台一次只收 250 个 data URI，`bll/model_limits.py`）：超了分几次问，
+    每次说清这是第几页到第几页，抄出来的按页接起来；有一次没成整份算没成（少了几页没人发现比没抄出来糟）。"""
+    from bll import model_limits
+
+    step = max(1, model_limits.max_data_uris())
+    texts: list[str] = []
+    for start in range(0, len(images), step):
+        batch = images[start:start + step]
+        if len(images) <= step:
+            prompt = head + ("。这是多页文件，按页顺序抄，每页开头写「【第 N 页】」。" if len(images) > 1 else "")
+        else:
+            prompt = head + (f"。这是一份多页文件里的第 {start + 1}～{start + len(batch)} 页，按页顺序抄，"
+                             f"每页开头写「【第 N 页】」，N 从 {start + 1} 起。")
+        obj, err, transient = _ask_vision_x(prompt, batch, cfg=cfg, progress=progress,
+                                            should_stop=should_stop, model=model)
+        if err:
+            return "", err, transient
+        texts.append(str((obj or {}).get("text") or "").strip())
+    return "\n".join(t for t in texts if t).strip(), "", False
+
+
+def rescue_raw_pdf(content: Content, err: str, *, should_stop=None) -> Content | None:
+    """整份直发给千问的那一次没成（填表、整理成文、整理成表）时，把那份 PDF 交给文档解析服务抄成字（2026-11-08）。
+
+    交回一份「正文是抄出来的字、不再挂 PDF」的内容，调用方照有字那一支重来一遍；不该兜（没出错、按了停止、
+    没挂 PDF、正文另有字、它用不上或也没读成）回 None，调用方照旧把千问那边的原因交出去。"""
+    if not err or err == _STOPPED or content.raw_pdf is None or (content.text or "").strip():
+        return None
+    import copy
+
+    from bll.formats import parsex
+
+    got = parsex.transcribe(*content.raw_pdf, should_stop=should_stop, why=f"整份直发没成：{err}")
+    if not got.ok or not got.text.strip():
+        return None
+    out = copy.copy(content)
+    out.text = got.text
+    out.raw_pdf = None
+    out.flags = list(content.flags) + _picture_flags(got)
+    out.method = (content.method + "；" if content.method else "") + _METHOD_WHOLE_PDF
+    out.parts = _parts_with_transcript(content, got.text)
+    return out
+
+
 def extract_text(content: Content, *, cfg: dict | None = None,
                  progress: Callable[[int], None] | None = None,
                  should_stop=None, model: str = "") -> AiText:
@@ -277,6 +376,7 @@ def extract_text(content: Content, *, cfg: dict | None = None,
         out.ok = bool(out.text.strip())
         out.note = content.note
         return out
+    opts = _transcribe_opts()
     if content.raw_pdf is not None:
         # 整份 PDF 直发：平台自己 OCR，比我们渲染成图再打视觉准（2026-09-16 实测：
         # 同一份扫描合同，直发读对合同号，渲染成图那条把年份抄错了一年）
@@ -285,18 +385,48 @@ def extract_text(content: Content, *, cfg: dict | None = None,
             "表格按行写、格与格之间用竖线「|」隔开；看不清的字写「？」，"
             + HANDWRITTEN_MARKS +
             "不要补全、不要翻译、不要解释、不要加任何原件上没有的内容。"
-            "只输出一个 JSON 对象：{\"text\": \"抄录的全文\"}",
+            "只输出一个 JSON 对象：" + _TEXT_REPLY,
             cfg=cfg, progress=progress, pdf=content.raw_pdf, should_stop=should_stop)
+        if err == _STOPPED:
+            out.note, out.transient = err, True
+            return out
+        text = "" if err else str((obj or {}).get("text") or "").strip()
+        if err or _too_short(text, content.pages, opts):
+            # 千问这一次没成、或者只抄出几个字：整份交给文档解析服务再读一遍（2026-11-08，`parsex` 文件头）
+            from bll.formats import parsex
+
+            got = parsex.transcribe(*content.raw_pdf, should_stop=should_stop,
+                                    why=err or f"整份读只抄出 {_ink(text)} 个字")
+            if got.note == parsex.STOPPED:
+                out.note, out.transient = _STOPPED, True
+                return out
+            if got.ok and _ink(got.text) > _ink(text):
+                text, err = got.text, ""
+                out.flags.extend(_picture_flags(got))
         if err:
             out.note, out.transient = err, transient
             return out
-        text = str((obj or {}).get("text") or "").strip()
         if not text:
             out.note = "模型没从这份 PDF 里抄出文字（可能它是空白的，或者扫得太糊）。"
             return out
         out.text, out.method, out.needs_review, out.ok = text, _METHOD_WHOLE_PDF, True, True
         out.note = content.note
         return out
+    if content.remote_pdf is not None:
+        # 大到整份直发不了、页数又多过渲染上限的扫描件（2026-11-08，`content.Content.remote_pdf`）：先整份交给文档解析服务，
+        # 读不成才读渲好的那几页。「后面几页没进来」那几句 `content._read_pdf` 已经写进 flags（原文在 `remote_cut`）：
+        # 读成了才拿掉，没读成照留
+        from bll.formats import parsex
+
+        got = parsex.transcribe(*content.remote_pdf, should_stop=should_stop, why="整份直发不了、页数超过渲染上限")
+        if got.note == parsex.STOPPED:
+            out.note, out.transient = _STOPPED, True
+            return out
+        if got.ok and got.text.strip():
+            out.text, out.method, out.needs_review, out.ok = got.text, _METHOD_WHOLE_PDF, True, True
+            out.flags = [f for f in out.flags if f not in set(content.remote_cut)] + _picture_flags(got)
+            out.note = content.note
+            return out
     if not content.images:
         out.note = content.note or "这份文件里既没有文字也没有图。"
         return out
@@ -305,28 +435,42 @@ def extract_text(content: Content, *, cfg: dict | None = None,
             "表格按行写、格与格之间用竖线「|」隔开；看不清的字写「？」，"
             + HANDWRITTEN_MARKS +
             "不要补全、不要翻译、不要解释、不要加任何图上没有的内容。"
-            "只输出一个 JSON 对象：{\"text\": \"抄录的全文\"}")
-    # 一次最多交几张图（2026-10-22 实测：平台一次只收 250 个 data URI，`bll/model_limits.py`）：超了分几次问，
-    # 每次说清这是第几页到第几页，抄出来的按页接起来；有一次没成整份算没成（少了几页没人发现比没抄出来糟）
-    from bll import model_limits
-
-    step = max(1, model_limits.max_data_uris())
+            "只输出一个 JSON 对象：" + _TEXT_REPLY)
     images = list(content.images)
-    texts: list[str] = []
-    for start in range(0, len(images), step):
-        batch = images[start:start + step]
-        if len(images) <= step:
-            prompt = head + ("。这是多页文件，按页顺序抄，每页开头写「【第 N 页】」。" if len(images) > 1 else "")
-        else:
-            prompt = head + (f"。这是一份多页文件里的第 {start + 1}～{start + len(batch)} 页，按页顺序抄，"
-                             f"每页开头写「【第 N 页】」，N 从 {start + 1} 起。")
-        obj, err, transient = _ask_vision_x(prompt, batch, cfg=cfg, progress=progress,
-                                            should_stop=should_stop, model=model)
-        if err:
-            out.note, out.transient = err, transient
+    text, err, transient = _vision_text(head, images, cfg=cfg, progress=progress,
+                                        should_stop=should_stop, model=model)
+    if err == _STOPPED:
+        out.note, out.transient = err, True
+        return out
+    if ((err and not transient) or (not err and _too_short(text, len(images), opts))) and opts["retry_strong"]:
+        # **抄出来太短、或者没按格式回答，先换强一档再抄一遍**（2026-11-08）：锦绣前程桶里一张手写草图，flash 一次只交回
+        # 「1.2.TI」6 个字还算读成了，同一张图再抄就是七十多字；强一档的 max 两遍都稳。只换模型名、不换家
+        # （同 `pdf_excel_scan.strong_model`）。网断了、限流这种一时的不换（换了也一样），直接往下兜底
+        strong = _strong_for(model)
+        if strong:
+            again, err2, _t2 = _vision_text(head, images, cfg=cfg, progress=progress,
+                                            should_stop=should_stop, model=strong)
+            if err2 == _STOPPED:
+                out.note, out.transient = err2, True
+                return out
+            if not err2 and _ink(again) > _ink(text):
+                text, err = again, ""
+    if err or _too_short(text, len(images), opts):
+        # 千问没成、或者两档都只抄出几个字：交给文档解析服务再读一遍（2026-11-08，`parsex` 文件头）。
+        # 它读出来的比千问那份长才用；它也读不成就照千问那份（没成照旧说千问那边的原因）
+        from bll.formats import parsex
+
+        got = parsex.transcribe_images(images, should_stop=should_stop,
+                                       why=err or f"抄出来只有 {_ink(text)} 个字")
+        if got.note == parsex.STOPPED:
+            out.note, out.transient = _STOPPED, True
             return out
-        texts.append(str((obj or {}).get("text") or "").strip())
-    text = "\n".join(t for t in texts if t).strip()
+        if got.ok and _ink(got.text) > _ink(text):
+            text, err = got.text, ""
+            out.flags.extend(_picture_flags(got, unit="张图"))
+    if err:
+        out.note, out.transient = err, transient
+        return out
     if not text:
         out.note = "模型没抄出文字（图太糊、太斜，或者图上本来没有字）。"
         return out
@@ -568,7 +712,12 @@ def transcribe_first(content: Content, *, cfg: dict | None = None,
     else:
         got.text = said.text
     got.parts = _parts_with_transcript(content, head + said.text)
-    got.flags = list(content.flags) + list(said.flags)
+    # `said.flags` 本来就从 `content.flags` 起头（`extract_text` 第一步抄了一份）：原先两份直接相加，每一句都说两遍
+    #（2026-11-08 顺手去重）。整份交给文档解析服务读成了（`remote_pdf`），「后面几页没进来」那几句不成立，拿掉
+    drop = set(content.remote_cut) if (content.remote_pdf is not None and said.method == _METHOD_WHOLE_PDF) else set()
+    got.flags = [f for f in dict.fromkeys(list(content.flags) + list(said.flags)) if f not in drop]
+    if drop:
+        got.remote_pdf, got.remote_cut = None, []    # 整份已经在正文里了，别再交一遍
     # 2026-10-15：「这份的文字是视觉模型逐字抄出来的…数字回查查的是抄出来的这份文字」那句删了——
     # 当初它是为了不让「数字回查：每个数字都找得到」被读成「和原图对过了」；那句回查的话现在也不说了
     got.method = (content.method or "") + "；" + (said.method or _METHOD_IMAGE_TEXT)
@@ -673,6 +822,10 @@ def to_document(content: Content, *, cfg: dict | None = None,
                              + rules + _DOC_TEMPLATE, cfg=cfg, progress=progress,
                              pdf=content.raw_pdf, should_stop=should_stop)
         method = _METHOD_WHOLE_PDF
+        rescued = rescue_raw_pdf(content, err, should_stop=should_stop) if err else None
+        if rescued is not None:
+            # 整份直发没成：文档解析服务抄成了字，照有字那一支整理（2026-11-08）
+            return to_document(rescued, cfg=cfg, progress=progress, should_stop=should_stop)
     elif content.images:
         rules = _rules_for_prompt("", drawing=False, probe="")
         obj, err = _ask_vision("请把图上所有有用的信息整理出来，不要只挑数字。" + rules + _DOC_TEMPLATE,
@@ -869,6 +1022,10 @@ def to_table(content: Content, *, cfg: dict | None = None,
                              cfg=cfg, progress=progress, pdf=content.raw_pdf,
                              should_stop=should_stop)
         method = _METHOD_ORGANIZE_PDF
+        rescued = rescue_raw_pdf(content, err, should_stop=should_stop) if err else None
+        if rescued is not None:
+            # 整份直发没成：文档解析服务抄成了字，照有字那一支整理（2026-11-08）
+            return to_table(rescued, cfg=cfg, layout=layout, progress=progress, should_stop=should_stop)
     elif content.images:
         prompt = ("请把图上的内容整理成一张表。" + template
                   + ("这是多页文件，各页的行按顺序接在同一张表里。"
@@ -1050,6 +1207,8 @@ def _ask_text_x(prompt: str, *, cfg: dict | None, progress,
         return None, result.truncated_note, False
     obj = extract_json_object(result.content)
     if not isinstance(obj, dict):
+        obj = _salvage_text_reply(prompt, result.content)
+    if not isinstance(obj, dict):
         print(f"[ai_convert] 模型输出不是 JSON: {result.content[:300]!r}", file=sys.stderr, flush=True)
         return None, "模型这次没有按格式回答。", False   # 铁律 12：不接「请再试一次」
     return obj, "", False
@@ -1096,6 +1255,40 @@ def _ask_vision_x(prompt: str, images: list[bytes], *, cfg: dict | None,
         return None, result.truncated_note, False
     obj = extract_json_object(result.content)
     if not isinstance(obj, dict):
+        obj = _salvage_text_reply(prompt, result.content)
+    if not isinstance(obj, dict):
         print(f"[ai_convert] 视觉输出不是 JSON: {result.content[:300]!r}", file=sys.stderr, flush=True)
         return None, "模型这次没有按格式回答。", False   # 铁律 12：不接「请再试一次」
     return obj, "", False
+
+
+#: 抄字那几问要的回答样子（`extract_text` 的两句提示词都以它收尾）；`_salvage_text_reply` 只认带着它的问法
+_TEXT_REPLY = "{\"text\": \"抄录的全文\"}"
+
+
+def _salvage_text_reply(prompt: str, content: str) -> dict | None:
+    """抄字那几问要的是 `{"text": "…"}`；模型偶尔交回一串字的列表（`["1.2.TI", "10mm厚超白钢化", …]`）或一个裸字串——
+    抄的字是对的，只是没包那一层（2026-11-08 真跑一张手写草图：flash 交回 12 行的列表，被当成「没按格式回答」，
+    原先就这么丢了）。**只认这几问**（提示词里带着 `_TEXT_REPLY`）：别的问法要的是字段与表，交回列表照旧算没按格式回答。"""
+    if _TEXT_REPLY not in str(prompt or ""):
+        return None
+    import json
+
+    cleaned = str(content or "").replace("```json", "").replace("```", "").strip()
+    try:
+        got = json.loads(cleaned)
+    except ValueError:
+        return None
+    if isinstance(got, str):
+        return {"text": got.strip()} if got.strip() else None
+    if not isinstance(got, list) or not got:
+        return None
+    lines: list[str] = []
+    for item in got:
+        if isinstance(item, dict) and isinstance(item.get("text"), str):
+            item = item["text"]
+        if not isinstance(item, (str, int, float)) or isinstance(item, bool):
+            return None
+        if str(item).strip():
+            lines.append(str(item).strip())
+    return {"text": "\n".join(lines)} if lines else None

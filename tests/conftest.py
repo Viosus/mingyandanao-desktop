@@ -149,6 +149,11 @@ def pytest_configure(config):
 
     _upd_service.AUTO = False
     _upd_client.block_network("测试不联网，这里不去看有没有新版本。")
+    # 文档解析服务兜底（2026-11-08，`bll/formats/parsex.py`）：测试全程不交（模型配置本来就钉成 mock，这里再断一道；
+    # 要测它的用例自己 `unblock_network()` 并注 httpx.MockTransport）
+    from bll.formats import parsex as _parsex
+
+    _parsex.block_network("测试不联网，这里不交文档解析服务。")
     # 后台使用画像（2026-10-08）：测试全程不起定时器、不问模型（要测的用例直接调 `profile.run` 并传假模型配置）
     from bll.knowledge import profile as _profile
 

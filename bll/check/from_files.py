@@ -1133,14 +1133,25 @@ def _read_docx(box: Box, path: Path, fmt: str, got=None) -> None:
 
     c = box_content.read_content(path, got)
     text = c.text if c is not None and c.ok else ""
+    picked, why_not = "", ""
+    if c is not None and c.images and visual_params().get("enabled", True):
+        # Word 里贴的截图（2026-11-08，`content._take_word_images`）：同文字版 PDF 夹着的扫描页那样抄成字接上
+        picked, why_not = _transcribe_pages(c)
+        if picked:
+            text = (text + "\n\n" if text else "") + picked
     lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("【表格")]
     if not lines:
-        box.files.append(BoxFile(
-            path=str(path), fmt=fmt,
-            note="这份 Word 里没读出文字（可能整页是图片），没法参与核对。"))
+        bf = BoxFile(path=str(path), fmt=fmt,
+                     note=(f"这份 Word 里只有 {len(c.images)} 张图片，没读出内容：{why_not}"
+                           if c is not None and c.images and why_not
+                           else "这份 Word 里没读出文字（可能整页是图片），没法参与核对。"))
+        bf.retry = bool(why_not)
+        box.files.append(bf)
         return
     box.texts.extend(lines)
     grids = box_content.usable_grids(c.grids)
+    if picked:
+        grids += box_content.text_grids(picked)
     ml, tables, said = box_content.split_grids(grids, source=str(path))
     doc_kind = "text"
     if ml is not None:
@@ -1150,9 +1161,14 @@ def _read_docx(box: Box, path: Path, fmt: str, got=None) -> None:
         box.tables.extend(tables)
         if doc_kind == "text":
             doc_kind = "table"
-    box.files.append(BoxFile(
+    bf = BoxFile(
         path=str(path), fmt=fmt, doc_kind=doc_kind, read=True, text=text, grids=grids,
-        note=f"读出 {len(text)} 字文字" + (f"，{said}" if said else "") + "。"))
+        note=f"读出 {len(text)} 字文字" + (f"，{said}" if said else "")
+        + (f"；{len(c.images)} 张图片：{len(picked)} 字" if picked else "")
+        + (f"；{len(c.images)} 张图片没读出内容：{why_not}" if c.images and why_not else "") + "。")
+    bf.by_model = bool(picked)
+    bf.retry = bool(why_not)
+    box.files.append(bf)
 
 
 def _attach_contract_pieces(box: Box, path: Path, fmt: str, *, read_from: Path | None = None) -> int:

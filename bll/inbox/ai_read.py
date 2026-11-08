@@ -96,13 +96,19 @@ NOT_READ_TOO_BIG = "文件有 {size}，超过读文件的上限 {cap}"
 #: 是新问的——老记录里没有它们，近几天读成了的文件都再读一遍
 #: 5 = 2026-10-28 图纸：矢量图纸 PDF 上描出来的尺寸数字也认（原先只有编号与形状）、程序清单按表头的名字认列
 #: （PDF 那张与数孔与门夹那张原先一行都读不出）、程序判出的异形与孔 / 门夹交成「是否异形」「钻铣」——近几天读过的图纸再读一遍
-READER_REV = 5
+#: 6 = 2026-11-08 读法补漏（锦绣前程桶里 10 份真文件查出）：Word 里贴的截图交出去抄字、「字画成线条」的 PDF 页与
+#: 图只盖住几成的扫描页按图读、抄得太短先换强一档、千问读不成交给文档解析服务（`bll/formats/parsex.py`）。
+#: 近几天读成了的 PDF 与 Word 再读一遍；**读失败过的 Word、PDF、图片不论多老都再读一遍**（只有十几份，原先永远挂着「读不了」）
+READER_REV = 6
 #: 2 那一版的改动只涉及 PDF 与图片（摆正）；3 那一版只涉及交过产品明细 / 尺寸的、与图纸；4 那一版涉及每一份读成了的；
-#: 5 那一版只涉及图纸
+#: 5 那一版只涉及图纸；6 那一版涉及 PDF、Word 与读失败过的图片
 _REV_ORIENT = 2
 _REV_PRODUCTS = 3
 _REV_CHECKLIST = 4
 _REV_DRAWINGS = 5
+_REV_READ_GAPS = 6
+#: 6 那一版重读的文件：PDF 与 Word（名字看后缀；判不出的不算）
+_READ_GAP_SUFFIXES = (".pdf", ".doc", ".docx", ".wps", ".rtf")
 #: 摆不摆正（`config/inbox.yaml` 的 `ai.auto_orient`，铁律 4）；数据盘那份没有这一格时照这个
 AUTO_ORIENT = True
 #: 一份 PDF 里最多几页扫描页逐页问视觉模型方向（`ai.orient_scan_pages`）；有文字层的页按字的方向判，不花钱
@@ -540,11 +546,24 @@ def stale(got: dict | None, f: dict, settings: dict | None, *, parsed: bool = Fa
             return STALE_REV                # 2026-10-21 清单新问了几项（交货日期、原片要求、彩釉……），老记录里没有
         if rev < _REV_DRAWINGS and not parsed and str(got.get("origin") or "") == ORIGIN_DRAWING:
             return STALE_REV                # 2026-10-28 图纸上的尺寸、形状、孔与门夹原先没读全
+        if rev < _REV_READ_GAPS and not parsed and _read_gap_file(f):
+            return STALE_REV                # 2026-11-08 PDF 有几种页、Word 里贴的图原先没读进来
         return ""
     if (rev < _REV_ORIENT and str(got.get("note") or "") == NOT_READ_DRAWING_NO_TEXT
             and read_drawings_on(settings)):
         return STALE_REV                    # 原先没有文字层的矢量图纸 PDF 不交给视觉模型认，现在认
+    if rev < _REV_READ_GAPS and (_read_gap_file(f) or _orientable(f)):
+        if not read_drawings_on(settings) and str(got.get("note") or "") in (NOT_READ_DRAWING_NO_TEXT,
+                                                                             NOT_READ_DRAWING_PDF):
+            return ""                       # 图纸开关关着：当初是按图纸没读的，照旧不读（同上面那一条）
+        return STALE_REV                    # 2026-11-08 读失败过的 Word / PDF / 图片：读法补过漏、还有文档解析服务兜底
     return ""
+
+
+def _read_gap_file(f: dict) -> bool:
+    """6 那一版重读的文件（PDF、Word，看名字的后缀）。"""
+    name = str(f.get("src_path") or f.get("name") or "").split("?", 1)[0].lower()
+    return name.endswith(_READ_GAP_SUFFIXES)
 
 
 def _has_product_items(got: dict) -> bool:
@@ -577,7 +596,10 @@ def pending_files(conn: sqlite3.Connection, data: evidence.OrderData, settings: 
         again = bool(stale(got, f, settings, parsed=_is_parsed(data, f)))
         if got is not None and not again and (got.get("ok") or (got.get("final") and not include_old)):
             continue
-        if not include_old and not _recent(f, days, now):
+        # 读失败过、读法又改过的（2026-11-08，`stale` 末两条）不论多老都再读：它们从没读出过内容，只有十几份，
+        # 「太老不自动读」那道闸是为了不在第一次开资源页时把几百份读成过的历史文件全读一遍
+        failed_again = again and got is not None and not got.get("ok")
+        if not include_old and not failed_again and not _recent(f, days, now):
             if got is None:            # 老的「没读成」不算进「太老没自动读」：它读过，照「没读成」那一句说
                 old += 1
             continue
