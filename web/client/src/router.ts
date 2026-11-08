@@ -6,6 +6,7 @@ import { ref } from 'vue'
 import { createRouter, createWebHashHistory, type RouteLocationRaw } from 'vue-router'
 import { BUILT_PAGES, isBuilt } from './pages/registry'
 import { can, session } from './session'
+import { installStaleBuildReload, onRouteLoadError } from './shell/staleBuild'
 
 const routes = [
   { path: '/', name: 'root', component: { render: () => null } },
@@ -14,6 +15,19 @@ const routes = [
 ]
 
 export const router = createRouter({ history: createWebHashHistory(), routes })
+
+// 浏览器手里是上一版、取不到这一页的脚本：刷新一次、落到要去的那一页（shell/staleBuild.ts，2026-11-08）。
+// 换页时脚本还没取到，地址还停在上一页，所以记着这一刻正要去哪
+let pendingTarget = ''
+router.beforeEach((to) => {
+  pendingTarget = to.fullPath
+  return true
+})
+router.afterEach(() => {
+  pendingTarget = ''
+})
+router.onError((err, to) => onRouteLoadError(err, to.fullPath))
+installStaleBuildReload(() => pendingTarget)
 
 /** 应用内走过的页（只记做好了的页，返回圆钮看它） */
 export const trail = ref<string[]>([])

@@ -187,7 +187,27 @@ def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTra
     if serve_frontend:
         dist = Path(conf["frontend"]["dist"]) if conf["frontend"]["dist"] else DIST_DEFAULT
         if (dist / "index.html").is_file():
-            from fastapi.staticfiles import StaticFiles
-
-            app.mount("/", StaticFiles(directory=str(dist), html=True), name="frontend")
+            app.mount("/", frontend_files(str(dist)), name="frontend")
     return app
+
+
+#: 前端产物的缓存头（2026-11-08 用户报「网页版的侧边栏根本没法用」查出）：原先什么缓存头都不给，浏览器按启发式缓存把
+#: 旧的首页与主脚本留着用，一次发布之后它去取的上一版页面脚本全是 404，点哪一页都没反应。
+#: 带指纹的 `assets/*`（文件名里就是内容的哈希）长缓存、不再问；别的（首页 index.html、logo）每次都问一声（no-cache = 照用缓存之前先问，
+#: 没变回 304，不是不缓存）。发布时上一版的 assets 留两周（`web/deploy/publish_web.sh`），前端取不到还会自己刷新一次（`shell/staleBuild.ts`）
+ASSET_CACHE = "public, max-age=31536000, immutable"
+PAGE_CACHE = "no-cache"
+
+
+def frontend_files(directory: str):
+    """挂前端打包产物的 StaticFiles，按路径补缓存头（见 `ASSET_CACHE` / `PAGE_CACHE`）。"""
+    from fastapi.staticfiles import StaticFiles
+
+    class FrontendFiles(StaticFiles):
+        async def get_response(self, path, scope):
+            response = await super().get_response(path, scope)
+            head = path.replace(os.sep, "/").split("/", 1)[0]
+            response.headers["Cache-Control"] = ASSET_CACHE if head == "assets" else PAGE_CACHE
+            return response
+
+    return FrontendFiles(directory=directory, html=True)

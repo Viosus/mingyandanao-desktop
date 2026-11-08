@@ -44,7 +44,9 @@ tar czf - -C "$LOCAL/pkg" . | ssh "$HOST" "tar xzf - --no-same-owner -C $STAGE &
 ssh "$HOST" "grep -q 'VERSION = \"$EXPECT\"' $STAGE/bll/version.py && [ -f $STAGE/web/client/dist/index.html ]" \
   || { echo "   临时目录不完整，停止"; ssh "$HOST" "rm -rf $STAGE"; exit 1; }
 
-RSYNC="rsync -a --delete --itemize-changes --exclude=/.venv/ --exclude=__pycache__/"
+# 前端带指纹的 assets/ 不跟着删（2026-11-08 用户报「侧边栏根本没法用」查出）：开着的标签页、浏览器缓存着的旧首页还要取上一版的
+# 页面脚本，同步时删光了它们就全是 404。留下的在第 4 步之后按改动时间删掉两周前的（每次发布现打的产物改动时间都是当天）
+RSYNC="rsync -a --delete --itemize-changes --exclude=/.venv/ --exclude=__pycache__/ '--filter=P_/web/client/dist/assets/*'"
 if [ "$DRY_RUN" = "1" ]; then
   ssh "$HOST" "mkdir -p $REMOTE && $RSYNC -n $STAGE/ $REMOTE/ | grep -E '^(>f|\*deleting)' || echo '   没有文件内容变化'; rm -rf $STAGE"
   echo "   DRY_RUN 到此为止：没改线上、没重启"; exit 0
@@ -53,6 +55,7 @@ fi
 echo "== 4) 备份 + 同步 =="
 ssh "$HOST" "mkdir -p /opt/brain-web/backup && (tar czf /opt/brain-web/backup/app-$STAMP.tgz -C $REMOTE --exclude=./.venv --exclude=__pycache__ . 2>/dev/null || true)"
 ssh "$HOST" "$RSYNC $STAGE/ $REMOTE/ > /opt/brain-web/backup/sync-$STAMP.log; rm -rf $STAGE"
+ssh "$HOST" "find $REMOTE/web/client/dist/assets -type f -mtime +14 -delete"
 
 echo "== 5) 依赖 + 重启 + 核版本 =="
 ssh "$HOST" "cd $REMOTE && .venv/bin/pip install -q -r requirements-web.txt"
