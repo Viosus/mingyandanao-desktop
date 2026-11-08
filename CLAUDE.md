@@ -6381,7 +6381,14 @@
   错 0 格，而且那一轮记着的提交之后 `bll/formats` / `bll/rules` / 随包规则 / 模板一处没改过（改了就重跑一遍）；只改界面的发版拿上一次的基准
   照样过；`--allow-stale-eval` 放得过、记进 publish.log。**第一次发版前要先跑一遍 `measure_doc_fill.py --sandbox`**，不然闸门拦。
   手册六章多两节（任务接着跑 / 它知道你在哪一页）、四章多一节（程序替你记的待办），网页版账本：任务已做、另两节待做（网页不交快照、不提议）。
-  **没验的**：全程假模型、离屏；没用真模型跑过「断线接着跑」；真显示器上没看过底栏那一句。
+  **同日用真模型验过（用户「你来跑就行，没验的你可以先验了」；沙箱 + 测试 key，脚本在会话 scratchpad、没进仓库）**：
+  ① 断线接着跑——比对组组1 开「优化转换规则」对话，第一个 ChatService 实例跑到第 3 次工具结果就请停（recent_files、read_file ×2，任务记
+  「分清文件：做了」），**另起一个实例**说「刚才断了，接着做」：第二轮开头摆着【任务 · 第 2 轮】那一段，模型没重做第 1 步，直接
+  rule_trial → contract_diff → convert_file → read_file，四步标做了，94.6 秒 4 次调用；② 环境快照——带快照问「这一单还缺什么？」
+  3 次调用 15.5 秒直答这一单缺 17 项（重要 15）、没反问是哪一单；不带快照 6 个工具 28.2 秒（沙箱里只有一单，靠 recent_files 猜到的）；
+  ③ 底栏那一句离屏截图看过（「已记一条待办：订单号「JX260814015」：向客户要 联系人电话、交货日期」，首页待办角标跟着变 1）；
+  ④ 评测基准第一轮跑了（`measure_doc_fill --sandbox`，三份真值 12 格全对、0 格乱填，六行记在 fc6382b），`tools/eval_gate.py` 通过。
+  真显示器上照旧没看过。
   测试 `tests/test_agent_tasks.py`、`test_agent_env.py`、`test_agent_proposals.py`、`test_agent_proposals_offscreen.py`、`test_eval_gate.py`；
   Win7 那套 3.8 + PySide2 上 Qt 名字扫描与这几份新用例跑过。
 
