@@ -217,6 +217,8 @@ def test_without_inbox_rules_the_global_tag_is_the_old_one_plus_the_logic_versio
                       if k not in ("continue_after_s", "retry_after_min")}
     # `standards` 段（2026-10-25 客户标准对国标）只管往后怎么比，一律不进指纹
     before.pop("standards", None)
+    # `internal_std` 段（2026-11-08 客户加工要求对内控标准）同理
+    before.pop("internal_std", None)
     # 0.12.0 那一版的尾巴上没有判法版本：多出来的只有「|j<版本>」那一截——升级上来那天列着的单整批重算一遍
     # （用户拍板），而没开收件规则、没改配置的厂，除此之外一个字不多
     for ai in (True, False):

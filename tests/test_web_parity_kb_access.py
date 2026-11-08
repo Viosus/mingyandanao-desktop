@@ -169,9 +169,12 @@ def test_the_pages_list_marks_shipped_edits_and_carries_the_menu_names(app_users
         edit = next(r for r in pages["rows"] if r["title"] == "重复编号（本厂改法）")
         own = next(r for r in pages["rows"] if r["title"] == "本厂自己的一页")
         assert edit["shipped_edit"] is True and own["shipped_edit"] is False
+        # 「设为内控标准 / 不再当内控标准」两格（2026-11-08）只在公司知识页签
         assert pages["menu"] == {"back_to_shipped": maintain.MENU_BACK_TO_SHIPPED,
                                  "hide_with_shipped": maintain.MENU_HIDE_WITH_SHIPPED,
-                                 "section": maintain.MENU_TO_INDUSTRY}
+                                 "section": maintain.MENU_TO_INDUSTRY,
+                                 "internal_on": maintain.MENU_TO_INTERNAL,
+                                 "internal_off": maintain.MENU_FROM_INTERNAL}
         assert _rows(rev, "industry")["menu"]["section"] == maintain.MENU_TO_COMPANY
         rules = _rows(rev, "skills")
         assert rules["menu"]["section"] == "" and not any(r["shipped_edit"] for r in rules["rows"]), \

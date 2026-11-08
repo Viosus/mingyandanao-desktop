@@ -126,6 +126,9 @@ class InboxResult:
     #: 客户加工标准与国标的逐条比对（`bll/inbox/standards.Diff`，2026-10-25）：这一单文件夹里标成 / 认成客户加工标准的
     #: 那几份存着的比对记录摊开（一条要求一行）；没有是空表。页签「客户标准与国标不同」、临时信息、AI 工具摆的就是它
     standards: list = field(default_factory=list)
+    #: 客户加工要求与本厂内控标准的逐条比对（`bll/inbox/internal_std.Diff`，2026-11-08）：这一单文件夹里每份文件存着的
+    #: 比对记录摊开（一句要求一行、几份文件里的同一句只摆一次）；没有是空表。页签「客户要求与内控标准不同」、临时信息、AI 工具摆的就是它
+    internal: list = field(default_factory=list)
     #: 这一单认出的客户名对客户档案的结果（`bll/inbox/customer_link.Link`，2026-10-25）：逐字对上 / 简写 / 可能是哪几家 /
     #: 散户写法要人确认 / 还没有档案；交结论那一刻按它记别名、建档（`customer_link.sync`）。没有客户名是 None
     customer_link: object | None = None
@@ -210,8 +213,12 @@ class InboxResult:
         cap = self.capability
         if cap is not None and getattr(cap, "summary", ""):
             text += f"；工厂判断：{cap.summary}"
+        from bll.inbox import internal_std as _ics
         from bll.inbox import standards as _std
 
+        ics = _ics.summary_text(self.internal)
+        if ics:
+            text += f"；{ics}"
         std = _std.summary_text(self.standards)
         if std:
             text += f"；{std}"
@@ -318,7 +325,7 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
     fact_rows: list = []
     # 这一单存着的工厂能力判断跟读后记录同一趟取（`capability_ai.order_key`），不多跑一趟库；没跟着取到的（调用方自己给了
     # model_evidence）由 `_judge_by_knowledge` 自己取。`cap_looked` 是一格元组 = 取过了（里面的 None = 没有）
-    from bll.inbox import capability_ai, process_review, standards
+    from bll.inbox import capability_ai, internal_std, process_review, standards
 
     cap_key = capability_ai.order_key(order_id) if (capability_ai.enabled(settings)
                                                     and judges_capability(specs)) else ""
@@ -326,6 +333,10 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
     std_keys = ({standards.record_key(f): standards.SPEC_VERSION for f in data.files}
                 if standards.enabled(settings) else {})
     std_recs: list = []
+    # 客户加工要求对内控标准的比对记录（2026-11-08）也跟这一趟取：一份文件一条，键 `ics-<指纹>`
+    ics_keys = ({internal_std.record_key(f): internal_std.SPEC_VERSION for f in data.files}
+                if internal_std.enabled(settings) else {})
+    ics_recs: list = []
     # 工艺审核（2026-10-19）用的参数表（知识库读出来的，一库一份）也跟这一趟取，不多跑一趟库
     plant_key = process_review.plant_key() if (cap_key and process_review.enabled(settings)) else ""
     cap_looked: tuple | None = None
@@ -340,10 +351,13 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
             if plant_key:
                 extra[plant_key] = process_review.SPEC_VERSION
             extra.update(std_keys)
+            extra.update(ics_keys)
             known = ai_read.known_facts(conn, data, settings, fresh=True,     # 一次 evaluate 取一次，下面三处共用
                                         extra=extra or None)
             if std_keys:
                 std_recs = standards.records_in(known, data)
+            if ics_keys:
+                ics_recs = internal_std.records_in(known, data)
             if cap_key:
                 cap_looked = (known.get(cap_key),)
             if plant_key:
@@ -359,6 +373,8 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
     if std_recs:
         result.standards = standards.diffs(std_recs, data)
         result.notes.extend(standards.notes_of(std_recs, data))
+    if ics_recs:
+        result.internal = internal_std.diffs(ics_recs, data)
     if fact_rows:
         from bll.inbox import ai_read
 
@@ -685,7 +701,9 @@ def fingerprints(conn: sqlite3.Connection, order_ids, *, extra: str = "") -> tup
 #: 资料没变的单指纹不变就轮不到再读，加一让列着的单升级那天整批重算一遍（近几天的图纸跟着再读）。
 #: 14 = 2026-11-08 读法补漏（`ai_read.READER_REV` 6：Word 里贴的截图、字画成线条的 PDF 页、图只盖住几成的扫描页、
 #: 抄得太短换强一档、千问读不成交给文档解析服务）——同上，加一让列着的单那天整批重算，近几天的 PDF / Word 与读失败过的跟着再读。
-LOGIC_VERSION = 14
+#: 15 = 2026-11-08 客户加工要求对内控标准（`bll/inbox/internal_std`、`ai_read.READER_REV` 7：读文件时另抄质量 / 检验 / 包装要求原句）
+#: ——同上，加一让列着的单那天整批重算，近几天读成了的文件再读一遍、跟着比内控标准。
+LOGIC_VERSION = 15
 
 
 def knowledge_version(pages) -> str:
@@ -746,6 +764,9 @@ def global_tag(settings: dict, plant: dict, ai_ready: bool, rules_version: str =
     # （升级上来不整批重算——判法版本那一截另算一次；改了它也不整批重算）
     if isinstance(settings, dict) and "standards" in settings:
         settings = {k: v for k, v in settings.items() if k != "standards"}
+    # `internal_std` 段（2026-11-08 客户加工要求对内控标准）同上：存着的记录按文件指纹、句子与内控标准那一版认，一律不进指纹
+    if isinstance(settings, dict) and "internal_std" in settings:
+        settings = {k: v for k, v in settings.items() if k != "internal_std"}
     try:
         text = json.dumps([settings, plant], ensure_ascii=False, sort_keys=True, default=str)
     except (TypeError, ValueError):

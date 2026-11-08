@@ -99,7 +99,9 @@ NOT_READ_TOO_BIG = "文件有 {size}，超过读文件的上限 {cap}"
 #: 6 = 2026-11-08 读法补漏（锦绣前程桶里 10 份真文件查出）：Word 里贴的截图交出去抄字、「字画成线条」的 PDF 页与
 #: 图只盖住几成的扫描页按图读、抄得太短先换强一档、千问读不成交给文档解析服务（`bll/formats/parsex.py`）。
 #: 近几天读成了的 PDF 与 Word 再读一遍；**读失败过的 Word、PDF、图片不论多老都再读一遍**（只有十几份，原先永远挂着「读不了」）
-READER_REV = 6
+#: 7 = 2026-11-08 客户加工要求对内控标准（`bll/inbox/internal_std`）：另抄原文里对质量、检验、包装提的要求原句（`quality`）
+#: ——原先只抄加工方式那几句（`requirements`，包装不算），尺寸偏差、胶深、应力这些话没人抄。近几天读成了的文件都再读一遍
+READER_REV = 7
 #: 2 那一版的改动只涉及 PDF 与图片（摆正）；3 那一版只涉及交过产品明细 / 尺寸的、与图纸；4 那一版涉及每一份读成了的；
 #: 5 那一版只涉及图纸；6 那一版涉及 PDF、Word 与读失败过的图片
 _REV_ORIENT = 2
@@ -107,6 +109,7 @@ _REV_PRODUCTS = 3
 _REV_CHECKLIST = 4
 _REV_DRAWINGS = 5
 _REV_READ_GAPS = 6
+_REV_QUALITY = 7
 #: 6 那一版重读的文件：PDF 与 Word（名字看后缀；判不出的不算）
 _READ_GAP_SUFFIXES = (".pdf", ".doc", ".docx", ".wps", ".rtf")
 #: 摆不摆正（`config/inbox.yaml` 的 `ai.auto_orient`，铁律 4）；数据盘那份没有这一格时照这个
@@ -158,12 +161,17 @@ class FileFacts:
     #: 清单上那几项的值是归过一的（「是否异形：是」），「需水刀切割圆弧」「先钢化后镀膜」这种话只在原句里——
     #: 判工厂能不能做（`capability_ai`）要看它。老记录没有这一格 = 空
     requirements: list = field(default_factory=list)
+    #: 原文里对质量、检验、包装提的要求原句（逐字，过了 `gate_quality`；2026-11-08）：尺寸 / 厚度偏差、外观缺陷、
+    #: 强度与密封这类指标、检验与验收、包装与标签——收件箱拿它们比厂里的内控标准（`internal_std`）。老记录没有这一格 = 空
+    quality: list = field(default_factory=list)
 
     def to_dict(self) -> dict:
         out = {"items": self.items, "transcribed": self.transcribed, "dropped": self.dropped,
                "note": self.note, "ok": self.ok}
         if self.requirements:
             out["requirements"] = list(self.requirements)
+        if self.quality:
+            out["quality"] = list(self.quality)
         if self.final:
             out["final"] = True
         if self.origin:
@@ -187,7 +195,8 @@ class FileFacts:
                    ok=bool(d.get("ok")), final=bool(d.get("final")), origin=str(d.get("origin") or ""),
                    rev=rev, items_tag=str(d.get("items_tag") or ""),
                    piece_totals=[int(x) for x in d.get("piece_totals") or [] if str(x).strip().isdigit()],
-                   requirements=[str(x) for x in d.get("requirements") or [] if isinstance(x, str) and x.strip()])
+                   requirements=[str(x) for x in d.get("requirements") or [] if isinstance(x, str) and x.strip()],
+                   quality=[str(x) for x in d.get("quality") or [] if isinstance(x, str) and x.strip()])
 
 
 @dataclass
@@ -344,9 +353,11 @@ REQ_PER_CHUNK = 10
 REQ_PER_FILE = 20
 
 
-def gate_requirements(raw, source_text: str) -> tuple[list[str], list[str]]:
+def gate_requirements(raw, source_text: str, *, word: str = "加工要求原句", cap: int = REQ_QUOTE_MAX,
+                      per_chunk: int = REQ_PER_CHUNK) -> tuple[list[str], list[str]]:
     """模型交回来的加工要求原句（`requirements`）过闸门：要**逐字**在交给它的那一段原文里、不超过 `REQ_QUOTE_MAX` 字，
-    占位话不要，同一句只收一次，一段最多 `REQ_PER_CHUNK` 句。返回 (留下的, 丢掉的原因)。不是列表就当没交。"""
+    占位话不要，同一句只收一次，一段最多 `REQ_PER_CHUNK` 句。返回 (留下的, 丢掉的原因)。不是列表就当没交。
+    质量要求原句（`quality`）走同一道，字数与句数另给（`gate_quality`）。"""
     from bll.formats.ai_convert import is_placeholder
 
     src = _squash(source_text)
@@ -361,16 +372,28 @@ def gate_requirements(raw, source_text: str) -> tuple[list[str], list[str]]:
         if sq in seen:
             continue
         if sq not in src:
-            dropped.append(f"加工要求原句「{line[:40]}」在文件里找不到")
+            dropped.append(f"{word}「{line[:40]}」在文件里找不到")
             continue
-        if len(sq) > REQ_QUOTE_MAX:
-            dropped.append(f"加工要求原句「{line[:40]}…」太长（超过 {REQ_QUOTE_MAX} 字）")
+        if len(sq) > cap:
+            dropped.append(f"{word}「{line[:40]}…」太长（超过 {cap} 字）")
             continue
         seen.add(sq)
         kept.append(line)
-        if len(kept) >= REQ_PER_CHUNK:
+        if len(kept) >= per_chunk:
             break
     return kept, dropped
+
+
+#: 质量要求原句（2026-11-08，`quality`）：一句最长多少字（提示词说 80，带着几档偏差的一句常比加工方式那一句长）、
+#: 一段最多收几句、一份文件最多存几句
+QUALITY_QUOTE_MAX = 100
+QUALITY_PER_CHUNK = 15
+QUALITY_PER_FILE = 30
+
+
+def gate_quality(raw, source_text: str) -> tuple[list[str], list[str]]:
+    """质量、检验、包装要求原句（`quality`）过闸门：同 `gate_requirements`（逐字在这一段原文里、占位话不要、同一句只收一次）。"""
+    return gate_requirements(raw, source_text, word="质量要求原句", cap=QUALITY_QUOTE_MAX, per_chunk=QUALITY_PER_CHUNK)
 
 
 def requirement_lines(rows) -> list[str]:
@@ -548,6 +571,8 @@ def stale(got: dict | None, f: dict, settings: dict | None, *, parsed: bool = Fa
             return STALE_REV                # 2026-10-28 图纸上的尺寸、形状、孔与门夹原先没读全
         if rev < _REV_READ_GAPS and not parsed and _read_gap_file(f):
             return STALE_REV                # 2026-11-08 PDF 有几种页、Word 里贴的图原先没读进来
+        if rev < _REV_QUALITY:
+            return STALE_REV                # 2026-11-08 质量、检验、包装要求原句（`quality`）原先没抄，比内控标准要它
         return ""
     if (rev < _REV_ORIENT and str(got.get("note") or "") == NOT_READ_DRAWING_NO_TEXT
             and read_drawings_on(settings)):
@@ -1025,6 +1050,15 @@ def ask(text: str, specs: list, settings: dict, *, should_stop=None, cfg: dict |
 def ask_full(text: str, specs: list, settings: dict, *, should_stop=None, cfg: dict | None = None
              ) -> tuple[list, list, str, bool]:
     """问一次模型。返回 (原样的 items, 原样的加工要求原句 requirements, 没成时的说明, 没成是不是一时的)。
+    质量要求原句另见 `ask_parts`。"""
+    items, reqs, _quality, err, retry = ask_parts(text, specs, settings, should_stop=should_stop, cfg=cfg)
+    return items, reqs, err, retry
+
+
+def ask_parts(text: str, specs: list, settings: dict, *, should_stop=None, cfg: dict | None = None
+              ) -> tuple[list, list, list, str, bool]:
+    """问一次模型。返回 (原样的 items, 原样的加工要求原句 requirements, 原样的质量要求原句 quality, 没成时的说明,
+    没成是不是一时的)。
 
     一时的（连不上、按了停止、限流、key / 额度，见 `LlmError.retryable`）下一轮再读；截断、没按格式回答、
     内容审核没过、文件太大 / 格式不认这种重读多半一样，记成失败、不自动重读。"""
@@ -1041,17 +1075,19 @@ def ask_full(text: str, specs: list, settings: dict, *, should_stop=None, cfg: d
     except LlmError as exc:
         # 一时的才下一轮再读（`LlmError.retryable`）：内容审核没过、太大这类重来多半一样，记成没读成；
         # 欠费（百炼是 400 Arrearage）、key、限流算一时的，充了值 / 改了配置下一轮就读得上
-        return [], [], str(exc), getattr(exc, "retryable", True)
+        return [], [], [], str(exc), getattr(exc, "retryable", True)
     if result.stopped:
-        return [], [], "已停下来了", True
+        return [], [], [], "已停下来了", True
     if result.truncated:
-        return [], [], result.truncated_note, False
+        return [], [], [], result.truncated_note, False
     obj = extract_json_object(result.content)
     if not isinstance(obj, dict) or not isinstance(obj.get("items"), list):
         print(f"[inbox] 模型输出不是约定的 JSON: {result.content[:200]!r}", file=sys.stderr, flush=True)
-        return [], [], "模型这次没有按格式回答", False
+        return [], [], [], "模型这次没有按格式回答", False
     reqs = obj.get("requirements")
-    return obj["items"], reqs if isinstance(reqs, list) else [], "", False
+    quality = obj.get("quality")
+    return (obj["items"], reqs if isinstance(reqs, list) else [], quality if isinstance(quality, list) else [],
+            "", False)
 
 
 def read_one(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, specs: list, settings: dict, *,
@@ -1074,6 +1110,7 @@ def read_one(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, specs:
     dropped: list[str] = []
     seen: set = set()
     reqs: list[str] = []
+    quality: list[str] = []
     # 图纸上程序整理好的玻璃清单（2026-10-14）：程序照那一段读「尺寸」，模型不再问「产品明细」「尺寸」这两项
     # （它只会把清单逐行抄回来，见 `drawing_items`）；别的项照旧交给模型
     skip_keys: tuple = ()
@@ -1100,7 +1137,7 @@ def read_one(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, specs:
             out = FileFacts(ok=False, note="已停下来了", transcribed=transcribed, origin=origin)
             out.retry = True
             return out
-        items, said, err, retry = ask_full(cut, specs, settings, should_stop=should_stop, cfg=cfg)
+        items, said, qc_said, err, retry = ask_parts(cut, specs, settings, should_stop=should_stop, cfg=cfg)
         if err:
             # **一段没成整份算没成**：前几段读成了也不存——存下去这一份就算「读过了」，没读成的那几段再也不会有人读
             out = FileFacts(ok=False, note=err, transcribed=transcribed, origin=origin)
@@ -1123,11 +1160,16 @@ def read_one(conn: sqlite3.Connection, data: evidence.OrderData, f: dict, specs:
         known_lines = {_squash(x) for x in reqs}
         reqs.extend(x for x in lines if _squash(x) not in known_lines)
         dropped.extend(d for d in lost if d not in dropped)
+        lines, lost = gate_quality(qc_said, cut)
+        known_lines = {_squash(x) for x in quality}
+        quality.extend(x for x in lines if _squash(x) not in known_lines)
+        dropped.extend(d for d in lost if d not in dropped)
     covered = chunk_end(text, chunks) if chunks else len(text)
     notes = [n for n in (told, f"只读了前 {covered} 字" if covered < len(text) else "",
                          why if transcribed else "") if n]
     return FileFacts(items=kept, transcribed=transcribed, dropped=dropped, note="；".join(notes), ok=True,
-                     origin=origin, requirements=reqs[:REQ_PER_FILE], piece_totals=piece_totals(text))
+                     origin=origin, requirements=reqs[:REQ_PER_FILE], piece_totals=piece_totals(text),
+                     quality=quality[:QUALITY_PER_FILE])
 
 
 #: 单据上写着的片数合计（2026-10-19）：「合计 | 9 | 81.9177 | 135164.21」「总计 2 31.44」——那一行第一个**整数**（不带小数点、

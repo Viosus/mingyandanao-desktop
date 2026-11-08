@@ -135,5 +135,11 @@ def test_drawings_read_with_the_old_reader_are_read_again():
     # 「老读法」= 图纸那一版（`_REV_DRAWINGS`）之前；原先写 READER_REV - 1，2026-11-08 READER_REV 到 6 之后那就是 5 了
     old = {"ok": True, "rev": ai_read._REV_DRAWINGS - 1, "origin": ai_read.ORIGIN_DRAWING, "items": []}  # noqa: SLF001
     assert ai_read.stale(old, {"id": 1}, settings) == ai_read.STALE_REV
-    other = {"ok": True, "rev": ai_read._REV_DRAWINGS - 1, "origin": "", "items": []}  # noqa: SLF001
+    # 不是图纸的那一份不为图纸再读；2026-11-08 起（`_REV_QUALITY`，读文件时另抄质量要求原句）它照样要再读一遍——
+    # 那是另一条原因，所以拿那一版之后的老读法比：图纸那一版之前、质量那一版之后不可能同时成立，改成只看「图纸」那一条管不管它
+    other = {"ok": True, "rev": ai_read.READER_REV, "origin": "", "items": []}
     assert ai_read.stale(other, {"id": 1}, settings) == ""
+    drawing_now = {"ok": True, "rev": ai_read.READER_REV, "origin": ai_read.ORIGIN_DRAWING, "items": []}
+    assert ai_read.stale(drawing_now, {"id": 1}, settings) == ""
+    older = {"ok": True, "rev": ai_read._REV_QUALITY - 1, "origin": "", "items": []}  # noqa: SLF001
+    assert ai_read.stale(older, {"id": 1}, settings) == ai_read.STALE_REV

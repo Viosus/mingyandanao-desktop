@@ -49,6 +49,8 @@ class IdsBody(BaseModel):
     #: 删除：右键「从列表中删除」（2026-11-05，同电脑版 install_row_menu 的 on_delete）——问「从列表中删除选中的 N 条规则 /
     #: 知识页？」、文件里的条目也先问再照实说删不了；不给 = 「删除选中」那颗键（问「删除选中的 N 页公司知识？」）
     menu: bool = False
+    #: 「设为内控标准」（True）/「不再当内控标准」（False），只给 `knowledge/internal`（2026-11-08）
+    internal: bool = True
 
 
 class PairBody(BaseModel):
@@ -371,6 +373,21 @@ def section(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
     if not ids:
         raise bad_request("选中的不是能挪的参考资料。")
     said = _with_conn(lambda conn: maintain.move_section(conn, ids, to_industry=body.tab == "pages", who=_who()))
+    return {"result": said, "ok": True}
+
+
+@router.post("/knowledge/internal", dependencies=WRITABLE)
+def internal(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
+    """「设为内控标准 / 不再当内控标准」（公司知识页签，2026-11-08）：库里的、公司共享的参考资料（`store.set_internal`，
+    收件箱拿内控标准比客户加工要求）。"""
+    from bll.knowledge import maintain
+
+    if body.tab != "pages":
+        raise bad_request("认不得这一页。")
+    ids = maintain.section_ids(_picked(body.tab, body.ids))
+    if not ids:
+        raise bad_request("选中的不是能设成内控标准的参考资料。")
+    said = _with_conn(lambda conn: maintain.mark_internal(conn, ids, internal=bool(body.internal), who=_who()))
     return {"result": said, "ok": True}
 
 

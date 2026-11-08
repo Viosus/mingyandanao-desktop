@@ -751,6 +751,7 @@ class InboxPanel(QWidget):
         # 三四十行以下，页签露出来的那一截里根本看不到）
         self._review(result, expanded)
         self._capability(result, expanded)
+        self._internal(result, expanded)
         self._standards(result, expanded)
         for name, rows in result.groups():
             group = self._group(f"{name}（{len(rows)}）")
@@ -894,6 +895,34 @@ class InboxPanel(QWidget):
         it = QTreeWidgetItem(parent, list(cells))
         # 三格各自的悬停在 `view.standard_tips`（网页版同一份）；空串 = 那一格不挂
         for c, text in enumerate(_view.standard_tips(d)):
+            item_data_tip(it, text, c)
+        it.setData(0, _ROLE, {"piece": True, "file_id": d.file_id, "quote": d.quote})
+
+    def _internal(self, result, expanded: dict) -> None:
+        """客户加工要求与本厂内控标准的逐条比对（2026-11-08，`bll/inbox/internal_std`）：不同的一组排在「客户标准与国标不同」
+        上面、一条一行（哪一项与结论、客户原句、内控出处与原句；差在哪在悬停里），「内控标准里没写」「与内控标准一致」两小组收着。
+        双击一行打开那份文件、停在客户那一句上（同国标那一组）。"""
+        found = list(getattr(result, "internal", None) or ())
+        if not found:
+            return
+        head, diff, parts = _view.internal_parts(found)
+        group = self._group(head)
+        for d in diff:
+            self._internal_row(group, d)
+        for title, rows, opened in parts:
+            sub = QTreeWidgetItem(group, [title, "", ""])
+            sub.setFirstColumnSpanned(True)
+            sub.setData(0, _ROLE, None)
+            for d in rows:
+                self._internal_row(sub, d)
+            sub.setExpanded(expanded.get(_group_key(title), opened))
+        group.setExpanded(expanded.get(_view.INTERNAL_GROUP, True))
+
+    @staticmethod
+    def _internal_row(parent: QTreeWidgetItem, d) -> None:
+        cells, _tip = _view.internal_cells(d)
+        it = QTreeWidgetItem(parent, list(cells))
+        for c, text in enumerate(_view.internal_tips(d)):
             item_data_tip(it, text, c)
         it.setData(0, _ROLE, {"piece": True, "file_id": d.file_id, "quote": d.quote})
 

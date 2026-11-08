@@ -613,6 +613,14 @@ def inbox_status(conn, args: dict) -> str:
             else:
                 rows.append({"项": label, "状态": STATUS_ZH.get(r.status, "未提供"), "说明": r.note or "未提供"})
         out[name] = rows
+    # 客户加工要求与本厂内控标准的逐条比对（2026-11-08，`bll/inbox/internal_std`）
+    from bll.inbox.internal_std import std_said
+
+    ics = list(getattr(res, "internal", None) or ())
+    if ics:
+        out["客户要求与内控标准"] = [{"项": d.topic, "客户要求": d.quote, "结论": d.verdict_zh,
+                                "内控标准": std_said(d) or "未提供", "差在哪": d.why or "未提供",
+                                "文件": d.file_name or "未提供"} for d in ics]
     # 客户加工标准与国标的逐条比对（2026-10-25，`bll/inbox/standards`）
     found = list(getattr(res, "standards", None) or ())
     if found:

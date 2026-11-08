@@ -534,6 +534,47 @@ def set_industry(conn, ids: list[int], industry: bool, *, updated_by: str = "") 
     return " ".join(s for s in [head, *notes] if s)
 
 
+def set_internal(conn, ids: list[int], internal: bool, *, updated_by: str = "") -> str:
+    """把几页参考资料设成「内控标准」或不再当内控标准（2026-11-08，收件箱拿内控标准比客户加工要求，`model.tag_internal`）。
+    同 `set_industry`：只改「单据」那一格的标签，正文没动，**状态照旧**；要「维护知识库」；只认公司共享的参考资料，
+    行业通识的不动（先放回公司知识）。"""
+    if not ids:
+        return "没有选中任何页。"
+    from bll.knowledge.model import (INTERNAL_DOC_KIND, REFERENCE, is_industry, is_internal_standard, tag_internal,
+                                     untag_internal)
+
+    try:
+        found, notes = _split_rules(conn, ids)
+        why = _denied(_edit_cap(), [p.owner for p in found] or [""])
+        if why:
+            return f"{why}，没有改。"
+        plan: list[Page] = []
+        for p in found:
+            if p.kind != REFERENCE:
+                notes.append(f"{_named(p)}不是参考资料，没动。")
+            elif p.owner:
+                notes.append(f"{_named(p)}是个人页，没动。")
+            elif is_industry(p):
+                notes.append(f"{_named(p)}在行业通识里，没动。")
+            elif is_internal_standard(p) != internal:
+                plan.append(tag_internal(p) if internal else untag_internal(p))
+        if plan:
+            now = clock.now_str()
+            conn.executemany(
+                f"UPDATE {TABLE} SET doc_kind = ?, feature = ?, layout = ?, stage = ?, customer = ?, match_terms = ?,"
+                " priority = ?, updated_at = ?, updated_by = ? WHERE id = ?",
+                [(p.doc_kind, p.feature, p.layout, p.stage, p.customer, join_terms(p.match_terms), int(p.priority),
+                  now, updated_by, p.db_id) for p in plan])
+        conn.commit()
+    except Exception as exc:  # noqa: BLE001
+        _rollback(conn)
+        if is_missing_table(exc):
+            return MISSING_SAID
+        return _trouble(exc, "没改成")
+    head = f"设为{INTERNAL_DOC_KIND} {len(plan)} 页。" if internal else f"不再当{INTERNAL_DOC_KIND} {len(plan)} 页。"
+    return " ".join(s for s in [head, *notes] if s)
+
+
 def confirm_now(conn, page_id: int, *, updated_by: str = "") -> tuple[bool, str]:
     """存完当场确认一页（用户记忆、画像：自己的页存了就生效）。**只走 `set_status` 那一条路**，权限与闸门照拦。
     返回 (这一页现在是不是已确认, 那一句)。确认之后再读一遍状态，不靠解析那句话判成没成。"""

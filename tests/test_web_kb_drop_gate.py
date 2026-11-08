@@ -104,6 +104,7 @@ def test_drop_refuses_library_files_the_account_cannot_see_and_starts_nothing():
     ("post", "/api/knowledge/drop/ask", {"tab": "pages", "files": [{"id": 1, "name": "a.pdf"}]}),
     ("post", "/api/knowledge/drop", {"tab": "pages", "files": [{"id": 1, "name": "a.pdf"}]}),
     ("post", "/api/knowledge/section", {"tab": "pages", "ids": ["db:1"]}),
+    ("post", "/api/knowledge/internal", {"tab": "pages", "ids": ["db:1"]}),
     ("post", "/api/knowledge/normalize", {"dict_type": "customer", "variant": "甲", "standard": "甲公司"}),
     ("post", "/api/knowledge/normalize/delete", {"ids": [1]}),
     ("put", "/api/knowledge/memory/1", {"text": "改一句"}),

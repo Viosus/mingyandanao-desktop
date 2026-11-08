@@ -328,6 +328,8 @@ export interface KnowledgeRow {
   readout?: string
   reference?: boolean
   industry?: boolean
+  /** 内控标准（2026-11-08）：右键「设为内控标准 / 不再当内控标准」摆哪一项 */
+  internal?: boolean
 }
 
 export interface PagesPayload {

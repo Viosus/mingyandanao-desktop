@@ -34,7 +34,8 @@ import { isBuilt } from './registry'
 
 /** 服务端这一页签多交的几样（2026-11-05 右键）：每一行是不是随包那一页的改法、右键那几项特有的名字 */
 type PageRow = KnowledgeRow & { shipped_edit?: boolean }
-type PagesMenuNames = { back_to_shipped: string; hide_with_shipped: string; section: string }
+type PagesMenuNames = { back_to_shipped: string; hide_with_shipped: string; section: string;
+  internal_on?: string; internal_off?: string }
 
 const route = useRoute()
 const segments = computed(() => session.shell?.knowledge_segments ?? [])
@@ -408,6 +409,14 @@ function pagesMenu(ev: MouseEvent, id: string | null) {
       tail.push({ key: 'sep-section', label: '', divider: true },
         { key: 'section', label: names.section, disabled: !editable })
     }
+    // 设为 / 不再当内控标准（2026-11-08，`maintain.internal_menu`）：公司知识页签里库里的、公司共享的参考资料
+    const refs = picked.filter((r) => r.reference)
+    if (names.internal_on && refs.some((r) => !r.internal)) {
+      tail.push({ key: 'internal-on', label: names.internal_on, disabled: !editable })
+    }
+    if (names.internal_off && refs.some((r) => r.internal)) {
+      tail.push({ key: 'internal-off', label: names.internal_off, disabled: !editable })
+    }
     // 「关掉」的两种做法（`maintain.shipped_menu`：有已确认的随包改法才摆「退回随程序发的」）
     const mine = picked.filter((r) => r.shipped_edit)
     if (mine.length) {
@@ -424,6 +433,8 @@ function pagesMenu(ev: MouseEvent, id: string | null) {
     else if (key === 'all') pageSel.selectAll()
     else if (key === 'delete') void maintainCall('delete', { menu: true })
     else if (key === 'section') void maintainCall('section')
+    else if (key === 'internal-on') void maintainCall('internal', { internal: true })
+    else if (key === 'internal-off') void maintainCall('internal', { internal: false })
     else if (key === 'back') void maintainCall('hide')
     else if (key === 'hide-shipped') void maintainCall('hide', { with_shipped: true })
     else if (key === 'ask') {

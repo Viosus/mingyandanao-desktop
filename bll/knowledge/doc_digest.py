@@ -41,6 +41,10 @@
 页签的（`industry=True`），全文那一页存成行业通识（`model.tag_industry`，公司共享）、**不写要点**——行业通识只按问题检索，
 一份国标的要点按「应带」整页带进每一次提示词，是把行业资料混进了公司知识（用户「要和公司内容分开管理」）。
 
+**内控标准（2026-11-08）**：标题像厂里自己的内控标准的（「（青县）内控质量标准」，`model.looks_like_internal`），全文那一页存成
+内控标准（`model.tag_internal`，公司共享、留在公司知识页签）、**不写要点**——它只给收件箱比客户加工要求（`bll/inbox/internal_std`）、
+给对话按问题检索。
+
 纯 bll、零 Qt。写库只经 `store`。
 """
 
@@ -54,8 +58,9 @@ from pathlib import Path
 
 from bll.knowledge import store
 from bll.knowledge.doc_import import REFERENCE_DOC_KIND, REFERENCE_KIND
-from bll.knowledge.model import (INDUSTRY_DOC_KIND, STATUS_ZH, Page, is_industry, looks_like_standard, slugify,
-                                 tag_industry)
+from bll.knowledge.model import (INDUSTRY_DOC_KIND, INTERNAL_DOC_KIND, STATUS_ZH, Page, is_industry,
+                                 is_internal_standard, looks_like_internal, looks_like_standard, slugify, tag_industry,
+                                 tag_internal)
 from bll.knowledge.rule_keys import model_ready
 
 #: 代码层缺省（升级上来的机器上 knowledge.yaml 没有 `digest` 这一段；覆盖安装不合并配置）
@@ -450,10 +455,11 @@ def import_item(conn, item: Item, *, owner: str = "", updated_by: str = "", conf
         return out
     have_summary = next((p for p in found if p.kind == SUMMARY_KIND), None)
     have_full = next((p for p in found if p.kind == REFERENCE_KIND), None)
-    if have_full is not None and is_industry(have_full):
-        # 早就存成了行业通识（拖进行业通识、或认出是标准）：行业通识不写要点，全文那一页在就算导过
+    if have_full is not None and (is_industry(have_full) or is_internal_standard(have_full)):
+        # 早就存成了行业通识 / 内控标准（拖进行业通识、或认出是标准）：这两种不写要点，全文那一页在就算导过
         out.ok, out.page_ids = True, [have_full.db_id]
-        out.said = f"「{name}」导入过了（编号 {have_full.db_id}，{INDUSTRY_DOC_KIND}），没有再导。"
+        word = INDUSTRY_DOC_KIND if is_industry(have_full) else INTERNAL_DOC_KIND
+        out.said = f"「{name}」导入过了（编号 {have_full.db_id}，{word}），没有再导。"
         return out
     if have_summary is not None and have_full is not None:
         out.ok, out.page_ids = True, [have_summary.db_id, have_full.db_id]
@@ -469,8 +475,11 @@ def import_item(conn, item: Item, *, owner: str = "", updated_by: str = "", conf
         return out
     # 全文那一页早就在、存的是公司知识：这一回不另存一份行业通识（要放过去，在列表上右键挪）
     as_industry = have_full is None and (bool(industry) or (industry is None and full.industry))
+    # 标题像厂里的内控标准（2026-11-08，`model.looks_like_internal`）：存成内控标准、公司共享、**不写要点**——它只给收件箱
+    # 比客户加工要求、给对话按问题检索；写一页「应带」的要点会把检验指标整页带进每一次转合同的提示词
+    as_internal = (have_full is None and not as_industry and not industry and looks_like_internal(full.title))
     digest_got = None
-    if have_summary is None and not as_industry:
+    if have_summary is None and not as_industry and not as_internal:
         digest_got = summarize(full.body, title=full.title, name=name, conf=conf, llm_cfg=llm_cfg,
                                chat_fn=chat_fn, should_stop=stop)
         if digest_got.stopped or stop():
@@ -484,11 +493,13 @@ def import_item(conn, item: Item, *, owner: str = "", updated_by: str = "", conf
                     owner=owner, status=status, source_ref=ref, file_id=item.file_id)
         if as_industry:
             tag_industry(page)
+        elif as_internal:
+            tag_internal(page)
         ok, said = store.add_page(conn, page, updated_by=updated_by)
         if not ok:
             out.said, out.db_failed = f"「{name}」没导入：{said}", True
             return out
-        saved.append((INDUSTRY_DOC_KIND if as_industry else "参考资料", page))
+        saved.append((INDUSTRY_DOC_KIND if as_industry else (INTERNAL_DOC_KIND if as_internal else "参考资料"), page))
     summary_said = ""
     if digest_got is not None and digest_got.ok:
         page = Page(slug=slugify(f"{full.title}-要点"), title=f"{full.title}（要点）", body=digest_got.body,

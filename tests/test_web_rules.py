@@ -171,6 +171,42 @@ def test_hiding_and_moving_a_reference_page_into_industry(app_users):
                         headers=h).status_code == 400
 
 
+def test_marking_a_reference_page_as_the_internal_standard(app_users):
+    """右键「设为内控标准 / 不再当内控标准」（2026-11-08）：同电脑版 `maintain.internal_menu` / `mark_internal`。"""
+    from bll import context
+    from bll.auth import service
+    from bll.knowledge import maintain, store
+    from bll.knowledge.model import REFERENCE, Page
+    from bll.store import db
+
+    app, _fake = app_users
+    conn = db.connect()
+    ident = service.Identity(username="czrev", membership="pro", via="cloud", server_id=testing.COMPANY, caps=REVIEWER)
+    with context.bind(context.RequestContext(identity=ident, session_token="t", gls1="g")):
+        ok, said = store.add_page(conn, Page(slug="qc-1", title="质量检验标准（本厂）", body="### 1 尺寸\n边长偏差±1.0。",
+                                             kind=REFERENCE, status="confirmed", source="db"), updated_by="审核人（czrev）")
+        assert ok, said
+    conn.close()
+    rev, h = _logged_in(app, "czrev")
+    with rev:
+        payload = rev.get("/api/knowledge/pages", params={"tab": "pages"}, headers=h).json()
+        assert payload["menu"]["internal_on"] == maintain.MENU_TO_INTERNAL
+        row = _row(rev, "pages", "质量检验标准（本厂）")
+        assert row is not None and row["reference"] and not row["internal"]
+        on = rev.post("/api/knowledge/internal", json={"tab": "pages", "ids": [row["id"]], "internal": True},
+                      headers=h).json()
+        assert on["ok"] and on["result"].startswith("设为内控标准 1 页。")
+        row = _row(rev, "pages", "质量检验标准（本厂）")
+        assert row["internal"] and row["status"] == "confirmed"           # 还在公司知识页签，状态不变
+        off = rev.post("/api/knowledge/internal", json={"tab": "pages", "ids": [row["id"]], "internal": False},
+                       headers=h).json()
+        assert off["ok"] and not _row(rev, "pages", "质量检验标准（本厂）")["internal"]
+        industry = rev.get("/api/knowledge/pages", params={"tab": "industry"}, headers=h).json()
+        assert industry["menu"]["internal_on"] == "" and industry["menu"]["internal_off"] == ""
+        assert rev.post("/api/knowledge/internal", json={"tab": "industry", "ids": [row["id"]]},
+                        headers=h).status_code == 400
+
+
 def test_history_lists_versions_of_a_rule(app_users):
     app, _fake = app_users
     rev, h = _logged_in(app, "czrev")

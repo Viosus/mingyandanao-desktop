@@ -891,6 +891,28 @@ class PagesPanel(QWidget):
         menu.addSeparator()
         act = menu.addAction(_maintain.section_menu_name(self.industry), lambda: self.move_section(pick))
         act.setEnabled(self._can_edit())
+        if self.industry:
+            return
+        # 「设为内控标准 / 不再当内控标准」（2026-11-08，收件箱拿内控标准比客户加工要求，`bll/inbox/internal_std`）
+        for internal, name, those in _maintain.internal_menu([p for p in self.rows if p.db_id in ids]):
+            act = menu.addAction(name, self._internal_action(those, internal))
+            act.setEnabled(self._can_edit())
+
+    def _internal_action(self, ids: list[int], internal: bool):
+        return lambda: self.mark_internal(ids, internal)
+
+    def mark_internal(self, ids: list[int], internal: bool) -> str:
+        """设成 / 不再当内控标准（`store.set_internal`）。返回中文一句话，也写在这一页下面。"""
+        conn = self._host._open_db(self.hint)                     # noqa: SLF001
+        if conn is None:
+            return self.hint.text()
+        try:
+            text = _maintain.mark_internal(conn, list(ids), internal=internal, who=who_label())
+        finally:
+            conn.close()
+        self.refresh()
+        self.hint.setText(text)
+        return text
 
     def move_section(self, ids: list[int]) -> str:
         """把这几页挪到另一拨（`store.set_industry`）。返回中文一句话，也写在这一页下面。"""

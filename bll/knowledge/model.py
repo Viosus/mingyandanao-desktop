@@ -298,16 +298,60 @@ def untag_industry(page: Page) -> Page:
 
 
 def auto_industry(page: Page) -> Page:
-    """导入时顺手认一份标准：参考资料、标题开头像标准编号的，打上行业通识。别的不动。**就地改并返回**。"""
-    if str(page.kind or "") == REFERENCE and not str(page.owner or "") and looks_like_standard(page.title):
-        tag_industry(page)
+    """导入时顺手认一份标准：参考资料、标题开头像标准编号的，打上行业通识；标题像厂里自己的内控标准的，打上内控标准
+    （`looks_like_internal`，2026-11-08）。别的不动。**就地改并返回**。"""
+    if str(page.kind or "") == REFERENCE and not str(page.owner or ""):
+        if looks_like_standard(page.title):
+            tag_industry(page)
+        elif looks_like_internal(page.title):
+            tag_internal(page)
+    return page
+
+
+#: 「内控标准」（2026-11-08 用户：「（青县）内控质量标准是公司的内控标准，内勤在下单的时候需要AI检测客户加工要求，
+#: 标注出与内控标准不同处」）：厂里自己的质量检验标准。它是**公司知识**（不是行业通识，留在「公司知识」页签），
+#: 仍是参考资料（只按问题检索、永不按标签整页带），标签同行业通识那样打在「单据」那一格——1.13.0 及以前的客户端照旧把它
+#: 当一份参考资料用（对话检索照常，装配靠「单据」那一格跳过整页带）。收件箱「客户加工要求对内控标准」只拿这一类比
+#: （`bll/inbox/internal_std.reference_pages`）。只能是公司共享的。
+INTERNAL_DOC_KIND = "内控标准"
+#: 标题像不像一份内控标准：带「内控」又带「标准 / 规范」（「（青县）内控质量标准」「内控检验规范」）。只在导入时顺手认，
+#: 认错了在「公司知识」页签右键「不再当内控标准」
+_INTERNAL_TITLE_WORDS = ("标准", "规范")
+
+
+def is_internal_standard(page) -> bool:
+    """这一页是不是内控标准（参考资料 + 「单据」写着内控标准）。判据只此一处。"""
+    return (str(getattr(page, "kind", "") or "") == REFERENCE
+            and str(getattr(page, "doc_kind", "") or "").strip() == INTERNAL_DOC_KIND)
+
+
+def looks_like_internal(title) -> bool:
+    import unicodedata
+
+    text = unicodedata.normalize("NFKC", str(title or ""))
+    return "内控" in text and any(w in text for w in _INTERNAL_TITLE_WORDS)
+
+
+def tag_internal(page: Page) -> Page:
+    """把一页摆成内控标准：参考资料、单据写内控标准、公司共享，适用 / 版式 / 阶段 / 客户 / 命中词 / 级别归成缺省
+    （同 `tag_industry`）。**就地改并返回**。"""
+    tag_industry(page)
+    page.doc_kind = INTERNAL_DOC_KIND
+    return page
+
+
+def untag_internal(page: Page) -> Page:
+    """不再当内控标准：照旧是参考资料，「单据」写回参考资料。**就地改并返回**。"""
+    page.doc_kind = REFERENCE_DOC_KIND
     return page
 
 
 def kind_zh(page) -> str:
-    """「类型」那一格给人看的叫法：行业通识单说，别的照 `KIND_ZH`。"""
+    """「类型」那一格给人看的叫法：行业通识、内控标准单说，别的照 `KIND_ZH`。"""
     if is_industry(page):
         return INDUSTRY_DOC_KIND
+    if is_internal_standard(page):
+        return INTERNAL_DOC_KIND
     kind = str(getattr(page, "kind", "") or "")
     return KIND_ZH.get(kind, kind)
 
@@ -472,6 +516,8 @@ def validate_keys(page: Page) -> list[str]:
         bad.append("「用户记忆」只能是某一个人的（没登录时记不了）")
     if is_industry(page) and str(page.owner or "").strip():
         bad.append(f"「{INDUSTRY_DOC_KIND}」只能是公司共享的")
+    if is_internal_standard(page) and str(page.owner or "").strip():
+        bad.append(f"「{INTERNAL_DOC_KIND}」只能是公司共享的")
     if page.feature == QUOTE_FEATURE and page.kind not in KNOWLEDGE_KINDS:
         # 规则标了报价，老版规则页签会把阶段改成全阶段、「适用」退回都适用，那就哪儿都带了（见 `QUOTE_STAGE` 上面那段）
         bad.append("「适用」是报价的只能是公司知识（"

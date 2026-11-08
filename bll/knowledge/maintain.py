@@ -455,6 +455,35 @@ def move_section(conn, ids: list, *, to_industry: bool, who: str) -> str:
     return " ".join(x for x in said if x)
 
 
+#: 「公司知识」页签右键：把参考资料设成内控标准 / 不再当内控标准（2026-11-08，收件箱拿内控标准比客户加工要求）
+MENU_TO_INTERNAL = "设为内控标准"
+MENU_FROM_INTERNAL = "不再当内控标准"
+
+
+def internal_menu(pages) -> list:
+    """「公司知识」页签右键摆哪几项：[(设不设, 名字, 编号)]。只给库里的、公司共享的参考资料（`section_ids` 那一拨，
+    行业通识另在它自己的页签）：选中的里有还不是内控标准的摆「设为」，有已经是的摆「不再当」。"""
+    from bll.knowledge.model import is_industry, is_internal_standard
+
+    pick = [p for p in pages if p.db_id in set(section_ids(pages)) and not is_industry(p)]
+    out = []
+    off = [p.db_id for p in pick if not is_internal_standard(p)]
+    on = [p.db_id for p in pick if is_internal_standard(p)]
+    if off:
+        out.append((True, MENU_TO_INTERNAL, off))
+    if on:
+        out.append((False, MENU_FROM_INTERNAL, on))
+    return out
+
+
+def mark_internal(conn, ids: list, *, internal: bool, who: str) -> str:
+    """设成 / 不再当内控标准（`store.set_internal`），顺手刷本机快照（收件箱那一轮读的就是它）。"""
+    from bll.knowledge import store
+
+    said = [store.set_internal(conn, list(ids), internal, updated_by=who), snapshot_said(conn)]
+    return " ".join(x for x in said if x)
+
+
 # ---------------------------------------------------------------- 历史版本（规则中心）
 
 def history_rule(p, follow: dict | None = None):
@@ -983,7 +1012,7 @@ def import_document(conn, path, *, industry: bool = False, owner: str = "", who:
     """一份 PDF / Word 资料 → 一页「参考资料」，放进公司库（待确认，同「从文件导入」的口径）。"""
     from bll.knowledge import store
     from bll.knowledge.doc_import import from_file
-    from bll.knowledge.model import is_industry, tag_industry
+    from bll.knowledge.model import is_industry, is_internal_standard, tag_industry
 
     got = from_file(path)
     if not got.ok or got.page is None:
@@ -991,11 +1020,15 @@ def import_document(conn, path, *, industry: bool = False, owner: str = "", who:
     if industry:
         tag_industry(got.page)                # 导进「行业通识」页签的一律算行业通识（2026-10-26）
     is_std = is_industry(got.page)            # 公司知识页签里认出国标封面的，`doc_import` 已经打上了标签
-    _kept, _skipped, said = store.import_pages(conn, [got.page], owner="" if is_std else str(owner or ""),
+    is_internal = is_internal_standard(got.page)   # 标题像内控标准的（2026-11-08，`model.looks_like_internal`）：公司共享
+    _kept, _skipped, said = store.import_pages(conn, [got.page],
+                                               owner="" if (is_std or is_internal) else str(owner or ""),
                                                status="pending", updated_by=who)
     said = got.note + said
     if is_std and not industry:
         said += " 这一份是标准，放进了行业通识。"
+    elif is_internal:
+        said += " 这一份是内控标准。"
     return said
 
 
@@ -1008,5 +1041,5 @@ __all__ = [
     "reject_question", "related_hits", "resolve", "rollback", "section_ids", "snapshot_said", "store_of", "store_page",
     "tag", "use_merge", "who_label", "workbench_text",
     "MENU_BACK_TO_SHIPPED", "MENU_HIDE_WITH_SHIPPED", "MENU_TO_COMPANY", "MENU_TO_INDUSTRY", "section_menu_name",
-    "shipped_edit", "shipped_menu",
+    "shipped_edit", "shipped_menu", "MENU_TO_INTERNAL", "MENU_FROM_INTERNAL", "internal_menu", "mark_internal",
 ]

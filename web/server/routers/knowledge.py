@@ -206,7 +206,7 @@ def _page_detail(p, *, rules: bool = False, industry: bool = False) -> dict:
     「正在改」那一行、正文下面程序读到的那一句（`bll/knowledge/maintain`，电脑版编辑区同一份）。"""
     from bll.knowledge import maintain
     from bll.knowledge.model import (FEATURE_ZH, INBOX_SENTINEL, SOURCE_ZH, STAGE_ZH, STATUS_ZH, is_inbox_rule,
-                                     kind_zh, layout_zh, priority_zh)
+                                     is_internal_standard, kind_zh, layout_zh, priority_zh)
 
     return {
         "title": p.title, "body": p.body,
@@ -224,6 +224,8 @@ def _page_detail(p, *, rules: bool = False, industry: bool = False) -> dict:
         "readout": maintain.readout(p, rules=rules) if rules else "",
         "reference": bool(not rules and p.kind == "reference" and not p.owner and p.db_id is not None),
         "industry": bool(industry),
+        # 是不是内控标准（2026-11-08，`model.is_internal_standard`）：右键「设为内控标准 / 不再当内控标准」摆哪一项
+        "internal": bool(not rules and not industry and is_internal_standard(p)),
     }
 
 
@@ -356,5 +358,8 @@ def pages_list(tab: str = "pages", status: str = "", keyword: str = "", feature:
         "all_features": listing.ALL_FEATURES,
         # 右键菜单里这一页签特有的那几项的名字（2026-11-05，`maintain.MENU_*`，电脑版右键同一份）
         "menu": {"back_to_shipped": maintain.MENU_BACK_TO_SHIPPED, "hide_with_shipped": maintain.MENU_HIDE_WITH_SHIPPED,
-                 "section": "" if rules else maintain.section_menu_name(industry)},
+                 "section": "" if rules else maintain.section_menu_name(industry),
+                 # 「设为内控标准 / 不再当内控标准」只在公司知识页签（2026-11-08）
+                 "internal_on": "" if (rules or industry) else maintain.MENU_TO_INTERNAL,
+                 "internal_off": "" if (rules or industry) else maintain.MENU_FROM_INTERNAL},
     }

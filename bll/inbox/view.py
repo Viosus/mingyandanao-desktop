@@ -390,6 +390,37 @@ def standard_tips(d) -> tuple:
     return (tip, d.quote, cells[2])
 
 
+#: 「客户要求与内控标准不同」那一组的名字（不带数）：组的收放按它记（`group_key`）
+INTERNAL_GROUP = "客户要求与内控标准不同"
+
+
+def internal_parts(found) -> tuple[str, list, list]:
+    """客户加工要求与内控标准的逐条比对（2026-11-08，`bll/inbox/internal_std`）：(顶上那一组的名字, 不同的那几条,
+    [(小组名, 那几条, 缺省展开不展开)])。「内控标准里没写」缺省展开（2026-11-08 真跑之后改的）——客户提了、内控标准没管的（「禁止玻璃留字」
+    「不同分架编号不可混装」）正是内控标准自己说的「客户有特殊要求时按客户要求」那一类，内勤要看见；「与内控标准一致」收着。"""
+    found = list(found or ())
+    diff = [d for d in found if d.different]
+    unmatched = [d for d in found if d.unmatched]
+    same = [d for d in found if not d.different and not d.unmatched]
+    subs = [(f"内控标准里没写（{len(unmatched)}）", unmatched, True), (f"与内控标准一致（{len(same)}）", same, False)]
+    return f"{INTERNAL_GROUP}（{len(diff)}）", diff, [s for s in subs if s[1]]
+
+
+def internal_cells(d) -> tuple[tuple, str]:
+    """一条比对：((哪一项（结论）, 客户原句, 内控出处：内控原句), 悬停全文)。"""
+    from bll.inbox.internal_std import std_said
+
+    first = f"{d.topic}（{d.verdict_zh}）" if d.topic else d.verdict_zh
+    tip = "\n".join(x for x in (d.why, f"《{d.file_name}》" if d.file_name else "") if x)
+    return (first, d.quote, std_said(d)), tip or d.quote
+
+
+def internal_tips(d) -> tuple:
+    """一条比对三格各自的悬停：第一格是差在哪、出自哪份；第二格客户原句；第三格内控那一句。"""
+    cells, tip = internal_cells(d)
+    return (tip, d.quote, cells[2])
+
+
 # ---------------------------------------------------------------- 右键「问 AI」（2026-11-01 网页版）
 
 #: 页签的名字（问句里说「在哪儿」用）
@@ -494,6 +525,20 @@ def payload(result, *, ai_said: str = "") -> dict:
                          "open": False, "rows": [{"cells": [p.title, p.unit, ""], "tooltip": p.ask} for p in cap.missing]})
         groups.append({"title": capability_title(cap), "key": "工厂能不能做", "open": True, "kind": "capability",
                        "lead": "", "subs": subs, "rows": rows})
+    found = list(getattr(result, "internal", None) or ())
+    if found:
+        title, diff, parts = internal_parts(found)
+
+        def ics(d) -> dict:
+            cells, tip = internal_cells(d)
+            return {"cells": list(cells), "tooltip": tip, "tips": list(internal_tips(d)), "file_id": d.file_id,
+                    "quote": d.quote, "menu": _menu_json({"piece": True, "file_id": d.file_id})}
+
+        # 行的样子同「客户标准与国标不同」那一组（kind 也写 standards：网页版照同一种摆法摆）
+        groups.append({"title": title, "key": group_key(title), "open": True, "kind": "standards", "lead": "",
+                       "rows": [ics(d) for d in diff],
+                       "subs": [{"title": t, "key": group_key(t), "open": opened, "rows": [ics(d) for d in rows]}
+                                for t, rows, opened in parts]})
     found = list(getattr(result, "standards", None) or ())
     if found:
         title, diff, parts = standards_parts(found)
@@ -525,4 +570,5 @@ __all__ = [
     "group_key", "important_missing", "inline", "menu_keys", "option_name", "payload", "piece_fold_key", "piece_quote",
     "piece_rows", "quote_of", "review_cells", "review_groups", "row_data", "row_label", "row_value", "row_where",
     "rule_ref", "sources", "standard_cells", "standard_tips", "standards_parts", "tooltip",
+    "INTERNAL_GROUP", "internal_cells", "internal_parts", "internal_tips",
 ]

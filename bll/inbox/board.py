@@ -250,8 +250,9 @@ class Pass:
         if report.stopped and self._stop:
             said.append("已停下来了")
         if not report.stopped:
-            # 客户加工标准对国标（2026-10-25，`bll/inbox/standards`）：文件读完之后比；存了记录就当「存下了东西」再算一遍
-            std = self._standards_scan(conn, data, settings, ai_ready)
+            # 客户加工标准对国标（2026-10-25，`bll/inbox/standards`）、客户加工要求对内控标准（2026-11-08，`internal_std`）：
+            # 文件读完之后比；存了记录就当「存下了东西」再算一遍
+            std = self._standards_scan(conn, data, settings, ai_ready, include_old=oid in self._old)
             report.stored_where |= set(std.stored_where)
             report.retry = report.retry or std.retry
             said.extend(std.said)
@@ -293,22 +294,38 @@ class Pass:
         self.emit_ai_said(oid, "；".join(x for x in said if x))
         return bool(report.stopped and self._yield and not self._stop)
 
-    def _standards_scan(self, conn, data, settings: dict, ai_ready: bool):
-        """这一单里还没比过的客户加工标准逐份比（`standards.scan_order`）。模型用不上时不比。永不抛。"""
-        from bll.inbox import standards
+    def _standards_scan(self, conn, data, settings: dict, ai_ready: bool, *, include_old: bool = False):
+        """这一单里还没比过的客户加工标准逐份比国标（`standards.scan_order`），再把客户的加工要求逐份比内控标准
+        （`internal_std.scan_order`，2026-11-08；排在后面：客户标准摘出的条款它也要比）。两份报告并成一份。
+        模型用不上时不比。永不抛。"""
+        from bll.inbox import internal_std, standards
 
+        report = standards.ScanReport()
         if not ai_ready:
-            return standards.ScanReport()
+            return report
         try:
-            return standards.scan_order(conn, data, settings, self._pages, should_stop=self.stopping)
+            report = standards.scan_order(conn, data, settings, self._pages, should_stop=self.stopping)
         except Exception:  # noqa: BLE001 - 旁路：堆栈进日志，这一单别的结论照交
             _log.exception("收件箱比客户加工标准出错")
-            return standards.ScanReport()
+        if report.stopped:
+            return report
+        try:
+            ics = internal_std.scan_order(conn, data, settings, self._pages, should_stop=self.stopping,
+                                          include_old=include_old)
+        except Exception:  # noqa: BLE001 - 旁路：堆栈进日志，这一单别的结论照交
+            _log.exception("收件箱比内控标准出错")
+            return report
+        report.stored_where |= set(ics.stored_where)
+        report.retry = report.retry or ics.retry
+        report.stopped = report.stopped or ics.stopped
+        report.read += ics.read
+        report.said.extend(ics.said)
+        return report
 
     def _standards(self, conn, oid: int, data, res, settings: dict, plant: dict, rules, names, files,
                    ai_ready: bool) -> str:
-        """文件都读过了的那条路：比客户加工标准，存了就再算一遍交出去。返回要说的那一句。"""
-        std = self._standards_scan(conn, data, settings, ai_ready)
+        """文件都读过了的那条路：比客户加工标准与内控标准，存了就再算一遍交出去。返回要说的那一句。"""
+        std = self._standards_scan(conn, data, settings, ai_ready, include_old=oid in self._old)
         if std.stored_where:
             data.facts = {}
             self._emit_again(conn, oid, data, res, settings, plant, rules, names, files)

@@ -50,6 +50,9 @@ INBOX_DEFAULTS: dict = {
     # 客户加工标准对国标（2026-10-25，`bll/inbox/standards.DEFAULTS` 同值）
     "standards": {"enabled": True, "model": "", "max_chars": 20000, "max_clauses": 30, "top_k": 2,
                   "excerpt_chars": 500, "batch": 8},
+    # 客户加工要求对内控标准（2026-11-08，`bll/inbox/internal_std.DEFAULTS` 同值）
+    "internal_std": {"enabled": True, "model": "", "full_chars": 24000, "top_k": 3, "excerpt_chars": 800,
+                     "max_lines": 40, "batch": 12},
     # 收件规则（2026-10-04，`bll/inbox/policy.py`）：「以后都不算缺」窗里「条件」那一格摆哪几项（这一单已着落的值）。
     # 判不得的项（never）与依赖数上限（max_dependents）**不在这份缺省里**：写在 `policy.NEVER` /
     # `policy.MAX_DEPENDENTS`（代码常量）。数据盘那份只许往里加——never 取并集、max_dependents 只认更严的——
