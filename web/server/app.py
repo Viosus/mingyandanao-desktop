@@ -7,6 +7,8 @@
 3. 给了 `company`（生产由环境变量 `ERPF_WEB_COMPANY` 给）就必须等于 `auth.yaml` 的 `server_id`。
 
 路由前缀一律 `/api`；前端打包产物（`web/client/dist`）在就挂在根上。错误一律回 `{"detail": 中文}`，异常原文只进日志。
+一家厂照旧一个进程，对外只有一个网址（2026-11-08，`web/server/peers.py`）：同机另几家的端口在 `AppState.peers`，
+登录时按账号把会话交给那一家（`routers/account.py`）。
 """
 
 from __future__ import annotations
@@ -14,13 +16,14 @@ from __future__ import annotations
 import logging
 import os
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from web.server import peers as peer_ports
 from web.server import settings as web_settings
 from web.server.glassauth import GlassAuth
 from web.server.jobs import JobRunner
@@ -41,6 +44,10 @@ class AppState:
     sessions: SessionStore
     jobs: JobRunner
     limiter: LoginLimiter
+    #: 同机另几家的网页版进程：{公司: 端口}（2026-11-08 只有一个网址，`web/server/peers.py`）
+    peers: dict = field(default_factory=dict)
+    #: 去那几家进程交会话用的 transport（测试注入；生产是 None = 真连 127.0.0.1）
+    peer_transport: httpx.BaseTransport | None = None
     #: 去明言大脑服务器用的 transport（测试注入假服务器；生产是 None = 真连）
     brain_transport: httpx.BaseTransport | None = None
     #: 明言AI：一人一份对话服务（第 4 期，`web/server/chat.py`）
@@ -94,7 +101,9 @@ def check_startup(company: str | None) -> tuple[str, dict]:
 
 def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTransport | None = None,
                brain_transport: httpx.BaseTransport | None = None,
-               settings: dict | None = None, serve_frontend: bool = True) -> FastAPI:
+               settings: dict | None = None, serve_frontend: bool = True,
+               peers: dict | None = None, peer_transport: httpx.BaseTransport | None = None) -> FastAPI:
+    """`peers`：同机另几家 {公司: 端口}；不给就看数据盘根旁边那几家的 port.env（`peers.discover`，测试里不找）。"""
     sid, auth_cfg = check_startup(company)
     conf = web_settings.normalize(settings) if settings is not None else web_settings.load()
     from bll.config import data_path
@@ -110,7 +119,9 @@ def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTra
     state = AppState(company=sid, auth_cfg=auth_cfg, settings=conf, glass=glass, sessions=store,
                      jobs=runner, limiter=LoginLimiter(window_s=float(conf["auth"]["login_window_s"]),
                                                        max_attempts=int(conf["auth"]["login_max_attempts"])),
-                     brain_transport=brain_transport)
+                     brain_transport=brain_transport,
+                     peers=peer_ports.clean(peers if peers is not None else peer_ports.discover(), sid),
+                     peer_transport=peer_transport)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):

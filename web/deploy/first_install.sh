@@ -12,10 +12,11 @@
 #   3 程序本体：publish_web.sh（打包 → 同步 → pip → 编译一遍 → 重启 → 逐家核版本）
 #   4 开机自启
 #   5 nginx：先备份插件方那个站的配置，在 include snippets/erpf_dist.conf; 下面加一行 include snippets/brain_web.conf;
+#     按 cookie 挑进程的 map 放进 conf.d（2026-11-08 只有一个网址 /brain/；新加一家厂要在那份 map 里加一行）；
 #     nginx -t 不过就把备份放回去、不 reload
 #   6 每天的备份：开 timer、先手跑一次（传不上本厂私有桶时这一步照样往下走，结果看 backup.log）
 #   7 （可选）LibreDWG：照电脑版 Win7 包钉的 0.14.8612 夜间版源码编，装到 /opt/brain-web/libredwg，dwg.yaml 指过去
-#   8 冒烟：本机回环 + 经 nginx 的 https 各问一次 /api/health
+#   8 冒烟：本机回环 + 经 nginx 的 https（带上 brain_company=<公司>，看 nginx 送对了进程）各问一次 /api/health
 set -euo pipefail
 HOST="${HOST:-root@106.15.230.133}"
 COMPANIES="${COMPANIES:-jxqc:8660 mzy:8661}"
@@ -69,7 +70,9 @@ echo "== 4) 开机自启 =="
 for sid in $SIDS; do ssh "$HOST" "systemctl enable brain-web@$sid >/dev/null 2>&1 && echo '   brain-web@$sid 开机自启'"; done
 
 echo "== 5) nginx（插件方的 443 站）=="
+# 只有一个网址（2026-11-08）：片段进 snippets、按 cookie 挑进程的 map 进 conf.d（http 段）
 scp -q "$HERE/nginx_brain_web.conf" "$HOST:/etc/nginx/snippets/brain_web.conf"
+scp -q "$HERE/nginx_brain_web_map.conf" "$HOST:/etc/nginx/conf.d/brain_web_map.conf"
 ssh "$HOST" "bash -s -- $SITE $STAMP" <<'SH'
 set -euo pipefail
 site="$1"; stamp="$2"
@@ -77,7 +80,7 @@ bak="/opt/brain-web/backup/$(basename "$site").$stamp.bak"
 cp -a "$site" "$bak"
 if ! grep -q 'snippets/brain_web.conf' "$site"; then
   grep -q 'include snippets/erpf_dist.conf;' "$site" || { echo "   那个站里找不到 include snippets/erpf_dist.conf; 不知道往哪儿加，停止"; exit 1; }
-  sed -i 's#^\(\s*\)include snippets/erpf_dist.conf;#&\n\1\# 明言大脑网页版 /brain/<公司>/（2026-11-01 加，片段在 web/deploy/nginx_brain_web.conf）\n\1include snippets/brain_web.conf;#' "$site"
+  sed -i 's#^\(\s*\)include snippets/erpf_dist.conf;#&\n\1\# 明言大脑网页版 /brain/（2026-11-01 加，片段在 web/deploy/nginx_brain_web.conf）\n\1include snippets/brain_web.conf;#' "$site"
 fi
 if nginx -t 2>/tmp/brain-web-nginx-t.log; then
   systemctl reload nginx && echo "   nginx 已 reload；改前的配置在 $bak"
@@ -121,6 +124,6 @@ fi
 echo "== 8) 冒烟 =="
 for pair in $COMPANIES; do
   sid="${pair%%:*}"; port="${pair##*:}"
-  ssh "$HOST" "echo \"   $sid 回环：\$(curl -s 127.0.0.1:$port/api/health)\"; echo \"   $sid https：\$(curl -sk https://106.15.230.133/brain/$sid/api/health)\""
+  ssh "$HOST" "echo \"   $sid 回环：\$(curl -s 127.0.0.1:$port/api/health)\"; echo \"   $sid https：\$(curl -sk -b brain_company=$sid https://106.15.230.133/brain/api/health)\""
 done
 echo "   完成。回滚：systemctl disable --now brain-web@* brain-web-backup@*.timer；nginx 那个站放回 /opt/brain-web/backup/ 里的 .$STAMP.bak 再 reload"

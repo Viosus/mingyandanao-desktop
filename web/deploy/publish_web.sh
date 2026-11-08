@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 发网页版（2026-10-26 网页版第 0 期）：从**提交**打包（git archive HEAD，工作区里别的会话没提交的改动不会带上去）
-# + 现打的前端产物 → 线上临时目录 → rsync --delete 进 /opt/brain-web/app → pip → 重启各家进程 → 逐家核版本。
+# + 现打的前端产物 → 线上临时目录 → rsync --delete 进 /opt/brain-web/app → pip → 重启各家进程 → 逐家核版本
+# → nginx 那两份（片段 + 按 cookie 挑进程的 map，2026-11-08 只有一个网址 /brain/）变了才换 → 经 nginx 逐家再问一遍。
 #   bash web/deploy/publish_web.sh <期望版本号，如 1.7.0>
 #   DRY_RUN=1 bash web/deploy/publish_web.sh 1.7.0   # 只列会新增 / 改动 / 删除哪些文件，不改线上、不重启
 # 版本号就是电脑版的 bll/version.py：网页版与电脑版同一提交、同一版本号发（公司库结构跟着电脑版走）。
@@ -48,7 +49,10 @@ ssh "$HOST" "grep -q 'VERSION = \"$EXPECT\"' $STAGE/bll/version.py && [ -f $STAG
 # 页面脚本，同步时删光了它们就全是 404。留下的在第 4 步之后按改动时间删掉两周前的（每次发布现打的产物改动时间都是当天）
 RSYNC="rsync -a --delete --itemize-changes --exclude=/.venv/ --exclude=__pycache__/ '--filter=P_/web/client/dist/assets/*'"
 if [ "$DRY_RUN" = "1" ]; then
-  ssh "$HOST" "mkdir -p $REMOTE && $RSYNC -n $STAGE/ $REMOTE/ | grep -E '^(>f|\*deleting)' || echo '   没有文件内容变化'; rm -rf $STAGE"
+  ssh "$HOST" "mkdir -p $REMOTE && $RSYNC -n $STAGE/ $REMOTE/ | grep -E '^(>f|\*deleting)' || echo '   没有文件内容变化'"
+  # systemd 单元与 nginx 那两份（第 5、6 步会照新的换）：只说变没变
+  ssh "$HOST" "for f in 'web/deploy/brain-web@.service:/etc/systemd/system/brain-web@.service' 'web/deploy/nginx_brain_web.conf:/etc/nginx/snippets/brain_web.conf' 'web/deploy/nginx_brain_web_map.conf:/etc/nginx/conf.d/brain_web_map.conf'; do \
+    src=\"$STAGE/\${f%%:*}\"; dst=\"\${f##*:}\"; cmp -s \"\$src\" \"\$dst\" && echo \"   \$dst 不变\" || echo \"   \$dst 会换成新的\"; done; rm -rf $STAGE"
   echo "   DRY_RUN 到此为止：没改线上、没重启"; exit 0
 fi
 
@@ -62,6 +66,10 @@ ssh "$HOST" "cd $REMOTE && .venv/bin/pip install -q -r requirements-web.txt"
 # 上线闸门：服务器那一版 Python（3.10）把服务端整个编译一遍，语法不认的当场停（进程用户写不了程序目录，
 # 顺带把 __pycache__ 先编好，省得每次起进程现编）
 ssh "$HOST" "cd $REMOTE && .venv/bin/python -m compileall -q bll schemas web/server >/dev/null"   || { echo "   服务器上的 Python 编译不过，没重启；回滚：ssh $HOST 'cd /opt/brain-web/app && tar xzf ../backup/app-$STAMP.tgz'"; exit 1; }
+# systemd 单元跟着程序走（2026-11-08 只有一个网址：--root-path 从 /brain/<公司> 改成 /brain）：变了才换、换前留一份
+ssh "$HOST" "src=$REMOTE/web/deploy/brain-web@.service; dst=/etc/systemd/system/brain-web@.service; \
+  if ! cmp -s \$src \$dst; then cp -a \$dst /opt/brain-web/backup/brain-web@.service.$STAMP.bak 2>/dev/null || true; \
+  cp \$src \$dst && systemctl daemon-reload && echo '   systemd 单元换成了新的（旧的在 /opt/brain-web/backup/brain-web@.service.$STAMP.bak）'; fi"
 for pair in $COMPANIES; do
   sid="${pair%%:*}"; port="${pair##*:}"
   ssh "$HOST" "systemctl restart brain-web@$sid"
@@ -73,5 +81,34 @@ for i in $(seq 1 15); do
 done
 echo "   $3：30 秒内没等到 $1，最后一次回的是：${h:-（无响应）}"; exit 1
 SH
+done
+
+echo "== 6) nginx：只有一个网址 /brain/，按 cookie brain_company 挑进程（片段 + map；变了才换，nginx -t 不过放回原样）=="
+ssh "$HOST" "bash -s -- $REMOTE $STAMP" <<'SH' || { echo "   nginx 那一步没成（程序本体已经发了，网址照旧那一份）"; exit 1; }
+set -euo pipefail
+remote="$1"; stamp="$2"; changed=0
+for pair in "nginx_brain_web.conf:/etc/nginx/snippets/brain_web.conf" "nginx_brain_web_map.conf:/etc/nginx/conf.d/brain_web_map.conf"; do
+  src="$remote/web/deploy/${pair%%:*}"; dst="${pair##*:}"
+  cmp -s "$src" "$dst" && continue
+  [ -f "$dst" ] && cp -a "$dst" "/opt/brain-web/backup/$(basename "$dst").$stamp.bak"
+  cp "$src" "$dst"; changed=1
+done
+[ "$changed" = "1" ] || { echo "   nginx 那两份不变"; exit 0; }
+if nginx -t 2>/tmp/brain-web-nginx-t.log; then
+  systemctl reload nginx && echo "   nginx 已 reload（改前的在 /opt/brain-web/backup/*.$stamp.bak）"
+else
+  for dst in /etc/nginx/snippets/brain_web.conf /etc/nginx/conf.d/brain_web_map.conf; do
+    bak="/opt/brain-web/backup/$(basename "$dst").$stamp.bak"
+    if [ -f "$bak" ]; then cp -a "$bak" "$dst"; else rm -f "$dst"; fi
+  done
+  cat /tmp/brain-web-nginx-t.log; echo "   nginx -t 没过，已放回原样、没 reload"; exit 1
+fi
+SH
+
+echo "== 7) 经 nginx 逐家问一遍（带上 brain_company，看 map 送对了进程）=="
+for pair in $COMPANIES; do
+  sid="${pair%%:*}"
+  h="$(ssh "$HOST" "curl -sk -b brain_company=$sid https://106.15.230.133/brain/api/health || true")"
+  case "$h" in *"\"company\":\"$sid\""*) echo "   $sid：$h";; *) echo "   $sid：nginx 没送到这一家（回的是：${h:-（无响应）}）——看 /etc/nginx/conf.d/brain_web_map.conf 里有没有它";; esac
 done
 echo "   回滚点 $STAMP（/opt/brain-web/backup/app-$STAMP.tgz）"

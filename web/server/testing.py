@@ -62,6 +62,10 @@ class FakeGlassAuth:
     role_calls: list = field(default_factory=list)
     #: 新建账号（2026-11-02）：`POST /api/auth/access/register` 的每一次请求体
     registers: list = field(default_factory=list)
+    #: 名册里几家公司的名字（`GET /api/auth/companies` 交的 name，2026-11-08 只有一个网址）
+    company_names: dict = field(default_factory=lambda: {"jxqc": "锦绣前程", "mzy": "明之言测试版"})
+    #: 老账号服务没有 `/api/auth/companies`（回 404）
+    no_companies: bool = False
 
     def token_for(self, username: str, company: str = "") -> str:
         from bll.auth.tokens import sign_gls1
@@ -205,6 +209,19 @@ class FakeGlassAuth:
         if path == "/api/auth/logout":
             self.sessions.pop(request.headers.get("x-token") or "", None)
             return httpx.Response(200, json={"ok": True})
+        if path == "/api/auth/companies":
+            # 照账号服务 `server/accounts.companies`：这个号能进的几家（按字母序）+ 这次会话连着哪家 + 默认那家
+            if self.no_companies:
+                return httpx.Response(404, json={"detail": "Not Found"})
+            tok = request.headers.get("x-token") or ""
+            name = self.sessions.get(tok)
+            if name is None:
+                return httpx.Response(401, json={"detail": "登录已过期，请重新登录"})
+            u = self.users[name]
+            allowed = sorted({u.company, *u.also})
+            return httpx.Response(200, json={
+                "companies": [{"server_id": c, "name": self.company_names.get(c, c), "base_url": ""} for c in allowed],
+                "current": self.session_company.get(tok) or u.company, "default": u.company, "all_companies": False})
         if path.startswith("/api/auth/access/roles"):
             return self._roles(request, path)
         if path == "/api/auth/access/register":
@@ -551,8 +568,9 @@ def write_auth_yaml(*, company: str = COMPANY, enabled: bool = True, secret: str
 
 
 def make_app(fake: FakeGlassAuth | None = None, *, settings: dict | None = None, company: str | None = None,
-             brain: FakeBrain | None = None):
-    """建一个绑着沙箱的应用。回 (app, fake)。给了 `brain` 就连这个假的明言大脑（不给 = 测试断网那一份，连不上）。"""
+             brain: FakeBrain | None = None, peers: dict | None = None, peer_transport=None):
+    """建一个绑着沙箱的应用。回 (app, fake)。给了 `brain` 就连这个假的明言大脑（不给 = 测试断网那一份，连不上）。
+    `peers` / `peer_transport`：同机另几家的网页版进程（2026-11-08 只有一个网址）；不给 = 只有这一家。"""
     from bll.config import data_root
     from web.server.app import create_app
 
@@ -564,11 +582,14 @@ def make_app(fake: FakeGlassAuth | None = None, *, settings: dict | None = None,
     for section, values in (settings or {}).items():
         conf.setdefault(section, {}).update(values)
     app = create_app(company=company, glassauth_transport=fake.transport(), settings=conf, serve_frontend=False,
-                     brain_transport=brain.transport() if brain is not None else None)
+                     brain_transport=brain.transport() if brain is not None else None,
+                     peers=peers or {}, peer_transport=peer_transport)
     return app, fake
 
 
-def login(client, username: str = "czzs", password: str = "pw"):
-    """登录一次：回响应；成功后 client 的 cookie 里有会话，`csrf` 在响应 JSON 里。"""
-    return client.post("/api/login", json={"username": username, "password": password},
-                       headers={"X-Requested-With": "brain-web"})
+def login(client, username: str = "czzs", password: str = "pw", company: str = ""):
+    """登录一次：回响应；成功后 client 的 cookie 里有会话，`csrf` 在响应 JSON 里。`company`：挑过的那一家（能进几家的号）。"""
+    body = {"username": username, "password": password}
+    if company:
+        body["company"] = company
+    return client.post("/api/login", json=body, headers={"X-Requested-With": "brain-web"})

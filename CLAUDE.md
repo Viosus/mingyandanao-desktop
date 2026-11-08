@@ -6731,7 +6731,7 @@
 注意要先避开现在正在施工的区域，先做固定的部分。」拍板（问过，别再问）：部署在现有那台 Linux ECS；前端 Vue 3 + TypeScript + Vite +
 Ant Design Vue；先挂插件方那个 443 站、同步办域名备案；桌面 Chrome / Edge（≥ 109）、宽 ≥ 1200px。分九期（0 地基 → 1 稳定页面 → 2 文件链路与导出
 → 3 核对 → 4 明言AI → 5 整理 → 6 报价 → 7 收件箱 + 规则中心 → 8 收尾），整理、收件箱、规则中心等**施工停下来**（29 号文档第四节的冻结判据）再搬。
-**每个会话都要知道的四条**：
+**每个会话都要知道的五条**：
 - **改共享 bll 只许「没绑上下文就走原路」**：网页版服务端直接 import 本仓库 HEAD 的 bll，「这一次是谁」绑在 `bll/context.py` 的 ContextVar 上，
   `auth/service.current_identity` / `read_credential`、`changelog.actor_name`、`ai/session_files._path`、`todos/local_store.path` 开头各一个 if；
   电脑版从不 bind，行为逐字不变（`tests/test_web_context.py`）。`bll/context.py` 只用标准库（销售端服务器拷 bll 快照）。
@@ -6743,6 +6743,12 @@ Ant Design Vue；先挂插件方那个 443 站、同步办域名备案；桌面 
 - **网页版的字与配色同一套规矩**：界面上的字只在 `web/client/src/locale/zh-CN.ts`、过电脑版铁律 5 / 12 / 2026-10-15 的常量（`tests/test_web_text.py`）；
   颜色只认 `bll/widgets/theme.py`，图标只认 `ui/widgets/line_icons.py`——**改了这两份要跑 `tools/make_web_theme.py` / `make_web_icons.py`**，
   不跑 `tests/test_web_theme.py` 就红。
+- **只有一个网址、按账号进各自的库**（2026-11-08 用户：「现在网页版是通过域名分库的，我希望账号分库，不要分网站」；29 号文档五之十九）：
+  对外只有 `https://106.15.230.133/brain/`，**进程照旧一家一个、各连各的库**（`brain-web@<公司>`），nginx 按 cookie `brain_company` 挑进程
+  （`web/deploy/nginx_brain_web_map.conf` 逐家列公司与端口，**cookie 绝不许直接拼进端口**）。登录在哪一家的进程上都行：先不点名公司登录、问账号服务
+  这个号能进哪几家，能进几家网页版的号先挑一家；该进的是另一家就把账号服务的会话令牌交给那一家（`/api/internal/adopt`，只认本机直连、nginx 整段 404），
+  由**它自己**换令牌、用自己的密钥验签才建会话（`web/server/peers.py`、`routers/account.py`）。**别把几家并进一个进程**（数据盘根与各模块缓存都是整个进程一份）；
+  加一家厂 = 照旧建数据盘根与 `port.env`、起进程，再在那份 map 里加一行；nginx 每一组 location 都要设 `X-Forwarded-For`（本机直连的几条靠它认）。
 第 0 期 2026-10-26 做完（本机无头 Edge 走过登录、设置、Ctrl+K、外观按人存、登出）；**装到服务器、改插件方 443 站的 nginx、账号服务认 `client=web`
 （10-20 限制补丁对不认得限制的客户端一律 403）都要用户点头**，步骤在 `web/deploy/DEPLOY.md`。
 第 1 期 2026-10-26 做完（七页：首页、待办、资源只读、知识库、客户、会话记录、设置；挪到后面几期的写在 29 号文档五之一末尾）。

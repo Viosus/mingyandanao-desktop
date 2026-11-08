@@ -2,7 +2,10 @@
 
 对应电脑版设置页「账号与权限」「外观」两组与侧栏头像块（手册十二）。给人看的话只说结果与原因（铁律 12）。
 - 登录要带 `X-Requested-With: brain-web`：别的网站上的表单发不出这个头，挡掉跨站伪造的登录；
-- 登录成功：账号服务回的 gls1 验过签、公司对得上，建会话、发 HttpOnly cookie（路径 = 这个进程挂的前缀，两家厂不串）；
+- 登录成功：账号服务回的 gls1 验过签、公司对得上，建会话、发 HttpOnly cookie（路径 = 挂的前缀 `/brain`，cookie 名带公司，两家厂不串）；
+- 只有一个网址、按账号进各自的库（2026-11-08，`web/server/peers.py`）：登录先不点名公司，账号该进的是本家就在这里建会话，
+  是另一家就把账号服务的会话令牌交给那一家的进程（`/api/internal/adopt`，只认本机直连）、由它验签建会话；
+  能进几家网页版的号先交回 `choose` 让人挑一家；之后的请求 nginx 按 cookie `brain_company` 送到那一家；
 - 外观偏好按人存（`<data_root>/web/users/<人>/prefs.json`），主题两种、字号四档、字体（2026-11-05）同电脑版设置页。
 """
 
@@ -15,7 +18,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from bll import context
-from web.server import glassauth
+from web.server import glassauth, peers
 from web.server import prefs as prefs_file
 from web.server.deps import WebUser, current_user, no_user
 from web.server.ratelimit import TOO_MANY
@@ -35,6 +38,21 @@ FONT_FAMILIES = (("跟随系统", ""), ("Microsoft YaHei", "Microsoft YaHei"), (
 class LoginBody(BaseModel):
     username: str = ""
     password: str = ""
+    #: 能进几家网页版的号挑过的那一家（`choose` 里的公司标识）；空 = 还没挑，按账号认
+    company: str = ""
+
+
+class AdoptBody(BaseModel):
+    session_token: str = ""
+
+
+#: 只有一个网址之后（2026-11-08）登录那一下的几种没成
+NO_WEB = "你的账号所属的公司还没开通网页版。"
+UNKNOWN_COMPANY = "没有这家公司的网页版。"
+PEER_DOWN = "连不上这家公司的网页版。"
+#: 浏览器已经带着去那一家的 cookie、请求却还落在本家：nginx 那份 map 里没有那一家（`web/deploy/nginx_brain_web_map.conf`）
+NOT_ROUTED = "网页版还没接上这家公司。"
+NOT_LOCAL = "这一条只给本机的网页版进程用。"
 
 
 class PrefsBody(BaseModel):
@@ -116,6 +134,77 @@ def _client_ip(request: Request) -> str:
     return forwarded or host
 
 
+def _open_session(state, grant) -> tuple[str, WebUser]:
+    """在本家建会话（同步，在线程池里跑），交回 (浏览器拿的随机串, 这个人)。"""
+    sid, row = state.sessions.create(username=grant.identity.username, server_id=state.company,
+                                     gls1=grant.gls1, session_token=grant.session_token,
+                                     display_name=grant.display_name)
+    ctx = context.RequestContext(identity=grant.identity, session_token=grant.session_token, gls1=grant.gls1,
+                                 display_name=grant.display_name, actor=f"{grant.identity.username}@网页")
+    return sid, WebUser(ctx=ctx, csrf=row.csrf, sid_hash=row.sid_hash)
+
+
+def _payload_for(user: WebUser) -> dict:
+    """「我是谁」那一份（同步）：在这个人的上下文里算（看价等判据走 bll），顺手建好他的目录。"""
+    with context.bind(user.ctx):
+        try:
+            context.make_user_dir(user.ctx)
+        except OSError:
+            pass
+        return me_payload(user)
+
+
+def _set_cookies(request: Request, response: Response, state, *, name: str, sid: str, max_age: int,
+                 company: str) -> None:
+    """会话 cookie（名字带公司）+ 去哪一家的 cookie（nginx 按它挑进程），路径都是挂的前缀。"""
+    path = _cookie_path(request)
+    for key, value in ((name, sid), (peers.ROUTE_COOKIE, company)):
+        response.set_cookie(key, value, httponly=True, samesite="lax", secure=state.secure_cookie,
+                            path=path, max_age=max_age)
+
+
+def _route(state, body: LoginBody, addr: str, routed: str):
+    """登录要落到哪一家（同步，在线程池里跑）。交回三种之一：
+    `("choose", [(公司, 名字)…])` 能进几家网页版、要人挑；`("here", Grant)` 就是本家；`("peer", 公司, 端口, 会话令牌)`。
+    没成抛 `AuthFailed`；这一趟在账号服务那边开出来的会话，没用上的都登出。"""
+    glass = state.glass
+    known = {state.company: 0, **state.peers}
+    want = str(body.company or "").strip()
+    if want and want not in known:
+        raise glassauth.AuthFailed(UNKNOWN_COMPANY)
+    raw = glass.login_raw(body.username, body.password, addr, server_id=want or None)
+    try:
+        if want:
+            target = want
+        else:
+            listed = glass.companies(raw.session_token)
+            if listed is None:        # 老账号服务、没问成：只认令牌里那一家
+                listed = [(raw.company, raw.company)] if raw.company else []
+            webs = [(sid, name) for sid, name in listed if sid in known]
+            webs.sort(key=lambda item: item[0] != raw.company)   # 默认那家排第一
+            if len(webs) > 1:
+                glass.logout(raw.session_token)
+                return ("choose", webs)
+            if not webs:
+                raise glassauth.AuthFailed(NO_WEB if raw.gls1 or listed else glassauth.NOT_OPENED)
+            target = webs[0][0]
+            if raw.company != target:   # 默认那家没开网页版、另一家开了：点名那一家再登一次
+                glass.logout(raw.session_token)
+                raw = glass.login_raw(body.username, body.password, addr, server_id=target)
+        if not raw.gls1:
+            raise glassauth.AuthFailed(glassauth.NOT_OPENED)
+        if raw.company != target:       # 账号服务没照点名的那家签（老版本、配错了）
+            raise glassauth.AuthFailed(glassauth.OTHER_COMPANY)
+        if target == state.company:
+            return ("here", glass.grant_from(raw))
+        if routed == target:
+            raise glassauth.AuthFailed(NOT_ROUTED)
+        return ("peer", target, known[target], raw.session_token)
+    except glassauth.AuthFailed:
+        glass.logout(raw.session_token)
+        raise
+
+
 @router.post("/login", dependencies=[Depends(no_user)])
 async def login(body: LoginBody, request: Request, response: Response) -> dict:
     state = request.app.state.brain
@@ -124,30 +213,49 @@ async def login(body: LoginBody, request: Request, response: Response) -> dict:
     addr = _client_ip(request)
     if not state.limiter.allow(addr, body.username):
         raise HTTPException(status_code=429, detail=TOO_MANY)
+    routed = str(request.cookies.get(peers.ROUTE_COOKIE) or "")
     try:
-        grant = await run_in_threadpool(state.glass.login, body.username, body.password, addr)
+        found = await run_in_threadpool(_route, state, body, addr, routed)
     except glassauth.AuthFailed as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
     state.limiter.clear(addr, body.username)
-    sid, row = await run_in_threadpool(
-        lambda: state.sessions.create(username=grant.identity.username, server_id=state.company,
-                                      gls1=grant.gls1, session_token=grant.session_token,
-                                      display_name=grant.display_name))
-    response.set_cookie(state.cookie_name, sid, httponly=True, samesite="lax", secure=state.secure_cookie,
-                        path=_cookie_path(request), max_age=state.max_age_s)
-    ctx = context.RequestContext(identity=grant.identity, session_token=grant.session_token, gls1=grant.gls1,
-                                 display_name=grant.display_name, actor=f"{grant.identity.username}@网页")
-    user = WebUser(ctx=ctx, csrf=row.csrf, sid_hash=row.sid_hash)
-    context.set_for_task(ctx)
-
-    def _payload() -> dict:
+    if found[0] == "choose":
+        return {"choose": [{"company": sid, "name": name} for sid, name in found[1]]}
+    if found[0] == "peer":
+        _kind, target, port, token = found
         try:
-            context.make_user_dir(ctx)
-        except OSError:
-            pass
-        return me_payload(user)
+            got = await run_in_threadpool(peers.adopt_at, port, token, timeout_s=state.glass.timeout_s,
+                                          transport=state.peer_transport)
+        except glassauth.AuthFailed as exc:
+            await run_in_threadpool(state.glass.logout, token)
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+        except peers.PeerDown as exc:
+            await run_in_threadpool(state.glass.logout, token)
+            raise HTTPException(status_code=503, detail=PEER_DOWN) from exc
+        _set_cookies(request, response, state, name=got["cookie"], sid=got["sid"], max_age=got["max_age"],
+                     company=target)
+        return got["me"]
+    sid, user = await run_in_threadpool(_open_session, state, found[1])
+    _set_cookies(request, response, state, name=state.cookie_name, sid=sid, max_age=state.max_age_s,
+                 company=state.company)
+    context.set_for_task(user.ctx)
+    return await run_in_threadpool(_payload_for, user)
 
-    return await run_in_threadpool(_payload)
+
+@router.post("/internal/adopt", dependencies=[Depends(no_user)])
+async def adopt(body: AdoptBody, request: Request) -> dict:
+    """另一家的进程替这个人登录完、把账号服务的会话令牌交过来：本家自己向账号服务换令牌、用本家密钥验签、
+    公司对得上才建会话（`peers.py` 文件头）。只认本机直连；nginx 那边 `/brain/api/internal/` 整段 404。"""
+    state = request.app.state.brain
+    if not peers.direct_local(request):
+        raise HTTPException(status_code=403, detail=NOT_LOCAL)
+    try:
+        grant = await run_in_threadpool(state.glass.refresh, body.session_token)
+    except glassauth.AuthFailed as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    sid, user = await run_in_threadpool(_open_session, state, grant)
+    me = await run_in_threadpool(_payload_for, user)
+    return {"sid": sid, "cookie": state.cookie_name, "max_age": state.max_age_s, "me": me}
 
 
 @router.post("/logout")
@@ -156,6 +264,7 @@ async def logout(request: Request, response: Response, user: WebUser = Depends(c
     await run_in_threadpool(state.glass.logout, user.ctx.session_token)
     await run_in_threadpool(state.sessions.delete, user.sid_hash)
     response.delete_cookie(state.cookie_name, path=_cookie_path(request))
+    response.delete_cookie(peers.ROUTE_COOKIE, path=_cookie_path(request))
     return {"ok": True}
 
 

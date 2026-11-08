@@ -1,6 +1,7 @@
 """网页版服务进程的进程级设置（2026-10-26 网页版第 0 期）。只在生产入口 `web/server/main.py` 调，测试不调。
 
-一家厂一个进程（systemd 模板单元 `brain-web@<公司>`），所以「数据盘根」「本厂配置」按进程定是对的：
+一家厂一个进程（systemd 模板单元 `brain-web@<公司>`），所以「数据盘根」「本厂配置」按进程定是对的
+（对外只有一个网址 `/brain/`，登录时按账号把会话交给那一家的进程，2026-11-08，`web/server/peers.py`）：
 - 数据盘根 = 环境变量 `ERPF_WEB_DATA_ROOT`（`/opt/brain-web/data/<公司>`），像 conftest 那样换 `bll.config._data_root`
   ——`<data_root>/…` 全仓只认这一处（`bll/config.data_path`），换这一个就全换了；
 - 关掉电脑版专有的后台活：去服务器取本厂资料 / 工厂能力（服务器上直接读私有配置）、新手引导自动标记、自动更新、
@@ -22,6 +23,11 @@ def configure_process(data_root: str | os.PathLike | None = None) -> Path:
     import bll.config as cfg
 
     cfg._data_root = lambda: root   # noqa: SLF001 - 数据盘根只认这一处，同 conftest / 自检隔离的做法
+
+    # 同机另几家：数据盘根旁边那几个目录里的 web/port.env（`/opt/brain-web/data/<公司>/web/port.env`）
+    from web.server import peers
+
+    peers.SCAN_ROOT = root.parent
 
     from bll import company, erp_web
     from bll.dwg import oda_install

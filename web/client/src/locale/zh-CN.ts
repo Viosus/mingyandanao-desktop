@@ -386,6 +386,8 @@ export const zh = {
     unreachable: '连不上网页版服务器。',
     /** 浏览器手里是上一版、按需加载的页面文件取不到，自动刷新也没救回来（shell/staleBuild.ts，2026-11-08） */
     pageFilesMissing: '没打开：取不到网页版的页面文件。',
+    /** 能进几家网页版的号登录时（2026-11-08 只有一个网址）：下面摆那几家的名字 */
+    companiesFor: (n: number) => `这个账号能进 ${n} 家公司。`,
     serverError: (status: number) => `服务器返回异常（状态码 ${status}）。`,
     refreshed: '已刷新配置。',
     saved: '已保存。',

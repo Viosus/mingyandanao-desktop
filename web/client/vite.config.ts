@@ -1,5 +1,5 @@
 // 明言大脑网页版前端的打包配置（2026-10-26 网页版第 0 期）。
-// - base './'：同一份产物挂在 /brain/jxqc/、/brain/mzy/ 下都能用（路由用 hash，接口走相对路径 api/…）；
+// - base './'：产物挂在 /brain/ 下（2026-11-08 起各家只有这一个网址；路由用 hash，接口走相对路径 api/…）；
 // - 公司 logo 直接从电脑版的 ui/assets 取（只此一份），开发时要放开仓库根的读权限；
 // - 开发时 /api 转给本机的服务端（BRAIN_WEB_API，缺省 http://127.0.0.1:8660）。
 import { fileURLToPath } from 'node:url'

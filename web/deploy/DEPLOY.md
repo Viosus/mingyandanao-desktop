@@ -6,6 +6,7 @@
 
 服务器：现有那台阿里云 ECS（Ubuntu 22.04、Python 3.10、nginx 1.18；与账号服务、销售端服务器、插件同一台）。
 一家厂一个进程：`brain-web@jxqc`（端口 8660）、`brain-web@mzy`（8661）。之后每次发版用 `web/deploy/publish_web.sh`。
+**对外只有一个网址 `https://106.15.230.133/brain/`**（2026-11-08 起，进哪家由账号定）：nginx 按 cookie `brain_company` 挑进程，登录时服务端按账号把会话建在那一家（`web/server/peers.py`）。
 
 **这几步都要用户点头才做**（改服务器、改别家的 nginx、改账号服务都是对外动作）。
 
@@ -52,13 +53,14 @@ echo BRAIN_WEB_PORT=8661 > /opt/brain-web/data/mzy/web/port.env
 可选：`/opt/brain-web/data/<公司>/web/web.yaml` 写要改的参数（模板 `web/config/web.example.yaml`），比如
 `auth: {base_url: "http://127.0.0.1:8630"}`（同一台机器上的账号服务，不绕 nginx）。
 
-## 4. 账号服务：不用改（2026-11-01 查实）
+## 4. 账号服务：不用改（2026-11-01 查实，2026-11-08 再核）
 
-网页版登录时报 `client: "web"`、`client_version`（= 电脑版版本号）与 `server_id`（= 这个进程服务的那家）。
+网页版登录时报 `client: "web"`、`client_version`（= 电脑版版本号）。
 账号服务 2026-10-20 的限制补丁（`server/limits.require_desktop`）**只拦 `client == "desktop"` 的老版本**，网页版不受它管
 （网页版恒是最新的那一份代码，认得令牌里的 `l`）；会话表的 `_CLIENTS` 不认 `web`，那一格存成空串、不拒。
-所以账号服务一个字不用动。点名 `server_id` 是为了两家都准进、默认是另一家的号（明之言内部那几个）：不点名时账号服务签的是默认那家，
-网页版那道「令牌里的公司必须是这一家」的闸会拒；点名了而这个号没有这家的权限，账号服务回 403「这个账号没有该公司的访问权限」，网页照说。
+所以账号服务一个字不用动。只有一个网址之后（2026-11-08）：登录先**不点名公司**（账号服务签账号的「默认那家」），再问
+`GET /api/auth/companies`（2026-09-18 就有）这个号能进哪几家；能进几家网页版的号（明之言内部那几个）先挑一家，挑了才带 `server_id` 点名再登一次。
+点名了而这个号没有这家的权限，账号服务回 403「这个账号没有该公司的访问权限」，网页照说。
 
 ## 5. systemd 与 nginx
 
@@ -67,9 +69,15 @@ cp /opt/brain-web/app/web/deploy/brain-web@.service /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now brain-web@jxqc brain-web@mzy
 cp /opt/brain-web/app/web/deploy/nginx_brain_web.conf /etc/nginx/snippets/brain_web.conf
+# 按 cookie 挑进程的那份 map 要在 http 段（map 不能写在 server{} 里）：
+cp /opt/brain-web/app/web/deploy/nginx_brain_web_map.conf /etc/nginx/conf.d/brain_web_map.conf
 # 在插件方的 443 站（sites-enabled/erp-assistant-kernel-ip）的 server{} 里加一行：include snippets/brain_web.conf;
 nginx -t && systemctl reload nginx
 ```
+
+**加一家厂**：照第 1、3 步给它建数据盘根与 `port.env`、`systemctl enable --now brain-web@<公司>`，再在 `/etc/nginx/conf.d/brain_web_map.conf`
+里加一行 `<公司> <端口>;`（`nginx -t` 过了再 reload）。进程之间认得出对方，靠的是数据盘根旁边那几家的 `port.env`，不用另配。
+之后 `publish_web.sh` 每次发版会照仓库里那两份换 nginx 片段与 map（变了才换），所以 map 要改在仓库里那一份。
 
 改插件方那个站之前先备份那份配置、给插件方留话（证书续期归他们）。域名备案下来之后挪到域名的 server{}。
 
@@ -89,7 +97,8 @@ systemctl start brain-web-backup@jxqc.service && tail -1 /opt/brain-web/data/jxq
 
 ```bash
 curl -s 127.0.0.1:8660/api/health          # {"ok":true,"version":"…","company":"jxqc"}
-curl -sk https://106.15.230.133/brain/jxqc/api/health
+curl -sk -b brain_company=jxqc https://106.15.230.133/brain/api/health   # 经 nginx：带着哪家的 cookie 就该回哪家
+curl -sk -b brain_company=mzy  https://106.15.230.133/brain/api/health
 ```
 
-浏览器开 `https://106.15.230.133/brain/jxqc/`，用公司账号登录，设置页「账号与权限」看身份、看价、维护权限、所属公司是否与电脑版一致。
+浏览器开 `https://106.15.230.133/brain/`，用公司账号登录，设置页「账号与权限」看身份、看价、维护权限、所属公司是否与电脑版一致。

@@ -1,6 +1,8 @@
 // 登录状态、外壳名册、外观偏好（2026-10-26 网页版第 0 期）。全应用只有这一份。
 // - 一进来先问 /api/me：有会话就接着拿外壳名册与偏好，没有就停在登录页；
 // - 任何接口回 401（会话过期、账号被停用、权限被收）都回到登录页，不弹窗；
+// - 只有一个网址、按账号进各自的库（2026-11-08，服务端 web/server/peers.py）：登录交给服务端，它按账号把会话建在那一家的进程上；
+//   能进几家网页版的号先交回 choose（几家公司），人挑一家再带 company 登一次。登出整页刷新：页面里留着的上一个人、上一家的东西一并清掉；
 // - 外观（主题、字号、字体）按人存在服务端；登录页还没有人，就用这台浏览器上一次用过的（只是一个方便，读不出就是缺省）。
 // - 字体（2026-11-05 对齐电脑版设置页「字体」）：选的是看网页那台电脑上装着的字体，没装就照原来那一串往下找；
 //   「跟随系统」（空串）= 原来那一串。
@@ -101,9 +103,19 @@ export async function boot(): Promise<void> {
   }
 }
 
-export async function login(username: string, password: string): Promise<void> {
-  const me = await api<Me>('login', { method: 'POST', body: { username, password }, quiet401: true })
-  await afterLogin(me)
+/** 能进几家网页版的号登录时交回的那几家（服务端 routers/account.py 的 choose） */
+export interface CompanyChoice {
+  company: string
+  name: string
+}
+
+/** 登录：登上了回 null；这个号能进几家、要先挑一家时回那几家（再带 company 调一次）。 */
+export async function login(username: string, password: string, company = ''): Promise<CompanyChoice[] | null> {
+  const body = company ? { username, password, company } : { username, password }
+  const got = await api<Me | { choose: CompanyChoice[] }>('login', { method: 'POST', body, quiet401: true })
+  if ('choose' in got && Array.isArray(got.choose)) return got.choose
+  await afterLogin(got as Me)
+  return null
 }
 
 export async function logout(): Promise<void> {
@@ -111,6 +123,8 @@ export async function logout(): Promise<void> {
     await api('logout', { method: 'POST' })
   } finally {
     signedOut()
+    // 下一个登录的可能是另一家的人：整页刷新，页面里缓存着的上一家的东西一样都不留
+    window.location.reload()
   }
 }
 

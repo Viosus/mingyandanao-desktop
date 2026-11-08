@@ -131,18 +131,19 @@ def test_wrong_password_and_disabled_account_say_why():
     assert off.status_code == 401 and off.json()["detail"] == "账号已停用"
 
 
-def test_an_account_of_another_company_cannot_log_in():
+def test_an_account_of_a_company_without_the_web_version_cannot_log_in():
+    """2026-11-08 起只有一个网址：登录先不点名公司，按账号认。这个号只进得了 mzy，而同机没有 mzy 的网页版进程。"""
     fake = testing.FakeGlassAuth(users={"mzy1": testing.FakeUser("pw", company="mzy")})
     app, _ = testing.make_app(fake)
     with _client(app) as client:
         resp = testing.login(client, "mzy1", "pw")
-    # 登录时点名了这一家，账号服务照它的准入清单拒，原因照说
-    assert resp.status_code == 401 and resp.json()["detail"] == "这个账号没有该公司的访问权限"
-    assert fake.logins[-1]["server_id"] == testing.COMPANY
+    assert resp.status_code == 401 and resp.json()["detail"] == "你的账号所属的公司还没开通网页版。"
+    assert "server_id" not in fake.logins[-1]
+    assert not fake.sessions   # 账号服务那边开出来的会话没用上，登出了
 
 
 def test_an_account_whose_default_is_another_company_can_still_log_in_here():
-    """明之言内部那几个号：默认是 mzy、也准进 jxqc。不点名时账号服务签默认那家，网页版必然说不属于这家。"""
+    """明之言内部那几个号：默认是 mzy、也准进 jxqc。同机只有 jxqc 的网页版时就进 jxqc：点名 jxqc 再登一次。"""
     fake = testing.FakeGlassAuth(users={"mzylyc": testing.FakeUser("pw", company="mzy", also=("jxqc",))})
     app, _ = testing.make_app(fake)
     with _client(app) as client:
