@@ -743,14 +743,24 @@ def main() -> int:
     try:
         from bll import clock
         from bll.config import data_root
+        from tools import eval_gate
 
+        head = eval_gate.git_head()
+        stamped = [{"时间": clock.now_str(), "git_head": head, **row} for row in rows]
         root = data_root()
         if root.is_dir():
             out = root / "转格式基准.jsonl"
             with open(out, "a", encoding="utf-8-sig", newline="\n") as f:
-                for row in rows:
-                    f.write(json.dumps({"时间": clock.now_str(), **row}, ensure_ascii=False) + "\n")
+                for row in stamped:
+                    f.write(json.dumps(row, ensure_ascii=False) + "\n")
             print(f"已追加到 {out}（改完 prompt 再跑一遍就能和这次比）")
+        # 发版前的评测闸门读这一份（2026-11-08，`tools/eval_gate.py`）：落在发版目录旁边，--sandbox 时也写——
+        # 它是量法的账，不是业务数据，数据盘一个字节照旧不写
+        eval_gate.BASELINE.parent.mkdir(parents=True, exist_ok=True)
+        with open(eval_gate.BASELINE, "a", encoding="utf-8-sig", newline="\n") as f:
+            for row in stamped:
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        print(f"也追加到 {eval_gate.BASELINE}（发版前的评测闸门读它；这一轮记在提交 {head or '未知'} 上）")
     except Exception as exc:  # noqa: BLE001 - 记不下来不影响这一轮的结论
         print(f"（结果没记下来：{exc!r}）")
     return 0 if total_hit == total and not bad else 1

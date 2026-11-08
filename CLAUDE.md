@@ -6358,6 +6358,33 @@
   `default_on` 的补在后面、缺省不摆的不补；「管理」窗 `ui/widgets/quick_actions_dialog.py`（进了 Win7 弹窗关）、卡片右键「不显示「X」」。
   测试 `tests/test_ui_tweaks_1026_offscreen.py`。**没在真显示器上看过**（离屏合成）；网页版只跟了名册（服务端照 registry 交），样子与「管理」没跟。
 
+- **agent 层：任务有身份、环境快照、事件提议、评测当闸门（2026-11-08 用户：「我们现在的项目可以定义为agent嘛？如果不是，那么有必要
+  做成agent嘛？怎么做？」→「你直接做吧」）**。答复的结论先记着（别再重新评估一遍）：明言AI 那一层**本来就是 agent**（模型自己挑工具、
+  自己开组、一句话里绕几十轮、写操作过确认卡、「总结规则」模式里自己把对照试转体检交规则做完）；整理 / 收件箱 / 核对 / 报价是
+  它手里的**确定性流水线**（程序定先后、模型在格子里干活，铁律 1～3 要的就是这样）；对外说「明言大脑是 agent」不算吹，对内 agent
+  只有对话那一层。**不做的**：让模型编排数字、换通用 agent 框架（数据口径只授权两家、Win7 那套 3.8）、把整理流水线交给模型调度、
+  多 agent（跑两遍加合议已经是两个模型两个意见）。做的四样，代码地图 `docs/claude/平台/10-AI对话与工具.md` 八之六，代码 `bll/agent/`：
+  ① **任务**（`tasks.py`）：工作模式要记任务的对话（`tasked`：rule_learn = 总结规则 / 优化转换规则）第一轮自动建一件 `Task`，步骤由程序
+  预设（分清文件 → contract_diff → 起草 → rule_trial → skill_check → skill_propose → 存样本），每次工具调用之后对上的那一步标「做了」
+  （被拦 / 取消不算），答完全做了就 done；存公司库 `form_drafts(form_key="agent-task:s<会话>")` 零 DDL；每一轮摆 `tasks.note` 那一段
+  （不存历史、不进第一条）；`skill_check` 查过的草稿指纹存在任务里、开轮灌回 `_checked_for`——「交的是不是查过的那一份」跨重启、跨机器；
+  「优化转换规则」的改哪几类 / 临时信息记在 `state["optimize"]`（`ChatService.start_task`，电脑版 `start_rule_optimize` 与网页
+  `rule-optimize` 都调），本机 `session_files` 那一份只剩老对话的退路。**步骤不让模型自己拟**（用户那一步原话「顺序写死在提示词里，模型只填空」）。
+  ② **环境快照**（`env.py`）：`MainWindow.agent_env` 每一轮在界面线程上拼（人在哪一页、资源页当前单、这一单审单详情那一句、整理框里的
+  文件名与「临时信息」写没写），**不连库、不问模型**，经对话页 `env_provider` → `run_turn(env=)` 摆成一条 system 在用户那句话前面、不存历史。
+  ③ **事件提议**（`proposals.py`）：只对人自己这一下引起的事提——资源页导入完、收件箱对那几单核出缺重要项（「向客户要 X、Y」）/ 有冲突；
+  明言AI 解析入库之后自动核对报出错误（「核对出 N 处错误要处理」，`pipeline.after_import` 带回 `proposals`）；字由程序照结论拼、一个模型
+  都不叫；一人一单一事只提一次（账 `form_drafts(form_key="agent-proposal", order_id)`）；落成手写待办（`TodoFeed.add_manual`，登录着存服务器）
+  + 底栏一句。后台扫全库那一轮不提。两个开关 `ai_routing.yaml` 的 `agent.env_note` / `agent.proposals`，只认写明了关的。
+  ④ **评测当闸门**（`tools/eval_gate.py`，`publish_release` 在构建闸门之后、签名之前问它）：`dist_installer/转格式基准.jsonl`（`measure_doc_fill`
+  每跑一次追加、`--sandbox` 也追加到这里——量法的账不是业务数据，数据盘照旧一个字节不写）最近一轮要在、不超过 30 天、三份有人工真值的样本
+  错 0 格，而且那一轮记着的提交之后 `bll/formats` / `bll/rules` / 随包规则 / 模板一处没改过（改了就重跑一遍）；只改界面的发版拿上一次的基准
+  照样过；`--allow-stale-eval` 放得过、记进 publish.log。**第一次发版前要先跑一遍 `measure_doc_fill.py --sandbox`**，不然闸门拦。
+  手册六章多两节（任务接着跑 / 它知道你在哪一页）、四章多一节（程序替你记的待办），网页版账本：任务已做、另两节待做（网页不交快照、不提议）。
+  **没验的**：全程假模型、离屏；没用真模型跑过「断线接着跑」；真显示器上没看过底栏那一句。
+  测试 `tests/test_agent_tasks.py`、`test_agent_env.py`、`test_agent_proposals.py`、`test_agent_proposals_offscreen.py`、`test_eval_gate.py`；
+  Win7 那套 3.8 + PySide2 上 Qt 名字扫描与这几份新用例跑过。
+
 ## 卡顿与瘦身（2026-10-04 起，erpf-39）
 
 用户原话：「现在重点关注桌面端应用瘦身问题。现在可能有很多源代码的无效累积导致打包困难和 bug。以及现在的

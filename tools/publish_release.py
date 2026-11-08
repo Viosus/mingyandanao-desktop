@@ -698,6 +698,31 @@ def _passes_publish_gate(variant: "Variant | None" = None, allow_dirty: "bool | 
     return True
 
 
+def _passes_eval_gate(allow_stale: bool = False) -> bool:
+    """评测闸门（2026-11-08，`tools/eval_gate.py`）：转格式那一层改过之后得拿有人工真值的几份单据真跑过一遍才许发。
+    不过就把理由打出来；`--allow-stale-eval` 是逃生口——放行，但追加进 publish.log（用过这件事不许无痕）。"""
+    from tools import eval_gate
+
+    ok, reasons = eval_gate.check()
+    if ok:
+        return True
+    print("[发布] 评测闸门不通过：")
+    for line in reasons:
+        print(f"[发布]   - {line}")
+    if not allow_stale:
+        print("[发布] 已停下，什么都没上传。跑一遍 " + eval_gate.HOW_TO_RUN + " 再发；"
+              "确实只改了界面、要跳过这一道，显式加 --allow-stale-eval 重跑。")
+        return False
+    print("[发布] !! 已用 --allow-stale-eval 跳过评测闸门，上面这些问题原样带进了这次发布 !!")
+    try:
+        (ROOT / "dist_installer").mkdir(parents=True, exist_ok=True)
+        with open(ROOT / "dist_installer" / "publish.log", "a", encoding="utf-8") as f:
+            f.write(f"{datetime.now().isoformat(timespec='seconds')}\t--allow-stale-eval\t" + " | ".join(reasons) + "\n")
+    except OSError as exc:
+        print(f"[发布] （这次跳过评测闸门没能记进 publish.log：{exc}）")
+    return True
+
+
 def build_parser():
     """命令行参数（2026-10-04 加）。原先一个参数都不认：`--help` 也好、打错一个字母也好，
     统统照常往服务器发（0.8.0 发版记录里有人拿 --help 探参数，靠脏树闸门才没发出去）。"""
@@ -713,6 +738,8 @@ def build_parser():
                    help="只看：查闸门、算 SHA-256、说要传什么，不连服务器、不打 zip、不上传")
     p.add_argument("--allow-dirty", action="store_true",
                    help="闸门不过也强行发（会记进 dist_installer\\publish.log）")
+    p.add_argument("--allow-stale-eval", action="store_true",
+                   help="跳过评测闸门（tools/eval_gate.py：转格式那一层改过之后要重跑 measure_doc_fill）；用过会记进 publish.log")
     p.add_argument("--prune", action="store_true", help="发完顺手清掉这个变体在服务器上多余的旧包")
     p.add_argument("--notes", default="",
                    help="写进更新清单 notes 的一句话（应用内更新提示给人看的；缺省留空）")
@@ -763,6 +790,9 @@ def main(argv: "list[str] | None" = None) -> int:
     if args.dry_run:
         return _dry_run(web, setup, variant, notes=args.notes)
     if not _passes_publish_gate(variant, allow_dirty=args.allow_dirty):
+        return 1
+    # 评测闸门（2026-11-08）：转格式那一层改过之后得真跑过有人工真值的几份单据；`--allow-stale-eval` 放得过、会留痕
+    if not _passes_eval_gate(allow_stale=args.allow_stale_eval):
         return 1
 
     # 签名私钥（2026-10-11）：**上传任何东西之前**先确认它在、读得出。没有就停——传上去的包
@@ -821,6 +851,16 @@ def _dry_run(web: dict, setup: Path, variant: Variant, notes: str = "") -> int:
     else:
         print("[发布]   闸门：不通过——")
         for line in reasons:
+            print(f"[发布]     - {line}")
+    # 评测闸门（2026-11-08）也在这里看一眼：不过只说，返回码照旧由上面那道闸门定（真发那一步才拦）
+    from tools import eval_gate  # noqa: PLC0415
+
+    eval_ok, eval_reasons = eval_gate.check()
+    if eval_ok:
+        print("[发布]   评测闸门：通过")
+    else:
+        print("[发布]   评测闸门：不通过（真发时会停，--allow-stale-eval 放得过）——")
+        for line in eval_reasons:
             print(f"[发布]     - {line}")
 
     payload = build_update_manifest(VERSION, variant, setup.name, setup.stat().st_size, sha,
