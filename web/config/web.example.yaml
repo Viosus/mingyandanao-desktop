@@ -13,7 +13,8 @@ session:
   secure_cookie: true
 
 auth:
-  # 账号服务地址；留空 = 用本厂 auth.yaml 的 base_url。服务器上可以写本机回环地址（同一台机器上的账号服务）
+  # 账号服务地址；留空 = 用本厂 auth.yaml 的 base_url。服务器上要写本机回环地址（同一台机器上的账号服务）：
+  # 经 nginx 转一道，nginx 会把这一端转交的浏览器地址换成本机地址，账号服务按地址锁登录时所有人挤一个计数
   base_url: ""
   # 等账号服务回话最多几秒
   timeout_s: 8

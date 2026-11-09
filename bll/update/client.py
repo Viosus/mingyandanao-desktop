@@ -149,8 +149,8 @@ def fetch_manifest(url: str, *, timeout_s: float = 20, transport=None) -> tuple:
     try:
         with _client(timeout_s, transport) as client:
             resp = client.get(url, headers={"Cache-Control": "no-cache", **_auth_headers(url)})
-    except httpx.HTTPError:
-        return None, SAID_NO_NET
+    except httpx.HTTPError as exc:
+        return None, (errtext.CERT_SAID + "。") if errtext.cert_failed(exc) else SAID_NO_NET
     if resp.status_code != 200:
         return None, _status_said(resp.status_code)
     try:

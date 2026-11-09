@@ -59,7 +59,7 @@ from typing import Any, Optional, Tuple
 
 #: 代码层缺省。**逐项等于 config/brain.example.yaml**（tests/test_brain_config.py 锁定）。
 _DEFAULTS: dict = {
-    "base_url": "http://106.15.230.133/sales",
+    "base_url": "https://106.15.230.133/sales",
     "timeout": {"connect_s": 5, "read_s": 20, "upload_s": 600, "rerun_s": 180},
     "customers": {
         "page_size": 50,
@@ -295,7 +295,10 @@ def _base_url(cfg: dict) -> str:
     if not isinstance(v, str):
         _log(f"base_url 写的是 {v!r}，不是一个地址，按缺省走")
         return str(_DEFAULTS["base_url"])
-    return v.strip().rstrip("/")
+    # 老电脑装机那天抄下来的是 http://（2026-11-09 改走 https），照 auth_provision 那份名单换，不等人手改文件
+    from bll.auth.auth_provision import secure_url
+
+    return secure_url(v.strip().rstrip("/"))
 
 
 def settings_from(cfg: Any) -> BrainSettings:

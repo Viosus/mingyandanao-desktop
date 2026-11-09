@@ -35,6 +35,14 @@ from typing import Callable
 
 import httpx
 
+from bll.errtext import CERT_SAID, cert_failed
+
+
+def _net_said(exc: BaseException) -> str:
+    """取配置时网络那一层没成说的那一句：证书没验过单说（多半是本机日期不对），别的都是连不上。"""
+    return (CERT_SAID + "。") if cert_failed(exc) else "连不上公司服务器。"
+
+
 _LOGIN_PATH = "/api/auth/login"
 
 #: 校验器：原文 → (解析后的对象 | None, 中文原因)
@@ -253,7 +261,7 @@ def login_and_provision(username: str, password: str, *,
                 any_ok = True
     except httpx.HTTPError as exc:
         print(f"[provision] 网络异常: {exc!r}", file=sys.stderr, flush=True)
-        return False, lines + ["连不上公司服务器。"], server_id
+        return False, lines + [_net_said(exc)], server_id
     except (OSError, ValueError) as exc:
         print(f"[provision] 取配置失败: {exc!r}", file=sys.stderr, flush=True)
         return False, lines + ["取配置时出错了。"], server_id
@@ -341,7 +349,7 @@ def refresh_provision(*, transport: httpx.BaseTransport | None = None
                 any_ok = True
     except httpx.HTTPError as exc:
         print(f"[provision] 刷新配置网络异常: {exc!r}", file=sys.stderr, flush=True)
-        return False, lines + ["连不上公司服务器。"]
+        return False, lines + [_net_said(exc)]
     except OSError as exc:
         print(f"[provision] 刷新配置落盘失败: {exc!r}", file=sys.stderr, flush=True)
         return False, lines + ["配置写不进本机数据盘。"]
@@ -410,7 +418,7 @@ def _fetch_one(target_name: str, fetch_path: str, validator: Validator, what: st
             fr = client.get(base + fetch_path, headers={"X-Token": session})
     except httpx.HTTPError as exc:
         print(f"[provision] 取{what}网络异常: {exc!r}", file=sys.stderr, flush=True)
-        return False, f"连不上公司服务器，{what}这次没取到。"
+        return False, f"{_net_said(exc).rstrip('。')}，{what}这次没取到。"
     if fr.status_code in (401, 403):
         return False, f"公司账号的登录已经过期了，{what}没取到。"
     if fr.status_code == 404:

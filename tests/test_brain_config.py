@@ -28,7 +28,7 @@ def test_defaults_are_what_the_page_authors_expect() -> None:
     from bll.brain.settings import defaults
 
     s = defaults()
-    assert s.base_url == "http://106.15.230.133/sales"
+    assert s.base_url == "https://106.15.230.133/sales"
     assert (s.connect_s, s.read_s) == (5.0, 20.0)
     assert s.customer_page_size == 50 and s.search_debounce_ms == 400 and s.timeline_limit == 20
     assert s.recap_meetings is None
@@ -107,10 +107,10 @@ def test_base_url_empty_is_kept_as_not_configured_but_wrong_types_fall_back() ->
     from bll.brain.settings import settings_from
 
     assert settings_from({"base_url": ""}).base_url == ""
-    assert settings_from({"base_url": "http://106.15.230.133/sales/"}).base_url \
-        == "http://106.15.230.133/sales"
-    assert settings_from({"base_url": None}).base_url == "http://106.15.230.133/sales"
-    assert settings_from({"base_url": 42}).base_url == "http://106.15.230.133/sales"
+    assert settings_from({"base_url": "https://106.15.230.133/sales/"}).base_url \
+        == "https://106.15.230.133/sales"
+    assert settings_from({"base_url": None}).base_url == "https://106.15.230.133/sales"
+    assert settings_from({"base_url": 42}).base_url == "https://106.15.230.133/sales"
 
 
 def test_brain_is_not_writable_by_the_program() -> None:

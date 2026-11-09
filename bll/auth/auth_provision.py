@@ -73,6 +73,33 @@ _MAX_CACHE_TTL_S = 30 * 24 * 3600
 _MAX_TIMEOUT_S = 120
 
 
+#: 这几台主机一律走加密连接（2026-11-09 安全评估第二期）。那台 ECS 443 上的站有正规证书
+#: （Let's Encrypt 的 IP 证书，6 天一换、自动续），账号服务（/api/auth/）、私有配置（/erpf-private/）、
+#: 下载页与更新清单（/erpf/）、明言大脑服务器（/sales/）都转过去了。
+#: **写死在代码里，同浏览器的 HSTS 预载**：配置里写的是 http 也按 https 连——老电脑数据盘上那份 auth.yaml、
+#: brain.yaml 是装机那天抄下来的 http，不靠服务器一份份改。只换没写端口（或写 80）的 http，
+#: 写了别的端口的照原样（那是另一套服务），回环地址不在名单里（开发机与网页版服务端连本机的 8630）。
+_HTTPS_ONLY_HOSTS = ("106.15.230.133",)
+
+
+def secure_url(url: str) -> str:
+    """名单上的主机写成 http 的换成 https，别的原样交回（不抛）。"""
+    from urllib.parse import urlsplit, urlunsplit
+
+    text = str(url or "").strip()
+    try:
+        parts = urlsplit(text)
+        port = parts.port
+    except ValueError:
+        return text
+    host = (parts.hostname or "").lower()
+    if parts.scheme.lower() != "http" or host not in _HTTPS_ONLY_HOSTS or "@" in parts.netloc:
+        return text
+    if port not in (None, 80):
+        return text
+    return urlunsplit(("https", host, parts.path, parts.query, parts.fragment))
+
+
 def _host_of(url: str) -> str:
     from urllib.parse import urlsplit
 

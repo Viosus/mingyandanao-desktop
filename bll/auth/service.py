@@ -117,6 +117,21 @@ def _broken(base: dict, why: str) -> dict:
 
 
 def load_auth_config() -> dict:
+    """读账号配置（读法见 `_load_auth_config_as_written`），`base_url` 照 `auth_provision.secure_url` 换成 https。
+
+    2026-11-09 安全评估第二期：老电脑数据盘上那份是服务器当初下发的 `http://…`，口令与 30 天的令牌一直明文上路。
+    换在读的这一处，登录、换令牌、取私有配置、权限管理、自动更新都跟着走加密连接，不用等服务器那份一台台重新下发。
+    """
+    cfg = _load_auth_config_as_written()
+    base = cfg.get("base_url")
+    if isinstance(base, str) and base:
+        from bll.auth.auth_provision import secure_url
+
+        cfg["base_url"] = secure_url(base)
+    return cfg
+
+
+def _load_auth_config_as_written() -> dict:
     """读账号配置：**安装目录那份为底，下发到数据盘的那份浅覆盖在上面**（2026-09-12）。
 
     为什么要下发（鸡生蛋）：`enabled` 与 `cloud_secret` 原先只能手工填进安装目录，
@@ -628,7 +643,9 @@ def login(username: str, password: str, cfg: dict | None = None) -> Identity:
         )
     except httpx.HTTPError as exc:
         _LOG.warning("登录请求失败：%r", exc)
-        raise AuthError("连不上账号服务") from exc
+        from bll.errtext import CERT_SAID, cert_failed
+
+        raise AuthError(CERT_SAID if cert_failed(exc) else "连不上账号服务") from exc
 
     status = int(getattr(resp, "status_code", 0))
     if status in (400, 401, 403, 429):
@@ -743,7 +760,9 @@ def refresh_token(cfg: dict | None = None, *, transport: httpx.BaseTransport | N
             resp = client.get(base + _PROFILE_PATH, headers={"X-Token": session})
     except httpx.HTTPError as exc:
         _LOG.info("换令牌时连不上账号服务：%r", exc)
-        return False, "连不上账号服务。"
+        from bll.errtext import CERT_SAID, cert_failed
+
+        return False, (CERT_SAID + "。") if cert_failed(exc) else "连不上账号服务。"
     if resp.status_code in (401, 403):
         return False, "公司账号的登录已经过期了。"
     if resp.status_code != 200:

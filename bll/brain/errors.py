@@ -208,4 +208,8 @@ def from_transport(exc: BaseException, host: str = "") -> BrainError:
     _log(f"请求没拿到回应（{host or '未提供'}）：{type(exc).__name__}: {exc}")
     if is_timeout:
         return BrainError("timeout", TIMEOUT_MSG, maybe_sent=not never_sent)
+    from bll.errtext import CERT_SAID, cert_failed
+
+    if cert_failed(exc):
+        return BrainError("offline", CERT_SAID + "。", maybe_sent=False)
     return BrainError("offline", offline_msg(host), maybe_sent=not never_sent)

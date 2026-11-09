@@ -37,6 +37,29 @@ def is_human(text: str) -> bool:
     return bool(text) and bool(_CJK.search(text)) and not _RAW.search(text)
 
 
+#: 加密连接的证书验不过时说的那一句（2026-11-09 安全评估第二期：账号服务、私有配置、明言大脑服务器改走 https）。
+#: 那张证书是 Let's Encrypt 的短期证书（6 天一换），本机日期差出几天就验不过，最常见的原因就是这个。
+CERT_SAID = "加密连接的证书验不过，这台电脑的日期和时间可能不对"
+
+
+def cert_failed(exc: BaseException) -> bool:
+    """这次连接失败是不是因为对方的证书没验过（顺着异常链找 `ssl.SSLCertVerificationError`）。
+
+    httpx 把 ssl 的错包了两层（httpx.ConnectError ← httpcore.ConnectError ← ssl.SSLCertVerificationError），
+    原文里带 `CERTIFICATE_VERIFY_FAILED`；两样都认，链上最多走 8 层。
+    """
+    import ssl
+
+    seen = 0
+    cur: BaseException | None = exc
+    while cur is not None and seen < 8:
+        if isinstance(cur, ssl.SSLCertVerificationError) or "CERTIFICATE_VERIFY_FAILED" in str(cur):
+            return True
+        cur = cur.__cause__ or cur.__context__
+        seen += 1
+    return False
+
+
 def said(exc: BaseException, fallback: str = FALLBACK) -> str:
     """给人看的那一句。已经是人话就原样交回；否则按种类说中文，原文进运行记录。"""
     text = str(exc or "").strip()

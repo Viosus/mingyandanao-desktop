@@ -50,8 +50,9 @@ echo BRAIN_WEB_PORT=8660 > /opt/brain-web/data/jxqc/web/port.env
 echo BRAIN_WEB_PORT=8661 > /opt/brain-web/data/mzy/web/port.env
 ```
 
-可选：`/opt/brain-web/data/<公司>/web/web.yaml` 写要改的参数（模板 `web/config/web.example.yaml`），比如
-`auth: {base_url: "http://127.0.0.1:8630"}`（同一台机器上的账号服务，不绕 nginx）。
+`/opt/brain-web/data/<公司>/web/web.yaml` 写要改的参数（模板 `web/config/web.example.yaml`）。**`auth: {base_url: "http://127.0.0.1:8630"}`
+这一格必须有**（`first_install.sh` 新建时写上）：留空就用本厂 auth.yaml 的公网地址、经 nginx 转一道，浏览器的地址被换成本机地址，
+账号服务按地址锁登录时所有网页用户挤在一个计数里（2026-11-09 查出，锦绣前程与明之言两份当天补上）。
 
 ## 4. 账号服务：不用改（2026-11-01 查实，2026-11-08 再核）
 

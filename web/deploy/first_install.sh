@@ -46,9 +46,12 @@ for pair in "$@"; do
   done
   ln -sfn /opt/erpf/private/llm.yaml "/opt/brain-web/data/$sid/config/llm.yaml"
   echo "BRAIN_WEB_PORT=$port" > "/opt/brain-web/data/$sid/web/port.env"
-  # 这台 ECS 只有 1.6 GB（2026-11-01 装机当天整台卡死过一次）：重活一次一件、轻活两件；已有的 web.yaml 不动
+  # 这台 ECS 只有 1.6 GB（2026-11-01 装机当天整台卡死过一次）：重活一次一件、轻活两件；已有的 web.yaml 不动。
+  # 账号服务连本机（2026-11-09 安全评估）：经 nginx 转一道，浏览器的地址会被换成本机地址，
+  # 账号服务按地址锁登录时所有网页用户挤在一个计数里
   [ -f "/opt/brain-web/data/$sid/web/web.yaml" ] \
-    || printf 'jobs:\n  heavy_workers: 1\n  light_workers: 2\n' > "/opt/brain-web/data/$sid/web/web.yaml"
+    || printf 'jobs:\n  heavy_workers: 1\n  light_workers: 2\nauth:\n  base_url: http://127.0.0.1:8630\n' \
+         > "/opt/brain-web/data/$sid/web/web.yaml"
   chown -R brain-web:brain-web "/opt/brain-web/data/$sid"
   runuser -u brain-web -- test -r "/opt/brain-web/data/$sid/config/auth.yaml" \
     || { echo "   brain-web 读不到 $sid 的 auth.yaml，停止"; exit 1; }

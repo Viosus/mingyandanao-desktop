@@ -399,7 +399,7 @@ def test_from_login_with_session_uses_the_token(monkeypatch) -> None:
     c = BrainClient.from_login(transport=httpx.MockTransport(rec), settings=settings_from({}))
     c.list_customers()
     assert rec.requests[0].headers["X-Token"] == TOKEN and c.username == "张三"
-    assert str(rec.requests[0].url).startswith("http://106.15.230.133/sales/api/customers")
+    assert str(rec.requests[0].url).startswith("https://106.15.230.133/sales/api/customers")
 
 
 # ── session：以本机身份为准 ──────────────────────────────────────────────────
