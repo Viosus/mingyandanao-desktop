@@ -15,6 +15,8 @@
 ① **玻璃清单**——一片玻璃一行：编号 / 数量 / 宽 / 高 / 配置 / 加工图号 / 备注 / 在哪几张小图上 /
    尺寸怎么来的 / 图上的标注值 / 怎么读出来的 / 来源文件 / 要注意的。这是料单的形状，
    人拿它去对料单。**只有编号没有轮廓的**也列进来（尺寸空着、说明写清），不藏。
+   插件出的「一片一张详图」（`bll/dwg/detail_frames`，编号在每片外框角上的小表里）也一片一行列进来，配置照「玻璃尺寸表（加工图）」
+   那一份认法（2026-11-09 复核 critic-5：加工图原先在这里「读出 0 种玻璃编号共 0 片」，同一份文件的「孔与门夹」表却列着全部详图）。
 ② **每张小图**——一张小图一行：序号（= 按图框分页出 PDF 时的页码）/ 图号 / 图名 / 比例 /
    日期 / 材料 / 数量 / 项目 / **图上的玻璃编号** / **玻璃配置（图上原文）** / 技术要求 / 其它文字。
    前两个加粗的是这次补的「对应」：这张小图上有哪几片、图上写的配置那一句是什么。
@@ -26,6 +28,10 @@
    没切出小图的那份图，它**全部**文字都列在这里（不然人拿到的是一张什么都没有的表）。
 ⑥ **这份清单读了什么**——每份文件读出什么、没读出什么、为什么，全摆出来。
 ⑦ **孔与门夹**（2026-10-21）——程序按轮廓数出来的孔、门夹（`bll/dwg/features.py`），一片轮廓一行；有才出。
+   `counted` 为假的（加工详图没对上正面那一圈、沿线走出来的那几片——`dwg_faces` 分格画的，2026-10-28）孔、孔径、门夹那几格写「-」，
+   不写空（2026-11-09 复核 critic-5；第二轮复核把沿线走出来的那一种写明、补了用例）。
+   加工图上认出了编号表、一片都没按详图读的（不在外框里、一框两张表…），那几句原因照样进「这份清单读了什么」与给「提取文字」/
+   模型看的摘要（`digest_lines`，2026-11-09 第二轮复核：原先摘要只在读出了轮廓时才摆）。
 
 编号对照图（2026-10-21，`bll/dwg/bubbles.py`）
 --------------------------------------------
@@ -158,8 +164,11 @@ _FIELD_TAGS = frozenset({"图号", "图纸编号", "图别", "图名", "图纸�
                          "项目名称", "工程名称", "工程编号", "项目", "数量", "SL", "版本号", "版本"})
 
 _METHOD_ZH = {"block": "块属性", "outline": "轮廓 + 编号文字", "label": "只有编号文字",
-              "form": "图上的表格"}
+              "form": "图上的表格", "detail": "加工详图（编号表 + 外框）"}
 _CONFIG_STOPS = "；;。\n"
+#: 孔与门夹那张表里程序没数过的那一格：`Figure.counted` 为假的（加工详图没对上正面那一圈、沿线走出来的那几片——`dwg_faces`
+#: 分格画的，2026-10-28），2026-11-09 复核 critic-5 / 第二轮复核：写「-」，不写空——空着读着像「数过了、没有孔」
+_NOT_COUNTED = "-"
 
 
 @dataclass
@@ -170,6 +179,8 @@ class _One:
     name: str
     read: object                     # bll.dwg.service.DrawingRead
     all_texts: list[dict] = field(default_factory=list)   # 没切出小图时用：全部文字
+    #: 按编号表读出的加工详图那几片（`_details` 算一次记在这里）
+    details_cache: list | None = None
 
 
 def _read_all(paths: list[Path], *, doc=None) -> list[_One]:
@@ -304,29 +315,112 @@ def _fmt_num(v) -> object:
     return int(f) if abs(f - round(f)) < 1e-9 else round(f, 2)
 
 
+@dataclass
+class _Detail:
+    """按编号表读出的加工详图一片（`bll/dwg/detail_frames`），在玻璃清单里摆成一行要用的东西。"""
+
+    piece: object                    # detail_frames.DetailPiece
+    figure: object | None            # 并进 features 的那个 Figure（编号对照图上的圈按它编号）
+    config: str                      # 配置原文（弯玻璃写「弯钢化」），没认上是空串
+    why: str                         # 配置没认上的原因
+    sheets: list[str] = field(default_factory=list)   # 落在哪几张小图里（外框中心在小图框里）
+
+
+def _details(o: _One) -> list[_Detail]:
+    """这份图纸按每一片外框里的编号表读出的加工详图（2026-11-09 武清；复核 critic-5：加工图原先在这份清单里「读出 0 种玻璃编号
+    共 0 片」，同一份文件的「孔与门夹」表却列着全部详图）。`pieces` 那一路已经读出同一个编号的不再列一遍。
+    配置照「玻璃尺寸表（加工图）」那一份认法（`detail_takeoff.assign_configs`），两份产物上同一片的配置不会两样。"""
+    if o.details_cache is not None:
+        return o.details_cache
+    det = getattr(o.read, "details", None)
+    items = list(getattr(det, "pieces", None) or [])
+    out: list[_Detail] = []
+    if items:
+        from bll.dwg.features import norm_no
+        from bll.formats.detail_takeoff import assign_configs, curved_config
+
+        px = o.read.pieces
+        seen = ({norm_no(p.glass_no) for p in list(px.pieces) + list(px.labels_only)} if px is not None else set())
+        fx = getattr(o.read, "features", None)
+        figs = {id(f.detail): f for f in (getattr(fx, "figures", None) or []) if getattr(f, "detail", None) is not None}
+        configs = assign_configs(o.read)
+        idx = o.read.sheets
+        for d in items:
+            if norm_no(d.glass_no) in seen:
+                continue
+            cfg, why = configs.get(id(d), ("", ""))
+            if cfg and d.curved:
+                cfg = curved_config(cfg)
+            cx, cy = (d.frame[0] + d.frame[2]) / 2.0, (d.frame[1] + d.frame[3]) / 2.0
+            on = [s.title for s in (idx.sheets if idx is not None else [])
+                  if s.space == d.space and s.rect[0] <= cx <= s.rect[2] and s.rect[1] <= cy <= s.rect[3]]
+            out.append(_Detail(piece=d, figure=figs.get(id(d)), config=cfg, why=why, sheets=on))
+        from bll.dwg.pieces import _natural
+
+        out.sort(key=lambda x: _natural(x.piece.glass_no))      # 照编号排（编号对照图上的圈也是按编号先后编的号）
+    o.details_cache = out
+    return out
+
+
+def _detail_qty(ones: list[_One]) -> tuple[int, int | None]:
+    """几片加工详图、合起来几块（有一片数量没读出来就是 None：不把读不出的当 0）。"""
+    items = [x.piece for o in ones for x in _details(o)]
+    if any(getattr(d, "qty", None) is None for d in items):
+        return len(items), None
+    return len(items), sum(int(d.qty) for d in items)
+
+
 def _glass_rows(ones: list[_One], marks=None) -> list[dict]:
     """`marks` 是画成了的编号对照图那份 `bubbles.Plan`（没画成是 None，「图上编号」那一列不写）。"""
     rows: list[dict] = []
     for o in ones:
         px = o.read.pieces
-        if px is None:
-            continue
-        for p in list(px.pieces) + list(px.labels_only):
+        if px is not None:
+            for p in list(px.pieces) + list(px.labels_only):
+                rows.append({
+                    "bubble": marks.label_of(p) if marks is not None else "",
+                    "glass_no": p.glass_no,
+                    "qty": p.qty,
+                    "width": _fmt_num(p.width),
+                    "height": _fmt_num(p.height),
+                    "config": p.config,
+                    "drawing_no": p.drawing_no,
+                    "note": p.note,
+                    "sheets": "、".join(p.sheets),
+                    "size_from": p.size_from,
+                    "dims": "、".join(f"{_fmt_num(d)}" for d in p.dims),
+                    "method": _METHOD_ZH.get(p.method, p.method),
+                    "file": o.name,
+                    "flags": "\n".join(p.flags),
+                })
+        for x in _details(o):
+            d = x.piece
+            dims = [d.radius_text] if getattr(d, "radius_text", "") else []
+            if not dims and getattr(d, "radius", None):
+                # 半径是按 ARC_DIMENSION 自带的圆心量出来的、图上没印（2026-11-09 第二轮复核口径 4）：照玻璃尺寸表写「R」+ 数
+                # （同 `detail_takeoff.Row.radius_cell` 的写法），标明是量的（「要注意的」那一列另有读图那一层那句）
+                from bll.numfmt import fmt_num
+
+                dims = [f"R{fmt_num(d.radius)}" + ("（按圆心量的）" if getattr(d, "radius_from_center", False) else "")]
+            if len(d.heights) > 1:
+                dims.append("竖边 " + " / ".join(f"{_fmt_num(h)}" for h in d.heights))
             rows.append({
-                "bubble": marks.label_of(p) if marks is not None else "",
-                "glass_no": p.glass_no,
-                "qty": p.qty,
-                "width": _fmt_num(p.width),
-                "height": _fmt_num(p.height),
-                "config": p.config,
-                "drawing_no": p.drawing_no,
-                "note": p.note,
-                "sheets": "、".join(p.sheets),
-                "size_from": p.size_from,
-                "dims": "、".join(f"{_fmt_num(d)}" for d in p.dims),
-                "method": _METHOD_ZH.get(p.method, p.method),
+                # 圈画在并进 features 的那个 Figure 上（`bubbles.for_sheet_list`），这一行跟它同一个号
+                "bubble": marks.label_of(x.figure) if (marks is not None and x.figure is not None) else "",
+                "glass_no": d.glass_no,
+                "qty": d.qty,
+                "width": _fmt_num(d.width),
+                "height": _fmt_num(d.height),
+                "config": x.config,
+                "drawing_no": "",
+                "note": d.remark,
+                "sheets": "、".join(x.sheets),
+                "size_from": ("加工详图框里的尺寸标注（弯玻璃的宽是外面那一面的弧长）" if d.curved
+                              else "加工详图框里的尺寸标注") + ("；异形" if d.shape == "异形" else ""),
+                "dims": "、".join(dims),
+                "method": _METHOD_ZH["detail"],
                 "file": o.name,
-                "flags": "\n".join(p.flags),
+                "flags": "\n".join(([f"配置没认上：{x.why}"] if x.why else []) + list(d.flags)),
             })
     return rows
 
@@ -340,6 +434,7 @@ def _feature_rows(ones: list[_One], marks=None) -> list[dict]:
     for o in ones:
         fx = getattr(o.read, "features", None)
         for f in [f for f in (getattr(fx, "figures", None) or []) if worth_marking(f)]:
+            counted = getattr(f, "counted", True)
             rows.append({
                 "bubble": marks.label_of(f) if marks is not None else "",
                 "glass_no": f.glass_no,
@@ -347,10 +442,12 @@ def _feature_rows(ones: list[_One], marks=None) -> list[dict]:
                 "qty": f.qty,
                 "width": _fmt_num(f.width),
                 "height": _fmt_num(f.height),
-                "holes": f.holes if getattr(f, "counted", True) else "",
+                # 没数过的（详图那一片没对上正面那一圈、沿线走出来的那几片）写「-」：空着读着像「数过了、没有」
+                # （2026-11-09 复核 critic-5 / 第二轮复核）
+                "holes": f.holes if counted else _NOT_COUNTED,
                 "hole_marks": "、".join(marks.hole_labels.get(id(f), [])) if marks is not None else "",
-                "dias": "、".join(f"Ø{_fmt_num(d)}" for d in f.hole_dias),
-                "clamps": f.clamps if getattr(f, "counted", True) else "",
+                "dias": "、".join(f"Ø{_fmt_num(d)}" for d in f.hole_dias) if counted else _NOT_COUNTED,
+                "clamps": f.clamps if counted else _NOT_COUNTED,
                 "clamp_marks": "、".join(marks.clamp_labels.get(id(f), [])) if marks is not None else "",
                 "texts": "\n".join(f.texts),
                 "file": o.name,
@@ -406,12 +503,12 @@ def _form_configs(o: _One, title: str) -> list[str]:
 
 
 def _glass_on_sheet(o: _One, title: str) -> list[str]:
-    px = o.read.pieces
-    if px is None:
-        return []
     from bll.dwg.pieces import _natural
 
-    hits = [p.glass_no for p in list(px.pieces) + list(px.labels_only) if title in p.sheets]
+    px = o.read.pieces
+    hits = ([p.glass_no for p in list(px.pieces) + list(px.labels_only) if title in p.sheets]
+            if px is not None else [])
+    hits += [x.piece.glass_no for x in _details(o) if title in x.sheets]     # 加工详图那几片（2026-11-09 复核 critic-5）
     return sorted(dict.fromkeys(hits), key=_natural)
 
 
@@ -541,6 +638,12 @@ def _about_rows(ones: list[_One], bubbles_name: str = "") -> list[dict]:
         if fx is not None and any(f.holes or f.clamps for f in (getattr(fx, "figures", None) or [])):
             rows.append({"item": "孔与门夹", "value": fx.note})
             rows += [{"item": "孔与门夹 · 要注意的", "value": f} for f in fx.flags]
+        det = getattr(r, "details", None)
+        n_det = len(_details(o))
+        if n_det:
+            rows.append({"item": "加工详图", "value": f"按每一片外框里的编号表读出 {n_det} 片加工详图，"
+                                                     "宽高照框里的尺寸标注（图上印的数）"})
+        rows += [{"item": "加工详图 · 要注意的", "value": n} for n in (getattr(det, "notes", None) or [])]
         if r.pieces is not None:
             rows.append({"item": "玻璃", "value": r.pieces.note})
             rows += [{"item": "玻璃 · 读不出来的", "value": u} for u in r.pieces.unreadable
@@ -551,10 +654,16 @@ def _about_rows(ones: list[_One], bubbles_name: str = "") -> list[dict]:
                              "value": "\n".join(r.pieces.config_texts[:20])})
         for w in (r.doc.warnings or []):
             rows.append({"item": "文字 · 读不出来的", "value": w})
-    rows.append({"item": "尺寸", "value":
-                 "宽高只在图上有块内矩形或闭合轮廓时才给，旁边那一列写着它是怎么来的；"
-                 "加工图上的玻璃轮廓多半是参数化占位图形（标注写的是字面 W / H），本清单不从加工图上读尺寸，"
-                 "尺寸以料单为准。"})
+    if any(_details(o) for o in ones if o.read.doc is not None):
+        # 加工详图的宽高是框里的尺寸标注（2026-11-09）：「本清单不从加工图上读尺寸」那句对它不成立
+        rows.append({"item": "尺寸", "value":
+                     "宽高只在图上有块内矩形、闭合轮廓，或加工详图框里有尺寸标注时才给，旁边那一列写着它是怎么来的；"
+                     "加工详图的宽高照框里的尺寸标注、按图上印的数写，弯玻璃的宽是外面那一面的弧长。"})
+    else:
+        rows.append({"item": "尺寸", "value":
+                     "宽高只在图上有块内矩形或闭合轮廓时才给，旁边那一列写着它是怎么来的；"
+                     "加工图上的玻璃轮廓多半是参数化占位图形（标注写的是字面 W / H），本清单不从加工图上读尺寸，"
+                     "尺寸以料单为准。"})
     rows.append({"item": "可信度", "value":
                  "图签字段、玻璃编号与配置都是照图原样抄的，未经核对、不入库、不进报价；"
                  "版式样本只有几家绘图室，换一家可能认不出图框或块属性——请人工过一遍再用。"})
@@ -579,10 +688,15 @@ def _said(written: Path, ones: list[_One], readable: list[_One], xref: list[dict
     kinds = sum(len(o.read.pieces.pieces) for o in readable if o.read.pieces is not None)
     qty = sum(o.read.pieces.total_qty for o in readable if o.read.pieces is not None)
     labels = sum(len(o.read.pieces.labels_only) for o in readable if o.read.pieces is not None)
+    # 按编号表读出的加工详图也算进来（2026-11-09 复核 critic-5：原先对加工图说「读出 0 种玻璃编号共 0 片」）；
+    # 有一片数量没读出来就不说「共 M 片」（读不出的不当 0）
+    n_det, det_qty = _detail_qty(readable)
+    kinds += n_det
     parts = [f"已整理成清单：{written.name}。"]
     if len(ones) > 1:
         parts.append(f"{len(ones)} 份图纸一起：")
-    parts.append(f"切出 {n_sheets} 张小图，读出 {kinds} 种玻璃编号共 {qty} 片"
+    total = f"共 {qty + det_qty} 片" if det_qty is not None else ""
+    parts.append(f"切出 {n_sheets} 张小图，读出 {kinds} 种玻璃编号{total}"
                  + (f"（另有 {labels} 种只有编号没有轮廓）" if labels else "") + "。")
     counted = [o.read.features.note for o in readable
                if getattr(o.read, "features", None) is not None
@@ -639,9 +753,16 @@ def digest_lines(read, *, max_pieces: int = 400, max_sheets: int = 200) -> list[
             for dn, nos in list(px.drawing_refs.items())[:120]:
                 lines.append(f"{dn}：{'、'.join(nos)}")
     fx = getattr(read, "features", None)
-    if fx is not None and getattr(fx, "figures", None):
-        # 程序按几何数出来的孔与门夹（2026-10-20 电动门）：也在散文字之前，第二层转换的骨架带着它
+    det = getattr(read, "details", None)
+    det_notes = list(getattr(det, "notes", None) or [])
+    if fx is not None and (getattr(fx, "figures", None) or getattr(getattr(fx, "details", None), "notes", None)):
+        # 程序按几何数出来的孔与门夹（2026-10-20 电动门）：也在散文字之前，第二层转换的骨架带着它。
+        # 认出了编号表、一片都没按详图读（不在外框里、一框两张表…）时 `fx.digest_lines()` 只交那几句原因——轮廓一圈都没读出来
+        # 也要摆（2026-11-09 第二轮复核：原先只在读出了轮廓时才调它，「提取文字」和给模型看的摘要里看不到没按详图读的原因）
         lines.extend(fx.digest_lines())
+    elif det_notes and not getattr(det, "pieces", None):
+        # 数孔数夹那一步读坏了（`read.features` 是 None）、编号表那一层却有话要说：照 `FeatureIndex._detail_lines` 的写法摆那几句
+        lines.extend("要注意：" + s for s in det_notes)
     idx = getattr(read, "sheets", None)
     if idx is not None and idx.sheets:
         from bll.dwg.pieces import load_params

@@ -29,12 +29,17 @@ from bll.config import load_sources_config
 from bll.parsers.registry import detect_format
 
 #: 兜底口径（config/sources.yaml 缺失或缺键时用）。数值都放 config，这里只是不让程序崩。
+#: `skip_patterns` 与模板 config/sources.example.yaml 逐项相同，而且**总是并进配置读出来的那一份**（见 `skip_patterns`）
 _FALLBACK = {
     "max_depth": 6,
     "max_files": 5000,
     "skip_dirs": (".git", "__pycache__", "node_modules",
                   "$RECYCLE.BIN", "System Volume Information"),
-    "skip_patterns": ("~$*", ".~lock.*", "*.tmp", "Thumbs.db", ".DS_Store"),
+    # 后四条是 CAD 自己写的（2026-11-09 武清 critic-3）：AutoCAD 每存一次图在同一个文件夹里留一份 .bak（里面也是 DWG）、
+    # 自动保存的 .sv$、打开时的锁文件 .dwl / .dwl2。图纸文件夹整个放进核对框 1，.bak 当一张图纸读，同一批玻璃算两遍，
+    # 报了 61 处假的「数量对不上」；出玻璃尺寸表多出一张旧版的工作表、还排在前面
+    "skip_patterns": ("~$*", ".~lock.*", "*.tmp", "Thumbs.db", ".DS_Store",
+                      "*.bak", "*.sv$", "*.dwl", "*.dwl2"),
 }
 
 
@@ -115,8 +120,30 @@ def _should_skip_dir(name: str, skip_dirs) -> bool:
     return name in set(skip_dirs)
 
 
+def skip_patterns(cfg: dict | None = None) -> tuple[str, ...]:
+    """扫文件夹时跳过的文件名模式：config/sources.yaml 的 `scan.skip_patterns`，**并上**兜底那一份（2026-11-09 武清 critic-3）。
+
+    为什么是并、不是「配置里有就只用配置」：装机那天 `first_run_setup` 把 sources.example.yaml 整份铺成 sources.yaml，
+    之后覆盖安装不碰它，而 `bll/config` 命中第一份就整份返回、不与模板合并——这一批加的 CAD 自动备份那四条
+    （*.bak / *.sv$ / *.dwl / *.dwl2）在升级上来的机器上一条都读不到（同 `material-dup` 缺省严重度那个坑）。
+    兜底那几条全是锁文件、临时文件、自动备份，没有一份是单据，所以配置只能往里加、去不掉它们。
+    网页版核对页拖文件夹进框时，浏览器照这一份先把它们挑掉、不白传（`check/meta` 交出去，服务端照旧再挑一遍）。"""
+    scan = ((cfg if cfg is not None else _cfg()).get("scan") or {})
+    configured = scan.get("skip_patterns") or ()
+    if isinstance(configured, str):
+        configured = (configured,)
+    out: list[str] = []
+    for p in list(configured) + list(_FALLBACK["skip_patterns"]):
+        text = str(p or "").strip()
+        if text and text not in out:
+            out.append(text)
+    return tuple(out)
+
+
 def _should_skip_file(name: str, patterns) -> bool:
-    return any(fnmatch.fnmatch(name, p) for p in patterns)
+    # 不分大小写（2026-11-09）：Windows 上 fnmatch 本来就不分，网页版服务器在 Linux 上分——「X.BAK」两边要一样
+    folded = str(name).casefold()
+    return any(fnmatch.fnmatchcase(folded, str(p).casefold()) for p in patterns)
 
 
 def scan_folder(
@@ -135,7 +162,7 @@ def scan_folder(
     max_depth = int(scan.get("max_depth", _FALLBACK["max_depth"]))
     max_files = int(scan.get("max_files", _FALLBACK["max_files"]))
     skip_dirs = scan.get("skip_dirs") or _FALLBACK["skip_dirs"]
-    skip_patterns = scan.get("skip_patterns") or _FALLBACK["skip_patterns"]
+    skip_names = skip_patterns(cfg)
 
     result = ScanResult(root=str(root_path))
     if not root_path.is_dir():
@@ -164,7 +191,7 @@ def scan_folder(
                 if not _should_skip_dir(entry.name, skip_dirs):
                     walk(entry, depth + 1)
                 continue
-            if _should_skip_file(entry.name, skip_patterns):
+            if _should_skip_file(entry.name, skip_names):
                 continue
             if seen >= max_files:
                 stopped = True
@@ -196,7 +223,7 @@ def scan_uploaded(entries, *, root_name: str = "") -> ScanResult:
     max_depth = int(scan.get("max_depth", _FALLBACK["max_depth"]))
     max_files = int(scan.get("max_files", _FALLBACK["max_files"]))
     skip_dirs = scan.get("skip_dirs") or _FALLBACK["skip_dirs"]
-    skip_patterns = scan.get("skip_patterns") or _FALLBACK["skip_patterns"]
+    skip_names = skip_patterns(cfg)
     result = ScanResult(root=str(root_name or ""))
     seen = 0
     stopped = False
@@ -205,7 +232,7 @@ def scan_uploaded(entries, *, root_name: str = "") -> ScanResult:
         dirs, name = parts[:-1], (parts[-1] if parts else Path(path).name)
         if len(dirs) > max_depth or any(_should_skip_dir(d, skip_dirs) for d in dirs):
             continue
-        if _should_skip_file(name, skip_patterns):
+        if _should_skip_file(name, skip_names):
             continue
         if seen >= max_files:
             stopped = True

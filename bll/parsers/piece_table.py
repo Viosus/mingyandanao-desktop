@@ -40,6 +40,13 @@
   「合计金额 … 预付订金 … 应付余额」与「付款方式 预付定金: … 应结算货款：…」两种写法
   都按「标签在左、数字在右」顺序配对取定金与余款。
 - 读不出的一律留 None / 空串，绝不用 0 顶替。
+- **宽高空着、写了编号和数量的行**（2026-11-09 武清员工尺寸表：S 弧那几片排在「合计」下面、宽高空着）只收进
+  `PieceTable.unsized`，`rows` 不收——合同、价档、单据渲染读的是 `rows`，逐字不变。料单那条也只在核对框读表时
+  （`xls_material.parse_material_list(with_unsized=True)`）才把它们收成料单行。**只空着宽、或只空着高的行**一样进 `unsized`，
+  读到的那一格照留（2026-11-09 第二轮：原先整行丢掉，核对报告说「核对框 2 里没有这一号」，同一片两格都空着时却说「没写宽高」）。
+  **排在「合计」「总计」下面、宽高写全了的行**也进 `unsized`、记着排在合计下面（2026-11-09 第三轮：原先两种读法都丢，
+  写得越全反倒越像没写）；宽高写成「约1200」「1200mm」的那一格只在这一路认出数来（`_size_text`），`rows` 照旧只认纯数字。
+  认法见 `_unsized_row`，可调的参数在 `config/check_rules.yaml` 的 `unsized_rows` 段（`UNSIZED_DEFAULTS` 同值）。
 - 数字格转文字（编号、表头这些文字列里偶尔是数字格）走 `bll/numfmt.cell_text`（2026-10-04，
   这一波收成的那一份）：原先 `str(浮点)` 会把公式格子的浮点噪声原样写出来。
 
@@ -51,11 +58,13 @@ PDF 那一路在 `bll/parsers/pdf_contract.py`，读出来的也是 `PieceRow`�
 from __future__ import annotations
 
 import re
+import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import xlrd
 
-from bll.numfmt import cell_text
+from bll.numfmt import cell_text, parse_num
 
 #: 附加计费行：「调弧共计3个」「粘附框共计156.55米」→ 数量与单位
 EXTRA_QTY_RE = re.compile(r"共计\s*([\d.]+)\s*([一-龥]?)")
@@ -121,6 +130,19 @@ class PieceTable:
     deposit: float | None = None
     balance_due: float | None = None
     notes: list[str] = field(default_factory=list)
+    #: 写了编号和数量、宽高空着的那几行（2026-11-09 武清员工尺寸表：11 片 S 弧排在「合计」下面、尺寸空着）。
+    #: 只空着宽或只空着高的行也在这里，读到的那一格照留（2026-11-09 第二轮）；排在「合计」下面、宽高写全了的行也在这里
+    #: （2026-11-09 第三轮，`unsized_at` 记着它在合计下面）。
+    #: **不进 `rows`**——合同、价档、单据渲染读的是 `rows`，逐字不变。料单那条（`xls_material.parse_material_list`）
+    #: 也只在 `with_unsized=True` 时收它们（2026-11-09 复核 sheets-1：只有核对框读 Excel 时这么传），
+    #: 导入、整理、报价、收件箱照旧不收。怎么才算一片见 `_unsized_row`
+    unsized: list[PieceRow] = field(default_factory=list)
+    #: 与 `unsized` 一一对应：(收进来那一刻 `rows` 已有几行, 这一行是不是排在「合计」「总计」下面)。
+    #: 前一格让 `xls_material` 按原来的先后插回去（2026-11-09 复核 sheets-5：原先一律追加在表尾，
+    #: 转出来的单据上同一个产品名称印两遍）；后一格说「合计」管不管它（合计下面的不拿去跟合计对账）
+    unsized_at: list[tuple[int, bool]] = field(default_factory=list)
+    #: 「编号」那一列其实是「位置」「使用部位」这种代用列（`POSITION_HEADERS`）：这种表不收没写宽高的行（2026-11-09 复核 sheets-9）
+    no_from_position: bool = False
 
     @property
     def has_price(self) -> bool:
@@ -209,6 +231,45 @@ def _num(sheet: xlrd.sheet.Sheet, r: int, c: int) -> float | None:
     return None
 
 
+#: 半径那一格写成字的样子（NFKC、去掉空白与千分位之后）：「R1578」「R=1578」「R:1578」「1578mm」「R1578mm」「约R1578」
+#: （2026-11-09 武清员工尺寸表写「R1578」；复核 sheets-10 补了带 mm、千分位、全角、「约」开头的写法）
+_RADIUS_TEXT_RE = re.compile(r"^约?(?:R[=:]?)?(\d+(?:\.\d+)?)(?:mm)?$", re.IGNORECASE)
+#: 「Φ1578」「φ1578」「Ø1578」写的是直径，不是弯钢半径（2026-11-09 复核 sheets-10）
+_DIAMETER_RE = re.compile(r"^约?[ΦφØø⌀]")
+
+
+def _radius(sheet: xlrd.sheet.Sheet, r: int, c: int) -> float | None:
+    """「半径」「弯钢半径」那一格：数字照取，写成「R1578」「R=1578」的也认（2026-11-09 武清员工尺寸表就这么写）。
+
+    2026-11-09 复核 sheets-10：先 NFKC（全角「Ｒ１５７８」）、去千分位，结尾的「mm / ㎜」与开头的「约」照认；
+    「Φ / φ」开头的是直径，不当半径；0 和负数当没写（原先读成 0 / -1578，编号下印「R0」「R-1578」、配置许写「弯」，
+    核对时负数还会跟图上的正半径比出一条假的「弯钢半径对不上」）。"""
+    got = _num(sheet, r, c)
+    if got is None:
+        text = re.sub(r"[,\s]", "", unicodedata.normalize("NFKC", _text(sheet, r, c)))
+        if not text or _DIAMETER_RE.match(text):
+            return None
+        m = _RADIUS_TEXT_RE.match(text)
+        got = float(m.group(1)) if m else None
+    return got if got is not None and got > 0 else None
+
+
+#: 宽、高那一格写成带字的数（NFKC、去掉空白与千分位之后）：「约1200」「1200mm」「1200毫米」「约1200mm」（2026-11-09 第三轮）
+_SIZE_TEXT_RE = re.compile(r"^约?(\d+(?:\.\d+)?)(?:mm|毫米)?$", re.IGNORECASE)
+
+
+def _size_text(sheet: xlrd.sheet.Sheet, r: int, c: int) -> float | None:
+    """宽、高那一格 `_num` 读不出时再认一次带字的数：「约1200」「1200mm」「１２００」（2026-11-09 第三轮，照 `_radius` 那样）。
+    **只在收没写全宽高的行那一路、`_num` 交回 None 时才调**（`find_piece_table` → `PieceTable.unsized`，只有核对框那一读收它们）：
+    缺省读法照旧只认 `_num`，导入、整理、报价读出来的逐字不变。认不出数的（「见图」「具体尺寸见图纸」）、0 当没写。"""
+    if r >= sheet.nrows or c >= sheet.ncols or c < 0 or sheet.cell(r, c).ctype != xlrd.XL_CELL_TEXT:
+        return None
+    text = re.sub(r"[,\s]", "", unicodedata.normalize("NFKC", str(sheet.cell(r, c).value)))
+    m = _SIZE_TEXT_RE.match(text) if text else None
+    got = float(m.group(1)) if m else None
+    return got if got else None
+
+
 def _col(cols: dict[str, int], name: str) -> int:
     return cols.get(name, -1)
 
@@ -227,6 +288,178 @@ def _glass_no(sheet: xlrd.sheet.Sheet, r: int, cols: dict[str, int]) -> str:
     return _text(sheet, r, _col(cols, "glass_no"))
 
 
+#: 没写宽高的行收不收：几格可调的缺省（2026-11-09 复核 sheets-3；同日第二轮加 `skip_patterns`、收窄 `skip_words` 比的范围；
+#: 第三轮加 `remark_words` / `remark_prefixes` / `size_words`）。
+#: **与 config/check_rules.example.yaml 的 `unsized_rows` 段逐项同值**（用例钉着）——装机那天铺出来的 check_rules.yaml
+#: 之后覆盖安装原样保留，老机器上没有这一段，照这里查。
+#: - `max_qty`：数量超过它的不收（落款里的电话、单号被读成数量）；
+#: - `skip_words`：**编号、配置那两格**里有这几样字就不收（附加计费、合计、汇总、落款，大合同那种「3m以内具体尺寸见明细」
+#:   价档行），NFKC、去空白之后按「包含」比。宽高、备注那几格不比（2026-11-09 第二轮：宽高写「见图」「具体尺寸见图纸」、
+#:   备注写「尺寸以图纸标注为准」「公差2mm以内」的正是要收的那几片，原先拿整行去比，把它们挡成了「核对框 2 里没有这一号」）。
+#:   单字「注」不在里面：编号以「注」开头的程序本来就不收（`_unsized_row` 第一道），配置里的「注胶」是一道工序；
+#: - `skip_patterns`：编号那一格（NFKC、去空白之后）对得上其中一个正则（`re.search`）就不收——分组、楼层、批次、备片行
+#:   （「2层 | 12」「1#楼 | 30」「1F | 12」「第1批 | 30」「备片2 | 2」，2026-11-09 第二轮：原先写死一条「数字 + 一两个字」，
+#:   「2号」这种编号被它挡掉，「1F」「第1批」「备片2」又挡不住）。只比编号那一格：配置「12钢化」也是「数字 + 两个字」。
+#:   2026-11-09 第三轮补了「第1批次」「B1层」「地下1层」「1-3层」「1~3层」「1F-2F」；「1上」「1下」「3左」「1东侧」这种
+#:   方位写法是真编号，第一条不挡它（「F1」「1F-01」「2号A」「B1」本来就对不上哪一条）；
+#: - `remark_words` / `remark_prefixes`（2026-11-09 第三轮）：序号、编号、配置、宽、高以外的文字格（备注、没有表头名的那几列、
+#:   从这几列开头的合并格）里有 `remark_words`、或以 `remark_prefixes` 开头，这一行就不收——手编号的表编号那一格只是流水号
+#:   （「3 | … | 注：另有备片3片」「4 | … | 运费另计」「12 | … | 合计」），第二轮只比编号、配置两格，把它们收成了玻璃。
+#:   只放这一组「强词」：备注里写「尺寸以图纸标注为准」「公差2mm以内」「制单：张三」的照收（`skip_words` 里的「以内」「制单」不比）。
+#:   序号那一格照旧比整张 `skip_words`（订单版式「汇总 | 12 | … | 12」）；
+#: - `size_words`（2026-11-09 第三轮）：宽、高那一格**只写着**这几个字（结尾的冒号不算）也是汇总行（「 | 3 | | 小计 | | 3」）；
+#:   宽高那两格别的字一律不比（「见图」「具体尺寸见图纸」的正是要收的那几片）。
+UNSIZED_DEFAULTS: dict = {
+    "max_qty": 9999,
+    "skip_words": ["合计", "小计", "总计", "共计", "汇总", "总数", "总片数", "累计", "统计", "备注", "单价", "金额",
+                   "定金", "订金", "余款", "运费", "电话", "地址", "日期", "签字", "盖章", "制单", "审核",
+                   "联系人", "手机", "传真", "开户", "账号", "税号", "以内", "具体尺寸", "见明细", "见料单"],
+    "skip_patterns": [r"^\d+(?:\.\d+)?(?!号$)(?!(?:[上下左右前后内外中]|[东南西北][侧边面]?)$)[一-龥]{1,2}$",
+                      r"^\d+#(?:楼|栋|座|单元)$",
+                      r"^-?(?:地下|[Bb])?\d+(?:[Ff]|层)$",
+                      r"^第\d+(?:批次?|层次?|次|期|区|栋|座|组|段|排)$",
+                      r"^(?:地下|[Bb])?\d+(?:[Ff]|层)?[-~〜—–至到](?:地下|[Bb])?\d+(?:[Ff]|层)$",
+                      r"^(?:备片|备用|备品|样片|样品)"],
+    "remark_words": ["合计", "小计", "总计", "共计", "汇总", "总数", "总片数", "累计", "统计", "运费", "单价", "金额",
+                     "定金", "订金", "余款"],
+    "remark_prefixes": ["注:", "注：", "备注"],
+    "size_words": ["合计", "小计", "总计", "汇总"],
+}
+#: 编号那一格是「3个」「5块」「156.55米」这种量词写法：附加计费、片数，不是一片玻璃（2026-11-09 复核 sheets-3：
+#: 合同表里「调弧3个 | 3 | 300元/个 | 900」原先被收成了玻璃）。这是读表的样子判据，不是可调的词表
+_QTY_WORD_RE = re.compile(r"\d+(?:\.\d+)?(?:个|块|片|米|件|套|根|张)")
+
+
+def _nfkc_compact(text: str) -> str:
+    return _compact(unicodedata.normalize("NFKC", str(text or "")))
+
+
+def _compile_patterns(items) -> tuple[re.Pattern, ...]:
+    """配置里写的正则一条条编译；写坏了的那一条不用、照旧读表（说进运行记录），别的照用。"""
+    out = []
+    for item in items:
+        if not isinstance(item, str) or not item.strip():
+            continue
+        try:
+            out.append(re.compile(item.strip()))
+        except re.error as exc:
+            import sys
+
+            print(f"[piece_table] check_rules.yaml 的 unsized_rows.skip_patterns 有一条写坏了，没用它：{item!r}（{exc}）",
+                  file=sys.stderr, flush=True)
+    return tuple(out)
+
+
+def _unsized_params(cfg: dict | None = None) -> dict:
+    """没写宽高的行收不收的那几格（`UNSIZED_DEFAULTS`）：先读 check_rules.yaml 的 `unsized_rows` 段，缺什么、写坏了用缺省。
+    `skip_patterns` 交回的是编译好的正则。一张表最多读一次，而且只在碰到编号那一格像个编号、宽高没写全的行时才读
+    （`_unsized_row`），别的表一次都不读配置。"""
+    if cfg is None:
+        try:
+            from bll.config import load_check_rules
+
+            cfg = load_check_rules() or {}
+        except Exception:  # noqa: BLE001 - 配置读不出：按缺省收，不让读表整个抛异常
+            cfg = {}
+    section = cfg.get("unsized_rows") if isinstance(cfg, dict) else None
+    if not isinstance(section, dict):
+        section = {}
+    out = {"max_qty": UNSIZED_DEFAULTS["max_qty"], "skip_patterns": _compile_patterns(UNSIZED_DEFAULTS["skip_patterns"])}
+    got = parse_num(section.get("max_qty"))
+    if got is not None and 1 <= got < 1e12:
+        out["max_qty"] = int(got)
+    # 四张词表：写成一张单子就照它（写空 = 这一道不挡），不是单子用缺省；比之前一律 NFKC、去空白（「注：」写全角半角都一样）
+    for key, given in (("skip_words", section.get("skip_words")), ("remark_words", section.get("remark_words")),
+                       ("remark_prefixes", section.get("remark_prefixes")), ("size_words", section.get("size_words"))):
+        items = given if isinstance(given, (list, tuple)) else UNSIZED_DEFAULTS[key]
+        out[key] = tuple(dict.fromkeys(w for w in (_nfkc_compact(x) for x in items) if w))
+    patterns = section.get("skip_patterns")
+    if isinstance(patterns, (list, tuple)):
+        out["skip_patterns"] = _compile_patterns(patterns)
+    return out
+
+
+def _junk_text_cells(sheet: xlrd.sheet.Sheet, r: int, cols: dict[str, int], knobs: dict) -> bool:
+    """这一行除编号、配置、序号以外的文字格像不像汇总 / 说明行（2026-11-09 第三轮，见 `UNSIZED_DEFAULTS` 的 `remark_words`）：
+    - 宽、高那一格只写着 `size_words`（「小计」「合计：」）→ 像；那两格别的字一律不看（「见图」「具体尺寸见图纸」照收）；
+    - 别的格子（备注、没有表头名的列、面积 / 单价 / 金额那几列写成字的、从这几列开头的合并格——xlrd 只在合并区左上角那一格给字）
+      里有 `remark_words`，或以 `remark_prefixes` 开头（「注：另有备片3片」「备注：…」）→ 像。"""
+    h_c, w_c = _col(cols, "height_mm"), _col(cols, "width_mm")
+    for c in (h_c, w_c):
+        if _nfkc_compact(_text(sheet, r, c)).rstrip(":") in knobs["size_words"]:
+            return True
+    own = {h_c, w_c, _col(cols, "glass_no"), _col(cols, "mark"), _col(cols, "config"), _col(cols, "seq")}
+    for c in range(sheet.ncols):
+        if c in own or sheet.cell(r, c).ctype != xlrd.XL_CELL_TEXT:
+            continue
+        text = _nfkc_compact(sheet.cell(r, c).value)
+        if text and (any(w in text for w in knobs["remark_words"]) or text.startswith(knobs["remark_prefixes"])):
+            return True
+    return False
+
+
+def _unsized_row(sheet: xlrd.sheet.Sheet, r: int, cols: dict[str, int], config: str,
+                 merged_config: dict[int, int], remark_c: int, price_c: int, amount_c: int,
+                 params: Callable[[], dict], *, height: float | None = None,
+                 width: float | None = None) -> PieceRow | None:
+    """宽高没写全、编号那一格有字、数量是正整数的一行 → 一片没写（全）尺寸的玻璃（见 `PieceTable.unsized`）；不像就回 None。
+    调用方只在表上有明写的「编号」列时才调（不认「位置」那种代用列，`PieceTable.no_from_position`）。
+    `height` / `width` 是调用方读到的那两格：只写了一格的（2026-11-09 第二轮）那一格照留，判据与两格都空着的一样。
+    两格都给了的（2026-11-09 第三轮：排在「合计」下面、宽高写全了的一片，或宽高写成「约1200」「1200mm」认出了数的一片）
+    数量那一格可以空着（同合计上面写全了宽高的行一样，空着就记空）；写了就照下面那条核。
+
+    2026-11-09 复核 sheets-3 收紧（原先只有一张十个词的黑名单，没写「共计」的附加计费、「汇总」「总片数」合计行、
+    分组行「二层 | 12」、落款「电话： | 13812345678」都被收成了玻璃，还继承上面那组的产品名称）：
+    - 编号要带数字、不带冒号、不以「注」开头、不是「3个」「5块」这种量词写法，也对不上 `skip_patterns`（分组、楼层、批次、备片）；
+    - 编号、配置、序号那几格里没有 `skip_words`（同日第二轮：宽高、备注不比，见 `UNSIZED_DEFAULTS`）；
+    - 宽、高那一格不是只写着 `size_words`（「小计」，2026-11-09 第三轮）；别的文字格（备注、没有表头名的列、从这几列开头的合并格）
+      里没有 `remark_words`、也不以 `remark_prefixes` 开头（2026-11-09 第三轮：手编号的表编号那一格只是流水号，「运费另计」「合计」
+      「注：另有备片3片」写在备注里，第二轮把这几行收成了玻璃）；
+    - 数量是 1～`max_qty` 的整数（宽高两格都给了的可以空着）；
+    - 单价那一格不是「300元/个」这种字（那是附加计费）；写了金额就要有面积（只有金额的是一笔费用）。
+    这一行自己写着的面积、单价、金额照读（2026-11-09 复核 sheets-5：原先只取编号、数量、备注，原件写着的数丢了）。
+    `params` 交回那几格（`_unsized_params`），编号那几道过了才调——空行不为它读配置。"""
+    no = _glass_no(sheet, r, cols).strip()
+    norm_no = _nfkc_compact(no)
+    if (not norm_no or not re.search(r"\d", norm_no) or ":" in norm_no
+            or norm_no.startswith("注") or _QTY_WORD_RE.search(norm_no)):
+        return None
+    knobs = params()
+    if any(p.search(norm_no) for p in knobs["skip_patterns"]):
+        return None
+    own_config = ""
+    if "config" in cols:
+        own_config = _text(sheet, r, cols["config"])
+        if not own_config and r in merged_config:
+            own_config = _text(sheet, merged_config[r], cols["config"])
+    norm_config = _nfkc_compact(own_config)
+    norm_seq = _nfkc_compact(_text(sheet, r, _col(cols, "seq")))
+    if any(w in norm_no or w in norm_config or w in norm_seq for w in knobs["skip_words"]):
+        return None
+    if _junk_text_cells(sheet, r, cols, knobs):
+        return None
+    qty = _num(sheet, r, _col(cols, "qty"))
+    if qty is None and height is not None and width is not None:
+        pass                                     # 宽高写全了的一片：数量空着就记空（同合计上面写全了宽高的行）
+    elif qty is None or qty < 1 or qty != int(qty) or qty > knobs["max_qty"]:
+        return None
+    if 0 <= price_c < sheet.ncols and sheet.cell(r, price_c).ctype == xlrd.XL_CELL_TEXT:
+        price_text = _nfkc_compact(sheet.cell(r, price_c).value)
+        if "元" in price_text and "/" in price_text:
+            return None
+    area = _num(sheet, r, _col(cols, "total_area_m2"))
+    amount = _num(sheet, r, amount_c)
+    if amount is not None and area is None:
+        return None
+    seq = _num(sheet, r, _col(cols, "seq"))
+    return PieceRow(
+        product_config=own_config or config, glass_no=no, seq=int(seq) if seq is not None else None,
+        width_mm=width, height_mm=height,
+        qty=int(qty) if qty is not None else None, total_area_m2=area, unit_price=_num(sheet, r, price_c), amount=amount,
+        remark=_text(sheet, r, remark_c) if remark_c >= 0 else "",
+        radius_mm=_radius(sheet, r, _col(cols, "radius")) if "radius" in cols else None)
+
+
 def _after_colon(text: str) -> str:
     return re.split(r"[：:]", text, maxsplit=1)[-1].strip()
 
@@ -240,6 +473,25 @@ POSITION_HEADERS = ("位置", "使用部位", "安装部位", "使用位置", "�
 #: 「高度」「宽度」开头的照旧另认。「宽边」「高差」这类不算
 _HEIGHT_RE = re.compile(r"^高(?:[（(]|[Hh](?![A-Za-z])|$)")
 _WIDTH_RE = re.compile(r"^宽(?:[（(]|[Ww](?![A-Za-z])|$)")
+#: 弯钢半径那一列认这几种表头——括号里的单位、结尾的「mm」「R」去掉之后整格等于其中一个（2026-11-09 复核 sheets-10 / checkui-8）。
+#: 原先「以『半径』开头或结尾」都算，「圆角半径」「倒角半径」「孔半径」「R角半径」被读成弯钢半径，平的淋浴房玻璃转合同时
+#: 编号下写「R50」、配置许写「弯」；表头带单位的「弯钢半径(mm)」又整列不认。
+#: 「半径」开头的（「半径值」「半径大小」「半径(mm)」）照旧认，同改动之前（2026-11-09 第二轮：第一轮收成整格相等，这几种被漏掉了）
+RADIUS_HEADERS = ("半径", "弯钢半径", "弯弧半径", "弯曲半径", "曲率半径")
+#: 表头里带这两样字的是圆角、倒角、R角、转角、孔的半径，不是弯钢半径（「半径（圆角）」也不算）
+_NOT_BENDING_RADIUS_RE = re.compile(r"[角孔]")
+
+
+def _is_radius_header(compact: str) -> bool:
+    name = unicodedata.normalize("NFKC", compact)
+    if _NOT_BENDING_RADIUS_RE.search(name):
+        return False
+    if name.startswith("半径"):
+        return True
+    name = re.sub(r"\([^()]*\)", "", name)                    # 「(mm)」「(R)」（NFKC 之后全角括号已是半角）
+    name = re.sub(r"(?:/?mm|/?毫米)$", "", name, flags=re.IGNORECASE)
+    name = re.sub(r"[Rr]$", "", name)                          # 「半径R」「曲率半径R」
+    return name in RADIUS_HEADERS
 
 
 def _merged_lookup(sheet: xlrd.sheet.Sheet, col: int) -> dict[int, int]:
@@ -269,7 +521,7 @@ def _map_header_cell(compact: str, cols: dict[str, int], c: int) -> None:
         put("glass_no_alt")                 # 员工合同编号列写的正是它）；表上另有「编号」列时让它（见 `_locate_header`）
     elif compact in ("配置", "玻璃配置", "产品配置"):   # 一行一个配置的表（报价单）；「规格」不算：订货明细上它是压在高度宽度上面的合并表头
         put("config")
-    elif compact.startswith("半径"):
+    elif _is_radius_header(compact):        # 「半径」「弯钢半径」（2026-11-09 武清员工尺寸表）「弯钢半径(mm)」；圆角半径不算
         put("radius")
     elif compact.startswith("高度") or _HEIGHT_RE.match(compact):
         put("height_mm")
@@ -294,8 +546,8 @@ def _map_header_cell(compact: str, cols: dict[str, int], c: int) -> None:
         put("remark")
 
 
-def _locate_header(sheet: xlrd.sheet.Sheet) -> tuple[int, int, dict[str, int]] | None:
-    """找表头。返回 (表头行, 明细起始行, 列位映射)；不是这种表体返回 None。
+def _locate_header(sheet: xlrd.sheet.Sheet) -> tuple[int, int, dict[str, int], bool] | None:
+    """找表头。返回 (表头行, 明细起始行, 列位映射, 编号列是不是「位置」那种代用列)；不是这种表体返回 None。
 
     尺寸列可能在表头行本身（合同版），也可能在次行（订单版，压在合并的「规格」下面），
     两处都扫；用了次行的话明细就从表头行 +2 开始。
@@ -310,9 +562,11 @@ def _locate_header(sheet: xlrd.sheet.Sheet) -> tuple[int, int, dict[str, int]] |
                 _map_header_cell(t, cols, c)
         alt = cols.pop("glass_no_alt", None)
         loose = False
+        position_no = False
         if alt is not None and "glass_no" not in cols:
             cols["glass_no"] = alt
             loose = texts.get(alt) != "位置"
+            position_no = True      # 2026-11-09 复核 sheets-9：记下来，这种表不收没写宽高的行
         alt = cols.pop("unit_price_alt", None)
         if alt is not None and "unit_price" not in cols:
             cols["unit_price"] = alt
@@ -335,7 +589,7 @@ def _locate_header(sheet: xlrd.sheet.Sheet) -> tuple[int, int, dict[str, int]] |
             continue                      # 有「编号」但没尺寸列：不是这种表体
         if "qty" not in cols and "total_area_m2" not in cols:
             continue                      # 连数量和面积都没有，认不得
-        return r, r + (2 if used_sub_row else 1), cols
+        return r, r + (2 if used_sub_row else 1), cols, position_no
     return None
 
 
@@ -412,8 +666,14 @@ def find_piece_table(sheet: xlrd.sheet.Sheet) -> PieceTable | None:
     found = _locate_header(sheet)
     if found is None:
         return None
-    header_row, data_row, cols = found
-    table = PieceTable(header_row=header_row, cols=cols)
+    header_row, data_row, cols, position_no = found
+    table = PieceTable(header_row=header_row, cols=cols, no_from_position=position_no)
+    knobs: list[dict] = []                        # 没写宽高的行收不收那两格：要用时才读、一张表读一次
+
+    def unsized_knobs() -> dict:
+        if not knobs:
+            knobs.append(_unsized_params())
+        return knobs[0]
 
     h_c, w_c = cols["height_mm"], cols["width_mm"]
     price_c, amount_c, remark_c = (_col(cols, "unit_price"), _col(cols, "amount"),
@@ -485,7 +745,7 @@ def find_piece_table(sheet: xlrd.sheet.Sheet) -> PieceTable | None:
                 unit_price=_num(sheet, r, price_c),
                 amount=_num(sheet, r, amount_c),
                 remark=_text(sheet, r, remark_c) if remark_c >= 0 else "",
-                radius_mm=_num(sheet, r, _col(cols, "radius")) if "radius" in cols else None,
+                radius_mm=_radius(sheet, r, _col(cols, "radius")) if "radius" in cols else None,
             ))
             continue
 
@@ -497,5 +757,21 @@ def find_piece_table(sheet: xlrd.sheet.Sheet) -> PieceTable | None:
 
         if first.startswith("注") or first.startswith("备注"):
             table.notes.append(first_text)
+            continue
+
+        # 宽高没写全、写了编号和数量的一行（2026-11-09 武清 S 弧；同日第二轮：只空着宽或只空着高的也算，读到的那一格照留）：
+        # 只记进 `unsized`，`rows`、附加计费、备注一行不动。排在附加计费与备注两道之后（2026-11-09 复核 sheets-3：原先排在前面，
+        # 「注：本单另有备片 | 3」进不了 notes）；「合计」下面的不继承上面那组的产品名称（合计把那几组收了口，这一格空着就是没写）。
+        # 2026-11-09 第三轮：「合计」「总计」下面宽高写全了的一行也进 `unsized`（宽高照留、记着排在合计下面，不拿去跟合计对账）——
+        # 原先整行丢掉，核对报告说「核对框 2 里没有这一号」，只写了一格的却说「没写高」；宽高写成「约1200」「1200mm」的那一格
+        # 在这一路照 `_size_text` 认出数来（缺省读法不收 `unsized`，`rows` 照旧只认 `_num`，逐字不变）
+        if "glass_no" in cols and not position_no and (height is None or width is None or table_done):
+            loose = _unsized_row(sheet, r, cols, "" if table_done else config, merged_config, remark_c,
+                                 price_c, amount_c, unsized_knobs,
+                                 height=height if height is not None else _size_text(sheet, r, h_c),
+                                 width=width if width is not None else _size_text(sheet, r, w_c))
+            if loose is not None:
+                table.unsized.append(loose)
+                table.unsized_at.append((len(table.rows), table_done))
 
     return table

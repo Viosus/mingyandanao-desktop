@@ -81,7 +81,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from bll.dwg.dxf_reader import strip_text_codes
+from bll.dwg.dxf_reader import mtext_plain, strip_text_codes
 from bll.dwg.geom import anchor, dropped_tch, dwg_params, flip, tags_of, xy
 from bll.dwg.pdf_scale import is_scale_pair
 
@@ -455,7 +455,7 @@ def read_sheet_index(path: str | Path, *, doc=None, params: dict | None = None
 def _place_text(e, kind: str, owners_of, out: SheetIndex) -> None:
     if kind == "MTEXT":
         try:
-            raw = e.plain_text()             # MTEXT 的反斜杠族格式码只有它剥得掉
+            raw = mtext_plain(e)             # MTEXT 的反斜杠族格式码只有它剥得掉
         except Exception:                    # noqa: BLE001 - 畸形 MTEXT 退回原文
             raw = str(getattr(e.dxf, "text", "") or "")
     else:
@@ -619,7 +619,7 @@ def _geometric_frames(space, cfg: dict
     for e in space.query("TEXT MTEXT"):
         if e.dxftype() == "MTEXT":
             try:
-                raw = e.plain_text()
+                raw = mtext_plain(e)
             except Exception:                # noqa: BLE001 - 畸形 MTEXT 退回原文
                 raw = str(getattr(e.dxf, "text", "") or "")
             h = float(getattr(e.dxf, "char_height", 0) or 0)

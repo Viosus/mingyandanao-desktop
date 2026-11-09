@@ -888,6 +888,14 @@ def check_drawing_crossref(ctx: CheckContext, params: dict) -> list[CheckFinding
                 rule_id, params,
                 f"料单点名了图号「{no}」，但给来的图纸里都没有这一号——图可能没给全",
                 expected=f"某张图纸含图号 {no}", actual="图纸里未找到", where=where))
+    if not listed:
+        # 料单一个加工图编号都没读出来（2026-11-09 武清：员工的尺寸表只有配置 / 编号 / 尺寸，没有「加工图编号」这一列）：
+        # 图纸上读出的图号（节点图图框里的 WS3-106 这类）没有可比的，逐个报「料单里没有这一号」全是假话。
+        # 说「没读出」不说「没写」（2026-11-09 复核 checkui-5）：逐片表体那种版式（`piece_table`）不读加工图编号那一列，
+        # 表上真写了的时候「没写」是替原件说话（铁律 3）
+        if drawn:
+            findings.append(_info(rule_id, f"料单里没读出加工图编号，图纸上的 {len(drawn)} 个图号没得比"))
+        return findings
     for no, fname in sorted(drawn.items()):
         if no not in listed:
             findings.append(_finding(

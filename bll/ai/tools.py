@@ -1380,9 +1380,10 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              "order 订单、contract 加工承揽合同（附明细）、contract_flat 合同（不附明细）、"
              "detail 订货明细、statement 对账单（带序号）、statement_plain 对账单（不带序号）；"
              "转 Word 时 layout 填 big_contract 是工程玻璃定作加工合同（大合同）；"
-             "另外三种不经过版式表：same 照原样排版（一份 PDF 搬成一模一样的 Excel）、"
-             "glass_takeoff 玻璃尺寸统计（DWG/DXF 幕墙立面图）、drawing_sheets 图纸清单（DWG/DXF：玻璃 / 小图 / 图号对照），"
-             "这三种 target 都填 excel；留空就由模型看着整理。转出来的文件会直接摆在对话里让用户点开。"
+             "另外四种不经过版式表：same 照原样排版（一份 PDF 搬成一模一样的 Excel）、"
+             "glass_takeoff 玻璃尺寸统计（DWG/DXF 幕墙立面图）、drawing_sheets 图纸清单（DWG/DXF：玻璃 / 小图 / 图号对照）、"
+             "detail_takeoff 玻璃尺寸表（DWG/DXF 加工图：插件出的一片一张详图，直接出配置 / 编号 / 弯钢半径 / 宽 / 高 / 数量 / 面积那张表），"
+             "这四种 target 都填 excel；留空就由模型看着整理。转出来的文件会直接摆在对话里让用户点开。"
              "转 CAD（DXF）这里做不了，要去整理页定比例。直接执行，不弹确认卡",
              _p({"file_ids": {"type": "array", "items": {"type": "integer"},
                               "description": "要转的文件编号，可以几份一起转成一份；不传 = 用户本会话刚放进来的那几份"},

@@ -49,6 +49,9 @@ class AnyDrawing:
     pieces: object = None
     features: object = None
     digest: list[str] = field(default_factory=list)
+    #: 加工图插件那种「一片一张详图」（`bll.dwg.detail_frames.DetailIndex`，已并进 `features`）；认出了编号表、
+    #: 一片都没按详图读时 `notes` 里是原因，`_pieces_said` 照它说（2026-11-09 复核 reader-11）
+    details: object = None
 
 
 def open_any_drawing(path: str | Path, *,
@@ -273,6 +276,7 @@ def _open_cad_full(src: Path, fmt: str, *, max_dxf_mb: float = 0, should_stop=No
     fx = getattr(read, "features", None)
     if fx is not None and getattr(fx, "ok", False):
         out.features = fx
+    out.details = getattr(read, "details", None)
     if out.readable:
         out.note = (f"读出 {len(out.texts)} 条图内文字"
                     + (f"、{len(out.drawing_nos)} 个图号" if out.drawing_nos else "")
@@ -283,16 +287,48 @@ def _open_cad_full(src: Path, fmt: str, *, max_dxf_mb: float = 0, should_stop=No
 
 
 def _pieces_said(d: AnyDrawing) -> str:
-    """「，图上整理出 73 种玻璃编号共 194 片」（数据，2026-11-04）。一片都没有就空串。"""
+    """「，图上整理出 73 种玻璃编号共 194 片」（数据，2026-11-04）。一片都没有就空串。
+
+    加工图插件那种「一片一张详图」（2026-11-09 武清）：按编号表认出的那几片说一句；图上别处没编号的轮廓（立面排布、节点图）不数
+    ——原先这里写「按轮廓读出 167 片」，其实 79 片。程序从图上整理出的玻璃编号（`pieces`）与框外按轮廓读出的带编号的玻璃
+    也照说（2026-11-09 复核 reader-13：原先有详图就只报详图，跨框比对拿的却还有框外那几片）。
+    认出了编号表、一片都没按详图读时，把原因接在后面（2026-11-09 复核 reader-11：原先只进出表的说明页，核对框里一个字都看不到）。
+    没有编号表的图纸逐字照旧。"""
+    parts: list[str] = []
     px = d.pieces
     if px is not None and getattr(px, "pieces", None):
         total = getattr(px, "total_qty", None)
-        return (f"，图上整理出 {len(px.pieces)} 种玻璃编号"
-                + (f"共 {total} 片" if total else ""))
+        parts.append(f"图上整理出 {len(px.pieces)} 种玻璃编号" + (f"共 {total} 片" if total else ""))
     fx = d.features
-    if fx is not None and getattr(fx, "figures", None):
-        return f"，图上按轮廓读出 {len(fx.figures)} 片玻璃"
-    return ""
+    figs = list(getattr(fx, "figures", None) or []) if fx is not None else []
+    detail = [f for f in figs if getattr(f, "detail", None) is not None]
+    if detail:
+        total = sum(f.qty for f in detail if f.qty is not None)
+        said = ("" if parts else "图上") + f"按编号表读出 {len(detail)} 片加工详图" + (f"共 {total} 块" if total else "")
+        numbered = [f for f in figs if getattr(f, "detail", None) is None and str(getattr(f, "glass_no", "") or "").strip()]
+        if numbered:
+            said += f"、框外按轮廓读出 {len(numbered)} 片带编号的玻璃"
+        parts.append(said)
+    elif figs and not parts:
+        parts.append(f"图上按轮廓读出 {len(figs)} 片玻璃")
+    out = ("，" + "；".join(parts)) if parts else ""
+    notes = list(getattr(d.details, "notes", None) or []) if d.details is not None else []
+    has_numbered = bool(px is not None and getattr(px, "pieces", None)) or any(
+        str(getattr(f, "glass_no", "") or "").strip() for f in figs)
+    if notes and not detail and not has_numbered:
+        # 图上一片带编号的玻璃都没读出来、编号表却有话要说：原因就是它（图纸别处已经读出带编号的玻璃时不添这句）。
+        # 那几句自己以「，没按详图读。」收尾，接在「没按加工详图读：」后面时去掉，别说两遍（2026-11-09 第二轮复核）
+        out += ("；" if out else "，") + "没按加工详图读：" + "；".join(_detail_reason(n) for n in notes)
+    return out
+
+
+_NOT_READ_TAIL = "，没按详图读"
+
+
+def _detail_reason(note: str) -> str:
+    """`detail_frames` / `merge_details` 的一句原因 → 接在「没按加工详图读：」后面的样子：去掉句号和收尾的「，没按详图读」。"""
+    s = str(note or "").rstrip("。")
+    return s[:-len(_NOT_READ_TAIL)] if s.endswith(_NOT_READ_TAIL) else s
 
 
 def _add_pdf_figures(out: AnyDrawing, src: Path, *, read_dims: bool, should_stop=None) -> None:

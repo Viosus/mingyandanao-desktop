@@ -183,7 +183,9 @@ def test_the_glass_takeoff_is_never_handed_to_the_model_without_a_drawing(tmp_pa
     txt = tmp_path / "说明.txt"
     txt.write_text("一段字\n", encoding="utf-8")
     page.open_path(str(txt))
-    assert page._current_option() != "glass_takeoff", "不是图纸时这一条不在"   # noqa: SLF001
+    # 2026-11-09 起放进不是图纸的这一条照样选着（原先悄悄换成「不指定」、点确认就交给模型），转不了的原因写在提示条上
+    assert page._current_option() == "glass_takeoff", "选着的不被悄悄换掉"   # noqa: SLF001
+    assert page._convert_blocked("xlsx") == "框里还没有图纸。"            # noqa: SLF001
     # 就算还停在它上面，确认转换也不把它当版式交给模型
     page._layout_combo.blockSignals(True)                              # noqa: SLF001
     seen = []

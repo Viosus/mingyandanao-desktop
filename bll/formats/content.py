@@ -59,6 +59,15 @@ Excel、DWG/DXF），用代码把文字抽出来，只把文字发给模型；�
 ——后两种走 `_read_sheet` 同一条路（`table_read` 认 "html" / "xmlss"），逐格读、不叫模型。
 原先 .doc 一律回「读不了：另存为 .docx」，假 Excel 回「这种文件还不会读」。加了打开密码的 xls 现在说是加了密
 （`_sheet_why`），不再说「可能是空的」。
+
+2026-11-09 武清（用户：员工那张尺寸表打成 PDF 放进核对框，一张图纸都核对不上）：
+- **打印出来的逐片明细表照文字版读**：表格线把路径分段推过了「图纸」那道线，判档说它是矢量图纸，原先于是不划表、
+  还挂一句「图上散着的标注，本来就不是一张表」。`read_content` 认出它其实是一张表（`registry._pdf_page_one_is_a_piece_list`，
+  只用 pdfium，判据同导入与核对框的 `legacy_kind`）就照文字版读；写着任务单 / 合同抬头的那种照旧（别为它们多划几十页表）。
+  判档 `classify_pdf` 一点没动，格式页转 CAD 照旧。
+- **划表看裁剪框**（`_page_tables`）：一格装不下的字照样写进内容流、只给冒出格子的那几个字套一个就是那一格的裁剪框，
+  pdfplumber 不看裁剪框、按字的中心分格，于是配置开头的「1」掉了、结尾的「)」跑进隔壁编号那一格。有字压着格子线的表
+  问 pdfium 每个字的裁剪框，裁剪框正好是一格的字归那一格；别的表照旧由 pdfplumber 自己划，一个字都不变。
 """
 
 from __future__ import annotations
@@ -214,6 +223,13 @@ def read_content(path: str | Path, *, known: Sniff | None = None,
     """
     p = Path(str(path))
     got = known if known is not None and known.path == str(p) else sniff(p)
+    if got.kind == "pdf_vector" and _printed_piece_list(p):
+        # 一张从 Excel 打成的逐片明细表（2026-11-09 武清：员工尺寸表 1625 段表格线过了「图纸」那道线）：照文字版读——
+        # 按版面划表、不挂「图上散着的标注」那一句、不按轮廓在表格线里找玻璃。判据只此一份（`registry` 那一句，
+        # 导入、核对框、收件箱的 `legacy_kind` 用的也是它）；只认这一种，写着任务单 / 合同抬头的照旧（别为它们多划几十页表）
+        from dataclasses import replace
+
+        got = replace(got, kind="pdf_text")
     out = Content(path=str(p), kind=got.kind)
     if got.kind not in READABLE_KINDS:
         out.note = got.why or f"「{p.name}」这种文件这一页还不会读。"
@@ -244,6 +260,18 @@ def read_content(path: str | Path, *, known: Sniff | None = None,
         out.ok = False
         out.note = out.note or f"这份文件打不开或读不了（可能损坏或加了密）：{p.name}"
     return out
+
+
+def _printed_piece_list(p: Path) -> bool:
+    """判档说是矢量图纸、其实是一张打印出来的逐片明细表（`registry._pdf_page_one_is_a_piece_list`，只用 pdfium）。
+    判不出就当不是（照图纸读，老行为）。"""
+    try:
+        from bll.parsers.registry import _pdf_page_one_is_a_piece_list  # noqa: PLC2701 - 同仓，判据只此一份
+
+        return bool(_pdf_page_one_is_a_piece_list(p))
+    except Exception as exc:  # noqa: BLE001 - 判不出照图纸读
+        print(f"[content] 判 {p.name} 是不是明细表没成: {exc!r}", file=sys.stderr, flush=True)
+        return False
 
 
 # ---------------------------------------------------------------- 各格式
@@ -1258,6 +1286,7 @@ def _pdf_tables(p: Path, cfg: dict,
         import pdfplumber
     except ImportError:
         return {}, {}
+    clips = _CellClips(p)
     try:
         with pdfplumber.open(str(p)) as pdf:
             for i, page in enumerate(pdf.pages, start=1):
@@ -1267,7 +1296,7 @@ def _pdf_tables(p: Path, cfg: dict,
                 if how:
                     tilted[i] = how
                     continue
-                for raw in page.extract_tables() or []:
+                for raw in _page_tables(page, i, clips):
                     grid = [[("" if c is None else str(c).replace("\n", " ").strip())
                              for c in row] for row in raw]
                     grid = [r for r in grid if any(c for c in r)]
@@ -1276,7 +1305,323 @@ def _pdf_tables(p: Path, cfg: dict,
     except Exception as exc:  # noqa: BLE001 - 划不出表不该让整份读取失败
         print(f"[content] pdfplumber 划表失败 {p}: {exc!r}", file=sys.stderr, flush=True)
         return {}, {}
+    finally:
+        clips.close()
     return out, tilted
+
+
+# ---- 被裁进一格的字（2026-11-09 武清员工尺寸表，第二轮 pdf2）
+#
+# Excel 打 PDF 时，一格装不下的字（合并格里的长配置「12弯钢化Low-e+12Ar+…（双中空全超白玻璃)」）照样整串写进内容流，
+# 只给冒出格子的那几个字套一个**裁剪框**（就是那一格），所以纸上看不见它们。pdfplumber 不看裁剪框、只按每个字的中心分格：
+# 开头的「1」中心落在表的左边线外面，整个丢掉（「12弯钢化」读成「2弯钢化」，厚度错了）；结尾的「)」中心落进右边编号那一格
+# （「)示范区1F-立面玻璃6」「)\n玻璃-17」）。根子是**没看裁剪框**，修法就照 PDF 自己说的：一个字的裁剪框正好是一格，它就是
+# 那一格的字（`_CellClips` 问 pdfium 每个字的裁剪框，`_move_into_clip_cells` 归格）。
+# 只在一张表里真有字压着格子线（字框越过它那一格的左右边、或一头在表外）时才去问 pdfium（`_cut_at_cells`），别的表照旧交给
+# pdfplumber 自己划（`Table.extract`），一个字都不变；裁剪框不是一格那么大的（整页、整张表的裁剪框）不动。
+# 不能按「连着写的一串字」整串搬：这份 PDF 里每个字都是单独的文字对象，「)」和后面「示范区…」之间还叠了 0.2 pt，
+# 连串必把编号整串搬进配置那一格（复核时实测过）。
+
+#: 字框越过它那一格的左右边（或表的外框）超过字宽 / 字号的这么多，才算压着格子线
+_CUT_MARGIN = 0.05
+#: 裁剪框四边各放宽这么多 pt 还套得进某一格，才算「裁进了那一格」（pdfplumber 的格子边按线的位置吸附过，差零点几）
+_CLIP_TOL = 2.0
+#: 两边按内容流的先后逐字对上时，至少要有这么多对、其中这么多原点差一样，才认这一页对上了
+_CLIP_PAIRS_MIN = 8
+_CLIP_PAIRS_SHARE = 0.6
+
+
+def _page_tables(page, page_no: int, clips: "_CellClips") -> list:
+    """这一页划出的表（同 `page.extract_tables()` 的样子：每格一个字串，合并格空出来的位置是 None）。
+    有字被裁进一格的表按裁剪框归格（见上面那一段），别的表原样交给 pdfplumber。"""
+    from pdfplumber.table import TableSettings
+
+    tset = TableSettings.resolve(None)
+    kwargs = dict(tset.text_settings or {})
+    out: list = []
+    state: dict = {}
+    for table in page.find_tables(tset):
+        try:
+            grid = _clipped_grid(table, page, page_no, clips, kwargs, state)
+        except Exception as exc:  # noqa: BLE001 - 归格这一步出错就照 pdfplumber 原样划，别把整份的表都丢了
+            print(f"[content] 第 {page_no} 页按裁剪框归格没成: {exc!r}", file=sys.stderr, flush=True)
+            grid = None
+        out.append(grid if grid is not None else table.extract(**kwargs))
+    return out
+
+
+def _clipped_grid(table, page, page_no: int, clips: "_CellClips", kwargs: dict, state: dict):
+    """这张表有字被裁进一格、而且真挪了字时按裁剪框重拼的格子；不用重拼回 None（调用方照 pdfplumber 原样划）。
+    `state` 同一页几张表共用（这一页的字、问到的裁剪框只取一次）。"""
+    if "chars" not in state:
+        state["chars"] = list(page.chars or [])
+    chars = state["chars"]
+    rows = table.rows
+    where = _char_cells(chars, rows, table.bbox)
+    if not _cut_at_cells(chars, where, rows, table.bbox):
+        return None
+    if "clips" not in state:
+        state["clips"] = clips.of_page(page, page_no, chars)
+    if not state["clips"] or not _move_into_clip_cells(where, rows, state["clips"]):
+        return None
+    return _cell_texts(chars, where, rows, kwargs)
+
+
+def _char_cells(chars: list, rows, tbox) -> list:
+    """每个字落在哪一格 (行, 列)，不在表里是 None。判法同 pdfplumber `Table.extract`：字框中心，先看那一行的外框、
+    再看格子，左闭右开——没被挪过的字分到哪一格与 pdfplumber 一模一样。"""
+    tx0, ttop, tx1, tbottom = tbox
+    table_rows = [(row.bbox, [(c, cell) for c, cell in enumerate(row.cells) if cell is not None]) for row in rows]
+    out: list = []
+    for ch in chars:
+        h = (ch["x0"] + ch["x1"]) / 2
+        v = (ch["top"] + ch["bottom"]) / 2
+        at = None
+        if tx0 <= h <= tx1 and ttop <= v <= tbottom:
+            for r, (rb, cells) in enumerate(table_rows):
+                if not (rb[0] <= h < rb[2] and rb[1] <= v < rb[3]):
+                    continue
+                for c, cell in cells:
+                    if cell[0] <= h < cell[2] and cell[1] <= v < cell[3]:
+                        at = (r, c)
+                        break
+                if at is not None:
+                    break
+        out.append(at)
+    return out
+
+
+def _cut_at_cells(chars: list, where: list, rows, tbox) -> bool:
+    """这张表里有没有字压着格子线：字框越过它那一格的左右边，或者中心在表外、字框却压着表的左右外框（行在表的上下范围里）。"""
+    cell_of = {(r, c): cell for r, row in enumerate(rows) for c, cell in enumerate(row.cells) if cell is not None}
+    for ch, at in zip(chars, where):
+        if not str(ch.get("text") or "").strip():
+            continue
+        pad = _CUT_MARGIN * max(ch["x1"] - ch["x0"], float(ch.get("size") or 0.0))
+        if at is None:
+            v = (ch["top"] + ch["bottom"]) / 2
+            if tbox[1] <= v <= tbox[3] and ch["x1"] > tbox[0] + pad and ch["x0"] < tbox[2] - pad:
+                return True
+            continue
+        cell = cell_of[at]
+        if ch["x0"] < cell[0] - pad or ch["x1"] > cell[2] + pad:
+            return True
+    return False
+
+
+def _move_into_clip_cells(where: list, rows, clip_of: dict) -> int:
+    """裁剪框正好套得进某一格的字归到那一格（`where` 就地改）。返回挪了几个字。"""
+    cells = [((r, c), cell) for r, row in enumerate(rows) for c, cell in enumerate(row.cells) if cell is not None]
+    home_of: dict = {}
+    moved = 0
+    for k, rect in clip_of.items():
+        if k >= len(where):
+            continue
+        key = tuple(round(float(v), 1) for v in rect)
+        if key not in home_of:
+            home_of[key] = next((at for at, cell in cells
+                                 if rect[0] >= cell[0] - _CLIP_TOL and rect[1] >= cell[1] - _CLIP_TOL
+                                 and rect[2] <= cell[2] + _CLIP_TOL and rect[3] <= cell[3] + _CLIP_TOL), None)
+        home = home_of[key]
+        if home is not None and where[k] != home:
+            where[k] = home
+            moved += 1
+    return moved
+
+
+def _cell_texts(chars: list, where: list, rows, kwargs: dict) -> list:
+    """按 `where` 分好的字拼出每一格（拼字同 pdfplumber `Table.extract`：`utils.extract_text`，字照页面上的先后交）。"""
+    from pdfplumber import utils as plumb_utils
+
+    buckets: dict = {}
+    for ch, at in zip(chars, where):
+        if at is not None:
+            buckets.setdefault(at, []).append(ch)
+    grid: list = []
+    for r, row in enumerate(rows):
+        line: list = []
+        for c, cell in enumerate(row.cells):
+            if cell is None:
+                line.append(None)
+                continue
+            got = buckets.get((r, c))
+            line.append(plumb_utils.extract_text(got, **kwargs) if got else "")
+        grid.append(line)
+    return grid
+
+
+class _CellClips:
+    """按需开一次 pdfium，问某一页每个字的裁剪框，换成 pdfplumber 那一页的坐标（只认没转过的页、横着写的字）。
+
+    两边按内容流的先后逐字对上，取出现最多的原点差（页面的 MediaBox 不在原点时两边差一个常数），再按「字 + 原点」配对；
+    对不上的字不给裁剪框（照 pdfplumber 原样分格）。pdfium 的每一句都在锁里（`bll/pdfium_guard`），一页一段。"""
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(str(path))
+        self.doc = None
+        self.failed = False
+
+    def close(self) -> None:
+        if self.doc is None:
+            return
+        from bll import pdfium_guard
+
+        with pdfium_guard.held():
+            pdfium_guard.close_quietly(self.doc)
+        self.doc = None
+
+    def of_page(self, page, page_no: int, chars: list) -> dict:
+        """{pdfplumber 那一页 `chars` 里的下标: (x0, top, x1, bottom) 裁剪框}。问不到就是空的。"""
+        if self.failed or int(getattr(page, "rotation", 0) or 0) % 360:
+            return {}
+        try:
+            glyphs = self._glyphs(page_no)
+        except Exception as exc:  # noqa: BLE001 - 问不到裁剪框就照 pdfplumber 原样分格
+            print(f"[content] 问 {self.path.name} 第 {page_no} 页的裁剪框没成: {exc!r}", file=sys.stderr, flush=True)
+            self.failed = True
+            return {}
+        try:
+            return _match_clips(page, chars, glyphs)
+        except Exception as exc:  # noqa: BLE001 - 配不上就照 pdfplumber 原样分格
+            print(f"[content] {self.path.name} 第 {page_no} 页的裁剪框配不上: {exc!r}", file=sys.stderr, flush=True)
+            return {}
+
+    def _glyphs(self, page_no: int) -> list:
+        """pdfium 那边这一页每个字：(字, 原点 x, 原点 y, 裁剪框 (左, 下, 右, 上) 或 None)，页面坐标、y 向上。"""
+        import ctypes
+
+        import pypdfium2 as pdfium
+        import pypdfium2.raw as raw
+
+        from bll import pdfium_guard
+
+        out: list = []
+        with pdfium_guard.held():
+            if self.doc is None:
+                self.doc = pdfium.PdfDocument(str(self.path))
+            if not 1 <= page_no <= len(self.doc):
+                return out
+            page = self.doc[page_no - 1]
+            try:
+                textpage = page.get_textpage()
+                try:
+                    x, y = ctypes.c_double(), ctypes.c_double()
+                    fx, fy = ctypes.c_float(), ctypes.c_float()
+                    seen: dict = {}
+                    for i in range(int(textpage.count_chars())):
+                        if i and i % 4096 == 0:
+                            pdfium_guard.breathe()
+                        if raw.FPDFText_IsGenerated(textpage.raw, i) == 1:
+                            continue
+                        code = int(raw.FPDFText_GetUnicode(textpage.raw, i) or 0)
+                        if not code or chr(code).isspace():
+                            continue
+                        if not raw.FPDFText_GetCharOrigin(textpage.raw, i, ctypes.byref(x), ctypes.byref(y)):
+                            continue
+                        obj = raw.FPDFText_GetTextObject(textpage.raw, i)
+                        oid = ctypes.cast(obj, ctypes.c_void_p).value if obj else None
+                        if oid is None:
+                            rect = None
+                        elif oid in seen:
+                            rect = seen[oid]
+                        else:
+                            rect = seen[oid] = _clip_rect(raw, obj, fx, fy)
+                        out.append((chr(code), float(x.value), float(y.value), rect))
+                finally:
+                    textpage.close()
+            finally:
+                page.close()
+        return out
+
+
+def _clip_rect(raw, obj, fx, fy):
+    """在锁里调：一个页面对象的裁剪框（各条裁剪路径外框的交集，页面坐标、y 向上）；没有裁剪返回 None。
+    裁剪路径归页面所有，不用自己释放（pdfium 文档：FPDFPageObj_GetClipPath 交回的句柄关页时一起收）。"""
+    import ctypes
+
+    clip = raw.FPDFPageObj_GetClipPath(obj)
+    if not clip:
+        return None
+    box = None
+    for pi in range(int(raw.FPDFClipPath_CountPaths(clip))):
+        xs: list = []
+        ys: list = []
+        for si in range(int(raw.FPDFClipPath_CountPathSegments(clip, pi))):
+            seg = raw.FPDFClipPath_GetPathSegment(clip, pi, si)
+            if seg and raw.FPDFPathSegment_GetPoint(seg, ctypes.byref(fx), ctypes.byref(fy)):
+                xs.append(float(fx.value))
+                ys.append(float(fy.value))
+        if not xs:
+            continue
+        one = (min(xs), min(ys), max(xs), max(ys))
+        box = one if box is None else (max(box[0], one[0]), max(box[1], one[1]),
+                                       min(box[2], one[2]), min(box[3], one[3]))
+    return box
+
+
+def _match_clips(page, chars: list, glyphs: list) -> dict:
+    """pdfium 的字配上 pdfplumber 的字（同一个字、原点差一个常数），把裁剪框换成 pdfplumber 的坐标。"""
+    from collections import Counter
+
+    mine: list = []
+    for k, ch in enumerate(chars):
+        text = str(ch.get("text") or "")
+        m = ch.get("matrix")
+        if len(text) != 1 or text.isspace() or not m or len(m) < 6:
+            continue
+        if abs(float(m[1])) > 1e-6 or abs(float(m[2])) > 1e-6 or float(m[0]) <= 0 or float(m[3]) <= 0:
+            continue                                   # 只认横着写、没转过的字
+        mine.append((k, text, float(m[4]), float(m[5])))
+    theirs = [g for g in glyphs if len(g[0]) == 1]
+    if not mine or not theirs:
+        return {}
+    # 两边按内容流的先后逐字对上（往前看几个字，跳过一边多出来的），数原点差
+    diffs: Counter = Counter()
+    i = j = 0
+    while i < len(mine) and j < len(theirs) and sum(diffs.values()) < 400:
+        if mine[i][1] == theirs[j][0]:
+            diffs[(round(mine[i][2] - theirs[j][1], 1), round(mine[i][3] - theirs[j][2], 1))] += 1
+            i += 1
+            j += 1
+            continue
+        ahead = next((d for d in range(1, 6) if j + d < len(theirs) and theirs[j + d][0] == mine[i][1]), 0)
+        if ahead:
+            j += ahead
+        else:
+            i += 1
+    pairs = sum(diffs.values())
+    if pairs < _CLIP_PAIRS_MIN:
+        return {}
+    (dx, dy), n = diffs.most_common(1)[0]
+    if n < _CLIP_PAIRS_SHARE * pairs:
+        return {}
+    index: dict = {}
+    for text, ox, oy, rect in theirs:
+        if rect is not None:
+            index.setdefault((text, round(ox + dx, 1), round(oy + dy, 1)), (ox, oy, rect))
+    height = float(page.height)
+    mb_x0, mb_top = (float(v) for v in page.mediabox[:2])
+    out: dict = {}
+    for k, text, e, f in mine:
+        hit = None
+        for ex in (0.0, -0.1, 0.1):
+            for fy in (0.0, -0.1, 0.1):
+                hit = index.get((text, round(e + ex, 1), round(f + fy, 1)))
+                if hit is not None:
+                    break
+            if hit is not None:
+                break
+        if hit is None:
+            continue
+        ox, oy, (cl, cb, cr, ct) = hit
+        # 裁剪框相对这个字的原点，搬到 pdfplumber 那个字的原点上，再换成 pdfplumber 的坐标（x 加 MediaBox 左边、y 从上往下量）
+        x0 = e + (cl - ox) + mb_x0
+        x1 = e + (cr - ox) + mb_x0
+        top = (height - (f + (ct - oy))) + mb_top
+        bottom = (height - (f + (cb - oy))) + mb_top
+        if x0 < x1 and top < bottom:
+            out[k] = (x0, top, x1, bottom)
+    return out
 
 
 def _page_tilt(page) -> str:

@@ -2086,6 +2086,9 @@ class FormatActivity(PageDragFeedback, PageActivity):
             self._export_pdf_images()
         elif r.kind == "takeoff":
             self._export_takeoff()
+        elif r.kind == "detail_takeoff":
+            # 加工图（一片一张的详图）→ 员工那张玻璃尺寸表（2026-11-09 武清，零模型，`bll/formats/detail_takeoff`）
+            self._export_detail_takeoff()
         elif r.kind == "sheet_index":
             # 一份图纸，或框里**全是**图纸（加工图 + 编号图一起出一份清单，图号对照才对得上）
             self._export_sheet_index()
@@ -3162,6 +3165,24 @@ class FormatActivity(PageDragFeedback, PageActivity):
         job = self._new_job("takeoff", "Excel（玻璃尺寸统计）", multi=True, params={
             "src": src if len(src) > 1 else src[0],
             "unused": bool(self._own_notes())})   # 立面图统计只认图纸（2026-10-05）
+        self._submit(job)
+
+    def _export_detail_takeoff(self) -> None:
+        """加工图 → 玻璃尺寸表 xlsx（2026-11-09）：框里一份或几份图纸，一份一张工作表。走普通的转换队列（`export` 那一种），
+        停止键、转圈、右栏都照旧；只认图纸（框里写着临时信息时结果后面说一句没用上）。
+        框里显示的名字一起交下去（同 `_export_drawings_pdf` 的 names=，2026-11-09 复核 takeoff-2）：从这一单的文件 / 资源页取进框的
+        图纸本机按内容寻址叫一串哈希，工作表名、说明页、进度、产物名原先全是那串哈希。"""
+        if getattr(self, "_closing", False):
+            return
+        src = self._drawing_sources() or ([self._source_path] if self._source_path else [])
+        if not src:
+            return
+        from bll.formats.detail_takeoff import export_detail_takeoff_xlsx
+
+        names = [self._src_box.display_name(p) for p in src]
+        job = self._new_job("export", "Excel（玻璃尺寸表）", multi=True, fn=export_detail_takeoff_xlsx, params={
+            "fn": export_detail_takeoff_xlsx, "src": src if len(src) > 1 else src[0], "kwargs": {"names": names},
+            "unused": bool(self._own_notes()), "sheets": {}, "busy_text": "正在读加工图……"})
         self._submit(job)
 
     def _on_takeoff_done(self, path: str, said: str) -> None:

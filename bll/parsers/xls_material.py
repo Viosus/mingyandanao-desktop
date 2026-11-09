@@ -168,11 +168,19 @@ def _parse_sheet(sheet: xlrd.sheet.Sheet) -> tuple[MaterialSheet, bool] | None:
     return ms, "unit_price" in cols
 
 
-def parse_material_list(path: str) -> MaterialList:
+def parse_material_list(path: str, *, with_unsized: bool = False) -> MaterialList:
     """解析一份料单文件（可能多表）为 MaterialList。
 
     has_price 以任一表表头含「单价」为准（同一文件各表格式一致）。
     解析不出的字段留契约默认值，绝不编数。
+
+    `with_unsized`（2026-11-09 复核 sheets-1，**只有核对框读 Excel 时传 True**，`bll/check/from_files`）：
+    厂里逐片表体版式（`_parse_piece_sheet`）里「有玻璃编号、数量是正整数、宽高都空着」的行（武清员工尺寸表把 11 片
+    S 弧排在「合计」下面、宽高空着）也收成料单行，按它在表里原来的位置，同一行写着的面积 / 单价 / 金额照读——
+    不收的话图纸上这几片在核对报告里就成了「料单里没有」。只写了宽、或只写了高的行同样收，读到的那一格照留
+    （2026-11-09 第二轮）。排在「合计」「总计」下面、宽高写全了的行也收（宽高照留，不拿去跟合计对账），宽高写成
+    「约1200」「1200mm」的那一格认出数来（2026-11-09 第三轮，`piece_table._size_text`）。缺省 False 与改动之前逐字一样：
+    导入、整理页转合同 / 订单 / 对账单、报价、收件箱读的料单不多出这几种行，合计面积、件数、收件箱缺项照旧。
     """
     # 带格式信息打开（2026-10-16）：新华强委外单把单价写在「小计」行、名字只在显示格式里（`[$单价:-0804]0.00`），
     # `piece_table._read_subtotal_row` 靠它认；个别老文件读不了格式信息就退回不带的（照旧读，只是认不出那几格）
@@ -181,12 +189,15 @@ def parse_material_list(path: str) -> MaterialList:
 
     book = _xls_open(path)
     result = MaterialList(source_file=str(path))
+    #: 这一次收进来的没写宽高的行：id(料单行) → 它是不是排在「合计」下面（2026-11-09 复核 sheets-8：两条提醒只排除这几行，
+    #: 不按「宽高面积都空」判——客户料单里宽高面积全是没缓存值的公式那几行也是全空，原先提醒被一起关掉了）
+    unsized: dict[int, bool] = {}
     for sheet in book.sheets():
         if not keep(path, sheet.name):
             continue            # 文件框里没勾这一张（2026-10-21，`bll/formats/sheet_pick`）
         parsed = _parse_sheet(sheet)
         if parsed is None:
-            parsed = _parse_piece_sheet(sheet)      # 厂里自己开的订单版式，见下
+            parsed = _parse_piece_sheet(sheet, unsized=unsized if with_unsized else None)   # 厂里自己开的订单版式，见下
         if parsed is None:
             continue
         ms, sheet_has_price = parsed
@@ -196,14 +207,15 @@ def parse_material_list(path: str) -> MaterialList:
         if not result.project_name and ms.project_name:
             result.project_name = ms.project_name
 
-    warn = _uncached_formula_warning(path, result)
+    warn = _uncached_formula_warning(path, result, unsized)
     if warn:
         result.warnings.append(warn)
-    result.warnings.extend(_total_mismatch_warnings(result))
+    result.warnings.extend(_total_mismatch_warnings(result, unsized))
     return result
 
 
-def _parse_piece_sheet(sheet: xlrd.sheet.Sheet) -> tuple[MaterialSheet, bool] | None:
+def _parse_piece_sheet(sheet: xlrd.sheet.Sheet, *,
+                       unsized: dict[int, bool] | None = None) -> tuple[MaterialSheet, bool] | None:
     """兜底：按「逐片明细表体」读一张表（厂里自己开的订单 / 加工承揽合同版式）。
 
     2026-09-07 补：`_find_header` 认的是**客户料单**版式（表头必须有「玻璃编号」）。
@@ -215,16 +227,19 @@ def _parse_piece_sheet(sheet: xlrd.sheet.Sheet) -> tuple[MaterialSheet, bool] | 
     单片面积源表没有，留空不算（铁律 3）。附加计费行（调弧/成品孔/成品夹按个计价）
     不是玻璃明细，不进 lines——它们按个/按米算钱，混进按平方的明细里会算错账；
     这里如实记进表尾备注，钱的部分由合同那条路收。
+
+    `unsized` 给了（`parse_material_list(with_unsized=True)`，只有核对框这么传）：表上写了编号和数量、宽高空着
+    （或只写了一格，2026-11-09 第二轮；或排在合计下面、宽高写全了，2026-11-09 第三轮）的那几行（`PieceTable.unsized`）
+    也收成料单行，插回它在表里原来的位置（2026-11-09 复核 sheets-5），收了哪几行记进 `unsized`。
     """
-    from bll.parsers.piece_table import find_piece_table
+    from bll.parsers.piece_table import PieceRow, find_piece_table
 
     table = find_piece_table(sheet)
     if table is None or not table.rows:
         return None
 
-    ms = MaterialSheet(sheet_name=sheet.name)
-    for row in table.rows:
-        ms.lines.append(MaterialLine(
+    def line_of(row: PieceRow) -> MaterialLine:
+        return MaterialLine(
             seq=row.seq,
             glass_no=row.glass_no,
             product_config=row.product_config,
@@ -238,7 +253,28 @@ def _parse_piece_sheet(sheet: xlrd.sheet.Sheet) -> tuple[MaterialSheet, bool] | 
             amount=row.amount,
             remark=row.remark,
             radius_mm=row.radius_mm,
-        ))
+        )
+
+    ms = MaterialSheet(sheet_name=sheet.name)
+    # 写了编号和数量、宽高空着的那几行（2026-11-09 武清：11 片 S 弧排在「合计」下面、尺寸空着）：核对时照样是这一单的玻璃，
+    # 收成没写宽高的料单行——不收的话图纸上这 11 片就成了「料单里没有」。只写了一格的照收、那一格照留（同日第二轮）。
+    # 按收进来那一刻前面有几行插回原处
+    pending = list(zip(table.unsized, table.unsized_at)) if unsized is not None else []
+    k = 0
+
+    def take_unsized(upto: int) -> None:
+        nonlocal k
+        while k < len(pending) and pending[k][1][0] <= upto:
+            row, (_at, after_total) = pending[k]
+            line = line_of(row)
+            ms.lines.append(line)
+            unsized[id(line)] = after_total     # pending 非空时 unsized 一定给了
+            k += 1
+
+    for i, row in enumerate(table.rows):
+        take_unsized(i)
+        ms.lines.append(line_of(row))
+    take_unsized(len(table.rows))
     ms.total_qty = table.total_qty
     ms.total_area_m2 = table.total_area_m2
     ms.notes = list(table.notes)
@@ -250,19 +286,26 @@ def _parse_piece_sheet(sheet: xlrd.sheet.Sheet) -> tuple[MaterialSheet, bool] | 
     return ms, table.has_price
 
 
-def _total_mismatch_warnings(ml: MaterialList) -> list[str]:
+def _total_mismatch_warnings(ml: MaterialList, unsized: dict[int, bool] | None = None) -> list[str]:
     """逐行面积/数量合不上表内「合计」时如实提醒——静默丢行的最后一道岗。
 
     2026-09-07 踩到：`26.8.19北京米兰之窗…xls` 有一行的尺寸格是**文本**而不是数字，
     按格式判明细行时整行被丢掉，面积当场差 10.788012 ㎡，导入却还报「已入库」。
     读取那边已经改成文本数字也认，这里再加一道对账：合不上就说出来，不猜也不改数。
+
+    `unsized`（`parse_material_list(with_unsized=True)` 收进来的宽高没写全、或排在合计下面的行，id → 排没排在「合计」下面）：
+    排在合计下面的（合计不管它们）与没写面积的不拿来对账；合计上面写了面积的照算（2026-11-09 复核 sheets-8：
+    只排除这几行，不再按「宽高面积都空」判）。缺省没有这种行，判法与改动之前逐字一样。
     """
+    unsized = unsized or {}
     out: list[str] = []
     for s in ml.sheets:
         if s.total_area_m2 is None:
             continue
-        got = [ln.total_area_m2 for ln in s.lines if ln.total_area_m2 is not None]
-        if len(got) != len(s.lines) or not got:
+        lines = [ln for ln in s.lines
+                 if not (id(ln) in unsized and (unsized[id(ln)] or ln.total_area_m2 is None))]
+        got = [ln.total_area_m2 for ln in lines if ln.total_area_m2 is not None]
+        if len(got) != len(lines) or not got:
             continue
         if abs(sum(got) - s.total_area_m2) > 0.01:
             out.append(f"「{s.sheet_name}」逐行面积合计 {sum(got):.4f} ㎡，"
@@ -270,7 +313,7 @@ def _total_mismatch_warnings(ml: MaterialList) -> list[str]:
     return out
 
 
-def _uncached_formula_warning(path: str, ml: MaterialList) -> str:
+def _uncached_formula_warning(path: str, ml: MaterialList, unsized: dict[int, bool] | None = None) -> str:
     """公式格没有缓存值时提醒用户（2026-08-30 实测抓到的静默失真）。
 
     有些程序生成的 xlsx 里公式格只有公式没有算好的值（`<f>` 有、`<v>` 没有）。
@@ -292,10 +335,13 @@ def _uncached_formula_warning(path: str, ml: MaterialList) -> str:
 
     # 单件面积、总面积**两个都没有**才算缺（2026-10-19：厂里逐片表体那种版式本来就只有总面积一列，
     # 原先把每一行都数成缺、只要工作簿别的页上有公式格就冒这句假话）
+    # `unsized` 里那几行（核对框读表时收的宽高没写全的玻璃，表上本来就空着，不是公式没缓存值）不算；
+    # 只排除它们，不按「宽高面积都空」判（2026-11-09 复核 sheets-8：客户料单宽高面积全是没缓存值的公式时，那几行也是全空）
+    unsized = unsized or {}
     missing = sum(
         1 for sheet in ml.sheets for ln in sheet.lines
-        if (ln.piece_area_m2 is None and ln.total_area_m2 is None)
-        or ln.width_mm is None or ln.height_mm is None)
+        if id(ln) not in unsized and ((ln.piece_area_m2 is None and ln.total_area_m2 is None)
+                                      or ln.width_mm is None or ln.height_mm is None))
     if not missing:
         return ""
 
@@ -316,6 +362,6 @@ def _uncached_formula_warning(path: str, ml: MaterialList) -> str:
         return ""
     if not n_formula:
         return ""
+    # 只说原因（2026-11-09 复核 sheets-11，铁律 12）：原先句尾还接了一句教人怎么重存再导的下一步，删了
     return (f"这份表里有 {n_formula} 个公式格没有算好的值，读出来是空的"
-            f"（{missing} 行的宽/高/面积因此缺失）。"
-            "用 Excel 或 WPS 打开这份文件重新保存一次，再导一遍就齐了。")
+            f"（{missing} 行的宽/高/面积因此缺失）。")

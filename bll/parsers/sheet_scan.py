@@ -82,7 +82,8 @@ def read_sheet_table(path: str | Path) -> ScanTable:
 
     sheets = [s for s in ml.sheets if s.lines]
     if not sheets:
-        why = "；".join(ml.warnings) if ml.warnings else ""
+        # 提醒自己已经以「。」收尾，拼之前去掉（2026-11-09：原先拼出「…缺失）。。」）
+        why = "；".join(w.rstrip("。") for w in ml.warnings) if ml.warnings else ""
         # 2026-10-11 铁律 12：只说没读出，不教表头怎么摆；「转不了」也删了——通用转换照样走得通
         table.note = "这份 Excel 里没读出逐片明细。" + (f"解析时的提示：{why}。" if why else "")
         return table
@@ -132,7 +133,8 @@ def read_sheet_table(path: str | Path) -> ScanTable:
     if ml.has_price:
         parts.append("源表带单价，这条路只带明细不带价")
     if ml.warnings:
-        parts.append("解析提示：" + "；".join(ml.warnings))
+        # 提醒自己已经以「。」收尾，下面再用「。」拼一次就成了「。。」（2026-11-09），拼之前去掉
+        parts.append("解析提示：" + "；".join(w.rstrip("。") for w in ml.warnings))
     parts.append(f"自检 {n_issues} 行有问题（未勾选）" if n_issues else "自检没发现问题，已全部勾上")
     table.note = "。".join(parts) + "。"
     return table

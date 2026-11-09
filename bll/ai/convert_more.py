@@ -1,22 +1,26 @@
-"""对话里 `convert_file` 补上的三种出口：照原样排版 / 玻璃尺寸统计（立面图）/ 图纸清单（2026-10-14）。
+"""对话里 `convert_file` 补上的几种出口：照原样排版 / 玻璃尺寸统计（立面图）/ 图纸清单（2026-10-14）/
+玻璃尺寸表（加工图，2026-11-09）。
 
 由来
 ----
 用户 2026-10-14 要明言AI 能用应用里所有的功能。对话里的 `convert_file`（`bll/ai/file_tools.py`）
 原先只有 text / excel / pdf / word / images 五种目标外加厂里那几种单据版式，整理页里有、对话里没有的
-是这三条出口。主会话在 `convert_file` 里按 `layout` 的值（`same` / `glass_takeoff` / `drawing_sheets`）
-分派到这里的三个函数（或 `run`）。
+是这几条出口（2026-10-14 三条，2026-11-09 补成四种）。主会话在 `convert_file` 里按 `layout` 的值（`same` / `glass_takeoff` / `drawing_sheets` /
+`detail_takeoff`）分派到这里的函数（或 `run`）。2026-11-09 复核 critic-5：用户「往后需要直接根据图纸出表」，
+整理页新加的「玻璃尺寸表（加工图）」（`bll/formats/detail_takeoff`）对话里原先做不到，补成第四种。
 
 定位
 ----
 本模块**一行转换逻辑都不写**，只做三件事：前置条件（与整理页同一套口径）、产物命名、交回登记后的
-file_id。转换本身调整理页那三条出口实际调用的 bll 函数：
+file_id。转换本身调整理页那四条出口（照原样排版 / 玻璃尺寸统计 / 图纸清单 / 玻璃尺寸表 `detail_takeoff`）实际调用的 bll 函数：
 
 - 照原样排版 → `bll.formats.pdf_excel.export_pdf_same_xlsx`（整理页 `_pdf_same`；扫描页交给视觉模型
   认字在它里面，`pdf_excel_scan`）；
 - 玻璃尺寸统计 → `bll.formats.glass_takeoff.export_takeoff_xlsx`（整理页 `_TakeoffWorker`，含
   qwen 看部位与待确认那一步 `review_with_ai`）；
-- 图纸清单 → `bll.formats.drawing_sheets.export_sheet_index_xlsx`（整理页 `_SheetIndexWorker`）。
+- 图纸清单 → `bll.formats.drawing_sheets.export_sheet_index_xlsx`（整理页 `_SheetIndexWorker`）；
+- 玻璃尺寸表（加工图）→ `bll.formats.detail_takeoff.export_detail_takeoff_xlsx`（整理页 `_export_detail_takeoff`；
+  零模型，收显示名 `names=`，由它自己登记 converted，同立面图统计）。
 
 口径
 ----
@@ -59,11 +63,13 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-#: 对话里 `convert_file` 的 layout 值 → 说给人听的名字（与整理页第二个框里那一条同名）
+#: 对话里 `convert_file` 的 layout 值 → 说给人听的名字（与整理页第二个框里那一条同名）。
+#: 「玻璃尺寸表（加工图）」2026-11-09 补进来（复核 critic-5：用户「往后需要直接根据图纸出表」，整理页有这一条、对话里原先没有）
 LAYOUTS = {
     "same": "照原样排版",
     "glass_takeoff": "玻璃尺寸统计（立面图）",
     "drawing_sheets": "图纸清单（玻璃 / 小图 / 图号对照）",
+    "detail_takeoff": "玻璃尺寸表（加工图）",
 }
 
 #: 每一种收什么（写进工具描述给模型看）。与下面 `_need_*` 那几道闸门说的是同一件事
@@ -71,14 +77,16 @@ PRECONDITIONS = {
     "same": "一份 PDF（文字版、扫描件都行）",
     "glass_takeoff": "一份或几份 DWG / DXF 幕墙立面图（几份一起出一份统计）",
     "drawing_sheets": "一份或几份 DWG / DXF 图纸（加工图与编号图一起给，图号对照才对得上）",
+    "detail_takeoff": "一份或几份 DWG / DXF 加工图（插件出的一片一张详图，一份图纸一张工作表）",
 }
 
-#: 产物的名字。与三条出口自己的命名同一个样子（没给 out_path 时它们就这么起名），
+#: 产物的名字。与几条出口自己的命名同一个样子（没给 out_path 时它们就这么起名），
 #: 只是 {stem} 换成库里的名字
 _PRODUCT_NAMES = {
     "same": "{stem}_照原样_{stamp}.xlsx",
     "glass_takeoff": "玻璃尺寸统计_{stem}_{stamp}.xlsx",
     "drawing_sheets": "图纸清单_{stem}_{stamp}.xlsx",
+    "detail_takeoff": "玻璃尺寸表_{stem}_{stamp}.xlsx",
 }
 
 #: 开跑之前就按了停（图纸清单那条也用它：它自己没有停下这一说）
@@ -111,9 +119,10 @@ def _stem(names: list[str]) -> str:
 def product_path(names: list[str], layout: str) -> Path | None:
     """这一种出口的产物落哪儿、叫什么：`<data_root>/exports/` 下，按库里的名字起名。
 
-    名字的样子与三条出口自己起的一样（`<名>_照原样_<时间>.xlsx` / `玻璃尺寸统计_<名>_<时间>.xlsx` /
-    `图纸清单_<名>_<时间>.xlsx`）。导出目录建不出来返回 None（同 `file_tools._product_path`）。
-    `layout` 不是这三种之一是调用方写错了，抛 ValueError。
+    名字的样子与四条出口自己起的一样（`<名>_照原样_<时间>.xlsx` / `玻璃尺寸统计_<名>_<时间>.xlsx` /
+    `图纸清单_<名>_<时间>.xlsx` / `玻璃尺寸表_<名>_<时间>.xlsx`（`detail_takeoff`））。导出目录建不出来返回 None
+    （同 `file_tools._product_path`）。`layout` 不是这四种（`same` / `glass_takeoff` / `drawing_sheets` / `detail_takeoff`）
+    之一是调用方写错了，抛 ValueError。
     """
     if layout not in _PRODUCT_NAMES:
         raise ValueError(f"不认识的出口：{layout}")
@@ -275,7 +284,7 @@ def _unlink(path: Path) -> None:
         pass
 
 
-# ---------------------------------------------------------------- 三条出口
+# ---------------------------------------------------------------- 四条出口（照原样排版 / 玻璃尺寸统计 / 图纸清单 / 玻璃尺寸表）
 
 def same_layout(conn: sqlite3.Connection | None, paths: list[str], names: list[str], *,
                 out_path: str | Path | None = None, should_stop=None,
@@ -390,13 +399,48 @@ def drawing_sheets(conn: sqlite3.Connection | None, paths: list[str], names: lis
     return made, said + _db_note(conn, fid), fid
 
 
-_HANDLERS = {"same": same_layout, "glass_takeoff": glass_takeoff, "drawing_sheets": drawing_sheets}
+def detail_takeoff(conn: sqlite3.Connection | None, paths: list[str], names: list[str], *,
+                   out_path: str | Path | None = None, should_stop=None,
+                   progress=None) -> tuple[str, str, int | None]:
+    """一份或几份 DWG / DXF 加工图（一片一张的详图）→ 员工那张玻璃尺寸表 Excel（整理页「转 Excel · 玻璃尺寸表（加工图）」，零模型，
+    2026-11-09 复核 critic-5）。出口 `bll.formats.detail_takeoff.export_detail_takeoff_xlsx` 收显示名（`names=`），工作表名、说明页、
+    产物名照库里的名字写；替身照旧按内容给后缀（库里名字的后缀写错不至于让一张 DWG 读不了）。能停（出口认 should_stop，停下不写半截文件）。
+    返回 (产物路径或空串, 一句结果, 登记后的 file_id 或 None)。不抛。
+    """
+    from bll.formats import detail_takeoff as DT
+
+    paths, names = _pair(paths, names)
+    why = _need_drawings(paths, names, "玻璃尺寸表")
+    if why:
+        return "", why, None
+    if _stopped(should_stop):
+        return "", DT.STOPPED, None
+    # 没点名落在哪：交给出口自己起名——它收显示名，名字的样子同 `_PRODUCT_NAMES` 那一条，撞上已有的文件接「_2」
+    # （`exports.fresh_path`，同名同秒转两次不盖掉前一份，2026-11-09 复核 takeoff-9）
+    dest = Path(out_path) if out_path else None
+    try:
+        with _named_copies(paths, names) as alias:
+            made, said = DT.export_detail_takeoff_xlsx(alias if len(alias) > 1 else alias[0], conn=conn,
+                                                       out_path=dest, names=names, progress=progress,
+                                                       should_stop=should_stop)
+    except Exception as exc:  # noqa: BLE001 - 细节进 stderr，交回人话（铁律 6）
+        print(f"[convert_more] 玻璃尺寸表出错: {exc!r}", file=sys.stderr, flush=True)
+        return "", "这份加工图没出成玻璃尺寸表。", None
+    if not made:
+        return "", said or "这份加工图没出成玻璃尺寸表。", None
+    fid = _file_id_of(conn, made)
+    return made, said + _db_note(conn, fid), fid
+
+
+_HANDLERS = {"same": same_layout, "glass_takeoff": glass_takeoff, "drawing_sheets": drawing_sheets,
+             "detail_takeoff": detail_takeoff}
 
 
 def run(layout: str, conn, paths: list[str], names: list[str], *,
         out_path: str | Path | None = None, should_stop=None,
         progress=None) -> tuple[str, str, int | None]:
-    """按 layout 分派到上面三条之一。layout 不认识回一句话、不出文件（不抛）。"""
+    """按 layout 分派到上面四种之一（`same` / `glass_takeoff` / `drawing_sheets` / `detail_takeoff`）。layout 不认识回一句话、
+    不出文件（不抛）。"""
     fn = _HANDLERS.get(str(layout or "").strip())
     if fn is None:
         return "", ("这一条只认：" + "、".join(f"{k}（{v}）" for k, v in LAYOUTS.items())

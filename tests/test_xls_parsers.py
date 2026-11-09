@@ -153,3 +153,61 @@ def test_contract_area_reconciles_with_material(contract, priced):
     assert set(contract_by_price) == set(material_by_price)
     for price, contract_area in contract_by_price.items():
         assert contract_area == pytest.approx(material_by_price[price], abs=0.01), price
+
+
+# ---------- 武清员工尺寸表（2026-11-09 比对组「天津武清区示范区」，同日复核） ----------
+
+WUQING_DIR = ROOT / "docs" / "比对组" / "天津武清区示范区"
+WUQING_XLSX = WUQING_DIR / "天津武清区示范区.xlsx"
+WUQING_FIRST = WUQING_DIR / "武清区示范区第一批东立面，下沉庭院.xlsx"
+
+
+def test_wuqing_size_table_default_and_check_reads():
+    """真表：缺省（导入、整理、报价、收件箱）照旧 155 行、合计下面那 11 片 S 弧不收；核对框那一读（with_unsized=True）
+    1104 那张多出这 11 片（排在表尾、宽高面积空着、配置是合并格里的「…S弧」），别的表一行不多；两种读法都没有提醒。
+    「弯钢半径」那一列写成「R1578」读成半径（2026-11-09），平的那几片没有半径。"""
+    if not WUQING_XLSX.is_file():
+        pytest.skip("武清那份员工尺寸表不在这台机器上（docs/ 不进 git）")
+    plain = parse_material_list(str(WUQING_XLSX))
+    assert [len(s.lines) for s in plain.sheets] == [39, 68, 38, 10]
+    assert plain.warnings == []
+    checked = parse_material_list(str(WUQING_XLSX), with_unsized=True)
+    assert [len(s.lines) for s in checked.sheets] == [39, 79, 38, 10]
+    assert checked.warnings == []
+    s_arcs = checked.sheets[1].lines[68:]
+    assert [ln.glass_no for ln in s_arcs] == ["栏杆-05", "栏杆-09", "栏杆-12", "栏杆-16", "栏杆-18", "栏杆-24",
+                                               "栏杆-29", "栏杆-36", "栏杆-41", "栏杆-44", "栏杆-46"]
+    assert all((ln.width_mm, ln.height_mm, ln.total_area_m2, ln.qty) == (None, None, None, 1) for ln in s_arcs)
+    assert all(ln.product_config.endswith("S弧") for ln in s_arcs)
+    # 合计上面那几行两种读法逐字一样
+    assert [ln.model_dump() for ln in checked.sheets[1].lines[:68]] == [ln.model_dump() for ln in plain.sheets[1].lines]
+    by_no = {ln.glass_no: ln for s in plain.sheets for ln in s.lines}
+    assert by_no["示范区1F-立面玻璃6"].radius_mm == 1578.0
+    assert by_no["1F玻璃-10A"].radius_mm == 8654.6
+    assert by_no["示范区1F-立面玻璃1"].radius_mm is None
+    if WUQING_FIRST.is_file():
+        first_plain = parse_material_list(str(WUQING_FIRST))
+        first_checked = parse_material_list(str(WUQING_FIRST), with_unsized=True)
+        assert first_checked.model_dump() == first_plain.model_dump()
+
+
+GROUP2_CONTRACT = (ROOT / "docs" / "比对组" / "组2"
+                   / "加工承揽合同_广东新华强玻璃科技有限公司_无合同号_20261016_175204.xlsx")
+
+
+def test_group2_contract_glass_below_the_first_total():
+    """真表（2026-11-09 第三轮，复核 sheets2 新问题第 3 条）：组2 那份合同把第二份委外单的玻璃 26101220.002.1（2296×7600）
+    排在第一个「总计」下面，原先两种读法都丢。核对框那一读（with_unsized=True）照收：宽高照留、数量那一格原件空着就记空、
+    不继承上面那组的产品名称；缺省读法照旧只有第一片。"""
+    if not GROUP2_CONTRACT.is_file():
+        pytest.skip("组2 那份合同不在这台机器上（docs/ 不进 git）")
+    plain = parse_material_list(str(GROUP2_CONTRACT))
+    assert [ln.glass_no for s in plain.sheets for ln in s.lines] == ["26100989.004.1"]
+    checked = parse_material_list(str(GROUP2_CONTRACT), with_unsized=True)
+    lines = [ln for s in checked.sheets for ln in s.lines]
+    assert [ln.glass_no for ln in lines] == ["26100989.004.1", "26101220.002.1"]
+    assert lines[0].model_dump() == plain.sheets[0].lines[0].model_dump()
+    second = lines[1]
+    assert (second.height_mm, second.width_mm, second.qty, second.total_area_m2, second.product_config) == (
+        2296.0, 7600.0, None, 17.4496, "")
+    assert checked.warnings == [] and plain.warnings == []

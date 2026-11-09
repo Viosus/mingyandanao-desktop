@@ -19,13 +19,21 @@ scan:
     - node_modules
     - $RECYCLE.BIN
     - System Volume Information
-  # 跳过的文件名模式（Office/WPS 的锁文件、临时文件、缩略图缓存）
+  # 跳过的文件名模式（Office/WPS 的锁文件、临时文件、缩略图缓存、CAD 的自动备份与锁文件），不分大小写。
+  # 程序里另有同样一份兜底，**这里只能往里加**：升级上来的机器上这份文件是装机那天铺的、没有后来加的那几条，
+  # 程序照样跳过它们（bll/sources/scanner.skip_patterns）
   skip_patterns:
     - "~$*"
     - ".~lock.*"
     - "*.tmp"
     - "Thumbs.db"
     - ".DS_Store"
+    # AutoCAD 每存一次图在同一个文件夹里留一份 .bak（里面也是 DWG）、自动保存的 .sv$、打开时的锁文件 .dwl / .dwl2。
+    # 2026-11-09：图纸文件夹整个放进核对框 1，.bak 当一张图纸读，同一批玻璃算两遍、报 61 处假问题
+    - "*.bak"
+    - "*.sv$"
+    - "*.dwl"
+    - "*.dwl2"
 
 # 文档语义分类的关键词表。**判不出就标 unknown，绝不猜**（铁律 3）——
 # 分错类比不分类更糟：把合同当料单解析会产出一堆假数据。

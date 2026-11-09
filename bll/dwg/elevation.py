@@ -82,7 +82,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Tuple
 
-from bll.dwg.dxf_reader import strip_text_codes
+from bll.dwg.dxf_reader import mtext_plain, strip_text_codes
 from bll.numfmt import fmt_num
 
 log = logging.getLogger(__name__)
@@ -565,7 +565,7 @@ def flatten(doc, params: dict | None = None, should_stop=None) -> Flat:
                     out.texts.append(FlatText(txt, x, y, float(e.dxf.get("height", 0) or 0), lay, path))
             elif t == "MTEXT":
                 p = e.dxf.insert                 # MTEXT 的插入点本来就是 WCS
-                txt = str(e.plain_text() or "").strip()
+                txt = str(mtext_plain(e) or "").strip()
                 if txt:
                     out.texts.append(FlatText(txt, float(p[0]), float(p[1]),
                                               float(e.dxf.get("char_height", 0) or 0), lay, path))

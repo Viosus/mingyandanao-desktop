@@ -114,7 +114,9 @@ def test_uncached_formula_produces_a_warning(tmp) -> None:
     ln = ml.sheets[0].lines[0]
     assert ln.piece_area_m2 is None, "前提变了：公式格居然读出值了？"
     assert ml.warnings, "数字静默丢了却一声不吭"
-    assert "公式" in ml.warnings[0] and "重新保存" in ml.warnings[0]
+    # 2026-11-09 复核 sheets-11（铁律 12）：只说原因，句尾不再教人「用 Excel 或 WPS 打开…重新保存…再导一遍」
+    assert ml.warnings[0] == "这份表里有 2 个公式格没有算好的值，读出来是空的（1 行的宽/高/面积因此缺失）。"
+    assert "重新保存" not in ml.warnings[0] and "再导" not in ml.warnings[0]
 
 
 def test_cached_values_produce_no_warning(tmp) -> None:
@@ -123,6 +125,71 @@ def test_cached_values_produce_no_warning(tmp) -> None:
     ml = parse_material_list(str(p))
     assert ml.sheets[0].lines[0].piece_area_m2 == 2.0
     assert not ml.warnings
+
+
+def test_rows_whose_sizes_are_all_uncached_formulas_still_warn(tmp) -> None:
+    """2026-11-09 复核 sheets-8：客户料单里宽、高、面积全是没缓存值的公式（宽高引别的表）——这几行宽高面积全空，
+    那条提醒照样要说（第一版按「宽高面积都空」把它们当成「表上没写尺寸的玻璃」排除，提醒整个没了）。
+    核对框那一读（with_unsized=True）也一样：只排除逐片表体里真没写宽高的那几行，不排除这种。"""
+    from openpyxl import Workbook
+
+    p = tmp / "全公式.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "1-玻璃单"
+    src = wb.create_sheet("洞口")
+    src.append([1020, 2020])
+    src.append([1220, 2420])
+    ws.append(["采购订单(玻璃)"])
+    ws.append(["项目名称：测试工程"])
+    ws.append(["序号", "玻璃编号", "玻璃配置", "宽度W", "高度H", "数量", "单件面积", "总面积", "单价"])
+    ws.append(["", "", "", "宽度 W", "高度 H", "", "", "", ""])
+    ws.append([1, "A-01", "8超白", "=洞口!A1-20", "=洞口!B1-20", 2, "=D5*E5/1000000", "=G5*F5", 128])
+    ws.append([2, "A-02", "8超白", "=洞口!A2-20", "=洞口!B2-20", 1, "=D6*E6/1000000", "=G6*F6", 128])
+    wb.save(p)
+    want = "这份表里有 8 个公式格没有算好的值，读出来是空的（2 行的宽/高/面积因此缺失）。"
+    assert parse_material_list(str(p)).warnings == [want]
+    assert parse_material_list(str(p), with_unsized=True).warnings == [want]
+
+
+def test_size_less_rows_read_for_the_check_are_not_called_uncached_formulas(tmp) -> None:
+    """核对框那一读收进来的没写宽高的行（武清员工尺寸表合计下面那几片 S 弧）表上本来就空着，不是公式没缓存值：
+    工作簿里别处有公式格（合计那一格是 =SUM），也不冒那句提醒；合计下面那几行也不拿去跟合计对账。"""
+    from openpyxl import Workbook
+
+    p = tmp / "尺寸表.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "1104"
+    ws.append(["配置", "编号", "弯钢半径", "宽（弧长）", "高", "数量", "面积"])
+    ws.append(["8弯钢化+1.52Pvb+8弯钢化", "栏杆-01", "R4161", 1456, 1315, 1, 1.91464])
+    ws.append([None, "栏杆-02", "R4353", 1456, 1315, 1, 1.91464])
+    ws.append(["合计", None, None, None, None, "=SUM(F2:F3)", 3.82928])
+    ws.append(["8弯钢化+1.52Pvb+8弯钢化S弧", "栏杆-05", None, None, None, 1, None])
+    ws.merge_cells("A2:A3")
+    wb.save(p)
+    ml = parse_material_list(str(p), with_unsized=True)
+    assert [ln.glass_no for s in ml.sheets for ln in s.lines] == ["栏杆-01", "栏杆-02", "栏杆-05"]
+    assert ml.warnings == []
+
+
+def test_format_page_note_does_not_double_the_full_stop(tmp, monkeypatch) -> None:
+    """整理页读 Excel 那一句（`sheet_scan.read_sheet_table`）把解析提醒拼进去：提醒自己已经以「。」收尾，
+    原先再用「。」接下一句，就成了「…缺失）。。自检…」（2026-11-09）。没读出逐片明细那一句同样拼提醒，一并去掉。"""
+    from bll.parsers import sheet_scan, xls_material
+    from schemas.order import MaterialList
+
+    p = _make_material_xlsx(tmp / "公式.xlsx", formula=True)
+    note = sheet_scan.read_sheet_table(str(p)).note
+    assert "。。" not in note, note
+    assert "解析提示：这份表里有 2 个公式格没有算好的值，读出来是空的（1 行的宽/高/面积因此缺失）。自检" in note, note
+
+    def no_rows(path, **_kw):
+        return MaterialList(source_file=str(path), warnings=["第一条提醒。", "第二条提醒。"])
+
+    monkeypatch.setattr(xls_material, "parse_material_list", no_rows)
+    note = sheet_scan.read_sheet_table(str(p)).note
+    assert note == "这份 Excel 里没读出逐片明细。解析时的提示：第一条提醒；第二条提醒。", note
 
 
 def test_real_sample_has_no_false_warning() -> None:

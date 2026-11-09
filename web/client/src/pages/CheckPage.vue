@@ -3,6 +3,8 @@
        服务端照 availability.llm_available 给）；跑着的那一趟看的已经不是框里现在这几份时作废、按现在框里的再对一遍；
      - 框：点它是框的菜单（从这一单的文件里选（含云端）/ 从电脑上选文件… / 整个文件夹都放进来… / 清空这个框 / 去掉这个框）；
        拖进来、Ctrl+V 收文件（指针停在哪个框上就是哪个，否则第一个空着的框，都有文件了放进最后一个）；
+       一份一份传（2026-11-09）：传不上的点名说原因、不拦别的；文件夹（拖进来的、「整个文件夹都放进来…」）里名字对得上
+       服务端扫文件夹跳过的那几个模式（CAD 的 .bak 自动备份、锁文件）与超过上传上限的先不传，传成的交给 check/folder 挑；
        每一份一行：名字、读出了什么 / 为什么没读（数据）、工作簿多于一张表时勾哪几张、拿掉它的叉；
        那一行右键 下载（= 电脑版「另存为…」）/ 拿掉它；按住拖到另一个框是移、拖到屏顶屏底「丢掉」是拿掉、拖出浏览器是下载（2026-11-05）；
      - 右上角：此刻按哪一级筛着 + 看全部、这一次是谁跑的（悬停：用的是哪几份）、「更多」（导入文件到这一单… / 刷新库里的核对结果 /
@@ -34,7 +36,8 @@ import { router } from '../router'
 import { can, session } from '../session'
 import { endTransfer, reportTransfer, startTransfer } from '../shell/progress'
 import type { MenuEntry, PreviewTarget } from '../types'
-import { dropStaged, filesIn, filesInDeep, pickFiles, uploadFiles, type DroppedFolder } from '../uploads'
+import { dropStaged, filesIn, filesInDeep, pickFiles, skippedByName, uploadEach, uploadFiles,
+  type DroppedFolder } from '../uploads'
 import { checkHandoff, checkState as state, foldText, newBox, type BoxSource, type BoxState, type Catalog, type ItemPick,
   type KeyChoices, type ReportView } from './checkState'
 import { isBuilt } from './registry'
@@ -53,6 +56,10 @@ interface Meta {
   pick_ok: string
   box_title: string
   roles: string[]
+  /** 一份最多交多大（字节，服务端 uploads.max_mb）：超过的先不传，原因是 said.too_large（2026-11-09） */
+  upload_max_bytes?: number
+  /** 扫文件夹时跳过的文件名模式（scanner.skip_patterns）：文件夹里对得上的先不传，服务端照旧再挑一遍（2026-11-09） */
+  folder_skip?: string[]
   said: Record<string, string>
   dismiss: { one: string; many: string; restore_one: string; restore_many: string; kinds: Record<string, string>; other: string }
   /** 分区键上的字：「{label}（{n}）」，当前那一个后面接 bucket_current（电脑版 orchestrate.bucket_label） */
@@ -287,26 +294,50 @@ async function uploadInto(i: number, files: File[], pasted = false) {
     say(said.value.already)
     return
   }
-  try {
-    const staged = await uploadFiles(fresh, { pasted })
-    addSources(i, staged.map((s) => ({ src: `staged-${s.token}`, name: s.name })))
-  } catch (err) {
-    say(errorText(err), true)
-  }
+  // 一份一份传（2026-11-09）：原先几份一起交，有一份传不上（文件夹里那两份 309 MB 的 .3dm 超过上传上限）整批都不进框，
+  // 看着就是「框里放不进几份」。传成的照放进框，传不上的那几份点名说原因（超过上限的先不传）
+  const { staged, failed } = await uploadEach(fresh, { pasted, ...uploadLimit() })
+  const text = staged.length ? addSources(i, staged.map(({ staged: s }) => ({ src: `staged-${s.token}`, name: s.name }))) : ''
+  if (failed.length) say([text, ...failed.map((x) => uploadFailed(x.file.name, x.why))].filter(Boolean).join(' '), true)
+}
+
+/** 交文件时先不传超过上限的那几份（服务端 meta 给的上限与那一句原因） */
+function uploadLimit(): { maxBytes?: number; tooLarge?: string } {
+  return { maxBytes: meta.value?.upload_max_bytes, tooLarge: said.value.too_large }
+}
+
+/** 「X」没传上去：原因（电脑版 orchestrate.box_upload_failed 那一句，服务端 meta 给的样子） */
+function uploadFailed(name: string, why: string): string {
+  return fill(said.value.upload_failed, { name, why })
 }
 
 async function uploadFolder(i: number, files: File[]) {
   if (!files.length) return
-  const folder = (files[0] as File & { webkitRelativePath?: string }).webkitRelativePath?.split('/')[0] || ''
+  const rel = (f: File) => ((f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name)
+  const folder = rel(files[0]).split('/')[0] || ''
+  await uploadFolderItems(i, folder, files.map((f) => ({ file: f, rel: rel(f).split('/').slice(1).join('/') || f.name })))
+}
+
+/** 一个文件夹里的每一份交上去，再交给 check/folder 挑哪几份算单据（菜单「整个文件夹都放进来…」与拖进来的文件夹同一条，
+ *  2026-11-09 武清 checkui-3）：原先整批一起交，有一份传不上（两份 309 MB 的 .3dm 超过上传上限）整个文件夹都放不进去、
+ *  提示也不点名，check/folder 根本没被调到，之前传成的几份留在暂存里没人删。现在一份一份传：
+ *  - 名字对得上服务端跳过的那几个模式（CAD 的 .bak 自动备份、锁文件）先不传——服务端照旧再挑一遍，传了也是删；
+ *  - 超过上传上限的先不传、点名说原因；传不上的点名说原因，不拦别的；
+ *  - 传成的那几份交给 check/folder（一份都没传成也交，那一句「收进 0 份单据」由服务端说）；它没成就把传成的那几份删掉。 */
+async function uploadFolderItems(i: number, folder: string, items: { file: File; rel: string }[]) {
+  const skip = meta.value?.folder_skip ?? []
+  const wanted = items.filter((x) => !skippedByName(x.rel.split('/').pop() || x.file.name, skip))
+  const { staged, failed } = await uploadEach(wanted.map((x) => x.file), uploadLimit())
+  const bad = failed.map((x) => uploadFailed(wanted[x.index].rel || x.file.name, x.why))
   try {
-    const staged = await uploadFiles(files)
-    const entries = staged.map((s, k) => ({ token: s.token,
-      rel: ((files[k] as File & { webkitRelativePath?: string }).webkitRelativePath || s.name).split('/').slice(1).join('/') }))
+    const entries = staged.map(({ index, staged: s }) => ({ token: s.token, rel: wanted[index].rel }))
     const got = await api<{ keep: { token: string; name: string }[]; note: string }>('check/folder',
       { method: 'POST', body: { folder, entries } })
-    addSources(i, got.keep.map((k) => ({ src: `staged-${k.token}`, name: k.name })), got.note)
+    const text = addSources(i, got.keep.map((k) => ({ src: `staged-${k.token}`, name: k.name })), got.note)
+    if (bad.length) say([text, ...bad].join(' '), true)
   } catch (err) {
-    say(errorText(err), true)
+    void dropStaged(staged.map((x) => x.staged))
+    say([errorText(err), ...bad].join(' '), true)
   }
 }
 
@@ -475,18 +506,10 @@ function onDrop(ev: DragEvent, i: number) {
   })()
 }
 
-/** 一个拖进来的文件夹：同「整个文件夹都放进来…」那一条（check/folder 挑哪几份算单据） */
+/** 一个拖进来的文件夹：同「整个文件夹都放进来…」那一条（一份一份传，check/folder 挑哪几份算单据） */
 async function uploadDroppedFolder(i: number, folder: DroppedFolder) {
   if (!folder.files.length) return
-  try {
-    const staged = await uploadFiles(folder.files.map((x) => x.file))
-    const entries = staged.map((s, k) => ({ token: s.token, rel: folder.files[k].rel }))
-    const got = await api<{ keep: { token: string; name: string }[]; note: string }>('check/folder',
-      { method: 'POST', body: { folder: folder.name, entries } })
-    addSources(i, got.keep.map((k) => ({ src: `staged-${k.token}`, name: k.name })), got.note)
-  } catch (err) {
-    say(errorText(err), true)
-  }
+  await uploadFolderItems(i, folder.name, folder.files)
 }
 
 function pasteTarget(): number {

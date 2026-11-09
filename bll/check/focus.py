@@ -15,6 +15,8 @@
   当作不核。**词表在 `config/check_rules.yaml` 的 `focus` 段**（铁律 4），代码层 `DEFAULTS` 同值。
   一个字都认不出、而模型用得上时，`translate` 问一次模型（**模型只翻译、程序认**：样子只能从交给它的那几样里挑，
   编号只能是框里真读出来的，认不出回 unclear）；都认不出就照全部核，并说一句「没认出要核哪几项」。
+  「图纸上有的那几片」里的「图纸上」说的是那几片在哪儿、不是「只核图号」（`place_words`）；交给模型的清单里按框另列
+  图纸上读出的编号，模型才分得出哪几片在图纸上（2026-11-09 第二轮）。
 - **进入文件选中**：核对框里每份读得出逐片明细或表格的文件，文件名下面多一格「核对项：全部」，点开是那份文件读出来的
   一行一行（编号、宽、高、数量、单价、配置），勾要核的那几行、上面勾要核的那几样（`FileCatalog`）。
   明言AI 对话里文件卡片上同一格（勾的记在那一份文件上）。
@@ -29,7 +31,12 @@
    一边多出来的编号超过上限就收成一条「有 708 个编号找不到（例如…）」——上限先截掉、再按编号筛，选中那几片的差异
    可能正好落在被截掉的那一截里，报告就会说「没发现问题」（假话）。放开之后逐条出、再筛。
 3. **只核几个编号时「对上了」那一行不按规则计数说**：计数是全部编号的（「比了 73 个编号」），拿它说选中的 10 片就是编数；
-   改说这几片在哪几个框里有、哪几个框里没有（`coverage`，从框里读出来的直接数）。
+   改说这几片在哪几个框里有、哪几个框里没有、比了哪几样（`coverage`，从框里读出来的直接数）。跨框逐片那一条另按这几片
+   自己数一遍（`_item_tallies`，口径同 `cross_box._piece_diff`），这几片都比过、都对上时开头写「没发现问题」——
+   原先一条计数都不留，开头落到「这一次什么都没核成。」，说的正好相反（2026-11-09 复核 critic-4）。
+   这几片在哪几个框里有按跨框比对那一份读法认（`Catalog.piece_index`，图纸上读出的玻璃也算）。
+   一边只写了宽或只写了高的，写着的那一格照比（`cross_box._written_off`），coverage 说「只比了写着的那一格」，
+   不说成「尺寸没比」（2026-11-09 第三轮）。
 4. 按样子筛：每条发现属于哪几样，规则自己知道的（跨框、通用表格、AI 那几条，`CheckFinding.aspects`）用它；没写的按规则
    一份表（`RULE_ASPECTS`）。属于哪一片：`CheckFinding.item`，没写的按出处里的「玻璃编号 X / 楼层编号 X / （键=值）」认。
 
@@ -70,7 +77,7 @@ DEFAULTS: dict = {
     "words": {
         # 「编号」不在里面：人说「编号 BL-501 到 BL-510」是在点名哪几片，不是只核有没有这一片
         "pieces": ["缺片", "少片", "多片", "重复", "写重", "缺没缺", "齐不齐"],
-        "size": ["尺寸", "宽度", "高度", "长度", "宽高", "宽和高", "高和宽", "长宽", "宽×高"],
+        "size": ["尺寸", "宽度", "高度", "长度", "宽高", "宽和高", "高和宽", "长宽", "宽×高", "半径"],   # 半径：弯钢半径随尺寸比（2026-11-09）
         # 「那几片」「几块」说的是哪几片，不在里面
         "qty": ["数量", "片数", "块数", "件数", "多少片"],
         "area": ["面积", "平方", "平米", "㎡"],
@@ -91,6 +98,9 @@ DEFAULTS: dict = {
     "range_words": ["到", "至", "~", "～", "—", "－"],
     #: 有这些字、却一个编号都没认出来（「钢化的那几片」）= 在点名哪几片，词表认不了，问一次模型（用得上时）
     "item_hints": ["那几片", "这几片", "哪几片", "那几块", "这几块", "那些", "这些", "的玻璃"],
+    #: 「图纸上有的那几片」里的「图纸上」说的是那几片在哪儿，不是「只核图号」：一句里有点名哪几片的字（`item_hints`）、
+    #: 却一个编号都没认出来时，先把这几个字拿掉再认样子（2026-11-09 第二轮：原先读成「只核图号」、什么都没核成）
+    "place_words": ["图纸上", "图纸里", "图纸中", "加工图上", "加工图里", "图上", "图里"],
     #: 只核几个编号时，把这几条规则「最多列几条」的上限放到这么多（见文件头第 2 条）
     "lift_max_report": 100000,
 }
@@ -125,6 +135,8 @@ RULE_ASPECTS: dict[str, tuple[str, ...]] = {
 
 #: 说的是「一片一片的」那几样：只核几个编号时，「没核成」的那几条只留这几样的（「加工要求这些文字没比」与这几片无关）
 ITEM_ASPECTS = frozenset(("pieces", "size", "qty", "area", "price", "config", "drawing", "process"))
+#: 「图纸没参与逐片比对」那几条提醒的规则 id（`cross_box.NOCOMPARE_ID`；它们不带 `item`，只核几个编号时也照摆，见 `in_focus`）
+_LEFT_OUT_RULE = "box-nothing-to-compare"
 
 #: 只核几个编号时要放开上限的那几格：(配置里的段, 规则 id 或 None, 键)
 _LIFT_KEYS = (("rules", "box-piece-diff", "max_report"), ("rules", "box-config-diff", "max_report"),
@@ -142,7 +154,7 @@ def params(cfg: dict | None) -> dict:
         for key, vals in words.items():
             if key in ASPECT_ZH and isinstance(vals, list):
                 out["words"][key] = [str(v) for v in vals if str(v).strip()]
-    for key in ("negations", "fillers", "range_words", "item_hints"):
+    for key in ("negations", "fillers", "range_words", "item_hints", "place_words"):
         vals = got.get(key)
         if isinstance(vals, list) and vals:
             out[key] = [str(v) for v in vals if str(v)]
@@ -196,6 +208,10 @@ class FileCatalog:
 @dataclass
 class Catalog:
     files: list[FileCatalog] = field(default_factory=list)
+    #: 每个框按跨框逐片比对那一份读法收的编号（框名 → `cross_box.BoxIndex`，按框的先后；2026-11-09 复核 critic-4）。
+    #: 图纸上读出的玻璃只在这里（图纸不摆「核对项」，`files` 里没有它们的行）——只核几个编号时，这几片在哪几个框里有、
+    #: 比了哪几样照它说，打的字里认编号也认它们
+    piece_index: dict = field(default_factory=dict)
 
     def file(self, path: str) -> FileCatalog | None:
         want = _path_key(path)
@@ -209,7 +225,16 @@ class Catalog:
                 if fold(k) not in seen:
                     seen.add(fold(k))
                     out.append(k)
+        for idx in self.piece_index.values():
+            for k in getattr(idx, "pieces", None) or {}:
+                if fold(k) not in seen:
+                    seen.add(fold(k))
+                    out.append(k)
         return out
+
+    def _box_rank(self, label: str) -> int:
+        order = list(self.piece_index)
+        return order.index(label) if label in order else len(order)
 
     def sheets(self) -> dict[str, list[str]]:
         """工作表名 → 这张表上的编号（只认逐片明细与表格）。"""
@@ -236,15 +261,21 @@ class Catalog:
         for f in self.files:
             if f.box and f.box not in out and any(fold(r.key) == k for r in f.rows):
                 out.append(f.box)
-        return out
+        for label, idx in self.piece_index.items():
+            if label and label not in out and any(fold(x) == k for x in (getattr(idx, "pieces", None) or {})):
+                out.append(label)
+        return sorted(out, key=self._box_rank)
 
     def piece_boxes(self) -> list[str]:
-        """有逐片明细或表格的框（按出现先后）。"""
+        """有逐片明细或表格的框（按出现先后；图纸上读出玻璃的框也算，2026-11-09 复核 critic-4）。"""
         out: list[str] = []
         for f in self.files:
             if f.kind in ("pieces", "table") and f.rows and f.box not in out:
                 out.append(f.box)
-        return out
+        for label, idx in self.piece_index.items():
+            if label and label not in out and getattr(idx, "pieces", None):
+                out.append(label)
+        return sorted(out, key=self._box_rank)
 
 
 def _path_key(path) -> str:
@@ -350,7 +381,21 @@ def catalog_of(boxes, *, key_column: str = "") -> Catalog:
         for dr in getattr(box, "drawings", None) or []:
             fc = _get(box, str(getattr(dr, "path", "") or ""), "")
             fc.aspects = _ordered(set(fc.aspects) | {"drawing"})
-    return Catalog(files=[f for f in files if f.path])
+    return Catalog(files=[f for f in files if f.path], piece_index=_piece_index(boxes))
+
+
+def _piece_index(boxes) -> dict:
+    """每个有文件的框按跨框逐片比对那一份读法收一遍（`cross_box.index_box`，判据只此一份）。收不成就空着（照旧只看 `files`）。"""
+    out: dict = {}
+    try:
+        from bll.check.cross_box import index_box
+
+        for box in boxes or []:
+            if getattr(box, "files", None) and hasattr(box, "material_lists"):
+                out[getattr(box, "label", "") or ""] = index_box(box)
+    except Exception as exc:    # noqa: BLE001 - 收不成只是少一样说法，核对照常
+        print(f"[check.focus] 收逐片索引没成: {exc!r}", file=sys.stderr, flush=True)
+    return out
 
 
 def _table_key(boxes, table, key_column: str) -> str:
@@ -567,14 +612,22 @@ def parse(text: str, catalog: Catalog | None = None, cfg: dict | None = None) ->
     sheets = catalog.sheets()
     cores = _sheet_cores(sheets)
     columns = [c for c in catalog.columns() if len(fold(c)) >= 2]
+    hints = [fold(w) for w in p["item_hints"] if fold(w)]
+    places = sorted({fold(w) for w in p["place_words"] if fold(w)}, key=len, reverse=True)
     for cf, neg in _segments(raw, p):
-        found = aspects_in(cf, cfg)
         hits = _find_keys(cf, keys)
         ends: list[str] = []
         items = [k for _i, _j, k in hits] + _expand_ranges(cf, hits, keys, p["range_words"], ends)
         for name, core in cores.items():
             if core in cf:
                 items.extend(k for k in sheets[name])
+        found = aspects_in(_without_places(cf, places) if (not items and any(h in cf for h in hints)) else cf, cfg)
+        # 「只核加工图上的弯钢半径」「不核图纸上的尺寸」：「加工图上」说的是在哪儿。拿掉说在哪儿的字之后还认得出别的样子，
+        # 就按拿掉之后的认（原先读成「尺寸 + 图号」，否定时连图号核对一起跳过；2026-11-09）
+        if "drawing" in found and any(w in cf for w in places):
+            bare = aspects_in(_without_places(cf, places), cfg)
+            if bare and "drawing" not in bare:
+                found = bare
         # 列名本身就是一样（「数量」「宽」）且这一句已经认出那一样时不另记一列，不然「只核数量、《数量》」说两遍
         cols = [c for c in columns if fold(c) in cf and not (aspects_in(c, cfg) and aspects_in(c, cfg) <= found)]
         # 像编号、框里却没有的（「BL-999」）。只认这一句里没被认成编号的那几串
@@ -594,6 +647,13 @@ def parse(text: str, catalog: Catalog | None = None, cfg: dict | None = None) ->
     focus.skip = _ordered(a for a in focus.skip if a not in focus.aspects)
     focus.unread = not focus.active
     return focus
+
+
+def _without_places(text_f: str, places: list[str]) -> str:
+    """把「图纸上」「图上」这类说在哪儿的字拿掉（`parse` 认样子之前，见 `DEFAULTS["place_words"]`）。"""
+    for w in places:
+        text_f = text_f.replace(w, " ")
+    return text_f
 
 
 def merge(typed: CheckFocus | None, picks) -> CheckFocus:
@@ -728,16 +788,43 @@ def translate(text: str, catalog: Catalog | None = None, *, cfg: dict | None = N
     return out
 
 
+#: 交给模型的清单最多几行、图纸上的编号最多列几个（只给模型看的话术参数，同 `cross_box._SAMPLE_N` 的性质）
+_PROMPT_ROWS = 300
+
+
+def _drawing_codes(catalog: Catalog) -> dict[str, list[str]]:
+    """每个框里**只从图纸上读出来**的编号（框名 → 编号，按框的先后；`Catalog.piece_index`，判据同 `BoxIndex.from_drawing`）。"""
+    out: dict[str, list[str]] = {}
+    for label, idx in (catalog.piece_index or {}).items():
+        pieces = getattr(idx, "pieces", None) or {}
+        nos = [no for no in pieces if pieces[no] and all(getattr(p, "src_kind", "") == "drawing" for p in pieces[no])]
+        if nos:
+            out[label] = nos
+    return out
+
+
 def _prompt(text: str, catalog: Catalog) -> str:
-    """交给模型的那一段（只给模型看）。编号最多交 300 个，带配置，给「钢化的那几片」这类说法一个依据。"""
+    """交给模型的那一段（只给模型看）。编号最多交 300 个，带配置与在哪个框，给「钢化的那几片」这类说法一个依据。
+
+    图纸上读出的编号按框另列一段（2026-11-09 第二轮：原先只列表格里的行，图纸不摆「核对项」、`files` 里没有它们的行，
+    「只核对图纸上有的那几片」模型分不出哪几片在图纸上）。"""
     names = "、".join(f"{k}（{n}）" for k, n in ASPECTS)
     rows = []
     for f in catalog.files:
         for r in f.rows:
             cfg_text = str(r.cells.get("配置") or "")
-            rows.append(f"{r.key}｜{r.sheet}｜{cfg_text}")
-            if len(rows) >= 300:
+            rows.append(f"{r.key}｜{r.sheet}｜{cfg_text}｜{f.box}")
+            if len(rows) >= _PROMPT_ROWS:
                 break
+        if len(rows) >= _PROMPT_ROWS:
+            break
+    lines, left = [], _PROMPT_ROWS
+    for label, nos in _drawing_codes(catalog).items():
+        shown = nos[:max(0, left)]
+        left -= len(shown)
+        lines.append(f"「{label}」图纸上读出的 {len(nos)} 个编号：{'、'.join(shown)}" + (" 等" if len(shown) < len(nos) else ""))
+    drawn = ("用户说「图纸上有的那几片」「图上那几片」，说的就是下面这些（按框列，只从图纸上读出来的）：\n"
+             + "\n".join(lines) + "\n") if lines else ""
     sheet_names = "、".join(catalog.sheets()) or "（没有）"
     return (
         "你在帮核对功能读懂用户这一次的核对要求。只输出一个 JSON 对象，不要别的字。\n"
@@ -745,9 +832,10 @@ def _prompt(text: str, catalog: Catalog) -> str:
         "\"sheets\": [只核的工作表名], \"unclear\": \"看不懂时写一句为什么，看得懂写空串\"}\n"
         f"样子只能从这几个键里挑：{names}。\n"
         f"工作表名只能从这里挑：{sheet_names}。\n"
-        "编号只能从下面的清单里挑（编号｜工作表｜配置），清单里没有的不要写：\n"
+        "编号只能从下面的清单里挑（编号｜工作表｜配置｜在哪个框），清单里没有的不要写：\n"
         + "\n".join(rows) + "\n"
-        "看不出用户要核哪几样、哪几片，就把前四格写空，unclear 写原因。不要猜一个相近的。\n"
+        + drawn
+        + "看不出用户要核哪几样、哪几片，就把前四格写空，unclear 写原因。不要猜一个相近的。\n"
         f"用户的核对要求：{json.dumps(str(text), ensure_ascii=False)}")
 
 
@@ -861,6 +949,10 @@ def in_focus(f, focus: CheckFocus, cfg: dict | None = None) -> bool:
             return False
         return True
     its = items_of(f)
+    if (focus.items or focus.missing) and not its and str(_get(f, "rule_id") or "") == _LEFT_OUT_RULE:
+        # 「图纸没读出来 / 没参与逐片比对」那几条提醒说的是这一趟哪几份没参与比，点名的那几片多半就在那几份上，
+        # 不按编号筛（第二轮：原先筛掉了，报告写「另有 1 处问题不在这次要求里」，为什么没比成一个字都看不到）
+        return True
     if focus.items or focus.missing:
         # 点名的编号框里一个都没有（只写了「BL-999」）：要处理的一条都不摆，别把整份报告当成它的答案
         if not its & {fold(k) for k in focus.items}:
@@ -897,7 +989,9 @@ def apply(findings, tallies, focus: CheckFocus | None, catalog: Catalog | None =
         elif not _cannot(f, cfg):
             hidden += 1
     if focus.items or focus.missing:
-        kept_tallies = []            # 计数是全部编号的，拿它说选中那几片就是编数（文件头第 3 条）
+        # 计数是全部编号的，拿它说选中那几片就是编数（文件头第 3 条）；跨框逐片那一条另按这几片自己数一遍
+        # （2026-11-09 复核 critic-4：原先一条不留，这几片明明都比过、都对上了，开头却写「这一次什么都没核成。」）
+        kept_tallies = _item_tallies(focus, catalog, tallies)
     elif focus.aspects or focus.skip or focus.columns:
         kept_tallies = [t for t in tallies if _rule_in(str(_get(t, "rule_id") or ""), focus)]
     else:
@@ -919,15 +1013,57 @@ def _rule_in(rule_id: str, focus: CheckFocus) -> bool:
     return True
 
 
+#: 只核几个编号时另按这几片数一遍的那一条（跨框逐片：尺寸、数量、弯钢半径）
+_ITEM_RULE = "box-piece-diff"
+
+
+def _item_counts(focus: CheckFocus, catalog: Catalog | None):
+    """点名的那几片在各框之间比了哪几样（`cross_box.item_counts`，口径同跨框逐片那一条）。"""
+    from bll.check.cross_box import item_counts
+
+    idxs = list((catalog.piece_index if catalog is not None else {}).values())
+    return item_counts(idxs, [fold(k) for k in focus.items], fold)
+
+
+def _item_tallies(focus: CheckFocus, catalog: Catalog | None, tallies) -> list:
+    """只核几个编号时跨框逐片那一条只算这几片的计数（2026-11-09 复核 critic-4）：两边都写了宽高、比过尺寸的才算
+    （同 `cross_box._piece_diff`）。**一片尺寸都没比成、只比了数量**（按样子只核数量，或点名的几片两边都没写宽高——S 弧）
+    记成「逐片数量 N 个」（`cross_box.QTY_ONLY_UNIT`，第二轮：原先只核数量也叫「逐片尺寸数量」，只核几片 S 弧时开头写
+    「这一次什么都没核成」，而 coverage 那一行写着「比了数量」，两句打架）。那一条这一趟没跑、或按样子筛掉了，一条不留。"""
+    if not focus.items or not _rule_in(_ITEM_RULE, focus):
+        return []
+    if not any(str(_get(t, "rule_id") or "") == _ITEM_RULE for t in tallies or []):
+        return []
+    from bll.check.cross_box import PIECE_UNIT, PRESENT_UNIT, QTY_ONLY_UNIT
+    from schemas.order import CheckTally
+
+    got = _item_counts(focus, catalog)
+    unit = PIECE_UNIT
+    if focus.aspects and "size" not in focus.aspects:
+        done, unit = (got.qty, QTY_ONLY_UNIT) if "qty" in focus.aspects else (got.in_all, PRESENT_UNIT)
+    elif got.sized:
+        done = got.sized
+    elif not focus.aspects or "qty" in focus.aspects:
+        done, unit = got.qty, QTY_ONLY_UNIT
+    else:
+        done = []                     # 只核尺寸、点名的几片尺寸一片都没比成：要求里的那一样一项都没比
+
+    skipped = len(got.in_all) - len(done)
+    return [CheckTally(rule_id=_ITEM_RULE, compared=len(done), skipped=max(0, skipped), unit=unit,
+                       note=f"只算这一次点名的 {len(focus.items)} 个编号里{''.join(f'「{b}」' for b in got.boxes)}"
+                            f"都有的 {len(got.in_all)} 个")]
+
+
 def checked_rules(focused: "Focused", checked) -> list[str]:
-    """报告用的「这一次跑过的规则」：按样子筛时只留属于这几样的；**只核几个编号时一条不留**
-    ——规则跑的是全部编号，拿它说「这几片没报问题」就是编（这几片在哪几个框里有由 `coverage` 说）。"""
+    """报告用的「这一次跑过的规则」：按样子筛时只留属于这几样的；**只核几个编号时只留另按这几片数过的那一条**
+    （跨框逐片，`_item_tallies`）——别的规则跑的是全部编号，拿它说「这几片没报问题」就是编（这几片在哪几个框里有由 `coverage` 说）。"""
     checked = list(checked or [])
     focus = focused.focus
     if focus is None or not focus.active:
         return checked
     if focus.items or focus.missing:
-        return []
+        have = {str(_get(t, "rule_id") or "") for t in focused.tallies or []}
+        return [r for r in checked if r in have]
     return [r for r in checked if _rule_in(r, focus)]
 
 
@@ -980,7 +1116,41 @@ def coverage(focus: CheckFocus, catalog: Catalog | None) -> list[str]:
         miss = lacking.get(b) or []
         if miss:
             out.append(f"「{b}」里没有：{'、'.join(miss[:8])}" + (f" 等 {len(miss)} 个" if len(miss) > 8 else "") + "。")
+    said = _compared_said(focus, catalog)
+    if said:
+        out.append(said)
     return out
+
+
+def _compared_said(focus: CheckFocus, catalog: Catalog) -> str:
+    """这几片比了哪几样（数据：直接数框里读出来的，2026-11-09 复核 critic-4）。几个框里都有的一个都没有就不说。
+
+    不是每一片都比过的那一样写成「N 片的…」（第二轮：39 片里只有几片是弯的，原先写「比了尺寸、数量、弯钢半径」，
+    读着像 39 片都比了半径）。"""
+    got = _item_counts(focus, catalog)
+    if not got.in_all:
+        return ""
+    n = len(got.in_all)
+    what = [name if len(nos) == n else f"{len(nos)} 片的{name}"
+            for name, key, nos in (("尺寸", "size", got.sized), ("数量", "qty", got.qty),
+                                   ("弯钢半径", "size", got.radius))
+            if nos and (not focus.aspects or key in focus.aspects)]
+    boxes = "".join(f"「{b}」" for b in got.boxes)
+    line = f"这 {n} 个编号{boxes}里都有，" + (f"比了{'、'.join(what)}" if what else "一样都没比成")
+    half = len(got.half)
+    blank = n - len(got.sized) - half
+    if (blank or half) and (not focus.aspects or "size" in focus.aspects):
+        # 一片尺寸都没比成（点名的是 S 弧这类）也说一句为什么，不然「比了数量」读着像尺寸没在要求里
+        # 「没有宽高」不说「没写」：图纸那一边没读出来的也在里面（`cross_box.BoxIndex.read_not_written`）。
+        # 只写了宽或只写了高的那一格照比（2026-11-09 第三轮，`cross_box._written_off`），不说成「尺寸没比」
+        some = bool(got.sized) or (blank and half)
+        bits = []
+        if half:
+            bits.append((f"其中 {half} 个" if some else "") + "有一边只写了宽或高，只比了写着的那一格")
+        if blank:
+            bits.append((f"其中 {blank} 个" if some else "") + "有一边没有宽高，尺寸没比")
+        line += "（" + "；".join(bits) + "）"
+    return line + "。"
 
 
 def unread_said(text: str) -> str:

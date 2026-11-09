@@ -41,7 +41,7 @@ import { zh } from '../locale/zh-CN'
 import { can, session } from '../session'
 import { endTransfer, reportTransfer, startTransfer } from '../shell/progress'
 import type { MenuEntry, PreviewTarget } from '../types'
-import { dropStaged, filesIn, filesInDeep, pickFiles, uploadFiles, type DroppedFolder } from '../uploads'
+import { dropStaged, filesIn, filesInDeep, pickFiles, skippedByName, uploadEach, uploadFiles, type DroppedFolder } from '../uploads'
 import { formatHandoff, formatState as fs, type FmtSource } from './formatState'
 import { isBuilt } from './registry'
 import { resourcesState } from './resourcesState'
@@ -62,6 +62,9 @@ interface Meta {
   rules_window: { columns: string[]; tabs: { key: string; label: string }[] }
   rotate: RotateWords
   said: Record<string, string>
+  /** 一份最多多大（超过的先不传）与文件夹里先不传的那几个名字模式（2026-11-09，同核对页） */
+  upload_max_bytes?: number
+  folder_skip?: string[]
 }
 
 interface SyncState {
@@ -308,10 +311,14 @@ async function sync(acted = true) {
   }
 }
 
-async function addSources(items: { src: string; name: string }[], note = ''): Promise<void> {
+/** `tail`：接在结果后面的那几句（几份没传上去的点名与原因，2026-11-09）；有它时提示条按出错的样子摆 */
+async function addSources(items: { src: string; name: string }[], note = '', tail = ''): Promise<void> {
   const known = new Set(fs.sources.map((s) => s.src))
   const fresh = items.filter((s) => !known.has(s.src))
-  if (!fresh.length) return
+  if (!fresh.length) {
+    if (tail) say([note, tail].filter(Boolean).join('　'), true)
+    return
+  }
   try {
     const got = await api<{ entries?: Entry[]; said?: string; job_id?: string }>('format/add',
       { method: 'POST', body: { sources: fresh } })
@@ -325,38 +332,54 @@ async function addSources(items: { src: string; name: string }[], note = ''): Pr
         done: (r) => {
           if (transfer) endTransfer(transfer)
           transfer = ''
-          if (r) take(r.entries || [], r.said || '', note)
+          if (r) take(r.entries || [], r.said || '', note, tail)
         },
         error: (message) => {
           if (transfer) endTransfer(transfer)
           transfer = ''
-          say(message, true)
+          say([message, tail].filter(Boolean).join(' '), true)
         },
       })
-    } else take(got.entries || [], got.said || '', note)
+    } else take(got.entries || [], got.said || '', note, tail)
   } catch (err) {
-    say(errorText(err), true)
+    say([errorText(err), tail].filter(Boolean).join(' '), true)
   }
 }
 
-function take(entries: Entry[], said: string, note = '') {
+function take(entries: Entry[], said: string, note = '', tail = '') {
   const known = new Set(fs.sources.map((s) => s.src))
   for (const e of entries) {
     if (known.has(e.src)) continue
     fs.sources.push({ src: e.src, name: e.name, kind: e.kind, zh: e.zh, pages: e.pages || 0, sheets: e.sheets || [],
       pickSheets: null, pickPages: null })
   }
-  say([note, said].filter(Boolean).join('　'))
+  say([note, said, tail].filter(Boolean).join('　'), Boolean(tail))
   void sync(false).then(() => {
-    if (st.value?.blocked && fs.sources.length) say([note, said, st.value.blocked].filter(Boolean).join('　'))
+    if (st.value?.blocked && fs.sources.length) {
+      say([note, said, tail, st.value.blocked].filter(Boolean).join('　'), Boolean(tail))
+    }
   })
 }
 
+/** 交文件时先不传超过上限的那几份（服务端 meta 给的上限与那一句原因，同核对页 `uploadLimit`） */
+function uploadLimit(): { maxBytes?: number; tooLarge?: string } {
+  return { maxBytes: meta.value?.upload_max_bytes, tooLarge: meta.value?.said.too_large }
+}
+
+/** 「X」没传上去：原因（同核对框那一句，服务端 meta 给的样子） */
+function uploadFailed(name: string, why: string): string {
+  return fill(meta.value?.said.upload_failed || '', { name, why })
+}
+
+/** 一份一份交（2026-11-09，同核对页）：原先几份一起交，一份没交成（超过上传上限、断网）整批都不进框、也不说是哪一份。
+ *  现在交成的照放进框，没交成的点名说原因 */
 async function uploadInto(files: File[], pasted = false) {
   if (!files.length) return
   try {
-    const staged = await uploadFiles(files, { pasted })
-    await addSources(staged.map((s) => ({ src: `staged-${s.token}`, name: s.name })))
+    const { staged, failed } = await uploadEach(files, { pasted, ...uploadLimit() })
+    const bad = failed.map((x) => uploadFailed(x.file.name, x.why)).join(' ')
+    if (staged.length) await addSources(staged.map(({ staged: s }) => ({ src: `staged-${s.token}`, name: s.name })), '', bad)
+    else if (bad) say(bad, true)
   } catch (err) {
     say(errorText(err), true)
   }
@@ -369,21 +392,33 @@ async function takeDropped(got: Promise<{ files: File[]; folders: DroppedFolder[
     const { files, folders } = await got
     const items: { src: string; name: string }[] = []
     const notes: string[] = []
+    const bad: string[] = []
     if (files.length) {
-      const staged = await uploadFiles(files)
-      items.push(...staged.map((s) => ({ src: `staged-${s.token}`, name: s.name })))
+      const { staged, failed } = await uploadEach(files, uploadLimit())
+      items.push(...staged.map(({ staged: s }) => ({ src: `staged-${s.token}`, name: s.name })))
+      bad.push(...failed.map((x) => uploadFailed(x.file.name, x.why)))
     }
     for (const f of folders) {
-      const staged = f.files.length ? await uploadFiles(f.files.map((x) => x.file)) : []
-      const entries = staged.map((s, k) => ({ token: s.token, rel: f.files[k]?.rel || s.name }))
-      const kept = await api<{ keep: { token: string; name: string }[]; note: string }>('format/folder',
-        { method: 'POST', body: { folder: f.name, entries } })
-      items.push(...kept.keep.map((k) => ({ src: `staged-${k.token}`, name: k.name })))
-      if (kept.note) notes.push(kept.note)
+      // 文件夹一份一份传（2026-11-09，同核对页 `uploadFolderItems`）：名字对得上服务端跳过的模式（CAD 的 .bak 自动备份、
+      // 锁文件）先不传、超过上传上限的先不传，传不上的点名说原因、不拦别的；传成的交给 format/folder 挑，它没成就删掉那几份
+      const skip = meta.value?.folder_skip ?? []
+      const wanted = f.files.filter((x) => !skippedByName(x.rel.split('/').pop() || x.file.name, skip))
+      const { staged, failed } = await uploadEach(wanted.map((x) => x.file), uploadLimit())
+      bad.push(...failed.map((x) => uploadFailed(wanted[x.index].rel || x.file.name, x.why)))
+      const entries = staged.map(({ index, staged: s }) => ({ token: s.token, rel: wanted[index].rel || s.name }))
+      try {
+        const kept = await api<{ keep: { token: string; name: string }[]; note: string }>('format/folder',
+          { method: 'POST', body: { folder: f.name, entries } })
+        items.push(...kept.keep.map((k) => ({ src: `staged-${k.token}`, name: k.name })))
+        if (kept.note) notes.push(kept.note)
+      } catch (err) {
+        void dropStaged(staged.map((x) => x.staged))
+        bad.push(errorText(err))
+      }
     }
     const note = notes.join('；')
-    if (items.length) await addSources(items, note)
-    else if (note) say(note)
+    if (items.length) await addSources(items, note, bad.join(' '))
+    else if (note || bad.length) say([note, ...bad].filter(Boolean).join(' '), bad.length > 0)
   } catch (err) {
     say(errorText(err), true)
   }

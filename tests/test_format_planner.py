@@ -101,3 +101,52 @@ def test_rules_scope_matches_the_route() -> None:
     assert sc.carries
     sc = planner.rules_scope(_box({"a.dwg": "drawing"}), "docx", "", blocked="图纸出不了 Word")
     assert not sc.carries and sc.said == "图纸出不了 Word"
+
+
+# ---------------------------------------------------------------- 2026-11-09 第二轮复核 takeoff-8 剩下那一半
+
+def _cases():
+    """框里有文件却没有图纸的几种放法，外加只写了临时信息的、还空着的。"""
+    return [
+        ("说明 txt", _box({"说明.txt": "text"})),
+        ("文字版 PDF", _box({"合同.pdf": "pdf_text"})),
+        ("矢量 PDF", _box({"加工图.pdf": "pdf_vector"})),
+        ("扫描件", _box({"扫描.pdf": "pdf_scan"})),
+        ("图片", _box({"照片.png": "image"})),
+        ("Excel", _box({"料单.xlsx": "sheet"})),
+        ("两份都不是图纸", _box({"合同.pdf": "pdf_text", "说明.txt": "text"})),
+        ("只写临时信息", _box({}, notes="交期 9 月 30 日")),
+        ("空着", _box({})),
+    ]
+
+
+def test_the_drawing_options_stay_under_excel_without_a_drawing() -> None:
+    """转 Excel 时「玻璃尺寸统计（立面图）」「玻璃尺寸表（加工图）」恒摆着：框里放的不是图纸、只写了临时信息时也在，
+    选着的那一条接着选上（原先落回「不指定」、点确认交给模型整理）；没有图纸就说「框里还没有图纸。」、不交给模型。"""
+    for name, box in _cases():
+        opts = planner.options_for(box, "xlsx")
+        keys = [o[0] for o in opts if o[2]]
+        for option in (planner.TAKEOFF, planner.DETAIL_TAKEOFF):
+            assert option in keys, (name, keys)
+            assert planner.pick_option(opts, option) == option, name
+            if not box.primary and not box.notes:
+                assert planner.convert_blocked(box, "xlsx", option) == planner.EMPTY_SAID, name
+            else:
+                assert planner.convert_blocked(box, "xlsx", option) == planner.NO_DRAWING_SAID, name
+            r = planner.route(box, "xlsx", option)
+            assert (r.kind, r.said) == ("say", planner.NO_DRAWING_SAID), (name, r)
+            assert not planner.rules_scope(box, "xlsx", option).carries, name
+    # 只认转 Excel：别的目标下面照旧没有这两条
+    for target in ("pdf", "docx"):
+        keys = [o[0] for o in planner.options_for(_box({"说明.txt": "text"}), target)]
+        assert planner.TAKEOFF not in keys and planner.DETAIL_TAKEOFF not in keys, target
+
+
+def test_the_unspecified_first_and_the_same_layout_second_keep_their_place() -> None:
+    """恒摆那两条之后，第 0 条照旧是「不指定」（图纸单独转是「图纸清单」）、PDF 的「照原样排版」照旧紧跟着第 0 条。"""
+    opts = planner.options_for(_box({"合同.pdf": "pdf_text"}), "xlsx")
+    assert [o[0] for o in opts[:4]] == ["", planner.PDF_SAME, planner.TAKEOFF, planner.DETAIL_TAKEOFF]
+    assert opts[0][1] == "不指定"
+    opts = planner.options_for(_box({"图.dwg": "drawing"}), "xlsx")
+    assert opts[0] == ("", "图纸清单（玻璃 / 小图 / 图号对照）", True)
+    assert [o[0] for o in opts[1:3]] == [planner.TAKEOFF, planner.DETAIL_TAKEOFF]

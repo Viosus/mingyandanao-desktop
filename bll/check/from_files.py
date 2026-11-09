@@ -180,11 +180,21 @@ class Box:
         as_drawing = {_norm_path(f.path) for f in self.files
                       if f.doc_kind == "drawing" and f.fmt not in ("pdf_scan", "image")}
         drawings = [d for d in self.drawings if _norm_path(getattr(d, "path", "")) in as_drawing]
-        if drawings:
-            ok = sum(1 for d in drawings if getattr(d, "readable", False) or getattr(d, "features", None))
-            bits.append(f"图纸 {len(drawings)} 张"
-                        + (f"（其中 {len(drawings) - ok} 张读不出文字）"
-                           if ok < len(drawings) else ""))
+        #: 已经数成「其中 N 张读不出文字」的那几张（下面「另有 N 份没读出内容」不再数它们，2026-11-09 复核 checkui-9：
+        #: 只放了两份，原先写「图纸 2 张（其中 1 张读不出文字）；另有 1 份没读出内容」，读着像有第三份）
+        counted_unread = {_norm_path(getattr(d, "path", "")) for d in drawings
+                          if not (getattr(d, "readable", False) or getattr(d, "features", None))}
+        # 判成文字版的 PDF（员工尺寸表打印成的那种，没认出合同、任务单、逐片明细）不叫「图纸」，照它是什么说
+        # （2026-11-09 第二轮：同 `cross_box._kind_noun`，那条提醒里也这么叫）
+        text_pdfs = {_norm_path(f.path) for f in self.files if f.doc_kind == "drawing" and f.fmt == "pdf_text"}
+        for noun, measure, group in (
+                ("图纸", "张", [d for d in drawings if _norm_path(getattr(d, "path", "")) not in text_pdfs]),
+                ("PDF", "份", [d for d in drawings if _norm_path(getattr(d, "path", "")) in text_pdfs])):
+            if not group:
+                continue
+            ok = sum(1 for d in group if getattr(d, "readable", False) or getattr(d, "features", None))
+            bits.append(f"{noun} {len(group)} {measure}"
+                        + (f"（其中 {len(group) - ok} {measure}读不出文字）" if ok < len(group) else ""))
         # JSON 摊出来的那张「字段 | 值」表不算「普通表格」——它在下面按 JSON 报，
         # 两处都数就成了「普通表格 1 张 + JSON 文件 1 份」，一份文件被说成两份。
         plain_tables = [t for t in self.tables
@@ -211,7 +221,7 @@ class Box:
         wordy = [f for f in self.files if f.read and f.doc_kind == "text" and _norm_path(f.path) not in docs]
         if wordy:
             bits.append(f"文字稿 {len(wordy)} 份")
-        unread = sum(1 for f in self.files if not f.read)
+        unread = sum(1 for f in self.files if not f.read and _norm_path(f.path) not in counted_unread)
         if not bits:
             return f"{len(self.files)} 份文件都没读出可核对的内容"
         said = "、".join(bits)
@@ -727,6 +737,11 @@ def _read_sheet(box: Box, path: Path, fmt: str) -> None:
     from bll.sources.importer import _sniff_xls  # noqa: PLC2701 - 同仓，共用同一套判据
 
     kind, parsed = _sniff_xls(path, classify_doc_kind(path.name))
+    if kind == "material_list":
+        # 核对框里的料单连「宽高空着、写了编号和数量」的行一起收（2026-11-09 复核约定 A / sheets-1）：员工尺寸表把 S 弧排在
+        # 「合计」下面、宽高空着，不收的话图纸上那几片在报告里就成了「料单里没有」；员工漏填一片的宽高也要报得出来。
+        # 判合同还是料单照旧用 `_sniff_xls` 那一份判据（缺省不收这种行），判成料单之后再按收这种行的读法读一遍
+        parsed = _material_with_unsized(path, parsed)
     if kind == "contract":
         box.contracts.append(parsed)
         # 2026-10-23：纸面合同号不再读，这一行只说读到了什么（文件名就在这一行的开头）
@@ -744,7 +759,8 @@ def _read_sheet(box: Box, path: Path, fmt: str) -> None:
                 f"{'带单价' if parsed.has_price else '无单价（下车间版）'}。")
         if parsed.warnings:
             # 解析器说的事实（数字读成空、合计对不上）照说，前面的「注意：」标签 2026-10-15 删了（不留提醒）
-            note += "　" + "；".join(parsed.warnings)
+            # 每条提醒自己已经以「。」收尾：拼之前去掉、最后补一个（2026-11-09：原先两条拼出「…缺失）。；」，同 sheet_scan 那一处）
+            note += "　" + "；".join(str(w).rstrip("。") for w in parsed.warnings) + "。"
         box.files.append(BoxFile(path=str(path), fmt=fmt, doc_kind="material_list",
                                  read=True, note=note))
         return
@@ -753,6 +769,19 @@ def _read_sheet(box: Box, path: Path, fmt: str) -> None:
     _read_generic_table(box, path, fmt,
                         prefix="这份表格里没读出合同价档、也没读出料单明细，"
                                "改按普通表格比对：")
+
+
+def _material_with_unsized(path: Path, parsed):
+    """同一份料单按「宽高空着的行也收」再读一遍（`parse_material_list(with_unsized=True)`，只有核对框这么读）。
+    读不出就用判档那一次读到的（不让整份作废）。"""
+    try:
+        from bll.parsers.xls_material import parse_material_list
+
+        again = parse_material_list(str(path), with_unsized=True)
+    except Exception as exc:  # noqa: BLE001 - 判档那一次已经读到了，这一次读不出照用那一份
+        print(f"[check.box] 按收宽高空着的行再读 {path} 出错: {exc!r}", file=sys.stderr, flush=True)
+        return parsed
+    return again if any(s.lines for s in again.sheets) else parsed
 
 
 def _read_generic_table(box: Box, path: Path, fmt: str, *, prefix: str = "",
@@ -891,7 +920,16 @@ def _read_document_pdf(box: Box, path: Path, src: Path, fmt: str, *, lead: str =
         said.append(got)
     bf.read = bool(bf.read or ml is not None or tables or (text or "").strip())
     bf.text, bf.grids = text, grids
-    if said:
+    if ml is not None:
+        # 读成了料单：不接图纸读法那半句（2026-11-09 第三轮：员工尺寸表打印成的 PDF 写成「这份 PDF 有文字层，读出 2 行、2 页；
+        # 料单 70 行」，「2 行」是 pdfium 数的文字行，和「70 行」放在一起读着矛盾）。前面那句「不当任务单用」照留；
+        # 文字里认出的图号照旧参与图号核对，有就说个数
+        doc = box.drawings[-1] if box.drawings else None
+        nos = [n for n in (getattr(doc, "drawing_nos", None) or []) if str(n).strip()]
+        if nos:
+            said.append(f"文字里有 {len(nos)} 个图号")
+        bf.note = lead + "；".join(said) + "。"
+    elif said:
         bf.note = (bf.note.rstrip("。") + "；" if bf.note else "") + "；".join(said) + "。"
 
 
@@ -1186,7 +1224,8 @@ def _attach_contract_pieces(box: Box, path: Path, fmt: str, *, read_from: Path |
         else:
             from bll.parsers.xls_material import parse_material_list
 
-            ml = parse_material_list(path)
+            # 核对框读 Excel 一律连宽高空着的行一起收（2026-11-09 复核约定 A）
+            ml = parse_material_list(path, with_unsized=True)
     except Exception:  # noqa: BLE001 - 合同本身已经读到了，明细读不出不该整份作废
         return 0
     ml.source_file = str(path)

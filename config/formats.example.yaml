@@ -352,6 +352,17 @@ detail_workbook:
   raw_sheet: 原始表
   final_sheet: 最终表
 
+# 加工图（插件出的「一片一张详图」）→ 玻璃尺寸表（2026-11-09，转 Excel 第二个框里的「玻璃尺寸表（加工图）」，
+# bll/formats/detail_takeoff.py，零模型）。配置写在图上的节点图里，哪一片用哪一套按剖面上标的玻璃总厚认：
+# - glass_words：图上一条字几层用「+」接起来、每层开头是数，而且带下面这几个字之一，才算一套配置；
+# - thickness_tol_mm / thickness_tol_ratio：剖面上标的厚度与一套配置各层厚度加起来差不到
+#   max(thickness_tol_mm, thickness_tol_ratio × 总厚) 就算对得上（8+1.52+8 = 17.52 对剖面上的 18）。
+# 写坏的那一格按缺省。代码层同缺省（bll/formats/detail_takeoff.DEFAULTS）。
+detail_takeoff:
+  glass_words: [钢化, 玻璃, Low, LOW, low, PVB, Pvb, pvb, SGP, Ar, 中空, 夹层, 夹胶, 超白, 白玻]
+  thickness_tol_mm: 1.0
+  thickness_tol_ratio: 0.03
+
 # 加工承揽合同「加工要求」栏尾部的固定话术与中空玻璃的缺省交期，**2026-09-28 起在本厂资料里**
 # （config/company.example.yaml 的 contract_wording，按公司下发）：各家厂的话术不一样，写在这份
 # 随程序发给每一家的模板里，别的厂装上就照一家厂的规矩出合同（2026-09-28 用户拍板：软件不只给

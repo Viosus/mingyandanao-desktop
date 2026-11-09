@@ -107,6 +107,11 @@ def box_files_said(n: int, why: str) -> str:
 BOX_READING = "正在读…"
 #: 放进来的几份框里都已经有了
 BOX_ALREADY = "这些文件框里已经有了。"
+
+
+def box_upload_failed(name: str, why: str) -> str:
+    """网页版一次往框里放几份、其中一份没传上去时那一句（2026-11-09：原先一份传不上整批都不进框）。"""
+    return f"「{name}」没传上去：{why}"
 #: 放进来的东西里一份能核对的文件都没有
 BOX_NOTHING = "没有可以核对的文件。"
 

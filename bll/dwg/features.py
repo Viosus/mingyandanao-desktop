@@ -37,7 +37,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-from bll.dwg.dxf_reader import strip_text_codes
+from bll.dwg.dxf_reader import mtext_plain, strip_text_codes
 from bll.dwg.geom import anchor as _anchor
 from bll.dwg.geom import dwg_params, point_in_polygon, xy
 from bll.numfmt import fmt_num
@@ -87,6 +87,8 @@ _DEFAULTS: dict = {
 FEATURES_TITLE = "【图上数出来的孔与门夹"
 #: 矢量图纸 PDF 上读出的每一片（`pdf_figures`，2026-10-28 比对组组9）那一段的标题
 OUTLINE_TITLE = "【程序从图纸上读出的每一片玻璃"
+#: 加工图插件那种「一片一张详图」读出的每一片（`detail_frames`，2026-11-09 武清）那一段的标题
+DETAIL_TITLE = "【加工图上每一片的编号表与尺寸标注"
 
 
 def load_params(overrides: dict | None = None) -> dict:
@@ -118,6 +120,11 @@ class Figure:
     #: （`bll/dwg/bubbles`，2026-10-21）。孔数 / 门夹数照旧看 `holes` / `clamps`，这两样只管位置
     hole_points: list[tuple[float, float]] = field(default_factory=list)
     clamp_points: list[tuple[float, float]] = field(default_factory=list)
+    #: 加工图插件那种「一片一张详图」读出来的（`bll/dwg/detail_frames`，2026-11-09 武清）：弯钢半径（外面那一面）、
+    #: 平面上有没有弯弧；`width` 在弯玻璃上是外面那一面的弧长。`detail` 是那一片的 `DetailPiece`（几条竖边、S 弧每一段、玻璃总厚）
+    radius: float | None = None
+    curved: bool = False
+    detail: object = None
 
     @property
     def center(self) -> tuple[float, float]:
@@ -149,6 +156,11 @@ class FeatureIndex:
     #: （2026-10-28 收件箱：读后记录是公司共享的，尺寸没认成就存下去，这份图纸的高宽以后谁都不会再认）
     dims_unread: int = 0
     dims_why: str = ""
+    #: 加工图插件那种「一片一张详图」（`detail_frames.DetailIndex`，`merge_details` 并进来的）；没有是 None。
+    #: 认出了编号表、一片都没按详图读时也挂着（`notes` 里是原因，2026-11-09 复核 reader-11）
+    details: object = None
+    #: 算进 `skipped_open` 的那几个闭合不上的轮廓（布局名, 包围盒）：详图框里的剖面与框线由 `merge_details` 减掉（2026-11-09 复核 reader-13）
+    open_boxes: list = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -156,24 +168,21 @@ class FeatureIndex:
 
     def totals(self) -> tuple[int, int, bool]:
         """(孔总数, 门夹总数, 每片数量都认出来了没有)——按每片数量乘出来；数量不明的按 1 片算并说出来。"""
-        holes = clamps = 0
-        complete = True
-        for f in self.figures:
-            q = f.qty if f.qty is not None else 1
-            if f.qty is None and (f.holes or f.clamps):
-                complete = False
-            holes += f.holes * q
-            clamps += f.clamps * q
-        return holes, clamps, complete
+        return _totals_of(self.figures)
 
     def digest_lines(self, *, max_figures: int = 400) -> list[str]:
         if not self.figures:
-            return []
+            # 认出了编号表、一片都没按详图读：只剩那几句原因（没有就是空的，2026-11-09 复核 reader-11）
+            return self._detail_lines(max_figures)
         if not self.counted:
             return self._outline_lines(max_figures)
+        plain = [f for f in self.figures if f.detail is None]
+        if not plain:
+            # 整张图都是「一片一张」的详图（2026-11-09 武清）：只摆那一段，不摆一张空的孔与门夹表
+            return self._detail_lines(max_figures) + ["要注意：" + s for s in self.flags]
         lines = [FEATURES_TITLE + "（程序按轮廓里的圆与角上的缺口数的，未经核对；孔径按圆的直径）】",
                  "玻璃编号 | 图号 | 数量 | 宽 | 高 | 形状 | 孔（个/片） | 孔径 | 门夹（个/片） | 轮廓里的文字 | 要注意的"]
-        for f in self.figures[:max_figures]:
+        for f in plain[:max_figures]:
             lines.append(" | ".join([
                 f.glass_no or "-", f"图{f.drawing_no}" if f.drawing_no else "-",
                 str(f.qty) if f.qty is not None else "-",
@@ -182,14 +191,49 @@ class FeatureIndex:
                 str(f.holes) if f.counted else "-", "、".join(f"Ø{fmt_num(d)}" for d in f.hole_dias) or "-",
                 str(f.clamps) if f.counted else "-",
                 "；".join(f.texts) or "-", "；".join(f.flags) or "-"]))
-        if len(self.figures) > max_figures:
-            lines.append(f"（还有 {len(self.figures) - max_figures} 片没列）")
-        holes, clamps, complete = self.totals()
+        if len(plain) > max_figures:
+            lines.append(f"（还有 {len(plain) - max_figures} 片没列）")
+        # 合计只算这一段的（详图那几片的孔与门夹在详图那一段自己合计，2026-11-09 复核 reader-3；没有详图时就是全部）
+        holes, clamps, complete = _totals_of(plain)
         tail = f"合计：孔 {holes} 个、门夹 {clamps} 个（每片的数乘数量）"
         if not complete:
             tail += "；有的片数量没认出来、按 1 片算的"
         lines.append(tail)
+        lines.extend(self._detail_lines(max_figures))
         lines.extend("要注意：" + s for s in self.flags)
+        return lines
+
+    def _detail_lines(self, max_figures: int) -> list[str]:
+        """加工图插件那种「一片一张详图」读出来的那几片（`detail_frames`）：自己一段，列名收件箱照「玻璃编号 / 宽 / 高 / 孔（个/片）/
+        门夹（个/片）」认。宽、高、弯钢半径照图上印的（2026-11-09 复核约定 B）；孔与门夹是正面那一圈上数出来的，没数过的写「-」
+        （2026-11-09 复核 reader-3）。一片都没认出、编号表上又有话要说（不在外框里、认不出是哪一片…）时只摆那几句原因。"""
+        figs = [f for f in self.figures if f.detail is not None]
+        notes = ["要注意：" + s for s in (getattr(self.details, "notes", None) or [])]
+        if not figs:
+            return notes
+        lines = [DETAIL_TITLE + "（程序按每一片外框里的编号表与尺寸标注读的，未经核对；宽、高、弯钢半径照图上印的数，"
+                 "弯玻璃的宽是外面那一面的弧长；S 弧（几段半径不同的弧，或弧没标全）没有一个弯钢半径、宽空着、高照写；"
+                 "孔与门夹按正面那一圈数，没数过的写「-」）】",
+                 "玻璃编号 | 数量 | 宽 | 高 | 弯钢半径 | 形状 | 孔（个/片） | 门夹（个/片） | 玻璃厚 | 要注意的"]
+        for f in figs[:max_figures]:
+            d = f.detail
+            thick = "、".join(fmt_num(t, 2) for t in (getattr(d, "thickness", None) or [])[:3])
+            radius = str(getattr(d, "radius_text", "") or "") or (f"R{fmt_num(f.radius)}" if f.radius else "")
+            lines.append(" | ".join([
+                f.glass_no or "-", str(f.qty) if f.qty is not None else "-",
+                fmt_num(f.width) if f.width is not None else "-", fmt_num(f.height) if f.height is not None else "-",
+                radius or "-", f.shape or "-",
+                str(f.holes) if f.counted else "-", str(f.clamps) if f.counted else "-", thick or "-",
+                "；".join(f.flags) or "-"]))
+        if len(figs) > max_figures:
+            lines.append(f"（还有 {len(figs) - max_figures} 片没列）")
+        if any(f.counted for f in figs):
+            holes, clamps, complete = _totals_of([f for f in figs if f.counted])
+            tail = f"合计：孔 {holes} 个、门夹 {clamps} 个（每片的数乘数量）"
+            if not complete:
+                tail += "；有的片数量没认出来、按 1 片算的"
+            lines.append(tail)
+        lines.extend(notes)
         return lines
 
 
@@ -207,6 +251,24 @@ class FeatureIndex:
             lines.append(f"（还有 {len(self.figures) - max_figures} 片没列）")
         lines.extend("要注意：" + s for s in self.flags)
         return lines
+
+
+def _totals_of(figs) -> tuple[int, int, bool]:
+    """(孔总数, 门夹总数, 每片数量都认出来了没有)——按每片数量乘出来；数量不明的按 1 片算。"""
+    holes = clamps = 0
+    complete = True
+    for f in figs:
+        q = f.qty if f.qty is not None else 1
+        if f.qty is None and (f.holes or f.clamps):
+            complete = False
+        holes += f.holes * q
+        clamps += f.clamps * q
+    return holes, clamps, complete
+
+
+def _open_flag(n: int) -> str:
+    """「N 个像玻璃大小的轮廓闭合不上」那一句（`read_features` 写、`merge_details` 按详图框减掉之后重写，同一份字）。"""
+    return f"{n} 个像玻璃大小的轮廓闭合不上（折断线或没画完），没数"
 
 
 # ---------------------------------------------------------------- 几何
@@ -340,7 +402,8 @@ def _inside(p, box, margin: float = 0.0) -> bool:
 
 def _text_of(e) -> str:
     try:
-        raw = e.plain_text() if e.dxftype() == "MTEXT" else strip_text_codes(str(e.dxf.text or ""))
+        # MTEXT 走 `mtext_plain`：先解 LibreDWG 写的 \U+XXXX（2026-11-09 复核 critic-2），再剥格式码
+        raw = mtext_plain(e) if e.dxftype() == "MTEXT" else strip_text_codes(str(e.dxf.text or ""))
     except Exception:  # noqa: BLE001
         return ""
     return " ".join(str(raw or "").split())
@@ -585,7 +648,7 @@ def read_features(doc, *, params: dict | None = None) -> FeatureIndex:
         holes, clamps, _complete = out.totals()
         out.note = f"按轮廓数出 {n} 片的孔与门夹（孔 {holes} 个、门夹 {clamps} 个）"
     if out.skipped_open:
-        out.flags.append(f"{out.skipped_open} 个像玻璃大小的轮廓闭合不上（折断线或没画完），没数")
+        out.flags.append(_open_flag(out.skipped_open))
     return out
 
 
@@ -633,7 +696,9 @@ def _read_layout(layout, out: FeatureIndex, p: dict, label_re, qty_re, fig_re, l
     closed_ks = {k for lp in loops for k in lp.ks}       # 并掉的里圈也是闭合环，下面不当「圈里的线」
     _merge_double_outlines(loops, double_max)
     # 闭合不上的那一圈是一片玻璃的里圈（双线画的、里圈断开了一处）：不算「闭合不上」
-    out.skipped_open += sum(1 for b in open_boxes if not any(_inset_ok(lp.box, b, double_max) for lp in loops))
+    counted_open = [b for b in open_boxes if not any(_inset_ok(lp.box, b, double_max) for lp in loops)]
+    out.skipped_open += len(counted_open)
+    out.open_boxes.extend((str(layout.name), b) for b in counted_open)
     for lp in loops:
         ks, box = lp.ks, lp.box
         x0, y0, x1, y1 = box
@@ -776,6 +841,114 @@ def _read_layout(layout, out: FeatureIndex, p: dict, label_re, qty_re, fig_re, l
             f.glass_no = best[2]
             used_text.add(best[1])
     out.figures.extend(figures)
+
+
+def _within(box, frame, margin: float = 0.5) -> bool:
+    return (box[0] >= frame[0] - margin and box[1] >= frame[1] - margin
+            and box[2] <= frame[2] + margin and box[3] <= frame[3] + margin)
+
+
+def _front_figure(d, inside: list) -> Figure | None:
+    """详图框里按轮廓读出来的那几圈里，哪一圈是这一片的正面视图：包围盒和详图认出的正面那一圈（`d.bbox`）对得上的那一个；
+    详图没找到正面那一圈（平行四边形的栏板）、框里又只有一圈像玻璃大小的，就是它。分不出回 None。"""
+    # 外框本身画成了线、被当成一圈轮廓的（外框炸成四条 LINE）不是正面视图
+    inside = [f for f in inside if not all(abs(a - b) <= 2.0 for a, b in zip(f.bbox, d.frame))]
+    if not inside:
+        return None
+    if tuple(d.bbox) != tuple(d.frame):
+        hit = [f for f in inside if all(abs(a - b) <= 2.0 for a, b in zip(f.bbox, d.bbox))]
+        if len(hit) == 1:
+            return hit[0]
+        if hit:
+            return max(hit, key=lambda f: (f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1]))
+    return inside[0] if len(inside) == 1 else None
+
+
+def merge_details(index: FeatureIndex | None, details) -> FeatureIndex | None:
+    """把「一片一张详图」读出来的每一片（`detail_frames.DetailIndex`）并进轮廓那一份（2026-11-09 武清）。
+
+    详图框里按轮廓读出来的那几圈（正面视图、A-A / B-B 剖面）拿掉——它们没有编号、量的是同一片玻璃，留着就是一片算三次；
+    每一片换成一个带编号的 `Figure`（宽高、弯钢半径照详图读的）。**正面那一圈上原本数出来的孔与门夹跟过来**
+    （`holes` / `hole_dias` / `clamps` / 位置，`counted=True`；形状照这边的判法——门夹那几条小弧不算异形，2026-11-09 复核 reader-3：
+    原先连轮廓一起删掉，点支式栏杆、门玻璃上的孔与门夹从清单和合同的附加计费里静默消失）；对不上正面那一圈的才 `counted=False`。
+    **框里另有别的带编号的玻璃**（编号不是小表上这一个）时这一框不是「一片一张」的详图（图幅外框套着几片玻璃、角上的小表是材料表
+    或图签，2026-11-09 复核 reader-1：原先把框里读对的玻璃全删了、换成一片拿整面立面总宽当宽的假的）：这一片不认、从
+    `details.pieces` 里拿掉（出表那一路直接读它）、`details.notes` 记一句，框里那几片照留。**正面那一圈本身不算外人**——
+    正面视图里写着的节点代号（JD-01、DY-1）被这边当成了它的编号（2026-11-09 第二轮复核）；框里不带编号、却画着两片以上玻璃大小
+    轮廓的图幅，`detail_frames` 那一层自己就不认（同一轮）。
+    落在详图框里的那几个闭合不上的轮廓（剖面、框线）从「N 个像玻璃大小的轮廓闭合不上」里减掉（2026-11-09 复核 reader-13）。
+    认出了编号表、一片都没按详图读：`index.details` 照样挂上，原因进清单（2026-11-09 复核 reader-11）。
+    没有编号表（`details` 空）原样返回，别的图纸逐字节不变。"""
+    pieces = list(getattr(details, "pieces", None) or [])
+    if not pieces:
+        if index is not None and details is not None and getattr(details, "notes", None):
+            index.details = details
+        return index
+    if index is None:
+        index = FeatureIndex()
+    kept: list = []
+    dropped: list = []
+    taken: set = set()
+    merged: list[Figure] = []
+    for d in pieces:
+        inside = [f for f in index.figures if f.space == d.space and _within(f.bbox, d.frame)]
+        front = _front_figure(d, inside)
+        # 正面那一圈自己带的「编号」不算外人：正面视图里写的节点代号、大样号（JD-01、DY-1）会被轮廓那边当成这一圈的编号
+        # （2026-11-09 第二轮复核：原先整片丢掉、换成一片假的 JD-01）。正面视图以外另有带别的编号的闭合轮廓才算
+        # 表头只是光秃秃的「编号」（图签、材料表也这么写）时正面那一圈不豁免：它自己带着别的编号就不是这张表的那一片
+        # （2026-11-09 第三轮复核：原先图幅里一片 BL-101 被改名成图签上的 XM-2026-01）
+        foreign = [f for f in inside if (f is not front or not getattr(d, "specific_header", True))
+                   and str(f.glass_no or "").strip() and norm_no(f.glass_no) != norm_no(d.glass_no)]
+        if foreign:
+            dropped.append((d, foreign))
+            continue
+        kept.append(d)
+        taken.update(id(f) for f in inside)
+        fig = Figure(glass_no=d.glass_no, qty=d.qty, width=d.width, height=d.height, shape=d.shape, space=d.space,
+                     bbox=d.bbox, flags=list(d.flags), counted=False, radius=d.radius, curved=d.curved, detail=d)
+        if front is not None:
+            fig.holes, fig.hole_dias, fig.clamps = front.holes, list(front.hole_dias), front.clamps
+            fig.hole_points, fig.clamp_points = list(front.hole_points), list(front.clamp_points)
+            fig.counted = front.counted
+            fig.texts = list(front.texts)
+            if front.shape:
+                fig.shape = front.shape
+            # 轮廓那边量宽高的几句不要（宽高照详图的标注），孔与门夹那几句留着
+            fig.flags.extend(s for s in front.flags if not s.startswith(("宽按标注", "高按标注")))
+        merged.append(fig)
+    if dropped:
+        details.pieces = kept
+        others = "、".join(dict.fromkeys(str(f.glass_no) for _d, fs in dropped for f in fs))
+        nos = "、".join(d.glass_no for d, _fs in dropped)
+        # 句子以「，没按详图读。」收尾（`drawings._pieces_said` 接在「没按加工详图读：」后面时去掉它，别说两遍）
+        details.notes.append(f"有 {len(dropped)} 个外框（编号表写着 {nos}）里另有带编号的玻璃（{others}），"
+                             "不是一片一张的详图，没按详图读。")
+    index.details = details
+    if not kept:
+        return index
+    index.figures = [f for f in index.figures if id(f) not in taken] + merged
+    index.figures.sort(key=lambda f: (_natural(f.glass_no or "~"), f.bbox[0], -f.bbox[1]))
+    # 详图框里的剖面、框线闭合不上的那几个，不算「像玻璃大小的轮廓闭合不上」
+    inside_open = [ob for ob in index.open_boxes if any(ob[0] == d.space and _within(ob[1], d.frame) for d in kept)]
+    if inside_open:
+        old = _open_flag(index.skipped_open)
+        index.skipped_open = max(0, index.skipped_open - len(inside_open))
+        index.open_boxes = [ob for ob in index.open_boxes if ob not in inside_open]
+        index.flags = [f for f in index.flags if f != old]
+        if index.skipped_open:
+            index.flags.append(_open_flag(index.skipped_open))
+    said = f"按每一片外框里的编号表读出 {len(kept)} 片加工详图"
+    counted = [f for f in merged if f.counted]
+    if counted:
+        holes, clamps, _complete = _totals_of(counted)
+        if holes or clamps:
+            said += f"（孔 {holes} 个、门夹 {clamps} 个）"
+    plain = [f for f in index.figures if f.detail is None]
+    if plain:
+        holes, clamps, _complete = _totals_of(plain)
+        said = f"按轮廓数出 {len(plain)} 片的孔与门夹（孔 {holes} 个、门夹 {clamps} 个）；{said}"
+    index.note = said
+    return index
 
 
 def norm_no(no: str) -> str:

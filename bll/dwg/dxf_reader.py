@@ -25,6 +25,9 @@
   （2026-09-14 留档「7.6% 的文字受影响、整图包围盒虚胖 99.1%」那个 bug，2026-09-21 修）。
 - 天正 / 代理实体（`TCH_*`、`ACAD_PROXY_ENTITY`）读不出文字，**要报数**进 warnings。
 - 抽不到的字段留 schema 默认值（空串 / None），不填占位数字。
+- **`\\U+XXXX` / `\\M+cXXXX` 解回汉字**（2026-11-09 复核 critic-2）：LibreDWG 转 AutoCAD 2004 格式的图纸，MTEXT 里的中文
+  写成这种码，ezdxf 的 `plain_text` 不解。`decode_cad_escapes` 一处判，`strip_text_codes`（单行文字、块属性）与
+  `mtext_plain`（MTEXT）都先过它——别的模块读 MTEXT 也请用 `mtext_plain(e)`，别直接 `e.plain_text()`。
 
 踩坑（2026-08-27）：
 1. ezdxf 的 `entity.dxf.get(key, default)` 对**该实体类型不支持的属性名**会直接抛
@@ -215,6 +218,71 @@ _TEXT_CODE_RE = re.compile(r"%%([A-Za-z%])")
 #: 排版开关：下划线 / 上划线 / 删除线。只是画法，没有文字含义 → 去掉。
 _TEXT_TOGGLES = frozenset("uokUOK")
 
+#: `\U+XXXX`（Unicode 码位）与 `\M+cXXXX`（MIF 写法：c 是代码页号、XXXX 是那个代码页里的两个字节）——
+#: 前面那个 `\\\\`（转义的反斜杠）一并认出来、原样留着，别把「\\U+793A」这种字面的反斜杠也解了
+_CAD_ESCAPE_RE = re.compile(r"\\\\|\\[Uu]\+([0-9A-Fa-f]{4})|\\[Mm]\+([1-5])([0-9A-Fa-f]{4})")
+
+#: MIF 写法的代码页号（同 ezdxf `MIF_CODE_PAGE`，ODA 的字体文档里那张表）
+_MIF_CODE_PAGE = {"1": "cp932", "2": "cp950", "3": "cp949", "4": "johab", "5": "cp936"}
+
+
+def decode_cad_escapes(text: str) -> str:
+    """把 DXF 文字里的 `\\U+XXXX` / `\\M+cXXXX` 解回汉字（2026-11-09 复核 critic-2）。
+
+    为什么要有这个：LibreDWG 转 AutoCAD 2004 格式（AC1018）的图纸，MTEXT 里的中文写成「\\U+793A\\U+8303…」
+    （ODA 转的照常是汉字），ezdxf 的 `plain_text` / `plain_mtext` 都不解这种写法——武清 1103 与第一批东立面两份插件加工图
+    那 39 / 72 片详图一片都认不出（「铝板编号」成了一串 \\U+），也不说为什么。网页版只能走 LibreDWG，Win7 那条通道也是它。
+    MIF 写法（`\\M+5B5BA`：代码页 5 = GB2312，两个字节 B5BA）老版本 AutoCAD 存的中文图纸里有，一并解。
+    认不出的（代码页不认得、字节解不开）原样留着，不吞字。不抛。"""
+    text = str(text or "")
+    if "\\" not in text:
+        return text
+
+    def one(m: re.Match) -> str:
+        if m.group(0) == "\\\\":
+            return m.group(0)
+        if m.group(1):
+            try:
+                return chr(int(m.group(1), 16))
+            except ValueError:
+                return m.group(0)
+        try:
+            return bytes.fromhex(m.group(3)).decode(_MIF_CODE_PAGE[m.group(2)])
+        except (KeyError, ValueError, LookupError, UnicodeDecodeError):
+            return m.group(0)
+
+    return _CAD_ESCAPE_RE.sub(one, text)
+
+
+def plain_mtext_text(raw: str) -> str:
+    """MTEXT 的原文（带 `\\H` `\\C` `{}` 格式码的那一串）→ 纯文字：先解 `\\U+` / `\\M+`，再交给 ezdxf 剥格式码
+    （同 `MText.plain_text()` 的缺省「快」模式）。ezdxf 出错就退回解过码的原文，总比丢内容强。"""
+    raw = decode_cad_escapes(raw)
+    try:
+        from ezdxf.tools.text import fast_plain_mtext
+
+        return fast_plain_mtext(raw)
+    except Exception:  # noqa: BLE001 - 畸形格式码退回原文
+        try:
+            from ezdxf.tools.text import plain_mtext
+
+            return plain_mtext(raw)
+        except Exception:  # noqa: BLE001
+            return raw
+
+
+def mtext_plain(entity) -> str:
+    """一条 MTEXT 实体的纯文字（`plain_mtext_text`）；读图取字的几处都走它，别直接调 `entity.plain_text()`
+    ——那一条不解 LibreDWG 写的 `\\U+XXXX`（2026-11-09 复核 critic-2）。"""
+    try:
+        raw = str(entity.text or "")
+    except Exception:  # noqa: BLE001 - 取不到原文就退回 ezdxf 自己的
+        try:
+            return str(entity.plain_text() or "")
+        except Exception:  # noqa: BLE001
+            return ""
+    return plain_mtext_text(raw)
+
 
 def strip_text_codes(text: str) -> str:
     """剥掉单行 TEXT / ATTRIB 里的 AutoCAD 格式码。
@@ -227,7 +295,9 @@ def strip_text_codes(text: str) -> str:
     符号表**直接取 ezdxf 的 `SPECIAL_CHAR_ENCODING`**（%%c→Ø、%%d→°、%%p→±），
     不自己抄一份——抄了就有第二个真值源，两条链路迟早给出不同的字。
     整串一次扫完，`%%%c` 这种（转义百分号后面正好跟着 c）不会被误当成 `%%c`。
+    **先解 `\\U+XXXX` / `\\M+cXXXX`**（`decode_cad_escapes`，2026-11-09 复核 critic-2：LibreDWG 转出来的单行文字也可能这么写）。
     """
+    text = decode_cad_escapes(text)
     if "%%" not in text:
         return text
     try:
@@ -262,10 +332,10 @@ def _text_entity(entity) -> TextEntity:
 
 def _mtext_entity(entity) -> TextEntity:
     try:
-        text = entity.plain_text()          # 剥掉 \H \C {} 等格式码
+        text = mtext_plain(entity)          # 先解 \U+XXXX（LibreDWG），再剥掉 \H \C {} 等格式码
     except Exception:  # noqa: BLE001 - 畸形 MTEXT 退回原文，总比丢内容强
         log.exception("MTEXT plain_text() 失败，退回原始 .text")
-        text = str(getattr(entity, "text", "") or "")
+        text = decode_cad_escapes(str(getattr(entity, "text", "") or ""))
     x, y = _point(entity, "insert")
     return TextEntity(
         text=text,
@@ -311,6 +381,7 @@ def _dimension_entity(entity) -> TextEntity | None:
     text = str(_attr(entity, "text", "") or "")
     if text in _DIM_NO_OVERRIDE:
         return None
+    text = decode_cad_escapes(text)          # LibreDWG 写的 \U+XXXX（2026-11-09 复核 critic-2）
     x, y = _point(entity, "text_midpoint")
     if x is None:
         x, y = _point(entity, "defpoint")

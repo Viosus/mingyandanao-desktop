@@ -67,6 +67,14 @@ TABLE_TARGETS = ("xlsx", "pdf", "docx")
 CUSTOM_LAYOUT = "other"
 #: 图纸转 Excel 的「玻璃尺寸统计（立面图）」
 TAKEOFF = "glass_takeoff"
+#: 图纸转 Excel 的「玻璃尺寸表（加工图）」（2026-11-09 武清：加工图插件那种「一片一张详图」直接出员工那张尺寸表，零模型，
+#: `bll/formats/detail_takeoff`）
+DETAIL_TAKEOFF = "detail_takeoff"
+DETAIL_TAKEOFF_NAME = "玻璃尺寸表（加工图）"
+#: 只读图纸的那两条（立面图统计 / 加工图尺寸表）框里混着别的文件时那一句
+ONLY_DRAWINGS_SAID = "这一条只读图纸，框里还放着别的文件。"
+#: 只读图纸的那两条、框里一份图纸都没有时那一句（`convert_blocked` / `notes_only_blocked` / `route` 同一句）
+NO_DRAWING_SAID = "框里还没有图纸。"
 #: PDF 转 Excel 的「照原样排版」
 PDF_SAME = "pdf_same"
 
@@ -78,6 +86,7 @@ NO_MODEL_SAID = "这一条转换不带规则。"
 SHEET_SAID = "Excel 与 CSV 逐格照搬，不带规则。"
 RAW_TEXT_SAID = "原样纯文字不带规则。"
 TAKEOFF_SAID = "玻璃尺寸统计不带规则。"
+DETAIL_TAKEOFF_SAID = "玻璃尺寸表不带规则。"
 PDF_SAME_SAID = "照原样排版不带规则。"
 
 #: 第二个框的标题，跟着目标变
@@ -229,16 +238,18 @@ def options_for(box: Box, target: str) -> list:
     if target == "image":
         return []
     if target in TABLE_TARGETS:
-        if not box.primary and target == "xlsx" and not box.notes:
-            # 框里还空着：「玻璃尺寸统计」也摆出来，放进图纸之前就看得见选的是它
-            out = [("", "不指定", True), (TAKEOFF, "玻璃尺寸统计（立面图）", True)]
-        elif kind == "drawing" and target == "xlsx":
-            out = [("", "图纸清单（玻璃 / 小图 / 图号对照）", True),
-                   (TAKEOFF, "玻璃尺寸统计（立面图）", True)]
-        else:
-            out = [("", "不指定", True)]
-            if target == "xlsx" and box.is_pdf:
-                out.append((PDF_SAME, "照原样排版", True))
+        # 第 0 条只在真会出图纸清单时才叫「图纸清单」（`route` 那一条：转 Excel、主文件是图纸、框里只有它或全是图纸），
+        # 混着别的文件时它走的是交给模型整理那一条，叫「不指定」
+        sheet_list = target == "xlsx" and kind == "drawing" and (box.one or box.all_cad)
+        out = [("", "图纸清单（玻璃 / 小图 / 图号对照）", True) if sheet_list else ("", "不指定", True)]
+        if target == "xlsx" and box.is_pdf:
+            out.append((PDF_SAME, "照原样排版", True))
+        if target == "xlsx":
+            # 只读图纸的那两条在「转 Excel」下面**恒摆着**（2026-11-09 第二轮复核 takeoff-8 剩下那一半）：框里还空着、只写了临时信息、
+            # 放着一份不是图纸的文件、混着别的文件时都在，选着的那一条不被悄悄换成「不指定」——原先放进一份说明 / PDF / 图片，
+            # 这两条从第二个框里消失、落回「不指定」，点确认就交给模型整理（花一次调用，出来的不是员工那张表）。
+            # 框里没有图纸时由 `convert_blocked` / `notes_only_blocked` 说「框里还没有图纸。」，`route` 也不交给模型
+            out += [(TAKEOFF, "玻璃尺寸统计（立面图）", True), (DETAIL_TAKEOFF, DETAIL_TAKEOFF_NAME, True)]
         for lay in box.layout_list():
             if not lay.ok:
                 out.append(("", lay.title, False))       # 摆出来但点不中，别悄悄少一项
@@ -303,6 +314,9 @@ def notes_only_blocked(box: Box, target: str, option: str) -> str:
         if option in TEXT_OPTIONS:
             return ""
         return "框里只有临时信息，原样纯文字只抽文件里的字。"
+    if target == "xlsx" and option in (TAKEOFF, DETAIL_TAKEOFF):
+        # 只读图纸的那两条（2026-11-09 第二轮复核 takeoff-8）：临时信息里没有图纸，同 `convert_blocked` 那一句
+        return NO_DRAWING_SAID
     if target in TABLE_TARGETS:
         return ""
     return f"还不会转成「{target}」。"
@@ -330,6 +344,14 @@ def convert_blocked(box: Box, target: str, option: str) -> str:
         if option in ("pdf_raw", "pdf_scaled"):
             ok, why = box.pdf_ok()
             return "" if ok else why
+        return ""
+    if target == "xlsx" and option in (TAKEOFF, DETAIL_TAKEOFF):
+        # 只读图纸的那两条：看框里**有没有**图纸、不看主文件（2026-11-09 复核 takeoff-8）——最后放进去的是一份说明（或一份认不出的
+        # 文件）时，框里明明有图纸却说「还没有」「这种文件还不会读」是假话；混着别的文件说「只读图纸」
+        if not box.has_cad:
+            return NO_DRAWING_SAID
+        if n > 1 and not box.all_cad:
+            return ONLY_DRAWINGS_SAID
         return ""
     if kind not in READABLE_KINDS:
         why = getattr(box.sniff, "why", "") if box.sniff is not None else ""
@@ -373,6 +395,7 @@ class Route:
     - `drawings_pdf`：框里几份全是图纸转 PDF，要先问分开转还是并成一份（page_mode）；
     - `pdf_images`：PDF 逐页渲成图片；
     - `takeoff`：玻璃尺寸统计（立面图）；
+    - `detail_takeoff`：玻璃尺寸表（加工图，一片一张的详图，零模型；框里一份或几份图纸）；
     - `sheet_index`：图纸清单（玻璃 / 小图 / 图号对照）；
     - `pdf_same`：PDF 照原样排版成 Excel；
     - `content`：交给模型整理 / 填厂里的版式（target, option）——合同 / 订单 / 对账单 / 「其他」走填表 → 问缺漏 → 落文件；
@@ -407,10 +430,13 @@ def route(box: Box, target: str, option: str) -> Route:
         return Route("drawings_pdf", (option or "auto",))
     if target == "image" and one:
         return Route("pdf_images")
-    if target == "xlsx" and kind == "drawing" and option == TAKEOFF and (one or box.all_cad):
-        return Route("takeoff")
-    if target == "xlsx" and option == TAKEOFF and kind != "drawing":
-        return Route("say", said="框里还没有图纸。")
+    if target == "xlsx" and option in (TAKEOFF, DETAIL_TAKEOFF):
+        # 两条都按「框里有没有图纸」判（同 `convert_blocked`，2026-11-09 复核 takeoff-8）：框里只有一份就是那份图纸，几份就得全是图纸
+        if not box.has_cad:
+            return Route("say", said=NO_DRAWING_SAID)
+        if not (one or box.all_cad):
+            return Route("say", said=ONLY_DRAWINGS_SAID)
+        return Route("takeoff" if option == TAKEOFF else "detail_takeoff")
     if target == "xlsx" and kind == "drawing" and not option and (one or box.all_cad):
         return Route("sheet_index")
     if target == "xlsx" and option == PDF_SAME:
@@ -501,9 +527,11 @@ def rules_scope(box: Box, target: str, option: str, *, busy: bool = False,
         return none(NO_MODEL_SAID)
     if kind == "drawing" and target == "pdf":
         return none(NO_MODEL_SAID)
-    if target == "xlsx" and option == TAKEOFF and (box.count == 0
-                                                   or (kind == "drawing" and (one or box.all_cad))):
+    if target == "xlsx" and option == TAKEOFF:
+        # 立面图统计从不交给模型（`route` 那一条只有 takeoff / say 两种），框里混着别的文件、上一份还在转时也不列规则
         return none(TAKEOFF_SAID)
+    if target == "xlsx" and option == DETAIL_TAKEOFF:
+        return none(DETAIL_TAKEOFF_SAID)
     if target == "xlsx" and kind == "drawing" and not option and (one or box.all_cad):
         return none(NO_MODEL_SAID)
     if target == "xlsx" and option == PDF_SAME:

@@ -81,18 +81,25 @@ def _recall(user_key: str, token: str) -> dict | None:
 
 
 @router.get("/check/meta")
-def meta(user: WebUser = Depends(current_user)) -> dict:
+def meta(request: Request, user: WebUser = Depends(current_user)) -> dict:
     from bll.ai.availability import llm_available
     from bll.check import orchestrate as orc
+    from bll.sources.scanner import skip_patterns
+    from web.server.routers.uploads import _limits
 
     ident = user.ctx.identity
     # 岗位用不了「AI 核对」（`check.ai`，2026-11-02）的人：这一页按模块核对，去抖也按不叫模型那一档
     use_ai = llm_available()[0] and fx.allowed("check.ai", ident)
+    max_bytes, _keep_s = _limits(request)
     return {
         "column": orc.REPORT_COLUMN,
         "min_boxes": orc.MIN_BOXES,
         "max_boxes": MAX_BOXES,
         "debounce_ms": orc.AI_DEBOUNCE_MS if use_ai else orc.DEBOUNCE_MS,
+        # 往框里交文件（2026-11-09 武清 checkui-3）：一份最多多大（同 `api/uploads` 那一道，超过的浏览器先不传，原因是 said.too_large）；
+        # 文件夹里名字对得上这几个模式的浏览器先不传（`scanner.skip_patterns`：锁文件、CAD 的 .bak 自动备份…，check/folder 照旧再挑一遍）
+        "upload_max_bytes": max_bytes,
+        "folder_skip": list(skip_patterns()),
         # 「导入文件到这一单」那一项：岗位用不了（`check.import`）就不摆
         "page_menu": [{"key": k, "label": label} for k, label in orc.PAGE_MENU
                       if k != "import" or fx.allowed("check.import", ident)],
@@ -110,6 +117,9 @@ def meta(user: WebUser = Depends(current_user)) -> dict:
             "rerun_busy": orc.RERUN_BUSY, "rerun_progress": orc.RERUN_PROGRESS, "rerun_started": orc.RERUN_STARTED,
             "no_order_import": orc.NO_ORDER_IMPORT, "no_order": orc.NO_ORDER, "no_file_picked": orc.NO_FILE_PICKED,
             "already": orc.BOX_ALREADY, "nothing": orc.BOX_NOTHING,
+            "upload_failed": orc.box_upload_failed("{name}", "{why}"),
+            # 超过上传上限那一句（服务端收到超大的那一份时回的就是它，`staging.TOO_LARGE`）
+            "too_large": staging.TOO_LARGE.format(mb=max_bytes // (1024 * 1024)),
             # 填空的几句：{n}、{title}、{why}、{who}、{text}
             "box_files": orc.box_files_said(9, "{why}").replace("9", "{n}", 1),
             "box_reading": orc.box_reading(9).replace("9", "{n}", 1),

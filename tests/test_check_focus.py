@@ -107,7 +107,7 @@ def test_the_word_table_is_configurable_and_has_code_defaults() -> None:
     template = yaml.safe_load((ROOT / "config" / "check_rules.example.yaml").read_text(encoding="utf-8"))
     sec = template["focus"]
     assert sec["words"] == F.DEFAULTS["words"]
-    for key in ("negations", "fillers", "range_words", "item_hints", "lift_max_report"):
+    for key in ("negations", "fillers", "range_words", "item_hints", "place_words", "lift_max_report"):
         assert sec[key] == F.DEFAULTS[key], key
     cfg = {"focus": {"words": {"size": ["尺码"]}}}
     assert F.parse("看看尺码", F.Catalog(), cfg).aspects == ["size"]
@@ -278,3 +278,65 @@ def test_said_and_picks_said_are_plain_text() -> None:
                  F.unread_said("随便看看")):
         for bad in ("→", "⚠", "✓", "**"):
             assert bad not in text
+
+
+# ---------------------------------------------------------------- 第二轮（2026-11-09）：「图纸上有的那几片」
+
+def _drawing_and_table():
+    """框 1：图纸上读出 D-1、D-2（加工详图那种，`cross_box.index_box` 按图纸收）；框 2：员工表，比图纸多几片。"""
+    from types import SimpleNamespace
+
+    from bll.dwg.features import Figure
+
+    fx = SimpleNamespace(figures=[Figure(glass_no="D-1", width=1000.0, height=2000.0, qty=1),
+                                  Figure(glass_no="D-2", width=1100.0, height=2000.0, qty=1)])
+    d = SimpleNamespace(path="图.dxf", readable=True, features=fx, pieces=None, drawing_nos=[], note="", details=None)
+    a = Box(label="核对框 1", files=[BoxFile(path="图.dxf", name="图.dxf", fmt="dxf", doc_kind="drawing", read=True)],
+            drawings=[d])
+    rows = [("D-1", 1000, 2000, 1, 300, "6钢化"), ("D-2", 1100, 2000, 1, 300, "6钢化"),
+            ("X-1", 900, 1800, 1, 300, "6钢化"), ("X-2", 900, 1800, 1, 300, "6钢化")]
+    b = Box(label="核对框 2", files=[BoxFile(path="表.xls", name="表.xls", fmt="xls", read=True)],
+            material_lists=[_ml("表.xls", rows, sheet="1104")])
+    return [a, b]
+
+
+def test_pieces_on_the_drawing_are_not_read_as_only_the_drawing_numbers() -> None:
+    """「只核对图纸上有的那几片」里的「图纸」说的是那几片在哪儿：原先认成「只核图号」，什么都没核成（第二轮复核 critic-4）。
+    词表认不出是哪几片，照全部核并问模型（`wants_model`）。"""
+    cat = F.catalog_of(_drawing_and_table())
+    got = F.parse("只核对图纸上有的那几片", cat)
+    assert got.aspects == [] and not got.items and got.unread, got.to_dict()
+    assert F.wants_model(got, "只核对图纸上有的那几片")
+    assert F.parse("只核图号", cat).aspects == ["drawing"], "真说图号的照旧认"
+    assert F.parse("只核图纸上那几片的尺寸", cat).aspects == ["size"], "说在哪儿的字拿掉，别的样子照认"
+
+
+def test_the_translation_prompt_lists_the_codes_read_off_the_drawings_by_box() -> None:
+    """翻译提示词按框列出图纸上读出的编号（第二轮第 4 条）：模型才分得出哪几片在图纸上；翻出来的程序再认一遍。"""
+    cat = F.catalog_of(_drawing_and_table())
+    seen = {}
+
+    def fake(messages, **_k):
+        seen["prompt"] = messages[0]["content"]
+        return _Result('{"aspects": [], "items": ["D-1", "D-2"], "sheets": [], "skip": [], "unclear": ""}')
+
+    got = F.translate("只核对图纸上有的那几片", cat, llm_cfg={"text": {}}, chat_fn=fake)
+    assert "「核对框 1」图纸上读出的 2 个编号：D-1、D-2" in seen["prompt"], seen["prompt"]
+    assert "X-1｜1104｜6钢化｜核对框 2" in seen["prompt"], "表格那几行带上在哪个框"
+    assert got.by_model and sorted(got.items) == ["D-1", "D-2"] and got.aspects == [], got.to_dict()
+
+
+def test_bending_radius_is_read_as_the_size_aspect_not_drawing_numbers() -> None:
+    """「只核加工图上的弯钢半径」原先被读成只核图号（词表里没有「半径」，「加工图」又是图号那一样的词）。
+    弯钢半径随逐片尺寸一起比，读成「尺寸」那一样（2026-11-09）。"""
+    want = F.parse("只核加工图上的弯钢半径", F.Catalog())
+    assert "size" in want.aspects and "drawing" not in want.aspects, want.aspects
+
+
+def test_a_place_word_does_not_turn_a_request_into_drawing_numbers() -> None:
+    """「图纸上」「加工图上」说的是在哪儿：拿掉之后还认得出别的样子时按拿掉之后的认；只说「图纸」时照旧是图号。"""
+    assert F.parse("只核图纸上的尺寸", F.Catalog()).aspects == ["size"]
+    no = F.parse("不核图纸上的尺寸", F.Catalog())
+    assert no.skip == ["size"] and "drawing" not in no.skip
+    assert F.parse("只核图纸", F.Catalog()).aspects == ["drawing"]
+    assert F.parse("只核图号", F.Catalog()).aspects == ["drawing"]

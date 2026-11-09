@@ -13,6 +13,9 @@
 - **AI 核对看不到 .doc / txt / json / RTF 的字、看不到 Word 与 PDF 上的表、看不到图纸上整理好的玻璃清单**：
   每份文件给 AI 看的正文与表从此就是整理页读出来的那一份（`BoxFile.text` / `BoxFile.grids`，`ai_review._fill_view` 取用）。
 - 表格右边整列空着的几列裁掉（`table_read._trim_empty_columns`）、PDF 读之前先摆正、图纸上的玻璃参与逐片比对，在各自的模块里。
+- **同一张表的下一页没有表头**（2026-11-09 武清员工尺寸表打成的 PDF：第 1 页 44 行有表头，第 2 页那 26 行没有）：
+  `split_grids` 把紧跟着、列数一样、自己没有表头的那张接着用上一张的表头读，原先那一页落进普通表格、70 片只读出 44 片。
+  「弯钢半径」那一列也照读（认法同读 Excel 料单那一份）。
 
 本模块零模型、只读、不碰库（同 `from_files` 的口径）；模型那几步（抄字、问方向、认图上描出来的尺寸）在 `from_files`
 的函数体里，源码扫描测试钉着。
@@ -163,18 +166,28 @@ def grid_pieces(grid: list[list[str]], *, sheet: str):
     （抄字时两格并成了一格：「1200 × 1800」），这一行宽高数量一概不填、只留编号——照填就是把数量当高度；
     读不出数的格子也空着（铁律 3）。行尾少几格（最后的「备注」空着没抄）不算对不上。
     分组行「产品名称：…」给它下面那几行当配置（表上没有配置那一列时）。编号照原样留，比对时再归一。
+    表上有「弯钢半径」那一列的照读（「R1578」「R=1578」，认法同读 Excel 料单那一份，2026-11-09 武清员工尺寸表打成的 PDF）。
     """
+    sheet_, partial, _group = _read_pieces(grid, sheet=sheet)
+    return sheet_, partial
+
+
+def _read_pieces(grid: list[list[str]], *, sheet: str, head=None, group: str = ""):
+    """`grid_pieces` 的干活那一半 → (MaterialSheet | None, 没读全的行数, 表尾那一组的配置)。
+
+    `head` 给了就照它读（同一张表的下一页：自己没有表头，接着用上一页的表头，见 `split_grids`），这时表从第 0 行起；
+    `group` 是上一页最后那一组的分组配置（「产品名称：…」写在上一页、这一页接着是那一组的明细）。"""
     from bll.formats.row_guard import DELETE_MARK_RE, _TOTAL_RE, _first_num  # noqa: PLC2701
     from schemas.order import MaterialLine, MaterialSheet
 
-    head = _header_of(grid)
     if head is None:
-        return None, 0
+        head = _header_of(grid)
+        if head is None:
+            return None, 0, group
     start, no_col, cols, _width = head
     need = [cols[k] for k in ("height_mm", "width_mm", "qty", "unit_price") if k in cols] + [no_col]
     lines: list[MaterialLine] = []
     partial = 0
-    group = ""
     for row in grid[:start]:
         if len(row) == 1 and _GROUP_LINE_RE.match(str(row[0])):
             group = re.split(r"[：:]", str(row[0]), maxsplit=1)[-1].strip()
@@ -201,19 +214,39 @@ def grid_pieces(grid: list[list[str]], *, sheet: str):
         if w is None or h is None or q is None:
             partial += 1
         config = DELETE_MARK_RE.sub("", cell(row, "config")).strip() if aligned and "config" in cols else ""
+        radius = _radius_text(cell(row, "radius")) if aligned and "radius" in cols else None
         lines.append(MaterialLine(
             seq=len(lines) + 1, glass_no=raw_no, product_config=config or group,
             width_mm=w, height_mm=h, qty=int(q) if q is not None and float(q).is_integer() else None,
-            unit_price=price))
+            unit_price=price, radius_mm=radius))
     if not lines:
-        return None, 0
-    return MaterialSheet(sheet_name=sheet, lines=lines), partial
+        return None, 0, group
+    return MaterialSheet(sheet_name=sheet, lines=lines), partial, group
+
+
+def _radius_text(text: str) -> float | None:
+    """「弯钢半径」那一格的字 → 半径（同读 Excel 料单的 `piece_table._radius`：「R1578」「R=1578」「1578mm」照认，
+    「Φ1578」是直径不认，0 和负数当没写）。"""
+    import unicodedata
+
+    from bll.parsers.piece_table import _DIAMETER_RE, _RADIUS_TEXT_RE  # noqa: PLC2701 - 认法只此一份
+
+    compact = re.sub(r"[,\s]", "", unicodedata.normalize("NFKC", str(text or "")))
+    if not compact or _DIAMETER_RE.match(compact):
+        return None
+    m = _RADIUS_TEXT_RE.match(compact)
+    got = float(m.group(1)) if m else None
+    return got if got is not None and got > 0 else None
 
 
 def split_grids(grids, *, source: str):
     """几张表分成两种：认得出逐片明细的读成一份料单，认不出的当普通表格（按某一列对齐逐列比）。
 
     返回 (MaterialList | None, [GenericTable], 一句中文)。同一张表只走一条路（同 AI 核对那一道「读成料单的那张表从普通表格里摘掉」）。
+
+    **同一张表的下一页**（2026-11-09 武清员工尺寸表打成的 PDF，第 2 页那 26 行没有表头）：紧跟在一张认出了逐片明细的表后面、
+    列数与它的表头一样、自己又认不出表头的那一张，接着用上一张的表头读（上一页最后那一组的「产品名称：…」也接着管）；
+    这样读出来一行宽高都没有的不算（只是恰好一样宽的另一张表），照旧当普通表格。原先这一页落进普通表格，70 片只读出 44 片。
     """
     from bll.check.table_read import _from_grid  # noqa: PLC2701 - 同仓，表头认法只此一份
     from schemas.order import MaterialList
@@ -221,12 +254,25 @@ def split_grids(grids, *, source: str):
     sheets = []
     partial = 0
     tables = []
+    prev = None          # 上一张读成逐片明细的表：(表头, 表尾那一组的配置)；中间隔了别的表就作废
     for name, grid in usable_grids(grids):
-        sheet, short = grid_pieces(grid, sheet=name)
+        head = _header_of(grid)
+        sheet = None
+        if head is not None:
+            sheet, short, group = _read_pieces(grid, sheet=name, head=head)
+        elif prev is not None and max(len(r) for r in grid) == prev[0][3]:
+            _start, no_col, cols, width = prev[0]
+            sheet, short, group = _read_pieces(grid, sheet=name, head=(0, no_col, cols, width), group=prev[1])
+            if sheet is not None and not any(ln.width_mm is not None and ln.height_mm is not None
+                                             for ln in sheet.lines):
+                sheet = None
+            head = prev[0]
         if sheet is not None:
             sheets.append(sheet)
             partial += short
+            prev = (head, group)
             continue
+        prev = None
         table = _from_grid(grid, source=source, sheet_name=name)
         if table.ok:
             tables.append(table)
@@ -253,7 +299,9 @@ def _drawing_numbers_among(drawing, numbers: set[str]) -> set[str]:
     在图上也是一串像编号的字，有两个还落在轮廓里，被当成 25 片玻璃，跟料单一比全成了「图纸有、料单没有」）。
 
     **只在这张图上图号与玻璃编号混着的时候才剔**：编号图上找出来的「图号」就是玻璃编号本身（样例编号图 73 个 73 个都重），
-    一律剔会把整张图剔空。混着 = 读出的编号里有的在图号单里、有的不在。"""
+    一律剔会把整张图剔空。混着 = 读出的编号里有的在图号单里、有的不在。
+    加工详图那几片（按编号表读的，`Figure.detail` 不空）的编号**不交进来**（调用方 `drawing_pieces` 管，2026-11-09 复核 reader-13）：
+    它们一进来，框外几片像图号的编号（BL-101 这种）就成了「混着」被当图号剔掉，核对里整片没了。"""
     own = {str(n).strip() for n in (getattr(drawing, "drawing_nos", None) or []) if str(n).strip()}
     numbers = {n for n in numbers if n}
     hit = numbers & own
@@ -266,7 +314,8 @@ def _size(obj) -> tuple[float | None, float | None]:
 
 
 def drawing_pieces(drawing) -> list[dict]:
-    """一张图纸上程序读出的玻璃 → [{no, width, height, qty, config}]，给跨框逐片比对用。**同一个编号可以有几条**
+    """一张图纸上程序读出的玻璃 → [{no, width, height, qty, config}]（加工详图读出的另有 `radius` 弯钢半径、
+    `alt_sizes` 异形片另几条竖边的尺寸，2026-11-09），给跨框逐片比对用。**同一个编号可以有几条**
     （图上同一个编号画了两种尺寸——组3 西安 miumiu「FX-40」926×3332 与 439×3334，比对时两种都摆出来）。
 
     来源两样（`bll.drawings.open_any_drawing(full=True)` 挂在图纸上的）：
@@ -280,8 +329,9 @@ def drawing_pieces(drawing) -> list[dict]:
     order: list[str] = []
     px = getattr(drawing, "pieces", None)
     fx = getattr(drawing, "features", None)
+    # 判「图号与玻璃编号混着」不算加工详图那几片（编号表里读的就是玻璃编号，2026-11-09 复核 reader-13），它们也恒不剔
     raw = (list(getattr(px, "pieces", None) or []) + list(getattr(px, "labels_only", None) or [])
-           + list(getattr(fx, "figures", None) or []))
+           + [f for f in (getattr(fx, "figures", None) or []) if getattr(f, "detail", None) is None])
     skip = _drawing_numbers_among(drawing, {str(getattr(p, "glass_no", "") or "").strip() for p in raw})
     for p in list(getattr(px, "pieces", None) or []) + list(getattr(px, "labels_only", None) or []):
         no = str(getattr(p, "glass_no", "") or "").strip()
@@ -299,14 +349,22 @@ def drawing_pieces(drawing) -> list[dict]:
     from_figures: dict[str, list[dict]] = {}
     for f in getattr(fx, "figures", None) or []:
         no = str(getattr(f, "glass_no", "") or "").strip()
-        if not no or no in skip:
+        if not no or (no in skip and getattr(f, "detail", None) is None):
             continue
         if no not in order:
             order.append(no)
         w, h = _size(f)
         qty = getattr(f, "qty", None)
-        from_figures.setdefault(no, []).append({"no": no, "width": w, "height": h,
-                                                "qty": int(qty) if qty is not None else None, "config": ""})
+        item = {"no": no, "width": w, "height": h, "qty": int(qty) if qty is not None else None, "config": ""}
+        radius = getattr(f, "radius", None)
+        if radius:
+            item["radius"] = float(radius)       # 加工详图上的弯钢半径（2026-11-09 武清），料单写了半径就比
+        detail = getattr(f, "detail", None)
+        if detail is not None and w is not None and getattr(f, "shape", "") == "异形":
+            # 异形片几条竖边长短不一（平行四边形的栏板 1141.2 / 1142.9）：员工取哪条的都有，几条都认
+            item["alt_sizes"] = [(w, float(v)) for v in (getattr(detail, "heights", None) or [])
+                                 if h is None or abs(float(v) - h) > 1e-6]
+        from_figures.setdefault(no, []).append(item)
     out: list[dict] = []
     for no in order:
         figs = from_figures.get(no)

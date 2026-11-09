@@ -94,19 +94,27 @@ class ConvertBody(BoxBody):
 
 
 @router.get("/format/meta")
-def meta(user: WebUser = Depends(current_user)) -> dict:
+def meta(request: Request, user: WebUser = Depends(current_user)) -> dict:
     from bll.formats import convert_queue as cq
     from bll.formats import planner
     from bll.formats.content import NOTES_NAME
     from bll.check import orchestrate as orc
     from bll.formats import rules_window
     from bll.formats.pdf_rotate import turn_text
+    from bll.sources.scanner import skip_patterns
     from bll.widgets import format_text as ft
+    from web.server.routers.uploads import _limits
 
     # 岗位用不了的目标不摆（`format.<目标>`，2026-11-02）：判据只在 `planner.targets_for`（电脑版整理页同一份）
     ident = user.ctx.identity
+    max_bytes, _keep_s = _limits(request)
     return {
         "page_title": ft.PAGE_TITLE,
+        # 往框里交文件（2026-11-09，同核对页 `check/meta`）：一份最多多大，超过的浏览器先不传、点名说原因；
+        # 拖进来的文件夹里名字对得上这几个模式的先不传（`scanner.skip_patterns`：锁文件、CAD 的 .bak 自动备份…，
+        # format/folder 照旧再挑一遍）
+        "upload_max_bytes": max_bytes,
+        "folder_skip": list(skip_patterns()),
         "targets": [{"value": v, "label": label} for v, label in planner.targets_for(ident)],
         "names": {
             "source": ft.SOURCE_BOX, "notes": NOTES_NAME, "template": ft.TEMPLATE_BOX, "caption": ft.FORMAT_CAPTION,
@@ -151,6 +159,9 @@ def meta(user: WebUser = Depends(current_user)) -> dict:
             "no_product_picked": ft.NO_PRODUCT_PICKED, "template_gone": ft.TEMPLATE_GONE, "erp_skipped": ft.ERP_SKIPPED,
             "review_cancelled": ft.review_cancelled("转"), "review_cancelled_save": ft.review_cancelled("存"),
             "to_folder_cancelled": ft.TO_FOLDER_CANCELLED, "to_folder_nothing": ft.TO_FOLDER_NOTHING,
+            # 一份没传上去（同核对框那一句 `orchestrate.box_upload_failed`）与超过上传上限那一句（`staging.TOO_LARGE`）
+            "upload_failed": orc.box_upload_failed("{name}", "{why}"),
+            "too_large": staging.TOO_LARGE.format(mb=max_bytes // (1024 * 1024)),
         },
     }
 
@@ -661,6 +672,18 @@ def convert(body: ConvertBody, request: Request, user: WebUser = Depends(current
         src = [e.path for e in entries] if box.all_cad else [primary.path]
         out = queue("takeoff", "Excel（玻璃尺寸统计）", params={"src": src if len(src) > 1 else src[0], "unused": unused,
                                                          "doc_kind": "converted"}, multi=True)
+    elif r.kind == "detail_takeoff":
+        # 加工图（一片一张的详图）→ 玻璃尺寸表（2026-11-09 武清，零模型）：同电脑版，走普通的转换任务。
+        # 条目的原名一起交下去（工作表名、说明页、进度、产物名用它，同电脑版，2026-11-09 复核 takeoff-2）
+        from bll.formats.detail_takeoff import export_detail_takeoff_xlsx
+
+        picked = list(entries) if box.all_cad else [primary]
+        src = [e.path for e in picked]
+        out = queue("export", "Excel（玻璃尺寸表）",
+                    params={"fn": export_detail_takeoff_xlsx, "src": src if len(src) > 1 else src[0],
+                            "kwargs": {"names": [e.name for e in picked]},
+                            "unused": unused, "doc_kind": "converted", "sheets": {}},
+                    fn=export_detail_takeoff_xlsx, multi=True)
     elif r.kind == "sheet_index":
         src = [e.path for e in entries] if box.all_cad else [primary.path]
         out = queue("sheet", "Excel（图纸清单：玻璃 / 小图 / 图号对照）",

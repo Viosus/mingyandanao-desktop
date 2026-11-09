@@ -29,7 +29,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 
-from bll.dwg.dxf_reader import strip_text_codes
+from bll.dwg.dxf_reader import mtext_plain, strip_text_codes
 from bll.dwg.geom import anchor, dwg_params, is_axis_rect, poly_points, xy
 
 log = logging.getLogger(__name__)
@@ -145,7 +145,7 @@ def _texts(layout) -> list[tuple[str, float, float, float]]:
         t = e.dxftype()
         try:
             if t in ("TEXT", "MTEXT"):
-                s = e.plain_text() if t == "MTEXT" else strip_text_codes(str(e.dxf.text or ""))
+                s = mtext_plain(e) if t == "MTEXT" else strip_text_codes(str(e.dxf.text or ""))
                 at = anchor(e)
                 if s.strip() and at is not None:
                     h = float(e.dxf.get("char_height" if t == "MTEXT" else "height", 0.0) or 0.0)

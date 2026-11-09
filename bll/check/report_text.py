@@ -25,6 +25,7 @@
   一个短词（`_NOUN`），计数说明（「合计 622384.45 元与各行相加核过」这类）进那一行的悬停；「没核」把这一次没核成的按原因
   收成几个短语（`_cannot_phrase`，认不出的退回原文第一个逗号之前那一截），每一条的原话进悬停——**一条都不藏**，只是不刷屏。
 - 只有报过的规则什么都没给计数（按库里那一单核对就是这样）时写「没报问题的：…」，不说成「对上了」。
+- 「没核」里图纸读不出写成「N 张图纸没读出来（原因）」，同一个原因并成一条；认不出的短语不在括号里截（2026-11-09 复核 critic-8）。
 - 符号守铁律 5（不用 ⚠️ ✓ →），纯文字。上限在 `config/check_rules.yaml` 的 `presentation.report`。
 
 纯函数、零 Qt、只读（铁律 9）——核对页、网页版与明言AI 的 `check_files` 共用这一份。
@@ -86,13 +87,23 @@ def _get(f, *names: str) -> str:
     return ""
 
 
+#: 括号与书名号：`_reason_key` 不在它们里面截（2026-11-09 复核 critic-8：原先截在「读不出文字内容（这是 DWG，」那个逗号上，
+#: 「没核」那一行只剩「…（这是 DWG」，括号没合上、原因一个字没进去）
+_OPENERS = "（(「【《"
+_CLOSERS = "）)」】》"
+
+
 def _reason_key(message: str) -> str:
-    """一条「没核成」的说明切出**原因**那一截（第一个「，」或「：」之前），认不出短语时用它。不认词、不判语义。"""
+    """一条「没核成」的说明切出**原因**那一截（括号外第一个「，」或「：」之前），认不出短语时用它。不认词、不判语义。"""
     text = (message or "").strip()
-    for sep in ("，", "："):
-        head = text.split(sep, 1)[0]
-        if head and head != text:
-            text = head
+    depth = 0
+    for i, ch in enumerate(text):
+        if ch in _OPENERS:
+            depth += 1
+        elif ch in _CLOSERS:
+            depth = max(0, depth - 1)
+        elif depth == 0 and ch in "，：" and i > 0:
+            return text[:i]
     return text
 
 
@@ -146,13 +157,21 @@ _NOUN = {
     "table-row-missing": "表格逐行", "table-value-diff": "表格逐格", "table-column-diff": "表格的列",
     "table-key-dup": "对齐的那一列", "ai-semantic": "文字的意思",
 }
+#: 同一条规则按什么单位记的数，在「对上了」里另叫一个名字（2026-11-09 第二轮）：跨框逐片那一条一片尺寸都没比成、
+#: 只比了数量时（两边都没写宽高的 S 弧、核对要求只核数量）记的是「逐片数量」，不许说成「逐片尺寸数量」
+#: （单位只此一份：`cross_box.QTY_ONLY_UNIT` / `PRESENT_UNIT`，这里按它现取）。核对要求只核「编号」时比的只是两边都有没有
+_UNIT_NOUN = {"box-piece-diff": {"qty": "逐片数量", "present": "两边都有的编号"}}
 #: 计数单位里取量词（「个价档」→「个」，「行」→「行」）
 _MEASURES = "个片行项处份张段格条块"
 
 
-def _noun(rule_id: str) -> str:
+def _noun(rule_id: str, unit: str = "") -> str:
+    from bll.check.cross_box import PRESENT_UNIT, QTY_ONLY_UNIT
     from bll.check.rules import rule_title
 
+    kind = {QTY_ONLY_UNIT: "qty", PRESENT_UNIT: "present"}.get(unit or "", "")
+    if kind and kind in (_UNIT_NOUN.get(rule_id) or {}):
+        return _UNIT_NOUN[rule_id][kind]
     return _NOUN.get(rule_id) or rule_title(rule_id)
 
 
@@ -160,12 +179,27 @@ def _count_said(rule_id: str, t) -> str:
     n = int(getattr(t, "compared", 0) or 0)
     unit = str(getattr(t, "unit", "") or "项")
     measure = unit[0] if unit and unit[0] in _MEASURES else unit
-    return f"{_noun(rule_id)} {n} {measure}" if n else _noun(rule_id)
+    noun = _noun(rule_id, unit)
+    return f"{noun} {n} {measure}" if n else noun
 
 
-#: 「没核」那一行的短语：(认它的样子, 写成的短语)。短语里的 {0} {1} 填正则抓到的那几截。认不出的退回原文的原因那一截。
-#: **短语只是把原话说短，不加判断**——每一条的原话在那一行的悬停里。
+#: 「没核」那一行的短语：(认它的样子, 写成的短语)。短语里的 {0} {1} 填正则抓到的那几截（2026-11-09 起真的填，原先只是注释这么写）。
+#: 认不出的退回原文的原因那一截。**短语只是把原话说短，不加判断**——每一条的原话在那一行的悬停里。
 _CANNOT_PHRASES: tuple[tuple[re.Pattern, str], ...] = tuple((re.compile(p), s) for p, s in (
+    # 2026-11-09 复核（critic-1 / critic-6 / sheets-2）：图纸没参与逐片比对、一边另有整张分表对不上、宽高没比的那几句。
+    # 第二轮起不是 CAD 图纸的照它是什么说（「PDF」「文件」，`cross_box._kind_noun`），短语里跟着说
+    # （文件名里自己带括号，「1104-下沉庭院加工图2P（玻璃）.dxf」那种，所以名词只认开头那一截「「框」里的 X」「「框」里 N 张 X」）
+    (r"^「[^」]+」里(?:的 ?|\s*\d+\s*[张份]\s?)(图纸|PDF|文件).*上没读出带编号的玻璃，没参与逐片比对", "有{0}上没读出带编号的玻璃"),
+    (r"^「[^」]+」里(?:的 ?|\s*\d+\s*[张份]\s?)(图纸|PDF|文件).*和(料单|生产任务单|逐片明细)放在同一个框里，没参与逐片比对",
+     "{0}和{1}放在同一个框里"),
+    (r"上没读出带编号的玻璃，没参与逐片比对", "有图纸上没读出带编号的玻璃"),
+    (r"和(料单|生产任务单|逐片明细)放在同一个框里，没参与逐片比对", "图纸和{0}放在同一个框里"),
+    (r"「([^」]+)」另有 (\d+) 个编号在(分表|图纸|任务单)", "「{0}」另有 {1} 个编号在别的{2}上"),
+    (r"」图上有 (\d+) 个编号没读出宽高", "图上 {0} 个编号没读出宽高"),
+    (r"」有 (\d+) 个编号没读出宽高", "{0} 个编号没读出宽高"),
+    (r"(\d+) 个编号两边都没写全宽高", "{0} 个编号两边都没写全宽高，尺寸没比"),
+    (r"(\d+) 个编号两边都没写宽高", "{0} 个编号两边都没写宽高，尺寸没比"),
+    (r"「([^」]+)」里的 (\d+) 份文件都没读出可核对的内容", "「{0}」里 {1} 份文件都没读出来"),
     (r"^带价料单未提供", "没有带价料单"),
     (r"^料单与任务单均未提供", "没有料单和生产任务单"),
     (r"^料单与任务单未同时提供", "料单和生产任务单没有同时放进来"),     # = _BOTH_MISSING
@@ -192,6 +226,11 @@ _CANNOT_PHRASES: tuple[tuple[re.Pattern, str], ...] = tuple((re.compile(p), s) f
 
 _BOTH_MISSING = "料单和生产任务单没有同时放进来"
 
+#: 图纸读不出（`rules.check_drawing_crossref` 那一句）：写成「N 张图纸没读出来（原因）」，同一个原因并成一条（2026-11-09 复核 critic-8）
+_DRAWING_UNREAD = re.compile(r"^图纸「.*?」读不出文字内容（(.*)），本次没参与图号核对$")
+#: 短语开头带它 = 条数写进短语里（「4 张图纸没读出来（…）」），不接「（N 项）」
+_COUNTED = "\x00"
+
 
 def _cannot_phrase(f) -> str:
     msg = _one_line(_get(f, "message"))
@@ -201,10 +240,24 @@ def _cannot_phrase(f) -> str:
             if name not in names:
                 names.append(name)
         return ("、".join(names) or "抬头有几格") + "只有一边写了"
+    m = _DRAWING_UNREAD.match(msg)
+    if m:
+        from bll.check.cross_box import unread_reason
+
+        reason = unread_reason(m.group(1)) or m.group(1).strip()
+        return f"{_COUNTED}张图纸没读出来" + (f"（{reason}）" if reason else "")
     for rx, phrase in _CANNOT_PHRASES:
-        if rx.search(msg):
-            return phrase
+        hit = rx.search(msg)
+        if hit:
+            return phrase.format(*(g or "" for g in hit.groups())) if hit.groups() else phrase
     return _reason_key(_PAIR_HEAD.sub("", msg).strip())
+
+
+def _phrase_said(phrase: str, n: int) -> str:
+    """「没核」那一行里一个短语怎么写：条数写进短语里的（图纸没读出来）写成「4 张…」，别的同一个原因几项接「（N 项）」。"""
+    if phrase.startswith(_COUNTED):
+        return f"{max(n, 1)} {phrase[len(_COUNTED):]}"
+    return phrase + (f"（{n} 项）" if n > 1 else "")
 
 
 def build_lines(findings, *, checked_rules=(), tallies=(), scope: str = "",
@@ -265,10 +318,10 @@ def build_lines(findings, *, checked_rules=(), tallies=(), scope: str = "",
         note = str(getattr(t, "note", "") or "")
         skipped = int(getattr(t, "skipped", 0) or 0)
         unit = str(getattr(t, "unit", "") or "项")
-        extra = (f"另有 {skipped} {unit}缺值没比" if skipped else "")
+        extra = (f"另有 {skipped} {unit.split('（')[0]}缺值没比" if skipped else "")
         tip = "；".join(x for x in (note, extra) if x)
         if tip:
-            ok_tips.append(f"{_noun(rid)}：{tip}")
+            ok_tips.append(f"{_noun(rid, unit)}：{tip}")
     if ok_bits:
         tail.append(ReportLine(text=_BULLET + "对上了：" + "、".join(ok_bits) + "。", kind="detail",
                                tip="\n".join(ok_tips)))
@@ -307,7 +360,7 @@ def build_lines(findings, *, checked_rules=(), tallies=(), scope: str = "",
         more = f"等 {len(phrases)} 类" if len(shown) < len(phrases) else ""
         # 同一个原因让几项没核成时把项数带上（条数一个不藏，只是不刷屏）；
         # 短语之间用「；」隔开：短语自己里面有「、」（「客户、供方只有一边写了」）
-        said = [p + (f"（{n_of[p]} 项）" if n_of.get(p, 0) > 1 else "") for p in shown]
+        said = [_phrase_said(p, n_of.get(p, 0)) for p in shown]
         tail.append(ReportLine(text=_BULLET + "没核：" + "；".join(said) + more + "。", kind="detail",
                                tip="\n".join(tips)))
     # 开场那一句：有问题说几处；没问题、又有对上了 / 没报问题 / 要留意的，说「没发现问题」；

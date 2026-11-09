@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""对话里 `convert_file` 补上的三种出口（`bll/ai/convert_more.py`，2026-10-14）。
+"""对话里 `convert_file` 补上的几种出口（`bll/ai/convert_more.py`，2026-10-14；2026-11-09 加第四种「玻璃尺寸表（加工图）」）。
 
 锁的是本模块自己的那几件事，转换本身各有各的测试（test_pdf_excel / test_glass_takeoff /
 test_drawing_sheets_export）：
@@ -111,7 +111,10 @@ def test_product_path_uses_the_library_names_and_the_exits_own_pattern() -> None
     assert elev.name.startswith("玻璃尺寸统计_S1_立面__"), "Windows 文件名里不许的字符换掉"
     with pytest.raises(ValueError):
         cm.product_path(["a.pdf"], "dxf")
-    assert set(cm.LAYOUTS) == set(cm.PRECONDITIONS) == {"same", "glass_takeoff", "drawing_sheets"}
+    # 2026-11-09 复核 critic-5：「玻璃尺寸表（加工图）」补成第四种
+    assert set(cm.LAYOUTS) == set(cm.PRECONDITIONS) == {"same", "glass_takeoff", "drawing_sheets", "detail_takeoff"}
+    detail = cm.product_path(["武清1F加工图.dwg"], "detail_takeoff")
+    assert detail.name.startswith("玻璃尺寸表_武清1F加工图_") and detail.suffix == ".xlsx"
 
 
 # ---------------------------------------------------------------- 照原样排版
@@ -307,6 +310,76 @@ def test_drawing_sheets_stopped_before_it_starts_makes_nothing(tmp_path, conn) -
     assert _files(conn) == []
 
 
+# ---------------------------------------------------------------- 玻璃尺寸表（加工图）（2026-11-09 复核 critic-5）
+
+def _detail_drawing(dirpath: Path) -> Path:
+    """插件那种「一片一张详图」的加工图（`tests/detail_drawings` 现画的），带两套配置。"""
+    from tests.test_detail_check_and_takeoff import _drawing
+
+    dirpath.mkdir(parents=True, exist_ok=True)
+    return Path(_drawing(dirpath, with_s_arc=False))
+
+
+def test_detail_takeoff_is_named_after_the_library_file_and_registered(tmp_path, conn) -> None:
+    src = _cached(_detail_drawing(tmp_path / "d"), "9f8e7d6c5b4a3210")
+    path, said, fid = cm.detail_takeoff(conn, [str(src)], ["武清1F加工图.dwg"])
+    assert path and fid, said
+    out = Path(path)
+    assert out.name.startswith("玻璃尺寸表_武清1F加工图_") and out.suffix == ".xlsx"
+    assert said.startswith("共 3 种编号 3 块（1 份图纸）"), said
+    assert "9f8e7d6c" not in said
+    rows = _files(conn)
+    assert rows == [{"id": fid, "src_path": path, "doc_kind": "converted"}], "照整理页那一码登记（不是 export）"
+    wb = openpyxl.load_workbook(path)
+    assert wb.sheetnames == ["武清1F加工图", "说明"], "工作表名用库里的名字，不是缓存里的哈希"
+    info = [str(c.value) for row in wb["说明"].iter_rows() for c in row if c.value]
+    assert "武清1F加工图.dwg" in info[1] and not any("9f8e7d6c" in x for x in info)
+    nos = {str(c.value).split("；")[0] for c in wb.worksheets[0]["B"][1:] if c.value}
+    assert {"立面玻璃1", "栏杆玻璃28", "栏杆玻璃11"} <= nos
+    assert not _alias_leftovers(), "按库里名字起名的替身用完就删"
+
+
+def test_detail_takeoff_twice_in_the_same_second_keeps_both(tmp_path, conn, monkeypatch) -> None:
+    """同名的加工图同一秒在对话里转两次：后一份接「_2」，前一份不被盖掉（2026-11-09 复核 takeoff-9）。"""
+    import bll.clock as clock
+
+    monkeypatch.setattr(clock, "stamp", lambda: "20261109_120000")
+    a = _detail_drawing(tmp_path / "a")
+    p1, _s1, f1 = cm.detail_takeoff(conn, [str(a)], ["同名加工图.dwg"])
+    p2, _s2, f2 = cm.detail_takeoff(conn, [str(a)], ["同名加工图.dwg"])
+    assert p1 and p2 and p1 != p2 and f1 != f2
+    assert Path(p2).name == "玻璃尺寸表_同名加工图_20261109_120000_2.xlsx"
+    assert [r["src_path"] for r in _files(conn)] == [p1, p2]
+
+
+def test_detail_takeoff_refuses_anything_that_is_not_a_cad_drawing(tmp_path, conn) -> None:
+    dxf = _detail_drawing(tmp_path / "d")
+    pdf = _pdf(tmp_path / "合同.pdf")
+    path, said, fid = cm.detail_takeoff(conn, [str(dxf), str(pdf)], ["加工图拒收.dxf", "合同拒收.pdf"])
+    assert (path, fid) == ("", None)
+    assert "「合同拒收.pdf」是" in said and "玻璃尺寸表只读 CAD 图纸" in said
+    assert _files(conn) == [] and not _exports_with("拒收")
+
+
+def test_detail_takeoff_stopped_makes_nothing(tmp_path, conn) -> None:
+    out = tmp_path / "不该有.xlsx"
+    path, said, fid = cm.detail_takeoff(conn, [str(_detail_drawing(tmp_path / "d"))], ["加工图.dxf"],
+                                        out_path=out, should_stop=lambda: True)
+    assert (path, fid) == ("", None) and "没有出文件" in said and not out.exists()
+    assert _files(conn) == []
+
+
+def test_convert_file_describes_every_exit(tmp_path, conn) -> None:
+    """`convert_file` 的说明里点名这几种出口（模型照它挑 layout；只列三种时「照加工图出表」它根本不知道有这一条）。"""
+    from bll.ai import tools
+
+    desc = tools.TOOLS["convert_file"].description
+    for key in cm.LAYOUTS:
+        assert key in desc, key
+    path, said, fid = cm.run("detail_takeoff", conn, [str(_detail_drawing(tmp_path / "d"))], ["分派加工图.dxf"])
+    assert path and fid and Path(path).name.startswith("玻璃尺寸表_分派加工图_"), said
+
+
 # ---------------------------------------------------------------- 分派
 
 def test_run_dispatches_and_refuses_an_unknown_layout(tmp_path, conn) -> None:
@@ -314,3 +387,19 @@ def test_run_dispatches_and_refuses_an_unknown_layout(tmp_path, conn) -> None:
     assert (path, fid) == ("", None) and "same" in said and "「dxf」" in said
     path, said, fid = cm.run("same", conn, [str(_pdf(tmp_path / "b.pdf"))], ["分派.pdf"])
     assert path and fid and Path(path).name.startswith("分派_照原样_"), said
+
+
+def test_the_module_text_names_all_four_exits() -> None:
+    """说明里不再写「三条」（2026-11-09 第二轮复核：加了「玻璃尺寸表（加工图）」之后 `run` / `product_path` 的说明还写着「三条之一」
+    「这三种之一」）：分派与起名那两处点名每一种 layout，模块正文里不剩「三条出口」「三种之一」这类过时的说法。"""
+    import ast
+
+    source = Path(cm.__file__).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    docs = {node.name: ast.get_docstring(node) or "" for node in tree.body if isinstance(node, ast.FunctionDef)}
+    for fn in ("run", "product_path"):
+        for key in cm._HANDLERS:                                            # noqa: SLF001
+            assert key in docs[fn], (fn, key)
+    assert "detail_takeoff" in (ast.get_docstring(tree) or "")
+    for stale in ("这三条出口", "那三条出口", "三条之一", "这三种之一", "-- 三条出口"):
+        assert stale not in source, stale

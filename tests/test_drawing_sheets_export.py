@@ -186,3 +186,41 @@ def test_提取文字对图纸也带上玻璃清单(tmp_path):
     assert any("程序从块属性与轮廓里读出来的" in f for f in c.flags)
     # 2026-10-15：「未经核对，转述时要说明来自图纸」「整理出来的行列要人核对」那两半句删了（不留提醒）
     assert not any("未经核对" in f or "要人核对" in f for f in c.flags), c.flags
+
+
+def test_没按详图读的原因也进摘要提取文字与清单(tmp_path):
+    """加工图上认出了编号表、一片都没按详图读（这里是一张不在任何外框里的编号小表），图上一圈轮廓都没有：
+    那句原因照样进给模型看的摘要、「提取文字」的正文与图纸清单「这份清单读了什么」（2026-11-09 第二轮复核：
+    摘要原先只在读出了轮廓时才摆，「提取文字」里看不到为什么没读）。"""
+    from bll.dwg.service import open_drawing_full
+    from bll.formats.content import read_content
+    from tests import detail_drawings as dd
+
+    doc, msp = dd.new_doc()
+    dd.table(msp, 0, 0, "立面玻璃1")                     # 只有一张编号小表：没有外框、没有正面视图
+    src = dd.save(doc, tmp_path / "孤表.dxf")
+    read = open_drawing_full(src)
+    notes = list(read.details.notes)
+    assert notes and not read.details.pieces and not read.features.figures
+    lines = digest_lines(read)
+    assert ["要注意：" + n for n in notes] == [ln for ln in lines if ln.startswith("要注意：")], lines
+    c = read_content(src)
+    assert c.ok and all(n in c.text for n in notes), c.text[:300]
+    out, said = export_sheet_index_xlsx(src, out_path=tmp_path / "孤表.xlsx")
+    assert out, said
+    ws = openpyxl.load_workbook(out)["这份清单读了什么"]
+    about = [(r[0], r[1]) for r in ws.iter_rows(min_row=2, values_only=True)]
+    assert all(("加工详图 · 要注意的", n) in about for n in notes), about
+
+
+def test_数孔数夹那一步读坏了编号表的原因照样进摘要():
+    """`read.features` 是 None（数孔数夹那一步读坏了，`service.open_drawing_full` 记日志后放过）、编号表那一层有话要说、
+    一片都没按详图读：那几句原因照样进摘要，写法同 `FeatureIndex._detail_lines`（2026-11-09 第二轮复核）。"""
+    from types import SimpleNamespace
+
+    det = SimpleNamespace(pieces=[], notes=["有 1 张「编号 | 数量」表不在任何外框里（立面玻璃1），没按详图读。"])
+    read = SimpleNamespace(pieces=None, features=None, details=det, sheets=None)
+    assert digest_lines(read) == ["要注意：" + det.notes[0]]
+    # 读出了详图那几片时这一支不摆（那几片由 `features` 那一段摆，这里不重复）
+    read = SimpleNamespace(pieces=None, features=None, details=SimpleNamespace(pieces=[object()], notes=det.notes), sheets=None)
+    assert digest_lines(read) == []

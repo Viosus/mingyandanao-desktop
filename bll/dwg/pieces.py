@@ -63,7 +63,7 @@ import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
-from bll.dwg.dxf_reader import strip_text_codes
+from bll.dwg.dxf_reader import mtext_plain, strip_text_codes
 from bll.dwg.geom import SNAP as _SNAP
 from bll.dwg.geom import anchor as _anchor
 from bll.dwg.geom import bbox as _bbox
@@ -484,7 +484,7 @@ def read_pieces(doc, index=None, *, params: dict | None = None, path: str = "") 
         for e in space.query("TEXT MTEXT"):
             if e.dxftype() == "MTEXT":
                 try:
-                    raw = e.plain_text()
+                    raw = mtext_plain(e)
                 except Exception:            # noqa: BLE001
                     raw = str(getattr(e.dxf, "text", "") or "")
                 h_attr = "char_height"

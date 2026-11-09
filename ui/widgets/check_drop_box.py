@@ -306,6 +306,9 @@ class CheckDropBox(QFrame):
 
     #: 一份文件选的工作表 / 页变了（2026-10-21）。参数是那份文件的路径
     picks_changed = Signal(str)
+    #: 清单里那几行加起来的高度变了（多了 / 少了一份、读完多了说明、宽度变了折行不一样，2026-11-09）。
+    #: 页面收到就按 `wanted_height` 重定那一排框有多高——清单竖向是 Ignored，自己撑不高框
+    rows_resized = Signal()
 
     def __init__(self, title: str, parent: QWidget | None = None, *,
                  empty_hint: str = "", single: bool = False, notes: str = "",
@@ -336,6 +339,8 @@ class CheckDropBox(QFrame):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMinimumWidth(T.px(260))
         self._paths: list[str] = []
+        #: 清单里那几行加起来多高（`_note_rows_height` 记着，变了才发 `rows_resized`）
+        self._rows_height = 0
         self._pick_sheets = bool(pick_sheets)
         self._pick_pages = bool(pick_pages)
         #: 放进来时看到的：`sheet_pick.key(路径)` → ("sheets", [表名]) / ("pages", 页数)
@@ -1150,12 +1155,32 @@ class CheckDropBox(QFrame):
             item = self._list.item(i)
             if item is not None and _same_path(str(item.data(_PATH_ROLE) or ""), path):
                 self._list.takeItem(i)
+        self._note_rows_height()
 
     def _show_empty(self) -> None:
         self._list.clear()
         self._list.hide()
         self._place_hint(True)
         self._set_state("")
+        self._note_rows_height()
+
+    def _note_rows_height(self) -> None:
+        """清单里那几行加起来的高度变了就发 `rows_resized`（页面重定框区的高）。没变不发——宽度不变的重排一天几百次。"""
+        total = sum(self._list.item(i).sizeHint().height() for i in range(self._list.count()))
+        if total != self._rows_height:
+            self._rows_height = total
+            self.rows_resized.emit()
+
+    def wanted_height(self) -> int:
+        """把清单里每一行都摆出来、不用在框里滚动，这个框要多高（2026-11-09）。没有文件、框没露出来回 0。
+
+        框里的东西（标题、状态、说明行、「临时信息」）占多高按框此刻的样子量（框高减清单高）——
+        清单竖向是 Ignored，拿到的就是剩下的那些，所以这一减正好是清单以外的全部。页面拿它定那一排框有多高
+        （`CheckActivity._fit_box_area`），框自己不改自己的高。"""
+        if not self._paths or self._list.isHidden() or not self.isVisible() or not self._list.count():
+            return 0
+        chrome = max(0, self.height() - self._list.height())
+        return chrome + self._rows_height + self._list.frameWidth() * 2 + T.px(2)
 
     def _show_pending(self) -> None:
         """还没读之前先把文件名摆出来——拖完一片空白，人会以为没收到。"""
@@ -1183,3 +1208,4 @@ class CheckDropBox(QFrame):
                 # 那么多——不补上，那一格的下沿就被裁掉
                 h += T.px(3) * 2 + 1
             item.setSizeHint(QSize(max(0, width), h))
+        self._note_rows_height()

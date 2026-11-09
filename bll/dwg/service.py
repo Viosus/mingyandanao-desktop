@@ -291,6 +291,8 @@ class DrawingRead:
     pieces: object | None = None        # bll.dwg.pieces.PieceIndex
     features: object | None = None      # bll.dwg.features.FeatureIndex：每片的孔、门夹、外形（2026-10-20 电动门）
     frames: object | None = None        # bll.dwg.frame_strips.FrameStrips：每张图上粘附框画在哪几条边（2026-11-03）
+    #: bll.dwg.detail_frames.DetailIndex：加工图插件那种「一片一张详图」读出的每一片（2026-11-09 武清；已并进 features）
+    details: object | None = None
     dxf_path: str = ""
     why: str = ""
     #: 解析好的 ezdxf 文档：只在 `open_drawing_full(keep_doc=True)` 时留着（图纸清单要接着画编号对照图，
@@ -385,6 +387,16 @@ def open_drawing_full(path: str | Path, *, fmt: str = "", ezdoc=None,
             out.features = read_features(ezdoc)
         except Exception:  # noqa: BLE001 - 数孔数夹是附加的一步，读坏了别拖累整张图
             log.exception("features：读 %s 失败", src)
+        try:
+            # 加工图插件那种「一片一张详图」（2026-11-09 武清）：编号在每片外框角上的小表里、不在轮廓里，
+            # 按小表认出编号、按框收这一片的标注，并进 features（框里那几圈没编号的轮廓换成带编号的这一片）
+            from bll.dwg.detail_frames import read_details
+            from bll.dwg.features import merge_details
+
+            out.details = read_details(ezdoc)
+            out.features = merge_details(out.features, out.details)
+        except Exception:  # noqa: BLE001 - 附加的一步，读坏了别拖累整张图
+            log.exception("detail_frames：读 %s 失败", src)
         try:
             from bll.dwg.frame_strips import read_frame_strips
 

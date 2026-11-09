@@ -95,7 +95,7 @@ from __future__ import annotations
 import json
 from contextlib import contextmanager
 
-from PySide6.QtCore import Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QEvent, Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -172,6 +172,12 @@ def box_role_text(index: int) -> str:
 #: `presentation.table`。2026-09-20 报告取代发现表、只剩一列铺满，它们从此没人调用——
 #: 2026-09-25 P9 验收查出后连同那段配置一起删掉：写好了没人调用 = 这个功能不存在。）
 _FIT_DEBOUNCE_MS = 120
+#: 那一排核对框最矮多高（px，随字号缩放）、最高占页面高度的几成，以及框长高时下面的核对报告至少留多高
+#: （表头加三行，结论那一句还看得见）。2026-11-09 武清：框区原先写死 196px，框 1 放四份加工图只露出一行半，
+#: 人以为只放进去一份。手感参数，不是业务限值
+_BOX_AREA_MIN_PX = 196
+_BOX_AREA_MAX_FRAC = 0.5
+_REPORT_KEEP_PX = 200
 
 
 class _RunCheckWorker(QThread):
@@ -411,8 +417,19 @@ class CheckActivity(PageActivity):
         self._box_row.setSpacing(10)
         self._box_row.addStretch()          # 框靠左排，别被拉伸成满屏一个
         self._box_area.setWidget(holder)
-        self._box_area.setFixedHeight(T.px(196))
+        self._box_area.setFixedHeight(T.px(_BOX_AREA_MIN_PX))
         layout.addWidget(self._box_area)
+        # 框里放了几份就长多高（`_fit_box_area`）：框里的清单一变、页面一变高就排一次，同一轮里只算一遍
+        self._box_fit_timer = QTimer(self)
+        self._box_fit_timer.setSingleShot(True)
+        self._box_fit_timer.setInterval(0)
+        self._box_fit_timer.timeout.connect(self._fit_box_area)
+        # 那一排横着滚的那一条出来 / 收回去也重排一次（2026-11-09 checkui-7）：框多到要横着滚时它占掉框区下沿十几像素，
+        # 不重排的话最后一行压在滚动条底下、清单里冒出竖向滚动条。加框、窗口变窄、框里换了更长的名字都会让它出来
+        self._box_area.horizontalScrollBar().rangeChanged.connect(lambda *_a: self._schedule_box_fit())
+        # 那一排里进了 / 出了一个框也重排一次（2026-11-09 checkui-6，见 `eventFilter`）：眼睛「核对」小窗借走框、还回来
+        self._box_holder = holder
+        holder.installEventFilter(self)
         for _ in range(_MIN_BOXES):
             self.add_box(quiet=True)
 
@@ -584,6 +601,7 @@ class CheckActivity(PageActivity):
         if len(self._boxes) < 2:
             mark_anchor(box, f"box{len(self._boxes) + 1}")
         box.changed.connect(self._schedule_check)
+        box.rows_resized.connect(self._schedule_box_fit)
         # 框里一份 Excel 勾的工作表变了（2026-10-21）、「核对项」勾的变了（2026-11-04）：照放了文件一样重核
         box.picks_changed.connect(lambda _p: self._schedule_check())
         box.clicked.connect(lambda b=box: self.show_box_menu(b))
@@ -595,6 +613,8 @@ class CheckActivity(PageActivity):
         # 插在末尾那根 stretch 之前——直接 addWidget 会排到 stretch 后面，看着像没加上
         self._box_row.insertWidget(self._box_row.count() - 1, box)
         wire_button_cursors(box)
+        # 加了一个框，那一排可能要横着滚了：框区按新样子重排一次（2026-11-09 checkui-7，同 `remove_box`）
+        self._schedule_box_fit()
         if not quiet:
             self._hint.setText(f"已加到 {len(self._boxes)} 个核对框。")
         return box
@@ -613,9 +633,58 @@ class CheckActivity(PageActivity):
             b.set_title(f"核对框 {i}")
             b.set_role(box_role_text(i))      # 去掉一个框之后，谁是范本跟着变
         self._schedule_check()
+        self._schedule_box_fit()
         said = f"已去掉一个框，现在有 {len(self._boxes)} 个。"
         self._hint.setText(said)
         return said
+
+    def _schedule_box_fit(self) -> None:
+        timer = getattr(self, "_box_fit_timer", None)
+        if timer is not None:
+            try:
+                timer.start()
+            except RuntimeError:
+                pass            # 关窗拆页面时计时器已经没了
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802 - Qt 的名字
+        """那一排框里进了 / 出了一个控件就重排框区（2026-11-09 checkui-6）：眼睛「核对」小窗借走框、还回来，加框、去框。
+        小窗多半在本页藏着时还框（露出来那一下 `showEvent` 再排一次），也有本页一直摆着时还回来的——主窗口从最小化还原、
+        小窗还开着，人点侧栏「核对」：本页本来就是当前页，没有 showEvent，原先框区就停在借走时那个高度。"""
+        if obj is getattr(self, "_box_holder", None) and event.type() in (QEvent.Type.ChildAdded,
+                                                                         QEvent.Type.ChildRemoved):
+            self._schedule_box_fit()
+        return super().eventFilter(obj, event)
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt 的名字
+        """露出来那一下把框区重排一次（2026-11-09 checkui-6）。`_fit_box_area` 页面藏着时不算（量不准），
+        而藏着的这段时间框里的文件可能变了——眼睛「核对」小窗借走框、在小窗里清空或放进几份再还回来，页面一直藏着；
+        露出来时尺寸没变就没有 resizeEvent，空框行高加起来没变也不发 `rows_resized`，原先框区就停在旧的高度
+        （清空了还占着 486px、报告被挤到下限；放进八份还是 196px、只露出一行半）。主窗口最小化后还原同样走这里。"""
+        super().showEvent(event)
+        self._schedule_box_fit()
+
+    def _fit_box_area(self) -> None:
+        """那一排核对框按框里最高的那一个要的高度长（2026-11-09 武清：用户报「没法在核对框1中放多个文件」，
+        实查是放进去了、框区写死 196px 只露出一行半）。最矮还是原先那么高；长的那一截**只从核对报告多出来的地方借**
+        ——报告至少留 `_REPORT_KEEP_PX`（结论那一句照样看得见），框区也不超过页面高度的一半，再多的文件在框里滚动。
+        所以矮屏幕上基本是原样，屏幕够高才把每一份都摆出来。
+        借到眼睛小窗里的框不算（它们的高度归小窗管）。页面没露出来不算——量不准。"""
+        area = getattr(self, "_box_area", None)
+        table = getattr(self, "_table", None)
+        if area is None or table is None or not self.isVisible():
+            return
+        base = T.px(_BOX_AREA_MIN_PX)
+        need = max((b.wanted_height() for b in self._boxes if area.isAncestorOf(b)), default=0)
+        bar = area.horizontalScrollBar()
+        if need and bar is not None and bar.isVisible():
+            need += bar.height()        # 框多了横着滚的那一条也占地方
+        # 报告让得出来的那一截：框区长多少报告就矮多少，所以「现在的框区 + 报告超出下限的部分」是框区能到的最高。
+        # 窗口变矮、报告已经不够下限时这一截是负的，框区跟着缩回去（最矮还是 base）
+        room = table.height() - T.px(_REPORT_KEEP_PX)
+        cap = max(base, min(area.height() + room, int(self.height() * _BOX_AREA_MAX_FRAC)))
+        h = min(max(base, need), cap)
+        if abs(h - area.height()) > 1:
+            area.setFixedHeight(h)
 
     def _on_focus_edited(self) -> None:
         """「核对要求」那一格写好了（回车 / 离开这一格 / 清空）：字变了才重核。框是空的只记下，放了文件时照它核。"""
@@ -1997,6 +2066,7 @@ class CheckActivity(PageActivity):
         timer = getattr(self, "_fit_timer", None)
         if timer is not None:
             timer.start()
+        self._schedule_box_fit()        # 页面高了矮了，框区的上限跟着变
 
     def _fit_columns(self) -> None:
         """报告只有一列，铺满就行。

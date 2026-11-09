@@ -446,6 +446,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/dwg/elevation.py", "bll/formats/glass_takeoff.py",
     # 2026-10-20 图上数孔与门夹：「按轮廓数出 N 片…」那一句进整理页的提示条
     "bll/dwg/features.py",
+    # 2026-11-09 加工图「一片一张详图」：每一片要注意的那几句进核对报告与清单，玻璃尺寸表的结果句进整理页提示条
+    "bll/dwg/detail_frames.py", "bll/formats/detail_takeoff.py",
     # 2026-10-22 模型服务一次能收多少：「这一次要交给模型的内容太长…」随 LlmError 上屏
     "bll/model_limits.py",
     # 2026-11-08 agent 层：程序拼的待办提议那一句进待办与底栏

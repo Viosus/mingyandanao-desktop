@@ -453,8 +453,8 @@ def convert_file(conn: sqlite3.Connection, args: dict, ctx) -> str:
     from bll.ai import convert_more
 
     if layout in convert_more.LAYOUTS:
-        # 整理页「转 Excel」里另外三条（2026-10-14 补进对话）：照原样排版 / 玻璃尺寸统计 / 图纸清单，
-        # 走 `bll/ai/convert_more` → 整理页同一份出口；不在 excel_layouts 那张版式表里，先截走
+        # 整理页「转 Excel」里另外几条（2026-10-14 补进对话；2026-11-09 加玻璃尺寸表）：照原样排版 / 玻璃尺寸统计 /
+        # 图纸清单 / 玻璃尺寸表（加工图），走 `bll/ai/convert_more` → 整理页同一份出口；不在 excel_layouts 那张版式表里，先截走
         return _convert_more(conn, args, ctx, layout, target)
     if layout:
         why = _check_layout(layout, target)
@@ -517,7 +517,7 @@ def convert_file(conn: sqlite3.Connection, args: dict, ctx) -> str:
 
 
 def _convert_more(conn: sqlite3.Connection, args: dict, ctx, layout: str, target: str) -> str:
-    """照原样排版 / 玻璃尺寸统计 / 图纸清单：三条都只出 Excel。产物照常摆进对话（`ctx.outputs`）。"""
+    """照原样排版 / 玻璃尺寸统计 / 图纸清单 / 玻璃尺寸表（加工图）：几条都只出 Excel。产物照常摆进对话（`ctx.outputs`）。"""
     from bll.ai import convert_more
 
     title = convert_more.LAYOUTS[layout]

@@ -2,8 +2,9 @@
 // （web/server/staging.py）。用 XMLHttpRequest 不用 fetch：只有它报得出「上传了多少字节」，底栏那枚环要它。
 // - 几份一起交时按先后一份一份交，底栏摆整批的进度（同电脑版 importer.import_paths 的整批进度：只往前走）；
 // - 出错时把服务端回的中文原因原样交出去（ApiError），一份没交成就整批停下；交成了的那几份留给调用方去拿掉；
+//   不想整批停下的用 `uploadEach`（2026-11-09）：一份没交成照交后面的，交成的、没交成的（带原因）都交回去；
 // - 选文件的窗：浏览器不许程序替人打开它，只能在人点了那一下里调 `pickFiles`。
-import { ApiError, csrf } from './api'
+import { ApiError, csrf, errorText } from './api'
 import { endTransfer, reportTransfer, startTransfer } from './shell/progress'
 import { session } from './session'
 import { zh } from './locale/zh-CN'
@@ -68,6 +69,85 @@ export async function uploadFiles(files: File[], opts: { pasted?: boolean } = {}
     endTransfer(id)
   }
   return out
+}
+
+/** 一份一份交、一份没交成不拦后面的（2026-11-09 武清 checkui-3）：原先几份一起交，文件夹里一份 309 MB 的 .3dm 超过上传上限，
+ *  整批都没进框，提示还不说是哪一份。交成的带着它在 `files` 里是第几份（文件夹那两条要按它对上相对路径），没交成的带着原因
+ *  （服务器回的原话；连不上照 `errorText`）。`maxBytes` 给了就先不交超过它的那几份——服务器反正不收、省得白传几百 MB，
+ *  原因交 `tooLarge`（服务端 meta 给的那一句，这里不拼中文）。底栏照整批报进度，一整批一枚环。 */
+export async function uploadEach(files: File[], opts: { pasted?: boolean; maxBytes?: number; tooLarge?: string } = {}):
+  Promise<{ staged: { index: number; staged: Staged }[]; failed: { index: number; file: File; why: string }[] }> {
+  const staged: { index: number; staged: Staged }[] = []
+  const failed: { index: number; file: File; why: string }[] = []
+  const send: number[] = []
+  files.forEach((f, index) => {
+    if (opts.maxBytes && opts.tooLarge && f.size > opts.maxBytes) failed.push({ index, file: f, why: opts.tooLarge })
+    else send.push(index)
+  })
+  if (!send.length) return { staged, failed }
+  const total = send.reduce((n, k) => n + files[k].size, 0)
+  const id = startTransfer()
+  const verb = session.shell?.progress.verb_upload || ''
+  let before = 0
+  let shown = 0
+  try {
+    for (const index of send) {
+      const f = files[index]
+      const report = (sent: number) => {
+        shown = Math.max(shown, Math.min(total, before + sent))
+        reportTransfer(id, shown, total, f.name, verb)
+      }
+      report(0)
+      try {
+        staged.push({ index, staged: await sendOne(f, f.name, Boolean(opts.pasted), report) })
+      } catch (err) {
+        failed.push({ index, file: f, why: errorText(err) })
+      }
+      before += f.size
+      report(f.size)
+    }
+  } finally {
+    endTransfer(id)
+  }
+  failed.sort((a, b) => a.index - b.index)
+  return { staged, failed }
+}
+
+/** 文件名对不对得上服务端扫文件夹时跳过的那几个模式（`scanner.skip_patterns` 交出来的那一份，同 Python 的 fnmatch：
+ *  `*` 任意几个字、`?` 一个字、`[…]` 其中一个（`[!…]` 不是其中的），不分大小写）。只拿来先不传——收不收照旧由服务端定 */
+export function skippedByName(name: string, patterns: readonly string[] = []): boolean {
+  const lower = name.toLowerCase()
+  return patterns.some((p) => globRegExp(p.toLowerCase())?.test(lower) ?? false)
+}
+
+/** fnmatch 的模式 → 正则；写不成正则的（「[z-a]」这种倒着的范围）回 null，那一条就不先挑，交给服务端 */
+function globRegExp(pattern: string): RegExp | null {
+  let out = ''
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i]
+    if (ch === '*') out += '[\\s\\S]*'
+    else if (ch === '?') out += '[\\s\\S]'
+    else if (ch === '[') {
+      let j = i + 1
+      if (pattern[j] === '!') j++
+      if (pattern[j] === ']') j++
+      while (j < pattern.length && pattern[j] !== ']') j++
+      if (j >= pattern.length) {
+        out += '\\['                                   // 没有收尾的「]」：当一个字（同 fnmatch）
+        continue
+      }
+      const raw = pattern.slice(i + 1, j)
+      const neg = raw.startsWith('!')
+      const body = (neg ? raw.slice(1) : raw).replace(/[\\\]\[^]/g, '\\$&')
+      out += `[${neg ? '^' : ''}${body}]`
+      i = j
+    } else out += ch.replace(/[.+^${}()|\\/\]]/g, '\\$&')
+  }
+  try {
+    return new RegExp(`^${out}$`)
+  } catch {
+    return null
+  }
 }
 
 /** 暂存了但不用了（框里拿掉 / 人取消了）：删掉服务器上那一份。删不成不碍事（过一阵子会被扫掉） */
