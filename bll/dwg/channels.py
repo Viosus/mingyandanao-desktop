@@ -42,6 +42,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from bll import tempdirs
 from bll.config import load_dwg_config
 
 __all__ = [
@@ -369,6 +370,8 @@ class OdaChannel(DwgChannel):
                 parent = root
             except OSError as e:
                 _log(f"oda_temp_root 不可用，回落系统临时目录: {e.__class__.__name__}: {e}")
+        # 修好只读位那个病之前，客户电脑上每转一次只读的源图纸就留一份（2026-11-09），升级之后第一次转换时收掉
+        tempdirs.prune("erpf_oda_", 24 * 3600, parent=parent)
         try:
             return Path(tempfile.mkdtemp(prefix="erpf_oda_", dir=parent))
         except OSError as e:

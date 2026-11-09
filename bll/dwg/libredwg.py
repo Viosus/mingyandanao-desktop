@@ -52,6 +52,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from bll import tempdirs
 from bll.dwg.channels import DwgChannel, DwgChannelError, DwgStopped
 
 #: 测试会话关掉自动查找（只认配置里明写的 `libredwg_path`）：开发机上取回过 LibreDWG 的话，
@@ -347,6 +348,7 @@ class LibreDwgChannel(DwgChannel):
                 parent = root
             except OSError as e:
                 _log(f"oda_temp_root 不可用，回落系统临时目录: {e.__class__.__name__}: {e}")
+        tempdirs.prune("erpf_lrd_", 24 * 3600, parent=parent)  # 同 channels._temp_base（2026-11-09）
         try:
             return Path(tempfile.mkdtemp(prefix="erpf_lrd_", dir=parent))
         except OSError as e:

@@ -57,6 +57,12 @@ def pytest_configure(config):
         "markers", "twice_pass: 这个用例要转格式填单据时跑两遍比一比（缺省关，见 _twice_pass_off）")
 
     global SESSION_SANDBOX
+    # 会话沙箱不在收尾时删，由下一轮开跑之前收拾 6 小时以前的（2026-11-09：一个月攒了 4700 个、2.6 GB）。
+    # 只在主进程里收拾：并行跑时每个 worker 也走这里，几个进程抢着删同一批没有意义
+    if not hasattr(config, "workerinput"):
+        from bll import tempdirs
+
+        tempdirs.prune("erpf_pytest_session_", 6 * 3600)
     sandbox = Path(tempfile.mkdtemp(prefix="erpf_pytest_session_"))
     SESSION_SANDBOX = sandbox
 

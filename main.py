@@ -408,6 +408,11 @@ def _isolate_db_for_selftest() -> str:
     import bll.config as _cfg
     from bll.store import db as _db
 
+    # 沙箱有意不在退出时删（出了事要能看），由下一次建沙箱之前收拾 6 小时以前的（2026-11-09：
+    # 一个月攒了 3700 个、4 GB）。6 小时：别的会话一次跑几个小时的探针还在用它的那一份
+    from bll import tempdirs as _tempdirs
+
+    _tempdirs.prune("erpf-selftest-", 6 * 3600)
     sandbox = _Path(tempfile.mkdtemp(prefix="erpf-selftest-"))
     _db.default_db_path = lambda: sandbox / "erpf.db"
     _db.load_db_config = lambda: {"engine": "sqlite"}
