@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import ssl
 from typing import Any, Callable, Iterable, Sequence
 
 try:  # 驱动可选：SQLite 路径不需要它；缺了只在真要连 MySQL 时如实报
@@ -363,6 +364,46 @@ def parse_version(text: str) -> tuple[int, ...]:
     return tuple(int(x or 0) for x in m.groups())
 
 
+#: 阿里云 RDS 的地址后缀（同 `bll/auth/db_provision._ALLOWED_HOST_SUFFIXES`：下发的 db.yaml 只许这种主机）
+_RDS_SUFFIX = ".rds.aliyuncs.com"
+#: OpenSSL 的 X509_V_FLAG_PARTIAL_CHAIN / X509_V_FLAG_X509_STRICT（Python 3.10 起才有名字，Win7 那套 3.8 没有）
+_PARTIAL_CHAIN = getattr(ssl, "VERIFY_X509_PARTIAL_CHAIN", 0x80000)
+_X509_STRICT = getattr(ssl, "VERIFY_X509_STRICT", 0x20)
+
+
+def _ssl_for(cfg: dict, host: str):
+    """连 MySQL 用什么 TLS（2026-11-09 安全评估第二期 B8：阿里云 RDS 一律验证书、核主机名）。
+
+    - `ssl: false` → 不加密（RDS 上的应用账号带 REQUIRE SSL，连不上；只给单机自建库用）；
+    - 给了 `ssl_ca`（本机的 CA 文件）→ 照它验，PyMySQL 缺省核主机名；
+    - 主机是阿里云 RDS → 照 `rds_ca.PINNED` 的地区 CA 验（不要求链到根，见那个文件的文件头），db.yaml 里的
+      `ssl_ca_pem`（PEM 原文）作为多加的信任点——新地区的厂不用发版；`ssl_verify: false` 是应急口子，退回只加密不验。
+      这两格都只有服务器下发的 db.yaml 才写，写得了它的人本来就拿着库口令；
+    - 别的主机（自建库）→ 照旧只加密不验。
+    **验不过不许退回不验**：那等于让路上的人一挡就拿回明文口令。
+    """
+    if not cfg.get("ssl", True):
+        return None
+    ca = str(cfg.get("ssl_ca") or "").strip()
+    if ca:
+        return {"ca": ca}
+    rds = host.lower().rstrip(".").endswith(_RDS_SUFFIX)
+    if not rds or cfg.get("ssl_verify", True) is False:
+        return {"check_hostname": False}
+    from bll.store import rds_ca
+
+    extra = cfg.get("ssl_ca_pem")
+    pems = rds_ca.PINNED + (extra.strip() + "\n" if isinstance(extra, str) and "BEGIN CERTIFICATE" in extra else "")
+    try:
+        ctx = ssl.create_default_context(cadata=pems)
+    except (ssl.SSLError, ValueError):
+        # 多加的那一张写坏了：只用钉住的那几张，别因为它整台连不上
+        ctx = ssl.create_default_context(cadata=rds_ca.PINNED)
+    ctx.verify_flags = (ctx.verify_flags | _PARTIAL_CHAIN) & ~_X509_STRICT
+    ctx.check_hostname = True
+    return ctx
+
+
 def connect_mysql(cfg: dict, *, tables: Sequence[str],
                   verify: Callable[["MySqlConn"], None] | None = None) -> MySqlConn:
     """按 db.yaml 的参数连 MySQL。任何问题都抛 DbUnavailable（中文），不带口令。"""
@@ -379,11 +420,7 @@ def connect_mysql(cfg: dict, *, tables: Sequence[str],
         timeout = float(cfg.get("connect_timeout_s") or 8)
     except (TypeError, ValueError):
         timeout = 8.0
-    ssl_opt = None
-    if cfg.get("ssl", True):
-        ca = str(cfg.get("ssl_ca") or "").strip()
-        # 给了 CA 就校验证书；没给只加密不校验（RDS 的 CA 文件装机时可选）
-        ssl_opt = {"ca": ca} if ca else {"check_hostname": False}
+    ssl_opt = _ssl_for(cfg, host)
     try:
         port = int(cfg.get("port") or 3306)
     except (TypeError, ValueError):
@@ -404,6 +441,11 @@ def connect_mysql(cfg: dict, *, tables: Sequence[str],
             # 见 docs/账号系统上线_管理员落地.md 第 5 节）。这时说「检查网络」会把人往岔路上引。
             # 2026-09-28 铁律 12：只说原因（口令被拒、多半换过），不再带「到设置页重新登录」那半句。
             raise DbUnavailable("公司数据库拒绝了这台机器的口令，多半是管理员换过口令了。") from exc
+        from bll.errtext import cert_failed
+
+        if cert_failed(exc):
+            raise DbUnavailable(f"公司数据库的证书验不过（主机 {host}），没有连：可能这台电脑的日期和时间不对，"
+                                "也可能连到的不是公司的数据库。") from exc
         raise DbUnavailable(f"连不上公司数据库（主机 {host}）。") from exc
 
     conn = MySqlConn(raw, prefix=prefix, tables=tables, host=host, database=database)

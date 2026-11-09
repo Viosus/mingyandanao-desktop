@@ -23,6 +23,6 @@ database: "TODO(plant)"      # 共用库的库名，登录后由服务器下发�
 user: "TODO(plant)"          # ERPF 专用库账号，只有 erpf_* 表的读写
 password: "TODO(plant)"
 table_prefix: erpf_          # ERPF 的表在共用库里的前缀；改了要连建表脚本一起改
-ssl: true                    # RDS 账号带 REQUIRE SSL；给了 ssl_ca 才校验证书，否则只加密不校验
-ssl_ca: ""                   # 可选：阿里云 RDS 的 CA 证书文件路径
+ssl: true                    # RDS 账号带 REQUIRE SSL；阿里云 RDS 的地址照程序里钉住的地区 CA 验证书、核主机名（bll/store/rds_ca.py）
+ssl_ca: ""                   # 可选：本机的 CA 证书文件路径（给了就照它验）；自建库不给就只加密不验
 connect_timeout_s: 8
