@@ -51,7 +51,7 @@ RSYNC="rsync -a --delete --itemize-changes --exclude=/.venv/ --exclude=__pycache
 if [ "$DRY_RUN" = "1" ]; then
   ssh "$HOST" "mkdir -p $REMOTE && $RSYNC -n $STAGE/ $REMOTE/ | grep -E '^(>f|\*deleting)' || echo '   没有文件内容变化'"
   # systemd 单元与 nginx 那两份（第 5、6 步会照新的换）：只说变没变
-  ssh "$HOST" "for f in 'web/deploy/brain-web@.service:/etc/systemd/system/brain-web@.service' 'web/deploy/nginx_brain_web.conf:/etc/nginx/snippets/brain_web.conf' 'web/deploy/nginx_brain_web_map.conf:/etc/nginx/conf.d/brain_web_map.conf'; do \
+  ssh "$HOST" "for f in 'web/deploy/brain-web@.service:/etc/systemd/system/brain-web@.service' 'web/deploy/brain-web-backup@.service:/etc/systemd/system/brain-web-backup@.service' 'web/deploy/nginx_brain_web.conf:/etc/nginx/snippets/brain_web.conf' 'web/deploy/nginx_brain_web_map.conf:/etc/nginx/conf.d/brain_web_map.conf'; do \
     src=\"$STAGE/\${f%%:*}\"; dst=\"\${f##*:}\"; cmp -s \"\$src\" \"\$dst\" && echo \"   \$dst 不变\" || echo \"   \$dst 会换成新的\"; done; rm -rf $STAGE"
   echo "   DRY_RUN 到此为止：没改线上、没重启"; exit 0
 fi
@@ -67,9 +67,12 @@ ssh "$HOST" "cd $REMOTE && .venv/bin/pip install -q -r requirements-web.txt"
 # 顺带把 __pycache__ 先编好，省得每次起进程现编）
 ssh "$HOST" "cd $REMOTE && .venv/bin/python -m compileall -q bll schemas web/server >/dev/null"   || { echo "   服务器上的 Python 编译不过，没重启；回滚：ssh $HOST 'cd /opt/brain-web/app && tar xzf ../backup/app-$STAMP.tgz'"; exit 1; }
 # systemd 单元跟着程序走（2026-11-08 只有一个网址：--root-path 从 /brain/<公司> 改成 /brain）：变了才换、换前留一份
-ssh "$HOST" "src=$REMOTE/web/deploy/brain-web@.service; dst=/etc/systemd/system/brain-web@.service; \
-  if ! cmp -s \$src \$dst; then cp -a \$dst /opt/brain-web/backup/brain-web@.service.$STAMP.bak 2>/dev/null || true; \
-  cp \$src \$dst && systemctl daemon-reload && echo '   systemd 单元换成了新的（旧的在 /opt/brain-web/backup/brain-web@.service.$STAMP.bak）'; fi"
+# 备份那个单元一起（2026-11-09 安全评估：两份单元的隔开写法要一致，原先只换主单元，备份单元停在装机那天）
+for unit in brain-web@.service brain-web-backup@.service; do
+  ssh "$HOST" "src=$REMOTE/web/deploy/$unit; dst=/etc/systemd/system/$unit; \
+    if ! cmp -s \$src \$dst; then cp -a \$dst /opt/brain-web/backup/$unit.$STAMP.bak 2>/dev/null || true; \
+    cp \$src \$dst && systemctl daemon-reload && echo '   systemd 单元 $unit 换成了新的（旧的在 /opt/brain-web/backup/$unit.$STAMP.bak）'; fi"
+done
 for pair in $COMPANIES; do
   sid="${pair%%:*}"; port="${pair##*:}"
   ssh "$HOST" "systemctl restart brain-web@$sid"

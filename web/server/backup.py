@@ -54,10 +54,19 @@ def build_archive(data_root: Path) -> tuple[bytes, int]:
         if conf.is_file():
             tar.add(conf, arcname="web/web.yaml", recursive=False)
             n += 1
-        if users.is_dir():
+        # 2026-11-09 安全评估：web/ 或 users/ 本身被换成符号链接（进程被攻破后它写得了自己的数据盘根）的，一份都不收——
+        # 原先 rglob 会顺着链接走进别处（别家的私有配置），把那里的文件打包传进本厂的桶
+        if users.is_dir() and not users.is_symlink() and not root.is_symlink():
+            base = users.resolve()
             for path in sorted(users.rglob("*")):
                 rel = path.relative_to(users)
                 if _skip(rel) or path.is_symlink() or not path.is_file():
+                    continue
+                try:
+                    inside = path.resolve().is_relative_to(base)
+                except OSError:
+                    inside = False
+                if not inside:
                     continue
                 try:
                     tar.add(path, arcname=f"web/users/{rel.as_posix()}", recursive=False)

@@ -23,7 +23,12 @@ MemoryMax=400M
 Nice=19
 IOSchedulingClass=idle
 NoNewPrivileges=true
-ProtectSystem=full
+# 与 brain-web@.service 同样隔开（2026-11-09 安全评估）：只看得见自己这一家的数据盘根与私有配置、只写得进自己的数据盘根。
+# 原先它读得到每一家的 /opt/erpf/private：进程被攻破的那一家把自己的 web/users 换成指过去的符号链接，夜里就把别家的口令打包传走
+ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+TemporaryFileSystem=/opt/erpf/private:ro /opt/brain-web/data:ro
+BindReadOnlyPaths=/opt/erpf/private/%i /opt/erpf/private/llm.yaml
+BindPaths=/opt/brain-web/data/%i
 ReadWritePaths=/opt/brain-web/data/%i
