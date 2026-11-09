@@ -205,3 +205,31 @@ def test_only_the_newest_backup_is_kept(home):
     assert "db.yaml.20261001-080000-before-switch.bak" in left        # 手工起名的留着
     assert "oss.yaml.20261101-080000.bak" in left                     # 别的文件的不碰
     assert (cfg / "db.yaml").read_text(encoding="utf-8") == "v2"
+
+
+def test_the_backup_just_written_survives_a_clock_that_is_behind(home):
+    """数据盘从别的时区搬来、时钟拨回过：旧备份的名字排在后面，删的也不许是刚写的那一份（同日复核）。"""
+    cfg = home / "config"
+    cfg.mkdir(parents=True)
+    (cfg / "db.yaml.20991231-235959.bak").write_text("from the future", encoding="utf-8")
+    (cfg / "db.yaml").write_text("v1", encoding="utf-8")
+
+    _target, backed = install_private_file("v2", "db.yaml")
+
+    left = sorted(p.name for p in cfg.iterdir() if p.name.endswith(".bak"))
+    assert len(left) == 1 and left[0] in backed
+    assert (cfg / left[0]).read_text(encoding="utf-8") == "v1"
+
+
+def test_an_identical_download_leaves_everything_as_it_was(home):
+    """下发的与本机一字不差：不备份、不重写，上一版那份备份照留（原先一次例行刷新就把它换成了现在这份的复制品）。"""
+    cfg = home / "config"
+    cfg.mkdir(parents=True)
+    (cfg / "db.yaml.20261101-080000.bak").write_text("v0", encoding="utf-8")
+    (cfg / "db.yaml").write_bytes("v1：中文\n".encode("utf-8"))
+
+    _target, backed = install_private_file("v1：中文\n", "db.yaml")
+
+    assert backed == ""
+    assert sorted(p.name for p in cfg.iterdir()) == ["db.yaml", "db.yaml.20261101-080000.bak"]
+    assert (cfg / "db.yaml.20261101-080000.bak").read_text(encoding="utf-8") == "v0"

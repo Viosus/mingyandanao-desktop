@@ -57,12 +57,19 @@ Validator = Callable[[str], "tuple[object | None, str]"]
 KEEP_BACKUPS = 1
 
 
-def _prune_backups(target: Path) -> None:
+def _prune_backups(target: Path, keep: Path) -> None:
+    """删掉 target 的旧备份，只留刚写的那一份 `keep`（再加最新的 KEEP_BACKUPS-1 份别的）。
+
+    **刚写的那一份永远不删**（同日复核）：按名字排的是本机时间，数据盘从别的时区的电脑搬来、本机时钟拨回过、
+    夏令时退回那一小时，都会让旧备份的名字排在刚写的后面——原先按名字只留最后一份，删掉的正是刚写的那份，
+    界面上却说「原配置已备份为 X」。
+    """
     import re
 
     pat = re.compile(re.escape(target.name) + r"\.\d{8}-\d{6}\.bak")
-    olds = sorted(p for p in target.parent.glob(target.name + ".*.bak") if pat.fullmatch(p.name))
-    for old in olds[:-KEEP_BACKUPS] if KEEP_BACKUPS > 0 else olds:
+    others = sorted(p for p in target.parent.glob(target.name + ".*.bak") if pat.fullmatch(p.name) and p != keep)
+    spare = max(0, KEEP_BACKUPS - 1)
+    for old in others[:len(others) - spare] if spare else others:
         try:
             old.unlink()
         except OSError:
@@ -76,6 +83,10 @@ def install_private_file(raw_text: str, target_name: str) -> tuple[Path, str]:
     target = user_config_dir() / target_name
     target.parent.mkdir(parents=True, exist_ok=True)
     backed = ""
+    if target.is_file() and target.read_bytes() == raw_text.encode("utf-8"):
+        # 下发的与本机这份一字不差（多数「刷新配置」都是）：不备份、不重写——原先照样留一份备份再删旧的，
+        # 一次例行刷新就把唯一那份「上一版」换成了现在这份的复制品（同日复核）
+        return target, ""
     if target.is_file():
         bak = target.with_name(f"{target_name}.{datetime.now():%Y%m%d-%H%M%S}.bak")
         bak.write_bytes(target.read_bytes())
@@ -84,7 +95,7 @@ def install_private_file(raw_text: str, target_name: str) -> tuple[Path, str]:
         except OSError:
             pass
         backed = f"（原配置已备份为 {bak.name}）"
-        _prune_backups(target)
+        _prune_backups(target, keep=bak)
     tmp = target.with_name(target.name + ".tmp")
     with open(tmp, "w", encoding="utf-8", newline="") as f:
         f.write(raw_text)
