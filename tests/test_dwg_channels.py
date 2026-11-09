@@ -35,6 +35,9 @@ from bll.dwg.channels import (                                 # noqa: E402
     get_channel,
 )
 
+#: 真的那个（下面的自动夹具把它换成空名单）
+_REAL_SEARCH_ROOTS = channels._search_roots
+
 
 @pytest.fixture(autouse=True)
 def _no_auto_find(monkeypatch):
@@ -841,3 +844,23 @@ def test_all_channels_share_the_interface():
     for cls in (OdaChannel, ComChannel, NullChannel):
         for method in ("available", "dwg_to_dxf", "dxf_to_dwg", "require"):
             assert callable(getattr(cls, method)), f"{cls.__name__} 少了 {method}"
+
+
+def test_program_files_wins_over_the_data_disk_tools_dir(tmp_path, monkeypatch):
+    """数据盘根谁都写得进，同名 exe 放在那里不许排在 Program Files 前面（2026-11-09 安全评估 B10）。"""
+    import bll.config as config
+
+    pf = tmp_path / "pf"
+    real = pf / "ODA" / "ODAFileConverter 27.1.0" / channels._ODA_EXE
+    planted = tmp_path / "data" / "tools" / channels._ODA_EXE
+    for exe in (real, planted):
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"x")
+    monkeypatch.setenv("ProgramFiles", str(pf))
+    monkeypatch.delenv("ProgramW6432", raising=False)
+    monkeypatch.delenv("ProgramFiles(x86)", raising=False)
+    monkeypatch.setattr(config, "user_config_dir", lambda: tmp_path / "data" / "config")
+    monkeypatch.setattr(channels, "_search_roots", _REAL_SEARCH_ROOTS)
+    roots = channels._search_roots()
+    assert roots[0] == pf / "ODA" and roots[-1] == tmp_path / "data" / "tools"
+    assert channels.find_oda_converter() == str(real)

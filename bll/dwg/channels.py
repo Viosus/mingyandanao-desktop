@@ -129,23 +129,28 @@ _ODA_EXE = "ODAFileConverter.exe" if os.name == "nt" else "ODAFileConverter"
 
 
 def _search_roots() -> list[Path]:
-    """候选目录（按优先级）：数据盘 tools/ → 程序旁 toolchain/ → Program Files\\ODA\\<版本>\\。"""
-    roots: list[Path] = []
-    try:
-        from bll.config import user_config_dir
+    """候选目录（按优先级）：Program Files\\ODA\\<版本>\\ → 程序旁 toolchain/ → 数据盘 tools/。
 
-        roots.append(user_config_dir().parent / "tools")           # <data_root>/tools/ODAFileConverter/
-    except Exception:  # noqa: BLE001 - 配置读不到也不影响后面的候选
-        pass
+    2026-11-09 安全评估第二期 B10：原先数据盘 tools/ 排第一。数据盘根在 D 盘这类非系统盘上，缺省谁登录 Windows 都写得进，
+    往那里放一个同名的 exe，同一台电脑上下一个转图纸的人就替它跑了；Program Files 只有管理员写得进，排到前面。
+    数据盘那一处留着垫底（只有手工拷了一份、没装 ODA 的电脑才用到它）。
+    """
+    roots: list[Path] = []
+    for env in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
+        value = os.environ.get(env)
+        if value:
+            roots.append(Path(value) / "ODA")
     if getattr(sys, "frozen", False):
         app_dir = Path(sys.executable).resolve().parent
     else:
         app_dir = Path(__file__).resolve().parents[2]
     roots += [app_dir / "toolchain", app_dir.parent / "toolchain", app_dir / "tools"]
-    for env in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
-        value = os.environ.get(env)
-        if value:
-            roots.append(Path(value) / "ODA")
+    try:
+        from bll.config import user_config_dir
+
+        roots.append(user_config_dir().parent / "tools")           # <data_root>/tools/ODAFileConverter/
+    except Exception:  # noqa: BLE001 - 配置读不到也不影响前面的候选
+        pass
     return roots
 
 
