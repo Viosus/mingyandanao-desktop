@@ -367,7 +367,8 @@ class LibreDwgChannel(DwgChannel):
         base = self._temp_base()
         try:
             try:
-                shutil.copy2(str(src), str(base / "in.dwg"))
+                # 只拷内容不拷只读位，不然转完 rmtree 删不掉（同 channels._convert，2026-11-09）
+                shutil.copyfile(str(src), str(base / "in.dwg"))
             except OSError as e:
                 _log(f"拷贝源文件到临时目录失败: {e.__class__.__name__}: {e}")
                 raise DwgChannelError(

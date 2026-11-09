@@ -400,7 +400,10 @@ class OdaChannel(DwgChannel):
             in_dir.mkdir(parents=True, exist_ok=True)
             out_dir.mkdir(parents=True, exist_ok=True)
             try:
-                shutil.copy2(str(src), str(in_dir / src.name))
+                # 只拷内容不拷属性（2026-11-09）：copy2 把源文件的只读位一起拷过来，Windows 上
+                # 下面那句 rmtree 删不掉只读文件又被 ignore_errors 吞掉——源图纸只读时每转一次
+                # 就在临时目录里留一份整张 DWG（开发机攒了 383 份、2.9 GB）。
+                shutil.copyfile(str(src), str(in_dir / src.name))
             except OSError as e:
                 _log(f"拷贝源文件到临时目录失败: {e.__class__.__name__}: {e}")
                 raise DwgChannelError(

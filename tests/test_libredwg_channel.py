@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import os
+import stat
 import shutil
 import sys
 from pathlib import Path
@@ -249,6 +250,18 @@ def test_success_delivers_the_repaired_dxf(monkeypatch, tmp_path) -> None:
     assert ch.dwg_to_dxf(str(src), str(out)) == str(out)
     assert ("x\r\n  1\r\n家y").encode() in out.read_bytes()
     assert not list((tmp_path / "tmp").iterdir())                    # 临时目录清掉了
+
+
+def test_a_read_only_source_still_leaves_no_temp_dir(monkeypatch, tmp_path) -> None:
+    """源图纸只读时临时目录照样删干净（copy2 会把只读位拷过去、rmtree 删不掉，2026-11-09）。"""
+    raw = _pairs(*_header("AC1032"), (0, "EOF"))
+    ch, src, out = _run_fake(monkeypatch, tmp_path, {"write": raw})
+    os.chmod(src, stat.S_IREAD)
+    try:
+        assert ch.dwg_to_dxf(str(src), str(out)) == str(out)
+        assert not list((tmp_path / "tmp").iterdir())
+    finally:
+        os.chmod(src, stat.S_IWRITE | stat.S_IREAD)
 
 
 def test_a_crash_is_an_error_not_a_half_drawing(monkeypatch, tmp_path) -> None:

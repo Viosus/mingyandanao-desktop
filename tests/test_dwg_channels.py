@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import subprocess
 import os
+import stat
 import sys
 import types
 from pathlib import Path
@@ -253,6 +254,24 @@ def test_oda_temp_dir_is_cleaned_up(tmp_path, monkeypatch):
 
     base = Path(fake.argv[1]).parent
     assert not base.exists(), "临时目录必须清理干净"
+
+
+def test_oda_temp_dir_is_cleaned_up_when_the_source_is_read_only(tmp_path, monkeypatch):
+    """源图纸只读时（微信收来、解压出来的常这样）临时目录照样要删干净。
+
+    2026-11-09 开发机上攒了 383 个 erpf_oda_*（2.9 GB），每个都只剩 in\\ 里那份只读的 DWG：
+    copy2 把只读位拷了过去，rmtree(ignore_errors=True) 在 Windows 上删不掉又不吭声。"""
+    exe = _fake_exe(tmp_path)
+    src = _src_dwg(tmp_path)
+    os.chmod(src, stat.S_IREAD)
+    fake = _patch_run(monkeypatch, FakeRun())
+    try:
+        OdaChannel(_oda_cfg(exe)).dwg_to_dxf(str(src), str(tmp_path / "o.dxf"))
+        base = Path(fake.argv[1]).parent
+        assert not base.exists(), "源文件只读时临时目录也必须清理干净"
+        assert not os.access(src, os.W_OK), "源文件本身一个属性都不许动"
+    finally:
+        os.chmod(src, stat.S_IWRITE | stat.S_IREAD)
 
 
 def test_oda_temp_root_from_config(tmp_path, monkeypatch):
