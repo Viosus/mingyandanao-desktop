@@ -184,3 +184,24 @@ def test_losing_the_network_midway_keeps_what_was_said_and_saves_no_session(home
     assert not (home / "credential.json").exists()
     assert "/api/auth/logout" not in seen
     assert json.dumps(lines, ensure_ascii=False).count("连不上") == 1
+
+
+def test_only_the_newest_backup_is_kept(home):
+    """备份里是口令与密钥：只留最近一份，手工起名的不碰（2026-11-09 安全评估 B7）。"""
+    cfg = home / "config"
+    cfg.mkdir(parents=True)
+    for stamp in ("20261101-080000", "20261102-080000", "20261103-080000"):
+        (cfg / f"db.yaml.{stamp}.bak").write_text("old", encoding="utf-8")
+    (cfg / "db.yaml.20261001-080000-before-switch.bak").write_text("mine", encoding="utf-8")
+    (cfg / "oss.yaml.20261101-080000.bak").write_text("other file", encoding="utf-8")
+    (cfg / "db.yaml").write_text("v1", encoding="utf-8")
+
+    _target, backed = install_private_file("v2", "db.yaml")
+
+    left = sorted(p.name for p in cfg.iterdir())
+    newest = [n for n in left if n.startswith("db.yaml.") and n.endswith(".bak") and "before" not in n]
+    assert len(newest) == 1 and newest[0] in backed
+    assert (cfg / newest[0]).read_text(encoding="utf-8") == "v1"
+    assert "db.yaml.20261001-080000-before-switch.bak" in left        # 手工起名的留着
+    assert "oss.yaml.20261101-080000.bak" in left                     # 别的文件的不碰
+    assert (cfg / "db.yaml").read_text(encoding="utf-8") == "v2"

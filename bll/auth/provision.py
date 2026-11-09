@@ -52,6 +52,23 @@ _LOGIN_PATH = "/api/auth/login"
 Validator = Callable[[str], "tuple[object | None, str]"]
 
 
+#: 下发的配置每换一次留一份备份（里面是库口令、云存储密钥、验签密钥）。只留最近这几份（2026-11-09 安全评估 B7：
+#: 原先从不清，开发机一个配置目录攒了 62 份，换过几次的口令全躺在里面）。手工起名的备份（名字里时间后面还带字的）不碰。
+KEEP_BACKUPS = 1
+
+
+def _prune_backups(target: Path) -> None:
+    import re
+
+    pat = re.compile(re.escape(target.name) + r"\.\d{8}-\d{6}\.bak")
+    olds = sorted(p for p in target.parent.glob(target.name + ".*.bak") if pat.fullmatch(p.name))
+    for old in olds[:-KEEP_BACKUPS] if KEEP_BACKUPS > 0 else olds:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+
+
 def install_private_file(raw_text: str, target_name: str) -> tuple[Path, str]:
     """落到 <data_root>/config/<target_name>（查找顺序里的最高优先级）。先备份后原子写。"""
     from bll.config import user_config_dir
@@ -67,6 +84,7 @@ def install_private_file(raw_text: str, target_name: str) -> tuple[Path, str]:
         except OSError:
             pass
         backed = f"（原配置已备份为 {bak.name}）"
+        _prune_backups(target)
     tmp = target.with_name(target.name + ".tmp")
     with open(tmp, "w", encoding="utf-8", newline="") as f:
         f.write(raw_text)
