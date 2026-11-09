@@ -300,6 +300,7 @@ def test_verify_dist_stays_python38_compatible() -> None:
 def no_network(monkeypatch):
     """ssh / scp / 任何 socket 一碰就报错。git 照常（闸门要问本地仓库）。"""
     real_run = subprocess.run
+    real_popen = subprocess.Popen
 
     def guarded_run(cmd, *a, **k):
         if cmd and str(cmd[0]).lower() in ("ssh", "scp"):
@@ -309,8 +310,15 @@ def no_network(monkeypatch):
     def refuse(*_a, **_k):
         raise AssertionError("开了网络连接")
 
+    def guarded_popen(cmd, *a, **k):
+        # subprocess.run 里头也是 Popen：只放 git（评测闸门 tools/eval_gate.py 要 `git diff` 本地仓库，
+        # 本机那份评测基准记了提交号之后 --dry-run 就会走到它，2026-11-09 撞到）
+        if isinstance(cmd, (list, tuple)) and cmd and str(cmd[0]).lower() == "git":
+            return real_popen(cmd, *a, **k)
+        return refuse()
+
     monkeypatch.setattr(subprocess, "run", guarded_run)
-    monkeypatch.setattr(subprocess, "Popen", refuse)
+    monkeypatch.setattr(subprocess, "Popen", guarded_popen)
     monkeypatch.setattr(socket, "create_connection", refuse)
     monkeypatch.setattr(socket.socket, "connect", refuse)
 
