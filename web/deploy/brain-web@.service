@@ -43,10 +43,17 @@ IOSchedulingPriority=7
 Restart=always
 RestartSec=3
 NoNewPrivileges=true
-ProtectSystem=full
+# 两家的进程是同一个系统用户（2026-11-09 安全评估 B9）：原先锦绣前程那个进程读得到明之言测试版的库口令、云存储密钥，
+# 也写得进它的数据目录，反过来一样。现在：
+# - 整个文件系统只读，只有自己这一家的数据盘根能写（strict；原先是 full，/opt 下谁的数据目录都能写）；
+# - 私有配置目录换成一层空的，只把自己这一家那个目录与共用的 llm.yaml 挂回来（数据盘根 config/ 下那几个符号链接指的就是它们）。
+# 别家的数据盘根照旧**读**得到：登录时按别家 web/port.env 的端口交会话（web/server/peers.py），要挡读得先把端口挪到共用的地方。
+ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 ReadWritePaths=/opt/brain-web/data/%i
+TemporaryFileSystem=/opt/erpf/private:ro
+BindReadOnlyPaths=/opt/erpf/private/%i /opt/erpf/private/llm.yaml
 
 [Install]
 WantedBy=multi-user.target
