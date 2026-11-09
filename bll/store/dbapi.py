@@ -369,6 +369,10 @@ _RDS_SUFFIX = ".rds.aliyuncs.com"
 #: OpenSSL 的 X509_V_FLAG_PARTIAL_CHAIN / X509_V_FLAG_X509_STRICT（Python 3.10 起才有名字，Win7 那套 3.8 没有）
 _PARTIAL_CHAIN = getattr(ssl, "VERIFY_X509_PARTIAL_CHAIN", 0x80000)
 _X509_STRICT = getattr(ssl, "VERIFY_X509_STRICT", 0x20)
+#: OpenSSL 的 X509_V_FLAG_NO_CHECK_TIME（Python 没给它起名字）：不看证书的有效期（见 `_ssl_for`）
+_NO_CHECK_TIME = 0x200000
+#: 一张 PEM 证书（`ssl_ca_pem` 里只认这些，别的字一律不要）
+_PEM_BLOCK = re.compile(r"-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+?-----END CERTIFICATE-----")
 
 
 def _ssl_for(cfg: dict, host: str):
@@ -381,6 +385,10 @@ def _ssl_for(cfg: dict, host: str):
       这两格都只有服务器下发的 db.yaml 才写，写得了它的人本来就拿着库口令；
     - 别的主机（自建库）→ 照旧只加密不验。
     **验不过不许退回不验**：那等于让路上的人一挡就拿回明文口令。
+
+    **有效期不看**（`X509_V_FLAG_NO_CHECK_TIME`，同日复核后加）：实例证书一年一张、要在控制台手工续，原先不验证书时漏续无所谓，
+    验了之后漏续那天所有电脑、两家网页版同时连不上库；本机日期不对也一样。不看有效期不让路上的人钻空子——
+    他拿不到阿里云地区 CA 给我们这个主机名签的任何一张证书（过期的也拿不到：私钥在阿里云手里），签名与主机名照验。
     """
     if not cfg.get("ssl", True):
         return None
@@ -392,14 +400,19 @@ def _ssl_for(cfg: dict, host: str):
         return {"check_hostname": False}
     from bll.store import rds_ca
 
+    ctx = ssl.create_default_context(cadata=rds_ca.PINNED)
     extra = cfg.get("ssl_ca_pem")
-    pems = rds_ca.PINNED + (extra.strip() + "\n" if isinstance(extra, str) and "BEGIN CERTIFICATE" in extra else "")
-    try:
-        ctx = ssl.create_default_context(cadata=pems)
-    except (ssl.SSLError, ValueError):
-        # 多加的那一张写坏了：只用钉住的那几张，别因为它整台连不上
-        ctx = ssl.create_default_context(cadata=rds_ca.PINNED)
-    ctx.verify_flags = (ctx.verify_flags | _PARTIAL_CHAIN) & ~_X509_STRICT
+    # 多加的信任点：只取里面的 PEM 证书块，一张一张加，写坏了的那一张跳过（夹着中文说明、BOM、全角字的也照样取得出来）。
+    # 别因为它让整台连不上库，也别让它的异常（cadata 不是 ASCII 时是 TypeError）冒出去
+    for block in _PEM_BLOCK.findall(extra) if isinstance(extra, str) else ():
+        try:
+            ctx.load_verify_locations(cadata=block)
+        except (ssl.SSLError, ValueError, TypeError):
+            continue
+    # 一律按整数算：`~ssl.VERIFY_X509_STRICT` 是枚举的补集，只含有名字的那几位，`& ~STRICT` 会把没名字的
+    # NO_CHECK_TIME 那一位悄悄抹掉（复核后加测试当场抓到）
+    flags = (int(ctx.verify_flags) | int(_PARTIAL_CHAIN) | _NO_CHECK_TIME) & ~int(_X509_STRICT)
+    ctx.verify_flags = flags
     ctx.check_hostname = True
     return ctx
 
@@ -444,8 +457,8 @@ def connect_mysql(cfg: dict, *, tables: Sequence[str],
         from bll.errtext import cert_failed
 
         if cert_failed(exc):
-            raise DbUnavailable(f"公司数据库的证书验不过（主机 {host}），没有连：可能这台电脑的日期和时间不对，"
-                                "也可能连到的不是公司的数据库。") from exc
+            # 有效期不看（_ssl_for），所以不是本机日期的事：签它的不是认得的那几张地区 CA，或者主机名对不上
+            raise DbUnavailable(f"公司数据库的证书验不过（主机 {host}），没有连：连到的可能不是公司的数据库。") from exc
         raise DbUnavailable(f"连不上公司数据库（主机 {host}）。") from exc
 
     conn = MySqlConn(raw, prefix=prefix, tables=tables, host=host, database=database)
