@@ -154,6 +154,53 @@ def _search_roots() -> list[Path]:
     return roots
 
 
+#: 不在 Program Files / 安装目录下的转换器要过 Windows 的签名检查才用（见 `exe_trusted`）。测试会话关掉（conftest）
+SIGNATURE_CHECK = True
+_SIGNATURE_SEEN: dict = {}
+
+
+def _trusted_dirs() -> list[Path]:
+    """只有管理员写得进的地方：Program Files 那几处、程序自己的安装目录。"""
+    dirs = [Path(v) for v in (os.environ.get(e) for e in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)")) if v]
+    if getattr(sys, "frozen", False):
+        dirs.append(Path(sys.executable).resolve().parent)
+    else:
+        dirs.append(Path(__file__).resolve().parents[2])
+    return dirs
+
+
+def exe_trusted(exe: str) -> bool:
+    """这个转换器能不能跑（2026-11-09 安全评估第二期 B10，复核后加）。
+
+    数据盘根谁登录 Windows 都写得进：只改搜索顺序挡不住——往数据盘的 config/dwg.yaml 写一行 `oda_converter_path`
+    指向自己放的 exe，照样替下一个转图纸的人跑。所以 Program Files 与安装目录以外的，要 Windows 验得过 Open Design Alliance
+    的数字签名（`oda_install.verify_signature`，一键安装验安装包用的同一个；真 ODAFileConverter.exe 是签过的）。
+    按 (路径, 大小, 改动时间) 记住结果，一个进程里同一份只验一次。只管 Windows（别的系统上文件系统由管理员管）。
+    """
+    if os.name != "nt" or not SIGNATURE_CHECK:
+        return True
+    try:
+        path = Path(exe).resolve()
+        st = path.stat()
+    except OSError:
+        return False
+    for base in _trusted_dirs():
+        try:
+            path.relative_to(base.resolve())
+            return True
+        except (ValueError, OSError):
+            continue
+    key = (str(path).lower(), st.st_size, st.st_mtime)
+    if key not in _SIGNATURE_SEEN:
+        from bll.dwg import oda_install
+
+        ok, why = oda_install.verify_signature(path)
+        if not ok:
+            _log(f"转换器不在 Program Files 下、也没验过 ODA 的签名，不用它：{path}（{why}）")
+        _SIGNATURE_SEEN[key] = ok
+    return _SIGNATURE_SEEN[key]
+
+
 def find_oda_converter(extra_roots=()) -> str:
     """在常见位置找转换器；找到返回 exe 完整路径，找不到返回空串。
 
@@ -263,17 +310,22 @@ class OdaChannel(DwgChannel):
         """
         cfg = cfg if cfg is not None else self._conf()
         exe = self._configured(cfg)
+        self._untrusted = ""
         if not _is_placeholder(exe):
             try:
                 if Path(exe).is_file():
-                    return exe, "配置"
+                    if exe_trusted(exe):
+                        return exe, "配置"
+                    self._untrusted = exe          # 没签名的不跑，接着在常见位置找（见 exe_trusted）
             except OSError as e:
                 _log(f"检查 ODA 路径失败: {e.__class__.__name__}: {e}")
         auto = cfg.get("oda_auto_find", True)
         if auto is None or bool(auto):
             found = find_oda_converter()
-            if found:
+            if found and exe_trusted(found):
                 return found, "自动找到"
+            if found:
+                self._untrusted = self._untrusted or found
         return "", ""
 
     def _exe(self, cfg: dict) -> str:
@@ -289,6 +341,8 @@ class OdaChannel(DwgChannel):
             return False, "读不到 DWG 通道配置（config/dwg.yaml 可能格式有误）。"
         if exe:
             return True, ""
+        if getattr(self, "_untrusted", ""):
+            return False, f"找到的 ODA File Converter 不在程序安装目录下，也没有 ODA 的数字签名，没用它：{self._untrusted}"
         if _is_placeholder(configured):
             return False, ("还没有找到 ODA File Converter：配置里没填路径（oda_converter_path），"
                            "常见安装位置也没有它。")

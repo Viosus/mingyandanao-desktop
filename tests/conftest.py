@@ -179,6 +179,11 @@ def pytest_configure(config):
     from bll.dwg import oda_install as _oda_install
 
     _oda_install.block_network("测试不联网，这里不去 ODA 官网。")
+    # 不在 Program Files 下的转换器要验 ODA 的签名才用（2026-11-09 安全评估）：用例里的转换器都是临时目录里造的假文件，
+    # 验签名还要起 PowerShell。要测这一道的用例自己打开 `channels.SIGNATURE_CHECK`、换掉 `oda_install.verify_signature`
+    from bll.dwg import channels as _channels
+
+    _channels.SIGNATURE_CHECK = False
     # LibreDWG 读图通道（2026-10-22）：测试全程不自动找它——开发机取回过 packaging/win7/libredwg/ 的话，
     # 「ODA 不在」那几条用例会悄悄走到它上面去。要测的用例在配置里明写 libredwg_path（或自己打开 AUTO_FIND）
     from bll.dwg import libredwg as _libredwg

@@ -864,3 +864,53 @@ def test_program_files_wins_over_the_data_disk_tools_dir(tmp_path, monkeypatch):
     roots = channels._search_roots()
     assert roots[0] == pf / "ODA" and roots[-1] == tmp_path / "data" / "tools"
     assert channels.find_oda_converter() == str(real)
+
+
+def test_a_converter_outside_program_files_must_carry_the_oda_signature(tmp_path, monkeypatch):
+    """数据盘的 dwg.yaml 谁都写得进：配置里指向别处的 exe，没验过 ODA 的签名不跑（2026-11-09 安全评估复核）。"""
+    if os.name != "nt":
+        pytest.skip("只管 Windows")
+    from bll.dwg import oda_install
+
+    pf = tmp_path / "pf"
+    pf.mkdir()
+    planted = tmp_path / "data" / "tools" / channels._ODA_EXE
+    planted.parent.mkdir(parents=True)
+    planted.write_bytes(b"x")
+    monkeypatch.setenv("ProgramFiles", str(pf))
+    monkeypatch.delenv("ProgramW6432", raising=False)
+    monkeypatch.delenv("ProgramFiles(x86)", raising=False)
+    monkeypatch.setattr(channels, "SIGNATURE_CHECK", True)
+    monkeypatch.setattr(channels, "_SIGNATURE_SEEN", {})
+    asked = []
+
+    def unsigned(path, **_kw):
+        asked.append(str(path))
+        return False, oda_install.SAID_BAD_SIGNATURE
+    monkeypatch.setattr(oda_install, "verify_signature", unsigned)
+    ch = OdaChannel({"oda_converter_path": str(planted), "oda_auto_find": False})
+    assert ch.resolve_exe(ch._conf()) == ("", "")
+    ok, why = ch.available()
+    assert not ok and "数字签名" in why and str(planted) in why
+    assert len(asked) == 1                         # 同一份只验一次
+
+    # 签名对得上（真 ODA 拷了一份放在别处）就照用
+    monkeypatch.setattr(channels, "_SIGNATURE_SEEN", {})
+    monkeypatch.setattr(oda_install, "verify_signature", lambda path, **_kw: (True, ""))
+    assert ch.resolve_exe(ch._conf()) == (str(planted), "配置")
+
+
+def test_a_converter_under_program_files_needs_no_signature_check(tmp_path, monkeypatch):
+    if os.name != "nt":
+        pytest.skip("只管 Windows")
+    from bll.dwg import oda_install
+
+    pf = tmp_path / "pf"
+    exe = pf / "ODA" / "ODAFileConverter 27.1.0" / channels._ODA_EXE
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"x")
+    monkeypatch.setenv("ProgramFiles", str(pf))
+    monkeypatch.setattr(channels, "SIGNATURE_CHECK", True)
+    monkeypatch.setattr(oda_install, "verify_signature",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("不该去验签名")))
+    assert channels.exe_trusted(str(exe))
