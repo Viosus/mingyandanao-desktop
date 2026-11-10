@@ -371,13 +371,15 @@ def _library_file(conn: sqlite3.Connection, args: dict) -> tuple[str, str, int |
         fid = int(fid)
     except (TypeError, ValueError):
         return "", f"file_id 要是整数，收到的是 {fid!r}。先用 order_files 列出这一单有哪些文件。", None
-    row = conn.execute("SELECT id FROM files WHERE id = ?", (fid,)).fetchone()
+    row = conn.execute("SELECT id, doc_kind FROM files WHERE id = ?", (fid,)).fetchone()
     if row is None:
         return "", f"库里没有编号为 {fid} 的文件。用 order_files 查这一单实际有哪些。", fid
     from bll.store.customer_overview import hidden_file_ids, hidden_file_said
 
-    if fid in hidden_file_ids(conn, [fid]):     # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）
-        return "", f"{hidden_file_said()}，没有打开（编号 {fid}）。", fid
+    # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）；知识库原件按它自己那几条判、按原因说（2026-11-08）。
+    # 这一行带着 doc_kind 交进去：不是原件就不为原件多查一次
+    if fid in hidden_file_ids(conn, [fid], rows=[dict(row)]):
+        return "", f"{hidden_file_said(conn, fid)}，没有打开（编号 {fid}）。", fid
     from bll.store import blobs
 
     path, note = blobs.materialize(conn, {"id": fid})
@@ -398,38 +400,51 @@ def name_of(row: dict) -> str:
     return name
 
 
+def _shown_row(conn: sqlite3.Connection, file_id) -> dict | None:
+    """按 file_id 取一行给人看名字用（`file_name` / `file_label` 共用）：查不到、**这个人看不见**都交 None（2026-11-08 复核）。
+
+    看不见的当库里没有（同 `library_tools._file_rows`）：确认卡、卡片预览不摆它的名字与单据类型——原先看不到知识库的人
+    在 `excel_set_cells` / `file_set_kind` / `file_parse` 的卡上照样读到那份知识库原件叫什么、是「知识库原件」；
+    只看收集完全的账号同样读得到别处文件夹里的文件名。判据只在 `customer_overview.hidden_file_ids`，这一行带着
+    doc_kind 交进去：业务文件、没有限制的账号一条语句都不多跑。"""
+    from bll.store.customer_overview import hidden_file_ids
+
+    try:
+        fid = int(file_id)
+        row = conn.execute("SELECT id, src_path, archive_path, oss_key, doc_kind FROM files WHERE id = ?",
+                           (fid,)).fetchone()
+    except (TypeError, ValueError, sqlite3.Error):
+        return None
+    if row is None:
+        return None
+    row = dict(row)
+    if fid in hidden_file_ids(conn, [fid], rows=[row]):
+        return None
+    return row
+
+
 def file_name(conn: sqlite3.Connection, file_id) -> str:
-    """按 file_id 取这份文件在库里的名字。查不到返回空串。
+    """按 file_id 取这份文件在库里的名字。查不到、这个人看不见（`_shown_row`）返回空串。
 
     **不能拿取件回来那条路径的名字当它**：云端缓存按 `oss_key` 落盘（ERPF 自己传的那批
     就叫 sha256、插件写的那批是 UUID），照那个名字说话，用户听到的是
     「841eccaf…….xls」——既看不出是哪一单，也看不出是什么单据。
     """
-    try:
-        row = conn.execute(
-            "SELECT src_path, archive_path, oss_key FROM files WHERE id = ?",
-            (int(file_id),)).fetchone()
-    except (TypeError, ValueError, sqlite3.Error):
-        return ""
-    return name_of(dict(row)) if row is not None else ""
+    row = _shown_row(conn, file_id)
+    return name_of(row) if row is not None else ""
 
 
 def file_label(conn: sqlite3.Connection, file_id) -> str:
-    """一份文件给人看的一句话：「文件 #37《T6-01 玻璃提料单.xls》（料单）」。查不到就返回空串。
+    """一份文件给人看的一句话：「文件 #37《T6-01 玻璃提料单.xls》（料单）」。查不到、这个人看不见（`_shown_row`）就返回空串。
 
     给确认卡片用（铁律 2：参数原值回显）——写操作的参数里只有 `file_id: 37`，
     人看不出是哪份表，得把文件名一起摆出来。文件名与单据类型的取法和 order_files 一份口径。
     """
     from bll.store.customer_overview import doc_kind_zh
 
-    try:
-        r = conn.execute("SELECT src_path, archive_path, oss_key, doc_kind FROM files WHERE id = ?",
-                         (int(file_id),)).fetchone()
-    except (TypeError, ValueError, sqlite3.Error):
-        return ""
+    r = _shown_row(conn, file_id)
     if r is None:
         return ""
-    r = dict(r)
     return f"文件 #{int(file_id)}《{name_of(r) or '无文件名'}》（{doc_kind_zh(r.get('doc_kind'))}）"
 
 
@@ -546,14 +561,52 @@ def preview_excel_set_cells(conn: sqlite3.Connection, args: dict) -> list[str]:
     return lines
 
 
+def visible_kb_original(conn: sqlite3.Connection, file_id) -> bool:
+    """这个编号是知识库原件、而且这个人看得见它（2026-11-08）。编号认不出、库里没有、看不见都是 False。
+    只读一格 doc_kind，不取件；不是原件就不为原件多查一次（这一行带着 doc_kind 交给 `hidden_file_ids`）。"""
+    try:
+        fid = int(file_id)
+    except (TypeError, ValueError):
+        return False
+    row = conn.execute("SELECT id, doc_kind FROM files WHERE id = ?", (fid,)).fetchone()
+    if row is None:
+        return False
+    from bll.store.customer_overview import hidden_file_ids, is_kb_original
+
+    row = dict(row)
+    return is_kb_original(row) and fid not in hidden_file_ids(conn, [fid], rows=[row])
+
+
+def kb_readonly_refusal(conn: sqlite3.Connection, args: dict) -> str:
+    """`file_id` 指的是知识库原件、而且这个人看得见它时回 `blobs.KB_READONLY_SAID`（2026-11-08），否则空串。
+    原件只读：改了也回传不了（`blobs.resync_if_changed` 拒 kb 行），本机缓存里那份却已经被改了，下一次取件按哈希
+    核出来又删掉重取，人看到的是「改过了」又「没改」。
+    看不见的原件交给 `_library_file` 说它那一句（不在这里先说「是原件」——那等于告诉他那一份存在、是什么）；
+    编号认不出、库里没有也交给它说。只读一格 doc_kind，不取件。"""
+    if not visible_kb_original(conn, args.get("file_id")):
+        return ""
+    from bll.store.blobs import KB_READONLY_SAID
+
+    return KB_READONLY_SAID
+
+
+def _precheck_excel_set_cells(conn: sqlite3.Connection, args: dict) -> str:
+    """弹确认卡之前（`ToolSpec.precheck`）：知识库原件拦在卡片之前，别让人确认一张一定改不成的卡（2026-11-08）。"""
+    return kb_readonly_refusal(conn, args)
+
+
 def _excel_set_cells(conn: sqlite3.Connection, args: dict) -> str:
     """改 Excel 单元格（**写操作**：readonly=False 先弹确认卡片，参数原值回显）。
 
     真正的逻辑在 `bll/excel/session.set_cells`——界面上的「保存」走同一个函数：
     先备份原件再写、坏地址整批拒绝、一次上限 `max_cells_per_write()`（缺省 5000，2026-10-14 前是 20）。
+    知识库原件不改（2026-11-08，`kb_readonly_refusal`）：取件之前就拒，一格都不写。
     """
     from bll.excel.session import inspect_book, set_cells
 
+    refused = kb_readonly_refusal(conn, args)
+    if refused:
+        return refused
     path, note, fid = _library_file(conn, args)
     if not path:
         return note
@@ -958,7 +1011,11 @@ def _assign_to_order(conn: sqlite3.Connection, args: dict) -> str:
         return _ORDER_ARG_MISSING + "。要取消归属请显式传 unbind=true"
     try:
         if kind == "file":
-            return bind_files(conn, order_id, ids)
+            # 看不见的那几份不挪、按原因说（2026-11-08 复核，`library_tools.split_hidden`）：原先照挪——
+            # 只看收集完全的账号能把别处文件夹里的文件挪进自己看得见的一单，看不到知识库的人听到「是知识库里的原件」
+            shown, hidden = _library_tools.split_hidden(conn, ids)
+            said = bind_files(conn, order_id, shown) if shown else ""
+            return said + _library_tools.hidden_refusal(conn, hidden, "没有动")
         if kind == "task_sheet":
             return bind_task_sheets(conn, order_id, ids)
         return bind_chat_messages(conn, order_id, ids)
@@ -1313,6 +1370,11 @@ def _app_guide(conn: sqlite3.Connection, args: dict) -> str:  # noqa: ARG001
     return "\n\n".join(p for p in parts if p)
 
 
+#: 知识库那几个带「段」（页签 = 文件夹的那两棵树）的工具共用的参数（2026-11-08，`bll/ai/kb_tools.py`）
+_KB_SECTION_PROP = {"type": "string",
+                    "description": "哪个页签：pages 公司知识（缺省）/ industry 行业通识（国标这类）"}
+
+
 TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     ToolSpec("db_stats", "统计数据库里订单/合同/料单/任务单/文件的条数",
              _p({}), _db_stats, True),
@@ -1447,7 +1509,7 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                                "cell": {"type": "string"},
                                "value": {}}, "required": ["cell"]}}},
                 ["file_id", "cells"]),
-             _excel_set_cells, False, preview=preview_excel_set_cells),
+             _excel_set_cells, False, preview=preview_excel_set_cells, precheck=_precheck_excel_set_cells),
     ToolSpec("skill_propose",
              "把一条 AI 规则记成待确认的提议（发现 AI 哪里做错了、厂里有新的写法要求，就用这个记下来）。"
              "确认之后才会真正约束 AI。任何人都能提议。已有一条说的是同一件事时，给 rule_id 交一份那一条的改法，"
@@ -1611,15 +1673,20 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _link_drawing_no, True),
     # 公司知识（2026-09-29）：查、提议、改、关掉、确认。提议人人可；关掉能恢复（AI 不能删）
     ToolSpec("kb_page_search",
-             "查公司知识里的页（公司库里的 + 随程序发的 + 本机文件里的；按关键词找标题、正文、客户、命中词；可按状态筛；能翻页）。"
+             "查公司知识里的页（公司库里的 + 随程序发的 + 本机文件里的；按关键词找标题、正文、客户、命中词、标签；可按状态、"
+             "文件夹（含子文件夹）、标签筛；能翻页）。每页带它在哪个文件夹、标签、原件（原文件名与大小，没有写「未提供」）。"
              "用户问公司知识里写了什么、想改哪一页时先用这个找到编号，要全文用 kb_page_get。只读",
              _p({"keyword": {"type": "string"},
                  "status": {"type": "string", "description": "pending 待确认 / confirmed 已确认 / hidden 已关掉，空=全部"},
+                 "folder": {"type": "string",
+                            "description": "只找这个文件夹里的（含它下面的子文件夹），如「工艺/钢化」；「未分类」= 没放进文件夹的"},
+                 "tag": {"type": "string", "description": "只找带这个标签的"},
                  "limit": {"type": "integer", "description": "这次列几页，缺省 20，最多 100"},
                  "offset": {"type": "integer", "description": "从第几页接着列（0 起数）"}}),
              _kb_tools.kb_page_search, True),
     ToolSpec("kb_page_get",
-             "读公司知识一页的全文（kb_page_search 只给开头）。长的分段读：结果里写着下一次传多少 offset。只读",
+             "读公司知识一页的全文（kb_page_search 只给开头），连同它在哪个文件夹、标签和原件。长的分段读：结果里写着下一次传多少 offset。"
+             "「原件」带着 file_id 时，要看原件的内容用 read_file 传这个 file_id。只读",
              _p({"id": {"type": "string", "description": "kb_page_search 列出来的 id（公司库里的是数字，文件里的是一串）"},
                  "offset": {"type": "integer", "description": "从第几个字接着读（0 起数）"}}, ["id"]),
              _kb_tools.kb_page_get, True),
@@ -1639,7 +1706,8 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "recency_days": {"type": "integer", "description": "只要最近多少天内的，不填不限"}}, ["query"]),
              _web_tools.web_search, True, needs_ctx=True, needs_db=False),
     ToolSpec("kb_page_propose",
-             "提议一页公司共享的知识（存成待确认，确认之前不发给 AI）。任何人都能提议。直接执行，不弹确认卡",
+             "提议一页公司共享的知识（存成待确认，确认之前不发给 AI）。任何人都能提议。新页落在「未分类」，"
+             "这里不收文件夹与标签——要放进文件夹、打标签接着用 kb_page_classify。直接执行，不弹确认卡",
              _p({"title": {"type": "string"}, "body": {"type": "string"},
                  "kind": {"type": "string",
                           "description": "profile 客户档案 / case 案例 / doc 制度文档（缺省）；规则请用 skill_propose"},
@@ -1653,21 +1721,71 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              "改公司知识的一页（只改给到的字段，改完退回待确认）。要「维护知识库」权限。写操作，需用户确认",
              _p({"id": {"type": "integer"}, "title": {"type": "string"}, "body": {"type": "string"},
                  "feature": {"type": "string"}, "match_terms": {"type": "string"}}, ["id"]),
-             _kb_tools.kb_page_update, False, requires_cap="kb.edit"),
+             _kb_tools.kb_page_update, False, requires_cap="kb.edit",
+             precheck=_kb_tools.precheck_kb_page_ids("改")),
     ToolSpec("kb_page_hide",
              "关掉公司知识的几页（不再发给 AI，能恢复）。要「维护知识库」权限。写操作，需用户确认",
              _p({"ids": {"type": "array", "items": {"type": "integer"}}}, ["ids"]),
-             _kb_tools.kb_page_hide, False, requires_cap="kb.edit"),
+             _kb_tools.kb_page_hide, False, requires_cap="kb.edit",
+             precheck=_kb_tools.precheck_kb_page_ids("改")),
     ToolSpec("kb_page_delete",
              "删除公司知识的几页（只删公司库里的；随程序发的、本机文件里的删不了，只能关掉）。"
              "公司共享的要「维护知识库」权限，自己的个人页不用。删了找不回来；只是不想发给 AI 用 kb_page_hide。写操作，需用户确认",
              _p({"ids": {"type": "array", "items": {"type": "integer"}, "description": "kb_page_search 列出来的数字 id"}},
                 ["ids"]),
-             _kb_tools.kb_page_delete, False, preview=_kb_tools.preview_kb_page_delete),
+             _kb_tools.kb_page_delete, False, preview=_kb_tools.preview_kb_page_delete,
+             precheck=_kb_tools.precheck_kb_page_ids("删")),
     ToolSpec("kb_page_confirm",
              "把公司知识里待确认的页确认（开始发给 AI）。要「审核确认」权限。写操作，需用户确认",
              _p({"ids": {"type": "array", "items": {"type": "integer"}}}, ["ids"]),
-             _kb_tools.kb_page_confirm, False, requires_cap="kb.review"),
+             _kb_tools.kb_page_confirm, False, requires_cap="kb.review",
+             precheck=_kb_tools.precheck_kb_page_ids("改")),
+    # 知识页的文件夹与标签、把文件存进知识库（2026-11-08 计划第七节，handler 在 kb_tools；写入口是 `bll/knowledge/classify.py`
+    # 与 `doc_digest`）。分类只给人管资料、给明言AI 查资料，不改哪一页进提示词。弹不弹卡照计划那张表：新建文件夹、存文件
+    # 只新增，直接做；改名删文件夹、给页分类改的是已有的，弹卡（卡上「动的是：…」由 preview 写）
+    ToolSpec("kb_folder_list",
+             "看公司知识（或行业通识）那一页签的文件夹树：全部、未分类、每个文件夹里有几页（含子文件夹），"
+             "外加已有的标签与各带几页。要按文件夹或标签找页用 kb_page_search 的 folder / tag。只读",
+             _p({"section": _KB_SECTION_PROP}),
+             _kb_tools.kb_folder_list, True),
+    ToolSpec("kb_folder_create",
+             "在公司知识（或行业通识）里新建文件夹：路径一层一层用「/」隔开（「工艺/钢化」），缺的那几层一起建、已有的不重建。"
+             "要「维护知识库」权限。只新增，直接执行，不弹确认卡",
+             _p({"section": _KB_SECTION_PROP,
+                 "folder": {"type": "string", "description": "要建的文件夹，如「工艺/钢化」"}}, ["folder"]),
+             _kb_tools.kb_folder_create, False, requires_cap="kb.edit", asks=False),
+    ToolSpec("kb_folder_edit",
+             "改一个文件夹的名字，或删掉它（连同下面的子文件夹；里面的页挪到上一层，顶层的进「未分类」，页本身一个字不动）。"
+             "要「维护知识库」权限。写操作，需用户确认",
+             _p({"section": _KB_SECTION_PROP,
+                 "folder": {"type": "string", "description": "要改的那个文件夹，照 kb_folder_list 列出来的写法，如「工艺/钢化」"},
+                 "action": {"type": "string", "description": "rename 改名 / delete 删除"},
+                 "new_name": {"type": "string", "description": "改名时这一层的新名字（只写这一层，不带「/」）"}},
+                ["folder", "action"]),
+             _kb_tools.kb_folder_edit, False, requires_cap="kb.edit",
+             preview=_kb_tools.preview_kb_folder_edit, precheck=_kb_tools.precheck_kb_folder_edit),
+    ToolSpec("kb_page_classify",
+             "给公司知识 / 行业通识的几页分类：放进一个已有的文件夹（folder；「未分类」= 从文件夹里拿出来）、加标签、去标签。"
+             "只改分类，页本身一个字不动、不退回待确认。文件夹还没有就先用 kb_folder_create 建。"
+             "公司共享的页要「维护知识库」权限，自己的个人页不用。写操作，需用户确认",
+             _p({"ids": {"type": "array", "items": {"type": "string"},
+                         "description": "kb_page_search 列出来的 id（公司库里的是数字，文件里的是一串）"},
+                 "folder": {"type": "string",
+                            "description": "放进哪个文件夹，如「工艺/钢化」；「未分类」= 从文件夹里拿出来；不给 = 不动文件夹"},
+                 "add_tags": {"type": "array", "items": {"type": "string"}, "description": "要加的标签"},
+                 "remove_tags": {"type": "array", "items": {"type": "string"}, "description": "要去掉的标签"}},
+                ["ids"]),
+             _kb_tools.kb_page_classify, False,
+             preview=_kb_tools.preview_kb_page_classify, precheck=_kb_tools.precheck_kb_page_classify),
+    ToolSpec("kb_file_import",
+             "把库里的文件存进公司知识（或行业通识）：读出全文存一页参考资料、另写一页要点（行业通识只存全文），原件一起存。"
+             "file_ids 不传 = 用户最近放进对话的那几份。已经导过的同一份只报「已有」的那一页、一个字不改。"
+             "这里不收文件夹与标签，新存的页落在「未分类」；要放进文件夹、打标签接着用 kb_page_classify。"
+             "没有「审核确认」权限的人存进去是待确认。只新增，直接执行，不弹确认卡",
+             _p({"file_ids": {"type": "array", "items": {"type": "integer"},
+                              "description": "库里的文件编号（recent_files / search_files 查得到）；不传 = 用户最近放进对话的那几份"},
+                 "section": _KB_SECTION_PROP}),
+             _kb_tools.kb_file_import, False, needs_ctx=True, asks=False),
     ToolSpec("update_order_field",
              "改订单主档的一个字段（仅限 status/order_date/delivery_date/project_name/customer；"
              "status 只能手改成 collecting 信息收集中 / complete 信息收集完全——信息补充中、信息N次补充完成由收件箱按资料自动标）。"
@@ -1812,10 +1930,12 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
              _memory_tools.memory_forget, False, preview=_memory_tools.preview_memory_forget),
     ToolSpec("focus_dict",
              "打开知识库里的归一词典 / AI 规矩 / 公司知识 / 行业通识 / 用户记忆并定位"
-             "（用户问归一词典、AI 规矩、公司知识页怎么用或想改一条时带他过去）",
+             "（用户问归一词典、AI 规矩、公司知识页怎么用或想改一条时带他过去）；公司知识、行业通识还能定位到某个文件夹",
              _p({"tab": {"type": "string",
                          "description": "normalize 归一词典 / skills AI 规矩 / pages 公司知识 / industry 行业通识（国标这类）/ memory 用户记忆"},
-                 "keyword": {"type": "string", "description": "定位关键词，可空"}}),
+                 "keyword": {"type": "string", "description": "定位关键词，可空"},
+                 "folder": {"type": "string",
+                            "description": "公司知识 / 行业通识里定位到哪个文件夹，如「工艺/钢化」；「未分类」也行；可空"}}),
              _ui_only, True, surface="ui", ui_action="focus_dict"),
 
     # ---- 2026-10-14：找文件、删除放开、换号、改单据类型（`bll/ai/library_tools.py`）----
@@ -1847,12 +1967,14 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
                  "order_no": {"type": "string", "description": "挂到哪一单（订单号，JX 开头）；不填就照原来挂的"},
                  "order_id": ORDER_ID_PROP},
                 ["file_id"]),
-             _library_tools.file_parse, False, preview=_library_tools.preview_file_parse),
+             _library_tools.file_parse, False, preview=_library_tools.preview_file_parse,
+             precheck=_library_tools.precheck_file_parse),
     ToolSpec("file_set_kind",
              "改一份文件的单据类型（与资源页「改单据类型」同一条路）：合同 / 料单 / 任务单 / 底单 / 图纸 / 报价 / 未分类。写操作，需用户确认",
              _p({"file_id": {"type": "integer"},
                  "doc_kind": {"type": "string", "description": "改成哪一种（中文或码都行）"}}, ["file_id", "doc_kind"]),
-             _library_tools.file_set_kind, False, preview=_library_tools.preview_file_set_kind),
+             _library_tools.file_set_kind, False, preview=_library_tools.preview_file_set_kind,
+             precheck=_library_tools.precheck_file_set_kind),
     ToolSpec("order_delete",
              "删除几单（订单）：只删订单那一行，名下的文件、任务单、料单、合同、报价、核对记录都解绑、内容都还在"
              "（与资源页删订单同一条路）。写操作，需用户确认",
@@ -2168,9 +2290,11 @@ TOOL_GROUPS: dict[str, tuple[str, str, tuple[str, ...]]] = {
                 ("compose_remark",)),
     "knowledge": ("知识库与规则",
                   "查公司知识页与全文、看 AI 规则全册与全文、提议 / 修改 / 确认 / 驳回 / 关掉 / 重新打开 / 删除规则与知识页、"
+                  "知识页的文件夹与标签（看、建、改名、删文件夹，把页放进文件夹、加去标签）、把对话里的文件存进知识库、"
                   "用一句话改 AI收件箱的收件核对规矩（哪一项不算缺、加项停项改级别）、查改归一词典、打开知识库页签",
                   ("kb_page_search", "kb_page_get", "kb_page_propose",
                    "kb_page_update", "kb_page_hide", "kb_page_confirm", "kb_page_delete",
+                   "kb_folder_list", "kb_folder_create", "kb_folder_edit", "kb_page_classify", "kb_file_import",
                    "inbox_rule_draft", "inbox_rule_save",
                    "skill_list", "skill_get", "skill_check", "skill_propose",
                    "skill_confirm", "skill_reject", "skill_close", "skill_reopen", "skill_update", "skill_delete",
@@ -2277,7 +2401,10 @@ TOOLS["open_tools"] = ToolSpec(
 #: 那一段不在这里），只是不替他列 / 读 / 改这些页。新加一个列 / 读 / 改知识页或规则的工具，同一笔加进这张表
 TOOL_VIEW: dict[str, str] = {
     **{n: "kb.hidden" for n in ("kb_page_search", "kb_page_get", "search_reference", "kb_page_propose",
-                                "kb_page_update", "kb_page_hide", "kb_page_delete", "kb_page_confirm")},
+                                "kb_page_update", "kb_page_hide", "kb_page_delete", "kb_page_confirm",
+                                # 2026-11-08 知识库文件夹、标签与原件（计划第七节）
+                                "kb_folder_list", "kb_folder_create", "kb_folder_edit", "kb_page_classify",
+                                "kb_file_import")},
     **{n: "rules.hidden" for n in ("skill_propose", "skill_check", "skill_list", "skill_get", "skill_confirm",
                                    "skill_reject", "skill_close", "skill_reopen", "skill_update", "skill_delete",
                                    "inbox_rule_draft", "inbox_rule_save", "normalize_list", "normalize_add",

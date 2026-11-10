@@ -294,7 +294,11 @@ def stop_child_threads(root) -> int:
 
 
 class _BlobSweepWorker(QThread):
-    """把没上云的文件本体补传到 OSS。本线程不碰任何 Qt 控件（公司 worker 范式）。"""
+    """把没上云的文件本体补传到 OSS。本线程不碰任何 Qt 控件（公司 worker 范式）。
+
+    2026-11-08 知识库原件（`files.doc_kind = 'kb_original'`）另走一条：先 `originals.upload_missing`（只挑种子在这台机器上的、
+    新的在前），再 `blobs.upload_pending`（它不碰 kb 行）。两边的数并成一份交给底栏——**没传成的只数这台机器该传却没传成的**：
+    别的机器登记、种子不在本机的原件这里一份都不碰，底栏不为它们每半小时红一次。"""
 
     #: (成功份数, 没传成份数, 中文人话, 没跑成的原因)。第四格 2026-09-15 加：没登录时 db.connect()
     #: 抛 DbUnavailable，原先吞成 (0, 0, "")，底栏把它当「没有失败」把红清掉——其实是这一轮根本没跑。
@@ -310,12 +314,26 @@ class _BlobSweepWorker(QThread):
             except OSError as exc:
                 self.done.emit(0, 0, "", f"没能补传上云：{errtext.said(exc)}")
                 return
+            kb_ok = kb_bad = 0
+            kb_said = ""
             try:
+                # 知识库原件先传（只传种子在本机的；没有要传的回 (0, 0, "")，永不抛——这里再兜一道，别拦业务文件那一半）
+                try:
+                    from bll.knowledge import originals
+
+                    kb_ok, kb_bad, kb_said = originals.upload_missing(conn, should_stop=self.isInterruptionRequested)
+                except Exception as exc:  # noqa: BLE001
+                    import sys
+
+                    print(f"[main] 知识库原件补传出错: {exc!r}", file=sys.stderr, flush=True)
                 # 退出程序时 closeEvent 会请它停：两份之间看一眼，别让人关完窗还等一整批传完
                 ok, bad, said = blobs.upload_pending(conn, should_stop=self.isInterruptionRequested)
             finally:
                 conn.close()
-            self.done.emit(int(ok), int(bad), said, "")
+            if kb_ok or kb_bad:
+                # 业务文件那边没事可做时只说原件那一句（「全都在云端了」接在「原件没传成」前面是自相矛盾）
+                said = f"{said}　{kb_said}" if (ok or bad) else kb_said
+            self.done.emit(int(ok) + int(kb_ok), int(bad) + int(kb_bad), said, "")
         except Exception as exc:  # noqa: BLE001 - 补传失败绝不该影响用起来
             import sys
 

@@ -8,11 +8,20 @@
 
 调用方开库、交连接进来（电脑版 `DictActivity._open_db`，网页版 `web/server/db.open_conn`），用完自己关。
 冲突那一列与那个框（规则体检 `bll/rules/audit` + 程序查的收件规则之间重复 / 说法相反）的拼字也在这里（`Hit` …）。
+
+2026-11-08 知识库文件夹、标签与原件（`classify.py` / `originals.py`）：
+- `save_labelled`：编辑小窗存一页，两边共用——内容与分类都没变说「没有改动」；只改了文件夹 / 标签只存分类（`classify.set_label`），
+  **不退回待确认**（顺手修掉「原样再存一遍也退回待确认」）；内容变了照旧 `store_page` 再存分类；随程序发的页另存出一行库里的改法时，
+  把当时显示的文件夹与标签写给新那一行。
+- 「从文件导入」的 PDF / Word 登记原件、放进选中的文件夹，导入之前先走补原件的四条认法（`originals.match_existing`）——
+  这就是界面里批量补原件的办法；`.erpfkb.md` 没有原件，分类照文件头那一行（`pagefile.parse_labels`），只给这一次真存进去的页设。
+- 树上与行上那几项菜单、两句问句的名字只在这里（两边右键同一份）。
 """
 
 from __future__ import annotations
 
 from pathlib import Path
+from typing import NamedTuple
 
 from bll import errtext
 
@@ -279,6 +288,106 @@ def store_page(conn, page, edit_id: str, *, rules: bool, who: str) -> tuple[bool
     if edit_id.startswith(("shipped:", "local:")):
         return store.add_file_edit(conn, page, updated_by=who)
     return store.add_page(conn, page, updated_by=who)
+
+
+def same_content(row, page) -> bool:
+    """编辑区拼出来的这一页和列表上那一行**内容**一样不一样：标题、正文、适用、版式、阶段、类型、级别、归属、单据、客户、命中词。
+    一样 = 只改了文件夹 / 标签（或什么都没改），那就不该再存一遍内容、更不该退回待确认（2026-11-08）。"""
+    if row is None or page is None:
+        return False
+    from bll.knowledge.model import norm_layout
+
+    def key(p):
+        try:
+            priority = int(getattr(p, "priority", 2) or 2)
+        except (TypeError, ValueError):
+            priority = 2
+        return (str(p.title or "").strip(), str(p.body or "").strip(), str(p.feature or "any"),
+                norm_layout(p.layout), str(p.stage or "global"), str(p.kind or "doc"), priority, str(p.owner or ""),
+                str(p.doc_kind or "").strip(), str(p.customer or "").strip(),
+                tuple(str(t) for t in (p.match_terms or ())))
+
+    return key(row) == key(page)
+
+
+class Saved(NamedTuple):
+    """`save_labelled` 的结果。`content` = 页本身存了（调用方接着「存完当场确认」、刷本机快照）；
+    `labels` = 文件夹 / 标签存了。只存了分类时不走「存完当场确认」、不刷快照（装配与快照里没有分类）。"""
+
+    ok: bool
+    said: str
+    content: bool = False
+    labels: bool = False
+
+
+def _labels_changed(shelf, row, folder_id, tags, known=()) -> bool:
+    """编辑区的文件夹 / 标签和这一行现在的不一样（None = 那一格没交，算没改）。`known` = 照哪一份写法比
+    （`classify.vocabulary`，与 `set_label` 存的时候同一份；2026-11-08 复核起不再拿每一页的标签当词表）。"""
+    from bll.knowledge import classify
+
+    if folder_id is None and tags is None:
+        return False
+    if row is None or shelf is None or not getattr(shelf, "ok", False):
+        return bool(folder_id) or bool(tags)
+    if folder_id is not None and int(folder_id or 0) != shelf.folder_of(row):
+        return True
+    if tags is not None:
+        new = classify.norm_tags(tags, known=known)
+        return list(new) != list(shelf.tags_of(row))
+    return False
+
+
+def save_labelled(conn, page, edit_id: str = "", *, row=None, folder_id=None, tags=None, rules: bool = False,
+                  who: str, shelf=None) -> Saved:
+    """编辑小窗「保存这一条」（两边共用，2026-11-08）：`folder_id` / `tags` 是那两格（None = 那一格没摆、不动；
+    两张表没建时界面不摆它们）。内容与分类都没变说「没有改动」；只改了分类只存分类、**不退回待确认**；内容变了照旧
+    交给 `store_page`，再存分类——新的一页、随程序发的页另存出的那一行，用 `classify.label_new` 把文件夹与标签一起写好
+    （当时显示的是什么就写什么）。标签照人填的口径：太长、太多拒收，那时内容也不存。AI 规矩那边只存内容。"""
+    from bll.knowledge import classify
+
+    edit_id = str(edit_id or "")
+    if rules:
+        ok, said = store_page(conn, page, edit_id, rules=True, who=who)
+        return Saved(ok, said, ok, False)
+    if tags is not None:
+        problem = classify.tag_problem(classify.norm_tags(tags))
+        if problem:
+            return Saved(False, problem.rstrip("。") + "，没有存。")
+    if row is not None and (folder_id is not None or tags is not None) and shelf is None:
+        shelf = classify.load(conn)
+    # 标签照哪一份写法比、存（他看得见的那几页上的，`classify.vocabulary`）；没读 shelf 的（新的一页）交给 `label_new` 现取
+    known = classify.vocabulary(conn, shelf) if tags is not None and shelf is not None else None
+    changed = _labels_changed(shelf, row, folder_id, tags, known or ())
+    if row is not None and edit_id and same_content(row, page):
+        if not changed:
+            return Saved(True, "没有改动。")
+        ok, said = classify.set_label(conn, row, folder_id=folder_id, tags=tags, updated_by=who)
+        return Saved(ok, said, False, ok)
+    ok, said = store_page(conn, page, edit_id, rules=False, who=who)
+    if not ok:
+        return Saved(False, said)
+    note = ""
+    labelled = False
+    if edit_id.startswith("db:"):
+        if changed:
+            import copy
+
+            target = copy.copy(page)
+            target.db_id, target.id = int(edit_id[3:]), edit_id
+            labelled, told = classify.set_label(conn, target, folder_id=folder_id, tags=tags, updated_by=who)
+            note = "" if labelled else told
+    elif getattr(page, "db_id", None) is not None:
+        # 新的一页 / 文件里那一条另存出的一行库里的改法：写给新那一行（文件里那一条当时的分类照搬过去）
+        fid, tg = folder_id, tags
+        if (fid is None or tg is None) and row is not None and edit_id.startswith(("shipped:", "local:")):
+            if shelf is None:
+                shelf = classify.load(conn)
+            if getattr(shelf, "ok", False):
+                fid = shelf.folder_of(row) if fid is None else fid
+                tg = shelf.tags_of(row) if tg is None else tg
+        note = classify.label_new(conn, [page], folder_id=fid or 0, tags=tg or (), updated_by=who, known=known)
+        labelled = bool(fid or tg)
+    return Saved(True, " ".join(s for s in (said, note) if s), True, labelled)
 
 
 def confirm_now(conn, page, said: str, *, rules: bool, edit_id: str = "", who: str) -> str:
@@ -916,11 +1025,40 @@ IMPORT_OK = "确认导入"
 IMPORT_BUSY = "上一批文件还在整理。"
 
 
-def import_question(names, where: str = "公司知识") -> tuple[str, str]:
-    """导入之前问的那一扇：(窗题, 正文)。正文只有问题与文件名（铁律 12），文件名最多摆 8 个。"""
+def import_question(names, where: str = "公司知识", folder: str = "") -> tuple[str, str]:
+    """导入之前问的那一扇：(窗题, 正文)。正文只有问题与文件名（铁律 12），文件名最多摆 8 个。
+    `folder`（2026-11-08）：树上选中的那个文件夹的路径——「把这 2 份文件导入公司知识「工艺 / 钢化」？」；
+    「全部」「未分类」不算选了文件夹（导进来落「未分类」）。"""
+    from bll.knowledge.classify import RESERVED_NAMES
+
     names = [str(n) for n in names or ()]
     shown = names[:8] + ([f"还有 {len(names) - 8} 份"] if len(names) > 8 else [])
-    return f"导入{where}", f"把这 {len(names)} 份文件导入{where}？\n" + "\n".join(shown)
+    folder = str(folder or "").strip()
+    spot = f"{where}「{folder}」" if folder and folder not in RESERVED_NAMES else where
+    return f"导入{where}", f"把这 {len(names)} 份文件导入{spot}？\n" + "\n".join(shown)
+
+
+# ---------------------------------------------------------------- 文件夹与标签：菜单与问句的名字（2026-11-08，两边右键同一份）
+
+MENU_TO_FOLDER = "放进文件夹"
+MENU_ADD_TAG = "加标签…"
+MENU_REMOVE_TAG = "去掉标签"
+MENU_NEW_FOLDER = "新建文件夹"
+MENU_NEW_SUB = "新建子文件夹"
+MENU_RENAME = "改名"
+MENU_DEL_FOLDER = "删除文件夹"
+MENU_TAG_DROP = "从所有页去掉"
+MENU_SORT = "整理分类"
+
+
+def folder_delete_question(name: str) -> str:
+    """删文件夹之前问的那一句（只有问题与对象名，铁律 12）：「删除文件夹「工艺」？」。"""
+    return f"删除文件夹「{name}」？"
+
+
+def tag_drop_question(tag: str) -> str:
+    """从所有页去掉一个标签之前问的那一句：「从所有页去掉标签「中空」？」。"""
+    return f"从所有页去掉标签「{tag}」？"
 
 
 def import_started(n: int) -> str:
@@ -954,14 +1092,17 @@ def import_precheck(path) -> str:
     return ""
 
 
-def import_file(conn, path, *, rules: bool, industry: bool = False, owner: str = "", who: str) -> str:
+def import_file(conn, path, *, rules: bool, industry: bool = False, owner: str = "", who: str,
+                folder_id: int | None = None) -> str:
     """读一份 .erpfkb.md 放进公司库（待确认）。返回说给人听的一句。
 
     导进哪个页签就只收哪一类：在「AI 规矩」里导的，文件里的知识页不收（反过来一样），并说一句。
     公司知识 / 行业通识页签还收 PDF / Word：整份读成一页「参考资料」（按条款切好，只按问题检索，`doc_import`）。
-    旧的转换规则文件在两个页签都只认出来、说一句、一条都不存（`pagefile.is_old_rules_file`）。"""
+    旧的转换规则文件在两个页签都只认出来、说一句、一条都不存（`pagefile.is_old_rules_file`）。
+    `folder_id`（2026-11-08）：树上选中的文件夹——PDF / Word 那一页放进去；`.erpfkb.md` 里文件头没写分类的页也放进去
+    （文件头写了的照文件头，`_apply_labels`）。"""
     from bll.knowledge import listing
-    from bll.knowledge.pagefile import OLD_RULES_SAID, is_old_rules_file, parse_export
+    from bll.knowledge.pagefile import OLD_RULES_SAID, is_old_rules_file, parse_export, parse_labels
 
     store = store_of(rules)
     try:
@@ -969,13 +1110,16 @@ def import_file(conn, path, *, rules: bool, industry: bool = False, owner: str =
     except OSError as exc:
         return f"读不出这份文件：{errtext.said(exc)}"
     if not rules and raw[:4] in (b"%PDF", b"PK\x03\x04", b"\xd0\xcf\x11\xe0"):
-        return import_document(conn, path, industry=industry, owner=owner, who=who)
+        return import_document(conn, path, industry=industry, owner=owner, who=who, folder_id=folder_id)
     text = raw.decode("utf-8-sig", errors="replace")
     if is_old_rules_file(Path(path).name, text):
         return OLD_RULES_SAID
-    pages, problems, origin = parse_export(text)
+    pages, problems, origin, blocks = parse_export(text, with_blocks=True)
+    block_of = {id(p): b for p, b in zip(pages, blocks)}
+    labels = {} if rules else parse_labels(text)
     owner = "" if industry else str(owner or "")
     moved = 0
+    refused_n, refused_why = 0, ""
     if industry:
         # 导进「行业通识」页签的参考资料一律算行业通识（2026-10-26）；别的类型不收
         from bll.knowledge.model import REFERENCE, tag_industry
@@ -993,14 +1137,30 @@ def import_file(conn, path, *, rules: bool, industry: bool = False, owner: str =
                 auto_industry(page)
         mine = [p for p in pages if not is_rule(p)]
         moved = sum(1 for p in mine if is_industry(p))
+        if moved:
+            # 岗位用不了「行业通识」的人：那几页标准不导（2026-11-08 终审，同拖进来、「从文件导入」认出是标准的那一道）
+            from bll.knowledge.doc_digest import industry_refusal
+
+            refused_why = industry_refusal()
+            if refused_why:
+                mine = [p for p in mine if not is_industry(p)]
+                refused_n, moved = moved, 0
     else:
         mine = [p for p in pages if listing.belongs(p, rules, industry=industry)]
-    other = len(pages) - len(mine)
+    other = len(pages) - len(mine) - refused_n
     _kept, _skipped, said = store.import_pages(conn, mine, owner=owner, status="pending", updated_by=who)
+    if not rules:
+        # 只给这一次真存进去的页设分类（`db_id` 有值；同名被跳过的页带着假 id，`classify.ref_of` 也不认它）
+        saved = [p for p in mine if getattr(p, "db_id", None) is not None]
+        note = _apply_labels(conn, saved, labels, block_of, folder_id=folder_id, who=who)
+        if note:
+            said += " " + note
     if origin:
         said = f"来历：{origin}。" + said
     if moved:
         said += f" 其中 {moved} 页是标准，放进了行业通识。"
+    if refused_n:
+        said += f" 文件里另有 {refused_n} 页是标准：{refused_why}，没有导入。"
     if other:
         said += f" 文件里另有 {other} 条不是{noun_of(rules, industry)}，这里没收。"
     if problems:
@@ -1008,23 +1168,156 @@ def import_file(conn, path, *, rules: bool, industry: bool = False, owner: str =
     return said
 
 
-def import_document(conn, path, *, industry: bool = False, owner: str = "", who: str) -> str:
-    """一份 PDF / Word 资料 → 一页「参考资料」，放进公司库（待确认，同「从文件导入」的口径）。"""
-    from bll.knowledge import store
+def _may_attach(conn, row) -> bool:
+    """`.erpfkb.md` 文件头里记着的那份原件（按 sha 找到的知识库原件那一行），导入的人能不能把它挂到新存的页上（2026-11-08 终审）：
+    他本来就看得见（`hidden_file_ids`），或者那一行没有任何一页知识页引用（孤儿：页删了、原件行留着，同样内容再导入认回来）。
+    **被别人的页引用着、他又看不见的不挂**：文件头是谁都能手写的，原先只要知道一个 sha（别人导出的文件头里、原件格悬停的对象键里
+    都有），导一份手写的文件就能把别人个人页上的原件挂到自己的页上、从此读得到；导成公司共享的页，有「公司知识」的人人都读得到。
+    判不出一律不挂（往紧的方向错：少挂一份原件，页照导）。"""
+    from bll.knowledge.store import TABLE
+    from bll.store.customer_overview import hidden_file_ids
+
+    try:
+        rid = int(row["id"])
+        if not hidden_file_ids(conn, [rid], rows=[row]):
+            return True
+        used = conn.execute(f"SELECT id FROM {TABLE} WHERE file_id = ? LIMIT 1", (rid,)).fetchone()
+    except Exception as exc:  # noqa: BLE001
+        import logging
+
+        logging.getLogger(__name__).warning("判不出这份原件能不能挂：%s: %s", type(exc).__name__, exc)
+        return False
+    return used is None
+
+
+def _apply_labels(conn, saved, labels: dict, block_of: dict, *, folder_id=None, who: str) -> str:
+    """`.erpfkb.md` 导进来、真存进库的那几页设分类（计划第八节）：文件头那一行按块号配；文件夹照路径找，
+    有「维护知识库」的缺的那几层补建、没有的只放进已有的；标签照导入的口径截；原件指纹同一家公司里有这一份原件就挂上、
+    记进分类行（没有就不记）。文件头没写这一页的放进 `folder_id`（选中的文件夹）。表没建就什么都不做（不说话）。
+    回截掉标签那一句（别的情形空串）。"""
+    from bll.auth import caps
+    from bll.knowledge import classify
+    from bll.knowledge import store as kstore
+    from bll.store import stores
+
+    if not saved or (not labels and not folder_id):
+        return ""
+    shelf = classify.load(conn)
+    if not shelf.ok:
+        return ""
+    try:
+        can_create = caps.has(caps.KB_EDIT)
+    except Exception:  # noqa: BLE001 - 判不出就当没有（只放进已有的）
+        can_create = False
+    # 标签照哪一份写法：这一批共用一份（他看得见的那几页上的，`classify.vocabulary`）
+    known = classify.vocabulary(conn, shelf) if any((lab or {}).get("tags") for lab in labels.values()) else []
+    notes: list[str] = []
+    for page in saved:
+        lab = labels.get(block_of.get(id(page)))
+        if lab and lab.get("slug") and lab["slug"] != page.slug:
+            # 块号上的那一页不是写这一条时那一页（收到的人手删、手挪过 `##` 块）：整条不用（终审，`pagefile` 文件头）
+            lab = None
+        sec = classify.section_of(page)
+        fid = 0
+        if lab and lab.get("folder"):
+            got = shelf.resolve_path(sec, lab["folder"])
+            if got is None and can_create:
+                got, _said = classify.ensure_path(conn, sec, lab["folder"], create=True, updated_by=who, shelf=shelf)
+            fid = int(got or 0)
+        elif folder_id:
+            fid = int(folder_id)
+        sha, name = "", ""
+        # 原件只认带着 slug 的那一条（对上了是这一页）；没写 slug 的老文件照配文件夹与标签、不挂原件
+        orig = ((lab or {}).get("orig") or {}) if (lab or {}).get("slug") else {}
+        if orig.get("sha256"):
+            try:
+                row = stores.find_kb_original(conn, orig["sha256"])
+            except Exception:  # noqa: BLE001 - 读不出就当没有这份原件
+                row = None
+            if row is not None and _may_attach(conn, row):
+                n, _said = kstore.set_file(conn, [page.db_id], int(row["id"]), gate=False)
+                if n:
+                    sha, name = str(row["sha256"]), str(orig.get("name") or "")
+        tags = list((lab or {}).get("tags") or ())
+        note = classify.label_new(conn, [page], folder_id=fid, tags=tags, orig_sha256=sha, orig_name=name,
+                                  updated_by=who, known=known)
+        known = list(known) + tags            # 同一批里前面那几页的写法也算（后面的照前面的写）
+        if note and note not in notes:
+            notes.append(note)
+    return " ".join(notes)
+
+
+def _known_said(conn, match, path, *, sha: str, who: str, heal: bool = True) -> str:
+    """「从文件导入」认上了已有的页（`originals.match_existing`）：缺原件的补上（③ 要「维护知识库」），一页都不另存。"""
+    from bll.knowledge import originals
+
+    page = match.page
+    name = Path(path).name
+    head = f"「{name}」：已有「{page.title}」（编号 {page.db_id}）"
+    if not heal:
+        return head + "。"
+    healed, note, _fid = originals.heal(conn, match, path, name=name, sha=sha, updated_by=who)
+    return head + f"，{'补上了原件，' if healed else ''}没有再导。" + note
+
+
+def import_document(conn, path, *, industry: bool = False, owner: str = "", who: str,
+                    folder_id: int | None = None, heal: bool = True) -> str:
+    """一份 PDF / Word 资料 → 一页「参考资料」，放进公司库（待确认，同「从文件导入」的口径）。
+
+    2026-11-08：导之前先看这一份导没导过（`originals.match_existing` 的四条认法；①②③ 读之前、④ 读完全文之后），
+    认上了只补原件、一页都不另存——这就是界面里批量补原件的办法（文件框能多选）；没认上照原来那样存，存成了再登记原件、
+    挂上（只改 file_id）、放进 `folder_id`（认出是标准、进了行业通识的那一页和公司知识的文件夹不在一棵树上，落「未分类」）。"""
+    from bll.knowledge import classify, originals, store
     from bll.knowledge.doc_import import from_file
     from bll.knowledge.model import is_industry, is_internal_standard, tag_industry
 
+    p = Path(path)
+    try:
+        sha = originals.content_sha(p)
+    except OSError as exc:
+        return f"读不出这份文件：{errtext.said(exc)}"
+    match, why = originals.match_existing(conn, owner="" if industry else str(owner or ""), sha=sha, name=p.name,
+                                          steps=(originals.FINGERPRINT, originals.ORIGINAL, originals.FILENAME))
+    if why:
+        return why
+    if match is not None:
+        return _known_said(conn, match, p, sha=sha, who=who, heal=heal)
     got = from_file(path)
     if not got.ok or got.page is None:
         return got.note
     if industry:
         tag_industry(got.page)                # 导进「行业通识」页签的一律算行业通识（2026-10-26）
     is_std = is_industry(got.page)            # 公司知识页签里认出国标封面的，`doc_import` 已经打上了标签
+    if is_std:
+        # 要进「行业通识」而这个人的岗位用不了那一段：不导、说一句（2026-11-08 终审，同 `doc_digest.import_item`）
+        from bll.knowledge.doc_digest import STANDARD_REFUSED_SAID, industry_refusal
+
+        refused = industry_refusal()
+        if refused:
+            return STANDARD_REFUSED_SAID.format(name=p.name, why=refused)
     is_internal = is_internal_standard(got.page)   # 标题像内控标准的（2026-11-08，`model.looks_like_internal`）：公司共享
-    _kept, _skipped, said = store.import_pages(conn, [got.page],
-                                               owner="" if (is_std or is_internal) else str(owner or ""),
-                                               status="pending", updated_by=who)
+    owner_eff = "" if (is_std or is_internal) else str(owner or "")
+    # ④ 认这一页**真会用的** slug（认出封面的国标按标准号起，不是照标题起的：2026-11-08 复核，照标题现算的那一个
+    # 永远对不上老国标页，`import_pages` 随即按同名跳过、原件一份都挂不上）
+    same, why = originals.match_existing(conn, owner=owner_eff, sha=sha, name=p.name, title=got.page.title,
+                                         body=got.page.body, steps=(originals.SAME_TEXT,), slugs=(got.page.slug,))
+    if why:
+        return why
+    if same is not None:
+        return _known_said(conn, same, p, sha=sha, who=who, heal=heal)
+    _kept, _skipped, said = store.import_pages(conn, [got.page], owner=owner_eff, status="pending", updated_by=who)
     said = got.note + said
+    if got.page.db_id is not None:
+        # 先存页、后登记原件：这一次真存进去了才登记，页没存进去不留孤儿行
+        fid, note = originals.register(conn, p, name=p.name, sha=sha)
+        attached = False
+        if fid is not None:
+            n, _said = store.set_file(conn, [got.page.db_id], fid, gate=False)
+            attached = n > 0
+        classify.label_new(conn, [got.page], folder_id=folder_id or 0, orig_sha256=sha if attached else "",
+                           orig_name=p.name if attached else "", updated_by=who)
+        if note:
+            said += " " + note
     if is_std and not industry:
         said += " 这一份是标准，放进了行业通识。"
     elif is_internal:
@@ -1042,4 +1335,8 @@ __all__ = [
     "tag", "use_merge", "who_label", "workbench_text",
     "MENU_BACK_TO_SHIPPED", "MENU_HIDE_WITH_SHIPPED", "MENU_TO_COMPANY", "MENU_TO_INDUSTRY", "section_menu_name",
     "shipped_edit", "shipped_menu", "MENU_TO_INTERNAL", "MENU_FROM_INTERNAL", "internal_menu", "mark_internal",
+    # 2026-11-08 知识库文件夹、标签与原件
+    "Saved", "same_content", "save_labelled", "import_question", "folder_delete_question", "tag_drop_question",
+    "MENU_TO_FOLDER", "MENU_ADD_TAG", "MENU_REMOVE_TAG", "MENU_NEW_FOLDER", "MENU_NEW_SUB", "MENU_RENAME",
+    "MENU_DEL_FOLDER", "MENU_TAG_DROP", "MENU_SORT",
 ]

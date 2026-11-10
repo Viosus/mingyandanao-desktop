@@ -231,6 +231,27 @@ def test_the_pages_still_fit_the_work_area(make) -> None:
     assert page.minimumSizeHint().width() <= _WORK_MIN_W, page.minimumSizeHint().width()
 
 
+@pytest.mark.parametrize("focus", ["pages", "industry"])
+def test_the_folder_split_fits_and_keeps_both_sides(focus) -> None:
+    """公司知识 / 行业通识（2026-11-08）：列表换成左边文件夹树、右边标签下拉 + 表的横向分栏——两排工具栏不动，这一页照样
+    塞得进工作区下限；左栏最窄 `T.px(120)`、开头 180，两边都拖不没（树上名字再长的那几种量在 test_kb_classify_offscreen）。"""
+    from activity.knowledge_classify_pane import LEFT_MIN_PX
+    from activity.main_window import _WORK_MIN_W
+    from bll.widgets.theme import T
+    from ui.styles.loader import load_app_stylesheet
+
+    page = _dict()
+    page.apply_params({"focus": focus})
+    page.setStyleSheet(load_app_stylesheet())
+    panel = page._pages if focus == "pages" else page._industry          # noqa: SLF001
+    split = panel.classify_pane.split
+    assert not split.childrenCollapsible()
+    assert split.widget(0).minimumWidth() == T.px(LEFT_MIN_PX)
+    assert split.widget(1).isAncestorOf(panel.table)
+    assert page.minimumSizeHint().width() <= _WORK_MIN_W, page.minimumSizeHint().width()
+    assert page._rules.classify_pane is None                              # noqa: SLF001 - AI 规矩不分栏
+
+
 # ---------------------------------------------------------------- 删除确认换成 ConfirmDialog
 
 def test_no_message_box_left_in_the_two_pages() -> None:

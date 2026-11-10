@@ -142,8 +142,16 @@ def test_the_desktop_panel_menu_calls_the_same_bll_and_passes_with_shipped(monke
     menu = QMenu()
     try:
         panel._menu_extra(menu, [panel.row_dict(i)])                             # noqa: SLF001
-        acts = [a for a in menu.actions() if a.text()]
-        assert [a.text() for a in acts] == [maintain.MENU_BACK_TO_SHIPPED, maintain.MENU_HIDE_WITH_SHIPPED]
+        # 2026-11-08 起公司知识的行右键还摆文件夹与标签那几项（`knowledge_classify_pane.add_row_menu`）：这里只比随包那两项
+        shipped = (maintain.MENU_BACK_TO_SHIPPED, maintain.MENU_HIDE_WITH_SHIPPED)
+        acts = [a for a in menu.actions() if a.text() in shipped]
+        assert [a.text() for a in acts] == list(shipped)
+        # 文件夹与标签那几项的名字两边同一份（网页版右键照 `classify_menu` 摆）
+        from web.server.routers.knowledge import classify_menu
+
+        names = {a.text() for a in menu.actions() if a.text()}
+        web = classify_menu()
+        assert {web["to_folder"], web["add_tag"], web["sort"]} <= names, names
         for a in acts:
             a.trigger()
         assert seen == [False, True]

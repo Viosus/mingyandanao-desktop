@@ -427,8 +427,11 @@ def into_folder(body: IntoFolderBody, request: Request, user: WebUser = Depends(
     files = [BoxFile(path=str(p), name=p.name) for p in paths]
     if lib_ids:
         with open_conn() as conn:
-            if hidden_file_ids(conn, lib_ids):
-                raise bad_request(hidden_file_said() + "，没有放进去。")
+            hidden = hidden_file_ids(conn, lib_ids)
+            if hidden:
+                # 按第一份看不见的那一份说原因（知识库原件另有它的说法，2026-11-08）
+                first = next((int(i) for i in lib_ids if int(i) in hidden), None)
+                raise bad_request(hidden_file_said(conn, first) + "，没有放进去。")
             holes = ",".join("?" * len(lib_ids))
             rows = {int(r["id"]): dict(r) for r in conn.execute(f"SELECT * FROM files WHERE id IN ({holes})", lib_ids)}
         for fid in lib_ids:

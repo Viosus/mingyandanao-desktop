@@ -301,9 +301,15 @@ def add(body: AddBody, request: Request, user: WebUser = Depends(current_user)) 
         for s in body.sources:
             kind, value = parse_source(s.src)
             if kind == "lib":
+                from bll.ai.file_tools import KB_NOT_CONVERTED_SAID
                 from bll.ai.tools import name_of
+                from bll.store.customer_overview import is_kb_original
 
                 row = _file_row(conn, int(value))
+                if is_kb_original(row):
+                    # 知识库原件不进整理那个框（2026-11-08 终审）：「存进本单」会把转出来的东西登记成一单的业务文件，看得见那一单的人
+                    # （看不到公司知识库的也算）就读得到原件的内容——同明言AI `convert_file`、Excel 页「转成 xlsx」那两道
+                    raise bad_request(KB_NOT_CONVERTED_SAID)
                 lib_items.append({"src": s.src, "fid": int(value), "name": name_of(row) or s.name or f"文件{value}",
                                   "size": int(row.get("size_bytes") or 0)})
             else:

@@ -19,12 +19,18 @@
    改挂之后旧单下的陈行清掉（`drop_stale_bindings`），一份文件不在两张单上各算一次钱。
 5. 存的那几步按 file_id 去重（`save_*` 的 replace），反复解析结果一样。
 6. 返回中文人话（铁律 6），写操作的结果会印在对话的确认卡上，按铁律 12 只说结果与原因。
+7. **知识库原件不解析入库**（2026-11-08，`customer_overview.is_kb_original`）：取件之前就回 skip——原件哪一单都不是，
+   解析了它的料单 / 合同就进了业务库、文件也被改了类型、挂了单。那一句不带文件名：编号是模型交的，
+   没必要把一份它本来列不出来的原件叫什么说出去。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+
+#: 知识库原件不解析入库时那一句（2026-11-08）
+KB_NOT_PARSED_SAID = "这一份是知识库里的原件，不解析入库。"
 
 
 @dataclass
@@ -102,10 +108,14 @@ def parse_registered(conn, file_id: int, *, order_id: int | None = None) -> Pars
                                       adopt_order_for_sheet, contract_order_id, save_contract_pieces)
     from bll.store import blobs, changelog, stores
 
+    from bll.store.customer_overview import is_kb_original
+
     row = conn.execute("SELECT * FROM files WHERE id = ?", (int(file_id),)).fetchone()
     if row is None:
         return ParseOutcome("fail", f"库里没有编号为 {file_id} 的文件。")
     row = dict(row)
+    if is_kb_original(row):
+        return ParseOutcome("skip", KB_NOT_PARSED_SAID)
     name = name_of(row) or f"文件 #{file_id}"
     path, why = blobs.materialize(conn, row)
     if not path:

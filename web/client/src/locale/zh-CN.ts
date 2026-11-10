@@ -320,6 +320,18 @@ export const zh = {
     hideWithShipped: '连随程序发的一起关',
     conflictsOf: '冲突',
     allLayouts: '都适用',
+    // 知识库「公司知识」「行业通识」的文件夹、标签与原件（2026-11-08，电脑版 activity/knowledge_classify_pane.py 同一份名字；
+    // 树上、行上、标签下拉右键那几项的名字由服务端照 maintain.MENU_* 交）
+    folder: '文件夹',
+    tags: '标签',
+    allTags: '全部标签',
+    folderName: '文件夹名',
+    tagName: '标签名',
+    original: '原件',
+    attachOriginal: '补上原件',
+    replaceOriginal: '换一份',
+    applyCol: '应用',
+    applySelected: '应用选中',
   },
   ph: {
     username: '账号',
@@ -453,6 +465,11 @@ export const zh = {
     attached: (n: number) => `已附上 ${n} 份文件。`,
     // AI 收件箱（第 7 期）
     cantSave: (why: string) => `存不进去：${why}`,
+    // 知识库文件夹、标签、原件与整理分类（2026-11-08，电脑版 knowledge_classify_pane / kb_sort_dialog 那几句）
+    sorting: '正在整理分类……',
+    nothingPicked: '没有勾选任何一页。',
+    noSuchFolder: (x: string) => `没有「${x}」这个文件夹。`,
+    attachingOriginal: (x: string) => `正在上传原件「${x}」……`,
   },
 }
 

@@ -54,7 +54,37 @@ def set_doc_kinds(conn, file_ids, kind: str) -> str:
     if not ids:
         return NO_FILES_PICKED
     saids = [stores.set_doc_kind(conn, fid, kind) for fid in ids]
-    return saids[0] if len(saids) == 1 else doc_kinds_said(len(ids), kind)
+    if len(saids) == 1:
+        return saids[0]
+    return _doc_kinds_result(saids, kind)
+
+
+#: `stores.set_doc_kind` 真改了的那一句的开头（「单据类型已从「X」改成「Y」。」）；别的都是没改的那几种
+_CHANGED_HEAD = "单据类型已从"
+
+
+def _doc_kinds_result(saids: list[str], kind: str) -> str:
+    """几份一起改单据类型的结果（2026-11-08）：**只数真改了的**。原先一律说「已把 N 份…改成」，而知识库原件
+    （`stores.KB_KIND_LOCKED_SAID`）、本来就是这个类型的、已经不在的那几份根本没改；没改的按原因数出来接在后面。"""
+    from bll.store import stores
+    from bll.store.customer_overview import DOC_KIND_ZH, KB_ORIGINAL_KIND
+
+    if kind not in DOC_KIND_ZH or kind == KB_ORIGINAL_KIND:
+        return saids[0]                       # 认不得的类型 / 不许改成原件：整批同一句，照它说
+    done = sum(1 for s in saids if s.startswith(_CHANGED_HEAD))
+    kb = sum(1 for s in saids if s == stores.KB_KIND_LOCKED_SAID)
+    same = sum(1 for s in saids if s.endswith("没有改动。"))
+    gone = sum(1 for s in saids if s.startswith("没有 id 为"))
+    other = len(saids) - done - kb - same - gone
+    if done == len(saids):
+        return doc_kinds_said(done, kind)
+    why = [text for n, text in ((kb, f"{kb} 份是知识库里的原件"),
+                                (same, f"{same} 份本来就是「{DOC_KIND_ZH[kind]}」"),
+                                (gone, f"{gone} 份已经不在了"),
+                                (other, f"{other} 份没改成")) if n]
+    if done:
+        return doc_kinds_said(done, kind) + f"另有 {'、'.join(why)}，没有改。"
+    return f"单据类型没有改：{'、'.join(why)}。"
 
 
 def delete_files_question(names: list[str], count: int) -> str:

@@ -305,6 +305,30 @@ def _work_mode_dialog(_tmp_path):
     return dlg
 
 
+def _kb_sort_dialog(_tmp_path):
+    from activity.kb_sort_dialog import KbSortDialog
+    from bll.knowledge import classify, sorting
+    from bll.knowledge.model import Page
+
+    # 知识库「整理分类」的审核窗（2026-11-08）：一棵有两个文件夹的树、两条建议（一条放进已有的、一条放进新建的），
+    # 窗底下「应用选中」没成的那一句也摆出来一起扫
+    shelf = classify.Shelf(ok=True, folders={
+        1: classify.Folder(id=1, section="pages", parent_id=0, name="工艺", name_key="工艺"),
+        2: classify.Folder(id=2, section="pages", parent_id=1, name="钢化", name_key="钢化")})
+    a = Page(slug="a", title="钢化炉参数", body="正文。", id="db:1", db_id=1)
+    b = Page(slug="b", title="木箱怎么钉", body="正文。", id="db:2", db_id=2)
+    items = [sorting.Suggestion(page=a, ref=a.id, title=a.title, current_folder=0, current_path="未分类",
+                                current_tags=(), folder=("工艺", "钢化"), folder_id=2, new=False, tags=("钢化",),
+                                prefill=("钢化",), changed=True),
+             sorting.Suggestion(page=b, ref=b.id, title=b.title, current_folder=0, current_path="未分类",
+                                current_tags=(), folder=("包装",), folder_id=None, new=True, tags=("木箱",),
+                                prefill=("木箱",), changed=True)]
+    dlg = KbSortDialog(None, items, shelf=shelf, section="pages", new_paths=[("包装",)],
+                       apply=lambda choices: (False, "公司库里还没有存知识库文件夹与标签的那两张表，存不进去。"))
+    dlg.apply_btn.click()
+    return dlg
+
+
 _DIALOG_BUILDERS = (
     ("PdfRotateDialog", _pdf_rotate_dialog),
     ("ImageViewer", _image_viewer),
@@ -314,6 +338,7 @@ _DIALOG_BUILDERS = (
     ("InboxItemsDialog", _inbox_items_dialog),
     ("InboxItemEditDialog", _inbox_item_edit_dialog),
     ("WorkModeDialog", _work_mode_dialog),
+    ("KbSortDialog", _kb_sort_dialog),
 )
 
 

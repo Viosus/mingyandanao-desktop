@@ -20,13 +20,19 @@ def register_copy(conn, out, source_file_id=None):
     一句话：登记成了是「登记成库里新的一份。」（没上云再接原因），没成是「没有登记进库：原因」。
     """
     from bll.sources.importer import import_file
+    from bll.store.blobs import KB_READONLY_SAID
+    from bll.store.customer_overview import KB_ORIGINAL_KIND
 
     try:
         order_id, customer = None, ""
         if source_file_id is not None:
-            row = conn.execute("SELECT order_id, customer FROM files WHERE id = ?",
+            row = conn.execute("SELECT order_id, customer, doc_kind FROM files WHERE id = ?",
                                (int(source_file_id),)).fetchone()
             if row is not None:
+                if str(row[2] or "") == KB_ORIGINAL_KIND:
+                    # 知识库原件只能看（2026-11-08）：转出来的那一份不登记成业务那一边的一份——登记了，原件的内容就以
+                    # 「转换产物」的身份出现在资源页、AI 找文件里，看不到知识库的人也看得见
+                    return None, page_text.not_registered(KB_READONLY_SAID)
                 order_id = row[0]
                 customer = str(row[1] or "")
         result = import_file(conn, out, parse=False, order_id=order_id, customer=customer)

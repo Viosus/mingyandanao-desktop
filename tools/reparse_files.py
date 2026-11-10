@@ -28,6 +28,7 @@ file_id 与单号（2026-09-07）。
 
 边界（照 CLAUDE.md 数据口径）
 - 只读写 ERPF 自己的 `erpf_*` 表，**综合管理系统的表一张不碰**；
+- **知识库原件一份都不碰**（2026-11-08，`customer_overview.is_kb_original`）：`--list` 不列、`--id` 点名了也跳过；
 - 不删业务数据，除了上面那种「由本工具重判的文件自己产生的空壳任务单」；
 - `materialize` 取不到的（没上云本机也没有、云存储没配好、云端没取回来、哈希对不上），
   把它给的那句原因原样报出来（「取不到文件：…」），跳过，不猜。
@@ -221,9 +222,13 @@ def _where(conn, order_id) -> str:
 
 
 def _rows(conn, ids: list[int]):
+    from bll.store.customer_overview import is_kb_original
+
     sql = ("SELECT id, order_id, src_path, archive_path, kind, doc_kind, parse_status"
            " FROM files ORDER BY id")
-    rows = conn.execute(sql).fetchall()
+    # 知识库原件一份都不碰（2026-11-08）：点名了编号也不碰——重解析会把它改成料单 / 合同、挂到某一单上，
+    # 原件就跑到业务那一边去了
+    rows = [r for r in conn.execute(sql).fetchall() if not is_kb_original(r)]
     if ids:
         return [r for r in rows if int(r["id"]) in ids]
     # 不指定就跳过云端图纸这类明摆着不用解析的

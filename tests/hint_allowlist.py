@@ -215,6 +215,10 @@ DATA_LABELS.update(_names(
     "知识库各页：正在编辑哪一条、规矩正文（数据），各 *Hint 是做完一下的结果；dictEditorNote 是编辑小窗底下那一行"
     "（2026-10-20，跟着列表下面那一行走：没存成的原因、正在存）"))
 DATA_LABELS.update(_names(
+    "dictPageOriginal kbSortSaid",
+    "知识库「公司知识」「行业通识」（2026-11-08 文件夹、标签与原件）：编辑小窗里原件那一格是这一页挂着的原件的原名与大小"
+    "（数据，`originals.cell`；悬停是云端的键或「还没上云」）；kbSortSaid 是「整理分类」审核窗底下「应用选中」没成的那一句（结果）"))
+DATA_LABELS.update(_names(
     "todosHint todosNote todoToastItem todoToastMore",
     "侧栏「待办」页与到点提醒小窗（2026-10-12）：todosHint 是做完一下的结果，todosNote 是会后待办取的结果 / "
     "没取的原因与「没有待办」那句事实，提醒小窗里是到点的待办原文与提醒时间（数据）"))

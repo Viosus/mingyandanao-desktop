@@ -178,7 +178,17 @@ def test_library_files_from_the_resource_page_are_fetched_by_id(page, tmp_path, 
     said = page.paste_files([{"id": 12, "name": "报价说明.txt"}], [])
     rows = _db_rows(page)
     assert {p.title for p in rows} == {"报价说明", "报价说明（要点）"}, said
-    assert {p.file_id for p in rows} == {12}
+    # 2026-11-08 起两页挂的是另登记的知识库原件（`files.doc_kind = 'kb_original'`），不挂业务那一行（编号 12）
+    (fid,) = {p.file_id for p in rows}
+    assert fid is not None and fid != 12
+    from bll.store import db
+
+    conn = db.connect()
+    try:
+        row = conn.execute("SELECT doc_kind FROM files WHERE id = ?", (fid,)).fetchone()
+    finally:
+        conn.close()
+    assert row is not None and row["doc_kind"] == "kb_original"
 
 
 def test_the_background_import_stops_when_the_window_closes(page, tmp_path, monkeypatch) -> None:

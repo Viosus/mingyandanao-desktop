@@ -24,6 +24,10 @@
 返回 `Packed`：成没成、那一句结果、那一单的上下文（形状同整理页 `order_context`）。整理页拿它钉成这一页的当前单
 （之后「存进本单」也存进这一单）。
 
+**知识库原件不放进订单文件夹**（2026-11-08，`customer_overview.kb_original_ids`）：框里那一份要是知识库里的原件，
+先剔掉再数（不新建、不挂单、不算进「本来就在 / 没在任何文件夹里」），照实说哪几份没放；剔完一份都不剩就整趟不做
+（不新建一单、不说「已放进…」）。
+
 **「转出来的文件」存进指定云文件夹**（同日用户：「同时也需要有直接把制作好的合同/订单/其他格式添加进指定云文件夹的功能」）：
 `put_products_into_folder`。挑一单 / 新建一单与上面同一段（`_target`）；产物**不走导入**（导入会把转出来的合同当客户合同再解析一遍、
 多出一份合同记录），走 `stores.register_export`、按每一份**它自己**的单据类型登记（同「存进本单」：converted / drawing_sheets 这些码
@@ -94,6 +98,27 @@ def _dedupe(files) -> list[BoxFile]:
         seen.add(key)
         out.append(f)
     return out
+
+
+def kb_not_put_said(names) -> str:
+    """框里有知识库原件、没有放进订单文件夹时那一句（2026-11-08，结果，不指路；样子同 `to_folder_missing`）。"""
+    names = [str(n) for n in names]
+    return f"{len(names)} 份是知识库里的原件，没有放进去：{'、'.join(names)}。"
+
+
+def _drop_kb_originals(conn, files: list[BoxFile]) -> tuple[list[BoxFile], list[str]]:
+    """剔掉框里的知识库原件（只看带库编号的那几份）：(剩下的, 剔掉的那几份的名字)。"""
+    ids = [int(f.file_id) for f in files if f.file_id is not None]
+    if not ids:
+        return files, []
+    from bll.store.customer_overview import kb_original_ids
+
+    kb = kb_original_ids(conn, ids)
+    if not kb:
+        return files, []
+    kept = [f for f in files if f.file_id is None or int(f.file_id) not in kb]
+    dropped = [f.shown() for f in files if f.file_id is not None and int(f.file_id) in kb]
+    return kept, dropped
 
 
 def _order_row(conn, oid: int) -> dict | None:
@@ -167,6 +192,9 @@ def put_into_folder(conn, files, *, order_id: int | None = None, new_order: dict
     files = _dedupe(files)
     if not files:
         return Packed(False, ft.TO_FOLDER_NOTHING)
+    files, kb_names = _drop_kb_originals(conn, files)
+    if not files:
+        return Packed(False, kb_not_put_said(kb_names))
 
     got = _target(conn, order_id=order_id, new_order=new_order)
     if isinstance(got, Packed):
@@ -175,6 +203,8 @@ def put_into_folder(conn, files, *, order_id: int | None = None, new_order: dict
     oid = int(row["id"])
 
     lines: list[str] = []
+    if kb_names:
+        lines.append(kb_not_put_said(kb_names))
     local = [f for f in files if f.file_id is None]
     lib = [f for f in files if f.file_id is not None]
 

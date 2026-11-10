@@ -22,6 +22,14 @@
 4. 写操作的返回句会印在确认卡上，按铁律 12 只说结果与原因。
 5. 找文件只读、只交 file_id / 文件名 / 单据类型 / 挂在哪一单（订单号，没号的写订单 id）/ 客户 / 登记时间，**不交本机路径**
    （同 `order_files` 的口径：交了模型就拿去当路径用）。
+6. **知识库原件在这里一份都找不到**（2026-11-08，`customer_overview.KB_ORIGINAL_KIND`）：`search_files` 不列它，交给模型的
+   单据类型清单与 `_kind_code` 里也没有「知识库原件」；模型点名找它时回一句知识页用哪两个工具找（`KB_ORIGINAL_ELSEWHERE_SAID`）。
+   删文件的确认卡上，原件单列一行「不会动」（`deletes.delete_files` 本来就跳过它）；改单据类型、解析入库碰到看得见的原件，
+   弹卡之前就拦下（`precheck_file_set_kind` / `precheck_file_parse`）。
+7. **看不见的那几份不碰**（2026-11-08 复核，`split_hidden` / `hidden_refusal`）：改单据类型、解析入库、删除、归到一单
+   （`tools._assign_to_order`）先拿编号过 `customer_overview.hidden_file_ids`，看不见的一个字不写，照取件那一句说原因；
+   确认卡上不摆它的名字（`tools.file_label` / `file_name` 交空串），删文件的卡写「不在你能看的范围里的编号」，
+   不说成「库里已经没有」（看不见不等于没有）。
 """
 
 from __future__ import annotations
@@ -31,6 +39,9 @@ import sqlite3
 
 #: search_files 一次最多列几份
 _SEARCH_CAP = 100
+
+#: 模型点名要找「知识库原件」时回的那一句（只给模型看：知识页与原件在知识库那一边找）
+KB_ORIGINAL_ELSEWHERE_SAID = "知识库里的原件不在这里找：找知识页用 kb_page_search，读一页的全文用 kb_page_get。"
 
 
 def _dump(obj) -> str:
@@ -70,16 +81,30 @@ def _strs(raw) -> list[str]:
     return out
 
 
-def _kind_code(text: str) -> str:
-    """单据类型：认码也认中文名（「合同」「料单」…）。认不得回空串。"""
-    from bll.store.customer_overview import DOC_KIND_ZH
+def _business_kinds() -> dict[str, str]:
+    """交给模型、给模型认的单据类型：`DOC_KIND_ZH` 去掉「知识库原件」（见文件头第 6 条）。"""
+    from bll.store.customer_overview import DOC_KIND_ZH, KB_ORIGINAL_KIND
 
+    return {code: zh for code, zh in DOC_KIND_ZH.items() if code != KB_ORIGINAL_KIND}
+
+
+def _names_kb_original(text: str) -> bool:
+    """模型交的单据类型说的是不是「知识库原件」（码或中文名）。"""
+    from bll.store.customer_overview import DOC_KIND_ZH, KB_ORIGINAL_KIND
+
+    text = str(text or "").strip()
+    return bool(text) and text in (KB_ORIGINAL_KIND, DOC_KIND_ZH.get(KB_ORIGINAL_KIND, ""))
+
+
+def _kind_code(text: str) -> str:
+    """单据类型：认码也认中文名（「合同」「料单」…）。认不得回空串。「知识库原件」不认（2026-11-08）。"""
+    kinds = _business_kinds()
     text = str(text or "").strip()
     if not text:
         return ""
-    if text in DOC_KIND_ZH:
+    if text in kinds:
         return text
-    for code, zh in DOC_KIND_ZH.items():
+    for code, zh in kinds.items():
         if zh == text:
             return code
     return ""
@@ -91,9 +116,10 @@ def search_files(conn: sqlite3.Connection, args: dict) -> str:
     """按文件名 / 客户 / 订单号 / 单据类型 / 登记日期在全库里找文件（只读）。新的在前，能翻页。
 
     文件名按库里记的原始路径、归档名、云端对象键逐字找（`name_of` 的三个来源）；客户与订单号按这份文件挂着的那一单找
-    ——还没挂单的文件按客户 / 订单号找不到（照实在说明里写）。订单号只认 `orders.order_no`（2026-10-23 只用订单号）。"""
+    ——还没挂单的文件按客户 / 订单号找不到（照实在说明里写）。订单号只认 `orders.order_no`（2026-10-23 只用订单号）。
+    知识库原件一份都不列（见文件头第 6 条）。"""
     from bll.ai.tools import name_of
-    from bll.store.customer_overview import DOC_KIND_ZH, doc_kind_zh
+    from bll.store.customer_overview import KB_ORIGINAL_KIND, doc_kind_zh
 
     keyword = str(args.get("keyword") or "").strip()
     customer = str(args.get("customer") or "").strip()
@@ -103,11 +129,13 @@ def search_files(conn: sqlite3.Connection, args: dict) -> str:
     date_to = str(args.get("date_to") or "").strip()
     limit = _int(args.get("limit"), 20, 1, _SEARCH_CAP)
     offset = _int(args.get("offset"), 0, 0, 1000000)
+    if _names_kb_original(kind_text):
+        return KB_ORIGINAL_ELSEWHERE_SAID
     kind = _kind_code(kind_text)
     if kind_text and not kind:
         return ("单据类型「" + kind_text + "」认不得，能填的是：" +
-                "、".join(f"{c}（{z}）" for c, z in DOC_KIND_ZH.items()))
-    where, params = [], []
+                "、".join(f"{c}（{z}）" for c, z in _business_kinds().items()))
+    where, params = ["(f.doc_kind IS NULL OR f.doc_kind <> ?)"], [KB_ORIGINAL_KIND]
     if keyword:
         where.append("(f.src_path LIKE ? OR f.archive_path LIKE ? OR f.oss_key LIKE ?)")
         params += [f"%{keyword}%"] * 3
@@ -163,9 +191,10 @@ def search_files(conn: sqlite3.Connection, args: dict) -> str:
 
 # ---------------------------------------------------------------- 删文件
 
-def _file_rows(conn, ids: list[int]) -> dict[int, dict]:
+def _file_rows(conn, ids: list[int]) -> tuple[dict[int, dict], set[int]]:
+    """确认卡要摆的那几行：(看得见的 {id: 行}, 看不见的那几个编号)。库里没有的两边都不在。"""
     if not ids:
-        return {}
+        return {}, set()
     from bll.store.customer_overview import hidden_file_ids
 
     marks = ",".join("?" * len(ids))
@@ -173,15 +202,52 @@ def _file_rows(conn, ids: list[int]) -> dict[int, dict]:
         "SELECT f.id, f.src_path, f.archive_path, f.oss_key, f.doc_kind, o.id AS oid, o.order_no,"
         " o.customer, o.project_name"
         f" FROM files f LEFT JOIN orders o ON o.id = f.order_id WHERE f.id IN ({marks})", tuple(ids))}
-    # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）：他看不见的那几份当库里没有（删、改单据类型都不碰）
-    for fid in hidden_file_ids(conn, list(rows)):
+    # 只看标过「信息收集完全」的文件夹的账号（2026-10-20）：他看不见的那几份不摆名字（删、改单据类型都不碰）。
+    # 行带着 doc_kind 交进去（2026-11-08）：一份知识库原件都没有就不为原件多查一次
+    hidden = hidden_file_ids(conn, list(rows), rows=list(rows.values()))
+    for fid in hidden:
         rows.pop(fid, None)
-    return rows
+    return rows, hidden
+
+
+# ---------------------------------------------------------------- 看不见的那几份（2026-11-08 复核）
+#
+# 改单据类型、解析入库、删除、归到一单（`tools._assign_to_order`）都先拿编号过一遍 `customer_overview.hidden_file_ids`：
+# 看不见的一个字不写，照取件那一句（`tools._library_file`）说原因——「原因，没有删（编号 N）。」。原先这几条只在确认卡上
+# 把看不见的那几份当库里没有，handler 照样删、照样改（只看收集完全的账号删得掉别处文件夹里的文件），知识库原件那几句
+# （「这一份是知识库里的原件，…」）也照样说给看不到知识库的人听。说法按原因归拢（`hidden_file_said(conn, fid)`
+# 对原件与业务文件说的不一样），同一句原因的编号并在一起。
+
+def split_hidden(conn, ids) -> tuple[list[int], list[int]]:
+    """(看得见的, 看不见的) 两串编号，都照给的先后、去重；认不出的编号丢掉。判据只在 `customer_overview.hidden_file_ids`。"""
+    from bll.store.customer_overview import hidden_file_ids
+
+    clean = _ints(ids)
+    hidden = hidden_file_ids(conn, clean) if clean else set()
+    return [i for i in clean if i not in hidden], [i for i in clean if i in hidden]
+
+
+def hidden_refusal(conn, hidden, tail: str) -> str:
+    """看不见的那几份那一句：「原因，tail（编号 N、M）。」，原因不一样的各说一句（结果，不指路）。没有就空串。"""
+    from bll.store.customer_overview import hidden_file_said
+
+    groups: dict[str, list[int]] = {}
+    for fid in _ints(hidden):
+        groups.setdefault(hidden_file_said(conn, fid), []).append(fid)
+    return "".join(f"{said}，{tail}（编号 {'、'.join(str(i) for i in nums)}）。" for said, nums in groups.items())
+
+
+def _visible_kb_refusal(conn, args: dict, said: str) -> str:
+    """弹确认卡之前（`ToolSpec.precheck`）：`file_id` 是这个人看得见的知识库原件时回 `said`，否则空串（同
+    `tools.kb_readonly_refusal` 那一道：别让人确认一张一定做不成的卡）。看不见的、业务文件、编号认不出的交给 handler 说。"""
+    from bll.ai.tools import visible_kb_original
+
+    return said if visible_kb_original(conn, args.get("file_id")) else ""
 
 
 def file_delete(conn: sqlite3.Connection, args: dict) -> str:
     """删几份文件（档案行 + 由它解析出的任务单 / 料单 / 合同 + 数据盘上的老归档副本）。写操作，过确认卡片。
-    与资源页「删除」同一个函数（`deletes.delete_files`），原件与云端对象不动。"""
+    与资源页「删除」同一个函数（`deletes.delete_files`），原件与云端对象不动。看不见的那几份不删、按原因说（见上）。"""
     from bll.ai.role_gate import deny
     from bll.store.deletes import delete_files
 
@@ -191,27 +257,38 @@ def file_delete(conn: sqlite3.Connection, args: dict) -> str:
     ids = _ints(args.get("file_ids") if args.get("file_ids") is not None else args.get("file_id"))
     if not ids:
         return "参数缺失：file_ids（要删的文件编号）"
-    return delete_files(conn, ids)
+    shown, hidden = split_hidden(conn, ids)
+    said = delete_files(conn, shown) if shown else ""
+    return said + hidden_refusal(conn, hidden, "没有删")
 
 
 def preview_file_delete(conn: sqlite3.Connection, args: dict) -> list[str]:
     from bll.ai.tools import name_of
-    from bll.store.customer_overview import doc_kind_zh
+    from bll.store.customer_overview import doc_kind_zh, is_kb_original
 
     ids = _ints(args.get("file_ids") if args.get("file_ids") is not None else args.get("file_id"))
     try:
-        rows = _file_rows(conn, ids)
+        rows, hidden = _file_rows(conn, ids)
     except Exception:  # noqa: BLE001 - 只是补几行说明，不拦确认
         return []
-    if not rows:
+    if not rows and not hidden:
         return []
+    # 知识库原件 `delete_files` 不删（2026-11-08）：卡上单列一行「不会动」，不算进要删的那几份
+    kept = [i for i in ids if i in rows and is_kb_original(rows[i])]
+    gone = {i: r for i, r in rows.items() if i not in kept}
     names = "；".join(
-        f"#{i}《{name_of(rows[i]) or '无文件名'}》（{doc_kind_zh(rows[i].get('doc_kind'))}，"
-        f"{_card_where_of(rows[i])}）"
-        for i in ids if i in rows)
+        f"#{i}《{name_of(gone[i]) or '无文件名'}》（{doc_kind_zh(gone[i].get('doc_kind'))}，"
+        f"{_card_where_of(gone[i])}）"
+        for i in ids if i in gone)
     # 2026-10-15：确认卡只留问题 + 对象（铁律 12 延伸）——连带删掉的解析内容并进「动的是」，「找不回来」删了
-    lines = [f"动的是：删除 {len(rows)} 份文件（连同由它解析出的任务单、料单、合同）：{names}"]
-    missing = [i for i in ids if i not in rows]
+    lines = [f"动的是：删除 {len(gone)} 份文件（连同由它解析出的任务单、料单、合同）：{names}"] if gone else []
+    if kept:
+        lines.append("动的是：知识库里的原件（不会动）：" + "、".join(f"#{i}" for i in kept))
+    # 看不见的那几份（2026-11-08 复核）：不摆名字，也不说成「库里已经没有」——看不见不等于没有（2026-10-20 那条口径）
+    unseen = [i for i in ids if i in hidden]
+    if unseen:
+        lines.append("动的是：不在你能看的范围里的编号（不会动）：" + "、".join(f"#{i}" for i in unseen))
+    missing = [i for i in ids if i not in rows and i not in hidden]
     if missing:
         lines.append("动的是：库里已经没有的编号（不会动）：" + "、".join(f"#{i}" for i in missing))
     return lines
@@ -375,7 +452,17 @@ def file_set_kind(conn: sqlite3.Connection, args: dict) -> str:
     kind = _kind_code(str(args.get("doc_kind") or ""))
     if kind not in EDITABLE_DOC_KINDS:
         return ("单据类型只能改成：" + "、".join(f"{c}（{doc_kind_zh(c)}）" for c in EDITABLE_DOC_KINDS) + "。")
+    _shown, hidden = split_hidden(conn, ids[:1])        # 看不见的不改、按原因说（2026-11-08 复核）
+    if hidden:
+        return hidden_refusal(conn, hidden, "单据类型没有改")
     return set_doc_kind(conn, ids[0], kind)
+
+
+def precheck_file_set_kind(conn: sqlite3.Connection, args: dict) -> str:
+    """弹卡之前：看得见的知识库原件当场回 `stores.KB_KIND_LOCKED_SAID`（`set_doc_kind` 一定拒它，2026-11-08 复核）。"""
+    from bll.store.stores import KB_KIND_LOCKED_SAID
+
+    return _visible_kb_refusal(conn, args, KB_KIND_LOCKED_SAID)
 
 
 def preview_file_set_kind(conn: sqlite3.Connection, args: dict) -> list[str]:
@@ -409,6 +496,9 @@ def file_parse(conn: sqlite3.Connection, args: dict) -> str:
     ids = _ints(args.get("file_id"))
     if not ids:
         return "参数缺失：file_id"
+    _shown, hidden = split_hidden(conn, ids[:1])        # 看不见的不取件、不解析，按原因说（2026-11-08 复核）
+    if hidden:
+        return hidden_refusal(conn, hidden, "没有解析")
     order_id = None
     if str(args.get("order_no") or "").strip() or args.get("order_id") not in (None, ""):
         row, why = find_order_arg(conn, args, tail="，没有解析。")
@@ -433,6 +523,13 @@ def preview_file_parse(conn: sqlite3.Connection, args: dict) -> list[str]:
         return []
     where = f"挂到{order_said(row)}" if row is not None else "照这份文件原来挂的那一单"
     return [f"动的是：把{label}解析入库，读成明细写进业务库，{where}"]
+
+
+def precheck_file_parse(conn: sqlite3.Connection, args: dict) -> str:
+    """弹卡之前：看得见的知识库原件当场回 `reparse.KB_NOT_PARSED_SAID`（`parse_registered` 一定拒它，2026-11-08 复核）。"""
+    from bll.sources.reparse import KB_NOT_PARSED_SAID
+
+    return _visible_kb_refusal(conn, args, KB_NOT_PARSED_SAID)
 
 
 # ---------------------------------------------------------------- 删对话

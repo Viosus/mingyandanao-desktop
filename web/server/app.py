@@ -180,6 +180,10 @@ def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTra
 
     for module in (inbox_router, knowledge_maintain):
         app.include_router(module.router, prefix="/api")
+    # 2026-11-08：知识库「公司知识」「行业通识」的文件夹、标签、原件与整理分类（`bll/knowledge/classify.py` / `originals.py` / `sorting.py`）
+    from web.server.routers import knowledge_classify
+
+    app.include_router(knowledge_classify.router, prefix="/api")
     # 2026-11-05：资源页文件夹「文件」页签下面那张合同预览（电脑版 2026-11-04 那一笔，`bll/inbox/doc_preview`）
     from web.server.routers import doc_preview as doc_preview_router
 

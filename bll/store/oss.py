@@ -63,6 +63,12 @@ import httpx
 #: 允许的 endpoint：阿里云 OSS 的公网 / 内网地域域名。配置可改的白名单等于没有白名单，故写死在代码里。
 _ENDPOINT_RE = re.compile(r"^oss-[a-z0-9-]+\.aliyuncs\.com$")
 
+#: 知识库原件的分区（2026-11-08，用户：「现在知识库所有的知识都没有储存原来的格式……所以需要 oss 的一个新分区存储」）：
+#: 拖进「公司知识」「行业通识」的那份原件放在 `<key_prefix>kb/<sha 前 2 位>/<sha><后缀>`，与业务文件的
+#: `<key_prefix><sha 前 2 位>/…` 分开。**接在配置的前缀后面**，不另起一个顶层目录：锦绣前程那把 RAM 密钥只许读写
+#: `erpf/blobs/*`（不能删、不能列举），两家公司都落在 `erpf/blobs/kb/`。键怎么组只在 `blobs.key_prefix_for`。
+KB_SUBDIR = "kb/"
+
 #: 签名临时 URL 的默认有效期（秒）
 _DEFAULT_TTL_S = 900
 _TIMEOUT_S = 60.0

@@ -10,7 +10,9 @@
 - 存成了窗就关、结果在列表下面那一行；没存成窗留着、原因摆在窗底下；
 - 换页签窗藏起来，改了一半的字照留，再点同一行接着改；
 - 在标题框里按回车不会按下保存（窗里的键一律不当缺省键）；
-- 收件箱「看规则」带编号跳过来时窗打开；列表上删掉正在改的那一条时窗关掉。
+- 收件箱「看规则」带编号跳过来时窗打开；列表上删掉正在改的那一条时窗关掉；
+- 公司知识 / 行业通识多出来的「文件夹」「标签」「原件」那几格（2026-11-08）也在小窗里，页面上露着的输入框只有检索框；
+  已有原件的页在标题框里按回车不按到新键（打开 / 另存为… / 换一份），文件拖到标签框上交给页面导入、不变成一段字。
 """
 
 from __future__ import annotations
@@ -334,3 +336,100 @@ def test_rules_tab_lists_rules_without_any_input_box_on_the_page(page) -> None:
     boxes = [*panel.findChildren(QLineEdit), *panel.findChildren(QPlainTextEdit)]
     shown = [w for w in boxes if w.window() is page.window() and w.isVisible()]
     assert shown == [panel.keyword], shown
+
+
+# ---------------------------------------------------------------- 文件夹、标签、原件那几格（2026-11-08）
+
+def test_the_folder_tag_and_original_rows_live_in_the_window(page) -> None:
+    for panel in (page._pages, page._industry):     # noqa: SLF001
+        pane = panel.classify_pane
+        win = panel.editor_window
+        for w in (pane.folder_combo, pane.tags_edit, pane.original_label, pane.open_btn, pane.save_as_btn,
+                  pane.attach_btn):
+            assert w.window() is win, w
+        # 窗是建好那一刻才把键的 autoDefault 关掉的：这几颗也关着（标题里按回车按不到它们）
+        for btn in (pane.open_btn, pane.save_as_btn, pane.attach_btn):
+            assert not btn.autoDefault() and not btn.isDefault()
+    assert page._rules.classify_pane is None        # noqa: SLF001 - AI 规矩没有文件夹那一层
+
+
+def test_only_the_search_box_is_an_input_on_the_two_knowledge_tabs(page) -> None:
+    from PySide6.QtWidgets import QComboBox, QLineEdit, QPlainTextEdit
+
+    for focus, panel in (("pages", page._pages), ("industry", page._industry)):   # noqa: SLF001
+        page.apply_params({"focus": focus})
+        _app.processEvents()
+        boxes = [*panel.findChildren(QLineEdit), *panel.findChildren(QPlainTextEdit)]
+        shown = [w for w in boxes if w.window() is page.window() and w.isVisible()]
+        assert shown == [panel.keyword], (focus, shown)
+        editable = [c for c in panel.findChildren(QComboBox)
+                    if c.window() is page.window() and c.isVisible() and c.isEditable()]
+        assert editable == [], (focus, editable)        # 标签下拉不可编辑
+
+
+def _with_original(tmp_path):
+    from bll.knowledge import originals, store
+    from bll.knowledge.model import Page
+    from bll.store import db
+
+    src = tmp_path / "钢化作业指导书.docx"
+    src.write_bytes(b"PK\x03\x04 kb original")
+    conn = db.connect()
+    try:
+        p = Page(slug="", title="钢化作业指导书", body="钢化的正文。", kind="doc")
+        ok, said = store.add_page(conn, p, updated_by="测试")
+        assert ok, said
+        fid, said = originals.register(conn, src, name=src.name, send=False)
+        assert fid, said
+        originals.attach(conn, [p], fid, sha256=originals.content_sha(src), name=src.name, gate=False)
+        conn.commit()
+    finally:
+        conn.close()
+    return p
+
+
+def test_enter_in_the_title_of_a_page_with_an_original_presses_no_new_button(page, monkeypatch, tmp_path) -> None:
+    import activity.knowledge_classify_pane as pane_mod
+
+    made = _with_original(tmp_path)
+    pressed: list = []
+    monkeypatch.setattr(pane_mod, "_ask_file", lambda *a, **k: pressed.append("attach") or "")
+    monkeypatch.setattr("activity.file_fetch.fetch_then", lambda *a, **k: pressed.append("open") or "")
+    monkeypatch.setattr("activity.save_as.save_as", lambda *a, **k: pressed.append("save_as") or "")
+    panel = _shown_pages(page)
+    row = next(i for i, p in enumerate(panel.rows) if p.db_id == made.db_id)
+    _click_row(panel, row)
+    pane = panel.classify_pane
+    assert panel.editor_window.isVisible() and pane.open_btn.isEnabled() and pane.attach_btn.text() == "换一份"
+    panel.title.setFocus()
+    QTest.keyClick(panel.title, Qt.Key.Key_Return)
+    _app.processEvents()
+    assert pressed == [] and panel.editor_window.isVisible()
+
+
+def test_a_file_dropped_on_the_tag_box_goes_to_import_not_into_the_text(page, monkeypatch, tmp_path) -> None:
+    from PySide6.QtCore import QMimeData, QPoint, QPointF, QUrl
+    from PySide6.QtGui import QDragEnterEvent, QDropEvent
+
+    panel = _shown_pages(page)
+    panel.new_btn.click()
+    _app.processEvents()
+    calls: list = []
+    monkeypatch.setattr(page, "take_files", lambda rows, paths, folder_id=None: calls.append(list(paths)) or "")
+    f = tmp_path / "钢化工艺.txt"
+    f.write_text("钢化炉最大 3600×22000。", encoding="utf-8")
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(f))])
+    box = panel.classify_pane.tags_edit
+    box.setText("")
+    enter = QDragEnterEvent(QPoint(5, 5), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton,
+                            Qt.KeyboardModifier.NoModifier)
+    QApplication.sendEvent(box, enter)
+    assert enter.isAccepted()
+    drop = QDropEvent(QPointF(5, 5), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton,
+                      Qt.KeyboardModifier.NoModifier)
+    QApplication.sendEvent(box, drop)
+    assert box.text() == ""                          # 路径没被插成一段字（存成标签）
+    for _ in range(3):
+        _app.processEvents()
+    assert [[Path(x) for x in c] for c in calls] == [[f]]

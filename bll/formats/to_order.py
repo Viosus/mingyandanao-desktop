@@ -183,20 +183,27 @@ def _mark_source_reviewed(conn: sqlite3.Connection, source_path: str, order_id: 
     **有 id 按 id 认**（2026-09-15）：识别件从云端取回时路径是 cache/blobs/ 那份，
     `src_path = ? OR archive_path = ?` 两列都对不上，原先这里静默回标失败——格式阶段永远做不完，
     而界面上一个字不说。按路径认只留给没有 id 的老路。
+
+    **知识库原件两支都不碰**（2026-11-08，`customer_overview.KB_ORIGINAL_KIND`）：原件哪一单都不是，
+    回标就是把它挂进这一单的文件夹（按路径那一支更危险：原件的种子与取件缓存都可能正是这条路径）。
     """
+    from bll.store.customer_overview import KB_ORIGINAL_KIND
+
     try:
         if source_file_id is not None:
             conn.execute(
                 "UPDATE files SET review_status = 'done',"
-                " order_id = COALESCE(order_id, ?) WHERE id = ?",
-                (order_id, int(source_file_id)))
+                " order_id = COALESCE(order_id, ?) WHERE id = ?"
+                " AND (doc_kind IS NULL OR doc_kind <> ?)",
+                (order_id, int(source_file_id), KB_ORIGINAL_KIND))
             return
         if not source_path:
             return
         src = str(source_path)
         conn.execute(
             "UPDATE files SET review_status = 'done',"
-            " order_id = COALESCE(order_id, ?) WHERE src_path = ? OR archive_path = ?",
-            (order_id, src, src))
+            " order_id = COALESCE(order_id, ?) WHERE (src_path = ? OR archive_path = ?)"
+            " AND (doc_kind IS NULL OR doc_kind <> ?)",
+            (order_id, src, src, KB_ORIGINAL_KIND))
     except sqlite3.Error:
         pass

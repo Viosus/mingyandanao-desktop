@@ -68,7 +68,8 @@ class PageEditorWindow(QDialog):
             btn.setAutoDefault(False)
             btn.setDefault(False)
         wire_button_cursors(self)
-        width, height = (640, 540) if panel.rules else (700, 620)
+        # 公司知识 / 行业通识多两行（文件夹 / 标签、原件，2026-11-08）：高 620 → 700，正文那一栏不被挤矮
+        width, height = (640, 540) if panel.rules else (700, 700)
         self._fit_screen(T.px(width), T.px(height))
         panel.hint.said.connect(self._mirror)
 

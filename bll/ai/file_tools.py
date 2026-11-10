@@ -29,6 +29,10 @@ qwen3.8 读文件读不了，也不能使用转格式和核对的功能，但这
 5. **做不到的当场说清，不静默降级**：转 DXF 这一条**有意不放进来**——矢量 PDF 转 CAD
    要先定比例，而「比例错了玻璃就切错」（CLAUDE.md 留档），格式页为此特地做成双击两步
    回显确认；对话里没有那一步，宁可指去格式页，也不拿一个没人确认过的比例出图。
+
+知识库原件（2026-11-08，`customer_overview.KB_ORIGINAL_KIND`）：`read_file` / `check_files` 照读（只读、不登记）；
+`convert_file` 不转（`_kb_convert_refusal`）——产物会登记成一份谁都找得到的业务文件，看不到知识库的人就读到了原件的内容；
+`recent_files` 不列它。
 """
 
 from __future__ import annotations
@@ -65,6 +69,9 @@ _FMT_OF = {"excel": "xlsx", "pdf": "pdf", "word": "docx"}
 #: 转出文件之后接在结果后面的那一句。**写操作的结果印在确认卡上**（对话页 `_on_tool_result` → `mark_done`），
 #: 所以按上屏的口径只说结果；原先接的「用户点卡片上的「打开」就能看」是下一步，2026-10-15 删了（铁律 12 延伸）
 _OFFERED = "　转出来的文件已经放进对话里了{}。"
+
+#: 要转的是知识库原件时那一句（2026-11-08 复核，见 `_kb_convert_refusal`）
+KB_NOT_CONVERTED_SAID = "这一份是知识库里的原件，不转格式。"
 
 
 def _dump(obj) -> str:
@@ -265,13 +272,15 @@ def _only_pages(path: str, want: list[int], name: str) -> tuple[str | None, str]
 
 
 def _fetch(conn: sqlite3.Connection, ids, *, what: str = "file_ids",
-           pages: dict[int, list[int]] | None = None) -> tuple[Got | None, str]:
+           pages: dict[int, list[int]] | None = None, refuse_kb: bool = False) -> tuple[Got | None, str]:
     """一串 file_id → 本机能读的路径（需要时从云端取回）。
 
     返回 (Got, 出错时那句中文)。**一份取不到就整趟停下并点名**——几份一起转最凶的
     失败是「少了一份而没人发现」（同 `content.read_contents` 那条口径），悄悄按剩下的
     几份转出来的东西，人不会知道少了什么。
     `pages`（2026-10-24）：{file_id: 从 0 数的页}，PDF 只取那几页（`_page_map` 算的，见上面那一段）。
+    `refuse_kb`（2026-11-08 复核）：转格式那两条传 True——里面有看得见的知识库原件就一份都不取、整趟回
+    `_kb_convert_refusal` 那一句（读文件、核对不传：原件照读）。
     """
     from bll.ai.tools import _library_file, file_name
 
@@ -280,6 +289,10 @@ def _fetch(conn: sqlite3.Connection, ids, *, what: str = "file_ids",
     if not isinstance(ids, list) or not ids:
         return None, (f"参数缺失：{what}（库里的文件编号列表）。"
                       "先用 order_files 列这一单的文件，或用 recent_files 找刚放进来的那份。")
+    if refuse_kb:
+        refused = _kb_convert_refusal(conn, ids)
+        if refused:
+            return None, refused
     paths: list[str] = []
     names: list[str] = []
     notes: list[str] = []
@@ -430,6 +443,29 @@ def _order_no_of_files(conn: sqlite3.Connection, ids) -> str:
     return order_no_of_files(conn, ids)
 
 
+def _kb_convert_refusal(conn: sqlite3.Connection, ids) -> str:
+    """要转的里面有这个人看得见的知识库原件：整趟不转，回那一句；没有回空串（2026-11-08 复核）。
+
+    转出来的那一份登记成库里一份业务文件（`converted`，`search_files` / `recent_files` 列得出、按编号读得到），
+    看不到知识库的人（`hidden_file_ids` 对原件那几条）也就读得到原件的内容——同网页 Excel 页「转成 xlsx」那一道
+    （`web/server/excel_work.convert`）。原件只给看（`read_file` 照读），要别的格式在知识库那一边打开、另存。
+    看不见的原件交给取件那一句说（`tools._library_file`）；几份里夹着一份也整趟不转并点名（同 `_fetch`
+    「少了一份而没人发现」那条：悄悄按剩下的几份转出来，人不会知道少了什么）。一条 IN 查询，不取件。"""
+    from bll.store.customer_overview import KB_ORIGINAL_KIND, hidden_file_ids, kb_original_ids
+
+    wanted = list(dict.fromkeys(_ids_of(ids)))
+    kb = kb_original_ids(conn, wanted) if wanted else set()
+    if not kb:
+        return ""
+    hidden = hidden_file_ids(conn, sorted(kb), rows=[{"id": i, "doc_kind": KB_ORIGINAL_KIND} for i in kb])
+    seen = [i for i in wanted if i in kb and i not in hidden]
+    if not seen:
+        return ""
+    if len(wanted) == 1:
+        return KB_NOT_CONVERTED_SAID
+    return f"其中编号 {'、'.join(str(i) for i in seen)} 是知识库里的原件，不转格式，这一次一份都没有转。"
+
+
 def convert_file(conn: sqlite3.Connection, args: dict, ctx) -> str:
     """把一份 / 几份文件转成另一种格式（**写操作**：落文件、登记档案、上云）。
 
@@ -465,7 +501,7 @@ def convert_file(conn: sqlite3.Connection, args: dict, ctx) -> str:
     page_map, bad = _page_map(args, ctx, ids)
     if bad:
         return bad
-    got, why = _fetch(conn, ids, pages=page_map)
+    got, why = _fetch(conn, ids, pages=page_map, refuse_kb=True)     # 知识库原件不转（2026-11-08 复核）
     if got is None:
         return why
     if defaulted:
@@ -527,7 +563,7 @@ def _convert_more(conn: sqlite3.Connection, args: dict, ctx, layout: str, target
     page_map, bad = _page_map(args, ctx, ids)
     if bad:
         return bad
-    got, why = _fetch(conn, ids, pages=page_map)
+    got, why = _fetch(conn, ids, pages=page_map, refuse_kb=True)     # 知识库原件不转（2026-11-08 复核），同 convert_file
     if got is None:
         return why
     if defaulted:
@@ -560,9 +596,13 @@ def _merge_choice(args: dict):
 
 def precheck_convert_file(conn: sqlite3.Connection, args: dict) -> str:
     """弹确认卡之前看一眼（`ToolSpec.precheck`）：几份图纸转 PDF 而没说分开还是并成一份，先拦下叫模型去问用户，
-    别让人确认一张参数不全的卡。只按库里的文件名认图纸（.dwg / .dxf），不取件；认不出的交给 handler 再判一次。"""
+    别让人确认一张参数不全的卡。只按库里的文件名认图纸（.dwg / .dxf），不取件；认不出的交给 handler 再判一次。
+    点名的文件里有看得见的知识库原件（2026-11-08 复核，`_kb_convert_refusal`）：先拦下（没点名、用会话里那几份的由 handler 拦）。"""
     from bll.ai.tools import file_name
 
+    refused = _kb_convert_refusal(conn, args.get("file_ids"))
+    if refused:
+        return refused
     if str(args.get("target") or "").strip().lower() != "pdf" or _merge_choice(args) is not None:
         return ""
     ids = args.get("file_ids")
@@ -839,10 +879,13 @@ def recent_files(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
     为什么要有这一条：用户把一份合同**拖进对话**、点了「解析入库 / 只登记档案」之后，
     那份文件就有了 file_id，但模型无从得知——`order_files` 要先指一单，而刚拖进来的
     文件多半还没挂到任何一单上。没有这条，用户说「把刚才那份转成订单」时模型只能猜。
+
+    **知识库原件一份都不列**（2026-11-08，`customer_overview.KB_ORIGINAL_KIND`）：库里最近登记的不列，本会话名单里
+    恰好有它的也拿掉——知识页与原件在知识库那一边找（kb_page_search / kb_page_get）。
     """
     from bll.ai.library_tools import _where_of  # noqa: PLC2701 - 「挂在哪一单」的写法只此一份
     from bll.ai.tools import name_of
-    from bll.store.customer_overview import doc_kind_zh
+    from bll.store.customer_overview import KB_ORIGINAL_KIND, doc_kind_zh, is_kb_original
 
     limit = _clamp(args.get("limit"), 10, 50)
     mine = context_ids(ctx)
@@ -855,8 +898,9 @@ def recent_files(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
     rows = [dict(r) for r in conn.execute(
         "SELECT f.id, f.src_path, f.archive_path, f.oss_key, f.doc_kind, f.created_at,"
         " o.id AS oid, o.order_no FROM files f LEFT JOIN orders o ON o.id = f.order_id"
-        + (f" WHERE {seen}" if seen else "")
-        + " ORDER BY f.id DESC LIMIT ?", (*seen_params, limit))]
+        " WHERE (f.doc_kind IS NULL OR f.doc_kind <> ?)"
+        + (f" AND {seen}" if seen else "")
+        + " ORDER BY f.id DESC LIMIT ?", (KB_ORIGINAL_KIND, *seen_params, limit))]
     if not rows and not session_ids:
         return "库里还没有登记任何文件。"
 
@@ -880,6 +924,11 @@ def recent_files(conn: sqlite3.Connection, args: dict, ctx=None) -> str:
             "SELECT f.id, f.src_path, f.archive_path, f.oss_key, f.doc_kind, f.created_at,"
             f" o.id AS oid, o.order_no FROM files f LEFT JOIN orders o ON o.id = f.order_id"
             f" WHERE f.id IN ({marks})", tuple(session_ids))}
+        # 会话名单里恰好有知识库原件的拿掉（不说「查不到这条记录」——它在，只是不在这里列）
+        kb = {i for i, r in got.items() if is_kb_original(r)}
+        if kb:
+            mine = [i for i in mine if i not in kb]
+            earlier = [i for i in earlier if i not in kb]
 
         def _listed(ids):
             return [_row(got[i]) if i in got else {"file_id": i, "文件名": "（库里查不到这条记录）"}

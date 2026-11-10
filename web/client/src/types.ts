@@ -332,6 +332,78 @@ export interface KnowledgeRow {
   industry?: boolean
   /** 内控标准（2026-11-08）：右键「设为内控标准 / 不再当内控标准」摆哪一项 */
   internal?: boolean
+  /** 随程序发的那一页的改法（2026-11-05 右键「退回随程序发的」「连随程序发的一起关」） */
+  shipped_edit?: boolean
+  /** 文件夹与标签（2026-11-08，公司知识 / 行业通识）：编号（0 = 未分类）、路径、几个标签 */
+  folder_id?: number
+  folder?: string
+  tags?: string[]
+  /** 挂着的原件（看不见的与没有的一样是 null） */
+  original?: KbOriginal | null
+  /** 他改不改得动这一页的文件夹与标签（灰着不说为什么） */
+  labelable?: boolean
+}
+
+/** 知识页挂着的原件（2026-11-08，`originals.Original.to_dict`，预览方式是网页上的那几种） */
+export interface KbOriginal {
+  file_id: number
+  name: string
+  size_text: string
+  on_cloud: boolean
+  preview: string
+}
+
+/** 知识库文件夹树上的一格（2026-11-08，`classify.nodes`）：全部（all）/ 未分类（none）/ 文件夹（编号的字串）；
+ *  `parent` 是上一层那一格的键（顶层的是空串），`count` 含子文件夹 */
+export interface KbNode {
+  key: string
+  name: string
+  count: number
+  depth: number
+  folder_id: number | null
+  parent: string
+  path: string
+}
+
+/** 树上、行上、标签下拉右键那几项与几颗键的名字（服务端照 `maintain.MENU_*` 交，电脑版同一份） */
+export interface KbClassifyMenu {
+  to_folder: string
+  add_tag: string
+  remove_tag: string
+  new_folder: string
+  new_sub: string
+  rename: string
+  delete_folder: string
+  tag_drop: string
+  sort: string
+  none: string
+  all: string
+}
+
+/** 整理分类的一条建议（`knowledge_classify._suggestion_json`）：已有的文件夹给编号，新建的给路径（`folder_id` 是 null） */
+export interface KbSuggestion {
+  id: string
+  title: string
+  current_path: string
+  current_tags: string[]
+  folder: string[]
+  folder_id: number | null
+  folder_text: string
+  new: boolean
+  tags: string[]
+  prefill: string[]
+  changed: boolean
+}
+
+/** 整理分类那件任务做完交回的样子 */
+export interface KbSortResult {
+  ok: boolean
+  result: string
+  stopped?: boolean
+  items?: KbSuggestion[]
+  /** 审核窗「文件夹」那一格的下拉：`id:编号`（含未分类）/ `new:路径`（名字后面带「（新建）」） */
+  folders?: { key: string; label: string }[]
+  can_create?: boolean
 }
 
 export interface PagesPayload {
@@ -348,6 +420,15 @@ export interface PagesPayload {
   audit?: boolean
   audited?: boolean
   caps?: { review: boolean; edit: boolean }
+  /** 文件夹与标签（2026-11-08，公司知识 / 行业通识；AI 规矩那一页签这几样是空的）：树、标签与带它的页数、平铺的路径 */
+  tree?: KbNode[]
+  tags?: { tag: string; count: number }[]
+  folders?: { id: number; path: string }[]
+  /** 两张表在不在（`ok`）、能不能动文件夹、能不能整理分类；`said` = 表不在时人点分类动作那一句 */
+  classify?: { ok: boolean; can_edit: boolean; can_sort: boolean; said: string }
+  /** 在浏览器里筛空了时那一句：留着 {folder} / {tag} 两个空位（同 `listing.empty_fact`） */
+  empty_shapes?: { folder?: string; tag?: string; both?: string }
+  classify_menu?: KbClassifyMenu
 }
 
 /** 侧栏「权限管理」（2026-11-02，web/server/routers/access.py）：一个人一行 */

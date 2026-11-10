@@ -74,8 +74,12 @@ def delete_files(conn: sqlite3.Connection, file_ids: list[int], *,
     库操作在一个事务里；归档副本在事务提交**之后**才真删——半截失败不会出现
     「记录还在、副本没了」。副本还有别的档案记录在引用、或它本身就是原件
     （src_path 指到归档目录里）时不删，并在文案里说明。
+
+    **知识库原件不删**（2026-11-08，`customer_overview.is_kb_original`）：业务那一边本来列不出它，编号却可能被
+    明言AI 或网页按编号交进来；删了它，引用它的知识页就丢了原件。跳过、不记更改记录，照实说跳过了几份。
     """
     from bll.auth import limits
+    from bll.store.customer_overview import is_kb_original
 
     if limits.read_only():
         return limits.READ_ONLY_SAID + "，没有删。"      # 外协人员动不了（2026-11-02）
@@ -85,6 +89,7 @@ def delete_files(conn: sqlite3.Connection, file_ids: list[int], *,
     to_unlink: list[str] = []
     kept_copies = 0
     deleted = n_sheets = n_lists = n_contracts = 0
+    kb_skipped = 0
     from bll.store import changelog
     from bll.store.stores import chunks, holes
 
@@ -96,13 +101,18 @@ def delete_files(conn: sqlite3.Connection, file_ids: list[int], *,
         rows: dict[int, object] = {}
         for part in chunks(sorted(set(ids))):
             for r in conn.execute(
-                    f"SELECT id, src_path, archive_path, oss_key, order_id FROM files"
+                    f"SELECT id, src_path, archive_path, oss_key, order_id, doc_kind FROM files"
                     f" WHERE id IN ({holes(len(part))})", part):
                 rows[int(r["id"])] = r
         found: list[int] = []
+        skipped: set[int] = set()
         for fid in ids:
+            if fid in rows and is_kb_original(rows[fid]):
+                skipped.add(fid)                 # 知识库原件不删（见文件说明）
+                continue
             if fid in rows and fid not in found:
                 found.append(fid)
+        kb_skipped = len(skipped)
         deleted = len(found)
         # 更改记录里记的文件名与资源页显示的同一个取法（`bll.ai.tools.name_of`，2026-10-04 第五波合并；
         # 原先先看原始路径再看归档名，只有云端对象键的行记成空的）
@@ -169,6 +179,8 @@ def delete_files(conn: sqlite3.Connection, file_ids: list[int], *,
             pass
 
     if not deleted:
+        if kb_skipped:
+            return KB_NOT_DELETED_ALONE_SAID.format(n=kb_skipped) if kb_skipped > 1 else KB_NOT_DELETED_ONE_SAID
         return "这些文件记录已经不在了。"
     bits = [f"已删除 {deleted} 份文件的档案记录"]
     parsed = []
@@ -185,7 +197,18 @@ def delete_files(conn: sqlite3.Connection, file_ids: list[int], *,
     if kept_copies:
         bits.append(f"另有 {kept_copies} 份归档副本还有别的记录在用（或它本身就是原件）没有删")
     bits.append("原文件一个字节没动")
-    return "，".join(bits) + "。"
+    said = "，".join(bits) + "。"
+    if kb_skipped:
+        said += KB_NOT_DELETED_SAID.format(n=kb_skipped)
+    return said
+
+
+#: `delete_files` 跳过知识库原件时那一句（2026-11-08，结果，不指路）。计划里写的是「其中 N 份…」，前面那一句是
+#: 「已删除 M 份文件的档案记录」——「其中」读起来像是那 M 份里有 N 份没删，自相矛盾，所以写「另有」
+KB_NOT_DELETED_SAID = "另有 {n} 份是知识库里的原件，没有删。"
+#: 选中的全是知识库原件时那一句（一份 / 几份）
+KB_NOT_DELETED_ONE_SAID = "这一份是知识库里的原件，没有删。"
+KB_NOT_DELETED_ALONE_SAID = "这 {n} 份都是知识库里的原件，没有删。"
 
 
 def delete_order(conn: sqlite3.Connection, order_id: int) -> str:

@@ -266,9 +266,15 @@ def test_a_folder_and_a_missing_file_are_named_plainly(conn, tmp_path, as_user) 
 
 
 def test_library_files_are_fetched_by_their_id(conn, tmp_path, as_user, monkeypatch) -> None:
-    """资源页拖过来的库里的文件：按编号取回（`blobs.materialize`），标题用库里登记的名字（本机那份叫哈希名）。"""
+    """资源页拖过来的库里的文件：按编号取回（`blobs.materialize`），标题用库里登记的名字（本机那份叫哈希名）。
+    2026-11-08 起两页挂的是**这一份另登记的知识库原件**（`files.doc_kind = 'kb_original'`），不再挂业务那一行——
+    业务那一行会被资源页删掉、会被 Excel 回传换键；业务那一行一个字不动。"""
     as_user("kb.review")
     cached = _txt(tmp_path, "0f3a9c.bin")
+    conn.execute("INSERT INTO files(id, sha256, src_path, kind, doc_kind, parse_status) VALUES(37, ?, ?, ?, ?, ?)",
+                 ("ab" * 32, "D:/资料/报价说明.txt", "doc", "other", "registered"))
+    conn.commit()
+    before = dict(conn.execute("SELECT * FROM files WHERE id = 37").fetchone())
     seen: list[dict] = []
 
     def materialize(_conn, row, **_kw):
@@ -280,7 +286,12 @@ def test_library_files_are_fetched_by_their_id(conn, tmp_path, as_user, monkeypa
     assert seen == [{"id": 37, "name": "报价说明.txt"}]
     titles = {p.title for p in _pages(conn)}
     assert titles == {"报价说明", "报价说明（要点）"}
-    assert {p.file_id for p in _pages(conn)} == {37} and out.ok
+    kb = out.original_id
+    assert out.ok and kb is not None and kb != 37
+    assert {p.file_id for p in _pages(conn)} == {kb}
+    row = conn.execute("SELECT doc_kind, kind, order_id FROM files WHERE id = ?", (kb,)).fetchone()
+    assert (row["doc_kind"], row["kind"], row["order_id"]) == ("kb_original", "kb_original", None)
+    assert dict(conn.execute("SELECT * FROM files WHERE id = 37").fetchone()) == before
 
 
 def test_a_word_file_keeps_its_headings_in_the_full_text(conn, tmp_path, as_user) -> None:

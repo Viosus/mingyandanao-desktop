@@ -491,11 +491,21 @@ def bind_files(conn: sqlite3.Connection, order_id: int | None, file_ids: list[in
 
     否则「把料单文件归到单号」之后订单文书仍然没有明细——files.order_id 与
     material_lists.order_id 是两列，只改一列等于没归。
+
+    **知识库原件不动**（2026-11-08，`customer_overview.kb_original_ids`）：原件哪一单的都不是，挂上单号它就进了那一单的
+    文件夹。照实说跳过了几份；全是原件就一份都不归。
     """
+    from bll.store.customer_overview import kb_original_ids
+
     no = _check_order(conn, order_id)
     clean = [int(i) for i in file_ids or []]
     if not clean:
         return "没有给出要归属的文件。"
+    kb = kb_original_ids(conn, clean)
+    if kb:
+        clean = [i for i in clean if i not in kb]
+        if not clean:
+            return _kb_skipped_said(len(kb), alone=True)
     holes = ",".join("?" * len(clean))
     with conn:
         n_files = int(conn.execute(
@@ -523,9 +533,17 @@ def bind_files(conn: sqlite3.Connection, order_id: int | None, file_ids: list[in
     if n_sheets:
         linked.append(f"{n_sheets} 张任务单")
     tail = f"（连带解析出的 {'、'.join(linked)}）" if linked else ""
+    skipped = _kb_skipped_said(len(kb)) if kb else ""
     if order_id is None:
-        return f"已取消 {n_files} 条文件的订单归属{tail}。"
-    return f"已把 {n_files} 条文件归到{no}名下{tail}。"
+        return f"已取消 {n_files} 条文件的订单归属{tail}。{skipped}"
+    return f"已把 {n_files} 条文件归到{no}名下{tail}。{skipped}"
+
+
+def _kb_skipped_said(n: int, *, alone: bool = False) -> str:
+    """`bind_files` 跳过知识库原件时那一句（2026-11-08，结果，不指路）。`alone` = 选的全是原件。"""
+    if alone:
+        return "这一份是知识库里的原件，没有动。" if n == 1 else f"这 {n} 份都是知识库里的原件，没有动。"
+    return f"另有 {n} 份是知识库里的原件，没有动。"
 
 
 def bind_chat_messages(conn: sqlite3.Connection, order_id: int | None, ids: list[int]) -> str:

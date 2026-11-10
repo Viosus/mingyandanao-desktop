@@ -21,6 +21,11 @@
 权限（2026-09-29，`bll/auth/caps.py`）：新增为「待确认」人人可（提议）；直接存成「已确认」要「审核确认」，没有就降成
 待确认；改 / 关掉 / 删 / 导入要「维护知识库」；确认要「审核确认」。**自己的个人页不拦**（用户记忆、个人知识页）。
 
+2026-11-08 知识库原件与分类（计划见代码地图 18 号文档）：分类（文件夹、标签）**一个字都不写这张表**，在 `classify.py`
+那两张可选表里；这里只多了挂原件的那一格 `set_file`（只改 `file_id`，状态与「最后改的人」不动）、按编号补查
+`pages_by_ids`（关键词按标签命中的那几页）、补原件认法要的 `find_by_source_like` / `find_by_slug` / `find_by_file`，
+`denied` / `pages_of` 公开给那两个模块用，`delete_pages` 收尾清掉删掉那几页的分类行。
+
 关掉会连带关掉随包那一页（`sources.merge` 遇到已关掉的行，把同 slug 的随包页一起弹掉，`_hide_gate`）：
 待确认、又和随包同 slug 的行**不关**（它本来就没生效，关它只会把随包那一页关掉）；已确认的随包改法缺省
 「退回随程序发的」= 改回待确认（不删：退回待确认还能再确认回来）；`with_shipped=True` 才连随包那一页一起关。
@@ -196,11 +201,81 @@ def list_pages(conn, *, owner: str | None = None, status: str = "", feature: str
     return [row_to_page(r) for r in rows], ""
 
 
-def _pages_of(conn, ids: list[int]) -> list[Page]:
-    """这几个编号现在在库里的样子（找不到的不在里面）。"""
-    marks = ",".join("?" * len(ids))
-    rows = conn.execute(f"SELECT * FROM {TABLE} WHERE id IN ({marks})", list(ids)).fetchall()
-    return [row_to_page(r) for r in rows]
+#: 一句 IN 里最多几个编号（老 SQLite 一句最多 999 个参数，后面还要拼别的条件）
+_IN_CHUNK = 800
+
+
+def pages_of(conn, ids: list[int]) -> list[Page]:
+    """这几个编号现在在库里的样子（找不到的不在里面）。出错照抛（调用方各自兜）。
+    2026-11-08 起公开（知识库分类与原件那两个模块要用），每批至多 800 个编号。"""
+    want = list(dict.fromkeys(int(i) for i in ids))
+    out: list[Page] = []
+    for start in range(0, len(want), _IN_CHUNK):
+        chunk = want[start:start + _IN_CHUNK]
+        marks = ",".join("?" * len(chunk))
+        rows = conn.execute(f"SELECT * FROM {TABLE} WHERE id IN ({marks})", chunk).fetchall()
+        out += [row_to_page(r) for r in rows]
+    return out
+
+
+#: 老名字留着（模块里别处与注释里还在这么叫）
+_pages_of = pages_of
+
+
+def pages_by_ids(conn, ids, *, owner: str | None = None, status: str = "") -> tuple[list[Page], str]:
+    """按编号补查几页（2026-11-08：列表按关键词查库只查标题正文，标签在另一张表里——关键词按标签命中的那几页
+    由调用方拿 `classify.tag_hit_refs` 的编号到这里补查）。口径同 `list_pages`：`owner=None` = 所有人的，
+    给了字串 = 公司的 + 这个人的；规则、用户记忆、规则样本不交；`status` 给了只交这一种。返回 (页, 读不出时那一句)。"""
+    want = []
+    for i in ids or ():
+        try:
+            want.append(int(i))
+        except (TypeError, ValueError):
+            continue
+    want = list(dict.fromkeys(want))
+    if not want:
+        return [], ""
+    out: list[Page] = []
+    try:
+        for start in range(0, len(want), _IN_CHUNK):
+            chunk = want[start:start + _IN_CHUNK]
+            marks = ",".join("?" * len(chunk))
+            sql = f"SELECT * FROM {TABLE} WHERE id IN ({marks}) AND kind NOT IN (?, ?, ?)"
+            params: list = [*chunk, RULE_KIND, MEMORY_KIND, "sample"]
+            if owner is not None:
+                sql += " AND (owner = '' OR owner = ?)"
+                params.append(owner)
+            if status:
+                sql += " AND status = ?"
+                params.append(status)
+            out += [row_to_page(r) for r in conn.execute(sql, params).fetchall()]
+    except Exception as exc:  # noqa: BLE001
+        return [], _trouble(exc, "从公司库读知识页没成")
+    out.sort(key=lambda p: (0 if p.status == "pending" else 1, -(p.db_id or 0)))
+    return out, ""
+
+
+def find_by_source_like(conn, owner: str, pattern: str) -> tuple[list[Page], str]:
+    """来历按 LIKE 认的页（同一归属）：「拖进来的文件：%（内容指纹 X）」（换了名字的同一份内容）、「从文件导入：%」
+    （2026-11-08 补原件的认法 ①③，`bll/knowledge/originals.match_existing`）。模式由调用方给、走参数（带参数的语句里
+    不写字面量 %）；规则、用户记忆、规则样本不交。返回 (页, 读不出时那一句)。"""
+    try:
+        rows = conn.execute(f"SELECT * FROM {TABLE} WHERE owner = ? AND source_ref LIKE ? AND kind NOT IN (?, ?, ?)"
+                            " ORDER BY id", (owner or "", str(pattern or ""), RULE_KIND, MEMORY_KIND, "sample")
+                            ).fetchall()
+    except Exception as exc:  # noqa: BLE001
+        _rollback(conn)
+        return [], _trouble(exc, "从公司库读知识页没成")
+    return [row_to_page(r) for r in rows], ""
+
+
+def find_by_slug(conn, owner: str, slug: str) -> tuple[Page | None, str]:
+    """(归属, slug) 那个位置上的那一页（补原件的认法 ④「同名同文」、找要点页用）。返回 (页或 None, 读不出时那一句)。"""
+    try:
+        return _slot_row(conn, owner, str(slug or "")), ""
+    except Exception as exc:  # noqa: BLE001
+        _rollback(conn)
+        return None, _trouble(exc, "从公司库读知识页没成")
 
 
 def _slot_row(conn, owner: str, slug: str) -> Page | None:
@@ -222,6 +297,34 @@ def find_by_source(conn, owner: str, source_ref: str) -> tuple[list[Page], str]:
     return [row_to_page(r) for r in rows], ""
 
 
+def find_by_file(conn, owner: str, file_ids) -> tuple[list[Page], str]:
+    """挂着这几行文件（`knowledge_pages.file_id`）的页（同一归属；2026-11-08 复核，补原件的认法 ② 认「页挂着的就是
+    记着这份内容的那一行原件」——两张分类表没建时也认得出）。规则、用户记忆、规则样本不交；每批至多 800 个编号。
+    返回 (页, 读不出时那一句)。"""
+    want = []
+    for i in file_ids or ():
+        try:
+            want.append(int(i))
+        except (TypeError, ValueError):
+            continue
+    want = list(dict.fromkeys(want))
+    if not want:
+        return [], ""
+    out: list[Page] = []
+    try:
+        for start in range(0, len(want), _IN_CHUNK):
+            chunk = want[start:start + _IN_CHUNK]
+            marks = ",".join("?" * len(chunk))
+            rows = conn.execute(f"SELECT * FROM {TABLE} WHERE owner = ? AND file_id IN ({marks})"
+                                " AND kind NOT IN (?, ?, ?) ORDER BY id",
+                                (owner or "", *chunk, RULE_KIND, MEMORY_KIND, "sample")).fetchall()
+            out += [row_to_page(r) for r in rows]
+    except Exception as exc:  # noqa: BLE001
+        _rollback(conn)
+        return [], _trouble(exc, "从公司库读知识页没成")
+    return out, ""
+
+
 # ---------------------------------------------------------------- 是谁、能不能
 
 def _me() -> str:
@@ -233,9 +336,10 @@ def _me() -> str:
         return ""
 
 
-def _denied(cap: str, owners) -> str:
+def denied(cap: str, owners) -> str:
     """维护权限的闸门（2026-09-29，`bll/auth/caps.py`）：公司共享的页（owner 为空）与别人的页要这一项，
-    **自己的个人页不拦**——维护自己的东西不用人授权。返回拒绝的那句；空串 = 放行。"""
+    **自己的个人页不拦**——维护自己的东西不用人授权。返回拒绝的那句；空串 = 放行。
+    2026-11-08 起公开（知识库分类、原件那两个模块按同一道闸判「改已有公司页的文件夹 / 标签 / 原件」）。"""
     from bll.auth import caps
 
     me = _me()
@@ -244,6 +348,10 @@ def _denied(cap: str, owners) -> str:
         return ""
     ok, why = caps.check(cap)
     return "" if ok else why
+
+
+#: 老名字留着（模块里别处与几处注释还在这么叫）
+_denied = denied
 
 
 def _edit_cap() -> str:
@@ -575,6 +683,46 @@ def set_internal(conn, ids: list[int], internal: bool, *, updated_by: str = "") 
     return " ".join(s for s in [head, *notes] if s)
 
 
+def set_file(conn, ids, file_id, *, only_if_empty: bool = False, gate: bool = True) -> tuple[int, str]:
+    """给这几页挂上原件（`knowledge_pages.file_id`，2026-11-08 知识库原件）。**只改 file_id 那一格**：状态、
+    `updated_at` / `updated_by` 都不动——挂原件不是改内容，不退回待确认，「最后改的人」也不该变成挂原件的人。
+    `only_if_empty`：只挂到还没挂东西的页上。`gate`：改已有的公司页要「维护知识库」（自己的个人页不拦）；
+    刚由这一次导入存进库的页、内容已经证实是同一份的（认法 ①②④）由调用方传 `gate=False`。
+    旧的规则行一行不动。返回 (挂上了几页, 那一句)。"""
+    want = []
+    for i in ids or ():
+        try:
+            want.append(int(i))
+        except (TypeError, ValueError):
+            continue
+    if not want:
+        return 0, "没有选中任何页。"
+    try:
+        found, notes = _split_rules(conn, want)
+        if not found:
+            return 0, " ".join(notes) or "没有选中任何页。"
+        if gate:
+            why = denied(_edit_cap(), [p.owner for p in found])
+            if why:
+                return 0, f"{why}，原件没有挂上。"
+        fid = None if file_id in (None, "") else int(file_id)
+        changed = 0
+        for start in range(0, len(found), _IN_CHUNK):
+            chunk = [p.db_id for p in found[start:start + _IN_CHUNK]]
+            marks = ",".join("?" * len(chunk))
+            sql = f"UPDATE {TABLE} SET file_id = ? WHERE id IN ({marks})"
+            if only_if_empty:
+                sql += " AND file_id IS NULL"
+            cur = conn.execute(sql, (fid, *chunk))
+            changed += max(0, int(cur.rowcount or 0))
+        conn.commit()
+    except Exception as exc:  # noqa: BLE001
+        _rollback(conn)
+        return 0, _trouble(exc, "原件没有挂上")
+    head = f"已给 {changed} 页挂上原件。" if changed else "原件没有挂上。"
+    return changed, " ".join(s for s in [head, *notes] if s)
+
+
 def confirm_now(conn, page_id: int, *, updated_by: str = "") -> tuple[bool, str]:
     """存完当场确认一页（用户记忆、画像：自己的页存了就生效）。**只走 `set_status` 那一条路**，权限与闸门照拦。
     返回 (这一页现在是不是已确认, 那一句)。确认之后再读一遍状态，不靠解析那句话判成没成。"""
@@ -588,7 +736,9 @@ def confirm_now(conn, page_id: int, *, updated_by: str = "") -> tuple[bool, str]
 
 
 def delete_pages(conn, ids: list[int], *, updated_by: str = "") -> str:
-    """删页。公司共享的页要「维护知识库」；自己的个人页不拦。旧的规则行不动（点名）。"""
+    """删页。公司共享的页要「维护知识库」；自己的个人页不拦。旧的规则行不动（点名）。
+    收尾尽力把这几页的分类行一起删掉（2026-11-08，`classify.forget`，不说话）；原件那一行与 OSS 对象都不动——
+    没人引用的原件谁都看不见，同样内容再导入按 sha 认回来、不用再传。"""
     if not ids:
         return "没有选中任何页。"
     try:
@@ -605,6 +755,12 @@ def delete_pages(conn, ids: list[int], *, updated_by: str = "") -> str:
         if is_missing_table(exc):
             return MISSING_SAID
         return _trouble(exc, "没删成")
+    try:
+        from bll.knowledge import classify
+
+        classify.forget(conn, [f"db:{p.db_id}" for p in found])
+    except Exception as exc:  # noqa: BLE001 - 分类行没清掉不该把删页的结果吞掉
+        _LOG.warning("公司知识：删页之后清分类行出错：%s: %s", type(exc).__name__, exc)
     return " ".join(s for s in [f"已删除 {len(found)} 页。", *notes] if s)
 
 

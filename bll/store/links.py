@@ -102,10 +102,33 @@ def needs_db(kind: str, row: dict | None = None) -> bool:
     return True
 
 
+#: 知识库「公司知识」「行业通识」列表的一行（2026-11-08 知识库原件）：所属文件就是这一页挂着的原件，行里带着编号与原名
+KNOWLEDGE_PAGE = "knowledge_page"
+#: 这一页没挂原件、或挂着的那一份这个人看不见（`originals.describe` 判过）：置灰时记的原因（不上屏，铁律 12）
+NO_ORIGINAL = "这一页没有原件"
+
+
+def _from_knowledge_page(row: dict) -> FileRef:
+    """知识页那一行 → 它挂着的原件，**不查库**：知识库那一页在刷新时已经用 `originals.describe` 判过看不看得见，
+    看得见的才把 `file_id` 与原名（`file_name`）放进行里（`PagesPanel.row_dict`）；没带就是没有（灰着）。
+    `src_path` 放的是原名：「另存为…」缺省就用它，「打开所属文件」交给系统程序之前另拷一份只读副本
+    （`ui/widgets/table_menu._open` 认 `kind == KNOWLEDGE_PAGE`）。"""
+    raw = row.get("file_id")
+    try:
+        fid = int(raw) if raw not in (None, "") else None
+    except (TypeError, ValueError):
+        fid = None
+    if fid is None:
+        return FileRef(kind=KNOWLEDGE_PAGE, why_not=NO_ORIGINAL)
+    return FileRef(file_id=fid, src_path=str(row.get("file_name") or ""), kind=KNOWLEDGE_PAGE)
+
+
 def resolve_file(conn: sqlite3.Connection, kind: str, row: dict) -> FileRef:
     """给一行数据找它的文件。`row` 是表格行缓存里的那个 dict（至少要有 id）。"""
     if kind in NO_FILE_KINDS:
         return FileRef(kind=kind, why_not=NO_FILE_KINDS[kind])
+    if kind == KNOWLEDGE_PAGE:
+        return _from_knowledge_page(row or {})
 
     row_id = row.get("id")
     finder = _FINDERS.get(kind)

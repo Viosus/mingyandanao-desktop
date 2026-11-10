@@ -26,6 +26,10 @@
 5. **`customer` 参数只是「归到谁名下」的标签**（2026-09-04 接单页客户工作台）：
    选着某客户点「导入资料」时传进来，写到 files.customer。
    它**不覆盖单据里读出来的客户名**——合同里写谁就是谁（铁律 3）。
+6. **知识库原件一个字都不写**（2026-11-08，`customer_overview.KB_ORIGINAL_KIND`）：导入登记的那一行一律来自
+   `register_file`，它的去重本来就不认原件；这里写单据类型 / 客户 / 订单号的那几句 UPDATE 再各带一道
+   「不是原件」，防的是哪天有一条路绕开 register_file 把原件那一行的编号交进来——原件被改了类型、挂了单，
+   就跑到业务那一边去了。
 """
 
 from __future__ import annotations
@@ -40,6 +44,7 @@ from bll.config import load_app_config
 from bll.parsers.registry import detect_format
 from bll.sources.scanner import can_auto_parse, classify_doc_kind
 from bll.store import stores
+from bll.store.customer_overview import KB_ORIGINAL_KIND as _KB_KIND
 
 
 @dataclass
@@ -559,7 +564,8 @@ def _import_task_sheets(conn, src: Path, fmt: str, doc_kind: str,
     readout.save_readout(conn, fid, readout.task_sheet_snapshot(sheets))
     file_order = order_id if order_id is not None else (next(iter(adopted)) if len(adopted) == 1 else None)
     if file_order is not None and order_id is None:
-        conn.execute("UPDATE files SET order_id = ? WHERE id = ?", (file_order, fid))
+        conn.execute("UPDATE files SET order_id = ? WHERE id = ? AND (doc_kind IS NULL OR doc_kind <> ?)",
+                     (file_order, fid, _KB_KIND))
     cloud_note = _upload_and_log(conn, fid, src, _customer_of(conn, file_order) or customer,
                                  progress=progress)
     conn.commit()
@@ -695,12 +701,15 @@ def _tag_file(conn, file_id: int, *, doc_kind: str, source_id, src: Path,
         mtime, size = stat.st_mtime, stat.st_size
     except OSError:
         mtime, size = None, None
+    # 知识库原件那一行不改（见文件头第 6 条）
     conn.execute(
         "UPDATE files SET doc_kind = ?, source_id = ?, mtime = ?, size_bytes = ?"
-        " WHERE id = ?", (doc_kind, source_id, mtime, size, file_id))
+        " WHERE id = ? AND (doc_kind IS NULL OR doc_kind <> ?)",
+        (doc_kind, source_id, mtime, size, file_id, _KB_KIND))
     customer = (customer or "").strip()
     if customer:
-        conn.execute("UPDATE files SET customer = ? WHERE id = ?", (customer, file_id))
+        conn.execute("UPDATE files SET customer = ? WHERE id = ? AND (doc_kind IS NULL OR doc_kind <> ?)",
+                     (customer, file_id, _KB_KIND))
 
 
 def _upload_and_log(conn, file_id: int, src: Path, customer: str, progress=None) -> str:

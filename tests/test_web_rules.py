@@ -241,8 +241,10 @@ def test_importing_an_export_file_lands_pending_and_exporting_gives_the_text_bac
                              status="confirmed", source="db")], who="别家")
     with client:
         token = _upload(client, h, "公司知识.erpfkb.md", text.encode("utf-8"))
-        got = client.post("/api/knowledge/import", json={"tab": "pages", "tokens": [token]}, headers=h).json()
-        assert got["ok"] and "来历" in got["result"]
+        # 2026-11-08 起「从文件导入」是后台任务（同拖进来：PDF / Word 要读全文、登记原件）
+        started = client.post("/api/knowledge/import", json={"tab": "pages", "tokens": [token]}, headers=h).json()
+        job = _wait_job(app, started["job"], "jxqc|czzs")
+        assert job.state == "done" and job.result["ok"] and "来历" in job.result["result"]
         row = _row(client, "pages", "彩釉常识")
         assert row is not None and row["status"] == "pending"
         out = client.post("/api/knowledge/export", json={"tab": "pages", "ids": [row["id"]]}, headers=h).json()

@@ -25,7 +25,8 @@ from bll.store import db  # noqa: E402
 _DELETERS = {"file_delete", "order_delete", "kb_page_delete", "skill_delete", "memory_forget",
              "todo_delete", "price_rows_delete", "normalize_delete", "chat_session_delete",
              "brain_customer_delete", "brain_meeting_delete",
-             "rule_sample_delete"}          # 2026-10-16 规则学习：删规则样本（原件与员工那份文件不动）
+             "rule_sample_delete",          # 2026-10-16 规则学习：删规则样本（原件与员工那份文件不动）
+             "kb_folder_edit"}              # 2026-11-08 知识库文件夹：改名或删文件夹（页挪到上一层，页本身一字不动）
 
 
 def test_tools_module_never_imports_deletes():

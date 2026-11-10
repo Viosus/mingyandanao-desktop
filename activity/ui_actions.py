@@ -125,10 +125,18 @@ def resolve(action: str, args: dict) -> tuple[str, dict, str]:
         if tab and tab not in ("remarks", "normalize", "skills", "pages", "industry", "memory"):
             return ("", {}, f"知识库里只有 normalize（归一词典）、skills（AI 规矩）、pages（公司知识）、"
                             f"industry（行业通识）和 memory（用户记忆）五个页签能用 focus_dict 打开，收到的是「{tab}」")
-        params: dict = {"focus": tab or "skills"}
+        # folder（2026-11-08 知识库文件夹）：公司知识 / 行业通识树上那一格（「工艺 / 钢化」「未分类」「全部」）。
+        # 没说哪个页签时落到公司知识；别的页签没有文件夹，带了也不认。这个文件夹在不在由知识库那一页判，
+        # 没有就把「没有「X」这个文件夹」那一句回给模型（`DictActivity._apply_tab`）
+        folder = str(args.get("folder") or "").strip()
+        if folder and tab not in ("", "pages", "industry"):
+            return ("", {}, f"只有 pages（公司知识）和 industry（行业通识）两个页签有文件夹，收到的是「{tab}」")
+        params: dict = {"focus": tab or ("pages" if folder else "skills")}
         keyword = str(args.get("keyword") or "").strip()
         if keyword:
             params["keyword"] = keyword
+        if folder:
+            params["folder"] = folder
         return ("dict", params, "")
 
     return ("", {}, f"界面还不支持「{action}」这个动作")

@@ -25,6 +25,22 @@
 - 私有桶：本模块不产生任何可访问链接。原先另有一个给界面预览准备的 `preview_url`（临时签名 URL），
   界面一次都没接过它（预览一律先 `materialize` 取回本机再开），只剩用例在调，2026-10-04 卡顿与瘦身第五波
   删了；`oss.signed_get_url` 照旧留在 OssClient 上，只给 `tools/oss_smoke.py` 冒烟用。
+
+知识库原件（2026-11-08，用户：「现在知识库所有的知识都没有储存原来的格式……所以需要 oss 的一个新分区存储」）
+------------------------------------------------------------------------------------------------
+拖进「公司知识」「行业通识」的那份原件也是 `files` 的一行（`doc_kind = kind = 'kb_original'`，判据只在
+`customer_overview.is_kb_original`），这里管它的几条：
+- **键在 kb 分区**：`key_prefix_for` 对 kb 行给 `<配置的前缀>kb/`（两家公司都落在 `erpf/blobs/kb/`），别的行照旧；
+  `_is_blob_key` 认得这一段——不认的话 kb 键静默不核哈希，缓存坏了也照样交出去。
+- **原件只读**：`upload_file` 对 kb 行核「这次要传的字节 sha256 == files.sha256」，对不上不传（传上去就是另一份内容
+  顶着原件的名义）；`resync_if_changed` 碰到 kb 行一律不回传（Excel 页、资源页「同步到云端」、AI `excel_set_cells`、
+  网页 excel_work 走的都是它）；`materialize` 对 kb 行跳过「本机改过还没回传」那一步（缓存被谁改了，下一次按哈希核出来重取），
+  还没上云、这一次也没传上去时，种子只在内容还是登记时那一份时才交出去（`_kb_seed_refusal`，2026-11-08 复核补的：
+  原先传不上去就把种子照交，云存储没配好时连核都没核）。
+- **补传分开**：`upload_pending` 不碰 kb 行——原件的种子只在登记它的那台机器上，别的机器去补传只会每半小时撞一次
+  「本机没有这份文件」、底栏跟着红；kb 行由 `bll/knowledge/originals.upload_missing` 只挑种子在本机的传。
+- `upload_file(content_path=)`：别的机器登记、还没上云的原件，这台机器拖进同一份时拿**这一份**补传（核同一道 sha），
+  那一行记着的 src_path 一个字不改。
 """
 
 from __future__ import annotations
@@ -44,10 +60,47 @@ def _log(msg: str) -> None:
 
 
 def _file_row(conn: sqlite3.Connection, file_id: int) -> dict | None:
+    # doc_kind 一起取（2026-11-08）：上传要按它分知识库原件与业务文件（键的分区、内容核对）
     row = conn.execute(
-        "SELECT id, sha256, src_path, archive_path, oss_key, kind, order_id, customer"
+        "SELECT id, sha256, src_path, archive_path, oss_key, kind, doc_kind, order_id, customer"
         " FROM files WHERE id = ?", (int(file_id),)).fetchone()
     return dict(row) if row is not None else None
+
+
+def _is_kb(row) -> bool:
+    """这一行是不是知识库原件。判据只在 `customer_overview.is_kb_original`（延迟 import：那个模块要读配置、
+    订单筛选，不让存储最底下这一层一导入就把它们带进来）。"""
+    if row is None:
+        return False
+    from bll.store.customer_overview import is_kb_original
+
+    return is_kb_original(row)
+
+
+#: kb 行这一次要传的字节与登记时的内容对不上（2026-11-08）：原件只读，传上去就是另一份内容顶着原件的名义
+KB_CONTENT_MISMATCH_SAID = "本机那份原件和登记时的内容对不上，没有上传。"
+#: `content_path` 给的那一份与这一行登记的内容对不上（业务文件那一支；现在只有知识库原件会给 content_path）
+GIVEN_CONTENT_MISMATCH_SAID = "这一份和登记时的内容对不上，没有上传。"
+#: `content_path` 给的那一份读不到
+GIVEN_CONTENT_UNREADABLE_SAID = "本机这一份读不到，没有上传。"
+#: kb 行不回传（2026-11-08）：原件只读，改过的那份留在本机，下一次取件按哈希核出来重取
+KB_NO_RESYNC_SAID = "这一份是知识库里的原件，不回传。"
+#: 原件还没上云、这一次也没传上去，本机那份种子却和登记时的内容对不上（2026-11-08 复核）：不拿它当原件交出去
+KB_SEED_CHANGED_SAID = "这份原件还没上云，本机那份和登记时的内容对不上，没有取用。"
+#: 同上，本机那份种子读不出来（核不了内容，也就不交）
+KB_SEED_UNREADABLE_SAID = "这份原件还没上云，本机那份读不出来。"
+#: 要改知识库原件时那一句（2026-11-08）：AI `excel_set_cells`、网页 Excel 页保存与「转成 xlsx」之前说，一格都不写。
+#: 放在这里是因为「原件只读」的口径在这个模块（上传核内容、不回传），两处调用方共用这一句
+KB_READONLY_SAID = "这一份是知识库里的原件，只能看，没有改。"
+
+
+def key_prefix_for(cfg: "oss.OssConfig", row) -> str:
+    """这一行的对象键前缀：知识库原件 `<配置的前缀>kb/`，别的行就是配置的前缀（2026-11-08）。
+
+    **从配置的前缀推**，不写死 `erpf/blobs/`：前缀是按公司下发的配置，两家现在都是 `erpf/blobs/`，
+    kb 原件跟着落在 `erpf/blobs/kb/`——锦绣前程那把密钥只许读写 `erpf/blobs/*`，另起顶层目录就写不进去。"""
+    prefix = str(getattr(cfg, "key_prefix", "") or "")
+    return prefix + oss.KB_SUBDIR if _is_kb(row) else prefix
 
 
 #: `_local_path_of` 的三种用途（2026-11-04 安全评估 A1 / A7）
@@ -367,12 +420,16 @@ def cache_path_for(cfg: "oss.OssConfig", oss_key: str) -> Path:
 
 
 def _is_blob_key(cfg: "oss.OssConfig", oss_key: str) -> str:
-    """这个键是不是 `oss.blob_key` 那种**内容寻址**键。是就返回键里那 64 位 sha256，否则空串。"""
+    """这个键是不是 `oss.blob_key` 那种**内容寻址**键。是就返回键里那 64 位 sha256，否则空串。
+
+    知识库原件的键在前缀后面多一段 `kb/`（2026-11-08，`key_prefix_for`）也认——不认的话 kb 键在 `expected_sha`
+    那里判成「核不了」，缓存里那份被改过也照样交出去。"""
     import re
 
     key = str(oss_key or "").strip()
     prefix = re.escape(str(cfg.key_prefix or ""))
-    m = re.match(rf"^{prefix}[0-9a-f]{{2}}/([0-9a-f]{{64}})(\.[^/]*)?$", key)
+    kb = re.escape(oss.KB_SUBDIR)
+    m = re.match(rf"^{prefix}(?:{kb})?[0-9a-f]{{2}}/([0-9a-f]{{64}})(\.[^/]*)?$", key)
     return m.group(1) if m else ""
 
 
@@ -435,7 +492,7 @@ def pending_count(conn: sqlite3.Connection) -> int:
     return int(row["n"] if row is not None else 0)
 
 
-_FULL_COLS = ("id, sha256, src_path, archive_path, oss_key, kind, order_id,"
+_FULL_COLS = ("id, sha256, src_path, archive_path, oss_key, kind, doc_kind, order_id,"
               " customer, mtime, size_bytes")
 
 
@@ -444,6 +501,7 @@ def _full_row(conn: sqlite3.Connection, row: dict) -> dict:
 
     界面那几处传过来的行来自各自的 SELECT，往往没有 `mtime` / `sha256`——
     而缓存核对与「本机改动」判定正靠这两列，缺了就会走错分支。
+    `doc_kind` 也以库为准（2026-11-08）：调用方交的旧行认不出知识库原件，取件就会按业务文件走「本机改过」那一步。
     """
     out = dict(row)
     fid = out.get("id")
@@ -458,18 +516,43 @@ def _full_row(conn: sqlite3.Connection, row: dict) -> dict:
     merged = dict(full)
     merged.update({k: v for k, v in out.items() if v not in (None, "")})
     # 这几列以库里为准：调用方的行可能是旧的（补传/回传之后库里已经变了）
-    for key in ("oss_key", "sha256", "mtime", "size_bytes", "kind"):
+    for key in ("oss_key", "sha256", "mtime", "size_bytes", "kind", "doc_kind"):
         merged[key] = full[key]
     return merged
 
 
+def _given_content(raw: str) -> tuple[bytes | None, str, str]:
+    """`upload_file(content_path=)` 给的那一份本机文件的字节。返回 (字节, 文件名, 读不到时的中文说明)。
+    网络路径、相对路径不碰（同 `_trusted_local` 的第 1 条：一碰 UNC 路径 Windows 就去连那台机器）。"""
+    if _remote_like(raw):
+        return None, "", GIVEN_CONTENT_UNREADABLE_SAID
+    path = Path(raw)
+    try:
+        if not path.is_absolute() or not path.is_file():
+            return None, "", GIVEN_CONTENT_UNREADABLE_SAID
+        return path.read_bytes(), path.name, ""
+    except OSError as exc:
+        _log(f"读不了给的那一份 {raw}: {exc!r}")
+        return None, "", GIVEN_CONTENT_UNREADABLE_SAID
+
+
 def upload_file(conn: sqlite3.Connection, file_id: int, *,
-                client: "oss.OssClient | None" = None, progress=None) -> tuple[bool, str]:
+                client: "oss.OssClient | None" = None, progress=None,
+                content_path: str = "") -> tuple[bool, str]:
     """把一份文件传到 OSS 并回填 `files.oss_key`。返回 (成功与否, 中文说明)。
 
     已有 oss_key 的直接返回成功；云存储没配好返回 False 并说明（**不是异常**，不拦流程）。
     `progress(已发字节, 总字节)` 原样交给 `oss.put_object`（2026-09-27 进度圈）；云上已有同键、
     根本不用传的那条路**不回调**——没发过一个字节，报「传完了」是假话，调用方按「这一份跳过」算。
+
+    知识库原件（2026-11-08，`customer_overview.is_kb_original`）：键落 kb 分区（`key_prefix_for`）；
+    这次要传的字节 sha256 必须等于 `files.sha256`，对不上不传（`KB_CONTENT_MISMATCH_SAID`）——原件只读，
+    种子被人改过、换过就不是登记时那一份了。
+
+    `content_path`（2026-11-08）：给了就读**这一份**本机文件当内容，不看这一行记着的 src_path / archive_path——
+    别的机器登记、还没上云的原件，记着的那条路径在这台机器上没有，只能拿这台机器自己的那一份补传。
+    读到的字节同样要 sha256 == `files.sha256`（对不上不传）；这一行的 src_path 一个字不改，mtime / 大小也不写
+    （那是登记那台机器上种子的样子，不是这一份的）。
     """
     row = _file_row(conn, file_id)
     if row is None:
@@ -481,13 +564,22 @@ def upload_file(conn: sqlite3.Connection, file_id: int, *,
     if cli is None:
         return False, oss.status_text()
 
-    # 内容有三个来源：本机实体、数据盘搬家后的重定位、插件记在 src_path 里的取件网址
-    data, name, why = content_for_upload(row)
+    given = str(content_path or "").strip()
+    kb = _is_kb(row)
+    if given:
+        data, name, why = _given_content(given)
+    else:
+        # 内容有三个来源：本机实体、数据盘搬家后的重定位、插件记在 src_path 里的取件网址
+        data, name, why = content_for_upload(row)
     if data is None:
         return False, why
 
     sha = sha256_bytes(data)
-    key = oss.blob_key(cli.cfg.key_prefix, sha, Path(name).suffix)
+    if kb or given:
+        # 只认登记时那一份内容（见上）。kb 行的 files.sha256 就是整份内容的哈希（`stores.register_kb_original`）
+        if sha != str(row.get("sha256") or "").strip().lower():
+            return False, (KB_CONTENT_MISMATCH_SAID if kb else GIVEN_CONTENT_MISMATCH_SAID)
+    key = oss.blob_key(key_prefix_for(cli.cfg, row), sha, Path(name).suffix)
     try:
         if not cli.object_exists(key):
             if progress is None:
@@ -502,7 +594,8 @@ def upload_file(conn: sqlite3.Connection, file_id: int, *,
     # 这是 `has_unsynced_local_change` 判「本机改过没回传」的唯一基准：没有基准就判不出来。
     # **内容来自取件网址时绝不写** —— 本机压根没有实体，写一个 mtime 就是编一个不存在的事实，
     # 而基准一旦是编的，判据就全错（erpf-cc 2026-09-12 提醒）。
-    local = _local_path_of(row, UPLOAD)
+    # 内容来自 `content_path` 给的那一份时也不写（2026-11-08）：那不是这一行记着的那个文件
+    local = "" if given else _local_path_of(row, UPLOAD)
     sets, params = ["oss_key = ?"], [key]
     if local:
         try:
@@ -530,13 +623,19 @@ def upload_pending(conn: sqlite3.Connection, *, limit: int = 200,
 
     `should_stop()` 回真就在两份之间停下（2026-10-04：退出程序时补传那条线程要等它停，
     一整批在慢线路上要好几分钟；传到一半的那一份照旧传完，不留半截）。
+
+    **知识库原件不在这里补传**（2026-11-08）：它的种子只在登记它的那台机器上，别的机器每一轮都来补传只会撞上
+    「本机没有这份文件」、底栏每半小时红一次。kb 行由 `bll/knowledge/originals.upload_missing` 只挑种子在本机的传。
     """
+    from bll.store.customer_overview import KB_ORIGINAL_KIND
+
     cli = oss.load_client()
     if cli is None:
         return 0, 0, oss.status_text()
     rows = conn.execute(
-        "SELECT id FROM files WHERE oss_key IS NULL OR oss_key = ''"
-        " ORDER BY id ASC LIMIT ?", (int(limit),)).fetchall()
+        "SELECT id FROM files WHERE (oss_key IS NULL OR oss_key = '')"
+        " AND (doc_kind IS NULL OR doc_kind <> ?)"
+        " ORDER BY id ASC LIMIT ?", (KB_ORIGINAL_KIND, int(limit))).fetchall()
     if not rows:
         return 0, 0, "没有待上传的文件，全都在云端了。"
     ok_n = bad_n = 0
@@ -579,6 +678,23 @@ def _put_cache(target: Path, data: bytes) -> bool:
     return True
 
 
+def _kb_seed_refusal(row: dict, local: str) -> str:
+    """还没上云、这一次也没传上去的知识库原件：本机那份种子能不能当原件交出去（2026-11-08 复核）。能交回空串，不能交回原因。
+
+    只对 kb 行（`_is_kb`）：业务文件那一条照旧交本机那份（它是人刚放进来、还没传上去的东西）。kb 行的 `files.sha256`
+    是登记时整份内容的哈希，种子被人改过、换过就不是原件了——`upload_file` 对它拒传，取件这一侧原先却照样把它交出去、
+    只接一句「还没上云」；云存储没配好时 `upload_file` 一个字节都不读就退回来，种子连核都没核。所以在这里自己核一次
+    （本机一次读盘，不走网）：对上了照旧交（计划「传不成交种子」），对不上、读不出都不交。"""
+    if not _is_kb(row):
+        return ""
+    try:
+        same = content_sha256(local) == str(row.get("sha256") or "").strip().lower()
+    except OSError as exc:
+        _log(f"读不了原件的种子 {local}: {exc!r}")
+        return KB_SEED_UNREADABLE_SAID
+    return "" if same else KB_SEED_CHANGED_SAID
+
+
 def materialize(conn: sqlite3.Connection, file_row: dict, *,
                 client: "oss.OssClient | None" = None, progress=None) -> tuple[str, str]:
     """把一条 files 记录变成**本机一个能打开的路径**。返回 (路径, 中文说明)；拿不到时路径为空串。
@@ -598,6 +714,7 @@ def materialize(conn: sqlite3.Connection, file_row: dict, *,
     1. **没有 `oss_key`** = 还没上云。有本体（本机文件 / 取件网址）就**先补传**、传成了按云端走；
        传不上去时本机那份只是暂时的种子，交出去但把「还没上云 + 为什么」说全；连本体都没有就
        空手而归并说清楚（2026-09-15 起不再把本机那份直接当读取结果——那是「本机为真」）。
+       知识库原件的种子只在内容还是登记时那一份时才交（`_kb_seed_refusal`，2026-11-08 复核）。
     2. **本机改过还没回传**（`has_unsynced_local_change`）→ **读本机那份**并提示同步。
        用户拍板：不覆盖、不弹窗——人刚改完的东西不能被云端的旧内容盖掉。
     3. **缓存命中且哈希对得上** → 用缓存（省流量的效果照旧有，只是不再拿它当真值）。
@@ -621,16 +738,26 @@ def materialize(conn: sqlite3.Connection, file_row: dict, *,
         src = str(row.get("src_path") or "").strip()
         fid = row.get("id")
         is_url = src.lower().startswith(("http://", "https://"))
-        if fid is not None and (local or is_url):
+        if fid is not None and local and _is_kb(row):
+            # 知识库原件交给 `originals.upload`（2026-11-08 终审）：传成了它把种子去掉只读、挪进缓存（本机不存两份）；
+            # 原先在这里直接 upload_file，种子留在 cache/kb 下、第 4 步又拷一份进缓存，从此一份原件在本机占两份
+            from bll.knowledge import originals
+
+            ok, said = originals.upload(conn, int(fid), client=client, progress=progress)
+        elif fid is not None and (local or is_url):
             if progress is None:
                 ok, said = upload_file(conn, int(fid), client=client)
             else:
                 ok, said = upload_file(conn, int(fid), client=client, progress=progress)
+        if fid is not None and (local or is_url):
             if ok:
                 row = _full_row(conn, {"id": int(fid)})
                 key = str(row.get("oss_key") or "").strip()
                 local = _local_path_of(row)
             elif local:
+                refused = _kb_seed_refusal(row, local)
+                if refused:
+                    return "", refused
                 return local, f"这份文件还没上云（{said}），暂时读的是本机那份。"
             else:
                 return "", said
@@ -639,7 +766,9 @@ def materialize(conn: sqlite3.Connection, file_row: dict, *,
             return "", f"这份文件还没上云，本机也找不到（记录里写的是 {where}）。"
 
     # ---- 2. 本机改过、还没回传 ----
-    if has_unsynced_local_change(row, local):
+    # 知识库原件跳过这一步（2026-11-08）：原件只读、不回传，本机那份被谁改了都不是「人刚改完要留着」的东西，
+    # 照下面按哈希核缓存、核不上就重取
+    if not _is_kb(row) and has_unsynced_local_change(row, local):
         return local, "本机改过这份文件、还没同步到云端，打开的是本机那份。"
 
     cache = cache_path_for(cfg, key)
@@ -700,7 +829,8 @@ def ensure_local(conn: sqlite3.Connection, file_row: dict, *,
     return materialize(conn, file_row, client=client, progress=progress)
 
 
-_RESYNC_COLS = "id, sha256, src_path, archive_path, oss_key, order_id, mtime, size_bytes"
+#: doc_kind 一起取（2026-11-08）：知识库原件不回传，`rows_for_resync` 交出去的行要认得出它
+_RESYNC_COLS = "id, sha256, src_path, archive_path, oss_key, doc_kind, order_id, mtime, size_bytes"
 
 #: 一条 `IN (...)` 里最多放几个 id（MySQL / SQLite 的参数个数都远大于它，取个整数好算批次）
 RESYNC_BATCH = 500
@@ -751,6 +881,9 @@ def resync_if_changed(conn: sqlite3.Connection, file_id: int, *,
     `on_moved(新路径)`（2026-10-12）：回传成功后缓存文件会被 `os.replace` 到按新内容取的键上，改的那份从此
     **换了路径**——Excel 页原先不知道，第二次保存就「找不到文件」。给了这个回调就在搬完之后把新路径交回去。
     回调抛了只记日志，不影响回传的结果。
+
+    **知识库原件不回传**（2026-11-08）：回 (False, `KB_NO_RESYNC_SAID`)，库与云端一个字不动——原件只读，
+    回传就是把改过的内容按新键传上去、把那一行的 sha256 / oss_key 换掉，原件从此就不是原件了。
     """
     if row is None:
         row = conn.execute(
@@ -758,6 +891,12 @@ def resync_if_changed(conn: sqlite3.Connection, file_id: int, *,
         if row is None:
             return False, "库里没有这条文件记录。"
     row = dict(row)
+    if "doc_kind" not in row:
+        # 调用方交的行没带 doc_kind（`rows_for_resync` 交的都带）：认不出是不是原件就查一下，不当它是业务文件
+        got = conn.execute("SELECT doc_kind FROM files WHERE id = ?", (int(file_id),)).fetchone()
+        row["doc_kind"] = (got["doc_kind"] if got is not None else "") or ""
+    if _is_kb(row):
+        return False, KB_NO_RESYNC_SAID
     local = str(local_path or "").strip() or _local_path_of(row, EDITED)
     if not local or not Path(local).is_file():
         return False, "本机没有这份文件的实体，没有可回传的内容。"

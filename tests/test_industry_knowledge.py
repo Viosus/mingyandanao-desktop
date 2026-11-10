@@ -139,12 +139,14 @@ def test_listing_splits_company_knowledge_and_industry() -> None:
     rule = Page(slug="r", title="规则", body="x", kind="rule")
     assert listing.belongs(rule, True) and not listing.belongs(rule, False, industry=True)
     cols = listing.columns(False, industry=True)
-    assert cols == ["编号", "状态", "来源", "提议人", "标题"]
+    # 2026-11-08 起「标题」前插一列「标签」（知识库文件夹与标签，`bll/knowledge/classify.py`）：行业通识 6 列
+    assert cols == ["编号", "状态", "来源", "提议人", "标签", "标题"]
     gb.db_id = 10
     from bll.knowledge.model import SOURCE_ZH, STATUS_ZH
 
     assert listing.row_values(gb, False, industry=True) == ["10", STATUS_ZH["confirmed"], SOURCE_ZH[gb.source], "",
-                                                             gb.title]
+                                                             "", gb.title]
+    assert listing.row_values(gb, False, industry=True, tags=("中空", "国标"))[cols.index("标签")] == "中空、国标"
     assert len(listing.row_values(gb, False, industry=True)) == len(cols)
     assert listing.row_values(ours, False)[listing.columns(False).index("类型")] == "参考资料"
     assert listing.empty_fact("", "", industry=True) == "没有行业通识的资料。"
@@ -325,7 +327,7 @@ def test_the_industry_tab_lists_only_industry_and_moves_pages_back_and_forth(pag
     assert titles == ["GB/T 99999-2025 钢化玻璃"]
     heads = [page._industry.table.horizontalHeaderItem(c).text()                   # noqa: SLF001
              for c in range(page._industry.table.columnCount())]                   # noqa: SLF001
-    assert heads == ["编号", "状态", "来源", "提议人", "标题"]
+    assert heads == ["编号", "状态", "来源", "提议人", "标签", "标题"]
     assert page._industry.feature_filter.isHidden()                                # noqa: SLF001
     page.apply_params({"focus": "pages"})
     shown = [p.title for p in page._pages.rows]                                    # noqa: SLF001

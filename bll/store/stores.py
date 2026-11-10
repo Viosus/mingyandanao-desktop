@@ -8,12 +8,18 @@
 同样过翻译；翻出来的 `INSERT … VALUES(%s,…)` 能被 PyMySQL 认成一条多行 INSERT，测试锁着），
 读明细按 `IN (…)` 每批至多 900 个 id（Win7 那套 Python 3.8 自带的 SQLite 一条语句最多 999 个参数）。
 口径一个字没动：行的先后（按 id）、`_line_amount`、发现的 file_id 对照都照旧。
+
+2026-11-08 知识库原件（用户：「现在知识库所有的知识都没有储存原来的格式……所以需要 oss 的一个新分区存储」）：
+原件也登记在 `files`（`register_kb_original` / `find_kb_original`，`doc_kind = kind = 'kb_original'`）。
+业务那几步一律不碰它：`register_file` 的去重与补单号、`order_of_file`（导合同「认文件」）、`_file_id_index`
+（核对发现的 file_id 对照）都不认 kb 行；`set_doc_kind` 既不改 kb 行、也不许把哪一行改成原件。
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from pathlib import Path
 
@@ -170,11 +176,15 @@ def order_of_file(conn: sqlite3.Connection, src_path: str | Path) -> int | None:
     按 sha256 而不是路径找——同一份合同从共享盘导一次、又从下载目录导一次，
     路径不同但内容一样，那是同一份文件（`register_file` 的幂等键是 sha256+路径，
     路径变了就会多一条 files 行，所以这里不能跟着它按路径找）。
+    知识库原件不算（2026-11-08）：同一份内容拖进过知识库，不等于它挂在哪一单上（还停在 1.13.0 的电脑能给原件挂单）。
     """
+    from bll.store.customer_overview import KB_ORIGINAL_KIND
+
     sha = file_sha256(src_path)
     row = conn.execute(
         "SELECT order_id FROM files WHERE sha256 = ? AND order_id IS NOT NULL"
-        " ORDER BY id LIMIT 1", (sha,)).fetchone()
+        " AND (doc_kind IS NULL OR doc_kind <> ?)"
+        " ORDER BY id LIMIT 1", (sha, KB_ORIGINAL_KIND)).fetchone()
     return int(row["order_id"]) if row is not None else None
 
 
@@ -195,10 +205,16 @@ def register_file(
     格式页转出来的产物在转换那一刻就已经登记过一次（那时还没挂单），人再点「存进本单」时原先只拿到旧 id 就返回，单号一直是空的，界面却照样报
     「已存进合同号 X 名下并上云」——说了一件没发生的事。已经挂在别的单上的不动，
     那要由人去「改归属」，不该被一次导出悄悄改掉。
+
+    **去重不认知识库原件**（2026-11-08）：撞上同 sha、同路径的原件行就另登记一行业务文件——原件那一行既不许被
+    补上单号，也不许被 `register_export` / 导入接着改成别的单据类型（`set_doc_kind` 那道闸管不到这几条直写的 SQL）。
     """
+    from bll.store.customer_overview import KB_ORIGINAL_KIND
+
     sha = file_sha256(src_path)
     row = conn.execute(
-        "SELECT id, order_id FROM files WHERE sha256 = ? AND src_path = ?", (sha, str(src_path))
+        "SELECT id, order_id FROM files WHERE sha256 = ? AND src_path = ?"
+        " AND (doc_kind IS NULL OR doc_kind <> ?)", (sha, str(src_path), KB_ORIGINAL_KIND)
     ).fetchone()
     if row is not None:
         fid = int(row["id"])
@@ -275,6 +291,58 @@ def register_export(
 
         print(f"[export] 登记导出文件失败 {path}: {exc!r}", file=sys.stderr, flush=True)
         return None
+
+
+# ---------------------------------------------------------------- 知识库原件（2026-11-08）
+
+#: 整份内容的 sha256（小写十六进制 64 位）
+_SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+
+#: 原件那几列（`find_kb_original` 交回的那一份）
+_KB_COLS = ("id, sha256, src_path, archive_path, oss_key, kind, doc_kind, order_id, customer,"
+            " mtime, size_bytes, parse_status, created_at")
+
+
+def register_kb_original(conn: sqlite3.Connection, *, sha256: str, src_path: str,
+                         size_bytes: int | None, mtime: float | None) -> int:
+    """登记一份知识库原件：`files` 插一行，返回它的 id。**不提交**（调用方管事务边界，同 `register_file`）。
+
+    这一行的样子（计划第二节「一行 files」）：`doc_kind = kind = 'kb_original'`（`customer_overview.KB_ORIGINAL_KIND`）——
+    `kind` 不写按内容判出的 drawing / image：核对的 `from_db.load_drawings(conn, None)` 全库扫 `kind LIKE '%drawing%'`、
+    阶段条全库数 `kind = 'image'`，写了原件就混进业务里去了。`order_id` 空、`customer` 空、`parse_status` 'registered'；
+    `sha256` 是**整份内容**的哈希（上传时 `blobs.upload_file` 按它核：对不上不传）；`size_bytes` / `mtime` 记的是种子拷贝的样子；
+    `src_path` 是种子拷贝的位置（`<data_root>/cache/kb/<桶>/<sha 前 16 位>/<原名>`，由调用方定）。
+    **不去重**——先 `find_kb_original`，没有才来这里；**不写更改记录**（原件不是哪一单的事，知识页那边自己记来历）。
+    指纹不像 sha256、路径空着：抛 ValueError（中文），调用方（`bll/knowledge/originals.register`）接住说一句。"""
+    from bll.store.customer_overview import KB_ORIGINAL_KIND
+
+    sha = str(sha256 or "").strip().lower()
+    if not _SHA_RE.match(sha):
+        raise ValueError("原件的内容指纹不对，没有登记。")
+    src = str(src_path or "").strip()
+    if not src:
+        raise ValueError("原件放在本机哪儿没有给，没有登记。")
+    size = int(size_bytes) if size_bytes is not None else None
+    stamp = float(mtime) if mtime is not None else None
+    cur = conn.execute(
+        "INSERT INTO files(order_id, sha256, src_path, archive_path, kind, parse_status, parsed_json,"
+        " doc_kind, mtime, size_bytes, customer) VALUES(NULL,?,?,?,?,?,?,?,?,?,?)",
+        (sha, src, "", KB_ORIGINAL_KIND, "registered", "{}", KB_ORIGINAL_KIND, stamp, size, ""))
+    return int(cur.lastrowid)
+
+
+def find_kb_original(conn: sqlite3.Connection, sha256: str) -> dict | None:
+    """这份内容（整份 sha256）登记过的知识库原件——同一 sha 有几行时交最新那一行；没有、指纹不像 sha256 交 None。
+    只认 `doc_kind = 'kb_original'` 的行：业务那一边同样内容的文件（资源页导进来的合同）不算。"""
+    from bll.store.customer_overview import KB_ORIGINAL_KIND
+
+    sha = str(sha256 or "").strip().lower()
+    if not _SHA_RE.match(sha):
+        return None
+    row = conn.execute(
+        f"SELECT {_KB_COLS} FROM files WHERE doc_kind = ? AND sha256 = ? ORDER BY id DESC LIMIT 1",
+        (KB_ORIGINAL_KIND, sha)).fetchone()
+    return dict(row) if row is not None else None
 
 
 def save_material_list(
@@ -478,9 +546,13 @@ def _norm_path(path: str) -> str:
 
 
 def _file_id_index(conn: sqlite3.Connection) -> dict[str, int]:
-    """源文件路径（归一后）→ files.id。原件与归档副本都进索引。"""
+    """源文件路径（归一后）→ files.id。原件与归档副本都进索引。
+    知识库原件不进（2026-11-08）：核对发现指着的是业务单据，对上一份原件的种子路径就成了「打开所属文件」打开知识库里的东西。"""
+    from bll.store.customer_overview import KB_ORIGINAL_KIND
+
     index: dict[str, int] = {}
-    for row in conn.execute("SELECT id, src_path, archive_path FROM files"):
+    for row in conn.execute("SELECT id, src_path, archive_path FROM files"
+                            " WHERE doc_kind IS NULL OR doc_kind <> ?", (KB_ORIGINAL_KIND,)):
         for key in (row["src_path"], row["archive_path"]):
             norm = _norm_path(str(key or ""))
             if norm:
@@ -514,19 +586,32 @@ def order_stats_text(conn: sqlite3.Connection) -> str:
     return f"订单 {orders} 个，任务单 {sheets} 张，文件 {files} 份"
 
 
+#: `set_doc_kind` 碰到知识库原件那一行（2026-11-08）：原件只读，改成别的类型它就跑到业务那一边去了
+KB_KIND_LOCKED_SAID = "这一份是知识库里的原件，单据类型没有改。"
+#: 要把哪一行改成「知识库原件」（2026-11-08）：原件只由知识库导入时登记（`register_kb_original`），不靠改类型变出来
+KB_KIND_RESERVED_SAID = "「知识库原件」只在知识库导入时登记，单据类型没有改。"
+
+
 def set_doc_kind(conn: sqlite3.Connection, file_id: int, doc_kind: str) -> str:
     """改一份文件的单据类型（2026-09-07 用户第 1 条「单据类型需要可以编辑」）。
-    值只能是 customer_overview.DOC_KIND_ZH 里登记过的类型码；改动进变更日志。返回中文结果。"""
+    值只能是 customer_overview.DOC_KIND_ZH 里登记过的类型码；改动进变更日志。返回中文结果。
+
+    知识库原件两个方向都拒（2026-11-08）：原件那一行不改（`KB_KIND_LOCKED_SAID`），哪一行都不许改成原件
+    （`KB_KIND_RESERVED_SAID`）——「知识库原件」在 DOC_KIND_ZH 里只为了按码翻中文，不是一种能挑的类型。"""
     from bll.store import changelog
-    from bll.store.customer_overview import DOC_KIND_ZH, doc_kind_zh
+    from bll.store.customer_overview import DOC_KIND_ZH, KB_ORIGINAL_KIND, doc_kind_zh
 
     kind = (doc_kind or "").strip()
     if kind not in DOC_KIND_ZH:
         return f"「{kind or '（空）'}」不是已登记的单据类型，没有改。"
+    if kind == KB_ORIGINAL_KIND:
+        return KB_KIND_RESERVED_SAID
     row = conn.execute("SELECT doc_kind, order_id FROM files WHERE id = ?", (int(file_id),)).fetchone()
     if row is None:
         return f"没有 id 为 {file_id} 的文件。"
     old = str(row["doc_kind"] or "")
+    if old == KB_ORIGINAL_KIND:
+        return KB_KIND_LOCKED_SAID
     if old == kind:
         return f"单据类型还是「{DOC_KIND_ZH[kind]}」，没有改动。"
     # 旧值翻中文走 `doc_kind_zh`（2026-09-24 P6 复核）：原先是 `DOC_KIND_ZH.get(old, old)`，

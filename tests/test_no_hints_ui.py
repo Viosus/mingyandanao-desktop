@@ -526,6 +526,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/check/orchestrate.py",
     # 2026-11-02 整理页「放进云文件夹」：结果那几句（建单没成、哪几份没挪）
     "bll/formats/to_folder.py",
+    # 2026-11-08 知识库文件夹、标签与原件：分类动作的结果句、原件那一格与「原件没存上」、整理分类没成的原因
+    "bll/knowledge/classify.py", "bll/knowledge/originals.py", "bll/knowledge/sorting.py",
 )
 
 

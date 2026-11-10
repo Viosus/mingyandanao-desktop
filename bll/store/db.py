@@ -682,6 +682,46 @@ CREATE TABLE IF NOT EXISTS {name} (
 )
 """
 
+# ── 知识库的文件夹与标签（2026-11-08，用户：「现在知识库所有的知识都没有储存原来的格式，且所有知识都没有被分类，
+# 所以需要 oss 的一个新分区存储，也需要一个用文件夹和 tag 分类的知识管理格式。」计划见代码地图 18 号文档） ──
+# 只管「公司知识」「行业通识」两个页签；唯一写入口 `bll/knowledge/classify.py`。**分类一个字都不写 `knowledge_pages`**
+# （写了就把页退回待确认，老客户端也会看见改动），所以另起两张可选表：
+# - `knowledge_folders`：两棵树，`section` = 页签键 `pages`（公司知识）/ `industry`（行业通识）；顶层 `parent_id = 0`
+#   （不用 NULL：唯一索引放过多个 NULL）。同一层按 `name_key`（NFKC + casefold + 空白归一）不重名，唯一索引兜住多机并发。
+#   `sort_order` 现在都是 0（按名字排），留给以后手动排序——共库上 erpf_app 没有 ALTER，后加一列又要再找一次管理员。
+# - `knowledge_labels`：一页一行，按 `page_ref` = `Page.id` 认（`db:N` / `shipped:<文件>/<slug>` / `local:<文件>/<slug>`：
+#   库里的编号永不复用、随程序发与本机文件的页也能分类）。`folder_id` 0 = 未分类；`tags` 是 `model.join_terms` 拼的一串。
+#   `orig_sha256` / `orig_name` 是这一页原件的冗余指纹：`files` 那一行被还停在 1.13.0 的 Win7 删掉或改掉之后，
+#   按 sha 推得出 kb 分区里的对象键、找得回来。
+# 两张都是可选表（`_OPTIONAL_TABLES`）：管理员建之前客户端照常连库，只是建不了文件夹、存不了标签。
+# MySQL 侧 `name_key` / `page_ref` 用 `utf8mb4_bin`（见 `_MYSQL_COLUMN_TYPES`）：建表缺省的 utf8mb4_0900_ai_ci 不分大小写重音，
+# 与程序的判法对不上——程序认作两个名字的，唯一索引会当成同一个拒掉。
+_KNOWLEDGE_FOLDERS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    section TEXT NOT NULL DEFAULT 'pages',
+    parent_id INTEGER NOT NULL DEFAULT 0,
+    name TEXT NOT NULL DEFAULT '',
+    name_key TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours')),
+    updated_by TEXT NOT NULL DEFAULT ''
+)
+"""
+_KNOWLEDGE_LABELS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    page_ref TEXT NOT NULL DEFAULT '',
+    folder_id INTEGER NOT NULL DEFAULT 0,
+    tags TEXT NOT NULL DEFAULT '',
+    orig_sha256 TEXT NOT NULL DEFAULT '',
+    orig_name TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours')),
+    updated_by TEXT NOT NULL DEFAULT ''
+)
+"""
+
 #: 规则中心那五张，**必需**（`_TABLES`）：读规则的地方 2026-10-09 起都走它们。开发那几笔先挂在可选表下，
 #: 切换这一笔挪进必需——所有电脑同一天升级、管理员先建表并跑 `--migrate-rules`（用户 2026-10-09 拍板）。
 _RULE_TABLES: dict[str, str] = {
@@ -708,6 +748,8 @@ _OPTIONAL_TABLES: dict[str, str] = {
     "inbox_facts": _INBOX_FACTS_TABLE_SQL,               # 2026-09-28 AI 收件箱：模型读到的
     "quote_docs": _QUOTE_DOCS_TABLE_SQL,                 # 2026-10-21 独立报价功能：报价单
     "quote_versions": _QUOTE_VERSIONS_TABLE_SQL,         # 同上：报价单每一版的计算明细
+    "knowledge_folders": _KNOWLEDGE_FOLDERS_TABLE_SQL,   # 2026-11-08 知识库的文件夹（公司知识 / 行业通识两棵树）
+    "knowledge_labels": _KNOWLEDGE_LABELS_TABLE_SQL,     # 同上：每一页在哪个文件夹、带哪些标签、原件指纹
 }
 
 _TABLES: dict[str, str] = {
@@ -823,6 +865,10 @@ _INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_rconflicts_a ON rule_conflicts(a_ref)",
     "CREATE INDEX IF NOT EXISTS idx_rconflicts_b ON rule_conflicts(b_ref)",
     "CREATE INDEX IF NOT EXISTS idx_rusage_ref ON rule_usage(ref, at)",
+    # 知识库的文件夹与标签（2026-11-08）：同一棵树的同一层不重名（按 name_key，几台机器同时建也撞得出来）；
+    # 一页只有一行分类（按 page_ref）。两条都是普通的唯一索引——不用部分索引（dbapi 翻译时会去掉 UNIQUE）
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_kfolders_sibling ON knowledge_folders(section, parent_id, name_key)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_klabels_ref ON knowledge_labels(page_ref)",
 )
 
 # 建表之后要补的列：{表名: {列名: 列定义}}。
@@ -966,6 +1012,12 @@ _MYSQL_COLUMN_TYPES: dict[str, str] = {
     "rule_conflicts.status": "VARCHAR(32)",
     "rule_usage.ref": "VARCHAR(191)",
     # rule_events.at / rule_usage.at 不用列：带 datetime('now') 默认值的时间列由 dbapi 的时间列规则统一给 VARCHAR(32)
+    # 知识库的文件夹与标签（2026-11-08）：`dbapi._mysql_column` 原样照抄类型串，排序规则跟着类型走。
+    # name_key / page_ref 要**逐字节比**（utf8mb4_bin）：表缺省的 utf8mb4_0900_ai_ci 不分大小写、不分重音，
+    # 程序按 NFKC + casefold 认作两个的名字（或 page_ref 里大小写不同的 slug）会被唯一索引当成同一个拒掉
+    "knowledge_folders.section": "VARCHAR(16)",
+    "knowledge_folders.name_key": "VARCHAR(100) COLLATE utf8mb4_bin",
+    "knowledge_labels.page_ref": "VARCHAR(191) COLLATE utf8mb4_bin",
 }
 
 #: 只有 MySQL 才有的语句（sqlite 的 DDL 翻不出来那几条）：(索引名, 表名(不带前缀), 语句模板)。

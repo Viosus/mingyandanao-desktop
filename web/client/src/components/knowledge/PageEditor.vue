@@ -4,14 +4,23 @@
      「正在改」那一行、历史版本、冲突那个框都由服务端 `bll/knowledge/maintain` 交（电脑版同一份）。存是后台任务（规则要先让 AI 定阶段）。
      冲突那个框里「对照着改」开两栏的对照窗（电脑版 activity/rule_conflict_window.py）：左这一条、右跟它打架的那一条，摆打架的那一句。
      2026-11-05 对齐电脑版：「适用」换成收件核对时锁住版式 / 阶段 / 客户 / 命中词 / 归属 / 级别、空正文摆六行骨架、换回来照摆原值；
-     换成报价时阶段钉成报价、灰着；「客户」那一格打几个字下面列出名字里带着这几个字的客户（名册服务端交）。 -->
+     换成报价时阶段钉成报价、灰着；「客户」那一格打几个字下面列出名字里带着这几个字的客户（名册服务端交）。
+     2026-11-08 公司知识 / 行业通识多三格（电脑版 knowledge_classify_pane 的 build_label_row / build_original_row 同一份）：
+     - 「标题」下面「文件夹」（未分类 + 平铺的路径，悬停是全路径——数据）与「标签」（几个都行，候选是他看得见的那几页上已有的标签）；
+       两张表没建时这两格不摆；改不动这一页分类的人灰着（不说为什么）；新的一页缺省放在树上选中的那个文件夹；
+     - 正文下面「原件　<数据>　[打开][下载][补上原件 | 换一份]」：打开走现有的预览窗（components/FilePreview.vue），下载就是下载；
+       补上 / 换一份先把文件交进暂存拿号，再起一件任务挂上（knowledge/original；换一份另登记一行，旧的不动）。
+       随程序发 / 本机文件里的页、还没存的新页不摆这一排。 -->
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { api, errorText } from '../../api'
+import { downloadFile } from '../../files'
 import { postAndWait } from '../../inbox/run'
 import { zh } from '../../locale/zh-CN'
-import type { KnowledgeRow, MenuEntry } from '../../types'
+import type { KbOriginal, KnowledgeRow, MenuEntry, PreviewTarget } from '../../types'
+import { pickFiles, uploadFiles } from '../../uploads'
 import ContextMenu from '../ContextMenu.vue'
+import FilePreview from '../FilePreview.vue'
 
 interface Opt { key: string | number; label: string }
 interface Other {
@@ -34,19 +43,45 @@ interface Editor {
   pair: Pair | null
   /** 「客户」那一格的名册（数据，2026-11-05，同电脑版 QCompleter 那一份 `customer_overview.customer_choices`） */
   customers?: string[]
+  /** 文件夹、标签与原件（2026-11-08，公司知识 / 行业通识；`knowledge_maintain._classify_editor`） */
+  classify_ok?: boolean
+  folders?: { key: number; label: string }[]
+  vocabulary?: string[]
+  folder_id?: number
+  tags?: string[]
+  can_label?: boolean
+  original?: KbOriginal | null
+  original_cell?: string
+  original_tip?: string
+  can_attach?: boolean
 }
 
 /** 收件规则锁住的那几格换进去之前的值（换回来照摆，同电脑版 `_locked_values`） */
 interface Locked { layout: string; stage: string; owner: string; priority: number; customer: string; terms: string }
 
-const props = defineProps<{ open: boolean; tab: string; row: KnowledgeRow | null; rows: KnowledgeRow[] }>()
-const emit = defineEmits<{ (e: 'close'): void; (e: 'done', said: string, ok: boolean): void }>()
+const props = defineProps<{
+  open: boolean
+  tab: string
+  row: KnowledgeRow | null
+  rows: KnowledgeRow[]
+  /** 新的一页缺省放进哪个文件夹（树上选中的那一格；0 / 不给 = 未分类） */
+  folderId?: number
+}>()
+const emit = defineEmits<{
+  (e: 'close'): void
+  (e: 'done', said: string, ok: boolean): void
+  /** 补上 / 换了原件（编辑小窗开着不关，列表安静地重列一次） */
+  (e: 'changed', said: string): void
+}>()
 
 const rules = computed(() => props.tab === 'skills')
 const editor = ref<Editor | null>(null)
 const f = reactive({ title: '', body: '', feature: 'any', layout: 'any', stage: 'global', kind: 'doc', priority: 2,
   owner: '', customer: '', terms: '' })
 const readout = ref('')
+/** 文件夹（编号，0 = 未分类）与标签那两格（2026-11-08，公司知识 / 行业通识） */
+const fFolder = ref(0)
+const fTags = ref<string[]>([])
 const said = ref('')
 const bad = ref(false)
 const saving = ref(false)
@@ -88,8 +123,89 @@ async function load() {
     }
     beforeInbox = null
     readout.value = props.row?.readout ?? ''
+    // 文件夹与标签：这一页现在在哪、带哪些；新的一页放在树上选中的那个文件夹（不在这一棵树上就是未分类）
+    if (got.classify_ok) {
+      const want = props.row ? Number(got.folder_id ?? 0) : Number(props.folderId ?? 0)
+      fFolder.value = (got.folders ?? []).some((o) => o.key === want) ? want : 0
+      fTags.value = props.row ? [...(got.tags ?? [])] : []
+    } else {
+      fFolder.value = 0
+      fTags.value = []
+    }
   } catch (err) {
     if (mine === seq) say(errorText(err), true)
+  }
+}
+
+// ---- 文件夹、标签与原件（2026-11-08） ----
+
+const attaching = ref(false)
+const preview = ref<PreviewTarget | null>(null)
+/** 标签框里一个与下一个之间认哪几种分隔（同电脑版补全那一份：顿号、逗号、分号） */
+const TAG_SEPARATORS = ['、', ',', '，', ';', '；']
+
+const showLabels = computed(() => !rules.value && !!editor.value?.classify_ok)
+/** 原件那一排：只给库里的页（随程序发 / 本机文件里的页、还没存的新页不摆） */
+const showOriginal = computed(() => !rules.value && !!editor.value && props.row?.db_id !== null
+  && props.row?.db_id !== undefined)
+const labelLocked = computed(() => !editable.value || !editor.value?.can_label)
+const folderOptions = computed(() => (editor.value?.folders ?? []).map((o) => ({ value: o.key, label: o.label })))
+const folderTip = computed(() => (editor.value?.folders ?? []).find((o) => o.key === fFolder.value)?.label ?? '')
+const tagOptions = computed(() => (editor.value?.vocabulary ?? []).map((t) => ({ value: t, label: t })))
+const original = computed(() => editor.value?.original ?? null)
+
+function openOriginal() {
+  const o = original.value
+  if (o) preview.value = { id: o.file_id, file_name: o.name, preview: o.preview }
+}
+
+async function downloadOriginal() {
+  const o = original.value
+  if (!o) return
+  try {
+    await downloadFile(o.file_id, o.name)
+  } catch (err) {
+    say(errorText(err), true)
+  }
+}
+
+/** 原件那一格换成服务端现在的样子（补上 / 换了一份之后；编辑区里人改了一半的字不动） */
+async function refreshOriginal() {
+  if (!props.row) return
+  const q = new URLSearchParams({ tab: props.tab, edit_id: props.row.id })
+  try {
+    const got = await api<Editor>(`knowledge/editor?${q.toString()}`)
+    if (editor.value) {
+      Object.assign(editor.value, { original: got.original ?? null, original_cell: got.original_cell ?? '',
+        original_tip: got.original_tip ?? '', can_attach: !!got.can_attach })
+    }
+  } catch {
+    // 读不出就照旧摆（结果那一句已经说了挂没挂上）
+  }
+}
+
+/** 「补上原件 / 换一份」：挑一份文件 → 交进暂存拿号 → 任务挂上（换一份另登记一行，旧的不动） */
+async function attachOriginal() {
+  const row = props.row
+  if (!row || attaching.value) return
+  const files = await pickFiles({ multiple: false })
+  if (!files.length) return
+  attaching.value = true
+  try {
+    const [staged] = await uploadFiles(files.slice(0, 1))
+    const name = files[0].name || staged.name
+    say(zh.result.attachingOriginal(name))
+    const got = await postAndWait<{ result: string; ok: boolean }>('knowledge/original',
+      { tab: props.tab, id: row.id, token: staged.token, name })
+    say(got.result, !got.ok)
+    if (got.ok) {
+      await refreshOriginal()
+      emit('changed', got.result)
+    }
+  } catch (err) {
+    say(errorText(err), true)
+  } finally {
+    attaching.value = false
   }
 }
 
@@ -177,8 +293,10 @@ async function save() {
   if (!f.title.trim() || saving.value) return
   saving.value = true
   try {
+    // 文件夹与标签只在那两格摆着时交（没摆 = 不动，服务端收 None）
+    const labels = showLabels.value ? { folder_id: fFolder.value, tags: [...fTags.value] } : {}
     const got = await postAndWait<{ result: string; ok: boolean; id?: string }>('knowledge/save',
-      { tab: props.tab, edit_id: props.row?.id ?? '', fields: fields() })
+      { tab: props.tab, edit_id: props.row?.id ?? '', fields: fields(), ...labels })
     if (got.ok) {
       emit('done', got.result, true)
       emit('close')
@@ -290,6 +408,16 @@ async function saveSide(left: boolean) {
       <label class="field"><span>{{ zh.name.title }}</span>
         <a-input v-model:value="f.title" :disabled="!editable" :aria-label="zh.name.title" />
       </label>
+      <div v-if="showLabels" class="row labels">
+        <label class="field"><span>{{ zh.name.folder }}</span>
+          <a-select v-model:value="fFolder" :options="folderOptions" :disabled="labelLocked" :title="folderTip"
+                    :aria-label="zh.name.folder" />
+        </label>
+        <label class="field tags"><span>{{ zh.name.tags }}</span>
+          <a-select v-model:value="fTags" mode="tags" :options="tagOptions" :token-separators="TAG_SEPARATORS"
+                    :disabled="labelLocked" :aria-label="zh.name.tags" />
+        </label>
+      </div>
       <div class="row">
         <label class="field"><span>{{ zh.name.feature }}</span>
           <a-select v-model:value="f.feature" :options="opts(editor.choices.features)" :disabled="!editable"
@@ -332,6 +460,16 @@ async function saveSide(left: boolean) {
       <a-textarea v-model:value="f.body" :auto-size="{ minRows: 6, maxRows: 16 }" :placeholder="zh.ph.body"
                   :disabled="!editable" :aria-label="zh.name.body" />
       <div v-if="readout" class="note" data-kind="data">{{ readout }}</div>
+      <div v-if="showOriginal" class="original">
+        <span class="original-name">{{ zh.name.original }}</span>
+        <span class="original-cell" :title="editor.original_tip || editor.original_cell" data-kind="data"
+              data-name="kbOriginal">{{ editor.original_cell }}</span>
+        <a-button :disabled="!original" @click="openOriginal">{{ zh.name.open }}</a-button>
+        <a-button :disabled="!original" @click="downloadOriginal">{{ zh.name.download }}</a-button>
+        <a-button :disabled="!editor.can_attach" :loading="attaching" @click="attachOriginal">
+          {{ original ? zh.name.replaceOriginal : zh.name.attachOriginal }}
+        </a-button>
+      </div>
       <pre v-if="editor.workbench" class="workbench" data-kind="data">{{ editor.workbench }}</pre>
 
       <section v-if="pair" class="pair">
@@ -362,6 +500,8 @@ async function saveSide(left: boolean) {
     <ContextMenu :open="historyMenu.open" :x="historyMenu.x" :y="historyMenu.y" :items="historyMenu.items"
                  @pick="rollback" @close="historyMenu.open = false" />
   </a-drawer>
+
+  <FilePreview :file="preview" @close="preview = null" />
 
   <a-modal :open="compare.open && !!pair" :title="pair?.title" :footer="null" width="1000px" :mask-closable="false"
            @cancel="compare.open = false">
@@ -431,6 +571,30 @@ async function saveSide(left: boolean) {
   gap: 12px;
   align-items: center;
   flex-wrap: wrap;
+}
+
+.labels .tags {
+  flex: 2;
+}
+
+.original {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.original-name {
+  flex: none;
+}
+
+.original-cell {
+  flex: 1;
+  min-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
 }
 
 .note,

@@ -11,7 +11,8 @@
 
 **只读**：电脑版进文件夹那一趟还会回传本会话打开过的文件——那是写，网页不做；
 **没上云的文件网页上取不到**（`materialize` 对没有 `oss_key` 的行会先补传，那是写，而且本体在那台电脑的盘上、服务器上没有），
-照实说。
+照实说。例外（2026-11-08）：知识库原件还没上云、种子就在这台服务器上（网页上拖进知识库的那一份，`originals.local_seed`）——
+取件走 `materialize`（先补传，传不成交种子，种子核过内容才交），不再一律说取不到（`kb_seed_here`；预览窗那一路同一份判据）。
 第 7 期（2026-10-27）：卡片上那枚 AI 收件箱状态片、检索栏「收件状态」那一格、「按收件状态」排（状态片的字与级别来自这一家厂那一份
 `web/server/inbox.InboxHub`，颜色是 `card_text.INBOX_COLORS`）；列完订单把列着的单交给收件箱比指纹（同电脑版 `_inbox_scan`）；
 文件夹里多一个「AI收件箱」页签（里面的东西在 `web/server/routers/inbox.py`，进那一页签时当场零模型核对、改写订单状态那一步是写，
@@ -390,16 +391,31 @@ def _file_row(conn, fid: int) -> dict:
     row = conn.execute("SELECT * FROM files WHERE id = ?", (int(fid),)).fetchone()
     if row is None:
         raise not_found("要找的文件不存在，可能已经被删掉了。")
-    if int(fid) in hidden_file_ids(conn, [int(fid)]):
-        raise not_found(hidden_file_said() + "。")
-    return dict(row)
+    row = dict(row)
+    # 知识库原件按它自己那几条判、按原因说（2026-11-08）；这一行带着 doc_kind 交进去，不是原件就不多查
+    if int(fid) in hidden_file_ids(conn, [int(fid)], rows=[row]):
+        raise not_found(hidden_file_said(conn, int(fid)) + "。")
+    return row
+
+
+def kb_seed_here(row: dict) -> bool:
+    """这一行是知识库原件、还没上云、种子就在这台服务器上（2026-11-08，`originals.local_seed`：只认数据盘 `cache/` 下那一份）。
+    这种取件走 `blobs.materialize`（先补传，传不成交种子；种子和登记时的内容对不上不交）；别的机器登记、种子不在这里的照旧取不到。"""
+    from bll.store.customer_overview import is_kb_original
+
+    if not is_kb_original(row) or str(row.get("oss_key") or "").strip():
+        return False
+    from bll.knowledge import originals
+
+    return bool(originals.local_seed(row))
 
 
 @router.get("/files/{fid}/content")
 def file_content(fid: int, inline: bool = Query(False), user: WebUser = Depends(current_user)):
     """取一份文件：PDF 与图片在 `inline=1` 时交给浏览器直接看，其余一律下载（附件）。只读：没上云的照实说取不到——
     例外是这台服务器自己导出的产物（交付页、台账、表单出的单据）上云没成的：本体就在这个进程的导出目录里，照给
-    （`exports._local_product`：只认导出那几种、只认导出目录里的，第 2 期）。"""
+    （`exports._local_product`：只认导出那几种、只认导出目录里的，第 2 期）；还有种子在这台服务器上的知识库原件
+    （`kb_seed_here`，2026-11-08）。"""
     from bll.ai.tools import name_of
     from bll.store import blobs
 
@@ -409,9 +425,12 @@ def file_content(fid: int, inline: bool = Query(False), user: WebUser = Depends(
             from web.server.routers.exports import _local_product
 
             local = _local_product(row)
-            if local is None:
+            if local is not None:
+                path, said = str(local), ""
+            elif kb_seed_here(row):
+                path, said = blobs.materialize(conn, {"id": int(fid)})
+            else:
                 raise not_found(NOT_UPLOADED)
-            path, said = str(local), ""
         else:
             path, said = blobs.materialize(conn, {"id": int(fid)})
     if not path:

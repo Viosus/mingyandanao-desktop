@@ -9,6 +9,13 @@
 - 从文件导入（`.erpfkb.md`，公司知识 / 行业通识还收 PDF / Word）、拖文件进来（`doc_digest.import_all`，后台任务）、导出给别人。
 写库与权限的闸全在 `bll/rules/store` / `bll/knowledge/store`（`bll/auth/caps.py`），说那一句全在 `bll/knowledge/maintain.py`，
 两边一道闸、一句话。灰着的键不说为什么（铁律 12），不说 AI 怎么干的活（2026-10-15）。
+
+2026-11-08 文件夹、标签与原件（`bll/knowledge/classify.py` / `originals.py`）：
+- 编辑小窗多交文件夹的选项、标签的词表（只算他看得见的那几页上的，`classify.vocabulary`）、这一页现在在哪个文件夹、带哪些标签、
+  挂着的原件（看得见才交编号）；存走 `maintain.save_labelled`（两边共用：内容与分类都没变说「没有改动」，只改了分类不退回待确认）；
+- 拖进来 / 从文件导入带上树上选中的那个文件夹（`folder_id`；全部 / 未分类 = 不指定，落「未分类」）；「从文件导入」改成后台任务
+  （同拖进来；PDF / Word 要读全文、登记原件）；两种导入任务的尾巴上补传一轮原件（`knowledge.sweep_originals`）。
+文件夹的建 / 改名 / 删、放进文件夹、加 / 去标签、补上原件、整理分类在 `web/server/routers/knowledge_classify.py`。
 """
 
 from __future__ import annotations
@@ -39,6 +46,10 @@ class SaveBody(BaseModel):
     fields: dict = {}
     #: 冲突对照窗里存的：有「审核确认」的当场生效（用户 2026-10-12 拍板「有审核权限就存即生效」）
     confirm_now: bool = False
+    #: 文件夹（2026-11-08，公司知识 / 行业通识）：编号，0 = 未分类；None = 那一格没摆、不动（两张表没建、AI 规矩）
+    folder_id: int | None = None
+    #: 标签：几个标签；None = 那一格没摆、不动
+    tags: list[str] | None = None
 
 
 class IdsBody(BaseModel):
@@ -68,12 +79,16 @@ class ImportBody(BaseModel):
     tab: str = "pages"
     tokens: list = []
     owner: str = ""
+    #: 树上选中的那个文件夹（2026-11-08）：None / 0 = 不指定，落「未分类」
+    folder_id: int | None = None
 
 
 class DropBody(BaseModel):
     tab: str = "pages"
     tokens: list = []
     files: list = []
+    #: 同 `ImportBody.folder_id`：拖到页面上 = 树上选中的那一格，拖到树上某一格 = 那一格
+    folder_id: int | None = None
 
 
 class ReadoutBody(BaseModel):
@@ -118,6 +133,78 @@ def _who() -> str:
     return maintain.who_label()
 
 
+#: 知识导入的那两种后台任务（拖进来、从文件导入）：一个人同时只跑一件（同一份文件并着导两次会多出一份）
+IMPORT_KINDS = ("knowledge_drop", "knowledge_import")
+
+
+def _import_busy(state, user) -> bool:
+    return any(j.kind in IMPORT_KINDS and j.state not in ("done", "error", "stopped") for j in state.jobs.list(user.key))
+
+
+def _folder_arg(folder_id) -> int | None:
+    """浏览器交来的文件夹：正整数才算选了一个，别的（None、0、负数）都是「不指定」（落未分类）。"""
+    try:
+        fid = int(folder_id) if folder_id is not None and not isinstance(folder_id, bool) else 0
+    except (TypeError, ValueError):
+        fid = 0
+    return fid if fid > 0 else None
+
+
+def _folder_path(tab: str, folder_id) -> str:
+    """这一页签（= 这一棵树）上那个文件夹的路径（「工艺 / 钢化」）；不在、在另一棵树上、表没建、读不出都是空串。"""
+    fid = _folder_arg(folder_id)
+    if fid is None or tab not in ("pages", "industry"):
+        return ""
+    from bll.knowledge import classify
+
+    try:
+        with open_conn() as conn:
+            shelf = classify.load(conn)
+    except Exception:  # noqa: BLE001 - 问句里少一个文件夹名不该拦住导入
+        return ""
+    f = shelf.folders.get(fid) if shelf.ok else None
+    return shelf.path_text(fid) if f is not None and f.section == tab else ""
+
+
+def _classify_editor(tab: str, page) -> dict:
+    """编辑小窗那三格（2026-11-08，公司知识 / 行业通识）：文件夹的选项（平铺的路径）、标签的词表（他看得见的那几页上的，
+    `classify.vocabulary`）、这一页现在在哪、带哪些标签、改不改得动（`classify.can_label`；新的一页人人可）、挂着的原件
+    （`originals.describe`：看得见才交编号；那一格的字与悬停照 `originals.cell` / `cloud_text`）、能不能补上 / 换一份。
+    两张表没建：`classify_ok` 为假，浏览器不摆文件夹 / 标签两格（原件照常）。读不出不拦编辑小窗。"""
+    out = {"classify_ok": False, "folders": [], "vocabulary": [], "folder_id": 0, "tags": [], "can_label": False,
+           "original": None, "original_cell": "", "original_tip": "", "can_attach": False}
+    if tab not in ("pages", "industry"):
+        return out
+    from bll.knowledge import classify, originals
+    from web.server.routers.knowledge import original_json
+
+    try:
+        with open_conn() as conn:
+            shelf = classify.load(conn)
+            if shelf.ok:
+                out["classify_ok"] = True
+                out["folders"] = [{"key": int(fid), "label": path} for fid, path in shelf.choices(tab)]
+                out["vocabulary"] = classify.vocabulary(conn, shelf, section=tab)
+            if page is not None and page.db_id is not None:
+                orig = originals.describe(conn, [page], shelf=shelf).get(str(page.id))
+                out["original"] = original_json(orig)
+                out["original_cell"] = originals.cell(orig)
+                out["original_tip"] = originals.cloud_text(orig)
+                out["can_attach"] = classify.can_label([page])
+    except Exception:  # noqa: BLE001 - 分类与原件读不出：那几格不摆，编辑小窗照开
+        import logging
+
+        logging.getLogger(__name__).exception("编辑小窗的文件夹 / 标签 / 原件没读成")
+        return out
+    if page is None:
+        out["can_label"] = True                   # 新的一页：分类跟着存一次写好（`classify.label_new`，人人可）
+    elif shelf.ok:
+        out["folder_id"] = int(shelf.folder_of(page))
+        out["tags"] = list(shelf.tags_of(page))
+        out["can_label"] = classify.can_label([page])
+    return out
+
+
 @router.get("/knowledge/editor")
 def editor(tab: str = "skills", edit_id: str = "", user: WebUser = Depends(current_user)) -> dict:
     """编辑小窗那几格的选项（`maintain.editor_choices`）、能不能存、收件规则的六行骨架、开关；给了编号再交它的历史有没有、
@@ -133,7 +220,9 @@ def editor(tab: str = "skills", edit_id: str = "", user: WebUser = Depends(curre
                                               keep_inbox=bool(page is not None and rules and is_inbox_rule(page))),
            "caps": maintain.caps_for(rules), "skeleton": policy.skeleton() if rules else "",
            "owner": maintain.owner_name(), "history": False, "workbench": "", "pair": None,
-           "customers": _customer_names(tab)}
+           "customers": _customer_names(tab),
+           # 文件夹、标签与原件（2026-11-08）：只在公司知识 / 行业通识
+           **_classify_editor(tab, page)}
     if page is not None and rules:
         from web.server.routers.knowledge import conflicts_for, rows_for
 
@@ -218,7 +307,9 @@ def readout(body: ReadoutBody, user: WebUser = Depends(current_user)) -> dict:
 
 @router.post("/knowledge/save", dependencies=WRITABLE)
 def save(body: SaveBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
-    """存一条（后台任务：规则存之前让 AI 定阶段与级别，几秒）。做完交回 {result, ok, id}——`id` 是存下的那一条的新编号。"""
+    """存一条（后台任务：规则存之前让 AI 定阶段与级别，几秒）。做完交回 {result, ok, id}——`id` 是存下的那一条的新编号。
+    公司知识 / 行业通识连同文件夹与标签一起存（`maintain.save_labelled`，两边共用：内容与分类都没变说「没有改动」、只改了分类
+    只存分类、不退回待确认；只存了分类时不当场确认、不刷本机快照——装配与快照里没有分类）。"""
     from bll.knowledge import maintain
 
     _check_tab(body.tab)
@@ -237,6 +328,8 @@ def save(body: SaveBody, request: Request, user: WebUser = Depends(current_user)
     who = _who()
     review = maintain.can("KB_REVIEW")
     state = request.app.state.brain
+    folder_id = None if rules or body.folder_id is None else max(0, int(body.folder_id))
+    tags = None if rules or body.tags is None else [str(t) for t in body.tags]
 
     def work(job) -> dict:
         from bll.store import db
@@ -245,14 +338,16 @@ def save(body: SaveBody, request: Request, user: WebUser = Depends(current_user)
             maintain.judge_keys(page, fallback, should_stop=job.should_stop)
         conn = db.connect()
         try:
-            ok, said = maintain.store_page(conn, page, body.edit_id, rules=rules, who=who)
-            if ok:
+            saved = maintain.save_labelled(conn, page, body.edit_id, row=row, folder_id=folder_id, tags=tags,
+                                           rules=rules, who=who)
+            said = saved.said
+            if saved.ok and saved.content:
                 if body.confirm_now and review:
                     said = maintain.confirm_now(conn, page, said, rules=rules, edit_id=body.edit_id, who=who)
                 said = (said + " " + maintain.snapshot_said(conn)).strip()
         finally:
             conn.close()
-        return {"result": said, "ok": bool(ok), "id": str(page.id or "")}
+        return {"result": said, "ok": bool(saved.ok), "id": str(page.id or (row.id if row is not None else ""))}
 
     return {"job": state.jobs.submit(user.key, "knowledge_save", work, heavy=bool(ask)).id}
 
@@ -556,23 +651,49 @@ def use_merge(body: PairBody, user: WebUser = Depends(current_user)) -> dict:
 # ---------------------------------------------------------------- 导入 / 导出 / 拖文件进来
 
 @router.post("/knowledge/import", dependencies=WRITABLE)
-def import_file(body: ImportBody, user: WebUser = Depends(current_user)) -> dict:
+def import_file(body: ImportBody, request: Request, user: WebUser = Depends(current_user)) -> dict:
     """「从文件导入」：浏览器先把文件交进暂存拿号，这里收号（`maintain.import_file`：导进哪个页签就只收哪一类，公司知识 /
-    行业通识还收 PDF / Word，读成一页参考资料）。几份一起交照先后一份一份导、那几句接起来。"""
+    行业通识还收 PDF / Word，读成一页参考资料、登记原件、放进 `folder_id`）。2026-11-08 起是后台任务（同拖进来：PDF / Word
+    要读全文、上传原件，几十秒）：几份一起交照先后一份一份导、那几句接起来；尾巴上补传一轮原件。
+    归属只认「公司共享」与这个人自己（浏览器交来别人的登录名不算：那样能把页塞进别人的个人知识）。"""
     from bll.knowledge import maintain
     from web.server import staging
 
     _check_tab(body.tab)
     paths = staging.take(user, body.tokens)
-    said: list = []
-    for path in paths:
-        first = maintain.import_precheck(path)
-        if first:
-            said.append(first)
-            continue
-        said.append(_with_conn(lambda conn, p=path: maintain.import_file(
-            conn, p, rules=_rules(body.tab), industry=_industry(body.tab), owner=body.owner, who=_who())))
-    return {"result": " ".join(s for s in said if s), "ok": True}
+    state = request.app.state.brain
+    if _import_busy(state, user):
+        return {"job": "", "result": maintain.IMPORT_BUSY}
+    rules, industry, who = _rules(body.tab), _industry(body.tab), _who()
+    owner = body.owner if body.owner in ("", maintain.owner_name()) else ""
+    folder_id = None if rules else _folder_arg(body.folder_id)
+    app_state = request.app.state
+
+    def work(job) -> dict:
+        from bll.store import db
+        from web.server.routers.knowledge import sweep_originals
+
+        said: list = []
+        conn = db.connect()
+        try:
+            for i, path in enumerate(paths, start=1):
+                if job.should_stop():
+                    break               # 停下来的任务任务器记成「已停下」，这里不另说
+                job.progress(said=maintain.import_progress(i, len(paths), path.name), done=i, total=len(paths))
+                first = maintain.import_precheck(path)
+                if first:
+                    said.append(first)
+                    continue
+                said.append(maintain.import_file(conn, path, rules=rules, industry=industry, owner=owner, who=who,
+                                                 folder_id=folder_id))
+            if not rules:
+                sweep_originals(conn, app_state, should_stop=job.should_stop)
+        finally:
+            conn.close()
+        return {"result": " ".join(s for s in said if s), "ok": True}
+
+    job = state.jobs.submit(user.key, "knowledge_import", work, heavy=True)
+    return {"job": job.id, "result": maintain.import_started(len(paths))}
 
 
 @router.post("/knowledge/drop/ask", dependencies=WRITABLE)
@@ -585,7 +706,9 @@ def drop_ask(body: DropBody, user: WebUser = Depends(current_user)) -> dict:
     _check_tab(body.tab)      # 看不到这一段的人连问都不问（2026-11-08 安全评估：原先只看页签名）
     names = [str(f.get("name") or "") for f in body.files or [] if isinstance(f, dict)]
     names += [str(t.get("name") or "") for t in body.tokens or [] if isinstance(t, dict)]
-    title, text = maintain.import_question(names or ["文件"], maintain.noun_of(False, _industry(body.tab)))
+    # 选了文件夹（树上选中的那一格、或拖到的那一格）：问句里带着它——「把这 2 份文件导入公司知识「工艺 / 钢化」？」
+    title, text = maintain.import_question(names or ["文件"], maintain.noun_of(False, _industry(body.tab)),
+                                           folder=_folder_path(body.tab, body.folder_id))
     return {"title": title, "body": text, "ok_text": maintain.IMPORT_OK}
 
 
@@ -611,13 +734,16 @@ def drop(body: DropBody, request: Request, user: WebUser = Depends(current_user)
     lib_ids = [it.file_id for it in items if it.file_id is not None]
     if lib_ids:
         # 资源页拖来的库里的文件按编号收：先过「这个人看不看得见」那道闸（同 resources 的 /files/{n}/content），
-        # 看不见的一份都不取件、不登记——原先按编号就能把看不到的订单文件夹里的文件读进知识库
+        # 看不见的一份都不取件、不登记——原先按编号就能把看不到的订单文件夹里的文件读进知识库。
+        # 按第一份看不见的那一份说原因（知识库原件另有它的说法，`hidden_file_said(conn, fid)`，2026-11-08）
         from bll.store.customer_overview import hidden_file_ids, hidden_file_said
 
         with open_conn() as conn:
             hidden = hidden_file_ids(conn, lib_ids)
+            first_hidden = next((int(i) for i in lib_ids if int(i) in hidden), None)
+            why_hidden = hidden_file_said(conn, first_hidden) if hidden else ""
         if hidden:
-            raise forbidden(hidden_file_said() + "，没有导入。")
+            raise forbidden(why_hidden + "，没有导入。")
     tokens =[t for t in body.tokens or [] if isinstance(t, dict) and t.get("token")]
     if tokens:
         paths = staging.take(user, [t["token"] for t in tokens])
@@ -625,21 +751,24 @@ def drop(body: DropBody, request: Request, user: WebUser = Depends(current_user)
     if not items:
         raise bad_request("没有文件。")
     state = request.app.state.brain
-    for job in state.jobs.list(user.key):
-        if job.kind == "knowledge_drop" and job.state not in ("done", "error", "stopped"):
-            return {"job": "", "result": maintain.IMPORT_BUSY}
+    if _import_busy(state, user):
+        return {"job": "", "result": maintain.IMPORT_BUSY}
     who, viewer, industry = _who(), maintain.owner_name(), _industry(body.tab)
+    folder_id = _folder_arg(body.folder_id)
+    app_state = request.app.state
 
     def work(job) -> dict:
         from bll.knowledge import doc_digest
         from bll.store import db
+        from web.server.routers.knowledge import sweep_originals
 
         conn = db.connect()
         try:
             outs = doc_digest.import_all(
                 conn, items, updated_by=who, viewer=viewer, should_stop=job.should_stop,
                 progress=lambda i, n, name: job.progress(said=maintain.import_progress(i, n, name), done=i, total=n),
-                industry=True if industry else None)
+                industry=True if industry else None, folder_id=folder_id)
+            sweep_originals(conn, app_state, should_stop=job.should_stop)
         finally:
             conn.close()
         first = next((o.page_ids[0] for o in outs or () if getattr(o, "saved", 0) and o.page_ids), None)
@@ -662,5 +791,18 @@ def export(body: IdsBody, user: WebUser = Depends(current_user)) -> dict:
     if not pages:
         return {"result": f"表里没有可导出的{maintain.unit_word(rules)}。", "ok": False}
     name = "AI规则" if rules else ("行业通识" if _industry(body.tab) else "公司知识")
-    return {"text": export_text(pages, who=maintain.owner_name() or "本机"), "name": f"{name}{EXPORT_SUFFIX}",
+    shelf = None
+    if not rules:
+        # 公司知识 / 行业通识：文件头第二行带上这几页的文件夹、标签与原件指纹（2026-11-08，`pagefile.labels_line`，
+        # 同电脑版 `PagesPanel.export_pages`）。两张表读不出就不带（照没有分类导出，不说话）
+        from bll.knowledge import classify
+
+        try:
+            with open_conn() as conn:
+                got = classify.load(conn)
+            shelf = got if got.ok else None
+        except Exception:  # noqa: BLE001 - 库没开成：照没有分类导出（导出本来不连库也做得成）
+            shelf = None
+    return {"text": export_text(pages, who=maintain.owner_name() or "本机", shelf=shelf),
+            "name": f"{name}{EXPORT_SUFFIX}",
             "result": f"已导出 {len(pages)} {maintain.unit_of(rules)}。", "ok": True}

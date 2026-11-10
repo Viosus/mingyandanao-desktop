@@ -338,6 +338,30 @@ def test_right_click_on_file_and_task_rows_opens_no_connection_but_stays_enabled
         table.deleteLater()
 
 
+def test_a_knowledge_row_with_its_original_is_enabled_without_connecting(monkeypatch):
+    """知识库「公司知识」一行挂着原件（2026-11-08）：行里带着原件编号与原名（`originals.describe` 判过看得见），
+    「打开所属文件」「另存为…」亮着、一句库都不查；「另存为…」的缺省名是原名。"""
+    from bll.store import db as db_mod
+
+    def refuse(*a, **k):
+        raise AssertionError("弹菜单之前连了库")
+
+    monkeypatch.setattr(db_mod, "connect", refuse)
+    got: list = []
+    monkeypatch.setattr("activity.save_as.save_as", lambda parent, items, say=None: got.extend(items) or "")
+    row = {"id": "db:7", "title": "中空玻璃国标", "page_id": "db:7", "file_id": 41, "file_name": "GB-T 11944-2025.pdf"}
+    table, menu = _menu_table("knowledge_page", row, [])
+    built = menu.build_menu(QPoint(1, 1), only=[0])
+    act = _action(built, "打开所属文件")
+    save = _action(built, "另存为…")
+    assert act is not None and act.isEnabled()
+    assert save is not None and save.isEnabled()
+    save.trigger()
+    assert [(i.name, i.file_id) for i in got] == [("GB-T 11944-2025.pdf", 41)]
+    built.deleteLater()
+    table.deleteLater()
+
+
 def test_task_sheet_owner_file_is_resolved_on_click_in_the_background(monkeypatch, tmp_path):
     from activity import upload_tasks
     from bll.store import blobs

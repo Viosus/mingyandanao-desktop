@@ -68,6 +68,9 @@ TOOL_NAME_ZH = {
     "skill_get": "看一条规矩全文", "skill_reject": "驳回规矩", "skill_close": "关掉规矩",
     "skill_reopen": "重新打开规矩",
     "kb_page_get": "看公司知识全文", "kb_page_delete": "删除公司知识",
+    # 2026-11-08：知识库的文件夹与标签、把文件存进知识库（`bll/ai/kb_tools.py`）
+    "kb_folder_list": "看知识库文件夹", "kb_folder_create": "新建知识库文件夹", "kb_folder_edit": "改知识库文件夹",
+    "kb_page_classify": "给知识页分类", "kb_file_import": "把文件存进知识库",
     "search_files": "在全库找文件", "file_delete": "删除文件", "file_set_kind": "改单据类型",
     "file_parse": "解析入库",
     "order_delete": "删除订单", "order_rename": "填改订单号",

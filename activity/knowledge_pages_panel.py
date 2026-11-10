@@ -131,6 +131,20 @@
 - 关：存成了（结果在列表下面那一行）、二选一 / 合并稿 / 回滚做成了、列表上确认 / 驳回 / 关掉 / 删除动了正在改的那一条
   （`_close_editor_for`：窗里摆的已经不是库里的样子）、换页签或离开这一页（`hideEvent`，只藏，改了一半的字照留）；
   没存成窗留着，窗底下那一行跟着列表下面那一行走（`_HintLabel.said`）。
+
+文件夹、标签与原件（2026-11-08 用户：「现在知识库所有的知识都没有储存原来的格式，且所有知识都没有被分类，所以需要 oss 的
+一个新分区存储，也需要一个用文件夹和 tag 分类的知识管理格式」；计划 `oss-tag-nifty-candy` 第五节）——只对「公司知识」「行业通识」
+两个页签（`rules=False` 且没给 `scope`），AI 规矩与格式页小窗一处不变。控件与接线在 `activity/knowledge_classify_pane.py`，这里只接：
+- 列表换成横向分栏（左：文件夹树，右：标签下拉 + 表），表换成 `RowDragTable`（选中的几行拖到树上某一格 = 放进那个文件夹），
+  表里多一列「标签」（`listing.row_values(tags=)`）；
+- 刷新时在已经开着的那条连接上多读两张分类表、关键词按标签命中的那几页、每一页挂着的原件（`pane.read`，至多三趟往返）；
+  拆出 `_fill_table`：**重填之前记住选中的是哪几页（`Page.id`），重填之后按编号重选**（被筛掉的就不选；按行号留下选中的话，
+  确认 / 关掉 / 删除 / 放进文件夹会打在没选的页上）；树上点一格、换标签只在本地重筛（`refilter`，不连库）；
+- 编辑小窗多两行（文件夹 / 标签、原件那一行），在 `_build` 里、`PageEditorWindow(...)` 之前建好；存走 `maintain.save_labelled`
+  ——只改了文件夹 / 标签只存分类、不退回待确认，也就不走「存完当场确认」、不刷本机快照（快照里没有分类）；
+- 行右键多「放进文件夹」「加标签…」「去掉标签」「整理分类」；`row_dict` 带上原件的编号与原名（`describe` 判过看得见的才带），
+  现成的「打开所属文件」「另存为…」就打在原件上（`bll/store/links.py` 认 `knowledge_page`，打开交给系统程序的是只读副本）；
+- 「从文件导入」能多选、整趟挪进后台线程（`_FileImportWorker`，PDF / Word 读全文、登记原件都慢）；导进来的页放进树上选中的那个文件夹。
 """
 
 from __future__ import annotations
@@ -157,6 +171,7 @@ from PySide6.QtWidgets import (
 from bll import errtext
 from ui.styles.loader import mark_table, set_btn_role
 from ui.widgets.line_icons import IconButton
+from ui.widgets.row_drag_table import RowDragTable
 from ui.widgets.table_menu import install_row_menu
 from ui.widgets.tips import bare_placeholder
 
@@ -300,10 +315,13 @@ class _DropImportWorker(QThread):
     progress = Signal(int, int, str)    # (第几份, 共几份, 文件名)
     done = Signal(object)               # list[doc_digest.Outcome]
 
-    def __init__(self, items, *, who: str, viewer: str, industry: bool | None = None, parent=None) -> None:
+    def __init__(self, items, *, who: str, viewer: str, industry: bool | None = None, folder_id: int | None = None,
+                 parent=None) -> None:
         super().__init__(parent)
         self._items, self._who, self._viewer = list(items), who, viewer
         self._industry = industry
+        #: 新存的页放进哪个文件夹（2026-11-08：树上选中的那一格，或者文件直接拖到的那一格；None = 未分类）
+        self._folder_id = folder_id
 
     def run(self) -> None:  # noqa: D102
         from bll.knowledge import doc_digest
@@ -318,7 +336,8 @@ class _DropImportWorker(QThread):
         try:
             outs = doc_digest.import_all(conn, self._items, updated_by=self._who, viewer=self._viewer,
                                          progress=lambda i, n, name: self.progress.emit(i, n, name),
-                                         should_stop=self.isInterruptionRequested, industry=self._industry)
+                                         should_stop=self.isInterruptionRequested, industry=self._industry,
+                                         folder_id=self._folder_id)
         except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
             import sys
 
@@ -330,6 +349,56 @@ class _DropImportWorker(QThread):
             except Exception:  # noqa: BLE001 - 关不上也不该把结果吞掉
                 pass
         self.done.emit(outs)
+
+
+class _FileImportWorker(QThread):
+    """「从文件导入」选的那几份（能多选，2026-11-08）逐份交给 `maintain.import_file`：PDF / Word 读全文、登记原件、上云都慢，
+    整趟放线程里（同 `_DropImportWorker`）。线程里不碰控件；库连接在线程里开、用完就关；停下来了后面的不再碰、说一句。"""
+
+    progress = Signal(int, int, str)    # (第几份, 共几份, 文件名)
+    done = Signal(object)               # list[str]：每一份那一句
+
+    def __init__(self, paths, *, rules: bool, industry: bool, owner: str, who: str, folder_id: int | None = None,
+                 parent=None) -> None:
+        super().__init__(parent)
+        self._paths = [str(p) for p in paths]
+        self._rules, self._industry, self._owner, self._who = rules, industry, owner, who
+        self._folder_id = folder_id
+
+    def run(self) -> None:  # noqa: D102
+        from bll.knowledge import maintain
+        from bll.store import db
+
+        try:
+            conn = db.connect()
+        except Exception as exc:  # noqa: BLE001 - DbUnavailable 带中文原因（照说）；别的只说打不开
+            why = errtext.said(exc) if isinstance(exc, OSError) and errtext.said(exc) else "打不开数据库"
+            self.done.emit([f"没有导入：{why}"])
+            return
+        saids: list[str] = []
+        try:
+            for i, path in enumerate(self._paths, start=1):
+                if self.isInterruptionRequested():
+                    break
+                self.progress.emit(i, len(self._paths), Path(path).name)
+                said = maintain.import_precheck(path) or maintain.import_file(
+                    conn, path, rules=self._rules, industry=self._industry, owner=self._owner, who=self._who,
+                    folder_id=self._folder_id)
+                saids.append(said)
+        except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
+            import sys
+
+            print(f"[kb-import] 导入出错: {exc!r}", file=sys.stderr, flush=True)
+            saids.append("导入时出错了。")
+        finally:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001 - 关不上也不该把结果吞掉
+                pass
+        left = len(self._paths) - len(saids)
+        if left > 0:
+            saids.append(f"后面 {left} 份没有导入。")
+        self.done.emit(saids)
 
 
 class _HintLabel(QLabel):
@@ -400,6 +469,13 @@ class PagesPanel(QWidget):
         #: 收件规则（2026-10-04）：编辑区正在摆一条（换「适用」时别动正文与那几格）；这一次刷新读到的收件清单
         self._filling = False
         self._lex = None
+        #: 文件夹、标签与原件（2026-11-08，`activity/knowledge_classify_pane.py`）：只在「公司知识」「行业通识」两个页签有
+        self.classify_pane = None
+        #: 除文件夹、标签之外都筛过的那一份行（树上点一格、换标签只在它上面本地重筛，`refilter`）
+        self._all_rows: list = []
+        #: 这一回刷新得出的那几句状态（开库失败、读页出的问题），本地重筛时照留；列表空着那一句另算（`_say_rows`）
+        self._base_said: list = []
+        self._said_filters = ("", "")
         self._build()
 
     # ---------------------------------------------------------------- 搭界面
@@ -534,7 +610,13 @@ class PagesPanel(QWidget):
         from bll.knowledge.listing import columns
 
         heads = (["哪一组"] if self.scope is not None else []) + columns(self.rules, industry=self.industry)
-        self.table = QTableWidget(0, len(heads))
+        # 「公司知识」「行业通识」（2026-11-08）：左边文件夹树、右边标签下拉 + 表；表的几行能拖到树上（见文件头末段）
+        classified = not self.rules and self.scope is None
+        if classified:
+            from activity.knowledge_classify_pane import KnowledgeClassifyPane
+
+            self.classify_pane = KnowledgeClassifyPane(self, "industry" if self.industry else "pages")
+        self.table = (RowDragTable if classified else QTableWidget)(0, len(heads))
         self.table.setHorizontalHeaderLabels(heads)
         self.table.verticalHeader().setVisible(False)
         self.table.setAlternatingRowColors(True)
@@ -564,8 +646,13 @@ class PagesPanel(QWidget):
             extra=self._menu_extra if self.scope is None else None)
         menu.ask_ai.connect(self._host.ask_ai)
         self._row_menu = menu
-        # 小窗：多出来的高度多分给规则列表（2 : 1，正文那一栏至少 6 行由 `_fit_scope_heights` 管）
-        v.addWidget(self.table, stretch=2 if self.scope is not None else 1)
+        if self.classify_pane is not None:
+            self.table.set_drag_payload(self.classify_pane.drag_mime)
+            self.table.itemSelectionChanged.connect(self.classify_pane.sync_caps)
+            v.addWidget(self.classify_pane.build_split(self.table), stretch=1)
+        else:
+            # 小窗：多出来的高度多分给规则列表（2 : 1，正文那一栏至少 6 行由 `_fit_scope_heights` 管）
+            v.addWidget(self.table, stretch=2 if self.scope is not None else 1)
 
         # 编辑区：选中一行就摆进来改；「新增」清空它
         edit = QFrame()
@@ -578,6 +665,9 @@ class PagesPanel(QWidget):
         self.title = QLineEdit()
         row1.addWidget(self.title, 1)
         e.addLayout(row1)
+        if self.classify_pane is not None:
+            # 「文件夹 [下拉]　标签 [输入框]」（2026-11-08）：在 `PageEditorWindow(...)` 之前建好（见文件头末段）
+            e.addWidget(self.classify_pane.build_label_row())
         # 键分两排、下拉按内容取最小宽（同格式页那两个下拉的做法），不然这一排就要 700 多。
         # 「收件核对」不在这里放：只在「AI 规矩」页签、收件规则开关打开时由 `_sync_inbox_option` 补上（2026-10-04）
         # 「报价」（2026-10-22）只给公司知识页：规则不许标它（`model.validate_keys`），「AI 规矩」页签不摆这一项
@@ -660,6 +750,9 @@ class PagesPanel(QWidget):
         # 正文跟着窗长：知识库那两个页签的编辑区在编辑小窗里（2026-10-20，原先摆在列表下面、最高 140）；
         # 格式页小窗里至少摆得下 `SCOPE_BODY_LINES` 行（`_fit_scope_heights`）
         e.addWidget(self.body, 1)
+        if self.classify_pane is not None:
+            # 「原件　<数据>　[打开][另存为][补上原件 | 换一份]」（2026-11-08）：同上，`PageEditorWindow(...)` 之前建
+            e.addWidget(self.classify_pane.build_original_row())
         # 收件规则（2026-10-04）：正文下面一行「程序读到的：项｜处理｜客户｜条件」——程序将来照着执行的那一份（数据），
         # 读不出就点名第几行、存不进去就说原因（结果）。只在这一条是收件规则时露出来
         self.readout = QLabel("")
@@ -805,6 +898,8 @@ class PagesPanel(QWidget):
         for btn in (self.keep_a_btn, self.keep_b_btn, self.dismiss_btn, self.merge_btn,
                     self.use_merge_btn):           # 二选一、不算冲突、合并都是审核
             btn.setEnabled(review)
+        if self.classify_pane is not None:
+            self.classify_pane.sync_caps()        # 新建文件夹、整理分类（2026-11-08）
         if self.scope is not None:
             # 格式页小窗：「我自己」那一栏新加的归自己（不用审核、存了就生效，2026-10-12）；「公司共享」那一栏也能新加一条
             # （2026-10-15 用户「转换规则的小弹窗里面需要可以新增公司共享规则」）、也能改已有的一条（2026-10-17），有「审核确认」
@@ -848,8 +943,14 @@ class PagesPanel(QWidget):
         if not (0 <= i < len(self.rows)):
             return None
         p = self.rows[i]
-        return {"id": self._key(p), "title": p.title, "source": p.source, "page_id": p.id,
-                "slug": p.slug, "status": p.status, "owner": p.owner}
+        row = {"id": self._key(p), "title": p.title, "source": p.source, "page_id": p.id,
+               "slug": p.slug, "status": p.status, "owner": p.owner}
+        orig = self.classify_pane.original_of(p) if self.classify_pane is not None else None
+        if orig is not None and orig.visible:
+            # 挂着原件、他看得见（`originals.describe` 判过）：右键「打开所属文件」「另存为…」就打在原件上
+            # （`bll/store/links.py` 认 `knowledge_page`，不查库）；看不见的一个编号都不带
+            row["file_id"], row["file_name"] = int(orig.file_id), orig.name
+        return row
 
     def _shipped_edit(self, row: dict) -> bool:
         """右键交来的这一行是不是随程序发的某一条的改法、关它会牵动随包那一条（判据同 store 的关掉那道闸）：
@@ -866,6 +967,9 @@ class PagesPanel(QWidget):
         「关掉选中」做的正是这件事。"""
         if self.rules:
             return
+        if self.classify_pane is not None:
+            # 放进文件夹 / 加标签… / 去掉标签 / 整理分类（2026-11-08，`knowledge_classify_pane.add_row_menu`）
+            self.classify_pane.add_row_menu(menu, rows)
         self._section_menu(menu, rows)
         # 摆哪几项、叫什么在 `maintain.shipped_menu`（2026-11-05，网页版右键同一份）
         items = _maintain.shipped_menu(rows, self._shipped_titles)
@@ -977,6 +1081,7 @@ class PagesPanel(QWidget):
         # ——先筛再合，一条被筛掉的「个人关掉」就盖不住同名的公司那一条，列表上会把它当成会带
         file_rows = [p for p in shipped if self._mine(p)] if scope else rows
         db_rows, scope_said = [], ""
+        pane = self.classify_pane
         conn = self._host._open_db(self.hint)                     # noqa: SLF001 - 同一页的开库口径
         # 开库失败那句（`_open_db` 刚写上）也算这回的状态：下面若还有别的要说，别把它盖掉
         db_said = self.hint.text() if conn is None else ""
@@ -997,6 +1102,11 @@ class PagesPanel(QWidget):
                     self._snapshot_synced = True
                 if not self.rules and not self.industry:
                     self._load_customer_names(conn)
+                if pane is not None:
+                    # 文件夹与标签、关键词按标签命中而标题正文没命中的那几页、每一页挂着的原件（2026-11-08）：
+                    # 同一条连接上至多再三趟（`classify.load` / `store.pages_by_ids` / `originals.describe`）
+                    got = pane.read(conn, got, keyword=keyword, status=status, owner=owner,
+                                    keep=lambda p: (not feature or self._feature_hit(p, feature)) and self._mine(p))
             finally:
                 conn.close()
             if feature:
@@ -1004,6 +1114,10 @@ class PagesPanel(QWidget):
             if not self.rules:
                 # 公司知识与行业通识是同一张表里的两拨（2026-10-26）：各列各的
                 got = [p for p in got if self._mine(p)]
+            if pane is not None and keyword and pane.available():
+                # 关键词也按标签命中（2026-11-08）：文件里那几页（随程序发 / 本机文件）照它们的标签再筛一遍
+                rows = listing.filter_file_rows(shipped, rules=self.rules, status=status, feature=feature,
+                                                keyword=keyword, industry=self.industry, tags_of=pane.tags_lookup())
             db_rows = got
             # 库里已确认 / 已关掉的条目按 (owner, slug) 盖掉同名的文件里的——显示上也一样（装配时就是这样合的）。
             # **待确认的不盖**（2026-10-04）：它还没生效，文件里那一条一直在生效；藏掉它，审核的人就看不到
@@ -1011,24 +1125,18 @@ class PagesPanel(QWidget):
             rows = listing.merge(rows, got)
         elif scope:
             db_rows, scope_said = self._offline_rows(owner)
+        elif pane is not None:
+            pane.offline(db_said)              # 库没开成：两张表、原件都当读不出（树上只有「全部」，原件「未提供」）
         if scope:
             self.offline = conn is None
             self.sync_caps()
             rows = self._scope_rows(file_rows, db_rows, status=status, keyword=keyword)
         rows = self._owner_rows(rows, owner)
-        self.rows = rows
-        self.table.setRowCount(len(rows))
-        for i, p in enumerate(rows):
-            # 收件规则（2026-10-04）：「客户」是正文里写的（「客户」那一格恒空，老版装配按它命中）；没有「级别」这回事。
-            # 每一格摆什么在 `bll/knowledge/listing.row_values`（网页版同一份）
-            inbox = is_inbox_rule(p)
-            values = listing.row_values(p, self.rules, conflict=self._conflict_cell(p) if self.rules else "",
-                                        sentence=self._inbox_sentence(p) if inbox else None, industry=self.industry)
-            if self.scope is not None:
-                values.insert(0, self._group_said(self.lines[i]) if i < len(self.lines) else "")
-            for c, value in enumerate(values):
-                self.table.setItem(i, c, QTableWidgetItem(str(value)))
-        self.table.resizeColumnsToContents()
+        #: 除文件夹、标签之外都筛过的那一份（点树上一格、换标签只在它上面本地重筛，`refilter`）
+        self._all_rows = rows
+        if pane is not None:
+            rows = pane.show_rows(rows)
+        self._fill_table(rows)
         if self.rules:
             self._start_conflict_check(conflict_input)
         said = [s for s in (db_said, why) if s]
@@ -1039,17 +1147,91 @@ class PagesPanel(QWidget):
             # 格式页小窗（2026-10-05）：本机快照那一句（只能看 / 快照没刷成）接在开库那一句后面。
             # 读库出错时快照也刷不成、两边交回的是**同一句**（表没建 / 读库没成），只说一遍（2026-10-05 复核）
             said.insert(1 if db_said else 0, scope_said)
+        #: 这一回刷新要说的（开库失败、读页出的问题、快照那一句）与列表空着时照什么说：`refilter` 接着用
+        self._base_said = said
+        self._said_filters = (keyword, STATUS_ZH.get(status, status))
+        self._say_rows(rows)
+        self.refreshed.emit()
+
+    def _fill_table(self, rows) -> None:
+        """把 `rows` 摆进表里（刷新、点树上一格、换标签都走这里）。选中的那几页按 `Page.id` 记下、摆完照编号再选上
+        （2026-11-08：原先照行号留着，刷新之后行号对上的可能已经是另一页；被筛掉的就不选了）。重填时屏蔽表与选中的信号：
+        编辑区不跟着重摆（人在编辑小窗里改了一半的字照留），选完补一次 `sync_caps`（按钮亮不亮跟着选中）。"""
+        from PySide6.QtCore import QItemSelectionModel
+
+        from bll.knowledge import listing
+        from bll.knowledge.model import is_inbox_rule
+
+        rows = list(rows or ())
+        keep = [p.id for p in self.selected()]
+        pane = self.classify_pane
+        table = self.table
+        model = table.selectionModel()
+        table.blockSignals(True)
+        if model is not None:
+            model.blockSignals(True)
+        try:
+            table.clearSelection()
+            self.rows = rows
+            table.setRowCount(len(rows))
+            for i, p in enumerate(rows):
+                # 收件规则（2026-10-04）：「客户」是正文里写的（「客户」那一格恒空，老版装配按它命中）；没有「级别」这回事。
+                # 每一格摆什么在 `bll/knowledge/listing.row_values`（网页版同一份）
+                inbox = is_inbox_rule(p)
+                values = listing.row_values(p, self.rules, conflict=self._conflict_cell(p) if self.rules else "",
+                                            sentence=self._inbox_sentence(p) if inbox else None,
+                                            industry=self.industry,
+                                            tags=pane.tags_of(p) if pane is not None else ())
+                if self.scope is not None:
+                    values.insert(0, self._group_said(self.lines[i]) if i < len(self.lines) else "")
+                for c, value in enumerate(values):
+                    table.setItem(i, c, QTableWidgetItem(str(value)))
+            if keep and model is not None:
+                flags = QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows
+                first = None
+                for i, p in enumerate(rows):
+                    if p.id in keep:
+                        model.select(table.model().index(i, 0), flags)
+                        first = i if first is None else first
+                if first is not None:
+                    model.setCurrentIndex(table.model().index(first, 0),
+                                          QItemSelectionModel.SelectionFlag.NoUpdate)
+        finally:
+            if model is not None:
+                model.blockSignals(False)
+            table.blockSignals(False)
+        table.viewport().update()
+        table.resizeColumnsToContents()
+        if keep or pane is not None:
+            self.sync_caps()                   # 「整理分类」亮不亮看的是选中的与眼前这几行
+
+    def refilter(self) -> None:
+        """点了树上一格、换了标签：只在上一回刷新读到的行（`_all_rows`）上本地重筛，**不连库**（2026-11-08）。"""
+        pane = self.classify_pane
+        rows = pane.show_rows(self._all_rows) if pane is not None else list(self._all_rows)
+        self._fill_table(rows)
+        self._say_rows(rows)
+
+    def _say_rows(self, rows) -> None:
+        """列表下面那一行：这一回刷新要说的照说；没什么要说、列表又空着，照筛选条件说一句事实（含树上那一格与标签）。"""
+        said = list(self._base_said)
         if not rows and not said:
-            # 库没开成时 db_said 已在 said 里，走不到这儿：没读到库就不说「没有」
-            if scope:
+            # 库没开成时开库那一句已在 said 里，走不到这儿：没读到库就不说「没有」
+            if self.scope is not None:
                 from bll.formats.rules_window import EMPTY_SAID
 
                 said.append(EMPTY_SAID["mine" if self._owner_tab() == "mine" else "shared"])
+            elif self.classify_pane is not None:
+                from bll.knowledge.listing import empty_fact
+
+                keyword, status_zh = self._said_filters
+                pane = self.classify_pane
+                said.append(empty_fact(keyword, status_zh, rules=self.rules, industry=self.industry,
+                                       folder=pane.node_path(), tag=pane.tag))
             else:
-                said.append(_pages_empty_fact(keyword, STATUS_ZH.get(status, status), rules=self.rules,
-                                              industry=self.industry))
+                keyword, status_zh = self._said_filters
+                said.append(_pages_empty_fact(keyword, status_zh, rules=self.rules, industry=self.industry))
         self.state_said = _say_state(self.hint, " ".join(said), self.state_said)
-        self.refreshed.emit()
 
     def _owner_rows(self, rows: list, owner: str) -> list:
         """按「归属」那个筛子筛（只在规则那边有）：公司共享 = 归属空着；我自己 = 归属是现在登录的这个人。
@@ -1204,6 +1386,12 @@ class PagesPanel(QWidget):
             want = int(page_id)
         except (TypeError, ValueError):
             return False
+        pane = self.classify_pane
+        if pane is not None and not any(p.db_id == want for p in self.rows) \
+                and any(p.db_id == want for p in self._all_rows):
+            # 这一页被树上那一格 / 标签筛掉了（2026-11-08）：退回「全部」「全部标签」再找（本地重筛，不连库）
+            pane.reset()
+            self.refilter()
         for i, p in enumerate(self.rows):
             if p.db_id == want:
                 self.table.selectRow(i)
@@ -1212,6 +1400,39 @@ class PagesPanel(QWidget):
                     self._open_editor()
                 return True
         return False
+
+    def show_folder(self, folder) -> tuple[bool, str]:
+        """AI 带着文件夹进来（`focus_dict` 的 `folder`，2026-11-08）：树上选中那一格、列表照它本地重筛（不连库）。
+        回 (找着没有, 路径)；这一页签没有文件夹树（AI 规矩）回 (False, 原样的名字)。"""
+        pane = self.classify_pane
+        if pane is None:
+            return False, str(folder or "").strip()
+        ok, path = pane.show_folder(folder)
+        if ok:
+            self.refilter()
+        return ok, path
+
+    def show_row_menu(self):
+        """列表一行的右键菜单（自检从这里真 exec 一遍：「放进文件夹 / 加标签… / 去掉标签 / 整理分类」那几项 2026-11-08 加的）。
+        摆在选中的第一行上；一行都没选就从视区左上角弹（有行就是第一行、没有行就是空白处那一份，几项全灰也要真 exec 过）。
+        `_exec_dialogs` 关着时只建不弹，交回那份菜单。"""
+        from PySide6.QtCore import QPoint
+
+        table = self.table
+        model = table.selectionModel()
+        picked = sorted({ix.row() for ix in model.selectedRows()}) if model is not None else []
+        pos = table.visualRect(table.model().index(picked[0], 0)).center() if picked else QPoint(0, 0)
+        menu = self._row_menu.build_menu(pos)
+        if not self._host._exec_dialogs:                          # noqa: SLF001
+            return menu
+        try:
+            menu.exec(table.viewport().mapToGlobal(pos))
+        finally:
+            try:
+                menu.deleteLater()
+            except RuntimeError:
+                pass
+        return None
 
     # ---------------------------------------------------------------- 收件规则（2026-10-04，只在「AI 规矩」页签）
     #
@@ -1737,6 +1958,12 @@ class PagesPanel(QWidget):
             self._conflict_window.close()
         if self.editor_window is not None:
             self.editor_window.close()
+        sort_dialog = self.classify_pane.sort_dialog if self.classify_pane is not None else None
+        if sort_dialog is not None:
+            try:
+                sort_dialog.close()               # 「整理分类」的审核窗（2026-11-08）；它的后台线程在下面一起等
+            except RuntimeError:
+                pass
         for worker in list(self._conflict_workers):
             try:
                 if worker.isRunning():
@@ -1754,12 +1981,14 @@ class PagesPanel(QWidget):
     _import_threads = True
 
     def importing(self) -> bool:
-        """拖进来的文件还在整理（壳层退出时说一句用）。"""
-        return any(isinstance(w, _DropImportWorker) and w.isRunning() for w in self._conflict_workers)
+        """拖进来的文件、「从文件导入」挑的那几份还在整理（壳层退出时说一句用）。"""
+        return any(isinstance(w, (_DropImportWorker, _FileImportWorker)) and w.isRunning()
+                   for w in self._conflict_workers)
 
-    def import_dropped(self, items) -> str:
+    def import_dropped(self, items, folder_id=None) -> str:
         """拖进 / 粘进「公司知识」的文件（`DictActivity` 已经问过「确认导入」）：后台逐份读全文、让 AI 写一页要点、
-        全文另存一页参考资料（`bll/knowledge/doc_digest`）。返回中文一句话。"""
+        全文另存一页参考资料（`bll/knowledge/doc_digest`）。返回中文一句话。
+        `folder_id`（2026-11-08）：导进哪个文件夹（`DictActivity.take_files` 照树上那一格或拖到的那一格算好的；None = 不放）。"""
         items = list(items or ())
         if self.rules or self.scope is not None or self._closing or not items:
             return ""
@@ -1775,12 +2004,12 @@ class PagesPanel(QWidget):
                 return self.hint.text()
             try:
                 outs = doc_digest.import_all(conn, items, updated_by=who_label(), viewer=owner_name(),
-                                             industry=True if self.industry else None)
+                                             industry=True if self.industry else None, folder_id=folder_id)
             finally:
                 conn.close()
             return self._import_done(outs)
         worker = _DropImportWorker(items, who=who_label(), viewer=owner_name(),
-                                   industry=True if self.industry else None, parent=self)
+                                   industry=True if self.industry else None, folder_id=folder_id, parent=self)
         worker.progress.connect(self._import_progress)
         worker.done.connect(self._import_done)
         worker.finished.connect(lambda w=worker: self._forget_worker(w))
@@ -1913,6 +2142,8 @@ class PagesPanel(QWidget):
         self.workbench.setText(bench)
         self.workbench.setVisible(bool(bench))
         self.history_btn.setVisible(self.rules and self.scope is None and self._history_rule(p) is not None)
+        if self.classify_pane is not None:
+            self.classify_pane.show_page(p)        # 文件夹 / 标签那一行与原件那一行（2026-11-08）
         self._shown_key = self._editor_key()
         if self.rules and self.scope is None:
             self._show_pair(p)
@@ -1959,6 +2190,8 @@ class PagesPanel(QWidget):
         self.priority.setCurrentIndex(1)
         self._scope_defaults()
         self._default_owner()
+        if self.classify_pane is not None:
+            self.classify_pane.show_new()          # 文件夹缺省是树上选中的那个，标签空着，没有原件那一行（2026-11-08）
         self.editing.setText(self._new_label())
         self.workbench.setVisible(False)
         self.history_btn.setVisible(False)
@@ -1972,7 +2205,7 @@ class PagesPanel(QWidget):
     def page_from_editor(self):
         """编辑区 → 一页（拼法在 `maintain.page_from_fields`，网页版同一份）：带上原行的单据、来历、标题路径；
         「适用」是收件核对时那几格固定成缺省、命中词是程序补的那个记号。"""
-        row = next((p for p in self.rows if p.id == self.edit_id), None) if self.edit_id else None
+        row = next((p for p in (self._all_rows or self.rows) if p.id == self.edit_id), None) if self.edit_id else None
         if row is None and self._edit_row is not None and self._edit_row.id == self.edit_id:
             # 编辑区摆着的那一条已经被眼前的筛选筛掉了：照摆进来时的那一份带 slug 与来历（2026-10-04 复核）
             row = self._edit_row
@@ -2119,10 +2352,22 @@ class PagesPanel(QWidget):
         who = who_label()
         #: 小窗里存的这一条还归不归这一条转换用（「适用」「版式」改走了就不归）：不归的不当场确认（2026-10-05 复核）
         belongs = True
+        pane = self.classify_pane
         try:
-            # 交给哪一个写入口按编号分（`maintain.store_page`，网页版同一份）
-            ok, said = _maintain.store_page(conn, page, edit_id, rules=self.rules, who=who)
-            if ok:
+            if pane is not None and target is None:
+                # 公司知识 / 行业通识（2026-11-08）：连文件夹、标签一起存（`maintain.save_labelled`，网页版同一份）。
+                # 只改了分类只存分类：不退回待确认、不走「存完当场确认」、不刷本机快照（装配与快照里没有分类）
+                row = self._edit_row if self._edit_row is not None and self._edit_row.id == edit_id else None
+                if row is None and edit_id:
+                    row = next((p for p in self._all_rows if p.id == edit_id), None)
+                saved = _maintain.save_labelled(conn, page, edit_id, row=row, folder_id=pane.folder_value(),
+                                                tags=pane.tags_value(), rules=False, who=who)
+                ok, said, content = saved.ok, saved.said, saved.content
+            else:
+                # 交给哪一个写入口按编号分（`maintain.store_page`，网页版同一份）
+                ok, said = _maintain.store_page(conn, page, edit_id, rules=self.rules, who=who)
+                content = ok
+            if ok and content:
                 if self.scope is not None:
                     from bll.formats.rules_window import belongs as _belongs
 
@@ -2292,7 +2537,11 @@ class PagesPanel(QWidget):
         if not pages:
             self.hint.setText(f"表里没有可导出的{self._unit_word()}。")
             return
-        text = export_text(pages, who=owner_name() or "本机")
+        # 公司知识 / 行业通识（2026-11-08）：文件头第二行带上这几页的文件夹、标签与原件指纹（`pagefile.labels_line`），
+        # 别人导进去分类还在；用的是这一回刷新读到的两张表，读不出时这一行不写
+        pane = self.classify_pane
+        shelf = pane.shelf if pane is not None and pane.available() else None
+        text = export_text(pages, who=owner_name() or "本机", shelf=shelf)
         if not self._host._exec_dialogs:                          # noqa: SLF001
             self.last_export_text = text
             self.hint.setText(f"（离屏）已备好 {len(pages)} {self._unit}的导出内容。")
@@ -2322,11 +2571,49 @@ class PagesPanel(QWidget):
         kinds = f"{self._noun} (*{EXPORT_SUFFIX})"
         if not self.rules:
             kinds = f"{self._noun}与资料文件 (*{EXPORT_SUFFIX} *.pdf *.docx);;" + kinds
-        path, _f = QFileDialog.getOpenFileName(self, f"导入{self._noun}", "", kinds + ";;所有文件 (*)")
-        if path:
-            self.import_from(path)
+        # 能多选（2026-11-08）：一次挑几份，后台一份份导（`import_paths`）
+        paths, _f = QFileDialog.getOpenFileNames(self, f"导入{self._noun}", "", kinds + ";;所有文件 (*)")
+        if paths:
+            self.import_paths(paths)
 
-    def import_from(self, path: str) -> str:
+    def import_paths(self, paths) -> str:
+        """「从文件导入」挑的那几份（2026-11-08 起能多选）：读全文、登记原件、上云都慢，整趟放后台线程里（`_FileImportWorker`，
+        关窗时 `stop_workers` 请它停、等它停）。公司知识 / 行业通识放进树上选中的那个文件夹（「全部」「未分类」= 不放）。
+        返回中文一句话。测试里 `_import_threads` 置 False 时当场一份份导（`import_from`）。"""
+        paths = [str(p) for p in paths or () if str(p or "").strip()]
+        if not paths or self._closing:
+            return ""
+        if self.importing():
+            said = _maintain.IMPORT_BUSY
+            self.hint.setText(said)
+            return said
+        pane = self.classify_pane
+        folder_id = pane.folder_for_import(None) if pane is not None else None
+        if not self._import_threads:
+            saids = [self.import_from(p, folder_id=folder_id) for p in paths]
+            return self._file_import_done(saids)
+        worker = _FileImportWorker(paths, rules=self.rules, industry=self.industry,
+                                   owner=str(self.owner.currentData() or ""), who=who_label(), folder_id=folder_id,
+                                   parent=self)
+        worker.progress.connect(self._import_progress)
+        worker.done.connect(self._file_import_done)
+        worker.finished.connect(lambda w=worker: self._forget_worker(w))
+        self._conflict_workers.append(worker)
+        worker.start()
+        said = _maintain.import_started(len(paths))
+        self.hint.setText(said)
+        return said
+
+    def _file_import_done(self, saids) -> str:
+        """「从文件导入」那一趟做完了：刷新，每一份那一句接起来写在列表下面那一行。"""
+        said = " ".join(str(s) for s in saids or () if s).strip() or "没有导入。"
+        if self._closing:
+            return said
+        self.refresh()
+        self.hint.setText(said)
+        return said
+
+    def import_from(self, path: str, folder_id=None) -> str:
         """读一份 .erpfkb.md 放进公司库（待确认）。返回说给人听的一句。
 
         导进哪个页签就只收哪一类：在「AI 规矩」里导的，文件里的知识页不收（反过来一样），并说一句。
@@ -2344,7 +2631,8 @@ class PagesPanel(QWidget):
             return self.hint.text()
         try:
             said = _maintain.import_file(conn, path, rules=self.rules, industry=self.industry,
-                                         owner=str(self.owner.currentData() or ""), who=who_label())
+                                         owner=str(self.owner.currentData() or ""), who=who_label(),
+                                         folder_id=folder_id)
         finally:
             conn.close()
         self.refresh()

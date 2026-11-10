@@ -518,13 +518,33 @@ class RowMenu(QObject):
 
         取件（连库 + 缓存核对 + 没命中时下载）与「这一行属于哪份文件」的查询都在后台线程上
         （`activity/file_fetch.fetch_then`，2026-10-04 W05），取回来再交给系统程序 / CAD。"""
+        from pathlib import Path
+
         from bll import files_open
+        from bll.store.links import KNOWLEDGE_PAGE as links_kb
 
         def opener(path: str):
             # 点下去那一刻才取（用例 monkeypatch 得进来）
             return {"file": files_open.open_file, "cad": files_open.open_in_cad}[how](path)
 
-        def ready(path: str, note: str, _extra) -> str:
+        kb_page = ref is not None and ref.kind == links_kb
+        kb_name = self._shown_name(ref.src_path) if kb_page else ""
+
+        def kb_copy(path: str) -> tuple:
+            # 知识页挂着的原件（2026-11-08）：交给系统程序的是一份临时只读副本（`originals.open_copy`）——
+            # 交缓存那份本身的话，人在 Word / Excel 里改了不回传，下次取件按哈希核对又把它删了
+            from bll.knowledge import originals
+
+            return originals.open_copy(path, kb_name or Path(path).name)
+
+        def ready(path: str, note: str, extra) -> str:
+            if kb_page:
+                # 副本在取件那条后台线程里就拷好了（`fetch_then` 的 `prepare`：整份算哈希 + 拷贝，原件可到 100 MB，
+                # 别放在界面线程上）；预处理没成（extra 不是那一对）才在这儿补拷一次
+                copy, why = extra if isinstance(extra, tuple) and len(extra) == 2 else kb_copy(path)
+                if not copy:
+                    return f"{note}{why}" if note else why
+                path = copy
             _ok, said = opener(path)
             return f"{note}{said}" if note else said
 
@@ -548,7 +568,8 @@ class RowMenu(QObject):
         if ref is not None:
             # 按 file_id 取件：拼 src/archive 两列的裸 dict 回不了库，云端那份看不见（2026-09-12）
             return fetch_then(owner, int(ref.file_id), ready, say=self._say,
-                              name=self._shown_name(ref.archive_path or ref.src_path))
+                              name=self._shown_name(ref.archive_path or ref.src_path),
+                              prepare=kb_copy if kb_page else None)
         kind = self._kind
         row = dict(lazy_row)
 

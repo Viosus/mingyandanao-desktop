@@ -48,6 +48,10 @@
 - 预览分类按后缀名查 config/app.yaml 的 `workbench.preview`（铁律 4）。
 - `order` = 订单号框**精确**等于某一单 order_no 的那一单（2026-10-23 起只认订单号）；没有就是 None，**不编**（铁律 3）。
 - 旧签名 `build_overview(conn, customer_name, order_id=...)` 保留为兼容入口（内部转成条件对象）。
+- **知识库原件业务那一边看不见**（2026-11-08，`KB_ORIGINAL_KIND` / `is_kb_original` / `kb_original_ids`）：
+  拖进「公司知识」「行业通识」的原件也是 `files` 的一行（不挂单、不带客户），资源页、收件箱、Ctrl+K、底栏一处都不列
+  （`_NOT_CUSTOMER_DOC_KINDS`，`_files_where` 连带上产物时也排除）；按编号读的闸 `hidden_file_ids` 对它另有四条
+  （外协、看不到知识库、岗位两段都没有、没有一页他看得见的知识页引用它），`hidden_file_said` 按原因说。
 - **少往返共库（2026-10-04 卡顿与瘦身）**：资源页每次刷新都在界面线程上调这里，共库一次往返
   40～60 毫秒。文件只取用得着的那几列（`_FILE_COLS`，不再拉 parsed_json）；订单概况那几个数一句取齐
   （第五波起是七个：文件多了一格 outputs）；同一份条件的订单行可以由调用方交进来；
@@ -84,7 +88,12 @@ _DEFAULT_PREVIEW: dict[str, tuple[str, ...]] = {
 #: 2026-10-19 多一种 `contract_final`（已制合同，见 `FINAL_CONTRACT_KIND`）：员工开好、放进订单文件夹专门那一格的
 #: 成品合同。它是厂里自己出的，不是客户给的资料——不进「文件」页签、不进 AI 收件箱的取证与读文件（读了会把
 #: 自己开的合同当成客户提供的信息）、不进 Ctrl+K 的文件组与底栏的文件数；只在文件夹「已制合同」页签里列。
-_NOT_CUSTOMER_DOC_KINDS = ("export", "ledger", "drawing_sheets", "converted", "contract_final")
+#: 2026-11-08 多一种 `kb_original`（知识库原件，见 `KB_ORIGINAL_KIND`）：哪一单都不是、哪个客户都不是，业务那一边
+#: 一处都不列（资源页、收件箱、Ctrl+K、底栏）；`_files_where` 连「带上产物」「明说排除哪几种」时也照样排除它。
+#: 加了它之后 `order_file_marks` 一句 SQL 带 5×(190+6)=980 个参数，还在老 SQLite 的 999 以内。
+KB_ORIGINAL_KIND = "kb_original"
+_NOT_CUSTOMER_DOC_KINDS = ("export", "ledger", "drawing_sheets", "converted", "contract_final",
+                           KB_ORIGINAL_KIND)
 
 #: 已制合同的单据类型码（2026-10-19 用户：「专门设计一个放已经制好的合同的地方」）。放进去的那一刻收件箱卡片写
 #: 「完单」（`bll/inbox/service.LEVEL_DONE`）；每天后台拿它和按现有规则转出来的那一份逐格对照、总结规则
@@ -112,6 +121,9 @@ DOC_KIND_ZH = {
     "contract_final": "已制合同",
     # 客户加工标准（2026-10-25）：客户自带的技术要求 / 验收标准，收件箱逐条对国标（`bll/inbox/standards`）
     "customer_standard": "客户加工标准",
+    # 知识库原件（2026-11-08，见 KB_ORIGINAL_KIND）：只登记在这里给更改记录、确认卡这类按码翻中文的地方用——
+    # 业务那一边列不出它，也**不在 EDITABLE_DOC_KINDS 里**（`stores.set_doc_kind` 两个方向都拒）
+    "kb_original": "知识库原件",
     "customer_list": "客户资料表",
     # 下面两个不是 ERPF 写的：插件 erp-assistant 直接往共库 erpf_files 里写的 doc_kind
     # （2026-09-11 实查共库，12 行；全仓搜 customer_source 零命中）。没有这两行的话
@@ -139,6 +151,46 @@ def doc_kind_zh(code) -> str:
     key = str(code or "").strip()
     zh = DOC_KIND_ZH.get(key)
     return zh if zh else UNKNOWN_DOC_KIND_ZH
+
+
+def _cell(row, key: str):
+    """一行（dict / sqlite3.Row / dbapi.Row / 带属性的对象）里某一格的值；没有这一格回 None。"""
+    if row is None:
+        return None
+    try:
+        return row[key]
+    except (KeyError, IndexError, TypeError):
+        return getattr(row, key, None)
+
+
+def is_kb_original(row) -> bool:
+    """这一行 `files` 是不是知识库原件（2026-11-08）。**判据只此一处**：按 `doc_kind` 认，与 SQL 那边
+    `doc_kind = 'kb_original'` 逐字一样（不 strip、不折大小写）。还停在 1.13.0 的 Win7 改过单据类型的那一行
+    从此按业务文件看待——知识库那一边核对原件时也不再认它（计划第二节第 6 条）。"""
+    return str(_cell(row, "doc_kind") or "") == KB_ORIGINAL_KIND
+
+
+#: 一句 `IN (…)` 里最多带几个文件编号（老 SQLite 一句最多 999 个参数，后面还要拼别的条件）
+_KB_CHUNK = 800
+
+
+def kb_original_ids(conn: sqlite3.Connection, ids) -> set[int]:
+    """这几份里哪几份是知识库原件（2026-11-08）。一批一条 `IN (…)` 查询；空的、认不出的编号不查。"""
+    picked: set[int] = set()
+    for i in ids or ():
+        try:
+            picked.add(int(i))
+        except (TypeError, ValueError):
+            continue
+    wanted = sorted(picked)
+    found: set[int] = set()
+    for start in range(0, len(wanted), _KB_CHUNK):
+        chunk = wanted[start:start + _KB_CHUNK]
+        holes = ",".join("?" * len(chunk))
+        for r in conn.execute(f"SELECT id FROM files WHERE id IN ({holes}) AND doc_kind = ?",
+                              (*chunk, KB_ORIGINAL_KIND)):
+            found.add(int(_cell(r, "id")))
+    return found
 
 
 PREVIEW_ZH = {
@@ -472,7 +524,7 @@ def visible_files_cond(alias: str = "") -> tuple[str, list]:
     return limits.files_where(alias), []
 
 
-def hidden_file_ids(conn: sqlite3.Connection, ids) -> set[int]:
+def hidden_file_ids(conn: sqlite3.Connection, ids, rows=None, *, kb_vouched=None) -> set[int]:
     """这几份文件里，只看标过「信息收集完全」的文件夹的账号**看不见**的那几份（2026-10-20）：挂在至少一单上（五路并集）、
     而挂着的单没有一单是已确认的。**没挂任何单的不算看不见**——那是他自己刚放进对话、还没归档的文件，
     按编号读它（AI 的 read_file 这一族）不拦；列表（资源页「所有文件」、Ctrl+K、AI 找文件）照 `visible_files_cond` 只列已确认的。
@@ -480,14 +532,25 @@ def hidden_file_ids(conn: sqlite3.Connection, ids) -> set[int]:
 
     **外协人员例外**（2026-11-04 安全评估 B1）：他不能导入、也没有明言AI，压根不会有「自己刚放进对话的」文件——
     没发给他的一律看不见，没挂任何单的也算。原先照上面那条放行，外协在网页上按编号一份份枚举
-    `/api/files/{n}/content` 就能读到别人放进对话的附件、还没归档的合同与报价原件。"""
+    `/api/files/{n}/content` 就能读到别人放进对话的附件、还没归档的合同与报价原件。
+
+    **知识库原件**（2026-11-08，`is_kb_original`）在「没有限制就返回空」**之前**先判，四条有一条就看不见：
+    外协人员；看不到公司知识库（`limits.can_view_kb`）；岗位「公司知识」「行业通识」两段都用不了；
+    **没有一页他看得见的知识页引用它**——公司共享的页或他自己的个人页，而且那一页所在的页签他的岗位用得了
+    （行业通识 = 参考资料 + 单据写「行业通识」，要 `kb.industry`；别的页要 `kb.pages`）。
+    `knowledge_pages` 那张表还没建时只看前三条（判不出引用关系，不替它把原件全藏起来）。
+    `rows`：调用方手上已有的这几行（带 `id` 与 `doc_kind`）；交了而里面一份原件都没有，就不为原件多查一次库。
+    `kb_vouched`（2026-11-08 终审）：调用方**担保**这几份原件各有一页他看得见的知识页引用着（知识库页签刷新时交它列着的页
+    挂着的原件，`originals.describe(pages_visible=True)`）——第四条就不再查库（刷新至多三趟往返）；前三条照判。"""
     from bll.auth import limits
 
     ids = sorted({int(i) for i in ids or [] if i is not None})
-    seen, seen_params = visible_files_cond()
-    if not ids or not seen:
+    if not ids:
         return set()
-    hidden: set[int] = set()
+    hidden: set[int] = _hidden_kb(conn, ids, rows, kb_vouched)
+    seen, seen_params = visible_files_cond()
+    if not seen:
+        return hidden
     if limits.is_outsourcer():
         attached = "1 = 1"
     else:
@@ -509,13 +572,151 @@ def hidden_file_ids(conn: sqlite3.Connection, ids) -> set[int]:
 HIDDEN_FILE_SAID = "这份文件在你看不到的订单文件夹里（只看标过信息收集完全的订单文件夹）"
 
 
-def hidden_file_said() -> str:
-    """「这份文件在你看不到的订单文件夹里（…）」：括号里同 `limits.hidden_tail` 照实际有的几样说。"""
+#: 知识库原件看得到知识库、只是没有一页他看得见的知识页引用它时说的那句（2026-11-08，结果，不指路）
+KB_ORIGINAL_HIDDEN_SAID = "这份原件不在你能看的知识页里"
+
+
+def hidden_file_said(conn=None, fid=None) -> str:
+    """「这份文件在你看不到的订单文件夹里（…）」：括号里同 `limits.hidden_tail` 照实际有的几样说。
+
+    给了 `conn` 与 `fid`、那一份又是**知识库原件**（2026-11-08）时按原因说：外协、看不到公司知识库、岗位两段都用不了的
+    说「这个账号看不到公司知识库」；看得到知识库、只是没有一页他看得见的页引用它的说 `KB_ORIGINAL_HIDDEN_SAID`。
+    两个参数都可以不给（照旧那一句；`tests/test_outsource_shares.py` 就是不带参数调的）。判不出时照旧那一句，永不抛。"""
     from bll.auth import limits
 
+    if conn is not None and fid is not None:
+        said = _kb_hidden_said(conn, fid)
+        if said:
+            return said
     tail = limits.hidden_tail()
     why = tail[len("不在你能看的范围里"):]
     return "这份文件在你看不到的订单文件夹里" + why
+
+
+# ---------------------------------------------------------------- 知识库原件看不看得见（2026-11-08）
+
+def _has_cell(row, key: str) -> bool:
+    keys = getattr(row, "keys", None)
+    if callable(keys):
+        try:
+            return key in keys()
+        except Exception:  # noqa: BLE001 - 行的样子认不出就当没有这一格（照查库那条路走）
+            return False
+    return hasattr(row, key)
+
+
+def _kb_among(conn: sqlite3.Connection, ids: list[int], rows) -> set[int]:
+    """这几份里的知识库原件。调用方交了行（带 id 与 doc_kind）的就照行判，没交到的才查库——
+    交的行里一份原件都没有、又全交到了，就一条查询都不多跑。"""
+    want = set(ids)
+    known: dict[int, object] = {}
+    for r in rows or ():
+        rid = _cell(r, "id")
+        try:
+            rid = int(rid)
+        except (TypeError, ValueError):
+            continue
+        if rid in want and _has_cell(r, "doc_kind"):
+            known[rid] = r
+    kb = {rid for rid, r in known.items() if is_kb_original(r)}
+    rest = [i for i in ids if i not in known]
+    if rest:
+        kb |= kb_original_ids(conn, rest)
+    return kb
+
+
+def _kb_closed() -> bool:
+    """这个人根本看不到知识库原件：外协人员、看不到公司知识库、岗位「公司知识」「行业通识」两段都用不了。"""
+    from bll.auth import features, limits
+
+    if limits.is_outsourcer() or not limits.can_view_kb():
+        return True
+    return not (features.allowed("kb.pages") or features.allowed("kb.industry"))
+
+
+def _kb_seen_via_pages(conn: sqlite3.Connection, kb_ids) -> set[int] | None:
+    """这几份原件里，至少有一页**他看得见**的知识页引用着的那几份（`knowledge_pages.file_id`）。
+    看得见 = 公司共享的页或他自己的个人页，不是规则 / 用户记忆 / 规则样本（那几类不在这两个页签里），
+    而且那一页的页签他的岗位用得了（行业通识要 `kb.industry`，别的页要 `kb.pages`）。
+    `knowledge_pages` 那张表还没建交 None（调用方只看前三条）；没有那张表的权限当一页都看不见（藏起来）；
+    别的库错照抛（同这个模块别的查询）。"""
+    from bll.auth import features
+    from bll.knowledge import store as kstore
+    from bll.knowledge.model import INDUSTRY_DOC_KIND, MEMORY_KIND, REFERENCE, RULE_KIND, SAMPLE_KIND
+    from bll.knowledge.sources import current_owner_name
+
+    pages_ok = features.allowed("kb.pages")
+    industry_ok = features.allowed("kb.industry")
+    if not (pages_ok or industry_ok):
+        return set()
+    industry = "(kind = ? AND TRIM(doc_kind) = ?)"
+    if pages_ok and industry_ok:
+        tab, tab_params = "", []
+    elif pages_ok:
+        tab, tab_params = f" AND NOT {industry}", [REFERENCE, INDUSTRY_DOC_KIND]
+    else:
+        tab, tab_params = f" AND {industry}", [REFERENCE, INDUSTRY_DOC_KIND]
+    me = current_owner_name()
+    ids = sorted({int(i) for i in kb_ids})
+    seen: set[int] = set()
+    for start in range(0, len(ids), _KB_CHUNK):
+        chunk = ids[start:start + _KB_CHUNK]
+        holes = ",".join("?" * len(chunk))
+        sql = (f"SELECT DISTINCT file_id FROM knowledge_pages WHERE file_id IN ({holes})"
+               " AND (owner = '' OR owner = ?) AND kind NOT IN (?, ?, ?)" + tab)
+        try:
+            hits = conn.execute(sql, (*chunk, me, RULE_KIND, MEMORY_KIND, SAMPLE_KIND, *tab_params)).fetchall()
+        except Exception as exc:  # noqa: BLE001 - 只认「表没建」「没权限」两种，别的照抛
+            if kstore.is_missing_table(exc):
+                return None
+            if kstore.is_denied(exc):
+                import logging
+
+                logging.getLogger(__name__).warning("知识库原件判不出引用（没有知识页那张表的权限），一律藏起来")
+                return set()
+            raise
+        for r in hits:
+            got = _cell(r, "file_id")
+            if got is not None:
+                seen.add(int(got))
+    return seen
+
+
+def _hidden_kb(conn: sqlite3.Connection, ids: list[int], rows, vouched=None) -> set[int]:
+    """`hidden_file_ids` 里知识库原件那一半（见它的文件说明）。`vouched`：调用方担保「有一页他看得见的知识页引用着」的那几份
+    （第四条不用再查）。"""
+    kb = _kb_among(conn, ids, rows)
+    if not kb:
+        return set()
+    if _kb_closed():
+        return set(kb)
+    rest = set(kb) - {int(i) for i in vouched or ()}
+    if not rest:
+        return set()
+    seen = _kb_seen_via_pages(conn, rest)
+    if seen is None:
+        return set()
+    return rest - seen
+
+
+def _kb_hidden_said(conn: sqlite3.Connection, fid) -> str:
+    """一份知识库原件看不见时按原因说的那一句；不是原件、或原件这一半放行了（那就是订单那一半藏的），回空串。"""
+    from bll.auth import limits
+
+    try:
+        fid = int(fid)
+        if not kb_original_ids(conn, [fid]):
+            return ""
+        if _kb_closed():
+            return limits.VIEW_HIDDEN_SAID[limits.KB_HIDDEN]
+        seen = _kb_seen_via_pages(conn, {fid})
+        if seen is not None and fid not in seen:
+            return KB_ORIGINAL_HIDDEN_SAID
+    except Exception as exc:  # noqa: BLE001 - 说法判不出就照旧那一句，这一句永远不许抛
+        import logging
+
+        logging.getLogger(__name__).warning("判不出原件看不见的原因：%r", exc)
+    return ""
 
 
 def _files_where(f: LedgerFilter, *, include_outputs: bool = False,
@@ -528,14 +729,18 @@ def _files_where(f: LedgerFilter, *, include_outputs: bool = False,
     核对页那扇挑文件的窗都不带它（2026-10-04 第五波 W21）。
     `skip_kinds`：明说要排除哪几种（给了就只排除这几种，`include_outputs` 不再看）——只有核对页那扇窗用
     （`CHECK_PICKER_SKIPS`）。
+    **知识库原件不论哪种都排除**（2026-11-08）：它哪一单的文件都不是，带上产物、明说排除哪几种都轮不到它。
+    写成常量拼进去、不走参数（`KB_ORIGINAL_KIND` 是代码里的码、不带 `%`）：调用方拼参数的样子一个都不变。
     """
     conds: list[str] = []
     params: list = []
     kinds = tuple(skip_kinds) if skip_kinds is not None else (() if include_outputs else _NOT_CUSTOMER_DOC_KINDS)
+    kinds = tuple(k for k in kinds if k != KB_ORIGINAL_KIND)       # 原件下面单独一条，这里不重复
     if kinds:
         not_kinds = ",".join("?" * len(kinds))
         conds.append(f"doc_kind NOT IN ({not_kinds})")
         params += list(kinds)
+    conds.append(f"(doc_kind IS NULL OR doc_kind <> '{KB_ORIGINAL_KIND}')")
 
     if f.order_ids is not None:
         if f.order_ids:

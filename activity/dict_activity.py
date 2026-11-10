@@ -324,7 +324,24 @@ class DictActivity(PageDragFeedback, PageActivity):
                 panel.status.blockSignals(True)
                 panel.status.setCurrentIndex(0)
                 panel.status.blockSignals(False)
+            pane = getattr(panel, "classify_pane", None)
+            if pane is not None:
+                # 带参数进来（2026-11-08）：树退回「全部」、标签退回「全部标签」，别让上一回点的那一格筛掉要找的页
+                pane.reset()
             panel.refresh()
+            folder = str(params.get("folder") or "").strip() if pane is not None else ""
+            in_folder = missing = ""
+            if folder:
+                # `focus_dict` 的 `folder`：选中树上那一格（「全部」「未分类」也认）；没有这个文件夹照实说回给 AI
+                found, path = panel.show_folder(folder)
+                if found:
+                    in_folder = f"「{path}」里" if path else ""
+                else:
+                    # 两张分类表读不出（没建 / 没权限 / 读库没成）时照那一句说：文件夹可能在，只是读不出，
+                    # 说「没有这个文件夹」是假话（2026-11-08 复核）
+                    missing = pane.unavailable_said() or f"没有「{folder}」这个文件夹。"
+                    # 页面上也说这一句（结果，同网页版：AI 带着文件夹跳过来、那个文件夹找不着，人看到的是列着全部的表）
+                    panel.hint.setText(" ".join(s for s in (panel.hint.text().strip(), missing) if s))
             if self._db_why:
                 # 文件里的条目（随程序发的 + 本机文件，2026-09-28 起分两档）不看库，照常列着
                 return (f"已打开「{zh}」，但列不出公司库里的{unit}：打不开数据库——{self._db_why}"
@@ -344,8 +361,8 @@ class DictActivity(PageDragFeedback, PageActivity):
                 else:
                     picked = f"，编号 {select} 不在这个列表里"
             if not keyword:
-                return f"已打开知识库的「{zh}」，{scope}共 {n} {unit}{picked}。"
-            return f"已打开「{zh}」并检索「{keyword}」，找到{scope} {n} {unit}{picked}。"
+                return f"已打开知识库的「{zh}」{in_folder}，{scope}共 {n} {unit}{picked}。{missing}"
+            return f"已打开「{zh}」{in_folder}并检索「{keyword}」，找到{scope} {n} {unit}{picked}。{missing}"
 
         # 没指定页签时说真正摆着的那一个
         shown = tab or self._tab_key(self._tabs.currentIndex()) or "normalize"
@@ -460,9 +477,11 @@ class DictActivity(PageDragFeedback, PageActivity):
         """Ctrl+V 收文件（口径在 `ui/widgets/paste_files`）：「公司知识」页签同拖进来；别的页签什么都不做。"""
         return self.take_files(rows, paths)
 
-    def take_files(self, rows, paths) -> str:
+    def take_files(self, rows, paths, folder_id=None) -> str:
         """拖进 / 粘进「公司知识」的文件：问一句「确认导入」，点了交给那个页签在后台整理。
-        返回中文一句话；不在「公司知识」页签上、或者点了取消，是空串。"""
+        返回中文一句话；不在「公司知识」页签上、或者点了取消，是空串。
+        `folder_id`（2026-11-08）：文件直接拖到了文件夹树的某一格上（0 = 「未分类」）；不给 = 树上选中的那一格
+        （「全部」「未分类」= 不放进文件夹）。问句里写进哪个文件夹。"""
         panel = self._drop_panel()
         if panel is None:
             return ""
@@ -484,19 +503,24 @@ class DictActivity(PageDragFeedback, PageActivity):
             said = IMPORT_BUSY           # 先说，不先问「确认导入」再拒
             panel.hint.setText(said)
             return said
-        if not self._confirm_import([i.name or "文件" for i in items], where=panel._noun):  # noqa: SLF001
+        pane = getattr(panel, "classify_pane", None)
+        fid = pane.folder_for_import(folder_id) if pane is not None else None
+        folder = pane.folder_text(fid) if pane is not None else ""
+        if not self._confirm_import([i.name or "文件" for i in items], where=panel._noun,  # noqa: SLF001
+                                    folder=folder):
             return ""
-        return panel.import_dropped(items)
+        return panel.import_dropped(items, folder_id=fid)
 
-    def _confirm_import(self, names: list[str], *, where: str = "公司知识") -> bool:
+    def _confirm_import(self, names: list[str], *, where: str = "公司知识", folder: str = "") -> bool:
         """导入之前问一句（用户：「只要弹窗出一个确认导入就行」）。正文只有问题与文件名（铁律 12）。
+        `folder`（2026-11-08）：导进哪个文件夹的路径（问句写「导入公司知识「工艺 / 钢化」？」）。
         `_confirm_dialogs=False` 直接放行（测试用）；`_exec_dialogs=False` 只建不弹、按没确认算（同 `_confirm_delete`）。"""
         if not self._confirm_dialogs:
             return True
         from bll.knowledge.maintain import IMPORT_OK, import_question
         from ui.widgets.confirm_dialog import ConfirmDialog
 
-        title, body = import_question(names, where)      # 那一扇的字在 `maintain.import_question`（网页版同一份）
+        title, body = import_question(names, where, folder)  # 那一扇的字在 `maintain.import_question`（网页版同一份）
         dlg = ConfirmDialog(self, title, body, confirm_text=IMPORT_OK, cancel_text="取消")
         if not self._exec_dialogs:
             if self._last_confirm is not None:

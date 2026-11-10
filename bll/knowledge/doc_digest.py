@@ -45,7 +45,19 @@
 内控标准（`model.tag_internal`，公司共享、留在公司知识页签）、**不写要点**——它只给收件箱比客户加工要求（`bll/inbox/internal_std`）、
 给对话按问题检索。
 
-纯 bll、零 Qt。写库只经 `store`。
+**原件与文件夹（2026-11-08，计划第四节）**：
+- 整份内容的 sha256 只算一遍（来历里的指纹是它的前 12 位）；读全文之前先走 `originals.match_existing` 的认法 ①②③
+  （内容指纹——换了名字的同一份也认；分类行里的原件指纹；来历「从文件导入：名」），读完全文再走 ④（同 slug、没原件、全文逐字相同）。
+  认上了：缺原件的补上（③ 要「维护知识库」）、④ 缺要点的照补；`heal=False`（AI 那条路）只报「已有「T」（编号 N）」、一个字不写。
+  都没认上照原来那样存两页。①② 是合起来算的（2026-11-08 复核）：只凭 ① 认出一页要点就停的话，全文那一页（记在 ② 里）
+  会被当成不在、再存一份。
+- **先存页、后登记原件**：页存成了才 `originals.register` + `store.set_file`（只改 file_id）+ `classify.label_new`（文件夹、原件指纹，
+  不要权限、表没建不说话）；原件没存成，页照在、结果说「原件没存上：原因」/「原件还没上云：原因」/「原件超过 N MB，没有存。」。
+- 资源页拖来的库里的文件先过 `hidden_file_ids`：看不见回「这份文件不在你能看的范围里。」、不取件；取得到的照旧 materialize 业务那一行，
+  再拷一份进知识分区另登记一行（名字取资源页那一行的名字），新页挂这一行；业务那一行一个字不动。
+- `folder_id`：新存的页放进这个文件夹；认出是标准、自动进了行业通识的那一页，和公司知识的文件夹不在一棵树上，落「未分类」。
+
+纯 bll、零 Qt。写库只经 `store`（页）、`originals`（原件）、`classify`（分类）。
 """
 
 from __future__ import annotations
@@ -71,8 +83,13 @@ DEFAULTS: dict = {
     "model": "",              # 留空 = llm.yaml 的 text 段
 }
 
-#: 来历那一格的开头：「拖进来的文件：报价说明.pdf（内容指纹 1a2b3c4d5e6f）」。按整格认这份文件导没导过（口径 ②）
+#: 来历那一格的开头：「拖进来的文件：报价说明.pdf（内容指纹 1a2b3c4d5e6f）」。按内容指纹认这份文件导没导过（口径 ②；
+#: 2026-11-08 起换了名字的同一份内容也认，`originals.match_existing` 认法 ①）
 REF_HEAD = "拖进来的文件："
+#: 资源页拖来的库里的文件，这个人看不见（2026-11-08，`hidden_file_ids`）
+HIDDEN_SAID = "这份文件不在你能看的范围里。"
+#: 认出是标准、要进「行业通识」而岗位用不了那一段（2026-11-08 终审；明言AI `kb_file_import` 按文件名先拦的那一句同一个样子）
+STANDARD_REFUSED_SAID = "「{name}」：{why}，这份标准没有导入。"
 #: 要点那一页的类型（制度文档，`model.KIND_ZH`）
 SUMMARY_KIND = "doc"
 
@@ -149,6 +166,10 @@ class Outcome:
     stopped: bool = False
     #: 库那边出错（口径 ⑥）：后面的不再碰
     db_failed: bool = False
+    #: 这一回新存进库的那几页（`page_ids` 里还有早就在的；2026-11-08，界面选中、网页版交回用）
+    new_ids: list[int] = field(default_factory=list)
+    #: 这一份的原件（`files` 那一行，知识库原件；没存成是 None，2026-11-08）
+    original_id: int | None = None
 
 
 @dataclass
@@ -168,6 +189,9 @@ class Full:
     stopped: bool = False
     #: 认出是一份标准（国标封面、标题开头像标准编号）：存成行业通识（2026-10-26）
     industry: bool = False
+    #: `doc_import` 给这一份起的 slug（认出封面的国标按标准号起，「从文件导入」存的就是它；别的同 `slugify(标题)`）。
+    #: 2026-11-08 复核：认法 ④ 要拿它去找「从文件导入」的老页——那一页的 slug 不是照标题起的。空串 = 没有另起
+    slug: str = ""
 
 
 @dataclass
@@ -201,6 +225,18 @@ def source_ref_of(name: str, digest: str) -> str:
     return f"{REF_HEAD}{name}（内容指纹 {digest}）"
 
 
+def industry_refusal() -> str:
+    """这个人的岗位用不用得了「行业通识」：用不了回那一句（外协、看不到公司知识库、岗位没有 `kb.industry`，判据只在
+    `classify._base_refusal`）；用得了回空串。判不出当用不了（往紧的方向错：少导一份，不往他看不见的页签里塞东西）。"""
+    from bll.knowledge import classify
+
+    try:
+        return classify._base_refusal("industry")                    # noqa: SLF001 - 同一道闸，不抄第二份
+    except Exception as exc:  # noqa: BLE001
+        print(f"[kb-digest] 判不出能不能用行业通识: {exc!r}", file=sys.stderr, flush=True)
+        return "判不出这个账号能不能用「行业通识」"
+
+
 def _settle(conn) -> None:
     """读完收一下事务：后面要读文件、问模型，一等几十秒，别让一个只读事务挂着（共库上它攥着元数据锁）。"""
     try:
@@ -221,7 +257,17 @@ def _local_path(conn, item: Item) -> tuple[str, str]:
     if item.file_id is None:
         return "", "这条记录没有带库里的编号。"
     from bll.store import blobs
+    from bll.store.customer_overview import hidden_file_ids
 
+    try:
+        # 按编号读的闸（2026-11-08）：看不见的一份都不取件——原先按编号就能把看不到的订单文件夹里的文件读进知识库
+        hidden = hidden_file_ids(conn, [int(item.file_id)])
+    except Exception as exc:  # noqa: BLE001 - 判不出就不取（往紧的方向错）
+        print(f"[kb-digest] 判不出看不看得见 {item.file_id}: {exc!r}", file=sys.stderr, flush=True)
+        hidden = {int(item.file_id)}
+    if hidden:
+        _settle(conn)
+        return "", HIDDEN_SAID
     try:
         path, note = blobs.materialize(conn, {"id": int(item.file_id), "name": item.name})
     except Exception as exc:  # noqa: BLE001 - 细节进日志，界面给人话
@@ -252,15 +298,18 @@ def read_full(path: str | Path, name: str = "", *, should_stop=None, cfg: dict |
     if got.kind in ("docx", "doc"):
         imp = doc_import.from_word(p, title=title, cfg=cfg)     # 老版 .doc 2026-10-25 起同一条路
         if imp.ok and imp.page is not None:
-            return Full(title=title, body=imp.page.body, ok=True, industry=looks_like_standard(title))
+            return Full(title=title, body=imp.page.body, ok=True, industry=looks_like_standard(title),
+                        slug=imp.page.slug)
         return Full(note=_EXC_RE.sub("", imp.note or "这份 Word 读不出来。"))
     if got.kind == "pdf_text":
         imp = doc_import.from_standard_pdf(p, cfg=cfg)
         if imp.ok and imp.page is not None:
             # 认出封面的国标用「标准号 名称」；别的 PDF doc_import 用的是本机文件名（库里取回的那份叫哈希名）
-            shown = imp.page.title if imp.page.title != p.stem else title
+            own = imp.page.title != p.stem
+            shown = imp.page.title if own else title
             return Full(title=shown, body=imp.page.body, ok=True,
-                        industry=is_industry(imp.page) or looks_like_standard(shown))
+                        industry=is_industry(imp.page) or looks_like_standard(shown),
+                        slug=imp.page.slug if own else "")
         # 文字层太少（doc_import 当扫描件不收）：交给整理页那份读法（扫描件整份交给模型认）
     from bll.formats import ai_convert
     from bll.formats import content as content_mod
@@ -423,11 +472,86 @@ def _status_said(pages: list[Page], by_model: bool) -> str:
     return "、".join(f"「{p.title}」{STATUS_ZH.get(p.status, p.status)}" for p in pages)
 
 
+def _named_page(page) -> str:
+    return f"「{page.title}」（编号 {page.db_id}）"
+
+
+def _known_said(out: Outcome, match, *, healed: bool = False, note: str = "", heal: bool = True) -> Outcome:
+    """认上了已有的页、这一回一页都不另存：「「X」：已有「T」（编号 N），补上了原件，没有再导。」；
+    AI 那条路（`heal=False`）只说「「X」：已有「T」（编号 N）。」，一个字不写。"""
+    shown = match.page
+    out.ok = True
+    out.page_ids = [p.db_id for p in match.pages if p.db_id is not None]
+    if not heal:
+        out.said = f"「{out.name}」：已有{_named_page(shown)}。"
+        return out
+    out.said = f"「{out.name}」：已有{_named_page(shown)}，{'补上了原件，' if healed else ''}没有再导。" + note
+    return out
+
+
+def _known(conn, owner: str, sha: str, name: str):
+    """认法 ①②③（读全文之前就认得出的那三条，`originals.match_existing`）。返回 (认上的那一份或 None, 读库出错时那一句)。"""
+    from bll.knowledge import originals
+
+    return originals.match_existing(conn, owner=owner, sha=sha, name=name,
+                                    steps=(originals.FINGERPRINT, originals.ORIGINAL, originals.FILENAME))
+
+
+def _same_text(conn, out: Outcome, match, path: str, *, sha: str, ref: str, full: "Full", owner: str,
+               updated_by: str, conf: dict, llm_cfg, chat_fn, stop, folder_id) -> Outcome:
+    """认法 ④（同 slug 的参考资料页、没原件、全文逐字相同）：补上原件；它还没有要点的照补一页要点。"""
+    from bll.knowledge import classify, originals
+
+    page = match.page
+    healed, note, fid = originals.heal(conn, match, path, name=out.name, sha=sha, updated_by=updated_by)
+    parts = [f"已有{_named_page(page)}"]
+    if healed:
+        parts.append("补上了原件")
+    summary = None
+    if not (is_industry(page) or is_internal_standard(page)):
+        have, why = store.find_by_slug(conn, owner, slugify(f"{page.title}-要点"))
+        _settle(conn)
+        if not why and have is None and not stop():
+            got = summarize(full.body, title=page.title, name=out.name, conf=conf, llm_cfg=llm_cfg,
+                            chat_fn=chat_fn, should_stop=stop)
+            if got.stopped or stop():
+                out.stopped = True
+            elif got.ok:
+                status = "pending" if full.by_model else "confirmed"
+                summary = Page(slug=slugify(f"{page.title}-要点"), title=f"{page.title}（要点）", body=got.body,
+                               kind=SUMMARY_KIND, feature="any", layout="any", stage="global", priority=2,
+                               owner=owner, status=status, source_ref=ref, file_id=fid)
+                ok, _said = store.add_page(conn, summary, updated_by=updated_by)
+                if not ok:
+                    summary = None
+    out.ok = True
+    out.page_ids = [p.db_id for p in match.pages if p.db_id is not None]
+    if summary is not None:
+        shelf = classify.load(conn)
+        target = folder_id if folder_id else (shelf.folder_of(page) if shelf.ok else 0)
+        classify.label_new(conn, [summary], folder_id=target, orig_sha256=sha if fid is not None else "",
+                           orig_name=out.name if fid is not None else "", updated_by=updated_by)
+        out.saved, out.new_ids = 1, [summary.db_id]
+        out.page_ids.insert(0, summary.db_id)
+        out.original_id = fid
+        parts.append(f"记下了要点{_named_page(summary)}")
+    else:
+        out.original_id = fid
+        parts.append("没有再导")
+    out.said = f"「{out.name}」：" + "，".join(parts) + "。" + note
+    return out
+
+
 def import_item(conn, item: Item, *, owner: str = "", updated_by: str = "", conf: dict | None = None,
                 llm_cfg: dict | None = None, chat_fn=None, should_stop=None, cfg: dict | None = None,
-                industry: bool | None = None) -> Outcome:
-    """导一份：取到本机 → 认导没导过 → 读全文 → 写要点 → 存两页（文件头口径 ①～⑥）。永不抛。
-    `industry`：True = 拖进「行业通识」页签的，一律存成行业通识、不写要点；None = 认出是标准的才算（见文件头）。"""
+                industry: bool | None = None, folder_id: int | None = None, heal: bool = True) -> Outcome:
+    """导一份：取到本机 → 认导没导过 → 读全文 → 写要点 → 存两页 → 登记原件、放进文件夹（文件头口径 ①～⑥）。永不抛。
+    `industry`：True = 拖进「行业通识」页签的，一律存成行业通识、不写要点；None = 认出是标准的才算（见文件头）。
+    `folder_id`（2026-11-08）：新存的页放进这个文件夹（树上选中的那一格；不给 = 未分类；和页不在一棵树上的也是未分类）。
+    `heal`（2026-11-08）：认上了已有的页（`originals.match_existing` 那四条）就补上它缺的原件 / 要点；AI 那条路传 False——
+    认上了只报「已有「T」（编号 N）」、一个字不写（补原件、补要点是改已有的，留给人再拖一次或在编辑小窗里补）。"""
+    from bll.knowledge import classify, originals
+
     name = item.name or Path(item.path).name or "文件"
     out = Outcome(name=name)
     stop = should_stop or (lambda: False)
@@ -442,28 +566,42 @@ def import_item(conn, item: Item, *, owner: str = "", updated_by: str = "", conf
         out.said = f"「{name}」没导入：{why}"
         return out
     try:
-        digest = fingerprint(path)
+        sha = originals.content_sha(path)          # 整份内容只算一遍：指纹是它的前 12 位
     except OSError as exc:
         print(f"[kb-digest] 读不出 {path}: {exc!r}", file=sys.stderr, flush=True)
         out.said = f"「{name}」没导入：读不出这份文件。"
         return out
-    ref = source_ref_of(name, digest)
-    found, why = store.find_by_source(conn, owner, ref)
+    ref = source_ref_of(name, sha[:12])
+    match, why = _known(conn, owner, sha, name)
     _settle(conn)
     if why:
         out.said, out.db_failed = f"「{name}」没导入：{why}", True
         return out
+    if match is not None and match.how == originals.FILENAME:
+        # ③ 只凭来历里的文件名认上：只补原件、不另存、不写要点（要「维护知识库」，自己的页不要；没有就只说已有）
+        healed, note, fid = originals.heal(conn, match, path, name=name, sha=sha, updated_by=updated_by) \
+            if heal else (False, "", None)
+        out.original_id = fid
+        return _known_said(out, match, healed=healed, note=note, heal=heal)
+    found = list(match.pages) if match is not None else []
     have_summary = next((p for p in found if p.kind == SUMMARY_KIND), None)
     have_full = next((p for p in found if p.kind == REFERENCE_KIND), None)
-    if have_full is not None and (is_industry(have_full) or is_internal_standard(have_full)):
-        # 早就存成了行业通识 / 内控标准（拖进行业通识、或认出是标准）：这两种不写要点，全文那一页在就算导过
-        out.ok, out.page_ids = True, [have_full.db_id]
-        word = INDUSTRY_DOC_KIND if is_industry(have_full) else INTERNAL_DOC_KIND
-        out.said = f"「{name}」导入过了（编号 {have_full.db_id}，{word}），没有再导。"
-        return out
-    if have_summary is not None and have_full is not None:
-        out.ok, out.page_ids = True, [have_summary.db_id, have_full.db_id]
-        out.said = f"「{name}」导入过了（编号 {have_summary.db_id}、{have_full.db_id}），没有再导。"
+    complete = (have_full is not None and (is_industry(have_full) or is_internal_standard(have_full))) or \
+        (have_summary is not None and have_full is not None)
+    if found and (complete or not heal):
+        if not heal:
+            return _known_said(out, match, heal=False)
+        healed, note, fid = originals.heal(conn, match, path, name=name, sha=sha, updated_by=updated_by)
+        out.ok, out.original_id = True, fid
+        mended = "补上了原件，" if healed else ""
+        if have_full is not None and (is_industry(have_full) or is_internal_standard(have_full)):
+            # 早就存成了行业通识 / 内控标准（拖进行业通识、或认出是标准）：这两种不写要点，全文那一页在就算导过
+            out.page_ids = [have_full.db_id]
+            word = INDUSTRY_DOC_KIND if is_industry(have_full) else INTERNAL_DOC_KIND
+            out.said = f"「{name}」导入过了（编号 {have_full.db_id}，{word}），{mended}没有再导。" + note
+        else:
+            out.page_ids = [have_summary.db_id, have_full.db_id]
+            out.said = f"「{name}」导入过了（编号 {have_summary.db_id}、{have_full.db_id}），{mended}没有再导。" + note
         return out
     if stop():
         return stopped()
@@ -473,8 +611,28 @@ def import_item(conn, item: Item, *, owner: str = "", updated_by: str = "", conf
     if not full.ok:
         out.said = f"「{name}」没导入：{full.note}"
         return out
+    if not found:
+        # ④ 认这一份要存成新页时真会用的 slug（照标题起的），也认 `doc_import` 另起的那一个（「从文件导入」的老国标页按标准号起）
+        same, why = originals.match_existing(conn, owner=owner, sha=sha, name=name, title=full.title, body=full.body,
+                                             steps=(originals.SAME_TEXT,), slugs=(slugify(full.title), full.slug))
+        _settle(conn)
+        if why:
+            out.said, out.db_failed = f"「{name}」没导入：{why}", True
+            return out
+        if same is not None:
+            if not heal:
+                return _known_said(out, same, heal=False)
+            return _same_text(conn, out, same, path, sha=sha, ref=ref, full=full, owner=owner, updated_by=updated_by,
+                              conf=conf, llm_cfg=llm_cfg, chat_fn=chat_fn, stop=stop, folder_id=folder_id)
     # 全文那一页早就在、存的是公司知识：这一回不另存一份行业通识（要放过去，在列表上右键挪）
     as_industry = have_full is None and (bool(industry) or (industry is None and full.industry))
+    if as_industry:
+        # 认出是标准、要存进「行业通识」，而这个人的岗位用不了那一段（2026-11-08 终审）：不导，说一句。原先照存——
+        # 只用得了「公司知识」的人往公司知识拖一份封面认得出的国标，它就悄悄落进了他看不见、改不了的那一页签
+        refused = industry_refusal()
+        if refused:
+            out.said = STANDARD_REFUSED_SAID.format(name=name, why=refused)
+            return out
     # 标题像厂里的内控标准（2026-11-08，`model.looks_like_internal`）：存成内控标准、公司共享、**不写要点**——它只给收件箱
     # 比客户加工要求、给对话按问题检索；写一页「应带」的要点会把检验指标整页带进每一次转合同的提示词
     as_internal = (have_full is None and not as_industry and not industry and looks_like_internal(full.title))
@@ -513,8 +671,27 @@ def import_item(conn, item: Item, *, owner: str = "", updated_by: str = "", conf
     elif digest_got is not None:
         summary_said = "要点没写成"          # 没写成的原因只记在 note 里（2026-10-15：讲 AI 那一步的话不上屏）
 
+    # 先存页、后登记原件（计划第二节）：页存成了才登记，页存不进去就不留孤儿行；原件没存成，页照在、说一句
+    new_pages = [p for _w, p in saved if p.db_id is not None]
+    mend = [p for p in (match.missing if match is not None else []) if p.db_id is not None]
+    orig_note = ""
+    fid = None
+    if new_pages or mend:
+        fid, orig_note = originals.register(conn, path, name=name, sha=sha)
+    attached = False
+    if fid is not None:
+        if new_pages:
+            n, _said = store.set_file(conn, [p.db_id for p in new_pages], fid, gate=False)
+            attached = n > 0
+        if mend:
+            originals.attach(conn, mend, fid, sha256=sha, name=name, gate=False, updated_by=updated_by)
+    if new_pages:
+        classify.label_new(conn, new_pages, folder_id=folder_id or 0, orig_sha256=sha if attached else "",
+                           orig_name=name if attached else "", updated_by=updated_by)
+    out.original_id = fid
     out.ok, out.saved = bool(saved), len(saved)
     out.page_ids = [p.db_id for _w, p in saved if p.db_id is not None]
+    out.new_ids = list(out.page_ids)
     parts = [f"{word}「{p.title}」（编号 {p.db_id}）" for word, p in saved]
     tail: list[str] = []
     if have_full is not None:
@@ -526,6 +703,8 @@ def import_item(conn, item: Item, *, owner: str = "", updated_by: str = "", conf
     # 写成了的要点另带的那几句（几条数字没过回查、超长去掉几条、只按前 N 字写）2026-10-15 起不接（讲 AI 怎么写的）
     if full.clipped:
         tail.append("全文只读到了前面一截")
+    if orig_note:
+        tail.append(orig_note.rstrip("。"))
     head = f"「{name}」：记下了{'与'.join(parts)}，{_status_said([p for _w, p in saved], full.by_model)}" if parts \
         else f"「{name}」：没有新记下的页"
     out.said = head + ("；" + "；".join(tail) if tail else "") + "。"
@@ -534,10 +713,12 @@ def import_item(conn, item: Item, *, owner: str = "", updated_by: str = "", conf
 
 def import_all(conn, items: list[Item], *, owner: str = "", updated_by: str = "", viewer: str | None = None,
                progress=None, should_stop=None, llm_cfg: dict | None = None, chat_fn=None,
-               cfg: dict | None = None, industry: bool | None = None) -> list[Outcome]:
+               cfg: dict | None = None, industry: bool | None = None, folder_id: int | None = None,
+               heal: bool = True) -> list[Outcome]:
     """一批文件挨个导。`progress(第几份, 共几份, 文件名)` 在开始导每一份之前调。停下来（口径 ④）或库那边出错
     （口径 ⑥）就不再往后，剩下几份说一句。存进了页就把本机快照刷成库里现在的样子（转格式与核对只读快照）；
-    `viewer` 是快照按谁取（他自己的个人页也在快照里），不给 = 现在登录的人。永不抛。"""
+    `viewer` 是快照按谁取（他自己的个人页也在快照里），不给 = 现在登录的人。`folder_id` / `heal` 原样交给每一份
+    （`import_item`）。永不抛。"""
     conf = settings(cfg)
     stop = should_stop or (lambda: False)
     outs: list[Outcome] = []
@@ -547,7 +728,8 @@ def import_all(conn, items: list[Item], *, owner: str = "", updated_by: str = ""
         if progress is not None:
             progress(i, len(items), item.name)
         got = import_item(conn, item, owner=owner, updated_by=updated_by, conf=conf, llm_cfg=llm_cfg,
-                          chat_fn=chat_fn, should_stop=stop, cfg=cfg, industry=industry)
+                          chat_fn=chat_fn, should_stop=stop, cfg=cfg, industry=industry, folder_id=folder_id,
+                          heal=heal)
         outs.append(got)
         if got.stopped or got.db_failed:
             break

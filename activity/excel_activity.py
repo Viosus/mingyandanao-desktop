@@ -369,6 +369,11 @@ class ExcelActivity(PageDragFeedback, PageActivity):
             said = pt.NO_XLS_OPEN
             self._hint.setText(said)
             return said
+        refused = self._kb_refusal()
+        if refused:
+            # 知识库原件（2026-11-08）：不转出一份能改的副本（登记成业务那一边的一份，看不到知识库的人也看得见）
+            self._hint.setText(refused)
+            return refused
         old_name = Path(self._path).name
         out, conv_said = convert_xls_to_xlsx(self._path)
         if out is None:
@@ -635,6 +640,11 @@ class ExcelActivity(PageDragFeedback, PageActivity):
 
         if not self._dirty:
             return
+        refused = self._kb_refusal()
+        if refused:
+            # 知识库原件只能看（2026-11-08）：**写之前**拒——写了，缓存里那一份就变了，回传又不收（`blobs.resync_if_changed`）
+            self._hint.setText(refused)
+            return
         if self._lossy and not self._confirm_lossy():
             return
         sheet = self._sheet or self._sheet_box.currentText()
@@ -650,6 +660,30 @@ class ExcelActivity(PageDragFeedback, PageActivity):
         # 2026-10-15：原先接「原件改动前的备份在同目录的 .bak 文件里」，是提醒，删了（备份照做）
         said = pt.saved(total) + self._resync_to_cloud()
         self._hint.setText(said)
+
+    def _kb_refusal(self) -> str:
+        """这一份是不是知识库里的原件（2026-11-08 知识库原件存进 OSS 的 kb 分区）：是就回那一句（只能看，没有改），不是回空串。
+        没有库里的编号（本机文件）不问库；连不上库照旧放行——那时回传那一步会说连不上，本机那份照存。"""
+        if self._file_id is None:
+            return ""
+        from bll.store import db
+        from bll.store.blobs import KB_READONLY_SAID
+        from bll.store.customer_overview import kb_original_ids
+
+        try:
+            conn = db.connect()
+        except OSError:
+            return ""
+        try:
+            kb = kb_original_ids(conn, [int(self._file_id)])
+        except Exception as exc:  # noqa: BLE001 - 判不出就照旧（回传那一步还会拦一次）
+            import sys
+
+            print(f"[excel] 查原件出错 {self._file_id}: {exc!r}", file=sys.stderr, flush=True)
+            kb = set()
+        finally:
+            conn.close()
+        return KB_READONLY_SAID if int(self._file_id) in kb else ""
 
     def _set_path(self, new_path: str) -> None:
         """回传之后缓存文件搬到了新键的位置（`blobs.resync_if_changed(on_moved=)`）：这一页跟着换路径。"""

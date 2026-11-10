@@ -15,7 +15,8 @@
   `{title, text, said}`；一个字都没读出来时 `text` 空、`said` 是那半句原因（`viewer_text.docx_empty`），浏览器照旧摆「下载」。
   只认 .docx（老 .doc 照旧下载）；不是 .docx 的 400。
 
-取件同「取一份文件」那一条（`blobs.materialize`）：没上云的照实说取不到（网页上的服务器手里没有那份本机文件）。
+取件同「取一份文件」那一条（`blobs.materialize`）：没上云的照实说取不到（网页上的服务器手里没有那份本机文件）——
+例外同那一条（2026-11-08）：种子就在这台服务器上的知识库原件走 `materialize`（先补传，传不成交种子，`resources.kb_seed_here`）。
 pdfium 不是线程安全的：渲染与找字走 `pdf_render.PageRenderer`，每一句都在 `pdfium_guard.held()` 里。
 """
 
@@ -36,7 +37,7 @@ from fastapi.responses import FileResponse
 from web.server import staging
 from web.server.db import bad_request, not_found, open_conn
 from web.server.deps import WebUser, current_user
-from web.server.routers.resources import INLINE_TYPES, NOT_UPLOADED, TEXT_TYPES, _file_row
+from web.server.routers.resources import INLINE_TYPES, NOT_UPLOADED, TEXT_TYPES, _file_row, kb_seed_here
 
 router = APIRouter()
 
@@ -68,7 +69,7 @@ def _local(fid: int) -> tuple[Path, dict]:
     slot = (str(data_root()), int(fid))
     with open_conn() as conn:
         row = _file_row(conn, fid)
-        if not str(row.get("oss_key") or "").strip():
+        if not str(row.get("oss_key") or "").strip() and not kb_seed_here(row):
             raise not_found(NOT_UPLOADED)
         ident = _identity(row)
         with _PATHS_LOCK:

@@ -32,10 +32,22 @@
 ——删掉的迁移那份判据是「有一节是旧节名就算」，这里要「每一节都是旧节名、一行标签都没有」。放宽成「有一节就算」
 会把手写的、恰好有一节叫 `## contract` 的知识文件也拒掉；漏掉的这种在「公司知识」页签收成几页待确认的制度文档，
 审核的人删掉即可。GBK 存的旧文件照样认得：名字与节名都是 ASCII，按 UTF-8 读坏的只是正文。
+
+**分类跟着导出走（2026-11-08，计划第八节）**：导出的文件头第二行写一行注释
+`<!-- erpf-knowledge-labels: {"v":1,"pages":[{"i":0,"folder":["工艺","钢化"],"tags":["钢化"],"orig":{"sha256":"…","name":"…"}}]} -->`，
+按 `##` 块的先后编号（**不按 slug**：个人页与公司页能同 slug）；`ensure_ascii=False`，`--` 与 `>` 写成 JSON 的转义（注释里不许有）。
+块号是导入时 `parse` 真会数出来的那一个（`block_ordinals`：正文里夹着「## 字」的行也算一块），不是第几页（2026-11-08 复核）。
+**不写成「- 文件夹：」标签行**：老版本解析器碰到认不得的标签行，它和后面所有标签行都会变成正文、发进提示词；文件头老版本整段跳过。
+导入：`parse_labels` 读这一行；`parse` / `parse_export` 会跳过坏块与收件规则块，返回的列表下标不等于块号，所以
+`parse_export(..., with_blocks=True)` 另交一个与页一一对应的块号列表（缺省不交，老调用方不变；`model.Page` 不改）。
+每一条还带 `"s"`：那一块标题行上的 slug（终审加的）。导出的文件是给人看、能手改的 markdown——收到的人删掉或挪动一个 `##` 块，
+后面每一条按块号就配到了别的页上（还会经 `set_file` 把别人的原件挂上去）；导入时块号上那一页的 slug 对不上就整条不用，
+没带 `"s"` 的老文件照旧配文件夹与标签、**不挂原件**。
 """
 
 from __future__ import annotations
 
+import json
 import re
 
 from bll.knowledge.model import (
@@ -58,6 +70,10 @@ from bll.knowledge.model import (
 
 EXPORT_SUFFIX = ".erpfkb.md"
 _EXPORT_HEAD_RE = re.compile(r"^<!--\s*erpf-knowledge\s*[:：]\s*(.*?)\s*-->\s*$")
+#: 分类那一行（2026-11-08，文件头末段）。老版本的 `_EXPORT_HEAD_RE` 认不出它（「erpf-knowledge」后面紧跟的是「-labels」）
+_LABELS_HEAD_RE = re.compile(r"^<!--\s*erpf-knowledge-labels\s*[:：]\s*(.*?)\s*-->\s*$")
+LABELS_VERSION = 1
+_SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 
 #: 一节的开头：`## <slug> <标题>`。判据只此一处（2026-10-05：原先说「同 rules_doc / ai_form 的口径」，
 #: 那两处随旧的转换规则与它的迁移都删了）
@@ -138,10 +154,13 @@ def _apply_meta(page: Page, label: str, value: str) -> None:
 
 
 def parse(text: str, *, source: str = "shipped", file_label: str = "",
-          owner: str = "") -> tuple[list[Page], list[str]]:
-    """整份 md → 页。返回 (合法的页, 要说给人听的问题)。永不抛。"""
+          owner: str = "", with_blocks: bool = False):
+    """整份 md → 页。返回 (合法的页, 要说给人听的问题)。永不抛。
+    `with_blocks=True`（2026-11-08）多交一个与页一一对应的块号列表：第几个 `##` 块（从 0 数，坏块、收件规则块也占号）。"""
     pages: list[Page] = []
     problems: list[str] = []
+    blocks: list[int] = []
+    block = -1
     lines = (text or "").replace("\r\n", "\n").split("\n")
     at = 0
     while at < len(lines) and not _SECTION_RE.match(lines[at]):
@@ -149,6 +168,7 @@ def parse(text: str, *, source: str = "shipped", file_label: str = "",
     while at < len(lines):
         got = _SECTION_RE.match(lines[at])
         slug, title = got.group(1), got.group(2).strip()
+        block += 1
         at += 1
         page = Page(slug=slug, title=title or slug, body="", source=source, owner=owner)
         body: list[str] = []
@@ -178,6 +198,9 @@ def parse(text: str, *, source: str = "shipped", file_label: str = "",
             problems.append(f"{where}## {slug}：收件核对的规则只认公司库里的，这一页没接进去")
             continue
         pages.append(page)
+        blocks.append(block)
+    if with_blocks:
+        return pages, problems, blocks
     return pages, problems
 
 
@@ -202,6 +225,11 @@ def _meta_lines(page: Page) -> list[str]:
     return out
 
 
+def _page_lines(page: Page) -> list[str]:
+    """一页写成哪几行（`build` 与 `block_ordinals` 共用这一份，块号才数得对）。"""
+    return [f"## {page.slug} {page.title}".rstrip(), *_meta_lines(page), page.body.rstrip("\n"), ""]
+
+
 def build(pages: list[Page], *, head: str = "") -> str:
     """页 → 一份 md（规范形态；标签一律写中文）。"""
     out: list[str] = []
@@ -209,28 +237,114 @@ def build(pages: list[Page], *, head: str = "") -> str:
         out.append(head.rstrip("\n"))
         out.append("")
     for page in pages:
-        out.append(f"## {page.slug} {page.title}".rstrip())
-        out.extend(_meta_lines(page))
-        out.append(page.body.rstrip("\n"))
-        out.append("")
+        out.extend(_page_lines(page))
     return "".join(line + "\n" for line in out)
 
 
-def export_text(pages: list[Page], *, who: str = "") -> str:
-    """导出给别人的那一份：开头一行注释写来历，正文是规范形态。"""
+def block_ordinals(pages: list[Page]) -> list[int | None]:
+    """`build(pages)`（不带文件头）再交给 `parse` 时，每一页自己那一行「## …」是第几个块（从 0 数，同 `parse` 的数法：
+    凡是「## 字」开头的行都开一个新块）。一页的正文里夹着一行「## 附注 …」时，它在导入时会自成一块（老口径，没改），
+    后面每一页的块号都往后挪一个——2026-11-08 复核：分类那一行原先按页的先后编号，于是这种页后面的文件夹、标签、
+    原件一路配到了别的页上（还会经 `set_file` 把别人的原件挂上去）。标题行自己认不出是一个块的页（slug、标题都空）回 None。"""
+    out: list[int | None] = []
+    seen = 0
+    for page in pages:
+        lines = "".join(line + "\n" for line in _page_lines(page)).replace("\r\n", "\n").split("\n")
+        out.append(seen if _SECTION_RE.match(lines[0]) else None)
+        seen += sum(1 for line in lines if _SECTION_RE.match(line))
+    return out
+
+
+def _block_slug(page: Page) -> str:
+    """这一页导出之后自己那一行「## …」在导入时读出来的 slug（`parse` 取标题行的第一截，同 `_SECTION_RE`）。"""
+    got = _SECTION_RE.match(_page_lines(page)[0])
+    return got.group(1) if got else ""
+
+
+def labels_line(pages: list[Page], shelf) -> str:
+    """文件头第二行（文件头末段）：按 `##` 块的先后编号（`block_ordinals`）写每一页的文件夹路径、标签、原件指纹；
+    一页都没有分类就回空串。`shelf` 是 `classify.load` 读好的（两张表没建 / 读不出时 `ok` 为假，这一行不写）。"""
+    if shelf is None or not getattr(shelf, "ok", False):
+        return ""
+    entries = []
+    for i, page in zip(block_ordinals(pages), pages):
+        if i is None:
+            continue
+        fid = shelf.folder_of(page)
+        folder = list(shelf.path_of(fid)) if fid else []
+        tags = list(shelf.tags_of(page))
+        lab = shelf.label_of(page)
+        entry: dict = {"i": i, "s": _block_slug(page), "folder": folder, "tags": tags}
+        if lab is not None and lab.orig_sha256:
+            entry["orig"] = {"sha256": lab.orig_sha256, "name": lab.orig_name}
+        if folder or tags or "orig" in entry:
+            entries.append(entry)
+    if not entries:
+        return ""
+    payload = json.dumps({"v": LABELS_VERSION, "pages": entries}, ensure_ascii=False, separators=(",", ":"))
+    # HTML 注释里不许有「--」、也别让「>」提前收尾：写成 JSON 的转义，读回来一字不差
+    payload = payload.replace("--", "-\\u002d").replace(">", "\\u003e")
+    return f"<!-- erpf-knowledge-labels: {payload} -->"
+
+
+def export_text(pages: list[Page], *, who: str = "", shelf=None) -> str:
+    """导出给别人的那一份：开头一行注释写来历，正文是规范形态。
+    `shelf`（2026-11-08，`classify.load` 读好的）给了，第二行写这几页的分类（`labels_line`）；没分类的一行都不多写。"""
     from bll import clock
 
     origin = f"<!-- erpf-knowledge: 由 {who or '未登录'} 于 {clock.now_str()} 导出，共 {len(pages)} 页 -->"
-    return origin + "\n\n" + build(pages)
+    line = labels_line(pages, shelf)
+    return origin + ("\n" + line if line else "") + "\n\n" + build(pages)
 
 
-def parse_export(text: str) -> tuple[list[Page], list[str], str]:
-    """导入别人给的那一份。返回 (页, 问题, 来历那一行)。带 BOM 也认（记事本另存的）。"""
+def parse_labels(text: str) -> dict[int, dict]:
+    """导入时读文件头里的分类那一行：{块号: {"slug": 那一块的 slug（老文件没写是空串）, "folder": [名字…], "tags": [标签…],
+    "orig": {"sha256", "name"} 或 None}}。
+    没有这一行、写坏了、版本认不得：回空（照没有分类导）。只看第一个 `##` 之前的文件头。永不抛。"""
+    for line in str(text or "").lstrip("﻿").replace("\r\n", "\n").split("\n"):
+        if _SECTION_RE.match(line):
+            break
+        got = _LABELS_HEAD_RE.match(line.strip())
+        if not got:
+            continue
+        try:
+            obj = json.loads(got.group(1))
+        except (TypeError, ValueError):
+            return {}
+        if not isinstance(obj, dict) or obj.get("v") != LABELS_VERSION or not isinstance(obj.get("pages"), list):
+            return {}
+        out: dict[int, dict] = {}
+        for entry in obj["pages"]:
+            if not isinstance(entry, dict):
+                continue
+            i = entry.get("i")
+            if not isinstance(i, int) or isinstance(i, bool) or i < 0:
+                continue
+            folder = entry.get("folder")
+            tags = entry.get("tags")
+            orig = entry.get("orig")
+            sha = str(orig.get("sha256") or "").strip().lower() if isinstance(orig, dict) else ""
+            slug = entry.get("s")
+            out[i] = {
+                "slug": str(slug).strip() if isinstance(slug, str) else "",
+                "folder": [str(x) for x in folder if str(x).strip()] if isinstance(folder, list) else [],
+                "tags": [str(x) for x in tags if str(x).strip()] if isinstance(tags, list) else [],
+                "orig": {"sha256": sha, "name": str(orig.get("name") or "")} if _SHA_RE.match(sha) else None,
+            }
+        return out
+    return {}
+
+
+def parse_export(text: str, *, with_blocks: bool = False):
+    """导入别人给的那一份。返回 (页, 问题, 来历那一行)。带 BOM 也认（记事本另存的）。
+    `with_blocks=True`（2026-11-08）多交一个与页一一对应的块号列表（配 `parse_labels` 用）。"""
     text = (text or "").lstrip("﻿")
     origin = ""
     lines = text.replace("\r\n", "\n").split("\n")
     if lines and _EXPORT_HEAD_RE.match(lines[0].strip()):
         origin = _EXPORT_HEAD_RE.match(lines[0].strip()).group(1)
         text = "\n".join(lines[1:])
-    pages, problems = parse(text, source="db", file_label="")
+    pages, problems, blocks = parse(text, source="db", file_label="", with_blocks=True)
+    if with_blocks:
+        return pages, problems, origin, blocks
     return pages, problems, origin

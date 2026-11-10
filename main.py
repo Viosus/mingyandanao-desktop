@@ -273,6 +273,15 @@ def selftest_menu_targets(window) -> list:
         # 报价页「要报价的文件」框（2026-10-22 报价页收成两块）：从电脑上选… / 清空；框空着时「清空」灰着
         ("报价页『要报价的文件』", getattr(getattr(window, "_pages", {}).get("pricing"), "_workbench", None),
          "_show_box_menu"),
+        # 知识库「公司知识」的文件夹与标签（2026-11-08）：左边文件夹树一格的右键（新建文件夹 / 整理分类，或新建子文件夹 /
+        # 改名 / 删除文件夹）、标签下拉的右键（改名 / 从所有页去掉）、列表一行的右键（多出「放进文件夹 / 加标签… /
+        # 去掉标签 / 整理分类」）。自检时没有分类表里的东西，几项全灰也要真 exec 过
+        ("知识库『文件夹树右键』", getattr(getattr(getattr(window, "_pages", {}).get("dict"), "_pages", None),
+                                     "classify_pane", None), "show_tree_menu"),
+        ("知识库『标签下拉右键』", getattr(getattr(getattr(window, "_pages", {}).get("dict"), "_pages", None),
+                                     "classify_pane", None), "show_tag_menu"),
+        ("知识库『公司知识行右键』", getattr(getattr(window, "_pages", {}).get("dict"), "_pages", None),
+         "show_row_menu"),
     ]
     out = []
     for label, owner, attr in targets:

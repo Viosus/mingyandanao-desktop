@@ -17,6 +17,9 @@
 - 保存会丢东西（`lossy`）时没带「照样保存」一格不写；
 - 老 .xls 只能看，「转成 xlsx」登记成库里新的一份（`bll/excel/library.register_copy`）。
 回传没成时副本里的改动留着（`unsynced`），之后读别的分表不拿库里那一份盖掉它，下一次保存再回传。
+
+知识库原件（2026-11-08，`customer_overview.is_kb_original`）只能看：保存与「转成 xlsx」之前就拒（`blobs.KB_READONLY_SAID`），
+一格不写、不另登记——回传本来就拒 kb 行；转出来的那一份会是一份谁都看得见的业务文件，看不到知识库的人也就看见了原件的内容。
 """
 
 from __future__ import annotations
@@ -155,15 +158,26 @@ def sweep_orphans(root: Path, known: set, keep_s: float = ORPHAN_KEEP_S) -> int:
 # ---------------------------------------------------------------- 库里那一行
 
 def visible_row(conn, fid: int) -> dict:
-    """这个人看得见的那一行（只看标过信息收集完全的账号看不见别处的文件）。看不见 / 没有就 Refused。"""
+    """这个人看得见的那一行（只看标过信息收集完全的账号看不见别处的文件）。看不见 / 没有就 Refused。
+    知识库原件按它自己那几条判、按原因说（2026-11-08，`hidden_file_said(conn, fid)`）。"""
     from bll.store.customer_overview import hidden_file_ids, hidden_file_said
 
     row = conn.execute("SELECT * FROM files WHERE id = ?", (int(fid),)).fetchone()
     if row is None:
         raise Refused(FILE_GONE)
-    if int(fid) in hidden_file_ids(conn, [int(fid)]):
-        raise Refused(hidden_file_said() + "。")
-    return dict(row)
+    row = dict(row)
+    if int(fid) in hidden_file_ids(conn, [int(fid)], rows=[row]):
+        raise Refused(hidden_file_said(conn, int(fid)) + "。")
+    return row
+
+
+def _refuse_kb_original(row: dict) -> None:
+    """知识库原件只能看（见文件头末段）：要写之前拒。"""
+    from bll.store.blobs import KB_READONLY_SAID
+    from bll.store.customer_overview import is_kb_original
+
+    if is_kb_original(row):
+        raise Refused(KB_READONLY_SAID)
 
 
 def _server_has_body(row: dict) -> bool:
@@ -415,6 +429,7 @@ def save(conn, user, fid: int, *, sid: str, base_sha: str, sheet: str, cells, co
 
     wanted = _cells_of(cells)
     row = visible_row(conn, fid)
+    _refuse_kb_original(row)
     current = str(row.get("sha256") or "")
     if current != str(base_sha or "") and not force:
         return {"ok": False, "conflict": True, "said": pt.CONFLICT_SAID}
@@ -471,6 +486,7 @@ def convert(conn, user, fid: int, sid: str) -> dict:
     from bll.excel.library import register_copy
     from bll.excel.session import convert_xls_to_xlsx
 
+    _refuse_kb_original(visible_row(conn, fid))
     work, _row, _note = ensure(conn, user, fid, sid)
     with work.lock:
         out, conv_said = convert_xls_to_xlsx(str(work.path))

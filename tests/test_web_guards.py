@@ -117,8 +117,12 @@ def test_server_avoids_desktop_only_paths():
     assert not hits, hits
 
 
+#: 网页服务端会 import 的 bll 新模块（2026-11-08 知识库文件夹与标签、原件、整理分类）：同样只许 3.10 的写法
+_NEW_310_MODULES = ("bll/knowledge/classify.py", "bll/knowledge/originals.py", "bll/knowledge/sorting.py")
+
+
 def test_server_and_context_parse_as_python_310():
-    for p in [*_server_files(), ROOT / "bll" / "context.py"]:
+    for p in [*_server_files(), ROOT / "bll" / "context.py", *(ROOT / m for m in _NEW_310_MODULES)]:
         ast.parse(p.read_text(encoding="utf-8"), filename=str(p), feature_version=(3, 10))
 
 
