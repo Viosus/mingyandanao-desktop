@@ -269,6 +269,14 @@ def _pump(seconds: float = 0.3) -> None:
     QApplication.processEvents()
 
 
+def _pump_until(cond, timeout: float = 5.0) -> None:
+    """转事件循环直到 cond() 成立（最多 timeout 秒）。框区长高、复原挂在排队的计时器上，
+    全套并行跑时 0.5～0.8 秒常常轮不到（2026-11-10 发 1.14.0 前全套里红过一次），等到为止，断言照旧在后面。"""
+    end = time.time() + timeout
+    while not cond() and time.time() < end:
+        _pump(0.05)
+
+
 def test_the_box_row_refits_when_the_page_shows_again(monkeypatch, tmp_path) -> None:
     """页面藏着时框里的文件变了（眼睛小窗就是这样借走框的）：露出来那一下按现在的文件重排，不停在旧高度。"""
     pytest.importorskip("PySide6")
@@ -284,7 +292,7 @@ def test_the_box_row_refits_when_the_page_shows_again(monkeypatch, tmp_path) -> 
         area, box = page._box_area, page._boxes[0]                              # noqa: SLF001
         base = T.px(ca._BOX_AREA_MIN_PX)                                        # noqa: SLF001
         box.add_paths(_files(tmp_path, 10, "a"))
-        _pump(0.5)
+        _pump_until(lambda: area.height() > base)
         grown = area.height()
         assert grown > base
 
@@ -292,7 +300,7 @@ def test_the_box_row_refits_when_the_page_shows_again(monkeypatch, tmp_path) -> 
         box.clear_files()                                                       # 藏着时清空
         _pump()
         page.show()                                                             # 回来：尺寸没变、空框行高也没变
-        _pump()
+        _pump_until(lambda: area.height() == base)
         assert area.height() == base, f"清空之后回来框区还停在 {area.height()}（原先 {grown}）"
 
         page.hide()
@@ -300,7 +308,7 @@ def test_the_box_row_refits_when_the_page_shows_again(monkeypatch, tmp_path) -> 
         _pump()
         assert area.height() == base
         page.show()
-        _pump(0.5)
+        _pump_until(lambda: area.height() > base)
         assert area.height() > base, "放进十份回来框区还是最矮那一档，只露出一行半"
         assert not box._list.verticalScrollBar().isVisible()                    # noqa: SLF001
     finally:
@@ -337,7 +345,7 @@ def test_a_box_lent_out_and_returned_while_the_page_stays_up_refits_the_row(monk
         holder.layout().removeWidget(box)                                       # 还回来（同 `_Loan.give_back`）
         row.insertWidget(index, box)
         box.setVisible(True)
-        _pump(0.5)
+        _pump_until(lambda: area.height() > base)
         assert area.height() > base, "框还回来、八份都在，框区还是最矮那一档"
         assert not box._list.verticalScrollBar().isVisible()                    # noqa: SLF001
     finally:
@@ -412,7 +420,7 @@ def test_clearing_a_box_in_the_eye_dock_and_coming_back_refits_the_row(_main_win
     base = T.px(ca._BOX_AREA_MIN_PX)                                            # noqa: SLF001
     page.set_auto_box_check(False)
     box.add_paths(_files(tmp_path, 8, "a"))
-    _pump(0.8)
+    _pump_until(lambda: area.height() > base)
     assert area.height() > base
 
     win._go("home")                                                             # noqa: SLF001
@@ -424,7 +432,7 @@ def test_clearing_a_box_in_the_eye_dock_and_coming_back_refits_the_row(_main_win
     win._dock.close_dock()                                                      # noqa: SLF001
     _pump(0.3)
     win._go("check")                                                            # noqa: SLF001
-    _pump(0.8)
+    _pump_until(lambda: area.height() == base)
     assert area.height() == base, area.height()
 
     # 另一向：页面藏着时在小窗里放进八份，回来框区要长高、每一份都露出来
@@ -440,7 +448,7 @@ def test_clearing_a_box_in_the_eye_dock_and_coming_back_refits_the_row(_main_win
     deadline = time.time() + 20
     while page.is_box_check_running() and time.time() < deadline:
         _pump(0.1)
-    _pump(0.8)
+    _pump_until(lambda: area.height() > base)
     assert area.height() > base, area.height()
     assert not box._list.verticalScrollBar().isVisible()                        # noqa: SLF001
 
