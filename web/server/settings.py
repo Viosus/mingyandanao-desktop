@@ -24,6 +24,8 @@ DEFAULTS: dict = {
     "backup": {"enabled": True, "keep_days": 14, "max_mb": 200},
     # AI 收件箱的后台核对（web/server/inbox.py，第 7 期）：关掉就一条线程都不起（测试缺省关，`testing.make_app`）
     "inbox": {"auto": True},
+    # 本机的手机服务端调的那几条（web/server/routers/mobile_bridge.py，2026-11-08）：叫这一份收件箱读文件、排合同草稿
+    "bridge": {"enabled": True},
 }
 
 #: 数字项的范围（下限, 上限）：越界夹回来，读不成数用缺省
@@ -85,6 +87,7 @@ def normalize(raw: dict) -> dict:
     out["session"]["secure_cookie"] = bool(out["session"]["secure_cookie"])
     out["backup"]["enabled"] = out["backup"]["enabled"] is not False
     out["inbox"]["auto"] = out["inbox"]["auto"] is not False
+    out["bridge"]["enabled"] = out["bridge"]["enabled"] is not False
     for section, key in (("session", "cookie_name"), ("auth", "base_url"), ("frontend", "dist")):
         out[section][key] = str(out[section][key] or "").strip()
     if not out["session"]["cookie_name"]:

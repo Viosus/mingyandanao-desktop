@@ -132,6 +132,17 @@ class InboxResult:
     #: 这一单认出的客户名对客户档案的结果（`bll/inbox/customer_link.Link`，2026-10-25）：逐字对上 / 简写 / 可能是哪几家 /
     #: 散户写法要人确认 / 还没有档案；交结论那一刻按它记别名、建档（`customer_link.sync`）。没有客户名是 None
     customer_link: object | None = None
+    #: 散件审单（2026-11-08，`bll/inbox/loose.py`）：几份不属于任何一单的文件的审单键（这几份文件内容的摘要）；有订单的是空串
+    audit_key: str = ""
+
+    @property
+    def loose(self) -> bool:
+        """这是几份散件的审单结果（还没放进任何文件夹）：没有订单、带着审单键。交结论时不标状态、不建客户档案、不许补答。"""
+        try:
+            oid = int(self.order_id or 0)
+        except (TypeError, ValueError):
+            oid = 0
+        return bool(self.audit_key) and oid <= 0
 
     # ---- 给界面的字
     def excused(self) -> int:
@@ -243,7 +254,11 @@ class InboxResult:
         conflicts = [r for r in self.items if r.status == CONFLICT]
         if not missing and not conflicts:
             return ""
-        lines = [f"{head}：还缺下面这几项，麻烦补一下。" if head else "这一单还缺下面这几项，麻烦补一下。"]
+        if self.loose:
+            # 散件审单（2026-11-08）：还没有订单，说「这几份文件」
+            lines = ["这几份文件还缺下面这几项，麻烦补一下。"]
+        else:
+            lines = [f"{head}：还缺下面这几项，麻烦补一下。" if head else "这一单还缺下面这几项，麻烦补一下。"]
         for i, r in enumerate(missing, 1):
             extra = ""
             if r.status == PARTIAL and r.note:
@@ -317,7 +332,8 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
     if data is None:
         return None
     result = InboxResult(order_id=int(order_id), order=data.order, files=data.files,
-                         final_files=list(getattr(data, "final_files", None) or []))
+                         final_files=list(getattr(data, "final_files", None) or []),
+                         audit_key=str(getattr(data, "audit_key", "") or ""))
     specs = checklist.load_specs(settings)
     if not specs:
         result.notes.append("收件清单没读到（config/inbox.yaml 与随程序发的模板都没有 items），没法核对")
@@ -327,8 +343,9 @@ def evaluate(conn: sqlite3.Connection, order_id: int, *, files: list | None = No
     # model_evidence）由 `_judge_by_knowledge` 自己取。`cap_looked` 是一格元组 = 取过了（里面的 None = 没有）
     from bll.inbox import capability_ai, internal_std, process_review, standards
 
-    cap_key = capability_ai.order_key(order_id) if (capability_ai.enabled(settings)
-                                                    and judges_capability(specs)) else ""
+    # 散件（没有订单、带着审单键，`bll/inbox/loose.py`）的那一份按这几份文件的内容存（`cap-set-…`），有订单的照旧
+    cap_key = capability_ai.key_for(order_id, result.audit_key) if (capability_ai.enabled(settings)
+                                                                     and judges_capability(specs)) else ""
     # 客户加工标准的比对记录（2026-10-25）也跟这一趟取：一份文件一条，键 `std-<指纹>`
     std_keys = ({standards.record_key(f): standards.SPEC_VERSION for f in data.files}
                 if standards.enabled(settings) else {})
@@ -466,7 +483,8 @@ def _judge_by_knowledge(conn, data, result: InboxResult, settings: dict, *, look
     if not capability_ai.enabled(settings):
         return
     try:
-        record = looked[0] if looked is not None else capability_ai.stored_for(conn, result.order_id)
+        record = looked[0] if looked is not None else \
+            capability_ai.stored_at(conn, capability_ai.key_for(result.order_id, result.audit_key))
         if not isinstance(record, dict):
             record = None
     except Exception:  # noqa: BLE001 - 工厂能不能做是旁路：出了岔子别让整份结论出不来
@@ -483,7 +501,7 @@ def _judge_by_knowledge(conn, data, result: InboxResult, settings: dict, *, look
     result.capability = verdict
     result.capability_record = record
     result.capability_pending = capability_ai.needs_judging(record, data, has_products=has_products,
-                                                            names=names, sizes=sizes)
+                                                            names=names, sizes=sizes, fixed_set=result.loose)
     result.capability_ok = bool(record and record.get("ok"))
 
 
@@ -767,6 +785,9 @@ def global_tag(settings: dict, plant: dict, ai_ready: bool, rules_version: str =
     # `internal_std` 段（2026-11-08 客户加工要求对内控标准）同上：存着的记录按文件指纹、句子与内控标准那一版认，一律不进指纹
     if isinstance(settings, dict) and "internal_std" in settings:
         settings = {k: v for k, v in settings.items() if k != "internal_std"}
+    # `loose` 段（2026-11-08 散件审单，`bll/inbox/loose.py`）只管一次审几份、一批读几份，与哪一单的结论都无关：一律不进指纹
+    if isinstance(settings, dict) and "loose" in settings:
+        settings = {k: v for k, v in settings.items() if k != "loose"}
     try:
         text = json.dumps([settings, plant], ensure_ascii=False, sort_keys=True, default=str)
     except (TypeError, ValueError):

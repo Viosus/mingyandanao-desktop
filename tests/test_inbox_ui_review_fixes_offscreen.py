@@ -213,16 +213,38 @@ def test_rerendering_the_same_result_keeps_scroll_and_expansion(page):
 
 # ---------------------------------------------------------------- 9 窄卡片上日期留得住
 
-def test_chip_leaves_room_for_the_date_on_a_narrow_card():
+def test_corner_badge_fits_a_narrow_card_and_the_date_keeps_its_width():
+    """窄卡片（180px）上角标最多占卡片宽的 45%、日期照旧占满页脚（2026-11-08 起状态片挂在右上角，不再挤日期）。"""
     from PySide6.QtCore import QRect
 
     from ui.widgets.card_grid import CardGridView
 
     view = CardGridView(kind="folder")
-    item = ct.folder_card({"id": 1, "project_name": "乙", "order_date": "2026-09-23"},
-                          inbox=("有冲突 12 项", "error", ""))
-    geo = view.itemDelegate()._geometry(item, QRect(0, 0, 180, 150))   # noqa: SLF001
-    assert geo.footer.width() >= geo.status.width() * 0.6
+    o = {"id": 1, "project_name": "乙", "order_date": "2026-09-23"}
+    item = ct.folder_card(o, inbox=("有冲突 12 项", "error", ""))
+    rect = QRect(0, 0, 180, 150)
+    geo = view.itemDelegate()._geometry(item, rect)                         # noqa: SLF001
+    plain = view.itemDelegate()._geometry(ct.folder_card(o), rect)          # noqa: SLF001
+    assert geo.corner_text == "冲突12" and geo.corner.width() <= int(180 * 0.45)
+    assert geo.footer.width() == plain.footer.width()
+
+
+@pytest.mark.parametrize("scale", [1.0, 1.5, 2.0])
+def test_corner_badge_never_overlaps_the_title_even_at_a_large_font_scale(scale):
+    """字号放大之后角标伸进标题第一行：那一行连字带格子都让到角标左边（全套里排在改字号的用例后面时红过一次，2026-11-08）。"""
+    from PySide6.QtCore import QRect
+
+    from bll.widgets import theme
+    from ui.widgets.card_grid import CardGridView
+
+    theme.set_font_scale(scale)
+    view = CardGridView(kind="folder")
+    item = ct.folder_card({"id": 1, "project_name": "一个很长很长的项目名称写满一整行还要折到第二行", "order_date": "2026-09-23"},
+                          inbox=("待确认 12 项", "wait", ""))
+    geo = view.itemDelegate()._geometry(item, QRect(0, 0, 220, 150))       # noqa: SLF001
+    assert geo.titles and not geo.corner.isNull()
+    for box, _text in geo.titles:
+        assert not box.intersects(geo.corner), (scale, box, geo.corner)
 
 
 # ---------------------------------------------------------------- 11 两处空结果
@@ -236,3 +258,24 @@ def test_empty_answer_disables_save_and_copy_says_the_truth():
     panel = InboxPanel()
     panel.show_result(service.InboxResult(order_id=1, order={}))    # 清单没读到
     assert panel.copy_followup() == "没有核对结果，没有追问清单"
+
+
+def test_a_badge_taller_than_the_tab_row_pushes_the_first_title_line_aside():
+    """字体比缺省高（换了字体、别的系统）时角标会伸进标题第一行：那一行连字带格子让到角标左边（2026-11-08 变异测试补的）。"""
+    from PySide6.QtCore import QRect
+    from PySide6.QtGui import QFont, QFontMetrics
+
+    from ui.widgets.card_grid import CardGridView
+
+    view = CardGridView(kind="folder")
+    d = view.itemDelegate()
+    big = QFont(view.font())
+    big.setPointSizeF(max(8.0, big.pointSizeF()) * 3)
+    real = d._metrics                                                   # noqa: SLF001
+    d._metrics = lambda name: QFontMetrics(big) if name == "badge" else real(name)   # noqa: SLF001
+    item = ct.folder_card({"id": 1, "project_name": "一个很长很长的项目名称写满一整行还要折到第二行", "order_date": "2026-09-23"},
+                          inbox=("待确认 12 项", "wait", ""))
+    geo = d._geometry(item, QRect(0, 0, 260, 160))                      # noqa: SLF001
+    first = geo.titles[0][0]
+    assert geo.corner.bottom() >= first.top(), "角标确实伸进了标题那一行"
+    assert not first.intersects(geo.corner) and first.right() < geo.corner.left()

@@ -54,6 +54,8 @@ class AppState:
     chats: object | None = None
     #: AI 收件箱：整个进程一份（这一家厂的状态片与后台核对，第 7 期，`web/server/inbox.py`）
     inbox: object | None = None
+    #: 合同草稿：整个进程一份，只给本机的手机服务端用（2026-11-08，`web/server/drafts.py`）
+    drafts: object | None = None
 
     @property
     def cookie_name(self) -> str:
@@ -194,6 +196,16 @@ def create_app(*, company: str | None = None, glassauth_transport: httpx.BaseTra
     from web.server.routers import outsource as outsource_router
 
     app.include_router(outsource_router.router, prefix="/api")
+    # 2026-11-08：本机的手机服务端调的那几条（手机审单详情叫这一份收件箱读文件、排合同草稿；只认本机直连，见那个文件头）
+    from web.server.drafts import DraftHub
+    from web.server.routers import mobile_bridge
+
+    state.drafts = DraftHub(runner)
+    app.include_router(mobile_bridge.router, prefix="/api")
+    # 2026-11-08：「AI审单」页「审几个文件」（几份散件先审、不建单，`bll/inbox/loose.py`；云文件夹那一半照资源页那一条）
+    from web.server.routers import audit as audit_router
+
+    app.include_router(audit_router.router, prefix="/api")
 
     if serve_frontend:
         dist = Path(conf["frontend"]["dist"]) if conf["frontend"]["dist"] else DIST_DEFAULT

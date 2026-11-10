@@ -132,6 +132,7 @@ from activity.format_activity import FormatActivity
 from activity.home_activity import HomeActivity
 from activity.meetings_activity import MeetingsActivity
 from activity.orders_activity import OrdersActivity
+from activity.audit_activity import AuditActivity
 from activity.pricing_activity import PricingActivity
 from activity.settings_activity import SettingsActivity
 from activity.split_controller import SplitController
@@ -458,6 +459,8 @@ class MainWindow(QMainWindow):
             # 待办（2026-10-12 用户「在侧边栏里面专门有一个地方可以管理待办事项」）：数据是壳层那份 TodoFeed
             "todos": TodosActivity(),
             "orders": OrdersActivity(),
+            # AI审单（2026-11-08 用户「AI审单没有一个单独的界面，也没有在侧边栏里显而易见」）：紧跟资源；文件夹那一份与资源页同一个模型
+            "audit": AuditActivity(),
             "format": FormatActivity(),
             "check": CheckActivity(),
             "pricing": PricingActivity(),
@@ -628,6 +631,19 @@ class MainWindow(QMainWindow):
             feed_of = getattr(self._pages.get("orders"), "folder_feed", None)
             if callable(feed_of) and hasattr(home, "bind_folder_feed"):
                 home.bind_folder_feed(feed_of())
+        # 「AI审单」那一页的「云文件夹」也接资源页那一份（同首页：只接线、不列），放进云文件夹之后交给资源页那一份收件箱重算
+        audit = self._pages.get("audit")
+        orders_page = self._pages.get("orders")
+        if audit is not None and orders_page is not None:
+            feed_of = getattr(orders_page, "folder_feed", None)
+            if callable(feed_of):
+                audit.bind_folder_feed(feed_of())
+            board = getattr(orders_page, "inbox_board", None)          # 资源页那一份收件箱（property）
+            if board is not None:
+                audit.inbox_board = board() if callable(board) and not hasattr(board, "recheck") else board
+            counts_of = getattr(orders_page, "inbox_group_counts", None)
+            if callable(counts_of):
+                audit.counts_source = counts_of                        # 各组几单照筛之前的全部订单数
         # 待办（2026-09-27 第二轮 S5 #5；2026-10-12 起两源、有侧栏「待办」页与到点提醒）：`TodoFeed` 归壳层养着，
         # 首页那一条、待办页、到点提醒（`_todo_reminder`，只在真正启动那条路上 `start_todo_reminders` 才起）共用一份。
         # 会后待办按 `todos.refresh_minutes` 节流、换账号（`on_identity_changed`）真换了才重取。建窗口不连库、不碰网
@@ -2743,6 +2759,13 @@ class MainWindow(QMainWindow):
                 inbox.shutdown()
             except RuntimeError:
                 pass          # 已经被 Qt 释放了
+        # AI审单「审几个文件」那一轮（2026-11-08）：同一条理由，在读的停下、等它停
+        audit_page = pages.get("audit")
+        if audit_page is not None and hasattr(audit_page, "shutdown"):
+            try:
+                audit_page.shutdown()
+            except RuntimeError:
+                pass
         # 合同草稿（2026-10-21）：同一条理由——不再排，在转的那一单请它停、等它停
         drafts = getattr(pages.get("orders"), "contract_drafts", None)
         if drafts is not None:

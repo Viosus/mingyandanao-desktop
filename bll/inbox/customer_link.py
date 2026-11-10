@@ -200,7 +200,10 @@ def _apply(conn, link: Link, order_id, params: dict) -> str:
 
 
 def sync(conn, result) -> str:
-    """交出结论那一刻调（与 `status_sync.sync` 并排）：该写的写了，把做了什么接进结论的「说明」。返回那一句。"""
+    """交出结论那一刻调（与 `status_sync.sync` 并排）：该写的写了，把做了什么接进结论的「说明」。返回那一句。
+    散件审单（2026-11-08，`bll/inbox/loose.py`）不写：几份还没放进任何文件夹的文件，读出来的客户名不算数，放进文件夹之后那一单照常建档。"""
+    if getattr(result, "loose", False):
+        return ""
     link = getattr(result, "customer_link", None)
     said = apply(conn, link, order_id=getattr(result, "order_id", None))
     if said:

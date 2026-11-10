@@ -95,7 +95,9 @@ def _cards_json(items) -> list[dict]:
                     "title_missing": bool(c.title_missing), "lines": list(c.lines), "footer": c.footer,
                     "badge": c.badge, "tooltip": c.tooltip, "copy": "\t".join(str(v).strip() for v in c.copy_values),
                     # AI 收件箱那枚状态片（第 7 期）：字与级别，颜色由浏览器按 `chip_colors` 取 var(--…)
-                    "status": c.status, "status_level": c.status_level})
+                    "status": c.status, "status_level": c.status_level,
+                    # 2026-11-08 起状态片缩成角标挂在文件夹右上角（`card_text.inbox_badge`，三端同一张表）
+                    "corner": c.corner})
     return out
 
 
@@ -244,6 +246,10 @@ def orders(request: Request, customer: str = "", order_no: str = "", project_nam
         "inbox_groups": ([{"key": k, "label": name} for k, name in folder_text.inbox_group_choices()]
                          if inbox_ok else []),
         "inbox": group,
+        # 「AI审单」页「云文件夹」那几颗组的键（2026-11-08）：列出来的全部订单（筛之前）各组几单，`card_text.inbox_group_counts`
+        "inbox_counts": ([{"key": k, "label": name, "level": level, "count": n}
+                          for k, name, level, n in card_text.inbox_group_counts([level_of(o.get("id")) for o in every])]
+                         if inbox_ok else []),
         "chip_colors": chip_colors(),
         "inbox_version": int(getattr(hub, "version", 0) or 0),
         "inbox_busy": bool(hub.is_busy()) if hub is not None else False,

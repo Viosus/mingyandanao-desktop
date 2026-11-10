@@ -1,0 +1,181 @@
+"""「AI审单」页「审几个文件」的后台（2026-11-08，`bll/inbox/loose.py`）：几份散件读一轮、交出结论。
+
+`LooseWorker(QThread, loose.pass_class())`：同资源页 `InboxWorker(QThread, Pass)` 的写法——活在 `bll/inbox/loose`（网页版
+同一份），这里只把它交出的东西接到信号上、放进线程。`LooseBoard`：一页一份，管「现在审的是哪几份、最后那一份结论、
+在不在读」，换了一组文件就停掉上一轮。
+
+两个测试缝（同 `inbox_board`）：`SYNC = True` 时 `start` 当场在调用线程上跑完；conftest 缺省打开。
+"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QObject, QThread, Signal
+
+from bll.inbox import loose
+
+#: 测试缝：True = 当场在调用线程上跑完（离屏用例）
+SYNC = False
+
+_Pass = loose.pass_class()
+
+
+class LooseWorker(QThread, _Pass):
+    """几份散件跑一轮（`bll/inbox/loose`），交出的东西接到信号上。"""
+
+    #: 一份结论（InboxResult，`res.loose` 为真）
+    evaluated = Signal(object)
+    #: 正在读的份数；0 = 读完了
+    reading = Signal(int)
+    #: 整轮没跑成（中文原因）
+    failed = Signal(str)
+    #: 这一轮的一句结果（空 = 没事）
+    said = Signal(str)
+
+    def __init__(self, file_ids=(), *, username: str = "", reread: bool = False, parent=None) -> None:
+        QThread.__init__(self, parent)
+        _Pass.__init__(self, file_ids, username=username, reread=reread)
+
+    def start(self, *args) -> None:  # noqa: D102
+        if SYNC:
+            self._execute()
+            self.finished.emit()
+            return
+        super().start(*args)
+
+    def run(self) -> None:  # noqa: D102
+        self._execute()
+
+    def emit_evaluated(self, oid: int, res) -> None:  # noqa: D102
+        self.result = res
+        self.evaluated.emit(res)
+
+    def emit_reading(self, oid: int, count: int) -> None:  # noqa: D102
+        self.reading.emit(int(count))
+
+    def emit_ai_said(self, oid: int, text: str) -> None:  # noqa: D102
+        self.said.emit(str(text or ""))
+
+    def emit_failed(self, text: str) -> None:  # noqa: D102
+        self.failed.emit(str(text or ""))
+
+
+class LooseBoard(QObject):
+    """一页一份：审的是哪几份、最后那一份结论、在不在读。"""
+
+    #: 结论变了（InboxResult）
+    changed = Signal(object)
+    #: 在读 / 读完了
+    busy_changed = Signal(bool)
+    #: 整轮没跑成（中文原因）
+    failed = Signal(str)
+    #: 后台那一轮的一句结果
+    said = Signal(str)
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._ids: list[int] = []
+        self._username = ""
+        self._result = None
+        self._worker: LooseWorker | None = None
+        self._busy = False
+        self._dropped: dict = {}
+
+    def ids(self) -> list[int]:
+        return list(self._ids)
+
+    def result(self):
+        return self._result
+
+    def is_busy(self) -> bool:
+        return self._busy
+
+    def start(self, file_ids, *, username: str = "", reread: bool = False) -> None:
+        """审这几份（换了一组就停掉上一轮）。`reread` = 人点了「让 AI 读一遍」。"""
+        self.stop()
+        self._ids = [int(i) for i in file_ids or ()]
+        self._username = str(username or "")
+        if not self._ids:
+            self._result = None
+            self.changed.emit(None)
+            return
+        worker = LooseWorker(self._ids, username=self._username, reread=reread, parent=self)
+        # 每一条都认是不是**现在这一个**交来的：换了一组之后，上一个还在收尾的那一轮交来的结论 / 在读 / 那一句一律不收（2026-11-08 复审）
+        worker.evaluated.connect(lambda res, w=worker: self._on_evaluated(w, res))
+        worker.reading.connect(lambda n, w=worker: w is self._worker and self._set_busy(n > 0))
+        worker.failed.connect(lambda text, w=worker: w is self._worker and self.failed.emit(text))
+        worker.said.connect(lambda text, w=worker: w is self._worker and self._on_said(text))
+        worker.finished.connect(lambda w=worker: self._on_finished(w))
+        self._worker = worker
+        self._set_busy(True)
+        worker.start()
+
+    def recheck(self) -> None:
+        """照现有的读后记录重算一遍（读过的不再读）。"""
+        if self._ids:
+            self.start(self._ids, username=self._username)
+
+    def reread(self) -> None:
+        """「让 AI 读一遍」：读失败过的也重读、工厂能不能做整份重判。"""
+        if self._ids:
+            self.start(self._ids, username=self._username, reread=True)
+
+    def stop(self) -> None:
+        worker = self._worker
+        if worker is not None:
+            try:
+                worker.request_stop()
+            except RuntimeError:
+                pass
+        self._set_busy(False)
+
+    def clear(self) -> None:
+        self.stop()
+        self._worker = None                     # 还在收尾的那一轮交来的一律不收
+        self._ids = []
+        self._result = None
+        self._dropped = {}
+        self.changed.emit(None)
+
+    def shutdown(self, wait_ms: int = 3000) -> None:
+        """关窗口时：停掉在跑的那一轮、等它收尾。"""
+        worker = self._worker
+        self.stop()
+        if worker is not None:
+            try:
+                if worker.isRunning():
+                    worker.wait(wait_ms)
+            except RuntimeError:
+                pass
+
+    def _on_evaluated(self, worker, res) -> None:
+        if worker is not self._worker or res is None or not getattr(res, "loose", False):
+            return
+        self._result = res
+        self._dropped = dict(getattr(getattr(worker, "data", None), "dropped", None) or {})
+        self.changed.emit(res)
+
+    def dropped(self) -> dict:
+        """最后那一份没收的那几份：{原因: [编号]}（`loose.LooseData.dropped`）。"""
+        return dict(self._dropped)
+
+    def _on_said(self, text: str) -> None:
+        if text:
+            self.said.emit(text)
+
+    def _on_finished(self, worker) -> None:
+        if worker is self._worker:
+            self._worker = None
+            self._set_busy(False)
+        try:
+            worker.deleteLater()
+        except RuntimeError:
+            pass
+
+    def _set_busy(self, busy: bool) -> None:
+        busy = bool(busy)
+        if busy != self._busy:
+            self._busy = busy
+            self.busy_changed.emit(busy)
+
+
+__all__ = ["SYNC", "LooseWorker", "LooseBoard"]

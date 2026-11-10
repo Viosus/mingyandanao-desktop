@@ -592,7 +592,10 @@ class InboxPanel(QWidget):
     # ------------------------------------------------------------ 合同草稿（2026-10-21）
 
     def show_draft(self, state: dict | None) -> None:
-        """摆这一单的合同草稿（`DraftBoard.state` 的形状）；None = 没有，整块藏起来。字是数据与结果，不写说明（铁律 12）。"""
+        """摆这一单的合同草稿（`DraftBoard.state` 的形状）；None = 没有，整块藏起来。字是数据与结果，不写说明（铁律 12）。
+        只读（散件审单）时恒藏着：还没有「这一单」。"""
+        if self._read_only:
+            state = None
         key = repr(state)
         if key == self._draft_shown:
             return
@@ -708,7 +711,9 @@ class InboxPanel(QWidget):
     def set_rules_enabled(self, on: bool, *, visible: bool = True) -> None:
         """收件规则开关（按公司下发，`policy.switch_on`，资源页每次摆页签时告诉这里）：开着才摆「收件规则」那颗键。
         `visible`（2026-11-01 权限管理）：看不到 AI 规则的人「收件规则」「检查项」「一句话写规则」一样都不摆
-        （`bll/auth/limits.can_view_rules`；收件规则与检查项就是 AI 规则）。结论里那几句「按规则不算缺」照旧——那是结果。"""
+        （`bll/auth/limits.can_view_rules`；收件规则与检查项就是 AI 规则）。结论里那几句「按规则不算缺」照旧——那是结果。
+        只读（`set_read_only`）时这几样一律不摆。"""
+        visible = bool(visible) and not self._read_only
         self._rules_btn.setVisible(bool(on) and bool(visible))
         self._items_btn.setVisible(bool(visible))
         for w in (self._say, self._say_btn):
@@ -718,7 +723,29 @@ class InboxPanel(QWidget):
             self._say_spinner.stop()
 
     def rules_enabled(self) -> bool:
-        return not self._rules_btn.isHidden()
+        return not self._rules_btn.isHidden() and not self._read_only
+
+    #: 只读（2026-11-08「AI审单」页审几份散件，`bll/inbox/loose.py`）：几份还没放进文件夹的文件没有「这一单」可记
+    _read_only = False
+
+    def set_read_only(self, on: bool) -> None:
+        """只读：收件规则、检查项、一句话写规则、合同草稿都不摆，「值」那一格不摆下拉，每一行只许打开出处文件
+        （右键、双击都按 `view.row_data(read_only=True)`）。之后 `set_rules_enabled` 也不会把那几样摆回来。"""
+        self._read_only = bool(on)
+        if self._read_only:
+            for w in (self._rules_btn, self._items_btn, self._say, self._say_btn, self._say_box, self._draft_box):
+                w.hide()
+            self._say_spinner.stop()
+        else:
+            self._items_btn.show()
+            for w in (self._say, self._say_btn):
+                w.show()
+        self._shown_sig = None
+        if self._result is not None:
+            self.show_result(self._result)
+
+    def read_only(self) -> bool:
+        return self._read_only
 
     def show_result(self, result, *, ai_said: str = "") -> None:
         """2026-10-15 起顶上那一句不再接「AI 正在读这一单的文件；」（用户：界面上不说 AI 怎么干的活，铁律 12 延伸）
@@ -799,9 +826,9 @@ class InboxPanel(QWidget):
             it.setForeground(0, red)
             it.setForeground(1, red)
         self._product_rows(it, res.spec.key, pieces, expanded or {})
-        if _inline(res):
+        if _inline(res) and not self._read_only:
             self._choice_cell(it, res, tip)
-        it.setData(0, _ROLE, _view.row_data(res))
+        it.setData(0, _ROLE, _view.row_data(res, read_only=self._read_only))
 
     def _choice_cell(self, it: QTreeWidgetItem, res, tip: str) -> None:
         """「值」那一格摆下拉（2026-10-21 键，2026-10-22 改下拉）。那一行原来的字留在 `text(1)` 里、字色透明

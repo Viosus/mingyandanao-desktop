@@ -76,6 +76,12 @@ PAGES: tuple[Page, ...] = (
         ("orders.final", "已制合同"),
         ("orders.cloud", "同步到云端"),
     )),
+    # 「AI审单」（2026-11-08 用户「AI审单没有一个单独的界面，也没有在侧边栏里显而易见……随便放进去几个文件也应该能审」）：
+    # 侧栏「资源」下面那一项；「云文件夹」那一页签用的是资源页的「审单详情」（orders.inbox），「审几个文件」是它自己的子功能。
+    # 两样都用不了时整页不摆（`REQUIRES_ANY`）
+    Page("audit", "AI审单", (
+        ("audit.files", "审几个文件"),
+    )),
     Page("chat", "明言AI", (
         ("chat.files", "放文件"),
         ("chat.modes", "模式切换"),
@@ -159,6 +165,12 @@ GROUP_FEATURES: dict[str, str] = {
 #: 常驻工具里按功能管的几个（没进组的）
 TOOL_FEATURES: dict[str, str] = {
     "web_search": "chat.web",
+}
+
+#: 一页要「这几样里至少有一样能用」才摆（2026-11-08「AI审单」：两个页签——资源页的「审单详情」与它自己的「审几个文件」——
+#: 一样都用不了时整页不摆，免得侧栏上有一页点进去什么都没有）
+REQUIRES_ANY: dict[str, tuple[str, ...]] = {
+    "audit": ("audit.files", "orders.inbox"),
 }
 
 _KEY_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*|\.\*)?$")
@@ -291,7 +303,10 @@ def allowed(key: str, ident=None) -> bool:
     if got is None:
         return True
     page = page_of(key)
-    return key in got and page in got
+    if not (key in got and page in got):
+        return False
+    need = REQUIRES_ANY.get(key)
+    return not need or any(k in got and page_of(k) in got for k in need)
 
 
 def page_allowed(page_key: str, ident=None) -> bool:

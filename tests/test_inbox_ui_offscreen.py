@@ -215,8 +215,9 @@ def test_folder_card_carries_the_chip_but_copy_values_do_not():
     assert [c.status for c in cards if c.kind == "folder"] == ["齐了"]
 
 
-def test_the_chip_is_painted_beside_the_more_button_and_the_date_gives_way():
-    """状态片画在页脚右侧、「···」左边；日期那一格让出这一截；画得出来、换成别的状态只重画那一张。"""
+def test_the_chip_hangs_on_the_folder_top_right_and_the_date_keeps_its_width():
+    """状态片缩成角标挂在文件夹右上角（2026-11-08 用户「『缺？项』没有实装到云文件夹的图标上」，原先画在页脚右侧）：
+    压在卡片上沿、靠右，页脚日期不再让出那一截；画得出来、换成别的状态只重画那一张。"""
     from ui.widgets.card_grid import CardGridView
 
     o = {"id": 7, "order_no": "JX260928001", "customer": "甲", "project_name": "乙", "order_date": "2026-09-28"}
@@ -231,9 +232,14 @@ def test_the_chip_is_painted_beside_the_more_button_and_the_date_gives_way():
     rect = view.card_rect(7)
     geo_plain = delegate._geometry(plain, rect)       # noqa: SLF001
     geo_chip = delegate._geometry(chip, rect)         # noqa: SLF001
-    assert geo_plain.status.isNull() and not geo_chip.status.isNull()
-    assert geo_chip.status.right() < geo_chip.more.left()
-    assert geo_chip.footer.width() < geo_plain.footer.width()
+    assert geo_plain.corner.isNull() and not geo_chip.corner.isNull()
+    assert geo_chip.corner_text == "缺3" and chip.corner == "缺3"
+    assert geo_chip.status.isNull(), "文件夹卡片的页脚不再摆状态片"
+    assert geo_chip.corner.top() == rect.top() and geo_chip.corner.right() <= rect.right()
+    assert geo_chip.corner.left() > rect.center().x(), "挂在右边"
+    assert geo_chip.footer.width() == geo_plain.footer.width(), "日期不再让"
+    for box, _text in geo_chip.titles:
+        assert not box.intersects(geo_chip.corner) or box.right() < geo_chip.corner.left()
     before = view.viewport().grab().toImage()
     assert view.card_model().replace_item(view.card_model().row_of_key(7), chip)
     QApplication.processEvents()

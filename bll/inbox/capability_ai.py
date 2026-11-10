@@ -526,6 +526,53 @@ def order_key(order_id) -> str:
     return f"{ORDER_PREFIX}{db_key()}-{int(order_id)}"
 
 
+#: 散件审单（2026-11-08 用户「随便放进去几个文件也应该能审」，`bll/inbox/loose.py`）：几份不属于任何一单的文件判出来的那一份
+#: 按这几份文件的内容存（`cap-set-<库>-<这几份的审单键>`）——同样几份文件再审不再判；放进新建的文件夹、全数搬进去时抄给那一单
+SET_PREFIX = "cap-set-"
+
+
+def set_key(audit_key: str) -> str:
+    from bll.store.db_identity import db_key
+
+    return f"{SET_PREFIX}{db_key()}-{str(audit_key)}"
+
+
+def key_for(order_id, audit_key: str = "") -> str:
+    """一份判断存在哪个键：有订单的照旧 `cap-order-…`；散件（没有订单、带着审单键）→ `cap-set-…`；两样都没有 → 空串（不存不取）。
+    **订单编号 ≤ 0 绝不拼成 `cap-order-…-0`**：那样所有散件会共用一份判断。"""
+    try:
+        oid = int(order_id) if order_id is not None else 0
+    except (TypeError, ValueError):
+        oid = 0
+    if oid > 0:
+        return order_key(oid)
+    return set_key(audit_key) if str(audit_key or "") else ""
+
+
+def stored_at(conn, key: str) -> dict | None:
+    """这个键下存着的那一份判断（没有 / 键是空串回 None）。一条查询，永不抛。"""
+    if not key:
+        return None
+    try:
+        from bll.inbox import facts_store
+
+        got = facts_store.get(conn, key, SPEC_VERSION)
+    except Exception:  # noqa: BLE001
+        _log.exception("收件箱取工厂能力判断出错")
+        return None
+    return got if isinstance(got, dict) else None
+
+
+def store_at(conn, key: str, record: dict, settings: dict) -> str:
+    """存到这个键下。返回存在哪儿（「公司库」/「本机」/ 空串 = 没存成；键是空串不存）。"""
+    if not key:
+        return ""
+    from bll.inbox import facts_store
+
+    model = str(params(settings).get("model") or (settings.get("ai") or {}).get("model") or "")
+    return facts_store.put(conn, key, record, model=model, spec_version=SPEC_VERSION)
+
+
 def file_ids(data) -> list[int]:
     """这一单文件夹里的客户资料的编号（`evidence.load` 列的那几份：导出文书、台账、转格式产物本来就不在里面）。"""
     out: set = set()
@@ -538,17 +585,13 @@ def file_ids(data) -> list[int]:
 
 
 def stored_for(conn, order_id) -> dict | None:
-    """这一单存着的那一份判断（没有回 None）。一条查询，永不抛。"""
-    if order_id is None:
-        return None
+    """这一单存着的那一份判断（没有回 None）。一条查询，永不抛。没有订单（None、≤ 0 的散件）回 None。"""
     try:
-        from bll.inbox import facts_store
-
-        got = facts_store.get(conn, order_key(order_id), SPEC_VERSION)
-    except Exception:  # noqa: BLE001
-        _log.exception("收件箱取工厂能力判断出错")
+        if order_id is None or int(order_id) <= 0:
+            return None
+    except (TypeError, ValueError):
         return None
-    return got if isinstance(got, dict) else None
+    return stored_at(conn, order_key(order_id))
 
 
 def new_files(record: dict | None, data) -> list[int]:
@@ -564,17 +607,20 @@ def new_files(record: dict | None, data) -> list[int]:
     return [i for i in file_ids(data) if i not in seen]
 
 
-def needs_judging(record: dict | None, data, *, has_products: bool, names=None, sizes=None) -> bool:
+def needs_judging(record: dict | None, data, *, has_products: bool, names=None, sizes=None,
+                  fixed_set: bool = False) -> bool:
     """该不该交给后台判：没有产品不判；没判过、文件夹里有新文件才整单判；
     存着的判断里有几种产品没判出来（`unsettled_names`，2026-10-22）只补判那几种。
     **补答、AI 重读文件、知识库改了页、换了模型都不重判**（用户 2026-10-15），要整单重判由人点「让 AI 读一遍」。
     上次知识库里一页都挑不出（`no_knowledge_record`，没问模型）的照「没判过」算：知识库补上之后就判。
-    `names` / `sizes`：这一单现在的产品名与逐行宽高（不给就不看补判那一条）。"""
+    `names` / `sizes`：这一单现在的产品名与逐行宽高（不给就不看补判那一条）。
+    `fixed_set`：散件审单（`cap-set-…`，按这几份文件的内容存）——那一份判断就是这几份文件的，不看「新文件」那一条
+    （同样内容换了编号登记也是同一份）。"""
     if not has_products:
         return False
     if record is None or record.get("no_knowledge"):
         return True
-    if new_files(record, data):
+    if not fixed_set and new_files(record, data):
         return True
     return names is not None and bool(unsettled_names(record, names, sizes))
 
@@ -687,11 +733,13 @@ def no_knowledge_record(job: Job, data) -> dict:
 
 
 def store(conn, order_id, record: dict, settings: dict) -> str:
-    """存这一单的判断。返回存在哪儿（「公司库」/「本机」/ 空串 = 没存成）。"""
-    from bll.inbox import facts_store
-
-    model = str(params(settings).get("model") or (settings.get("ai") or {}).get("model") or "")
-    return facts_store.put(conn, order_key(order_id), record, model=model, spec_version=SPEC_VERSION)
+    """存这一单的判断。返回存在哪儿（「公司库」/「本机」/ 空串 = 没存成）。没有订单（None、≤ 0 的散件）不存——散件走 `store_at`。"""
+    try:
+        if order_id is None or int(order_id) <= 0:
+            return ""
+    except (TypeError, ValueError):
+        return ""
+    return store_at(conn, order_key(order_id), record, settings)
 
 
 # ---------------------------------------------------------------- 变成页签上那一组
@@ -777,4 +825,5 @@ def _reason_text(r: dict, mixed: bool) -> str:
 __all__ = ["Job", "prepare", "judge", "gate", "store", "stored_for", "verdict_of", "params", "enabled",
            "product_groups", "payload_text", "knowledge_for", "needs_judging", "new_files", "file_ids", "finish",
            "no_knowledge_record", "order_key", "NOT_YET", "NO_KNOWLEDGE_SAID", "KEY_PREFIX", "ORDER_PREFIX",
-           "DEFAULTS", "false_comparison", "sizes_of", "current_names", "unsettled_names", "merge_partial"]
+           "DEFAULTS", "false_comparison", "sizes_of", "current_names", "unsettled_names", "merge_partial",
+           "SET_PREFIX", "set_key", "key_for", "stored_at", "store_at"]

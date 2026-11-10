@@ -148,6 +148,8 @@ def sync(conn: sqlite3.Connection, res, *, data=None, settings: dict | None = No
 def _sync(conn: sqlite3.Connection, res, *, data=None, settings: dict | None = None) -> StatusChange | None:
     if res is None or not getattr(res, "items", None):
         return None
+    if getattr(res, "loose", False):
+        return None                     # 散件审单（2026-11-08，`bll/inbox/loose.py`）：还没有订单，没有状态可标
     order = getattr(res, "order", None)
     if not isinstance(order, dict) or order.get("id") is None:
         return None

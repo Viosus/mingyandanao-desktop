@@ -51,7 +51,8 @@ def test_the_catalog_is_two_levels_with_well_formed_unique_keys():
             assert key not in seen
             seen.add(key)
     assert tuple(seen) and set(features.ALL_KEYS) == seen
-    assert [p.key for p in features.PAGES[:4]] == ["home", "todos", "orders", "chat"]
+    assert [p.key for p in features.PAGES[:5]] == ["home", "todos", "orders", "audit", "chat"]
+    assert features.PAGE_BY_KEY["audit"].sub_keys == ("audit.files",)
     assert features.PAGE_BY_KEY["orders"].label == "资源" and features.label_of("orders.export") == "导出订单 / 合同"
     assert features.ALWAYS == {"settings"}
 
@@ -107,9 +108,19 @@ def test_a_role_limited_to_the_orders_page():
     assert not features.allowed("kb.pages", who) and not features.allowed("dict", who)
     assert features.allowed("deliver", who) and features.allowed("excel", who) and features.allowed("form", who)
     assert features.allowed("no.such.key", who), "目录外的东西不归岗位管"
-    assert features.hidden_pages(who) == ("home", "todos", "chat", "format", "check", "pricing", "kb",
+    assert features.hidden_pages(who) == ("home", "todos", "audit", "chat", "format", "check", "pricing", "kb",
                                           "customers", "meetings", "erp")
     assert features.first_page(who) == "orders"
+
+
+def test_ai_audit_page_needs_one_of_its_two_tabs():
+    """「AI审单」（2026-11-08）：页本身给了，还要「审几个文件」或资源页的「审单详情」至少一样能用才摆；外协（只有 orders）没有它。"""
+    assert not features.allowed("audit", _ident("audit")), "两个页签都用不了：整页不摆"
+    assert features.allowed("audit", _ident("audit", "audit.files"))
+    assert features.allowed("audit", _ident("audit", "orders", "orders.inbox"))
+    assert not features.allowed("audit.files", _ident("audit.files")), "子功能要先有它那一页"
+    assert not features.allowed("audit", _ident("orders")), "外协岗位（只有资源页）看不到"
+    assert features.allowed("audit", _ident("*")) and features.allowed("audit.files", _ident("*"))
     assert features.hidden_said("format") == "这个岗位用不了「整理」"
     assert features.hidden_said("dict") == "这个岗位用不了「知识库」"
     assert features.hidden_said("format.dxf") == "这个岗位用不了「转 DXF」"

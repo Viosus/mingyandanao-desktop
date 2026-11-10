@@ -3572,6 +3572,13 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         """主窗口关窗时要等它的线程停（`MainWindow.closeEvent`）；测试也拿它。"""
         return self._inbox
 
+    def inbox_group_counts(self) -> list:
+        """「AI审单」页那几颗组的键（2026-11-08）：列出来的**全部**订单（检索栏「收件状态」筛之前）各组几单
+        （`card_text.inbox_group_counts`，状态片的级别照资源页这一份收件箱算好的）。"""
+        from bll.widgets import card_text as _ct
+
+        return _ct.inbox_group_counts([self._inbox_level(o.get("id")) for o in (self._order_rows_all or [])])
+
     @property
     def contract_drafts(self) -> DraftBoard:
         """合同草稿的调度（主窗口关窗时请它停、等它停）。"""
@@ -5718,6 +5725,14 @@ class OrdersActivity(PageDragFeedback, PageActivity):
         """
         params = params or {}
         said: list[str] = []
+
+        # 「AI审单」页点了一组（2026-11-08）：检索栏「收件状态」那一格选好那一组（空串 = 全部收件状态）
+        if "inbox" in params and getattr(self, "_f_inbox", None) is not None:
+            index = self._f_inbox.findData(str(params.get("inbox") or ""))
+            if index >= 0 and self._feat.ok("orders.inbox"):
+                self._f_inbox.setCurrentIndex(index)
+                group = str(params.get("inbox") or "")
+                said.append(f"收件状态：{self._f_inbox.itemText(index)}" if group else "收件状态：全部")
 
         # 点名了哪个客户 / 哪个订单号 / 要找什么：先回到列表层——文件夹里一切都打在那一单上，
         # 换了单还停在原来的文件夹里就是「看着 A、改的是 B」。点名了 id 的不在这里退：

@@ -247,6 +247,8 @@ def test_cards_carry_the_chip_and_the_inbox_filter_and_sort_follow_it(seeded):
         card = next(c for c in got["cards"] if c.get("key") == ids["A"])
         chip, level, tip = app.state.brain.inbox.chip(ids["A"])
         assert (card["status"], card["status_level"]) == (chip, level) and chip
+        # 2026-11-08 起状态片缩成角标挂在文件夹右上角：角标字由服务端给（同电脑版 / 手机，三端一张表）
+        assert card["corner"] == card_text.inbox_badge(chip, level) and card["corner"]
         row = next(r for r in got["rows"] if r["id"] == ids["A"])
         assert row["tip"] == tip
         group = card_text.inbox_group(level)

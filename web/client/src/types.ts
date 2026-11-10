@@ -184,6 +184,8 @@ export interface CardJson {
   /** AI 收件箱那枚状态片（第 7 期）：字与级别；颜色按 OrdersPayload.chip_colors 取 */
   status?: string
   status_level?: string
+  /** 2026-11-08 起状态片缩成角标挂在文件夹右上角（「缺3」「冲突2」「完单」…，服务端 `card_text.inbox_badge` 给）；整句在 tooltip 里 */
+  corner?: string
 }
 
 export interface OrderRowJson {

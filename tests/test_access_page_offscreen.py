@@ -405,9 +405,10 @@ def test_saving_a_role_sends_only_the_changed_fields(as_user, temp_db, server):
     _tree_item(page, "kb").setCheckState(0, Qt.CheckState.Unchecked)
     said = page.save_role()
     assert said == "已保存岗位「销售」。"
-    assert server["role_calls"] == [("update", 2, {"features": ["home.*", "todos", "orders.*", "chat.*", "format.*",
-                                                                "check.*", "pricing.*", "customers.*", "meetings.*",
-                                                                "settings.*", "erp"]})]
+    # 「AI审单」（2026-11-08）是目录里紧跟资源的一页：「全部」去掉知识库之后它照样在
+    assert server["role_calls"] == [("update", 2, {"features": ["home.*", "todos", "orders.*", "audit.*", "chat.*",
+                                                                "format.*", "check.*", "pricing.*", "customers.*",
+                                                                "meetings.*", "settings.*", "erp"]})]
     assert _cells(page._role_table, 1)[1] != "全部"             # noqa: SLF001 - 重读之后表上跟着换
     assert page._role_table.currentRow() == 1, "存完还停在这个岗位上"   # noqa: SLF001
     # 只改名：只发 name；人员那一段的下拉跟着换

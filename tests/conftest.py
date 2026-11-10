@@ -140,6 +140,10 @@ def pytest_configure(config):
     facts_store.cache_dir = lambda: sandbox / "inbox_cache"
     inbox_board.AUTO = False
     inbox_board.SYNC = True
+    # 「AI审单」审几个文件那一轮（2026-11-08，`activity/audit_board`）同理：当场在调用线程上跑完
+    from activity import audit_board as _audit_board
+
+    _audit_board.SYNC = True
     # 整理页把 AI 收件箱读到的资料带进「临时信息」（2026-10-20）：整理页在用例里成百次进门、点名一单，
     # 每次都算一遍收件结论还往框里放字，会改掉一大批照「框底下空着」写的用例。要测它的用例自己打开
     from activity import format_activity as _format_activity

@@ -33,13 +33,13 @@ APP = "app"
 PAGE_ALIASES = {"kb": "dict", "about": "settings"}
 #: 页 key → 侧栏上的名字（给 `guide_text` 用；与 `activity/ui_actions.PAGE_TITLES` 的子集，用例钉着）
 PAGE_ZH = {
-    "home": "首页", "todos": "待办", "orders": "资源", "pricing": "报价", "chat": "明言AI", "format": "整理",
-    "check": "核对",
+    "home": "首页", "todos": "待办", "orders": "资源", "audit": "AI审单", "pricing": "报价", "chat": "明言AI",
+    "format": "整理", "check": "核对",
     "dict": "知识库", "customers": "客户", "meetings": "会话记录", "settings": "设置",
 }
 #: 页在侧栏哪一组（空串 = 最上面那几项；与 `activity/nav_map.NAV_SECTIONS` 对齐，用例钉着）
 SIDEBAR_GROUP = {
-    "home": "", "todos": "", "orders": "", "chat": "",
+    "home": "", "todos": "", "orders": "", "audit": "", "chat": "",
     "format": "文件与知识", "check": "文件与知识", "pricing": "文件与知识", "dict": "文件与知识",
     "customers": "客户与拜访", "meetings": "客户与拜访",
     "settings": "最下面",
@@ -48,7 +48,8 @@ SIDEBAR_GROUP = {
 #: `guide_text` 拿它问 `manual.missing_on_web`：网页版那一份把这一节整节换掉了，就是网页上还没有这一页
 #: （2026-10-27 网页版第 8 期）
 PAGE_MANUAL_PATH = {
-    "home": ("首页",), "todos": ("待办",), "orders": ("资源",), "pricing": ("资源", "报价页"),
+    "home": ("首页",), "todos": ("待办",), "orders": ("资源",), "audit": ("资源", "AI审单"),
+    "pricing": ("资源", "报价页"),
     "chat": ("明言AI",), "format": ("整理",), "check": ("核对",), "dict": ("知识库",),
     "customers": ("客户",), "meetings": ("会话记录",), "settings": ("设置",),
 }

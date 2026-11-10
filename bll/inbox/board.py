@@ -49,6 +49,18 @@ def cooling(ids, force, retry_at: dict, window_s: float, now: float | None = Non
             if oid not in force and oid in retry_at and now - retry_at[oid] < window_s}
 
 
+@dataclasses.dataclass
+class Round:
+    """一轮读一次的那几样（`Pass._round`）。"""
+
+    settings: dict
+    rules: object
+    plant: dict
+    ai_on: bool
+    ai_ready: bool
+    tag: str
+
+
 class Pass:
     """跑一轮：比指纹、重算、读文件。不碰 Qt；交出东西走 `emit_*`。"""
 
@@ -126,8 +138,10 @@ class Pass:
             except Exception:  # noqa: BLE001
                 pass
 
-    def _work(self, conn) -> None:
-        from bll.inbox import ai_read, evidence, policy, service
+    def _round(self, conn) -> "Round":
+        """一轮读一次的那几样（收件规则与清单、工厂配置、公司知识、模型用不用得上、工艺参数表、指纹里全局那一截）。
+        2026-11-08 从 `_work` 开头抽出来（散件审单 `bll/inbox/loose.LoosePass` 照用同一段），一条语句没多、没少。"""
+        from bll.inbox import policy, service
         from bll.inbox.config import inbox_settings
 
         from bll.ai import availability
@@ -169,6 +183,14 @@ class Pass:
         if plant_tag:
             tag = f"{tag}|{plant_tag}"
         self._pages = knowledge
+        return Round(settings=settings, rules=rules, plant=plant, ai_on=ai_on, ai_ready=ai_ready, tag=tag)
+
+    def _work(self, conn) -> None:
+        from bll.inbox import evidence, service
+
+        rnd = self._round(conn)
+        settings, rules, plant, ai_on, ai_ready, tag = (rnd.settings, rnd.rules, rnd.plant, rnd.ai_on, rnd.ai_ready,
+                                                        rnd.tag)
         fps, files = service.fingerprints(conn, self._ids, extra=tag)
         changed = [oid for oid in self._ids if oid not in self._force and fps.get(oid) != self._known.get(oid)]
         # 一时没读成的（指纹只差 `|retry` 记号：资料没变）在冷却期内不排；资料变了指纹就变了，照算（2026-10-05）
@@ -205,6 +227,24 @@ class Pass:
                 self.remaining = ([oid] if interrupted else []) + todo[n + 1:]
                 return
 
+    # ---- 散件审单换掉的那几处（2026-11-08，`bll/inbox/loose.LoosePass`；缺省就是一单一单的老样子）
+
+    def _load(self, conn, oid: int, files: dict, names):
+        """这一单要看的行（`evidence.load`）。"""
+        from bll.inbox import evidence
+
+        return evidence.load(conn, oid, files=files.get(oid), names=names)
+
+    def _cap_store(self, conn, oid: int, record: dict, settings: dict) -> str:
+        """存这一单的工厂能力判断（`capability_ai.store`，键 `cap-order-…`）。"""
+        from bll.inbox import capability_ai
+
+        return capability_ai.store(conn, oid, record, settings)
+
+    def _cap_force(self, oid: int) -> bool:
+        """这一单的工厂能不能做要不要整单重判（人点了「让 AI 读一遍」）。"""
+        return oid in self._old
+
     def _one(self, conn, oid: int, fps: dict, files: dict, settings: dict, plant: dict, ai_on: bool,
              rules=None, ai_ready=None, names=None) -> bool:
         """跑一单。返回这一单的读文件是不是被「让路」打断了（打断了要交回去重排）。
@@ -219,7 +259,7 @@ class Pass:
 
         if ai_ready is None:
             ai_ready = ai_on
-        data = evidence.load(conn, oid, files=files.get(oid), names=names)
+        data = self._load(conn, oid, files, names)
         if data is None:
             return False
         res = service.evaluate(conn, oid, files=files.get(oid), settings=settings, plant=plant, rules=rules,
@@ -357,7 +397,7 @@ class Pass:
 
         if getattr(res, "capability", None) is None:
             return ""                                   # 开关关着 / 清单上没有「加工」：不判
-        force = oid in self._old
+        force = self._cap_force(oid)
         if not getattr(res, "capability_pending", False) and not force:
             return ""
         if not getattr(res, "products", None):
@@ -383,7 +423,7 @@ class Pass:
             # 新文件读完了，交给模型的那一段一个字没变：判断照旧，只记下见过这几份（不花 token）
             kept = capability_ai.finish(record, job, data, unsettled=unsettled,
                                         judged_at=str(record.get("judged_at") or ""))
-            if capability_ai.store(conn, oid, kept, settings):
+            if self._cap_store(conn, oid, kept, settings):
                 self._emit_again(conn, oid, data, res, settings, plant, rules, names, files)
             return ""
         self.emit_reading(oid, 1)
@@ -402,7 +442,7 @@ class Pass:
             # 没判成（一时的、或模型回的不能用）：页签上那一组照旧写「判断不了」，这里不另说为什么（2026-10-15，
             # 「工厂能不能做这次没判成：…」是讲 AI 那一步的，删了）
             return ""
-        if not capability_ai.store(conn, oid, capability_ai.finish(got, job, data, unsettled=unsettled), settings):
+        if not self._cap_store(conn, oid, capability_ai.finish(got, job, data, unsettled=unsettled), settings):
             return "工厂能不能做判出来了，没存下来"
         self._emit_again(conn, oid, data, res, settings, plant, rules, names, files)
         return ""
@@ -435,7 +475,7 @@ class Pass:
                 self.emit_retried(oid)
             return ""
         merged = capability_ai.merge_partial(record, got, todo)
-        if not capability_ai.store(conn, oid, capability_ai.finish(merged, job, data, unsettled=unsettled), settings):
+        if not self._cap_store(conn, oid, capability_ai.finish(merged, job, data, unsettled=unsettled), settings):
             return "工厂能不能做判出来了，没存下来"
         self._emit_again(conn, oid, data, res, settings, plant, rules, names, files)
         return ""
@@ -463,7 +503,7 @@ class Pass:
             return res
         if record is None or capability_ai.new_files(record, data):
             fresh = capability_ai.no_knowledge_record(job, data)
-            if not capability_ai.store(conn, oid, fresh, settings):
+            if not self._cap_store(conn, oid, fresh, settings):
                 return res
             record = fresh
         return dataclasses.replace(res, capability=capability_ai.verdict_of(record), capability_record=record,

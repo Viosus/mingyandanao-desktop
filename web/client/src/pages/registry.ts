@@ -15,6 +15,8 @@ export const BUILT_PAGES: Record<string, () => Promise<{ default: Component }>> 
   excel: () => import('./ExcelPage.vue'),
   deliver: () => import('./DeliverPage.vue'), form: () => import('./FormPage.vue'),
   check: () => import('./CheckPage.vue'),
+  // 2026-11-08「AI审单」：各云文件夹缺什么、几份散文件先审（电脑版 activity/audit_activity.py）
+  audit: () => import('./AuditPage.vue'),
   chat: () => import('./ChatPage.vue'),
   pricing: () => import('./QuotePage.vue'),
   format: () => import('./FormatPage.vue'),

@@ -16,6 +16,10 @@
 - `auto`（`web.yaml` 的 `inbox.auto`，测试缺省关）关着时一条线程都不起：列订单不排、进文件夹不补读文件，
   页签上摆的照旧是请求里当场零模型算的那一份（`bll/inbox/actions.evaluate`）。`sync` 只给测试：一轮在调用线程上当场跑完。
 - `version`：哪一单的状态变了就加一；浏览器拿它判「要不要再取一次」（页签开着、后台在读时隔几秒问一次）。
+- **散件审单**（2026-11-08「AI审单」页「审几个文件」、手机经 `routers/mobile_bridge` 叫的那一路，`bll/inbox/loose.py`）：
+  照旧**同一条线程**（MemoryMax 700M）——散件一批（`loose.chunk_files` 份）与订单一轮轮流；散件来了而订单那一轮在跑，请它让路
+  （`request_yield`，没跑到的照电脑版交回队首）。每人最多排一组（新的顶掉排着的旧的）；读完一批还剩、这一批又读掉了几份才接着排。
+  散件的结论只记在内存（最近 `_LOOSE_KEEP` 组），**不进**订单那几样（状态片、`_results`、卡片缓存）。
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections import OrderedDict
 
 from bll.inbox.board import CONTINUE_AFTER_S, RETRY_AFTER_MIN, Pass, cooling, scan_number
 
@@ -72,6 +77,43 @@ class _WebPass(Pass):
         self._hub._on_retried(int(oid))
 
 
+#: 散件审单的结论在内存里留最近几组（几个人各审几组；进程重启就没了——再审一次读过的不再读，几秒就出）
+_LOOSE_KEEP = 50
+
+
+def _loose_pass_type():
+    """散件那一轮（`bll/inbox/loose.pass_class`）的网页版：交出来的东西记进 `InboxHub`。建一次。"""
+    if _LOOSE_TYPE:
+        return _LOOSE_TYPE[0]
+    from bll.inbox import loose
+
+    base = loose.pass_class()
+
+    class _WebLoosePass(base):
+        def __init__(self, hub: "InboxHub", key: tuple, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            self._hub = hub
+            self._key = key
+
+        def emit_evaluated(self, oid: int, res) -> None:
+            self._hub._on_loose_evaluated(self._key, res)
+
+        def emit_reading(self, oid: int, count: int) -> None:
+            self._hub._on_loose_reading(self._key, int(count))
+
+        def emit_ai_said(self, oid: int, text: str) -> None:
+            self._hub._on_loose_said(self._key, str(text or ""))
+
+        def emit_failed(self, text: str) -> None:
+            self._hub._on_loose_said(self._key, str(text or ""))
+
+    _LOOSE_TYPE.append(_WebLoosePass)
+    return _WebLoosePass
+
+
+_LOOSE_TYPE: list = []
+
+
 class InboxHub:
     """这一家厂的那一份：每单的状态片、最近一次的结论、后台那一轮的一句结果；排队起线程。"""
 
@@ -100,6 +142,14 @@ class InboxHub:
         self._timer: threading.Timer | None = None
         self.failed_said = ""
         self.version = 0
+        #: 散件审单（文件头末条）：排着的组 {(谁, 审单键): {ids, username, reread}}、在跑的那一组、结论 {(谁, 审单键): {...}}
+        self._loose_jobs: OrderedDict = OrderedDict()
+        self._loose_running: tuple | None = None
+        #: 同一个人换了一组之后，还在跑的旧的那一组：跑完不再接着排
+        self._loose_superseded: set = set()
+        self._loose: OrderedDict = OrderedDict()
+        #: 下一轮先跑散件还是订单（轮流）
+        self._loose_turn = True
 
     # ------------------------------------------------------------ 读
 
@@ -182,8 +232,8 @@ class InboxHub:
             self._queue_force.add(oid)
             if include_old:
                 self._queue_old.add(oid)
-            if self._pass is not None:
-                self._pass.request_yield()
+            if self._pass is not None and isinstance(self._pass, _WebPass):
+                self._pass.request_yield()        # 散件那一轮一批只几份，让它读完（2026-11-08 复审）
         self._enqueue([oid], front=True)
 
     def put_result(self, order_id, res) -> None:
@@ -201,8 +251,10 @@ class InboxHub:
             self._queue.clear()
             self._queue_force.clear()
             self._queue_old.clear()
-            if self._pass is not None:
+            if self._pass is not None and isinstance(self._pass, _WebPass):
                 self._pass.request_stop()
+            elif self._pass is not None and self._closing:
+                self._pass.request_stop()        # 进程退出：散件那一轮也停
             if self._timer is not None:
                 self._timer.cancel()
                 self._timer = None
@@ -221,6 +273,17 @@ class InboxHub:
 
     def _start_next(self) -> None:
         with self._lock:
+            if self._closing or self._pass is not None:
+                return
+            if self._loose_jobs and (self._loose_turn or not self._queue):
+                self._start_loose_locked()
+                work = self._pass
+            else:
+                work = None
+        if work is not None:
+            self._launch(work)
+            return
+        with self._lock:
             if not self._queue or self._closing or self._pass is not None:
                 return
             ids, self._queue = self._queue, []
@@ -233,7 +296,11 @@ class InboxHub:
             work.chain_gen = self._chain_gen
             self._pass = work
             self._stopped = False
+            self._loose_turn = True                 # 这一轮跑订单，下一轮先让散件
             self.version += 1
+        self._launch(work)
+
+    def _launch(self, work) -> None:
         if self.sync:
             self._run(work)
             return
@@ -294,9 +361,12 @@ class InboxHub:
         with self._lock:
             self._retry_at[int(oid)] = time.monotonic()
 
-    def _finished(self, work: _WebPass) -> None:
+    def _finished(self, work) -> None:
         from bll.inbox import chip_cache
 
+        if not isinstance(work, _WebPass):
+            self._loose_finished(work)
+            return
         with self._lock:
             if self._pass is work:
                 self._pass = None
@@ -317,7 +387,8 @@ class InboxHub:
         if rest:
             self._schedule_rest(rest)
         with self._lock:
-            more = bool(self._queue) and not self._stopped and not self._closing
+            # 散件排着的（文件头末条）不受订单那一轮的「停止」管：照样接着跑
+            more = (bool(self._queue) and not self._stopped or bool(self._loose_jobs)) and not self._closing
         if more:
             self._start_next()
 
@@ -345,6 +416,130 @@ class InboxHub:
                 self._timer.cancel()
             self._timer = timer
         timer.start()
+
+    # ------------------------------------------------------------ 散件审单（文件头末条）
+
+    def read_loose(self, owner: str, username: str, file_ids, audit_key: str, *, reread: bool = False) -> dict:
+        """排一组散件（调用方已按这个人收过一遍文件、算好审单键）：同一个人排着的旧的那一组顶掉；订单那一轮在跑就请它让路。
+        回这一组此刻的样子（`loose_state`）。"""
+        key = (str(owner or ""), str(audit_key or ""))
+        ids = [int(i) for i in file_ids or () if i is not None]
+        if not key[1] or not ids or not self.auto or self._closing:
+            # `auto` 关着（测试、没开收件箱后台的厂）同订单那一路：不起线程，页上摆的照旧是请求里零模型现算的那一份
+            return self.loose_state(owner, audit_key)
+        with self._lock:
+            for k in [k for k in self._loose_jobs if k[0] == key[0] and k != key]:
+                self._loose_jobs.pop(k, None)
+            running = self._loose_running
+            if running is not None and running[0] == key[0] and running != key:
+                self._loose_superseded.add(running)
+            self._loose_superseded.discard(key)
+            self._loose_jobs.pop(key, None)
+            self._loose_jobs[key] = {"ids": ids, "username": str(username or ""), "reread": bool(reread)}
+            entry = self._loose_entry_locked(key)
+            entry["queued"] = True
+            entry["said"] = ""
+            self.version += 1
+            busy = self._pass is not None
+            if busy and isinstance(self._pass, _WebPass):
+                self._pass.request_yield()
+        if not busy:
+            self._start_next()
+        return self.loose_state(owner, audit_key)
+
+    def loose_state(self, owner: str, audit_key: str) -> dict:
+        """一组散件在这一份里的样子：{audit_key, reading, queued, said, left, busy, version}。"""
+        key = (str(owner or ""), str(audit_key or ""))
+        with self._lock:
+            e = self._loose.get(key) or {}
+            return {"audit_key": key[1], "reading": bool(e.get("reading")) or self._loose_running == key,
+                    "queued": key in self._loose_jobs, "said": str(e.get("said") or ""), "left": int(e.get("left") or 0),
+                    "busy": self._pass is not None, "version": self.version}
+
+    def loose_result(self, owner: str, audit_key: str):
+        """这一组最后那一份结论（这一份进程里读过的；没有回 None）。"""
+        with self._lock:
+            e = self._loose.get((str(owner or ""), str(audit_key or ""))) or {}
+            return e.get("result")
+
+    def stop_loose(self, owner: str, audit_key: str) -> dict:
+        """「停止」这一组：排着的不跑了，正在读的请它停。"""
+        key = (str(owner or ""), str(audit_key or ""))
+        with self._lock:
+            self._loose_jobs.pop(key, None)
+            if self._loose_running == key and self._pass is not None:
+                self._pass.request_stop()
+            self.version += 1
+        return self.loose_state(owner, audit_key)
+
+    def _loose_entry_locked(self, key: tuple) -> dict:
+        entry = self._loose.pop(key, None) or {}
+        self._loose[key] = entry
+        while len(self._loose) > _LOOSE_KEEP:
+            self._loose.popitem(last=False)
+        return entry
+
+    def _start_loose_locked(self) -> None:
+        from bll.inbox import loose
+
+        key, job = self._loose_jobs.popitem(last=False)
+        work = _loose_pass_type()(self, key, job["ids"], username=job["username"], reread=job["reread"],
+                                  chunk=loose.chunk_files(), force_judge=job.get("force_judge"))
+        work.job = job
+        self._pass = work
+        self._loose_running = key
+        self._loose_turn = False                 # 这一轮跑散件，下一轮先让订单
+        entry = self._loose_entry_locked(key)
+        entry["queued"] = False
+        self.version += 1
+
+    def _on_loose_evaluated(self, key: tuple, res) -> None:
+        with self._lock:
+            self._loose_entry_locked(key)["result"] = res
+            self.version += 1
+
+    def _on_loose_reading(self, key: tuple, count: int) -> None:
+        with self._lock:
+            self._loose_entry_locked(key)["reading"] = bool(count)
+            self.version += 1
+
+    def _on_loose_said(self, key: tuple, text: str) -> None:
+        with self._lock:
+            if text:
+                self._loose_entry_locked(key)["said"] = text
+                self.version += 1
+
+    def _loose_finished(self, work) -> None:
+        """散件那一轮收尾：还剩没读的、这一批又读掉了几份 → 排回队尾（让订单那边先走一轮）。"""
+        with self._lock:
+            key = getattr(work, "_key", None)
+            if self._pass is work:
+                self._pass = None
+                self._thread = None
+            if self._loose_running == key:
+                self._loose_running = None
+            if key is not None:
+                entry = self._loose_entry_locked(key)
+                entry["reading"] = False
+                entry["left"] = int(getattr(work, "left", 0) or 0)
+                job = dict(getattr(work, "job", None) or {})
+                superseded = key in self._loose_superseded
+                self._loose_superseded.discard(key)
+                alive = not work._stop and not self._closing and not superseded and key not in self._loose_jobs  # noqa: SLF001
+                if alive and getattr(work, "yielded", False):
+                    # 让路了（没做完）：原样排回散件队首，「让 AI 读一遍」那一下的旗子照带
+                    self._loose_jobs[key] = job
+                    self._loose_jobs.move_to_end(key, last=False)
+                    entry["queued"] = True
+                elif alive and entry["left"] > 0 and int(getattr(work, "progressed", 0) or 0) > 0:
+                    # 读了一批、还剩：排回队尾（让订单那边先走一轮）；读失败过的不再一批批重读，整份重判那一下等最后一批
+                    force = job.get("force_judge", job.get("reread", False))
+                    self._loose_jobs[key] = dict(job, reread=False, force_judge=force)
+                    entry["queued"] = True
+            self.version += 1
+            more = (bool(self._queue) or bool(self._loose_jobs)) and not self._closing
+        if more:
+            self._start_next()
 
     def shutdown(self) -> None:
         """进程退出时：停下、等那条线程退出（模型调用走流式，每收一段就看停止标志）。"""

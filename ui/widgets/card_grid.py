@@ -388,7 +388,7 @@ def _wrap(text: str, font: QFont, widths: list) -> list:
 class _Geometry:
     """一张卡片上各块的位置。画与「点在哪一格上」共用这一份，两边不会对不上。"""
 
-    __slots__ = ("badge", "badge_text", "titles", "lines", "footer", "more", "status")
+    __slots__ = ("badge", "badge_text", "titles", "lines", "footer", "more", "status", "corner", "corner_text")
 
     def __init__(self) -> None:
         self.badge = QRect()
@@ -397,7 +397,9 @@ class _Geometry:
         self.lines: list = []       # [(QRect, 文字, 第几行)]
         self.footer = QRect()
         self.more = QRect()
-        self.status = QRect()       # AI 收件箱状态片（页脚右侧，「···」左边）
+        self.status = QRect()       # AI 收件箱状态片（页脚右侧，「···」左边；2026-11-08 起文件夹卡片不再摆这里）
+        self.corner = QRect()       # 文件夹右上角那枚角标（2026-11-08，压在卡片右上沿）
+        self.corner_text = ""
 
 
 class CardDelegate(QStyledItemDelegate):
@@ -551,7 +553,17 @@ class CardDelegate(QStyledItemDelegate):
 
         geo.more = self.more_rect(rect)
         foot_right = geo.more.left() - T.px(6)
-        if item.status:
+        corner = item.corner
+        if corner:
+            # 文件夹右上角挂角标（2026-11-08 用户「『缺？项』没有实装到云文件夹的图标上」）：压在卡片主体的上沿
+            # （上面那一截在耳朵那一行里），最多占卡片宽的 45%；页脚不再摆状态片，日期占满
+            cfm = self._metrics("badge")
+            ch = max(T.px(18), cfm.height() + T.px(4))
+            cw = max(ch, cfm.horizontalAdvance(corner) + T.px(12))
+            cw = min(cw, max(T.px(40), int(rect.width() * 0.45)))
+            geo.corner = QRect(rect.right() - T.px(8) - cw + 1, rect.top(), cw, ch)
+            geo.corner_text = corner
+        elif item.status:
             # AI 收件箱状态片（2026-09-28）：贴着「···」、页脚那一行垂直居中；日期让出这一截
             sfm = self._metrics("badge")
             sw = sfm.horizontalAdvance(item.status) + T.px(12)
@@ -576,10 +588,15 @@ class CardDelegate(QStyledItemDelegate):
             geo.badge = QRect(left, top + max(0, (line_h - bh) // 2), bw, bh)
             first_x = geo.badge.right() + 1 + T.px(8)
             widths = [max(1, right - first_x + 1), inner_w]
+        if not geo.corner.isNull() and geo.corner.bottom() >= top:
+            # 字号放大之后角标会伸进标题第一行：那一行让到角标左边
+            widths[0] = max(1, min(widths[0], geo.corner.left() - T.px(6) - first_x))
         y = top
         for i, text in enumerate(_wrap(item.title, title_font, widths)):
             x = first_x if i == 0 else left
-            geo.titles.append((QRect(x, y, right - x + 1, line_h), text))
+            # 格子宽跟着这一行折行用的宽（缺省就是到右边为止；右上角挂着角标、第一行让开时就到角标左边）
+            geo.titles.append((QRect(x, y, max(1, min(right - x + 1, int(widths[min(i, len(widths) - 1)]))), line_h),
+                               text))
             y += line_h
         if not geo.titles:
             y += line_h
@@ -745,6 +762,11 @@ class CardDelegate(QStyledItemDelegate):
 
         self._paint_more(painter, geo.more, self._view.more_hover_row() == index.row())
 
+        if geo.corner_text and not geo.corner.isNull():
+            # 最后画：压在卡片描边上面
+            self._paint_corner(painter, geo.corner, geo.corner_text, item.status_level, fonts["badge"],
+                               self._metrics("badge"))
+
     #: 状态片的级别 → (字的颜色, 底色, 底色透明度)：2026-10-27 挪进 `bll/widgets/card_text.INBOX_COLORS`
     #: （网页版同一份），这里转引
     _STATUS_COLORS = card_text.INBOX_COLORS
@@ -760,6 +782,31 @@ class CardDelegate(QStyledItemDelegate):
         path = QPainterPath()
         path.addRoundedRect(QRectF(rect), float(T.px(4)), float(T.px(4)))
         painter.fillPath(path, fill)
+        painter.setFont(font)
+        painter.setPen(_color(fg))
+        fm = fm if fm is not None else QFontMetrics(font)
+        painter.drawText(rect, _CENTER, fm.elidedText(text, Qt.TextElideMode.ElideRight,
+                                                      max(1, rect.width() - T.px(8))))
+
+    @classmethod
+    def _paint_corner(cls, painter: QPainter, rect: QRect, text: str, level: str, font, fm=None) -> None:
+        """文件夹右上角那枚角标（2026-11-08）：先垫一层卡片底色（盖住压在下面的那一截描边），再铺状态片同一套淡底、
+        描一圈字色的细边，写那几个字。颜色每次现取，换主题跟着变。"""
+        fg, bg, alpha = cls._STATUS_COLORS.get(level or "", cls._STATUS_COLORS["ok"])
+        radius = float(T.px(9))
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+        painter.fillPath(path, _color("bg.card"))
+        fill = QColor(_color(bg))
+        if alpha < 255:
+            fill.setAlpha(alpha)
+        if alpha > 0:
+            painter.fillPath(path, fill)
+        ring = QColor(_color(fg))
+        ring.setAlpha(110)
+        pen = QPen(ring)
+        pen.setWidthF(1.0)
+        painter.strokePath(path, pen)
         painter.setFont(font)
         painter.setPen(_color(fg))
         fm = fm if fm is not None else QFontMetrics(font)

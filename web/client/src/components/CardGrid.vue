@@ -225,11 +225,15 @@ function onKey(ev: KeyboardEvent) {
         <div class="top">
           <span v-if="item.badge" class="badge">{{ item.badge }}</span>
           <span class="title" :class="{ missing: item.title_missing }">{{ item.title }}</span>
+          <!-- 状态片缩成角标挂在文件夹右上角（2026-11-08 用户「『缺？项』没有实装到云文件夹的图标上」，同电脑版 _paint_corner）；
+               整句在卡片 tooltip 与读屏里 -->
+          <span v-if="item.corner" class="corner" :style="chipStyle(item.status_level ?? '')" data-kind="data"
+                :aria-label="item.status || item.corner">{{ item.corner }}</span>
         </div>
         <div v-for="(line, i) in item.lines" :key="i" class="line">{{ line }}</div>
         <div class="footer">
           <span class="footer-text">{{ item.footer }}</span>
-          <span v-if="item.status" class="chip" :style="chipStyle(item.status_level ?? '')" data-kind="data">{{ item.status }}</span>
+          <span v-if="item.status && !item.corner" class="chip" :style="chipStyle(item.status_level ?? '')" data-kind="data">{{ item.status }}</span>
           <button v-if="moreButton" type="button" class="more" :title="zh.name.more" :aria-label="zh.name.more"
                   @mousedown="onMoreDown" @click="(ev: MouseEvent) => onMore(item, ev)" @dblclick.stop>
             <LineIcon name="more" :size="16" />
@@ -375,6 +379,37 @@ function onKey(ev: KeyboardEvent) {
   inset: 0;
   z-index: -1;
   border-radius: 4px;
+  background: var(--chip-bg);
+  opacity: var(--chip-alpha);
+}
+
+/* 文件夹右上角那枚角标（2026-11-08，同电脑版 card_grid._paint_corner）：药丸形、垫卡片底色、铺状态片同一套淡底、描一圈字色细边 */
+.corner {
+  position: relative;
+  flex: none;
+  margin-left: auto;
+  align-self: flex-start;
+  max-width: 45%;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--bg-card);
+  color: var(--chip-fg);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--chip-fg) 45%, transparent);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  isolation: isolate;
+}
+
+.corner::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: 999px;
   background: var(--chip-bg);
   opacity: var(--chip-alpha);
 }

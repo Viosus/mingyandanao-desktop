@@ -83,12 +83,25 @@ def said(cell: dict | None) -> str:
     return f"{value}：{detail}" if (value and detail) else value
 
 
+#: 散件审单（2026-11-08，`bll/inbox/loose.py`）：几份还没放进任何文件夹的文件没有「这一单」可记，补答 / 确认 / 不算缺一律不收
+NO_ORDER_SAID = "这几份文件还没放进云文件夹，不能补答"
+
+
+def _no_order(order_id) -> bool:
+    try:
+        return order_id is None or int(order_id) <= 0
+    except (TypeError, ValueError):
+        return True
+
+
 def _write(conn: sqlite3.Connection, order_id: int, key: str, cell: dict | None, *,
            label: str, actor: str) -> dict:
     from bll import clock
     from bll.forms import save_draft
     from bll.store import changelog
 
+    if _no_order(order_id):
+        raise ValueError(NO_ORDER_SAID)
     current = load(conn, order_id, strict=True)
     old = current.get(key) or {}
     if cell is None:
@@ -138,6 +151,8 @@ def fill_many(conn: sqlite3.Connection, order_id: int, picks: dict, *, labels: d
     from bll.forms import save_draft
     from bll.store import changelog
 
+    if _no_order(order_id):
+        raise ValueError(NO_ORDER_SAID)
     cells = {}
     for key, pick in (picks or {}).items():
         if isinstance(pick, (tuple, list)):

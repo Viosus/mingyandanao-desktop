@@ -150,18 +150,22 @@ def first_source(res):
     return next((e for e in res.evidences if e.file_id), None)
 
 
-def row_data(res) -> dict:
-    """一行背后记着的那几样（双击、右键、补答小窗按它办）。"""
+def row_data(res, *, read_only: bool = False) -> dict:
+    """一行背后记着的那几样（双击、右键、补答小窗按它办）。`read_only`：散件审单（2026-11-08，`bll/inbox/loose.py`）
+    ——几份还没放进文件夹的文件没有「这一单」可记，只许打开出处文件（补答、确认、不算缺、看规则都不摆）。"""
     first = first_source(res)
-    return {"key": res.spec.key, "status": res.status, "file_id": first.file_id if first is not None else None,
-            "quote": quote_of(first),
-            "shown": res.value, "label": res.spec.label, "kind": res.spec.kind,
-            "options": list(res.spec.options),
-            "excusable": bool(getattr(res, "excusable", False)),
-            "excused_kind": str(getattr(res, "excused_kind", "") or ""),
-            "waived": bool(getattr(res, "waived_by", "")),
-            "asked": bool(getattr(res, "asked_by", "")),
-            "rule_ref": rule_ref(res)}
+    d = {"key": res.spec.key, "status": res.status, "file_id": first.file_id if first is not None else None,
+         "quote": quote_of(first),
+         "shown": res.value, "label": res.spec.label, "kind": res.spec.kind,
+         "options": list(res.spec.options),
+         "excusable": bool(getattr(res, "excusable", False)) and not read_only,
+         "excused_kind": str(getattr(res, "excused_kind", "") or ""),
+         "waived": bool(getattr(res, "waived_by", "")),
+         "asked": bool(getattr(res, "asked_by", "")),
+         "rule_ref": rule_ref(res)}
+    if read_only:
+        d["read_only"] = True
+    return d
 
 
 # ---------------------------------------------------------------- 「值」那一格的下拉
@@ -233,7 +237,8 @@ def menu_keys(d: dict) -> list:
     这一单还是要问（按收件规则放过的）/ 撤回要问 / 看规则（有规则编号或待审核规则）。可推断行不变。"""
     if not isinstance(d, dict):
         return []
-    if d.get("piece"):
+    if d.get("piece") or d.get("read_only"):
+        # 产品明细那一行；散件审单的每一行（2026-11-08）：只许打开出处文件
         return ["open"] if d.get("file_id") else []
     keys = []
     if d["status"] in ASKABLE:
@@ -266,7 +271,7 @@ def double_click(d: dict) -> str:
     """双击这一行做什么：open（打开出处那份文件）/ answer（补答小窗）/ 空串。"""
     if not isinstance(d, dict):
         return ""
-    if d.get("piece"):
+    if d.get("piece") or d.get("read_only"):
         return "open" if d.get("file_id") else ""
     if d["status"] in ("received",) and d.get("file_id"):
         return "open"
@@ -465,20 +470,20 @@ def ask_about(rows, *, order: str = "") -> str:
 
 # ---------------------------------------------------------------- 网页版：一份结论整份交给浏览器
 
-def _row_json(res, pieces) -> dict:
-    d = row_data(res)
+def _row_json(res, pieces, *, read_only: bool = False) -> dict:
+    d = row_data(res, read_only=read_only)
     item = {
         "key": res.spec.key, "label": row_label(res), "name": res.spec.label, "value": row_value(res),
         "where": row_where(res), "tooltip": tooltip(res), "status": res.status,
         "important_missing": important_missing(res), "file_id": d["file_id"], "quote": d["quote"],
         "menu": _menu_json(d),
         "double": double_click(d), "kind": res.spec.kind, "shown": res.value or "",
-        "can_clear": can_clear(d), "excusable": d["excusable"],
+        "can_clear": can_clear(d) and not read_only, "excusable": d["excusable"],
         "inferred": res.value if res.status == "inferred" else "",
         "options": [{"value": o, "label": option_name(o)} for o in res.spec.options],
         "rule_ref": d["rule_ref"],
     }
-    if inline(res):
+    if inline(res) and not read_only:          # 散件审单没有下拉可点（只读）
         picked = choice_values(res)
         name = option_name(picked[0]) if picked else ""
         item["choice"] = {"picked": picked[0] if picked else "", "missing": res.status == "missing",
@@ -495,7 +500,7 @@ def _menu_json(d: dict) -> list:
     return [{"key": k, "label": MENU_ZH[k]} for k in menu_keys(d)]
 
 
-def payload(result, *, ai_said: str = "") -> dict:
+def payload(result, *, ai_said: str = "", read_only: bool | None = None) -> dict:
     """一份结论 → 交给浏览器的那一份（网页版「AI收件箱」页签）。字与先后与电脑版那棵树一样：工艺审核、工厂能不能做、
     客户标准对国标摆在最上面（2026-10-20），再是几组清单、说明。每一组带「缺省展开不展开」。
 
@@ -505,6 +510,9 @@ def payload(result, *, ai_said: str = "") -> dict:
     组、小组、展开的那一行各带一个 `key` / `fold_key`：收放按它记，与电脑版重摆时记收放的键一样（`group_key`）。"""
     if result is None:
         return {"summary": "", "groups": [], "columns": list(COLUMNS)}
+    # 散件审单（2026-11-08，`bll/inbox/loose.py`）缺省只读：每一行只许打开出处文件
+    loose = bool(getattr(result, "loose", False))
+    read_only = loose if read_only is None else bool(read_only)
     groups: list = []
     rv = getattr(result, "review", None)
     if rv is not None:
@@ -555,13 +563,15 @@ def payload(result, *, ai_said: str = "") -> dict:
     pieces = list(getattr(result, "products", None) or ())
     for name, rows in result.groups():
         groups.append({"title": f"{name}（{len(rows)}）", "key": name, "open": not result.folded(name), "kind": "items",
-                       "lead": "", "subs": [], "items": [_row_json(r, pieces) for r in rows], "rows": []})
+                       "lead": "", "subs": [], "items": [_row_json(r, pieces, read_only=read_only) for r in rows],
+                       "rows": []})
     notes = list(result.notes) + ([ai_said] if ai_said else [])
     if notes:
         groups.append({"title": NOTES_GROUP, "key": NOTES_GROUP, "open": True, "kind": "notes", "lead": "", "subs": [],
                        "rows": [{"cells": [t, "", ""], "tooltip": t, "span": True} for t in notes]})
     return {"summary": result.summary(), "columns": list(COLUMNS), "groups": groups,
-            "has_items": bool(result.items), "order_id": int(result.order_id)}
+            "has_items": bool(result.items), "order_id": int(result.order_id),
+            "read_only": read_only, "loose": loose, "audit_key": str(getattr(result, "audit_key", "") or "")}
 
 
 __all__ = [

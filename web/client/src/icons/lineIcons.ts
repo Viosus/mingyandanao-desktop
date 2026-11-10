@@ -4,6 +4,7 @@ export const STROKE = 1.992;
 
 export const ICONS: Record<string, string> = {
   "actual-size": "<rect x=\"3.5\" y=\"5.5\" width=\"17\" height=\"13\" rx=\"2\"/><rect x=\"9.5\" y=\"9.5\" width=\"5\" height=\"5\" rx=\"1\" fill=\"currentColor\" stroke=\"none\"/>",
+  "audit": "<path d=\"M12.5 20.5 H7 Q5.5 20.5 5.5 19 V5 Q5.5 3.5 7 3.5 H13.5 L18 8 V10\"/><path d=\"M13.5 3.5 V8 H18\"/><path d=\"M8.5 10 H12.5\"/><path d=\"M8.5 13.5 H11\"/><circle cx=\"15.5\" cy=\"15.5\" r=\"3.2\"/><path d=\"M17.8 17.8 L20.2 20.2\"/>",
   "book": "<path d=\"M12 6.5 Q10 4.5 4 4.5 V18.5 Q10 18.5 12 20 Q14 18.5 20 18.5 V4.5 Q14 4.5 12 6.5 Z\"/><path d=\"M12 6.5 V20\"/>",
   "book-plus": "<path d=\"M5 5.5 Q5 4 6.5 4 H17.5 V15.5 H6.5 Q5 15.5 5 17 Q5 18.5 6.5 18.5 H11\"/><path d=\"M5 5.5 V17\"/><path d=\"M17.5 14.5 V20.5\"/><path d=\"M14.5 17.5 H20.5\"/>",
   "calendar": "<rect x=\"4\" y=\"5.5\" width=\"16\" height=\"14.5\" rx=\"2\"/><path d=\"M4 10 H20\"/><path d=\"M8.5 3.5 V7.5\"/><path d=\"M15.5 3.5 V7.5\"/><circle cx=\"8.5\" cy=\"13.5\" r=\"1\" fill=\"currentColor\" stroke=\"none\"/><circle cx=\"12\" cy=\"13.5\" r=\"1\" fill=\"currentColor\" stroke=\"none\"/><circle cx=\"15.5\" cy=\"13.5\" r=\"1\" fill=\"currentColor\" stroke=\"none\"/><circle cx=\"8.5\" cy=\"16.8\" r=\"1\" fill=\"currentColor\" stroke=\"none\"/><circle cx=\"12\" cy=\"16.8\" r=\"1\" fill=\"currentColor\" stroke=\"none\"/>",

@@ -31,7 +31,9 @@ from __future__ import annotations
 #: （`tests/test_kb_actions_and_roster.py` 锁着两份名册一致）。
 KNOWN_PAGES = ("chat", "orders", "format", "check", "pricing",
                "deliver", "excel", "form", "dict", "kb", "settings", "about",
-               "home", "customers", "meetings", "todos")
+               "home", "customers", "meetings", "todos",
+               # 2026-11-08「AI审单」（各云文件夹缺什么、几份散文件先审）
+               "audit")
 
 #: 能在会话里打开的表单（与 config/forms.yaml 的键对齐）
 KNOWN_FORMS = {"contract": "工程玻璃定作加工合同（订单）"}
@@ -44,7 +46,7 @@ PAGE_TITLES = {
     "form": "表单",
     "dict": "知识库", "kb": "知识库", "settings": "设置", "about": "关于",
     "home": "首页", "customers": "客户", "meetings": "会话记录",
-    "todos": "待办",
+    "todos": "待办", "audit": "AI审单",
 }
 
 #: 并进别处的页面：「打开它」实际落到哪一页、带什么参数（2026-09-24 并页，改版 P5）。

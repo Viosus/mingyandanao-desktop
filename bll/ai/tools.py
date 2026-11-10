@@ -1753,12 +1753,13 @@ TOOLS: dict[str, ToolSpec] = {t.name: t for t in (
     # 写在这里只会让模型去开一个不存在的页、被 ui_actions.resolve 拒掉。
     # 这里列的 key 必须覆盖 activity/ui_actions.KNOWN_PAGES（tests/test_p5_contract_text.py 锁着）。
     ToolSpec("open_page",
-             "切换到某个界面。侧栏上的：首页、待办、资源、报价、明言AI、整理、核对、知识库、客户、会话记录、设置；"
+             "切换到某个界面。侧栏上的：首页、待办、资源、AI审单、报价、明言AI、整理、核对、知识库、客户、会话记录、设置；"
              "交付收在资源里，归一词典、AI 规矩、公司知识、用户记忆收在知识库里，关于收在设置里；"
              "Excel 编辑和表单不在侧栏上，按需打开",
              _p({"page": {"type": "string",
                           "description": "页面 key：home 首页 / todos 待办（手写待办与提醒时间、会后待办） /"
-                                         " orders 资源 / chat 明言AI（就是你所在的对话） /"
+                                         " orders 资源 / audit AI审单（各云文件夹缺什么、几份散文件先审） /"
+                                         " chat 明言AI（就是你所在的对话） /"
                                          " format 整理 / check 核对 / kb 知识库 / settings 设置 /"
                                          " customers 客户（明言大脑服务器上的客户档案，与手机端同一份） /"
                                          " meetings 会话记录（手机上录的拜访录音、转写与复盘） /"

@@ -31,6 +31,9 @@
    → 要自己补的（黄）→ 只缺可不填的（绿）→ 还没核对（还没算出来 / 正在读）→ 齐了 → 完单。按收件状态排时组头写组名、
    同一组里照下单日期新的在前；筛只认组，不认单个级别。**状态是后台一单一单算出来的**，排序与筛选都只用调用方交来的
    `level_of(订单 id)`，这里不连库、不算。
+8. **文件夹卡片右上角挂角标**（2026-11-08 用户「AI审单功能的『缺？项』没有实装到云文件夹的图标上」）：状态片不再摆在页脚，
+   整句缩成几个字（`inbox_badge`：「缺 3 项」→「缺3」）挂在文件夹右上角，颜色照级别（`INBOX_COLORS`），整句留在悬停与读屏里。
+   **三端同一张表**：电脑版画、网页版卡片 JSON 带 `corner`、手机服务端快照照用（手机 App 只画服务端给的字）。
 """
 
 from __future__ import annotations
@@ -156,6 +159,48 @@ def inbox_group_name(key: str) -> str:
     """组名（检索栏下拉、组头、「按…筛选」那一句共用）；认不得的组回空串。"""
     return _INBOX_NAME.get(str(key or ""), "")
 
+
+#: 每一组拿哪个级别的颜色画（「AI审单」页上那几颗组的按钮、手机上那几块，2026-11-08）：
+#: 一组里的几个级别字色相同（`INBOX_COLORS`），挑一个代表
+INBOX_GROUP_LEVEL = {"ask": "alarm", "fill": "warn", "minor": "minor", "pending": "busy", "ok": "ok", "done": "done"}
+
+
+def inbox_group_counts(levels) -> list:
+    """一串状态片的级别（每单一个；空串 = 还没核对）→ 各组几单：[(组键, 组名, 代表级别, 单数)]，照 `INBOX_GROUPS` 的先后，
+    零单的组也在（按钮照样摆，写「（0）」）。"""
+    counts = {key: 0 for key, _name, _levels in INBOX_GROUPS}
+    for level in levels or ():
+        counts[inbox_group(level)] += 1
+    return [(key, name, INBOX_GROUP_LEVEL.get(key, "ok"), counts[key]) for key, name, _levels in INBOX_GROUPS]
+
+
+#: 文件夹右上角那枚角标（见文件头第 8 条）：「缺 / 有冲突 / 待确认 / 外协」带个数的那几种
+_BADGE_COUNT = re.compile(r"^(缺|有冲突|待确认|外协)\s*(\d+)\s*(项|片|种|行)?$")
+_BADGE_WORD = {"缺": "缺", "有冲突": "冲突", "待确认": "待确认", "外协": "外协"}
+#: 角标上的数最多两位，再大写「99+」（卡片窄，一枚角标最多占卡片宽的不到一半）
+BADGE_MAX = 99
+
+
+def inbox_badge(chip, level: str = "") -> str:
+    """状态片整句 → 挂在文件夹右上角的几个字（`level` 留着给以后按级别换写法，现在只看字）：
+    「缺 3 项」→「缺3」（大于 99 写「缺99+」）、「有冲突 2 项」→「冲突2」、「外协 4 片 / 种 / 行」→「外协4」、「需外协」照写、
+    「待确认 1 项」→「待确认1」、「异形 / 钻铣没问到」→「没问到」、「未上传文件」→「未上传」、「完单」照写、
+    「齐了」「齐了（2 项不算缺）」→「齐了」、「正在读」照写；空串 → 空串（不挂）；认不得的照原样（宁可长一点也不丢字）。"""
+    text = str(chip or "").strip()
+    if not text:
+        return ""
+    got = _BADGE_COUNT.match(text)
+    if got:
+        n = int(got.group(2))
+        return f"{_BADGE_WORD[got.group(1)]}{n if n <= BADGE_MAX else f'{BADGE_MAX}+'}"
+    if text.endswith("没问到"):
+        return "没问到"
+    if text == "未上传文件":
+        return "未上传"
+    if text.startswith("齐了"):
+        return "齐了"
+    return text
+
 #: 文件类型角标：扩展名 → 几个 ASCII 字母。认不得的扩展名取前四个字母；没有扩展名写 FILE
 _BADGES = {
     "pdf": "PDF",
@@ -203,6 +248,12 @@ class CardItem:
     def is_card(self) -> bool:
         """组头不是卡片：不能选中、键盘跳过它。"""
         return self.kind != "header"
+
+    @property
+    def corner(self) -> str:
+        """文件夹右上角那枚角标的字（文件头第 8 条，由 `status` 现算，不另存一格：卡片相等与否照旧只看状态片那一句）。
+        只有文件夹卡片有。"""
+        return inbox_badge(self.status, self.status_level) if self.kind == "folder" else ""
 
 
 # ---------------------------------------------------------------- 表格格子（与卡片共用）
