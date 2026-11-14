@@ -173,7 +173,9 @@ def test_a_company_without_a_web_process_is_said_plainly():
 # ================================================================ 能进几家的号先挑一家
 
 def test_an_account_with_several_web_companies_chooses_first():
-    fake = testing.FakeGlassAuth(users={"mzylyc": testing.FakeUser("pw", name="内部", company="mzy", also=("jxqc",))})
+    """明之言内部号（all_companies，2026-11-14 起只剩李瀚文）：能进几家的号先交回 choose 让人挑。"""
+    fake = testing.FakeGlassAuth(
+        users={"mzylyc": testing.FakeUser("pw", name="内部", company="mzy", all_companies=True)})
     peer = FakePeer(fake)
     app, _ = testing.make_app(fake, peers={"mzy": 8661}, peer_transport=peer.transport())
     with _client(app) as client:
@@ -204,8 +206,8 @@ def test_choosing_a_company_without_a_web_process_or_access_is_refused():
 
 
 def test_only_one_of_two_companies_has_the_web_version():
-    """默认那家没开网页版、另一家开了：不用挑，点名开了的那家再登一次。"""
-    fake = testing.FakeGlassAuth(users={"x1": testing.FakeUser("pw", company="abc", also=("jxqc",))})
+    """默认那家没开网页版、另一家开了：不用挑，点名开了的那家再登一次（内部号才有的情形）。"""
+    fake = testing.FakeGlassAuth(users={"x1": testing.FakeUser("pw", company="mzy", all_companies=True)})
     app, _ = testing.make_app(fake)
     with _client(app) as client:
         resp = testing.login(client, "x1", "pw")

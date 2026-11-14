@@ -31,7 +31,9 @@ class FakeUser:
     name: str = ""
     company: str = COMPANY
     disabled: bool = False
-    also: tuple = ()  # 默认那家以外还准进的几家（账号服务的多公司授权）
+    #: 明之言内部号，能进名册里全部公司（2026-11-14 拍板：除李瀚文外一律没有）。
+    #: 其余账号只准进自己的那一家（`company`）；账号服务的多对多授权表不再放行。
+    all_companies: bool = False
     role: int | None = None  # 岗位 id（2026-11-02；`FakeGlassAuth.roles` 里的键）：None = 没岗位 = 不限
     outsourcer: bool = False  # 外协人员（2026-11-02 外协管理）：`GET /api/auth/access/outsourcers` 列的就是这几个
 
@@ -191,9 +193,10 @@ class FakeGlassAuth:
                 return httpx.Response(401, json={"detail": "账号或密码错误"})
             if u.disabled:
                 return httpx.Response(403, json={"detail": "账号已停用"})
-            # 照账号服务 resolve_server_id：不传 = 默认那家；传了必须在准入清单里，否则 403
+            # 照账号服务 resolve_server_id（2026-11-14 拍板）：不传 = 默认那家；传了必须是本公司
+            # （或明之言内部号），否则 403——多对多授权表只作台账、不再放行
             want = str(body.get("server_id") or "").strip()
-            if want and want not in (u.company,) + tuple(u.also):
+            if want and not (u.all_companies or want == u.company):
                 return httpx.Response(403, json={"detail": "这个账号没有该公司的访问权限"})
             token = secrets.token_urlsafe(16)
             self.sessions[token] = body["username"]
@@ -218,10 +221,12 @@ class FakeGlassAuth:
             if name is None:
                 return httpx.Response(401, json={"detail": "登录已过期，请重新登录"})
             u = self.users[name]
-            allowed = sorted({u.company, *u.also})
+            # 2026-11-14 拍板：只准进本公司（`company`）；明之言内部号进名册里全部公司（fake 的名册 = company_names）
+            allowed = sorted(self.company_names) if u.all_companies else [u.company]
             return httpx.Response(200, json={
                 "companies": [{"server_id": c, "name": self.company_names.get(c, c), "base_url": ""} for c in allowed],
-                "current": self.session_company.get(tok) or u.company, "default": u.company, "all_companies": False})
+                "current": self.session_company.get(tok) or u.company, "default": u.company,
+                "all_companies": u.all_companies})
         if path.startswith("/api/auth/access/roles"):
             return self._roles(request, path)
         if path == "/api/auth/access/register":
