@@ -142,25 +142,27 @@ def _norm_edits(raw) -> dict:
     return out
 
 
-def load_edits(conn, order_id: int) -> dict:
-    """这一单在预览上填过的字（公司库那一行；没有 / 读坏了回空的那一份）。"""
+def load_edits(conn, order_id: int, *, form_key: str = FORM_KEY) -> dict:
+    """这一单在预览上填过的字（公司库那一行；没有 / 读坏了回空的那一份）。散件审单（`loose_preview`）用同一个函数、
+    换个键（`doc-preview-loose:<审单键>`），判法只此一份。"""
     from bll.forms import load_draft
 
-    values, _when = load_draft(conn, FORM_KEY, order_id=int(order_id))
+    values, _when = load_draft(conn, form_key, order_id=int(order_id))
     return _norm_edits(values)
 
 
-def save_edit(conn, order_id: int, target: dict, text: str) -> str:
+def save_edit(conn, order_id: int, target: dict, text: str, *, form_key: str = FORM_KEY) -> str:
     """人在一格里填了字：先读、只合这一格、马上写（同 `inbox/answers`：两台机器各改一格互不冲掉）。
 
-    `target` = 那一格的 `Cell.target()`（kind / key / ref / role）。回一句结果；改成了回空串。数字那几格要是数。"""
+    `target` = 那一格的 `Cell.target()`（kind / key / ref / role）。回一句结果；改成了回空串。数字那几格要是数。
+    `form_key` 缺省是这一份（`doc-preview`）；散件审单（`loose_preview`）换 `doc-preview-loose:<审单键>`。"""
     from bll.forms import save_draft
     from bll.numfmt import parse_num
 
     kind = str(target.get("kind") or "")
     text = str(text if text is not None else "")
     one_line = text.strip() if kind != "key" or target.get("key") not in _MULTILINE_KEYS else text.rstrip()
-    edits = load_edits(conn, order_id)
+    edits = load_edits(conn, order_id, form_key=form_key)
     if kind == "key":
         key = str(target.get("key") or "")
         if not key or key in _FIXED_KEYS:
@@ -188,7 +190,7 @@ def save_edit(conn, order_id: int, target: dict, text: str) -> str:
         edits["configs"][orig] = one_line
     else:
         return ""
-    save_draft(conn, FORM_KEY, edits, order_id=int(order_id), title="合同预览")
+    save_draft(conn, form_key, edits, order_id=int(order_id), title="合同预览")
     return ""
 
 
