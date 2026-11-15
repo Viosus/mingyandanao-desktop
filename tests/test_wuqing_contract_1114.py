@@ -191,6 +191,86 @@ def test_subtotals_and_the_contract_summary_add_the_same_unrounded_areas() -> No
     assert sub2["area"] == 3 and sub2["amount"] == 300
 
 
+# ---------------------------------------------------------------- 价目表：落进哪档填哪档，落不进的空着问人
+
+#: 武清那张单价图看图抄出来的样子（表名接在表头前面）
+PRICE_TABLE = ("报价单：配置|规格|单价\n"
+               "8lowe+12AR+8+12AR+8全超白钢化中空|常规|330\n"
+               "12lowe+12AR+12+12AR+12全超白钢化中空|4-5米|450\n"
+               "12lowe+12AR+12+12AR+12全超白弯钢化中空|4-5米|1450\n"
+               "15lowe+12AR+15+12AR+15全超白钢化中空|6-7米|750\n"
+               "12+2.28sgp+12+2.28sgp+12全超白钢化夹胶|10-11米|1780\n"
+               "12+2.28sgp+12全超白钢化夹胶|4米内|1020\n"
+               "以上价格含税含运费到武清")
+FLAT = "12mm超白Low-E钢化+12Ar(结)+12mm超白钢化+12Ar(结)+12mm超白钢化"
+BENT = "12mm超白Low-E弯钢化+12Ar(结)+12mm超白弯钢化+12Ar(结)+12mm超白弯钢化"
+LAM = "12mm超白钢化+2.28SGP(透明)+12mm超白钢化+2.28SGP(透明)+12mm超白钢化"
+LAM_BENT = "12mm超白弯钢化+2.28SGP(透明)+12mm超白弯钢化+2.28SGP(透明)+12mm超白弯钢化"
+
+
+def test_a_price_table_is_read_into_tiers_that_tell_flat_from_curved() -> None:
+    tiers = ai_form.table_tier_quotes(PRICE_TABLE)
+    by = {(t[3], t[4]): (t[0], t[1], t[2]) for t in tiers}
+    five = (12.0, 12.0, 12.0, 12.0, 12.0)
+    assert by[(five, False)] == (4000.0, 5000.0, 450.0)
+    assert by[(five, True)] == (4000.0, 5000.0, 1450.0)
+    assert by[((8.0, 12.0, 8.0, 12.0, 8.0), False)] == (0.0, float("inf"), 330.0)   # 「常规」不分尺寸
+    assert ai_form.tier_quotes(PRICE_TABLE) == [], "档与价不挨着写，老的认法一档都认不出"
+    assert ai_form.table_tier_quotes("配置|规格|单价\n12+12A+12|4-5米|450") == [], "一行价不算价目表"
+
+
+def _row(no: str, cfg: str, h: float, w: float, price=None) -> dict:
+    return {"glass_no": no, "product_config": cfg, "height_mm": h, "width_mm": w, "qty": 1, "unit_price": price}
+
+
+def test_rows_take_the_tier_they_fall_in_and_the_rest_are_asked() -> None:
+    obj = {"items": [_row("玻璃-04", FLAT, 4665, 2968), _row("玻璃-01", BENT, 4665, 2022),
+                     _row("立面玻璃1", FLAT, 3592, 1381.3, 450),         # 比最低一档还短，模型照表填了 450
+                     _row("下沉电梯玻璃-01", LAM, 5844, 300, 1780),      # 只报了 10-11 米那一档
+                     _row("下沉电梯玻璃-02", LAM_BENT, 5844, 298, 1780),  # 表上没有弯的三层夹胶
+                     _row("下沉电梯玻璃-03", LAM, 5844, 501, 1600)]}      # 别处谈的价（不是表上的）照留
+    out = FormResult()
+    ai_form._fill_tier_prices(out, obj, SimpleNamespace(text=PRICE_TABLE))  # noqa: SLF001
+    price = {r["glass_no"]: r["unit_price"] for r in obj["items"]}
+    assert price["玻璃-04"] == 450 and price["玻璃-01"] == 1450
+    assert price["立面玻璃1"] is None and price["下沉电梯玻璃-01"] is None and price["下沉电梯玻璃-02"] is None
+    assert price["下沉电梯玻璃-03"] == 1600
+    labels = [lab for _k, lab, _c in out.price_asks]
+    assert labels == [f"单价（{FLAT}）", f"单价（{LAM}）", f"单价（{LAM_BENT}）"]
+    assert all(k.startswith(ai_form.PRICE_ASK) and k.startswith(ai_form.EXTRA_ASK) for k, _l, _c in out.price_asks)
+    assert any("落不进价目表" in f and "清掉" in f for f in out.flags)
+
+
+def test_a_price_answered_in_the_window_rebuilds_the_money() -> None:
+    obj = {"items": [_row("下沉电梯玻璃-01", LAM, 5844, 300), _row("下沉电梯玻璃-03", LAM, 5844, 501)],
+           "requirements": "精磨四边。"}
+    out = FormResult()
+    ai_form._fill_tier_prices(out, obj, SimpleNamespace(text=PRICE_TABLE))  # noqa: SLF001
+    key = out.price_asks[0][0]
+    out.prebuild = {"obj": obj, "kwargs": {"layout_key": "contract", "source_text": PRICE_TABLE}}
+    values, data = ai_form.rebuild(out, {key: "1600"})
+    rows = data["items"]
+    assert [r["unit_price"] for r in rows] == [1600, 1600]
+    assert rows[0]["amount"] is not None and data["total_amount"] is not None
+    # 确认窗那一头：借 extra_asks 进去、答了不当模板上的格子并进来
+    from bll.formats.any_export import _plan_asks
+
+    form = SimpleNamespace(values={}, extra_asks=list(out.price_asks))
+    assert (key, out.price_asks[0][1], "") in _plan_asks(form, SimpleNamespace(template=""))
+
+
+def test_the_price_question_names_the_product_as_it_is_printed() -> None:
+    out = FormResult()
+    raw = "12钢化+2.28SGP+12钢化+2.28SGP+12钢化全超白玻璃"
+    out.price_asks = [(f"{ai_form.PRICE_ASK}0", f"单价（{raw}）", [])]
+    out.price_ask_sources = {f"{ai_form.PRICE_ASK}0": [raw]}
+    out.prebuild = {"obj": {"items": [{"product_config": raw}]}}
+    out.data = {"items": [{"product_config": LAM}]}
+    assert ai_form._price_ask_labels(out) == [(f"{ai_form.PRICE_ASK}0", f"单价（{LAM}）", [])]  # noqa: SLF001
+    out.data = {"items": []}                      # 两份行数对不上：照问的时候那一份
+    assert ai_form._price_ask_labels(out)[0][1] == f"单价（{raw}）"  # noqa: SLF001
+
+
 # ---------------------------------------------------------------- 几种玻璃一模一样的膜系膜面只写一句
 
 def test_the_same_film_line_from_every_coated_kind_is_written_once_without_labels() -> None:

@@ -118,6 +118,11 @@ class FormResult:
     #: 附加计费按个收、原文没写几个（2026-11-05 比对组组11「木箱包装300元/个」）：[(键 `EXTRA_ASK` + 序号, 中文名, [])]，
     #: 缺漏确认窗里问、空着开（`_extra_qty_asks`）；人答了由 `rebuild` 写进那一行的数量、整个 `_build` 重跑
     extra_asks: list = field(default_factory=list)
+    #: 原文有一张按尺寸分档的价目表、有几种玻璃的几行落不进任何一档（2026-11-14 武清，`_fill_tier_prices`）：
+    #: [(键 `PRICE_ASK` + 序号, 「单价（产品名称）」, [])]，`_build` 之后并进 `extra_asks`（借它进确认窗、答了整个重算）；
+    #: `price_ask_sources` 是每一问管的是填表那一份 JSON 里哪几种写法
+    price_asks: list = field(default_factory=list)
+    price_ask_sources: dict = field(default_factory=dict)
 
 
 #: 缺漏确认窗里「程序规则要问人」那几格的键前缀（模板上的键都是英文小写，撞不上）
@@ -127,6 +132,10 @@ CONFIG_ASK = "config:"
 #: 缺漏确认窗里「附加计费按个收、没写几个」那几问的键前缀（2026-11-05，`_extra_qty_asks`）；后面接填表那一份 JSON 里
 #: `extras` 的第几行（只数是字典的行）
 EXTRA_ASK = "extra:"
+#: 缺漏确认窗里「价目表上落不进任何一档、单价问人」那几问的键前缀（2026-11-14，`_fill_tier_prices`）。**故意接在 `EXTRA_ASK` 后面**：
+#: 确认窗收问法、答完整个重算、不把答案当模板上的格子并进来，这几处都认 `EXTRA_ASK` 打头的键（`any_export._plan_asks` /
+#: `render_plan`、`apply_answers`），不用另开一条路；`rebuild` 里先认它
+PRICE_ASK = EXTRA_ASK + "price:"
 #: 人在确认窗里答的附加计费数量，`rebuild` 写进填表那一份 JSON 的这个键：{行号: 数量}（模型交回的 JSON 里不会有下划线打头的键）
 _EXTRA_ANSWERS = "_extra_qty"
 
@@ -512,6 +521,18 @@ def rebuild(form: FormResult, answers: dict) -> tuple[dict, dict] | None:
             if _frame_answer(text) is not None:
                 obj[_FRAME_ANSWER] = text
                 changed = True
+            continue
+        if str(key).startswith(PRICE_ASK):
+            # 价目表上落不进任何一档的那一种玻璃的单价（2026-11-14）：这一问管的那几种写法、单价空着的每一行都写上，
+            # `_build` 里 `price_fill` 照它算金额、合计跟着算
+            got = _frame_answer(text)
+            srcs = set((getattr(form, "price_ask_sources", None) or {}).get(str(key)) or ())
+            if got is not None and srcs:
+                for row in obj.get("items") or []:
+                    if isinstance(row, dict) and _s(row.get("product_config")) in srcs and _num(row.get("unit_price")) is None:
+                        row["unit_price"] = _fmt(got)
+                        row["amount"] = None
+                        changed = True
             continue
         if str(key).startswith(EXTRA_ASK):
             # 附加计费的数量（2026-11-05）：记进填表那一份（`_EXTRA_ANSWERS`，按问的那一格的行号），`_build` 里照它填那一行的数量、
@@ -1648,11 +1669,19 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
 
         out.prebuild = {"obj": copy.deepcopy(obj), "kwargs": build_kwargs}
     _build(out, obj, **build_kwargs)
+    # 价目表上落不进任何一档的那几种玻璃，单价在确认窗里问（`_fill_tier_prices`，2026-11-14）：接在 `_build` 之后——
+    # `_build` 里 `_extra_qty_asks` 会把这份清单重开一遍
+    out.extra_asks.extend(_price_ask_labels(out))
     if (not (twice_res is not None and twice_res.cells) and out.frame_ask is None and not out.config_asks
             and not out.extra_asks):
         out.prebuild = {}               # 确认窗里没有要整个重算的那几问：不留这一份
     if twice_res is not None and out.ok:
         twice.asks_after_build(twice_res, out.data, out.values, blank_keys)
+        if out.price_asks:
+            # 单价空着的每一行都已经按玻璃种类问了一句（`_price_asks`）：两遍不一样的单价不再逐行另问（2026-11-14 武清真跑：
+            # 弯的三层夹胶一遍空着一遍填了表上别种玻璃的价，确认窗里冒出 16 问）
+            twice_res.asks = [(k, lab) for k, lab in twice_res.asks if not str(k).endswith(".unit_price")]
+            twice_res.choices = {k: v for k, v in twice_res.choices.items() if not str(k).endswith(".unit_price")}
     if receipt is not None:
         record(**receipt, twice=twice_res.receipt() if twice_res is not None else None)
     if not out.rows_from and out.data.get("items"):
@@ -2192,6 +2221,74 @@ def tier_quotes(text: str) -> list:
     return out
 
 
+#: 价目表表头里认「哪一列是什么」的字（`table_tier_quotes`）
+_TABLE_CFG_HEADS = ("配置", "产品", "品名", "名称", "玻璃")
+_TABLE_SPEC_HEADS = ("规格", "尺寸", "档", "长度")
+_TABLE_PRICE_HEADS = ("单价", "价格", "报价")
+#: 价目表「规格」那一格写这几样 = 不分尺寸（这种玻璃多长都是这个价）
+_TABLE_ANY_SIZE = ("常规", "不限", "通用")
+
+
+def table_tier_quotes(text: str) -> list:
+    """原文里一张「配置｜规格｜单价」写法的价目表（看图抄成竖线隔开的表、或表格本来就是这样）→ [(下限, 上限, 单价, 哪种玻璃, 弯不弯)]
+    （毫米、元；哪种玻璃是那一行配置里的那串数，弯不弯看配置里有没有「弯」——同一串厚度的平钢与弯钢价差好几倍）。
+    规格写「4-5米」「4米内」「6米以上」的照 `mark_regroup.tier_bounds` 认；写「常规」「不限」或空着的不分尺寸；别的认不出的那一行不用。
+    2026-11-14 武清：单价图是这种表，`tier_quotes`（只认「5米内570元」这种档与价挨着写的）一档都认不出，尺寸表那条路一个价都没填，
+    加工图那条路由模型照表填，把「10-11米」那一档套在 6 米以内的夹胶上。同一种玻璃（同一串数、同样弯不弯）同一档两个价、几档压在一起的，
+    那一种整个不用；不到两行价的不算一张价目表。"""
+    from bll.formats.mark_regroup import tier_bounds
+
+    lines = str(text or "").splitlines()
+    raw: list = []
+    i = 0
+    while i < len(lines):
+        cells = [c.strip() for c in lines[i].strip().strip("|").split("|")]
+        i += 1
+        if len(cells) < 3:
+            continue
+        # 看图抄出来的表头常带着表名（「报价单：配置|规格|单价」）：配置那一列先认，单价从别的列里找
+        cfg_i = next((k for k, c in enumerate(cells) if any(w in c for w in _TABLE_CFG_HEADS)), None)
+        price_i = next((k for k, c in enumerate(cells)
+                        if k != cfg_i and any(w in c for w in _TABLE_PRICE_HEADS)), None)
+        spec_i = next((k for k, c in enumerate(cells)
+                       if k not in (cfg_i, price_i) and any(w in c for w in _TABLE_SPEC_HEADS)), None)
+        if None in (cfg_i, price_i, spec_i) or len({cfg_i, price_i, spec_i}) < 3:
+            continue
+        while i < len(lines) and "|" in lines[i]:
+            row = [c.strip() for c in lines[i].strip().strip("|").split("|")]
+            i += 1
+            if len(row) <= max(cfg_i, price_i, spec_i):
+                continue
+            sig = _config_sig(row[cfg_i])
+            price = _num(row[price_i])
+            if not sig or price is None or not FLAT_PRICE_MIN <= price <= FLAT_PRICE_MAX:
+                continue
+            spec = row[spec_i]
+            bounds = (0.0, float("inf")) if spec in _TABLE_ANY_SIZE else tier_bounds(spec)
+            if bounds is None:
+                continue
+            raw.append((bounds[0], bounds[1], price, sig, "弯" in row[cfg_i]))
+    if len(raw) < 2:
+        return []
+    out: list = []
+    for kind in dict.fromkeys((t[3], t[4]) for t in raw):
+        group: dict = {}
+        bad = False
+        for lo, hi, price, sig, curved in raw:
+            if (sig, curved) != kind:
+                continue
+            if (lo, hi) in group and group[(lo, hi)] != price:
+                bad = True
+            group[(lo, hi)] = price
+        ordered = sorted(group.items())
+        for ((_lo1, hi1), _p1), ((lo2, _hi2), _p2) in zip(ordered, ordered[1:]):
+            if hi1 > lo2 + 1.0:
+                bad = True
+        if not bad:
+            out.extend((lo, hi, price, kind[0], kind[1]) for (lo, hi), price in ordered)
+    return out
+
+
 def _fill_tier_prices(out: FormResult, obj, content, facts=None) -> None:
     """原文按尺寸分档报的价（`tier_quotes`）：每一行按它的最长边落档（`mark_regroup.price_for`，同记号重新分组那一步的落档），
     单价空着的填上、填的是另一档的价的改过来；填的不是哪一档的价（原文别处来的）不动。改了的那一行金额清掉由程序重算。
@@ -2202,18 +2299,31 @@ def _fill_tier_prices(out: FormResult, obj, content, facts=None) -> None:
     那是开单的人定的，照模型填的）。落档是比大小，不交给模型（铁律 1）。合同原件的钱加得平那条路（`facts.money`）不动。"""
     if not isinstance(obj, dict) or getattr(facts, "money", None):
         return
-    tiers = tier_quotes(str(getattr(content, "text", "") or ""))
+    text = str(getattr(content, "text", "") or "")
+    # 话里报的档（「5米内570元」，不分弯不弯）与价目表上的档（`table_tier_quotes`，分弯不弯）并在一起用
+    tiers = [(lo, hi, p, s, None) for lo, hi, p, s in tier_quotes(text)]
+    table = table_tier_quotes(text)
+    tiers += table
     if not tiers:
         return
     from bll.formats.mark_regroup import longest_edge, price_for
 
     quoted = {t[2] for t in tiers}              # 原文报的每一档的价：填成其中别的一档（含别种玻璃的）算落错档
-    starts = {lo for lo, _hi, _p, _s in tiers if lo > 0}
-    filled, fixed = 0, 0
+    table_quoted = {t[2] for t in table}
+    starts = {lo for lo, _hi, _p, _s, _c in tiers if lo > 0}
+    filled, fixed, cleared = 0, 0, 0
     for it in (r for r in (obj.get("items") or []) if isinstance(r, dict)):
-        sig = _config_sig(it.get("product_config"))
-        mine = [(lo, hi, p) for lo, hi, p, s in tiers if s is None or (sig and s == sig)]
+        cfg = _s(it.get("product_config"))
+        sig = _config_sig(cfg)
+        curved = "弯" in cfg
+        mine = [(lo, hi, p) for lo, hi, p, s, c in tiers
+                if s is None or (sig and s == sig and (c is None or c == curved))]
+        have = _num(it.get("unit_price"))
         if not mine:
+            if have is not None and have in table_quoted:
+                # 价目表上没有这种玻璃，填的却是表上别种玻璃的价（2026-11-14 武清：弯的三层夹胶表上没有）：清掉，确认窗里问
+                it["unit_price"], it["amount"] = None, None
+                cleared += 1
             continue
         longest = longest_edge(it)
         top = max(hi for _lo, hi, _p in mine)
@@ -2221,8 +2331,12 @@ def _fill_tier_prices(out: FormResult, obj, content, facts=None) -> None:
             continue                    # 比这种玻璃最高一档长，而别的档正从这个数起：那是真边界，不给宽限（N-1 5070 不落「5米内」）
         want = price_for(mine, longest)
         if want is None:
+            if have is not None and have in table_quoted:
+                # 落不进价目表上这种玻璃的任何一档，填的却是表上的价（2026-11-14 武清：三层夹胶只报了「10-11米」，模型套在 6 米以内的片上）：
+                # 清掉，确认窗里问（用户拍板「落进哪档填哪档，落不进的空着问人」）
+                it["unit_price"], it["amount"] = None, None
+                cleared += 1
             continue
-        have = _num(it.get("unit_price"))
         if have is not None and (abs(have - want) < 1e-6 or have not in quoted):
             continue
         it["unit_price"] = want
@@ -2238,6 +2352,49 @@ def _fill_tier_prices(out: FormResult, obj, content, facts=None) -> None:
         if fixed:
             bits.append(f"改了 {fixed} 行")
         out.flags.append("单价按原文报的尺寸分档、每一行的最长边落档：" + "、".join(bits))
+    if table:
+        _price_asks(out, obj, cleared)
+
+
+def _price_asks(out: FormResult, obj: dict, cleared: int) -> None:
+    """原文有一张价目表、逐片里还有单价空着的行（落不进任何一档、表上没有这种玻璃）：每一种玻璃在确认窗里问一句「单价（产品名称）」，
+    空着开（铁律 3，不拿相近的档顶上），人答了由 `rebuild` 写进这一种单价空着的每一行、整个 `_build` 重算（2026-11-14 武清，用户拍板
+    「落进哪档填哪档，落不进的空着问人」）。键是 `PRICE_ASK` + 序号，`_build` 之后并进 `extra_asks`。"""
+    out.price_asks, out.price_ask_sources = [], {}
+    groups: dict[str, int] = {}
+    for it in (r for r in (obj.get("items") or []) if isinstance(r, dict)):
+        cfg = _s(it.get("product_config"))
+        if cfg and _num(it.get("unit_price")) is None:
+            groups[cfg] = groups.get(cfg, 0) + 1
+    if not groups:
+        return
+    from bll.formats.sheet_facts import CURVED_MARK
+
+    for n, cfg in enumerate(groups):
+        key = f"{PRICE_ASK}{n}"
+        out.price_asks.append((key, f"单价（{cfg.replace(CURVED_MARK, '')}）", []))
+        out.price_ask_sources[key] = [cfg]
+    said = f"{sum(groups.values())} 行落不进价目表上的任何一档，单价空着"
+    if cleared:
+        said += f"（其中 {cleared} 行填的是别的档或别种玻璃的价，清掉了）"
+    out.flags.append(said)
+
+
+def _price_ask_labels(out: FormResult) -> list:
+    """单价那几问的名字换成合同上印出去的产品名称（`_build` 补了 mm、(结) 之后的那一份）：按填表那一份与印出去那一份逐行对上
+    （两份行数一样才换，对不上照问的时候那一份）。"""
+    asks = list(out.price_asks)
+    pre = [r for r in ((out.prebuild or {}).get("obj") or {}).get("items") or [] if isinstance(r, dict)]
+    post = [r for r in (out.data or {}).get("items") or [] if isinstance(r, dict)]
+    if not asks or len(pre) != len(post):
+        return asks
+    renamed = []
+    for key, label, choices in asks:
+        srcs = set(out.price_ask_sources.get(key) or ())
+        idx = next((i for i, r in enumerate(pre) if _s(r.get("product_config")) in srcs), -1)
+        final = _s(post[idx].get("product_config")) if idx >= 0 else ""
+        renamed.append((key, f"单价（{final}）" if final else label, choices))
+    return renamed
 
 
 def _ensure_feature_extras(out: FormResult, obj: dict, holes: int, clamps: int, text: str) -> None:
