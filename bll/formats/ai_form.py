@@ -1469,6 +1469,13 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
         oriented = size_orient.orient(obj, content.grids, cfg)
         if second is not None and isinstance(second[0], dict):
             size_orient.orient(second[0], content.grids, cfg)
+    # **加工图上认出了配置的那几片，产品名称照图上那一套写**（2026-11-14 武清合同，`_drawing_configs`）：两遍各自改，
+    # 配错了的不再算「两遍不一样」；排在写法整理之前，图上那一套的写法照样由它与配置名那道闸写成全称
+    drawing_fixed: list[str] = []
+    if isinstance(obj, dict) and not facts.has_rows:
+        drawing_fixed = _drawing_configs(obj, content)
+        if second is not None and isinstance(second[0], dict):
+            _drawing_configs(second[0], content_b if content_b is not None else content)
     out.raw = obj
     twice_res = None
     if second is not None and isinstance(obj, dict):
@@ -1508,6 +1515,9 @@ def fill_doc_form(content: Content, layout_key: str, *, cfg: dict | None = None,
     out.flags.extend(f for f in content.flags if f not in out.flags)
     out.flags.extend(f for f in said_mixed if f not in out.flags)
     out.flags.extend(f for f in restored_said if f not in out.flags)
+    if drawing_fixed:
+        out.flags.append(f"{len(drawing_fixed)} 片的产品名称照加工图上认出的配置写：" + "、".join(drawing_fixed[:6])
+                         + ("等" if len(drawing_fixed) > 6 else ""))
     if why_no_rules:
         out.flags.append(why_no_rules)
     if knowledge.note:
@@ -1809,6 +1819,89 @@ _FRAME_WORD_RE = re.compile(r"粘附框|附框|副框|付框")
 _METER_UNITS = {"", "米", "延米", "m", "M", "延长米"}
 
 
+def _figures_of(content) -> list:
+    """原文（几份并在一起时逐份）里图纸上程序读出的每一片（`bll/dwg/features.Figure`）。"""
+    figs = []
+    for part in (list(getattr(content, "parts", None) or []) or [content]):
+        fx = getattr(part, "features", None)
+        if fx is not None and getattr(fx, "figures", None):
+            figs.extend(fx.figures)
+    return figs
+
+
+#: 产品名称里的胶片字母（夹的是哪种胶片：同一串厚度的夹胶与中空靠它分得开）
+_FILM_KIND_RE = re.compile(r"SGP|PVB|EVA", re.I)
+
+
+def _config_kind(config: str) -> tuple | None:
+    """「是不是同一种玻璃」的判据：那串数（厚度、胶片、中空层）、弯不弯、镀没镀膜、夹的哪种胶片。写法（mm、超白、全称）不算。
+    一个数都没有回 None（认不出就不比）。"""
+    s = str(config or "")
+    sig = _config_sig(s)
+    if not sig:
+        return None
+    from bll.formats.sheet_facts import _COATING_TOKEN_RE  # noqa: PLC2701 - 同仓，判据只此一份
+
+    return (sig, "弯" in s, bool(_COATING_TOKEN_RE.search(s)),
+            frozenset(m.upper() for m in _FILM_KIND_RE.findall(s)))
+
+
+def _drawing_configs(obj, content) -> list[str]:
+    """加工图上「一片一张详图」认出了配置的那几片（`Figure.config`，「玻璃尺寸表（加工图）」那一份认法）：按编号对上的逐片行，
+    产品名称空着、或和图上认出的那一套不是同一种玻璃（`_config_kind`：厚度那串数、弯、镀膜、胶片）的，照图上那一套写（就地改），
+    写法交给后面的写法整理与配置名那道闸。回改了的编号。
+    2026-11-14 武清合同：只给加工图与单价图时，模型把下沉电梯那批夹胶玻璃配成了中空 Low-E、东立面的中空配成了夹胶，
+    名称还照单价表的写法——尺寸与编号程序读得一格不差，配置却交给模型照散着的字猜。同一个编号图上认出两套不一样的不动。"""
+    figs = [f for f in _figures_of(content) if getattr(f, "config", "") and getattr(f, "glass_no", "")]
+    if not figs or not isinstance(obj, dict):
+        return []
+    from bll.dwg.features import norm_no
+
+    by_no: dict = defaultdict(set)
+    for f in figs:
+        by_no[norm_no(f.glass_no)].add(f.config)
+    changed: list[str] = []
+    for raw in (r for r in (obj.get("items") or []) if isinstance(r, dict)):
+        no = _s(raw.get("glass_no"))
+        key = norm_no(_NO_SPLIT_RE.split(no.split("/")[0].split("\n")[0])[0]) if no else ""
+        got = by_no.get(key) or set()
+        if len(got) != 1:
+            continue
+        want = next(iter(got))
+        have = _s(raw.get("product_config"))
+        if have and _config_kind(have) == _config_kind(want):
+            continue
+        raw["product_config"] = want
+        changed.append(no.split("\n")[0])
+    _group_drawing_rows(obj, set(by_no))
+    return changed
+
+
+def _group_drawing_rows(obj: dict, drawing_nos: set) -> None:
+    """逐片行**全是加工图上的那几片**时，同一种玻璃（`_config_kind`）排在一起，照每一种第一次出现的先后（就地改，行一行不删不改）。
+    加工图那份清单按编号排，弯的和平的交替（「下沉电梯玻璃-01」平、「-02」弯…），明细表按连着的同一种分组，原先一种玻璃切成十几组、
+    每组一行小计（2026-11-14 武清；员工那份是同一种排在一起）。有一行不是图上的（料单、聊天里来的）就照原件的先后，一行不挪。"""
+    from bll.dwg.features import norm_no
+
+    items = [r for r in (obj.get("items") or []) if isinstance(r, dict)]
+    if len(items) < 2 or len(items) != len(obj.get("items") or []):
+        return
+    keys = []
+    for raw in items:
+        no = _s(raw.get("glass_no"))
+        key = norm_no(_NO_SPLIT_RE.split(no.split("/")[0].split("\n")[0])[0]) if no else ""
+        if not key or key not in drawing_nos:
+            return
+        kind = _config_kind(_s(raw.get("product_config"))) or ("", _s(raw.get("product_config")))
+        keys.append(kind)
+    first: dict = {}
+    for k in keys:
+        first.setdefault(k, len(first))
+    order = sorted(range(len(items)), key=lambda i: first[keys[i]])
+    if order != list(range(len(items))):
+        obj["items"] = [items[i] for i in order]
+
+
 def _apply_drawing_features(out: FormResult, obj, content, facts=None) -> None:
     """图纸上程序按几何数出来的孔、门夹、外形（`bll/dwg/features.py`）并进逐片行（2026-10-20 电动门那一单：
     员工合同的编号写「py-7A/3孔2夹/图4」、另加「成品打孔共计36个 5元/个」「成品开夹共计8个 10元/个」，
@@ -1819,11 +1912,7 @@ def _apply_drawing_features(out: FormResult, obj, content, facts=None) -> None:
     `size_tolerance_ratio`，2026-10-23 比对组组4 星创把整面幕墙的框认成了一片）就不认这一个轮廓，尺寸照料单、孔与门夹不用；编号后面接「N孔M夹」与「图N」（已经写了孔 / 夹的不动）；
     孔、门夹按每行的数量乘出来做附加计费行，单价只认原文里写着的，没写就空着并说出来。
     合同原件上的钱加得平那条路（`facts.money`）附加计费由程序照原件读，这里不另加。"""
-    figs = []
-    for part in (list(getattr(content, "parts", None) or []) or [content]):
-        fx = getattr(part, "features", None)
-        if fx is not None and getattr(fx, "figures", None):
-            figs.extend(fx.figures)
+    figs = _figures_of(content)
     if not figs or not isinstance(obj, dict):
         return
     from bll.dwg.features import load_params, norm_no
@@ -2509,7 +2598,8 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         _orient_items(out, items, data["requirements"])
         # 膜面原件没写、模型照规则缺省写了「第二面」的：镀膜那一片朝中空层的那一面不是第二面就照产品名称算的写
         # （2026-10-28 比对组组9，`sheet_facts.lowe_face`）
-        data["requirements"] = _lowe_face_line(out, items, data["requirements"], source_text)
+        if _has_requirements_block(layout_key):
+            data["requirements"] = _lowe_face_line(out, items, data["requirements"], source_text)
         # 产品名称里有一层程序认不出的（「125R」）：缺漏确认窗里问一句（2026-11-01 比对组组10）
         out.config_asks, out.config_ask_sources = _config_asks(items, raw_configs)
     if _has_requirements_block(layout_key):
@@ -2749,18 +2839,25 @@ _FACE_WORD_RE = re.compile(r"第\s*([一二三四五六七八]|\d)\s*面")
 def _lowe_face_line(out: FormResult, items: list[dict], requirements: str, source_text: str) -> str:
     """加工要求「膜面在室外看第〈几〉面」那一行：原件一个面都没写（模型照规则的缺省写的）、产品名称只有一片镀膜而那一片
     朝中空层的面能算出来（`sheet_facts.lowe_face`）、与行里写的不一样，就换成算出来的那一面并说一句。几种产品算出来
-    不一样、写的是「每个单片的外视第2面」（多层 Low-E）、原件写了第几面的，一个字不动。"""
+    不一样、写的是「每个单片的外视第2面」（多层 Low-E）、原件写了第几面的，一个字不动。
+    **加工要求里一句膜面都没写的，照算出来的那一面补上**（2026-11-14 武清合同：原件只在配置里写了「Low-e」、没有膜系号，模型连
+    膜系膜面那一行都没写；规则写明「底单没写才用默认」，三份有 Low-E 的员工合同都写了「膜面在室外看第二面」这一句）：
+    已有「膜系…」那一行的接在它后面，没有的另起一行排在开头。只看镀了膜的那几种产品（同一单里的夹胶、白玻不算进来）。"""
     text = str(requirements or "")
-    if not text or "膜面" not in text or _FACE_WORD_RE.search(str(source_text or "")):
+    if _FACE_WORD_RE.search(str(source_text or "")):
         return text
-    from bll.formats.sheet_facts import lowe_face
+    from bll.formats.sheet_facts import _COATING_TOKEN_RE, lowe_face  # noqa: PLC2701 - 同仓，判据只此一份
 
-    faces = {lowe_face(str(it.get("product_config") or "")) for it in items if it.get("product_config")}
+    coated = [str(it.get("product_config") or "") for it in items
+              if _COATING_TOKEN_RE.search(str(it.get("product_config") or ""))]
+    faces = {lowe_face(c) for c in coated}
     if len(faces) != 1 or None in faces:
         return text
     want = faces.pop()
     if want not in _CN_FACE:
         return text
+    if "膜面" not in text:
+        return _add_face_line(out, text, want)
     lines = text.split("\n")
     for k, line in enumerate(lines):
         if "膜面" not in line or "室外" not in line or "单片" in line or "每片" in line:
@@ -2778,6 +2875,24 @@ def _lowe_face_line(out: FormResult, items: list[dict], requirements: str, sourc
         out.flags.append(f"膜面写成在室外看第{_CN_FACE[want]}面：原件没写，镀膜那一片朝中空层的是这一面")
         return "\n".join(lines)
     return text
+
+
+def _add_face_line(out: FormResult, text: str, face: int) -> str:
+    """加工要求里补「膜面在室外看第〈几〉面」（`_lowe_face_line`）：有「膜系…」那一行就接在它后面（「膜系〈号〉，膜面在室外看第二面；」），
+    没有就另起一行，排在「项目名称」之后、别的行之前。原有的行一个字不改。"""
+    said = f"膜面在室外看第{_CN_FACE[face]}面"
+    lines = text.split("\n") if text else []
+    for k, line in enumerate(lines):
+        if line.strip().startswith("膜系"):
+            lines[k] = line.rstrip().rstrip("；;。.，, ") + f"，{said}；"
+            break
+    else:
+        head = 0
+        while head < len(lines) and lines[head].strip().startswith("项目名称"):
+            head += 1
+        lines.insert(head, f"{said}；")
+    out.flags.append(f"膜面写成在室外看第{_CN_FACE[face]}面：原件没写，镀膜那一片朝中空层的是这一面")
+    return "\n".join(lines)
 
 
 def _orient_items(out: FormResult, items: list[dict], requirements: str) -> None:

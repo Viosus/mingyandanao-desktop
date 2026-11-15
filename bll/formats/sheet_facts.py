@@ -414,6 +414,8 @@ _C_SUPER_RE = _re.compile(r"\d(?:MM|厘)?C(?![A-Z])")
 _KEEP_MARKS = ("弯", "均质", "暖边", "铝", "结", "夹层", "夹胶")
 #: 「L0W-E」：客户把字母 O 敲成了数字 0（2026-10-27 比对组组8 料单，员工合同照原样写「L0W-E」），一样是 Low-E
 _LOWE_MARKS = ("LOW-E", "LOWE", "LOW E", "L0W-E", "L0WE", "双银", "单银", "三银", "镀膜")
+#: 比字母时把各种写法的 Low-E 并成一个词（`_config_safe`；两边都已 `_norm_config` 成大写）
+_LOWE_WORD_RE = _re.compile(r"L[O0]W[\s\-*]*E")
 
 
 def _norm_config(text: str) -> str:
@@ -692,8 +694,10 @@ def _config_safe(src: str, dst: str, context: str, *, curved: bool = False, orig
             return "改了弯、均质、间隔条这类工艺"
         if any(mark in a for mark in _LOWE_MARKS) != any(mark in b for mark in _LOWE_MARKS):
             return "改了镀膜"
-    s_letters = set(_LETTERS_RE.findall(_TEMPER_CODE_RE.sub(" ", s).replace("MM", " ")))
-    d_letters = set(_LETTERS_RE.findall(d.replace("MM", " ")))
+    # 「lowe」「LOWE」「Low-E」「L0W-E」是同一种镀膜，比字母时当一个（2026-11-14 武清：单价表写「12lowe」，模型写成全称
+    # 「12mm超白Low-E钢化」被当成改了字母拒掉、照原样印成「12mm超白lowe钢化」）
+    s_letters = set(_LETTERS_RE.findall(_LOWE_WORD_RE.sub("LOWE", _TEMPER_CODE_RE.sub(" ", s).replace("MM", " "))))
+    d_letters = set(_LETTERS_RE.findall(_LOWE_WORD_RE.sub("LOWE", d.replace("MM", " "))))
     if _C_SUPER_RE.search(s):
         s_letters.discard("C")
     allowed = set(_FILM_LETTERS) if shorthand and not (s_letters & set(_FILM_LETTERS)) else set()

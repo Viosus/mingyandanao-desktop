@@ -56,6 +56,7 @@
 from __future__ import annotations
 
 import sqlite3
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -728,6 +729,30 @@ def _said(written: Path, ones: list[_One], readable: list[_One], xref: list[dict
 
 # ---------------------------------------------------------------- 给「提取文字」与模型看的摘要
 
+def tag_detail_configs(read) -> None:
+    """详图那几片（`features` 里带 `detail` 的）每一片的玻璃配置写到 `Figure.config` 上：照「玻璃尺寸表（加工图）」那一份认法
+    （`detail_takeoff.assign_configs`，弯的照它写成弯钢化），三份产物（尺寸表、图纸清单、转合同交给模型的清单）上同一片的配置不会两样。
+    2026-11-14 武清合同：转合同那条路交给模型的清单原先没有配置这一列，模型照图上散着的字自己猜，下沉电梯那批夹胶玻璃配成了中空。
+    写过一次就不再认（同一份 `read` 摘要会出几遍）；认不出的那一片空着。"""
+    fx = getattr(read, "features", None)
+    figs = [f for f in (getattr(fx, "figures", None) or []) if getattr(f, "detail", None) is not None]
+    if not figs or getattr(fx, "_configs_tagged", False):
+        return
+    try:
+        from bll.formats.detail_takeoff import assign_configs, curved_config
+
+        configs = assign_configs(read)
+    except Exception as exc:  # noqa: BLE001 - 认不出配置只少一列，不该让读图崩
+        print(f"[drawing_sheets] 详图配置没认成: {exc!r}", file=sys.stderr, flush=True)
+        return
+    for f in figs:
+        cfg = (configs.get(id(f.detail)) or ("", ""))[0]
+        if cfg and getattr(f.detail, "curved", False):
+            cfg = curved_config(cfg)
+        f.config = cfg
+    fx._configs_tagged = True          # noqa: SLF001 - 同一份 read 只认一次
+
+
 def digest_lines(read, *, max_pieces: int = 400, max_sheets: int = 200) -> list[str]:
     """一份 `DrawingRead` → 几段纯文字（玻璃清单 + 每张小图），接在图上文字后面给人 / 给模型看。
 
@@ -759,6 +784,7 @@ def digest_lines(read, *, max_pieces: int = 400, max_sheets: int = 200) -> list[
         # 程序按几何数出来的孔与门夹（2026-10-20 电动门）：也在散文字之前，第二层转换的骨架带着它。
         # 认出了编号表、一片都没按详图读（不在外框里、一框两张表…）时 `fx.digest_lines()` 只交那几句原因——轮廓一圈都没读出来
         # 也要摆（2026-11-09 第二轮复核：原先只在读出了轮廓时才调它，「提取文字」和给模型看的摘要里看不到没按详图读的原因）
+        tag_detail_configs(read)
         lines.extend(fx.digest_lines())
     elif det_notes and not getattr(det, "pieces", None):
         # 数孔数夹那一步读坏了（`read.features` 是 None）、编号表那一层却有话要说：照 `FeatureIndex._detail_lines` 的写法摆那几句

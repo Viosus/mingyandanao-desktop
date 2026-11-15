@@ -125,6 +125,10 @@ class Figure:
     radius: float | None = None
     curved: bool = False
     detail: object = None
+    #: 详图那几片的玻璃配置（图上原文，弯的写成弯钢化）：照「玻璃尺寸表（加工图）」那一份认法认的
+    #: （`detail_takeoff.assign_configs`，由 `drawing_sheets.tag_detail_configs` 写上；这一层不认配置）。认不出空着。
+    #: 2026-11-14 武清合同：转合同时交给模型的清单原先没有这一列，模型把下沉电梯那批夹胶玻璃配成了中空
+    config: str = ""
 
     @property
     def center(self) -> tuple[float, float]:
@@ -206,15 +210,20 @@ class FeatureIndex:
     def _detail_lines(self, max_figures: int) -> list[str]:
         """加工图插件那种「一片一张详图」读出来的那几片（`detail_frames`）：自己一段，列名收件箱照「玻璃编号 / 宽 / 高 / 孔（个/片）/
         门夹（个/片）」认。宽、高、弯钢半径照图上印的（2026-11-09 复核约定 B）；孔与门夹是正面那一圈上数出来的，没数过的写「-」
-        （2026-11-09 复核 reader-3）。一片都没认出、编号表上又有话要说（不在外框里、认不出是哪一片…）时只摆那几句原因。"""
+        （2026-11-09 复核 reader-3）。一片都没认出、编号表上又有话要说（不在外框里、认不出是哪一片…）时只摆那几句原因。
+        有一片认出了配置（`Figure.config`，2026-11-14）才多一列「玻璃配置」（收件箱照这个列名认产品明细）；一片都没认出的图逐字照旧。"""
         figs = [f for f in self.figures if f.detail is not None]
         notes = ["要注意：" + s for s in (getattr(self.details, "notes", None) or [])]
         if not figs:
             return notes
+        with_cfg = any(f.config for f in figs)
+        head = ["玻璃编号", "数量", "宽", "高", "弯钢半径"] + (["玻璃配置"] if with_cfg else []) + \
+            ["形状", "孔（个/片）", "门夹（个/片）", "玻璃厚", "要注意的"]
         lines = [DETAIL_TITLE + "（程序按每一片外框里的编号表与尺寸标注读的，未经核对；宽、高、弯钢半径照图上印的数，"
                  "弯玻璃的宽是外面那一面的弧长；S 弧（几段半径不同的弧，或弧没标全）没有一个弯钢半径、宽空着、高照写；"
-                 "孔与门夹按正面那一圈数，没数过的写「-」）】",
-                 "玻璃编号 | 数量 | 宽 | 高 | 弯钢半径 | 形状 | 孔（个/片） | 门夹（个/片） | 玻璃厚 | 要注意的"]
+                 "孔与门夹按正面那一圈数，没数过的写「-」"
+                 + ("；玻璃配置照图上写着的那几套认，按剖面厚度或同一排认不出的写「-」" if with_cfg else "") + "）】",
+                 " | ".join(head)]
         for f in figs[:max_figures]:
             d = f.detail
             thick = "、".join(fmt_num(t, 2) for t in (getattr(d, "thickness", None) or [])[:3])
@@ -222,7 +231,7 @@ class FeatureIndex:
             lines.append(" | ".join([
                 f.glass_no or "-", str(f.qty) if f.qty is not None else "-",
                 fmt_num(f.width) if f.width is not None else "-", fmt_num(f.height) if f.height is not None else "-",
-                radius or "-", f.shape or "-",
+                radius or "-"] + ([f.config or "-"] if with_cfg else []) + [f.shape or "-",
                 str(f.holes) if f.counted else "-", str(f.clamps) if f.counted else "-", thick or "-",
                 "；".join(f.flags) or "-"]))
         if len(figs) > max_figures:

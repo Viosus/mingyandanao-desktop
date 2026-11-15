@@ -388,7 +388,7 @@ def assemble(common: list[str], groups: list[tuple[str, str, list[str]]]) -> lis
     for k in order:
         if k in plain:
             who = plain_who.get(k, [])
-            if not who or len(set(who)) >= n_products:
+            if not who or len(set(who)) >= n_products or set(who) >= set(_plain_eligible(plain[k], groups)):
                 out.append(plain[k])
             else:
                 out.append("，".join(_labeled(w, plain[k].strip().rstrip(_ENDS), labels) for w in dict.fromkeys(who))
@@ -433,6 +433,18 @@ def _items_of(segs: list[str]) -> list[str]:
             if x not in out:
                 out.append(x)
     return out
+
+
+def _plain_eligible(line: str, groups) -> list[str]:
+    """不并的那一行哪几种玻璃会有（叫法）：膜系、膜面那一行只有镀了膜的才有，别的每一种都可能有。
+    2026-11-14 武清：四种玻璃里两种中空 Low-E 各写了一句一模一样的「膜系Low-e，膜面在室外看第二面」，原先因为不是四种都写了就各自
+    前面接叫法——两种都叫「三玻两腔中空玻璃」、连厚度也一样，叫法退成整串产品名称，印出来一行两串产品名称。"""
+    body, _no = _strip_no(line)
+    if body.strip().startswith(("膜系", "膜面")):
+        from bll.formats.sheet_facts import _COATING_TOKEN_RE  # noqa: PLC2701 - 同仓，判据只此一份
+
+        return [lab for cfg, lab, _ls in groups if _COATING_TOKEN_RE.search(str(cfg or ""))]
+    return [lab for _cfg, lab, _ls in groups]
 
 
 def _eligible(head: str, groups, structure: dict) -> list[str]:

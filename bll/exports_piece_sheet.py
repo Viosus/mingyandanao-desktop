@@ -159,6 +159,10 @@ def build_body_rows(data: dict) -> list[dict]:
             "area": num_cell(it.get("area_m2")),
             "unit_price": num_cell(it.get("unit_price")),
             "amount": num_cell(it.get("amount")),
+            # 程序按尺寸算的那几行没取整的面积与金额（`price_fill.EXACT_*`）：小计照它加（`with_subtotals`），
+            # 同合同那一张的汇总行与合计一个口径（2026-11-14 武清：原先明细小计 56.5667、合同汇总 56.5669）
+            "area_exact": _exact(it, "_area_exact", "area_m2"),
+            "amount_exact": _exact(it, "_amount_exact", "amount"),
         })
     if not rows:
         for r in data.get("contract_items") or []:
@@ -175,6 +179,16 @@ def build_body_rows(data: dict) -> list[dict]:
             })
     rows.extend(_extra_rows(data))
     return rows
+
+
+def _exact(it: dict, exact_key: str, key: str) -> float | None:
+    """这一行没取整的那个数（`price_fill.EXACT_AREA` / `EXACT_AMOUNT`）；行里那一格空着、或没有没取整的，回 None（照印出来的加）。"""
+    if it.get(key) is None or it.get(exact_key) is None:
+        return None
+    try:
+        return float(it.get(exact_key))
+    except (TypeError, ValueError):
+        return None
 
 
 #: 整笔收的附加计费项的单位（「运费 1 项」）：这几种不写「共计」与「元/项」
@@ -238,7 +252,9 @@ def build_summary_rows(data: dict) -> list[dict]:
             if value is None:
                 g[field_name + "_missing"] += 1
             else:
-                g[field_name] += float(value)
+                # 程序算的那几行加没取整的（同 `with_subtotals` 与合计，2026-11-14）
+                exact = _exact(it, "_" + field_name + "_exact", src_key) if field_name != "qty" else None
+                g[field_name] += exact if exact is not None else float(value)
     rows: list[dict] = []
     last_config = None
     for key in order:
@@ -552,6 +568,9 @@ def with_subtotals(body: list[dict], layout: Layout) -> list[dict]:
 
     小计的数**从这一组真正印出去的那几行加出来**，不另找一个来源；
     有一行缺数量 / 面积 / 金额，小计的那一列就留空——半真半假的小计比空着危险（铁律 3）。
+    程序按尺寸算的那几行加**没取整的**面积与金额（`area_exact` / `amount_exact`，2026-11-14 武清）：合同那一张的汇总行与合计
+    本来就照没取整的加（2026-10-16 员工的 Excel 是公式、SUM 加的是没取整的），小计照印出来的四位小数加，同一组两张表上差一两个万分位
+    （合同 56.5669、明细小计 56.5667）。
     """
     out: list[dict] = []
     group: list[dict] = []
@@ -561,9 +580,11 @@ def with_subtotals(body: list[dict], layout: Layout) -> list[dict]:
             return
         sums = {}
         for role in ("qty", "area", "amount"):
-            values = [r.get(role) for r in group]
+            values = [r.get(role) if r.get(role) is None or r.get(role + "_exact") is None else r.get(role + "_exact")
+                      for r in group]
+            # 金额到分（同合同那一张的汇总行）；面积、数量照旧四位
             sums[role] = (None if any(v is None for v in values)
-                          else num_cell(round(sum(float(v) for v in values), 4)))
+                          else num_cell(round(sum(float(v) for v in values), 2 if role == "amount" else 4)))
         out.append({"kind": "subtotal", **sums})
         group.clear()
 

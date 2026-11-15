@@ -109,6 +109,8 @@ _PICKUP_SELF_RE = re.compile(r"自提|出厂价|自行提货|客户提货|自己
 #: 中空那一行里照抄的中空层（「16Ar」「12A」）：Ar 写「充氩气」，A（空气）不写
 _SPACER_AR_RE = re.compile(r"(?<=[：:，,、])\s*\d+(?:\.\d+)?\s*(?:Ar|AR|ar)(?:\s*[(（]结[)）])?(?=\s*(?:[，,、；;。]|$))")
 _SPACER_AIR_RE = re.compile(r"(?<=[：:，,、])\s*\d+(?:\.\d+)?\s*A(?:\s*[(（]结[)）])?\s*(?:[，,、]|(?=[；;。]|$))")
+#: 中空那一行里写着暖边的那一项（「暖边条」「黑色暖边条」「暖边铝条」，连同后面的逗号）
+_WARM_ITEM_RE = re.compile(r"(?<=[：:，,、])\s*[^，,、；;：:]*暖边[^，,、；;]*\s*[，,、]?")
 #: 原件说了彩釉没有（规则 38：彩釉、烤漆、烤黑油都写成「彩釉：」那一行）
 _GLAZE_SAID_RE = re.compile(r"釉|烤漆|烤黑|丝印|丝网")
 
@@ -915,6 +917,11 @@ def _vet_line(line: str, source: str, faces: set[str]) -> tuple[str, str]:
             fixed = _dedupe_items(fixed)
             notes.append("中空层的厚度写在产品名称里，这一行只写充不充氩气")
             text = fixed
+        if "暖边" in text and "暖边" not in source:
+            # 原件一个「暖边」字都没有、模型写了「暖边条」（2026-11-14 武清：加工图与单价图都没提间隔条，一遍写成「中空：暖边条，…」，
+            # 别的几遍是本厂缺省的「折弯铝条」）：暖边条与铝条是两种间隔条、价钱不一样，拿掉这一项，间隔条交给本厂缺省那条程序规则补
+            text = _WARM_ITEM_RE.sub("", text)
+            notes.append("「暖边条」原件里没写")
     if text.startswith("彩釉") and not _GLAZE_SAID_RE.search(source):
         # 规则 38：只有底单写了彩釉、烤漆、烤黑油才写彩釉那一行（2026-10-23 比对组组7：飞边「涂黑」被写成
         # 「彩釉：低温边部彩釉见图纸；」，员工写的是中空那一行末尾「飞边见图纸，飞边涂黑」）
