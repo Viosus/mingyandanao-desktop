@@ -177,13 +177,13 @@ def test_a_pass_reads_once_and_the_new_folder_needs_no_model_call(tmp_path, mode
     conn = new_db(tmp_path)
     fid = _loose_txt(conn, tmp_path, "下单资料.txt", "业务员：张三\n无返利")
     got: list = []
-    p = loose.loose_pass([fid], username="sales01")
+    p = loose.pass_class()([fid], username="sales01")
     p.emit_evaluated = lambda oid, res: got.append(res)
     p._work(conn)                                                            # noqa: SLF001
     assert len(model) == 1 and p.left == 0 and p.progressed == 1
     assert got and got[-1].loose and any(r.spec.key == "salesman" and r.value == "张三" for r in got[-1].items)
     assert loose.file_states(conn, loose.load(conn, [fid])) == {fid: "read"}
-    again = loose.loose_pass([fid])
+    again = loose.pass_class()([fid])
     again._work(conn)                                                        # noqa: SLF001
     assert len(model) == 1, "读过的按内容认，不再问"
     orders = _count(conn, "orders")
@@ -365,7 +365,7 @@ def test_the_pass_matches_the_customer_archive_like_loose_evaluate(tmp_path, mod
     fid = _loose_txt(conn, tmp_path, "下单资料.txt", "业务员：张三")
     _data, zero = loose.audit(conn, [fid])
     got: list = []
-    p = loose.loose_pass([fid])
+    p = loose.pass_class()([fid])
     p.emit_evaluated = lambda oid, res: got.append(res)
     p._work(conn)                                                            # noqa: SLF001
     assert zero is not None and got

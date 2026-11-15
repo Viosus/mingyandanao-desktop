@@ -67,7 +67,6 @@ STRONG_WHY = "工艺审核逐格复核参数表"
 _MAX_ATTEMPTS_EXTRA = 1
 #: 一格原文最长多少字（同 `capability_ai._QUOTE_MAX`）
 _QUOTE_MAX = 150
-_NUM_RE = re.compile(r"\d+(?:\.\d+)?")
 #: 参数表里值是「是 / 否」那几格（骨架里 unit 为空的参数、设备有没有、镀膜那两格）
 _FLAG_WORDS_YES = ("能", "是", "有", "yes", "true")
 _FLAG_WORDS_NO = ("不能", "否", "没有", "无", "no", "false")

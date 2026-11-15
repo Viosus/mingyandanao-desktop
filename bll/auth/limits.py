@@ -304,7 +304,6 @@ def visible_order_ids(conn, ids, ident=None) -> set[int]:
 #: 碰到他看不见的那一单时说的那句（结果，不指路——铁律 12）。只看收集完全那一种（2026-10-20 起的原句，用例钉着）；
 #: 有文件夹范围时括号里照实际说，走 `hidden_tail` / `hidden_said`
 HIDDEN_TAIL = "不在你能看的范围里（只看标过信息收集完全的订单文件夹）"
-HIDDEN_SAID = "这一单" + HIDDEN_TAIL
 NEW_FOLDER_SAID = "这个账号只看标过信息收集完全的订单文件夹，不能新建"
 SCOPE_SAID = "只看和自己相关的订单文件夹"
 SCOPE_SAID_OTHERS = "只看和自己及另外 {n} 个人相关的订单文件夹"

@@ -465,7 +465,7 @@ def test_two_unrelated_batches_still_say_they_may_not_be_the_same_batch():
 # ---------------------------------------------------------------- critic-4：核对要求点名了几片
 
 def test_named_pieces_that_all_match_open_with_no_problem_found(tmp_path):
-    from bll.check import orchestrate
+    from bll.check import from_files, orchestrate
 
     dxf = _drawing(tmp_path, with_s_arc=False)
     xlsx = _sheet(tmp_path, _good_rows())
@@ -474,14 +474,14 @@ def test_named_pieces_that_all_match_open_with_no_problem_found(tmp_path):
     assert not run.error, run.error
     rows = [f.model_dump() for f in run.report.findings]
     text = orchestrate.report_text(rows, rules=run.report.checked_rules, tallies=run.report.tallies,
-                                   scope=orchestrate.scope_of(run.boxes), focus_lines=run.focus_lines)
+                                   scope=from_files.describe_boxes(run.boxes), focus_lines=run.focus_lines)
     assert "这一次什么都没核成" not in text, text
     assert "没发现问题" in text and "逐片尺寸数量 2 个" in text, text
     assert "这 2 个编号「核对框 1」「核对框 2」里都有，比了尺寸、数量" in text, text
 
 
 def test_named_pieces_with_only_the_quantity_asked_say_only_the_quantity(tmp_path):
-    from bll.check import orchestrate
+    from bll.check import from_files, orchestrate
 
     dxf = _drawing(tmp_path, with_s_arc=False)
     xlsx = _sheet(tmp_path, _good_rows())
@@ -489,7 +489,7 @@ def test_named_pieces_with_only_the_quantity_asked_say_only_the_quantity(tmp_pat
                                 picks={xlsx: {"items": ["立面玻璃1"], "aspects": ["qty"]}})
     rows = [f.model_dump() for f in run.report.findings]
     text = orchestrate.report_text(rows, rules=run.report.checked_rules, tallies=run.report.tallies,
-                                   scope=orchestrate.scope_of(run.boxes), focus_lines=run.focus_lines)
+                                   scope=from_files.describe_boxes(run.boxes), focus_lines=run.focus_lines)
     assert "这 1 个编号「核对框 1」「核对框 2」里都有，比了数量。" in text, text
     assert "没发现问题" in text, text
     # 只比了数量就说「逐片数量」，不算进「逐片尺寸数量」（2026-11-09 第二轮）
@@ -497,7 +497,7 @@ def test_named_pieces_with_only_the_quantity_asked_say_only_the_quantity(tmp_pat
 
 
 def test_a_named_piece_with_a_wrong_size_is_still_a_problem(tmp_path):
-    from bll.check import orchestrate
+    from bll.check import from_files, orchestrate
 
     dxf = _drawing(tmp_path, with_s_arc=False)
     rows = _good_rows()
@@ -507,7 +507,7 @@ def test_a_named_piece_with_a_wrong_size_is_still_a_problem(tmp_path):
                                 picks={xlsx: {"items": ["立面玻璃1"]}})
     rows_ = [f.model_dump() for f in run.report.findings]
     text = orchestrate.report_text(rows_, rules=run.report.checked_rules, tallies=run.report.tallies,
-                                   scope=orchestrate.scope_of(run.boxes), focus_lines=run.focus_lines)
+                                   scope=from_files.describe_boxes(run.boxes), focus_lines=run.focus_lines)
     assert "发现 1 处问题" in text and "立面玻璃1" in text, text
 
 
@@ -885,14 +885,14 @@ def test_all_pieces_blank_on_both_sides_count_as_quantities_compared():
 
 def test_named_s_arcs_say_only_the_quantity_was_compared(tmp_path):
     """核对要求只点了 S 弧（两边都没写宽高）：开头不说「这一次什么都没核成」，对上了「逐片数量 1 个」，与 coverage 不打架（复核 s13）。"""
-    from bll.check import orchestrate
+    from bll.check import from_files, orchestrate
 
     dxf = _drawing(tmp_path)
     xlsx = _sheet(tmp_path, _good_rows(), s_rows=[(f"{LAM}S弧", "栏杆-05", None, None, None, 1, None)])
     run = orchestrate.run_boxes([("核对框 1", [dxf]), ("核对框 2", [xlsx])], use_ai=False, focus_text="只核 栏杆-05")
     rows = [f.model_dump() for f in run.report.findings]
     text = orchestrate.report_text(rows, rules=run.report.checked_rules, tallies=run.report.tallies,
-                                   scope=orchestrate.scope_of(run.boxes), focus_lines=run.focus_lines)
+                                   scope=from_files.describe_boxes(run.boxes), focus_lines=run.focus_lines)
     assert "这一次什么都没核成" not in text and "没发现问题" in text, text
     assert "对上了：逐片数量 1 个" in text and "逐片尺寸数量" not in text, text
     assert "这 1 个编号「核对框 1」「核对框 2」里都有，比了数量（有一边没有宽高，尺寸没比）。" in text, text
@@ -900,7 +900,7 @@ def test_named_s_arcs_say_only_the_quantity_was_compared(tmp_path):
 
 def test_named_s_arcs_with_only_the_size_asked_compared_nothing(tmp_path):
     """只核 S 弧的尺寸：尺寸一片都没比成，数量又不在要求里——不许拿数量顶成「对上了」，开头照实说什么都没核成。"""
-    from bll.check import orchestrate
+    from bll.check import from_files, orchestrate
 
     dxf = _drawing(tmp_path)
     xlsx = _sheet(tmp_path, _good_rows(), s_rows=[(f"{LAM}S弧", "栏杆-05", None, None, None, 1, None)])
@@ -908,14 +908,14 @@ def test_named_s_arcs_with_only_the_size_asked_compared_nothing(tmp_path):
                                 focus_text="只核 栏杆-05 的尺寸")
     rows = [f.model_dump() for f in run.report.findings]
     text = orchestrate.report_text(rows, rules=run.report.checked_rules, tallies=run.report.tallies,
-                                   scope=orchestrate.scope_of(run.boxes), focus_lines=run.focus_lines)
+                                   scope=from_files.describe_boxes(run.boxes), focus_lines=run.focus_lines)
     assert "对上了" not in text, text
     assert "这 1 个编号「核对框 1」「核对框 2」里都有，一样都没比成（有一边没有宽高，尺寸没比）。" in text, text
 
 
 def test_coverage_says_how_many_pieces_had_their_radius_compared(tmp_path):
     """点名的几片里只有一片是弯的：写「1 片的弯钢半径」，不说成每一片都比了半径（第二轮第 5 条）。"""
-    from bll.check import orchestrate
+    from bll.check import from_files, orchestrate
 
     dxf = _drawing(tmp_path, with_s_arc=False)
     xlsx = _sheet(tmp_path, _good_rows())
@@ -923,7 +923,7 @@ def test_coverage_says_how_many_pieces_had_their_radius_compared(tmp_path):
                                 picks={xlsx: {"items": ["立面玻璃1", "栏杆玻璃28"]}})
     rows = [f.model_dump() for f in run.report.findings]
     text = orchestrate.report_text(rows, rules=run.report.checked_rules, tallies=run.report.tallies,
-                                   scope=orchestrate.scope_of(run.boxes), focus_lines=run.focus_lines)
+                                   scope=from_files.describe_boxes(run.boxes), focus_lines=run.focus_lines)
     assert "这 2 个编号「核对框 1」「核对框 2」里都有，比了尺寸、数量、1 片的弯钢半径。" in text, text
 
 

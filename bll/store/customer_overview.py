@@ -285,9 +285,8 @@ def _customer_variants(conn: sqlite3.Connection) -> list[tuple[str, set[str]]]:
 def match_names(conn: sqlite3.Connection, name: str) -> list[str]:
     """一个客户的所有写法：标准名 + 简称 + 别名。传空返回空表（= 全部）。
 
-    **只认精确相等**（标准名 / 简称 / 别名之一等于 name），刻意不用
-    bll/sources/store.find_customer 的「包含匹配」回落——那条回落是给料单里的简写
-    折到标准客户用的；用在这里，「玻璃公司A」会把「玻璃公司AB」的档案与订单并进来。
+    **只认精确相等**（标准名 / 简称 / 别名之一等于 name），不做「包含匹配」回落——
+    用在这里，「玻璃公司A」会把「玻璃公司AB」的档案与订单并进来。
     """
     name = (name or "").strip()
     if not name:
@@ -565,11 +564,6 @@ def hidden_file_ids(conn: sqlite3.Connection, ids, rows=None, *, kb_vouched=None
             (*chunk, *seen_params)).fetchall()
         hidden.update(int(r["id"] if hasattr(r, "keys") else r[0]) for r in hits)
     return hidden
-
-
-#: 按编号碰到他看不见的那份文件时说的那句（结果，不指路）。只看收集完全那一种的原句（2026-10-20）；
-#: 有文件夹范围时括号里照实际说，走 `hidden_file_said`
-HIDDEN_FILE_SAID = "这份文件在你看不到的订单文件夹里（只看标过信息收集完全的订单文件夹）"
 
 
 #: 知识库原件看得到知识库、只是没有一页他看得见的知识页引用它时说的那句（2026-11-08，结果，不指路）

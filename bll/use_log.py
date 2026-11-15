@@ -27,8 +27,7 @@ from pathlib import Path
 LOG_NAME = "使用记录.log"
 MAX_BYTES = 1_500_000
 
-#: 认得的事件与各自能带的字段（别的字段一律丢掉——内容不许混进来）
-KINDS = ("page", "convert", "check", "import", "export", "chat")
+#: 认得的事件与各自能带的字段（别的事件、别的字段一律丢掉——内容不许混进来）
 _FIELDS = {
     "page": ("page",),                     # 页面名（中文）
     "convert": ("target", "option", "files"),  # 转成什么、哪种版式 / 做法（中文显示名）、几份文件

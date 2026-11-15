@@ -147,34 +147,6 @@ def shared_counts(conn: sqlite3.Connection, order_ids) -> dict[int, int]:
     return {oid: len(fids) for oid, fids in out.items()}
 
 
-def orders_shared_to(conn: sqlite3.Connection, username: str) -> list[int]:
-    """发给这个人的文件所在的那几单（订单 id，升序）。"""
-    if not valid_username(username):
-        return []
-    rows = conn.execute(
-        f"SELECT DISTINCT order_id FROM form_drafts WHERE order_id IS NOT NULL AND SUBSTR(form_key, 1, ?) = ?"
-        " ORDER BY order_id", (len(_head_of(username)), _head_of(username))).fetchall()
-    return [int(r["order_id"] if hasattr(r, "keys") else r[0]) for r in rows]
-
-
-def files_shared_to(conn: sqlite3.Connection, username: str, order_id: int | None = None) -> set[int]:
-    """发给这个人的文件 id（可只看一单）。"""
-    if not valid_username(username):
-        return set()
-    head = _head_of(username)
-    sql = f"SELECT form_key FROM form_drafts WHERE order_id IS NOT NULL AND SUBSTR(form_key, 1, ?) = ?"
-    params: list = [len(head), head]
-    if order_id is not None:
-        sql += " AND order_id = ?"
-        params.append(int(order_id))
-    out: set[int] = set()
-    for r in conn.execute(sql, params).fetchall():
-        got = parse_form_key(r["form_key"] if hasattr(r, "keys") else r[0])
-        if got is not None:
-            out.add(got[1])
-    return out
-
-
 # ---------------------------------------------------------------- 写
 
 def _can_write(ident=None) -> bool:
@@ -231,13 +203,3 @@ def set_shares(conn: sqlite3.Connection, order_id: int, file_ids, usernames, *, 
                      new=said_people or "、".join(users), note=f"{len(fids)} 份文件", commit=False)
     conn.commit()
     return True, said
-
-
-def forget_user(conn: sqlite3.Connection, username: str) -> int:
-    """一个人不再是外协时把发给他的全部收回（管理员把他改回员工时调）。返回删了几行。"""
-    if not valid_username(username):
-        return 0
-    head = _head_of(username)
-    cur = conn.execute(f"DELETE FROM form_drafts WHERE SUBSTR(form_key, 1, ?) = ?", (len(head), head))
-    conn.commit()
-    return int(cur.rowcount or 0)

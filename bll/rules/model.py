@@ -29,13 +29,10 @@ from bll.knowledge.model import INBOX_FEATURE, RULE_KIND, Page, norm_layout
 
 #: 一版怎么执行：发给模型 / 程序执行（第 2 版做）/ 收件核对（程序照它判收件箱里哪一项算不算缺，也不发给模型）
 ENFORCES = ("prompt", "program", "inbox")
-ENFORCE_ZH = {"prompt": "发给模型", "program": "程序执行", "inbox": "收件核对"}
 
-STATUSES = ("pending", "confirmed", "hidden", "follow")
 STATUS_ZH = {"pending": "待确认", "confirmed": "已确认", "hidden": "已关掉", "follow": "照随程序发的"}
 
 #: 一版的结局：空 = 还没定（等审的那一版）；confirmed = 换上去过；rejected = 被驳回；superseded = 被后来的替下
-DECISIONS = ("", "confirmed", "rejected", "superseded")
 DECISION_ZH = {"": "等审", "confirmed": "生效过", "rejected": "驳回", "superseded": "被替下"}
 
 #: 列表里一条的编号：生效 / 关掉的规则记成 `rule:N`（N = 身份编号），等审的那一版记成 `ver:N`（N = 版本编号）。

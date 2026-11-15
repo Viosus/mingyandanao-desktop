@@ -155,7 +155,7 @@ class Pass:
         settings = rules.settings or current
         self.scan_cfg = dict(settings.get("scan") or {})
         # 工厂能不能做由 AI 照知识库判（2026-10-15）：公司知识一轮读一次（顺手刷本机快照），交给这一轮的每一次 evaluate；
-        # plant.yaml 不再用来判，不再为它顺手去服务器取（`ensure_plant` 留着没人调）
+        # plant.yaml 不再用来判，不再为它顺手去服务器取
         plant = plant_settings()
         knowledge = self._knowledge_pages(conn)
         ai_on = bool((settings.get("ai") or {}).get("enabled", True))

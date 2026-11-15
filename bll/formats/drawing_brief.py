@@ -47,8 +47,6 @@ from bll.config import load_formats_config
 from bll.formats.ai_convert import _ask_text as _ask
 from bll.formats.content import Content
 
-#: 模块整理的玻璃清单在图纸正文里的标题（`content._read_drawing` 写的）
-from bll.formats.drawing_sheets import LIST_TITLE  # noqa: E402  （标题只此一份）
 #: 散文字那一段的标题
 TEXTS_TITLE = "【图上的文字"
 

@@ -1254,18 +1254,9 @@ def _one_sided(rule_id: str, params: dict, kind_zh: str, side: str, other: str,
         for no in names]
 
 
-def _sizes_differ(sa, sb, tol: float) -> bool:
-    """两组尺寸算不算对不上：A 里每个尺寸都要在 B 里找得到同尺寸（容差内），反之亦然。"""
-    def covered(one, many) -> bool:
-        return any(abs(one[0] - other[0]) <= tol + _EPS
-                   and abs(one[1] - other[1]) <= tol + _EPS for other in many)
-
-    return not (all(covered(s, sb) for s in sa) and all(covered(s, sa) for s in sb))
-
-
 def _sizes_differ_opts(oa, ob, tol: float) -> bool:
-    """同 `_sizes_differ`，只是每一条明细可以有几种都算对的尺寸（`BoxIndex.size_options`）：
-    A 里每一条要有一种在 B 的某一条的某一种里找得到（容差内），反之亦然。每条只有一种时与 `_sizes_differ` 一样。"""
+    """两组尺寸算不算对不上。每一条明细可以有几种都算对的尺寸（`BoxIndex.size_options`）：
+    A 里每一条要有一种在 B 的某一条的某一种里找得到（容差内），反之亦然。"""
     def close(x, y) -> bool:
         return abs(x[0] - y[0]) <= tol + _EPS and abs(x[1] - y[1]) <= tol + _EPS
 

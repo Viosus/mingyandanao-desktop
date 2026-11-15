@@ -23,7 +23,6 @@ import pytest  # noqa: E402
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from tests.test_orders_workbench_offscreen import _minimal_pdf  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -253,21 +252,6 @@ def test_save_to_order_lands_in_order_folder_and_db(monkeypatch, tmp_path) -> No
         assert n_log >= 1
     finally:
         conn.close()
-
-
-# ---------------------------------------------------------------- 识别输入
-
-def test_read_image_bytes_accepts_pdf_and_rejects_others(tmp_path) -> None:
-    from bll.parsers.scan_material import read_image_bytes
-
-    xlsx = tmp_path / "料单.xlsx"
-    xlsx.write_bytes(b"PK\x03\x04 fake")
-    _data, err = read_image_bytes(xlsx)
-    assert "不是图片或扫描件" in err
-    pdf = tmp_path / "扫描料单.pdf"
-    _minimal_pdf(pdf)
-    data, err = read_image_bytes(pdf)
-    assert not err and data[:8] == b"\x89PNG\r\n\x1a\n"
 
 
 # ------------------------------- 接单页「导出订单/合同」跳过来就把挑文件端出来（2026-09-20）

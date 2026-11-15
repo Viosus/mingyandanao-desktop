@@ -279,15 +279,15 @@ def test_archive_dir_for_is_only_a_legacy_locator(tmp_path, monkeypatch):
 
 # ---------------------------------------------------------------- 打开路径的如实提示
 
-def test_best_path_without_an_id_never_looks_at_the_local_disk():
+def test_a_row_without_an_id_never_looks_at_the_local_disk():
     """2026-09-15 本机盘接口全部弃用：不带 id 的行原先退回看 src_path / archive_path 并按本机
     有没有实体说「云端有备份」/「已经不在了」——那是拿本机当真值。现在一律如实说没法按云端取件、
     指去「文件」页签，**不对本机盘做任何判断**（也就不会再说「已经不在了」这种关于本机的话）。"""
-    from bll.files_open import best_path
+    from bll.files_open import local_path_for
 
-    path, said = best_path({"src_path": "D:/没了/a.xls", "archive_path": "", "oss_key": "erpf/blobs/aa/x"})
+    path, said = local_path_for({"src_path": "D:/没了/a.xls", "archive_path": "", "oss_key": "erpf/blobs/aa/x"})
     assert path == "" and "没法按云端取件" in said
 
-    path2, said2 = best_path({"src_path": "D:/没了/a.xls", "archive_path": "", "oss_key": ""})
+    path2, said2 = local_path_for({"src_path": "D:/没了/a.xls", "archive_path": "", "oss_key": ""})
     assert path2 == "" and "没法按云端取件" in said2
     assert "已经不在了" not in said2 and "云端有备份" not in said

@@ -69,24 +69,6 @@ def _files_src_paths(conn: sqlite3.Connection, file_ids) -> dict:
     return out
 
 
-def _order_scope(order_id: int | None) -> tuple[str, tuple]:
-    """把「order_id 等于给定值（None 就是 IS NULL）」写成两个引擎都认的条件片段。
-
-    原先这两处去重写的是 `order_id IS ?`——SQLite 专有的 NULL 安全等于。共库切到
-    MySQL 后它会炸：pymysql 是**客户端插值**，绑 NULL 时凑巧拼成 `IS NULL` 侥幸通过，
-    绑真实单号就拼成 `IS 349`，而 MySQL 的 IS 只接 NULL/TRUE/FALSE → 1064 语法错。
-
-    2026-09-07 用户报「合同和料单的功能没有正常的运作」，真库实测复现（None 过、
-    349 报 1064）：凡是挂到某一单的合同/料单一律入库失败，contracts /
-    material_lists / material_lines 全 0 行，而 files 里合同文件明明在——用户看到的
-    就是「导进去了但什么都没有」。别再写 `列 IS ?`，写法有测试锁定
-    （tests/test_dbapi.py::test_no_sqlite_only_null_safe_equality）。
-    """
-    if order_id is None:
-        return "order_id IS NULL", ()
-    return "order_id = ?", (order_id,)
-
-
 def _line_amount(line: MaterialLine) -> float | None:
     """行金额 = 总面积 × 单价。任一缺失就留空——绝不用 0 顶替（铁律 3）。
 

@@ -9,7 +9,7 @@
    料单写「8超白+1.9PVB+…夹层双中空玻璃」，字面一个字都对不上。但厚度序列
    一模一样，所以按厚度指纹能全部对上（见 bll/pricing/config_match.py）。
 2. **一个订单下有两份料单**（带价版与提料分单），是同一批玻璃的两个视图。
-   全加起来报价会翻倍——引擎只取一份（见 pick_material_list）。
+   全加起来报价会翻倍——引擎只取一份（见 material_lists_for_quote）。
 3. **合同把「飞边/无飞边」分成两个价档，而料单里根本不写飞边**，所以那 41 行
    天然有歧义。引擎如实报「有 2 条都对得上……料单里看不出是哪一种」，**不猜**
    （2026-09-28 铁律 12 起不再接「请人工指定」那半句）。
@@ -35,7 +35,7 @@ from bll.pricing.config_match import (  # noqa: E402
     thickness_sequence,
 )
 from bll.pricing.engine import (  # noqa: E402
-    pick_material_list,
+    material_lists_for_quote,
     quote_for_order,
     seed_book_from_contract,
     seed_book_from_material_list,
@@ -125,7 +125,7 @@ def test_only_one_material_list_is_quoted(seeded):
     total_rows = conn.execute(
         "SELECT COUNT(*) FROM material_lines ml JOIN material_lists l"
         " ON l.id = ml.material_list_id WHERE l.order_id = ?", (order_id,)).fetchone()[0]
-    picked = pick_material_list(conn, order_id)
+    (picked,), _dropped, _rows = material_lists_for_quote(conn, order_id)
     picked_rows = conn.execute(
         "SELECT COUNT(*) FROM material_lines WHERE material_list_id = ?",
         (picked,)).fetchone()[0]
@@ -227,7 +227,7 @@ def test_j_suffix_marks_the_flying_edge_pieces(seeded):
     靠编号后缀推断属于经验规则，要用得由人在界面上确认（下一步再做）。
     """
     conn, order_id, contract = seeded
-    picked = pick_material_list(conn, order_id)
+    (picked,), _dropped, _rows = material_lists_for_quote(conn, order_id)
     rows = conn.execute(
         "SELECT glass_no, product_config, width_mm, height_mm, qty"
         " FROM material_lines WHERE material_list_id = ?"

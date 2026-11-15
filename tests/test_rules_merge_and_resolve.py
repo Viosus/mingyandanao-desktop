@@ -115,7 +115,8 @@ def test_merge_pair_puts_the_draft_live_and_retires_the_other(conn, as_user):
     bodies = {p.title: (p.body, p.status) for p in live}
     assert bodies["中空交期"] == ("原件写了交期按原件；没写按「12天」。", "confirmed")
     assert bodies["中空交期写法"][1] == "hidden", "另一条关掉了，不再发给模型"
-    actions = [e["action"] for e in store.events_of(conn, keep.db_id)]
+    actions = [e["action"] for e in conn.execute(f"SELECT action FROM {store.EVENTS} WHERE rule_id = ? ORDER BY id",
+                                                  (keep.db_id,))]
     assert "merge" in actions
 
 

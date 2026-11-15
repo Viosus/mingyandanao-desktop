@@ -91,9 +91,6 @@ class Audit:
     cached: bool = False
     note: str = ""                   # 没成时说给人听的一句
 
-    def for_ref(self, ref: str) -> list[Finding]:
-        return [f for f in self.findings if ref in (f.a, f.b)]
-
 
 # ---------------------------------------------------------------- 护栏（只此一份：取自真正发给模型的那几句）
 

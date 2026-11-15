@@ -197,13 +197,3 @@ def install(directory: Path | None = None, *, cfg: dict | None = None) -> Path |
     except Exception:  # noqa: BLE001
         pass
     return path
-
-
-def installed_path() -> Path | None:
-    """接上了的话，那份文件在哪儿（设置页「关于」、出错时说一句用）。"""
-    if _installed is None or _installed._fh is None:
-        return None
-    try:
-        return Path(_installed._fh.name)
-    except Exception:  # noqa: BLE001
-        return None

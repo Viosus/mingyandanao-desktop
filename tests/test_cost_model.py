@@ -18,8 +18,12 @@ if str(ROOT) not in sys.path:
 
 import pytest  # noqa: E402
 
+from collections import namedtuple  # noqa: E402
+
 from bll.pricing import cost_model as cm  # noqa: E402
 from bll.pricing import engine  # noqa: E402
+from bll.quote_core.cost import build_unit_price, find_cell  # noqa: E402
+from bll.quote_core.tree import Builder  # noqa: E402
 from bll.store import db, order_ops  # noqa: E402
 
 # 与 config/pricing.example.yaml 的 cost_model 段同值（测试自带一份，不读文件）
@@ -97,18 +101,31 @@ def test_tail_words_apply_to_every_pane():
 
 def test_find_cell_bands_are_open_low_closed_high():
     cells = _cells_from_seed()
-    assert cm.find_cell(cells, "insulate", spacer_mm=12, length_m=6.0)["amount"] == 40     # L≤6
-    assert cm.find_cell(cells, "insulate", spacer_mm=12, length_m=6.001)["amount"] == 50   # 6<L
-    assert cm.find_cell(cells, "insulate", spacer_mm=12, length_m=9.5) is None            # 超档不猜
-    assert cm.find_cell(cells, "insulate", spacer_mm=15, length_m=2) is None              # 没这条
-    assert cm.find_cell(cells, "pvb", length_m=8.0)["amount"] == 20
-    assert cm.find_cell(cells, "pvb", length_m=8.01)["amount"] == 25
+    assert find_cell(cells, "insulate", spacer_mm=12, length_m=6.0)["amount"] == 40     # L≤6
+    assert find_cell(cells, "insulate", spacer_mm=12, length_m=6.001)["amount"] == 50   # 6<L
+    assert find_cell(cells, "insulate", spacer_mm=12, length_m=9.5) is None            # 超档不猜
+    assert find_cell(cells, "insulate", spacer_mm=15, length_m=2) is None              # 没这条
+    assert find_cell(cells, "pvb", length_m=8.0)["amount"] == 20
+    assert find_cell(cells, "pvb", length_m=8.01)["amount"] == 25
     # 厚度档 [min,max] 闭区间
-    assert cm.find_cell(cells, "coating", coat="双银", thickness_mm=12, length_mm=3000)["amount"] == 30
-    assert cm.find_cell(cells, "coating", coat="双银", thickness_mm=15, length_mm=3000) is None
+    assert find_cell(cells, "coating", coat="双银", thickness_mm=12, length_mm=3000)["amount"] == 30
+    assert find_cell(cells, "coating", coat="双银", thickness_mm=15, length_mm=3000) is None
 
 
 # ---------------------------------------------------------------- 公式
+
+_Step = namedtuple("_Step", "label detail source value")
+
+
+def _unit_price(row, cells, params, *, yield_rate=None):
+    """料单一行 → (元/㎡, 留痕, 缺项原因)：照报价那条路在 builder 里搭「单价」那一支（`quote_core.cost`）。"""
+    b = Builder({"coef:yield": yield_rate} if yield_rate is not None else None)
+    out = build_unit_price(b, "unit", row, cells, params)
+    steps = [_Step(label, detail, source, None if v is None else float(v)) for label, detail, source, v in out.steps]
+    if not out.key:
+        return None, steps, out.why
+    return float(b.nodes["unit"].value), steps, ""
+
 
 def _row(config, w=1000, h=2000):
     return {"product_config": config, "width_mm": w, "height_mm": h, "qty": 1}
@@ -116,7 +133,7 @@ def _row(config, w=1000, h=2000):
 
 def test_single_pane_matches_price_sheet_formula():
     """8mm 白玻：1300 元/吨 × 0.02 吨/㎡ = 26 ÷ 0.85 ÷ 0.97 ÷ 0.7 = 45.05 元/㎡（PDF 第 4 页公式）。"""
-    unit, steps, why = cm.auto_unit_price(_row("8白玻钢化"), _cells_from_seed(), PARAMS)
+    unit, steps, why = _unit_price(_row("8白玻钢化"), _cells_from_seed(), PARAMS)
     assert why == "" and unit == pytest.approx(26 / 0.85 / 0.97 / 0.7, abs=0.01)
     assert unit == 45.05
     labels = [s.label for s in steps]
@@ -127,14 +144,14 @@ def test_single_pane_matches_price_sheet_formula():
 def test_laminated_insulated_and_extras_add_up():
     cells = _cells_from_seed()
     # 8白玻 + 1.52PVB + 8白玻：两片 45.05 + PVB 20 = 110.10
-    unit, _, why = cm.auto_unit_price(_row("8白玻+1.52PVB+8白玻"), cells, PARAMS)
+    unit, _, why = _unit_price(_row("8白玻+1.52PVB+8白玻"), cells, PARAMS)
     assert why == "" and unit == pytest.approx(45.05 * 2 + 20, abs=0.02)
     # 6超白 + 12A + 6白玻：44.18 + 32.49 + 中空 40
-    unit, _, why = cm.auto_unit_price(_row("6超白+12A+6白玻"), cells, PARAMS)
+    unit, _, why = _unit_price(_row("6超白+12A+6白玻"), cells, PARAMS)
     expect = (1700 * 0.015 + 1250 * 0.015) / 0.85 / 0.97 / 0.7 + 40
     assert why == "" and unit == pytest.approx(expect, abs=0.02)
     # 均质 元/mm/㎡ × 厚度、防火、弯钢 元/mm/㎡ × 厚度、镀膜 ÷0.7
-    unit, steps, why = cm.auto_unit_price(_row("12白玻钢化均质防火正弯（双银Low-E）", 1000, 3000), cells, PARAMS)
+    unit, steps, why = _unit_price(_row("12白玻钢化均质防火正弯（双银Low-E）", 1000, 3000), cells, PARAMS)
     assert why == ""
     pane = 1300 * 0.03 / 0.85 / 0.97 / 0.7
     # 有镀膜的片弯钢按「镀膜」档（PDF 第 5 页单列一栏），不是白玻档：10 元/mm/㎡ × 12mm
@@ -142,35 +159,35 @@ def test_laminated_insulated_and_extras_add_up():
     assert {s.label for s in steps} >= {"第 1 片 12mm白玻 均质", "第 1 片 12mm白玻 防火",
                                         "第 1 片 12mm白玻 正弯", "第 1 片 12mm白玻 双银镀膜"}
     # 弯钢的玻璃类型：有镀膜按「镀膜」档找，种子里没有 → 算不出
-    unit, _, why = cm.auto_unit_price(_row("8白玻反弯"), cells, PARAMS)
+    unit, _, why = _unit_price(_row("8白玻反弯"), cells, PARAMS)
     assert unit is None and "反弯" in why and "bend" in why
 
 
 def test_missing_rate_or_oversize_never_guesses():
     cells = _cells_from_seed()
-    unit, _, why = cm.auto_unit_price(_row("10白玻"), cells, PARAMS)
+    unit, _, why = _unit_price(_row("10白玻"), cells, PARAMS)
     assert unit is None and "10mm 白玻 的原片价" in why
     # 「宽度超过 3300」看的是短边：3400×2000 短边才 2000 不超；3400×3500 短边 3400 才另议
-    unit, _, why = cm.auto_unit_price(_row("8白玻", 3400, 2000), cells, PARAMS)
+    unit, _, why = _unit_price(_row("8白玻", 3400, 2000), cells, PARAMS)
     assert unit == 45.05 and why == ""
-    unit, _, why = cm.auto_unit_price(_row("8白玻", 3400, 3500), cells, PARAMS)
+    unit, _, why = _unit_price(_row("8白玻", 3400, 3500), cells, PARAMS)
     assert unit is None and "超过 3300" in why
-    unit, _, why = cm.auto_unit_price(_row("8白玻", 1000, 7000), cells, PARAMS)   # 8mm 长边 7 米没有利润档
+    unit, _, why = _unit_price(_row("8白玻", 1000, 7000), cells, PARAMS)   # 8mm 长边 7 米没有利润档
     assert unit is None and "利润系数" in why
-    unit, _, why = cm.auto_unit_price(_row("8白玻", None, 2000), cells, PARAMS)
+    unit, _, why = _unit_price(_row("8白玻", None, 2000), cells, PARAMS)
     assert unit is None and "没有宽高" in why
-    unit, _, why = cm.auto_unit_price(_row("8白玻"), [], PARAMS)
+    unit, _, why = _unit_price(_row("8白玻"), [], PARAMS)
     assert unit is None and "还没导入" in why
-    unit, _, why = cm.auto_unit_price(_row("8白玻"), cells, dict(PARAMS, enabled=False))
+    unit, _, why = _unit_price(_row("8白玻"), cells, dict(PARAMS, enabled=False))
     assert unit is None and "未启用" in why
 
 
 def test_yield_rate_is_clamped_and_traced():
     cells = _cells_from_seed()
-    lo, steps, _ = cm.auto_unit_price(_row("8白玻"), cells, PARAMS, yield_rate=0.5)   # 低于 80% 按 80%
+    lo, steps, _ = _unit_price(_row("8白玻"), cells, PARAMS, yield_rate=0.5)   # 低于 80% 按 80%
     assert lo == pytest.approx(26 / 0.80 / 0.97 / 0.7, abs=0.01)
     assert any(s.label == "取材率" and "按 0.8 计" in s.detail for s in steps)
-    hi, _, _ = cm.auto_unit_price(_row("8白玻"), cells, PARAMS, yield_rate=0.95)
+    hi, _, _ = _unit_price(_row("8白玻"), cells, PARAMS, yield_rate=0.95)
     assert hi == pytest.approx(26 / 0.90 / 0.97 / 0.7, abs=0.01)
 
 
@@ -304,7 +321,7 @@ def test_real_2026_seed_prices_the_shandong_material_list_phrasing():
     assert book_id is not None and "占位符" not in said
     cells = cm.load_cost_cells(conn)
     row = _row("8超白+1.9PVB+8超白（双银Low-E）+18Ar+12超白（单银Low-E）+18Ar+12钢化夹层双中空玻璃", 1500, 2500)
-    unit, steps, why = cm.auto_unit_price(row, cells, PARAMS)
+    unit, steps, why = _unit_price(row, cells, PARAMS)
     assert why == "" and unit and unit > 0
     assert sum(1 for s in steps if "单片价" in s.label) == 4      # 四片玻璃各一步
     assert sum(1 for s in steps if s.label.startswith("中空")) == 2

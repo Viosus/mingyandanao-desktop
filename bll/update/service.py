@@ -113,22 +113,3 @@ def plan_install(setup_path: Path) -> tuple:
     from bll.update import launcher
 
     return launcher.plan(Path(setup_path))
-
-
-def cleanup_old(dir_: Path | None = None) -> int:
-    """删掉下载目录里不比本机新的安装包与半截文件（上次更新留下的）。返回删了几份。"""
-    dir_ = Path(dir_) if dir_ is not None else client.updates_dir()
-    if not dir_.is_dir():
-        return 0
-    local = current_version()
-    n = 0
-    for p in dir_.iterdir():
-        name = p.name
-        if name.endswith(".part") or (name.startswith("ERPF-Setup-") and name.endswith(".exe")
-                                      and not versions.is_newer(name[len("ERPF-Setup-"):], local)):
-            try:
-                p.unlink()
-                n += 1
-            except OSError:
-                pass
-    return n

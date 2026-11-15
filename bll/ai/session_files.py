@@ -29,7 +29,7 @@ from pathlib import Path
 _KEEP_SESSIONS = 300
 #: 一个对话最多记几份文件（新的留着）
 _KEEP_FILES = 40
-#: 文件那一行认的角色（同 `bll/rules/optimize.ROLES`；这里写死一份，免得读名单时去 import 规则那一层）
+#: 文件那一行认的角色（同 `bll/rules/optimize.ROLE_HUMAN` / `ROLE_INPUT`；这里写死一份，免得读名单时去 import 规则那一层）
 _ROLES = ("human", "input")
 
 

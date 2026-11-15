@@ -70,7 +70,7 @@ class ConversionContext:
     def notes_cells(self, obj: dict) -> set[str]:
         """结果里能证明是按临时信息填的那几格：顶层键名，逐片的写成 `items[行].键`。
 
-        「证明」= 值在临时信息里找得到、在文件那几份里找不到（`content.from_notes` 的判据）。
+        「证明」= 值在临时信息里找得到、在文件那几份里找不到（`content._notes_judge` 的判据）。
         两边都有、两边都没有的一律不算——认不准宁可不护。"""
         if not self.beside_notes or not isinstance(obj, dict):
             return set()

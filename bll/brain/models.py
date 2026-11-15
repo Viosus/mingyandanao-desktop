@@ -210,11 +210,6 @@ class Card:
                    customer_id=_int(b.get("customer_id")), customer_name=_str(b.get("customer_name")),
                    personal=personal if isinstance(personal, bool) else None)
 
-    @property
-    def is_manual(self) -> bool:
-        """销售自己加的待办（契约 v0.12 `rule_id="manual"`）。"""
-        return self.rule_id == "manual"
-
 
 @dataclass
 class RecapItem:

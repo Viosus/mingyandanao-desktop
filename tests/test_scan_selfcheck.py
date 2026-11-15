@@ -277,7 +277,7 @@ def test_report_points_at_the_suspicious_rows():
 def test_empty_table_has_no_rows_to_select():
     """空表：一行可勾的都没有（2026-10-15 起 `summary_text` 那句话随提醒一起删了）。"""
     table = selfcheck(_table())
-    assert table.detail_rows == [] and table.clean_rows == []
+    assert table.detail_rows == [] and table.problem_rows == []
 
 
 # ---------------------------------------------------------------- 挡不住什么

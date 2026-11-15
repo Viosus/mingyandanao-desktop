@@ -122,7 +122,7 @@ def test_mode_is_stored_on_the_session(tmp_path, monkeypatch) -> None:
     sid_m = svc.create_session("维护", mode="maintenance")
     assert svc.session_mode(sid_n) == "normal"
     assert svc.session_mode(sid_m) == "maintenance"
-    rows = {s["id"]: s.get("mode") for s in svc.list_sessions()}
+    rows = {s["id"]: s.get("mode") for s in svc.sessions_with_history(with_history=False)["sessions"]}
     assert rows[sid_m] == "maintenance"
 
 

@@ -24,7 +24,6 @@
 from __future__ import annotations
 
 import datetime as _dt
-from decimal import Decimal
 
 from .version import CORE_VERSION
 from .cost import COST_BOOK_NAME, build_unit_price
@@ -338,10 +337,6 @@ def _reachable(b: Builder, root: str) -> dict:
             stack.append(a[1:] if a.startswith("-") else a)
     # 保持原来的先后（界面按搭的顺序摆）
     return {k: n for k, n in b.nodes.items() if k in keep}
-
-
-def ledger_total(ledger: Ledger) -> Decimal | None:
-    return ledger.total
 
 
 __all__ = ["build_ledger", "COST_BOOK_NAME", "RULE_KIND_ZH", "RULE_KINDS", "RULE_UNIT"]

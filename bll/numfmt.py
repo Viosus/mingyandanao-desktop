@@ -41,7 +41,7 @@ ai_form、明言大脑 present 2026-09-25 R1#5），每多写一个小函数就�
   写成整数（那个范围里浮点表示的整数是精确的）；更大的照 15 位有效数字写（Excel 存进去时本来
   就只留 15 位）。nan / inf 写成空串——表里不会有这种值，有也不是能给人看的数。
 
-用它的（2026-10-04 这一笔换过来的）：报价 `pricing/engine._num`、`cost_model._fmt`、报价页 `_fmt`、
+用它的（2026-10-04 这一笔换过来的）：报价 `pricing/engine._num`、报价页 `_fmt`、
 核对报告 `check/rules._fmt`、`formats/ai_form`（`_num` / `_fmt`）、`form_check`、`sheet_facts`、
 Word 合同 `exports_contract._fmt`、对账单 `exports_statement_xls`、立面图 `dwg/elevation._fmt`、
 存成料单 `formats/to_order`、识别表自检 `parsers/scan_selfcheck`；格子转文字 `check/table_read`、

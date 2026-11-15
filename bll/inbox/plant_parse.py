@@ -81,10 +81,6 @@ _FLAG_WORDS = (
 _NEGATIONS = ("不能", "不可", "不做", "没有", "无法", "不")
 
 
-#: 复核时按组问（一台设备一组；原片 / 胶片 / 中空层 / 镀膜各一组），顺序 = 参数表骨架里的顺序
-FIXED_GROUPS = ("raw_glass", "interlayer", "insulating", "coating")
-
-
 def group_of(path: str) -> str:
     """参数表里一格归哪一组：`equipment.X.…` 归设备 X，`raw_glass.…` 这几段按第一截。"""
     parts = str(path or "").split(".")

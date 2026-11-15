@@ -20,9 +20,7 @@ FILES_BOX = "要审的文件"
 PICK_FILES = "选文件"
 CLEAR = "清空"
 INTO_FOLDER = "放进云文件夹"
-OPEN_INBOX = "打开审单详情"
 OPEN_FOLDER = "打开文件夹"
-RECHECK = "重新核对"
 
 
 def group_label(name: str, count: int) -> str:
@@ -53,4 +51,4 @@ def not_taken(reasons: dict, names: dict | None = None) -> str:
 
 
 __all__ = ["PAGE_TITLE", "SEG_FOLDERS", "SEG_FILES", "SEGMENTS", "ALL", "FILES_BOX", "PICK_FILES", "CLEAR",
-           "INTO_FOLDER", "OPEN_INBOX", "OPEN_FOLDER", "RECHECK", "group_label", "opened", "registered", "not_taken"]
+           "INTO_FOLDER", "OPEN_FOLDER", "group_label", "opened", "registered", "not_taken"]

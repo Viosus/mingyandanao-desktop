@@ -17,9 +17,8 @@ if str(ROOT) not in sys.path:
 import pytest  # noqa: E402
 
 from bll.pricing.engine import (  # noqa: E402
-    load_quote,
     quote_for_order,
-    save_quote,
+    save_quote_versioned,
 )
 from bll.store import db as db_mod  # noqa: E402
 
@@ -359,7 +358,7 @@ def test_customer_book_wins_over_general(conn):
 
 # ---------------------------------------------------------------- 落库
 
-def test_save_and_load_roundtrip(conn):
+def test_saved_lines_keep_amount_and_trace(conn):
     oid = _order(conn)
     _line(conn, oid, remark="打孔：2个")
     book = _book(conn)
@@ -368,13 +367,14 @@ def test_save_and_load_roundtrip(conn):
           condition={"remark_contains": ["打孔"]})
 
     quote = quote_for_order(conn, oid)
-    qid = save_quote(conn, quote, note="首版")
-    back = load_quote(conn, qid)
+    qid, _version = save_quote_versioned(conn, quote, note="首版")
+    rows = conn.execute("SELECT amount, trace_json FROM quote_lines WHERE quote_id = ? ORDER BY id",
+                        (qid,)).fetchall()
 
-    assert back is not None
-    assert len(back.lines) == 1
-    assert back.lines[0].amount == pytest.approx(quote.lines[0].amount)
-    assert back.lines[0].explain() == quote.lines[0].explain()   # 留痕原样存回
+    assert len(rows) == 1
+    assert rows[0]["amount"] == pytest.approx(quote.lines[0].amount)
+    # 留痕原样存回（成本模型的内部层不存）
+    assert json.loads(rows[0]["trace_json"]) == [s.to_dict() for s in quote.lines[0].trace if not s.internal]
 
 
 def test_versions_never_overwrite_history(conn):
@@ -384,10 +384,10 @@ def test_versions_never_overwrite_history(conn):
     book = _book(conn)
     item = _item(conn, book, unit_price=100.0)
 
-    first = save_quote(conn, quote_for_order(conn, oid))
+    first = save_quote_versioned(conn, quote_for_order(conn, oid))[0]
     conn.execute("UPDATE price_items SET unit_price = 200 WHERE id = ?", (item,))
     conn.commit()
-    second = save_quote(conn, quote_for_order(conn, oid))
+    second = save_quote_versioned(conn, quote_for_order(conn, oid))[0]
 
     assert first != second
     rows = conn.execute(
@@ -404,7 +404,7 @@ def test_saved_quote_records_how_many_cannot_be_priced(conn):
     book = _book(conn)
     _item(conn, book, product_config="6厚钢化", unit_price=100.0)
 
-    qid = save_quote(conn, quote_for_order(conn, oid))
+    qid = save_quote_versioned(conn, quote_for_order(conn, oid))[0]
     row = conn.execute("SELECT needs_input_count, total_amount FROM quotes"
                        " WHERE id = ?", (qid,)).fetchone()
     assert row["needs_input_count"] == 1

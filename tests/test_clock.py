@@ -34,14 +34,13 @@ def test_now_is_beijing_no_matter_the_machine_timezone() -> None:
 def test_offset_matches_the_shared_database() -> None:
     """口径是「跟共库对齐」：RDS 会话时区实查是 +08:00，所以这里也必须是 8。"""
     assert clock.FACTORY_OFFSET_HOURS == 8
-    assert clock.SQL_NOW == "datetime('now', '+8 hours')"
 
 
 def test_sql_now_becomes_mysql_now() -> None:
     """SQLite 侧靠 +8 小时（'now' 是 UTC），MySQL 侧整体翻成 NOW()（库端已是 +08:00）。"""
     from bll.store import dbapi
 
-    out = dbapi.translate_sql(f"UPDATE orders SET updated_at = {clock.SQL_NOW} WHERE id = 1",
+    out = dbapi.translate_sql("UPDATE orders SET updated_at = datetime('now', '+8 hours') WHERE id = 1",
                               prefix="erpf_", tables=("orders",))
     assert "NOW()" in out and "datetime(" not in out
     # 老写法也得认：漏改或回滚一处不能让 datetime('now','localtime') 原样发给 MySQL

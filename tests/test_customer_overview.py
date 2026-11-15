@@ -163,7 +163,7 @@ def test_overview_unknown_customer_and_all():
 
 
 def test_match_names_is_exact_not_substring():
-    """复核意见：不能靠 find_customer 的包含匹配——「玻璃公司A」会并进「玻璃公司AB」。"""
+    """复核意见：不能靠包含匹配——「玻璃公司A」会并进「玻璃公司AB」。"""
     conn = db.connect(":memory:")
     from bll.sources.store import upsert_customer
 

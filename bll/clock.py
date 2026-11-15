@@ -23,8 +23,8 @@
 - Python 侧取当前时间：`clock.now()` / `clock.today_str()` / `clock.stamp()`，
   **别再直接写 `datetime.now()`**（认证的 token 过期、缓存 TTL 那些比的是本机时间，
   不在此列，照旧用 `datetime.now()`）。
-- SQL 侧：`SQL_NOW` 就是各处 DDL 与 UPDATE 里那个表达式。SQLite 的 `'now'` 是 UTC，
-  所以写成 `+8 hours`；`bll/store/dbapi` 会把它整体翻成 MySQL 的 `NOW()`（库端已是 +08:00）。
+- SQL 侧：各处 DDL 与 UPDATE 里写 `datetime('now', '+8 hours')`。SQLite 的 `'now'` 是 UTC，
+  所以加 8 小时；`bll/store/dbapi` 会把它整体翻成 MySQL 的 `NOW()`（库端已是 +08:00）。
   **注意**：`CREATE TABLE IF NOT EXISTS` 不会改已存在的表，所以老 SQLite 库里
   `created_at` 的默认值仍是当初那个 `localtime`；显式写值的 UPDATE 全都已经归到这里。
   厂里机器本来就是北京时间，两者一致，只有非北京时区的机器上才看得出差别。
@@ -37,9 +37,6 @@ from datetime import datetime, timedelta, timezone
 #: 与共库（RDS，会话时区 +08:00）对齐。见文件头：这是事实不是可调参数。
 FACTORY_OFFSET_HOURS = 8
 FACTORY_TZ = timezone(timedelta(hours=FACTORY_OFFSET_HOURS))
-
-#: 各处 SQL 里的「现在」。SQLite 的 'now' 是 UTC，故加 8 小时；dbapi 翻成 MySQL 的 NOW()。
-SQL_NOW = f"datetime('now', '+{FACTORY_OFFSET_HOURS} hours')"
 
 
 def now() -> datetime:

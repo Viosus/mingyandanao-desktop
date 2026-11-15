@@ -26,9 +26,6 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable
 
-from pathlib import Path
-
-from bll import errtext
 from bll.parsers.scan_table import COLUMNS, ScanCell, ScanRow, ScanTable
 
 #: 提示词里列名的说明（列集与 COLUMNS 对齐，别另抄一份）
@@ -140,56 +137,3 @@ def recognize_material_photo(image_bytes: bytes, *, source_file: str = "",
     table.note = (f"识别出 {len(table.detail_rows)} 行明细"
                   + ("，1 行合计" if table.total_row else "") + "。")
     return table
-
-
-def read_image_bytes(path: str | Path) -> tuple[bytes, str]:
-    """读一份要识别的料单：图片直接读字节；扫描件 PDF 取第一页成图（2026-09-08：料单也常是扫描件）。
-
-    **按内容认，不看后缀**（2026-09-16 用户「不要让后缀影响功能」）。
-    中文路径必须走字节读取（铁律 7），返回 (字节, 错误说明)。
-    """
-    from bll.formats.sniff import sniff
-
-    p = Path(str(path))
-    if not p.is_file():
-        return b"", f"找不到文件:{p}"
-    got = sniff(p)
-    if got.is_pdf:
-        return pdf_first_page_image(p)
-    if got.kind != "image":
-        return b"", f"这是{got.zh}，不是图片或扫描件。"     # 2026-10-15：「请给图片…」那半句删了
-    try:
-        return p.read_bytes(), ""
-    except OSError as exc:
-        return b"", f"读不了这个文件:{errtext.said(exc)}"
-
-
-def pdf_page_count(path: str | Path) -> int:
-    """这份 PDF 有几页。读不出返回 0（不抛）。"""
-    try:
-        import pypdfium2 as pdfium
-
-        from bll import pdfium_guard
-
-        with pdfium_guard.held():        # 开、数、关一段（bll/pdfium_guard）
-            doc = pdfium.PdfDocument(str(path))
-            try:
-                return len(doc)
-            finally:
-                pdfium_guard.close_quietly(doc)
-    except Exception:  # noqa: BLE001 - 读不出就不说页数，别编一个
-        return 0
-
-
-def pdf_first_page_image(path: str | Path) -> tuple[bytes, str]:
-    """扫描件 PDF 的**第一页** → PNG 字节。
-
-    2026-09-16 修：原先先试 `extract_jpeg_from_pdf`——那个函数在**整份文件的字节流**里找
-    JPEG 标记、取最大的一张。于是合同发出去的是里面那枚倒着的公章、价格表发出去的是车间照片，
-    而模型当然「认不出表格内容」，界面还回一句「照片太糊、太斜」。那不是第一页，
-    甚至不一定是页面。现在一律渲染第 1 页（pdfium，实测毫秒级），零猜。
-    多页只渲第 1 页，页数由 `pdf_page_count` 另外报给用户（别再让它悄悄丢页）。
-    """
-    from bll.formats.content import first_page_png
-
-    return first_page_png(path)

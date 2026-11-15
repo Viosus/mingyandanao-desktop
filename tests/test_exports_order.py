@@ -39,7 +39,7 @@ def _seed(conn, *, priced=True):
 
 
 def _save_quote(conn, oid, *, needs_input=False):
-    from bll.pricing.engine import Quote, QuoteLine, save_quote
+    from bll.pricing.engine import Quote, QuoteLine, save_quote_versioned
 
     ids = [r[0] for r in conn.execute("SELECT id FROM material_lines ORDER BY id")]
     q = Quote(order_id=oid, price_book_id=None, lines=[
@@ -51,7 +51,7 @@ def _save_quote(conn, oid, *, needs_input=False):
     ])
     if needs_input:
         q.lines[1].amount = None
-    return save_quote(conn, q)
+    return save_quote_versioned(conn, q)[0]
 
 
 def test_collect_reads_material_prices_and_requirements(monkeypatch):

@@ -93,7 +93,7 @@ def test_everyone_without_a_role_has_everything():
                 Identity("n", "pro", "cloud", "jxqc", caps=())):
         assert not features.restricted(who)
         assert features.allowed("format", who) and features.allowed("format.dxf", who)
-        assert features.hidden_pages(who) == () and features.hidden_keys(who) == ()
+        assert features.hidden_keys(who) == ()
         assert features.first_page(who) == "home"
     assert features.role_name(Identity("boss", "admin", "cloud", "jxqc", caps=(), role="营运")) == "营运"
     assert features.role_name(Identity("本机", "admin", "standalone")) == ""
@@ -108,8 +108,8 @@ def test_a_role_limited_to_the_orders_page():
     assert not features.allowed("kb.pages", who) and not features.allowed("dict", who)
     assert features.allowed("deliver", who) and features.allowed("excel", who) and features.allowed("form", who)
     assert features.allowed("no.such.key", who), "目录外的东西不归岗位管"
-    assert features.hidden_pages(who) == ("home", "todos", "audit", "chat", "format", "check", "pricing", "kb",
-                                          "customers", "meetings", "erp")
+    hidden = tuple(p.key for p in features.PAGES if not features.allowed(p.key, who))
+    assert hidden == ("home", "todos", "audit", "chat", "format", "check", "pricing", "kb", "customers", "meetings", "erp")
     assert features.first_page(who) == "orders"
 
 

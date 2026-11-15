@@ -28,7 +28,6 @@ UNBIND_LABEL = "（取消归属）"
 NO_FILES_PICKED = "没有选中文件，单据类型没改。"
 NO_DELETE_PICKED = "没有选中要删除的文件。"
 NO_ORDER_PICKED = "没有选中订单。"
-NO_FINAL_FILES = "没有要放进去的文件。"
 
 
 #: 「改单据类型」那一扇

@@ -108,7 +108,7 @@ def test_cost_model_internals_are_not_saved_and_not_shown_to_non_admin(conn):
     assert "元/吨" in ln.explain(internal=True)
     assert "元/吨" not in ln.explain(internal=False) and "利润系数" not in ln.explain(internal=False)
     assert "成本模型" in ln.explain(internal=False)
-    engine.save_quote(conn, quote)
+    engine.save_quote_versioned(conn, quote)
     raw = conn.execute("SELECT trace_json FROM quote_lines").fetchone()[0]
     assert "元/吨" not in raw and "利润系数" not in raw and "取材率" not in raw
 
@@ -137,12 +137,12 @@ def test_quote_stage_is_not_done_while_the_latest_version_has_gaps(conn):
     _line(conn, ml, "1-1")
     _line(conn, ml, "1-2", config="没有这种配置")
     _item(conn, _book(conn))
-    engine.save_quote(conn, engine.quote_for_order(conn, oid))
+    engine.save_quote_versioned(conn, engine.quote_for_order(conn, oid))
     st = stages._stage_quote(conn, oid)                    # noqa: SLF001
     assert st.state == "active" and "1 行算不出价" in st.detail
     conn.execute("DELETE FROM material_lines WHERE glass_no = '1-2'")
     conn.commit()
-    engine.save_quote(conn, engine.quote_for_order(conn, oid))
+    engine.save_quote_versioned(conn, engine.quote_for_order(conn, oid))
     assert stages._stage_quote(conn, oid).state == "done"  # noqa: SLF001
 
 

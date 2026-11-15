@@ -554,12 +554,6 @@ def _make_pass_class():
     return _LoosePass
 
 
-def loose_pass(file_ids=(), *, username: str = "", reread: bool = False, chunk: int | None = None,
-               force_judge: bool | None = None):
-    """建一个散件那一轮（`board.Pass` 的子类实例）。电脑版的线程类另行多重继承它的类（`pass_class()`）。"""
-    return pass_class()(file_ids, username=username, reread=reread, chunk=chunk, force_judge=force_judge)
-
-
 _PASS_CLASS: list = []
 
 
@@ -574,4 +568,4 @@ __all__ = ["LOOSE_ORDER_ID", "NOT_LOOSE_KINDS", "DEFAULT_MAX_FILES", "DEFAULT_CH
            "DROP_MISSING", "DROP_NOT_MATERIAL", "DROP_HIDDEN", "ALL_ELSEWHERE_SAID", "LooseData", "loose_order",
            "max_files", "chunk_files", "content_key", "audit_key", "owned_ids", "file_rows", "load", "evaluate",
            "audit", "file_states", "new_order_fields", "reusable_file", "register_paths", "carry_capability",
-           "put_into_folder", "loose_pass", "pass_class", "enrich", "PRODUCT_SAID", "OTHERS_SAID"]
+           "put_into_folder", "pass_class", "enrich", "PRODUCT_SAID", "OTHERS_SAID"]

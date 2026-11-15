@@ -159,21 +159,14 @@ def _header_of(grid: list[list[str]]):
     return None
 
 
-def grid_pieces(grid: list[list[str]], *, sheet: str):
-    """一张表里的逐片明细 → (MaterialSheet | None, 没读全的行数)。
+def _read_pieces(grid: list[list[str]], *, sheet: str, head=None, group: str = ""):
+    """一张表里的逐片明细 → (MaterialSheet | None, 没读全的行数, 表尾那一组的配置)。
 
     **一个格子不猜**：要用的那几格（编号、宽、高、数量、单价）有一格这一行里没有，或者宽、高那一格写着两个数
     （抄字时两格并成了一格：「1200 × 1800」），这一行宽高数量一概不填、只留编号——照填就是把数量当高度；
     读不出数的格子也空着（铁律 3）。行尾少几格（最后的「备注」空着没抄）不算对不上。
     分组行「产品名称：…」给它下面那几行当配置（表上没有配置那一列时）。编号照原样留，比对时再归一。
     表上有「弯钢半径」那一列的照读（「R1578」「R=1578」，认法同读 Excel 料单那一份，2026-11-09 武清员工尺寸表打成的 PDF）。
-    """
-    sheet_, partial, _group = _read_pieces(grid, sheet=sheet)
-    return sheet_, partial
-
-
-def _read_pieces(grid: list[list[str]], *, sheet: str, head=None, group: str = ""):
-    """`grid_pieces` 的干活那一半 → (MaterialSheet | None, 没读全的行数, 表尾那一组的配置)。
 
     `head` 给了就照它读（同一张表的下一页：自己没有表头，接着用上一页的表头，见 `split_grids`），这时表从第 0 行起；
     `group` 是上一页最后那一组的分组配置（「产品名称：…」写在上一页、这一页接着是那一组的明细）。"""

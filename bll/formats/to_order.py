@@ -101,7 +101,6 @@ def save_scan_as_order_material(table: ScanTable, conn: sqlite3.Connection, *,
     if row is None:
         return "", "这一单在库里找不到了，没有存。"
     customer = str(row["customer"] or "")
-    project = str(row["project_name"] or "")
     which = order_said(dict(row))
 
     ml, skipped = scan_to_material_list(table, source_file=source_path)

@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from bll.brain import audio_sniff
-from bll.brain.audio_sniff import sniff_container, sniff_file
+from bll.brain.audio_sniff import sniff_container
 
 SERVER_AUDIO_FILES = Path("D:/明之言明言大脑（销售用app）/server/audio_files.py")
 
@@ -50,7 +50,6 @@ _MP3_FRAME_MPEG2 = b"\xff\xf3\x48\xc4\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x0
 ])
 def test_each_magic_number(head, want) -> None:
     assert sniff_container(head) == want
-    assert want in audio_sniff.KNOWN_CONTAINERS
 
 
 def test_ftyp_is_looked_for_at_offset_4_not_0() -> None:
@@ -83,17 +82,6 @@ def test_non_bytes_is_none() -> None:
     assert sniff_container(bytearray(_WAV)) == "wav"
 
 
-def test_sniff_file_reads_only_the_head_and_never_raises(tmp_path) -> None:
-    wav = tmp_path / "录音 9月.dat"                 # 后缀不对照样认：判据是文件头
-    wav.write_bytes(_WAV + b"\x00" * 1000)
-    assert sniff_file(wav) == "wav"
-    txt = tmp_path / "伪装.mp3"
-    txt.write_text("不是录音", encoding="utf-8")
-    assert sniff_file(txt) is None                  # 后缀是 mp3 也不放行
-    assert sniff_file(tmp_path / "不存在.wav") is None
-    assert sniff_file(tmp_path) is None             # 目录打不开也不抛
-
-
 def test_texts_match_the_server_and_are_plain() -> None:
     # 2026-10-15 界面上不留提醒：只说认不出来（服务器原话的前半句），「请导出为 wav 或 mp3 后再导入」那半句删了
     assert audio_sniff.UNKNOWN_FORMAT_MSG == "这个录音格式认不出来"
@@ -115,7 +103,7 @@ def _server_sniff():
 
 
 def test_same_verdict_as_the_server_function() -> None:
-    """20 组样本，电脑版与服务器的判定逐组相同（含容器清单与认不出那句话）。"""
+    """20 组样本，电脑版与服务器的判定逐组相同（含认不出那句话）。"""
     server = _server_sniff()
     samples = [_WAV, _M4A, _3GP, _OGG, _FLAC, _AMR, _AMR_WB, _WMA, _ID3, _ADTS, _ADTS_MPEG2,
                _MP3_FRAME, _MP3_FRAME_MPEG2, b"", b"\xff", _WAV[:11], b"\xff\xd8\xff\xe0JFIF",
@@ -123,7 +111,6 @@ def test_same_verdict_as_the_server_function() -> None:
     assert len(samples) == 20
     for head in samples:
         assert sniff_container(head) == server.sniff_container(head), head
-    assert tuple(server.KNOWN_CONTAINERS) == audio_sniff.KNOWN_CONTAINERS
     meetings = SERVER_AUDIO_FILES.parent / "routers" / "meetings.py"
     if meetings.is_file():
         assert audio_sniff.UNKNOWN_FORMAT_MSG in meetings.read_text(encoding="utf-8")

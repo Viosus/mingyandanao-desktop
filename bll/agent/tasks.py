@@ -309,11 +309,5 @@ def note(task: Task) -> str:
     return "\n".join(lines)
 
 
-def said_summary(task: Task) -> str:
-    """一句话说这件任务到哪儿了（数据，给界面 / 用例）。"""
-    done = sum(1 for s in task.steps if s.done)
-    return f"{task.title or task.kind}：{done}/{len(task.steps)} 步，第 {task.turns} 轮" + ("，已做完" if task.done else "")
-
-
 def log_error(exc: BaseException, what: str) -> None:
     print(f"[agent] 任务{what}没成: {exc!r}", file=sys.stderr, flush=True)

@@ -38,7 +38,6 @@ from dataclasses import dataclass, field
 from bll.knowledge import chunking
 from bll.knowledge.model import Page, is_memory, is_rule
 
-REFERENCE_KIND = "reference"
 #: 倒数名次融合（RRF）的常数与每一路最多拿几名进融合
 RRF_K = 60
 FUSE_CANDIDATES = 50
@@ -50,10 +49,6 @@ _CLAUSE_NO_RE = re.compile(r"((?:\d{1,2}|[A-H])(?:\.\d{1,2}){0,4})\s")
 #: 正文里指向别的条款的说法
 _XREF_RE = re.compile(r"(?:符合|按|见|依据|按照|满足)\s*((?:\d{1,2}|[A-H])(?:\.\d{1,2}){1,4})")
 _TOKEN_RE = re.compile(r"[一-鿿]+|[a-z0-9]+(?:[.\-][a-z0-9]+)*")
-
-
-def is_reference(page) -> bool:
-    return str(getattr(page, "kind", "") or "") == REFERENCE_KIND
 
 
 @dataclass
@@ -418,25 +413,3 @@ def auto_context(user_text: str, pages: list[Page] | None = None, *, cfg: dict |
         return "", found
     head = AUTO_HEAD_SEMANTIC if found.semantic else AUTO_HEAD
     return head + "\n" + render(found, cfg=cfg), found
-
-
-_STD_NO_RE = re.compile(r"GB(?:\s*/\s*T)?\s*\d{4,5}(?:\.\d{1,2})?", re.I)
-
-
-def unseen_standards(answer: str, seen_text: str) -> list[str]:
-    """回答里提到、而这一轮查到的资料里没有的标准号（「GB/T 11944」这样）。
-
-    给人看的一道确定性提示：模型照记忆说「依据 GB/T 11944-2012 第 5.3.2 条」这种话，
-    同日实测不给原文时条号版本几乎全错——提到的标准号不在这一轮查到的资料里，就说一句。"""
-    def number(s: str) -> str:
-        # 只比编号本身：「GB 15763.3」与「GB/T 15763.3」、「GB/T11944」与「GB/T 11944」都是同一份
-        got = re.search(r"\d{4,5}(?:\.\d{1,2})?", s)
-        return got.group(0) if got else s
-
-    have = {number(m) for m in _STD_NO_RE.findall(fold(seen_text or ""))}
-    out: list[str] = []
-    for m in _STD_NO_RE.findall(answer or ""):
-        shown = re.sub(r"\s+", " ", m.strip())
-        if number(m) not in have and shown not in out:
-            out.append(shown)
-    return out

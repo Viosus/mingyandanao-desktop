@@ -36,7 +36,7 @@
 与「来源：」那一句就成了一串哈希，人认不出转的是哪一份。
 
 **这一页本来写着的 `/Rotate` 是起点**：人在预览里看到的本来就是转过之后的样子，人选的那一下叠在它上面
-（`preview_png` 渲染时、`rotated_copy` 写副本时都是就地读这一页的 `/Rotate` 再加）。原先另有一个只读它的
+（`preview_png` 渲染时、`rotated_pages_copy` 写副本时都是就地读这一页的 `/Rotate` 再加）。原先另有一个只读它的
 `current_rotation`，生产代码一处都没调，2026-10-04 卡顿与瘦身第五波删了；用例改成自己问 pdfium。
 
 纯 bll：零 Qt、不联网、不落库。
@@ -232,7 +232,7 @@ def _cache_name(p: Path, turn: int) -> str:
 
 def rotated_pages_copy(path: str | Path, turns: dict, *, out_dir: Path | None = None) -> tuple[Path, str]:
     """逐页转：`turns` = {页序号（从 0 起）: 顺时针度数}，写进一份副本（AI 收件箱读之前自动摆正用，2026-10-14，
-    `bll/formats/auto_orient`）。一页都不用转时原样返回原文件；写不出副本退回原文件并说为什么（同 `rotated_copy`）。
+    `bll/formats/auto_orient`）。一页都不用转时原样返回原文件；写不出副本退回原文件并说为什么。
     副本名算进每一页转了多少——同一份文件换一种转法不会命中旧副本。"""
     p = Path(str(path))
     want = {int(i): _norm(t) for i, t in (turns or {}).items()}
@@ -306,8 +306,8 @@ def apply_turns(path: str | Path, turns: dict, *, total: int = 0,
                 out_dir: Path | None = None) -> tuple[Path, str]:
     """把预览窗里**每一页自己的角度**写进一份副本，返回 (要拿去转的那份, 中文说明)。
 
-    一页都不用转时原样返回原文件、一个字都不说（绝大多数单据本来就是正的）；写不出副本退回原文件并说清
-    （同 `rotated_copy` 的口径：转出来的东西方向不对，比转不出来轻，但人得知道这一次没转成）。
+    一页都不用转时原样返回原文件、一个字都不说、也不复制（绝大多数单据本来就是正的）；写不出副本退回原文件并说清
+    （转出来的东西方向不对，比转不出来轻，但人得知道这一次没转成，铁律 6）。
     `total` 是这份一共几页（说「整份」要用；不给就自己数）。
     """
     p = Path(str(path))
@@ -320,52 +320,6 @@ def apply_turns(path: str | Path, turns: dict, *, total: int = 0,
         return p, (why or "没能把这份 PDF 转正。").rstrip("。") + "，按原方向转的。"
     said = turns_said(want, total or page_count(p))
     return out, f"已按你选的方向转正：{said}。"
-
-
-def rotated_copy(path: str | Path, turn: int, *, out_dir: Path | None = None) -> tuple[Path, str]:
-    """把人选的角度写进一份副本，返回 (要拿去转的那份, 中文说明)。
-
-    `turn == 0` 时**原样返回原文件**，一个字节都不动、也不复制
-    ——绝大多数单据本来就是正的，不该为它们平白生一份副本。
-    写不出副本时同样退回原文件并说清为什么：**转出来的东西方向不对，比转不出来轻**，
-    但人得知道这一次没转成（铁律 6）。
-    """
-    p = Path(str(path))
-    turn = _norm(turn)
-    if not turn:
-        return p, ""
-    try:
-        import pypdfium2 as pdfium
-    except ImportError:
-        return p, "这台机器缺少 pypdfium2，没能把这份 PDF 转正，按原方向转的。"
-    folder = out_dir or _cache_dir()
-    try:
-        out = _copy_path(folder, p, str(turn))
-        out.parent.mkdir(parents=True, exist_ok=True)
-        if out.is_file() and out.stat().st_size > 0:
-            return out, f"已按你选的方向（顺时针 {turn} 度）转正。"
-        from bll import pdfium_guard
-
-        # 开、逐页改角度、存、关都在锁里（bll/pdfium_guard）；页数多的逐页放一下
-        with pdfium_guard.held():
-            doc = pdfium.PdfDocument(str(p))
-            try:
-                for i in range(len(doc)):
-                    page = doc[i]
-                    try:
-                        page.set_rotation(_norm(int(page.get_rotation()) + turn))
-                    finally:
-                        page.close()
-                    pdfium_guard.breathe()
-                _save_whole(doc, out)
-            finally:
-                pdfium_guard.close_quietly(doc)
-        if not out.is_file() or not out.stat().st_size:
-            return p, "没能把这份 PDF 转正（写副本失败），按原方向转的。"
-        return out, f"已按你选的方向（顺时针 {turn} 度）转正。"
-    except Exception as exc:      # noqa: BLE001 - 细节进日志，界面给人话
-        print(f"[pdf_rotate] 转不动 {p}: {exc!r}", file=sys.stderr, flush=True)
-        return p, "没能把这份 PDF 转正（文件可能有写保护或已损坏），按原方向转的。"
 
 
 # ---------------------------------------------------------------- 只转其中几页（2026-10-21）

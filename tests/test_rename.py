@@ -115,7 +115,7 @@ def test_stable_identifiers_are_untouched() -> None:
     """改名不许碰的那些：已装机器的数据、共用库、云存储、服务器路径、交付图纸里的名字。"""
     import bll.auth.service as auth_service
     import bll.config as cfg
-    from bll.auth import company_provision, plant_provision, provision
+    from bll.auth import company_provision, provision
     from bll.dwg import numbering_plan
     from bll.formats import pdf_cn
     from bll.store import dbapi
@@ -133,7 +133,6 @@ def test_stable_identifiers_are_untouched() -> None:
     for name in ("auth", "db", "oss", "llm", "company", "plant"):
         assert bundle[f"{name}.yaml"] == f"/erpf-private/{name}.yaml"
     assert company_provision.FETCH_PATH == "/erpf-private/company.yaml"
-    assert plant_provision.FETCH_PATH == "/erpf-private/plant.yaml"
     assert pdf_cn.FONT_NAME == "ERPF-CJK"
     assert numbering_plan.LAYER_OUTLINE == "ERPF-轮廓" and numbering_plan.LAYER_TITLE == "ERPF-标题栏"
     assert 'root / "erpf.db"' in _text("bll/store/db.py")

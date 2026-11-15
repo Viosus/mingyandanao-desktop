@@ -575,7 +575,11 @@ def _month_days(text: str, *, loose: bool = False) -> set[tuple[int, int]]:
 
 def _notes_judge(files: str, notes: str):
     """拿两边的字造一个「这个值是不是按临时信息填的」的判官。两边归一与认日子只做一次
-    （文件那一段可能有几万字，一格一格重做就是白算）。判据见 `from_notes`。"""
+    （文件那一段可能有几万字，一格一格重做就是白算）。
+
+    判据（2026-10-05）：临时信息里有、文件那几份里没有。先逐字比（去空白、NFKC）；比不上而这一格是个日子时
+    再比（月, 日）——见 `_month_days`。文件里也找得到的一律不算（说不清是谁的）；两边都找不到的也不算
+    （模型改了写法，说不清）。"""
     f, n = _squash(files), _squash(notes)
     days_notes, days_files = _month_days(notes), _month_days(files, loose=True)
 
@@ -589,15 +593,6 @@ def _notes_judge(files: str, notes: str):
         return len(day) == 1 and day <= days_notes and not day & days_files
 
     return judge
-
-
-def from_notes(value, files: str, notes: str) -> bool:
-    """这一个填进去的值能不能证明是按临时信息填的：临时信息里有、文件那几份里没有（2026-10-05）。
-
-    先逐字比（去空白、NFKC）；比不上而这一格是个日子时再比（月, 日）——见 `_month_days`。
-    文件里也找得到的一律不算（说不清是谁的）；两边都找不到的也不算（模型改了写法，说不清）。
-    """
-    return _notes_judge(files, notes)(value)
 
 
 def notes_filled_line(content: Content, pairs) -> str:

@@ -3,7 +3,7 @@
 
 2026-10-21 起算法本身搬进 `bll/quote_core/cost.py`（每一层是计算明细里的一个节点，内部核算才看得到），
 拆层搬进 `bll/quote_core/layers.py`。这里留下：读库里的价表格子（`load_cost_cells`，要连库，不能进那个纯包），
-以及原来的名字（`parse_layers` / `auto_unit_price` / `find_cell` …）转引——收件箱、报价页、AI 工具、测试一个不用改。
+以及收件箱、报价页、AI 工具还在用的几个原来的名字（`parse_layers` / `is_cost_cell` / `COST_BOOK_NAME`）转引。
 
 定位与口径留档（2026-09-08 用户拍板「做全自动算价」）
 ------------------------------------------------------
@@ -28,13 +28,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from dataclasses import dataclass
 
-from bll.numfmt import fmt_num
-from bll.quote_core.cost import COST_BOOK_NAME, build_unit_price, find_cell  # noqa: F401
-from bll.quote_core.layers import Film, Layers, Pane, Spacer, parse_layers  # noqa: F401
+from bll.quote_core.cost import COST_BOOK_NAME
+from bll.quote_core.layers import parse_layers  # noqa: F401
 from bll.quote_core.match import is_cost_cell  # noqa: F401
-from bll.quote_core.tree import Builder
 
 
 def _cond(rule: dict) -> dict:
@@ -66,30 +63,3 @@ def load_cost_cells(conn: sqlite3.Connection) -> list[dict]:
         cells.append(cell)
     return cells
 
-
-@dataclass
-class Step:
-    """一步算价（老界面「计算过程」里的一句）。与 engine.TraceStep 同形。"""
-
-    label: str
-    detail: str
-    source: str = ""
-    value: float | None = None
-
-
-def _fmt(v) -> str:
-    """算价留痕里的数：小数最多 4 位、整数不拖 `.0`（写法是 `bll/numfmt.fmt_num`）；缺值说「未提供」。"""
-    if isinstance(v, str) and not v:
-        return v
-    return fmt_num(v, 4) or "未提供"
-
-
-def auto_unit_price(row: dict, cells: list[dict], params: dict, *,
-                    yield_rate: float | None = None) -> tuple[float | None, list[Step], str]:
-    """料单一行 → (元/㎡, 留痕, 缺项原因)。算不出时价为 None、原因非空。（老接口，算法在 quote_core.cost）"""
-    b = Builder({"coef:yield": yield_rate} if yield_rate is not None else None)
-    out = build_unit_price(b, "unit", row, cells, params)
-    steps = [Step(label, detail, source, None if v is None else float(v)) for label, detail, source, v in out.steps]
-    if not out.key:
-        return None, steps, out.why
-    return float(b.nodes["unit"].value), steps, ""

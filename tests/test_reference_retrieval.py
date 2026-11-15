@@ -9,8 +9,7 @@ RAG 的原理又是什么？」「可以用最新版，以及原文可以每次�
    表格里一行一个序号不当章号；
 ③ 问句里资料没有的词按最稀有算进分母（实测踩过：「今天有哪些订单还没交付」覆盖率 1.00）；
 ④ 顺着「符合 X.Y 的规定」再取一跳，但不从前言里引；
-⑤ 认得出回答里提到、而这一轮资料里没有的标准号（`retrieve.unseen_standards`）。对话里原先据此接一句
-   「……是模型凭记忆说的」，2026-10-15 用户「不要出现任何关于ai的工作状况的提醒文字」删了。
+⑤ 对话里不再接「……是模型凭记忆说的」那一句（2026-10-15 用户「不要出现任何关于ai的工作状况的提醒文字」）。
 不碰真 PDF（国标原文不进仓库）：用合成的条款正文。
 """
 
@@ -119,13 +118,6 @@ def test_rules_and_pending_pages_are_not_searched() -> None:
     pending = _page("露点温度应低于-40 ℃。", status="pending", pid="db:3")
     assert retrieve.searchable([rule, pending, _std()]) == [_std()] or \
         [p.id for p in retrieve.searchable([rule, pending, _std()])] == ["db:1"]
-
-
-def test_unseen_standards_in_an_answer_are_named() -> None:
-    seen = "【资料1　GB/T 11944-2025 中空玻璃 第 6.3 条】露点温度应低于-40 ℃。"
-    assert retrieve.unseen_standards("依据 GB/T 11944-2025 第 6.3 条，露点应低于 -40℃。", seen) == []
-    assert retrieve.unseen_standards("依据 GB/T 11944-2012 第 5.3.2 条", seen) == []   # 同一份标准，版本另说
-    assert retrieve.unseen_standards("依据 GB 15763.2-2005 第 6.4 条", seen) == ["GB 15763.2"]
 
 
 def test_chat_no_longer_notices_an_unseen_standard() -> None:

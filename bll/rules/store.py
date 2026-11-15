@@ -257,11 +257,6 @@ def versions_of(conn, rule_id: int) -> list[Version]:
     return [_version_from_row(r) for r in rows]
 
 
-def events_of(conn, rule_id: int) -> list[dict]:
-    rows = conn.execute(f"SELECT * FROM {EVENTS} WHERE rule_id = ? ORDER BY id", (int(rule_id),)).fetchall()
-    return [dict(r) if not isinstance(r, dict) else r for r in rows]
-
-
 def _shipped_slugs() -> dict[str, str]:
     """随程序发的规则：slug → 标题（只读安装目录里那几份，见 `bll/knowledge/versions.shipped_titles`）。"""
     try:

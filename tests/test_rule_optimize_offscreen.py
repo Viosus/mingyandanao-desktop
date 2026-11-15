@@ -139,7 +139,7 @@ def test_start_opens_a_rule_learn_chat_with_the_task_and_sends_the_request(page,
     assert len(inputs) == 1 and inputs[0]["name"] == "下单资料.txt", "本机那份登记之后按角色记进对话"
     assert page.sent == [optimize.request_text(optimize.make("contract", "全是超白"), ["员工开的.xls"],
                                                ["下单资料.txt"])]
-    title = next(s["title"] for s in page._service.list_sessions() if s["id"] == sid)   # noqa: SLF001
+    title = next(s["title"] for s in page._service.sessions_with_history(with_history=False)["sessions"] if s["id"] == sid)   # noqa: SLF001
     assert title == "优化转换规则（加工承揽合同）", title
 
 

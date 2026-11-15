@@ -19,10 +19,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import ezdxf  # noqa: E402
-import pytest  # noqa: E402
 
 from bll.quote import inputs  # noqa: E402
-from bll.quote.inputs import items_from_drawing, items_from_order, parse_pasted  # noqa: E402
+from bll.quote.inputs import items_from_drawing, parse_pasted  # noqa: E402
 from bll.quote_core import QuoteParams, Tables, build_ledger  # noqa: E402
 
 
@@ -439,37 +438,6 @@ def test_converter_notes_are_passed_on(monkeypatch, tmp_path):
     monkeypatch.setattr(service, "conversion_notes", lambda _p: ["转换器报告：这份图里有 9 处实体转换失败（面域）"])
     items, problems = items_from_drawing(path)
     assert len(items) == 1 and problems == ["图纸「加工图.dwg」：转换器报告：这份图里有 9 处实体转换失败（面域）"]
-
-
-# ================================================================ 订单料单
-
-@pytest.fixture
-def conn(tmp_path):
-    from bll.store import db as db_mod
-    c = db_mod.connect(str(tmp_path / "t.db"))
-    yield c
-    c.close()
-
-
-def test_items_from_order_marks_every_read_cell_as_original(conn):
-    oid = int(conn.execute("INSERT INTO orders(order_no, customer) VALUES('JX260801001', '冠鲁')").lastrowid)
-    ids = []
-    for has_price in (1, 0):        # 同一批的带价版与分单：只留一份
-        ml = int(conn.execute("INSERT INTO material_lists(order_id, has_price) VALUES(?, ?)",
-                              (oid, has_price)).lastrowid)
-        ids.append(ml)
-        conn.execute("INSERT INTO material_lines(material_list_id, seq, glass_no, product_config, width_mm, height_mm, qty)"
-                     " VALUES(?, 1, 'BL-1', '6钢化', 1000, 2000, 2)", (ml,))
-        conn.execute("INSERT INTO material_lines(material_list_id, seq, glass_no, product_config, width_mm, height_mm, qty)"
-                     " VALUES(?, 2, 'BL-2', '6钢化', NULL, 2000, NULL)", (ml,))
-    conn.commit()
-    items = items_from_order(conn, oid)
-    assert [it.glass_no for it in items] == ["BL-1", "BL-2"]
-    a, b = items
-    assert a.status == {"glass_no": "原件", "config": "原件", "width": "原件", "height": "原件", "qty": "原件"}
-    assert b.width_mm is None and b.qty is None and b.status == {"glass_no": "原件", "config": "原件", "height": "原件"}
-    assert a.source.kind == "material_line" and a.source.label == "料单第 1 行"
-    assert a.material_line_id is not None
 
 
 def test_module_has_no_qt():

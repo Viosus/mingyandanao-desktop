@@ -10,6 +10,7 @@
 - 截断了要**如实说**，不能让人以为扫全了。
 """
 
+import json
 import sys
 from pathlib import Path
 
@@ -155,16 +156,14 @@ def test_summary_is_chinese_and_counts(tmp_path):
 
 # ---------------------------------------------------------------- 客户档案
 
-def test_customer_alias_lookup(tmp_path):
+def test_upserting_a_customer_twice_merges_aliases(tmp_path):
     conn = db_mod.connect(str(tmp_path / "t.db"))
-    src_store.upsert_customer(conn, "山东冠鲁建设集团有限公司",
-                              short_name="山东冠鲁", aliases=["冠鲁", "歇甲城"])
-    assert src_store.find_customer(conn, "冠鲁").short_name == "山东冠鲁"
-    assert src_store.find_customer(conn, "歇甲城") is not None
-    assert src_store.find_customer(conn, "完全不相干的名字") is None
+    cid = src_store.upsert_customer(conn, "山东冠鲁建设集团有限公司",
+                                    short_name="山东冠鲁", aliases=["冠鲁", "歇甲城"])
 
-    # 重复建档不产生第二条，别名合并
-    src_store.upsert_customer(conn, "山东冠鲁建设集团有限公司", aliases=["冠鲁玻璃"])
-    assert len(src_store.load_customers(conn)) == 1
-    assert "冠鲁玻璃" in src_store.load_customers(conn)[0].aliases
+    # 重复建档不产生第二条，别名合并、简称不动
+    assert src_store.upsert_customer(conn, "山东冠鲁建设集团有限公司", aliases=["冠鲁玻璃"]) == cid
+    rows = conn.execute("SELECT short_name, aliases_json FROM customers").fetchall()
+    assert len(rows) == 1 and rows[0]["short_name"] == "山东冠鲁"
+    assert set(json.loads(rows[0]["aliases_json"])) == {"冠鲁", "歇甲城", "冠鲁玻璃"}
     conn.close()

@@ -35,8 +35,6 @@ from bll.rules import contract_diff, drafts
 
 #: 能试转的版式（厂里那几种单据，同 `samples.LAYOUTS`）
 LAYOUTS = ("contract", "contract_flat", "order", "statement", "statement_plain", "detail")
-#: 能对照的版式（2026-11-01 起与 `LAYOUTS` 相同：订单、对账单、订货明细也逐格对照，见文件头）
-DIFF_LAYOUTS = LAYOUTS
 
 
 def family(layout: str) -> str:

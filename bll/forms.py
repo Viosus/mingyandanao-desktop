@@ -365,13 +365,10 @@ def group_caption(name: str) -> str:
     return text
 
 
-#: 一格用什么编辑器：choice 能选也能自己敲 / multiline 多行 / date 只能点月历 /
-#: date_text 能手敲、框尾有月历（合同「交期」：可以是日子也可以是一句约定）/ readonly 只读 / text 单行
-EDITOR_KINDS = ("choice", "multiline", "date", "date_text", "readonly", "text")
-
-
 def editor_kind(fld: FormField) -> str:
-    """这一格用什么编辑器（电脑版 `FormCard._make_editor` 与网页版表单页同一份判据）。
+    """这一格用什么编辑器（电脑版 `FormCard._make_editor` 与网页版表单页同一份判据）：choice 能选也能自己敲 /
+    multiline 多行 / date 只能点月历 / date_text 能手敲、框尾有月历（合同「交期」：可以是日子也可以是一句约定）/
+    readonly 只读 / text 单行。
 
     哪一格算日期只认 `bll/widgets/date_kind.looks_like_date`（2026-10-25 日期一律能点选）：
     `kind: date` 的只能点月历（空着就是空着，不会被「今天」顶替，铁律 3）；名字像日期、又可能写一句约定的

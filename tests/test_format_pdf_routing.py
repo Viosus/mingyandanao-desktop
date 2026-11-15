@@ -155,10 +155,10 @@ def test_vision_gets_page_one_not_the_biggest_embedded_image() -> None:
     """
     import pypdfium2 as pdfium
 
-    from bll.parsers.scan_material import pdf_first_page_image
+    from bll.formats.content import first_page_png
 
     src = _s(TEXT_PDF)
-    data, err = pdf_first_page_image(src)
+    data, err = first_page_png(src)
     assert not err and data[:8] == b"\x89PNG\r\n\x1a\n"
 
     doc = pdfium.PdfDocument(str(src))

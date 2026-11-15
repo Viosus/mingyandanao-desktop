@@ -112,7 +112,7 @@ def test_product_path_uses_the_library_names_and_the_exits_own_pattern() -> None
     with pytest.raises(ValueError):
         cm.product_path(["a.pdf"], "dxf")
     # 2026-11-09 复核 critic-5：「玻璃尺寸表（加工图）」补成第四种
-    assert set(cm.LAYOUTS) == set(cm.PRECONDITIONS) == {"same", "glass_takeoff", "drawing_sheets", "detail_takeoff"}
+    assert set(cm.LAYOUTS) == {"same", "glass_takeoff", "drawing_sheets", "detail_takeoff"}
     detail = cm.product_path(["武清1F加工图.dwg"], "detail_takeoff")
     assert detail.name.startswith("玻璃尺寸表_武清1F加工图_") and detail.suffix == ".xlsx"
 

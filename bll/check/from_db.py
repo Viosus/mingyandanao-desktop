@@ -41,17 +41,6 @@ def pick_order_id(conn: sqlite3.Connection) -> int | None:
     return int(row["id"]) if row else None
 
 
-def context_from_db(conn: sqlite3.Connection,
-                    order_id: int | None = None) -> tuple[CheckContext, dict]:
-    """把库里的单据还原成核对输入。返回 (上下文, 输入清单)。
-
-    输入清单是给人看的账：这一次到底拿什么跑的。**不做任何猜测性补齐**——
-    取不到就是取不到，数字如实记下来。
-    """
-    docs = _load_documents(conn, order_id)
-    return _with_drawings(conn, order_id, docs)
-
-
 def _load_documents(conn: sqlite3.Connection, order_id: int | None) -> tuple:
     """合同、料单、任务单（不含图纸）。返回 (合同, 料单, 去重丢掉几份, 任务单)。
 
@@ -68,6 +57,11 @@ def _load_documents(conn: sqlite3.Connection, order_id: int | None) -> tuple:
 
 def _with_drawings(conn: sqlite3.Connection, order_id: int | None,
                    docs: tuple) -> tuple[CheckContext, dict]:
+    """库里的单据（`_load_documents` 那一份）加上图纸 → 核对输入。返回 (上下文, 输入清单)。
+
+    输入清单是给人看的账：这一次到底拿什么跑的。**不做任何猜测性补齐**——
+    取不到就是取不到，数字如实记下来。
+    """
     contract, material_lists, dropped, task_sheets = docs
     drawings, unreadable = load_drawings(conn, order_id)
 
@@ -158,8 +152,8 @@ def dedupe_material_views(lists: list) -> tuple[list, int]:
     工艺相同，但是尺寸不同，会被认为成同一批玻璃订单被填写了两次」），第二批会被当成
     「另一种写法」整份丢掉，而界面上只有一句「只算一份」。分单是从带价版**删列**做出来的，
     尺寸与数量本来就逐行相同，加上这两样不影响真正的两个视图去重；不同的那一批则留得下。
-    留哪一份：**带价版优先**（它是原始版本，分单是从它删列做出来的），
-    口径与 `bll/pricing/engine.pick_material_list` 一致。
+    留哪一份：**带价版优先**（它是原始版本，分单是从它删列做出来的）。
+    报价那边挑料单（`bll/pricing/engine.material_lists_for_quote`）用的也是这一份。
     """
     kept: list = []
     dropped = 0

@@ -140,7 +140,7 @@ def test_images_and_rotation_hold_the_lock(audit, pdfs, tmp_path):
     assert pdf_rotate.page_count(pdfs["text"]) == 3
     png, said = pdf_rotate.preview_png(pdfs["scan"], turn=90, max_px=300)
     assert png, said
-    out, said = pdf_rotate.rotated_copy(pdfs["text"], 90, out_dir=tmp_path / "rot")
+    out, said = pdf_rotate.apply_turns(pdfs["text"], {i: 90 for i in range(3)}, out_dir=tmp_path / "rot")
     # 写进去的角度由 test_pdf_rotate_confirm 验；这里只管锁（`current_rotation` 2026-10-04 删了）
     assert Path(out) != pdfs["text"] and Path(out).is_file()
     img, why = any_export.image_for_cad(pdfs["scan"])
@@ -229,17 +229,15 @@ def test_vector_conversion_and_scale_hold_the_lock(audit, pdfs, tmp_path):
 
 
 def test_import_side_sniffing_holds_the_lock(audit, pdfs, tmp_path):
-    from bll.parsers import registry, scan_material
+    from bll.formats.content import first_page_png
     from bll.formats.sniff import sniff
+    from bll.parsers import registry
 
     for p in pdfs.values():
         registry.detect_format(p)
         registry.legacy_kind(sniff(p), p)
     assert registry._pdf_page_one_is_a_document(pdfs["vector"]) is False  # noqa: SLF001
-    assert scan_material.pdf_page_count(pdfs["scan"]) == 2
-    data, why = scan_material.pdf_first_page_image(pdfs["scan"])
-    assert data and not why
-    data, why = scan_material.read_image_bytes(pdfs["scan"])
+    data, why = first_page_png(pdfs["scan"])
     assert data and not why
     _check(audit)
 

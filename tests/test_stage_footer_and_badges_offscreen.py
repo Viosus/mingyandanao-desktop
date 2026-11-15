@@ -270,7 +270,7 @@ def test_stage_page_identity_is_never_overwritten(tmp_path) -> None:
 
     2026-08-28 踩过：当年的图纸阶段在缺料单明细时把 `page` 改成 "orders" 去指导入口，
     结果站在那页时整条阶段条一个都不亮——用户看不出自己在第几步，而这正是
-    阶段条存在的全部理由。引导落点改用 `next_page`。图纸阶段 2026-09-05 裁掉，规则不变。
+    阶段条存在的全部理由。图纸阶段 2026-09-05 裁掉，规则不变。
 
     2026-09-24 阶段条退休后，「站在报价页时必须亮报价」换成侧栏上的说法：站在某一阶段的
     页面上时，侧栏亮着的那一项**正是挂着这一阶段角标的那一项**——否则人看着红角标点过去，
@@ -293,8 +293,6 @@ def test_stage_page_identity_is_never_overwritten(tmp_path) -> None:
     assert [s.key for s in states] == list(STAGE_ORDER)
     for st in states:
         assert st.page == STAGE_PAGES[st.key], f"{st.key} 的 page 被改成了 {st.page}"
-        if st.next_page:
-            assert st.next_page != st.page or st.next_params == st.params
 
     bar = Sidebar()
     bar.set_states(states)

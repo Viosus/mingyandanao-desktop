@@ -285,18 +285,6 @@ def _slot_row(conn, owner: str, slug: str) -> Page | None:
     return row_to_page(row) if row is not None else None
 
 
-def find_by_source(conn, owner: str, source_ref: str) -> tuple[list[Page], str]:
-    """来历整格等于 `source_ref` 的页（拖进「公司知识」的文件按内容认导没导过，`doc_digest`，2026-10-13）。
-    返回 (页, 读不出时那一句)：表没建 / 没权限 / 库断了时页为空，那一句照 `_trouble` 说。"""
-    try:
-        rows = conn.execute(f"SELECT * FROM {TABLE} WHERE owner = ? AND source_ref = ?",
-                            (owner or "", str(source_ref or ""))).fetchall()
-    except Exception as exc:  # noqa: BLE001
-        _rollback(conn)
-        return [], _trouble(exc, "从公司库读知识页没成")
-    return [row_to_page(r) for r in rows], ""
-
-
 def find_by_file(conn, owner: str, file_ids) -> tuple[list[Page], str]:
     """挂着这几行文件（`knowledge_pages.file_id`）的页（同一归属；2026-11-08 复核，补原件的认法 ② 认「页挂着的就是
     记着这份内容的那一行原件」——两张分类表没建时也认得出）。规则、用户记忆、规则样本不交；每批至多 800 个编号。

@@ -1,10 +1,10 @@
-"""报价的输入从哪来：粘贴的规格、图纸、订单料单 → `QuoteItem`（2026-10-21 独立报价功能）。
+"""报价的输入从哪来：粘贴的规格、图纸、Excel 料单 → `QuoteItem`（2026-10-21 独立报价功能；订单料单那一条在
+`service.new_from_order`）。
 
-四条路，**全部零模型**（铁律 1：读数是程序的事）：
+三条路，**全部零模型**（铁律 1：读数是程序的事）：
 - `parse_pasted(text)`        销售粘进来的几行规格（微信、Excel、手打的都算）→ (items, problems)
 - `items_from_drawing(path)`  DWG / DXF 图纸 → (items, problems)，读图走 `bll.dwg.service.open_drawing_full`
 - `items_from_sheet(path)`    一份 Excel 料单 → (items, problems)，读法同导入（`xls_material.parse_material_list`）
-- `items_from_order(conn, id)` 订单的料单 → items（`bll.pricing.engine` 那两个函数的薄包装）
 
 报价页「要报价的文件」框里放的几份 + 「规格」那几行一起交给 `items_from_sources`（2026-10-22 报价页收成两块，
 用户：「把图纸和规格放进去然后直出价格和价格明细」），判法见那个函数的文档串。
@@ -656,29 +656,6 @@ def items_from_drawing(path) -> tuple[list[QuoteItem], list[str]]:
     return items, problems
 
 
-# ---------------------------------------------------------------- 订单料单
-
-def items_from_order(conn, order_id: int, *, prefer_given_area: bool = False) -> list[QuoteItem]:
-    """订单的料单 → 报价输入（同一批的两种写法只留一份，判据在 `engine.material_lists_for_quote`）。
-
-    `prefer_given_area`：area_first 口径（老算法）时传 True，原件写了单片面积就用原件的（同 `engine.ledger_for_order`）。
-    来源照 engine 给的（「料单第 N 行」）；读出来的每一格出处都是「原件」。
-    """
-    from bll.pricing.engine import items_from_lines, material_lists_for_quote
-
-    _ids, _dropped, lines = material_lists_for_quote(conn, int(order_id))
-    items = items_from_lines(lines, prefer_given_area=prefer_given_area)
-    for it in items:
-        status = dict(it.status or {})
-        for field, present in (("glass_no", bool(it.glass_no)), ("config", bool(it.config)),
-                               ("width", it.width_mm is not None), ("height", it.height_mm is not None),
-                               ("qty", it.qty is not None), ("area", it.piece_area_m2 is not None)):
-            if present:
-                status.setdefault(field, FROM_TEXT)
-        it.status = status
-    return items
-
-
 # ---------------------------------------------------------------- Excel 料单（2026-10-22）
 
 def items_from_sheet(path, *, prefer_given_area: bool = False) -> tuple[list[QuoteItem], list[str]]:
@@ -686,7 +663,7 @@ def items_from_sheet(path, *, prefer_given_area: bool = False) -> tuple[list[Quo
 
     读法与导入、核对同一个（`bll/parsers/xls_material.parse_material_list`），文件框里勾了哪几张工作表照
     `bll/formats/sheet_pick` 读（调用方在 `sheet_pick.only` 里调）。每一格都写在原件上，出处「原件」。
-    `prefer_given_area` 同 `items_from_order`（area_first 口径时原件写了单片面积就用原件的）。
+    `prefer_given_area`：area_first 口径（老算法）时传 True，原件写了单片面积就用原件的（同 `engine.items_from_lines`）。
     原件写着的单价与金额不用——价由价目表 / 成本模型算（这里只取规格）。
     """
     from bll import errtext
@@ -727,8 +704,6 @@ def items_from_sheet(path, *, prefer_given_area: bool = False) -> tuple[list[Quo
 
 # ---------------------------------------------------------------- 几份来源并成一份（2026-10-22）
 
-#: 报价页认得的几种（按内容判，不看后缀：`bll/formats/sniff`）
-QUOTE_KINDS = ("drawing", "sheet", "text")
 #: 认不得时那一句（只说原因，铁律 12）
 UNSUPPORTED = "报不了价：只认图纸（DWG / DXF）、Excel 料单和规格文字"
 

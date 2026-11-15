@@ -112,10 +112,6 @@ class ScanTable:
         return None
 
     @property
-    def clean_rows(self) -> list[ScanRow]:
-        return [r for r in self.detail_rows if not r.issues]
-
-    @property
     def problem_rows(self) -> list[ScanRow]:
         return [r for r in self.detail_rows if r.issues]
 

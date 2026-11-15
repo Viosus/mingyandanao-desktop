@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import pytest
 
-from bll.formats import ai_form, price_fill, sheet_facts
+from bll.formats import ai_form, frame_text, price_fill, sheet_facts
 from bll.formats.ai_form import FormResult
 
 SRC = "12+12Ar+12L0W-E+12Ar+12L0W-E(暖边)\n三玻两腔中空钢化超白玻璃"
@@ -184,6 +184,11 @@ def test_rows_in_the_sheet_mark_frame_and_flying_edge() -> None:
 
 # ---------------------------------------------------------------- 副框米数
 
+def _edges(content) -> str:
+    """原文说副框粘在哪几条边（同 `frame_text.hints_of` 那一格 `edges`）。"""
+    return frame_text.edges_in(frame_text.plain_lines(content))
+
+
 def _frame_row(**kw):
     return {"name": "副框", "qty": None, "unit": "米", "unit_price": 45, "amount": None, **kw}
 
@@ -215,11 +220,11 @@ def test_edge_words_in_the_drawing_do_not_count() -> None:
     sheet = Content(text="N-BL-06 副框粘接加工图三", fmt="xlsx")
     merged = Content(text=f"{sheet.text}\n{drawing.text}\n单价490，副框45元/米", fmt="multi")
     merged.parts = [sheet, drawing]
-    assert ai_form.frame_edges_of(merged) == ""
+    assert _edges(merged) == ""
     merged.text += "\n副框只粘上面一条宽边，单宽"
-    assert ai_form.frame_edges_of(merged) == "w1"
+    assert _edges(merged) == "w1"
     merged.text += "\n副框四周都粘"
-    assert ai_form.frame_edges_of(merged) == "mixed"
+    assert _edges(merged) == "mixed"
 
 
 def test_edge_words_in_the_drawing_brief_do_not_count_either() -> None:
@@ -235,9 +240,9 @@ def test_edge_words_in_the_drawing_brief_do_not_count_either() -> None:
             "【第 3 份 / 共 3 份：临时信息】\n副框45元/米")
     merged = Content(text=text, fmt="multi")
     merged.parts = [sheet, drawing]
-    assert ai_form.frame_edges_of(merged) == ""
+    assert _edges(merged) == ""
     merged.text += "\n副框只粘一条宽"
-    assert ai_form.frame_edges_of(merged) == "w1", "临时信息那一段在图纸信息后面，照样算"
+    assert _edges(merged) == "w1", "临时信息那一段在图纸信息后面，照样算"
 
 
 def test_the_answer_from_the_dialog_is_used_and_totals_follow() -> None:

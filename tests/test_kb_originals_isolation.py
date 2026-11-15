@@ -38,6 +38,8 @@ from bll.store import customer_overview as co  # noqa: E402
 from bll.store import db  # noqa: E402
 
 KB = "kb_original"
+#: 只看收集完全的人按编号碰到看不见的那份文件时说的那句
+HIDDEN_FILE_SAID = "这份文件在你看不到的订单文件夹里（只看标过信息收集完全的订单文件夹）"
 
 
 def _sha(data: bytes) -> str:
@@ -455,8 +457,8 @@ def test_hidden_file_said_names_the_right_reason(conn, library, monkeypatch):
     assert co.hidden_file_said() == old and co.hidden_file_said(conn) == old
     assert co.hidden_file_said(conn, "不是编号") == old, "判不出就照旧那一句，不抛"
     _as(monkeypatch, CONFIRMED)
-    assert co.hidden_file_said() == co.HIDDEN_FILE_SAID, "不带参数照旧那一句（括号里照限制说）"
-    assert co.hidden_file_said(conn, library["biz"]) == co.HIDDEN_FILE_SAID
+    assert co.hidden_file_said() == HIDDEN_FILE_SAID, "不带参数照旧那一句（括号里照限制说）"
+    assert co.hidden_file_said(conn, library["biz"]) == HIDDEN_FILE_SAID
 
 
 def test_the_reason_reaches_each_call_site(conn, library, monkeypatch):
@@ -586,9 +588,9 @@ def test_write_tools_answer_a_hidden_file_by_reason_and_leave_it_alone(conn, lib
     hid = _biz_row(conn, "没确认那一单的合同.xls", order_id=other)
     conn.commit()
     assert co.hidden_file_ids(conn, [hid]) == {hid}
-    assert library_tools.file_delete(conn, {"file_ids": [hid]}) == f"{co.HIDDEN_FILE_SAID}，没有删（编号 {hid}）。"
+    assert library_tools.file_delete(conn, {"file_ids": [hid]}) == f"{HIDDEN_FILE_SAID}，没有删（编号 {hid}）。"
     assert library_tools.file_set_kind(conn, {"file_id": hid, "doc_kind": "料单"}) == (
-        f"{co.HIDDEN_FILE_SAID}，单据类型没有改（编号 {hid}）。")
+        f"{HIDDEN_FILE_SAID}，单据类型没有改（编号 {hid}）。")
     row = _row(conn, hid)
     assert (row["doc_kind"], row["order_id"]) == ("contract", other)
 

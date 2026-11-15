@@ -34,7 +34,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import sys
 from dataclasses import dataclass, field, replace
@@ -42,7 +41,6 @@ from dataclasses import dataclass, field, replace
 from bll.inbox import checklist, custom_items, policy
 from bll.inbox.checklist import MISSING, PARTIAL, norm_text
 from bll.inbox.custom_items import CustomItem, LevelItem, StopItem
-from bll.knowledge.model import Page
 
 _LOG = logging.getLogger(__name__)
 

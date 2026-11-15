@@ -319,12 +319,6 @@ def page_allowed(page_key: str, ident=None) -> bool:
     return allowed(key, ident)
 
 
-def hidden_pages(ident=None) -> tuple[str, ...]:
-    """他用不了的那几页（目录先后）。"""
-    ident = _identity(ident)
-    return tuple(p.key for p in PAGES if not allowed(p.key, ident))
-
-
 def hidden_keys(ident=None) -> tuple[str, ...]:
     """他用不了的全部键（页 + 子功能，目录先后）。"""
     ident = _identity(ident)

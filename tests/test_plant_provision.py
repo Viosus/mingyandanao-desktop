@@ -8,7 +8,6 @@
 - 下发时的校验：没有设备那一段、值写成「22米」、负数、厚度表不是一串数、公司标识不是文字——整份拒收；
 - 登录时随另外几份一起取；服务器上还没放这一份的公司照常登录，只多一行「还没有」；
 - 写了别家的公司标识整份拒收，另外几份照常落盘；
-- 已经登录过的机器第一次跑收件箱时顺手取**一次**，取不到的原因跟着收件箱的说明说出来；
 - 判定认「不限」（填过了、不设限，不算「还没填」）与「有 / 没有」这类中文写法。
 
 零联网：取件那条路注入 httpx.MockTransport。
@@ -23,7 +22,6 @@ import pytest
 
 from bll.auth.plant_provision import validate_plant_yaml
 from bll.inbox import capability
-from bll.inbox import config as inbox_config
 from bll.inbox.config import plant_settings
 from bll.inbox.glass_spec import read
 from tests.test_auth_provision import _bundle_transport, home, quiet_validators  # noqa: F401 - 夹具
@@ -94,7 +92,7 @@ def test_another_companys_plant_file_is_refused():
     assert ok
 
 
-# ---------------------------------------------------------------- 已经登录过的机器顺手取一次
+# ---------------------------------------------------------------- 已经登录过的机器顺手取本厂资料（`_fetch_one`）
 
 @pytest.fixture
 def logged_in(monkeypatch, tmp_path):
@@ -124,87 +122,12 @@ def _server(body: str | None, status: int = 200):
     return httpx.MockTransport(handler), calls
 
 
-def test_fetching_the_plant_file_installs_it(logged_in):
-    from bll.auth.provision import fetch_plant_profile
-
-    transport, calls = _server(_PLANT)
-    assert fetch_plant_profile(transport=transport) == (True, "")
-    assert calls == ["/erpf-private/plant.yaml"]
-    assert (logged_in / "plant.yaml").read_text(encoding="utf-8") == _PLANT
-
-
-@pytest.mark.parametrize("body, status, word", [
-    (None, 404, "还没有放工厂能力"),
-    (_PLANT, 403, "登录已经过期"),
-    (_PLANT.replace("jxqc", "另一家"), 200, "拒收"),
-    ("equipment:\n  cutting:\n    params:\n      max_long: {value: 22米}\n", 200, "22米"),
-])
-def test_a_failed_plant_fetch_lands_nothing_and_says_why(logged_in, body, status, word):
-    from bll.auth.provision import fetch_plant_profile
-
-    transport, _calls = _server(body, status)
-    ok, said = fetch_plant_profile(transport=transport)
-    assert not ok and word in said, said
-    assert not (logged_in / "plant.yaml").exists()
-
-
 def test_the_company_profile_fetch_still_says_the_same_words(logged_in):
     """本厂资料那条抽成公用的之后，说给人听的话一个字没变。"""
     from bll.auth.provision import fetch_company_profile
 
     ok, said = fetch_company_profile(transport=_server(None)[0])
     assert not ok and said == "公司服务器上还没有放本厂资料。"
-
-
-def test_ensure_plant_asks_once_and_the_inbox_no_longer_talks_about_it(monkeypatch, tmp_path):
-    """`ensure_plant` 照旧一个进程只试一次；2026-10-15 起收件箱判工厂能不能做看的是知识库（`bll/inbox/capability_ai`），
-    不再用 plant.yaml，也就不再说「工厂能力没从公司服务器取到」。"""
-    from bll.auth import provision
-    import bll.config as config
-
-    calls: list[int] = []
-
-    def fake_fetch():
-        calls.append(1)
-        return False, "公司服务器上还没有放工厂能力。"
-
-    monkeypatch.setattr(config, "user_config_dir", lambda: tmp_path / "config")
-    monkeypatch.setattr(inbox_config, "PLANT_FETCH_ENABLED", True)
-    monkeypatch.setattr(provision, "fetch_plant_profile", fake_fetch)
-    inbox_config.reset_plant_fetch()
-    try:
-        assert inbox_config.ensure_plant() == "公司服务器上还没有放工厂能力。"
-        assert inbox_config.ensure_plant() == "公司服务器上还没有放工厂能力。"
-        assert calls == [1], "一个进程只试一次"
-
-        from bll.inbox import service
-        from tests.inbox_builders import add_file, add_material, add_order, new_db
-
-        conn = new_db(tmp_path)
-        oid = add_order(conn)
-        fid = add_file(conn, oid, "料单.xls", doc_kind="material")
-        add_material(conn, oid, fid, [("6+12A+6钢化中空", 1200, 800)])
-        res = service.evaluate(conn, oid, model_evidence=[], plant=plant_settings({}))
-        assert not any("工厂能力没从公司服务器取到" in n for n in res.notes), res.notes
-    finally:
-        inbox_config.reset_plant_fetch()
-
-
-def test_a_machine_that_already_has_the_file_does_not_ask(monkeypatch, tmp_path):
-    from bll.auth import provision
-    import bll.config as config
-
-    (tmp_path / "config").mkdir()
-    (tmp_path / "config" / "plant.yaml").write_text(_PLANT, encoding="utf-8")
-    monkeypatch.setattr(config, "user_config_dir", lambda: tmp_path / "config")
-    monkeypatch.setattr(inbox_config, "PLANT_FETCH_ENABLED", True)
-    monkeypatch.setattr(provision, "fetch_plant_profile",
-                        lambda: pytest.fail("数据盘上已经有了，不该再去敲服务器"))
-    inbox_config.reset_plant_fetch()
-    try:
-        assert inbox_config.ensure_plant() == ""
-    finally:
-        inbox_config.reset_plant_fetch()
 
 
 # ---------------------------------------------------------------- 比最小值还小：要确认，不判外协

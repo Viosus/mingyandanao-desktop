@@ -487,7 +487,7 @@ def standalone_diagnosis(cfg: dict | None = None) -> str:
         from bll.config import data_root, user_config_dir
 
         where = user_config_dir() / "auth.yaml"
-        root = data_root()
+        data_root()                     # 算不出数据盘的位置就在这一句抛，下面说这件事本身
     except Exception as exc:  # noqa: BLE001 - 连数据盘都算不出来，说这件事本身
         return f"这台机器算不出数据盘的位置（config/app.yaml 的 data_root）：{exc}"
     cred = credential_path(conf)

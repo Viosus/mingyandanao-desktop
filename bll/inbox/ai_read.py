@@ -1040,13 +1040,6 @@ def _products_block(text: str, *, keep: bool) -> str:
     return "".join(out)
 
 
-def ask(text: str, specs: list, settings: dict, *, should_stop=None, cfg: dict | None = None
-        ) -> tuple[list, str, bool]:
-    """问一次模型。返回 (原样的 items, 没成时的说明, 没成是不是一时的)。加工要求原句另见 `ask_full`。"""
-    items, _reqs, err, retry = ask_full(text, specs, settings, should_stop=should_stop, cfg=cfg)
-    return items, err, retry
-
-
 def ask_full(text: str, specs: list, settings: dict, *, should_stop=None, cfg: dict | None = None
              ) -> tuple[list, list, str, bool]:
     """问一次模型。返回 (原样的 items, 原样的加工要求原句 requirements, 没成时的说明, 没成是不是一时的)。

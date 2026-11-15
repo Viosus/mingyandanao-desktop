@@ -14,7 +14,6 @@ from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal, InvalidOperation
 ZERO = Decimal(0)
 ONE = Decimal(1)
 MILLION = Decimal(1_000_000)
-THOUSAND = Decimal(1000)
 
 
 def D(value) -> Decimal | None:
@@ -75,7 +74,3 @@ def text(value: Decimal | None, places: int | None = None, *, group: bool = Fals
         v = v.quantize(ONE)
     s = f"{v:,f}" if group else f"{v:f}"
     return s
-
-
-def to_float(value: Decimal | None) -> float | None:
-    return None if value is None else float(value)

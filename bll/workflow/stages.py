@@ -83,16 +83,6 @@ class StageState:
     page: str = ""
     #: 跳转参数（配 page 用）
     params: dict = field(default_factory=dict)
-    #: 「下一步」按钮跳去哪页。空则跳 `page` 本身——引导的落点常常**不是**本阶段
-    #: 的页面（缺料单时要去接单页导入），所以必须与 `page` 分开。
-    next_page: str = ""
-    #: 「下一步」的跳转参数（空则用 `params`）
-    next_params: dict = field(default_factory=dict)
-
-    @property
-    def hint_target(self) -> tuple[str, dict]:
-        """「下一步」按钮真正的落点。"""
-        return (self.next_page or self.page, dict(self.next_params or self.params))
 
     @property
     def done(self) -> bool:
@@ -202,7 +192,6 @@ def _stage_format(conn: sqlite3.Connection, order_id: int | None) -> StageState:
         st.state = "active"
         st.badge = f"{done_n}/{wanted}"
         st.detail = f"有 {wanted - done_n} 张手写/拍照单据还没人逐格核对完。"
-        st.next_page = "format"
         return st
 
     st.state = "done"

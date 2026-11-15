@@ -149,9 +149,6 @@ _LOWER: dict = {
     ("timeout", "rerun_s"): 120,
 }
 
-#: QTimer 收的最大毫秒数（有符号 32 位整数）
-QT_MAX_MS = 2 ** 31 - 1
-
 
 @dataclass(frozen=True)
 class BrainSettings:

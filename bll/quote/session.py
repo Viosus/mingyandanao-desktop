@@ -146,9 +146,6 @@ class QuoteSession:
         got = knowledge.load(conn, customer=doc.customer, probe=probe)
         self.kb_pages, self.kb_why = list(got.pages), str(got.why or "")
 
-    def recompute(self, conn, *, reload_tables: bool = False) -> None:
-        self.compute(conn, reload_tables=reload_tables)
-
     def persist_draft(self, conn) -> str:
         """存过的这一份顺手把草稿写回去（下次一开照样在）；没存过的等「存成报价文件」。回空串或原因。"""
         if self.doc is None or self.doc.id is None:

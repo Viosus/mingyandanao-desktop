@@ -52,15 +52,15 @@ def test_a_row_without_an_id_cannot_be_opened_and_says_so(tmp_path):
     """不带 id 的行原先退回看 src_path/archive_path——那就是「本机为真」。现在如实说没法定位。"""
     real = tmp_path / "在本机的.xls"
     real.write_bytes(b"x")
-    path, note = files_open.best_path({"src_path": str(real), "archive_path": ""})
+    path, note = files_open.local_path_for({"src_path": str(real), "archive_path": ""})
     assert path == "" and "没法按云端取件" in note, "不带 id 的行又去看本机路径了"
 
 
-def test_best_path_explains_cloud_files():
+def test_a_url_row_without_an_id_explains_cloud_files():
     """不带 id 的取件网址行（插件 erp-assistant 写的那种；2026-10-14 前若依同步也写过）：如实说没法按云端取件。
     原在 tests/test_erp_link.py，2026-10-14 那份随若依弃用删了，这一条与若依无关、挪到这里。"""
     url = "https://example.invalid/a.dwg"
-    path, note = files_open.best_path({"src_path": url, "archive_path": ""})
+    path, note = files_open.local_path_for({"src_path": url, "archive_path": ""})
     # 2026-09-15 起不带 id 的行不再退回看 src_path（本机盘接口全部弃用）：如实说没法按云端取件；
     # 2026-09-28 铁律 12 起只说原因，不再指去「文件」页签
     assert path == "" and "云端" in note and "文件」页签" not in note

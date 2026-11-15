@@ -308,13 +308,6 @@ def result_sentence(boxes, row_note: str = "", vocab_note: str = "") -> str:
             + (f"　{vocab_note}" if vocab_note else ""))
 
 
-def scope_of(boxes) -> str:
-    """报告里「比的是：」后面那一段（`describe_boxes`）。"""
-    from bll.check.from_files import describe_boxes
-
-    return describe_boxes(boxes)
-
-
 # ================================================================ 「按哪一列对」
 
 @dataclass

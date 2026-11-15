@@ -271,12 +271,3 @@ def local_path_for(file_id_or_row) -> tuple[str, str]:
         return blobs.materialize(conn, row)
     finally:
         conn.close()
-
-
-def best_path(row: dict) -> tuple[str, str]:
-    """挑一条能用的路径。返回 (路径, 中文说明)；都不可用时路径为空串。
-
-    2026-09-15 起**只有一条路**：行里带 `id` 走 `local_path_for`（云端为真，需要时取回本机缓存）；
-    不带 `id` 的行没法回库里查，如实说，不看本机。名字留给既有调用方。
-    """
-    return local_path_for(row)

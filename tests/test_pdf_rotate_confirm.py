@@ -101,7 +101,7 @@ def test_turn_zero_does_not_copy_the_file(tmp_path) -> None:
     from bll.formats import pdf_rotate
 
     src = _upright_pdf(tmp_path / "正的.pdf")
-    out, why = pdf_rotate.rotated_copy(src, 0)
+    out, why = pdf_rotate.apply_turns(src, {0: 0})
     assert out == src and why == ""
 
 
@@ -111,7 +111,7 @@ def test_the_chosen_turn_is_really_written_into_the_copy(tmp_path) -> None:
     from bll.formats import pdf_rotate
 
     src = _upright_pdf(tmp_path / "要转的.pdf")
-    out, why = pdf_rotate.rotated_copy(src, 90, out_dir=tmp_path / "cache")
+    out, why = pdf_rotate.apply_turns(src, {0: 90}, out_dir=tmp_path / "cache")
     assert out != src and out.is_file()
     assert _rotation(out) == 90
     assert "90" in why
@@ -122,8 +122,8 @@ def test_the_same_file_and_turn_hits_the_cache(tmp_path) -> None:
     from bll.formats import pdf_rotate
 
     src = _upright_pdf(tmp_path / "a.pdf")
-    first, _ = pdf_rotate.rotated_copy(src, 90, out_dir=tmp_path / "cache")
-    again, _ = pdf_rotate.rotated_copy(src, 90, out_dir=tmp_path / "cache")
+    first, _ = pdf_rotate.apply_turns(src, {0: 90}, out_dir=tmp_path / "cache")
+    again, _ = pdf_rotate.apply_turns(src, {0: 90}, out_dir=tmp_path / "cache")
     assert first == again
     assert len(list((tmp_path / "cache").rglob("*.pdf"))) == 1
 
@@ -138,11 +138,11 @@ def test_a_changed_file_does_not_hit_the_old_copy(tmp_path) -> None:
 
     src = tmp_path / "会变的.pdf"
     _upright_pdf(src)
-    first, _ = pdf_rotate.rotated_copy(src, 90, out_dir=tmp_path / "cache")
+    first, _ = pdf_rotate.apply_turns(src, {0: 90}, out_dir=tmp_path / "cache")
     time.sleep(1.1)                         # 名字里算了改动时间（秒），要跨过一秒
     _sideways_pdf(src)
     os.utime(src, None)
-    again, _ = pdf_rotate.rotated_copy(src, 90, out_dir=tmp_path / "cache")
+    again, _ = pdf_rotate.apply_turns(src, {0: 90}, out_dir=tmp_path / "cache")
     assert again != first
 
 
@@ -194,7 +194,7 @@ def test_a_broken_pdf_says_so_in_chinese(tmp_path) -> None:
     png, said = pdf_rotate.preview_png(bad)
     assert png == b"" and said
     assert "Traceback" not in said and "Error" not in said
-    out, why = pdf_rotate.rotated_copy(bad, 90, out_dir=tmp_path / "cache")
+    out, why = pdf_rotate.apply_turns(bad, {0: 90}, out_dir=tmp_path / "cache")
     assert out == bad, "转不动就退回原件，别把这一趟整个作废"
     assert "没能" in why
 
@@ -384,7 +384,7 @@ def test_turning_a_sideways_page_upright_fixes_the_table(tmp_path) -> None:
     up_before, total, shape_before = shape(src)
     assert up_before == 0 and total > 0, "躺着的页上一个正立的字都没有"
 
-    fixed, _why = pdf_rotate.rotated_copy(src, 270, out_dir=tmp_path / "cache")
+    fixed, _why = pdf_rotate.apply_turns(src, {0: 270}, out_dir=tmp_path / "cache")
     up_after, _n, shape_after = shape(fixed)
     assert up_after == total, "转正之后每个字都是正立的"
     assert shape_after != shape_before, (

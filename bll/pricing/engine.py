@@ -35,7 +35,7 @@ from bll.pricing.cost_model import COST_BOOK_NAME, is_cost_cell, load_cost_cells
 from bll.quote_core import Ledger, QuoteItem, QuoteParams, Tables, build_ledger
 from bll.quote_core import Source as QSource
 from bll.quote_core.build import RULE_KIND_ZH, RULE_KINDS  # noqa: F401  （报价页与 AI 工具从这里取）
-from bll.quote_core.match import book_in_force, has_condition
+from bll.quote_core.match import book_in_force
 from bll.quote_core.match import match_price_item as _core_match
 from bll.quote_core.num import D
 
@@ -293,22 +293,6 @@ def match_price_item(items: list[dict], line: dict) -> tuple[dict | None, str]:
 
 # ---------------------------------------------------------------- 料单 → 输入
 
-def pick_material_list(conn: sqlite3.Connection, order_id: int | None = None) -> int | None:
-    """挑一份料单：带价版优先，其次最新的一份。
-
-    报价从 2026-10-21 起用 `material_lists_for_quote`（全部料单、同一批的两种写法只留一份）；这个函数留给
-    只要一份的地方（生成编号图：那条路没有订单上下文，也不能把两个视图的玻璃各画一遍，2026-08-29 的 B6）。
-    """
-    if order_id is None:
-        row = conn.execute(
-            "SELECT id FROM material_lists ORDER BY has_price DESC, id DESC LIMIT 1").fetchone()
-    else:
-        row = conn.execute(
-            "SELECT id FROM material_lists WHERE order_id = ?"
-            " ORDER BY has_price DESC, id DESC LIMIT 1", (order_id,)).fetchone()
-    return int(row["id"]) if row else None
-
-
 _LINE_SQL = ("SELECT ml.id, ml.material_list_id, ml.seq, ml.glass_no, ml.product_config, ml.width_mm,"
              " ml.height_mm, ml.qty, ml.piece_area_m2, ml.total_area_m2, ml.remark"
              " FROM material_lines ml WHERE ml.material_list_id IN ({marks}) ORDER BY ml.material_list_id, ml.id")
@@ -388,7 +372,7 @@ def quote_for_order(conn: sqlite3.Connection, order_id: int, *,
                     price_book_id: int | None = None,
                     material_list_id: int | None = None,
                     overrides: dict | None = None) -> Quote:
-    """给一个订单算报价（**纯计算不落库**，要存调 save_quote）。
+    """给一个订单算报价（**纯计算不落库**，要存调 save_quote_versioned）。
 
     `material_list_id` 不给时取这一单全部料单（同一批的两种写法只留一份，见 `material_lists_for_quote`）。
     """
@@ -511,24 +495,15 @@ def _rule_detail(nodes: dict, key: str, rule: dict, rn, qty, line: QuoteLine) ->
     return rn.shown
 
 
-def _has_condition(rule: dict) -> bool:
-    return has_condition(rule)
-
-
 # ---------------------------------------------------------------- 落库
-
-def save_quote(conn: sqlite3.Connection, quote: Quote, *, note: str = "") -> int:
-    """存一版报价。**版本号 +1，不覆盖历史**——改过价要能查出改前是什么。返回新报价的 id。"""
-    return save_quote_versioned(conn, quote, note=note)[0]
-
 
 def save_quote_versioned(conn: sqlite3.Connection, quote: Quote, *,
                          note: str = "") -> tuple[int, int]:
-    """同 `save_quote`，返回 (报价 id, 版本号)。
+    """存一版报价。**版本号 +1，不覆盖历史**——改过价要能查出改前是什么。返回 (报价 id, 版本号)。
 
     2026-10-04 W10：报价页存完要说「已存为第 N 版」，原先存完再 `SELECT version` 回查一次；
     版本号本来就是这里算出来的，直接交回去。明细行一次成批写（原先 169 行就是 169 条 INSERT，
-    在界面线程上）。`save_quote` 的返回值（只是 id）不变，老调用方一个不用改。"""
+    在界面线程上）。"""
     row = conn.execute(
         "SELECT COALESCE(MAX(version), 0) FROM quotes WHERE order_id = ?",
         (quote.order_id,)).fetchone()
@@ -561,36 +536,6 @@ QUOTE_LINE_INSERT = (
     " product_config, width_mm, height_mm, qty, charge_area_m2,"
     " base_unit_price, base_amount, extra_amount, amount, needs_input,"
     " reason, trace_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-
-
-def load_quote(conn: sqlite3.Connection, quote_id: int) -> Quote | None:
-    head = conn.execute("SELECT * FROM quotes WHERE id = ?", (quote_id,)).fetchone()
-    if head is None:
-        return None
-    quote = Quote(order_id=head["order_id"], price_book_id=head["price_book_id"])
-    for r in conn.execute(
-            "SELECT * FROM quote_lines WHERE quote_id = ? ORDER BY id", (quote_id,)):
-        try:
-            trace = json.loads(r["trace_json"] or "[]")
-        except ValueError:
-            trace = []
-        quote.lines.append(QuoteLine(
-            glass_no=r["glass_no"], product_config=r["product_config"],
-            width_mm=r["width_mm"], height_mm=r["height_mm"], qty=r["qty"],
-            charge_area_m2=r["charge_area_m2"], base_unit_price=r["base_unit_price"],
-            base_amount=r["base_amount"], extra_amount=r["extra_amount"],
-            amount=r["amount"], needs_input=bool(r["needs_input"]),
-            reason=r["reason"], material_line_id=r["material_line_id"],
-            trace=[TraceStep(**{k: s.get(k) for k in ("label", "detail", "source", "value")})
-                   for s in trace]))
-    return quote
-
-
-def latest_quote_id(conn: sqlite3.Connection, order_id: int) -> int | None:
-    row = conn.execute(
-        "SELECT id FROM quotes WHERE order_id = ? ORDER BY version DESC LIMIT 1",
-        (order_id,)).fetchone()
-    return int(row["id"]) if row else None
 
 
 def rule_kind_zh(kind: str) -> str:

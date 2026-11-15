@@ -314,7 +314,7 @@ def test_check_files_returns_the_same_report_the_check_page_shows(conn, tmp_path
     2026-09-20 报告换了形状（两节），2026-11-04 再换（「发现 N 处问题 / 没发现问题」+「其余」），这条跟着改小标题
     ——要守的是「两处共用同一份 `report_text`」，不是那几个字本身。
     """
-    from bll.check import orchestrate
+    from bll.check import from_files, orchestrate
 
     src = tmp_path / "料单.csv"
     src.write_text("编号,宽,高,数量\nBL-1,100,200,2\n", encoding="utf-8")
@@ -326,7 +326,7 @@ def test_check_files_returns_the_same_report_the_check_page_shows(conn, tmp_path
     assert "这一次什么都没核成。" in said and "其余" in said
     run = orchestrate.run_boxes([("核对框 1", [str(src)])], use_ai=False)
     page = orchestrate.report_text([f.model_dump() for f in run.report.findings], rules=run.report.checked_rules,
-                                   tallies=run.report.tallies, scope=orchestrate.scope_of(run.boxes))
+                                   tallies=run.report.tallies, scope=from_files.describe_boxes(run.boxes))
 
     def body(text):          # 抬头与时间那两行不比（标题与时刻两边本来就可以不一样）
         return [ln for ln in text.split("\n这份报告")[0].splitlines()[2:] if ln.strip()]

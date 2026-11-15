@@ -336,12 +336,11 @@ def test_each_caller_keeps_its_recorded_precision_and_missing_text() -> None:
     from bll import exports_contract
     from bll.check import rules
     from bll.formats import ai_form, form_check, sheet_facts
-    from bll.pricing import cost_model, engine
+    from bll.pricing import engine
 
     # 报价 4 位（2026-08-28）、核对报告 3 位（2026-09-15）、Word 合同 2 位
     assert engine._num(22.9914) == "22.9914" and engine._num(None) == "未提供"          # noqa: SLF001
     assert engine._num(622384.45) == "622384.45" and engine._num(289503.85) == "289503.85"   # noqa: SLF001
-    assert cost_model._fmt(0.8333333) == "0.8333"                                     # noqa: SLF001
     assert rules._fmt(22.9914) == "22.991" and rules._fmt(None) == "未提供"              # noqa: SLF001
     assert ai_form._fmt(22.9914) == "22.991" and ai_form._fmt(None) == ""              # noqa: SLF001
     assert form_check._fmt(22.9914) == "22.991" and form_check._fmt("另议") == "另议"   # noqa: SLF001
@@ -352,8 +351,8 @@ def test_each_caller_keeps_its_recorded_precision_and_missing_text() -> None:
     # 边角输入（2026-10-04 复核要求逐个钉住）：读不成数的空字串照原样印空（报价、成本模型的老口径），
     # nan 不印成「nan」，None 不印成英文「None」
     nan = float("nan")
-    assert engine._num("") == "" and cost_model._fmt("") == ""                        # noqa: SLF001
-    assert engine._num("另议") == "另议" and cost_model._fmt("另议") == "另议"            # noqa: SLF001
+    assert engine._num("") == ""                                                      # noqa: SLF001
+    assert engine._num("另议") == "另议"                                                # noqa: SLF001
     assert rules._fmt(nan) == "未提供" and exports_contract._fmt(nan) == ""             # noqa: SLF001
     assert sheet_facts._fmt(None) == "" and sheet_facts._fmt(nan) == ""               # noqa: SLF001
     assert ai_form._fmt(nan) == ""                                                    # noqa: SLF001
@@ -387,11 +386,9 @@ def test_pricing_page_cells_only_format_real_numbers() -> None:
 
 
 def test_missing_values_are_never_printed_as_english() -> None:
-    """成本模型的留痕原先 `float(None)` 落进 except、原样印出「None」（取材率只配了上限时那一步）；
-    报价那一份对 nan 原先直接抛异常。"""
-    from bll.pricing import cost_model, engine
+    """报价那一份对 nan 原先直接抛异常。"""
+    from bll.pricing import engine
 
-    assert cost_model._fmt(None) == "未提供"                                            # noqa: SLF001
     assert engine._num(float("nan")) == "未提供"                                        # noqa: SLF001
 
 

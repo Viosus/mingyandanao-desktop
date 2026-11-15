@@ -176,17 +176,6 @@ def test_download_refuses_without_space_or_transport(tmp_path, monkeypatch):
     assert service.download_update(info, transport=_transport({}), dir_=tmp_path) == (None, client.SAID_NO_SPACE)
 
 
-def test_cleanup_old_only_drops_installers_not_newer_than_this_one(tmp_path, monkeypatch):
-    monkeypatch.setattr(service, "current_version", lambda: "0.15.1")
-    tmp_path = tmp_path / "upd"
-    tmp_path.mkdir()
-    for name in ("ERPF-Setup-0.15.1.exe", "ERPF-Setup-0.14.0-win7.exe", "ERPF-Setup-0.16.0.exe",
-                 "ERPF-Setup-0.16.0.exe.part", "install.log"):
-        (tmp_path / name).write_bytes(b"x")
-    assert service.cleanup_old(tmp_path) == 3
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["ERPF-Setup-0.16.0.exe", "install.log"]
-
-
 # ---------------------------------------------------------------- 状态与配置
 
 def test_state_round_trip_due_and_snooze():

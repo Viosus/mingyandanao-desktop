@@ -73,10 +73,6 @@ class SheetFacts:
     def has_rows(self) -> bool:
         return bool(self.rows)
 
-    @property
-    def rows_missing_amount(self) -> bool:
-        return any(r.get("amount") is None for r in self.rows)
-
 
 def _fmt(value) -> str:
     """说给人听的钱数：小数最多三位、整数不拖 `.0`（写法是 `bll/numfmt.fmt_num` 那一份，2026-10-04）。
@@ -399,9 +395,6 @@ def _skeleton(text: str, inserts: tuple[str, ...]) -> str:
         out = out.replace(word, "")
     return out
 
-
-import re as _re
-import unicodedata as _ud
 
 _NUM_RE = _re.compile(r"\d+(?:\.\d+)?")
 _SEP_RE = _re.compile(r"[+/]")

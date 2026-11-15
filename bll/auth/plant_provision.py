@@ -21,9 +21,6 @@ from __future__ import annotations
 
 import yaml
 
-TARGET_NAME = "plant.yaml"
-FETCH_PATH = "/erpf-private/plant.yaml"
-
 #: 是否类的写法（与 `bll/inbox/capability._yes` 同一张词表）
 _YES_NO = {"能", "是", "有", "不能", "否", "没有", "无", "yes", "no", "true", "false", "y", "n"}
 #: 「这台设备不单独限这一项」（与 `capability.is_unlimited` 同一张词表）

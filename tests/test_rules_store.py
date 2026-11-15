@@ -225,7 +225,8 @@ def test_rejecting_a_new_proposal_removes_it_but_keeps_its_history(conn, as_user
     assert store.reject(conn, [ref], updated_by="审").startswith("驳回了 1 条提议：「合同号照抄」")
     assert store.get_rule(conn, rid) is None
     assert store.get_version(conn, vid).decision == "rejected"
-    assert [e["action"] for e in store.events_of(conn, rid)] == ["propose", "reject"]
+    assert [e["action"] for e in conn.execute(f"SELECT action FROM {store.EVENTS} WHERE rule_id = ? ORDER BY id",
+                                              (rid,))] == ["propose", "reject"]
     logged = conn.execute("SELECT action, field, new_value FROM change_log").fetchall()
     assert [(r["action"], r["field"]) for r in logged] == [(store.REJECT_ACTION, "合同号照抄")]
 

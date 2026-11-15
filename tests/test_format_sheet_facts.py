@@ -69,7 +69,7 @@ def test_every_row_is_kept_including_a_row_written_twice(tmp_path) -> None:
     assert [r["glass_no"] for r in facts.rows] == ["BL-501", "BL-503", "BL-503"]
     assert facts.rows[1]["area_m2"] == pytest.approx(21.172043)
     assert facts.rows[0]["amount"] is None, "客户料单没有金额列：空着，不拿面积 × 单价顶上"
-    assert facts.rows_missing_amount and facts.configs == [ROWS[0][2]]
+    assert any(r.get("amount") is None for r in facts.rows) and facts.configs == [ROWS[0][2]]
     assert not facts.money, "没有合同，就没有合同上的钱"
 
 

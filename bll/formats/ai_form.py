@@ -185,20 +185,6 @@ def _thinking() -> bool | None:
 
 # ---------------------------------------------------------------- 固定话术与交期
 
-#: 哪几种单据要贴加工要求栏尾部那段固定话术。**只有合同**——用户 2026-09-18 给的那份固定段说的是
-#: 加工承揽合同；订单那张表最右栏虽然也装加工要求，但没有样本，不擅自贴。
-#: 判「是不是合同」走 `_is_contract`（认版式的别名）：不附明细的合同 layout_key 是 `contract_flat`，
-#: 2026-10-16 之前这里拿 layout_key 直接比，不附明细的合同加工要求末尾那段固定话术一直没贴上。
-_WORDING_LAYOUTS = ("contract",)
-
-
-def _is_contract(layout_key: str) -> bool:
-    """这一种版式是不是加工承揽合同（附明细的 `contract` 与不附的 `contract_flat` 都算）。"""
-    from bll.knowledge.model import LAYOUT_ALIAS
-
-    return LAYOUT_ALIAS.get(layout_key, layout_key) in _WORDING_LAYOUTS
-
-
 #: 有「加工要求」那一栏、由程序贴固定话术与开单当天的版式：加工承揽合同（附 / 不附明细）与订单
 #: （2026-10-19 比对组组7：员工开的订单同样写「成品质量符合国标。」「此单价含税。」「…发货前付清余款」、
 #: 订货日期填开单当天）。对账单不在——它填对账那天、也没有加工要求栏
@@ -2433,18 +2419,6 @@ def _ensure_feature_extras(out: FormResult, obj: dict, holes: int, clamps: int, 
 FRAME_ASK = "frame:meters"
 #: 人在确认窗里答的副框米数，`rebuild` 写进填表那一份 JSON 的这个键（模型交回的 JSON 里不会有下划线打头的键）
 _FRAME_ANSWER = "_frame_meters"
-def frame_edges_of(content: Content) -> str:
-    """原文说副框粘在哪几条边：回 `price_fill.FRAME_EDGES` / `FRAME_LONG_SHORT` 的键；没说回空串，说了几种不一样的回 "mixed"。
-
-    **图纸上的字不算**（2026-10-27 比对组组8）：客户的图纸汇总里图十一到十三写着「双宽粘副框」，这一单料单只用到图三、图七
-    （图上副框只粘一条宽边、一个字没写）——按整份图纸的字认就成了「双宽」。哪一张图归哪几片要按料单那一行点的名对
-    （`frame_text.drawing_edges`，按图上**画**的边，2026-11-03）；这里只认料单、聊天、临时信息这些不是图纸的字。
-    认法与说法表在 `bll/formats/frame_text.py`（2026-11-03 起认「上下两边」「两条长边」，聊天里下一条消息回的「四周都粘」）。"""
-    from bll.formats import frame_text
-
-    return frame_text.edges_in(frame_text.plain_lines(content))
-
-
 def _frame_answer(value) -> float | None:
     """人在确认窗里填的 / 挑的那一格（「38.17（一条宽）」「36.313」）里的米数。"""
     m = re.search(r"\d+(?:\.\d+)?", str(value or ""))
@@ -2461,7 +2435,7 @@ def _ensure_frame_extras(out: FormResult, items: list[dict], extras: list[dict],
     ——那一单转出来的合同只有「副框 | 45元/米」一行，米数、金额、合计全空着。
     - 哪几片：编号里写着副框 / 附框 / 粘附框的、料单「副框加工图编号」那一列有图号的（`_frame`）；一片都没标就按全部玻璃算
       （用户拍板「按全部玻璃算」）；
-    - **粘哪几条边要原文写明**（`edges`，`frame_edges_of`；2026-10-27 用户拍板「写明了才算，没写问人」）：比对组组8 图纸上
+    - **粘哪几条边要原文写明**（`edges`，`frame_text.hints_of` 的 `edges`；2026-10-27 用户拍板「写明了才算，没写问人」）：比对组组8 图纸上
       副框只粘顶上一条宽边，10-26 那版一律按周长算多出 9 倍。没写（或说了几种）就不算，在缺漏确认窗里问米数
       （`out.frame_ask`），下拉摆一条宽 / 两条宽 / 周长三个数、不预填；人答了（`answered`）照人填的；
     - **原文没写、图纸上画了**（2026-11-03 用户：「提到了粘附框和价格时就应该自动计算」）：料单那一行点名的图（「粘附框见图BL-Z101」）
@@ -2655,7 +2629,7 @@ def _build(out: FormResult, obj: dict, layout_key: str,
     """`extra_asks`（2026-10-19）：写法整理那一步要交给缺漏确认窗问人的那几项（`program.Ask`，眼下只有原件提到异形时的磨边）；
     同名的程序规则这一次不跑（不然它先补一行、人再答一行，就成两行磨边）。
     `order_no`（2026-10-23）：「合同号」那一格印的订单号，见 `fill_doc_form`；模型交回的 `contract_no` 不用。
-    `frame_edges`（2026-10-27）：原文说副框粘在哪几条边（`frame_edges_of`），见 `_ensure_frame_extras`。
+    `frame_edges`（2026-10-27）：原文说副框粘在哪几条边（`frame_text.hints_of` 的 `edges`），见 `_ensure_frame_extras`。
     `frame_hints`（2026-11-03）：`frame_text.hints_of` 那一份（原文里副框的价、图纸上画的粘法），见 `_ensure_frame_extras`。"""
     items = []
     for raw in (obj.get("items") or []):

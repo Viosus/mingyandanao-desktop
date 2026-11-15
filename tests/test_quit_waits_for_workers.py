@@ -127,11 +127,6 @@ _EXIT_SCRIPT = textwrap.dedent(r"""
     app_main._isolate_db_for_selftest()          # 真库、真数据盘一概不碰（同自检）
     import bll.company as company
     company.FETCH_ENABLED = False
-    try:
-        import bll.inbox.config as inbox_cfg
-        inbox_cfg.PLANT_FETCH_ENABLED = False
-    except Exception:
-        pass
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
     from activity.main_window import MainWindow

@@ -51,6 +51,15 @@ def svc(tmp_path, monkeypatch):
     return cs.ChatService(db_path=db_path)
 
 
+def _task_of(svc, sid):
+    """库里这个对话的任务（读法同对话服务开轮时那一份 `tasks.load`）。"""
+    conn = db.connect(svc._db_path)  # noqa: SLF001
+    try:
+        return tasks.load(conn, sid)
+    finally:
+        conn.close()
+
+
 def _task_note(messages) -> str:
     return next((m["content"] for m in messages if m["role"] == "system" and m["content"].startswith("【任务")), "")
 
@@ -133,7 +142,6 @@ def test_the_log_is_capped_and_summaries_are_short():
         tasks.record_tool(task, "read_file", "x" * 500 + str(i))
     assert len(task.log) == tasks.LOG_KEEP
     assert len(task.log[-1]["said"]) <= tasks.SAID_MAX
-    assert tasks.said_summary(task).startswith("rule_learn：1/7 步")
 
 
 # ---------------------------------------------------------------- 接进对话服务
@@ -146,7 +154,7 @@ def test_a_rule_learn_chat_gets_a_task_and_the_note_each_turn(svc, monkeypatch):
     note = _task_note(fake.sent[0])
     assert note and "第 1 轮" in note and "目标：照员工那份总结规则" in note
     assert "1. 分清几份文件" in note and "：还没" in note
-    task = svc.task_of(sid)
+    task = _task_of(svc, sid)
     assert task is not None and task.kind == "rule_learn" and task.turns == 1 and task.owner == "zhy"
     assert task.log and task.log[0]["tool"] == "db_stats" and task.log[-1]["tool"] == ""
     # 第二轮：轮数加一、那一段照记录写；历史里没有那一段（不存）
@@ -163,7 +171,7 @@ def test_a_normal_chat_has_no_task(svc, monkeypatch):
     fake = _scripted([ChatResult(content="你好")])
     monkeypatch.setattr(cs, "chat", fake)
     svc.run_turn(sid, "你好", lambda *_a: None)
-    assert _task_note(fake.sent[0]) == "" and svc.task_of(sid) is None
+    assert _task_note(fake.sent[0]) == "" and _task_of(svc, sid) is None
 
 
 def test_checked_drafts_survive_a_new_service_instance(svc, monkeypatch):
@@ -177,7 +185,7 @@ def test_checked_drafts_survive_a_new_service_instance(svc, monkeypatch):
     fake = _scripted([_call("c1", "skill_check", draft), ChatResult(content="查过了。")])
     monkeypatch.setattr(cs, "chat", fake)
     svc.run_turn(sid, "查一下这条", lambda *_a: None)
-    task = svc.task_of(sid)
+    task = _task_of(svc, sid)
     assert task.step("check").done and task.checked() == {assistant.draft_key(draft)}
 
     fresh = cs.ChatService(db_path=svc._db_path)  # noqa: SLF001
@@ -192,7 +200,7 @@ def test_checked_drafts_survive_a_new_service_instance(svc, monkeypatch):
     result = next(p for k, p in events if k == "tool_result" and p["name"] == "skill_propose")
     assert not result.get("cancelled") and sent, "新实例从任务里读回了查过的草稿，没拦"
     assert "查过的草稿 1 份" in _task_note(fake2.sent[0])
-    assert fresh.task_of(sid).step("propose").done
+    assert _task_of(fresh, sid).step("propose").done
 
 
 def test_the_optimize_task_lives_in_the_db_task(svc, monkeypatch):
@@ -219,7 +227,7 @@ def test_an_old_local_optimize_task_is_carried_into_the_db_task(svc, monkeypatch
     fake = _scripted([ChatResult(content="好。")])
     monkeypatch.setattr(cs, "chat", fake)
     svc.run_turn(sid, "继续", lambda *_a: None)
-    task = svc.task_of(sid)
+    task = _task_of(svc, sid)
     assert task.state["optimize"]["layouts"] == "order" and task.state["optimize"]["notes"] == "全是超白"
 
 
@@ -228,7 +236,7 @@ def test_deleting_the_chat_deletes_its_task(svc, monkeypatch):
     fake = _scripted([ChatResult(content="好。")])
     monkeypatch.setattr(cs, "chat", fake)
     svc.run_turn(sid, "开始", lambda *_a: None)
-    assert svc.task_of(sid) is not None
+    assert _task_of(svc, sid) is not None
     svc.delete_session(sid)
     conn = db.connect(svc._db_path)  # noqa: SLF001
     assert conn.execute("SELECT COUNT(*) FROM form_drafts WHERE form_key LIKE 'agent-task:%'").fetchone()[0] == 0

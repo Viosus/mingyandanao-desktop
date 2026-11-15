@@ -438,7 +438,7 @@ def _sandbox(*, source_first: bool, form_model: str = "", second_model: str | No
     TAPE = UsageTape(sandbox / CALL_LOG_NAME)
     client.add_usage_listener(TAPE)
     for mod, attr, value in (("bll.formats.contract_draft", "AUTO", False), ("bll.onboarding.seen", "AUTO", False),
-                             ("bll.company", "FETCH_ENABLED", False), ("bll.inbox.config", "PLANT_FETCH_ENABLED", False),
+                             ("bll.company", "FETCH_ENABLED", False),
                              ("bll.knowledge.profile", "AUTO", False), ("bll.knowledge.vectors", "AUTO_FILL", False),
                              ("bll.knowledge.vectors", "BACKGROUND", False)):
         try:

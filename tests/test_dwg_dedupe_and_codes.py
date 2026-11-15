@@ -1,11 +1,7 @@
-"""编号图去重（B6）与单行文字的 AutoCAD 格式码（B8）。
+"""单行文字的 AutoCAD 格式码（B8）。
 
-这两条用户还没报，是 2026-08-29 查第 19 条时顺带查出来的：
+用户还没报，是 2026-08-29 查第 19 条时顺带查出来的：
 
-- **编号图把每片玻璃画了两遍**：`dwg_activity._generate_numbering` 原先是
-  `SELECT … FROM material_lines ORDER BY id LIMIT 200`——不按料单过滤、不去重。
-  库里同时有「带价料单」和「提料分单」，那是同一批玻璃的两个视图。实测生成的图上
-  写着「共 150 种编号」，真实只有 73 种。与 v0.2 修掉的报价翻倍是同一族根因。
 - **TEXT 的格式码没剥**：MTEXT 走 `plain_text()` 剥了，单行 TEXT 没有那个方法。
   真实客户图纸 1936 条文字里 132 条带 `%%u`，会混进配置文字污染厚度指纹匹配。
 """
@@ -22,72 +18,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from bll.dwg.dxf_reader import strip_text_codes  # noqa: E402
-from bll.pricing.engine import pick_material_list  # noqa: E402
-from bll.store import db, stores  # noqa: E402
-from schemas.order import MaterialLine, MaterialList, MaterialSheet  # noqa: E402
-
-
-# ---------------------------------------------------------------- B6 去重
-
-def _sheet(name: str, nos: list[str]) -> MaterialSheet:
-    return MaterialSheet(sheet_name=name, lines=[
-        MaterialLine(seq=i + 1, glass_no=no, width_mm=1200, height_mm=2400, qty=1)
-        for i, no in enumerate(nos)])
-
-
-@pytest.fixture
-def conn(tmp_path):
-    c = db.connect(str(tmp_path / "erpf.db"))
-    yield c
-    c.close()
-
-
-def test_picks_one_list_not_both_views(conn) -> None:
-    """带价料单与提料分单是同一批玻璃的两个视图，只能取一份。"""
-    stores.save_material_list(
-        conn, MaterialList(has_price=False, sheets=[_sheet("分单", ["A-1", "A-2"])]),
-        order_id=1, file_id=1)
-    stores.save_material_list(
-        conn, MaterialList(has_price=True, sheets=[_sheet("带价", ["A-1", "A-2"])]),
-        order_id=1, file_id=2)
-    conn.commit()
-
-    assert conn.execute("SELECT COUNT(*) FROM material_lines").fetchone()[0] == 4
-    list_id = pick_material_list(conn)
-    n = conn.execute("SELECT COUNT(*) FROM material_lines WHERE material_list_id = ?",
-                     (list_id,)).fetchone()[0]
-    assert n == 2, "编号图会把同一片玻璃画两遍"
-
-
-def test_priced_list_wins(conn) -> None:
-    """带价版优先——它是原始版本，分单是从它删列做出来的。"""
-    stores.save_material_list(
-        conn, MaterialList(has_price=True, sheets=[_sheet("带价", ["A-1"])]),
-        order_id=1, file_id=1)
-    stores.save_material_list(
-        conn, MaterialList(has_price=False, sheets=[_sheet("分单", ["A-1"])]),
-        order_id=1, file_id=2)
-    conn.commit()
-    picked = pick_material_list(conn)
-    has_price = conn.execute("SELECT has_price FROM material_lists WHERE id = ?",
-                             (picked,)).fetchone()[0]
-    assert has_price == 1
-
-
-def test_pick_without_order_id_still_picks_one(conn) -> None:
-    """图纸页没有订单上下文，`order_id=None` 也必须只挑一份。"""
-    assert pick_material_list(conn) is None      # 空库如实返回 None
-    stores.save_material_list(
-        conn, MaterialList(has_price=False, sheets=[_sheet("甲", ["A-1"])]), file_id=1)
-    conn.commit()
-    assert pick_material_list(conn) is not None
-
-
-def test_numbering_helpers_do_not_scan_the_whole_table() -> None:
-    """守住这条：编号图取数不许对 material_lines 全表扫描（图纸页已裁，bll 层仍要守）。"""
-    src = (ROOT / "bll" / "pricing" / "engine.py").read_text(encoding="utf-8")
-    assert "FROM material_lines ORDER BY id LIMIT 200" not in src
-    assert "def pick_material_list" in src
 
 
 # ---------------------------------------------------------------- B8 格式码

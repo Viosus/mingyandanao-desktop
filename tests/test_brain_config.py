@@ -237,7 +237,9 @@ def test_the_customers_page_listens_to_created_slack_s(monkeypatch) -> None:
 
 def test_millisecond_values_stay_inside_a_qt_timer() -> None:
     """交给 QTimer 的毫秒数超过 2³¹-1，PySide 当场抛 OverflowError（实测整个程序起不来）。"""
-    from bll.brain.settings import _UPPER, QT_MAX_MS
+    from bll.brain.settings import _UPPER
+
+    QT_MAX_MS = 2 ** 31 - 1                                   # QTimer 收的最大毫秒数（有符号 32 位整数）
 
     assert _UPPER[("customers", "search_debounce_ms")] <= QT_MAX_MS
     for key in ("poll_interval_s",):

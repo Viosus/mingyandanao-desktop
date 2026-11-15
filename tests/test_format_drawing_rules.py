@@ -28,7 +28,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest  # noqa: E402
 
-from bll.formats import ai_convert, ai_form, drawing_brief  # noqa: E402
+from bll.formats import ai_convert, ai_form, drawing_brief, drawing_sheets  # noqa: E402
 from bll.formats.content import read_content, read_contents  # noqa: E402
 
 #: 图纸那一族规则里独有的一句（随包那条规则的标题；改规则时这句也要跟着改）
@@ -173,7 +173,7 @@ def test_when_the_drawing_pass_fails_the_old_single_pass_runs_and_says_so(tmp_pa
     out = ai_form.fill_doc_form(content, "contract")
 
     assert len(first) == 1 and len(second) == 1
-    assert drawing_brief.LIST_TITLE in second[0], "退回老路：图纸原文和料单一起交"
+    assert drawing_sheets.LIST_TITLE in second[0], "退回老路：图纸原文和料单一起交"
     assert drawing_brief.BRIEF_TITLE not in second[0]
     # 2026-10-15：图纸那一层没成、活照样出了——那一步没成的话只进日志，不写进说明
     assert not any("单独过一层" in f for f in out.flags), out.flags

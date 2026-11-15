@@ -243,7 +243,3 @@ RELOAD_NAME = "重新载入"
 CONFLICT_SAID = "还没存：这份表在你打开之后别处保存过。"
 COPY_GONE = "这份表在服务器上的工作副本已经不在了。"
 NOT_UPLOADED = "这份文件还没上云，网页上取不到。"
-
-
-def conflict_body(n: int) -> str:
-    return CONFLICT_BODY_SHAPE.format(n=n)

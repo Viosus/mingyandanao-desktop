@@ -26,13 +26,10 @@
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Optional
 
 #: 嗅探要读的字节数（服务器也读 16 个）
 SNIFF_BYTES = 16
-
-#: 服务器认得出的容器（`audio_files.KNOWN_CONTAINERS`，顺序同那边）
-KNOWN_CONTAINERS = ("wav", "m4a", "mp3", "aac", "amr", "ogg", "flac", "wma")
 
 #: 认不出时的那句话：服务器 `routers/meetings.py::_UNKNOWN_CONTAINER_ZH` 的前半句（后半句是下一步，2026-10-15 删）
 UNKNOWN_FORMAT_MSG = "这个录音格式认不出来"
@@ -44,7 +41,8 @@ FILE_FILTER = ("录音文件 (*.wav *.mp3 *.m4a *.mp4 *.mov *.3gp *.aac *.amr *.
 
 
 def sniff_container(head: bytes) -> Optional[str]:
-    """文件头（前 16 字节够用）→ 容器名（`KNOWN_CONTAINERS` 之一）；认不出 → None。
+    """文件头（前 16 字节够用）→ 容器名（wav / m4a / mp3 / aac / amr / ogg / flac / wma 之一，同服务器
+    `audio_files.KNOWN_CONTAINERS`）；认不出 → None。
 
     逐条照抄服务器 `audio_files.sniff_container`，**顺序有讲究**：
     RIFF..WAVE → wav；第 4～8 字节 ftyp → m4a（m4a / mp4 / mov / 3gp 同一个盒）；OggS → ogg；
@@ -73,13 +71,3 @@ def sniff_container(head: bytes) -> Optional[str]:
     if len(head) > 1 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0:
         return "mp3"
     return None
-
-
-def sniff_file(path: Any) -> Optional[str]:
-    """读文件前 16 字节再嗅；文件打不开、读不了 → None（调用方据此说「认不出」或先报别的原因）。"""
-    try:
-        with open(str(path), "rb") as fh:
-            head = fh.read(SNIFF_BYTES)
-    except OSError:
-        return None
-    return sniff_container(head)

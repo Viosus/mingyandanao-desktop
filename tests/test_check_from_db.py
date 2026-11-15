@@ -25,8 +25,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from bll.check import from_db  # noqa: E402
 from bll.check.from_db import (  # noqa: E402
-    context_from_db,
     dedupe_material_views,
     describe_inputs,
     pick_order_id,
@@ -50,6 +50,11 @@ def conn(tmp_path):
     c = db.connect(str(tmp_path / "erpf.db"))
     yield c
     c.close()
+
+
+def context_from_db(conn, order_id=None):
+    """库里的单据还原成核对输入（同 `run_check_from_db` 里那两步）。"""
+    return from_db._with_drawings(conn, order_id, from_db._load_documents(conn, order_id))  # noqa: SLF001
 
 
 def _lines(nos: list[str]) -> list[MaterialLine]:

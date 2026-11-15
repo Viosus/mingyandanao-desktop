@@ -103,13 +103,12 @@ def test_contacts_only_when_changed_and_then_the_full_list_with_ids() -> None:
     assert [c.get("id") for c in full] == [11, 12]             # 全量、带 id（服务器按 id 就地改）
     assert full[0]["decision_role"] == "拍板人"                 # 没动的那一位原样跟着回去
     assert full[1]["note"] == "管图纸和下单"
-    assert d.contacts_changed(original)
 
 
 def test_new_and_removed_contacts_are_expressed_by_the_full_list() -> None:
     original = _original()
     d = CustomerDraft.from_customer(original)
-    d.remove_contact(1)
+    del d.contacts[1]
     d.add_contact(name="赵会计", phone="139")
     full = d.diff_patch(original)["contacts"]
     assert [(c.get("id"), c["name"]) for c in full] == [(11, "王总"), (None, "赵会计")]

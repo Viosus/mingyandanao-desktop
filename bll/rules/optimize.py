@@ -35,7 +35,6 @@ KIND = "rule_optimize"
 #: 文件名单里那一行的角色：人工做的（员工开的、格式正确的那份）/ 输入（原件、料单、聊天截图…）
 ROLE_HUMAN = "human"
 ROLE_INPUT = "input"
-ROLES = (ROLE_HUMAN, ROLE_INPUT)
 #: 「开始优化」那一下就算同意了的写操作（见文件头第二条）：这种对话里不弹卡、直接跑
 CONSENTED = ("rule_trial",)
 #: 动规则的那几个工具：碰到这几类以外的规则就拦（`deny`）

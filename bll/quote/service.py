@@ -100,19 +100,6 @@ def replace_items(doc: QuoteDoc, items: list[QuoteItem]) -> None:
     auto_confirm(doc)
 
 
-def refresh_items(conn: sqlite3.Connection, doc: QuoteDoc) -> str:
-    """挂着订单的报价单按现在的料单重新取明细（本单改动里对不上的那几格照旧忽略）。返回一句结果。"""
-    if doc.order_id is None:
-        return "这份报价单没挂订单，没有料单可取。"
-    fresh = new_from_order(conn, int(doc.order_id), owner=doc.owner)
-    old_keys = {i.key for i in doc.items}
-    doc.items = fresh.items
-    keys = {i.key for i in doc.items}
-    doc.confirmed = [k for k in doc.confirmed if k in keys]
-    added, gone = len(keys - old_keys), len(old_keys - keys)
-    return f"已按现在的料单取了 {len(keys)} 行（新多出 {added} 行，少了 {gone} 行）。"
-
-
 # ---------------------------------------------------------------- 算
 
 @dataclass

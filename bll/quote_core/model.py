@@ -26,13 +26,6 @@ from .num import D
 #: 看法等级，从低到高（低的看到的少）
 VIS_ORDER = ("customer", "sales", "internal")
 
-#: 节点所在的层（参数叶子才有）
-LAYER_ZH = {"company": "公司", "customer": "客户", "quote": "本单"}
-
-#: 谁能改（参数叶子）：""=谁都不能在报价里改；sales=销售及以上；admin=只有管理员
-EDIT_LEVELS = ("", "sales", "admin")
-
-
 @dataclass
 class Source:
     """一个数的出处。`kind` 给程序认，`label` 给人看。"""
@@ -58,8 +51,8 @@ class Node:
     shown: str = ""                    # 代入数字之后的式子
     source: Source | None = None
     vis: str = "customer"
-    edit: str = ""
-    layer: str = ""
+    edit: str = ""                     # 谁能改（参数叶子）：""=谁都不能在报价里改 / sales=销售及以上 / admin=只有管理员
+    layer: str = ""                    # 节点所在的层（参数叶子才有）：company 公司 / customer 客户 / quote 本单
     default: Decimal | None = None     # 本单改之前的值（没改过时等于 value）
     floor: Decimal | None = None       # 底价（只有单价有）
     missing: str = ""                  # 算不出时写缺什么
@@ -67,10 +60,6 @@ class Node:
     residual: Decimal | None = None    # 子项显示值相加与本节点显示值差的那几分（尾差）
     note: str = ""
     flags: list[str] = field(default_factory=list)  # below_floor / overridden / ambiguous …
-
-    @property
-    def overridden(self) -> bool:
-        return "overridden" in self.flags
 
     def display(self) -> Decimal | None:
         """显示出来的那个值（按 places 五入）。"""

@@ -289,7 +289,7 @@ def remember_row(rows: list, file_id: int, name: str, seq: int, pick: dict | Non
     同一份放两次只记一次，但挪到最后——「刚放进来的」按最近那次算。`seq` = 放的时候这个对话里已经发过几句话；
     `pick` = PDF 选了页时的 {"pages": [从 0 数], "page_total": N}（2026-10-24），卡片上「核对项」勾过时多一格
     `check`（2026-11-04）；
-    `role` = 「优化转换规则」里这一份是人工做的还是输入（2026-11-01，`bll/rules/optimize.ROLES`），别的对话空着。"""
+    `role` = 「优化转换规则」里这一份是人工做的还是输入（2026-11-01，`bll/rules/optimize.ROLE_HUMAN` / `ROLE_INPUT`），别的对话空着。"""
     rows[:] = [r for r in rows if r.get("file_id") != int(file_id)]
     row = {"file_id": int(file_id), "name": str(name or ""), "seq": int(seq or 0)}
     row.update(pick or {})

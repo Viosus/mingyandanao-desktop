@@ -183,10 +183,6 @@ class CustomerDraft:
         self.contacts.append(row)
         return row
 
-    def remove_contact(self, index: int) -> None:
-        if 0 <= index < len(self.contacts):
-            del self.contacts[index]
-
     def set_primary(self, index: Optional[int]) -> None:
         """把第 index 位设成主联系人，其余一律取消——**至多一个**。index 越界或 None = 都不是主联系人。"""
         for i, c in enumerate(self.contacts):
@@ -314,7 +310,3 @@ class CustomerDraft:
             empty = CustomerDraft()
             return (self.to_create_payload() != empty.to_create_payload())
         return bool(self.diff_patch(original))
-
-    def contacts_changed(self, original: Customer) -> bool:
-        """这次保存会不会带联系人清单（带了就要先重读一次，防手机上刚改过被覆盖——页面那边的事）。"""
-        return "contacts" in self.diff_patch(original)

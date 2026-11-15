@@ -172,20 +172,13 @@ def _company_ok(target: str, parsed, server_id: str) -> tuple[bool, str]:
 
 
 def _after_install(target: str) -> None:
-    """本厂资料 / 工厂能力换了：这个进程里之前「没取到」的那句话作废（下一次用新的）。"""
+    """本厂资料换了：这个进程里之前「没取到」的那句话作废（下一次用新的）。"""
     if target == "company.yaml":
         try:
             from bll import company
 
             company.reset_fetch_state()
         except Exception:  # noqa: BLE001 - 作废不了只影响一句提示
-            pass
-    elif target == "plant.yaml":
-        try:
-            from bll.inbox import config as inbox_config
-
-            inbox_config.reset_plant_fetch()
-        except Exception:  # noqa: BLE001
             pass
 
 
@@ -408,19 +401,9 @@ def fetch_company_profile(*, transport: httpx.BaseTransport | None = None,
                       transport=transport, timeout_s=timeout_s)
 
 
-def fetch_plant_profile(*, transport: httpx.BaseTransport | None = None,
-                        timeout_s: float = 5.0) -> tuple[bool, str]:
-    """**只取工厂能力那一份**（2026-09-29）。口径同 `fetch_company_profile`：已经登录过、升级上来的
-    机器第一次跑 AI 收件箱时顺手补上（`bll/inbox/config.ensure_plant`，只在后台线程里调）。"""
-    from bll.auth.plant_provision import FETCH_PATH, TARGET_NAME, validate_plant_yaml
-
-    return _fetch_one(TARGET_NAME, FETCH_PATH, validate_plant_yaml, "工厂能力",
-                      transport=transport, timeout_s=timeout_s)
-
-
 def _fetch_one(target_name: str, fetch_path: str, validator: Validator, what: str, *,
                transport: httpx.BaseTransport | None, timeout_s: float) -> tuple[bool, str]:
-    """用留着的登录会话取回一份按公司放的配置（本厂资料 / 工厂能力共用，别各写一份）。"""
+    """用留着的登录会话取回一份按公司放的配置（`fetch_company_profile` 取本厂资料走它）。"""
     from bll.auth import service
     from bll.auth.auth_provision import base_url_allowed
 

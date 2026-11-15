@@ -223,13 +223,9 @@ def test_sidebar_key_and_label():
     assert owner_of("outsource") == "outsource" and label_of("outsource") == "外协管理"
 
 
-def test_counts_and_lookups(lib, as_user):
+def test_counts(lib, as_user):
     conn, ids, files = lib
     as_user(SHARER)
     fs.set_shares(conn, ids["a"], [files["a1"], files["a2"]], ["wx"])
     fs.set_shares(conn, ids["b"], [files["b1"]], ["wx2"])
     assert fs.shared_counts(conn, ids.values()) == {ids["a"]: 2, ids["b"]: 1}
-    assert fs.orders_shared_to(conn, "wx") == [ids["a"]] and fs.orders_shared_to(conn, "nobody") == []
-    assert fs.files_shared_to(conn, "wx") == {files["a1"], files["a2"]}
-    assert fs.files_shared_to(conn, "wx", ids["b"]) == set()
-    assert fs.forget_user(conn, "wx") == 2 and fs.shared_counts(conn, ids.values()) == {ids["b"]: 1}

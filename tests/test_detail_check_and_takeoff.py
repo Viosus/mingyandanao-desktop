@@ -104,13 +104,13 @@ def test_contract_rows_stay_untouched_by_the_size_less_rows(tmp_path):
 # ---------------------------------------------------------------- 核对
 
 def _report(box1, box2) -> tuple:
-    from bll.check import orchestrate
+    from bll.check import from_files, orchestrate
 
     run = orchestrate.run_boxes([("核对框 1", box1), ("核对框 2", box2)], use_ai=False)
     assert not run.error, run.error
     rows = [f.model_dump() for f in run.report.findings]
     text = orchestrate.report_text(rows, rules=run.report.checked_rules, tallies=run.report.tallies,
-                                   scope=orchestrate.scope_of(run.boxes), focus_lines=run.focus_lines)
+                                   scope=from_files.describe_boxes(run.boxes), focus_lines=run.focus_lines)
     return run, text
 
 

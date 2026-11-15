@@ -250,7 +250,7 @@ def test_check_report_batch_keeps_file_ids_and_severity_order(conn):
 
 
 def test_save_quote_of_169_lines(conn):
-    from bll.pricing.engine import Quote, QuoteLine, TraceStep, load_quote, save_quote, save_quote_versioned
+    from bll.pricing.engine import Quote, QuoteLine, TraceStep, save_quote_versioned
 
     conn.execute("INSERT INTO orders(contract_no) VALUES('HT-Q')")
     oid = conn.execute("SELECT id FROM orders").fetchone()[0]
@@ -265,12 +265,13 @@ def test_save_quote_of_169_lines(conn):
     qid, version = save_quote_versioned(c, q, note="首版")
     assert c.trips <= 10, c.sqls
     assert version == 1
-    assert save_quote(conn, q) != qid                       # 老接口仍只回 id
+    assert save_quote_versioned(conn, q)[0] != qid
     assert conn.execute("SELECT MAX(version) FROM quotes").fetchone()[0] == 2
-    back = load_quote(conn, qid)
-    assert [ln.glass_no for ln in back.lines] == [f"BL-{i}" for i in range(169)]
-    assert back.lines[5].needs_input and back.lines[5].reason == "缺单价"
-    assert back.lines[7].trace[0].detail == "第 7 行"
+    back = conn.execute("SELECT glass_no, needs_input, reason, trace_json FROM quote_lines"
+                        " WHERE quote_id = ? ORDER BY id", (qid,)).fetchall()
+    assert [r["glass_no"] for r in back] == [f"BL-{i}" for i in range(169)]
+    assert back[5]["needs_input"] and back[5]["reason"] == "缺单价"
+    assert json.loads(back[7]["trace_json"])[0]["detail"] == "第 7 行"
 
 
 # ---------------------------------------------------------------- 读：按 IN 分批

@@ -25,7 +25,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 import sys
 import unicodedata
@@ -423,9 +422,3 @@ def run(obj, *, source_text: str, rules_text: str = "", protected=(), model: str
     if no_price:
         res.flags.append(f"这几行换了种类，原文的报价里取不出单价，空着：{'、'.join(no_price)}。")
     return merged, res
-
-
-def record_line(res: Regroup) -> str:
-    """一行回执（给真跑脚本与运行记录看）。"""
-    return json.dumps({"ran": res.ran, "done": res.done, "said": res.said, "marked": res.marked,
-                       "why": res.why, "no_price": res.no_price}, ensure_ascii=False)

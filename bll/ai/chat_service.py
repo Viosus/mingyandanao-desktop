@@ -551,21 +551,6 @@ class ChatService:
         finally:
             conn.close()
 
-    def task_of(self, session_id: int):
-        """这个对话的任务（给界面摆进度用）；没有、读不出回 None。"""
-        from bll.agent import tasks as agent_tasks
-
-        try:
-            conn = self._connect()
-        except DbUnavailable:
-            return None
-        try:
-            return agent_tasks.load(conn, session_id)
-        except Exception:  # noqa: BLE001
-            return None
-        finally:
-            conn.close()
-
     def _task_record(self, state, name: str, result: str, ok: bool) -> None:
         """一次工具调用之后记账：对上哪一步、做成没有；`skill_check` 之后把查过的草稿指纹一起存。存不下只进 stderr。"""
         task = getattr(state, "agent_task", None)
@@ -899,13 +884,6 @@ class ChatService:
         conn = self._connect()
         try:
             return delete_session_rows(conn, session_id)
-        finally:
-            conn.close()
-
-    def list_sessions(self) -> list[dict]:
-        conn = self._connect()
-        try:
-            return _sessions(conn)
         finally:
             conn.close()
 

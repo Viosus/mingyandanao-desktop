@@ -84,7 +84,6 @@ _META_RE = re.compile(r"^-\s*(适用|版式|阶段|单据|客户|命中词|级�
 _LABEL_FIELD = {"适用": "feature", "版式": "layout", "阶段": "stage", "单据": "doc_kind",
                 "客户": "customer", "命中词": "match_terms", "级别": "priority",
                 "类型": "kind", "状态": "status", "来源": "source_ref"}
-_FIELD_LABEL = {v: k for k, v in _LABEL_FIELD.items()}
 
 #: 旧的转换规则文件（2026-10-05，文件头末段）：认出来时「从文件导入」两个页签说的那一句（事实，不接下一步，铁律 12）
 OLD_RULES_SAID = "这份是旧的转换规则文件，这里不收，一条都没存。"

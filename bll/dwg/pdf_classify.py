@@ -85,12 +85,6 @@ class PdfKind:
     def zh(self) -> str:
         return KIND_ZH.get(self.kind, self.kind)
 
-    @property
-    def convertible(self) -> bool:
-        """能不能转 CAD。扫描件与「扫描图上描过线」一律不能——它们的内容在位图里，
-        转出来只会是一张缺了主体的空图（假成功比转不了糟）。"""
-        return self.kind in ("pdf_vector", "pdf_text") and not self.error
-
 
 def load_params(overrides: dict | None = None) -> dict:
     """缺省 ← `config/dwg.yaml` 的 `pdf_classify` 段 ← 调用方 overrides。

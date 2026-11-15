@@ -93,7 +93,7 @@ def test_legacy_snapshot_differs_from_the_template_only_in_the_level():
 
 def test_a_frozen_copy_of_the_old_template_does_not_override_the_new_defaults():
     """装机时抄出来的老清单（逐字是老模板）不许把加工选项盖回必答；人改过的（哪怕一个字）照人的来。"""
-    from bll.inbox.config import _drop_legacy_items
+    from bll.inbox.config import _drop_legacy
 
     frozen = {"items": {k: dict(v) for k, v in LEGACY_ITEMS.items()}}
     frozen["items"]["gas"]["label"] = "充氩"          # 人改过这一项
@@ -102,7 +102,7 @@ def test_a_frozen_copy_of_the_old_template_does_not_override_the_new_defaults():
     assert specs["sealant"].required is False and specs["fly_edge"].required is False
     assert specs["gas"].required is True and specs["gas"].label == "充氩"
     assert specs["sizes"].important
-    assert "sealant" not in _drop_legacy_items(frozen)["items"]
+    assert "sealant" not in _drop_legacy(frozen)["items"]
 
 
 # ======================================================================= 3. 加工选项缺省可不填

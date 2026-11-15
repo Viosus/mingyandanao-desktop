@@ -118,8 +118,7 @@ def test_no_sqlite_only_null_safe_equality():
     `?` 已经被换成 `%s`，语法错要到真库才炸。共库后凡是挂到某一单的合同/料单一律入库失败，
     contracts / material_lists / material_lines 全 0 行，用户看到「导进去了但什么都没有」。
 
-    要按 order_id 匹配就用 `bll/store/stores.py::_order_scope`：None 出 `IS NULL`，
-    有值出 `= ?`，两个引擎都认。
+    要按可能为 None 的值匹配就分开写：None 写 `列 IS NULL`，有值写 `列 = ?`，两个引擎都认。
     """
     # 尾部不能加 \b：`?` 后面通常跟空格或右括号，两边都不是词字符，\b 不成立会整条漏掉。
     bad = re.compile(r"\bIS\s+(?:NOT\s+)?(?:\?|%s)", re.IGNORECASE)
