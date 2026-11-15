@@ -6908,7 +6908,10 @@ tools/ 里已跑完的两份一次性脚本（`erp_assistant_folders_to_jx.py` 1
 前端、手机服务端（只调 `/api/bridge/*`）、服务器自己（`/api/internal/adopt`、`/api/health`）都不调的只有两个，删了：`POST /api/quote/clear`、
 `GET /api/format/products/{pid}/content`（转出来的文件下载一律走 `preview/src/staged-<号>/content`）；仓库根上那 167 个测试残留目录删了、
 `.gitignore` 挡住（`/erpf-selftest-*/` `/erpf_pytest_session_*/` `/tmp*/` `/pytest-of-*/`）。**AI 引导填设备参数要做**（`capability.missing_params`
-照旧在 `RESERVED`）：用户说「现在根本不知道有哪些参数是要问客户要的、对公司来讲什么是重要的」，先做联网调查，见 `docs/设备参数调研_20261115.md`。
+照旧在 `RESERVED`）：用户说「现在根本不知道有哪些参数是要问客户要的、对公司来讲什么是重要的」，先做联网调查，报告 `docs/设备参数调研/reports/玻璃深加工厂设备参数调研.md`（五路笔记在同目录 `research_notes/`）：
+要点——热端三台（平钢化炉、高压釜、中空线）最先卡单；规格上限随薄玻璃、镀膜、充气、总厚往下压，只记一个最大值会判宽；
+国标不给「能做多大」，3C 证书范围（CNCA-C13-01:2026）是骨架里没有的一类；**骨架里 `radius_min`、`lowe_ok`、`hole_min`、`autoclave_long`、
+`four_edge_fine` 五格 `judge_line` 一次都不比**，加字段之前先补比较；问卷先读文件、第一批只问瓶颈十来题、其余按单懒加载、最后拿本厂完单回测。
 `HistoryView._row_texts` 与眼睛表情的 `api` 那一档（只给探针用，留着不碍事）。销售服务端那份 `quote_core` 拷贝里还有这次删掉的几个没人调的名字，下次 `tools/sync_quote_core.py` 同步就去掉了。
 
 ## 网页版（2026-10-26 起，代码地图 `docs/claude/平台/29-网页版.md`）
