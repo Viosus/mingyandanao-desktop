@@ -205,6 +205,163 @@ def _make_long_filler(folder: Path) -> Path:
 _MAKERS = {"photo_table": _make_photo_table, "long_filler": _make_long_filler}
 
 
+# ---------------------------------------------------------------- 每次调模型花了多少（2026-11-15）
+#
+# 用户问「百炼的欠费都是在哪里花的 token？」——查下来转格式这一路的 token 数从没记过，只能按字数估；用户「可以做」
+# 之后：沙箱真跑接上 `llm_client` 的用量回调，每真发一次请求记一行进沙箱里的 `模型调用记录.log`（`UsageTape`），
+# 每一份样本 / 每一组比对组的结果里带一段「用量」（`tally`），跑完再打一个合计。
+
+#: 沙箱里逐次记用量的回执（jsonl，一次请求一行）
+CALL_LOG_NAME = "模型调用记录.log"
+
+#: 元 / 百万 token（输入, 输出）。**只用来估**：2026-10-25 查百炼价格页记下的（CLAUDE.md「deepseek-v4.1-flash 适用场景
+#: 调查」那条），没算命中缓存的折扣、没算按输入长短分段的价；准的数只在百炼控制台「费用中心 · 账单详情」。
+#: 不在这张表上的模型只报 token、不估钱
+PRICES = {
+    "qwen3.8-max": (12.0, 36.0),
+    "qwen3.8-flash": (0.8, 2.7),
+    "kimi-k3": (20.0, 100.0),
+    "deepseek-v4.1-flash": (2.0, 8.0),
+}
+
+
+def _int(value) -> int | None:
+    try:
+        return None if value is None else int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def call_row(event: dict) -> dict:
+    """`llm_client` 的一份用量事件 → 记进回执的那一行（只记数与名字，不记提示词与回答）。"""
+    from bll import clock
+
+    usage = event.get("usage") or {}
+    details = usage.get("completion_tokens_details") if isinstance(usage, dict) else None
+    cached = usage.get("prompt_tokens_details") if isinstance(usage, dict) else None
+    row = {
+        "时间": clock.now_str(),
+        "种类": {"embed": "向量", "parsex": "文档解析"}.get(event.get("kind"))
+                or ("看图" if event.get("vision") else "文字"),
+        "模型": event.get("model") or "",
+        "秒": event.get("seconds"),
+        "结束": event.get("finish") or "",
+    }
+    pin, pout = _int(usage.get("prompt_tokens")), _int(usage.get("completion_tokens"))
+    if _int(usage.get("pages")) is not None:
+        row["页数"] = _int(usage.get("pages"))           # ParseX 按页计，不是 token（单价不在 PRICES 里，不估钱）
+    elif pin is not None or pout is not None:
+        row["输入token"] = pin or 0
+        row["输出token"] = pout or 0
+        if isinstance(details, dict) and _int(details.get("reasoning_tokens")):
+            row["思考token"] = _int(details.get("reasoning_tokens"))
+        if isinstance(cached, dict) and _int(cached.get("cached_tokens")) is not None:
+            row["命中缓存token"] = _int(cached.get("cached_tokens"))
+        price = PRICES.get(row["模型"])
+        if price:
+            row["估算元"] = round(((pin or 0) * price[0] + (pout or 0) * price[1]) / 1e6, 4)
+    else:
+        row["用量"] = "平台没报"
+    if event.get("finish") == "error":
+        row["状态码"] = event.get("status") or 0
+        if event.get("code"):
+            row["错误码"] = event.get("code")
+    return row
+
+
+class UsageTape:
+    """接在 `llm_client.add_usage_listener` 上：每一次请求记一行，内存里留一份、`path` 给了就同时追加进那份回执。
+    回调会在填表两遍并着跑的几条线程上被叫，所以加锁。写不下去只打一行，绝不抛（记账不许把真跑弄失败）。"""
+
+    def __init__(self, path: Path | None = None) -> None:
+        import threading
+
+        self.path = path
+        self.rows: list[dict] = []
+        self._lock = threading.Lock()
+
+    def __call__(self, event: dict) -> None:
+        row = call_row(event)
+        with self._lock:
+            self.rows.append(row)
+            if self.path is None:
+                return
+            try:
+                with open(self.path, "a", encoding="utf-8-sig", newline="\n") as f:
+                    f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            except OSError as exc:
+                print(f"（{self.path.name} 记不下来：{exc!r}）", file=sys.stderr, flush=True)
+
+    def mark(self) -> int:
+        with self._lock:
+            return len(self.rows)
+
+    def since(self, mark: int) -> list[dict]:
+        with self._lock:
+            return list(self.rows[mark:])
+
+
+#: `_sandbox` 接上的那一卷（不在沙箱里跑时 `main` 也接一卷只记内存的）
+TAPE: UsageTape | None = None
+
+
+def tally(rows: list[dict]) -> dict:
+    """几行调用记录 → 按模型合计：调用几次、没成几次、看图几次、输入 / 输出 token、没报用量几次、估算多少元。
+    有一次没报用量，估算的钱就是少算了的（照实写在「没报用量」里，不当 0 补）。"""
+    models: dict[str, dict] = {}
+    for row in rows:
+        m = models.setdefault(row.get("模型") or "（没写模型）", {
+            "调用": 0, "没成": 0, "看图": 0, "输入token": 0, "输出token": 0, "没报用量": 0, "估算元": 0.0})
+        m["调用"] += 1
+        if row.get("结束") == "error":
+            m["没成"] += 1
+            why = row.get("错误码") or (f"HTTP {row['状态码']}" if row.get("状态码") else "连不上")
+            reasons = m.setdefault("没成原因", {})
+            reasons[why] = reasons.get(why, 0) + 1
+        m["看图"] += row.get("种类") == "看图"
+        if "输入token" in row:
+            m["输入token"] += int(row.get("输入token") or 0)
+            m["输出token"] += int(row.get("输出token") or 0)
+        elif "页数" in row:
+            m["页数"] = m.get("页数", 0) + int(row.get("页数") or 0)
+        elif row.get("结束") != "error":
+            m["没报用量"] += 1
+        if row.get("估算元") is not None:
+            m["估算元"] += float(row["估算元"])
+    for name, m in models.items():
+        m["估算元"] = round(m["估算元"], 2) if name in PRICES else None
+    total = {k: sum(int(m[k]) for m in models.values())
+             for k in ("调用", "没成", "看图", "输入token", "输出token", "没报用量")}
+    priced = [m["估算元"] for m in models.values() if m["估算元"] is not None]
+    total["估算元"] = round(sum(priced), 2)
+    total["有模型没单价"] = any(m["估算元"] is None for m in models.values())
+    return {"合计": total, "按模型": models}
+
+
+def tally_lines(t: dict) -> list[str]:
+    """`tally` 的结果 → 几行给人看的字。"""
+    out = []
+    for name, m in sorted((t.get("按模型") or {}).items(), key=lambda kv: -(kv[1]["估算元"] or 0)):
+        bits = [f"{m['调用']} 次" + (f"（看图 {m['看图']}）" if m["看图"] else "")]
+        if "页数" in m:
+            bits.append(f"{m['页数']} 页")
+        if m["输入token"] or m["输出token"] or "页数" not in m:
+            bits.append(f"输入 {m['输入token']:,} / 输出 {m['输出token']:,} token")
+        if m["没成"]:
+            why = "、".join(f"{k} {v}" for k, v in sorted((m.get("没成原因") or {}).items(), key=lambda kv: -kv[1]))
+            bits.append(f"没成 {m['没成']} 次" + (f"（{why}）" if why else ""))
+        if m["没报用量"]:
+            bits.append(f"{m['没报用量']} 次平台没报用量")
+        bits.append(f"约 {m['估算元']} 元" if m["估算元"] is not None else "没单价、不估钱")
+        out.append(f"{name}：" + "，".join(bits))
+    tot = t.get("合计") or {}
+    if tot.get("调用"):
+        out.append(f"合计：{tot['调用']} 次，约 {tot['估算元']} 元"
+                   + ("（有模型没单价，没算进去）" if tot.get("有模型没单价") else "")
+                   + "；按 2026-10-25 的单价估，没算缓存折扣，准的看百炼控制台费用中心")
+    return out
+
+
 #: 真跑测试用的模型配置（2026-10-24 用户拍板「测试全部走 jxqc 的 api key，这条要写进配置文件」）：与下发给所有公司的
 #: `llm.yaml` 分开记账，形状一样，放在数据盘同一个目录。量法、探针、对比一律只认它；没有这份就停，不悄悄用下发的那把
 TEST_LLM_NAME = "llm.test.yaml"
@@ -274,6 +431,12 @@ def _sandbox(*, source_first: bool, form_model: str = "", second_model: str | No
     import bll.ai.llm_client as client
 
     client.load_llm_config = lambda: real_llm
+    # 每真发一次请求记一行进沙箱里的回执（2026-11-15，`UsageTape`）
+    global TAPE
+    if TAPE is not None:
+        client.remove_usage_listener(TAPE)
+    TAPE = UsageTape(sandbox / CALL_LOG_NAME)
+    client.add_usage_listener(TAPE)
     for mod, attr, value in (("bll.formats.contract_draft", "AUTO", False), ("bll.onboarding.seen", "AUTO", False),
                              ("bll.company", "FETCH_ENABLED", False), ("bll.inbox.config", "PLANT_FETCH_ENABLED", False),
                              ("bll.knowledge.profile", "AUTO", False), ("bll.knowledge.vectors", "AUTO_FILL", False),
@@ -675,7 +838,8 @@ def main() -> int:
                     help="填表第一遍换哪个模型（formats.yaml 的 model.form；对比 kimi 与 qwen 用）；只在 --sandbox 下管用")
     ap.add_argument("--second-model", default=None,
                     help="第二遍用哪个模型（空串 = 两遍同一个模型，备选也清掉）；只在 --sandbox 下管用")
-    ap.add_argument("--no-twice", action="store_true", help="关掉跑两遍比一比（只量第一遍那个模型）；只在 --sandbox 下管用")
+    ap.add_argument("--no-twice", "--once", dest="no_twice", action="store_true",
+                    help="关掉跑两遍比一比、只跑一遍（只量第一遍那个模型，花费约三分之一）；只在 --sandbox 下管用")
     ap.add_argument("--shared-key", action="store_true",
                     help="用下发给所有公司的 llm.yaml 那把 key（缺省只认测试那把 llm.test.yaml）；只在 --sandbox 下管用")
     ap.add_argument("--no-direct-pdf", action="store_true",
@@ -708,13 +872,24 @@ def main() -> int:
         print(f"没有名字含「{args.case}」的样本。有的是：" + "、".join(c["name"] for c in CASES))
         return 2
 
+    global TAPE
+    if TAPE is None:
+        # 不在沙箱里也记一卷，只在内存里（不往真数据盘写回执）
+        from bll.ai import llm_client as client
+
+        TAPE = UsageTape(None)
+        client.add_usage_listener(TAPE)
+    start = TAPE.mark()
     rows = []
     for case in cases:
         for i in range(max(1, args.repeat)):
             print(f"跑 {case['name']}" + (f"（第 {i + 1} 遍）" if args.repeat > 1 else "") + " …",
                   flush=True)
+            mark = TAPE.mark()
             row = run_case(case, verify=not args.no_verify)
             row["逐格核对"] = "关" if args.no_verify else "开"
+            row["跑两遍"] = "关" if args.no_twice else "开"
+            row["用量"] = tally(TAPE.since(mark))
             rows.append(row)
             print(json.dumps(row, ensure_ascii=False, indent=1))
 
@@ -726,6 +901,11 @@ def main() -> int:
     print("\n逐条规矩（「模型没守住」查的是模型原样交回的，「产物上还错」查的是最后要印的）：")
     for line in _rule_table(rows):
         print("  " + line)
+    print("\n这一轮调模型花了多少：")
+    for line in tally_lines(tally(TAPE.since(start))) or ["一次都没调到模型"]:
+        print("  " + line)
+    if TAPE.path is not None:
+        print(f"  逐次记在 {TAPE.path}")
     lost = [r for r in rows if r.get("遗忘")]
     if lost:
         print("\n上下文遗忘（人这一次交代的走到最后还在不在）：")

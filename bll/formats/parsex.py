@@ -316,6 +316,14 @@ def _done(got: ParseText, started: float, name: str, why: str) -> ParseText:
     if got.note == STOPPED:
         return got
     try:
+        from bll.ai import llm_client
+
+        # 沙箱真跑逐次记账（2026-11-15，`llm_client` 的用量回调；生产里没人接）
+        llm_client.report_usage(kind="parsex", model="parsex", seconds=got.seconds,
+                                usage={"pages": got.pages} if got.ok else {}, finish="stop" if got.ok else "error")
+    except Exception as exc:  # noqa: BLE001 - 记账不能拦住读文件
+        print(f"[parsex] 用量回调: {exc!r}", file=sys.stderr, flush=True)
+    try:
         from bll.ai import usage_log
 
         usage_log.record(session_id=0, round_no=0, model="parsex", profile="parsex", usage={},

@@ -448,6 +448,62 @@ def _send(client: httpx.Client, request: httpx.Request, *, stream: bool,
     return _Sender(client, request, stream).wait(lambda: _stop_requested(watch, should_stop))
 
 
+# ---------- 用量回调（2026-11-15）----------
+#
+# 由来：用户问「百炼的欠费都是在哪里花的 token？」，查下来**转格式这一路的 token 数从没记过**——平台每次都回了
+# `usage`（`ChatResult.usage`），只有明言AI 的对话记进了 `对话用量记录.log`，一次转合同调了十来次模型（填表两遍、
+# 看图两遍、写法整理、合议、复查……）各花了多少只能按字数估。用户「可以做」之后，沙箱真跑（`tools/measure_doc_fill.py`
+# 的 `--sandbox`、`tools/run_compare_groups.py`）接上这个回调、逐次记进沙箱里的回执。
+#
+# 口径：**缺省一个都没有**——生产里没人接，`chat` / `embed` 的行为与请求一个字节不变；接上的回调每真发一次请求
+# （含 5xx 自动再试、改了参数重发的那一次）叫一遍，拿到的是一份事件 dict 的副本：
+#   kind（chat / embed / parsex）、model、vision、usage（平台回的原样，**空 = 不知道，不是 0**）、seconds、
+#   finish（stop / length / stopped / tool_calls…，没成是 error）、status（没成时的 HTTP 状态码，连不上是 0）、
+#   code（没成时平台的错误码，`_error_code` 那种写法，如 arrearage）。
+# mock 不叫（没打网）。回调里抛什么都吞掉、只打一行——记账绝不能把一次调用弄失败；回调可能在任何线程上被叫，
+# 要线程安全由回调自己管。
+
+_USAGE_LISTENERS: list = []
+_USAGE_LOCK = threading.Lock()
+
+
+def add_usage_listener(fn) -> None:
+    """接上一个用量回调（同一个接两次只算一次）。"""
+    with _USAGE_LOCK:
+        if fn not in _USAGE_LISTENERS:
+            _USAGE_LISTENERS.append(fn)
+
+
+def remove_usage_listener(fn) -> None:
+    """摘掉一个用量回调（没接过也不报错）。"""
+    with _USAGE_LOCK:
+        if fn in _USAGE_LISTENERS:
+            _USAGE_LISTENERS.remove(fn)
+
+
+def _tell_usage(*, kind: str, model: str, vision: bool, seconds: float, usage: dict | None = None,
+                finish: str = "", error: "LlmError | None" = None) -> None:
+    with _USAGE_LOCK:
+        listeners = list(_USAGE_LISTENERS)
+    if not listeners:
+        return
+    event = {"kind": kind, "model": str(model or ""), "vision": bool(vision), "seconds": round(float(seconds), 2),
+             "usage": dict(usage or {}), "finish": "error" if error is not None else str(finish or ""),
+             "status": int(getattr(error, "status", 0) or 0) if error is not None else 0,
+             "code": _error_code(getattr(error, "upstream", "")) if error is not None else ""}
+    for fn in listeners:
+        try:
+            fn(dict(event))
+        except Exception as exc:  # noqa: BLE001 - 记账绝不能把一次调用弄失败
+            print(f"[llm] 用量回调出错（不影响本次）: {exc!r}", file=sys.stderr, flush=True)
+
+
+def report_usage(*, kind: str, model: str, seconds: float, usage: dict | None = None, finish: str = "") -> None:
+    """不走 `chat` / `embed`、但同样花这个账户的钱的调用自己报一次（ParseX 文档解析，`bll/formats/parsex.py`）。
+    `usage` 里放它自己的计量（ParseX 是 `pages`）；没成 `finish="error"`。"""
+    _tell_usage(kind=kind, model=model, vision=False, seconds=seconds, usage=usage, finish=finish)
+
+
 # ---------- 主调用 ----------
 
 def chat(
@@ -546,9 +602,12 @@ def chat(
     attempt = 0
     fixed_params = False
     while True:
+        t_call = time.monotonic()
         try:
-            return _call_once(base_url, api_key, payload, timeout_s, use_vision, stream_cb, should_stop)
+            result = _call_once(base_url, api_key, payload, timeout_s, use_vision, stream_cb, should_stop)
         except LlmError as e:
+            _tell_usage(kind="chat", model=payload["model"], vision=use_vision,
+                        seconds=time.monotonic() - t_call, error=e)
             if e.status == 400 and not fixed_params and _param_fix(payload, e.upstream):
                 # 400 也是在状态行上回的，一个字都没交给 stream_cb，改了参数再发不会交两遍
                 fixed_params = True
@@ -563,6 +622,10 @@ def chat(
                 print(f"[llm] model={model} vision={use_vision} 等着再试时已要求停止，没再发请求",
                       file=sys.stderr, flush=True)
                 return ChatResult(finish_reason="stopped")
+        else:
+            _tell_usage(kind="chat", model=payload["model"], vision=use_vision,
+                        seconds=time.monotonic() - t_call, usage=result.usage, finish=result.finish_reason)
+            return result
 
 
 #: 本次运行里学到的「这个模型不认哪个参数」：模型名 → 要改的（`drop_thinking`：去掉 enable_thinking；`temperature`：钉成这个数）。
@@ -897,14 +960,23 @@ def _embed_batch(base_url: str, api_key: str, model: str, dims: int, texts: list
     except httpx.HTTPError as e:
         print(f"[llm] embed model={model} n={len(texts)} 耗时={time.monotonic() - t0:.1f}s"
               f" 结果=连接失败:{e.__class__.__name__}", file=sys.stderr, flush=True)
-        raise LlmError(_conn_error_text(e, False, timeout_s=timeout_s,
-                                        waited_s=time.monotonic() - t0)) from e
+        err = LlmError(_conn_error_text(e, False, timeout_s=timeout_s, waited_s=time.monotonic() - t0))
+        _tell_usage(kind="embed", model=model, vision=False, seconds=time.monotonic() - t0, error=err)
+        raise err from e
     print(f"[llm] embed model={model} n={len(texts)} 耗时={time.monotonic() - t0:.1f}s"
           f" 状态={resp.status_code}", file=sys.stderr, flush=True)
     if resp.status_code != 200:
         print(f"[llm] 上游非 200 响应体: {resp.text[:500]}", file=sys.stderr, flush=True)
-        raise LlmError(_http_error_text(resp.status_code),
-                       retryable=_http_retryable(resp.status_code, resp.text))
+        err = LlmError(_http_error_text(resp.status_code), retryable=_http_retryable(resp.status_code, resp.text),
+                       status=resp.status_code, upstream=resp.text)
+        _tell_usage(kind="embed", model=model, vision=False, seconds=time.monotonic() - t0, error=err)
+        raise err
+    try:
+        usage = resp.json().get("usage")
+        _tell_usage(kind="embed", model=model, vision=False, seconds=time.monotonic() - t0,
+                    usage=usage if isinstance(usage, dict) else {}, finish="stop")
+    except (AttributeError, ValueError):
+        pass
     try:
         rows = resp.json()["data"]
         rows = sorted(rows, key=lambda r: int(r.get("index", 0)))
