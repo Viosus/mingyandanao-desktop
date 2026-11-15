@@ -6902,10 +6902,14 @@ activity / ui 里留下没人用的转引别名；只剩测试在调的老接口
 一次都没跑过——后一条改名 `…_mid_import_upload_asks_first`，两条都过。
 ⑤ **这台机器的沙箱只让原生 Python 往主工作树里写文件**：别的工作树里 pytest 起不来（tmp、%TEMP% 都是 Errno 13），`tempfile` 退到当前目录，
 所以仓库根上会攒 `erpf-selftest-*` / `erpf_pytest_session_*` / `tmp*` 这些临时目录（git 状态里看得到，是测试残留，不是谁的改动）。
-**留给用户定、没动的**：`capability.missing_params` 与 plant.yaml 每个参数的 `ask`（设备参数问答的预留框架，一直没接）；tools/ 里已跑完的一次性脚本
-（`erp_assistant_folders_to_jx.py` 10-25 已 `--apply`、`rules_widen_20261105.py` 11-05 已写公司库）；网页前端不再调的两个接口
-（`POST /api/quote/clear`、`GET /api/format/products/{pid}/content`，只有测试在调；手机端在别的仓库，没查全）；`HistoryView._row_texts` 与眼睛表情的
-`api` 那一档（只给探针用，留着不碍事）。销售服务端那份 `quote_core` 拷贝里还有这次删掉的几个没人调的名字，下次 `tools/sync_quote_core.py` 同步就去掉了。
+**同日用户拍板之后又删的**（「一次性脚本都可以删了。临时目录也都可以删了。网页不调用的接口也删了，免的上线以后被抓把柄」）：
+tools/ 里已跑完的两份一次性脚本（`erp_assistant_folders_to_jx.py` 10-25 已 `--apply`，连同它的测试；`rules_widen_20261105.py` 11-05 已写公司库），
+还没跑的 `rules_split_20261114.py` / `rules_naming_20261114.py`、要等各机升级再跑的 `kb_attach_originals.py` 留着；网页版 318 个接口逐个对过前端，
+前端、手机服务端（只调 `/api/bridge/*`）、服务器自己（`/api/internal/adopt`、`/api/health`）都不调的只有两个，删了：`POST /api/quote/clear`、
+`GET /api/format/products/{pid}/content`（转出来的文件下载一律走 `preview/src/staged-<号>/content`）；仓库根上那 167 个测试残留目录删了、
+`.gitignore` 挡住（`/erpf-selftest-*/` `/erpf_pytest_session_*/` `/tmp*/` `/pytest-of-*/`）。**AI 引导填设备参数要做**（`capability.missing_params`
+照旧在 `RESERVED`）：用户说「现在根本不知道有哪些参数是要问客户要的、对公司来讲什么是重要的」，先做联网调查，见 `docs/设备参数调研_20261115.md`。
+`HistoryView._row_texts` 与眼睛表情的 `api` 那一档（只给探针用，留着不碍事）。销售服务端那份 `quote_core` 拷贝里还有这次删掉的几个没人调的名字，下次 `tools/sync_quote_core.py` 同步就去掉了。
 
 ## 网页版（2026-10-26 起，代码地图 `docs/claude/平台/29-网页版.md`）
 

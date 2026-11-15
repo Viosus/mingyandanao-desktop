@@ -15,7 +15,7 @@
   按图上的比例那两步式）先交回问题，浏览器问完带着答案再交一次；定好了就排进这个人的队（一次转一条）；
 - `GET format/queue`：队与转出来的文件；`POST format/queue/{n}/stop|drop|answers`、`GET format/queue/{n}/asks`（待补 N 格那一扇）；
 - `GET format/table`、`POST format/table/cell|tick|reviewed`：逐格核对识别结果；`POST format/save_material`：存为本单料单；
-- `POST format/products/save`：存进本单（云文件夹，后台）；`GET format/products/{id}/content`：下载；
+- `POST format/products/save`：存进本单（云文件夹，后台）；下载走 `preview/src/staged-<号>/content`（转出来的文件挂在暂存号上）；
   `POST format/products/{id}/erp`：录入 ERP（先回显原值，点了才存）；`GET format/compare`、`GET format/compare/side`：对照；
 - `POST format/template`：「其他」那张空白表；`GET format/order_files`：从这一单的文件里选（含云端，产物也列）；
 - `POST format/rules`：「转换规则」小窗摆哪一类、列哪几条；
@@ -29,10 +29,8 @@
 from __future__ import annotations
 
 from pathlib import Path
-from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query, Request
-from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from web.server import staging
@@ -1370,27 +1368,6 @@ def products_to_folder(body: ProductsToFolderBody, request: Request, user: WebUs
 
     return {"job_id": state.jobs.submit(user.key, "format_products_to_folder", work, heavy=True).id,
             "said": ft.products_saving_started(len(made))}
-
-
-@router.get("/format/products/{pid}/content")
-def product_content(pid: str, request: Request, inline: bool = Query(False), user: WebUser = Depends(current_user)):
-    from web.server.routers.resources import INLINE_TYPES
-
-    sess = session_of(request.app.state.brain, user)
-    prod = sess.product(pid)
-    if prod is None or not Path(prod.path).is_file():
-        raise not_found("这份文件已经不在了。")
-    name = prod.name
-    ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
-    show_inline = bool(inline) and ext in INLINE_TYPES
-    import mimetypes
-
-    media = INLINE_TYPES.get(ext) if show_inline else (mimetypes.guess_type(name)[0] or "application/octet-stream")
-    ascii_name = name.encode("ascii", "replace").decode("ascii").replace('"', "_")
-    headers = {"Content-Disposition": f"{'inline' if show_inline else 'attachment'}; filename=\"{ascii_name}\"; "
-                                      f"filename*=UTF-8''{quote(name)}",
-               "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"}
-    return FileResponse(prod.path, media_type=media, headers=headers)
 
 
 class ErpBody(BaseModel):

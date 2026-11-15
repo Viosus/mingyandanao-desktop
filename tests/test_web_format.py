@@ -155,7 +155,7 @@ def test_add_sync_convert_raw_text_and_download_without_server_paths(app, tmp_pa
         assert q["products"], q
         prod = q["products"][0]
         assert prod["src"].startswith("staged-")
-        dl = client.get(f"/api/format/products/{prod['id']}/content")
+        dl = client.get(f"/api/preview/src/{prod['src']}/content")
         assert dl.status_code == 200 and "交期" in dl.content.decode("utf-8")
         whole = str(q) + str(st) + str(got)
     assert str(tmp_path) not in whole and "\\web\\users\\" not in whole
@@ -365,7 +365,7 @@ def test_one_user_cannot_see_another_users_queue_or_products(app):
     other, _h2 = _logged_in(app, "czls")
     with other:
         assert other.get("/api/format/queue").json()["jobs"] == []
-        assert other.get(f"/api/format/products/{pid}/content").status_code == 404
+        assert other.get(f"/api/preview/src/staged-{pid}/content").status_code in (400, 404), "别人转出来的文件下载不到"
 
 
 def test_save_products_into_the_order_and_compare(app):

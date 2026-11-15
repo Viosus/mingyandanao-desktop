@@ -193,7 +193,7 @@ def test_library_files_are_remembered_as_sources_not_server_paths(tmp_path):
         assert s["has_quote"] and s["sources"][0]["note"] == "1 行" and s["total_text"] == "512.00 元"
         client.post("/api/quote/save", json={"title": "库里的", "customer": ""}, headers=h)
         doc_id = client.get("/api/quote/files").json()["rows"][0]["id"]
-        client.post("/api/quote/clear", headers=h)
+        app.state.brain.quotes.clear()   # 眼前那一份清掉（同服务重启之后：一份都不留），再打开存下的那一份
         opened = client.post("/api/quote/open", json={"doc_id": doc_id}, headers=h).json()
         assert [x["src"] for x in opened["state"]["sources"]] == [f"lib-{fid}"], "还在的原件放回框里"
         assert opened["state"]["title"] == "库里的" and opened["result"] == ""

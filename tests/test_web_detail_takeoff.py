@@ -49,7 +49,7 @@ def test_two_detail_drawings_turn_into_one_size_table(app, tmp_path):  # noqa: F
         q, job = _wait_queue(client, out["queued"], timeout=60.0)
         assert job["state"] == "done", job
         prod = q["products"][0]
-        dl = client.get(f"/api/format/products/{prod['id']}/content")
+        dl = client.get(f"/api/preview/src/{prod['src']}/content")
         assert dl.status_code == 200
     wb = openpyxl.load_workbook(io.BytesIO(dl.content), data_only=True)
     assert len(wb.sheetnames) == 3 and wb.sheetnames[-1] == "说明"

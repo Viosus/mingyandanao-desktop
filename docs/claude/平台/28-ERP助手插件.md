@@ -2,8 +2,8 @@
 
 > 代码地图，给下一个会话读。源码在 **`D:\ERP拓展`**（不是 git 仓库；2026-10-23 逐文件与服务器那一版比过，
 > 10-24 起同步）。连接信息与密钥位置在 `docs/连接信息_ERP与插件_20261023.md`（gitignore）。
-> 电脑版这边：`bll/erp_entry.py`、整理页右键「录入 ERP…」、`tools/erp_assistant_folders_to_jx.py`
-> （10-26 客户同步只多改了 `bll/store/customers.SOURCE_ZH` 一格叫法，见三之二）；10-27 起电脑版**代为更新扩展**
+> 电脑版这边：`bll/erp_entry.py`、整理页右键「录入 ERP…」
+> （老文件夹迁移脚本 10-25 跑完、2026-11-15 删了，见「老文件夹迁移」那一节）（10-26 客户同步只多改了 `bll/store/customers.SOURCE_ZH` 一格叫法，见三之二）；10-27 起电脑版**代为更新扩展**
 > （`bll/update/erp_extension.py`、`tools/publish_erp_extension.py`、侧栏「ERP」键带 `--load-extension`，见三之三与代码地图 27 第七节）。
 > 2026-11-02 起侧栏「待录入」**自动录进 ERP**（扩展 1.4.0 的 `erp.order.*`：开新建窗口、填表头与明细、点保存、认出 JX 写回），见三之四。
 > 版本：服务 1.4.2（10-28/29「合同页能上传」）、1.5.0（北京 2026-11-03 12:40 部署到 8791 `releases/20261103124028`，三家一起：
@@ -67,14 +67,14 @@ ERP 浏览器 · 侧栏「待录入」 ◀──── GET /api/erp-entries（�
 →「没有当前单，没有存待录入单。」；有 → `ConfirmDialog`（「存为待录入单」）→ 点了才 `erp_entry.save`。离屏（`_exec_dialogs=False`）只建窗不存。
 Win7 弹窗关：`tools/win7_dialog_sweep.erp_entry_case`。
 
-### 老文件夹迁移 `tools/erp_assistant_folders_to_jx.py`
+### 老文件夹迁移 `tools/erp_assistant_folders_to_jx.py`（已跑完，2026-11-15 瘦身时连同它的测试删了；要再用从 git 历史 1cdd780a 取回）
 `--list / --dry-run / --apply`（照 `reparse_files.py` 的规矩）。插件按合同建的 S 文件夹：**只绑一张 JX 的**写上那个 JX 号
 （`order_ops.fill_order_no`）、`external_ref` 换成订单键、这一单下的 `files.entity_ref` 一起换；绑了几张、一张没绑的原样留着、
 订单号「未提供」，人在资源页填（用户 10-24 拍板「能定的自动改，其余等人指定」）；JX 文件夹（号只在 `doc_no`）补 `order_no`。
 号已在别的单上、订单键已被别的单用着的不动、列出来。**`--apply` 要用户点头再跑**。
 2026-10-24 对公司库只读试跑：115 个文件夹，会改 62（60 个 S + 2 个 JX），不动 53（32 没绑、21 绑了 2～8 张）。
 **2026-10-25 用户「可以迁移」后已 `--apply`**：改 61（前一天验证列文件夹时 410 那单已被服务补号）、不动 54、没改成 0，之后 `--dry-run` 回 0。
-以后插件新建的文件夹本来就带 `order_no`，这个工具只剩「谁又按合同键写了单」时再用；跑之前再 `--dry-run` 一遍。
+以后插件新建的文件夹本来就带 `order_no`，用不着它了。
 
 ## 三之二、ERP 客户资料同步进电脑版、订单自动关联客户（2026-10-26，服务 1.4.0 / 扩展 1.2.0）
 
@@ -254,5 +254,4 @@ vm 沙箱装真适配器、假 ExtJS（Ext 4 / 6 两套），21 条：映射、�
 - Node：`cd D:\ERP拓展\erp-assistant-cloud-server && npm test`（`test/erp_ref` / `mzy_auth` / `erp_entries` / `erp_probe` / `erp_customers` / `name_match` / `order_check` /
   **`lkderp_adapter`**（扩展适配器，假 ExtJS，见三之四），node:test，假 fetch 与假连接；`erp_customers` 的假库照共库排序规则比名称——不分大小写全半角重音、NO PAD——故意和 `nameKey` 不一样）；
   `node --check server.js iframe-web/app.js ../erp-assistant-extension/adapters/lkderp.js`。
-- 电脑版：`tests/test_erp_entry.py`（草稿形状、回显、form_drafts 往返、整理页右键那条路）；
-  `tools/erp_assistant_folders_to_jx.py --dry-run` 对公司库只读跑一遍。
+- 电脑版：`tests/test_erp_entry.py`（草稿形状、回显、form_drafts 往返、整理页右键那条路）。

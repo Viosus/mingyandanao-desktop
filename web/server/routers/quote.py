@@ -539,18 +539,6 @@ def finish_return(request: Request, user: WebUser = Depends(current_user)) -> di
         return out
 
 
-@router.post("/quote/clear")
-def clear(request: Request, user: WebUser = Depends(current_user)) -> dict:
-    """收起（换账号、没看价权限之后）：一份都不留。"""
-    uq = _mine(request, user)
-    with uq.lock:
-        uq.read_gen += 1
-        uq.session.clear()
-        uq.sources, uq.text = [], ""
-        uq.return_to, uq.order_id = "", None
-        return {"state": state_payload(uq), "result": ""}
-
-
 @router.get("/quote/knowledge")
 def knowledge(request: Request, user: WebUser = Depends(current_user)) -> dict:
     """「相关知识」小窗：(标题, 正文) 几页；一页都没有时那一句。"""

@@ -111,3 +111,10 @@ docs/*账号密码*
 # 网页版（2026-10-26）：前端依赖与打包产物不进 git（dist/ 上面已经忽略）
 web/client/node_modules/
 node_modules/
+
+# 2026-11-15：开发机的沙箱只让原生 Python 写主工作树，%TEMP% 写不进，tempfile 退到当前目录，
+# 测试与自检的临时目录于是落在仓库根上（只是残留，随时可删）
+/erpf-selftest-*/
+/erpf_pytest_session_*/
+/tmp*/
+/pytest-of-*/
