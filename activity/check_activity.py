@@ -86,8 +86,9 @@
 - **「核对项」**：核对跑完，每份读得出东西的文件名下面多一格「核对项：全部」，点开勾要核的那几行、那几样（框自己记着，
   `CheckDropBox.item_picks`），勾完照放了文件一样重核。两种提法在工作线程里并成一份交给 `orchestrate.run_boxes`。
 - **报告只突出问题**（`bll/check/report_text`）：「发现 N 处问题」逐条一句话 + 在哪儿，其余收成「对上了 / 要留意 / 没核」
-  最多三行。**「要处理的 / 没核成的 / 全部」三颗分区键撤了**：报告短到一屏，再分三拨看只是多一道手续；分区的判据
-  （`_bucket`）留着（眼睛小窗借报告、AI 按级别筛还走 `_refresh_visibility`），缺省停在「全部」。
+  最多三行。**「要处理的 / 没核成的 / 全部」三颗分区键撤了**：报告短到一屏，再分三拨看只是多一道手续；
+  分区那一维 2026-11-15 瘦身时也拿掉了（键撤了之后它恒为「全部」，只剩测试在拨），行只按级别筛
+  （`_filter`，AI 跳过来时用，`_refresh_visibility` 一处）。
 """
 
 from __future__ import annotations
@@ -316,8 +317,6 @@ class CheckActivity(PageActivity):
         #: 当前只看哪一级（""=看全部）。AI 跳转与阶段条都通过 apply_params 设它。
         self._filter = ""
         self._severities: list[str] = []
-        #: 与 `_severities` 一一对应：AI 看出来的（`ai-` 开头）不按级别分区（`present.bucket_of`）
-        self._rule_ids: list[str] = []
         self._run_worker: _RunCheckWorker | None = None
         #: 按框核对的工作线程，**两种只有这一个槽位**（2026-09-27）：模型用得上时是
         #: `_AiCheckWorker`，用不上时是 `_BoxCheckWorker`。
@@ -457,11 +456,6 @@ class CheckActivity(PageActivity):
         # AI 怎么干的活，整块撤了（`checkAiTitle` / `checkAiText` 两枚标签一起没了）。AI 看出来的东西
         # 本身照旧是报告里的发现（rule_id `ai-` 开头）。
 
-        # 分区（2026-09-14）：实跑里 15 行发现有 9 行是「XX未提供，无法核对」的没核成条目，
-        # 和真问题挤在一张表里，5 条复尺、1 条抬头被埋掉。按钮上直接写真实条数、一点就开
-        # ——**不是「更多…」那种能被忽视的写法**，铁律 3 不许把问题藏没。
-        # 刻意用按钮不用菜单：新增 QMenu 要过 main.py --selftest 的菜单闸门与 Win7 的
-        # QMenu.exec 雷区，这里没有用菜单的理由。
         # 出「核对报告」要用的四样（每跑完一次核对就换一份）。**页面自己不算数**，
         # 全部原样来自 CheckReport 与 describe_boxes（铁律 3）。
         self._report_rules: list[str] = []
@@ -473,12 +467,9 @@ class CheckActivity(PageActivity):
         self._report_focus_lines: list = []
 
         # 分区（要处理的 / 没核成的 / 全部）**那三颗键 2026-11-04 撤了**（用户「呈现过于复杂……强调核对出来的错误即可」）：
-        # 报告本身先摆问题、其余收成三行，再分三拨看只是多一道手续。分区的判据（`_bucket`）留着——
-        # 眼睛小窗借报告（`show_whole_report`）、AI 按级别筛（`apply_params`）还走它——缺省停在「全部」。
-        self._bucket = "all"
-        self._bucket_touched = False
-        bucket_row = QHBoxLayout()
-        bucket_row.setSpacing(8)
+        # 报告本身先摆问题、其余收成三行，再分三拨看只是多一道手续。分区那一维 2026-11-15 也拿掉了，行只按级别筛。
+        report_row = QHBoxLayout()
+        report_row.setSpacing(8)
         # 「核对报告」（2026-09-15 用户：核对报告要出简单版，比手写范本更简洁）。
         # 出的是纯文本，直接进剪贴板——能发微信、能贴进邮件。**刻意不弹窗**：
         # QMessageBox 那条路在 PySide2 + offscreen 上必段错误（CLAUDE.md 比例注记那条），
@@ -488,8 +479,8 @@ class CheckActivity(PageActivity):
         # 2026-09-26 起是一枚「复制」图标键；2026-09-28 起悬停与读屏名就是「复制核对报告」这个名字
         self._report_btn = IconButton("copy", label="复制核对报告")
         self._report_btn.clicked.connect(self._copy_report)
-        bucket_row.addWidget(self._report_btn)
-        bucket_row.addStretch()
+        report_row.addWidget(self._report_btn)
+        report_row.addStretch()
 
         # 「按哪一列对」（2026-09-14 用户：「是要加一个选择器，但是要提供默认选项」）。
         # 只对**通用表格比对**有意义——认得出是料单/合同/任务单时，对齐键是玻璃编号，
@@ -500,11 +491,11 @@ class CheckActivity(PageActivity):
         self._key_label.setProperty("class", "infoText")
         self._key_box = QComboBox()
         self._key_box.currentIndexChanged.connect(self._on_key_column_changed)
-        bucket_row.addWidget(self._key_label)
-        bucket_row.addWidget(self._key_box)
+        report_row.addWidget(self._key_label)
+        report_row.addWidget(self._key_box)
         self._key_label.hide()
         self._key_box.hide()
-        layout.addLayout(bucket_row)
+        layout.addLayout(report_row)
 
         # 报告直接摆进页面。原先表在上、详情条在下（可拖的 QSplitter），详情条没选中时
         # 常驻一句「选中上面任意一条，这里会把整段说明摆出来」——2026-09-25 用户拍板这类
@@ -759,33 +750,28 @@ class CheckActivity(PageActivity):
             self._debounce.stop()
 
     def show_whole_report(self, on: bool) -> None:
-        """整份报告摆出来，不按分区也不按级别筛（浮层借走报告的那段时间）。
+        """整份报告摆出来，不按级别筛（浮层借走报告的那段时间）。
 
-        **为什么非做不可**：报告自己第一句就写着「没核成的 13 类。下面逐条摆出来」，
-        而这一页缺省停在「要处理的」分区，`_refresh_visibility` 会把另外那十几行
-        `setRowHidden`。整页上人还有三颗带条数的分区键可以调出来，**浮层里一颗都没有**
-        ——于是那 13 类一条都不摆、一个字也不提，读起来像「这一单没什么事」。
-        借来的「复制核对报告」出的又是完整的 30 行，同一个小页面上屏幕与剪贴板对不上。
-        （2026-09-23 对抗式复核用冠鲁那两份真文件实跑逮到：30 行里藏了 7 行。）
+        **为什么非做不可**：AI 跳过来时这一页可能正按某一级筛着（`_filter`），`_refresh_visibility`
+        会把别的级别那几行 `setRowHidden`，而浮层里没有「看全部」那颗键——于是那几条一条都不摆，
+        借来的「复制核对报告」出的又是完整的，同一个小页面上屏幕与剪贴板对不上
+        （2026-09-23 对抗式复核用冠鲁那两份真文件实跑逮到：30 行里藏了 7 行；那时还有三颗分区键，
+        2026-11-04 撤了，分区那一维 11-15 也拿掉了）。
 
-        还回去时原样复位——这一页上那三颗键是它自己的规矩，不因为借过一次就变了。
+        还回去时原样复位。
         """
         if on:
             if getattr(self, "_saved_view", None) is None:
-                # **只存「人挑的那几样」，不存 `_severities`**：那一格是**这一次跑出来的
-                # 发现有哪些级别**，由 `_show_findings` 每次重算。把它一起存下来再还回去，
-                # 等于用「借之前那一次」的级别去配「借着的时候跑出来的」那份结果，
-                # 三颗分区键当场报假数（0 条 error 时写 2 条）——2026-09-23 对抗式复核逮到，
-                # 而这条是修上一条的时候自己引进来的。
-                self._saved_view = (self._bucket, self._bucket_touched, self._filter)
-            self._bucket = "all"
-            self._bucket_touched = True
+                # **只存筛选，不存 `_severities`**：那一格是**这一次跑出来的发现有哪些级别**，
+                # 由 `_show_findings` 每次重算，存下来再还回去等于拿借之前那一次的级别去配借着时跑出来的结果
+                # （2026-09-23 对抗式复核逮到）。
+                self._saved_view = self._filter
             self._filter = ""
         else:
             saved = getattr(self, "_saved_view", None)
             if saved is None:
                 return
-            self._bucket, self._bucket_touched, self._filter = saved
+            self._filter = saved
             self._saved_view = None
         self._refresh_visibility()
 
@@ -943,7 +929,6 @@ class CheckActivity(PageActivity):
         self._table.setRowCount(0)
         self._rows = []
         self._severities = []
-        self._rule_ids = []
 
     def _say_run_result(self, text: str) -> None:
         """这一次核对的结果那句话写上提示条。
@@ -1627,10 +1612,9 @@ class CheckActivity(PageActivity):
             self._say_run_result(orchestrate.empty_said(self._show_dismissed))
         self._rows = rows
         self._severities = [str(row.get("severity") or "") for row in rows]
-        self._rule_ids = [str(row.get("rule_id") or "") for row in rows]
         # 报告排版归 `report_text`（核对页与对话那条路共用同一份，不会出两种报告）。
         # 每一行带着它对应 `self._rows` 里第几条，`_line_finding` 就是那份对照表
-        # ——双击跳转、右键忽略、按分区隐藏都照它走。
+        # ——双击跳转、右键忽略、按级别隐藏都照它走。
         lines = self._build_report_lines()
         self._line_finding = [int(getattr(ln, "finding", -1)) for ln in lines]
         with self._rows_batch():
@@ -1699,12 +1683,6 @@ class CheckActivity(PageActivity):
             if 0 <= n < len(self._rows):
                 return n
         return -1
-
-    @staticmethod
-    def _cfg() -> dict:
-        """现读核对配置（`_refresh_visibility` 的 `bucket_of` 用它；现场改过 `presentation.triage` 即生效）。
-        配置坏了用缺省，不让页面白屏。"""
-        return orchestrate.report_cfg()
 
     # 选中一行：什么都不做（2026-09-28 铁律 12）。原先的 `_on_row_selected` 在提示条后面接一句
     # 「双击这一行，我把这份表打开……」、`_locate_hint` 按后缀挑那句话——都是用法说明，一并删了。
@@ -1938,7 +1916,7 @@ class CheckActivity(PageActivity):
         # focus=errors 是阶段条的口径，等同于只看错误
         if not severity and str(params.get("focus") or "") == "errors":
             self._filter = "error"
-        self._apply_filter()
+        self._refresh_visibility()
 
         total = len(self._severities)
         if not total:
@@ -2030,15 +2008,9 @@ class CheckActivity(PageActivity):
         head.setStretchLastSection(True)
 
     def _refresh_visibility(self) -> None:
-        """**行可见性只有这一处**（2026-09-14）。
-
-        级别过滤（`_filter`，AI 与阶段条用）与分区（`_bucket`，人点的）取交集。
-        在此之前只有 `_filter` 一个维度，分区是这次新加的——两套各管各的必然打架，
-        所以合并成一个函数，`_apply_filter` 退化成它的别名（外部调用方不必跟着改）。
+        """**行可见性只有这一处**（2026-09-14）：按级别筛（`_filter`，AI 跳过来时用）。
+        2026-09-14 到 11-04 之间还有一维「分区」（人点三颗键），键撤了之后它恒为「全部」，11-15 瘦身时拿掉。
         """
-        from bll.check.present import bucket_of
-
-        cfg = self._cfg()
         # 逐行放出 / 藏起时行高先不跟着量（`_rows_batch`，2026-10-04 W11）；滚到某一行那一步在批外，
         # 那时行高已经量过
         with self._rows_batch():
@@ -2050,10 +2022,7 @@ class CheckActivity(PageActivity):
                     self._table.setRowHidden(r, False)
                     continue
                 sev = self._severities[idx] if idx < len(self._severities) else ""
-                rid = self._rule_ids[idx] if idx < len(self._rule_ids) else ""
-                by_sev = bool(self._filter) and sev != self._filter
-                by_bucket = self._bucket != "all" and bucket_of(sev, cfg=cfg, rule_id=rid) != self._bucket
-                self._table.setRowHidden(r, by_sev or by_bucket)
+                self._table.setRowHidden(r, bool(self._filter) and sev != self._filter)
         # 此刻按哪一级筛着——状态；后半句「点「看全部」恢复」是用法，铁律 12 删了（那颗键就在旁边）
         self._filter_hint.setText(
             f"只看{_SEVERITY_ZH.get(self._filter, self._filter)}" if self._filter else "")
@@ -2071,16 +2040,7 @@ class CheckActivity(PageActivity):
                     self._table.selectRow(r)
                     break
 
-    #: 老名字留成别名——`apply_params` 与测试都在调它，没必要跟着改
-    _apply_filter = _refresh_visibility
-
     def _clear_filter(self) -> None:
-        """「看全部」= 级别不筛 **且** 分区回到全部。
-
-        两样必须一起复位：只清 `_filter` 的话，人点了「看全部」还停在「要处理的」分区里，
-        没核成的那几条仍然看不见——那就是又一次「界面说了假话」。
-        """
+        """「看全部」= 级别不筛。"""
         self._filter = ""
-        self._bucket = "all"
-        self._bucket_touched = True
         self._refresh_visibility()

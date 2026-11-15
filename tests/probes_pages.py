@@ -176,13 +176,6 @@ def ai_worker(page):
     return w if isinstance(w, _AiCheckWorker) else None
 
 
-def set_bucket(page, bucket: str) -> None:
-    """核对页切分区：要处理的 / 没核成的 / 全部（分区键 2026-11-04 撤了，判据留着）。只动可见性，不动数据。"""
-    page._bucket_touched = True
-    page._bucket = bucket
-    page._refresh_visibility()
-
-
 def busy_keys() -> frozenset:
     """`activity/file_fetch` 正在取的那几份（file_id，或调用方给的 key）。"""
     from activity import file_fetch

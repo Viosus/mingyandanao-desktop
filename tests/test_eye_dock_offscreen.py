@@ -874,7 +874,7 @@ def test_the_small_report_shows_every_row() -> None:
     """
     win = _win()
     page = win._pages["check"]                               # noqa: SLF001
-    before = (page._bucket, page._filter)                    # noqa: SLF001
+    before = page._filter                                    # noqa: SLF001
     win._dock.open_for("check", win._eye)                    # noqa: SLF001
 
     rows = [{"severity": "error", "rule_id": "r1", "message": "要处理的一条",
@@ -888,7 +888,7 @@ def test_the_small_report_shows_every_row() -> None:
     assert hidden == [], f"浮层里还藏着 {len(hidden)} 行"
 
     win._dock.close_dock()                                   # noqa: SLF001
-    assert (page._bucket, page._filter) == before, "还回去要把这一页的筛选复位"  # noqa: SLF001
+    assert page._filter == before, "还回去要把这一页的筛选复位"  # noqa: SLF001
 
 
 def test_files_left_unchecked_go_back_to_the_pages_own_rule(tmp_path) -> None:

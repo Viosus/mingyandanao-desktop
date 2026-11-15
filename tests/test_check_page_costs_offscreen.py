@@ -29,7 +29,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest  # noqa: E402
 from PySide6.QtCore import QCoreApplication, QEvent, QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QHeaderView, QMenu  # noqa: E402
-from tests import probes_pages as pp  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -254,7 +253,6 @@ def _max_report(page) -> list[dict]:
 
 
 def _fill(page, rows) -> tuple[float, list[int]]:
-    page._bucket_touched = False                                      # noqa: SLF001
     table = page._table                                               # noqa: SLF001
     # 计时把 ResizeToContents 那一趟延后的量行高也算进去（批结束后 Qt 排到定时器上、或第一次有人
     # 问段位置时当场做）：只量 _show_findings 本身会把界面线程真正的开销少算一大截（2026-10-04 复核）
@@ -305,16 +303,18 @@ def test_row_batches_nest_and_restore_resize_to_contents(page) -> None:
     assert vh.sectionResizeMode(0) == QHeaderView.ResizeMode.ResizeToContents
 
 
-def test_heading_rows_stay_visible_in_every_bucket(page) -> None:
+def test_heading_rows_stay_visible_under_every_severity_filter(page) -> None:
     page._show_findings(_max_report(page))                            # noqa: SLF001
     table = page._table                                               # noqa: SLF001
-    for bucket in ("todo", "cannot_check", "all"):
-        pp.set_bucket(page, bucket)                                      # noqa: SLF001
+    for sev in ("error", "warning", ""):
+        page._filter = sev                                            # noqa: SLF001
+        page._refresh_visibility()                                    # noqa: SLF001
         heads = [r for r in range(table.rowCount()) if page._finding_at(r) < 0]   # noqa: SLF001
-        assert heads and not any(table.isRowHidden(r) for r in heads), bucket
-    # 2026-11-04 起没核成的收进「没核」那一行（不挂某一条），拿「没核成的」那一区验分区还起作用：问题那几行藏起来
-    pp.set_bucket(page, "cannot_check")                                  # noqa: SLF001
-    assert any(table.isRowHidden(r) for r in range(table.rowCount())), "分区没起作用"
+        assert heads and not any(table.isRowHidden(r) for r in heads), sev
+    # 只看「错误」时别的级别那几行藏起来——筛选还起作用
+    page._filter = "error"                                            # noqa: SLF001
+    page._refresh_visibility()                                        # noqa: SLF001
+    assert any(table.isRowHidden(r) for r in range(table.rowCount())), "级别筛选没起作用"
 
 
 # ================================================================ 3. 弹窗与菜单用完就收

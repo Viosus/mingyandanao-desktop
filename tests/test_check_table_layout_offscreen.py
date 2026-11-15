@@ -36,7 +36,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest  # noqa: E402
 
 from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget  # noqa: E402
-from tests import probes_pages as pp  # noqa: E402
 
 #: 真实的一份跨框发现长什么样（`cross_box._piece_diff` 拼的，见 cross_box.py:137/265）
 _BOX_WHERE = (r"核对框 1 / 料单「E:\x\26.8.13山东冠鲁歇甲城料单带单价.xls」/1-玻璃单/玻璃编号 BL-503"
@@ -106,7 +105,6 @@ def test_a_cross_box_finding_shows_which_file_and_where(shown) -> None:
     要守的事没变：看得出是哪份单据、哪一处，且路径不许露出来。
     """
     page, host, app = shown
-    pp.set_bucket(page, "all")
     page._show_findings(_rows_mixed())
     app.processEvents()
 
@@ -125,7 +123,6 @@ def test_a_row_with_no_place_says_why_instead_of_going_blank(shown) -> None:
     2026-09-20 起这件事由报告第二节那句「…——这 N 条没跑：…」扛，2026-11-04 起由「其余」里「没核：…」那一行扛。
     """
     page, host, app = shown
-    pp.set_bucket(page, "all")
     page._show_findings(_rows_mixed())
     app.processEvents()
 
@@ -142,7 +139,6 @@ def test_rows_are_ordered_by_how_much_they_matter(shown) -> None:
     2026-09-20 起这件事由报告的分节扛；2026-11-04 起问题逐条编号在前（错误排在提醒前面），没核成的收在「其余」里殿后。
     """
     page, host, app = shown
-    pp.set_bucket(page, "all")
     page._show_findings(_rows_mixed())
     app.processEvents()
 
@@ -171,16 +167,6 @@ def test_an_all_not_checked_run_does_not_open_on_an_empty_table(shown) -> None:
     assert any(not page._table.isRowHidden(r) for r in range(page._table.rowCount()))
 
 
-def test_the_user_s_own_bucket_choice_is_not_overridden(shown) -> None:
-    """人自己点过分区按钮之后，就不再替他挑。"""
-    page, host, app = shown
-    pp.set_bucket(page, "cannot_check")
-    page._show_findings(_rows_mixed())
-    app.processEvents()
-
-    assert page._bucket == "cannot_check"
-
-
 def test_the_retired_findings_table_widths_are_gone_from_code_and_template() -> None:
     """五列发现表的列宽口径 2026-09-20 起没人读（报告只剩一列铺满）；2026-09-25 P9 删掉。
     钉住的是「旋钮不能转了没反应」：模板里不许再摆那一段，代码里也不许再留没人调用的读取函数。"""
@@ -207,7 +193,6 @@ def test_a_cross_box_finding_points_at_the_box_being_checked(shown) -> None:
         "at_where": r"核对框 2 / 任务单 JX2026001/楼层编号 BL-503",
         "at_hint": "",
     }
-    pp.set_bucket(page, "all")
     page._show_findings([row])
     app.processEvents()
 

@@ -26,7 +26,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest  # noqa: E402
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
-from tests import probes_pages as pp  # noqa: E402
 
 
 @pytest.fixture
@@ -152,20 +151,19 @@ def test_not_checked_is_folded_into_one_line_but_counted_in_plain_sight(page) ->
     r = next(i for i in range(page._table.rowCount()) if "没核：" in page._table.item(i, 0).text())
     assert not page._table.isRowHidden(r)
     assert "任务单未提供，无法核对周长公式" in page._table.item(r, 0).toolTip(), "原话在悬停里"
-    pp.set_bucket(page, "cannot_check")
-    assert not page._table.isRowHidden(r), "合成的那一行不跟着分区藏"
+    page.apply_params({"severity": "error"})
+    assert not page._table.isRowHidden(r), "合成的那一行不跟着级别筛选藏"
 
 
-def test_clear_filter_resets_the_bucket_too(page) -> None:
-    """「看全部」必须同时清掉级别筛选**和**分区——只清一半就是界面说假话。"""
+def test_clear_filter_shows_every_line_again(page) -> None:
+    """「看全部」清掉级别筛选，筛掉的那几条都回来。"""
     page._show_findings(_rows(n_err=3, n_warn=5, n_info=4))
-    pp.set_bucket(page, "todo")
     page.apply_params({"severity": "error"})
     assert _visible(page) == 3
     page._clear_filter()
     # 8 条要处理的逐条列出；没核成那 4 条收成「没核」那一行（不挂某一条，恒可见）
     assert _visible(page) == 8, "恢复后要处理的 8 条都要回来"
-    assert page._bucket == "all"
+    assert page._filter == ""
     assert "没核：没有生产任务单（4 项）。" in _report(page), "没核成的 4 条一个都没藏，只是收成一行"
 
 
