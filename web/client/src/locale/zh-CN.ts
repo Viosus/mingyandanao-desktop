@@ -19,7 +19,6 @@ export const zh = {
     search: '搜索',
     back: '返回',
     close: '关闭',
-    settings: '设置',
     account: '账号与权限',
     appearance: '外观',
     about: '关于',
@@ -306,8 +305,6 @@ export const zh = {
     saveRule: '保存这一条',
     savePage: '保存这一页',
     history: '历史版本',
-    keepThis: '留这一条',
-    keepOther: '留另一条',
     notConflict: '不算冲突',
     writeMerge: '写合并稿',
     useMerge: '用合并稿',
@@ -316,8 +313,6 @@ export const zh = {
     keepRight: '留右边这条',
     toIndustry: '放进行业通识',
     toCompany: '放回公司知识',
-    backToShipped: '退回随程序发的',
-    hideWithShipped: '连随程序发的一起关',
     conflictsOf: '冲突',
     allLayouts: '都适用',
     // 知识库「公司知识」「行业通识」的文件夹、标签与原件（2026-11-08，电脑版 activity/knowledge_classify_pane.py 同一份名字；
@@ -396,7 +391,6 @@ export const zh = {
     fillTitle: (label: string) => `填写：${label}`,
     inferredValue: (value: string) => `推断的值：${value}`,
     onlyThisCustomer: (name: string) => `只这家：${name}`,
-    noLimit: '不限',
     condLabel: (name: string, value: string) => `${name}是${value}`,
     editItemTitle: (label: string) => `改检查项：${label}`,
     levelTitle: (labels: string) => `定级别：${labels}`,
@@ -414,7 +408,6 @@ export const zh = {
     companiesFor: (n: number) => `这个账号能进 ${n} 家公司。`,
     serverError: (status: number) => `服务器返回异常（状态码 ${status}）。`,
     refreshed: '已刷新配置。',
-    saved: '已保存。',
     searching: '正在查',
     notFound: (q: string) => `没有找到「${q}」`,
     noTarget: '这条待办没有能去的页面。',
@@ -472,5 +465,3 @@ export const zh = {
     attachingOriginal: (x: string) => `正在上传原件「${x}」……`,
   },
 }
-
-export type Locale = typeof zh

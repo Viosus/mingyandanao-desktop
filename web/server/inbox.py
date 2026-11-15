@@ -456,12 +456,6 @@ class InboxHub:
                     "queued": key in self._loose_jobs, "said": str(e.get("said") or ""), "left": int(e.get("left") or 0),
                     "busy": self._pass is not None, "version": self.version}
 
-    def loose_result(self, owner: str, audit_key: str):
-        """这一组最后那一份结论（这一份进程里读过的；没有回 None）。"""
-        with self._lock:
-            e = self._loose.get((str(owner or ""), str(audit_key or ""))) or {}
-            return e.get("result")
-
     def stop_loose(self, owner: str, audit_key: str) -> dict:
         """「停止」这一组：排着的不跑了，正在读的请它停。"""
         key = (str(owner or ""), str(audit_key or ""))

@@ -296,12 +296,6 @@ def _pe_import_table(path: Path, pefile) -> tuple:
     return imps, dimps, funcs, dfuncs
 
 
-def _pe_imports(path: Path, pefile) -> tuple:
-    """(普通导入, 延迟导入)，都是小写 DLL 名。"""
-    imps, dimps, _funcs, _dfuncs = _pe_import_table(path, pefile)
-    return imps, dimps
-
-
 def _resolvable(name: str, variant: str, have: set, sysdir: Path) -> bool:
     """这个 DLL 名在目标系统上找不找得到（不管普通还是延迟导入）。"""
     if name in have:

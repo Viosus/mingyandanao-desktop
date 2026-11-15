@@ -25,10 +25,6 @@ def pen_color(view):
     return QColor(view._pen_color)                                       # noqa: SLF001
 
 
-def pen_width_px(view) -> int:
-    return int(view._pen_px)                                             # noqa: SLF001
-
-
 def mark_count(view) -> int:
     """全部页上画了几笔。"""
     return sum(len(item.marks) for item in view.pages())
@@ -49,11 +45,6 @@ def width_box(viewer):
 def color_chips(viewer) -> list:
     """六枚颜色圆片，按 PEN_COLORS 的顺序。"""
     return list(viewer._chips.buttons()) if viewer._chips is not None else []   # noqa: SLF001
-
-
-def highlight_needle(viewer) -> str:
-    """这一次要点亮的那串字。"""
-    return viewer._hl_needle                                             # noqa: SLF001
 
 
 def wait_until(viewer, pred, ms: int = 3000) -> bool:

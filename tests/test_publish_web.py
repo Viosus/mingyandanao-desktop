@@ -13,13 +13,17 @@ from pathlib import Path
 
 import yaml
 
-from tools.publish_release import (LATEST_NAME, LATEST_RAW_NAME, LATEST_ZIP_NAME,
-                                   MANIFEST_NAME, UPDATE_MANIFEST_NAME, VARIANTS,
-                                   build_download_page, build_manifest, build_zip)
+from tools.publish_release import VARIANTS, build_download_page, build_manifest, build_zip
 
 ROOT = Path(__file__).resolve().parents[1]
 _NOW = datetime(2026, 8, 31, 12, 0, 0)
 _SHA = "ab" * 32
+
+# Win10 那份的恒定名（「win10 版本不变」：已经发出去的下载链接一个字都不能动，这里照字面钉住）
+LATEST_NAME = "ERPF-Setup-latest.exe"
+LATEST_ZIP_NAME = "ERPF-Setup-latest.zip"
+LATEST_RAW_NAME = "ERPF-Setup-latest.dat"
+MANIFEST_NAME = "ERPF-最新版本.txt"
 
 # 产品线约定：纯文字禁 emoji，网页一样管
 _EMOJI = re.compile("[\U0001F000-\U0001FAFF✀-➿☀-⛿]")
@@ -206,7 +210,7 @@ def test_win10_names_never_change():
     assert v.latest_zip == LATEST_ZIP_NAME
     assert v.latest_raw == LATEST_RAW_NAME
     assert v.manifest == MANIFEST_NAME
-    assert v.manifest_json == UPDATE_MANIFEST_NAME == "ERPF-latest.json"   # 2026-10-11 应用内自动更新读的那份
+    assert v.manifest_json == "ERPF-latest.json"   # 2026-10-11 应用内自动更新读的那份
 
 
 def test_win7_names_are_all_suffixed_and_never_collide():

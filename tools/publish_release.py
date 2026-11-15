@@ -59,14 +59,6 @@ from urllib.parse import quote
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-MANIFEST_NAME = "ERPF-最新版本.txt"
-LATEST_NAME = "ERPF-Setup-latest.exe"
-LATEST_ZIP_NAME = "ERPF-Setup-latest.zip"
-#: 同一个安装包、换个浏览器不认识的扩展名（2026-09-06 加，理由见下载页「下载被拦住了」段）。
-#: SmartScreen 盯的是 exe/msi/zip 这些眼熟的容器；.dat 不在名单里，下下来改回 .exe 就能装。
-LATEST_RAW_NAME = "ERPF-Setup-latest.dat"
-#: 应用内自动更新读的签名清单（2026-10-11）。Win7 那份叫 `ERPF-latest-win7.json`，见 `Variant.manifest_json`。
-UPDATE_MANIFEST_NAME = "ERPF-latest.json"
 #: 清单结构版本（`payload.schema`）。客户端只认它认识的号，改了形状就加一。
 UPDATE_SCHEMA = 1
 #: 签名私钥在数据盘上的缺省文件名（`<data_root>/config/` 下；`paths.yaml` 的 `web_release.signing_key` 可改）。
@@ -114,6 +106,8 @@ class Variant:
 
     @property
     def latest_raw(self) -> str:
+        """同一个安装包、换个浏览器不认识的扩展名（2026-09-06 加，理由见下载页「下载被拦住了」段）。
+        SmartScreen 盯的是 exe/msi/zip 这些眼熟的容器；.dat 不在名单里，下下来改回 .exe 就能装。"""
         return f"ERPF-Setup-latest{self.suffix}.dat"
 
     @property
@@ -250,11 +244,6 @@ def build_update_manifest(version: str, variant: Variant, setup_name: str, size:
         "published_at": f"{now:%Y-%m-%d %H:%M:%S}",
         "notes": str(notes or ""),
     }
-
-
-def sign_update_manifest(payload: dict, key_pem, key_id: str) -> dict:
-    """用私钥签 payload → `{"payload", "sig", "key_id"}`（签法与字节化全在 `bll.update.manifest.sign`）。"""
-    return _update_module().sign(payload, key_pem, key_id)
 
 
 def signed_update_doc(payload: dict, key_pem) -> tuple:

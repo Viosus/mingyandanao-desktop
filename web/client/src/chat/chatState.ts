@@ -117,12 +117,6 @@ export async function ensureMeta(): Promise<void> {
   }
 }
 
-export function modeNames(): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const m of chat.modes?.modes || []) out[m.key] = m.name
-  return out
-}
-
 export async function loadSessions(): Promise<void> {
   try {
     const got = await api<{ sessions: SessionRow[] } & ModesPayload>('chat/sessions')

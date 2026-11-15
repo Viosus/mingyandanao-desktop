@@ -199,9 +199,9 @@ def test_hub_alternates_loose_chunks_with_orders_and_keeps_loose_results_out_of_
     conn.close()
     state = hub.read_loose("jxqc|czzs", "czzs", [fid], key)
     assert ran == ["loose"] and state["queued"] is False
-    assert hub.loose_result("jxqc|czzs", key) is not None
+    assert (hub._loose.get(("jxqc|czzs", key)) or {}).get("result") is not None          # noqa: SLF001
     assert oid not in hub._states and 0 not in hub._states and 0 not in hub._results    # noqa: SLF001
-    assert hub.loose_result("jxqc|other", key) is None, "按人分开"
+    assert (hub._loose.get(("jxqc|other", key)) or {}).get("result") is None, "按人分开"  # noqa: SLF001
 
 
 def test_hub_order_recheck_does_not_cut_a_loose_pass_and_yielded_or_replaced_groups_are_requeued_right():

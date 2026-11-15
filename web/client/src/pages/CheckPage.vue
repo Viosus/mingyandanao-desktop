@@ -38,7 +38,7 @@ import { endTransfer, reportTransfer, startTransfer } from '../shell/progress'
 import type { MenuEntry, PreviewTarget } from '../types'
 import { dropStaged, filesIn, filesInDeep, pickFiles, skippedByName, uploadEach, uploadFiles,
   type DroppedFolder } from '../uploads'
-import { checkHandoff, checkState as state, foldText, newBox, type BoxSource, type BoxState, type Catalog, type ItemPick,
+import { checkHandoff, checkState as state, foldText, newBox, type BoxSource, type Catalog, type ItemPick,
   type KeyChoices, type ReportView } from './checkState'
 import { isBuilt } from './registry'
 import { askAi } from '../chat/chatState'

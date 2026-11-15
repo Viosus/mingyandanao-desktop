@@ -626,10 +626,6 @@ def _upload_json(user: WebUser) -> Optional[dict]:
             "line": mf.UPLOAD_STOPPING if up.stopping else mf.UPLOAD_BUSY}
 
 
-def _meeting(c: Any, mid: int):
-    return c.get_meeting(mid)
-
-
 @router.get("/meetings/{mid}")
 def get_meeting(mid: int, request: Request, tab: str = "", user: WebUser = Depends(current_user)) -> dict:
     from bll.brain import meeting_flow as mf

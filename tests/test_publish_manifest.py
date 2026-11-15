@@ -86,7 +86,6 @@ def _ready(monkeypatch, tmp_path, cfg: dict, variant: str = "win10") -> Path:
 # ---------------------------------------------------------------- 名字与形状
 
 def test_update_manifest_names_follow_the_variant_suffix():
-    assert pr.UPDATE_MANIFEST_NAME == "ERPF-latest.json"
     assert pr.VARIANTS["win10"].manifest_json == "ERPF-latest.json"
     assert pr.VARIANTS["win7"].manifest_json == "ERPF-latest-win7.json"
     assert pr.current_key_id() == manifest.CURRENT_KEY_ID      # 两边一个编号，不许各写一份
@@ -112,7 +111,7 @@ def test_update_manifest_payload_shape():
 def test_signed_manifest_verifies_with_the_embedded_keys(throwaway_key):
     _path, pem, _pub, kid = throwaway_key
     payload = pr.build_update_manifest("0.16.0", pr.VARIANTS["win10"], "ERPF-Setup-0.16.0.exe", 7, _SHA, _NOW)
-    doc = pr.sign_update_manifest(payload, pem, kid)
+    doc = manifest.sign(payload, pem, kid)
     assert set(doc) == {"payload", "sig", "key_id"} and doc["key_id"] == kid and doc["sig"]
     got, why = manifest.verify(doc)
     assert got == payload and why == ""

@@ -36,12 +36,6 @@ def set_detail(dialog, text: str) -> None:
     dialog._detail.setText(text)                     # noqa: SLF001
 
 
-def set_option(dialog, option: str) -> None:
-    """「是」那扇小窗里挑一个选项（按选项原文）。"""
-    combo = dialog._option                           # noqa: SLF001
-    combo.setCurrentIndex(combo.findData(option))
-
-
 def set_field(dialog, key: str, text: str) -> None:
     """「是」那扇小窗里跟着问的那一项填一个值（下拉按选项原文或键上的名字认）。"""
     from PySide6.QtWidgets import QComboBox

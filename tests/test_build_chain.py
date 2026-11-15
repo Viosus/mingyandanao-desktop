@@ -220,15 +220,14 @@ def test_win7_flags_win8_only_functions_even_when_the_dll_is_there(tmp_path, mon
 
 
 def test_the_import_table_reader_reads_function_names_from_a_real_pe() -> None:
-    """`_pe_import_table` 对真 PE 读得出函数名，`_pe_imports` 与它一致（DLL 闭包与函数名两道查的是同一份导入表）。"""
+    """`_pe_import_table` 对真 PE 读得出 DLL 名与函数名（DLL 闭包与函数名两道查的是同一份导入表）。"""
     pefile = pytest.importorskip("pefile")
     exe = Path(sys.executable)
-    imps, dimps, funcs, dfuncs = vd._pe_import_table(exe, pefile)
+    imps, _dimps, funcs, dfuncs = vd._pe_import_table(exe, pefile)
     assert imps and all(d == d.lower() for d in imps)
     assert funcs and all(isinstance(f, str) and f for _d, f in funcs)
     assert {d for d, _f in funcs} <= set(imps)
     assert all(isinstance(f, str) for _d, f in dfuncs)
-    assert vd._pe_imports(exe, pefile) == (imps, dimps)
 
 
 def test_frozen_selftest_never_touches_the_real_data_root(tmp_path, monkeypatch) -> None:
