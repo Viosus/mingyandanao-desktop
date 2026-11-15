@@ -175,7 +175,7 @@ def test_the_menu_has_no_guide_entry(win):
 
 
 def test_the_template_eye_section_has_no_speech_keys():
-    from bll.config import load_ui_template
+    from tests.probes_shell import load_ui_template
     from ui.widgets.eye_assistant import EYE_DEFAULTS, _LIMITS
 
     eye = load_ui_template().get("eye") or {}

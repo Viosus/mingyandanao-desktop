@@ -61,7 +61,9 @@ def _seen_map(cfg: dict | None = None) -> dict:
         except Exception:  # noqa: BLE001
             cfg = {}
     section = cfg.get("onboarding") if isinstance(cfg, dict) else None
-    seen = section.get("seen") if isinstance(section, dict) else None
+    if not isinstance(section, dict):
+        section = ONBOARDING_DEFAULT               # 升级上来的机器那份 ui.yaml 没有这一段
+    seen = section.get("seen")
     out: dict = {}
     if isinstance(seen, dict):
         for user, keys in seen.items():
@@ -76,8 +78,9 @@ def seen_keys(user: str, cfg: dict | None = None) -> set:
     return set(_seen_map(cfg).get(str(user or ""), ()))
 
 
-def is_seen(user: str, key: str, cfg: dict | None = None) -> bool:
-    keys = seen_keys(user, cfg)
+def is_seen(user: str, key: str, cfg: dict | None = None, *, keys=None) -> bool:
+    """这个人看过 `key` 没有（看过「全部」也算）。`keys` 给了就照它判、不再读配置（壳层缓存着那一份）。"""
+    keys = seen_keys(user, cfg) if keys is None else keys
     return ALL in keys or str(key) in keys
 
 

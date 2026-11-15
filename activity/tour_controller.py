@@ -93,8 +93,7 @@ class TourController(QObject):
         return self._seen
 
     def _is_seen(self, key: str) -> bool:
-        keys = self._seen_set()
-        return seen.ALL in keys or str(key) in keys
+        return seen.is_seen("", key, keys=self._seen_set())
 
     def _forget(self) -> None:
         self._user = None

@@ -30,7 +30,6 @@ if str(ROOT) not in sys.path:
 from bll.inbox import service  # noqa: E402
 from bll.rules import contract_learn, samples  # noqa: E402
 from bll.rules import store as rules_store  # noqa: E402
-from bll.store import customer_overview  # noqa: E402
 from tests.inbox_builders import add_contract, add_file, add_material, add_order, new_db  # noqa: E402
 from tests.test_contract_draft import _order  # noqa: E402 - 订单号写在 orders.order_no（2026-10-23）
 

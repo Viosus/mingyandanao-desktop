@@ -16,7 +16,7 @@ if str(ROOT) not in sys.path:
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QMimeData, QPoint, QPointF, QUrl, Qt  # noqa: E402
+from PySide6.QtCore import QMimeData, QPointF, QUrl, Qt  # noqa: E402
 from PySide6.QtGui import QDropEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 from tests.probes_pages import select_order  # noqa: E402

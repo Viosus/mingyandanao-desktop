@@ -20,7 +20,6 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from activity import inbox_board  # noqa: E402
 from bll.inbox import service  # noqa: E402
 from bll.widgets import card_text as ct  # noqa: E402
-from tests.inbox_builders import add_order  # noqa: E402
 from tests.test_inbox_resources_offscreen import page  # noqa: E402,F401 - 同一个页面夹具
 from ui.widgets.inbox_panel import InboxAnswerDialog, InboxPanel  # noqa: E402
 

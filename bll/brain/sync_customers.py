@@ -509,18 +509,6 @@ class Conflict:
     local_cells: Dict[str, str] = field(default_factory=dict)
     server_cells: Dict[str, str] = field(default_factory=dict)
 
-    def changed_side(self) -> str:
-        """看得出是哪边改过：local / server / both / 空串（不知道）。"""
-        if self.base is None:
-            return ""
-        lc = not same_value(self.col, self.local, self.base)
-        sc = not same_value(self.col, self.server, self.base)
-        if lc and not sc:
-            return "local"
-        if sc and not lc:
-            return "server"
-        return "both" if lc and sc else ""
-
 
 @dataclass
 class Pair:

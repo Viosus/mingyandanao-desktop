@@ -106,15 +106,3 @@ def view_of(ledger: Ledger, view: str, *, role: str = "admin") -> dict:
         out["warnings"] = list(ledger.warnings)
     return out
 
-
-def leak_free(ledger: Ledger, view: str) -> bool:
-    """自查：这一种看法交出去的东西里，有没有看不见的节点的值（测试与服务端出货前都调）。"""
-    shown = repr(view_of(ledger, view))
-    for node in ledger.nodes.values():
-        if visible(node, view) or node.value is None:
-            continue
-        if node.kind == "param" and node.source is not None and node.source.kind in ("cost_cell", "coefficient"):
-            token = text(node.value)
-            if len(token) >= 3 and token in shown:
-                return False
-    return True

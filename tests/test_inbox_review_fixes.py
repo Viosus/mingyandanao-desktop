@@ -13,7 +13,7 @@ from bll.ai import availability, llm_client
 from bll.ai.llm_client import ChatResult
 from bll.inbox import ai_read, answers, capability, checklist, evidence, facts_store, glass_spec, service
 from bll.inbox.checklist import (CONFLICT, INFERRED, MANUAL, MISSING, NOT_NEEDED, PARTIAL, PENDING,
-                                 RECEIVED, Evidence)
+                                 RECEIVED)
 from bll.inbox.config import inbox_settings, plant_settings
 from tests.inbox_builders import add_contract, add_file, add_material, add_order, add_task_sheet, item, new_db
 

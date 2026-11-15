@@ -121,7 +121,7 @@ def test_both_themes_define_the_two_grid_tokens(mode: str) -> None:
 
 
 def test_code_default_equals_the_template() -> None:
-    from bll.config import load_ui_template
+    from tests.probes_shell import load_ui_template
 
     assert load_ui_template().get("backdrop") == gb.GRID_BACKDROP_DEFAULT
 

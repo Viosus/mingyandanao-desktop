@@ -19,7 +19,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
@@ -56,7 +55,6 @@ pytestmark = pytest.mark.skipif(
 def seeded(tmp_path_factory):
     """把真实合同与两份料单导进临时库（不碰开发机的数据盘）。"""
     tmp = tmp_path_factory.mktemp("gold")
-    from bll import config as cfg_mod
     from bll.parsers.xls_contract import parse_contract
     from bll.parsers.xls_material import parse_material_list
     from bll.store import stores

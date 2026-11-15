@@ -1,6 +1,6 @@
 """预览窗用例共用的查法（2026-10-12 文件预览；口径同 `tests/probes_shell.py`：只给测试看的东西不长在界面类上）。
 
-`ui/widgets/doc_viewer.py` 的 `DocView` / `DocViewer` 只留程序自己会调的公开方法（`tests/test_no_test_only_api.py` 钉着）；
+`ui/widgets/doc_viewer.py` 的 `DocView` / `DocViewer` 只留程序自己会调的公开方法（`tests/test_no_dead_code.py` 钉着）；
 用例要看的那几样私有状态从这里取，名字照原意起，第一个参数是那个对象。
 这份要在 Win7 那套（Python 3.8 + PySide2，经 `packaging/win7` 的垫片）上照样能跑：不写 3.9+ 的语法。
 """

@@ -456,24 +456,6 @@ def ui_theme(cfg: dict | None = None) -> str:
     return theme if theme in ("light", "dark") else "light"
 
 
-def load_ui_template() -> dict:
-    """界面配置的**模板**：只读 `config/ui.example.yaml`，跳过用户那份、也跳过仓库 ui.yaml。
-
-    它回答的是「随这一版程序发出去的模板长什么样」——测试拿它和代码层缺省（`EYE_DEFAULTS`、
-    `PANEL_DEFAULT`、`HOME_DEFAULT`、`GRID_DEFAULT`…）逐格比着钉住，两处不许分叉。
-    运行时**不从这里读任何文案**：原先的引导气泡文案（`eye.tips`）2026-09-25 随「眼睛不说话」一起删了，
-    模板里也没有那一段了。
-    **不读 `config/ui.yaml`**（2026-09-24 对抗式复核逮到）：`tools/first_run_setup.py` 装机时把
-    每份模板抄成 `_internal/config/*.yaml` 且从不覆盖，那份就是一辈子不更新的旧模板——
-    读它拿到的不是这一版的模板。安装包每次升级都会换新的只有 example 这一份。
-    """
-    path = _CONFIG_DIR / "ui.example.yaml"
-    try:
-        with open(path, encoding="utf-8") as f:
-            data = yaml.safe_load(f) or {}
-        return data if isinstance(data, dict) else {}
-    except (OSError, yaml.YAMLError):
-        return {}
 
 
 def is_legacy_eye_offset(cfg: dict, offset) -> bool:

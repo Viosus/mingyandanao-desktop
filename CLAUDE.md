@@ -718,7 +718,7 @@
   与接单 / 核对两页的「从已链接的客户文件夹里选」、对话页顶部那条横幅、核对框菜单的
   「选择一个订单文件夹」——全按 `files.archive_path` 或 `sources` 表在本机找目录，而真库里绝大多数
   文件本机没有实体，给出的是「文件夹还没建 / 文件已经不在了」这类假话。`bll/files_open.py` 只剩
-  `open_file / open_in_cad / open_at_page / local_path_for / best_path`。`sources` 表留着（共库不能 DROP，
+  `open_file / open_in_cad / open_at_page / local_path_for`（`best_path` 2026-11-15 瘦身时删了）。`sources` 表留着（共库不能 DROP，
   customer_overview 按客户名筛文件时还 JOIN 它），只是界面上没有入口；`bll/sources/store.py` 里资料源那一半
   （DataSource 与增删改查、mark_scanned、sources_banner_text）2026-10-04 随 D6 删了，只剩客户档案那几个函数。
   （2026-10-05：customer_overview 那条 JOIN 拿掉了，`data_sources` 表从程序里退役、等用户删，见「卡顿与瘦身」末尾 F3-12。）
@@ -2753,7 +2753,7 @@
   （`upload_file` 只在**内容来自本机实体**时才写它；内容来自取件网址时写 mtime 就是编一个
   不存在的基准），所以判据必须写成显式分支——`None > x` 是 TypeError，在取件路径上抛异常的
   表现正好就是「点了没反应」。
-  消费方一律走 `files_open.local_path_for` / `best_path`（行里带 `id` 才回得了库），
+  消费方一律走 `files_open.local_path_for`（行里带 `id` 才回得了库；`best_path` 2026-11-15 删了），
   **别拿 `src_path`/`archive_path` 两列拼裸 dict**——那样的行看不见云端。接单页原先自己拼的
   三段分支还有个顺序错误：URL 行只要本机没实体就去若依公共桶重拉，哪怕它早已补传进私有桶。
   Excel 编辑页保存后按 `file_id` + **刚才编辑的那条路径**回传（`resync_if_changed(local_path=)`），
@@ -3247,7 +3247,7 @@
   展开先动画再摆文字、收起先摆图标轨再动画；进入 / 离开各一个单发计时器，右键菜单、头像菜单、模态窗开着时不收；
   `refresh_theme` 之后要按 `underMouse()` 重挂计时器（原先一停就卡在展开态）。收起键、`collapse_toggled`、`set_auto_folded`、
   `sidebar.collapsed` / `autofold_below` 全删（老文件里的两键忽略、不升 ui_version）；三个时长键 `sidebar.expand_delay_ms /
-  collapse_delay_ms / animation_ms`，代码真值只在 `sidebar.TIMING_DEFAULT` 一处。`set_collapsed(bool)` / `is_rail()` 留作状态 API。
+  collapse_delay_ms / animation_ms`，代码真值只在 `sidebar.TIMING_DEFAULT` 一处。`set_collapsed(bool)` 留作状态 API（`is_rail()` 2026-11-15 挪进 tests/probes_shell.py）。
   **两条实测踩出来的**：离屏时光标停在 (10,10) 正压着图标轨，任何显示出来的主窗 120ms 后就会展开——`--shots` 每一轮先
   `set_collapsed(True)`；真光标那条用例要先把别的顶层窗藏掉（更早暴露的窗会抢走离屏光标事件，全套顺序里才出现）。
   **已知代价**：展开层盖住顶栏的「返回」与第一个签，指针离开 350ms 后才收；无鼠标没法展开（图标轨本身可用）。
@@ -3267,7 +3267,7 @@
   **判「可用」只此一处 `bll/ai/availability.llm_available()`**（`ai_review.enabled` / 非 mock / text 段 base_url、model、
   api_key 都不是 TODO），它说得出为什么不可用；**模块层 `from_files` / `cross_box` 仍零 AI，选路在页面**——
   `test_the_automatic_box_check_stays_free_of_ai` 那条源码扫描照旧成立。去抖按它选 1500 / 250ms；`run_box_check` 成了分发器，
-  两种工人只占一个槽 `_box_worker`（`_ai_worker` 是只读属性），正跑着又放了文件就 `requestInterruption` 并把旧那趟标 stale、
+  两种工人只占一个槽 `_box_worker`（探针 `probes_pages.ai_worker` 认它是不是 AI 那种），正跑着又放了文件就 `requestInterruption` 并把旧那趟标 stale、
   之后补跑一次；AI 失败分支也发 `box_check_shown(False)`（原先眼睛小窗会一直等）。右上角只剩「···」+「增加核对框」，
   刷新 / 导入文件到这一单 / 看已忽略进「···」（`show_page_menu`，登记进自检菜单闸门，menus ok 12 → 13）。
   **顺带堵上的洞**：`ai_review.understand` 原先直取 `bll.config.load_llm_config`，conftest 钉的 mock 旗被绕过、离屏用例可能打真模型
@@ -3614,7 +3614,7 @@
   收件箱不再读它，见「工厂能不能做改由 AI 照知识库判」那条）——锦绣前程那份在开发机数据盘与服务器 `/opt/erpf/private/jxqc/plant.yaml`
   （**正本在服务器**），登录时随本厂资料一起取回（`provision._BUNDLE` 第六份「工厂能力」，校验
   `bll/auth/plant_provision.py`，写了 `server_id` 要与登录的公司对得上）；已登录过的机器第一次跑收件箱时
-  `bll/inbox/config.ensure_plant` 在**后台线程里**顺手取一次（一个进程一次，没取到的原因进收件箱「说明」）。
+  `bll/inbox/config.ensure_plant` 在**后台线程里**顺手取一次（一个进程一次，没取到的原因进收件箱「说明」）——2026-11-15 瘦身时这条顺手取的路删了（10-15 起收件箱不读 plant.yaml），登录时随包下发的照旧。
   服务器同日做完：nginx 按公司那个 location 的正则加 `plant`（改前备份 `erpf_dist.conf-20260929-140321`，`nginx -t`
   过了才 reload），验过不带令牌六份 401、错名 404、下载页 200、带开发机会话取回逐字节相同。
   ② 其他 AI 用的是公司知识：开发机数据盘 `config/prompt_knowledge_本厂工艺.md`（来源「本机文件」）六页——
@@ -3632,7 +3632,7 @@
   能力开关（改成肯定句只是没写值）上意思不一样。顺带修掉：设备「有没有」原先只认 YAML 的 true / false，
   写成中文「没有」会被当成有（现在走 `_yes`）。随包模板钻孔那格从「最大孔径」换成「最小孔径」（厂里填表时划改的，
   钻孔机卡单子的是最细那一号钻头；收件箱目前不判孔径）。
-  测试 `tests/test_plant_provision.py`；conftest 的会话级兜底里 `PLANT_FETCH_ENABLED = False`（同 `company.FETCH_ENABLED`）。
+  测试 `tests/test_plant_provision.py`；conftest 的会话级兜底里原有 `PLANT_FETCH_ENABLED = False`（11-15 随那条路一起删了）。
   **没做的**：知识页与 `plant.yaml` 是两份同源的数，改了一边要记得改另一边；设备表上的原片 / 胶片 / 丁基胶 /
   密封胶品牌都没填。（公司知识表同日已建、这七页已导入公司库，见下一条。）
 
@@ -4146,8 +4146,8 @@
   不亮、光标禁止，**中间那段照样能拖出去**。落点画在 `contentBody` 上（原先在 `_work_cell`，明言AI 占满时画不出来）。
   **别退回去的**：
   ① **不用 QDrag，用页签键自己的鼠标抓取**：离屏上 `QDrag.exec` 恒回 IgnoreAction（测不了）、`exec` 是阻塞的嵌套事件循环、
-  Windows 对每次拖出窗口都画禁止光标，而且各页的拖文件高亮与丢文件的带子会对它起反应。取消有七条路（Esc、没按着键却在动、
-  程序失去激活、`set_tabs` 拿掉了正拖的那一签、条被藏起、`set_drag_enabled(False)`、壳层 `cancel_drag()`），每条只发一次
+  Windows 对每次拖出窗口都画禁止光标，而且各页的拖文件高亮与丢文件的带子会对它起反应。取消有六条路（Esc、没按着键却在动、
+  程序失去激活、`set_tabs` 拿掉了正拖的那一签、条被藏起、壳层 `cancel_drag()`；能关掉拖拽的开关 11-15 删了），每条只发一次
   `drag_cancelled`，之后还在路上的移动与松手一律吞掉、**绝不变成一次点击**（丢了松手的那几条路还要 `_forget_base_press`）；
   光标只压一层、只弹自己那一层。**`drag_released` 在收尾之后才发**（光标已还原、键盘已放、插入线已藏，槽里 `_drag_key`（原 `dragging_key()`，2026-10-06 挪进 `tests/probes_shell.py`）
   已是空串，键在参数里）；`drag_started` 后面紧跟一个落在起点的 `drag_moved`。键盘抓取挡不住 QShortcut（拖着时 Ctrl+W、
@@ -4345,7 +4345,7 @@
   ⑬ **首页不替目标页说话**：卡片、待办跳到别页时，壳层回的那句是目标页给模型的话，`HomeActivity._navigated` 挡着不写进首页的 `_note`；
   「你还可以」卡片只剩名字（`QuickAction` = `(key, title, icon, page)`，没有副标题与悬停）；待办栏的占位叫「待办」。
   ⑭ **客户 / 会话记录**：防重复与丢数据的事实照留（「不确定存上没有：原因。」「再存可能多建一家」「可能还在跑」「删了找不回来」、退出时
-  「最多等十几秒」「这次上传作废」「只是这次看不到结果」），代码闸门一道没松；灰着的键不说为什么（编辑区的 `disabled_reason()` 还记着，
+  「最多等十几秒」「这次上传作废」「只是这次看不到结果」），代码闸门一道没松；灰着的键不说为什么（编辑区的 `_disabled_reason` 还记着，
   只是不上悬停）。「重新生成复盘」的确认只剩「重新生成复盘？复盘、纪要、要点会整个重写，AI 提的待办会重建。」——原先「九次上下的模型调用」
   「一两分钟」这两条花费的事实也删了（S7 复核拿模型调用次数当「要不要花这笔钱」的依据，**这一处是判断，要回来就按铁律 12 的例外登记**）。
   ⑮ **关于页不再摆数据口径**（口径只在本文件「数据口径」与 `config/llm.example.yaml` 头部），设置页「下车间视图」「视觉识别口径」两行删了；
@@ -5834,7 +5834,7 @@
   ② **给动画换起止值那两句各发一次 `valueChanged`**（按停着的 currentTime 算的值，上一次动画停在末尾时就是新的终点）——
   `_arming` 旗这期间不理，不然收起一开始就按 72 把字与词标收掉（实测踩到）；③ `hint_allowlist` 放行的那句 `setToolTip(label if rail else "")`
   原位留在 `NavButton._render_badge`；④ 侧栏上的键照旧不接按下的下沉与波纹（`press_feedback.EXCLUDED`）；⑤ 不用 `QGraphicsOpacityEffect`；
-  ⑥ 测试只读的东西（`reveal`）走 `tests/probes_shell.py`，不在类上加公开方法（`test_no_test_only_api`）。
+  ⑥ 测试只读的东西（`reveal`）走 `tests/probes_shell.py`，不在类上加公开方法（`test_no_dead_code`）。
   `base.qss` 删了 `QLabel#sidebarWordmark` / `QLabel#navSection` / `#navItem[rail="true"]` 三条。测试 `test_sidebar_hover_offscreen`
   （淡入淡出那条重写 + 三档字号的两态同位）、`test_brand_logo_offscreen`（图标轨 logo 钉左 x=12；48 = 72 − 2·12，与居中是同一个位置）。
 - **新手引导的箭头伸出气泡顶到锚点、锚点上一圈会呼吸的描边（2026-10-12，人性化改动第 6 条；用户 2026-10-11：「新手引导箭头看不清」）**。
@@ -6826,7 +6826,7 @@
 - **设置页停在「模型」组进门**：「待上云」计数与缓存目录扫描挪进 `_run_job`，界面线程上的库连接 1 → 0，说法逐字不变。
 - **小件收成一份**：交货时间 `exports_piece_sheet.delivery_text`；`bll/dwg/geom` 的 `tags_of` / `new_doc` / `dwg_params`
   （五份 `load_params` 与 sketch_vector 那份；引号里的 "false" 不再读成 True）；`brain_tasks.session_reason` /
-  `wait_tasks_idle`（客户页、待办条转调；会议页那份判法不同，留着）；窗框 WM_NCCALCSIZE 夹不夹只在
+  `wait_tasks_idle`（客户页、待办条转调；会议页那份判法不同，留着；11-15 挪进 tests/probes_brain.py）；窗框 WM_NCCALCSIZE 夹不夹只在
   `window_chrome.nccalc_rect` 一处判（原先离屏用例测的是一份副本）。
 - **删的**（全部登记进 `tests/test_wave5_dead_code_gone.py`，删之前按标识符与字面量全仓搜过，图标名按字符串搜）：
   `bll/dwg/text_digest.py`、rules_doc 的编辑器小件（parse / uses_ordinals / build 与往返用例留着，迁移在用；2026-10-05 整个模块随迁移链删了）、
@@ -6851,7 +6851,7 @@
 
 **还没做的**：收件箱 `glass_spec.fmt_mm` 的 `%g` 与 `evidence.norm_date`（归收件箱的主人）；`ai_convert._thinking` 与
 `ai_form` 那份收成一份、`LIST_TITLE` 收成一处。`scan_selfcheck._check_totals` 的 0.5% 还写死在代码里（铁律 4，已在文件头
-记成已知例外）。**F2-1 已做（2026-10-06，用户「下周的事情可以直接干了」）**：activity / ui 下 132 个生产代码一处都不用、只剩测试在调（或谁都不调）的公开方法删了（明言大脑那片 51、外壳与公用小控件 64、各页面 17；判据按词法记号 + 字符串字面量，自检与 Win7 两关按名字找方法的名单都算用到），用例改调 `tests/probes_brain.py` / `probes_shell.py` / `probes_pages.py` 里同名函数（第一个参数是原来的对象、读同一批私有状态），断言一条不改（只删了一条测那个取值函数本身的）。新护栏 `tests/test_no_test_only_api.py`：界面类上再长出只有测试在调的公开方法当场红，只给测试看的东西写进 `tests/probes_*.py`，真要留写进它的 `ALLOWED` 并写明理由。
+记成已知例外）。**F2-1 已做（2026-10-06，用户「下周的事情可以直接干了」）**：activity / ui 下 132 个生产代码一处都不用、只剩测试在调（或谁都不调）的公开方法删了（明言大脑那片 51、外壳与公用小控件 64、各页面 17；判据按词法记号 + 字符串字面量，自检与 Win7 两关按名字找方法的名单都算用到），用例改调 `tests/probes_brain.py` / `probes_shell.py` / `probes_pages.py` 里同名函数（第一个参数是原来的对象、读同一批私有状态），断言一条不改（只删了一条测那个取值函数本身的）。新护栏 `tests/test_no_test_only_api.py`（2026-11-15 并进 `tests/test_no_dead_code.py`）：界面类上再长出只有测试在调的公开方法当场红，只给测试看的东西写进 `tests/probes_*.py`，真要留写进它的 `ALLOWED` 并写明理由。
 
 **原先「没拍板的」四条，2026-10-05 用户都定了**：
 - **D9：资源页照旧每次进入整页刷新**，不改（收件箱比对仍挂在 `refresh()` 上）。
@@ -6878,6 +6878,34 @@
   隔几天看 `MAX(updated_at)` 不再变，这是「还有老客户端活着」唯一看得见的信号；**先 `mysqldump` 留底**（`read_hints` 与 `doc_rules`
   里有数据）。文件头另有一条别漏：没升完之前别照新版 `--print-grants` 新建或重建应用账号。
 - **`knowledge_vectors` 留着**：至今没人读写，等用户定要不要做向量检索。
+
+**第六波：按名字扫全仓（2026-11-15，用户：「现在给整个项目做一个瘦身检查，删除掉所有多余的代码，合理简化代码的逻辑链。」）**。
+写了一个按名字找「生产代码一处都不引用」的扫描（定义那一行、自身函数体、同名的别处定义都不算用到；落在已判死定义里的引用也不算，
+迭代到不动点；非文档串字符串与构建脚本里整词出现算用到），bll / 界面层 / 网页版·tools·前端·测试工具三块各一个子代理在各自的
+工作树里删，合进主树逐块跑测试再提交（776445bc、421be0af、1ee68f81、4b72120d 与收尾那一笔）。删的是三类：从 bll 挪走之后
+activity / ui 里留下没人用的转引别名；只剩测试在调的老接口（连同只测它的用例）；界面类上只给测试读的方法（挪进 tests/probes_*.py，
+四十来个——2026-10-06 那条护栏按「名字记号数 − 1」判，同名方法定义了好几份时互相算成了用到）。另收了几处「只剩测试在拨」的分支。
+**别退回去的**：
+① **新护栏 `tests/test_no_dead_code.py`**：bll / activity / ui / schemas / web/server / tools / main.py 里的 def、class、方法、模块级常量，
+生产代码里一处都不用（只剩测试在调也算）就红。判据是纯函数 `unused()`（自带一条判据用例）；留着的分三份名单写理由：`SEAMS`（测试钩子：
+`unblock_network`、清缓存这类）、`CALLBACKS`（ezdxf 绘图后端按名字回调的 `_Canvas.draw_*`）、`RESERVED`（还没接上的预留件，删不删等用户定）。
+**取代了 `tests/test_no_test_only_api.py`**（那条并进来、文件删了）。`PENDING_OWNER` 是这一轮在别的会话还没提交的文件里扫出来的十几处
+（整理页、文件起名那一批），主人收完把那几行删掉，这一份不查烂没烂。测试要读的状态写 tests/probes_*.py，别加在界面类上。
+② **收掉的「只剩测试在走」的分支**：核对页的分区那一维（`_bucket`；三颗分区键 11-04 撤了之后它恒为「全部」，行只按级别 `_filter` 筛）；
+页签条能关掉拖拽的开关（`_drag_on`，生产里从不关）；收件箱「第一次用时顺手去服务器取 plant.yaml」那一整条（`ensure_plant`、
+`provision.fetch_plant_profile`、`PLANT_FETCH_ENABLED`——10-15 起收件箱不读 plant.yaml；登录时随包下发的那一份照旧）；设置页「维护权限」
+那一套老请求（`caps_admin` 只剩权限管理与外协管理共用的三个件）；`pricing.engine.save_quote / load_quote`（报价存取走 `save_quote_versioned`）；
+`pdf_rotate.rotated_copy`（只走 `apply_turns`）；`files_open.best_path`（取件一律 `local_path_for` / `blobs.materialize`）。
+③ `seen.is_seen` 成了壳层与用例同一份判法（壳层带着缓存的集合传 `keys=`），`ONBOARDING_DEFAULT` 真被 `_seen_map` 当缺省用（ui.example.yaml
+那句注释原先是假话）；`config.load_ui_template` 挪进 tests/probes_shell.py（程序运行时不读模板，只有用例拿它比缺省）。
+④ 顺带查出：`tests/test_p8a_registration_offscreen.py` 里两条用例同名，前一条（会话记录页上传录音时关窗先问）从 0.9.0 起被后一条盖掉、
+一次都没跑过——后一条改名 `…_mid_import_upload_asks_first`，两条都过。
+⑤ **这台机器的沙箱只让原生 Python 往主工作树里写文件**：别的工作树里 pytest 起不来（tmp、%TEMP% 都是 Errno 13），`tempfile` 退到当前目录，
+所以仓库根上会攒 `erpf-selftest-*` / `erpf_pytest_session_*` / `tmp*` 这些临时目录（git 状态里看得到，是测试残留，不是谁的改动）。
+**留给用户定、没动的**：`capability.missing_params` 与 plant.yaml 每个参数的 `ask`（设备参数问答的预留框架，一直没接）；tools/ 里已跑完的一次性脚本
+（`erp_assistant_folders_to_jx.py` 10-25 已 `--apply`、`rules_widen_20261105.py` 11-05 已写公司库）；网页前端不再调的两个接口
+（`POST /api/quote/clear`、`GET /api/format/products/{pid}/content`，只有测试在调；手机端在别的仓库，没查全）；`HistoryView._row_texts` 与眼睛表情的
+`api` 那一档（只给探针用，留着不碍事）。销售服务端那份 `quote_core` 拷贝里还有这次删掉的几个没人调的名字，下次 `tools/sync_quote_core.py` 同步就去掉了。
 
 ## 网页版（2026-10-26 起，代码地图 `docs/claude/平台/29-网页版.md`）
 
@@ -7226,7 +7254,7 @@ Ant Design Vue；先挂插件方那个 443 站、同步办域名备案；桌面 
   读到第一份就整份返回、不合并模板，而 `update_ui_config()` 第一次写时会把整份模板抄进用户文件——
   所以老机器上的 `theme: dark`、`eye.offset: [16, 96]`、整份旧引导文案**都不是人选的**。迁移把主题
   换成浅色、把老缺省的眼睛位置交还给代码、删掉抄下来的旧文案（文案从此一律从模板读，
-  `load_ui_template`，**只读 ui.example.yaml**——装机向导抄出来的 `_internal/config/ui.yaml` 从不更新）；
+  `load_ui_template`（2026-11-15 挪进 tests/probes_shell.py），**只读 ui.example.yaml**——装机向导抄出来的 `_internal/config/ui.yaml` 从不更新）；
   人拖过的眼睛、看过的页面不动；改之前原样留一份 `ui.yaml.v1.bak`（手改过的文案、真选过的深色找得回来）。读的一侧 `ui_theme()` 不写文件就把老文件判成
   浅色（自检与截图走这条，验证动作不改用户配置）。设置页存主题时把 `ui_version` 一起写，
   否则人选的深色下次启动又被判回浅色。`tests/test_ui_config_migration.py` 锁着。

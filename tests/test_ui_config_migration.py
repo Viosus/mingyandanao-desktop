@@ -22,6 +22,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import bll.config as cfg  # noqa: E402
+from tests.probes_shell import load_ui_template  # noqa: E402
 
 _OLD_FILE = {
     "theme": "dark",
@@ -44,7 +45,7 @@ def _read(path: Path) -> dict:
 
 
 def test_template_is_light_and_versioned() -> None:
-    template = cfg.load_ui_template()
+    template = load_ui_template()
     assert template.get("theme") == "light"
     assert template.get("ui_version") == cfg.UI_CONFIG_VERSION
 
@@ -115,19 +116,11 @@ def test_settings_page_writes_the_version_with_the_theme(monkeypatch) -> None:
 def test_the_template_has_no_guide_text_left(monkeypatch) -> None:
     """眼睛不说话（2026-09-25）：模板里 `eye.tips` / `seen` / `notice_ms` 都没有了，而老文件里抄下来的
     `tips` 迁移时照旧删掉（上面那条锁着）——用户文件里那份旧文案没有任何一处会再读它。"""
-    template = cfg.load_ui_template()
+    template = load_ui_template()
     eye = template.get("eye") or {}
     for key in ("tips", "seen", "notice_ms"):
         assert key not in eye, f"模板的 eye 段里不该再有 {key}"
     assert eye.get("panel"), "小窗那一段还在"
-
-
-def test_template_reader_ignores_a_stale_installed_copy(monkeypatch, tmp_path) -> None:
-    """装机向导抄出来的 config/ui.yaml 从不更新，模板一律只认 ui.example.yaml。"""
-    (tmp_path / "ui.yaml").write_text("eye:\n  panel:\n    width: 1\n", encoding="utf-8")
-    (tmp_path / "ui.example.yaml").write_text("eye:\n  panel:\n    width: 2\n", encoding="utf-8")
-    monkeypatch.setattr(cfg, "_CONFIG_DIR", tmp_path)
-    assert cfg.load_ui_template()["eye"]["panel"]["width"] == 2
 
 
 def test_migration_keeps_a_backup_of_the_old_file() -> None:

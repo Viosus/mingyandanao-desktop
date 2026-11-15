@@ -264,20 +264,14 @@ def _cancel_by_hiding(strip, rec, far):
     _app.processEvents()
 
 
-def _cancel_by_disabling(strip, rec, far):
-    ps.set_drag_enabled(strip, False)
-
-
 def _cancel_by_shell(strip, rec, far):
     assert strip.cancel_drag() is True
     assert strip.cancel_drag() is False, "没在拖了：再取消一次什么都不做"
 
 
 @pytest.mark.parametrize("how", [_cancel_by_escape, _cancel_by_lost_grab, _cancel_by_app_inactive,
-                                 _cancel_by_removing_the_tab, _cancel_by_hiding,
-                                 _cancel_by_disabling, _cancel_by_shell],
-                         ids=["esc", "lost-grab", "app-inactive", "tab-removed", "strip-hidden",
-                              "drag-disabled", "shell"])
+                                 _cancel_by_removing_the_tab, _cancel_by_hiding, _cancel_by_shell],
+                         ids=["esc", "lost-grab", "app-inactive", "tab-removed", "strip-hidden", "shell"])
 def test_every_cancel_path_cancels_once_and_cleans_up(how) -> None:
     s = _make_strip()
     try:
@@ -304,7 +298,6 @@ def test_every_cancel_path_cancels_once_and_cleans_up(how) -> None:
         assert rec.cancelled == ["k0"]
     finally:
         s.show()
-        ps.set_drag_enabled(s, True)
         s.close()
         _app.processEvents()
 
@@ -318,17 +311,6 @@ def test_after_a_cancel_the_next_click_works_again(strip) -> None:
     _press(strip, p)
     _release(strip, p)
     assert rec.activated == ["k1"]
-
-
-def test_a_disabled_strip_turns_a_long_move_back_into_a_click(strip) -> None:
-    rec = _Rec(strip)
-    ps.set_drag_enabled(strip, False)
-    p = _at(strip, "k1")
-    _press(strip, p)
-    _move(strip, p + QPoint(QApplication.startDragDistance() + 3, 0))
-    assert rec.started == []
-    _release(strip, p + QPoint(QApplication.startDragDistance() + 3, 0))
-    assert rec.activated == ["k1"], "关掉拖之后仍是 QAbstractButton 那一套：松在签上就是点击"
 
 
 # ---------------------------------------------------------------- 3. 光标

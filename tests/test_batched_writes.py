@@ -391,7 +391,7 @@ def test_delete_five_files_is_a_handful_of_trips_and_same_outcome(conn, tmp_path
     stores.save_task_sheet(conn, TaskSheet(page_no=1, task_no="RW", lines=[TaskLine(seq=1, glass_no="a")]),
                            file_id=ids[2])
     run = stores.save_check_report(conn, CheckReport(passed=True, findings=[
-        CheckFinding(rule_id="x", severity="info", message="m", source_file=f"C:/客户/删3.xls")]))
+        CheckFinding(rule_id="x", severity="info", message="m", source_file="C:/客户/删3.xls")]))
     conn.commit()
     c = Counted(conn)
     said = deletes.delete_files(c, ids + [ids[0], 99999])

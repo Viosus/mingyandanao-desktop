@@ -23,7 +23,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from bll.ai import llm_client  # noqa: E402
 from bll.formats import ai_form  # noqa: E402
 from bll.inbox import delivery_days, service  # noqa: E402
-from bll.inbox.checklist import INFERRED, MANUAL, RECEIVED, Evidence  # noqa: E402
+from bll.inbox.checklist import MANUAL, RECEIVED, Evidence  # noqa: E402
 from tests.inbox_builders import add_contract, add_file, add_order, add_task_sheet, item, new_db  # noqa: E402
 
 

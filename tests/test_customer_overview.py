@@ -178,7 +178,6 @@ def test_match_names_is_exact_not_substring():
 def test_overview_with_order_id_filters_but_keeps_customer_orders():
     conn = db.connect(":memory:")
     ids = _seed(conn)
-    from bll.store.order_ops import create_order
 
     conn.execute("INSERT INTO orders(order_no, customer) VALUES('JX-1b','山东冠鲁玻璃')")
     conn.commit()

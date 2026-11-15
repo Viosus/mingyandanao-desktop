@@ -386,7 +386,7 @@ def test_reversing_mid_animation_continues_from_the_current_width(bar) -> None:
 
 def test_the_timing_keys_equal_the_template() -> None:
     from activity.main_window import SIDEBAR_DEFAULT, SIDEBAR_INT_LIMITS
-    from bll.config import load_ui_template
+    from tests.probes_shell import load_ui_template
 
     assert load_ui_template().get("sidebar") == SIDEBAR_DEFAULT == TIMING_DEFAULT
     assert set(SIDEBAR_DEFAULT) == {"expand_delay_ms", "collapse_delay_ms", "animation_ms"}

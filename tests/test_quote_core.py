@@ -29,7 +29,21 @@ from bll.quote_core import (  # noqa: E402
     diff_ledgers,
     view_of,
 )
-from bll.quote_core.views import can_edit, clamp_view, leak_free  # noqa: E402
+from bll.quote_core.views import can_edit, clamp_view, visible  # noqa: E402
+from bll.quote_core.num import text  # noqa: E402
+
+
+def leak_free(ledger, view: str) -> bool:
+    """自查：这一种看法交出去的东西里，有没有看不见的成本节点的值（2026-11-15 从 quote_core.views 挪来，只有这里在用）。"""
+    shown = repr(view_of(ledger, view))
+    for node in ledger.nodes.values():
+        if visible(node, view) or node.value is None:
+            continue
+        if node.kind == "param" and node.source is not None and node.source.kind in ("cost_cell", "coefficient"):
+            token = text(node.value)
+            if len(token) >= 3 and token in shown:
+                return False
+    return True
 
 
 def _items(**gl2):

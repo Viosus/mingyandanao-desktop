@@ -438,13 +438,6 @@ def is_dragging(w) -> bool:
     return bool(w._drag_key)
 
 
-def set_drag_enabled(strip, on: bool) -> None:
-    """页签条关掉 / 打开拖拽：关掉之后按住拖只当没拖（松手照旧是一次点击）；正拖着的那一趟取消。"""
-    strip._drag_on = bool(on)
-    if not strip._drag_on:
-        strip.cancel_drag()
-
-
 def is_showing(w) -> bool:
     """丢文件那两条带子（上下任一条露着就算）、拖签的落点、拖签的影子露着没有（看 `isHidden()`）。"""
     if _is(w, "DiscardZones"):
@@ -498,3 +491,16 @@ def is_data_item(item, column: int = 0) -> bool:
     if _is_tree_item(item):
         return item.data(column, TIP_KIND_ROLE) == "data"
     return item.data(TIP_KIND_ROLE) == "data"
+
+
+def load_ui_template() -> dict:
+    """随这一版发出去的界面配置模板（只读仓库里的 `config/ui.example.yaml`）：用例拿它和代码层缺省
+    （`EYE_DEFAULTS`、`HOME_DEFAULT`、`GRID_DEFAULT`…）逐格比着钉住。**不读 `config/ui.yaml`**：装机向导抄出来的
+    那份一辈子不更新。程序运行时不读这份模板（2026-11-15 从 bll/config 挪来，生产代码里只剩测试在调）。"""
+    from pathlib import Path
+
+    import yaml
+
+    path = Path(__file__).resolve().parents[1] / "config" / "ui.example.yaml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return data if isinstance(data, dict) else {}

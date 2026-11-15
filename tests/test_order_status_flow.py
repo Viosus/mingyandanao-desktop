@@ -309,7 +309,7 @@ def test_visible_sql_matches_every_marked_code(conn, monkeypatch) -> None:
     assert {c for c in codes if limits.order_visible(c)} == set(MARKED)
     assert limits.order_clause() == f" AND {sql}"
     assert limits.LIMIT_LABELS[limits.CONFIRMED_ONLY] == "只看标过信息收集完全的订单文件夹"
-    assert limits.HIDDEN_TAIL == "不在你能看的范围里（只看标过信息收集完全的订单文件夹）"
+    assert limits.hidden_tail() == "不在你能看的范围里（只看标过信息收集完全的订单文件夹）"
 
 
 # ---------------------------------------------------------------- 后台那一轮

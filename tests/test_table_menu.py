@@ -28,7 +28,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication, QTableWidget  # noqa: E402
 
 from bll.store import db, links, stores  # noqa: E402
-from schemas.order import MaterialLine, MaterialList, MaterialSheet, TaskSheet  # noqa: E402
+from schemas.order import TaskSheet  # noqa: E402
 from ui.widgets.table_menu import RowMenu, install_row_menu  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
 

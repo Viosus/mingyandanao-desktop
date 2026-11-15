@@ -190,12 +190,12 @@ def test_a_scan_the_model_rejects_is_recorded_once_not_resent_every_round(tmp_pa
 
 @pytest.mark.parametrize("retryable", [True, False])
 def test_ask_passes_the_errors_retryable_through(monkeypatch, retryable):
-    """收件箱文字那一步（`ai_read.ask_full`）照 `LlmError.retryable` 分，不再一律当一时的。"""
+    """收件箱文字那一步（`ai_read.ask_parts`）照 `LlmError.retryable` 分，不再一律当一时的。"""
     def fake(messages, **kw):
         raise LlmError("模型服务未能处理本次请求（400）", retryable=retryable)
 
     monkeypatch.setattr(llm_client, "chat", fake)
-    items, _reqs, why, transient = ai_read.ask_full("业务员：张三", [], inbox_settings())
+    items, _reqs, _quality, why, transient = ai_read.ask_parts("业务员：张三", [], inbox_settings())
     assert items == [] and why and transient is retryable
 
 

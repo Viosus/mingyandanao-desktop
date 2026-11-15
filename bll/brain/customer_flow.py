@@ -47,7 +47,7 @@ DELETE_FAILED = "没删掉："
 NOTHING_TO_SAVE = "没有改动，不用保存。"
 ALREADY_SAME = "服务器上那一份已经和你改的一样了，不用再存。"
 RELOADED_TEXT = "已换成服务器上最新的一份（在别处改过的那一版），你刚才的改动没有保存。"
-#: 正在写时键都灰着（不说为什么，铁律 12）；编辑区整块置灰时记下的原因（`CustomerEditor.disabled_reason`）
+#: 正在写时键都灰着（不说为什么，铁律 12）；编辑区整块置灰时记下的原因（`CustomerEditor.set_disabled_reason`）
 WRITING_REASON = "正在保存或删除"
 #: 正在写时双击 / 菜单「打开」了一张卡片：结果 + 原因
 BUSY_OPEN = "没打开：正在保存或删除。"
@@ -178,7 +178,7 @@ def count_tip(n: int, query: str) -> str:
 
 
 def locked_reason(why: str) -> str:
-    """本机登录失效时编辑区整块置灰记下的原因（`CustomerEditor.disabled_reason`，不上悬停）。"""
+    """本机登录失效时编辑区整块置灰记下的原因（交给 `CustomerEditor.set_disabled_reason`，不上悬停）。"""
     return f"本机的登录状态失效了：{why}"
 
 

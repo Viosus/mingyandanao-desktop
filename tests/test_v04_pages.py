@@ -354,7 +354,6 @@ def test_pipeline_stops_on_check_errors(tmp_path) -> None:
 
 
 def test_pipeline_reaches_contract_suggestion_when_clean(tmp_path) -> None:
-    from bll.pricing.engine import seed_book_from_contract
     from bll.workflow.pipeline import after_import
 
     conn = db.connect(str(tmp_path / "erpf.db"))

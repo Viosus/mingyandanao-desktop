@@ -343,7 +343,7 @@ def test_an_unknown_doc_kind_says_the_same_words_in_table_card_and_copy() -> Non
     """插件往共库写了一个我们没见过的码：数据层（customer_overview）交出来的那一行，表格那一格、
     卡片上那一行、「复制全部信息」、悬停提示说的是同一句「未知类型」，英文码一处都不露
     （2026-09-24 以前卡片写「其他」、表格与复制出来的却原样是英文码）。"""
-    from bll.store import customer_overview, db
+    from bll.store import db
     from bll.store.order_filter import LedgerFilter
 
     conn = db.connect(":memory:")

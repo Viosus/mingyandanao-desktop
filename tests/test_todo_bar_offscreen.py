@@ -435,7 +435,7 @@ def test_the_saved_collapsed_state_is_applied_at_build(monkeypatch) -> None:
 
 def test_the_code_default_and_the_template_agree_on_todos() -> None:
     from activity.home_actions import HOME_DEFAULT
-    from bll.config import load_ui_template
+    from tests.probes_shell import load_ui_template
 
     assert HOME_DEFAULT["todos"] == {"collapsed": False}
     assert load_ui_template().get("home", {}).get("todos") == HOME_DEFAULT["todos"]

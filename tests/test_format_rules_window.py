@@ -300,7 +300,6 @@ def test_detail_carries_any_detail_drawing_and_customer_but_not_forms() -> None:
 def test_the_window_for_detail_lists_no_forms_rules(db_file, as_user) -> None:
     """格式页选「订货明细」开小窗：列的、标着会带的、「下一次会带 N 条」那一句，都不含「各种单据」那几条。"""
     from bll.rules import store
-    from bll.knowledge.assemble import assemble
     from bll.store import db
 
     as_user(_who(caps.KB_REVIEW, caps.RULES_EDIT))
@@ -978,7 +977,6 @@ def test_offline_the_window_shows_the_local_snapshot_read_only(monkeypatch, as_u
         said = panel.hint.text()
         assert "连不上公司库" in said and "本机" in said and "改不了" in said, said
         # 那一句「会带几条」照的正是转格式那条路读的东西（文件 + 快照）
-        from bll.knowledge.assemble import assemble
 
         assert carried_count(win) == len(_shown(_ctx("contract")))
     finally:
@@ -1149,7 +1147,6 @@ def test_to_document_scan_and_image_branches_carry_the_rules_too(monkeypatch) ->
 
 def test_the_eye_docks_borrowed_rules_button_opens_the_same_window(db_file) -> None:
     from activity.main_window import MainWindow
-    from bll.knowledge.assemble import assemble
 
     win = MainWindow()
     try:

@@ -216,7 +216,7 @@ def test_ai_customer_tools_store_and_never_delete():
     assert "没有叫" in tools.TOOLS["get_customer_info"].handler(conn, {"customer": "丙"})
     assert conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0] == 1
 
-    oid = conn.execute("INSERT INTO orders(order_no, customer) VALUES('JX260901001','甲公司')").lastrowid
+    conn.execute("INSERT INTO orders(order_no, customer) VALUES('JX260901001','甲公司')")
     conn.commit()
     said = tools.TOOLS["order_export_readiness"].handler(conn, {"order_no": "JX260901001"})
     assert "还没有料单明细" in said and "客户资料缺" in said and "open_form" in said

@@ -321,7 +321,7 @@ def test_dismiss_hides_and_survives_rerun(conn) -> None:
 def test_restore_undoes_both_row_and_signature(conn) -> None:
     from bll.check.dismiss import apply_dismissals, dismiss_findings, restore_findings
 
-    run1 = _seed_run(conn, [("warning", "flow-remark-consistency", "料单/表尾")])
+    _seed_run(conn, [("warning", "flow-remark-consistency", "料单/表尾")])
     ids = [r[0] for r in conn.execute("SELECT id FROM check_findings")]
     dismiss_findings(conn, ids)
     said = restore_findings(conn, ids)

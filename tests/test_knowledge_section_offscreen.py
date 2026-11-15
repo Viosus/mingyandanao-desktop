@@ -272,7 +272,6 @@ def _answer(accept: bool) -> None:
 
 
 def test_dict_deletes_ask_through_confirm_dialog() -> None:
-    from ui.widgets.confirm_dialog import ConfirmDialog
 
     page = _dict()
     page._exec_dialogs = False                                       # noqa: SLF001

@@ -304,7 +304,6 @@ def test_not_found_is_said_only_after_the_search_finished(tmp_path) -> None:
 
 def test_render_cache_stays_bounded(tmp_path, monkeypatch) -> None:
     from bll.formats import pdf_render
-    from ui.widgets.pdf_viewer import PdfPreviewDialog
 
     small = dict(pdf_render.PREVIEW_DEFAULTS, page_cache=3)
     monkeypatch.setattr(pdf_render, "preview_settings", lambda: small)

@@ -37,7 +37,7 @@ Tab 不跳到下一格去开编辑器（重画之后那一格就不是它了）�
 
 信号：`value_edited(str, str)`、`value_reset(str)`、`node_selected(str)`（当前行换了；重画还原到同一行不发）。
 对外方法只有 `set_view(view)`；测试要看的私有状态从 `tests/test_formula_tree_offscreen.py` 里直接取（不在类上开
-只给测试用的公开方法，`tests/test_no_test_only_api.py` 盯着）。
+只给测试用的公开方法，`tests/test_no_dead_code.py` 盯着）。
 
 宽度：排版宽度按「控件宽 − 边框 − 竖滚动条宽」算，**不看滚动条此刻露没露**——露没露会改宽度、宽度又改行高、
 行高又决定露不露，按露出来算就不会来回跳。没有横向滚动，长字一律折行，不截断、不挂悬停。

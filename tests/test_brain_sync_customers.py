@@ -28,6 +28,22 @@ if str(ROOT) not in sys.path:
 
 from bll.brain.client import BrainClient  # noqa: E402
 from bll.brain.errors import BrainError  # noqa: E402
+
+
+def _changed_side(conflict) -> str:
+    """一格冲突看得出是哪边改过：local / server / both / 空串（不知道）——比的是上次同步时两边一致的那个值。
+    （2026-11-15 从 `sync_customers.Conflict` 挪来：清单窗与写库都不看它，只有这里的用例拿它核判法。）"""
+    from bll.brain.sync_customers import same_value
+
+    if conflict.base is None:
+        return ""
+    lc = not same_value(conflict.col, conflict.local, conflict.base)
+    sc = not same_value(conflict.col, conflict.server, conflict.base)
+    if lc and not sc:
+        return "local"
+    if sc and not lc:
+        return "server"
+    return "both" if lc and sc else ""
 from bll.brain.models import Customer  # noqa: E402
 from bll.brain.settings import settings_from  # noqa: E402
 from bll.brain.sync_customers import (  # noqa: E402
@@ -668,7 +684,7 @@ def test_a_locally_edited_brain_row_stops_following_and_lists_the_clash(conn, mo
     assert not plan.pairs[0].local_mirror
     cf = {c.col: c for c in plan.conflicts()}
     assert set(cf) == {"address", "tax_no"}
-    assert cf["address"].changed_side() == "local" and cf["tax_no"].changed_side() == "server"
+    assert _changed_side(cf["address"]) == "local" and _changed_side(cf["tax_no"]) == "server"
     row = _row(conn, "山东冠鲁")
     assert row["address"] == "山东省潍坊市高新区" and row["tax_no"] == "91370104MAC3HJKW5N"
     assert row["updated_at"] == edited["updated_at"]               # 人改的时刻不被同步刷掉
@@ -683,7 +699,7 @@ def test_a_value_a_human_cleared_locally_is_not_refilled(conn, monkeypatch) -> N
     store.update_customer(conn, cid, {"short_name": ""})          # 人清掉了简称
     plan, _r = _sync(conn, _client(fake))
     assert _row(conn, "山东冠鲁")["short_name"] == ""
-    assert [(c.col, c.local, c.server, c.changed_side()) for c in plan.conflicts()] == [
+    assert [(c.col, c.local, c.server, _changed_side(c)) for c in plan.conflicts()] == [
         ("short_name", "", "冠鲁", "local")]
 
 
@@ -695,7 +711,7 @@ def test_a_value_cleared_on_the_phone_is_not_pushed_back(conn, monkeypatch) -> N
     fake.rows[1]["address"] = None                                # 手机端有人清掉了地址
     fake.calls.clear()
     plan, _r = _sync(conn, _client(fake))
-    assert [(c.col, c.changed_side()) for c in plan.conflicts()] == [("address", "server")]
+    assert [(c.col, _changed_side(c)) for c in plan.conflicts()] == [("address", "server")]
     assert fake.writes() == [] and fake.rows[1]["address"] is None
 
 
@@ -714,7 +730,7 @@ def test_a_customer_pushed_from_here_follows_later_local_edits(conn, monkeypatch
     store.update_customer(conn, cid, {"address": "北京丰台"})
     plan3 = build_plan(read_snapshot(conn, _client(fake)))
     assert not plan3.pairs[0].server_mirror
-    assert [(c.col, c.changed_side()) for c in plan3.conflicts()] == [("address", "local")]
+    assert [(c.col, _changed_side(c)) for c in plan3.conflicts()] == [("address", "local")]
 
 
 # ════════════════════════════════════════════════════════════════════ 可能是同一家
@@ -1008,7 +1024,7 @@ def test_review_relinking_forgets_the_old_mirror_state(conn, monkeypatch) -> Non
     store.update_customer(conn, cid, {"address": "北京海淀"})
     plan = build_plan(read_snapshot(conn, _client(fake)))
     assert not plan.pairs[0].server_mirror
-    assert [(c.col, c.changed_side()) for c in plan.conflicts()] == [("address", "local")]
+    assert [(c.col, _changed_side(c)) for c in plan.conflicts()] == [("address", "local")]
 
 
 def test_review_a_salesperson_never_moves_links_it_cannot_see(conn) -> None:
@@ -1106,7 +1122,7 @@ def test_review_a_cleared_cell_is_not_refilled_even_if_the_other_side_changed(co
     store.update_customer(conn, cid, {"short_name": ""})
     fake.rows[1]["short_name"] = "冠鲁门窗"
     plan, _r = _sync(conn, _client(fake))
-    assert [(c.col, c.changed_side()) for c in plan.conflicts()] == [("short_name", "both")]
+    assert [(c.col, _changed_side(c)) for c in plan.conflicts()] == [("short_name", "both")]
     assert _row(conn, "山东冠鲁")["short_name"] == ""
 
 

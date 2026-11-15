@@ -91,7 +91,6 @@ def test_materialize_uploads_a_local_only_file_first_then_serves_the_cache(conn,
         c.commit()
         return True, "已上传"
 
-    served: list[str] = []
     monkeypatch.setattr(blobs, "upload_file", fake_upload)
     monkeypatch.setattr(blobs, "expected_sha", lambda cfg, row: "")   # 传完不核哈希，直接看走到哪
     # 缓存尚不存在、本机备份哈希核不了（want 为空）→ 会走到第 5 步下载；打桩一个能给字节的客户端

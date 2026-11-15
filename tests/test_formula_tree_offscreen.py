@@ -12,7 +12,7 @@
 7. 当前行换了发 `node_selected(key)`；点箭头那一块收放；深浅两套主题都画得出来，窄了就折行不截断。
 
 测试要看的私有状态在这个文件里直接取（`_nodes` / `_items` / `_delegate._geometry` / `_menu_for`），
-不在类上开只给测试用的公开方法（`tests/test_no_test_only_api.py`）。
+不在类上开只给测试用的公开方法（`tests/test_no_dead_code.py`）。
 """
 
 from __future__ import annotations

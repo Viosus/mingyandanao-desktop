@@ -1,5 +1,5 @@
 """AI 收件箱页签只给测试看的几样（2026-10-21）：读页签与「是」那扇小窗的私有控件，不在界面类上加公开方法
-（`tests/test_no_test_only_api.py`）。函数名照「要是有这个方法会叫什么」，第一个参数是那个对象。"""
+（`tests/test_no_dead_code.py`）。函数名照「要是有这个方法会叫什么」，第一个参数是那个对象。"""
 
 from __future__ import annotations
 

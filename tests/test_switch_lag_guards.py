@@ -18,7 +18,6 @@ import os
 import sys
 from pathlib import Path
 
-import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -377,7 +376,7 @@ def test_a_finished_write_tool_in_the_chat_marks_the_home_folders_dirty(monkeypa
 
 def test_stale_after_s_has_a_code_default_equal_to_the_template() -> None:
     from activity.home_actions import HOME_DEFAULT, HOME_INT_LIMITS, home_int
-    from bll.config import load_ui_template
+    from tests.probes_shell import load_ui_template
 
     assert HOME_DEFAULT["stale_after_s"] == 60
     assert HOME_INT_LIMITS["stale_after_s"] == (0, 3600)

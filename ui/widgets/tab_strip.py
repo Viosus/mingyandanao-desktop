@@ -55,7 +55,7 @@
   常驻的应用级过滤器要不得）。
 - 取消的几条路：Esc；来了一个左键没按着的移动（松手没送到——抓取丢了）；应用不再是前台
   （`applicationStateChanged`）；`set_tabs` 把正在拖的那一签拿掉了；这排被藏起来；
-  关掉了拖拽（`_drag_on`，只有用例会关）；壳层直接 `cancel_drag()`。每条都只发一次 `drag_cancelled`。
+  壳层直接 `cancel_drag()`。每条都只发一次 `drag_cancelled`。
   取消了之后人手里的左键还按着：之后的移动与松手一律吞掉，松手不会变成一次点击；
   松手没送到的那几种，`QAbstractButton` 记着的「按着」也要清掉（`_forget_base_press`），
   不然下回左键按着从别处划过这颗签，它会自己把按下态点亮、松手就成了点击。
@@ -467,7 +467,7 @@ class _TabButton(QAbstractButton):
                 here = _global_point(event)
                 strip = self._strip()
                 far = (here - self._press_global).manhattanLength() >= QApplication.startDragDistance()
-                if far and strip is not None and strip.drag_enabled():
+                if far and strip is not None:
                     # 拖起来了：按下态收掉，之后的移动 / 松手不再交给 QAbstractButton
                     # （交给它，光标回到签上它会把按下态再点亮，松手就成了一次点击）
                     self.setDown(False)
@@ -630,8 +630,6 @@ class TabStrip(QWidget):
         self._drag_press = None
         #: 拖的时候压了一层光标（`_end_drag` 只还自己压的这一层）
         self._cursor_pushed = False
-        #: 能不能拖（壳层还没接上落点那一半时可以先关掉）
-        self._drag_on = True
         #: 插入位置那道竖线与它此刻指着的缝（-1 = 收着）
         self._marker = _InsertMarker(self)
         self._marker_index = -1
@@ -813,9 +811,6 @@ class TabStrip(QWidget):
         self.scroll_by(-step if side == "left" else step)
 
     # ---------------------------------------------------------------- 拖（只报 key 与全局点）
-
-    def drag_enabled(self) -> bool:
-        return self._drag_on
 
     def drag_press_global(self):
         """正拖着的那一趟是在哪儿按下去的（全局点，QPoint）；没在拖给 None。

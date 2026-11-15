@@ -159,6 +159,6 @@ def test_snooze_minutes_reads_ui_yaml_and_clamps(monkeypatch) -> None:
 
 def test_the_template_and_the_code_agree_on_the_snooze_default() -> None:
     from activity import todo_reminder
-    from bll.config import load_ui_template
+    from tests.probes_shell import load_ui_template
 
     assert load_ui_template()["todos"]["snooze_minutes"] == todo_reminder.SNOOZE_DEFAULT

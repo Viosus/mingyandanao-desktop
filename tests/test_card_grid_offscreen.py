@@ -109,7 +109,7 @@ def _row_of(view: CardGridView, key) -> int:
 
 def test_code_default_equals_the_template() -> None:
     """升级上来的机器 ui.yaml 里没有 cards 段，照代码缺省摆——两份必须同值。"""
-    from bll.config import load_ui_template
+    from tests.probes_shell import load_ui_template
 
     assert load_ui_template().get("cards") == cg.GRID_DEFAULT
     assert cg.GRID_DEFAULT["sort"] in ct.SORT_KEYS

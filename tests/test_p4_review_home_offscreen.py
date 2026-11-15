@@ -228,7 +228,7 @@ def test_the_named_order_beats_the_row_the_user_highlighted(monkeypatch) -> None
 
 
 def test_a_vanished_order_id_is_said_and_nothing_is_exported(monkeypatch) -> None:
-    ids = _seed_orders()
+    _seed_orders()
     page, exported = _orders_page(monkeypatch)
     # 订单号框里正锁着 A：id 找不到时绝不能退回去出 A（原先整条 order_id 被忽略，出的就是 A）
     page._f_order_no.setText("JX-A-001")                               # noqa: SLF001
@@ -417,7 +417,7 @@ def test_quick_action_card_activates_on_return_and_enter() -> None:
 def test_ui_template_sections_equal_the_code_defaults() -> None:
     from activity.home_actions import HOME_DEFAULT
     from activity.main_window import SIDEBAR_DEFAULT
-    from bll.config import load_ui_template
+    from tests.probes_shell import load_ui_template
     from ui.widgets.quick_switcher import SEARCH_DEFAULT
 
     from bll.onboarding.seen import ONBOARDING_DEFAULT

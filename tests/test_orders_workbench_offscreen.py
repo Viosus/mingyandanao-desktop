@@ -778,7 +778,6 @@ def test_the_merged_button_jumps_to_the_format_page_with_this_order(monkeypatch,
     page, _ = _page(monkeypatch, tmp_path)
     select_customer(page, "山东冠鲁玻璃")
     page.create_order_no(project_name="歇甲庄二期", order_no="JX260920001")
-    oid = page.current_order_id()
     no = page.current_order_no()
     assert no == "JX260920001"
     jumps: list[tuple] = []

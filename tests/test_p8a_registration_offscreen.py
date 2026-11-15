@@ -997,7 +997,7 @@ def test_the_chat_page_calls_ai_conversations_dui_hua_not_hui_hua() -> None:
     assert chat._header._history_btn.accessibleName() == "对话历史"   # noqa: SLF001
 
 
-def test_closing_by_the_title_bar_mid_upload_asks_first(monkeypatch) -> None:
+def test_closing_by_the_title_bar_mid_import_upload_asks_first(monkeypatch) -> None:
     """0.9.0 放行审：× 时只有导入 / 上传在跑，原先一句不问就把窗口藏起来、在后台等它传完（没有总上限），
     人以为关了就重开或去杀进程——那句「退出前会等它传完」只在菜单「退出」那条路上说得出来。"""
     from PySide6.QtGui import QCloseEvent

@@ -26,7 +26,6 @@ if str(ROOT) not in sys.path:
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-import pytest  # noqa: E402
 
 from bll.formats import ai_convert, ai_form, drawing_brief, drawing_sheets  # noqa: E402
 from bll.formats.content import read_content, read_contents  # noqa: E402

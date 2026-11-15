@@ -24,7 +24,7 @@ if str(ROOT) not in sys.path:
 
 from bll.inbox import ai_read, checklist, evidence, facts_store, service  # noqa: E402
 from bll.inbox import process_review as pr  # noqa: E402
-from bll.inbox.checklist import INFERRED, PARTIAL, RECEIVED, Evidence  # noqa: E402
+from bll.inbox.checklist import INFERRED, PARTIAL, Evidence  # noqa: E402
 from bll.inbox.config import inbox_settings  # noqa: E402
 from tests.inbox_builders import add_file, add_material, add_order, item, new_db  # noqa: E402
 
