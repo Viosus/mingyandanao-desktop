@@ -235,7 +235,8 @@ def test_the_vet_lines_call_site_passes_the_mode():
     ("8mm超白半钢化双银Low-E+12Ar+8mm超白半钢化无银Low-e", "8mm超白双银Low-E半钢化+12Ar+8mm超白无银Low-e半钢化"),
     ("8mm超白弯半钢化无银Low-e", "8mm超白无银Low-e弯半钢化"),
     ("8mm超白双银Low-E钢化+12Ar+8mm超白钢化", "8mm超白双银Low-E钢化+12Ar+8mm超白钢化"),
-    ("8钢化(超白双银XDTN0080Low-E)+12Ar+8超白钢化", "8mm钢化(超白双银XDTN0080Low-E)+12Ar+8mm超白钢化"),
+    # 膜系号不写进产品名称（2026-11-14 用户拍板写死，`sheet_facts._strip_name_extras`）
+    ("8钢化(超白双银XDTN0080Low-E)+12Ar+8超白钢化", "8mm钢化(超白双银Low-E)+12Ar+8mm超白钢化"),
 ])
 def test_a_coating_after_the_temper_moves_before_it(config, want):
     from bll.formats.sheet_facts import canonical_config

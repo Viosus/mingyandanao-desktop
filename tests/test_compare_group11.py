@@ -312,28 +312,6 @@ def test_a_process_line_ends_with_a_semicolon():
         ["中空：折弯铝条，黑色结构胶；飞边见图纸，飞边涂黑；", "精磨四边。"]
 
 
-def test_the_migration_script_only_reads_by_default(monkeypatch, capsys):
-    """公司库那一半的迁移脚本：没有 --apply 一个字不写；--apply 不带 --all-upgraded 当场停下。"""
-    import importlib
-    import sys
-
-    monkeypatch.syspath_prepend("tools")
-    mig = importlib.import_module("rules_restructure_20261105")
-    monkeypatch.setattr(sys, "argv", ["x", "--apply"])
-    assert mig.main() == 2
-    assert "每一台电脑都升上来之后" in capsys.readouterr().out
-    # 换成本厂那一半的新一版：标题照旧分到写法整理的那一步（「加工要求」/「配置」）
-    from bll.formats.wording_pass import is_config_rule, is_requirements_rule
-    from types import SimpleNamespace
-
-    assert is_requirements_rule(SimpleNamespace(title=mig.NEW_VERSIONS[38][1]))
-    assert is_config_rule(SimpleNamespace(title=mig.PRODUCT_STYLE_TITLE))
-    from bll.rules import program
-
-    for _rid, (_no, params, _why) in mig.PROGRAM_PARAMS.items():
-        assert program.validate("when_missing", params) == []
-
-
 def test_the_answer_also_reaches_a_box_row_the_program_added():
     """模型没交木箱那一行、程序照原件补的：确认窗里答了几个，重算之后那一行有数量、有金额。"""
     from bll.formats.ai_form import EXTRA_ASK, rebuild

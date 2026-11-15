@@ -52,6 +52,11 @@ CONFIG_PARTS = {"钢化程度": ("钢化", "半钢化"), "胶片颜色": None, "
 _CONFIG_PART_KEYS = {"钢化程度": "temper", "胶片颜色": "film_color", "玻璃颜色": "glass_color"}
 _SHORT_WORD = re.compile(r"^[一-鿿]{1,4}$")
 
+#: 2026-11-14 加的两种（产品名称的本厂写法、加工要求编不编号）：校验、写正文、执行都在 `program_more`，这里只登记
+from bll.rules import program_more as _more  # noqa: E402
+
+TYPES.update(_more.TYPES)
+
 #: 条件（固定词表）。`small_piece` 另要一个 n（毫米）。
 WHENS = {
     "always": "总是",
@@ -116,6 +121,8 @@ def validate(type_code: str, params: dict) -> list[str]:
     if type_code not in TYPES:
         return [f"认不出这一种程序规则（{type_code}）"]
     p = params if isinstance(params, dict) else {}
+    if type_code in _more.TYPES:
+        return _more.validate(type_code, p)
     if type_code == "config_default":
         return _validate_config_default(p)
     if type_code == "field_default":
@@ -216,6 +223,8 @@ def _when_zh(p: dict) -> str:
 def render(type_code: str, params: dict) -> tuple[str, str]:
     """按参数写出（标题, 正文）——人看到的就是这一句，存进那一版的正文。"""
     p = params or {}
+    if type_code in _more.TYPES:
+        return _more.render(type_code, p)
     if type_code == "field_default":
         zh = FIELD_DEFAULTS.get(str(p.get("field") or "").strip(), (str(p.get("field") or ""), ""))[0]
         value = str(p.get("value") or "").strip()
@@ -264,6 +273,8 @@ def summary(type_code: str, params: dict) -> str:
     p = params if isinstance(params, dict) else {}
     if type_code not in TYPES:
         return f"认不出这一种程序规则（{type_code}）"
+    if type_code in _more.TYPES:
+        return _more.summary(type_code, p)
     if type_code == "config_default":
         return f"产品名称 {str(p.get('part') or '').strip()}｜原件没写时写「{str(p.get('value') or '').strip()}」"
     if type_code == "field_default":
@@ -291,6 +302,8 @@ def config_defaults(rules) -> dict:
         if type_code != "config_default" or not isinstance(params, dict) or validate(type_code, params):
             continue
         out[_CONFIG_PART_KEYS[str(params["part"]).strip()]] = str(params["value"]).strip()
+    # 「产品名称的本厂写法」那几条（2026-11-14，`program_more.config_words`）：没有就是空列表
+    out["words"] = _more.config_words(rules)
     return out
 
 

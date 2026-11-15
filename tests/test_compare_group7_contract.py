@@ -53,7 +53,8 @@ def test_canonical_config_writes_what_the_staff_wrote():
     ("5G+24A+6G", "", "钢化", "", "5G+24A+6G"),                                        # 各家自己的记法：不动
     ("8超白+1.52PVB+8", "灰色PVB", "钢化", "透明", "8mm超白钢化+1.52PVB+8mm钢化"),       # 原件说了胶片颜色：不补透明
     ("10超白均质+12A+10超白", "", "钢化", "", "10mm超白钢化均质+12A+10mm超白钢化"),       # 钢化写在均质前面
-    ("15mm超白(半钢)/3.04PVB/15mm超白(半钢)", "", "钢化", "透明", "15mm超白(半钢)/3.04PVB(透明)/15mm超白(半钢)"),
+    # 层与层之间的「/」写「+」（2026-11-14 用户拍板写死，`layer_text`）
+    ("15mm超白(半钢)/3.04PVB/15mm超白(半钢)", "", "钢化", "透明", "15mm超白(半钢)+3.04PVB(透明)+15mm超白(半钢)"),
 ])
 def test_canonical_config_cases(src, ctx, temper, film, want):
     from bll.formats.sheet_facts import canonical_config
@@ -132,11 +133,13 @@ def test_config_defaults_come_from_the_factory_rules_not_the_program():
     """两样缺省是「AI 规矩」里的程序规则（每家厂自己看得见、改得了、关得掉），不是本厂资料、也不是代码缺省。"""
     from bll.rules import program
 
-    none = {"temper": "", "film_color": "", "glass_color": ""}
+    # 「words」：「产品名称的本厂写法」那几条（2026-11-14，`program_more.config_words`），这几条规则里没有就是空列表
+    none = {"temper": "", "film_color": "", "glass_color": "", "words": []}
     assert program.config_defaults([]) == none
-    assert program.config_defaults(JX_CONFIG_RULES) == {"temper": "钢化", "film_color": "透明", "glass_color": ""}
+    assert program.config_defaults(JX_CONFIG_RULES) == {"temper": "钢化", "film_color": "透明", "glass_color": "",
+                                                         "words": []}
     assert program.config_defaults(JX_CONFIG_RULES + JX_GLASS_COLOR_RULE) == {
-        "temper": "钢化", "film_color": "透明", "glass_color": "超白"}
+        "temper": "钢化", "film_color": "透明", "glass_color": "超白", "words": []}
     odd = [("rule:1", "config_default", {"part": "钢化程度", "value": "淬火"}),
            ("rule:2", "config_default", {"part": "胶片颜色", "value": "very clear"}),
            ("rule:3", "config_default", {"part": "原片", "value": "信义"}),

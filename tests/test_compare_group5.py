@@ -111,9 +111,11 @@ def test_the_film_code_may_leave_the_config_when_the_original_has_it() -> None:
     n, _ = sheet_facts.apply_config_names(rows, [{"原文": src, "写成": dst}], cfg={},
                                           context="膜系 QDE11-58，膜面在室外看第二面")
     assert n == 1 and rows[0]["product_config"] == dst
+    # 2026-11-14 用户拍板写死：膜系号一律不写进产品名称（程序拿掉，`sheet_facts._strip_name_extras`），原件的说明里有没有
+    # 这个号都一样——它照旧在原件的配置那一格里，加工要求「膜系」那一行从那儿抄
     rows = [{"product_config": src}]
     n, rejected = sheet_facts.apply_config_names(rows, [{"原文": src, "写成": dst}], cfg={}, context="别的话")
-    assert n == 0 and rejected, "原件里没有这个膜系号就不许拿掉"
+    assert n == 1 and rows[0]["product_config"] == dst and not rejected
 
 
 def test_super_energy_film_is_no_silver_lowe_when_the_quote_says_so() -> None:

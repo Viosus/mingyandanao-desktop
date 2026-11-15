@@ -2098,6 +2098,9 @@ def _apply_drawing_features(out: FormResult, obj, content, facts=None) -> None:
                          + ("（它们的孔与门夹也数进了合计）" if counted_missing else ""))
     if qty_unknown:
         out.flags.append("有的片数量没认出来，孔与门夹按 1 片算的")
+    # 图上数出来的孔、门夹记进填表那一份（`_build` 照它写「打孔、开夹见图纸。」那一行，2026-11-14 用户拍板写死；
+    # `rebuild` 再跑 `_build` 时照样在）
+    obj[_DRAWING_COUNTS] = [holes, clamps]
     if not (holes or clamps):
         return
     if facts is not None and getattr(facts, "money", None):
@@ -2789,8 +2792,12 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         if _struct_mark_items(items, data["requirements"]):
             # 配置名那道闸先前把模型写的「(结)」当原件没有的去掉了、在说明里记过一句，现在照中空那一行写回去了：那一句不再是真的
             out.flags = _unflag_struct(out.flags)
-        # 一片夹胶都没有的单子不写「夹层：」那一行（2026-11-02 比对组组10 真跑：模型照规则写了「夹层：PVB透明胶片；」）
+        # 一片夹胶都没有的单子不写「夹层：」那一行（2026-11-02 比对组组10 真跑：模型照规则写了「夹层：PVB透明胶片；」）；
+        # 有夹胶的照产品名称写（2026-11-14 用户拍板写死，`_laminate_line`）
         data["requirements"] = _drop_laminate_line(data["requirements"], items, source_text)
+        data["requirements"] = _laminate_line(data["requirements"], items, source_text)
+        # 图上数出来孔、门夹的：「打孔、开夹见图纸。」那一行由程序写（2026-11-14 用户拍板写死，`_hole_line`）
+        data["requirements"] = _hole_line(data["requirements"], obj.get(_DRAWING_COUNTS))
         # 均质那一行照产品名称写（2026-11-01 比对组组10：模型一遍没写、一遍写成「12mm全钢化做均质处理」，8mm 那片漏了）
         data["requirements"] = _heat_soak_line(data["requirements"], items)
         data["requirements"] = _apply_wording(data["requirements"], mode, source=source_text)
@@ -2799,6 +2806,12 @@ def _build(out: FormResult, obj: dict, layout_key: str,
         from bll.formats.req_assemble import merge_lines
 
         data["requirements"] = "\n".join(merge_lines(str(data["requirements"] or "").splitlines()))
+        # 编不编号照本厂「AI 规矩」里「加工要求编不编号」那一条（2026-11-14，`program_more.numbering`；没有那一条照模型写的）
+        from bll.rules import program_more
+
+        how = program_more.numbering(program_rules)
+        if how:
+            data["requirements"] = program_more.apply_numbering(data["requirements"], how)
     # 原件给了价格就由程序算价（2026-10-12，程序规则）：面积、金额只补原件没写的那几格，原件写着的一个不动。
     # 对账单不走这里：它在表里按本厂的最低计费面积写面积与金额的公式，自己就会算（`exports_statement_xls`）
     from bll.formats import price_fill
@@ -2919,7 +2932,8 @@ def _canonical_items(out: FormResult, items: list[dict], source_text: str, progr
         if cur not in cache:
             got, notes = canonical_config(cur, source_text, temper=defaults.get("temper", ""),
                                           film_color=defaults.get("film_color", ""),
-                                          glass_color=defaults.get("glass_color", ""))
+                                          glass_color=defaults.get("glass_color", ""),
+                                          words=defaults.get("words"))
             # 原件写了结构胶 / 透明胶片的 (结) / (透明)（同 `apply_config_names` 那一处；写法整理没跑时这里补上）
             got, _added = source_marks(got, source_text)
             cache[cur] = got
@@ -3117,6 +3131,103 @@ def _strip_gap_widths(requirements: str) -> str:
 #: 夹层 / 夹胶 / 胶片的字样（产品名称或原文里有一处，「夹层：」那一行就可能是对的）
 _LAMINATE_SAID_RE = re.compile(r"夹层|夹胶|胶片|PVB|SGP|EVA", re.I)
 _LAMINATE_LINE_RE = re.compile(r"^\s*(?:\d+\s*[、.．]\s*)?(?:夹层|夹胶)\s*[：:]")
+
+
+#: 填表那一份里记图上数出来的孔、门夹（`_apply_drawing_features` 写、`_build` 读）
+_DRAWING_COUNTS = "_drawing_counts"
+#: 胶片那一层的种类与颜色（「2.28PVB(透明)」「PVB（瓷白）」「1.52SGP」）
+_FILM_KIND_COLOR_RE = re.compile(r"(PVB|SGP|EVA)\s*(?:[(（]\s*([^()（）]{1,6}?)\s*[)）])?", re.I)
+#: 夹层那一行里说胶片的那一截（照产品名称写的部分，别的——封边这类——留着）
+_FILM_SEGMENT_RE = re.compile(r"PVB|SGP|EVA|胶片", re.I)
+#: 打孔、开夹那一行（模型写的样子不一：「打孔、开夹见图纸。」「开孔见图纸；」「门夹见图纸」）
+_HOLE_LINE_RE = re.compile(r"^\s*(?:\d+\s*[、.．]\s*)?(?:打孔|开孔|钻孔|开夹|门夹)")
+
+
+def _laminate_films(items: list[dict]) -> list[str] | None:
+    """逐片明细里的胶片，写成夹层那一行的样子（「PVB透明胶片」）。几种胶片照出现的先后、写一次。
+    有一层胶片认不出种类（只写了「瓷白」、只写了「胶片」「夹胶」）就回 None——那一行交给模型照规则写，程序不猜。"""
+    from bll.formats.sheet_facts import _is_film, _norm_config, _split_top, layer_text
+
+    out: list[str] = []
+    for it in items:
+        cfg = str(it.get("product_config") or "").strip()
+        if not cfg:
+            continue
+        parts = _split_top(layer_text(cfg))
+        films = [p for p in parts if _is_film(_norm_config(p).strip())]
+        if not films and _LAMINATE_SAID_RE.search(cfg):
+            return None
+        for p in films:
+            m = _FILM_KIND_COLOR_RE.search(p)
+            if not m:
+                return None
+            name = f"{m.group(1).upper()}{(m.group(2) or '').strip()}胶片"
+            if name not in out:
+                out.append(name)
+    return out
+
+
+def _insert_by_process(lines: list[str], line: str, rank: float) -> list[str]:
+    """照工序先后把一行插进去（`program._ORDER` 的名次；认不出工序的行——包装提货、成品质量、价格——排在它后面）。"""
+    from bll.rules import program
+
+    for i, ln in enumerate(lines):
+        r = program._line_rank(ln)
+        if r is None or r > rank:
+            return [*lines[:i], line, *lines[i:]]
+    return [*lines, line]
+
+
+def _laminate_line(requirements: str, items: list[dict], source_text: str = "") -> str:
+    """有夹胶的单子，「夹层：」那一行照产品名称写（2026-11-14 用户拍板写死；原先交给规则 38 与模型，
+    「2.28PVB(透明)」写「夹层：PVB透明胶片；」）：几种胶片写一次、用「，」隔开；模型写在这一行里的别的要求
+    （封边、「单夹胶玻璃封靓边」这类）接在后面照留——**原件里得有那几个字**（去掉开头「单夹胶玻璃」这种叫法再找；
+    2026-11-14 真跑：模型照规则骨架里的「〈封边〉」写了一个原件没有的「封边」）。认不出胶片种类的、一片夹胶都没有的一个字不动。"""
+    from bll.rules import program
+
+    films = _laminate_films(items)
+    if not films:
+        return str(requirements or "")
+    core = "夹层：" + "，".join(films) + "；"
+    lines = str(requirements or "").splitlines()
+    for i, ln in enumerate(lines):
+        m = _LAMINATE_LINE_RE.match(ln)
+        if not m:
+            continue
+        lead = re.match(r"^\s*(?:\d+\s*[、.．]\s*)?", ln).group(0)
+        rest = [s.strip() for s in re.split(r"[；;，,。]", ln[m.end():]) if s.strip()]
+        extra = [s for s in rest if not _FILM_SEGMENT_RE.search(s) and _said_in_source(s, source_text)]
+        lines[i] = lead + core + "".join(f"{s}；" for s in extra)
+        return "\n".join(lines)
+    return "\n".join(_insert_by_process(lines, core, program._ORDER.index("夹层")))
+
+
+def _said_in_source(segment: str, source_text: str) -> bool:
+    """这一截（去掉开头「单夹胶玻璃」「夹层中空玻璃」这种叫法）原件里有。没有原文可核的（整份扫描件直发）当有。"""
+    src = re.sub(r"\s+", "", str(source_text or ""))
+    if not src:
+        return True
+    core = re.sub(r"\s+", "", re.sub(r"^.{0,12}?玻璃", "", str(segment or "")))
+    return bool(core) and core in src
+
+
+def _hole_line(requirements: str, counts) -> str:
+    """图上数出来孔、门夹的（`_apply_drawing_features`），那一行由程序写（2026-11-14 用户拍板写死）：
+    孔和门夹都有写「打孔、开夹见图纸。」，只有孔写「打孔见图纸。」，只有门夹写「开夹见图纸。」。孔数、门夹数写在编号与附加计费里，
+    这一行不写数。图上一个都没数出来的不动（原件写了开孔、图纸清单里是 0 的，照模型写的）。"""
+    from bll.rules import program
+
+    try:
+        holes, clamps = (int(x or 0) for x in (counts or (0, 0)))
+    except (TypeError, ValueError):
+        return str(requirements or "")
+    if not (holes or clamps):
+        return str(requirements or "")
+    want = "打孔、开夹见图纸。" if holes and clamps else ("打孔见图纸。" if holes else "开夹见图纸。")
+    lines = str(requirements or "").splitlines()
+    kept = [ln for ln in lines if not _HOLE_LINE_RE.match(ln)]
+    # 排在钢化后面、彩釉前面（规则「加工要求规则按此顺序」）
+    return "\n".join(_insert_by_process(kept, want, program._ORDER.index("彩釉") - 0.5))
 
 
 def _drop_laminate_line(requirements: str, items: list[dict], source_text: str) -> str:

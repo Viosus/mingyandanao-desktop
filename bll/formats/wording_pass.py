@@ -678,11 +678,35 @@ def _fill_default(program_rules, name: str) -> tuple[str, bool] | None:
     return None
 
 
+def _ensure_grind(out: list[str], source: str, program_rules, res: Result, state: dict) -> list[str]:
+    """矩形玻璃磨边那一行每一份都要有（2026-11-14 用户拍板写死：拆规则 38 时那一句改成「程序照本厂写法写」，
+    真跑一遍模型就整行没写——原件里写了「精磨双长直边」，「原件没写磨边才补」那条程序规则认成写了、不补）。
+    模型那几行里一行磨边都没有、原件没提异形、本厂有「磨边」补一行的程序规则：照那一条的写法补，排在钢化前面。
+    原件提到异形的不补（交给确认窗那一问）；没有原文可核的（整份扫描件直发）不补。"""
+    from bll.rules import program
+
+    if state.get("grind_done") or not str(source or "").strip() or ODD_SHAPE_RE.search(source or ""):
+        return out
+    grind = _fill_default(program_rules, "磨边")
+    if grind is None:
+        return out
+    if any("磨" in ln and not ln.startswith(("膜", "镀")) for ln in out):
+        return out
+    want = program.line_text("磨边", grind[0], grind[1])
+    rank = program._ORDER.index("磨边")
+    at = next((i for i, ln in enumerate(out) if (r := program._line_rank(ln)) is None or r > rank), len(out))
+    res.dropped.append(f"磨边那一行没写，按本厂写法补了「{want}」")
+    state["grind_done"] = True
+    return [*out[:at], want, *out[at:]]
+
+
 def _vet_lines(lines: list[str], source: str, program_rules, res: Result, place: str = "",
                mode: str = "") -> list[str]:
     """逐句核（原文为空时只去固定行与项目名称行）。核不过的那一截拿掉、记进 `res.dropped`。
     `place` / `mode`：第一遍交回的送货地点与提货方式，包装那一行的提货半句核不上时用它们（`pack_line`）。"""
-    out, packs = _vet_each(lines, source, program_rules, res, {})
+    state: dict = {}
+    out, packs = _vet_each(lines, source, program_rules, res, state)
+    out = _ensure_grind(out, source, program_rules, res, state) if lines else out
     return _finish(out, packs, bool(lines), source, res, place, mode)
 
 
@@ -802,14 +826,30 @@ def _film_brands(source: str) -> set[str]:
     return out
 
 
+def _coating_brands(source: str) -> set[str]:
+    """原件里写在单银、双银、Low-E、高透这些字前面的牌子（「膜系信义单银80」→ 信义）：那是 Low-E 镀膜片的牌子，
+    写在膜系那一行，不是原片（2026-11-14 订单组1 真跑：拆规则 38 之后模型写了「信义原片；精磨四边。」）。
+    原件自己写着「〈牌子〉原片」「〈牌子〉玻璃」的不算（那就是原片的牌子）。"""
+    src = re.sub(r"\s+", "", str(source or ""))
+    out: set[str] = set()
+    for m in re.finditer(r"([一-鿿]{2,4})(?=单银|双银|三银|无银|高透|镀膜|[Ll][Oo0][Ww]-?[Ee])", src):
+        run = m.group(1)
+        for n in range(2, len(run) + 1):
+            tail = run[-n:]                          # 「膜系信义」里的「信义」：取紧挨着单银的那几个字
+            if f"{tail}原片" not in src and f"{tail}玻璃" not in src:
+                out.add(tail)
+    return out
+
+
 def _raw_glass_brand(line: str, source: str) -> str:
-    """磨边那一行开头「〈品牌〉原片」里的品牌：原件写了它、且它不是胶片的牌子才算。"""
+    """磨边那一行开头「〈品牌〉原片」里的品牌：原件写了它、且它不是胶片的牌子、不是镀膜片的牌子才算。"""
     m = _BRAND_RE.search(line)
     if not m:
         return ""
     brand = m.group(1)
     src = re.sub(r"\s+", "", str(source or ""))
-    if brand in _film_brands(source) or f"{brand}原片" not in src and brand not in src:
+    if brand in _film_brands(source) or brand in _coating_brands(source) \
+            or f"{brand}原片" not in src and brand not in src:
         return ""
     return brand
 
@@ -853,6 +893,9 @@ def _vet_line(line: str, source: str, faces: set[str]) -> tuple[str, str]:
         if brand in _film_brands(source):
             text = re.sub(re.escape(m.group(0)) + r"\s*[；;，,]?\s*", "", text)
             notes.append(f"「{brand}」是胶片的牌子，不是原片")
+        elif brand in _coating_brands(source):
+            text = re.sub(re.escape(m.group(0)) + r"\s*[；;，,]?\s*", "", text)
+            notes.append(f"「{brand}」是镀膜片的牌子，不是原片")
     for code in set(_FILM_CODE_RE.findall(text)):
         if code not in source:
             text = text.replace(code, "")
@@ -983,6 +1026,7 @@ def _assemble_answer(answer, configs: list[str], source: str, program_rules, res
     # 都一样那一份里、原件里只写在某几种那几行的项，挪到那几种下面（`attribute`，只看原件）
     kept, vetted = attribute(kept, vetted, source)
     out = assemble(kept, vetted)
+    out = _ensure_grind(out, source, program_rules, res, state)
     pack, why = pack_line_by_product(packs, group_packs, source, place, mode)
     if why:
         res.dropped.append(why)

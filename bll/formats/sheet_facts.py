@@ -455,6 +455,48 @@ def _color(layer: str) -> str:
 #: 膜系号（「XDTN0080」「XETN0080」「QDE11-58」）：2026-10-19 用户拍板 2A——产品名称里只写「双银Low-E」「无银Low-e」，
 #: 膜系号写在加工要求「膜系」那一行。改写时从配置里拿掉它不算丢字母，只要原件里有这个号
 _FILM_CODE_RE = _re.compile(r"[A-Z]{2,}\d{2,}(?:-\d+)?")
+#: 产品名称里不写的工艺字样（2026-11-14 用户拍板写死：彩釉、烤漆、烤黑油、丝印写在加工要求「彩釉：」那一行）
+_GLAZE_IN_NAME_RE = _re.compile(r"(?:低温|高温)?(?:边部|满版|满板|半版)?(?:彩釉|烤漆|烤黑油|烤釉|丝网印刷|丝网印|丝印)")
+#: 膜系号前面那几个字母是这几样的不是膜系号（钢化代号加厚度「TP15」、「AR16」这种）
+_NOT_FILM_CODE_HEADS = ("HS", "TP", "FT", "AR", "PVB", "SGP", "EVA", "LOW", "L0W")
+_EMPTY_PAREN_RE = _re.compile(r"[(（]\s*[)）]")
+
+
+def _strip_all_extras(text: str) -> str:
+    """整串都过一遍 `_strip_name_extras`（认不出、整串不动的那一条路上也拿掉彩釉与膜系号），分隔符写回「+」。"""
+    return "+".join(_strip_name_extras(p) for p in _split_top(text))
+
+
+def _strip_name_extras(piece: str) -> str:
+    """一片玻璃里不写进产品名称的那两样拿掉（2026-11-14 用户拍板写死，原先交给规则 8 与模型）：
+    彩釉、烤漆、烤黑油、丝印那几个字；膜系号（「QDE11-58」「XETN0080」，写在加工要求「膜系」那一行）——拿掉之后这一片
+    一个镀膜的字都没有了，写「Low-E」（随包规则「玻璃配置写全称」：只给了膜系号、没说几银的，只写「Low-E」）。
+    只认以厚度开头的一片玻璃；胶片、中空层、认不出的那一截一个字不动。"""
+    # 厚度后面直接接着膜系号的（「8QDE11-58(T)半钢弯钢」）也是一片玻璃：只要以数字开头
+    if not _re.match(r"\s*\d", piece) or _is_film(_norm_config(piece)) or _SPACER_PART_RE.search(piece):
+        return piece
+    text = _GLAZE_IN_NAME_RE.sub("", piece)
+    hit = False
+    for m in reversed(list(_FILM_CODE_RE.finditer(text))):
+        code = m.group(0)
+        if any(code.upper().startswith(h) for h in _NOT_FILM_CODE_HEADS):
+            continue
+        if m.start() > 0 and text[m.start() - 1].isalpha() and text[m.start() - 1].isascii():
+            continue                      # 一串更长的字母里的一截，不是一个独立的号
+        text = text[:m.start()] + "\x00" + text[m.end():]
+        hit = True
+    if not hit:
+        return text
+    # 号外面那对括号跟着拿掉（「6mm超白(QDE11-58)钢化」）；几处号只在第一处补「Low-E」
+    text = _re.sub(r"[(（]\s*\x00\s*[)）]", "\x00", text)
+    # 号和别的括号说明括在一起的（「8QDE11-58(T)」写成「(QDE11-58(T))」）：外面那对去掉，里面的「(T)」照留
+    text = _re.sub(r"[(（]\s*\x00\s*([(（][^()（）]*[)）])\s*[)）]", "\x00\\1", text)
+    text = _EMPTY_PAREN_RE.sub("", text)
+    coated = _COATING_TOKEN_RE.search(text.replace("\x00", "")) or any(
+        mk in _norm_config(text.replace("\x00", "")) for mk in _LOWE_MARKS)
+    if not coated:
+        text = text.replace("\x00", "Low-E", 1)
+    return text.replace("\x00", "")
 #: 整个配置末尾的品种字样（「夹胶中空玻璃」「钢化中空玻璃」）：说的是整块玻璃，不是最后那一片的工艺，比对时去掉
 _PRODUCT_SUFFIX_RE = _re.compile(r"(?:夹胶|夹层)?(?:中空)?(?:钢化)?玻璃$")
 #: 夹胶的胶片：它两边那两片是同一组，一片写了钢化程度、另一片没写的，按写了的那一片（同规则 8 颜色那一条）
@@ -488,9 +530,67 @@ _CATEGORY_TEMPER_RE = _re.compile(r"(弯?半?钢化)(?=(?:(?:夹胶|夹层)(?:�
 _FILM_WORDS = r"(?:胶片|PVB|SGP|EVA)"
 
 
+#: 层与层之间写成「/」的（「12mm超白(平钢.均质)/3.04PVB/12mm超白(平钢.贴膜)」，2026-10-16 比对组新华强委外单）：
+#: 后面紧跟着下一层的厚度才算（「PVB/SGP」这种不动）
+_LAYER_SLASH_RE = _re.compile(r"\s*[/／]\s*(?=\d)")
+
+
+def _unwrap_groups(text: str) -> str:
+    """括号外面那一层、把几层括在一起的括号去掉（「(6+1.52PVB+6)+12A+6」写「6+1.52PVB+6+12A+6」，2026-11-14 用户拍板
+    写死：原先这种括号整组当一片，只有括号外最后一片补上了 mm）。只认里面有「+」「/」、以厚度开头的那一种；
+    「(结)」「(透明)」「(半钢)」这种括号说明一个不动。"""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch in "(（":
+            depth, j = 0, i
+            while j < n:
+                if text[j] in "(（":
+                    depth += 1
+                elif text[j] in ")）":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            if j >= n:
+                out.append(text[i:])
+                break
+            inner = text[i + 1:j]
+            if _re.match(r"\s*\d", inner) and (len(_split_top(inner)) > 1 or _LAYER_DASH_RE.search(inner)):
+                out.append(_unwrap_groups(inner.strip()))
+            else:
+                out.append(text[i:j + 1])
+            i = j + 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _slash_to_plus(text: str) -> str:
+    """括号外、层与层之间的「/」写成「+」（括号里的「/」不动）。"""
+    depth, out, last = 0, [], 0
+    at = []
+    for ch in text:
+        at.append(depth)
+        if ch in "(（":
+            depth += 1
+        elif ch in ")）":
+            depth = max(0, depth - 1)
+    for m in _LAYER_SLASH_RE.finditer(text):
+        slash = m.start() + next(k for k, ch in enumerate(m.group()) if ch in "/／")
+        if at[slash] or not text[:m.start()].strip():
+            continue
+        out.append(text[last:m.start()] + "+")
+        last = m.end()
+    return "".join(out) + text[last:]
+
+
 def layer_text(config: str) -> str:
-    """层与层之间的「-」写成「+」、「low*e」写回「low-e」（括号里的不动）。别的一个字不动。"""
+    """层与层之间的「-」「/」写成「+」、「low*e」写回「low-e」、把几层括在一起的括号去掉（括号里的说明不动）。
+    别的一个字不动。「/」与括号那两样是 2026-11-14 用户拍板写死的（原先交给规则与模型，随包规则却写着「程序已经照着做」）。"""
     text = _LOW_STAR_RE.sub(r"\1-\2", str(config or ""))
+    text = _slash_to_plus(_unwrap_groups(text))
     depth, at = 0, []
     for ch in text:
         at.append(depth)
@@ -1006,7 +1106,8 @@ def category_temper(config: str) -> str:
 
 
 def canonical_config(config: str, context: str = "", *, temper: str = "", film_color: str = "",
-                     pane_temper: str = "", glass_color: str = "", unread: list | None = None) -> tuple[str, list[str]]:
+                     pane_temper: str = "", glass_color: str = "", unread: list | None = None,
+                     words=None) -> tuple[str, list[str]]:
     """产品名称（玻璃配置）里**程序写得准**的那几样，由程序写（2026-10-23 用户：「为什么过了这么久还是做不到
     每次在产品名字里补上 mm」）。回 (写好的配置, 按本厂缺省补了什么)。
 
@@ -1030,10 +1131,19 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
       双数项是胶片或中空层；下面补 mm 的正是认成玻璃的那几项。两片玻璃挨着、缺了中间那层胶片的（「8low*e+8夹胶」），
       程序不补（胶片厚度、种类不由程序猜），交给规则与模型的改写，那道闸收得下原件写了厚度的那一层（`_added_films`）。
     - 膜面记号「#2」不写进产品名称（`_FACE_MARK_RE`）、中空层的「AR」写「Ar」（2026-11-01 比对组组10）。
+    - 2026-11-14 用户拍板写死的两样：层与层之间的「/」写「+」、把夹层几片括在一起的括号去掉（都在 `layer_text`，
+      原先括号整组当一片、只有括号外最后一片补上 mm）；产品名称里不写彩釉、烤漆、丝印和膜系号（`_strip_name_extras`）。
+    - `words`：本厂「AI 规矩」里「产品名称的本厂写法」那几条（`program_more.config_words`，锦绣前程：厚度后面的「C」写「超白」、
+      「黑色铝条」写「黑铝」），在别的几样之前换（换成「6超白」之后照常补 mm）。
     数字、层数、片与片的先后、括号里原有的字一个不动。认不出是哪一片的（不以数字开头）原样留着；
     `unread` 给了列表的，认不出的那几截记进去（`unreadable_layers`）。
     """
     text = layer_text(str(config or "").strip())
+    if words:
+        from bll.rules.program_more import apply_words
+
+        text = apply_words(text, words)
+    start = text                      # 认不出、整串不动的那一条路照它交回（只再拿掉彩釉与膜系号）
     if not text:
         return text, []
     notes: list[str] = []
@@ -1093,7 +1203,7 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
                 f"{_TEMPER_CODE_NAME.get(t, t)}" for t in dict.fromkeys(code_temper.values())))
     # 胶片写成小写的（图纸上「1.9pvb」，2026-10-28 比对组组9）：字母写大写，认成胶片（原先认不出、整串不动）
     parts = [_FILM_CASE_RE.sub(lambda fm: fm.group(0).upper(), p) if _is_film(_norm_config(p)) else p for p in parts]
-    parts = [_FACE_MARK_RE.sub("", p) for p in parts]
+    parts = [_strip_name_extras(_FACE_MARK_RE.sub("", p)) for p in parts]
     kinds = []
     for p in parts:
         if _OTHER_SEP_RE.search(p):
@@ -1117,7 +1227,7 @@ def canonical_config(config: str, context: str = "", *, temper: str = "", film_c
     if "other" in kinds and not between:
         # 有一片是程序认不出的写法（「6C双银Low-E钢」「5G」「10*2」）：整串不动——只改一半，一组里一片写了 mm、
         # 一片没写，比不改还难看。这种交给规则与模型的改写（`apply_config_names` 那道闸照旧）
-        return layer_text(str(config or "").strip()), []
+        return _strip_all_extras(start), []
     out = [_AR_CASE_RE.sub(r"\1Ar", p) if k == "spacer" else p for p, k in zip(parts, kinds)]
     if warm_all:
         for i, (p, kind) in enumerate(zip(parts, kinds)):
@@ -1353,7 +1463,8 @@ def apply_config_names(rows: list[dict], answer, *, cfg: dict | None = None,
     said_defaults: list[str] = []
 
     def canon(text: str) -> str:
-        got, notes = canonical_config(text, context, temper=temper, film_color=film, glass_color=glass)
+        got, notes = canonical_config(text, context, temper=temper, film_color=film, glass_color=glass,
+                                      words=defaults.get("words"))
         said_defaults.extend(n for n in notes if n not in said_defaults)
         return got
 
