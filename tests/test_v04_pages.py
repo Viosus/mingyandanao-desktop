@@ -25,6 +25,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from bll.store import db, stores  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
+from tests import probes_viewer as pv  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -193,12 +194,12 @@ def test_viewer_zoom_clamps() -> None:
     view = v.view()
     for _ in range(40):
         view.zoom_by(2.0)
-    assert view.zoom() <= 8.0
+    assert pv.zoom(view) <= 8.0
     for _ in range(80):
         view.zoom_by(0.5)
-    assert view.zoom() >= 0.1
+    assert pv.zoom(view) >= 0.1
     view.reset_actual()
-    assert view.zoom() == 1.0
+    assert pv.zoom(view) == 1.0
 
 
 def test_viewer_ignores_empty_pixmap() -> None:

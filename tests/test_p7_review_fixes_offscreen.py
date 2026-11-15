@@ -23,6 +23,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -115,7 +116,8 @@ def test_settings_in_its_own_window_still_tells_the_main_window(monkeypatch) -> 
         monkeypatch.setitem(hooks, "refresh_identity", lambda: called.append("identity"))
         win.open_in_window("settings")
         assert settings.window() is not win, "设置页应当在单独的窗口里"
-        settings._on_appearance_changed()                               # noqa: SLF001
+        settings._schedule_appearance()                                 # noqa: SLF001
+        settings.flush_appearance()
         settings._refresh_account()                                     # noqa: SLF001
         assert "theme" in called and "identity" in called
     finally:
@@ -238,7 +240,7 @@ def test_the_half_dock_follows_a_shrinking_available_area() -> None:
     win = _shown_window()
     try:
         area = [("", QRect(0, 0, 1600, 900))]
-        win._eye_ctl.set_screens_provider(lambda: list(area))           # noqa: SLF001
+        ps.set_screens_provider(win._eye_ctl, lambda: list(area))           # noqa: SLF001
         _minimize(win)
         win._eye_ctl.on_eye_double_clicked()                           # noqa: SLF001
         assert win._dock.mode() == "half"                               # noqa: SLF001
@@ -257,7 +259,7 @@ def test_the_compact_dock_never_covers_the_eye_on_a_small_screen(size) -> None:
 
     win = _shown_window()
     try:
-        win._eye_ctl.set_screens_provider(lambda: [("", QRect(0, 0, *size))])  # noqa: SLF001
+        ps.set_screens_provider(win._eye_ctl, lambda: [("", QRect(0, 0, *size))])  # noqa: SLF001
         win._eye_ctl.on_screens_changed()                               # noqa: SLF001
         _minimize(win)
         win._eye_ctl.on_bubble_picked("format")                         # noqa: SLF001

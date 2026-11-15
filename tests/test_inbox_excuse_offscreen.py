@@ -31,6 +31,7 @@ from activity import inbox_board  # noqa: E402
 from bll.inbox import answers, policy  # noqa: E402
 from tests.inbox_builders import add_contract, add_file, add_material, add_order, legacy_checklist  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
+from tests import probes_inbox as pi  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -295,7 +296,7 @@ def test_a_waive_that_cannot_take_effect_is_not_written(page, switch):
 
 def test_the_rule_option_and_the_rules_button_follow_the_switch(page, switch):
     panel = _enter(page, "A")
-    assert not panel.rules_enabled()
+    assert not pi.rules_enabled(panel)
     seen = {}
 
     def look(dlg):
@@ -306,7 +307,7 @@ def test_the_rule_option_and_the_rules_button_follow_the_switch(page, switch):
 
     switch(True)
     page._show_inbox()                                                         # noqa: SLF001
-    assert panel.rules_enabled()
+    assert pi.rules_enabled(panel)
 
     def inspect(dlg):
         seen.update(allowed=ps.rule_allowed(dlg), scopes=ps.scope_names(dlg), conds=ps.cond_names(dlg),

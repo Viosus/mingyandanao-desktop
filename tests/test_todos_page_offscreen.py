@@ -25,6 +25,7 @@ from PySide6.QtCore import QDate, Qt, QTime  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from bll.todos import local_store  # noqa: E402
+from tests import probes_brain as pb  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -180,7 +181,7 @@ def test_home_shows_only_the_due_open_ones(page) -> None:
         page._title_edit.setText("以后再做")                        # noqa: SLF001
         page._date.pick(QDate(2099, 1, 1))                          # noqa: SLF001
         page.add_from_inputs()
-        assert [r.title_text() for r in home.todo_bar().rows()] == ["现在就做"]
+        assert [pb.title_text(r) for r in home.todo_bar().rows()] == ["现在就做"]
     finally:
         home.deleteLater()
 

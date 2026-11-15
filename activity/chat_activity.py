@@ -40,7 +40,7 @@ llm mock=true 时全流程可离线演示。
 
 2026-10-15 用户：「不要出现任何关于ai的工作状况的提醒文字」「检查所有页面上的提醒文字，全删」（铁律 12 延伸）。
 这一页删掉的：删对话确认框里的「删了找不回来」；拦住换会话 / 发送时的「明言AI 正在回答上一个问题」改成
-「上一个问题还在回答」；写操作确认卡的「删掉之后：…」那一族（`_CARD_FACT_PREFIXES` 里那个开头一起拿掉）；
+「上一个问题还在回答」；写操作确认卡的「删掉之后：…」那一族（`chat_text.CARD_FACT_PREFIXES` 里那个开头一起拿掉）；
 转格式结果后面的「　要注意的：…」在源头就不拼了（`bll/formats/any_export`），确认卡与做好的文件卡上只剩结果。
 对话里的旁白（`chat_service` 的 notice）也删了三句：知识页裁掉了几页、分流口径没读进来、回答里的标准号是凭记忆说的。
 """
@@ -97,13 +97,10 @@ from ui.widgets.tips import name_tip
 #: 列表上的名字、确认卡只摆数据、打开对话先摆几条、文件名单与「解析入库」那句话：
 #: 2026-10-27 挪进 `bll/widgets/chat_text.py`（网页版第 4 期用同一份），这里转引，原来的名字照旧在
 from bll.widgets.chat_text import (  # noqa: E402
-    HISTORY_RENDER_DEFAULT,
-    HISTORY_RENDER_LIMITS,
     card_facts as _card_facts,
     history_render_turns,
     session_label as _session_label,
 )
-from bll.widgets.chat_text import CARD_FACT_PREFIXES as _CARD_FACT_PREFIXES  # noqa: E402,F401
 
 
 _INPUT_MIN_H = 44
@@ -1404,9 +1401,6 @@ class ChatActivity(PageDragFeedback, FormFlowMixin, PageActivity):
         if mode in ("panel", "dock") and not self._sidebar.isHidden():
             self._sidebar.hide()
             self._sync_right_col()
-
-    def host_mode(self) -> str:
-        return self._header.host_mode()
 
     def submit(self, text: str, *, new_session: bool = False) -> str:
         """替人把一句话**发出去**（首页会话框用）。返回空串 = 发出去了；否则是为什么没发。

@@ -16,7 +16,6 @@
 from __future__ import annotations
 
 from bll import errtext
-from bll.forms import CONTRACT_FORMATS
 from bll.forms_render import CANCELLED_SAID
 
 
@@ -155,20 +154,3 @@ class FormFlowMixin:
             self._add(NoticeLine(notice_said(spec, path)))
         self.notify_stage_changed()
         self._scroll_to_bottom()
-
-    #: 表单「合同版式」的选项 → 出哪几种版式：只此一处 `bll/forms.CONTRACT_FORMATS`（2026-10-26 挪过去），这里转引
-    _FORMATS = CONTRACT_FORMATS
-
-    def _render_order(self, spec, values: dict):
-        """订单（Excel）。返回 (路径列表, 说明)。转调 `bll/forms_render.render_order_doc`（缺项单据里照样空着、不编）。"""
-        from bll.forms_render import render_order_doc
-
-        return render_order_doc(int(spec.order_id), values)
-
-    def _render_contract(self, spec, values: dict):
-        """合同版订单文书。返回 (路径列表, 说明)。转调 `bll/forms_render.render_contract_docs`：
-        `xlsx` = 厂里的《加工承揽合同》（逐片明细，客户签字盖章回传的就是这一份），`docx` = 客户那份大合同；
-        取数是同一份（`exports_order.collect_order_sheet`），**一份出不来不该把另一份也拖掉**，都失败才抛。"""
-        from bll.forms_render import render_contract_docs
-
-        return render_contract_docs(int(spec.order_id), values)

@@ -142,7 +142,7 @@ def test_rail_mode_hides_words_and_shows_only_blocked_dots() -> None:
     bar = Sidebar(pages=_ALL)
     bar.set_states(_states(format=StageState("format", "格式", state="active", badge="2/3")))
     bar.set_collapsed(True)
-    assert bar.is_rail()
+    assert ps.is_rail(bar)
     # 图标轨上字藏起来了，悬停说名字——**只是名字**（铁律 12，原先还拼着卡住的原因）
     assert bar.buttons["check"].text() == "" and bar.buttons["check"].toolTip() == "核对"
     assert not bar.buttons["check"]._badge.isHidden(), "卡住的那一项在图标轨上也要亮红点"   # noqa: SLF001

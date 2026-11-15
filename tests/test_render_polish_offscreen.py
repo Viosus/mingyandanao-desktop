@@ -40,6 +40,7 @@ from tests.probes_brain import (  # noqa: E402
     list_widget,
 )
 from tests import probes_shell as ps  # noqa: E402
+from tests import probes_brain as pb  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -369,7 +370,7 @@ def test_visit_list_rebuilds_only_the_cards_that_changed(monkeypatch) -> None:
     items = [_meeting(i) for i in range(1, 21)]
     lst.set_items(items)
     assert made["n"] == 20
-    months = lst.month_headers()
+    months = pb.month_headers(lst)
     kept = {c.mid(): c for c in lst.cards()}
     # 轮询回来一模一样（新的一份字典）：一张都不建
     lst.set_items([dict(m) for m in items])
@@ -379,8 +380,8 @@ def test_visit_list_rebuilds_only_the_cards_that_changed(monkeypatch) -> None:
     changed[4]["status"] = "failed"
     lst.set_items(changed)
     assert made["n"] == 21
-    assert lst.card_for(5) is not kept[5] and lst.card_for(6) is kept[6]
-    assert lst.month_headers() == months
+    assert pb.card_for(lst, 5) is not kept[5] and pb.card_for(lst, 6) is kept[6]
+    assert pb.month_headers(lst) == months
     # 筛掉一半再放回来：一张都不建，顺序与组头照旧
     lst.set_items([m for m in changed if m["id"] % 2])
     assert made["n"] == 21 and all(c.mid() % 2 for c in lst.cards())
@@ -388,7 +389,7 @@ def test_visit_list_rebuilds_only_the_cards_that_changed(monkeypatch) -> None:
     lst.set_items(changed)
     assert made["n"] == 21
     assert [c.mid() for c in lst.cards()] == [m["id"] for m in changed]
-    assert lst.month_headers() == months
+    assert pb.month_headers(lst) == months
     # 「加载更多」：只建新的那几张
     lst.set_items(changed + [_meeting(i) for i in range(21, 26)])
     assert made["n"] == 26
@@ -404,11 +405,11 @@ def test_visit_list_notices_an_in_place_status_change(monkeypatch) -> None:
     lst = VisitList()
     m = MeetingSummary.from_api(_meeting(7, status="stopped", has_audio=True))
     lst.set_items([m])
-    before = lst.card_for(7)
+    before = pb.card_for(lst, 7)
     before_text = before.status_text()
     m.status = "transcribing"
     lst.set_items([m])
-    after = lst.card_for(7)
+    after = pb.card_for(lst, 7)
     assert after is not before and after.status_text() != before_text
     lst.deleteLater()
     _flush_deletes()
@@ -428,7 +429,7 @@ def test_one_typing_burst_in_the_meetings_search_renders_once(monkeypatch) -> No
 
     monkeypatch.setattr(lst, "set_items", counting)
     made = _count_cards(monkeypatch)
-    box = page.search_box()
+    box = pb.search_box(page)
     box.setFocus()
     for ch in "冠鲁":                                              # 中文走 insert（QTest.keyClicks 打中文会把进程打崩）
         box.insert(ch)
@@ -548,7 +549,7 @@ def test_meetings_brain_tasks_are_freed_after_they_finish() -> None:
     before = _brain_tasks_alive()
     for _ in range(4):
         page._start(page._task(lambda c, cancel, progress: 1, "量一下"))   # noqa: SLF001
-    assert page.wait_idle(5000)
+    assert pb.wait_idle(page, 5000)
     _settle_tasks()
     assert _brain_tasks_alive() <= before, "跑完的任务还挂着"
     assert not page._tasks                                            # noqa: SLF001
@@ -566,7 +567,7 @@ def test_todo_feed_tasks_are_freed_after_they_finish() -> None:
     got = []
     for _ in range(4):
         feed._start(lambda c, cancel, progress: 1, "量一下", lambda r, e: got.append(r))   # noqa: SLF001
-    assert feed.wait_idle(5000)
+    assert pb.wait_idle(feed, 5000)
     _settle_tasks()
     assert got == [1, 1, 1, 1]
     assert _brain_tasks_alive() <= before, "跑完的任务还挂着"

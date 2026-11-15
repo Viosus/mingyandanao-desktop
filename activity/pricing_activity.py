@@ -170,10 +170,6 @@ class PricingActivity(PageActivity):
 
     # ------------------------------------------------------------ 从导出订单转来（2026-09-05 第 2 条）
 
-    def _return_what(self) -> str:
-        """回去要出的是「订单」还是「合同」（2026-09-14 起是两种单据，说法不能含糊）。"""
-        return qt.return_what(self._return_doc)
-
     def _show_return_hint(self) -> None:
         """从资源页出单转过来时，提示条上摆那颗「报价完成，回去出X」（动作键，回程全靠它起头）。
 
@@ -193,7 +189,6 @@ class PricingActivity(PageActivity):
 
     def finish_and_return(self) -> str:
         """报价齐了就（没存的先存一版）跳回资源页接着出单；没齐如实说。返回中文结果。"""
-        what = self._return_what()
         if not self._quote_is_this_order():
             said = qt.no_quote_to_return(self._return_doc)
             self._hint.setText(said)

@@ -84,7 +84,7 @@ def test_fit_on_show_fills_a_1200_by_800_dialog_with_a_4000_by_3000_image() -> N
     _app.processEvents()
     try:
         view = dlg.viewer.view()
-        zoom = view.zoom()
+        zoom = pv.zoom(view)
         expected = min(1200 / 4000, 800 / 3000)
         assert abs(zoom - expected) / expected <= 0.10, (zoom, expected)
         vp = view.maximumViewportSize()
@@ -106,19 +106,19 @@ def test_resize_refits_while_fit_sticks_and_a_manual_zoom_releases_it() -> None:
     _app.processEvents()
     try:
         view = viewer.view()
-        z1 = view.zoom()
+        z1 = pv.zoom(view)
         viewer.resize(600, 800)
         _app.processEvents()
-        z2 = view.zoom()
+        z2 = pv.zoom(view)
         assert z2 < z1 and abs(z2 - min((view.maximumViewportSize().width() - 2) / 4000,
                                         (view.maximumViewportSize().height() - 2) / 3000)) < 1e-6
         view.zoom_by(2.0)
-        assert pv.fit_mode(view) is None and abs(view.zoom() - z2 * 2) < 1e-6
+        assert pv.fit_mode(view) is None and abs(pv.zoom(view) - z2 * 2) < 1e-6
         viewer.resize(1200, 800)
         _app.processEvents()
-        assert abs(view.zoom() - z2 * 2) < 1e-6, "人缩放过之后改大小不许再替他重算"
+        assert abs(pv.zoom(view) - z2 * 2) < 1e-6, "人缩放过之后改大小不许再替他重算"
         view.fit()
-        assert pv.fit_mode(view) == "page" and abs(view.zoom() - z1) < 1e-6
+        assert pv.fit_mode(view) == "page" and abs(pv.zoom(view) - z1) < 1e-6
     finally:
         viewer.close()
         _settle()
@@ -138,7 +138,7 @@ def test_rotating_swaps_the_scene_bounds_and_still_fits() -> None:
         rect = view.sceneRect()
         assert abs(rect.width() - 3000) < 1 and abs(rect.height() - 4000) < 1
         vp = view.maximumViewportSize()
-        assert abs(view.zoom() - min((vp.width() - 2) / 3000, (vp.height() - 2) / 4000)) < 1e-6
+        assert abs(pv.zoom(view) - min((vp.width() - 2) / 3000, (vp.height() - 2) / 4000)) < 1e-6
         assert view.turn() == 90
         view.rotate_by(-90)
         assert view.turn() == 0 and abs(view.sceneRect().width() - 4000) < 1
@@ -172,7 +172,7 @@ def test_pen_strokes_are_path_items_whose_width_follows_the_view_scale() -> None
         _stroke(view, center, center + QPoint(30, 20))
         paths = [i for i in view.scene().items() if isinstance(i, QGraphicsPathItem)]
         assert len(paths) == 1 and pv.mark_count(view) == 1
-        assert abs(paths[0].pen().widthF() - 5 / view.zoom()) < 1e-6
+        assert abs(paths[0].pen().widthF() - 5 / pv.zoom(view)) < 1e-6
         assert not paths[0].pen().isCosmetic()
         view.zoom_by(2.0)
         _stroke(view, center, center + QPoint(10, 10))
@@ -234,7 +234,7 @@ def test_image_and_pdf_stay_byte_identical_after_rotate_pen_and_close(tmp_path) 
 
     pdlg = PdfPreviewDialog(pdf, None, page=1, highlight="93395.15")
     assert pdlg.ok, pdlg.why_not
-    assert pdlg.wait_for_pages(5000)
+    assert pv.wait_for_pages(pdlg, 5000)
     pdlg.wait_for_highlight(5000)
     pview = pdlg.viewer.view()
     pview.rotate_by(90)
@@ -258,7 +258,7 @@ def test_pdf_pages_render_in_the_background_and_the_highlight_is_counted(tmp_pat
     try:
         assert dlg.ok and dlg.page_count() == 3
         assert dlg.windowTitle() == "预览：三页.pdf"
-        assert dlg.wait_for_pages(5000), "第一页没渲出来"
+        assert pv.wait_for_pages(dlg, 5000), "第一页没渲出来"
         assert dlg.wait_for_highlight(5000) == 12                        # 那一页上写了 12 行
         assert dlg.current_page() == 2
         marks = [i for i in dlg.viewer.view().scene().items()
@@ -334,7 +334,7 @@ def test_the_render_thread_is_gone_after_done(tmp_path) -> None:
 
     pdf = S.text_pdf(tmp_path / "一页.pdf", pages=1)
     dlg = PdfPreviewDialog(pdf, None)
-    assert dlg.wait_for_pages(5000)
+    assert pv.wait_for_pages(dlg, 5000)
     worker = pv.worker(dlg.viewer)
     assert worker is not None and worker.isRunning()
     dlg.done(0)
@@ -349,7 +349,7 @@ def test_a_dialog_dropped_without_done_lets_its_thread_quit_on_its_own(tmp_path)
 
     pdf = S.text_pdf(tmp_path / "一页.pdf", pages=1)
     dlg = PdfPreviewDialog(pdf, None)
-    assert dlg.wait_for_pages(5000)
+    assert pv.wait_for_pages(dlg, 5000)
     worker = pv.worker(dlg.viewer)
     dlg.deleteLater()
     del dlg
@@ -442,7 +442,7 @@ def test_image_viewer_keeps_its_old_api() -> None:
     view = v.view()
     view.zoom_by(2.0)
     view.reset_actual()
-    assert view.zoom() == 1.0
+    assert pv.zoom(view) == 1.0
     v.clear()
     assert not v.has_image()
     v.set_pixmap(QPixmap())

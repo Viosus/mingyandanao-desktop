@@ -35,7 +35,7 @@
 P8a 复核 R3#6）。**输入框里保留原值**：框里的字要存回服务器，剥过的话一保存就把客户数据改写了。
 
 整块置灰（页面在写、或本机登录失效）走 `set_disabled_reason(原因)`：只 `setEnabled(False)`、把原因记下来
-（`disabled_reason()` 给页面与测试看）。2026-09-28 铁律 12：灰着不说为什么——原先把每颗键的 tooltip
+（`_disabled_reason`）。2026-09-28 铁律 12：灰着不说为什么——原先把每颗键的 tooltip
 换成那句原因（R2#10），删掉；原因由页面的状态条当结果说一次。
 「上一趟保存超时、其实已经存上了」之后页面换底走 `rebase(draft)`（第二轮核验对 C15 的延伸），不走 `load`：
 只改和框里现在不一样的那几格，联系人内容对得上时只补服务器给的 id——整块重摆会把电话查重那句提醒、
@@ -229,9 +229,6 @@ class ContactRow(QFrame):
     def set_index(self, index: int) -> None:
         """「联系人 N」（删掉中间一位后其余的重排号）。"""
         self._title.setText(f"联系人 {int(index) + 1}")
-
-    def title_text(self) -> str:
-        return self._title.text()
 
     def is_primary(self) -> bool:
         return self._primary
@@ -464,9 +461,6 @@ class CustomerEditor(QWidget):
         """整块置灰（页面在写 / 本机登录失效）；空串 = 放开。原因只记下来，不挂在悬停上（铁律 12）。"""
         self._disabled_reason = str(reason or "")
         self.setEnabled(not self._disabled_reason)
-
-    def disabled_reason(self) -> str:
-        return self._disabled_reason
 
     def draft(self) -> CustomerDraft:
         """现在表单上的值 → 一份新的草稿（枚举原值保住，联系人 id 原样带着）。"""
@@ -704,9 +698,6 @@ class HistoryView(QFrame):
             self._more.show()
 
     # ------------------------------------------------------------------ 查（测试用）
-
-    def row_texts(self) -> List[str]:
-        return list(self._row_texts)
 
     def more_text(self) -> str:
         return "" if self._more.isHidden() else self._more.text()

@@ -70,3 +70,14 @@ def pen_tools_hidden(viewer) -> bool:
 def worker(viewer):
     """这一份 PDF 的渲染线程（没开 PDF 是 None）。"""
     return viewer._worker                                                # noqa: SLF001
+
+
+def zoom(view) -> float:
+    """此刻的缩放比（`DocView._zoom`）。"""
+    return view._zoom                                                    # noqa: SLF001
+
+
+def wait_for_pages(w, ms: int = 3000) -> bool:
+    """等第一页渲出来（只给不 exec 的调用方用：离屏用例）。`w` 是 `DocViewer` 或预览窗 `DocPreviewDialog`。"""
+    viewer = w.viewer if any(c.__name__ == "DocPreviewDialog" for c in type(w).__mro__) else w
+    return viewer._spin(lambda: viewer._first_render, ms)                # noqa: SLF001

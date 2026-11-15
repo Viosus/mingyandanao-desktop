@@ -560,27 +560,11 @@ def test_both_formats_share_one_price_gate():
     assert exports_contract_xls.require_price_permission is exports_contract.require_price_permission
 
 
-# ---------------------------------------------------------------- 合同表单里选哪种版式
-
-class _Host:
-    """只为了调 FormFlowMixin 的生成方法的壳（那两个方法不碰 Qt）。"""
-
-    from activity.form_flow import FormFlowMixin as _Mixin
-
-    _render_contract = _Mixin._render_contract
-    _render_order = _Mixin._render_order
-    _FORMATS = _Mixin._FORMATS
-
-
-class _Spec:
-    def __init__(self, order_id, key="contract"):
-        self.order_id = order_id
-        self.key = key
-
+# ---------------------------------------------------------------- 合同表单里选哪种版式（`bll/forms_render.render_contract_docs`）
 
 @pytest.fixture
 def real_db(monkeypatch, tmp_path):
-    """让 `db.connect()`（不带路径）落到一个临时库——_render_contract 自己开库。"""
+    """让 `db.connect()`（不带路径）落到一个临时库——render_contract_docs 自己开库。"""
     path = tmp_path / "flow.db"
     monkeypatch.setattr(db, "default_db_path", lambda: path)
     conn = db.connect()
@@ -597,7 +581,9 @@ def real_db(monkeypatch, tmp_path):
 ])
 def test_form_choice_decides_which_formats_are_generated(out_dir, real_db, choice, suffixes):
     pytest.importorskip("docx")
-    paths, note = _Host()._render_contract(_Spec(real_db), dict(_VALUES, doc_format=choice))
+    from bll.forms_render import render_contract_docs
+
+    paths, note = render_contract_docs(real_db, dict(_VALUES, doc_format=choice))
     assert [p.suffix for p in paths] == suffixes
     assert all(p.is_file() for p in paths)
     for kind in suffixes:
@@ -607,7 +593,9 @@ def test_form_choice_decides_which_formats_are_generated(out_dir, real_db, choic
 def test_one_format_failing_does_not_take_the_other_down(out_dir, real_db, monkeypatch):
     pytest.importorskip("docx")
     monkeypatch.setattr(exports_contract, "find_template", lambda *a, **k: None)
-    paths, note = _Host()._render_contract(_Spec(real_db), dict(_VALUES, doc_format="两份都出"))
+    from bll.forms_render import render_contract_docs
+
+    paths, note = render_contract_docs(real_db, dict(_VALUES, doc_format="两份都出"))
     assert [p.suffix for p in paths] == [".xlsx"]
     assert "大合同没出成" in note and "找不到合同模板" in note
 

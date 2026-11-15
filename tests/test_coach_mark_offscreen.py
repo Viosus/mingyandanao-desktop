@@ -37,6 +37,7 @@ from ui.widgets.coach_mark import MASCOT_PX, TOUR_ANCHOR_PROP, CoachMark, find_a
 from ui.widgets.sidebar import SIDEBAR_WIDTH, Sidebar  # noqa: E402
 from tests.test_no_hints_ui import _is_name  # noqa: E402
 from tests.test_plain_text_ui import _offenders  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -377,31 +378,31 @@ def bar():
 
 
 def test_hold_open_expands_and_blocks_the_collapse(bar) -> None:
-    assert bar.is_rail()
+    assert ps.is_rail(bar)
     widths: list[int] = []
     bar.width_changed.connect(widths.append)
     bar.hold_open(True)
-    assert not bar.is_rail()
+    assert not ps.is_rail(bar)
     assert bar.width() == T.px(SIDEBAR_WIDTH)
     assert widths and widths[-1] == T.px(SIDEBAR_WIDTH), "宽度变了照旧发 width_changed"
     # 鼠标走开：收起计时器到点也不收，只是再等一轮
     QApplication.sendEvent(bar, QEvent(QEvent.Type.Leave))
     bar._maybe_collapse()                                 # noqa: SLF001
-    assert not bar.is_rail() and bar.width() == T.px(SIDEBAR_WIDTH)
+    assert not ps.is_rail(bar) and bar.width() == T.px(SIDEBAR_WIDTH)
     assert bar._collapse_timer.isActive()                 # noqa: SLF001
     # 展开计时器到点也无事（已经展开着）
     bar._on_expand_timer()                                # noqa: SLF001
-    assert not bar.is_rail()
+    assert not ps.is_rail(bar)
 
 
 def test_hold_open_off_collapses_when_the_mouse_is_away(bar) -> None:
     bar.hold_open(True)
-    assert not bar.is_rail()
+    assert not ps.is_rail(bar)
     QApplication.sendEvent(bar, QEvent(QEvent.Type.Leave))
     bar.hold_open(False)
-    assert bar.is_rail() and bar.width() == T.sider_width
+    assert ps.is_rail(bar) and bar.width() == T.sider_width
     # 松开之后鼠标走开那条路照常收
     bar.set_collapsed(False)
     QApplication.sendEvent(bar, QEvent(QEvent.Type.Leave))
     bar._maybe_collapse()                                 # noqa: SLF001
-    assert bar.is_rail()
+    assert ps.is_rail(bar)

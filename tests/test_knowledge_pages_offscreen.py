@@ -286,7 +286,7 @@ def test_the_empty_pages_fact_goes_away_once_a_page_exists_and_a_filter_says_wha
     """「没有公司知识页」只在真没有、又没带筛选时说：有了一页就收回；带着关键词 / 状态没列出东西时
     照筛选条件说——筛掉了不等于没有（铁律 3）。那一行上是动作的结果时不碰它。
     原先那句只写不收：加了一页、或把检索框清掉之后，表里明明有行，底下还写着「没有公司知识页」。"""
-    from activity.dict_activity import _NO_PAGES
+    from bll.knowledge.listing import NO_PAGES as _NO_PAGES
     from bll.knowledge import sources, store
     from bll.knowledge.model import Page
     from bll.store import db
@@ -338,7 +338,7 @@ def test_the_empty_rules_fact_goes_away_once_a_rule_exists_and_a_keyword_miss_sa
         page, monkeypatch) -> None:
     """「AI 规矩」页签（2026-09-30 起和公司知识同一个编辑器，只列规则）同一个毛病：「没有 AI 规则」
     只写不收；带着关键词没检索到时要照筛选条件说。开库失败那句在库好了之后也收回来。"""
-    from activity.dict_activity import _NO_RULES
+    from bll.knowledge.listing import NO_RULES as _NO_RULES
     from bll.knowledge import sources
     from bll.knowledge.model import Page
     from bll.rules import store                          # 2026-10-09 起规则在规则中心

@@ -32,6 +32,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QEvent, QPoint, QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QTableWidget, QTableWidgetItem, QWidget  # noqa: E402
 
+from tests import probes_pages as pp  # noqa: E402
+
 _app = QApplication.instance() or QApplication([])
 
 
@@ -123,7 +125,7 @@ def test_sync_returns_the_sentence_after_opening_with_materialize_note(monkeypat
     assert calls == [7]
     assert "已从云端取回" in got and "开了" in got and target.name in got
     assert said_box[-1] == got
-    assert file_fetch.busy_keys() == frozenset()
+    assert pp.busy_keys() == frozenset()
 
 
 def test_a_row_without_an_id_is_refused_without_a_task(monkeypatch, tmp_path):
@@ -147,7 +149,7 @@ def test_a_failing_fetch_clears_the_in_flight_mark_and_says_so(monkeypatch, tmp_
     monkeypatch.setattr(blobs, "materialize", boom)
     got = file_fetch.fetch_then(_Owner(), 3, lambda *a: "不该到这里")
     assert got == "取文件时出错了。"
-    assert "RuntimeError" not in got and file_fetch.busy_keys() == frozenset()
+    assert "RuntimeError" not in got and pp.busy_keys() == frozenset()
 
 
 def test_db_unavailable_reason_reaches_the_hint(monkeypatch, tmp_path):
@@ -165,7 +167,7 @@ def test_db_unavailable_reason_reaches_the_hint(monkeypatch, tmp_path):
     said: list = []
     got = file_fetch.fetch_then(_Owner(), 3, lambda *a: "不该到这里", say=said.append)
     assert reason in got and got.startswith("取文件没做成：") and said[-1] == got
-    assert file_fetch.busy_keys() == frozenset()
+    assert pp.busy_keys() == frozenset()
 
 
 def test_a_second_double_click_while_fetching_is_ignored(monkeypatch, tmp_path):
@@ -182,7 +184,7 @@ def test_a_second_double_click_while_fetching_is_ignored(monkeypatch, tmp_path):
     owner = _Owner()
     first = file_fetch.fetch_then(owner, {"id": 9, "file_name": "图.dwg"},
                                   lambda path, note, extra: opened.append(path) or "开了")
-    assert "正在取回" in first and 9 in file_fetch.busy_keys()
+    assert "正在取回" in first and 9 in pp.busy_keys()
     second = file_fetch.fetch_then(owner, {"id": 9, "file_name": "图.dwg"},
                                    lambda path, note, extra: opened.append(path) or "开了")
     assert second == "", "同一份正在取，再双击一次不算"
@@ -190,7 +192,7 @@ def test_a_second_double_click_while_fetching_is_ignored(monkeypatch, tmp_path):
     assert _wait(lambda: bool(opened))
     _drain()
     assert calls == [9] and len(opened) == 1
-    assert file_fetch.busy_keys() == frozenset()
+    assert pp.busy_keys() == frozenset()
 
 
 def test_a_superseded_open_does_not_pop_up_later(monkeypatch, tmp_path):
@@ -217,7 +219,7 @@ def test_a_superseded_open_does_not_pop_up_later(monkeypatch, tmp_path):
     slow.set()
     _drain()
     assert opened == [2], "先双击、后被顶掉的那一份取回来不该再打开"
-    assert file_fetch.busy_keys() == frozenset()
+    assert pp.busy_keys() == frozenset()
 
 
 # ---------------------------------------------------------------- 三处入口：界面线程零连库

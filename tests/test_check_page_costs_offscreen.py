@@ -29,6 +29,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest  # noqa: E402
 from PySide6.QtCore import QCoreApplication, QEvent, QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QHeaderView, QMenu  # noqa: E402
+from tests import probes_pages as pp  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -308,11 +309,11 @@ def test_heading_rows_stay_visible_in_every_bucket(page) -> None:
     page._show_findings(_max_report(page))                            # noqa: SLF001
     table = page._table                                               # noqa: SLF001
     for bucket in ("todo", "cannot_check", "all"):
-        page._set_bucket(bucket)                                      # noqa: SLF001
+        pp.set_bucket(page, bucket)                                      # noqa: SLF001
         heads = [r for r in range(table.rowCount()) if page._finding_at(r) < 0]   # noqa: SLF001
         assert heads and not any(table.isRowHidden(r) for r in heads), bucket
     # 2026-11-04 起没核成的收进「没核」那一行（不挂某一条），拿「没核成的」那一区验分区还起作用：问题那几行藏起来
-    page._set_bucket("cannot_check")                                  # noqa: SLF001
+    pp.set_bucket(page, "cannot_check")                                  # noqa: SLF001
     assert any(table.isRowHidden(r) for r in range(table.rowCount())), "分区没起作用"
 
 

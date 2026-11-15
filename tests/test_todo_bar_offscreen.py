@@ -37,6 +37,7 @@ from bll.todos.model import TodoItem  # noqa: E402
 from ui.widgets import todo_bar as tb  # noqa: E402
 from ui.widgets.todo_bar import TodoBar  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
+from tests import probes_brain as pb  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -148,7 +149,7 @@ def test_rows_show_kind_tags_and_the_badge_counts_open_items(bar) -> None:
     assert [ps.tag_text(r) for r in rows] == ["会后", "手写", "会后"]
     tags = [r.findChild(QLabel, "homeTodoTag") for r in bar.rows()]
     assert all(t.property("blocked") is None for t in tags)
-    assert [r.title_text() for r in rows] == ["回访 JX-001", "给米兰之窗回电话 1", "发报价单 1"]
+    assert [pb.title_text(r) for r in rows] == ["回访 JX-001", "给米兰之窗回电话 1", "发报价单 1"]
     assert bar._badge.text() == "2" and not bar._badge.isHidden()      # noqa: SLF001 - 做完的不算
     assert bar.open_count() == 2
     assert bar._empty.isHidden(), "有条目就不写「没有待办」"              # noqa: SLF001
@@ -263,11 +264,11 @@ def test_the_toggle_is_an_icon_key_that_emits_only_when_clicked(bar) -> None:
     toggled = []
     bar.toggled.connect(toggled.append)
     btn = ps.toggle_button(bar)
-    assert btn.text() == "" and btn.icon_name() == "chevron-up"
+    assert btn.text() == "" and ps.icon_name(btn) == "chevron-up"
     assert btn.toolTip() == "收起待办" and btn.accessibleName() == "收起待办"
     btn.click()
     assert toggled == [True] and ps.is_collapsed(bar) and bar._body.isHidden()  # noqa: SLF001
-    assert btn.icon_name() == "chevron-down" and btn.toolTip() == "展开待办"
+    assert ps.icon_name(btn) == "chevron-down" and btn.toolTip() == "展开待办"
     assert not bar._title.isHidden() and not ps.add_button(bar).isHidden(), "收起了表头还在"  # noqa: SLF001
     btn.click()
     assert toggled == [True, False] and not ps.is_collapsed(bar)
@@ -359,7 +360,7 @@ def test_rebinding_drops_the_old_feed(home) -> None:
     new = _bound(home, [_manual(2)])
     assert home.todo_feed() is new
     old.set_items([_manual(3)], "")
-    assert [r.title_text() for r in home.todo_bar().rows()] == ["给米兰之窗回电话 2"], "老那份说什么都不听了"
+    assert [pb.title_text(r) for r in home.todo_bar().rows()] == ["给米兰之窗回电话 2"], "老那份说什么都不听了"
 
 
 def test_a_targeted_item_navigates_and_home_does_not_echo_the_ai_sentence(home) -> None:
@@ -392,10 +393,10 @@ def test_check_add_and_remove_go_to_the_feed(home) -> None:
     ps.add_editor(bar).setText("问冠鲁定金到了没")
     QTest.keyClick(ps.add_editor(bar), Qt.Key.Key_Return)
     assert ("add_manual", "问冠鲁定金到了没") in feed.calls
-    assert bar.rows()[0].title_text() == "问冠鲁定金到了没", "记完立刻摆出来"
+    assert pb.title_text(bar.rows()[0]) == "问冠鲁定金到了没", "记完立刻摆出来"
     bar.rows()[0].remove_button().click()
     assert feed.calls[-1] == ("remove_manual", "manual:3")
-    assert [r.title_text() for r in bar.rows()] == ["给米兰之窗回电话 1", "发报价单 1"]
+    assert [pb.title_text(r) for r in bar.rows()] == ["给米兰之窗回电话 1", "发报价单 1"]
 
 
 def test_a_feed_that_cannot_list_says_so_instead_of_no_todos(home) -> None:

@@ -76,11 +76,6 @@ def _log(msg: str) -> None:
     print(f"[file_fetch] {msg}", file=sys.stderr, flush=True)
 
 
-def busy_keys() -> frozenset:
-    """正在取的那几份（测试与自检用）。"""
-    return frozenset(_IN_FLIGHT)
-
-
 def plain_failure(said: str, label: str, subject: str) -> str:
     """把 `UploadTask.failed` 那句（「{label}没做成：原因」/「{label}时出错了。」）换成以 `subject` 开头的说法。
 

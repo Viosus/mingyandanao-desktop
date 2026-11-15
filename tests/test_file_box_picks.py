@@ -450,8 +450,8 @@ def test_check_jobs_carry_the_ticks_and_the_memo_keys_by_them(tmp_path) -> None:
 
 
 def test_the_check_page_passes_each_boxs_ticks_to_its_job(tmp_path, monkeypatch) -> None:
-    from activity import check_activity
     from activity.check_activity import CheckActivity
+    from bll.check import orchestrate
 
     book = _book(tmp_path / "两张.xlsx", {"甲": [["a"]], "乙": [["b"]]})
     jobs: list = []
@@ -464,8 +464,8 @@ def test_the_check_page_passes_each_boxs_ticks_to_its_job(tmp_path, monkeypatch)
         box.set_sheet_pick(str(book), ["乙"])
         page.run_box_check()
         assert jobs[-1] == [(box.title(), [str(book)], {str(book): ["乙"]})]
-        assert check_activity._job_sheets(({str(book): ["乙"]},)) == {str(book): ["乙"]}   # noqa: SLF001
-        assert check_activity._job_sheets(()) is None                                     # noqa: SLF001
+        assert orchestrate.job_sheets(({str(book): ["乙"]},)) == {str(book): ["乙"]}
+        assert orchestrate.job_sheets(()) is None
     finally:
         page.deleteLater()
 

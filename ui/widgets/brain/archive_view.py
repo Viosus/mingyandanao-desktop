@@ -121,16 +121,6 @@ class ArchiveCard(QFrame):
     def mid(self) -> Optional[int]:
         return self._mid
 
-    def title_text(self) -> str:
-        return self._title.full_text()
-
-    def sub_text(self) -> str:
-        return self._sub.full_text()
-
-    def tag_texts(self) -> List[str]:
-        """本场主题标签（已过 `plain()`）。"""
-        return self._topics.texts()
-
     def when_text(self) -> str:
         return self._when.text()
 
@@ -245,18 +235,6 @@ class ArchiveList(QScrollArea):
     def cards(self) -> List[ArchiveCard]:
         return list(self._cards)
 
-    def card_for(self, mid: int) -> Optional[ArchiveCard]:
-        for c in self._cards:
-            if c.mid() == mid:
-                return c
-        return None
-
-    def month_headers(self) -> List[str]:
-        return [h.text() for h in self._months]
-
-    def more_button(self) -> QPushButton:
-        return self._more_btn
-
 
 # ── 一场的总结 ────────────────────────────────────────────────────────────
 
@@ -360,24 +338,3 @@ class ArchiveDetailView(QWidget):
     def summary_text(self) -> str:
         """正文框里现在摆的字（已过 `plain()`；空总结时是 `ARCHIVE_SUMMARY_EMPTY`）。"""
         return self._summary.toPlainText()
-
-    def title_text(self) -> str:
-        return self._title.text()
-
-    def sub_text(self) -> str:
-        return self._sub.text()
-
-    def tag_texts(self) -> List[str]:
-        return self._topics.texts()
-
-    def visible_texts(self) -> List[str]:
-        """现在摆着的全部文字（标签、按钮上的字，外加总结正文），按控件建的顺序。"""
-        out: List[str] = []
-        for w in self.findChildren(QWidget):
-            if not w.isVisibleTo(self):
-                continue
-            if isinstance(w, (QLabel, QPushButton)) and w.text():
-                out.append(w.text())
-        if not self._summary.isHidden():
-            out.append(self.summary_text())
-        return out

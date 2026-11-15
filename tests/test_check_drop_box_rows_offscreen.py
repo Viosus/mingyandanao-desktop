@@ -33,6 +33,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from ui.widgets.check_drop_box import CheckDropBox, _FileRow  # noqa: E402
 from ui.widgets.discard_zones import BOX_MIME  # noqa: E402
 from ui.widgets.line_icons import IconButton  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -84,7 +85,7 @@ def test_each_file_is_a_row_whose_painted_close_is_hidden_until_hover(tmp_path) 
     for row in rows:
         assert isinstance(row, _FileRow) and row.objectName() == "checkDropRow"
         close = row.close_button()
-        assert isinstance(close, IconButton) and close.icon_name() == "close"
+        assert isinstance(close, IconButton) and ps.icon_name(close) == "close"
         assert close.text() == "", "叉是画出来的，按钮上不许有字（铁律 5）"
         assert close.objectName() == "checkDropRowClose"
         assert row.name in close.accessibleName(), "读屏名要说清拿掉的是哪一份"

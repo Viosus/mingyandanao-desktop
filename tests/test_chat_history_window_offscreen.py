@@ -114,11 +114,11 @@ def _strip_rows(page) -> list[int]:
 # ---------------------------------------------------------------- 1. 配置
 
 def test_default_is_40_in_code_and_template() -> None:
-    from activity import chat_activity as ca
+    from bll.widgets import chat_text
 
     template = yaml.safe_load((ROOT / "config" / "ui.example.yaml").read_text(encoding="utf-8"))
-    assert ca.HISTORY_RENDER_DEFAULT == 40
-    assert template["chat"]["history_render_turns"] == ca.HISTORY_RENDER_DEFAULT, "代码缺省与模板两份不一样"
+    assert chat_text.HISTORY_RENDER_DEFAULT == 40
+    assert template["chat"]["history_render_turns"] == chat_text.HISTORY_RENDER_DEFAULT, "代码缺省与模板两份不一样"
 
 
 @pytest.mark.parametrize("chat, expected", [
@@ -142,14 +142,15 @@ def test_setting_reads_with_code_default(monkeypatch, chat, expected) -> None:
 def test_setting_survives_a_broken_config(monkeypatch) -> None:
     import bll.config as cfg
     from activity import chat_activity as ca
+    from bll.widgets import chat_text
 
     def boom():
         raise OSError("读不出来")
 
     monkeypatch.setattr(cfg, "load_ui_config", boom)
-    assert ca.history_render_turns() == ca.HISTORY_RENDER_DEFAULT
+    assert ca.history_render_turns() == chat_text.HISTORY_RENDER_DEFAULT
     monkeypatch.setattr(cfg, "load_ui_config", lambda: {"chat": ["不是一段"]})
-    assert ca.history_render_turns() == ca.HISTORY_RENDER_DEFAULT
+    assert ca.history_render_turns() == chat_text.HISTORY_RENDER_DEFAULT
 
 
 # ---------------------------------------------------------------- 2/3. 摆最后 N 条、一批批往上补

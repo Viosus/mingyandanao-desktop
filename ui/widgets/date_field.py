@@ -64,7 +64,7 @@ CLEAR_NAME = "清除"
 TODAY_TEXT = "今天"
 #: 哪一格算日期只此一处：`bll/widgets/date_kind.py`（2026-10-26 网页版第 2 期挪过去，网页版表单同一份判据）；
 #: 这里转引，`from ui.widgets.date_field import looks_like_date` 的老写法照旧能用
-from bll.widgets.date_kind import DATE_WORDS, looks_like_date  # noqa: E402,F401
+from bll.widgets.date_kind import looks_like_date  # noqa: E402,F401
 
 
 class _CalendarPopup(QFrame):

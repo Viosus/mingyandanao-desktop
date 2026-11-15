@@ -66,8 +66,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QStackedWidget,
-    QTableWidget,
-    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -75,7 +73,6 @@ from PySide6.QtWidgets import (
 from activity._base import PageActivity
 from activity.about_activity import AboutPanel
 from bll import errtext
-from bll.widgets.theme import T
 from ui.widgets.flow_label import FlowLabel
 from ui.widgets.tips import bare_placeholder
 from ui.styles.loader import (
@@ -141,16 +138,6 @@ class _WheelOnlyWhenFocused(QObject):
                 event.ignore()
                 return True
         return False
-
-
-def _mask_key(key: str) -> str:
-    """key 只显示可辨识度：前 4 后 2，中间打码；未配置如实说（`bll/widgets/model_text.mask_key`，网页版同一份）。
-
-    **界面里永远不给编辑 key**——含密钥的配置只能手工改 config/llm.yaml。
-    """
-    from bll.widgets.model_text import mask_key
-
-    return mask_key(key)
 
 
 def _forget_db_failures() -> None:
@@ -556,16 +543,8 @@ class SettingsActivity(PageActivity):
             return False
         return True
 
-    def _on_appearance_changed(self) -> None:
-        """当场写并重抛光（直接调进来的入口：用例与旧调用方）。"""
-        if getattr(self, "_loading_appearance", False):
-            return
-        self._appearance_timer.stop()           # 排着的那一下就是这一下
-        if self._save_appearance():
-            self._apply_appearance()
-
     def _apply_appearance(self) -> None:
-        """整个应用按 ui.yaml 重抛光一遍、通知壳层（计时器到点、flush、直接调用都走这里）。"""
+        """整个应用按 ui.yaml 重抛光一遍、通知壳层（计时器到点、flush 都走这里）。"""
         self._appearance_timer.stop()
 
         from PySide6.QtWidgets import QApplication

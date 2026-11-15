@@ -458,7 +458,7 @@ def test_the_all_files_icon_next_to_the_heading_enters_the_scope_view(monkeypatc
     （2026-09-28 铁律 12：不接说明）、点一下就进范围视图（与「更多」菜单里那一条同一个入口）。"""
     page, ids, _ = _page(monkeypatch, tmp_path)
     btn = page._scope_btn                                          # noqa: SLF001
-    assert btn.icon_name() == "files"
+    assert ps.icon_name(btn) == "files"
     assert btn.isEnabled() and not btn.isHidden()
     assert btn.toolTip() == btn.accessibleName() == "所有文件"
     assert page.folder_key() is None

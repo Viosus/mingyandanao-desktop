@@ -337,7 +337,7 @@ def test_formula_cells_show_the_cached_value_in_a_data_tooltip(tmp_path):
 
     from openpyxl import Workbook
 
-    from ui.widgets.tips import is_data_item
+    from tests.probes_shell import is_data_item
 
     page = _page()
     f = tmp_path / "公式.xlsx"

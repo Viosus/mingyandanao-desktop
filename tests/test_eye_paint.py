@@ -372,7 +372,7 @@ def test_module_contains_no_pictographs_and_no_second_icon_set() -> None:
 
 
 def test_the_bubble_icons_exist_in_line_icons() -> None:
-    from ui.widgets import line_icons
+    from tests import probes_shell as ps
 
     for name in ("chat", "format", "check", "workbench"):
-        assert name in line_icons.ICON_NAMES, name
+        assert name in ps.icon_names(), name

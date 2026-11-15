@@ -301,17 +301,9 @@ def test_the_order_form_exists_and_is_not_the_contract_form():
     assert {"edge", "temper", "packaging", "requirements"} <= (order_keys & contract_keys)
 
 
-def test_form_flow_routes_the_order_form_to_the_order_renderer(monkeypatch, tmp_path, out_dir):
-    from activity.form_flow import FormFlowMixin
-
-    class _Host:
-        _render_order = FormFlowMixin._render_order
-
-    class _Spec:
-        key = "order"
-
-        def __init__(self, order_id):
-            self.order_id = order_id
+def test_the_order_form_renders_the_order_sheet(monkeypatch, tmp_path, out_dir):
+    """订单表单出的是《订单》那一张 Excel（`bll/forms_render.render_order_doc`）。"""
+    from bll.forms_render import render_order_doc
 
     path_db = tmp_path / "flow.db"
     monkeypatch.setattr(db, "default_db_path", lambda: path_db)
@@ -319,7 +311,7 @@ def test_form_flow_routes_the_order_form_to_the_order_renderer(monkeypatch, tmp_
     oid = _seed(conn)
     conn.close()
 
-    paths, note = _Host()._render_order(_Spec(oid), _VALUES)
+    paths, note = render_order_doc(oid, _VALUES)
     assert [p.suffix for p in paths] == [".xlsx"]
     assert paths[0].name.endswith("订单.xlsx")
     assert "订单.xlsx" in note

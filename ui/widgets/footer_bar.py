@@ -218,8 +218,3 @@ class FooterBar(QFrame):
     @property
     def status_text(self) -> str:
         return self._status
-
-
-def _shorten(name: str) -> str:
-    """文件名太长从中间省略；全名在 tooltip 里，条上那句不许把整条底栏撑爆（判据在 bll/widgets/progress_text）。"""
-    return progress_text.shorten(name)

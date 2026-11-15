@@ -19,6 +19,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from bll.widgets import theme  # noqa: E402
 from ui.widgets import line_icons  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -34,7 +35,7 @@ def _ink(name: str, side: int = 48) -> int:
     return sum(1 for y in range(side) for x in range(side) if img.pixelColor(x, y).alpha() > 40)
 
 
-@pytest.mark.parametrize("name", line_icons.ICON_NAMES)
+@pytest.mark.parametrize("name", ps.icon_names())
 def test_every_icon_draws_something(name: str) -> None:
     ink = _ink(name)
     assert 20 < ink < 48 * 48 * 0.8, f"{name} 画出来 {ink} 个像素，不像一枚线条图标"
@@ -52,7 +53,7 @@ def test_the_nav_and_quick_action_icons_exist() -> None:
                  "expand", "collapse", "send", "paperclip", "contract", "drawing", "user-plus",
                  "book-plus", "new-chat", "history", "window", "logout", "user", "play",
                  "workbench", "close", "files"):
-        assert name in line_icons.ICON_NAMES, name
+        assert name in ps.icon_names(), name
 
 
 def test_icon_colour_follows_the_theme() -> None:
@@ -105,7 +106,7 @@ def test_the_icons_for_the_replaced_text_buttons_exist() -> None:
     ——换掉文字键要用的名字一个都不能少（少一枚就是一颗什么都不画的空键）。"""
     for name in ("trash", "copy", "edit", "save", "download", "upload", "open-external", "link",
                  "zoom-in", "zoom-out", "rotate-left", "rotate-right", "panel-right", "actual-size"):
-        assert name in line_icons.ICON_NAMES, name
+        assert name in ps.icon_names(), name
 
 
 def test_icon_button_label_keeps_the_old_text_in_the_accessible_name() -> None:
@@ -136,7 +137,7 @@ def _image(name: str, side: int = 48) -> QImage:
 def test_the_split_mark_exists_and_is_not_the_side_panel_icon() -> None:
     """页签拖到工作区左半 / 右半分屏（2026-09-28）：签上「这一页在分屏的另一格里」那枚小标。
     并排两格——别和「右侧功能栏」那枚（一个框、右边一道竖线）画成一个样子。"""
-    assert "split" in line_icons.ICON_NAMES
+    assert "split" in ps.icon_names()
     assert _ink("split") > 20
     assert _image("split") != _image("panel-right")
     assert _image("split") != _image("window")
@@ -150,9 +151,9 @@ def _assert_every_icon_button_says_what_it_does(page, where: str, converted=()) 
     buttons = _icon_buttons(page)
     assert buttons, f"{where}上一颗图标键都没有"
     for b in buttons:
-        assert b.accessibleName(), f"{where}：{b.icon_name()} 没有读屏名"
-        assert b.toolTip(), f"{where}：{b.icon_name()}（{b.accessibleName()}）没有悬停提示"
-        assert b.text() == "", f"{where}：{b.icon_name()} 图标键上不该写字"
+        assert b.accessibleName(), f"{where}：{ps.icon_name(b)} 没有读屏名"
+        assert b.toolTip(), f"{where}：{ps.icon_name(b)}（{b.accessibleName()}）没有悬停提示"
+        assert b.text() == "", f"{where}：{ps.icon_name(b)} 图标键上不该写字"
     names = {b.accessibleName(): b for b in buttons}
     for want in converted:
         assert want in names, (where, want, sorted(names))

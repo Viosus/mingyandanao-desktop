@@ -957,9 +957,6 @@ class SplitController(QObject):
             return getter() if callable(getter) else None
         return win._content_header.tab_strip()  # noqa: SLF001
 
-    def is_dragging(self) -> bool:
-        return self._drag is not None
-
     def on_drag_started(self, key: str, source: str = SOURCE_MAIN) -> None:
         """起拖。主窗口那排：影子露出来（签的样子；从主窗口拖一页正露着的，另备一张页面缩略图，
         拖出窗外 / 拖到工作区中间那一段才露）。单独窗口那一枚：不摆影子——那扇窗自己跟着光标走

@@ -57,3 +57,8 @@ def save_enabled(dialog) -> bool:
 def click_save(dialog) -> None:
     """点「是」那扇小窗的「保存」（灰着就什么都不做，同真点）。"""
     dialog._save_btn.click()                         # noqa: SLF001
+
+
+def rules_enabled(panel) -> bool:
+    """审单详情页签上「收件规则」那几样摆着没有（按公司下发的开关开着、又不是只读的散件）。"""
+    return not panel._rules_btn.isHidden() and not panel._read_only    # noqa: SLF001

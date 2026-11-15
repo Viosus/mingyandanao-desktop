@@ -41,7 +41,7 @@
    `_unsure_create`（C11）：被身份失效的锁顶掉的那句话解锁时重新说；人再点「保存」先去查、
    不直接再发一次新建；查过「已经有了」或「说不准」（看不出是不是刚才那一次 / 没查完）还点保存，
    先提醒一次、再点才真的新建（第二轮核验：说不准的那种原先每次点保存都只是再查一遍，永远建不了）；
-   查清楚了或人放弃草稿才清掉。余量 `_CREATED_SLACK_S` 是代码层缺省，设置里有 `created_slack_s` 就听设置的。
+   查清楚了或人放弃草稿才清掉。余量 `customer_flow.CREATED_SLACK_S` 是代码层缺省，设置里有 `created_slack_s` 就听设置的。
    **改已有客户超时 / 断连同样说「不确定存上没有」**（C15），动作键是「重新读一遍」不是「重试」
    （重试会先重读，自己刚才那次改动被说成「手机上改过」）；重读回来已经是人要的样子就说「已经存上了」。
    发出去的那一份记在 `_unsure_update`：解锁时那句话重新说；人再点「保存」先重读一遍。**上一趟其实存上了、
@@ -116,7 +116,6 @@
 - `_confirm_dialogs = False` 时确认框不弹，按 `confirm_answers[kind]` 作答（kind：delete / conflict /
   discard；缺省 True）；最近一次问的是什么记在 `last_confirm`（kind, 标题, 正文）。
 - `_exec_dialogs = False` 时卡片菜单只建不弹（记在 `_last_menu`）。
-- `wait_idle(ms)`：等本页发出的任务都回来，再 `processEvents` 三次。
 - `unsaved_reason()`：有没保存的改动时说一句（壳层的退出确认接它）。
 - Win7 排查：`show_card_menu()`（菜单）、`confirm_delete()` / `confirm_discard()` / `confirm_overwrite()`
   （三扇确认框，不需要任何服务器数据就能弹）。
@@ -149,9 +148,7 @@ from activity.brain_tasks import (
     ReadGeneration,
     discard_on_finish,
     session_reason,
-    wait_tasks_idle,
 )
-from bll import errtext
 from bll.brain import present
 from bll.brain.drafts import NAME_REQUIRED, CustomerDraft
 from bll.brain.errors import BrainError
@@ -172,12 +169,9 @@ from ui.widgets.tips import bare_placeholder, data_tip
 #: 「双端同步」那颗键、状态条上那几句、读与写两段后台活挪到 `bll/brain/sync_view.py`
 #: （2026-10-26 网页版第 2 期：网页版客户页的双端同步说同一套、跑同一段），这里转引；改一句两边一起变
 from bll.brain.sync_view import (  # noqa: E402,F401
-    SYNC_DB_FAILED,
-    SYNC_DB_OPEN_FAILED,
     SYNC_DROPPED,
     SYNC_FAILED,
     SYNC_LABEL,
-    SYNC_NOTHING,
     SYNC_QUIT_TEXT,
     SYNC_READING,
     SYNC_READY,
@@ -188,7 +182,6 @@ from bll.brain.sync_view import (  # noqa: E402,F401
     SyncReview,
     applied_notice,
     failed_notice,
-    open_local_db as _open_local_db,
     read_stopped_notice,
     sync_apply_job,
     sync_read_job,
@@ -204,7 +197,6 @@ from bll.brain.customer_flow import (  # noqa: E402,F401
     CONFLICT_DECIDE_ACTION,
     CONFLICT_DEFERRED,
     CONFLICT_TITLE,
-    CREATED_SLACK_S as _CREATED_SLACK_S,
     DELETE_CANCEL,
     DELETE_FAILED,
     DELETE_OK,
@@ -230,8 +222,6 @@ from bll.brain.customer_flow import (  # noqa: E402,F401
     MORE_FAILED,
     NEW_TEXT,
     NEW_TITLE,
-    NO_CUSTOMERS_ADMIN,
-    NO_CUSTOMERS_SALES,
     NO_ID_OPEN,
     NOTHING_TO_SAVE,
     OFFER_ACTION,
@@ -252,7 +242,6 @@ from bll.brain.customer_flow import (  # noqa: E402,F401
     UPDATE_NOT_SAVED,
     UPDATE_NOT_SAVED_CHANGED,
     WRITING_REASON,
-    _UNSURE_CAUSE,
     already_saved_text,
     as_id,
     card_parts,
@@ -268,7 +257,6 @@ from bll.brain.customer_flow import (  # noqa: E402,F401
     deleted_text,
     discard_body,
     empty_list_text,
-    empty_query_text,
     find_created,
     is_unsure,
     locked_reason,
@@ -318,7 +306,7 @@ def _centered(inner: QWidget, max_width: int) -> QWidget:
 
 class CustomersActivity(PageActivity):
     """「客户」页。对外：`apply_params`、`open_customer`、`new_customer`、`show_card_menu`、
-    `unsaved_reason`、`wait_idle`。"""
+    `unsaved_reason`。"""
 
     page_key = "customers"
     page_title = "客户"
@@ -348,7 +336,7 @@ class CustomersActivity(PageActivity):
         #: **离开页面不作废**：它挂在编辑区上、结果写在编辑区的状态条上，回来还看得到；
         #: 离开时作废的话，那条状态条就一直转着「正在查」、再也没人收（只在离开编辑区时作废）
         self._reads_unsure = ReadGeneration()
-        #: 本页发出去还没回来的任务（wait_idle 等它们）
+        #: 本页发出去还没回来的任务
         self._tasks: set = set()
         #: 「双端同步」走到哪一段：空 = 没在同步；reading 读两边 / review 清单等人看 / writing 写两边
         #: （读与写的时候那颗键灰着）
@@ -1235,7 +1223,7 @@ class CustomersActivity(PageActivity):
         busy = self._writing
         # 灰着的原因：正在写 > 本机登录失效（写的途中两者都成立时先记正在写，那一趟回来就放开）。
         # 2026-09-28 铁律 12：灰着的键不说为什么——原先每颗键的悬停都换成这句原因（B9），删掉；
-        # 原因只交给编辑区记着（`disabled_reason()`），登录失效那句由状态条当结果说一次（`_show_lock`）
+        # 原因只交给编辑区记着（`set_disabled_reason`），登录失效那句由状态条当结果说一次（`_show_lock`）
         off = WRITING_REASON if busy else (locked_reason(self._locked_why) if self._locked_why else "")
         # 这个岗位用不了「改 / 删客户」（2026-11-02）：保存与删除两颗键根本不摆，编辑区整块只读；
         # 新建那一张的「保存」归「新建客户」那把钥匙（建档要填要存，不然「新建」是假的）
@@ -1656,7 +1644,7 @@ class CustomersActivity(PageActivity):
 
         - 翻页查完：服务器按最近联系倒序，刚建的那家从没联系过，必然排在最后；只看第一页，
           被同名的、联系过的别家占满时就会把「存上了」说成「没存上」，人再存就多出一家；
-        - 只认**自己名下、建档时间不早于点保存那一刻**（北京时间，留 `_CREATED_SLACK_S` 的余量）的
+        - 只认**自己名下、建档时间不早于点保存那一刻**（北京时间，留 `customer_flow.CREATED_SLACK_S` 的余量）的
           同名客户是「刚才那一次」：管理员看得到别的销售的同名老客户，那些不许被说成「刚才存上了」；
         - 说不准（服务器没给建档时间、没查完）就如实说说不准，不下结论。
         """
@@ -2203,18 +2191,7 @@ class CustomersActivity(PageActivity):
         task.start()
         return task
 
-    def wait_idle(self, ms: int = 3000) -> bool:
-        """等本页发出去的任务都回来（回来之后又发的也等），再 processEvents 三次。都回来了返回 True。
-        写法只此一份：`brain_tasks.wait_tasks_idle`（2026-10-04 第五波合并）。"""
-        return wait_tasks_idle(self._tasks, ms)
-
     # ================================================================ 查（测试与排查用）
-
-    def list_state(self) -> StatePanel:
-        return self._list_state
-
-    def detail_state(self) -> StatePanel:
-        return self._detail_state
 
     def grid(self) -> CardGridView:
         return self._grid
@@ -2224,9 +2201,6 @@ class CustomersActivity(PageActivity):
 
     def recap_view(self) -> RecapView:
         return self._recap
-
-    def search_box(self) -> QLineEdit:
-        return self._search
 
     def showing_detail(self) -> bool:
         return self._stack.currentWidget() is self._detail_page

@@ -647,7 +647,7 @@ def _placeholder_ok(text: str) -> bool:
 
 
 def _item_tip_ok(item, column=None) -> bool:
-    from ui.widgets.tips import is_data_item
+    from tests.probes_shell import is_data_item
 
     if column is None:
         tip, text = item.toolTip(), item.text()
@@ -932,7 +932,9 @@ def _extra_dialog_builders():
         page.drawString(72, 720, "BL-503 1654 x 2200")
         page.save()
         dlg = pdf_viewer.PdfPreviewDialog(pdf, None, page=1)
-        dlg.wait_for_pages(3000)          # 渲好第一页再扫：画笔那一排、页码那一格都在
+        from tests import probes_viewer as pv
+
+        pv.wait_for_pages(dlg, 3000)      # 渲好第一页再扫：画笔那一排、页码那一格都在
         return dlg
 
     def doc_preview(tmp):
@@ -1293,7 +1295,8 @@ def test_item_data_tip_marks_every_kind_of_item() -> None:
     from PySide6.QtGui import QStandardItem
     from PySide6.QtWidgets import QListWidgetItem, QTableWidgetItem, QTreeWidgetItem
 
-    from ui.widgets.tips import bare_placeholder, is_data_item, item_data_tip
+    from tests.probes_shell import is_data_item
+    from ui.widgets.tips import bare_placeholder, item_data_tip
 
     for item in (QTableWidgetItem("x"), QListWidgetItem("x"), QStandardItem("x")):
         item_data_tip(item, "云端：erpf/料单.xls")

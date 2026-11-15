@@ -101,7 +101,7 @@ import traceback
 import weakref
 from typing import Any, Callable, Optional
 
-from PySide6.QtCore import QCoreApplication, QElapsedTimer, QThread, QTimer, Signal
+from PySide6.QtCore import QElapsedTimer, QThread, QTimer, Signal
 
 from bll.brain.errors import FALLBACK_MSG, BrainError
 
@@ -258,34 +258,6 @@ def session_reason(client_factory: Optional[Callable[[], Any]] = None) -> str:
         return ""
     client.close()
     return ""
-
-
-def wait_tasks_idle(tasks: set, ms: int = 3000) -> bool:
-    """等页面发出去的任务都回来（回来之后又发的也等），再处理三遍事件。都回来了返回 True。主线程调。
-
-    `tasks` 是页面自己那个集合——跑完的任务由 `discard_on_finish` 从里面拿掉，所以要传集合本身、
-    每一轮现取。客户页与首页待办的 `wait_idle` 原先各抄一份逐字相同的（2026-10-04 第五波合并收到这里）；
-    会话记录页那份按「连着几轮都没有在跑的」判、超时回 False，判法不一样，没并。
-    """
-    app = QCoreApplication.instance()
-    timer = QElapsedTimer()
-    timer.start()
-    while True:
-        pending = list(tasks)
-        if not pending:
-            break
-        left = int(ms) - int(timer.elapsed())
-        if left <= 0:
-            break
-        for task in pending:
-            task.wait(max(0, left))
-        if app is not None:
-            for _ in range(3):
-                app.processEvents()
-    if app is not None:
-        for _ in range(3):
-            app.processEvents()
-    return not tasks
 
 
 def live_tasks() -> list:

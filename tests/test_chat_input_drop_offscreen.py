@@ -29,6 +29,7 @@ from PySide6.QtGui import QDragEnterEvent, QDropEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from ui.widgets.prompt_box import AttachmentChip, ChatInput  # noqa: E402
+from tests import probes_shell as ps  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -169,7 +170,7 @@ def test_the_file_button_is_a_plus_icon_that_still_says_file(tmp_path) -> None:
 
     page = ChatActivity()
     btn = page._file_btn                                         # noqa: SLF001
-    assert isinstance(btn, IconButton) and btn.icon_name() == "plus"
+    assert isinstance(btn, IconButton) and ps.icon_name(btn) == "plus"
     assert btn.accessibleName() == "文件"
     assert btn.toolTip() == "文件"
     # 指路的话跟着换：界面上已经没有写着「文件」两个字的键了

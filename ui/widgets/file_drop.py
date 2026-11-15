@@ -52,10 +52,8 @@ from ui.widgets.tips import data_tip
 
 #: 判读那一族（格式名、单据名、判档、一行数据）2026-10-27 挪进 `bll/widgets/chat_text.py`（网页版同一份），
 #: 这里转引。卡片调的是本模块里的 `describe_file` 这个名字（用例 monkeypatch 它）
-from bll.widgets.chat_text import FMT_ZH as _FMT_ZH  # noqa: E402
-from bll.widgets.chat_text import KIND_ZH as _KIND_ZH  # noqa: E402,F401
 from bll.widgets.chat_text import can_parse as _can_parse  # noqa: E402
-from bll.widgets.chat_text import describe_file, sniff_fmt  # noqa: E402,F401
+from bll.widgets.chat_text import describe_file  # noqa: E402
 from bll.widgets.chat_text import pdf_pages as _pdf_pages  # noqa: E402
 
 

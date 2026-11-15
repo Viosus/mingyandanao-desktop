@@ -53,7 +53,7 @@
 `tests/test_card_grid_offscreen.py` 拿两份比着钉住。
 8. **一张网格可以自己压过封顶与最小卡宽**（`set_overrides`，2026-09-25）：首页的文件夹卡要比
    资源页大一号（一行 3～4 张，不是 6 张），而 `cards` 段是两页共用的一份。覆盖值存在网格上，
-   `reload_config` / `showEvent` 重读配置时**合并进去**，不然人一改 ui.yaml 首页就退回六张。
+   `showEvent` 重读配置时**合并进去**，不然人一改 ui.yaml 首页就退回六张。
 """
 
 from __future__ import annotations
@@ -894,14 +894,6 @@ class CardGridView(QListView):
 
     # ---- 配置与尺寸 ----
 
-    def reload_config(self) -> None:
-        """重读 `ui.yaml` 的 `cards` 段（改完即生效，铁律 4）；尺寸变了就重排。
-        这一张网格自己的覆盖项（`set_overrides`）合并在配置之上，重读不会把它冲掉。"""
-        self._cfg = self._merged(grid_config())
-        if self._apply_geometry():
-            self.scheduleDelayedItemsLayout()
-        self.viewport().update()
-
     def _merged(self, cfg: dict) -> dict:
         """配置在下、覆盖在上（文件头第 8 条）。"""
         return {**cfg, **self._overrides}
@@ -909,7 +901,7 @@ class CardGridView(QListView):
     def set_overrides(self, *, max_columns=None, min_card_width=None) -> None:
         """这一张网格自己压过 `cards` 段的封顶 / 最小卡宽（首页的文件夹卡要比资源页大一号，
         2026-09-25）。传 None 的项不动；值照 `GRID_INT_LIMITS` 夹紧，读不成整数的不当覆盖。
-        之后 `reload_config` / `showEvent` 重读配置时仍合并进去，改 ui.yaml 不会把它冲掉。"""
+        之后 `showEvent` 重读配置时仍合并进去，改 ui.yaml 不会把它冲掉。"""
         for key, value in (("max_columns", max_columns), ("min_card_width", min_card_width)):
             if value is None:
                 continue

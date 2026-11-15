@@ -53,7 +53,7 @@
   ai_review.enabled 关着 / 演示模式 / 没配模型或密钥）：可用就起 `_AiCheckWorker`
   （AI 先认单据、认列、比文字的意思，数字仍由模块算，`bll/check/ai_review`），不可用才起
   `_BoxCheckWorker`。（原先退回模块时提示条第一句说「这一次没用 AI（为什么）」，2026-10-15 删了，见文件末节。）
-  两种线程**只有一个槽位** `_box_worker`；`_ai_worker` 只是它的只读视图。
+  两种线程**只有一个槽位** `_box_worker`。
 - **合并连续拖入的那一拍分两档**：模块 250ms、AI 1500ms——AI 一趟十几秒到一分钟，人拖第二份
   慢半拍就白跑一趟。AI 正跑着时框里又变了：记下「跑完再补一次」并请求中断那条线程
   （`ai_review.understand` 收 `should_stop`），中断掉的那一趟作废并说一句，不摆过期的结果。
@@ -86,13 +86,12 @@
 - **「核对项」**：核对跑完，每份读得出东西的文件名下面多一格「核对项：全部」，点开勾要核的那几行、那几样（框自己记着，
   `CheckDropBox.item_picks`），勾完照放了文件一样重核。两种提法在工作线程里并成一份交给 `orchestrate.run_boxes`。
 - **报告只突出问题**（`bll/check/report_text`）：「发现 N 处问题」逐条一句话 + 在哪儿，其余收成「对上了 / 要留意 / 没核」
-  最多三行。**「要处理的 / 没核成的 / 全部」三颗分区键撤了**：报告短到一屏，再分三拨看只是多一道手续；分区的判据与
-  `_set_bucket` 留着（眼睛小窗借报告、AI 按级别筛还用它），缺省停在「全部」。
+  最多三行。**「要处理的 / 没核成的 / 全部」三颗分区键撤了**：报告短到一屏，再分三拨看只是多一道手续；分区的判据
+  （`_bucket`）留着（眼睛小窗借报告、AI 按级别筛还走 `_refresh_visibility`），缺省停在「全部」。
 """
 
 from __future__ import annotations
 
-import json
 from contextlib import contextmanager
 
 from PySide6.QtCore import QEvent, Qt, QThread, QTimer, Signal
@@ -194,10 +193,6 @@ class _RunCheckWorker(QThread):
         # 连库、跑、出错时那一句（打不开数据库 / 跑核对时出错了）都在 orchestrate.run_check_now
         run_id, said = orchestrate.run_check_now(self._order_id)
         self.done.emit(run_id, said)
-
-
-#: 一个框的那一份活里第三格：这一框里每份 Excel 勾了哪几张表（判据在 orchestrate.job_sheets）
-_job_sheets = orchestrate.job_sheets
 
 
 class _BoxCheckWorker(QThread):
@@ -325,7 +320,7 @@ class CheckActivity(PageActivity):
         self._rule_ids: list[str] = []
         self._run_worker: _RunCheckWorker | None = None
         #: 按框核对的工作线程，**两种只有这一个槽位**（2026-09-27）：模型用得上时是
-        #: `_AiCheckWorker`，用不上时是 `_BoxCheckWorker`。`_ai_worker` 是它的只读视图。
+        #: `_AiCheckWorker`，用不上时是 `_BoxCheckWorker`。
         self._box_worker: _BoxCheckWorker | _AiCheckWorker | None = None
         #: 程序正在退出（壳层调过 `stop_workers`）：不再起任何工人
         self._closing = False
@@ -478,7 +473,7 @@ class CheckActivity(PageActivity):
         self._report_focus_lines: list = []
 
         # 分区（要处理的 / 没核成的 / 全部）**那三颗键 2026-11-04 撤了**（用户「呈现过于复杂……强调核对出来的错误即可」）：
-        # 报告本身先摆问题、其余收成三行，再分三拨看只是多一道手续。分区的判据与 `_set_bucket` 留着——
+        # 报告本身先摆问题、其余收成三行，再分三拨看只是多一道手续。分区的判据（`_bucket`）留着——
         # 眼睛小窗借报告（`show_whole_report`）、AI 按级别筛（`apply_params`）还走它——缺省停在「全部」。
         self._bucket = "all"
         self._bucket_touched = False
@@ -784,7 +779,6 @@ class CheckActivity(PageActivity):
                 # 而这条是修上一条的时候自己引进来的。
                 self._saved_view = (self._bucket, self._bucket_touched, self._filter)
             self._bucket = "all"
-            # 置 touched：不然 `_show_findings` 里的 `_pick_default_bucket` 会把它挑回「要处理的」
             self._bucket_touched = True
             self._filter = ""
         else:
@@ -794,7 +788,6 @@ class CheckActivity(PageActivity):
             self._bucket, self._bucket_touched, self._filter = saved
             self._saved_view = None
         self._refresh_visibility()
-        self._sync_bucket_buttons()
 
     def recheck_soon(self) -> None:
         """隔一拍按框重跑一次（走本页自己的防抖）。
@@ -1049,16 +1042,6 @@ class CheckActivity(PageActivity):
         self.box_check_shown.emit(True)
 
     # ---- AI 核对（2026-09-16）：AI 先看、模块算 ----
-
-    @property
-    def _ai_worker(self):
-        """此刻跑着的如果是 AI 那种线程就是它，否则 None——**只读视图**（2026-09-27）。
-
-        两种线程只有 `_box_worker` 一个槽位；这个名字留着是因为用例按它认「跑着的是不是 AI 那种」。
-        别给它加 setter：两处各存一份「谁在跑」，迟早一处说跑着一处说没跑。
-        """
-        w = self._box_worker
-        return w if isinstance(w, _AiCheckWorker) else None
 
     def _on_ai_checked(self, boxes, result, error: str) -> None:
         if self._box_worker_stale:
@@ -1652,7 +1635,6 @@ class CheckActivity(PageActivity):
         self._line_finding = [int(getattr(ln, "finding", -1)) for ln in lines]
         with self._rows_batch():
             self._fill_report_rows(rows, lines)
-        self._pick_default_bucket()
         self._refresh_visibility()
 
     @contextmanager
@@ -1718,27 +1700,10 @@ class CheckActivity(PageActivity):
                 return n
         return -1
 
-    def _pick_default_bucket(self) -> None:
-        """人没点过分区按钮时，替他挑一个**表里有东西**的分区（2026-09-16）。
-
-        缺省是「要处理的」，而真实一跑里这一格常常是 0 条（12 条发现里 8 条是
-        「没核成」）——于是人打开看到的是一张空表，三个分区按钮里两个还被
-        `setEnabled(False)` 置灰，看上去就是「一个位置都没列出来」。
-        有要处理的就停在要处理的，一条都没有就退到「全部」。
-        **人点过一次分区按钮就再不替他做主**（`_bucket_touched`）。
-        """
-        # 2026-11-04 分区键撤了（见文件头末节）：报告整份摆、缺省停在「全部」，不再替人挑到「要处理的」——
-        # 那一挑会把「其余」那几行里挂着发现的（要留意的）藏掉，而人已经没有键调出来了
-        return
-
     @staticmethod
     def _cfg() -> dict:
-        """现读核对配置。**分区判定的三处必须用同一份**——`_refresh_visibility` 的
-        `bucket_of`、`_sync_bucket_buttons` 的 `count_buckets`、`_pick_default_bucket`
-        原先都不传 cfg（`_fill_digest` 那时传了，它 2026-09-17 随总结区一起删了）；
-        现场改过 `presentation.triage` 之后
-        按钮上的条数、实际过滤、总结区三者会各说各话。配置坏了用缺省，不让页面白屏。
-        """
+        """现读核对配置（`_refresh_visibility` 的 `bucket_of` 用它；现场改过 `presentation.triage` 即生效）。
+        配置坏了用缺省，不让页面白屏。"""
         return orchestrate.report_cfg()
 
     # 选中一行：什么都不做（2026-09-28 铁律 12）。原先的 `_on_row_selected` 在提示条后面接一句
@@ -1870,15 +1835,6 @@ class CheckActivity(PageActivity):
             return "" if ok else f"　{note}"
         ok, note = open_file(plan.path)
         return "" if ok else f"　{note}"
-
-    @staticmethod
-    def _describe_run_inputs(run, *, prefix: bool = False) -> str:
-        """把这次核对的输入清单翻成中文（「没查出问题」很可能只是没喂进去）。
-
-        `prefix=True` 在清单前面接「这一次用的是：」（右上角那一句的悬停）；报告的 `scope` 不接——
-        `report_text` 那一行自己写「比的是：」，两个都接就是「比的是：这一次用的是：…」（2026-10-11 修）。
-        没留下清单的那一句两边一样。"""
-        return orchestrate.describe_run_inputs(run, prefix=prefix)
 
     def _toggle_dismissed(self) -> None:
         """「···」里「看已忽略的发现」那条勾上 / 取消（勾的状态每次重建菜单时从这里读）。"""
@@ -2048,12 +2004,6 @@ class CheckActivity(PageActivity):
         self._hint.setText(said)
         self.run_box_check()
 
-    def _set_bucket(self, bucket: str) -> None:
-        """切分区：要处理的 / 没核成的 / 全部。只动可见性，不动数据。"""
-        self._bucket_touched = True
-        self._bucket = bucket
-        self._refresh_visibility()
-
     def resizeEvent(self, event):    # noqa: N802  (Qt 的名字)
         """窗口一变宽就重排列宽。**防抖**，拖窗口时不会每帧重排。
 
@@ -2108,7 +2058,6 @@ class CheckActivity(PageActivity):
         self._filter_hint.setText(
             f"只看{_SEVERITY_ZH.get(self._filter, self._filter)}" if self._filter else "")
         self._clear_filter_btn.setVisible(bool(self._filter))
-        self._sync_bucket_buttons()
         # 列宽在这里算：要等隐藏行定下来，否则量的是上一批残留的行
         self._fit_columns()
         if self._filter:
@@ -2124,15 +2073,6 @@ class CheckActivity(PageActivity):
 
     #: 老名字留成别名——`apply_params` 与测试都在调它，没必要跟着改
     _apply_filter = _refresh_visibility
-
-    def _bucket_rows(self) -> list[dict]:
-        """分区计数用的那几格（级别 + 规则；AI 的意见不按级别分区）。"""
-        ids = self._rule_ids if len(self._rule_ids) == len(self._severities) else [""] * len(self._severities)
-        return [{"severity": s, "rule_id": r} for s, r in zip(self._severities, ids)]
-
-    def _sync_bucket_buttons(self) -> None:
-        """分区键 2026-11-04 撤了（见文件头末节），这里不再有要摆的字。名字留着：别处（浮层借报告）照旧调它。"""
-        return
 
     def _clear_filter(self) -> None:
         """「看全部」= 级别不筛 **且** 分区回到全部。

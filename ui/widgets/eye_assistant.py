@@ -48,7 +48,7 @@
   开着时露着的每隔 `eye.blink_every_ms` 里随机的一段就眨一下（`_blink_now`，240ms 的闭上再睁开，五次里约一次
   连眨两下），藏起来就停；笑与困本来就闭着，这两种上不眨。醒来那一下也跟着这个开关。
 - **表情谁来定**，按来源分三档、高的压低的（`_EXPR_RANK`）：状态（出错亮红圈时惊讶、配红色感叹号）
-  > 心情（对话页报的：答完了笑一下、按了停止难过一下、等人确认时疑惑、配问号）= 壳层点名（`set_expression`）
+  > 心情（对话页报的：答完了笑一下、按了停止难过一下、等人确认时疑惑、配问号）（壳层经 `set_state` 交来）
   > 困 / 睡着（闲着又很久没人动鼠标：`eye.sleep_after_s` 犯困、`eye.asleep_after_s` 睡着——闭眼、随 `_sleep_timer`
   轻轻呼吸、头上飘小 z；鼠标一动就醒，眨眼开着时醒来眨一下、睡着被叫醒的连眨两下）。
   **鼠标停在眼睛上、点它、点它冒出来的圆钮都不换表情**（2026-11-03 用户「点击眼睛的时候也不要有任何表情」
@@ -336,11 +336,6 @@ class EyeAssistant(QWidget):
 
     # ---------------------------------------------------------------- 屏幕与位置
 
-    def set_screens_provider(self, provider) -> None:
-        """换掉「眼下有哪几块屏」的来源（用例拿几块手写的屏来测多屏）。"""
-        self._screens_provider = provider or geo.live_screens
-        self.reposition()
-
     def area(self) -> QRect:
         """眼睛所在那块屏的可用区：存下来的屏 > 眼睛现在压着的那块 > 离它最近的 > 主屏。"""
         at = self.geometry().center() if self.isVisible() else None
@@ -503,17 +498,6 @@ class EyeAssistant(QWidget):
             self.setToolTip(tip)
 
     # ---------------------------------------------------------------- 表情与眨眼（2026-11-02）
-
-    def set_expression(self, name: str, hold_ms: int = 0) -> None:
-        """壳层点名一个表情（`eye_paint.EXPRESSIONS` 里的一种；空串 = 收掉）。`hold_ms` > 0 到点自己收。
-
-        分量与心情同档：压得过困，压不过出错时的惊讶（红圈亮着时眼睛就该是那副样子）。
-        """
-        if not name:
-            if self._expr_source == "api":
-                self._clear_expression()
-            return
-        self._set_expression(name, "api", hold_ms)
 
     def _set_expression(self, name: str, source: str, hold_ms: int) -> bool:
         """换表情。分量低于眼下这个的换不动（回 False）；换上了就重算留多久、笑与困时把眨眼停掉。"""

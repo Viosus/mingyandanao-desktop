@@ -185,9 +185,6 @@ class _TodoRow(QFrame):
     def remove_button(self) -> Optional[IconButton]:
         return self._trash
 
-    def title_text(self) -> str:
-        return self._title.full_text()
-
     # ---- 交互 ----
 
     def _on_toggled(self, checked: bool) -> None:

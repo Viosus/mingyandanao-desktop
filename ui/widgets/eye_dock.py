@@ -384,11 +384,6 @@ class EyeDock(QFrame):
         """现在是哪种样子：compact（眼睛头上的小窗）/ half（屏幕右半边）。"""
         return self._mode
 
-    def set_screens_provider(self, provider) -> None:
-        """换掉「眼下有哪几块屏」的来源（用例用）。眼睛那边另有一份，由壳层一起换。"""
-        self._screens_provider = provider
-        self.reclamp()
-
     def open_for(self, key: str, eye: QWidget | None = None, *, mode: str = "compact") -> str:
         """开某一个小页面。返回一句中文（壳层拿去写底栏，主窗口最小化时由眼睛说）。
 

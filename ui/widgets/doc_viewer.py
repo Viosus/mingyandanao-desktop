@@ -393,9 +393,6 @@ class DocView(QGraphicsView):
 
     # ------------------------------------------------------------ 缩放
 
-    def zoom(self) -> float:
-        return self._zoom
-
     def _set_zoom(self, target: float) -> None:
         """人缩放：夹在 [0.1, 8]，并解除粘着的 fit。"""
         if not self._pages:
@@ -1112,10 +1109,6 @@ class DocViewer(QWidget):
             pass
         _prune_workers()
 
-    def wait_for_pages(self, ms: int = 3000) -> bool:
-        """等第一页渲出来（**只给不 exec 的调用方用**：离屏用例）。"""
-        return self._spin(lambda: self._first_render, ms)
-
     def wait_for_highlight(self, ms: int = 2000) -> int:
         """等找字跑完（同上）。返回点亮了几处。"""
         if self._hl_needle:
@@ -1291,9 +1284,6 @@ class DocPreviewDialog(QDialog):
 
     def current_page(self) -> int:
         return self.viewer.current_page()
-
-    def wait_for_pages(self, ms: int = 3000) -> bool:
-        return self.viewer.wait_for_pages(ms)
 
     def wait_for_highlight(self, ms: int = 2000) -> int:
         return self.viewer.wait_for_highlight(ms)

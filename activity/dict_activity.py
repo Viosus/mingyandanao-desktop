@@ -62,7 +62,7 @@ from PySide6.QtWidgets import (
 
 from activity._base import PageActivity
 from activity.knowledge_header import KnowledgeHeader
-from activity.knowledge_pages_panel import _NO_PAGES, _NO_RULES, PagesPanel  # noqa: F401 - 测试按老名字取
+from activity.knowledge_pages_panel import PagesPanel
 from bll import errtext
 from ui.styles.loader import mark_table, set_btn_role, wire_button_cursors
 from ui.widgets.drag_feedback import PageDragFeedback
@@ -165,8 +165,6 @@ class DictActivity(PageDragFeedback, PageActivity):
     _TAB_INDEX = {"normalize": 0, "skills": 1, "pages": 2, "industry": 3, "memory": 4}
     _TAB_ZH = {"normalize": "归一词典", "skills": "AI 规矩", "pages": "公司知识", "industry": "行业通识",
                "memory": "用户记忆"}
-    #: 收拖放、Ctrl+V 的两个页签（拖进来就是导入）
-    _DROP_TABS = ("pages", "industry")
 
     def _tab_key(self, index: int) -> str:
         return next((k for k, i in self._TAB_INDEX.items() if i == index), "")

@@ -77,7 +77,7 @@ def test_opening_the_ai_panel_splits_fifty_fifty(win) -> None:
     assert "明言AI" in said
     assert win.chat_mode() == "panel"
     assert abs(ps.work_width(win) - win.chat_width()) <= 4, (ps.work_width(win), win.chat_width())
-    assert win._chat.host_mode() == "panel"                       # noqa: SLF001
+    assert ps.host_mode(win._chat) == "panel"                       # noqa: SLF001
     win.hide_ai_panel()
     assert win.chat_mode() == "closed" and win.is_workspace_open()
 
@@ -88,7 +88,7 @@ def test_the_ai_nav_item_fills_the_workspace(win) -> None:
     assert "对话" in said
     assert win.is_chat_page() and not win.is_workspace_open()
     assert win._sidebar.current() == "chat"                       # noqa: SLF001
-    assert win._chat.host_mode() == "page"                        # noqa: SLF001
+    assert ps.host_mode(win._chat) == "page"                        # noqa: SLF001
 
 
 def test_leaving_the_ai_page_closes_it(win) -> None:

@@ -55,6 +55,7 @@ from tests.probes_brain import (  # noqa: E402
     transcript_button,
     trigger_action,
 )
+from tests import probes_brain as pb  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -117,7 +118,7 @@ def test_all_widgets_build_and_their_text_is_plain() -> None:
         if w.windowTitle():
             found.append(("窗口标题", w.windowTitle()))
     # 列表里的条目不是控件文字，_visible_texts 扫不到，单独取
-    found += [("列表项", t) for t in choice.labels() + pick.row_texts()]
+    found += [("列表项", t) for t in choice.labels() + pb.row_texts(pick)]
     for b in chips.findChildren(type(button_for(chips, "门窗厂"))):
         found.append(("选项悬停", b.toolTip()))
         assert b.toolTip() == "", b.text()               # 清单外那颗原先挂一句说明（铁律 12 删）
@@ -267,18 +268,18 @@ def test_choice_dialog_really_execs_and_returns_the_value() -> None:
 
 def test_customer_pick_static_results_filter_and_choose() -> None:
     dlg = CustomerPickDialog(None, static_results=_customers(), current_id=1, allow_clear=True)
-    rows = dlg.row_texts()
+    rows = pb.row_texts(dlg)
     assert len(rows) == 2 and rows[0].startswith("山东冠鲁") and rows[0].endswith("（当前）")
     assert "主联系人 王总" in rows[0]
-    dlg.search_box().setText("138001")
+    pb.search_box(dlg).setText("138001")
     dlg._search_now()                                                # noqa: SLF001
-    assert len(dlg.row_texts()) == 1                                  # 按联系人电话也搜得到
-    dlg.search_box().setText("没有这家")
+    assert len(pb.row_texts(dlg)) == 1                                  # 按联系人电话也搜得到
+    pb.search_box(dlg).setText("没有这家")
     dlg._search_now()                                                # noqa: SLF001
-    assert dlg.row_texts() == []
+    assert pb.row_texts(dlg) == []
     assert dlg.state_panel().message() == "没有找到和「没有这家」匹配的客户。"
     assert not dlg._ok.isEnabled() and dlg._ok.toolTip() == ""       # noqa: SLF001 灰着不说为什么
-    dlg.search_box().setText("")
+    pb.search_box(dlg).setText("")
     dlg._search_now()                                                # noqa: SLF001
     dlg._list.setCurrentRow(1)                                    # noqa: SLF001
     dlg._accept()                                                    # noqa: SLF001
@@ -306,10 +307,10 @@ def test_customer_pick_searches_the_server_through_a_task() -> None:
     fake = _FakeClient(page=CustomerPage(items=_customers(), total=2))
     dlg = CustomerPickDialog(None, client_factory=lambda: fake)
     assert dlg.state_panel().is_loading()                            # 先转圈
-    assert _spin(lambda: len(dlg.row_texts()) == 2)
+    assert _spin(lambda: len(pb.row_texts(dlg)) == 2)
     assert fake.calls == [("", 50)]
     assert dlg.state_panel().isHidden()
-    dlg.search_box().setText("冠鲁")
+    pb.search_box(dlg).setText("冠鲁")
     dlg._search_now()                                                # noqa: SLF001
     assert _spin(lambda: len(fake.calls) == 2)
     assert fake.calls[-1][0] == "冠鲁"
@@ -321,7 +322,7 @@ def test_customer_pick_debounces_typing() -> None:
     dlg = CustomerPickDialog(None, client_factory=lambda: fake)
     assert _spin(lambda: len(fake.calls) == 1)
     for text in ("冠", "冠鲁", "冠鲁玻"):
-        dlg.search_box().setText(text)
+        pb.search_box(dlg).setText(text)
         dlg._on_text(text)                                           # noqa: SLF001
     assert len(fake.calls) == 1                                      # 还在防抖，一次都没发
     assert _spin(lambda: len(fake.calls) == 2, timeout_s=3)
@@ -346,7 +347,7 @@ def test_customer_pick_login_error_says_the_reason_and_offers_no_jump() -> None:
 def test_customer_pick_default_factory_is_blocked_in_tests_and_says_so() -> None:
     dlg = CustomerPickDialog(None)
     assert _spin(lambda: "测试不联网" in dlg.state_panel().message())
-    assert dlg.row_texts() == [] and "还没有" not in dlg.state_panel().message()
+    assert pb.row_texts(dlg) == [] and "还没有" not in dlg.state_panel().message()
     dlg.reject()
 
 
@@ -356,7 +357,7 @@ def test_customer_pick_ignores_results_after_close() -> None:
     dlg.reject()                                                     # 结果还在路上就关了
     brain_tasks.wait_all(3000)
     _spin(lambda: False, 0.2)
-    assert dlg.row_texts() == []
+    assert pb.row_texts(dlg) == []
 
 
 # ── 2026-09-25 复核后的修复 ─────────────────────────────────────────────────
@@ -446,7 +447,7 @@ def test_dirty_server_values_are_plained_for_display_but_kept_as_values() -> Non
     pick = CustomerPickDialog(None, static_results=[Customer.from_api({
         "id": 1, "name": DIRTY, "short_name": "**冠鲁**",
         "contacts": [{"name": "✅ 王总", "is_primary": True}]})])
-    rows = pick.row_texts()
+    rows = pb.row_texts(pick)
     assert rows == ["山东冠鲁 <b>重点</b>　冠鲁　主联系人 王总"]
     assert not _offenders([("列表项", t) for t in rows + chips.labels() + dlg.labels()])
     pick.reject()
@@ -557,10 +558,10 @@ def test_visit_list_marks_the_uploading_record_and_greys_its_keys() -> None:
              MeetingSummary.from_api(_meeting(11))]
     lst = _keep(vl.VisitList())
     lst.set_items(items, uploading={12})
-    card = lst.card_for(12)
+    card = pb.card_for(lst, 12)
     assert card.is_uploading() and card.status_text() == vl.UPLOADING_LABEL == "上传中"
     assert card.note_text() == vl.UPLOADING_LINE
-    for b in (card.more_button(), play_button(card), minutes_button(card), transcript_button(card)):
+    for b in (pb.more_button(card), play_button(card), minutes_button(card), transcript_button(card)):
         # 灰着不说为什么（铁律 12）：只有图标的两颗悬停就是名字，两颗文字键没有悬停
         assert not b.isEnabled() and b.toolTip() in ("", b.accessibleName()), (b, b.toolTip())
         assert "上传" not in b.toolTip()
@@ -568,17 +569,17 @@ def test_visit_list_marks_the_uploading_record_and_greys_its_keys() -> None:
     card.menu_requested.connect(asked.append)
     card._on_more()                                      # noqa: SLF001 - 键盘菜单键走的那条路
     assert asked == []
-    other = lst.card_for(11)
+    other = pb.card_for(lst, 11)
     assert not other.is_uploading() and other.status_text() == "已复盘"
-    assert other.more_button().isEnabled()
+    assert pb.more_button(other).isEnabled()
 
     lst.set_items(items, uploading={12})                 # 什么都没变：不重建
-    assert lst.card_for(12) is card
+    assert pb.card_for(lst, 12) is card
     lst.set_items(items, uploading=())                   # 传完了：同一份数据也要重建，卡片换回来
-    back = lst.card_for(12)
+    back = pb.card_for(lst, 12)
     assert back is not card and not back.is_uploading()
     assert back.status_text() == present.status_label("recording", "private", "imported")
-    assert back.more_button().isEnabled() and back.note_text() != vl.UPLOADING_LINE
+    assert pb.more_button(back).isEnabled() and back.note_text() != vl.UPLOADING_LINE
 
 
 def test_transcribing_card_says_progress_only() -> None:
@@ -590,9 +591,9 @@ def test_transcribing_card_says_progress_only() -> None:
     lst.set_items([MeetingSummary.from_api(_meeting(13, status="transcribing")),
                    MeetingSummary.from_api(_meeting(14, status="transcribing", mode="note",
                                                     has_audio=False))])
-    assert lst.card_for(13).note_text() == vl.TRANSCRIBING_LINE
-    assert lst.card_for(14).note_text() == vl.NOTE_TRANSCRIBING_LINE
-    assert all("自动更新" not in lst.card_for(m).note_text() for m in (13, 14))
+    assert pb.card_for(lst, 13).note_text() == vl.TRANSCRIBING_LINE
+    assert pb.card_for(lst, 14).note_text() == vl.NOTE_TRANSCRIBING_LINE
+    assert all("自动更新" not in pb.card_for(lst, m).note_text() for m in (13, 14))
 
 
 @pytest.mark.parametrize("status", ["analyzed", "failed"])
@@ -625,17 +626,17 @@ def test_detail_keeps_the_data_origin_and_drops_the_advice() -> None:
     数据来历后面的「请回听核实」「仅供参考」。控件只摆名字与数据那一半，`present` 原文不动。
     2026-10-15 界面上不说 AI 怎么干的活：高亮时刻下面那行「AI 整理，未对上原话」整行不摆了（`note_line` 删了），
     转写中的进度不拿 AI 当主语。"""
-    from bll.brain import present
+    from bll.brain import meeting_view, present
     from ui.widgets.brain import visit_detail as vd
     from ui.widgets.brain import visit_list as vl
 
     assert not hasattr(vd, "note_line") and not hasattr(vd, "SPEAKER_INFERRED_TEXT")
     for text in (vd.TRANSCRIBING_TEXT, vd.NOTE_TRANSCRIBING_TEXT, vl.TRANSCRIBING_LINE, vl.NOTE_TRANSCRIBING_LINE):
         assert "AI" not in text, text
-    assert vd.section_missing_line(present.DEBRIEF_MISSING_UNSPECIFIED) == vd.DEBRIEF_SECTION_INCOMPLETE
+    assert vd.section_missing_line(present.DEBRIEF_MISSING_UNSPECIFIED) == meeting_view.DEBRIEF_SECTION_INCOMPLETE
     assert vd.section_missing_line("资料不全：交货地址") == "资料不全：交货地址"
     assert vd.ORDER_CHECK_SKIPPED_TEXT.startswith(present.ORDER_CHECK_TITLE)
-    assert "仅供参考" not in vd.ORDER_CHECK_SKIPPED_TEXT + vd.DEBRIEF_SECTION_INCOMPLETE
+    assert "仅供参考" not in vd.ORDER_CHECK_SKIPPED_TEXT + meeting_view.DEBRIEF_SECTION_INCOMPLETE
     assert vd.DECISIONS_TITLE == "定下的事"
 
 
@@ -654,7 +655,7 @@ def test_rerun_button_is_hidden_where_it_cannot_run(kw) -> None:
     d = _detail_view(**kw)
     b = action_button(d, "重新生成复盘")
     assert b is not None and b.isHidden()
-    joined = "\n".join(d.visible_texts())
+    joined = "\n".join(pb.visible_texts(d))
     assert "重新生成复盘" not in joined                    # 没有那颗键，就不许有话指向它
 
 
@@ -669,7 +670,7 @@ def test_failed_record_says_the_reason_and_points_nowhere() -> None:
     from tests.test_plain_text_ui import _offenders
 
     d = _detail_view(status="failed", fail_reason="音频太短，没法转写")
-    texts = d.visible_texts()
+    texts = pb.visible_texts(d)
     assert "复盘生成失败" in texts and "音频太短，没法转写" in texts
     assert not _points_somewhere(texts)
     assert not _offenders([("详情", t) for t in texts])
@@ -680,11 +681,11 @@ def test_failed_note_and_local_record_do_not_point_at_the_phone() -> None:
     from ui.widgets.brain.visit_detail import FAILED_NO_REASON_TEXT
 
     note = _detail_view(status="failed", mode="note", has_audio=False)
-    texts = note.visible_texts()
+    texts = pb.visible_texts(note)
     assert "笔记整理失败" in texts and FAILED_NO_REASON_TEXT in texts
     assert not _points_somewhere(texts) and not any("请稍后" in t for t in texts)
     local = _detail_view(status="failed", share_state="local")
-    texts = local.visible_texts()
+    texts = pb.visible_texts(local)
     assert "复盘生成失败" in texts and not _points_somewhere(texts)
 
 
@@ -692,13 +693,13 @@ def test_analyzed_without_minutes_says_so_and_points_nowhere() -> None:
     from ui.widgets.brain.visit_detail import DEBRIEF_MISSING_HEAD, MINUTES_MISSING_TEXT
 
     d = _detail_view(status="analyzed")                  # 没有 minutes，也没有 debrief
-    texts = d.visible_texts()
+    texts = pb.visible_texts(d)
     assert MINUTES_MISSING_TEXT in texts and DEBRIEF_MISSING_HEAD in texts
     # 手机端原文那两句的指路尾巴（「点下方「重新生成复盘」即可」「可以重新生成一次。」）不上屏
     assert not _points_somewhere(texts)
     assert not action_button(d, "重新生成复盘").isHidden()
     local = _detail_view(status="analyzed", share_state="local")
-    texts = local.visible_texts()
+    texts = pb.visible_texts(local)
     assert MINUTES_MISSING_TEXT in texts and DEBRIEF_MISSING_HEAD in texts
     assert not _points_somewhere(texts)
 
@@ -714,28 +715,28 @@ def test_missing_debrief_adds_only_a_progress_line_while_the_key_is_grey() -> No
     )
 
     local = _detail_view(status="analyzed", share_state="local")             # 没有 debrief
-    texts = local.visible_texts()
+    texts = pb.visible_texts(local)
     assert action_button(local, "重新生成复盘").isHidden()
     assert DEBRIEF_MISSING_HEAD in texts and not _points_somewhere(texts)
 
     d = _detail_view(status="analyzed")                                       # 键摆着能点：只说事实
-    assert DEBRIEF_MISSING_HEAD in d.visible_texts()
+    assert DEBRIEF_MISSING_HEAD in pb.visible_texts(d)
     d.set_rerun_busy(True, 20)                                                # 正在跑：键灰着（复核 #206）
-    texts = d.visible_texts()
+    texts = pb.visible_texts(d)
     assert not action_button(d, "重新生成复盘").isEnabled()
     assert DEBRIEF_MISSING_HEAD + RERUN_BUSY_LINE in texts
     d.set_rerun_held(True, 20)                                                # 按住：键灰着
-    texts = d.visible_texts()
+    texts = pb.visible_texts(d)
     assert not action_button(d, "重新生成复盘").isEnabled()
     assert DEBRIEF_MISSING_HEAD + RERUN_HELD_LINE in texts
     assert not _points_somewhere(texts) and not any("刷新" in t for t in texts)
     assert not _offenders([("详情", t) for t in texts])
     d.set_meeting(d.meeting())                                                # 轮询刷新同一场：照样按住
-    assert DEBRIEF_MISSING_HEAD + RERUN_HELD_LINE in d.visible_texts()
+    assert DEBRIEF_MISSING_HEAD + RERUN_HELD_LINE in pb.visible_texts(d)
     d.set_rerun_held(False, 20)
     d.set_rerun_busy(False, 20)                                               # 放开：只剩事实
-    assert DEBRIEF_MISSING_HEAD in d.visible_texts()
-    assert not any(RERUN_HELD_LINE in t or RERUN_BUSY_LINE in t for t in d.visible_texts())
+    assert DEBRIEF_MISSING_HEAD in pb.visible_texts(d)
+    assert not any(RERUN_HELD_LINE in t or RERUN_BUSY_LINE in t for t in pb.visible_texts(d))
 
 
 @pytest.mark.parametrize("status", ["failed", "analyzed"])
@@ -749,30 +750,30 @@ def test_held_rerun_greys_the_key_and_says_it_may_still_be_running(status: str) 
     d = _detail_view(status=status, fail_reason="音频太短，没法转写")
     b = action_button(d, "重新生成复盘")
     assert b.isEnabled() and not any(RERUN_HELD_LINE in t or RERUN_BUSY_LINE in t
-                                     for t in d.visible_texts())
+                                     for t in pb.visible_texts(d))
     d.set_rerun_busy(True, 20)                           # 页面按住时两个都举着
     d.set_rerun_held(True, 20)
-    texts = d.visible_texts()
+    texts = pb.visible_texts(d)
     assert d.is_rerun_held() and not b.isEnabled() and b.toolTip() == ""
     assert any(RERUN_HELD_LINE in t for t in texts) and not any(RERUN_BUSY_LINE in t for t in texts)
     assert not _points_somewhere(texts)
     assert not _offenders([("详情", t) for t in texts])
     d.set_meeting(d.meeting())                           # 轮询刷新同一场：照样按住
-    assert not b.isEnabled() and any(RERUN_HELD_LINE in t for t in d.visible_texts())
+    assert not b.isEnabled() and any(RERUN_HELD_LINE in t for t in pb.visible_texts(d))
     d.set_meeting(MeetingDetail.from_api(_meeting(21, status=status)))   # 别的场不受影响
     assert not d.is_rerun_held() and b.isEnabled()
-    assert not any(RERUN_HELD_LINE in t for t in d.visible_texts())
+    assert not any(RERUN_HELD_LINE in t for t in pb.visible_texts(d))
     d.set_meeting(MeetingDetail.from_api(_meeting(20, status=status, fail_reason="音频太短，没法转写")))
     d.set_rerun_held(False, 20)                          # 放开：键仍被 busy 灰着，改说「正在生成」
     assert not d.is_rerun_held() and not b.isEnabled()
-    texts = d.visible_texts()
+    texts = pb.visible_texts(d)
     assert any(RERUN_BUSY_LINE in t for t in texts) and not any(RERUN_HELD_LINE in t for t in texts)
     d.set_rerun_busy(False, 20)
     assert b.isEnabled()
-    assert not any(RERUN_HELD_LINE in t or RERUN_BUSY_LINE in t for t in d.visible_texts())
+    assert not any(RERUN_HELD_LINE in t or RERUN_BUSY_LINE in t for t in pb.visible_texts(d))
     d.set_rerun_held(True, 20)
     d.set_rerun_held(False)                              # 不带编号 = 全部放开（换账号）
-    assert b.isEnabled() and not any(RERUN_HELD_LINE in t for t in d.visible_texts())
+    assert b.isEnabled() and not any(RERUN_HELD_LINE in t for t in pb.visible_texts(d))
 
 
 @pytest.mark.parametrize("status", ["failed", "analyzed"])
@@ -791,10 +792,10 @@ def test_running_rerun_adds_a_progress_line_and_points_nowhere(status: str) -> N
     d = _detail_view(status=status, fail_reason="音频太短，没法转写")      # 已复盘的：没有纪要、没有复盘
     b = action_button(d, RERUN_LABEL)
     tab = d.current_tab()
-    assert b.isEnabled() and not any(RERUN_BUSY_LINE in t for t in d.visible_texts())
+    assert b.isEnabled() and not any(RERUN_BUSY_LINE in t for t in pb.visible_texts(d))
 
     d.set_rerun_busy(True, 20)
-    texts = d.visible_texts()
+    texts = pb.visible_texts(d)
     assert d.is_rerun_busy() and not b.isEnabled() and b.toolTip() == ""
     assert any(RERUN_BUSY_LINE in t for t in texts) and not _points_somewhere(texts)
     if status == "analyzed":
@@ -803,19 +804,19 @@ def test_running_rerun_adds_a_progress_line_and_points_nowhere(status: str) -> N
     assert d.current_tab() == tab
     assert not _offenders([("详情", t) for t in texts])
     d.set_meeting(d.meeting())                           # 轮询刷新同一场：仍在跑
-    assert any(RERUN_BUSY_LINE in t for t in d.visible_texts()) and not b.isEnabled()
+    assert any(RERUN_BUSY_LINE in t for t in pb.visible_texts(d)) and not b.isEnabled()
     d.set_meeting(MeetingDetail.from_api(_meeting(21, status=status)))   # 别的场：键按得动，没那句
-    assert b.isEnabled() and not any(RERUN_BUSY_LINE in t for t in d.visible_texts())
+    assert b.isEnabled() and not any(RERUN_BUSY_LINE in t for t in pb.visible_texts(d))
     d.set_meeting(MeetingDetail.from_api(_meeting(20, status=status, fail_reason="音频太短，没法转写")))
-    assert any(RERUN_BUSY_LINE in t for t in d.visible_texts())
+    assert any(RERUN_BUSY_LINE in t for t in pb.visible_texts(d))
     d.set_rerun_busy(False, 21)                          # 放开的是别的场：这一场照旧
-    assert any(RERUN_BUSY_LINE in t for t in d.visible_texts())
+    assert any(RERUN_BUSY_LINE in t for t in pb.visible_texts(d))
     d.set_rerun_busy(False, 20)                          # 跑完：那句撤掉，页签不动
-    texts = d.visible_texts()
+    texts = pb.visible_texts(d)
     assert b.isEnabled() and not any(RERUN_BUSY_LINE in t for t in texts) and d.current_tab() == tab
     d.set_rerun_busy(True, 20)
     d.set_rerun_busy(False)                              # 不带编号 = 全部放开（换账号）
-    assert not any(RERUN_BUSY_LINE in t for t in d.visible_texts())
+    assert not any(RERUN_BUSY_LINE in t for t in pb.visible_texts(d))
 
 
 def test_stopping_upload_card_no_longer_promises_to_submit() -> None:
@@ -832,15 +833,15 @@ def test_stopping_upload_card_no_longer_promises_to_submit() -> None:
              MeetingSummary.from_api(_meeting(11))]
     lst = _keep(vl.VisitList())
     lst.set_items(items, uploading={12})
-    card = lst.card_for(12)
+    card = pb.card_for(lst, 12)
     assert not card.is_stopping() and card.note_text() == vl.UPLOADING_LINE      # 缺省照旧
     lst.set_items(items, uploading={12}, stopping={12})
-    stop = lst.card_for(12)
+    stop = pb.card_for(lst, 12)
     assert stop is not card                              # 换了说法：同一份数据也要重建
     assert stop.is_uploading() and stop.is_stopping() and stop.status_text() == vl.UPLOADING_LABEL
     assert stop.note_text() == vl.STOPPING_LINE
     assert "传完" not in stop.note_text() and "删掉" in stop.note_text()
-    for b in (stop.more_button(), play_button(stop), minutes_button(stop), transcript_button(stop)):
+    for b in (pb.more_button(stop), play_button(stop), minutes_button(stop), transcript_button(stop)):
         # 灰着不说为什么（铁律 12）：悬停只剩名字（只有图标的两颗）或什么都没有
         assert not b.isEnabled() and b.toolTip() in ("", b.accessibleName()), (b, b.toolTip())
         assert "传完" not in b.toolTip()
@@ -849,14 +850,14 @@ def test_stopping_upload_card_no_longer_promises_to_submit() -> None:
     stop.menu_requested.connect(asked.append)
     stop._on_more()                                      # noqa: SLF001 - 键盘菜单键走的那条路
     assert asked == []
-    assert not lst.card_for(11).is_uploading() and not lst.card_for(11).is_stopping()
+    assert not pb.card_for(lst, 11).is_uploading() and not pb.card_for(lst, 11).is_stopping()
     lst.set_items(items, uploading=(), stopping={12})    # 页面先把它挪出了上传名单：照样按停止摆
-    only = lst.card_for(12)
+    only = pb.card_for(lst, 12)
     assert only.is_uploading() and only.is_stopping() and only.note_text() == vl.STOPPING_LINE
     lst.set_items(items, uploading=(), stopping=())      # 收完了：卡片换回服务器的说法
-    back = lst.card_for(12)
+    back = pb.card_for(lst, 12)
     assert not back.is_uploading() and not back.is_stopping()
-    assert back.more_button().isEnabled() and back.note_text() not in (vl.UPLOADING_LINE, vl.STOPPING_LINE)
+    assert pb.more_button(back).isEnabled() and back.note_text() not in (vl.UPLOADING_LINE, vl.STOPPING_LINE)
 
 
 def _name_or_nothing(b) -> bool:
@@ -874,10 +875,10 @@ def test_stopping_upload_detail_no_longer_promises_to_submit() -> None:
                      customer_id=None)
     d.set_uploading({90})
     assert d.is_uploading() and not d.is_stopping()
-    assert any(t.startswith(vl.UPLOADING_LINE) for t in d.visible_texts())      # 缺省照旧
+    assert any(t.startswith(vl.UPLOADING_LINE) for t in pb.visible_texts(d))      # 缺省照旧
     d.set_uploading({90}, stopping={90})
     assert d.is_uploading() and d.is_stopping() and d.status_text() == vl.UPLOADING_LABEL
-    texts = d.visible_texts()
+    texts = pb.visible_texts(d)
     assert any(t.startswith(vl.STOPPING_LINE) for t in texts)
     assert not any("传完会自动提交" in t for t in texts)
     for label in ("生成复盘", "删除这场录音", "播放录音"):
@@ -889,7 +890,7 @@ def test_stopping_upload_detail_no_longer_promises_to_submit() -> None:
     assert not _offenders([("详情", t) for t in texts])
     d.set_uploading((), stopping={90})                   # 只在停止名单里：照样按停止摆
     assert d.is_uploading() and d.is_stopping()
-    assert any(t.startswith(vl.STOPPING_LINE) for t in d.visible_texts())
+    assert any(t.startswith(vl.STOPPING_LINE) for t in pb.visible_texts(d))
     d.set_uploading(())                                  # 收完了
     assert not d.is_uploading() and not d.is_stopping() and d.status_text() == "录音中"
     delete = action_button(d, "删除这场录音")
@@ -911,28 +912,28 @@ def test_imported_record_stuck_in_recording_can_finish_here() -> None:
     d = _detail_view(status="recording", mode="imported", has_audio=True, ended_at=None)
     fin = action_button(d, "生成复盘")
     assert not fin.isHidden() and fin.isEnabled() and fin.toolTip() == ""
-    texts = d.visible_texts()
+    texts = pb.visible_texts(d)
     assert IMPORTED_STUCK_TEXT + HAS_AUDIO_TEXT in texts and RECORDING_STUCK_TEXT not in texts
     assert not any("手机" in t for t in texts)          # 导入的场没有「手机上的块」
 
     none = _detail_view(status="recording", mode="imported", has_audio=False, ended_at=None)
     fin = action_button(none, "生成复盘")
     assert not fin.isHidden() and not fin.isEnabled() and fin.toolTip() == ""   # 灰着不说为什么
-    assert IMPORTED_STUCK_TEXT + NO_AUDIO_TEXT in none.visible_texts()
+    assert IMPORTED_STUCK_TEXT + NO_AUDIO_TEXT in pb.visible_texts(none)
 
     real = _detail_view(status="recording", has_audio=False, ended_at=None)   # 现场实时录音：照旧
     assert action_button(real, "生成复盘").isHidden()
-    assert RECORDING_STUCK_TEXT in real.visible_texts()
+    assert RECORDING_STUCK_TEXT in pb.visible_texts(real)
 
     stopped = _detail_view(status="stopped", mode="imported", has_audio=True)
     fin = action_button(stopped, "生成复盘")
     assert fin.isEnabled() and fin.toolTip() == ""
-    joined = "\n".join(stopped.visible_texts())
+    joined = "\n".join(pb.visible_texts(stopped))
     assert present.STOPPED_NOTE + HAS_AUDIO_TEXT in joined and "手机" not in joined
     realstop = _detail_view(status="stopped", has_audio=False)
     fin = action_button(realstop, "生成复盘")
     assert not fin.isEnabled() and fin.toolTip() == ""
-    assert present.STOPPED_NOTE + NO_AUDIO_TEXT in realstop.visible_texts()
+    assert present.STOPPED_NOTE + NO_AUDIO_TEXT in pb.visible_texts(realstop)
 
 
 def test_detail_of_the_uploading_record_says_it_is_uploading() -> None:
@@ -943,7 +944,7 @@ def test_detail_of_the_uploading_record_says_it_is_uploading() -> None:
     d = _detail_view(mid=90, status="recording", mode="imported", has_audio=False, ended_at=None)
     d.set_uploading({90})
     assert d.is_uploading() and d.status_text() == vl.UPLOADING_LABEL
-    texts = d.visible_texts()
+    texts = pb.visible_texts(d)
     assert any(t.startswith(vl.UPLOADING_LINE) for t in texts)
     assert stuck not in texts                            # 正从这台电脑传：说「上传中」，不说「云端还没收到」
     for label in ("生成复盘", "删除这场录音", "播放录音"):
@@ -951,7 +952,7 @@ def test_detail_of_the_uploading_record_says_it_is_uploading() -> None:
         assert not b.isEnabled() and _name_or_nothing(b), (label, b.toolTip())
     d.set_uploading({91})                                # 名单里没有这一场了：换回服务器的说法
     assert not d.is_uploading() and d.status_text() == "录音中"
-    assert stuck in d.visible_texts()
+    assert stuck in pb.visible_texts(d)
     delete = action_button(d, "删除这场录音")
     assert delete.isEnabled() and delete.toolTip() == ""
 
@@ -1195,16 +1196,16 @@ def test_archive_list_groups_by_month_and_opens_by_meeting_id() -> None:
     ], "total": 5})
     lst = _keep(ArchiveList())
     lst.set_items(page.items, today=datetime(2026, 9, 27))
-    assert lst.month_headers() == ["9月", "8月"]
+    assert pb.month_headers(lst) == ["9月", "8月"]
     assert [c.mid() for c in lst.cards()] == [7, 8, 9] and lst._cards[0].item().meeting_id == 7  # noqa: SLF001
-    c7, c8, c9 = lst.card_for(7), lst.card_for(8), lst.card_for(9)
-    assert c7.title_text() == "幕墙玻璃报价" and (c7._customer.texts() or [""])[0] == "山东冠鲁"  # noqa: SLF001
-    assert c7.tag_texts() == ["超白钢化"] and c7.when_text() == "9月23日 10:36 录音"
-    assert c8.title_text() == "山东冠鲁" and (c8._customer.texts() or [""])[0] == ""  # 标题已是客户名，不重复  # noqa: SLF001
-    assert c9.title_text() == "记录 #9"
+    c7, c8, c9 = pb.card_for(lst, 7), pb.card_for(lst, 8), pb.card_for(lst, 9)
+    assert pb.title_text(c7) == "幕墙玻璃报价" and (c7._customer.texts() or [""])[0] == "山东冠鲁"  # noqa: SLF001
+    assert pb.tag_texts(c7) == ["超白钢化"] and c7.when_text() == "9月23日 10:36 录音"
+    assert pb.title_text(c8) == "山东冠鲁" and (c8._customer.texts() or [""])[0] == ""  # 标题已是客户名，不重复  # noqa: SLF001
+    assert pb.title_text(c9) == "记录 #9"
     for c in (c7, c8, c9):                               # 时长恒「未提供」，服务器那个起止差不显示
-        assert "时长未提供" in c.sub_text() and "3 小时" not in c.sub_text()
-    assert c7.sub_text() == "销售 sales01 · 时长未提供 · 共享于 2026-09-24 08:00"
+        assert "时长未提供" in pb.sub_text(c) and "3 小时" not in pb.sub_text(c)
+    assert pb.sub_text(c7) == "销售 sales01 · 时长未提供 · 共享于 2026-09-24 08:00"
 
     opened = []
     lst.open_requested.connect(opened.append)
@@ -1215,21 +1216,21 @@ def test_archive_list_groups_by_month_and_opens_by_meeting_id() -> None:
 
     more = []
     lst.more_requested.connect(lambda: more.append(1))
-    assert lst.more_button().isHidden()
+    assert pb.more_button(lst).isHidden()
     lst.set_more("加载更多（共 5 场）", visible=True)
-    assert not lst.more_button().isHidden() and lst.more_button().text() == "加载更多（共 5 场）"
-    lst.more_button().click()
+    assert not pb.more_button(lst).isHidden() and pb.more_button(lst).text() == "加载更多（共 5 场）"
+    pb.more_button(lst).click()
     assert more == [1]
     lst.set_more("正在取……", visible=True, enabled=False)
-    assert not lst.more_button().isEnabled() and lst.more_button().toolTip() == ""   # 灰着不说为什么
+    assert not pb.more_button(lst).isEnabled() and pb.more_button(lst).toolTip() == ""   # 灰着不说为什么
     lst.set_more(visible=False)
-    assert lst.more_button().isHidden()
+    assert pb.more_button(lst).isHidden()
 
-    same = lst.card_for(7)
+    same = pb.card_for(lst, 7)
     lst.set_items(page.items, today=datetime(2026, 9, 27))      # 一样的东西：不重建
-    assert lst.card_for(7) is same
+    assert pb.card_for(lst, 7) is same
     lst.set_items(page.items[:1], today=datetime(2026, 9, 27))
-    assert [c.mid() for c in lst.cards()] == [7] and lst.month_headers() == ["9月"]
+    assert [c.mid() for c in lst.cards()] == [7] and pb.month_headers(lst) == ["9月"]
 
 
 def test_archive_views_are_plain_read_only_and_have_no_forbidden_keys() -> None:
@@ -1252,8 +1253,8 @@ def test_archive_views_are_plain_read_only_and_have_no_forbidden_keys() -> None:
     assert "（已完成）" in view.summary_text() and "##" not in view.summary_text()
     assert "回电" in view.summary_text() and "免责" in view.summary_text()
     # 原先恒摆一条「别人共享的录音在电脑版放不了……」（说明，2026-09-28 铁律 12 删）：没有那颗键就是答案
-    assert not any("放不了" in t for t in view.visible_texts())
-    assert view.summary_text() in view.visible_texts()
+    assert not any("放不了" in t for t in pb.visible_texts(view))
+    assert view.summary_text() in pb.visible_texts(view)
     for w in (lst, view):
         assert w.findChildren(QMenu) == []
         for b in w.findChildren(QAbstractButton):
@@ -1264,8 +1265,8 @@ def test_archive_views_are_plain_read_only_and_have_no_forbidden_keys() -> None:
             assert lab.textFormat() == Qt.TextFormat.PlainText, lab.objectName()
     box = view._summary                                           # noqa: SLF001
     assert box.isReadOnly() and box.contextMenuPolicy() == Qt.ContextMenuPolicy.NoContextMenu
-    assert view.sub_text().startswith("山东冠鲁 <b>重点</b>")       # 有主题：客户名挪到副行
-    assert "销售 张三 · 时长未提供" in view.sub_text() and "记录 #7" in view.sub_text()
+    assert pb.sub_text(view).startswith("山东冠鲁 <b>重点</b>")       # 有主题：客户名挪到副行
+    assert "销售 张三 · 时长未提供" in pb.sub_text(view) and "记录 #7" in pb.sub_text(view)
 
 
 def test_archive_detail_copy_button_and_both_response_shapes() -> None:
@@ -1277,13 +1278,13 @@ def test_archive_detail_copy_button_and_both_response_shapes() -> None:
     )
 
     view = _keep(ArchiveDetailView())
-    assert view.visible_texts() == [] and view.detail() is None        # 还没摆：什么都不说
+    assert pb.visible_texts(view) == [] and view.detail() is None        # 还没摆：什么都不说
     copied = []
     view.copy_requested.connect(lambda: copied.append(1))
     view.set_detail(ArchiveDetail.from_api({"meeting": _archive(7, title=None),   # 契约里写的那个名字
                                             "summary_text": "纪要正文"}))
-    assert view.title_text() == "山东冠鲁" and "记录 #7" in view.sub_text()
-    assert "录音 2026-09-23 10:36" in view.sub_text()
+    assert pb.title_text(view) == "山东冠鲁" and "记录 #7" in pb.sub_text(view)
+    assert "录音 2026-09-23 10:36" in pb.sub_text(view)
     btn = view._btn_copy                                          # noqa: SLF001
     # 只有图标：悬停与读屏名都是名字本身（铁律 12）
     assert btn.accessibleName() == COPY_SUMMARY_LABEL and btn.toolTip() == COPY_SUMMARY_LABEL
@@ -1294,7 +1295,7 @@ def test_archive_detail_copy_button_and_both_response_shapes() -> None:
     assert view.summary_text() == ARCHIVE_SUMMARY_EMPTY
     assert not btn.isEnabled() and btn.toolTip() == COPY_SUMMARY_LABEL       # 灰着不说为什么，只剩名字
     view.set_detail(None)
-    assert view.detail() is None and view.visible_texts() == []
+    assert view.detail() is None and pb.visible_texts(view) == []
 
 
 def test_archive_detail_labels_pop_no_english_menu_but_still_copy() -> None:

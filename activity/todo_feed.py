@@ -47,11 +47,10 @@ from activity.brain_tasks import (
     ReadGeneration,
     discard_on_finish,
     session_reason,
-    wait_tasks_idle,
 )
 from bll.todos import local_store, notified, server_todos
 from bll.todos import model as todo_model
-from bll.todos.model import KIND_MANUAL, KIND_MEETING, TodoItem, aggregate
+from bll.todos.model import KIND_MANUAL, TodoItem, aggregate
 
 #: 取服务器上的待办时那一句（进度）；名字不叫 *_NOTE（铁律 12 的护栏按名字认「说明」）
 FETCHING_TEXT = "正在跟明言大脑服务器对待办"
@@ -667,7 +666,3 @@ class TodoFeed(QObject):
         discard_on_finish(task, self._tasks)
         task.start()
         return task
-
-    def wait_idle(self, ms: int = 3000) -> bool:
-        """等这里发出去的任务都回来（回来之后又发的也等），再 processEvents 三次。都回来了返回 True。"""
-        return wait_tasks_idle(self._tasks, ms)

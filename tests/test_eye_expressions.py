@@ -377,14 +377,14 @@ def test_smiling_and_sleepy_eyes_do_not_blink(monkeypatch, make_eye) -> None:
     _blink_on(monkeypatch)
     eye = make_eye(BLINK_AUTO=True)
     eye.show()
-    eye.set_expression("smile")
+    ps.set_expression(eye, "smile")
     eye._blink_now()                                                 # noqa: SLF001
     assert not ps.blinking(eye), "笑着本来就闭着眼，不眨"
     assert ps.blink_pending(eye), "但循环不断：下一次照排"
-    eye.set_expression("")
+    ps.set_expression(eye, "")
     eye._blink_now()                                                 # noqa: SLF001
     assert ps.blinking(eye)
-    eye.set_expression("sleepy")
+    ps.set_expression(eye, "sleepy")
     assert not ps.blinking(eye) and ps.blink_level(eye) == 0.0, "换成困：正眨着的那一下停掉"
 
 
@@ -430,7 +430,7 @@ def test_an_error_outranks_moods_and_sleep(make_eye) -> None:
     assert ps.expression(eye) == "surprised"
     _leave(eye)
     assert ps.expression(eye) == "surprised", "鼠标进出不动它"
-    eye.set_expression("sad")
+    ps.set_expression(eye, "sad")
     assert ps.expression(eye) == "surprised"
 
 
@@ -460,19 +460,19 @@ def test_hovering_and_clicking_the_eye_leave_the_face_alone(make_eye) -> None:
 
 def test_set_expression_holds_and_clears_only_its_own(make_eye) -> None:
     eye = make_eye()
-    eye.set_expression("sad", 100)
+    ps.set_expression(eye, "sad", 100)
     assert ps.expression(eye) == "sad" and ps.expression_source(eye) == "api"
     assert eye._expr_timer.isActive()                                # noqa: SLF001
     eye._expr_timer.timeout.emit()                                   # noqa: SLF001
     assert ps.expression(eye) == ""
-    eye.set_expression("莫名其妙")
+    ps.set_expression(eye, "莫名其妙")
     assert ps.expression(eye) == "", "认不得的表情当没有"
     eye.set_state("asking")
-    eye.set_expression("")
+    ps.set_expression(eye, "")
     assert ps.expression(eye) == "puzzled", "空串只收壳层自己点名的那一个"
-    eye.set_expression("smile")
+    ps.set_expression(eye, "smile")
     assert ps.expression(eye) == "smile", "同档可以换"
-    eye.set_expression("")
+    ps.set_expression(eye, "")
     assert ps.expression(eye) == ""
 
 

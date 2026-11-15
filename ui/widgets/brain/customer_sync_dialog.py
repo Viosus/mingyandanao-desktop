@@ -24,7 +24,7 @@
 最上面一行读到了多少（数据）、最下面一行照现在的勾选会写多少（数据），对象名登在 `DATA_LABELS`。
 服务器来的字上界面前一律过 `present.plain()`（客户页文件头第 10 条）。
 
-测试与 Win7 排查：`decide()` / `set_tick()` / `set_pick()` 替人选；`sync()` 替人点「同步」；
+测试与 Win7 排查：`decide()` 替人选；`sync()` 替人点「同步」；
 `outcome()` 拿 (清单, 人的决定)。QDialog 不是 QMessageBox，Win7 模态那一关真 exec 得到
 （`tools/win7_dialog_sweep.py`）。
 """
@@ -63,7 +63,6 @@ from bll.brain.sync_customers import (
 # 窗上的字、每一格摆什么、最上面与最下面那两行挪到 `bll/brain/sync_view.py`（2026-10-26 网页版第 2 期：
 # 网页版的清单窗摆同一份），这里转引——`m.TAB_*`、`m.brief`、`m.DECISIONS` 照旧取得到；改一句两边一起变
 from bll.brain.sync_view import (  # noqa: F401
-    BRIEF_COLS as _BRIEF_COLS,
     CANCEL_TEXT,
     DECISIONS,
     HEAD_CANDIDATES as _HEAD_CANDIDATES,
@@ -72,7 +71,6 @@ from bll.brain.sync_view import (  # noqa: F401
     HEAD_LOCAL_ONLY as _HEAD_LOCAL_ONLY,
     HEAD_SERVER_ONLY as _HEAD_SERVER_ONLY,
     PICKS,
-    SIDE_ZH,
     SYNC_TEXT,
     TAB_CANDIDATES,
     TAB_CHANGES,
@@ -80,13 +78,11 @@ from bll.brain.sync_view import (  # noqa: F401
     TAB_LOCAL_ONLY,
     TAB_SERVER_ONLY,
     TITLE,
-    brief,
     candidate_cells,
     candidate_enabled,
     change_cells,
     conflict_cells,
     head_text,
-    linked_note,
     one_side_cells,
     tab_counts,
     tab_title,
@@ -220,10 +216,6 @@ class CustomerSyncDialog(QDialog):
 
     def _totals_text(self) -> str:
         return totals_text(self._plan, self.choices())
-
-    def _linked_note(self, cand: Candidate) -> Tuple[str, str]:
-        """这一对里已经对上了别的那一家（`sync_view.linked_note`）。"""
-        return linked_note(self._plan, cand)
 
     # ------------------------------------------------------------------ 填
 
@@ -364,25 +356,6 @@ class CustomerSyncDialog(QDialog):
         if box is None:
             raise KeyError((lid, sid))
         return box
-
-    def set_tick(self, key: str, on: bool) -> None:
-        for t in (self._t_server, self._t_local, self._t_changes):
-            for r in range(t.rowCount()):
-                item = t.item(r, 0)
-                if item is not None and item.data(_ROLE_KEY) == key:
-                    item.setCheckState(Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
-                    return
-        raise KeyError(key)
-
-    def set_pick(self, key: str, value: str) -> None:
-        t = self._t_conflicts
-        rows = [cf for p in self._plan.pairs for cf in p.conflicts]
-        for r, cf in enumerate(rows):
-            if cf.key == key:
-                box = t.cellWidget(r, 7)
-                box.setCurrentIndex([v for v, _t in PICKS].index(value))
-                return
-        raise KeyError(key)
 
     def head_text(self) -> str:
         return self._head.text()

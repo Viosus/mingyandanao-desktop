@@ -19,8 +19,7 @@
    头像菜单、Ctrl+K 那扇窗开着（`activePopupWidget` / `activeModalWidget`，弹出层一开 Qt 就给侧栏
    发 Leave）或者鼠标其实还在栏上，就再等一轮，别把人正在用的菜单底下的栏抽走。
    宽度用 `QVariantAnimation` 走（`animation_ms`）。三个时长在 ui.yaml `sidebar:`，
-   壳层读一次经 `set_timing` 交进来；`set_collapsed` / `is_rail` 留作状态 API（`--shots` 与测试用，
-   `set_collapsed` 不走动画）；
+   壳层读一次经 `set_timing` 交进来；`set_collapsed` 留作状态 API（`--shots` 与测试用，不走动画）；
 2. 搜索框就是 Ctrl+K 快速跳转的入口（`quick_switcher.py`）；
 3. 首页 / 资源 / 明言AI，「文件与知识」整理 / 核对 / 知识库，「客户与拜访」客户 / 会话记录；
 4. 「下载App」的位置换成「设置」（用户：「当然还包括设置和用户的头像和 id」），下面头像 + 名字。
@@ -693,7 +692,7 @@ class Sidebar(QFrame):
         self._current = ""
         #: 上一次亮着的**工作区**那一项（不是「明言AI」）：过路页挂在它上面（nav_map.owner_of）
         self._work_owner = ""
-        #: 逻辑状态：要不要展开（鼠标在栏上 / `set_collapsed(False)`）。`is_rail()` 回答的是它
+        #: 逻辑状态：要不要展开（鼠标在栏上 / `set_collapsed(False)`）
         self._expanded = False
         #: 画面状态：字、角标此刻是按图标轨摆的还是按展开摆的（动画途中两者会不一样）
         self._rail_mode = None
@@ -915,10 +914,6 @@ class Sidebar(QFrame):
     def set_collapsed(self, collapsed: bool) -> None:
         """状态 API（`--shots` 与测试用）：当场收成图标轨 / 展开，不走动画。"""
         self.set_expanded(not collapsed, animate=False)
-
-    def is_rail(self) -> bool:
-        """现在是不是图标轨（逻辑状态；展开动画途中字还没淡进来，这里已经是 False）。"""
-        return not self._expanded
 
     def hold_open(self, on: bool) -> None:
         """新手引导指着侧栏项的那几步把栏按住在展开态（2026-10-11，`activity/tour_controller.py` 调）。

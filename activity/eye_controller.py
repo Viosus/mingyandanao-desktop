@@ -262,11 +262,6 @@ class EyeController(QObject):
     def set_state(self, state: str) -> None:
         self.eye.set_state(state)
 
-    def set_screens_provider(self, provider) -> None:
-        """换掉「眼下有哪几块屏」的来源（用例拿几块手写的屏来测多屏）。"""
-        self.eye.set_screens_provider(provider)
-        self.dock.set_screens_provider(provider)
-
     def on_screens_changed(self, *_args) -> None:
         if self._disposed:
             return

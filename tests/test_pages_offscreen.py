@@ -32,11 +32,11 @@ def _use_temp_db(monkeypatch, tmp_path, name: str) -> str:
 
 def test_mask_key_never_leaks() -> None:
     """key 必须打码，绝不明文显示（这三条原样保留，是安全护栏）。"""
-    from activity.settings_activity import _mask_key
+    from bll.widgets.model_text import mask_key
 
-    assert _mask_key("") == "未配置"
-    assert _mask_key("TODO(plant)") == "未配置"
-    masked = _mask_key("sk-1234567890abcd")
+    assert mask_key("") == "未配置"
+    assert mask_key("TODO(plant)") == "未配置"
+    masked = mask_key("sk-1234567890abcd")
     assert "sk-1" in masked and "••••" in masked and "1234567890" not in masked
 
 

@@ -26,6 +26,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest  # noqa: E402
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
+from tests import probes_pages as pp  # noqa: E402
 
 
 @pytest.fixture
@@ -151,14 +152,14 @@ def test_not_checked_is_folded_into_one_line_but_counted_in_plain_sight(page) ->
     r = next(i for i in range(page._table.rowCount()) if "没核：" in page._table.item(i, 0).text())
     assert not page._table.isRowHidden(r)
     assert "任务单未提供，无法核对周长公式" in page._table.item(r, 0).toolTip(), "原话在悬停里"
-    page._set_bucket("cannot_check")
+    pp.set_bucket(page, "cannot_check")
     assert not page._table.isRowHidden(r), "合成的那一行不跟着分区藏"
 
 
 def test_clear_filter_resets_the_bucket_too(page) -> None:
     """「看全部」必须同时清掉级别筛选**和**分区——只清一半就是界面说假话。"""
     page._show_findings(_rows(n_err=3, n_warn=5, n_info=4))
-    page._set_bucket("todo")
+    pp.set_bucket(page, "todo")
     page.apply_params({"severity": "error"})
     assert _visible(page) == 3
     page._clear_filter()

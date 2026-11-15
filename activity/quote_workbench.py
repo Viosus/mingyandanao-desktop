@@ -345,20 +345,6 @@ class QuoteWorkbench(QFrame):
             self.changed.emit()
         return said
 
-    def recompute(self, *, reload_tables: bool = False, said: str = "") -> None:
-        if self.doc is None:
-            return
-        conn = self._connect()
-        if conn is None:
-            return
-        try:
-            self._s.compute(conn, reload_tables=reload_tables)
-        finally:
-            conn.close()
-        self._render()
-        if said:
-            self.said.emit(said)
-
     def recompute_with(self, conn) -> None:
         """用调用方手上那一条连接按现在的价目表重算一遍（进页时：价目表可能刚在设置页改过）。"""
         if self.doc is None:

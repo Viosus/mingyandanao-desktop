@@ -28,6 +28,7 @@ from bll.brain import settings as brain_settings  # noqa: E402
 from bll.brain.errors import BrainError  # noqa: E402
 from tests.test_todo_feed import FakeClient, _card, _feed, _fetch  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
+from tests import probes_brain as pb  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -68,7 +69,7 @@ def test_switching_accounts_drops_the_previous_persons_meeting_todos(monkeypatch
     fp["v"] = "B"
     client.cards = _cards([(3, "金昌达")], {3: [_card(31, 300, "寄样品")]})
     assert feed.on_identity_changed() is True
-    assert feed.wait_idle(5000)
+    assert pb.wait_idle(feed, 5000)
     assert [t.key for t in feed.items()] == ["meeting:300:31"], "上一个账号的会后待办还在"
     assert _lists(client) == 2
 
@@ -115,7 +116,7 @@ def test_an_account_switch_during_a_fetch_voids_it_and_fetches_again_for_the_new
     client.cards = _cards([(2, "米兰之窗")], {2: [_card(21, 200, "新账号的")]})
     assert feed.on_identity_changed() is False                    # 在取：记下跑完再取
     gate.set()
-    assert feed.wait_idle(8000)
+    assert pb.wait_idle(feed, 8000)
     assert [t.key for t in feed.items()] == ["meeting:200:21"], "旧账号那趟的结果落下来了"
     assert _lists(client) == 2
     assert not feed.is_busy()
@@ -138,7 +139,7 @@ def test_two_failed_toggles_leave_the_item_at_the_server_confirmed_value() -> No
     key = "meeting:100:11"
     assert feed.set_meeting_done(key, True) is True
     assert feed.set_meeting_done(key, False) is True
-    assert feed.wait_idle(5000)
+    assert pb.wait_idle(feed, 5000)
     item = next(t for t in feed.items() if t.key == key)
     assert item.done is False, "服务器什么都没存，本地却停在第一下勾出来的假值上"
     assert "待办没改成" in feed.note()
@@ -265,6 +266,7 @@ def test_sync_job_says_the_local_db_cannot_be_opened_in_chinese(monkeypatch) -> 
     import sqlite3
 
     from activity import customers_activity as ca
+    from bll.brain import sync_view
     from bll.store import db as db_mod
 
     def boom(*a, **k):
@@ -274,17 +276,18 @@ def test_sync_job_says_the_local_db_cannot_be_opened_in_chinese(monkeypatch) -> 
     # 两段（读两边 / 照清单写）开库都走同一个 `_open_local_db`，都说同一句人话
     with pytest.raises(BrainError) as ei:
         ca.sync_read_job(object(), lambda: False, lambda text: None)
-    assert ei.value.message == ca.SYNC_DB_OPEN_FAILED
+    assert ei.value.message == sync_view.SYNC_DB_OPEN_FAILED
     assert "OperationalError" not in ei.value.message
     with pytest.raises(BrainError) as ei:
         ca.sync_apply_job(object(), None)(object(), lambda: False, lambda text: None)
-    assert ei.value.message == ca.SYNC_DB_OPEN_FAILED
+    assert ei.value.message == sync_view.SYNC_DB_OPEN_FAILED
 
 
 def test_sync_job_write_failure_says_earlier_batches_are_kept(monkeypatch, tmp_path) -> None:
     import sqlite3
 
     from activity import customers_activity as ca
+    from bll.brain import sync_view
     from bll.brain import sync_customers
     from bll.store import db as db_mod
 
@@ -297,7 +300,7 @@ def test_sync_job_write_failure_says_earlier_batches_are_kept(monkeypatch, tmp_p
     monkeypatch.setattr(sync_customers, "apply_plan", locked)
     with pytest.raises(BrainError) as ei:
         ca.sync_apply_job(object(), None)(object(), lambda: False, lambda text: None)
-    assert ei.value.message == ca.SYNC_DB_FAILED
+    assert ei.value.message == sync_view.SYNC_DB_FAILED
     # 结果 + 原因（出错之前那几批已经在本机）；2026-09-28 铁律 12 起不接「稍后再试 / 联系管理员」
     assert "已经写进本机" in ei.value.message and "稍后再试" not in ei.value.message
 

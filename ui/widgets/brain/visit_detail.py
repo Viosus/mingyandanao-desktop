@@ -80,7 +80,6 @@ from ui.widgets.brain.status_chip import StatusChip
 from ui.widgets.brain.visit_list import (
     STOPPING_LINE,
     UPLOADING_LABEL,
-    UPLOADING_LINE,
     TagFlow,
     is_note,
     play_block_reason,
@@ -94,8 +93,6 @@ from ui.widgets.segmented_tabs import SegmentedTabs
 #: 详情上的字、页签、「摆不摆 / 点不点得了」的判据挪到 `bll/brain/meeting_view.py`（2026-10-26：网页版会话记录页
 #: 摆同一套），这里转引；改一句两边一起变
 from bll.brain.meeting_view import (  # noqa: E402,F401
-    _MEETING_TABS,
-    _NOTE_TABS,
     ALERTS_TITLE,
     ATTACHMENTS_EMPTY,
     ATTACHMENTS_FAILED,
@@ -108,7 +105,6 @@ from bll.brain.meeting_view import (  # noqa: E402,F401
     COLLAPSE,
     COPY_LABEL,
     DEBRIEF_MISSING_HEAD,
-    DEBRIEF_SECTION_INCOMPLETE,
     DECISIONS_TITLE,
     DELETE_LABEL,
     EXPAND,
@@ -135,7 +131,6 @@ from bll.brain.meeting_view import (  # noqa: E402,F401
     RERUN_HELD_LINE,
     RERUN_LABEL,
     SUMMARY_EMPTY,
-    TAB_ALIASES,
     TAB_LABELS,
     TRANSCRIBING_TEXT,
     TRANSCRIPT_FAILED,
@@ -1295,18 +1290,6 @@ class VisitDetail(QWidget):
         QTimer.singleShot(0, later)
 
     # ------------------------------------------------------------------ 查（测试与截图用）
-
-    def visible_texts(self) -> List[str]:
-        """现在摆着的全部文字（标签与按钮），按控件建的顺序。"""
-        out: List[str] = []
-        for w in self._body.findChildren(QWidget):
-            if not w.isVisibleTo(self._body):
-                continue
-            if isinstance(w, QLabel) and w.text():
-                out.append(w.text())
-            elif isinstance(w, QPushButton) and w.text():
-                out.append(w.text())
-        return out
 
     def section_titles(self) -> List[str]:
         return [w.text() for w in self._content.findChildren(QLabel)

@@ -28,6 +28,7 @@ from tests.probes_brain import (  # noqa: E402
     tab_titles,
     totals_text,
 )
+from tests import probes_brain as pb  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -130,9 +131,9 @@ def test_ticks_and_picks_survive_a_replan_and_reach_the_outcome() -> None:
                          {"id": 4, "name": "天津保建", "contacts": []}],
                  local=[_local(5, "山东冠鲁百川幕墙有限公司"), _local(6, "金昌达", address="河北沧州")])
     dlg = _dialog(snap)
-    dlg.set_tick("S4", False)
+    pb.set_tick(dlg, "S4", False)
     key = dlg.plan().conflicts()[0].key
-    dlg.set_pick(key, PICK_SERVER)
+    pb.set_pick(dlg, key, PICK_SERVER)
     assert "电脑端新建 0 家、补改 1 格" in totals_text(dlg)
     dlg.decide(5, 1, "not_same")                                  # 重算一遍：上面那两样都还在
     table = dlg.table(m.TAB_SERVER_ONLY)
@@ -149,7 +150,7 @@ def test_server_text_is_shown_plain_and_details_are_data() -> None:
     table = dlg.table(m.TAB_SERVER_ONLY)
     assert table.item(0, 1).text() == "山东冠鲁"
     assert "✅" not in table.item(0, 3).text() and "联系人 王总" in table.item(0, 3).text()
-    from ui.widgets.tips import is_data_item
+    from tests.probes_shell import is_data_item
 
     assert is_data_item(table.item(0, 3))                         # 悬停里是数据（全文），不是说明
     dlg.deleteLater()

@@ -419,9 +419,9 @@ def test_xlsb_and_password_protected_office_files_say_exactly_why(tmp_path) -> N
 def test_every_layer_names_the_new_kinds_in_plain_words() -> None:
     from bll import readout
     from bll.formats.sniff import KIND_ZH
-    from ui.widgets import file_drop
+    from bll.widgets import chat_text
 
     for kind in ("doc", "rtf", "xml_sheet", "xls_html"):
-        assert kind in KIND_ZH and kind in file_drop._FMT_ZH and kind in readout._FMT_ZH   # noqa: SLF001
+        assert kind in KIND_ZH and kind in chat_text.FMT_ZH and kind in readout._FMT_ZH   # noqa: SLF001
     assert "不在这里解析" in readout.skip_reason("doc", registered=True)
     assert "读不了" not in readout.skip_reason("doc", registered=True)

@@ -201,9 +201,6 @@ _ALIASES = {"format": "convert", "organize": "convert", "resources": "folder",
             "settings": "gear", "attach": "paperclip", "customers": "users",
             "meetings": "chat", "knowledge": "book"}
 
-#: 认得的全部名字（测试逐个画一遍）
-ICON_NAMES = tuple(sorted(set(_ICONS) | set(_ALIASES)))
-
 _TOKEN_RE = re.compile(r"[MLHVCQZ]|-?\d+(?:\.\d+)?")
 _WARNED: set = set()
 
@@ -467,9 +464,6 @@ class IconButton(QPushButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setObjectName("iconButton")
         name_tip(self, label or tooltip)
-
-    def icon_name(self) -> str:
-        return self._name
 
     def set_icon_name(self, name: str) -> None:
         self._name = name

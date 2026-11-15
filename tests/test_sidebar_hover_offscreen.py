@@ -125,7 +125,7 @@ def win():
 
 def test_default_is_a_72px_rail_with_labels_hidden() -> None:
     bar = Sidebar(pages=_ALL)
-    assert bar.is_rail() and bar.width() == T.sider_width == 72
+    assert ps.is_rail(bar) and bar.width() == T.sider_width == 72
     assert bar.buttons["home"].text() == "" and bar._wordmark.isHidden()   # noqa: SLF001
     assert not any(isinstance(c, QAbstractButton) and "侧栏" in (c.toolTip() or "")
                    for c in bar.findChildren(QAbstractButton)), "收起键该没了"
@@ -205,11 +205,11 @@ def test_the_expanded_sidebar_stacks_above_the_content_column(win) -> None:
 
 def test_set_collapsed_is_synchronous_for_the_screenshots(bar) -> None:
     bar.set_collapsed(False)
-    assert not bar.is_rail() and bar.width() == 220
+    assert not ps.is_rail(bar) and bar.width() == 220
     assert bar.buttons["home"].text() == "首页" and not bar._wordmark.isHidden()   # noqa: SLF001
     assert bar._anim.state() != bar._anim.State.Running                     # noqa: SLF001
     bar.set_collapsed(True)
-    assert bar.is_rail() and bar.width() == 72 and bar.buttons["home"].text() == ""
+    assert ps.is_rail(bar) and bar.width() == 72 and bar.buttons["home"].text() == ""
     src = (ROOT / "main.py").read_text(encoding="utf-8")
     assert "set_collapsed(True)" in src and "set_collapsed(False)" in src
     assert "_rail" in src and "_sidebar_expanded" in src, "--shots 要有图标轨与展开浮层两张"
@@ -225,7 +225,7 @@ def test_entering_starts_the_expand_timer_and_the_timer_expands(bar) -> None:
     assert bar.width() == 72, "扫过去的那一下就弹出来了，该等一小会"
     bar._on_expand_timer()                                                  # noqa: SLF001
     assert _wait_until(lambda: bar.width() == 220 and bar.buttons["home"].text() == "首页")
-    assert not bar.is_rail() and not bar._wordmark.isHidden()               # noqa: SLF001
+    assert not ps.is_rail(bar) and not bar._wordmark.isHidden()               # noqa: SLF001
     assert all(not cap.isHidden() for cap in bar._section_labels)           # noqa: SLF001
 
 
@@ -239,7 +239,7 @@ def test_leaving_starts_the_collapse_timer_and_it_collapses(bar) -> None:
     bar.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, False)
     bar._maybe_collapse()                                                   # noqa: SLF001
     assert _wait_until(lambda: bar.width() == 72 and bar.buttons["home"].text() == "")
-    assert bar.is_rail() and bar._wordmark.isHidden()                       # noqa: SLF001
+    assert ps.is_rail(bar) and bar._wordmark.isHidden()                       # noqa: SLF001
 
 
 def test_a_real_cursor_move_drives_both_timers(win) -> None:
@@ -258,13 +258,13 @@ def test_a_real_cursor_move_drives_both_timers(win) -> None:
     # Qt 只给栏设了 WA_UnderMouse、没记下「上一个收鼠标的控件」，第一下挪开不会派 Leave（真机上
     # 平台先发一个 Enter，没有这个坑）——所以先真挪进栏一次，再挪开，每一步都等一下、不拿单次 processEvents 赌
     QCursor.setPos(win.mapToGlobal(QPoint(30, 300)))
-    assert _wait_until(lambda: sidebar._expand_timer.isActive() or not sidebar.is_rail()),         "离屏光标挪进来，栏没收到 Enter / 没起展开计时器"                        # noqa: SLF001
-    assert _wait_until(lambda: sidebar.width() == 220 and not sidebar.is_rail(),
+    assert _wait_until(lambda: sidebar._expand_timer.isActive() or not ps.is_rail(sidebar)),         "离屏光标挪进来，栏没收到 Enter / 没起展开计时器"                        # noqa: SLF001
+    assert _wait_until(lambda: sidebar.width() == 220 and not ps.is_rail(sidebar),
                        ms=TIMING_DEFAULT["expand_delay_ms"] + TIMING_DEFAULT["animation_ms"] + 1500)
     QCursor.setPos(win.mapToGlobal(QPoint(700, 400)))
     assert _wait_until(lambda: not sidebar.underMouse())
-    assert sidebar._collapse_timer.isActive() or sidebar.is_rail(), "挪开了却没起收起计时器"  # noqa: SLF001
-    assert _wait_until(lambda: sidebar.width() == 72 and sidebar.is_rail(),
+    assert sidebar._collapse_timer.isActive() or ps.is_rail(sidebar), "挪开了却没起收起计时器"  # noqa: SLF001
+    assert _wait_until(lambda: sidebar.width() == 72 and ps.is_rail(sidebar),
                        ms=TIMING_DEFAULT["collapse_delay_ms"] + TIMING_DEFAULT["animation_ms"] + 1500)
 
 
@@ -277,7 +277,7 @@ def test_an_open_menu_keeps_the_sidebar_from_collapsing(bar) -> None:
         seen["popup"] = QApplication.activePopupWidget() is menu
         bar._maybe_collapse()                                               # noqa: SLF001
         seen["width"] = bar.width()
-        seen["rail"] = bar.is_rail()
+        seen["rail"] = ps.is_rail(bar)
         seen["rearmed"] = bar._collapse_timer.isActive()                    # noqa: SLF001
         menu.close()
 
@@ -298,7 +298,7 @@ def test_the_words_fade_in_at_the_end_of_expanding_and_fade_out_as_collapsing_st
     bar.set_timing(0, 0, 600)
     bar.set_expanded(True)
     assert _wait_until(lambda: 72 < bar.width() < 220, ms=400), "动画没动起来"
-    assert not bar.is_rail(), "逻辑状态在动画一开始就该是「展开」"
+    assert not ps.is_rail(bar), "逻辑状态在动画一开始就该是「展开」"
     assert not bar._wordmark.isHidden(), "展开一开始词标就露面（透明度从 0 淡入），不是到位才 show"  # noqa: SLF001
     seen_zero = False
     while bar.width() <= 187 and bar._anim.state() == bar._anim.State.Running:    # noqa: SLF001
@@ -310,7 +310,7 @@ def test_the_words_fade_in_at_the_end_of_expanding_and_fade_out_as_collapsing_st
     assert _wait_until(lambda: bar.width() == 220 and bar.buttons["home"].text() == "首页")
     assert ps.reveal(bar) == 1.0
     bar.set_expanded(False)
-    assert bar.is_rail() and bar.buttons["home"].text() == "", "收起一开始逻辑上就是图标轨"
+    assert ps.is_rail(bar) and bar.buttons["home"].text() == "", "收起一开始逻辑上就是图标轨"
     assert bar.width() > 72, "收起先淡字，宽度慢慢缩"
     assert _wait_until(lambda: bar.width() <= 187, ms=800)
     assert ps.reveal(bar) == 0.0, "宽缩到 187 以内字就该全透明了"
@@ -411,7 +411,7 @@ def test_timing_is_clamped_and_garbage_falls_back(win, monkeypatch) -> None:
                         lambda: {"sidebar": {"collapsed": True, "autofold_below": 1180}})
     win._load_sidebar_timing()                                              # noqa: SLF001
     assert ps.timing(sidebar) == TIMING_DEFAULT
-    assert not sidebar.is_rail() and sidebar.width() == 220, "老文件里的 collapsed 被当成状态读了"
+    assert not ps.is_rail(sidebar) and sidebar.width() == 220, "老文件里的 collapsed 被当成状态读了"
     sidebar.set_collapsed(True)
     monkeypatch.setattr(cfg, "load_ui_config", lambda: {"sidebar": "写坏了"})
     win._load_sidebar_timing()                                              # noqa: SLF001
@@ -472,20 +472,20 @@ def test_refresh_theme_rearms_the_hover_timer_it_stopped(bar) -> None:
     _leave(bar)
     assert bar._collapse_timer.isActive()                                   # noqa: SLF001
     bar.refresh_theme()
-    assert not bar.is_rail() and bar.width() == 220, "refresh_theme 本身不改展开与否"
+    assert not ps.is_rail(bar) and bar.width() == 220, "refresh_theme 本身不改展开与否"
     assert bar._collapse_timer.isActive(), "换主题把收起计时器停了又不重起，栏会一直展开着盖在内容上"  # noqa: SLF001
     assert not bar._expand_timer.isActive()                                 # noqa: SLF001
-    assert _wait_until(lambda: bar.is_rail() and bar.width() == 72), "重起的收起计时器没走到头"
+    assert _wait_until(lambda: ps.is_rail(bar) and bar.width() == 72), "重起的收起计时器没走到头"
     # 图标轨、鼠标在栏上、展开计时器在等
     bar.set_collapsed(True)
     bar.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, True)
     _enter(bar)
     assert bar._expand_timer.isActive()                                     # noqa: SLF001
     bar.refresh_theme()
-    assert bar.is_rail() and bar.width() == 72
+    assert ps.is_rail(bar) and bar.width() == 72
     assert bar._expand_timer.isActive(), "换主题把展开计时器停了又不重起，鼠标压着栏也不展开"  # noqa: SLF001
     assert not bar._collapse_timer.isActive()                               # noqa: SLF001
-    assert _wait_until(lambda: not bar.is_rail() and bar.width() == 220), "重起的展开计时器没走到头"
+    assert _wait_until(lambda: not ps.is_rail(bar) and bar.width() == 220), "重起的展开计时器没走到头"
     # 对得上的两种：一个计时器都不起
     bar.set_collapsed(False)                                                 # 展开着、鼠标在栏上
     bar.refresh_theme()

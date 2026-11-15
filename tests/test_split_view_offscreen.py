@@ -264,12 +264,12 @@ def test_dragging_a_hidden_tab_to_the_right_half_splits_and_enters_it(win) -> No
     strip = _strip(win)
     _drag(win, strip, "orders", _half_point(win, "right"), release=False)
     ind = win._split_ctl.indicator                                     # noqa: SLF001
-    assert ind.is_showing(), "拖到右半，落点该露出来"
+    assert ps.is_showing(ind), "拖到右半，落点该露出来"
     assert ind.geometry().left() > win._panes.width() // 3             # noqa: SLF001
     assert _cursor_shape() == Qt.CursorShape.ClosedHandCursor
     from ui.widgets.tab_drag import TabDragGhost
 
-    assert TabDragGhost.instance().is_showing()
+    assert ps.is_showing(TabDragGhost.instance())
     local = win.mapFromGlobal(_half_point(win, "right"))
     QTest.mouseRelease(win.windowHandle(), _LEFT, _NOMOD, local)
     _settle()
@@ -279,7 +279,7 @@ def test_dragging_a_hidden_tab_to_the_right_half_splits_and_enters_it(win) -> No
     assert win.active_page_key() == "orders", "放下去的那一格是活动格"
     assert win.current_page_key() == "home", "主格仍是页面栈的当前页"
     assert calls == [("orders", "enter", None)], calls              # 栈里藏着 → 副格：进门
-    assert not ind.is_showing() and not TabDragGhost.instance().is_showing()
+    assert not ps.is_showing(ind) and not ps.is_showing(TabDragGhost.instance())
     assert _cursor_shape() is None, "拖完光标要还回去"
     assert win._side_pane.isAncestorOf(win._pages["orders"])           # noqa: SLF001
     assert win.minimumWidth() == _split_min(win)
@@ -306,7 +306,7 @@ def test_a_drop_the_window_cannot_hold_shows_a_forbidden_cursor_and_no_indicator
     _settle()
     _drag(win, _strip(win), "orders", _half_point(win, "right"), release=False)
     assert _cursor_shape() == Qt.CursorShape.ForbiddenCursor
-    assert not win._split_ctl.indicator.is_showing()                   # noqa: SLF001
+    assert not ps.is_showing(win._split_ctl.indicator)                   # noqa: SLF001
     local = win.mapFromGlobal(_half_point(win, "right"))
     QTest.mouseRelease(win.windowHandle(), _LEFT, _NOMOD, local)
     _settle()
@@ -551,7 +551,7 @@ def test_dragging_a_tab_to_the_middle_shows_a_window_outline_and_opens_it_where_
     assert win.frameGeometry().contains(target), "一直在主窗口里面，没拖出窗外"
     _drag(win, _strip(win), "orders", target, release=False)
     ind = win._split_ctl.indicator                                     # noqa: SLF001
-    assert ind.is_showing() and ps.indicator_style(ind) == STYLE_WINDOW, "中间那一段：窗口轮廓"
+    assert ps.is_showing(ind) and ps.indicator_style(ind) == STYLE_WINDOW, "中间那一段：窗口轮廓"
     panes = win._panes                                                 # noqa: SLF001
     body = QRect(panes.mapTo(ind.parentWidget(), QPoint(0, 0)), panes.size())
     geo = ind.geometry()
@@ -571,7 +571,7 @@ def test_dragging_a_tab_to_the_middle_shows_a_window_outline_and_opens_it_where_
     holder = win._windows["orders"]                                    # noqa: SLF001
     assert holder.pos() == tear_off_position(target, holder.size(), eye_geometry.live_screens())
     assert win.current_page_key() == "home" and not win.is_split()
-    assert not ind.is_showing() and _cursor_shape() is None
+    assert not ps.is_showing(ind) and _cursor_shape() is None
     assert ("orders", "enter", None) not in calls and ("orders", "leave") not in calls
 
 
@@ -583,12 +583,12 @@ def test_where_no_split_fits_the_sides_refuse_and_the_middle_still_tears_off(win
     _settle()
     _drag(win, _strip(win), "orders", _half_point(win, "left"), release=False)
     ind = win._split_ctl.indicator                                     # noqa: SLF001
-    assert _cursor_shape() == Qt.CursorShape.ForbiddenCursor and not ind.is_showing()
+    assert _cursor_shape() == Qt.CursorShape.ForbiddenCursor and not ps.is_showing(ind)
     target = _middle_point(win)
     QTest.mouseMove(win.windowHandle(), win.mapFromGlobal(target))
     _settle(1)
     assert _cursor_shape() == Qt.CursorShape.ClosedHandCursor
-    assert ind.is_showing() and ps.indicator_style(ind) == STYLE_WINDOW
+    assert ps.is_showing(ind) and ps.indicator_style(ind) == STYLE_WINDOW
     _release(win, target)
     assert win.windowed_pages() == ["orders"] and not win.is_split()
 
@@ -610,7 +610,7 @@ def test_where_no_split_fits_a_torn_off_window_over_a_side_just_moves_there(win,
     _drag(holder, holder.tab_strip(), "format", target, release=False)
     assert holder.pos() != before, "那扇窗跟着光标走过去了"
     assert _cursor_shape() == Qt.CursorShape.ClosedHandCursor, "窗已经跟过去：光标不换禁止"
-    assert not ctl.indicator.is_showing() and holder.windowOpacity() == 1.0
+    assert not ps.is_showing(ctl.indicator) and holder.windowOpacity() == 1.0
     moved_to = holder.pos()
     _release(holder, target)
     assert win.windowed_pages() == ["format"] and not win.is_split()
@@ -659,7 +659,7 @@ def test_the_window_tab_moves_its_window_live_from_the_press_point(win, monkeypa
     _settle(1)
     assert ps.dragging_key(strip) == "format" and strip.drag_press_global() == press
     assert holder.pos() == before + step, "拖起来那一下就跟上：原点是按下的那一点，不落后一个起拖距离"
-    assert not TabDragGhost.instance().is_showing(), "这一路不摆影子：窗口自己就是影子"
+    assert not ps.is_showing(TabDragGhost.instance()), "这一路不摆影子：窗口自己就是影子"
     far = press + QPoint(220, 90)
     QTest.mouseMove(handle, holder.mapFromGlobal(far))
     _settle(1)
@@ -683,14 +683,14 @@ def test_over_a_side_the_window_fades_and_docks_although_it_covers_that_point(wi
     _drag(holder, holder.tab_strip(), "format", target, release=False)
     assert holder.frameGeometry().contains(target), "那扇窗就在光标底下"
     ind = win._split_ctl.indicator                                     # noqa: SLF001
-    assert ind.is_showing() and ps.indicator_style(ind) == STYLE_HALF
+    assert ps.is_showing(ind) and ps.indicator_style(ind) == STYLE_HALF
     assert abs(holder.windowOpacity() - DOCK_OPACITY) < 0.02
     assert _cursor_shape() == Qt.CursorShape.ClosedHandCursor
     # 中间那一段：收不回去（松手窗就停在那儿），不淡、不摆轮廓（窗口自己就在那儿）
     mid = _middle_point(win)
     QTest.mouseMove(holder.windowHandle(), holder.mapFromGlobal(mid))
     _settle(1)
-    assert not ind.is_showing() and holder.windowOpacity() == 1.0
+    assert not ps.is_showing(ind) and holder.windowOpacity() == 1.0
     assert _cursor_shape() == Qt.CursorShape.ClosedHandCursor
     # 页签条上：竖插入线、淡下去
     strip_pt = _strip_point(_strip(win), 0)
@@ -702,7 +702,7 @@ def test_over_a_side_the_window_fades_and_docks_although_it_covers_that_point(wi
     _settle(1)
     _release(holder, target)
     assert win.windowed_pages() == [] and win.split_page_key() == "format" and win.split_side() == "left"
-    assert not ind.is_showing() and _cursor_shape() is None
+    assert not ps.is_showing(ind) and _cursor_shape() is None
 
 
 def test_escape_puts_the_dragged_window_back_where_it_was(win, monkeypatch) -> None:
@@ -715,7 +715,7 @@ def test_escape_puts_the_dragged_window_back_where_it_was(win, monkeypatch) -> N
     QTest.keyClick(holder.tab_strip().tab_button("format"), Qt.Key.Key_Escape)
     _settle()
     assert holder.pos() == before and holder.windowOpacity() == 1.0
-    assert not win._split_ctl.indicator.is_showing()                  # noqa: SLF001
+    assert not ps.is_showing(win._split_ctl.indicator)                  # noqa: SLF001
     # 左键还按着：之后的松手吞掉，不收回、不算点了一下
     _release(holder, _half_point(win, "left"))
     assert win.windowed_pages() == ["format"] and not win.is_split()

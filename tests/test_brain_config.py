@@ -224,9 +224,10 @@ def test_the_customers_page_listens_to_created_slack_s(monkeypatch) -> None:
     # （Windows 上退出码 0xC0000409，连用例结果都来不及打印；2026-09-27 S7 单跑本文件时撞到）
     _app = QApplication.instance() or QApplication([])  # noqa: F841
     from activity import customers_activity as ca
+    from bll.brain import customer_flow
     from bll.brain import settings as st
 
-    assert st.defaults().created_slack_s == ca._CREATED_SLACK_S == 600
+    assert st.defaults().created_slack_s == customer_flow.CREATED_SLACK_S == 600
     # 页面在构造时才 `from bll.brain.settings import load_settings`，所以打在 settings 模块上
     monkeypatch.setattr(st, "load_settings",
                         lambda: st.settings_from({"customers": {"created_slack_s": 90}}))

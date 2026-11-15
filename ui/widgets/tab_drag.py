@@ -179,10 +179,6 @@ class DropIndicator(QWidget):
     def hide_indicator(self) -> None:
         self.hide()
 
-    def is_showing(self) -> bool:
-        """露着没有。看 `isHidden()`——窗口没 show 时 `isVisible` 恒假。"""
-        return not self.isHidden()
-
     def paintEvent(self, event) -> None:  # noqa: N802, ARG002
         painter = QPainter(self)
         try:
@@ -290,9 +286,6 @@ class TabDragGhost(QWidget):
         self._tab = QPixmap()
         self._thumb = QPixmap()
         self._thumb_shown = False
-
-    def is_showing(self) -> bool:
-        return not self.isHidden()
 
     # ---------------------------------------------------------------- 内部
 

@@ -175,19 +175,15 @@ from ui.widgets.row_drag_table import RowDragTable
 from ui.widgets.table_menu import install_row_menu
 from ui.widgets.tips import bare_placeholder
 
-#: 列表一条都没有、也没带任何筛选条件时底下那一行写的事实（空着只说事实，2026-09-28 铁律 12）。
 #: 列表怎么列（哪几条归哪个页签、怎么筛、怎么合、每一格摆什么、空着时那一句）2026-10-26 挪进 `bll/knowledge/listing.py`
-#: （网页版知识库同一份），这里转调；两个老名字照旧（`dict_activity` 与用例按它们取）
-from bll.knowledge.listing import NO_PAGES as _NO_PAGES, NO_RULES as _NO_RULES  # noqa: E402
+#: （网页版知识库同一份），这里转调。
 
 #: 格式页「转换规则」小窗只摆这三列（2026-10-12 用户「转换规则的小窗口里面内容太多」）；别的列在知识库「AI 规矩」页签看
 _SCOPE_COLUMNS = ("哪一组", "状态", "标题")
 
 #: 交给写入口之前怎么拼那一页、写完那一句怎么说、冲突那一列与那个框的拼字 2026-10-27 挪进 `bll/knowledge/maintain.py`
-#: （网页版知识库同一份），这里转引；老名字照旧（用例与别处按它们取）
+#: （网页版知识库同一份），这里转引
 from bll.knowledge import maintain as _maintain  # noqa: E402
-
-_FILE_SOURCE_SAID = _maintain.FILE_SOURCE_SAID
 
 
 def _pages_empty_fact(keyword: str, status_zh: str, *, rules: bool = False, industry: bool = False) -> str:
@@ -243,8 +239,6 @@ def _pick(combo: QComboBox, key) -> None:
 
 owner_name = _maintain.owner_name
 who_label = _maintain.who_label
-_Hit = _maintain.Hit
-_guard_page = _maintain.guard_page
 
 
 class _AuditWorker(QThread):
@@ -952,14 +946,6 @@ class PagesPanel(QWidget):
             row["file_id"], row["file_name"] = int(orig.file_id), orig.name
         return row
 
-    def _shipped_edit(self, row: dict) -> bool:
-        """右键交来的这一行是不是随程序发的某一条的改法、关它会牵动随包那一条（判据同 store 的关掉那道闸）：
-        落在随包那个 slug 上的（待确认 / 已确认），或者已确认的 S-数字（2026-10-04 复核：原先按 slug 精确比，
-        二选一留下的 S-数字 那两项不给）。待确认的 S-数字 关掉碰不到随包那一条，不给。"""
-        # 规则中心（2026-10-09）：一条规则一个身份，随包那一条在这家公司的改法 slug 就是随包那一条的 slug，
-        # 不再有 S-数字（原先按 `versions.shipped_root` 认的那一种）。判据 2026-11-05 挪进 `maintain.shipped_edit`（网页版同一份）
-        return _maintain.shipped_edit(row, self._shipped_titles)
-
     def _menu_extra(self, menu, rows: list) -> None:
         """右键：选中的里面有库里的、随程序发的某一页的改法，摆「关掉」的两种做法（2026-10-04）。
         「关掉选中」那颗键走缺省的「退回随程序发的」；要连随包那一页一起关，从这里点。
@@ -1047,8 +1033,7 @@ class PagesPanel(QWidget):
     def refresh(self) -> None:
         self.sync_caps()
         store = self._store
-        from bll.knowledge.model import (FEATURE_ZH, KIND_ZH, SOURCE_ZH, STAGE_ZH, STATUS_ZH,
-                                         is_hard_rule, is_inbox_rule, layout_zh, priority_zh)
+        from bll.knowledge.model import STATUS_ZH, is_hard_rule
         from bll.knowledge.sources import load_shipped
 
         keyword = self.keyword.text().strip()
@@ -1872,11 +1857,6 @@ class PagesPanel(QWidget):
         self._refresh_conflict_view()
         self.hint.setText("合并稿写好了。" if got.ok else got.note)
 
-    @staticmethod
-    def _merge_keep(a, b) -> tuple:
-        """合并稿换到哪一条上：生效的那一条优先，其次随程序发的（交它的改法），最后才是等审的。"""
-        return _maintain.merge_keep(a, b)
-
     def _use_merge(self) -> None:
         """「用合并稿」：合并稿作为留下那一条的新一版直接生效（审核的人读过、点了才换），另一条退场。"""
         if self._draft is None or not self._draft[2].ok:
@@ -2633,20 +2613,6 @@ class PagesPanel(QWidget):
             said = _maintain.import_file(conn, path, rules=self.rules, industry=self.industry,
                                          owner=str(self.owner.currentData() or ""), who=who_label(),
                                          folder_id=folder_id)
-        finally:
-            conn.close()
-        self.refresh()
-        self.hint.setText(said)
-        return said
-
-    def _import_document(self, path: str) -> str:
-        """一份 PDF / Word 资料 → 一页「参考资料」，放进公司库（待确认，`maintain.import_document`）。"""
-        conn = self._host._open_db(self.hint)                     # noqa: SLF001
-        if conn is None:
-            return self.hint.text()
-        try:
-            said = _maintain.import_document(conn, path, industry=self.industry,
-                                             owner=str(self.owner.currentData() or ""), who=who_label())
         finally:
             conn.close()
         self.refresh()

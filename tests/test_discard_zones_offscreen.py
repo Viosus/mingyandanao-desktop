@@ -82,7 +82,7 @@ def test_show_for_puts_one_zone_at_the_top_and_one_at_the_bottom_of_the_screen(z
     top, bottom = zones.zones()
     g = QGuiApplication.primaryScreen().availableGeometry()
 
-    assert zones.is_showing() and not top.isHidden() and not bottom.isHidden()
+    assert ps.is_showing(zones) and not top.isHidden() and not bottom.isHidden()
     assert top.geometry().top() == g.top() and top.geometry().left() == g.left()
     assert top.width() == g.width() and bottom.width() == g.width(), "与屏幕同宽"
     assert bottom.geometry().bottom() == g.bottom(), "下面那条贴着可用区下沿"
@@ -135,11 +135,11 @@ def test_dropping_emits_discard_with_move_action(zones, tmp_path) -> None:
 def test_hide_all_hides_both(zones) -> None:
     zones.show_for(None)
     _app.processEvents()
-    assert zones.is_showing()
+    assert ps.is_showing(zones)
     zones.hide_all()
     _app.processEvents()
     top, bottom = zones.zones()
-    assert top.isHidden() and bottom.isHidden() and not zones.is_showing()
+    assert top.isHidden() and bottom.isHidden() and not ps.is_showing(zones)
     # 再收一次无害
     zones.hide_all()
 

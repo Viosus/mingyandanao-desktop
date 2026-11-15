@@ -210,9 +210,6 @@ class DiscardZones(QObject):
         """(上面那条, 下面那条)。"""
         return self._top, self._bottom
 
-    def is_showing(self) -> bool:
-        return not (self._top.isHidden() and self._bottom.isHidden())
-
     def show_for(self, widget: QWidget | None = None) -> None:
         """把两条带子摆到**光标所在那块屏幕**的上沿与下沿并露出来。
 

@@ -43,6 +43,7 @@ _app = QApplication.instance() or QApplication([])
 
 import pytest  # noqa: E402
 from tests import probes_shell as ps  # noqa: E402
+from tests import probes_brain as pb  # noqa: E402
 
 #: 槽里抛过异常就判红（conftest 的 no_slot_errors：Qt 会把槽里的异常吞掉、用例照样绿，
 #: 2026-09-25 第二轮核验在客户页逮到过一次 NameError 这样漏过去）
@@ -129,7 +130,7 @@ def test_opening_either_page_offline_says_why_not_that_there_is_nothing() -> Non
         said = win._go(key)                                          # noqa: SLF001
         assert isinstance(said, str) and said
         page = win._pages[key]                                       # noqa: SLF001
-        page.wait_idle(3000)
+        pb.wait_idle(page, 3000)
         shown = _shown_text(page)
         assert reason in shown, f"{key} 页没把屏蔽原因说出来：\n{shown}"
         for wrong in ("还没有你名下的客户", "还没有客户档案", "还没有记录"):
@@ -157,7 +158,7 @@ def test_home_add_customer_card_appears_and_opens_a_new_customer() -> None:
     assert "add_customer" in [c.key for c in home._qa_row.cards], "客户页落地了，「添加客户信息」该出来了"  # noqa: SLF001
     home.run_quick_action("add_customer")
     assert win.current_page_key() == "customers"
-    win._pages["customers"].wait_idle(3000)                          # noqa: SLF001
+    pb.wait_idle(win._pages["customers"], 3000)                          # noqa: SLF001
 
 
 # ---------------------------------------------------------------- 退出与换账号

@@ -32,6 +32,7 @@ from bll.brain.errors import NO_SESSION_MSG, BrainError  # noqa: E402
 from bll.brain.models import Card  # noqa: E402
 from bll.todos import local_store, notified, server_todos  # noqa: E402
 from bll.todos.model import KIND_MANUAL, KIND_MEETING, open_count  # noqa: E402
+from tests import probes_brain as pb  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -164,7 +165,7 @@ def _feed(client) -> TodoFeed:
 
 def _fetch(feed: TodoFeed, force=False) -> bool:
     started = feed.refresh_meetings(force=force)
-    assert feed.wait_idle(5000)
+    assert pb.wait_idle(feed, 5000)
     return started
 
 
@@ -241,7 +242,7 @@ def test_aggregate_order_across_local_personal_and_record_todos() -> None:
     _fetch(feed)
     local = local_store.add("本机还没传上去的")
     feed.reload_manual()
-    assert feed.wait_idle(5000)
+    assert pb.wait_idle(feed, 5000)
     keys = [t.key for t in feed.items()]
     assert keys[:2] == ["meeting:900:902", "meeting:900:901"], "个人待办新的在前（本机那条搬上去成了 902）"
     assert all(not k.startswith("manual:") for k in keys), "本机那条已经搬上去了"
@@ -306,7 +307,7 @@ def test_set_meeting_done_writes_to_the_server_and_keeps_the_result() -> None:
     feed.changed.connect(lambda: changed.append(True))
     assert feed.set_meeting_done("meeting:100:11", True) is True
     assert _by_key(feed, "meeting:100:11").done is True                # 先改本地
-    assert feed.wait_idle(5000)
+    assert pb.wait_idle(feed, 5000)
     assert ("set_card", 100, 11, {"resolved": True}) in client.calls
     assert _by_key(feed, "meeting:100:11").done is True and len(changed) >= 2
     assert feed.set_meeting_done("meeting:9:9", True) is False        # 清单里没有
@@ -320,7 +321,7 @@ def test_set_meeting_done_failure_reverts_and_says_why() -> None:
     _fetch(feed)
     assert feed.set_meeting_done("meeting:200:21", True) is True
     assert _by_key(feed, "meeting:200:21").done is True
-    assert feed.wait_idle(5000)
+    assert pb.wait_idle(feed, 5000)
     assert _by_key(feed, "meeting:200:21").done is False              # 放回去了
     assert feed.note() == "待办没改成：明言大脑服务器出错了（状态码 500）"
 
@@ -331,7 +332,7 @@ def test_adding_while_online_lands_on_the_server_not_in_the_local_file() -> None
     _fetch(feed)
     placeholder = feed.add_manual("周五前回电话", "2099-01-02 09:00")
     assert placeholder.kind == KIND_MANUAL and placeholder in feed.items()
-    assert feed.wait_idle(5000)
+    assert pb.wait_idle(feed, 5000)
     assert ("add", "周五前回电话", "2099-01-02 09:00") in client.calls
     mine = [t for t in feed.items() if t.title == "周五前回电话"]
     assert len(mine) == 1 and mine[0].key.startswith("meeting:900:") and mine[0].can_edit()
@@ -343,12 +344,12 @@ def test_an_old_server_keeps_the_todo_on_this_computer_and_stops_trying() -> Non
     feed = _feed(client)
     _fetch(feed)
     feed.add_manual("老服务器上记的")
-    assert feed.wait_idle(5000)
+    assert pb.wait_idle(feed, 5000)
     assert [t.title for t in local_store.load()] == ["老服务器上记的"]
     assert feed.note() == "这条先记在这台电脑上：明言大脑服务器还不能存个人待办。"
     adds = sum(1 for c in client.calls if c[0] == "add")
     feed.add_manual("第二条")
-    assert feed.wait_idle(5000)
+    assert pb.wait_idle(feed, 5000)
     assert sum(1 for c in client.calls if c[0] == "add") == adds, "知道了服务器不认，半小时内不再试"
     assert [t.title for t in local_store.load()] == ["老服务器上记的", "第二条"]
 
@@ -358,7 +359,7 @@ def test_an_add_that_may_have_reached_the_server_is_not_also_kept_locally() -> N
     feed = _feed(client)
     _fetch(feed)
     feed.add_manual("超时的那条")
-    assert feed.wait_idle(5000)
+    assert pb.wait_idle(feed, 5000)
     assert local_store.load() == [], "可能已经到了服务器：落本机就是两条"
     assert feed.note().startswith("不确定这条待办加上没有：")
     assert sum(1 for c in client.calls if c[0] == "list") >= 4, "以服务器为准再取一次"
@@ -369,7 +370,7 @@ def test_an_add_that_never_left_goes_to_the_local_file_and_moves_up_next_time() 
     feed = _feed(client)
     _fetch(feed)
     feed.add_manual("断网时记的", "2099-01-02 09:00")
-    assert feed.wait_idle(5000)
+    assert pb.wait_idle(feed, 5000)
     assert [t.title for t in local_store.load()] == ["断网时记的"]
     assert feed.note().startswith("这条先记在这台电脑上，连上明言大脑服务器之后自动传上去：")
     client.add_error = None
@@ -413,12 +414,12 @@ def test_editing_a_server_todo_and_ai_todos_only_take_a_reminder() -> None:
     _fetch(feed)
     assert feed.update_manual("meeting:900:901", title="回冠鲁电话", remind_at="2099-01-02 09:00") is True
     assert _by_key(feed, "meeting:900:901").title == "回冠鲁电话"        # 先改本地
-    assert feed.wait_idle(5000)
+    assert pb.wait_idle(feed, 5000)
     mine = next(c for c in client.cards if c["id"] == 901)
     assert (mine["title"], mine["remind_at"]) == ("回冠鲁电话", "2099-01-02 09:00")
     assert feed.update_manual("meeting:100:11", title="改它") is False, "AI 提的不改内容"
     assert feed.update_manual("meeting:100:11", remind_at="2099-01-03 10:00") is True
-    assert feed.wait_idle(5000)
+    assert pb.wait_idle(feed, 5000)
     ai = next(c for c in client.cards if c["id"] == 11)
     assert ai["remind_at"] == "2099-01-03 10:00" and ai["title"].startswith("**回电**")
     assert _by_key(feed, "meeting:100:11").detail == "山东冠鲁　时间要求：月底前", "PATCH 回的卡不带客户：照原来的"
@@ -430,7 +431,7 @@ def test_an_old_server_ignoring_title_is_said_and_refetched() -> None:
     feed = _feed(client)
     _fetch(feed)
     feed.update_manual("meeting:900:901", title="改了没改上")
-    assert feed.wait_idle(5000)
+    assert pb.wait_idle(feed, 5000)
     assert _by_key(feed, "meeting:900:901").title == "回电话"
     assert feed.note() == f"待办没改成：{server_todos.TITLE_NOT_SAVED}"
 
@@ -443,7 +444,7 @@ def test_removing_a_server_todo_and_ai_todos_cannot_be_removed() -> None:
     assert feed.remove_manual("meeting:100:11") is False
     assert feed.remove_manual("meeting:900:901") is True
     assert all(t.key != "meeting:900:901" for t in feed.items())
-    assert feed.wait_idle(5000)
+    assert pb.wait_idle(feed, 5000)
     assert all(c["id"] != 901 for c in client.cards)
 
 
@@ -454,7 +455,7 @@ def test_clear_done_removes_finished_server_todos_it_may_remove() -> None:
     feed = _feed(client)
     _fetch(feed)
     assert feed.clear_done() == 1
-    assert feed.wait_idle(5000)
+    assert pb.wait_idle(feed, 5000)
     assert [c["id"] for c in client.cards if c.get("resolved")] == [11]
 
 
@@ -486,7 +487,7 @@ def test_snoozing_a_server_todo_moves_its_reminder_on_the_server() -> None:
     feed = _feed(client)
     _fetch(feed)
     assert feed.snooze(["meeting:900:901"], 10, now=datetime(2026, 11, 5, 10, 0)) == 1
-    assert feed.wait_idle(5000)
+    assert pb.wait_idle(feed, 5000)
     assert next(c for c in client.cards if c["id"] == 901)["remind_at"] == "2026-11-05 10:10"
 
 

@@ -40,7 +40,6 @@
 
 from __future__ import annotations
 
-import html
 from typing import Any, Iterable, List, Optional, Sequence, Tuple
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
@@ -70,13 +69,9 @@ from ui.widgets.tips import data_tip, name_tip
 #: 卡片上的字与「放不放得了 / 点不点得了」的判据挪到 `bll/brain/meeting_view.py`（2026-10-26：网页版会话记录页
 #: 摆同一套），这里转引；「录音正在从这台电脑上传」与按了「停止」那一句只此一份在 `bll/brain/upload_state`
 from bll.brain.meeting_view import (  # noqa: E402,F401
-    LOCAL_BAR_TEXT,
     MINUTES_LINK,
     MORE_LABEL,
     NOTE_TRANSCRIBING_LINE,
-    PLAY_BLOCKED_OTHER,
-    PLAY_BLOCKED_STOPPED,
-    PLAY_BLOCKED_TRANSCRIBING,
     PLAY_LABEL,
     TRANSCRIBING_LINE,
     TRANSCRIPT_LINK,
@@ -433,26 +428,14 @@ class VisitCard(QFrame):
     def depth(self) -> int:
         return self._depth
 
-    def title_text(self) -> str:
-        return self._title.full_text()
-
-    def sub_text(self) -> str:
-        return self._sub.full_text()
-
     def status_text(self) -> str:
         return self._chip.text()
 
     def note_text(self) -> str:
         return self._note.text() if self._note is not None else ""
 
-    def tag_texts(self) -> List[str]:
-        return self._tags.texts()
-
     def when_text(self) -> str:
         return self._when.text()
-
-    def more_button(self) -> IconButton:
-        return self._more
 
     def is_uploading(self) -> bool:
         """这一场是不是正从这台电脑上传（建卡时页面交进来的；按了停止、还没收完的也算）。"""
@@ -720,17 +703,5 @@ class VisitList(QScrollArea):
     def cards(self) -> List[VisitCard]:
         return list(self._cards)
 
-    def card_for(self, mid: int) -> Optional[VisitCard]:
-        for c in self._cards:
-            if c.mid() == mid:
-                return c
-        return None
-
-    def month_headers(self) -> List[str]:
-        return [h.text() for h in self._months]
-
     def first_meeting(self) -> Any:
         return self._cards[0].meeting() if self._cards else None
-
-    def more_button(self) -> QPushButton:
-        return self._more_btn

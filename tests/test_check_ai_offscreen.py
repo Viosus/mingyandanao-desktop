@@ -28,6 +28,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
+from tests import probes_pages as pp  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -83,7 +84,7 @@ def test_the_ai_button_is_gone_and_empty_boxes_say_so(monkeypatch, tmp_path) -> 
     _model(monkeypatch, True)
     said = page.run_box_check()
     assert "空的" in said
-    assert page._ai_worker is None and page._box_worker is None   # noqa: SLF001
+    assert pp.ai_worker(page) is None and page._box_worker is None   # noqa: SLF001
     assert "「AI 核对」" not in said, "指去一颗已经不存在的键"
 
 
@@ -110,12 +111,12 @@ def test_run_box_check_starts_an_ai_worker_when_the_model_is_available(monkeypat
     said = page.run_box_check()
     assert said == "已开始核对。", said
     assert isinstance(page._box_worker, ca._AiCheckWorker)        # noqa: SLF001
-    assert page._ai_worker is page._box_worker                     # noqa: SLF001
+    assert pp.ai_worker(page) is page._box_worker                     # noqa: SLF001
     assert page.is_box_check_running()
     # 进度两种线程同一句中性的话，AI 不当主语
     assert page._hint.text() == "正在读这些文件并逐项比对……", page._hint.text()   # noqa: SLF001
     page._clear_box_worker()                                       # noqa: SLF001
-    assert page._box_worker is None and page._ai_worker is None    # noqa: SLF001
+    assert page._box_worker is None and pp.ai_worker(page) is None    # noqa: SLF001
 
 
 def test_run_box_check_falls_back_to_modules_without_saying_so(monkeypatch, tmp_path) -> None:
@@ -132,7 +133,7 @@ def test_run_box_check_falls_back_to_modules_without_saying_so(monkeypatch, tmp_
     assert said == "已开始核对。" and why not in said, said
     worker = page._box_worker                                      # noqa: SLF001
     assert isinstance(worker, ca._BoxCheckWorker)                  # noqa: SLF001
-    assert page._ai_worker is None                                 # noqa: SLF001
+    assert pp.ai_worker(page) is None                                 # noqa: SLF001
     assert not hasattr(worker, "no_ai_why")
     assert page._hint.text() == "正在读这些文件并逐项比对……"     # noqa: SLF001
     page._on_box_checked([_box()], CheckReport(), "")             # noqa: SLF001

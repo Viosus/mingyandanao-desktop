@@ -149,9 +149,6 @@ class AiPanelHeader(QWidget):
         name_tip(self._collapse_btn, "收起这个小窗口" if mode == "dock" else f"收起{AI_NAME}")
         self._open_full_btn.setVisible(mode == "dock")
 
-    def host_mode(self) -> str:
-        return self._mode
-
     def set_work_mode(self, name: str) -> None:
         """这个对话的工作模式叫什么（普通对话给空串，那一小段藏起来）。"""
         self._mode_name.set_name(name)

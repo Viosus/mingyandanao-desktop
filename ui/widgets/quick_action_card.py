@@ -65,9 +65,6 @@ class QuickActionCard(QAbstractButton):
         self.setMinimumSize(T.px(MIN_W), T.px(MIN_H))
         self.setAccessibleName(title)
 
-    def icon_name(self) -> str:
-        return self._icon
-
     def contextMenuEvent(self, event) -> None:  # noqa: N802
         self.menu_requested.emit(self.key, event.globalPos())
         event.accept()

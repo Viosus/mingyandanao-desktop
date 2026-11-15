@@ -455,7 +455,7 @@ def test_the_panel_follows_a_screen_that_shrinks() -> None:
     for key in ("chat", "format", "check"):
         win = _win()
         win._dock.open_for(key, win._eye)                    # noqa: SLF001
-        win._eye_ctl.set_screens_provider(lambda: [("", QRect(small))])   # noqa: SLF001
+        ps.set_screens_provider(win._eye_ctl, lambda: [("", QRect(small))])   # noqa: SLF001
         win._eye_ctl.on_screens_changed()                    # noqa: SLF001
         dock = win._dock                                     # noqa: SLF001
         assert _inside(small, dock.geometry()), (key, dock.geometry())
@@ -950,11 +950,11 @@ def test_the_chat_header_inside_the_dock_speaks_for_the_dock() -> None:
     _put_chat(win, "panel")
     _dock_chat(win)
     _app.processEvents()
-    assert win._chat.host_mode() == "dock"                   # noqa: SLF001
+    assert ps.host_mode(win._chat) == "dock"                   # noqa: SLF001
     win._chat._header._collapse_btn.click()                  # noqa: SLF001
     _app.processEvents()
     assert win._dock.current_key() == "", "「收起」没收浮窗"  # noqa: SLF001
-    assert win.chat_mode() == "panel" and win._chat.host_mode() == "panel"  # noqa: SLF001
+    assert win.chat_mode() == "panel" and ps.host_mode(win._chat) == "panel"  # noqa: SLF001
 
     _dock_chat(win)
     win._chat._header._open_full_btn.click()                 # noqa: SLF001
@@ -1116,7 +1116,7 @@ def test_header_new_chat_and_history_reach_the_chat_page(monkeypatch) -> None:
     _dock_chat(win)
     dock = win._dock                                         # noqa: SLF001
     assert dock._head.isHidden(), "对话自带面板头，小窗的页头不该再叠一条"   # noqa: SLF001
-    assert chat.host_mode() == "dock"
+    assert ps.host_mode(chat) == "dock"
     before = len(calls)                  # 对话页头一回露面时自己也会开一个会话
     chat._header._new_btn.click()                            # noqa: SLF001
     assert len(calls) == before + 1, "「新建对话」没到对话页"

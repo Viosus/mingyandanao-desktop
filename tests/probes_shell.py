@@ -402,3 +402,99 @@ def footer_text(bar) -> str:
 def ring_fraction(ring) -> float:
     """走到几分之几（2026-10-26 底栏那一句挪进 bll/widgets/progress_text 之后，程序里没人再读它）。"""
     return (ring._done / ring._total) if ring._total > 0 else 0.0
+
+
+# ------------------------------------------------------------ 2026-11-15 瘦身：又一批只剩用例在调的查法 / 拨法
+
+def _is(obj, *names: str) -> bool:
+    """`obj` 是不是（或继承自）这几个类之一——按类名认，探针不 import 页面模块。"""
+    return any(c.__name__ in names for c in type(obj).__mro__)
+
+
+def host_mode(w) -> str:
+    """对话页（或它的面板头）此刻摆在哪儿："page" / "panel" / "dock"（`AiPanelHeader.set_host_mode` 记的）。"""
+    header = w._header if _is(w, "ChatActivity") else w
+    return header._mode
+
+
+def set_screens_provider(ctl, provider) -> None:
+    """换掉眼睛与小浮窗「眼下有哪几块屏」的来源（用例拿几块手写的屏来测多屏；`EyeController` 的 eye 与 dock 一起换）。"""
+    from ui.widgets import eye_geometry as geo
+
+    eye = ctl.eye
+    eye._screens_provider = provider or geo.live_screens
+    eye.reposition()
+    dock = ctl.dock
+    dock._screens_provider = provider
+    dock.reclamp()
+
+
+def is_dragging(w) -> bool:
+    """分屏控制器 / 页签条 / 一枚页签此刻是不是正拖着。"""
+    if _is(w, "SplitController"):
+        return w._drag is not None
+    if _is(w, "_TabButton"):
+        return w._dragging
+    return bool(w._drag_key)
+
+
+def set_drag_enabled(strip, on: bool) -> None:
+    """页签条关掉 / 打开拖拽：关掉之后按住拖只当没拖（松手照旧是一次点击）；正拖着的那一趟取消。"""
+    strip._drag_on = bool(on)
+    if not strip._drag_on:
+        strip.cancel_drag()
+
+
+def is_showing(w) -> bool:
+    """丢文件那两条带子（上下任一条露着就算）、拖签的落点、拖签的影子露着没有（看 `isHidden()`）。"""
+    if _is(w, "DiscardZones"):
+        return not (w._top.isHidden() and w._bottom.isHidden())
+    return not w.isHidden()
+
+
+def reload_config(view) -> None:
+    """卡片网格当场重读 ui.yaml 的 `cards` 段（自己的覆盖项合并在上面）；尺寸变了就重排。"""
+    from ui.widgets.card_grid import grid_config
+
+    view._cfg = view._merged(grid_config())
+    if view._apply_geometry():
+        view.scheduleDelayedItemsLayout()
+    view.viewport().update()
+
+
+def set_expression(eye, name: str, hold_ms: int = 0) -> None:
+    """点名一个表情（`eye_paint.EXPRESSIONS` 里的一种；空串 = 收掉）。`hold_ms` > 0 到点自己收。
+    分量与心情同档（来源记 "api"）：压得过困，压不过出错时的惊讶。"""
+    if not name:
+        if eye._expr_source == "api":
+            eye._clear_expression()
+        return
+    eye._set_expression(name, "api", hold_ms)
+
+
+def icon_name(w) -> str:
+    """图标键（`IconButton`）/「你还可以」那张卡片画的是哪一枚图标。"""
+    if _is(w, "QuickActionCard"):
+        return w._icon
+    return w._name
+
+
+def icon_names() -> tuple:
+    """`line_icons` 认得的全部名字（画得出来的 + 别名），用例逐个画一遍。"""
+    from ui.widgets import line_icons
+
+    return tuple(sorted(set(line_icons._ICONS) | set(line_icons._ALIASES)))
+
+
+def is_rail(sidebar) -> bool:
+    """侧栏现在是不是图标轨（逻辑状态；展开动画途中字还没淡进来，这里已经是 False）。"""
+    return not sidebar._expanded
+
+
+def is_data_item(item, column: int = 0) -> bool:
+    """这一格的悬停是不是经 `tips.item_data_tip` 打上的数据（四种格子 `setData` 的参数顺序见 tips.py）。"""
+    from ui.widgets.tips import TIP_KIND_ROLE, _is_tree_item
+
+    if _is_tree_item(item):
+        return item.data(column, TIP_KIND_ROLE) == "data"
+    return item.data(TIP_KIND_ROLE) == "data"

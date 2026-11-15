@@ -676,7 +676,7 @@ def test_changing_only_the_card_height_relays_out(monkeypatch) -> None:
         return cfg
 
     monkeypatch.setattr(bc, "load_ui_config", taller)
-    view.reload_config()
+    ps.reload_config(view)
     _settle()
     rects = [view.card_rect(k) for k in range(1, 10)]
     assert view.card_height() == T.px(220)
@@ -706,7 +706,7 @@ def test_overrides_survive_reload_config_and_reshow(monkeypatch) -> None:
         return cfg
 
     monkeypatch.setattr(bc, "load_ui_config", wider_gap)
-    view.reload_config()
+    ps.reload_config(view)
     _settle(view)
     assert view.config()["gap"] == 20, "配置里别的项照常重读"
     assert view.config()["max_columns"] == 4 and view.columns() == 4, "重读配置不许冲掉覆盖"

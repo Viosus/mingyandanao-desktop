@@ -22,6 +22,7 @@ from activity.audit_activity import AuditActivity  # noqa: E402
 from bll.ai import availability, llm_client  # noqa: E402
 from bll.ai.llm_client import ChatResult  # noqa: E402
 from bll.widgets import card_text as ct  # noqa: E402
+from tests import probes_inbox as pi  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -101,7 +102,7 @@ def test_dropped_files_are_audited_without_creating_an_order_and_the_panel_is_re
         conn.close()
     res = page._panel.result()                                   # noqa: SLF001
     assert res is not None and res.loose and len(model) == 1
-    assert page._panel.read_only() and not page._panel.rules_enabled()   # noqa: SLF001
+    assert page._panel.read_only() and not pi.rules_enabled(page._panel)   # noqa: SLF001
     assert page._panel._say.isHidden() and page._panel._items_btn.isHidden()   # noqa: SLF001
     row = page._panel.row_for("salesman")                        # noqa: SLF001
     assert row is not None

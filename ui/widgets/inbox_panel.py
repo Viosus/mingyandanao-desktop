@@ -57,13 +57,10 @@ from ui.widgets.tips import bare_placeholder, data_tip, item_data_tip
 
 _ROLE = Qt.ItemDataRole.UserRole
 #: 页签上摆的字与判据（每一行的名字 / 值 / 从哪来 / 悬停、哪几行能补答、下拉、右键菜单、几组怎么分）2026-10-27 挪进
-#: `bll/inbox/view.py`（网页版同一份），这里转引；老名字照旧（用例与别处按它们取）
+#: `bll/inbox/view.py`（网页版同一份），这里转引
 from bll.inbox import view as _view  # noqa: E402
 
 _COLUMNS = _view.COLUMNS
-_ASKABLE = _view.ASKABLE
-_INLINE = _view.INLINE
-_SHOWS_PICK = _view.SHOWS_PICK
 #: 下拉至少这么宽（逻辑像素，随字号缩放），一列排齐
 _COMBO_MIN_W = 120
 option_name = _view.option_name
@@ -100,10 +97,7 @@ def _signature(result, ai_said: str) -> tuple:
 _inline = _view.inline
 _sources = _view.sources
 _tooltip = _view.tooltip
-_quote_of = _view.quote_of
-_piece_quote = _view.piece_quote
 _draft_state_text = _view.draft_state_text
-_rule_ref = _view.rule_ref
 
 
 class _ChoiceCombo(QComboBox):
@@ -721,9 +715,6 @@ class InboxPanel(QWidget):
         if not visible:
             self._say_box.hide()
             self._say_spinner.stop()
-
-    def rules_enabled(self) -> bool:
-        return not self._rules_btn.isHidden() and not self._read_only
 
     #: 只读（2026-11-08「AI审单」页审几份散件，`bll/inbox/loose.py`）：几份还没放进文件夹的文件没有「这一单」可记
     _read_only = False

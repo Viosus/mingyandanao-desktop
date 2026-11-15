@@ -195,7 +195,7 @@ def test_html_is_a_fake_excel_only_when_it_is_called_xls(tmp_path):
 
 def test_card_and_check_box_share_the_one_mapping(tmp_path, monkeypatch):
     import bll.parsers.registry as registry
-    from ui.widgets import file_drop  # noqa: F401 - 只为确认它能导入
+    from bll.widgets import chat_text
 
     seen: list = []
     real = registry.legacy_kind
@@ -207,7 +207,7 @@ def test_card_and_check_box_share_the_one_mapping(tmp_path, monkeypatch):
     monkeypatch.setattr(registry, "legacy_kind", spy)
     dwg = tmp_path / "图"
     dwg.write_bytes(b"AC1027" + b"\x00" * 64)
-    assert file_drop.sniff_fmt(dwg) == "dwg"
+    assert chat_text.sniff_fmt(dwg) == "dwg"
     assert seen == ["drawing"]
 
     src = (ROOT / "bll" / "check" / "from_files.py").read_text(encoding="utf-8")
@@ -264,7 +264,7 @@ def test_a_task_sheet_drawn_with_many_table_lines_is_not_a_drawing(tmp_path):
 
     from bll.dwg.pdf_classify import classify_pdf
     from bll.formats.sniff import sniff
-    from ui.widgets.file_drop import sniff_fmt
+    from bll.widgets.chat_text import sniff_fmt
 
     page = _dense_task_sheet_page(tmp_path)
     if page is None:

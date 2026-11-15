@@ -10,7 +10,7 @@
   不许举例、不许说怎么填；超过 8 个字或带标点当场抛——写的人在开发机上就会看见。
 - `item_data_tip(item, text, column=0)`：表格 / 列表 / 树的**一格**上的数据悬停（那一行的出处、
   核对发现的全文、云端对象键）。格子不是控件，打不上 `tipKind` 属性，就在格子自己的数据里记一个
-  `TIP_KIND_ROLE = "data"`，`is_data_item` 读它。QTableWidgetItem / QListWidgetItem / QTreeWidgetItem /
+  `TIP_KIND_ROLE = "data"`，护栏测试读它。QTableWidgetItem / QListWidgetItem / QTreeWidgetItem /
   QStandardItem 四种都认（四家 `setData` 的参数顺序各不相同，判据只在这一处）。
 
 用户点名要回来的提示，登记在 `tests/hint_allowlist.py`（日期 + 原话），别处不许自己加回去。
@@ -74,10 +74,3 @@ def item_data_tip(item, text: str, column: int = 0) -> None:
     else:                                   # QTableWidgetItem / QListWidgetItem
         item.setToolTip(text)
         item.setData(TIP_KIND_ROLE, kind)
-
-
-def is_data_item(item, column: int = 0) -> bool:
-    """这一格的悬停是不是经 `item_data_tip` 打上的数据。"""
-    if _is_tree_item(item):
-        return item.data(column, TIP_KIND_ROLE) == "data"
-    return item.data(TIP_KIND_ROLE) == "data"

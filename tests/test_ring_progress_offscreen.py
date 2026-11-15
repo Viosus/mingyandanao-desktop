@@ -133,7 +133,8 @@ def test_footer_shows_ring_and_short_text_together_and_clears_them():
 
 
 def test_footer_zero_total_hides_and_long_names_are_shortened():
-    from ui.widgets.footer_bar import FooterBar, _shorten
+    from bll.widgets import progress_text
+    from ui.widgets.footer_bar import FooterBar
 
     bar = FooterBar()
     bar.set_progress(0, 0, "x")
@@ -141,7 +142,7 @@ def test_footer_zero_total_hides_and_long_names_are_shortened():
     bar.set_progress(1, 2, "")
     assert ps.progress_text(bar) == "正在上传　50%"
     long_name = "26.8.13山东冠鲁昌平区北七家镇歇甲庄村(A地块)带单价料单.xls"
-    short = _shorten(long_name)
+    short = progress_text.shorten(long_name)
     assert len(short) <= 18 and short.endswith(".xls") and _pictographs(short) == []
     bar.set_progress(1, 2, long_name)
     assert bar._ring_text.toolTip().endswith("（0.0 / 0.0 MB）")             # noqa: SLF001

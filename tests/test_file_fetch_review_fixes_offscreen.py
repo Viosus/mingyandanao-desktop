@@ -28,6 +28,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
+from tests import probes_pages as pp  # noqa: E402
 from tests.test_file_fetch_offscreen import (  # noqa: E402
     _drain, _fake_materialize, _Owner, _use_temp_db, _wait)
 from tests.test_folder_entry_budget import _page, _spy_refresh  # noqa: E402
@@ -59,7 +60,7 @@ def test_a_fetch_finishing_while_quitting_opens_nothing(monkeypatch, tmp_path):
     assert calls == [11], "取件照样跑完（缓存落盘）"
     assert opened == [], "正在退出：取回来不再打开"
     assert said == [first], "也不再往提示条上说话"
-    assert file_fetch.busy_keys() == frozenset()
+    assert pp.busy_keys() == frozenset()
 
 
 def test_sync_to_cloud_finishing_while_quitting_does_not_refresh(monkeypatch, tmp_path):
@@ -146,7 +147,7 @@ def test_a_then_b_then_a_again_opens_a(monkeypatch, tmp_path):
     assert opened == ["B", "A2"], "A 取回来按最后那一次打开"
     assert calls.count(1) == 1, "A 只取一次，不另起一趟"
     assert said[-1] == "又开了 A"
-    assert file_fetch.busy_keys() == frozenset()
+    assert pp.busy_keys() == frozenset()
 
 
 # ---------------------------------------------------------------- 3. 离开那一页

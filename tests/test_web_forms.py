@@ -183,7 +183,6 @@ def test_desktop_and_web_share_the_date_judgement():
     from ui.widgets import date_field
 
     assert date_field.looks_like_date is date_kind.looks_like_date
-    assert date_field.DATE_WORDS is date_kind.DATE_WORDS
 
 
 def test_desktop_form_card_uses_the_shared_helpers():
@@ -193,13 +192,6 @@ def test_desktop_form_card_uses_the_shared_helpers():
     assert chat_form.group_caption is forms.group_caption
     assert chat_form.editor_kind is forms.editor_kind
     assert chat_form.readout_caption is readout.readout_caption
-
-
-def test_desktop_form_flow_uses_the_shared_formats():
-    from activity.form_flow import FormFlowMixin
-    from bll.forms import CONTRACT_FORMATS
-
-    assert FormFlowMixin._FORMATS is CONTRACT_FORMATS            # noqa: SLF001
 
 
 def test_web_client_cannot_post_without_csrf():

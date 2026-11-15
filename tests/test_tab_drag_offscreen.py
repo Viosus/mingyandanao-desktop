@@ -150,9 +150,9 @@ def test_dragging_past_the_distance_reports_global_points_and_is_not_a_click(str
     btn = strip.tab_button("k0")
     base = _cursor_shape()
     far = _start_drag(strip, "k0")
-    assert rec.started == ["k0"] and ps.dragging_key(strip) == "k0" and strip.is_dragging()
+    assert rec.started == ["k0"] and ps.dragging_key(strip) == "k0" and ps.is_dragging(strip)
     assert not btn.isDown(), "拖起来那一刻按下态就收了"
-    assert btn.is_dragging()
+    assert ps.is_dragging(btn)
     assert rec.moved and rec.moved[-1] == ("k0", strip.mapToGlobal(far))
     assert _cursor_shape() == Qt.CursorShape.ClosedHandCursor
     assert QWidget.keyboardGrabber() is btn, "拖着的时候键盘抓在这颗签上（Esc 取消）"
@@ -163,7 +163,7 @@ def test_dragging_past_the_distance_reports_global_points_and_is_not_a_click(str
     _release(strip, outside)
     assert rec.released == [("k0", strip.mapToGlobal(outside))]
     assert rec.activated == [] and rec.cancelled == [], "拖过的那一下不是点击"
-    assert ps.dragging_key(strip) == "" and not btn.is_dragging() and not btn.isDown()
+    assert ps.dragging_key(strip) == "" and not ps.is_dragging(btn) and not btn.isDown()
     assert _cursor_shape() == base and QWidget.keyboardGrabber() is None
     # 收干净了：再普通地点一下照样是点击
     p = _at(strip, "k2")
@@ -265,7 +265,7 @@ def _cancel_by_hiding(strip, rec, far):
 
 
 def _cancel_by_disabling(strip, rec, far):
-    strip.set_drag_enabled(False)
+    ps.set_drag_enabled(strip, False)
 
 
 def _cancel_by_shell(strip, rec, far):
@@ -289,7 +289,7 @@ def test_every_cancel_path_cancels_once_and_cleans_up(how) -> None:
         how(s, rec, far)
         assert rec.cancelled == ["k0"], "取消只发一次"
         assert rec.released == []
-        assert ps.dragging_key(s) == "" and not s.is_dragging()
+        assert ps.dragging_key(s) == "" and not ps.is_dragging(s)
         assert _cursor_shape() == base, "光标还回去了"
         assert QWidget.keyboardGrabber() is None, "键盘放开了"
         assert ps.insert_marker_index(s) == -1 and s._marker.isHidden(), "插入线收掉了"
@@ -304,7 +304,7 @@ def test_every_cancel_path_cancels_once_and_cleans_up(how) -> None:
         assert rec.cancelled == ["k0"]
     finally:
         s.show()
-        s.set_drag_enabled(True)
+        ps.set_drag_enabled(s, True)
         s.close()
         _app.processEvents()
 
@@ -322,7 +322,7 @@ def test_after_a_cancel_the_next_click_works_again(strip) -> None:
 
 def test_a_disabled_strip_turns_a_long_move_back_into_a_click(strip) -> None:
     rec = _Rec(strip)
-    strip.set_drag_enabled(False)
+    ps.set_drag_enabled(strip, False)
     p = _at(strip, "k1")
     _press(strip, p)
     _move(strip, p + QPoint(QApplication.startDragDistance() + 3, 0))
@@ -478,12 +478,11 @@ def test_visible_tabs_are_filled_but_only_the_current_one_is_underlined(strip) -
 
 def test_the_split_state_paints_a_mark_like_the_window_state(strip) -> None:
     from bll.widgets.theme import T
-    from ui.widgets import line_icons
     from ui.widgets import tab_strip as ts
 
     from PySide6.QtGui import QFontMetrics
 
-    assert "split" in line_icons.ICON_NAMES
+    assert "split" in ps.icon_names()
     btn = strip.tab_button("k1")
     plain_w = btn.sizeHint().width()
     plain = btn.grab().toImage()
@@ -573,7 +572,7 @@ def test_the_ghost_follows_the_cursor_without_sitting_under_it_and_hides_on_fini
         cursor = QPoint(100, 100)
         ghost.start(tab, thumb, at=cursor)
         _app.processEvents()
-        assert ghost.is_showing() and not ps.thumbnail_shown(ghost)
+        assert ps.is_showing(ghost) and not ps.thumbnail_shown(ghost)
         pad = T.px(td.GHOST_PAD)
         assert ghost.size() == QSize(80 + 2 * pad, 28 + 2 * pad)
         assert ghost.pos() == cursor + QPoint(T.px(td.GHOST_OFFSET[0]), T.px(td.GHOST_OFFSET[1]))
@@ -592,7 +591,7 @@ def test_the_ghost_follows_the_cursor_without_sitting_under_it_and_hides_on_fini
         ghost.move_to(QPoint(300, 200))
         assert not ghost.geometry().contains(QPoint(300, 200))
         ghost.finish()
-        assert not ghost.is_showing() and td.TabDragGhost.instance() is ghost, "只藏不删"
+        assert not ps.is_showing(ghost) and td.TabDragGhost.instance() is ghost, "只藏不删"
     finally:
         ghost.finish()
 
@@ -611,7 +610,7 @@ def test_the_ghost_is_rebuilt_when_qt_has_collected_it() -> None:
     fresh = TabDragGhost.instance()
     fresh.isHidden()                                 # 新的那一扇是活的
     fresh.start(_pixmap(40, 20, "#ffffff"), at=QPoint(10, 10))
-    assert fresh.is_showing()
+    assert ps.is_showing(fresh)
     fresh.finish()
 
 
@@ -640,13 +639,13 @@ def test_the_drop_indicator_is_a_mouse_transparent_translucent_half() -> None:
         ind = td.DropIndicator(host)
         host.show()
         _app.processEvents()
-        assert not ind.is_showing() and ind.isHidden()
+        assert not ps.is_showing(ind) and ind.isHidden()
         assert ind.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         assert ind.focusPolicy() == Qt.FocusPolicy.NoFocus
         assert ind.toolTip() == "" and ind.accessibleName() == ""
         ps.show_half(ind, "left")
         gap = T.px(td.HALF_GAP)
-        assert ind.is_showing() and ind.geometry() == td.half_rect(host.rect(), "left", gap)
+        assert ps.is_showing(ind) and ind.geometry() == td.half_rect(host.rect(), "left", gap)
         assert ind.geometry().left() == 0 and ind.geometry().width() == (600 - gap) // 2
         ps.show_half(ind, "right")
         assert ind.geometry().right() == 599 and ind.geometry().left() == (600 - gap) // 2 + gap
@@ -659,10 +658,10 @@ def test_the_drop_indicator_is_a_mouse_transparent_translucent_half() -> None:
         edge = img.pixelColor(ind.geometry().left() + 1, ind.geometry().center().y())
         assert _near(edge, accent, 24), "2px 描边是强调色"
         ind.show_rect(QRect())
-        assert not ind.is_showing(), "空的矩形 = 收掉"
+        assert not ps.is_showing(ind), "空的矩形 = 收掉"
         ind.show_rect(QRect(10, 10, 50, 50))
         ind.hide_indicator()
-        assert not ind.is_showing()
+        assert not ps.is_showing(ind)
     finally:
         host.close()
 
@@ -697,7 +696,7 @@ def test_showing_the_same_spot_again_does_not_repaint_the_page_underneath() -> N
         left = QRect(0, 0, 396, 600)
         ind.show_rect(left)
         _drain()
-        assert ind.is_showing()
+        assert ps.is_showing(ind)
         page.paints = 0
         for _ in range(30):
             ind.show_rect(left)
@@ -712,7 +711,7 @@ def test_showing_the_same_spot_again_does_not_repaint_the_page_underneath() -> N
         ind.hide_indicator()
         page.raise_()
         ind.show_rect(QRect(404, 0, 396, 600))
-        assert ind.is_showing() and host.childAt(QPoint(500, 300)) is not ind
+        assert ps.is_showing(ind) and host.childAt(QPoint(500, 300)) is not ind
         kids = [w for w in host.children() if isinstance(w, QWidget)]
         assert kids[-1] is ind, "刚露出来就压在最上面"
     finally:
@@ -739,7 +738,7 @@ def test_the_window_outline_style_is_a_small_centred_window_not_a_half() -> None
         assert abs(rect.center().y() - host.rect().center().y()) <= 1
         assert rect.width() == 270 - 16 and rect.height() == round(rect.width() * td.WINDOW_ASPECT)
         ind.show_rect(rect, td.STYLE_WINDOW)
-        assert ind.is_showing() and ps.indicator_style(ind) == td.STYLE_WINDOW
+        assert ps.is_showing(ind) and ps.indicator_style(ind) == td.STYLE_WINDOW
         img = host.grab().toImage()
         accent = _token("accent.primary")
         g = ind.geometry()

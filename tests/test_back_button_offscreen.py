@@ -32,6 +32,7 @@ if str(ROOT) not in sys.path:
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
+from tests import probes_brain as pb  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -211,7 +212,7 @@ def test_back_from_a_customer_detail_returns_to_the_customer_list() -> None:
         page = win._pages["customers"]                              # noqa: SLF001
         page._exec_dialogs = False                                  # noqa: SLF001
         page._confirm_dialogs = False                               # noqa: SLF001
-        assert page.wait_idle(5000)
+        assert pb.wait_idle(page, 5000)
         assert page.new_customer()
         assert page.showing_detail()
         btn = _back_btn(win)
@@ -223,7 +224,7 @@ def test_back_from_a_customer_detail_returns_to_the_customer_list() -> None:
         assert win.current_page_key() == "customers"
         assert not page.showing_detail()
         assert win._history == history                              # noqa: SLF001
-        assert page.wait_idle(5000)
+        assert pb.wait_idle(page, 5000)
         # 列表层：这一下才回上一页
         btn.click()
         assert win.current_page_key() == "home"
@@ -238,10 +239,10 @@ def test_back_from_a_meeting_detail_returns_to_the_meeting_list() -> None:
         page = win._pages["meetings"]                               # noqa: SLF001
         page._exec_dialogs = False                                  # noqa: SLF001
         page._confirm_dialogs = False                               # noqa: SLF001
-        assert page.wait_idle(5000)
+        assert pb.wait_idle(page, 5000)
         page.open_meeting(11)
         assert page._view == "detail"                               # noqa: SLF001
-        assert page.wait_idle(5000)
+        assert pb.wait_idle(page, 5000)
         btn = _back_btn(win)
         assert btn.isEnabled()
         btn.click()

@@ -217,7 +217,8 @@ def test_relay_runs_off_the_gui_thread_with_no_gui_connects(app, monkeypatch, tm
 def test_card_sniffs_by_content_and_the_dialog_reuses_its_detail(monkeypatch, tmp_path):
     """卡片判档走 sniff（不再 pdfplumber）；「挂到哪一单」那扇窗拿卡片判好的那一行，不再判第二遍。"""
     from ui.widgets import file_drop
-    from ui.widgets.file_drop import FileDropCard, describe_file, sniff_fmt
+    from bll.widgets.chat_text import sniff_fmt
+    from ui.widgets.file_drop import FileDropCard, describe_file
 
     import bll.parsers.registry as registry
 
@@ -263,7 +264,8 @@ def test_card_sniffs_by_content_and_the_dialog_reuses_its_detail(monkeypatch, tm
 
 def test_vector_drawing_pdf_cannot_be_parsed_into_an_empty_task_sheet(tmp_path):
     """矢量图纸 PDF 有中文名、「解析入库」灰着（原先判成 pdf_text 会被当任务单解析，存出空壳）。"""
-    from ui.widgets.file_drop import _FMT_ZH, _can_parse
+    from bll.widgets.chat_text import FMT_ZH as _FMT_ZH
+    from ui.widgets.file_drop import _can_parse
 
     for fmt in ("pdf_vector", "pdf_scan_marked"):
         assert fmt in _FMT_ZH
@@ -389,7 +391,8 @@ def test_quitting_drops_the_queued_relays(app, monkeypatch, tmp_path, no_slot_er
 
 def test_a_text_file_that_talks_about_dxf_is_not_called_a_drawing(tmp_path):
     """sniff 认 DXF 只看几个词：讲 CAD 的 md 会被认成图纸。卡片要见到组码结构才叫 DXF。"""
-    from ui.widgets.file_drop import _FMT_ZH, _can_parse, sniff_fmt
+    from bll.widgets.chat_text import FMT_ZH as _FMT_ZH, sniff_fmt
+    from ui.widgets.file_drop import _can_parse
 
     md = tmp_path / "CAD通道装机指引.md"
     md.write_text("# CAD 通道\n\nDXF 的 SECTION 里有 HEADER 与 ENTITIES 两段，AutoCAD 会写 $ACADVER。\n",

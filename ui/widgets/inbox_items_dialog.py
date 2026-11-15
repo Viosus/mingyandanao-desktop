@@ -47,8 +47,8 @@ from ui.styles.loader import set_btn_role, wire_button_cursors
 # 列名、类型、来源 / 状态那两格的字、级别、哪几颗键亮（`buttons_for`）2026-10-27 挪进 `bll/inbox/custom_items.py`
 # （网页版同一份），这里转引；老名字照旧
 from bll.inbox.custom_items import (  # noqa: E402
-    ITEM_COLUMNS as _COLUMNS, KIND_CHOICES as _KINDS, KIND_ZH as _KIND_ZH, LEVELS, LIVE_STATUSES as _LIVE, NO_CONDITION,
-    SOURCE_OWN, ST_OFF as _OFF, ST_OFF_PENDING as _OFF_PENDING, ST_ON as _ON,
+    ITEM_COLUMNS as _COLUMNS, KIND_CHOICES as _KINDS, LEVELS, NO_CONDITION,
+    SOURCE_OWN, ST_OFF as _OFF, ST_ON as _ON,
 )
 
 

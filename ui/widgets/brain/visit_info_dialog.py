@@ -32,7 +32,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from bll.brain import present
 from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role, wire_button_cursors
 

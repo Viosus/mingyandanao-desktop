@@ -26,7 +26,6 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
-    QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
@@ -219,14 +218,8 @@ class CustomerPickDialog(QDialog):
 
     # ------------------------------------------------------------------ 查（测试用）
 
-    def search_box(self) -> QLineEdit:
-        return self._search
-
     def state_panel(self) -> StatePanel:
         return self._state
-
-    def row_texts(self) -> List[str]:
-        return [self._list.item(i).text() for i in range(self._list.count())]
 
     def task(self):
         return self._task

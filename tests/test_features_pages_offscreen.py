@@ -25,6 +25,7 @@ from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
 from bll.auth import features  # noqa: E402
 from bll.auth.service import Identity  # noqa: E402
+from tests import probes_brain as pb  # noqa: E402
 
 _app = QApplication.instance() or QApplication([])
 
@@ -360,12 +361,12 @@ def test_customers_page_three_doors(as_user):
     assert page._new_btn.isHidden() and page._sync_btn.isHidden()         # noqa: SLF001
     assert page._save_btn.isHidden() and page._delete_btn.isHidden()      # noqa: SLF001
     assert page.new_customer() is False
-    assert page.list_state().message() == features.hidden_said("customers.new")
+    assert pb.list_state(page).message() == features.hidden_said("customers.new")
     assert page.sync_both() == features.hidden_said("customers.sync")
-    assert page.list_state().message() == features.hidden_said("customers.sync")
+    assert pb.list_state(page).message() == features.hidden_said("customers.sync")
     assert features.hidden_said("customers.new") in page.apply_params({"focus": "new", "name": "金昌达"})
     page.delete_customer(5)
-    assert page.list_state().message() == features.hidden_said("customers.edit")
+    assert pb.list_state(page).message() == features.hidden_said("customers.edit")
     assert ca.DELETE_MENU_TEXT not in page.show_card_menu()
     # 换成全有：键回来、菜单项回来
     as_user(_ident("customers.*"))
@@ -425,13 +426,13 @@ def test_meetings_page_four_doors(as_user):
     assert page._upload_btn.isHidden()                                    # noqa: SLF001
     assert page._view_tabs.isHidden()                                     # noqa: SLF001
     assert page.start_upload() == features.hidden_said("meetings.upload")
-    assert page.list_state().message() == features.hidden_said("meetings.upload")
+    assert pb.list_state(page).message() == features.hidden_said("meetings.upload")
     assert features.hidden_said("meetings.upload") in page.apply_params({"focus": "upload"})
     assert ma.MENU_DELETE not in _texts(page.show_card_menu())
     page.rerun(11)
-    assert page.list_state().message() == features.hidden_said("meetings.rerun")
+    assert pb.list_state(page).message() == features.hidden_said("meetings.rerun")
     page.delete(11)
-    assert page.list_state().message() == features.hidden_said("meetings.delete")
+    assert pb.list_state(page).message() == features.hidden_said("meetings.delete")
     # 详情上的两颗键：摆一场已复盘的，重新生成 / 删除都不摆
     detail = page._detail                                                 # noqa: SLF001
     detail.set_meeting(_meeting())

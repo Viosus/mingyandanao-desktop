@@ -486,10 +486,3 @@ class EmptyHint(QWidget):
             self.chips.append(chip)
             layout.addWidget(chip, alignment=Qt.AlignmentFlag.AlignLeft)
         wire_button_cursors(self)
-
-
-
-
-# 兼容旧名（离屏测试与既有代码按 MessageBubble/ToolCard 引用）
-MessageBubble = MessageBlock
-ToolCard = ToolStrip

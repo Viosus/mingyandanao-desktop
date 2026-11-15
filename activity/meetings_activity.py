@@ -240,10 +240,9 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
-from PySide6.QtCore import QElapsedTimer, Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QCursor, QGuiApplication
 from PySide6.QtWidgets import (
-    QApplication,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -261,7 +260,6 @@ from activity.feature_gates import PageFeatures
 from bll.brain import audio_sniff, present
 from bll.brain import upload as recording_upload
 from bll.brain.errors import BrainError
-from bll.brain.models import ArchivePage, MeetingPage
 from bll.widgets.theme import T
 from ui.styles.loader import set_btn_role, wire_button_cursors
 from ui.widgets.arrow_marks import arrow_icon
@@ -274,7 +272,6 @@ from ui.widgets.brain.visit_detail import (
     FAILED_NO_REASON_TEXT,
     TAB_LABELS,
     VisitDetail,
-    is_imported,
 )
 from ui.widgets.brain.visit_info_dialog import (
     ACTION_CONTACT,
@@ -290,7 +287,6 @@ from ui.widgets.brain.visit_list import (
     STOPPING_LINE,
     UPLOADING_LINE,
     VisitList,
-    is_note,
     play_block_reason,
 )
 from ui.widgets.coach_mark import mark_anchor
@@ -315,12 +311,10 @@ from bll.brain.meeting_flow import (  # noqa: E402,F401
     DELETE_CONFIRM_TITLE,
     DETAIL_GONE_TEXT,
     DETAIL_LOADING,
-    FINISH_BLOCKED,
     FINISH_CONFIRM_BODY,
     FINISH_CONFIRM_OK,
     FINISH_CONFIRM_TITLE,
     FINISH_DONE,
-    FINISH_NO_AUDIO_TEXT,
     KIND_CLEAR_LABEL,
     KIND_PROMPT,
     LIST_FAILED,
@@ -337,7 +331,6 @@ from bll.brain.meeting_flow import (  # noqa: E402,F401
     NO_MATCH_TEXT,
     NO_MEETINGS_TEXT,
     PURPOSE_PROMPT,
-    RERUN_BLOCKED,
     RERUN_BUSY,
     RERUN_CHECKING,
     RERUN_CHECK_FAILED,
@@ -349,7 +342,6 @@ from bll.brain.meeting_flow import (  # noqa: E402,F401
     RERUN_HOLD_MIN_S,
     RERUN_LEFT,
     RERUN_MAYBE_RUNNING,
-    RERUN_NOTE_NOT_READY,
     RERUN_NO_TRANSCRIPT,
     RERUN_OTHER_UNSURE,
     RERUN_UNSURE,
@@ -371,9 +363,6 @@ from bll.brain.meeting_flow import (  # noqa: E402,F401
     UPLOAD_BUSY,
     UPLOAD_CANT_PREFIX,
     UPLOAD_DONE,
-    UPLOAD_FAILED_PREFIX,
-    UPLOAD_KEPT_PREFIX,
-    UPLOAD_KEPT_UNSURE_PREFIX,
     UPLOAD_KIND_OPTIONS,
     UPLOAD_KIND_PROMPT,
     UPLOAD_KIND_TITLE,
@@ -388,7 +377,6 @@ from bll.brain.meeting_flow import (  # noqa: E402,F401
     UPLOAD_STOPPING,
     UPLOAD_STOPPING_QUIT_TEXT,
     UPLOAD_STOP_ACTION,
-    UPLOAD_UNSURE_PREFIX,
     rerun_hold_s as _flow_rerun_hold_s,
     rerun_maybe_ran as _rerun_maybe_ran,
     CLEAR_CONTACT_TEXT,
@@ -1626,29 +1614,6 @@ class MeetingsActivity(PageActivity):
         """`quit_note`：它还在跑时退出，确认框说的那句（空 = 缺省那句「会等它做完」，见 brain_tasks 文件头）。"""
         return BrainTask(job, label=label, writes=writes, quit_note=quit_note,
                          client_factory=self.client_factory)
-
-    def wait_idle(self, ms: int = 3000) -> bool:
-        """测试钩子：等本页发出去的任务都跑完、信号都送到（跑完又接着发的也等）。超时返回 False。"""
-        app = QApplication.instance()
-        timer = QElapsedTimer()
-        timer.start()
-        quiet_rounds = 0
-        while quiet_rounds < 3:
-            if app is not None:
-                app.processEvents()
-            live = [t for t in list(self._tasks) if not t.isFinished()]
-            if live:
-                quiet_rounds = 0
-                for t in live:
-                    t.wait(10)
-            else:
-                quiet_rounds += 1
-            if timer.elapsed() > ms:
-                return False
-        if app is not None:
-            for _ in range(3):
-                app.processEvents()
-        return not [t for t in list(self._tasks) if not t.isFinished()]
 
     # ================================================================== 列表
 
@@ -4082,18 +4047,6 @@ class MeetingsActivity(PageActivity):
             self._load_detail(quiet=True)
 
     # ================================================================== 查（测试与截图用）
-
-    def current_view(self) -> str:
-        return self._view
-
-    def list_state(self) -> StatePanel:
-        return self._list_state
-
-    def detail_state(self) -> StatePanel:
-        return self._detail_state
-
-    def search_box(self) -> QLineEdit:
-        return self._search
 
     def items(self) -> List[Any]:
         return list(self._items)
