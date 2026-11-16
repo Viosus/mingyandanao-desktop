@@ -36,6 +36,18 @@
   `_for_params`）。
 花钱：知识库每变一次约「组数 × review_runs」次强模型调用（锦绣前程那页约 16 组 × 2），每一单零模型。
 纯 bll、零 Qt；模型调用只在 `extract` / `verify_group` 里。
+
+2026-11-15「填设备参数」问卷（`bll/inbox/plant_answers.py`）
+-------------------------------------------------------
+- 问卷记下的答案在公司知识「本厂设备参数（问卷记下的）」那一页，规整的「名字：值」由程序写出、读回，**不交给模型复核**，
+  直接盖在知识库读出的参数表上（`overlay`；两边都写了的以问卷为准）。那一页不进给模型复核的资料（`_for_params`），
+  也不算进「知识库变没变」（`ensure` 只看别的页）：答一题不会让整张表重新问一遍模型，零模型换上新答案。
+  模型用不上（演示模式、没配齐）时问卷答案照样生效。
+- 参数表多了几格（骨架 `plant.example.yaml`：每台设备的软上限、厚度、薄玻璃、镀膜玻璃、半钢化、几银 Low-E、高压釜宽、
+  成品最厚、整片最重、单片最重、3C 证书范围），`SPEC_VERSION` 加到 4，各家存着的参数表重读一次。
+- 每格多了「名字」（`Slot.label`，问卷页上「名字：值」的那个名字）、「问法」（`ask`）、「第几批」（`batch`：1 = 第一批就问）。
+- 逐片判多给 `capability.judge_line` 四样：磨边是不是精磨四边、马克那一项（3C 证书范围用）、加工要求里写的孔径、
+  这一片的弯钢半径（编号 / 规格里写的「R1500」）。
 """
 
 from __future__ import annotations
@@ -57,7 +69,8 @@ _log = logging.getLogger(__name__)
 
 #: 存进读后记录那张表的版本（骨架 / 提示词 / 闸门改了、老的参数表要作废时加一）
 #: 2 = 2026-10-19 第二版：程序解析 + 逐组复核两遍（第一版整页让模型读的那份作废）
-SPEC_VERSION = 3
+#: 4 = 2026-11-15 参数表多了软上限、厚度、重量、3C 证书范围这些格，问卷答案盖在上面（`overlay`）
+SPEC_VERSION = 4
 KEY_PREFIX = "cap-plant-"
 #: 设置的代码层缺省（`config/inbox.example.yaml` 的 `capability.review_rows` / `review_model` / `review_runs` 同值）
 DEFAULTS = {"review_rows": True, "review_model": "", "review_runs": 2}
@@ -92,8 +105,14 @@ def enabled(settings: dict | None) -> bool:
 class Slot:
     path: str            # equipment.temper_flat.params.max_long / equipment.temper_flat.present / raw_glass.thicknesses_mm
     title: str           # 平钢化炉最大长边
-    unit: str = ""       # mm / 张 / 空 = 是 / 否
+    unit: str = ""       # mm / 张 / kg / ㎡ / 空 = 是 / 否
     kind: str = "number"  # number / flag / list
+    #: 规整写法里的名字（2026-11-15）：设备的参数是不带设备名的那一截（「最大长边」），别的格就是 title
+    label: str = ""
+    #: 问卷里怎么问（`plant.example.yaml` 每格的 ask；设备以外的格写在这里）
+    ask: str = ""
+    #: 1 = 第一批就问；2 = 单子用到了再问
+    batch: int = 2
 
 
 #: 随包模板 `plant.example.yaml` 里这四份清单填的是**样例值**（原片厚度、PVB / SGP 单张、中空层），不是哪家厂的。
@@ -122,15 +141,32 @@ def template_plant() -> dict:
         return {}
 
 
+def _fixed(path: str, title: str, unit: str, kind: str, ask: str, batch: int = 2) -> Slot:
+    return Slot(path, title, unit, kind, label=title, ask=ask, batch=batch)
+
+
 _FIXED_SLOTS = (
-    Slot("raw_glass.thicknesses_mm", "原片常用厚度", "mm", "list"),
-    Slot("interlayer.pvb_mm", "PVB 单张厚度", "mm", "list"),
-    Slot("interlayer.sgp_mm", "SGP 单张厚度", "mm", "list"),
-    Slot("interlayer.max_stack", "胶片最多叠几张", "张", "number"),
-    Slot("insulating.spacer_mm", "中空层厚度", "mm", "list"),
-    Slot("insulating.spacer_max_mm", "中空层最大厚度", "mm", "number"),
-    Slot("coating.own_line", "厂里有没有自己的镀膜线", "", "flag"),
-    Slot("coating.temper_after_coat_outsource", "先钢化后镀膜是不是外协", "", "flag"),
+    _fixed("raw_glass.thicknesses_mm", "原片常用厚度", "mm", "list", "厂里常备的原片有哪几种厚度（毫米，比如 4、5、6、8、10、12）？", 1),
+    _fixed("interlayer.pvb_mm", "PVB 单张厚度", "mm", "list", "PVB 胶片常用哪几种单张厚度（毫米，比如 0.38、0.76、1.52）？"),
+    _fixed("interlayer.sgp_mm", "SGP 单张厚度", "mm", "list", "SGP 胶片常用哪几种单张厚度（毫米）？"),
+    _fixed("interlayer.max_stack", "胶片最多叠几张", "张", "number", "一道胶最多能叠几张胶片？"),
+    _fixed("insulating.spacer_mm", "中空层厚度", "mm", "list", "中空层常做哪几种厚度（毫米，比如 9、12、16、20）？", 1),
+    _fixed("insulating.spacer_max_mm", "中空层最大厚度", "mm", "number", "中空层最厚能做多厚（毫米）？", 1),
+    _fixed("coating.own_line", "厂里有没有自己的镀膜线", "", "flag", "厂里有没有自己的镀膜线（有 / 没有）？", 1),
+    _fixed("coating.temper_after_coat_outsource", "先钢化后镀膜是不是外协", "", "flag",
+           "要先钢化后镀膜的单子，是不是一律外协（是 / 不是）？", 1),
+    # 2026-11-15：单片最重、3C 证书范围（`capability._weight` / `_ccc`）
+    _fixed("handling.max_weight_kg", "单片最大重量", "kg", "number",
+           "厂里最重能做多重的一片（上片台、吊具里最弱的那一样，公斤或吨）？", 1),
+    _fixed("ccc.has_cert", "3C 证书", "", "flag", "厂里的钢化、夹层有没有 3C 证书（有 / 没有）？", 1),
+    _fixed("ccc.tempered_t6_max_area_m2", "6 毫米及以下钢化 3C 最大展开面积", "㎡", "number",
+           "3C 证书附件上，6 毫米及以下钢化玻璃批准的最大展开面积是多少平方米？", 1),
+    _fixed("ccc.tempered_t12_max_area_m2", "6 到 12 毫米钢化 3C 最大展开面积", "㎡", "number",
+           "3C 证书附件上，6 到 12 毫米钢化玻璃批准的最大展开面积是多少平方米？", 1),
+    _fixed("ccc.tempered_over12_max_area_m2", "12 毫米以上钢化 3C 最大展开面积", "㎡", "number",
+           "3C 证书附件上，12 毫米以上钢化玻璃批准的最大展开面积是多少平方米？", 1),
+    _fixed("ccc.laminated_min_total_mm", "夹层 3C 最小总厚", "mm", "number",
+           "3C 证书附件上，夹层玻璃批准的最小总公称厚度是多少毫米？", 1),
 )
 
 
@@ -142,11 +178,18 @@ def catalog(plant: dict | None = None) -> list[Slot]:
         if not isinstance(eq, dict):
             continue
         name = str(eq.get("name") or eq_key)
-        out.append(Slot(f"equipment.{eq_key}.present", f"{name}：有没有这台设备", "", "flag"))
+        out.append(Slot(f"equipment.{eq_key}.present", f"{name}：有没有这台设备", "", "flag", label="有没有这台设备",
+                        ask=f"厂里有没有{name}（有 / 没有 / 不确定）？", batch=1))
         for key, raw in (eq.get("params") or {}).items():
-            label = str((raw or {}).get("label") or key) if isinstance(raw, dict) else str(key)
-            unit = str((raw or {}).get("unit") or "") if isinstance(raw, dict) else ""
-            out.append(Slot(f"equipment.{eq_key}.params.{key}", f"{name}{label}", unit, "number" if unit else "flag"))
+            cell = raw if isinstance(raw, dict) else {}
+            label = str(cell.get("label") or key)
+            unit = str(cell.get("unit") or "")
+            try:
+                batch = 1 if int(cell.get("batch") or 2) == 1 else 2
+            except (TypeError, ValueError):
+                batch = 2
+            out.append(Slot(f"equipment.{eq_key}.params.{key}", f"{name}{label}", unit, "number" if unit else "flag",
+                            label=label, ask=str(cell.get("ask") or ""), batch=batch))
     return out
 
 
@@ -246,8 +289,12 @@ def gate(raw, slots, knowledge: str) -> tuple[dict, dict, list[str]]:
                 except (TypeError, ValueError):
                     ok = False
                     break
-                if _num_text(f) not in quote and _num_text(f).rstrip("0").rstrip(".") not in quote \
-                        and str(v).strip() not in quote:
+                # 公斤的格原文常写吨（「整片重量不超过 10 吨」→ 10000，2026-11-15）：这一种换算认
+                spelled = [_num_text(f), _num_text(f).rstrip("0").rstrip("."), str(v).strip()]
+                if slot.unit == "kg" and f >= 1000:
+                    spelled.append(_num_text(f / 1000) + "吨")
+                    spelled.append(_num_text(f / 1000) + " 吨")
+                if not any(t and t in quote for t in spelled):
                     ok = False
                     break
                 cleaned.append(int(f) if f == int(f) else f)
@@ -322,7 +369,8 @@ def _group_title(group: str, plant: dict) -> str:
     eq = (plant.get("equipment") or {}).get(group)
     if isinstance(eq, dict):
         return str(eq.get("name") or group)
-    return {"raw_glass": "原片", "interlayer": "胶片", "insulating": "中空层", "coating": "镀膜"}.get(group, group)
+    return {"raw_glass": "原片", "interlayer": "胶片", "insulating": "中空层", "coating": "镀膜",
+            "handling": "单片最重", "ccc": "3C 证书"}.get(group, group)
 
 
 def _shown(value) -> str:
@@ -429,7 +477,7 @@ def extract(knowledge: str, settings: dict, *, should_stop=None, cfg: dict | Non
     slots = catalog(plant)
     if not slots or not str(knowledge or "").strip():
         return None, "没有参数表骨架或知识库是空的", False
-    parsed = plant_parse.parse(knowledge, [s.path for s in slots])
+    parsed = plant_parse.parse(knowledge, [s.path for s in slots], slots=slots)
     raw = {"values": [{"path": p, "value": v, "quote": parsed.quotes.get(p, "")} for p, v in parsed.values.items()]}
     program, pquotes, dropped = gate(raw, slots, knowledge)
     model = review_model(settings)
@@ -505,12 +553,14 @@ def _for_params(pages) -> list:
         from bll.knowledge.doc_digest import REF_HEAD
     except Exception:  # noqa: BLE001
         REF_HEAD = "拖进来的文件："
+    from bll.inbox.plant_answers import is_answer_page
+
     out = []
     for pg in pages or []:
         title = str(getattr(pg, "title", "") or "").strip()
         ref = str(getattr(pg, "source_ref", "") or "")
-        if title.endswith(("（要点）", "(要点)")) or ref.startswith(REF_HEAD):
-            continue
+        if title.endswith(("（要点）", "(要点)")) or ref.startswith(REF_HEAD) or is_answer_page(pg):
+            continue                    # 问卷那一页另走 `overlay`，不交给模型复核
         out.append(pg)
     return out
 
@@ -536,39 +586,72 @@ def knowledge_text(settings: dict, *, conn=None, pages=None) -> tuple[str, list]
 def ensure(conn, settings: dict, pages, ai_ready: bool, *, should_stop=None, cfg: dict | None = None) -> tuple[dict | None, str]:
     """这一轮用的参数表：存着的那一份对应的知识库版本没变就用它；变了（或还没有）且模型用得上，就读一次知识库、存下来。
     回 (记录, 没读成时的一句)。知识库里一页都挑不出：存一份空的（`no_knowledge`），下次知识库变了再读。"""
+    from bll.inbox import plant_answers
     from bll.inbox.service import knowledge_version
 
     if not enabled(settings):
         return None, ""
-    version = knowledge_version(pages)
+    # 问卷那一页不算进「知识库变没变」：答一题只换答案（零模型），不让整张表重新问一遍模型
+    base_pages = [pg for pg in pages or [] if not plant_answers.is_answer_page(pg)]
+    version = knowledge_version(base_pages)
+    answers, _aquotes, aversion = plant_answers.effective(pages, catalog())
     record = stored(conn)
+
+    def with_answers(rec: dict) -> dict:
+        fresh = overlay(rec, answers, aversion)
+        store(conn, fresh, settings)
+        return fresh
+
     if record is not None and str(record.get("knowledge") or "") == version:
         # 同一版知识库已经读过（读成了、知识库里没有、或模型回的不能用——那种重来多半一样）：不再问，知识库变了才再读；
         # 一时没成（连不上、限流、停了）的那种不存，所以到不了这里
+        if str(record.get("answers_version") or "") != aversion:
+            return with_answers(record), ""
         return record, ""
     if not ai_ready:
+        if record is None and answers:
+            return with_answers({"ok": False, "knowledge": "", "pages": []}), ""
+        if record is not None and str(record.get("answers_version") or "") != aversion:
+            return with_answers(record), ""
         return record, ""
-    text, included = knowledge_text(settings, conn=conn, pages=pages)
+    text, included = knowledge_text(settings, conn=conn, pages=base_pages)
     if not text.strip():
-        fresh = {"ok": False, "no_knowledge": True, "knowledge": version, "pages": []}
-        store(conn, fresh, settings)
-        return fresh, ""
+        return with_answers({"ok": False, "no_knowledge": True, "knowledge": version, "pages": []}), ""
     got, why, transient = extract(text, settings, should_stop=should_stop, cfg=cfg)
     if got is None:
+        if record is not None and str(record.get("answers_version") or "") != aversion:
+            return with_answers(record), why or "参数表这次没读成"
         return record, why or "参数表这次没读成"
     got["knowledge"] = version
     got["pages"] = list(included)
+    got = overlay(got, answers, aversion)
     if got.get("ok") or not transient:
         store(conn, got, settings)
     return got, ""
 
 
 def record_tag(record: dict | None) -> str:
-    """指纹里参数表那一截：参数表换了（知识库变了、第一次读出来）列着的单都要重算一遍（零模型）。没有回空串。"""
+    """指纹里参数表那一截：参数表换了（知识库变了、第一次读出来、问卷答案变了）列着的单都要重算一遍（零模型）。没有回空串。"""
     if not isinstance(record, dict) or not record.get("ok"):
         return ""
-    body = json.dumps(record.get("values") or {}, ensure_ascii=False, sort_keys=True)
+    body = json.dumps([record.get("values") or {}, record.get("answers") or {}], ensure_ascii=False, sort_keys=True)
     return "p" + hashlib.sha1(body.encode("utf-8")).hexdigest()[:10]
+
+
+def overlay(record: dict, answers: dict, version: str) -> dict:
+    """把问卷答案盖在知识库读出的参数表上（2026-11-15）：两边都写了的以问卷为准；只有问卷答案也是一张能用的表
+    （模型用不上、知识库里没有工艺资料的厂照样能判）。`record["values"]` 仍是知识库读出、复核过的那一份，答案另放 `answers`。"""
+    out = dict(record or {})
+    base = dict(out.get("values") or {}) if out.get("ok") else {}
+    out["answers"] = dict(answers or {})
+    out["answers_version"] = version
+    if answers:
+        out["ok"] = True
+        out.setdefault("values", base)
+        out["plant"] = fill(template_plant(), {**base, **answers})
+    elif out.get("ok"):
+        out["plant"] = fill(template_plant(), base)
+    return out
 
 
 # ---------------------------------------------------------------- 逐片判
@@ -604,10 +687,37 @@ class Review:
 
 
 def _flag_item(items, key: str) -> bool:
+    return _item_value(items, key).startswith("是")
+
+
+def _item_value(items, key: str) -> str:
+    """收件清单里某一项的值（没有这一项、没收到回空串）。"""
     for r in items or []:
         if getattr(getattr(r, "spec", None), "key", "") == key:
-            return str(getattr(r, "value", "") or "").strip().startswith("是")
-    return False
+            return str(getattr(r, "value", "") or "").strip()
+    return ""
+
+
+#: 加工要求里写的孔径：「Φ6」「φ12mm」「Ø8」「孔径 6」「孔径为 10」（2026-11-15，`capability` 比最小孔径）
+_HOLE_RE = re.compile(r"(?:[Φφ∅ØøΦ]\s*|孔径\s*(?:为|是|:|：)?\s*)(\d+(?:\.\d+)?)")
+#: 弯钢半径：「R1500」「R=2300」（前面紧挨着字母或数字的不算——「12AR」「125R」）
+_RADIUS_RE = re.compile(r"(?<![A-Za-z0-9])R\s*=?\s*(\d{3,6}(?:\.\d+)?)")
+
+
+def hole_dias(texts) -> list[float]:
+    out: list[float] = []
+    for t in texts or ():
+        for m in _HOLE_RE.finditer(unicodedata.normalize("NFKC", str(t or ""))):
+            v = float(m.group(1))
+            if 0 < v < 1000:
+                out.append(v)
+    return out
+
+
+def radius_of(*texts) -> float | None:
+    """一片玻璃的弯钢半径（编号、尺寸那一格、规格里写的 R 几）；几处写的不一样不猜，回 None。"""
+    got = {float(m.group(1)) for t in texts for m in _RADIUS_RE.finditer(unicodedata.normalize("NFKC", str(t or "")))}
+    return got.pop() if len(got) == 1 else None
 
 
 def _texts(data, said) -> list[str]:
@@ -738,7 +848,11 @@ def review(data, items, pieces, record: dict | None, cap=None, *, said=()) -> Re
         out.note = "知识库里没有挑得出的工艺资料" if isinstance(record, dict) and record.get("no_knowledge") \
             else "参数表还没从知识库里读出来"
     shape, drill = _flag_item(items, "shape"), _flag_item(items, "cnc")
-    coat_after = capability.coat_after_temper_in(_texts(data, said), plant)
+    texts = _texts(data, said)
+    coat_after = capability.coat_after_temper_in(texts, plant)
+    fine_edge = _item_value(items, "edge").startswith("精磨")
+    mark = _item_value(items, "mark")
+    holes = hole_dias(texts)
     by_product: dict = {}
     for g in getattr(cap, "groups", None) or []:
         by_product.setdefault(norm_text(g.config), g)
@@ -755,8 +869,10 @@ def review(data, items, pieces, record: dict | None, cap=None, *, said=()) -> Re
         p = group[0]
         name = _best_name(group, specs)
         spec = specs[name] if name in specs else capability.glass_spec.read(name)
+        radius = radius_of(*[f"{q.no} {q.text} {q.name}" for q in group])
         line = capability.judge_line(spec, p.width, p.height, plant, shape=shape, drill=drill,
-                                     coat_after_temper=coat_after)
+                                     coat_after_temper=coat_after, fine_edge=fine_edge, mark=mark, holes=holes,
+                                     radius=radius)
         status, reasons = line.status, list(line.reasons)
         for n in line.needs:
             if n.title not in needs:
@@ -811,4 +927,5 @@ def review_said(rv: Review | None) -> dict | None:
 
 __all__ = ["SPEC_VERSION", "DEFAULTS", "NO_ROWS", "Slot", "Review", "RowReview", "enabled", "template_plant", "catalog",
            "catalog_text", "gate", "fill", "extract", "verify_group", "review_model", "review_runs", "stored", "store",
-           "ensure", "record_tag", "review", "review_said", "plant_key", "knowledge_text", "STATUS_ZH"]
+           "ensure", "record_tag", "overlay", "review", "review_said", "plant_key", "knowledge_text", "STATUS_ZH",
+           "hole_dias", "radius_of"]

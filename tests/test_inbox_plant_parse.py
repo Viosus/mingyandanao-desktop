@@ -73,7 +73,10 @@ def table():
 def test_every_parsed_cell_passes_the_gate_and_the_counts_are_pinned(table) -> None:
     parsed, values, _quotes, dropped = table
     assert dropped == [] and set(values) == set(parsed.values)
-    assert len(values) == 61, "改了解析器要么这里跟着改、要么说清少了哪一格"
+    # 63 = 2026-11-15 多读两格：「高压釜 22000×3800」的宽、「半径 2300～100000」的最大半径
+    assert len(values) == 63, "改了解析器要么这里跟着改、要么说清少了哪一格"
+    assert values["equipment.laminating.params.autoclave_short"] == 3800
+    assert values["equipment.temper_bent.params.radius_max"] == 100000
 
 
 def test_device_lines_are_read_cell_by_cell(table) -> None:

@@ -528,6 +528,8 @@ BLL_MESSAGE_MODULES: tuple[str, ...] = (
     "bll/formats/to_folder.py",
     # 2026-11-08 知识库文件夹、标签与原件：分类动作的结果句、原件那一格与「原件没存上」、整理分类没成的原因
     "bll/knowledge/classify.py", "bll/knowledge/originals.py", "bll/knowledge/sorting.py",
+    # 2026-11-15 填设备参数：记下回答那一句印在确认卡与工具条上
+    "bll/inbox/plant_answers.py",
 )
 
 

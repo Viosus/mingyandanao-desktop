@@ -171,16 +171,17 @@ def test_process_review_judges_the_row_without_a_size_on_its_own(tmp_path) -> No
         for key, cell in (eq.get("params") or {}).items():
             if not isinstance(cell, dict):
                 continue
-            if key.startswith("max_") or key == "confirm_long":
-                cell["value"] = 6000
-            elif key.startswith("min_") or key in ("radius_min", "hole_min"):
+            if key.startswith("min_") or key in ("radius_min", "hole_min", "thin_below_mm"):
                 cell["value"] = 1
             elif key == "thickness_min":
                 cell["value"] = 3
             elif key == "thickness_max":
                 cell["value"] = 25
+            elif key == "max_plies":
+                cell["value"] = 10
             else:
-                cell["value"] = 10 if cell.get("unit") else True
+                # 上限（含 2026-11-15 加的软上限、高压釜、成品最厚、最重）一律 6000，开关都能
+                cell["value"] = 6000 if cell.get("unit") else True
     assert pr.store(conn, {"ok": True, "plant": plant, "values": {"x": 1}, "quotes": {}, "knowledge": "k"}, inbox_settings())
     rows = {r.no: r for r in service.evaluate(conn, oid, plant={}).review.rows}
     assert rows["BL-1"].status_zh == "能做"

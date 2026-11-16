@@ -42,6 +42,7 @@ from bll.ai import inbox_tools as _inbox_tools
 from bll.ai import kb_tools as _kb_tools
 from bll.ai import library_tools as _library_tools
 from bll.ai import memory_tools as _memory_tools
+from bll.ai import plant_tools as _plant_tools
 from bll.ai import rule_learn_tools as _rule_learn_tools
 from bll.ai import web_tools as _web_tools
 from bll.check.focus import ASPECT_KEYS as _CHECK_ASPECTS
@@ -2227,6 +2228,40 @@ for _spec in (
     TOOLS[_spec.name] = _spec
 
 
+# ---------------------------------------------------------------- 填设备参数（2026-11-15，`bll/ai/plant_tools.py`）
+# 用户「ai引导填设备参数的工作是要做的」→ 先联网调研、再拍板：答案存公司知识那一页，工艺审核直接用；数由程序换算、判（铁律 1）
+
+for _spec in (
+    ToolSpec("plant_params",
+             "看设备参数表（只读）：每一格现在是什么、从哪来（问卷记下的 / 知识库里写的 / 还没填）、第一批还是第二批问、"
+             "该怎么问、path 是什么（plant_answer 照抄 path）。缺省只列还没填的；问之前先调它，别凭记忆编格子",
+             _p({"batch": {"type": "string", "description": "1 = 第一批（三台热端设备、Low-E、3C 证书这些多数单子都会撞上的）/ "
+                                                          "2 = 第二批（单子用到了再问）/ 不填 = 全部"},
+                 "only_missing": {"type": "boolean", "description": "缺省 true：只列还没填的；false = 填过的也列出来（复述确认时用）"},
+                 "device": {"type": "string", "description": "只看某一台设备（名字里的字，比如「钢化」「夹胶」），可空"}}),
+             _plant_tools.plant_params, True),
+    ToolSpec("plant_answer",
+             "把厂里的回答记进公司知识「本厂设备参数（问卷记下的）」那一页（AI收件箱工艺审核直接按它判）。"
+             "value 照用户原话交：数可以带单位（米、厘米、公斤、吨、平方米，程序换成表上的单位），不限写「不限」，"
+             "能不能写「能 / 不能」「有 / 没有」，几个数写成列表或「4、6、8」；说不清的不要记、不要替他估。"
+             "第一次记（那一页还没建）直接执行；之后改那一页要用户确认。几个回答攒在一起一次交",
+             _p({"answers": {"type": "array", "items": {"type": "object", "properties": {
+                 "path": {"type": "string", "description": "plant_params 交回的 path"},
+                 "value": {"description": "用户的回答（数 / 带单位的数 / 能不能 / 不限 / 几个数；「清掉」= 这一格作废）"}},
+                 "required": ["path", "value"]}}}, ["answers"]),
+             _plant_tools.plant_answer, False, preview=_plant_tools.preview_plant_answer,
+             asks=_plant_tools.plant_answer_asks),
+    ToolSpec("plant_backtest",
+             "拿最近做完的单子（文件夹里放了已制合同的）按现在的设备参数逐片重判（只读）：列出判成外协 / 要确认 / 判断不了的片、"
+             "还缺哪几格、每种玻璃厂里做过的最大一片。厂里做过的却判成外协，多半是参数填小了；系统里不记哪几片外协，"
+             "要问用户对着外协单说是填错了还是那一片本来就外协了",
+             _p({"days": {"type": "integer", "description": "看最近几天放了已制合同的单，缺省 180"},
+                 "limit": {"type": "integer", "description": "最多看几单，缺省 30，最多 60"}}),
+             _plant_tools.plant_backtest, True),
+):
+    TOOLS[_spec.name] = _spec
+
+
 # ---------------------------------------------------------------- 工具按需分组（2026-10-06）
 #
 # 由来：用户「对话工具按需分组是要做的」「现在比较重要的是做一个固定开销的瘦身」，并拍板
@@ -2308,6 +2343,11 @@ TOOL_GROUPS: dict[str, tuple[str, str, tuple[str, ...]]] = {
                    "拿员工开的合同和明言大脑转出的逐格对照、按草稿规则试转并拿样本库回归（草稿不进规则库）、"
                    "存 / 列 / 删规则样本（一单的原件 + 员工开的那份）",
                    ("contract_diff", "rule_trial", "rule_sample_list", "rule_sample_add", "rule_sample_delete")),
+    # 2026-11-15：明言AI 引导填设备参数（`bll/ai/plant_tools.py`；「填设备参数」工作模式一开始就开着这一组）
+    "plant": ("设备参数",
+              "看设备参数表哪几格还没填、把厂里的回答记进公司知识（AI收件箱工艺审核按它判能不能做、要不要外协）、"
+              "拿做完的单子回测参数填得对不对",
+              ("plant_params", "plant_answer", "plant_backtest")),
 }
 
 #: 维护模式对话开轮就打开的组（它本来就是来管规矩的）
@@ -2405,7 +2445,9 @@ TOOL_VIEW: dict[str, str] = {
                                 "kb_page_update", "kb_page_hide", "kb_page_delete", "kb_page_confirm",
                                 # 2026-11-08 知识库文件夹、标签与原件（计划第七节）
                                 "kb_folder_list", "kb_folder_create", "kb_folder_edit", "kb_page_classify",
-                                "kb_file_import")},
+                                "kb_file_import",
+                                # 2026-11-15 填设备参数：读知识库里写的设备参数、往公司知识那一页里记回答
+                                "plant_params", "plant_answer")},
     **{n: "rules.hidden" for n in ("skill_propose", "skill_check", "skill_list", "skill_get", "skill_confirm",
                                    "skill_reject", "skill_close", "skill_reopen", "skill_update", "skill_delete",
                                    "inbox_rule_draft", "inbox_rule_save", "normalize_list", "normalize_add",

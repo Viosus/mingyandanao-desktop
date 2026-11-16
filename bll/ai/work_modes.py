@@ -3,7 +3,8 @@
 
 一个工作模式 = 一个对话怎么干活：叫什么、给模型的几句指令、一开始就开着哪几组工具、要不要全程用强模型。
 
-- **随程序发的三个**（`builtins()`）：普通对话（normal）、总结规则（rule_learn）、维护模式（maintenance，要维护口令）。
+- **随程序发的四个**（`builtins()`）：普通对话（normal）、总结规则（rule_learn）、填设备参数（plant，2026-11-15）、
+  维护模式（maintenance，要维护口令）。填设备参数的指令写在「## 工作模式：plant」那一节（读不到用 `PLANT_FALLBACK`）。
   总结规则的指令写在 `config/prompt_chat.md` 的「## 工作模式：rule_learn」那一节（`chat_service.split_prompt` 把它
   拆出来，只在这个模式下发给模型）；那一节读不到（数据盘上的覆盖文件是老的）时用 `RULE_LEARN_FALLBACK`。
   维护模式那一句照旧在 `chat_service.build_system_prompt_ex` 里（口令、按全册挑规则那两件也照旧）。
@@ -40,6 +41,8 @@ _LOG = logging.getLogger(__name__)
 
 NORMAL = "normal"
 RULE_LEARN = "rule_learn"
+#: 2026-11-15「填设备参数」：明言AI 照设备参数表一项一项问，答案记进公司知识（`bll/ai/plant_tools.py`）
+PLANT = "plant"
 MAINTENANCE = "maintenance"
 #: 人建的模式在 chat_sessions.mode 里的写法：custom:<form_drafts 的编号>
 CUSTOM_PREFIX = "custom:"
@@ -58,6 +61,13 @@ RULE_LEARN_FALLBACK = ("本对话是「总结规则」：用户会放进一单�
 #: 抄成文字、员工那份 Excel 要 excel_read 细看——不开着的话第一件事就是 open_tools 绕一轮，工具表一变后面那几次调用
 #: 整段丢前缀缓存（百炼把工具表排在系统提示前面，见 `tool_groups.carry_turns` 那条实测）
 RULE_LEARN_GROUPS = ("rule_learn", "knowledge", "files")
+
+#: 「填设备参数」的指令，提示词文件里「## 工作模式：plant」那一节读不到时用
+PLANT_FALLBACK = ("本对话是「填设备参数」：照设备参数表（plant_params）一项一项问厂里的人，回答用 plant_answer 记进公司知识，"
+                  "AI收件箱的工艺审核按它判一单能不能做、要不要外协。先问第一批，一次问两三题；说不清的不记、不替他估；"
+                  "问完念一遍请他确认，再用 plant_backtest 拿做完的单子回测。")
+#: 「填设备参数」一开始就开着的组
+PLANT_GROUPS = ("plant",)
 
 
 @dataclass(frozen=True)
@@ -84,6 +94,7 @@ def builtins() -> list[WorkMode]:
 
     return [WorkMode(NORMAL, "普通对话"),
             WorkMode(RULE_LEARN, "总结规则", groups=RULE_LEARN_GROUPS, strong=True),
+            WorkMode(PLANT, "填设备参数", groups=PLANT_GROUPS, strong=True),
             WorkMode(MAINTENANCE, "维护模式", groups=tuple(MAINTENANCE_GROUPS))]
 
 
@@ -146,7 +157,7 @@ def can_change(mode: WorkMode, me: str | None = None) -> bool:
 def normalize_key(key) -> str:
     """认得的模式写法原样回去，认不得的一律当普通对话。"""
     text = str(key or "").strip()
-    if text in (NORMAL, RULE_LEARN, MAINTENANCE):
+    if text in (NORMAL, RULE_LEARN, PLANT, MAINTENANCE):
         return text
     if re.fullmatch(r"custom:\d+", text):
         return text
@@ -235,7 +246,12 @@ def _shown_builtins() -> list[WorkMode]:
         rules_ok = limits.can_view_rules() and features.allowed("kb.skills")
     except Exception:  # noqa: BLE001 - 判不出来就当看得见
         rules_ok = True
-    return [m for m in builtins() if rules_ok or m.key != RULE_LEARN]
+    try:
+        # 「填设备参数」的答案记进公司知识：看不到公司知识库、岗位用不了知识库的人不摆（2026-11-15）
+        kb_ok = not limits.has("kb.hidden") and features.allowed("kb")
+    except Exception:  # noqa: BLE001
+        kb_ok = True
+    return [m for m in builtins() if (rules_ok or m.key != RULE_LEARN) and (kb_ok or m.key != PLANT)]
 
 
 def available(conn, owner: str | None = None) -> tuple[list[WorkMode], str]:
@@ -274,6 +290,8 @@ def prompt_block(mode: WorkMode, guides: dict | None = None) -> str:
     text = mode.instructions
     if mode.key == RULE_LEARN:
         text = str((guides or {}).get(RULE_LEARN) or "").strip() or RULE_LEARN_FALLBACK
+    elif mode.key == PLANT:
+        text = str((guides or {}).get(PLANT) or "").strip() or PLANT_FALLBACK
     head = f"【本对话的工作模式：{mode.name}】"
     return f"{head}\n{text}" if text else head
 

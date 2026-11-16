@@ -22,12 +22,13 @@ def _filled(**over) -> dict:
         eq["present"] = True
         for key, p in (eq.get("params") or {}).items():
             if capability.is_todo(p.get("value")):
-                if key.startswith("min") or key in ("radius_min", "hole_min"):
+                # 2026-11-15 加的格：带单位的照「上限给大、下限给小」铺，「几毫米及以下算薄玻璃」给 1（没有一片算薄玻璃）
+                if key == "thin_below_mm":
                     p["value"] = 1
-                elif key.startswith("max") or key.endswith("_long"):
+                elif key.startswith("min") or key.endswith("_min"):
+                    p["value"] = 1
+                elif p.get("unit"):
                     p["value"] = 10000
-                elif key == "max_plies":
-                    p["value"] = 5
                 else:
                     p["value"] = True
     for path, value in over.items():

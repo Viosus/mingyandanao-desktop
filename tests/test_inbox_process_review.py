@@ -60,18 +60,14 @@ def _filled_plant() -> dict:
             if not isinstance(cell, dict):
                 continue
             unit = str(cell.get("unit") or "")
-            if key.startswith("max_"):
-                cell["value"] = 6000
+            special = {"thickness_min": 3, "thickness_max": 25, "thin_below_mm": 1, "hole_min": 1, "max_plies": 10}
+            if key in special:
+                cell["value"] = special[key]
             elif key.startswith("min_") or key == "radius_min":
                 cell["value"] = 200
-            elif key == "thickness_min":
-                cell["value"] = 3
-            elif key == "thickness_max":
-                cell["value"] = 25
-            elif key == "confirm_long":
-                cell["value"] = 6000           # 不低于最大长边就永远不触发
             elif unit:
-                cell["value"] = 10
+                # 上限一律 6000（软上限 confirm_* 不低于最大值就永远不触发；2026-11-15 加的高压釜、成品最厚、单片最重等同理）
+                cell["value"] = 6000
             else:
                 cell["value"] = True
     plant["equipment"]["temper_flat"]["params"]["max_long"]["value"] = 3600

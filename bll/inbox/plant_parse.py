@@ -17,6 +17,17 @@
   与 2026-09-29 厂里设备表的填法一致）。平钢化炉、切割、磨边自己不套这一条。
 平钢化炉那一行写了「超过 N 的单子要跟车间确认」就填 `confirm_long = N`（新格，`capability._machine` 对 N 到最大长边之间判要确认）。
 
+2026-11-15（设备参数调研、「填设备参数」问卷）补的读法
+---------------------------------------------------
+- **「名字：值」的规整写法**（`slots` 给了参数表时）：一句以某一格的名字开头（「最大长边 22000」「能做半钢化：不能」
+  「单片最大重量：3800 公斤」「3C 证书：有」），就照那一格的类型读出值，不再往下猜。问卷那一页（`plant_answers`）
+  就是照这个写法由程序写出来的，读回来一格不差；人照这个写法写的也认。
+- 软上限每台设备都认（「超过 N 的单子要跟车间确认」→ `confirm_long`；这一句里先说了「宽」的 → `confirm_short`）；
+- 「高压釜 21000×3660」两个数都收（长与宽）；「半径 2300～100000」两头都收；「夹胶总厚度不限」「中空总厚度不超过 60」；
+  钢化 / 弯钢 / 均质那一行的「玻璃厚度 4～19」；「整片重量不超过 10 吨」→ 那台设备最重（公斤）；「单片最大重量 3800 公斤」；
+  平钢化炉那一行的「半钢化」「单银 / 双银 / 三银」；
+- 「三银不能」这种否定写在词后面的也认（原先只看词前面三个字）。
+
 纯 bll、零 Qt、零模型。
 """
 
@@ -65,6 +76,8 @@ GROUP_WORDS: dict[str, tuple[str, ...]] = {
     "interlayer": ("胶片", "PVB", "SGP", "夹胶", "中间层"),
     "insulating": ("中空层", "中空", "间隔条"),
     "coating": ("镀膜", "Low-E", "LOW-E", "low-e"),
+    "handling": ("单片最大重量", "单片最重", "重量"),
+    "ccc": ("3C", "CCC", "证书"),
 }
 _FLAG_WORDS = (
     # (正文里的词, 设备, 参数)
@@ -77,8 +90,14 @@ _FLAG_WORDS = (
     (("SGP",), "laminating", "sgp_ok"),
     (("木箱",), "packing", "wooden_case"),
     (("A 字架", "A字架"), "packing", "a_frame"),
+    (("半钢化", "半钢"), "temper_flat", "hs_ok"),
+    (("单银",), "temper_flat", "lowe_single"),
+    (("双银",), "temper_flat", "lowe_double"),
+    (("三银",), "temper_flat", "lowe_triple"),
 )
 _NEGATIONS = ("不能", "不可", "不做", "没有", "无法", "不")
+#: 否定写在词后面（「三银不能」「半钢化做不了」）
+_AFTER_NEGATIONS = ("不能", "不可", "不行", "做不了", "不做", "没有")
 
 
 def group_of(path: str) -> str:
@@ -127,6 +146,9 @@ def _flag_value(clause: str, words) -> bool | None:
         if i < 0:
             continue
         before = text[max(0, i - 3):i]
+        after = text[i + len(_norm(w)):].lstrip()
+        if any(after.startswith(n) for n in _AFTER_NEGATIONS):
+            return False
         return not any(before.endswith(n) for n in _NEGATIONS)
     return None
 
@@ -158,6 +180,79 @@ _MAX_STACK = re.compile(rf"最多叠\s*({NUM})\s*(?:张|层)")
 #: 「中空层厚度小于 30」「中空层不超过 30」→ 中空层最大厚度（`insulating.spacer_max_mm`）；列出几档的仍走 `_LIST_HEAD`
 _SPACER_MAX = re.compile(rf"中空层(?:厚度)?\s*(?:不超过|不大于|最大|小于|≤)\s*({NUM})")
 _MIN_SIZE_MM = 50.0
+#: 「整片重量不超过 10 吨」「最重 1100 公斤」（2026-11-15）→ 那台设备的 `max_weight_kg`；吨换成公斤（闸门认这一种换算）
+_WEIGHT = re.compile(rf"(?:重量|最重)\s*(?:不超过|不大于|最大|最重|≤)?\s*({NUM})\s*(吨|t|公斤|千克|kg)", re.IGNORECASE)
+#: 「单片最大重量 3800 公斤」（一行，不在哪台设备底下）→ `handling.max_weight_kg`
+_HANDLING_WEIGHT = re.compile(rf"单片(?:最大)?(?:重量|最重)\s*(?:不超过|不大于|最大|≤)?\s*({NUM})\s*(吨|t|公斤|千克|kg)",
+                              re.IGNORECASE)
+#: 「总厚度不限 / 不超过 60」：夹胶线 → 成品最厚，中空线 → 中空成品最厚
+_TOTAL_KEYS = {"laminating": "max_total_mm", "insulating_line": "unit_max_mm"}
+_TOTAL_MAX = re.compile(rf"(?:不超过|不大于|最大|最厚|≤)\s*({NUM})")
+#: 「玻璃厚度 4～19」在这几台设备那一行时是它能做的厚度范围
+_THICKNESS_DEVICES = ("cutting", "temper_flat", "temper_bent", "heat_soak")
+#: 规整写法里一格的值：是 / 否那几种说法（`capability._yes` 同一张词表）
+_YES_WORDS = ("能", "是", "有", "yes", "true")
+_NO_WORDS = ("不能", "否", "没有", "无", "no", "false")
+_LABEL_LINE = re.compile(r"^\s*[-*•·]?\s*(?P<name>[^：:\n]{1,40})[：:](?P<body>.+)$")
+
+
+def _weight_kg(num: str, unit: str):
+    v = float(num) * (1000 if unit.lower() in ("吨", "t") else 1)
+    return int(v) if v == int(v) else v
+
+
+def _flat(text: str) -> str:
+    return _norm(text).replace(" ", "").lower()
+
+
+def label_value(text: str, slot):
+    """规整写法里一格的值（2026-11-15）：`text` 是名字后面那一截（「22000」「不能」「3800 公斤」「3、4、6」）。
+    读不出回 None。数：第一个数，后面跟着「吨」而这一格是公斤的乘 1000；跟着「米」（不是「毫米」）的不认（换算了闸门对不上）。"""
+    body = _norm(text).strip().strip("：:").strip().rstrip("。；;，,").strip()
+    kind = getattr(slot, "kind", "number")
+    if kind == "flag":
+        low = body.lower()
+        if low in _NO_WORDS:
+            return False
+        if not low or low in _YES_WORDS:
+            return True
+        return None
+    if body.startswith(("不限", "无限制", "不限制")):
+        return "不限"
+    if kind == "list":
+        nums = re.findall(NUM, body)
+        return [_num(x) for x in nums] if nums else None
+    m = re.match(rf"({NUM})\s*(.*)$", body)
+    if not m:
+        return None
+    unit = m.group(2).strip()
+    if unit.startswith(("吨", "t", "T")) and getattr(slot, "unit", "") == "kg":
+        return _weight_kg(m.group(1), "吨")
+    if unit.startswith("米") or unit.lower() == "m":
+        return None
+    return _num(m.group(1))
+
+
+def _match_label(clause: str, slots):
+    """这一句以哪一格的名字开头：回 (那一格, 名字后面那一截)；都不是回 None。长的名字先认。"""
+    flat_clause = _flat(clause)
+    for slot in sorted(slots, key=lambda s: -len(_flat(getattr(s, "label", "") or ""))):
+        label = getattr(slot, "label", "") or ""
+        flat = _flat(label)
+        if not flat or not flat_clause.startswith(flat):
+            continue
+        # 名字后面那一截按原句切：数一数去掉空格之后名字占了几个字
+        text = _norm(clause).lstrip(" -*•·")
+        seen = 0
+        cut = 0
+        for i, ch in enumerate(text):
+            if ch != " ":
+                seen += 1
+            if seen == len(flat):
+                cut = i + 1
+                break
+        return slot, text[cut:]
+    return None
 
 
 def _not_size(clause: str) -> bool:
@@ -180,10 +275,21 @@ def _quote(line: str, clause: str, limit: int = 150) -> str:
     return line if len(line) <= limit else clause.strip()[:limit]
 
 
-def parse(knowledge: str, slot_paths) -> Parsed:
-    """`slot_paths`：参数表里有的路径（`process_review.catalog`），没有的格不填。"""
+def parse(knowledge: str, slot_paths, *, slots=None) -> Parsed:
+    """`slot_paths`：参数表里有的路径（`process_review.catalog`），没有的格不填。`slots`：参数表本身（带名字与类型），
+    给了就认「名字：值」的规整写法（2026-11-15）。"""
     paths = set(slot_paths or ())
     out = Parsed()
+    by_device: dict[str, list] = {}
+    fixed: list = []
+    for slot in slots or ():
+        if slot.path not in paths:
+            continue
+        parts = slot.path.split(".")
+        if parts[0] == "equipment" and len(parts) == 4:
+            by_device.setdefault(parts[1], []).append(slot)
+        elif parts[0] != "equipment":
+            fixed.append(slot)
     text = _norm(knowledge)
     both_edges = _BOTH_EDGES.search(text)
     by_temper = _BY_TEMPER.search(text)
@@ -206,6 +312,16 @@ def parse(knowledge: str, slot_paths) -> Parsed:
         if not line:
             continue
         orig = orig_line.strip() or line
+        lm_fixed = _LABEL_LINE.match(line)
+        if lm_fixed and fixed:
+            hit = _match_label(lm_fixed.group("name"), fixed)
+            if hit is not None and not _flat(hit[1]):
+                value = label_value(lm_fixed.group("body"), hit[0])
+                if value is not None:
+                    put(hit[0].path, value, _quote(orig, line))
+        m = _HANDLING_WEIGHT.search(line)
+        if m and not _LINE.match(line):
+            put("handling.max_weight_kg", _weight_kg(m.group(1), m.group(2)), _quote(orig, m.group(0)))
         # 「厂里没有：水刀、数码打印…」
         for m in _NONE_LIST.finditer(line):
             for part in re.split(r"[、,，/ ]+", m.group("names")):
@@ -243,20 +359,41 @@ def parse(knowledge: str, slot_paths) -> Parsed:
         has_long = has_short = False
         for clause in _clauses(body):
             cq = _quote(orig, clause)
+            hit = _match_label(clause, by_device.get(dev, ()))
+            if hit is not None:
+                value = label_value(hit[1], hit[0])
+                if value is not None:
+                    put(hit[0].path, value, cq)
+                    continue
+            wm = _WEIGHT.search(clause)
+            if wm:
+                param(dev, "max_weight_kg", _weight_kg(wm.group(1), wm.group(2)), cq)
+                continue
             if _not_size(clause):
                 continue
             if dev == "laminating" and "高压釜" in clause:
                 pair = _size_pair(_CROSS.search(clause))
                 if pair:
                     param(dev, "autoclave_long", max(pair), cq)
+                    param(dev, "autoclave_short", min(pair), cq)
                 continue
-            if dev == "temper_flat":
-                cm = _CONFIRM_OVER.search(clause)
-                if cm:
-                    param(dev, "confirm_long", _num(cm.group(1)), cq)
-            if "厚度" in clause:
+            cm = _CONFIRM_OVER.search(clause)
+            if cm:
+                head = _norm(clause)[:cm.start()]
+                wide = "宽" in head or "短边" in head
+                param(dev, "confirm_short" if wide else "confirm_long", _num(cm.group(1)), cq)
+            if "厚度" in clause or "总厚" in clause:
+                if ("总厚" in clause) and dev in _TOTAL_KEYS:
+                    if "不限" in clause:
+                        param(dev, _TOTAL_KEYS[dev], "不限", cq)
+                    else:
+                        tm = _TOTAL_MAX.search(clause)
+                        if tm:
+                            param(dev, _TOTAL_KEYS[dev], _num(tm.group(1)), cq)
+                    continue
                 rm = _RANGE.search(clause)
-                if rm and dev == "cutting":
+                skip = any(w in clause for w in ("胶片", "PVB", "SGP", "中空层", "单张"))
+                if rm and dev in _THICKNESS_DEVICES and not skip:
                     param(dev, "thickness_min", _num(rm.group(1)), cq)
                     param(dev, "thickness_max", _num(rm.group(2)), cq)
                 continue
@@ -264,6 +401,7 @@ def parse(knowledge: str, slot_paths) -> Parsed:
                 rm = _RANGE.search(clause.split("半径", 1)[1])
                 if rm:
                     param(dev, "radius_min", _num(rm.group(1)), cq)
+                    param(dev, "radius_max", _num(rm.group(2)), cq)
                 continue
             if "孔径" in clause:
                 km = re.search(rf"最小孔径\s*({NUM})", clause)

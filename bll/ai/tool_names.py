@@ -90,6 +90,8 @@ TOOL_NAME_ZH = {
     # 2026-10-16：规则学习（`bll/ai/rule_learn_tools.py`）
     "contract_diff": "对照两份合同", "rule_trial": "按草稿试转",
     "rule_sample_list": "查看规则样本", "rule_sample_add": "存一份规则样本", "rule_sample_delete": "删除规则样本",
+    # 2026-11-15：填设备参数（`bll/ai/plant_tools.py`）
+    "plant_params": "查设备参数", "plant_answer": "记设备参数", "plant_backtest": "拿完单回测设备参数",
 }
 
 

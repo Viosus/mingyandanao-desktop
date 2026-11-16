@@ -160,6 +160,8 @@ GROUP_FEATURES: dict[str, str] = {
     "knowledge": "kb",
     "memory": "chat.memory",
     "rule_learn": "kb.skills",
+    # 2026-11-15 填设备参数：答案记进公司知识的一页（用不了知识库那一页的岗位，AI 也不替他记）
+    "plant": "kb",
 }
 
 #: 常驻工具里按功能管的几个（没进组的）

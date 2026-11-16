@@ -69,7 +69,9 @@ CALLBACKS: dict = {
 #: (文件, 限定名) → 理由。还没接上的预留件：删不删由用户定（2026-11-15 瘦身时列给了用户）。
 RESERVED: dict = {
     ("bll/inbox/capability.py", "missing_params"): "设备参数问答（2026-09-28「以后在会话窗口里用 AI 引导用户回答」）的那张表，"
-                                                   "一直没接上；也是 config/plant.example.yaml 里 raw_glass.brands 唯一的读者。2026-11-15 用户：「要做」，先联网调查问哪些参数",
+                                                   "一直没接上；也是 config/plant.example.yaml 里 raw_glass.brands 唯一的读者。2026-11-15 问卷做成了，"
+                                                   "但它问的是 process_review.catalog 那张表（知识库读成的形状，带第几批、怎么问），"
+                                                   "这个按 plant.yaml 列没填的旧接口仍只剩测试在用，删不删等用户定",
 }
 
 #: (文件, 限定名)。别的会话还没提交的改动里扫出来的（2026-11-15 那一轮没动别人的文件）——主人收完把这几行删掉；

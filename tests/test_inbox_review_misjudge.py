@@ -219,9 +219,9 @@ def _wide_plant() -> dict:
         for key in list(params):
             cell = params[key]
             value = cell.get("value") if isinstance(cell, dict) else cell
-            if key.startswith("max_long") and isinstance(value, (int, float)):
+            if (key.startswith("max_long") or key == "autoclave_long") and isinstance(value, (int, float)):
                 params[key] = {**cell, "value": 22000} if isinstance(cell, dict) else 22000
-            if key.startswith("max_short") and isinstance(value, (int, float)):
+            if (key.startswith("max_short") or key == "autoclave_short") and isinstance(value, (int, float)):
                 params[key] = {**cell, "value": 3600} if isinstance(cell, dict) else 3600
             if key == "confirm_long" and isinstance(value, (int, float)):
                 params[key] = {**cell, "value": 18000} if isinstance(cell, dict) else 18000
