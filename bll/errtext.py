@@ -74,6 +74,20 @@ def said(exc: BaseException, fallback: str = FALLBACK) -> str:
     _log(exc)
     code = getattr(exc, "errno", None)
     winerror = getattr(exc, "winerror", None)
+    # 下面几种是盘本身的事（2026-11-17：换公司登录每次都「取配置时出错了」，原因只在运行记录里）。
+    # **排在「没有权限」前面**：Windows 把写保护、盘没准备好、CRC 错（19～36）都映射成 EACCES / PermissionError。
+    if winerror == 1392:
+        return "磁盘上这个文件或文件夹损坏了，读写不了"
+    if winerror in (21, 1005, 1006):
+        return "那块盘没有准备好，可能被拔掉了"
+    if winerror in (23, 483, 1117) or code == errno.EIO:
+        return "磁盘读写出错了，盘可能有坏道"
+    if winerror == 19 or code == errno.EROFS:
+        return "这块盘是只读的，写不进去"
+    if winerror == 206 or code == errno.ENAMETOOLONG:
+        return "路径太长了"
+    if winerror in (225, 226):
+        return "被杀毒软件拦下了"
     if isinstance(exc, PermissionError) or code == errno.EACCES or winerror in (5, 32, 33):
         return "没有权限，或文件正被别的程序（比如 Excel、WPS）打开着"
     if isinstance(exc, FileNotFoundError) or code == errno.ENOENT or winerror in (2, 3):

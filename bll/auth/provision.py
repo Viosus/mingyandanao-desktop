@@ -99,12 +99,57 @@ def install_private_file(raw_text: str, target_name: str) -> tuple[Path, str]:
     tmp = target.with_name(target.name + ".tmp")
     with open(tmp, "w", encoding="utf-8", newline="") as f:
         f.write(raw_text)
-    os.replace(tmp, target)
+    _replace(tmp, target)
     try:
         os.chmod(target, 0o600)
     except OSError:
         pass
     return target, backed
+
+
+#: 换上新配置那一下碰上「没权限」时再试几次（2026-11-17）：杀毒软件、同步盘会占着刚写出来的临时文件扫一两秒，
+#: 这时改名必定撞上；本机那份被标成了只读的先放开再换。还是不成就照实报（`_write_failed`），临时文件不留。
+_REPLACE_TRIES = 10
+_REPLACE_WAIT_S = 0.3
+
+
+def _replace(tmp: Path, target: Path) -> None:
+    import stat
+    import time
+
+    last: OSError | None = None
+    for _ in range(_REPLACE_TRIES):
+        try:
+            os.replace(tmp, target)
+            return
+        except PermissionError as exc:
+            last = exc
+            try:
+                if target.is_file() and not target.stat().st_mode & stat.S_IWRITE:
+                    os.chmod(target, stat.S_IREAD | stat.S_IWRITE)
+                    continue
+            except OSError:
+                pass
+            time.sleep(_REPLACE_WAIT_S)
+    try:
+        tmp.unlink()
+    except OSError:
+        pass
+    raise last if last is not None else PermissionError(str(target))
+
+
+def _write_failed(what: str, exc: BaseException) -> str:
+    """某一份配置存不进本机时说的那一句：哪一份、存在哪个文件夹、为什么（2026-11-17 用户：「不管怎么样都显示
+    取配置时出错了」——原先这一句不说是哪一份、也不说原因，原因只在运行记录里）。"""
+    from bll.errtext import said
+
+    try:
+        from bll.config import user_config_dir
+
+        where = f"（{user_config_dir()}）"
+    except Exception:  # noqa: BLE001 - 说不出在哪就不说
+        where = ""
+    return f"{what}：存不进这台电脑的数据目录{where}：{said(exc)}。"
 
 
 # ---------------------------------------------------------------- 一次登录，几份配置一起取
@@ -343,7 +388,11 @@ def login_and_provision(username: str, password: str, *,
                 if not ok:
                     lines.append(f"{what}：{why}{_old_copy(target, switched)}")
                     continue
-                _target, backed = install_private_file(fr.text, target)
+                try:
+                    _target, backed = install_private_file(fr.text, target)
+                except OSError as exc:
+                    print(f"[provision] {target} 存不进本机: {exc!r}", file=sys.stderr, flush=True)
+                    return False, lines + [_write_failed(what, exc)], server_id
                 _after_install(target)
                 lines.append(f"{what}：已取回并存到本机{backed}。")
                 any_ok = True
@@ -351,8 +400,10 @@ def login_and_provision(username: str, password: str, *,
         print(f"[provision] 网络异常: {exc!r}", file=sys.stderr, flush=True)
         return False, lines + [_net_said(exc)], server_id
     except (OSError, ValueError) as exc:
+        from bll.errtext import said
+
         print(f"[provision] 取配置失败: {exc!r}", file=sys.stderr, flush=True)
-        return False, lines + ["取配置时出错了。"], server_id
+        return False, lines + [f"取配置时出错了：{said(exc)}。"], server_id
 
     # 配置就位了才存凭证：顺序反过来的话，一份取不回来就留下一个「登录了但没配置」的半成品
     try:
@@ -434,7 +485,11 @@ def refresh_provision(*, transport: httpx.BaseTransport | None = None
                 if not ok:
                     lines.append(f"{what}：{why}{_old_copy(target, switched)}")
                     continue
-                _target, backed = install_private_file(fr.text, target)
+                try:
+                    _target, backed = install_private_file(fr.text, target)
+                except OSError as exc:
+                    print(f"[provision] 刷新配置 {target} 存不进本机: {exc!r}", file=sys.stderr, flush=True)
+                    return False, lines + [_write_failed(what, exc)]
                 _after_install(target)
                 lines.append(f"{what}：已取回并存到本机{backed}。")
                 any_ok = True
@@ -442,8 +497,10 @@ def refresh_provision(*, transport: httpx.BaseTransport | None = None
         print(f"[provision] 刷新配置网络异常: {exc!r}", file=sys.stderr, flush=True)
         return False, lines + [_net_said(exc)]
     except OSError as exc:
+        from bll.errtext import said
+
         print(f"[provision] 刷新配置落盘失败: {exc!r}", file=sys.stderr, flush=True)
-        return False, lines + ["配置写不进本机数据盘。"]
+        return False, lines + [f"配置写不进本机数据盘：{said(exc)}。"]
     if any_ok:
         # 能走到这里 = auth.yaml 已按新密钥验过、会话有效：这就是一次「回连账号服务」，
         # cache_ttl_s 那道闸门要记的正是这个时刻。
